@@ -3,8 +3,8 @@ namespace Test.SourceGenerator;
 public sealed class ArchitectureContract{
     [Fact, Trait("Category","Architecture")]
     public void ProductCodeDoesNotDependOnBenchmarkIdentifiers() {
-        var root = FindRepositoryRoot();
-        var productFiles = new[] { "Seamless.FLinq.Generator","Seamless.Linq" }
+        var root = ProductSource.FindRoot();
+        var productFiles = new[] { "FLinq/Generator","Linq" }
             .SelectMany(folder => Directory.EnumerateFiles(Path.Combine(root,folder),"*.cs",SearchOption.AllDirectories))
             .Where(static path => !path.Contains($"{Path.DirectorySeparatorChar}obj{Path.DirectorySeparatorChar}",StringComparison.Ordinal)
                 &&!path.Contains($"{Path.DirectorySeparatorChar}bin{Path.DirectorySeparatorChar}",StringComparison.Ordinal));
@@ -24,12 +24,16 @@ public sealed class ArchitectureContract{
         }
     }
 
-    private static string FindRepositoryRoot() {
+}
+
+internal static class ProductSource{
+    internal static string FindRoot() {
         var current = new DirectoryInfo(Environment.GetEnvironmentVariable("SEAMLESS_TEST_REPOSITORY")??Environment.CurrentDirectory);
         while(current is not null&&!File.Exists(Path.Combine(current.FullName,"Seamless.slnx"))) {
             current=current.Parent;
         }
-        return current?.FullName??throw new DirectoryNotFoundException("Repository root was not found.");
+        if(current is null){throw new DirectoryNotFoundException("Repository root was not found.");}
+        return Path.Combine(current.FullName,"Seamless");
     }
 
 }

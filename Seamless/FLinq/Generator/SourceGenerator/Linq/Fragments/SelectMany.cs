@@ -234,14 +234,14 @@ internal class SelectMany_selector(int 番号,Enumerable source,FuncFragment sel
         this.UseResultTypeParam ? $"{this.Struct}<{source.EnumeratorTypeName}, TResult>" : base.EnumeratorTypeName;
     private string FactorySource => !this.UseResultTypeParam ? string.Empty : $$"""
         {{AggressiveInliningAttribute}}
-        private static global::Seamless.Linq.ValueEnumerable<{{this.Struct}}<TEnum, TResult>, TResult> {{this.FactoryMethodName}}<TEnum, TResult>(TEnum {{this.e}}{{this.ClosurePrimaryCtorSuffix(selector)}})
+        private static global::Seamless.Linq.ValueEnumerable<{{this.Struct}}<TEnum, TResult>, TResult> {{this.FactoryMethodName}}<TEnum, TResult>(TEnum {{this.e}}{{this.ClosureParameterSuffix(selector)}})
             where TEnum : struct, global::Seamless.Linq.IValueEnumerator<{{source.ElementType}}>
             => new(new {{this.Struct}}<TEnum, TResult>({{this.e}}{{this.ClosureArgsSuffixForFactory(selector)}}));
         """;
     public override string StructMethod =>
         this.UseResultTypeParam
             ? JoinStaticMethods(selector.SupportingMemberSources,this.FactorySource)
-            : this.FuncSupport(selector,nameof(selector));
+            : selector.SupportingMemberSources;
     public override string GetEnumeratorExpression =>
         RenderEnumeratorExpressionWithClosure(this.EnumeratorTypeName,new[] { selector },source.GetEnumeratorExpression);
     public override string GetEnumerableExpression =>
@@ -249,7 +249,7 @@ internal class SelectMany_selector(int 番号,Enumerable source,FuncFragment sel
             ? $"{this.FactoryMethodName}({source.GetEnumeratorExpression}{this.ClosureArgsSuffix(selector)})"
             : base.GetEnumerableExpression;
     public override string GetEnumeratorPrimaryConstructorParameters =>
-        $"TEnum {this.e}{this.ClosurePrimaryCtorSuffix(selector)}";
+        $"TEnum {this.e}{this.ClosureParameterSuffix(selector)}";
     protected override string CollectionSelectorPrimaryConstructorParameter => string.Empty;
     protected override string CreateInnerSequenceExpression =>
         selector.CanInvokeAsDelegate
@@ -329,11 +329,11 @@ internal class SelectMany_indexSelector(int 番号,Enumerable source,FuncFragmen
     public static bool IsApplicableVariant(IMethodSymbol method) =>
         method.Parameters.Length==1&&
         method.Parameters[0].Type is INamedTypeSymbol { TypeArguments.Length: 3 };
-    public override string StructMethod => this.FuncSupport(selector,nameof(selector));
+    public override string StructMethod => selector.SupportingMemberSources;
     public override string GetEnumeratorExpression =>
         RenderEnumeratorExpressionWithClosure(this.EnumeratorTypeName,new[] { selector },source.GetEnumeratorExpression);
     public override string GetEnumeratorPrimaryConstructorParameters =>
-        $"TEnum {this.e}{this.ClosurePrimaryCtorSuffix(selector)}";
+        $"TEnum {this.e}{this.ClosureParameterSuffix(selector)}";
     protected override string CollectionSelectorPrimaryConstructorParameter => string.Empty;
     public override string GetEnumeratorFields => $$"""
         {{base.GetEnumeratorFields}}
@@ -368,13 +368,13 @@ internal class SelectMany_selector_resultSelector(int 番号,Enumerable source,F
         method.Parameters.Length==2&&
         !(method.Parameters[0].Type is INamedTypeSymbol { TypeArguments.Length: 3 });
     public override string StructMethod => $$"""
-        {{this.FuncSupport(collectionSelector,nameof(collectionSelector))}}
-        {{this.FuncSupport(resultSelector,nameof(resultSelector))}}
+        {{collectionSelector.SupportingMemberSources}}
+        {{resultSelector.SupportingMemberSources}}
         """;
     public override string GetEnumeratorExpression =>
         RenderEnumeratorExpressionWithClosure(this.EnumeratorTypeName,new[] { collectionSelector,resultSelector },source.GetEnumeratorExpression);
     public override string GetEnumeratorPrimaryConstructorParameters =>
-        $"TEnum {this.e}{this.ClosurePrimaryCtorSuffix(collectionSelector,resultSelector)}";
+        $"TEnum {this.e}{this.ClosureParameterSuffix(collectionSelector,resultSelector)}";
     public override string GetEnumeratorFields => $$"""
         {{base.GetEnumeratorFields}}
         """;
@@ -606,13 +606,13 @@ internal class SelectMany_indexSelector_resultSelector(int 番号,Enumerable sou
         method.Parameters.Length==2&&
         method.Parameters[0].Type is INamedTypeSymbol { TypeArguments.Length: 3 };
     public override string StructMethod => $$"""
-        {{this.FuncSupport(collectionSelector,nameof(collectionSelector))}}
-        {{this.FuncSupport(resultSelector,nameof(resultSelector))}}
+        {{collectionSelector.SupportingMemberSources}}
+        {{resultSelector.SupportingMemberSources}}
         """;
     public override string GetEnumeratorExpression =>
         RenderEnumeratorExpressionWithClosure(this.EnumeratorTypeName,new[] { collectionSelector,resultSelector },source.GetEnumeratorExpression);
     public override string GetEnumeratorPrimaryConstructorParameters =>
-        $"TEnum {this.e}{this.ClosurePrimaryCtorSuffix(collectionSelector,resultSelector)}";
+        $"TEnum {this.e}{this.ClosureParameterSuffix(collectionSelector,resultSelector)}";
     public override string GetEnumeratorFields => $$"""
         {{base.GetEnumeratorFields}}
         private int {{this.a}} = -1;

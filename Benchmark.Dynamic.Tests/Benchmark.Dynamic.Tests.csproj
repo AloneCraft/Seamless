@@ -54,7 +54,7 @@
     <ProjectReference Include="../Seamless/FLinq/Generator/Compiler.csproj" OutputItemType="Analyzer" ReferenceOutputAssembly="true" />
     <ProjectReference Include="../Benchmark/Benchmark.Dynamic.UI/Benchmark.Dynamic.UI.csproj" Condition="'$(CoreOnly)'!='true'" />
     <ProjectReference Include="../Benchmark/Benchmark.Dynamic.Core/Benchmark.Dynamic.Core.csproj" />
-    <ProjectReference Include="../Benchmark/Benchmark.Infrastructure/Benchmark.Infrastructure.csproj" Condition="'$(CoreOnly)'!='true'" />
+    <ProjectReference Include="../Benchmark/Benchmark.Infrastructure/Benchmark.Infrastructure.csproj" />
     <ProjectReference Include="../Benchmark/Benchmark.Dynamic.Worker/Benchmark.Dynamic.Worker.csproj" />
   </ItemGroup>
   <ItemGroup>

@@ -41,6 +41,17 @@ internal sealed class PipelineStage(
     // 融合できる集約の候補(段を作るときに解析だけしておく)。融合するかは、段の並びが揃った後で GroupByFusionPass が下流の要求を見て決める。
     // GroupBy の後の Select の段(Select の形)か、結果選択子つきの GroupBy の段(結果選択子の形)に付く。
     public GroupByAggregatePlan? AggregateCandidate { get; } = aggregateCandidate;
+    internal IEnumerable<FuncFragment> Functions() {
+        if(this.Func is{} first){yield return first;}
+        if(this.SecondFunc is{} second){yield return second;}
+        if(this.ThirdFunc is{} third){yield return third;}
+        if(this.AggregatePlan is{} plan){
+            foreach(var item in plan.Items){
+                if(item.InnerFunc is{} inner){yield return inner;}
+            }
+        }
+    }
+
     internal bool HasParallelHint{get;set;}
     public bool ContainsNoHoist { get; } = containsNoHoist
         ||func?.ContainsNoHoist==true

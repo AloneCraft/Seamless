@@ -754,26 +754,6 @@ public sealed partial class FLinqIncrementalGenerator {
         return IsSupportedLinqEnumerableMethod(method);
     }
 
-    private static 型対象型? 型対象生成(GeneratorSyntaxContext context) {
-        if(context.Node is not TypeDeclarationSyntax declaration) {
-            return null;
-        }
-
-        var symbol = context.SemanticModel.GetDeclaredSymbol(declaration);
-        if(symbol is null) {
-            return null;
-        }
-
-        var isMarker = symbol.Name=="DatabaseGenerator";
-        var isPartial = declaration.Modifiers.Any(SyntaxKind.PartialKeyword);
-        var isContainerCandidate = symbol.TypeKind==TypeKind.Class;
-        if(!isMarker&&!isPartial&&!isContainerCandidate) {
-            return null;
-        }
-
-        return new 型対象型(symbol,isPartial);
-}
-
     // [関係代入] メソッドの本体に表のプロパティへの代入があるか。
     private static bool ContainsRelationalAssignment(IMethodSymbol method,Compilation compilation,CancellationToken cancellationToken){
         foreach(var reference in method.DeclaringSyntaxReferences){

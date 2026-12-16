@@ -66,31 +66,6 @@ internal class Sum(int 番号,Enumerable source,string resultType):BufferedScala
         ??this.RenderDirectEnumerableCallInline(source,destVar,destType,"Sum")
         ??this.RenderComputeInline(destVar,destType);
 
-    private string? RenderDirectArraySumInline(string destVar,string destType) {
-        if(source.DirectArrayExpression is not { } arrayExpr) {
-            return null;
-        }
-        if(this.CanUseSumSpan) {
-            return $"{QueryProbeMarkers.Unknown}{destType} {destVar}=global::Seamless.Linq.Enumerable.SumSpan<{resultType}>({arrayExpr});";
-        }
-        var arrVar = $"__arr{番号}";
-        var sumVar = $"__sum{番号}";
-        var iVar = $"__i{番号}";
-        return $$"""
-            {{destType}} {{destVar}};
-            {
-                var {{arrVar}}={{arrayExpr}};
-                {{resultType}} {{sumVar}}={{InitialValue(resultType)}};
-                checked{
-                    for(var {{iVar}}=0;{{iVar}}<{{arrVar}}.Length;{{iVar}}++) {
-                        {{sumVar}}+={{Addend(resultType,arrVar+"["+iVar+"]")}};
-                    }
-                }
-                {{destVar}}={{sumVar}};
-            }
-            """;
-    }
-
     private string? RenderConsumeBasedSumInline(string destVar,string destType) {
         if(source is not (Join or Zip or Zip_resultSelector or GroupJoin or SelectManyBase)) {
             return null;
@@ -248,12 +223,12 @@ internal class Sum_selector(int 番号,Enumerable source,FuncFragment selector,s
 
     private string SelectorFuncType => $"global::System.Func<{source.ElementType}, {FuncReturnTypeName(selector)}>";
     protected override Enumerable PrimarySource => source;
-    public override string StructMethod => this.FuncSupport(selector,nameof(selector));
+    public override string StructMethod => selector.SupportingMemberSources;
     protected override string StructSources => source.GetEnumeratorStruct;
     public override string GetEnumeratorExpression =>
         RenderEnumeratorExpressionWithClosure(this.EnumeratorTypeName,new[] { selector },source.GetEnumeratorExpression);
     public override string GetEnumeratorPrimaryConstructorParameters =>
-        $"TEnum {this.e}{this.ClosurePrimaryCtorSuffix(selector)}";
+        $"TEnum {this.e}{this.ClosureParameterSuffix(selector)}";
     protected override string ComputeExpression =>
         $"Compute(ref {this.e}{this.ClosureArgsSuffix(selector)})";
     public override string? RenderInlineComputation(string destVar,string destType) =>
@@ -277,7 +252,7 @@ internal class Sum_selector(int 番号,Enumerable source,FuncFragment selector,s
     protected override string ComputeMembers => source.CanProvideSpan
         ? $$"""
             {{AggressiveInliningAttribute}}
-            private static {{resultType}} Compute(ref TEnum source{{this.ClosureMethodParameterSuffix(selector)}}){
+            private static {{resultType}} Compute(ref TEnum source{{this.ClosureParameterSuffix(selector)}}){
                 {{resultType}} sum = {{Sum.InitialValue(resultType)}};
                 checked{
                     source.TryGetSpan(out var __span);
@@ -298,7 +273,7 @@ internal class Sum_selector(int 番号,Enumerable source,FuncFragment selector,s
         : source.CanTryProvideSpan
         ? $$"""
             {{AggressiveInliningAttribute}}
-            private static {{resultType}} Compute(ref TEnum source{{this.ClosureMethodParameterSuffix(selector)}}){
+            private static {{resultType}} Compute(ref TEnum source{{this.ClosureParameterSuffix(selector)}}){
                 {{resultType}} sum = {{Sum.InitialValue(resultType)}};
                 checked{
                     if(source.TryGetSpan(out var __span)){
@@ -330,7 +305,7 @@ internal class Sum_selector(int 番号,Enumerable source,FuncFragment selector,s
             """
         : $$"""
             {{AggressiveInliningAttribute}}
-            private static {{resultType}} Compute(ref TEnum source{{this.ClosureMethodParameterSuffix(selector)}}){
+            private static {{resultType}} Compute(ref TEnum source{{this.ClosureParameterSuffix(selector)}}){
                 {{resultType}} sum = {{Sum.InitialValue(resultType)}};
                 checked{
                     while(source.TryGetNext(out var __mn74)){

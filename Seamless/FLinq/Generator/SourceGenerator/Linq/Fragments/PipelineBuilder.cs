@@ -32,6 +32,9 @@ internal static partial class PipelineBuilder {
         }
         // 検証を保つUnion連鎖を入力とした終端は、終端一段でもここで生成する。
         var hasPreservedUnionSource=invocations.Count==1&&IsPreservedSystemUnionSource(semanticModel,sourceExpression);
+        if(hasPreservedUnionSource&&TryBuildArrayUnionContains(semanticModel,sourceExpression,invocations[0],services,ref uniqueNumber,out fragment)){
+            return true;
+        }
         if(invocations.Count==1&&!hasPreservedUnionSource) {
             // 単段でも Range 上で消せる演算は Pipeline 側で受ける。
             // 単段 Where/Select 等は従来どおり Fragment 辞書経路に委ねる。
@@ -526,81 +529,4 @@ internal static partial class PipelineBuilder {
         stages.Clear();
         return true;
     }
-
-    private static bool WouldViolateStageCombination(IReadOnlyList<PipelineStage> stages,string methodName) {
-        if(stages.Count==0) return false;
-        var nextKind = GetProbableStageKind(methodName);
-        if(nextKind is null) return false;
-
-        var hasGroupBy = stages.Any(static s => s.Kind==PipelineStageKind.GroupBy);
-        if(hasGroupBy&&nextKind!=PipelineStageKind.Select) return true;
-
-        var hasOrder = stages.Any(static s => IsOrderStage(s.Kind));
-        if(hasOrder&&(nextKind is PipelineStageKind.OrderBy or PipelineStageKind.OrderByDescending or PipelineStageKind.OrderBy or PipelineStageKind.OrderByDescending
-            || nextKind is PipelineStageKind.Reverse or PipelineStageKind.TakeLast or PipelineStageKind.SkipLast or PipelineStageKind.DefaultIfEmpty
-            || nextKind is PipelineStageKind.GroupBy or PipelineStageKind.SelectMany
-            || nextKind is PipelineStageKind.Append or PipelineStageKind.Prepend or PipelineStageKind.Concat)) {
-            return true;
-        }
-
-        var hasBuffering = stages.Any(static s => s.Kind is PipelineStageKind.Reverse or PipelineStageKind.DefaultIfEmpty or PipelineStageKind.TakeLast or PipelineStageKind.SkipLast or PipelineStageKind.TakeRange);
-        if(hasBuffering&&(nextKind is PipelineStageKind.Reverse or PipelineStageKind.DefaultIfEmpty or PipelineStageKind.TakeLast or PipelineStageKind.SkipLast or PipelineStageKind.TakeRange
-            || IsOrderStage(nextKind.Value)
-            || nextKind is PipelineStageKind.GroupBy or PipelineStageKind.SelectMany)) {
-            return true;
-        }
-
-        var hasConcatLike = stages.Any(static s => s.Kind is PipelineStageKind.Concat or PipelineStageKind.Append or PipelineStageKind.Prepend);
-        if(hasConcatLike&&(nextKind is PipelineStageKind.Concat or PipelineStageKind.Append or PipelineStageKind.Prepend
-            || IsOrderStage(nextKind.Value)
-            || nextKind is PipelineStageKind.GroupBy or PipelineStageKind.SelectMany)) {
-            return true;
-        }
-
-        var hasSelectMany = stages.Any(static s => s.Kind==PipelineStageKind.SelectMany);
-        if(hasSelectMany&&(nextKind is PipelineStageKind.SelectMany or PipelineStageKind.GroupBy||IsOrderStage(nextKind.Value))) {
-            return true;
-        }
-
-        var hasBinarySet = stages.Any(static s => IsBinarySetStage(s.Kind));
-        if(hasBinarySet&&(IsBinarySetStage(nextKind.Value)||nextKind is PipelineStageKind.SelectMany or PipelineStageKind.GroupBy)) {
-            return true;
-        }
-
-        return false;
-    }
-
-    private static PipelineStageKind? GetProbableStageKind(string methodName) => methodName switch {
-        "Where" => PipelineStageKind.Where,
-        "Select" => PipelineStageKind.Select,
-        "SelectMany" => PipelineStageKind.SelectMany,
-        "Take" => PipelineStageKind.Take,
-        "Skip" => PipelineStageKind.Skip,
-        "TakeWhile" => PipelineStageKind.TakeWhile,
-        "SkipWhile" => PipelineStageKind.SkipWhile,
-        "TakeLast" => PipelineStageKind.TakeLast,
-        "SkipLast" => PipelineStageKind.SkipLast,
-        "TakeRange" => PipelineStageKind.TakeRange,
-        "Distinct" => PipelineStageKind.Distinct,
-        "DistinctBy" => PipelineStageKind.DistinctBy,
-        "Reverse" => PipelineStageKind.Reverse,
-        "OrderBy" => PipelineStageKind.OrderBy,
-        "OrderByDescending" => PipelineStageKind.OrderByDescending,
-        "Order" => PipelineStageKind.OrderBy,
-        "OrderDescending" => PipelineStageKind.OrderByDescending,
-        "ThenBy" => PipelineStageKind.ThenBy,
-        "ThenByDescending" => PipelineStageKind.ThenByDescending,
-        "DefaultIfEmpty" => PipelineStageKind.DefaultIfEmpty,
-        "Append" => PipelineStageKind.Append,
-        "Prepend" => PipelineStageKind.Prepend,
-        "Concat" => PipelineStageKind.Concat,
-        "Union" => PipelineStageKind.Union,
-        "UnionBy" => PipelineStageKind.UnionBy,
-        "Intersect" => PipelineStageKind.Intersect,
-        "IntersectBy" => PipelineStageKind.IntersectBy,
-        "Except" => PipelineStageKind.Except,
-        "ExceptBy" => PipelineStageKind.ExceptBy,
-        "GroupBy" => PipelineStageKind.GroupBy,
-        _ => null
-    };
 }

@@ -102,8 +102,8 @@ internal sealed partial class PipelineTerminal(int 番号,PipelineEnumerable pip
     public override string StructMethod {
         get {
             var baseMethod=JoinStaticMethods(JoinStaticMethods(pipeline.StructMethod,
-                func1 is null ? string.Empty : this.FuncSupport(func1,nameof(func1))),
-                func2 is null ? string.Empty : this.FuncSupport(func2,nameof(func2)));
+                func1 is null ? string.Empty : func1.SupportingMemberSources),
+                func2 is null ? string.Empty : func2.SupportingMemberSources);
             if(this.TransactionalJoinSinks() is { } joinSinks){
                 baseMethod=JoinStaticMethods(baseMethod,JoinStaticMethods(joinSinks.Outer.StructMethod,joinSinks.Inner.StructMethod));
             }
@@ -271,12 +271,7 @@ internal sealed partial class PipelineTerminal(int 番号,PipelineEnumerable pip
         }
     }
 
-    private bool IsDirectSpanFilterStage(PipelineStage stage) {
-        if(terminalKind is PipelineTerminalKind.First or PipelineTerminalKind.FirstOrDefault or PipelineTerminalKind.Any or PipelineTerminalKind.Contains) {
-            if(stage.Kind is PipelineStageKind.Distinct or PipelineStageKind.DistinctBy) {
-                return false;
-            }
-        }
+    private static bool IsDirectSpanFilterStage(PipelineStage stage) {
         return stage.Kind is PipelineStageKind.Where
             or PipelineStageKind.TakeWhile
             or PipelineStageKind.SkipWhile
@@ -294,7 +289,7 @@ internal sealed partial class PipelineTerminal(int 番号,PipelineEnumerable pip
         var result = new HashSet<int>();
         for(var i = 0;i<pipeline.Stages.Count;i++) {
             var stage = pipeline.Stages[i];
-            if(this.IsDirectSpanFilterStage(stage)) {
+            if(IsDirectSpanFilterStage(stage)) {
                 break;
             }
             if(IsDirectSpanSliceStage(stage)||stage.Kind is PipelineStageKind.Reverse or PipelineStageKind.Prepend or PipelineStageKind.Append) {
@@ -308,7 +303,7 @@ internal sealed partial class PipelineTerminal(int 番号,PipelineEnumerable pip
         var result = new List<PipelineStage>();
         for(var i = 0;i<pipeline.Stages.Count;i++) {
             var stage = pipeline.Stages[i];
-            if(this.IsDirectSpanFilterStage(stage)) {
+            if(IsDirectSpanFilterStage(stage)) {
                 break;
             }
             if(stage.Kind==PipelineStageKind.Prepend) {
@@ -322,7 +317,7 @@ internal sealed partial class PipelineTerminal(int 番号,PipelineEnumerable pip
         var result = new List<PipelineStage>();
         for(var i = 0;i<pipeline.Stages.Count;i++) {
             var stage = pipeline.Stages[i];
-            if(this.IsDirectSpanFilterStage(stage)) {
+            if(IsDirectSpanFilterStage(stage)) {
                 break;
             }
             if(stage.Kind==PipelineStageKind.Append) {
@@ -336,7 +331,7 @@ internal sealed partial class PipelineTerminal(int 番号,PipelineEnumerable pip
         var count = 0;
         for(var i = 0;i<pipeline.Stages.Count;i++) {
             var stage = pipeline.Stages[i];
-            if(this.IsDirectSpanFilterStage(stage)) {
+            if(IsDirectSpanFilterStage(stage)) {
                 break;
             }
             if(stage.Kind==PipelineStageKind.Reverse) {
@@ -394,38 +389,6 @@ internal sealed partial class PipelineTerminal(int 番号,PipelineEnumerable pip
                     builder.AppendLine($"{indent}{spanName}={spanName}.Slice(0,global::System.Math.Max(0,{spanName}.Length-global::System.Math.Max(0,{stage.Value})));");
                     break;
             }
-        }
-    }
-
-    private static bool IsPrimitiveComparableType(string typeName) {
-        switch(typeName) {
-            case "int":
-            case "long":
-            case "short":
-            case "byte":
-            case "sbyte":
-            case "uint":
-            case "ulong":
-            case "ushort":
-            case "float":
-            case "double":
-            case "decimal":
-            case "char":
-            case "System.Int32":
-            case "System.Int64":
-            case "System.Int16":
-            case "System.Byte":
-            case "System.SByte":
-            case "System.UInt32":
-            case "System.UInt64":
-            case "System.UInt16":
-            case "System.Single":
-            case "System.Double":
-            case "System.Decimal":
-            case "System.Char":
-                return true;
-            default:
-                return false;
         }
     }
 
@@ -582,27 +545,7 @@ internal sealed partial class PipelineTerminal(int 番号,PipelineEnumerable pip
         var seenFilter = false;
         var seenStatefulFilter = false;
         var seenReverse = false;
-        // First / FirstOrDefault / 述語なしの Any は、Distinct を省いても先頭の要素は変わらず、後ろの Select も先頭の1件にしか評価しない。
-        // Contains と述語つきの Any は先頭で止まらないので、後ろにラムダの段や述語があると、重複にも評価する(System.Linq より多い)。
-        // Distinct の後ろに位置や数に依存する段(Skip / Take / Where など)があると、重複を除いた後の列で数えるので省けない。
-        var stopsAtFirstElement = terminalKind is PipelineTerminalKind.First or PipelineTerminalKind.FirstOrDefault
-            ||terminalKind==PipelineTerminalKind.Any&&func1 is null;
-        var skipDistinct = stopsAtFirstElement||terminalKind==PipelineTerminalKind.Contains;
-        if(skipDistinct) {
-            for(var d = 0;d<pipeline.Stages.Count;d++) {
-                if(pipeline.Stages[d].Kind is not (PipelineStageKind.Distinct or PipelineStageKind.DistinctBy)) {
-                    continue;
-                }
-                for(var after = d+1;after<pipeline.Stages.Count;after++) {
-                    var laterStage = pipeline.Stages[after];
-                    if(laterStage.Kind is PipelineStageKind.AsEnumerable or PipelineStageKind.Cast
-                        ||stopsAtFirstElement&&laterStage.Kind==PipelineStageKind.Select&&!laterStage.UsesIndex) {
-                        continue;
-                    }
-                    return false;
-                }
-            }
-        }
+        // DistinctBy は先頭でもキーを評価し、Contains は各キーの最初の要素だけを調べる。
         // Reverse の後ろに順序に依存する段(TakeWhile / SkipWhile / Distinct / DistinctBy)があるとき、逆順に走査する描画だけが正しい。
         // 逆順に対応するのは First / FirstOrDefault / ElementAt / ToArray / ToList / ToHashSet だけ。Count / Any / Sum などの描画は前から走査する。
         var reversalAwareTerminal = terminalKind is PipelineTerminalKind.First or PipelineTerminalKind.FirstOrDefault
@@ -648,15 +591,6 @@ internal sealed partial class PipelineTerminal(int 番号,PipelineEnumerable pip
                         return false;
                     }
                     break;
-                case PipelineStageKind.Distinct:
-                    if(!skipDistinct) {
-                        if(seenReverse&&!reversalAwareTerminal) {
-                            return false;
-                        }
-                        seenFilter=true;
-                        seenStatefulFilter=true;
-                    }
-                    break;
                 case PipelineStageKind.Select: {
                     if(stage.UsesIndex||stage.Func is not { } selectFunc||!CanUseDirectSpanPipelineFunc(selectFunc)) {
                         return false;
@@ -680,19 +614,16 @@ internal sealed partial class PipelineTerminal(int 番号,PipelineEnumerable pip
                     seenFilter=true;
                     seenStatefulFilter=true;
                     break;
-                case PipelineStageKind.DistinctBy: {
-                    if(stage.UsesIndex||stage.Func is not { } distinctByFunc||!CanUseDirectSpanPipelineFunc(distinctByFunc)) {
+                case PipelineStageKind.Distinct:
+                case PipelineStageKind.DistinctBy:
+                    if(stage.Kind==PipelineStageKind.DistinctBy
+                        &&(stage.UsesIndex||stage.Func is not { } keySelector||!CanUseDirectSpanPipelineFunc(keySelector))) {
                         return false;
                     }
-                    if(!skipDistinct) {
-                        if(seenReverse&&!reversalAwareTerminal) {
-                            return false;
-                        }
-                        seenFilter=true;
-                        seenStatefulFilter=true;
-                    }
+                    if(seenReverse&&!reversalAwareTerminal){return false;}
+                    seenFilter=true;
+                    seenStatefulFilter=true;
                     break;
-                }
                 default:
                     return false;
             }
@@ -1309,61 +1240,6 @@ internal sealed partial class PipelineTerminal(int 番号,PipelineEnumerable pip
                 builder.AppendLine($"            {actualVariableName}={secondSpanName}.Length>0;");
                 builder.AppendLine("        }");
                 builder.AppendLine("    }");
-                builder.AppendLine("}");
-                return builder.ToString().TrimEnd();
-            }
-
-            if(terminalKind==PipelineTerminalKind.Contains) {
-                var comparerExpr = comparerValue is null ? null : $"({comparerValue})";
-                string equalsCheck(string itm) {
-                    if(comparerExpr is not null) {
-                        return $"{comparerExpr}.Equals({itm}, {terminalValue})";
-                    } else {
-                        return $"global::System.Collections.Generic.EqualityComparer<{pipeline.ElementType}>.Default.Equals({itm}, {terminalValue})";
-                    }
-                }
-                var isSimpleConcat = pipeline.Stages.Count == 1 && binaryStageIndex == 0 && comparerExpr is null;
-                builder.AppendLine($"{actualTypeName} {actualVariableName}=false;");
-                builder.AppendLine($"using(var {firstSrcName}={firstSrcExpr}) {{");
-                builder.AppendLine($"    var {firstSpanName}={firstSpanExpr};");
-                this.AppendBinaryBeforeSlices(builder,firstSpanName,"    ",binaryStageIndex);
-                this.AppendBinaryBeforeInit(builder,"    ",binaryStageIndex);
-                if(isSimpleConcat) {
-                    builder.AppendLine($"    if(global::System.MemoryExtensions.Contains({firstSpanName}, {terminalValue})) {{");
-                    builder.AppendLine($"        {actualVariableName}=true;");
-                    builder.AppendLine($"    }} else {{");
-                    builder.AppendLine($"        using(var {secondSrcName}={secondSrcExpr}) {{");
-                    builder.AppendLine($"            var {secondSpanName}={secondSpanExpr};");
-                    builder.AppendLine($"            if(global::System.MemoryExtensions.Contains({secondSpanName}, {terminalValue})) {{");
-                    builder.AppendLine($"                {actualVariableName}=true;");
-                    builder.AppendLine($"            }}");
-                    builder.AppendLine($"        }}");
-                    builder.AppendLine($"    }}");
-                    builder.AppendLine($"}}");
-                    return builder.ToString().TrimEnd();
-                }
-                builder.AppendLine($"    for(var __i{this.result}=0;__i{this.result}<{firstSpanName}.Length;__i{this.result}++) {{");
-                builder.AppendLine($"        var __item{this.result}={firstSpanName}[__i{this.result}];");
-                var filteredFirst = this.AppendBinaryBeforeStages(builder,$"__item{this.result}","        ",binaryStageIndex);
-                var hitFirst = this.AppendBinaryAfterStages(builder,filteredFirst,"        ",binaryStageIndex);
-                builder.AppendLine($"        if({equalsCheck(hitFirst)}) {{");
-                builder.AppendLine($"            {actualVariableName}=true;");
-                builder.AppendLine($"            break;");
-                builder.AppendLine($"        }}");
-                builder.AppendLine($"    }}");
-                builder.AppendLine($"    if(!{actualVariableName}) {{");
-                builder.AppendLine($"        using(var {secondSrcName}={secondSrcExpr}) {{");
-                builder.AppendLine($"            var {secondSpanName}={secondSpanExpr};");
-                builder.AppendLine($"            for(var __j{this.result}=0;__j{this.result}<{secondSpanName}.Length;__j{this.result}++) {{");
-                builder.AppendLine($"                var __item2{this.result}={secondSpanName}[__j{this.result}];");
-                var hitSecond = this.AppendBinaryAfterStages(builder,$"__item2{this.result}","                ",binaryStageIndex);
-                builder.AppendLine($"                if({equalsCheck(hitSecond)}) {{");
-                builder.AppendLine($"                    {actualVariableName}=true;");
-                builder.AppendLine($"                    break;");
-                builder.AppendLine($"                }}");
-                builder.AppendLine($"            }}");
-                builder.AppendLine($"        }}");
-                builder.AppendLine($"    }}");
                 builder.AppendLine("}");
                 return builder.ToString().TrimEnd();
             }
@@ -2015,17 +1891,6 @@ internal sealed partial class PipelineTerminal(int 番号,PipelineEnumerable pip
                 var hitItem = this.AppendBinaryAfterStages(builder,filteredItem,$"{exceptIndent}            ",binaryStageIndex);
                 builder.AppendLine($"{exceptIndent}            {actualVariableName}=true;");
                 builder.AppendLine($"{exceptIndent}            break;");
-            } else if(terminalKind==PipelineTerminalKind.Contains) {
-                var hitItem = this.AppendBinaryAfterStages(builder,filteredItem,$"{exceptIndent}            ",binaryStageIndex);
-                var comparerExpr = comparerValue is null ? null : $"({comparerValue})";
-                if(comparerExpr is not null) {
-                    builder.AppendLine($"{exceptIndent}            if({comparerExpr}.Equals({hitItem}, {terminalValue})) {{");
-                } else {
-                    builder.AppendLine($"{exceptIndent}            if(global::System.Collections.Generic.EqualityComparer<{pipeline.ElementType}>.Default.Equals({hitItem}, {terminalValue})) {{");
-                }
-                builder.AppendLine($"{exceptIndent}                {actualVariableName}=true;");
-                builder.AppendLine($"{exceptIndent}                break;");
-                builder.AppendLine($"{exceptIndent}            }}");
             } else if(terminalKind is PipelineTerminalKind.Count or PipelineTerminalKind.LongCount) {
                 var hitItem = this.AppendBinaryAfterStages(builder,filteredItem,$"{exceptIndent}            ",binaryStageIndex);
                 builder.AppendLine($"{exceptIndent}            {actualVariableName}++;");
@@ -2201,54 +2066,29 @@ internal sealed partial class PipelineTerminal(int 番号,PipelineEnumerable pip
         return currentName;
     }
 
-    private bool TryGetDistinctSmallIntKeyRange(int stageIndex, out (int Minimum, int Maximum) range) {
-        range = default;
-        var stage = pipeline.Stages[stageIndex];
-        if (!string.IsNullOrEmpty(stage.Value) && stage.Value != "null") {
-            return false;
-        }
-        if (stage.Kind == PipelineStageKind.DistinctBy) {
-            var keyType = stage.KeyType ?? stage.Func?.ReturnTypeName;
-            bool isSmallKey = keyType is "int" or "global::System.Int32" or "System.Int32"
+    private static string DistinctKeyType(PipelineStage stage)=>stage.KeyType
+        ??(stage.Kind==PipelineStageKind.DistinctBy ? stage.Func!.ReturnTypeName : stage.OutputType);
+
+    private (int Minimum,int Maximum)? DistinctKeyRange(int index) {
+        var stage=pipeline.Stages[index];
+        if(stage.Value is not (null or "" or "null")
+            ||DistinctKeyType(stage) is not ("int" or "global::System.Int32" or "System.Int32"
                 or "byte" or "global::System.Byte" or "System.Byte"
-                or "sbyte" or "global::System.SByte" or "System.SByte";
-            if (isSmallKey
-                && stage.Func?.SmallIntKeyRange is { } r
-                && (r.Maximum - r.Minimum + 1) is > 0 and <= 256) {
-                range = r;
-                return true;
-            }
-            return false;
+                or "sbyte" or "global::System.SByte" or "System.SByte")){return null;}
+        if(stage.Kind==PipelineStageKind.Distinct){
+            // キーを変更しない段だけを遡り、直前の射影の範囲を使う。
+            do{
+                if(--index<0){return null;}
+                stage=pipeline.Stages[index];
+            }while(stage.Kind is PipelineStageKind.Where or PipelineStageKind.AsEnumerable
+                or PipelineStageKind.Take or PipelineStageKind.Skip or PipelineStageKind.TakeWhile
+                or PipelineStageKind.SkipWhile or PipelineStageKind.Reverse);
+            if(stage.Kind!=PipelineStageKind.Select){return null;}
         }
-        if (stage.Kind == PipelineStageKind.Distinct) {
-            var keyType = stage.KeyType ?? stage.OutputType;
-            bool isSmallKey = keyType is "int" or "global::System.Int32" or "System.Int32"
-                or "byte" or "global::System.Byte" or "System.Byte"
-                or "sbyte" or "global::System.SByte" or "System.SByte";
-            if (!isSmallKey) {
-                return false;
-            }
-            for (var prev = stageIndex - 1; prev >= 0; prev--) {
-                var prevStage = pipeline.Stages[prev];
-                if (prevStage.Kind == PipelineStageKind.Select) {
-                    if (prevStage.Func?.SmallIntKeyRange is { } r
-                        && (r.Maximum - r.Minimum + 1) is > 0 and <= 256) {
-                        range = r;
-                        return true;
-                    }
-                    return false;
-                }
-                if (prevStage.Kind is PipelineStageKind.Where or PipelineStageKind.AsEnumerable or PipelineStageKind.Take or PipelineStageKind.Skip or PipelineStageKind.TakeWhile or PipelineStageKind.SkipWhile or PipelineStageKind.Reverse) {
-                    continue;
-                }
-                break;
-            }
-        }
-        return false;
+        return stage.Func?.SmallIntKeyRange is{} range&&range.Maximum-range.Minimum+1 is >0 and <=256 ? range : null;
     }
 
     private void AppendDirectSpanPipelineScalarInit(StringBuilder builder,string spanName,string indent,HashSet<int> sliceIndices) {
-        var skipDistinct = terminalKind is PipelineTerminalKind.First or PipelineTerminalKind.FirstOrDefault or PipelineTerminalKind.Any or PipelineTerminalKind.Contains;
         for(var index = 0;index<pipeline.Stages.Count;index++) {
             if(sliceIndices.Contains(index)) {
                 continue;
@@ -2264,34 +2104,18 @@ internal sealed partial class PipelineTerminal(int 番号,PipelineEnumerable pip
                 case PipelineStageKind.SkipWhile:
                     builder.AppendLine($"{indent}var __pipelineSkipWhileActive{this.result}_{index+1}=true;");
                     break;
-                case PipelineStageKind.Distinct: {
-                    if(skipDistinct) {
-                        break;
-                    }
-                    var keyTypeDistinct = stage.KeyType??stage.OutputType;
-                    if(this.TryGetDistinctSmallIntKeyRange(index,out var distRange)) {
-                        var distSpan = distRange.Maximum - distRange.Minimum + 1;
-                        builder.AppendLine($"{indent}global::System.Span<byte> __pipelineSeen{this.result}_{index+1}=stackalloc byte[{distSpan}];");
-                        builder.AppendLine($"{indent}__pipelineSeen{this.result}_{index+1}.Clear();");
-                        break;
-                    }
-                    var cmpArg = string.IsNullOrEmpty(stage.Value) ? "null" : stage.Value;
-                    builder.AppendLine($"{indent}using var __pipelineSet{this.result}_{index+1}=new global::Seamless.Linq.ValueHashSetSlim<{keyTypeDistinct}>({spanName}.Length, {cmpArg});");
-                    break;
-                }
+                case PipelineStageKind.Distinct:
                 case PipelineStageKind.DistinctBy: {
-                    if(skipDistinct) {
-                        break;
+                    if(this.DistinctKeyRange(index) is{} range){
+                        var seen=$"__pipelineSeen{this.result}_{index+1}";
+                        builder.AppendLine($"{indent}global::System.Span<byte> {seen}=stackalloc byte[{range.Maximum-range.Minimum+1}];");
+                        builder.AppendLine($"{indent}{seen}.Clear();");
+                    }else{
+                        var comparer=string.IsNullOrEmpty(stage.Value) ? "null" : stage.Value;
+                        var capacity=terminalKind is PipelineTerminalKind.First or PipelineTerminalKind.FirstOrDefault
+                            or PipelineTerminalKind.Any or PipelineTerminalKind.Contains ? "" : $"{spanName}.Length, ";
+                        builder.AppendLine($"{indent}using var __pipelineSet{this.result}_{index+1}=new global::Seamless.Linq.ValueHashSetSlim<{DistinctKeyType(stage)}>({capacity}{comparer});");
                     }
-                    var keyTypeDistinctBy = stage.KeyType??stage.Func?.ReturnTypeName??"object";
-                    if(this.TryGetDistinctSmallIntKeyRange(index,out var distByRange)) {
-                        var distBySpan = distByRange.Maximum - distByRange.Minimum + 1;
-                        builder.AppendLine($"{indent}global::System.Span<byte> __pipelineSeen{this.result}_{index+1}=stackalloc byte[{distBySpan}];");
-                        builder.AppendLine($"{indent}__pipelineSeen{this.result}_{index+1}.Clear();");
-                        break;
-                    }
-                    var cmpByArg = string.IsNullOrEmpty(stage.Value) ? "null" : stage.Value;
-                    builder.AppendLine($"{indent}using var __pipelineSet{this.result}_{index+1}=new global::Seamless.Linq.ValueHashSetSlim<{keyTypeDistinctBy}>({spanName}.Length, {cmpByArg});");
                     break;
                 }
             }
@@ -2302,7 +2126,6 @@ internal sealed partial class PipelineTerminal(int 番号,PipelineEnumerable pip
         if(endIndex<0) {
             endIndex=pipeline.Stages.Count;
         }
-        var skipDistinct = terminalKind is PipelineTerminalKind.First or PipelineTerminalKind.FirstOrDefault or PipelineTerminalKind.Any or PipelineTerminalKind.Contains;
         for(var index = startIndex;index<endIndex;index++) {
             if(sliceIndices.Contains(index)) {
                 continue;
@@ -2389,38 +2212,22 @@ internal sealed partial class PipelineTerminal(int 番号,PipelineEnumerable pip
                     builder.AppendLine($"{indent}}}");
                     break;
                 }
-                case PipelineStageKind.Distinct: {
-                    if(skipDistinct) {
-                        break;
-                    }
-                    if(this.TryGetDistinctSmallIntKeyRange(index,out var distRange)) {
-                        var seenName = $"__pipelineSeen{this.result}_{index+1}";
-                        var offsetExpr = distRange.Minimum == 0 ? $"{currentName}" : $"({currentName}-({distRange.Minimum}))";
-                        builder.AppendLine($"{indent}if({seenName}[{offsetExpr}]!=0) continue;");
-                        builder.AppendLine($"{indent}{seenName}[{offsetExpr}]=1;");
-                        break;
-                    }
-                    var setName = $"__pipelineSet{this.result}_{index+1}";
-                    builder.AppendLine($"{indent}if(!{setName}.Add({currentName})) continue;");
-                    break;
-                }
+                case PipelineStageKind.Distinct:
                 case PipelineStageKind.DistinctBy: {
-                    if(skipDistinct) {
-                        break;
+                    var key=currentName;
+                    if(stage.Kind==PipelineStageKind.DistinctBy){
+                        key=$"__pipelineKey{this.result}_{index+1}";
+                        builder.AppendLine($"{indent}{DistinctKeyType(stage)} {key}=default!;");
+                        builder.AppendLine(IndentLines(this.FuncAssignStatic(stage.Func!,nameof(PipelineStageKind.DistinctBy),key,currentName),indent));
                     }
-                    var keyName = $"__pipelineKey{this.result}_{index+1}";
-                    var keyType = stage.KeyType??stage.Func?.ReturnTypeName??"object";
-                    builder.AppendLine($"{indent}{keyType} {keyName}=default!;");
-                    builder.AppendLine(IndentLines(this.FuncAssignStatic(stage.Func!,nameof(PipelineStageKind.DistinctBy),keyName,currentName),indent));
-                    if(this.TryGetDistinctSmallIntKeyRange(index,out var distByRange)) {
-                        var seenName = $"__pipelineSeen{this.result}_{index+1}";
-                        var offsetExpr = distByRange.Minimum == 0 ? $"{keyName}" : $"({keyName}-({distByRange.Minimum}))";
-                        builder.AppendLine($"{indent}if({seenName}[{offsetExpr}]!=0) continue;");
-                        builder.AppendLine($"{indent}{seenName}[{offsetExpr}]=1;");
-                        break;
+                    if(this.DistinctKeyRange(index) is{} range){
+                        var seen=$"__pipelineSeen{this.result}_{index+1}";
+                        var offset=range.Minimum==0 ? key : $"({key}-({range.Minimum}))";
+                        builder.AppendLine($"{indent}if({seen}[{offset}]!=0) continue;");
+                        builder.AppendLine($"{indent}{seen}[{offset}]=1;");
+                    }else{
+                        builder.AppendLine($"{indent}if(!__pipelineSet{this.result}_{index+1}.Add({key})) continue;");
                     }
-                    var setName = $"__pipelineSet{this.result}_{index+1}";
-                    builder.AppendLine($"{indent}if(!{setName}.Add({keyName})) continue;");
                     break;
                 }
                 case PipelineStageKind.Reverse:
@@ -2444,7 +2251,7 @@ internal sealed partial class PipelineTerminal(int 番号,PipelineEnumerable pip
         var spanName = $"__pipelineSpan{this.result}";
         var sliceIndices = this.GetPrefixSliceStageIndices();
         // .NoHoist を書いたラムダは System.Linq と同じ回数だけ評価する契約なので、件数だけ数える近道(Select を飛ばす)に使わず、段を実行する。
-        var hasFilter = pipeline.Stages.Any(this.IsDirectSpanFilterStage)||pipeline.Stages.Any(static stage => stage.Func is { ContainsNoHoist: true });
+        var hasFilter = pipeline.Stages.Any(IsDirectSpanFilterStage)||pipeline.Stages.Any(static stage => stage.Func is { ContainsNoHoist: true });
         var prefixPrepends = this.GetPrefixPrependStages();
         var prefixAppends = this.GetPrefixAppendStages();
         var extraCount = prefixPrepends.Count+prefixAppends.Count;
@@ -2495,7 +2302,7 @@ internal sealed partial class PipelineTerminal(int 番号,PipelineEnumerable pip
         }
         var spanName = $"__pipelineSpan{this.result}";
         var sliceIndices = this.GetPrefixSliceStageIndices();
-        var hasFilter = pipeline.Stages.Any(this.IsDirectSpanFilterStage);
+        var hasFilter = pipeline.Stages.Any(IsDirectSpanFilterStage);
         var prefixPrepends = this.GetPrefixPrependStages();
         var prefixAppends = this.GetPrefixAppendStages();
         var extraCount = prefixPrepends.Count+prefixAppends.Count;
@@ -2529,139 +2336,12 @@ internal sealed partial class PipelineTerminal(int 番号,PipelineEnumerable pip
         return builder.ToString().TrimEnd();
     }
 
-    private string? RenderDirectSpanPipelineTop1Order(string actualVariableName,string actualTypeName,int orderStageIndex) {
-        if(this.Top1OrderRunEnd(orderStageIndex)>orderStageIndex+1) {
-            return this.RenderDirectSpanPipelineTop1OrderLevels(actualVariableName,actualTypeName,orderStageIndex);
-        }
-        var sourceName = $"__pipelineSrc{this.result}";
-        if(this.TryGetDirectSourceSpanSetupForScalar(sourceName,out var sourceExpression,out var directSpanExpression) is null) {
-            return null;
-        }
-        var spanName = $"__pipelineSpan{this.result}";
-        var sliceIndices = this.GetPrefixSliceStageIndices();
-        var isReversed = this.IsPrefixReversed();
-        var orderStage = pipeline.Stages[orderStageIndex];
-        var isDescending = orderStage.Kind==PipelineStageKind.OrderByDescending;
-        string itemBeforeOrderType;
-        if(orderStageIndex==0) {
-            itemBeforeOrderType=pipeline.ElementType;
-        } else {
-            itemBeforeOrderType=pipeline.Stages[orderStageIndex-1].OutputType;
-        }
-        var keyType = orderStage.KeyType;
-        if(keyType is null) {
-            if(orderStage.Func?.ReturnTypeName is { } retType) {
-                keyType=retType;
-            } else {
-                keyType=itemBeforeOrderType;
-            }
-        }
-
-        var builder = new StringBuilder();
-        builder.AppendLine($"{actualTypeName} {actualVariableName}=default!;");
-        var hasMinName = $"__pipelineHasTop{this.result}";
-        var bestItemName = $"__pipelineBestItem{this.result}";
-        var bestKeyName = $"__pipelineBestKey{this.result}";
-        var indexName = $"__pipelineIndex{this.result}";
-        var sourceItemName = this.SourceItemName();
-
-        builder.AppendLine($"var {hasMinName}=false;");
-        builder.AppendLine($"{itemBeforeOrderType} {bestItemName}=default!;");
-        builder.AppendLine($"{keyType} {bestKeyName}=default!;");
-
-        builder.AppendLine($"using(var {sourceName}={sourceExpression}) {{");
-        builder.AppendLine($"    var {spanName}={directSpanExpression};");
-        this.AppendDirectSpanPipelineSlices(builder,spanName,"    ",sliceIndices);
-        this.AppendDirectSpanPipelineScalarInit(builder,spanName,"    ",sliceIndices);
-
-        if(isReversed) {
-            builder.AppendLine($"    for(var {indexName}={spanName}.Length-1;{indexName}>=0;{indexName}--) {{");
-        } else {
-            builder.AppendLine($"    for(var {indexName}=0;{indexName}<{spanName}.Length;{indexName}++) {{");
-        }
-        builder.AppendLine($"        var {sourceItemName}={spanName}[{indexName}];");
-        var currentBeforeOrder = this.AppendDirectSpanPipelineScalarStages(builder,sourceItemName,"        ",sliceIndices,0,orderStageIndex);
-
-        var currentKeyName = $"__pipelineKey{this.result}_{orderStageIndex+1}";
-        builder.AppendLine($"        {keyType} {currentKeyName}=default!;");
-        if(orderStage.Func is not null) {
-            builder.AppendLine(IndentLines(this.FuncAssignStatic(orderStage.Func,nameof(PipelineStageKind.OrderBy),currentKeyName,currentBeforeOrder),"        "));
-        } else {
-            builder.AppendLine($"        {currentKeyName}={currentBeforeOrder};");
-        }
-
-        string comparisonExpr;
-        var hasCustomComparer = orderStage.Value is not null and not "null";
-        var isPrimitive = IsPrimitiveComparableType(keyType);
-        if(hasCustomComparer) {
-            if(isDescending) {
-                comparisonExpr = $"({orderStage.Value}.Compare({currentKeyName},{bestKeyName})>0)";
-            } else {
-                comparisonExpr = $"({orderStage.Value}.Compare({currentKeyName},{bestKeyName})<0)";
-            }
-        } else if(isPrimitive) {
-            if(isDescending) {
-                comparisonExpr = $"{currentKeyName}>{bestKeyName}";
-            } else {
-                comparisonExpr = $"{currentKeyName}<{bestKeyName}";
-            }
-        } else {
-            if(isDescending) {
-                comparisonExpr = $"(global::System.Collections.Generic.Comparer<{keyType}>.Default.Compare({currentKeyName},{bestKeyName})>0)";
-            } else {
-                comparisonExpr = $"(global::System.Collections.Generic.Comparer<{keyType}>.Default.Compare({currentKeyName},{bestKeyName})<0)";
-            }
-        }
-
-        builder.AppendLine($"        if(!{hasMinName}) {{");
-        builder.AppendLine($"            {hasMinName}=true;");
-        builder.AppendLine($"            {bestKeyName}={currentKeyName};");
-        builder.AppendLine($"            {bestItemName}={currentBeforeOrder};");
-        builder.AppendLine($"        }} else if({comparisonExpr}) {{");
-        builder.AppendLine($"            {bestKeyName}={currentKeyName};");
-        builder.AppendLine($"            {bestItemName}={currentBeforeOrder};");
-        builder.AppendLine($"        }}");
-        if(!hasCustomComparer && orderStage.Func?.SmallIntKeyRange is { } r) {
-            if(!isDescending) {
-                builder.AppendLine($"        if({bestKeyName}<={r.Minimum}) break;");
-            } else {
-                builder.AppendLine($"        if({bestKeyName}>={r.Maximum}) break;");
-            }
-        }
-        builder.AppendLine("    }");
-        builder.AppendLine("}");
-
-        if(terminalKind==PipelineTerminalKind.First) {
-            builder.AppendLine($"if(!{hasMinName}) throw global::Seamless.Linq.GeneratedCodeHelpers.NoElements();");
-        }
-
-        builder.AppendLine($"if({hasMinName}) {{");
-        var afterItem = bestItemName;
-        for(var i = orderStageIndex+1;i<pipeline.Stages.Count;i++) {
-            var st = pipeline.Stages[i];
-            if(st.Kind==PipelineStageKind.Cast) {
-                var nextItem = $"__pipelineItem{this.result}_{i+1}";
-                builder.AppendLine($"    var {nextItem}=({st.OutputType})(object?){afterItem};");
-                afterItem=nextItem;
-            } else if(st.Kind==PipelineStageKind.Select) {
-                var nextItem = $"__pipelineItem{this.result}_{i+1}";
-                builder.AppendLine($"    {st.OutputType} {nextItem}=default!;");
-                builder.AppendLine(IndentLines(this.FuncAssignStatic(st.Func!,nameof(PipelineStageKind.Select),nextItem,afterItem),"    "));
-                afterItem=nextItem;
-            }
-        }
-        builder.AppendLine($"    {actualVariableName}={afterItem};");
-        builder.AppendLine("}");
-
-        return builder.ToString().TrimEnd();
-    }
-
     // OrderBy(a).ThenBy(b)….First / FirstOrDefault を、並べ替えずに最良の1件を探す走査にする。
     // 一次の鍵は全要素で評価し、二次以降の鍵は、上の段の鍵が同順位になったときだけ評価する(最良の要素の鍵も、必要になったときに1回だけ評価する)。
     // System.Linq(CachingComparer)は、最良の要素が変わるたびに下の段の鍵も先に評価するので、これはその回数以下になる。
     // 鍵に .NoHoist があるときは評価の回数を変えられないので、System.Linq と同じく、最良の要素が変わったら下の段の鍵をすぐに評価する。
     // 全部の段で同順位なら、先に見つけた要素を残す(安定な並べ替えの先頭と同じ)。
-    private string? RenderDirectSpanPipelineTop1OrderLevels(string actualVariableName,string actualTypeName,int orderStageIndex) {
+    private string? RenderDirectSpanPipelineTop1Order(string actualVariableName,string actualTypeName,int orderStageIndex) {
         var sourceName = $"__pipelineSrc{this.result}";
         if(this.TryGetDirectSourceSpanSetupForScalar(sourceName,out var sourceExpression,out var directSpanExpression) is null) {
             return null;
@@ -2677,6 +2357,7 @@ internal sealed partial class PipelineTerminal(int 番号,PipelineEnumerable pip
         var isReversed = this.IsPrefixReversed();
         var itemType = orderStageIndex==0 ? pipeline.Source.ElementType : pipeline.Stages[orderStageIndex-1].OutputType;
         string KeyType(PipelineStage level) => level.KeyType??level.Func?.ReturnTypeName??itemType;
+        string ComparerName(int level)=>$"__pipelineComparer{this.result}_{level}";
         string BestKey(int level) => $"__pipelineBestKey{this.result}_{level}";
         string HasBestKey(int level) => $"__pipelineHasBestKey{this.result}_{level}";
         string CurrentKey(int level) => $"__pipelineKey{this.result}_{level}";
@@ -2691,7 +2372,7 @@ internal sealed partial class PipelineTerminal(int 番号,PipelineEnumerable pip
             var descending = stage.Kind is PipelineStageKind.OrderByDescending or PipelineStageKind.ThenByDescending;
             var (a,b) = descending ? (right,left) : (left,right);
             return stage.Value is not null and not "null"
-                ? $"{stage.Value}.Compare({a},{b})"
+                ? $"{ComparerName(level)}.Compare({a},{b})"
                 : $"global::System.Collections.Generic.Comparer<{KeyType(stage)}>.Default.Compare({a},{b})";
         }
         var bestItemName = $"__pipelineBestItem{this.result}";
@@ -2712,6 +2393,14 @@ internal sealed partial class PipelineTerminal(int 番号,PipelineEnumerable pip
         builder.AppendLine($"    var {spanName}={directSpanExpression};");
         this.AppendDirectSpanPipelineSlices(builder,spanName,"    ",sliceIndices);
         this.AppendDirectSpanPipelineScalarInit(builder,spanName,"    ",sliceIndices);
+        // 比較子は空列でも段ごとに一度だけ評価する。null 指定は標準比較子を使う。
+        for(var level=0;level<levels.Count;level++){
+            if(levels[level].Value is not (null or "null")){
+                var keyType=KeyType(levels[level]);
+                builder.AppendLine($"    global::System.Collections.Generic.IComparer<{keyType}>? {ComparerName(level)}={levels[level].Value};");
+                builder.AppendLine($"    {ComparerName(level)}??=global::System.Collections.Generic.Comparer<{keyType}>.Default;");
+            }
+        }
         builder.AppendLine($"    {ScanLoopHeader(indexName,spanName,isReversed)}");
         builder.AppendLine($"        var {sourceItemName}={spanName}[{indexName}];");
         var item = this.AppendDirectSpanPipelineScalarStages(builder,sourceItemName,"        ",sliceIndices,0,orderStageIndex);
@@ -2797,7 +2486,7 @@ internal sealed partial class PipelineTerminal(int 番号,PipelineEnumerable pip
         }
         var spanName = $"__pipelineSpan{this.result}";
         var sliceIndices = this.GetPrefixSliceStageIndices();
-        var hasFilter = pipeline.Stages.Any(this.IsDirectSpanFilterStage);
+        var hasFilter = pipeline.Stages.Any(IsDirectSpanFilterStage);
         var isReversed = this.IsPrefixReversed();
         var prefixPrepends = this.GetPrefixPrependStages();
         var prefixAppends = this.GetPrefixAppendStages();
@@ -2922,7 +2611,7 @@ if({{arrayExprFirst}}.Length==0) {
         }
         var spanName = $"__pipelineSpan{this.result}";
         var sliceIndices = this.GetPrefixSliceStageIndices();
-        var hasFilter = pipeline.Stages.Any(this.IsDirectSpanFilterStage);
+        var hasFilter = pipeline.Stages.Any(IsDirectSpanFilterStage);
         var isReversed = this.IsPrefixReversed();
         var prefixPrepends = this.GetPrefixPrependStages();
         var prefixAppends = this.GetPrefixAppendStages();
@@ -3190,7 +2879,7 @@ if({{arrayExprFod}}.Length==0) {
         var seenFilter = false;
         for(var i = 0;i<pipeline.Stages.Count;i++) {
             var stage = pipeline.Stages[i];
-            if(this.IsDirectSpanFilterStage(stage)) {
+            if(IsDirectSpanFilterStage(stage)) {
                 seenFilter=true;
             } else if(seenFilter&&stage.Kind==PipelineStageKind.Reverse) {
                 return null;
@@ -4147,7 +3836,7 @@ if({{arrayExprFod}}.Length==0) {
         }
         var spanName = $"__pipelineSpan{this.result}";
         var sliceIndices = this.GetPrefixSliceStageIndices();
-        var hasFilter = pipeline.Stages.Any(this.IsDirectSpanFilterStage);
+        var hasFilter = pipeline.Stages.Any(IsDirectSpanFilterStage);
         var isReversed = this.IsPipelineReversed();
         var prefixPrepends = this.GetPrefixPrependStages();
         var prefixAppends = this.GetPrefixAppendStages();
@@ -4218,7 +3907,7 @@ if({{arrayExprFod}}.Length==0) {
         }
         var spanName = $"__pipelineSpan{this.result}";
         var sliceIndices = this.GetPrefixSliceStageIndices();
-        var hasFilter = pipeline.Stages.Any(this.IsDirectSpanFilterStage);
+        var hasFilter = pipeline.Stages.Any(IsDirectSpanFilterStage);
         var isReversed = this.IsPipelineReversed();
         var prefixPrepends = this.GetPrefixPrependStages();
         var prefixAppends = this.GetPrefixAppendStages();
@@ -4338,7 +4027,7 @@ if({{arrayExprFod}}.Length==0) {
         }
         var spanName = $"__pipelineSpan{this.result}";
         var sliceIndices = this.GetPrefixSliceStageIndices();
-        var hasFilter = pipeline.Stages.Any(this.IsDirectSpanFilterStage);
+        var hasFilter = pipeline.Stages.Any(IsDirectSpanFilterStage);
         var isReversed = this.IsPipelineReversed();
         var prefixPrepends = this.GetPrefixPrependStages();
         var prefixAppends = this.GetPrefixAppendStages();
@@ -4446,105 +4135,50 @@ if({{arrayExprFod}}.Length==0) {
         return builder.ToString().TrimEnd();
     }
 
+    // 検索値と比較子は元の列の引数に続けて一度だけ評価する。空列でも省略しない。
+    private void AppendContainsArguments(StringBuilder builder){
+        builder.AppendLine($"    {pipeline.ElementType} __target{this.result}={terminalValue};");
+        if(comparerValue is not (null or "null")){
+            builder.AppendLine($"    global::System.Collections.Generic.IEqualityComparer<{pipeline.ElementType}>? __equality{this.result}={comparerValue};");
+            builder.AppendLine($"    __equality{this.result}??=global::System.Collections.Generic.EqualityComparer<{pipeline.ElementType}>.Default;");
+        }
+    }
+
+    private string ContainsMatch(string item){
+        var comparer=comparerValue is null or "null"
+            ? $"global::System.Collections.Generic.EqualityComparer<{pipeline.ElementType}>.Default"
+            : $"__equality{this.result}";
+        return $"{comparer}.Equals({item},__target{this.result})";
+    }
+
     private string? RenderDirectSpanPipelineContains(string actualVariableName,string actualTypeName) {
-        if(this.RenderDirectSpanPipelineBinaryScalar(actualVariableName,actualTypeName) is { } binaryContains) {
-            return binaryContains;
-        }
-        {
-            var sliceIndicesContains = this.GetPrefixSliceStageIndices();
-            var prefixPrependsContains = this.GetPrefixPrependStages();
-            var prefixAppendsContains = this.GetPrefixAppendStages();
-            if(sliceIndicesContains.Count == 0 && !pipeline.Stages.Any(static s => s.Kind is not (PipelineStageKind.Prepend or PipelineStageKind.Append))
-               && pipeline.Source is ArrayRoot { DirectArrayExpression: { } arrayExprContains }) {
-                var fastBuilder = new StringBuilder();
-                fastBuilder.AppendLine($"{actualTypeName} {actualVariableName}=false;");
-                var compExpr = comparerValue is null ? null : $"({comparerValue})";
-                foreach(var prep in prefixPrependsContains) {
-                    fastBuilder.AppendLine($"if(!{actualVariableName}) {{");
-                    if(compExpr is not null) {
-                        fastBuilder.AppendLine($"    if({compExpr}.Equals({prep.Value}, {terminalValue})) {actualVariableName}=true;");
-                    } else {
-                        fastBuilder.AppendLine($"    if(global::System.Collections.Generic.EqualityComparer<{pipeline.ElementType}>.Default.Equals({prep.Value}, {terminalValue})) {actualVariableName}=true;");
-                    }
-                    fastBuilder.AppendLine("}");
-                }
-                fastBuilder.AppendLine($"if(!{actualVariableName}) {{");
-                if(compExpr is not null) {
-                    fastBuilder.AppendLine($"    for(var __i=0;__i<{arrayExprContains}.Length;__i++) {{");
-                    fastBuilder.AppendLine($"        if({compExpr}.Equals({arrayExprContains}[__i], {terminalValue})) {{ {actualVariableName}=true; break; }}");
-                    fastBuilder.AppendLine($"    }}");
-                } else {
-                    fastBuilder.AppendLine($"    if(global::System.Array.IndexOf({arrayExprContains}, {terminalValue}) >= 0) {actualVariableName}=true;");
-                }
-                fastBuilder.AppendLine("}");
-                foreach(var app in prefixAppendsContains) {
-                    fastBuilder.AppendLine($"if(!{actualVariableName}) {{");
-                    if(compExpr is not null) {
-                        fastBuilder.AppendLine($"    if({compExpr}.Equals({app.Value}, {terminalValue})) {actualVariableName}=true;");
-                    } else {
-                        fastBuilder.AppendLine($"    if(global::System.Collections.Generic.EqualityComparer<{pipeline.ElementType}>.Default.Equals({app.Value}, {terminalValue})) {actualVariableName}=true;");
-                    }
-                    fastBuilder.AppendLine("}");
-                }
-                return fastBuilder.ToString().TrimEnd();
-            }
-        }
-        var sourceName = $"__pipelineSrc{this.result}";
-        if(this.TryGetDirectSourceSpanSetupForScalar(sourceName,out var sourceExpression,out var directSpanExpression) is null) {
-            return null;
-        }
-        var spanName = $"__pipelineSpan{this.result}";
-        var sliceIndices = this.GetPrefixSliceStageIndices();
-        var indexName = $"__pipelineIndex{this.result}";
-        var sourceItemName = this.SourceItemName();
-        if(!this.TryGetShortCircuitScanDirection(sliceIndices,out var backward)) {
-            return null;
-        }
-        var builder = new StringBuilder();
+        // 追加した要素や第2列のキー判定を含む場合は、列全体を表す列挙子を使う。
+        if(pipeline.Stages.Any(static stage=>stage.SecondSource is not null
+            ||stage.Kind is PipelineStageKind.Prepend or PipelineStageKind.Append)){return null;}
+        var sourceName=$"__pipelineSrc{this.result}";
+        if(this.TryGetDirectSourceSpanSetupForScalar(sourceName,out var sourceExpression,out var directSpanExpression) is null){return null;}
+        var sliceIndices=this.GetPrefixSliceStageIndices();
+        if(!this.TryGetShortCircuitScanDirection(sliceIndices,out var backward)){return null;}
+        var spanName=$"__pipelineSpan{this.result}";
+        var builder=new StringBuilder();
         builder.AppendLine($"{actualTypeName} {actualVariableName}=false;");
         builder.AppendLine($"using(var {sourceName}={sourceExpression}) {{");
         builder.AppendLine($"    var {spanName}={directSpanExpression};");
         this.AppendDirectSpanPipelineSlices(builder,spanName,"    ",sliceIndices);
         this.AppendDirectSpanPipelineScalarInit(builder,spanName,"    ",sliceIndices);
-        var comparerExpr = comparerValue is null ? null : $"({comparerValue})";
-        var prefixPrepends = this.GetPrefixPrependStages();
-        var prefixAppends = this.GetPrefixAppendStages();
-        var onlyPrependAppend = !pipeline.Stages.Any(static s => s.Kind is not (PipelineStageKind.Prepend or PipelineStageKind.Append));
-        if(onlyPrependAppend && comparerExpr is null) {
-            foreach(var prep in prefixPrepends) {
-                builder.AppendLine($"    if(!{actualVariableName}) {{");
-                builder.AppendLine($"        if(global::System.Collections.Generic.EqualityComparer<{pipeline.ElementType}>.Default.Equals({prep.Value}, {terminalValue})) {actualVariableName}=true;");
-                builder.AppendLine($"    }}");
-            }
-            builder.AppendLine($"    if(!{actualVariableName}) {{");
-            builder.AppendLine($"        {actualVariableName}=global::System.MemoryExtensions.Contains({spanName}, {terminalValue});");
-            builder.AppendLine($"    }}");
-            foreach(var app in prefixAppends) {
-                builder.AppendLine($"    if(!{actualVariableName}) {{");
-                builder.AppendLine($"        if(global::System.Collections.Generic.EqualityComparer<{pipeline.ElementType}>.Default.Equals({app.Value}, {terminalValue})) {actualVariableName}=true;");
-                builder.AppendLine($"    }}");
-            }
-            builder.AppendLine($"}}");
-            return builder.ToString().TrimEnd();
+        this.AppendContainsArguments(builder);
+        if(pipeline.Stages.Count==0&&comparerValue is null or "null"){
+            builder.AppendLine($"    {actualVariableName}=global::Seamless.Linq.Enumerable.ContainsSpan({spanName},__target{this.result});");
+        }else{
+            var indexName=$"__pipelineIndex{this.result}";
+            var sourceItemName=this.SourceItemName();
+            builder.AppendLine($"    {ScanLoopHeader(indexName,spanName,backward)}");
+            builder.AppendLine($"        var {sourceItemName}={spanName}[{indexName}];");
+            var item=this.AppendDirectSpanPipelineScalarStages(builder,sourceItemName,"        ",sliceIndices);
+            builder.AppendLine($"        if({this.ContainsMatch(item)}) {{ {actualVariableName}=true; break; }}");
+            builder.AppendLine("    }");
         }
-        if(sliceIndices.Count == 0 && pipeline.Stages.Count == 0 && comparerExpr is null) {
-            builder.AppendLine($"    {actualVariableName}=global::System.MemoryExtensions.Contains({spanName}, {terminalValue});");
-            builder.AppendLine($"}}");
-            return builder.ToString().TrimEnd();
-        }
-        builder.AppendLine($"    {ScanLoopHeader(indexName,spanName,backward)}");
-        builder.AppendLine($"        var {sourceItemName}={spanName}[{indexName}];");
-        var currentItem = this.AppendDirectSpanPipelineScalarStages(builder,sourceItemName,"        ",sliceIndices);
-        if(comparerExpr is not null) {
-            builder.AppendLine($"        if({comparerExpr}.Equals({currentItem}, {terminalValue})) {{");
-        } else {
-            builder.AppendLine($"        if(global::System.Collections.Generic.EqualityComparer<{pipeline.ElementType}>.Default.Equals({currentItem}, {terminalValue})) {{");
-        }
-        builder.AppendLine($"            {actualVariableName}=true;");
-        builder.AppendLine($"            break;");
-        builder.AppendLine($"        }}");
-        builder.AppendLine($"    }}");
-        builder.AppendLine($"}}");
+        builder.AppendLine("}");
         return builder.ToString().TrimEnd();
     }
 
@@ -4933,26 +4567,6 @@ if({{arrayExprFod}}.Length==0) {
         int keyMin = keyRange?.Minimum ?? 0;
         int keyMax = keyRange?.Maximum ?? 0;
         int rangeSpan = keyMax - keyMin + 1;
-        static bool IsUnmanagedScalarType(string typeName) => typeName is
-            "int" or "System.Int32" or "global::System.Int32" or
-            "long" or "System.Int64" or "global::System.Int64" or
-            "double" or "System.Double" or "global::System.Double" or
-            "float" or "System.Single" or "global::System.Single" or
-            "decimal" or "System.Decimal" or "global::System.Decimal" or
-            "short" or "System.Int16" or "global::System.Int16" or
-            "byte" or "System.Byte" or "global::System.Byte" or
-            "sbyte" or "System.SByte" or "global::System.SByte" or
-            "ushort" or "System.UInt16" or "global::System.UInt16" or
-            "uint" or "System.UInt32" or "global::System.UInt32" or
-            "ulong" or "System.UInt64" or "global::System.UInt64" or
-            "bool" or "System.Boolean" or "global::System.Boolean" or
-            "char" or "System.Char" or "global::System.Char";
-        static bool IsDenseStackallocField(GroupAggregateItem item) => item.Kind switch {
-            GroupAggregateKind.Count or GroupAggregateKind.LongCount or GroupAggregateKind.Average => true,
-            GroupAggregateKind.Sum => item.DeferredCheckedSum || IsUnmanagedScalarType(item.AccumulatorFieldType),
-            GroupAggregateKind.Min or GroupAggregateKind.Max => IsUnmanagedScalarType(item.AccumulatorFieldType),
-            _ => false,
-        };
         bool isDenseKeyType = keyTypeName is "int" or "System.Int32" or "global::System.Int32"
             or "byte" or "System.Byte" or "global::System.Byte"
             or "sbyte" or "System.SByte" or "global::System.SByte"
@@ -4962,8 +4576,7 @@ if({{arrayExprFod}}.Length==0) {
             && isDenseKeyType
             && keyRange is not null
             && rangeSpan is > 0 and <= 256
-            && aggPlan.GroupLimit is null
-            && aggPlan.Items.All(IsDenseStackallocField);
+            && aggPlan.CanUseStackStorage;
         bool isSimpleDenseCount = canUseDense
             && aggPlan.IsSingleField
             && aggPlan.Items[0] is { Kind: GroupAggregateKind.Count, InnerFunc: null };
@@ -5056,21 +4669,19 @@ if({{arrayExprFod}}.Length==0) {
         }
         if(canUseDense) {
             builder.AppendLine($"{indent}var __shiftedKey{this.result}={keyName}-({keyMin});");
-            builder.AppendLine($"{indent}if((uint)__shiftedKey{this.result}<(uint){countsName}.Length) {{");
             if(isSimpleDenseCount) {
-                builder.AppendLine($"{indent}    if({countsName}[__shiftedKey{this.result}]++==0) {{");
-                builder.AppendLine($"{indent}        {orderName}[{groupCountName}++]=(int)__shiftedKey{this.result};");
-                builder.AppendLine($"{indent}    }}");
+                builder.AppendLine($"{indent}if({countsName}[__shiftedKey{this.result}]++==0) {{");
+                builder.AppendLine($"{indent}    {orderName}[{groupCountName}++]=(int)__shiftedKey{this.result};");
+                builder.AppendLine($"{indent}}}");
             } else {
-                builder.AppendLine($"{indent}    var __exists={seenName}[__shiftedKey{this.result}]!=0;");
-                builder.AppendLine($"{indent}    if(!__exists) {{");
-                builder.AppendLine($"{indent}        {seenName}[__shiftedKey{this.result}]=1;");
-                builder.AppendLine($"{indent}        {orderName}[{groupCountName}++]=(int)__shiftedKey{this.result};");
-                builder.AppendLine($"{indent}    }}");
-                builder.AppendLine($"{indent}    ref var __acc=ref {countsName}[__shiftedKey{this.result}];");
-                builder.AppendLine(aggPlan.RenderAccumulatorUpdate("__acc",groupElementName,indent+"    "));
+                builder.AppendLine($"{indent}var __exists={seenName}[__shiftedKey{this.result}]!=0;");
+                builder.AppendLine($"{indent}if(!__exists) {{");
+                builder.AppendLine($"{indent}    {seenName}[__shiftedKey{this.result}]=1;");
+                builder.AppendLine($"{indent}    {orderName}[{groupCountName}++]=(int)__shiftedKey{this.result};");
+                builder.AppendLine($"{indent}}}");
+                builder.AppendLine($"{indent}ref var __acc=ref {countsName}[__shiftedKey{this.result}];");
+                builder.AppendLine(aggPlan.RenderAccumulatorUpdate("__acc",groupElementName,indent));
             }
-            builder.AppendLine($"{indent}}}");
         } else {
             builder.AppendLine(aggPlan.RenderAccumulate(mapName,keyName,groupElementName,indent,groupLimitName));
         }
@@ -5140,7 +4751,7 @@ if({{arrayExprFod}}.Length==0) {
             // (System.Linq の OrderBy は、手前の Select の結果を溜めて並べ替える)。鍵は2件以上のときだけ評価する。
             var orderInputType = orderStageIndex-1>groupByIndex ? pipeline.Stages[orderStageIndex-1].OutputType : stage.OutputType;
             var orderValuesName = $"__orderValues{this.result}";
-            bool isDenseStackOrder = canUseDense && IsUnmanagedScalarType(orderKeyType) && IsUnmanagedScalarType(orderInputType);
+            bool isDenseStackOrder = canUseDense && GroupByAggregatePlan.IsUnmanagedScalarType(orderKeyType) && GroupByAggregatePlan.IsUnmanagedScalarType(orderInputType);
             if(!isDenseStackOrder) {
                 builder.AppendLine($"            int[]? {indexesPoolName}=null;");
                 builder.AppendLine($"            {orderKeyType}[]? {keysPoolName}=null;");
@@ -5428,7 +5039,7 @@ if({{arrayExprFod}}.Length==0) {
         if(this.RequiresSumOrderFallback){
             return null;
         }
-        if(terminalKind is not (PipelineTerminalKind.Sum or PipelineTerminalKind.Average or PipelineTerminalKind.Min or PipelineTerminalKind.Max or PipelineTerminalKind.ElementAt or PipelineTerminalKind.ElementAtOrDefault or PipelineTerminalKind.MinBy or PipelineTerminalKind.MaxBy or PipelineTerminalKind.Aggregate or PipelineTerminalKind.Count or PipelineTerminalKind.LongCount or PipelineTerminalKind.Any or PipelineTerminalKind.All or PipelineTerminalKind.First or PipelineTerminalKind.FirstOrDefault or PipelineTerminalKind.Last or PipelineTerminalKind.LastOrDefault or PipelineTerminalKind.Contains or PipelineTerminalKind.ToList or PipelineTerminalKind.ToArray or PipelineTerminalKind.ToHashSet)) {
+        if(terminalKind is not (PipelineTerminalKind.Sum or PipelineTerminalKind.Average or PipelineTerminalKind.Min or PipelineTerminalKind.Max or PipelineTerminalKind.ElementAt or PipelineTerminalKind.ElementAtOrDefault or PipelineTerminalKind.MinBy or PipelineTerminalKind.MaxBy or PipelineTerminalKind.Aggregate or PipelineTerminalKind.Count or PipelineTerminalKind.LongCount or PipelineTerminalKind.Any or PipelineTerminalKind.All or PipelineTerminalKind.First or PipelineTerminalKind.FirstOrDefault or PipelineTerminalKind.Last or PipelineTerminalKind.LastOrDefault or PipelineTerminalKind.ToList or PipelineTerminalKind.ToArray or PipelineTerminalKind.ToHashSet)) {
             return null;
         }
         var placeholder = $"__FLINQ_CONSUME_{this.result}__";
@@ -5506,8 +5117,6 @@ if({{arrayExprFod}}.Length==0) {
         if(terminalKind is PipelineTerminalKind.Count or PipelineTerminalKind.LongCount) {
             builder.AppendLine($"{actualTypeName} {actualVariableName}=0;");
         } else if(terminalKind==PipelineTerminalKind.Any) {
-            builder.AppendLine($"{actualTypeName} {actualVariableName}=false;");
-        } else if(terminalKind==PipelineTerminalKind.Contains) {
             builder.AppendLine($"{actualTypeName} {actualVariableName}=false;");
         } else if(terminalKind==PipelineTerminalKind.All) {
             builder.AppendLine($"{actualTypeName} {actualVariableName}=true;");
@@ -5673,16 +5282,6 @@ if({{arrayExprFod}}.Length==0) {
             } else if(terminalKind==PipelineTerminalKind.Any) {
                 sb.AppendLine($"{indent}{actualVariableName}=true;");
                 sb.Append($"{indent}goto {endLabel};");
-            } else if(terminalKind==PipelineTerminalKind.Contains) {
-                var comparerExpr = comparerValue is null ? null : $"({comparerValue})";
-                if(comparerExpr is not null) {
-                    sb.AppendLine($"{indent}if({comparerExpr}.Equals({currentItem}, {terminalValue})) {{");
-                } else {
-                    sb.AppendLine($"{indent}if(global::System.Collections.Generic.EqualityComparer<{pipeline.ElementType}>.Default.Equals({currentItem}, {terminalValue})) {{");
-                }
-                sb.AppendLine($"{indent}    {actualVariableName}=true;");
-                sb.AppendLine($"{indent}    goto {endLabel};");
-                sb.Append($"{indent}}}");
             } else if(terminalKind==PipelineTerminalKind.All) {
                 var condName = $"__allCond{this.result}";
                 sb.AppendLine($"{indent}bool {condName}=default!;");
@@ -5743,7 +5342,7 @@ if({{arrayExprFod}}.Length==0) {
             builder.AppendLine("}");
         }
 
-        var hasEarlyExit = terminalKind is PipelineTerminalKind.Any or PipelineTerminalKind.Contains or PipelineTerminalKind.All or PipelineTerminalKind.First or PipelineTerminalKind.FirstOrDefault or PipelineTerminalKind.ElementAt or PipelineTerminalKind.ElementAtOrDefault;
+        var hasEarlyExit = terminalKind is PipelineTerminalKind.Any or PipelineTerminalKind.All or PipelineTerminalKind.First or PipelineTerminalKind.FirstOrDefault or PipelineTerminalKind.ElementAt or PipelineTerminalKind.ElementAtOrDefault;
         var hasTakeStage = afterStages.Any(static st => st.Kind==PipelineStageKind.Take);
         if(hasEarlyExit||(hasTakeStage&&terminalKind!=PipelineTerminalKind.ToArray)) {
             builder.AppendLine($"{endLabel}:;");
@@ -6058,9 +5657,6 @@ if({{arrayExprFod}}.Length==0) {
             if(this.RenderDirectSpanPipelineContains(actualVariableName,actualTypeName) is { } directSpanContains) {
                 return directSpanContains;
             }
-            if(this.TryRenderConsumeBasedDirectScalar(actualVariableName,actualTypeName) is { } consumeContains) {
-                return consumeContains;
-            }
             return this.RenderFallbackScalarFromEnumerator(actualVariableName,actualTypeName);
         }
         if(terminalKind==PipelineTerminalKind.First) {
@@ -6237,11 +5833,10 @@ if({{arrayExprFod}}.Length==0) {
                 break;
 
             case PipelineTerminalKind.Contains:
-                builder.AppendLine($"    {actualVariableName}=false;");
-                var comparerExpr = string.IsNullOrEmpty(comparerValue) ? $"global::System.Collections.Generic.EqualityComparer<{pipeline.ElementType}>.Default" : comparerValue;
+                this.AppendContainsArguments(builder);
                 builder.AppendLine($"    while({enumName}.TryGetNext(out var {itemVar})) {{");
-                builder.AppendLine($"        if({comparerExpr}.Equals({itemVar}, {terminalValue})) {{ {actualVariableName}=true; break; }}");
-                builder.AppendLine($"    }}");
+                builder.AppendLine($"        if({this.ContainsMatch(itemVar)}) {{ {actualVariableName}=true; break; }}");
+                builder.AppendLine("    }");
                 break;
 
             case PipelineTerminalKind.First:

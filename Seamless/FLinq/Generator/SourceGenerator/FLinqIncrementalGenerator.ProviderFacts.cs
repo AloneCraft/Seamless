@@ -10,15 +10,7 @@ public sealed partial class FLinqIncrementalGenerator {
     // Span/ReadOnlySpan への暗黙変換により、T[] レシーバーでは System.Linq.Enumerable ではなく
     // System.MemoryExtensions のオーバーロードへ解決されることがある(例: array.SequenceEqual(array2))。
     // SequenceEqual/Contains は Fragment 側で候補登録済みのため、対象判定でも Enumerable 系と同格に扱う。
-    // 2026-08: Contains.cs の RenderDirectSpanContainsComparerInline にあった
-    // `var __comparer={{comparer}};`(型注釈なしのため comparer=="null" だと CS0815)は
-    // 型注釈を付けて修正済み。当初はゲートをここまで広げただけで実測したところ、値型(int等)の
-    // 無引数 Contains が BCL の MemoryExtensions.Contains(SIMDベクトル化探索)から生成器の素朴な
-    // 要素ごとループへ後退し、実測 7.6〜7.9倍の性能退行を起こすことを確認したためゲートを一旦閉じた。
-    // その後 ContainsSpan<T>(Seamless/Linq/SequenceEqual.cs、SequenceEqualSpan と同型の
-    // typeof(T) 実行時分岐)を追加し、comparer=="null" のときはこれを呼ぶよう
-    // RenderDirectSpanContainsComparerInline を修正したことで、値型は BCL の SIMD Contains へ
-    // 再度乗るようになった。これによりゲートを再度開く。
+    // 比較子が null の Span 検索は ContainsSpan でプリミティブ型のベクトル化を維持する。
     private static bool IsSupportedLinqEnumerableMethod(IMethodSymbol method) {
         var definition = method.ReducedFrom??method;
         var containingType = definition.ContainingType.ToDisplayString();
@@ -48,7 +40,6 @@ public sealed partial class FLinqIncrementalGenerator {
         elementType=null!;
         return false;
     }
-    internal static bool IsDatabaseExecutionSourceType(ITypeSymbol? type)=>IsTransactionRowsType(type,out _)||IsDatabaseRowsType(type)||IsDatabaseTableType(type);
     private static bool IsTransactionRowsType(ITypeSymbol? type,out ITypeSymbol elementType){
         if(TryMatchGenericNamedType(type,"Seamless.Transactions.Collections","TransactionRows`2",2,out var named)){elementType=named.TypeArguments[1];return true;}
         elementType=null!;return false;

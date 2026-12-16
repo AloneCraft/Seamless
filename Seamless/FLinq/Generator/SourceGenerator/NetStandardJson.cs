@@ -1,8 +1,10 @@
-using Microsoft.CodeAnalysis;
-using Microsoft.CodeAnalysis.CSharp.Syntax;
+using System.Reflection;
+using System.Runtime.CompilerServices;
 namespace Seamless.FLinq.Generator;
 
 internal static class NetStandardJson {
+    // 生成器を読み直したときも、型とそのアセンブリをキャッシュだけで保持しない。
+    private static readonly ConditionalWeakTable<Type,PropertyInfo[]> Properties=new();
     public static string Serialize(object? value) {
         var builder=new StringBuilder();
         AppendValue(builder,value);
@@ -58,9 +60,8 @@ internal static class NetStandardJson {
         }
 
         builder.Append('{');
-        var properties=type.GetProperties(System.Reflection.BindingFlags.Instance|System.Reflection.BindingFlags.Public)
-            .OrderBy(static property => property.MetadataToken)
-            .ToArray();
+        var properties=Properties.GetValue(type,static key=>key.GetProperties(BindingFlags.Instance|BindingFlags.Public)
+            .OrderBy(static property=>property.MetadataToken).ToArray());
         for(var index=0;index<properties.Length;index++) {
             if(index>0) {
                 builder.Append(',');

@@ -38,6 +38,11 @@ def audit(reference, run, attempt, product_manifest=None):
     groups = set(re.findall(r"^0::/[^\r\n]+/([^/\r\n]+)/native$", runner, re.MULTILINE))
     manifest_hash = None
     if receipt:
+        task = receipt["Task"]
+        if receipt.get("Outcome") != "Passed" or ("status" in task and task["status"] != "Passed"):
+            problems.append("実行の終了判定が合格ではありません")
+        if type(task.get("exitCode")) is not int or task["exitCode"] != 0:
+            problems.append("終了コードが整数の0ではありません")
         if len(groups) != 1:
             problems.append("実行元の専用cgroupを確認できません")
         if product_manifest is not None:
@@ -85,10 +90,10 @@ def audit(reference, run, attempt, product_manifest=None):
         )]
         summary[kind] = {"expected": len(keys), "exact": len(keys) - len(missing) - len(different),
                          "missing": sorted(missing), "different": different}
-    complete = bool(receipt and receipt["Task"].get("exitCode") == 0 and not problems and
+    complete = bool(receipt and not problems and
                     all(not value["missing"] and not value["different"] for value in summary.values()))
     return {"runId": start["id"], "affinity": start.get("affinity"), "observedAt": datetime.now(timezone.utc).isoformat(),
-            "terminalOutcome": receipt["Outcome"] if receipt else None, "complete": complete,
+            "terminalOutcome": receipt.get("Outcome") if receipt else None, "complete": complete,
             "reference": str(reference.resolve()), "referenceSha256": hashlib.sha256(reference.read_bytes()).hexdigest(),
             "runDirectory": str(run.resolve()), "productManifestSha256": manifest_hash, "summary": summary, "problems": problems,
             "comparisons": list(observed.values())}

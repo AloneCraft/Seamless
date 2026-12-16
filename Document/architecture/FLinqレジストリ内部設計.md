@@ -74,6 +74,8 @@ RegistryはFragmentの選択・Bind・Factoryの正本として維持し、Fragm
 | `GeneratedCodeBlock` | Leaf、入れ子ブロック、インデント、改行、順序 |
 | `MethodBodyRenderPlan` | scalar using/TryGetNext、consumer、Consume、materializeの順序 |
 
-既存のFragmentプロパティとraw文字列は最下層Leafへの互換アダプターとして段階的に残す。Fragmentは意味論と最適化結果を決め、RenderPlanは順序と構造を保持し、最終文字列描画を担当する。これによりclosure・enumerator・生成文字列の密結合を、評価順とDispose契約を変えずに分離できる。
+列挙子の引数は `PipelineStage.Functions()` で主関数、第2・第3関数、集約内の関数の順に調べる。呼び出し側の評価順を維持し、同名の引数は最初の式だけを採用する。比較器の有無は引数側と宣言側で同じ条件を使う。
 
-`MethodBodyRewriter` は通常文、`TryGetNonEnumeratedCount`、`UnsafeAccessor` の収集を扱う。生成ソースの Hint 名と分割、診断位置、trace 順序を維持する。対象メソッドごとの `GenerationState`、`FragmentBuildContext`、RenderPlan は共有せず、並列生成時の採番、匿名構造体、`UnsafeAccessor`、trace を分離する。Registry の型付き Factory 契約を維持し、Fragment の走査と Bind は明示的に行う。
+`ClosureRenderPlan` はキャプチャした変数、事前評価する変数、デリゲートの順に宣言と引数を組み立てる。コンストラクターとメソッドの引数宣言は共用する。初期化式、構造体からの参照、ファクトリーへの引数では同じ順序を保ちながら、式・`this.` 付きの名前・引数名を使い分ける。
+
+`MethodBodyRewriter` は通常文、`TryGetNonEnumeratedCount`、`UnsafeAccessor` の収集を扱う。生成ソースの Hint 名と分割、診断位置、trace 順序を維持する。対象メソッド固有の `GenerationState`、`FragmentBuildContext`、描画情報は共有せず、並列生成時の採番、匿名構造体、`UnsafeAccessor`、trace を分離する。クロージャーに渡す値がない場合だけ不変の空の計画を共用する。Registry の型付き Factory 契約を維持し、Fragment の走査と Bind は明示的に行う。

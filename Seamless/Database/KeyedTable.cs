@@ -305,7 +305,7 @@ public sealed class StoredTable<TKey,TRecord>:Table<TKey,TRecord>,global::System
     }
 
     // [暗黙の取引] 読んでから書く操作は、取引の外なら1回の呼び出し全体を1つの暗黙の取引で確定する。
-    public override long UpdateRange(IEnumerable<TKey> keys,Func<TRecord,TRecord> updater)=>this.UpdateRange(keys,updater,null);
+    public override long UpdateRange([global::Seamless.Linq.UnorderedEnumerable]IEnumerable<TKey> keys,Func<TRecord,TRecord> updater)=>this.UpdateRange(keys,updater,null);
 
     internal long UpdateRange(IEnumerable<TKey> keys,Func<TRecord,TRecord> updater,Action<TRecord,TRecord>? captureLegacy){
         ArgumentNullException.ThrowIfNull(keys);
@@ -422,7 +422,7 @@ public sealed class StoredTable<TKey,TRecord>:Table<TKey,TRecord>,global::System
         }
     }
 
-    public override long DeleteRange(IEnumerable<TKey> keys){
+    public override long DeleteRange([global::Seamless.Linq.UnorderedEnumerable]IEnumerable<TKey> keys){
         ArgumentNullException.ThrowIfNull(keys);
         if(this.database.TryWriteImplicitly(this,collection=>collection.DeleteRange(keys),out var deleted)){return deleted;}
         if(this.database.TryGatewayVersionedCollection(this,true,out var native)){return this.DeleteGatewayRows(native,keys);}

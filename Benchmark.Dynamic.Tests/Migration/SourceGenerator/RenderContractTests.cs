@@ -37,8 +37,15 @@ public sealed class RenderContractTests {
         var delegates=GetProperty(plan,"Delegates") as global::System.Collections.ICollection;
         Assert.NotNull(delegates);
         Assert.Single(delegates!.Cast<object>());
+        Assert.Equal(", global::System.Func<int,int> selector",InvokeInstance(plan,"MethodParameterSuffix"));
         Assert.Equal(", selector0",InvokeInstance(plan,"ArgumentsSuffix"));
+        Assert.Equal(", this.selector",InvokeInstance(plan,"ConstructorBodyArguments"));
         Assert.Equal(", selector",InvokeInstance(plan,"FactoryArguments"));
+
+        var empty=InvokeStatic(GetGeneratorType("ClosureRenderPlan"),"Create",Array.CreateInstance(funcType,0));
+        foreach(var method in new[]{"MethodParameterSuffix","ArgumentsSuffix","ConstructorBodyArguments","FactoryArguments"}){
+            Assert.Equal(string.Empty,InvokeInstance(empty,method));
+        }
     }
 
     [Fact, Trait("Category","Unit")]

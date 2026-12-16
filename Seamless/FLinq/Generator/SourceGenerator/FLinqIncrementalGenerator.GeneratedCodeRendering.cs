@@ -303,20 +303,6 @@ public sealed partial class FLinqIncrementalGenerator {
         foreach(var child in node.ChildNodes())
             CollectMethodScopeIdentifiers(child,names);
     }
-    /// <summary>
-    /// <paramref name="usedNames"/> に衝突しない一意な識別子を返し、使用済みセットに追加する。
-    /// <br/>衝突した場合は <c>baseName_</c>、<c>baseName__</c>... と <c>_</c> を増やして試す。
-    /// 選んだ名前を <paramref name="usedNames"/> に追加するため、同一パス内での二重取得を防ぐ。
-    /// </summary>
-    private static string GetUniqueIdentifier(string baseName,HashSet<string> usedNames) {
-        if(usedNames.Add(baseName)) return baseName;
-        var suffix = "_";
-        while(true) {
-            var candidate = $"{baseName}{suffix}";
-            if(usedNames.Add(candidate)) return candidate;
-            suffix+="_";
-        }
-    }
 
     /// <summary>
     /// 文字列を C# 識別子として使えるようにサニタイズする。
@@ -341,11 +327,6 @@ public sealed partial class FLinqIncrementalGenerator {
         return builder.ToString();
     }
 
-    /// <summary>グローバル名前空間は空文字列、それ以外は表示文字列を返す。</summary>
-    private static string 名前空間テキスト取得(INamespaceSymbol namespaceSymbol) {
-        return namespaceSymbol.IsGlobalNamespace ? string.Empty : namespaceSymbol.ToDisplayString();
-    }
-
     /// <summary>
     /// <paramref name="value"/> の各行先頭に <paramref name="indent"/> を付けて
     /// <paramref name="builder"/> に追記する。空行はインデントなしで出力する。
@@ -365,27 +346,6 @@ public sealed partial class FLinqIncrementalGenerator {
             builder.Append(indent);
             builder.AppendLine(line);
         }
-    }
-
-    /// <summary>
-    /// 文字列から空白のみの行を除去して返す。
-    /// データベーススキーマの生成ソース出力でコンパクト化のために使う。
-    /// </summary>
-    private static string 空行除去(string source) {
-        var lines = source.Replace("\r\n","\n").Split('\n');
-        var builder = new StringBuilder(source.Length);
-        var firstWritten = true;
-        foreach(var line in lines) {
-            if(string.IsNullOrWhiteSpace(line)) {
-                continue;
-            }
-            if(!firstWritten) {
-                builder.Append('\n');
-            }
-            builder.Append(line);
-            firstWritten=false;
-        }
-        return builder.ToString();
     }
 
     /// <summary>前後だけをトリミングする。literal値とcomment境界の改行をkey/本文の両方で保つ。</summary>

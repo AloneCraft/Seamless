@@ -47,8 +47,8 @@ internal class AggregateBy(int 番号,Enumerable source,FuncFragment keySelector
         $"global::System.Math.Min({sourceCountExpression},1024)";
 
     public override string StructMethod => $$"""
-        {{this.FuncSupport(keySelector,nameof(keySelector))}}
-        {{this.FuncSupport(func,nameof(func))}}
+        {{keySelector.SupportingMemberSources}}
+        {{func.SupportingMemberSources}}
         """;
     public override string GetEnumerableExpression =>
         $"global::Seamless.Linq.Enumerable.AggregateBy({source.GetEnumerableExpression}, {keySelector.DelegateConstructorArg??keySelector.RenderAsLambda()}, {seed}, {func.DelegateConstructorArg??func.RenderAsLambda()})";
@@ -59,7 +59,7 @@ internal class AggregateBy(int 番号,Enumerable source,FuncFragment keySelector
     public override string GetEnumeratorExpression =>
         RenderEnumeratorExpressionWithClosure(this.EnumeratorTypeName,new[] { keySelector,func },source.GetEnumeratorExpression);
     public override string GetEnumeratorPrimaryConstructorParameters =>
-        $"TEnum {this.e}{this.ClosurePrimaryCtorSuffix(keySelector,func)}";
+        $"TEnum {this.e}{this.ClosureParameterSuffix(keySelector,func)}";
     public override string GetEnumeratorFields => $$"""
         private global::Seamless.Linq.DictionarySlim<{{this.KeyType}},{{FuncReturnTypeName(func)}}> {{this.lookup}};
         private bool {{this.lookup}}Initialized;

@@ -151,12 +151,12 @@ internal class First_predicate(int 番号,Enumerable sourceFragment,FuncFragment
         method.Parameters.Length>0&&method.Parameters[0].Type.TypeKind==TypeKind.Delegate;
     private string PredicateFuncType => $"global::System.Func<{source.ElementType}, bool>";
     protected override Enumerable PrimarySource => source;
-    public override string StructMethod => this.FuncSupport(predicate,nameof(predicate));
+    public override string StructMethod => predicate.SupportingMemberSources;
     protected override string StructSources => source.GetEnumeratorStruct;
     public override string GetEnumeratorExpression =>
         RenderEnumeratorExpressionWithClosure(this.EnumeratorTypeName,new[] { predicate },source.GetEnumeratorExpression);
     public override string GetEnumeratorPrimaryConstructorParameters =>
-        $"TEnum {this.e}{this.ClosurePrimaryCtorSuffix(predicate)}";
+        $"TEnum {this.e}{this.ClosureParameterSuffix(predicate)}";
     protected override string ComputeExpression =>
         $"Compute(ref {this.e}{this.ClosureArgsSuffix(predicate)})";
     public override string GetEnumeratorConstructor =>
@@ -167,7 +167,7 @@ internal class First_predicate(int 番号,Enumerable sourceFragment,FuncFragment
             : this.RenderComputeInline(destVar,destType);
     protected override string ComputeMembers => $$"""
         {{AggressiveInliningAttribute}}
-        private static {{resultType}} Compute(ref TEnum source{{this.ClosureMethodParameterSuffix(predicate)}}){
+        private static {{resultType}} Compute(ref TEnum source{{this.ClosureParameterSuffix(predicate)}}){
             while(source.TryGetNext(out var __mn31)){
                 var {{this.item}} = __mn31;
                 bool {{this.temp}} = default!;

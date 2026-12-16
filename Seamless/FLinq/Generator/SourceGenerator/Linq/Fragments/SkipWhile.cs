@@ -44,7 +44,7 @@ internal class SkipWhile_predicate(int 番号,Enumerable source,FuncFragment pre
         !(method.Parameters.Length>0&&
           method.Parameters[0].Type is INamedTypeSymbol { TypeArguments.Length: 3 });
     protected override Enumerable PrimarySource => source;
-    public override string StructMethod => this.FuncSupport(predicate,nameof(predicate));
+    public override string StructMethod => predicate.SupportingMemberSources;
     public override string GetEnumerableExpression =>
         $"global::Seamless.Linq.Enumerable.SkipWhile({source.GetEnumerableExpression}, {predicate.DelegateConstructorArg??predicate.RenderAsLambda()})";
     public override string GetEnumeratorStruct => $$"""
@@ -54,7 +54,7 @@ internal class SkipWhile_predicate(int 番号,Enumerable source,FuncFragment pre
     public override string GetEnumeratorExpression =>
         RenderEnumeratorExpressionWithClosure(this.EnumeratorTypeName,new[] { predicate },source.GetEnumeratorExpression);
     public override string GetEnumeratorPrimaryConstructorParameters =>
-        $"TEnum {this.e}{this.ClosurePrimaryCtorSuffix(predicate)}";
+        $"TEnum {this.e}{this.ClosureParameterSuffix(predicate)}";
     public override string GetEnumeratorFields => "private bool skipping = true;";
     public override string GetTryGetNextBody {
         get {
@@ -213,7 +213,7 @@ internal class SkipWhile_indexPredicate(int 番号,Enumerable source,FuncFragmen
     public override string GetEnumeratorExpression =>
         RenderEnumeratorExpressionWithClosure(this.EnumeratorTypeName,new[] { predicate },source.GetEnumeratorExpression);
     public override string GetEnumeratorPrimaryConstructorParameters =>
-        $"TEnum {this.e}{this.ClosurePrimaryCtorSuffix(predicate)}";
+        $"TEnum {this.e}{this.ClosureParameterSuffix(predicate)}";
     public override string GetEnumeratorFields => $$"""
         private bool skipping = true;
         private int {{this.a}} = -1;

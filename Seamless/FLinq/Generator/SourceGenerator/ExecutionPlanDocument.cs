@@ -26,6 +26,7 @@ internal sealed record ExecutionPlanDocument(int SchemaVersion,string MethodKey,
     public bool StandaloneView{get;init;}
     public GeneratedExecutionCode? GeneratedCode{get;init;}
     public GeneratedExecutionCode? ProfiledGeneratedCode{get;init;}
+    public string? StageCodeJson{get;init;}
     public ExecutionPlanEdge[] Edges{get;init;}=Array.Empty<ExecutionPlanEdge>();
     public bool MetadataComplete{get;init;}=true;
     public int OmittedNodeCount{get;init;}
@@ -321,7 +322,7 @@ internal static class ExecutionPlanWriter{
         };
         var json=semantics.Serialize(document,out var captured);
         if(json is null){builder.AppendLine("    // Execution plan omitted: essential metadata exceeds the 2 MiB budget.");return;}
-        drafts.Add(new(json,captured!));
+        drafts.Add(new(json,captured!){EntryId=(planMethod.AssociatedSymbol??planMethod).GetDocumentationCommentId()});
         if(state.GeneratedFragments.Count==1&&seen.TryGetValue((state.GeneratedFragments[0],null),out var rootId)&&captured!.Nodes.Any(node=>node.Id==rootId)){profile=new(captured,rootId,profileStages);}
         var literal=Microsoft.CodeAnalysis.CSharp.SymbolDisplay.FormatLiteral(json,true);
         builder.AppendLine("    [global::Seamless.FLinq.ExecutionPlanAttribute(2,"+literal+")]");
@@ -379,7 +380,8 @@ internal static class ExecutionPlanWriter{
 
         private string Text(string value){
             if(value.Length<=TextLimit){return value;}
-            this.diagnostics.Add("Metadata.TextLimit=2048");return value.Substring(0,TextLimit-1)+"…";
+            this.diagnostics.Add("Metadata.TextLimit=2048");
+            return value.Substring(0,WholeCharacterLength(value,0,TextLimit-1))+"…";
         }
 
         private ExecutionPlanNode LimitNode(ExecutionPlanNode node){
@@ -537,5 +539,24 @@ internal static class ExecutionPlanWriter{
         }
     }
 
-    internal static string Hash(string value){using var hash=SHA256.Create();return BitConverter.ToString(hash.ComputeHash(Encoding.UTF8.GetBytes(value))).Replace("-","");}
+    // 表示の省略と UTF-8 への分割変換では、サロゲートペアの途中で切らない。
+    private static int WholeCharacterLength(string value,int start,int limit){
+        var count=Math.Min(limit,value.Length-start);
+        return start+count<value.Length&&char.IsSurrogatePair(value,start+count-1)?count-1:count;
+    }
+
+    internal static string Hash(string value){
+        const int chunk=4096;
+        using var hash=IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+        var buffer=ArrayPool<byte>.Shared.Rent(Encoding.UTF8.GetMaxByteCount(Math.Min(chunk,value.Length)));
+        try{
+            for(var start=0;start<value.Length;){
+                var count=WholeCharacterLength(value,start,chunk);
+                var bytes=Encoding.UTF8.GetBytes(value,start,count,buffer,0);
+                hash.AppendData(buffer,0,bytes);
+                start+=count;
+            }
+        }finally{ArrayPool<byte>.Shared.Return(buffer,clearArray:true);}
+        return BitConverter.ToString(hash.GetHashAndReset()).Replace("-","");
+    }
 }

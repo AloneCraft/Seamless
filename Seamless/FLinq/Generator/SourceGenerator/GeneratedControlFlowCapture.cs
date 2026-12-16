@@ -1,6 +1,5 @@
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
-using System.Security.Cryptography;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.FlowAnalysis;
 using Microsoft.CodeAnalysis.Operations;
@@ -36,12 +35,25 @@ internal static class GeneratedControlFlowCapture{
                 var sourceOperators=draft.Document.Nodes.Where(node=>node.Kind=="SourceOperator"&&node.Label=="Where"&&node.SourcePath is not null)
                     .ToDictionary(node=>ExecutionPlanWriter.ConditionMarker(node.SourcePath!,node.Start,node.Length),node=>node.Id,StringComparer.Ordinal);
                 var captured=Capture(method,model,tree,sourceOperators);
-                captured=captured with{PlanRanges=PlanRanges(method,model,draft.Document,captured)};
+                captured=captured with{PlanRanges=PlanRanges(method,model,draft.Document,captured),
+                    Expansion=captured.BodyText is null?null:CaptureSourceExpansion(method,model,draft.EntryId)};
+                string? stageCodeJson=null;
                 if(draft.StageTrace is {} stage&&captured.BodyText is {} bodyText){
                     var stageRanges=captured.PlanRanges.ToList();
                     bodyText=AppendFinalOperatorCode(root,method,model,draft.Document,bodyText,stageRanges);
-                    stages[stage.Json]=FLinqIncrementalGenerator.SerializeStageTrace(stage.Trace,stage.Original,stage.Logical,stage.Pipeline,
-                        bodyText,stage.Plan,stageRanges.ToArray(),stage.StageProfiles);
+                    var measuredStages=new Dictionary<string,string>(StringComparer.Ordinal);
+                    var stageContainer=(method.Parent as ClassDeclarationSyntax)?.Members.OfType<ClassDeclarationSyntax>()
+                        .SingleOrDefault(type=>type.Identifier.ValueText==method.Identifier.ValueText+"_Steps");
+                    if(stageContainer is not null){
+                        foreach(var entry in stageContainer.Members.OfType<MethodDeclarationSyntax>()){
+                            var entryName=entry.Identifier.ValueText;
+                            if(entryName is not ("MeasureOriginal" or "MeasureAfterLogicalOptimization" or "MeasureAfterPipelineOptimization" or "MeasureFinal")
+                                ||entry.Body is not{} body||body.Span.Length>BodyLimit){continue;}
+                            measuredStages.Add(entryName.Substring("Measure".Length),body.ToString());
+                        }
+                    }
+                    stageCodeJson=stages[stage.Json]=FLinqIncrementalGenerator.SerializeStageTrace(stage.Trace,stage.Original,stage.Logical,stage.Pipeline,
+                        bodyText,stage.Plan,stageRanges.ToArray(),stage.StageProfiles,measuredStages);
                 }
                 GeneratedExecutionCode? profiled=null;
                 if(draft.ProfiledMethodName is{} name){
@@ -54,10 +66,11 @@ internal static class GeneratedControlFlowCapture{
                     if(matches.Length==1){
                         var profileMethod=matches[0];
                         profiled=Capture(profileMethod,model,tree,sourceOperators);
-                        profiled=profiled with{PlanRanges=PlanRanges(profileMethod,model,draft.Document,profiled)};
+                        profiled=profiled with{PlanRanges=PlanRanges(profileMethod,model,draft.Document,profiled),
+                            Expansion=profiled.BodyText is null?null:CaptureSourceExpansion(profileMethod,model,draft.EntryId)};
                     }
                 }
-                var json=Serialize(draft.Document,captured,profiled);
+                var json=Serialize(draft.Document with{StageCodeJson=stageCodeJson},captured,profiled);
                 var expression=SyntaxFactory.LiteralExpression(SyntaxKind.StringLiteralExpression,SyntaxFactory.Literal(json));
                 var argument=attribute.ArgumentList.Arguments[1].WithExpression(expression);
                 replacements.Add(attribute,attribute.WithArgumentList(attribute.ArgumentList.WithArguments(attribute.ArgumentList.Arguments.Replace(attribute.ArgumentList.Arguments[1],argument))));
@@ -71,6 +84,53 @@ internal static class GeneratedControlFlowCapture{
             }
         }
         return root.ReplaceNodes(replacements.Keys,(original,_)=>replacements[original]).ToFullString();
+    }
+
+    private static GeneratedSourceExpansion CaptureSourceExpansion(MethodDeclarationSyntax entry,SemanticModel model,string? entryId){
+        var pending=new Queue<MemberDeclarationSyntax>();
+        var visited=new HashSet<(int Start,int Length)>();
+        var declarations=new List<string>();
+        var calls=new Dictionary<string,GeneratedSourceCall>(StringComparer.Ordinal);
+        var length=0;
+        pending.Enqueue(entry);
+        while(pending.Count>0){
+            var member=pending.Dequeue();
+            if(!visited.Add((member.SpanStart,member.Span.Length))){continue;}
+            // 計画 JSON を含む属性と段階実行入口を表示用の宣言へ持ち込まない。
+            var attributes=member.DescendantNodes().OfType<AttributeListSyntax>()
+                .Where(list=>list.Attributes.All(item=>item.Name.ToString().EndsWith(".ExecutionPlanAttribute",StringComparison.Ordinal))).ToArray();
+            var text=(attributes.Length==0?member:member.RemoveNodes(attributes,SyntaxRemoveOptions.KeepNoTrivia))!.ToString();
+            if(declarations.Count>=64||length+text.Length>BodyLimit*2){return new(entryId,declarations.ToArray(),calls.Values.ToArray(),false);}
+            declarations.Add(text);
+            length+=text.Length;
+            foreach(var name in member.DescendantNodes(node=>node is not AttributeListSyntax).OfType<SimpleNameSyntax>()){
+                var symbol=model.GetSymbolInfo(name).Symbol;
+                if(symbol is IAliasSymbol alias){symbol=alias.Target;}
+                if(symbol is IPropertySymbol property&&MemberBodyInlining.IsDatabaseQueryMember(property)){symbol=property.GetMethod;}
+                if(symbol is IMethodSymbol method){
+                    var target=(method.ReducedFrom??method).OriginalDefinition;
+                    if(MemberBodyInlining.IsDatabaseQueryMember(target)||
+                        target.AssociatedSymbol is{} associated&&MemberBodyInlining.IsDatabaseQueryMember(associated)){
+                        var methodKey=target.ToDisplayString();
+                        var id=(target.AssociatedSymbol??target).GetDocumentationCommentId()??methodKey;
+                        if(calls.Count>=128&&!calls.ContainsKey(id)){return new(entryId,declarations.ToArray(),calls.Values.ToArray(),false);}
+                        calls[id]=new(id,target.AssociatedSymbol?.Name??target.Name,methodKey);
+                    }
+                }
+                if(symbol is not (INamedTypeSymbol or IMethodSymbol or IPropertySymbol or IFieldSymbol)){continue;}
+                foreach(var reference in symbol.OriginalDefinition.DeclaringSyntaxReferences){
+                    if(reference.SyntaxTree!=entry.SyntaxTree||member.Span.Contains(reference.Span)||reference.Span.Contains(entry.Span)){continue;}
+                    var syntax=reference.GetSyntax();
+                    var declaration=syntax.AncestorsAndSelf().OfType<MemberDeclarationSyntax>()
+                        .FirstOrDefault(node=>node is BaseTypeDeclarationSyntax||node.Parent is TypeDeclarationSyntax);
+                    if(declaration is null){continue;}
+                    while(declaration.Parent is TypeDeclarationSyntax type&&type.Parent is TypeDeclarationSyntax&&
+                        !type.Span.Contains(entry.Span)){declaration=type;}
+                    pending.Enqueue(declaration);
+                }
+            }
+        }
+        return new(entryId,declarations.ToArray(),calls.Values.ToArray(),true);
     }
 
     private static string AppendFinalOperatorCode(SyntaxNode root,MethodDeclarationSyntax method,SemanticModel model,ExecutionPlanDocument plan,
@@ -308,7 +368,7 @@ internal static class GeneratedControlFlowCapture{
         if(method.Body is null){return Empty("Unknown",key,null,null,"GeneratedCode.BodyUnavailable");}
         var text=tree.GetText().ToString(method.Body.Span);
         if(text.Length>BodyLimit){return Empty("Limited",key,null,null,"GeneratedCode.BodyLimit=65536");}
-        var hash=Hash(text);
+        var hash=ExecutionPlanWriter.Hash(text);
         if(symbol is null||key is null){return Empty("Unknown",key,hash,text,"GeneratedCode.MethodSymbolUnavailable");}
         var errors=model.GetDiagnostics(method.Span).Where(item=>item.Severity==DiagnosticSeverity.Error).Take(127).Select(item=>"GeneratedCode.BindingError="+item.Id).Distinct().ToArray();
         if(errors.Length>0){return new("Unknown",key,hash,text,[],[],[],errors);}
@@ -323,7 +383,6 @@ internal static class GeneratedControlFlowCapture{
         catch(NotSupportedException){return Empty("Unknown",key,hash,text,"GeneratedCode.ControlFlowGraphUnsupported");}
     }
     private static GeneratedExecutionCode Empty(string status,string? key,string? hash,string? text,string diagnostic)=>new(status,key,hash,text,[],[],[],[diagnostic]);
-    private static string Hash(string text){using var hash=SHA256.Create();return BitConverter.ToString(hash.ComputeHash(Encoding.UTF8.GetBytes(text))).Replace("-","");}
     private static string Serialize(ExecutionPlanDocument plan,GeneratedExecutionCode code,GeneratedExecutionCode? profiled=null){
         var result=plan with{GeneratedCode=code,ProfiledGeneratedCode=profiled};
         if(code.Status!="Available"){result=result with{MetadataComplete=false};}
@@ -331,6 +390,9 @@ internal static class GeneratedControlFlowCapture{
         while(true){
             var json=NetStandardJson.Serialize(result);
             if(Encoding.UTF8.GetByteCount(json)<=ByteLimit){return json;}
+            if(result.ProfiledGeneratedCode is {Expansion:not null} measured){result=result with{ProfiledGeneratedCode=measured with{Expansion=null},MetadataComplete=false};continue;}
+            if(result.GeneratedCode is {Expansion:not null} generated){result=result with{GeneratedCode=generated with{Expansion=null},MetadataComplete=false};continue;}
+            if(result.StageCodeJson is not null){result=result with{StageCodeJson=null,MetadataComplete=false};continue;}
             if(result.ProfiledGeneratedCode?.BodyText is not null){result=result with{ProfiledGeneratedCode=Empty("Limited",null,null,null,"GeneratedCode.ProfiledMetadataByteLimit=2097152"),MetadataComplete=false};continue;}
             if(result.GeneratedCode?.BodyText is not null){result=result with{GeneratedCode=Empty("Limited",null,null,null,"GeneratedCode.MetadataByteLimit=2097152"),MetadataComplete=false};continue;}
             if(result.Nodes.Length>0){
@@ -338,7 +400,7 @@ internal static class GeneratedControlFlowCapture{
                 result=result with{Nodes=nodes.Select(node=>node with{Inputs=node.Inputs.Where(ids.Contains).ToArray()}).ToArray(),Edges=result.Edges.Where(edge=>ids.Contains(edge.From)&&ids.Contains(edge.To)).ToArray(),OmittedNodeCount=result.OmittedNodeCount+count,MetadataComplete=false};continue;
             }
             result=result with{Trace=result.Trace with{Events=[],LayerTerminations=[],Summary=result.Trace.Summary with{AppliedRuleNames=[]}}};
-            if(Encoding.UTF8.GetByteCount(NetStandardJson.Serialize(result))>ByteLimit){return NetStandardJson.Serialize(plan with{GeneratedCode=null});}
+            if(Encoding.UTF8.GetByteCount(NetStandardJson.Serialize(result))>ByteLimit){return NetStandardJson.Serialize(plan with{GeneratedCode=null,StageCodeJson=null});}
         }
     }
     private sealed class Collector(Microsoft.CodeAnalysis.Text.TextSpan span,SyntaxTree tree){

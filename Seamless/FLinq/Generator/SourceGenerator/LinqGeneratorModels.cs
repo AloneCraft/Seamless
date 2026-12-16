@@ -41,16 +41,6 @@ public sealed partial class FLinqIncrementalGenerator {
         miscellaneousOptions: SymbolDisplayMiscellaneousOptions.UseSpecialTypes);
     private static readonly ConditionalWeakTable<Compilation,System.Collections.Concurrent.ConcurrentDictionary<IMethodSymbol,ローカルメソッドLinq解析結果>> ローカルメソッドLinq解析キャッシュ = new();
 
-    // 匿名型の外部利用を検出して、内部ValueTupleへの変換を見送ったときの警告。
-    private static readonly DiagnosticDescriptor 匿名型警告Descriptor = new(
-        id: "FLINQ001",
-        title: "匿名型を使用する元の経路を維持します",
-        messageFormat: "'{0}' は元の経路を使用します。{1}",
-        category: "Tsavorite.Performance",
-        defaultSeverity: DiagnosticSeverity.Warning,
-        isEnabledByDefault: true,
-        description: "匿名型の公開された挙動や外部の比較契約を保持するため、内部ValueTupleへの変換を見送りました.");
-
     // LINQ インターセプト対象メソッドで展開に失敗し、生成コードが例外を throw する形になるとき発行する警告。
     // これにより「インターセプトはされたが展開できなかった」ことをコンパイル時に検出できる。
     // 警告が出ない = 全 LINQ 呼び出しがインライン展開されている ことを確認するために使う。
@@ -86,7 +76,7 @@ public sealed partial class FLinqIncrementalGenerator {
         category: "Tsavorite.Performance",
         defaultSeverity: DiagnosticSeverity.Error,
         isEnabledByDefault: true,
-        description: "ビューと関数は呼び出し側で展開します。展開できない呼び出しは、実行時に別の動きへ切り替えずにコンパイルエラーにします。");
+        description: "ビューと関数は呼び出し側で展開します。展開できない呼び出しはコンパイルエラーになります.");
     private static readonly DiagnosticDescriptor RegistryConsistencyDescriptor = new(
         id: "FLINQ006",
         title: "FLinq Operator Registry 不整合",
@@ -240,8 +230,5 @@ public sealed partial class FLinqIncrementalGenerator {
             return hc;
         }
     }
-    internal sealed class 型対象型(INamedTypeSymbol symbol,bool isPartial) {
-        public INamedTypeSymbol Symbol { get; } = symbol;
-        public bool IsPartial { get; } = isPartial;
-    }
+
 }

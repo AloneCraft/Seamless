@@ -41,12 +41,12 @@ internal abstract class MinMaxSelectorBase(int 番号,Enumerable source,FuncFrag
 
     private string SelectorFuncType => $"global::System.Func<{source.ElementType}, {FuncReturnTypeName(selector)}>";
     protected override Enumerable PrimarySource => source;
-    public override string StructMethod => this.FuncSupport(selector,nameof(selector));
+    public override string StructMethod => selector.SupportingMemberSources;
     protected override string StructSources => source.GetEnumeratorStruct;
     public override string GetEnumeratorExpression =>
         RenderEnumeratorExpressionWithClosure(this.EnumeratorTypeName,new[] { selector },source.GetEnumeratorExpression);
     public override string GetEnumeratorPrimaryConstructorParameters =>
-        $"TEnum {this.e}{this.ClosurePrimaryCtorSuffix(selector)}";
+        $"TEnum {this.e}{this.ClosureParameterSuffix(selector)}";
     protected override string ComputeExpression =>
         $"Compute(ref {this.e}{this.ClosureArgsSuffix(selector)})";
     public override string? RenderInlineComputation(string destVar,string destType) {
@@ -73,7 +73,7 @@ internal abstract class MinMaxSelectorBase(int 番号,Enumerable source,FuncFrag
     protected override string ComputeMembers => source.CanTryProvideSpan
         ? $$"""
             {{AggressiveInliningAttribute}}
-            private static {{resultType}} Compute(ref TEnum source{{this.ClosureMethodParameterSuffix(selector)}}){
+            private static {{resultType}} Compute(ref TEnum source{{this.ClosureParameterSuffix(selector)}}){
                 var comparer=global::System.Collections.Generic.Comparer<{{resultType}}>.Default;
                 {{resultType}} result=default!;
                 if(source.TryGetSpan(out var __span)){
@@ -106,7 +106,7 @@ internal abstract class MinMaxSelectorBase(int 番号,Enumerable source,FuncFrag
             """
         : $$"""
             {{AggressiveInliningAttribute}}
-            private static {{resultType}} Compute(ref TEnum source{{this.ClosureMethodParameterSuffix(selector)}}){
+            private static {{resultType}} Compute(ref TEnum source{{this.ClosureParameterSuffix(selector)}}){
                 var comparer=global::System.Collections.Generic.Comparer<{{resultType}}>.Default;
                 {{source.ElementType}} {{this.item}};
                 {{resultType}} result=default!;

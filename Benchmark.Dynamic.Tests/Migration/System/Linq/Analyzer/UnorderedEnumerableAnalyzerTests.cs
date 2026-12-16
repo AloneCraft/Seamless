@@ -16,6 +16,28 @@ namespace Test.System.Linq.Analyzer;
 [global::Seamless.FLinq.LinqIntercept(false)]
 public sealed class UnorderedEnumerableAnalyzerTests {
     [Fact]
+    public async Task NamedSourceFollowsParameterAcrossCallsAndLocalAssignments(){
+        var diagnostics=await Analyze("""
+            class C {
+                int Direct(Seamless.Collections.ISet<int> rows)=>global::System.Linq.Enumerable.First(predicate:x=>x>0,source:rows);
+                int ViaLocal(Seamless.Collections.ISet<int> rows){
+                    IEnumerable<int> values=[];
+                    values=global::System.Linq.Enumerable.Where(predicate:x=>x>0,source:rows);
+                    return values.Last();
+                }
+                int Ordered(Seamless.Collections.ISet<int> rows){
+                    IEnumerable<int> values=[];
+                    int result=values.First();
+                    values=rows;
+                    return result;
+                }
+            }
+            """);
+        Assert.Equal(2,diagnostics.Length);
+        Assert.All(diagnostics,diagnostic=>Assert.Equal("SEAMLINQ001",diagnostic.Id));
+    }
+
+    [Fact]
     public async Task DirectChainAndLocalAreRejected(){
         var diagnostics=await Analyze("""
             class C {
@@ -24,6 +46,26 @@ public sealed class UnorderedEnumerableAnalyzerTests {
             }
             """);
         Assert.Equal(2,diagnostics.Count(diagnostic=>diagnostic.Id=="SEAMLINQ001"));
+    }
+
+    [Fact]
+    public async Task FullRowTablePreservesUnorderedOriginAcrossSchemaProperty(){
+        var diagnostics=await Analyze("""
+            abstract class Schema {
+                protected abstract Seamless.Database.Table<int> Read();
+                public Seamless.Database.Table<int> Rows=>Read();
+                int FirstRow()=>Rows.First();
+                IEnumerable<int> Lost()=>Rows;
+                IEnumerable<int> Explicit()=>Rows.AsEnumerable();
+                void Change(){
+                    Rows.UpdateRange(global::System.Linq.Enumerable.Where(Rows,x=>x>0),x=>x+1);
+                    Rows.DeleteRange(global::System.Linq.Enumerable.Where(Rows,x=>x<0));
+                }
+            }
+            """);
+        Assert.Equal(2,diagnostics.Length);
+        Assert.Contains(diagnostics,item=>item.Id=="SEAMLINQ001"&&item.GetMessage().Contains("First"));
+        Assert.Contains(diagnostics,item=>item.Id=="SEAMLINQ002"&&item.GetMessage().Contains("Lost"));
     }
 
     [Fact]

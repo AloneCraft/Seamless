@@ -49,7 +49,6 @@ internal sealed class AlgebraicRewriter:CSharpSyntaxRewriter {
         if(this.TryReorderWhereBeforeOrder(node,out var reorderedWhere)) return reorderedWhere;
         if(this.TryFuseWherePredicate(node,out var fused)) return fused;
         if(this.TryRemoveRedundantPrependAppendBeforeTerminal(node,out var simplifiedPrependAppend)) return simplifiedPrependAppend;
-        if(this.TryRemoveRedundantDistinctBeforeMinMax(node,out var simplifiedMinMax)) return simplifiedMinMax;
         if(this.TryRemoveRedundantDistinctBeforeTerminal(node,out var simplifiedDistinct)) return simplifiedDistinct;
         if(this.TryRemoveDoubleReverse(node,out var singleRev)) return singleRev;
         if(this.TryFuseConsecutiveTake(node,out var singleTake)) return singleTake;
@@ -109,43 +108,6 @@ internal sealed class AlgebraicRewriter:CSharpSyntaxRewriter {
         if(oArgs.Count!=1||!TryGetSingleParamLambda(oArgs[0],out _)) return false;   // keySelector のみ・index 無し
         result=OptimizationStageGraphs.MarkFused(CreateCall(orderSource,descending ? "MaxBy" : "MinBy",oArgs[0].Expression),
             orderInv,node,"Algebraic.OrderByFirstFusion");
-        return true;
-    }
-    // 非空保証のあるソースに対する Union/UnionBy の First/FirstOrDefault を簡約。
-    // first.Union(second).First() / first.UnionBy(second,...).First() において、
-    // first が非空（Prepend/Append/DefaultIfEmpty 等を含む）であれば、first の先頭要素は必ず重複せず出力され、
-    // second は一切参照されないため first.First() と等価。
-    private bool TryFuseNonEmptyUnionFirst(InvocationExpressionSyntax node,out SyntaxNode result){
-        result=null!;
-        if(!this.TryGetEnumerableExtensionCall(node,out var fName,out var firstReceiver,out var firstArgs)){
-            return false;
-        }else{
-        }
-        if(firstArgs.Count!=0){
-            return false;
-        }else{
-        }
-        if(fName!="First"&&fName!="FirstOrDefault"){
-            return false;
-        }else{
-        }
-        if(Strip(firstReceiver) is not InvocationExpressionSyntax unionInv){
-            return false;
-        }else{
-        }
-        if(!this.TryGetEnumerableExtensionCall(unionInv,out var uName,out var unionSource,out _)){
-            return false;
-        }else{
-        }
-        if(uName!="Union"&&uName!="UnionBy"){
-            return false;
-        }else{
-        }
-        if(!this.IsGuaranteedNonEmpty(unionSource)){
-            return false;
-        }else{
-        }
-        result=CreateCall(unionSource,fName);
         return true;
     }
     // 非空保証のあるソースに対する Prepend(x).Last() / Append(x).First() を簡約。
@@ -340,297 +302,20 @@ internal sealed class AlgebraicRewriter:CSharpSyntaxRewriter {
         }
         return false;
     }
-    // src.Distinct().Union(second) -> src.Union(second)
-    // src.DistinctBy(k).UnionBy(second, k) -> src.UnionBy(second, k)
-    // （Union/UnionBy 自体が内部で Set を構築して重複排除するため、第1引数の事前 Distinct は冗長）
-    private bool TryRemoveRedundantDistinctBeforeUnion(InvocationExpressionSyntax node,out SyntaxNode result){
-        result=null!;
-        if(!this.TryGetEnumerableExtensionCall(node,out var unionName,out var unionReceiver,out var unionArgs)){
-            return false;
-        }else{
-        }
-        if(unionName is not ("Union" or "UnionBy")){
-            return false;
-        }else{
-        }
-        if(Strip(unionReceiver) is not InvocationExpressionSyntax distinctInv){
-            return false;
-        }else{
-        }
-        if(!this.TryGetEnumerableExtensionCall(distinctInv,out var distinctName,out var distinctSource,out var distinctArgs)){
-            return false;
-        }else{
-        }
-        if(unionName=="Union"&&distinctName=="Distinct"){
-            if(distinctArgs.Count==0&&unionArgs.Count==1){
-                result=CreateCallWithArgumentList(distinctSource,unionName,node.ArgumentList);
-                return true;
-            }else{
-            }
-        }else if(unionName=="UnionBy"&&distinctName=="DistinctBy"){
-            if(distinctArgs.Count==1&&unionArgs.Count==2){
-                if(distinctArgs[0].Expression.ToString()==unionArgs[1].Expression.ToString()){
-                    result=CreateCallWithArgumentList(distinctSource,unionName,node.ArgumentList);
-                    return true;
-                }else{
-                }
-            }else{
-            }
-        }else{
-        }
-        return false;
-    }
-    // src.Distinct().Min() -> src.Min()
-    // src.Distinct().Max() -> src.Max()
-    // src.DistinctBy(k).MinBy(k) -> src.MinBy(k)
-    // src.DistinctBy(k).MaxBy(k) -> src.MaxBy(k)
-    private bool TryRemoveRedundantDistinctBeforeMinMax(InvocationExpressionSyntax node,out SyntaxNode result){
-        result=null!;
-        if(!this.TryGetEnumerableExtensionCall(node,out var terminalName,out var terminalReceiver,out var terminalArgs)){
-            return false;
-        }else{
-        }
-        if(terminalName is not ("Min" or "Max" or "MinBy" or "MaxBy")){
-            return false;
-        }else{
-        }
-        if(Strip(terminalReceiver) is not InvocationExpressionSyntax distinctInv){
-            return false;
-        }else{
-        }
-        if(!this.TryGetEnumerableExtensionCall(distinctInv,out var distinctName,out var distinctSource,out var distinctArgs)){
-            return false;
-        }else{
-        }
-        if((terminalName is "Min" or "Max")&&distinctName=="Distinct"){
-            if(distinctArgs.Count==0&&terminalArgs.Count==0){
-                result=CreateCallWithArgumentList(OptimizationStageGraphs.MarkRemoved(distinctSource,distinctInv,"Algebraic.RedundantDistinctRemoval"),terminalName,node.ArgumentList);
-                return true;
-            }else{
-            }
-        }else if((terminalName is "MinBy" or "MaxBy")&&distinctName=="DistinctBy"){
-            if(distinctArgs.Count==1&&terminalArgs.Count==1){
-                if(distinctArgs[0].Expression.ToString()==terminalArgs[0].Expression.ToString()){
-                    result=CreateCallWithArgumentList(OptimizationStageGraphs.MarkRemoved(distinctSource,distinctInv,"Algebraic.RedundantDistinctRemoval"),terminalName,node.ArgumentList);
-                    return true;
-                }else{
-                }
-            }else{
-            }
-        }else{
-        }
-        return false;
-    }
-    // src.Distinct().First() -> src.First()
-    // src.Distinct().FirstOrDefault() -> src.FirstOrDefault()
-    // src.DistinctBy(k).First() -> src.First()
-    // src.DistinctBy(k).FirstOrDefault() -> src.FirstOrDefault()
-    // src.Distinct().Any() -> src.Any()
-    // src.DistinctBy(k).Any() -> src.Any()
-    // src.Distinct().Contains(x) -> src.Contains(x)
+    // キー選択子、比較子、述語の評価を消さない。配列と組み込み型なら先頭と値の有無を直接調べられる。
     private bool TryRemoveRedundantDistinctBeforeTerminal(InvocationExpressionSyntax node,out SyntaxNode result){
         result=null!;
-        if(!this.TryGetEnumerableExtensionCall(node,out var terminalName,out var terminalReceiver,out var terminalArgs)){
+        if(!this.TryGetEnumerableExtensionCall(node,out var terminal,out var receiver,out var args)
+            ||terminal is not ("First" or "FirstOrDefault" or "Any" or "Contains" or "Min" or "Max")
+            ||args.Count!=(terminal=="Contains"?1:0)
+            ||Strip(receiver) is not InvocationExpressionSyntax distinct
+            ||!this.TryGetEnumerableExtensionCall(distinct,out var name,out var source,out var distinctArgs)
+            ||name!="Distinct"||distinctArgs.Count!=0
+            ||!PipelineBuilder.HasBuiltInArrayEquality(this.model.GetTypeInfo(source).Type)){
             return false;
-        }else{
         }
-        if(terminalName is not ("First" or "FirstOrDefault" or "Any" or "Contains")){
-            return false;
-        }else{
-        }
-        if(Strip(terminalReceiver) is not InvocationExpressionSyntax distinctInv){
-            return false;
-        }else{
-        }
-        if(!this.TryGetEnumerableExtensionCall(distinctInv,out var distinctName,out var distinctSource,out var distinctArgs)){
-            return false;
-        }else{
-        }
-        if(distinctName=="Distinct"&&distinctArgs.Count==0){
-            if(terminalName is "First" or "FirstOrDefault"&&terminalArgs.Count==0){
-                result=CreateCall(OptimizationStageGraphs.MarkRemoved(distinctSource,distinctInv,"Algebraic.RedundantDistinctRemoval"),terminalName);
-                return true;
-            }else if(terminalName=="Any"){
-                result=CreateCallWithArgumentList(OptimizationStageGraphs.MarkRemoved(distinctSource,distinctInv,"Algebraic.RedundantDistinctRemoval"),"Any",node.ArgumentList);
-                return true;
-            }else if(terminalName=="Contains"&&terminalArgs.Count==1){
-                result=CreateCallWithArgumentList(OptimizationStageGraphs.MarkRemoved(distinctSource,distinctInv,"Algebraic.RedundantDistinctRemoval"),"Contains",node.ArgumentList);
-                return true;
-            }else{
-            }
-        }else if(distinctName=="DistinctBy"){
-            if(terminalName is "First" or "FirstOrDefault"&&terminalArgs.Count==0){
-                result=CreateCall(OptimizationStageGraphs.MarkRemoved(distinctSource,distinctInv,"Algebraic.RedundantDistinctRemoval"),terminalName);
-                return true;
-            }else if(terminalName=="Any"&&terminalArgs.Count==0){
-                result=CreateCall(OptimizationStageGraphs.MarkRemoved(distinctSource,distinctInv,"Algebraic.RedundantDistinctRemoval"),"Any");
-                return true;
-            }else{
-            }
-        }else{
-        }
-        return false;
-    }
-    // src.Union(second).Any() -> src.Concat(second).Any()
-    // src.Union(second).First() -> src.Concat(second).First()
-    // src.Union(second).FirstOrDefault() -> src.Concat(second).FirstOrDefault()
-    // src.Union(second).Contains(x) -> src.Concat(second).Contains(x)
-    // src.UnionBy(second, k).Any() -> src.Concat(second).Any()
-    private bool TryDowngradeUnionToConcatBeforeTerminal(InvocationExpressionSyntax node,out SyntaxNode result){
-        result=null!;
-        if(!this.TryGetEnumerableExtensionCall(node,out var terminalName,out var terminalReceiver,out var terminalArgs)){
-            return false;
-        }else{
-        }
-        if(terminalName is not ("First" or "FirstOrDefault" or "Any" or "Contains")){
-            return false;
-        }else{
-        }
-        if(Strip(terminalReceiver) is not InvocationExpressionSyntax unionInv){
-            return false;
-        }else{
-        }
-        if(!this.TryGetEnumerableExtensionCall(unionInv,out var unionName,out var unionSource,out var unionArgs)){
-            return false;
-        }else{
-        }
-        if(unionName=="Union"&&unionArgs.Count==1){
-            if(terminalName is "First" or "FirstOrDefault"&&terminalArgs.Count==0){
-                var concatCall=CreateCall(unionSource,"Concat",unionArgs[0].Expression);
-                result=CreateCall(concatCall,terminalName);
-                return true;
-            }else if(terminalName=="Any"&&terminalArgs.Count==0){
-                var concatCall=CreateCall(unionSource,"Concat",unionArgs[0].Expression);
-                result=CreateCall(concatCall,"Any");
-                return true;
-            }else if(terminalName=="Contains"&&terminalArgs.Count==1){
-                var concatCall=CreateCall(unionSource,"Concat",unionArgs[0].Expression);
-                result=CreateCallWithArgumentList(concatCall,"Contains",node.ArgumentList);
-                return true;
-            }else{
-            }
-        }else if(unionName=="UnionBy"&&unionArgs.Count==2){
-            if(terminalName=="Any"&&terminalArgs.Count==0){
-                var concatCall=CreateCall(unionSource,"Concat",unionArgs[0].Expression);
-                result=CreateCall(concatCall,"Any");
-                return true;
-            }else{
-            }
-        }else{
-        }
-        return false;
-    }
-    // src.Except(s1).Except(s2) -> src.Except(s1.Concat(s2))
-    // src.ExceptBy(s1, k).ExceptBy(s2, k) -> src.ExceptBy(s1.Concat(s2), k)
-    private bool TryFuseConsecutiveExcept(InvocationExpressionSyntax node,out SyntaxNode result){
-        result=null!;
-        if(!this.TryGetEnumerableExtensionCall(node,out var outerName,out var outerReceiver,out var outerArgs)){
-            return false;
-        }else{
-        }
-        if(outerName is not ("Except" or "ExceptBy")){
-            return false;
-        }else{
-        }
-        if(Strip(outerReceiver) is not InvocationExpressionSyntax innerInv){
-            return false;
-        }else{
-        }
-        if(!this.TryGetEnumerableExtensionCall(innerInv,out var innerName,out var innerSource,out var innerArgs)){
-            return false;
-        }else{
-        }
-        if(outerName=="Except"&&innerName=="Except"){
-            if(outerArgs.Count==1&&innerArgs.Count==1){
-                var concatSecond=SyntaxFactory.InvocationExpression(
-                    SyntaxFactory.MemberAccessExpression(
-                        SyntaxKind.SimpleMemberAccessExpression,
-                        Parenthesize(innerArgs[0].Expression),
-                        SyntaxFactory.IdentifierName("Concat")),
-                    SyntaxFactory.ArgumentList(SyntaxFactory.SingletonSeparatedList(outerArgs[0])));
-                var newArgs=SyntaxFactory.ArgumentList(SyntaxFactory.SingletonSeparatedList(SyntaxFactory.Argument(concatSecond)));
-                result=CreateCallWithArgumentList(innerSource,"Except",newArgs);
-                return true;
-            }else{
-            }
-        }else if(outerName=="ExceptBy"&&innerName=="ExceptBy"){
-            if(outerArgs.Count==2&&innerArgs.Count==2){
-                if(outerArgs[1].Expression.ToString()==innerArgs[1].Expression.ToString()){
-                    var concatSecond=SyntaxFactory.InvocationExpression(
-                        SyntaxFactory.MemberAccessExpression(
-                            SyntaxKind.SimpleMemberAccessExpression,
-                            Parenthesize(innerArgs[0].Expression),
-                            SyntaxFactory.IdentifierName("Concat")),
-                        SyntaxFactory.ArgumentList(SyntaxFactory.SingletonSeparatedList(outerArgs[0])));
-                    var newArgs=SyntaxFactory.ArgumentList(
-                        SyntaxFactory.SeparatedList(new[]{
-                            SyntaxFactory.Argument(concatSecond),
-                            outerArgs[1]
-                        }));
-                    result=CreateCallWithArgumentList(innerSource,"ExceptBy",newArgs);
-                    return true;
-                }else{
-                }
-            }else{
-            }
-        }else{
-        }
-        return false;
-    }
-    private bool TryFuseConsecutiveUnion(InvocationExpressionSyntax node,out SyntaxNode result){
-        result=null!;
-        if(!this.TryGetEnumerableExtensionCall(node,out var outerName,out var outerReceiver,out var outerArgs)){
-            return false;
-        }else{
-        }
-        if(outerName is not ("Union" or "UnionBy")){
-            return false;
-        }else{
-        }
-        if(Strip(outerReceiver) is not InvocationExpressionSyntax innerInv){
-            return false;
-        }else{
-        }
-        if(!this.TryGetEnumerableExtensionCall(innerInv,out var innerName,out var innerSource,out var innerArgs)){
-            return false;
-        }else{
-        }
-        if(outerName=="Union"&&innerName=="Union"){
-            if(outerArgs.Count==1&&innerArgs.Count==1){
-                var concatSecond=SyntaxFactory.InvocationExpression(
-                    SyntaxFactory.MemberAccessExpression(
-                        SyntaxKind.SimpleMemberAccessExpression,
-                        Parenthesize(innerArgs[0].Expression),
-                        SyntaxFactory.IdentifierName("Concat")),
-                    SyntaxFactory.ArgumentList(SyntaxFactory.SingletonSeparatedList(outerArgs[0])));
-                var newArgs=SyntaxFactory.ArgumentList(SyntaxFactory.SingletonSeparatedList(SyntaxFactory.Argument(concatSecond)));
-                result=CreateCallWithArgumentList(innerSource,"Union",newArgs);
-                return true;
-            }else{
-            }
-        }else if(outerName=="UnionBy"&&innerName=="UnionBy"){
-            if(outerArgs.Count==2&&innerArgs.Count==2){
-                if(outerArgs[1].Expression.ToString()==innerArgs[1].Expression.ToString()){
-                    var concatSecond=SyntaxFactory.InvocationExpression(
-                        SyntaxFactory.MemberAccessExpression(
-                            SyntaxKind.SimpleMemberAccessExpression,
-                            Parenthesize(innerArgs[0].Expression),
-                            SyntaxFactory.IdentifierName("Concat")),
-                        SyntaxFactory.ArgumentList(SyntaxFactory.SingletonSeparatedList(outerArgs[0])));
-                    var newArgs=SyntaxFactory.ArgumentList(
-                        SyntaxFactory.SeparatedList(new[]{
-                            SyntaxFactory.Argument(concatSecond),
-                            outerArgs[1]
-                        }));
-                    result=CreateCallWithArgumentList(innerSource,"UnionBy",newArgs);
-                    return true;
-                }else{
-                }
-            }else{
-            }
-        }else{
-        }
-        return false;
+        result=CreateCallWithArgumentList(OptimizationStageGraphs.MarkRemoved(source,distinct,"Algebraic.RedundantDistinctRemoval"),terminal,node.ArgumentList);
+        return true;
     }
     // src.Reverse().Reverse() -> src。二重反転を除去して恒等展開。
     private bool TryRemoveDoubleReverse(InvocationExpressionSyntax node,out SyntaxNode result){
@@ -1633,9 +1318,6 @@ internal sealed class AlgebraicRewriter:CSharpSyntaxRewriter {
                 return false;
         }
     }
-    // Max(0,left) と Max(0,right) の和を、int.MaxValue で頭打ちにして返す式。left を先に評価する。
-    private static ExpressionSyntax CreateSaturatingCountSum(ExpressionSyntax left,ExpressionSyntax right) =>
-        SyntaxFactory.ParseExpression($"(int)global::System.Math.Min((long)global::System.Math.Max(0,{left.ToString()})+global::System.Math.Max(0,{right.ToString()}),int.MaxValue)");
 
     private static InvocationExpressionSyntax CreateCall(ExpressionSyntax receiver,string method,params ExpressionSyntax[] args) {
         var ma = SyntaxFactory.MemberAccessExpression(SyntaxKind.SimpleMemberAccessExpression,Parenthesize(receiver),SyntaxFactory.IdentifierName(method));

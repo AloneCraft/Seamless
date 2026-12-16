@@ -487,7 +487,7 @@ internal abstract class SetByBase(int 番号,Enumerable source,Enumerable second
 
     protected override Enumerable PrimarySource => source;
     private string Comparer => ComparerExpressionSupport.RenderEqualityComparer(comparer,FuncReturnTypeName(keySelector));
-    public override string StructMethod => this.FuncSupport(keySelector,nameof(keySelector));
+    public override string StructMethod => keySelector.SupportingMemberSources;
     protected override string StructTypeParameters => this.StructTypeParametersWithOuter("TEnum1","TEnum2");
     protected override string StructTypeConstraints =>
         $"where TEnum1:struct,global::Seamless.Linq.IValueEnumerator<{source.ElementType}>\n    where TEnum2:struct,global::Seamless.Linq.IValueEnumerator<{second.ElementType}>";
@@ -498,7 +498,7 @@ internal abstract class SetByBase(int 番号,Enumerable source,Enumerable second
         {{base.GetEnumeratorStruct}}
         """;
     public override string GetEnumeratorExpression => RenderEnumeratorExpressionWithClosure(this.EnumeratorTypeName,new[] { keySelector },source.GetEnumeratorExpression,second.GetEnumeratorExpression,this.Comparer);
-    public override string GetEnumeratorPrimaryConstructorParameters => $"TEnum1 source,TEnum2 second,global::System.Collections.Generic.IEqualityComparer<{FuncReturnTypeName(keySelector)}>? comparer{this.ClosurePrimaryCtorSuffix(keySelector)}";
+    public override string GetEnumeratorPrimaryConstructorParameters => $"TEnum1 source,TEnum2 second,global::System.Collections.Generic.IEqualityComparer<{FuncReturnTypeName(keySelector)}>? comparer{this.ClosureParameterSuffix(keySelector)}";
     public override string GetEnumeratorFields => $$"""
         private readonly global::Seamless.Linq.HashSetSlim<{{FuncReturnTypeName(keySelector)}}> {{this.lookup}};
         private byte {{this.state}};

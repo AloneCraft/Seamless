@@ -4,6 +4,108 @@ namespace Test.SourceGenerator;
 
 [LinqIntercept(false)]
 public sealed class PipelineEnumerable{
+    [Fact]
+    public void ContainsEvaluatesArgumentsOnceBeforeScanning(){
+        const string source="""
+            using System;
+            using System.Collections.Generic;
+            using System.Linq;
+            using Seamless.FLinq;
+            namespace Sample;
+            public sealed class Probe{
+                public static string Trace="";
+                public static int Key(){Trace+="K";return 6;}
+                public static IEqualityComparer<int> Cmp(){Trace+="C";return null;}
+                public static int[] Second(){Trace+="S";return new[]{6,1};}
+                public static bool ArraySet(int[] first,int[] second)=>Match(first,second);
+                [LinqIntercept(true)] private static bool Match(int[] first,int[] second)=>first.Union(second).Contains(Key());
+                public static string Run(int[] d){
+                    Trace="";
+                    var result=new[]{Filter(d),Append(d),Zip(d),Union(d),Swapped(d),ArraySearch(d)};
+                    return Trace+"|"+string.Join(",",result);
+                }
+                [LinqIntercept(true)] private static bool Filter(int[] d)=>d.Where(x=>x>0).Contains(Key(),Cmp());
+                [LinqIntercept(true)] private static bool Append(int[] d)=>d.Append(6).Contains(Key(),Cmp());
+                [LinqIntercept(true)] private static bool Zip(int[] d)=>d.Zip(d,(a,b)=>a+b).Contains(Key());
+                [LinqIntercept(true)] private static bool Union(int[] d)=>d.UnionBy(Second(),x=>x%3).Contains(Key(),Cmp());
+                [LinqIntercept(true)] private static bool Swapped(int[] d)=>d.Where(x=>x>0).Contains(comparer:Cmp(),value:Key());
+                [LinqIntercept(true)] private static bool ArraySearch(int[] d)=>d.Contains(comparer:Cmp(),value:Key());
+            }
+            """;
+        var (compilation,_)=ExecutableGeneration.Generate(source,"ContainsEvaluationProbe",7);
+        ExecutableGeneration.Run(compilation,"Sample.Probe",probe=>{
+            var run=probe.GetMethod("Run")!;
+            var match=probe.GetMethod("ArraySet")!.CreateDelegate<Func<int[],int[],bool>>();
+            var trace=probe.GetField("Trace")!;
+            Assert.Equal("first",Assert.Throws<ArgumentNullException>(()=>match(null!,[])).ParamName);
+            Assert.Equal("second",Assert.Throws<ArgumentNullException>(()=>match([6],null!)).ParamName);
+            Assert.Equal("",trace.GetValue(null));
+            Assert.True(match([6],[1]));
+            Assert.True(match([1,1],[6,6]));
+            Assert.False(match([],[]));
+            Assert.Equal("KKK",trace.GetValue(null));
+            foreach(var data in new int[][]{[],[1],[6,2],[1,2,6],[1,2,3],[-1,0]}){
+                var expected=new[]{
+                    data.Where(x=>x>0).Contains(6),data.Append(6).Contains(6),
+                    data.Zip(data,(a,b)=>a+b).Contains(6),data.UnionBy(new[]{6,1},x=>x%3).Contains(6),
+                    data.Where(x=>x>0).Contains(6),data.Contains(6),
+                };
+                Assert.Equal("KCKCKSKCCKCK|"+string.Join(",",expected),run.Invoke(null,[data]));
+            }
+            return true;
+        });
+    }
+
+    [Fact]
+    public void ScalarTerminalsPreserveKeyEvaluationAndProjection(){
+        const string source="""
+            using System.Linq;
+            using Seamless.FLinq;
+            namespace Sample;
+            public sealed class Probe{
+                private static int calls;
+                private static System.Collections.Generic.IComparer<int> CreateComparer(){calls++;return null;}
+                public static int Compare(int[] d)=>CompareCore(d);
+                [LinqIntercept(true)] private static int CompareCore(int[] d){
+                    calls=0;
+                    var first=d.Where(x=>x>=0).OrderBy(x=>x,CreateComparer()).Select(x=>x+10).FirstOrDefault();
+                    return first+calls*100;
+                }
+                public static bool Contains(int[] d)=>ContainsCore(d);
+                public static int First(int[] d)=>FirstCore(d);
+                public static bool Any(int[] d)=>AnyCore(d);
+                public static string Project(int[] d)=>ProjectCore(d);
+                public static int Float(int[] d)=>FloatCore(d);
+                public static int Divide(int[] d)=>DivideCore(d);
+                [LinqIntercept(true)] private static bool ContainsCore(int[] d)=>d.DistinctBy(x=>x&1).Contains(3);
+                [LinqIntercept(true)] private static int FirstCore(int[] d)=>d.DistinctBy(x=>10/x).FirstOrDefault();
+                [LinqIntercept(true)] private static bool AnyCore(int[] d)=>d.DistinctBy(x=>10/x).Any();
+                [LinqIntercept(true)] private static string ProjectCore(int[] d)=>d.OrderBy(x=>x&1).Select(x=>x.ToString()).FirstOrDefault();
+                [LinqIntercept(true)] private static int FloatCore(int[] d)=>d.Where(x=>x>=0).OrderBy(x=>x==3?double.NaN:(double)x).Select(x=>x+10).FirstOrDefault();
+                [LinqIntercept(true)] private static int DivideCore(int[] d)=>d.Where(x=>x>=0).OrderBy(x=>(10/x)&1).Select(x=>x+10).FirstOrDefault();
+            }
+            """;
+        var (compilation,_)=ExecutableGeneration.Generate(source,"ScalarKeysProbe",7);
+        ExecutableGeneration.Run(compilation,"Sample.Probe",probe=>{
+            object? Run(string name,params int[] values)=>probe.GetMethod(name)!.Invoke(null,[values]);
+            Assert.Equal(100,Run("Compare"));
+            Assert.Equal(111,Run("Compare",2,1,3,4));
+            Assert.Equal(false,Run("Contains",1,3));
+            Assert.Equal(true,Run("Contains",3,1));
+            Assert.Equal(false,Run("Any"));
+            Assert.Equal(1,Run("First",1,0));
+            Assert.Equal(true,Run("Any",1,0));
+            Assert.Null(Run("Project"));
+            Assert.Equal("2",Run("Project",1,2,4));
+            Assert.Equal(13,Run("Float",1,3));
+            foreach(var name in new[]{"First","Any","Divide"}){
+                var failure=Assert.Throws<global::System.Reflection.TargetInvocationException>(()=>Run(name,name=="Divide"?[1,0]:[0,1]));
+                Assert.IsType<DivideByZeroException>(failure.InnerException);
+            }
+            return true;
+        });
+    }
+
     private const string Source="""
         using System;
         using System.Collections.Generic;

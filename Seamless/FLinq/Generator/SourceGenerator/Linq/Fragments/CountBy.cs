@@ -40,7 +40,7 @@ internal class CountBy(int 番号,Enumerable source,FuncFragment keySelector):En
     private string KeySelectorFuncType => $"global::System.Func<{source.ElementType}, {FuncReturnTypeName(keySelector)}>";
     protected override Enumerable PrimarySource => source;
     private static string CapacityExpression(string sourceCountExpression) => sourceCountExpression;
-    public override string StructMethod => this.FuncSupport(keySelector,nameof(keySelector));
+    public override string StructMethod => keySelector.SupportingMemberSources;
     public override string GetEnumerableExpression =>
         $"global::Seamless.Linq.Enumerable.CountBy({source.GetEnumerableExpression}, {keySelector.DelegateConstructorArg??keySelector.RenderAsLambda()})";
     public override string GetEnumeratorStruct => $$"""
@@ -50,7 +50,7 @@ internal class CountBy(int 番号,Enumerable source,FuncFragment keySelector):En
     public override string GetEnumeratorExpression =>
         RenderEnumeratorExpressionWithClosure(this.EnumeratorTypeName,new[] { keySelector },source.GetEnumeratorExpression);
     public override string GetEnumeratorPrimaryConstructorParameters =>
-        $"TEnum {this.e}{this.ClosurePrimaryCtorSuffix(keySelector)}";
+        $"TEnum {this.e}{this.ClosureParameterSuffix(keySelector)}";
     public override string GetEnumeratorFields => this.UsesPooledIntMap ? this.PooledIntMapFields : $$"""
         private global::System.Collections.Generic.Dictionary<{{FuncReturnTypeName(keySelector)}}, int>? {{this.lookup}};
         private global::System.Collections.Generic.Dictionary<{{FuncReturnTypeName(keySelector)}}, int>.Enumerator {{this.innerEnumerator}};

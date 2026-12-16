@@ -411,8 +411,10 @@ def standard_view_regression(roster, report):
 
 
 def query_test_regression(trx, receipt):
-    task = load(receipt).get("Task") or {}
-    evidence = {"executionId": task.get("id"), "runOutcome": task.get("status"), "receipt": str(receipt)}
+    terminal = load(receipt)
+    task = terminal.get("Task") or {}
+    evidence = {"executionId": task.get("id"), "runOutcome": task.get("status"), "receipt": str(receipt),
+                "terminalOutcome": terminal.get("Outcome"), "exitCode": task.get("exitCode")}
     if not trx.is_file():
         return {**evidence, "status": "missing", "expectedTrx": str(trx)}
     data = trx.read_bytes()
@@ -423,20 +425,30 @@ def query_test_regression(trx, receipt):
         raise ValueError(f"The query test result has no counters: {trx}")
     values = {key:int(value) for key,value in counters.attrib.items()}
     tests = tree.findall("./{*}Results/{*}UnitTestResult")
-    sample_views = [
-        item.get("outcome") for item in tests
-        if (item.get("testName") or "").endswith(".ImportedViewsMatchSqlServer")
-    ]
-    failed = (result.get("outcome") not in ("Completed", "Passed")
+    sample_views = []
+    failures = []
+    passed = 0
+    for item in tests:
+        name = item.get("testName") or ""
+        outcome = item.get("outcome")
+        if name.endswith(".ImportedViewsMatchSqlServer"):
+            sample_views.append(outcome)
+        if outcome == "Passed":
+            passed += 1
+        elif outcome != "NotExecuted":
+            failures.append(name)
+    failed = (terminal.get("Outcome") != "Passed" or task.get("status") != "Passed"
+              or type(task.get("exitCode")) is not int or task["exitCode"] != 0
+              or failures or result.get("outcome") not in ("Completed", "Passed")
               or any(values.get(field,0) for field in ("failed","error","timeout","aborted")))
-    complete = (values.get("passed",0)>0 and values.get("executed",0)==values.get("passed",0)
-                and sample_views==["Passed"])
+    complete = (sample_views == ["Passed"] and passed == len(tests) == values.get("total", len(tests))
+                and passed == values.get("passed") == values.get("executed"))
     return {
         **evidence, "status": "failed" if failed else "passed" if complete else "incomplete",
         "trx": str(trx), "trxSha256": hashlib.sha256(data).hexdigest(),
         "trxOutcome": result.get("outcome"), "counters": values,
         "standardViewRegression": sample_views,
-        "failedTests": sorted(item.get("testName") or "" for item in tests if item.get("outcome")=="Failed"),
+        "failedTests": sorted(failures),
     }
 
 

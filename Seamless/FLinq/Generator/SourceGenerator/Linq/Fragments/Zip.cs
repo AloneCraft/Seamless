@@ -336,8 +336,7 @@ internal class Zip_resultSelector(int 番号,Enumerable source,Enumerable second
         }
     }
 
-    private string ResultSelectorFuncType => $"global::System.Func<{source.ElementType}, {second.ElementType}, {FuncReturnTypeName(resultSelector)}>";
-    public override string StructMethod => this.FuncSupport(resultSelector,nameof(resultSelector));
+    public override string StructMethod => resultSelector.SupportingMemberSources;
     protected override string StructTypeParameters => this.StructTypeParametersWithOuter("TEnum1","TEnum2");
     protected override string StructTypeConstraints =>
         $"where TEnum1 : struct, global::Seamless.Linq.IValueEnumerator<{source.ElementType}>\n    where TEnum2 : struct, global::Seamless.Linq.IValueEnumerator<{second.ElementType}>";
@@ -350,7 +349,7 @@ internal class Zip_resultSelector(int 番号,Enumerable source,Enumerable second
     public override string GetEnumeratorExpression =>
         RenderEnumeratorExpressionWithClosure(this.EnumeratorTypeName,new[] { resultSelector },source.GetEnumeratorExpression,second.GetEnumeratorExpression);
     public override string GetEnumeratorPrimaryConstructorParameters =>
-        $"TEnum1 source, TEnum2 second{this.ClosurePrimaryCtorSuffix(resultSelector)}";
+        $"TEnum1 source, TEnum2 second{this.ClosureParameterSuffix(resultSelector)}";
     public override string? NonEnumeratedCountExpression =>
         source.NonEnumeratedCountExpression is { } count1&&second.NonEnumeratedCountExpression is { } count2
             ? $"global::System.Math.Min({count1}, {count2})"

@@ -123,7 +123,7 @@ public sealed class StoredTable<TRecord>:Table<TRecord>,
         }
     }
 
-    public override long DeleteRange(IEnumerable<TRecord> keys){
+    public override long DeleteRange([global::Seamless.Linq.UnorderedEnumerable]IEnumerable<TRecord> keys){
         ArgumentNullException.ThrowIfNull(keys);
         if(this.database.TryWriteImplicitly(this,collection=>collection.DeleteRange(keys),out var deleted)){return deleted;}
         if(this.database.TryGatewayVersionedCollection(this,true,out var native)){return native.DeleteRows(keys,this.GatewayRemoved,this.RemoveEqualityIndexes);}
@@ -167,7 +167,7 @@ public sealed class StoredTable<TRecord>:Table<TRecord>,
         return count;
     });
 
-    public override long UpdateRange(IEnumerable<TRecord> keys,Func<TRecord,TRecord> updater)=>this.UpdateRange(keys,updater,null);
+    public override long UpdateRange([global::Seamless.Linq.UnorderedEnumerable]IEnumerable<TRecord> keys,Func<TRecord,TRecord> updater)=>this.UpdateRange(keys,updater,null);
 
     internal long UpdateRange(IEnumerable<TRecord> keys,Func<TRecord,TRecord> updater,Action<TRecord,TRecord>? capture,bool notifyAfterWrite=true){
         ArgumentNullException.ThrowIfNull(updater);

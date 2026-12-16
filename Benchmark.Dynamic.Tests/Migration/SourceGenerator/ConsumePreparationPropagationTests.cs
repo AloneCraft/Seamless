@@ -4,6 +4,8 @@ using Seamless.Collections.Tsavorite;
 using FactAttribute=Benchmark.Dynamic.Worker.RegressionContractAttribute;
 using TheoryAttribute=Benchmark.Dynamic.Worker.RegressionContractAttribute;
 using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.CSharp;
+using Microsoft.CodeAnalysis.CSharp.Syntax;
 
 using Seamless.FLinq;
 
@@ -68,24 +70,9 @@ public sealed class ConsumePreparationPropagationTests(ITestOutputHelper output)
     }
 
     private static string GeneratedMethod(string generated,string methodName) {
-        var summaryMarker=$"<c>{methodName}()</c>";
-        var summaryIndex=generated.IndexOf(summaryMarker,StringComparison.Ordinal);
-        GeneratedSourceAssert.True(summaryIndex>=0,$"Generated method {methodName} was not found.",generated,null);
-        var start=generated.IndexOf("public static",summaryIndex,StringComparison.Ordinal);
-        var openBrace=generated.IndexOf('{',start);
-        GeneratedSourceAssert.True(start>=0&&openBrace>=0,$"Generated method {methodName} has no body.",generated,null);
-        var depth=0;
-        for(var index=openBrace;index<generated.Length;index++) {
-            if(generated[index]=='{') {
-                depth++;
-            } else if(generated[index]=='}') {
-                depth--;
-                if(depth==0) {
-                    return generated[start..(index+1)];
-                }
-            }
-        }
-        return generated[start..];
+        // 計画属性の文字列にも同じ宣言が含まれるので、実際の構文木から本体を取り出す。
+        var methods=CSharpSyntaxTree.ParseText(generated).GetRoot().DescendantNodes().OfType<MethodDeclarationSyntax>();
+        return Assert.Single(methods,method=>method.Identifier.ValueText.StartsWith($"OptimizedLinq_{methodName}_",StringComparison.Ordinal)).Body!.ToString();
     }
 
     private static string GeneratedSource(string source) {

@@ -48,7 +48,7 @@ internal class Where_predicate(int 番号,Enumerable source,FuncFragment predica
     protected override Enumerable PrimarySource => source;
     internal Enumerable Source => source;
     internal FuncFragment Predicate => predicate;
-    public override string StructMethod => this.FuncSupport(predicate,nameof(predicate));
+    public override string StructMethod => predicate.SupportingMemberSources;
     public override string GetEnumeratorStruct => $$"""
         {{source.GetEnumeratorStruct}}
         {{base.GetEnumeratorStruct}}
@@ -56,7 +56,7 @@ internal class Where_predicate(int 番号,Enumerable source,FuncFragment predica
     public override string GetEnumeratorExpression =>
         RenderEnumeratorExpressionWithClosure(this.EnumeratorTypeName,new[] { predicate },source.GetEnumeratorExpression);
     public override string GetEnumeratorPrimaryConstructorParameters =>
-        $"TEnum {this.e}{this.ClosurePrimaryCtorSuffix(predicate)}";
+        $"TEnum {this.e}{this.ClosureParameterSuffix(predicate)}";
     public override string GetEnumeratorFields => string.Empty;
     public override string GetTryGetNextBody {
         get {
@@ -209,7 +209,7 @@ internal class Where_indexPredicate(int 番号,Enumerable source,FuncFragment pr
     public override string GetEnumeratorExpression =>
         RenderEnumeratorExpressionWithClosure(this.EnumeratorTypeName,new[] { predicate },source.GetEnumeratorExpression);
     public override string GetEnumeratorPrimaryConstructorParameters =>
-        $"TEnum {this.e}{this.ClosurePrimaryCtorSuffix(predicate)}";
+        $"TEnum {this.e}{this.ClosureParameterSuffix(predicate)}";
     public override string GetEnumeratorFields => $$"""
         private int {{this.a}} = -1;
         """;

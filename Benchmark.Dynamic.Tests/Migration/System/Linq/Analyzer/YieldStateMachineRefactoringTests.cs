@@ -140,13 +140,11 @@ public sealed class YieldStateMachineRefactoringTests {
         }
 
         public struct GenerateNumbersEnumerator:IEnumerator<int>{
-            private int _state;
             private int _current;
             private readonly int _count;
             private int _i;
 
             public GenerateNumbersEnumerator(int count){
-                this._state=0;
                 this._current=default;
                 this._count=count;
                 this._i=0;

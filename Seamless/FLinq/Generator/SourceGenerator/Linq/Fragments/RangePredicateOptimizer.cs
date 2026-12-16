@@ -295,12 +295,12 @@ internal static class RangePredicateOptimizer {
 
         var parameterName = predicate.ParameterNames[0];
         if(IsParameter(binary.Left,parameterName)&&!ContainsParameter(binary.Right,parameterName)) {
-            comparison=new RangeComparison(op,binary.Right.ToString(),ClosureRenderSupport.HoistedLocalDeclarations(predicate));
+            comparison=new RangeComparison(op,binary.Right.ToString(),ClosureRenderPlan.Create(predicate).HoistedLocalDeclarations());
             return true;
         }
 
         if(IsParameter(binary.Right,parameterName)&&!ContainsParameter(binary.Left,parameterName)) {
-            comparison=new RangeComparison(Invert(op),binary.Left.ToString(),ClosureRenderSupport.HoistedLocalDeclarations(predicate));
+            comparison=new RangeComparison(Invert(op),binary.Left.ToString(),ClosureRenderPlan.Create(predicate).HoistedLocalDeclarations());
             return true;
         }
 

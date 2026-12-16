@@ -72,12 +72,6 @@ public static class GeneratedCodeHelpers {
         var newLength = (int)Math.Min(Math.Max(4L,length*2),Array.MaxLength);
         Array.Resize(ref array,newLength);
     }
-    public static NotSupportedException UnorderedSourceOperation(string methodName,string sourceType) =>
-        new($"'{methodName}' requires sequence order and is not supported directly on unordered source '{sourceType}'. Cast to IEnumerable<T>, call AsEnumerable(), or materialize to Array/List to opt in.");
-    [global::System.Diagnostics.CodeAnalysis.DoesNotReturn]
-    public static T ThrowUnorderedSourceOperation<T>(string methodName,string sourceType) =>
-        throw UnorderedSourceOperation(methodName,sourceType);
-
     // インデックス間接ソート(OrderBy/ThenBy の安定ソート実装)向け。
     // Array.Sort(int[],int,int,IComparer<int>) は comparer をボクシングし、O(n log n) 回の
     // Compare がインターフェース越し呼び出しのまま devirtualize されない。

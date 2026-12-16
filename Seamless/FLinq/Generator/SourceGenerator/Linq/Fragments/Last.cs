@@ -151,12 +151,12 @@ internal class Last_predicate(int 番号,Enumerable source,FuncFragment predicat
         method.Parameters.Length>0&&method.Parameters[0].Type.TypeKind==TypeKind.Delegate;
     private string PredicateFuncType => $"global::System.Func<{source.ElementType}, bool>";
     protected override Enumerable PrimarySource => source;
-    public override string StructMethod => this.FuncSupport(predicate,nameof(predicate));
+    public override string StructMethod => predicate.SupportingMemberSources;
     protected override string StructSources => source.GetEnumeratorStruct;
     public override string GetEnumeratorExpression =>
         RenderEnumeratorExpressionWithClosure(this.EnumeratorTypeName,new[] { predicate },source.GetEnumeratorExpression);
     public override string GetEnumeratorPrimaryConstructorParameters =>
-        $"TEnum {this.e}{this.ClosurePrimaryCtorSuffix(predicate)}";
+        $"TEnum {this.e}{this.ClosureParameterSuffix(predicate)}";
     protected override string ComputeExpression =>
         $"Compute(ref {this.e}{this.ClosureArgsSuffix(predicate)})";
     public override string GetEnumeratorConstructor =>
@@ -223,7 +223,7 @@ internal class Last_predicate(int 番号,Enumerable source,FuncFragment predicat
             if(source is ArrayRoot or ListRoot){
                 return $$"""
                     {{AggressiveInliningAttribute}}
-                    private static {{resultType}} Compute(ref TEnum source{{this.ClosureMethodParameterSuffix(predicate)}}){
+                    private static {{resultType}} Compute(ref TEnum source{{this.ClosureParameterSuffix(predicate)}}){
                         source.TryGetSpan(out var {{this.PredicateSpanName}});
                         for(var {{this.PredicateIndexName}}={{this.PredicateSpanName}}.Length-1;{{this.PredicateIndexName}}>=0;{{this.PredicateIndexName}}--){
                             var {{this.item}}={{this.PredicateSpanName}}[{{this.PredicateIndexName}}];
@@ -239,7 +239,7 @@ internal class Last_predicate(int 番号,Enumerable source,FuncFragment predicat
                 // spanを返せることだけではSystem.LinqのIList後方走査契約を証明しない。
                 return $$"""
                     {{AggressiveInliningAttribute}}
-                    private static {{resultType}} Compute(ref TEnum source{{this.ClosureMethodParameterSuffix(predicate)}}){
+                    private static {{resultType}} Compute(ref TEnum source{{this.ClosureParameterSuffix(predicate)}}){
                         var found=false;
                         {{resultType}} result=default!;
                         source.TryGetSpan(out var {{this.PredicateSpanName}});
@@ -255,7 +255,7 @@ internal class Last_predicate(int 番号,Enumerable source,FuncFragment predicat
             }
             return $$"""
                 {{AggressiveInliningAttribute}}
-                private static {{resultType}} Compute(ref TEnum source{{this.ClosureMethodParameterSuffix(predicate)}}){
+                private static {{resultType}} Compute(ref TEnum source{{this.ClosureParameterSuffix(predicate)}}){
                     {{this.RenderRuntimeRootLastPredicateSpan()}}
                     var found=false;
                     {{resultType}} result=default!;

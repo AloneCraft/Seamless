@@ -98,10 +98,11 @@ internal sealed partial class PipelineEnumerable {
                     var hasPostOrderBy = stages.Skip(index+1).Any(static s => s.Kind is PipelineStageKind.OrderBy or PipelineStageKind.OrderByDescending);
                     if(!hasPostOrderBy) {
                         builder.AppendLine($"private bool {this.GroupBuiltName(index)} = false;");
-                        if(this.UsesInlineParityCounts(stage)){
+                        var storage=this.GroupStorageFor(stage).Kind;
+                        if(storage==GroupStorage.Parity){
                             builder.AppendLine($"private (int Zero,int One,int First,int Cursor) {this.GroupAggMapName(index)};");
                         } else if(stage.AggregatePlan is { } aggPlan) {
-                            if(this.TryGetSmallKeyRange(stage, out _)) {
+                            if(storage==GroupStorage.Direct) {
                                 builder.AppendLine($"private int[]? {this.GroupDirectKeysName(index)} = null;");
                                 builder.AppendLine($"private {aggPlan.AccumulatorType}[]? {this.GroupDirectAccsName(index)} = null;");
                                 builder.AppendLine($"private int {this.GroupDirectCountName(index)} = 0;");
@@ -391,9 +392,9 @@ internal sealed partial class PipelineEnumerable {
                     builder.AppendLine($"    this.{this.OrderIndexesName(index)}=null;");
                     builder.AppendLine("}");
                 } else if(stages[index] is {Kind:PipelineStageKind.GroupBy,AggregatePlan:not null}
-                    &&!this.UsesInlineParityCounts(stages[index])
                     &&!stages.Skip(index+1).Any(static stage=>stage.Kind is PipelineStageKind.OrderBy or PipelineStageKind.OrderByDescending)) {
-                    if(this.TryGetSmallKeyRange(stages[index], out _)) {
+                    var storage=this.GroupStorageFor(stages[index]).Kind;
+                    if(storage==GroupStorage.Direct) {
                         builder.AppendLine($"if(this.{this.GroupDirectKeysName(index)} is not null) {{");
                         builder.AppendLine($"    global::System.Buffers.ArrayPool<int>.Shared.Return(this.{this.GroupDirectKeysName(index)},clearArray:false);");
                         builder.AppendLine($"    this.{this.GroupDirectKeysName(index)}=null;");
@@ -402,7 +403,7 @@ internal sealed partial class PipelineEnumerable {
                         builder.AppendLine($"    global::System.Buffers.ArrayPool<{stages[index].AggregatePlan!.AccumulatorType}>.Shared.Return(this.{this.GroupDirectAccsName(index)},clearArray:global::System.Runtime.CompilerServices.RuntimeHelpers.IsReferenceOrContainsReferences<{stages[index].AggregatePlan!.AccumulatorType}>());");
                         builder.AppendLine($"    this.{this.GroupDirectAccsName(index)}=null;");
                         builder.AppendLine("}");
-                    } else {
+                    } else if(storage==GroupStorage.Dictionary) {
                         builder.AppendLine($"this.{this.GroupAggMapName(index)}.Dispose();");
                     }
                     // null reset omitted for struct
@@ -429,16 +430,7 @@ internal sealed partial class PipelineEnumerable {
         }
     }
 
-    internal string BuildDirectLoop(string enumeratorName,string successStatement,string endStatement) => this.BuildLoop(enumeratorName,successStatement,endStatement);
-
-    private IEnumerable<FuncFragment> Funcs => stages.SelectMany(static stage => {
-        var baseFuncs = new[] { stage.Func,stage.SecondFunc,stage.ThirdFunc }.Where(static func => func is not null);
-        if(stage.AggregatePlan is { } aggPlan){
-            return baseFuncs.Concat(aggPlan.Items.Select(static item => item.InnerFunc).Where(static func => func is not null));
-        }else{
-            return baseFuncs;
-        }
-    }).Cast<FuncFragment>();
+    private IEnumerable<FuncFragment> Funcs => stages.SelectMany(static stage=>stage.Functions());
     private IEnumerable<Enumerable> SecondSources => stages.Select(static stage => stage.SecondSource).Where(static source => source is not null).Cast<Enumerable>();
     private string SecondSourcesStructs {
         get {
@@ -453,11 +445,13 @@ internal sealed partial class PipelineEnumerable {
     private IEnumerable<PipelineStage> CountStages() =>
         stages.Where(static stage => stage.Kind==PipelineStageKind.Take||stage.Kind==PipelineStageKind.Skip||stage.Kind==PipelineStageKind.SkipLast||stage.Kind==PipelineStageKind.TakeLast);
 
-    private IEnumerable<PipelineStage> ComparerStages() =>
-        stages.Where(static stage => stage.Kind is PipelineStageKind.Distinct or PipelineStageKind.DistinctBy or PipelineStageKind.Union or PipelineStageKind.Except or PipelineStageKind.Intersect or PipelineStageKind.UnionBy or PipelineStageKind.ExceptBy or PipelineStageKind.IntersectBy or PipelineStageKind.GroupBy);
+    private IEnumerable<PipelineStage> ComparerStages() => stages.Where(UsesComparer);
+    private static bool UsesComparer(PipelineStage stage) =>
+        stage.Kind is PipelineStageKind.Distinct or PipelineStageKind.DistinctBy or PipelineStageKind.Union or PipelineStageKind.Except or PipelineStageKind.Intersect or PipelineStageKind.UnionBy or PipelineStageKind.ExceptBy or PipelineStageKind.IntersectBy or PipelineStageKind.GroupBy;
 
-    private IEnumerable<PipelineStage> OrderComparerStages() =>
-        stages.Where(static stage => stage.Kind is PipelineStageKind.OrderBy or PipelineStageKind.OrderByDescending or PipelineStageKind.ThenBy or PipelineStageKind.ThenByDescending);
+    private IEnumerable<PipelineStage> OrderComparerStages() => stages.Where(UsesOrderComparer);
+    private static bool UsesOrderComparer(PipelineStage stage) =>
+        stage.Kind is PipelineStageKind.OrderBy or PipelineStageKind.OrderByDescending or PipelineStageKind.ThenBy or PipelineStageKind.ThenByDescending;
 
     private string EqualityComparerExpression(PipelineStage stage) =>
         ComparerExpressionSupport.RenderEqualityComparer(stage.Value!,ComparerKeyType(stage));

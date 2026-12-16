@@ -359,9 +359,6 @@ internal static partial class OperatorRegistry {
     internal static bool TryGetProviderNativeProfile(OperatorKey key,out ProviderNativeTerminalProfile profile) =>
         providerNativeProfiles.Value.TryGetValue(key,out profile);
 
-    internal static ImmutableArray<string> ValidateForTesting(IEnumerable<IOperatorDescriptor> candidateDescriptors,IEnumerable<string> coverageNames) =>
-        Validate(candidateDescriptors.ToImmutableArray(),coverageNames.ToImmutableArray());
-
     private static IOperatorDescriptor Create<TFragment,TArguments>(
         string methodName,
         string variantName,

@@ -129,7 +129,7 @@ public sealed partial class FLinqIncrementalGenerator {
     }
 
     internal static string SerializeStageTrace(OptimizationTraceDocument trace,string? original,string? logical,string? pipeline,string finalBody,
-        ExecutionPlanDocument? finalPlan,GeneratedPlanRange[]? finalRanges=null,Dictionary<string,ExecutionPlanDocument>? stageProfiles=null){
+        ExecutionPlanDocument? finalPlan,GeneratedPlanRange[]? finalRanges=null,Dictionary<string,ExecutionPlanDocument>? stageProfiles=null,Dictionary<string,string>? measuredStages=null){
         var originalGraph=OptimizationStageGraphs.FromCode(original,includeProjectionValues:true);
         var finalGraph=OptimizationStageGraphs.FromPlan(finalPlan,finalBody,finalRanges);
         if(originalGraph?.Nodes.Any(node=>node.Kind=="LogicalBinary")==true&&finalGraph?.Nodes.Any(node=>node.Kind=="LogicalBinary")!=true){
@@ -138,6 +138,7 @@ public sealed partial class FLinqIncrementalGenerator {
         return NetStandardJson.Serialize(new{
             trace.SchemaVersion,trace.MethodKey,trace.Events,trace.LayerTerminations,trace.Summary,
             StageProfiles=stageProfiles,
+            MeasuredStages=measuredStages,
             Stages=new{Original=original,AfterLogicalOptimization=logical,AfterPipelineOptimization=pipeline,Final=finalBody},
             StageGraphs=new{
                 Original=originalGraph,

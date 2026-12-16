@@ -91,28 +91,20 @@ internal abstract class Fragment(
     // Enumerator struct 内ではメソッドローカルのキャプチャ変数を直接参照できない。
     // delegate は渡さず、必要なキャプチャ変数だけ primary constructor/static helper に渡して、
     // ラムダ本体は FuncAssign/FuncInvoke で式として展開する。
-    private protected bool NeedsStructClosure(FuncFragment func) => func.CapturedLocals.Length>0;
-
-    private protected string ClosurePrimaryCtorSuffix(params FuncFragment[] funcs) =>
-        ClosureRenderSupport.PrimaryConstructorSuffix(funcs);
-
-    private protected string ClosureMethodParameterSuffix(params FuncFragment[] funcs) =>
-        ClosureRenderSupport.MethodParameterSuffix(funcs);
+    private protected string ClosureParameterSuffix(params FuncFragment[] funcs) =>
+        ClosureRenderPlan.Create(funcs).MethodParameterSuffix();
 
     private protected string ClosureArgsSuffix(params FuncFragment[] funcs) =>
-        ClosureRenderSupport.ArgumentsSuffix(funcs);
-
-    private protected string ClosureFields(params FuncFragment[] funcs) =>
-        ClosureRenderSupport.Fields(funcs);
+        ClosureRenderPlan.Create(funcs).ArgumentsSuffix();
 
     private protected string ClosureArgsSuffixForCtorBody(params FuncFragment[] funcs) =>
-        ClosureRenderSupport.ArgumentsSuffixForConstructorBody(funcs);
+        ClosureRenderPlan.Create(funcs).ConstructorBodyArguments();
 
     private protected string HoistedLocalDeclarations(params FuncFragment[] funcs) =>
-        ClosureRenderSupport.HoistedLocalDeclarations(funcs);
+        ClosureRenderPlan.Create(funcs).HoistedLocalDeclarations();
 
     private protected string StaticDelegateLocalDeclarations(params FuncFragment[] funcs) =>
-        ClosureRenderSupport.StaticDelegateLocalDeclarations(funcs);
+        ClosureRenderPlan.Create(funcs).StaticDelegateLocalDeclarations();
 
     protected virtual IEnumerable<Fragment> GetChildFragments() => Array.Empty<Fragment>();
 
@@ -227,7 +219,7 @@ internal abstract class Fragment(
     private protected string RenderEnumeratorExpressionWithClosure(string enumeratorTypeName,FuncFragment[] funcs,params string[] arguments) =>
         new EnumeratorExpressionRenderModel(
             enumeratorTypeName,
-            arguments.Concat(ClosureRenderSupport.ArgumentExpressions(funcs)).ToArray()).Render();
+            arguments.Concat(ClosureRenderPlan.Create(funcs).ArgumentExpressions()).ToArray()).Render();
     // primary constructor を使う enumerator struct の引数一覧。空なら通常 struct 宣言。
     public virtual string GetEnumeratorPrimaryConstructorParameters => string.Empty;
     // enumerator struct が持つ追加フィールド定義。
@@ -246,12 +238,6 @@ internal abstract class Fragment(
     protected virtual string GetTryGetNonEnumeratedCountBody => DefaultTryGetNonEnumeratedCountBody;
     protected virtual string GetTryGetSpanBody => DefaultTryGetSpanBody;
     protected virtual string GetTryCopyToBody => DefaultTryCopyToBody;
-    // Enumerable 断片が List<T> へ結果を積む共通形。
-    private protected static string var_List(string name,string ElementType) =>
-        $"var {name}=new global::System.Collections.Generic.List<{ElementType}>();";
-    private protected string FuncSupport(FuncFragment func,string methodName) =>
-        func.SupportingMemberSources;
-
     // selector/predicate の呼び出しを、可能ならその場の式へ展開する。
     // キャプチャ変数付きラムダもインライン展開可能（キャプチャ変数はインターセプト先メソッドのスコープに存在する）。
     private protected string FuncInvoke(FuncFragment func,string methodName,params string[] arguments) {
@@ -497,23 +483,10 @@ internal abstract class Fragment(
     private protected string GetEnumeratorStructDeclaration(string interfaceType) =>
         EnumeratorDefinitionRenderModel.RenderDeclaration(this.Struct,this.StructTypeParameters,interfaceType,this.StructTypeConstraints);
 
-    private protected string GetGenericEnumeratorStructDeclaration(string typeParameters,string interfaceType) =>
-        EnumeratorDefinitionRenderModel.RenderDeclaration(this.Struct,typeParameters,interfaceType,this.StructTypeConstraints);
     // struct の TryGetNext 内で使う。static ラムダまたはキャプチャ変数付きラムダならインライン展開する。
     private protected string FuncInvokeField(FuncFragment func,string methodName,params string[] arguments) {
         if(func.CanInlineAssign) {
             return this.CountLogicalDelegateExpression(func.RenderInlineExpressionWithHoistedReceiver("this.",arguments));
-        }
-        throw LambdaInlineUnsupported(func,methodName);
-    }
-
-    // static メソッド本体内（this. が使えない文脈）でのデリゲート呼び出し生成。
-    private protected string FuncInvokeStatic(FuncFragment func,string methodName,params string[] arguments) {
-        if(func.CanInvokeAsDelegate) {
-            return this.CountPhysicalDelegateInvocation($"{func.DelegateFieldName}",arguments);
-        }
-        if(func.CanInlineAssign) {
-            return this.CountLogicalDelegateExpression(func.RenderInlineExpression(arguments));
         }
         throw LambdaInlineUnsupported(func,methodName);
     }
@@ -714,7 +687,7 @@ internal abstract class Fragment(
     // ファクトリメソッド本体のコンストラクタ呼び出し引数サフィックス。
     // ClosureArgsSuffix と異なり、DelegateConstructorArg（ラムダ式）ではなく DelegateFieldName（フィールド名）を使う。
     private protected string ClosureArgsSuffixForFactory(params FuncFragment[] funcs) =>
-        ClosureRenderSupport.ArgumentsSuffixForFactory(funcs);
+        ClosureRenderPlan.Create(funcs).FactoryArguments();
 
     private protected static InvalidOperationException LambdaInlineUnsupported(FuncFragment func,string methodName) =>
         new($"ラムダ式をインライン展開できませんでした。'{methodName}' をデリゲート Invoke 呼び出しへ逃がすことは許可されていません。Body: '{func.InlineBody}'");

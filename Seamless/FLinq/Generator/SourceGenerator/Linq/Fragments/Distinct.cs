@@ -191,14 +191,14 @@ internal abstract class DistinctByBase(int 番号,Enumerable source,FuncFragment
     protected override Enumerable PrimarySource => source;
     private FuncFragment KeySelector => keySelector;
     private string Comparer => ComparerExpressionSupport.RenderEqualityComparer(comparer,FuncReturnTypeName(keySelector));
-    public override string StructMethod => this.FuncSupport(keySelector,nameof(keySelector));
+    public override string StructMethod => keySelector.SupportingMemberSources;
     public override string GetEnumerableExpression => $"global::Seamless.Linq.Enumerable.DistinctBy({source.GetEnumerableExpression},{keySelector.DelegateConstructorArg??keySelector.RenderAsLambda()},{this.Comparer})";
     public override string GetEnumeratorStruct => $$"""
         {{source.GetEnumeratorStruct}}
         {{base.GetEnumeratorStruct}}
         """;
     public override string GetEnumeratorExpression => RenderEnumeratorExpressionWithClosure(this.EnumeratorTypeName,new[] { keySelector },source.GetEnumeratorExpression,this.Comparer);
-    public override string GetEnumeratorPrimaryConstructorParameters => $"TEnum {this.e},global::System.Collections.Generic.IEqualityComparer<{FuncReturnTypeName(keySelector)}>? comparer{this.ClosurePrimaryCtorSuffix(keySelector)}";
+    public override string GetEnumeratorPrimaryConstructorParameters => $"TEnum {this.e},global::System.Collections.Generic.IEqualityComparer<{FuncReturnTypeName(keySelector)}>? comparer{this.ClosureParameterSuffix(keySelector)}";
     public override string GetEnumeratorConstructor => $"this.{this.lookup}=CreateLookup({this.e},comparer);";
     public override string GetEnumeratorFields => $$"""
         private global::Seamless.Linq.HashSetSlim<{{FuncReturnTypeName(keySelector)}}> {{this.lookup}};

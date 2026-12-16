@@ -128,7 +128,7 @@ internal abstract class ProviderNativeExecutionBase(
             }
             var builder = new StringBuilder();
             foreach(var func in this.Funcs()) {
-                GeneratedCodeWriter.AppendMember(builder,this.FuncSupport(func,operationName));
+                GeneratedCodeWriter.AppendMember(builder,func.SupportingMemberSources);
             }
             GeneratedCodeWriter.AppendMember(builder,this.StateStructSource());
             return builder.ToString().TrimEnd();

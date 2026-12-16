@@ -1,13 +1,9 @@
-using Microsoft.CodeAnalysis;
-using Microsoft.CodeAnalysis.CSharp;
-using Microsoft.CodeAnalysis.CSharp.Syntax;
-
 namespace Seamless.FLinq.Generator;
 
 // 生成コード内で使う名前と型の決定。
 internal sealed partial class PipelineEnumerable {
     private IEnumerable<string> ClosureParametersWithoutPrefix() {
-        var suffix = this.ClosurePrimaryCtorSuffix(this.Funcs.ToArray());
+        var suffix = this.ClosureParameterSuffix(this.Funcs.ToArray());
         if(string.IsNullOrEmpty(suffix)) {
             yield break;
         }
@@ -145,7 +141,6 @@ internal sealed partial class PipelineEnumerable {
         });
     private string ComparerName(int index) => $"__cmp{this.item}_{index}";
     private string OrderComparerName(int index) => $"__ordcmp{this.item}_{index}";
-    private string OrderComparerLocalName(int index) => $"__ordcmpLocal{this.item}_{index}";
     private static string SecondTypeParameterName(int index) => $"TSecond{index}";
     private string SecondEnumeratorName(int index) => $"__second{this.item}_{index}";
     private string InnerEnumeratorName(int index) => $"__inner{this.item}_{index}";
@@ -159,10 +154,8 @@ internal sealed partial class PipelineEnumerable {
     private string GroupDirectAccsName(int index) => $"__groupAccs{this.item}_{index}";
     private string GroupDirectCountName(int index) => $"__groupCount{this.item}_{index}";
     private string GroupDirectCursorName(int index) => $"__groupCursor{this.item}_{index}";
-    private string SortItemName(int index) => $"__sortitem{this.item}_{index}";
     private string OrderIndexComparerName(int index) => $"__orderIndexComparer{this.item}_{index}";
     private string OrderTopKComparerName(int index) => $"__orderTopKComparer{this.item}_{index}";
-    private string SortedItemsName(int index) => $"__sorted{this.item}_{index}";
     private string OrderValuesName(int index) => $"__orderValues{this.item}_{index}";
     private string OrderIndexesName(int index) => $"__orderIndexes{this.item}_{index}";
     private string OrderCountName(int index) => $"__orderCount{this.item}_{index}";
@@ -244,40 +237,6 @@ internal sealed partial class PipelineEnumerable {
         ||string.Equals(typeName,"System.Int32",StringComparison.Ordinal)
         ||string.Equals(typeName,"global::System.Int32",StringComparison.Ordinal);
 
-    private string OrderSortItemType(int orderIndex) {
-        var orderStages = this.OrderStages(orderIndex).ToArray();
-        var primaryOrder = orderStages[0];
-        if(orderStages.Length==2) {
-            var secondaryOrder = orderStages[1];
-            return $$"""
-            private readonly struct {{this.SortItemName(orderIndex)}} {
-                public {{this.SortItemName(orderIndex)}}({{primaryOrder.InputType}} value,{{ComparerKeyType(primaryOrder)}} key,{{ComparerKeyType(secondaryOrder)}} secondKey,int index){
-                    this.Value=value;
-                    this.Key=key;
-                    this.SecondKey=secondKey;
-                    this.Index=index;
-                }
-                public {{primaryOrder.InputType}} Value { get; }
-                public {{ComparerKeyType(primaryOrder)}} Key { get; }
-                public {{ComparerKeyType(secondaryOrder)}} SecondKey { get; }
-                public int Index { get; }
-            }
-            """;
-        }
-        return $$"""
-        private readonly struct {{this.SortItemName(orderIndex)}} {
-            public {{this.SortItemName(orderIndex)}}({{primaryOrder.InputType}} value,{{ComparerKeyType(primaryOrder)}} key,int index){
-                this.Value=value;
-                this.Key=key;
-                this.Index=index;
-            }
-            public {{primaryOrder.InputType}} Value { get; }
-            public {{ComparerKeyType(primaryOrder)}} Key { get; }
-            public int Index { get; }
-        }
-        """;
-    }
-
     private string OrderIndexComparerType(int orderIndex) {
         var orderStages = this.OrderStages(orderIndex).ToArray();
         var comparerName = this.OrderIndexComparerName(orderIndex);
@@ -322,52 +281,6 @@ internal sealed partial class PipelineEnumerable {
         builder.AppendLine("    }");
         builder.AppendLine("}");
         return builder.ToString().TrimEnd();
-    }
-
-    private bool TryGetSmallKeyRange(PipelineStage stage, out int keyCount) {
-        keyCount = 0;
-        if(stage.Func is not { InlineBody: { } inlineBody } selector) {
-            return false;
-        }
-        if(stage.Value != "null") {
-            return false;
-        }
-        var expr = Unwrap(SyntaxFactory.ParseExpression(inlineBody));
-        // パターン 1: x & MASK (例: x & 15)
-        if(expr is BinaryExpressionSyntax andExpr && andExpr.IsKind(SyntaxKind.BitwiseAndExpression)) {
-            if(Unwrap(andExpr.Right) is LiteralExpressionSyntax lit && lit.Token.Value is int maskVal && maskVal >= 1 && maskVal < 64) {
-                if((maskVal & (maskVal + 1)) == 0) {
-                    keyCount = maskVal + 1;
-                    return true;
-                }
-            }
-        }
-        // パターン 2: Math.Abs(x) % M または (x % M + M) % M
-        if(expr is BinaryExpressionSyntax modExpr && modExpr.IsKind(SyntaxKind.ModuloExpression)) {
-            if(Unwrap(modExpr.Right) is LiteralExpressionSyntax lit && lit.Token.Value is int modVal && modVal >= 2 && modVal <= 64) {
-                var left = Unwrap(modExpr.Left);
-                if(left is InvocationExpressionSyntax inv && inv.Expression is MemberAccessExpressionSyntax mem && mem.Name.Identifier.ValueText == "Abs") {
-                    keyCount = modVal;
-                    return true;
-                }
-                if(left is BinaryExpressionSyntax addExpr && addExpr.IsKind(SyntaxKind.AddExpression)) {
-                    if(Unwrap(addExpr.Right) is LiteralExpressionSyntax addLit && addLit.Token.Value is int addVal && addVal == modVal) {
-                        if(Unwrap(addExpr.Left) is BinaryExpressionSyntax innerMod && innerMod.IsKind(SyntaxKind.ModuloExpression)) {
-                            if(Unwrap(innerMod.Right) is LiteralExpressionSyntax innerModLit && innerModLit.Token.Value is int innerModVal && innerModVal == modVal) {
-                                keyCount = modVal;
-                                return true;
-                            }
-                        }
-                    }
-                }
-            }
-        }
-        return false;
-
-        static ExpressionSyntax Unwrap(ExpressionSyntax expression) {
-            while(expression is ParenthesizedExpressionSyntax parentheses) { expression = parentheses.Expression; }
-            return expression;
-        }
     }
 
     private string OrderTopKComparerType(int orderIndex) {

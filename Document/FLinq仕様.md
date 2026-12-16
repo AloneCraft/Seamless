@@ -1,6 +1,6 @@
 # FLinq Source Generator
 
-[`Seamless.FLinq.Generator`](../Seamless.FLinq.Generator/) は `System.Linq.Enumerable` 呼び出しを解析し、入力ファイル単位の interceptor ソースを出力する Roslyn incremental generator です。生成コードは [`Seamless.Linq`](../Seamless.Linq/) の実行時補助を使います。
+[`Seamless.FLinq.Generator`](../Seamless/FLinq/Generator/Compiler.csproj) は `System.Linq.Enumerable` 呼び出しを解析し、入力ファイル単位の interceptor ソースを出力する Roslyn incremental generator です。生成コードは [`Seamless.Linq`](../Seamless/Linq/) の実行時補助を使います。
 
 ## 評価の契約
 
@@ -30,6 +30,8 @@
 
 ## Coverageと診断
 
+- 行全体をキーとする `Seamless.Database.Table<T>` は、スキーマのプロパティから返した後も順序なしの表として扱います。表・保存表・取引中の表で、`UpdateRange` と `DeleteRange` は順序なしのキー列を受け取れます。`Rows.First()` のように順序に依存する演算には `SEAMLINQ001`、注釈のない `IEnumerable<T>` としてそのまま返す場合には `SEAMLINQ002` を報告します。静的な LINQ 呼び出しでは第1仮引数に対応する列を追跡し、名前付き引数で `source:` を後に書いても同じ診断になります。呼び出し側が `AsEnumerable()` で明示的に列挙へ切り替えても、表の行順は保証されません。
+
 公開 `System.Linq.Enumerable` API 名は Registry の Coverage 一覧と照合します。実装対象外は `OperatorCoverageKind.Excluded` で明示します。重複 Key、Priority 競合、Factory 型、Coverage、ProviderNative プロファイルの整合性は Generator 初期化時に検証し、不整合時は `FLINQ006` を報告します。
 
 展開できない式を、元の `System.Linq` 呼び出しへ黙って戻すことはしません。生成コードを「呼ぶと例外を投げる式」(`GeneratedCodeHelpers.UnsupportedLinqExpansion`)にするときは、必ずコンパイル時の診断を出します。
@@ -41,11 +43,11 @@
 
 ## 配布互換性
 
-Generator アセンブリは `netstandard2.0`、Roslyn 依存は `Microsoft.CodeAnalysis.CSharp` と `Microsoft.CodeAnalysis.Analyzers` の 5.6.0 です。生成コードのランタイムは `Seamless.Linq` の `net10.0` を前提とします。FLinq NuGet は同じバージョンの `Seamless.Linq` パッケージに依存し、`Seamless.Linq.dll` を同梱しません。
+Generator アセンブリは `netstandard2.0`、Roslyn 依存は `Microsoft.CodeAnalysis.CSharp` と `Microsoft.CodeAnalysis.Analyzers` の 5.6.0 です。生成コードのランタイムは `Seamless.Linq` の `net10.0` を前提とします。[Server.csproj](../Seamless/Database/Server/Server.csproj) が [Seamless SDK の配布定義](../Seamless/Seamless.nuspec) を使って生成器を同梱します。
 
 ## 検証
 
 - [LinqFragmentCoverageTests](../Benchmark.Dynamic.Tests/Migration/SourceGenerator/LinqFragmentCoverageTests.cs) で公開 API の Coverage、Key、Priority、Factory 型、Capability を確認します。
 - [IncrementalCacheTests](../Benchmark.Dynamic.Tests/Migration/SourceGenerator/IncrementalCacheTests.cs) で入力ファイル単位のキャッシュ分離を確認します。
 - [Benchmark.System.Linq.Enumerable.FLinq](../Benchmark/Benchmark.System.Linq.Enumerable.FLinq/) で Release の Benchmark-as-test を実行します。Dynamic の再現手順と過去の不具合修正の教訓は [テスト責務とDynamic回帰.md](テスト責務とDynamic回帰.md) および [Argon統合仕様書](20261114Argon.md) を参照してください。
-- `dotnet pack Seamless.FLinq.Generator/Seamless.FLinq.Generator.csproj -c Release` で作成したパッケージの analyzer TFM、依存、ランタイム DLL の重複を確認します。
+- SDK パッケージの `analyzers/dotnet/cs` と `lib/net10.0` に `Seamless.FLinq.Generator.dll` が含まれることを確認します。

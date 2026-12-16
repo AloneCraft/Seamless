@@ -338,7 +338,7 @@ internal class GroupBy_keySelector(int 番号,Enumerable source,FuncFragment key
     protected override Enumerable PrimarySource => source;
     public override string GetEnumerableExpression =>
         $"global::Seamless.Linq.Enumerable.GroupBy({source.GetEnumerableExpression}, {keySelector.DelegateConstructorArg??keySelector.RenderAsLambda()})";
-    public override string StructMethod => this.FuncSupport(keySelector,nameof(keySelector));
+    public override string StructMethod => keySelector.SupportingMemberSources;
     public override string GetEnumeratorStruct => $$"""
         {{source.GetEnumeratorStruct}}
         {{base.GetEnumeratorStruct}}
@@ -346,7 +346,7 @@ internal class GroupBy_keySelector(int 番号,Enumerable source,FuncFragment key
     public override string GetEnumeratorExpression =>
         RenderEnumeratorExpressionWithClosure(this.EnumeratorTypeName,new[] { keySelector },source.GetEnumeratorExpression);
     public override string GetEnumeratorPrimaryConstructorParameters =>
-        $"TEnum {this.e}{this.ClosurePrimaryCtorSuffix(keySelector)}";
+        $"TEnum {this.e}{this.ClosureParameterSuffix(keySelector)}";
     public override string GetEnumeratorFields =>
         GroupBySupport.Fields(this.KeyType,source.ElementType,this.group,this.lookup,this.hasValue);
     public override string GetTryGetNextBody => GroupBySupport.BuildAndAdvance(this.e,source.CanTryProvideSpan,this.KeyType,source.ElementType,this.FuncAssign(keySelector,nameof(keySelector),this.key,this.item),"",this.item,this.group,this.lookup,this.hasValue,this.item,this.key)+$$"""
@@ -417,11 +417,11 @@ internal class GroupBy_keySelector_resultSelector(
         this.UseResultTypeParam ? $"{this.Struct}<{source.EnumeratorTypeName}, TResult>" : base.EnumeratorTypeName;
     private string FactorySource => !this.UseResultTypeParam ? string.Empty : $$"""
         {{AggressiveInliningAttribute}}
-        private static global::Seamless.Linq.ValueEnumerable<{{this.Struct}}<TEnum, TResult>, TResult> {{this.FactoryMethodName}}<TEnum, TResult>(TEnum source{{this.ClosurePrimaryCtorSuffix(keySelector,resultSelector)}})
+        private static global::Seamless.Linq.ValueEnumerable<{{this.Struct}}<TEnum, TResult>, TResult> {{this.FactoryMethodName}}<TEnum, TResult>(TEnum source{{this.ClosureParameterSuffix(keySelector,resultSelector)}})
             where TEnum : struct, global::Seamless.Linq.IValueEnumerator<{{source.ElementType}}>
             => new(new {{this.Struct}}<TEnum, TResult>(source{{this.ClosureArgsSuffixForFactory(keySelector,resultSelector)}}));
         """;
-    public override string StructMethod => JoinStaticMethods(JoinStaticMethods(this.FuncSupport(keySelector,nameof(keySelector)),this.FuncSupport(resultSelector,nameof(resultSelector))),this.FactorySource);
+    public override string StructMethod => JoinStaticMethods(JoinStaticMethods(keySelector.SupportingMemberSources,resultSelector.SupportingMemberSources),this.FactorySource);
     public override string GetEnumeratorStruct => $$"""
         {{source.GetEnumeratorStruct}}
         {{base.GetEnumeratorStruct}}
@@ -431,7 +431,7 @@ internal class GroupBy_keySelector_resultSelector(
             ? throw new NotSupportedException($"{this.GetType().Name} does not support direct GetEnumeratorExpression for anonymous result type; use GetEnumerableExpression.")
             : RenderEnumeratorExpressionWithClosure(this.EnumeratorTypeName,new[] { keySelector,resultSelector },source.GetEnumeratorExpression);
     public override string GetEnumeratorPrimaryConstructorParameters =>
-        $"TEnum {this.e}{this.ClosurePrimaryCtorSuffix(keySelector,resultSelector)}";
+        $"TEnum {this.e}{this.ClosureParameterSuffix(keySelector,resultSelector)}";
     private bool IgnoresGroup => GroupBySupport.CanStreamDistinctKeys(source,resultSelector,keySelector);
     // 結果がグループを使わず Range の x%C のキーなら、キーの初出の値だけを流して結果を作る(集合を使わない)。
     public override string GetConsumeExecutionStatement(string consumerName) {
@@ -507,7 +507,7 @@ internal class GroupBy_keySelector_elementSelector(
     private string ElemType => FuncReturnTypeName(elementSelector);
     public override string GetEnumerableExpression =>
         $"global::Seamless.Linq.Enumerable.GroupBy({source.GetEnumerableExpression}, {keySelector.DelegateConstructorArg??keySelector.RenderAsLambda()}, {elementSelector.DelegateConstructorArg??elementSelector.RenderAsLambda()})";
-    public override string StructMethod => JoinStaticMethods(this.FuncSupport(keySelector,nameof(keySelector)),this.FuncSupport(elementSelector,nameof(elementSelector)));
+    public override string StructMethod => JoinStaticMethods(keySelector.SupportingMemberSources,elementSelector.SupportingMemberSources);
     public override string GetEnumeratorStruct => $$"""
         {{source.GetEnumeratorStruct}}
         {{base.GetEnumeratorStruct}}
@@ -515,7 +515,7 @@ internal class GroupBy_keySelector_elementSelector(
     public override string GetEnumeratorExpression =>
         RenderEnumeratorExpressionWithClosure(this.EnumeratorTypeName,new[] { keySelector,elementSelector },source.GetEnumeratorExpression);
     public override string GetEnumeratorPrimaryConstructorParameters =>
-        $"TEnum {this.e}{this.ClosurePrimaryCtorSuffix(keySelector,elementSelector)}";
+        $"TEnum {this.e}{this.ClosureParameterSuffix(keySelector,elementSelector)}";
     public override string GetEnumeratorFields =>
         GroupBySupport.Fields(this.KeyType,this.ElemType,this.group,this.lookup,this.hasValue);
     public override string GetTryGetNextBody => GroupBySupport.BuildAndAdvance(this.e,source.CanTryProvideSpan,this.KeyType,this.ElemType,this.FuncAssign(keySelector,nameof(keySelector),this.key,this.item),$"{this.ElemType} {this.a}=default!;\n{this.FuncAssign(elementSelector,nameof(elementSelector),this.a,this.item)}",this.a,this.group,this.lookup,this.hasValue,this.item,this.key)+$$"""
@@ -594,11 +594,11 @@ internal class GroupBy_keySelector_elementSelector_resultSelector(
         this.UseResultTypeParam ? $"{this.Struct}<{source.EnumeratorTypeName}, TResult>" : base.EnumeratorTypeName;
     private string FactorySource => !this.UseResultTypeParam ? string.Empty : $$"""
         {{AggressiveInliningAttribute}}
-        private static global::Seamless.Linq.ValueEnumerable<{{this.Struct}}<TEnum, TResult>, TResult> {{this.FactoryMethodName}}<TEnum, TResult>(TEnum source{{this.ClosurePrimaryCtorSuffix(keySelector,elementSelector,resultSelector)}})
+        private static global::Seamless.Linq.ValueEnumerable<{{this.Struct}}<TEnum, TResult>, TResult> {{this.FactoryMethodName}}<TEnum, TResult>(TEnum source{{this.ClosureParameterSuffix(keySelector,elementSelector,resultSelector)}})
             where TEnum : struct, global::Seamless.Linq.IValueEnumerator<{{source.ElementType}}>
             => new(new {{this.Struct}}<TEnum, TResult>(source{{this.ClosureArgsSuffixForFactory(keySelector,elementSelector,resultSelector)}}));
         """;
-    public override string StructMethod => JoinStaticMethods(JoinStaticMethods(JoinStaticMethods(this.FuncSupport(keySelector,nameof(keySelector)),this.FuncSupport(elementSelector,nameof(elementSelector))),this.FuncSupport(resultSelector,nameof(resultSelector))),this.FactorySource);
+    public override string StructMethod => JoinStaticMethods(JoinStaticMethods(JoinStaticMethods(keySelector.SupportingMemberSources,elementSelector.SupportingMemberSources),resultSelector.SupportingMemberSources),this.FactorySource);
     public override string GetEnumeratorStruct => $$"""
         {{source.GetEnumeratorStruct}}
         {{base.GetEnumeratorStruct}}
@@ -608,7 +608,7 @@ internal class GroupBy_keySelector_elementSelector_resultSelector(
             ? throw new NotSupportedException($"{this.GetType().Name} does not support direct GetEnumeratorExpression for anonymous result type; use GetEnumerableExpression.")
             : RenderEnumeratorExpressionWithClosure(this.EnumeratorTypeName,new[] { keySelector,elementSelector,resultSelector },source.GetEnumeratorExpression);
     public override string GetEnumeratorPrimaryConstructorParameters =>
-        $"TEnum {this.e}{this.ClosurePrimaryCtorSuffix(keySelector,elementSelector,resultSelector)}";
+        $"TEnum {this.e}{this.ClosureParameterSuffix(keySelector,elementSelector,resultSelector)}";
     private bool IgnoresGroup => GroupBySupport.CanStreamDistinctKeys(source,resultSelector,keySelector,elementSelector);
     // 結果がグループを使わず、ソースが根なら、根を直接回してキーの初出だけ結果を流す(要素選択子は評価しない)。
     public override string GetConsumeExecutionStatement(string consumerName) {

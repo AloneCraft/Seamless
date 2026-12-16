@@ -164,12 +164,12 @@ internal class Count_predicate(int 番号,Enumerable source,FuncFragment predica
 
     private string PredicateFuncType => $"global::System.Func<{source.ElementType}, bool>";
     protected override Enumerable PrimarySource => source;
-    public override string StructMethod => this.FuncSupport(predicate,nameof(predicate));
+    public override string StructMethod => predicate.SupportingMemberSources;
     protected override string StructSources => source.GetEnumeratorStruct;
     public override string GetEnumeratorExpression =>
         RenderEnumeratorExpressionWithClosure(this.EnumeratorTypeName,new[] { predicate },source.GetEnumeratorExpression);
     public override string GetEnumeratorPrimaryConstructorParameters =>
-        $"TEnum {this.e}{this.ClosurePrimaryCtorSuffix(predicate)}";
+        $"TEnum {this.e}{this.ClosureParameterSuffix(predicate)}";
     protected override string ComputeExpression =>
         $"Compute(ref {this.e}{this.ClosureArgsSuffix(predicate)})";
     public override string GetEnumeratorConstructor =>
@@ -190,7 +190,7 @@ internal class Count_predicate(int 番号,Enumerable source,FuncFragment predica
     protected override string ComputeMembers => source.CanProvideSpan
         ? $$"""
             {{AggressiveInliningAttribute}}
-            private static {{resultType}} Compute(ref TEnum source{{this.ClosureMethodParameterSuffix(predicate)}}){
+            private static {{resultType}} Compute(ref TEnum source{{this.ClosureParameterSuffix(predicate)}}){
                 /*{{this.CountCodeMarker}}:begin*/source.TryGetSpan(out var __span);
                 var count = 0;
                 for(var __i = 0; __i < __span.Length; __i++){
@@ -204,7 +204,7 @@ internal class Count_predicate(int 番号,Enumerable source,FuncFragment predica
             """
         : $$"""
             {{AggressiveInliningAttribute}}
-            private static {{resultType}} Compute(ref TEnum source{{this.ClosureMethodParameterSuffix(predicate)}}){
+            private static {{resultType}} Compute(ref TEnum source{{this.ClosureParameterSuffix(predicate)}}){
                 /*{{this.CountCodeMarker}}:begin*/{{resultType}} count = 0;
                 checked{
                     while(source.TryGetNext(out var __mn19)){

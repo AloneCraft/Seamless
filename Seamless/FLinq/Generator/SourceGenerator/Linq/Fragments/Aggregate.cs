@@ -62,7 +62,7 @@ internal class Aggregate_func(int 番号,Enumerable source,FuncFragment func):Sc
             """;
     }
     protected override Enumerable PrimarySource => source;
-    public override string StructMethod => this.FuncSupport(func,nameof(func));
+    public override string StructMethod => func.SupportingMemberSources;
     public override string GetEnumeratorExpression =>
         RenderEnumeratorExpressionWithClosure(this.EnumeratorTypeName,new[] { func },source.GetEnumeratorExpression);
     public override string GetEnumeratorStruct => $$"""
@@ -70,7 +70,7 @@ internal class Aggregate_func(int 番号,Enumerable source,FuncFragment func):Sc
         {{this.DefineScalarEnumeratorStruct(source.ElementType)}}
         """;
     public override string GetEnumeratorPrimaryConstructorParameters =>
-        $"TEnum {this.e}{this.ClosurePrimaryCtorSuffix(func)}";
+        $"TEnum {this.e}{this.ClosureParameterSuffix(func)}";
     public override string GetEnumeratorFields => $$"""
         private bool {{this.yielded}} = false;
         """;
@@ -153,7 +153,7 @@ internal class Aggregate_seed_func(int 番号,Enumerable source,string seed,Func
             """;
     }
     protected override Enumerable PrimarySource => source;
-    public override string StructMethod => this.FuncSupport(func,nameof(func));
+    public override string StructMethod => func.SupportingMemberSources;
     public override string GetEnumeratorExpression =>
         RenderEnumeratorExpressionWithClosure(this.EnumeratorTypeName,new[] { func },source.GetEnumeratorExpression);
     public override string GetEnumeratorStruct => $$"""
@@ -161,7 +161,7 @@ internal class Aggregate_seed_func(int 番号,Enumerable source,string seed,Func
         {{this.DefineScalarEnumeratorStruct(FuncParameterTypeName(func,0))}}
         """;
     public override string GetEnumeratorPrimaryConstructorParameters =>
-        $"TEnum {this.e}{this.ClosurePrimaryCtorSuffix(func)}";
+        $"TEnum {this.e}{this.ClosureParameterSuffix(func)}";
     public override string GetEnumeratorFields => $$"""
         private bool {{this.yielded}} = false;
         """;
@@ -252,8 +252,8 @@ internal class Aggregate_seed_func_resultSelector(int 番号,Enumerable source,s
     }
     protected override Enumerable PrimarySource => source;
     public override string StructMethod => $$"""
-        {{this.FuncSupport(func,nameof(func))}}
-        {{this.FuncSupport(resultSelector,nameof(resultSelector))}}
+        {{func.SupportingMemberSources}}
+        {{resultSelector.SupportingMemberSources}}
         """;
     public override string GetEnumeratorExpression =>
         RenderEnumeratorExpressionWithClosure(this.EnumeratorTypeName,new[] { func,resultSelector },source.GetEnumeratorExpression);
@@ -262,7 +262,7 @@ internal class Aggregate_seed_func_resultSelector(int 番号,Enumerable source,s
         {{this.DefineScalarEnumeratorStruct(FuncReturnTypeName(resultSelector))}}
         """;
     public override string GetEnumeratorPrimaryConstructorParameters =>
-        $"TEnum {this.e}{this.ClosurePrimaryCtorSuffix(func,resultSelector)}";
+        $"TEnum {this.e}{this.ClosureParameterSuffix(func,resultSelector)}";
     public override string GetEnumeratorFields => $$"""
         private bool {{this.yielded}} = false;
         """;

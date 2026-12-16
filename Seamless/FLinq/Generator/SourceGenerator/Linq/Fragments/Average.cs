@@ -278,12 +278,12 @@ internal class Average_selector(int 番号,Enumerable source,FuncFragment select
         ||FuncReturnTypeName(selector)=="float"
         ||FuncReturnTypeName(selector)=="double";
     protected override Enumerable PrimarySource => source;
-    public override string StructMethod => this.FuncSupport(selector,nameof(selector));
+    public override string StructMethod => selector.SupportingMemberSources;
     protected override string StructSources => source.GetEnumeratorStruct;
     public override string GetEnumeratorExpression =>
         RenderEnumeratorExpressionWithClosure(this.EnumeratorTypeName,new[] { selector },source.GetEnumeratorExpression);
     public override string GetEnumeratorPrimaryConstructorParameters =>
-        $"TEnum {this.e}{this.ClosurePrimaryCtorSuffix(selector)}";
+        $"TEnum {this.e}{this.ClosureParameterSuffix(selector)}";
     protected override string ComputeExpression =>
         $"Compute(ref {this.e}{this.ClosureArgsSuffix(selector)})";
     public override string? RenderInlineComputation(string destVar,string destType) =>
@@ -313,7 +313,7 @@ internal class Average_selector(int 番号,Enumerable source,FuncFragment select
             return source.CanProvideSpan
                 ? $$"""
                     {{AggressiveInliningAttribute}}
-                    private static {{resultType}} Compute(ref TEnum source{{this.ClosureMethodParameterSuffix(selector)}}){
+                    private static {{resultType}} Compute(ref TEnum source{{this.ClosureParameterSuffix(selector)}}){
                         var sum=0m;
                         source.TryGetSpan(out var __span);
                         if(__span.Length==0) throw global::Seamless.Linq.GeneratedCodeHelpers.NoElements();
@@ -327,7 +327,7 @@ internal class Average_selector(int 番号,Enumerable source,FuncFragment select
                     """
                 : $$"""
                     {{AggressiveInliningAttribute}}
-                    private static {{resultType}} Compute(ref TEnum source{{this.ClosureMethodParameterSuffix(selector)}}){
+                    private static {{resultType}} Compute(ref TEnum source{{this.ClosureParameterSuffix(selector)}}){
                         long count=0;
                         var sum=0m;
                         while(source.TryGetNext(out var __mn10)){
@@ -346,7 +346,7 @@ internal class Average_selector(int 番号,Enumerable source,FuncFragment select
             return source.CanProvideSpan
                 ? $$"""
                     {{AggressiveInliningAttribute}}
-                    private static {{resultType}} Compute(ref TEnum source{{this.ClosureMethodParameterSuffix(selector)}}){
+                    private static {{resultType}} Compute(ref TEnum source{{this.ClosureParameterSuffix(selector)}}){
                         double sum=0;
                         source.TryGetSpan(out var __span);
                         if(__span.Length==0) throw global::Seamless.Linq.GeneratedCodeHelpers.NoElements();
@@ -360,7 +360,7 @@ internal class Average_selector(int 番号,Enumerable source,FuncFragment select
                     """
                 : $$"""
                     {{AggressiveInliningAttribute}}
-                    private static {{resultType}} Compute(ref TEnum source{{this.ClosureMethodParameterSuffix(selector)}}){
+                    private static {{resultType}} Compute(ref TEnum source{{this.ClosureParameterSuffix(selector)}}){
                         long count=0;
                         double sum=0;
                         while(source.TryGetNext(out var __mn11)){
@@ -378,7 +378,7 @@ internal class Average_selector(int 番号,Enumerable source,FuncFragment select
         return source.CanProvideSpan
             ? $$"""
                 {{AggressiveInliningAttribute}}
-                private static {{resultType}} Compute(ref TEnum source{{this.ClosureMethodParameterSuffix(selector)}}){
+                private static {{resultType}} Compute(ref TEnum source{{this.ClosureParameterSuffix(selector)}}){
                     long count=0;
                     {{resultType}} sum=default!;
                     source.TryGetSpan(out var __span);
@@ -394,7 +394,7 @@ internal class Average_selector(int 番号,Enumerable source,FuncFragment select
                 """
             : $$"""
                 {{AggressiveInliningAttribute}}
-                private static {{resultType}} Compute(ref TEnum source{{this.ClosureMethodParameterSuffix(selector)}}){
+                private static {{resultType}} Compute(ref TEnum source{{this.ClosureParameterSuffix(selector)}}){
                     long count=0;
                     {{resultType}} sum=default!;
                     while(source.TryGetNext(out var __mn12)){

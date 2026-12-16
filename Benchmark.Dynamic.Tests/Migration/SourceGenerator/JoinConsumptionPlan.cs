@@ -68,7 +68,7 @@ public sealed class JoinConsumptionPlan{
         var actual=ExecutableGeneration.Run(compilation,"Sample.Probe",probe=>
             new[]{0,1,2}.Select(mode=>(string)probe.GetMethod("Run")!.Invoke(null,[mode])!).ToArray());
         Assert.Equal(new[]{"|read:1","|read:1,inner:","14,14|read:1,inner:7,outer:7,read:2,outer:,read:3,outer:7"},actual);
-        Assert.Contains("singletonKey",generated);
+        Assert.Contains("単一行のキー",generated);
         Assert.DoesNotContain("ContiguousLookupBuilder",generated);
     }
 }

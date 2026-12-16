@@ -5,6 +5,45 @@ namespace Seamless.FLinq.Generator;
 
 // 終端演算の種別判定と引数の取り込み。
 internal static partial class PipelineBuilder {
+    internal static bool HasBuiltInArrayEquality(ITypeSymbol? type)=>type is IArrayTypeSymbol {IsSZArray:true,ElementType.SpecialType:
+                SpecialType.System_Int32 or SpecialType.System_Int64 or SpecialType.System_Int16 or SpecialType.System_SByte
+                or SpecialType.System_UInt32 or SpecialType.System_UInt64 or SpecialType.System_UInt16 or SpecialType.System_Byte
+                or SpecialType.System_Char or SpecialType.System_Boolean};
+
+    // 既定の等価性が一致する配列なら、和集合の存在判定に重複除去用の集合は要らない。
+    private static bool TryBuildArrayUnionContains(SemanticModel model,ExpressionSyntax source,InvocationExpressionSyntax terminal,
+        PipelineBuildServices services,ref int number,out Fragment fragment){
+        fragment=null!;
+        if(source is not InvocationExpressionSyntax {Expression:MemberAccessExpressionSyntax member,ArgumentList.Arguments.Count:1} union
+            ||terminal.ArgumentList.Arguments.Count!=1
+            ||model.GetSymbolInfo(terminal).Symbol is not IMethodSymbol {Name:"Contains",ReducedFrom:{} search}
+            ||search.ContainingType.ToDisplayString()!="System.Linq.Enumerable"
+            ||model.GetSymbolInfo(union).Symbol is not IMethodSymbol {Name:"Union",ReducedFrom:{} set} method
+            ||set.ContainingType.ToDisplayString()!="System.Linq.Enumerable"){return false;}
+        var second=union.ArgumentList.Arguments[0].Expression;
+        var type=model.GetTypeInfo(member.Expression).Type;
+        if(!HasBuiltInArrayEquality(type)||!SymbolEqualityComparer.Default.Equals(type,model.GetTypeInfo(second).Type)
+            ||!SymbolEqualityComparer.Default.Equals(((IArrayTypeSymbol)type!).ElementType,method.TypeArguments[0])){return false;}
+        fragment=new ArrayUnionContains(number++,method.TypeArguments[0].ToDisplayString(services.FullyQualifiedFormat),
+            services.RenderExpression(member.Expression),services.RenderExpression(second),services.RenderExpression(terminal.ArgumentList.Arguments[0].Expression));
+        return true;
+    }
+
+    private sealed class ArrayUnionContains(int number,string type,string first,string second,string value):Scalar(number),DirectExecutionFragment{
+        public override string StructMethod=>string.Empty;
+        public override string GetEnumeratorStruct=>string.Empty;
+        public override string GetTryGetNextBody=>string.Empty;
+        public string GetDirectExecutionStatement(string actualVariableName,string actualTypeName)=>$$"""
+            {{type}}[] __first{{number}}={{first}};
+            {{type}}[] __second{{number}}={{second}};
+            global::System.ArgumentNullException.ThrowIfNull(__first{{number}},"first");
+            global::System.ArgumentNullException.ThrowIfNull(__second{{number}},"second");
+            {{type}} __value{{number}}={{value}};
+            {{actualTypeName}} {{actualVariableName}}=global::System.Array.IndexOf(__first{{number}},__value{{number}})>=0
+                ||global::System.Array.IndexOf(__second{{number}},__value{{number}})>=0;
+            """;
+    }
+
     private static bool TryBuildSmallSideJoinArray(
         SemanticModel model,ExpressionSyntax source,List<InvocationExpressionSyntax> calls,PipelineBuildServices services,
         ref int number,out Fragment fragment){

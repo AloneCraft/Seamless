@@ -38,12 +38,12 @@ internal class All_predicate(int 番号,Enumerable source,FuncFragment predicate
     }
 
     protected override Enumerable PrimarySource => source;
-    public override string StructMethod => this.FuncSupport(predicate,nameof(predicate));
+    public override string StructMethod => predicate.SupportingMemberSources;
     protected override string StructSources => source.GetEnumeratorStruct;
     public override string GetEnumeratorExpression =>
         RenderEnumeratorExpressionWithClosure(this.EnumeratorTypeName,new[] { predicate },source.GetEnumeratorExpression);
     public override string GetEnumeratorPrimaryConstructorParameters =>
-        $"TEnum {this.e}{this.ClosurePrimaryCtorSuffix(predicate)}";
+        $"TEnum {this.e}{this.ClosureParameterSuffix(predicate)}";
     protected override string ComputeExpression =>
         $"Compute(ref {this.e}{this.ClosureArgsSuffix(predicate)})";
     public override string GetEnumeratorConstructor =>
@@ -101,7 +101,7 @@ internal class All_predicate(int 番号,Enumerable source,FuncFragment predicate
             return source.CanTryProvideSpan
                 ? $$"""
                     {{AggressiveInliningAttribute}}
-                    private static bool Compute(ref TEnum source{{this.ClosureMethodParameterSuffix(predicate)}}){
+                    private static bool Compute(ref TEnum source{{this.ClosureParameterSuffix(predicate)}}){
                         if(source.TryGetSpan(out var __span)){
                             foreach(var {{this.item}} in __span){
                                 {{predicateCheck}} return false;
@@ -117,7 +117,7 @@ internal class All_predicate(int 番号,Enumerable source,FuncFragment predicate
                     """
                 : $$"""
                     {{AggressiveInliningAttribute}}
-                    private static bool Compute(ref TEnum source{{this.ClosureMethodParameterSuffix(predicate)}}){
+                    private static bool Compute(ref TEnum source{{this.ClosureParameterSuffix(predicate)}}){
                         while(source.TryGetNext(out var __mn2)){
                             var {{this.item}}=__mn2;
                             {{predicateCheck}} return false;

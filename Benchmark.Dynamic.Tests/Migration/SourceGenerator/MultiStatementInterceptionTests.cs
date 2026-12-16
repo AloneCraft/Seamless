@@ -1,10 +1,9 @@
 using System.Linq;
 using Xunit;
-using Xunit.Abstractions;
 
 namespace Test.SourceGenerator;
 
-public class MultiStatementInterceptionTests(ITestOutputHelper output) {
+public class MultiStatementInterceptionTests {
     [Fact]
     public void MultiStatement_InSameMethod_BothAreInterceptedIndependently() {
         const string source = """

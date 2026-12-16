@@ -66,13 +66,14 @@ public sealed class FragmentIndentationTests(ITestOutputHelper output) {
 
     [Fact]
     public void FragmentRawStrings_DoNotDirectlyEmbedFuncAssignStatements() {
-        var fragmentsRoot = FindRepositoryPath("Seamless.FLinq.Generator","SourceGenerator","Linq","Fragments");
+        var root=ProductSource.FindRoot();
+        var fragmentsRoot=Path.Combine(root,"FLinq","Generator","SourceGenerator","Linq","Fragments");
         var offenders = Directory.EnumerateFiles(fragmentsRoot,"*.cs",SearchOption.AllDirectories)
             .Where(static path => !path.EndsWith($"{Path.DirectorySeparatorChar}Pipeline.cs",StringComparison.Ordinal))
             .SelectMany(static path => File.ReadLines(path)
                 .Select((line,index) => (Path: path,Line: index+1,Text: line))
                 .Where(static entry => Regex.IsMatch(entry.Text,@"\{\{\s*this\.FuncAssign(?:Current|Static|Inline)?\(")))
-            .Select(static entry => $"{Path.GetRelativePath(FindRepositoryRoot(),entry.Path)}:{entry.Line}: {entry.Text.Trim()}")
+            .Select(entry => $"{Path.GetRelativePath(root,entry.Path)}:{entry.Line}: {entry.Text.Trim()}")
             .ToArray();
 
         GeneratedSourceAssert.True(
@@ -134,23 +135,5 @@ public sealed class FragmentIndentationTests(ITestOutputHelper output) {
     private static string LeadingWhitespace(string line) {
         var length = line.TakeWhile(char.IsWhiteSpace).Count();
         return line[..length];
-    }
-
-    private static string FindRepositoryPath(params string[] segments) {
-        var root = FindRepositoryRoot();
-        return Path.Combine([root,.. segments]);
-    }
-
-    private static string FindRepositoryRoot() {
-        for(var directory = new DirectoryInfo(Environment.GetEnvironmentVariable("SEAMLESS_TEST_REPOSITORY")??Environment.CurrentDirectory);
-            directory is not null;
-            directory=directory.Parent) {
-            if(File.Exists(Path.Combine(directory.FullName,"Seamless.slnx"))
-                &&Directory.Exists(Path.Combine(directory.FullName,"Seamless.FLinq.Generator"))) {
-                return directory.FullName;
-            }
-        }
-
-        throw new InvalidOperationException("Repository root could not be found.");
     }
 }

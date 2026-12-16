@@ -112,6 +112,7 @@ internal abstract class FuncFragment {
 
     // 匿名型ラムダなど型名を書けない場合にデリゲートとして保持するかどうか。
     public virtual bool CanInvokeAsDelegate => false;
+    internal string? ClosureDelegateName => this.CanInvokeAsDelegate&&this.DelegateFieldName is {Length:>0} name ? name : null;
     // 匿名型戻り値など、生成 struct 側で TResult 型パラメータが必要かどうか。
     public virtual bool RequiresResultTypeParameter => false;
     // デリゲートの型名（"global::System.Func<TSource, TResult>" 等）。

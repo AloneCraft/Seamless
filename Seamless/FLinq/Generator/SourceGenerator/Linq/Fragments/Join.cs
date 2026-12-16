@@ -83,15 +83,15 @@ internal class Join(int 番号,Enumerable outer,Enumerable inner,FuncFragment ou
         : this.EnumeratorTypeNameWithOuter(this.outerSource.EnumeratorTypeName,this.innerSource.EnumeratorTypeName);
     private string FactorySource => !this.UseResultTypeParam ? string.Empty : $$"""
         {{AggressiveInliningAttribute}}
-        private static global::Seamless.Linq.ValueEnumerable<{{this.Struct}}<TOuterEnum,TInnerEnum,TResult>,TResult> {{this.FactoryMethodName}}<TOuterEnum,TInnerEnum,TResult>(TOuterEnum outer,TInnerEnum inner,global::System.Collections.Generic.IEqualityComparer<{{FuncReturnTypeName(this.innerKey)}}>? comparer{{this.ClosurePrimaryCtorSuffix(this.outerKey,this.innerKey,this.resultSelector)}})
+        private static global::Seamless.Linq.ValueEnumerable<{{this.Struct}}<TOuterEnum,TInnerEnum,TResult>,TResult> {{this.FactoryMethodName}}<TOuterEnum,TInnerEnum,TResult>(TOuterEnum outer,TInnerEnum inner,global::System.Collections.Generic.IEqualityComparer<{{FuncReturnTypeName(this.innerKey)}}>? comparer{{this.ClosureParameterSuffix(this.outerKey,this.innerKey,this.resultSelector)}})
             where TOuterEnum:struct,global::Seamless.Linq.IValueEnumerator<{{this.outerSource.ElementType}}>
             where TInnerEnum:struct,global::Seamless.Linq.IValueEnumerator<{{this.innerSource.ElementType}}>
             => new(new {{this.Struct}}<TOuterEnum,TInnerEnum,TResult>(outer,inner,comparer{{this.ClosureArgsSuffixForFactory(this.outerKey,this.innerKey,this.resultSelector)}}));
         """;
     public override string StructMethod => JoinStaticMethods(JoinStaticMethods(JoinStaticMethods(
-        this.FuncSupport(this.outerKey,nameof(this.outerKey)),
-        this.FuncSupport(this.innerKey,nameof(this.innerKey))),
-        this.FuncSupport(this.resultSelector,nameof(this.resultSelector))),
+        this.outerKey.SupportingMemberSources,
+        this.innerKey.SupportingMemberSources),
+        this.resultSelector.SupportingMemberSources),
         this.FactorySource);
     public override string GetEnumeratorStruct => $$"""
         {{this.outerSource.GetEnumeratorStruct}}
@@ -99,7 +99,7 @@ internal class Join(int 番号,Enumerable outer,Enumerable inner,FuncFragment ou
         {{base.GetEnumeratorStruct}}
         """;
     public override string GetEnumeratorExpression => RenderEnumeratorExpressionWithClosure(this.EnumeratorTypeName,new[] { this.outerKey,this.innerKey,this.resultSelector },this.outerSource.GetEnumeratorExpression,this.innerSource.GetEnumeratorExpression,this.comparerExpression);
-    public override string GetEnumeratorPrimaryConstructorParameters => $"TOuterEnum {this.e},TInnerEnum {this.innerEnumerator},global::System.Collections.Generic.IEqualityComparer<{FuncReturnTypeName(this.innerKey)}>? comparer{this.ClosurePrimaryCtorSuffix(this.outerKey,this.innerKey,this.resultSelector)}";
+    public override string GetEnumeratorPrimaryConstructorParameters => $"TOuterEnum {this.e},TInnerEnum {this.innerEnumerator},global::System.Collections.Generic.IEqualityComparer<{FuncReturnTypeName(this.innerKey)}>? comparer{this.ClosureParameterSuffix(this.outerKey,this.innerKey,this.resultSelector)}";
     public override string GetEnumerableExpression => this.UseResultTypeParam ? $"{this.FactoryMethodName}({this.outerSource.GetEnumeratorExpression},{this.innerSource.GetEnumeratorExpression},{this.comparerExpression}{this.ClosureArgsSuffix(this.outerKey,this.innerKey,this.resultSelector)})" : base.GetEnumerableExpression;
     // 内側の探索表は、外側の最初の要素を得てから作る(System.Linq と同じ。外側が空・列を使わない終端なら、内側のキー選択子を評価しない)。
     public override string GetEnumeratorConstructor => this.CountsOnly()
@@ -383,7 +383,7 @@ internal class Join(int 番号,Enumerable outer,Enumerable inner,FuncFragment ou
         ?$"/* [Join/キー容量] キー範囲 {range.Minimum}..{range.Maximum} でグループ数の初期容量を抑える。 */ global::System.Math.Min({rowCapacity},{range.Maximum-range.Minimum+1})"
         :rowCapacity;
     private string BuildCountsBody() => $$"""
-        private static {{this.CountsType}} BuildCounts(TInnerEnum inner,global::System.Collections.Generic.IEqualityComparer<{{this.InnerKeyType}}>? comparer{{this.ClosureMethodParameterSuffix(this.outerKey,this.innerKey,this.resultSelector)}}{{this.段階計測の仮引数}}){
+        private static {{this.CountsType}} BuildCounts(TInnerEnum inner,global::System.Collections.Generic.IEqualityComparer<{{this.InnerKeyType}}>? comparer{{this.ClosureParameterSuffix(this.outerKey,this.innerKey,this.resultSelector)}}{{this.段階計測の仮引数}}){
             var __hasCnt=inner.TryGetNonEnumeratedCount(out var __cnt);
             if(__hasCnt) global::Seamless.Linq.LinqCounterScope.IncrementHashCapacityHintUsed();
             var __counts={{this.NewCounts("__hasCnt ? __cnt : 0","comparer")}};
@@ -449,7 +449,7 @@ internal class Join(int 番号,Enumerable outer,Enumerable inner,FuncFragment ou
     // 内側の探索表: キーへ初出順のグループ番号を振ってから、内側の要素を1本の配列へグループ順に並べる(グループごとに伸びる配列を作らない)。
     // null キーの内側は結合しない(System.Linq と同じ)。
     private string BuildContiguousLookupBody() => $$"""
-        private static global::Seamless.Linq.ContiguousLookupBuilder<{{this.InnerKeyType}},{{this.InnerElementType}}> {{this.探索表を構築する関数名}}(TInnerEnum 内側入力,global::System.Collections.Generic.IEqualityComparer<{{this.InnerKeyType}}>? comparer{{this.ClosureMethodParameterSuffix(this.outerKey,this.innerKey,this.resultSelector)}}{{this.段階計測の仮引数}}){
+        private static global::Seamless.Linq.ContiguousLookupBuilder<{{this.InnerKeyType}},{{this.InnerElementType}}> {{this.探索表を構築する関数名}}(TInnerEnum 内側入力,global::System.Collections.Generic.IEqualityComparer<{{this.InnerKeyType}}>? comparer{{this.ClosureParameterSuffix(this.outerKey,this.innerKey,this.resultSelector)}}{{this.段階計測の仮引数}}){
             var __hasCnt=内側入力.TryGetNonEnumeratedCount(out var __cnt);
             if(__hasCnt) global::Seamless.Linq.LinqCounterScope.IncrementHashCapacityHintUsed();
             var __探索表の構築器=new global::Seamless.Linq.ContiguousLookupBuilder<{{this.InnerKeyType}},{{this.InnerElementType}}>(__hasCnt ? __cnt : 0,{{this.GroupCapacity("__hasCnt ? __cnt : 0")}},comparer);

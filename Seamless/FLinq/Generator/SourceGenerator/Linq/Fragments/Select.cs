@@ -62,11 +62,11 @@ internal class Select_selector(int 番号,Enumerable source,FuncFragment selecto
         this.UseResultTypeParam ? $"{this.Struct}<{source.EnumeratorTypeName}, TResult>" : base.EnumeratorTypeName;
     private string FactorySource => !this.UseResultTypeParam ? string.Empty : $$"""
         {{AggressiveInliningAttribute}}
-        private static global::Seamless.Linq.ValueEnumerable<{{this.Struct}}<TEnum, TResult>, TResult> {{this.FactoryMethodName}}<TEnum, TResult>(TEnum {{this.e}}{{this.ClosurePrimaryCtorSuffix(selector)}})
+        private static global::Seamless.Linq.ValueEnumerable<{{this.Struct}}<TEnum, TResult>, TResult> {{this.FactoryMethodName}}<TEnum, TResult>(TEnum {{this.e}}{{this.ClosureParameterSuffix(selector)}})
             where TEnum : struct, global::Seamless.Linq.IValueEnumerator<{{source.ElementType}}>
             => new(new {{this.Struct}}<TEnum, TResult>({{this.e}}{{this.ClosureArgsSuffixForFactory(selector)}}));
         """;
-    public override string StructMethod => JoinStaticMethods(this.FuncSupport(selector,nameof(selector)),this.FactorySource);
+    public override string StructMethod => JoinStaticMethods(selector.SupportingMemberSources,this.FactorySource);
     public override string GetEnumeratorStruct => $$"""
         {{source.GetEnumeratorStruct}}
         {{base.GetEnumeratorStruct}}
@@ -80,7 +80,7 @@ internal class Select_selector(int 番号,Enumerable source,FuncFragment selecto
     public override string? NonEnumeratedCountExpression => source.NonEnumeratedCountExpression;
     public override bool CountPreserving => source.CountPreserving;
     public override string GetEnumeratorPrimaryConstructorParameters =>
-        $"TEnum {this.e}{this.ClosurePrimaryCtorSuffix(selector)}";
+        $"TEnum {this.e}{this.ClosureParameterSuffix(selector)}";
     public override string GetEnumeratorFields => string.Empty;
     protected override string GetTryGetNonEnumeratedCountBody => $"return this.{this.e}.TryGetNonEnumeratedCount(out count);";
     protected override string GetTryCopyToBody => $$"""
@@ -282,11 +282,11 @@ internal class Select_indexSelector(int 番号,Enumerable source,FuncFragment se
         this.UseResultTypeParam ? $"{this.Struct}<{source.EnumeratorTypeName}, TResult>" : base.EnumeratorTypeName;
     private string FactorySource => !this.UseResultTypeParam ? string.Empty : $$"""
         {{AggressiveInliningAttribute}}
-        private static global::Seamless.Linq.ValueEnumerable<{{this.Struct}}<TEnum, TResult>, TResult> {{this.FactoryMethodName}}<TEnum, TResult>(TEnum {{this.e}}{{this.ClosurePrimaryCtorSuffix(selector)}})
+        private static global::Seamless.Linq.ValueEnumerable<{{this.Struct}}<TEnum, TResult>, TResult> {{this.FactoryMethodName}}<TEnum, TResult>(TEnum {{this.e}}{{this.ClosureParameterSuffix(selector)}})
             where TEnum : struct, global::Seamless.Linq.IValueEnumerator<{{source.ElementType}}>
             => new(new {{this.Struct}}<TEnum, TResult>({{this.e}}{{this.ClosureArgsSuffixForFactory(selector)}}));
         """;
-    public override string StructMethod => JoinStaticMethods(this.FuncSupport(selector,nameof(selector)),this.FactorySource);
+    public override string StructMethod => JoinStaticMethods(selector.SupportingMemberSources,this.FactorySource);
     public override string GetEnumeratorStruct => $$"""
         {{source.GetEnumeratorStruct}}
         {{base.GetEnumeratorStruct}}
@@ -300,7 +300,7 @@ internal class Select_indexSelector(int 番号,Enumerable source,FuncFragment se
     public override string? NonEnumeratedCountExpression => source.NonEnumeratedCountExpression;
     public override bool CountPreserving => source.CountPreserving;
     public override string GetEnumeratorPrimaryConstructorParameters =>
-        $"TEnum {this.e}{this.ClosurePrimaryCtorSuffix(selector)}";
+        $"TEnum {this.e}{this.ClosureParameterSuffix(selector)}";
     public override string GetEnumeratorFields => $"private int {this.a} = -1;";
     protected override string GetTryGetNonEnumeratedCountBody => $"return this.{this.e}.TryGetNonEnumeratedCount(out count);";
     public override string GetTryGetNextBody => $$"""

@@ -92,8 +92,8 @@ public sealed class ContiguousLookupBuilderTests {
         Assert.Throws<ArgumentOutOfRangeException>(() => a[2]);
         Assert.Equal(1,a.IndexOf(6));
         Assert.Equal(-1,a.IndexOf(0));
-        Assert.True(a.Contains(2));
-        Assert.False(a.Contains(3));
+        // 列挙結果と区別して、グループ自身の Contains を検査する。
+        Assert.Equal((true,false),(a.Contains(2),a.Contains(3)));
         var copy = new int[4];
         a.CopyTo(copy,1);
         Assert.Equal([0,2,6,0],copy);

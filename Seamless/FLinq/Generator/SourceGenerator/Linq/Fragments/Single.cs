@@ -117,12 +117,12 @@ internal class Single_predicate(int 番号,Enumerable source,FuncFragment predic
     public static bool IsApplicableVariant(IMethodSymbol method) =>
         method.Parameters.Length>0&&method.Parameters[0].Type.TypeKind==TypeKind.Delegate;
     protected override Enumerable PrimarySource => source;
-    public override string StructMethod => this.FuncSupport(predicate,nameof(predicate));
+    public override string StructMethod => predicate.SupportingMemberSources;
     protected override string StructSources => source.GetEnumeratorStruct;
     public override string GetEnumeratorExpression =>
         RenderEnumeratorExpressionWithClosure(this.EnumeratorTypeName,new[] { predicate },source.GetEnumeratorExpression);
     public override string GetEnumeratorPrimaryConstructorParameters =>
-        $"TEnum {this.e}{this.ClosurePrimaryCtorSuffix(predicate)}";
+        $"TEnum {this.e}{this.ClosureParameterSuffix(predicate)}";
     protected override string ComputeExpression =>
         $"Compute(ref {this.e}{this.ClosureArgsSuffix(predicate)})";
     public override string GetEnumeratorConstructor =>
@@ -139,7 +139,7 @@ internal class Single_predicate(int 番号,Enumerable source,FuncFragment predic
     protected override string ComputeMembers => source.CanProvideSpan
         ? $$"""
             {{AggressiveInliningAttribute}}
-            private static {{resultType}} Compute(ref TEnum source{{this.ClosureMethodParameterSuffix(predicate)}}){
+            private static {{resultType}} Compute(ref TEnum source{{this.ClosureParameterSuffix(predicate)}}){
                 {{resultType}} value = default!;
                 bool found = false;
                 source.TryGetSpan(out var __span);
@@ -158,7 +158,7 @@ internal class Single_predicate(int 番号,Enumerable source,FuncFragment predic
             """
         : $$"""
             {{AggressiveInliningAttribute}}
-            private static {{resultType}} Compute(ref TEnum source{{this.ClosureMethodParameterSuffix(predicate)}}){
+            private static {{resultType}} Compute(ref TEnum source{{this.ClosureParameterSuffix(predicate)}}){
                 {{resultType}} value = default!;
                 bool found = false;
                 while(source.TryGetNext(out var __mn55)){

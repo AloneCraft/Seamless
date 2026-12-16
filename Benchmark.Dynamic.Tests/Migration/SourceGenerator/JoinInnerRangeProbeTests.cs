@@ -105,7 +105,7 @@ public sealed class JoinInnerRangeProbeTests {
         var reads=0;
         var rows = ExecutableGeneration.Run(compilation,"Sample.Probe",probe =>
             (int[])probe.GetMethod("RunEmptyInner")!.Invoke(null,[(Action)(() => reads++)])!);
-        Assert.Contains("private bool emptyRangeProbed;",generated);
+        Assert.Contains("private bool 空範囲を確認済み;",generated);
         Assert.Empty(rows);
         Assert.Equal(1,reads);
     }

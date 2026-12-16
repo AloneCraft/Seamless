@@ -6,25 +6,39 @@ namespace Seamless.FLinq.Generator;
 
 // 段ごとのループ本体（GroupBy/Reverse/SelectMany/集合演算など）。
 internal sealed partial class PipelineEnumerable {
+    private enum GroupStorage { Dictionary, Parity, Direct }
+
+    // 宣言、集計、解放で同じ方式を選ぶ。式の文字列からキー範囲を推測しない。
+    private (GroupStorage Kind,int Minimum,int Width) GroupStorageFor(PipelineStage stage){
+        if(this.UsesInlineParityCounts(stage)){return (GroupStorage.Parity,0,2);}
+        if(stage.Value=="null"&&ComparerKeyType(stage)=="int"
+            &&stage.Func?.SmallIntKeyRange is{} range&&stage.AggregatePlan is {CanUseStackStorage:true}){
+            int width=range.Maximum-range.Minimum+1;
+            if(width is >0 and <=64){return (GroupStorage.Direct,range.Minimum,width);}
+        }
+        return (GroupStorage.Dictionary,0,0);
+    }
+
     private string BuildGroupByLoop(string enumeratorName,string successStatement,string endStatement,int groupByIndex) {
         var stage = stages[groupByIndex];
         var builder = new StringBuilder();
         if(stage.AggregatePlan is { } aggPlan) {
-            var useParityCounts=this.UsesInlineParityCounts(stage);
-            var useSmallKey=this.TryGetSmallKeyRange(stage, out var keyCount);
+            var (storage,minimum,keyCount)=this.GroupStorageFor(stage);
             var map=$"this.{this.GroupAggMapName(groupByIndex)}";
             builder.AppendLine($"if(!this.{this.GroupBuiltName(groupByIndex)}) {{");
             builder.AppendLine($"    this.{this.GroupBuiltName(groupByIndex)}=true;");
-            if(useSmallKey){
+            if(storage==GroupStorage.Direct){
                 builder.AppendLine($"    global::System.Span<{aggPlan.AccumulatorType}> __directAcc=stackalloc {aggPlan.AccumulatorType}[{keyCount}];");
                 builder.AppendLine($"    global::System.Span<byte> __directSeen=stackalloc byte[{keyCount}];");
                 builder.AppendLine($"    global::System.Span<int> __directOrder=stackalloc int[{keyCount}];");
+                builder.AppendLine("    __directSeen.Clear();");
+                builder.AppendLine("    __directAcc.Clear();");
                 builder.AppendLine("    int __directCount=0;");
-            }else if(!useParityCounts){
+            }else if(storage!=GroupStorage.Parity){
                 builder.AppendLine($"    var __hasCnt={enumeratorName}.TryGetNonEnumeratedCount(out var __cnt);");
                 builder.AppendLine($"    {map}=new global::Seamless.Linq.DictionarySlim<{ComparerKeyType(stage)},{aggPlan.AccumulatorType}>(__hasCnt ? global::System.Math.Min(__cnt,1024) : 0,{this.ComparerName(this.ComparerOrdinal(groupByIndex))});");
             }
-            if(useParityCounts&&!this.CounterInstrumentationEnabled){
+            if(storage==GroupStorage.Parity&&!this.CounterInstrumentationEnabled){
                 // Validate the array before obtaining its span, matching the enumerator's null behavior.
                 builder.AppendLine($"    {enumeratorName}.TryGetNonEnumeratedCount(out _);");
                 builder.AppendLine($"    {enumeratorName}.TryGetSpan(out var __paritySpan);");
@@ -49,15 +63,13 @@ internal sealed partial class PipelineEnumerable {
                     builder.AppendLine($"        {stage.InnerElementType} {groupElementName}=default!;");
                     builder.AppendLine(IndentBlock(this.FuncAssign(elementSelector,nameof(PipelineStageKind.GroupBy),groupElementName,currentName),"        "));
                 }
-                if(useSmallKey){
-                    builder.AppendLine($"        int __uKey=(int){keyName};");
-                    builder.AppendLine($"        if((uint)__uKey < (uint){keyCount}) {{");
-                    builder.AppendLine("            var __exists=__directSeen[__uKey]!=0;");
-                    builder.AppendLine("            if(!__exists){__directSeen[__uKey]=1;__directOrder[__directCount++]=__uKey;}");
-                    builder.AppendLine("            ref var __acc=ref __directAcc[__uKey];");
-                    builder.AppendLine(aggPlan.RenderAccumulatorUpdate("__acc",groupElementName,"            "));
-                    builder.AppendLine("        }");
-                }else if(useParityCounts){
+                if(storage==GroupStorage.Direct){
+                    builder.AppendLine($"        int __uKey={keyName}-({minimum});");
+                    builder.AppendLine("        var __exists=__directSeen[__uKey]!=0;");
+                    builder.AppendLine("        if(!__exists){__directSeen[__uKey]=1;__directOrder[__directCount++]=__uKey;}");
+                    builder.AppendLine("        ref var __acc=ref __directAcc[__uKey];");
+                    builder.AppendLine(aggPlan.RenderAccumulatorUpdate("__acc",groupElementName,"        "));
+                }else if(storage==GroupStorage.Parity){
                     builder.AppendLine($"        if(({map}.Zero|{map}.One)==0){{{map}.First={keyName};}}");
                     builder.AppendLine($"        if({keyName}==0){{{map}.Zero++;}}else{{{map}.One++;}}");
                 }else{
@@ -65,14 +77,14 @@ internal sealed partial class PipelineEnumerable {
                 }
                 builder.AppendLine("    }");
             }
-            if(useSmallKey){
+            if(storage==GroupStorage.Direct){
                 builder.AppendLine($"    this.{this.GroupDirectCountName(groupByIndex)}=__directCount;");
                 builder.AppendLine("    if(__directCount>0){");
                 builder.AppendLine($"        this.{this.GroupDirectKeysName(groupByIndex)}=global::System.Buffers.ArrayPool<int>.Shared.Rent(__directCount);");
                 builder.AppendLine($"        this.{this.GroupDirectAccsName(groupByIndex)}=global::System.Buffers.ArrayPool<{aggPlan.AccumulatorType}>.Shared.Rent(__directCount);");
                 builder.AppendLine("        for(int __i=0;__i<__directCount;__i++){");
                 builder.AppendLine("            int __k=__directOrder[__i];");
-                builder.AppendLine($"            this.{this.GroupDirectKeysName(groupByIndex)}[__i]=__k;");
+                builder.AppendLine($"            this.{this.GroupDirectKeysName(groupByIndex)}[__i]=__k+({minimum});");
                 builder.AppendLine($"            this.{this.GroupDirectAccsName(groupByIndex)}[__i]=__directAcc[__k];");
                 builder.AppendLine("        }");
                 builder.AppendLine("    }");
@@ -81,7 +93,7 @@ internal sealed partial class PipelineEnumerable {
                 builder.AppendLine($"    int __idx=this.{this.GroupDirectCursorName(groupByIndex)}++;");
                 builder.AppendLine($"    var __key=this.{this.GroupDirectKeysName(groupByIndex)}![__idx];");
                 builder.AppendLine($"    var __acc=this.{this.GroupDirectAccsName(groupByIndex)}![__idx];");
-            }else if(useParityCounts){
+            }else if(storage==GroupStorage.Parity){
                 builder.AppendLine("}");
                 builder.AppendLine($"while({map}.Cursor<2) {{");
                 builder.AppendLine($"    var __key={map}.Cursor++==0?{map}.First:1-{map}.First;");

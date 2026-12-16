@@ -367,7 +367,7 @@ public sealed class TransactionCollection<TKey,TRecord>:global::Seamless.Databas
         this.insteadOfDelete(this.ContainsKey(key)?1:0);
         return false;
     }
-    public override long DeleteRange(IEnumerable<TKey> keys){
+    public override long DeleteRange([global::Seamless.Linq.UnorderedEnumerable]IEnumerable<TKey> keys){
         ArgumentNullException.ThrowIfNull(keys);
         return this.DeleteRows(keys,null);
     }
@@ -444,7 +444,7 @@ public sealed class TransactionCollection<TKey,TRecord>:global::Seamless.Databas
         });
     }
 
-    public override long UpdateRange(IEnumerable<TKey> keys,Func<TRecord,TRecord> updater)=>this.UpdateRangeCore(keys,updater,null);
+    public override long UpdateRange([global::Seamless.Linq.UnorderedEnumerable]IEnumerable<TKey> keys,Func<TRecord,TRecord> updater)=>this.UpdateRangeCore(keys,updater,null);
 
     internal long UpdateRangeCore(IEnumerable<TKey> keys,Func<TRecord,TRecord> updater,Action<TRecord,bool>? onChanged,
         Action<TRecord,TRecord>? onUpdated=null,bool notifyAfterWrite=true,

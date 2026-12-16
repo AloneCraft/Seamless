@@ -137,8 +137,8 @@ internal abstract class OrderingBase(int 番号,Enumerable source,FuncFragment k
 
     public override string StructMethod =>
         this.PrimaryOrdering is { } po
-            ? JoinStaticMethods(this.FuncSupport(keySelector,nameof(keySelector)),this.FuncSupport(po.OwnKeySelector,"primaryKeySelector"))
-            : this.FuncSupport(keySelector,nameof(keySelector));
+            ? JoinStaticMethods(keySelector.SupportingMemberSources,po.OwnKeySelector.SupportingMemberSources)
+            : keySelector.SupportingMemberSources;
 
     public override string GetEnumeratorStruct => $$"""
         {{this.UnorderedSource.GetEnumeratorStruct}}
@@ -159,8 +159,8 @@ internal abstract class OrderingBase(int 番号,Enumerable source,FuncFragment k
 
     public override string GetEnumeratorPrimaryConstructorParameters =>
         this.PrimaryOrdering is { } po
-            ? $"TEnum source, global::System.Collections.Generic.IComparer<{FuncReturnTypeName(keySelector)}>? comparer, global::System.Collections.Generic.IComparer<{FuncReturnTypeName(po.OwnKeySelector)}>? primaryComparer,bool {this.SingletonKeyParameter}{this.MaxTakeCtorParamSuffix}{this.ClosurePrimaryCtorSuffix(keySelector,po.OwnKeySelector)}"
-            : $"TEnum source, global::System.Collections.Generic.IComparer<{FuncReturnTypeName(keySelector)}>? comparer,bool {this.SingletonKeyParameter}{this.MaxTakeCtorParamSuffix}{this.ClosurePrimaryCtorSuffix(keySelector)}";
+            ? $"TEnum source, global::System.Collections.Generic.IComparer<{FuncReturnTypeName(keySelector)}>? comparer, global::System.Collections.Generic.IComparer<{FuncReturnTypeName(po.OwnKeySelector)}>? primaryComparer,bool {this.SingletonKeyParameter}{this.MaxTakeCtorParamSuffix}{this.ClosureParameterSuffix(keySelector,po.OwnKeySelector)}"
+            : $"TEnum source, global::System.Collections.Generic.IComparer<{FuncReturnTypeName(keySelector)}>? comparer,bool {this.SingletonKeyParameter}{this.MaxTakeCtorParamSuffix}{this.ClosureParameterSuffix(keySelector)}";
 
     public override string GetEnumeratorConstructor =>
         this.PrimaryOrdering is { } po
@@ -284,7 +284,7 @@ internal abstract class OrderingBase(int 番号,Enumerable source,FuncFragment k
             this.indexMap![this.count]=this.count;
             this.count++;
         }
-        private void Build(global::System.Collections.Generic.IComparer<{{keyType}}>? comparer,bool {{this.SingletonKeyParameter}}{{this.MaxTakeCtorParamSuffix}}{{this.ClosureMethodParameterSuffix(keySelector)}}){
+        private void Build(global::System.Collections.Generic.IComparer<{{keyType}}>? comparer,bool {{this.SingletonKeyParameter}}{{this.MaxTakeCtorParamSuffix}}{{this.ClosureParameterSuffix(keySelector)}}){
             comparer ??= global::System.Collections.Generic.Comparer<{{keyType}}>.Default;
             {{topKBuildBranch}}
             try {
@@ -493,7 +493,7 @@ internal abstract class OrderingBase(int 番号,Enumerable source,FuncFragment k
             this.indexMap![this.count]=this.count;
             this.count++;
         }
-        private void Build(global::System.Collections.Generic.IComparer<{{keyType}}>? comparer,global::System.Collections.Generic.IComparer<{{primaryKeyType}}>? primaryComparer,bool {{this.SingletonKeyParameter}}{{this.MaxTakeCtorParamSuffix}}{{this.ClosureMethodParameterSuffix(keySelector,po.OwnKeySelector)}}){
+        private void Build(global::System.Collections.Generic.IComparer<{{keyType}}>? comparer,global::System.Collections.Generic.IComparer<{{primaryKeyType}}>? primaryComparer,bool {{this.SingletonKeyParameter}}{{this.MaxTakeCtorParamSuffix}}{{this.ClosureParameterSuffix(keySelector,po.OwnKeySelector)}}){
             comparer ??= global::System.Collections.Generic.Comparer<{{keyType}}>.Default;
             primaryComparer ??= global::System.Collections.Generic.Comparer<{{primaryKeyType}}>.Default;
             {{topKCombinedBuildBranch}}

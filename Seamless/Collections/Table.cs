@@ -129,11 +129,11 @@ public class Table<TKey,TRecord>:IEnumerable<TRecord> where TKey:notnull{
     /// <summary>行を1操作で挿入し、挿入件数を返す。行キーが重複すると操作全体を取り消す。</summary>
     public virtual long InsertRange(IEnumerable<TRecord> rows)=>throw this.WriteError();
     public bool Delete(TKey key)=>this.DeleteRange([key])!=0;
-    public virtual long DeleteRange(IEnumerable<TKey> keys)=>throw this.WriteError();
+    public virtual long DeleteRange([global::Seamless.Linq.UnorderedEnumerable]IEnumerable<TKey> keys)=>throw this.WriteError();
     public virtual long DeleteAll()=>throw this.WriteError();
     /// <summary>同じ取引で全行を消去し、削除トリガーは呼び出さない。</summary>
     public virtual void Truncate()=>throw this.WriteError();
-    public virtual long UpdateRange(IEnumerable<TKey> keys,Func<TRecord,TRecord> updater)=>throw this.WriteError();
+    public virtual long UpdateRange([global::Seamless.Linq.UnorderedEnumerable]IEnumerable<TKey> keys,Func<TRecord,TRecord> updater)=>throw this.WriteError();
     internal virtual bool Remove(TKey key)=>throw this.WriteError();
 
     // [共通の操作] 保存された表だけが持っていた操作を、2026-11-17 利用者決定で基底に置く。

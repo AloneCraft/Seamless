@@ -203,12 +203,12 @@ internal class Any_predicate(int 番号,Enumerable source,FuncFragment predicate
 
     private string PredicateFuncType => $"global::System.Func<{source.ElementType}, bool>";
     protected override Enumerable PrimarySource => source;
-    public override string StructMethod => this.FuncSupport(predicate,nameof(predicate));
+    public override string StructMethod => predicate.SupportingMemberSources;
     protected override string StructSources => source.GetEnumeratorStruct;
     public override string GetEnumeratorExpression =>
         RenderEnumeratorExpressionWithClosure(this.EnumeratorTypeName,new[] { predicate },source.GetEnumeratorExpression);
     public override string GetEnumeratorPrimaryConstructorParameters =>
-        $"TEnum {this.e}{this.ClosurePrimaryCtorSuffix(predicate)}";
+        $"TEnum {this.e}{this.ClosureParameterSuffix(predicate)}";
     protected override string ComputeExpression =>
         $"Compute(ref {this.e}{this.ClosureArgsSuffix(predicate)})";
     public override string GetEnumeratorConstructor =>
@@ -225,7 +225,7 @@ internal class Any_predicate(int 番号,Enumerable source,FuncFragment predicate
     protected override string ComputeMembers => source.CanProvideSpan
         ? $$"""
             {{AggressiveInliningAttribute}}
-            private static bool Compute(ref TEnum source{{this.ClosureMethodParameterSuffix(predicate)}}){
+            private static bool Compute(ref TEnum source{{this.ClosureParameterSuffix(predicate)}}){
                 source.TryGetSpan(out var __span);
                 foreach(var {{this.item}} in __span{{QueryProbeMarkers.Comment(QueryProbeMarkers.ProjectionAnyInput(番号))}}){
                     bool {{this.temp}}=default!;
@@ -237,7 +237,7 @@ internal class Any_predicate(int 番号,Enumerable source,FuncFragment predicate
             """
         : $$"""
             {{AggressiveInliningAttribute}}
-            private static bool Compute(ref TEnum source{{this.ClosureMethodParameterSuffix(predicate)}}){
+            private static bool Compute(ref TEnum source{{this.ClosureParameterSuffix(predicate)}}){
                 while(source.TryGetNext(out var __mn4){{QueryProbeMarkers.Comment(QueryProbeMarkers.ProjectionAnyInput(番号))}}){
                     var {{this.item}}=__mn4;
                     bool {{this.temp}}=default!;
@@ -271,19 +271,19 @@ internal class Any_indexPredicate(int 番号,Enumerable source,FuncFragment pred
 
     private string PredicateFuncType => $"global::System.Func<{source.ElementType}, int, bool>";
     protected override Enumerable PrimarySource => source;
-    public override string StructMethod => this.FuncSupport(predicate,nameof(predicate));
+    public override string StructMethod => predicate.SupportingMemberSources;
     protected override string StructSources => source.GetEnumeratorStruct;
     public override string GetEnumeratorExpression =>
         RenderEnumeratorExpressionWithClosure(this.EnumeratorTypeName,new[] { predicate },source.GetEnumeratorExpression);
     public override string GetEnumeratorPrimaryConstructorParameters =>
-        $"TEnum {this.e}{this.ClosurePrimaryCtorSuffix(predicate)}";
+        $"TEnum {this.e}{this.ClosureParameterSuffix(predicate)}";
     protected override string ComputeExpression =>
         $"Compute(ref {this.e}{this.ClosureArgsSuffix(predicate)})";
     public override string GetEnumeratorConstructor =>
         $"this.Current = Compute(ref this.{this.e}{this.ClosureArgsSuffixForCtorBody(predicate)});";
     protected override string ComputeMembers => $$"""
         {{AggressiveInliningAttribute}}
-        private static bool Compute(ref TEnum source{{this.ClosureMethodParameterSuffix(predicate)}}){
+        private static bool Compute(ref TEnum source{{this.ClosureParameterSuffix(predicate)}}){
             var {{this.a}}=0;
             while(source.TryGetNext(out var __mn5)){
                 var {{this.item}}=__mn5;

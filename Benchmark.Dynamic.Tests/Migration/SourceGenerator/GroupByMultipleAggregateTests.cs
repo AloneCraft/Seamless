@@ -5,6 +5,41 @@ namespace Test.SourceGenerator;
 [LinqIntercept(false)]
 public sealed class GroupByMultipleAggregateTests{
     [Fact]
+    public void SignedGroupKeysPreserveFirstOccurrenceInBothConsumptionPaths(){
+        const string source="""
+            using System.Collections.Generic;
+            using System.Linq;
+            using Seamless.FLinq;
+            namespace Sample;
+            public static class Other{public static int Abs(int x)=>x;}
+            public sealed class Container{
+                public static int[][] Run(int[] data)=>[Parity(data),Custom(data).ToArray(),Converted(data),Mask(data).ToArray()];
+                [LinqIntercept(true)]
+                private static int[] Parity(int[] data)=>data.GroupBy(x=>(x%2+2)%2).Select(g=>g.Key*100+g.Count()).ToArray();
+                [LinqIntercept(true)]
+                private static IEnumerable<int> Custom(int[] data)=>data.GroupBy(x=>Other.Abs(x)%3).Select(g=>g.Key*100+g.Count());
+                [LinqIntercept(true)]
+                private static int[] Converted(int[] data)=>data.GroupBy(x=>(int)(uint)x%3).Select(g=>g.Key*100+g.Count()).ToArray();
+                [LinqIntercept(true)]
+                private static IEnumerable<int> Mask(int[] data)=>data.GroupBy(x=>x&3).Select(g=>g.Key*100+g.Count());
+            }
+            """;
+        var (compilation,_)=ExecutableGeneration.Generate(source,"SignedGroupKeysProbe",4);
+        ExecutableGeneration.Run(compilation,"Sample.Container",type=>{
+            var method=type.GetMethod("Run")!;
+            foreach(var data in new int[][]{[],[1],[-1,-3,0,1,2,-1],[int.MinValue,int.MaxValue,0,-1]}){
+                var results=(int[][])method.Invoke(null,[data])!;
+                int[] Expected(Func<int,int> key)=>data.GroupBy(key).Select(g=>g.Key*100+g.Count()).ToArray();
+                Assert.Equal(Expected(x=>(x%2+2)%2),results[0]);
+                Assert.Equal(Expected(x=>x%3),results[1]);
+                Assert.Equal(Expected(x=>x%3),results[2]);
+                Assert.Equal(Expected(x=>x&3),results[3]);
+            }
+            return true;
+        });
+    }
+
+    [Fact]
     public void SumAndAverageUseOnePerKeyAccumulator(){
         const string source="""
             using System;

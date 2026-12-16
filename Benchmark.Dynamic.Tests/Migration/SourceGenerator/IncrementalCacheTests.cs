@@ -43,8 +43,15 @@ public class IncrementalCacheTests(ITestOutputHelper output) {
             .ToArray();
         var generated = string.Concat(result.Results.SelectMany(r => r.GeneratedSources).Select(s => s.SourceText.ToString()));
 
-        Assert.NotEmpty(steps);
-        Assert.All(steps,step => {
+        var initial=driver.GetRunResult().Results.SelectMany(r=>r.GeneratedSources).ToArray();
+        var repeated=result.Results.SelectMany(r=>r.GeneratedSources).ToArray();
+        Assert.NotEmpty(initial);
+        Assert.Equal(initial.Select(s=>s.HintName),repeated.Select(s=>s.HintName));
+        Assert.Equal(initial.Select(s=>s.SourceText.ToString()),repeated.Select(s=>s.SourceText.ToString()));
+        // Roslyn が再構成する入力の Compilation と、そこから派生する生成処理を区別する。
+        var derived=steps.Where(step=>step.Inputs.Length>0||step.Name!="Compilation").ToArray();
+        Assert.NotEmpty(derived);
+        Assert.All(derived,step => {
             Assert.All(step.Outputs,outputStep => {
                 GeneratedSourceAssert.True(
                     outputStep.Reason is IncrementalStepRunReason.Cached or IncrementalStepRunReason.Unchanged,

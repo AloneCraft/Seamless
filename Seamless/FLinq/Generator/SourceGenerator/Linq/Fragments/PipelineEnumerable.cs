@@ -174,19 +174,17 @@ internal sealed partial class PipelineEnumerable(int 番号,Enumerable source,IR
 
     // ソースの列挙子だけを差し替えた列挙子式。取得済みのソース列挙子を引き継いで、ソース式を2回評価しないために使う。
     private string GetEnumeratorExpressionWithSource(string sourceEnumeratorExpression) =>
-        RenderEnumeratorExpression(this.EnumeratorTypeName,this.EnumeratorArguments(sourceEnumeratorExpression).ToArray());
+        RenderEnumeratorExpression(this.EnumeratorTypeName,this.EnumeratorArguments(sourceEnumeratorExpression));
 
     // 列挙子の構造体のコンストラクタへ渡す引数(GetEnumeratorPrimaryConstructorParameters と同じ順)。
-    private List<string> EnumeratorArguments(string sourceEnumeratorExpression) =>
+    private string[] EnumeratorArguments(string sourceEnumeratorExpression) =>
         this.EnumeratorArgumentEntries(sourceEnumeratorExpression)
             .Select(static e => e.IsNamed ? $"{e.Name}: {e.Value}" : e.Value)
-            .ToList();
+            .ToArray();
 
     internal List<(string Name, string Value, bool IsNamed)> EnumeratorArgumentEntries(string sourceEnumeratorExpression) {
         var args=new List<(string Name, string Value, bool IsNamed)>{(this.e, sourceEnumeratorExpression, false)};
         var names=new HashSet<string>(StringComparer.Ordinal);
-        var comparerStages=new HashSet<PipelineStage>(this.ComparerStages());
-        var orderComparerStages=new HashSet<PipelineStage>(this.OrderComparerStages());
         void Add(string name,string value){
             if(names.Add(name)){args.Add((name, value, true));}
         }
@@ -196,20 +194,17 @@ internal sealed partial class PipelineEnumerable(int 番号,Enumerable source,IR
             if(stage.SecondSource is not null){
                 Add(this.SecondEnumeratorName(this.SecondOrdinal(index)),stage.SecondSource.GetEnumeratorExpression);
             }
-            var functions=new[]{stage.Func,stage.SecondFunc,stage.ThirdFunc}.Where(static function=>function is not null);
-            if(stage.AggregatePlan is { } aggregate){functions=functions.Concat(aggregate.Items.Select(static item=>item.InnerFunc).Where(static function=>function is not null));}
-            foreach(var function in functions){
-                var plan=ClosureRenderPlan.Create(function!);
-                foreach(var capture in plan.Captures){Add(capture.Name,capture.Name);}
-                foreach(var local in plan.HoistedLocals){Add(local.Name,local.RenderInitializer());}
-                foreach(var callback in plan.Delegates){Add(callback.DelegateFieldName!,callback.DelegateConstructorArg!);}
+            foreach(var function in stage.Functions()){
+                foreach(var capture in function.CapturedLocals){Add(capture.Name,capture.Name);}
+                foreach(var local in function.HoistedLocals){Add(local.Name,local.RenderInitializer());}
+                if(function.ClosureDelegateName is{} name){Add(name,function.DelegateConstructorArg!);}
             }
             if(stage.Kind is PipelineStageKind.Take or PipelineStageKind.Skip or PipelineStageKind.SkipLast or PipelineStageKind.TakeLast){
                 Add(this.CountName(this.CountOrdinal(index)),stage.Value!);
             }
             if(stage.Kind==PipelineStageKind.TakeRange){Add(this.RangeName(this.RangeOrdinal(index)),stage.Value!);}
-            if(comparerStages.Contains(stage)){Add(this.ComparerName(this.ComparerOrdinal(index)),this.EqualityComparerExpression(stage));}
-            if(orderComparerStages.Contains(stage)){Add(this.OrderComparerName(this.OrderComparerOrdinal(index)),this.OrderComparerExpression(stage));}
+            if(UsesComparer(stage)){Add(this.ComparerName(this.ComparerOrdinal(index)),this.EqualityComparerExpression(stage));}
+            if(UsesOrderComparer(stage)){Add(this.OrderComparerName(this.OrderComparerOrdinal(index)),this.OrderComparerExpression(stage));}
             if(stage.Kind is PipelineStageKind.Append or PipelineStageKind.Prepend){Add(this.ElementArgumentName(index),stage.Value!);}
         }
         return args;

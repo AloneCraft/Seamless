@@ -44,6 +44,28 @@ internal sealed class GroupByAggregatePlan {
     public string ResultType { get; set; } = string.Empty;
     public bool IsSingleField => this.Items.Count==1;
 
+    internal bool CanUseStackStorage=>this.GroupLimit is null&&this.Items.All(IsDenseStackallocField);
+    internal static bool IsUnmanagedScalarType(string typeName) => typeName is
+        "int" or "System.Int32" or "global::System.Int32" or
+        "long" or "System.Int64" or "global::System.Int64" or
+        "double" or "System.Double" or "global::System.Double" or
+        "float" or "System.Single" or "global::System.Single" or
+        "decimal" or "System.Decimal" or "global::System.Decimal" or
+        "short" or "System.Int16" or "global::System.Int16" or
+        "byte" or "System.Byte" or "global::System.Byte" or
+        "sbyte" or "System.SByte" or "global::System.SByte" or
+        "ushort" or "System.UInt16" or "global::System.UInt16" or
+        "uint" or "System.UInt32" or "global::System.UInt32" or
+        "ulong" or "System.UInt64" or "global::System.UInt64" or
+        "bool" or "System.Boolean" or "global::System.Boolean" or
+        "char" or "System.Char" or "global::System.Char";
+    private static bool IsDenseStackallocField(GroupAggregateItem item) => item.Kind switch {
+        GroupAggregateKind.Count or GroupAggregateKind.LongCount or GroupAggregateKind.Average => true,
+        GroupAggregateKind.Sum => item.DeferredCheckedSum || IsUnmanagedScalarType(item.AccumulatorFieldType),
+        GroupAggregateKind.Min or GroupAggregateKind.Max => IsUnmanagedScalarType(item.AccumulatorFieldType),
+        _ => false,
+    };
+
     // 後ろの Take(n)・First・Any などが先頭の n グループしか使わないとき、その n(実行時の式も可。GroupByFusionPass が下流の要求から決める)。
     // null なら全グループを集約する。System.Linq は集約のラムダを、使うグループの分しか評価しないので、
     // それを超えるグループの要素は集約しない(キー選択子と要素選択子は全要素で評価する)。

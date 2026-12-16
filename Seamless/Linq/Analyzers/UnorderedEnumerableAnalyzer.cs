@@ -56,8 +56,7 @@ public sealed class UnorderedEnumerableAnalyzer:DiagnosticAnalyzer {
     private static void AnalyzeInvocation(OperationAnalysisContext context){
         if(!ShouldAnalyze(context)){return;}
         var invocation=(IInvocationOperation)context.Operation;
-        var source=GetSource(invocation);
-        if(source is not null&&IsUnordered(source,new HashSet<ISymbol>(SymbolEqualityComparer.Default))&&IsOrderDependent(invocation.TargetMethod)){
+        if(IsOrderDependent(invocation.TargetMethod)&&GetSource(invocation) is { } source&&IsUnordered(source)){
             context.ReportDiagnostic(Diagnostic.Create(OrderDependentRule,invocation.Syntax.GetLocation(),invocation.TargetMethod.Name));
         }
 
@@ -65,7 +64,7 @@ public sealed class UnorderedEnumerableAnalyzer:DiagnosticAnalyzer {
             return;
         }
         foreach(var argument in invocation.Arguments){
-            if(argument.Parameter is null||HasAttribute(argument.Parameter)||IsKnownUnorderedType(argument.Parameter.Type)||IsExplicitOptIn(argument.Value)||!IsUnordered(argument.Value,new HashSet<ISymbol>(SymbolEqualityComparer.Default))){
+            if(argument.Parameter is null||HasAttribute(argument.Parameter)||IsKnownUnorderedType(argument.Parameter.Type)||!IsUnordered(argument.Value)){
                 continue;
             }
             context.ReportDiagnostic(Diagnostic.Create(LostOriginRule,argument.Syntax.GetLocation(),argument.Parameter.Name));
@@ -75,7 +74,7 @@ public sealed class UnorderedEnumerableAnalyzer:DiagnosticAnalyzer {
     private static void AnalyzeReturn(OperationAnalysisContext context){
         if(!ShouldAnalyze(context)){return;}
         var operation=(IReturnOperation)context.Operation;
-        if(operation.ReturnedValue is null||IsExplicitOptIn(operation.ReturnedValue)||!IsUnordered(operation.ReturnedValue,new HashSet<ISymbol>(SymbolEqualityComparer.Default))){
+        if(operation.ReturnedValue is null||!IsUnordered(operation.ReturnedValue)){
             return;
         }
         var method=context.ContainingSymbol as IMethodSymbol;
@@ -104,17 +103,15 @@ public sealed class UnorderedEnumerableAnalyzer:DiagnosticAnalyzer {
         var assignment=(ISimpleAssignmentOperation)context.Operation;
         if(assignment.Syntax.FirstAncestorOrSelf<AnonymousObjectMemberDeclaratorSyntax>() is {Parent:AnonymousObjectCreationExpressionSyntax{Parent:LambdaExpressionSyntax{Parent:ArgumentSyntax{Parent:ArgumentListSyntax{Parent:InvocationExpressionSyntax call}}}}}&&
             assignment.SemanticModel is{} model&&global::Seamless.FLinq.Generator.RelationalAssignmentLowering.IsAssignRelations(call,model)){return;}
-        if(IsExplicitOptIn(assignment.Value)||!IsUnordered(assignment.Value,new HashSet<ISymbol>(SymbolEqualityComparer.Default))){
+        if(UnwrapImplicit(assignment.Target) is not IMemberReferenceOperation target||target.Member is not (IFieldSymbol or IPropertySymbol)){
             return;
         }
-        var target=GetReferencedSymbol(assignment.Target);
-        var targetType=target switch{IFieldSymbol field=>field.Type,IPropertySymbol property=>property.Type,_=>null};
-        if(target is IFieldSymbol or IPropertySymbol&&!HasAttribute(target)&&!IsKnownUnorderedType(targetType)){
-            context.ReportDiagnostic(Diagnostic.Create(LostOriginRule,assignment.Syntax.GetLocation(),target.Name));
+        if(!HasAttribute(target.Member)&&!IsKnownUnorderedType(target.Type)&&IsUnordered(assignment.Value)){
+            context.ReportDiagnostic(Diagnostic.Create(LostOriginRule,assignment.Syntax.GetLocation(),target.Member.Name));
         }
     }
 
-    private static bool IsUnordered(IOperation operation,HashSet<ISymbol> visiting){
+    private static bool IsUnordered(IOperation operation,HashSet<ISymbol>? visiting=null){
         operation=UnwrapImplicit(operation);
         if(IsExplicitOptIn(operation)){
             return false;
@@ -130,7 +127,7 @@ public sealed class UnorderedEnumerableAnalyzer:DiagnosticAnalyzer {
             case IPropertyReferenceOperation property:
                 return HasAttribute(property.Property);
             case ILocalReferenceOperation local:
-                return IsUnorderedLocal(local,visiting);
+                return IsUnorderedLocal(local,visiting??new HashSet<ISymbol>(SymbolEqualityComparer.Default));
             case IInvocationOperation invocation:
                 if(HasReturnAttribute(invocation.TargetMethod)){
                     return true;
@@ -164,11 +161,12 @@ public sealed class UnorderedEnumerableAnalyzer:DiagnosticAnalyzer {
                     return true;
                 }
             }
-            foreach(var syntax in reference.Syntax.SyntaxTree.GetRoot().DescendantNodes()){
+            var scope=reference.Syntax.FirstAncestorOrSelf<BaseMethodDeclarationSyntax>()??reference.Syntax.SyntaxTree.GetRoot();
+            foreach(var syntax in scope.DescendantNodes()){
                 if(syntax.SpanStart>=reference.Syntax.SpanStart){
-                    continue;
+                    break;
                 }
-                if(model.GetOperation(syntax) is ISimpleAssignmentOperation assignment&&GetReferencedSymbol(assignment.Target) is { } symbol&&SymbolEqualityComparer.Default.Equals(symbol,reference.Local)&&IsUnordered(assignment.Value,visiting)){
+                if(syntax is AssignmentExpressionSyntax&&model.GetOperation(syntax) is ISimpleAssignmentOperation{Target:ILocalReferenceOperation target} assignment&&SymbolEqualityComparer.Default.Equals(target.Local,reference.Local)&&IsUnordered(assignment.Value,visiting)){
                     return true;
                 }
             }
@@ -178,34 +176,14 @@ public sealed class UnorderedEnumerableAnalyzer:DiagnosticAnalyzer {
         }
     }
 
-    private static IEnumerable<IOperation> Descendants(IOperation root){
-        var stack=new Stack<IOperation>();
-        stack.Push(root);
-        while(stack.Count!=0){
-            var current=stack.Pop();
-            yield return current;
-            foreach(var child in current.ChildOperations){
-                stack.Push(child);
-            }
-        }
-    }
-
     private static IOperation? GetSource(IInvocationOperation invocation){
         if(invocation.Instance is not null){
             return invocation.Instance;
         }
-        return invocation.Arguments.FirstOrDefault()?.Value;
-    }
-
-    private static ISymbol? GetReferencedSymbol(IOperation operation){
-        operation=UnwrapImplicit(operation);
-        return operation switch{
-            ILocalReferenceOperation local=>local.Local,
-            IFieldReferenceOperation field=>field.Field,
-            IPropertyReferenceOperation property=>property.Property,
-            IParameterReferenceOperation parameter=>parameter.Parameter,
-            _=>null,
-        };
+        foreach(var argument in invocation.Arguments){
+            if(argument.Parameter?.Ordinal==0){return argument.Value;}
+        }
+        return null;
     }
 
     private static IOperation UnwrapImplicit(IOperation operation){
@@ -257,18 +235,23 @@ public sealed class UnorderedEnumerableAnalyzer:DiagnosticAnalyzer {
         if(type is null){
             return false;
         }
-        var original=(type as INamedTypeSymbol)?.OriginalDefinition.ToDisplayString()??type.ToDisplayString();
-        if(original is "Seamless.Collections.Persisted.Set<T>" or "Seamless.Collections.Tsavorite.HashSet<T>" or "Seamless.Collections.Tsavorite.Set<TKey, TRecord>" or "Seamless.Collections.ISet<T>" or "Seamless.Collections.IUnorderedEnumerable<T>"){
+        // 行全体をキーとする StoredTable<T> は ISet<T>。公開する Table<T> でも順序を保証しない。
+        if(type is INamedTypeSymbol {MetadataName:"Table`1"} table&&table.ContainingNamespace.ToDisplayString()=="Seamless.Database"){
             return true;
         }
+        if(type is INamedTypeSymbol {ContainingType:null} named){
+            if(IsRelation(named)){return true;}
+            if(named.MetadataName=="Set`1"&&named.ContainingNamespace.ToDisplayString()=="Seamless.Collections.Persisted"){return true;}
+            if(named.MetadataName is "HashSet`1" or "Set`2"&&named.ContainingNamespace.ToDisplayString()=="Seamless.Collections.Tsavorite"){return true;}
+        }
         foreach(var interfaceType in type.AllInterfaces){
-            var name=interfaceType.OriginalDefinition.ToDisplayString();
-            if(name is "Seamless.Collections.ISet<T>" or "Seamless.Collections.IUnorderedEnumerable<T>"){
-                return true;
-            }
+            if(IsRelation(interfaceType)){return true;}
         }
         return false;
     }
+
+    private static bool IsRelation(INamedTypeSymbol type)=>
+        type.MetadataName is "ISet`1" or "IUnorderedEnumerable`1"&&type.ContainingType is null&&type.ContainingNamespace.ToDisplayString()=="Seamless.Collections";
 
     private static bool IsSequenceType(ITypeSymbol? type){
         if(type is null){

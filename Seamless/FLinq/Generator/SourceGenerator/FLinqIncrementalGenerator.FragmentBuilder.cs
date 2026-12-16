@@ -100,7 +100,7 @@ public sealed partial class FLinqIncrementalGenerator {
             return true;
         }
 
-        if(TryBuildStaticSystemEnumerableCall(
+        if(TryBuildSystemEnumerableCall(
             semanticModel,
             invocation,
             method,
@@ -195,12 +195,8 @@ public sealed partial class FLinqIncrementalGenerator {
             return 登録済みフラグメント生成(semanticModel,invocation,containingType,ref uniqueNumber,out fragment,out staticMethods,unsafeAccessorCollector);
     }
 
-    /// <summary>
-    /// Connects static System.Linq.Enumerable.Contains(source, value[, comparer]) and
-    /// Reverse(source) to their existing fragments. Unknown IEnumerable<T> keeps the
-    /// fragment fallback; source roots with direct span capability retain it.
-    /// </summary>
-    private bool TryBuildStaticSystemEnumerableCall(
+    // 静的呼び出しと、比較子を検索値より先に記述した Contains を引数名に従って束縛する。
+    private bool TryBuildSystemEnumerableCall(
         SemanticModel semanticModel,
         InvocationExpressionSyntax invocation,
         IMethodSymbol method,
@@ -212,22 +208,29 @@ public sealed partial class FLinqIncrementalGenerator {
         fragment=null!;
         staticMethods=string.Empty;
         var arguments=invocation.ArgumentList.Arguments;
-        if(method.ReducedFrom is not null
-            ||method.ContainingType.Name!="Enumerable"
+        var reduced=method.ReducedFrom is not null;
+        var offset=reduced?0:1;
+        var comparerFirst=method.Name=="Contains"&&arguments.Count==offset+2
+            &&arguments[offset].NameColon?.Name.Identifier.ValueText=="comparer";
+        if(reduced){
+            if(!comparerFirst||!IsSupportedLinqEnumerableMethod(method)){return false;}
+        }else if(method.ContainingType.Name!="Enumerable"
             ||method.ContainingNamespace.ToDisplayString()!="System.Linq"
             ||(method.Name switch {
                 "Contains" => arguments.Count is not (2 or 3),
                 "Reverse" => arguments.Count!=1,
                 "ToArray" => !PipelineBuilder.IsStaticToArrayOfPreservedUnion(semanticModel,invocation,method),
                 _ => true,
-            })) {
+            })){
             return false;
         }
+        var definition=method.ReducedFrom??method;
+        if(!TryGetInvocationArgumentExpression(definition,invocation,0,out var sourceExpression)){return false;}
 
         var snapshot=uniqueNumber;
         if(!列挙式フラグメント生成(
                 semanticModel,
-                invocation.ArgumentList.Arguments[0].Expression,
+                sourceExpression,
                 containingType,
                 ref uniqueNumber,
                 out var source,
@@ -248,21 +251,21 @@ public sealed partial class FLinqIncrementalGenerator {
         }
 
         var value=RenderExpressionForGeneratedMethod(
-            invocation.ArgumentList.Arguments[1].Expression,
+            arguments[comparerFirst?offset+1:offset].Expression,
             semanticModel,
             containingType,
             unsafeAccessorCollector);
-        if(invocation.ArgumentList.Arguments.Count==2) {
+        if(arguments.Count==offset+1) {
             fragment=new Contains(uniqueNumber++,source,value,"bool");
             return true;
         }
 
         var comparer=RenderExpressionForGeneratedMethod(
-            invocation.ArgumentList.Arguments[2].Expression,
+            arguments[comparerFirst?offset:offset+1].Expression,
             semanticModel,
             containingType,
             unsafeAccessorCollector);
-        fragment=new Contains_comparer(uniqueNumber++,source,value,comparer,"bool");
+        fragment=new Contains_comparer(uniqueNumber++,source,value,comparer,"bool"){ComparerFirst=comparerFirst};
         return true;
     }
 
@@ -361,10 +364,6 @@ public sealed partial class FLinqIncrementalGenerator {
 
         return false;
     }
-
-    private bool IsEnumerableSourceParameter(ITypeSymbol type) =>
-        type is INamedTypeSymbol namedType
-        &&(IsIEnumerableType(namedType)||IsNonGenericIEnumerableType(namedType));
 
     /// <summary>
     /// source.SelectMany(p =&gt; innerChain) の内部チェーンを struct にインライン化する。
@@ -598,7 +597,7 @@ public sealed partial class FLinqIncrementalGenerator {
             &&containsValue is not null
             &&root is ProviderNativeRootBase nativeRoot
             &&nativeRoot.NativeContainsExpression(containsValue) is { } lookupExpression) {
-            fragment=new ProviderNativeLookupTerminal(number,lookupExpression,"bool");
+            fragment=new ProviderNativeLookupTerminal(number,lookupExpression);
             return true;
         }
         if(ProviderIterateTerminal.TryCreate(number,pipeline,profile.TerminalKind,terminalPredicate,containsValue,containsComparer,out var providerTerminal)) {
@@ -956,7 +955,7 @@ public sealed partial class FLinqIncrementalGenerator {
             if(!SymbolEqualityComparer.Default.Equals(semanticModel.GetSymbolInfo(identifier).Symbol,symbol)){continue;}
             foreach(var ancestor in identifier.Ancestors().TakeWhile(node=>node!=scope)){
                 if(ancestor is AssignmentExpressionSyntax assignment&&assignment.Left.Span.Contains(identifier.Span)
-                    ||ancestor is ArgumentSyntax argument&&argument.RefKindKeyword.Kind()!=SyntaxKind.None
+                    ||ancestor is ArgumentSyntax argument&&!argument.RefKindKeyword.IsKind(SyntaxKind.None)
                     ||ancestor is RefExpressionSyntax
                     ||ancestor is PrefixUnaryExpressionSyntax prefix&&prefix.Kind() is SyntaxKind.PreIncrementExpression or SyntaxKind.PreDecrementExpression or SyntaxKind.AddressOfExpression
                     ||ancestor is PostfixUnaryExpressionSyntax postfix&&postfix.Kind() is SyntaxKind.PostIncrementExpression or SyntaxKind.PostDecrementExpression){
@@ -1175,18 +1174,6 @@ public sealed partial class FLinqIncrementalGenerator {
         hoistedExpressions.Any(expression =>
             node.SpanStart>=expression.SpanStart
             &&node.Span.End<=expression.Span.End);
-
-    private sealed class HoistedExpressionRewriter(IReadOnlyDictionary<ExpressionSyntax,string> replacements):CSharpSyntaxRewriter {
-        private readonly IReadOnlyDictionary<ExpressionSyntax,string> replacements = replacements;
-
-        public override SyntaxNode? Visit(SyntaxNode? node) {
-            if(node is ExpressionSyntax expression
-                &&this.replacements.TryGetValue(expression,out var replacement)) {
-                return SyntaxFactory.IdentifierName(replacement).WithTriviaFrom(expression);
-            }
-            return base.Visit(node);
-        }
-    }
 
     /// <summary>
     /// ソース型の public な非明示的実装 <c>GetEnumerator()</c> を探し、具象エニュメレータ型名と
@@ -1505,25 +1492,16 @@ public sealed partial class FLinqIncrementalGenerator {
         return true;
     }
 
-    private static bool IsNonNegativeOperation(Microsoft.CodeAnalysis.IOperation? operation){
-        if(operation is null){return false;}
-        if(operation is Microsoft.CodeAnalysis.Operations.IInvocationOperation invocation && invocation.TargetMethod.ContainingType?.ToDisplayString()=="System.Math" && invocation.TargetMethod.Name=="Abs"){
-            return true;
-        }
-        if(operation is Microsoft.CodeAnalysis.Operations.IBinaryOperation {OperatorKind:Microsoft.CodeAnalysis.Operations.BinaryOperatorKind.And,RightOperand.ConstantValue:{HasValue:true,Value:int mask1}} && mask1>=0){
-            return true;
-        }
-        if(operation is Microsoft.CodeAnalysis.Operations.IBinaryOperation {OperatorKind:Microsoft.CodeAnalysis.Operations.BinaryOperatorKind.And,LeftOperand.ConstantValue:{HasValue:true,Value:int mask2}} && mask2>=0){
-            return true;
-        }
-        if(operation.ConstantValue is {HasValue:true,Value:int c} && c>=0){
-            return true;
-        }
-        if(operation is Microsoft.CodeAnalysis.Operations.IConversionOperation {Operand.Type.SpecialType:Microsoft.CodeAnalysis.SpecialType.System_UInt32 or Microsoft.CodeAnalysis.SpecialType.System_UInt16 or Microsoft.CodeAnalysis.SpecialType.System_Byte}){
-            return true;
-        }
-        return false;
-    }
+    // uint から int への unchecked 変換やユーザー定義演算は負の値を返し得る。
+    private static bool IsNonNegativeOperation(IOperation operation)=>operation switch{
+        {ConstantValue:{HasValue:true,Value:int value}}=>value>=0,
+        IInvocationOperation {TargetMethod.Name:"Abs"} call=>call.TargetMethod.ContainingType?.ToDisplayString()=="System.Math",
+        IBinaryOperation {OperatorKind:BinaryOperatorKind.And,OperatorMethod:null,IsLifted:false} binary=>
+            binary.LeftOperand.ConstantValue is {HasValue:true,Value:int and >=0}
+            ||binary.RightOperand.ConstantValue is {HasValue:true,Value:int and >=0},
+        IConversionOperation {OperatorMethod:null,Operand.Type.SpecialType:SpecialType.System_UInt16 or SpecialType.System_Byte}=>true,
+        _=>false,
+    };
 
     private bool ReturnsGroupLongCount(LambdaExpressionSyntax lambda,SemanticModel model){
         if(lambda is not ParenthesizedLambdaExpressionSyntax {ParameterList.Parameters.Count:2} pair
@@ -3289,16 +3267,6 @@ public sealed partial class FLinqIncrementalGenerator {
             IPointerTypeSymbol pointerType => ContainsTypeParameter(pointerType.PointedAtType),
             _ => false,
         };
-    }
-
-    // メソッド自身の型パラメーター（ownParams）以外の開いた型パラメーターが型に含まれるか検査する。
-    // メソッドレベルのジェネリックパラメーターのみを持つ型は生成シグネチャに出せるため通過させる。
-    private static bool ContainsExternalTypeParameter(ITypeSymbol type,ImmutableArray<ITypeParameterSymbol> ownParams) {
-        if(ownParams.IsDefaultOrEmpty) {
-            return ContainsTypeParameter(type);
-        }
-        var ownNames = new HashSet<string>(ownParams.Select(p => p.Name),StringComparer.Ordinal);
-        return ContainsExternalTypeParameterCore(type,ownNames);
     }
 
     private static bool ContainsExternalTypeParameterCore(ITypeSymbol type,HashSet<string> ownNames) => type switch {

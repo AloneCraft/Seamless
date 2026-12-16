@@ -45,7 +45,7 @@ internal class TakeWhile_predicate(int 番号,Enumerable source,FuncFragment pre
         !(method.Parameters.Length>0&&
           method.Parameters[0].Type is INamedTypeSymbol { TypeArguments.Length: 3 });
     protected override Enumerable PrimarySource => source;
-    public override string StructMethod => this.FuncSupport(predicate,nameof(predicate));
+    public override string StructMethod => predicate.SupportingMemberSources;
     public override string GetEnumerableExpression =>
         $"global::Seamless.Linq.Enumerable.TakeWhile({source.GetEnumerableExpression}, {predicate.DelegateConstructorArg??predicate.RenderAsLambda()})";
     public override string GetEnumeratorStruct => $$"""
@@ -55,7 +55,7 @@ internal class TakeWhile_predicate(int 番号,Enumerable source,FuncFragment pre
     public override string GetEnumeratorExpression =>
         RenderEnumeratorExpressionWithClosure(this.EnumeratorTypeName,new[] { predicate },source.GetEnumeratorExpression);
     public override string GetEnumeratorPrimaryConstructorParameters =>
-        $"TEnum {this.e}{this.ClosurePrimaryCtorSuffix(predicate)}";
+        $"TEnum {this.e}{this.ClosureParameterSuffix(predicate)}";
     public override string GetEnumeratorFields => "private bool done = false;";
     public override string GetTryGetNextBody {
         get {
@@ -197,7 +197,7 @@ internal class TakeWhile_indexPredicate(int id,Enumerable source,FuncFragment pr
     public override string GetEnumeratorExpression =>
         RenderEnumeratorExpressionWithClosure(this.EnumeratorTypeName,new[] { predicate },source.GetEnumeratorExpression);
     public override string GetEnumeratorPrimaryConstructorParameters =>
-        $"TEnum {this.e}{this.ClosurePrimaryCtorSuffix(predicate)}";
+        $"TEnum {this.e}{this.ClosureParameterSuffix(predicate)}";
     public override string GetEnumeratorFields => $$"""
         private bool done = false;
         private int {{this.a}} = -1;

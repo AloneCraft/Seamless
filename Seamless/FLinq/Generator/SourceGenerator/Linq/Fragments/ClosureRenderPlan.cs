@@ -4,7 +4,7 @@ namespace Seamless.FLinq.Generator;
 
 /// <summary>
 /// FuncFragment群から抽出したclosureの順序付き描画情報です。
-/// 重複除去は最初に現れた要素を保持し、従来のClosureRenderSupportと同じ順序を保証します。
+/// キャプチャ、事前評価する変数、デリゲートの順で並べ、各種別で最初の同名要素を採用します。
 /// </summary>
 internal sealed class ClosureRenderPlan {
     private ClosureRenderPlan(
@@ -20,36 +20,32 @@ internal sealed class ClosureRenderPlan {
     internal ImmutableArray<HoistedLocal> HoistedLocals { get; }
     internal ImmutableArray<FuncFragment> Delegates { get; }
 
-    internal static ClosureRenderPlan Create(params FuncFragment[] funcs) {
-        var captures=new List<(string Name,string TypeName)>();
-        var captureNames=new HashSet<string>(StringComparer.Ordinal);
-        var hoistedLocals=new List<HoistedLocal>();
-        var hoistedNames=new HashSet<string>(StringComparer.Ordinal);
-        var delegates=new List<FuncFragment>();
-        var delegateNames=new HashSet<string>(StringComparer.Ordinal);
+    private static readonly ClosureRenderPlan Empty = new([],[],[]);
 
+    internal static ClosureRenderPlan Create(params FuncFragment[] funcs) {
+        ImmutableArray<(string Name,string TypeName)>.Builder? captures=null;
+        ImmutableArray<HoistedLocal>.Builder? locals=null;
+        ImmutableArray<FuncFragment>.Builder? delegates=null;
+        HashSet<string>? captureNames=null,localNames=null,delegateNames=null;
         foreach(var func in funcs) {
             foreach(var capture in func.CapturedLocals) {
-                if(captureNames.Add(capture.Name)) {
-                    captures.Add(capture);
-                }
+                Add(ref captures,ref captureNames,capture.Name,capture);
             }
-            foreach(var hoistedLocal in func.HoistedLocals) {
-                if(hoistedNames.Add(hoistedLocal.Name)) {
-                    hoistedLocals.Add(hoistedLocal);
-                }
+            foreach(var local in func.HoistedLocals) {
+                Add(ref locals,ref localNames,local.Name,local);
             }
-            if(func.CanInvokeAsDelegate
-                &&func.DelegateFieldName is { Length:>0 } delegateName
-                &&delegateNames.Add(delegateName)) {
-                delegates.Add(func);
+            if(func.ClosureDelegateName is{} name) {
+                Add(ref delegates,ref delegateNames,name,func);
             }
         }
+        if(captures is null&&locals is null&&delegates is null){return Empty;}
+        return new(captures?.ToImmutable()??[],locals?.ToImmutable()??[],delegates?.ToImmutable()??[]);
 
-        return new ClosureRenderPlan(
-            captures.ToImmutableArray(),
-            hoistedLocals.ToImmutableArray(),
-            delegates.ToImmutableArray());
+        static void Add<T>(ref ImmutableArray<T>.Builder? items,ref HashSet<string>? names,string name,T item) {
+            if((names??=new(StringComparer.Ordinal)).Add(name)){
+                (items??=ImmutableArray.CreateBuilder<T>(1)).Add(item);
+            }
+        }
     }
 
     internal IEnumerable<string> ArgumentExpressions() {
@@ -64,48 +60,29 @@ internal sealed class ClosureRenderPlan {
         }
     }
 
-    internal string PrimaryConstructorParameters() => string.Join(", ",this.ParameterDeclarations());
+    internal string MethodParameterSuffix() => this==Empty ? string.Empty : Suffix(this.ParameterDeclarations());
+    internal string ArgumentsSuffix() => this==Empty ? string.Empty : Suffix(this.ArgumentExpressions());
+    internal string ConstructorBodyArguments() => this==Empty ? string.Empty : Suffix(this.FieldNames("this."));
+    internal string FactoryArguments() => this==Empty ? string.Empty : Suffix(this.FieldNames(""));
 
-    internal string MethodParameterSuffix() {
-        var value=this.PrimaryConstructorParameters();
+    private static string Suffix(IEnumerable<string> arguments) {
+        var value=string.Join(", ",arguments);
         return value.Length==0 ? string.Empty : ", "+value;
     }
 
-    internal string ArgumentsSuffix() {
-        var value=string.Join(", ",this.ArgumentExpressions());
-        return value.Length==0 ? string.Empty : ", "+value;
+    private IEnumerable<string> FieldNames(string prefix) {
+        foreach(var capture in this.Captures){yield return prefix+capture.Name;}
+        foreach(var local in this.HoistedLocals){yield return prefix+local.Name;}
+        foreach(var func in this.Delegates){yield return prefix+func.DelegateFieldName;}
     }
 
-    internal string ConstructorBodyArguments() {
-        var values=this.Captures.Select(static capture => $"this.{capture.Name}")
-            .Concat(this.HoistedLocals.Select(static local => $"this.{local.Name}"))
-            .Concat(this.Delegates.Select(static func => $"this.{func.DelegateFieldName}"));
-        var value=string.Join(", ",values);
-        return value.Length==0 ? string.Empty : ", "+value;
-    }
+    internal string HoistedLocalDeclarations() => this.HoistedLocals.IsEmpty ? string.Empty :
+        string.Join("\n",this.HoistedLocals.Select(static local =>
+            $"{local.TypeName} {local.Name}={local.RenderInitializer()};"));
 
-    internal string FactoryArguments() {
-        var values=this.Captures.Select(static capture => capture.Name)
-            .Concat(this.HoistedLocals.Select(static local => local.Name))
-            .Concat(this.Delegates.Select(static func => func.DelegateFieldName!));
-        var value=string.Join(", ",values);
-        return value.Length==0 ? string.Empty : ", "+value;
-    }
-
-    internal GeneratedCodeBlock Fields() {
-        return GeneratedCodeBlock.Leaf(string.Join("\n",this.Delegates.Select(static func =>
-            $"private {func.DelegateTypeName} {func.DelegateFieldName}={func.DelegateFieldName};")));
-    }
-
-    internal GeneratedCodeBlock HoistedLocalDeclarations() {
-        return GeneratedCodeBlock.Leaf(string.Join("\n",this.HoistedLocals.Select(static local =>
-            $"{local.TypeName} {local.Name}={local.RenderInitializer()};")));
-    }
-
-    internal GeneratedCodeBlock StaticDelegateLocalDeclarations() {
-        return GeneratedCodeBlock.Leaf(string.Join("\n",this.Delegates.Select(static func =>
-            $"{func.DelegateTypeName} {func.DelegateFieldName}={func.DelegateConstructorArg};")));
-    }
+    internal string StaticDelegateLocalDeclarations() => this.Delegates.IsEmpty ? string.Empty :
+        string.Join("\n",this.Delegates.Select(static func =>
+            $"{func.DelegateTypeName} {func.DelegateFieldName}={func.DelegateConstructorArg};"));
 
     private IEnumerable<string> ParameterDeclarations() {
         foreach(var capture in this.Captures) {
