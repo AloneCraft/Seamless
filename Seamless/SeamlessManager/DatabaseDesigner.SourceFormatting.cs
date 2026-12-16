@@ -84,10 +84,8 @@ public static partial class DatabaseDesigner{
         ReadSchemaSourceParts(definition,Compilation(definition),[schema],null,originalParts:true).Parts;
 
     internal static string? ReadSchemaAtSourcePosition(Definition definition,SourceFile file,int position){
-        var normalized=SourceText.From(file.Text.ReplaceLineEndings("\n"));
-        if(position<0||position>=normalized.Length){return null;}
-        var line=normalized.Lines.GetLineFromPosition(position);
-        var original=SourceText.From(file.Text).Lines[line.LineNumber].Start+position-line.Start;
+        var original=SourceNewLine.SourceOffset(file.Text,position);
+        if(original<0||original>=file.Text.Length){return null;}
         var inspection=Compilation(definition);
         foreach(var schema in Schemas(definition,Container(inspection,definition)).OrderByDescending(name=>name.Length)){
             var (parts,_)=ReadSchemaSourceParts(definition,inspection,[schema],null,originalParts:true);

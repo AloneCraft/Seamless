@@ -8,6 +8,23 @@ namespace Seamless.Management;
 public static class SourceNewLine{
     public const string Default="\n";
 
+    // textarea と比較欄が改行として扱うのは CRLF、CR、LF。文字列中の改ページやUnicode区切りは保つ。
+    internal static string EditorLines(this string text,string newLine=Default){
+        if(text.Contains('\r')){text=text.Replace("\r\n","\n",StringComparison.Ordinal).Replace('\r','\n');}
+        return newLine==Default?text:text.Replace("\n",newLine,StringComparison.Ordinal);
+    }
+
+    // LFで数えた挿入位置を元のUTF-16位置へ移す。CRLF以外は長さが変わらない。
+    internal static int SourceOffset(ReadOnlySpan<char> source,int position){
+        if((uint)position>(uint)source.Length){return -1;}
+        for(var i=0;i<position;i++){
+            if(source[i]!='\r'||i+1==source.Length||source[i+1]!='\n'){continue;}
+            if(++position>source.Length){return -1;}
+            i++;
+        }
+        return position;
+    }
+
     /// <summary>対象のファイルの本文から、差し込む断片に使う改行を決める。</summary>
     public static string Of(string? text){
         if(string.IsNullOrEmpty(text)){return Default;}

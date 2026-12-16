@@ -52,7 +52,7 @@ public partial class コードエディター{
             this.シンボル入力版=入力版;this.シンボル入力本文=本文;
         }else if(表示版>=0){
             if(表示版!=this.シンボル表示版){return null;}
-            本文=this.シンボル表示本文?.ReplaceLineEndings("\n");
+            本文=this.シンボル表示本文?.EditorLines();
         }else if(入力版==this.シンボル入力版){
             本文=this.シンボル入力本文;
         }
@@ -60,7 +60,7 @@ public partial class コードエディター{
         var 範囲=this.補完範囲;
         var 外側=this.外側宣言;
         var パス=範囲?.パス??"Editor.cs";
-        var 前=外側 is{} 枠?枠.Opening.ReplaceLineEndings("\n")+"\n":"";
+        var 前=外側 is{} 枠?枠.Opening.EditorLines()+"\n":"";
         var 開始=範囲 is null?前.Length:
             表示長(範囲.ソース.Files.Single(file=>file.Path==パス).Text.AsSpan(0,範囲.開始));
         try{

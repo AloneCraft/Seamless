@@ -95,7 +95,7 @@ internal sealed class コードシンボル索引{
         SourceFile[]? files=null;
         for(var i=0;i<source.Files.Length;i++){
             var file=source.Files[i];
-            var text=file.Text.ReplaceLineEndings("\n");
+            var text=file.Text.EditorLines();
             if(ReferenceEquals(text,file.Text)){continue;}
             files??=source.Files.ToArray();
             files[i]=file with{Text=text};

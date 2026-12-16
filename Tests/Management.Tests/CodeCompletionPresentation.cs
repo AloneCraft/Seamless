@@ -12,6 +12,32 @@ namespace Management.Tests;
 
 public sealed class CodeCompletionPresentation{
     [Fact]
+    public void ComparisonLinesPreserveLongBodiesWithoutAnExtraLine(){
+        var body=string.Concat(Enumerable.Repeat("    // 繰り返し 🧭\r\n",1000))+"    int Value()=>1;";
+        var source="class C{\r\n"+body+"\r\n}";
+        ObjectDefinitionPart[] parts=[new("method","Member","Db.cs",source.IndexOf(body,StringComparison.Ordinal),body.Length,body)];
+        var view=new 比較ソース範囲(source,parts);
+        Assert.Equal(source.Replace("\r\n","\n",StringComparison.Ordinal),view.本文);
+        Assert.Equal(1003,view.行番号.Length);
+        if(Environment.GetEnvironmentVariable("SEAMLESS_MEASURE_COMPARE_LINES")=="1"){
+            ThreadMeasurement.Run("Lines",()=>{
+                for(var i=0;i<10;i++){_ = new 比較ソース範囲(source,parts);}
+            });
+        }
+    }
+
+    [Fact]
+    public void EditorLinesKeepUnicodeSeparatorsInTheSameBrowserLine(){
+        const string member="    string Text()=>@\"A\fB\u0085C\u2028D\u2029E\";";
+        const string source="class C{\r\n"+member+"\r\n}";
+        var comparison=new 比較ソース範囲(source,[new("method","Member","Db.cs",source.IndexOf(member,StringComparison.Ordinal),member.Length,member)]);
+        Assert.Equal("class C{\n"+member+"\n}",comparison.本文);
+        Assert.Equal(new[]{1,2,3},comparison.行番号);
+        var index=comparison.本文.IndexOf("E\"",StringComparison.Ordinal);
+        Assert.Equal(source.IndexOf("E\"",StringComparison.Ordinal)-1,comparison.元の位置(index));
+    }
+
+    [Fact]
     public void SelectedDeclarationKeepsItsUsingScopesForCompilation(){
         const string source="using Text = System.String;\nnamespace Db{\n    using Number = System.Int32;\n    class Other{}\n    class Selected{\n        public Text Describe(Number value)=>value.ToString();\n    }\n}";
         const string member="        public Text Describe(Number value)=>value.ToString();\n";

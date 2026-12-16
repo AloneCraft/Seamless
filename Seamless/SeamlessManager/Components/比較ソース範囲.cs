@@ -13,13 +13,16 @@ internal sealed class 比較ソース範囲{
     public int[] 行番号{get;}
 
     public 比較ソース範囲(string 原文,ObjectDefinitionPart[] 部分){
-        var ソース=SourceText.From(原文.ReplaceLineEndings("\n"));
-        this.元の行=ソース.Lines;
+        var 正規化=原文.EditorLines();
+        var ソース=SourceText.From(正規化);
+        // Roslyn は NEL、LS、PS でも行を分ける。表示行の索引だけ同じ長さの空白で作る。
+        this.元の行=正規化.AsSpan().IndexOfAny('\u0085','\u2028','\u2029')<0?ソース.Lines:
+            SourceText.From(正規化.Replace('\u0085',' ').Replace('\u2028',' ').Replace('\u2029',' ')).Lines;
         var 構文=CSharpSyntaxTree.ParseText(ソース,new CSharpParseOptions(LanguageVersion.CSharp14)).GetCompilationUnitRoot();
         var 行一覧=new SortedSet<int>();
         void 行を加える(int 開始,int 終了){
-            var 先頭=ソース.Lines.GetLineFromPosition(開始).LineNumber;
-            var 末尾=ソース.Lines.GetLineFromPosition(Math.Max(開始,終了-1)).LineNumber;
+            var 先頭=this.元の行.GetLineFromPosition(開始).LineNumber;
+            var 末尾=this.元の行.GetLineFromPosition(Math.Max(開始,終了-1)).LineNumber;
             for(var 行=先頭;行<=末尾;行++){行一覧.Add(行);}
         }
         foreach(var 宣言 in 部分){
@@ -47,15 +50,17 @@ internal sealed class 比較ソース範囲{
             }
         }
         this.行番号=行一覧.Select(行=>行+1).ToArray();
-        this.元位置=行一覧.Select(行=>ソース.Lines[行].Start).ToArray();
+        this.元位置=new int[行一覧.Count];
+        this.表示行位置=new int[行一覧.Count];
         var 表示=new System.Text.StringBuilder();
-        var 行位置=new List<int>();
+        var 番号=0;
         foreach(var 行 in 行一覧){
-            if(行位置.Count>0){表示.Append('\n');}
-            行位置.Add(表示.Length);
-            表示.Append(ソース.ToString(ソース.Lines[行].Span));
+            if(番号>0){表示.Append('\n');}
+            var 範囲=this.元の行[行].Span;
+            this.元位置[番号]=範囲.Start;
+            this.表示行位置[番号++]=表示.Length;
+            表示.Append(正規化.AsSpan(範囲.Start,範囲.Length));
         }
-        this.表示行位置=行位置.ToArray();
         this.本文=表示.ToString();
     }
 

@@ -258,7 +258,7 @@
         var 右=ファイル.After??"";
         var 右表示=this.表示範囲(ファイル.Path,右);
         var 左表示=ファイル.Before is null?null:this.表示範囲(ファイル.Path,左,false);
-        return (左表示?.本文??左.ReplaceLineEndings("\n"),右表示?.本文??右.ReplaceLineEndings("\n"),左表示,右表示);
+        return (左表示?.本文??左.EditorLines(),右表示?.本文??右.EditorLines(),左表示,右表示);
     }
 
     // 新処理の版番号。ブラウザーに渡した左右の本文(版の左・版の右)が変わるたびに進める。
@@ -291,7 +291,7 @@
         var (_,_,左表示,右表示)=this.ファイルの表示(ファイル);
         var 表示=下書きか?右表示:左表示;
         var 元ファイル=ソース?.Files.FirstOrDefault(項目=>項目.Path==パス);
-        var 全文=元ファイル?.Text.ReplaceLineEndings("\n");
+        var 全文=元ファイル?.Text.EditorLines();
         var 元を使う=全文 is not null&&(表示?.本文??全文)==本文;
         var 元位置=表示?.元の位置(位置)??位置;
         var 解析=下書きか?this.下書きシンボル:this.公開シンボル;
@@ -342,26 +342,27 @@
         var 元位置=0;
         foreach(var 入力 in 変更){
             if(入力.From<表示位置||入力.To<入力.From||入力.To>開始+長さ){return null;}
-            var 変更開始=進める(入力.From);
-            編集.Append(原文.AsSpan(未編集位置,変更開始-未編集位置)).Append(入力.Insert.ReplaceLineEndings(改行));
-            未編集位置=進める(入力.To);
+            if(!進める(入力.From,out var 変更開始)){return null;}
+            編集.Append(原文.AsSpan(未編集位置,変更開始-未編集位置)).Append(入力.Insert.EditorLines(改行));
+            if(!進める(入力.To,out 未編集位置)){return null;}
         }
         return 編集.Append(原文.AsSpan(未編集位置)).ToString();
 
-        int 進める(int 目標){
-            if(原文.Length==長さ){表示位置=目標;return 目標-開始;}
-            while(表示位置<目標){
-                if(原文[元位置]=='\r'&&元位置+1<原文.Length&&原文[元位置+1]=='\n'){元位置++;}
-                元位置++;表示位置++;
-            }
-            return 元位置;
+        bool 進める(int 目標,out int 位置){
+            var 幅=目標-表示位置;
+            if(原文.Length!=長さ){幅=SourceNewLine.SourceOffset(原文.AsSpan(元位置),幅);}
+            if(幅<0){位置=-1;return false;}
+            表示位置=目標;
+            元位置+=幅;
+            位置=元位置;
+            return true;
         }
     }
 
     private async Task<bool> Edit(string パス,string 元,比較入力変更[] 変更){
         var 定義=this.定義;
         if(!this.編集可能か||this.削除予定か||定義.Source.Files.FirstOrDefault(項目=>項目.Path==パス) is not{} ファイル||変更.Length==0){return false;}
-        var 全文=ファイル.Text.ReplaceLineEndings("\n");
+        var 全文=ファイル.Text.EditorLines();
         if(this.REL全文編集か&&SourceEditor.IsRelationalPath(パス)){
             if(元!=全文||this.表示対象ファイル?.Contains(パス,StringComparer.Ordinal)!=true){return false;}
             if(変更を適用(ファイル.Text,0,全文.Length,変更,SourceNewLine.Of(ファイル.Text)) is not{} 更新本文){return false;}
@@ -520,7 +521,7 @@
         if(this.選択ファイル?.Path!=パス||位置<0||位置>=入力.Length||
             ソース?.Files.FirstOrDefault(項目=>項目.Path==パス) is not{} ファイル){return null;}
         var 範囲=this.表示範囲(パス,ファイル.Text,下書き);
-        var 全文=ファイル.Text.ReplaceLineEndings("\n");
+        var 全文=ファイル.Text.EditorLines();
         if(入力!=(範囲?.本文??全文)){return null;}
         var 元位置=範囲?.元の位置(位置)??位置;
         if(元位置<0||this.CSharp補助の解析器() is not{} CSharp解析){return null;}
@@ -548,7 +549,7 @@
             if(入力.Length<前.Length+後.Length||!入力.StartsWith(前,StringComparison.Ordinal)||!入力.EndsWith(後,StringComparison.Ordinal)
                 ||位置<表示開始||位置>入力.Length-後.Length){return null;}
             Offset=開始-表示開始;
-            全文=全文.ReplaceLineEndings("\n");
+            全文=全文.EditorLines();
             入力=全文[..開始]+入力[前.Length..(入力.Length-後.Length)]+全文[終了..];
         }
         return (this.定義.Source with{Files=this.定義.Source.Files.Select(項目=>項目.Path==パス?項目 with{Text=入力}:項目).ToArray()},Offset);

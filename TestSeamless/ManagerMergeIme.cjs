@@ -73,6 +73,13 @@ async function verify(){
         await option.click();
         assert.equal(await input.innerText(),'q.在庫切れ商品');
         await page.evaluate(()=>window.probe.editor.flush());
+        // 比較欄の行はLFで区切る。文字列リテラル中の区切り文字はそのまま送る。
+        const literal='@"A\fB\u0085C\u2028D\u2029E"';
+        await input.press('Control+End');
+        await page.keyboard.insertText(literal);
+        await page.evaluate(()=>window.probe.editor.flush());
+        assert.equal(await page.evaluate(()=>window.probe.requests.at(-1).changes.at(-1).insert),literal);
+        assert.equal(await input.locator('.cm-line').count(),1);
         assert.deepEqual(errors,[]);
         console.log('Manager merge IME passed');
     }finally{

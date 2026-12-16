@@ -35,8 +35,9 @@ public sealed class EditorBodySync{
         Assert.False(await run.Editor.入力を同期Async("stale",1));
         Assert.False(await run.Editor.入力を同期Async("duplicate",2));
         Assert.Equal(Input+" ",run.Changed());
-        await run.Editor.入力を同期Async("next",3);
-        Assert.Equal("next",run.Changed());
+        const string next="string s=@\"A\fB\u0085C\u2028D\u2029E\";";
+        Assert.True(await run.Editor.入力を同期Async(next,3));
+        Assert.Equal(next,run.Changed());
     }
 
     [Fact]

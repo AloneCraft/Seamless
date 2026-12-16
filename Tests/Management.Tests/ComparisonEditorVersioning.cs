@@ -272,9 +272,10 @@ public sealed class ComparisonEditorVersioning{
             var offset=right.IndexOf(oldName,StringComparison.Ordinal);
             Assert.False(await view!.EditV(rel,version,[new(offset,offset+1,""),new(offset,offset," ")]));
             Assert.Null(updated);
-            Assert.True(await view.EditV(rel,version,[new(offset,offset+oldName.Length,newName),new(right.Length,right.Length,"\n// 末尾")]));
+            Assert.True(await view.EditV(rel,version,[new(offset,offset+oldName.Length,newName),new(right.Length,right.Length,"\n// 末尾\fA\u0085B\u2028C\u2029D")]));
             Assert.Equal(definition.Source.Files[0],updated!.Source.Files[0]);
-            Assert.Equal(text.Replace(oldName,newName,StringComparison.Ordinal)+"\r\n// 末尾",updated.Source.Files[1].Text);
+            Assert.Equal(text.Replace(oldName,newName,StringComparison.Ordinal)+"\r\n// 末尾\fA\u0085B\u2028C\u2029D",updated.Source.Files[1].Text);
+            Assert.EndsWith("\n// 末尾\fA\u0085B\u2028C\u2029D",表示本文(view,rel).右);
             Assert.False(await view.EditV(rel,version,[new(offset,offset+oldName.Length,newName)]));
         });
     }
@@ -324,7 +325,7 @@ public sealed class ComparisonEditorVersioning{
         // 1文字の修正では、同じ本体内の混在する改行も変更しない。
         var originalFile=Assert.Single(definition.Source.Files);
         definition=definition with{Source=definition.Source with{Files=[originalFile with{
-            Text=originalFile.Text.Replace("return q.t0","// 🧭\r\nreturn q.t0",StringComparison.Ordinal).Replace(".Select(row=>","\n.Select(row=>",StringComparison.Ordinal)
+            Text=originalFile.Text.Replace("return q.t0","// 🧭"+new string('\f',64)+"\r\nreturn q.t0",StringComparison.Ordinal).Replace(".Select(row=>","\n.Select(row=>",StringComparison.Ordinal)
         }]}};
         var objects=Seamless.Management.DatabaseDesigner.Objects(definition);
         var parts=objects.Where(item=>item.Kind=="View").SelectMany(item=>Seamless.Management.DatabaseDesigner.ReadObjectDefinition(definition,item).Parts).ToArray();
@@ -371,13 +372,13 @@ public sealed class ComparisonEditorVersioning{
             }
             var at=右.IndexOf(">0",StringComparison.Ordinal);
             Assert.True(at>=0);
-            Assert.True(await view!.EditV(file.Path,version,[new 変更ソース表示.比較入力変更(at+1,at+2,"2")]));
+            Assert.True(await view!.EditV(file.Path,version,[new 変更ソース表示.比較入力変更(at+1,at+2,"2/*A\fB\u0085C\u2028D\u2029E*/")]));
             Assert.Equal(version+1,現在の版(view!));
             var text=Assert.Single(updated!.Source.Files).Text;
             Assert.Contains("row.Id>2",text);
-            Assert.Equal(file.Text.Replace("row.Id>0","row.Id>2",StringComparison.Ordinal),text);
+            Assert.Equal(file.Text.Replace("row.Id>0","row.Id>2/*A\fB\u0085C\u2028D\u2029E*/",StringComparison.Ordinal),text);
             var updatedFile=Assert.Single(updated.Source.Files);
-            var queryPosition=text.ReplaceLineEndings("\n").IndexOf("row.Id>2",StringComparison.Ordinal);
+            var queryPosition=text.Replace("\r\n","\n",StringComparison.Ordinal).IndexOf("row.Id>2",StringComparison.Ordinal);
             Assert.Equal("Sales",Seamless.Management.DatabaseDesigner.ReadSchemaAtSourcePosition(updated,updatedFile,queryPosition));
             // 同じ版でもう一度送ると、もう古い版なので断る。
             Assert.False(await view.EditV(file.Path,version,[new 変更ソース表示.比較入力変更(at+1,at+2,"2")]));

@@ -204,7 +204,7 @@ internal sealed record 計画コード表示(string 名前,string 本文,int 開
         var 有効=対応範囲.Where(値=>値.開始>=0&&値.長さ>0&&値.開始<=本文.Length-値.長さ);
         var 正規化=本文;
         if(本文.Contains('\r')){
-            正規化=本文.Replace("\r\n","\n",StringComparison.Ordinal).Replace('\r','\n');
+            正規化=本文.EditorLines();
             if(正規化.Length!=本文.Length&&対応範囲.Length!=0){
                 // CRLFのCRだけが消える。範囲が重なるので、両端より前に消える個数を別々に求める。
                 var 削除=new int[本文.Length-正規化.Length];
