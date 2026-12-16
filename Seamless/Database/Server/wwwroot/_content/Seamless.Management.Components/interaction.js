@@ -1384,6 +1384,15 @@ function 処理通知を浮かせる(通知, ペイン, 上部) {
 }
 
 const コード本文の同期 = new WeakMap();
+// 表示からサーバーの初期化通知が届くまでに入力が始まった欄だけ、変換状態を先に追跡する。
+const 初期化前の入力 = new WeakMap();
+function 入力を先に受け取る({target: 入力, type}) {
+    if (入力.tagName !== 'TEXTAREA' || コード本文の同期.has(入力) || 初期化前の入力.has(入力) ||
+        !入力.closest('.色付きコード[data-待機中="true"]')) return;
+    const 待ち = {元の本文: type === 'compositionstart' ? 入力.value : undefined};
+    待ち.監視 = 入力の変換を監視(入力, () => 待ち.開始?.(), () => 待ち.終了?.());
+    初期化前の入力.set(入力, 待ち);
+}
 export function 初期化(根, 参照) {
     const IME = IME入力を保護(根);
     const ツリー = ツリーを初期化(根, IME);
@@ -1392,6 +1401,9 @@ export function 初期化(根, 参照) {
     const 操作待機 = 操作待機表示を初期化(根);
     const 通知配置 = 処理通知を初期化(根);
     const コード操作 = コード入力操作を初期化(根);
+    for (const 種類 of ['compositionstart','input']) {
+        根.addEventListener(種類, 入力を先に受け取る, {capture:true,signal:コード操作.signal});
+    }
     const タブキー = 引数 => {
         if (引数.defaultPrevented || 引数.altKey || 引数.ctrlKey || 引数.metaKey || 引数.shiftKey || IME.変換中か(引数)) return;
         if (引数.key !== 'ArrowLeft' && 引数.key !== 'ArrowRight' && 引数.key !== 'Home' && 引数.key !== 'End') return;
@@ -1440,8 +1452,10 @@ export function 初期化(根, 参照) {
         if (キーか && 対象 !== 本文 && 対象 !== 実行) return;
         イベント.preventDefault();
         イベント.stopPropagation();
-        const 同期 = コード本文の同期.get(本文);
-        if (!同期 || イベント.repeat || 本文.readOnly || !実行.getClientRects().length) return;
+        if (!本文 || イベント.repeat || 本文.readOnly || !実行.getClientRects().length) return;
+        let 同期 = コード本文の同期.get(本文);
+        const 待ち = 初期化前の入力.get(本文);
+        if (!同期 && (!待ち || 待ち.監視.変換中)) return;
         const 起点 = document.activeElement;
         const 前回 = 同期中.get(範囲);
         if (前回 && !前回.signal.aborted) return;
@@ -1464,6 +1478,13 @@ export function 初期化(根, 参照) {
             if (親 === 根) break;
         }
         try {
+            if (!同期) {
+                同期 = await new Promise(resolve => {
+                    待ち.準備完了 = resolve;
+                    要求.signal.addEventListener('abort', () => resolve(null), {once:true});
+                });
+                if (!同期 || 要求.signal.aborted || !根.contains(本文) || 本文.value !== 値) return;
+            }
             if (await 同期() === false) return;
             if (要求.signal.aborted || 監視.takeRecords().length || !根.contains(範囲) ||
                 範囲.querySelector(入力欄) !== 本文 || コード本文の同期.get(本文) !== 同期 ||
@@ -1835,7 +1856,8 @@ export function コード表示を初期化(根, 入力, 色, 番号, 参照, SQ
     // 本文はキーごとではなく、入力が止まって 250 ミリ秒後(続けて打つときも 1 秒以内)、
     // 入力欄を離れたとき、補完などの問い合わせと一緒に、サーバーへ送る。
     const 同期の待ち = 250, 同期の上限 = 1000;
-    let 同期の時計 = 0, 同期の最初 = 0, 送信済み = 入力.value, 送信中;
+    const 先行入力 = 初期化前の入力.get(入力);
+    let 同期の時計 = 0, 同期の最初 = 0, 送信済み = 先行入力 ? 先行入力.元の本文 : 入力.value, 送信中;
     const 予約を解除 = () => {
         clearTimeout(同期の時計);
         同期の時計 = 0; 同期の最初 = 0;
@@ -1868,9 +1890,15 @@ export function コード表示を初期化(根, 入力, 色, 番号, 参照, SQ
         clearTimeout(同期の時計);
         同期の時計 = setTimeout(同期を送る, Math.max(0, Math.min(同期の待ち, 同期の最初 + 同期の上限 - 今)));
     };
-    const IME = 入力の変換を監視(入力,
-        () => { 予約を解除(); 参照強調?.更新(); },
-        () => { 同期を予約(); 参照強調?.更新(); });
+    const 変換開始 = () => { 予約を解除(); 参照強調?.更新(); };
+    const 変換終了 = () => { 同期を予約(); 参照強調?.更新(); };
+    const IME = 先行入力?.監視 ?? 入力の変換を監視(入力, 変換開始, 変換終了);
+    if (先行入力) {
+        初期化前の入力.delete(入力);
+        先行入力.開始 = 変換開始;
+        先行入力.終了 = 変換終了;
+        同期を予約();
+    }
     const 参照強調 = !SQL && シンボル参照 ? コードシンボルを強調(
         () => !IME.変換中 && 入力.ownerDocument.activeElement === 入力 && 入力.selectionStart === 入力.selectionEnd
             ? {文書: 入力.value, 位置: 入力.selectionEnd, 版: 根.dataset.completionScope} : null,
@@ -1959,6 +1987,7 @@ export function コード表示を初期化(根, 入力, 色, 番号, 参照, SQ
     入力.addEventListener('input', 入力を検査, true);
     入力.addEventListener('input', ブラウザー入力);
     コード本文の同期.set(入力, 同期を送る);
+    先行入力?.準備完了?.(同期を送る);
     入力.addEventListener('blur', 同期を送る);
     for (const 種類 of ['focus', 'blur', 'select', 'selectionchange', 'pointerup', 'keyup']) 入力.addEventListener(種類, 選択変更);
     const ホイールを解除 = コードのホイール操作(根, () => [入力, 入力]);

@@ -507,7 +507,7 @@ test('開発ソースは入力の受領後にだけ移動し、再編集・同�
         await loadEditorPage(page);
         await page.setContent(`<main><section class="ソース領域" data-source-document="A" data-source-file="a.cs">
             <button data-source-sync title="b.cs"><span>b.cs</span></button>
-            <div class="プロジェクトコード枠"><div><pre id="numbers"></pre></div><pre id="color"><code></code></pre><textarea></textarea></div>
+            <div class="プロジェクトコード枠 色付きコード" data-待機中="true"><div><pre id="numbers"></pre></div><pre id="color"><code></code></pre><textarea></textarea></div>
         </section></main>`);
         await page.evaluate(async()=>{
             const interaction=await import('/interaction.js');
@@ -519,12 +519,16 @@ test('開発ソースは入力の受領後にだけ移動し、再編集・同�
                 return new Promise(resolve=>{window.complete=ok=>{if(ok)window.saved=value;resolve(ok);};});
             }};
             interaction.初期化(document.querySelector('main'),receiver);
-            interaction.コード表示を初期化(input.parentElement,input,document.querySelector('#color'),document.querySelector('#numbers'),receiver);
+            window.mount=()=>interaction.コード表示を初期化(input.parentElement,input,document.querySelector('#color'),document.querySelector('#numbers'),receiver);
             button.onclick=()=>window.moves.push(window.saved);
         });
         const input=page.locator('textarea');
         const move=page.locator('button span');
         const finish=ok=>page.evaluate(async ok=>{window.complete(ok);await Promise.resolve();return window.moves.splice(0);},ok);
+        await input.fill('初期化待ち');
+        await move.click();
+        assert.deepEqual(await page.evaluate(()=>{window.mount();return window.moves;}),[]);
+        assert.deepEqual(await finish(true),['初期化待ち']);
         await input.fill('確定');
         await move.click();
         assert.deepEqual(await page.evaluate(()=>window.moves),[]);

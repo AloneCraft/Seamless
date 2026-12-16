@@ -712,3 +712,47 @@ test("通常欄は未確認の間だけ古い本文を遮り、確認後は外�
         assert.deepEqual(result,["q.Or","q.Orders","x\ny"]);
     }finally{await page.close();}
 });
+
+test("入力欄の初期化前の編集と変換中の入力を初回描画で消さない",async()=>{
+    const page=await newPage();
+    try {
+        await loadEditorPage(page);
+        await page.setContent('<main><section class="色付きコード" data-待機中="true"><div><pre id="numbers"></pre></div><pre id="color"><code></code></pre><textarea>int</textarea></section></main>');
+        const result=await page.evaluate(async()=>{
+            const interaction=await import('/interaction.js');
+            const main=document.querySelector('main');
+            const receiver={invokeMethodAsync:async(method,text)=>{if(method==='入力を同期Async')sent.push(text);return true;}};
+            const sent=[];
+            const controller=interaction.初期化(main,receiver);
+            const field=main.querySelector('textarea');
+            const mount=()=>interaction.コード表示を初期化(field.parentElement,field,main.querySelector('#color'),main.querySelector('#numbers'),receiver);
+            field.focus();
+            field.value='long';
+            field.dispatchEvent(new InputEvent('input',{bubbles:true,inputType:'insertText'}));
+            const engine=mount();
+            engine.update('int',null,1,0);
+            const shown=field.value;
+            await engine.flush();
+            engine.dispose();
+            field.parentElement.dataset.待機中='true';
+            field.dispatchEvent(new CompositionEvent('compositionstart',{bubbles:true}));
+            field.value='名前';
+            field.dispatchEvent(new InputEvent('input',{bubbles:true,isComposing:true}));
+            const ime=mount();
+            ime.update('long',null,1,0);
+            const accepted=await ime.flush();
+            const composing=field.value;
+            field.dispatchEvent(new CompositionEvent('compositionend',{bubbles:true}));
+            await ime.flush();
+            ime.dispose();
+            field.parentElement.dataset.待機中='true';
+            field.dispatchEvent(new CompositionEvent('compositionstart',{bubbles:true}));
+            const cancel=mount();
+            field.dispatchEvent(new CompositionEvent('compositionend',{bubbles:true}));
+            await cancel.flush();
+            cancel.dispose();controller.dispose();
+            return {shown,composing,accepted,sent};
+        });
+        assert.deepEqual(result,{shown:'long',composing:'名前',accepted:false,sent:['long','名前']});
+    }finally{await page.close();}
+});
