@@ -319,38 +319,38 @@ public static partial class Program{
 
     private static void CopyTree(string source,string destination,string staging,CancellationToken cancellation){
         Directory.CreateDirectory(staging);
-        var directories=new Queue<(string Path,string Relative)>();
-        directories.Enqueue((source,""));
+        var directories=new Queue<(string Path,string Relative,GenerationArea Area)>();
+        directories.Enqueue((source,"",GenerationArea.Other));
         var tableGenerations=new List<(string From,string To)>();
         while(directories.TryDequeue(out var directory)){
             cancellation.ThrowIfCancellationRequested();
             var folder=directory.Relative;
             var targetFolder=Path.Combine(staging,folder);
-            var generation=ManagementPlacement.IsFlatGeneration(folder)||ManagementPlacement.IsNamedGeneration(folder,out _,out _);
-            var parts=folder.Split(Path.DirectorySeparatorChar);
-            var data=parts is ["generations",_,"data"] or ["generations",_,_,"data"];
-            var store=parts is ["generations",_,"data","store-v2"] or ["generations",_,_,"data","store-v2"];
             foreach(var entry in Directory.EnumerateFileSystemEntries(directory.Path)){
                 cancellation.ThrowIfCancellationRequested();
                 var name=Path.GetFileName(entry.AsSpan());
                 if(folder.Length==0&&(name is "management.lock"||ManagementStore.IsBuildWorkEntry(name.ToString()))){continue;}
-                if(store&&name is global::Seamless.Execution.Store.PreparedPlacementFileName){continue;}
+                if(ManagementPlacement.IsPreparedPlacement(directory.Area,name)){continue;}
                 var shortcut=OperatingSystem.IsWindows()&&name.EndsWith(".lnk",StringComparison.OrdinalIgnoreCase)&&
                     (folder=="generations"||folder.Length==0&&name.Equals("backups.lnk",StringComparison.OrdinalIgnoreCase));
                 if(shortcut){name=Path.GetFileNameWithoutExtension(name);}
                 var topPlacement=folder=="generations"||folder.Length==0&&name is "backups";
-                var dataPlacement=generation&&name is "data"||data&&name is "store-v2" or "wal-v2";
-                var actual=topPlacement||dataPlacement?ManagementPlacement.DirectoryPath(shortcut?Path.Join(directory.Path,name):entry,topPlacement):entry;
+                var area=ManagementPlacement.ChildArea(directory.Area,name);
+                var actual=topPlacement||area!=GenerationArea.Other?ManagementPlacement.DirectoryPath(shortcut?Path.Join(directory.Path,name):entry,topPlacement):entry;
                 var attributes=File.GetAttributes(actual);
                 if((attributes&FileAttributes.ReparsePoint)!=0){throw new IOException("バックアップ対象に未対応のリンクがあります。"+entry);}
                 var target=Path.Join(targetFolder,name);
                 if((attributes&FileAttributes.Directory)!=0){
                     if(ManagementPlacement.Overlaps(actual,destination)||ManagementPlacement.Overlaps(actual,staging)){throw new IOException("コピー元と先は独立した領域にしてください。"+actual);}
                     Directory.CreateDirectory(target);
-                    directories.Enqueue((actual,Path.Combine(folder,name.ToString())));
+                    var relative=Path.Combine(folder,name.ToString());
+                    if(ManagementPlacement.IsFlatGeneration(relative)||ManagementPlacement.IsNamedGeneration(relative,out _,out _)){
+                        area=GenerationArea.Root;
+                    }
+                    directories.Enqueue((actual,relative,area));
                 }else{
                     File.Copy(actual,target,overwrite:false);
-                    if(generation&&name is "manifest.json"){tableGenerations.Add((directory.Path,targetFolder));}
+                    if(directory.Area==GenerationArea.Root&&name is "manifest.json"){tableGenerations.Add((directory.Path,targetFolder));}
                 }
             }
         }

@@ -222,6 +222,38 @@ public sealed class ManagementPlacementTests{
     }
 
     [Fact]
+    public void ExternalTableFilesDoNotHaveGenerationMetadata(){
+        var work=Path.Combine(Environment.GetEnvironmentVariable("SEAMLESS_MANAGEMENT_TEST_ROOT")!,"table-copy-"+Guid.NewGuid().ToString("N"));
+        var source=Path.Combine(work,"table");
+        var relative=Path.Combine("data","store-v2",global::Seamless.Execution.Store.PreparedPlacementFileName);
+        Directory.CreateDirectory(Path.GetDirectoryName(Path.Combine(source,relative))!);
+        File.WriteAllText(Path.Combine(source,relative),"table data");
+        var backup=Path.Combine(work,"backup");
+        NativeRuntime.CopyGenerationDirectory(source,backup,CancellationToken.None,bundleTables:false);
+        Assert.Equal("table data",File.ReadAllText(Path.Combine(backup,relative)));
+    }
+
+    [Fact]
+    public void OfflineCopyExcludesOnlyTheStoresOwnPreparedPlacement(){
+        var work=Path.Combine(Environment.GetEnvironmentVariable("SEAMLESS_MANAGEMENT_TEST_ROOT")!,"offline-"+Guid.NewGuid().ToString("N"));
+        var root=Path.Combine(work,"source");
+        using(var store=ManagementStore.Initialize(root,"admin","TestPassword-123")){}
+        var flat=Path.Combine("generations",Guid.NewGuid().ToString("N"),"data");
+        var named=Path.Combine("generations","Orders","v000001","data");
+        var nested=Path.Combine(flat,"data");
+        const string temporary=global::Seamless.Execution.Store.PreparedPlacementFileName;
+        foreach(var folder in new[]{flat,named,nested}){
+            var path=Directory.CreateDirectory(Path.Combine(root,folder,"store-v2")).FullName;
+            File.WriteAllText(Path.Combine(path,temporary),folder);
+        }
+        var backup=Path.Combine(work,"backup");
+        Seamless.Management.Server.Program.CopyOffline(root,backup);
+        Assert.False(File.Exists(Path.Combine(backup,flat,"store-v2",temporary)));
+        Assert.False(File.Exists(Path.Combine(backup,named,"store-v2",temporary)));
+        Assert.Equal(nested,File.ReadAllText(Path.Combine(backup,nested,"store-v2",temporary)));
+    }
+
+    [Fact]
     public void OfflineCopyPreservesNestedManifestsAsData(){
         var work=Path.Combine(Environment.GetEnvironmentVariable("SEAMLESS_MANAGEMENT_TEST_ROOT")!,"offline-"+Guid.NewGuid().ToString("N"));
         var root=Path.Combine(work,"source");

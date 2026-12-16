@@ -6,7 +6,19 @@ using Microsoft.Win32.SafeHandles;
 
 namespace Seamless.Management.Server;
 
+internal enum GenerationArea{Other,Root,Data,Store,Wal}
+
 internal static class ManagementPlacement{
+    internal static GenerationArea ChildArea(GenerationArea parent,ReadOnlySpan<char> name)=>parent switch{
+        GenerationArea.Root when name is "data"=>GenerationArea.Data,
+        GenerationArea.Data when name is "store-v2"=>GenerationArea.Store,
+        GenerationArea.Data when name is "wal-v2"=>GenerationArea.Wal,
+        _=>GenerationArea.Other
+    };
+
+    internal static bool IsPreparedPlacement(GenerationArea area,ReadOnlySpan<char> name)=>
+        area==GenerationArea.Store&&name is global::Seamless.Execution.Store.PreparedPlacementFileName;
+
     internal static bool IsMemfs(DriveInfo drive)=>drive.DriveFormat is{} format&&
         (format.Equals("MEMFS",StringComparison.OrdinalIgnoreCase)||format.Equals("WinFsp-MEMFS",StringComparison.OrdinalIgnoreCase));
 

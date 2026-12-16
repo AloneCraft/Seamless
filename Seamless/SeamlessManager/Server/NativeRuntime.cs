@@ -650,45 +650,46 @@ internal sealed partial class NativeRuntime:IDisposable{
         if(Directory.Exists(destination)||File.Exists(destination)){throw new IOException("コピー先は未使用の場所を指定してください。");}
         SourceWorkspace.CheckLinks(destination);
         Directory.CreateDirectory(destination);
-        void CopyDirectory(string from,string to,string area){
+        void CopyDirectory(string from,string to,GenerationArea area){
             foreach(var entry in Directory.EnumerateFileSystemEntries(from)){
                 cancellation.ThrowIfCancellationRequested();
-                var name=System.IO.Path.GetFileName(entry);
-                if(area=="data/store-v2"&&name==global::Seamless.Execution.Store.PreparedPlacementFileName){continue;}
-                if(excludeRuntimeDataEntry is not null&&(name is "store.lock" or "wal.lock"||area=="data"&&excludeRuntimeDataEntry(entry))){continue;}
-                var allowed=bundleTables&&(area==""&&name=="data"||area=="data"&&name is "store-v2" or "wal-v2");
-                var actual=allowed?ManagementPlacement.DirectoryPath(entry):entry;
-                if(allowed&&ManagementPlacement.Overlaps(actual,destination)){
+                var name=System.IO.Path.GetFileName(entry.AsSpan());
+                if(ManagementPlacement.IsPreparedPlacement(area,name)){continue;}
+                if(excludeRuntimeDataEntry is not null&&(name is "store.lock" or "wal.lock"||area==GenerationArea.Data&&excludeRuntimeDataEntry(entry))){continue;}
+                var child=ManagementPlacement.ChildArea(area,name);
+                var actual=child!=GenerationArea.Other?ManagementPlacement.DirectoryPath(entry):entry;
+                if(child!=GenerationArea.Other&&ManagementPlacement.Overlaps(actual,destination)){
                     throw new IOException("バックアップ先はリンク先から独立した場所を指定してください。"+actual);
                 }
                 var attributes=File.GetAttributes(actual);
                 if((attributes&FileAttributes.ReparsePoint)!=0){throw new IOException("バックアップ対象に未対応のリンクがあります。"+entry);}
-                var target=System.IO.Path.Combine(to,name);
-                if((attributes&FileAttributes.Directory)!=0){Directory.CreateDirectory(target);CopyDirectory(actual,target,area.Length==0?name:area+"/"+name);}
+                var target=System.IO.Path.Join(to,name);
+                if((attributes&FileAttributes.Directory)!=0){Directory.CreateDirectory(target);CopyDirectory(actual,target,child);}
                 else{File.Copy(actual,target,false);OperationProgressBoard.Add(new FileInfo(target).Length);}
             }
         }
         SourceWorkspace.CheckLinks(source);
-        CopyDirectory(source,destination,"");
+        CopyDirectory(source,destination,bundleTables?GenerationArea.Root:GenerationArea.Other);
         if(bundleTables){TableStorage.Bundle(source,destination,cancellation);}
     }
     /// <summary>バックアップで複製するバイト数の見込み(進み具合の総量用)。複製と同じく data・store-v2・wal-v2 のリンクだけを辿り、数えられない所は無視する。</summary>
     internal long MeasureGeneration(DefinitionVersion version){
         long bytes=0;
-        void Walk(string from,string area){
+        void Walk(string from,GenerationArea area){
             try{
                 foreach(var entry in Directory.EnumerateFileSystemEntries(from)){
-                    var name=System.IO.Path.GetFileName(entry);
-                    var allowed=area==""&&name=="data"||area=="data"&&name is "store-v2" or "wal-v2";
-                    var actual=allowed?ManagementPlacement.DirectoryPath(entry):entry;
+                    var name=System.IO.Path.GetFileName(entry.AsSpan());
+                    if(ManagementPlacement.IsPreparedPlacement(area,name)){continue;}
+                    var child=ManagementPlacement.ChildArea(area,name);
+                    var actual=child!=GenerationArea.Other?ManagementPlacement.DirectoryPath(entry):entry;
                     var attributes=File.GetAttributes(actual);
                     if((attributes&FileAttributes.Directory)!=0){
-                        if((attributes&FileAttributes.ReparsePoint)==0){Walk(actual,area.Length==0?name:area+"/"+name);}
+                        if((attributes&FileAttributes.ReparsePoint)==0){Walk(actual,child);}
                     }else{bytes+=new FileInfo(actual).Length;}
                 }
             }catch(Exception error) when(error is IOException or UnauthorizedAccessException or ManagementException){}
         }
-        Walk(this.Full(version.StoragePath),"");
+        Walk(this.Full(version.StoragePath),GenerationArea.Root);
         return bytes;
     }
     internal void ValidateSnapshot(Definition definition,CompiledSource compiled){
