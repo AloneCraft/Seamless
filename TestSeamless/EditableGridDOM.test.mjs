@@ -278,8 +278,14 @@ async function clipboardGrid() {
         }
         const module = await import('/interaction.js');
         window.pasted = [];
+        grid.dataset.gridMaxRows = "1000";
         window.grid = module.編集グリッドを初期化(grid, true, {
-            async invokeMethodAsync(method, rows) { if (method === 'PasteGridRows') window.pasted.push(rows); }
+            async invokeMethodAsync(method, rows, overLimit) {
+                if (method === 'PasteGridRows') {
+                    window.pasted.push(rows);
+                    window.overLimit = overLimit;
+                }
+            }
         });
         window.transfer = (type, text) => {
             const data = new DataTransfer();
@@ -292,6 +298,21 @@ async function clipboardGrid() {
     });
     return page;
 }
+
+test('行貼付の上限超過は本文を送らず、引用内の改行と末尾の改行は行数に含めない', async () => {
+    const page = await clipboardGrid();
+    try {
+        const result = await page.evaluate(() => {
+            const full = '"a\nb"\r\n'.repeat(1000);
+            const paste = text => {
+                window.transfer('paste', text);
+                return [window.pasted.at(-1)?.length ?? null, window.overLimit];
+            };
+            return [paste(full + 'x'.repeat(17 * 1024 * 1024)), paste(full), paste('"a'), window.pasted.length];
+        });
+        assert.deepEqual(result, [[null, true], [1000, false], [null, false], 3]);
+    } finally { await page.close(); }
+});
 
 test('行コピーと再貼付でタブ・引用符・改行・空文字を保持する', async () => {
     const page = await clipboardGrid();

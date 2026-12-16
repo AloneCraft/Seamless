@@ -1,7 +1,7 @@
 @implements IAsyncDisposable
 @inject IJSRuntime スクリプト
 <div class="@枠クラス">
-    <table @ref="根" class="@表クラス" role="grid" aria-label="@表示文言.取得(名前)" aria-multiselectable="@(データ入力か?"true":null)" aria-describedby="@(読み取り専用か?null:案内ID)" inert="@(!操作準備済みか)">
+    <table @ref="根" class="@表クラス" role="grid" data-grid-max-rows="@(データ入力か?TableRowBatch.MaximumChanges:(int?)null)" aria-label="@表示文言.取得(名前)" aria-multiselectable="@(データ入力か?"true":null)" aria-describedby="@(読み取り専用か?null:案内ID)" inert="@(!操作準備済みか)">
         <thead><tr>@見出し</tr></thead>
         <tbody>@行</tbody>
     </table>
@@ -17,9 +17,9 @@
     [Parameter]public string 枠クラス{get;set;}="編集グリッド枠";
     [Parameter]public bool データ入力か{get;set;}
     [Parameter]public bool 読み取り専用か{get;set;}
-    [Parameter]public EventCallback<string?[][]?> 行貼付時{get;set;}
+    [Parameter]public EventCallback<(string?[][]? 行,bool 上限超過か)> 行貼付時{get;set;}
     private DotNetObjectReference<編集グリッド>? 行操作参照;
-    [JSInvokable]public Task PasteGridRows(string?[][]? 行)=>this.行貼付時.InvokeAsync(行);
+    [JSInvokable]public Task PasteGridRows(string?[][]? 行,bool 上限超過か)=>this.行貼付時.InvokeAsync((行,上限超過か));
     private readonly string 案内ID="grid-help-"+Guid.NewGuid().ToString("N");
     private ElementReference 根;
     private IJSObjectReference? モジュール,操作;

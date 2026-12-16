@@ -232,7 +232,9 @@ export function 型候補を表示(一覧) {
 
 const 元の改行 = { R: '\r', L: '\n', B: '\r\n' };
 
-function 貼付行を読む(本文, 行情報) {
+const 行数超過 = Symbol();
+
+function 貼付行を読む(本文, 行情報, 上限) {
     const 行一覧 = [];
     let 行 = [], 位置 = 0, 情報位置 = 0;
     for (;;) {
@@ -268,6 +270,7 @@ function 貼付行を読む(本文, 行情報) {
         if (本文[位置] !== '\r' && 本文[位置] !== '\n') return null;
         if (本文[位置++] === '\r' && 本文[位置] === '\n') 位置++;
         if (位置 === 本文.length) return 行一覧;
+        if (行一覧.length >= 上限) return 行数超過;
         行 = [];
     }
 }
@@ -475,7 +478,9 @@ function 行クリップボードを初期化(根, 行貼付先, セル編集, �
         const 新規セルか = 引数.target.matches('[data-grid-placeholder] .セル入力');
         if (!行見出しか && !(新規セルか && (引数.clipboardData.types.includes(行形式) || /[\t\r\n]/.test(本文)))) return;
         引数.preventDefault();
-        void 行貼付先.invokeMethodAsync('PasteGridRows', 貼付行を読む(本文, 引数.clipboardData.getData(行形式))).catch(console.error);
+        const 行 = 貼付行を読む(本文, 引数.clipboardData.getData(行形式), Number(根.dataset.gridMaxRows));
+        const 超過 = 行 === 行数超過;
+        void 行貼付先.invokeMethodAsync('PasteGridRows', 超過 ? null : 行, 超過).catch(console.error);
     }, 設定);
     return {
         abort() { 終了.abort(); },

@@ -334,6 +334,13 @@ let browser,page,second;
             const {table,paste}=await openDataGrid('取消確認');
             const rows=table.locator('[data-grid-new]');
             const save=table.locator('[data-grid-save]');
+            if(saveCopies){
+                assert.ok(await paste('1\tx\r\n'.repeat(1000)+'2\t'+'x'.repeat(17*1024*1024)));
+                const warning=table.locator('.状態通知[data-エラー=true]');
+                await warning.waitFor();
+                assert.match(await warning.innerText(),/1000.*1000/);
+                assert.equal(await rows.count(),0);
+            }
             if(process.argv[4]==='grid-restore'||saveCopies){
                 assert.ok(await paste('1\t初期値\r\n2\t"前\r\n後"\r\n3\t""'));
                 await rows.nth(2).waitFor();

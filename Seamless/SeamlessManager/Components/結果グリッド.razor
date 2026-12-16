@@ -407,20 +407,21 @@
 
     private RenderFragment 行選択ボタン(int 番号)=>@<button type="button" class="省略ボタン 行選択ボタン" data-grid-row-select aria-pressed="false" aria-label="@表示文言.取得("行を選択") @番号" title="@表示文言.取得("行を選択")">@番号</button>;
 
-    private void 行貼付(string?[][]? 行){
+    private void 行貼付((string?[][]? 行,bool 上限超過か) 貼付){
         if(!this.行入力可能か){return;}
+        var (行,上限超過か)=貼付;
+        var 残り=Math.Max(0,TableRowBatch.MaximumChanges-this.変更件数);
+        if(上限超過か||行?.Length>残り){
+            this.エラーか=true;
+            this.案内=表示文言.取得("一度に保存できるのは {0} 行までです。この表にはあと {1} 行貼り付けられます。行数を減らすか、先に変更を保存してください。",TableRowBatch.MaximumChanges,残り);
+            return;
+        }
         if(行 is null){
             this.エラーか=true;
             this.案内=表示文言.取得("貼り付ける値の引用符を確認してください。引用符で囲む場合は末尾で閉じ、値の中の引用符は2つ続けてください。");
             return;
         }
         if(行.Length==0){return;}
-        var 残り=Math.Max(0,TableRowBatch.MaximumChanges-this.変更件数);
-        if(行.Length>残り){
-            this.エラーか=true;
-            this.案内=表示文言.取得("一度に保存できるのは {0} 行までです。この表にはあと {1} 行貼り付けられます。行数を減らすか、先に変更を保存してください。",TableRowBatch.MaximumChanges,残り);
-            return;
-        }
         if(行.Any(値=>値.Length!=this.列一覧.Count)){
             this.エラーか=true;
             this.案内=表示文言.取得("貼り付ける行は {0} 列にそろえてください。",this.列一覧.Count);
