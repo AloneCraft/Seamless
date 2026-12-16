@@ -14,6 +14,6 @@
 
 NuGetパッケージは追加しない。実行にはASP.NET Core Runtime 10を使い、通常のプロジェクトのビルドには.NET 10 SDKを使う。クライアントライブラリはこのプロジェクトを参照しない。
 
-Seamless本体のMITライセンスは[LICENSE](../LICENSE)を参照。ASP.NET Core/.NETランタイムはframework-dependent配布に同梱しない。ランタイムを別途配布する場合は、その配布物に付随するライセンスと第三者通知を保持する。
+Seamless本体のMITライセンスは[LICENSE](../../../LICENSE)を参照。ASP.NET Core/.NETランタイムはframework-dependent配布に同梱しない。ランタイムを別途配布する場合は、その配布物に付随するライセンスと第三者通知を保持する。
 
 依存フレームワークの一次資料: [ASP.NET Core LICENSE](https://github.com/dotnet/aspnetcore/blob/main/LICENSE.txt)、[ASP.NET Core第三者通知](https://github.com/dotnet/aspnetcore/blob/main/THIRD-PARTY-NOTICES.txt)。

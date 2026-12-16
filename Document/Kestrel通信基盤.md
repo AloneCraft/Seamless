@@ -301,7 +301,7 @@ await using var client = await pool.RentAsync(cancellationToken);
 
 サーバーはASP.NET Core Runtime 10を必要とする。管理サーバーは従来からこのFrameworkReferenceを持つ。Gatewayにもサーバー基盤経由の依存が加わる。Native/Managementのクライアントにはこの依存を追加しない。通常の.csprojのビルドにはSDKが必要であり、運用時の共有ランタイムと区別する。
 
-Windows Debug/Releaseの既存通信テストと追加の分割・不正フレーム・借用・切断・HTTPSテストを使う。性能比較はReleaseで、移行開始時の作業ツリーから凍結したGateway DLLと同じクライアント・試験プログラムを使う。`Seamless.Database.Gateway.Tests.dll --transport-probe`は正式NativeQueryServer/Clientを別プロセスで起動し、小RPC、大きい結果、再接続、待機接続を測る。独立したecho実験ではない。再実行では全子孫を共通8論理CPUへ制限し、基準DLL、Releaseテスト成果物、作業、データ、キャッシュ、ログをFへ置く。
+Windows Debug/Releaseの既存通信テストと追加の分割・不正フレーム・借用・切断・HTTPSテストを使う。性能比較はReleaseで、移行開始時の作業ツリーから凍結したGateway DLLと同じクライアント・試験プログラムを使う。`dotnet Management.Tests.dll --transport-probe`は正式NativeQueryServer/Clientを別プロセスで起動し、小RPC、大きい結果、再接続、待機接続を測る。独立したecho実験ではない。再実行では全子孫を共通8論理CPUへ制限し、基準DLL、Releaseテスト成果物、作業、データ、キャッシュ、ログをFへ置く。
 
 待機1万TCP接続と、1万の同時問い合わせ・認証・取引・結果転送の保証は区別する。物理NICを通す別PC試験、接続戦略三種のGUI、全入口の認可、全体予算はこの差替えだけで完成しない。
 

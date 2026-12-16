@@ -37,16 +37,18 @@
 
 ## 撮影・計測
 
+比較資料はリポジトリ外の `F:/Seamless/pagedesign-docfx-evidence-20261130/` に保管。表の画像のほか、変更前後の計測値は `before/observations.json` と `after/observations.json` にある。
+
 Microsoft Edge のヘッドレス表示を使用。ブラウザーの言語は `ja-JP`、画面は1440×1000と390×844。ページ先頭から同じ位置を明・暗で撮影した。変更前16枚、変更後16枚。各比較画像は上段が変更前、下段が変更後。変更前の API 生成には上記の現行プロジェクトを指定した比較用設定を使い、テーマと本文は基点のままとした。
 
 | ページ | 配色・書体、折り返しと表示 | 390px 幅でのページ全体の幅（明暗共通） | 画像 |
 | --- | --- | --- | --- |
-| 文書トップ | 両テーマで目的別リンクが図の前に表示された。長い日本語リンクは折り返す。代表表の幅は本文内で、図中の色は前後で同じ | 390 → 390px | [前後比較](../../pagedesign-docfx-evidence-20261130/home-comparison.png) |
-| はじめに | 日本語の導入と見出し、明暗の本文・コード・ナビゲーションを確認。長いコードは欄内スクロール | 390 → 390px | [前後比較](../../pagedesign-docfx-evidence-20261130/guide-comparison.png) |
-| `BlittableList<T>` | 型宣言と継承メンバーを確認。長いメンバー名の折り返しでページ全体のはみ出しが解消。型宣言は欄内スクロール | 431 → 390px | [前後比較](../../pagedesign-docfx-evidence-20261130/collection-comparison.png) |
-| `DatabaseContainer` | 日本語の型説明、型参照リンク、型宣言を確認。長い型宣言は欄内スクロール | 390 → 390px | [前後比較](../../pagedesign-docfx-evidence-20261130/database-comparison.png) |
+| 文書トップ | 両テーマで目的別リンクが図の前に表示された。長い日本語リンクは折り返す。代表表の幅は本文内で、図中の色は前後で同じ | 390 → 390px | `home-comparison.png` |
+| はじめに | 日本語の導入と見出し、明暗の本文・コード・ナビゲーションを確認。長いコードは欄内スクロール | 390 → 390px | `guide-comparison.png` |
+| `BlittableList<T>` | 型宣言と継承メンバーを確認。長いメンバー名の折り返しでページ全体のはみ出しが解消。型宣言は欄内スクロール | 431 → 390px | `collection-comparison.png` |
+| `DatabaseContainer` | 日本語の型説明、型参照リンク、型宣言を確認。長い型宣言は欄内スクロール | 390 → 390px | `database-comparison.png` |
 
-デスクトップでは全4ページとも明暗で1440pxに収まった。変更後のトップと API ページを公開時と同様のサブパスで開き、`main.css` と `tokens.css` の HTTP 200 を確認した。本文背景は明が `#ffffff`、暗が `#070a0e`。本文リンクは明が `#1b6c99`、暗が `#3aa3d6`。コード欄は明が `#eef1f4`、暗が `#141b24`。本文とコードの計算済み書体指定もトークンと照合した。[変更前の計測](../../pagedesign-docfx-evidence-20261130/before/observations.json) · [変更後の計測](../../pagedesign-docfx-evidence-20261130/after/observations.json)
+デスクトップでは全4ページとも明暗で1440pxに収まった。変更後のトップと API ページを公開時と同様のサブパスで開き、`main.css` と `tokens.css` の HTTP 200 を確認した。本文背景は明が `#ffffff`、暗が `#070a0e`。本文リンクは明が `#1b6c99`、暗が `#3aa3d6`。コード欄は明が `#eef1f4`、暗が `#141b24`。本文とコードの計算済み書体指定もトークンと照合した。
 
 `npm ci`、現行プロジェクトの Release ビルド、`docfx metadata Document/docfx.json`、`docfx build Document/docfx.json` をローカルで確認した。比較用設定と変更後設定でメタデータ生成はそれぞれ警告2件、エラー0件。同じ2件の不正な XML コメントが原因だった。サイト生成は前後とも HTML 981件、警告・エラー0件。Release の `VersionedTable`・`Blittable` に該当する既存試験は77件合格した。初回は `SEAMLESS_TEST_DATA_ROOT` が空で22件失敗したため、隔離領域を指定して同じ77件を再実行した。全製品試験と GitHub Actions の Ubuntu 実行・公開先での動作は未確認。
 

@@ -55,7 +55,7 @@ Manager の近接試験は `7fe5b9aa-732b-462e-8923-897d1673d926` で2件合格�
 
 ## 結合方式のディスパッチ試験
 
-手書き C# の DB に公開ビュー `dbo.View1` を一つ定義し、通常の DB 生成器で演算0の `Statistics/Views/dbo/View1.g.cs` を生成した。DB インスタンスに固定の試験用校正値を登録し、データとクエリを固定して通常の `DatabaseQuery.Execute` を実行した。`hash-calibration` では `Hash`、`primary-key-calibration` では `PrimaryKey` を選択して実行した。結果は両方とも `(1, 42)` と `(2, 42)`。コンパイル `b527a24a-9423-424c-b375-128c99a20a63`、実行 `94153fdf-3ed3-44b5-885a-73a83523cfde`。所要時間の採否は独立した比較で扱う。[テストコード](../../Tests/Database.Query.Tests/Transactions/DatabaseViewJoinDispatch.cs)・[生成済みの方式選択](../../bin/csharp-calibration-api/view-join-dispatch/proof/Statistics/Views/dbo/View1.g.cs)・[実行の診断](../../bin/csharp-calibration-api/view-join-dispatch/proof/dispatch.json)
+手書き C# の DB に公開ビュー `dbo.View1` を一つ定義し、通常の DB 生成器で演算0の `Statistics/Views/dbo/View1.g.cs` を生成した。DB インスタンスに固定の試験用校正値を登録し、データとクエリを固定して通常の `DatabaseQuery.Execute` を実行した。`hash-calibration` では `Hash`、`primary-key-calibration` では `PrimaryKey` を選択して実行した。結果は両方とも `(1, 42)` と `(2, 42)`。コンパイル `b527a24a-9423-424c-b375-128c99a20a63`、実行 `94153fdf-3ed3-44b5-885a-73a83523cfde`。所要時間の採否は独立した比較で扱う。当時の試験 `3e47b07f4:Tests/Database.Query.Tests/Transactions/DatabaseViewJoinDispatch.cs`・[生成済みの方式選択](../../bin/csharp-calibration-api/view-join-dispatch/proof/Statistics/Views/dbo/View1.g.cs)・[実行の診断](../../bin/csharp-calibration-api/view-join-dispatch/proof/dispatch.json)
 
 同じ試験ソースと固定製品を使った VSTest 実行 `f09a6b5c-e0b4-458e-a59c-ba47e5683024` でも、該当1件が合格した。[試験結果](../../bin/csharp-calibration-api/view-join-dispatch/results-vstest-02/dispatch.trx)
 

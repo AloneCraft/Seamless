@@ -47,7 +47,7 @@
 
 ## どの版が動いているか
 
-公開台帳が選択した世代の `generations/<DB名>/<世代>/module.dll` とマニフェストが公開版を特定する。テストは専用管理領域の世代を使う。実行中の版は各プロセスで読み込んだ成果物から特定する。フォルダー名の最大値や bin の更新日時では判定しない。
+公開台帳が選択した[世代](20261120-現行DB配置に統一.md)のマニフェストとDLLで公開版を特定する。SDKの埋め込みPDB付きDBは公開時の `<DB名>.dll` を使う。テストは専用管理領域の世代を使う。実行中の版は各プロセスで読み込んだ成果物から特定する。フォルダー名の最大値や bin の更新日時では判定しない。
 
 | 公開定義 | 同期済みの編集元 | テストで実行中の定義 | Manager の表示 |
 |---|---|---|---|
@@ -148,6 +148,7 @@ Release も検査用の外部 Portable PDB を生成する。DLL と PDB の識�
 ### 実装時の接続点
 
 - [専用プロジェクトと開発ソリューションの生成](../../Seamless/SeamlessManager/SourceWorkspace.cs) は `CreatePackageProjectCore` を共用する。[読み込み側](../../Seamless/SeamlessManager/SourceProjectService.cs) は初回の評価済み Compile と AdditionalFiles に書き出した入力がすべて含まれることを確認してから同期する。[専用プロジェクトの再読込・成果物検査と欠落時の試験](../../Tests/Management.Tests/SourceProjectSdkBuild.cs) と [開発ソリューションの試験](../../Tests/Management.Tests/DevelopmentSolutionTests.cs) で確認する。
+- [参照型の補完](../../Seamless/SeamlessManager/SourceProjectService.TypeCompletion.cs)は、同期時に SDK の Reference・ProjectReference と参照先を照合する。プロジェクト、復元情報、利用側 DLL、SDK のフレームワーク参照を除く解決済み DLL の内容を確認し、変更時に候補を更新する。失敗した評価結果を再利用しない。[差し替えと復旧の試験](../../Tests/Management.Tests/SourceProjectBuildInspection.TypeCompletion.cs)で確認する。
 - DB 用ビルドでは元の相対パスを保持し、C# は Compile、REL は AdditionalFiles に各1回だけ含める。作成直後と開き直しで展開元・評価済み入力・PDB の元文書を突き合わせる。作成時に欠けたファイルを利用者の削除として同期しない。意図した追加・削除は差分に出す。
 - [成果物取り込み試験](../../Tests/Management.Tests/SourceProjectSdkBuild.cs) の検査・取り込み・プレビュー・適用を再利用する。PDB 分離後も、検査した束と公開した実行用ファイルの対応を照合する。登録クエリは DB 本体と別の定義として扱い、依存関係の再構築で手元の下書きを消さない。
 - SDK を使う Manager で外部の DB 成果物を検証した場合も、依存クエリを確認済み成果物に含める。適用要求は取り込み時の DB 成果物を明示し、再度選択された成果物やクエリの版が変わった場合は中止する。実行用世代を作るときも検査済みのクエリを使う。[検証と公開の対応試験](../../Tests/Management.Tests/ImportedQueryBuildTests.cs) を参照。
