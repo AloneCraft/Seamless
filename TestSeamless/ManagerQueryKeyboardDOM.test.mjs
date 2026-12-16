@@ -48,11 +48,13 @@ test('部分式の実行キーと同期中の本文変更・移動で親クエ�
             const editor=document.querySelector('#query');
             window.calls=[];
             window.saved='';
-            const receiver={invokeMethodAsync(method,value){
+            const receiver={invokeMethodAsync(method,value,version){
                 if(method!=='入力を同期Async')return Promise.resolve();
+                window.version=version;
                 return new Promise((resolve,reject)=>{
                     window.finish=()=>{window.saved=value;resolve();};
                     window.fail=()=>reject(new Error('通信失敗'));
+                    window.refuse=()=>resolve(false);
                 });
             }};
             interaction.初期化(document.querySelector('main'),receiver);
@@ -78,7 +80,7 @@ test('部分式の実行キーと同期中の本文変更・移動で親クエ�
         await query.press('Control+Enter');
         await query.press('Control+Enter');
         const repeated=await drain();
-        await page.evaluate(()=>window.engine.update('fourth','fourth'));
+        await page.evaluate(()=>window.engine.update('fourth','fourth',0,window.version));
         const recovered=await query.evaluate(async editor=>{
             const edit=value=>{editor.value=value;editor.dispatchEvent(new InputEvent('input',{bubbles:true}));};
             const run=()=>editor.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',ctrlKey:true,bubbles:true,cancelable:true}));
@@ -90,7 +92,7 @@ test('部分式の実行キーと同期中の本文変更・移動で親クエ�
                 // 補完の問い合わせが次の本文を先に届け、親が確認した状態。
                 edit('確定'+late);
                 window.saved=editor.value;
-                window.engine.update(editor.value,editor.value);
+                window.engine.update(editor.value,editor.value,0,window.version);
                 run();
                 await Promise.resolve();
                 results.push(window.calls.splice(0));
@@ -127,6 +129,12 @@ test('部分式の実行キーと同期中の本文変更・移動で親クエ�
             return results;
         });
         assert.deepEqual(stale,[[],[],[],[]]);
+        await query.fill('受領拒否後の再送');
+        await query.press('Control+Enter');
+        const previous=await page.evaluate(async()=>{window.refuse();await Promise.resolve();return window.version;});
+        await query.press('Control+Enter');
+        assert.equal(await page.evaluate(()=>window.version),previous+1);
+        assert.deepEqual(await drain(),['受領拒否後の再送']);
         await query.fill('再送');
         await query.press('Control+Enter');
         await page.evaluate(()=>window.fail());

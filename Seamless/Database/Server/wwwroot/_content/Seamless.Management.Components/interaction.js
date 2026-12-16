@@ -1703,7 +1703,7 @@ export function コード表示を初期化(根, 入力, 色, 番号, 参照, SQ
         });
     };
     let 保持値 = 入力.value;
-    let 保留入力 = [];
+    let 保留入力 = [], 送信番号 = 0;
     const 選択範囲 = [0, 0, 'none'];
     const 行番号欄 = 番号.parentElement;
     let 行選択 = null;
@@ -1845,14 +1845,12 @@ export function コード表示を初期化(根, 入力, 色, 番号, 参照, SQ
         if (破棄済みか || !参照 || 入力.readOnly) return;
         const 値 = 入力.value;
         if (値 === 送信済み) return 送信中;
-        保留入力.push(値);
-        const 送信 = 参照.invokeMethodAsync('入力を同期Async', 値);
+        const 送信 = 参照.invokeMethodAsync('入力を同期Async', 値, ++送信番号);
         同期状態を設定(値, 送信);
-        void 送信.catch(誤り => {
-            if (送信中 === 送信) {
-                if (保留入力.at(-1) === 値) 保留入力.pop();
-                同期状態を設定(undefined);
-            }
+        void 送信.then(受領 => {
+            if (受領 === false && 送信中 === 送信) 同期状態を設定(undefined);
+        }, 誤り => {
+            if (送信中 === 送信) 同期状態を設定(undefined);
             if (!破棄済みか) console.error('エディターの本文をサーバーへ同期できませんでした。', 誤り);
         });
         return 送信;
@@ -1920,21 +1918,27 @@ export function コード表示を初期化(根, 入力, 色, 番号, 参照, SQ
         更新();
         同期を予約();
     };
-    const 描画値を同期 = (本文, 確認値, 版 = -1) => {
+    const 描画値を同期 = (本文, 確認値, 版 = -1, 確認番号 = 0) => {
+        // A → B → A のように同じ文字列が再登場しても、古い応答では現在の入力を確定しない。
+        if (参照 && 確認番号 < 送信番号) { 更新(); return; }
         // 親がまだ本文を受け取り中のとき(本文が null)は、古い本文で書き戻さず、色と行番号だけ更新する。
         if (本文 == null) { 更新(); return; }
         シンボル表示本文 = 本文.replace(/\r\n?/g, '\n');
         シンボル表示版 = 版;
         const 現在値 = 入力.value;
-        const 未送信 = 参照 && 現在値 !== 送信済み;
-        // 補完が先に本文を届ける場合がある。以前送った同じ本文の応答と混同しない。
-        if (未送信 && !IME.変換中 && 確認値 === 現在値 && シンボル表示本文 === 現在値 && !保留入力.includes(確認値)) {
-            保留入力.push(現在値);
-            同期状態を設定(現在値);
+        let 上書き = null;
+        if (参照) {
+            if (現在値 === 送信済み) {
+                if (シンボル表示本文 !== 現在値) 上書き = シンボル表示本文;
+            } else if (!IME.変換中 && 確認値 === 現在値 && シンボル表示本文 === 現在値) {
+                // 補完の問い合わせで先に親へ届いた本文は再送しない。
+                同期状態を設定(現在値);
+            }
+        } else {
+            // 即時同期は Blazor の入力イベントで送るので送信番号を持たない。
+            ({残り:保留入力, 上書き} = 描画値の判定(保留入力, シンボル表示本文, 確認値, 現在値));
         }
-        const { 残り, 上書き } = 描画値の判定(保留入力, シンボル表示本文, 確認値, 現在値);
-        保留入力 = 残り;
-        if (!IME.変換中 && (!参照 || 現在値 === 送信済み) && 上書き !== null) {
+        if (!IME.変換中 && 上書き !== null) {
             const { selectionStart, selectionEnd, selectionDirection, scrollTop, scrollLeft } = 入力;
             入力.value = 上書き;
             入力.setSelectionRange(selectionStart, selectionEnd, selectionDirection);

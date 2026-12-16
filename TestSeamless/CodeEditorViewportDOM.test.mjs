@@ -222,8 +222,8 @@ async function editor({ database = true, lines = 200, rows = 18, sync = false, l
         color.querySelector('code').textContent = input.value + '\n';
         const numbers = document.querySelector('#numbers');
         numbers.textContent = Array.from({ length: lines }, (_, i) => i + 1).join('\n');
-        window.sent=[];
-        const receiver=sync?{invokeMethodAsync:async(method,value)=>{window.sent.push(value);}}:null;
+        window.sent=[];window.versions=[];
+        const receiver=sync?{invokeMethodAsync:async(method,value,version)=>{window.sent.push(value);window.versions.push(version);}}:null;
         window.engine = (await import(url)).コード表示を初期化(root, input, color, numbers, receiver, language === "sql",
             symbols && {invokeMethodAsync:async()=>symbols});
     }, { url: '/interaction.js', database, lines, sync, language, symbols });
@@ -385,9 +385,9 @@ test('A、B を送った後に A に戻した場合、最初の A の応答で�
             edit('B');
             await window.engine.flush();
             edit('A');
-            window.engine.update('A','A');
-            window.engine.update('B','A');
-            window.engine.update('B','B');
+            window.engine.update('A','A',1,1);
+            window.engine.update('B','A',2,1);
+            window.engine.update('B','B',2,2);
             await window.engine.flush();
             return [field.value,...window.sent];
         });
@@ -655,5 +655,25 @@ test("本文が同じでも参照強調を付け外しし、次の編集に古�
         await input.blur();
         assert.equal(await page.locator("#color .コードシンボル").count(),0);
         assert.equal(await page.locator("#color .variable").textContent(),"数");
+    }finally{await page.close();}
+});
+
+test("A、B、Aをすべて送信しても古い確認で入力がBに戻らず、確定後は再読込できる",async()=>{
+    const page=await editor({lines:0,sync:true});
+    try {
+        const result=await page.locator("#input").evaluate(async field=>{
+            for(const value of ["A","B","A"]){
+                field.value=value;
+                field.dispatchEvent(new InputEvent("input",{bubbles:true}));
+                await window.engine.flush();
+            }
+            const shown=[];
+            for(const [body,version] of [["A",1],["B",2],["A",3],["B",2],["reload",3]]){
+                window.engine.update(body,body,version,version);
+                shown.push(field.value);
+            }
+            return {shown,sent:window.sent,versions:window.versions};
+        });
+        assert.deepEqual(result,{shown:["A","A","A","A","reload"],sent:["A","B","A"],versions:[1,2,3]});
     }finally{await page.close();}
 });

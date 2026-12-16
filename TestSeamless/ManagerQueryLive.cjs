@@ -133,12 +133,17 @@ let browser,page,second;
             await gridDb.click();
             await page.locator('.SQLクエリ[data-query-context^="db:grid-test:"]:visible').waitFor();
             assert.equal(await editor.inputValue(),secondText);
+            // 途中の入力はフォーカス移動で送信し、元の本文に戻した直後に実行する。
+            await editor.fill("SELECT 33 AS [番号]");
+            await editor.blur();
+            await editor.fill(secondText);
             await editor.press('Control+Enter');
             await root.locator('.SQL実行結果,[role=alert]').first().waitFor();
             const statement=root.locator('.SQL実行結果').first();
             assert.match(await statement.innerText(),/1 行を表示/);
             const row=await statement.evaluate(section=>Array.from(section.querySelectorAll('tbody td')).map(cell=>[cell.textContent.trim(),...Array.from(cell.querySelectorAll('input,textarea'),e=>e.value)]));
             assert(row.flat().includes('22'));
+            assert.equal(await editor.inputValue(),secondText);
             await page.getByText('RELサンプル',{exact:true}).first().click();
             await page.locator('.SQLクエリ:visible:not([data-query-context^="db:grid-test:"])').waitFor();
             assert.equal(await editor.inputValue(),first);

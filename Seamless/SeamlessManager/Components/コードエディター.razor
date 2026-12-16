@@ -16,7 +16,7 @@
         <pre @ref="色表示" class="コード色表示" aria-hidden="true"><code></code></pre>
         <textarea @ref="入力" aria-label="@表示文言.取得(ラベル)" readonly="@(this.読み取り専用か||this.宣言表示か)"
                   maxlength="@最大文字数" spellcheck="false" wrap="off"
-                  @oninput="@(即時同期か?EventCallback.Factory.Create<ChangeEventArgs>(this,引数=>入力を同期Async(引数.Value?.ToString()??"")):default)">@初期本文</textarea>
+                  @oninput="@(即時同期か?EventCallback.Factory.Create<ChangeEventArgs>(this,引数=>入力を同期Async(引数.Value?.ToString()??"",0)):default)">@初期本文</textarea>
     </div>
     @if(this.外側宣言 is{} 終端){
         <pre class="固定コード番号" aria-hidden="true">@終端番号</pre>
@@ -71,6 +71,7 @@
     private ElementReference 操作枠,根,入力,色表示,番号;
     private string? 解析済み;
     private string? 初期本文,確認した入力;
+    private long 確認番号;
     private string 外側番号="",終端番号="";
     private int 外側行数,終端行数,入力行数=1;
     private (string Opening,string Closing)? 解析済み外側;
@@ -113,14 +114,23 @@
         this.終端番号=string.Join('\n',Enumerable.Range(this.開始行番号+this.外側行数+this.入力行数,this.終端行数));
     }
     // 入力が止まったとき・入力欄を離れたときに、ブラウザーが最新の本文をまとめて送る。
-    [JSInvokable]public Task 入力を同期Async(string 値){
-        if(this.破棄済みか||this.読み取り専用か||this.宣言表示か){return Task.CompletedTask;}
-        return this.本文を反映Async(値);
+    [JSInvokable]public async Task<bool> 入力を同期Async(string 値,long 送信番号){
+        if(!this.受領可能か(値)){return false;}
+        if(!this.即時同期か){
+            if(送信番号<=this.確認番号){return false;}
+            this.確認番号=送信番号;
+        }
+        // 補完が同じ本文を先に親へ渡していても、受領した番号はブラウザーへ返す。
+        if(!this.即時同期か&&値==this.値){await this.InvokeAsync(this.StateHasChanged);}
+        else{await this.本文を反映Async(値);}
+        return !this.破棄済みか&&送信番号==this.確認番号;
     }
+    private bool 受領可能か(string 入力値)=>
+        !this.破棄済みか&&!this.読み取り専用か&&!this.宣言表示か&&
+        (this.編集を囲む is not{} 枠||(入力値.Length>=枠.Prefix.Length+枠.Suffix.Length&&
+            入力値.StartsWith(枠.Prefix,StringComparison.Ordinal)&&入力値.EndsWith(枠.Suffix,StringComparison.Ordinal)));
     // ブラウザーから届いた最新の本文を親へ知らせる。
     private Task 本文を反映Async(string 入力値){
-        if(this.編集を囲む is{} 枠&&(入力値.Length<枠.Prefix.Length+枠.Suffix.Length||
-            !入力値.StartsWith(枠.Prefix,StringComparison.Ordinal)||!入力値.EndsWith(枠.Suffix,StringComparison.Ordinal))){return Task.CompletedTask;}
         // 親がすでに同じ本文を持っているときは、知らせない。
         if(入力値==this.値){return Task.CompletedTask;}
         this.確認した入力=入力値;
@@ -140,7 +150,7 @@
     // 補完などの問い合わせは、同じ呼び出しで最新の本文も届く。親が持つ補完の範囲を先に最新へそろえてから答える。
     // 親の処理(検証など)の完了までは待たず、問い合わせを遅らせない。失敗したときは画面に出す。
     private void 本文を受け取る(string 入力値){
-        if(this.読み取り専用か||this.宣言表示か){return;}
+        if(!this.受領可能か(入力値)){return;}
         var 反映=this.本文を反映Async(入力値);
         if(反映.IsCompleted){反映.GetAwaiter().GetResult();return;}
         _=this.反映を見守るAsync(反映);
@@ -168,7 +178,7 @@
             if(描画本文 is not null&&this.シンボル表示本文!=描画本文){
                 this.シンボル表示本文=描画本文;this.シンボル表示版++;
             }
-            await this.操作.InvokeVoidAsync("update",描画本文,this.確認した入力,this.シンボル表示版);
+            await this.操作.InvokeVoidAsync("update",描画本文,this.確認した入力,this.シンボル表示版,this.確認番号);
             if(this.開く位置!=this.移動済み位置){
                 this.移動済み位置=this.開く位置;
                 if(this.開く位置 is{} 位置){

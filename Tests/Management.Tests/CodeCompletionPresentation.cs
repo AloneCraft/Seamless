@@ -65,7 +65,7 @@ public sealed class CodeCompletionPresentation{
             else{
                 Assert.NotNull(applied);Assert.Null(changed);
                 Assert.Equal(input.Replace(".Sub;",".Substring;",StringComparison.Ordinal),applied.Text);
-                await editor.入力を同期Async(applied.Text);
+                await editor.入力を同期Async(applied.Text,1);
                 Assert.Equal(applied.Text,changed);
             }
             Assert.Equal(before+input+" int Other=42;}",source.Files[0].Text);

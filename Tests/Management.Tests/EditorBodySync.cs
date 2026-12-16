@@ -27,16 +27,21 @@ public sealed class EditorBodySync{
     [Fact]
     public async Task SyncReportsTheLatestBodyAndSkipsAnUnchangedOne(){
         var run=await Render();
-        await run.Editor.入力を同期Async(Input);
+        Assert.True(await run.Editor.入力を同期Async(Input,1));
         Assert.Null(run.Changed());
-        await run.Editor.入力を同期Async(Input+" ");
+        Assert.True(await run.Editor.入力を同期Async(Input+" ",2));
         Assert.Equal(Input+" ",run.Changed());
+        Assert.False(await run.Editor.入力を同期Async("stale",1));
+        Assert.False(await run.Editor.入力を同期Async("duplicate",2));
+        Assert.Equal(Input+" ",run.Changed());
+        await run.Editor.入力を同期Async("next",3);
+        Assert.Equal("next",run.Changed());
     }
 
     [Fact]
     public async Task ReadOnlyEditorsIgnoreSyncCalls(){
         var run=await Render(readOnly:true);
-        await run.Editor.入力を同期Async(Input+" ");
+        Assert.False(await run.Editor.入力を同期Async(Input+" ",2));
         Assert.Null(run.Changed());
     }
 
@@ -63,7 +68,7 @@ public sealed class EditorBodySync{
             }));
             var handBack=()=>(string?)typeof(コードエディター).GetMethod("入力欄へ渡す本文",System.Reflection.BindingFlags.NonPublic|System.Reflection.BindingFlags.Instance)!.Invoke(editor,null);
             Assert.Equal(Input,handBack());
-            var receiving=editor!.入力を同期Async(Input+" ");
+            var receiving=editor!.入力を同期Async(Input+" ",2);
             Assert.False(receiving.IsCompleted);
             Assert.Null(handBack());
             gate.SetResult();
