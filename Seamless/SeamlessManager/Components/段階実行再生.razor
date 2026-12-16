@@ -51,7 +51,7 @@
             <input type="range" min="0" max="@Math.Max(1,記録.DurationTicks)" value="@this.位置" @oninput="引数=>位置時(実行,引数)"/>
             <output>@ミリ秒(this.位置) / @ミリ秒(記録.DurationTicks) ms</output>
         </label>
-        var 再生済み出力=記録.OutputTicks.Count(時刻=>時刻<=this.位置);
+        var 再生済み出力=再生時刻.件数(記録.OutputTicks,this.位置);
         <p>@表示文言.取得("結果の記録 {0} / {1} 件",再生済み出力,記録.OutputTicks.Length)
             @if(!記録.OutputComplete){<span> · @表示文言.取得("結果記録は一部のみ")</span>}
         </p>
@@ -137,7 +137,7 @@
             var 待機=出来事.FirstOrDefault(項目=>項目.EndTicks is long 終了&&項目.Ticks<=this.位置&&this.位置<終了);
             var 最大件数=this.実行一覧.SelectMany(段階=>段階.Replay.Scans.Select(項目=>項目.RecordsEmitted??0).Append(段階.Observed)).Max();
             @if(走査 is {RecordsEmitted:long 送出,EmissionTicks:{} 送出時刻}){
-                var 表示件数=送出時刻.Count(時刻=>時刻<=this.位置);
+                var 表示件数=再生時刻.件数(送出時刻,this.位置);
                 var 幅=流量幅(送出,最大件数);
                 var 進捗=流量進捗(表示件数,送出);
                 <figure>

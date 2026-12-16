@@ -8,6 +8,20 @@ public sealed record StageReplayTarget(string Database,string DefinitionId,long 
     internal static string HashSource(string source)=>Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(source)));
 }
 
+internal static class 再生時刻{
+    // 記録は時刻順。同じ時刻の行をすべて含めるため、現在位置を超える最初の添字を求める。
+    internal static int 件数(long[] 時刻,long 位置){
+        var 左=0;
+        var 右=時刻.Length;
+        while(左<右){
+            var 中央=左+(右-左)/2;
+            if(時刻[中央]<=位置){左=中央+1;}
+            else{右=中央;}
+        }
+        return 左;
+    }
+}
+
 internal sealed record StageReplayArchive(int Format,QueryOptimizationStage Stage,Guid ExecutionId,int Observed,int Returned,
     QueryOptimizationReplay Replay){
     internal const int MaximumBytes=128*1024;

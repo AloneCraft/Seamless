@@ -84,7 +84,7 @@
                     @foreach(var 接続 in this.描画接続){
                         if(接続.種類!="SelectedReference"||!記録.TryGetValue(接続.出力.元.Id,out var 受取)||
                             受取.Incoming?.SingleOrDefault(辺=>辺.SourceNodeId==接続.入力.元.Id) is not{} 転送){continue;}
-                        var 件数=転送.Ticks.Count(時刻=>時刻<=位置);
+                        var 件数=再生時刻.件数(転送.Ticks,位置);
                         if(件数==0){continue;}
                         <path class="計画再生転送" d="@入力線(接続)" data-転送元="@接続.入力.元.Id" data-転送先="@接続.出力.元.Id" data-転送件数="@件数">
                             <title>@表示文言.取得("転送") @件数</title>
@@ -92,8 +92,8 @@
                     }
                     @foreach(var ノード in this.詳細ノード.Concat(this.簡略ノード)){
                         if(!記録.TryGetValue(ノード.元.Id,out var 流れ)){continue;}
-                        var 入力=流れ.InputTicks.Count(時刻=>時刻<=位置);
-                        var 出力=流れ.OutputTicks.Count(時刻=>時刻<=位置);
+                        var 入力=再生時刻.件数(流れ.InputTicks,位置);
+                        var 出力=再生時刻.件数(流れ.OutputTicks,位置);
                         <g class="計画再生端子" data-再生ノード-id="@ノード.元.Id" data-入力="@入力" data-出力="@出力" aria-hidden="true">
                             @if(入力>0){<circle class="計画再生入力" cx="@ノード.中心X" cy="@(ノード.Y-4)" r="5"><title>@表示文言.取得("入力") @入力</title></circle>}
                             @if(出力>0){<circle class="計画再生出力" cx="@ノード.中心X" cy="@(ノード.下端+4)" r="5"><title>@表示文言.取得("出力") @出力</title></circle>}

@@ -1149,6 +1149,16 @@ let browser,page,second;
                     const execution=playback.locator(':scope > p').filter({hasText:'消費'});
                     await runStage.click();
                     await playback.locator(':scope > summary').click();
+                    async function checkReplayCounts(){
+                        const slider=playback.locator(':scope > label input[type=range]');
+                        const counts=playback.locator(':scope > p').filter({hasText:'結果の記録'});
+                        await counts.filter({hasText:'0 / 3 件'}).waitFor();
+                        await slider.press('End');
+                        await counts.filter({hasText:'3 / 3 件'}).waitFor();
+                        await slider.press('Home');
+                        await counts.filter({hasText:'0 / 3 件'}).waitFor();
+                    }
+                    await checkReplayCounts();
                     const original=await execution.innerText();
                     await playback.getByRole('button',{name:'この実行を保存',exact:true}).click();
                     const runs=playback.getByRole('combobox',{name:/再生する実行/});
@@ -1161,6 +1171,8 @@ let browser,page,second;
                     await runs.selectOption(id);
                     await execution.filter({hasText:id}).waitFor();
                     assert.equal(await execution.innerText(),original);
+                    await checkReplayCounts();
+                    console.log('Current and saved playback counts 0 -> 3 -> 0');
                     await runs.selectOption('');
                     await execution.filter({hasText:latest}).waitFor();
                     console.log('C# saved replay and latest run have distinct execution IDs');

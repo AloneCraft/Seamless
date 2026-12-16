@@ -55,12 +55,12 @@
         </div>
         <dl>
             <dt>@表示文言.取得("呼び出し →")</dt><dd>@(this.先頭か||this.位置<記録.InvocationTicks?0:1)</dd>
-            <dt>@表示文言.取得("← 観測した出力")</dt><dd>@(this.先頭か?0:記録.OutputTicks.Count(時刻=>時刻<=this.位置)) / @記録.OutputTicks.Length</dd>
+            <dt>@表示文言.取得("← 観測した出力")</dt><dd>@(this.先頭か?0:再生時刻.件数(記録.OutputTicks,this.位置)) / @記録.OutputTicks.Length</dd>
         </dl>
         @if(this.演算記録 is {Count:>0} 演算結果){
             <ul>
                 @foreach(var (ノード,流れ) in 演算結果){
-                    <li>@演算名(ノード,流れ) · @表示文言.取得("入力") @(this.先頭か?0:流れ.InputTicks.Count(時刻=>時刻<=this.位置)) / @流れ.InputTicks.Length · @表示文言.取得("出力") @(this.先頭か?0:流れ.OutputTicks.Count(時刻=>時刻<=this.位置)) / @流れ.OutputTicks.Length
+                    <li>@演算名(ノード,流れ) · @表示文言.取得("入力") @(this.先頭か?0:再生時刻.件数(流れ.InputTicks,this.位置)) / @流れ.InputTicks.Length · @表示文言.取得("出力") @(this.先頭か?0:再生時刻.件数(流れ.OutputTicks,this.位置)) / @流れ.OutputTicks.Length
                         @if(!流れ.Complete){<strong> · @表示文言.取得("一部の記録")</strong>}
                     </li>
                 }
@@ -94,9 +94,9 @@
     private int 観測数{
         get{
             if(this.先頭か||this.実績.Replay is not{} 記録){return 0;}
-            var 件数=記録.OutputTicks.Count(時刻=>時刻<=this.位置);
+            var 件数=再生時刻.件数(記録.OutputTicks,this.位置);
             if(this.演算記録 is{} 演算一覧){
-                foreach(var 演算 in 演算一覧.Values){件数+=演算.OutputTicks.Count(時刻=>時刻<=this.位置);}
+                foreach(var 演算 in 演算一覧.Values){件数+=再生時刻.件数(演算.OutputTicks,this.位置);}
             }
             return 件数;
         }

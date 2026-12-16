@@ -207,6 +207,15 @@ public sealed class AdHocQueries{
     }
 
     [Fact]
+    public void StageReplayIncludesEveryRowAtTheSelectedTickInBothDirections(){
+        long[] ticks=[0,0,2,3,3,3,8,long.MaxValue];
+        foreach(var position in new long[]{-1,0,1,2,3,4,8,long.MaxValue,7,3,0}){
+            Assert.Equal(ticks.Count(tick=>tick<=position),Seamless.Management.Components.再生時刻.件数(ticks,position));
+        }
+        Assert.Equal(0,Seamless.Management.Components.再生時刻.件数([],0));
+    }
+
+    [Fact]
     public async Task StageReplayStopsAtTheCurrentPositionWhenItsDocumentIsHidden(){
         var execution=new QueryOptimizationExecution(QueryOptimizationStage.Final,Guid.NewGuid(),null,0.5,null,null){
             ObservedOutputCount=1,Replay=new(5000,[100],false,[],1)
