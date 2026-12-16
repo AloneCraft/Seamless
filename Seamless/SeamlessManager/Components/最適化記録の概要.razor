@@ -81,7 +81,7 @@
             ?選択.Properties.Where(項目=>項目.Key.StartsWith("SelectedPlan.",StringComparison.Ordinal)).OrderBy(項目=>項目.Key,StringComparer.Ordinal).ToArray()
             :[];
         this.段階コードあり=this.比較?.Trace is {ValueKind:JsonValueKind.Object} json
-            &&Enum.GetValues<QueryOptimizationStage>().Any(段階=>OptimizationStageGraphView.Read(json,段階).Code is {Length:>0});
+            &&OptimizationStageGraphView.HasCode(json);
         this.ノード実測数=0;
         if(this.実行ID is {} id&&this.計画 is {} plan&&this.実測 is {} measured&&measured.Identity.ExecutionId==id
             &&measured.Identity.PlanKey==QueryVisualizationData.PlanKey(plan)){

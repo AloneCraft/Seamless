@@ -12,10 +12,17 @@ internal sealed record OptimizationStageGraphView(string? Code,OptimizationStage
         return OptimizationTraceReader.FinalPlanKey(trace,queryPlan.Selection.Plans);
     }
 
-    internal static string? ReadCode(JsonElement trace,QueryOptimizationStage stage,bool measured)=>
+    private static JsonElement? CodeElement(JsonElement trace,QueryOptimizationStage stage,bool measured)=>
         trace.ValueKind==JsonValueKind.Object&&trace.TryGetProperty(measured?"MeasuredStages":"Stages",out var bodies)
             &&bodies.ValueKind==JsonValueKind.Object&&bodies.TryGetProperty(stage.ToString(),out var body)&&body.ValueKind==JsonValueKind.String
-            ?body.GetString():null;
+            ?body:null;
+    internal static string? ReadCode(JsonElement trace,QueryOptimizationStage stage,bool measured)=>CodeElement(trace,stage,measured)?.GetString();
+    internal static bool HasCode(JsonElement trace){
+        foreach(var stage in Enum.GetValues<QueryOptimizationStage>()){
+            if(CodeElement(trace,stage,false) is{} code&&!code.ValueEquals("")){return true;}
+        }
+        return false;
+    }
     internal static OptimizationStageGraphView Read(JsonElement trace,QueryOptimizationStage stage,bool measured=false){
         var code=ReadCode(trace,stage,measured);
         if(measured||trace.ValueKind!=JsonValueKind.Object||!trace.TryGetProperty("StageGraphs",out var graphs)||graphs.ValueKind!=JsonValueKind.Object

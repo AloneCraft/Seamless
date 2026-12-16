@@ -455,6 +455,53 @@ public sealed class AdHocQueries{
     }
 
     [Fact]
+    public async Task StageResultsReplaceCodeAndGraphTogether(){
+        var trace=System.Text.Json.JsonSerializer.SerializeToElement(new{
+            SchemaVersion=1,Events=Array.Empty<object>(),LayerTerminations=Array.Empty<object>(),
+            Stages=new{Original="FirstCall();"+new string(' ',50_000)},
+            StageGraphs=new{Original=new{Nodes=new[]{new{Id="call",Label="Call",Inputs=Array.Empty<string>(),Start=0,Length=9}},Complete=true}}
+        });
+        var original=new QueryOptimizationComparison(Guid.NewGuid(),[new(QueryOptimizationStage.Original,null,null,null,"missing",null)]){Trace=trace};
+        using var provider=new ServiceCollection().AddLogging().AddSingleton<IJSRuntime,StaticRenderScripts>().BuildServiceProvider();
+        await using var renderer=new HtmlRenderer(provider,provider.GetRequiredService<ILoggerFactory>());
+        await renderer.Dispatcher.InvokeAsync(async()=>{
+            TestStageResults? view=null;
+            var open=EventCallback.Factory.Create<QueryOptimizationStage>(this,static _=>{});
+            ParameterView Parameters(QueryOptimizationComparison comparison,bool enabled=true)=>ParameterView.FromDictionary(new Dictionary<string,object?>{
+                {"比較",comparison},{"段階図を開く時",enabled?open:default},{"Capture",(Action<TestStageResults>)(value=>view=value)}
+            });
+            var rendered=await renderer.RenderComponentAsync<TestStageResults>(Parameters(original));
+            string Html()=>System.Net.WebUtility.HtmlDecode(rendered.ToHtmlString());
+            const string button="この段階のクエリ図を開く";
+            const string notice="段階別の生成 C# の記録あり";
+            Assert.Contains("FirstCall",Html());
+            Assert.Contains(button,Html());
+            Assert.Contains(notice,Html());
+            if(Environment.GetEnvironmentVariable("SEAMLESS_MEASURE_STAGE_RENDER")=="1"){
+                ThreadMeasurement.Run("Result",()=>{for(var i=0;i<20;i++){view!.Refresh();}});
+            }
+            await view!.SetParametersAsync(Parameters(original,false));
+            Assert.DoesNotContain(button,Html());
+            Assert.Contains("FirstCall",Html());
+            var updated=original with{Trace=System.Text.Json.JsonSerializer.SerializeToElement(new{Stages=new{Original="NextCall();"}})};
+            await view.SetParametersAsync(Parameters(original with{Trace=null}));
+            Assert.DoesNotContain("FirstCall",Html());
+            Assert.DoesNotContain(notice,Html());
+            await view.SetParametersAsync(Parameters(updated));
+            Assert.Contains("NextCall",Html());
+            Assert.DoesNotContain("FirstCall",Html());
+            Assert.DoesNotContain(button,Html());
+            await view.SetParametersAsync(Parameters(original));
+            Assert.Contains(button,Html());
+        });
+    }
+    public sealed class TestStageResults:Seamless.Management.Components.段階実行結果{
+        [Parameter]public Action<TestStageResults> Capture{get;set;}=null!;
+        protected override void OnInitialized()=>this.Capture(this);
+        internal void Refresh()=>this.StateHasChanged();
+    }
+
+    [Fact]
     public async Task OptimizationHistoryNavigatesRewritesAndReportsMissingNodeCorrespondence(){
         var trace=OptimizationTraceReader.Read(ManagementJson.Element(new{
             SchemaVersion=1,LayerTerminations=Array.Empty<object>(),Events=new[]{

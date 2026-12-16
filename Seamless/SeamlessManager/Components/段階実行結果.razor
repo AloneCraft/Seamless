@@ -1,6 +1,6 @@
 @using System.Text.Json
 
-<最適化記録の概要 比較="this.比較" 追跡="@(this.比較.Trace is {} 履歴?OptimizationTraceReader.Read(履歴,includeCode:true):null)"/>
+<最適化記録の概要 比較="this.比較" 追跡="this.履歴"/>
 @{var 複数段階=this.比較.Executions.Length>1;}
 @if(this.比較.Executions.Any(実行=>実行.ElapsedMilliseconds is not null)){
     <p class="小案内">@表示文言.取得("計測範囲は各段階の呼び出し、列挙、応答用の値への変換です。上限や例外で終了した場合はそこまでの時間です。")</p>
@@ -65,8 +65,14 @@
                 <p>@表示文言.取得("例外までの観測出力 {0} 件",消費)</p>
             }
         }
-        <段階生成コード 追跡="this.比較.Trace" 段階="実行.Stage"/>
-        @if(this.段階図を開く時.HasDelegate&&this.比較.Trace is {} 記録&&OptimizationStageGraphView.Read(記録,実行.Stage).Nodes.Length>0){
+        @{var 表示=this.段階の表示(実行.Stage);}
+        @if(表示.本文 is{} コード){
+            <details>
+                <summary>@表示文言.取得("この段階の生成コード")</summary>
+                <コードエディター 値="@コード" ラベル="この段階の生成コード" 読み取り専用か="true"/>
+            </details>
+        }
+        @if(表示.図あり){
             <button type="button" class="控えめボタン" @onclick="()=>this.段階図を開く時.InvokeAsync(実行.Stage)">@表示文言.取得("この段階のクエリ図を開く")</button>
         }
     </details>
@@ -75,6 +81,35 @@
 @code{
     [Parameter,EditorRequired]public QueryOptimizationComparison 比較{get;set;}=default!;
     [Parameter]public EventCallback<QueryOptimizationStage> 段階図を開く時{get;set;}
+
+    private JsonElement? 表示記録;
+    private PlanOptimizationTrace? 履歴;
+    private bool 図を開けるか;
+    private Dictionary<QueryOptimizationStage,(string? 本文,bool 図あり)>? 段階一覧;
+
+    protected override void OnParametersSet(){
+        if(!Nullable.Equals(this.表示記録,this.比較.Trace)){
+            this.表示記録=this.比較.Trace;
+            this.履歴=this.表示記録 is{} 記録?OptimizationTraceReader.Read(記録,includeCode:true):null;
+            this.段階一覧=null;
+        }
+        if(this.図を開けるか!=this.段階図を開く時.HasDelegate){
+            this.図を開けるか=this.段階図を開く時.HasDelegate;
+            this.段階一覧=null;
+        }
+    }
+    private (string? 本文,bool 図あり) 段階の表示(QueryOptimizationStage 段階){
+        if(this.表示記録 is not{} 記録){return default;}
+        this.段階一覧??=new();
+        if(this.段階一覧.TryGetValue(段階,out var 表示)){return 表示;}
+        // グラフは操作の有無だけに使う。再描画用にノードや配置まで保持しない。
+        if(this.図を開けるか){
+            var 図=OptimizationStageGraphView.Read(記録,段階);
+            表示=(図.Code,図.Nodes.Length>0);
+        }else{表示=(OptimizationStageGraphView.ReadCode(記録,段階,false),false);}
+        this.段階一覧.Add(段階,表示);
+        return 表示;
+    }
 
     private static string? 比較の説明(QueryOptimizationExecution? 基準,QueryOptimizationExecution 実行){
         if(基準 is null||基準 is {Result:null,ErrorType:null}||実行 is {Result:null,ErrorType:null}){return null;}
