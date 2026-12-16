@@ -6,6 +6,29 @@ using Seamless.Management.Components;
 namespace Management.Tests;
 
 public sealed partial class SourceProjectConfigurations{
+    [Fact]public async Task ManualSyncWaitsForAutoSyncAndSavesLaterInput(){
+        using var service=new SourceProjectService();
+        var project=CreateProject();
+        var opened=await service.OpenSourceProjectAsync(new(project));
+        var release=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var calls=0;
+        var proxy=new ConfigurationOperations(service){Synchronize=async(request,cancellation)=>{
+            if(++calls==1){await release.Task;}
+            return await service.SynchronizeSourceProjectAsync(request,cancellation);
+        }};
+        await using var component=Component(proxy,opened,out var document);
+        var auto=Invoke(component,"同期時Async",document,true);
+        Assert.False(auto.IsCompleted);
+        Edit(document,"Debug.cs","Value=1","Value=8");
+        var manual=Invoke(component,"同期時Async",document,false);
+        Assert.False(manual.IsCompleted);
+        Assert.Equal(1,calls);
+        release.SetResult();
+        await Task.WhenAll(auto,manual);
+        Assert.Equal(2,calls);
+        Assert.Contains("Value=8",File.ReadAllText(Path.Combine(Path.GetDirectoryName(project)!,"Debug.cs")));
+        Assert.Contains("ファイル保存済み",(string)Get(component,"案内")!);
+    }
     [Fact]public async Task UiUndoReportsRemainingUnsavedProjects(){
         var project=CreateProject();using var service=new SourceProjectService();var opened=await service.OpenSourceProjectAsync(new(project));
         await using var component=Component(service,opened,out var document);

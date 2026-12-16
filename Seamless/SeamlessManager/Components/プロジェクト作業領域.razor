@@ -195,7 +195,9 @@
     private SourceProjectDocument? ターゲット待ち;
     private SourceProjectDocument? 取込済みプロジェクト;
     private string? 表示対象定義ID;
-    private bool 処理中か,エラーか,表示ソリューション参照か;
+    private int 手動操作数;
+    private bool 処理中か=>this.手動操作数>0;
+    private bool エラーか,表示ソリューション参照か;
     private readonly SemaphoreSlim 操作ゲート=new(1,1);
     private bool 参照中か,参照へフォーカスか,参照ボタンへフォーカスか;
     private ElementReference 参照ボタン,参照入力;
@@ -259,15 +261,16 @@
         }
     }
     private static string 保存表示(ソース文書 文書){if(文書.同期停止か){return "同期を停止・編集を保持";}if(文書.未保存か){return "ファイル未保存";}return "ファイル保存済み";}
-    private async Task 実行Async(Func<Task> 処理,ソース文書? 対象=null,bool 同期を止めるか=true,bool 案内を維持するか=false,bool 完了音か=false){
+    private async Task 実行Async(Func<Task> 処理,ソース文書? 対象=null,bool 同期を止めるか=true,bool 自動同期か=false,bool 完了音か=false){
         if(this.破棄済みか){return;}
-        try{await this.操作ゲート.WaitAsync(this.寿命.Token);}
-        catch(OperationCanceledException)when(this.寿命.IsCancellationRequested){return;}
-        if(this.破棄済みか){this.操作ゲート.Release();return;}
-        if(対象 is not null&&!ReferenceEquals(this.現在,対象)){this.操作ゲート.Release();return;}
-        this.処理中か=true;
-        if(!案内を維持するか){this.エラーか=false;}
+        // 自動同期中も手動操作を受け付ける。待機中の手動操作を含めて二重押下を防ぐ。
+        if(!自動同期か){this.手動操作数++;}
+        var 取得済みか=false;
         try{
+            await this.操作ゲート.WaitAsync(this.寿命.Token);
+            取得済みか=true;
+            if(this.破棄済みか||対象 is not null&&!ReferenceEquals(this.現在,対象)){return;}
+            if(!自動同期か){this.エラーか=false;}
             await 処理();
             if(完了音か&&ReferenceEquals(対象,this.現在)){this.完了音を通知("success");}
         }
@@ -283,13 +286,13 @@
             this.エラーか=true;this.案内=例外.Message;
         }
         finally{
-            this.処理中か=false;
+            if(!自動同期か){this.手動操作数--;}
             try{
-                if(!this.破棄済みか){
+                if(取得済みか&&!this.破棄済みか){
                     await this.未保存を通知Async();
                     await this.型候補を通知Async();
                 }
-            }finally{this.操作ゲート.Release();}
+            }finally{if(取得済みか){this.操作ゲート.Release();}}
         }
     }
     private Task 場所を開く時Async()=>this.実行Async(()=>this.場所を開くAsync(this.場所));
@@ -426,7 +429,7 @@
     private Task 同期時Async(ソース文書 文書,bool 自動か=false)=>this.実行Async(async()=>{
         await this.同期Async(文書);
         if(!自動か&&ReferenceEquals(this.現在,文書)){this.案内=表示文言.取得("ファイル保存済み · IDEと同期しています。稼働DBへの適用は別操作です。");}
-    },文書,案内を維持するか:自動か);
+    },文書,自動同期か:自動か);
     private Task 再評価時Async(ソース文書 文書)=>this.実行Async(async()=>{
         var 応答=await this.操作.OpenSourceProjectAsync(new(文書.情報.ProjectPath,文書.情報.TargetFramework){Configuration=文書.情報.Configuration,CompilerOptimization=文書.情報.CompilerOptimization,PreviewOnly=文書.情報.PreviewOnly},this.寿命.Token);
         var 統合=SourceWorkspace.Merge(文書.基準,文書.現在,応答.Source!);
@@ -476,7 +479,7 @@
         using var 時計=new PeriodicTimer(TimeSpan.FromSeconds(2));
         try{while(await 時計.WaitForNextTickAsync(this.寿命.Token)){
             await this.InvokeAsync(async()=>{
-                if(this.表示中か&&!this.ソリューション参照か&&!this.参照中か&&!this.処理中か&&this.現在 is{同期停止か:false} 文書){var 同期=this.同期時Async(文書,自動か:true);this.StateHasChanged();await 同期;this.StateHasChanged();}
+                if(this.表示中か&&!this.ソリューション参照か&&!this.参照中か&&!this.処理中か&&this.現在 is{同期停止か:false} 文書){await this.同期時Async(文書,自動か:true);this.StateHasChanged();}
             });
         }}catch(OperationCanceledException)when(this.寿命.IsCancellationRequested){}
     }

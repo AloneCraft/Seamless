@@ -962,24 +962,20 @@ public partial class 管理ワークスペース{
         if(引数.Key=="Enter"&&!this.プロジェクト生成中か&&!string.IsNullOrWhiteSpace(this.新プロジェクト保存先)){await this.プロジェクト生成実行Async();}
     }
     private Task プロジェクト生成実行Async()=>this.処理Async(async()=>{
-        if(this.現在対象文書 is not{対象:null,スキーマか:false}||this.現在文書?.定義.Id!=this.作成完了定義?.Id||
-            this.作成完了定義 is null||string.IsNullOrWhiteSpace(this.作成完了DB名)||string.IsNullOrWhiteSpace(this.新プロジェクト保存先)){return;}
+        if(this.現在対象文書 is not{対象:null,スキーマか:false}||this.現在文書 is not{} 文書||文書.定義.Id!=this.作成完了定義?.Id||
+            string.IsNullOrWhiteSpace(this.作成完了DB名)||string.IsNullOrWhiteSpace(this.新プロジェクト保存先)){return;}
         this.プロジェクト生成中か=true;
         try{
             if(this.管理操作 is not IManagementSourceOperations sourceOps){throw new InvalidOperationException("この接続ではプロジェクトを生成できません。");}
             var owner=this.管理操作 as IManagedDatabaseSourceOperations;
-            if(owner is{CanOpenManagedDatabaseSource:true}&&await owner.DevelopmentProjectAsync(this.作成完了定義.Id,null,this.寿命.Token) is{} path){
+            if(owner is{CanOpenManagedDatabaseSource:true}&&await this.開発先を取得Async(owner,文書) is{} path){
                 throw new ManagementException("Conflict","既に作成済みです。Visual Studio または VS Code で開いてください: "+path);
             }
             if(this.表入力中か||this.スキーマ入力中か||this.問い合わせ入力 is not null){throw new ManagementException("Busy","入力中の定義を下書きへ反映してからプロジェクトを保存してください。");}
-            var 書出し=new DefinitionExport(this.作成完了定義,1,0);
-            var 文書=this.文書一覧.Values.FirstOrDefault(候補=>候補.定義.Id==this.作成完了定義.Id);
-            if(文書 is not null){
-                if(文書.未確定操作 is not null){throw new ManagementException("Busy","適用操作の結果を確認してからプロジェクトを保存してください。");}
-                await this.下書き保管本体Async(文書);
-                if(文書.未保管か){throw new ManagementException("Conflict","保管中の追加入力を確認してからプロジェクトを保存してください。");}
-                書出し=new(文書.定義.Freeze(),文書.基準版,文書.下書き版);
-            }
+            if(文書.未確定操作 is not null){throw new ManagementException("Busy","適用操作の結果を確認してからプロジェクトを保存してください。");}
+            await this.下書き保管本体Async(文書);
+            if(文書.未保管か){throw new ManagementException("Conflict","保管中の追加入力を確認してからプロジェクトを保存してください。");}
+            var 書出し=new DefinitionExport(文書.定義,文書.基準版,文書.下書き版);
             var request=new SourceProjectCreateRequest(this.新プロジェクト保存先,this.作成完了DB名,書出し){CreateDevelopmentSolution=true};
             this.作成済みプロジェクト=await sourceOps.CreateSourceProjectAsync(request,this.寿命.Token);
             if(owner is{CanOpenManagedDatabaseSource:true}){

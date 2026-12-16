@@ -7,6 +7,9 @@ public partial class 管理ワークスペース{
     private Task? 管理ソース監視;
     private readonly HashSet<string> 開いた管理ソース=new(StringComparer.Ordinal);
 
+    // 新規DBの初回保管前は定義が画面内にしかなく、サーバーに紐付いた開発先も存在しない。
+    private Task<string?> 開発先を取得Async(IManagedDatabaseSourceOperations owner,文書状態 文書)=>
+        文書.基準版==0&&文書.下書き版==0?Task.FromResult<string?>(null):owner.DevelopmentProjectAsync(文書.定義.Id,null,this.寿命.Token);
     private bool? 作成後に開くIDE;
     private Task 管理ソースを開くAsync(文書状態 文書,bool? visualStudio)=>this.処理Async(async()=>{
         // Manager だけで開き直すときも、所有者と DB に結び付いた作業先を使う。
@@ -16,7 +19,7 @@ public partial class 管理ワークスペース{
             return;
         }
         var owner=(IManagedDatabaseSourceOperations)this.管理操作;
-        var path=await owner.DevelopmentProjectAsync(文書.定義.Id,null,this.寿命.Token);
+        var path=await this.開発先を取得Async(owner,文書);
         if(path is null&&visualStudio is null){
             this.専用プロジェクトを開く(文書);
             return;
