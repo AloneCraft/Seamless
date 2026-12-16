@@ -5,14 +5,14 @@
 @inject IJSRuntime スクリプト
 <link rel="stylesheet" href="./_content/Seamless.Management.Components/code-completion.css"/>
 <section data-query-run-scope="editor" data-query-context="@($"{DBID}:{公開版}:{カタログ版}")" class="DB情報 SQLクエリ" aria-label="@表示文言.取得("SQL クエリ")">
-    <コードエディター @ref="this.エディター" 値="@SQL" 値変更時="値=>SQL=値" ラベル="SQL クエリ" 行数="5"
+    <コードエディター @ref="this.エディター" 値="@入力状態.SQL" 値変更時="値=>入力状態.SQL=値" ラベル="SQL クエリ" 行数="5"
                  Sqlか="true" 最大文字数="65536" 読み取り専用か="実行中">
         <編集操作>
-            <button type="button" class="主要ボタン" data-query-run title="Ctrl+Enter" aria-keyshortcuts="Control+Enter" @onclick="実行Async" disabled="@(実行中||string.IsNullOrWhiteSpace(SQL))"><操作アイコン 種類="実行"/>@表示文言.取得("実行")</button>
+            <button type="button" class="主要ボタン" data-query-run title="Ctrl+Enter" aria-keyshortcuts="Control+Enter" @onclick="実行Async" disabled="@(実行中||string.IsNullOrWhiteSpace(入力状態.SQL))"><操作アイコン 種類="実行"/>@表示文言.取得("実行")</button>
         </編集操作>
     </コードエディター>
     @if(実行中){<p role="status">実行中…</p>}
-    @if(実行時SQL is not null&&実行時SQL!=SQL&&(結果 is not null||エラー is not null)){
+    @if(実行時SQL is not null&&実行時SQL!=入力状態.SQL&&(結果 is not null||エラー is not null)){
         <details data-query-modified>
             <summary>@表示文言.取得("実行後に変更あり · 実行した SQL を確認")</summary>
             <pre>@実行時SQL</pre>
@@ -66,7 +66,8 @@
     private DotNetObjectReference<SQLクエリ>? 補完参照;
     private IJSObjectReference? モジュール,補完;
     private readonly CancellationTokenSource 終了=new();
-    private string SQL="";
+    [CascadingParameter]private DBクエリ入力? 文書入力{get;set;}
+    private DBクエリ入力 入力状態=>this.文書入力??=new();
     private string? 実行時SQL;
     private bool 実行中;
     private string? エラー;
@@ -237,8 +238,8 @@
         this.終了.Dispose();
     }
     private async Task 実行Async(){
-        if(実行中||string.IsNullOrWhiteSpace(SQL)){return;}
-        実行時SQL=SQL;
+        if(実行中||string.IsNullOrWhiteSpace(入力状態.SQL)){return;}
+        実行時SQL=入力状態.SQL;
         実行中=true;エラー=null;選択=null;結果=null;
         try{
             結果=await 管理.ExecuteObjectAsync(new(DB名,"SQL",[],ExpectedVersion:公開版){SqlText=実行時SQL},this.終了.Token);

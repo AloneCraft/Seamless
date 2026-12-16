@@ -58,6 +58,59 @@ public sealed class MenuChangeReview{
         });
     }
 
+    private sealed class Editors:IComponentActivator{
+        private readonly List<コードエディター> editors=[];
+        public IComponent CreateInstance(Type componentType){
+            var component=(IComponent)Activator.CreateInstance(componentType,true)!;
+            if(component is コードエディター editor){this.editors.Add(editor);}
+            return component;
+        }
+        internal コードエディター Sql=>this.editors.Last(editor=>editor.ラベル=="SQL クエリ");
+    }
+    [Fact]public async Task SwitchingDatabasesPreservesEachSqlInputWithoutSharingIt(){
+        var operations=DispatchProxy.Create<IManagementOperations,WorkspaceStartup.EmptyOperations>();
+        var editors=new Editors();
+        using var services=RenderServices(operations).AddSingleton<IComponentActivator>(editors).BuildServiceProvider();
+        await using var renderer=new HtmlRenderer(services,services.GetRequiredService<ILoggerFactory>());
+        await renderer.Dispatcher.InvokeAsync(async()=>{
+            WorkspaceStartup.TestWorkspace? captured=null;
+            await renderer.RenderComponentAsync<WorkspaceStartup.TestWorkspace>(ParameterView.FromDictionary(new Dictionary<string,object?>{
+                {"Capture",(Action<WorkspaceStartup.TestWorkspace>)(value=>captured=value)},
+                {"利用者",new UserInfo("owner",[new("*",ManagementPermission.All)],false)}
+            }));
+            var workspace=captured!;
+            Field(workspace,"操作受付中か",true);
+            var databases=new[]{new CatalogDatabase("db:a","Alpha","a",1,new('A',64),false),new("db:b","Beta","b",1,new('B',64),false)};
+            Field(workspace,"DB一覧",databases);
+            foreach(var db in databases){
+                Get<Dictionary<string,Document>>(workspace,"文書一覧").Add(db.Id,new(db,new(Designer.Empty(db.DefinitionId,db.Name),1,"owner",DateTimeOffset.UtcNow,db.ArtifactHash),null));
+            }
+            コードエディター Open(int index){
+                var id=databases[index].Id;
+                Invoke(workspace,"文書を選ぶ",id);
+                var tab=typeof(管理ワークスペース).GetNestedType("DBタブ",BindingFlags.NonPublic)!;
+                Invoke(workspace,"DB表示変更時",id,Enum.Parse(tab,"SQL"));
+                workspace.Refresh();
+                return editors.Sql;
+            }
+            const string first="SELECT N'日本語' AS [名前]\n-- 編集中";
+            await Open(0).値変更時.InvokeAsync(first);
+            var second=Open(1);
+            Assert.Equal("",second.値);
+            await second.値変更時.InvokeAsync("SELECT 2");
+            Assert.Equal(first,Open(0).値);
+            Assert.Equal("SELECT 2",Open(1).値);
+            var previous=editors.Sql;
+            var replacement=databases[1] with{DefinitionId="new-definition"};
+            Invoke(workspace,"DB文書を外す",databases[1]);
+            databases[1]=replacement;
+            Get<Dictionary<string,Document>>(workspace,"文書一覧").Add(replacement.Id,new(replacement,new(Designer.Empty(replacement.DefinitionId,replacement.Name),1,"owner",DateTimeOffset.UtcNow,replacement.ArtifactHash),null));
+            Assert.Equal("",Open(1).値);
+            await previous.値変更時.InvokeAsync("SELECT 3");
+            Assert.Equal("",Open(1).値);
+            Assert.Equal(first,Open(0).値);
+        });
+    }
     private sealed class GeneratedFiles:I生成ソース取得{
         public Task<GeneratedSourceFile[]> 取得Async(SourceSnapshot source,CancellationToken cancellationToken)=>
             Task.FromResult<GeneratedSourceFile[]>([new("Generator","GeneratedOnly.g.cs","// generated")]);
@@ -179,7 +232,7 @@ public sealed class MenuChangeReview{
                 Invoke(workspace,"文書を選ぶ",db.Id);
                 if(outcome=="Relationship"){Field(workspace,"選択作業文書ID","relationships:"+db.Id);}
                 else{
-                    Get<Dictionary<string,string>>(workspace,"CSharpクエリ本文")[db.Id]="1";
+                    ((DBクエリ入力)Invoke(workspace,"クエリ入力を取得",db.Id)!).CSharp="1";
                     SelectCSharpTab(workspace,db.Id);
                 }
                 Invoke(workspace,"表示中の下書きを検証");

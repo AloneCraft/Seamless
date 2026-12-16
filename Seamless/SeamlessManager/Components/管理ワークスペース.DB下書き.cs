@@ -211,7 +211,7 @@ public partial class 管理ワークスペース{
         }
         this.DBツリー画面.Remove(DB.Id);this.DBツリー一覧.Remove(DB.Id);this.ツリー操作一覧.Remove(DB.Id);
         this.表示状態復元待ちDB.Remove(DB.Id);this.一括選択表.Remove(DB.Id);this.リレーションシップCSharp表示.Remove(DB.Id);
-        this.選択DBタブ.Remove(DB.Id);this.CSharpクエリ本文.Remove(DB.Id);this.RELクエリ本文.Remove(DB.Id);
+        this.選択DBタブ.Remove(DB.Id);this.クエリ入力一覧.Remove(DB.Id);
         this.公開項目読込番号.Remove(DB.Id);this.登録関数一覧.Remove(DB.Id);this.公開DB一覧.Remove(DB.Id);this.開いた管理ソース.Remove(DB.Id);
         if(this.選択DBID==DB.Id){this.選択DBID=null;this.選択作業文書ID=null;}
     }

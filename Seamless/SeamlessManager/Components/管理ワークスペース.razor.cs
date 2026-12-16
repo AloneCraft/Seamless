@@ -608,8 +608,11 @@ public partial class 管理ワークスペース{
         this.自動検証一覧.GetValueOrDefault(文書)?.検証キー is{Snapshot:not null,BundleHash:not null} キー?キー:null;
     private enum DBタブ{定義,REL定義,CSharp,RELクエリ,SQL}
     private readonly Dictionary<string,DBタブ> 選択DBタブ=new(StringComparer.Ordinal);
-    private readonly Dictionary<string,string> CSharpクエリ本文=new(StringComparer.Ordinal);
-    private readonly Dictionary<string,string> RELクエリ本文=new(StringComparer.Ordinal);
+    private readonly Dictionary<string,DBクエリ入力> クエリ入力一覧=new(StringComparer.Ordinal);
+    private DBクエリ入力 クエリ入力を取得(string ID){
+        if(!this.クエリ入力一覧.TryGetValue(ID,out var 入力)){this.クエリ入力一覧[ID]=入力=new();}
+        return 入力;
+    }
     private (string DBID,bool 設定か)? DB管理画面;
     private bool DBエクスポート対応か;
     private bool DBエクスポート可能か(CatalogDatabase DB)=>DB.Version>0&&!DB.IsSystem&&this.DBエクスポート対応か&&
@@ -679,8 +682,8 @@ public partial class 管理ワークスペース{
         if(this.リレーションシップ選択中か(文書.DB.Id)){return [文書];}
         var タブ=this.現在のDBタブ(文書);
         if(タブ is DBタブ.CSharp or DBタブ.RELクエリ){
-            var 本文=タブ==DBタブ.RELクエリ?this.RELクエリ本文:this.CSharpクエリ本文;
-            return string.IsNullOrWhiteSpace(本文.GetValueOrDefault(文書.DB.Id))?[]:[文書];
+            var 入力=this.クエリ入力一覧.GetValueOrDefault(文書.DB.Id);
+            return string.IsNullOrWhiteSpace(タブ==DBタブ.RELクエリ?入力?.REL:入力?.CSharp)?[]:[文書];
         }
         if(タブ==DBタブ.REL定義){return [文書];}
         if(タブ!=DBタブ.定義){

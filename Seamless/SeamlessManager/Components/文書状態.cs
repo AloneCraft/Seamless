@@ -28,6 +28,10 @@ internal sealed class クエリ検証記録(CancellationToken 寿命=default){
     private async Task<DiagnosticInfo[]> 送信Async(AdHocQueryRequest 要求,IManagementOperations 管理)=>
         (await 管理.ExecuteAdHocQueryAsync(要求,寿命)).Diagnostics;
 }
+// 定義文書の再生成をまたいで入力を保ち、DB を外したときに三言語まとめて解放する。
+internal sealed class DBクエリ入力{
+    internal string CSharp="",REL="",SQL="";
+}
 internal sealed class 文書状態{
     internal クエリ検証記録 クエリ検証{get;}
     public CatalogDatabase DB{get;private set;}

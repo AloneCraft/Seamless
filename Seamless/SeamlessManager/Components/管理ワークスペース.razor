@@ -537,16 +537,19 @@
                     <p role="status">@表示文言.取得("表示できるREL定義がありません。")</p>
                 }else if(表示するDBタブ is nameof(DBタブ.CSharp) or nameof(DBタブ.RELクエリ)){
                         var RELか=表示するDBタブ==nameof(DBタブ.RELクエリ);
-                        var 本文一覧=RELか?RELクエリ本文:CSharpクエリ本文;
-                        var クエリ本文=本文一覧.GetValueOrDefault(文書.DB.Id)??string.Empty;
+                        var 入力=クエリ入力を取得(文書.DB.Id);
+                        var クエリ本文=RELか?入力.REL:入力.CSharp;
                         <CascadingValue @key="(文書,RELか)" Value="文書.クエリ検証" IsFixed="true">
                             <CSharpクエリ DB名="@文書.DB.Name" 公開版="文書.基準版" 表示中か="@(選択DBタブ.ToString()==表示するDBタブ&&!物理構成を表示するか&&!外部取り込み表示か)" 定義="文書.定義" RELか="RELか"
                                 下書き="計画の検証キー(文書)" 下書きありか="文書.未適用か" 未保管か="文書.未保管か"
-                                本文="@クエリ本文" 本文変更時="値=>本文一覧[文書.DB.Id]=値"
+                                本文="@クエリ本文" 本文変更時="値=>{if(RELか){入力.REL=値;}else{入力.CSharp=値;}}"
                                 下書き案内="@(!string.IsNullOrWhiteSpace(クエリ本文)&&文書.未適用か&&計画の検証キー(文書) is null?下書きデータ案内(文書):null)"/>
                         </CascadingValue>
                 }else if(表示するDBタブ==nameof(DBタブ.SQL)){
-                    <SQLクエリ @key="(文書.DB.Id,文書.基準版)" DBID="@文書.DB.Id" DB名="@文書.DB.Name" 公開版="文書.基準版" カタログ版="@this.カタログ版" 公開構造を取得="()=> (文書.公開スキーマ一覧,文書.公開オブジェクト一覧)" 行更新時="SQL更新後Async"/>
+                    var SQL入力=クエリ入力を取得(文書.DB.Id);
+                    <CascadingValue @key="(SQL入力,文書.基準版)" Value="SQL入力" IsFixed="true">
+                        <SQLクエリ DBID="@文書.DB.Id" DB名="@文書.DB.Name" 公開版="文書.基準版" カタログ版="@this.カタログ版" 公開構造を取得="()=> (文書.公開スキーマ一覧,文書.公開オブジェクト一覧)" 行更新時="SQL更新後Async"/>
+                    </CascadingValue>
                 }else if(表示するDBタブ==nameof(DBタブ.REL定義)){
                     <div class="DB定義コード"><div class="DB定義コード上段">@変更の比較(文書,true,true,true)</div></div>
                 }else if(表示するDBタブ==nameof(DBタブ.定義)){
