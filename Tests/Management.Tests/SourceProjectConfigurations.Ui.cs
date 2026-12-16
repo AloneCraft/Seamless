@@ -48,6 +48,24 @@ public sealed partial class SourceProjectConfigurations{
         await Invoke(component,"同期時Async",selected,false);
         Assert.Equal(edited,File.ReadAllText(Path.Combine(Path.GetDirectoryName(project)!,"Release.cs")));
     }
+    [Fact]public async Task UiReopeningSavedProjectKeepsOnlyASelectionStillInTheNewSource(){
+        using var service=new SourceProjectService();
+        var project=CreateProject();
+        var opened=await service.OpenSourceProjectAsync(new(project));
+        await using var component=Component(service,opened,out var document);
+        Set(document,"ファイル","Debug.cs");
+        object Reopen(SourceProjectDocument latest){
+            component.GetType().GetProperty("作成済みプロジェクト")!.SetValue(component,latest);
+            component.GetType().GetMethod("OnParametersSet",BindingFlags.NonPublic|BindingFlags.Instance)!.Invoke(component,null);
+            return Get(component,"現在")!;
+        }
+        File.AppendAllText(Path.Combine(Path.GetDirectoryName(project)!,"Debug.cs"),"// IDEから追記");
+        var refreshed=Reopen(await service.OpenSourceProjectAsync(new(project)));
+        Assert.Equal("Debug.cs",Get(refreshed,"ファイル"));
+        Assert.EndsWith("// IDEから追記",Current(refreshed).Files.Single(file=>file.Path=="Debug.cs").Text);
+        var changed=Reopen(await service.OpenSourceProjectAsync(new(project){Configuration="Release"}));
+        Assert.Equal(Current(changed).Files.First().Path,Get(changed,"ファイル"));
+    }
     [Fact]public async Task UiProjectChangeWaitsForTheLastEditOfTheOriginalFile(){
         using var service=new SourceProjectService();
         var opened=await service.OpenSourceProjectAsync(new(CreateProject()));

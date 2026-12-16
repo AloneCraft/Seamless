@@ -175,7 +175,13 @@
             this.情報=応答;this.基準=応答.Source!;this.現在=最新;
             this.同期停止か=this.競合ありか=応答.HasConflict;
             if(!応答.HasConflict){this.競合=null;}
-            if(!最新.Files.Any(項目=>項目.Path==this.ファイル)){this.ファイル=最新.Files.First().Path;}
+            this.選択ファイルを復元(this.ファイル);
+        }
+        public void 選択ファイルを復元(string パス){
+            foreach(var 項目 in this.現在.Files){
+                if(項目.Path==パス){this.ファイル=項目.Path;return;}
+            }
+            this.ファイル=this.現在.Files.First().Path;
         }
         public string? 選択型;
         private SourceSnapshot? 解析基準;
@@ -231,7 +237,10 @@
         if(this.作成済みプロジェクト is not{Source:not null} 情報||ReferenceEquals(情報,this.取込済みプロジェクト)||!this.対象と一致するか(情報)){return;}
         this.取込済みプロジェクト=情報;
         if(!this.文書一覧.TryGetValue(情報.Id,out var 文書)||!文書.未保存か&&!文書.競合ありか){
-            文書=new(情報);this.文書一覧[情報.Id]=文書;
+            var 前=文書;
+            文書=new(情報);
+            if(前 is not null){文書.選択ファイルを復元(前.ファイル);}
+            this.文書一覧[情報.Id]=文書;
         }
         this.現在=文書;
         this.場所=情報.ProjectPath;
