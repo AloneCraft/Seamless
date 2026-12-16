@@ -1,6 +1,15 @@
 <section class="ソース競合" aria-label="@表示文言.取得("C#同期の競合")">
     <header><div><h2>@(表示文言.取得("C#同期の競合を解消"))</h2><p>@(表示文言.取得("競合箇所の採用元を選び、保存する内容を確認してください。"))</p></div><button class="控えめボタン" disabled="@処理中か" data-ui-sound="cancel" @onclick="取消時"><操作アイコン 種類="閉じる &#183; 入力を保持"/>@(表示文言.取得("閉じる · 入力を保持"))</button></header>
     @if(追加入力か){<p role="status">@(表示文言.取得("競合の記録後にも入力があります。保存時に追加の入力を復旧用フォルダーへ退避します。"))</p>}
+    @if(再確認前の入力 is not null){
+        @foreach(var (パス,本文) in 再確認前の入力){
+            var 見出し=表示文言.取得("再確認前の手入力（参照用） {0}",パス);
+            <details @key="パス">
+                <summary>@見出し</summary>
+                <コードエディター ラベル="@見出し" 読み取り専用か="true" 値="@本文" 行数="9"/>
+            </details>
+        }
+    }
     @foreach(var ファイル in 一覧){
         var 世代=ファイル.候補世代;
         <article @key="ファイル" class="競合ファイル" data-code-language="@(System.IO.Path.GetExtension(ファイル.元.Path).TrimStart('.').ToLowerInvariant())">
@@ -28,17 +37,31 @@
     [Parameter]public EventCallback<Dictionary<string,string?>> 保存時{get;set;}
     private SourceConflict? 読込済み;
     private 競合入力[] 一覧=[];
+    private Dictionary<string,string>? 再確認前の入力;
     protected override void OnParametersSet(){
         if(ReferenceEquals(this.読込済み,this.競合)){return;}
+        if(this.読込済み is{} 前回&&前回.Id==this.競合.Id&&前回.ManagerHash==this.競合.ManagerHash){
+            if(前回.DiskHash==this.競合.DiskHash&&前回.Files.AsSpan().SequenceEqual(this.競合.Files)){
+                this.読込済み=this.競合;
+                return;
+            }
+            // 入力内容は参照用に残し、更新前の候補を新しい外部保存に対して確定させない。
+            foreach(var 項目 in this.一覧){
+                if(項目.選択==採用元.手入力){(this.再確認前の入力??=new(StringComparer.Ordinal))[項目.元.Path]=項目.候補;}
+            }
+        }else{this.再確認前の入力=null;}
         this.読込済み=this.競合;this.一覧=this.競合.Files.Select(元=>new 競合入力(元)).ToArray();
     }
-    private static void 採用時(競合入力 項目,string? 内容){入力時(項目,内容??"");項目.候補世代++;}
-    private static void 入力時(競合入力 項目,string 内容){項目.候補=内容;項目.選択済みか=true;}
+    private static void 採用時(競合入力 項目,string? 内容){
+        項目.候補=内容??"";項目.選択=採用元.比較候補;項目.候補世代++;
+    }
+    private static void 入力時(競合入力 項目,string 内容){項目.候補=内容;項目.選択=採用元.手入力;}
     private static string 選択表示(競合入力 項目){if(項目.選択済みか){return "選択済み";}return "採用元の選択または手動編集が必要です";}
     private bool 保存可能か=>!this.処理中か&&this.一覧.All(項目=>項目.選択済みか);
     private Task 保存時Async(競合入力[] 表示一覧){
         if(!ReferenceEquals(表示一覧,this.一覧)||!this.保存可能か){return Task.CompletedTask;}
         return this.保存時.InvokeAsync(表示一覧.ToDictionary(項目=>項目.元.Path,項目=>(string?)項目.候補,StringComparer.Ordinal));
     }
-    private sealed class 競合入力(SourceConflictFile 元){public SourceConflictFile 元=元;public string 候補=元.PreferManager??元.PreferDisk??"";public long 候補世代;public bool 選択済みか;}
+    private enum 採用元{未選択,比較候補,手入力}
+    private sealed class 競合入力(SourceConflictFile 元){public SourceConflictFile 元=元;public string 候補=元.PreferManager??元.PreferDisk??"";public long 候補世代;public 採用元 選択;public bool 選択済みか=>this.選択!=採用元.未選択;}
 }

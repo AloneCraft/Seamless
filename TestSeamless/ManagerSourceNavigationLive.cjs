@@ -22,9 +22,11 @@ async function verifyConcurrent(input,errors){
     await other.locator('[data-interactive-ready="true"]').waitFor();
     await other.locator('.DB一覧 .対象名[title="SourceLive"]').first().click();
     await other.getByRole('button',{name:'プロジェクトを開く',exact:true}).click();
-    await step('second opened');
+    await step('second requested');
     const second=other.locator('.ソース領域:visible .プロジェクトコード枠 textarea');
-    await second.waitFor();
+    await second.or(other.locator('[data-エラー="true"] [data-操作結果]:visible')).first().waitFor();
+    if(!await second.isVisible())throw Error(await other.locator('[data-操作結果]').innerText());
+    await step('second opened');
     const original=await input.inputValue();
     assert.equal(await second.inputValue(),original);
     assert.ok(original.includes('int Id'));
@@ -42,17 +44,41 @@ async function verifyConcurrent(input,errors){
     const editor=await conflict.locator('.競合比較 textarea').nth(1).inputValue();
     const disk=await conflict.locator('.競合比較 textarea').nth(2).inputValue();
     assert.ok(edits.includes(editor)&&edits.includes(disk)&&editor!==disk);
-    await conflict.getByRole('button',{name:'Managerを優先'}).click();
-    await conflict.locator('footer button').click();
-    await conflict.waitFor({state:'hidden'});
     const file=join(folder,'solution','Server','Database','SourceLive.cs');
-    assert.equal((await fs.readFile(file,'utf8')).replace(/\r\n?/g,'\n'),editor);
+    const draft=editor+'\n// 未確定の手入力';
+    const candidate=conflict.locator('textarea[aria-label="保存候補 SourceLive.cs"]');
+    const save=conflict.locator('footer button');
+    await conflict.getByRole('button',{name:'Managerを優先'}).click();
+    await conflict.locator('footer button:enabled').waitFor();
+    assert.equal(await candidate.inputValue(),editor);
+    await candidate.fill(draft);
+    const addition='\n// IDEからの追記\n';
+    await fs.appendFile(file,addition);
+    await save.click();
+    await views[index].locator('.ソース通知[data-エラー="true"]').filter({hasText:'再度確認'}).waitFor();
+    const read=async()=>(await fs.readFile(file,'utf8')).replace(/\r\n?/g,'\n');
+    assert.equal(await read(),disk+addition);
+    assert.equal(await candidate.inputValue(),draft);
+    await pending[index].click();
+    await views[index].locator('.ソース通知[data-エラー="false"]').filter({hasText:'両側の内容'}).waitFor();
+    assert.equal(await save.isDisabled(),true);
+    assert.equal(await candidate.inputValue(),editor+addition);
+    const previous=conflict.locator('details');
+    assert.equal(await previous.count(),1);
+    await previous.locator('summary').click();
+    const restored=await previous.locator('textarea').inputValue();
+    assert.equal(restored,draft);
+    assert.equal(await previous.locator('textarea').isEditable(),false);
+    await candidate.fill(restored+addition);
+    await save.click();
+    await conflict.waitFor({state:'hidden'});
+    assert.equal(await read(),draft+addition);
     await step('saved');
     const remaining=1-index;
     await sync(views[remaining]).click();
     await views[remaining].locator('.ソース通知').filter({hasText:'ファイル保存済み'}).waitFor();
-    assert.equal(await [input,second][remaining].inputValue(),editor);
-    assert.equal((await fs.readFile(file,'utf8')).replace(/\r\n?/g,'\n'),editor);
+    assert.equal(await [input,second][remaining].inputValue(),draft+addition);
+    assert.equal(await read(),draft+addition);
     assert.deepEqual(errors,[]);
     await other.close();
     await step('two editors verified');
@@ -138,7 +164,13 @@ async function verifyConcurrent(input,errors){
     assert.deepEqual(errors,[]);
     await step('navigation verified');
     }catch(e){
-    if(page){await page.screenshot({path:join(folder,'state.png')}).catch(()=>{});await fs.writeFile(join(folder,'state.txt'),await page.locator('body').innerText().catch(()=>''));}
+    if(page){
+        for(const [index,tab] of page.context().pages().entries()){
+            const name=index===0?'state':'state-'+index;
+            await tab.screenshot({path:join(folder,name+'.png')}).catch(()=>{});
+            await fs.writeFile(join(folder,name+'.txt'),await tab.locator('body').innerText().catch(()=>''));
+        }
+    }
     throw e;
     }finally{
     await fs.writeFile(stop,'stop');

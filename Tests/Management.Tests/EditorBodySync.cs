@@ -118,13 +118,36 @@ public sealed class EditorBodySync{
             Assert.Equal(new[]{"元","外部","新しい候補"},saved);
         });
     }
+    [Fact]
+    public async Task RecheckingTheSameConflictKeepsInputButChangedFilesRequireNewApproval(){
+        using var services=new ServiceCollection().AddLogging().AddSingleton<IJSRuntime,NoScripts>().BuildServiceProvider();
+        await using var renderer=new ConflictRenderer(services,services.GetRequiredService<ILoggerFactory>());
+        await renderer.Dispatcher.InvokeAsync(async()=>{
+            var saved=new List<string?>();
+            var id=Guid.NewGuid();
+            await renderer.ShowAsync("元",saved,id);
+            await renderer.InputAsync("自分の編集");
+            var editor=renderer.Candidate;
+            await renderer.ShowAsync("元",saved,id);
+            Assert.Same(editor,renderer.Candidate);
+            await renderer.SaveAsync();
+            await renderer.ShowAsync("更新後",saved,id,"disk2");
+            await editor.値変更時.InvokeAsync("遅延通知");
+            await renderer.SaveAsync();
+            Assert.Equal(new[]{"自分の編集"},saved);
+            Assert.Equal("更新後",renderer.Candidate.値);
+            await renderer.AdoptDiskAsync();
+            await renderer.SaveAsync();
+            Assert.Equal(new[]{"自分の編集","外部"},saved);
+        });
+    }
     private sealed class ConflictRenderer(IServiceProvider services,ILoggerFactory logger):Renderer(services,logger){
         public override Dispatcher Dispatcher{get;}=Dispatcher.CreateDefault();
         private int? root;
-        internal Task ShowAsync(string value,List<string?> saved){
+        internal Task ShowAsync(string value,List<string?> saved,Guid? id=null,string diskHash="disk"){
             this.root??=this.AssignRootComponentId(this.InstantiateComponent(typeof(ソース競合表示)));
             return this.RenderRootComponentAsync(this.root.Value,ParameterView.FromDictionary(new Dictionary<string,object?>{
-                {"競合",new SourceConflict(Guid.NewGuid(),"disk","manager",[new("Db.cs","基準",value,"外部",value,"外部")])},
+                {"競合",new SourceConflict(id??Guid.NewGuid(),diskHash,"manager",[new("Db.cs","基準",value,"外部",value,"外部")])},
                 {"保存時",EventCallback.Factory.Create<Dictionary<string,string?>>(this,files=>saved.Add(files["Db.cs"]))}
             }));
         }

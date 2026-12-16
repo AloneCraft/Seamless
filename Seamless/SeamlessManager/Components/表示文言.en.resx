@@ -1524,6 +1524,9 @@
   <data name="選択済み" xml:space="preserve">
     <value>Selected</value>
   </data>
+  <data name="再確認前の手入力（参照用） {0}" xml:space="preserve">
+    <value>Previous manual input (read-only) {0}</value>
+  </data>
   <data name="採用元の選択または手動編集が必要です" xml:space="preserve">
     <value>Select a version or edit manually</value>
   </data>
