@@ -256,6 +256,26 @@ async function verifyConcurrent(input,errors){
     await step('saved DB reopened '+selected);
     assert.equal(selected,names[1]);
     assert.equal(await input.inputValue(),kept);
+    // 次のDBを選んだ後、表示の入れ替え前に古い開発ボタンを押しても選択を巻き戻さない。
+    await button('DBへ戻る').click();
+    await area.waitFor({state:'hidden'});
+    const open=button('プロジェクトを開く');
+    await open.waitFor();
+    const row=page.locator('.DB一覧 .対象行[aria-label="OtherLive"]');
+    hold=true;
+    await row.locator('.対象名').click();
+    await open.click();
+    hold=false;for(const send of pending.splice(0))send();
+    const ready=page.locator('.DB一覧 .対象行[aria-label="OtherLive"][data-選択中="true"]');
+    await ready.or(area).first().waitFor();
+    await area.or(open.and(page.locator(':enabled'))).first().waitFor();
+    if(await area.isVisible())await step('unexpected project '+await area.locator('.ソース通知').innerText());
+    assert.equal(await area.isVisible(),false);
+    await ready.waitFor();
+    await open.click();
+    await area.waitFor({timeout:80000});
+    await visible(last);
+    await step('rapid selection verified');
     assert.deepEqual(errors,[]);
     await step('navigation verified');
     }catch(e){

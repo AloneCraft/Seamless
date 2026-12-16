@@ -11,37 +11,51 @@ public partial class 管理ワークスペース{
     private Task<string?> 開発先を取得Async(IManagedDatabaseSourceOperations owner,文書状態 文書)=>
         文書.基準版==0&&文書.下書き版==0?Task.FromResult<string?>(null):owner.DevelopmentProjectAsync(文書.定義.Id,null,this.寿命.Token);
     private bool? 作成後に開くIDE;
-    private Task 管理ソースを開くAsync(文書状態 文書,bool? visualStudio)=>this.処理Async(async()=>{
-        // Manager だけで開き直すときも、所有者と DB に結び付いた作業先を使う。
-        // 未保存の文書を選び直す場合はファイルの再評価で編集内容を置き換えない。
-        if(visualStudio is null&&(!this.管理ソースを開けるか||this.プロジェクト未保存か)){
+    private Task 管理ソースを開くAsync(文書状態 文書,bool? visualStudio){
+        // DB行を選び直した直後は、前の文書のボタンがブラウザーに残っている場合がある。
+        var 世代=this.対象選択世代;
+        bool 対象が有効か()=>this.ノード選択中か(世代)&&ReferenceEquals(this.現在文書,文書);
+        if(this.DB行選択 is{IsCompleted:false}||!対象が有効か()){return Task.CompletedTask;}
+        return this.処理Async(開くAsync,"開発ソリューションを開いています",時計対象:文書.DB.Name);
+        async Task 開くAsync(){
+            if(!対象が有効か()){return;}
+            // Manager だけで開き直すときも、所有者と DB に結び付いた作業先を使う。
+            // 未保存の文書を選び直す場合はファイルの再評価で編集内容を置き換えない。
+            if(visualStudio is null&&(!this.管理ソースを開けるか||this.プロジェクト未保存か)){
+                this.専用プロジェクトを開く(文書);
+                return;
+            }
+            var owner=(IManagedDatabaseSourceOperations)this.管理操作;
+            var path=await this.開発先を取得Async(owner,文書);
+            if(!対象が有効か()){return;}
+            if(path is null&&visualStudio is null){
+                this.専用プロジェクトを開く(文書);
+                return;
+            }
+            await this.管理ソース操作前に保管Async(文書);
+            if(!対象が有効か()){return;}
+            await this.管理ソースの下書きを読むAsync(文書);
+            if(!対象が有効か()){return;}
+            if(path is null){
+                this.プロジェクト保存開始時(文書);
+                this.作成後に開くIDE=visualStudio;
+                return;
+            }
+            if(this.プロジェクト未保存か){throw new ManagementException("Conflict","プロジェクトの編集中の内容を保存してから開いてください。");}
+            var request=new SourceProjectOpenRequest(path){
+                DevelopmentPublication=文書.基準版>0?await this.管理操作.GetDefinitionAsync(文書.定義.Id,this.寿命.Token):null,
+                DevelopmentDraft=await this.管理操作.FindDraftAsync(文書.定義.Id,this.寿命.Token)
+            };
+            if(!対象が有効か()){return;}
+            if((request.DevelopmentDraft?.Revision??0)!=文書.下書き版||文書.未保管か){throw new ManagementException("Conflict","下書きが変わりました。再読み込みして差分を確認してください。");}
+            var project=await ((IManagementSourceOperations)this.管理操作).OpenSourceProjectAsync(request,this.寿命.Token);
+            if(!対象が有効か()){return;}
+            this.作成済みプロジェクト=project;
             this.専用プロジェクトを開く(文書);
-            return;
+            if(this.作成済みプロジェクト.HasConflict){throw new ManagementException("Conflict","IDE と下書きの差分を確認してください。");}
+            if(visualStudio is{} ide){await this.IDEを起動Async(文書.定義.Id,ide);}
         }
-        var owner=(IManagedDatabaseSourceOperations)this.管理操作;
-        var path=await this.開発先を取得Async(owner,文書);
-        if(path is null&&visualStudio is null){
-            this.専用プロジェクトを開く(文書);
-            return;
-        }
-        await this.管理ソース操作前に保管Async(文書);
-        await this.管理ソースの下書きを読むAsync(文書);
-        if(path is null){
-            this.プロジェクト保存開始時(文書);
-            this.作成後に開くIDE=visualStudio;
-            return;
-        }
-        if(this.プロジェクト未保存か){throw new ManagementException("Conflict","プロジェクトの編集中の内容を保存してから開いてください。");}
-        var request=new SourceProjectOpenRequest(path){
-            DevelopmentPublication=文書.基準版>0?await this.管理操作.GetDefinitionAsync(文書.定義.Id,this.寿命.Token):null,
-            DevelopmentDraft=await this.管理操作.FindDraftAsync(文書.定義.Id,this.寿命.Token)
-        };
-        if((request.DevelopmentDraft?.Revision??0)!=文書.下書き版||文書.未保管か){throw new ManagementException("Conflict","下書きが変わりました。再読み込みして差分を確認してください。");}
-        this.作成済みプロジェクト=await ((IManagementSourceOperations)this.管理操作).OpenSourceProjectAsync(request,this.寿命.Token);
-        this.専用プロジェクトを開く(文書);
-        if(this.作成済みプロジェクト.HasConflict){throw new ManagementException("Conflict","IDE と下書きの差分を確認してください。");}
-        if(visualStudio is{} ide){await this.IDEを起動Async(文書.定義.Id,ide);}
-    },"開発ソリューションを開いています",時計対象:文書.DB.Name);
+    }
     private async Task IDEを起動Async(string id,bool visualStudio){
         var path=await ((IManagedDatabaseSourceOperations)this.管理操作).OpenManagedDatabaseSourceAsync(id,visualStudio,this.寿命.Token);
         this.案内=(visualStudio?"Visual Studio":"VS Code")+" · "+path;
