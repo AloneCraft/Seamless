@@ -10,7 +10,7 @@ assert.match(output,/^F:[\\/]Seamless[\\/]manager-inline-[0-9a-f]{32}$/i);
 const historyOnly=process.argv[4]==='heat-history';
 const stop=join(output,historyOnly?'history-stop':'stop');
 const launch=join(output,historyOnly?'history-launch':'launch');
-const dll=join(process.cwd(),'Seamless/Database/Server/bin/Debug/net10.0/Server.dll');
+const dll=process.env.SEAMLESS_TEST_MANAGER_DLL??join(process.cwd(),'Seamless/Database/Server/bin/Debug/net10.0/Server.dll');
 const server=spawn('dotnet',[dll,'ide-standalone','--root',store,'--launch-file',launch,'--stop-file',stop],{windowsHide:true,stdio:['ignore','inherit','inherit']});
 const closed=new Promise(resolve=>server.once('exit',resolve));
 let browser,page,second;
@@ -29,7 +29,7 @@ let browser,page,second;
         page.setDefaultTimeout(20000);
         // ビルド出力に旧版が残っていても機能試験だけでは気づけない。実際に読んだモジュールと作業版を照合する。
         const modules=new Map(['interaction.js','editor-input.js','code-completion.js','source-merge.js'].map(name=>[name,null]));
-        if(process.argv[4]==='plan-focus')modules.set('execution-plan.js',null);
+        if(!process.argv[4]||process.argv[4]==='plan-focus')for(const name of ['execution-plan.js','plan-code-link.js','csharp-highlight.js'])modules.set(name,null);
         const sidebarModules=['sidebar-layout.js','browser-state.js','interaction.js','object-order.js'];
         if(process.argv[4]==='sidebar-order')for(const name of sidebarModules)modules.set(name,null);
         const cacheModules=['physical-core-links.js','execution-plan.js'];
