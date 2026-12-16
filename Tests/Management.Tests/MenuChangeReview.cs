@@ -138,6 +138,11 @@ public sealed class MenuChangeReview{
             Invoke(workspace,"文書を選ぶ",db.Id);
             workspace.Refresh();
             Assert.Contains("生成コードを表示",System.Net.WebUtility.HtmlDecode(result.ToHtmlString()));
+            var switching=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            Field(workspace,"DB行選択",switching.Task);
+            await (Task)Invoke(workspace,"定義の生成コード表示時Async",db.Id)!;
+            Assert.DoesNotContain("GeneratedOnly.g.cs",result.ToHtmlString());
+            switching.SetResult();
             await (Task)Invoke(workspace,"定義の生成コード表示時Async",db.Id)!;
             Assert.Contains("GeneratedOnly.g.cs",result.ToHtmlString());
             document.定義=Designer.AddSchema(definition,"Latest");

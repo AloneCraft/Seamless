@@ -11,11 +11,13 @@ public partial class 管理ワークスペース{
     private Task<string?> 開発先を取得Async(IManagedDatabaseSourceOperations owner,文書状態 文書)=>
         文書.基準版==0&&文書.下書き版==0?Task.FromResult<string?>(null):owner.DevelopmentProjectAsync(文書.定義.Id,null,this.寿命.Token);
     private bool? 作成後に開くIDE;
+    // DB行を選び直した直後は、前の文書のボタンがブラウザーに残っている場合がある。
+    private bool DB定義操作の対象か(文書状態 文書,long 世代)=>
+        this.DB行選択 is not{IsCompleted:false}&&this.ノード選択中か(世代)&&ReferenceEquals(this.現在文書,文書);
     private Task 管理ソースを開くAsync(文書状態 文書,bool? visualStudio){
-        // DB行を選び直した直後は、前の文書のボタンがブラウザーに残っている場合がある。
         var 世代=this.対象選択世代;
-        bool 対象が有効か()=>this.ノード選択中か(世代)&&ReferenceEquals(this.現在文書,文書);
-        if(this.DB行選択 is{IsCompleted:false}||!対象が有効か()){return Task.CompletedTask;}
+        bool 対象が有効か()=>this.DB定義操作の対象か(文書,世代);
+        if(!対象が有効か()){return Task.CompletedTask;}
         return this.処理Async(開くAsync,"開発ソリューションを開いています",時計対象:文書.DB.Name);
         async Task 開くAsync(){
             if(!対象が有効か()){return;}

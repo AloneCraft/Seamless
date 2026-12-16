@@ -961,8 +961,12 @@ public partial class 管理ワークスペース{
         if(引数.Key=="Escape"){this.プロジェクト生成スキップ();return;}
         if(引数.Key=="Enter"&&!this.プロジェクト生成中か&&!string.IsNullOrWhiteSpace(this.新プロジェクト保存先)){await this.プロジェクト生成実行Async();}
     }
-    private Task プロジェクト生成実行Async()=>this.処理Async(async()=>{
-        if(this.現在対象文書 is not{対象:null,スキーマか:false}||this.現在文書 is not{} 文書||文書.定義.Id!=this.作成完了定義?.Id||
+    private Task プロジェクト生成実行Async(){
+        var 世代=this.対象選択世代;
+        return this.処理Async(()=>this.プロジェクトを生成Async(世代),"プロジェクトを生成中","project-create",this.作成完了DB名);
+    }
+    private async Task プロジェクトを生成Async(long 世代){
+        if(this.現在対象文書 is not{対象:null,スキーマか:false}||this.現在文書 is not{} 文書||!this.DB定義操作の対象か(文書,世代)||文書.定義.Id!=this.作成完了定義?.Id||
             string.IsNullOrWhiteSpace(this.作成完了DB名)||string.IsNullOrWhiteSpace(this.新プロジェクト保存先)){return;}
         this.プロジェクト生成中か=true;
         try{
@@ -973,13 +977,20 @@ public partial class 管理ワークスペース{
             }
             if(this.表入力中か||this.スキーマ入力中か||this.問い合わせ入力 is not null){throw new ManagementException("Busy","入力中の定義を下書きへ反映してからプロジェクトを保存してください。");}
             if(文書.未確定操作 is not null){throw new ManagementException("Busy","適用操作の結果を確認してからプロジェクトを保存してください。");}
+            if(!this.DB定義操作の対象か(文書,世代)){return;}
             await this.下書き保管本体Async(文書);
+            if(!this.DB定義操作の対象か(文書,世代)){return;}
             if(文書.未保管か){throw new ManagementException("Conflict","保管中の追加入力を確認してからプロジェクトを保存してください。");}
             var 書出し=new DefinitionExport(文書.定義,文書.基準版,文書.下書き版);
             var request=new SourceProjectCreateRequest(this.新プロジェクト保存先,this.作成完了DB名,書出し){CreateDevelopmentSolution=true};
             this.作成済みプロジェクト=await sourceOps.CreateSourceProjectAsync(request,this.寿命.Token);
             if(owner is{CanOpenManagedDatabaseSource:true}){
                 await owner.DevelopmentProjectAsync(書出し.Definition.Id,this.作成済みプロジェクト.ProjectPath,this.寿命.Token);
+            }
+            // 作成済みの開発先は登録する。操作元を離れた場合は画面やIDEを切り替えない。
+            if(!this.DB定義操作の対象か(文書,世代)){
+                if(this.作成完了定義?.Id==書出し.Definition.Id){this.プロジェクト生成スキップ();}
+                return;
             }
             this.プロジェクト対象定義ID=書出し.Definition.Id;
             this.ソリューション参照か=false;
@@ -991,7 +1002,7 @@ public partial class 管理ワークスペース{
                 await this.IDEを起動Async(書出し.Definition.Id,visualStudio);
             }
         }finally{this.プロジェクト生成中か=false;}
-    },"プロジェクトを生成中","project-create",this.作成完了DB名);
+    }
     private void プロジェクト生成スキップ(){this.作成後に開くIDE=null;this.DB保存先指定中か=false;this.新プロジェクト保存先="";this.作成完了定義=null;this.作成完了DB名=null;}
     private void 専用プロジェクトを開く(文書状態 文書){
         this.文書を選ぶ(文書.DB.Id);
@@ -1000,6 +1011,7 @@ public partial class 管理ワークスペース{
         this.プロジェクト表示か=true;
     }
     private void プロジェクト保存開始時(文書状態 文書){
+        if(!this.DB定義操作の対象か(文書,this.対象選択世代)){return;}
         this.作成後に開くIDE=null;
         if(this.表入力中か||this.スキーマ入力中か||this.問い合わせ入力 is not null){this.案内=表示文言.取得("入力中の定義を下書きへ反映してからプロジェクトを保存してください。");this.エラーか=true;return;}
         this.文書を選ぶ(文書.DB.Id);

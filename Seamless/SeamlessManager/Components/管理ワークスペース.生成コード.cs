@@ -74,6 +74,7 @@ public partial class 管理ワークスペース{
     }
 
     private Task 定義の生成コード表示時Async(string DBID){
+        if(!this.文書一覧.TryGetValue(DBID,out var 文書)||!this.DB定義操作の対象か(文書,this.対象選択世代)){return Task.CompletedTask;}
         if(this.定義の生成コード?.DBID==DBID){
             this.定義の生成コードを閉じる時();
             return Task.CompletedTask;
