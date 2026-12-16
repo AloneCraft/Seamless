@@ -222,6 +222,27 @@ public sealed class ManagementPlacementTests{
     }
 
     [Fact]
+    public void OfflineCopyPreservesNestedManifestsAsData(){
+        var work=Path.Combine(Environment.GetEnvironmentVariable("SEAMLESS_MANAGEMENT_TEST_ROOT")!,"offline-"+Guid.NewGuid().ToString("N"));
+        var root=Path.Combine(work,"source");
+        using(var store=ManagementStore.Initialize(root,"admin","TestPassword-123")){}
+        var generation=Path.Combine("generations","Orders","v000001");
+        var relative=Path.Combine(generation,"data","attachments");
+        var data=Directory.CreateDirectory(Path.Combine(root,relative)).FullName;
+        File.WriteAllText(Path.Combine(root,generation,"manifest.json"),"{}");
+        if(Environment.GetEnvironmentVariable("SEAMLESS_MEASURE_OFFLINE_COPY")=="1"){
+            for(var i=0;i<320;i++){File.WriteAllText(Path.Combine(data,$"file-{i:D4}.txt"),"data");}
+            var round=0;
+            ThreadMeasurement.Run("Copy",()=>Seamless.Management.Server.Program.CopyOffline(root,Path.Combine(work,"run-"+round++)));
+        }
+        const string contents="[\"a\",\"b\"]";
+        File.WriteAllText(Path.Combine(data,"manifest.json"),contents);
+        var backup=Path.Combine(work,"backup");
+        Seamless.Management.Server.Program.CopyOffline(root,backup);
+        Assert.Equal(contents,File.ReadAllText(Path.Combine(backup,relative,"manifest.json")));
+    }
+
+    [Fact]
     public void OfflineBackupCopiesTheContentsOfLinkedDirectories(){
         var work=Path.GetFullPath(Path.Combine(Environment.GetEnvironmentVariable("SEAMLESS_MANAGEMENT_TEST_ROOT")!,"placement-"+Guid.NewGuid().ToString("N")));
         var external=Path.GetFullPath(Path.Combine(Environment.GetEnvironmentVariable("SEAMLESS_TABLE_STORAGE_TEST_ROOT")??work,"placement-"+Guid.NewGuid().ToString("N")));
@@ -244,6 +265,9 @@ public sealed class ManagementPlacementTests{
 
         var actual=ManagementPlacement.GenerationPath(root,Path.Combine("generations","db1","v000004"));
         Assert.Equal(generation,actual);
+        var nested=Path.Combine(wal,"backup");
+        Assert.Throws<IOException>(()=>Seamless.Management.Server.Program.CopyLocked(root,nested));
+        Assert.False(Directory.Exists(nested));
         Seamless.Management.Server.Program.CopyLocked(root,backup);
         var backedUpWal=Path.Combine(backup,"generations","db1","v000004","data","wal-v2");
         Assert.Null(new DirectoryInfo(backedUpWal).LinkTarget);

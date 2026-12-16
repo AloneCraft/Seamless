@@ -68,10 +68,13 @@ internal static class ManagementPlacement{
         relative.Length==44&&relative.StartsWith("generations",StringComparison.Ordinal)&&relative[11] is '/' or '\\'&&
         Guid.TryParseExact(relative.AsSpan(12),"N",out _);
 
+    internal static bool IsNamedGeneration(string relative,out string name,out string version)=>
+        ManagementStore.TryNamedGeneration(relative,out name,out version)&&
+        (TryVersionDirectory(version,out _)||IsPendingDirectory(version));
+
     internal static string GenerationPath(string root,string relative){
         if(IsFlatGeneration(relative)){return Path.Combine(root,"generations",relative[12..]);}
-        if(!ManagementStore.TryNamedGeneration(relative,out var name,out var version)||
-            !TryVersionDirectory(version,out _)&&!IsPendingDirectory(version)){
+        if(!IsNamedGeneration(relative,out var name,out var version)){
             throw new InvalidDataException("世代の保存先が不正です。"+relative);
         }
         var path=Path.Combine(DirectoryPath(Path.Combine(root,"generations",name),allowShortcut:true),version);
