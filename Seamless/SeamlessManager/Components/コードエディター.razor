@@ -5,6 +5,7 @@
         <コードコピー操作/>
         @編集操作
     </div>
+    <small role="status" data-code-paste-error hidden>@表示文言.取得("貼り付けると入力上限を超えます。内容を減らしてください。")</small>
 <div @ref="根" class="色付きコード @追加クラス" style="--コード行数:@行数;--入力行数:@入力行数" data-completion-scope="@補完範囲版" data-宣言表示="@this.宣言表示か.ToString().ToLowerInvariant()" data-code-edit-start="@編集を囲む?.Prefix.Length" data-code-edit-suffix="@編集を囲む?.Suffix.Length" data-行番号開始="@((this.開始行番号+this.外側行数).ToString())" data-待機中="true">
     @if(this.外側宣言 is not null){
         <pre class="固定コード番号" aria-hidden="true">@外側番号</pre>
@@ -15,7 +16,7 @@
     <div class="コード編集枠">
         <pre @ref="色表示" class="コード色表示" aria-hidden="true"><code></code></pre>
         <textarea @ref="入力" aria-label="@表示文言.取得(ラベル)" readonly="@(this.読み取り専用か||this.宣言表示か)"
-                  maxlength="@最大文字数" spellcheck="false" wrap="off"
+                  maxlength="@最大文字数" data-max-bytes="@ManagementWire.MaximumBytes" spellcheck="false" wrap="off"
                   @oninput="@(即時同期か?EventCallback.Factory.Create<ChangeEventArgs>(this,引数=>即時入力時Async(引数.Value?.ToString()??"")):default)">@初期本文</textarea>
     </div>
     @if(this.外側宣言 is{} 終端){

@@ -231,6 +231,68 @@ async function editor({ database = true, lines = 200, rows = 18, sync = false, l
     return page;
 }
 
+for (const language of ['sql','cs','rel']) test(language+' 貼り付けが上限を超えても選択中の本文を部分置換せず、再入力とUndoを保つ',async()=>{
+    const page=await editor({language,lines:0,sync:true});
+    try {
+        const result=await page.evaluate(async language=>{
+            const input=document.querySelector('#input');
+            const status=document.createElement('small');
+            status.dataset.codePasteError='入力が長すぎます';
+            status.hidden=true;
+            input.closest('#editor').before(status);
+            input.dataset.maxBytes=String(16*1024*1024);
+            if(language==='sql') input.maxLength=65536;
+            input.focus();
+            const original='SELECT 1';
+            input.value=original;
+            input.setSelectionRange(7,8,'backward');
+            const paste=text=>{
+                const data=new DataTransfer();
+                data.setData('text/plain',text);
+                if(!input.dispatchEvent(new ClipboardEvent('paste',{bubbles:true,cancelable:true,clipboardData:data})))return false;
+                // 合成イベントでは既定の挿入が起きないため、許可されたSQLだけブラウザーの編集経路へ渡す。
+                if(language==='sql'||text.length<100)document.execCommand('insertText',false,text);
+                return true;
+            };
+            const allowed=paste(language==='sql'?'2'.repeat(65530):'表'.repeat(6*1024*1024));
+            const before=[allowed,input.value.length,input.value===original,input.selectionStart,input.selectionEnd,input.selectionDirection,status.hidden];
+            const retry=paste('2\r\n-- ok');
+            const after=[retry,input.value,status.hidden];
+            document.execCommand('undo');
+            return [before,after,input.value];
+        },language);
+        assert.deepEqual(result,[[false,8,true,7,8,'backward',false],[true,'SELECT 2\n-- ok',true],'SELECT 1']);
+    } finally {await page.close();}
+});
+
+test('SQL貼り付けは改行正規化後の上限ちょうどを許可し、破棄後に警告や制限を残さない',async()=>{
+    const page=await editor({language:'sql',lines:0});
+    try {
+        const result=await page.evaluate(()=>{
+            const input=document.querySelector('#input');
+            const status=document.createElement('small');
+            status.dataset.codePasteError='';
+            status.hidden=true;
+            input.closest('#editor').before(status);
+            input.maxLength=65536;
+            input.dataset.maxBytes=String(16*1024*1024);
+            input.value='SELECT 1';
+            input.setSelectionRange(7,8);
+            const paste=text=>{
+                const data=new DataTransfer();
+                data.setData('text/plain',text);
+                return input.dispatchEvent(new ClipboardEvent('paste',{bubbles:true,cancelable:true,clipboardData:data}));
+            };
+            const full='2\r\n'+'x'.repeat(65527);
+            const allowed=paste(full);
+            const tooLong=paste(full+'x');
+            window.engine.dispose();
+            return [allowed,tooLong,status.hidden,paste(full+'x')];
+        });
+        assert.deepEqual(result,[true,false,true,true]);
+    } finally {await page.close();}
+});
+
 async function dimensions(page) {
     return page.evaluate(() => {
         const input = document.querySelector('#input');

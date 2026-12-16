@@ -248,6 +248,22 @@ function 文字列容量(値, 残り) {
     return 容量;
 }
 
+// 呼出名・識別子・イベント情報などの通信枠に1 KiBを確保する。
+const 本文容量上限 = 最大容量 => Number(最大容量) - 1024;
+
+function 貼付上限超過か(対象, 本文, 上限) {
+    const 元 = 対象.value;
+    const { selectionStart: 開始, selectionEnd: 終了, maxLength: 文字上限 } = 対象;
+    const 残る長さ = 元.length - 終了 + 開始;
+    const 収まる = 長さ => (文字上限 < 0 || 長さ <= 文字上限) && 長さ * 6 + 2 <= 上限;
+    if (収まる(残る長さ + 本文.length)) return false;
+    const 挿入 = 本文.replace(/\r\n?/g, '\n');
+    const 長さ = 残る長さ + 挿入.length;
+    if (文字上限 >= 0 && 長さ > 文字上限) return true;
+    if (長さ + 2 > 上限) return true;
+    return 文字列容量(元.slice(0, 開始) + 挿入 + 元.slice(終了), 上限) > 上限;
+}
+
 function 行容量超過か(行一覧, 残り) {
     残り--; // 外側の括弧と末尾の余分なカンマの差
     for (const 行 of 行一覧) {
@@ -506,8 +522,7 @@ function 行クリップボードを初期化(根, 行貼付先, セル編集, �
         const 新規セルか = 引数.target.matches('[data-grid-placeholder] .セル入力');
         const 行貼付か = 行見出しか || (新規セルか && (引数.clipboardData.types.includes(行形式) || /[\t\r\n]/.test(本文)));
         const 対象 = 引数.target;
-        // 呼出名・識別子・イベント情報などの通信枠に1 KiBを確保する。
-        const 上限 = Number(根.dataset.gridMaxBytes) - 1024;
+        const 上限 = 本文容量上限(根.dataset.gridMaxBytes);
         let 行 = null, 超過 = null;
         if (行貼付か) {
             行 = 貼付行を読む(本文, 引数.clipboardData.getData(行形式), Number(根.dataset.gridMaxRows));
@@ -516,11 +531,7 @@ function 行クリップボードを初期化(根, 行貼付先, セル編集, �
             else if (行 && 本文.length * 8 + 8 > 上限 && 行容量超過か(行, 上限)) 超過 = 'bytes';
         } else {
             if (!対象.matches('textarea.セル入力:not([readonly])')) return;
-            const 元 = 対象.value;
-            const { selectionStart: 開始, selectionEnd: 終了位置 } = 対象;
-            if ((元.length - 終了位置 + 開始 + 本文.length) * 6 + 2 <= 上限) return;
-            const 値 = 元.slice(0, 開始) + 本文.replace(/\r\n?/g, '\n') + 元.slice(終了位置);
-            if (文字列容量(値, 上限) <= 上限) return;
+            if (!貼付上限超過か(対象, 本文, 上限)) return;
             超過 = 'bytes';
         }
         引数.preventDefault();
@@ -2051,7 +2062,20 @@ export function コード表示を初期化(根, 入力, 色, 番号, 参照, SQ
         スクロール();
         選択変更();
     };
+    let 貼付案内 = null;
+    const 貼付時 = イベント => {
+        if (イベント.defaultPrevented || !イベント.cancelable || 入力.readOnly || 入力.disabled) return;
+        const 本文 = イベント.clipboardData?.getData('text/plain');
+        if (!本文 || !貼付上限超過か(入力, 本文, 本文容量上限(入力.dataset.maxBytes))) return;
+        イベント.preventDefault();
+        const 案内 = 根.previousElementSibling;
+        if (案内?.matches('[data-code-paste-error]')) { 貼付案内 = 案内; 案内.hidden = false; }
+    };
+    const 貼付案内を消す = () => {
+        if (貼付案内) { 貼付案内.hidden = true; 貼付案内 = null; }
+    };
     const ブラウザー入力 = () => {
+        貼付案内を消す();
         更新();
         同期を予約();
     };
@@ -2071,6 +2095,7 @@ export function コード表示を初期化(根, 入力, 色, 番号, 参照, SQ
             if (確認値 === 現在値 && 上書き === 現在値) 同期状態を設定(現在値);
         } else if (上書き !== 現在値) {
             const { selectionStart, selectionEnd, selectionDirection, scrollTop, scrollLeft } = 入力;
+            貼付案内を消す();
             入力.value = 上書き;
             入力.setSelectionRange(selectionStart, selectionEnd, selectionDirection);
             入力.scrollTop = scrollTop;
@@ -2090,6 +2115,7 @@ export function コード表示を初期化(根, 入力, 色, 番号, 参照, SQ
     入力.addEventListener('keydown', 閲覧範囲を移動);
     入力.addEventListener('beforeinput', 入力前, true);
     入力.addEventListener('input', 入力を検査, true);
+    入力.addEventListener('paste', 貼付時);
     入力.addEventListener('input', ブラウザー入力);
     コード本文の同期.set(入力, 同期を送る);
     先行入力?.準備完了?.(同期を送る);
@@ -2142,6 +2168,8 @@ export function コード表示を初期化(根, 入力, 色, 番号, 参照, SQ
         入力.removeEventListener('keydown', 閲覧範囲を移動);
         入力.removeEventListener('beforeinput', 入力前, true);
         入力.removeEventListener('input', 入力を検査, true);
+        入力.removeEventListener('paste', 貼付時);
+        貼付案内を消す();
         入力.removeEventListener('input', ブラウザー入力);
         コード本文の同期.delete(入力);
         入力.removeEventListener('blur', 同期を送る);
