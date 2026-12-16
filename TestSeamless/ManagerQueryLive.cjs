@@ -10,8 +10,10 @@ assert.match(output,/^F:[\\/]Seamless[\\/]manager-inline-[0-9a-f]{32}$/i);
 const publishedOpen=process.argv[4]==='published-open';
 const draftOpen=process.argv[4]==='draft-open'||publishedOpen;
 const historyOnly=process.argv[4]==='heat-history';
-const stop=join(output,historyOnly?'history-stop':'stop');
-const launch=join(output,historyOnly?'history-launch':'launch');
+const restoredGrid=process.argv[4]==='restored-grid';
+const prefix=historyOnly?'history-':restoredGrid?'restored-':process.argv[4]==='online-backup'?'backup-':'';
+const stop=join(output,prefix+'stop');
+const launch=join(output,prefix+'launch');
 const dll=process.env.SEAMLESS_TEST_MANAGER_DLL??join(process.cwd(),'Seamless/Database/Server/bin/Debug/net10.0/Server.dll');
 const server=spawn('dotnet',[dll,'ide-standalone','--root',store,'--launch-file',launch,'--stop-file',stop],{windowsHide:true,stdio:['ignore','inherit','inherit']});
 const closed=new Promise(resolve=>server.once('exit',resolve));
@@ -49,7 +51,7 @@ let browser,page,second;
             if(message.type()==='error')console.error('Manager console',message.location().url.split(/[?#]/)[0],message.text().replace(/https?:\/\/\S+/g,'[url]'));
         });
         await page.goto(url);
-        await page.getByText('RELサンプル',{exact:true}).first().click();
+        if(!restoredGrid)await page.getByText('RELサンプル',{exact:true}).first().click();
         const icon=page.locator('head link[rel="icon"]');
         await icon.waitFor({state:'attached'});
         assert.ok(await icon.evaluate(async element=>{
@@ -103,14 +105,48 @@ let browser,page,second;
             await waitForGridInput(table);
             return {table,paste:text=>pasteRows(table,text)};
         };
+        const backup=page.locator('section[aria-label="DB バックアップ"]');
+        const openBackup=async()=>{
+            await page.locator('[data-対象-id="db:grid-test"] .対象名').first().click();
+            await page.locator('[data-対象-id="db:grid-test"][data-選択中="true"]').waitFor();
+            const toggle=backup.getByRole('button',{name:'バックアップ',exact:true});
+            if(await toggle.getAttribute('aria-expanded')==='false')await toggle.click();
+            await backup.locator('[data-manager-clock-action="backup:grid-test"]').waitFor();
+        };
+        if(restoredGrid||process.argv[4]==='backup-source'){
+            const summary=join(output,'backup-grid.json');
+            if(!restoredGrid){
+                const id=process.argv[5];
+                assert.match(id,/^[a-f0-9]{32}$/);
+                await openBackup();
+                const path=await backup.getByRole('textbox',{name:'バックアップの保存先'}).inputValue();
+                assert.equal(require('node:path').basename(path),id);
+                await backup.getByRole('button',{name:'復旧用の確認ファイルを取得'}).click();
+                const [download]=await Promise.all([page.waitForEvent('download'),backup.getByRole('link',{name:'復旧用の確認ファイルを保存'}).click()]);
+                await download.saveAs(join(output,'recovery.der'));
+            }
+            const tables={};
+            for(const name of ['入力行','取消確認']){
+                const {table}=await openDataGrid(name);
+                const columns=await table.locator('th .列見出し > span:first-child').allTextContents();
+                assert.equal(columns.length,name==='入力行'?1:2);
+                const rows=await table.locator('tbody tr:not([data-grid-placeholder])').evaluateAll(items=>
+                    items.map(row=>[...row.querySelectorAll('.セル入力')].map(cell=>
+                        cell.hasAttribute('data-grid-null')?null:cell.dataset.gridCr??cell.value)).sort((a,b)=>Number(a[0])-Number(b[0])));
+                assert.ok(rows.every(row=>row.length===columns.length));
+                tables[name]={columns,count:rows.length,digest:digest(JSON.stringify(rows))};
+            }
+            if(restoredGrid){
+                assert.deepEqual(tables,JSON.parse(await readFile(summary,'utf8')));
+                console.log('Restored grid matched the original tables and displayed rows');
+            }else{
+                await writeFile(summary,JSON.stringify(tables),{flag:'wx'});
+                console.log('Captured backup verification key and original grid');
+            }
+            return;
+        }
         if(process.argv[4]==='online-backup'){
             const {resolve,basename}=require('node:path');
-            const backup=page.locator('section[aria-label="DB バックアップ"]');
-            const openBackup=async()=>{
-                await page.locator('[data-対象-id="db:grid-test"] .対象名').first().click();
-                await page.getByRole('tab',{name:'REL定義',exact:true}).waitFor({state:'hidden'});
-                await backup.getByRole('button',{name:'バックアップ',exact:true}).click();
-            };
             await openBackup();
             await backup.locator('[data-manager-clock-action="backup:grid-test"]').click();
             await backup.getByRole('status').filter({hasText:'バックアップ完了'}).waitFor();

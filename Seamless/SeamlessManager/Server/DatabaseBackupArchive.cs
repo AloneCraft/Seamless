@@ -27,9 +27,12 @@ internal static class DatabaseBackupArchive{
 
     internal static DatabaseBackupManifest Seal(string staging,Guid id,DefinitionVersion version,long position,DateTimeOffset savedAt,
         ECDsa signingKey,CancellationToken cancellation){
-        var files=ListFiles(staging,cancellation)
-            .Select(path=>Digest(path,Path.GetRelativePath(staging,path).Replace(Path.DirectorySeparatorChar,'/'),null,cancellation))
-            .OrderBy(static file=>file.Path,StringComparer.Ordinal).ToArray();
+        DatabaseBackupFile[] files;
+        using(var digests=new FileDigests()){
+            files=ListFiles(staging,cancellation)
+                .Select(path=>digests.Digest(path,Path.GetRelativePath(staging,path).Replace(Path.DirectorySeparatorChar,'/'),null,cancellation))
+                .OrderBy(static file=>file.Path,StringComparer.Ordinal).ToArray();
+        }
         var manifest=new DatabaseBackupManifest(1,id,version.Definition.Id,version.Database,version.Version,position,savedAt,
             DateTimeOffset.UtcNow,ProductVersion,CurrentOperatingSystem,RuntimeInformation.ProcessArchitecture.ToString(),version.ArtifactHash,files);
         ValidateManifest(manifest,cancellation);
@@ -69,6 +72,7 @@ internal static class DatabaseBackupArchive{
             cancellation.ThrowIfCancellationRequested();
             Directory.CreateDirectory(verifiedCopy);
         }
+        using var digests=new FileDigests();
         foreach(var expected in manifest.Files){
             cancellation.ThrowIfCancellationRequested();
             var relative=expected.Path.Replace('/',Path.DirectorySeparatorChar);
@@ -76,7 +80,7 @@ internal static class DatabaseBackupArchive{
             SourceWorkspace.CheckLinks(source);
             string? target=null;
             if(verifiedCopy is not null){target=Path.Combine(verifiedCopy,relative);}
-            if(Digest(source,expected.Path,target,cancellation)!=expected){
+            if(digests.Digest(source,expected.Path,target,cancellation)!=expected){
                 throw new InvalidDataException("ファイルがバックアップのマニフェストと一致しません。"+expected.Path);
             }
         }
@@ -130,25 +134,32 @@ internal static class DatabaseBackupArchive{
         }
     }
 
-    private static DatabaseBackupFile Digest(string source,string relative,string? target,CancellationToken cancellation){
-        using var input=new FileStream(source,FileMode.Open,FileAccess.Read,FileShare.Read,1,FileOptions.SequentialScan);
-        using var hash=IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
-        using var output=OpenCopy(target);
-        var buffer=ArrayPool<byte>.Shared.Rent(256*1024);
-        long length=0;
-        try{
+    // 1 回の走査内でのみ共有する。ファイルごとにハッシュを確定して初期化する。
+    private sealed class FileDigests:IDisposable{
+        private readonly IncrementalHash hash=IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+        private readonly byte[] buffer=ArrayPool<byte>.Shared.Rent(256*1024);
+
+        internal DatabaseBackupFile Digest(string source,string relative,string? target,CancellationToken cancellation){
+            using var input=new FileStream(source,FileMode.Open,FileAccess.Read,FileShare.Read,1,FileOptions.SequentialScan);
+            using var output=OpenCopy(target);
+            long length=0;
             while(true){
                 cancellation.ThrowIfCancellationRequested();
-                var read=input.Read(buffer);
+                var read=input.Read(this.buffer);
                 if(read==0){break;}
-                hash.AppendData(buffer,0,read);
-                output?.Write(buffer,0,read);
+                this.hash.AppendData(this.buffer,0,read);
+                output?.Write(this.buffer,0,read);
                 length+=read;
             }
             output?.Flush(flushToDisk:true);
-            return new(relative,length,Convert.ToHexString(hash.GetHashAndReset()));
-        }finally{
-            ArrayPool<byte>.Shared.Return(buffer,clearArray:true);
+            Span<byte> digest=stackalloc byte[SHA256.HashSizeInBytes];
+            this.hash.GetHashAndReset(digest);
+            return new(relative,length,Convert.ToHexString(digest));
+        }
+
+        public void Dispose(){
+            ArrayPool<byte>.Shared.Return(this.buffer,clearArray:true);
+            this.hash.Dispose();
         }
     }
 
