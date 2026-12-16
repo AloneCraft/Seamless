@@ -23,9 +23,9 @@ FLinqの振る舞い検証は `Benchmark.Dynamic.Tests` とWorkerの `--regressi
 | ベンチマーク共通ロジックと旧画面の契約 | `Benchmark/Benchmark.Infrastructure.Tests`。純粋ロジックはnet10.0、Windows画面の契約はnet10.0-windows |
 | 共通fixture、AdventureWorks生成モデル、Roslyn試験ヘルパー | `Tests/Seamless.TestKit` |
 
-## 2026年11月17日の構成
+## 試験ホストと実行条件
 
-台帳は152件から129件、テストは22件から10件へ集約した。内訳はテスト12件、支援ライブラリ2件、CLI2件、TPC Persisted版4件、実験定義3件の削減である。実行結果は `F:/Seamless/pr17` に保存し、移動対応は `Document/refactoring-designs/20261117-project-migration.json`、比較元は同証拠領域の `baseline.json` に記録する。台帳の件数と試験の合格は個別に確認する。
+[製品のビルド単位と配布](refactoring-designs/20261118-製品8プロジェクト統合.md)と試験の責務を照合する。統合時の検証結果と未完了範囲は[作業ツリー](作業ツリー.md)の `W04-PROJECT-REDUCTION` に記録している。
 
 残る試験ホストはDynamic、Core、Database.Query、Database.SqlTranslation、Management、TPC、Infrastructure、Scalable、NetShop、TestSeamlessの10件である。Gatewayの自己起動・強制終了・transport probeはManagementの入口へdispatchし、Transactionsの自己起動はCoreの入口で保持する。SQL Server関数はSqlTranslationの手動生成器試験へ移した。
 
@@ -102,7 +102,7 @@ dotnet <Worker.dll> --regressions
 
 ## 環境依存の確認
 
-実SQL Server連携には `SEAMLESS_SQLSERVER_TEST_CONNECTION` が必要。未設定の場合は明示的なSkipとなる。2026-11-04の実接続試験では既存SQL Serverに専用DBを作り、データ・ログ・COPY_ONLYバックアップをFへ配置した。今回の接続先と配置は `F:/Seamless/pr17/sql-environment.json` に記録する。11月4日の試験DBは削除済みである。CLI連携の追加DBと子ビルドも `SEAMLESS_TEST_DATA_ROOT` 配下を使う。
+SQL Server 連携には `SEAMLESS_SQLSERVER_TEST_CONNECTION` が必要。接続先が未設定の場合、通常は Skip、SQL 必須レーンでは失敗とする。CLI連携の追加DBと子ビルドも `SEAMLESS_TEST_DATA_ROOT` 配下を使う。
 
 GUIの実画面試験は、`BENCHMARK_DYNAMIC_APP_PATH` に実行するアプリの絶対パスを指定する。`BENCHMARK_DYNAMIC_GUI_MODE=IsolatedDesktop` を設定すると、`Benchmark.Dynamic.Tests/Gui` から `tools/testing/Invoke-IsolatedGuiCheck.ps1` を呼ぶ。専用Win32デスクトップ上でUI AutomationのInvoke・Value・ScrollItemパターンを使い、起動、シード再現、停止、同一シードの再実行、展開コードの可視表示を検査する。保存DBの問い合わせ・値・比較結果・計測した4実装・ALC解放と、画面に表示した元ソースも照合する。ウィンドウ描画はPrintWindowでPNGへ保存する。モード未指定の場合はAppiumの接続先を `BENCHMARK_DYNAMIC_APPIUM_SERVER` で指定できる。内部API、画面描画、実OS入力の確認は別々に記録する。
 
@@ -116,6 +116,6 @@ GUIの実画面試験は、`BENCHMARK_DYNAMIC_APP_PATH` に実行するアプリ
 
 [移行台帳](refactoring-designs/20261104-test-migration.json)に移行元598ファイルの対応・ハッシュ（検証済み595、廃止3）、移行前の2,250ケースと移動先の対応を保存している。2026年11月4日時点の結果は欠落・未検証ともに0件。移行時の手順と集計の詳細は Git の `794a9be95` で参照できる。
 
+既存の記録を再照合するには `tools/testing/audit_retired_test_coverage.py` の `--logs` に記録の親フォルダー、`--checks` に対象フォルダー名を列挙する。各フォルダーの `receipt.json` は合格が必要。同じフォルダー内で TRX のテスト名と結果 JSONL の ID が完全一致する記録は、再実行分を含めて一度だけ数える。合格記録があれば合格1件とし、メソッド別の件数は構成間の最大値を使う。欠落や合格件数の不足があれば終了コードは1。同じメソッドの引数ごとの同一性は検証しない。
 
 2026年11月17日のプロジェクト統合で移した357ファイルの対応とハッシュは、`git show 5ccab4a84:Document/refactoring-designs/20261117-project-migration.json` で確認できる。現在のプロジェクト一覧は `All.slnx` を参照する。
-既存の記録を再照合するには `tools/testing/audit_retired_test_coverage.py` の `--logs` に記録の親フォルダー、`--checks` に対象フォルダー名を列挙する。各フォルダーの `receipt.json` は合格が必要。同じフォルダー内で TRX のテスト名と結果 JSONL の ID が完全一致する記録は、再実行分を含めて一度だけ数える。合格記録があれば合格1件とし、メソッド別の件数は構成間の最大値を使う。欠落や合格件数の不足があれば終了コードは1。同じメソッドの引数ごとの同一性は検証しない。
