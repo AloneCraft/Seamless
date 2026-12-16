@@ -14,7 +14,7 @@ public partial class 管理ワークスペース{
         var 終了=this.寿命.Token;
         try{await this.未公開DBを読むAsync();}
         catch(OperationCanceledException) when(終了.IsCancellationRequested){}
-        catch(Exception 例外) when(例外 is ManagementException or IOException or System.Net.Sockets.SocketException){
+        catch(Exception 例外) when(例外 is ManagementException||一覧通信エラーか(例外)){
             this.未公開DB読込エラー=例外.Message;
         }
     }
@@ -27,11 +27,17 @@ public partial class 管理ワークスペース{
         var 未公開=new Dictionary<string,CatalogDatabase>(StringComparer.Ordinal);
         long カーソル=0;
         while(true){
-            var ページ=await this.管理操作.UnpublishedDatabasesAsync(カーソル,終了);
+            Page<DraftSummary> ページ;
+            try{ページ=await this.管理操作.UnpublishedDatabasesAsync(カーソル,終了);}
+            catch(Exception 例外)when(番号!=this.未公開DB取得番号&&一覧通信エラーか(例外)){
+                旧一覧の通信失敗を記録(例外);
+                return;
+            }
             if(番号!=this.未公開DB取得番号||終了.IsCancellationRequested||!this.認証有効か){return;}
             foreach(var 下書き in ページ.Items){
                 var 定義=下書き.Definition;
-                未公開["db:"+定義.Id]=new("db:"+定義.Id,定義.Database,定義.Id,0,"",false);
+                var ID="db:"+定義.Id;
+                未公開[ID]=new(ID,定義.Database,定義.Id,0,"",false);
             }
             if(!ページ.HasMore){break;}
             カーソル=ページ.NextCursor;
@@ -39,16 +45,21 @@ public partial class 管理ワークスペース{
         foreach(var 文書 in this.文書一覧.Values){
             if(未公開DBか(文書.DB)&&(文書.未確定操作 is not null||this.DBに未保管の変更があるか(文書))){未公開[文書.DB.Id]=文書.DB;}
         }
-        var 一覧=new List<CatalogDatabase>(this.DB一覧.Length+未公開.Count);
+        var 公開件数=0;
         foreach(var DB in this.DB一覧){
             if(未公開DBか(DB)){
                 if(!未公開.ContainsKey(DB.Id)){this.DB文書を外す(DB);}
             }else{
-                一覧.Add(DB);未公開.Remove(DB.Id);
+                公開件数++;未公開.Remove(DB.Id);
             }
         }
-        一覧.AddRange(未公開.Values);
-        this.DB一覧=一覧.ToArray();
+        if(公開件数!=this.DB一覧.Length||未公開.Count!=0){
+            var 一覧=new CatalogDatabase[公開件数+未公開.Count];
+            var 次=0;
+            foreach(var DB in this.DB一覧){if(!未公開DBか(DB)){一覧[次++]=DB;}}
+            未公開.Values.CopyTo(一覧,公開件数);
+            this.DB一覧=一覧;
+        }
         this.未公開DB読込済みか=true;
         this.未公開DB読込エラー=null;
     }

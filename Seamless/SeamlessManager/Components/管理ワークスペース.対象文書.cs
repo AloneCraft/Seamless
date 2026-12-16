@@ -97,8 +97,10 @@ public partial class 管理ワークスペース{
     private readonly Dictionary<string,long> 公開項目読込番号=new(StringComparer.Ordinal);
     private long 公開項目連番;
     private long 公開項目読込開始(string ID)=>this.公開項目読込番号[ID]=++this.公開項目連番;
-    private bool 公開項目読込中か(string ID,long 番号)=>this.公開項目読込番号.GetValueOrDefault(ID)==番号;
-    private async Task 登録関数を読むAsync(CatalogDatabase DB,CancellationToken 取消=default){
+    // 一覧の順序が変わると、同じ DB の次の読込が始まる前にも旧一覧の応答が届く。
+    private bool 公開項目読込中か(string ID,long 番号,long? 一覧番号)=>
+        this.公開項目読込番号.GetValueOrDefault(ID)==番号&&(一覧番号 is null||this.一覧が現行か(一覧番号.Value));
+    private async Task 登録関数を読むAsync(CatalogDatabase DB,CancellationToken 取消=default,long? 一覧番号=null){
         if(!取消.CanBeCanceled){取消=this.寿命.Token;}
         var 番号=this.公開項目読込開始(DB.Id);
         try{
@@ -106,7 +108,7 @@ public partial class 管理ワークスペース{
             while(true){
                 var 頁=await this.管理操作.QueriesAsync(new(DB.Id,版,次),取消);
                 取消.ThrowIfCancellationRequested();
-                if(!this.公開項目読込中か(DB.Id,番号)){return;}
+                if(!this.公開項目読込中か(DB.Id,番号,一覧番号)){return;}
                 if(一覧 is null&&!頁.HasMore){
                     FunctionSummary[] 結果=頁.Items.Length==0?[]:new FunctionSummary[頁.Items.Length];
                     for(var i=0;i<結果.Length;i++){結果[i]=要約(頁.Items[i]);}
@@ -120,7 +122,7 @@ public partial class 管理ワークスペース{
             }
         }catch(ManagementException 例外)when(例外.Code=="Unsupported"){
             取消.ThrowIfCancellationRequested();
-            if(this.公開項目読込中か(DB.Id,番号)){this.登録関数一覧[DB.Id]=[];}
+            if(this.公開項目読込中か(DB.Id,番号,一覧番号)){this.登録関数一覧[DB.Id]=[];}
         }
         FunctionSummary 要約(DefinitionSummary 項目)=>new(new(FunctionOrigin.RegisteredEntry,DB.Id,項目.Definition.Id,項目.Definition.Id),
             項目.Definition.Id,"",項目.Version,項目.ArtifactHash,項目.Definition.WritesData){DeclaringType=項目.Definition.EntryType,EntryMember=項目.Definition.EntryMember};

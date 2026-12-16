@@ -181,6 +181,32 @@ public sealed class TreeExpansion{
         Assert.Equal(new[]{"other","second"},Get<CatalogDatabase[]>(workspace,"DB一覧").Select(db=>db.Id));
         Assert.Same(second,Assert.Single(documents).Value);Assert.Equal("second",Get<string>(workspace,"選択DBID"));
     }
+    [Theory,InlineData("timeout"),InlineData("network"),InlineData("obsolete")]
+    public async Task FirstUnpublishedReadCanRecoverWithoutReopeningTheWorkspace(string failure){
+        var operations=DispatchProxy.Create<IManagementOperations,TreeOperations>();var fake=(TreeOperations)(object)operations;
+        await using var workspace=Workspace(operations);
+        Set(workspace,"DB一括適用対応か",true);
+        fake.Databases=new(Get<CatalogDatabase[]>(workspace,"DB一覧"),0,false,"v1");
+        var pending=new TaskCompletionSource<Page<DraftSummary>>(TaskCreationOptions.RunContinuationsAsynchronously);
+        fake.Unpublished=pending.Task;
+        var initial=(Task)Invoke(workspace,"初回未公開DBを読むAsync")!;
+        Set(workspace,"初回未公開DB読込",initial);
+        fake.Unpublished=Task.FromResult(new Page<DraftSummary>([new(new("draft","draft",DefinitionKind.Database,"","",false),1,0,DateTimeOffset.UtcNow)],0,false));
+        if(failure=="obsolete"){await(Task)Invoke(workspace,"未公開DBを読むAsync")!;}
+        pending.SetException(failure switch{
+            "timeout"=>new TimeoutException("timeout"),
+            "network"=>new System.Net.Http.HttpRequestException("network"),
+            _=>(Exception)new IOException("obsolete")
+        });
+        await initial;
+        if(failure!="obsolete"){
+            Assert.Equal(failure,Get<string>(workspace,"未公開DB読込エラー"));
+            await(Task)Invoke(workspace,"更新Async")!;
+        }
+        Assert.Null(Get<string?>(workspace,"未公開DB読込エラー"));
+        Assert.True(Get<bool>(workspace,"未公開DB読込済みか"));
+        Assert.Single(Get<CatalogDatabase[]>(workspace,"DB一覧"),db=>db.Id=="db:draft");
+    }
     [Fact]public async Task LateUnpublishedListCannotReintroduceADiscardedDraft(){
         var operations=DispatchProxy.Create<IManagementOperations,TreeOperations>();var fake=(TreeOperations)(object)operations;
         var pending=new TaskCompletionSource<Page<DraftSummary>>(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -293,6 +319,39 @@ public sealed class TreeExpansion{
         if(removed){Assert.DoesNotContain("first",published);}
         else{Assert.Equal("current",Assert.Single(published["first"].オブジェクト).Id);}
         Assert.Equal(reads,fake.QueryReads);
+    }
+    [Theory,InlineData(true),InlineData(false)]
+    public async Task ReorderedRefreshRejectsOldItemsBeforeItReachesTheSameDatabase(bool objects){
+        var operations=DispatchProxy.Create<IManagementOperations,TreeOperations>();var fake=(TreeOperations)(object)operations;
+        await using var workspace=Workspace(operations);
+        Parameter(workspace,"利用者",new UserInfo("viewer",[new("*",ManagementPermission.View)],false));
+        foreach(var id in new[]{"first","second"}){await(Task)Invoke(workspace,"DBを開く時Async",id)!;}
+        var databases=Get<CatalogDatabase[]>(workspace,"DB一覧");
+        var oldObjects=new TaskCompletionSource<CatalogPage<CatalogObject>>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var oldQueries=new TaskCompletionSource<CatalogPage<DefinitionSummary>>(TaskCreationOptions.RunContinuationsAsynchronously);
+        fake.Databases=new(databases,0,false,"v1");
+        if(objects){fake.Objects=oldObjects.Task;}else{fake.PendingQueries=oldQueries.Task;}
+        var previous=(Task)Invoke(workspace,"更新Async")!;
+        Assert.False(previous.IsCompleted);
+
+        // 新一覧の先頭は second。first の再取得に進む前に旧一覧の first が返る。
+        var next=new TaskCompletionSource<CatalogPage<CatalogObject>>(TaskCreationOptions.RunContinuationsAsynchronously);
+        fake.Databases=new([..databases.Reverse()],0,false,"v2");
+        fake.Objects=next.Task;fake.PendingQueries=null;
+        var current=(Task)Invoke(workspace,"公開カタログを照合Async")!;
+        Assert.False(current.IsCompleted);
+        if(objects){oldObjects.SetResult(new([new("old","old","","Table","")],0,false,"v1"));}
+        else{oldQueries.SetResult(new([new(new("old","first",DefinitionKind.Query,"Reports","Old",false),1,"owner",DateTimeOffset.UtcNow,"artifact")],0,false,"v1"));}
+        await previous;
+        var published=Get<Dictionary<string,公開DB表示状態>>(workspace,"公開DB一覧");
+        var queries=Get<Dictionary<string,FunctionSummary[]>>(workspace,"登録関数一覧");
+        var tablesDuringRefresh=published["first"].オブジェクト;
+        var queriesDuringRefresh=queries["first"];
+        next.SetResult(new([new("current","current","","Table","")],0,false,"v2"));
+        await current;
+        Assert.Empty(tablesDuringRefresh);
+        Assert.Empty(queriesDuringRefresh);
+        Assert.Equal("current",Assert.Single(published["first"].オブジェクト).Id);
     }
     [Fact]public async Task FailedNextPageKeepsThePreviousCatalogAndSelection(){
         var operations=DispatchProxy.Create<IManagementOperations,TreeOperations>();var fake=(TreeOperations)(object)operations;

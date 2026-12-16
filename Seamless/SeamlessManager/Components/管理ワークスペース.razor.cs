@@ -357,10 +357,10 @@ public partial class 管理ワークスペース{
             foreach(var DB in this.DB一覧){
                 if(!this.一覧が現行か(番号)){return;}
                 if(DB.Version<=0){continue;}
-                if(this.公開情報表示か(DB.Id)){await this.公開DBを読むAsync(DB,true);}
+                if(this.公開情報表示か(DB.Id)){await this.公開DBを読むAsync(DB,一覧番号:番号);}
                 else if(this.文書一覧.TryGetValue(DB.Id,out var 文書)){
                     文書.DB情報を更新(DB);
-                    await this.登録関数を読むAsync(DB);
+                    await this.登録関数を読むAsync(DB,一覧番号:番号);
                 }
             }
             if(this.一覧が現行か(番号)){this.案内=表示文言.取得("接続済み");}
@@ -485,7 +485,7 @@ public partial class 管理ワークスペース{
     }
     private async Task DB文書読込本体Async(CatalogDatabase DB,CancellationToken 取消){
         var ID=DB.Id;
-        if(!this.権限があるか(DB.Name,ManagementPermission.Edit)){await this.公開DBを読むAsync(DB,false,取消);return;}
+        if(!this.権限があるか(DB.Name,ManagementPermission.Edit)){await this.公開DBを読むAsync(DB,取消);return;}
         if(!this.文書一覧.ContainsKey(ID)){
             using var 読込=this.文書読込と自動検証?.前景クエリを始める();
             var 公開取得=DB.Version>0?this.管理操作.GetDefinitionAsync(DB.DefinitionId,取消):null;
