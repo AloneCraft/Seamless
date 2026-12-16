@@ -39,7 +39,8 @@ $buildOptions=@('-p:UseSharedCompilation=false','-m:1')
 if($isolated){$buildOptions+=@('--artifacts-path',(Join-Path $work 'artifacts'))}
 if($PackageFallbackRoot){
     if(![IO.Path]::IsPathRooted($PackageFallbackRoot) -or !(Test-Path -LiteralPath $PackageFallbackRoot -PathType Container)){throw 'PackageFallbackRootは既存キャッシュの絶対パスを指定してください。'}
-    $buildOptions+=('-p:RestoreFallbackFolders='+[IO.Path]::GetFullPath($PackageFallbackRoot))
+    $PackageFallbackRoot=[IO.Path]::GetFullPath($PackageFallbackRoot)
+    $buildOptions+=('-p:RestoreFallbackFolders='+$PackageFallbackRoot)
 }
 $env:SEAMLESS_TEST_GENERATOR_ASSEMBLY=Join-Path $repository ('Seamless/Database/Generator/bin/'+$Configuration+'/net10.0/Seamless.Database.Generator.dll')
 if($isolated){$env:SEAMLESS_TEST_GENERATOR_ASSEMBLY=Join-Path $work ('artifacts/bin/Generator/'+$Configuration.ToLowerInvariant()+'/Seamless.Database.Generator.dll')}
@@ -63,6 +64,8 @@ if(!$env:SEAMLESS_TEST_FLINQ_GENERATOR_ASSEMBLY){
 }
 $arguments=@('test',$target,'-c',$Configuration,'--logger','trx;LogFileName=checks.trx','--results-directory',$logs)
 if($Filter){$arguments+=@('--filter',$Filter)}
+# 試験から起動する SDK は外側の MSBuild のプロパティを引き継がない。
+if($PackageFallbackRoot -and !$BuildUI){$arguments+=@('--environment',('RestoreFallbackFolders='+$PackageFallbackRoot))}
 if($BuildUI){$target=Join-Path $repository 'Seamless/Database/Server/Server.csproj';$arguments=@('build',$target,'-c',$Configuration)}
 $arguments+=$buildOptions
 [ordered]@{StartedUtc=[DateTime]::UtcNow.ToString('o');Repository=$repository;WorkRoot=$work;IsolatedArtifacts=$isolated;Configuration=$Configuration;Suite=$Suite;Filter=$Filter;TimeoutSeconds=$TimeoutSeconds;AllowCancellation=[bool]$AllowCancellation;BuildUI=[bool]$BuildUI;WithUI=[bool]$WithUI;ManagementTestRoot=$env:SEAMLESS_MANAGEMENT_TEST_ROOT;TestDataRoot=$env:SEAMLESS_TEST_DATA_ROOT;TestCacheRoot=$env:SEAMLESS_TEST_CACHE_ROOT;PackageRoot=$packages;PackageFallbackRoot=$PackageFallbackRoot;GeneratorAssembly=$env:SEAMLESS_TEST_GENERATOR_ASSEMBLY;MemoryPackGeneratorAssembly=$env:SEAMLESS_TEST_MEMORYPACK_GENERATOR_ASSEMBLY;FLinqGeneratorAssembly=$env:SEAMLESS_TEST_FLINQ_GENERATOR_ASSEMBLY;UiExecutable=$env:SEAMLESS_MANAGEMENT_UI_TEST_EXE;ScriptSha256=(Get-FileHash -LiteralPath $PSCommandPath -Algorithm SHA256).Hash} | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath (Join-Path $logs 'execution-input.json') -Encoding utf8
