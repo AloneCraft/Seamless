@@ -15,6 +15,7 @@
         </div>
         @if(this.案内 is{} 案内文){<p role="status">@案内文</p>}
         @if(this.失敗 is{} 失敗理由){<p role="alert">@失敗理由</p>}
+        @if(this.履歴取得エラー is{} 履歴エラー){<p role="alert">@履歴エラー</p>}
         @if(this.履歴 is{} 履歴情報){
             <dl class="対象情報">
                 <dt>最後に保存できた時点</dt>
@@ -95,24 +96,35 @@
             if(予定.Schedule is{} 設定){this.曜日.UnionWith(設定.Weekdays);}
         }
     }
-    private string? 案内,失敗,確認ファイルURL;
+    private string? 案内,失敗,確認ファイルURL,履歴取得エラー;
+    private long 履歴取得番号;
 
     private async Task 表示切替時Async(){
         this.表示中か=!this.表示中か;
         if(this.表示中か){await this.読込Async();}
     }
 
-    private async Task 読込Async(){
-        if(this.読込中か||this.破棄済みか){return;}
+    private Task 読込Async()=>this.読込中か?Task.CompletedTask:this.履歴を更新Async();
+
+    // 作成・予定保存後には、変更前の読込が進行中でも新しい履歴を取得する。
+    private async Task 履歴を更新Async(){
+        if(this.破棄済みか){return;}
+        var 番号=++this.履歴取得番号;
         this.読込中か=true;
         try{
-            this.履歴=await this.管理操作.DatabaseBackupsAsync(this.定義ID,this.寿命.Token);
-            this.バックアップ予定.読み込む(this.履歴.Scheduling);
-            this.復元試験予定.読み込む(this.履歴.RehearsalScheduling);
+            var 履歴=await this.管理操作.DatabaseBackupsAsync(this.定義ID,this.寿命.Token);
+            if(番号!=this.履歴取得番号||this.破棄済みか){return;}
+            this.履歴=履歴;
+            this.履歴取得エラー=null;
+            this.バックアップ予定.読み込む(履歴.Scheduling);
+            this.復元試験予定.読み込む(履歴.RehearsalScheduling);
         }
         catch(OperationCanceledException) when(this.破棄済みか){}
-        catch(Exception エラー){this.失敗=エラー.Message;}
-        finally{this.読込中か=false;}
+        catch(Exception エラー){
+            if(番号==this.履歴取得番号&&!this.破棄済みか){this.履歴取得エラー=エラー.Message;}
+            else{System.Diagnostics.Trace.TraceInformation("更新前のバックアップ履歴を取得できませんでした。{0}",エラー.GetType().Name);}
+        }
+        finally{if(番号==this.履歴取得番号){this.読込中か=false;}}
     }
 
     private async Task 作成時Async(){
@@ -139,6 +151,7 @@
                 this.案内=状態(結果.State);
                 this.共通時計?.終了時(結果.State,this.案内);
             }catch(Exception エラー)when(!終了.IsCancellationRequested){
+                this.案内=null;
                 this.失敗="バックアップの結果を確認できません。履歴を更新してください。 "+エラー.Message;
             }catch(OperationCanceledException)when(終了.IsCancellationRequested){}
         }catch(OperationCanceledException)when(終了.IsCancellationRequested){}
@@ -151,7 +164,7 @@
             await 照会;
             this.作成取消=null;
         }
-        await this.読込Async();
+        await this.履歴を更新Async();
     }
 
     private Task 作成進捗を追うAsync(Guid ID,CancellationToken 取消)=>
@@ -161,6 +174,7 @@
     private async Task<DatabaseBackupStatus> バックアップ結果を待つAsync(Guid ID,CancellationToken 終了){
         while(true){
             var 履歴=await this.管理操作.DatabaseBackupsAsync(this.定義ID,終了);
+            if(履歴.LastCompleted is{} 確定&&確定.Id==ID){return 確定;}
             if(履歴.Latest is not{} 最新||最新.Id!=ID){throw new InvalidOperationException("同じ操作 ID のバックアップ記録がありません。");}
             if(最新.State!=OperationState.Running){return 最新;}
             await Task.Delay(500,終了);
@@ -190,7 +204,7 @@
             var 設定=await this.管理操作.SaveDatabaseBackupScheduleAsync(new(this.定義ID,入力.リビジョン,予定){Rehearsal=入力.復元試験},this.寿命.Token);
             入力.読み込む(設定);
             this.案内=入力.復元試験?"定期復元試験の設定を保存しました。":"定期バックアップの設定を保存しました。";
-            await this.読込Async();
+            await this.履歴を更新Async();
         }catch(OperationCanceledException) when(this.破棄済みか){}
         catch(Exception エラー){this.失敗=エラー.Message;}
         finally{入力.保存中=false;}

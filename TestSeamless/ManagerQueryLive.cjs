@@ -103,6 +103,33 @@ let browser,page,second;
             await waitForGridInput(table);
             return {table,paste:text=>pasteRows(table,text)};
         };
+        if(process.argv[4]==='online-backup'){
+            const {resolve,basename}=require('node:path');
+            const backup=page.locator('section[aria-label="DB バックアップ"]');
+            const openBackup=async()=>{
+                await page.locator('[data-対象-id="db:grid-test"] .対象名').first().click();
+                await page.getByRole('tab',{name:'REL定義',exact:true}).waitFor({state:'hidden'});
+                await backup.getByRole('button',{name:'バックアップ',exact:true}).click();
+            };
+            await openBackup();
+            await backup.locator('[data-manager-clock-action="backup:grid-test"]').click();
+            await backup.getByRole('status').filter({hasText:'バックアップ完了'}).waitFor();
+            const location=backup.getByRole('textbox',{name:'バックアップの保存先'});
+            const folder=await location.inputValue();
+            const id=basename(folder);
+            assert.match(id,/^[a-f0-9]{32}$/);
+            assert.equal(resolve(folder),resolve(store,'backups','grid-test',id));
+            const manifest=JSON.parse(await readFile(join(folder,'manifest.json'),'utf8'));
+            assert.equal(manifest.databaseId,'grid-test');
+            assert.equal(manifest.database,'編集試験');
+            assert.equal(manifest.id.replaceAll('-',''),id);
+            assert.ok((await readFile(join(folder,'manifest.sig'))).length>0);
+            await page.reload();
+            await openBackup();
+            assert.equal(await location.inputValue(),folder);
+            console.log('Online backup matched the selected database and survived reload');
+            return;
+        }
         if(process.argv[4]==='export-file'){
             await page.getByRole('button',{name:'エクスポート',exact:true}).click();
             const panel=page.locator('section.DBエクスポート');

@@ -476,6 +476,87 @@ public sealed class ManagerReadState{
         });
     }
 
+    [Theory,InlineData("late"),InlineData("late-error"),InlineData("retry"),InlineData("cancel"),InlineData("completed"),InlineData("progress")]
+    public async Task BackupHistoryFollowsTheLatestCompletedRead(string scenario){
+        var operations=DispatchProxy.Create<IManagementOperations,ReadOperations>();
+        var pending=new TaskCompletionSource<DatabaseBackupOverview>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var creation=new TaskCompletionSource<DatabaseBackupStatus>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var progress=new TaskCompletionSource<OperationProgress?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var polled=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var reads=0;
+        var now=DateTimeOffset.UtcNow;
+        var latest=new DatabaseBackupStatus(Guid.NewGuid(),"Sample",OperationState.Succeeded,now,now,now,1,"current-folder",null);
+        ((ReadOperations)(object)operations).InvokeRead=(method,args)=>{
+            switch(method){
+                case nameof(IManagementOperations.DatabaseBackupsAsync):
+                    if(++reads==1){return pending.Task;}
+                    var newest=scenario=="completed"?latest with{Id=Guid.NewGuid(),State=OperationState.Running}:latest;
+                    return Task.FromResult(new DatabaseBackupOverview(newest,latest));
+                case nameof(IManagementOperations.CreateDatabaseBackupAsync):
+                    latest=latest with{Id=((CreateDatabaseBackupRequest)args[0]!).OperationId};
+                    return creation.Task;
+                case nameof(IManagementOperations.ReadOperationProgressAsync):
+                    polled.TrySetResult();
+                    return progress.Task;
+                default:throw new InvalidOperationException(method);
+            }
+        };
+        using var provider=new ServiceCollection().AddLogging().AddSingleton(operations)
+            .AddSingleton<Microsoft.JSInterop.IJSRuntime,StaticRenderScripts>().BuildServiceProvider();
+        await using var renderer=new HtmlRenderer(provider,provider.GetRequiredService<ILoggerFactory>());
+        await renderer.Dispatcher.InvokeAsync(async()=>{
+            TestBackup? view=null;
+            var output=await renderer.RenderComponentAsync<TestBackup>(ParameterView.FromDictionary(new Dictionary<string,object?>{
+                {"Capture",(Action<TestBackup>)(value=>view=value)},{"定義ID","db"},{"DB名","Sample"}
+            }));
+            string Screen()=>Html(output.ToHtmlString());
+            var opening=view!.Run("表示切替時Async");
+            if(scenario=="retry"){
+                pending.SetException(new IOException("history offline"));
+                await opening;
+                Assert.Contains("history offline",Screen());
+                await view.Run("読込Async");
+            }else{
+                var creating=view.Run("作成時Async");
+                if(scenario is "cancel" or "completed"){
+                    await view.Run("取消時");
+                    if(scenario=="cancel"){latest=latest with{Id=Guid.NewGuid()};}
+                    creation.SetCanceled();
+                }else{
+                    if(scenario=="progress"){await polled.Task.WaitAsync(TimeSpan.FromSeconds(10));}
+                    creation.SetResult(latest);
+                }
+                try{await creating.WaitAsync(TimeSpan.FromSeconds(3));}
+                finally{progress.TrySetCanceled();}
+                if(scenario=="late-error"){pending.SetException(new IOException("history offline"));}
+                else{pending.SetResult(new(null,null));}
+                await opening;
+                if(scenario=="cancel"){
+                    Assert.Contains("結果を確認できません",Screen());
+                    Assert.DoesNotContain("バックアップしています。",Screen());
+                }else{
+                    Assert.Contains("バックアップ完了",Screen());
+                    Assert.DoesNotContain("結果を確認できません",Screen());
+                }
+            }
+            Assert.DoesNotContain("history offline",Screen());
+            Assert.Contains("current-folder",Screen());
+        });
+    }
+
+    public sealed class TestBackup:Seamless.Management.Components.管理DBバックアップ{
+        [Parameter]public Action<TestBackup> Capture{get;set;}=null!;
+        private static readonly Type Backup=typeof(Seamless.Management.Components.管理DBバックアップ);
+        protected override void OnInitialized(){
+            Backup.GetProperty("共通時計",BindingFlags.Instance|BindingFlags.NonPublic)!.SetValue(this,new Seamless.Management.Components.管理作業時計());
+            this.Capture(this);
+        }
+        internal Task Run(string name){
+            var method=Backup.GetMethod(name,BindingFlags.Instance|BindingFlags.NonPublic)!;
+            return EventCallback.Factory.Create(this,()=>method.Invoke(this,null) as Task??Task.CompletedTask).InvokeAsync();
+        }
+    }
+
     internal interface ExportOperations:IManagementOperations,IManagementExportOperations{}
     [Theory]
     [InlineData("changed")]
