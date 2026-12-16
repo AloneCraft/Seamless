@@ -499,11 +499,68 @@ test('行番号を逆向きにドラッグでき、本文の差し替え後は�
 async function loadPlanCode(page,numbers,spans){
     await loadEditorPage(page);
     const style=await readFile(new URL('plan-code-link.css',assets),'utf8');
-    await page.setContent('<style>'+style+'</style><main><p>最適化前</p><div class="計画コードスクロール" tabindex="0"><pre class="計画コード行番号">'+numbers+'</pre><pre class="計画コード本文"><code data-plan-code role="textbox" aria-multiline="true" aria-readonly="true">'+spans+'</code></pre></div><p>最適化後</p></main>');
+    await page.setContent('<style>'+style+'</style><main data-plan-code-side="selected"><p>最適化前</p><div class="計画コードスクロール" tabindex="0"><pre class="計画コード行番号">'+numbers+'</pre><pre class="計画コード本文"><code data-plan-code role="textbox" aria-multiline="true" aria-readonly="true">'+spans+'</code></pre></div><p>最適化後</p></main>');
     await page.evaluate(async()=>{
-        window.engine=(await import('/plan-code-link.js')).attach(document.querySelector('main'),{invokeMethodAsync:async()=>{}});
+        window.engine=(await import('/plan-code-link.js')).attach(document.querySelector('main'),{invokeMethodAsync:async(...args)=>{window.chosen=args;}});
     });
 }
+
+test('実行計画の対応位置は改行と補助文字を含む原文のUTF-16単位で色の境界をまたぐ',async()=>{
+    const page=await newPage();
+    try{
+        await loadPlanCode(page,'1\n2\n3','<span></span><span>受注</span><span>一覧</span>');
+        const prefix='// 😀𠮷\r\n'.repeat(40)+'\r末尾\n';
+        const errors=[];
+        page.on('pageerror',error=>errors.push(error.message));
+        await page.evaluate(prefix=>{
+            const pane=document.querySelector('.計画コードスクロール');
+            pane.querySelector('code span').textContent=prefix;
+            Object.assign(pane.dataset,{planSpanNode:'n',planSpanStart:String(prefix.length),planSpanLength:'4',planReveal:'1'});
+        },prefix);
+        const marks=page.locator('.計画コード強調');
+        await marks.first().waitFor({state:'attached'});
+        const drawn=()=>page.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>resolve()))));
+        const verify=async()=>{
+            const bounds=await page.evaluate(()=>{
+                const root=document.querySelector('main').getBoundingClientRect();
+                const marks=[...document.querySelectorAll('.計画コード強調')];
+                const spans=document.querySelectorAll('code span');
+                return [Number(marks[0].getAttribute('x'))+root.left,Number(marks[0].getAttribute('y'))+root.top,
+                    spans[1].getBoundingClientRect().left,spans[1].getBoundingClientRect().top,
+                    marks.reduce((sum,item)=>sum+Number(item.getAttribute('width')),0),
+                    spans[1].getBoundingClientRect().width+spans[2].getBoundingClientRect().width];
+            });
+            for(const [a,b] of [[0,2],[1,3],[4,5]])assert.ok(Math.abs(bounds[a]-bounds[b])<1,JSON.stringify(bounds));
+        };
+        await verify();
+        await page.locator('.計画コードスクロール').evaluate(pane=>pane.scrollTop-=20);
+        await drawn();
+        await verify();
+        await page.locator('code span').last().click({position:{x:1,y:4}});
+        assert.deepEqual(await page.evaluate(()=>window.chosen),['コード位置選択Async','selected',prefix.length+2]);
+        await page.evaluate(()=>{
+            const spans=document.querySelectorAll('code span');
+            spans[0].firstChild.data=spans[0].textContent.slice(0,-1)+' ';
+            spans[1].firstChild.data='新';
+            spans[2].firstChild.data='受注先';
+        });
+        await drawn();
+        await verify();
+        for(const [start,length] of [[-1,1],[0,-1],[1.5,1],[prefix.length,5],[0,0]]){
+            await page.evaluate(([start,length])=>{
+                Object.assign(document.querySelector('.計画コードスクロール').dataset,{planSpanStart:start,planSpanLength:length});
+            },[start,length]);
+            await drawn();
+            assert.equal(await marks.count(),0);
+        }
+        await page.locator('.計画コードスクロール').evaluate((pane,start)=>{
+            Object.assign(pane.dataset,{planSpanStart:start,planSpanLength:'3'});
+        },prefix.length+1);
+        await drawn();
+        assert.equal(await marks.count(),1);
+        assert.deepEqual(errors,[]);
+    }finally{await page.close();}
+});
 
 test('実行計画では表示順で行を選び、コード差し替えでドラッグとShiftの起点を解除する',async()=>{
     const page=await newPage();
@@ -521,6 +578,8 @@ test('実行計画では表示順で行を選び、コード差し替えでド�
         await page.mouse.click(x,y);
         await page.keyboard.up('Shift');
         assert.equal(await selected(),'一\n二行\n三');
+        await page.keyboard.press('Shift+ArrowRight');
+        assert.equal(await selected(),'\n二行\n三');
         await page.mouse.move(x,y+h);
         await page.mouse.down();
         assert.equal(await selected(),'二行\n');

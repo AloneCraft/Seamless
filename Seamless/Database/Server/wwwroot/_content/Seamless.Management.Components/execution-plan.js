@@ -213,21 +213,3 @@ export function グラフ表示を初期化(根, サイズ変更時 = () => {}) 
         復帰(); 取消.abort(); 接続監視.disconnect(); 根.removeAttribute('data-グラフ表示準備');
     } };
 }
-
-export function 生成範囲を表示(入力, 開始, 長さ) {
-    if (!(入力 instanceof HTMLTextAreaElement) || !Number.isSafeInteger(開始) || !Number.isSafeInteger(長さ) || 開始 < 0 || 長さ < 0) return false;
-    const 色本文 = 入力.closest('.コード編集枠')?.querySelector('pre code');
-    if (!色本文 || !色本文.textContent.endsWith('\n')) return false;
-    // 色表示の末尾にはCodeEditorがLFを一つ追加する。textareaの位置は改行正規化後の本文に従う。
-    const 原文 = 色本文.textContent.slice(0, -1);
-    if (開始 > 原文.length - 長さ || 原文.replace(/\r\n?/g, '\n') !== 入力.value) return false;
-    const 表示開始 = 原文.slice(0, 開始).replace(/\r\n?/g, '\n').length;
-    const 表示終了 = 原文.slice(0, 開始 + 長さ).replace(/\r\n?/g, '\n').length;
-    入力.focus({ preventScroll: true });
-    入力.setSelectionRange(表示開始, 表示終了);
-    const 行 = 入力.value.slice(0, 表示開始).split('\n').length - 1;
-    const 高さ = parseFloat(getComputedStyle(入力).lineHeight) || 20;
-    入力.scrollTop = Math.max(0, 行 * 高さ - 入力.clientHeight / 3);
-    入力.dispatchEvent(new Event('scroll'));
-    return true;
-}

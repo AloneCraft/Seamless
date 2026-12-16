@@ -5,6 +5,7 @@ const svgNamespace = 'http://www.w3.org/2000/svg';
 let markerNumber = 0;
 
 function textRange(code, start, length) {
+    if (!Number.isSafeInteger(start) || !Number.isSafeInteger(length) || start < 0 || length < 0) return null;
     const walker = document.createTreeWalker(code, NodeFilter.SHOW_TEXT);
     const range = document.createRange();
     let remaining = start;
@@ -56,6 +57,8 @@ export function attach(root, callback) {
     overlay.append(definitions, links);
     const lastReveal = new WeakMap();
     const lineAnchors = new WeakMap();
+    // スクロールと拡大縮小では同じ文字範囲の座標だけを取り直す。本文の更新時は破棄する。
+    const spans = new WeakMap();
     let frame = 0;
     let lineSelection = null;
     function draw() {
@@ -66,8 +69,16 @@ export function attach(root, callback) {
         for (const pane of root.querySelectorAll('.計画コードスクロール[data-plan-span-node]')) {
             const code = pane.querySelector('[data-plan-code]');
             if (!code) continue;
-            const range = textRange(code, Number(pane.dataset.planSpanStart), Number(pane.dataset.planSpanLength));
-            if (!range) continue;
+            const start = Number(pane.dataset.planSpanStart), length = Number(pane.dataset.planSpanLength);
+            if (!(length > 0)) continue;
+            let span = spans.get(code);
+            if (!span || span.start !== start || span.length !== length) {
+                const range = textRange(code, start, length);
+                if (!range) continue;
+                span = {start, length, range};
+                spans.set(code, span);
+            }
+            const {range} = span;
             const viewport = pane.getBoundingClientRect();
             const gutter = pane.querySelector('.計画コード行番号')?.getBoundingClientRect();
             const codeWindow = { left: Math.max(viewport.left, gutter?.right ?? viewport.left),
@@ -81,8 +92,11 @@ export function attach(root, callback) {
             const phase = pane.closest('[data-plan-phase]');
             const node = phase?.querySelector('[data-ノード-id="' + CSS.escape(pane.dataset.planSpanNode) + '"]');
             const canvas = node?.closest('.計画グラフ画面');
-            const visible = [...range.getClientRects()].map(rect => intersection(rect, codeWindow)).filter(Boolean);
-            for (const rect of visible) {
+            let from;
+            for (const bounds of range.getClientRects()) {
+                const rect = intersection(bounds, codeWindow);
+                if (!rect) continue;
+                from = rect;
                 const mark = document.createElementNS(svgNamespace, 'rect');
                 mark.setAttribute('x', rect.left - rootBox.left);
                 mark.setAttribute('y', rect.top - rootBox.top);
@@ -91,13 +105,12 @@ export function attach(root, callback) {
                 mark.classList.add('計画コード強調');
                 links.append(mark);
             }
-            if (!visible.length || !canvas) continue;
+            if (!from || !canvas) continue;
             const nodeBox = node.getBoundingClientRect();
             const x2 = (nodeBox.left + nodeBox.right) / 2;
             const y2 = nodeBox.top;
             const bounds = canvas.getBoundingClientRect();
             if (x2 <= bounds.left || x2 >= bounds.right || y2 < bounds.top || y2 >= bounds.bottom) continue;
-            const from = visible.at(-1);
             const x1 = (from.left + from.right) / 2 - rootBox.left;
             const y1 = from.bottom + 2 - rootBox.top;
             const x = x2 - rootBox.left, y = y2 - rootBox.top - 1;
@@ -137,11 +150,13 @@ export function attach(root, callback) {
     }
     function selectLines(last) {
         const { code, rangeAt } = lineSelection;
-        const {開始:start, 終了:end} = rangeAt(last);
+        const {開始:start, 終了:end, 逆順:backward} = rangeAt(last);
         const selection = window.getSelection();
         const range = textRange(code, start, end - start);
-        selection?.removeAllRanges();
-        if (range) selection?.addRange(range);
+        if (!range) { selection?.removeAllRanges(); return; }
+        const {startContainer, startOffset, endContainer, endOffset} = range;
+        if (backward) selection?.setBaseAndExtent(endContainer, endOffset, startContainer, startOffset);
+        else selection?.setBaseAndExtent(startContainer, startOffset, endContainer, endOffset);
     }
     function startLineSelection(event) {
         if (event.button !== 0 || lineSelection) return;
@@ -212,6 +227,7 @@ export function attach(root, callback) {
             const element = target.nodeType === Node.TEXT_NODE ? target.parentElement : target;
             const code = element?.closest('.計画コードスクロール')?.querySelector('[data-plan-code]');
             if (!code) continue;
+            spans.delete(code);
             lineAnchors.delete(code);
             if (lineSelection?.code === code) lineSelection = null;
         }
