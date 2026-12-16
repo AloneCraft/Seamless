@@ -162,6 +162,50 @@ public sealed class AdHocQueries{
             .GetMethod("再生時Async",System.Reflection.BindingFlags.Instance|System.Reflection.BindingFlags.NonPublic)!.Invoke(this,null)!;
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task StageReplayKeepsTheNewRunWhenAnEarlierReadFinishes(bool failed){
+        var target=new Seamless.Management.Components.StageReplayTarget("ReplayDb","replay",1,"Sales.OpenOrders");
+        var replay=new QueryOptimizationReplay(5000,[100],true,[],0);
+        using var sessions=new ReplayTestSessions();
+        var pending=new TaskCompletionSource<string?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var session=Task.FromResult<string?>("session");
+        var store=new ManagerStageReplaySession(new(Root()),sessions,()=>session);
+        var saved=await store.SaveAsync(target,new(1,QueryOptimizationStage.Final,Guid.NewGuid(),1,1,replay){ArtifactHash=new string('A',64),ComparisonId=Guid.NewGuid()});
+        using var provider=new ServiceCollection().AddLogging().AddSingleton<IJSRuntime,StaticRenderScripts>().AddSingleton(store).BuildServiceProvider();
+        await using var renderer=new HtmlRenderer(provider,provider.GetRequiredService<ILoggerFactory>());
+        await renderer.Dispatcher.InvokeAsync(async()=>{
+            PlaybackProbe probe=null!;
+            var view=await renderer.RenderComponentAsync<PlaybackProbe>(ParameterView.FromDictionary(new Dictionary<string,object?>{
+                {"保存対象",target},{"Capture",(Action<PlaybackProbe>)(instance=>probe=instance)}
+            }));
+            session=pending.Task;
+            var change=typeof(Seamless.Management.Components.段階実行再生)
+                .GetMethod("保存切替時Async",System.Reflection.BindingFlags.Instance|System.Reflection.BindingFlags.NonPublic)!;
+            Task Read()=>(Task)change.Invoke(probe,[saved.ExecutionId.ToString()])!;
+            var loading=Read();
+            Assert.False(loading.IsCompleted);
+            var currentId=Guid.NewGuid();
+            var current=new QueryOptimizationExecution(QueryOptimizationStage.Final,currentId,null,0.5,null,null){ObservedOutputCount=1,Replay=replay};
+            await probe.SetParametersAsync(ParameterView.FromDictionary(new Dictionary<string,object?>{
+                {"比較",new QueryOptimizationComparison(Guid.NewGuid(),[current])}
+            }));
+            Assert.Contains(currentId.ToString(),view.ToHtmlString());
+            if(failed){pending.SetException(new IOException("late failure"));}
+            else{pending.SetResult("session");}
+            await loading;
+            await probe.SetParametersAsync(ParameterView.Empty);
+            Assert.Contains(currentId.ToString(),view.ToHtmlString());
+            Assert.DoesNotContain("role=\"status\"",view.ToHtmlString());
+            session=Task.FromResult<string?>("session");
+            await Read();
+            await probe.SetParametersAsync(ParameterView.Empty);
+            Assert.DoesNotContain(currentId.ToString(),view.ToHtmlString());
+            Assert.Contains(saved.ExecutionId.ToString(),view.ToHtmlString());
+        });
+    }
+
     [Fact]
     public async Task StageReplayStopsAtTheCurrentPositionWhenItsDocumentIsHidden(){
         var execution=new QueryOptimizationExecution(QueryOptimizationStage.Final,Guid.NewGuid(),null,0.5,null,null){

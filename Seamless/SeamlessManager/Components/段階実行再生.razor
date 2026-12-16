@@ -10,7 +10,7 @@
     <summary>@表示文言.取得("行の流れを再生")</summary>
     @if(this.保存一覧.Length>0){
         <label>@表示文言.取得("再生する実行")
-            <select value="@this.保存選択" @onchange="保存切替時Async" disabled="@this.保存操作中か">
+            <select @key="this.前回比較" @bind:get="this.保存選択" @bind:set="保存切替時Async" disabled="@this.保存操作中か">
                 <option value="">@表示文言.取得(this.比較 is null?"実行を選ぶ":"今回の実行")</option>
                 @foreach(var 保存 in this.保存一覧){
                     <option value="@保存.ExecutionId">@段階計測設定.段階名(保存.Stage) · @保存.SavedAt.ToLocalTime().ToString("g") · @保存版名(保存)</option>
@@ -48,7 +48,7 @@
                 @onclick="()=>this.保存時Async(実行)">@表示文言.取得("この実行を保存")</button>
         }
         <label>@表示文言.取得("経過時間")
-            <input type="range" min="0" max="@Math.Max(1,記録.DurationTicks)" value="@this.位置" @oninput="位置時"/>
+            <input type="range" min="0" max="@Math.Max(1,記録.DurationTicks)" value="@this.位置" @oninput="引数=>位置時(実行,引数)"/>
             <output>@ミリ秒(this.位置) / @ミリ秒(記録.DurationTicks) ms</output>
         </label>
         var 再生済み出力=記録.OutputTicks.Count(時刻=>時刻<=this.位置);
@@ -122,7 +122,7 @@
             <p>@表示文言.取得("この実行のダブルバッファ走査記録はありません。")</p>
         }else{
             <label>@表示文言.取得("走査")
-                <select value="@this.選択走査" @onchange="走査切替時">
+                <select value="@this.選択走査" @onchange="引数=>走査切替時(実行,引数)">
                     @for(var 番号=0;番号<記録.Scans.Length;番号++){
                         var 走査名=(番号+1).ToString(CultureInfo.CurrentCulture);
                         if(記録.Scans[番号].Receiver is {} 宛先){走査名+=" · "+宛先.Label;}
@@ -251,7 +251,9 @@
     private StageReplayTarget? 前回保存対象;
     private string? 保存案内;
     private long 保存世代;
-    private bool 保存操作中か;
+    private enum 保管操作{なし,一覧取得,保存,読込}
+    private 保管操作 操作中;
+    private bool 保存操作中か=>this.操作中!=保管操作.なし;
     private string 保存選択="";
     private bool 保存表示か=>this.保存選択.Length>0;
     private StageReplayArchive[] 実行一覧=[];
@@ -311,6 +313,8 @@
         if(!this.表示中か){this.再生中?.Cancel();}
         if(this.比較?.ComparisonId==this.前回比較){return;}
         this.前回比較=this.比較?.ComparisonId;
+        // 同じ問い合わせの再実行でも、前の選択で始めた読込は新しい結果に反映しない。
+        if(this.操作中==保管操作.読込){this.保存世代++;this.操作中=保管操作.なし;}
         this.対応図.Clear();
         this.絞り込みを含む段階.Clear();
         this.段階図のコード対応.Clear();
@@ -337,15 +341,15 @@
         if(!this.表示中か||this.保存対象==this.前回保存対象){return;}
         this.前回保存対象=this.保存対象;
         var 世代=++this.保存世代;
-        this.保存一覧=[];this.保存案内=null;this.保存操作中か=false;
+        this.保存一覧=[];this.保存案内=null;this.操作中=保管操作.なし;
         this.今回の実行に戻る();
         if(this.保存対象 is not {} 対象||!this.記録保管.Available){return;}
-        this.保存操作中か=true;
+        this.操作中=保管操作.一覧取得;
         try{
             var 一覧=await this.記録保管.ListAsync(対象);
             if(世代==this.保存世代){this.保存一覧=一覧;}
         }catch(Exception 例外)when(保存操作例外か(例外)){this.保存失敗時(世代,例外);}
-        finally{if(世代==this.保存世代){this.保存操作中か=false;}}
+        finally{if(世代==this.保存世代){this.操作中=保管操作.なし;}}
     }
 
     private void 今回の実行に戻る(){
@@ -363,11 +367,15 @@
             this.移動時(0);
         }
     }
-    private void 走査切替時(ChangeEventArgs 引数){
-        if(int.TryParse(引数.Value?.ToString(),out var 番号)&&番号>=0&&番号<this.実行一覧[this.選択].Replay.Scans.Length){this.選択走査=番号;}
+    private bool 表示中の実行か(StageReplayArchive 実行)=>this.表示中か&&!this.破棄済みか&&
+        this.実行一覧.Length>0&&ReferenceEquals(this.実行一覧[this.選択],実行);
+    private void 走査切替時(StageReplayArchive 実行,ChangeEventArgs 引数){
+        if(!this.表示中の実行か(実行)){return;}
+        if(int.TryParse(引数.Value?.ToString(),out var 番号)&&番号>=0&&番号<実行.Replay.Scans.Length){this.選択走査=番号;}
     }
-    private void 位置時(ChangeEventArgs 引数){
-        if(long.TryParse(引数.Value?.ToString(),out var 値)){this.移動時(Math.Clamp(値,0,this.実行一覧[this.選択].Replay.DurationTicks));}
+    private void 位置時(StageReplayArchive 実行,ChangeEventArgs 引数){
+        if(!this.表示中の実行か(実行)){return;}
+        if(long.TryParse(引数.Value?.ToString(),out var 値)){this.移動時(Math.Clamp(値,0,実行.Replay.DurationTicks));}
     }
     private void 移動時(long 値){this.再生中?.Cancel();this.位置=値;}
 
@@ -397,7 +405,7 @@
         if(this.保存操作中か||this.保存対象 is not {} 対象||!this.記録保管.Available||
             this.比較 is not {} 比較||比較.ComparisonId!=記録.ComparisonId){return;}
         var 世代=this.保存世代;
-        this.保存案内=null;this.保存操作中か=true;
+        this.保存案内=null;this.操作中=保管操作.保存;
         try{
             this.段階図のコード対応.TryGetValue(記録.Stage,out var 対応);
             var 保存=await this.記録保管.SaveAsync(対象,記録.WithSource(対象,比較,対応.計画キー,対応.ノード));
@@ -405,18 +413,17 @@
             this.保存一覧=[保存,..this.保存一覧.Where(既存=>既存.ExecutionId!=保存.ExecutionId)];
             this.保存案内=表示文言.取得("実行を保存しました。");
         }catch(Exception 例外)when(保存操作例外か(例外)){this.保存失敗時(世代,例外);}
-        finally{if(世代==this.保存世代){this.保存操作中か=false;}}
+        finally{if(世代==this.保存世代){this.操作中=保管操作.なし;}}
     }
-    private async Task 保存切替時Async(ChangeEventArgs 引数){
-        if(this.保存操作中か){return;}
-        var 値=引数.Value?.ToString()??"";
-        if(値.Length==0){
+    private async Task 保存切替時Async(string? 値){
+        if(this.保存操作中か||!this.表示中か||this.破棄済みか){return;}
+        if(string.IsNullOrEmpty(値)){
             this.今回の実行に戻る();
             return;
         }
         if(this.保存対象 is not {} 対象||!Guid.TryParse(値,out var ID)||!this.保存一覧.Any(実行=>実行.ExecutionId==ID)){return;}
         var 世代=this.保存世代;
-        this.保存案内=null;this.保存操作中か=true;
+        this.保存案内=null;this.操作中=保管操作.読込;
         try{
             var 記録=await this.記録保管.ReadAsync(対象,ID);
             if(世代!=this.保存世代){return;}
@@ -425,7 +432,7 @@
             this.保存選択=値;
             this.選択=0;this.選択走査=0;this.移動時(0);
         }catch(Exception 例外)when(保存操作例外か(例外)){this.保存失敗時(世代,例外);}
-        finally{if(世代==this.保存世代){this.保存操作中か=false;}}
+        finally{if(世代==this.保存世代){this.操作中=保管操作.なし;}}
     }
     private string 保存版名(SavedStageReplay 保存){
         if(this.保存対象?.DraftBundleHash is not null){return 表示文言.取得("下書き");}
