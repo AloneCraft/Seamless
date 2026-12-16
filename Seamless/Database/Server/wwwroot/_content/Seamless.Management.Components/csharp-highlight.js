@@ -201,7 +201,11 @@ const REL対象 = new Set(["join","matching","union","intersect","except","divid
 const SQL型 = new Set("bigint binary bit char date datetime datetime2 datetimeoffset decimal float geography geometry hierarchyid image int money nchar ntext numeric nvarchar real smalldatetime smallint smallmoney sql_variant text time timestamp tinyint uniqueidentifier varbinary varchar xml".split(" "));
 const 組込型 = new Set("bool byte sbyte short ushort int uint long ulong nint nuint float double decimal char string object void".split(" "));
 const 型宣言 = new Set(["class","record","struct","interface","enum","new","is","as","typeof"]);
-const SQL対象 = new Set(["from","join","update","into","table","view","merge","apply","references"]);
+const SQL対象 = new Map([
+    ["from","source"],["join","source"],["apply","source"],["update","source"],["merge","source"],
+    ["into","relation"],["table","relation"],["view","relation"],["references","relation"],
+    ["exec","function"],["execute","function"],["function","function"],["proc","function"],["procedure","function"]
+]);
 const 宣言名 = /\s+@?[\p{L}_][\p{L}\p{N}_]*\s*(?=[=;,(\){\[])/uy;
 const 空白 = /\s*/y;
 const 型引数付き呼出 = /<[^<>;{}()\n]{1,256}>\s*\(/uy;
@@ -218,15 +222,25 @@ function 次を読む(text, end) {
 // 同じ走査結果を通常欄の DOM と比較欄の装飾に供給する。位置はどちらも UTF-16。
 export function 色範囲(text, language, emit) {
     if (language === "sql" || language === "rel") return 問い合わせを読む(text, language === "sql", emit);
-    let previous = "", eventDeclaration = false, events;
+    let previous = "", eventDeclaration = false, eventEnd = 0, depth = 0, events;
     走査(text, (from, to, style) => {
+        if (eventDeclaration) {
+            // 型引数やタプルの途中のコンマはイベント名の区切りにしない。コメントの中身は読み飛ばす。
+            for (let i = eventEnd; i < from; i++) {
+                const c = text[i];
+                if (c === ";" || c === "{") { eventDeclaration = false; break; }
+                if (c === "<" || c === "(" || c === "[") depth++;
+                else if (depth && (c === ">" || c === ")" || c === "]")) depth--;
+            }
+            eventEnd = to;
+        }
         if (style === "comment" || style === "directive") { emit(from,to,style); return; }
         const word = text.slice(from,to);
-        if (style === "keyword" && word === "event") eventDeclaration = true;
+        if (style === "keyword" && word === "event") { eventDeclaration = true; eventEnd = to; depth = 0; }
         if (style === "identifier") {
             const next = 次を読む(text,to), before = 前の記号(text,from), member = before === ".";
-            if (before === ";" || before === "{") eventDeclaration = false;
-            if (eventDeclaration && (!next || ";{=,".includes(next) && before !== "<")) {
+            if (eventDeclaration && (depth || next === "<")) style = "type";
+            else if (eventDeclaration && (!next || ";{=,".includes(next))) {
                 (events ??= new Set()).add(word);
                 eventDeclaration = next === ",";
                 style = "event";
@@ -256,7 +270,7 @@ function 引用の末尾(text, i, close, sql) {
 
 function 問い合わせを読む(text, sql, emit) {
     const identifier = sql ? SQL識別子 : REL識別子, number = sql ? SQL数値 : 数値;
-    let previous = "", relation = false, lineStart = true, definition = false;
+    let previous = "", target = "", lineStart = true, definition = false;
     for (let i = 0; i < text.length;) {
         const start = i, c = text[i], n = text[i+1];
         if (/\s/.test(c)) {
@@ -291,7 +305,7 @@ function 問い合わせを読む(text, sql, emit) {
         if (quoted) i = 引用の末尾(text,i+1,c === "[" ? "]" : c,sql);
         else if (identifier.test(text)) i = identifier.lastIndex;
         else {
-            if (c !== ".") relation = !sql && definition && c === "=";
+            if (c !== ".") target = !sql && definition && c === "=" ? "=" : "";
             if (c === "|" || c === "=") definition = false;
             previous = c; i++; continue;
         }
@@ -302,13 +316,18 @@ function 問い合わせを読む(text, sql, emit) {
         else if (sql && next === "(" && SQL関数.has(word)) style = "function";
         else if (previous !== "." && (sql ? SQL予約語 : REL予約語).has(word)) style = "keyword";
         else if (previous !== "." && !quoted && (sql ? SQL型 : REL型).has(word)) style = "type";
-        else if (next === "(" || (sql && ["exec","execute","function","proc","procedure"].includes(previous))) style = "function";
-        else if (relation || next === "." || (!sql && first && (next !== "=" || start === 0 || text[start-1] === "\n"))) style = "relation";
+        else if (target === "relation") style = "relation";
+        else if (next === "(" || (next !== "." && target === "function")) style = "function";
+        else if (target || next === "." || (!sql && first && (next !== "=" || start === 0 || text[start-1] === "\n"))) style = "relation";
         else if (previous === ".") style = "member";
         else style = "variable";
         emit(start,i,style);
         if (!sql && first) definition = style === "relation" || style === "function";
-        relation = sql ? SQL対象.has(word) || (relation && next === ".") : REL対象.has(word);
+        // dbo.名前 の末尾まで、表や手続きを指定したキーワードを引き継ぐ。
+        if (!sql || next !== ".") {
+            target = "";
+            if (style === "keyword") target = sql ? SQL対象.get(word) : REL対象.has(word) ? "source" : "";
+        }
         previous = word;
     }
 }

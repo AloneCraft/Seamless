@@ -79,6 +79,20 @@ test("T-SQL のパラメーター、識別子、関数、エスケープと入�
     for(const item of ["keyword:SeLeCt","variable:@値","function:COALESCE","function:SUM","member:[金]]額]","string:N'it''s -- 1'","relation:注文","comment:/* 中 /* 1 */ 2 */","comment:-- 最後"])assert.ok(items.some(x=>x.style+":"+x.text===item),item);
 });
 
+test("イベントの型引数をイベント名として記憶しない",()=>{
+    const items=色付け("event Action<A, B, C> 完了, 中止; B 値; 完了?.Invoke(); 中止?.Invoke();");
+    assert.deepEqual(items.filter(x=>x.style==="event").map(x=>x.text),["完了","中止","完了","中止"]);
+    assert.equal(items.find(x=>x.text==="Action").style,"type");
+    assert.equal(items.filter(x=>x.text==="B").at(-1).style,"type");
+});
+
+test("SQL の修飾名は末尾で表・手続き・表値関数を区別する",()=>{
+    const source="CREATE TABLE dbo.注文(Id int); INSERT INTO [注文](Id) VALUES(1); EXEC dbo.[集計] @x; SELECT * FROM dbo.一覧(@x);";
+    const items=色付け(source,"sql");
+    assert.deepEqual(items.filter(x=>x.style==="function").map(x=>x.text),["[集計]","一覧"]);
+    assert.deepEqual(items.filter(x=>x.style==="relation").map(x=>x.text),["dbo","注文","[注文]","dbo","dbo"]);
+});
+
 test("隣り合う補間や空の書式でも比較欄に空の装飾を渡さない",()=>{
     for (const source of ['$"{x}{y}"', '$"{x:}"', '$"{x}{']) {
         let end=0;
