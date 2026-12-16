@@ -164,12 +164,18 @@
     [CascadingParameter]private クエリ検証記録? 文書の検証記録{get;set;}
     private クエリ検証記録? 単独の検証記録;
     private クエリ検証記録 検証記録=>this.文書の検証記録??(this.単独の検証記録??=new());
-    private AdHocQueryRequest 検証要求()=>new(this.DB名,this.公開版,this.本文,true){Draft=this.下書き,IsRelational=this.RELか};
+    private AdHocQueryRequest 検証要求(){
+        if(this.前回.要求 is{} 前&&前.Database==this.DB名&&前.ExpectedVersion==this.公開版&&
+            前.Code==this.本文&&前.Draft==this.下書き&&前.IsRelational==this.RELか){return 前;}
+        return new(this.DB名,this.公開版,this.本文,true){Draft=this.下書き,IsRelational=this.RELか};
+    }
     private bool 実行可能か=>this.表示中か&&(this.下書き is not null||!this.下書きありか&&this.公開版>0);
+    private StageReplayTarget? 再生対象;
     private StageReplayTarget? 再生の保存対象{
         get{
             if(!this.実行可能か||this.定義 is null||string.IsNullOrWhiteSpace(this.本文)){return null;}
-            return new(this.DB名,this.定義.Id,this.公開版,SourceHash:StageReplayTarget.HashSource(this.本文),DraftBundleHash:this.下書き?.BundleHash);
+            if(this.再生対象 is{} 前&&前.DefinitionId==this.定義.Id){return 前;}
+            return this.再生対象=new(this.DB名,this.定義.Id,this.公開版,SourceHash:StageReplayTarget.HashSource(this.本文),DraftBundleHash:this.下書き?.BundleHash);
         }
     }
     private string 版表示=>this.下書きありか
@@ -197,6 +203,7 @@
         this.比較の結果出力をサンプル表示か=false;
     }
     private void 入力変更を反映(){
+        this.再生対象=null;
         this.取消時();
         this.実行結果をクリア();
         this.計画=null;

@@ -527,6 +527,33 @@ public sealed class MenuChangeReview{
         Assert.Null(cache.送信済み(code));
     }
 
+    [Fact]
+    public async Task ReplayTargetFollowsQueryTextVersionAndDefinition(){
+        var operations=DispatchProxy.Create<IManagementOperations,QueryValidationOperations>();
+        using var services=PublishedMetadataDocuments.RenderServices(operations);
+        await using var renderer=new HtmlRenderer(services,services.GetRequiredService<ILoggerFactory>());
+        await renderer.Dispatcher.InvokeAsync(async()=>{
+            QueryProbe? tab=null;
+            await renderer.RenderComponentAsync<QueryProbe>(ParameterView.FromDictionary(new Dictionary<string,object?>{
+                ["Capture"]=(Action<QueryProbe>)(value=>tab=value),["DB名"]="ReviewDb",["公開版"]=1L,
+                ["定義"]=Designer.Empty("first","ReviewDb"),["本文"]="1+",["表示中か"]=true
+            }));
+            var target=typeof(CSharpクエリ).GetProperty("再生の保存対象",BindingFlags.NonPublic|BindingFlags.Instance)!;
+            StageReplayTarget Read()=>Assert.IsType<StageReplayTarget>(target.GetValue(tab));
+            var first=Read();
+            await tab!.ChangeViewAsync(false,1);
+            Assert.Null(target.GetValue(tab));
+            await tab.ChangeViewAsync(true,1);
+            Assert.Equal(first,Read());
+            await tab.ChangeViewAsync(true,1,"2+");
+            Assert.Equal(first with{SourceHash=StageReplayTarget.HashSource("2+")},Read());
+            await tab.ChangeViewAsync(true,2);
+            Assert.Equal(2,Read().PublishedVersion);
+            await tab.SetParametersAsync(ParameterView.FromDictionary(new Dictionary<string,object?>{{"定義",Designer.Empty("second","ReviewDb")}}));
+            Assert.Equal("second",Read().DefinitionId);
+        });
+    }
+
     [Theory][InlineData(false)][InlineData(true)]
     public async Task LeavingQueryBeforeAutomaticValidationDefersTheRequestUntilReturn(bool relational){
         var operations=DispatchProxy.Create<IManagementOperations,QueryValidationOperations>();
