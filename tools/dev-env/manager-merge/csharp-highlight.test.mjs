@@ -64,7 +64,7 @@ test("実際のビューの本文でも、つなぐと戻り、定義した分�
 test("C# の宣言・イベント参照・呼び出し・引数と変数",()=>{
     const source="class 画面 { event Action 更新; void 描画(int 件数){ var local = 件数; 更新?.Invoke(); this.描画(local); } }";
     const tokens=色付け(source).filter(x=>x.style).map(x=>x.style+":"+x.text);
-    for(const item of ["type:画面","event:更新","function:描画","variable:件数","variable:local","keyword:var"])assert.ok(tokens.includes(item),item);
+    for(const item of ["type:画面","type:Action","event:更新","function:描画","variable:件数","variable:local","keyword:var"])assert.ok(tokens.includes(item),item);
     assert.equal(tokens.filter(x=>x==="event:更新").length,2);
 });
 test("REL の予約語、引用した列名、関数と集約を分ける",()=>{
@@ -113,5 +113,17 @@ test("深く入れ子になった補間と入力途中の補間のどちらで�
         assert.equal(parts.map(x=>x.text).join(""),source);
         assert.ok(parts.some(x=>x.style==="variable" && x.text==="変数"));
         if(source!==start) assert.equal(parts.at(-1).style,"number");
+    }
+});
+
+test("コメントを挟んでもイベント名・手続き名・関数名を見失わない",()=>{
+    for(const [language,source,expected] of [
+        ["cs","event Action 完了 /*通知*/; 完了?.Invoke //発火\n ();",["type:Action","event:完了","event:完了","function:Invoke"]],
+        ["sql","EXEC dbo /*a /*b*/ c*/ .実行 @x; SELECT COUNT --全件\n (*) FROM 表",["relation:dbo","function:実行","function:COUNT","relation:表"]],
+        ["rel","注文 | extend 金額 = ABS /*絶対値*/ (額)",["relation:注文","function:ABS"]]
+    ]){
+        const parts=色付け(source,language);
+        assert.equal(parts.map(x=>x.text).join(""),source);
+        assert.deepEqual(parts.filter(x=>["type","event","function","relation"].includes(x.style)).map(x=>x.style+":"+x.text),expected,language);
     }
 });

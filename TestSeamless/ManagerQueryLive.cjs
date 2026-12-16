@@ -766,6 +766,23 @@ let browser,page,second;
             await page.getByRole('tab',{name:language+'クエリ',exact:true,selected:true}).waitFor();
             const editor=page.locator('section[data-query-run-scope]:visible .コード操作枠 textarea');
             await editor.focus();
+            if(!process.argv[4]){
+                const [sample,expected]={
+                    SQL:['SELECT COUNT /*全件*/ (@値) FROM 注文',{keyword:'SELECT',function:'COUNT',variable:'@値',relation:'注文',comment:'/*全件*/'}],
+                    'C#':['event Action 完了 /*通知*/; void 処理(int 値) {}',{keyword:'event',type:'Action',event:'完了',function:'処理',variable:'値',comment:'/*通知*/'}],
+                    REL:['注文 | extend 金額 = ABS /*絶対値*/ (額)',{relation:'注文',keyword:'extend',variable:'金額',function:'ABS',comment:'/*絶対値*/'}]
+                }[language];
+                await editor.fill(sample);
+                const colors=new Set();
+                for(const [category,word] of Object.entries(expected)){
+                    const token=page.locator('section[data-query-run-scope]:visible .コード色表示 .'+category).filter({hasText:word}).first();
+                    await token.waitFor({state:'attached'});
+                    assert.equal(await token.textContent(),word);
+                    colors.add(await token.evaluate(el=>getComputedStyle(el).color));
+                }
+                assert.equal(colors.size,Object.keys(expected).length,language);
+                console.log(language,'distinct syntax colors',colors.size);
+            }
             // 変換中に別の欄へ移り終了通知が欠けても、次の入力から補完・実行できる。
             await editor.dispatchEvent('compositionstart');
             await tab.focus();

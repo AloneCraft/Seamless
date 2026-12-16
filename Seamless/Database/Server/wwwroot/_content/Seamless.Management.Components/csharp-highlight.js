@@ -86,8 +86,7 @@ function 走査(本文, 出す, クエリあり) {
             i = 行末; continue;
         }
         if (c === '/' && 次 === '*') {
-            const 閉じ = 本文.indexOf('*/', i + 2);
-            const 末 = 閉じ < 0 || 閉じ + 2 > 終わり ? 終わり : 閉じ + 2;
+            const 末 = コメントの末尾(本文,i,false);
             出す(i, 末, 'comment');
             i = 末; continue;
         }
@@ -212,11 +211,34 @@ const 型引数付き呼出 = /<[^<>;{}()\n]{1,256}>\s*\(/uy;
 const SQL識別子 = /(?:@@?|##?)?[\p{L}\p{Nl}_][\p{L}\p{N}\p{M}_@$#]*/uy;
 const SQL数値 = /0[xX][\da-fA-F]*|(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?/y;
 const REL識別子 = /@?[\p{L}\p{Nl}_][\p{L}\p{N}\p{M}_]*/uy;
-function 次を読む(text, end) {
-    空白.lastIndex = end;
-    空白.test(text);
-    const point = text.codePointAt(空白.lastIndex);
-    return point === undefined ? "" : String.fromCodePoint(point);
+function コメントの末尾(text, i, sql) {
+    const c = text[i], n = text[i+1];
+    if (sql ? c === "-" && n === "-" : c === "/" && n === "/") return 行の終わり(text,i,text.length);
+    if (c !== "/" || n !== "*") return i;
+    if (!sql) {
+        const close = text.indexOf("*/",i+2);
+        return close < 0 ? text.length : close+2;
+    }
+    let depth = 1;
+    i += 2;
+    while (depth && i < text.length) {
+        if (text[i] === "/" && text[i+1] === "*") { depth++; i += 2; }
+        else if (text[i] === "*" && text[i+1] === "/") { depth--; i += 2; }
+        else i++;
+    }
+    return i;
+}
+
+function 次を読む(text, end, sql = false) {
+    for (;;) {
+        空白.lastIndex = end;
+        空白.test(text);
+        const i = 空白.lastIndex;
+        end = コメントの末尾(text,i,sql);
+        if (end !== i) continue;
+        const point = text.codePointAt(i);
+        return point === undefined ? "" : String.fromCodePoint(point);
+    }
 }
 
 // 同じ走査結果を通常欄の DOM と比較欄の装飾に供給する。位置はどちらも UTF-16。
@@ -239,7 +261,7 @@ export function 色範囲(text, language, emit) {
         if (style === "keyword" && word === "event") { eventDeclaration = true; eventEnd = to; depth = 0; }
         if (style === "identifier") {
             const next = 次を読む(text,to), before = 前の記号(text,from), member = before === ".";
-            if (eventDeclaration && (depth || next === "<")) style = "type";
+            if (eventDeclaration && (depth || next === "<" || next === "?" || /[\p{L}_@]/u.test(next))) style = "type";
             else if (eventDeclaration && (!next || ";{=,".includes(next))) {
                 (events ??= new Set()).add(word);
                 eventDeclaration = next === ",";
@@ -277,20 +299,8 @@ function 問い合わせを読む(text, sql, emit) {
             if (c === "\n") { lineStart = true; definition = false; }
             i++; continue;
         }
-        if (sql ? c === "-" && n === "-" : c === "/" && n === "/") {
-            i = 行の終わり(text,i,text.length);
-            emit(start,i,"comment"); continue;
-        }
-        if (c === "/" && n === "*") {
-            let depth = 1;
-            i += 2;
-            while (depth && i < text.length) {
-                if (sql && text[i] === "/" && text[i+1] === "*") { depth++; i += 2; }
-                else if (text[i] === "*" && text[i+1] === "/") { depth--; i += 2; }
-                else i++;
-            }
-            emit(start,i,"comment"); continue;
-        }
+        i = コメントの末尾(text,i,sql);
+        if (i !== start) { emit(start,i,"comment"); continue; }
         const first = lineStart;
         lineStart = false;
         const national = sql && (c === "n" || c === "N") && n === "'";
@@ -310,7 +320,7 @@ function 問い合わせを読む(text, sql, emit) {
             previous = c; i++; continue;
         }
         const word = quoted ? "" : sql ? text.slice(start,i).toLowerCase() : text.slice(start,i);
-        const next = 次を読む(text,i);
+        const next = 次を読む(text,i,sql);
         let style;
         if (word[0] === "@") style = "variable";
         else if (sql && word[0] === "#") style = "relation";
