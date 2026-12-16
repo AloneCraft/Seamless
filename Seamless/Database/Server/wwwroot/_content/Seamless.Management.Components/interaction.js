@@ -1383,7 +1383,7 @@ function 処理通知を浮かせる(通知, ペイン, 上部) {
     } };
 }
 
-const クエリ本文の同期 = new WeakMap();
+const コード本文の同期 = new WeakMap();
 export function 初期化(根, 参照) {
     const IME = IME入力を保護(根);
     const ツリー = ツリーを初期化(根, IME);
@@ -1419,24 +1419,28 @@ export function 初期化(根, 参照) {
         const キーか = イベント.type === 'keydown';
         if (キーか && (イベント.key !== 'Enter' || !イベント.ctrlKey || イベント.altKey || イベント.shiftKey || イベント.metaKey)) return;
         const 対象 = イベント.target;
-        const 押下 = キーか ? null : 対象.closest('[data-query-run],[data-query-sync]');
+        const 押下 = キーか ? null : 対象.closest('[data-query-run],[data-query-sync],[data-source-sync]');
         if (!キーか && (!押下 || 押下 === 同期後のボタン)) return;
-        const 範囲 = 対象.closest('[data-query-run-scope]');
+        const ソース操作 = 押下?.hasAttribute('data-source-sync');
+        const 範囲 = 対象.closest(ソース操作 ? '.ソース領域' : '[data-query-run-scope]');
         if (!範囲) return;
         const 実行 = 押下 ?? 範囲.querySelector('[data-query-run]');
         if (!実行 || キーか && IME.変換中か(イベント)) return;
-        if (範囲.dataset.queryRunScope !== 'editor') {
+        if (!ソース操作 && 範囲.dataset.queryRunScope !== 'editor') {
             if (!キーか || 対象 !== 範囲 && 対象 !== 実行 && !対象.closest('.引数入力')) return;
             イベント.preventDefault();
             イベント.stopPropagation();
             if (!イベント.repeat && 実行.getClientRects().length) 実行.click();
             return;
         }
-        const 本文 = 範囲.querySelector(':scope > .コード操作枠 textarea');
+        const 入力欄 = ソース操作 ? '.プロジェクトコード枠 textarea' : ':scope > .コード操作枠 textarea';
+        const 本文 = 範囲.querySelector(入力欄);
+        // 初めて開くときや参照専用のソリューションには送信する本文がない。
+        if (ソース操作 && (!本文 || 本文.readOnly)) return;
         if (キーか && 対象 !== 本文 && 対象 !== 実行) return;
         イベント.preventDefault();
         イベント.stopPropagation();
-        const 同期 = クエリ本文の同期.get(本文);
+        const 同期 = コード本文の同期.get(本文);
         if (!同期 || イベント.repeat || 本文.readOnly || !実行.getClientRects().length) return;
         const 起点 = document.activeElement;
         const 前回 = 同期中.get(範囲);
@@ -1453,7 +1457,8 @@ export function 初期化(根, 参照) {
         起点.addEventListener('blur', 取消, 追跡);
         本文.addEventListener('input', 取消, 追跡);
         本文.addEventListener('compositionstart', 取消, 追跡);
-        監視.observe(範囲, {attributeFilter:['data-query-context','hidden']});
+        監視.observe(範囲, {attributeFilter:['data-query-context','data-source-document','data-source-file','hidden']});
+        if (ソース操作) 監視.observe(実行, {attributeFilter:['title','disabled']});
         for (let 親 = 範囲.parentElement; 親; 親 = 親.parentElement) {
             監視.observe(親, {attributeFilter:['hidden']});
             if (親 === 根) break;
@@ -1461,12 +1466,13 @@ export function 初期化(根, 参照) {
         try {
             if (await 同期() === false) return;
             if (要求.signal.aborted || 監視.takeRecords().length || !根.contains(範囲) ||
-                クエリ本文の同期.get(本文) !== 同期 || 本文.value !== 値 || 本文.readOnly ||
+                範囲.querySelector(入力欄) !== 本文 || コード本文の同期.get(本文) !== 同期 ||
+                本文.value !== 値 || 本文.readOnly ||
                 !範囲.contains(実行) || !実行.getClientRects().length || 実行.disabled) return;
             同期後のボタン = 実行;
             実行.click();
         } catch (error) {
-            console.error('実行前にクエリ本文を同期できませんでした。', error);
+            console.error('操作前にコード本文を同期できませんでした。', error);
         } finally {
             同期後のボタン = null;
             要求.abort();
@@ -1952,7 +1958,7 @@ export function コード表示を初期化(根, 入力, 色, 番号, 参照, SQ
     入力.addEventListener('beforeinput', 入力前, true);
     入力.addEventListener('input', 入力を検査, true);
     入力.addEventListener('input', ブラウザー入力);
-    クエリ本文の同期.set(入力, 同期を送る);
+    コード本文の同期.set(入力, 同期を送る);
     入力.addEventListener('blur', 同期を送る);
     for (const 種類 of ['focus', 'blur', 'select', 'selectionchange', 'pointerup', 'keyup']) 入力.addEventListener(種類, 選択変更);
     const ホイールを解除 = コードのホイール操作(根, () => [入力, 入力]);
@@ -1983,7 +1989,7 @@ export function コード表示を初期化(根, 入力, 色, 番号, 参照, SQ
         入力.removeEventListener('beforeinput', 入力前, true);
         入力.removeEventListener('input', 入力を検査, true);
         入力.removeEventListener('input', ブラウザー入力);
-        クエリ本文の同期.delete(入力);
+        コード本文の同期.delete(入力);
         入力.removeEventListener('blur', 同期を送る);
         IME.dispose();
         行番号欄.removeEventListener('pointerdown', 行を押す);

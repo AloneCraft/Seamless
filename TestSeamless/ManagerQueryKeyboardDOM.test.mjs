@@ -500,3 +500,63 @@ for(const scenario of ['retry','blur','escape','late-cancel']){
         assert.equal(await alert.count(),0);
     }));
 }
+
+test('開発ソースは入力の受領後にだけ移動し、再編集・同じ名前への戻り・受領拒否で古い移動を破棄する',async()=>{
+    const page=await newPage();
+    try{
+        await loadEditorPage(page);
+        await page.setContent(`<main><section class="ソース領域" data-source-document="A" data-source-file="a.cs">
+            <button data-source-sync title="b.cs"><span>b.cs</span></button>
+            <div class="プロジェクトコード枠"><div><pre id="numbers"></pre></div><pre id="color"><code></code></pre><textarea></textarea></div>
+        </section></main>`);
+        await page.evaluate(async()=>{
+            const interaction=await import('/interaction.js');
+            const input=document.querySelector('textarea');
+            const button=document.querySelector('button');
+            window.moves=[];
+            const receiver={invokeMethodAsync(method,value){
+                if(method!=='入力を同期Async')return Promise.resolve();
+                return new Promise(resolve=>{window.complete=ok=>{if(ok)window.saved=value;resolve(ok);};});
+            }};
+            interaction.初期化(document.querySelector('main'),receiver);
+            interaction.コード表示を初期化(input.parentElement,input,document.querySelector('#color'),document.querySelector('#numbers'),receiver);
+            button.onclick=()=>window.moves.push(window.saved);
+        });
+        const input=page.locator('textarea');
+        const move=page.locator('button span');
+        const finish=ok=>page.evaluate(async ok=>{window.complete(ok);await Promise.resolve();return window.moves.splice(0);},ok);
+        await input.fill('確定');
+        await move.click();
+        assert.deepEqual(await page.evaluate(()=>window.moves),[]);
+        assert.deepEqual(await finish(true),['確定']);
+        await input.fill('拒否');
+        await move.click();
+        assert.deepEqual(await finish(false),[]);
+        await move.click();
+        await page.evaluate(()=>{const s=document.querySelector('section');s.dataset.sourceFile='c.cs';s.dataset.sourceFile='a.cs';});
+        assert.deepEqual(await finish(true),[]);
+        await input.fill('次');
+        await move.click();
+        await input.fill('追加入力');
+        assert.deepEqual(await finish(true),[]);
+        await move.click();
+        assert.deepEqual(await finish(true),['追加入力']);
+        await input.fill('変換前');
+        await input.dispatchEvent('compositionstart');
+        await move.click();
+        assert.deepEqual(await page.evaluate(()=>window.moves),[]);
+        await input.dispatchEvent('compositionend');
+        await move.click();
+        await page.locator('button').evaluate(button=>button.title='別の宣言');
+        assert.deepEqual(await finish(true),[]);
+        await move.click();
+        assert.deepEqual(await page.evaluate(()=>window.moves.splice(0)),['変換前']);
+        await input.fill('交換前');
+        await move.click();
+        await input.evaluate(el=>el.replaceWith(el.cloneNode()));
+        assert.deepEqual(await finish(true),[]);
+        await input.evaluate(el=>el.readOnly=true);
+        await move.click();
+        assert.deepEqual(await page.evaluate(()=>window.moves),['交換前']);
+    }finally{await page.close();}
+});

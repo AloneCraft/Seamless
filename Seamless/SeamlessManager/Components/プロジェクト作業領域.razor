@@ -1,7 +1,7 @@
 @implements IAsyncDisposable
 @inject IManagementOperations 管理操作
 @inject IJSRuntime スクリプト
-<section class="ソース領域" hidden="@(!表示中か)" aria-label="@表示文言.取得("開発ソース")">
+<section class="ソース領域" data-source-document="@現在?.情報.Id" data-source-file="@現在?.ファイル" hidden="@(!表示中か)" aria-label="@表示文言.取得("開発ソース")">
     <header class="ソース見出し"><div><h1>@表示文言.取得(ソリューション参照か?"ソリューション":"開発ソース")</h1>@if(!ソリューション参照か){<p>@(表示文言.取得("サーバー側のプロジェクトを、IDEと同じファイルで編集します。"))</p>}</div><button class="控えめボタン" data-ui-sound="close" @onclick="閉じる時"><操作アイコン 種類="DBへ戻る"/>@(表示文言.取得("DBへ戻る"))</button></header>
     <form class="場所入力" @onsubmit="場所を開く時Async" @onsubmit:preventDefault>
         <label>@(表示文言.取得("ソリューション・フォルダー・プロジェクト"))<input aria-label="@表示文言.取得("サーバー側のソースパス")" placeholder="@表示文言.取得(".slnx / .sln / フォルダー / .csproj")" @bind="場所" @bind:event="oninput"/></label>
@@ -33,7 +33,7 @@
     <div class="ソース構成">
         <aside class="ソース一覧" aria-label="@表示文言.取得("プロジェクトと名前空間")">
             <h2>@(表示文言.取得("プロジェクト"))</h2>
-            @foreach(var プロジェクト in プロジェクト一覧){<button class="ソース選択" disabled="@処理中か" data-選択中="@((現在?.情報.ProjectPath==プロジェクト).ToString().ToLowerInvariant())" title="@プロジェクト" data-ui-sound="open" @onclick="()=>プロジェクトを開く時Async(プロジェクト)"><操作アイコン 種類="文書"/> @System.IO.Path.GetFileNameWithoutExtension(プロジェクト)</button>}
+            @foreach(var プロジェクト in プロジェクト一覧){<button class="ソース選択" disabled="@処理中か" data-選択中="@((現在?.情報.ProjectPath==プロジェクト).ToString().ToLowerInvariant())" title="@プロジェクト" data-ui-sound="open" data-source-sync @onclick="()=>プロジェクトを開く時Async(プロジェクト)"><操作アイコン 種類="文書"/> @System.IO.Path.GetFileNameWithoutExtension(プロジェクト)</button>}
             @if(ターゲット待ち is{} 待ち){<label class="ターゲット入力">@(表示文言.取得("ターゲット"))<select aria-label="@表示文言.取得("プロジェクトのターゲット")" @onchange="ターゲット変更時Async"><option value="">@(表示文言.取得("選択してください"))</option>@foreach(var 候補 in 待ち.TargetFrameworks){<option value="@候補">@候補</option>}</select></label>}
             @if(現在 is{} 文書){
                 <h2>@(表示文言.取得("名前空間"))</h2>
@@ -43,11 +43,11 @@
                     <h2>@表示文言.取得(宣言分類表示(分類.Key))</h2>
                     @foreach(var 組 in 分類.GroupBy(対象=>対象.Schema)){
                         @if(組.Key.Length>0){<div class="宣言スキーマ">@組.Key</div>}
-                        @foreach(var 対象 in 組){<button class="ソース選択 宣言選択" data-選択中="@((文書.選択型==対象.Type).ToString().ToLowerInvariant())" title="@(対象.Type+" · "+対象.File)" data-ui-sound="select" @onclick="()=>宣言を選ぶ時(文書,対象)"><操作アイコン 種類="型"/> @対象.Name <small>@表示文言.取得("{0} 列",対象.Columns.Length)</small></button>}
+                        @foreach(var 対象 in 組){<button class="ソース選択 宣言選択" data-選択中="@((文書.選択型==対象.Type).ToString().ToLowerInvariant())" title="@(対象.Type+" · "+対象.File)" data-ui-sound="select" data-source-sync @onclick="()=>宣言を選ぶ時(文書,対象)"><操作アイコン 種類="型"/> @対象.Name <small>@表示文言.取得("{0} 列",対象.Columns.Length)</small></button>}
                     }
                 }
                 <h2>@(表示文言.取得("ソース"))</h2>
-                @foreach(var ファイル in 文書.現在.Files){<button class="ソース選択 ソースファイル" data-選択中="@((文書.ファイル==ファイル.Path).ToString().ToLowerInvariant())" title="@ファイル.Path" data-ui-sound="select" @onclick="()=>ファイルを選ぶ時(文書,ファイル.Path)"><操作アイコン 種類="ソース"/> @ファイル.Path</button>}
+                @foreach(var ファイル in 文書.現在.Files){<button class="ソース選択 ソースファイル" data-選択中="@((文書.ファイル==ファイル.Path).ToString().ToLowerInvariant())" title="@ファイル.Path" data-ui-sound="select" data-source-sync @onclick="()=>ファイルを選ぶ時(文書,ファイル.Path)"><操作アイコン 種類="ソース"/> @ファイル.Path</button>}
             }
         </aside>
         <div class="ソース編集面">
@@ -59,7 +59,7 @@
                     </div>
                 }
                 @if(下書き反映可能か&&編集文書.情報.Database is{} DB){
-                    <div class="ソース操作" aria-label="@表示文言.取得("作成元DBの下書き")"><div><strong>@DB.Name</strong><small>@表示文言.取得("同期基準 v{0} · 保管記録 r{1}",DB.BaseVersion,DB.DraftRevision)</small></div><button class="主要ボタン" disabled="@処理中か" title="@表示文言.取得("同期したファイルをDBの個人下書きへ反映")" data-ui-sound="pending" @onclick="()=>DB下書きへ反映時Async(編集文書)"><操作アイコン 種類="DB下書きへ反映"/>@(表示文言.取得("DB下書きへ反映"))</button></div>
+                    <div class="ソース操作" aria-label="@表示文言.取得("作成元DBの下書き")"><div><strong>@DB.Name</strong><small>@表示文言.取得("同期基準 v{0} · 保管記録 r{1}",DB.BaseVersion,DB.DraftRevision)</small></div><button class="主要ボタン" disabled="@処理中か" title="@表示文言.取得("同期したファイルをDBの個人下書きへ反映")" data-ui-sound="pending" data-source-sync @onclick="()=>DB下書きへ反映時Async(編集文書)"><操作アイコン 種類="DB下書きへ反映"/>@(表示文言.取得("DB下書きへ反映"))</button></div>
                     @if(編集文書.下書き案内 is{} 結果){<p class="状態通知" role="status" data-エラー="@編集文書.下書きエラーか.ToString().ToLowerInvariant()">@結果</p>}
                     @if(DevelopmentSolution.RootFor(編集文書.情報.ProjectPath) is not null){
                         <公開データ取込 @key="編集文書.情報.Id" 対象="編集文書.情報" 無効か="処理中か"/>
@@ -80,7 +80,7 @@
                         }else{
                             <p class="小案内">@(表示文言.取得("DB下書きへ反映後、IDEでビルドしたDLLのサーバー上の絶対パスを指定します。"))</p>
                         }
-                        <div class="成果物入力"><input aria-label="@表示文言.取得("ビルド済みDLLのパス")" placeholder="@表示文言.取得("サーバー上のDLLの絶対パス")" @bind="編集文書.成果物パス" @bind:event="oninput" @bind:after="()=>{編集文書.成果物=null;編集文書.成果物案内=null;編集文書.成果物エラーか=false;}" disabled="@処理中か"/><button type="button" class="控えめボタン" disabled="@(処理中か||string.IsNullOrWhiteSpace(編集文書.成果物パス))" data-ui-sound="pending" @onclick="()=>成果物検査時Async(編集文書)"><操作アイコン 種類="検査"/>@(表示文言.取得("検査"))</button></div>
+                        <div class="成果物入力"><input aria-label="@表示文言.取得("ビルド済みDLLのパス")" placeholder="@表示文言.取得("サーバー上のDLLの絶対パス")" @bind="編集文書.成果物パス" @bind:event="oninput" @bind:after="()=>{編集文書.成果物=null;編集文書.成果物案内=null;編集文書.成果物エラーか=false;}" disabled="@処理中か"/><button type="button" class="控えめボタン" disabled="@(処理中か||string.IsNullOrWhiteSpace(編集文書.成果物パス))" data-ui-sound="pending" data-source-sync @onclick="()=>成果物検査時Async(編集文書)"><操作アイコン 種類="検査"/>@(表示文言.取得("検査"))</button></div>
                         @if(編集文書.成果物案内 is{} 案内){<p class="状態通知" role="status" data-エラー="@編集文書.成果物エラーか.ToString().ToLowerInvariant()">@案内</p>}
                         @if(編集文書.成果物 is{} 成果物){
                             @if(成果物.SourceHash==編集文書.現在.Hash()){
@@ -97,7 +97,7 @@
                                         else{<ul>@foreach(var 差分 in 編集文書.構成差分){<li>@差分</li>}</ul>}
                                     }
                                 }
-                                @if(成果物取込可能か&&公開構成か(編集文書)){<button type="button" class="控えめボタン" disabled="@処理中か" data-ui-sound="pending" @onclick="()=>成果物取込時Async(編集文書)"><操作アイコン 種類="この成果物を取り込む"/>@(表示文言.取得("この成果物を取り込む"))</button>}
+                                @if(成果物取込可能か&&公開構成か(編集文書)){<button type="button" class="控えめボタン" disabled="@処理中か" data-ui-sound="pending" data-source-sync @onclick="()=>成果物取込時Async(編集文書)"><操作アイコン 種類="この成果物を取り込む"/>@(表示文言.取得("この成果物を取り込む"))</button>}
                             }else{<p class="小案内">@(表示文言.取得("検査後にソースが変更されています。下書き反映とビルド後に再検査してください。"))</p>}
                         }
                     </details>
@@ -113,13 +113,13 @@
                             </select>
                         </label>
                     }
-                    @if(ソリューション参照か){<button class="控えめボタン" disabled="@処理中か" data-ui-sound="pending" @onclick="()=>再評価時Async(編集文書)"><操作アイコン 種類="更新"/>@(表示文言.取得("再読み込み"))</button>}
-                    else{if(編集文書.同期停止か){<button class="控えめボタン" disabled="@処理中か" data-ui-sound="pending" @onclick="()=>再評価時Async(編集文書)"><操作アイコン 種類="プロジェクトを再評価"/>@(表示文言.取得("プロジェクトを再評価"))</button>}<button class="控えめボタン" disabled="@処理中か" data-ui-sound="pending" @onclick="()=>同期時Async(編集文書)"><操作アイコン 種類="同期"/>@(表示文言.取得("同期"))</button>}</div>
+                    @if(ソリューション参照か){<button class="控えめボタン" disabled="@処理中か" data-ui-sound="pending" data-source-sync @onclick="()=>再評価時Async(編集文書)"><操作アイコン 種類="更新"/>@(表示文言.取得("再読み込み"))</button>}
+                    else{if(編集文書.同期停止か){<button class="控えめボタン" disabled="@処理中か" data-ui-sound="pending" data-source-sync @onclick="()=>再評価時Async(編集文書)"><操作アイコン 種類="プロジェクトを再評価"/>@(表示文言.取得("プロジェクトを再評価"))</button>}<button class="控えめボタン" disabled="@処理中か" data-ui-sound="pending" data-source-sync @onclick="()=>同期時Async(編集文書)"><操作アイコン 種類="同期"/>@(表示文言.取得("同期"))</button>}</div>
                 @if(編集文書.情報.TypeCompletionDiagnostic is{} 型補完案内){<p class="小案内" role="status" aria-label="@表示文言.取得("型補完の状態")">@型補完案内</p>}
                 @if(編集文書.構造.Objects.FirstOrDefault(対象=>対象.Type==編集文書.選択型) is{} 選択宣言){
                     <div class="宣言概要" aria-label="@表示文言.取得("選択した宣言の列")"><strong>@選択宣言.Name</strong>@foreach(var 列 in 選択宣言.Columns){<span><b>@列.Name</b><code>@列.Type</code></span>}</div>
                 }
-                @if(競合解消可能か&&編集文書.競合ありか){<button class="控えめボタン" disabled="@処理中か" data-ui-sound="open" @onclick="()=>競合を確認時Async(編集文書)"><操作アイコン 種類="C#同期の競合を確認"/>@(表示文言.取得("C#同期の競合を確認"))</button>}
+                @if(競合解消可能か&&編集文書.競合ありか){<button class="控えめボタン" disabled="@処理中か" data-ui-sound="open" data-source-sync @onclick="()=>競合を確認時Async(編集文書)"><操作アイコン 種類="C#同期の競合を確認"/>@(表示文言.取得("C#同期の競合を確認"))</button>}
                 @if(編集文書.競合 is{Conflict:{} 比較} 詳細){<ソース競合表示 競合="比較" 追加入力か="詳細.AdditionalEditorChanges" 処理中か="処理中か" 取消時="()=>編集文書.競合=null" 保存時="解決=>競合を保存時Async(編集文書,比較,解決)"/>}
                 <コードエディター @ref="コード入力" 追加クラス="プロジェクトコード枠" 読み取り専用か="@(ソリューション参照か||構成変更中か||編集文書.競合?.Conflict is not null)" ラベル="プロジェクトのC#ソース" 値="@編集文書.現在.Files.FirstOrDefault(ファイル=>ファイル.Path==編集文書.ファイル)?.Text" 値変更時="値=>ソース入力時Async(編集文書,値)"/>
                 @if(!ソリューション参照か){<footer class="ソース保存案内">@(表示文言.取得("ファイル保存と稼働DBへの適用は別の操作です。IDEの未保存バッファは、IDEで保存後に同期します。"))</footer>}
