@@ -1,4 +1,5 @@
 import test from 'node:test';
+import { isDeepStrictEqual } from 'node:util';
 import assert from 'node:assert/strict';
 import { loadEditorPage, managerTestPages } from './ManagerEditorAssets.mjs';
 
@@ -184,6 +185,81 @@ test('ラジオボタンの取消は同じ組の元の選択を戻し、前の�
         assert.equal(await page.locator('#two').isChecked(), false);
         assert.equal(await page.locator('#a').inputValue(), 'edited');
     } finally { await page.close(); }
+});
+
+for(const key of ['Enter','Tab','ArrowDown','Control+Enter','＊']){
+    test(key+' で新規行を待つ間に操作を続けたら古い要求でフォーカスを動かさない',async()=>{
+        const page=await newPage();
+        try{
+            await loadEditorPage(page);
+            const failures=[];
+            const add=key==='Control+Enter'||key==='＊';
+            for(const action of key==='＊'?['待機','ほかのセル']:['待機','追加入力','ほかのセル','往復','変換開始','左移動','取消']){
+                await page.setContent(`<div class="結果グリッド領域"><table><tbody>
+                    <tr><td class="行操作列"></td><td><textarea id="other" class="セル入力"></textarea></td></tr>
+                    <tr data-grid-placeholder><td class="行操作列"><button data-grid-add>＊</button></td>
+                    <td><textarea id="source" class="セル入力"></textarea></td></tr>
+                </tbody></table></div>`);
+                await page.evaluate(async()=>{
+                    window.grid=(await import('/interaction.js')).編集グリッドを初期化(document.querySelector('table'),true);
+                });
+                const input=page.locator(add?'#other':'#source');
+                await input.fill('1');
+                if(key==='＊')await page.locator('[data-grid-add]').click();
+                else await input.press(key);
+                if(action==='追加入力')await page.keyboard.type('2');
+                if(action==='ほかのセル'||action==='往復')await page.locator(add?'#source':'#other').focus();
+                if(action==='往復')await input.focus();
+                if(action==='変換開始')await input.dispatchEvent('compositionstart');
+                if(action==='左移動')await input.press('ArrowLeft');
+                if(action==='取消')await input.press('Escape');
+                const before=await state(page);
+                await page.evaluate(add=>{
+                    const row=document.querySelector('[data-grid-placeholder]');
+                    const next=row.cloneNode(true);
+                    next.querySelector('textarea').id='new';
+                    next.querySelector('textarea').value='';
+                    if(!add){
+                        row.removeAttribute('data-grid-placeholder');
+                        row.setAttribute('data-grid-new','');
+                        row.after(next);
+                    }else{
+                        next.removeAttribute('data-grid-placeholder');
+                        next.setAttribute('data-grid-new','');
+                        row.before(next);
+                    }
+                },add);
+                const after=await state(page);
+                await page.evaluate(()=>window.grid.dispose());
+                if(action==='待機')assert.equal(after.id,'new');
+                else if(!isDeepStrictEqual(after,before))failures.push(action);
+            }
+            assert.deepEqual(failures,[]);
+        }finally{await page.close();}
+    });
+}
+
+test('新規行の別の列だけに値があれば、空の列からも次行の同じ列に進む',async()=>{
+    const page=await newPage();
+    try{
+        await loadEditorPage(page);
+        await page.setContent('<table><tbody><tr data-grid-placeholder><td><textarea class="セル入力"></textarea></td><td><textarea class="セル入力"></textarea></td></tr></tbody></table>');
+        await page.evaluate(async()=>{
+            window.grid=(await import('/interaction.js')).編集グリッドを初期化(document.querySelector('table'),true);
+        });
+        const fields=page.locator('textarea');
+        await fields.first().fill('1');
+        await fields.nth(1).press('Enter');
+        await page.evaluate(()=>{
+            const row=document.querySelector('tr');
+            const next=row.cloneNode(true);
+            next.querySelector('textarea').value='';
+            row.removeAttribute('data-grid-placeholder');
+            row.after(next);
+        });
+        assert.equal(await fields.nth(3).evaluate(el=>el===document.activeElement),true);
+        assert.equal(await fields.first().inputValue(),'1');
+    }finally{await page.close();}
 });
 
 async function clipboardGrid() {

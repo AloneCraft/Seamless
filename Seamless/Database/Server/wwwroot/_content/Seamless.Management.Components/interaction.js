@@ -495,11 +495,16 @@ export function 編集グリッドを初期化(根, データ入力か = false, 
     let 選択セル = null, 編集セル = null, 行位置 = 0, 列位置 = 0;
     const 開始値 = [];
     const 領域 = データ入力か ? 根.closest('.結果グリッド領域') : null;
-    let 追加前の最終行;
-    const 行追加 = () => { 追加前の最終行 = 根.querySelector('[data-grid-placeholder]')?.previousElementSibling ?? null; };
     const 移動選択入力 = new WeakSet(), IME = IME入力を保護(根);
     const 文字編集入力 = new WeakSet();
-    let 次行待ち = null;
+    // 行の追加自体は継続する。応答を待つ間に次の操作が始まったら移動だけを取り消す。
+    let 行移動待ち = null;
+    const 行移動を取り消す = () => { 行移動待ち = null; };
+    const 追加クリック = 引数 => {
+        if (!引数.target.closest('[data-grid-add]:enabled') || !根.contains(document.activeElement)) return;
+        const 追加前 = 根.querySelector('[data-grid-placeholder]')?.previousElementSibling ?? null;
+        行移動待ち = { 起点: document.activeElement, 追加前, 列: 0 };
+    };
     let 操作中の要素 = null;
     const 本体行 = 番号 => {
         const 行 = 根.rows[番号];
@@ -613,6 +618,7 @@ export function 編集グリッドを初期化(根, データ入力か = false, 
         }
     };
     const ポインター = 引数 => {
+        行移動を取り消す();
         if (引数.defaultPrevented) return;
         if (文字入力か(引数.target)) 移動選択入力.delete(引数.target);
         const セル = 対象セル(引数.target);
@@ -624,6 +630,7 @@ export function 編集グリッドを初期化(根, データ入力か = false, 
         } else if (!引数.target.closest('input,select,textarea,button,label')) 移動(セル);
     };
     const 離脱 = 引数 => {
+        行移動を取り消す();
         移動選択入力.delete(引数.target);
         文字編集入力.delete(引数.target);
         queueMicrotask(() => {
@@ -635,11 +642,17 @@ export function 編集グリッドを初期化(根, データ入力か = false, 
     // 最初の入力がサーバーで行に反映される前に移動キーを押したときは、追加の描画を待つ。
     const 次の新規行へ = (セル, 列) => {
         const 行 = セル.parentElement;
-        if (!データ入力か || !行.hasAttribute('data-grid-placeholder') || ![...行.querySelectorAll('.セル入力')].some(入力 => 入力.value.length)) return false;
-        次行待ち = { セル, 行, 列 };
+        if (!データ入力か || !行.hasAttribute('data-grid-placeholder')) return false;
+        const 起点 = document.activeElement;
+        if (!セル.contains(起点)) return false;
+        if (!起点.matches('.セル入力') || !起点.value.length) {
+            if (![...行.querySelectorAll('.セル入力')].some(入力 => 入力.value.length)) return false;
+        }
+        行移動待ち = { 起点, 入力行: 行, 列 };
         return true;
     };
     const キー = (引数, 型移動か = false) => {
+        if (行移動待ち && !引数.repeat && !['Control','Shift','Alt','Meta'].includes(引数.key)) 行移動を取り消す();
         if (IME.変換中か(引数) || 引数.defaultPrevented
             || 引数.target.closest('[data-grid-accessory],[role="listbox"],[role="menu"]') || (!型移動か && 引数.target.matches('[role="combobox"][aria-expanded="true"]') &&
                 (引数.key !== 'Tab' || !引数.target.closest('.型入力') || 確定する型候補一覧(引数)))) return;
@@ -669,7 +682,6 @@ export function 編集グリッドを初期化(根, データ入力か = false, 
             return;
         }
         if (引数.key === 'Escape' && 編集セル) {
-            次行待ち = null;
             引数.preventDefault(); 引数.stopPropagation();
             for (const 記録 of 開始値) {
                 if (記録.元の値 !== undefined) {
@@ -783,21 +795,23 @@ export function 編集グリッドを初期化(根, データ入力か = false, 
         }
         根.tabIndex = 選択セル ? -1 : 0;
         if (復帰 && document.activeElement === document.body && 選択セル) 移動(選択セル);
-        if (次行待ち) {
-            const { セル, 行: 入力行, 列 } = 次行待ち;
-            if (!セル.contains(document.activeElement)) 次行待ち = null;
-            else if (入力行.nextElementSibling?.hasAttribute('data-grid-placeholder')) {
-                次行待ち = null; 移動(データセル(入力行.nextElementSibling, 列));
-            }
+        if (!行移動待ち) return;
+        const { 起点, 入力行, 追加前, 列 } = 行移動待ち;
+        if (document.activeElement !== 起点 || !根.contains(起点)) {
+            行移動を取り消す();
+            return;
         }
-        if (追加前の最終行 !== undefined) {
+        let 移動先;
+        if (入力行) {
+            移動先 = 入力行.nextElementSibling;
+            if (!移動先?.hasAttribute('data-grid-placeholder')) return;
+        } else {
             const 最後 = 本体行(最終行);
-            const 末尾 = 最後?.hasAttribute('data-grid-placeholder') ? 本体行(最終行 - 1) : 最後;
-            if (末尾?.hasAttribute('data-grid-new') && 末尾 !== 追加前の最終行) {
-                追加前の最終行 = undefined;
-                if (領域?.contains(document.activeElement) || document.activeElement === document.body) 移動(データセル(末尾, 0));
-            }
+            移動先 = 最後?.hasAttribute('data-grid-placeholder') ? 本体行(最終行 - 1) : 最後;
+            if (!移動先?.hasAttribute('data-grid-new') || 移動先 === 追加前) return;
         }
+        行移動を取り消す();
+        移動(データセル(移動先, 列));
     };
     const 監視 = new MutationObserver(変更 => {
         const 対象行 = new Set();
@@ -818,6 +832,7 @@ export function 編集グリッドを初期化(根, データ入力か = false, 
     });
     監視.observe(根, { childList: true, subtree: true });
     const 入力変更 = 引数 => {
+        行移動を取り消す();
         const 入力 = 引数.target;
         移動選択入力.delete(入力);
         if (入力.matches('textarea.セル入力')) {
@@ -833,10 +848,21 @@ export function 編集グリッドを初期化(根, データ入力か = false, 
     根.addEventListener('focusin', フォーカス); 根.addEventListener('focusout', 離脱); 根.addEventListener('pointerdown', ポインター); 根.addEventListener('keydown', キー);
     根.addEventListener('keydown', 型セル移動, true);
     根.addEventListener('input', 入力変更);
-    const 追加クリック = 引数 => { if (引数.target.closest('[data-grid-add]:enabled')) 行追加(); };
+    根.addEventListener('compositionstart', 行移動を取り消す);
     領域?.addEventListener('click', 追加クリック);
     更新(根.rows);
-    return { dispose() { 行操作?.abort(); 監視.disconnect(); 領域?.removeEventListener('click', 追加クリック); 根.removeEventListener('focusin', フォーカス); 根.removeEventListener('focusout', 離脱); 根.removeEventListener('pointerdown', ポインター); 根.removeEventListener('keydown', キー); 根.removeEventListener('keydown', 型セル移動, true); 根.removeEventListener('input', 入力変更); IME.dispose(); } };
+    return { dispose() {
+        行移動を取り消す();
+        行操作?.abort(); 監視.disconnect(); IME.dispose();
+        領域?.removeEventListener('click', 追加クリック);
+        根.removeEventListener('focusin', フォーカス);
+        根.removeEventListener('focusout', 離脱);
+        根.removeEventListener('pointerdown', ポインター);
+        根.removeEventListener('keydown', キー);
+        根.removeEventListener('keydown', 型セル移動, true);
+        根.removeEventListener('input', 入力変更);
+        根.removeEventListener('compositionstart', 行移動を取り消す);
+    } };
 }
 
 function ツリーを初期化(根, IME) {
