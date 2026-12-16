@@ -249,7 +249,7 @@ public sealed class ComparisonEditorVersioning{
     [Fact]
     public async Task RelationalDefinitionTabEditsAnEntireFileAtItsCurrentVersion(){
         const string rel="見本.rel";
-        var text=ReadSample(rel);
+        var text="// 🧭\r\n// 説明\n"+ReadSample(rel);
         var definition=new Definition("sample","Sample",DefinitionKind.Database,"RELサンプル.Database","",new("1",[
             new("RELサンプル.cs",ReadSample("RELサンプル.cs")),new(rel,text)
         ],[]));
@@ -270,9 +270,11 @@ public sealed class ComparisonEditorVersioning{
             const string oldName="在庫切れ商品";
             const string newName="在庫切れ一覧";
             var offset=right.IndexOf(oldName,StringComparison.Ordinal);
-            Assert.True(await view!.EditV(rel,version,[new(offset,offset+oldName.Length,newName)]));
+            Assert.False(await view!.EditV(rel,version,[new(offset,offset+1,""),new(offset,offset," ")]));
+            Assert.Null(updated);
+            Assert.True(await view.EditV(rel,version,[new(offset,offset+oldName.Length,newName),new(right.Length,right.Length,"\n// 末尾")]));
             Assert.Equal(definition.Source.Files[0],updated!.Source.Files[0]);
-            Assert.Equal(text.Replace(oldName,newName,StringComparison.Ordinal),updated.Source.Files[1].Text);
+            Assert.Equal(text.Replace(oldName,newName,StringComparison.Ordinal)+"\r\n// 末尾",updated.Source.Files[1].Text);
             Assert.False(await view.EditV(rel,version,[new(offset,offset+oldName.Length,newName)]));
         });
     }
@@ -319,6 +321,11 @@ public sealed class ComparisonEditorVersioning{
         definition=Seamless.Management.DatabaseDesigner.AddSchema(definition,"Sales");
         definition=Seamless.Management.DatabaseDesigner.Apply(definition,new("t0","Sales",[new("Id","int",true)],[]));
         definition=Seamless.Management.DatabaseDesigner.CreateStarterView(definition,"v1","Sales",type=>"return q.t0.Where(row=>row.Id>0).Select(row=>new "+type+"(row.Id));");
+        // 1文字の修正では、同じ本体内の混在する改行も変更しない。
+        var originalFile=Assert.Single(definition.Source.Files);
+        definition=definition with{Source=definition.Source with{Files=[originalFile with{
+            Text=originalFile.Text.Replace("return q.t0","// 🧭\r\nreturn q.t0",StringComparison.Ordinal).Replace(".Select(row=>","\n.Select(row=>",StringComparison.Ordinal)
+        }]}};
         var objects=Seamless.Management.DatabaseDesigner.Objects(definition);
         var parts=objects.Where(item=>item.Kind=="View").SelectMany(item=>Seamless.Management.DatabaseDesigner.ReadObjectDefinition(definition,item).Parts).ToArray();
         var file=Assert.Single(definition.Source.Files);

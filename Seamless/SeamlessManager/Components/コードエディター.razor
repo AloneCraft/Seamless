@@ -83,14 +83,20 @@
     private (int 開始,int 長さ)? 移動済み位置;
     // LF への改行正規化で UTF-16 の長さが変わるのは CRLF だけ。
     internal static int 表示長(ReadOnlySpan<char> 本文)=>本文.Length-本文.Count("\r\n".AsSpan());
+    internal static (int 開始,int 長さ) 入力範囲(ReadOnlySpan<char> 本文,int 開始,int 長さ){
+        var 左=表示長(本文[..開始]);
+        var 幅=表示長(本文.Slice(開始,長さ));
+        // CRとLFの間から始まる場合、改行は開始位置までに数えている。
+        if(長さ>0&&開始>0&&本文[開始-1]=='\r'&&本文[開始]=='\n'){幅--;}
+        return (左,幅);
+    }
     private (int 開始,int 終了) 診断位置(DiagnosticInfo 項目){
         var ソース=this.診断ソース??this.値??"";
         var 元=Math.Clamp(this.診断開始,0,ソース.Length);
         var 開始=Math.Clamp(項目.Start,元,ソース.Length);
         var 終了=(int)Math.Clamp((long)項目.Start+項目.Length,開始,ソース.Length);
-        var 左=表示長(ソース.AsSpan(元,開始-元));
-        var 右=終了==開始?左:表示長(ソース.AsSpan(元,終了-元));
-        return (左,右);
+        var 範囲=入力範囲(ソース.AsSpan(元),開始-元,終了-開始);
+        return (範囲.開始,範囲.開始+範囲.長さ);
     }
     private bool 破棄済みか;
     private DotNetObjectReference<コードエディター>? 同期参照;
@@ -184,8 +190,7 @@
                 this.移動済み位置=this.開く位置;
                 if(this.開く位置 is{} 位置){
                     var 本文=this.値??"";
-                    var 開始=表示長(本文.AsSpan(0,位置.開始));
-                    var 長さ=表示長(本文.AsSpan(位置.開始,位置.長さ));
+                    var (開始,長さ)=入力範囲(本文,位置.開始,位置.長さ);
                     await this.モジュール!.InvokeVoidAsync("コード位置へ移動",this.入力,開始,長さ,false);
                 }
             }

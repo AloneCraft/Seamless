@@ -333,46 +333,48 @@
 
     public sealed record 比較入力変更(int From,int To,string Insert);
 
+    // 比較欄はLFで数える。未編集部分は改行の混在も含めて元のソースから転記する。
+    private static string? 変更を適用(string 原文,int 開始,int 長さ,ReadOnlySpan<比較入力変更> 変更,string 改行){
+        if(変更.IsEmpty){return 原文;}
+        var 編集=new System.Text.StringBuilder(原文.Length);
+        var 未編集位置=0;
+        var 表示位置=開始;
+        var 元位置=0;
+        foreach(var 入力 in 変更){
+            if(入力.From<表示位置||入力.To<入力.From||入力.To>開始+長さ){return null;}
+            var 変更開始=進める(入力.From);
+            編集.Append(原文.AsSpan(未編集位置,変更開始-未編集位置)).Append(入力.Insert.ReplaceLineEndings(改行));
+            未編集位置=進める(入力.To);
+        }
+        return 編集.Append(原文.AsSpan(未編集位置)).ToString();
+
+        int 進める(int 目標){
+            if(原文.Length==長さ){表示位置=目標;return 目標-開始;}
+            while(表示位置<目標){
+                if(原文[元位置]=='\r'&&元位置+1<原文.Length&&原文[元位置+1]=='\n'){元位置++;}
+                元位置++;表示位置++;
+            }
+            return 元位置;
+        }
+    }
+
     private async Task<bool> Edit(string パス,string 元,比較入力変更[] 変更){
         var 定義=this.定義;
         if(!this.編集可能か||this.削除予定か||定義.Source.Files.FirstOrDefault(項目=>項目.Path==パス) is not{} ファイル||変更.Length==0){return false;}
         var 全文=ファイル.Text.ReplaceLineEndings("\n");
         if(this.REL全文編集か&&SourceEditor.IsRelationalPath(パス)){
             if(元!=全文||this.表示対象ファイル?.Contains(パス,StringComparer.Ordinal)!=true){return false;}
-            var 編集=new System.Text.StringBuilder(ファイル.Text.Length);
-            var 未編集位置=0;
-            var ブラウザー位置=0;
-            var ソース位置=0;
-            var 挿入改行=SourceNewLine.Of(ファイル.Text);
-            foreach(var 入力 in 変更){
-                if(入力.From<ブラウザー位置||入力.To<入力.From||入力.To>全文.Length){return false;}
-                var 変更開始=値の元位置(入力.From);
-                編集.Append(ファイル.Text.AsSpan(未編集位置,変更開始-未編集位置)).Append(入力.Insert.ReplaceLineEndings(挿入改行));
-                未編集位置=値の元位置(入力.To);
-            }
-            編集.Append(ファイル.Text.AsSpan(未編集位置));
-            var 更新本文=編集.ToString();
+            if(変更を適用(ファイル.Text,0,全文.Length,変更,SourceNewLine.Of(ファイル.Text)) is not{} 更新本文){return false;}
             var 更新定義=定義 with{Source=定義.Source with{Files=定義.Source.Files.Select(項目=>項目.Path==パス?項目 with{Text=更新本文}:項目).ToArray()}};
             if(this.変更時?.Invoke((定義,更新定義))!=true){return false;}
             this.定義=更新定義;
             return true;
-            int 値の元位置(int 目標){
-                while(ブラウザー位置<目標){
-                    if(ファイル.Text[ソース位置]=='\r'&&ソース位置+1<ファイル.Text.Length&&ファイル.Text[ソース位置+1]=='\n'){
-                        ソース位置++;
-                    }
-                    ソース位置++;
-                    ブラウザー位置++;
-                }
-                return ソース位置;
-            }
         }
         var 範囲=this.表示範囲(パス,ファイル.Text);
         if(元!=(範囲?.本文??全文)){return false;}
         if(範囲 is not null){
             if(変更.Any(値=>値.From<0||値.To<値.From||値.To>元.Length)){return false;}
             変更=変更.Select(値=>値 with{From=範囲.元の位置(値.From),To=範囲.元の位置(値.To)}).ToArray();
-            元=全文;
         }
         var 原文=ファイル.Text;
         var 本文=new System.Text.StringBuilder(原文.Length);
@@ -381,21 +383,11 @@
         var 変更番号=0;
         var 前回位置=0;
         foreach(var 対象 in this.編集候補.Where(項目=>項目.部分.Path==パス)){
-            var 開始=表示位置(原文,対象.開始);
-            var 終了=表示位置(原文,対象.終了);
-            var 次の本体=対象.枠.Body;
-            if(変更番号<変更.Length&&変更[変更番号].From<=終了){
-                var 編集=new System.Text.StringBuilder();
-                var 位置=開始;
-                while(変更番号<変更.Length&&変更[変更番号].From<=終了){
-                    var 入力=変更[変更番号++];
-                    if(入力.From<位置||入力.To<入力.From||入力.To>終了){return false;}
-                    編集.Append(元.AsSpan(位置,入力.From-位置)).Append(入力.Insert.ReplaceLineEndings("\n"));
-                    位置=入力.To;
-                }
-                編集.Append(元.AsSpan(位置,終了-位置));
-                次の本体=編集.ToString().ReplaceLineEndings(改行);
-            }
+            var (開始,長さ)=コードエディター.入力範囲(原文,対象.開始,対象.枠.Body.Length);
+            var 先頭=変更番号;
+            while(変更番号<変更.Length&&変更[変更番号].From<=開始+長さ){変更番号++;}
+            var 次の本体=変更を適用(対象.枠.Body,開始,長さ,変更.AsSpan(先頭,変更番号-先頭),改行);
+            if(次の本体 is null){return false;}
             本文.Append(原文.AsSpan(前回位置,対象.開始-前回位置));
             var 次の枠=対象.枠 with{Body=次の本体};
             var 次の宣言=次の枠.Prefix+次の本体+次の枠.Suffix;

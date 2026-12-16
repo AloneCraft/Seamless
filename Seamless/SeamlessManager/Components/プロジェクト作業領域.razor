@@ -333,16 +333,10 @@
             var 操作=await this.コード操作初期化;
             if(!this.破棄済みか&&this.表示中か&&待ち.世代==this.宣言選択世代&&ReferenceEquals(this.現在,待ち.文書)&&ReferenceEquals(待ち.文書.現在,待ち.基準)){
                 var ソース=待ち.基準.Files.Single(ファイル=>ファイル.Path==待ち.宣言.File).Text;
-                var 範囲=入力範囲(ソース,待ち.宣言.Start,待ち.宣言.Length);
+                var 範囲=コードエディター.入力範囲(ソース,待ち.宣言.Start,待ち.宣言.Length);
                 await 操作.InvokeVoidAsync("コード位置へ移動",this.コード入力!.入力要素,範囲.開始,範囲.長さ);
             }
         }
-    }
-    internal static (int 開始,int 長さ) 入力範囲(string ソース,int 開始,int 長さ){
-        // textareaはCRLFをLFへ正規化するため、RoslynのUTF-16範囲を入力欄へ合わせる。
-        var 入力開始=ソース[..開始].Replace("\r\n","\n",StringComparison.Ordinal).Length;
-        var 入力終了=ソース[..(開始+長さ)].Replace("\r\n","\n",StringComparison.Ordinal).Length;
-        return(入力開始,入力終了-入力開始);
     }
     private bool ファイル移動中か;
     private async Task ファイルを選ぶ時Async(ソース文書 文書,string パス,SourceObject? 宣言=null){
