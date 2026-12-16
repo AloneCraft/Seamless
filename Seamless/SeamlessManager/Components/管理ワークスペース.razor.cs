@@ -310,7 +310,11 @@ public partial class 管理ワークスペース{
         var 終了=this.寿命.Token;
         var ページ=await this.管理操作.DatabasesAsync(cancellationToken:終了);
         if(番号<this.反映済み一覧番号){return false;}
-        if(!強制か&&ページ.VersionToken==this.カタログ版){return false;}
+        if(!強制か&&ページ.VersionToken==this.カタログ版){
+            // 現在の版を確認した後は、それ以前の要求で届く別の版を採用しない。
+            this.反映済み一覧番号=番号;
+            return false;
+        }
         List<CatalogDatabase>? 全件=null;
         while(ページ.HasMore){
             全件??=new(ページ.Items);

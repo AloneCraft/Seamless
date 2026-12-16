@@ -219,6 +219,25 @@ public sealed class TreeExpansion{
         await previous;
         Assert.Equal("new",Get<string>(workspace,"カタログ版"));Assert.Empty(Get<CatalogDatabase[]>(workspace,"DB一覧"));
     }
+    [Theory,InlineData(false),InlineData(true)]
+    public async Task UnchangedCatalogConfirmationPreventsAnOlderRefreshFromRemovingTheSelection(bool waitingForNextPage){
+        var operations=DispatchProxy.Create<IManagementOperations,TreeOperations>();var fake=(TreeOperations)(object)operations;
+        fake.Read=id=>Task.FromResult(Version(id));
+        await using var workspace=Workspace(operations);
+        await(Task)Invoke(workspace,"DBを開く時Async","first")!;
+        var current=Get<CatalogDatabase[]>(workspace,"DB一覧");
+        Set(workspace,"カタログ版","current");
+        var pending=new TaskCompletionSource<CatalogPage<CatalogDatabase>>(TaskCreationOptions.RunContinuationsAsynchronously);
+        fake.Page=(cursor,_)=>waitingForNextPage&&cursor==0
+            ?Task.FromResult(new CatalogPage<CatalogDatabase>([],1,true,"old")):pending.Task;
+        var previous=(Task)Invoke(workspace,"公開一覧を更新Async",false)!;
+        fake.Page=(_,_)=>Task.FromResult(new CatalogPage<CatalogDatabase>(current,0,false,"current"));
+        await(Task)Invoke(workspace,"公開一覧を更新Async",false)!;
+        pending.SetResult(new([],0,false,"old"));
+        await previous;
+        Assert.Same(current,Get<CatalogDatabase[]>(workspace,"DB一覧"));
+        Assert.Equal("first",Get<string>(workspace,"選択DBID"));
+    }
     [Fact]public async Task FailedNextPageKeepsThePreviousCatalogAndSelection(){
         var operations=DispatchProxy.Create<IManagementOperations,TreeOperations>();var fake=(TreeOperations)(object)operations;
         fake.Read=id=>Task.FromResult(Version(id));
