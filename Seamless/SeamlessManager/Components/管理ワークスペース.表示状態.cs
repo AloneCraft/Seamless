@@ -55,7 +55,8 @@ public partial class 管理ワークスペース{
             if(this.表示状態キー!=ブラウザー表示状態.保存キー(this.表示状態インスタンスID,this.利用者)){await this.表示状態操作.InvokeVoidAsync("dispose");throw new InvalidOperationException("認証主体が変更されています。");}
             var 復元したか=false;
             foreach(var DB in this.DB一覧.Where(DB=>!DB.IsSystem&&this.表示状態復元待ちDB.Contains(DB.Id)).ToArray()){
-                this.表示状態復元待ちDB.Remove(DB.Id);
+                // 先の DB を待つ間に利用者が閉じた枝は開き直さない。
+                if(!this.表示状態復元待ちDB.Remove(DB.Id)){continue;}
                 try{await this.DBツリーを開閉Async(DB.Id,true);}
                 catch(ManagementException){this.表示状態診断="一部のデータベースの表示状態を復元できませんでした。";}
                 復元したか=true;

@@ -236,7 +236,8 @@
         </対象操作ホスト>
         <div class="DB一覧" role="navigation" aria-label="@表示文言.取得("データベース")">
             @foreach(var DB in 表示DB一覧){
-                <対象操作ホスト メニューを表示するか="false" DB表示順対象か="true" 表示順ドラッグ可能か="@(表示順保存可能か&&表示DBを移動できるか(DB))" 追加ボタンを表示するか="false" @key="DB.Id" ID="@DB.Id" 未適用か="@(DB削除予定か(DB)||DBに変更があるか(DB.Id))" 名前="@DB表示名(DB)" 展開中か="DBツリー状態(DB.Id).展開中か" 展開変更時="展開=>DBツリー開閉時Async(DB.Id,展開)" 選択中か="@(選択DBID==DB.Id&&!(分類選択 is{} 分類&&分類.DB==DB.Id&&分類選択中か(DB.Id,分類.スキーマ,分類.種類))&&!テーブル一覧選択中か(DB.Id)&&!リレーションシップ選択中か(DB.Id)&&ツリー選択オブジェクト(DB.Id) is null&&選択スキーマ名.Length==0)" メニュー表示中か="@(メニューID==DB.Id)" 選択時="()=>DB行選択時Async(DB.Id)" 名前変更時="@(DB名を変更できるか(DB)?EventCallback.Factory.Create(this,()=>DB名前変更開始時Async(DB)):default)" メニュー要求時="メニュー要求時Async" 行操作="@DB行操作(DB)">
+                var DB展開か=DBツリー状態(DB.Id).展開中か||!DB.IsSystem&&表示状態復元待ちDB.Contains(DB.Id);
+                <対象操作ホスト メニューを表示するか="false" DB表示順対象か="true" 表示順ドラッグ可能か="@(表示順保存可能か&&表示DBを移動できるか(DB))" 追加ボタンを表示するか="false" @key="DB.Id" ID="@DB.Id" 未適用か="@(DB削除予定か(DB)||DBに変更があるか(DB.Id))" 名前="@DB表示名(DB)" 展開中か="DB展開か" 展開変更時="展開=>DBツリー開閉時Async(DB.Id,展開)" 選択中か="@(選択DBID==DB.Id&&!(分類選択 is{} 分類&&分類.DB==DB.Id&&分類選択中か(DB.Id,分類.スキーマ,分類.種類))&&!テーブル一覧選択中か(DB.Id)&&!リレーションシップ選択中か(DB.Id)&&ツリー選択オブジェクト(DB.Id) is null&&選択スキーマ名.Length==0)" メニュー表示中か="@(メニューID==DB.Id)" 選択時="()=>DB行選択時Async(DB.Id)" 名前変更時="@(DB名を変更できるか(DB)?EventCallback.Factory.Create(this,()=>DB名前変更開始時Async(DB)):default)" メニュー要求時="メニュー要求時Async" 行操作="@DB行操作(DB)">
                     @{var 言語=DBの言語名(DB);}
                     <span class="DBアイコン" role="img" title="@表示文言.取得(言語)" aria-label="@表示文言.取得(言語)"><操作アイコン 種類="@(言語=="rel"?"関係代数":"DB")"/></span>
                     @if(DB名前変更ID==DB.Id){
@@ -268,11 +269,11 @@
                 </対象操作ホスト>
                 @if(公開情報表示か(DB.Id)){
                     var 公開=公開DB一覧[DB.Id];
-                    <div @key="@("tree:"+DB.Id)" data-tree-children data-db-tree="@DB.Id" hidden="@(!DBツリー状態(DB.Id).展開中か)" inert="@(!DBツリー状態(DB.Id).展開中か)">
+                    <div @key="@("tree:"+DB.Id)" data-tree-children data-db-tree="@DB.Id" hidden="@(!DB展開か)" inert="@(!DB展開か)">
                         <DBオブジェクトツリー 表示順可能か="@オブジェクト表示順を使えるか(DB)" 分類選択時="項目=>ツリー分類選択時Async(DB.Id,項目.スキーマ,項目.種類)" 分類選択中か="(スキーマ,種類)=>分類選択中か(DB.Id,スキーマ,種類)" @ref="DBツリー画面[DB.Id]" DBID="@DB.Id" 表示版="@カタログ版" スキーマ="公開.スキーマ" オブジェクト="公開ツリー項目(公開)" 展開状態="DBツリー状態(DB.Id)" 選択オブジェクト="ツリー選択オブジェクト(DB.Id)" 選択スキーマ="@ツリー選択スキーマ(DB.Id)" 編集可能か="false" 公開済みか="@(_=>true)" 選択時="項目=>ツリー項目選択時(DB.Id,項目)" 所属選択時="名前=>ツリースキーマ選択時(DB.Id,名前)" メニュー要求時="要求=>ツリーメニュー要求時Async(DB.Id,要求)"/>
                     </div>
                 }else if(文書一覧.TryGetValue(DB.Id,out var 木文書)){
-                    <div @key="@("tree:"+DB.Id)" data-tree-children data-db-tree="@DB.Id" hidden="@(!DBツリー状態(DB.Id).展開中か)" inert="@(!DBツリー状態(DB.Id).展開中か)">
+                    <div @key="@("tree:"+DB.Id)" data-tree-children data-db-tree="@DB.Id" hidden="@(!DB展開か)" inert="@(!DB展開か)">
                     @if(スキーマ入力中か&&スキーマ作成DBID==DB.Id){
                         <div class="DB子一覧"><div class="インライン作成" role="group" aria-label="@表示文言.取得("スキーマを作成")"><span>▱</span><インライン名前入力 名前="新しいスキーマ名" プレースホルダー="スキーマ名" 確定時="スキーマ名確定時" 取消時="作成入力を閉じる"/></div></div>
                     }

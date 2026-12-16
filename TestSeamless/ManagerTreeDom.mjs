@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 
 // 再読み込み後は分類の開閉状態に依存せず、対象の DB の中だけを探す。
 export async function treeDocument(page, databaseId, kind, id) {
+    await page.locator('[data-interactive-ready="true"] [data-browser-state="true"]').waitFor({state:'attached'});
     const sidebar = page.locator('aside.ナビゲーション');
     const expand = async row => {
         const button = row.locator(':scope > .対象内容 > button.枝の開閉');

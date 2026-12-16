@@ -72,7 +72,7 @@ let browser,page,second;
             }
         };
         const openGridTree=async(name='入力行',owner=page)=>{
-            await owner.locator('[data-browser-state="true"]').waitFor({state:'attached'});
+            await owner.locator('[data-interactive-ready="true"] [data-browser-state="true"]').waitFor({state:'attached'});
             const gridDb=owner.getByRole('button',{name:/編集試験.*表示を切り替え/}).first();
             if(await gridDb.getAttribute('aria-expanded')==='false')await gridDb.click();
             const tree=owner.locator('[data-db-tree="db:grid-test"]');
@@ -380,7 +380,18 @@ let browser,page,second;
             await page.locator('[data-エラー="true"] [data-操作結果]').filter({hasText:/重複/}).waitFor({state:'attached'});
             second=await context.newPage();
             second.setDefaultTimeout(20000);
+            await second.addInitScript(()=>{
+                const observer=new MutationObserver(()=>{
+                    const toggle=document.querySelector('[data-interactive-ready="true"] [data-対象-id="db:grid-test"] button.枝の開閉');
+                    if(!toggle)return;
+                    window.firstGridExpansion=toggle.getAttribute('aria-expanded');
+                    observer.disconnect();
+                });
+                observer.observe(document,{subtree:true,childList:true,attributes:true,attributeFilter:['data-interactive-ready','aria-expanded']});
+            });
             await second.goto(page.url());
+            await second.locator('[data-interactive-ready="true"] [data-対象-id="db:grid-test"]').waitFor();
+            assert.equal(await second.evaluate(()=>window.firstGridExpansion),'true','最初の操作受付から保存済みのDBを開いて表示する');
             const other=await openDataGrid('入力行',second);
             assert.equal(await index(other.table),-1);
             await second.close();
