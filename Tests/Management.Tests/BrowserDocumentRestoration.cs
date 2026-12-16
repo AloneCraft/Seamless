@@ -74,7 +74,8 @@ public sealed class BrowserDocumentRestoration{
         if(revoke){SetUser(workspace,new("owner",[],false));}else{Invoke(workspace,"文書を選ぶ","db:a");}
         operations.Delayed.SetResult(new(Definition("b"),1,"owner",DateTimeOffset.UtcNow,Hash));await restore;
         Assert.DoesNotContain(Get<Dictionary<string,対象文書状態>>(workspace,"対象文書一覧").Values,item=>item.DBID=="db:b");Assert.NotEmpty(Get<HashSet<string>>(workspace,"文書復元案内"));
-        if(!revoke){Assert.Equal("db:a",Get<string>(workspace,"選択DBID"));}
+        if(revoke){Assert.DoesNotContain("db:b",Get<Dictionary<string,Document>>(workspace,"文書一覧"));}
+        else{Assert.Equal("db:a",Get<string>(workspace,"選択DBID"));}
     });
     [Fact]public Task RegisteredFunctionsUseTheirOwnDefinitionVersionAndArtifactWithinTheParentDatabase()=>WithWorkspace(async workspace=>{
         Cache(workspace,"a");var definition=new Definition("registered-query","a",DefinitionKind.Query,"Functions","Run",new("fixture",[new("Function.cs","public static class Functions { public static int Run()=>3; }")],[]));var hash=new string('C',64);
@@ -133,6 +134,26 @@ public sealed class BrowserDocumentRestoration{
         Assert.DoesNotContain("Ctrl+K",System.Net.WebUtility.HtmlDecode(html()));
         var saved=((ブラウザー保存文書[] 文書,int? 選択))Invoke(workspace,"保存文書を取得")!;
         Assert.Equal(32,saved.文書.Length);
+    });
+    [Theory][InlineData("tree")][InlineData("document")][InlineData("expired")]
+    public Task RestorationNeverWritesToPreviousBrowserSession(string change)=>WithWorkspace(async workspace=>{
+        var storage=new DelayedStorage();
+        storage.Release.SetResult();
+        Set(workspace,"表示状態情報読込済みか",true);
+        Set(workspace,"表示状態操作",storage);
+        Set(workspace,"DB一覧",new[]{DB("b")});
+        var operations=(RestoreOperations)Get<IManagementOperations>(workspace,"管理操作");
+        operations.Delayed=new(TaskCreationOptions.RunContinuationsAsynchronously);
+        if(change=="document"){Prepare(workspace,[Reference("b")],0);}
+        else{Get<HashSet<string>>(workspace,"表示状態復元待ちDB").Add("db:b");}
+        var restore=(Task)Invoke(workspace,"ブラウザー表示状態を反映Async")!;
+        Assert.False(restore.IsCompleted);
+        if(change=="expired"){Set(workspace,"認証有効か",false);}
+        else{SetUser(workspace,new("other",[new("*",ManagementPermission.All)],false));}
+        operations.Delayed.SetResult(new(Definition("b"),1,"owner",DateTimeOffset.UtcNow,Hash));
+        await restore;
+        Assert.Empty(storage.Saved);
+        Assert.DoesNotContain("db:b",Get<Dictionary<string,Document>>(workspace,"文書一覧"));
     });
     [Fact]public Task ASlowBrowserSaveKeepsTheLastTreeChangeWithoutAnotherRender()=>WithWorkspace(async workspace=>{
         var storage=new DelayedStorage();

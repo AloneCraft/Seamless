@@ -488,12 +488,17 @@ public partial class 管理ワークスペース{
         if(!this.権限があるか(DB.Name,ManagementPermission.Edit)){await this.公開DBを読むAsync(DB,取消);return;}
         if(!this.文書一覧.ContainsKey(ID)){
             using var 読込=this.文書読込と自動検証?.前景クエリを始める();
+            var 取得者=this.利用者?.Name;
+            void 編集権限を確認(){
+                if(取得者!=this.利用者?.Name||!this.権限があるか(DB.Name,ManagementPermission.Edit)){throw new ManagementException("Permission",表示文言.取得("権限がありません。"));}
+            }
             var 公開取得=DB.Version>0?this.管理操作.GetDefinitionAsync(DB.DefinitionId,取消):null;
             var 下書き取得=this.管理操作.FindDraftAsync(DB.DefinitionId,取消);
             if(公開取得 is not null){await Task.WhenAll(公開取得,下書き取得);}
             var 公開=公開取得 is null?null:await 公開取得;
             var 下書き=await 下書き取得;
             取消.ThrowIfCancellationRequested();
+            編集権限を確認();
             if(公開 is null&&下書き is null){throw new ManagementException("NotFound","未公開DBの下書きがありません。");}
             var 文書=new 文書状態(DB,公開,下書き,this.寿命.Token);
             if(下書き is not null&&下書き.DatabaseChange is not{Delete:true}){
@@ -501,7 +506,9 @@ public partial class 管理ワークスペース{
                 catch(ManagementException 例外){this.案内=例外.Message;this.エラーか=true;}
             }
             if(this.ソース成果物取込できるか&&文書.下書き版>0&&this.管理操作 is IManagementSourceOperations ソース操作){
-                if(await ソース操作.FindImportedSourceBuildAsync(文書.検証キー,取消) is{} 成果物){文書.成果物を選択(成果物);}
+                var 成果物=await ソース操作.FindImportedSourceBuildAsync(文書.検証キー,取消);
+                編集権限を確認();
+                if(成果物 is not null){文書.成果物を選択(成果物);}
             }
             取消.ThrowIfCancellationRequested();
             this.文書一覧.TryAdd(ID,文書);

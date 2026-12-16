@@ -26,7 +26,7 @@ public partial class 管理ワークスペース{
             this.表示状態モジュール=await this.スクリプト.InvokeAsync<IJSObjectReference>("import",終了,"./_content/Seamless.Management.Components/browser-state.js");
             this.表示状態操作=await this.表示状態モジュール.InvokeAsync<IJSObjectReference>("initialize",終了,this.根,キー,this.参照);
             var 状態=await this.表示状態操作.InvokeAsync<ブラウザー表示状態?>("read",終了);
-            if(終了.IsCancellationRequested||状態 is null){return;}
+            if(終了.IsCancellationRequested||!await this.表示状態の保存先を確認Async()||状態 is null){return;}
             状態.検証();
             this.システム展開か=状態.SystemExpanded;
             this.表示状態復元待ちDB.UnionWith(状態.OpenDatabaseIds);
@@ -48,20 +48,31 @@ public partial class 管理ワークスペース{
             }while(this.表示状態再反映か&&!this.破棄済みか);
         }finally{this.表示状態復元中か=false;}
     }
+    private bool 表示状態の保存先が同じか()=>this.認証有効か&&this.利用者 is{Disabled:false} 利用者&&this.表示状態インスタンスID!=Guid.Empty&&this.表示状態キー==ブラウザー表示状態.保存キー(this.表示状態インスタンスID,利用者);
+    private async ValueTask<bool> 表示状態の保存先を確認Async(){
+        if(this.破棄済みか){return false;}
+        if(this.表示状態の保存先が同じか()){return true;}
+        await this.表示状態操作!.InvokeVoidAsync("dispose");
+        if(this.認証有効か){throw new InvalidOperationException("認証主体が変更されています。");}
+        return false;
+    }
     private async Task 表示状態を同期Async(){
-        if(!this.認証有効か){if(this.表示状態操作 is not null){await this.表示状態操作.InvokeVoidAsync("dispose");}return;}
         if(this.表示状態操作 is null||this.表示状態診断=="このブラウザーの表示状態を保存・復元できません。"){return;}
         try{
-            if(this.表示状態キー!=ブラウザー表示状態.保存キー(this.表示状態インスタンスID,this.利用者)){await this.表示状態操作.InvokeVoidAsync("dispose");throw new InvalidOperationException("認証主体が変更されています。");}
+            if(!await this.表示状態の保存先を確認Async()){return;}
             var 復元したか=false;
             foreach(var DB in this.DB一覧.Where(DB=>!DB.IsSystem&&this.表示状態復元待ちDB.Contains(DB.Id)).ToArray()){
                 // 先の DB を待つ間に利用者が閉じた枝は開き直さない。
                 if(!this.表示状態復元待ちDB.Remove(DB.Id)){continue;}
                 try{await this.DBツリーを開閉Async(DB.Id,true);}
                 catch(ManagementException){this.表示状態診断="一部のデータベースの表示状態を復元できませんでした。";}
+                if(!await this.表示状態の保存先を確認Async()){return;}
                 復元したか=true;
             }
-            復元したか|=await this.保存文書を復元Async();
+            if(this.文書復元要求か){
+                復元したか|=await this.保存文書を復元Async();
+                if(!await this.表示状態の保存先を確認Async()){return;}
+            }
             var 一覧=this.DBツリー一覧.Where(項目=>項目.Value.展開中か).Select(項目=>項目.Key).Concat(this.表示状態復元待ちDB).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).ToArray();
             var 状態=new ブラウザー表示状態(1,一覧,this.システム展開か,0);状態.検証();
             var 順序=this.DBの表示順.保存値;

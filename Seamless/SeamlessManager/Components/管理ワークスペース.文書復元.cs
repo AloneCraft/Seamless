@@ -13,7 +13,7 @@ public partial class 管理ワークスペース{
         this.文書復元待ち.Clear();this.復元文書ID.Clear();this.復元タブを準備したか=false;
         this.文書復元待ち.AddRange(状態.Documents.Select((参照,位置)=>(位置,参照)));this.復元選択位置=状態.SelectedDocument;this.文書復元操作印=this.現在の文書操作印();this.文書復元要求か=true;
     }
-    private bool 文書復元を続けられるか()=>!this.破棄済みか&&this.認証有効か&&this.利用者 is{Disabled:false} 利用者&&this.表示状態インスタンスID!=Guid.Empty&&this.表示状態キー==ブラウザー表示状態.保存キー(this.表示状態インスタンスID,利用者)&&this.文書復元操作印==this.現在の文書操作印()&&!this.未保管の作業があるか;
+    private bool 文書復元を続けられるか()=>!this.破棄済みか&&this.表示状態の保存先が同じか()&&this.文書復元操作印==this.現在の文書操作印()&&!this.未保管の作業があるか;
     private bool 文書参照権限があるか(CatalogDatabase DB,ブラウザー保存文書 参照){
         if(参照.PublishedOnly){return this.権限があるか(DB.Name,ManagementPermission.View);}
         if(!this.権限があるか(DB.Name,ManagementPermission.View)||!this.権限があるか(DB.Name,ManagementPermission.Edit)){return false;}
