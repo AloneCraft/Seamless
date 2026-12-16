@@ -1384,14 +1384,20 @@ function 処理通知を浮かせる(通知, ペイン, 上部) {
 }
 
 const コード本文の同期 = new WeakMap();
-// 表示からサーバーの初期化通知が届くまでに入力が始まった欄だけ、変換状態を先に追跡する。
+// 初回描画を待つ間に入力または移動が始まった欄だけ、変換状態と操作を追跡する。
 const 初期化前の入力 = new WeakMap();
-function 入力を先に受け取る({target: 入力, type}) {
-    if (入力.tagName !== 'TEXTAREA' || コード本文の同期.has(入力) || 初期化前の入力.has(入力) ||
-        !入力.closest('.色付きコード[data-待機中="true"]')) return;
-    const 待ち = {元の本文: type === 'compositionstart' ? 入力.value : undefined};
+function 初期化を待つ(入力, 元の本文) {
+    const 既存 = 初期化前の入力.get(入力);
+    if (既存) return 既存;
+    if (!入力.closest('.色付きコード[data-待機中="true"]')) return;
+    const 待ち = {元の本文};
     待ち.監視 = 入力の変換を監視(入力, () => 待ち.開始?.(), () => 待ち.終了?.());
     初期化前の入力.set(入力, 待ち);
+    return 待ち;
+}
+function 入力を先に受け取る({target: 入力, type}) {
+    if (入力.tagName !== 'TEXTAREA' || コード本文の同期.has(入力)) return;
+    初期化を待つ(入力, type === 'compositionstart' ? 入力.value : undefined);
 }
 export function 初期化(根, 参照) {
     const IME = IME入力を保護(根);
@@ -1454,7 +1460,7 @@ export function 初期化(根, 参照) {
         イベント.stopPropagation();
         if (!本文 || イベント.repeat || 本文.readOnly || !実行.getClientRects().length) return;
         let 同期 = コード本文の同期.get(本文);
-        const 待ち = 初期化前の入力.get(本文);
+        const 待ち = 同期 ? null : 初期化を待つ(本文, 本文.value);
         if (!同期 && (!待ち || 待ち.監視.変換中)) return;
         const 起点 = document.activeElement;
         const 前回 = 同期中.get(範囲);
@@ -1897,7 +1903,7 @@ export function コード表示を初期化(根, 入力, 色, 番号, 参照, SQ
         初期化前の入力.delete(入力);
         先行入力.開始 = 変換開始;
         先行入力.終了 = 変換終了;
-        同期を予約();
+        if (入力.value !== 送信済み) 同期を予約();
     }
     const 参照強調 = !SQL && シンボル参照 ? コードシンボルを強調(
         () => !IME.変換中 && 入力.ownerDocument.activeElement === 入力 && 入力.selectionStart === 入力.selectionEnd

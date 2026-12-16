@@ -165,8 +165,15 @@ async function verifyConcurrent(input,errors){
     for(const blur of [true,false]){
         if(!blur){await first.click();await visible(before);}
         // 移動クリックの送信後、切替応答が届くまでに見えている欄を再編集する。
+        // 初期化の応答を保留すると移動要求そのものが送られない。ここでは配送後の追記を検証する。
+        await area.locator('.プロジェクトコード枠[data-待機中="false"]').waitFor();
+        await second.evaluate(el=>{
+            delete el.dataset.dispatched;
+            el.addEventListener('click',()=>el.dataset.dispatched='true',{once:true});
+        });
         hold=true;
         await second.click();
+        assert.equal(await second.getAttribute('data-dispatched'),'true');
         for(let i=0;i<100&&!pending.length;i++)await wait(50);
         assert.ok(pending.length,'切替応答なし');
         assert.equal(await input.inputValue(),before);

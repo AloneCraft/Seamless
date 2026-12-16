@@ -525,6 +525,13 @@ test('開発ソースは入力の受領後にだけ移動し、再編集・同�
         const input=page.locator('textarea');
         const move=page.locator('button span');
         const finish=ok=>page.evaluate(async ok=>{window.complete(ok);await Promise.resolve();return window.moves.splice(0);},ok);
+        await move.click();
+        await page.evaluate(()=>{window.engine=window.mount();});
+        assert.equal(await page.evaluate(()=>{
+            window.engine.dispose();
+            document.querySelector('textarea').parentElement.dataset.待機中='true';
+            return window.moves.splice(0).length;
+        }),1);
         await input.fill('初期化待ち');
         await move.click();
         assert.deepEqual(await page.evaluate(()=>{window.engine=window.mount();return window.moves;}),[]);
