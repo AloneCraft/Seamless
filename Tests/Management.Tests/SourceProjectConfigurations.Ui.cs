@@ -24,6 +24,21 @@ public sealed partial class SourceProjectConfigurations{
         await Input(original);
         Assert.Equal([true,false,true,true],states);
     }
+    [Fact]public async Task UiUndoRestoresOriginalLineEndingsBeforeSynchronization(){
+        var project=CreateProject();using var service=new SourceProjectService();
+        var file=Path.Combine(Path.GetDirectoryName(project)!,"Debug.cs");
+        var original=File.ReadAllText(file)+"\r\n//一行\r//二行\n";
+        File.WriteAllText(file,original);
+        var opened=await service.OpenSourceProjectAsync(new(project));
+        await using var component=Component(service,opened,out var document);
+        Set(document,"ファイル","Debug.cs");
+        var visible=original.Replace("\r\n","\n").Replace('\r','\n');
+        await Invoke(component,"ソース入力時Async",document,visible+"//編集");
+        Assert.EndsWith("//編集",Current(document).Files.Single(item=>item.Path=="Debug.cs").Text);
+        await Invoke(component,"ソース入力時Async",document,visible);
+        await Invoke(component,"同期時Async",document,false);
+        Assert.Equal(original,File.ReadAllText(file));
+    }
     [Fact]public async Task UiSwitchSavesInputBeforeChangingCompileFiles(){
         var project=CreateProject();using var service=new SourceProjectService();var opened=await service.OpenSourceProjectAsync(new(project));
         await using var component=Component(service,opened,out var document);Edit(document,"Debug.cs","Value=1","Value=2");

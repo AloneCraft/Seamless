@@ -389,6 +389,20 @@
         }
         return this.未保存変更時.InvokeAsync(false);
     }
+    // textarea は CRLF と CR を LF で返す。編集を取り消したら混在する改行も元どおりにする。
+    private static bool 元の改行を戻せるか(string 保存値,string 入力){
+        if(保存値.Length<入力.Length||!保存値.Contains('\r')){return false;}
+        var 位置=0;
+        for(var i=0;i<保存値.Length;i++){
+            var 文字=保存値[i];
+            if(文字=='\r'){
+                if(i+1<保存値.Length&&保存値[i+1]=='\n'){i++;}
+                文字='\n';
+            }
+            if(位置>=入力.Length||入力[位置++]!=文字){return false;}
+        }
+        return 位置==入力.Length;
+    }
     private Task ソース入力時Async(ソース文書 文書,string 入力){
         if(文書.情報.PreviewOnly){return Task.CompletedTask;}
         var 一覧=文書.現在.Files;
@@ -396,7 +410,13 @@
             if(一覧[i].Path!=文書.ファイル){continue;}
             if(一覧[i].Text!=入力){
                 var 更新=一覧.ToArray();
-                更新[i]=一覧[i] with{Text=入力};
+                var 本文=入力;
+                foreach(var 元 in 文書.基準.Files){
+                    if(元.Path!=文書.ファイル){continue;}
+                    if(元の改行を戻せるか(元.Text,入力)){本文=元.Text;}
+                    break;
+                }
+                更新[i]=一覧[i] with{Text=本文};
                 文書.現在=文書.現在 with{Files=更新};
             }
             break;
