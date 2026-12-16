@@ -394,6 +394,18 @@ public sealed class SourceWorkspaceTests(Xunit.Abstractions.ITestOutputHelper ou
         var original=Definition();original=original with{Source=original.Source with{Files=[..original.Source.Files,new("Nested\\Extra.cs","public struct Extra {} ")]}};var root=DirectoryPath();var workspace=SourceWorkspace.Create(root,new(original,1,0),original.Source,RepositoryRoot());
         Assert.True(File.Exists(Path.Combine(root,"Nested","Extra.cs")));workspace.Synchronize(original);Assert.False(workspace.HasUnappliedChanges);
     }
+    [Fact]public void DefinitionAttributesMergeSeparatelyFromSourceAndReferences(){
+        var original=Definition();
+        var edit=original.Freeze() with{EntryType="Example.Edited"};
+        var external=original with{Source=original.Source with{Defines=["EXTERNAL"]}};
+        var result=SourceWorkspace.MergeDefinitions(original,edit,external);
+        Assert.Equal(edit.EntryType,result.EntryType);
+        Assert.Equal(external.Source.Defines,result.Source.Defines);
+        Assert.Equal(edit.EntryType,SourceWorkspace.MergeDefinitions(original,external,edit).EntryType);
+        Assert.Equal(edit.EntryType,SourceWorkspace.MergeDefinitions(original,edit,edit.Freeze()).EntryType);
+        var conflicting=external with{EntryType="Example.Other"};
+        Assert.Equal("Conflict",Assert.Throws<ManagementException>(()=>SourceWorkspace.MergeDefinitions(original,edit,conflicting)).Code);
+    }
     [Fact]public void EditorBasedOnOlderSnapshotKeepsChangesImportedWhileItWasTyping(){
         var original=Definition();var root=DirectoryPath();var workspace=SourceWorkspace.Create(root,new(original,1,0),original.Source,RepositoryRoot());
         File.WriteAllText(Path.Combine(root,"Database.cs"),original.Source.Files[0].Text.Replace("Name","DisplayName"));workspace.Synchronize(original);

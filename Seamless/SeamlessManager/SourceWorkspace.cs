@@ -314,10 +314,16 @@ public sealed partial class SourceWorkspace{
     public static Definition MergeDefinitions(Definition baseline,Definition left,Definition right)=>MergeDefinitions(baseline,left,right,null);
     private static Definition MergeDefinitions(Definition baseline,Definition left,Definition right,Dictionary<string,string?>? editorConflicts){
         if(baseline.Id!=left.Id||baseline.Id!=right.Id||baseline.Database!=left.Database||baseline.Database!=right.Database){throw new ManagementException("Conflict","異なるDBの編集を統合できません。");}
-        var header=MergeValue(baseline with{Source=baseline.Source,Migration=null},left with{Source=baseline.Source,Migration=null},right with{Source=baseline.Source,Migration=null},"定義の属性")!;
+        // 本文・参照・移行は別々に統合する。属性の照合にファイル全体を含めない。
+        var header=MergeEquatable(baseline with{Migration=null},left with{Source=baseline.Source,Migration=null},right with{Source=baseline.Source,Migration=null},"定義の属性");
         var sourceHeader=MergeValue(baseline.Source with{Files=[],Revision=""},left.Source with{Files=[],Revision=""},right.Source with{Files=[],Revision=""},"ソースの参照・コンパイル条件")!;
         var source=Merge(baseline.Source,left.Source,right.Source,editorConflicts);source=sourceHeader with{Files=source.Files,Revision=left.Source.Revision};
         var migration=MergeMigrations(baseline.Migration,left.Migration,right.Migration);return header with{Source=source,Migration=migration};
+    }
+    private static T MergeEquatable<T>(T baseline,T left,T right,string label)where T:IEquatable<T>{
+        if(left.Equals(right)||right.Equals(baseline)){return left;}
+        if(left.Equals(baseline)){return right;}
+        throw new ManagementException("Conflict",label+"の変更が競合しています。");
     }
     private static T? MergeValue<T>(T? baseline,T? left,T? right,string label){
         var old=JsonSerializer.Serialize(baseline,ManagementJson.Options);var a=JsonSerializer.Serialize(left,ManagementJson.Options);var b=JsonSerializer.Serialize(right,ManagementJson.Options);
@@ -328,7 +334,7 @@ public sealed partial class SourceWorkspace{
         if(JsonSerializer.Serialize(right,ManagementJson.Options)==JsonSerializer.Serialize(baseline,ManagementJson.Options)||JsonSerializer.Serialize(left,ManagementJson.Options)==JsonSerializer.Serialize(right,ManagementJson.Options)){return left;}
         baseline??=new(1,[],[]);left??=new(1,[],[]);right??=new(1,[],[]);baseline=baseline.Freeze();left=left.Freeze();right=right.Freeze();
         var tables=baseline.Tables.Concat(left.Tables).Concat(right.Tables).Select(table=>table.Source).Distinct().Select(key=>MergeValue(baseline.Tables.SingleOrDefault(table=>table.Source==key),left.Tables.SingleOrDefault(table=>table.Source==key),right.Tables.SingleOrDefault(table=>table.Source==key),"表「"+key+"」の移行定義")).OfType<TableMigration>().ToArray();
-        string[] Set(string[] before,string[] a,string[] b)=>before.Concat(a).Concat(b).Distinct().Where(key=>MergeValue(before.Contains(key),a.Contains(key),b.Contains(key),key)).ToArray();
+        string[] Set(string[] before,string[] a,string[] b)=>before.Concat(a).Concat(b).Distinct().Where(key=>MergeEquatable(before.Contains(key),a.Contains(key),b.Contains(key),key)).ToArray();
         var dropped=Set(baseline.DroppedTables,left.DroppedTables,right.DroppedTables);var added=Set(baseline.NewTables??[],left.NewTables??[],right.NewTables??[]);
         if(tables.Length==0&&dropped.Length==0&&added.Length==0){return null;}return new(1,tables,dropped,added);
     }
