@@ -88,6 +88,57 @@ for(const action of ["切替","破棄"]){
         assert.deepEqual(actual,{success:false,writes:[]});
     }));
 }
+test("比較欄の差分が拒否された後に同時に始まった確認はすべて失敗し、再操作は受け付ける",()=>withBuildCopy(async page=>{
+    const draft=page.getByLabel("下書きのC#",{exact:true});
+    await draft.press("End");
+    await page.keyboard.insertText("X");
+    await page.locator('#other').focus();
+    await page.waitForFunction(()=>!!window.accept);
+    await page.evaluate(()=>accept(false));
+    await page.waitForFunction(()=>document.querySelector('[aria-label="下書きのC#"]').innerText==='new');
+    const confirmations=await page.evaluate(async()=>{
+        const both=await Promise.all([fixture.flush(),fixture.flush()]);
+        return [...both,await fixture.flush()];
+    });
+    assert.deepEqual(confirmations,[false,false,true]);
+}));
+
+test('比較欄が差分を拒否したら後続差分を新しい版に送らず、次の編集は新しい本文から始める',()=>withBuildCopy(async page=>{
+    const draft=page.getByLabel('下書きのC#',{exact:true});
+    await draft.press('End');
+    await page.keyboard.insertText('X');
+    await page.evaluate(()=>{window.first=fixture.flush();});
+    await page.keyboard.insertText('Y');
+    const result=await page.evaluate(async()=>{
+        const second=fixture.flush();
+        show('code.cs',2,'old','remote');
+        accept(false);
+        return [await first,await second,!!window.lastEdit];
+    });
+    assert.deepEqual(result,[false,false,false]);
+    assert.equal(await draft.innerText(),'remote');
+    await draft.press('End');
+    await page.keyboard.insertText('Z');
+    assert.deepEqual(await page.evaluate(async()=>[await fixture.flush(),window.lastEdit]),[true,[{from:6,to:6,insert:'Z'}]]);
+    assert.equal(await draft.innerText(),'remoteZ');
+}));
+
+for(const change of ['版','範囲','同じ内容']){
+    test('比較欄の入力確認中に本文が同じまま更新された場合 '+change,()=>withBuildCopy(async page=>{
+        const draft=page.getByLabel('下書きのC#',{exact:true});
+        await draft.press('End');
+        await page.keyboard.insertText('X');
+        const result=await page.evaluate(async change=>{
+            const checking=fixture.flush();
+            fixture.update('code.cs',change==='版'?'latest':'old','newX',change==='範囲'?[]:[[0,4]],false,false,null,null,false,change==='版'?3:2);
+            accept(true);
+            return [await checking,await fixture.flush()];
+        },change);
+        assert.deepEqual(result,[change==='同じ内容',true]);
+        assert.equal(await draft.innerText(),'newX');
+    }));
+}
+
 test("比較欄の公開版コピーは先行編集の受理後に確認済みの版を要求する",()=>withBuildCopy(async page=>{
     const draft=page.getByLabel("下書きのC#",{exact:true});
     await draft.press("End");

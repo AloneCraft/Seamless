@@ -346,11 +346,11 @@ export function mount(root, host, dotnet) {
         };
         session.sent = session.pending === 1 ? send() : session.sent.then(send);
     }
-    function 下書きを反映(version, after, ranges) {
+    function 下書きを反映(version, after, ranges, currentText) {
         const versionChanged = version !== active.version;
         active.version = version;
         active.ranges = ranges;
-        replace(merge.b, after, ranges, versionChanged);
+        replace(merge.b, after, ranges, versionChanged, currentText);
         active.doc = merge.b.state.doc;
     }
     function 編集の完了(session) {
@@ -361,22 +361,30 @@ export function mount(root, host, dotnet) {
         session.要確認 = rejected;
         session.rejected = false;
         // 本文の版が同じでも、編集中に編集可能範囲だけが変わることがある。
-        if (latest && (latest.version > session.version ||
-            latest.version === session.version && latest.after === session.doc.toString())) {
+        if (latest && latest.version > session.version) {
             下書きを反映(latest.version, latest.after, latest.ranges);
-        } else if (rejected) {
-            下書きを反映(session.version, session.doc.toString(), session.ranges);
+            return;
         }
+        const sameVersion = latest?.version === session.version;
+        if (!sameVersion && !rejected) return;
+        const accepted = session.doc.toString();
+        const matched = sameVersion && latest.after === accepted;
+        if (!matched && !rejected) return;
+        // 受理された文書を表示中なら、照合した全文をもう一度組み立てない。
+        const currentText = merge.b.state.doc === session.doc ? accepted : undefined;
+        下書きを反映(session.version, accepted, matched ? latest.ranges : session.ranges, currentText);
     }
     async function 入力を確定() {
         if (destroyed || !merge || merge.b.composing) return false;
         const session = active;
-        const doc = merge.b.state.doc;
+        const doc = merge.b.state.doc, scope = 解析範囲版;
+        // 同時に始まった別の確認が拒否の印を消しても、この操作は進めない。
+        const 要確認 = session.要確認;
         編集をまとめて送る();
         const sent = session.sent;
         await sent;
         if (destroyed || active !== session || sent !== session.sent || bundle || merge.b.composing) return false;
-        const confirmed = !session.要確認 && merge.b.state.doc === doc;
+        const confirmed = !要確認 && !session.要確認 && 解析範囲版 === scope && merge.b.state.doc === doc;
         session.要確認 = false;
         return confirmed;
     }
@@ -550,8 +558,7 @@ export function mount(root, host, dotnet) {
         } catch { return null; }
     }, {hideOnChange: true});
 
-    function replace(editor, text, ranges, versionChanged) {
-        const old = editor.state.doc.toString();
+    function replace(editor, text, ranges, versionChanged, old = editor.state.doc.toString()) {
         const effects = [];
         if (ranges !== undefined) {
             const current = editor.state.field(editableRanges);
