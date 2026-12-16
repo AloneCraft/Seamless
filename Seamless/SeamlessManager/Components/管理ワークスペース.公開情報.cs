@@ -3,26 +3,32 @@ namespace Seamless.Management.Components;
 public partial class 管理ワークスペース{
     private bool Gateway下書き対応か;
     private bool GatewaySQL実行履歴対応か;
+    private string? 公開一覧読込エラー;
     private async Task 公開カタログ監視Async(CancellationToken cancellation){
         using var timer=new PeriodicTimer(TimeSpan.FromSeconds(2));
-        var retry=false;
         try{
             while(await timer.WaitForNextTickAsync(cancellation)){
                 if(this.操作中か||!this.認証有効か){continue;}
-                try{
-                    if(!await this.公開一覧を更新Async(強制か:retry)){continue;}
-                    foreach(var db in this.DB一覧.Where(db=>this.公開DB一覧.ContainsKey(db.Id)).ToArray()){await this.公開DBを読むAsync(db,true);}
-                    if(retry){this.エラーか=false;this.案内="";}
-                    retry=false;
-                }catch(Exception error)when(error is ManagementException or IOException or System.Net.Sockets.SocketException){
-                    retry=true;this.エラーか=true;this.案内=error.Message;
-                    if(error is ManagementException{Code:"Authentication" or "Permission"}){
-                        this.認証有効か=false;this.反映済み一覧番号=++this.一覧要求番号;this.次ページがあるか=false;foreach(var db in this.DB一覧){this.DB文書を外す(db);}this.DB一覧=[];
-                    }
-                }
-                if(!this.破棄済みか){await this.InvokeAsync(this.StateHasChanged);}
+                if(await this.公開カタログを照合Async()&&!this.破棄済みか){await this.InvokeAsync(this.StateHasChanged);}
             }
         }catch(OperationCanceledException)when(cancellation.IsCancellationRequested){}
+    }
+    private async Task<bool> 公開カタログを照合Async(){
+        try{
+            if(!await this.公開一覧を更新Async(強制か:this.公開一覧読込エラー is not null)){return false;}
+            foreach(var db in this.DB一覧){
+                if(this.公開DB一覧.ContainsKey(db.Id)){await this.公開DBを読むAsync(db,true);}
+            }
+            this.公開一覧読込エラー=null;
+        }catch(Exception error)when(error is ManagementException||一覧通信エラーか(error)){
+            this.公開一覧読込エラー=error.Message;
+            if(error is ManagementException{Code:"Authentication" or "Permission"}){
+                this.認証有効か=false;this.反映済み一覧番号=++this.一覧要求番号;this.次ページがあるか=false;
+                foreach(var db in this.DB一覧){this.DB文書を外す(db);}
+                this.DB一覧=[];
+            }
+        }
+        return true;
     }
     private readonly Dictionary<string,公開DB表示状態> 公開DB一覧=new(StringComparer.Ordinal);
     private bool 公開情報表示か(string ID)=>this.公開DB一覧.ContainsKey(ID)&&!this.権限があるか(this.公開DB一覧[ID].DB.Name,ManagementPermission.Edit);

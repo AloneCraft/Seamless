@@ -2713,4 +2713,5 @@
   <data name="この段階はこのクエリでは実行できません。別の段階を選択してください。" xml:space="preserve"><value>この段階はこのクエリでは実行できません。別の段階を選択してください。</value></data>
   <data name="この段階は計測に対応していません。「計測あり」を外すと実行できます。" xml:space="preserve"><value>この段階は計測に対応していません。「計測あり」を外すと実行できます。</value></data>
   <data name="定義を再取得" xml:space="preserve"><value>定義を再取得</value></data>
+  <data name="公開DB一覧を更新できませんでした。" xml:space="preserve"><value>公開DB一覧を更新できませんでした。</value></data>
 </root>

@@ -127,6 +127,41 @@ public sealed class WorkspaceStartup{
             _=>throw new InvalidOperationException(method.Name)
         };
     }
+    [Fact]public async Task CatalogRecoveryClearsOnlyTheMonitorAlert(){
+        var operations=DispatchProxy.Create<IManagementOperations,CatalogOperations>();
+        var server=(CatalogOperations)(object)operations;
+        using var provider=new ServiceCollection().AddLogging().AddSingleton(operations).AddSingleton<IJSRuntime,StaticRenderScripts>().BuildServiceProvider();
+        await using var renderer=new HtmlRenderer(provider,provider.GetRequiredService<ILoggerFactory>());
+        await renderer.Dispatcher.InvokeAsync(async()=>{
+            TestWorkspace? component=null;
+            var output=await renderer.RenderComponentAsync<TestWorkspace>(ParameterView.FromDictionary(new Dictionary<string,object?>{
+                {"Capture",(Action<TestWorkspace>)(value=>component=value)},
+                {"利用者",new UserInfo("owner",[new("*",ManagementPermission.Manage)],false)}
+            }));
+            const BindingFlags flags=BindingFlags.Instance|BindingFlags.NonPublic;
+            var monitor=typeof(管理ワークスペース).GetMethod("公開カタログを照合Async",flags)!;
+            var error=typeof(管理ワークスペース).GetField("エラーか",flags)!;
+            var message=typeof(管理ワークスペース).GetField("案内",flags)!;
+            server.Failure=new IOException("catalog-disconnected");
+            Assert.True(await (Task<bool>)monitor.Invoke(component,null)!);
+            component!.Refresh();
+            Assert.Contains("catalog-disconnected",output.ToHtmlString());
+            message.SetValue(component,"save-conflict");error.SetValue(component,true);
+            server.Failure=null;
+            Assert.True(await (Task<bool>)monitor.Invoke(component,null)!);
+            component.Refresh();
+            Assert.DoesNotContain("catalog-disconnected",output.ToHtmlString());
+            Assert.Equal("save-conflict",message.GetValue(component));
+            Assert.True((bool)error.GetValue(component)!);
+            Assert.False(await (Task<bool>)monitor.Invoke(component,null)!);
+        });
+    }
+    public class CatalogOperations:EmptyOperations{
+        internal Exception? Failure;
+        protected override object? Invoke(MethodInfo? method,object?[]? args)=>
+            method!.Name==nameof(IManagementOperations.DatabasesAsync)&&this.Failure is{} error
+                ?Task.FromException<CatalogPage<CatalogDatabase>>(error):base.Invoke(method,args);
+    }
     public class DebuggerStatusOperations:EmptyOperations{
         private int reads;
         internal TaskCompletionSource Detached{get;}=new(TaskCreationOptions.RunContinuationsAsynchronously);

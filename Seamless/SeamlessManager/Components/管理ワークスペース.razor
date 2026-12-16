@@ -324,6 +324,7 @@
         @if(文書復元待ち.Count>0){<p class="小案内" role="status">@表示文言.取得("未読込のDBに属する文書は、一覧の次ページを読み込んだ後に復元します。")</p>}
         @if(文書保存診断 is not null){<p class="小案内" role="status">@表示文言.取得(文書保存診断)</p>}
         <span hidden data-browser-state="@表示状態初期化済みか.ToString().ToLowerInvariant()"></span>
+        @if(公開一覧読込エラー is not null){<p class="小案内" role="alert">@(表示文言.取得("公開DB一覧を更新できませんでした。")) @公開一覧読込エラー</p>}
         @if(未公開DB読込エラー is not null){<p class="小案内" role="alert">@(表示文言.取得("未公開DBの一覧を取得できませんでした。")) @未公開DB読込エラー</p>}
         @if(表示状態診断 is not null){<p class="小案内" role="status">@表示文言.取得(表示状態診断)</p>}
         <footer class="接続フッター"><span class="接続点"></span><span class="利用者名">@利用者?.Name</span>@if(ログアウト先 is not null){<form method="post" action="@ログアウト先"><button class="テキストボタン" type="submit"><操作アイコン 種類="ログアウト"/>@(表示文言.取得("ログアウト"))</button></form>}</footer>

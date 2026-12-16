@@ -306,6 +306,29 @@ public sealed class TreeExpansion{
         await more;
         Assert.Empty(Get<CatalogDatabase[]>(workspace,"DB一覧"));
     }
+    [Theory,InlineData("first"),InlineData("next"),InlineData("more"),InlineData("authentication")]
+    public async Task LateCatalogFailureCannotReplaceANewerResultUnlessAccessWasLost(string phase){
+        var operations=DispatchProxy.Create<IManagementOperations,TreeOperations>();var fake=(TreeOperations)(object)operations;
+        await using var workspace=Workspace(operations);
+        var pending=new TaskCompletionSource<CatalogPage<CatalogDatabase>>(TaskCreationOptions.RunContinuationsAsynchronously);
+        Set(workspace,"次ページがあるか",true);Set(workspace,"次カーソル",2L);Set(workspace,"カタログ版","old");
+        fake.Page=(cursor,_)=>phase=="next"&&cursor==0
+            ?Task.FromResult(new CatalogPage<CatalogDatabase>([],1,true,"old")):pending.Task;
+        Func<Task> refresh=()=>(Task)Invoke(workspace,"更新Async")!;
+        var previous=phase=="more"?(Task)Invoke(workspace,"次ページ時Async")!:
+            (Task)Invoke(workspace,"処理Async",refresh,"一覧を更新",null,null)!;
+        Assert.False(previous.IsCompleted);
+        fake.Page=(_,_)=>Task.FromResult(new CatalogPage<CatalogDatabase>([],0,false,"new"));
+        await refresh();
+        var message=Get<string>(workspace,"案内");
+        var authentication=phase=="authentication";
+        pending.SetException(authentication?new ManagementException("Authentication","expired"):new IOException("disconnected"));
+        await previous;
+        Assert.Equal(!authentication,Get<bool>(workspace,"認証有効か"));
+        Assert.Equal(authentication,Get<bool>(workspace,"エラーか"));
+        Assert.Equal(authentication?"expired":message,Get<string>(workspace,"案内"));
+        Assert.Equal("new",Get<string>(workspace,"カタログ版"));
+    }
     [Fact]public async Task DoubleClickOnMoreAppendsThePageOnlyOnce(){
         var operations=DispatchProxy.Create<IManagementOperations,TreeOperations>();var fake=(TreeOperations)(object)operations;
         var pending=new TaskCompletionSource<CatalogPage<CatalogDatabase>>(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -715,7 +738,7 @@ public sealed class TreeExpansion{
             var output=await renderer.RenderComponentAsync<T>(ParameterView.FromDictionary(parameters));return output.ToHtmlString();
         });
     }
-    private static object? Invoke(object target,string name,params object[] args)=>target.GetType().GetMethod(name,BindingFlags.Instance|BindingFlags.NonPublic)!.Invoke(target,args);
+    private static object? Invoke(object target,string name,params object?[] args)=>target.GetType().GetMethod(name,BindingFlags.Instance|BindingFlags.NonPublic)!.Invoke(target,args);
     private static T Get<T>(object target,string name)=>(T)target.GetType().GetField(name,BindingFlags.Instance|BindingFlags.NonPublic)!.GetValue(target)!;
     private static void Set(object target,string name,object? value)=>target.GetType().GetField(name,BindingFlags.Instance|BindingFlags.NonPublic)!.SetValue(target,value);
     private static void Parameter(object target,string name,object? value)=>target.GetType().GetProperty(name,BindingFlags.Instance|BindingFlags.Public|BindingFlags.NonPublic)!.SetValue(target,value);

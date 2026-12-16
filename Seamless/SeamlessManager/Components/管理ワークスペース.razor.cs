@@ -308,19 +308,25 @@ public partial class 管理ワークスペース{
     private async Task<bool> 公開一覧を更新Async(bool 強制か){
         var 番号=++this.一覧要求番号;
         var 終了=this.寿命.Token;
-        var ページ=await this.管理操作.DatabasesAsync(cancellationToken:終了);
-        if(番号<this.反映済み一覧番号){return false;}
-        if(!強制か&&ページ.VersionToken==this.カタログ版){
-            // 現在の版を確認した後は、それ以前の要求で届く別の版を採用しない。
-            this.反映済み一覧番号=番号;
-            return false;
-        }
+        CatalogPage<CatalogDatabase> ページ;
         List<CatalogDatabase>? 全件=null;
-        while(ページ.HasMore){
-            全件??=new(ページ.Items);
-            ページ=await this.管理操作.DatabasesAsync(ページ.NextCursor,ページ.VersionToken,終了);
+        try{
+            ページ=await this.管理操作.DatabasesAsync(cancellationToken:終了);
             if(番号<this.反映済み一覧番号){return false;}
-            全件.AddRange(ページ.Items);
+            if(!強制か&&ページ.VersionToken==this.カタログ版){
+                // 現在の版を確認した後は、それ以前の要求で届く別の版を採用しない。
+                this.反映済み一覧番号=番号;
+                return false;
+            }
+            while(ページ.HasMore){
+                全件??=new(ページ.Items);
+                ページ=await this.管理操作.DatabasesAsync(ページ.NextCursor,ページ.VersionToken,終了);
+                if(番号<this.反映済み一覧番号){return false;}
+                全件.AddRange(ページ.Items);
+            }
+        }catch(Exception 例外)when(番号<this.反映済み一覧番号&&一覧通信エラーか(例外)){
+            旧一覧の通信失敗を記録(例外);
+            return false;
         }
         終了.ThrowIfCancellationRequested();
         IEnumerable<CatalogDatabase> 取得済み=全件 is null?ページ.Items:全件;
@@ -353,10 +359,19 @@ public partial class 管理ワークスペース{
         try{await 処理;}
         finally{if(this.次ページ読込中==処理){this.次ページ読込中=null;}}
     }
+    private static bool 一覧通信エラーか(Exception 例外)=>例外 is IOException or System.Net.Sockets.SocketException or System.Net.Http.HttpRequestException{StatusCode:null} or TimeoutException;
+    private static void 旧一覧の通信失敗を記録(Exception 例外)=>System.Diagnostics.Trace.TraceInformation("更新前のDB一覧の取得が失敗しました。{0}",例外.GetType().Name);
     private async Task DBの次ページを追加Async(){
-        var ページ=await this.管理操作.DatabasesAsync(this.次カーソル,this.カタログ版,this.寿命.Token);
+        var 版=this.カタログ版;var 次=this.次カーソル;
+        bool 続きを追加できるか()=>this.次ページがあるか&&版==this.カタログ版&&次==this.次カーソル;
+        CatalogPage<CatalogDatabase> ページ;
+        try{ページ=await this.管理操作.DatabasesAsync(次,版,this.寿命.Token);}
+        catch(Exception 例外)when(!続きを追加できるか()&&一覧通信エラーか(例外)){
+            旧一覧の通信失敗を記録(例外);
+            return;
+        }
         if(!this.認証有効か||this.破棄済みか){this.次ページがあるか=false;return;}
-        if(!this.次ページがあるか){return;}
+        if(!続きを追加できるか()){return;}
         this.DB一覧=[..this.DB一覧,..ページ.Items];
         this.次カーソル=ページ.NextCursor;this.次ページがあるか=ページ.HasMore;
     }
