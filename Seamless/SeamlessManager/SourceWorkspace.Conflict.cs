@@ -103,13 +103,19 @@ public sealed partial class SourceWorkspace{
 
     private (Definition Manager,List<SourceFile> Merged,SourceConflictFile[] Conflicts,IEnumerable<string> Paths) PlanConflict(WorkspaceConflict conflict,SourceSnapshot disk){
         var manager=conflict.Manager;
+        Dictionary<string,string?>? editorConflicts=null;
         if(conflict.ManagerBase is not null){
-            manager=MergeDefinitions(conflict.ManagerBase,manager,this.Current.Definition);
+            editorConflicts=new(StringComparer.OrdinalIgnoreCase);
+            manager=MergeDefinitions(conflict.ManagerBase,manager,this.Current.Definition,editorConflicts);
         }
         var merged=new List<SourceFile>();
         var conflicts=new List<SourceConflictFile>();
         var rows=AlignFiles(conflict.Baseline,manager.Source,disk);
         foreach(var (path,baseline,left,right) in rows){
+            if(editorConflicts is not null&&editorConflicts.TryGetValue(SourceEditor.PathKey(path),out var original)){
+                conflicts.Add(ConflictFile(path,original,left,right));
+                continue;
+            }
             if(conflict.ManagerDraft is not null&&left!=right&&baseline!=left&&baseline!=right){
                 conflicts.Add(ConflictFile(path,baseline,left,right));
                 continue;

@@ -16,6 +16,35 @@ public sealed class SourceProjectConflicts{
         var result=await operations.InspectSourceConflictAsync(new(opened.Id,editor));Assert.False(result.AdditionalEditorChanges);return(opened,editor,result.Conflict!,path);
     }
     [Theory][InlineData(true)][InlineData(false)]
+    public async Task TwoEditorsCanResolveOverlappingChangesAfterReopen(bool preferEditor){
+        var root=Root();var project=CreateProject(root);var path=Path.Combine(root,"Db.cs");
+        using var service=new SourceProjectService();
+        var first=await service.OpenSourceProjectAsync(new(project));
+        var second=await service.OpenSourceProjectAsync(new(project));
+        var saved=Replace(Replace(first.Source!,"First=1","First=30"),"Second=2","Second=20");
+        var edit=Replace(second.Source!,"First=1","First=10");
+        await service.SynchronizeSourceProjectAsync(new(first.Id,first.Source!,saved));
+        var error=await Assert.ThrowsAsync<ManagementException>(()=>service.SynchronizeSourceProjectAsync(new(second.Id,second.Source!,edit)));
+        Assert.Equal("SourceConflict",error.Code);
+        Assert.Equal(saved.Files.Single().Text,File.ReadAllText(path));
+        using var reopened=new SourceProjectService();
+        var pending=await reopened.OpenSourceProjectAsync(new(project));
+        Assert.True(pending.HasConflict);
+        File.AppendAllText(path,"// IDE\n");
+        var comparison=await reopened.InspectSourceConflictAsync(new(pending.Id,edit));
+        var conflict=Assert.IsType<SourceConflict>(comparison.Conflict);
+        var file=Assert.Single(conflict.Files);
+        Assert.Equal(Original,file.Baseline);
+        Assert.Equal(edit.Files.Single().Text,file.Manager);
+        Assert.Equal(File.ReadAllText(path),file.Disk);
+        var chosen=preferEditor?file.PreferManager:file.PreferDisk;
+        var result=await reopened.ResolveSourceConflictAsync(new(pending.Id,conflict.Id,conflict.DiskHash,conflict.ManagerHash,edit,new(){{file.Path,chosen}}));
+        var expected=Original.Replace("First=1",preferEditor?"First=10":"First=30").Replace("Second=2","Second=20")+"// IDE\n";
+        Assert.Equal(expected,File.ReadAllText(path));
+        Assert.Equal(expected,result.Document.Source!.Files.Single().Text);
+        Assert.Null((await reopened.InspectSourceConflictAsync(new(pending.Id,result.Document.Source!))).Conflict);
+    }
+    [Theory][InlineData(true)][InlineData(false)]
     public async Task EitherPreferenceKeepsNonconflictingExternalChangesAndComments(bool manager){
         using var service=new SourceProjectService();var state=await Conflict(service,CreateProject(Root()));var conflict=state.Conflict;var file=Assert.Single(conflict.Files);
         var text=file.PreferDisk;if(manager){text=file.PreferManager;}

@@ -275,11 +275,19 @@ public sealed partial class SourceWorkspace{
             return file.Text;
         }
     }
-    public static SourceSnapshot Merge(SourceSnapshot baseline,SourceSnapshot manager,SourceSnapshot disk){
+    public static SourceSnapshot Merge(SourceSnapshot baseline,SourceSnapshot manager,SourceSnapshot disk)=>Merge(baseline,manager,disk,null);
+    private static SourceSnapshot Merge(SourceSnapshot baseline,SourceSnapshot manager,SourceSnapshot disk,Dictionary<string,string?>? editorConflicts){
         var rows=AlignFiles(baseline,manager,disk);
         var files=new List<SourceFile>(rows.Count);
         foreach(var (path,original,left,right) in rows){
-            if(MergeFile(path,original,left,right) is{} text){files.Add(new(path,text));}
+            string? text;
+            try{text=MergeFile(path,original,left,right);}
+            catch(ManagementException error)when(editorConflicts is not null&&error.Code=="Conflict"){
+                // 比較用に限り、重なったファイルは編集開始時の基準と入力を残し、ほかのファイルの統合を続ける。
+                editorConflicts.Add(SourceEditor.PathKey(path),original);
+                text=left;
+            }
+            if(text is not null){files.Add(new(path,text));}
         }
         var result=manager with{Files=files.ToArray()};SourceEditor.Validate(result);return result;
     }
@@ -303,11 +311,12 @@ public sealed partial class SourceWorkspace{
     }
     private static string ApplyFileChanges(string baseline,IEnumerable<TextChange> changes)=>
         SourceText.From(baseline).WithChanges(changes.Distinct().OrderBy(change=>change.Span.Start)).ToString();
-    public static Definition MergeDefinitions(Definition baseline,Definition left,Definition right){
+    public static Definition MergeDefinitions(Definition baseline,Definition left,Definition right)=>MergeDefinitions(baseline,left,right,null);
+    private static Definition MergeDefinitions(Definition baseline,Definition left,Definition right,Dictionary<string,string?>? editorConflicts){
         if(baseline.Id!=left.Id||baseline.Id!=right.Id||baseline.Database!=left.Database||baseline.Database!=right.Database){throw new ManagementException("Conflict","異なるDBの編集を統合できません。");}
         var header=MergeValue(baseline with{Source=baseline.Source,Migration=null},left with{Source=baseline.Source,Migration=null},right with{Source=baseline.Source,Migration=null},"定義の属性")!;
         var sourceHeader=MergeValue(baseline.Source with{Files=[],Revision=""},left.Source with{Files=[],Revision=""},right.Source with{Files=[],Revision=""},"ソースの参照・コンパイル条件")!;
-        var source=Merge(baseline.Source,left.Source,right.Source);source=sourceHeader with{Files=source.Files,Revision=left.Source.Revision};
+        var source=Merge(baseline.Source,left.Source,right.Source,editorConflicts);source=sourceHeader with{Files=source.Files,Revision=left.Source.Revision};
         var migration=MergeMigrations(baseline.Migration,left.Migration,right.Migration);return header with{Source=source,Migration=migration};
     }
     private static T? MergeValue<T>(T? baseline,T? left,T? right,string label){
