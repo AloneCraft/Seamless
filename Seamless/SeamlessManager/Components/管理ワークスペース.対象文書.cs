@@ -93,20 +93,37 @@ public partial class 管理ワークスペース{
         var 項目=this.ツリーオブジェクト(this.文書一覧[対象.ID]).Single(項目=>項目.Id==対象.表);
         await this.登録関数を開くAsync(対象.ID,項目,表示);
     }
+    // 一覧の版が同じでも登録クエリは変わる。DB ごとに最後に開始した読み取りだけを採用する。
+    private readonly Dictionary<string,long> 公開項目読込番号=new(StringComparer.Ordinal);
+    private long 公開項目連番;
+    private long 公開項目読込開始(string ID)=>this.公開項目読込番号[ID]=++this.公開項目連番;
+    private bool 公開項目読込中か(string ID,long 番号)=>this.公開項目読込番号.GetValueOrDefault(ID)==番号;
     private async Task 登録関数を読むAsync(CatalogDatabase DB,CancellationToken 取消=default){
         if(!取消.CanBeCanceled){取消=this.寿命.Token;}
+        var 番号=this.公開項目読込開始(DB.Id);
         try{
-            var 一覧=new List<FunctionSummary>();long 次=0;var 版="";
-            do{
-                // DB内の関数は定義または公開カタログから取得済み。別定義の登録関数だけを管理情報から読む。
+            List<FunctionSummary>? 一覧=null;long 次=0;var 版="";
+            while(true){
                 var 頁=await this.管理操作.QueriesAsync(new(DB.Id,版,次),取消);
                 取消.ThrowIfCancellationRequested();
-                一覧.AddRange(頁.Items.Select(項目=>new FunctionSummary(new(FunctionOrigin.RegisteredEntry,DB.Id,項目.Definition.Id,項目.Definition.Id),
-                    項目.Definition.Id,"",項目.Version,項目.ArtifactHash,項目.Definition.WritesData){DeclaringType=項目.Definition.EntryType,EntryMember=項目.Definition.EntryMember}));
-                if(!頁.HasMore){break;}次=頁.NextCursor;版=頁.VersionToken;
-            }while(true);
-            this.登録関数一覧[DB.Id]=一覧.ToArray();
-        }catch(ManagementException 例外)when(例外.Code=="Unsupported"){取消.ThrowIfCancellationRequested();this.登録関数一覧[DB.Id]=[];}
+                if(!this.公開項目読込中か(DB.Id,番号)){return;}
+                if(一覧 is null&&!頁.HasMore){
+                    FunctionSummary[] 結果=頁.Items.Length==0?[]:new FunctionSummary[頁.Items.Length];
+                    for(var i=0;i<結果.Length;i++){結果[i]=要約(頁.Items[i]);}
+                    this.登録関数一覧[DB.Id]=結果;
+                    return;
+                }
+                一覧??=new(頁.Items.Length);
+                foreach(var 項目 in 頁.Items){一覧.Add(要約(項目));}
+                if(!頁.HasMore){this.登録関数一覧[DB.Id]=一覧.ToArray();return;}
+                次=頁.NextCursor;版=頁.VersionToken;
+            }
+        }catch(ManagementException 例外)when(例外.Code=="Unsupported"){
+            取消.ThrowIfCancellationRequested();
+            if(this.公開項目読込中か(DB.Id,番号)){this.登録関数一覧[DB.Id]=[];}
+        }
+        FunctionSummary 要約(DefinitionSummary 項目)=>new(new(FunctionOrigin.RegisteredEntry,DB.Id,項目.Definition.Id,項目.Definition.Id),
+            項目.Definition.Id,"",項目.Version,項目.ArtifactHash,項目.Definition.WritesData){DeclaringType=項目.Definition.EntryType,EntryMember=項目.Definition.EntryMember};
     }
     private CatalogObject[] ツリーオブジェクト(文書状態 文書)=>[..文書.オブジェクト,
         ..(文書.DB.Version>0?DatabaseSystemObjects.Visible(this.権限があるか("*",ManagementPermission.Manage),

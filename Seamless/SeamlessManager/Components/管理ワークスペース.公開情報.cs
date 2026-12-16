@@ -30,10 +30,28 @@ public partial class 管理ワークスペース{
         if(!取消.CanBeCanceled){取消=this.寿命.Token;}
         if(!this.権限があるか(DB.Name,ManagementPermission.View)){throw new ManagementException("Permission",表示文言.取得("権限がありません。"));}
         if(!強制か&&this.公開DB一覧.TryGetValue(DB.Id,out var 既存)&&既存.DB==DB){return;}
+        var 番号=this.公開項目読込開始(DB.Id);
         var スキーマ=new List<string>();var 一覧=new List<CatalogObject>();var 版=this.カタログ版;long 次=0;
-        do{var 頁=await this.管理操作.SchemasAsync(new(DB.Id,版,次),取消);取消.ThrowIfCancellationRequested();スキーマ.AddRange(頁.Items.Where(項目=>項目.Name.Length>0).Select(項目=>項目.Name));版=頁.VersionToken;次=頁.NextCursor;if(!頁.HasMore){break;}if(スキーマ.Count>8192){throw new ManagementException("Limit","公開カタログの表示件数が上限を超えています。");}}while(true);
+        while(true){
+            var 頁=await this.管理操作.SchemasAsync(new(DB.Id,版,次),取消);
+            取消.ThrowIfCancellationRequested();
+            if(!this.公開項目読込中か(DB.Id,番号)){return;}
+            foreach(var 項目 in 頁.Items){if(項目.Name.Length>0){スキーマ.Add(項目.Name);}}
+            版=頁.VersionToken;
+            if(!頁.HasMore){break;}
+            if(スキーマ.Count>8192){throw new ManagementException("Limit","公開カタログの表示件数が上限を超えています。");}
+            次=頁.NextCursor;
+        }
         次=0;
-        do{var 頁=await this.管理操作.ObjectsAsync(new(DB.Id,版,次),取消);取消.ThrowIfCancellationRequested();一覧.AddRange(頁.Items);次=頁.NextCursor;if(!頁.HasMore){break;}if(一覧.Count>8192){throw new ManagementException("Limit","公開カタログの表示件数が上限を超えています。");}}while(true);
+        while(true){
+            var 頁=await this.管理操作.ObjectsAsync(new(DB.Id,版,次),取消);
+            取消.ThrowIfCancellationRequested();
+            if(!this.公開項目読込中か(DB.Id,番号)){return;}
+            一覧.AddRange(頁.Items);
+            if(!頁.HasMore){break;}
+            if(一覧.Count>8192){throw new ManagementException("Limit","公開カタログの表示件数が上限を超えています。");}
+            次=頁.NextCursor;
+        }
         if(this.破棄済みか||!this.権限があるか(DB.Name,ManagementPermission.View)){throw new ManagementException("Permission",表示文言.取得("権限がありません。"));}
         this.公開DB一覧[DB.Id]=new(DB,版,スキーマ.ToArray(),一覧.ToArray());await this.登録関数を読むAsync(DB,取消);
     }

@@ -238,6 +238,50 @@ public sealed class TreeExpansion{
         Assert.Same(current,Get<CatalogDatabase[]>(workspace,"DB一覧"));
         Assert.Equal("first",Get<string>(workspace,"選択DBID"));
     }
+    [Theory,InlineData("refresh"),InlineData("removed"),InlineData("unsupported")]
+    public async Task LateRegisteredQueriesCannotReplaceTheCurrentTree(string scenario){
+        var operations=DispatchProxy.Create<IManagementOperations,TreeOperations>();var fake=(TreeOperations)(object)operations;
+        fake.Read=id=>Task.FromResult(Version(id));
+        await using var workspace=Workspace(operations);
+        await(Task)Invoke(workspace,"DBを開く時Async","first")!;
+        var pending=new TaskCompletionSource<CatalogPage<DefinitionSummary>>(TaskCreationOptions.RunContinuationsAsynchronously);
+        fake.Databases=new(Get<CatalogDatabase[]>(workspace,"DB一覧"),0,false,"v1");
+        fake.PendingQueries=pending.Task;
+        var previous=(Task)Invoke(workspace,"更新Async")!;
+        Assert.False(previous.IsCompleted);
+        fake.PendingQueries=null;
+        fake.Queries=[new(new("current","first",DefinitionKind.Query,"Reports","Run",false),2,"owner",DateTimeOffset.UtcNow,"artifact")];
+        if(scenario=="removed"){fake.Databases=new([],0,false,"v2");}
+        await(Task)Invoke(workspace,"更新Async")!;
+        if(scenario=="unsupported"){pending.SetException(new ManagementException("Unsupported","登録クエリ未対応"));}
+        else{pending.SetResult(new([],0,false,"old"));}
+        await previous;
+        var queries=Get<Dictionary<string,FunctionSummary[]>>(workspace,"登録関数一覧");
+        if(scenario=="removed"){Assert.DoesNotContain("first",queries);}
+        else{Assert.Equal("current",Assert.Single(queries["first"]).Target.DefinitionId);}
+    }
+    [Theory,InlineData(true),InlineData(false)]
+    public async Task LatePublishedObjectsCannotRestoreAnObsoleteTree(bool removed){
+        var operations=DispatchProxy.Create<IManagementOperations,TreeOperations>();var fake=(TreeOperations)(object)operations;
+        await using var workspace=Workspace(operations);
+        Parameter(workspace,"利用者",new UserInfo("viewer",[new("*",ManagementPermission.View)],false));
+        await(Task)Invoke(workspace,"DBを開く時Async","first")!;
+        var pending=new TaskCompletionSource<CatalogPage<CatalogObject>>(TaskCreationOptions.RunContinuationsAsynchronously);
+        fake.Databases=new(Get<CatalogDatabase[]>(workspace,"DB一覧"),0,false,"v1");
+        fake.Objects=pending.Task;
+        var previous=(Task)Invoke(workspace,"更新Async")!;
+        Assert.False(previous.IsCompleted);
+        fake.Databases=new(removed?[]:fake.Databases.Items,0,false,"v2");
+        fake.Objects=Task.FromResult(new CatalogPage<CatalogObject>([new("current","current","","Table","")],0,false,"v2"));
+        await(Task)Invoke(workspace,"更新Async")!;
+        var reads=fake.QueryReads;
+        pending.SetResult(new([],0,false,"v1"));
+        await previous;
+        var published=Get<Dictionary<string,公開DB表示状態>>(workspace,"公開DB一覧");
+        if(removed){Assert.DoesNotContain("first",published);}
+        else{Assert.Equal("current",Assert.Single(published["first"].オブジェクト).Id);}
+        Assert.Equal(reads,fake.QueryReads);
+    }
     [Fact]public async Task FailedNextPageKeepsThePreviousCatalogAndSelection(){
         var operations=DispatchProxy.Create<IManagementOperations,TreeOperations>();var fake=(TreeOperations)(object)operations;
         fake.Read=id=>Task.FromResult(Version(id));
@@ -718,6 +762,8 @@ public sealed class TreeExpansion{
         public int DefinitionReads;
         public int QueryReads;
         public Draft? Draft;
+        public Task<CatalogPage<CatalogObject>> Objects=Task.FromResult(new CatalogPage<CatalogObject>([],0,false,"v1"));
+        public Task<CatalogPage<DefinitionSummary>>? PendingQueries;
         public DefinitionSummary[] Queries=[];
         protected override object? Invoke(MethodInfo? method,object?[]? args)=>method!.Name switch{
             nameof(IManagementOperations.InfoAsync)=>this.Info??Task.FromResult(new ServerInfo(Guid.NewGuid(),"fixture","fixture",[])),
@@ -729,7 +775,9 @@ public sealed class TreeExpansion{
             nameof(IManagementOperations.FindDraftAsync)=>Task.FromResult(this.Draft),
             nameof(IManagementOperations.FunctionsAsync) when this.RejectPublishedFunctions=>Task.FromException<CatalogPage<FunctionSummary>>(new ManagementException("BuildMismatch","保管済み成果物が変更されています: dependency-004.dll")),
             nameof(IManagementOperations.FunctionsAsync)=>Task.FromResult(new CatalogPage<FunctionSummary>([],0,false,"")),
-            nameof(IManagementOperations.QueriesAsync)=>this.ReadQueries(),
+            nameof(IManagementOperations.SchemasAsync)=>Task.FromResult(new CatalogPage<CatalogSchema>([],0,false,this.Databases?.VersionToken??"v1")),
+            nameof(IManagementOperations.ObjectsAsync)=>this.Objects,
+            nameof(IManagementOperations.QueriesAsync)=>this.PendingQueries??this.ReadQueries(),
             _=>throw new InvalidOperationException(method.Name)
         };
         private Task<DefinitionVersion> ReadDefinition(string id){this.DefinitionReads++;return this.Read(id);}
