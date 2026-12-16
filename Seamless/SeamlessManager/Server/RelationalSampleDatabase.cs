@@ -58,14 +58,17 @@ internal static class RelationalSampleDatabase{
             };
             service.PublishRelationalSampleUpgrade(owner,legacy,database,queries,recompiled);
         }
-        CheckPublished(database);
-        if(store.Read<DefinitionVersion>("active",Id) is not null){
-            var current=service.Objects(owner,new(id)).Items.ToDictionary(item=>item.Id,StringComparer.Ordinal);
-            for(var index=0;index<Queries.Length;index++){CheckPublished(Query(index,"global::"+current[Queries[index].Member].RecordType.Replace('+','.')));}
-        }
-        Publish(database);
+        if(!CheckPublished(database)){Publish(database,CheckDraft(database));}
         var catalog=service.Objects(owner,new(id)).Items.ToDictionary(item=>item.Id,StringComparer.Ordinal);
-        for(var index=0;index<Queries.Length;index++){Publish(Query(index,"global::"+catalog[Queries[index].Member].RecordType.Replace('+','.')));}
+        // 登録クエリは全件を検査してから不足分だけ公開する。競合があれば途中まで登録しない。
+        List<(Definition Definition,Draft? Draft)>? pending=null;
+        for(var index=0;index<Queries.Length;index++){
+            var query=Query(index,"global::"+catalog[Queries[index].Member].RecordType.Replace('+','.'));
+            if(!CheckPublished(query)){(pending??=[]).Add((query,CheckDraft(query)));}
+        }
+        if(pending is not null){
+            foreach(var (definition,draft) in pending){Publish(definition,draft);}
+        }
         return Queries.Length;
 
         static string QueryId(int index)=>$"rel-sample-{index+1:00}-{Queries[index].Caption}";
@@ -127,8 +130,7 @@ internal static class RelationalSampleDatabase{
             }).ToArray();
         }
         static void ValidateKnown(DefinitionVersion published,Definition expected){
-            if(published.Database!=expected.Database||(published.Definition with{Source=expected.Source}).Hash()!=expected.Hash()||
-                !SameSource(published.Definition.Source,expected.Source)){
+            if(published.Database!=expected.Database||!SameDefinition(published.Definition,expected)){
                 throw new ManagementException("Conflict","登録済みの旧定義が更新対象と一致しません: "+expected.Id);
             }
         }
@@ -150,7 +152,7 @@ internal static class RelationalSampleDatabase{
                     Source:{Files:[{Path:"Query.cs",Text:var source}],References:[]}}){
                     throw new ManagementException("Conflict","更新対象の旧クエリと一致しません: "+queryId);
                 }
-                sources[index]=source.ReplaceLineEndings("\n");
+                sources[index]=source.EditorLines();
             }
             if(Hash(string.Join("\n",sources))!="669A84F2CC2ECFABA097A26D40712FF7BCAA47B005ED14643695755ED9F68DCB"||
                 store.Read<DefinitionVersion>("active",QueryId(Queries.Length-1)) is not null){
@@ -164,22 +166,22 @@ internal static class RelationalSampleDatabase{
             }).ToArray();
         }
         static bool HasSourceHash(SourceFile[] files,string path,string hash)=>
-            files.SingleOrDefault(file=>file.Path==path) is{} file&&Hash(file.Text.ReplaceLineEndings("\n"))==hash;
+            files.SingleOrDefault(file=>file.Path==path) is{} file&&Hash(file.Text.EditorLines())==hash;
         static string Hash(string text)=>Convert.ToHexString(
             global::System.Security.Cryptography.SHA256.HashData(global::System.Text.Encoding.UTF8.GetBytes(text)));
         bool CheckPublished(Definition definition){
             if(store.Read<DefinitionVersion>("active",definition.Id) is not{} existing){return false;}
-            if(existing.Database==definition.Database&&existing.Definition.EntryMember==definition.EntryMember&&
-                (existing.Definition with{Source=definition.Source}).Hash()==definition.Hash()&&SameSource(existing.Definition.Source,definition.Source)){return true;}
+            if(existing.Database==definition.Database&&SameDefinition(existing.Definition,definition)){return true;}
             throw new ManagementException("Conflict","既存の定義を確認してください。RELサンプルを再生成するには現行の定義が必要です: "+definition.Id);
         }
-        void Publish(Definition definition){
-            if(CheckPublished(definition)){return;}
+        Draft? CheckDraft(Definition definition){
             var draft=service.FindDraft(owner,definition.Id);
-            if(draft is not null&&(draft.BaseVersion!=0||draft.DatabaseChange is{Delete:true}||
-                (draft.Definition with{Source=definition.Source}).Hash()!=definition.Hash()||!SameSource(draft.Definition.Source,definition.Source))){
+            if(draft is not null&&(draft.BaseVersion!=0||draft.DatabaseChange is{Delete:true}||!SameDefinition(draft.Definition,definition))){
                 throw new ManagementException("Conflict","既存の下書きを上書きできません: "+definition.Id);
             }
+            return draft;
+        }
+        void Publish(Definition definition,Draft? draft){
             draft??=service.SaveDraft(owner,new(definition,0,0,0){DatabaseChange=definition.Kind==DefinitionKind.Database?new(null):null});
             Apply(draft);
         }
@@ -192,11 +194,12 @@ internal static class RelationalSampleDatabase{
         }
     }
 
-    private static bool SameSource(SourceSnapshot left,SourceSnapshot right){
-        static SourceSnapshot Normalize(SourceSnapshot source)=>source with{
-            Files=source.Files.Select(file=>file with{Text=file.Text.ReplaceLineEndings("\n")}).ToArray()
-        };
-        return Normalize(left).Hash()==Normalize(right).Hash();
+    private static bool SameDefinition(Definition left,Definition right){
+        static string Hash(Definition definition){
+            var source=definition.Source.EditorLines();
+            return ReferenceEquals(source,definition.Source)?definition.Hash():(definition with{Source=source}).Hash();
+        }
+        return Hash(left)==Hash(right);
     }
 
     private static string ReadSource(string file){

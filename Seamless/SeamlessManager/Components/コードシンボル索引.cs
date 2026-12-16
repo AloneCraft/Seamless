@@ -91,18 +91,6 @@ internal sealed class コードシンボル索引{
         return new(現在,this.参照[グループ],this.宣言[グループ]);
     }
 
-    internal static SourceSnapshot 改行をそろえる(SourceSnapshot source){
-        SourceFile[]? files=null;
-        for(var i=0;i<source.Files.Length;i++){
-            var file=source.Files[i];
-            var text=file.Text.EditorLines();
-            if(ReferenceEquals(text,file.Text)){continue;}
-            files??=source.Files.ToArray();
-            files[i]=file with{Text=text};
-        }
-        return files is null?source:source with{Files=files};
-    }
-
     internal static CSharpCompilation コンパイル(SourceSnapshot source,CancellationToken 取消)=>
         CSharpCompilation.Create("EditorSymbols",source.Files.Where(SourceEditor.IsCSharp).Select(file=>
             CSharpSyntaxTree.ParseText(file.Text,new CSharpParseOptions(LanguageVersion.CSharp14,preprocessorSymbols:source.Defines??[]),
@@ -131,7 +119,7 @@ internal sealed class コードシンボル解析:IDisposable{
         var 取消=this.取消.Token;
         return Task.Run(()=>{
             取消.ThrowIfCancellationRequested();
-            var コンパイル済み=コンパイル(コードシンボル索引.改行をそろえる(ソース(固定)),取消);
+            var コンパイル済み=コンパイル(ソース(固定).EditorLines(),取消);
             return new コードシンボル索引(コンパイル済み,パス,取消);
         },取消);
     }

@@ -113,6 +113,53 @@ public sealed class RelationalConversionTests(Xunit.Abstractions.ITestOutputHelp
         Assert.DoesNotContain(columns,item=>item.InsertText=="単価");
     }
     [Fact]
+    public void SampleInstallChecksPendingQueriesBeforePublishingAnyOfThem(){
+        var root=Path.Combine(Environment.GetEnvironmentVariable("SEAMLESS_MANAGEMENT_TEST_ROOT")!,"rel-pending-"+Guid.NewGuid().ToString("N"));
+        using var store=ManagementStore.Initialize(root,"admin","TestPassword-123");
+        using var service=new Seamless.Management.Server.ManagementService(store,null,startAuditWorker:false);
+        var owner=new UserAccount("admin","",[new("*",ManagementPermission.All)]);
+        var sample=CompletionSample();
+        var definition=sample with{Id=RelationalSampleDatabase.Id,Source=sample.Source with{Revision="v1"}};
+        var db=service.SaveDraft(owner,new(definition,0,0,0){DatabaseChange=new(null)});
+        var preview=service.Preview(owner,new(definition.Id,db.Revision));
+        Assert.True(preview.CanApply);
+        var result=service.Apply(owner,new(definition.Id,db.Revision,preview.Token,Guid.NewGuid()){BundleHash=preview.BundleHash});
+        Assert.True(result.State==OperationState.Succeeded,result.Error);
+        const string id="rel-sample-02-引数付き関数";
+        var edited=new Definition(id,sample.Database,DefinitionKind.Query,"RELサンプル.SampleQuery","顧客の注文のクエリ",
+            new("v1",[new("Query.cs","// 利用者が編集中")],[]));
+        var draft=service.SaveDraft(owner,new(edited,0,0));
+        var error=Assert.Throws<ManagementException>(()=>RelationalSampleDatabase.Install(store,service,owner));
+        Assert.Equal("Conflict",error.Code);
+        Assert.Contains(id,error.Message);
+        Assert.Equal(draft.Revision,service.FindDraft(owner,id)!.Revision);
+        Assert.Equal(edited.Hash(),service.FindDraft(owner,id)!.Definition.Hash());
+        Assert.Null(store.Read<DefinitionVersion>("active","rel-sample-01-選択と射影"));
+    }
+
+    [Fact]
+    public void SampleInstallRejectsEditedDraftBeforePublishing(){
+        var root=Path.Combine(Environment.GetEnvironmentVariable("SEAMLESS_MANAGEMENT_TEST_ROOT")!,"rel-conflict-"+Guid.NewGuid().ToString("N"));
+        using var store=ManagementStore.Initialize(root,"admin","TestPassword-123");
+        using var service=new Seamless.Management.Server.ManagementService(store,null,startAuditWorker:false);
+        var owner=new UserAccount("admin","",[new("*",ManagementPermission.All)]);
+        var sample=CompletionSample();
+        var source=sample.Source.Freeze() with{Revision="v1"};
+        var file=source.Files[0];
+        source.Files[0]=file with{Text=file.Text.EditorLines().Replace(";\nnamespace",";\fnamespace",StringComparison.Ordinal)};
+        Assert.Contains('\f',source.Files[0].Text);
+        var edited=sample with{Id=RelationalSampleDatabase.Id,Source=source};
+        var draft=service.SaveDraft(owner,new(edited,0,0,0){DatabaseChange=new(null)});
+        var error=Assert.Throws<ManagementException>(()=>RelationalSampleDatabase.Install(store,service,owner));
+        Assert.Equal("Conflict",error.Code);
+        Assert.Contains(edited.Id,error.Message);
+        Assert.Null(store.Read<DefinitionVersion>("active",edited.Id));
+        var after=service.FindDraft(owner,edited.Id)!;
+        Assert.Equal(draft.Revision,after.Revision);
+        Assert.Equal(edited.Hash(),after.Definition.Hash());
+    }
+
+    [Fact]
     public async Task ProtectedRelationalSamplesPublishAndReturnExpectedRows(){
         var root=Path.Combine(Environment.GetEnvironmentVariable("SEAMLESS_MANAGEMENT_TEST_ROOT")!,"rel-samples-"+Guid.NewGuid().ToString("N"));
         using var store=ManagementStore.Initialize(root,"admin","TestPassword-123");
@@ -120,6 +167,9 @@ public sealed class RelationalConversionTests(Xunit.Abstractions.ITestOutputHelp
         var owner=new UserAccount("admin","",[new("*",ManagementPermission.All)]);
         Assert.Equal(21,RelationalSampleDatabase.Install(store,service,owner));
         Assert.Equal(21,RelationalSampleDatabase.Install(store,service,owner));
+        if(Environment.GetEnvironmentVariable("SEAMLESS_MEASURE_SAMPLE_INSTALL")=="1"){
+            ThreadMeasurement.Run("Reinstall",()=>Assert.Equal(21,RelationalSampleDatabase.Install(store,service,owner)));
+        }
         var database=Assert.Single(service.Databases(owner).Items,item=>item.Name==RelationalSampleDatabase.Name);
         Assert.True(database.DeletionProtected);
         var queries=service.Queries(owner,new CatalogRequest(database.Id)).Items.OrderBy(item=>item.Definition.Id,StringComparer.Ordinal).ToArray();

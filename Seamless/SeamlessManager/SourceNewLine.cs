@@ -14,6 +14,18 @@ public static class SourceNewLine{
         return newLine==Default?text:text.Replace("\n",newLine,StringComparison.Ordinal);
     }
 
+    internal static SourceSnapshot EditorLines(this SourceSnapshot source){
+        SourceFile[]? files=null;
+        for(var i=0;i<source.Files.Length;i++){
+            var file=source.Files[i];
+            var text=file.Text.EditorLines();
+            if(ReferenceEquals(text,file.Text)){continue;}
+            files??=source.Files.ToArray();
+            files[i]=file with{Text=text};
+        }
+        return files is null?source:source with{Files=files};
+    }
+
     // LFで数えた挿入位置を元のUTF-16位置へ移す。CRLF以外は長さが変わらない。
     internal static int SourceOffset(ReadOnlySpan<char> source,int position){
         if((uint)position>(uint)source.Length){return -1;}
