@@ -1,5 +1,6 @@
 using Microsoft.AspNetCore.Components;
 using Microsoft.AspNetCore.Components.Web;
+using Microsoft.AspNetCore.Components.RenderTree;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Microsoft.JSInterop;
@@ -95,6 +96,55 @@ public sealed class EditorBodySync{
         [Parameter]public Action<Editor> Capture{get;set;}=null!;
         protected override void OnInitialized(){base.OnInitialized();this.Capture(this);}
     }
+#pragma warning disable BL0006
+    [Fact]
+    public async Task ConflictSavesTheLatestCandidateEvenWhenAnOlderEditorNotifiesAfterAdoption(){
+        using var services=new ServiceCollection().AddLogging().AddSingleton<IJSRuntime,NoScripts>().BuildServiceProvider();
+        await using var renderer=new ConflictRenderer(services,services.GetRequiredService<ILoggerFactory>());
+        await renderer.Dispatcher.InvokeAsync(async()=>{
+            var saved=new List<string?>();
+            await renderer.ShowAsync("元",saved);
+            var first=renderer.Candidate;
+            await renderer.InputAsync("修正");
+            await renderer.InputAsync("元");
+            await renderer.SaveAsync();
+            await renderer.AdoptDiskAsync();
+            await first.値変更時.InvokeAsync("以前の通知");
+            await renderer.SaveAsync();
+            await renderer.ShowAsync("別の競合",saved);
+            await renderer.SaveAsync();
+            await renderer.InputAsync("新しい候補");
+            await renderer.SaveAsync();
+            Assert.Equal(new[]{"元","外部","新しい候補"},saved);
+        });
+    }
+    private sealed class ConflictRenderer(IServiceProvider services,ILoggerFactory logger):Renderer(services,logger){
+        public override Dispatcher Dispatcher{get;}=Dispatcher.CreateDefault();
+        private int? root;
+        internal Task ShowAsync(string value,List<string?> saved){
+            this.root??=this.AssignRootComponentId(this.InstantiateComponent(typeof(ソース競合表示)));
+            return this.RenderRootComponentAsync(this.root.Value,ParameterView.FromDictionary(new Dictionary<string,object?>{
+                {"競合",new SourceConflict(Guid.NewGuid(),"disk","manager",[new("Db.cs","基準",value,"外部",value,"外部")])},
+                {"保存時",EventCallback.Factory.Create<Dictionary<string,string?>>(this,files=>saved.Add(files["Db.cs"]))}
+            }));
+        }
+        private IEnumerable<RenderTreeFrame> Frames(int id){
+            var frames=this.GetCurrentRenderTreeFrames(id);
+            return frames.Array.Take(frames.Count);
+        }
+        private RenderTreeFrame EditorFrame=>this.Frames(this.root!.Value).Single(frame=>frame.FrameType==RenderTreeFrameType.Component&&frame.Component is コードエディター{即時同期か:true});
+        internal コードエディター Candidate=>(コードエディター)this.EditorFrame.Component;
+        internal Task InputAsync(string text){
+            var input=this.Frames(this.EditorFrame.ComponentId).Single(frame=>frame.FrameType==RenderTreeFrameType.Attribute&&frame.AttributeName=="oninput");
+            return this.DispatchEventAsync(input.AttributeEventHandlerId,null,new ChangeEventArgs{Value=text});
+        }
+        private IEnumerable<ulong> Buttons=>this.Frames(this.root!.Value).Where(frame=>frame.FrameType==RenderTreeFrameType.Attribute&&frame.AttributeName=="onclick").Select(frame=>frame.AttributeEventHandlerId);
+        internal Task AdoptDiskAsync()=>this.DispatchEventAsync(this.Buttons.SkipLast(1).Last(),null,new MouseEventArgs());
+        internal Task SaveAsync()=>this.DispatchEventAsync(this.Buttons.Last(),null,new MouseEventArgs());
+        protected override Task UpdateDisplayAsync(in RenderBatch batch)=>Task.FromCanceled(new CancellationToken(true));
+        protected override void HandleException(Exception exception)=>throw new InvalidOperationException("競合画面を描画できません。",exception);
+    }
+#pragma warning restore BL0006
     private sealed class NoScripts:IJSRuntime{
         public ValueTask<TValue> InvokeAsync<TValue>(string identifier,object?[]? args)=>throw new NotSupportedException();
         public ValueTask<TValue> InvokeAsync<TValue>(string identifier,CancellationToken cancellationToken,object?[]? args)=>throw new NotSupportedException();

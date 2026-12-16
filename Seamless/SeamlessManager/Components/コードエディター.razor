@@ -16,7 +16,7 @@
         <pre @ref="色表示" class="コード色表示" aria-hidden="true"><code></code></pre>
         <textarea @ref="入力" aria-label="@表示文言.取得(ラベル)" readonly="@(this.読み取り専用か||this.宣言表示か)"
                   maxlength="@最大文字数" spellcheck="false" wrap="off"
-                  @oninput="@(即時同期か?EventCallback.Factory.Create<ChangeEventArgs>(this,引数=>入力を同期Async(引数.Value?.ToString()??"",0)):default)">@初期本文</textarea>
+                  @oninput="@(即時同期か?EventCallback.Factory.Create<ChangeEventArgs>(this,引数=>即時入力時Async(引数.Value?.ToString()??"")):default)">@初期本文</textarea>
     </div>
     @if(this.外側宣言 is{} 終端){
         <pre class="固定コード番号" aria-hidden="true">@終端番号</pre>
@@ -113,15 +113,14 @@
         this.外側番号=string.Join('\n',Enumerable.Range(this.開始行番号,this.外側行数));
         this.終端番号=string.Join('\n',Enumerable.Range(this.開始行番号+this.外側行数+this.入力行数,this.終端行数));
     }
+    // 保存候補は親の再描画を待たずに元の値へ戻る場合もある。各入力を順に通知する。
+    private Task 即時入力時Async(string 値)=>this.受領可能か(値)?this.値変更時.InvokeAsync(値):Task.CompletedTask;
     // 入力が止まったとき・入力欄を離れたときに、ブラウザーが最新の本文をまとめて送る。
     [JSInvokable]public async Task<bool> 入力を同期Async(string 値,long 送信番号){
-        if(!this.受領可能か(値)){return false;}
-        if(!this.即時同期か){
-            if(送信番号<=this.確認番号){return false;}
-            this.確認番号=送信番号;
-        }
+        if(this.即時同期か||送信番号<=this.確認番号||!this.受領可能か(値)){return false;}
+        this.確認番号=送信番号;
         // 補完が同じ本文を先に親へ渡していても、受領した番号はブラウザーへ返す。
-        if(!this.即時同期か&&値==this.値){await this.InvokeAsync(this.StateHasChanged);}
+        if(値==this.値){await this.InvokeAsync(this.StateHasChanged);}
         else{await this.本文を反映Async(値);}
         return !this.破棄済みか&&送信番号==this.確認番号;
     }

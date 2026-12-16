@@ -451,7 +451,7 @@ test('編集範囲の上下端は改行の増減とスクロールに追従し�
 });
 
 test('行番号を逆向きにドラッグでき、本文の差し替え後は以前のドラッグで選択を変えない',async()=>{
-    const page=await editor({lines:0});
+    const page=await editor({lines:0,sync:true});
     try{
         const input=page.locator('#input');
         const selection=()=>input.evaluate(f=>[f.selectionStart,f.selectionEnd,f.selectionDirection]);
@@ -675,5 +675,40 @@ test("A、B、Aをすべて送信しても古い確認で入力がBに戻らず�
             return {shown,sent:window.sent,versions:window.versions};
         });
         assert.deepEqual(result,{shown:["A","A","A","A","reload"],sent:["A","B","A"],versions:[1,2,3]});
+    }finally{await page.close();}
+});
+
+test("即時同期する保存候補は同じ内容に戻しても古い描画で上書きしない",async()=>{
+    const page=await editor({lines:0});
+    try {
+        const result=await page.locator("#input").evaluate(field=>{
+            for(const text of ["A","B","A"]){
+                field.value=text;
+                field.dispatchEvent(new InputEvent("input",{bubbles:true}));
+            }
+            return ["A","B","A"].map(value=>{
+                window.engine.update(value,value);
+                return [field.value,document.querySelector("#color").textContent];
+            });
+        });
+        assert.deepEqual(result,Array(3).fill(["A","A\n"]));
+    }finally{await page.close();}
+});
+
+test("通常欄は未確認の間だけ古い本文を遮り、確認後は外部の変更を反映する",async()=>{
+    const page=await editor({lines:0,sync:true});
+    try {
+        const result=await page.locator("#input").evaluate(async field=>{
+            for(const text of ["q","q.Or"]){
+                field.value=text;
+                field.dispatchEvent(new InputEvent("input",{bubbles:true}));
+                await window.engine.flush();
+            }
+            return [["old","q",1],["q.Orders","q.Or",2],["x\r\ny",null,2]].map(([text,ack,id])=>{
+                window.engine.update(text,ack,id,id);
+                return field.value;
+            });
+        });
+        assert.deepEqual(result,["q.Or","q.Orders","x\ny"]);
     }finally{await page.close();}
 });

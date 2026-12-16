@@ -1,4 +1,4 @@
-import {入力の変換を監視,入力欄の対,入力欄に適用,改行数,行選択を開始,描画値の判定} from './editor-input.js';
+import {入力の変換を監視,入力欄の対,入力欄に適用,改行数,行選択を開始} from './editor-input.js';
 import {色付け} from './csharp-highlight.js';
 import {コードの高さを確保, コード入力操作を初期化, コード位置をスクロール, コード欄を表示, コードのホイール操作, コードシンボルを強調} from './code-operations.js';
 import {診断を結ぶ, 診断位置} from './code-diagnostics.js';
@@ -1703,7 +1703,7 @@ export function コード表示を初期化(根, 入力, 色, 番号, 参照, SQ
         });
     };
     let 保持値 = 入力.value;
-    let 保留入力 = [], 送信番号 = 0;
+    let 送信番号 = 0;
     const 選択範囲 = [0, 0, 'none'];
     const 行番号欄 = 番号.parentElement;
     let 行選択 = null;
@@ -1913,32 +1913,24 @@ export function コード表示を初期化(根, 入力, 色, 番号, 参照, SQ
         選択変更();
     };
     const ブラウザー入力 = () => {
-        // 即時同期の欄は Blazor が毎回送信する。ほかの欄は実際の送信時だけ記録する。
-        if (!参照) 保留入力.push(入力.value);
         更新();
         同期を予約();
     };
     const 描画値を同期 = (本文, 確認値, 版 = -1, 確認番号 = 0) => {
         // A → B → A のように同じ文字列が再登場しても、古い応答では現在の入力を確定しない。
-        if (参照 && 確認番号 < 送信番号) { 更新(); return; }
+        if (確認番号 < 送信番号) { 更新(); return; }
         // 親がまだ本文を受け取り中のとき(本文が null)は、古い本文で書き戻さず、色と行番号だけ更新する。
         if (本文 == null) { 更新(); return; }
         シンボル表示本文 = 本文.replace(/\r\n?/g, '\n');
         シンボル表示版 = 版;
         const 現在値 = 入力.value;
-        let 上書き = null;
-        if (参照) {
-            if (現在値 === 送信済み) {
-                if (シンボル表示本文 !== 現在値) 上書き = シンボル表示本文;
-            } else if (!IME.変換中 && 確認値 === 現在値 && シンボル表示本文 === 現在値) {
-                // 補完の問い合わせで先に親へ届いた本文は再送しない。
-                同期状態を設定(現在値);
-            }
-        } else {
-            // 即時同期は Blazor の入力イベントで送るので送信番号を持たない。
-            ({残り:保留入力, 上書き} = 描画値の判定(保留入力, シンボル表示本文, 確認値, 現在値));
-        }
-        if (!IME.変換中 && 上書き !== null) {
+        // 即時同期の保存候補は入力欄が原本。採用元や競合の交代時は別の入力欄になる。
+        if (!参照 || IME.変換中) { 更新(); return; }
+        const 上書き = シンボル表示本文;
+        if (現在値 !== 送信済み) {
+            // 補完の問い合わせで先に親へ届いた本文は再送しない。
+            if (確認値 === 現在値 && 上書き === 現在値) 同期状態を設定(現在値);
+        } else if (上書き !== 現在値) {
             const { selectionStart, selectionEnd, selectionDirection, scrollTop, scrollLeft } = 入力;
             入力.value = 上書き;
             入力.setSelectionRange(selectionStart, selectionEnd, selectionDirection);

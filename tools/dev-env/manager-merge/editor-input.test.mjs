@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
-    候補の編集,名前の一致,対の入力,削除の入力,改行の入力,編集キー,描画値の判定
+    候補の編集,名前の一致,対の入力,削除の入力,改行の入力,編集キー
 } from "../../../Seamless/Database/Server/wwwroot/_content/Seamless.Management.Components/editor-input.js";
 import {コードをコピー} from "../../../Seamless/Database/Server/wwwroot/_content/Seamless.Management.Components/code-operations.js";
 
@@ -142,22 +142,6 @@ test("明示的な候補を句読点で確定し、既存の括弧を保持す�
     assert.equal(名前の一致("Data","Data"),0);
 });
 
-const 入力列=文字列=>Array.from(文字列,(_,番号)=>文字列.slice(0,番号+1));
-
-test("サーバーが新しい入力を受け取った後に古い本文が届いても、入力欄を古い本文で上書きしない",()=>{
-    const 判定=描画値の判定(入力列("abcdefghijklmn"),"abcdefghij","abcdefghijklmn","abcdefghijklmn");
-    assert.equal(判定.上書き,null);
-    assert.deepEqual(判定.残り,["abcdefghijk","abcdefghijkl","abcdefghijklm","abcdefghijklmn"]);
-    assert.deepEqual(描画値の判定(判定.残り,"abcdefghijklmn","abcdefghijklmn","abcdefghijklmn"),{残り:[],上書き:null});
-});
-
-test("確認済みの入力に対するサーバーの本文や外部の本文は、未確認の入力がないときだけ反映する",()=>{
-    assert.deepEqual(描画値の判定(["q.Or"],"q.Orders","q.Or","q.Or"),{残り:[],上書き:"q.Orders"});
-    assert.deepEqual(描画値の判定(["a","ab"],"xyz","a","ab"),{残り:["ab"],上書き:null});
-    assert.deepEqual(描画値の判定([],"x\r\ny",null,""),{残り:[],上書き:"x\ny"});
-    assert.deepEqual(描画値の判定([],"abc",null,"abc"),{残り:[],上書き:null});
-    assert.deepEqual(描画値の判定(["a","ab","a"],"a","a","a"),{残り:[],上書き:null});
-});
 test("混在する字下げでは直近のタブ位置を越えて削除しない",()=>{
     for (const [左,前] of [["\t  ","\t"],["  \t   ","  \t"],["\t    ","\t"],["\t     ","\t    "],["  \t","  "],["     ","    "]]){
         const 本文="前\n"+左+"本文";
