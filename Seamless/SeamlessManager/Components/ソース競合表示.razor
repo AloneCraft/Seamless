@@ -2,7 +2,7 @@
     <header><div><h2>@(表示文言.取得("C#同期の競合を解消"))</h2><p>@(表示文言.取得("競合箇所の採用元を選び、保存する内容を確認してください。"))</p></div><button class="控えめボタン" disabled="@処理中か" data-ui-sound="cancel" @onclick="取消時"><操作アイコン 種類="閉じる &#183; 入力を保持"/>@(表示文言.取得("閉じる · 入力を保持"))</button></header>
     @if(追加入力か){<p role="status">@(表示文言.取得("競合の記録後にも入力があります。保存時に追加の入力を復旧用フォルダーへ退避します。"))</p>}
     @foreach(var ファイル in 一覧){
-        <article @key="ファイル.元.Path" class="競合ファイル">
+        <article @key="ファイル.元.Path" class="競合ファイル" data-code-language="@(System.IO.Path.GetExtension(ファイル.元.Path).TrimStart('.').ToLowerInvariant())">
             <h3>@ファイル.元.Path</h3>
             <div class="競合比較">
                 <div>@表示文言.取得("同期の基準")<コードエディター ラベル="@表示文言.取得("基準 {0}",ファイル.元.Path)" 読み取り専用か="true" 値="@ファイル.元.Baseline" 行数="9"/></div>

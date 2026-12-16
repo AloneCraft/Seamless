@@ -12,6 +12,14 @@ public sealed class CSharpHighlightingTests{
         Assert.Contains(segments,segment=>segment.Style=="string"&&segment.Text.Contains("<script>日本語😀</script>",StringComparison.Ordinal));
         Assert.Contains(segments,segment=>segment.Style=="number"&&segment.Text=="12.50m");
     }
+    [Fact]public void DeclarationAndUseHaveDistinctRoles(){
+        const string source="class View { event Action Changed; void Draw(int count){ var n=count; Changed?.Invoke(); this.Draw(n); } }";
+        var parts=CSharpHighlighting.Parse(source);
+        Assert.Equal(source,string.Concat(parts.Select(part=>part.Text)));
+        foreach(var (name,style,count) in new[]{("View","type",1),("Changed","event",2),("Draw","function",2),("count","variable",2),("n","variable",2),("int","type",1),("var","keyword",1)}){
+            Assert.Equal(count,parts.Count(part=>part.Text==name&&part.Style==style));
+        }
+    }
     [Theory]
     [InlineData("")]
     [InlineData("var text = $\"value={1 + 2}\";")]

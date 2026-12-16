@@ -1,6 +1,6 @@
 @implements IDisposable
 @inject IManagementOperations 管理
-<section data-query-run-scope="editor" data-query-context="@実行対象版" class="問い合わせ結果" aria-label="@表示文言.取得(入力名)">
+<section data-query-run-scope="editor" data-code-language="@(RELか?"rel":"cs")" data-query-context="@実行対象版" class="問い合わせ結果" aria-label="@表示文言.取得(入力名)">
     <コードエディター @ref="本文編集" 値="@本文" 値変更時="本文変更時Async" 行数="12" ラベル="@入力名" 補完範囲="補完範囲"
         診断="本文の診断">
         <編集操作>

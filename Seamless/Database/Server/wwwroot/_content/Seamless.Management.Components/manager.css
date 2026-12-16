@@ -174,9 +174,20 @@ body:has(.管理ワークスペース){margin:0}
 .コード行番号 pre,.コード色表示,.コード編集枠 textarea{margin:0;border:0;font:12px/var(--コード行高) Consolas,"Cascadia Code",monospace;font-variant-ligatures:none;tab-size:4;box-sizing:border-box;white-space:pre}
 .コード行番号 pre{position:absolute;top:0;right:0;min-width:100%;padding:16px 10px;cursor:pointer}.コード編集枠{position:relative;min-width:0;min-height:0;overflow:hidden}
 .コード色表示{position:absolute;top:0;left:0;width:100%;height:100%;padding:16px 12px;overflow:hidden;pointer-events:none;color:#334039}
-.コード色表示 code{display:block;font:inherit;transform-origin:top left}.コード色表示 .keyword{color:#2356a7}.コード色表示 .string{color:#9b472c}.コード色表示 .number{color:#784f99}.コード色表示 .comment{color:#52814a}.コード色表示 .directive{color:#865399}
+.コード色表示 code{display:block;font:inherit;transform-origin:top left}
+:is(.コード色表示,.固定コード行,.計画コード本文,.cm-content) .keyword{color:#244fc0}
+:is(.コード色表示,.固定コード行,.計画コード本文,.cm-content) .type{color:#00695d}
+:is(.コード色表示,.固定コード行,.計画コード本文,.cm-content) .variable{color:#344674}
+:is(.コード色表示,.固定コード行,.計画コード本文,.cm-content) .member{color:#006787}
+:is(.コード色表示,.固定コード行,.計画コード本文,.cm-content) .function{color:#924509}
+:is(.コード色表示,.固定コード行,.計画コード本文,.cm-content) .event{color:#aa1665}
+:is(.コード色表示,.固定コード行,.計画コード本文,.cm-content) .relation{color:#5a3899}
+:is(.コード色表示,.固定コード行,.計画コード本文,.cm-content) .number{color:#7842a1}
+:is(.コード色表示,.固定コード行,.計画コード本文,.cm-content) .string{color:#a33525}
+:is(.コード色表示,.固定コード行,.計画コード本文,.cm-content) .comment{color:#40703d}
+:is(.コード色表示,.固定コード行,.計画コード本文,.cm-content) .directive{color:#865399}
 .固定コード行,.固定コード番号{min-width:0;margin:0;background:var(--読み取り専用背景);color:#614a2d;font:12px/var(--コード行高) Consolas,"Cascadia Code",monospace;tab-size:4}
-.固定コード番号{padding:0 10px;text-align:right;user-select:none}.固定コード行{padding:0 12px;overflow:auto}.固定コード行 code{font:inherit}.固定コード行 .keyword{color:#2356a7}
+.固定コード番号{padding:0 10px;text-align:right;user-select:none}.固定コード行{padding:0 12px;overflow:auto}.固定コード行 code{font:inherit}
 
 .色付きコード[data-宣言表示=true] :is(.コード編集枠,.コード行番号){background:var(--読み取り専用背景)}
 .色付きコード:has(.固定コード行) .コード編集枠{background:white}

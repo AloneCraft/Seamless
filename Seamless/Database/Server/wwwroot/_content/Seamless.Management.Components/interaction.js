@@ -1608,6 +1608,7 @@ export function コード表示を初期化(根, 入力, 色, 番号, 参照, SQ
     let 破棄済みか = false;
     let 更新予約 = 0;
     let 行番号の始め, 表示行数 = 0;
+    const 言語 = SQL ? "sql" : 根.closest("[data-code-language]")?.dataset.codeLanguage ?? "cs";
     let 色付け済み = null;
     let 色の断片 = [], シンボル = null;
     let シンボル表示本文 = null, シンボル表示版 = -1;
@@ -1757,7 +1758,7 @@ export function コード表示を初期化(根, 入力, 色, 番号, 参照, SQ
         if (本文 !== 色付け済み) {
             色付け済み = 本文;
             シンボル = null;
-            色の断片 = SQL ? [{text: 本文}] : 色付け(本文);
+            色の断片 = 色付け(本文, 言語);
         } else if (!強調が変わった) return;
         const 文書 = 色.ownerDocument;
         const 断片 = 文書.createDocumentFragment();

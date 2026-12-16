@@ -4,9 +4,7 @@ import {Compartment, EditorState, RangeSetBuilder, StateEffect, StateField, Tran
 import {Decoration, EditorView, WidgetType, hoverTooltip, keymap, lineNumbers} from "@codemirror/view";
 import {defaultKeymap, history, historyKeymap, isolateHistory} from "@codemirror/commands";
 import {acceptCompletion, autocompletion, closeCompletion, completionStatus, moveCompletionSelection, selectedCompletion, startCompletion} from "@codemirror/autocomplete";
-import {HighlightStyle, StreamLanguage, syntaxHighlighting} from "@codemirror/language";
-import {tags} from "@lezer/highlight";
-import {csharp} from "@codemirror/legacy-modes/mode/clike";
+import {色範囲} from "../../../Seamless/Database/Server/wwwroot/_content/Seamless.Management.Components/csharp-highlight.js";
 import {getChunks, MergeView, uncollapseUnchanged} from "@codemirror/merge";
 import {候補の編集,対の入力,削除の入力,改行の入力,編集キー,行全体の選択} from "../../../Seamless/Database/Server/wwwroot/_content/Seamless.Management.Components/editor-input.js";
 
@@ -105,13 +103,27 @@ const editorTheme = EditorView.theme({
     ".cm-completionIcon": { color: "#306958" },
     "&.比較側なし .比較固定行": { background: "transparent" }
 });
-const colors = HighlightStyle.define([
-    {tag: [tags.keyword, tags.typeName, tags.bool, tags.null], color: "#2356a7"},
-    {tag: tags.comment, color: "#52814a"},
-    {tag: tags.string, color: "#9b472c"},
-    {tag: tags.number, color: "#784f99"},
-    {tag: tags.meta, color: "#865399"}
-]);
+const 色の印 = new Map();
+function 色の範囲(doc, language) {
+    const builder = new RangeSetBuilder();
+    色範囲(doc.toString(), language, (from, to, category) => {
+        let mark = 色の印.get(category);
+        if (!mark) {
+            mark = Decoration.mark({class:category});
+            色の印.set(category,mark);
+        }
+        builder.add(from,to,mark);
+    });
+    return builder.finish();
+}
+function 色表示(language) {
+    return StateField.define({
+        create: state => 色の範囲(state.doc, language),
+        update: (value, transaction) => transaction.docChanged ? 色の範囲(transaction.newDoc, language) : value,
+        provide: field => EditorView.decorations.from(field)
+    });
+}
+const CSharp色 = 色表示("cs"), REL色 = 色表示("rel"), SQL色 = 色表示("sql");
 const シンボル表示を設定 = StateEffect.define();
 const シンボル表示 = StateField.define({
     create: () => Decoration.none,
@@ -121,7 +133,7 @@ const シンボル表示 = StateField.define({
     },
     provide: 項目 => EditorView.decorations.from(項目)
 });
-const shared = [StreamLanguage.define(csharp), syntaxHighlighting(colors), editorTheme, シンボル表示, endGutterSelectionOnEdit];
+const 共通設定 = [editorTheme, シンボル表示, endGutterSelectionOnEdit];
 const iconTypes = {NamedType: "type", TypeParameter: "type", Field: "property", Local: "variable", Parameter: "variable"};
 const blocked = EditorView.decorations.compute(["doc"], state => {
     const decorations = new RangeSetBuilder();
@@ -1094,7 +1106,8 @@ export function mount(root, host, dotnet) {
                 未変更を折りたたむ = fold;
                 active = {pending: 0, rejected: false, 要確認: false, ranges, version, latest: null};
                 scrollToDiagnostic = true;
-                const 言語 = /\.rel$/iu.test(file) ? " rel" : "C#";
+                const 言語 = /\.rel$/iu.test(file) ? " rel" : /\.sql$/iu.test(file) ? " SQL" : "C#";
+                const shared = [...共通設定, /\.rel$/iu.test(file) ? REL色 : /\.sql$/iu.test(file) ? SQL色 : CSharp色];
                 merge = new MergeView({parent: host, a: {doc: before, extensions: [...shared, hover(false), leftLines.of(numbered(firstLeft)), blocked, EditorState.readOnly.of(true), keymap.of(defaultKeymap), EditorView.updateListener.of(シンボルを更新), EditorView.contentAttributes.of({"aria-label": "現在の公開版の"+言語,tabindex:"0"})]},
                     b: {doc: after, extensions: [...shared, hover(true), rightLines.of(numbered(firstRight)), editableRanges.init(() => ranges), filter, lockOutside, closing,
                         editable.of(EditorState.readOnly.of(!ranges.length)),

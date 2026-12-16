@@ -42,7 +42,13 @@ public sealed class QueryPlanPresentation{
             var calls=sourceCalls;var mapping=view!.TooltipMap;
             view.Cards(true);view.Cards(false);view.Refresh();Assert.Same(mapping,view.TooltipMap);Assert.Equal(calls,sourceCalls);Assert.Equal(1,planCalls);
             Assert.False(view.TooltipMap.ContainsKey("invalid"));
-            if(allowed){await view.Select(node);view.Refresh();Assert.Contains(text,System.Net.WebUtility.HtmlDecode(rendered.ToHtmlString()));Assert.Equal(calls,sourceCalls);}
+            if(allowed){
+                await view.Select(node);view.Refresh();
+                Assert.Equal(text,view.Snippet);
+                var html=System.Text.RegularExpressions.Regex.Replace(rendered.ToHtmlString(),@"</?span\b[^>]*>","");
+                Assert.Contains(text,System.Net.WebUtility.HtmlDecode(html));
+                Assert.Equal(calls,sourceCalls);
+            }
             Assert.Equal(sourceMode is "Parent" or "Historical"?0:1,sourceCalls);
             if(allowed){
                 var original=source.Files[0];

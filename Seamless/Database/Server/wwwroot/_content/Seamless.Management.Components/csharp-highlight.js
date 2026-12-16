@@ -1,6 +1,4 @@
-// C# の字句だけで色を決める。サーバー側の CSharpHighlighting(Roslyn)と同じ5種類
-// (keyword・number・string・comment・directive)で、キー入力のたびにサーバーへ往復しないために使う。
-// Roslyn のように文脈は読まないので、文脈キーワード(async など)は書き方の形で近似する。
+// 入力と比較表示の字句分類。識別子の役割は宣言と周辺の構文から判定する。
 // 設計: Document/refactoring-designs/20261126-エディターの全文送信と1キーごとの往復をなくす.md
 
 const 予約語 = new Set(('abstract as base bool break byte case catch char checked class const continue decimal default delegate do double else enum event ' +
@@ -22,7 +20,7 @@ const 文字 = /'(?:\\[^\n]?[^'\n]*|[^'\\\n]|[\uD800-\uDBFF][\uDC00-\uDFFF])'/y;
 const クエリ式 = /\bfrom\s+@?[\p{L}_][\p{L}\p{N}_]*\s+in\b/u;
 
 /** 本文を、色の種類(なければ null)ごとの区間に分ける。区間のつなぎ合わせは本文と必ず一致する。 */
-export function 色付け(本文) {
+export function 色付け(本文, 言語 = "cs") {
     const 区間 = [];
     let 平文の始め = 0;
     const 出す = (始め, 終わり, 種類) => {
@@ -31,7 +29,7 @@ export function 色付け(本文) {
         区間.push({ text: 本文.slice(始め, 終わり), style: 種類 });
         平文の始め = 終わり;
     };
-    走査(本文, 0, 本文.length, 出す, クエリ式.test(本文), false);
+    色範囲(本文, 言語, 出す);
     if (平文の始め < 本文.length) 区間.push({ text: 本文.slice(平文の始め), style: null });
     return 区間;
 }
@@ -109,7 +107,7 @@ function 走査(本文, 始め, 終わり, 出す, クエリあり, 穴) {
         const 一致 = 識別子.exec(本文);
         if (一致) {
             const 語 = 一致[0], 末 = Math.min(i + 語.length, 終わり);
-            if (語[0] !== '@' && キーワードか(本文, 語, i, 末, クエリあり)) 出す(i, 末, 'keyword');
+            出す(i, 末, 語[0] !== '@' && キーワードか(本文, 語, i, 末, クエリあり) ? 'keyword' : 'identifier');
             i = 末; continue;
         }
         i++;
@@ -180,4 +178,122 @@ function 文字列を読む(本文, 始め, 終わり, 始まり, 出す, クエ
         i++;
     }
     return 閉じる(終わり);
+}
+
+const REL予約語 = new Set("rec where project rename extend remove as join on matching not union intersect except divide group true false null".split(" "));
+const SQL予約語 = new Set(("add all alter and any apply as asc authorization backup begin between break browse bulk by cascade case catch check checkpoint close clustered coalesce collate column commit compute constraint contains containstable continue convert create cross current current_date current_time current_timestamp current_user cursor database dbcc deallocate declare default delete deny desc distinct distributed double drop dump else end errlvl escape except exec execute exists exit external fetch file fillfactor for foreign freetext freetexttable from full function goto grant group having holdlock identity identity_insert identitycol if in index inner insert intersect into is join key kill left like lineno load merge national nocheck nonclustered not null nullif of off offsets on open opendatasource openquery openrowset openxml option or order outer over partition percent pivot plan precision primary print proc procedure public raiserror read readtext reconfigure references replication restore restrict return revert revoke right rollback rowcount rowguidcol rule save schema securityaudit select semantickeyphrasetable semanticsimilaritydetailstable semanticsimilaritytable session_user set setuser shutdown some statistics system_user table tablesample textsize then to top tran transaction trigger truncate try try_convert tsequal union unique unpivot update updatetext use user values varying view waitfor when where while with within writetext output offset rows only next first preceding following unbounded row range recursive throw returns").split(" "));
+const SQL関数 = new Set("cast coalesce convert contains containstable format freetext freetexttable identity left nullif opendatasource openquery openrowset openxml right try_cast try_convert".split(" "));
+const REL型 = new Set(["bool","int","long","decimal","double","string"]);
+const REL対象 = new Set(["join","matching","union","intersect","except","divide","rec"]);
+const SQL型 = new Set("bigint binary bit char date datetime datetime2 datetimeoffset decimal float geography geometry hierarchyid image int money nchar ntext numeric nvarchar real smalldatetime smallint smallmoney sql_variant text time timestamp tinyint uniqueidentifier varbinary varchar xml".split(" "));
+const 組込型 = new Set("bool byte sbyte short ushort int uint long ulong nint nuint float double decimal char string object void".split(" "));
+const 型宣言 = new Set(["class","record","struct","interface","enum","new","is","as","typeof"]);
+const SQL対象 = new Set(["from","join","update","into","table","view","merge","apply","references"]);
+const 宣言名 = /\s+@?[\p{L}_][\p{L}\p{N}_]*\s*(?=[=;,(\){\[])/uy;
+const 次の文字 = /\s*(\S)/uy;
+const 型引数付き呼出 = /<[^<>;{}()\n]{1,256}>\s*\(/uy;
+const SQL識別子 = /(?:@@?|##?)?[\p{L}\p{Nl}_][\p{L}\p{N}\p{M}_@$#]*/uy;
+const SQL数値 = /0[xX][\da-fA-F]*|(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?/y;
+const REL識別子 = /[\p{L}\p{Nl}_][\p{L}\p{N}\p{M}_]*/uy;
+function 次を読む(text, end) {
+    次の文字.lastIndex = end;
+    return 次の文字.exec(text)?.[1] ?? "";
+}
+
+// 同じ走査結果を通常欄の DOM と比較欄の装飾に供給する。位置はどちらも UTF-16。
+export function 色範囲(text, language, emit) {
+    if (language === "sql" || language === "rel") return 問い合わせを読む(text, language === "sql", emit);
+    let previous = "", eventDeclaration = false, events;
+    走査(text, 0, text.length, (from, to, style) => {
+        if (style === "comment" || style === "directive") { emit(from,to,style); return; }
+        const word = text.slice(from,to);
+        if (style === "keyword" && word === "event") eventDeclaration = true;
+        if (style === "identifier") {
+            const next = 次を読む(text,to), before = 前の記号(text,from), member = before === ".";
+            if (before === ";" || before === "{") eventDeclaration = false;
+            if (eventDeclaration && (!next || ";{=,".includes(next) && before !== "<")) {
+                (events ??= new Set()).add(word);
+                eventDeclaration = next === ",";
+                style = "event";
+            } else if (events?.has(word) || (member && /^\s*[+-]=/.test(text.slice(to,to+16)))) style = "event";
+            else if (!member && word === "var" && /[\p{L}_@]/u.test(next)) style = "keyword";
+            else if ((型宣言.has(previous) && (previous === "typeof" ? before === "(" : /[\p{L}_]/u.test(before))) || (!member && (宣言名.lastIndex=to, 宣言名.test(text)))) style = "type";
+            else if (next === "(" || (next === "<" && (型引数付き呼出.lastIndex=to, 型引数付き呼出.test(text)))) style = "function";
+            else if (member) style = "member";
+            else if (/^\p{Lu}/u.test(word) && next === ".") style = "type";
+            else style = "variable";
+        } else if (style === "keyword" && 組込型.has(word)) style = "type";
+        emit(from,to,style);
+        previous = word;
+    }, クエリ式.test(text), false);
+}
+
+function 引用の末尾(text, i, close, sql) {
+    while (i < text.length) {
+        const c = text[i++];
+        if (!sql && c === "\\" && i < text.length) { i++; continue; }
+        if (c !== close) continue;
+        if (sql && text[i] === close) { i++; continue; }
+        break;
+    }
+    return i;
+}
+
+function 問い合わせを読む(text, sql, emit) {
+    const identifier = sql ? SQL識別子 : REL識別子, number = sql ? SQL数値 : 数値;
+    let previous = "", relation = false, lineStart = true, definition = false;
+    for (let i = 0; i < text.length;) {
+        const start = i, c = text[i], n = text[i+1];
+        if (/\s/.test(c)) {
+            if (c === "\n") { lineStart = true; definition = false; }
+            i++; continue;
+        }
+        if (sql ? c === "-" && n === "-" : c === "/" && n === "/") {
+            i = 行の終わり(text,i,text.length);
+            emit(start,i,"comment"); continue;
+        }
+        if (c === "/" && n === "*") {
+            let depth = 1;
+            i += 2;
+            while (depth && i < text.length) {
+                if (sql && text[i] === "/" && text[i+1] === "*") { depth++; i += 2; }
+                else if (text[i] === "*" && text[i+1] === "/") { depth--; i += 2; }
+                else i++;
+            }
+            emit(start,i,"comment"); continue;
+        }
+        const first = lineStart;
+        lineStart = false;
+        const national = sql && (c === "n" || c === "N") && n === "'";
+        if (national || (sql ? c === "'" : c === '"')) {
+            i = 引用の末尾(text, i+(national ? 2 : 1), sql ? "'" : '"', sql);
+            emit(start,i,"string"); previous = ""; continue;
+        }
+        number.lastIndex = i;
+        if (number.test(text)) { i = number.lastIndex; emit(start,i,"number"); previous = ""; continue; }
+        const quoted = sql ? c === "[" || c === '"' : c === "\u0060";
+        identifier.lastIndex = i;
+        if (quoted) i = 引用の末尾(text,i+1,c === "[" ? "]" : c,sql);
+        else if (identifier.test(text)) i = identifier.lastIndex;
+        else {
+            if (c !== ".") relation = !sql && definition && c === "=";
+            if (c === "|" || c === "=") definition = false;
+            previous = c; i++; continue;
+        }
+        const word = quoted ? "" : sql ? text.slice(start,i).toLowerCase() : text.slice(start,i);
+        const next = 次を読む(text,i);
+        let style;
+        if (sql && (word[0] === "@" || word[0] === "#")) style = word[0] === "#" ? "relation" : "variable";
+        else if (sql && next === "(" && SQL関数.has(word)) style = "function";
+        else if (previous !== "." && (sql ? SQL予約語 : REL予約語).has(word)) style = "keyword";
+        else if (previous !== "." && !quoted && (sql ? SQL型 : REL型).has(word)) style = "type";
+        else if (next === "(" || (sql && ["exec","execute","function","proc","procedure"].includes(previous))) style = "function";
+        else if (relation || next === "." || (!sql && first && (next !== "=" || start === 0 || text[start-1] === "\n"))) style = "relation";
+        else if (previous === ".") style = "member";
+        else style = "variable";
+        emit(start,i,style);
+        if (!sql && first) definition = style === "relation" || style === "function";
+        relation = sql ? SQL対象.has(word) || (relation && next === ".") : REL対象.has(word);
+        previous = word;
+    }
 }

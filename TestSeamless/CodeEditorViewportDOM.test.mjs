@@ -208,12 +208,13 @@ test('比較欄・計画・ツリーの操作は対象の左上に集まり、�
         }
     }finally{await page.close();}
 });
-async function editor({ database = true, lines = 200, rows = 18, sync = false } = {}) {
+async function editor({ database = true, lines = 200, rows = 18, sync = false, language = "cs" } = {}) {
     const page = await newPage({ viewport: { width: 1100, height: 900 } });
     await loadEditorPage(page);
     await page.setContent(`<style>${css}</style><div class="管理ワークスペース"><main class="作業領域"><header class="上部バー">Workspace</header><section class="文書領域 コード文書"><div class="文書見出し"><h1>Database</h1></div><nav class="表示切替"><button>C#</button></nav><div class="コード見出し">Database.cs</div><div id="editor" class="色付きコード" style="--コード行数:${rows}"><div class="コード行番号"><pre id="numbers"></pre></div><div class="コード編集枠"><pre id="color" class="コード色表示"><code></code></pre><textarea id="input" wrap="off" spellcheck="false"></textarea></div></div></section></main></div>`);
-    await page.evaluate(async ({ url, database, lines, sync }) => {
+    await page.evaluate(async ({ url, database, lines, sync, language }) => {
         const root = document.querySelector('#editor');
+        if (language === "rel") root.parentElement.dataset.codeLanguage = language;
         if (database) root.classList.add('DBコード枠');
         const input = document.querySelector('#input');
         input.value = Array.from({ length: lines }, (_, i) => `int value${i} = ${'1234567890'.repeat(35)};`).join('\n');
@@ -223,8 +224,8 @@ async function editor({ database = true, lines = 200, rows = 18, sync = false } 
         numbers.textContent = Array.from({ length: lines }, (_, i) => i + 1).join('\n');
         window.sent=[];
         const receiver=sync?{invokeMethodAsync:async(method,value)=>{window.sent.push(value);}}:null;
-        window.engine = (await import(url)).コード表示を初期化(root, input, color, numbers, receiver);
-    }, { url: '/interaction.js', database, lines, sync });
+        window.engine = (await import(url)).コード表示を初期化(root, input, color, numbers, receiver, language === "sql");
+    }, { url: '/interaction.js', database, lines, sync, language });
     await page.waitForFunction(() => document.querySelector('#color').style.height !== '');
     return page;
 }
@@ -565,4 +566,29 @@ test('実行計画の全選択は本文内に限り、IME変換と確定でも�
             {selected:'日本語\nSELECT 1',clicked:'日本語\nSELECT 1',composing:original,final:original});
         await page.evaluate(()=>window.engine.dispose());
     }finally{await page.close();}
+});
+
+for (const [language,source,roles] of [
+    ["cs","event Action Changed; void Run(int n){ Changed?.Invoke(); }",["keyword","event","function","type","variable"]],
+    ["rel","注文 where 金額 > 0 project 計 = sum(金額)",["keyword","variable","number","function"]],
+    ["sql","SELECT SUM(t.額), @p FROM 注文 t",["keyword","variable","relation","member","function"]]
+]) test(language+" の通常欄と比較欄で分類ごとに同じ色を使う", async()=>{
+    const page=await editor({language,lines:1});
+    const colors=async(page,selector)=>page.evaluate(({selector,roles})=>roles.map(role=>{
+        const item=document.querySelector(selector+" ."+role);
+        return item && getComputedStyle(item).color;
+    }),{selector,roles});
+    let expected;
+    try {
+        await page.locator("#input").fill(source);
+        await page.waitForFunction(source=>document.querySelector("#color").textContent.trim()===source,source);
+        expected=await colors(page,"#color");
+        assert.ok(expected.every(Boolean),JSON.stringify(expected));
+        assert.equal(new Set(expected).size,roles.length);
+    } finally { await page.close(); }
+    await withBuildCopy(async page=>{
+        await page.addStyleTag({content:css});
+        await page.evaluate(({language,source})=>show("query."+language,2,"",source),{language,source});
+        assert.deepEqual(await colors(page,".cm-merge-b .cm-content"),expected);
+    });
 });
