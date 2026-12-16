@@ -72,6 +72,12 @@ test("REL の予約語、引用した列名、関数と集約を分ける",()=>{
     const items=色付け(source,"rel").filter(x=>x.style).map(x=>x.style+":"+x.text);
     for(const item of ["function:売上","relation:注文","keyword:where","keyword:project","member:番号","variable:`group`","variable:顧客ID","function:sum"])assert.ok(items.includes(item),item);
 });
+test("REL は @ から引数名の末尾までを一つの変数として扱う",()=>{
+    const source="注文 |> where 注文.番号 == @顧客ID |> project @group, @int, @𠮷田";
+    const args=色付け(source,"rel").filter(x=>x.style==="variable").map(x=>x.text);
+    assert.deepEqual(args,["@顧客ID","@group","@int","@𠮷田"]);
+});
+
 test("T-SQL のパラメーター、識別子、関数、エスケープと入れ子コメント",()=>{
     const source="SeLeCt @値, COALESCE(@値, 0), SUM(t.[金]]額]), N'it''s -- 1' FROM dbo.注文 t /* 中 /* 1 */ 2 */ -- 最後";
     const items=色付け(source,"sql");

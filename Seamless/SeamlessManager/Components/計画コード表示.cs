@@ -1,3 +1,6 @@
+extern alias DatabaseModel;
+using RelLexer=DatabaseModel::Shared.Database.Generation.RelationalLexer;
+using RelKind=DatabaseModel::Shared.Database.Generation.RelationalTokenKind;
 using Microsoft.CodeAnalysis.Text;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
@@ -8,8 +11,58 @@ namespace Seamless.Management.Components;
 internal sealed record 計画コード範囲(string ID,int 開始,int 長さ);
 
 internal sealed record 計画コード表示(string 名前,string 本文,int 開始行,計画コード範囲[] 範囲){
-    internal CSharpHighlighting.Segment[] 色付き本文{get;}=CSharpHighlighting.Parse(本文);
+    internal CSharpHighlighting.Segment[] 色付き本文{get;}=SourceEditor.IsRelationalPath(名前)?関係式の色分け(本文):CSharpHighlighting.Parse(本文);
     internal IEnumerable<int> 表示行番号=>Enumerable.Range(this.開始行,this.本文.Count(c=>c=='\n')+1);
+    private static CSharpHighlighting.Segment[] 関係式の色分け(string 本文){
+        var 字句=RelLexer.Lex(本文,[]);
+        var 結果=new List<CSharpHighlighting.Segment>();
+        var 位置=0;
+        void 追加(int 開始,int 終了,string 色){
+            if(開始>位置){結果.Add(new(本文[位置..開始],null));}
+            結果.Add(new(本文[開始..終了],色));
+            位置=終了;
+        }
+        var 前=RelKind.NewLine;
+        var 宣言か=false;
+        var 前末尾=0;
+        for(var i=0;i<字句.Length;i++){
+            var 語=字句[i];
+            if(語.Kind is RelKind.Indent or RelKind.Dedent){continue;}
+            var 開始=語.Span.Start;
+            // 字句解析器が読み飛ばす隙間だけでコメントを探す。文字列や引用名の中は走査しない。
+            for(var j=前末尾;j+1<開始;j++){
+                if(本文[j]!='/'||本文[j+1] is not ('/' or '*')){continue;}
+                var 行末か=本文[j+1]=='/';
+                var 終端=行末か?本文.IndexOf('\n',j+2):本文.IndexOf("*/",j+2,StringComparison.Ordinal);
+                var 末尾=終端<0?開始:Math.Min(開始,終端+(行末か?0:2));
+                追加(j,末尾,"comment");
+                j=末尾-1;
+            }
+            var 次=i+1<字句.Length?字句[i+1].Kind:RelKind.EndOfFile;
+            if(語.Kind==RelKind.NewLine){宣言か=false;}
+            if(前==RelKind.NewLine&&語.Kind==RelKind.Identifier&&語.Span.Column==1){宣言か=true;}
+            var 色=語.Kind switch{
+                >=RelKind.Rec and <=RelKind.Null=>"keyword",
+                >=RelKind.IntegerLiteral and <=RelKind.DoubleLiteral=>"number",
+                RelKind.StringLiteral=>"string",
+                RelKind.Parameter=>"variable",
+                RelKind.Identifier when 前==RelKind.Dot=>"member",
+                RelKind.Identifier when 本文[開始]!='`'&&語.Text is "int" or "long" or "decimal" or "double" or "string" or "bool"=>"type",
+                RelKind.Identifier when 次==RelKind.OpenParen=>"function",
+                RelKind.Identifier when 次==RelKind.Dot||前 is RelKind.Rec or RelKind.Join or RelKind.Matching or RelKind.Union or RelKind.Intersect or RelKind.Except or RelKind.Divide=>"relation",
+                RelKind.Identifier when 宣言か&&前==RelKind.Equals=>"relation",
+                RelKind.Identifier when 前==RelKind.NewLine&&(次!=RelKind.Equals||語.Span.Column==1)=>"relation",
+                RelKind.Identifier=>"variable",
+                _=>null
+            };
+            if(色 is not null){追加(開始,語.Span.End,色);}
+            if(前==RelKind.Equals||語.Kind==RelKind.Pipe){宣言か=false;}
+            前末尾=語.Span.End;
+            前=語.Kind;
+        }
+        if(位置<本文.Length){結果.Add(new(本文[位置..],null));}
+        return 結果.ToArray();
+    }
     internal static 計画コード表示 展開コード(ExecutionPlanDocument 計画,string 本文){
         var 範囲=new List<計画コード範囲>();
         foreach(var 元 in 計画.Nodes){

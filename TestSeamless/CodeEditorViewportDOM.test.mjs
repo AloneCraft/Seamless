@@ -643,21 +643,23 @@ test('実行計画の全選択は本文内に限り、IME変換と確定でも�
     }finally{await page.close();}
 });
 
-for (const [language,source,roles,role,name] of [
-    ["cs","event Action<A,B,C> Changed; void Run(int n){ Changed?.Invoke(); }",["keyword","event","function","type","variable"],"event","Changed"],
-    ["rel","注文 where 金額 > 0 project 計 = sum(金額)",["keyword","variable","number","function"],"function","sum"],
-    ["sql","CREATE TABLE dbo.注文(Id int); EXEC dbo.[集計] @p; SELECT SUM(t.額) FROM 注文 t",["keyword","variable","relation","member","function"],"function","[集計]"]
+for (const [language,source,roles,examples] of [
+    ["cs","event Action<A,B,C> Changed; void Run(int n){ Changed?.Invoke(); }",["keyword","event","function","type","variable"],{event:"Changed"}],
+    ["rel","注文 where @group > 0 project 計 = sum(金額)",["keyword","variable","number","function"],{variable:"@group",function:"sum"}],
+    ["sql","CREATE TABLE dbo.注文(Id int); EXEC dbo.[集計] @p; SELECT SUM(t.額) FROM 注文 t",["keyword","variable","relation","member","function"],{function:"[集計]"}]
 ]) test(language+" の通常欄と比較欄で分類ごとに同じ色を使う", async()=>{
     const page=await editor({language,lines:1});
-    const colors=async(page,selector)=>page.evaluate(({selector,roles})=>roles.map(role=>{
-        const item=document.querySelector(selector+" ."+role);
-        return item && getComputedStyle(item).color;
-    }),{selector,roles});
+    const colors=async(page,selector)=>{
+        for(const [role,name] of Object.entries(examples))assert.equal(await page.locator(selector+" ."+role).first().textContent(),name);
+        return page.evaluate(({selector,roles})=>roles.map(role=>{
+            const item=document.querySelector(selector+" ."+role);
+            return item && getComputedStyle(item).color;
+        }),{selector,roles});
+    };
     let expected;
     try {
         await page.locator("#input").fill(source);
         await page.waitForFunction(source=>document.querySelector("#color").textContent.trim()===source,source);
-        assert.equal(await page.locator("#color ."+role).first().textContent(),name);
         expected=await colors(page,"#color");
         assert.ok(expected.every(Boolean),JSON.stringify(expected));
         assert.equal(new Set(expected).size,roles.length);
@@ -665,7 +667,6 @@ for (const [language,source,roles,role,name] of [
     await withBuildCopy(async page=>{
         await page.addStyleTag({content:css});
         await page.evaluate(({language,source})=>show("query."+language,2,"",source),{language,source});
-        assert.equal(await page.locator(".cm-merge-b .cm-content ."+role).first().textContent(),name);
         assert.deepEqual(await colors(page,".cm-merge-b .cm-content"),expected);
     });
 });

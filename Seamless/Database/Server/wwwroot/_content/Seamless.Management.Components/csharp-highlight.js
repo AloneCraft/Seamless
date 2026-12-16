@@ -211,7 +211,7 @@ const 空白 = /\s*/y;
 const 型引数付き呼出 = /<[^<>;{}()\n]{1,256}>\s*\(/uy;
 const SQL識別子 = /(?:@@?|##?)?[\p{L}\p{Nl}_][\p{L}\p{N}\p{M}_@$#]*/uy;
 const SQL数値 = /0[xX][\da-fA-F]*|(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?/y;
-const REL識別子 = /[\p{L}\p{Nl}_][\p{L}\p{N}\p{M}_]*/uy;
+const REL識別子 = /@?[\p{L}\p{Nl}_][\p{L}\p{N}\p{M}_]*/uy;
 function 次を読む(text, end) {
     空白.lastIndex = end;
     空白.test(text);
@@ -312,7 +312,8 @@ function 問い合わせを読む(text, sql, emit) {
         const word = quoted ? "" : sql ? text.slice(start,i).toLowerCase() : text.slice(start,i);
         const next = 次を読む(text,i);
         let style;
-        if (sql && (word[0] === "@" || word[0] === "#")) style = word[0] === "#" ? "relation" : "variable";
+        if (word[0] === "@") style = "variable";
+        else if (sql && word[0] === "#") style = "relation";
         else if (sql && next === "(" && SQL関数.has(word)) style = "function";
         else if (previous !== "." && (sql ? SQL予約語 : REL予約語).has(word)) style = "keyword";
         else if (previous !== "." && !quoted && (sql ? SQL型 : REL型).has(word)) style = "type";

@@ -12,6 +12,19 @@ using Designer=Seamless.Management.DatabaseDesigner;
 namespace Management.Tests;
 
 public sealed class QueryPlanPresentation{
+    [Fact]public void RelationalSourceKeepsItsLanguageAndPlanOffsets(){
+        const string source="売上(int 顧客ID)\r\n    注文 // 😀\r\n    where 注文.番号 == @顧客ID\r\n    project 計 = sum(金額), \u0060group\u0060 /* 末尾 */";
+        var start=source.IndexOf("sum",StringComparison.Ordinal);
+        var view=Seamless.Management.Components.計画コード表示.作成("sales.rel",source,17,[new("aggregate",start,3)]);
+        Assert.Equal(source.Replace("\r\n","\n"),string.Concat(view.色付き本文.Select(item=>item.Text)));
+        Assert.Equal("sum",view.本文.Substring(Assert.Single(view.範囲).開始,3));
+        Assert.Equal([17,18,19,20],view.表示行番号);
+        var parts=view.色付き本文.Select(item=>(item.Text,item.Style)).ToArray();
+        foreach(var pair in new (string,string)[]{("売上","function"),("int","type"),("注文","relation"),("where","keyword"),("番号","member"),("@顧客ID","variable"),("project","keyword"),("sum","function"),("\u0060group\u0060","variable"),("// 😀","comment"),("/* 末尾 */","comment")}){
+            Assert.Contains(pair,parts);
+        }
+    }
+
     [Theory][InlineData("Parent")][InlineData("Historical")][InlineData("Fetch")][InlineData("HashMismatch")][InlineData("VersionMismatch")][InlineData("Permission")]
     public async Task TooltipsUseOnlyAuthorizedMatchingSourceAndKeepTheFullSelectedSnippet(string sourceMode){
         var text=new string('A',511)+"\U0001F600"+new string('B',700);
