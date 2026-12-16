@@ -292,6 +292,57 @@ public sealed class ResultsGridVersionRefresh{
             var loading=grid.SetParametersAsync(Parameters(2));await grid.SetParametersAsync(Parameters(3));Assert.True(old.IsCancellationRequested);pending.SetResult(Page(2));await loading;Assert.Equal(3L,Get(grid,"版"));
         });
     }
+    [Theory][InlineData(false)][InlineData(true)]
+    public async Task RefreshAfterCommitFollowsTheVisiblePublicationEvenWhenAnOldReadFinishesLast(bool reopen){
+        await using var fixture=new Fixture();await fixture.Run(async()=>{
+            var grid=await fixture.Render();
+            Invoke(grid,"新規行セル変更",Get(grid,"次の新規行"),"Id","2");
+            var old=new TaskCompletionSource<TableRows>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var reads=new List<long?>();
+            fixture.Operations.Read=(request,_)=>{
+                reads.Add(request.ExpectedVersion);
+                return reads.Count==1?old.Task:Task.FromResult(Page(request.ExpectedVersion!.Value));
+            };
+            var saving=grid.保存実行Async();
+            Assert.False(saving.IsCompleted);
+            Assert.Equal(0,grid.変更件数);
+            if(reopen){await grid.SetParametersAsync(Parameters(1,false));}
+            var latest=reopen?1L:2L;
+            await grid.SetParametersAsync(Parameters(latest));
+            old.SetResult(Page(1) with{Rows=[]});
+            await saving;
+            Assert.Equal(new long?[]{1,latest},reads);
+            Assert.Equal(latest,grid.保存する版);
+            Assert.Contains(">10</textarea>",fixture.Markup);
+            await grid.保存実行Async();
+            Assert.Equal(1,fixture.Writes);
+        });
+    }
+
+    [Theory][InlineData(false)][InlineData(true)]
+    public async Task BatchDoesNotRestartAClosedOrAlreadyUpdatedTableWhileAnotherIsRefreshing(bool closed){
+        await using var fixture=new Fixture();await fixture.Run(async()=>{
+            Grid[] grids=[await fixture.Render("First"),await fixture.Render("Second")];
+            foreach(var grid in grids){Invoke(grid,"新規行セル変更",Get(grid,"次の新規行"),"Id","2");}
+            var changes=grids.Select(grid=>grid.保存する変更()).ToArray();
+            foreach(var grid in grids){grid.保存開始();}
+            var pending=new TaskCompletionSource<TableRows>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var reads=new List<string>();
+            fixture.Operations.Read=(request,_)=>{
+                reads.Add(request.Table);
+                return request.Table=="First"?pending.Task:Task.FromResult(Page(request.ExpectedVersion!.Value));
+            };
+            var saving=Grid.一括保存反映Async(grids,new(1,Guid.NewGuid(),2),changes);
+            if(closed){grids[1].Dispose();}
+            else{await grids[1].SetParametersAsync(Parameters(2,true,"Second"));Assert.Equal(2L,grids[1].保存する版);}
+            pending.SetResult(Page(1));
+            await saving;
+            foreach(var grid in grids){grid.保存終了();}
+            Assert.Equal(closed?new[]{"First"}:new[]{"First","Second"},reads);
+            Assert.All(grids,grid=>Assert.Equal(0,grid.変更件数));
+        });
+    }
+
     [Fact]public async Task VersionChangeDuringAConfirmedSaveFinishesTheSaveAndThenRefreshes(){
         await using var fixture=new Fixture();await fixture.Run(async()=>{
             var grid=await fixture.Render();var row=((IList)Get(grid,"行一覧")!)[0]!;((Dictionary<string,string?>)row.GetType().GetProperty("Values")!.GetValue(row)!)["Value"]="99";

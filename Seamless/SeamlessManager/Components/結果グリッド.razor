@@ -157,6 +157,7 @@
     [Parameter] public bool 一括画面か { get; set; }
     private (int 件数,bool 保存可能か,bool 変更取消可能か)? 通知済み変更;
     private bool 再開読込か;
+    private bool 破棄済みか;
     private long? 前公開版;
     private bool 版更新待ちか;
     private const string 版更新案内="公開版が更新されました。入力を保持して新しい定義を読み込むか、未保存の変更を破棄してください。";
@@ -212,7 +213,8 @@
             return;
         }
         this.前公開版=this.公開版;
-        if(!対象変更か&&(this.変更件数>0||this.保存中か)){
+        // 確定済みの表は変更が消えている。保存後の再読込中でも新しい公開版を優先する。
+        if(!対象変更か&&this.変更件数>0){
             this.版更新待ちか=true;
             if(!this.保存中か){this.読込を中断();}
             this.案内=表示文言.取得(版更新案内);return;
@@ -229,10 +231,11 @@
     }
     // 行だけの更新は、同じ定義のまま入力とDB値を照合する。保存結果の確認は利用者の再読込に限る。
     private Task 行更新を反映Async()=>
-        this.表示中か&&!this.保存中か&&!this.版更新待ちか&&this.保存確認案内 is null?this.再読込Async():Task.CompletedTask;
+        this.表示中か&&(!this.保存中か||this.変更件数==0)&&!this.版更新待ちか&&this.保存確認案内 is null?this.再読込Async():Task.CompletedTask;
     public Task 再読込Async()=>this.再読込Async(false);
     private Task 新しい定義を読込Async()=>this.再読込Async(true);
     private async Task 再読込Async(bool 入力保持か){
+        if(this.破棄済みか){return;}
         if(this.版更新待ちか&&this.変更件数>0&&!入力保持か){this.案内=表示文言.取得(版更新案内);return;}
         // 旧版への入力を許可する期間を作らない。保持した編集は新しい定義と照合してから解放する。
         if(this.版更新待ちか&&!入力保持か){this.取得状態を破棄();}
@@ -560,6 +563,8 @@
     }
 
     private async Task<bool> 保存後の再読込Async(TableRowCommit 確定,int 件数){
+        // 一括保存で他の表を待つ間に、切替先がすでに最新の読み込みを始めている場合がある。
+        if(this.破棄済みか||this.読込中か||this.読込完了か){return true;}
         if(!this.表示中か){this.再開読込か=true;return true;}
         var 世代=this.読込世代+1;
         await this.再読込Async();
@@ -649,7 +654,7 @@
         this.読込取消=null;
         取消?.Cancel();
     }
-    public void Dispose()=>this.読込を中断();
+    public void Dispose(){this.破棄済みか=true;this.読込を中断();}
 
     private static JsonElement 保存セル値(string 列,string? 入力,string 型,JsonValueKind 元種類,bool 動的か){
         if(動的か){return JsonSerializer.SerializeToElement(入力);}

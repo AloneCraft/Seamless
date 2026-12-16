@@ -73,12 +73,17 @@ public sealed class ResultsGridOperations{
         await renderer.Dispatcher.InvokeAsync(async()=>{
             var rendered=await renderer.RenderComponentAsync<TestGrid>(Parameters("First"));
             var grid=operations.Component!;
-            Invoke(grid,"行貼付",(object)new string?[][]{["1",null]});
-            Invoke(grid,"行貼付",(object?)null);
+            void Paste(string?[][]? rows,string? limit=null)=>Invoke(grid,"行貼付",(rows,limit));
+            Paste([["1",null]]);
+            Paste(null,"bytes");
+            Assert.Contains("通信上限",(string)Get(grid,"案内")!);
+            Paste(null,"rows");
+            Assert.Contains("999",(string)Get(grid,"案内")!);
+            Paste(null);
             Assert.Contains("引用符",(string)Get(grid,"案内")!);
-            Invoke(grid,"行貼付",(object)new string[][]{["2","20"],["3"]});
+            Paste([["2","20"],["3"]]);
             Assert.Single((IList)Get(grid,"新規行")!);
-            Invoke(grid,"行貼付",(object)new string[][]{["2",""]});
+            Paste([["2",""]]);
             Assert.Equal(2,((IList)Get(grid,"新規行")!).Count);
             Assert.Equal("",Get(grid,"案内"));
             await grid.保存実行Async();
@@ -86,7 +91,7 @@ public sealed class ResultsGridOperations{
                 row=>Assert.Equal(JsonValueKind.Null,row.Values!.Value.GetProperty("value").ValueKind),
                 row=>Assert.Equal("",row.Values!.Value.GetProperty("value").GetString()));
             var saved=operations.Saved;
-            Invoke(grid,"行貼付",(object)new string?[][]{[null,"3"]});
+            Paste([[null,"3"]]);
             await grid.保存実行Async();
             Assert.Same(saved,operations.Saved);
             Assert.Contains("id",(string)Get(grid,"案内")!);
