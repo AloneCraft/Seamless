@@ -20,7 +20,7 @@ namespace Seamless.Linq;
 
 public struct PersistedSetEnumerator<T>(global::Seamless.Collections.Persisted.Set<T> source):IValueEnumerator<T> {
     private global::Seamless.Collections.Persisted.Set<T>? source=source;
-    private global::Seamless.Collections.RandomAccessList<T>.Enumerator enumerator;
+    private global::Seamless.Collections.PersistedList<T>.Enumerator enumerator;
     private bool initialized;
 
     // O(1) の membership lookup は Contains.cs の型特殊化オーバーロードから使う。
