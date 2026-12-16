@@ -177,13 +177,40 @@ public sealed class BrowserDocumentRestoration{
         await Render();
         Assert.Equal(2,storage.Saved.Count);
     });
+    [Fact]public Task OpenDatabaseChangesIncludePendingIdsWithoutDuplicateSaves()=>WithWorkspace(async workspace=>{
+        var storage=new DelayedStorage();
+        storage.Release.SetResult();
+        Set(workspace,"表示状態情報読込済みか",true);
+        Set(workspace,"表示状態操作",storage);
+        Task Render()=>(Task)Invoke(workspace,"ブラウザー表示状態を反映Async")!;
+        var pending=Get<HashSet<string>>(workspace,"表示状態復元待ちDB");
+        pending.Add("db:b");
+        var a=(ツリー展開状態)Invoke(workspace,"DBツリー状態","db:a")!;
+        a.展開中か=true;
+        await Render();
+        Assert.Equal(new[]{"db:a","db:b"},Assert.Single(storage.Open));
+        var b=(ツリー展開状態)Invoke(workspace,"DBツリー状態","db:b")!;
+        b.展開中か=true;
+        await Render();
+        pending.Remove("db:b");
+        await Render();
+        Assert.Single(storage.Open);
+        a.展開中か=false;
+        pending.Add("db:c");
+        await Render();
+        Assert.Equal(2,storage.Open.Count);
+        Assert.Equal(new[]{"db:b","db:c"},storage.Open[1]);
+    });
     private sealed class DelayedStorage:IJSObjectReference{
+        internal readonly List<string[]> Open=[];
         internal readonly List<bool> Saved=[];
         internal readonly TaskCompletionSource Release=new(TaskCreationOptions.RunContinuationsAsynchronously);
         public ValueTask<T> InvokeAsync<T>(string name,object?[]? args)=>this.InvokeAsync<T>(name,default,args);
         public async ValueTask<T> InvokeAsync<T>(string name,CancellationToken token,object?[]? args){
             if(name=="save"){
-                this.Saved.Add(((ブラウザー表示状態)args![0]!).SystemExpanded);
+                var state=(ブラウザー表示状態)args![0]!;
+                this.Saved.Add(state.SystemExpanded);
+                this.Open.Add(state.OpenDatabaseIds);
                 await this.Release.Task.WaitAsync(token);
             }else{Assert.True(name is "restoreScroll" or "dispose");}
             return default!;

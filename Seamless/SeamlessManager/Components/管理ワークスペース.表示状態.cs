@@ -56,14 +56,27 @@ public partial class 管理ワークスペース{
         if(this.認証有効か){throw new InvalidOperationException("認証主体が変更されています。");}
         return false;
     }
+    private bool 展開中のDBが同じか(string[] 前){
+        // 前回保存した ID は重複しない。件数と各 ID の所属を照合し、並べ替えは保存時だけ行う。
+        bool 展開か(string ID)=>this.DBツリー一覧.TryGetValue(ID,out var 状態)&&状態.展開中か;
+        var 件数=0;
+        foreach(var 状態 in this.DBツリー一覧.Values){if(状態.展開中か){件数++;}}
+        foreach(var ID in this.表示状態復元待ちDB){if(!展開か(ID)){件数++;}}
+        if(件数!=前.Length){return false;}
+        foreach(var ID in 前){
+            if(!展開か(ID)&&!this.表示状態復元待ちDB.Contains(ID)){return false;}
+        }
+        return true;
+    }
     private async Task 表示状態を同期Async(){
         if(this.表示状態操作 is null||this.表示状態診断=="このブラウザーの表示状態を保存・復元できません。"){return;}
         try{
             if(!await this.表示状態の保存先を確認Async()){return;}
             var 復元したか=false;
-            foreach(var DB in this.DB一覧.Where(DB=>!DB.IsSystem&&this.表示状態復元待ちDB.Contains(DB.Id)).ToArray()){
+            foreach(var DB in this.DB一覧){
+                if(this.表示状態復元待ちDB.Count==0){break;}
                 // 先の DB を待つ間に利用者が閉じた枝は開き直さない。
-                if(!this.表示状態復元待ちDB.Remove(DB.Id)){continue;}
+                if(DB.IsSystem||!this.表示状態復元待ちDB.Remove(DB.Id)){continue;}
                 try{await this.DBツリーを開閉Async(DB.Id,true);}
                 catch(ManagementException){this.表示状態診断="一部のデータベースの表示状態を復元できませんでした。";}
                 if(!await this.表示状態の保存先を確認Async()){return;}
@@ -73,15 +86,15 @@ public partial class 管理ワークスペース{
                 復元したか|=await this.保存文書を復元Async();
                 if(!await this.表示状態の保存先を確認Async()){return;}
             }
-            var 一覧=this.DBツリー一覧.Where(項目=>項目.Value.展開中か).Select(項目=>項目.Key).Concat(this.表示状態復元待ちDB).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).ToArray();
-            var 状態=new ブラウザー表示状態(1,一覧,this.システム展開か,0);状態.検証();
             var 順序=this.DBの表示順.保存値;
             var 前の案内=this.文書保存診断;
             var 文書状態=this.保存文書を取得();
             var 前=this.表示状態前値;
-            if(前 is null||前.SystemExpanded!=状態.SystemExpanded||!一覧.AsSpan().SequenceEqual(前.OpenDatabaseIds)||
+            if(前 is null||前.SystemExpanded!=this.システム展開か||!this.展開中のDBが同じか(前.OpenDatabaseIds)||
                 !順序.AsSpan().SequenceEqual(前.DatabaseOrder)||前.SelectedDocument!=文書状態?.選択||
                 (前.Documents is null)!=(文書状態 is null)||!前.Documents.AsSpan().SequenceEqual(文書状態?.文書)){
+                var 一覧=this.DBツリー一覧.Where(項目=>項目.Value.展開中か).Select(項目=>項目.Key).Concat(this.表示状態復元待ちDB).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).ToArray();
+                var 状態=new ブラウザー表示状態(1,一覧,this.システム展開か,0);状態.検証();
                 object? 文書参照=文書状態 is{} 保存?new{documents=保存.文書,selectedDocument=保存.選択}:null;
                 await this.表示状態操作.InvokeVoidAsync("save",状態,順序,文書参照);
                 this.表示状態前値=new(状態.SystemExpanded,一覧,順序,文書状態?.文書,文書状態?.選択);
