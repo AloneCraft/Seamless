@@ -67,9 +67,9 @@ internal static class RestoreDeletedDatabase{
             }
             var nextVersion=checked(version.Version+1);
             var storage=pendingPath is null?Path.Combine("generations",Guid.NewGuid().ToString("N")):
-                Path.Combine("generations",version.Database,ManagementPlacement.VersionDirectory(nextVersion));
+                store.PublicationPath(version.Database,version.Definition.Id,nextVersion);
             var generation=ManagementPlacement.GenerationPath(store.Root,pendingPath??storage);
-            if(Directory.Exists(ManagementPlacement.GenerationPath(store.Root,storage))){throw new ManagementException("Conflict","復元先の世代は既に存在します。"+storage);}
+            if(Directory.Exists(generation)||File.Exists(generation)){throw new ManagementException("Conflict","復元先の世代は既に存在します。"+storage);}
             NativeRuntime.CopyGenerationDirectory(source,generation,cancellation);
             var next=version with{Version=nextVersion,StoragePath=storage,CreatedAt=DateTimeOffset.UtcNow};
             if(version.Definition.Kind==DefinitionKind.Database){

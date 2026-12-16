@@ -1,4 +1,5 @@
-import {コードをコピー} from './code-operations.js';
+import {改行数,行選択を開始} from './editor-input.js';
+import {コードをコピー,全選択キー} from './code-operations.js';
 
 const svgNamespace = 'http://www.w3.org/2000/svg';
 let markerNumber = 0;
@@ -59,8 +60,9 @@ export function attach(root, callback) {
     let lineSelection = null;
     function draw() {
         frame = 0;
-        links.replaceChildren();
         const rootBox = root.getBoundingClientRect();
+        if (!rootBox.width || !rootBox.height) return;
+        links.replaceChildren();
         for (const pane of root.querySelectorAll('.計画コードスクロール[data-plan-span-node]')) {
             const code = pane.querySelector('[data-plan-code]');
             if (!code) continue;
@@ -134,9 +136,8 @@ export function attach(root, callback) {
         return Math.floor((y - top) / parseFloat(typography.lineHeight));
     }
     function selectLines(last) {
-        const { code, offsets, textLength, first } = lineSelection;
-        const start = offsets[Math.min(first, last)];
-        const end = offsets[Math.max(first, last) + 1] ?? textLength;
+        const { code, rangeAt } = lineSelection;
+        const {開始:start, 終了:end} = rangeAt(last);
         const selection = window.getSelection();
         const range = textRange(code, start, end - start);
         selection?.removeAllRanges();
@@ -149,17 +150,17 @@ export function attach(root, callback) {
         const code = pane?.querySelector('[data-plan-code]');
         if (!code) return;
         const text = code.textContent;
-        const offsets = [0, ...Array.from(text.matchAll(/\n/g), match => match.index + 1)];
-        const count = Math.min(offsets.length, gutter.textContent.split('\n').length);
+        const lines = 改行数(text) + 1;
+        const count = Math.min(lines, 改行数(gutter.textContent) + 1);
         const clicked = lineAt(gutter, event.clientY);
         if (clicked < 0 || clicked >= count) return;
         const anchor = lineAnchors.get(code);
-        const first = event.shiftKey && anchor?.text === text ? anchor.line : clicked;
-        lineAnchors.set(code, { text, line: first });
+        const first = event.shiftKey && anchor !== undefined && anchor < count ? anchor : clicked;
+        lineAnchors.set(code, first);
         event.preventDefault();
         pane.focus({ preventScroll: true });
         gutter.setPointerCapture(event.pointerId);
-        lineSelection = { gutter, code, offsets, textLength: text.length, first, count, pointer: event.pointerId };
+        lineSelection = { gutter, code, rangeAt: 行選択を開始(text, lines, first), count, pointer: event.pointerId };
         selectLines(clicked);
     }
     function moveLineSelection(event) {
@@ -170,18 +171,55 @@ export function attach(root, callback) {
     function endLineSelection(event) {
         if (lineSelection?.pointer === event.pointerId) lineSelection = null;
     }
-    function blockCodeEdit(event) {
-        if (event.target.closest('[data-plan-code]')) event.preventDefault();
+    function selectCodeByKey(event) {
+        const pane = event.target.closest('.計画コードスクロール');
+        if (!pane || event.defaultPrevented || event.isComposing || event.altKey) return;
+        const code = pane.querySelector('[data-plan-code]');
+        const selection = window.getSelection();
+        if (全選択キー(event)) {
+            event.preventDefault();
+            if (code) selection.selectAllChildren(code);
+            return;
+        }
+        // 読み取り専用の本文を編集可能にせず、ブラウザーの文字・単語・行の境界で選択する。
+        if (!event.shiftKey || !code) return;
+        const byWord = event.ctrlKey || event.metaKey;
+        let unit;
+        switch (event.key) {
+            case 'ArrowLeft': case 'ArrowRight': unit = byWord ? 'word' : 'character'; break;
+            case 'ArrowUp': case 'ArrowDown': unit = byWord ? 'paragraph' : 'line'; break;
+            case 'Home': case 'End': unit = 'lineboundary'; break;
+            default: return;
+        }
+        event.preventDefault();
+        const forward = event.key === 'ArrowRight' || event.key === 'ArrowDown' || event.key === 'End';
+        if (!code.contains(selection.anchorNode)) selection.collapse(code, 0);
+        if (byWord && unit === 'lineboundary') {
+            selection.extend(code, forward ? code.childNodes.length : 0);
+            return;
+        }
+        selection.modify('extend', forward ? 'forward' : 'backward', unit);
+        if (!code.contains(selection.focusNode)) selection.extend(code, forward ? code.childNodes.length : 0);
     }
     const resize = new ResizeObserver(schedule);
     resize.observe(root);
     const mutation = new MutationObserver(records => {
-        if (records.some(record => !overlay.contains(record.target))) schedule();
+        if (lineSelection && (!root.contains(lineSelection.code) || !root.contains(lineSelection.gutter))) lineSelection = null;
+        for (const {target,type} of records) {
+            if (overlay.contains(target)) continue;
+            schedule();
+            if (type === 'attributes') continue;
+            const element = target.nodeType === Node.TEXT_NODE ? target.parentElement : target;
+            const code = element?.closest('.計画コードスクロール')?.querySelector('[data-plan-code]');
+            if (!code) continue;
+            lineAnchors.delete(code);
+            if (lineSelection?.code === code) lineSelection = null;
+        }
     });
-    mutation.observe(root, { childList: true, subtree: true, attributes: true,
+    mutation.observe(root, { childList: true, characterData: true, subtree: true, attributes: true,
         attributeFilter: ['data-plan-reveal', 'data-plan-span-node', 'data-plan-span-start', 'data-plan-span-length', 'style', 'viewBox'] });
     root.addEventListener('click', choose);
-    root.addEventListener('beforeinput', blockCodeEdit);
+    root.addEventListener('keydown', selectCodeByKey);
     root.addEventListener('pointerdown', startLineSelection);
     root.addEventListener('pointermove', moveLineSelection);
     root.addEventListener('pointerup', endLineSelection);
@@ -195,7 +233,7 @@ export function attach(root, callback) {
             resize.disconnect();
             mutation.disconnect();
             root.removeEventListener('click', choose);
-            root.removeEventListener('beforeinput', blockCodeEdit);
+            root.removeEventListener('keydown', selectCodeByKey);
             root.removeEventListener('pointerdown', startLineSelection);
             root.removeEventListener('pointermove', moveLineSelection);
             root.removeEventListener('pointerup', endLineSelection);

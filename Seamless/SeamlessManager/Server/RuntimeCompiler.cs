@@ -68,10 +68,11 @@ public sealed class RuntimeCompiler{
             throw new ManagementException("SchemaMismatch","登録クエリの参照DBを解決できません。");
         return (compilation,assembly.Name);
     }
-    internal CSharpCompilation CompileSchemaForEditing(SourceSnapshot source){
+    internal CSharpCompilation CompileSchemaForEditing(SourceSnapshot source)=>this.CompileSchemaForEditing(source,relationalOptimization:true);
+    internal CSharpCompilation CompileSchemaForEditing(SourceSnapshot source,bool relationalOptimization){
         var prepared=this.Prepare(source,null,null);
         if(prepared.Policy.Length>0){throw new ManagementException("Validation",prepared.Policy[0].Message);}
-        return (CSharpCompilation)RunSchemaGenerators(prepared.Compilation,prepared.Parse,prepared.AdditionalFiles,out _);
+        return (CSharpCompilation)RunSchemaGenerators(prepared.Compilation,prepared.Parse,prepared.AdditionalFiles,out _,relationalOptimization);
     }
     internal CSharpCompilation CompileSchemaForCodeAssistance(SourceSnapshot source){
         // 下書きのエラーを直すための解析。成果物の出力と実行は通常の検証を通す。
@@ -113,21 +114,9 @@ public sealed class RuntimeCompiler{
         var compilation=this.CompileSchemaForCodeAssistance(source);
         var csharpPaths=source.Files.Where(SourceEditor.IsCSharp).Select(file=>file.Path).ToHashSet(StringComparer.Ordinal);
         foreach(var tree in compilation.SyntaxTrees){
-            var relational=tree.FilePath.EndsWith(".Relational.g.cs",StringComparison.Ordinal);
+            var relational=SourceEditor.IsGeneratedRelationalPath(tree.FilePath);
             if(!csharpPaths.Contains(tree.FilePath)&&!relational){continue;}
-            var root=(CompilationUnitSyntax)tree.GetRoot();
-            if(relational){
-                var attributes=root.DescendantNodes().OfType<AttributeListSyntax>().Where(list=>
-                    list.Attributes is [var attribute]&&attribute.Name.ToString()=="global::Seamless.Database.RelationalDefinition");
-                root=root.RemoveNodes(attributes,SyntaxRemoveOptions.KeepExteriorTrivia)!;
-            }
-            // ビルド時のシンボルで確定した分岐だけを、定義ファイルを必要としない本文にする。
-            var directives=root.DescendantTrivia(descendIntoTrivia:true).Where(trivia=>
-                trivia.GetStructure() is DirectiveTriviaSyntax{IsActive:false}||trivia.Kind() is
-                SyntaxKind.IfDirectiveTrivia or SyntaxKind.ElifDirectiveTrivia or SyntaxKind.ElseDirectiveTrivia
-                or SyntaxKind.EndIfDirectiveTrivia or SyntaxKind.DefineDirectiveTrivia or SyntaxKind.UndefDirectiveTrivia
-                or SyntaxKind.DisabledTextTrivia or SyntaxKind.LineDirectiveTrivia or SyntaxKind.PragmaChecksumDirectiveTrivia);
-            yield return root.ReplaceTrivia(directives,static (_,_)=>default);
+            yield return DatabaseDesigner.PrepareCopyUnit((CompilationUnitSyntax)tree.GetRoot(),tree.FilePath);
         }
     }
 
@@ -171,10 +160,23 @@ public sealed class RuntimeCompiler{
         if(companion.Length>0){compilation=compilation.AddSyntaxTrees(CSharpSyntaxTree.ParseText(companion.ToString(),parse,"ManagementCollectible.g.cs"));}
         return new(source,hash,parse,compilation,trees,additionalFiles,[]);
     }
-    private static Compilation RunSchemaGenerators(CSharpCompilation compilation,CSharpParseOptions parse,AdditionalText[] additionalFiles,out System.Collections.Immutable.ImmutableArray<Diagnostic> diagnostics){
-        GeneratorDriver schema=CSharpGeneratorDriver.Create([new global::Seamless.Database.Generator.DatabaseSchemaGenerator().AsSourceGenerator(),new global::Seamless.Database.Generator.DatabaseContainerGenerator().AsSourceGenerator()],additionalTexts:additionalFiles,parseOptions:parse);
+    private static Compilation RunSchemaGenerators(CSharpCompilation compilation,CSharpParseOptions parse,AdditionalText[] additionalFiles,out System.Collections.Immutable.ImmutableArray<Diagnostic> diagnostics,bool relationalOptimization=true){
+        GeneratorDriver schema=CSharpGeneratorDriver.Create([new global::Seamless.Database.Generator.DatabaseSchemaGenerator().AsSourceGenerator(),new global::Seamless.Database.Generator.DatabaseContainerGenerator().AsSourceGenerator()],additionalTexts:additionalFiles,parseOptions:parse,optionsProvider:relationalOptimization?null:UnoptimizedRelationalOptions.Instance);
         schema.RunGeneratorsAndUpdateCompilation(compilation,out var schemaCompilation,out diagnostics);
         return schemaCompilation;
+    }
+    private sealed class UnoptimizedRelationalOptions:Microsoft.CodeAnalysis.Diagnostics.AnalyzerConfigOptionsProvider{
+        internal static readonly UnoptimizedRelationalOptions Instance=new();
+        private static readonly Options Enabled=new(true),Empty=new(false);
+        public override Microsoft.CodeAnalysis.Diagnostics.AnalyzerConfigOptions GlobalOptions=>Enabled;
+        public override Microsoft.CodeAnalysis.Diagnostics.AnalyzerConfigOptions GetOptions(SyntaxTree tree)=>Empty;
+        public override Microsoft.CodeAnalysis.Diagnostics.AnalyzerConfigOptions GetOptions(AdditionalText textFile)=>Empty;
+        private sealed class Options(bool disableOptimization):Microsoft.CodeAnalysis.Diagnostics.AnalyzerConfigOptions{
+            public override bool TryGetValue(string key,[System.Diagnostics.CodeAnalysis.NotNullWhen(true)]out string? value){
+                value=disableOptimization&&key=="build_property.SeamlessRelationalOptimization"?"false":null;
+                return value is not null;
+            }
+        }
     }
     private static Compilation RunLinqGenerator(Compilation compilation,CSharpParseOptions parse,AdditionalText[] additionalFiles,out System.Collections.Immutable.ImmutableArray<Diagnostic> diagnostics){
         GeneratorDriver linq=CSharpGeneratorDriver.Create([new global::Seamless.FLinq.Generator.FLinqIncrementalGenerator().AsSourceGenerator()],additionalTexts:additionalFiles,parseOptions:parse);

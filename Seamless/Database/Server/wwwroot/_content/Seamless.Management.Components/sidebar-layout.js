@@ -34,57 +34,77 @@ export function initialize(root) {
     let width = 320, collapsed = false, drag = null, changed = false;
     const maximum = () => Math.max(200, Math.min(600, window.innerWidth - 160));
     const notify = () => root.dispatchEvent(new CustomEvent('seamless-sidebar-change', { detail: { width, collapsed } }));
+    // 他の保存処理が読む data-sidebar-width には確定値だけを載せる。
+    const displayWidth = value => {
+        root.style.setProperty('--sidebar-width', `${value}px`);
+        separator.setAttribute('aria-valuenow', String(Math.min(value, maximum())));
+    };
     const apply = () => {
-        root.style.setProperty('--sidebar-width', `${width}px`);
+        displayWidth(drag?.preview ?? width);
         root.dataset.sidebarWidth = String(width); root.dataset.sidebarCollapsed = String(collapsed);
         const moveFocus = collapsed && (sidebar.contains(document.activeElement) || document.activeElement === separator);
         sidebar.inert = collapsed; sidebar.hidden = collapsed; separator.hidden = collapsed;
         for (const button of toggles) button.setAttribute('aria-expanded', String(!collapsed));
-        separator.setAttribute('aria-valuemin', '200'); separator.setAttribute('aria-valuemax', String(maximum())); separator.setAttribute('aria-valuenow', String(Math.min(width, maximum())));
+        separator.setAttribute('aria-valuemin', '200'); separator.setAttribute('aria-valuemax', String(maximum()));
         if (moveFocus) outerToggle.focus({ preventScroll: true });
         updateNameHint();
     };
     const commit = () => { changed = true; apply(); notify(); };
+    // 狭い画面の上限は表示だけに使い、実際に動かしたときだけ保存幅を置き換える。
+    const resize = (start, next) => {
+        if (next === start) { apply(); return; }
+        width = next;
+        commit();
+    };
     const click = event => {
         const button = event.target.closest('[data-sidebar-toggle]');
         if (!button || !root.contains(button)) return;
+        finishDrag(true);
         collapsed = !collapsed; commit();
     };
     const finishDrag = cancel => {
         if (!drag) return;
-        const pointerId = drag.pointerId;
-        if (cancel) width = drag.width;
+        const { pointerId, preview, displayedWidth } = drag;
         drag = null; delete root.dataset.sidebarResizing;
         if (separator.hasPointerCapture(pointerId)) separator.releasePointerCapture(pointerId);
-        commit();
+        if (cancel || preview === undefined) { apply(); return; }
+        resize(displayedWidth, preview);
     };
+    const blur = () => finishDrag(true);
     const down = event => {
         if (event.button !== 0 || drag || collapsed) return;
         event.preventDefault(); separator.focus({ preventScroll: true });
-        drag = { pointerId: event.pointerId, x: event.clientX, width, displayedWidth: Math.min(width, maximum()) };
+        drag = { pointerId: event.pointerId, x: event.clientX, displayedWidth: Math.min(width, maximum()) };
         separator.setPointerCapture(event.pointerId); root.dataset.sidebarResizing = 'true';
     };
     const move = event => {
         if (!drag || drag.pointerId !== event.pointerId) return;
-        event.preventDefault(); width = Math.round(Math.max(200, Math.min(maximum(), drag.displayedWidth + event.clientX - drag.x))); apply();
+        event.preventDefault();
+        const next = Math.round(Math.max(200, Math.min(maximum(), drag.displayedWidth + event.clientX - drag.x)));
+        if (next === (drag.preview ?? drag.displayedWidth)) return;
+        drag.preview = next;
+        displayWidth(next);
     };
     const up = event => { if (drag?.pointerId === event.pointerId) finishDrag(false); };
     const cancel = event => { if (drag?.pointerId === event.pointerId) finishDrag(true); };
     const key = event => {
         if (drag && event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); finishDrag(true); return; }
-        if (event.target !== separator || event.ctrlKey || event.metaKey || event.altKey || event.isComposing || event.keyCode === 229) return;
+        if (drag || event.target !== separator || event.ctrlKey || event.metaKey || event.altKey || event.isComposing || event.keyCode === 229) return;
         if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
-        event.preventDefault(); const step = event.shiftKey ? 32 : 8;
-        if (event.key === 'Home') width = 200;
-        else if (event.key === 'End') width = maximum();
-        else if (event.key === 'ArrowLeft') width = Math.max(200, Math.min(width, maximum()) - step);
-        else width = Math.min(maximum(), width + step);
-        commit();
+        event.preventDefault();
+        const limit = maximum(), start = Math.min(width, limit);
+        const step = event.shiftKey ? 32 : 8;
+        if (event.key === 'Home') resize(start, 200);
+        else if (event.key === 'End') resize(start, limit);
+        else if (event.key === 'ArrowLeft') resize(start, Math.max(200, start - step));
+        else resize(start, Math.min(limit, start + step));
     };
     const restore = event => {
         const value = event.detail;
         if (changed || !value || !Number.isFinite(value.width) || value.width < 200 || value.width > 600 || typeof value.collapsed !== 'boolean') return;
-        width = value.width; collapsed = value.collapsed; apply();
+        width = value.width; collapsed = value.collapsed;
+        if (collapsed && drag) finishDrag(true);
+        else apply();
     };
     const revealSelectedRelationship = database => {
         if (sidebar.hidden) return;
@@ -96,11 +116,28 @@ export function initialize(root) {
         if (rect.top < top) sidebar.scrollTop += rect.top - top;
         else if (rect.bottom > bottom) sidebar.scrollTop += rect.bottom - bottom;
     };
-    root.addEventListener('click', click); root.addEventListener('seamless-sidebar-restore', restore);
-    root.addEventListener('focusin', updateNameHint);
-    root.addEventListener('focusout', hideNameHint);
-    sidebar.addEventListener('scroll', updateNameHint);
-    separator.addEventListener('pointerdown', down); separator.addEventListener('pointermove', move); separator.addEventListener('pointerup', up); separator.addEventListener('pointercancel', cancel); separator.addEventListener('lostpointercapture', cancel);
-    document.addEventListener('keydown', key, true); window.addEventListener('resize', apply); apply();
-    return { revealSelectedRelationship, dispose() { if (drag) finishDrag(true); root.removeEventListener('click', click); root.removeEventListener('seamless-sidebar-restore', restore); root.removeEventListener('focusin', updateNameHint); root.removeEventListener('focusout', hideNameHint); sidebar.removeEventListener('scroll', updateNameHint); nameHint.remove(); separator.removeEventListener('pointerdown', down); separator.removeEventListener('pointermove', move); separator.removeEventListener('pointerup', up); separator.removeEventListener('pointercancel', cancel); separator.removeEventListener('lostpointercapture', cancel); document.removeEventListener('keydown', key, true); window.removeEventListener('resize', apply); } };
+    const controller = new AbortController();
+    const options = { signal: controller.signal };
+    root.addEventListener('click', click, options);
+    root.addEventListener('seamless-sidebar-restore', restore, options);
+    root.addEventListener('focusin', updateNameHint, options);
+    root.addEventListener('focusout', hideNameHint, options);
+    sidebar.addEventListener('scroll', updateNameHint, options);
+    separator.addEventListener('pointerdown', down, options);
+    separator.addEventListener('pointermove', move, options);
+    separator.addEventListener('pointerup', up, options);
+    separator.addEventListener('pointercancel', cancel, options);
+    separator.addEventListener('lostpointercapture', cancel, options);
+    document.addEventListener('keydown', key, { ...options, capture: true });
+    window.addEventListener('blur', blur, options);
+    window.addEventListener('resize', apply, options);
+    apply();
+    return {
+        revealSelectedRelationship,
+        dispose() {
+            controller.abort();
+            finishDrag(true);
+            nameHint.remove();
+        }
+    };
 }

@@ -79,7 +79,7 @@ public sealed partial class SourceProjectBuildInspection{
             });
             Assert.True(operation.State==OperationState.Succeeded,operation.Error);
             Assert.Equal(1,count);
-            var pair=Assert.IsType<ConfirmedDatabaseBuild>(confirmation);
+            var pair=Assert.IsType<ConfirmedPublicationBuild>(confirmation);
             var builtQuery=Assert.Single(pair.Queries);
             Assert.Equal(query.Id,builtQuery.Id);
             Assert.Equal(inspected.ModuleVersionId,pair.Build.ModuleVersionId);

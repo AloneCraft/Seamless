@@ -8,6 +8,18 @@ namespace Management.Tests;
 
 [Collection(SourceBuildBudgetCollection.Name)]
 public sealed class LocalServerSetup{
+    [Fact]public void StartupFilePreservesExistingLaunchAndCleansUpOnFailure(){
+        var directory=Directory.CreateDirectory(Path.Combine(Environment.GetEnvironmentVariable("SEAMLESS_MANAGEMENT_TEST_ROOT")!,Guid.NewGuid().ToString("N")));
+        var path=Path.Combine(directory.FullName,"起動");
+        StartupFile.Publish(path,"first");
+        Assert.Throws<IOException>(()=>StartupFile.Publish(path,"second"));
+        Assert.Equal("first",File.ReadAllText(path));
+        Assert.Throws<OperationCanceledException>(()=>StartupFile.Publish(path,"cancelled",overwrite:true,cancellation:new(true)));
+        Assert.Equal("first",File.ReadAllText(path));
+        StartupFile.Publish(path,"準備完了",overwrite:true);
+        Assert.Equal("準備完了"u8.ToArray(),File.ReadAllBytes(path));
+        Assert.Single(directory.GetFiles());
+    }
     [Fact]public async Task AnExpiredOwnerDoesNotOpenTheLocalStore(){
         var directory=Path.Combine(Environment.GetEnvironmentVariable("SEAMLESS_MANAGEMENT_TEST_ROOT")!,Guid.NewGuid().ToString("N"));
         var root=Path.Combine(directory,"instance");

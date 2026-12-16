@@ -1,5 +1,4 @@
-using System.Security.Cryptography;
-using System.Text;
+using System.Runtime.CompilerServices;
 using System.Text.Json;
 using Seamless.Execution;
 
@@ -38,9 +37,11 @@ public sealed record QueryVisualizationData(QueryVisualizationIdentity Identity,
     [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public NodeQuantities[]? NodeQuantities{get;init;}
     public const int MaximumNodes=2048,MaximumLinks=8192,MaximumPorts=16384,MaximumIntervals=1024,MaximumEvents=1024;
-    public static string PlanKey(ExecutionPlanDocument plan)=>PlanKey(plan.MethodKey,plan.SourceHash,plan.GeneratedBodyHash,plan.CallSite);
-    internal static string PlanKey(string methodKey,string sourceHash,string generatedBodyHash,ExecutionPlanCallSite? callSite)=>Convert.ToHexString(
-        SHA256.HashData(Encoding.UTF8.GetBytes(JsonSerializer.Serialize(new{MethodKey=methodKey,SourceHash=sourceHash,GeneratedBodyHash=generatedBodyHash,CallSite=callSite}))));
+    // 識別に使う4項目は不変。with による複製は別の計画として扱い、元の計画の寿命は延ばさない。
+    private static readonly ConditionalWeakTable<ExecutionPlanDocument,string> PlanKeys=new();
+    public static string PlanKey(ExecutionPlanDocument plan)=>PlanKeys.GetValue(plan,static p=>PlanKey(p.MethodKey,p.SourceHash,p.GeneratedBodyHash,p.CallSite));
+    internal static string PlanKey(string methodKey,string sourceHash,string generatedBodyHash,ExecutionPlanCallSite? callSite)=>ManagementJson.Hash(
+        new{MethodKey=methodKey,SourceHash=sourceHash,GeneratedBodyHash=generatedBodyHash,CallSite=callSite},JsonSerializerOptions.Default);
 
     internal static OptimizationDecisionSnapshot BindOptimizationDecisions(OptimizationDecisionSnapshot snapshot,ExecutionPlanDocument[] plans){
         var sites=plans.SelectMany(plan=>plan.Nodes.Where(node=>node.Properties.ContainsKey("OptimizationDecision.Site"))

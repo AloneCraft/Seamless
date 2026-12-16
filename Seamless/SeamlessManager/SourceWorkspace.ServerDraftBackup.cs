@@ -52,10 +52,9 @@ public sealed partial class SourceWorkspace{
     }
 
     private void CheckRestorePaths(DefinitionVersion published,SourceSnapshot disk){
-        foreach(var file in published.Definition.Source.Files){
-            if(!disk.Files.Any(existing=>string.Equals(existing.Path,file.Path,StringComparison.OrdinalIgnoreCase))&&File.Exists(this.FilePath(file.Path))){
-                throw new ManagementException("Conflict","復元先に管理対象外のファイルがあります: "+file.Path);
-            }
+        foreach(var (path,tracked,incoming,_) in AlignFiles(disk,published.Definition.Source)){
+            if(tracked is not null||incoming is null){continue;}
+            CheckNewDestination(this.FilePath(path));
         }
     }
 }

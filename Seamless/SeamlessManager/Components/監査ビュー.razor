@@ -25,6 +25,7 @@
     }
     @if(案内.Length>0){<div class="状態通知" role="status" data-エラー="@エラーか.ToString().ToLowerInvariant()">@案内</div>}
     @if(読込中か){<p role="status">@(表示文言.取得("読み込み中…"))</p>}
+    <div class="監査ページ操作"><span class="小案内">@表示文言.取得("1ページ最大100件") @if(走査件数>0){<span>· @表示文言.取得("{0} 件を検索",走査件数)</span>}</span>@if(続きありか){<button class="控えめボタン" disabled="@読込中か" data-ui-sound="pending" @onclick="続き取得Async"><操作アイコン 種類="続きを表示"/>@(表示文言.取得("続きを表示"))</button>}</div>
     @if(表示種類==監査種別.イベント){
         <div class="グリッド枠"><table class="データ表 監査表"><caption>@表示文言.取得("操作イベント · {0} 件",イベント一覧.Length)</caption><thead><tr><th>@(表示文言.取得("日時 (UTC)"))</th><th>@(表示文言.取得("DB・利用者"))</th><th>@(表示文言.取得("操作"))</th><th>@(表示文言.取得("結果"))</th><th>@(表示文言.取得("対象と詳細"))</th></tr></thead><tbody>
             @foreach(var 記録 in イベント一覧){
@@ -41,12 +42,13 @@
             @foreach(var 集計 in 集計一覧){<tr @key="集計.Sequence"><td>@時刻(集計.Key.WindowStart)<small>〜 @時刻(集計.Key.WindowEnd)</small></td><td>@集計.Key.Database<small>@集計.Key.SubjectId</small></td><td>@集計.Key.QueryId @if(集計.Method is{} メソッド){<details><summary>@(メソッド.QualifiedName??表示文言.取得("メソッド詳細"))</summary><p>@メソッド.MethodSignature</p><pre>@メソッド.QueryTemplate</pre></details>}</td><td>@集計.Count</td><td>@時刻(集計.SavedAt)</td></tr>}
         </tbody></table></div>
     }else{
-        <p class="小案内">@表示文言.取得("転記ワーカー") · @表示文言.取得(転記中か?"稼働中":"停止中") @転記エラー</p>
+        @if(転記ページ is{} ページ){
+            <p class="小案内">@表示文言.取得("転記ワーカー") · @表示文言.取得(ページ.Running?"稼働中":"停止中") @ページ.ErrorCode</p>
+        }
         <div class="グリッド枠"><table class="データ表 監査表"><caption>@表示文言.取得("WAL転記 · {0} 件",転記一覧.Length)</caption><thead><tr><th>@(表示文言.取得("データベース"))</th><th>@(表示文言.取得("定義・WAL"))</th><th>@(表示文言.取得("状態"))</th><th>@(表示文言.取得("永続 / 転記済LSN"))</th><th>@(表示文言.取得("最終更新 (UTC)"))</th></tr></thead><tbody>
             @foreach(var 転記 in 転記一覧){<tr @key="転記.WalId"><td>@転記.Database</td><td>@転記.DefinitionId<small>@転記.WalId</small></td><td>@表示文言.取得(転記.Archived?"旧世代":"現行世代") · @表示文言.取得(転記.Drained?"転記済み":"残りあり")<small>@転記.ErrorCode</small></td><td>@転記.DurableLsn / @転記.AcknowledgedLsn</td><td>@時刻(転記.StateUpdatedUtc)</td></tr>}
         </tbody></table></div>
     }
-    @if(!読込中か&&表示件数==0&&!エラーか){<p class="グリッド案内">@(表示文言.取得("該当する記録はありません。"))</p>}
-    <div class="監査ページ操作"><span class="小案内">@表示文言.取得("1ページ最大100件") @if(走査件数>0){<span>· @表示文言.取得("{0} 件を検索",走査件数)</span>}</span>@if(続きありか){<button class="控えめボタン" disabled="@読込中か" data-ui-sound="pending" @onclick="続き取得Async"><操作アイコン 種類="続きを表示"/>@(表示文言.取得("続きを表示"))</button>}</div>
+    @if(!読込中か&&表示件数==0&&!エラーか){<p class="グリッド案内">@(表示文言.取得("このページに該当する記録はありません。"))</p>}
     </div>
 </section>

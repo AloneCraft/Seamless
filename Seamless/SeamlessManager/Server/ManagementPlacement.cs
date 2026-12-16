@@ -64,30 +64,44 @@ internal static class ManagementPlacement{
         }finally{Marshal.FinalReleaseComObject(shell);}
     }
 
+    internal static bool IsFlatGeneration(string relative)=>
+        relative.Length==44&&relative.StartsWith("generations",StringComparison.Ordinal)&&relative[11] is '/' or '\\'&&
+        Guid.TryParseExact(relative.AsSpan(12),"N",out _);
+
     internal static string GenerationPath(string root,string relative){
-        var parts=relative.Split(['/', '\\'],StringSplitOptions.None);
-        if(parts is not ["generations",var name,var version]||!IsEntryName(name)||
-            !global::System.Text.RegularExpressions.Regex.IsMatch(version,@"\A(v[0-9]{6,19}(-[0-9a-f]{32})?|\.pending-[0-9a-f]{32})\z")){
-            return Path.Combine(root,relative);
+        if(IsFlatGeneration(relative)){return Path.Combine(root,"generations",relative[12..]);}
+        if(!ManagementStore.TryNamedGeneration(relative,out var name,out var version)||
+            !TryVersionDirectory(version,out _)&&!IsPendingDirectory(version)){
+            throw new InvalidDataException("世代の保存先が不正です。"+relative);
         }
         var path=Path.Combine(DirectoryPath(Path.Combine(root,"generations",name),allowShortcut:true),version);
         SourceWorkspace.CheckLinks(path);
         return path;
     }
 
-    internal static bool IsEntryName(string name)=>name.Length>0&&name!="."&&name!=".."&&
+    internal static bool IsEntryName(string? name)=>!string.IsNullOrEmpty(name)&&name!="."&&name!=".."&&
         !name.Equals("system",StringComparison.OrdinalIgnoreCase)&&!name.EndsWith(".lnk",StringComparison.OrdinalIgnoreCase)&&
         !name.EndsWith('.')&&!name.EndsWith(' ')&&!name.Any(c=>char.IsControl(c)||"<>:\"/\\|?*".Contains(c));
 
     internal static string VersionDirectory(long version)=>"v"+version.ToString("D6",global::System.Globalization.CultureInfo.InvariantCulture);
 
+    private static bool IsSuffix(ReadOnlySpan<char> text)=>text.Length==32&&text.IndexOfAnyExcept("0123456789abcdef")<0;
+
+    internal static bool IsPendingDirectory(string name)=>name.StartsWith(".pending-",StringComparison.Ordinal)&&IsSuffix(name.AsSpan(9));
+
     internal static bool TryVersionDirectory(string name,out long version){
         version=0;
-        var separator=name.IndexOf('-');
-        var number=separator<0?name:name[..separator];
-        return number.Length>=7&&number[0]=='v'&&long.TryParse(number.AsSpan(1),global::System.Globalization.NumberStyles.None,
-            global::System.Globalization.CultureInfo.InvariantCulture,out version)&&version>0&&number==VersionDirectory(version)&&
-            (separator<0||name.Length-separator==33&&name.AsSpan(separator+1).IndexOfAnyExcept("0123456789abcdef")<0);
+        if(name.Length<7||name[0]!='v'){return false;}
+        var digits=name.AsSpan(1);
+        var separator=digits.IndexOf('-');
+        if(separator>=0){
+            if(!IsSuffix(digits[(separator+1)..])){return false;}
+            digits=digits[..separator];
+        }
+        // D6 は6桁までゼロ埋めし、7桁以上には先頭のゼロを付けない。
+        return digits.Length is >=6 and <=19&&(digits.Length==6||digits[0]!='0')&&
+            digits.IndexOfAnyExceptInRange('0','9')<0&&long.TryParse(digits,global::System.Globalization.NumberStyles.None,
+                global::System.Globalization.CultureInfo.InvariantCulture,out version)&&version>0;
     }
 
     private const string PlacementIdentity=".seamless-generation";

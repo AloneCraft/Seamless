@@ -14,7 +14,7 @@ namespace Management.Tests;
 // 左ツリーの「＋…を追加」行と、テーブル・ビュー・関数の右端の名前変更・コピー・削除(2026-11-11の利用者指示)。
 public sealed class TreeInlineOperations{
     [Fact]public async Task CreatesTablesViewsFunctionsAndSchemasInTheDraft(){
-        await using var workspace=await Workspace(ManagementPermission.All);
+        await using var workspace=UnifiedTreeMenus.Workspace(ManagementPermission.All);
         var operations=Operations(workspace);
         {
             //テーブルは主キーIdを持って作成され、ツリーで開いた状態になる
@@ -44,7 +44,7 @@ public sealed class TreeInlineOperations{
         }
     }
     [Fact]public async Task RenamesAndCopiesTablesAndViews(){
-        await using var workspace=await Workspace(ManagementPermission.All);
+        await using var workspace=UnifiedTreeMenus.Workspace(ManagementPermission.All);
         var operations=Operations(workspace);
         var items=Designer.Objects(Draft(workspace)).Single(item=>item.Name=="Items");
         {
@@ -78,7 +78,7 @@ public sealed class TreeInlineOperations{
         }
     }
     [Fact]public async Task RemovesTablesViewsAndFunctionsFromTheDraftOnly(){
-        await using var workspace=await Workspace(ManagementPermission.All);
+        await using var workspace=UnifiedTreeMenus.Workspace(ManagementPermission.All);
         var operations=Operations(workspace);
         Assert.Null((await operations.作成("","Table","DraftOnly")).案内);
         Assert.Null((await operations.作成("dbo0","View","Recent")).案内);
@@ -93,13 +93,13 @@ public sealed class TreeInlineOperations{
         Assert.Null((await operations.作成("dbo0","Function","Total")).案内);
     }
     [Fact]public async Task ViewUsersCannotChangeTheDraftFromTheTree(){
-        await using var workspace=await Workspace(ManagementPermission.View);
+        await using var workspace=UnifiedTreeMenus.Workspace(ManagementPermission.View);
         var before=Draft(workspace);
         var result=await Operations(workspace).作成("","Table","Orders");
         Assert.NotNull(result.案内);Assert.Same(before,Draft(workspace));
     }
     [Fact]public async Task FunctionRowAppliesNameAndTypeTogether(){
-        await using var workspace=await Workspace(ManagementPermission.All);
+        await using var workspace=UnifiedTreeMenus.Workspace(ManagementPermission.All);
         var operations=Operations(workspace);
         Assert.Null((await operations.作成("dbo0","Function","Total")).案内);
         var before=Draft(workspace);
@@ -117,7 +117,7 @@ public sealed class TreeInlineOperations{
     }
 
     [Fact]public async Task TreeChangesViewColumnsAndFunctionParametersInTheDatabaseDraft(){
-        await using var workspace=await Workspace(ManagementPermission.All);
+        await using var workspace=UnifiedTreeMenus.Workspace(ManagementPermission.All);
         var operations=Operations(workspace);
         Assert.Null((await operations.作成("dbo0","View","Recent")).案内);
         Assert.Null((await operations.作成("dbo0","Function","Total")).案内);
@@ -154,7 +154,7 @@ public sealed class TreeInlineOperations{
     [InlineData(false)]
     [InlineData(true)]
     public async Task PendingFunctionColumnsAndParametersCanBeConfirmedInEitherOrder(bool columnsFirst){
-        await using var workspace=await Workspace(ManagementPermission.All);
+        await using var workspace=UnifiedTreeMenus.Workspace(ManagementPermission.All);
         Assert.Null((await Operations(workspace).作成("dbo0","Function","Total")).案内);
         var definition=Draft(workspace);
         var function=Designer.Objects(definition).Single(item=>item.Kind=="ScalarFunction");
@@ -208,11 +208,10 @@ public sealed class TreeInlineOperations{
             var html=System.Net.WebUtility.HtmlDecode((await renderer.RenderComponentAsync<所属オブジェクト一覧>(ParameterView.FromDictionary(parameters))).ToHtmlString());
             //まだ1件もないビュー・関数の分類も、追加行の置き場所として表示する
             Assert.Contains("テーブルを追加",html);Assert.Contains("ビューを追加",html);Assert.Contains("関数を追加",html);
-            //分類の行にも操作メニューのボタンを出す(生成コードの表示)。追加の「＋」ボタンは出さない
-            Assert.Contains("data-メニュー起点=\"group:",html);
-            //行の右端の操作には対象名を付ける。
-            Assert.Contains("aria-label=\"Itemsをコピー\"",html);Assert.Contains("aria-label=\"Itemsを削除\"",html);
-            //閲覧だけなら追加行も右端のボタンも出さない
+            Assert.DoesNotContain("data-メニュー起点=\"group:",html);
+            Assert.Contains("aria-label=\"Itemsをコピー\"",html);
+            Assert.Contains("aria-label=\"Itemsを削除\"",html);
+            Assert.Contains("aria-keyshortcuts=\"F2\"",html);
             parameters["編集可能か"]=false;
             var readOnly=System.Net.WebUtility.HtmlDecode((await renderer.RenderComponentAsync<所属オブジェクト一覧>(ParameterView.FromDictionary(parameters))).ToHtmlString());
             Assert.DoesNotContain("テーブルを追加",readOnly);Assert.DoesNotContain("Itemsを削除",readOnly);
@@ -241,7 +240,11 @@ public sealed class TreeInlineOperations{
             Assert.Contains(input,frame=>frame.FrameType==RenderTreeFrameType.Attribute&&frame.AttributeName=="data-tree-original-name"&&Equals(frame.AttributeValue,"Items"));
             Assert.Empty(calls);
             var change=Assert.Single(input,frame=>frame.FrameType==RenderTreeFrameType.Attribute&&frame.AttributeName=="oninput");
-            await interactive.DispatchEventAsync(change.AttributeEventHandlerId,null,new ChangeEventArgs{Value="Products"});
+            Assert.Equal("value",change.AttributeEventUpdatesAttributeName);
+            await interactive.DispatchEventAsync(change.AttributeEventHandlerId,null,new ChangeEventArgs{Value="  Products  "});
+            Assert.Empty(calls);
+            Assert.Contains(interactive.Frames(editor.ComponentId),frame=>frame.FrameType==RenderTreeFrameType.Attribute&&
+                frame.AttributeName=="value"&&Equals(frame.AttributeValue,"  Products  "));
             var confirm=Assert.Single(interactive.Frames(editor.ComponentId),frame=>frame.FrameType==RenderTreeFrameType.Attribute&&frame.AttributeName=="onkeydown");
             await interactive.DispatchEventAsync(confirm.AttributeEventHandlerId,null,new KeyboardEventArgs{Key="Enter"});
             Assert.Equal("rename:Items:Products",Assert.Single(calls));
@@ -272,12 +275,7 @@ public sealed class TreeInlineOperations{
 
     private static ツリー対象操作 Operations(管理ワークスペース workspace)=>(ツリー対象操作)Invoke(workspace,"ツリー操作","db")!;
     private static Definition Draft(管理ワークスペース workspace)=>Get<Dictionary<string,Seamless.Management.Components.文書状態>>(workspace,"文書一覧")["db"].定義;
-    private static async Task<管理ワークスペース> Workspace(ManagementPermission permission){
-        var workspace=new 管理ワークスペース();Property(workspace,"管理操作",DispatchProxy.Create<IManagementOperations,UnifiedTreeMenus.InitializationOperations>());await(Task)Invoke(workspace,"OnInitializedAsync")!;Property(workspace,"利用者",new UserInfo("owner",[new("DB",permission)],false));
-        Set(workspace,"DB一覧",new[]{new CatalogDatabase("db","DB","db",1,"",false)});var definition=Designer.AddSchema(Designer.Apply(Designer.Empty("db","DB"),new("Items","",[new("Id","int",true)],[])),"dbo0");Get<Dictionary<string,Seamless.Management.Components.文書状態>>(workspace,"文書一覧").Add("db",new(new("db","DB","db",1,"",false),new(definition,1,"owner",DateTimeOffset.UtcNow),null));Set(workspace,"選択DBID","db");return workspace;
-    }
     private static object? Invoke(object target,string name,params object[] args)=>target.GetType().GetMethod(name,BindingFlags.Instance|BindingFlags.NonPublic|BindingFlags.Public)!.Invoke(target,args);
     private static T Get<T>(object target,string name)=>(T)target.GetType().GetField(name,BindingFlags.Instance|BindingFlags.NonPublic)!.GetValue(target)!;
     private static void Set(object target,string name,object? value)=>target.GetType().GetField(name,BindingFlags.Instance|BindingFlags.NonPublic)!.SetValue(target,value);
-    private static void Property(object target,string name,object? value)=>target.GetType().GetProperty(name,BindingFlags.Instance|BindingFlags.Public|BindingFlags.NonPublic)!.SetValue(target,value);
 }

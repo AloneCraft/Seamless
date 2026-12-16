@@ -35,6 +35,12 @@ public sealed class ResultsGridCells{
         var row=Activator.CreateInstance(type,[new TableRowSnapshot(ManagementJson.Element(new{Id=1}),values,"stamp")])!;
         var changes=(Dictionary<string,string?>)type.GetProperty("Values")!.GetValue(row)!;
         foreach(var pair in edits){changes.Add(pair.Key,pair.Value);}
-        return(JsonElement)type.GetMethod("CreateMergedValues")!.Invoke(row,[new Dictionary<string,string>(),null,false])!;
+        using var grid=new Grid();
+        Microsoft.AspNetCore.Components.ParameterView.FromDictionary(new Dictionary<string,object?>{{"テーブル名","Rows"}}).SetParameterProperties(grid);
+        var rows=(System.Collections.IList)typeof(Grid).GetField("行一覧",BindingFlags.Instance|BindingFlags.NonPublic)!.GetValue(grid)!;
+        rows.Add(row);
+        var change=Assert.Single(grid.保存する変更());
+        Assert.Equal(TableRowChangeKind.Replace,change.Kind);
+        return change.Values!.Value;
     }
 }

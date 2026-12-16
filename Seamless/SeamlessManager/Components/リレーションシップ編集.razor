@@ -4,14 +4,22 @@
 <section class="関係文書" aria-label="@表示文言.取得("リレーションシップ")">
     @if(案内 is not null){<p role="alert">@案内</p>}
     <div class="関係図操作">
+        @下書き操作
         @if(編集可能か){<span role="status">@表示文言.取得("Ctrl＋クリックで列を選択し、参照先のテーブルへドラッグします。")</span>}
         @if(表一覧.Any(表=>表.ForeignKeys.Length>0)){
             <span class="関係端点凡例"><操作アイコン 種類="主キー"/>@表示文言.取得("参照先の鍵／必須の参照元")</span>
             <span class="関係端点凡例"><i aria-hidden="true"></i>@表示文言.取得("NULL を許す参照元")</span>
         }
-        @下書き操作
     </div>
-    <div @ref="図" class="関係図" data-relation-db="@DBID" data-relation-drop="@((編集中でないか&&編集中の表 is null).ToString().ToLowerInvariant())" tabindex="0" aria-label="@表示文言.取得("リレーションシップ図")" @onkeydown="図のキー">
+    @if(関係エラー.Count>0){
+        <aside class="関係エラー吹き出し" role="status" data-ui-sound-warning aria-label="@表示文言.取得("リレーションシップの不整合")">
+            @foreach(var (ID,問題) in 関係エラー){
+                <button @key="ID" type="button" class="控えめボタン" data-relation-focus="@ID" data-ui-sound="select" @onclick="()=>図で関係を選ぶAsync(問題.表,問題.参照)"><strong>@問題.参照.Name</strong> @問題.理由</button>
+            }
+        </aside>
+    }
+    <div class="関係図枠">
+    <div @ref="図" class="関係図" data-relation-db="@DBID" data-relation-drop="@図を変更できるか.ToString().ToLowerInvariant()" tabindex="0" aria-label="@表示文言.取得("リレーションシップ図")" @onkeydown="図のキー">
         <canvas aria-hidden="true"></canvas>
         <div class="関係図面" data-relation-stage>
             @foreach(var 表 in 表一覧){
@@ -30,26 +38,25 @@
                             @if(番号>0){<span class="関係列選択順" aria-label="@表示文言.取得("選択順 {0}",番号)">@番号</span>}
                         </button>
                         @if(列編集中か&&列編集基準 is{} 基準){
-                            <fieldset class="関係列入力" data-relation-panel data-relation-column-editor data-tree-edit-revision="@列編集番号"
-                                      data-original-name="@編集中の列?.Name" data-original-type="@編集中の列?.Type"
+                            <fieldset class="関係列入力" data-relation-panel data-relation-column-editor
                                       aria-label="@表示文言.取得("{0}の列を編集",列.Name)" disabled="@(!編集中でないか)" @onkeydown="列入力キー時" @onkeydown:stopPropagation="true">
                                 <input @ref="列名入力" data-column-name-input aria-label="@表示文言.取得("列名")" @bind="編集名" @bind:event="oninput" @onkeydown="列名キー時Async"/>
                                 <型入力 ラベル="列の型" 値="@編集型" 候補="型候補" 値変更時="値=>編集型=値"/>
                                 <div class="関係列キー操作">
-                                <列主キー切替 値="@編集キー.Contains(列.Name)" 元の値="@編集キー元の値(列.Name)" 値変更時="値=>編集キー更新(列.Name,値)"/>
+                                <列主キー切替 値="@編集キー.Contains(列.Name)" 値変更時="値=>編集キー更新(列.Name,値)"/>
                                 <details class="関係列キー">
                                     <summary title="@表示文言.取得("主キーの構成")" aria-label="@表示文言.取得("主キーの構成")"><操作アイコン 種類="下"/></summary>
                                     <fieldset class="関係図キー選択">
                                         <legend>@表示文言.取得("主キー")</legend>
                                         @foreach(var 候補 in 基準.Columns.Where(候補=>候補.Name!=列.Name)){
-                                            <label @key="候補.Name"><input type="checkbox" data-original-key="@候補.PrimaryKey.ToString().ToLowerInvariant()" checked="@編集キー.Contains(候補.Name)" @onchange="引数=>編集キー更新(候補.Name,引数.Value is true)"/>@候補.Name</label>
+                                            <label @key="候補.Name"><input type="checkbox" checked="@編集キー.Contains(候補.Name)" @onchange="引数=>編集キー更新(候補.Name,引数.Value is true)"/>@候補.Name</label>
                                         }
                                     </fieldset>
                                 </details>
                                 </div>
                                 <button type="button" class="行右ボタン" aria-label="@表示文言.取得("削除")" title="@表示文言.取得("削除")" data-ui-sound="caution" @onclick="列を削除Async"><操作アイコン 種類="削除"/></button>
-                                <button type="button" class="行右ボタン" aria-label="@表示文言.取得("下書きに反映")" title="@表示文言.取得("下書きに反映 · Enter")" data-tree-edit-commit data-ui-sound="confirm" @onclick="表列を確定Async"><操作アイコン 種類="確認"/></button>
-                                <button type="button" class="行右ボタン" aria-label="@表示文言.取得("取消")" title="@表示文言.取得("取消")" data-tree-edit-discard data-ui-sound="cancel" @onclick="表列入力取消"><操作アイコン 種類="戻す"/></button>
+                                <button type="button" class="行右ボタン" aria-label="@表示文言.取得("下書きに反映")" title="@表示文言.取得("下書きに反映 · Enter")" data-ui-sound="confirm" @onclick="表列を確定Async"><操作アイコン 種類="確認"/></button>
+                                <button type="button" class="行右ボタン" aria-label="@表示文言.取得("取消")" title="@表示文言.取得("取消")" data-edit-cancel data-ui-sound="cancel" @onclick="表列入力取消"><操作アイコン 種類="戻す"/></button>
                             </fieldset>
                         }else if(編集可能か&&列変更時 is not null){
                             <button type="button" class="行右ボタン 関係列編集" disabled="@(!編集中でないか)" aria-label="@表示文言.取得("{0}の列を編集",列.Name)" title="@表示文言.取得("列を編集")" data-ui-sound="edit" @onclick="()=>列を編集(表,列)"><操作アイコン 種類="編集"/></button>
@@ -75,13 +82,6 @@
             }
         </div>
         <div class="関係図全文ヒント" data-relation-hint hidden aria-hidden="true"></div>
-        @if(関係エラー.Count>0){
-            <aside class="関係エラー吹き出し" role="status" data-ui-sound-warning aria-label="@表示文言.取得("リレーションシップの不整合")">
-                @foreach(var (ID,問題) in 関係エラー){
-                    <button @key="ID" type="button" class="控えめボタン" data-relation-focus="@ID" data-ui-sound="select" @onclick="()=>図で関係を選ぶAsync(問題.表,問題.参照)"><strong>@問題.参照.Name</strong> @問題.理由</button>
-                }
-            </aside>
-        }
         @if(編集中の表 is not null&&編集中の列 is null){
             <fieldset class="関係図入力" data-relation-panel disabled="@(操作中か||編集中か)">
                 <legend>@編集中の表</legend>
@@ -93,7 +93,8 @@
             </fieldset>
         }
         @if(表一覧.Length==0&&編集可能か){<p class="関係図空">@表示文言.取得("左のツリーからテーブルをここにドラッグしてください。")</p>}
-        <グラフズーム操作 最小倍率="1" 全画面表示可能か="true"/>
+    </div>
+    <グラフズーム操作 最小倍率="1" 全画面表示可能か="true"/>
     </div>
     @if(表示関係 is{} 表示){
         <div class="関係の詳細">
@@ -137,11 +138,11 @@
     private ObjectDefinitionDesign? 列編集基準;
     private ColumnDesign? 編集中の列;
     private ElementReference 列名入力;
-    private int 列編集番号;
     private bool 列名へフォーカスか;
     private readonly HashSet<string> 編集キー=new(StringComparer.Ordinal);
     private bool 編集中か;
-    private bool 編集中でないか=>this.編集可能か&&!this.操作中か&&!this.編集中か;
+    private bool 編集中でないか=>!this.破棄済みか&&this.編集可能か&&!this.操作中か&&!this.編集中か;
+    private bool 図を変更できるか=>this.編集中でないか&&this.編集中の表 is null;
     private static string 列の表示型(string 型){
         const string SqlServer型名前空間="global::Seamless.Database.SqlServer.Types.";
         return 型.StartsWith(SqlServer型名前空間,StringComparison.Ordinal)?型[SqlServer型名前空間.Length..]:型;
@@ -154,7 +155,7 @@
         return (参照元,参照先) switch{(true,true)=>"both",(true,false)=>"source",(false,true)=>"target",_=>null};
     }
     private string? 関係名入力;
-    private bool 関係改名可能か=>this.編集中でないか&&this.編集中の表 is null&&this.関係改名時 is not null;
+    private bool 関係改名可能か=>this.図を変更できるか&&this.関係改名時 is not null;
     private ElementReference 図;
     private IJSObjectReference? モジュール,操作;
     private DotNetObjectReference<リレーションシップ編集>? 参照;
@@ -201,15 +202,16 @@
     private bool 関係を編集できるか(TableDesign 表,ForeignKeyDesign 参照)=>this.編集可能か&&!this.取り込み元の参照.Contains((表.Path,参照.Name));
     private static bool 参照元が任意か(TableDesign 表,IEnumerable<string> 列名)=>表.Columns.Any(列=>列.Type.EndsWith('?')&&列名.Contains(列.Name,StringComparer.Ordinal));
     [JSInvokable]public Task AddRelationshipTable(string DB,string 表ID)=>this.InvokeAsync(()=>{
-        if(DB!=this.DBID||!this.編集可能か||this.操作中か||!this.全表.Any(表=>表.Path==表ID)||!this.追加した表.Add(表ID)){return;}
+        if(DB!=this.DBID||!this.図を変更できるか||!this.全表.Any(表=>表.Path==表ID)||!this.追加した表.Add(表ID)){return;}
         this.表示する表を更新();
         this.StateHasChanged();
     });
     [JSInvokable]public async Task<bool> MoveRelationshipTable(string DB,string 表ID,int X,int Y){
         var 成功=false;
         await this.InvokeAsync(async()=>{
-            if(DB!=this.DBID||!this.編集可能か||this.操作中か||this.位置変更時 is null||!this.表一覧.Any(表=>表.Path==表ID)){return;}
+            if(DB!=this.DBID||!this.図を変更できるか||this.位置変更時 is null||!this.表一覧.Any(表=>表.Path==表ID)){return;}
             var 結果=await this.位置変更時(表ID,X,Y);
+            if(this.破棄済みか||DB!=this.DBID){return;}
             this.案内=結果.案内;
             成功=結果.案内 is null;
             this.StateHasChanged();
@@ -277,7 +279,6 @@
             this.編集キー.UnionWith(基準.Columns.Where(候補=>候補.PrimaryKey).Select(候補=>候補.Name));
         }catch(ManagementException 例外){this.案内=例外.Message;}
     }
-    private bool 編集キー元の値(string 名前)=>this.列編集基準?.Columns.Any(列=>列.Name==名前&&列.PrimaryKey)==true;
     private void 編集キー更新(string 名前,bool 選択か){
         if(選択か){this.編集キー.Add(名前);}
         else{this.編集キー.Remove(名前);}
@@ -328,7 +329,7 @@
             }
             this.表列入力取消();
         }catch(ManagementException 例外){this.案内=例外.Message;}
-        finally{this.編集中か=false;this.列編集番号++;}
+        finally{this.編集中か=false;}
     }
     private void 入力取消(){
         this.列選択取消();
@@ -379,7 +380,7 @@
     [JSInvokable]public async Task<bool> ConnectRelationshipTables(string DB,string 元表,string[] 元列,string 先表){
         var 成功=false;
         await this.InvokeAsync(async()=>{
-            if(DB!=this.DBID||!this.編集中でないか||this.編集中の表 is not null){return;}
+            if(DB!=this.DBID||!this.図を変更できるか){return;}
             if(this.表一覧.SingleOrDefault(表=>表.Path==元表) is not{} 子||
                this.表一覧.SingleOrDefault(表=>表.Path==先表) is not{} 親){return;}
             var 既存=this.全表.SelectMany(表=>表.ForeignKeys).Select(参照=>参照.Name).ToHashSet(StringComparer.Ordinal);

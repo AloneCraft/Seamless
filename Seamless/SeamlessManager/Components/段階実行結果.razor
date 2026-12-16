@@ -18,7 +18,7 @@
         <tbody>
             @foreach(var 実行 in this.比較.Executions){
                 <tr>
-                    <th scope="row">@段階名(実行.Stage)</th>
+                    <th scope="row">@段階計測設定.段階名(実行.Stage)</th>
                     <td>@(実行.ElapsedMilliseconds is double 時間?$"{時間:F3} ms":表示文言.取得("未計測"))</td>
                     <td>@(実行.ElapsedMilliseconds is null?"—":計測条件(実行))</td>
                     <td>@(実行.ObservedOutputCount?.ToString()??"—")</td>
@@ -36,7 +36,7 @@
 @foreach(var 実行 in this.比較.Executions){
     <details open>
         <summary>
-            @段階名(実行.Stage)
+            @段階計測設定.段階名(実行.Stage)
             @if(!複数段階&&実行.ElapsedMilliseconds is double 時間){
                 <span> · @時間.ToString("F3") ms · @計測条件(実行)</span>
             }
@@ -60,7 +60,7 @@
                 <output>@関数データ.単一値表示(結果.Value)</output>
             }
         }else{
-            <p role="status">@(実行.UnavailableReason??実行.ErrorType)</p>
+            <p role="status">@(実行.UnavailableReason is{} 理由?表示文言.取得(理由):実行.ErrorType)</p>
             @if(実行.ErrorType is not null&&実行.ObservedOutputCount is int 消費){
                 <p>@表示文言.取得("例外までの観測出力 {0} 件",消費)</p>
             }
@@ -120,10 +120,4 @@
         _=>"未実行"
     });
 
-    private static string 段階名(QueryOptimizationStage 段階)=>表示文言.取得(段階 switch{
-        QueryOptimizationStage.Original=>"元の LINQ",
-        QueryOptimizationStage.AfterLogicalOptimization=>"論理最適化後",
-        QueryOptimizationStage.AfterPipelineOptimization=>"パイプライン最適化後",
-        _=>"最終コード"
-    });
 }

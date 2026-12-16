@@ -18,10 +18,13 @@ internal sealed partial class NativeRuntime{
         if(string.IsNullOrWhiteSpace(request.Code)||request.Code.Length>64*1024){
             throw new ManagementException("InvalidRequest",request.IsRelational?"64 Ki文字以内のRELクエリを入力してください。":"64 Ki文字以内のC#クエリを入力してください。");
         }
-        if(request.IsRelational&&(request.DraftObject is not null||request.OptimizationStages is not null)){
+        if(request.IsRelational&&(request.DraftObject is not null||request.OptimizationStages is not null||request.MeasureStages)){
             throw new ManagementException("InvalidRequest","RELクエリは読み取り式を1つ指定してください。");
         }
         if(request.DraftObject is not null&&request.Draft is null){throw new ManagementException("InvalidRequest","対象の下書きを指定してください。");}
+        if(request.DraftObject is not null&&request.MeasureStages&&request.OptimizationStages is null){
+            throw new ManagementException("InvalidRequest","下書きの問い合わせの計測には実行する段階を指定してください。");
+        }
         if(request.CaptureStageReplay&&request.OptimizationStages is null){throw new ManagementException("InvalidRequest","詳細記録には実行する段階を指定してください。");}
         var detailed=request.CaptureStageReplay&&(request.DraftObject?.IncludeOptimizationCode??true);
         ValidateWhereSample(request.WhereSample,request.OptimizationStages,detailed);
@@ -87,11 +90,12 @@ internal sealed partial class NativeRuntime{
         var (expressionOnly,expressionStatement,syntaxDiagnostics)=ParseAdHocSyntax(inputCode);
         if(syntaxDiagnostics.Length!=0){return new(syntaxDiagnostics,null);}
         var prefix="using System;using System.Linq;using System.Collections.Generic;";
-        if(!request.IsRelational&&entry.Namespace is{} ns){prefix+="using "+EscapeQualifiedName(ns)+";";}
+        if(!request.IsRelational&&entry.Namespace is{} ns){prefix="global using "+EscapeQualifiedName(ns)+";"+prefix;}
         var parameters=SourceTypeName(reader)+" q,global::System.Threading.CancellationToken cancellation";
         prefix+="namespace SeamlessAdHoc {";
         string suffix;
-        if(request.OptimizationStages is not null){
+        var stageEntry=request.OptimizationStages is not null||(!request.IsRelational&&request.DraftObject is null);
+        if(stageEntry){
             prefix+=$"public sealed class Entry{{public static object? Run({parameters})=>CompareQuery(q,cancellation);\n"
                 +"[global::Seamless.FLinq.LinqIntercept(true, EmitOptimizationStages=true)]\n";
             prefix+=$"private static object? CompareQuery({parameters})";
@@ -121,21 +125,22 @@ internal sealed partial class NativeRuntime{
             var displaySource=source;
             if(relationalPlan is not null){
                 if(planCompilation is not null&&plans.Length>0){
-                    var query=new Definition(definition.Id,definition.Database,DefinitionKind.Query,"SeamlessAdHoc.Entry","Run",source);
+                    var query=new Definition(definition.Id,definition.Database,DefinitionKind.Query,"SeamlessAdHoc.Entry",stageEntry?"CompareQuery":"Run",source);
                     selection=DatabaseDesigner.SelectQueryPlans(query,query.Id,plans,planCompilation,null);
                 }
                 selection=selection with{UnexpandedSourcePlan=relationalPlan};
+                selection=DatabaseDesigner.ExpandFinalQueryDisplay(selection,selection.Plans,artifact.Result.Plans);
                 var paths=relationalPlan.Nodes.Select(node=>node.SourcePath).ToHashSet(StringComparer.Ordinal);
                 displaySource=source with{Files=[..source.Files,new("Query.rel",request.Code),
                     ..definition.Source.Files.Where(file=>paths.Contains(file.Path)&&file.Path!="Query.rel")]};
             }else if(planCompilation is not null){
-                var query=new Definition(definition.Id,definition.Database,DefinitionKind.Query,"SeamlessAdHoc.Entry","Run",source);
+                var query=new Definition(definition.Id,definition.Database,DefinitionKind.Query,"SeamlessAdHoc.Entry",stageEntry?"CompareQuery":"Run",source);
                 var sourcePlan=DatabaseDesigner.ReadUnexpandedQueryPlan(query,query.Id,planCompilation);
                 selection=selection with{UnexpandedSourcePlan=sourcePlan};
                 if(!request.IsRelational&&readerAdapter is null){
-                    var schema=this.compiler.CompileSchemaForEditing(definition.Source);
+                    var schema=this.compiler.CompileSchemaForEditing(definition.Source,relationalOptimization:false);
                     selection=DatabaseDesigner.ExpandQueryDisplay(definition,query,query.Id,planCompilation,schema,
-                        database.GetName().Name!,artifact.Result.Plans,selection,request.Code);
+                        database.GetName().Name!,artifact.Result.Plans,selection,request.Code,includeFinalCode:true);
                 }
             }
             plan=new(definition.Id,version,compiled.Result.ArtifactHash,displaySource.Hash(),request.Draft is not null,
@@ -154,10 +159,14 @@ internal sealed partial class NativeRuntime{
                 if(compareObject is not null){return new(result,null){Plan=plan,OptimizationComparison=compareObject(input)};}
                 if(request.OptimizationStages is {} stages){
                     var comparison=this.CompareAdHocOptimizationStages(assembly,version,stages,input,authorize,cancellation,
-                        request.CaptureStageReplay,compiled.Result.Plans,request.WhereSample,request.JoinSample,
-                        request.CaptureStageReplay?StageReplayCapture.JoinSourceKey(artifact.Result.ArtifactHash,source.Hash()):null,request.OperatorSample)
+                        request,compiled.Result.Plans,
+                        request.CaptureStageReplay?StageReplayCapture.JoinSourceKey(artifact.Result.ArtifactHash,source.Hash()):null)
                         with{ArtifactHash=compiled.Result.ArtifactHash};
                     return new(result,null){Plan=plan,OptimizationComparison=comparison};
+                }
+                if(request.MeasureStages){
+                    run=MeasuredFinal(AdHocStageEntries(assembly),this.StageProfile(true,compiled.Result.Plans))
+                        ??throw new ManagementException("Unsupported","このクエリ形状では最終コードの計測実行入口を生成できませんでした。");
                 }
                 using var profiler=request.DraftObject is null?QueryProfiler.Begin(this.store.ResourceBudget,maximumRegions:8):null;
                 object? value;
@@ -170,28 +179,39 @@ internal sealed partial class NativeRuntime{
         }finally{context.Unload();}
     }
 
-    private QueryOptimizationComparison CompareAdHocOptimizationStages(Assembly assembly,long version,
-        QueryOptimizationStage[] stages,object input,Action authorize,CancellationToken cancellation,bool captureReplay,ExecutionPlanDocument[] plans,
-        QueryStageWhereSampleRequest? whereSample,QueryStageJoinSampleRequest? joinSample,string? joinSourceKey,QueryStageOperatorSampleRequest? operatorSample){
-        var original=assembly.GetType("SeamlessAdHoc.Entry",throwOnError:true)!
-            .GetMethod("CompareQuery",BindingFlags.NonPublic|BindingFlags.Static)!;
-        var entries=assembly.GetType("Intercept.SeamlessAdHoc.Entry")?.GetNestedTypes(BindingFlags.NonPublic)
+    private static Type? AdHocStageEntries(Assembly assembly)=>
+        assembly.GetType("Intercept.SeamlessAdHoc.Entry")?.GetNestedTypes(BindingFlags.NonPublic)
             .SingleOrDefault(type=>type.Name.StartsWith("OptimizedLinq_CompareQuery_",StringComparison.Ordinal)
                 &&type.Name.EndsWith("_Steps",StringComparison.Ordinal));
+
+    private static MethodInfo? MeasuredFinal(Type? entries,(ResourceBudget Budget,ExecutionPlanDocument[] Plans)? profile){
+        const BindingFlags flags=BindingFlags.Public|BindingFlags.Static;
+        // 最終本体に計測版が組み込まれた場合は Final が QueryProfiler.Current で計測版を選ぶ。
+        return entries?.GetMethod("MeasureFinal",flags)??(profile is null?null:entries?.GetMethod("Final",flags));
+    }
+
+    private QueryOptimizationComparison CompareAdHocOptimizationStages(Assembly assembly,long version,
+        QueryOptimizationStage[] stages,object input,Action authorize,CancellationToken cancellation,AdHocQueryRequest request,
+        ExecutionPlanDocument[] plans,string? joinSourceKey){
+        var measure=request.MeasureStages||request.CaptureStageReplay;
+        var original=assembly.GetType("SeamlessAdHoc.Entry",throwOnError:true)!
+            .GetMethod("CompareQuery",BindingFlags.NonPublic|BindingFlags.Static)!;
+        var entries=AdHocStageEntries(assembly);
         JsonElement? trace=null;
         if(entries?.GetField("OptimizationTraceJson",BindingFlags.Public|BindingFlags.Static)?.GetRawConstantValue() is string json
             &&Encoding.UTF8.GetByteCount(json)<=MaximumRowResponseBytes/4){
             using var document=JsonDocument.Parse(json);
             trace=document.RootElement.Clone();
         }
-        return ExecuteOptimizationStages(stages,authorize,cancellation,captureReplay,Resolve,
+        var finalProfile=this.StageProfile(measure,plans);
+        return ExecuteOptimizationStages(stages,authorize,cancellation,(request.CaptureStageReplay,request.MeasureStages),Resolve,
             (value,bytes,observed)=>ReadAdHocValue(version,value,cancellation,scalarObject:false,responseBytes:bytes,observed:observed),
-            ProfileForStage,whereSample,joinSourceKey is not null&&trace is {} history
-                ?StageReplayCapture.JoinSourceKey(joinSourceKey,history.GetRawText()):joinSourceKey,joinSample,plans,operatorSample) with{Trace=trace};
+            ProfileForStage,request.WhereSample,joinSourceKey is not null&&trace is {} history
+                ?StageReplayCapture.JoinSourceKey(joinSourceKey,history.GetRawText()):joinSourceKey,request.JoinSample,plans,request.OperatorSample) with{Trace=trace};
 
         (ResourceBudget Budget,ExecutionPlanDocument[] Plans)? ProfileForStage(QueryOptimizationStage stage){
-            if(!captureReplay){return null;}
-            if(stage==QueryOptimizationStage.Final){return this.StageProfile(true,plans);}
+            if(!measure){return null;}
+            if(stage==QueryOptimizationStage.Final){return finalProfile;}
             var flags=BindingFlags.NonPublic|BindingFlags.Static;
             if(entries?.GetField("Measure"+stage+"PlanJson",flags)?.GetRawConstantValue() is not string planJson
                 ||Encoding.UTF8.GetByteCount(planJson)>StageReplayCapture.MaximumResponseBytes){return null;}
@@ -199,11 +219,14 @@ internal sealed partial class NativeRuntime{
             return plan is null?null:(this.store.ResourceBudget,[plan]);
         }
 
-        Func<object?>? Resolve(QueryOptimizationStage stage){
-            var measured=captureReplay?entries?.GetMethod("Measure"+stage,BindingFlags.Public|BindingFlags.Static):null;
-            var method=measured??(stage==QueryOptimizationStage.Original
-                ?original
-                :entries?.GetMethod(stage.ToString(),BindingFlags.Public|BindingFlags.Static));
+        Func<object?>? Resolve(QueryOptimizationStage stage,StageEntry entry){
+            const BindingFlags flags=BindingFlags.Public|BindingFlags.Static;
+            var method=(entry,stage) switch{
+                (StageEntry.Measured,QueryOptimizationStage.Final)=>MeasuredFinal(entries,finalProfile),
+                (StageEntry.Measured,_)=>entries?.GetMethod("Measure"+stage,flags),
+                (_,QueryOptimizationStage.Original)=>original,
+                _=>entries?.GetMethod(stage.ToString(),flags)
+            };
             return method is null?null:()=>InvokeAdHoc(method,null,[input,cancellation]);
         }
     }
@@ -213,31 +236,39 @@ internal sealed partial class NativeRuntime{
         return (this.store.ResourceBudget,plans);
     }
 
+    private enum StageEntry{Normal,Measured}
     private static QueryOptimizationComparison ExecuteOptimizationStages(QueryOptimizationStage[] stages,Action authorize,
-        CancellationToken cancellation,bool captureReplay,Func<QueryOptimizationStage,Func<object?>?> resolve,Func<object?,int,Action,ObjectExecutionResult> read,
+        CancellationToken cancellation,(bool CaptureStageReplay,bool MeasureStages) options,
+        Func<QueryOptimizationStage,StageEntry,Func<object?>?> resolve,Func<object?,int,Action,ObjectExecutionResult> read,
         Func<QueryOptimizationStage,(ResourceBudget Budget,ExecutionPlanDocument[] Plans)?>? profileForStage=null,QueryStageWhereSampleRequest? whereSample=null,
         string? joinSourceKey=null,QueryStageJoinSampleRequest? joinSample=null,ExecutionPlanDocument[]? scanPlans=null,QueryStageOperatorSampleRequest? operatorSample=null){
         var executions=new List<QueryOptimizationExecution>(stages.Length);
         var responseBytes=(MaximumRowResponseBytes/4*3)/stages.Length;
-        if(captureReplay){responseBytes-=StageReplayCapture.MaximumResponseBytes;}
+        if(options.CaptureStageReplay){responseBytes-=StageReplayCapture.MaximumResponseBytes;}
         foreach(var stage in stages){
             cancellation.ThrowIfCancellationRequested();
             authorize();
-            var execute=resolve(stage);
+            var execute=options.MeasureStages||options.CaptureStageReplay?resolve(stage,StageEntry.Measured):null;
             if(execute is null){
-                executions.Add(new(stage,null,null,null,"このクエリ形状では段階別の実行入口を生成できませんでした。",null));
-                continue;
+                // 計測必須の場合も通常入口の有無は確認する。利用者の指定を変えて実行しない。
+                execute=resolve(stage,StageEntry.Normal);
+                if(execute is null||options.MeasureStages){
+                    var reason=execute is null?"この段階はこのクエリでは実行できません。別の段階を選択してください。"
+                        :"この段階は計測に対応していません。「計測あり」を外すと実行できます。";
+                    executions.Add(new(stage,null,null,null,reason,null));
+                    continue;
+                }
             }
             var executionId=Guid.NewGuid();
             var joinTarget=joinSample?.Stage==stage&&joinSample.SourceKey==joinSourceKey?joinSample:null;
-            using var replay=captureReplay?new StageReplayCapture(joinSourceKey,joinTarget,stage==QueryOptimizationStage.Final?scanPlans:null):null;
+            using var replay=options.CaptureStageReplay?new StageReplayCapture(joinSourceKey,joinTarget,stage==QueryOptimizationStage.Final?scanPlans:null):null;
             var stageProfile=profileForStage?.Invoke(stage);
             var sample=stageProfile is {} sampleProfile&&whereSample?.Stage==stage
                 ?StageWhereSampling.Bind(sampleProfile.Plans,whereSample):null;
             var operatorCapture=stageProfile is{} operatorProfile&&operatorSample?.Stage==stage
                 ?StageOperatorSampling.Bind(operatorProfile.Plans,operatorSample):null;
             using var profiler=stageProfile is {} profile
-                ?QueryProfiler.Begin(profile.Budget,executionId,ObjectExecutionProfiling.MaximumRegions,sample?.Options,operatorCapture?.Options,stageFlowRecords:true):null;
+                ?QueryProfiler.Begin(profile.Budget,executionId,ObjectExecutionProfiling.MaximumRegions,sample?.Options,operatorCapture?.Options,stageFlowRecords:options.CaptureStageReplay):null;
             var started=System.Diagnostics.Stopwatch.GetTimestamp();
             ObjectExecutionResult? value=null;
             string? errorType=null;
@@ -297,18 +328,21 @@ internal sealed partial class NativeRuntime{
         }
     }
 
+    private static readonly CSharpParseOptions AdHocParseOptions=new(LanguageVersion.CSharp14);
+
     internal static (bool ExpressionOnly,bool ExpressionStatement,DiagnosticInfo[] Diagnostics) ParseAdHocSyntax(string code){
         const string path="Query.cs";
-        var options=new CSharpParseOptions(LanguageVersion.CSharp14);
-        var expression=SyntaxFactory.ParseExpression(code,options:options);
-        var body=SyntaxFactory.ParseStatement("{\n"+code+"\n}",options:options);
-        if(expression.DescendantTrivia(descendIntoTrivia:true).Any(trivia=>trivia.IsDirective)||
-            body.DescendantTrivia(descendIntoTrivia:true).Any(trivia=>trivia.IsDirective)){
+        var expression=SyntaxFactory.ParseExpression(code,options:AdHocParseOptions);
+        // 式の末尾の指示行は ParseExpression の構文木に入らないことがある。
+        if(!expression.ContainsDiagnostics&&!code.Contains('#')){return (true,false,[]);}
+
+        var body=SyntaxFactory.ParseStatement("{\n"+code+"\n}",options:AdHocParseOptions);
+        if(expression.ContainsDirectives||body.ContainsDirectives){
             return (false,false,[new("QuerySyntax","クエリにはプリプロセッサディレクティブを指定できません。",path)]);
         }
         if(!expression.ContainsDiagnostics){return (true,false,[]);}
-        if(body is BlockSyntax&&!body.ContainsDiagnostics){
-            return (false,body is BlockSyntax{Statements:[ExpressionStatementSyntax]},[]);
+        if(body is BlockSyntax block&&!body.ContainsDiagnostics){
+            return (false,block.Statements is [ExpressionStatementSyntax],[]);
         }
         var diagnostics=body.GetDiagnostics().Where(item=>item.Severity==DiagnosticSeverity.Error)
             .Select(SourceEditor.ToDiagnostic).Select(item=>MapAdHocDiagnostic(item,path,2,code.Length)).ToArray();

@@ -169,6 +169,23 @@ public sealed partial class DatabaseDesigner{
         Assert.Empty(Seamless.Management.DatabaseDesigner.ReadTables(removed,out _).Single(table=>table.Path=="Sales.Order").ForeignKeys);
     }
 
+    [Fact]public void GeneratedRelationsKeepTheirKindWhenDiagramPositionsAreSaved(){
+        var original=GeneratedTables();
+        var source=original.Source with{Files=original.Source.Files.Select(file=>file with{
+            Text=file.Text.Replace("namespace Generated.Tables","namespace Generated.Relations",StringComparison.Ordinal)
+        }).ToArray()};
+        var definition=original with{Source=source};
+        foreach(var id in new[]{"Item","Sales.Order","Keyless"}){
+            Assert.True(Designer.Objects(definition).Single(item=>item.Id==id).UsesRelation);
+            Assert.True(Assert.Single(Designer.ReadRelationshipModel(definition).Tables,table=>table.Path==id).UsesRelation);
+            definition=Designer.ApplyRelationshipPosition(definition,id,210,120);
+            Assert.True(Designer.Objects(definition).Single(item=>item.Id==id).UsesRelation);
+            Assert.Equal((210,120),Designer.ReadRelationshipModel(definition).Positions[id]);
+        }
+        var compiler=new Seamless.Management.Server.RuntimeCompiler();
+        Assert.DoesNotContain(compiler.CompileSchemaForEditing(definition.Source).GetDiagnostics(),d=>d.Severity==Microsoft.CodeAnalysis.DiagnosticSeverity.Error);
+    }
+
     [Fact]public void RelationshipViewsReuseTheCurrentDefinitionAndReadEditsSeparately(){
         var definition=GeneratedTables();
         var original=Seamless.Management.DatabaseDesigner.ReadRelationshipModel(definition);

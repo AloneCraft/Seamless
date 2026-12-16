@@ -3,8 +3,7 @@ using Microsoft.JSInterop;
 namespace Seamless.Management.Components;
 
 public partial class 管理ワークスペース{
-    private Task 配置表を開くAsync((string DB,string 表) 選択)=>this.処理Async(async()=>{
-        var 世代=await this.ノード選択を始めるAsync();
+    private Task 配置表を開くAsync((string DB,string 表) 選択)=>this.ノード選択処理Async(async 世代=>{
         if(!this.ノード選択中か(世代)){return;}
         var db=this.DB一覧.FirstOrDefault(item=>item.DefinitionId==選択.DB);
         while(db is null&&this.次ページがあるか&&this.ノード選択中か(世代)){
@@ -41,11 +40,20 @@ public partial class 管理ワークスペース{
             this.文書一覧.TryGetValue(ID,out var 文書)&&this.権限があるか(文書.DB.Name,ManagementPermission.View|ManagementPermission.Edit)?this.ツリーオブジェクト(文書):[];
         return 項目.Where(対象=>対象.Schema==スキーマ&&オブジェクト表示順序.分類(対象)==種類).ToArray();
     }
+    // 操作中は比較欄が読み取り専用になる。入力の受理を待ってから読み込みを開始する。
+    private async Task ノード選択処理Async(Func<long,Task> 選択,string 待機案内,string? 時計対象=null){
+        var 世代=await this.ノード選択を始めるAsync();
+        if(!this.ノード選択中か(世代)){return;}
+        await this.処理Async(()=>選択(世代),待機案内,時計対象:時計対象);
+    }
     private bool ノード選択中か(long 世代)=>!this.破棄済みか&&世代==this.対象選択世代;
     private async Task<long> ノード選択を始めるAsync(){
         var 世代=++this.対象選択世代;
         this.定義移動先=null;
-        if(this.現在文書 is{} 編集中){await this.比較編集を待つAsync(編集中);}
+        if(this.現在文書 is{} 編集中&&!await this.比較編集を待つAsync(編集中)){
+            if(this.ノード選択中か(世代)){this.対象選択世代++;}
+            return 世代;
+        }
         if(this.モジュール is not null){await this.モジュール.InvokeVoidAsync("作業スクロールを確保",this.根);}
         return 世代;
     }
@@ -60,7 +68,7 @@ public partial class 管理ワークスペース{
         }
         return 状態;
     }
-    private Task DBツリー開閉時Async(string ID,bool 展開か)=>this.処理Async(async()=>{
+    private Task DBツリー開閉時Async(string ID,bool 展開か)=>this.比較編集後の処理Async(this.現在文書,async()=>{
         this.表示状態復元待ちDB.Remove(ID);
         if(展開か&&!await this.DB選択を照合Async(ID)){return;}
         await this.DBツリーを開閉Async(ID,展開か);
@@ -203,7 +211,6 @@ public partial class 管理ワークスペース{
         if(this.ツリー所属選択中か||this.選択DBID!=ID||!this.文書一覧.TryGetValue(ID,out var 文書)){return null;}
         var 一覧=文書.オブジェクト;
         if(this.選択表名 is{} 表){return 一覧.FirstOrDefault(項目=>項目.Kind is "Table" or "Set"&&項目.Id==表);}
-        if(this.計画対象 is{} 計画&&計画.DefinitionId==文書.定義.Id){return 一覧.FirstOrDefault(項目=>項目.Kind is not ("Table" or "Set")&&項目.Id==計画.ObjectId);}
         if(this.実行問い合わせ is{} 問い合わせ){return 一覧.FirstOrDefault(項目=>項目.Kind==問い合わせ.Kind.ToString()&&項目.Id==問い合わせ.Path);}
         return null;
     }

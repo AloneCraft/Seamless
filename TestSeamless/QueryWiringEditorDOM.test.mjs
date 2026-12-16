@@ -1,21 +1,12 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import {createRequire} from "node:module";
-import {readFile} from "node:fs/promises";
+import { loadEditorPage, managerTestPages } from './ManagerEditorAssets.mjs';
 
-const entry=process.env.SEAMLESS_TEST_PLAYWRIGHT_ENTRY;
-const executablePath=process.env.SEAMLESS_TEST_CHROME_EXECUTABLE;
-if(!entry||!executablePath)throw new Error("Explicit owned Playwright and browser paths are required.");
-const {chromium}=createRequire(entry)(entry);
-const assets=new URL("../Seamless/Database/Server/wwwroot/_content/Seamless.Management.Components/",import.meta.url);
-const moduleUrl=source=>"data:text/javascript;base64,"+Buffer.from(source).toString("base64");
-const inputScript=moduleUrl(await readFile(new URL("editor-input.js",assets),"utf8"));
-const editorScript=moduleUrl((await readFile(new URL("interaction.js",assets),"utf8")).replace("./editor-input.js",inputScript));
-
+const newPage = managerTestPages();
 test("A wiring edit keeps adjacent source and is undone and redone as one editor action",async()=>{
-    const browser=await chromium.launch({executablePath,headless:true,args:["--no-first-run","--disable-extensions"]});
+    const page=await newPage();
     try{
-        const page=await browser.newPage();
+        await loadEditorPage(page);
         const initial="q.Rows.Where(row =>\r\n    row.Value > 2) // 保持";
         const original=initial.replaceAll("\r\n","\n");
         const changed=original.replace("2","7");
@@ -28,7 +19,7 @@ test("A wiring edit keeps adjacent source and is undone and redone as one editor
             window.queryEditor=コード表示を初期化(root,input,root.querySelector("#colors"),root.querySelector("#numbers"));
             window.edits=[];
             input.addEventListener("input",event=>window.edits.push(event.inputType));
-        },{script:editorScript,original});
+        },{script:"/interaction.js",original});
         const input=page.locator("textarea");
         const replace=value=>page.evaluate(({initial,value})=>window.queryEditor.replace(initial,initial.indexOf("2"),1,value),{initial,value});
         assert.equal(await replace("7"),true);
@@ -40,7 +31,29 @@ test("A wiring edit keeps adjacent source and is undone and redone as one editor
         await input.press("Control+y");
         assert.equal(await input.inputValue(),changed);
         assert.deepEqual(await page.evaluate(()=>window.edits),["insertReplacementText","historyUndo","historyRedo"]);
+        await page.evaluate(async()=>{
+            const {初期化}=await import("/code-completion.js");
+            const input=document.querySelector("textarea");
+            window.requests=[];
+            window.completion=初期化(document.querySelector("#editor"),input,{async invokeMethodAsync(method,position,source){
+                if(method==="補完要求Async")window.requests.push(source);
+                return null;
+            }});
+        });
+        await input.dispatchEvent("compositionstart");
+        await input.press("Control+Space");
+        assert.deepEqual(await page.evaluate(()=>window.requests),[]);
+        await input.blur();
+        await input.fill("    x;");
+        await input.press("Control+Space");
+        assert.deepEqual(await page.evaluate(()=>window.requests),["    x;"]);
+        await input.press("Control+End");
+        await input.press("Enter");
+        assert.equal(await input.inputValue(),"    x;\n    ");
+        await input.press("Control+z");
+        assert.equal(await input.inputValue(),"    x;");
+        await page.evaluate(()=>{window.completion.dispose();window.queryEditor.dispose();});
     }finally{
-        await browser.close();
+        await page.close();
     }
 });

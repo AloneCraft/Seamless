@@ -46,7 +46,7 @@ public sealed partial class InProcessManagementHost{
         this.InvokeAsync((service,user)=>{service.DropValidation(user,id);return true;},cancellationToken).AsTask();
     public ChangePreview Preview(DraftKey key)=>this.Invoke((service,user)=>service.Preview(user,key));
     public Task<ChangePreview> PreviewAsync(DraftKey key,CancellationToken cancellationToken=default)=>
-        this.InvokeAsync((service,user)=>service.Preview(user,key),cancellationToken).AsTask();
+        this.InvokeAsync((service,user)=>service.Preview(user,key,cancellationToken),cancellationToken).AsTask();
     public Task<bool> CancelConfirmationAsync(DraftKey key,CancellationToken cancellationToken=default)=>
         this.InvokeAsync((service,user)=>service.CancelConfirmation(user,key),cancellationToken).AsTask();
     public Task<bool> DiscardUnpublishedDatabaseAsync(DraftKey key,CancellationToken cancellationToken=default)=>

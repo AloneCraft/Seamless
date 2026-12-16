@@ -18,18 +18,19 @@
     }
     else{
         var タブ=タブ項目();
-        var 表示ID=表示タブ列.選択を解決(タブ.Select(項目=>項目.ID),状態.公開表示)!;
+        var 選択=表示タブ列.選択項目(タブ,状態.公開表示)!;
+        var 表示ID=選択.ID;
         var 表示=Enum.Parse<表示項目>(表示ID);
         <表示タブ列 ラベル="@表示文言.取得("文書の表示")" 項目="タブ" 選択ID="@表示ID" 接頭辞="@状態.ID"
                   選択変更時="項目=>状態.公開表示=項目"/>
-        <div role="tabpanel" id="@表示タブ列.欄ID(状態.ID,表示ID)" aria-label="@タブ.Single(項目=>項目.ID==表示ID).ラベル">
+        <div role="tabpanel" id="@表示タブ列.欄ID(状態.ID,表示ID)" aria-label="@選択.ラベル">
         @公開版見出し
         @if(案内 is not null){<p role="status">@案内</p>}
         @if(読込中か){<p role="status">@表示文言.取得("読み込み中...")</p>}
         @if(表示!=表示項目.データ&&詳細?.ViewSource is{} 本文){
             var text=表示 switch{表示項目.最適化前=>本文.OriginalCSharp,表示項目.最適化後=>本文.OptimizedCSharp,表示項目.取り込み元SQL=>本文.ImportedSql,_=>null};
             if(text is not null){
-                <コードエディター @key="表示" 値="@text" ラベル="@タブ.Single(項目=>項目.ID==表示ID).ラベル" 読み取り専用か="true"
+                <コードエディター @key="表示" 値="@text" ラベル="@選択.ラベル" 読み取り専用か="true"
                              Sqlか="@(表示==表示項目.取り込み元SQL)"/>
             }
             else if(表示==表示項目.最適化後){<p>@表示文言.取得("生成コードなし")</p>}
@@ -68,14 +69,14 @@
                 else{<結果グリッド DB名="@DB.Name" テーブル名="@状態.対象.Id" 公開版="DB.Version" 表示中か="表示中か" 編集可能か="false"/>}
             }else if(!実行可能か){<p role="status">@表示文言.取得("ビューと関数の実行にはExecute権限が必要です。")</p>}
             else{
-                <関数データ DB名="@DB.Name" 定義ID="@DB.DefinitionId" 対象="状態.対象" 関数="関数対象" 公開版="対象版" 表示中か="表示中か" 実行可能か="true" 計測設定可能か="false"/>
+                <関数データ DB名="@DB.Name" 定義ID="@DB.DefinitionId" 対象="状態.対象" 関数="関数対象" 公開詳細="詳細" 公開版="対象版" 表示中か="表示中か" 実行可能か="true" 計測設定可能か="false"/>
             }
         }
         </div>
     }
 </section>
 @code{
-    private RenderFragment 公開版見出し=>@<div class="文書見出し"><p>@表示文言.取得("公開メタデータ・読取専用")</p><span class="版ラベル">v@(DB.Version)</span></div>;
+    private RenderFragment 公開版見出し=>@<div class="文書見出し"><p>@表示文言.取得("公開メタデータ・読取専用")</p><span class="版ラベル">v@(対象版)</span></div>;
     [Parameter,EditorRequired]public CatalogDatabase DB{get;set;}=default!;
     [Parameter,EditorRequired]public 対象文書状態 状態{get;set;}=default!;
     [Parameter]public string カタログ版{get;set;}="";
@@ -112,26 +113,51 @@
         }
         return 項目.ToArray();
     }
-    private string? 案内,読込キー;
-    private bool 読込中か,破棄済みか;
+    private string? 案内;
+    private (string DB,long 版,string 成果物,string カタログ,string 対象,string 種類,string スキーマ,FunctionSummary? 関数)? 読込キー;
+    private bool 読込中か=>this.取消 is not null;
     private CancellationTokenSource? 取消;
-    private long 世代;
     private string 見出し{get{if(this.状態.DBか){return 表示文言.取得("データベース");}return this.状態.名前;}}
     private long 対象版=>this.状態.関数?.Version??this.DB.Version;
     private FunctionTarget? 関数対象{get{if(this.状態.関数 is{} 関数){return 関数.Target;}if(this.状態.対象?.Kind is "ScalarFunction" or "TableFunction" or "Property"){return new(FunctionOrigin.DatabaseMember,this.DB.Id,this.DB.DefinitionId,this.状態.対象.Id);}return null;}}
     protected override async Task OnParametersSetAsync(){
-        if(!this.表示中か||this.状態.対象 is null){if(this.読込中か){this.取消?.Cancel();this.読込キー=null;}return;}
-        var キー=this.DB.Id+"|"+this.DB.Version+"|"+this.DB.ArtifactHash+"|"+this.カタログ版+"|"+this.状態.対象.Id+"|"+this.対象版;
-        if(this.読込キー==キー){return;}this.読込キー=キー;this.取消?.Cancel();this.取消?.Dispose();this.取消=new();var 取消=this.取消.Token;var 世代=++this.世代;this.読込中か=true;this.詳細=null;this.案内=null;
+        if(!this.表示中か||this.状態.対象 is not{} 対象){
+            if(this.詳細 is null||this.状態.対象 is null){this.読込キー=null;this.詳細=null;this.案内=null;}
+            this.読込を終了();
+            return;
+        }
+        var キー=(this.DB.Id,this.DB.Version,this.DB.ArtifactHash,this.カタログ版,対象.Id,対象.Kind,対象.Schema,this.状態.関数);
+        if(this.読込キー==キー){return;}
+        this.読込を終了();
+        using var 読込=new CancellationTokenSource();
+        this.取消=読込;this.読込キー=キー;this.詳細=null;this.案内=null;
         try{
             CatalogObjectDetails 詳細;
-            if(this.状態.登録関数か){var 関数=await this.管理.GetFunctionDetailsAsync(this.関数対象!,取消);if(関数.Function.Version!=this.対象版||関数.Function.ArtifactHash!=this.状態.関数!.ArtifactHash){throw new ManagementException("CatalogChanged",表示文言.取得("公開情報が変わりました。一覧を更新してください。"));}詳細=new(this.状態.対象,関数.Columns,[],関数.Parameters,関数.ReturnType,関数.Source);}
-            else{詳細=await this.管理.GetObjectDetailsAsync(new(this.DB.Id,this.カタログ版,ObjectId:this.状態.対象.Id),取消);if(詳細.Source.Version!=this.DB.Version||詳細.Source.ArtifactHash!=this.DB.ArtifactHash||詳細.Object.Id!=this.状態.対象.Id||詳細.Object.Kind!=this.状態.対象.Kind||詳細.Object.Schema!=this.状態.対象.Schema){throw new ManagementException("CatalogChanged",表示文言.取得("公開情報が変わりました。一覧を更新してください。"));}}
-            if(this.破棄済みか||取消.IsCancellationRequested||世代!=this.世代){return;}this.詳細=詳細;
-            this.状態.公開表示=表示タブ列.選択を解決(this.タブ項目().Select(項目=>項目.ID),this.状態.公開表示)!;
-        }catch(OperationCanceledException)when(取消.IsCancellationRequested){}
-        catch(Exception 例外){if(!this.破棄済みか&&世代==this.世代){this.案内=例外.Message;}}
-        finally{if(!this.破棄済みか&&世代==this.世代){this.読込中か=false;}}
+            if(this.状態.関数 is{Target.Origin:FunctionOrigin.RegisteredEntry} 登録){
+                var 関数=await this.管理.GetFunctionDetailsAsync(登録.Target,読込.Token);
+                if(読込.IsCancellationRequested){return;}
+                if(関数.Function.Target!=登録.Target||関数.Function.Version!=登録.Version||関数.Function.ArtifactHash!=登録.ArtifactHash
+                    ||関数.Source.DefinitionId!=登録.Target.DefinitionId||関数.Source.Version!=登録.Version||関数.Source.ArtifactHash!=登録.ArtifactHash){
+                    throw 公開情報変更();
+                }
+                詳細=new(対象,関数.Columns,[],関数.Parameters,関数.ReturnType,関数.Source);
+            }else{
+                詳細=await this.管理.GetObjectDetailsAsync(new(this.DB.Id,this.カタログ版,ObjectId:対象.Id),読込.Token);
+                if(読込.IsCancellationRequested){return;}
+                if(詳細.Source.Version!=this.DB.Version||詳細.Source.ArtifactHash!=this.DB.ArtifactHash
+                    ||詳細.Object.Id!=対象.Id||詳細.Object.Kind!=対象.Kind||詳細.Object.Schema!=対象.Schema){throw 公開情報変更();}
+            }
+            this.詳細=詳細;
+            this.状態.公開表示=表示タブ列.選択項目(this.タブ項目(),this.状態.公開表示)!.ID;
+        }catch(Exception 例外){
+            if(!読込.IsCancellationRequested){this.案内=例外.Message;}
+        }finally{if(this.取消==読込){this.取消=null;}}
     }
-    public void Dispose(){this.破棄済みか=true;this.世代++;this.取消?.Cancel();this.取消?.Dispose();}
+    private static ManagementException 公開情報変更()=>new("CatalogChanged",表示文言.取得("公開情報が変わりました。一覧を更新してください。"));
+    private void 読込を終了(){
+        var 読込=this.取消;
+        this.取消=null;
+        読込?.Cancel();
+    }
+    public void Dispose()=>this.読込を終了();
 }

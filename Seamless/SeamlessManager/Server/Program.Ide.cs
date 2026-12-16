@@ -95,8 +95,7 @@ public static partial class Program{
         try{
             var launch=host.Manager.Sessions.CreateLaunch();
             if(options.TryGetValue("--launch-file",out var launchFile)){
-                await using var output=new FileStream(launchFile,FileMode.CreateNew,FileAccess.Write,FileShare.None);
-                await output.WriteAsync(Encoding.UTF8.GetBytes(launch.Url));
+                StartupFile.Publish(launchFile,launch.Url);
             }else{
                 ManagerBrowserLauncher.Open(launch);
             }

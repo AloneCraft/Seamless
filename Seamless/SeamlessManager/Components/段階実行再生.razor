@@ -13,7 +13,7 @@
             <select value="@this.保存選択" @onchange="保存切替時Async" disabled="@this.保存操作中か">
                 <option value="">@表示文言.取得(this.比較 is null?"実行を選ぶ":"今回の実行")</option>
                 @foreach(var 保存 in this.保存一覧){
-                    <option value="@保存.ExecutionId">@段階名(保存.Stage) · @保存.SavedAt.ToLocalTime().ToString("g") · @保存版名(保存)</option>
+                    <option value="@保存.ExecutionId">@段階計測設定.段階名(保存.Stage) · @保存.SavedAt.ToLocalTime().ToString("g") · @保存版名(保存)</option>
                 }
             </select>
         </label>
@@ -23,7 +23,7 @@
         <label>@表示文言.取得("再生する段階")
             <select value="@this.選択" @onchange="切替時">
                 @for(var 番号=0;番号<this.実行一覧.Length;番号++){
-                    <option value="@番号">@段階名(this.実行一覧[番号].Stage)</option>
+                    <option value="@番号">@段階計測設定.段階名(this.実行一覧[番号].Stage)</option>
                 }
             </select>
         </label>
@@ -229,6 +229,7 @@
 
 @code{
     private static string バッファ名(long 番号)=>番号 switch{0=>"A",1=>"B",_=>表示文言.取得("照合")};
+    [Parameter]public bool 表示中か{get;set;}=true;
     [Parameter]public QueryOptimizationComparison? 比較{get;set;}
     [Parameter]public StageReplayTarget? 保存対象{get;set;}
     [Parameter]public string? 対応最終計画キー{get;set;}
@@ -266,7 +267,7 @@
     private readonly Dictionary<QueryOptimizationStage,(string 計画キー,HashSet<string> ノード)> 段階図のコード対応=[];
     private int 選択,選択走査;
     private long 位置;
-    private readonly CancellationTokenSource 寿命=new();
+    private bool 破棄済みか;
     private CancellationTokenSource? 再生中;
 
     private bool 今回の比較と一致か(StageReplayArchive 実行)=>
@@ -307,6 +308,7 @@
     }
 
     protected override void OnParametersSet(){
+        if(!this.表示中か){this.再生中?.Cancel();}
         if(this.比較?.ComparisonId==this.前回比較){return;}
         this.前回比較=this.比較?.ComparisonId;
         this.対応図.Clear();
@@ -331,7 +333,8 @@
     }
 
     protected override async Task OnParametersSetAsync(){
-        if(this.保存対象==this.前回保存対象){return;}
+        // 非表示の親は保存対象を渡さない。再表示時に実際の対象を照合する。
+        if(!this.表示中か||this.保存対象==this.前回保存対象){return;}
         this.前回保存対象=this.保存対象;
         var 世代=++this.保存世代;
         this.保存一覧=[];this.保存案内=null;this.保存操作中か=false;
@@ -370,7 +373,8 @@
 
     private async Task 再生時Async(){
         if(this.再生中 is {} 前回){前回.Cancel();return;}
-        using var 取消=CancellationTokenSource.CreateLinkedTokenSource(this.寿命.Token);
+        if(!this.表示中か||this.破棄済みか||this.実行一覧.Length==0){return;}
+        using var 取消=new CancellationTokenSource();
         this.再生中=取消;
         var 全体=this.実行一覧[this.選択].Replay.DurationTicks;
         var 開始位置=this.位置>=全体?0:this.位置;
@@ -438,8 +442,8 @@
     }
     public ValueTask DisposeAsync(){
         this.保存世代++;
-        this.寿命.Cancel();
-        this.寿命.Dispose();
+        this.破棄済みか=true;
+        this.再生中?.Cancel();
         return ValueTask.CompletedTask;
     }
 
@@ -467,10 +471,4 @@
         }
         return 状態;
     }
-    private static string 段階名(QueryOptimizationStage 段階)=>表示文言.取得(段階 switch{
-        QueryOptimizationStage.Original=>"元の LINQ",
-        QueryOptimizationStage.AfterLogicalOptimization=>"論理最適化後",
-        QueryOptimizationStage.AfterPipelineOptimization=>"パイプライン最適化後",
-        _=>"最終コード"
-    });
 }

@@ -175,11 +175,10 @@
             this.展開状態.表示順序.既定順に戻す();this.表示順世代=Guid.NewGuid().ToString("N");this.読取DBID=this.DBID;this.読取版=this.表示版;this.順序の定義=this.定義;this.順序の対象=this.オブジェクト.ToArray();
         }
     }
-    public bool 表示順を変更できるか(string ID,int 差)=>this.表示順可能か&&this.展開状態.表示順序.移動できるか(this.オブジェクト,ID,差);
-    public Task 表示順を変更Async(string ID,int 差){if(this.表示順可能か){this.展開状態.表示順序.移動(this.オブジェクト,ID,差);}return this.InvokeAsync(this.StateHasChanged);}
-    public Task 表示順を戻すAsync(string ID){this.展開状態.表示順序.既定順に戻す(this.オブジェクト,ID);return this.InvokeAsync(this.StateHasChanged);}
-    public Task 表示順をドロップAsync(string 所属,string 種類,string 世代,string ID,string 対象ID,bool 前か){
-        if(this.表示順可能か&&this.表示順世代==世代){this.展開状態.表示順序.対象位置へ移動(this.オブジェクト,所属,種類,ID,対象ID,前か);}return this.InvokeAsync(this.StateHasChanged);
+    public async Task<bool> 表示順をドロップAsync(string 所属,string 種類,string 世代,string ID,string 対象ID,bool 前か){
+        if(!this.表示順可能か||this.表示順世代!=世代||!this.展開状態.表示順序.対象位置へ移動(this.オブジェクト,所属,種類,ID,対象ID,前か)){return false;}
+        await this.InvokeAsync(this.StateHasChanged);
+        return true;
     }
     public bool 未保存か=>this.スキーマ作成中か||this.編集可能か&&this.リレーションシップ反映時 is not null&&this.関係追加画面?.入力中か==true||this.所属一覧.Values.Any(一覧=>一覧.未保存か);
     private const string 固定所属="";

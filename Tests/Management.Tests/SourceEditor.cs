@@ -3,6 +3,27 @@ using Seamless.Management;
 namespace Management.Tests;
 
 public sealed class SourceEditor{
+    [Fact]
+    public void UnchangedReplacementStillRequiresTheExpectedVersion(){
+        var source=new SourceSnapshot("1",[new(@"a\b.cs","abc")],[]);
+        var editor=new Seamless.Management.SourceEditor();
+        var edit=new SourceEdit(source.Hash(),@"a\b.cs",1,1,"b");
+        Assert.Same(source,editor.Apply(source,edit));
+        Assert.Throws<ManagementException>(()=>editor.Apply(source with{Files=[new(@"a\b.cs","abd")]},edit));
+    }
+    [Fact]
+    public void ReplacementCannotExceedTheWholeSnapshotLimit(){
+        var source=new SourceSnapshot("1",[new("q.cs","x"),new("other.rel",new string('a',4*1024*1024-2))],[]);
+        var editor=new Seamless.Management.SourceEditor();
+        var edit=new SourceEdit(source.Hash(),"q.cs",0,1,"yz");
+        var atLimit=editor.Apply(source,edit);
+        Seamless.Management.SourceEditor.Validate(atLimit);
+        Assert.Equal("yz",atLimit.Files[0].Text);
+        Assert.Same(source.Files[1],atLimit.Files[1]);
+        var error=Assert.Throws<ManagementException>(()=>editor.Apply(source,edit with{Replacement="xyz"}));
+        Assert.Equal("InvalidRequest",error.Code);
+        Assert.Equal("x",source.Files[0].Text);
+    }
     [Fact]public void PlatformReferencesShareMetadataAndKeepCallerOwnedArrays(){
         var first=Seamless.Management.SourceEditor.PlatformReferences();
         var second=Seamless.Management.SourceEditor.PlatformReferences();

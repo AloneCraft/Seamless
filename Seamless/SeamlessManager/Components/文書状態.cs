@@ -1,13 +1,28 @@
 namespace Seamless.Management.Components;
 
+internal static class ソース照合{
+    // 同じ SourceSnapshot でも配列内の要素は変更できる。比較先は Freeze した入力に限る。
+    internal static bool 配列が一致(SourceSnapshot 現在,SourceSnapshot 固定)=>
+        現在.Files.AsSpan().SequenceEqual(固定.Files)&&現在.References.AsSpan().SequenceEqual(固定.References)&&
+        現在.Defines.AsSpan().SequenceEqual(固定.Defines);
+}
+
 internal sealed class クエリ検証記録(CancellationToken 寿命=default){
-    private (AdHocQueryRequest 要求,Task<DiagnosticInfo[]> 処理)? 最新;
-    internal Task<DiagnosticInfo[]>? 送信済み(AdHocQueryRequest 要求)=>
-        this.最新 is{} 記録&&記録.要求==要求&&!記録.処理.IsFaulted&&!記録.処理.IsCanceled?記録.処理:null;
+    // 同じ DB 文書の同じ版だけを対象に、各入力欄の直近一件を保持する。
+    private (AdHocQueryRequest 要求,Task<DiagnosticInfo[]> 処理)? CSharp,REL;
+    internal Task<DiagnosticInfo[]>? 送信済み(AdHocQueryRequest 要求){
+        var 最新=要求.IsRelational?this.REL:this.CSharp;
+        return 最新 is{} 記録&&記録.要求==要求&&!記録.処理.IsFaulted&&!記録.処理.IsCanceled?記録.処理:null;
+    }
     internal Task<DiagnosticInfo[]> 検証Async(AdHocQueryRequest 要求,IManagementOperations 管理){
         if(this.送信済み(要求) is{} 処理){return 処理;}
+        var 他方=要求.IsRelational?this.CSharp:this.REL;
+        if(他方 is{} 記録&&(記録.要求.Database!=要求.Database||記録.要求.ExpectedVersion!=要求.ExpectedVersion||記録.要求.Draft!=要求.Draft)){
+            this.CSharp=this.REL=null;
+        }
         処理=this.送信Async(要求,管理);
-        this.最新=(要求,処理);
+        if(要求.IsRelational){this.REL=(要求,処理);}
+        else{this.CSharp=(要求,処理);}
         return 処理;
     }
     private async Task<DiagnosticInfo[]> 送信Async(AdHocQueryRequest 要求,IManagementOperations 管理)=>
@@ -23,8 +38,39 @@ internal sealed class 文書状態{
     public Definition 定義{
         get;
         set{
-            if(!ReferenceEquals(field?.Source,value.Source)){this.生成ソースを解放();}
+            if(!ReferenceEquals(field,value)){this.読取用=null;}
+            if(!ReferenceEquals(field?.Source,value.Source)){this.型一覧=null;this.生成ソースを解放();}
             field=value;
+        }
+    }
+    // 文書が所有する直近の一件だけを再利用する。配列は同じ定義のまま要素を差し替えられる。
+    private Definition? 読取用;
+    private string? 照合済み;
+    internal Definition 読取定義{
+        get{
+            var 現在=this.定義;
+            if(this.読取用 is{} 固定&&ソース照合.配列が一致(現在.Source,固定.Source)){return 固定;}
+            this.照合済み=null;
+            return this.読取用=現在 with{Source=現在.Source.Freeze()};
+        }
+    }
+    private (SourceSnapshot 入力,string[] 参照,string[] 候補)? 型一覧;
+    internal string[] 型候補((string? 定義ID,string[] 型) プロジェクト){
+        var 参照=プロジェクト.定義ID is null||プロジェクト.定義ID==this.定義.Id?プロジェクト.型:Array.Empty<string>();
+        var 入力=this.読取定義.Source;
+        if(this.型一覧 is{} 前&&ReferenceEquals(参照,前.参照)&&ReferenceEquals(入力,前.入力)){return 前.候補;}
+        string[] 宣言;
+        try{宣言=SourceStructure.Read(入力).Types;}
+        catch(ManagementException){宣言=[];}
+        var 候補=CSharpTypeCompletion.CommonTypes.Concat(参照).Concat(宣言).Distinct(StringComparer.Ordinal).ToArray();
+        this.型一覧=(入力,参照,候補);
+        return 候補;
+    }
+    internal string 定義ハッシュ{
+        get{
+            var 定義=this.読取定義;
+            if(定義.Migration is not null){return 定義.Hash();}
+            return this.照合済み??=定義.Hash();
         }
     }
     private readonly List<下書き履歴> 取り消し履歴=[];
@@ -58,16 +104,36 @@ internal sealed class 文書状態{
     public Definition? 公開定義{get;private set;}
     private Definition? 比較元の定義;
     private SourceSnapshot? 比較元のソース;
+    private string? 比較先の主パス;
+    private bool 比較元を単一化したか;
     internal SourceSnapshot? 比較元ソース(){
         var 元=this.競合した下書き?.Definition??this.公開定義;
-        if(元 is null||this.定義.Source.Files.Length!=1&&this.DB変更 is not{Delete:true}){
-            return 元?.Source;
-        }
-        if(!ReferenceEquals(this.比較元の定義,元)){
-            this.比較元のソース=Server.ExternalTransferService.PrepareImportedDefinition(元).Source;
+        if(元 is null){return null;}
+        var 単一化=this.定義.Source.Files.Length==1||this.DB変更 is{Delete:true};
+        var 主パス=改名後の主パス(元,this.定義);
+        if(!単一化&&主パス is null){return 元.Source;}
+        if(!ReferenceEquals(this.比較元の定義,元)||this.比較先の主パス!=主パス||this.比較元を単一化したか!=単一化){
+            var ソース=単一化?Server.ExternalTransferService.PrepareImportedDefinition(元).Source:元.Source;
+            if(主パス is not null){
+                var ファイル=ソース.Files.ToArray();
+                ファイル[0]=ファイル[0] with{Path=主パス};
+                ソース=ソース with{Files=ファイル};
+            }
+            this.比較元のソース=ソース;
             this.比較元の定義=元;
+            this.比較先の主パス=主パス;
+            this.比較元を単一化したか=単一化;
         }
         return this.比較元のソース;
+    }
+    // 管理 DB の主ファイルだけを同じ比較行に置く。旧名・新名を別ファイルが使う場合は通常のパス比較を維持する。
+    private static string? 改名後の主パス(Definition 元,Definition 先){
+        var 左=元.Source.Files;var 右=先.Source.Files;
+        if(元.Id!=先.Id||左.Length==0||右.Length==0||左[0].Path==右[0].Path||
+            !ManagedDatabaseFiles.HasLayout(元)||!ManagedDatabaseFiles.HasLayout(先)){return null;}
+        foreach(var 項目 in 左){if(項目.Path==右[0].Path){return null;}}
+        foreach(var 項目 in 右){if(項目.Path==左[0].Path){return null;}}
+        return 右[0].Path;
     }
     private CatalogObject[]? 公開オブジェクト;
     private string[]? 公開スキーマ;
@@ -129,9 +195,7 @@ internal sealed class 文書状態{
         return this.公開オブジェクト一覧.Any(項目=>項目.Kind==種類&&項目.Id==ID);
     }
     private string 公開ハッシュ;
-    private string 保存済みハッシュ;
-    private DatabaseDraftChange? 保存済みDB変更;
-    private QueryDraftRename[] 保存済み改名=[];
+    internal DraftContent 保存済み{get;private set;}
     public DatabaseDraftChange? DB変更{get;set;}
     internal Draft? 競合した下書き{get;set;}
     public long 下書き版{get;private set;}
@@ -144,7 +208,7 @@ internal sealed class 文書状態{
     public SourceProjectBuild? 選択成果物{
         get{
             var 成果物=this.取込済み成果物?.Build;
-            if(成果物 is not null&&成果物.DefinitionId==this.定義.Id&&成果物.DraftRevision==this.下書き版&&成果物.BaseVersion==this.基準版&&成果物.DefinitionHash==this.定義.Hash()&&!this.未保管か){return 成果物;}
+            if(成果物 is not null&&成果物.DefinitionId==this.定義.Id&&成果物.DraftRevision==this.下書き版&&成果物.BaseVersion==this.基準版&&成果物.DefinitionHash==this.定義ハッシュ&&!this.未保管か){return 成果物;}
             return null;
         }
     }
@@ -156,15 +220,15 @@ internal sealed class 文書状態{
         this.プレビュー=null;return true;
     }
     internal string 公開成果物ハッシュ{get;private set;}
-    internal bool 定義が未適用か=>this.基準版==0||this.DB変更 is not null||this.定義.Hash()!=this.公開ハッシュ;
+    internal bool 定義が未適用か=>this.基準版==0||this.DB変更 is not null||this.定義ハッシュ!=this.公開ハッシュ;
     public bool 未適用か=>this.定義が未適用か||this.選択成果物 is{} 成果物&&成果物.BundleHash!=this.公開成果物ハッシュ;
-    public bool 未保管か=>this.DB変更!=this.保存済みDB変更||this.定義.Hash()!=this.保存済みハッシュ;
+    public bool 未保管か=>this.DB変更!=this.保存済み.DatabaseChange||this.定義ハッシュ!=this.保存済み.DefinitionHash;
     public string コード=>this.定義.Source.Files.First(ファイル=>ファイル.Path==this.選択ファイル).Text;
     public string 状態{
         get{
             if(this.未保管か){return "未保管の変更";}
             if(this.定義が未適用か){return "下書き · 稼働DBへ未適用";}
-            if(this.未適用か){return "定義一致・成果物相違";}
+            if(this.選択成果物 is{} 成果物&&成果物.BundleHash!=this.公開成果物ハッシュ){return "定義一致・成果物相違";}
             return "すべての変更を公開済み";
         }
     }
@@ -172,9 +236,9 @@ internal sealed class 文書状態{
         this.クエリ検証=new(寿命);
         this.DB=DB;
         this.定義=公開 is null?下書き!.Definition.Freeze():公開.Definition.Freeze() with{Migration=null};
-        this.公開定義=公開 is null?null:this.定義;
+        this.公開定義=公開 is null?null:this.読取定義;
         this.基準版=公開?.Version??0;this.公開版=this.基準版;
-        this.公開ハッシュ=公開 is null?"":this.定義.Hash();
+        this.公開ハッシュ=公開 is null?"":this.定義ハッシュ;
         this.公開成果物ハッシュ=公開?.ArtifactHash??"";
         if(下書き is not null){
             this.下書き版=下書き.Revision;
@@ -185,29 +249,34 @@ internal sealed class 文書状態{
             this.DB変更=下書き.DatabaseChange;
             if(公開?.Version==下書き.BaseVersion){this.問い合わせ改名=下書き.QueryRenames??[];}
         }
-        this.保存済みDB変更=this.DB変更;
-        this.保存済み改名=下書き?.QueryRenames??[];
-        this.保存済みハッシュ=公開 is null&&this.下書き版==0?"":this.定義.Hash();
+        this.保存済み=new(公開 is null&&this.下書き版==0?"":this.定義ハッシュ,this.DB変更,下書き?.QueryRenames??[]);
         this.選択ファイル=this.定義.Source.Files[0].Path;
     }
     public void 保管完了(Definition 保存対象,Draft 結果){
         if(ReferenceEquals(this.定義,保存対象)){this.定義=結果.Definition.Freeze();}
         this.下書き版=結果.Revision;
-        this.保存済みハッシュ=結果.Definition.Hash();
-        this.保存済みDB変更=結果.DatabaseChange;
-        this.保存済み改名=結果.QueryRenames??[];
+        this.保存済み=DraftContent.From(結果);
         this.競合した下書き=null;
         this.プレビュー=null;
     }
+    internal bool 破棄前に照合できたか(Draft 保存){
+        if(this.競合した下書き is not null||保存.BaseVersion!=this.基準版){return false;}
+        var hash=保存.Definition.Hash();
+        var 改名=保存.QueryRenames??[];
+        return hash==this.保存済み.DefinitionHash&&保存.DatabaseChange==this.保存済み.DatabaseChange&&改名.SequenceEqual(this.保存済み.QueryRenames)||
+            保存.DatabaseChange==this.DB変更&&改名.SequenceEqual(this.保管する問い合わせ改名??[])&&hash==this.定義ハッシュ;
+    }
     internal bool 下書き版を照合(Draft 保存){
-        if(保存.BaseVersion!=this.基準版||保存.Revision==this.下書き版){return false;}
+        if(保存.BaseVersion!=this.基準版){return false;}
         var hash=保存.Definition.Hash();
         var renames=保存.QueryRenames??[];
+        var 同じ保管内容=hash==this.保存済み.DefinitionHash&&保存.DatabaseChange==this.保存済み.DatabaseChange&&renames.SequenceEqual(this.保存済み.QueryRenames);
+        if(保存.Revision==this.下書き版&&同じ保管内容){return false;}
         var 編集中の改名=this.保管する問い合わせ改名??[];
-        if(hash==this.定義.Hash()&&保存.DatabaseChange==this.DB変更&&renames.SequenceEqual(編集中の改名)||
-            !this.未保管か&&編集中の改名.SequenceEqual(this.保存済み改名)){
+        if(hash==this.定義ハッシュ&&保存.DatabaseChange==this.DB変更&&renames.SequenceEqual(編集中の改名)||
+            !this.未保管か&&編集中の改名.SequenceEqual(this.保存済み.QueryRenames)){
             this.管理ソースの下書きを反映(保存);
-        }else if(hash==this.保存済みハッシュ&&保存.DatabaseChange==this.保存済みDB変更&&renames.SequenceEqual(this.保存済み改名)){
+        }else if(同じ保管内容){
             this.下書き版=保存.Revision;
             this.競合した下書き=null;
         }else{
@@ -217,13 +286,11 @@ internal sealed class 文書状態{
     }
     internal void 競合した下書きの版を採用(Draft 保存){
         this.下書き版=保存.Revision;
-        this.保存済みハッシュ=保存.Definition.Hash();
-        this.保存済みDB変更=保存.DatabaseChange;
-        this.保存済み改名=保存.QueryRenames??[];
+        this.保存済み=DraftContent.From(保存);
         this.競合した下書き=null;
     }
     internal void 管理ソースの下書きを反映(Draft 下書き){
-        if(this.定義.Hash()!=下書き.Definition.Hash()||!(下書き.QueryRenames??[]).SequenceEqual(this.問い合わせ改名)){
+        if(this.定義ハッシュ!=下書き.Definition.Hash()||!(下書き.QueryRenames??[]).SequenceEqual(this.問い合わせ改名)){
             this.取り消し履歴.Clear();this.やり直し履歴.Clear();
         }
         this.保管完了(this.定義,下書き);
@@ -243,10 +310,18 @@ internal sealed class 文書状態{
             残り is not null&&(残り.Definition.Id!=要求.Id||残り.BaseVersion!=公開.Version)){
             throw new InvalidOperationException("公開版と適用後の下書きの対応を確認できません。適用結果を再照会してください。");
         }
+        this.公開版を反映(公開,要求.Snapshot);
+        if(残り is not null){this.下書き版を照合(残り);}
+    }
+    internal void 管理ソース終了時の公開版を反映(DefinitionVersion 公開){
+        this.公開版を反映(公開,null);
+        if(!this.定義.Source.Files.Any(ファイル=>ファイル.Path==this.選択ファイル)){this.選択ファイル=this.定義.Source.Files[0].Path;}
+    }
+    private void 公開版を反映(DefinitionVersion 公開,SaveDraftRequest? 適用入力){
         var 編集=this.定義;
         var 変更=this.DB変更;
         var 改名=this.問い合わせ改名;
-        var 追加編集=要求.Snapshot is{} 入力
+        var 追加編集=適用入力 is{} 入力
             ?編集.Hash()!=入力.Definition.Hash()||変更!=入力.DatabaseChange||!改名.SequenceEqual(入力.QueryRenames??[])
             :this.未保管か;
         // 適用要求の改訂は公開した入力の版。保管領域ではその下書きが消えたり、新しい編集が残ったりする。
@@ -257,7 +332,6 @@ internal sealed class 文書状態{
             this.DB変更=変更;
             this.問い合わせ改名=改名;
         }
-        if(残り is not null){this.下書き版を照合(残り);}
     }
     public void 公開完了(long 版,long? 適用下書き版=null,string? 成果物ハッシュ=null){
         this.公開成果物ハッシュ=成果物ハッシュ??this.未確定操作?.BundleHash??this.選択成果物?.BundleHash??"";
@@ -265,13 +339,12 @@ internal sealed class 文書状態{
         this.下書き版=適用下書き版??this.下書き版;
         this.未確定操作=null;
         this.基準版=版;this.公開版=版;
-        this.DB変更=null;this.保存済みDB変更=null;
+        this.DB変更=null;
         // 適用済みの移行設定を次の編集へ持ち越すと、既存の表を新規表として扱ってしまう。
         this.定義=this.定義 with{Migration=null};
-        this.公開定義=this.定義;this.公開オブジェクト=null;this.公開スキーマ=null;this.問い合わせ改名=[];
-        this.公開ハッシュ=this.定義.Hash();
-        this.保存済みハッシュ=this.公開ハッシュ;
-        this.保存済み改名=[];
+        this.公開定義=this.読取定義;this.公開オブジェクト=null;this.公開スキーマ=null;this.問い合わせ改名=[];
+        this.公開ハッシュ=this.定義ハッシュ;
+        this.保存済み=new(this.公開ハッシュ,null,[]);
         this.競合した下書き=null;
         this.プレビュー=null;
         this.取込済み成果物=null;
@@ -279,7 +352,7 @@ internal sealed class 文書状態{
     private (SourceSnapshot ソース,string? 成果物,Task<GeneratedSourceFile[]> 作業)? 生成ソース;
     private CancellationTokenSource? 生成ソース取消;
     public Task<GeneratedSourceFile[]> 生成ソースを用意Async(I生成ソース取得 取得,CancellationToken 文書寿命){
-        var ソース=this.定義.Source;
+        var ソース=this.読取定義.Source;
         var 成果物=this.選択成果物?.BundleHash;
         if(this.生成ソース is{} 現在&&ReferenceEquals(現在.ソース,ソース)&&現在.成果物==成果物&&
             !現在.作業.IsFaulted&&!現在.作業.IsCanceled){return 現在.作業;}
@@ -309,15 +382,16 @@ internal sealed class 文書状態{
         }
     }
     private void 構造を解析(){
-        if(ReferenceEquals(this.解析した定義,this.定義)){return;}
-        this.解析した定義=this.定義;this.構造診断=null;
+        var 入力=this.読取定義;
+        if(ReferenceEquals(this.解析した定義,入力)){return;}
+        this.解析した定義=入力;this.構造診断=null;
         try{
-            if(ReferenceEquals(this.公開定義,this.定義)){
+            if(ReferenceEquals(this.公開定義,入力)){
                 this.公開構造を解析();
                 this.オブジェクト一覧=this.公開オブジェクト!;
                 this.スキーマ一覧=this.公開スキーマ!;
             }else{
-                (this.オブジェクト一覧,this.スキーマ一覧)=DatabaseDesigner.ReadDatabaseStructure(this.定義);
+                (this.オブジェクト一覧,this.スキーマ一覧)=DatabaseDesigner.ReadDatabaseStructure(入力);
             }
             this.表一覧=this.オブジェクト一覧.Where(項目=>項目.Kind=="Table").Select(項目=>項目.Id).ToArray();
         }

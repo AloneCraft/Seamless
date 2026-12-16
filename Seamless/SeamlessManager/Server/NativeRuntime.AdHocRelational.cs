@@ -142,7 +142,7 @@ internal sealed partial class NativeRuntime{
         var target=new Model.RelationalCSharpTarget("SeamlessAdHoc",database.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat),
             "RelationalQueries",relation=>rowTypes[relation.QualifiedName],HideIntermediateRows:false);
         var optimized=Model.RelationalOptimizer.Optimize(bound.Declarations);
-        var output=Model.RelationalCSharpWriter.Write(target,optimized);
+        var output=Model.RelationalCSharpWriter.WriteQuery(target,optimized,nameOfQuery);
         var plan=includePlan&&output.Diagnostics.Length==0
             ?BuildRelationalDisplayPlan(nameOfQuery,paths,bound.Declarations,optimized,target,output.Source)
             :null;

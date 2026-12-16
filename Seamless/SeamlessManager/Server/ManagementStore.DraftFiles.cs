@@ -8,8 +8,9 @@ namespace Seamless.Management.Server;
 
 public sealed partial class ManagementStore{
     private sealed record DraftFileRow(string DatabaseId,string Owner,long BaseVersion,long DraftRevision,string Change,DateTimeOffset SavedAt);
-    private sealed record StoredDraft(DraftFileRow Row,string? SourceHash,DatabaseDraftChange? DatabaseChange,Draft? Draft,bool Editing=false){
+    private sealed record StoredDraft(DraftFileRow Row,string? SourceHash,DatabaseDraftChange? DatabaseChange,Draft? Draft,bool Editing=false,string? QueryDatabaseId=null){
         [System.Text.Json.Serialization.JsonIgnore] public bool Plain{get;init;}
+        internal bool UnexpectedBody{get;init;}
     }
     private readonly Dictionary<string,StoredDraft> plainDrafts=new(OperatingSystem.IsWindows()?StringComparer.OrdinalIgnoreCase:StringComparer.Ordinal);
 
@@ -43,7 +44,7 @@ public sealed partial class ManagementStore{
         if(!File.Exists(path)){return null;}
         using var reader=OpenDraft(path);
         var line=reader.ReadLine();
-        if(line?.StartsWith(DraftHeader,StringComparison.Ordinal)==true){return ParseDraftHeader(line,path);}
+        if(line?.StartsWith(DraftHeader,StringComparison.Ordinal)==true){return ParseDraftHeader(line,path,reader);}
         reader.DiscardBufferedData();reader.BaseStream.Position=0;
         return this.PlainDraft(path,reader.ReadToEnd());
     }
@@ -55,22 +56,50 @@ public sealed partial class ManagementStore{
         throw new ManagementException("Limit","下書きのファイルが大きすぎます。"+path);
     }
 
-    private static StoredDraft ParseDraftHeader(string? line,string path){
+    private static StoredDraft ParseDraftHeader(string? line,string path,StreamReader reader){
         if(line?.StartsWith(DraftHeader,StringComparison.Ordinal)!=true){
             throw new InvalidDataException("下書きの先頭に管理コメントがありません。"+path);
         }
-        return JsonSerializer.Deserialize<StoredDraft>(line.AsSpan(DraftHeader.Length),ManagementJson.Options)
+        var file=JsonSerializer.Deserialize<StoredDraft>(line.AsSpan(DraftHeader.Length),ManagementJson.Options)
             ??throw new InvalidDataException("下書きの管理コメントを読めません。"+path);
+        return file.SourceHash is null&&reader.Peek()>=0?file with{UnexpectedBody=true}:file;
     }
 
+    private static ManagementException DuplicateDraft(string first,string second)=>
+        new("Conflict","同じDB ID・所有者の下書きが複数あります。"+first+" / "+second);
+
     private (string Path,StoredDraft File)? FindDraftFile(string owner,string id){
-        var matches=this.DraftFiles(this.DraftRoot).Where(entry=>entry.File.Row.DatabaseId==id&&Normalize(entry.File.Row.Owner)==Normalize(owner)).Take(2).ToArray();
-        if(matches.Length>1){throw new ManagementException("Conflict","同じDB ID・所有者の下書きが複数あります。"+string.Join(" / ",matches.Select(item=>item.Path)));}
-        return matches.Length==0?null:matches[0];
+        var user=Normalize(owner);
+        (string Path,StoredDraft File)? match=null;
+        foreach(var entry in this.DraftFiles(this.DraftRoot)){
+            if(entry.File.Row.DatabaseId!=id||Normalize(entry.File.Row.Owner)!=user){continue;}
+            if(match is{} previous){throw DuplicateDraft(previous.Path,entry.Path);}
+            match=entry;
+        }
+        return match;
+    }
+
+    // カタログ確定後、ファイルの差し替え前に停止しても、旧名を取得した別のDBには渡さない。
+    private Draft? CurrentDraft(StoredDraft file,string? renamed=null,Dictionary<string,string?>? names=null){
+        var draft=file.Draft!;
+        if(file.QueryDatabaseId is{} id&&draft.Definition.Kind==DefinitionKind.Query){
+            if(names is null||!names.TryGetValue(id,out renamed)){
+                renamed=this.Read<DefinitionVersion>("active",id) is{Definition.Kind:DefinitionKind.Database} database?database.Database:null;
+                if(names is not null){names.Add(id,renamed);}
+            }
+            if(renamed is null){return null;}
+        }
+        if(renamed is null||renamed==draft.Definition.Database){return draft;}
+        return draft with{Definition=draft.Definition with{Database=renamed},Revision=checked(draft.Revision+1)};
     }
 
     internal IEnumerable<Draft> DraftHeaders(){
-        var drafts=this.DraftFiles(this.DraftRoot).Select(entry=>entry.File.Draft!).ToArray();
+        var drafts=new List<Draft>();
+        Dictionary<string,string?>? names=null;
+        foreach(var (_,file) in this.DraftFiles(this.DraftRoot)){
+            if(file.QueryDatabaseId is null||this.Read<DefinitionVersion>("active",file.Row.DatabaseId) is not null){drafts.Add(file.Draft!);}
+            else if(this.CurrentDraft(file,names:names??=new(StringComparer.Ordinal)) is{} draft){drafts.Add(draft);}
+        }
         foreach(var draft in drafts){yield return draft;}
         // A deletion marker also represents a pending change when no working source exists.
         foreach(var version in this.PlacementRecords<DefinitionVersion>("active").Where(item=>item.Definition.Kind==DefinitionKind.Database&&this.HasDeletionMarker(item.Database))){
@@ -81,39 +110,56 @@ public sealed partial class ManagementStore{
     private static string ReadDraftBody(string path,StoredDraft expected){
         using var reader=OpenDraft(path);
         if(expected.Plain){return reader.ReadToEnd();}
-        var header=ParseDraftHeader(reader.ReadLine(),path);
-        if(header.Row!=expected.Row||header.SourceHash!=expected.SourceHash||header.Editing!=expected.Editing){
+        var header=ParseDraftHeader(reader.ReadLine(),path,reader);
+        if(header.Row!=expected.Row||header.SourceHash!=expected.SourceHash||header.Editing!=expected.Editing||header.QueryDatabaseId!=expected.QueryDatabaseId){
             throw new ManagementException("Conflict","下書きの管理コメントが更新されました。"+path);
         }
+        // 複数ファイル形式では全ソースが管理コメント内にあり、追記の所属先を決められない。
+        if(header.UnexpectedBody){
+            throw new ManagementException("Conflict","管理コメントの下に追記があります。追記を別の場所に退避し、管理コメントだけに戻してから開き直してください。"+path);
+        }
         return reader.ReadToEnd();
+    }
+
+    private static void CheckDraftReplacement((string Path,StoredDraft File) entry,string? expectedHash){
+        var body=ReadDraftBody(entry.Path,entry.File);
+        if(expectedHash is not null&&DraftHash(body)!=expectedHash){
+            throw new ManagementException("Conflict","VS Codeで保存した変更があります。DBを開き直してください。"+entry.Path);
+        }
     }
 
     internal Draft? ReadDraft(string owner,string id,bool refresh=false,Action<Definition?,DefinitionVersion?>? authorize=null){
         var selected=this.FindDraftFile(owner,id);
         var active=this.Read<DefinitionVersion>("active",id);
-        authorize?.Invoke(selected?.File.Draft?.Definition,active);
         if(selected is not{} entry){
+            authorize?.Invoke(null,active);
             return active is not null&&active.Definition.Kind==DefinitionKind.Database&&this.HasDeletionMarker(active.Database)?this.MarkerDraft(owner,active):null;
         }
-        var draft=entry.File.Draft!;
+        var current=active is not null?entry.File.Draft!:this.CurrentDraft(entry.File)??throw new ManagementException("NotFound","下書きの所属DBが見つかりません。");
+        authorize?.Invoke(current.Definition,active);
+        var (draft,hash)=LoadDraft(entry,active,current);
+        if(refresh&&!entry.File.Plain&&(current.Revision!=entry.File.Row.DraftRevision||hash!=entry.File.SourceHash||entry.File.DatabaseChange!=draft.DatabaseChange||
+            active is not null&&!entry.File.Editing&&draft.Definition.Kind==DefinitionKind.Database&&!SameDraftPath(entry.Path,this.DraftPath(draft,active.Database,IsLocalDraft(entry.Path))))){
+            this.WriteDraftFile(draft,entry,replaceHash:hash,queryDatabaseId:entry.File.QueryDatabaseId);
+        }
+        return draft;
+    }
+
+    private static (Draft Draft,string? SourceHash) LoadDraft((string Path,StoredDraft File) entry,DefinitionVersion? active,Draft draft){
         if(draft.Definition.Id!=entry.File.Row.DatabaseId||Normalize(draft.Owner)!=Normalize(entry.File.Row.Owner)){
             throw new InvalidDataException("下書きのDB IDまたは所有者が一致しません。"+entry.Path);
         }
         if(draft.DatabaseChange is{ExpectedName:not null} change&&active is not null&&change.ExpectedName!=active.Database){
             draft=draft with{DatabaseChange=change with{ExpectedName=active.Database}};
         }
-        var changed=false;
-        if(entry.File.SourceHash is{} savedHash&&draft.Definition.Source.Files is [var source]){
-            var text=ReadDraftBody(entry.Path,entry.File);
-            changed=DraftHash(text)!=savedHash;
+        var hash=entry.File.SourceHash;
+        var text=ReadDraftBody(entry.Path,entry.File);
+        if(hash is not null&&draft.Definition.Source.Files is [var source]){
+            hash=DraftHash(text);
             draft=draft with{Definition=draft.Definition with{Source=draft.Definition.Source with{Files=[source with{Text=text}]}}};
+            if(hash!=entry.File.SourceHash){draft=draft with{Revision=checked(draft.Revision+1),SavedAt=DateTimeOffset.UtcNow};}
         }
-        if(changed){draft=draft with{Revision=checked(draft.Revision+1),SavedAt=DateTimeOffset.UtcNow};}
-        if(refresh&&!entry.File.Plain&&(changed||entry.File.DatabaseChange!=draft.DatabaseChange||
-            active is not null&&!entry.File.Editing&&draft.Definition.Kind==DefinitionKind.Database&&!SameDraftPath(entry.Path,this.DraftPath(draft,active.Database,IsLocalDraft(entry.Path))))){
-            this.SaveDraftFile(draft,IsLocalDraft(entry.Path),entry.Path,replaceHash:changed?DraftHash(draft.Definition.Source.Files[0].Text):entry.File.SourceHash);
-        }
-        return draft;
+        return(draft,hash);
     }
 
     private static bool IsLocalDraft(string path)=>Path.GetFileName(Path.GetDirectoryName(Path.GetDirectoryName(path)))!="users";
@@ -243,9 +289,7 @@ public sealed partial class ManagementStore{
         if(File.Exists(destination)&&(existing is null||!SameDraftPath(destination,existing.Value.Path))){
             throw new ManagementException("Conflict","下書きの保存先を別のDBまたは所有者が使用中です。"+destination);
         }
-        if(existing is{} old&&replaceHash is not null&&DraftHash(ReadDraftBody(old.Path,old.File))!=replaceHash){
-            throw new ManagementException("Conflict","VS Codeで保存した変更があります。DBを開き直してください。"+old.Path);
-        }
+        if(existing is{} old){CheckDraftReplacement(old,replaceHash);}
         var text=draft.Definition.Source.Files[0].Text;
         var extras=ManagedDatabaseFiles.Extras(draft.Definition);
         var activeExtras=active is null?[]:ManagedDatabaseFiles.Extras(active.Definition);
@@ -341,9 +385,11 @@ public sealed partial class ManagementStore{
         return local?Path.Combine(directory,name+".cs"):Path.Combine(directory,"users",DraftHash(Normalize(draft.Owner)),name+".cs");
     }
 
-    internal string SaveDraftFile(Draft draft,bool local=false,string? previousPath=null,string? replaceHash=null,bool? editing=null){
-        var existing=this.FindDraftFile(draft.Owner,draft.Definition.Id);
-        previousPath??=existing?.Path;
+    internal string SaveDraftFile(Draft draft,bool local=false,string? replaceHash=null,bool? editing=null)=>
+        this.WriteDraftFile(draft,this.FindDraftFile(draft.Owner,draft.Definition.Id),local,replaceHash,editing);
+
+    private string WriteDraftFile(Draft draft,(string Path,StoredDraft File)? existing,bool local=false,string? replaceHash=null,bool? editing=null,string? queryDatabaseId=null){
+        var previousPath=existing?.Path;
         if(existing is{} found){local=IsLocalDraft(found.Path);replaceHash??=found.File.SourceHash;}
         var active=this.Read<DefinitionVersion>("active",draft.Definition.Id);
         if(draft.DatabaseChange?.RelationalSource is null&&(IsPlainDatabase(draft.Definition)||existing?.File.Plain==true)){
@@ -361,7 +407,7 @@ public sealed partial class ManagementStore{
         }
         var record=Path.GetFullPath(this.DraftPath(draft,name,local));
         SourceWorkspace.CheckLinks(record);
-        var before=ReadDraftFile(record);
+        var before=existing is{} same&&SameDraftPath(record,same.Path)?same.File:ReadDraftFile(record);
         if(before is not null&&(before.Row.DatabaseId!=draft.Definition.Id||Normalize(before.Row.Owner)!=Normalize(draft.Owner))){
             throw new ManagementException("Conflict","下書きの保存先を別のDBまたは所有者が使用中です。"+record);
         }
@@ -371,15 +417,18 @@ public sealed partial class ManagementStore{
         var external=draft.Definition.Source.Files.Length==1;
         var text=external?draft.Definition.Source.Files[0].Text:null;
         var hash=text is null?null:DraftHash(text);
-        if(existing is{} old&&replaceHash is not null&&DraftHash(ReadDraftBody(old.Path,old.File))!=replaceHash){
-            throw new ManagementException("Conflict","VS Codeで保存した変更があります。DBを開き直してください。"+old.Path);
-        }
+        if(existing is{} old){CheckDraftReplacement(old,replaceHash);}
         var payload=external?draft with{Definition=draft.Definition with{Source=draft.Definition.Source with{
             Files=[draft.Definition.Source.Files[0] with{Text=""}]
         }}}:draft;
         var row=new DraftFileRow(draft.Definition.Id,draft.Owner,draft.BaseVersion,draft.Revision,
             !pending?"Published":draft.DatabaseChange is{Delete:true}?"Delete":draft.BaseVersion==0?"Create":draft.DatabaseChange?.NewName is not null?"Rename":"Edit",draft.SavedAt);
-        var content=DraftHeader+JsonSerializer.Serialize(new StoredDraft(row,hash,draft.DatabaseChange,payload,isEditing),ManagementJson.Options)
+        if(active is not null||draft.Definition.Kind!=DefinitionKind.Query){queryDatabaseId=null;}
+        else if(queryDatabaseId is null){
+            queryDatabaseId=existing is{} prior&&prior.File.Draft!.Definition.Database==draft.Definition.Database&&prior.File.QueryDatabaseId is{} bound
+                ?bound:this.FindDatabase(draft.Definition.Database)?.Definition.Id;
+        }
+        var content=DraftHeader+JsonSerializer.Serialize(new StoredDraft(row,hash,draft.DatabaseChange,payload,isEditing,queryDatabaseId),ManagementJson.Options)
             +"\n"+text;
         if(!File.Exists(record)||File.ReadAllText(record)!=content){SourceWorkspace.Atomic(record,content);}
         if(previousPath is not null&&!SameDraftPath(record,previousPath)){RemoveDraftFile(previousPath);}
@@ -415,9 +464,7 @@ public sealed partial class ManagementStore{
 
     internal void DeleteDraftFile(string owner,string id,string? expectedHash=null){
         if(this.FindDraftFile(owner,id) is not{} entry){return;}
-        if((expectedHash??entry.File.SourceHash) is{} hash&&DraftHash(ReadDraftBody(entry.Path,entry.File))!=hash){
-            throw new ManagementException("Conflict","VS Codeで保存した変更があります。内容を確認してから編集を終了してください。");
-        }
+        CheckDraftReplacement(entry,expectedHash??entry.File.SourceHash);
         if(entry.File.Plain&&IsLocalDraft(entry.Path)&&entry.File.Draft is{} removed){
             ManagedDatabaseFiles.RemoveUnchanged(Path.GetDirectoryName(entry.Path)!,ManagedDatabaseFiles.Extras(removed.Definition));
             this.ForgetDevelopmentDraft(removed);
@@ -427,11 +474,26 @@ public sealed partial class ManagementStore{
     }
 
     internal void RenameUnpublishedQueryDrafts(string oldName,string newName){
-        if(oldName==newName){return;}
-        foreach(var draft in this.DraftHeaders().Where(draft=>draft.Definition.Kind==DefinitionKind.Query&&
-            draft.Definition.Database==oldName&&this.Read<DefinitionVersion>("active",draft.Definition.Id) is null).ToArray()){
-            var complete=this.ReadDraft(draft.Owner,draft.Definition.Id)!;
-            this.SaveDraftFile(complete with{Definition=complete.Definition with{Database=newName},Revision=checked(complete.Revision+1),SavedAt=DateTimeOffset.UtcNow});
+        if(oldName!=newName){this.RenameUnpublishedQueryDrafts(new Dictionary<string,string>(StringComparer.Ordinal){{oldName,newName}});}
+    }
+
+    private void RenameUnpublishedQueryDrafts(Dictionary<string,string> renames){
+        if(renames.Count==0){return;}
+        // 入口の交換や連続した改名でも、書き換え前の所属から一度だけ移す。
+        var files=this.DraftFiles(this.DraftRoot).ToLookup(entry=>(Normalize(entry.File.Row.Owner),entry.File.Row.DatabaseId));
+        var names=new Dictionary<string,string?>(StringComparer.Ordinal);
+        foreach(var group in files){
+            foreach(var entry in group){
+                var definition=entry.File.Draft!.Definition;
+                if(definition.Kind!=DefinitionKind.Query||!renames.TryGetValue(definition.Database,out var name)||
+                    this.Read<DefinitionVersion>("active",definition.Id) is not null){continue;}
+                if(group.Count()>1){throw DuplicateDraft(group.First().Path,group.ElementAt(1).Path);}
+                // 所属はIDから解決できる。外部追記のあるファイルは保全し、開いたときに競合を伝える。
+                if(entry.File.UnexpectedBody&&entry.File.QueryDatabaseId is not null){continue;}
+                if(this.CurrentDraft(entry.File,name,names) is not{} current||current.Definition.Database==definition.Database){continue;}
+                var (draft,hash)=LoadDraft(entry,null,current);
+                this.WriteDraftFile(draft with{SavedAt=DateTimeOffset.UtcNow},entry,replaceHash:hash,queryDatabaseId:entry.File.QueryDatabaseId);
+            }
         }
     }
 }

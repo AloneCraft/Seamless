@@ -23,10 +23,12 @@ public sealed partial class SourceWorkspace{
         else if(File.Exists(createdPending)){created=Read<WorkspaceJournal>(createdPending).State;}
         if(created?.ProjectBinding is{} createdBinding&&SameProjectPath(createdBinding.ProjectPath,project)){metadata=createdMetadata;}
         CheckLinks(metadata);Directory.CreateDirectory(metadata);
+        using var lease=Lock(metadata);
         var stateFile=Path.Combine(metadata,"workspace.json");var pending=Path.Combine(metadata,"pending.json");
+        var journal=File.Exists(pending)?Read<WorkspaceJournal>(pending):null;
         WorkspaceState state;
         if(File.Exists(stateFile)){state=Read<WorkspaceState>(stateFile);}
-        else if(File.Exists(pending)){state=Read<WorkspaceJournal>(pending).State;}
+        else if(journal is not null){state=journal.State;}
         else{
             var definition=new Definition("source-"+id,Path.GetFileNameWithoutExtension(project),DefinitionKind.Database,"","",source);
             state=new(1,new(definition,0,0),source,source,null,ProjectBinding:binding);
@@ -35,9 +37,7 @@ public sealed partial class SourceWorkspace{
             throw new ManagementException("Conflict","プロジェクトが同期記録と一致しません。既存の編集・同期記録を保持しています。");
         }
         var workspace=new SourceWorkspace(directory,state,metadata);
-        using var lease=workspace.Lock();
-        if(File.Exists(pending)){workspace.Recover(Read<WorkspaceJournal>(pending));}
-        workspace.AssertCurrent();
+        if(journal is not null){workspace.Recover(journal);}
         if(metadata==createdMetadata){
             // SDKのCompile評価はDB定義の参照DLL一覧を返さないため、既存の参照契約を引き継ぐ。
             source=source with{References=workspace.Current.Definition.Source.References.ToArray()};

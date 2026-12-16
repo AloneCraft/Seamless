@@ -48,7 +48,7 @@ public sealed class RecoveryGuideTests{
         await (Task)type.GetMethod("選択時Async",flags)!.Invoke(screen,[RecoveryScenario.PasswordLost])!;
         var shown=Assert.IsType<RecoveryGuideDocument>(type.GetField("手順",flags)!.GetValue(screen));
         Assert.Equal(RecoveryScenario.PasswordLost,shown.Scenario);
-        Assert.False((bool)type.GetField("エラーか",flags)!.GetValue(screen)!);
+        Assert.Null(type.GetField("読込エラー",flags)!.GetValue(screen));
     }
 
     [Fact]

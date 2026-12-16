@@ -82,12 +82,24 @@ public sealed class ManagementAuditOperations{
             Assert.Contains("AuditDemo.Query",Html(rendered.ToHtmlString()));Assert.Contains("参照集計 · 1 件",Html(rendered.ToHtmlString()));
             await(Task)typeof(AuditView).GetMethod("表示変更時Async",BindingFlags.Instance|BindingFlags.NonPublic)!.Invoke(audit,[Enum.Parse(mode,"転記状態")])!;
             Assert.Contains("WAL転記",Html(rendered.ToHtmlString()));
-            var plans=await operations.PlansAsync("db");var draft=plans.Select(plan=>plan with{MethodKey="DraftMethod"}).ToArray();TestPlan? planView=null;
-            var parameters=ParameterView.FromDictionary(new Dictionary<string,object?>{{"Capture",(Action<TestPlan>)(component=>planView=component)},{"DB名","Native"},{"定義ID","db"},{"外部計画",draft}});
-            var planHtml=await renderer.RenderComponentAsync<TestPlan>(parameters);Assert.Contains("DraftMethod",Html(planHtml.ToHtmlString()));
-            await planView!.再取得Async();Assert.DoesNotContain("DraftMethod",Html(planHtml.ToHtmlString()));Assert.Contains("公開済み定義の計画",Html(planHtml.ToHtmlString()));Assert.Contains("schema.cs",Html(planHtml.ToHtmlString()));
-            // 表示方式は列挙(計画描画方式)で選ぶ。DOT を選ぶと DOT のコードを表示する。
-            var drawing=typeof(PlanView).GetField("描画方式",BindingFlags.Instance|BindingFlags.NonPublic)!;Set(typeof(PlanView),planView,"描画方式",Enum.Parse(drawing.FieldType,"DOT"));await planView.SetParametersAsync(parameters);Assert.Contains("digraph ExecutionPlan",Html(planHtml.ToHtmlString()));
+            var plans=await operations.PlansAsync("db");
+            var draft=plans.Select(plan=>plan with{Nodes=plan.Nodes.Select(node=>node with{Label="DraftNode"}).ToArray()}).ToArray();
+            TestPlan? planView=null;
+            var parameters=ParameterView.FromDictionary(new Dictionary<string,object?>{{"Capture",(Action<TestPlan>)(component=>planView=component)},{"DB名","Native"},{"定義ID","db"},{"外部計画",draft},{"共有描画方式","Tree"}});
+            var planHtml=await renderer.RenderComponentAsync<TestPlan>(parameters);
+            var before=Html(planHtml.ToHtmlString());
+            Assert.Contains("検証中の下書きの計画",before);Assert.Contains("DraftNode",before);
+            await planView!.再取得Async();
+            var published=Html(planHtml.ToHtmlString());
+            Assert.DoesNotContain("DraftNode",published);Assert.Contains("公開済み定義の計画",published);
+            Assert.Contains(plans.SelectMany(plan=>plan.Nodes),node=>node.Label.Length>0&&published.Contains(">"+node.Label+"<",StringComparison.Ordinal));
+            // 定義IDだけの取得にはソースの版情報がないため、未照合のファイル名を案内しない。
+            Assert.DoesNotContain("schema.cs",published);
+            await planView.SetParametersAsync(ParameterView.FromDictionary(new Dictionary<string,object?>{{"共有描画方式","DAG"}}));
+            var graph=Html(planHtml.ToHtmlString());
+            Assert.Contains("最適化前後の実行計画",graph);Assert.Contains("公開済み定義の計画",graph);
+            Assert.DoesNotContain("DraftNode",graph);
+            Assert.All(plans,plan=>Assert.Contains("digraph ExecutionPlan",plan.ToDot()));
         });
     }
     public sealed class TestAudit:AuditView{

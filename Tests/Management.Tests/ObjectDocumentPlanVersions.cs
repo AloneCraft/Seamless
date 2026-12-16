@@ -53,7 +53,7 @@ public sealed class ObjectDocumentPlanVersions{
             return WebUtility.HtmlDecode(root.ToHtmlString());
         });
         var request=Assert.Single(calls.Requests);
-        Assert.Equal(new QueryPlanRequest("db","View",1),request);
+        Assert.Equal(new QueryPlanRequest("db","View",1){IncludeGeneratedCode=true},request);
         Assert.Contains("公開版 v1 の実行計画",html);
         if(failed){
             Assert.Contains("popover=\"auto\"",html);
@@ -92,22 +92,58 @@ public sealed class ObjectDocumentPlanVersions{
                 [nameof(対象文書ビュー.編集中の計画に対応するか)]=true,[nameof(対象文書ビュー.計画の検証キー)]=key,
                 [nameof(対象文書ビュー.下書きありか)]=true,[nameof(対象文書ビュー.表示中か)]=true
             }));
-            var draft=new QueryPlanRequest("db",draftId,4,8,key.BundleHash){ValidatedSnapshot=key};
+            var draft=new QueryPlanRequest("db",draftId,4,8,key.BundleHash){ValidatedSnapshot=key,IncludeGeneratedCode=true};
             Assert.Equal(draft,Assert.Single(calls));
             Assert.Null(renderer.FindButton(view,"公開済み計画を取得"));
             Assert.Null(renderer.FindButton(view,"下書きの計画を取得"));
         });
     }
 
+    [Theory][InlineData(false)][InlineData(true)]
+    public async Task LeavingHistoryInvalidatesPendingPlanNavigation(bool switchDocument){
+        var operations=DispatchProxy.Create<IManagementOperations,ManagerReadState.ReadOperations>();
+        var pending=new TaskCompletionSource<QueryExecutionHistoryPage>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var observation=new QueryExecutionObservation(Guid.NewGuid(),"db","Value",1,new('A',64),true,DateTimeOffset.UnixEpoch,DateTimeOffset.UnixEpoch.AddMilliseconds(10),
+            TimeSpan.FromMilliseconds(10),TimeSpan.FromMilliseconds(2),TimeSpan.FromMilliseconds(4),1,1,false,"Succeeded","Execution",null);
+        var page=new QueryExecutionHistoryPage([new(Guid.NewGuid(),1,observation)],null,false,new(Guid.NewGuid(),1,1,0,0,0,0,null,false),0,0,false,false);
+        CancellationToken detail=default;var lists=0;
+        ((ManagerReadState.ReadOperations)(object)operations).InvokeRead=(name,args)=>{
+            if(name==nameof(IManagementOperations.AuditEventsAsync)){return Task.FromResult(new AuditPage([],0,0,false,0));}
+            if(name!=nameof(IManagementOperations.QueryExecutionHistoryAsync)){throw new InvalidOperationException(name);}
+            if(Assert.IsType<QueryExecutionHistoryQuery>(args[0]).ExecutionId is null){lists++;return Task.FromResult(page);}
+            detail=(CancellationToken)args[1]!;
+            return pending.Task;
+        };
+        using var provider=new ServiceCollection().AddLogging().AddSingleton(operations).AddSingleton<IJSRuntime,StaticRenderScripts>().BuildServiceProvider();
+        await using var renderer=new PlanRenderer(provider,provider.GetRequiredService<ILoggerFactory>());
+        await renderer.Dispatcher.InvokeAsync(async()=>{
+            var state=new 対象文書状態("db:db","db",new("Value","Value","","View","Row")){表示="実行履歴"};
+            var view=new 対象文書ビュー();
+            var history=await renderer.RenderChildAsync<実績履歴>(view,ParameterView.FromDictionary(new Dictionary<string,object?>{
+                {"状態",state},{"定義",Seamless.Management.DatabaseDesigner.Empty("db","Database")},{"DB名","Database"},{"表示中か",true},{"下書きありか",true}}));
+            var click=renderer.DispatchEventAsync(renderer.FindButton(history,"1970-01-01 00:00:00.000 UTC")!.Value,null,new MouseEventArgs());
+            Assert.False(click.IsCompleted);
+            if(!switchDocument){state.表示="データ";}
+            await view.SetParametersAsync(ParameterView.FromDictionary(new Dictionary<string,object?>{{"表示中か",!switchDocument}}));
+            await view.SetParametersAsync(ParameterView.FromDictionary(new Dictionary<string,object?>{{"表示中か",true}}));
+            pending.SetResult(page);await click;
+            Assert.Equal(switchDocument?"実行履歴":"データ",state.表示);
+            Assert.Null(state.履歴計画);Assert.Null(state.実績);
+            Assert.True(detail.IsCancellationRequested);
+            Assert.Equal(1,lists);
+        });
+    }
+
     private sealed class PlanRenderer(IServiceProvider services,ILoggerFactory logger):Renderer(services,logger){
         public override Dispatcher Dispatcher{get;}=Dispatcher.CreateDefault();
 
-        internal async Task<int> RenderPlanAsync(ParameterView parameters){
-            var id=this.AssignRootComponentId(this.InstantiateComponent(typeof(対象文書ビュー)));
+        internal Task<int> RenderPlanAsync(ParameterView parameters)=>this.RenderChildAsync<実行計画ビュー>(this.InstantiateComponent(typeof(対象文書ビュー)),parameters);
+        internal async Task<int> RenderChildAsync<T>(IComponent view,ParameterView parameters){
+            var id=this.AssignRootComponentId(view);
             await this.RenderRootComponentAsync(id,parameters);
             var frames=this.GetCurrentRenderTreeFrames(id);
             return Assert.Single(frames.Array.Take(frames.Count),frame=>
-                frame.FrameType==RenderTreeFrameType.Component&&frame.ComponentType==typeof(実行計画ビュー)).ComponentId;
+                frame.FrameType==RenderTreeFrameType.Component&&frame.ComponentType==typeof(T)).ComponentId;
         }
 
         internal ulong? FindButton(int id,string label){

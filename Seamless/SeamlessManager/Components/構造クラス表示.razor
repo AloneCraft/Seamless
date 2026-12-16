@@ -52,7 +52,7 @@
     private string[]? 原文パス;
     private SourceSnapshot? 原文公開ソース;
     private 変更ソース表示? 編集比較欄;
-    internal Task 入力を待つAsync()=>this.編集比較欄?.入力を待つAsync()??Task.CompletedTask;
+    internal Task<bool> 入力を待つAsync()=>this.編集比較欄?.入力を待つAsync()??Task.FromResult(true);
     private Definition? 読取定義;
     private ObjectDefinitionDesign? 読取テーブル;
     private string? 読取スキーマ;

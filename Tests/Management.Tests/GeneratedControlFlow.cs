@@ -16,6 +16,15 @@ public sealed class GeneratedControlFlow{
     [Fact]public void FinalEmittedBodyHasOneAnnotationPassTypedLoopAndRelativeRanges(){
         using var program=Generate("private static int Compute(int[] values)=>values.Where(x=>x>1).Select(x=>x*2).Sum();");
         Assert.Equal(10,program.Invoke());var plan=Assert.Single(program.Plans);var code=Assert.IsType<GeneratedExecutionCode>(plan.GeneratedCode);
+        if(Environment.GetEnvironmentVariable("SEAMLESS_MEASURE_PLAN_JSON")=="1"){
+            var type=typeof(global::Seamless.FLinq.Generator.FLinqIncrementalGenerator).Assembly.GetType("Seamless.FLinq.Generator.NetStandardJson",true)!;
+            var serialize=type.GetMethod("Serialize")!.CreateDelegate<Func<object,string>>();
+            var nodes=Enumerable.Range(0,256).Select(index=>plan.Nodes[index%plan.Nodes.Length]).ToArray();
+            var expected=serialize(nodes);
+            ThreadMeasurement.Run("PlanJson",()=>{
+                for(var i=0;i<100;i++){Assert.Equal(expected,serialize(nodes));}
+            });
+        }
         Assert.Equal("Available",code.Status);Assert.Contains("[手順 ",code.BodyText!);Assert.NotEqual(plan.GeneratedBodyHash,code.BodyHash);
         var where=Assert.Single(plan.Nodes,node=>node.Kind=="SourceOperator"&&node.Label=="Where");
         Assert.Contains(plan.Edges,edge=>edge.Kind=="SourceMapping"&&edge.From==where.Id&&plan.Nodes.Any(node=>node.Id==edge.To&&node.Label=="Where"));

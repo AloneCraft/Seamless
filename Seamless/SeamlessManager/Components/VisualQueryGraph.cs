@@ -25,7 +25,7 @@ internal sealed class VisualQueryGraph{
 
     internal VisualQueryGraph(コード補完範囲 range,string body){
         this.offset=range.開始;
-        var snapshot=new SourceEditor().Apply(range.ソース,new(range.ソース.Hash(),range.パス,range.開始,range.長さ,body));
+        var snapshot=SourceEditor.Replace(range.ソース,range.パス,range.開始,range.長さ,body);
         var compilation=new RuntimeCompiler().CompileSchemaForEditing(snapshot);
         var tree=compilation.SyntaxTrees.Single(tree=>tree.FilePath==range.パス);
         this.model=compilation.GetSemanticModel(tree);

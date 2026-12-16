@@ -1,4 +1,3 @@
-using System.Text.Json;
 
 namespace Seamless.Management;
 
@@ -72,7 +71,7 @@ public sealed partial class SourceWorkspace{
         // 開いたままの Manager では、同じ下書きの公開だけで説明できる更新に限り取り込む。
         // 構成・ファイル・追加編集が別の場所で変わっていれば、通常の AssertCurrent で競合を伝える。
         var expected=this.WithProjectPublication(saved,saved with{Migration=null});
-        if(JsonSerializer.Serialize(updated,ManagementJson.Options)==JsonSerializer.Serialize(expected,ManagementJson.Options)){
+        if(SameRecord(updated,expected)){
             this.State=updated;
         }
     }

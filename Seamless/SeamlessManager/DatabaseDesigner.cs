@@ -154,7 +154,7 @@ public static partial class DatabaseDesigner{
         if(generated.Length==0){return compilation;}
         return compilation.AddSyntaxTrees(CSharpSyntaxTree.ParseText(generated,options,path:GeneratedTablesPath));
     }
-    // [生成される表] Tables(・Work)の行の型だけで宣言した表は、表のプロパティを DB の生成器が作る(Shared/Database.Generation の CollectDeclaredObjects)。
+    // [生成される表] Tables・Relations・Work の行の型だけで宣言した表は、表のプロパティを DB の生成器が作る(Shared/Database.Generation の CollectDeclaredObjects)。
     // 設計器は生成器を通さずに読むので、同じ規則で表のプロパティだけを利用者のソースではない仮のファイルへ合成し、手書きの表と同じく列挙・読み取り・列の編集をできるようにする。
     // キーの型は生成器が作る型のまま(設計器からは解決しない)にし、主キーは行の型の[Key]で表す。仮のファイルは書き換えない。
     internal const string GeneratedTablesPath="<seamless-generated>/Tables.g.cs";
@@ -167,21 +167,28 @@ public static partial class DatabaseDesigner{
         var ancestors=new HashSet<INamedTypeSymbol>(SymbolEqualityComparer.Default);
         Walk(container,"");
         var builder=new System.Text.StringBuilder();
-        foreach(var row in SourceTypes(compilation.Assembly.GlobalNamespace).Where(type=>type.TypeKind==TypeKind.Struct&&type.ContainingType is null)){
+        var prefix=root.Length==0?"":root+".";
+        var tablePrefix=prefix+"Tables";
+        var relationPrefix=prefix+"Relations";
+        var workPrefix=prefix+"Work";
+        foreach(var row in SourceTypes(compilation.Assembly.GlobalNamespace).Where(type=>type.TypeKind==TypeKind.Struct&&type.ContainingType is null&&type.Arity==0)){
             var ns=row.ContainingNamespace.IsGlobalNamespace?"":row.ContainingNamespace.ToDisplayString();
-            string? schema=null;
-            foreach(var kind in new[]{"Tables","Work"}){
-                var prefix=root.Length==0?kind:root+"."+kind;
-                if(ns==prefix){schema="";}else if(ns.StartsWith(prefix+".",StringComparison.Ordinal)){schema=ns[(prefix.Length+1)..];}
-                if(schema is not null){break;}
-            }
-            // 手書きの表のプロパティが使う行の型と、主キー([Key])の無い型は、生成器が作る表として扱わない。所属のスキーマが宣言されていなければ合成しない。
-            if(schema is null||handWritten.Contains(row)||KeyColumns(row).Length==0||!owners.TryGetValue(schema,out var owner)||owner.GetMembers(row.Name).Length>0){continue;}
-            var keyType="global::"+(root.Length==0?"Keys":root+".Keys")+(schema.Length==0?"":"."+schema)+".@"+row.Name;
-            var property="public global::Seamless.Database.Table<"+keyType+","+TypeName(row)+"> @"+row.Name+"=>throw null!;";
+            var relation=Schema(ns,relationPrefix);
+            var schema=relation??Schema(ns,tablePrefix)??Schema(ns,workPrefix);
+            // Relations は [Key] がなくても生成器が全列のキーを作り、関係代入の対象にする。
+            if(schema is null||handWritten.Contains(row)||!owners.TryGetValue(schema,out var owner)||owner.GetMembers(row.Name).Length>0){continue;}
+            if(relation is null&&KeyColumns(row).Length==0){continue;}
+            var keyType="global::"+prefix+"Keys"+(schema.Length==0?"":"."+schema)+".@"+row.Name;
+            var kind=relation is null?"Table":"Relation";
+            var property="public global::Seamless.Database."+kind+"<"+keyType+","+TypeName(row)+"> @"+row.Name+"=>throw null!;";
             builder.Append(Wrap(owner,property)).Append('\n');
         }
         return builder.ToString();
+
+        static string? Schema(string ns,string prefix){
+            if(ns==prefix){return "";}
+            return ns.Length>prefix.Length&&ns[prefix.Length]=='.'&&ns.StartsWith(prefix,StringComparison.Ordinal)?ns[(prefix.Length+1)..]:null;
+        }
 
         void Walk(INamedTypeSymbol owner,string prefix){
             if(!ancestors.Add(owner)){return;}
@@ -407,7 +414,7 @@ public static partial class DatabaseDesigner{
         AliasQualifiedNameSyntax alias=>alias.Name,
         var name=>name
     }) is GenericNameSyntax{Identifier.ValueText:"ForeignKey" or "ForeignKeyAttribute"};
-    // [表のプロパティ] Tables の行の型だけで宣言した表(生成される表)に、位置などの属性を付けるため、partial の表のプロパティを手で書いた形にする。
+    // [表のプロパティ] 行型だけで宣言した表やリレーションに、位置などの属性を付けるため、partial の表のプロパティを手で書いた形にする。
     private static Definition MaterializeTableProperty(Definition definition,string path){
         var property=Property(Container(Compilation(definition),definition),path);
         if(!IsGeneratedTable(property)){return definition;}
@@ -416,7 +423,8 @@ public static partial class DatabaseDesigner{
         }
         var owner=property.ContainingType.DeclaringSyntaxReferences.Where(reference=>reference.SyntaxTree.FilePath!=GeneratedTablesPath)
             .Select(reference=>reference.GetSyntax()).OfType<TypeDeclarationSyntax>().First();
-        var edit=AppendMember(owner,"public partial "+syntax.Type+" "+syntax.Identifier.Text+"{get;}");
+        var accessors=property.Type.Name=="Relation"?"{get;set;}":"{get;}";
+        var edit=AppendMember(owner,"public partial "+syntax.Type+" "+syntax.Identifier.Text+accessors);
         var files=definition.Source.Files.Select(file=>file.Path==owner.SyntaxTree.FilePath?file with{Text=file.Text.Remove(edit.Start,edit.Length).Insert(edit.Start,edit.Text)}:file).ToArray();
         return definition with{Source=definition.Source with{Files=files,Revision=Guid.NewGuid().ToString("N")}};
     }

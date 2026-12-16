@@ -52,7 +52,7 @@
                             @if(this.対象.Kind=="Table"){
                                 <td><input type="checkbox" aria-label="@表示文言.取得("NULL許容")" checked="@列.NULL許容か" disabled="@(列.主キーか||this.リレーションか&&!列.NULL許容か)" @onchange="引数=>this.NULL許容変更時Async(列,引数)"/></td>
                                 <td><input type="checkbox" aria-label="@表示文言.取得("主キー")" checked="@列.主キーか" disabled="@(!this.編集可能か||this.同期中か)" @onchange="引数=>this.キー変更時Async(列,引数)"/></td>
-                                <td><input aria-label="@表示文言.取得("初期値・変換式")" title="@表示文言.取得("既存行へ設定するC#式。nullも明示できます。")" value="@列.式" @oninput="引数=>this.列式変更時Async(列,引数)"/></td>
+                                <td><input aria-label="@表示文言.取得("初期値・変換式")" title="@表示文言.取得("既存行へ設定するC#式。nullも明示できます。")" @bind="列.式" @bind:event="oninput" @bind:after="変更通知Async"/></td>
                             }else if(this.対象.Kind=="View"){
                                 <td>@表示文言.取得(列.NULL許容か?"NULL許容":"NULL非許容")</td>
                             }
@@ -185,7 +185,7 @@
         this.戻り型=次.ReturnType;this.案内=null;this.診断一覧=[];
     }
     public async Task<bool> 同期Async(bool DBへ移動か=false){
-        if(this.内部表示=="Source"&&this.比較欄 is{} 比較){await 比較.入力を待つAsync();}
+        if(this.内部表示=="Source"&&this.比較欄 is{} 比較&&!await 比較.入力を待つAsync()){return false;}
         if(this.同期中か){return false;}
         if(!this.変更ありか){return true;}
         if(!this.編集可能か){this.案内=表示文言.取得("編集権限がありません。入力は保持しています。");return false;}
@@ -281,11 +281,6 @@
     }
     private Task NULL許容変更時Async(列入力 列,ChangeEventArgs 値)
         =>this.列型変更時Async(列,DatabaseDesigner.SetColumnNullability(列.型,!列.主キーか&&値.Value is true));
-    private Task 列式変更時Async(列入力 列,ChangeEventArgs 値){
-        var 式=値.Value?.ToString();
-        列.式=式;
-        return this.変更通知Async();
-    }
     private Task 列追加時Async(int 位置){if(!this.編集可能か||this.同期中か){return Task.CompletedTask;}this.列一覧.Insert(位置,new());return this.変更通知Async();}
     private Task 列削除時Async(列入力 列){if(!this.編集可能か||this.同期中か){return Task.CompletedTask;}this.列一覧.Remove(列);return this.変更通知Async();}
     private Task 引数名変更時Async(引数入力 引数,ChangeEventArgs 値){引数.名前=値.Value?.ToString()??"";return this.変更通知Async();}

@@ -1,15 +1,26 @@
 const 対 = new Map([['{','}'],['(',')'],['[',']'],['"','"'],["'","'"],['<','>']]);
+const 閉じ記号 = new Set(対.values());
 const 編集 = (開始,終了,挿入,アンカー,ヘッド=アンカー) => ({開始,終了,挿入,アンカー,ヘッド});
 const 行の先頭=(本文,位置)=>位置>0?本文.lastIndexOf('\n',位置-1)+1:0;
 
+const 大文字=/\p{Lu}/u;
 export function 名前の一致(名前,接頭辞) {
     if (名前===接頭辞) return 0;
     if (名前.startsWith(接頭辞)) return 1;
-    if (名前.toLowerCase().startsWith(接頭辞.toLowerCase())) return 2;
-    const 頭=Array.from(名前).filter((文字,番号)=>番号===0||/\p{Lu}/u.test(文字)||名前[番号-1]==='_').join('');
+    const 小文字の接頭辞=接頭辞.toLowerCase();
+    if (名前.toLowerCase().startsWith(小文字の接頭辞)) return 2;
+    let 頭='',前='';
+    for (const 文字 of 名前) {
+        if (!前||前==='_'||大文字.test(文字)) 頭+=文字;
+        前=文字;
+    }
     let 次=0;
-    for (const 文字 of 頭.toLowerCase()) if (文字===接頭辞[次]?.toLowerCase()) 次++;
-    return 次===接頭辞.length?3:Infinity;
+    for (const 文字 of 頭.toLowerCase()) {
+        if (!小文字の接頭辞.startsWith(文字,次)) continue;
+        次+=文字.length;
+        if (次===小文字の接頭辞.length) return 3;
+    }
+    return Infinity;
 }
 
 export function 編集差分(元,次) {
@@ -51,10 +62,13 @@ function 字句状態(本文,位置) {
     return 状態;
 }
 
-export function 対の入力(本文,開始,終了,文字,種類='コード') {
+export function 対の入力(文書,開始,終了,文字,種類='コード') {
     if (種類==='型'&&!['[',']','<','>','(',')'].includes(文字)) return null;
     const 閉じ=対.get(文字);
-    if (開始===終了&&本文[開始]===文字&&[...対.values()].includes(文字)) {
+    if (!閉じ&&!閉じ記号.has(文字)) return null;
+    // 通常欄は文字列、比較欄は CodeMirror の文書。識別子を打つたびに全文を作らない。
+    const 本文=文書.toString();
+    if (開始===終了&&本文[開始]===文字&&閉じ記号.has(文字)) {
         const 状態=字句状態(本文,開始);
         if (状態===文字||!状態&&!閉じ&&(文字!=='>'||種類==='型'||/\b(?:new|typeof|default|is|as)\s+[\w.:]+<[^<>]*$/u.test(本文.slice(0,開始))))
             return 編集(開始,開始,'',開始+1);
@@ -77,7 +91,7 @@ export function 改行の入力(本文,開始,終了) {
     if (!状態&&['{','(','['].includes(前)) 次+='    ';
     if (状態==='//'&&左.trimStart().startsWith('//')) 次+=左.trimStart().startsWith('///')?'/// ':'// ';
     if (状態==='/*') 次+=' * ';
-    let 右=!状態&&対.get(前)===本文[終了]?改行+字下げ:'';
+    let 右=!状態&&終了<本文.length&&対.get(前)===本文[終了]?改行+字下げ:'';
     if (状態==='/*'&&!本文.slice(終了).includes('*/')) 右=改行+字下げ+' */';
     return 編集(開始,終了,改行+次+右,開始+改行.length+次.length);
 }
@@ -89,7 +103,8 @@ export function 削除の入力(本文,位置,生成した対,字下げか) {
     const 行頭=行の先頭(本文,位置);
     const 左=本文.slice(行頭,位置);
     if (!/^[\t ]+$/u.test(左)) return null;
-    const 数=左.endsWith('\t')?1:(左.length%4||4);
+    const 空白数=左.length-左.lastIndexOf('\t')-1;
+    const 数=空白数===0?1:(空白数%4||4);
     return 編集(位置-数,位置,'',位置-数);
 }
 
@@ -114,8 +129,8 @@ export function 行の操作(本文,開始,終了,種類) {
     const 挿入=更新.join('\n');
     if (挿入===範囲) return null;
     if (開始===終了) {
-        const 前の長さ=行[0].length,次の長さ=更新[0].length;
-        return 編集(左,右,挿入,左+Math.min(次の長さ,Math.max(0,開始-左+次の長さ-前の長さ)));
+        const 移動量=種類==='行末空白'?0:挿入.length-範囲.length;
+        return 編集(左,右,挿入,Math.min(左+挿入.length,Math.max(左,開始+移動量)));
     }
     return 編集(左,右,挿入,左,左+挿入.length);
 }
@@ -178,14 +193,45 @@ export function 編集キー(本文,開始,終了,キー) {
 
 // サーバーから届いた本文で入力欄を書き換えるかを決める。保留入力は、サーバーがまだ確認していないブラウザーの入力。
 export function 描画値の判定(保留入力,本文,確認値,現在値) {
-    const 次=本文.replace(/\r\n?/g,'\n');
+    const 次=本文.includes('\r')?本文.replace(/\r\n?/g,'\n'):本文;
     const 反映位置=確認値==null?-1:保留入力.lastIndexOf(確認値);
     // 本文と確認値は別の時点の値で届くことがある。サーバーが新しい入力を受け取った後でも、
     // 本文がブラウザー自身の古い入力なら、その入力までを確認済みにして入力欄は書き換えない。
     const 本文位置=保留入力.lastIndexOf(次);
     if (本文位置>=0&&反映位置>本文位置) return {残り:保留入力.slice(本文位置+1),上書き:null};
-    const 残り=反映位置>=0?保留入力.slice(反映位置+1):保留入力.slice();
+    const 残り=反映位置>=0?保留入力.slice(反映位置+1):保留入力;
     return {残り,上書き:残り.length===0&&現在値!==次?次:null};
+}
+
+export function 改行数(本文, 先頭 = 0, 末尾 = 本文.length) {
+    let 件数 = 0;
+    for (let 位置 = 本文.indexOf('\n', 先頭); 位置 >= 0 && 位置 < 末尾; 位置 = 本文.indexOf('\n', 位置 + 1)) 件数++;
+    return 件数;
+}
+
+export function 行選択を開始(本文, 表示行数, 起点) {
+    // 起点は固定し、もう一方の端だけを前回の行から移動する。全行の位置は保持しない。
+    let 現在行 = 起点 < 表示行数 / 2 ? 0 : 表示行数 - 1;
+    let 位置 = 現在行 === 0 ? 0 : 本文.lastIndexOf('\n') + 1;
+    const 行まで移動 = 行 => {
+        while (現在行 < 行) {
+            位置 = 本文.indexOf('\n', 位置) + 1;
+            現在行++;
+        }
+        while (現在行 > 行) {
+            現在行--;
+            位置 = 現在行 === 0 ? 0 : 本文.lastIndexOf('\n', 位置 - 2) + 1;
+        }
+        return 位置;
+    };
+    const 先頭 = 行まで移動(起点);
+    const 次行 = 起点 + 1 < 表示行数 ? 行まで移動(起点 + 1) : undefined;
+    const 行頭 = 行 => {
+        if (行 === 起点) return 先頭;
+        if (行 === 起点 + 1) return 次行;
+        return 行 < 表示行数 ? 行まで移動(行) : undefined;
+    };
+    return 行 => 行全体の選択(起点, 行, 行頭, 本文.length);
 }
 
 export function 行全体の選択(起点,終点,行頭,本文末尾) {
@@ -194,20 +240,46 @@ export function 行全体の選択(起点,終点,行頭,本文末尾) {
     return {開始,終了,逆順:終点<起点};
 }
 
-export function 候補の編集(本文,候補,文字,明示か) {
+export function 候補の編集(文書,候補,文字,明示か) {
     const {開始,終了,名前,種類,位置}=候補;
     if (開始===位置&&!明示か&&文字!==')'&&文字!=='.') return null;
     if (文字==='('&&!['Method','NamedType'].includes(種類)) return null;
     if (文字==='.'&&['Method','Event'].includes(種類)) return null;
-    if (文字==='>'&&本文[位置-1]==='=') return null;
     if (!/^[+\-*/%&|^<>.,;():\[\]]$/u.test(文字)) return null;
     if (/^[+\-*/%&|^<>]$/u.test(文字)&&!['Property','Field'].includes(種類)) return null;
     if (種類==='NamedArgument') return 文字===':'?編集(開始,終了,名前,開始+名前.length):null;
+    const 本文=文書.toString();
+    if (文字==='>'&&本文[位置-1]==='=') return null;
     const 既存=本文[終了]===文字&&(文字==='('||文字===')'||文字===']');
     const 挿入=名前+(既存?'':文字==='('?'()':文字);
     const 結果=編集(開始,終了,挿入,開始+名前.length+1);
     if (文字==='('&&!既存) 結果.対={開き:'(',閉じ:')',位置:開始+名前.length};
     return 結果;
+}
+
+// 離脱時は未確定の本文を送らない。終了通知が欠けた場合は、復帰後の通常入力で同期と補完を再開する。
+export function 入力の変換を監視(入力, 開始時, 終了時) {
+    let 状態 = '通常';
+    const 開始 = () => { 状態 = '変換中'; 開始時(); };
+    const 終了 = event => { 状態 = '通常'; 終了時(event); };
+    const 離脱 = () => { if (状態 === '変換中') 状態 = '中断'; };
+    const 再入力 = event => {
+        if (状態 === '中断' && !event.isComposing && event.inputType && !event.inputType.includes('Composition') &&
+            入力.ownerDocument.activeElement === 入力) 状態 = '通常';
+    };
+    入力.addEventListener('compositionstart', 開始);
+    入力.addEventListener('compositionend', 終了);
+    入力.addEventListener('blur', 離脱);
+    入力.addEventListener('input', 再入力, true);
+    return {
+        get 変換中() { return 状態 !== '通常'; },
+        dispose() {
+            入力.removeEventListener('compositionstart', 開始);
+            入力.removeEventListener('compositionend', 終了);
+            入力.removeEventListener('blur', 離脱);
+            入力.removeEventListener('input', 再入力, true);
+        }
+    };
 }
 
 export function 入力欄の対(入力,種類='コード') {

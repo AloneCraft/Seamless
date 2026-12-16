@@ -7,6 +7,6 @@
     <LangVersion>14</LangVersion>
   </PropertyGroup>
   <ItemGroup>
-    <ProjectReference Include="G:/GitHub/Seamless/Seamless.Management.Server/WindowsServer.csproj" />
+    <ProjectReference Include="G:/GitHub/Seamless/Seamless/Database/Server/Server.csproj" />
   </ItemGroup>
 </Project>

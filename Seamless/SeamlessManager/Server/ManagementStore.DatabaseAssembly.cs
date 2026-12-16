@@ -21,15 +21,6 @@ public sealed partial class ManagementStore{
         return path;
     }
 
-    private static ArtifactManifest ReadDatabaseAssemblyManifest(string directory){
-        var path=Path.Combine(directory,"manifest.json");
-        SourceWorkspace.CheckLinks(path);
-        using var input=File.OpenRead(path);
-        if(input.Length>64L<<20){throw new InvalidDataException("公開世代の記録が大きすぎます。");}
-        return JsonSerializer.Deserialize<ArtifactManifest>(input,ManagementJson.Options)
-            ??throw new InvalidDataException("DB本体DLLの公開情報がありません。");
-    }
-
     private static DatabaseAssemblyLocation? ReadDatabaseAssemblyLocation(string directory){
         var path=Path.Combine(directory,"Database.location");
         SourceWorkspace.CheckLinks(path);
@@ -54,7 +45,7 @@ public sealed partial class ManagementStore{
             manifest.ImportedBuild?.AssemblySha256??manifest.Sha256);
 
     private string? PublishDatabaseAssembly(string entry,string generation){
-        var manifest=ReadDatabaseAssemblyManifest(generation);
+        var manifest=ReadGenerationManifest(generation);
         if(!manifest.PublishDatabaseAssembly){return null;}
         var directory=this.AssemblyRoot(entry,manifest);
         var expected=ExpectedDatabaseAssembly(manifest);
@@ -117,7 +108,7 @@ public sealed partial class ManagementStore{
     private void RetirePublishedDatabaseAssembly(string oldPath,string? preservedDirectory,string? backupDirectory=null){
         if(!TryNamedGeneration(oldPath,out var entry,out _)){return;}
         var generation=backupDirectory??ManagementPlacement.GenerationPath(this.Root,oldPath);
-        var manifest=ReadDatabaseAssemblyManifest(generation);
+        var manifest=ReadGenerationManifest(generation);
         if(!manifest.PublishDatabaseAssembly){return;}
         var directory=this.AssemblyRoot(entry,manifest);
         if(string.Equals(directory,preservedDirectory,StringComparison.OrdinalIgnoreCase)){return;}

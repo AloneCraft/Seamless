@@ -3,6 +3,33 @@ using Seamless.Management.Server;
 namespace Management.Tests;
 
 public sealed class ManagementPlacementTests{
+    [Theory]
+    [InlineData("v000001",1L)]
+    [InlineData("v1000000",1000000L)]
+    [InlineData("v9223372036854775807",long.MaxValue)]
+    [InlineData("v000001-0123456789abcdef0123456789abcdef",1L)]
+    public void PublishedGenerationUsesCanonicalVersion(string folder,long expected){
+        Assert.True(ManagementPlacement.TryVersionDirectory(folder,out var version));
+        Assert.Equal(expected,version);
+        var root=Environment.GetEnvironmentVariable("SEAMLESS_MANAGEMENT_TEST_ROOT")!;
+        Assert.Equal(Path.Combine(root,"generations","販売",folder),ManagementPlacement.GenerationPath(root,"generations/販売/"+folder));
+    }
+
+    [Theory]
+    [InlineData("v000000")]
+    [InlineData("v0000001")]
+    [InlineData("v00001")]
+    [InlineData("v9223372036854775808")]
+    [InlineData("v000001\0")]
+    [InlineData("v000001-0123456789abcdef0123456789abcdeg")]
+    [InlineData("v000001-0123456789abcdef0123456789abcdef0")]
+    [InlineData(".pending-0123456789abcdef0123456789abcdeg")]
+    public void InvalidGenerationNeverResolvesToAnUncheckedFolder(string folder){
+        Assert.False(ManagementPlacement.TryVersionDirectory(folder,out _));
+        var root=Environment.GetEnvironmentVariable("SEAMLESS_MANAGEMENT_TEST_ROOT")!;
+        Assert.Throws<InvalidDataException>(()=>ManagementPlacement.GenerationPath(root,"generations/販売/"+folder));
+    }
+
     [Fact]
     public void WindowsBackupRenameReportsTheExternalReaderOfAPublishedDatabase(){
         if(!OperatingSystem.IsWindows()){return;}

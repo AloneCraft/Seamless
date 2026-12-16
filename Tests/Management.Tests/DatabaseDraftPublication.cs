@@ -11,6 +11,82 @@ public sealed class DatabaseDraftPublication{
     private static UserAccount Admin(HostService service)=>service.Authenticate(service.Login(new("admin","TestPassword-123")).Token);
     private static ApplyRequest Request(ChangePreview preview,bool confirm=false)=>new(preview.Id,preview.DraftRevision,preview.Token,Guid.NewGuid(),confirm);
 
+    [Theory]
+    [InlineData(false)][InlineData(true)]
+    public async Task DeletionRequiresTheRecordedPathAndHashForEveryGeneration(bool changedHash){
+        var root=Root();
+        using var store=ManagementStore.Initialize(root,"admin","TestPassword-123");
+        using var service=new HostService(store);
+        var admin=Admin(service);
+        var definition=NativeWorkflow.Database();
+        NativeWorkflow.Publish(service,admin,definition);
+        var first=service.GetDefinition(admin,definition.Id);
+        NativeWorkflow.Publish(service,admin,first.Definition with{Source=first.Definition.Source with{Revision="2"}},1,1);
+        var current=service.GetDefinition(admin,definition.Id);
+        var draft=service.SaveDraft(admin,new(current.Definition,2,current.Version){DatabaseChange=new("Native",Delete:true)});
+        var preview=service.Preview(admin,new(definition.Id,draft.Revision));
+        var original=Path.Combine(root,first.StoragePath);
+        var suspect=changedHash?original:original+"-"+Guid.NewGuid().ToString("N");
+        var manifest=File.ReadAllBytes(Path.Combine(original,"manifest.json"));
+        if(changedHash){
+            var saved=JsonSerializer.Deserialize<ArtifactManifest>(manifest,ManagementJson.Options)!;
+            File.WriteAllBytes(Path.Combine(original,"manifest.json"),JsonSerializer.SerializeToUtf8Bytes(saved with{Sha256=new string('A',64)},ManagementJson.Options));
+        }else{
+            ManagementPlacement.SealData(suspect);
+            File.WriteAllBytes(Path.Combine(suspect,"manifest.json"),manifest);
+        }
+        var keep=Path.Combine(suspect,"keep.txt");
+        File.WriteAllText(keep,"unconfirmed");
+        var rows=(await service.ReadRowsAsync(admin,new("system","StorageStatus"))).Rows;
+        var result=service.Apply(admin,Request(preview,true) with{SkipDatabaseBackup=true});
+        Assert.Equal(OperationState.Failed,result.State);
+        Assert.Contains(suspect,result.Error);
+        Assert.Equal("unconfirmed",File.ReadAllText(keep));
+        Assert.Equal(current.StoragePath,service.GetDefinition(admin,definition.Id).StoragePath);
+        var diagnostic=Assert.Single(rows,row=>row.Values.GetProperty("name").GetString()=="Native").Values;
+        Assert.Equal("公開世代あり・登録未確認",diagnostic.GetProperty("status").GetString());
+        Assert.Contains(Path.GetFileName(suspect),diagnostic.GetProperty("reason").GetString());
+    }
+
+    [Fact]public async Task RecreatedUnpublishedDraftRejectsSaveFromTheOldWindow(){
+        var root=Root();var owner=LocalOwnerIdentity.Capture().Account();
+        var definition=Designer.EmptyManagedDatabase("pending","PendingDb");
+        using var store=ManagementStore.Initialize(root,"admin","TestPassword-123");
+        using var service=new HostService(store);
+        var first=service.SaveDraft(owner,new(definition,0,0){DatabaseChange=new(null)});
+        await using var workspace=new Seamless.Management.Components.管理ワークスペース();
+        var document=new Seamless.Management.Components.文書状態(new("db:pending","PendingDb","pending",0,"",false),null,first);
+        document.下書き定義を変更(Designer.AddSchema(first.Definition,"MyWindow"));
+        var method=workspace.GetType().GetMethod("保管要求",System.Reflection.BindingFlags.Instance|System.Reflection.BindingFlags.NonPublic)!;
+        var request=(SaveDraftRequest)method.Invoke(workspace,[document])!;
+        var sent=ManagementJson.Read<SaveDraftRequest>(ManagementJson.Element(request));
+        Assert.True(service.DiscardUnpublishedDatabase(owner,first.DiscardKey()));
+        var replacement=service.SaveDraft(owner,new(Designer.AddSchema(definition,"OtherWindow"),0,0){DatabaseChange=new(null)});
+        Assert.Equal(first.Revision,replacement.Revision);
+        Assert.Equal("Conflict",Assert.Throws<ManagementException>(()=>service.SaveDraft(owner,sent)).Code);
+        Assert.Equal(replacement.Definition.Hash(),service.GetDraft(owner,definition.Id).Definition.Hash());
+        Assert.True(document.下書き版を照合(replacement));
+        Assert.Same(replacement,document.競合した下書き);
+        document.競合した下書きの版を採用(replacement);
+        var reviewed=(SaveDraftRequest)method.Invoke(workspace,[document])!;
+        Assert.Equal(document.定義.Hash(),service.SaveDraft(owner,reviewed).Definition.Hash());
+    }
+
+    [Fact]public void RecreatedUnpublishedDraftRejectsDiscardConfirmedForDifferentContent(){
+        var root=Root();var owner=LocalOwnerIdentity.Capture().Account();
+        var definition=Designer.EmptyManagedDatabase("pending","PendingDb");
+        using var store=ManagementStore.Initialize(root,"admin","TestPassword-123");
+        using var service=new HostService(store);
+        var first=service.SaveDraft(owner,new(definition,0,0){DatabaseChange=new(null)});
+        var confirmed=ManagementJson.Read<DraftKey>(ManagementJson.Element(first.DiscardKey()));
+        Assert.Equal("Conflict",Assert.Throws<ManagementException>(()=>service.DiscardUnpublishedDatabase(owner,new(definition.Id,first.Revision))).Code);
+        Assert.True(service.DiscardUnpublishedDatabase(owner,confirmed));
+        var replacement=service.SaveDraft(owner,new(Designer.AddSchema(definition,"OtherWindow"),0,0){DatabaseChange=new(null)});
+        Assert.Equal(first.Revision,replacement.Revision);
+        Assert.Equal("Conflict",Assert.Throws<ManagementException>(()=>service.DiscardUnpublishedDatabase(owner,confirmed)).Code);
+        Assert.Equal(replacement.Definition.Hash(),service.GetDraft(owner,definition.Id).Definition.Hash());
+    }
+
     [Fact]
     public void DeletingPublishedImportPreservesTheUnpublishedDraftWithTheSameName(){
         var root=Root();
@@ -366,7 +442,7 @@ public sealed class DatabaseDraftPublication{
             Assert.Equal("RenamedDb",restored.DatabaseChange?.NewName);
             var unopened=Assert.Single(service.UnpublishedDatabases(owner).Items);
             Assert.Throws<ManagementException>(()=>service.DiscardUnpublishedDatabase(owner,new(unopened.Definition.Id,0)));
-            Assert.True(service.DiscardUnpublishedDatabase(owner,new(unopened.Definition.Id,unopened.Revision)));
+            Assert.True(service.DiscardUnpublishedDatabase(owner,service.GetDraft(owner,unopened.Definition.Id,unopened.Revision).DiscardKey()));
             Assert.False(File.Exists(Path.Combine(root,"drafts","PendingDb","PendingDb.cs")));
             Assert.Empty(service.UnpublishedDatabases(owner).Items);
             Assert.True(service.DiscardUnpublishedDatabase(owner,new(unopened.Definition.Id,0)));

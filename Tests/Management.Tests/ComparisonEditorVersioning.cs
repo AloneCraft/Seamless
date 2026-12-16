@@ -12,6 +12,40 @@ namespace Management.Tests;
 // 比較エディターの新処理: 本文を送らず「版番号 + 変更」だけを受け取る。版が合わない問い合わせは断る。
 public sealed class ComparisonEditorVersioning{
     private const string path="relations.cs";
+    [Theory]
+    [InlineData("new",false,true)]
+    [InlineData("removed",true,false)]
+    [InlineData("changed",true,true)]
+    public async Task CopyRequiresTheCorrespondingFile(string scenario,bool left,bool right){
+        var definition=new Definition("relations","Relations",DefinitionKind.Database,"Relations.Db","",new("1",[new(path,NativeRelations.Source)],[]));
+        await using var provider=new ServiceCollection().AddLogging().AddSingleton<IJSRuntime,NoScripts>().BuildServiceProvider();
+        await using var renderer=new HtmlRenderer(provider,provider.GetRequiredService<ILoggerFactory>());
+        await renderer.Dispatcher.InvokeAsync(async()=>{
+            var output=await renderer.RenderComponentAsync<変更ソース表示>(ParameterView.FromDictionary(new Dictionary<string,object?>{
+                {"定義",definition},{"公開",scenario=="new"?null:definition.Source with{Files=[new(path,NativeRelations.Source+"\n// published")]}},
+                {"削除予定か",scenario=="removed"},{"表示対象ファイル",new[]{path}}
+            }));
+            var html=output.ToHtmlString();
+            Assert.Equal(left,html.Contains("data-比較コードコピー=\"a\"",StringComparison.Ordinal));
+            Assert.Equal(right,html.Contains("data-比較コードコピー=\"b\"",StringComparison.Ordinal));
+        });
+    }
+
+    [Fact]
+    public Task MissingBuildCopyTargetDoesNotReturnEmptyClipboardText()=>Run(false,async(view,file)=>{
+        版を進める(view,"published","draft");
+        var error=await Assert.ThrowsAsync<ManagementException>(()=>view.BuildCopyV(file,現在の版(view),false));
+        Assert.Equal("Conflict",error.Code);
+    });
+
+    [Fact]
+    public Task RejectedFlushStopsTheOperationAndCanBeRetried()=>Run(true,async(view,file)=>{
+        var scripts=new NoScripts();
+        typeof(変更ソース表示).GetField("操作",BindingFlags.NonPublic|BindingFlags.Instance)!.SetValue(view,scripts);
+        Assert.False(await view.入力を待つAsync());
+        scripts.Confirmed=true;
+        Assert.True(await view.入力を待つAsync());
+    });
 
     private static async Task Run(bool editable,Func<変更ソース表示,string,Task> body){
         var definition=new Definition("relations","Relations",DefinitionKind.Database,"Relations.Db","",new("1",[new(path,NativeRelations.Source)],[]));
@@ -55,7 +89,7 @@ public sealed class ComparisonEditorVersioning{
         Assert.Null(await view.ClosingV(パス,version-1,0));
         Assert.Null(await view.HoverV(パス,version-1,0,true));
         Assert.Null(await view.SymbolsV(パス,version-1,0,true));
-        Assert.Null(await view.DefinitionV(パス,version-1,0,true));
+        Assert.Null(await view.DefinitionV(パス,version-1,0,true,1));
     });
 
     [Theory]
@@ -85,9 +119,15 @@ public sealed class ComparisonEditorVersioning{
             版を進める(view!,call,call,caller);
             var version=現在の版(view!);
             var use=call.LastIndexOf("value",StringComparison.Ordinal);
-            Assert.Equal(call.IndexOf("value",StringComparison.Ordinal),await view!.DefinitionV(caller,version,use,draft));
+            Assert.Equal(call.IndexOf("value",StringComparison.Ordinal),await view!.DefinitionV(caller,version,use,draft,1));
             Assert.Null(opened);
-            Assert.Equal(-1,await view.DefinitionV(caller,version,call.IndexOf("Value",StringComparison.Ordinal),draft));
+            var scripts=new NoScripts();
+            typeof(変更ソース表示).GetField("操作",BindingFlags.NonPublic|BindingFlags.Instance)!.SetValue(view,scripts);
+            var reference=call.IndexOf("Value",StringComparison.Ordinal);
+            Assert.Null(await view.DefinitionV(caller,version,reference,draft,2));
+            Assert.Null(opened);
+            scripts.Confirmed=true;
+            Assert.Equal(-1,await view.DefinitionV(caller,version,reference,draft,3));
             var declaration=(draft?edited:published).ReplaceLineEndings("\n").IndexOf("Value",StringComparison.Ordinal);
             Assert.Equal((target,declaration,draft),opened);
         });
@@ -298,6 +338,30 @@ public sealed class ComparisonEditorVersioning{
             var (左,右)=表示本文(view!,file.Path);
             版を進める(view!,左,右,file.Path);
             var version=現在の版(view!);
+            if(scope=="individual"){
+                var position=右.IndexOf("row.Id>0",StringComparison.Ordinal);
+                Assert.NotNull(await view!.SymbolsV(file.Path,version,position,true));
+                if(Environment.GetEnvironmentVariable("SEAMLESS_MEASURE_SYMBOLS")=="1"){
+                    using var process=System.Diagnostics.Process.GetCurrentProcess();
+                    for(var round=0;round<6;round++){
+                        var g0=GC.CollectionCount(0);var g1=GC.CollectionCount(1);var g2=GC.CollectionCount(2);
+                        var pause=GC.GetTotalPauseDuration();
+                        var cpu=process.TotalProcessorTime;
+                        var start=System.Diagnostics.Stopwatch.GetTimestamp();
+                        var bytes=GC.GetTotalAllocatedBytes(true);
+                        for(var i=0;i<20;i++){Assert.NotNull(await view.SymbolsV(file.Path,version,position,true));}
+                        bytes=GC.GetTotalAllocatedBytes(true)-bytes;
+                        var elapsed=System.Diagnostics.Stopwatch.GetElapsedTime(start);
+                        process.Refresh();
+                        Console.WriteLine($"CompareSymbols {round} {bytes} {elapsed.TotalMilliseconds:F3} {(process.TotalProcessorTime-cpu).TotalMilliseconds:F3} {GC.CollectionCount(0)-g0}/{GC.CollectionCount(1)-g1}/{GC.CollectionCount(2)-g2} {(GC.GetTotalPauseDuration()-pause).TotalMilliseconds:F3} {process.PeakWorkingSet64}");
+                    }
+                }
+                var original=published.Source.Files[0];
+                published.Source.Files[0]=original with{Text=original.Text.Replace("row.Id>1","row.Id>5",StringComparison.Ordinal)};
+                Assert.Null(await view.SymbolsV(file.Path,version,position,true));
+                published.Source.Files[0]=original;
+                Assert.NotNull(await view.SymbolsV(file.Path,version,position,true));
+            }
             var at=右.IndexOf(">0",StringComparison.Ordinal);
             Assert.True(at>=0);
             Assert.True(await view!.EditV(file.Path,version,[new 変更ソース表示.比較入力変更(at+1,at+2,"2")]));
@@ -318,9 +382,11 @@ public sealed class ComparisonEditorVersioning{
         [Parameter]public Action<変更ソース表示> Capture{get;set;}=null!;
         protected override void OnInitialized()=>this.Capture(this);
     }
-    // 画面の描画は使わないので、ブラウザー側の呼び出しはすべて何もしない。
+    // 描画はせず、編集の同期結果だけを返す。
     private sealed class NoScripts:IJSRuntime,IJSObjectReference{
-        public ValueTask<TValue> InvokeAsync<TValue>(string identifier,object?[]? args)=>this.Result<TValue>();
+        internal bool Confirmed{get;set;}
+        public ValueTask<TValue> InvokeAsync<TValue>(string identifier,object?[]? args)=>
+            identifier is "flush" or "isDefinitionCurrent"?ValueTask.FromResult((TValue)(object)this.Confirmed):this.Result<TValue>();
         public ValueTask<TValue> InvokeAsync<TValue>(string identifier,CancellationToken cancellationToken,object?[]? args)=>this.Result<TValue>();
         private ValueTask<TValue> Result<TValue>()=>ValueTask.FromResult(typeof(TValue)==typeof(IJSObjectReference)?(TValue)(object)this:default!);
         public ValueTask DisposeAsync()=>ValueTask.CompletedTask;

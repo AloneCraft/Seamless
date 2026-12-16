@@ -43,11 +43,11 @@ public sealed class ObjectDisplayOrder{
         await renderer.Dispatcher.InvokeAsync(async()=>{
             var root=await renderer.RenderComponentAsync<Host>(ParameterView.FromDictionary(new Dictionary<string,object?>{{nameof(Host.Capture),(Action<DBオブジェクトツリー>)(value=>tree=value)}}));
             var generation=(string)typeof(DBオブジェクトツリー).GetField("表示順世代",BindingFlags.Instance|BindingFlags.NonPublic)!.GetValue(tree)!;
-            await tree!.表示順をドロップAsync("","Table",generation,"Items","Orders",false);
+            Assert.True(await tree!.表示順をドロップAsync("","Table",generation,"Items","Orders",false));
             var html=WebUtility.HtmlDecode(root.ToHtmlString());Assert.True(html.IndexOf("data-対象-id=\"table:Orders\"",StringComparison.Ordinal)<html.IndexOf("data-対象-id=\"table:Items\"",StringComparison.Ordinal));
             Assert.Contains("class=\"所属並び項目\"",html);Assert.Contains("draggable=\"true\"",html);
             await tree.SetParametersAsync(ParameterView.FromDictionary(new Dictionary<string,object?>{{"表示版","catalog:2"}}));
-            await tree.表示順をドロップAsync("","Table",generation,"Items","Orders",false);
+            Assert.False(await tree.表示順をドロップAsync("","Table",generation,"Items","Orders",false));
             html=root.ToHtmlString();Assert.True(html.IndexOf("data-対象-id=\"table:Items\"",StringComparison.Ordinal)<html.IndexOf("data-対象-id=\"table:Orders\"",StringComparison.Ordinal));
         });
     }
@@ -57,8 +57,9 @@ public sealed class ObjectDisplayOrder{
         await renderer.Dispatcher.InvokeAsync(async()=>{
             var root=await renderer.RenderComponentAsync<Host>(ParameterView.FromDictionary(new Dictionary<string,object?>{{nameof(Host.Capture),(Action<DBオブジェクトツリー>)(value=>tree=value)}}));
             await tree!.SetParametersAsync(ParameterView.FromDictionary(new Dictionary<string,object?>{{"表示順可能か",false}}));
-            Assert.False(tree.表示順を変更できるか("Items",1));await tree.表示順を変更Async("Items",1);
-            var html=root.ToHtmlString();Assert.Contains("draggable=\"false\"",html);Assert.True(html.IndexOf("data-対象-id=\"table:Items\"",StringComparison.Ordinal)<html.IndexOf("data-対象-id=\"table:Orders\"",StringComparison.Ordinal));
+            var generation=(string)typeof(DBオブジェクトツリー).GetField("表示順世代",BindingFlags.Instance|BindingFlags.NonPublic)!.GetValue(tree)!;
+            Assert.False(await tree.表示順をドロップAsync("","Table",generation,"Items","Orders",false));
+            var html=System.Net.WebUtility.HtmlDecode(root.ToHtmlString());Assert.Contains("data-object-order-enabled=\"false\"",html);Assert.DoesNotContain("data-object-order-handle=",html);Assert.True(html.IndexOf("data-対象-id=\"table:Items\"",StringComparison.Ordinal)<html.IndexOf("data-対象-id=\"table:Orders\"",StringComparison.Ordinal));
         });
     }
     private sealed class Host:ComponentBase{

@@ -123,7 +123,8 @@ public sealed partial class ManagementService:IDisposable{
     private Draft PrepareDraft(UserAccount actor,SaveDraftRequest request,Definition definition,Draft? previous,DefinitionVersion? active){
         var justPublished=previous is null&&active?.Owner==actor.Name&&active.Version==request.BaseVersion&&
             active.AppliedDraftRevision==request.ExpectedRevision;
-        if((previous?.Revision??0)!=request.ExpectedRevision&&!justPublished){
+        if(!justPublished&&((previous?.Revision??0)!=request.ExpectedRevision||
+            request.ExpectedDraft is{} expected&&(previous is null||!expected.Matches(previous)))){
             throw new ManagementException("Conflict","下書きの版が変わりました。");
         }
         if(request.ExpectedPublishedVersion is{} version&&((active?.Version??0)!=version||request.BaseVersion!=version)){
@@ -137,11 +138,17 @@ public sealed partial class ManagementService:IDisposable{
         if(previous?.DatabaseChange?.RelationalSource is{} origin&&change?.RelationalSource!=origin){
             throw new ManagementException("Conflict","関係代数の変換元を変えるには、公開版から下書きを作り直してください。");
         }
+        // 未公開の DB ファイルは読み込み時も新規作成として扱う。初回の再読込で版を進めない。
+        var plain=ManagementStore.IsPlainDatabase(definition);
+        if(plain){
+            if(active is null){change??=new(null);}
+            if(IsManagedSourceOwner(actor)){ManagedDatabaseFiles.SortExtras(definition.Source.Files.AsSpan(1));}
+        }
         this.CheckDatabaseDraft(actor,definition,change,active);
         if(active is not null&&this.store.HasDeletionMarker(active.Database)&&change is not{Delete:true}){
             Require(actor,active.Database,ManagementPermission.Manage);
         }
-        if(ManagementStore.IsPlainDatabase(definition)&&(change?.NewName??change?.NameBeforeDeletion) is{} name){
+        if(plain&&(change?.NewName??change?.NameBeforeDeletion) is{} name){
             definition=DatabaseDesigner.PrepareManagedDatabase(definition,name);
         }
         var renames=request.QueryRenames;
@@ -200,14 +207,18 @@ public sealed partial class ManagementService:IDisposable{
     public AnalysisResult Analyze(UserAccount user,Definition definition){ValidateDefinition(definition);Require(user,this.store.CurrentDatabase(definition),ManagementPermission.Edit|ManagementPermission.Validate);return this.runtime.Analyze(definition);}
     public DefinitionVersion Version(UserAccount user,string id,long version){var value=this.store.Read<DefinitionVersion>("version",id+":"+version)??throw new ManagementException("NotFound","指定した版がありません。");RequireSource(user,value);return value;}
     internal void RequestStop(){foreach(var item in this.running.Values){item.Cancel();}}
-    public ChangePreview Preview(UserAccount user,DraftKey key){
-        if(key.Snapshot is{} snapshot){return this.PreviewSnapshot(user,key,snapshot);}
+    public ChangePreview Preview(UserAccount user,DraftKey key,CancellationToken cancellationToken=default){
+        using var linked=cancellationToken.CanBeCanceled&&this.PreviewStopping.CanBeCanceled
+            ?CancellationTokenSource.CreateLinkedTokenSource(cancellationToken,this.PreviewStopping):null;
+        var stopping=linked?.Token??(cancellationToken.CanBeCanceled?cancellationToken:this.PreviewStopping);
+        stopping.ThrowIfCancellationRequested();
+        if(key.Snapshot is{} snapshot){return this.PreviewSnapshot(user,key,snapshot,stopping);}
         var draft=this.GetDraft(user,key.Id,key.Revision);Require(user,this.store.CurrentDatabase(draft.Definition),ManagementPermission.Apply);
         var active=this.store.Read<DefinitionVersion>("active",key.Id);
         Definition candidate;
         try{candidate=key.BundleHash is null?this.DatabasePublicationCandidate(draft):draft.Definition;}
         catch(ManagementException error){return new("",key.Id,draft.Revision,active?.Version??0,[],[],false,[new(error.Code,error.Message)]);}
-        return this.PreviewPublication(user,draft,active,candidate,null,key.BundleHash,cancellationToken:this.PreviewStopping);
+        return this.PreviewPublication(user,draft,active,candidate,null,key.BundleHash,cancellationToken:stopping);
     }
     private Definition DatabasePublicationCandidate(Draft draft){
         var definition=draft.Definition;
@@ -234,7 +245,7 @@ public sealed partial class ManagementService:IDisposable{
         if(active is null||active.Version!=draft.BaseVersion){throw new ManagementException("Conflict","稼働版を確認し、下書きの基準版を更新してください。");}
         return DatabaseDesigner.PrepareTablePublication(active.Definition,draft.Definition,table);
     }
-    private ChangePreview PreviewPublication(UserAccount user,Draft draft,DefinitionVersion? active,Definition candidate,string? table,string? bundleHash=null,Action<ConfirmedDatabaseBuild?>? snapshot=null,ConfirmedDatabaseBuild? snapshotBuild=null,CancellationToken cancellationToken=default){
+    private ChangePreview PreviewPublication(UserAccount user,Draft draft,DefinitionVersion? active,Definition candidate,string? table,string? bundleHash=null,Action<ConfirmedPublicationBuild?>? snapshot=null,ConfirmedPublicationBuild? snapshotBuild=null,CancellationToken cancellationToken=default){
         cancellationToken.ThrowIfCancellationRequested();
         using var use=this.SourceBuilds.Use();
         this.CheckDatabaseDraft(this.CurrentActor(user),draft.Definition,draft.DatabaseChange,active);
@@ -248,13 +259,16 @@ public sealed partial class ManagementService:IDisposable{
         }
         if(draft.DatabaseChange is{Delete:true}){return this.PreviewDatabaseDeletion(draft,active!);}
         var buildForConfirmation=table is null&&bundleHash is null&&candidate.Kind==DefinitionKind.Database?this.SdkBuilder:null;
-        if(buildForConfirmation is not null&&snapshot is null){lock(this.store.Gate){this.ReleaseConfirmation(DraftSubject(user.Name,draft.Definition.Id));}}
-        var confirmed=snapshotBuild??(table is null&&bundleHash is not null?this.FindConfirmedDatabaseBuild(user,draft,candidate):null);
+        // 登録クエリの SDK 成果物は確認時の DB に束縛される。ビルド中の世代交代も検出する。
+        var confirmQuery=candidate.Kind==DefinitionKind.Query&&this.SdkBuilder is not null&&bundleHash is null&&snapshotBuild is null;
+        var databaseBeforeBuild=confirmQuery?this.runtime.Dependencies(candidate):null;
+        if((buildForConfirmation is not null||confirmQuery)&&snapshot is null){lock(this.store.Gate){this.ReleaseConfirmation(DraftSubject(user.Name,draft.Definition.Id));}}
+        var confirmed=snapshotBuild??(table is null&&bundleHash is not null?this.FindConfirmedPublicationBuild(user,draft,candidate):null);
         // 利用者が再度検証した場合は、その時点の登録クエリで確認し直す。
         if(snapshotBuild is null&&confirmed is{FromImport:true}){confirmed=null;}
         var reuseConfirmation=confirmed is not null&&confirmed.Build.BundleHash==bundleHash;
         using var build=reuseConfirmation
-            ?NativeRuntime.FromImported(this.SourceBuilds.Read(confirmed!.Build))
+            ?confirmed!.Open(this.SourceBuilds)
             :buildForConfirmation is null
             ?this.ReadDraftBuild(user,draft with{Definition=candidate},new(draft.Definition.Id,draft.Revision){BundleHash=bundleHash})
             :solution is not null
@@ -287,7 +301,10 @@ public sealed partial class ManagementService:IDisposable{
         cancellationToken.ThrowIfCancellationRequested();
         if(migrationError is not null){diagnostics.Add(migrationError);}
         if(version!=draft.BaseVersion){diagnostics.Add(new("Conflict","共有版が進んでいます。差分を確認し基準版を更新してください。"));}
-        var confirmedQueries=reuseConfirmation?confirmed!.Queries:queryBuilds?.ToArray();
+        if(databaseBeforeBuild is not null&&!databaseBeforeBuild.SequenceEqual(dependencies)){
+            diagnostics.Add(new("Conflict","ビルド中に参照先のDBが更新されました。変更をもう一度確認してください。"));
+        }
+        var confirmedQueries=reuseConfirmation&&candidate.Kind==DefinitionKind.Database?confirmed!.Queries:queryBuilds?.ToArray();
         if(confirmedQueries is not null&&build.ImportedBuild is not null&&
             !dependencies.Order(StringComparer.Ordinal).SequenceEqual(confirmedQueries.Select(query=>query.Id+"@"+query.Version).Order(StringComparer.Ordinal))){
             diagnostics.Add(new("Conflict","登録クエリの版が変わりました。変更をもう一度確認してください。"));
@@ -323,9 +340,11 @@ public sealed partial class ManagementService:IDisposable{
         if(confirmedQueries is not null){
             intent+="\n"+string.Join("\n",confirmedQueries.OrderBy(query=>query.Id,StringComparer.Ordinal).Select(query=>query.Build.BundleHash));
         }
-        if(queryBuilds is not null&&build.ImportedBuild is{} captured&&diagnostics.All(item=>item.Severity!="Error")){
-            var capturedBuild=new ConfirmedDatabaseBuild(captured.Build,confirmedQueries!,fromImport);
-            if(snapshot is null){this.BindConfirmedDatabaseBuild(user,draft,capturedBuild);}
+        if((queryBuilds is not null||confirmQuery)&&build.ImportedBuild is{} captured&&diagnostics.All(item=>item.Severity!="Error")){
+            var capturedBuild=confirmQuery
+                ?new ConfirmedPublicationBuild(captured.Build with{DraftRevision=draft.Revision,BaseVersion=draft.BaseVersion},[]){Audit=build.AuditMetadata}
+                :new ConfirmedPublicationBuild(captured.Build,confirmedQueries!,fromImport);
+            if(snapshot is null){this.BindConfirmedPublicationBuild(user,draft,capturedBuild);}
             else{snapshot(capturedBuild);}
         }
         else if(snapshot is not null&&diagnostics.All(item=>item.Severity!="Error")){snapshot(null);}
@@ -373,12 +392,12 @@ public sealed partial class ManagementService:IDisposable{
         var externalBuild=request.BundleHash is not null&&this.FindImportedSourceBuild(user,draft)?.Build.BundleHash==request.BundleHash;
         var candidate=plan?.Candidate??(externalBuild?draft.Definition:this.DatabasePublicationCandidate(draft));
         var bundleHash=request.BundleHash;
-        var confirmed=table is null?this.FindConfirmedDatabaseBuild(user,draft,candidate):null;
+        var confirmed=table is null?this.FindConfirmedPublicationBuild(user,draft,candidate):null;
         if(confirmed is{FromImport:true}&&!externalBuild){confirmed=null;}
         if(table is null&&bundleHash is not null&&confirmed?.Build.BundleHash!=bundleHash&&(!externalBuild||this.SdkBuilder is not null)){
             throw new ManagementException("Conflict","確認用の成果物がありません。変更をもう一度確認してください。");
         }
-        if(table is null&&bundleHash is null&&this.SdkBuilder is not null&&candidate.Kind==DefinitionKind.Database&&draft.DatabaseChange is not{Delete:true}){
+        if(table is null&&bundleHash is null&&this.SdkBuilder is not null&&(candidate.Kind is DefinitionKind.Database or DefinitionKind.Query)&&draft.DatabaseChange is not{Delete:true}){
             if(confirmed is null){throw new ManagementException("Conflict","変更影響を再確認してください。");}
             bundleHash=confirmed.Build.BundleHash;
         }
@@ -403,7 +422,7 @@ public sealed partial class ManagementService:IDisposable{
             }
             if(bundleHash is not null){
                 selected=confirmed?.Build.BundleHash==bundleHash
-                    ?NativeRuntime.FromImported(this.SourceBuilds.Read(confirmed!.Build))
+                    ?confirmed!.Open(this.SourceBuilds)
                     :this.ReadDraftBuild(user,draft,new(request.Id,request.DraftRevision){BundleHash=bundleHash});
             }
             this.runtime.Publish(candidate,cancellation.Token,publication=>{
@@ -416,7 +435,7 @@ public sealed partial class ManagementService:IDisposable{
                     if(latest.Definition.Hash()!=draft.Definition.Hash()||latest.DatabaseChange!=draft.DatabaseChange||(active?.Version??0)!=preview.CurrentVersion){throw new ManagementException("Conflict","適用準備中に定義が更新されました。");}
                     if(bundleHash is not null){
                         var currentBundle=confirmed?.Build.BundleHash==bundleHash
-                            ?this.FindConfirmedDatabaseBuild(user,latest,candidate)?.Build.BundleHash
+                            ?this.FindConfirmedPublicationBuild(user,latest,candidate)?.Build.BundleHash
                             :this.GetImportedSourceBuild(user,new(request.Id,request.DraftRevision)).Build.BundleHash;
                         if(currentBundle!=bundleHash){throw new ManagementException("Conflict","適用準備中に選択済み成果物が変更されています。");}
                     }
@@ -504,7 +523,7 @@ public sealed partial class ManagementService:IDisposable{
     public ValidationDatabase CreateValidationDraft(UserAccount user,DraftKey key){using var use=this.SourceBuilds.Use();var draft=this.GetDraft(user,key.Id,key.Revision);Require(user,this.store.CurrentDatabase(draft.Definition),ManagementPermission.Validate);using var compiled=this.ReadDraftBuild(user,draft,key);var validation=this.runtime.CreateValidation(draft,user.Name,compiled);this.RecordValidation(user,draft.Definition,key.Revision,validation.Id,true,null,validation.BundleHash);return validation;}
     public BuildResult Plans(UserAccount user,string id){
         var result=this.runtime.PublishedPlans(this.GetDefinition(user,id));
-        return result with{Plans=result.Plans.Select(plan=>plan with{GeneratedCode=null,ProfiledGeneratedCode=null}).ToArray()};
+        return result with{Plans=result.Plans.Select(plan=>plan with{GeneratedCode=null,ProfiledGeneratedCode=null,StageCodeJson=null}).ToArray()};
     }
     public AnalysisResult AnalyzePublished(UserAccount user,string id)=>this.runtime.Analyze(this.GetDefinition(user,id).Definition);
     public void Seed(UserAccount user,SeedRequest request){this.runtime.Seed(request,user);}

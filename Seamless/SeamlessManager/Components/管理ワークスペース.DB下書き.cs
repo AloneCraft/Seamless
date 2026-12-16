@@ -19,12 +19,16 @@ public partial class 管理ワークスペース{
         }
     }
 
+    private static bool 未公開DBか(CatalogDatabase DB)=>DB.Version==0&&!DB.IsSystem&&DB.DefinitionId.Length>0;
+    private long 未公開DB取得番号;
     private async Task 未公開DBを読むAsync(){
+        var 番号=++this.未公開DB取得番号;
         var 終了=this.寿命.Token;
         var 未公開=new Dictionary<string,CatalogDatabase>(StringComparer.Ordinal);
         long カーソル=0;
         while(true){
             var ページ=await this.管理操作.UnpublishedDatabasesAsync(カーソル,終了);
+            if(番号!=this.未公開DB取得番号||終了.IsCancellationRequested||!this.認証有効か){return;}
             foreach(var 下書き in ページ.Items){
                 var 定義=下書き.Definition;
                 未公開["db:"+定義.Id]=new("db:"+定義.Id,定義.Database,定義.Id,0,"",false);
@@ -32,12 +36,19 @@ public partial class 管理ワークスペース{
             if(!ページ.HasMore){break;}
             カーソル=ページ.NextCursor;
         }
-        if(終了.IsCancellationRequested){return;}
-        foreach(var 文書 in this.文書一覧.Values.Where(文書=>文書.DB.Version==0&&文書.未保管か)){
-            未公開[文書.DB.Id]=文書.DB;
+        foreach(var 文書 in this.文書一覧.Values){
+            if(未公開DBか(文書.DB)&&(文書.未確定操作 is not null||this.DBに未保管の変更があるか(文書))){未公開[文書.DB.Id]=文書.DB;}
         }
-        var 稼働=this.DB一覧.Select(DB=>DB.Id).ToHashSet(StringComparer.Ordinal);
-        this.DB一覧=[..this.DB一覧,..未公開.Values.Where(DB=>!稼働.Contains(DB.Id))];
+        var 一覧=new List<CatalogDatabase>(this.DB一覧.Length+未公開.Count);
+        foreach(var DB in this.DB一覧){
+            if(未公開DBか(DB)){
+                if(!未公開.ContainsKey(DB.Id)){this.DB文書を外す(DB);}
+            }else{
+                一覧.Add(DB);未公開.Remove(DB.Id);
+            }
+        }
+        一覧.AddRange(未公開.Values);
+        this.DB一覧=一覧.ToArray();
         this.未公開DB読込済みか=true;
         this.未公開DB読込エラー=null;
     }
@@ -71,6 +82,14 @@ public partial class 管理ワークスペース{
         this.案内=表示文言.取得("データベースを下書きに追加しました。");this.エラーか=false;
     }
 
+    private void 未公開DB名を同期(文書状態 文書){
+        var DB=文書.DB;
+        if(!未公開DBか(DB)||DB.Name==文書.定義.Database||!ReferenceEquals(this.文書一覧.GetValueOrDefault(DB.Id),文書)){return;}
+        var 更新=DB with{Name=文書.定義.Database};
+        文書.DB情報を更新(更新);
+        this.DB一覧=this.DB一覧.Select(項目=>項目.Id==DB.Id?更新:項目).ToArray();
+    }
+
     private Task DB名前変更を下書きに追加Async(CatalogDatabase DB,string 名前)=>this.処理Async(async()=>{
         名前=名前.Trim();
         if(!this.DB名が使えるか(DB,名前)){
@@ -83,10 +102,8 @@ public partial class 管理ワークスペース{
         if(修正後 is null){return;}
         if(DB.Version==0){
             if(!this.権限があるか(名前,ManagementPermission.Edit)){throw new ManagementException("Permission",表示文言.取得("権限がありません。"));}
-            var 定義=修正後 with{Database=名前};
-            var 更新=DB with{Name=名前};
-            文書.DB情報を更新(更新);文書.定義=定義;
-            this.DB一覧=this.DB一覧.Select(項目=>項目.Id==DB.Id?更新:項目).ToArray();
+            文書.定義=修正後 with{Database=名前};
+            this.未公開DB名を同期(文書);
         }else{
             文書.定義=修正後;
             文書.DB変更=DB.Name==名前?null:new(DB.Name,名前);
@@ -112,12 +129,17 @@ public partial class 管理ワークスペース{
         if(DB.Version==0){
             // 別の画面で保管された下書きは、開いている文書の版が 0 でも保存先に存在する。
             var 保存済み=await this.管理操作.FindDraftAsync(DB.DefinitionId,this.寿命.Token);
+            if(保存済み is not null&&this.文書一覧.TryGetValue(DB.Id,out var 編集中)&&!編集中.破棄前に照合できたか(保存済み)){
+                編集中.競合した下書き=保存済み;
+                throw new ManagementException("Conflict",表示文言.取得("保管済みの下書きが更新されました。差分を確認してください。"));
+            }
             this.作業時計.段階を変更("paused",表示文言.取得("確認待ち"));
             if(!await this.スクリプト.InvokeAsync<bool>("confirm",this.寿命.Token,[表示文言.取得("「{0}」の下書きを破棄しますか？",DB.Name)])){return;}
             this.作業時計.段階を変更("running",表示文言.取得("DB の下書きを破棄中"));
-            if(!await this.管理操作.DiscardUnpublishedDatabaseAsync(new(DB.DefinitionId,保存済み?.Revision??0),this.寿命.Token)){
+            if(!await this.管理操作.DiscardUnpublishedDatabaseAsync(保存済み?.DiscardKey()??new(DB.DefinitionId,0),this.寿命.Token)){
                 throw new ManagementException("Conflict","下書きを破棄できませんでした。DB 一覧を更新してください。");
             }
+            this.未公開DB取得番号++;
             this.DB文書を外す(DB);
             this.DB一覧=this.DB一覧.Where(項目=>項目.Id!=DB.Id).ToArray();
             this.案内=表示文言.取得("未公開DBの下書きを破棄しました。");
@@ -178,11 +200,19 @@ public partial class 管理ワークスペース{
     }
 
     private void DB文書を外す(CatalogDatabase DB){
+        if(this.DB文書読込中.Remove(DB.Id,out var 読込中)){読込中.取消.Cancel();}
         foreach(var 項目 in this.対象文書一覧.Values.Where(項目=>項目.DBID==DB.Id).ToArray()){
             this.タブ順序.削除(項目.ID);this.対象文書一覧.Remove(項目.ID);this.対象画面.Remove(項目.ID);
         }
         foreach(var ID in this.関数定義文書.Where(項目=>項目.Value.DB.Id==DB.Id).Select(項目=>項目.Key).ToArray()){this.関数定義文書.Remove(ID);}
-        this.文書一覧.Remove(DB.Id);this.登録関数一覧.Remove(DB.Id);this.公開DB一覧.Remove(DB.Id);this.開いた管理ソース.Remove(DB.Id);
+        if(this.文書一覧.Remove(DB.Id,out var 文書)){
+            this.DB比較欄.Remove((文書,false));this.DB比較欄.Remove((文書,true));
+            if(this.スキーマ比較欄?.定義.Id==文書.定義.Id){this.スキーマ比較欄=null;}
+        }
+        this.DBツリー画面.Remove(DB.Id);this.DBツリー一覧.Remove(DB.Id);this.ツリー操作一覧.Remove(DB.Id);
+        this.表示状態復元待ちDB.Remove(DB.Id);this.一括選択表.Remove(DB.Id);this.リレーションシップCSharp表示.Remove(DB.Id);
+        this.選択DBタブ.Remove(DB.Id);this.CSharpクエリ本文.Remove(DB.Id);this.RELクエリ本文.Remove(DB.Id);
+        this.登録関数一覧.Remove(DB.Id);this.公開DB一覧.Remove(DB.Id);this.開いた管理ソース.Remove(DB.Id);
         if(this.選択DBID==DB.Id){this.選択DBID=null;this.選択作業文書ID=null;}
     }
 }

@@ -1,9 +1,7 @@
 .計画グラフ{margin-top:18px;color:#354b41;font-size:12px}
-.計画グラフ表示枠{display:grid;grid-template-columns:auto minmax(0,1fr);grid-template-rows:minmax(0,1fr);background:#fbfcf8}
-.計画グラフ表示枠>.計画グラフ画面{grid-area:1/2}
-.計画グラフ表示枠>.グラフズーム操作{position:static;grid-area:1/1;align-self:end;margin:8px}
-.計画グラフ操作,.計画グラフ設定,.計画グラフ拡大,.計画グラフ凡例{display:flex;align-items:center;flex-wrap:wrap;gap:10px}
-.計画グラフ操作{margin-bottom:12px;align-items:end}.計画グラフ操作>label{display:grid;gap:5px;font-size:11px;color:#73826e}.計画グラフ検索{flex:1;min-width:170px}.計画グラフ操作 input,.計画グラフ操作 select{font:inherit;padding:7px 9px;background:#fff;border:1px solid #d8e2d3;border-radius:5px;color:#354b41}.計画グラフ操作 input{min-width:0;width:100%;box-sizing:border-box}.計画グラフ拡大{margin-left:auto}.計画グラフ拡大>span{min-width:60px;text-align:center;font-variant-numeric:tabular-nums}
+.計画グラフ表示枠{background:#fbfcf8}
+.計画グラフ操作,.計画グラフ設定,.計画グラフ凡例{display:flex;align-items:center;flex-wrap:wrap;gap:10px}
+.計画グラフ操作{margin-bottom:12px;align-items:end}.計画グラフ操作>label{display:grid;gap:5px;font-size:11px;color:#73826e}.計画グラフ検索{flex:0 1 18rem;min-width:170px}.計画グラフ操作 input,.計画グラフ操作 select{font:inherit;padding:7px 9px;background:#fff;border:1px solid #d8e2d3;border-radius:5px;color:#354b41}.計画グラフ操作 input{min-width:0;width:100%;box-sizing:border-box}
 .計画グラフ設定{margin-bottom:12px;font-size:11px;color:#778771;gap:16px}.計画グラフ設定 label{display:flex;gap:6px;align-items:center}.計画グラフ設定 input{accent-color:#327661}.計画グラフ設定>span{margin-left:auto}
 .計画グラフ配置{display:grid;grid-template-columns:minmax(0,1fr) minmax(210px,290px);border:1px solid #dfe7da;border-radius:9px;overflow:hidden;background:#fff}.計画グラフ画面{min-width:0;max-height:720px;overflow:auto;background:#fbfcf8;cursor:grab;touch-action:pan-x pan-y;scrollbar-gutter:stable}.計画グラフ画面:focus-visible{outline:2px solid #609b83;outline-offset:-3px}.計画グラフ画面.計画移動中{cursor:grabbing;user-select:none}.計画グラフ図{display:block;min-width:0;overflow:visible}
 .計画グラフ層>rect{fill:#f3f6ef;stroke:#e6ecdf}.計画グラフ層>text{fill:#728168;font-size:12px;font-weight:600}.計画入力参照>path{fill:none;stroke:#8a9684;stroke-width:1.5;stroke-dasharray:6 4}.計画入力参照>text{fill:#7a8873;font-size:10px}.計画集約参照{fill:none;stroke:#6c8b7a;stroke-width:1.4;stroke-dasharray:2 5}
@@ -20,6 +18,5 @@
 
 .計画簡略ノード{fill:#e9f1e7;stroke:#95ac93;stroke-width:2;cursor:pointer}.計画簡略ノード:hover{fill:#d2e6d0}.計画簡略ノード[data-選択中=true]{fill:#bddbbb;stroke:#27664f;stroke-width:5}.計画簡略ノード[data-検索一致=match]{stroke:#b78a1c;stroke-width:5}.計画簡略ノード[data-検索一致=other]{opacity:.4}.計画描画案内{font-size:11px;line-height:1.6;color:#778771}.計画合成接続{pointer-events:none}
 
-.生成制御接続{fill:none;stroke:#54836c;stroke-width:1.5}.生成制御接続[data-戻り辺=true]{stroke:#a67c4f;stroke-dasharray:6 3}.生成操作{display:block;width:100%;padding:7px 8px;margin:4px 0;border:1px solid #d8e2d3;border-radius:4px;background:#fff;color:#354b41;text-align:left;overflow-wrap:anywhere}.生成操作 small{display:block;color:#778771}.生成操作[aria-pressed=true]{border-color:#548e77;background:#edf5e9}.構造段階{display:flex;gap:8px;flex-wrap:wrap;margin:14px 0}.構造段階 button[aria-pressed=true]{background:#e5efe4;border-color:#548e77}
 
 .グラフ表示操作{display:inline-flex;gap:8px;align-items:center}.グラフ表示操作 [hidden]{display:none!important}.グラフ表示操作 kbd{font-size:10px;opacity:.65}.計画グラフ配置{height:clamp(360px,68vh,1000px);min-height:0}.計画グラフ画面,.計画グラフ詳細{height:100%;max-height:none;min-height:0}.グラフ最大化{position:fixed;inset:0;z-index:20000;margin:0;padding:18px 24px;background:#fff;display:flex;flex-direction:column;gap:8px;overflow:auto;box-sizing:border-box}.グラフ最大化>.計画グラフ配置{flex:1 0 300px;height:auto;min-height:300px}.グラフ最大化>.計画グラフ操作,.グラフ最大化>.計画グラフ設定,.グラフ最大化>.計画グラフ凡例{flex-shrink:0}.グラフ最大化>.小案内,.グラフ最大化>h3{margin-top:0;margin-bottom:0}.グラフ最大化>.計画グラフ操作{margin-bottom:0}@media(max-width:1000px){.計画グラフ配置{height:auto;grid-template-rows:minmax(320px,60vh) minmax(120px,280px)}.グラフ最大化{padding:12px}.グラフ最大化>.計画グラフ配置{flex:none;height:auto;grid-template-rows:minmax(280px,55vh) minmax(120px,240px)}}

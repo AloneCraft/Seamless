@@ -17,15 +17,6 @@ public sealed class InlineNames{
         await Key(input,"Enter");
         Assert.Equal("dbo0",actual);
     }
-    [Fact]
-    public async Task TypingKeepsTheNameInTheEditorUntilEnter(){
-        var input=new インライン名前入力();var committed=new List<string>();
-        Parameter(input,"確定時",EventCallback.Factory.Create<string>(new object(),(string name)=>committed.Add(name)));
-        Invoke(input,"入力時",new ChangeEventArgs{Value=" 222 "});
-        Assert.Equal(" 222 ",Get<string>(input,"編集値"));Assert.Empty(committed);
-        await Key(input,"Enter");
-        Assert.Equal(new[]{"222"},committed);
-    }
     [Fact]public async Task EscapeCancelsWithoutCommitting(){
         var input=new インライン名前入力();var committed=0;var cancelled=0;
         Parameter(input,"確定時",EventCallback.Factory.Create<string>(new object(),(string _)=>committed++));

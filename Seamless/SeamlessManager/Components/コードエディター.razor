@@ -1,7 +1,10 @@
 @implements IAsyncDisposable
 @inject IJSRuntime スクリプト
 <div class="コード操作枠 @(診断.Length>0?"変更ソース表示":null)" data-コード操作 @ref="操作枠">
-    <コードコピー操作/>
+    <div class="編集操作欄" role="group" aria-label="@表示文言.取得(ラベル)">
+        <コードコピー操作/>
+        @編集操作
+    </div>
 <div @ref="根" class="色付きコード @追加クラス" style="--コード行数:@行数;--入力行数:@入力行数" data-completion-scope="@補完範囲版" data-宣言表示="@this.宣言表示か.ToString().ToLowerInvariant()" data-code-edit-start="@編集を囲む?.Prefix.Length" data-code-edit-suffix="@編集を囲む?.Suffix.Length" data-行番号開始="@((this.開始行番号+this.外側行数).ToString())" data-待機中="true">
     @if(this.外側宣言 is not null){
         <pre class="固定コード番号" aria-hidden="true">@外側番号</pre>
@@ -60,6 +63,7 @@
     [Parameter]public string? 診断ソース{get;set;}
     [Parameter]public int 診断開始{get;set;}
     [Parameter]public bool 診断への初回スクロールか{get;set;}
+    [Parameter]public RenderFragment? 編集操作{get;set;}
     [Parameter]public RenderFragment<DiagnosticInfo>? 診断補助操作{get;set;}
     public ElementReference 入力要素=>this.入力;
     internal async ValueTask<bool> 外部編集Async(string 元,VisualQueryGraph.Edit 変更)=>
@@ -74,11 +78,16 @@
     private readonly SemaphoreSlim 初期化=new(1,1);
     private IJSObjectReference? モジュール,操作,診断操作;
     private (int 開始,int 長さ)? 移動済み位置;
+    // LF への改行正規化で UTF-16 の長さが変わるのは CRLF だけ。
+    internal static int 表示長(ReadOnlySpan<char> 本文)=>本文.Length-本文.Count("\r\n".AsSpan());
     private (int 開始,int 終了) 診断位置(DiagnosticInfo 項目){
         var ソース=this.診断ソース??this.値??"";
         var 元=Math.Clamp(this.診断開始,0,ソース.Length);
-        int 表示位置(int 位置)=>ソース[元..Math.Clamp(位置,元,ソース.Length)].ReplaceLineEndings("\n").Length;
-        return (表示位置(項目.Start),表示位置(項目.Start+項目.Length));
+        var 開始=Math.Clamp(項目.Start,元,ソース.Length);
+        var 終了=(int)Math.Clamp((long)項目.Start+項目.Length,開始,ソース.Length);
+        var 左=表示長(ソース.AsSpan(元,開始-元));
+        var 右=終了==開始?左:表示長(ソース.AsSpan(元,終了-元));
+        return (左,右);
     }
     private bool 破棄済みか;
     private DotNetObjectReference<コードエディター>? 同期参照;
@@ -164,8 +173,8 @@
                 this.移動済み位置=this.開く位置;
                 if(this.開く位置 is{} 位置){
                     var 本文=this.値??"";
-                    var 開始=本文[..位置.開始].ReplaceLineEndings("\n").Length;
-                    var 長さ=本文.AsSpan(位置.開始,位置.長さ).ToString().ReplaceLineEndings("\n").Length;
+                    var 開始=表示長(本文.AsSpan(0,位置.開始));
+                    var 長さ=表示長(本文.AsSpan(位置.開始,位置.長さ));
                     await this.モジュール!.InvokeVoidAsync("コード位置へ移動",this.入力,開始,長さ,false);
                 }
             }

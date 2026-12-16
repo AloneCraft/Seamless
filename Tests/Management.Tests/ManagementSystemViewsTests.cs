@@ -71,6 +71,17 @@ public sealed class ManagementSystemViewsTests{
         Directory.CreateDirectory(Path.Combine(folders,"Empty"));
         var notes=Directory.CreateDirectory(Path.Combine(folders,"Notes"));
         File.WriteAllText(Path.Combine(notes.FullName,"readme.txt"),"retained");
+        var mixed=Guid.NewGuid().ToString("N");
+        var mixedPath=Directory.CreateDirectory(Path.Combine(folders,mixed)).FullName;
+        var query=new Definition("sum","Native",DefinitionKind.Query,"Model.Query","Run",new("1",[new("query.cs","public class Query{}")],[]));
+        File.WriteAllText(Path.Combine(mixedPath,"module.dll"),"module");
+        File.WriteAllBytes(Path.Combine(mixedPath,"manifest.json"),System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(
+            new ArtifactManifest(query,new string('B',64),null),ManagementJson.Options));
+        File.WriteAllText(Path.Combine(mixedPath,"keep.txt"),"keep");
+        var unknown=Guid.NewGuid().ToString("N");
+        var unknownPath=Directory.CreateDirectory(Path.Combine(folders,unknown)).FullName;
+        File.WriteAllText(Path.Combine(unknownPath,"module.dll"),"keep");
+        File.WriteAllText(Path.Combine(unknownPath,"manifest.json"),"{");
         var deleted=Generation("Deleted",hasWal:true);
         var incomplete=Generation("DeletedIncomplete",hasWal:false);
         var orphan=Generation("Unregistered",hasWal:true);
@@ -101,6 +112,10 @@ public sealed class ManagementSystemViewsTests{
         Assert.True(initial.HasMore);
         var next=await service.ReadRowsAsync(admin,new("system","StorageStatus",25){Cursor=initial.NextCursor});
         var rows=initial.Rows.Concat(next.Rows).ToDictionary(row=>row.Values.GetProperty("name").GetString()!,row=>row.Values);
+        Assert.Equal("公開世代なし",Value(mixed,"status"));
+        Assert.Contains("keep.txt",Value(mixed,"found"));
+        Assert.Equal("保存先の読み取りエラー",Value(unknown,"status"));
+        Assert.Equal("keep",File.ReadAllText(Path.Combine(unknownPath,"module.dll")));
         Assert.Equal("空フォルダー",Value("Empty","status"));
         Assert.Contains("中にファイルやサブフォルダーはありません",Value("Empty","reason"));
         Assert.Contains("空フォルダーを整理",Value("Empty","action"));

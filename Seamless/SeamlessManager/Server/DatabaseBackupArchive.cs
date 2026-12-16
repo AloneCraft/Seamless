@@ -27,12 +27,12 @@ internal static class DatabaseBackupArchive{
 
     internal static DatabaseBackupManifest Seal(string staging,Guid id,DefinitionVersion version,long position,DateTimeOffset savedAt,
         ECDsa signingKey,CancellationToken cancellation){
-        var files=ListFiles(staging)
+        var files=ListFiles(staging,cancellation)
             .Select(path=>Digest(path,Path.GetRelativePath(staging,path).Replace(Path.DirectorySeparatorChar,'/'),null,cancellation))
             .OrderBy(static file=>file.Path,StringComparer.Ordinal).ToArray();
         var manifest=new DatabaseBackupManifest(1,id,version.Definition.Id,version.Database,version.Version,position,savedAt,
             DateTimeOffset.UtcNow,ProductVersion,CurrentOperatingSystem,RuntimeInformation.ProcessArchitecture.ToString(),version.ArtifactHash,files);
-        ValidateManifest(manifest);
+        ValidateManifest(manifest,cancellation);
         var bytes=JsonSerializer.SerializeToUtf8Bytes(manifest,ManagementJson.Options);
         WriteDurably(Path.Combine(staging,ManifestName),bytes);
         WriteDurably(Path.Combine(staging,SignatureName),signingKey.SignData(bytes,HashAlgorithmName.SHA256));
@@ -43,6 +43,7 @@ internal static class DatabaseBackupArchive{
 
     internal static DatabaseBackupManifest Verify(string root,ECDsa trustedKey,string? verifiedCopy,CancellationToken cancellation,
         bool copyEnvelope=false){
+        cancellation.ThrowIfCancellationRequested();
         root=Path.GetFullPath(root);
         SourceWorkspace.CheckLinks(root);
         var manifestPath=Path.Combine(root,ManifestName);
@@ -56,7 +57,7 @@ internal static class DatabaseBackupArchive{
         }
         var manifest=JsonSerializer.Deserialize<DatabaseBackupManifest>(bytes,ManagementJson.Options)
             ??throw new InvalidDataException("バックアップのマニフェストを読み取れません。");
-        ValidateManifest(manifest);
+        ValidateManifest(manifest,cancellation);
         if(manifest.ProductVersion!=ProductVersion||manifest.OperatingSystem!=CurrentOperatingSystem
             ||manifest.Architecture!=RuntimeInformation.ProcessArchitecture.ToString()){
             throw new NotSupportedException("バックアップと復元先の Seamless バージョン、OS、CPU アーキテクチャが一致しません。");
@@ -65,6 +66,7 @@ internal static class DatabaseBackupArchive{
             if(ManagementPlacement.Overlaps(root,verifiedCopy)){throw new IOException("復元検証先はバックアップ元と別の場所を指定してください。");}
             SourceWorkspace.CheckLinks(verifiedCopy);
             if(Path.Exists(verifiedCopy)){throw new IOException("復元検証先には未使用のフォルダーを指定してください。");}
+            cancellation.ThrowIfCancellationRequested();
             Directory.CreateDirectory(verifiedCopy);
         }
         foreach(var expected in manifest.Files){
@@ -85,7 +87,8 @@ internal static class DatabaseBackupArchive{
         return manifest;
     }
 
-    private static void ValidateManifest(DatabaseBackupManifest manifest){
+    private static void ValidateManifest(DatabaseBackupManifest manifest,CancellationToken cancellation){
+        cancellation.ThrowIfCancellationRequested();
         if(manifest.Format!=1||manifest.Id==Guid.Empty||string.IsNullOrWhiteSpace(manifest.DatabaseId)
             ||!ManagementPlacement.IsEntryName(manifest.Database)||manifest.PublishedVersion<1||manifest.Position<0
             ||manifest.SavedAt==default||manifest.CompletedAt<manifest.SavedAt||!IsHash(manifest.ArtifactHash)||manifest.Files is not{Length:>0}){
@@ -93,24 +96,36 @@ internal static class DatabaseBackupArchive{
         }
         var names=new HashSet<string>(StringComparer.OrdinalIgnoreCase){ManifestName,SignatureName};
         foreach(var item in manifest.Files){
+            cancellation.ThrowIfCancellationRequested();
             if(item is null||item.Size<0||!IsHash(item.Sha256)||!IsRelativeName(item.Path)||!names.Add(item.Path)){
                 throw new InvalidDataException("バックアップのファイル一覧が不正です。");
             }
         }
     }
 
-    private static bool IsRelativeName(string name)=>!string.IsNullOrEmpty(name)&&!name.Contains('\\')&&!name.Contains(':')
-        &&name.Split('/').All(static part=>part.Length>0&&part is not "." and not ".."
-            &&part[^1] is not '.' and not ' '&&part.IndexOfAny(Path.GetInvalidFileNameChars())<0);
+    private static readonly SearchValues<char> InvalidFileNameChars=SearchValues.Create(Path.GetInvalidFileNameChars());
+    private static readonly SearchValues<char> HexDigits=SearchValues.Create("0123456789abcdefABCDEF");
 
-    private static bool IsHash(string value)=>value is{Length:64}&&value.All(Uri.IsHexDigit);
+    private static bool IsRelativeName(string? name){
+        if(string.IsNullOrEmpty(name)||name.Contains('\\')||name.Contains(':')){return false;}
+        var path=name.AsSpan();
+        foreach(var range in path.Split('/')){
+            var part=path[range];
+            if(part.IsEmpty||part[^1] is '.' or ' '||part.ContainsAny(InvalidFileNameChars)){return false;}
+        }
+        return true;
+    }
 
-    private static IEnumerable<string> ListFiles(string directory){
+    private static bool IsHash(string? value)=>value is{Length:64}&&!value.AsSpan().ContainsAnyExcept(HexDigits);
+
+    private static IEnumerable<string> ListFiles(string directory,CancellationToken cancellation){
+        cancellation.ThrowIfCancellationRequested();
         SourceWorkspace.CheckLinks(directory);
         foreach(var path in Directory.EnumerateFileSystemEntries(directory)){
+            cancellation.ThrowIfCancellationRequested();
             SourceWorkspace.CheckLinks(path);
             if(Directory.Exists(path)){
-                foreach(var child in ListFiles(path)){yield return child;}
+                foreach(var child in ListFiles(path,cancellation)){yield return child;}
             }else{yield return path;}
         }
     }

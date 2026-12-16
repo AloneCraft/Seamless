@@ -1,33 +1,30 @@
-import test, { before, after } from 'node:test';
+import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createRequire } from 'node:module';
-import { readFile } from 'node:fs/promises';
+import { loadEditorPage, managerTestPages } from './ManagerEditorAssets.mjs';
 
-const entry = process.env.SEAMLESS_TEST_PLAYWRIGHT_ENTRY;
-const executablePath = process.env.SEAMLESS_TEST_CHROME_EXECUTABLE;
-if (!entry || !executablePath) throw new Error('Explicit owned Playwright and Chrome paths are required.');
-const { chromium } = createRequire(entry)(entry);
-let scriptPath = new URL('../Seamless.Management.Components/wwwroot/interaction.js', import.meta.url);
-if (process.env.SEAMLESS_TYPE_GRID_SOURCE) scriptPath = process.env.SEAMLESS_TYPE_GRID_SOURCE;
-const script = await readFile(scriptPath, 'utf8');
-const moduleUrl = 'data:text/javascript;base64,' + Buffer.from(script).toString('base64');
-let browser;
-before(async () => { browser = await chromium.launch({ executablePath, headless: true, args: ['--no-first-run', '--no-default-browser-check', '--disable-extensions'] }); });
-after(async () => { await browser?.close(); });
-
+const newPage = managerTestPages();
 async function grid() {
-    const page = await browser.newPage();
+    const page = await newPage();
+    await loadEditorPage(page);
+    if (process.env.SEAMLESS_TYPE_GRID_SOURCE) await page.route('**/interaction.js', route => route.fulfill({path: process.env.SEAMLESS_TYPE_GRID_SOURCE, contentType: 'text/javascript'}));
     const type = (id, value) => `<div class="型入力" data-候補表示="false"><input id="${id}" role="combobox" aria-expanded="false" value="${value}"><button class="型候補ボタン" type="button" tabindex="-1">Types</button></div>`;
     await page.setContent(`<table id="grid"><thead><tr><th>Name</th><th>Type</th></tr></thead><tbody><tr><td><input id="n0" value="Id"></td><td>${type('t0', 'int')}</td></tr><tr><td><input id="n1" value="Name"></td><td>${type('t1', 'string')}</td></tr><tr><td><input id="n2" value="Other"></td><td>${type('t2', '')}</td></tr></tbody></table>${type('standalone', 'int')}`);
-    await page.evaluate(async url => {
-        const module = await import(url);
+    await page.evaluate(async () => {
+        const module = await import('/interaction.js');
         window.calls = []; window.types = [];
         for (const root of document.querySelectorAll('.型入力')) {
             const input = root.querySelector('input');
+            let version = 0;
             const show = value => {
                 root.dataset.候補表示 = String(value); input.setAttribute('aria-expanded', String(value));
                 root.querySelector('[role="listbox"]')?.remove();
-                if (value) root.insertAdjacentHTML('beforeend', '<div role="listbox"><button role="option">int</button><button role="option">string</button></div>');
+                if (value) root.insertAdjacentHTML('beforeend', '<div class="型候補一覧" role="listbox"><button role="option" tabindex="-1" aria-selected="true">int</button><button role="option" tabindex="-1">string</button></div>');
+                if (value) {
+                    const list = root.querySelector('[role="listbox"]');
+                    list.dataset.completionVersion = ++version;
+                    list.dataset.completionValue = input.value;
+                    list.dataset.completionCaret = input.selectionStart;
+                }
             };
             // The Razor bridge owns candidate state. The handlers under test are the real production JS initializers.
             const bridge = { async invokeMethodAsync(method, ...args) {
@@ -40,7 +37,7 @@ async function grid() {
             input.addEventListener('input', () => show(document.activeElement === input));
         }
         window.engine = module.編集グリッドを初期化(document.querySelector('#grid'));
-    }, moduleUrl);
+    });
     return page;
 }
 async function select(page, id, start = 0, end) {
@@ -120,5 +117,86 @@ test('Standalone completion and disposal retain their own keyboard ownership', a
         assert.equal((await active(page)).id, 'standalone'); assert.equal((await keys(page)).length, 1);
         await page.evaluate(() => { window.engine.dispose(); for (const type of window.types) type.dispose(); window.calls = []; });
         await select(page, 't0'); await page.keyboard.press('ArrowDown'); assert.equal((await active(page)).id, 't0'); assert.equal((await keys(page)).length, 0);
+    } finally { await page.close(); }
+});
+
+test('Tab leaves the type field when there is no matching candidate', async () => {
+    const page = await grid();
+    try {
+        await page.locator('#standalone').fill('CustomType');
+        await page.evaluate(() => {
+            document.querySelector('#standalone + button + [role=listbox]').replaceChildren();
+            document.body.insertAdjacentHTML('beforeend', '<input id="next">');
+        });
+        await page.keyboard.press('Tab');
+        assert.equal((await active(page)).id, 'next');
+        assert.equal((await keys(page)).length, 0);
+    } finally { await page.close(); }
+});
+
+test('A stale completion must not replace a type after the caret moves', async () => {
+    const page = await grid();
+    try {
+        await page.locator('#standalone').fill('string');
+        await page.keyboard.press('ArrowLeft');
+        await page.keyboard.press('Enter');
+        assert.equal((await keys(page)).length, 0);
+    } finally { await page.close(); }
+});
+
+test('Tab accepts a matching suggestion and Shift+Tab navigates backwards', async () => {
+    const page = await grid();
+    try {
+        await page.locator('#standalone').fill('in');
+        await page.keyboard.press('Tab');
+        assert.deepEqual((await keys(page)).map(call => call.args[0]), ['Enter']);
+        await page.keyboard.press('Shift+Tab');
+        assert.notEqual((await active(page)).id, 'standalone');
+        assert.equal((await keys(page)).length, 1);
+    } finally { await page.close(); }
+});
+
+test('A delayed replacement cannot reclaim focus or overwrite a field after Tab', async () => {
+    const page = await grid();
+    try {
+        await page.locator('#standalone').fill('in');
+        await page.keyboard.press('ArrowLeft');
+        assert.equal(await page.evaluate(() => window.types.at(-1).replace('in', 0, 2, 'int', 3, 3, 1)), false);
+        await page.keyboard.press('End');
+        await page.locator('#n0').focus();
+        const applied = await page.evaluate(() => window.types.at(-1).replace('in', 0, 2, 'int', 3, 3, 1));
+        assert.equal(applied, false);
+        assert.equal((await active(page)).id, 'n0');
+        assert.equal(await page.locator('#standalone').inputValue(), 'in');
+    } finally { await page.close(); }
+});
+
+test('A delayed replacement cannot commit a previous list with the same text and caret', async () => {
+    const page = await grid();
+    try {
+        const input = page.locator('#standalone');
+        await input.fill('in');
+        const version = await input.evaluate(element => {
+            const list = element.closest('.型入力').querySelector('[role="listbox"]');
+            const previous = Number(list.dataset.completionVersion);
+            list.dataset.completionVersion = previous + 1;
+            list.querySelector('[role="option"]').textContent = 'internal';
+            return previous;
+        });
+        assert.equal(await page.evaluate(old => window.types.at(-1).replace('in', 0, 2, 'int', 3, 3, old), version), false);
+        assert.equal(await input.inputValue(), 'in');
+        assert.deepEqual(await active(page), { id: 'standalone', start: 2, end: 2 });
+        await page.keyboard.press('Enter');
+        assert.equal((await keys(page)).at(-1).args[3], version + 1);
+    } finally { await page.close(); }
+});
+
+test('An unchanged focused field accepts the selected type and caret', async () => {
+    const page = await grid();
+    try {
+        await page.locator('#standalone').fill('in');
+        assert.equal(await page.evaluate(() => window.types.at(-1).replace('in', 0, 2, 'int', 3, 3, 1)), true);
+        assert.equal(await page.locator('#standalone').inputValue(), 'int');
+        assert.deepEqual(await active(page), { id: 'standalone', start: 3, end: 3 });
     } finally { await page.close(); }
 });

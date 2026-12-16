@@ -5,6 +5,63 @@ using モデル=Seamless.Management.Components.文書状態;
 namespace Management.Tests;
 
 public sealed class 文書状態{
+    private sealed class 生成確認:Seamless.Management.Components.I生成ソース取得{
+        internal readonly List<(SourceSnapshot 入力,CancellationToken 取消,TaskCompletionSource<GeneratedSourceFile[]> 応答)> 要求=[];
+        public Task<GeneratedSourceFile[]> 取得Async(SourceSnapshot ソース,CancellationToken 取消){
+            var 応答=new TaskCompletionSource<GeneratedSourceFile[]>(TaskCreationOptions.RunContinuationsAsynchronously);
+            this.要求.Add((ソース,取消,応答));
+            return 応答.Task;
+        }
+    }
+    [Fact]public async Task 生成中の配列変更は旧入力を保ったまま新しい要求に切り替える(){
+        var 定義=設計器.EmptyManagedDatabase("db","Sample");
+        var 状態=new モデル(new("db","Sample","db",1,"",false),new(定義,1,"owner",DateTimeOffset.UtcNow),null);
+        var 取得=new 生成確認();
+        var 初回=状態.生成ソースを用意Async(取得,default);
+        Assert.Same(初回,状態.生成ソースを用意Async(取得,default));
+        var 元=Assert.Single(取得.要求);
+        var ファイル=状態.定義.Source.Files[0];
+        状態.定義.Source.Files[0]=ファイル with{Text=ファイル.Text+"\n// next"};
+        var 次=状態.生成ソースを用意Async(取得,default);
+        Assert.Equal(ファイル,元.入力.Files[0]);
+        Assert.True(元.取消.IsCancellationRequested);
+        Assert.Equal(2,取得.要求.Count);
+        取得.要求[1].応答.SetResult([new("Generated","A.g.cs","new")]);
+        元.応答.SetResult([new("Generated","A.g.cs","old")]);
+        Assert.Equal("new",Assert.Single(await 次).Text);
+        Assert.Same(次,状態.生成ソースを用意Async(取得,default));
+        状態.生成ソースを解放();
+    }
+
+    [Theory][InlineData(false)][InlineData(true)]
+    public void 同じ配列の編集を構造に反映し公開版は変えない(bool 再公開){
+        var 定義=設計器.EmptyManagedDatabase("db","Sample");
+        var 状態=new モデル(new("db","Sample","db",1,"",false),new(定義,1,"owner",DateTimeOffset.UtcNow),null);
+        if(再公開){状態.公開完了(2);}
+        Assert.Same(状態.公開オブジェクト一覧,状態.オブジェクト);
+        var 追加=設計器.Apply(状態.定義,new("Items","",[new("Id","int",true)],[]));
+        状態.定義.Source.Files[0]=追加.Source.Files[0];
+        Assert.Contains(状態.オブジェクト,item=>item.Name=="Items");
+        Assert.DoesNotContain(状態.公開オブジェクト一覧,item=>item.Name=="Items");
+        Assert.Equal(定義.Source.Files[0],状態.比較元ソース()!.Files[0]);
+    }
+
+    [Fact]public void 同じDBの改名前後で主ファイルを比較し保存先は変更しない(){
+        var local=設計器.EmptyManagedDatabase("db","LocalDb");
+        var saved=設計器.EmptyManagedDatabase("db","OtherDb");
+        var state=new モデル(new("db:db","LocalDb","db",0,"",false),null,new(local,"owner",1,0,DateTimeOffset.UtcNow));
+        state.競合した下書き=new(saved,"owner",2,0,DateTimeOffset.UtcNow);
+        var original=Assert.Single(saved.Source.Files);
+        var baseline=state.比較元ソース()!;
+        Assert.Equal(new SourceFile("LocalDb.cs",original.Text),Assert.Single(baseline.Files));
+        Assert.Same(baseline,state.比較元ソース());
+        state.下書き定義を変更(設計器.EmptyManagedDatabase("db","RenamedDb"));
+        Assert.Equal(new SourceFile("RenamedDb.cs",original.Text),Assert.Single(state.比較元ソース()!.Files));
+        Assert.Equal("OtherDb.cs",Assert.Single(saved.Source.Files).Path);
+        state.下書き定義を変更(local with{Source=local.Source with{Files=[..local.Source.Files,new("OtherDb.cs","// extra")]}});
+        Assert.Equal("OtherDb.cs",Assert.Single(state.比較元ソース()!.Files).Path);
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]

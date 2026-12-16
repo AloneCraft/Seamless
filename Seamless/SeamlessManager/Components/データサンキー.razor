@@ -12,7 +12,7 @@
             <label>@表示文言.取得("量の単位")<select aria-label="@表示文言.取得("量の単位")" @bind="単位" @bind:after="再配置"><option value="Rows">@表示文言.取得("行数")</option><option value="Bytes">@表示文言.取得("バイト数")</option></select></label>
             <label>@表示文言.取得("数量の出所")<select aria-label="@表示文言.取得("数量の出所")" @bind="表示量" @bind:after="再配置"><option value="Observed">@表示文言.取得("実測値")</option><option value="Estimated">@表示文言.取得("推定値")</option><option value="Compare">@表示文言.取得("推定と実測を比較")</option></select></label>
             <label>@表示文言.取得("帯幅の尺度")<select aria-label="@表示文言.取得("帯幅の尺度")" @bind="尺度" @bind:after="再配置"><option value="Linear">@表示文言.取得("線形")</option><option value="Log1p">@表示文言.取得("対数 log(1+x)")</option></select></label>
-            <label>@表示文言.取得("ノードを検索")<input value="@検索" @oninput="検索入力時Async" aria-label="@表示文言.取得("ノードを検索")"/></label>
+            <label>@表示文言.取得("ノードを検索")<input @bind:get="検索" @bind:set="検索変更時.InvokeAsync" @bind:event="oninput" aria-label="@表示文言.取得("ノードを検索")"/></label>
             <button type="button" class="控えめボタン" data-ui-sound="change" @onclick="()=>全体か=!全体か">@倍率名</button>
         </div>
         @if(尺度=="Log1p"){<p role="status">@表示文言.取得("対数尺度を適用しています。数値の比と帯幅の比は一致しません。")</p>}
@@ -83,7 +83,6 @@
         }
         catch(InvalidDataException 例外){this.エラー=例外.Message;}
     }
-    private Task 検索入力時Async(ChangeEventArgs 引数)=>this.検索変更時.InvokeAsync(引数.Value?.ToString()??"");
     private bool 一致か(ExecutionPlanNode node)=>string.IsNullOrWhiteSpace(this.検索)||node.Id.Contains(this.検索,StringComparison.OrdinalIgnoreCase)||node.Label.Contains(this.検索,StringComparison.OrdinalIgnoreCase);
     private FlowQuantity ポート量(string id,string basis){
         if(!this.ポート数量.TryGetValue(id,out var value)){return FlowQuantity.Unknown();}

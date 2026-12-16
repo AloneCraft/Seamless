@@ -1,19 +1,8 @@
-import test, { before, after } from 'node:test';
+import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createRequire } from 'node:module';
-import { readFile } from 'node:fs/promises';
+import { loadEditorPage, managerTestPages } from './ManagerEditorAssets.mjs';
 
-const entry = process.env.SEAMLESS_TEST_PLAYWRIGHT_ENTRY;
-const executablePath = process.env.SEAMLESS_TEST_CHROME_EXECUTABLE;
-if (!entry || !executablePath) throw new Error('Explicit owned Playwright and Chrome paths are required.');
-const { chromium } = createRequire(entry)(entry);
-let scriptPath = new URL('../Seamless.Management.Components/wwwroot/interaction.js', import.meta.url);
-if (process.env.SEAMLESS_TREE_SOURCE) scriptPath = process.env.SEAMLESS_TREE_SOURCE;
-const source = await readFile(scriptPath, 'utf8');
-const moduleUrl = 'data:text/javascript;base64,' + Buffer.from(source).toString('base64');
-let browser;
-before(async () => { browser = await chromium.launch({ executablePath, headless: true, args: ['--no-first-run', '--no-default-browser-check', '--disable-extensions'] }); });
-after(async () => { await browser?.close(); });
+const newPage = managerTestPages();
 function row(id, expanded = null) {
     let caret = '';
     if (expanded !== null) caret = `<button class="枝の開閉" aria-expanded="${expanded}">Toggle</button>`;
@@ -22,10 +11,12 @@ function row(id, expanded = null) {
     return `<div class="対象行" id="${id}" data-対象-id="${identity}" tabindex="0" role="group"><span><button data-メニュー起点="${identity}" id="menu-${id}">Menu</button></span><div class="対象内容">${caret}<span>${id}</span></div></div>`;
 }
 async function fixture() {
-    const page = await browser.newPage();
+    const page = await newPage();
+    await loadEditorPage(page);
+    if (process.env.SEAMLESS_TREE_SOURCE) await page.route('**/interaction.js', route => route.fulfill({path: process.env.SEAMLESS_TREE_SOURCE, contentType: 'text/javascript'}));
     await page.setContent(`<div id="root">${row('databases')}<div class="DB一覧">${row('db1', true)}<div data-tree-children>${row('group', true)}<div data-tree-children>${row('table', true)}<div data-tree-children><section><button class="ツリー列行" id="column">Column</button><button class="ツリー列行" id="disabled-column" disabled>Disabled</button></section></div>${row('view')}</div><div>${row('schema', false)}<div data-tree-children hidden>${row('hidden-table')}</div></div></div>${row('db2', false)}<div data-tree-children hidden>${row('hidden-group')}</div></div><input id="outside"><div class="対象行" id="tab" data-対象-id="tab:one" tabindex="0">Tab</div></div>`);
-    await page.evaluate(async url => {
-        const module = await import(url); window.calls = []; window.selections = []; window.expansions = []; window.bubbled = [];
+    await page.evaluate(async () => {
+        const module = await import('/interaction.js'); window.calls = []; window.selections = []; window.expansions = []; window.bubbled = [];
         window.rootEngine = module.初期化(document.querySelector('#root'), { async invokeMethodAsync(method) { window.calls.push(method); } });
         for (const row of document.querySelectorAll('.対象行')) {
             row.addEventListener('click', () => window.selections.push(row.id));
@@ -39,7 +30,7 @@ async function fixture() {
                 menu.querySelector('button').addEventListener('click', () => { if (window.focusNewInput) document.querySelector('#outside').focus(); menu.remove(); window.menu.dispose(); });
             });
         }
-    }, moduleUrl);
+    });
     return page;
 }
 async function focused(page, id) { assert.equal(await page.evaluate(() => document.activeElement.id), id); }
@@ -115,5 +106,22 @@ test('inline input, combobox and IME key events do not navigate, select or open 
         });
         assert.deepEqual(prevented, [false, false, false, false]); await focused(page, 'table');
         assert.deepEqual(await page.evaluate(() => window.calls), []); assert.deepEqual(await page.evaluate(() => window.selections), []);
+    } finally { await page.close(); }
+});
+
+test('矢印移動は削除予定の列とオブジェクトを飛ばし、次の操作可能な行へ進む', async () => {
+    const page = await fixture();
+    try {
+        await page.evaluate(() => {
+            document.querySelector('#column').insertAdjacentHTML('afterend',
+                '<div class="下書き削除行"><div class="ツリー列行">旧列</div><button>復元</button></div>');
+            document.querySelector('#view').insertAdjacentHTML('beforebegin',
+                '<div class="対象行 下書き削除行"><del>旧ビュー</del><button>復元</button></div>');
+        });
+        await page.locator('#column').focus();
+        await page.keyboard.press('ArrowDown');
+        await focused(page, 'view');
+        await page.keyboard.press('ArrowUp');
+        await focused(page, 'column');
     } finally { await page.close(); }
 });

@@ -10,8 +10,8 @@ public sealed record ServerDraftMerge(ServerDraftBackup Snapshot,Definition Loca
             throw new ManagementException("Conflict","すべての比較項目の内容を確定してください。");
         }
         var header=this.Header;
-        var files=this.Local.Source.Files.Concat(this.Remote.Definition.Source.Files)
-            .DistinctBy(file=>file.Path,StringComparer.OrdinalIgnoreCase).ToDictionary(file=>file.Path,StringComparer.OrdinalIgnoreCase);
+        var files=SourceWorkspace.AlignFiles(this.Local.Source,this.Remote.Definition.Source)
+            .ToDictionary(row=>row.Path,row=>new SourceFile(row.Path,row.First??row.Second!),StringComparer.Ordinal);
         foreach(var item in this.Comparison.Files){
             var text=choices[item.Path];
             if(item.IsMetadata){
@@ -146,11 +146,8 @@ public sealed partial class SourceWorkspace{
             var right=Json(remoteHeader);
             items.Add(new("定義の属性・移行設定",ancestorHeader is null?null:Json(ancestorHeader),left,right,left,right){IsMetadata=true});
         }
-        foreach(var path in local.Source.Files.Concat(remoteDefinition.Source.Files).Select(file=>file.Path).Distinct(StringComparer.OrdinalIgnoreCase)){
-            var left=Text(local,path);
-            var right=Text(remoteDefinition,path);
+        foreach(var (path,left,right,baseline) in AlignFiles(local.Source,remoteDefinition.Source,ancestor?.Source)){
             if(left==right){continue;}
-            var baseline=Text(ancestor,path);
             if(ancestor is null){items.Add(new(path,null,left,right,left,right));continue;}
             try{
                 var merged=MergeFile(path,baseline,left,right);
@@ -161,7 +158,6 @@ public sealed partial class SourceWorkspace{
 
         static Definition Header(Definition value)=>value with{Source=value.Source with{Files=[],Revision=""}};
         static string Json(Definition value)=>JsonSerializer.Serialize(value,new JsonSerializerOptions(ManagementJson.Options){WriteIndented=true});
-        static string? Text(Definition? value,string path)=>value?.Source.Files.SingleOrDefault(file=>string.Equals(file.Path,path,StringComparison.OrdinalIgnoreCase))?.Text;
     }
 
     public string PrepareServerDraftMerge(ServerDraftMerge plan,Definition candidate){
@@ -201,9 +197,10 @@ public sealed partial class SourceWorkspace{
         foreach(var file in source.Files){
             var full=this.FilePath(file.Path);
             if(paths.TryGetValue(full,out var tracked)&&tracked==file.Path){continue;}
-            if(paths.ContainsKey(full)||File.Exists(full)||Directory.Exists(full)){
+            if(paths.ContainsKey(full)){
                 throw new ManagementException("Conflict","取り込み先に同じファイルまたは管理対象外の項目があります。 "+file.Path);
             }
+            CheckNewDestination(full);
             paths.Add(full,file.Path);
         }
         return disk;

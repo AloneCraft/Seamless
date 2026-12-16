@@ -1,5 +1,4 @@
 using System.Security.Cryptography;
-using System.Text;
 using System.Text.Json;
 
 namespace Seamless.Management;
@@ -11,7 +10,7 @@ public sealed record SourceReference(string Name,string Sha256);
 /// <summary>ファイル/システムDBに依存しない、版を固定した解析入力。参照名はサーバーの許可済み参照へ解決する。</summary>
 public sealed record SourceSnapshot(string Revision,SourceFile[] Files,SourceReference[] References,string TargetFramework="net10.0",string LanguageVersion="14",string[]? Defines=null){
     public SourceSnapshot Freeze()=>this with{Files=this.Files.ToArray(),References=this.References.ToArray(),Defines=this.Defines?.ToArray()};
-    public string Hash()=>Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(JsonSerializer.Serialize(this,ManagementJson.Options))));
+    public string Hash()=>ManagementJson.Hash(this);
 }
 [Flags]public enum ManagementPermission{None=0,View=1,Execute=2,Edit=4,Validate=8,Apply=16,Manage=32,ReadRows=64,WriteRows=128,All=255}
 public enum DefinitionKind{Database,Query}
@@ -26,7 +25,7 @@ public sealed record Definition(string Id,string Database,DefinitionKind Kind,st
     [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
     internal bool IsSqlImport{get;init;}
     public Definition Freeze()=>this with{Source=this.Source.Freeze(),Migration=this.Migration?.Freeze()};
-    public string Hash()=>Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(this,ManagementJson.Options)));
+    public string Hash()=>ManagementJson.Hash(this);
 }
 public sealed record DefinitionVersion(Definition Definition,long Version,string Owner,DateTimeOffset CreatedAt,string ArtifactHash="",string StoragePath=""){
     [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
@@ -74,11 +73,21 @@ public sealed record Draft(Definition Definition,string Owner,long Revision,long
     public DatabaseDraftChange? DatabaseChange{get;init;}
     [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public QueryDraftRename[]? QueryRenames{get;init;}
+    /// <summary>破棄を確認した未公開 DB の内容と版を照合するキーを返す。</summary>
+    public DraftKey DiscardKey()=>new(this.Definition.Id,this.Revision){ExpectedDraft=DraftContent.From(this)};
+}
+internal sealed record DraftContent(string DefinitionHash,DatabaseDraftChange? DatabaseChange,QueryDraftRename[] QueryRenames){
+    internal static DraftContent From(Draft draft)=>new(draft.Definition.Hash(),draft.DatabaseChange,draft.QueryRenames??[]);
+    internal bool Matches(Draft draft)=>this.DatabaseChange==draft.DatabaseChange&&this.QueryRenames is not null&&
+        this.QueryRenames.SequenceEqual(draft.QueryRenames??[])&&this.DefinitionHash==draft.Definition.Hash();
 }
 public sealed record DraftLookup(Draft? Draft);
 public sealed record DraftSummary(DefinitionHeader Definition,long Revision,long BaseVersion,DateTimeOffset SavedAt);
 public sealed record SaveDraftRequest(Definition Definition,long ExpectedRevision,long BaseVersion,
     [property:System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]long? ExpectedPublishedVersion=null){
+    [System.Text.Json.Serialization.JsonInclude]
+    [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    internal DraftContent? ExpectedDraft{get;init;}
     [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public Guid? SnapshotId{get;init;}
     [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
@@ -89,6 +98,9 @@ public sealed record SaveDraftRequest(Definition Definition,long ExpectedRevisio
     public QueryDraftRename[]? QueryRenames{get;init;}
 }
 public sealed record DraftKey(string Id,long Revision){
+    [System.Text.Json.Serialization.JsonInclude]
+    [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    internal DraftContent? ExpectedDraft{get;init;}
     [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public string? BundleHash{get;init;}
     [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
@@ -201,6 +213,28 @@ public sealed record RpcRequest(Guid Id,string Operation,string? Token,string Da
 public sealed record RpcResponse(Guid Id,string Kind,JsonElement Payload,string? ErrorCode=null,string? Error=null);
 public sealed class ManagementException(string code,string message):Exception(message){public string Code{get;}=code;}
 public static class ManagementJson{
+    // 保管済みの識別値と同じ UTF-8 JSON を使い、本文全体の文字列や返却用バイト配列を作らない。
+    internal static string Hash<T>(T value,JsonSerializerOptions? options=null){
+        using var hash=IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+        using var destination=new HashDestination(hash);
+        JsonSerializer.Serialize(destination,value,options??Options);
+        Span<byte> digest=stackalloc byte[SHA256.HashSizeInBytes];
+        hash.GetHashAndReset(digest);
+        return Convert.ToHexString(digest);
+    }
+    private sealed class HashDestination(IncrementalHash hash):Stream{
+        public override void Write(byte[] buffer,int offset,int count)=>hash.AppendData(buffer,offset,count);
+        public override void Write(ReadOnlySpan<byte> buffer)=>hash.AppendData(buffer);
+        public override void Flush(){}
+        public override bool CanWrite=>true;
+        public override bool CanRead=>false;
+        public override bool CanSeek=>false;
+        public override long Length=>throw new NotSupportedException();
+        public override long Position{get=>throw new NotSupportedException();set=>throw new NotSupportedException();}
+        public override int Read(byte[] buffer,int offset,int count)=>throw new NotSupportedException();
+        public override long Seek(long offset,SeekOrigin origin)=>throw new NotSupportedException();
+        public override void SetLength(long value)=>throw new NotSupportedException();
+    }
     public static JsonSerializerOptions Options{get;}=new(JsonSerializerDefaults.Web){PropertyNameCaseInsensitive=true,MaxDepth=128};
     public static JsonElement Element<T>(T value)=>JsonSerializer.SerializeToElement(value,Options);
     public static T Read<T>(JsonElement value)=>value.Deserialize<T>(Options)??throw new ManagementException("InvalidRequest","要求の内容がありません。");

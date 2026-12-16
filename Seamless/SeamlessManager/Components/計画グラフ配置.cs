@@ -48,18 +48,15 @@ internal sealed class 計画グラフ配置{
         return id;
     }
 
-    internal static ExecutionPlanDocument 生成構造を追加(ExecutionPlanDocument 計画,統合実行計画 統合,bool 計測コードか){
+    private static ExecutionPlanDocument 生成構造を追加(ExecutionPlanDocument 計画,統合実行計画 統合,GeneratedExecutionCode?[] 検証済み){
         var ノード=計画.Nodes.ToList();
         var 接続=計画.Edges.ToHashSet();
         var 元ID=計画.Nodes.Select(項目=>項目.Id).ToHashSet(StringComparer.Ordinal);
         for(var 番号=0;番号<統合.元計画.Length;番号++){
             var 元=統合.元計画[番号];
-            var 生成=計測コードか?元.ProfiledGeneratedCode:元.GeneratedCode;
-            if(生成?.BodyText is null||生成.Blocks.Length==0){continue;}
-            try{GeneratedExecutionCodeValidator.Validate(生成);}
-            catch(InvalidDataException){continue;}
+            if(検証済み[番号] is not{Blocks.Length:>0} 生成){continue;}
             var ブロックID=生成.Blocks.ToDictionary(項目=>項目.Id,項目=>生成ブロックID(計画,番号,項目.Id));
-            foreach(var ブロック in 生成.Blocks){
+            foreach(var ブロック in 生成.Blocks.OrderBy(値=>値.Id)){
                 var ID=ブロックID[ブロック.Id];
                 var 範囲=生成操作範囲(ブロック);
                 var ラベル=$"B{ブロック.Id} · {ブロック.ConditionKind}";
@@ -81,8 +78,8 @@ internal sealed class 計画グラフ配置{
         return ノード.Count==計画.Nodes.Length?計画:計画 with{Nodes=ノード.ToArray(),Edges=接続.ToArray()};
     }
 
-    internal static ExecutionPlanDocument 三段階(ExecutionPlanDocument 計画,統合実行計画? 統合,ExecutionPlanDocument? rel,bool 計測コードか){
-        var 投影=統合 is null?計画:生成構造を追加(計画,統合,計測コードか);
+    internal static ExecutionPlanDocument 三段階(ExecutionPlanDocument 計画,統合実行計画? 統合,ExecutionPlanDocument? rel,GeneratedExecutionCode?[] 検証済み){
+        var 投影=統合 is null?計画:生成構造を追加(計画,統合,検証済み);
         return rel is null?投影:投影 with{
             Nodes=[..rel.Nodes,..投影.Nodes.Select(項目=>項目.Layer=="Original"?項目 with{Layer="OriginalExpression"}:項目)],
             Edges=[..rel.Edges,..投影.Edges]
@@ -90,11 +87,16 @@ internal sealed class 計画グラフ配置{
     }
 
     internal static (int 開始,int 長さ) 生成操作範囲(GeneratedBasicBlock ブロック){
-        var 操作=ブロック.BranchValue is{} 分岐?ブロック.Operations.Append(分岐):ブロック.Operations;
-        var 範囲=操作.Where(項目=>項目.Length>0).ToArray();
-        if(範囲.Length==0){return (0,0);}
-        var 開始=範囲.Min(項目=>項目.Start);
-        return (開始,範囲.Max(項目=>項目.Start+項目.Length)-開始);
+        var 開始=int.MaxValue;var 終了=0;
+        foreach(var 操作 in ブロック.Operations){含める(操作);}
+        if(ブロック.BranchValue is{} 分岐){含める(分岐);}
+        return 終了>開始?(開始,終了-開始):(0,0);
+
+        void 含める(GeneratedOperation 操作){
+            if(操作.Length<=0){return;}
+            開始=Math.Min(開始,操作.Start);
+            終了=Math.Max(終了,操作.Start+操作.Length);
+        }
     }
 
     internal static 計画グラフ配置 作成(ExecutionPlanDocument 計画,計画表示層 表示層,bool 三段階か=false){
@@ -124,8 +126,11 @@ internal sealed class 計画グラフ配置{
                 }
                 continue;
             }
-            var 識別子=一覧.Select(ノード=>ノード.Id).ToHashSet(StringComparer.Ordinal);
-            var 層接続=記録接続.Where(接続=>接続.Kind!="SourceMapping"&&識別子.Contains(接続.From)&&識別子.Contains(接続.To)).ToArray();
+            // 生成コードではブロック番号順に並んでいる。戻り辺・自己辺は配置の依存関係にせず、描画時には残す。
+            var 順序=new Dictionary<string,int>(一覧.Length,StringComparer.Ordinal);
+            for(var i=0;i<一覧.Length;i++){順序.Add(一覧[i].Id,i);}
+            var 層接続=記録接続.Where(接続=>接続.Kind!="SourceMapping"&&順序.TryGetValue(接続.From,out var 元)&&順序.TryGetValue(接続.To,out var 先)
+                &&(層!=計画表示層.生成コード||接続.Kind!="GeneratedControlFlow"||元<先));
             var 入力一覧=層接続.GroupBy(接続=>接続.To).ToDictionary(組=>組.Key,組=>組.Select(接続=>接続.From).Distinct(StringComparer.Ordinal).ToArray(),StringComparer.Ordinal);
             var 残入力=一覧.ToDictionary(ノード=>ノード.Id,ノード=>入力一覧.GetValueOrDefault(ノード.Id)?.Length??0,StringComparer.Ordinal);
             var 後続=一覧.ToDictionary(ノード=>ノード.Id,_=>new List<string>(),StringComparer.Ordinal);

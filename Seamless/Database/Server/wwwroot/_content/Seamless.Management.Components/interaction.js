@@ -1,4 +1,4 @@
-import {入力欄の対,入力欄に適用,行全体の選択,描画値の判定} from './editor-input.js';
+import {入力の変換を監視,入力欄の対,入力欄に適用,改行数,行選択を開始,描画値の判定} from './editor-input.js';
 import {色付け} from './csharp-highlight.js';
 import {コードの高さを確保, コード入力操作を初期化, コード位置をスクロール, コード欄を表示, コードのホイール操作, コードシンボルを強調} from './code-operations.js';
 import {診断を結ぶ, 診断位置} from './code-diagnostics.js';
@@ -59,10 +59,11 @@ export function IME入力を保護(根) {
     };
     根.addEventListener('compositionstart', 変換開始, true);
     根.addEventListener('compositionend', 変換終了, true);
+    根.addEventListener('focusout', 変換終了, true);
     根.addEventListener('keydown', キー, true);
     return {
         変換中か,
-        dispose() { 変換対象 = null; 根.removeEventListener('compositionstart', 変換開始, true); 根.removeEventListener('compositionend', 変換終了, true); 根.removeEventListener('keydown', キー, true); }
+        dispose() { 変換対象 = null; 根.removeEventListener('compositionstart', 変換開始, true); 根.removeEventListener('compositionend', 変換終了, true); 根.removeEventListener('focusout', 変換終了, true); 根.removeEventListener('keydown', キー, true); }
     };
 }
 
@@ -133,6 +134,17 @@ export function メニュー内へフォーカス(要素) {
     if (!要素.contains(document.activeElement)) 要素.querySelector('[role="menuitem"]:not(:disabled)')?.focus();
 }
 
+function 現在の型候補一覧(入力) {
+    const 一覧 = 入力.closest('.型入力')?.querySelector('.型候補一覧');
+    return 一覧 && 一覧.dataset.completionValue === 入力.value &&
+        Number(一覧.dataset.completionCaret) === 入力.selectionStart ? 一覧 : null;
+}
+function 確定する型候補一覧(引数) {
+    if (引数.shiftKey || 引数.ctrlKey || 引数.metaKey || 引数.altKey) return null;
+    const 一覧 = 現在の型候補一覧(引数.target);
+    return 一覧?.querySelector('[role="option"][aria-selected="true"]') ? 一覧 : null;
+}
+
 export function 型入力を初期化(根, 参照) {
     const 入力 = 根.querySelector('input');
     const IME = IME入力を保護(根);
@@ -143,10 +155,9 @@ export function 型入力を初期化(根, 参照) {
     const 自動候補 = () => { delete 根.dataset.候補操作; };
     const 確定文字 = 引数 => {
         if (IME.変換中か(引数) || !引数.cancelable || 引数.inputType !== 'insertText' || 引数.data !== '.') return;
-        const 一覧 = 根.querySelector('.型候補一覧');
+        const 一覧 = 現在の型候補一覧(入力);
         const 位置 = 入力.selectionStart;
-        if (!一覧 || 一覧.dataset.completionValue !== 入力.value || Number(一覧.dataset.completionCaret) !== 位置
-            || 入力.selectionEnd !== 位置) return;
+        if (!一覧 || 入力.selectionEnd !== 位置) return;
         const 候補 = 一覧.querySelector('[aria-selected="true"][data-completion-dot]');
         if (!候補) return;
         const 開始 = Number(候補.dataset.completionStart);
@@ -161,12 +172,12 @@ export function 型入力を初期化(根, 参照) {
     const キー = 引数 => {
         if (IME.変換中か(引数)) return;
         const 補完要求か = 引数.key === ' ' && (引数.ctrlKey || 引数.metaKey);
-        const 確定か = (引数.key === 'Enter' || 引数.key === 'Tab') && 根.dataset.候補表示 === 'true';
-        if (引数.key === 'ArrowDown' || 引数.key === 'ArrowUp' || 確定か || 補完要求か) {
+        const 確定一覧 = (引数.key === 'Enter' || 引数.key === 'Tab') && 引数.target === 入力 ? 確定する型候補一覧(引数) : null;
+        if (引数.key === 'ArrowDown' || 引数.key === 'ArrowUp' || 確定一覧 || 補完要求か) {
             if (引数.altKey || 補完要求か) 明示候補();
             引数.preventDefault(); 引数.stopPropagation();
-            let キー = 引数.key; if (確定か) キー = 'Enter';
-            参照.invokeMethodAsync('キー入力Async', キー, 引数.altKey || 補完要求か, 入力.selectionStart ?? 入力.value.length);
+            参照.invokeMethodAsync('キー入力Async', 確定一覧 ? 'Enter' : 引数.key, 引数.altKey || 補完要求か,
+                入力.selectionStart ?? 入力.value.length, 確定一覧 ? Number(確定一覧.dataset.completionVersion) : 0);
         }
     };
     const フォーカス変更 = () => queueMicrotask(() => { if (!根.contains(document.activeElement)) { delete 根.dataset.候補操作; 参照.invokeMethodAsync('閉じるAsync'); } });
@@ -177,12 +188,13 @@ export function 型入力を初期化(根, 参照) {
     return {
         caret() { return 入力.selectionStart ?? 入力.value.length; },
         inputState() { return { caret: 入力.selectionStart ?? 入力.value.length, focused: document.activeElement === 入力 }; },
-        replace(元,開始,終了,挿入,アンカー,ヘッド) {
-            if (入力.value!==元) return false;
+        replace(元,開始,終了,挿入,アンカー,ヘッド,一覧版) {
+            // キー操作からサーバーの応答までに別の欄や別の型引数へ移動していることがある。
+            const 一覧 = 現在の型候補一覧(入力);
+            if (!根.contains(document.activeElement) || 入力.value !== 元 || !一覧 || Number(一覧.dataset.completionVersion) !== 一覧版) return false;
             入力.focus();
             return 対入力.適用({開始,終了,挿入,アンカー,ヘッド},null,false);
         },
-        select(開始, 長さ) { 入力.focus(); 入力.setSelectionRange(開始, 開始 + 長さ); },
         dispose() { 対入力.dispose(); IME.dispose(); 表示監視.disconnect(); delete 根.dataset.候補操作; 根.removeEventListener('keydown', キー); 根.removeEventListener('focusout', フォーカス変更); 根.removeEventListener('click', 候補ボタン, true); 入力.removeEventListener('input', 自動候補); 入力.removeEventListener('beforeinput', 確定文字); }
     };
 }
@@ -191,98 +203,142 @@ export function 型候補を表示(一覧) {
     一覧.querySelector('[aria-selected="true"]')?.scrollIntoView({ block: 'nearest' });
 }
 
-function 貼付行を読む(本文) {
+const 元の改行 = { R: '\r', L: '\n', B: '\r\n' };
+
+function 貼付行を読む(本文, 行情報) {
     const 行一覧 = [];
-    let 行 = [], 値 = '', 引用中 = false;
-    for (let 位置 = 0; 位置 < 本文.length; 位置++) {
-        const 文字 = 本文[位置];
-        if (引用中) {
-            if (文字 !== '"') 値 += 文字;
-            else if (本文[位置 + 1] === '"') { 値 += '"'; 位置++; }
-            else 引用中 = false;
-        } else if (文字 === '"' && !値 && (位置 === 0 || /[\t\r\n]/.test(本文[位置 - 1]))) 引用中 = true;
-        else if (文字 === '\t') { 行.push(値); 値 = ''; }
-        else if (文字 === '\r' || 文字 === '\n') {
-            行.push(値); 行一覧.push(行); 行 = []; 値 = '';
-            if (文字 === '\r' && 本文[位置 + 1] === '\n') 位置++;
-            if (位置 === 本文.length - 1) return 行一覧;
-        } else 値 += 文字;
+    let 行 = [], 位置 = 0, 情報位置 = 0;
+    for (;;) {
+        if (本文[位置] === '"') {
+            let 開始 = ++位置, 値 = '';
+            for (;;) {
+                if (位置 === 本文.length) return null;
+                const 文字 = 本文[位置++];
+                if (文字 === '"') {
+                    値 += 本文.slice(開始, 位置 - 1);
+                    if (本文[位置] !== '"') break;
+                    // 重ねた引用符の後半だけを次の区間に残す。
+                    開始 = 位置++;
+                } else if (行情報 && (文字 === '\r' || 文字 === '\n')) {
+                    const 改行位置 = 位置 - 1;
+                    if (文字 === '\r' && 本文[位置] === '\n') 位置++;
+                    const 元 = 元の改行[行情報[情報位置++]];
+                    if (元 && (元[0] !== 文字 || 元.length !== 位置 - 改行位置)) {
+                        値 += 本文.slice(開始, 改行位置) + 元;
+                        開始 = 位置;
+                    }
+                }
+            }
+            行.push(値 === '' && 行情報[情報位置++] === 'N' ? null : 値);
+        } else {
+            const 開始 = 位置;
+            while (位置 < 本文.length && 本文[位置] !== '\t' && 本文[位置] !== '\r' && 本文[位置] !== '\n') 位置++;
+            行.push(本文.slice(開始, 位置));
+        }
+        if (本文[位置] === '\t') { 位置++; continue; }
+        行一覧.push(行);
+        if (位置 === 本文.length) return 行一覧;
+        if (本文[位置] !== '\r' && 本文[位置] !== '\n') return null;
+        if (本文[位置++] === '\r' && 本文[位置] === '\n') 位置++;
+        if (位置 === 本文.length) return 行一覧;
+        行 = [];
     }
-    行.push(値); 行一覧.push(行);
-    return 行一覧;
+}
+
+function セル文字列(入力) {
+    // textarea の value は CR と CRLF を LF に統一する。編集の応答待ちには現在の入力を優先する。
+    const 元 = 入力.dataset.gridCr;
+    const 値 = 入力.value;
+    return 元 && 元.replace(/\r\n?/g, '\n') === 値 ? 元 : 値;
+}
+
+function セルの元表現を同期(入力, 復元値) {
+    // 通常入力は必ず文字列で、textarea の改行は LF。取消時だけ元の NULL や CR が必要になる。
+    入力.toggleAttribute('data-grid-null', 復元値 === null);
+    if (復元値?.includes('\r')) 入力.dataset.gridCr = 復元値;
+    else 入力.removeAttribute('data-grid-cr');
 }
 
 function 行クリップボードを初期化(根, 行貼付先, セル編集, 編集セルか) {
     const 終了 = new AbortController();
     const 設定 = { signal: 終了.signal };
     const 選択子 = '[data-grid-row-select]';
-    const ボタン一覧 = () => [...根.querySelectorAll(選択子)];
+    const 行形式 = 'application/x-seamless-grid-rows';
+    const 選択済み = () => 根.querySelectorAll('[data-grid-row-select][aria-pressed="true"]');
     let 基準 = null;
     let 押下 = null, スクロール予約 = 0;
-    const 操作対象 = 'button:not([data-grid-row-select]),a,.セル競合';
+    const 操作対象 = 'button:not([data-grid-row-select]),a,.セル競合,[data-grid-accessory]';
     const 行ボタン = 要素 => {
         const 行 = 要素?.closest('tr');
         return 行?.closest('table') === 根 ? 行.querySelector(選択子) : null;
     };
     const 選択を設定 = (ボタン, 選択か) => {
+        if (ボタン.getAttribute('aria-pressed') === String(選択か)) return;
         ボタン.setAttribute('aria-pressed', String(選択か));
         ボタン.closest('tr').setAttribute('aria-selected', String(選択か));
     };
+    const 行番号 = ボタン => ボタン.closest('tr').rowIndex;
+    const 行範囲を設定 = (開始, 末尾, 前 = 開始, 維持) => {
+        // 始点を越えて折り返したときも前回の終点との間だけを更新する。
+        const 上端 = Math.min(開始, 末尾), 下端 = Math.max(開始, 末尾);
+        for (let 番号 = Math.min(前, 末尾); 番号 <= Math.max(前, 末尾); 番号++) {
+            const ボタン = 根.rows[番号].querySelector(選択子);
+            if (ボタン && !維持?.has(ボタン)) 選択を設定(ボタン, 番号 >= 上端 && 番号 <= 下端);
+        }
+    };
     const 行を選ぶ = (ボタン, 範囲か, 追加か) => {
-        const 一覧 = ボタン一覧();
-        const 位置 = 一覧.indexOf(ボタン);
-        const 基準位置 = 一覧.indexOf(基準);
-        if (範囲か && 基準位置 >= 0) {
-            const 開始 = Math.min(位置, 基準位置), 終了 = Math.max(位置, 基準位置);
-            一覧.forEach((項目, 番号) => {
-                if (番号 >= 開始 && 番号 <= 終了) 選択を設定(項目, true);
-                else if (!追加か) 選択を設定(項目, false);
-            });
+        if (!追加か) for (const 項目 of 選択済み()) 選択を設定(項目, false);
+        if (範囲か && 根.contains(基準)) {
+            行範囲を設定(行番号(基準), 行番号(ボタン));
         } else {
-            if (!追加か) 一覧.forEach(項目 => 選択を設定(項目, 項目 === ボタン));
-            else 選択を設定(ボタン, ボタン.getAttribute('aria-pressed') !== 'true');
+            選択を設定(ボタン, !追加か || ボタン.getAttribute('aria-pressed') !== 'true');
             基準 = ボタン;
         }
     };
-    const スクロール先 = (() => {
+    const スクロール先 = () => {
         for (let 要素 = 根.parentElement; 要素; 要素 = 要素.parentElement) {
             if (/auto|scroll/.test(getComputedStyle(要素).overflowY) && 要素.scrollHeight > 要素.clientHeight) return 要素;
         }
         return document.scrollingElement;
-    });
+    };
+    const 表示端 = 要素 => {
+        if (要素 === document.scrollingElement) return {上:0, 下:innerHeight};
+        const 枠 = 要素.getBoundingClientRect();
+        const 上端 = 枠.top + 要素.clientTop;
+        return {上:Math.max(0, 上端), 下:Math.min(innerHeight, 上端 + 要素.clientHeight)};
+    };
     const 範囲を表示 = () => {
-        if (!押下?.ドラッグか) return;
-        const 一覧 = ボタン一覧();
-        const 開始 = 一覧.indexOf(押下.ボタン);
-        if (開始 < 0) return;
-        const 表 = 根.getBoundingClientRect();
-        const x = Math.max(0, Math.min(innerWidth - 1, Math.max(表.left + 1, Math.min(表.right - 1, 押下.現在X))));
-        const y = Math.max(0, Math.min(innerHeight - 1, 押下.現在Y));
-        let 末尾 = 一覧.indexOf(行ボタン(document.elementFromPoint(x, y)));
-        if (末尾 < 0 && 一覧.length) {
-            if (y <= 一覧[0].closest('tr').getBoundingClientRect().top) 末尾 = 0;
-            else if (y >= 一覧.at(-1).closest('tr').getBoundingClientRect().bottom) 末尾 = 一覧.length - 1;
+        if (!根.contains(押下.ボタン)) { 押下 = null; return; }
+        const {上, 下} = 表示端(押下.スクロール先);
+        const 見出し下 = 根.tHead?.rows[0]?.cells[0]?.getBoundingClientRect().bottom ?? 上;
+        const y = Math.min(下 - 1, Math.max(上, 見出し下, 押下.現在Y));
+        // 表の外や行間でも、表示中の行の位置でドラッグの終点を決める。
+        let 左 = 根.tHead?.rows.length ?? 0, 右 = 根.rows.length - 1;
+        while (左 < 右) {
+            const 中 = (左 + 右) >>> 1;
+            if (根.rows[中].getBoundingClientRect().bottom <= y) 左 = 中 + 1;
+            else 右 = 中;
         }
-        if (末尾 < 0 || 押下.末尾 === 一覧[末尾]) return;
-        押下.末尾 = 一覧[末尾];
-        一覧.forEach((ボタン, 番号) => 選択を設定(ボタン, 押下.元の選択.has(ボタン) ||
-            番号 >= Math.min(開始, 末尾) && 番号 <= Math.max(開始, 末尾)));
+        if (押下.末尾 === 左) return;
+        if (押下.末尾 === undefined) {
+            for (const 項目 of 選択済み()) if (!押下.元の選択?.has(項目)) 選択を設定(項目, false);
+        }
+        行範囲を設定(行番号(押下.ボタン), 左, 押下.末尾, 押下.元の選択);
+        押下.末尾 = 左;
     };
     const 自動スクロール = () => {
         スクロール予約 = 0;
         if (!押下?.ドラッグか) return;
-        const 要素 = スクロール先();
-        if (要素) {
-            const 枠 = 要素 === document.scrollingElement ? { top: 0, bottom: innerHeight } : 要素.getBoundingClientRect();
-            const 上 = Math.max(0, 枠.top), 下 = Math.min(innerHeight, 枠.bottom);
-            const 距離 = 押下.現在Y < 上 + 24 ? 押下.現在Y - 上 - 24
-                : 押下.現在Y > 下 - 24 ? 押下.現在Y - 下 + 24 : 0;
-            if (距離) {
-                要素.scrollTop += Math.max(-20, Math.min(20, 距離));
-                範囲を表示();
-                スクロール予約 = requestAnimationFrame(自動スクロール);
-            }
-        }
+        const 要素 = 押下.スクロール先;
+        const {上, 下} = 表示端(要素);
+        const 距離 = 押下.現在Y < 上 + 24 ? 押下.現在Y - 上 - 24
+            : 押下.現在Y > 下 - 24 ? 押下.現在Y - 下 + 24 : 0;
+        if (!距離) return;
+        const 前 = 要素.scrollTop;
+        要素.scrollTop += Math.max(-20, Math.min(20, 距離));
+        if (要素.scrollTop === 前) return;
+        範囲を表示();
+        if (押下) スクロール予約 = requestAnimationFrame(自動スクロール);
     };
     根.addEventListener('pointerdown', 引数 => {
         if (!引数.isPrimary || 引数.button !== 0 || 引数.target.closest(操作対象)) return;
@@ -290,11 +346,10 @@ function 行クリップボードを初期化(根, 行貼付先, セル編集, �
         if (!ボタン) return;
         const セル = 引数.target.closest('td:not(.行操作列)');
         const Ctrl = 引数.ctrlKey || 引数.metaKey;
-        if (!Ctrl && !引数.shiftKey && 編集セルか(セル, 引数.target)) return;
+        if (セル && !Ctrl && !引数.shiftKey && 編集セルか(セル, 引数.target)) return;
         引数.preventDefault();
         押下 = { ID: 引数.pointerId, ボタン, セル, X: 引数.clientX, Y: 引数.clientY, Ctrl, Shift: 引数.shiftKey,
-            選択済みか: ボタン.getAttribute('aria-pressed') === 'true',
-            元の選択: new Set(Ctrl ? ボタン一覧().filter(項目 => 項目.getAttribute('aria-pressed') === 'true') : []) };
+            選択済みか: ボタン.getAttribute('aria-pressed') === 'true' };
     }, 設定);
     document.addEventListener('pointermove', 引数 => {
         if (押下?.ID !== 引数.pointerId) return;
@@ -302,19 +357,20 @@ function 行クリップボードを初期化(根, 行貼付先, セル編集, �
         if (引数.pointerType === 'touch') { 押下 = null; return; }
         if (!押下.ドラッグか) {
             押下.ドラッグか = true;
+            押下.スクロール先 = スクロール先();
+            if (押下.Ctrl) 押下.元の選択 = new Set(選択済み());
             根.setPointerCapture(引数.pointerId);
             押下.ボタン.focus({ preventScroll: true });
         }
-        押下.現在X = 引数.clientX;
         押下.現在Y = 引数.clientY;
         範囲を表示();
-        if (!スクロール予約) スクロール予約 = requestAnimationFrame(自動スクロール);
+        if (押下 && !スクロール予約) スクロール予約 = requestAnimationFrame(自動スクロール);
     }, 設定);
     document.addEventListener('pointerup', 引数 => {
         if (押下?.ID !== 引数.pointerId) return;
         const { ボタン, セル, Ctrl, Shift, 選択済みか, ドラッグか } = 押下;
         押下 = null;
-        if (!ボタン.isConnected) return;
+        if (!根.contains(ボタン)) return;
         if (ドラッグか) { 基準 = ボタン; return; }
         if (行ボタン(引数.target) !== ボタン) return;
         行を選ぶ(ボタン, Shift, Ctrl);
@@ -341,12 +397,13 @@ function 行クリップボードを初期化(根, 行貼付先, セル編集, �
             引数.preventDefault();
             行を選ぶ(ボタン, 引数.shiftKey, 追加か);
         } else if (引数.key === 'ArrowUp' || 引数.key === 'ArrowDown') {
-            const 一覧 = ボタン一覧();
-            const 次 = 一覧[一覧.indexOf(ボタン) + (引数.key === 'ArrowUp' ? -1 : 1)];
+            const 差 = 引数.key === 'ArrowUp' ? -1 : 1;
+            let 次;
+            for (let 番号 = 行番号(ボタン) + 差; 根.rows[番号] && !次; 番号 += 差) 次 = 根.rows[番号].querySelector(選択子);
             if (!次) return;
             引数.preventDefault();
             if (引数.shiftKey) {
-                if (!一覧.includes(基準)) 基準 = ボタン;
+                if (!根.contains(基準)) 基準 = ボタン;
                 行を選ぶ(次, true, 追加か);
             } else if (!追加か) 行を選ぶ(次, false, false);
             次.focus();
@@ -354,38 +411,101 @@ function 行クリップボードを初期化(根, 行貼付先, セル編集, �
     }, 設定);
     根.addEventListener('copy', 引数 => {
         if (!引数.clipboardData || !引数.target.matches(選択子)) return;
-        const 行一覧 = ボタン一覧().filter(ボタン => ボタン.getAttribute('aria-pressed') === 'true').map(ボタン => ボタン.closest('tr'));
+        const 行一覧 = [];
+        // TSV で区別できない空欄と受け渡し時に変換されるセル内改行だけを、出現順に記録する。
+        let 行情報 = '';
+        for (const ボタン of 選択済み()) {
+            const セル一覧 = ボタン.closest('tr').cells;
+            const 行 = [];
+            for (let 番号 = 1; 番号 < セル一覧.length; 番号++) {
+                const セル = セル一覧[番号];
+                const 入力 = セル.querySelector('.セル入力');
+                const 要素 = 入力 ?? セル.querySelector('.削除セル');
+                const 値 = 入力 ? セル文字列(入力) : 要素.textContent;
+                if (値 !== '' && !/[\t\r\n"]/.test(値)) { 行.push(値); continue; }
+                if (値 === '') 行情報 += 要素.hasAttribute('data-grid-null') ? 'N' : 'S';
+                for (let i = 0; i < 値.length; i++) {
+                    if (値[i] === '\n') 行情報 += 'L';
+                    else if (値[i] === '\r') {
+                        if (値[i + 1] === '\n') { 行情報 += 'B'; i++; }
+                        else 行情報 += 'R';
+                    }
+                }
+                行.push('"' + 値.replaceAll('"', '""') + '"');
+            }
+            行一覧.push(行.join('\t'));
+        }
         if (!行一覧.length) return;
-        const TSV = 行一覧.map(行 => [...行.cells].slice(1)
-            .map(セル => セル.querySelector('.セル入力')?.value ?? セル.querySelector('.削除セル')?.textContent ?? '')
-            .map(値 => /[\t\r\n"]/.test(値) || 値 === '' ? '"' + 値.replaceAll('"', '""') + '"' : 値)
-            .join('\t')).join('\r\n');
-        引数.clipboardData.setData('text/plain', TSV);
+        // 一列一行には区切りがなく、末尾の入力欄で普通の文字貼り付けと区別できない。
+        引数.clipboardData.setData(行形式, 行情報 || '1');
+        引数.clipboardData.setData('text/plain', 行一覧.join('\r\n'));
         引数.preventDefault();
     }, 設定);
     根.addEventListener('paste', 引数 => {
         const 本文 = 引数.clipboardData?.getData('text/plain');
-        if (!本文 || !根.querySelector('[data-grid-placeholder] input:not([readonly])')) return;
+        if (!本文 || !根.querySelector('[data-grid-placeholder] .セル入力:not([readonly])')) return;
         const 行見出しか = 引数.target.matches('[data-grid-row-select]');
-        const 新規セルか = 引数.target.matches('[data-grid-placeholder] input');
-        if (!行見出しか && (!新規セルか || !/[\t\r\n]/.test(本文))) return;
+        const 新規セルか = 引数.target.matches('[data-grid-placeholder] .セル入力');
+        if (!行見出しか && !(新規セルか && (引数.clipboardData.types.includes(行形式) || /[\t\r\n]/.test(本文)))) return;
         引数.preventDefault();
-        void 行貼付先.invokeMethodAsync('PasteGridRows', 貼付行を読む(本文)).catch(console.error);
+        void 行貼付先.invokeMethodAsync('PasteGridRows', 貼付行を読む(本文, 引数.clipboardData.getData(行形式))).catch(console.error);
     }, 設定);
-    return 終了;
+    return {
+        abort() { 終了.abort(); },
+        行更新() {
+            if (!根.contains(基準)) 基準 = null;
+            if (!押下?.ドラッグか) return;
+            押下.末尾 = undefined;
+            範囲を表示();
+        }
+    };
 }
 
+// ブラウザーの通常の input では NULL と空文字、CRLF と LF の区別が失われる。
+globalThis.Blazor?.registerCustomEventType('gridrestore', {createEventArgs: 引数 => ({value: 引数.detail})});
+
 export function 編集グリッドを初期化(根, データ入力か = false, 行貼付先 = null) {
-    let 選択セル = null, 編集セル = null, 開始値 = [], 行位置 = 0, 列位置 = 0;
+    let 選択セル = null, 編集セル = null, 行位置 = 0, 列位置 = 0;
+    const 開始値 = [];
     const 領域 = データ入力か ? 根.closest('.結果グリッド領域') : null;
     let 追加前の最終行;
     const 行追加 = () => { 追加前の最終行 = 根.querySelector('[data-grid-placeholder]')?.previousElementSibling ?? null; };
-    const 移動選択入力 = new WeakSet(), 変換中入力 = new WeakSet();
+    const 移動選択入力 = new WeakSet(), IME = IME入力を保護(根);
     const 文字編集入力 = new WeakSet();
     let 次行待ち = null;
-    const 行一覧 = () => [...根.tBodies].flatMap(本体 => [...本体.rows]);
-    const セル一覧 = 行 => [...行.cells].filter(セル => !セル.classList.contains('行操作列'));
-    const 入力一覧 = セル => [...セル.querySelectorAll('input:not([type="hidden"]):not([data-grid-accessory]):not(:disabled),select:not(:disabled),textarea:not(:disabled)')];
+    let 操作中の要素 = null;
+    const 本体行 = 番号 => {
+        const 行 = 根.rows[番号];
+        return 行?.parentElement.tagName === 'TBODY' ? 行 : null;
+    };
+    const 列番号 = セル => {
+        let 番号 = 0;
+        for (const 列 of セル.parentElement.cells) {
+            if (列 === セル) break;
+            if (!列.classList.contains('行操作列')) 番号++;
+        }
+        return 番号;
+    };
+    const データセル = (行, 番号) => {
+        if (!行) return null;
+        for (const セル of 行.cells) {
+            if (!セル.classList.contains('行操作列') && 番号-- === 0) return セル;
+        }
+        return null;
+    };
+    const 横のセル = (セル, 差, 折返し) => {
+        let 行 = セル.parentElement, 番号 = セル.cellIndex + 差;
+        while (行) {
+            for (; 番号 >= 0 && 番号 < 行.cells.length; 番号 += 差) {
+                const 次 = 行.cells[番号];
+                if (!次.classList.contains('行操作列')) return 次;
+            }
+            行 = 折返し && 本体行(行.rowIndex + 差);
+            if (行) 番号 = 差 > 0 ? 0 : 行.cells.length - 1;
+        }
+        return null;
+    };
+    const 入力対象 = 'input:not([type="hidden"]):not([data-grid-accessory]):not(:disabled),select:not(:disabled),textarea:not(:disabled)';
     const 文字入力か = 入力 => 入力?.matches('input,textarea') && typeof 入力.selectionStart === 'number';
     const 全文選択か = 入力 => {
         if (!文字入力か(入力)) return false;
@@ -399,7 +519,7 @@ export function 編集グリッドを初期化(根, データ入力か = false, 
     };
     const 編集終了 = () => {
         編集セル?.removeAttribute('data-編集中');
-        編集セル = null; 開始値 = [];
+        編集セル = null; 開始値.length = 0;
     };
     const 選択 = セル => {
         if (選択セル !== セル) {
@@ -409,31 +529,39 @@ export function 編集グリッドを初期化(根, データ入力か = false, 
         }
         選択セル = セル;
         セル.tabIndex = 0; セル.setAttribute('aria-selected', 'true');
-        行位置 = 行一覧().indexOf(セル.parentElement);
-        列位置 = セル一覧(セル.parentElement).indexOf(セル);
+        行位置 = セル.parentElement.rowIndex - (根.tHead?.rows.length ?? 0);
+        列位置 = 列番号(セル);
     };
     const 移動 = セル => {
         if (!セル) return;
-        選択(セル); 編集終了();
-        const 入力 = 入力一覧(セル)[0];
+        if (選択セル === セル) 編集終了();
+        else 選択(セル);
+        const 入力 = セル.querySelector(入力対象);
         if (文字入力か(入力)) {
             文字編集入力.delete(入力);
-            入力.focus(); 編集開始(セル, false); 入力.select(); 移動選択入力.add(入力);
+            入力.focus();
+            if (編集セル !== セル) 編集開始(セル, false);
+            入力.select(); 移動選択入力.add(入力);
         } else セル.focus();
         セル.scrollIntoView({ block: 'nearest', inline: 'nearest' });
     };
     const 編集開始 = (セル, フォーカスか, 全選択か = true) => {
-        const 入力 = 入力一覧(セル);
+        const 入力 = セル.querySelectorAll(入力対象);
         if (!入力.length) return;
-        選択(セル);
+        if (選択セル !== セル) 選択(セル);
         if (編集セル !== セル) {
-            const 対象 = new Set(入力);
-            for (const 項目 of 入力.filter(項目 => 項目.type === 'radio' && 項目.name)) {
+            let 対象 = 入力;
+            for (const 項目 of 入力) {
+                if (項目.type !== 'radio' || !項目.name) continue;
+                if (対象 === 入力) 対象 = new Set(入力);
                 for (const 同組 of 根.querySelectorAll('input[type="radio"]')) {
                     if (同組.name === 項目.name && 同組.form === 項目.form) 対象.add(同組);
                 }
             }
-            開始値 = [...対象].map(項目 => ({ 要素: 項目, 値: 項目.value, 選択中か: 項目.checked }));
+            for (const 項目 of 対象) {
+                開始値.push({ 要素: 項目, 値: 項目.value, 選択中か: 項目.checked, 変更か: false,
+                    元の値: 項目.matches('textarea.セル入力') ? (項目.hasAttribute('data-grid-null') ? null : セル文字列(項目)) : undefined });
+            }
             編集セル = セル; セル.setAttribute('data-編集中', 'true');
         }
         if (フォーカスか) {
@@ -449,11 +577,12 @@ export function 編集グリッドを初期化(根, データ入力か = false, 
         if (引数.target.closest('[role="listbox"],[role="menu"]')) return;
         const セル = 対象セル(引数.target);
         if (!セル) return;
-        選択(セル);
+        if (選択セル !== セル) 選択(セル);
+        操作中の要素 = 引数.target;
         if (引数.target.matches('input,select,textarea')) 編集開始(セル, false);
         else if (引数.target === セル) {
             編集終了();
-            if (データ入力か && セル.querySelector('input:not([readonly])')) 編集開始(セル, true);
+            if (データ入力か && セル.querySelector('.セル入力:not([readonly])')) 編集開始(セル, true);
         }
     };
     const ポインター = 引数 => {
@@ -471,6 +600,7 @@ export function 編集グリッドを初期化(根, データ入力か = false, 
         移動選択入力.delete(引数.target);
         文字編集入力.delete(引数.target);
         queueMicrotask(() => {
+            if (操作中の要素 === 引数.target && 根.contains(引数.target) && document.activeElement !== 引数.target) 操作中の要素 = null;
             if (編集セル && !編集セル.contains(document.activeElement)) 編集終了();
             if (選択セル?.isConnected && !根.contains(document.activeElement)) 選択セル.tabIndex = 0;
         });
@@ -478,20 +608,21 @@ export function 編集グリッドを初期化(根, データ入力か = false, 
     // 最初の入力がサーバーで行に反映される前に移動キーを押したときは、追加の描画を待つ。
     const 次の新規行へ = (セル, 列) => {
         const 行 = セル.parentElement;
-        if (!データ入力か || !行.hasAttribute('data-grid-placeholder') || ![...行.querySelectorAll('input')].some(入力 => 入力.value.length)) return false;
+        if (!データ入力か || !行.hasAttribute('data-grid-placeholder') || ![...行.querySelectorAll('.セル入力')].some(入力 => 入力.value.length)) return false;
         次行待ち = { セル, 行, 列 };
         return true;
     };
     const キー = (引数, 型移動か = false) => {
-        if (引数.isComposing || 変換中入力.has(引数.target) || 引数.keyCode === 229 || 引数.defaultPrevented
-            || 引数.target.closest('[data-grid-accessory],[role="listbox"],[role="menu"]') || (!型移動か && 引数.target.matches('[role="combobox"][aria-expanded="true"]'))) return;
+        if (IME.変換中か(引数) || 引数.defaultPrevented
+            || 引数.target.closest('[data-grid-accessory],[role="listbox"],[role="menu"]') || (!型移動か && 引数.target.matches('[role="combobox"][aria-expanded="true"]') &&
+                (引数.key !== 'Tab' || !引数.target.closest('.型入力') || 確定する型候補一覧(引数)))) return;
         const セル = 対象セル(引数.target);
         if (データ入力か && !引数.target.closest('button')) {
             let 操作ボタン = null;
             if ((引数.ctrlKey || 引数.metaKey) && !引数.altKey && 引数.key.toLowerCase() === 's') {
                 引数.preventDefault();
                 操作ボタン = 領域?.querySelector('[data-grid-save]:enabled') ?? 領域?.closest('main')?.querySelector('[data-grid-batch-save]:enabled');
-            } else if (!引数.altKey && 引数.key === 'Enter' && (引数.ctrlKey || 引数.metaKey || 引数.target === 根 && !行一覧().length)) {
+            } else if (!引数.altKey && 引数.key === 'Enter' && (引数.ctrlKey || 引数.metaKey || 引数.target === 根 && !本体行(根.tHead?.rows.length ?? 0))) {
                 if (引数.repeat) { 引数.preventDefault(); return; }
                 操作ボタン = 領域?.querySelector('[data-grid-add]:enabled');
             } else if (引数.altKey && !引数.ctrlKey && 引数.key === 'Delete') {
@@ -514,22 +645,31 @@ export function 編集グリッドを初期化(根, データ入力か = false, 
             次行待ち = null;
             引数.preventDefault(); 引数.stopPropagation();
             for (const 記録 of 開始値) {
+                if (記録.元の値 !== undefined) {
+                    if (記録.要素.value !== 記録.値 || 記録.変更か) {
+                        記録.要素.value = 記録.値;
+                        セルの元表現を同期(記録.要素, 記録.元の値);
+                        記録.変更か = false;
+                        記録.要素.dispatchEvent(new CustomEvent('gridrestore', {bubbles:true, detail:記録.元の値}));
+                    }
+                    continue;
+                }
                 if (記録.要素.value === 記録.値 && (!('checked' in 記録.要素) || 記録.要素.checked === 記録.選択中か)) continue;
                 記録.要素.value = 記録.値;
                 if ('checked' in 記録.要素) 記録.要素.checked = 記録.選択中か;
                 記録.要素.dispatchEvent(new Event('input', { bubbles: true }));
                 記録.要素.dispatchEvent(new Event('change', { bubbles: true }));
             }
-            移動(セル); return;
+            // 取消直後の再編集でも、サーバーの描画待ちの属性から開始値を取り直さない。
+            編集開始(セル, true); return;
         }
         if (引数.key === 'Enter' || 引数.key === 'F2') {
             引数.preventDefault(); 引数.stopPropagation();
             if (データ入力か && 引数.key === 'Enter') {
-                const 行 = 行一覧();
-                const 次行 = 行[行.indexOf(セル.parentElement) + (引数.shiftKey ? -1 : 1)];
-                const 列 = セル一覧(セル.parentElement).indexOf(セル);
+                const 次行 = 本体行(セル.parentElement.rowIndex + (引数.shiftKey ? -1 : 1));
+                const 列 = 列番号(セル);
                 if (!引数.shiftKey && !次行 && 次の新規行へ(セル, 列)) return;
-                移動(次行 && セル一覧(次行)[列] || セル);
+                移動(データセル(次行, 列) ?? セル);
             } else if (編集セル && 引数.key === 'Enter') 移動(セル);
             else {
                 編集開始(セル, true, false);
@@ -550,9 +690,7 @@ export function 編集グリッドを初期化(根, データ入力か = false, 
             if (競合ボタン) {
                 引数.preventDefault(); 競合ボタン.focus(); return;
             }
-            const 全セル = 行一覧().flatMap(セル一覧);
-            let 差 = 1; if (引数.shiftKey) 差 = -1;
-            const 次 = 全セル[全セル.indexOf(セル) + 差];
+            const 次 = 横のセル(セル, 引数.shiftKey ? -1 : 1, true);
             if (次) { 引数.preventDefault(); 引数.stopPropagation(); 移動(次); }
             else if (!引数.shiftKey && 次の新規行へ(セル, 0)) { 引数.preventDefault(); 引数.stopPropagation(); }
             else { 編集終了(); セル.tabIndex = -1; }
@@ -566,15 +704,15 @@ export function 編集グリッドを初期化(根, データ入力か = false, 
             if (選択入力) { 引数.preventDefault(); 選択入力.click(); }
             return;
         }
-        const 行 = 行一覧(), 列 = セル一覧(セル.parentElement), 番号 = 列.indexOf(セル);
-        let 次 = null;
-        if (引数.key === 'ArrowLeft') 次 = 列[番号 - 1];
-        else if (引数.key === 'ArrowRight') 次 = 列[番号 + 1];
-        else if (引数.key === 'ArrowUp' || 引数.key === 'ArrowDown') {
-            let 差 = 1; if (引数.key === 'ArrowUp') 差 = -1;
-            const 次行 = 行[行.indexOf(セル.parentElement) + 差];
-            if (次行) 次 = セル一覧(次行)[番号];
-            else if (差 > 0) 次の新規行へ(セル, 番号);
+        let 次;
+        if (引数.key === 'ArrowLeft' || 引数.key === 'ArrowRight') {
+            次 = 横のセル(セル, 引数.key === 'ArrowLeft' ? -1 : 1, false);
+        } else if (引数.key === 'ArrowUp' || 引数.key === 'ArrowDown') {
+            const 差 = 引数.key === 'ArrowUp' ? -1 : 1;
+            const 次行 = 本体行(セル.parentElement.rowIndex + 差);
+            const 列 = 列番号(セル);
+            次 = データセル(次行, 列);
+            if (!次行 && 差 > 0) 次の新規行へ(セル, 列);
         } else return;
         引数.preventDefault(); 引数.stopPropagation(); 移動(次);
     };
@@ -585,75 +723,112 @@ export function 編集グリッドを初期化(根, データ入力か = false, 
         if (!型 || 型.dataset.候補操作 === 'true' || !全文選択か(引数.target)) return;
         キー(引数, true);
     };
-    const 更新 = () => {
-        const 行 = 行一覧();
-        for (const 見出し of 根.querySelectorAll('thead th')) 見出し.setAttribute('role', 'columnheader');
-        for (const 対象行 of 根.rows) 対象行.setAttribute('role', 'row');
-        for (const 対象行 of 行) {
-            for (const セル of 対象行.cells) {
-                let 役割 = 'gridcell'; if (セル.classList.contains('行操作列')) 役割 = 'rowheader';
-                セル.setAttribute('role', 役割); セル.tabIndex = -1;
-                for (const 入力 of セル.querySelectorAll('input,select,textarea,button,[tabindex]')) {
-                    if (!データ入力か || !入力.closest('.セル競合,[data-grid-row-select]')) 入力.tabIndex = -1;
-                }
+    const 行を設定 = 行 => {
+        行.setAttribute('role', 'row');
+        for (const セル of 行.cells) {
+            if (行.parentElement === 根.tHead) {
+                セル.setAttribute('role', 'columnheader');
+                continue;
+            }
+            セル.setAttribute('role', セル.classList.contains('行操作列') ? 'rowheader' : 'gridcell');
+            セル.tabIndex = -1;
+            for (const 入力 of セル.querySelectorAll('input,select,textarea,button,[tabindex]')) {
+                if (!データ入力か || !入力.closest('.セル競合,[data-grid-row-select]')) 入力.tabIndex = -1;
             }
         }
-        根.setAttribute('aria-rowcount', String(行.length + 根.tHead.rows.length));
-        根.setAttribute('aria-colcount', String(根.tHead.rows[0]?.cells.length || 0));
-        if (選択セル?.isConnected) 選択(選択セル);
+    };
+    const 更新 = 対象行 => {
+        for (const 行 of 対象行) 行を設定(行);
+        const 見出し数 = 根.tHead?.rows.length ?? 0;
+        const 最終行 = 根.rows.length - (根.tFoot?.rows.length ?? 0) - 1;
+        根.setAttribute('aria-rowcount', String(最終行 + 1));
+        根.setAttribute('aria-colcount', String(根.tHead?.rows[0]?.cells.length ?? 0));
+        // 初期の Tab 停止位置は、利用者が実際に操作したセルとは限らない。
+        const 復帰 = 操作中の要素 && !根.contains(操作中の要素);
+        if (復帰) 操作中の要素 = null;
+        if (根.contains(選択セル)) 選択(選択セル);
         else {
-            const 前の選択か = 選択セル !== null;
-            const 次行 = 行[Math.min(行位置, 行.length - 1)];
-            const 次列 = 次行 && セル一覧(次行);
-            const 次 = 次列?.[Math.min(列位置, 次列.length - 1)];
+            const 行 = 本体行(Math.min(見出し数 + 行位置, 最終行));
+            const 列 = 行 && [...行.cells].filter(セル => !セル.classList.contains('行操作列'));
+            const 次 = 列?.[Math.min(列位置, 列.length - 1)];
             選択セル = null; 編集終了();
-            if (次) { 選択(次); if (前の選択か && document.activeElement === document.body) 移動(次); }
+            if (次) 選択(次);
         }
-        根.tabIndex = -1; if (!行.length) 根.tabIndex = 0;
+        根.tabIndex = 選択セル ? -1 : 0;
+        if (復帰 && document.activeElement === document.body && 選択セル) 移動(選択セル);
         if (次行待ち) {
             const { セル, 行: 入力行, 列 } = 次行待ち;
             if (!セル.contains(document.activeElement)) 次行待ち = null;
             else if (入力行.nextElementSibling?.hasAttribute('data-grid-placeholder')) {
-                次行待ち = null; 移動(セル一覧(入力行.nextElementSibling)[列]);
+                次行待ち = null; 移動(データセル(入力行.nextElementSibling, 列));
             }
         }
         if (追加前の最終行 !== undefined) {
-            const 末尾 = 行.at(-1)?.hasAttribute('data-grid-placeholder') ? 行.at(-2) : 行.at(-1);
+            const 最後 = 本体行(最終行);
+            const 末尾 = 最後?.hasAttribute('data-grid-placeholder') ? 本体行(最終行 - 1) : 最後;
             if (末尾?.hasAttribute('data-grid-new') && 末尾 !== 追加前の最終行) {
                 追加前の最終行 = undefined;
-                if (領域?.contains(document.activeElement) || document.activeElement === document.body) 移動(セル一覧(末尾)[0]);
+                if (領域?.contains(document.activeElement) || document.activeElement === document.body) 移動(データセル(末尾, 0));
             }
         }
     };
     const 監視 = new MutationObserver(変更 => {
-        if (変更.some(項目 => 項目.target.matches('tbody,tr,td'))) 更新();
+        const 対象行 = new Set();
+        let 行数変更か = false;
+        for (const {target, addedNodes} of 変更) {
+            if (target === 根) { 更新(根.rows); 行操作?.行更新(); return; }
+            if (target.closest('table') !== 根) continue;
+            if (target.matches('tbody,thead')) {
+                行数変更か = true;
+                for (const 行 of addedNodes) if (行.parentElement === target && 行.tagName === 'TR') 対象行.add(行);
+            } else {
+                const 行 = target.closest('tr');
+                if (行) 対象行.add(行);
+            }
+        }
+        if (行数変更か || 対象行.size) 更新(対象行);
+        if (行数変更か) 行操作?.行更新();
     });
     監視.observe(根, { childList: true, subtree: true });
-    const 入力変更 = 引数 => 移動選択入力.delete(引数.target);
-    const 変換開始 = 引数 => 変換中入力.add(引数.target);
-    const 変換終了 = 引数 => 変換中入力.delete(引数.target);
+    const 入力変更 = 引数 => {
+        const 入力 = 引数.target;
+        移動選択入力.delete(入力);
+        if (入力.matches('textarea.セル入力')) {
+            セルの元表現を同期(入力);
+            for (const 記録 of 開始値) if (記録.要素 === 入力) 記録.変更か = true;
+        }
+    };
     const 行操作 = 行貼付先 ? 行クリップボードを初期化(根, 行貼付先, セル => {
-        if (!セル.querySelector('input:not([readonly]):not(:disabled)')) return false;
+        if (!セル.querySelector('.セル入力:not([readonly]):not(:disabled)')) return false;
         編集開始(セル, true);
         return true;
     }, (セル, 要素) => 編集セル === セル && 要素 === document.activeElement) : null;
     根.addEventListener('focusin', フォーカス); 根.addEventListener('focusout', 離脱); 根.addEventListener('pointerdown', ポインター); 根.addEventListener('keydown', キー);
     根.addEventListener('keydown', 型セル移動, true);
-    根.addEventListener('input', 入力変更); 根.addEventListener('compositionstart', 変換開始); 根.addEventListener('compositionend', 変換終了);
+    根.addEventListener('input', 入力変更);
     const 追加クリック = 引数 => { if (引数.target.closest('[data-grid-add]:enabled')) 行追加(); };
     領域?.addEventListener('click', 追加クリック);
-    更新();
-    return { dispose() { 行操作?.abort(); 監視.disconnect(); 領域?.removeEventListener('click', 追加クリック); 根.removeEventListener('focusin', フォーカス); 根.removeEventListener('focusout', 離脱); 根.removeEventListener('pointerdown', ポインター); 根.removeEventListener('keydown', キー); 根.removeEventListener('keydown', 型セル移動, true); 根.removeEventListener('input', 入力変更); 根.removeEventListener('compositionstart', 変換開始); 根.removeEventListener('compositionend', 変換終了); } };
+    更新(根.rows);
+    return { dispose() { 行操作?.abort(); 監視.disconnect(); 領域?.removeEventListener('click', 追加クリック); 根.removeEventListener('focusin', フォーカス); 根.removeEventListener('focusout', 離脱); 根.removeEventListener('pointerdown', ポインター); 根.removeEventListener('keydown', キー); 根.removeEventListener('keydown', 型セル移動, true); 根.removeEventListener('input', 入力変更); IME.dispose(); } };
 }
 
-export function ツリーを初期化(根, IME) {
+function ツリーを初期化(根, IME) {
     const 追加行選択子 = '.ツリー新規行,.ツリー追加行 input.ツリー追加入力';
     const 行選択子 = '.対象行,.ツリー列行,' + 追加行選択子;
     const 編集入力選択子 = 'input.ツリー追加入力,input.ツリー名前入力,input.DB名前入力,input[data-column-name-input]';
     const 所属選択子 = '.ツリー列一覧,.オブジェクト子一覧,.DB一覧';
     const 行か = 要素 => 要素 && (要素.closest('.DB一覧') || 要素.matches('.対象行[data-対象-id="databases"]'));
-    const 可視行か = 要素 => 行か(要素) && !要素.disabled && !要素.closest('[hidden],[inert]') && 要素.getClientRects().length > 0;
-    const 可視行 = () => [...根.querySelectorAll(行選択子)].filter(可視行か);
+    const 可視行か = 要素 => 行か(要素) && 要素.tabIndex >= 0 && !要素.matches(':disabled') &&
+        !要素.closest('[hidden],[inert]') && 要素.checkVisibility({ visibilityProperty: true });
+    const 隣の行 = (行, 方向) => {
+        const 範囲 = 行.closest('.ナビゲーション') ?? 根;
+        const 探索 = document.createTreeWalker(範囲, NodeFilter.SHOW_ELEMENT, 要素 => {
+            if (要素.hidden || 要素.inert) return NodeFilter.FILTER_REJECT;
+            return 要素.matches(行選択子) && 可視行か(要素) ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_SKIP;
+        });
+        探索.currentNode = 行;
+        return 方向 === 'ArrowUp' ? 探索.previousNode() : 探索.nextNode();
+    };
     const 親行 = 行 => {
         const 子一覧 = 行.closest('[data-tree-children]');
         if (子一覧) return 子一覧.previousElementSibling;
@@ -662,9 +837,13 @@ export function ツリーを初期化(根, IME) {
     };
     const フォーカス = 行 => { if (行) { 行.focus({ preventScroll: true }); 行.scrollIntoView({ block: 'nearest' }); } };
     let 確定待ち = null;
-    const 確定先 = (所属, 名前) => [...所属.querySelectorAll('.対象行[tabindex],.ツリー列行[tabindex]')].find(行 =>
-        行.closest(所属選択子) === 所属 && 可視行か(行) &&
-        (行.matches('.ツリー列行') ? 行.getAttribute('aria-label') : 行.querySelector(':scope > .対象内容 .対象名')?.textContent.trim()) === 名前);
+    const 確定先 = (所属, 名前) => {
+        for (const 行 of 所属.querySelectorAll('.対象行[tabindex],.ツリー列行[tabindex]')) {
+            if (行.closest(所属選択子) !== 所属) continue;
+            const 行名 = 行.matches('.ツリー列行') ? 行.getAttribute('aria-label') : 行.querySelector(':scope > .対象内容 .対象名')?.textContent.trim();
+            if (行名 === 名前 && 可視行か(行)) return 行;
+        }
+    };
     const 確定後に移動 = () => {
         if (!確定待ち || 確定待ち.入力.isConnected) return;
         const { 所属, 名前, 起点 } = 確定待ち;
@@ -673,8 +852,7 @@ export function ツリーを初期化(根, IME) {
         const 行 = 確定先(所属, 名前);
         if (行 && (行 !== 起点 || !行.querySelector(編集入力選択子))) フォーカス(行);
     };
-    const 編集監視 = new MutationObserver(確定後に移動);
-    編集監視.observe(根, { childList: true, subtree: true });
+    const 列フォーカス = 列編集フォーカスを初期化(根, IME, 確定後に移動);
     const 移動時 = 引数 => { if (引数.target !== 確定待ち?.入力) 確定待ち = null; };
     const キー = 引数 => {
         const 入力 = 引数.target;
@@ -707,13 +885,11 @@ export function ツリーを初期化(根, IME) {
         引数.preventDefault(); 引数.stopPropagation();
         if (メニューか) { 行.querySelector('[data-メニュー起点]')?.click(); return; }
         if (選択か) { 行.click(); return; }
-        const 一覧 = 可視行(), 位置 = 一覧.indexOf(行);
-        if (引数.key === 'ArrowDown') { フォーカス(一覧[位置 + 1]); return; }
-        if (引数.key === 'ArrowUp') { フォーカス(一覧[位置 - 1]); return; }
+        if (引数.key === 'ArrowDown' || 引数.key === 'ArrowUp') { フォーカス(隣の行(行, 引数.key)); return; }
         const 開閉 = 行.querySelector(':scope > .対象内容 > .枝の開閉');
         if (引数.key === 'ArrowRight') {
             if (開閉?.getAttribute('aria-expanded') === 'false') 開閉.click();
-            else { const 子 = 一覧[位置 + 1]; if (子 && 親行(子) === 行) フォーカス(子); }
+            else { const 子 = 隣の行(行, 引数.key); if (子 && 親行(子) === 行) フォーカス(子); }
         } else if (開閉?.getAttribute('aria-expanded') === 'true') 開閉.click();
         else フォーカス(親行(行));
     };
@@ -721,25 +897,26 @@ export function ツリーを初期化(根, IME) {
     document.addEventListener('focusin', 移動時, true);
     document.addEventListener('pointerdown', 移動時, true);
     return { dispose() {
-        編集監視.disconnect();
+        列フォーカス.dispose();
+        確定待ち = null;
         根.removeEventListener('keydown', キー, true);
         document.removeEventListener('focusin', 移動時, true);
         document.removeEventListener('pointerdown', 移動時, true);
     } };
 }
 
-export function 列編集フォーカスを初期化(根, IME) {
+function 列編集フォーカスを初期化(根, IME, 確定後に移動) {
     const 木 = 根.querySelector('.DB一覧');
     if (!木) return { dispose() {} };
     const 編集一覧 = new Map();
     const 初回選択済み = new WeakSet();
     let 最後のフォーカス = document.activeElement;
-    const 追加先 = 要素 => 要素?.closest('.ツリー新規行')?.closest('.ツリー列一覧');
-    let 最後の追加先 = 追加先(最後のフォーカス);
+    const 編集前の一覧 = 要素 => 要素?.closest('.ツリー新規行,.ツリー列行')?.closest('.ツリー列一覧');
+    let 最後の列一覧 = 編集前の一覧(最後のフォーカス);
     const フォーカス変更 = 引数 => {
         const 入力 = 引数.target;
         最後のフォーカス = 入力;
-        最後の追加先 = 追加先(最後のフォーカス);
+        最後の列一覧 = 編集前の一覧(最後のフォーカス);
         if (木.contains(入力) && 入力.matches('input.ツリー名前入力,input.DB名前入力,input[data-column-name-input]') &&
             !初回選択済み.has(入力)) {
             初回選択済み.add(入力);
@@ -752,37 +929,54 @@ export function 列編集フォーカスを初期化(根, IME) {
         for (let 祖先 = 要素; 祖先; 祖先 = 祖先.parentElement) { if (操作メニュー所有者.get(祖先) === 行 && 行) return true; }
         return false;
     };
-    const 更新 = () => {
+    const 編集を登録 = フォーム => {
+        if (編集一覧.has(フォーム)) return;
+        const 列一覧 = フォーム.closest('.ツリー列一覧');
+        if (!列一覧) return;
+        const 行 = 列一覧.closest('[data-tree-children]')?.previousElementSibling;
+        let 元の要素 = document.activeElement;
+        if (元の要素 === document.body) 元の要素 = 最後のフォーカス;
+        let 起点 = 行;
+        if (列一覧.contains(元の要素) && 元の要素.matches('.ツリー列行')) 起点 = 元の要素;
+        編集一覧.set(フォーム, { 起点, 行, 列一覧 });
+        const 入力 = フォーム.querySelector(フォーム.dataset.editorInitialFocus === 'type' ? '[role=combobox]' : '[data-column-name-input]');
+        // 既存列も新規行も編集欄に置き換わると、元の要素から所属を取得できない。
+        const 行を置換したか = document.activeElement === document.body && 最後の列一覧 === 列一覧;
+        if (入力 && document.activeElement !== 入力 && !入力.matches(':disabled') && !フォーム.closest('[hidden],[inert]') &&
+            (行を置換したか || 編集元か(元の要素, 列一覧, 行))) {
+            入力.focus({ preventScroll: true });
+        }
+    };
+    const 追加を確認 = 範囲 => {
+        if (範囲.matches('[data-column-editor]')) 編集を登録(範囲);
+        if (範囲.childElementCount) 範囲.querySelectorAll('[data-column-editor]').forEach(編集を登録);
+    };
+    const 更新 = 変更一覧 => {
+        // 名前の確定で新しい行が選べた場合は、取消時の復帰先へ戻さない。
+        確定後に移動();
         for (const [フォーム, 状態] of 編集一覧) {
             if (木.contains(フォーム)) continue;
             if (フォーム.contains(document.activeElement) || document.activeElement === document.body && フォーム.contains(最後のフォーカス)) {
-                for (const 起点 of [状態.起点, 状態.行]) {
+                // Blazor は編集を終えた列を作り直す。入力途中の名前で別の行へ移動しない。
+                const 名前 = フォーム.dataset.columnEditor;
+                const 元の列 = 名前 && 状態.列一覧.querySelector(`.ツリー列行[aria-label="${CSS.escape(名前)}"]`);
+                for (const 起点 of [元の列, 状態.起点, 状態.行]) {
                     if (起点?.isConnected && !起点.disabled && !起点.closest('[hidden],[inert]')) { 起点.focus({ preventScroll: true }); break; }
                 }
             }
             編集一覧.delete(フォーム);
         }
-        for (const フォーム of 木.querySelectorAll('.ツリー列一覧 [data-column-editor]')) {
-            if (編集一覧.has(フォーム)) continue;
-            const 列一覧 = フォーム.closest('.ツリー列一覧');
-            const 行 = 列一覧.closest('[data-tree-children]')?.previousElementSibling;
-            let 元の要素 = document.activeElement;
-            if (元の要素 === document.body) 元の要素 = 最後のフォーカス;
-            let 起点 = 行;
-            if (列一覧.contains(元の要素) && 元の要素.matches('.ツリー列行')) 起点 = 元の要素;
-            編集一覧.set(フォーム, { 起点, 行 });
-            const 入力 = フォーム.querySelector(フォーム.dataset.editorInitialFocus === 'type' ? '[role=combobox]' : '[data-column-name-input]');
-            // 追加ボタンが入力行に置き換わると、DOMから外れたボタンからは所属を取得できない。
-            const 追加から開始か = document.activeElement === document.body && 最後の追加先 === 列一覧;
-            if (入力 && document.activeElement !== 入力 && !入力.matches(':disabled') && !フォーム.closest('[hidden],[inert]') &&
-                (追加から開始か || 編集元か(元の要素, 列一覧, 行))) {
-                入力.focus({ preventScroll: true });
+        for (const 変更 of 変更一覧) {
+            for (const 要素 of 変更.addedNodes) {
+                if (要素.nodeType === Node.ELEMENT_NODE && 木.contains(要素)) 追加を確認(要素);
             }
         }
     };
     const フォーム選択子 = '[data-tree-inline-editor],[data-column-editor],[data-relation-column-editor],[data-edit-focus-lock]';
-    const 有効なフォームか = フォーム => フォーム?.isConnected && !フォーム.closest('[hidden],[inert]');
-    const 入力要素 = 'input:not([type="hidden"]),textarea,select,[contenteditable="true"],button';
+    const 有効なフォームか = フォーム => フォーム?.isConnected && 根.contains(フォーム) && !フォーム.closest('[hidden],[inert]');
+    const 入力要素 = 'input,textarea,select,[contenteditable="true"],button,details>summary';
+    const 移動できるか = 要素 => 要素.tabIndex >= 0 && !要素.matches(':disabled') &&
+        !要素.closest('[hidden],[inert]') && 要素.checkVisibility({ visibilityProperty: true });
     let 保持フォーム = null, 保持要素 = null;
     const フォーム内か = 要素 => 保持フォーム?.contains(要素) ||
         (要素?.closest?.('dialog[open]') && 根.contains(要素.closest('dialog[open]')));
@@ -791,10 +985,20 @@ export function 列編集フォーカスを初期化(根, IME) {
         保持フォーム = 保持要素 = null;
         return false;
     };
+    const 移動先を探す = (起点, 逆順) => {
+        const 候補 = 保持フォーム.querySelectorAll(入力要素);
+        const 方向 = 逆順 ? -1 : 1;
+        let 位置 = 起点 ? Array.prototype.indexOf.call(候補, 起点) : -1;
+        if (位置 < 0 && 逆順) 位置 = 0;
+        for (let 残り = 候補.length; 残り > 0; 残り--) {
+            位置 = (位置 + 方向 + 候補.length) % 候補.length;
+            if (移動できるか(候補[位置])) return 候補[位置];
+        }
+    };
     const 戻す = () => {
         if (!保持を確認() || フォーム内か(document.activeElement)) return;
-        const 戻り先 = 保持要素?.isConnected && !保持要素.matches(':disabled') ? 保持要素 :
-            [...保持フォーム.querySelectorAll(入力要素)].find(要素 => !要素.matches(':disabled') && !要素.closest('[hidden],[inert]'));
+        const 戻り先 = 保持フォーム.contains(保持要素) && 移動できるか(保持要素) ? 保持要素 :
+            移動先を探す(null, false);
         戻り先?.focus({ preventScroll: true });
     };
     const 保持先を更新 = 引数 => {
@@ -805,12 +1009,12 @@ export function 列編集フォーカスを初期化(根, IME) {
             return;
         }
         const フォーム = 要素.closest?.(フォーム選択子);
-        if (根.contains(フォーム) && 有効なフォームか(フォーム)) {
+        if (有効なフォームか(フォーム)) {
             保持フォーム = フォーム;
             保持要素 = 要素;
         }
     };
-    const フォーカス離脱 = () => queueMicrotask(戻す);
+    const フォーカス離脱 = () => { if (保持フォーム) queueMicrotask(戻す); };
     const 編集外の操作 = 引数 => {
         if (!保持を確認() || フォーム内か(引数.target)) return;
         引数.preventDefault();
@@ -821,21 +1025,22 @@ export function 列編集フォーカスを初期化(根, IME) {
         if (!['Enter', 'Escape', 'Tab'].includes(引数.key) || 引数.isComposing || 引数.keyCode === 229 || IME?.変換中か(引数) ||
             !保持を確認() || !保持フォーム.contains(引数.target)) return;
         if (引数.key === 'Tab') {
-            if (引数.target.matches('[role=combobox][aria-expanded=true]')) return;
-            const 移動先 = [...保持フォーム.querySelectorAll(入力要素)].filter(要素 =>
-                要素.tabIndex >= 0 && !要素.matches(':disabled') && !要素.closest('[hidden],[inert]') && 要素.getClientRects().length > 0);
-            if (!移動先.length) return;
-            const 現在位置 = 移動先.indexOf(引数.target);
-            const 次の位置 = 現在位置 < 0 ? (引数.shiftKey ? 移動先.length - 1 : 0) :
-                (現在位置 + (引数.shiftKey ? -1 : 1) + 移動先.length) % 移動先.length;
+            if (引数.target.matches('[role=combobox][aria-expanded=true]') && 確定する型候補一覧(引数)) return;
+            const 移動先 = 移動先を探す(引数.target, 引数.shiftKey);
+            if (!移動先) return;
             引数.preventDefault();
-            移動先[次の位置].focus({ preventScroll: true });
+            移動先.focus({ preventScroll: true });
             return;
         }
         const 取消か = 引数.key === 'Escape';
+        // 型候補の Escape は同じ document 上のメニューが受け取る。編集行には渡さない。
+        if (取消か && 引数.target.closest('.型入力[data-候補表示="true"]')) {
+            引数.stopPropagation();
+            return;
+        }
         if (!取消か && (!保持フォーム.matches('[data-edit-focus-lock]') ||
             !引数.target.matches('input:not([type=checkbox]):not([aria-expanded=true]),select'))) return;
-        const 操作 = 保持フォーム.querySelector(取消か ? '[data-tree-edit-discard], [data-edit-cancel]' : '[data-edit-apply]');
+        const 操作 = 保持フォーム.querySelector(取消か ? '[data-edit-cancel]' : '[data-edit-apply]');
         if (!操作 || 操作.disabled) return;
         引数.preventDefault();
         引数.stopImmediatePropagation();
@@ -849,7 +1054,7 @@ export function 列編集フォーカスを初期化(根, IME) {
     document.addEventListener('contextmenu', 編集外の操作, true);
     document.addEventListener('keydown', 編集中のキー, true);
     const 監視 = new MutationObserver(更新); 監視.observe(木, { childList: true, subtree: true });
-    更新();
+    追加を確認(木);
     return { dispose() {
         監視.disconnect();
         document.removeEventListener('focusin', 保持先を更新, true);
@@ -859,12 +1064,9 @@ export function 列編集フォーカスを初期化(根, IME) {
         document.removeEventListener('click', 編集外の操作, true);
         document.removeEventListener('contextmenu', 編集外の操作, true);
         document.removeEventListener('keydown', 編集中のキー, true);
+        保持フォーム = 保持要素 = 最後のフォーカス = 最後の列一覧 = null;
         編集一覧.clear();
     } };
-}
-
-export function ダイアログを開く(要素) {
-    if (要素?.isConnected && !要素.open) 要素.showModal();
 }
 
 function ツリー確認を開く(根, テンプレート, 準備) {
@@ -904,6 +1106,8 @@ export function 名前参照確認(根, 短い案, 完全修飾案) {
 }
 
 export function DB表示順ドラッグを初期化(根, 参照, IME) {
+    const 寿命 = new AbortController();
+    const { signal } = 寿命;
     let 移動 = null, 幽霊 = null, 指示 = null, クリック抑止か = false;
     const 掃除 = () => {
         移動?.行.classList.remove('DB表示移動元');
@@ -912,15 +1116,16 @@ export function DB表示順ドラッグを初期化(根, 参照, IME) {
     };
     const 取消 = () => { if (移動?.開始済みか) クリック抑止か = true; 掃除(); };
     const 押下 = 引数 => {
+        if (移動) return;
         クリック抑止か = false;
         const ハンドル = 引数.target.closest('[data-db-order-handle]');
         const 行 = ハンドル?.closest('[data-db-order-row]');
         if (!行 || 引数.button !== 0 || 引数.pointerType === 'touch' || 根.closest('[inert]') || IME.変換中か(引数) || 行.dataset.dbOrderEnabled !== 'true') return;
-        移動 = { ID: 行.dataset.dbOrderRow, 行, ハンドル, X: 引数.clientX, Y: 引数.clientY, ポインター: 引数.pointerId, 開始済みか: false, 対象: null };
+        移動 = { ID: 行.dataset.dbOrderRow, 行, X: 引数.clientX, Y: 引数.clientY, ポインター: 引数.pointerId, 開始済みか: false, 対象: null };
     };
     const 位置変更 = 引数 => {
         if (!移動 || 引数.pointerId !== 移動.ポインター) return;
-        if (!移動.行.isConnected || 移動.行.dataset.dbOrderEnabled !== 'true' || 移動.行.closest('[inert]')) { 取消(); return; }
+        if (!根.contains(移動.行) || 移動.行.dataset.dbOrderRow !== 移動.ID || 移動.行.dataset.dbOrderEnabled !== 'true' || 移動.行.closest('[inert]')) { 取消(); return; }
         if (!移動.開始済みか && Math.hypot(引数.clientX - 移動.X, 引数.clientY - 移動.Y) < 5) return;
         if (!移動.開始済みか) {
             移動.開始済みか = true; 根.classList.add('DB表示移動中'); 移動.行.classList.add('DB表示移動元');
@@ -943,15 +1148,21 @@ export function DB表示順ドラッグを初期化(根, 参照, IME) {
         if (現在.開始済みか) クリック抑止か = true;
         掃除();
         if (現在.開始済みか && 現在.対象) {
-            await 参照.invokeMethodAsync('DB表示順ドロップAsync', 現在.ID, 現在.対象, 現在.前か);
-            根.dispatchEvent(new CustomEvent('seamless-ui-sound', { bubbles: true, detail: 'confirm' }));
+            const 変更済み = await 参照.invokeMethodAsync('DB表示順ドロップAsync', 現在.ID, 現在.対象, 現在.前か);
+            if (変更済み && !signal.aborted) 根.dispatchEvent(new CustomEvent('seamless-ui-sound', { bubbles: true, detail: 'confirm' }));
         }
     };
-    const クリック = 引数 => { if (クリック抑止か) { 引数.preventDefault(); 引数.stopPropagation(); クリック抑止か = false; } };
+    const クリック = 引数 => { if (クリック抑止か && 引数.detail !== 0) { 引数.preventDefault(); 引数.stopPropagation(); クリック抑止か = false; } };
+    const 中断 = 引数 => { if (移動?.ポインター === 引数.pointerId) 取消(); };
     const キー = 引数 => { if (引数.key === 'Escape' && 移動 && !IME.変換中か(引数)) { 引数.preventDefault(); 引数.stopPropagation(); 取消(); } };
-    根.addEventListener('pointerdown', 押下); 根.addEventListener('click', クリック, true); 根.addEventListener('keydown', キー, true);
-    document.addEventListener('pointermove', 位置変更, { passive: false }); document.addEventListener('pointerup', 解放); document.addEventListener('pointercancel', 取消); window.addEventListener('blur', 取消);
-    return { dispose() { 掃除(); 根.removeEventListener('pointerdown', 押下); 根.removeEventListener('click', クリック, true); 根.removeEventListener('keydown', キー, true); document.removeEventListener('pointermove', 位置変更); document.removeEventListener('pointerup', 解放); document.removeEventListener('pointercancel', 取消); window.removeEventListener('blur', 取消); } };
+    根.addEventListener('pointerdown', 押下, { signal });
+    根.addEventListener('click', クリック, { capture: true, signal });
+    根.addEventListener('keydown', キー, { capture: true, signal });
+    document.addEventListener('pointermove', 位置変更, { passive: false, signal });
+    document.addEventListener('pointerup', 解放, { signal });
+    document.addEventListener('pointercancel', 中断, { signal });
+    window.addEventListener('blur', 取消, { signal });
+    return { dispose() { 寿命.abort(); 掃除(); } };
 }
 
 function 移動先を案内(根) {
@@ -1066,7 +1277,11 @@ function 処理通知を浮かせる(通知, ペイン, 上部) {
     const 設定 = { capture: true, passive: true, signal: 終了.signal };
     const 余白 = 12;
     const 動きを減らす = 窓.matchMedia('(prefers-reduced-motion: reduce)');
-    let ポインター, 位置, 接触, 前回時刻, 予約 = 0;
+    let 位置, 接触, 前回時刻, 予約 = 0;
+    const マウス = { x: 0, y: 0 };
+    let ポインター;
+    const 閉じられる通知あり = () => 通知.querySelector(':scope > [data-clock-dismissible]:not([hidden])') !== null;
+    let 固定 = 閉じられる通知あり(), 配置領域あり = false;
     const 寸法 = (名前, 値) => {
         const px = `${値}px`;
         if (通知.style.getPropertyValue(名前) === px) return false;
@@ -1090,12 +1305,13 @@ function 処理通知を浮かせる(通知, ペイン, 上部) {
         寸法('--通知最大高', Math.max(0, 下 - 上));
         const { width: 幅, height: 高さ } = 通知.getBoundingClientRect();
         const 枠 = { left: 左, right: 右 - 幅, top: 上, bottom: 下 - 高さ };
-        if (!幅 || !高さ || 枠.left > 枠.right || 枠.top > 枠.bottom) {
+        配置領域あり = 幅 > 0 && 高さ > 0 && 枠.left <= 枠.right && 枠.top <= 枠.bottom;
+        if (!配置領域あり) {
             位置 = 接触 = 前回時刻 = undefined;
             表示(null, false);
             return;
         }
-        const { 次, 接触: 次の接触, 急避難, 経由 } = 通知の回避位置(位置, 接触, ポインター, 枠, 幅, 高さ, 動きを減らす.matches);
+        const { 次, 接触: 次の接触, 急避難, 経由 } = 通知の回避位置(位置, 接触, 固定 ? null : ポインター, 枠, 幅, 高さ, 動きを減らす.matches);
         接触 = 次の接触;
         if (!次) {
             前回時刻 = undefined;
@@ -1134,8 +1350,10 @@ function 処理通知を浮かせる(通知, ペイン, 上部) {
     };
     const 追跡 = イベント => {
         if (イベント.pointerType !== 'mouse') return;
-        ポインター = { x: イベント.clientX, y: イベント.clientY };
-        配置();
+        マウス.x = イベント.clientX;
+        マウス.y = イベント.clientY;
+        ポインター = マウス;
+        if (!固定 && 配置領域あり) 配置();
     };
     const 離脱 = () => { ポインター = 接触 = undefined; 更新(); };
     文書.addEventListener('pointermove', 追跡, 設定);
@@ -1150,8 +1368,11 @@ function 処理通知を浮かせる(通知, ペイン, 上部) {
     箱監視.observe(通知);
     箱監視.observe(ペイン);
     if (上部) 箱監視.observe(上部);
-    const 表示監視 = new MutationObserver(更新);
-    表示監視.observe(通知, { subtree: true, childList: true, attributes: true, attributeFilter: ['hidden'] });
+    const 表示監視 = new MutationObserver(() => {
+        固定 = 閉じられる通知あり();
+        更新();
+    });
+    表示監視.observe(通知, { subtree: true, childList: true, attributes: true, attributeFilter: ['hidden', 'data-clock-dismissible'] });
     配置();
     return { dispose() {
         終了.abort();
@@ -1166,51 +1387,94 @@ const クエリ本文の同期 = new WeakMap();
 export function 初期化(根, 参照) {
     const IME = IME入力を保護(根);
     const ツリー = ツリーを初期化(根, IME);
-    const 列フォーカス = 列編集フォーカスを初期化(根, IME);
     const DBドラッグ = DB表示順ドラッグを初期化(根, 参照, IME);
     const 移動案内 = 移動先を案内(根);
     const 操作待機 = 操作待機表示を初期化(根);
     const 通知配置 = 処理通知を初期化(根);
     const コード操作 = コード入力操作を初期化(根);
     const タブキー = 引数 => {
-        if (引数.altKey || 引数.ctrlKey || 引数.metaKey || 引数.shiftKey || 引数.isComposing) return;
+        if (引数.defaultPrevented || 引数.altKey || 引数.ctrlKey || 引数.metaKey || 引数.shiftKey || IME.変換中か(引数)) return;
+        if (引数.key !== 'ArrowLeft' && 引数.key !== 'ArrowRight' && 引数.key !== 'Home' && 引数.key !== 'End') return;
         const タブ = 引数.target.closest('[role="tab"]');
         const 列 = タブ?.closest('[role="tablist"]');
         if (!列) return;
         const 候補 = Array.from(列.querySelectorAll('button[role="tab"]:not(:disabled)'));
         const 現在 = 候補.indexOf(タブ);
         if (現在 < 0 || !候補.length) return;
-        const 次 = ({ArrowLeft: (現在 + 候補.length - 1) % 候補.length,
-            ArrowRight: (現在 + 1) % 候補.length, Home: 0, End: 候補.length - 1})[引数.key];
-        if (typeof 次 !== 'number') return;
+        let 次;
+        switch (引数.key) {
+            case 'Home': 次 = 0; break;
+            case 'End': 次 = 候補.length - 1; break;
+            case 'ArrowLeft': 次 = (現在 + 候補.length - 1) % 候補.length; break;
+            default: 次 = (現在 + 1) % 候補.length;
+        }
         引数.preventDefault();
         候補[次].focus();
         候補[次].click();
     };
     根.addEventListener('keydown', タブキー, {signal: コード操作.signal});
-    const 同期中 = new WeakSet();
-    根.addEventListener('keydown', async イベント => {
-        if (イベント.key !== 'Enter' || !イベント.ctrlKey || イベント.altKey || イベント.shiftKey || イベント.metaKey) return;
+    const 同期中 = new WeakMap();
+    let 同期後のボタン;
+    const 実行操作 = async イベント => {
+        const キーか = イベント.type === 'keydown';
+        if (キーか && (イベント.key !== 'Enter' || !イベント.ctrlKey || イベント.altKey || イベント.shiftKey || イベント.metaKey)) return;
         const 対象 = イベント.target;
+        const 押下 = キーか ? null : 対象.closest('[data-query-run],[data-query-sync]');
+        if (!キーか && (!押下 || 押下 === 同期後のボタン)) return;
         const 範囲 = 対象.closest('[data-query-run-scope]');
-        if (!範囲 || 対象.closest('.結果グリッド領域,.データ表,[data-grid-row-select],dialog,[role="menu"]')) return;
-        if (IME.変換中か(イベント)) return;
+        if (!範囲) return;
+        const 実行 = 押下 ?? 範囲.querySelector('[data-query-run]');
+        if (!実行 || キーか && IME.変換中か(イベント)) return;
+        if (範囲.dataset.queryRunScope !== 'editor') {
+            if (!キーか || 対象 !== 範囲 && 対象 !== 実行 && !対象.closest('.引数入力')) return;
+            イベント.preventDefault();
+            イベント.stopPropagation();
+            if (!イベント.repeat && 実行.getClientRects().length) 実行.click();
+            return;
+        }
+        const 本文 = 範囲.querySelector(':scope > .コード操作枠 textarea');
+        if (キーか && 対象 !== 本文 && 対象 !== 実行) return;
         イベント.preventDefault();
         イベント.stopPropagation();
-        if (イベント.repeat) return;
-        const 本文 = 範囲.querySelector('textarea');
-        const 実行 = 範囲.querySelector('[data-query-run]');
-        if (!実行 || 同期中.has(範囲) || !実行.getClientRects().length) return;
-        const 版 = 範囲.dataset.sqlCompletionScope;
-        同期中.add(範囲);
+        const 同期 = クエリ本文の同期.get(本文);
+        if (!同期 || イベント.repeat || 本文.readOnly || !実行.getClientRects().length) return;
+        const 起点 = document.activeElement;
+        const 前回 = 同期中.get(範囲);
+        if (前回 && !前回.signal.aborted) return;
+        const 要求 = new AbortController();
+        同期中.set(範囲, 要求);
+        const 値 = 本文.value;
+        // 同じ欄や本文に戻っても、移動・再編集より前の要求は復活させない。
+        const 取消 = () => 要求.abort();
+        const 監視 = new MutationObserver(取消);
+        const 追跡 = {signal:要求.signal};
+        要求.signal.addEventListener('abort', () => 監視.disconnect(), {once:true});
+        コード操作.signal.addEventListener('abort', 取消, 追跡);
+        起点.addEventListener('blur', 取消, 追跡);
+        本文.addEventListener('input', 取消, 追跡);
+        本文.addEventListener('compositionstart', 取消, 追跡);
+        監視.observe(範囲, {attributeFilter:['data-query-context','hidden']});
+        for (let 親 = 範囲.parentElement; 親; 親 = 親.parentElement) {
+            監視.observe(親, {attributeFilter:['hidden']});
+            if (親 === 根) break;
+        }
         try {
-            await クエリ本文の同期.get(本文)?.();
-            if (実行.isConnected && 実行.getClientRects().length && !実行.disabled &&
-                範囲.dataset.sqlCompletionScope === 版 && 範囲.contains(document.activeElement)) 実行.click();
+            if (await 同期() === false) return;
+            if (要求.signal.aborted || 監視.takeRecords().length || !根.contains(範囲) ||
+                クエリ本文の同期.get(本文) !== 同期 || 本文.value !== 値 || 本文.readOnly ||
+                !範囲.contains(実行) || !実行.getClientRects().length || 実行.disabled) return;
+            同期後のボタン = 実行;
+            実行.click();
         } catch (error) {
             console.error('実行前にクエリ本文を同期できませんでした。', error);
-        } finally { 同期中.delete(範囲); }
-    }, {capture:true,signal:コード操作.signal});
+        } finally {
+            同期後のボタン = null;
+            要求.abort();
+            if (同期中.get(範囲) === 要求) 同期中.delete(範囲);
+        }
+    };
+    根.addEventListener('keydown', 実行操作, {capture:true,signal:コード操作.signal});
+    根.addEventListener('click', 実行操作, {capture:true,signal:コード操作.signal});
     const キー = (引数) => {
         if (IME.変換中か(引数) || 引数.target.closest('dialog.FLinq履歴ダイアログ[open]')) return;
         if ((引数.ctrlKey || 引数.metaKey) && 引数.key.toLowerCase() === 'k') { 引数.preventDefault(); 参照.invokeMethodAsync('パレットを開くAsync'); }
@@ -1220,7 +1484,7 @@ export function 初期化(根, 参照) {
     const 離脱 = (引数) => { if (根.dataset.未保管 === 'true') { 引数.preventDefault(); 引数.returnValue = ''; } };
     window.addEventListener('beforeunload', 離脱);
     根.addEventListener('keydown', キー);
-    return { dispose() { コード操作.abort(); 通知配置.dispose(); 操作待機.dispose(); 移動案内.dispose(); DBドラッグ.dispose(); 列フォーカス.dispose(); ツリー.dispose(); IME.dispose(); window.removeEventListener('beforeunload', 離脱); 根.removeEventListener('keydown', キー); } };
+    return { dispose() { コード操作.abort(); 通知配置.dispose(); 操作待機.dispose(); 移動案内.dispose(); DBドラッグ.dispose(); ツリー.dispose(); IME.dispose(); window.removeEventListener('beforeunload', 離脱); 根.removeEventListener('keydown', キー); } };
 }
 // 運用と開発のサーバーを並べて開いたとき、ブラウザーのタブだけでも見分けられるようにする。
 export function 題名に環境名を出す(名前) {
@@ -1231,7 +1495,7 @@ export function コード位置へ移動(入力,開始,長さ,フォーカス = 
     if(!入力?.isConnected){return;}
     if(フォーカス) 入力.focus({preventScroll:true});
     入力.setSelectionRange(開始,開始+長さ);
-    const 行数=入力.value.slice(0,開始).split('\n').length-1;
+    const 行数=改行数(入力.value,0,開始);
     const 行高=parseFloat(getComputedStyle(入力).lineHeight)||20;
     コード欄を表示(入力);
     const コード=入力.closest('[data-コード操作]')?.querySelector('.コード色表示 code');
@@ -1343,7 +1607,7 @@ export function コード表示を初期化(根, 入力, 色, 番号, 参照, SQ
     if (!根?.isConnected || ![入力, 色, 番号].every(要素 => 要素?.isConnected && 根.contains(要素))) return null;
     let 破棄済みか = false;
     let 更新予約 = 0;
-    const 行番号の始め = Number(根.dataset.行番号開始 ?? 1);
+    let 行番号の始め, 表示行数 = 0;
     let 色付け済み = null;
     let 色の断片 = [], シンボル = null;
     let シンボル表示本文 = null, シンボル表示版 = -1;
@@ -1365,47 +1629,43 @@ export function コード表示を初期化(根, 入力, 色, 番号, 参照, SQ
             }
             const 様式 = getComputedStyle(入力);
             const 行高 = parseFloat(様式.lineHeight);
-            const 前 = 入力.value.slice(0, 位置);
-            const 行頭 = 位置 === 0 || 前.endsWith('\n');
+            const 本文 = 入力.value;
+            const 行頭 = 位置 === 0 || 本文[位置 - 1] === '\n';
             const 色枠 = 色.getBoundingClientRect();
             const 範囲 = !行頭 && コード上の範囲(色本文, 位置, 位置)?.getClientRects()[0];
             const x = 範囲 ? 範囲.left - 色枠.left : parseFloat(様式.paddingLeft) - 入力.scrollLeft;
-            const y = parseFloat(様式.paddingTop) + (前.split('\n').length - 1) * 行高 - 入力.scrollTop;
+            const y = parseFloat(様式.paddingTop) + 改行数(本文, 0, 位置) * 行高 - 入力.scrollTop;
             閲覧キャレット.style.transform = `translate(${x}px,${y}px)`;
             閲覧キャレット.style.height = `${行高}px`;
             閲覧キャレット.hidden = false;
         });
     };
     let 保持値 = 入力.value;
-    const 保留入力 = [];
-    let 選択範囲 = [0, 0];
+    let 保留入力 = [];
+    const 選択範囲 = [0, 0, 'none'];
     const 行番号欄 = 番号.parentElement;
     let 行選択 = null;
-    const 行位置 = (座標, 開始位置) => {
+    const 行位置 = 座標 => {
         const 様式 = getComputedStyle(番号);
-        const 行 = Math.floor((座標 - 番号.getBoundingClientRect().top - parseFloat(様式.paddingTop)) / parseFloat(様式.lineHeight));
-        return Math.max(0, Math.min(行, 開始位置.length - 1));
+        return Math.floor((座標 - 番号.getBoundingClientRect().top - parseFloat(様式.paddingTop)) / parseFloat(様式.lineHeight));
     };
-    const 行範囲を選ぶ = 座標 => {
-        const {開始位置,起点} = 行選択;
-        const 行 = 行位置(座標, 開始位置);
-        const {開始,終了,逆順}=行全体の選択(起点,行,番号=>開始位置[番号],入力.value.length);
+    const 行範囲を選ぶ = 行 => {
+        const {開始,終了,逆順} = 行選択.範囲(行);
         入力.setSelectionRange(開始,終了,逆順?'backward':'forward');
     };
     const 行を押す = イベント => {
         if (イベント.button !== 0 || 行選択) return;
-        const 開始位置 = [0, ...Array.from(入力.value.matchAll(/\n/g), 改行 => 改行.index + 1)];
-        const 上端 = 番号.getBoundingClientRect().top + parseFloat(getComputedStyle(番号).paddingTop);
-        const 下端 = 上端 + 開始位置.length * parseFloat(getComputedStyle(番号).lineHeight);
-        if (イベント.clientY < 上端 || イベント.clientY >= 下端) return;
+        const 起点 = 行位置(イベント.clientY);
+        if (起点 < 0 || 起点 >= 表示行数) return;
         イベント.preventDefault();
         入力.focus({preventScroll:true});
         行番号欄.setPointerCapture(イベント.pointerId);
-        行選択 = {開始位置,起点:行位置(イベント.clientY, 開始位置),pointerId:イベント.pointerId};
-        行範囲を選ぶ(イベント.clientY);
+        行選択 = {範囲:行選択を開始(色付け済み, 表示行数, 起点),pointerId:イベント.pointerId};
+        行範囲を選ぶ(起点);
     };
     const 行を移動 = イベント => {
-        if (行選択?.pointerId === イベント.pointerId) 行範囲を選ぶ(イベント.clientY);
+        if (行選択?.pointerId !== イベント.pointerId) return;
+        行範囲を選ぶ(Math.max(0, Math.min(行位置(イベント.clientY), 表示行数 - 1)));
     };
     const 行選択を終了 = イベント => {
         if (行選択?.pointerId === イベント.pointerId) 行選択 = null;
@@ -1413,9 +1673,12 @@ export function コード表示を初期化(根, 入力, 色, 番号, 参照, SQ
     const 編集範囲 = () => 根.hasAttribute('data-code-edit-start')
         ? [Number(根.dataset.codeEditStart), 保持値.length - Number(根.dataset.codeEditSuffix)] : null;
     const 入力前 = イベント => {
-        選択範囲 = [入力.selectionStart, 入力.selectionEnd];
         const 範囲 = 編集範囲();
-        if (!範囲 || !イベント.cancelable || イベント.inputType?.startsWith('history')) return;
+        if (!範囲) return;
+        選択範囲[0] = 入力.selectionStart;
+        選択範囲[1] = 入力.selectionEnd;
+        選択範囲[2] = 入力.selectionDirection;
+        if (!イベント.cancelable || イベント.inputType?.startsWith('history')) return;
         let [先頭, 末尾] = 選択範囲;
         if (先頭 === 末尾 && イベント.inputType === 'deleteContentBackward') 先頭--;
         if (先頭 === 末尾 && イベント.inputType === 'deleteContentForward') 末尾++;
@@ -1434,20 +1697,27 @@ export function コード表示を初期化(根, 入力, 色, 番号, 参照, SQ
         入力.setSelectionRange(...選択範囲);
         イベント.stopImmediatePropagation();
     };
+    // 背景の境界を色付けした各要素に継承させると、移動のたびに全行のスタイルが再計算される。
+    const 編集背景 = [入力.parentElement, 行番号欄];
     const スクロール = () => {
-        色本文.style.transform = `translate(${-入力.scrollLeft}px,${-入力.scrollTop}px)`;
-        番号.style.transform = `translateY(${-入力.scrollTop}px)`;
-        キャレットを更新();
+        const 上 = 入力.scrollTop, 左 = 入力.scrollLeft;
         const 範囲 = 編集範囲();
         if (範囲) {
             const 様式 = getComputedStyle(入力);
             const 行高 = parseFloat(様式.lineHeight);
-            const 上端 = parseFloat(様式.paddingTop) - 入力.scrollTop;
-            const 開始行 = 保持値.slice(0, 範囲[0]).split('\n').length - 1;
-            const 終了行 = 保持値.slice(0, 範囲[1]).split('\n').length;
-            根.style.setProperty('--編集上端', `${Math.max(0, 上端 + 開始行 * 行高)}px`);
-            根.style.setProperty('--編集下端', `${Math.max(0, 上端 + 終了行 * 行高)}px`);
+            const 上端 = parseFloat(様式.paddingTop) - 上;
+            const 開始行 = 改行数(保持値, 0, 範囲[0]);
+            const 終了行 = 表示行数 - 改行数(保持値, 範囲[1]);
+            const 開始 = `${Math.max(0, 上端 + 開始行 * 行高)}px`;
+            const 終了 = `${Math.max(0, 上端 + 終了行 * 行高)}px`;
+            for (const 欄 of 編集背景) {
+                欄.style.setProperty('--編集上端', 開始);
+                欄.style.setProperty('--編集下端', 終了);
+            }
         }
+        色本文.style.transform = `translate(${-左}px,${-上}px)`;
+        番号.style.transform = `translateY(${-上}px)`;
+        キャレットを更新();
     };
     const 寸法を合わせる = () => {
         更新予約 = 0;
@@ -1462,7 +1732,7 @@ export function コード表示を初期化(根, 入力, 色, 番号, 参照, SQ
             const 高さ = Math.max(84, コードの高さを確保(根, 84) - 固定行高 - 2);
             根.style.setProperty('--DBコード高さ', `${高さ}px`);
         }
-        根.style.setProperty('--コード番号桁', String(番号.textContent.trim().split('\n').at(-1).length));
+        根.style.setProperty('--コード番号桁', String(行番号の始め + 表示行数 - 1).length);
         色.style.width = `${入力.clientWidth}px`;
         色.style.height = `${入力.clientHeight}px`;
         番号.parentElement.style.height = `${入力.clientHeight}px`;
@@ -1474,11 +1744,20 @@ export function コード表示を初期化(根, 入力, 色, 番号, 参照, SQ
     // 色付けと行番号をこの場で行う。サーバーの返事を待たないので、色が消える間がない。
     const 色と行番号を更新 = (強調が変わった = false) => {
         const 本文 = 入力.value;
+        const 開始行 = Number(根.dataset.行番号開始 ?? 1);
+        if (本文 !== 色付け済み || 開始行 !== 行番号の始め) {
+            行選択 = null;
+            const 行数 = 改行数(本文) + 1;
+            if (行数 !== 表示行数 || 開始行 !== 行番号の始め) {
+                表示行数 = 行数;
+                行番号の始め = 開始行;
+                番号.textContent = Array.from({ length: 行数 }, (_, 番) => 開始行 + 番).join('\n');
+            }
+        }
         if (本文 !== 色付け済み) {
             色付け済み = 本文;
             シンボル = null;
             色の断片 = SQL ? [{text: 本文}] : 色付け(本文);
-            番号.textContent = Array.from({ length: 本文.split('\n').length }, (_, 番) => 行番号の始め + 番).join('\n');
         } else if (!強調が変わった) return;
         const 文書 = 色.ownerDocument;
         const 断片 = 文書.createDocumentFragment();
@@ -1515,33 +1794,46 @@ export function コード表示を初期化(根, 入力, 色, 番号, 参照, SQ
     // 本文はキーごとではなく、入力が止まって 250 ミリ秒後(続けて打つときも 1 秒以内)、
     // 入力欄を離れたとき、補完などの問い合わせと一緒に、サーバーへ送る。
     const 同期の待ち = 250, 同期の上限 = 1000;
-    let 同期の時計 = 0, 同期の最初 = 0, 変換中 = false, 送信済み = 入力.value, 送信中;
-    const 同期を送る = () => {
+    let 同期の時計 = 0, 同期の最初 = 0, 送信済み = 入力.value, 送信中;
+    const 予約を解除 = () => {
         clearTimeout(同期の時計);
         同期の時計 = 0; 同期の最初 = 0;
+    };
+    // 補完や再読込で確認した本文には、前の本文の送信結果を引き継がない。
+    const 同期状態を設定 = (値, 送信) => {
+        送信済み = 値;
+        送信中 = 送信;
+    };
+    const 同期を送る = () => {
+        予約を解除();
+        if (IME.変換中) return false;
         if (破棄済みか || !参照 || 入力.readOnly) return;
         const 値 = 入力.value;
         if (値 === 送信済み) return 送信中;
-        送信済み = 値;
+        保留入力.push(値);
         const 送信 = 参照.invokeMethodAsync('入力を同期Async', 値);
-        送信中 = 送信;
+        同期状態を設定(値, 送信);
         void 送信.catch(誤り => {
-            if (送信中 === 送信) 送信済み = undefined;
+            if (送信中 === 送信) {
+                if (保留入力.at(-1) === 値) 保留入力.pop();
+                同期状態を設定(undefined);
+            }
             if (!破棄済みか) console.error('エディターの本文をサーバーへ同期できませんでした。', 誤り);
         });
         return 送信;
     };
     const 同期を予約 = () => {
-        if (!参照 || 入力.readOnly || 変換中) return;
+        if (!参照 || 入力.readOnly || IME.変換中) return;
         const 今 = performance.now();
         if (!同期の最初) 同期の最初 = 今;
         clearTimeout(同期の時計);
         同期の時計 = setTimeout(同期を送る, Math.max(0, Math.min(同期の待ち, 同期の最初 + 同期の上限 - 今)));
     };
-    const 変換を始めた = () => { 変換中 = true; 参照強調?.更新(); };
-    const 変換を終えた = () => { 変換中 = false; 同期を予約(); 参照強調?.更新(); };
+    const IME = 入力の変換を監視(入力,
+        () => { 予約を解除(); 参照強調?.更新(); },
+        () => { 同期を予約(); 参照強調?.更新(); });
     const 参照強調 = !SQL && シンボル参照 ? コードシンボルを強調(
-        () => !変換中 && 入力.ownerDocument.activeElement === 入力 && 入力.selectionStart === 入力.selectionEnd
+        () => !IME.変換中 && 入力.ownerDocument.activeElement === 入力 && 入力.selectionStart === 入力.selectionEnd
             ? {文書: 入力.value, 位置: 入力.selectionEnd, 版: 根.dataset.completionScope} : null,
         async 値 => {
             if (値.文書 === シンボル表示本文) {
@@ -1588,7 +1880,8 @@ export function コード表示を初期化(根, 入力, 色, 番号, 参照, SQ
         選択変更();
     };
     const ブラウザー入力 = () => {
-        保留入力.push(入力.value);
+        // 即時同期の欄は Blazor が毎回送信する。ほかの欄は実際の送信時だけ記録する。
+        if (!参照) 保留入力.push(入力.value);
         更新();
         同期を予約();
     };
@@ -1597,16 +1890,23 @@ export function コード表示を初期化(根, 入力, 色, 番号, 参照, SQ
         if (本文 == null) { 更新(); return; }
         シンボル表示本文 = 本文.replace(/\r\n?/g, '\n');
         シンボル表示版 = 版;
-        const { 残り, 上書き } = 描画値の判定(保留入力, 本文, 確認値, 入力.value);
-        保留入力.splice(0, 保留入力.length, ...残り);
-        if (上書き !== null) {
+        const 現在値 = 入力.value;
+        const 未送信 = 参照 && 現在値 !== 送信済み;
+        // 補完が先に本文を届ける場合がある。以前送った同じ本文の応答と混同しない。
+        if (未送信 && !IME.変換中 && 確認値 === 現在値 && シンボル表示本文 === 現在値 && !保留入力.includes(確認値)) {
+            保留入力.push(現在値);
+            同期状態を設定(現在値);
+        }
+        const { 残り, 上書き } = 描画値の判定(保留入力, シンボル表示本文, 確認値, 現在値);
+        保留入力 = 残り;
+        if (!IME.変換中 && (!参照 || 現在値 === 送信済み) && 上書き !== null) {
             const { selectionStart, selectionEnd, selectionDirection, scrollTop, scrollLeft } = 入力;
             入力.value = 上書き;
             入力.setSelectionRange(selectionStart, selectionEnd, selectionDirection);
             入力.scrollTop = scrollTop;
             入力.scrollLeft = scrollLeft;
             // サーバーから来た本文を、そのままサーバーへ送り返さない。
-            送信済み = 上書き;
+            同期状態を設定(上書き);
         }
         更新();
     };
@@ -1623,8 +1923,6 @@ export function コード表示を初期化(根, 入力, 色, 番号, 参照, SQ
     入力.addEventListener('input', ブラウザー入力);
     クエリ本文の同期.set(入力, 同期を送る);
     入力.addEventListener('blur', 同期を送る);
-    入力.addEventListener('compositionstart', 変換を始めた);
-    入力.addEventListener('compositionend', 変換を終えた);
     for (const 種類 of ['focus', 'blur', 'select', 'selectionchange', 'pointerup', 'keyup']) 入力.addEventListener(種類, 選択変更);
     const ホイールを解除 = コードのホイール操作(根, () => [入力, 入力]);
     行番号欄.addEventListener('pointerdown', 行を押す);
@@ -1656,8 +1954,7 @@ export function コード表示を初期化(根, 入力, 色, 番号, 参照, SQ
         入力.removeEventListener('input', ブラウザー入力);
         クエリ本文の同期.delete(入力);
         入力.removeEventListener('blur', 同期を送る);
-        入力.removeEventListener('compositionstart', 変換を始めた);
-        入力.removeEventListener('compositionend', 変換を終えた);
+        IME.dispose();
         行番号欄.removeEventListener('pointerdown', 行を押す);
         行番号欄.removeEventListener('pointermove', 行を移動);
         行番号欄.removeEventListener('lostpointercapture', 行選択を終了);

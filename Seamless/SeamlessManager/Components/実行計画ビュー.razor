@@ -1,6 +1,6 @@
 @inject IManagementOperations 管理操作
 @implements IDisposable
-@inject IJSRuntime スクリプト
+
 
 <div class="実行計画領域">
     <div class="計画見出し">
@@ -13,6 +13,16 @@
         </div>
     </div>
 
+    @if(this.外部段階 is null){
+        <div class="計画段階選択">
+            <label>@表示文言.取得("表示する段階")
+                <select @bind="this.表示段階">
+                    @foreach(var 段階 in Enum.GetValues<QueryOptimizationStage>()){<option value="@段階">@表示文言.取得(段階名(段階))</option>}
+                </select>
+            </label>
+            <label><input type="checkbox" @bind="this.計測表示か"/> @表示文言.取得("計測あり")</label>
+        </div>
+    }
     @if(!string.IsNullOrEmpty(案内)){
         <div class="状態通知" role="status" data-エラー="@エラーか.ToString().ToLowerInvariant()">@案内</div>
     }
@@ -36,9 +46,8 @@
     }else if((現在計画一覧 is null or { Length: 0 })&&(外部計画の応答??取得結果)?.Selection.UnexpandedSourcePlan is{} ソース計画){
         @if((外部計画の応答??取得結果) is{} 抽出&&ソース計画.GeneratedBodyHash.Length==64){
             <span>@(抽出.FromDraft?表示文言.取得("下書き r{0}",抽出.DraftRevision):表示文言.取得("公開版 v{0}",抽出.Version))</span>
-            <計画詳細 計画="ソース計画"/>
         }
-        <最適化比較 計画="@ソース計画" 三段階か="true" 確認済みソース="@this.適合するソース()" 展開記録なしか="true" ノード選択時="ノード選択時Async"/>
+        <最適化比較 計画="@ソース計画" 選択段階="this.現在段階" 計測コードか="this.現在計測か" 三段階か="true" 確認済みソース="@this.適合するソース()" 展開記録なしか="true" ノード選択時="ノード選択時Async"/>
     }else if(現在計画一覧 is null or { Length: 0 }){
         <div class="空の構造">
             <span>☡</span>
@@ -49,38 +58,21 @@
         @if(選択計画 is{} plan){
             var 表示結果=!公開計画か&&外部計画 is not null?外部計画の応答:取得結果;
             var rel計画=表示結果?.Selection.UnexpandedSourcePlan;
-            var 図の計画=this.描画方式==計画描画方式.DAG?this.三段階図(plan,rel計画):null;
+            var 処理図を表示=this.描画方式==計画描画方式.DAG;
+            this.処理図作成済みか|=処理図を表示;
             var 表示版=表示結果?.DraftRevision is{} 下書き版?表示文言.取得("下書き r{0}",下書き版)
                 :表示結果 is{FromDraft:false} 公開?表示文言.取得("公開版 v{0}",公開.Version):計画区分;
             <div class="計画表示切替">
                 <span>@表示版</span>
-                @foreach(var 方式 in Enum.GetValues<計画描画方式>()){
-                    <button type="button" data-表示方式="@方式" data-選択中="@((this.描画方式==方式).ToString().ToLowerInvariant())" data-ui-sound="change" @onclick="()=>this.可視化選択時Async(方式.ToString())"><操作アイコン 種類="@表示アイコン(方式)"/>@表示文言.取得(表示方式名(方式))</button>
-                }
+                <button type="button" data-表示方式="DAG" aria-pressed="@((this.描画方式==計画描画方式.DAG).ToString().ToLowerInvariant())" @onclick='()=>this.可視化選択時Async("DAG")'>@表示文言.取得("処理の流れ")</button>
+                <details class="計画の別表示">
+                    <summary>@表示文言.取得("別の見方")</summary>
+                    @foreach(var 方式 in Enum.GetValues<計画描画方式>().Where(方式=>方式!=計画描画方式.DAG)){
+                        <button type="button" data-表示方式="@方式" aria-pressed="@((this.描画方式==方式).ToString().ToLowerInvariant())" @onclick="()=>this.可視化選択時Async(方式.ToString())">@表示文言.取得(表示方式名(方式))</button>
+                        <small>@表示文言.取得(表示方式の説明(方式))</small>
+                    }
+                </details>
             </div>
-            <計画詳細 @key="plan" 計画="@plan">
-                <詳細>
-                    <div class="計画メタデータ項目">
-                        @if(表示結果?.ArtifactHash is{Length:>0} ハッシュ){
-                            <div class="計画成果物ハッシュ">
-                                <span>@表示文言.取得("成果物ハッシュ")</span>
-                                <code>@ハッシュ</code>
-                                <button type="button" class="控えめボタン" aria-label="@表示文言.取得("{0}をコピー",表示文言.取得("成果物ハッシュ"))" data-ui-sound="confirm" @onclick="()=>成果物ハッシュをコピーAsync(ハッシュ)">@表示文言.取得("コピー")</button>
-                            </div>
-                            @if(コピー結果 is{} 通知&&通知.ハッシュ==ハッシュ){<span role="status">@表示文言.取得(通知.文言)</span>}
-                        }
-                        <span>@(表示文言.取得("メソッド:"))<strong>@plan.MethodKey</strong></span>
-                        <span>@(表示文言.取得("スキーマ:"))<code>v@(plan.SchemaVersion)</code></span>
-                        <span>@(表示文言.取得("ジェネレーター:"))<code>@plan.GeneratorVersion</code></span>
-                        <span>@(表示文言.取得("ノード数:"))<strong>@plan.Nodes.Length</strong></span>
-                        <span>@string.Join(" · ",plan.Nodes.Select(項目=>項目.SourcePath).Where(項目=>項目 is not null).Distinct())</span>
-                        @if(this.現在計画一覧?.Any(値=>値.ProfiledGeneratedCode is not null)==true){<label>@表示文言.取得("生成コードの経路")<select aria-label="@表示文言.取得("生成コードの経路")" @bind="コード経路"><option value="Normal">@表示文言.取得("通常")</option><option value="Profiled">@表示文言.取得("ノード計測用")</option></select></label>}
-                    </div>
-                    <最適化記録の概要 計画="plan" 追跡="@(OptimizationTraceReader.Read(plan.Trace,this.適合するソース() is not null))"
-                        実行ID="this.現在実行ID" 観測="this.適合観測" 実測="this.共通可視化" 選択ノード="this.選択ノード"/>
-                    @if(this.対応案内.Length>0){<p role="status">@this.対応案内</p>}
-                </詳細>
-            </計画詳細>
             @if(適合実測 is{} 表示実測){<実行統計表示 実測="@表示実測" 実行結果="@this.適合観測?.Outcome"/>}
             @if(this.現在実行ID is not null&&this.適合実測 is null){<p role="status">@表示文言.取得("選択した実行IDに一致する全体実測はありません。別の実行の値は表示しません。")</p>}
             @if(適合観測 is{} 終端){
@@ -93,11 +85,13 @@
                 @if(this.資源履歴状態 is{} 資源状態){<p class="小案内">@表示文言.取得("この収集セッション") · @表示文言.取得("保存済み {0}・保存待ち {1}・欠落 {2}・保存失敗 {3}",資源状態.Status.Saved,資源状態.Status.PendingCount,資源状態.Status.Dropped,資源状態.Status.SaveFailures) · @表示文言.取得("無効な履歴期間 {0}",資源状態.InvalidPeriods)</p>@if(資源状態.ScanLimited){<p role="status">@表示文言.取得("資源履歴の探索上限に達しました。")</p>}}
             }
 
-            @if(this.描画方式==計画描画方式.DAG){
-                <最適化比較 @key="plan.MethodKey" 計画="@plan" 元rel計画="rel計画" 三段階計画="図の計画" 三段階か="true" 対応コード一覧="@this.ノード対応コード"
-                    確認済みソース="@this.適合するソース()" 生成元計画="@this.現在計画一覧" 計測コードか="@(this.コード経路=="Profiled")"
-                    演算再生記録="this.再生記録" 再生位置="@(this.再生位置.実行ID==this.現在実行ID?this.再生位置.位置:null)"
-                    ノード選択時="ノード選択時Async" 実測データ="this.共通可視化" 共有検索語="@this.共通検索" 共有検索変更時="this.検索を共有する時"/>
+            @if(this.処理図作成済みか){
+                <div hidden="@(!処理図を表示)">
+                    <最適化比較 @key="this.表示計画" 計画="@plan" 選択段階="this.現在段階" 元rel計画="rel計画" 三段階か="true" 対応コード一覧="@this.ノード対応コード"
+                        確認済みソース="@this.適合するソース()" 生成元計画="@this.現在計画一覧" 計測コードか="this.現在計測か"
+                        演算再生記録="this.再生記録" 再生位置="@(this.再生位置.実行ID==this.現在実行ID?this.再生位置.位置:null)"
+                        ノード選択時="ノード選択時Async" 実測データ="this.共通可視化" 共有検索語="@this.共通検索" 共有検索変更時="this.検索を共有する時"/>
+                </div>
             }
             @if(this.選択ノード is {} 判断ノード&&判断ノード.Properties.ContainsKey("OptimizationDecision.Site")){
                 <実行時の最適化判断 記録="@(this.選択ノードの実行時判断(plan,判断ノード))"/>
@@ -113,24 +107,24 @@
             }
             @if(this.共通可視化 is{} 可視化){
                 @if(this.描画方式!=計画描画方式.DAG){<ノード実測表示 データ="可視化" 数量="@(可視化.NodeQuantities?.Where(値=>this.選択ノード is null||値.Node.NodeId==this.選択ノード.Id).ToArray()??[])"/>}
-                @if(this.サンキー作成済みか){<div hidden="@(this.描画方式!=計画描画方式.Sankey)"><データサンキー データ="@可視化" 選択ノード="@this.共通選択" 選択変更時="this.共有ノード選択時Async" 検索="@this.共通検索" 検索変更時="this.検索を共有する時"/></div>}
-                @if(this.ガント作成済みか){<div hidden="@(this.描画方式!=計画描画方式.Gantt)"><実行Gantt データ="@可視化" 選択ノード="@this.共通選択" 選択時="this.共有ノード選択時Async" 検索="@this.共通検索" 検索変更時="this.検索を共有する時"/></div>}
-                @if(this.ヒート作成済みか){<div hidden="@(this.描画方式!=計画描画方式.Heat)"><資源ヒートガント 記録="@this.適合資源" 実行データ="@可視化" 選択ノード="@this.共通選択" 選択時="this.共有ノード選択時Async" 検索="@this.共通検索" 検索変更時="this.検索を共有する時" 表示中か="@(this.表示中か&&this.描画方式==計画描画方式.Heat)"/></div>}
+                @if(this.サンキー作成済みか||this.ガント作成済みか||this.ヒート作成済みか){
+                    var 共通選択=this.選択ノード is{} 選択中?new PlanNodeRef(可視化.Identity.PlanKey,選択中.Id):null;
+                    @if(this.サンキー作成済みか){<div hidden="@(this.描画方式!=計画描画方式.Sankey)"><データサンキー データ="@可視化" 選択ノード="@共通選択" 選択変更時="this.共有ノード選択時Async" 検索="@this.共通検索" 検索変更時="this.検索を共有する時"/></div>}
+                    @if(this.ガント作成済みか){<div hidden="@(this.描画方式!=計画描画方式.Gantt)"><実行Gantt データ="@可視化" 選択ノード="@共通選択" 選択時="this.共有ノード選択時Async" 検索="@this.共通検索" 検索変更時="this.検索を共有する時"/></div>}
+                    @if(this.ヒート作成済みか){<div hidden="@(this.描画方式!=計画描画方式.Heat)"><資源ヒートガント 記録="@this.適合資源" 実行データ="@可視化" 選択ノード="@共通選択" 選択時="this.共有ノード選択時Async" 検索="@this.共通検索" 検索変更時="this.検索を共有する時" 表示中か="@(this.表示中か&&this.描画方式==計画描画方式.Heat)"/></div>}
+                }
             }else if(this.描画方式 is 計画描画方式.Sankey or 計画描画方式.Gantt){<p role="status">@表示文言.取得("対象・版・成果物に対応する計画情報がないため、この表示の実測は不明です。") @this.可視化案内</p>}
-            @if(this.描画方式==計画描画方式.DOT){
-                <div class="DOT枠">
-                    <コードエディター 値="@plan.ToDot()" ラベル="DOT" 読み取り専用か="true" Sqlか="true"/>
-                </div>
-            }else if(this.描画方式 is not (計画描画方式.Tree or 計画描画方式.DAG)){
+            @if(this.描画方式 is not (計画描画方式.Tree or 計画描画方式.DAG)){
                 @if(選択ノード is{} ノード){
                     <section aria-label="@表示文言.取得("対応コード")">
-                        <h4>@表示文言.取得("対応コード") · @ノード.SourcePath</h4>
+                        <h4>@表示文言.取得("対応コード")@if(計画コード表示.対応ファイル(this.適合するソース(),ノード) is{} 対応){<text> · @対応.Path</text>}</h4>
                         @if(対応コード is not null){<コードエディター 値="@対応コード" 行数="@Math.Clamp(対応コード.Count(文字=>文字=='\n')+1,4,18)" 読み取り専用か="true" ラベル="計画ノードの元ソース"/>}
                         @if(対応案内.Length>0){<p role="status">@対応案内</p>}
                         @if(ノード.Properties.TryGetValue("LoweredExpression",out var 展開式)&&展開式.Length>0){<h4>@表示文言.取得("記録された展開式")</h4><コードエディター 値="@展開式" 行数="@Math.Clamp(展開式.Count(文字=>文字=='\n')+1,4,18)" 読み取り専用か="true" ラベル="記録された展開式"/>}
                     </section>
                 }
             }else if(this.描画方式==計画描画方式.Tree){
+                var 一覧ソース=this.適合するソース();
                 <div class="ノード一覧">
                     @foreach(var node in plan.Nodes){
                         <div class="ノードカード @node.Kind.ToLowerInvariant()">
@@ -139,7 +133,7 @@
                                 <strong>@node.Label</strong>
                                 <code class="ノードID">#@node.Id</code>
                             </div>
-                            @if(node.SourcePath is{} 元ファイル){<div class="ノード入力" title="@表示文言.取得("{0} · 開始 {1} · 長さ {2}",元ファイル,node.Start,node.Length)"><small>@元ファイル · @node.Start〜@(node.Start+node.Length)</small></div>}
+                            @if(計画コード表示.対応ファイル(一覧ソース,node)?.Path is{} 元ファイル){<div class="ノード入力" title="@表示文言.取得("{0} · 開始 {1} · 長さ {2}",元ファイル,node.Start,node.Length)"><small>@元ファイル · @node.Start〜@(node.Start+node.Length)</small></div>}
                             @if(node.Inputs is { Length: > 0 } ins){
                                 <div class="ノード入力">
                                     <small>@(表示文言.取得("入力元:"))</small>
@@ -196,7 +190,7 @@
         get{
             var 元=this.現在計画一覧;
             if(!ReferenceEquals(元,this.統合元)){
-                this.統合元=元;
+                this.統合元=元;this.処理図作成済みか=false;
                 this.統合計画=元 is{Length:>0}?new(元,this.取得結果?.Selection.Methods.FirstOrDefault()):null;
             }
             return this.統合計画;
@@ -212,35 +206,28 @@
 
     private bool 読込中か;
     private string 案内 = "";
-    private (string ハッシュ,string 文言)? コピー結果;
-    private async Task 成果物ハッシュをコピーAsync(string ハッシュ){
-        try{
-            await this.スクリプト.InvokeVoidAsync("navigator.clipboard.writeText",ハッシュ);
-            this.コピー結果=(ハッシュ,"クリップボードへ写しました。");
-        }catch(JSException){
-            this.コピー結果=(ハッシュ,"クリップボードへ写せませんでした。文を選んで写してください。");
-        }
-    }
     private bool エラーか;
     private static string 実績状態名(string 状態)=>状態 switch{"Succeeded"=>"正常完了","Failed"=>"失敗","Cancelled"=>"取消済み",_=>"不明"};
-    private string コード経路="Normal";
-    private (ExecutionPlanDocument 計画,ExecutionPlanDocument? Rel,統合実行計画? 統合,bool 計測)? 三段階図の対象;
-    private ExecutionPlanDocument? 三段階図の計画;
-    private ExecutionPlanDocument? 三段階図(ExecutionPlanDocument 計画,ExecutionPlanDocument? rel){
-        var 対象=(計画,rel,this.表示計画,this.コード経路=="Profiled");
-        if(this.三段階図の対象!=対象){
-            this.三段階図の対象=対象;
-            this.三段階図の計画=計画グラフ配置.三段階(計画,this.表示計画,rel,対象.Item4);
-        }
-        return this.三段階図の計画;
-    }
+    [Parameter]public QueryOptimizationStage? 外部段階{get;set;}
+    [Parameter]public bool 外部計測か{get;set;}
+    private QueryOptimizationStage 表示段階=QueryOptimizationStage.Final;
+    private bool 計測表示か;
+    private QueryOptimizationStage 現在段階=>this.外部段階??this.表示段階;
+    private bool 現在計測か=>this.外部段階 is null?this.計測表示か:this.外部計測か;
+    internal static string 段階名(QueryOptimizationStage 段階)=>段階 switch{
+        QueryOptimizationStage.Original=>"元の LINQ",
+        QueryOptimizationStage.AfterLogicalOptimization=>"論理最適化後",
+        QueryOptimizationStage.AfterPipelineOptimization=>"パイプライン最適化後",
+        _=>"最終コード"
+    };
+    private bool 処理図作成済みか;
     private QueryPlanRequest? 前対象;
     private QueryPlanResult? 取得結果;
     private ExecutionPlanNode? 選択ノード;
     private string? 対応コード;
     private string 対応案内="";
     private SourceSnapshot? 計画ソース;
-    private readonly Dictionary<SourceSnapshot,string> ソースハッシュ一覧=new(ReferenceEqualityComparer.Instance);
+    private readonly (SourceSnapshot 元,SourceSnapshot 固定,string ハッシュ)?[] ソースハッシュ一覧=new (SourceSnapshot,SourceSnapshot,string)?[4];
     private readonly Dictionary<string,string> コードツールチップ=new(StringComparer.Ordinal);
     private ExecutionPlanDocument? コード対応計画;
     private SourceSnapshot? コード対応ソース;
@@ -248,14 +235,19 @@
     private bool ソース読取拒否か;
     private SourceSnapshot? 適合するソース(){
         var 結果=this.公開計画か?this.取得結果:this.外部計画の応答??this.取得結果;
-        if(結果 is null||this.ソース読取拒否か){return null;}
-        var 候補=new[]{this.計画ソース,結果.SnapshotSource,結果.HistoricalSource,this.ソース}.OfType<SourceSnapshot>().Distinct<SourceSnapshot>(ReferenceEqualityComparer.Instance).ToArray();
-        foreach(var 前 in this.ソースハッシュ一覧.Keys.ToArray()){if(!候補.Any(項目=>ReferenceEquals(項目,前))){this.ソースハッシュ一覧.Remove(前);}}
-        foreach(var 項目 in 候補){
-            if(!this.ソースハッシュ一覧.TryGetValue(項目,out var ハッシュ)){ハッシュ=項目.Hash();this.ソースハッシュ一覧.Add(項目,ハッシュ);}
-            if(ハッシュ==結果.SourceHash){return 項目;}
+        if(結果 is null||this.ソース読取拒否か){Array.Clear(this.ソースハッシュ一覧);return null;}
+        ReadOnlySpan<SourceSnapshot?> 候補=[this.計画ソース,結果.SnapshotSource,結果.HistoricalSource,this.ソース];
+        SourceSnapshot? 一致=null;
+        for(var i=0;i<候補.Length;i++){
+            ref var 記録=ref this.ソースハッシュ一覧[i];
+            if(候補[i] is not{} 項目||一致 is not null){記録=null;continue;}
+            if(記録 is not{} 前||!ReferenceEquals(前.元,項目)||!ソース照合.配列が一致(項目,前.固定)){
+                var 固定=項目.Freeze();
+                記録=(項目,固定,固定.Hash());
+            }
+            if(記録.Value.ハッシュ==結果.SourceHash){一致=記録.Value.固定;}
         }
-        return null;
+        return 一致;
     }
     private IReadOnlyDictionary<string,string> ノード対応コード{
         get{
@@ -272,12 +264,8 @@
         }
     }
     private static string? ノードコード(SourceSnapshot ソース,ExecutionPlanNode ノード,int 上限=int.MaxValue){
-        if(ノード.SourcePath is null){return null;}
-        var ファイル=DatabaseDesigner.ResolvePlanSourceFile(ソース,ノード.SourcePath);
-        if(ファイル is null||ノード.Start<0||ノード.Length<=0||ノード.Start>ファイル.Text.Length-ノード.Length){return null;}
-        var 長さ=Math.Min(ノード.Length,上限);
-        if(長さ<ノード.Length&&長さ>0&&char.IsHighSurrogate(ファイル.Text[ノード.Start+長さ-1])&&char.IsLowSurrogate(ファイル.Text[ノード.Start+長さ])){長さ--;}
-        return ファイル.Text.Substring(ノード.Start,長さ);
+        if(計画コード表示.対応ファイル(ソース,ノード) is not{} ファイル){return null;}
+        return TextPreview.Prefix(ファイル.Text.AsSpan(ノード.Start,ノード.Length),上限).ToString();
     }
     private async Task<SourceSnapshot?> ソースを用意Async(QueryPlanResult 結果,long 世代,CancellationToken 取消){
         if(this.適合するソース() is{} 適合){return 適合;}
@@ -312,21 +300,22 @@
         if(this.表示中か&&this.共有描画方式 is{} 方式){this.表示選択時(方式);}
         if(!this.表示中か){this.読取を停止();}
         if(this.DB名!=this.前DB||this.定義ID!=this.前定義ID||this.対象!=this.前対象||!ReferenceEquals(this.外部計画,this.前外部計画)){
-            this.資源読込を止める();this.前資源要求=null;
-            this.コード経路="Normal";
+            this.資源履歴をクリア();
+            this.計測表示か=false;this.表示段階=QueryOptimizationStage.Final;
             this.読込世代++;this.読込取消?.Cancel();this.前DB=this.DB名;this.前定義ID=this.定義ID;this.前外部計画=this.外部計画;
-            this.前対象=this.対象;this.取得結果=null;this.計画ソース=null;this.ソース読取拒否か=false;this.ソースハッシュ一覧.Clear();this.選択世代++;this.選択ノード=null;this.対応コード=null;this.対応案内="";this.共通検索="";this.読込済み計画=null;this.公開計画か=false;this.読込中か=false;this.案内="";
+            this.前対象=this.対象;this.取得結果=null;this.計画ソース=null;this.ソース読取拒否か=false;Array.Clear(this.ソースハッシュ一覧);this.選択世代++;this.選択ノード=null;this.対応コード=null;this.対応案内="";this.共通検索="";this.読込済み計画=null;this.公開計画か=false;this.読込中か=false;this.案内="";
             if(this.表示中か&&this.外部計画 is null){await this.再取得Async();}
         }
         else if(this.表示中か&&this.外部計画 is null&&this.読込済み計画 is null&&!this.読込中か){await this.再取得Async();}
+        if(this.前資源要求 is{} 前&&前.ExecutionId!=this.現在実行ID){this.資源履歴をクリア();}
         if(this.表示中か&&this.描画方式==計画描画方式.Heat){await this.資源履歴を読むAsync();}
     }
 
     public Task 再取得Async()=>this.読込Async(this.対象);
     private async Task 読込Async(QueryPlanRequest? 対象){
         if(!this.表示中か||string.IsNullOrEmpty(this.定義ID)){return;}
-        this.資源読込を止める();this.前資源要求=null;
-        this.コード経路="Normal";
+        this.資源履歴をクリア();
+        this.計測表示か=false;this.表示段階=QueryOptimizationStage.Final;
         this.読込取消?.Cancel();this.読込取消?.Dispose();this.読込取消=new();var 取消=this.読込取消.Token;var 世代=++this.読込世代;
         読込中か = true;
         案内 = "";
@@ -385,5 +374,5 @@
         }catch(OperationCanceledException)when(世代!=this.選択世代){}
         catch(Exception 例外){if(世代==this.選択世代){this.対応案内=例外.Message;}}
     }
-    public void Dispose(){this.資源読込を止める();this.コード経路="Normal";this.読込世代++;this.選択世代++;using var 取消=this.読込取消;this.読込取消=null;取消?.Cancel();}
+    public void Dispose(){this.資源読込を止める();this.計測表示か=false;this.表示段階=QueryOptimizationStage.Final;this.読込世代++;this.選択世代++;using var 取消=this.読込取消;this.読込取消=null;取消?.Cancel();}
 }

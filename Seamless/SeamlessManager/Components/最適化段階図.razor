@@ -5,7 +5,7 @@
 <section class="段階図" aria-label="@表示文言.取得("段階別のクエリ図")">
     @if(this.保存した段階か){
         <p tabindex="-1" @ref="this.段階選択">@表示文言.取得("実行時のクエリ図 · {0}",段階名(this.段階))</p>
-    }else{
+    }else if(!this.選択欄を隠すか){
         <label>@表示文言.取得(this.段階選択時.HasDelegate?"実行・表示する段階":"表示する段階")
             <select @ref="this.段階選択" @bind="this.段階" @bind:after="this.段階変更時Async" disabled="@this.段階変更禁止か">
                 @foreach(var 値 in 段階一覧){<option value="@値">@段階名(値)</option>}
@@ -117,6 +117,7 @@
     [Parameter]public QueryOptimizationStage? 選択段階{get;set;}
     [Parameter]public bool 段階変更禁止か{get;set;}
     [Parameter]public bool 保存した段階か{get;set;}
+    [Parameter]public bool 選択欄を隠すか{get;set;}
     [Parameter]public EventCallback<QueryOptimizationStage> 段階選択時{get;set;}
     [Parameter]public string? 図がない時の案内{get;set;}
     private static readonly QueryOptimizationStage[] 段階一覧=Enum.GetValues<QueryOptimizationStage>();
@@ -198,7 +199,7 @@
     protected override async Task OnAfterRenderAsync(bool firstRender){
         if(this.図への移動予約){
             this.図への移動予約=false;
-            await this.段階選択.FocusAsync();
+            if(!this.選択欄を隠すか){await this.段階選択.FocusAsync();}
         }else if(this.移動予約){
             this.移動予約=false;
             this.スクロール操作??=await this.スクリプト.InvokeAsync<IJSObjectReference>("import","./_content/Seamless.Management.Components/interaction.js");

@@ -11,7 +11,12 @@ public static partial class Program{
         using var host=new ComparisonHost(args[1]);using var gateway=new GatewayServer(host.Databases);
         if(host.Generation.ModuleManifest is not null){gateway.Native.Load(Seamless.Database.Rdbms.ComparisonGeneration.ResolveManagedPath(args[1],host.Generation.ModuleManifest),host.Generation.ProductVersion);}
         string? stop=null,ready=null;for(var i=2;i<args.Length;i+=2){if(i+1>=args.Length){throw new ArgumentException("Missing option value.");}if(args[i]=="--stop-file"){stop=args[i+1];}else if(args[i]=="--ready-file"){ready=args[i+1];}else{throw new ArgumentException("Unknown server option.");}}
-        gateway.Start();if(ready is not null){await File.WriteAllTextAsync(ready,global::System.Text.Json.JsonSerializer.Serialize(new{Generation=host.Generation.Id,Pid=Environment.ProcessId,CreatedUtc=global::System.Diagnostics.Process.GetCurrentProcess().StartTime.ToUniversalTime()}));}
+        gateway.Start();
+        if(ready is not null){
+            using var process=global::System.Diagnostics.Process.GetCurrentProcess();
+            var info=new{Generation=host.Generation.Id,Pid=process.Id,CreatedUtc=process.StartTime.ToUniversalTime()};
+            Seamless.Management.Server.StartupFile.Publish(ready,global::System.Text.Json.JsonSerializer.Serialize(info),overwrite:true);
+        }
         var completion=new TaskCompletionSource();Console.CancelKeyPress+=(_,e)=>{e.Cancel=true;completion.TrySetResult();};
         if(stop is null){await completion.Task;}else{while(!File.Exists(stop)&&!completion.Task.IsCompleted){await Task.WhenAny(completion.Task,Task.Delay(250));}}
         await gateway.StopAsync();

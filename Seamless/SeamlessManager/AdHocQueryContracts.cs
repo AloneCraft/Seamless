@@ -11,6 +11,7 @@ public sealed record AdHocQueryRequest(string Database,long ExpectedVersion,stri
     public QueryOptimizationStage[]? OptimizationStages{get;init;}
     [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
     public bool CaptureStageReplay{get;init;}
+    public bool MeasureStages{get;init;}
     [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public QueryStageWhereSampleRequest? WhereSample{get;init;}
     [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]

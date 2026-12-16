@@ -68,7 +68,7 @@
     private string? オブジェクトドラッグ属性{get{if(this.オブジェクト表示順グループ is null){return null;}return this.オブジェクト表示順可能か.ToString().ToLowerInvariant();}}
     private string? 行のDB表示順ID=>!this.メニューを表示するか&&this.表示順ドラッグ可能か?this.DB表示順ID:null;
     private string? 行のオブジェクト表示順ID=>!this.メニューを表示するか&&this.オブジェクト表示順可能か?this.オブジェクト表示順ID:null;
-    private string? 行ドラッグ属性=>this.行のDB表示順ID is not null||this.行のオブジェクト表示順ID is not null?"true":null;
+    private string? 行ドラッグ属性=>this.行のオブジェクト表示順ID is not null?"true":null;
     private string メニューアイコン{get{if(this.ドラッグ可能か){return "ドラッグ";}return "その他";}}
     private string 操作の説明{get{if(this.オブジェクト表示順可能か){return 表示文言.取得("ドラッグで同じ分類の表示順を変更 · この画面内のみ、未保存");}if(this.表示順ドラッグ可能か){return 表示文言.取得("ドラッグでDBの表示順を変更、クリックまたはShift+F10で操作");}if(this.ドラッグ可能か){return 表示文言.取得("ドラッグで移動、クリックまたはShift+F10で操作");}return 表示文言.取得("操作メニュー · Shift+F10");}}
     private Task メニューを要求Async(対象操作要求 要求){if(!this.メニューを表示するか){return Task.CompletedTask;}if(this.メニュー要求時.HasDelegate){return this.メニュー要求時.InvokeAsync(要求);}return this.追加メニュー要求時.InvokeAsync(要求);}

@@ -63,7 +63,7 @@ internal sealed class AuthenticatedManagementOperations(ConcurrentManagementOper
     public Task<BuildResult> BuildAsync(DraftKey key,CancellationToken cancellationToken=default)=>this.InvokeAsync((service,user)=>service.Build(user,key),cancellationToken);
     public Task<ValidationDatabase> CreateValidationDraftAsync(DraftKey key,CancellationToken cancellationToken=default)=>this.InvokeAsync((service,user)=>service.CreateValidationDraft(user,key),cancellationToken);
     public Task DropValidationAsync(string id,CancellationToken cancellationToken=default)=>this.InvokeAsync((service,user)=>{service.DropValidation(user,id);return true;},cancellationToken);
-    public Task<ChangePreview> PreviewAsync(DraftKey key,CancellationToken cancellationToken=default)=>this.InvokeAsync((service,user)=>service.Preview(user,key),cancellationToken);
+    public Task<ChangePreview> PreviewAsync(DraftKey key,CancellationToken cancellationToken=default)=>this.InvokeAsync((service,user)=>service.Preview(user,key,cancellationToken),cancellationToken);
     public Task<bool> CancelConfirmationAsync(DraftKey key,CancellationToken cancellationToken=default)=>this.InvokeAsync((service,user)=>service.CancelConfirmation(user,key),cancellationToken);
     public Task<bool> DiscardUnpublishedDatabaseAsync(DraftKey key,CancellationToken cancellationToken=default)=>this.InvokeAsync((service,user)=>service.DiscardUnpublishedDatabase(user,key),cancellationToken);
     public Task<OperationInfo> ApplyAsync(ApplyRequest request,CancellationToken cancellationToken=default)=>this.InvokeAsync((service,user)=>service.Apply(user,request),cancellationToken);

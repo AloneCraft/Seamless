@@ -72,7 +72,7 @@
     }
     @if(状態.履歴を開いたか){
         <div @attributes="@(タブ欄(状態.対象?.Kind=="Table"?"アクセス履歴":"実行履歴"))" hidden="@(一括データ表示か||状態.表示 is not ("実行履歴" or "アクセス履歴"))">
-        @if(状態.対象?.Kind!="Table"){<実績履歴 DB定義ID="@状態.定義ID" 対象ID="@実行対象ID" 実績選択時="実績選択時Async"/>}
+        @if(状態.対象?.Kind!="Table"){<実績履歴 表示中か="@(表示中か&&!一括データ表示か&&状態.表示=="実行履歴")" DB定義ID="@状態.定義ID" 対象ID="@実行対象ID" 実績選択時="実績選択時Async"/>}
         <オブジェクト履歴 DB名="@DB名" 対象ID="@実行対象ID" テーブルか="@(状態.対象?.Kind=="Table")"/>
         </div>
     }
@@ -216,7 +216,7 @@
         }
     }
     public async Task<bool> 同期Async(bool DBへ移動か=false){
-        if(this.relエディター is not null){await this.relエディター.入力を待つAsync();return true;}
+        if(this.relエディター is not null){return await this.relエディター.入力を待つAsync();}
         return this.エディター is null||await this.エディター.同期Async(DBへ移動か);
     }
     private async Task 定義編集時Async(){

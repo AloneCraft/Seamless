@@ -554,6 +554,10 @@ public sealed class OptimizationDecisionContracts(ITestOutputHelper output){
         }
     }
 
+    // 版名だけの変更では下書きは残らない。クエリの意味と配置を保って主ファイルを変更する。
+    private static Definition 再公開用の定義(Definition 定義)=>ManagedDatabaseFiles.WithPrimaryText(
+        定義,ManagedDatabaseFiles.Primary(定義).Text+"\ninternal static class RepublishedVersion{}\n");
+
     [Fact]
     public async Task ManagerManualCalibrationPublishesTheRecordedJoinSelection(){
         var ルート=Path.Combine(Environment.GetEnvironmentVariable("SEAMLESS_MANAGEMENT_TEST_ROOT")!,"manual-api-"+Guid.NewGuid().ToString("N"));
@@ -584,7 +588,7 @@ public sealed class OptimizationDecisionContracts(ITestOutputHelper output){
             Assert.True(試行.GetProperty("peakBudgetMemoryBytes").GetInt64()>=0));
         output.WriteLine(応答.Value.Value.GetRawText());
 
-        global::Management.Tests.NativeWorkflow.Publish(サービス,所有者,定義 with{Source=定義.Source with{Revision="manual-api-v2"}},revision:1,version:1);
+        global::Management.Tests.NativeWorkflow.Publish(サービス,所有者,再公開用の定義(定義),revision:1,version:1);
         var 再公開した版=サービス.GetDefinition(所有者,定義.Id);
         Assert.Equal(2,再公開した版.Version);
         Assert.NotEqual(公開済みの値.ArtifactHash,再公開した版.ArtifactHash);
@@ -965,8 +969,7 @@ public sealed class OptimizationDecisionContracts(ITestOutputHelper output){
         using(var ストア=new ManagementStore(ルート))
         using(var サービス=new ManagementService(ストア,null,startAuditWorker:false)){
             var 版=Assert.IsType<DefinitionVersion>(ストア.Read<DefinitionVersion>("active",定義.Id));
-            var 更新した値=定義 with{Source=定義.Source with{Revision="2"}};
-            global::Management.Tests.NativeWorkflow.Publish(サービス,所有者,更新した値,revision:1,version:1);
+            global::Management.Tests.NativeWorkflow.Publish(サービス,所有者,再公開用の定義(定義),revision:1,version:1);
             var 再公開した版=サービス.GetDefinition(所有者,定義.Id);
             Assert.Equal(2,再公開した版.Version);
             Assert.NotEqual(版.ArtifactHash,再公開した版.ArtifactHash);

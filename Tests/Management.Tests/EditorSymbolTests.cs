@@ -1,9 +1,81 @@
+using Microsoft.AspNetCore.Components;
+using Microsoft.AspNetCore.Components.Web;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
 using Seamless.Management;
 using Seamless.Management.Components;
 
 namespace Management.Tests;
 
 public sealed class EditorSymbolTests{
+    [Fact]public async Task SymbolLookupFollowsTheCurrentDeclarationEvenWithIdenticalInput(){
+        const string path="Sample.cs";
+        const string text="class Sample{int x; int First()=>0; int Second()=>0;}";
+        var source=new SourceSnapshot("editor",[new(path,text)],[]);
+        var first=new コード補完範囲(source,path,text.IndexOf('0'),1);
+        var second=first with{開始=text.LastIndexOf('0')};
+        using var services=PublishedMetadataDocuments.RenderServices(new ResultsGridOperations.GridOperations());
+        await using var renderer=new HtmlRenderer(services,services.GetRequiredService<ILoggerFactory>());
+        await renderer.Dispatcher.InvokeAsync(async()=>{
+            コードエディター? editor=null;
+            RenderFragment child=builder=>{
+                builder.OpenComponent<コードエディター>(0);
+                builder.AddAttribute(1,"値","x");
+                builder.AddAttribute(2,"補完範囲",first);
+                builder.AddComponentReferenceCapture(3,value=>editor=(コードエディター)value);
+                builder.CloseComponent();
+            };
+            await renderer.RenderComponentAsync<CascadingValue<bool>>(ParameterView.FromDictionary(
+                new Dictionary<string,object?>{{"Value",true},{"ChildContent",child}}));
+            Assert.NotNull(await editor!.CodeSymbols(0,1,-1,"x"));
+            if(Environment.GetEnvironmentVariable("SEAMLESS_MEASURE_SYMBOLS")=="1"){
+                for(var round=0;round<6;round++){
+                    var start=System.Diagnostics.Stopwatch.GetTimestamp();
+                    var bytes=GC.GetTotalAllocatedBytes(true);
+                    for(var i=0;i<1000;i++){await editor.CodeSymbols(0,1,-1,null);}
+                    bytes=GC.GetTotalAllocatedBytes(true)-bytes;
+                    Console.WriteLine($"Symbols {round} {bytes} {System.Diagnostics.Stopwatch.GetElapsedTime(start).TotalMilliseconds:F3}");
+                }
+            }
+            await editor.SetParametersAsync(ParameterView.FromDictionary(new Dictionary<string,object?>{{"補完範囲",second}}));
+            Assert.NotNull(await editor.CodeSymbols(0,1,-1,null));
+            source.Files[0]=new(path,text.Replace("int x;","int y;",StringComparison.Ordinal));
+            Assert.Null(await editor.CodeSymbols(0,1,-1,null));
+        });
+    }
+
+    [Fact]public async Task ChangedArrayCannotPublishThePreviousSymbolIndex(){
+        const string path="Sample.cs",text="class Example{}";
+        var source=new SourceSnapshot("editor",[new(path,text)],[]);
+        using var analysis=new コードシンボル解析();
+        using var resume=new ManualResetEventSlim();
+        var first=analysis.読む(source,path,text,frozen=>{
+            if(!resume.Wait(TimeSpan.FromSeconds(10))){throw new TimeoutException();}
+            return frozen!;
+        },コードシンボル索引.コンパイル);
+        source.Files[0]=new(path,"");
+        resume.Set();
+        var index=await first;
+        Assert.NotNull(index.選ぶ(text.IndexOf("Example",StringComparison.Ordinal)));
+        Assert.False(analysis.現在か(first));
+    }
+
+    [Fact]public async Task SymbolLookupRetriesTheSameSourceAfterAFailedBuild(){
+        const string path="Sample.cs",text="class Example{}";
+        var source=new SourceSnapshot("editor",[new(path,text)],[]);
+        using var analysis=new コードシンボル解析();
+        var calls=0;
+        Task<コードシンボル索引> Read()=>analysis.読む(source,path,text,frozen=>{
+            if(++calls==1){throw new ManagementException("Validation","first lookup failed");}
+            return frozen!;
+        },コードシンボル索引.コンパイル);
+        await Assert.ThrowsAsync<ManagementException>(Read);
+        var index=await Read();
+        Assert.NotNull(index.選ぶ(text.IndexOf("Example",StringComparison.Ordinal)));
+        Assert.Same(index,await Read());
+        Assert.Equal(2,calls);
+    }
+
     [Fact]public void CompletionRanksTheLinqRangeVariableBeforeTypeNames(){
         const string text="using System.Linq; class Example { object Run(int[] rows) => from a in rows select a; }";
         var source=new SourceSnapshot("editor",[new("Query.cs",text)],[]);

@@ -89,7 +89,7 @@ public sealed partial class ConcurrentManagementOperations:IManagementOperations
     public Task<BuildResult> BuildAsync(DraftKey key,CancellationToken cancellationToken=default)=>this.InvokeAsync(()=>this.service.Build(this.owner,key),cancellationToken);
     public Task<ValidationDatabase> CreateValidationDraftAsync(DraftKey key,CancellationToken cancellationToken=default)=>this.InvokeAsync(()=>this.service.CreateValidationDraft(this.owner,key),cancellationToken);
     public Task DropValidationAsync(string id,CancellationToken cancellationToken=default)=>this.InvokeAsync(()=>{this.service.DropValidation(this.owner,id);return true;},cancellationToken);
-    public Task<ChangePreview> PreviewAsync(DraftKey key,CancellationToken cancellationToken=default)=>this.InvokeAsync(()=>this.service.Preview(this.owner,key),cancellationToken);
+    public Task<ChangePreview> PreviewAsync(DraftKey key,CancellationToken cancellationToken=default)=>this.InvokeAsync(()=>this.service.Preview(this.owner,key,cancellationToken),cancellationToken);
     public Task<bool> CancelConfirmationAsync(DraftKey key,CancellationToken cancellationToken=default)=>this.InvokeAsync(()=>this.service.CancelConfirmation(this.owner,key),cancellationToken);
     public Task<bool> DiscardUnpublishedDatabaseAsync(DraftKey key,CancellationToken cancellationToken=default)=>this.InvokeAsync(()=>this.service.DiscardUnpublishedDatabase(this.owner,key),cancellationToken);
     public Task<OperationInfo> ApplyAsync(ApplyRequest request,CancellationToken cancellationToken=default)=>this.InvokeAsync(()=>this.service.Apply(this.owner,request),cancellationToken);

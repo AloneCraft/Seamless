@@ -36,10 +36,11 @@ public sealed class TreeColumnEditing{
     [Fact]public async Task EditingReplacesTheSelectedRowAndCancelRestoresIt(){
         await using var fixture=await Fixture.Create();
         var column=Designer.ReadObjectDefinition(fixture.Latest,Target()).Columns.Single(item=>item.Name=="Title");
+        Assert.Contains("aria-keyshortcuts=\"F2\"",await fixture.Html());
         await fixture.Invoke("列表示キー時Async",new KeyboardEventArgs{Key="Enter"},column);
         Assert.DoesNotContain("data-column-editor",await fixture.Html());
         await fixture.Invoke("列表示キー時Async",new KeyboardEventArgs{Key="F2"},column);
-        var editing=await fixture.Html();Assert.Contains("data-column-editor",editing);Assert.DoesNotContain("data-列名=\"Title\"",editing);Assert.Contains("data-列名=\"Id\"",editing);
+        var editing=await fixture.Html();Assert.Contains("data-column-editor=\"Title\"",editing);Assert.DoesNotContain("data-列名=\"Title\"",editing);Assert.Contains("data-列名=\"Id\"",editing);
         fixture.Set("列名","Changed");fixture.Set("列型","long");
         await fixture.Invoke("列編集キー時Async",new KeyboardEventArgs{Key="Escape"});
         Assert.Contains("data-列名=\"Title\"",await fixture.Html());Assert.Equal(0,fixture.Writes);

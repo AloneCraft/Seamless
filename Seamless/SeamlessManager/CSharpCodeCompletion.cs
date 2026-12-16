@@ -105,7 +105,7 @@ public sealed class CSharpCodeCompletion{
         }
         var symbols=model.LookupSymbols(start,container,includeReducedExtensionMethods:true);
         var files=source.Files.Select((file,index)=>(file.Path,index)).ToDictionary(item=>item.Path,item=>item.index,StringComparer.Ordinal);
-        foreach(var generated in compilation.SyntaxTrees.Where(tree=>tree.FilePath.EndsWith(".Relational.g.cs",StringComparison.Ordinal))){
+        foreach(var generated in compilation.SyntaxTrees.Where(tree=>SourceEditor.IsGeneratedRelationalPath(tree.FilePath))){
             files.TryAdd(generated.FilePath,files.Count);
         }
         var expectedType=name is ExpressionSyntax expression?model.GetTypeInfo(expression,cancellationToken).ConvertedType:null;
@@ -258,7 +258,7 @@ public sealed class CSharpCodeCompletion{
 
     public SourceSnapshot Apply(SourceSnapshot latest,CodeCompletionResult result,int itemIndex){
         if(itemIndex<0||itemIndex>=result.Items.Length){throw new ManagementException("InvalidRequest","補完候補が不正です。");}
-        return new SourceEditor(this.references).Apply(latest,new(result.SourceHash,result.Path,result.Start,result.Length,result.Items[itemIndex].InsertText));
+        return SourceEditor.ApplyChecked(latest,new(result.SourceHash,result.Path,result.Start,result.Length,result.Items[itemIndex].InsertText));
     }
 
     internal IdentifierHint? Hover(SourceSnapshot source,string path,int position,Func<SourceSnapshot,CSharpCompilation> compileSchema){
@@ -507,7 +507,7 @@ public sealed class CSharpCodeCompletion{
         return reuseOpening?(typeName,typeName,typeName.Length+1):(typeName+"(",typeName+"()",typeName.Length+1);
     }
 
-    internal static (string Text,int Existing)? ClosingStatement(string source,int position,string[]? defines){
+    internal static (string Text,int Existing)? ClosingStatement(string source,int position,string[]? defines,int editableEnd=int.MaxValue){
         if(position<=0||position>source.Length||char.IsWhiteSpace(source[position-1])){return null;}
         var options=new CSharpParseOptions(LanguageVersion.CSharp14,preprocessorSymbols:defines??[]);
         var root=CSharpSyntaxTree.ParseText(source,options).GetRoot();
@@ -518,18 +518,31 @@ public sealed class CSharpCodeCompletion{
         if(statement is not (ReturnStatementSyntax or ExpressionStatementSyntax or LocalDeclarationStatementSyntax or ThrowStatementSyntax or YieldStatementSyntax)){return null;}
         var end=position;
         var closing=new System.Text.StringBuilder();
-        foreach(var next in statement.DescendantTokens().Where(value=>value.SpanStart>=position)){
+        var externalTerminator=false;
+        foreach(var next in statement.DescendantTokens()){
+            if(next.SpanStart<position){continue;}
             if(next.Kind() is not (SyntaxKind.CloseParenToken or SyntaxKind.CloseBracketToken or SyntaxKind.SemicolonToken)){return null;}
             if(!next.IsMissing){
-                if(next.SpanStart!=end){return null;}
-                end=next.Span.End;
+                // 式だけを編集する欄では解析用の外枠が文末を持つ。構文検査には含め、本文には挿入しない。
+                if(next.SpanStart>=editableEnd){
+                    if(!next.IsKind(SyntaxKind.SemicolonToken)||!source.AsSpan(end,next.SpanStart-end).IsWhiteSpace()){return null;}
+                    externalTerminator=true;
+                }else{
+                    if(next.SpanStart!=end){return null;}
+                    end=next.Span.End;
+                }
             }
             closing.Append(SyntaxFacts.GetText(next.Kind()));
         }
         var suffix=closing.ToString();
         if(suffix.Length==0||!suffix.EndsWith(';')||suffix.Length==end-position&&suffix.Length==1){return null;}
         var completed=SyntaxFactory.ParseStatement(source[statement.SpanStart..position]+suffix,options:options);
-        return completed.ContainsDiagnostics?null:(suffix,end-position);
+        if(completed.ContainsDiagnostics){return null;}
+        if(externalTerminator){
+            if(suffix.Length==1){return null;}
+            suffix=suffix[..^1];
+        }
+        return (suffix,end-position);
     }
 
     private static INamedTypeSymbol? ProjectionResultType(BaseObjectCreationExpressionSyntax creation,SemanticModel model,CancellationToken cancellation){

@@ -75,12 +75,50 @@ public sealed class DatabaseDesignerQueryMembers{
         Assert.DoesNotContain("RelationalDefinition",copy.Text);
         using var built=compiler.Compile(definition.Source with{Files=[new(copy.Path,copy.Text)]});
         Assert.True(built.AssemblyBytes.Length>0,string.Join("\n",built.Result.Diagnostics.Select(item=>item.Message)));
+        var mixed=Designer.ApplyQuery(definition,new("Daily","",DatabaseQueryKind.View,[new("Id","int",false)],[],"",
+            "return q.Database.SelectedRows.Select(row=>new Daily(row.Id));"));
+        using var mixedOriginal=compiler.Compile(mixed.Source);
+        Assert.True(mixedOriginal.AssemblyBytes.Length>0,string.Join("\n",mixedOriginal.Result.Diagnostics.Select(item=>item.Message)));
+        var daily=Assert.Single(Designer.Objects(mixed),item=>item.Id=="Daily");
+        var dependencies=Designer.ReadBuildableObjectSourceParts(mixed,daily,compiler.CompileSchemaForCodeAssistance);
+        var standalone=ExternalTransferService.CombineCSharpProjection(mixed.Id,dependencies);
+        Assert.DoesNotContain("OtherRows",standalone.Text);
+        Assert.DoesNotContain("Rows.rel",standalone.Text);
+        using var mixedBuild=compiler.Compile(mixed.Source with{Files=[new(standalone.Path,standalone.Text)]});
+        Assert.True(mixedBuild.AssemblyBytes.Length>0,string.Join("\n",mixedBuild.Result.Diagnostics.Select(item=>item.Message)));
         var other=Assert.Single(Designer.Objects(definition),item=>item.Id=="OtherRows");
         var group=Designer.ReadRelationalBuildableSourceParts(definition,[selected,other],compiler.CompileSchemaForCodeAssistance(definition.Source));
         var groupedCopy=ExternalTransferService.CombineCSharpProjection(definition.Id,group);
         Assert.Contains("OtherRows",groupedCopy.Text);
         using var groupedBuild=compiler.Compile(definition.Source with{Files=[new(groupedCopy.Path,groupedCopy.Text)]});
         Assert.True(groupedBuild.AssemblyBytes.Length>0,string.Join("\n",groupedBuild.Result.Diagnostics.Select(item=>item.Message)));
+    }
+
+    [Fact]public void BuildableViewCopyKeepsOnlyTheActiveDependencyWithoutTheOriginalDefines(){
+        var definition=WithItems("Sales");
+        definition=definition with{Source=definition.Source with{Defines=["ADJUST"],Files=[..definition.Source.Files,
+            new("Projection.cs","""
+                namespace Members;
+                internal static class Projection{
+                #if ADJUST
+                    internal const int Offset=7;
+                #else
+                    #error 編集元の定義が適用されていません
+                #endif
+                }
+                """)]}};
+        definition=Designer.ApplyQuery(definition,new("Daily","Sales",DatabaseQueryKind.View,[new("Id","int",false)],[],"",
+            "return q.Items.Select(row=>new Daily(row.Id+global::Members.Projection.Offset));"));
+        var compiler=new RuntimeCompiler();
+        using var original=compiler.Compile(definition.Source);
+        Assert.True(original.AssemblyBytes.Length>0,string.Join("\n",original.Result.Diagnostics.Select(item=>item.Message)));
+        var daily=Assert.Single(Designer.Objects(definition),item=>item.Id=="Sales.Daily");
+        var parts=Designer.ReadBuildableObjectSourceParts(definition,daily,compiler.CompileSchemaForCodeAssistance);
+        var copy=ExternalTransferService.CombineCSharpProjection(definition.Id,parts);
+        Assert.DoesNotContain("#error",copy.Text);
+        Assert.Contains("Offset=7",copy.Text.Replace(" ",""));
+        using var built=compiler.Compile(definition.Source with{Defines=null,Files=[new(copy.Path,copy.Text)]});
+        Assert.True(built.AssemblyBytes.Length>0,string.Join("\n",built.Result.Diagnostics.Select(item=>item.Message)));
     }
 
     [Fact]public void ClassificationShowsOnlyTheRequestedDeclarationsWithTheirExtensionScopes(){

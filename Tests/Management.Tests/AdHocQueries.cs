@@ -38,7 +38,12 @@ public sealed class AdHocQueries{
                     }
                 }
                 """),
-            new("Shop.rel","AtLeast(int minimum) = Rows |> where Amount >= @minimum\n")
+            new("Shop.rel","""
+                AtLeast(int minimum) = Rows |> where Amount >= @minimum
+                int Increment(int value) = @value + 1
+                int Twice(int value) = Increment(Increment(@value))
+                Selected = AtLeast(20) |> project Id, Total = Twice(Amount)
+                """)
         ],[]));
         var creation=new SaveDraftRequest(definition,0,0){DatabaseChange=new(null)};
         var preview=service.Preview(owner,new(definition.Id,0){Snapshot=creation});
@@ -47,7 +52,24 @@ public sealed class AdHocQueries{
             Snapshot=creation,BundleHash=preview.BundleHash
         }).State);
         var relational=await service.ExecuteAdHocQueryAsync(owner,new(definition.Database,1,"AtLeast(20)"){IsRelational=true});
+        var nested=await service.ExecuteAdHocQueryAsync(owner,new(definition.Database,1,"Selected"){IsRelational=true});
+        Assert.Equal(2,ReadId(nested));
+        Assert.Equal(22,Assert.Single(nested.Result!.Rows).GetProperty("total").GetInt32());
         var csharp=await service.ExecuteAdHocQueryAsync(owner,new(definition.Database,1,"q.Rows.Where(row=>row.Amount>=20)"));
+        var request=new AdHocQueryRequest(definition.Database,1,"q.AtLeast(20).Where(row=>row.Amount>=20).Count()"){IncludePlan=true};
+        var normal=await service.ExecuteAdHocQueryAsync(owner,request);
+        var inspected=await service.ExecuteAdHocQueryAsync(owner,request with{ValidateOnly=true});
+        var compared=await service.ExecuteAdHocQueryAsync(owner,request with{OptimizationStages=[QueryOptimizationStage.Final]});
+        Assert.Null(inspected.Result);
+        var bodies=new[]{normal,inspected,compared}.Select(response=>{
+            Assert.DoesNotContain(response.Diagnostics,item=>item.Severity=="Error");
+            var plan=Assert.IsType<QueryPlanResult>(response.Plan);
+            return Assert.Single(plan.Selection.Plans,entry=>entry.StageCodeJson is not null).GeneratedCode!.BodyText;
+        }).ToArray();
+        Assert.False(string.IsNullOrWhiteSpace(bodies[0]));
+        Assert.All(bodies,body=>Assert.Equal(bodies[0],body));
+        Assert.Equal(1,normal.Result!.Value!.Value.GetInt32());
+        Assert.Equal(1,Assert.Single(compared.OptimizationComparison!.Executions).Result!.Value!.Value.GetInt32());
         var sql=await service.ExecuteObjectAsync(owner,new(definition.Database,"SQL",[],ExpectedVersion:1){
             SqlText="SELECT Id, Amount FROM Rows WHERE Amount >= 20"
         });
@@ -129,6 +151,51 @@ public sealed class AdHocQueries{
             public void Dispose(){}
         }
         private int[] Values=>values;
+    }
+
+    private sealed class PlaybackProbe:Seamless.Management.Components.段階実行再生{
+        [Parameter]public Action<PlaybackProbe> Capture{get;set;}=null!;
+        protected override void OnInitialized()=>this.Capture(this);
+        internal int Frames{get;private set;}
+        protected override bool ShouldRender(){this.Frames++;return true;}
+        internal Task PlayAsync()=>(Task)typeof(Seamless.Management.Components.段階実行再生)
+            .GetMethod("再生時Async",System.Reflection.BindingFlags.Instance|System.Reflection.BindingFlags.NonPublic)!.Invoke(this,null)!;
+    }
+
+    [Fact]
+    public async Task StageReplayStopsAtTheCurrentPositionWhenItsDocumentIsHidden(){
+        var execution=new QueryOptimizationExecution(QueryOptimizationStage.Final,Guid.NewGuid(),null,0.5,null,null){
+            ObservedOutputCount=1,Replay=new(5000,[100],false,[],1)
+        };
+        var comparison=new QueryOptimizationComparison(Guid.NewGuid(),[execution]);
+        using var provider=StageReplayRenderServices();
+        await using var renderer=new HtmlRenderer(provider,provider.GetRequiredService<ILoggerFactory>());
+        await renderer.Dispatcher.InvokeAsync(async ()=>{
+            PlaybackProbe probe=null!;
+            var target=new Seamless.Management.Components.StageReplayTarget("demo","demo",1,"Items");
+            var parameters=ParameterView.FromDictionary(new Dictionary<string,object?>{
+                {"比較",comparison},{"保存対象",target},{"Capture",(Action<PlaybackProbe>)(instance=>probe=instance)}
+            });
+            var view=await renderer.RenderComponentAsync<PlaybackProbe>(parameters);
+            typeof(Seamless.Management.Components.段階実行再生)
+                .GetMethod("移動時",System.Reflection.BindingFlags.Instance|System.Reflection.BindingFlags.NonPublic)!.Invoke(probe,[2500L]);
+            var playing=probe.PlayAsync();
+            Assert.False(playing.IsCompleted);
+            Task SetVisible(bool visible)=>probe.SetParametersAsync(ParameterView.FromDictionary(new Dictionary<string,object?>{{"表示中か",visible},{"保存対象",visible?target:null}}));
+            await SetVisible(false);
+            var before=probe.Frames;
+            await playing;
+            Assert.Equal(before,probe.Frames);
+            await probe.PlayAsync();
+            Assert.Equal(before,probe.Frames);
+            await SetVisible(true);
+            var range=System.Text.RegularExpressions.Regex.Match(view.ToHtmlString(),"""type="range"[^>]*value="(\d+)""");
+            Assert.InRange(long.Parse(range.Groups[1].Value),2500,4999);
+            var resumed=probe.PlayAsync();
+            Assert.False(resumed.IsCompleted);
+            await probe.DisposeAsync();
+            await resumed;
+        });
     }
 
     [Fact]
@@ -3746,8 +3813,13 @@ public sealed class AdHocQueries{
         Assert.Equal(response.Plan.SourceHash,detail.Plan.SourceHash);
         Assert.Equal(new[]{response.Plan.SourceHash,detail.Plan.SourceHash},compilations);
         var measured=Assert.IsType<QueryOptimizationComparison>(detail.OptimizationComparison);
-        Assert.All(measured.Executions,execution=>Assert.Equal(new[]{4,4,7},execution.Result!.Rows.Select(row=>row.GetInt32())));
+        foreach(var execution in measured.Executions){
+            Assert.True(execution.Result is not null,$"{execution.Stage}: {execution.UnavailableReason} {execution.ErrorType}");
+            Assert.Equal(new[]{4,4,7},execution.Result.Rows.Select(row=>row.GetInt32()));
+        }
         Assert.Equal(stages,measured.Executions.Select(execution=>execution.Stage));
+        var measuredFinal=await client.ExecuteAdHocQueryAsync(new("Native",1,query){MeasureStages=true});
+        Assert.Equal(new[]{4,4,7},measuredFinal.Result!.Rows.Select(row=>row.GetInt32()));
         var planKeys=new HashSet<string>(StringComparer.Ordinal);
         foreach(var execution in measured.Executions){
             Assert.NotNull(execution.Replay?.WhereRegions);
@@ -3796,7 +3868,15 @@ public sealed class AdHocQueries{
                 Assert.Equal(4,region.Totals![destination.NodeId].Incoming![Assert.Single(destination.Incoming!).SourceNodeId]);
             }
         }
-        var measuredFailure=await client.ExecuteAdHocQueryAsync(new("Native",1,"new[]{2,0,1}.Where(x=>10/x>0).ToArray()"){
+        var unsupported=await Assert.ThrowsAsync<ManagementException>(()=>client.ExecuteAdHocQueryAsync(new("Native",1,"1+2"){MeasureStages=true}));
+        Assert.Equal("Unsupported",unsupported.Code);
+        var failingQuery=new AdHocQueryRequest("Native",1,"new[]{2,0,1}.Where(x=>10/x>0).ToArray()");
+        var normalError=await Assert.ThrowsAsync<ManagementException>(()=>client.ExecuteAdHocQueryAsync(failingQuery));
+        var measuredError=await Assert.ThrowsAsync<ManagementException>(()=>client.ExecuteAdHocQueryAsync(failingQuery with{MeasureStages=true}));
+        Assert.Equal("OperationFailed",normalError.Code);
+        Assert.Equal(normalError.Code,measuredError.Code);
+        Assert.Equal(normalError.Message,measuredError.Message);
+        var measuredFailure=await client.ExecuteAdHocQueryAsync(failingQuery with{
             OptimizationStages=stages,
             CaptureStageReplay=true
         });
@@ -3870,13 +3950,20 @@ public sealed class AdHocQueries{
             var count=Assert.Single(region.Counts);
             Assert.Equal((1L,1L),(count.InputCount,count.OutputCount));
         }
-        var disposable=await client.ExecuteAdHocQueryAsync(deferred with{OptimizationStages=[QueryOptimizationStage.Original],Code="""
+        var disposeRequest=deferred with{OptimizationStages=[QueryOptimizationStage.Original],Code="""
             IEnumerable<int> Input(){
                 try{yield return 2;yield return 0;}
                 finally{throw new InvalidOperationException();}
             }
             return Input().Where(x=>10/x>0);
-            """});
+            """};
+        var strict=await client.ExecuteAdHocQueryAsync(disposeRequest with{MeasureStages=true});
+        var unavailable=Assert.Single(strict.OptimizationComparison!.Executions);
+        Assert.Contains("計測あり",unavailable.UnavailableReason);
+        Assert.NotEqual(scalarExecutions[1].UnavailableReason,unavailable.UnavailableReason);
+        Assert.Null(unavailable.ExecutionId);
+        Assert.Null(unavailable.Result);
+        var disposable=await client.ExecuteAdHocQueryAsync(disposeRequest);
         Assert.DoesNotContain(disposable.Diagnostics,diagnostic=>diagnostic.Severity=="Error");
         var disposed=Assert.Single(disposable.OptimizationComparison!.Executions);
         Assert.Equal(typeof(InvalidOperationException).FullName,disposed.ErrorType);
@@ -4408,7 +4495,10 @@ public sealed class AdHocQueries{
         Assert.Contains(plan.Plans.FirstOrDefault()?.Nodes??plan.UnexpandedSourcePlan?.Nodes??[],node=>node.Label=="Select");
         Assert.Equal(new long[]{18,20},previewRows.Result!.Rows.Select(row=>row.GetProperty("amount").GetInt64()));
         Assert.All(previewRows.Result.Rows,row=>Assert.Equal(0,row.GetProperty("extra").GetInt32()));
-        var objectResult=await service.ExecuteAdHocQueryAsync(owner,new("PreviewDb",1,"0"){Draft=key,DraftObject=new("PreviewDb","Projected",[],ExpectedVersion:1)});
+        var projectedRequest=new AdHocQueryRequest("PreviewDb",1,"0"){Draft=key,DraftObject=new("PreviewDb","Projected",[],ExpectedVersion:1)};
+        var missingStages=await Assert.ThrowsAsync<ManagementException>(()=>service.ExecuteAdHocQueryAsync(owner,projectedRequest with{MeasureStages=true}));
+        Assert.Equal("InvalidRequest",missingStages.Code);
+        var objectResult=await service.ExecuteAdHocQueryAsync(owner,projectedRequest);
         Assert.Equal(2,objectResult.Result!.Rows.Length);
         foreach(var target in new[]{"Projected","DraftFind","DraftTotal"}){
             var compared=await service.ExecuteAdHocQueryAsync(owner,new("PreviewDb",1,"0"){

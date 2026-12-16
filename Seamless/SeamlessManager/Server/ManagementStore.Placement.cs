@@ -18,10 +18,14 @@ public sealed partial class ManagementStore{
     internal IEnumerable<DatabasePlacement> UnregisteredPlacements=>this.unregisteredPlacements;
 
     internal static bool TryNamedGeneration(string relative,out string name,out string version){
-        if(relative.Split(['/', '\\']) is ["generations",var entry,var folder]&&ManagementPlacement.IsEntryName(entry)){
-            name=entry;
-            version=folder;
-            return true;
+        Span<Range> parts=stackalloc Range[4];
+        if(relative.AsSpan().SplitAny(parts,"/\\")==3&&relative.AsSpan(parts[0]).SequenceEqual("generations")){
+            var entry=relative[parts[1]];
+            if(ManagementPlacement.IsEntryName(entry)){
+                name=entry;
+                version=relative[parts[2]];
+                return true;
+            }
         }
         name=version="";
         return false;
@@ -50,7 +54,10 @@ public sealed partial class ManagementStore{
                 throw new ManagementException("RecoveryRequired","中断した公開の確定には管理サーバーの再起動が必要です。");
             }
             var prior=this.Read<DefinitionVersion>("active",id);
-            _=TryNamedGeneration(prepared.StoragePath,out var nextEntry,out _);
+            if(!TryNamedGeneration(prepared.StoragePath,out var nextEntry,out _)){throw new InvalidDataException("公開先の世代パスが不正です。");}
+            // 準備中に追加された項目を管理取引の確定前に検出する。
+            if(prior is null){this.CheckReusedEntry(nextEntry,id);}
+            RequireFreePublicationPath(ManagementPlacement.GenerationPath(this.Root,prepared.StoragePath));
             var retired=prior is not null&&TryNamedGeneration(prior.StoragePath,out var previousEntry,out _)&&previousEntry!=nextEntry?previousEntry:null;
             var promotion=new GenerationPromotion(id,prepared.PendingPath,prepared.StoragePath){PreviousPath=prior?.StoragePath};
             this.Write(()=>{
@@ -76,13 +83,24 @@ public sealed partial class ManagementStore{
         }
         var names=OperatingSystem.IsWindows()?StringComparer.OrdinalIgnoreCase:StringComparer.Ordinal;
         var entries=new HashSet<string>(names){currentEntry};
-        foreach(var historical in this.PlacementRecords<DefinitionVersion>("version")){
-            if(historical.Definition.Id==version.Definition.Id&&TryNamedGeneration(historical.StoragePath,out var entry,out _)){entries.Add(entry);}
+        var recorded=new HashSet<(long Version,string Path,string Hash)>();
+        foreach(var subject in this.CatalogSubjects("version")){
+            // キーは「定義ID:版」。ID自体にもコロンを含められるので末尾で区切る。
+            var separator=subject.LastIndexOf(':');
+            if(separator!=version.Definition.Id.Length||!subject.AsSpan(0,separator).SequenceEqual(version.Definition.Id)){continue;}
+            if(this.Read<DefinitionVersion>("version",subject) is not{} historical){continue;}
+            if(historical.Definition.Kind!=DefinitionKind.Database||historical.Definition.Id!=version.Definition.Id||
+                subject!=historical.Definition.Id+":"+historical.Version){
+                throw new InvalidDataException("DBの版と管理記録が一致しません。"+subject);
+            }
+            if(TryNamedGeneration(historical.StoragePath,out var entry,out _)){
+                entries.Add(entry);
+                recorded.Add((historical.Version,historical.StoragePath,historical.ArtifactHash));
+            }
         }
-        var otherEntries=this.PlacementRecords<DefinitionVersion>("active")
+        var otherPaths=this.PlacementRecords<DefinitionVersion>("active")
             .Where(published=>published.Definition.Kind==DefinitionKind.Database&&published.Definition.Id!=version.Definition.Id)
-            .Select(published=>TryNamedGeneration(published.StoragePath,out var entry,out _)?entry:null)
-            .OfType<string>().ToHashSet(names);
+            .Select(published=>published.StoragePath).ToHashSet(names);
         // 公開の作業フォルダーを元の場所に保全するため、公開世代ごとに退避する。
         var owned=new List<string>();
         if(reportProgress){OperationProgressBoard.SetTotal(entries.Count,"placements");}
@@ -96,21 +114,23 @@ public sealed partial class ManagementStore{
                 if(reportProgress){OperationProgressBoard.Add(1);}
                 continue;
             }
-            if(otherEntries.Contains(entry)){throw new IOException("別の公開DBがこの世代フォルダーを使用しています。"+directory);}
             foreach(var path in Directory.EnumerateFileSystemEntries(directory)){
                 var folder=Path.GetFileName(path);
-                if(folder.StartsWith(".pending-",StringComparison.Ordinal)&&Guid.TryParseExact(folder.AsSpan(9),"N",out _)&&
-                    GenerationRemovalDirectoryExists(path)){
-                    continue;
-                }
+                if(IsPendingGeneration(path,folder)){continue;}
                 if(!ManagementPlacement.TryVersionDirectory(folder,out var number)){
                     throw new IOException("DBの所有を確認できない項目が残っているため削除できません。"+path);
                 }
                 var relative=Path.Combine("generations",entry,folder);
                 var placement=ReadPlacement(path,entry,relative,number);
-                if(placement.Definition?.Id!=version.Definition.Id||
-                    names.Equals(entry,currentEntry)&&names.Equals(folder,current)&&placement.ArtifactHash!=version.ArtifactHash){
+                var isCurrent=names.Equals(relative,version.StoragePath);
+                if(!isCurrent&&placement.Definition?.Id!=version.Definition.Id&&this.MatchesStoredGeneration(placement)){continue;}
+                if(placement.Error is not null||placement.Definition?.Id!=version.Definition.Id||
+                    !recorded.Contains((number,relative,placement.ArtifactHash))||
+                    isCurrent&&(number!=version.Version||placement.ArtifactHash!=version.ArtifactHash)){
                     throw new IOException("DBの所有を確認できない項目が残っているため削除できません。"+path);
+                }
+                if(otherPaths.Contains(relative)){
+                    throw new IOException("別のDBが参照する世代のため削除できません。"+path);
                 }
                 owned.Add(relative);
             }
@@ -242,6 +262,10 @@ public sealed partial class ManagementStore{
     private static string StagedGenerationPath(string staged,int index)=>
         Path.Combine(staged,index.ToString(System.Globalization.CultureInfo.InvariantCulture));
 
+    private static bool IsPendingGeneration(string path,string folder)=>
+        ManagementPlacement.IsPendingDirectory(folder)&&
+        GenerationRemovalDirectoryExists(path);
+
     private static bool GenerationRemovalDirectoryExists(string path){
         FileAttributes attributes;
         try{attributes=File.GetAttributes(path);}
@@ -269,14 +293,57 @@ public sealed partial class ManagementStore{
         return source;
     }
 
-    internal bool IsRetiredGeneration(string directory,string name,string path,long version,string nextId)=>
-        ReadPlacement(directory,name,path,version).Definition is{} previous&&previous.Id!=nextId&&
-        this.Read<string>("retiredDatabase",previous.Id) is not null;
+    internal bool MatchesStoredGeneration(DatabasePlacement placement)=>
+        placement.Error is null&&placement.Definition is{} definition&&
+        this.Read<DefinitionVersion>("version",definition.Id+":"+placement.Version) is{} stored&&
+        stored.Definition.Kind==DefinitionKind.Database&&stored.Definition.Id==definition.Id&&stored.Version==placement.Version&&
+        stored.StoragePath==placement.RelativePath&&stored.ArtifactHash==placement.ArtifactHash;
+
+    // 改名後に別の入口で公開したDBの旧世代は、旧名を使う新DBの現行版ではない。
+    internal bool IsPreviousEntry(DatabasePlacement placement,DefinitionVersion? active)=>
+        active is not null&&active.Version>placement.Version&&
+        TryNamedGeneration(active.StoragePath,out var entry,out _)&&entry!=placement.Name&&
+        placement.Definition?.Id==active.Definition.Id&&this.MatchesStoredGeneration(placement);
+
+    internal string PublicationPath(string name,string id,long version){
+        if(!ManagementPlacement.IsEntryName(name)){throw new ManagementException("Validation","公開先に使えないDB名です。"+name);}
+        var relative=Path.Combine("generations",name,ManagementPlacement.VersionDirectory(version));
+        var path=ManagementPlacement.GenerationPath(this.Root,relative);
+        if(Directory.Exists(path)&&this.IsRetiredGeneration(path,name,relative,version,id)){
+            relative+="-"+Guid.NewGuid().ToString("N");
+            path=ManagementPlacement.GenerationPath(this.Root,relative);
+        }
+        RequireFreePublicationPath(path);
+        return relative;
+    }
+
+    private static void RequireFreePublicationPath(string path){
+        if(Directory.Exists(path)||File.Exists(path)){throw new ManagementException("Conflict","公開先が既にあります。"+path);}
+    }
+
+    internal void CheckReusedEntry(string name,string nextId){
+        if(this.Read<RetiredDatabaseEntry>("retiredEntry",name) is not{} retired||retired.Id==nextId){return;}
+        var directory=this.DatabaseGenerationSource(name);
+        if(!Directory.Exists(directory)){return;}
+        foreach(var path in Directory.EnumerateFileSystemEntries(directory)){
+            var folder=Path.GetFileName(path);
+            if(IsPendingGeneration(path,folder)){continue;}
+            if(ManagementPlacement.TryVersionDirectory(folder,out var version)&&
+                this.IsRetiredGeneration(path,name,Path.Combine("generations",name,folder),version,nextId)){continue;}
+            throw new ManagementException("Conflict","旧名の公開先に所有を確認できない項目があります。"+path);
+        }
+    }
+
+    private bool IsRetiredGeneration(string directory,string name,string path,long version,string nextId){
+        var placement=ReadPlacement(directory,name,path,version);
+        return placement.Error is null&&placement.Definition is{} previous&&previous.Id!=nextId&&
+            (this.Read<string>("retiredDatabase",previous.Id) is not null||this.IsPreviousEntry(placement,this.Read<DefinitionVersion>("active",previous.Id)));
+    }
 
     private void CompletePromotion(GenerationPromotion promotion){
         if(!TryNamedGeneration(promotion.FinalPath,out var entry,out var folder)||!ManagementPlacement.TryVersionDirectory(folder,out var version)||
             !TryNamedGeneration(promotion.PendingPath,out var temporaryEntry,out var temporary)||entry!=temporaryEntry||
-            !temporary.StartsWith(".pending-",StringComparison.Ordinal)||!Guid.TryParseExact(temporary[9..],"N",out _)){
+            !ManagementPlacement.IsPendingDirectory(temporary)){
             throw new InvalidDataException("公開世代の確定先が不正です。");
         }
         var source=ManagementPlacement.GenerationPath(this.Root,promotion.PendingPath);
@@ -301,14 +368,20 @@ public sealed partial class ManagementStore{
         this.公開校正の開始を通知する(promotion.Id);
     }
 
+    internal static ArtifactManifest ReadGenerationManifest(string directory){
+        var path=Path.Combine(directory,"manifest.json");
+        SourceWorkspace.CheckLinks(path);
+        using var input=File.OpenRead(path);
+        if(input.Length>64L<<20){throw new InvalidDataException("公開世代の記録が大きすぎます。");}
+        return JsonSerializer.Deserialize<ArtifactManifest>(input,ManagementJson.Options)
+            ??throw new InvalidDataException("公開世代の記録がありません。");
+    }
+
     internal static DatabasePlacement ReadPlacement(string directory,string name,string relative,long version){
         try{
             SourceWorkspace.CheckLinks(directory);
-            var path=Path.Combine(directory,"manifest.json");SourceWorkspace.CheckLinks(path);
-            using var input=File.OpenRead(path);
-            if(input.Length>64L<<20){throw new InvalidDataException("公開世代の記録が大きすぎます。");}
-            var manifest=JsonSerializer.Deserialize<ArtifactManifest>(input,ManagementJson.Options);
-            if(manifest is null||manifest.Definition?.Kind!=DefinitionKind.Database||string.IsNullOrWhiteSpace(manifest.Definition.Id)||
+            var manifest=ReadGenerationManifest(directory);
+            if(manifest.Definition?.Kind!=DefinitionKind.Database||string.IsNullOrWhiteSpace(manifest.Definition.Id)||
                 string.IsNullOrWhiteSpace(manifest.Definition.EntryType)||manifest.Definition.Source?.Files is null||
                 manifest.PublishedVersion!=version||manifest.Sha256 is not {Length:64}||!manifest.Sha256.All(char.IsAsciiHexDigit)){
                 throw new InvalidDataException("公開世代の記録が不正です。");
@@ -329,6 +402,55 @@ public sealed partial class ManagementStore{
         foreach(var subject in this.CatalogSubjects(kind)){
             if(this.Read<T>(kind,subject) is{} item){yield return item;}
         }
+    }
+
+    private DatabasePlacement? ReadCurrentPlacement(string directory,string entry,string relative,
+        Dictionary<string,DefinitionVersion> databases,IEnumerable<DefinitionVersion> registered){
+        var generations=new List<(string Folder,long Version)>();
+        foreach(var path in Directory.EnumerateFileSystemEntries(directory)){
+            var folder=Path.GetFileName(path);
+            if(ManagementPlacement.TryVersionDirectory(folder,out var number)){generations.Add((folder,number));}
+        }
+        if(generations.Count==0){
+            return registered.Any()?new(entry,relative,0,null,"","公開世代がありません。"+directory):null;
+        }
+        generations.Sort(static (left,right)=>right.Version.CompareTo(left.Version));
+        var retired=this.Read<RetiredDatabaseEntry>("retiredEntry",entry);
+        DatabasePlacement? candidate=null;
+        string? conflict=null;
+        foreach(var (folder,version) in generations){
+            if(candidate is not null&&version<candidate.Version){break;}
+            var placement=ReadPlacement(Path.Combine(directory,folder),entry,Path.Combine(relative,folder),version);
+            if(placement.Definition is{} definition){
+                var active=databases.GetValueOrDefault(definition.Id);
+                if(this.Read<string>("retiredDatabase",definition.Id) is not null||this.IsPreviousEntry(placement,active)||
+                    retired?.Id==definition.Id&&retired.Path==placement.RelativePath){continue;}
+                // 入口の手動改名では世代名を維持する。同版の複製を列挙順で採用しない。
+                if(active?.Version==version&&TryNamedGeneration(active.StoragePath,out _,out var current)&&current==folder){
+                    return placement;
+                }
+            }
+            if(candidate is null){candidate=placement;}
+            else{conflict=placement.RelativePath;}
+        }
+        if(candidate is not null&&conflict is not null){
+            return candidate with{Error="同じ公開版の保存先を特定できません。"+candidate.RelativePath+" / "+conflict};
+        }
+        return candidate;
+    }
+
+    private static string? PlacementConflict(DatabasePlacement placement,DefinitionVersion? active,DefinitionVersion? stored){
+        if(placement.Error is not null){return placement.Error;}
+        if(active is not null){
+            if(!IsPublishedDatabasePath(active)){return "旧形式のDBの管理記録が残っています。新しい管理領域を使用してください。"+placement.RelativePath;}
+            if(placement.Version<active.Version){return "現在の公開世代が見つかりません。"+active.StoragePath+" / "+placement.RelativePath;}
+        }
+        var recorded=active?.Version==placement.Version?active:stored;
+        if(recorded is not null&&(!TryNamedGeneration(recorded.StoragePath,out _,out var folder)||
+            folder!=Path.GetFileName(placement.RelativePath)||recorded.ArtifactHash!=placement.ArtifactHash)){
+            return "世代名または成果物のハッシュが管理記録と一致しません。"+recorded.StoragePath+" / "+placement.RelativePath;
+        }
+        return null;
     }
 
     internal void LoadDatabasePlacement(){
@@ -370,23 +492,8 @@ public sealed partial class ManagementStore{
                 var relative=Path.Combine("generations",entry);
                 try{
                     var directory=ManagementPlacement.DirectoryPath(logical,allowShortcut:true);
-                    var generations=Directory.EnumerateFileSystemEntries(directory).Select(Path.GetFileName)
-                        .Select(folder=>(Folder:folder!,Version:ManagementPlacement.TryVersionDirectory(folder!,out var number)?number:0))
-                        .Where(item=>item.Version>0).OrderByDescending(item=>item.Version).ToArray();
-                    if(generations.Length==0){
-                        if(byName[entry].Any(item=>TryNamedGeneration(item.StoragePath,out _,out var folder)&&ManagementPlacement.TryVersionDirectory(folder,out _))){
-                            placements.Add(new(entry,relative,0,null,"","公開世代がありません。"+logical));
-                        }
-                        continue;
-                    }
-                    foreach(var generation in generations){
-                        var placement=ReadPlacement(Path.Combine(directory,generation.Folder),entry,Path.Combine(relative,generation.Folder),generation.Version);
-                        if(placement.Definition is{} definition){
-                            if(this.Read<string>("retiredDatabase",definition.Id) is not null){continue;}
-                            if(this.Read<RetiredDatabaseEntry>("retiredEntry",entry)==new RetiredDatabaseEntry(definition.Id,placement.RelativePath)){break;}
-                        }
-                        placements.Add(placement);break;
-                    }
+                    var placement=this.ReadCurrentPlacement(directory,entry,relative,databases,byName[entry]);
+                    if(placement is not null){placements.Add(placement);}
                 }catch(Exception error) when(IsPlacementFailure(error)){
                     placements.Add(new(entry,relative,0,null,"",error.Message));
                 }
@@ -400,30 +507,27 @@ public sealed partial class ManagementStore{
                 var id=placement.Definition?.Id;
                 DefinitionVersion? before=null;
                 if(id is not null){databases.TryGetValue(id,out before);}
-                var error=placement.Error;
-                if(before is not null&&!IsPublishedDatabasePath(before)){
-                    error="旧形式のDBの管理記録が残っています。新しい管理領域を使用してください。"+placement.RelativePath;
-                }
+                var stored=id is null?null:this.Read<DefinitionVersion>("version",id+":"+placement.Version);
+                var error=PlacementConflict(placement,before,stored);
                 if(id is not null&&duplicates[id].Count()>1){
                     error="同じDB IDの入口が複数あります。"+string.Join(" / ",duplicates[id].Select(item=>item.RelativePath));
+                }
+                if(error is null&&id is not null&&!this.placementErrors.ContainsKey(id)){
+                    try{
+                        var generation=ManagementPlacement.GenerationPath(this.Root,placement.RelativePath);
+                        _=this.PublishDatabaseAssembly(placement.Name,generation);
+                    }catch(Exception failure)when(IsPlacementFailure(failure)){
+                        error=placement.RelativePath+" "+failure.Message;
+                    }
                 }
                 if(error is not null){
                     if(before is not null){this.placementErrors[before.Definition.Id]=error;}
                     foreach(var prior in byName[placement.Name]){this.placementErrors[prior.Definition.Id]=error;}
-                    if(!byName[placement.Name].Any()){unmatched.Add(placement with{Error=error});}
+                    if(!byName.Contains(placement.Name)){unmatched.Add(placement with{Error=error});}
                     continue;
                 }
                 if(id is null||this.placementErrors.ContainsKey(id)){continue;}
-                try{
-                    var generation=ManagementPlacement.GenerationPath(this.Root,placement.RelativePath);
-                    _=this.PublishDatabaseAssembly(placement.Name,generation);
-                }catch(Exception failure)when(IsPlacementFailure(failure)){
-                    this.placementErrors[id]=failure.Message;
-                    unmatched.Add(placement with{Error=failure.Message});
-                    continue;
-                }
                 selected.Add(id);
-                var stored=this.Read<DefinitionVersion>("version",id+":"+placement.Version);
                 // 同じ公開世代を再検出したときは、名前変更APIで確定したカタログ名を維持する。
                 var name=before is not null&&before.StoragePath==placement.RelativePath&&before.Version==placement.Version&&
                     before.ArtifactHash==placement.ArtifactHash&&(names.Equals(before.Database,placement.Name)||!namesTaken.Contains(before.Database))?before.Database:placement.Name;
@@ -444,13 +548,12 @@ public sealed partial class ManagementStore{
             this.ApplyPlacementChanges(changes,records,names);
             foreach(var change in changes){
                 if(change.Before is not{} old){continue;}
-                if(old.Database!=change.After.Database){this.RenameUnpublishedQueryDrafts(old.Database,change.After.Database);}
                 if(TryNamedGeneration(old.StoragePath,out var previousEntry,out _)
                     &&TryNamedGeneration(change.After.StoragePath,out var currentEntry,out _)
                     &&!names.Equals(previousEntry,currentEntry)){
                     try{
                         var generation=ManagementPlacement.GenerationPath(this.Root,change.After.StoragePath);
-                        var manifest=ReadDatabaseAssemblyManifest(generation);
+                        var manifest=ReadGenerationManifest(generation);
                         if(manifest.PublishDatabaseAssembly){
                             this.RetirePublishedDatabaseAssembly(old.StoragePath,this.AssemblyRoot(currentEntry,manifest),generation);
                         }
@@ -496,6 +599,7 @@ public sealed partial class ManagementStore{
                 this.Put("active",after.Definition.Id,after);
             }
         });
+        this.RenameUnpublishedQueryDrafts(renames);
         string Relocate(string id,string relative){
             if(historicalPaths.TryGetValue(id,out var next)&&TryNamedGeneration(next,out var entry,out _)&&
                 TryNamedGeneration(relative,out var oldEntry,out var folder)&&

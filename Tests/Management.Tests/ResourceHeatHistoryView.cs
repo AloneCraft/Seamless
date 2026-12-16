@@ -12,20 +12,29 @@ public sealed class ResourceHeatHistoryView{
         var first=Read(view);Assert.Equal(1,operations.Calls);Invoke(view,"読取を停止");await first;
         operations.Read=_=>Task.FromResult(Result(Trace(execution)));await Read(view);
         pending.SetResult(Result(Trace(execution)));
-        Assert.Equal(2,operations.Calls);Assert.Equal(execution,Get<ResourceHeatTrace>(view,"保存資源記録").ExecutionId);
+        Assert.Equal(2,operations.Calls);Assert.Equal(execution,Get<ResourceHeatReadResult>(view,"資源履歴状態").Trace!.ExecutionId);
     }
     [Fact]public async Task AnotherExecutionCannotReplaceTheCurrentlySelectedRecording(){
         using var view=Create(out var operations,out var execution);
         operations.Read=_=>Task.FromResult(Result(Trace(Guid.NewGuid())));await Read(view);
-        Assert.Null(Get<ResourceHeatTrace?>(view,"保存資源記録"));
+        Assert.Null(Get<ResourceHeatReadResult?>(view,"資源履歴状態"));
         Assert.Contains("一致しません",Get<string>(view,"資源履歴案内"));
         Assert.NotEqual(Guid.Empty,execution);
     }
     [Fact]public async Task PermissionLossHidesPreviouslyAvailableResourceData(){
         using var view=Create(out var operations,out var execution);Parameter(view,"資源記録",Trace(execution));
-        operations.Read=_=>Task.FromException<ResourceHeatReadResult>(new ManagementException("Permission","Denied"));await Read(view);
+        operations.Read=_=>Task.FromResult(Result(Trace(execution)));await Read(view);
+        Assert.NotNull(Get<ResourceHeatReadResult?>(view,"資源履歴状態"));
+        operations.Read=_=>Task.FromException<ResourceHeatReadResult>(new ManagementException("Permission","Denied"));
+        await (Task)Invoke(view,"資源履歴を読むAsync",true)!;
+        Assert.Null(Get<ResourceHeatReadResult?>(view,"資源履歴状態"));
         Assert.True(Get<bool>(view,"資源閲覧拒否か"));
         Assert.Null(view.GetType().GetProperty("適合資源",BindingFlags.Instance|BindingFlags.NonPublic)!.GetValue(view));
+        operations.Read=_=>Task.FromResult(Result(Trace(execution)));
+        await (Task)Invoke(view,"資源履歴を読むAsync",true)!;
+        Assert.False(Get<bool>(view,"資源閲覧拒否か"));
+        Assert.Equal(execution,Get<ResourceHeatReadResult>(view,"資源履歴状態").Trace!.ExecutionId);
+        Assert.Null(Get<string?>(view,"資源履歴案内"));
     }
     private static 実行計画ビュー Create(out ResourceOperations operations,out Guid execution){
         var api=DispatchProxy.Create<IManagementOperations,ResourceOperations>();operations=(ResourceOperations)(object)api;execution=Guid.NewGuid();

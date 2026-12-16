@@ -6,6 +6,7 @@ using Microsoft.CodeAnalysis.Text;
 namespace Seamless.Management.Components;
 
 internal sealed class 比較ソース範囲{
+    private readonly TextLineCollection 元の行;
     private readonly int[] 元位置;
     private readonly int[] 表示行位置;
     public string 本文{get;}
@@ -13,6 +14,7 @@ internal sealed class 比較ソース範囲{
 
     public 比較ソース範囲(string 原文,ObjectDefinitionPart[] 部分){
         var ソース=SourceText.From(原文.ReplaceLineEndings("\n"));
+        this.元の行=ソース.Lines;
         var 構文=CSharpSyntaxTree.ParseText(ソース,new CSharpParseOptions(LanguageVersion.CSharp14)).GetCompilationUnitRoot();
         var 行一覧=new SortedSet<int>();
         void 行を加える(int 開始,int 終了){
@@ -22,8 +24,8 @@ internal sealed class 比較ソース範囲{
         }
         foreach(var 宣言 in 部分){
             if(宣言.Start<0||宣言.Start>原文.Length-宣言.Length){continue;}
-            var 開始=原文[..宣言.Start].ReplaceLineEndings("\n").Length;
-            var 終了=開始+原文.AsSpan(宣言.Start,宣言.Length).ToString().ReplaceLineEndings("\n").Length;
+            var 開始=コードエディター.表示長(原文.AsSpan(0,宣言.Start));
+            var 終了=開始+コードエディター.表示長(原文.AsSpan(宣言.Start,宣言.Length));
             行を加える(開始,終了);
             var 位置=開始;
             while(位置<終了&&char.IsWhiteSpace(ソース[位置])){位置++;}
@@ -58,7 +60,7 @@ internal sealed class 比較ソース範囲{
     }
 
     public int 表示位置(int 位置)=>変換(位置,this.元位置,this.表示行位置);
-    public bool 行を表示するか(int 行)=>Array.BinarySearch(this.行番号,行)>=0;
+    internal bool 元位置を表示するか(int 位置)=>Array.BinarySearch(this.行番号,this.元の行.GetLineFromPosition(位置).LineNumber+1)>=0;
     public int 元の位置(int 位置)=>変換(位置,this.表示行位置,this.元位置);
     private static int 変換(int 位置,int[] 開始,int[] 対応){
         var 番号=Array.BinarySearch(開始,位置);

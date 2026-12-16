@@ -40,10 +40,7 @@ public static partial class Program{
         configuration.Endpoints.NativeAuthenticatedLimits=authorization?.Native?.Limits;
         configuration.Endpoints.ValidateNativeTransport(authorization?.Native is not null);
         using var protection=GatewayProtection.Open(configuration,configurationDirectory);
-        var references=Directory.EnumerateFiles(AppContext.BaseDirectory,"*.dll").Where(static path=>{
-            var name=Path.GetFileName(path);
-            return name.StartsWith("MemoryPack",StringComparison.Ordinal)||name is "Runtime.dll" or "Database.dll" or "Client.dll" or "Server.dll" or "Tsavorite.core.dll" or "Garnet.common.dll" or "Tsavorite.devices.AzureStorageDevice.dll";
-        }).ToArray();
+        var references=GeneratedAssemblyBuilder.RuntimeReferences();
         var compiler=new GeneratedAssemblyBuilder(new(configuration.WorkingDirectory,configuration.CacheDirectory,configuration.DotNetExecutable,configuration.GeneratorAssemblyPath,references){NativeAnalyzerPaths=configuration.NativeAnalyzerPaths});
         var initialCatalogs=protection is null?configuration.InitialCatalogs:null;
         if(protection is not null&&authorization!.Databases.Count==0&&configuration.DatabaseOptions.TransactionHistory is not null){initialCatalogs=[];}
@@ -70,13 +67,10 @@ public static partial class Program{
         var nativeAddress=configuration.Endpoints.NativeEnabled?gateway.Native.ListenAddress:null;
         if(ready is not null){
             using var process=global::System.Diagnostics.Process.GetCurrentProcess();
-            var temporary=ready+"."+Guid.NewGuid().ToString("N")+".tmp";
-            try{
-                var databases=host.Databases.Databases.Select(static entry=>(entry.Name,Profile:(entry.Adapter as InProcessDatabaseAdapter)?.Database.Options.GatewayProfile))
-                    .Where(static entry=>entry.Profile is not null).Select(static entry=>new{entry.Name,entry.Profile!.DatabaseId,entry.Profile.GenerationId}).ToArray();
-                await File.WriteAllTextAsync(temporary,JsonSerializer.Serialize(new{Pid=process.Id,CreatedUtc=process.StartTime.ToUniversalTime(),Storage=configuration.StorageDirectory,GatewayWalId=host.Transactions.WalId,Databases=databases,TdsPort=configuration.Endpoints.TdsEnabled?(int?)gateway.TdsPort:null,TdsAuthenticated=protectTds,HttpPort=configuration.Endpoints.HttpEnabled?(int?)gateway.HttpPort:null,NativeListenAddress=nativeAddress?.ToString(),NativePort=configuration.Endpoints.NativeEnabled?(int?)gateway.NativePort:null,NativeTls=nativeAddress is not null&&configuration.Endpoints.NativeCertificate is not null,NativeAuthenticated=configuration.Endpoints.NativeAuthorization is not null,AuthorizationManagementPort=authorizationServer?.Port}));
-                File.Move(temporary,ready,overwrite:true);
-            }finally{File.Delete(temporary);}
+            var databases=host.Databases.Databases.Select(static entry=>(entry.Name,Profile:(entry.Adapter as InProcessDatabaseAdapter)?.Database.Options.GatewayProfile))
+                .Where(static entry=>entry.Profile is not null).Select(static entry=>new{entry.Name,entry.Profile!.DatabaseId,entry.Profile.GenerationId}).ToArray();
+            var info=new{Pid=process.Id,CreatedUtc=process.StartTime.ToUniversalTime(),Storage=configuration.StorageDirectory,GatewayWalId=host.Transactions.WalId,Databases=databases,TdsPort=configuration.Endpoints.TdsEnabled?(int?)gateway.TdsPort:null,TdsAuthenticated=protectTds,HttpPort=configuration.Endpoints.HttpEnabled?(int?)gateway.HttpPort:null,NativeListenAddress=nativeAddress?.ToString(),NativePort=configuration.Endpoints.NativeEnabled?(int?)gateway.NativePort:null,NativeTls=nativeAddress is not null&&configuration.Endpoints.NativeCertificate is not null,NativeAuthenticated=configuration.Endpoints.NativeAuthorization is not null,AuthorizationManagementPort=authorizationServer?.Port};
+            Seamless.Management.Server.StartupFile.Publish(ready,JsonSerializer.Serialize(info),overwrite:true);
         }
         var httpProtocol="HTTP";
         if(configuration.Endpoints.Http.Certificate is not null){httpProtocol="HTTPS";}

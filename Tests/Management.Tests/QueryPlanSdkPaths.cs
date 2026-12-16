@@ -65,6 +65,21 @@ public sealed class QueryPlanSdkPaths{
         Assert.Null(Designer.ResolvePlanSourceFile(source,"Other/Shared.cs"));
     }
 
+    [Fact]
+    public void RepeatedLookupsDistinguishSameNamedFilesAcrossSchemas(){
+        var files=Enumerable.Range(0,64).Select(i=>new SourceFile($"Queries/dbo{i}/Shared.cs","")).ToArray();
+        var source=new SourceSnapshot("plans",files,[]);
+        const string recorded=@"F:\build\Queries\dbo37\Shared.cs";
+        Assert.Same(files[37],Designer.ResolvePlanSourceFile(source,recorded));
+        Assert.Null(Designer.ResolvePlanSourceFile(source,@"F:\build\Shared.cs"));
+        if(Environment.GetEnvironmentVariable("SEAMLESS_MEASURE_PLAN_PATHS")!="1"){return;}
+        ThreadMeasurement.Run("PlanPaths",()=>{
+            for(var i=0;i<10000;i++){
+                if(!ReferenceEquals(files[37],Designer.ResolvePlanSourceFile(source,recorded))){throw new InvalidOperationException();}
+            }
+        });
+    }
+
     private static (Definition Definition,PlanDocument Plan) Fixture(string objectId){
         var definition=Designer.AddSchema(Designer.AddSchema(Designer.Empty("sdk-paths","SDK paths"),"dbo0"),"dbo1");
         foreach(var schema in new[]{"","dbo0","dbo1"}){

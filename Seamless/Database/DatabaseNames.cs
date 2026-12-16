@@ -1,4 +1,4 @@
-using System.Collections.Concurrent;
+using System.Runtime.CompilerServices;
 using System.Reflection;
 namespace Seamless.Database;
 
@@ -15,10 +15,10 @@ internal sealed record DatabaseIndex(string? Name,PropertyInfo Column,bool UseCo
 /// 生成器・コンパイラ側の同じ規則は Shared.Database.Generation.DatabaseSqlNames。
 /// </summary>
 internal static class DatabaseNames{
-    private static readonly ConcurrentDictionary<MemberInfo,string> 名前=new();
+    // 公開世代の破棄後に、メタデータから読み込み先を保持しない。
+    private static readonly ConditionalWeakTable<MemberInfo,string> 名前=new();
     /// <summary>SQL の名前。<see cref="SqlNameAttribute"/> があればその名前、無ければ識別子。</summary>
-    public static string Of(MemberInfo member)=>名前.GetOrAdd(member,static item=>Data(item,"Seamless.Database.SqlNameAttribute").FirstOrDefault()
-        ?.ConstructorArguments[0].Value as string??item.Name);
+    public static string Of(MemberInfo member)=>名前.GetValue(member,static item=>Explicit(item)??item.Name);
     public static string ContainerOf(Type type){
         if(type.Name==nameof(DatabaseContainer)&&type.Namespace is{} ns){return ns[(ns.LastIndexOf('.')+1)..];}
         return type.Name;
@@ -34,14 +34,21 @@ internal static class DatabaseNames{
     public static string TableOf(PropertyInfo table)=>Explicit(table)
         ??(table.PropertyType.IsGenericType?Explicit(table.PropertyType.GenericTypeArguments[^1]):null)??table.Name;
     private static string? Explicit(MemberInfo member)=>Data(member,"Seamless.Database.SqlNameAttribute").FirstOrDefault()?.ConstructorArguments[0].Value as string;
-    private static readonly ConcurrentDictionary<(Type Database,Type Row),(string Schema,string Name)?> 表の名前=new();
-    /// <summary>DB の型の中で、行型を持つ表の SQL の名前(Container の直下は dbo)。表が無いか2つ以上あれば null。トリガー・切り捨てなどのメタ情報の処理で使う。</summary>
-    public static (string Schema,string Name)? SqlTableOf(Type database,Type row)=>表の名前.GetOrAdd((database,row),static key=>{
-        var tables=DatabaseTableDeclaration.ReadStoredCollections(key.Database).Where(table=>table.Property.PropertyType.GenericTypeArguments[^1]==key.Row).ToArray();
-        if(tables.Length!=1){return null;}
-        var schema=SchemaOf(tables[0]);
-        return (schema.Length==0?"dbo":schema,TableOf(tables[0]));
-    });
+    private static readonly ConditionalWeakTable<Type,Dictionary<Type,(string Schema,string Name)?>> 表の名前=new();
+    /// <summary>行型を持つ表が1つのときだけ SQL の名前を返す。Container の直下は dbo。</summary>
+    public static (string Schema,string Name)? SqlTableOf(Type database,Type row)=>
+        表の名前.GetValue(database,表名を集める).GetValueOrDefault(row);
+
+    private static Dictionary<Type,(string Schema,string Name)?> 表名を集める(Type database){
+        var names=new Dictionary<Type,(string Schema,string Name)?>();
+        foreach(var table in DatabaseTableDeclaration.ReadStoredCollections(database)){
+            var row=table.Property.PropertyType.GenericTypeArguments[^1];
+            if(!names.TryAdd(row,null)){names[row]=null;continue;}
+            var schema=SchemaOf(table);
+            names[row]=(schema.Length==0?"dbo":schema,TableOf(table));
+        }
+        return names;
+    }
     /// <summary>
     /// 拡張の受け手(生成したスキーマ別 IReader・I&lt;スキーマ&gt;Transaction)が表すスキーマの SQL の名前。
     /// Container の直下の IReader・ITransaction は dbo。受け手の型でなければ null。

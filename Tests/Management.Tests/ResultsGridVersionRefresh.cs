@@ -21,7 +21,265 @@ public sealed class ResultsGridVersionRefresh{
             Invoke(grid,"新規行セル変更",Get(grid,"次の新規行"),"Id","2");
             await grid.SetParametersAsync(Parameters(2));Assert.Equal(1,fixture.Reads);Assert.Equal("99",edits["Value"]);Assert.True((bool)row.GetType().GetProperty("削除予定か")!.GetValue(row)!);Assert.Single((IList)Get(grid,"新規行")!);
             await grid.保存実行Async();await grid.再読込Async();Assert.Equal(0,fixture.Writes);Assert.Equal(1,fixture.Reads);Assert.Equal("99",edits["Value"]);
-            await(Task)Invoke(grid,"破棄再読込Async")!;Assert.Equal(2,fixture.Reads);Assert.Equal(2L,Get(grid,"版"));Assert.Empty((IList)Get(grid,"新規行")!);Assert.False((bool)Get(grid,"版更新待ちか")!);
+            await grid.変更取消();Assert.Equal(2,fixture.Reads);Assert.Equal(2L,Get(grid,"版"));Assert.Empty((IList)Get(grid,"新規行")!);Assert.False((bool)Get(grid,"版更新待ちか")!);
+        });
+    }
+    [Theory][InlineData(true)][InlineData(false)]
+    public async Task FailedDefinitionRefreshCannotAcceptEditsOrPagesFromDiscardedVersion(bool published){
+        await using var fixture=new Fixture();await fixture.Run(async()=>{
+            fixture.Operations.Read=(_,_)=>Task.FromResult(Page(1) with{HasMore=true,NextCursor=new(1,new string('A',64))});
+            var grid=await fixture.Render();
+            Invoke(grid,"新規行セル変更",Get(grid,"次の新規行"),"Id","2");
+            if(published){await grid.SetParametersAsync(Parameters(2));}else{grid.定義更新を通知();}
+            fixture.Operations.Read=(_,_)=>Task.FromException<TableRows>(new IOException("通信切断"));
+            await grid.変更取消();
+            Assert.Contains("通信切断",System.Net.WebUtility.HtmlDecode(fixture.Markup));
+            Invoke(grid,"新規行セル変更",Get(grid,"次の新規行"),"Id","3");
+            Assert.False(grid.保存可能か);
+            Assert.DoesNotContain("data-grid-add",fixture.Markup);
+            var reads=0;
+            var version=published?2L:1L;
+            fixture.Operations.Read=(_,_)=>{reads++;return Task.FromResult(Page(version));};
+            await grid.次ページ読込Async();
+            Assert.Equal(0,reads);
+            await grid.再読込Async();
+            Assert.Equal(version,grid.保存する版);
+            Assert.Contains("data-grid-add",fixture.Markup);
+            Assert.Equal(0,grid.変更件数);
+        });
+    }
+    [Fact]public async Task HidingDuringDefinitionRefreshKeepsEditsBlockedUntilReconciled(){
+        await using var fixture=new Fixture();await fixture.Run(async()=>{
+            var grid=await fixture.Render();
+            Invoke(grid,"新規行セル変更",Get(grid,"次の新規行"),"Id","2");
+            await grid.SetParametersAsync(Parameters(2));
+            var pending=new TaskCompletionSource<TableRows>(TaskCreationOptions.RunContinuationsAsynchronously);
+            fixture.Operations.Read=(_,_)=>pending.Task;
+            var loading=(Task)Invoke(grid,"新しい定義を読込Async")!;
+            await grid.SetParametersAsync(Parameters(2,false));
+            await grid.SetParametersAsync(Parameters(2));
+            pending.SetResult(Page(2));
+            await loading;
+            Assert.False(grid.保存可能か);
+            Assert.Equal(1,grid.変更件数);
+            var choices=System.Net.WebUtility.HtmlDecode(fixture.Markup);
+            Assert.Contains("入力を保持して新しい定義を読み込む",choices);
+            Assert.Contains("未保存の変更を破棄して再読込",choices);
+            Assert.DoesNotContain("data-grid-save",choices);
+            fixture.Operations.Read=(_,_)=>Task.FromResult(Page(2));
+            await (Task)Invoke(grid,"新しい定義を読込Async")!;
+            Assert.True(grid.保存可能か);
+            Assert.Equal(2L,grid.保存する版);
+        });
+    }
+    [Fact]public async Task BatchUndoWaitsForDefinitionRefresh(){
+        await using var fixture=new Fixture();await fixture.Run(async()=>{
+            var grid=await fixture.Render();
+            Invoke(grid,"新規行セル変更",Get(grid,"次の新規行"),"Id","2");
+            await grid.SetParametersAsync(Parameters(2));
+            var pending=new TaskCompletionSource<TableRows>(TaskCreationOptions.RunContinuationsAsynchronously);
+            fixture.Operations.Read=(_,_)=>pending.Task;
+            var loading=(Task)Invoke(grid,"新しい定義を読込Async")!;
+            await grid.変更取消();
+            pending.SetResult(Page(2));
+            await loading;
+            Assert.Equal(1,grid.変更件数);
+            await grid.変更取消();
+            Assert.Equal(0,grid.変更件数);
+        });
+    }
+    [Fact]public async Task RetainingEditsChecksRemovedColumnsEvenWhenDeletionIsPending(){
+        await using var fixture=new Fixture();await fixture.Run(async()=>{
+            var grid=await fixture.Render();
+            var row=((IList)Get(grid,"行一覧")!)[0]!;
+            Invoke(grid,"行セル変更",row,"Value","99");
+            row.GetType().GetProperty("削除予定か")!.SetValue(row,true);
+            fixture.Operations.Read=(_,_)=>Task.FromResult(Page(2) with{Columns=[new("Id","int")]});
+            await grid.SetParametersAsync(Parameters(2));
+            await (Task)Invoke(grid,"新しい定義を読込Async")!;
+            Assert.Contains("Value",(string)Get(grid,"案内")!);
+            await grid.SetParametersAsync(Parameters(2));
+            Assert.Contains("編集中の列「Value」",System.Net.WebUtility.HtmlDecode(fixture.Markup));
+            Assert.False(grid.保存可能か);
+            Assert.Equal(1L,grid.保存する版);
+            Assert.Equal(0,fixture.Writes);
+        });
+    }
+    [Theory][InlineData("lost")][InlineData("id")][InlineData("version")][InlineData("count")]
+    public async Task UnconfirmedCommitKeepsInputAndRequiresRefreshBeforeAnotherWrite(string fault){
+        await using var fixture=new Fixture();await fixture.Run(async()=>{
+            var grid=await fixture.Render();
+            Invoke(grid,"行セル変更",((IList)Get(grid,"行一覧")!)[0],"Value","99");
+            var sent=Guid.Empty;
+            fixture.Operations.Commit=batch=>{
+                fixture.Writes++;
+                sent=batch.OperationId;
+                if(fault=="lost"){throw new EndOfStreamException("接続が切れました");}
+                return Task.FromResult(new TableRowCommit(fault=="version"?2:1,fault=="id"?Guid.NewGuid():sent,fault=="count"?0:1));
+            };
+            await grid.保存実行Async();
+            Assert.Equal(1,grid.変更件数);
+            Assert.False(grid.保存可能か);
+            Assert.Contains(sent.ToString(),fixture.Markup);
+            await grid.SetParametersAsync(Parameters(1,false));
+            await grid.SQL更新後の再読込Async();
+            await grid.SetParametersAsync(Parameters(1));
+            Assert.Equal(1,fixture.Reads);
+            Assert.False(grid.保存可能か);
+            Assert.Contains(sent.ToString(),fixture.Markup);
+            await grid.保存実行Async();
+            Assert.Equal(1,fixture.Writes);
+            fixture.Operations.Read=(_,_)=>Task.FromException<TableRows>(new IOException("読込失敗"));
+            await grid.再読込Async();
+            Assert.False(grid.保存可能か);
+            fixture.Operations.Read=(_,_)=>Task.FromResult(Page(1));
+            await grid.再読込Async();
+            Assert.True(grid.保存可能か);
+            Assert.Equal(99,Assert.Single(grid.保存する変更()).Values!.Value.GetProperty("Value").GetInt32());
+            Assert.Equal(1,fixture.Writes);
+        });
+    }
+    [Fact]public async Task RefreshAfterLostReplyRecognizesTheStoredEditWithoutSendingAgain(){
+        await using var fixture=new Fixture();await fixture.Run(async()=>{
+            var grid=await fixture.Render();
+            Invoke(grid,"行セル変更",((IList)Get(grid,"行一覧")!)[0],"Value","99");
+            fixture.Operations.Commit=batch=>{
+                fixture.Writes++;
+                var stored=Assert.Single(batch.Changes).Values!.Value;
+                fixture.Operations.Read=(_,_)=>{
+                    var page=Page(1);
+                    return Task.FromResult(page with{Rows=[page.Rows[0] with{Values=stored}]});
+                };
+                throw new EndOfStreamException();
+            };
+            await grid.保存実行Async();
+            Assert.False(grid.保存可能か);
+            await grid.再読込Async();
+            Assert.Equal(0,grid.変更件数);
+            await grid.保存実行Async();
+            Assert.Equal(1,fixture.Writes);
+        });
+    }
+    [Fact]public async Task SavedRowsAreNotResentWhenRefreshingTheViewFails(){
+        await using var fixture=new Fixture();await fixture.Run(async()=>{
+            var grid=await fixture.Render();
+            Invoke(grid,"新規行セル変更",Get(grid,"次の新規行"),"Id","2");
+            fixture.Operations.Read=(_,_)=>Task.FromException<TableRows>(new ManagementException("Read","接続が切れました"));
+            await grid.保存実行Async();
+            Assert.Equal(0,grid.変更件数);
+            Assert.False(grid.保存可能か);
+            var message=(string)Get(grid,"案内")!;
+            Assert.Contains("保存しました",message);
+            Assert.Contains("接続が切れました",message);
+            Assert.Contains("再読込",message);
+            Assert.Equal("warning",Get(grid,"完了音"));
+            await grid.保存実行Async();
+            fixture.Operations.Read=(_,_)=>Task.FromResult(Page(1));
+            await grid.再読込Async();
+            Assert.Equal(1,fixture.Writes);
+            Assert.Equal("",Get(grid,"案内"));
+            Assert.False((bool)Get(grid,"エラーか")!);
+        });
+    }
+    [Fact]public async Task BatchClearsAllCommittedEditsBeforeRefreshingAndDefersHiddenTables(){
+        await using var fixture=new Fixture();await fixture.Run(async()=>{
+            var first=await fixture.Render("First");
+            var second=await fixture.Render("Second");
+            Grid[] grids=[first,second];
+            foreach(var grid in grids){
+                Invoke(grid,"新規行セル変更",Get(grid,"次の新規行"),"Id","2");
+            }
+            await second.SetParametersAsync(Parameters(1,false,"Second"));
+            var changes=grids.Select(grid=>grid.保存する変更()).ToArray();
+            var pending=new TaskCompletionSource<TableRows>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var reads=new List<string>();
+            fixture.Operations.Read=(request,_)=>{
+                reads.Add(request.Table);
+                return request.Table=="First"?pending.Task:Task.FromResult(Page(1));
+            };
+            foreach(var grid in grids){grid.保存開始();}
+            var refresh=Grid.一括保存反映Async(grids,new(1,Guid.NewGuid(),2),changes);
+            Assert.False(refresh.IsCompleted);
+            Assert.All(grids,grid=>Assert.Equal(0,grid.変更件数));
+            pending.SetException(new ManagementException("Read","接続が切れました"));
+            var result=await refresh;
+            foreach(var grid in grids){grid.保存終了();}
+            Assert.True(result.警告か);
+            Assert.Contains("2 行の変更を保存しました",result.案内);
+            Assert.Contains("First",result.案内);
+            Assert.DoesNotContain("Second",result.案内);
+            Assert.Equal(new[]{"First"},reads);
+            await second.SetParametersAsync(Parameters(1,true,"Second"));
+            await second.SetParametersAsync(Parameters(1,true,"Second"));
+            Assert.Equal(new[]{"First","Second"},reads);
+            Assert.Equal(0,fixture.Writes);
+        });
+    }
+    [Theory][InlineData(false)][InlineData(true)]
+    public async Task SqlRowChangesRefreshEditedCellsWithoutInventingAPublication(bool conflict){
+        await using var fixture=new Fixture();await fixture.Run(async()=>{
+            var grid=await fixture.Render();
+            Invoke(grid,"行セル変更",((IList)Get(grid,"行一覧")!)[0],"Value","99");
+            await grid.SetParametersAsync(Parameters(1,false));
+            var page=Page(1);
+            if(conflict){
+                page=page with{Rows=[page.Rows[0] with{Values=JsonSerializer.SerializeToElement(new{Id=1,Value=22}),Stamp=new('D',64)}]};
+            }
+            fixture.Operations.Read=(_,_)=>{fixture.Reads++;return Task.FromResult(page);};
+            await grid.SQL更新後の再読込Async();
+            await grid.SQL更新後の再読込Async();
+            Assert.Equal(1,fixture.Reads);
+            await grid.SetParametersAsync(Parameters(1));
+            await grid.SetParametersAsync(Parameters(1));
+            Assert.DoesNotContain("公開版が更新されました",System.Net.WebUtility.HtmlDecode(fixture.Markup));
+            Assert.Equal(2,fixture.Reads);
+            Assert.Equal(1,grid.変更件数);
+            Assert.Equal(!conflict,grid.保存可能か);
+            Assert.Equal(conflict,fixture.Markup.Contains("aria-invalid=\"true\"",StringComparison.Ordinal));
+            Assert.Contains(">99</textarea>",fixture.Markup);
+        });
+    }
+    [Fact]public async Task HidingDuringSqlRefreshDoesNotConsumeTheRefreshRequest(){
+        await using var fixture=new Fixture();await fixture.Run(async()=>{
+            var grid=await fixture.Render();
+            var pending=new TaskCompletionSource<TableRows>(TaskCreationOptions.RunContinuationsAsynchronously);
+            fixture.Operations.Read=(_,_)=>pending.Task;
+            var loading=grid.SQL更新後の再読込Async();
+            await grid.SetParametersAsync(Parameters(1,false));
+            fixture.Operations.Read=(_,_)=>Task.FromResult(Page(1) with{Rows=[]});
+            await grid.SetParametersAsync(Parameters(1));
+            pending.SetResult(Page(1));
+            await loading;
+            Assert.Empty((IList)Get(grid,"行一覧")!);
+        });
+    }
+    [Theory][InlineData(false)][InlineData(true)]
+    public async Task ReturningAfterAnInterruptedReadCanContinuePagingWithoutLosingEdits(bool nextPage){
+        await using var fixture=new Fixture();await fixture.Run(async()=>{
+            var cursor=new TableRowCursor(1,new string('A',64));
+            fixture.Operations.Read=(_,_)=>Task.FromResult(Page(1) with{HasMore=true,NextCursor=cursor});
+            var grid=await fixture.Render();
+            Invoke(grid,"行セル変更",((IList)Get(grid,"行一覧")!)[0],"Value","99");
+            var pending=new TaskCompletionSource<TableRows>(TaskCreationOptions.RunContinuationsAsynchronously);
+            CancellationToken interrupted=default;
+            fixture.Operations.Read=(_,token)=>{interrupted=token;return pending.Task;};
+            var loading=nextPage?grid.次ページ読込Async():grid.再読込Async();
+            await grid.SetParametersAsync(Parameters(1,false));
+            Assert.True(interrupted.IsCancellationRequested);
+            await grid.SetParametersAsync(Parameters(1));
+            TableRowCursor? requested=null;
+            fixture.Operations.Read=(request,token)=>{
+                requested=request.Cursor;
+                token.ThrowIfCancellationRequested();
+                return Task.FromResult(Page(1) with{Rows=[new(JsonSerializer.SerializeToElement(new{Id=2}),
+                    JsonSerializer.SerializeToElement(new{Id=2,Value=20}),new('D',64))]});
+            };
+            await grid.次ページ読込Async();
+            pending.SetResult(Page(1) with{Rows=[]});
+            await loading;
+            Assert.Equal(cursor,requested);
+            Assert.Contains(">20</textarea>",fixture.Markup);
+            Assert.Equal(99,Assert.Single(grid.保存する変更()).Values!.Value.GetProperty("Value").GetInt32());
         });
     }
     [Fact]public async Task HiddenGridLoadsTheLatestVersionWhenItBecomesVisible(){
@@ -116,7 +374,7 @@ public sealed class ResultsGridVersionRefresh{
         });
     }
 
-    private static ParameterView Parameters(long version,bool visible=true)=>ParameterView.FromDictionary(new Dictionary<string,object?>{{"DB名","DB"},{"テーブル名","Rows"},{"公開版",version},{"表示中か",visible}});
+    private static ParameterView Parameters(long version,bool visible=true,string table="Rows")=>ParameterView.FromDictionary(new Dictionary<string,object?>{{"DB名","DB"},{"テーブル名",table},{"公開版",version},{"表示中か",visible}});
     private static TableRows Page(long version){var columns=new List<CatalogField>{new("Id","int"),new("Value","int")};if(version>1){columns.Add(new("Note","string?"));}return new(version,[new(JsonSerializer.SerializeToElement(new{Id=1}),JsonSerializer.SerializeToElement(new{Id=1,Value=10,Note=(string?)null}),new('C',64))],false,columns.ToArray()){KeyMembers=[new("Id","int")]};}
     private static object? Get(Grid grid,string name)=>typeof(Grid).GetField(name,BindingFlags.Instance|BindingFlags.NonPublic)!.GetValue(grid);
     private static object? Invoke(Grid grid,string name,params object?[] args)=>typeof(Grid).GetMethod(name,BindingFlags.Instance|BindingFlags.NonPublic)!.Invoke(grid,args);
@@ -128,8 +386,9 @@ public sealed class ResultsGridVersionRefresh{
         internal int Reads,Writes;
         internal Fixture(){var operations=DispatchProxy.Create<IManagementOperations,OperationsProxy>();this.Operations=(OperationsProxy)(object)operations;this.Operations.Read=(request,_)=>{this.Reads++;return Task.FromResult(Page(request.ExpectedVersion??1));};this.Operations.Commit=batch=>{this.Writes++;return Task.FromResult(new TableRowCommit(batch.ExpectedVersion,batch.OperationId,batch.Changes.Length));};this.services=new ServiceCollection().AddLogging().AddSingleton<IManagementOperations>(operations).AddSingleton(this.capture).AddSingleton<IJSRuntime,StaticRenderScripts>().BuildServiceProvider();this.renderer=new(this.services,this.services.GetRequiredService<ILoggerFactory>());}
         internal Task Run(Func<Task> action)=>this.renderer.Dispatcher.InvokeAsync(action);
-        internal string Markup{get;private set;}="";
-        internal async Task<Grid> Render(){var component=await this.renderer.RenderComponentAsync<TestGrid>(Parameters(1));this.Markup=component.ToHtmlString();return this.capture.Grid!;}
+        private Func<string> markup=default!;
+        internal string Markup=>this.markup();
+        internal async Task<Grid> Render(string table="Rows"){var component=await this.renderer.RenderComponentAsync<TestGrid>(Parameters(1,table:table));this.markup=component.ToHtmlString;return this.capture.Grid!;}
         public async ValueTask DisposeAsync(){await this.renderer.DisposeAsync();await this.services.DisposeAsync();}
     }
     public sealed class Capture{public Grid? Grid;}

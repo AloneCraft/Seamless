@@ -111,7 +111,7 @@ internal sealed partial class NativeRuntime{
             }
             this.RequireFreeBackupRestoreTarget(registration);
             var pending=Path.Combine("generations",saved.Database,".pending-"+Guid.NewGuid().ToString("N"));
-            var restored=saved with{StoragePath=Path.Combine("generations",saved.Database,ManagementPlacement.VersionDirectory(saved.Version))};
+            var restored=saved with{StoragePath=this.store.PublicationPath(saved.Database,saved.Definition.Id,saved.Version)};
             var generation=ManagementPlacement.GenerationPath(this.store.Root,pending);
             Directory.CreateDirectory(Path.GetDirectoryName(generation)!);
             cleanup.Add(generation);
@@ -217,9 +217,8 @@ internal sealed partial class NativeRuntime{
         var saved=registration.Database;
         if(this.store.FindDatabase(saved.Database) is not null||this.store.Read<DefinitionVersion>("active",saved.Definition.Id) is not null
             ||this.store.Read<string>("retiredDatabase",saved.Definition.Id) is not null
-            ||registration.Queries.Any(query=>this.store.Read<DefinitionVersion>("active",query.Definition.Id) is not null)
-            ||Directory.Exists(ManagementPlacement.GenerationPath(this.store.Root,Path.Combine("generations",saved.Database,ManagementPlacement.VersionDirectory(saved.Version))))){
-            throw new ManagementException("Conflict","復元先に同じ DB 名、定義 ID、公開世代のいずれかが存在します。");
+            ||registration.Queries.Any(query=>this.store.Read<DefinitionVersion>("active",query.Definition.Id) is not null)){
+            throw new ManagementException("Conflict","復元先に同じ DB 名または定義 ID が存在します。");
         }
     }
 

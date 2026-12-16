@@ -45,13 +45,31 @@ public sealed class SourceEditor{
         var ids=nodes.Select(node=>node.Id).ToHashSet();
         return new(source.Hash(),nodes.Select(node=>{if(node.ParentId is not null&&!ids.Contains(node.ParentId)){return node with{ParentId=null};}return node;}).ToArray(),diagnostics,diagnostics.Length==0);
     }
-    public SourceSnapshot Apply(SourceSnapshot source,SourceEdit edit){
-        Validate(source);if(source.Hash()!=edit.SourceHash){throw new ManagementException("Conflict","編集中のソースが更新されています。");}
-        var file=source.Files.SingleOrDefault(file=>file.Path==edit.Path)??throw new ManagementException("InvalidRequest","対象ソースがありません。");
-        if(edit.Start<0||edit.Length<0||edit.Start>file.Text.Length-edit.Length){throw new ManagementException("InvalidRequest","編集範囲が不正です。");}
-        if(edit.Length==0&&edit.Replacement.Length==0){return source;}
-        var updated=file.Text.Remove(edit.Start,edit.Length).Insert(edit.Start,edit.Replacement);
-        return source with{Files=source.Files.Select(item=>{if(ReferenceEquals(item,file)){return file with{Text=updated};}return item;}).ToArray()};
+    public SourceSnapshot Apply(SourceSnapshot source,SourceEdit edit)=>ApplyChecked(source,edit);
+
+    internal static SourceSnapshot ApplyChecked(SourceSnapshot source,SourceEdit edit){
+        var size=ValidateAndCount(source);
+        if(source.Hash()!=edit.SourceHash){throw new ManagementException("Conflict","編集中のソースが更新されています。");}
+        return Replace(source,edit.Path,edit.Start,edit.Length,edit.Replacement,size);
+    }
+
+    // その場で同じスナップショットから求めた範囲だけに使う。別の版から届く編集は ApplyChecked で照合する。
+    internal static SourceSnapshot Replace(SourceSnapshot source,string path,int start,int length,string replacement)=>
+        Replace(source,path,start,length,replacement,ValidateAndCount(source));
+
+    private static SourceSnapshot Replace(SourceSnapshot source,string path,int start,int length,string replacement,int size){
+        for(var i=0;i<source.Files.Length;i++){
+            var file=source.Files[i];
+            if(file.Path!=path){continue;}
+            if(start<0||length<0||start>file.Text.Length-length){throw new ManagementException("InvalidRequest","編集範囲が不正です。");}
+            if(replacement is null||replacement.Length>MaxCharacters-size+length){throw new ManagementException("InvalidRequest","置換後のソースの容量が不正です。");}
+            if(file.Text.AsSpan(start,length).SequenceEqual(replacement)){return source;}
+            var updated=string.Concat(file.Text.AsSpan(0,start),replacement.AsSpan(),file.Text.AsSpan(start+length));
+            var files=(SourceFile[])source.Files.Clone();
+            files[i]=file with{Text=updated};
+            return source with{Files=files};
+        }
+        throw new ManagementException("InvalidRequest","対象ソースがありません。");
     }
     public static DiagnosticInfo ToDiagnostic(Diagnostic diagnostic){
         var location=diagnostic.Location;var span=location.SourceSpan;
@@ -61,12 +79,52 @@ public sealed class SourceEditor{
     }
     internal static bool IsCSharp(SourceFile file)=>IsCSharpPath(file.Path);
     internal static bool IsCSharpPath(string path)=>path.EndsWith(".cs",StringComparison.OrdinalIgnoreCase);
+    internal static bool IsGeneratedRelationalPath(string path)=>path.EndsWith(".Relational.g.cs",StringComparison.Ordinal);
     internal static bool IsRelationalPath(string path)=>path.EndsWith(".rel",StringComparison.OrdinalIgnoreCase);
     internal static string ProjectItem(string path)=>IsRelationalPath(path)?"AdditionalFiles":"Compile";
-    public static void Validate(SourceSnapshot source){
+    internal const int MaxFiles=256;
+    internal const int MaxCharacters=4*1024*1024;
+    public static void Validate(SourceSnapshot source)=>ValidateAndCount(source);
+
+    private static int ValidateAndCount(SourceSnapshot source){
         if(source.TargetFramework!="net10.0"||source.LanguageVersion!="14"){throw new ManagementException("Unsupported","net10.0 / C# 14 のスナップショットを指定してください。");}
-        if(source.Files.Length is 0 or >256||source.Files.Sum(file=>(long)file.Text.Length)>4*1024*1024||source.Files.Select(file=>file.Path).Distinct(StringComparer.OrdinalIgnoreCase).Count()!=source.Files.Length){throw new ManagementException("InvalidRequest","ソースの件数・容量・パスが不正です。");}
-        foreach(var file in source.Files){if(string.IsNullOrWhiteSpace(file.Path)||Path.IsPathRooted(file.Path)||file.Path.Any(char.IsControl)||file.Path.IndexOfAny([':','*','?','"','<','>','|'])>=0||file.Path.Split('/','\\').Any(part=>part is ".." or "." or ""||part.EndsWith(' ')||part.EndsWith('.'))||!(IsCSharpPath(file.Path)||IsRelationalPath(file.Path))){throw new ManagementException("InvalidRequest","相対的な .cs または .rel のソースパスが必要です。");}}
+        if(source.Files is not{Length:>=1 and <=MaxFiles}){throw new ManagementException("InvalidRequest","ソースの件数が不正です。");}
+        var names=source.Files.Length>1?new HashSet<string>(source.Files.Length,StringComparer.OrdinalIgnoreCase):null;
+        var size=0;
+        foreach(var file in source.Files){
+            if(file?.Text is null||file.Text.Length>MaxCharacters-size){throw new ManagementException("InvalidRequest","ソースの本文または容量が不正です。");}
+            size+=file.Text.Length;
+            var path=file.Path;
+            if(string.IsNullOrWhiteSpace(path)||Path.IsPathRooted(path)||!(IsCSharpPath(path)||IsRelationalPath(path))
+                ||path.AsSpan().ContainsAny(":*?\"<>|")||HasInvalidPart(path)){
+                throw new ManagementException("InvalidRequest","相対的な .cs または .rel のソースパスが必要です。");
+            }
+            if(names is not null&&!names.Add(PathKey(path))){
+                throw new ManagementException("InvalidRequest","同じ出力先を指すソースパスが重複しています。");
+            }
+        }
+        if(names is not null){
+            var lookup=names.GetAlternateLookup<ReadOnlySpan<char>>();
+            foreach(var name in names){
+                var part=name.AsSpan();
+                for(var end=part.LastIndexOf('/');end>=0;end=part.LastIndexOf('/')){
+                    part=part[..end];
+                    if(lookup.Contains(part)){
+                        throw new ManagementException("InvalidRequest",$"ファイルとフォルダーが同じ出力先を指しています。{part}");
+                    }
+                }
+            }
+        }
+        return size;
+    }
+    internal static string PathKey(string path)=>path.Replace('\\','/');
+    private static bool HasInvalidPart(ReadOnlySpan<char> path){
+        foreach(var character in path){if(char.IsControl(character)){return true;}}
+        foreach(var range in path.SplitAny("/\\")){
+            var part=path[range];
+            if(part.IsEmpty||part[^1] is ' ' or '.'){return true;}
+        }
+        return false;
     }
     private static string Id(string path,int start,int length)=>path+"#"+start+":"+length;
 }

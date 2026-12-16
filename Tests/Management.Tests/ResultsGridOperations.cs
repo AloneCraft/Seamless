@@ -1,5 +1,6 @@
 using System.Collections;
 using System.Reflection;
+using System.Text.Json;
 using Microsoft.AspNetCore.Components;
 using Microsoft.AspNetCore.Components.Web;
 using Microsoft.Extensions.DependencyInjection;
@@ -41,7 +42,7 @@ public sealed class ResultsGridOperations{
         await renderer.Dispatcher.InvokeAsync(async()=>{
             var parameters=ParameterView.FromDictionary(new Dictionary<string,object?>{{"DB名","First"},{"テーブル名","Rows"},{"編集可能か",false}});var rendered=await renderer.RenderComponentAsync<TestGrid>(parameters);var grid=operations.Component!;
             var html=System.Net.WebUtility.HtmlDecode(rendered.ToHtmlString());
-            Assert.Contains("readonly",html);Assert.Contains("value=\"10\"",html);
+            Assert.Contains("readonly",html);Assert.Contains(">10</textarea>",html);
             Assert.DoesNotContain("data-grid-placeholder",html);Assert.DoesNotContain("aria-label=\"削除\"",html);
             EnterNewId(grid,"2");Assert.Empty((IList)Get(grid,"新規行")!);
             await grid.保存実行Async();((TestGrid)grid).Refresh();
@@ -65,6 +66,33 @@ public sealed class ResultsGridOperations{
             Assert.Contains("列が定義されていません",html);
         });
     }
+    [Fact]public async Task InvalidPasteKeepsPendingRowsAndAllowsCorrection(){
+        var operations=new GridOperations{Read=(_,_)=>Task.FromResult(Page([]) with{Columns=[new("id","System.Int32"),new("value","System.String"){IsNullable=true}]})};
+        using var provider=Services(operations);
+        await using var renderer=new HtmlRenderer(provider,provider.GetRequiredService<ILoggerFactory>());
+        await renderer.Dispatcher.InvokeAsync(async()=>{
+            var rendered=await renderer.RenderComponentAsync<TestGrid>(Parameters("First"));
+            var grid=operations.Component!;
+            Invoke(grid,"行貼付",(object)new string?[][]{["1",null]});
+            Invoke(grid,"行貼付",(object?)null);
+            Assert.Contains("引用符",(string)Get(grid,"案内")!);
+            Invoke(grid,"行貼付",(object)new string[][]{["2","20"],["3"]});
+            Assert.Single((IList)Get(grid,"新規行")!);
+            Invoke(grid,"行貼付",(object)new string[][]{["2",""]});
+            Assert.Equal(2,((IList)Get(grid,"新規行")!).Count);
+            Assert.Equal("",Get(grid,"案内"));
+            await grid.保存実行Async();
+            Assert.Collection(operations.Saved!.Changes,
+                row=>Assert.Equal(JsonValueKind.Null,row.Values!.Value.GetProperty("value").ValueKind),
+                row=>Assert.Equal("",row.Values!.Value.GetProperty("value").GetString()));
+            var saved=operations.Saved;
+            Invoke(grid,"行貼付",(object)new string?[][]{[null,"3"]});
+            await grid.保存実行Async();
+            Assert.Same(saved,operations.Saved);
+            Assert.Contains("id",(string)Get(grid,"案内")!);
+        });
+    }
+
     [Fact]public async Task TypingInTheLastRowCreatesAnEditAndKeepsOneBlankRowOutsideTheSaveBatch(){
         var operations=new GridOperations{Read=(_,_)=>Task.FromResult(Page([]))};
         using var provider=Services(operations);
@@ -137,7 +165,25 @@ public sealed class ResultsGridOperations{
             operations.Read=(request,_)=>{Assert.Equal("Second",request.Database);Assert.Null(request.Cursor);return Task.FromResult(Page([Row(9,90)]));};
             await grid.SetParametersAsync(Parameters("Second"));Assert.True(oldToken.IsCancellationRequested);
             pending.SetResult(Page([Row(3,30)]));await loading;
-            Assert.Single((IList)Get(grid,"行一覧")!);Assert.Contains("value=\"90\"",rendered.ToHtmlString());Assert.DoesNotContain("value=\"30\"",rendered.ToHtmlString());
+            Assert.Single((IList)Get(grid,"行一覧")!);Assert.Contains(">90</textarea>",rendered.ToHtmlString());Assert.DoesNotContain(">30</textarea>",rendered.ToHtmlString());
+        });
+    }
+    [Theory][InlineData(2,null)][InlineData(1,3L)]
+    public async Task NextPageCannotAppendRowsFromADifferentDefinition(int version,long? schema){
+        var cursor=new TableRowCursor(1,new string('A',64));
+        var operations=new GridOperations{Read=(_,_)=>Task.FromResult(Page([Row(1,10)]) with{HasMore=true,NextCursor=cursor})};
+        using var provider=Services(operations);
+        await using var renderer=new HtmlRenderer(provider,provider.GetRequiredService<ILoggerFactory>());
+        await renderer.Dispatcher.InvokeAsync(async()=>{
+            var rendered=await renderer.RenderComponentAsync<TestGrid>(Parameters("First"));
+            var grid=operations.Component!;
+            Invoke(grid,"行セル変更",((IList)Get(grid,"行一覧")!)[0],"value","11");
+            operations.Read=(_,_)=>Task.FromResult(Page([Row(2,20)]) with{Version=version,RuntimeSchemaRevision=schema});
+            await grid.次ページ読込Async();
+            Assert.Single((IList)Get(grid,"行一覧")!);
+            Assert.Equal(cursor,Get(grid,"次カーソル"));
+            Assert.Contains(">11</textarea>",rendered.ToHtmlString());
+            Assert.False(grid.保存可能か);
         });
     }
     [Fact]public async Task FailedNextPagePreservesEditsAndCanBeRetried(){
@@ -165,12 +211,12 @@ public sealed class ResultsGridOperations{
             Invoke(grid,"行セル変更",row,"id","2");
             operations.Read=(_,_)=>Task.FromException<TableRows>(new IOException("read failed"));
             await grid.再読込Async();
-            Assert.Contains("value=\"2\"",rendered.ToHtmlString());
+            Assert.Contains(">2</textarea>",rendered.ToHtmlString());
             Assert.Single((IList)Get(grid,"新規行")!);
             operations.Read=(_,_)=>Task.FromResult(Page([updated]));
             await grid.再読込Async();
-            Assert.Contains("value=\"2\"",rendered.ToHtmlString());
-            Assert.Contains("value=\"20\"",rendered.ToHtmlString());
+            Assert.Contains(">2</textarea>",rendered.ToHtmlString());
+            Assert.Contains(">20</textarea>",rendered.ToHtmlString());
             Assert.Single((IList)Get(grid,"新規行")!);
             ((IList)Get(grid,"新規行")!).Clear();
             await grid.保存実行Async();
@@ -206,6 +252,72 @@ public sealed class ResultsGridOperations{
             else{Assert.Single(changes);}
         });
     }
+    [Theory][InlineData(true)][InlineData(false)]
+    public async Task UndoingConfirmedDeletionDoesNotAuthorizeOverwritingAConcurrentEdit(bool cancelDelete){
+        var operations=new GridOperations{Read=(_,_)=>Task.FromResult(Page([Row(1,10)]))};
+        using var provider=Services(operations);
+        await using var renderer=new HtmlRenderer(provider,provider.GetRequiredService<ILoggerFactory>());
+        await renderer.Dispatcher.InvokeAsync(async()=>{
+            var rendered=await renderer.RenderComponentAsync<TestGrid>(Parameters("First"));
+            var grid=operations.Component!;
+            var rows=(IList)Get(grid,"行一覧")!;
+            Invoke(grid,"行セル変更",rows[0],"value","11");
+            var deletion=rows[0]!.GetType().GetProperty("削除予定か")!;
+            deletion.SetValue(rows[0],true);
+            var remote=Row(1,12) with{Stamp=new string('D',64)};
+            operations.Read=(_,_)=>Task.FromResult(Page([remote]));
+            await grid.再読込Async();
+            Invoke(grid,"行競合を解決",rows[0],true);
+            await grid.再読込Async();
+            Assert.True(grid.保存可能か);
+            if(cancelDelete){
+                deletion.SetValue(rows[0],false);
+                await grid.保存実行Async();
+                Assert.Null(operations.Saved);
+                await grid.再読込Async();
+                Assert.Contains("aria-invalid=\"true\"",rendered.ToHtmlString());
+                Invoke(grid,"セル競合を解決",rows[0],"value",true);
+            }
+            await grid.保存実行Async();
+            var change=Assert.Single(operations.Saved!.Changes);
+            Assert.Equal(remote.Stamp,change.ExpectedStamp);
+            Assert.Equal(cancelDelete?TableRowChangeKind.Replace:TableRowChangeKind.Delete,change.Kind);
+            if(cancelDelete){Assert.Equal(11,change.Values!.Value.GetProperty("value").GetInt32());}
+        });
+    }
+    [Fact]public async Task ReachingAnEditedRowBeyondTheFirstPageReconcilesItsLatestValue(){
+        var operations=new GridOperations{Read=(_,_)=>Task.FromResult(Page([Row(4,40)]))};
+        using var provider=Services(operations);
+        await using var renderer=new HtmlRenderer(provider,provider.GetRequiredService<ILoggerFactory>());
+        await renderer.Dispatcher.InvokeAsync(async()=>{
+            var rendered=await renderer.RenderComponentAsync<TestGrid>(Parameters("First"));
+            var grid=operations.Component!;
+            var rows=(IList)Get(grid,"行一覧")!;
+            Invoke(grid,"行セル変更",rows[0],"value","41");
+            var remote=Row(4,42) with{Stamp=new string('D',64)};
+            operations.Read=(request,_)=>Task.FromResult(request.Key is not null?Page([Row(4,40)]):
+                request.Cursor?.Offset switch{
+                    null=>Page([Row(1,10)]) with{HasMore=true,NextCursor=new(1,new string('A',64))},
+                    1=>Page([Row(2,20)]) with{HasMore=true,NextCursor=new(2,new string('B',64))},
+                    2=>Page([Row(3,30),remote]),
+                    _=>throw new InvalidOperationException()
+                });
+            await grid.再読込Async();
+            await grid.次ページ読込Async();
+            Assert.Equal(3,rows.Count);
+            Assert.True(grid.保存可能か);
+            await grid.次ページ読込Async();
+            Assert.Equal(4,rows.Count);
+            Assert.False(grid.保存可能か);
+            var html=System.Net.WebUtility.HtmlDecode(rendered.ToHtmlString());
+            Assert.Contains("DBの値: 42",html);
+            Assert.Contains(">41</textarea>",html);
+            Invoke(grid,"セル競合を解決",rows[3],"value",true);
+            var change=Assert.Single(grid.保存する変更());
+            Assert.Equal(remote.Stamp,change.ExpectedStamp);
+            Assert.Equal(41,change.Values!.Value.GetProperty("value").GetInt32());
+        });
+    }
     [Fact]public async Task ReloadLooksUpEditedRowsOutsideTheFirstPageAndDistinguishesDeletion(){
         var cursor=new TableRowCursor(1,new string('A',64));
         var operations=new GridOperations{Read=(_,_)=>Task.FromResult(Page([Row(1,10)]))};
@@ -219,7 +331,7 @@ public sealed class ResultsGridOperations{
                 Page([Row(2,20)]) with{HasMore=true,NextCursor=cursor});
             await grid.再読込Async();
             Assert.Equal(2,rows.Count);
-            Assert.Contains("value=\"15\"",rendered.ToHtmlString());
+            Assert.Contains(">15</textarea>",rendered.ToHtmlString());
             operations.Read=(request,_)=>Task.FromResult(request.Key is not null?Page([]):Page([Row(2,20)]) with{HasMore=true,NextCursor=cursor});
             await grid.再読込Async();
             Assert.Contains("新規行として残す",System.Net.WebUtility.HtmlDecode(rendered.ToHtmlString()));
@@ -227,6 +339,31 @@ public sealed class ResultsGridOperations{
             await grid.保存実行Async();
             var added=Assert.Single(operations.Saved!.Changes);Assert.Equal(TableRowChangeKind.Insert,added.Kind);
             Assert.Equal(1,added.Values!.Value.GetProperty("id").GetInt32());Assert.Equal(15,added.Values!.Value.GetProperty("value").GetInt32());
+        });
+    }
+    [Fact]public async Task ReinsertUsesTheCorrectedTextAfterAnotherUserDeletesTheRow(){
+        var operations=new GridOperations{Read=(_,_)=>Task.FromResult(Page([Row(1,10)]))};
+        using var provider=Services(operations);
+        await using var renderer=new HtmlRenderer(provider,provider.GetRequiredService<ILoggerFactory>());
+        await renderer.Dispatcher.InvokeAsync(async()=>{
+            var rendered=await renderer.RenderComponentAsync<TestGrid>(Parameters("First"));
+            var grid=operations.Component!;
+            var rows=(IList)Get(grid,"行一覧")!;
+            Invoke(grid,"行セル変更",rows[0],"value","-");
+            operations.Read=(_,_)=>Task.FromResult(Page([]));
+            await grid.再読込Async();
+            Invoke(grid,"行競合を解決",rows[0],true);
+            ((TestGrid)grid).Refresh();
+            Assert.Contains(">-</textarea>",rendered.ToHtmlString());
+            Assert.Throws<ManagementException>(()=>grid.保存する変更());
+            var insert=((IList)Get(grid,"新規行")!)[0];
+            Invoke(grid,"新規行セル変更",insert,"value","-15");
+            await grid.保存実行Async();
+            Assert.NotNull(operations.Saved);
+            var added=Assert.Single(operations.Saved.Changes);
+            Assert.Equal(TableRowChangeKind.Insert,added.Kind);
+            Assert.Equal(1,added.Values!.Value.GetProperty("id").GetInt32());
+            Assert.Equal(-15,added.Values.Value.GetProperty("value").GetInt32());
         });
     }
     public sealed class TestGrid:Grid{

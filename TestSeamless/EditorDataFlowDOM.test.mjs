@@ -1,20 +1,15 @@
+import { assets, managerTestPages } from './ManagerEditorAssets.mjs';
 import test from "node:test";
 import assert from "node:assert/strict";
-import {createRequire} from "node:module";
 import {readFile} from "node:fs/promises";
 
-const entry=process.env.SEAMLESS_TEST_PLAYWRIGHT_ENTRY;
-const executablePath=process.env.SEAMLESS_TEST_CHROME_EXECUTABLE;
-if(!entry||!executablePath)throw new Error("Explicit owned Playwright and browser paths are required.");
-const {chromium}=createRequire(entry)(entry);
-const assets=new URL("../Seamless/Database/Server/wwwroot/_content/Seamless.Management.Components/",import.meta.url);
+const newPage = managerTestPages();
 const bundle=await readFile(new URL("source-merge.js",assets),"utf8");
 const css=await readFile(new URL("manager.css",assets),"utf8");
 
 test("比較エディターは操作中の欄だけで同じシンボルを強調する",async()=>{
-    const browser=await chromium.launch({executablePath,headless:true,args:["--no-first-run","--disable-extensions"]});
+    const page=await newPage({viewport:{width:1200,height:800},reducedMotion:"no-preference"});
     try{
-        const page=await browser.newPage({viewport:{width:1200,height:800},reducedMotion:"no-preference"});
         const errors=[];
         page.on("pageerror",error=>errors.push(error.message));
         await page.setContent(`<style>${css}</style><section id="root" class="変更ソース表示 比較ソース"><div class="比較スクロール"><div class="比較内側"><div id="editor" class="比較エディター"></div></div></div></section>`);
@@ -54,6 +49,6 @@ test("比較エディターは操作中の欄だけで同じシンボルを強�
         assert.deepEqual(errors,[]);
         await page.evaluate(()=>window.fixture.dispose());
     }finally{
-        await browser.close();
+        await page.close();
     }
 });

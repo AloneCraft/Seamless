@@ -19,7 +19,7 @@
         <ul>
             @foreach(var 行 in this.一覧){
                 var 名前=値(行,"name");
-                <li @key="名前"><button type="button" aria-pressed="@(this.選択==名前)" @onclick="()=>this.選択=名前"><strong>@名前</strong><small>@値(行,"status")</small></button></li>
+                <li @key="名前"><button type="button" class="行選択ボタン" aria-pressed="@(this.選択==名前?"true":"false")" @onclick="()=>this.選ぶ(名前)"><strong>@名前</strong><small>@値(行,"status")</small></button></li>
             }
         </ul>
         @if(this.次 is not null){<button type="button" class="控えめボタン" disabled="@読込中" @onclick="次を読むAsync">続きを取得</button>}
@@ -31,7 +31,7 @@
             <h3>@値(対象,"name")</h3>
             <p>@値(対象,"status")</p>
             @if(this.フォルダーを開く is not null){
-                <button type="button" class="控えめボタン" @onclick="保存先を開くAsync"><操作アイコン 種類="フォルダー"/> エクスプローラーで開く</button>
+                <button type="button" class="控えめボタン" disabled="@(確認中 is not null)" @onclick="保存先を開くAsync"><操作アイコン 種類="フォルダー"/> @(確認中 is null?"エクスプローラーで開く":"保存先を確認中…")</button>
             }
             <dl>
                 <dt>見つかったもの</dt><dd>@値(対象,"found")</dd>
@@ -52,18 +52,35 @@
     private bool 読込中;
 
     private Action<string>? フォルダーを開く=>this.サービス.GetKeyedService<Action<string>>("OpenStorageDirectory");
+    private CancellationTokenSource? 確認中;
+    private void 選ぶ(string 名前){
+        if(this.選択==名前){return;}
+        this.確認を取り消す();
+        this.選択=名前;
+    }
+    private void 確認を取り消す(){
+        var 確認=this.確認中;
+        this.確認中=null;
+        確認?.Cancel();
+    }
     private async Task 保存先を開くAsync(){
-        if(this.選択 is not {} 名前||this.フォルダーを開く is not {} 開く){return;}
+        if(this.確認中 is not null||this.寿命.IsCancellationRequested||this.選択 is not {} 名前||this.フォルダーを開く is not {} 開く){return;}
+        using var 確認=new CancellationTokenSource();
+        this.確認中=確認;
         this.失敗=null;
         try{
-            await this.管理操作.InfoAsync(this.寿命.Token);
-            開く(名前);
-        }catch(OperationCanceledException)when(this.寿命.IsCancellationRequested){}
-        catch(Exception エラー){this.失敗=エラー.Message;}
+            await this.管理操作.InfoAsync(確認.Token);
+            if(!確認.IsCancellationRequested){開く(名前);}
+        }catch(Exception エラー){
+            if(!確認.IsCancellationRequested){this.失敗=エラー.Message;}
+        }finally{
+            if(this.確認中==確認){this.確認中=null;}
+        }
     }
     protected override Task OnInitializedAsync()=>this.再読込Async();
     private static string 値(JsonElement 行,string 項目)=>行.GetProperty(項目).GetString()??"";
     private async Task 再読込Async(){
+        this.確認を取り消す();
         this.一覧.Clear();
         this.次=null;
         await this.読むAsync(null);
@@ -81,5 +98,5 @@
         catch(Exception エラー){this.失敗=エラー.Message;}
         finally{this.読込中=false;}
     }
-    public void Dispose(){this.寿命.Cancel();this.寿命.Dispose();}
+    public void Dispose(){this.確認を取り消す();this.寿命.Cancel();this.寿命.Dispose();}
 }

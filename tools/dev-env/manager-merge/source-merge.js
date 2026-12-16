@@ -13,6 +13,9 @@ import {候補の編集,対の入力,削除の入力,改行の入力,編集キ�
 const editable = new Compartment();
 const leftLines = new Compartment(), rightLines = new Compartment();
 const gutterSelection=new WeakMap();
+const endGutterSelectionOnEdit=EditorView.updateListener.of(update=>{
+    if(update.docChanged)gutterSelection.delete(update.view);
+});
 const selectGutterRange=(view,line,origin)=>{
     const doc=view.state.doc;
     const target=doc.lineAt(line.from).number;
@@ -118,7 +121,7 @@ const シンボル表示 = StateField.define({
     },
     provide: 項目 => EditorView.decorations.from(項目)
 });
-const shared = [StreamLanguage.define(csharp), syntaxHighlighting(colors), editorTheme, シンボル表示];
+const shared = [StreamLanguage.define(csharp), syntaxHighlighting(colors), editorTheme, シンボル表示, endGutterSelectionOnEdit];
 const iconTypes = {NamedType: "type", TypeParameter: "type", Field: "property", Local: "variable", Parameter: "variable"};
 const blocked = EditorView.decorations.compute(["doc"], state => {
     const decorations = new RangeSetBuilder();
@@ -234,25 +237,22 @@ function 比較スクロールを設定(比較,ホスト){
 }
 
 export function mount(root, host, dotnet) {
-    let merge, path, signatureTimer, closingTimer, destroyed = false, active;
+    let merge, path, closingRequest, destroyed = false, active;
     const コピー本文 = {a: null, b: null};
     let ビルド用コピー = false;
     let leftLine, rightLine, 比較スクロールを解除, 比較元なし, 未変更を折りたたむ;
     const 折りたたみ設定 = fold => fold ? {margin: 3, minSize: 4} : undefined;
-    let 参照強調 = [];
+    let 参照強調 = [], 解析範囲版 = 0;
     function シンボルを初期化(view, draft) {
         const file = path;
         if (!file.toLowerCase().endsWith('.cs')) return null;
         return コードシンボルを強調(() => {
             const 選択 = view.state.selection.main;
             return !destroyed && view.hasFocus && !view.composing && 選択.empty
-                ? {文書: view.state.doc, 位置: 選択.head} : null;
+                ? {文書: view.state.doc, 位置: 選択.head, 版: 解析範囲版} : null;
         }, async 値 => {
-            const 版 = 版を得る();
-            await editQueue;
-            if (path !== file || active.expected !== 版 || view.state.doc !== 値.文書 || !view.hasFocus || view.state.selection.main.head !== 値.位置) return null;
-            const 結果 = await dotnet.invokeMethodAsync('SymbolsV', file, 版, 値.位置, draft);
-            return active.expected === 版 ? 結果 : null;
+            if (path !== file || view.state.doc !== 値.文書 || !view.hasFocus || view.state.selection.main.head !== 値.位置) return null;
+            return 解析を依頼('SymbolsV', file, 値.位置, draft);
         }, 値 => {
             const 範囲 = 値?.ranges.filter(({from,to}) => from >= 0 && from < to && to <= view.state.doc.length) ?? [];
             view.dispatch({effects: シンボル表示を設定.of(Decoration.set(範囲.map(({from,to}) =>
@@ -266,14 +266,22 @@ export function mount(root, host, dotnet) {
             if (update.view === merge?.b) 参照強調[1]?.更新();
         });
     }
-    let editQueue = Promise.resolve();
     // 編集は全文ではなく変更だけを、入力が止まったとき(続けて打つときも1秒以内)・入力欄を離れたとき・問い合わせの直前にまとめて送る。
     // 補完などの問い合わせは、本文の代わりに、サーバーが update で渡した版番号と位置だけを送る。サーバーの版と合わないときは答えない。
     let bundle = null, bundleTimer = 0, bundleFirst = 0;
     const 編集の待ち = 250, 編集の上限 = 1000;
     function 版を得る() {
         編集をまとめて送る();
-        return active.expected;
+        return active.version + active.pending;
+    }
+    async function 解析を依頼(method, file, ...args) {
+        const session = active, scope = 解析範囲版, doc = merge.b.state.doc;
+        const version = 版を得る();
+        if (session.pending) await session.sent;
+        if (destroyed || active !== session || session.rejected || session.version !== version ||
+            scope !== 解析範囲版 || merge.b.state.doc !== doc || file !== path) return null;
+        const result = await dotnet.invokeMethodAsync(method, file, version, ...args);
+        return !destroyed && active === session && scope === 解析範囲版 && merge.b.state.doc === doc ? result : null;
     }
     function 編集を予約() {
         if (!bundle) return;
@@ -298,49 +306,73 @@ export function mount(root, host, dotnet) {
         }
         const list = [];
         changes.iterChanges((from, to, _fromAfter, _toAfter, text) => list.push({from, to, insert: text.toString()}));
-        if (!list.length) return;
-        const next = merge.b.state.doc.toString();
+        if (!list.length) {
+            if (!session.pending) 編集の完了(session);
+            return;
+        }
+        const next = merge.b.state.doc;
         const nextRanges = merge.b.state.field(editableRanges);
-        const baseVersion = session.expected++;
+        const baseVersion = session.version + session.pending;
         session.pending++;
-        const sent = (async () => {
+        const send = async () => {
             try {
-                if (await dotnet.invokeMethodAsync("EditV", file, baseVersion, list)) {
-                    if (baseVersion + 1 > session.version) {
-                        session.version = baseVersion + 1;
-                        session.text = next;
-                        session.ranges = nextRanges;
-                    }
-                } else session.rejected = true;
-            } catch (error) { session.rejected = true; }
+                // 先の差分が拒否されたとき、同じ番号の別の本文に後続差分を適用しない。
+                if (session.rejected || session.version !== baseVersion || destroyed ||
+                    !await dotnet.invokeMethodAsync("EditV", file, baseVersion, list)) {
+                    session.rejected = true;
+                    return;
+                }
+                session.version = baseVersion + 1;
+                // CodeMirror の不変文書を保持し、照合・復元が必要な場合だけ全文に展開する。
+                session.doc = next;
+                session.ranges = nextRanges;
+            } catch (error) {
+                session.rejected = true;
+                if (!destroyed) console.error("比較エディターの変更を送信できませんでした。",error);
+            }
             finally {
                 session.pending--;
                 if (!session.pending && !bundle) 編集の完了(session);
             }
-        })();
-        editQueue = Promise.all([editQueue, sent]).then(() => {});
+        };
+        session.sent = session.pending === 1 ? send() : session.sent.then(send);
     }
-    // 送った編集がすべて返ったとき。拒否されたときは、最後に受け付けられた本文へ戻す。
-    // 返る間にサーバーが別の理由で本文を変えていたとき(update が届いていたとき)は、サーバーの本文に合わせる。
+    function 下書きを反映(version, after, ranges) {
+        const versionChanged = version !== active.version;
+        active.version = version;
+        active.ranges = ranges;
+        replace(merge.b, after, ranges, versionChanged);
+        active.doc = merge.b.state.doc;
+    }
     function 編集の完了(session) {
         if (active !== session || destroyed || !merge) return;
-        if (session.rejected) {
-            session.rejected = false;
-            session.expected = session.version;
-            replace(merge.b, session.text, session.ranges);
-        }
         const latest = session.latest;
         session.latest = null;
-        // 編集の応答より先に届いた再描画が、受理済みの入力を古い本文へ戻さないようにする。
-        if (latest && latest.version > session.expected) {
-            session.version = session.expected = latest.version;
-            session.text = latest.after;
-            session.ranges = latest.ranges;
-            replace(merge.b, latest.after, latest.ranges);
+        const rejected = session.rejected;
+        session.要確認 = rejected;
+        session.rejected = false;
+        // 本文の版が同じでも、編集中に編集可能範囲だけが変わることがある。
+        if (latest && (latest.version > session.version ||
+            latest.version === session.version && latest.after === session.doc.toString())) {
+            下書きを反映(latest.version, latest.after, latest.ranges);
+        } else if (rejected) {
+            下書きを反映(session.version, session.doc.toString(), session.ranges);
         }
     }
+    async function 入力を確定() {
+        if (destroyed || !merge || merge.b.composing) return false;
+        const session = active;
+        const doc = merge.b.state.doc;
+        編集をまとめて送る();
+        const sent = session.sent;
+        await sent;
+        if (destroyed || active !== session || sent !== session.sent || bundle || merge.b.composing) return false;
+        const confirmed = !session.要確認 && merge.b.state.doc === doc;
+        session.要確認 = false;
+        return confirmed;
+    }
     let frame = 0;
-    let signaturePosition, repair;
+    let signatureRequest, repair;
     let scrollToDiagnostic = true;
     const signatures = document.createElement("div");
     signatures.className = "比較署名";
@@ -356,10 +388,11 @@ export function mount(root, host, dotnet) {
     // ポインター操作中もエディターにフォーカスを残す。
     fixes.addEventListener("mousedown", event => event.preventDefault());
     function closeFixes() {
-        const wasOpen = Boolean(repair);
+        if (!repair) return false;
         repair = undefined;
         fixes.hidden = true;
-        return wasOpen;
+        fixes.replaceChildren();
+        return true;
     }
     function closeOutside(event) {
         if (repair && !fixes.contains(event.target)) closeFixes();
@@ -385,34 +418,52 @@ export function mount(root, host, dotnet) {
             status.textContent = current.notice ?? (current.items === undefined ? "修正候補を確認中…" : "適用できる修正候補がありません。");
             fixes.append(status);
         } else {
-            const button = (label, callback) => {
-                const element = document.createElement("button");
-                element.type = "button";
-                element.className = "控えめボタン";
-                element.textContent = label;
-                element.addEventListener("click", callback);
-                return element;
-            };
+            const choices = current.choices = document.createElement("div");
+            choices.setAttribute("role", "listbox");
+            choices.setAttribute("aria-label", "修正候補");
             current.items.forEach((item, index) => {
-                const option = button(item.title, () => { current.index = index; renderFixes(); });
-                option.setAttribute("aria-pressed", String(index === current.index));
-                fixes.append(option);
+                const option = document.createElement("div");
+                option.setAttribute("role", "option");
+                option.textContent = item.title;
+                option.addEventListener("click", () => selectFix(index));
+                choices.append(option);
             });
             const preview = document.createElement("div");
             preview.className = "比較修正差分";
-            const selected = current.items[current.index];
-            for (const [label, text] of [["変更前", selected.before], ["変更後", selected.after]]) {
+            const section = label => {
                 const group = document.createElement("div");
                 const caption = document.createElement("small");
                 caption.textContent = label;
                 const code = document.createElement("pre");
-                code.textContent = text;
                 group.append(caption, code);
                 preview.append(group);
-            }
-            fixes.append(preview, button("修正を適用", applyFix));
+                return code;
+            };
+            current.before = section("変更前");
+            current.after = section("変更後");
+            const apply = document.createElement("button");
+            apply.type = "button";
+            apply.className = "控えめボタン";
+            apply.textContent = "修正を適用";
+            apply.addEventListener("click", applyFix);
+            fixes.append(choices, preview, apply);
+            selectFix(0);
+            return;
         }
         positionFixes();
+    }
+    function selectFix(index) {
+        const current = repair;
+        if (!current?.choices || current.index === index) return;
+        const options = current.choices.children;
+        options[current.index]?.setAttribute("aria-selected", "false");
+        current.index = index;
+        options[index].setAttribute("aria-selected", "true");
+        const item = current.items[index];
+        current.before.textContent = item.before;
+        current.after.textContent = item.after;
+        positionFixes();
+        options[index].scrollIntoView({block: "nearest", container: "nearest"});
     }
     function positionFixes() {
         if (!repair) return;
@@ -428,8 +479,7 @@ export function mount(root, host, dotnet) {
     }
     function moveFix(step) {
         if (!repair?.items?.length || fixes.hidden) return false;
-        repair.index = (repair.index + step + repair.items.length) % repair.items.length;
-        renderFixes();
+        selectFix((repair.index + step + repair.items.length) % repair.items.length);
         return true;
     }
     function requestFixes(view) {
@@ -437,19 +487,20 @@ export function mount(root, host, dotnet) {
         const position = selection.main.head;
         if (view.composing || !rangeAt(view.state, position)) return false;
         closeCompletion(view);
-        signatures.hidden = true;
-        clearTimeout(signatureTimer);
+        hideSignature();
         const file = path;
-        const current = repair = {view, doc, position, index: 0};
+        const current = repair = {view, doc, position, index: -1};
         renderFixes();
         void (async () => {
             try {
-                const items = await dotnet.invokeMethodAsync("QuickFixesV", file, 版を得る(), position);
+                const items = await 解析を依頼("QuickFixesV", file, position);
                 if (repair !== current || view.state.doc !== doc) return;
-                current.items = items?.filter(fix => rangeAt(view.state, fix.start, fix.start + fix.length)) ?? [];
-            } catch {
+                if (items) current.items = items.filter(fix => rangeAt(view.state, fix.start, fix.start + fix.length));
+                else current.notice = "修正候補を取得できませんでした。本文を確認して Ctrl+. で再取得してください。";
+            } catch (error) {
                 if (repair !== current) return;
-                current.items = [];
+                console.error("修正候補の取得に失敗しました。", error);
+                current.notice = "修正候補を取得できませんでした。接続を確認して Ctrl+. で再取得してください。";
             }
             renderFixes();
         })();
@@ -462,9 +513,7 @@ export function mount(root, host, dotnet) {
         if (at < 0 || !identifier.test(doc.sliceString(at, at + 1))) return null;
         const file = path;
         try {
-            const 版 = 版を得る();
-            if (destroyed || file !== path || view.state.doc !== doc) return null;
-            const hint = await dotnet.invokeMethodAsync("HoverV", file, 版, at, draft);
+            const hint = await 解析を依頼("HoverV", file, at, draft);
             if (!hint || destroyed || file !== path || view.state.doc !== doc) return null;
             return {pos: hint.start, end: hint.start + hint.length, above: true, create() {
                 const dom = document.createElement("div");
@@ -492,9 +541,29 @@ export function mount(root, host, dotnet) {
         } catch { return null; }
     }, {hideOnChange: true});
 
-    function replace(editor, text, ranges) {
+    function replace(editor, text, ranges, versionChanged) {
         const old = editor.state.doc.toString();
-        const effects = ranges === undefined ? [] : [setRanges.of(ranges)];
+        const effects = [];
+        if (ranges !== undefined) {
+            const current = editor.state.field(editableRanges);
+            if (old !== text || current.length !== ranges.length ||
+                current.some(([from, to], i) => from !== ranges[i][0] || to !== ranges[i][1])) {
+                effects.push(setRanges.of(ranges));
+            }
+            // 左側の公開版や編集可能範囲だけが変わっても、旧条件で解析した候補は使えない。
+            if (versionChanged || effects.length) {
+                解析範囲版++;
+                定義メニューを閉じる();
+                移動待機?.abort();
+                closeFixes();
+                hideSignature();
+                cancelClosing();
+                closeCompletion(editor);
+                if (editor.state.field(closing)) effects.push(setClosing.of(null));
+            }
+            const readOnly = !ranges.length;
+            if (editor.state.readOnly !== readOnly) effects.push(editable.reconfigure(EditorState.readOnly.of(readOnly)));
+        }
         if (old === text) {
             if (effects.length) editor.dispatch({effects});
             return;
@@ -568,7 +637,7 @@ export function mount(root, host, dotnet) {
         if (!context.explicit && !word && !context.matchBefore(/(?:\.|::)$/)) return null;
         const file = path;
         try {
-            const result = await dotnet.invokeMethodAsync("CompleteV", file, 版を得る(), context.pos);
+            const result = await 解析を依頼("CompleteV", file, context.pos);
             if (destroyed || context.aborted || path !== file || !result ||
                 !rangeAt(context.state, result.start, result.start + result.length)) return null;
             if (!result.items.length) {
@@ -615,7 +684,7 @@ export function mount(root, host, dotnet) {
     }
     const commit = EditorView.inputHandler.of((view, from, to, text) => {
         if (view.composing||view.compositionStarted||!rangeAt(view.state,from,to)||text.length!==1) return false;
-        const 本文=view.state.doc.toString();
+        const 本文=view.state.doc;
         if (from!==to) return 入力操作を適用(view,対の入力(本文,from,to,text));
         const completion = completionStatus(view.state) === "active" ? selectedCompletion(view.state) : null;
         const member = completion?.doc === view.state.doc && completion.position === from &&
@@ -635,30 +704,39 @@ export function mount(root, host, dotnet) {
         return 入力操作を適用(view,対の入力(本文,from,to,text));
     });
 
-    function refreshClosing(view) {
-        clearTimeout(closingTimer);
+    function cancelClosing() {
+        clearTimeout(closingRequest?.timer);
+        closingRequest = undefined;
+    }
+    function requestClosing(view, apply) {
+        cancelClosing();
         const {doc, selection} = view.state;
         const position = selection.main.head;
         const file = path;
         if (!view.hasFocus || !selection.main.empty || !rangeAt(view.state, position) || view.composing) return;
-        closingTimer = setTimeout(async () => {
+        // 自動プレビューと明示的な確定は同じ位置に対する要求。新しい操作だけが結果を使う。
+        const current = closingRequest = {apply};
+        const run = async () => {
             try {
-                const result = await dotnet.invokeMethodAsync("ClosingV", file, 版を得る(), position);
-                if (!result || destroyed || path !== file || !view.hasFocus || view.composing ||
+                const result = await 解析を依頼("ClosingV", file, position);
+                if (closingRequest !== current || !result || destroyed || path !== file || !view.hasFocus || view.composing ||
                     view.state.doc !== doc || view.state.selection !== selection || !rangeAt(view.state, position, position + result.existing)) return;
-                view.dispatch({effects: setClosing.of({...result, position})});
-            } catch (error) { /* A disconnected editor has no active preview. */ }
-        }, 110);
+                apply(view, position, result);
+            } catch (error) {
+                if (closingRequest === current) console.error("比較欄の閉じ記号を取得できませんでした。", error);
+            } finally {
+                if (closingRequest === current) closingRequest = undefined;
+            }
+        };
+        if (apply === previewClosing) current.timer = setTimeout(run, 110);
+        else void run();
     }
-    async function 文を完成する(view) {
-        if (acceptClosing(view)) return;
-        const 文書=view.state.doc,位置=view.state.selection.main.head,対象=path;
-        try {
-            const 結果=await dotnet.invokeMethodAsync("ClosingV",対象,版を得る(),位置);
-            if (!結果||destroyed||path!==対象||!view.hasFocus||view.composing||view.state.doc!==文書||view.state.selection.main.head!==位置) return;
-            入力操作を適用(view,{開始:位置,終了:位置+結果.existing,挿入:結果.insert??結果.text,
-                アンカー:位置+(結果.advance??結果.text.length)});
-        } catch (error) { console.error("Closing statement interop failed",error); }
+    function previewClosing(view, position, result) {
+        view.dispatch({effects: setClosing.of({...result, position})});
+    }
+    function insertClosing(view, position, result) {
+        入力操作を適用(view,{開始:position,終了:position+result.existing,挿入:result.insert??result.text,
+            アンカー:position+(result.advance??result.text.length)});
     }
 
     function drawDiagnostics() {
@@ -691,11 +769,11 @@ export function mount(root, host, dotnet) {
     root.addEventListener("scroll", scheduleDraw, true);
 
     function positionSignature() {
-        if (!merge || signaturePosition === undefined || !merge.b.hasFocus) {
+        if (!merge || !signatureRequest?.ready || !merge.b.hasFocus) {
             signatures.hidden = true;
             return;
         }
-        const caret = merge.b.coordsAtPos(signaturePosition);
+        const caret = merge.b.coordsAtPos(signatureRequest.position);
         const pane = merge.b.scrollDOM.getBoundingClientRect();
         const scroll = host.closest(".比較スクロール").getBoundingClientRect();
         if (!caret || caret.left < pane.left || caret.left > Math.min(pane.right, scroll.right) ||
@@ -713,21 +791,29 @@ export function mount(root, host, dotnet) {
         signatures.style.top = (below ? caret.bottom - box.top + 6 : caret.top - box.top - 6) + "px";
     }
 
-    function refreshSignature(view) {
-        clearTimeout(signatureTimer);
-        signaturePosition = undefined;
+    function hideSignature() {
+        clearTimeout(signatureRequest?.timer);
+        signatureRequest = undefined;
         signatures.hidden = true;
+    }
+
+    function refreshSignature(view) {
+        hideSignature();
         if (!view.hasFocus || repair || view.compositionStarted) return;
         const position = view.state.selection.main.head;
         const range = rangeAt(view.state, position);
         const doc = view.state.doc;
-        const text = doc.toString();
+        if (!range || !doc.sliceString(range[0], position).includes("(")) return;
         const file = path;
-        if (!range || !text.slice(range[0], position).includes("(")) return;
-        signatureTimer = setTimeout(async () => {
+        const current = signatureRequest = {position};
+        current.timer = setTimeout(async () => {
             try {
-                const hints = await dotnet.invokeMethodAsync("SignatureV", file, 版を得る(), position);
-                if (destroyed || repair || path !== file || !view.hasFocus || view.state.selection.main.head !== position || view.state.doc !== doc || !hints?.length) return;
+                const hints = await 解析を依頼("SignatureV", file, position);
+                if (signatureRequest !== current) return;
+                if (destroyed || repair || path !== file || !view.hasFocus || view.state.selection.main.head !== position || view.state.doc !== doc || !hints?.length) {
+                    hideSignature();
+                    return;
+                }
                 signatures.replaceChildren();
                 for (const hint of hints) {
                     const line = document.createElement("div");
@@ -746,9 +832,13 @@ export function mount(root, host, dotnet) {
                     note.textContent = "ビューの戻り型からの候補";
                     signatures.append(note);
                 }
-                signaturePosition = position;
+                current.ready = true;
                 positionSignature();
-            } catch (error) { signatures.hidden = true; }
+            } catch (error) {
+                if (signatureRequest !== current) return;
+                hideSignature();
+                console.error("比較欄の引数案内を取得できませんでした。", error);
+            }
         }, 180);
     }
 
@@ -757,7 +847,7 @@ export function mount(root, host, dotnet) {
             if (repair && (update.docChanged || update.state.selection.main.head !== repair.position ||
                 update.focusChanged && !update.view.hasFocus)) closeFixes();
             refreshSignature(update.view);
-            refreshClosing(update.view);
+            requestClosing(update.view, previewClosing);
             if (update.focusChanged && !update.view.hasFocus && update.state.field(closing)) {
                 const editor = update.view;
                 requestAnimationFrame(() => {
@@ -784,7 +874,11 @@ export function mount(root, host, dotnet) {
     const 定義ボタン = document.createElement('button');
     定義ボタン.type = 'button';
     定義メニュー.append(定義ボタン);
-    let 定義要求;
+    let 定義要求, 定義連番 = 0;
+    function isDefinitionCurrent(number) {
+        return !destroyed && 定義要求 != null && 定義要求.番号 === number && 定義要求.ファイル === path &&
+            定義要求.文書 === 定義要求.view.state.doc && !active.pending && 定義要求.版 === active.version;
+    }
     function 定義メニューを閉じる() {
         定義要求 = undefined;
         定義メニュー.remove();
@@ -799,7 +893,7 @@ export function mount(root, host, dotnet) {
         if (!Number.isInteger(位置) || 位置 < 0 || !identifier.test(view.state.doc.sliceString(位置, 位置 + 1))) return;
         イベント.preventDefault();
         const 表示枠 = host.closest('[data-definition-label]');
-        定義要求 = {view, 位置, 文書: view.state.doc, ファイル: path, 下書き: view === merge.b};
+        定義要求 = {番号: ++定義連番, view, 位置, 文書: view.state.doc, ファイル: path, 下書き: view === merge.b};
         定義ボタン.textContent = 表示枠.dataset.definitionLabel;
         定義ボタン.disabled = false;
         document.body.append(定義メニュー);
@@ -814,15 +908,22 @@ export function mount(root, host, dotnet) {
         const 要求 = 定義要求;
         if (!要求) return;
         定義ボタン.disabled = true;
-        const {view, 位置, 文書, ファイル, 下書き} = 要求;
-        const 版 = 版を得る();
-        await editQueue;
-        const 現在か = () => !destroyed && 定義要求 === 要求 && path === ファイル && active.expected === 版 && view.state.doc === 文書;
-        if (!現在か() || active.rejected) { 定義メニューを閉じる(); return; }
+        const {view, 位置, ファイル, 下書き, 番号} = 要求;
+        要求.版 = 版を得る();
+        await active.sent;
+        if (定義要求 !== 要求) return;
+        if (!isDefinitionCurrent(番号) || active.rejected || active.要確認) { 定義メニューを閉じる(); return; }
         let 移動先;
-        try { 移動先 = await dotnet.invokeMethodAsync('DefinitionV', ファイル, 版, 位置, 下書き); }
-        catch { 移動先 = null; }
-        if (!現在か()) return;
+        try { 移動先 = await dotnet.invokeMethodAsync('DefinitionV', ファイル, 要求.版, 位置, 下書き, 番号); }
+        catch (error) {
+            if (!isDefinitionCurrent(番号)) return;
+            console.error("定義の取得に失敗しました。", error);
+            定義ボタン.textContent = host.closest('[data-definition-label]').dataset.definitionRetry;
+            定義ボタン.disabled = false;
+            return;
+        }
+        if (定義要求 !== 要求) return;
+        if (!isDefinitionCurrent(番号)) { 定義メニューを閉じる(); return; }
         if (移動先 == null) {
             定義ボタン.textContent = host.closest('[data-definition-label]').dataset.definitionUnavailable;
             return;
@@ -905,19 +1006,33 @@ export function mount(root, host, dotnet) {
         const ボタン = イベント.target.closest('[data-比較コードコピー]');
         if (ボタン && merge) {
             const 側 = ボタン.dataset.比較コードコピー;
-            const ファイル = path;
-            const 比較 = merge;
+            const 文書 = merge[側].state.doc;
+            if (!ビルド用コピー) {
+                void コードをコピー(ボタン, コピー本文[側] ?? 文書.toString());
+                return;
+            }
+            // ClipboardItem が本文を要求する時点で、同じパスに別の版が表示されている場合がある。
+            const 対象 = active, 範囲版 = 解析範囲版;
             const 下書き = 側 === 'b';
-            void コードをコピー(ボタン, ビルド用コピー ? async () => {
-                if (下書き) {
-                    編集をまとめて送る();
-                    await editQueue;
-                }
-                if (merge !== 比較 || path !== ファイル || (下書き && active?.rejected)) {
+            const 照合 = () => {
+                if (destroyed || active !== 対象 || 解析範囲版 !== 範囲版 || !ビルド用コピー || merge[側].state.doc !== 文書) {
                     throw new Error('比較中のコードが変わりました。');
                 }
-                return await dotnet.invokeMethodAsync('BuildCopyV', ファイル, 版を得る(), 下書き);
-            } : コピー本文[側] ?? merge[側].state.doc.toString());
+            };
+            void コードをコピー(ボタン, async () => {
+                照合();
+                if (下書き) {
+                    if (!await 入力を確定()) throw new Error('下書きを確認できませんでした。');
+                } else {
+                    編集をまとめて送る();
+                    if (対象.pending) await 対象.sent;
+                }
+                照合();
+                if (対象.pending || 対象.rejected) throw new Error('比較中の版を確認できませんでした。');
+                const 本文 = await dotnet.invokeMethodAsync('BuildCopyV', path, 対象.version, 下書き);
+                照合();
+                return 本文;
+            });
         }
         const 吹き出し = イベント.target.closest('[data-diagnostic-jump]')?.closest('[data-diagnostic-start]');
         const 位置 = merge && 吹き出し && 診断位置(吹き出し, merge.b.state.doc.length);
@@ -942,7 +1057,8 @@ export function mount(root, host, dotnet) {
     window.addEventListener('resize', 高さ更新, {signal: 操作終了.signal});
 
     return {
-        async flush() { 編集をまとめて送る(); await editQueue; },
+        flush: 入力を確定,
+        isDefinitionCurrent,
         goTo(position, showFixes = false) {
             if (!merge || position < 0 || position > merge.b.state.doc.length) return;
             revealDiagnostic(position);
@@ -965,9 +1081,8 @@ export function mount(root, host, dotnet) {
                 // 別のファイルへ移る前に、ためていた編集を元のファイルの分として送る。
                 編集をまとめて送る();
                 closeFixes();
-                signaturePosition = undefined;
-                signatures.hidden = true;
-                clearTimeout(closingTimer);
+                hideSignature();
+                cancelClosing();
                 for (const 強調 of 参照強調) 強調?.破棄();
                 移動待機?.abort();
                 比較スクロールを解除?.();
@@ -977,7 +1092,7 @@ export function mount(root, host, dotnet) {
                 path = file;
                 比較元なし = noBefore;
                 未変更を折りたたむ = fold;
-                active = {pending: 0, rejected: false, text: after, ranges, version, expected: version, latest: null};
+                active = {pending: 0, rejected: false, 要確認: false, ranges, version, latest: null};
                 scrollToDiagnostic = true;
                 const 言語 = /\.rel$/iu.test(file) ? " rel" : "C#";
                 merge = new MergeView({parent: host, a: {doc: before, extensions: [...shared, hover(false), leftLines.of(numbered(firstLeft)), blocked, EditorState.readOnly.of(true), keymap.of(defaultKeymap), EditorView.updateListener.of(シンボルを更新), EditorView.contentAttributes.of({"aria-label": "現在の公開版の"+言語,tabindex:"0"})]},
@@ -989,7 +1104,8 @@ export function mount(root, host, dotnet) {
                             {key: "Ctrl-.", run: requestFixes},
                             {key: "Ctrl-Shift-Enter",run:view=>{
                                 if (view.composing||view.compositionStarted||!view.state.selection.main.empty) return false;
-                                void 文を完成する(view);return true;
+                                if (!acceptClosing(view)) requestClosing(view, insertClosing);
+                                return true;
                             }},
                             ...["Ctrl-]","Ctrl-[","Ctrl-/","Ctrl-Shift-f","Ctrl-Alt-j"].map(key=>({key,run:view=>{
                                 if (view.composing||view.compositionStarted||view.state.selection.ranges.length!==1) return false;
@@ -1012,13 +1128,12 @@ export function mount(root, host, dotnet) {
                                 return 入力操作を適用(view,削除の入力(view.state.doc.toString(),head,対,true));
                             }},
                             {key: "Escape", run: view => {
-                                if (closeFixes()) return true;
-                                if (closeCompletion(view)) return true;
-                                if (!view.state.field(closing) && signatures.hidden) return false;
-                                clearTimeout(closingTimer);
-                                clearTimeout(signatureTimer);
-                                signaturePosition = undefined;
-                                signatures.hidden = true;
+                                const inserting = closingRequest?.apply === insertClosing;
+                                cancelClosing();
+                                if (closeFixes() || closeCompletion(view)) return true;
+                                // 未表示の閉じ記号だけなら、画面側の Escape 操作も妨げない。
+                                if (!inserting && !view.state.field(closing) && !signatureRequest) return false;
+                                hideSignature();
                                 view.dispatch({effects: setClosing.of(null)});
                                 return true;
                             }},
@@ -1031,6 +1146,7 @@ export function mount(root, host, dotnet) {
                                 }}]}), commit,
                         EditorView.updateListener.of(changed), EditorView.updateListener.of(シンボルを更新), EditorView.contentAttributes.of({"aria-label": "下書きの"+言語,tabindex:"0"})]},
                     highlightChanges: !noBefore, gutter: true, collapseUnchanged: 折りたたみ設定(fold)});
+                active.doc = merge.b.state.doc;
                 比較スクロールを解除=比較スクロールを設定(merge,host);
                 参照強調 = [シンボルを初期化(merge.a,false), シンボルを初期化(merge.b,true)];
             } else {
@@ -1039,14 +1155,7 @@ export function mount(root, host, dotnet) {
                     // 送信中・未送信の編集があるときは、本文を置き換えない。返り終えたあとに、サーバーの本文へ合わせる。
                     active.latest = {version, after, ranges};
                 } else {
-                    const editabilityChanged = Boolean(active.ranges.length) !== Boolean(ranges.length);
-                    active.text = after;
-                    active.ranges = ranges;
-                    active.version = active.expected = version;
-                    replace(merge.b, after, ranges);
-                    if (editabilityChanged) {
-                        merge.b.dispatch({effects: editable.reconfigure(EditorState.readOnly.of(!ranges.length))});
-                    }
+                    下書きを反映(version, after, ranges);
                 }
             }
             if (leftLine !== leftNumbers) {
@@ -1090,8 +1199,8 @@ export function mount(root, host, dotnet) {
             resize.disconnect();
             root.removeEventListener("scroll", scheduleDraw, true);
             cancelAnimationFrame(frame);
-            clearTimeout(signatureTimer);
-            clearTimeout(closingTimer);
+            hideSignature();
+            cancelClosing();
             signatures.remove();
             merge?.destroy();
         }

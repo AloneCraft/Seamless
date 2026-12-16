@@ -18,6 +18,17 @@ public sealed class BrowserDocumentRestoration{
     private static CatalogDatabase DB(string id)=>new("db:"+id,id,id,1,Hash,false);
     private static ブラウザー保存文書 Reference(string id,string kind="Table",string objectId="Items",string schema="",string view="構造")=>new("db:"+id,1,Hash,id,1,Hash,Definition(id).Hash(),kind,objectId,schema,view);
     private static ブラウザー表示状態 State(ブラウザー保存文書[] documents,int? selected)=>new(4,[],false,0){SidebarWidth=254,SidebarCollapsed=false,DatabaseOrder=[],Documents=documents,SelectedDocument=selected};
+    [Fact]public void MixedWorkspacePreservesDataOnlyObjectsAndOptimizationTabs(){
+        var items=new (string Kind,string View)[]{("Set","データ"),("SystemView","データ"),("SystemProperty","データ"),("Property","C#"),
+            ("View","最適化"),("ScalarFunction","最適化"),("TableFunction","最適化")};
+        var template=Reference("a");
+        var documents=items.Select(item=>template with{Kind=item.Kind,View=item.View,ObjectId=item.Kind+"1"}).ToArray();
+        State(documents,4).検証();
+        foreach(var kind in new[]{"Set","SystemView","SystemProperty","Property","RegisteredFunction","Table"}){
+            Assert.Throws<InvalidOperationException>(()=>(template with{Kind=kind,View="最適化"}).検証());
+        }
+    }
+
     [Fact]public Task PhysicalStoreOpensTableByDefinitionIdWhenTableNamesOverlap()=>WithWorkspace(async workspace=>{
         Cache(workspace,"a");Cache(workspace,"b");Set(workspace,"物理構成表示",true);
         await (Task)Invoke(workspace,"配置表を開くAsync",("b","Items"))!;
@@ -102,11 +113,65 @@ public sealed class BrowserDocumentRestoration{
         if(revoke){SetUser(workspace,new("owner",[],false));}else{Invoke(workspace,"文書を選ぶ","db:b");}
         operations.DelayedSchemas.SetResult(new([],0,false,"v"));await restore;Assert.NotEmpty(Get<HashSet<string>>(workspace,"文書復元案内"));Assert.DoesNotContain(Get<Dictionary<string,対象文書状態>>(workspace,"対象文書一覧").Values,item=>item.DBID=="db:a"&&item.対象 is not null);Assert.Equal("db:b",Get<string>(workspace,"選択DBID"));
     });
-    private static async Task WithWorkspace(Func<WorkspaceStartup.TestWorkspace,Task> action){
-        var operations=DispatchProxy.Create<IManagementOperations,RestoreOperations>();using var provider=new ServiceCollection().AddLogging().AddSingleton(operations).AddSingleton<IJSRuntime,StaticRenderScripts>().BuildServiceProvider();await using var renderer=new HtmlRenderer(provider,provider.GetRequiredService<ILoggerFactory>());
+    [Fact]public Task RestoreLimitNoticeFollowsOpeningAndClosingTheLastDocument()=>WithWorkspace(async (workspace,html)=>{
+        var storage=new DelayedStorage();
+        storage.Release.SetResult();
+        Set(workspace,"表示状態情報読込済みか",true);
+        Set(workspace,"表示状態操作",storage);
+        var order=Get<文書タブ順序>(workspace,"タブ順序");
+        for(var index=0;index<33;index++){
+            var id="sample"+index;
+            Cache(workspace,id);
+            Invoke(workspace,"文書を選ぶ","db:"+id);
+            order.追加(Get<string>(workspace,"選択作業文書ID"));
+        }
+        workspace.Refresh();
+        await (Task)Invoke(workspace,"ブラウザー表示状態を反映Async")!;
+        Assert.Contains("Ctrl+K",System.Net.WebUtility.HtmlDecode(html()));
+        Invoke(workspace,"作業文書を閉じる",order.順序[^1]);
+        await (Task)Invoke(workspace,"ブラウザー表示状態を反映Async")!;
+        Assert.DoesNotContain("Ctrl+K",System.Net.WebUtility.HtmlDecode(html()));
+        var saved=((ブラウザー保存文書[] 文書,int? 選択))Invoke(workspace,"保存文書を取得")!;
+        Assert.Equal(32,saved.文書.Length);
+    });
+    [Fact]public Task ASlowBrowserSaveKeepsTheLastTreeChangeWithoutAnotherRender()=>WithWorkspace(async workspace=>{
+        var storage=new DelayedStorage();
+        Set(workspace,"表示状態情報読込済みか",true);
+        Set(workspace,"表示状態操作",storage);
+        Set(workspace,"システム展開か",false);
+        Task Render()=>(Task)Invoke(workspace,"ブラウザー表示状態を反映Async")!;
+        var first=Render();
+        Assert.Equal(new[]{false},storage.Saved);
+        foreach(var expanded in new[]{true,false,true}){
+            Set(workspace,"システム展開か",expanded);
+            await Render();
+        }
+        Assert.Single(storage.Saved);
+        storage.Release.SetResult();
+        await first;
+        Assert.Equal(new[]{false,true},storage.Saved);
+        await Render();
+        Assert.Equal(2,storage.Saved.Count);
+    });
+    private sealed class DelayedStorage:IJSObjectReference{
+        internal readonly List<bool> Saved=[];
+        internal readonly TaskCompletionSource Release=new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public ValueTask<T> InvokeAsync<T>(string name,object?[]? args)=>this.InvokeAsync<T>(name,default,args);
+        public async ValueTask<T> InvokeAsync<T>(string name,CancellationToken token,object?[]? args){
+            if(name=="save"){
+                this.Saved.Add(((ブラウザー表示状態)args![0]!).SystemExpanded);
+                await this.Release.Task.WaitAsync(token);
+            }else{Assert.True(name is "restoreScroll" or "dispose");}
+            return default!;
+        }
+        public ValueTask DisposeAsync()=>ValueTask.CompletedTask;
+    }
+    private static Task WithWorkspace(Func<WorkspaceStartup.TestWorkspace,Task> action)=>WithWorkspace((workspace,_)=>action(workspace));
+    private static async Task WithWorkspace(Func<WorkspaceStartup.TestWorkspace,Func<string>,Task> action){
+        var operations=DispatchProxy.Create<IManagementOperations,RestoreOperations>();using var provider=PublishedMetadataDocuments.RenderServices(operations);await using var renderer=new HtmlRenderer(provider,provider.GetRequiredService<ILoggerFactory>());
         await renderer.Dispatcher.InvokeAsync(async()=>{
-            WorkspaceStartup.TestWorkspace? workspace=null;await renderer.RenderComponentAsync<WorkspaceStartup.TestWorkspace>(ParameterView.FromDictionary(new Dictionary<string,object?>{{"Capture",(Action<WorkspaceStartup.TestWorkspace>)(value=>workspace=value)},{"利用者",new UserInfo("owner",[new("*",ManagementPermission.All)],false)}}));
-            var instance=Guid.NewGuid();Set(workspace!,"表示状態インスタンスID",instance);Set(workspace!,"表示状態キー",ブラウザー表示状態.保存キー(instance,workspace!.利用者));await action(workspace);
+            WorkspaceStartup.TestWorkspace? workspace=null;var root=await renderer.RenderComponentAsync<WorkspaceStartup.TestWorkspace>(ParameterView.FromDictionary(new Dictionary<string,object?>{{"Capture",(Action<WorkspaceStartup.TestWorkspace>)(value=>workspace=value)},{"利用者",new UserInfo("owner",[new("*",ManagementPermission.All)],false)}}));
+            var instance=Guid.NewGuid();Set(workspace!,"表示状態インスタンスID",instance);Set(workspace!,"表示状態キー",ブラウザー表示状態.保存キー(instance,workspace!.利用者));await action(workspace,root.ToHtmlString);
         });
     }
     private static void Cache(管理ワークスペース workspace,string id){

@@ -1,15 +1,16 @@
+import { openPlanTarget, statistic, openMeasurement, runMeasurement, queryRows, selectPlanMode, verifyPlanRoundTrip } from './ManagerPlanDisplay.mjs';
 import { createRequire } from 'node:module';
 import { readFile, mkdir, writeFile, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { performance } from 'node:perf_hooks';
 import { createHash } from 'node:crypto';
-import { browserArtifactPaths } from './QueryVisualizationPaths.mjs';
 
 const [proofDirectory, artifactDirectory, playwrightEntry, phase = 'all'] = process.argv.slice(2);
+const phases = ['all', 'connect', 'language', 'profile', 'heat', 'heat-history', 'restore', 'stage-support', 'replay', 'objects', 'additions',
+    'plans', 'generated', 'queries', 'history', 'management-read', 'settings-write', 'settings-read', 'trace-overview', 'trace'];
+if (!phases.includes(phase)) throw new Error(`Unknown visualization phase: ${phase}`);
 const harnessSha256 = createHash('sha256').update(await readFile(new URL(import.meta.url))).digest('hex').toUpperCase();
-const pathPolicySha256 = createHash('sha256').update(await readFile(new URL('./QueryVisualizationPaths.mjs', import.meta.url))).digest('hex').toUpperCase();
-const browserPaths = browserArtifactPaths(artifactDirectory, process.env.SEAMLESS_VISUAL_BROWSER_DOWNLOAD_PATH, process.env.SEAMLESS_VISUAL_STANDALONE_HTML_URL);
 const require = createRequire(playwrightEntry);
 const { chromium } = require(playwrightEntry);
 await mkdir(artifactDirectory, { recursive: true });
@@ -20,32 +21,37 @@ await page.setViewportSize({ width: 1500, height: 1080 });
 const observations = [];
 let languageSession;
 const expect = (condition, name) => { if (!condition) throw new Error(name); };
-async function openQuery(id = 'ItemList', kind = 'ビュー') {
-    const tree = page.getByRole('navigation', { name: 'データベース', exact: true });
-    const database = tree.locator('[data-対象-id^="db:"]').first();
-    const databaseCaret = database.locator(':scope > .対象内容 > button.枝の開閉');
-    if (await databaseCaret.getAttribute('aria-expanded') !== 'true') await databaseCaret.click();
-    const contents = database.locator('xpath=following-sibling::*[1][@data-db-tree]');
-    for (const schema of await contents.locator('[data-対象-id^="schema:"]').all()) {
-        const caret = schema.locator(':scope > .対象内容 > button.枝の開閉');
-        if (await caret.getAttribute('aria-expanded') !== 'true') await caret.click();
-    }
-    for (const group of await contents.locator('[data-対象-id^="group:"]:visible').all()) {
-        const caret = group.locator(':scope > .対象内容 > button.枝の開閉');
-        if (await caret.getAttribute('aria-expanded') !== 'true') await caret.click();
-    }
-    const target = tree.locator(`[data-対象-id="query:${id}"]`);
-    await target.waitFor();
-    await target.click();
-    const active = page.locator('.対象文書:visible');
+async function openQuery(id = 'ItemList') {
+    const active = await openPlanTarget(page, id);
     await active.getByRole('tab', { name: 'データ', exact: true }).click();
     const result = active.getByRole('region', { name: '問い合わせの実行', exact: true });
     await result.waitFor();
     return result;
 }
+async function verifyDisplayedPlan(id) {
+    await page.locator(`[data-対象-id="query:${id}"][data-選択中="true"]:visible`).waitFor();
+    const active = page.locator('.対象文書:visible');
+    await active.locator('.計画表示切替:visible').getByText('公開版 v1', { exact: true }).waitFor();
+    const source = active.locator('[data-plan-code-side="original"]:visible [data-plan-code]').first();
+    await source.waitFor();
+    expect((await source.textContent()).replace(/\s+/g, '').includes('PlanHelpers.' + id.split('.').at(-1) + '('), `Bound method for ${id}`);
+}
+async function selectViewProjection(graph) {
+    // 大きな計画は全体表示で SVG の簡略ノードになる。元の呼び出しを選んで詳細表示に移る。
+    const original = graph.locator('[data-ノード-id][aria-label^="Select、"]').first();
+    const nodeId = await original.getAttribute('data-ノード-id');
+    await original.click();
+    const zoom = graph.locator('[data-graph-zoom-range]');
+    await zoom.press('End');
+    const node = graph.locator(`button[data-ノード-id="${nodeId}"]`);
+    await node.waitFor();
+    return node;
+}
 async function openPlan() {
     const active = page.locator('.対象文書:visible');
-    await active.getByRole('tab', { name: '実行計画', exact: true }).click();
+    await active.getByRole('tab', { name: /^(?:rel・|C#・)?実行計画$/ }).click();
+    // 表示方式は文書間で共有される。直前のガント表示などから処理の流れを選ぶ。
+    await selectPlanMode(active.locator('.実行計画領域:visible'), 'DAG');
     const live = active.getByRole('region', { name: '実行計画グラフ', exact: true }).first();
     await live.waitFor({ timeout: 30000 }); return live;
 }
@@ -72,9 +78,6 @@ async function waitForInteractiveWorkspace() {
     return waitForEventHandlers('.管理ワークスペース', [{ type: 'pointerdown' }, { type: 'click', useCapture: true }, { type: 'keydown' }], 'interactive-workspace');
 }
 async function twoPaints() { await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))); }
-async function statistic(view, label) {
-    return (await view.locator('.設定稼働情報 > div').filter({ has: page.locator('small').filter({ hasText: new RegExp(`^${label}$`) }) }).locator('strong').innerText()).trim();
-}
 async function metricSnapshot(session) {
     const [{ metrics }, dom] = await Promise.all([session.send('Performance.getMetrics'), session.send('Memory.getDOMCounters')]);
     const names = ['JSHeapUsedSize', 'JSHeapTotalSize', 'LayoutDuration', 'RecalcStyleDuration', 'TaskDuration'];
@@ -155,7 +158,7 @@ try {
     if (phase === 'profile') {
         const module = await import(pathToFileURL(path.resolve('TestSeamless/ManagerProfileDom.mjs')).href);
         observations.push({ profileHarnessSha256: createHash('sha256').update(await readFile('TestSeamless/ManagerProfileDom.mjs')).digest('hex').toUpperCase() });
-        observations.push(await module.verifyNodeProfile(page, browser, { artifactDirectory }));
+        observations.push(await module.verifyNodeProfile(page, { artifactDirectory, proofDirectory }));
     }
     if (phase === 'heat') {
         const module = await import(pathToFileURL(path.resolve('TestSeamless/ManagerResourceHeatDom.mjs')).href);
@@ -166,30 +169,39 @@ try {
         const module = await import(pathToFileURL(path.resolve('TestSeamless/ManagerResourceHeatDom.mjs')).href);
         observations.push(await module.verifyResourceHeatHistory(page, { artifactDirectory, snapshotPath: process.env.SEAMLESS_VISUAL_HEAT_SOURCE }));
     }
+    if (phase === 'restore') {
+        const { verifyManagerDocumentRestoration } = await import('./ManagerDocumentRestoreDom.mjs');
+        const asset = 'browser-state.js';
+        const source = path.resolve('Seamless/Database/Server/wwwroot/_content/Seamless.Management.Components', asset);
+        const assetHashes = { [asset]: createHash('sha256').update(await readFile(source)).digest('hex') };
+        observations.push(await verifyManagerDocumentRestoration(page, { artifactDirectory, assetHashes }));
+    }
+    if (phase === 'stage-support') {
+        const { verifyStageSupport } = await import('./ManagerObjectDocumentsDom.mjs');
+        observations.push(await verifyStageSupport(page));
+    }
+    if (phase === 'replay') {
+        const { verifyStageReplayVisibility } = await import('./ManagerObjectDocumentsDom.mjs');
+        observations.push(await verifyStageReplayVisibility(page));
+    }
     if (phase === 'objects') {
         const module = await import(pathToFileURL(path.resolve('TestSeamless/ManagerObjectDocumentsDom.mjs')).href);
         observations.push({ objectHarnessSha256: createHash('sha256').update(await readFile('TestSeamless/ManagerObjectDocumentsDom.mjs')).digest('hex').toUpperCase() });
         observations.push(await module.verifyObjectDocuments(page, { artifactDirectory }));
     }
-    if (phase === 'additions') {
-        const module = await import(pathToFileURL(path.resolve('TestSeamless/ManagerContextualAddDom.mjs')).href);
-        observations.push(await module.verifyManagerContextualAdditions(page, { databaseName: 'VisualPlanDemo', artifactDirectory }));
-        const ime = await import(pathToFileURL(path.resolve('TestSeamless/ManagerImeDom.mjs')).href);
-        const base = await page.locator('base').getAttribute('href');
-        observations.push(await ime.verifyManagerIme(page, new URL('_content/Seamless.Management.Components/interaction.js', new URL(base, page.url())).href));
-    }
     if (phase === 'plans' || phase === 'all') {
         const results = await openQuery('ItemList');
         await results.waitFor();
-        await results.getByLabel('実行時の計測', { exact: true }).selectOption('Summary');
-        await results.getByRole('button', { name: '実行', exact: true }).click();
-        await results.getByRole('table', { name: '問い合わせ結果', exact: true }).waitFor({ timeout: 30000 });
-        const rows = await results.locator('tbody tr').evaluateAll(elements => elements.map(row => [...row.cells].map(cell => cell.textContent.trim())));
+        await openMeasurement(results, 'Summary');
+        await runMeasurement(results, 'ビュー');
+        const rows = await queryRows(results);
         expect(rows.length === 2 && rows.every(row => ['1', '2'].includes(row[0])), 'Actual view cells and row count');
         observations.push({ view: 'ItemList', rows });
-        await page.getByRole('tab', { name: '実行計画', exact: true }).click();
-        await page.getByRole('button', { name: '実行DAG', exact: true }).click();
-        const graph = page.getByRole('region', { name: '実行計画グラフ', exact: true });
+        await page.getByRole('tab', { name: /^(?:rel・|C#・)?実行計画$/ }).click();
+        const plan = page.locator('.実行計画領域:visible');
+        const modes = plan.locator('.計画表示切替');
+        await selectPlanMode(plan, 'DAG');
+        const graph = plan.getByRole('region', { name: '実行計画グラフ', exact: true });
         await graph.waitFor({ timeout: 30000 });
         const graphStyles = await page.evaluate(async () => {
             const link = document.querySelector('link[href*="execution-plan.css"]');
@@ -198,84 +210,111 @@ try {
             return { status: response.status, loaded: !!link.sheet };
         });
         expect(graphStyles.status === 200 && graphStyles.loaded, 'Graph stylesheet is served under the Manager base path');
-        const nodeStyle = await graph.locator('[data-ノード-id]').first().evaluate(element => {
+        const node = await selectViewProjection(graph);
+        const nodeStyle = await node.evaluate(element => {
             const style = getComputedStyle(element);
             return { background: style.backgroundColor, border: parseFloat(style.borderTopWidth) };
         });
         expect(nodeStyle.background !== 'rgba(0, 0, 0, 0)' && nodeStyle.border > 0, 'Node boxes survive the shared button reset');
-        expect(await page.locator('.対象文書:visible .計画セレクター帯 select option').count() === 1, 'One actual call-site plan');
+        expect(await graph.count() === 1, 'One integrated call-site graph');
         expect(await graph.getByRole('button', { name: '表示用Result', exact: true }).count() === 1, 'One display Result');
-        await graph.getByLabel('計画の表示層', { exact: true }).selectOption('数式');
-        const node = graph.locator('[data-ノード-id]').first();
-        await node.click();
-        await page.getByRole('region', { name: '対応コード', exact: true }).waitFor();
-        expect((await page.getByLabel('計画ノードの元ソース', { exact: true }).inputValue()).length > 0, 'Exact source span');
-        const zoom = graph.getByRole('button', { name: '拡大', exact: true });
-        const beforeScale = await graph.locator('.計画グラフ拡大 span').innerText();
-        await zoom.click();
-        await page.waitForFunction(previous => document.querySelector('.計画グラフ拡大 span')?.textContent !== previous, beforeScale);
-        const scale = await graph.locator('.計画グラフ拡大 span').innerText();
-        await page.getByRole('button', { name: 'ノードツリー', exact: true }).click();
-        await graph.waitFor({ state: 'hidden' });
-        await page.getByRole('button', { name: 'DOT グラフ', exact: true }).click();
-        await page.locator('.DOTコード').waitFor({ state: 'visible' });
-        const modeButtons = page.locator('.計画表示切替 button');
-        expect(await modeButtons.filter({ hasText: 'ノードツリー' }).getAttribute('data-選択中') === 'false', 'DOT clears the preceding node-tree selection');
-        expect(await modeButtons.count() === 6, 'DAG, Sankey, Gantt, Heat, tree and DOT remain available');
-        expect(await page.locator('.計画表示切替 button[data-選択中="true"]').count() === 1, 'Only the DOT display mode is selected');
-        await page.getByRole('button', { name: '実行DAG', exact: true }).click();
-        await graph.waitFor({ state: 'visible' });
-        expect(await page.locator('.計画表示切替 button[data-選択中="true"]').count() === 1, 'Returning to the graph keeps display modes exclusive');
-        expect(await graph.locator('.計画グラフ拡大 span').innerText() === scale, 'Graph view state survives card toggle');
-        expect(await page.locator('.計画保存 a[download], .計画保存 input[type=file]').count() === 0, 'Individual plans have no file actions');
-        await page.getByRole('button', { name: '詳細', exact: true }).click();
-        await page.locator('.計画メタデータ項目').waitFor();
-        observations.push({ boundPlans: 1, displayResult: 1, sourceMapped: true, retainedScale: scale });
+        expect(await modes.locator('[data-表示方式]').count() === 5, 'DAG, Sankey, Gantt, Heat and tree remain available');
+        const scale = await verifyPlanRoundTrip(plan, graph, node);
+        const sourcePath = await graph.locator('.計画グラフソース code').innerText();
+        expect(sourcePath === 'Queries/ItemList.cs', 'The selected node identifies the saved query source');
+        expect(await plan.locator('a[download], input[type=file]').count() === 0, 'Individual plans have no file actions');
+        observations.push({ displayedGraphs: await graph.count(), displayResult: 1, sourceMapped: true, sourcePath, retainedScale: scale });
         await page.screenshot({ path: path.join(artifactDirectory, 'query-plan.png'), fullPage: true });
+        // 計画へポインターを移してから選択済みの行中央に戻っても、削除予定に変わらない。
+        const search = graph.getByRole('searchbox', { name: 'ノードを検索' });
+        const matches = graph.getByRole('button', { name: /次の一致/ }).locator('span');
+        const selected = graph.locator('[data-選択中="true"][data-ノード-id]');
+        const initial = await selected.getAttribute('data-ノード-id');
+        await search.fill('generated:');
+        await matches.filter({ hasText: /^[1-9]/ }).waitFor();
+        await search.dispatchEvent('keydown', { key: 'Enter', code: 'Enter', isComposing: true, bubbles: true });
+        await search.fill('');
+        await matches.filter({ hasText: /^0$/ }).waitFor();
+        expect(await selected.getAttribute('data-ノード-id') === initial, 'IME confirmation keeps the selected node');
+        await search.fill('generated:');
+        await matches.filter({ hasText: /^[1-9]/ }).waitFor();
+        await search.press('Enter');
+        const hit = graph.locator('[data-選択中="true"][data-ノード-id^="generated:"]');
+        const first = await hit.getAttribute('data-ノード-id');
+        expect(await search.evaluate(input => input === document.activeElement), 'Enter retains search focus');
+        await page.keyboard.press('Enter');
+        await graph.locator(`[data-選択中="true"][data-ノード-id^="generated:"]:not([data-ノード-id="${first}"])`).waitFor();
+        await search.fill('');
+        await matches.filter({ hasText: /^0$/ }).waitFor();
+        await search.hover();
+        const again = await openQuery('ItemList');
+        expect(JSON.stringify(await queryRows(again)) === JSON.stringify(rows), 'Reselecting a view keeps the displayed rows');
+        expect(await page.locator('[data-対象-id="query:ItemList"] del').count() === 0, 'Reselecting a view never schedules removal');
     }
     if (phase === 'generated') {
-        for (const [id, kind] of [['ItemList', 'ビュー'], ['dbo0.Amount', '関数'], ['dbo1.OrderTotals', 'ビュー']]) {
-            const result = await openQuery(id, kind);
-            const resultRowsBefore = await result.locator('tbody tr').count();
-            await page.getByRole('tab', { name: '実行計画', exact: true }).click();
-            const levels = page.getByLabel('構造の段階', { exact: true });
-            await levels.waitFor();
-            await levels.selectOption('Relational');
-            const graph = page.getByRole('region', { name: '実行計画グラフ', exact: true }).first();
-            await graph.waitFor();
-            await levels.selectOption('Logical');
-            await graph.waitFor();
-            await levels.selectOption('Generated');
-            const flow = page.getByRole('region', { name: '生成C#の制御フロー', exact: true }).first();
-            await flow.waitFor({ timeout: 30000 });
-            expect((await flow.innerText()).includes('Available'), `${id} has a bound generated CFG`);
-            const blocks = Number(await flow.getAttribute('data-モデルノード数'));
-            const edges = Number(await flow.getAttribute('data-モデル接続数'));
-            expect(blocks > 1 && edges > 0, `${id} has actual basic blocks and successors`);
-            await flow.getByRole('button', { name: '最終生成本文の表示を切り替え', exact: true }).click();
-            const bodyInput = flow.getByRole('textbox', { name: '最終生成C#本文', exact: true });
-            await bodyInput.waitFor();
-            const body = await bodyInput.inputValue();
-            const highlighted = await bodyInput.locator('..').locator('pre code').textContent();
-            expect(highlighted.endsWith('\n'), 'The code editor retains its explicit display newline');
-            const originalBody = highlighted.slice(0, -1);
-            expect(originalBody.replace(/\r\n?/g, '\n') === body, `${id} textarea only normalizes source line endings`);
-            const bodyHash = createHash('sha256').update(originalBody, 'utf8').digest('hex').toUpperCase();
-            const textareaHash = createHash('sha256').update(body, 'utf8').digest('hex').toUpperCase();
-            expect(originalBody.length > 0 && (await flow.innerText()).includes(bodyHash), `${id} original final source matches the displayed hash`);
-            const operations = flow.locator('.生成操作');
-            expect(await operations.count() > 0, `${id} exposes bound operations`);
-            const mapped = flow.getByRole('region', { name: '生成操作に対応するコード', exact: true });
-            await mapped.waitFor();
-            const snippet = await mapped.getByRole('textbox', { name: '生成操作の対応コード', exact: true }).inputValue();
-            expect(snippet.length > 0 && body.includes(snippet), `${id} operation source is part of the verified final body`);
-            expect(await result.locator('tbody tr').count() === resultRowsBefore, `${id} display switches do not execute the query`);
-            expect(await page.locator('.計画保存 a[download], .計画保存 input[type=file]').count() === 0, 'Generated plans have no file actions');
-            await page.screenshot({ path: path.join(artifactDirectory, `generated-${observations.length}.png`), fullPage: true });
-            observations.push({ objectId: id, blocks, edges, bodyCharacters: originalBody.length, textareaCharacters: body.length, bodyHash, textareaHash, sourceSnippetCharacters: snippet.length, resultRowsBefore, noImplicitExecution: true });
+        const proof = JSON.parse(await readFile(path.join(proofDirectory, 'proof.json'), 'utf8'));
+        for (const id of ['ItemList', 'dbo0.Amount', 'dbo1.OrderTotals']) {
+            const result = await openQuery(id);
+            await result.locator('[data-query-run]:enabled').waitFor();
+            const view = id !== 'dbo0.Amount';
+            if (view) {
+                await openMeasurement(result, 'Summary');
+                await runMeasurement(result, 'ビュー');
+            }
+            const executionId = container => statistic(container.getByRole('region', { name: '実行の軽量実測', exact: true }), '実行ID');
+            const priorRun = view ? await executionId(result) : null;
+            const resultRowsBefore = view ? await queryRows(result) : [];
+            const graph = await openPlan();
+            const plan = page.locator('.実行計画領域:visible');
+            const selected = plan.locator('[data-plan-code-side="selected"]:visible');
+            const models = proof.cases.find(item => item.objectId === id).plan.selection.plans;
+            const nodeCount = Number(await graph.getAttribute('data-モデルノード数'));
+            const edgeCount = Number(await graph.getAttribute('data-モデル接続数'));
+            const blocks = models.flatMap(model => model.generatedCode.blocks);
+            const successors = models.flatMap(model => model.generatedCode.edges).filter(edge => edge.to !== null);
+            expect(nodeCount >= blocks.length && edgeCount > 0 && successors.length > 0, `${id} unified graph includes generated control flow`);
+            const backEdges = successors.filter(edge => edge.to <= edge.from).length;
+            expect(backEdges > 0, `${id} exercises a generated loop`);
+            expect(await graph.getByText('循環を含むため、一部の配置順序は未確定です。', { exact: true }).count() === 0, `${id} generated loops have a defined layout`);
+            expect(models.length === 2, `${id} has both the entry and helper plan`);
+            await selected.getByRole('button', { name: '生成原文を見る', exact: true }).click();
+            await selected.getByRole('button', { name: '展開に戻る', exact: true }).waitFor();
+            // 前の操作で拡大している場合も、画面外のブロックを描画してから選ぶ。
+            await graph.getByRole('button', { name: '全体表示', exact: true }).click();
+            for (const [index, model] of models.entries()) {
+                const code = model.generatedCode;
+                expect(code.status === 'Available' && code.blocks.length > 1 && code.edges.length > 0, `${id} bound CFG with successors`);
+                const block = code.blocks.find(item => item.operations.some(op => op.length > 0));
+                const nodeId = `generated:${index}:${block.id}`;
+                await graph.locator(`[data-ノード-id="${nodeId}"]`).click();
+                const span = selected.locator(`[data-plan-span-node="${nodeId}"]`);
+                const originalBody = await span.locator('[data-plan-code]').textContent();
+                const bodyHash = createHash('sha256').update(originalBody, 'utf8').digest('hex').toUpperCase();
+                expect(bodyHash === code.bodyHash && originalBody === code.bodyText, `${id} block selects the exact published generated body`);
+                const start = Number(await span.getAttribute('data-plan-span-start'));
+                const length = Number(await span.getAttribute('data-plan-span-length'));
+                const ops = [...block.operations, block.branchValue].filter(op => op?.length > 0);
+                expect(start === Math.min(...ops.map(op => op.start)) && start + length === Math.max(...ops.map(op => op.start + op.length)), 'Highlighted range covers the block operations exactly');
+                expect(length > 0 && start + length <= originalBody.length, 'Generated span stays in the verified source');
+                observations.push({ objectId: id, nodeId, blocks: code.blocks.length, edges: code.edges.length, nodeCount, edgeCount, backEdges, bodyCharacters: originalBody.length, bodyHash, sourceSnippetCharacters: length, executionId: priorRun });
+            }
+            expect(await plan.locator('a[download], input[type=file]').count() === 0, 'Generated plans have no file actions');
+            if (view) expect(await executionId(plan) === priorRun, 'Generated code selection preserves the measured plan identity');
+            await page.screenshot({ path: path.join(artifactDirectory, `generated-${id}.png`), fullPage: true });
+            await page.locator('.対象文書:visible').getByRole('tab', { name: 'データ', exact: true }).click();
+            await result.waitFor();
+            if (view) {
+                // ビューはデータ欄に戻ると計測なしで自動再読込する。
+                await result.locator('[data-query-run]:enabled').waitFor();
+                expect(resultRowsBefore.length === 2 && JSON.stringify(await queryRows(result)) === JSON.stringify(resultRowsBefore), `${id} reload returns both original rows`);
+                expect(await result.locator('.データ実行統計').count() === 0, 'Automatic reload clears previous measurements');
+            } else {
+                expect(await result.locator('output[aria-label="戻り値"], .データ実行統計').count() === 0, 'No implicit function execution');
+            }
         }
     }
-    if (phase === 'all') {
+
+    if (phase === 'additions' || phase === 'all') {
         const module = await import(pathToFileURL(path.resolve('TestSeamless/ManagerContextualAddDom.mjs')).href);
         observations.push(await module.verifyManagerContextualAdditions(page, { databaseName: 'VisualPlanDemo', artifactDirectory }));
         const ime = await import(pathToFileURL(path.resolve('TestSeamless/ManagerImeDom.mjs')).href);
@@ -283,23 +322,20 @@ try {
         observations.push(await ime.verifyManagerIme(page, new URL('_content/Seamless.Management.Components/interaction.js', new URL(base, page.url())).href));
     }
     if (phase === 'queries') {
-        await page.locator('aside').getByText('VisualPlanDemo', { exact: true }).click();
-        await page.getByRole('heading', { name: 'VisualPlanDemo', exact: true }).waitFor();
+        await page.locator('aside [data-対象-id="db:visual-db"]').getByText('VisualPlanDemo', { exact: true }).waitFor();
         for (const query of [
             { id: 'OrderTotals', kind: 'ビュー', rows: [['1', '8'], ['2', '6']] },
             { id: 'dbo0.OrderTotals', kind: 'ビュー', rows: [['1', '80'], ['2', '60']] },
             { id: 'dbo1.Find', kind: '関数', argument: ['minPrice', '250'], rows: [['2', '300']] },
             { id: 'dbo1.Amount', kind: '関数', argument: ['orderId', '10'], scalar: '600' }
         ]) {
-            const results = await openQuery(query.id, query.kind);
+            const results = await openQuery(query.id);
             await results.waitFor();
             if (query.argument) await results.getByLabel(`引数 ${query.argument[0]}`, { exact: true }).fill(query.argument[1]);
-            await results.getByLabel('実行時の計測', { exact: true }).selectOption('Summary');
-            await results.getByRole('button', { name: '実行', exact: true }).click();
+            await openMeasurement(results, 'Summary');
+            await runMeasurement(results, query.kind);
             if (query.rows) {
-                const table = results.getByRole('table', { name: '問い合わせ結果', exact: true });
-                await table.waitFor();
-                const rows = await table.locator('tbody tr').evaluateAll(elements => elements.map(row => [...row.cells].map(cell => cell.textContent.trim())));
+                const rows = await queryRows(results);
                 rows.sort((left, right) => left[0].localeCompare(right[0]));
                 expect(JSON.stringify(rows) === JSON.stringify(query.rows), `Actual values for ${query.id}`);
             } else {
@@ -307,13 +343,12 @@ try {
                 await output.waitFor();
                 expect((await output.innerText()).trim() === query.scalar, `Actual scalar for ${query.id}`);
             }
-            await page.getByRole('tab', { name: '実行計画', exact: true }).click();
+            await page.getByRole('tab', { name: /^(?:rel・|C#・)?実行計画$/ }).click();
             await page.getByRole('region', { name: '実行計画グラフ', exact: true }).waitFor();
-            const methods = page.locator('.対象文書:visible .計画セレクター帯 select option');
-            expect(await methods.count() === 1 && (await methods.innerText()).includes(`.${query.id.split('.').at(-1)}(`), `Bound method for ${query.id}`);
+            await verifyDisplayedPlan(query.id);
             expect(!(await page.locator('main').innerText()).includes('v@'), 'Rendered version numbers');
             await page.screenshot({ path: path.join(artifactDirectory, `${query.id}.png`), fullPage: true });
-            observations.push({ id: query.id, correctResult: true, boundPlans: 1 });
+            observations.push({ id: query.id, correctResult: true, displayedSourceMatched: true });
         }
     }
     if (phase === 'history') {
@@ -327,8 +362,7 @@ try {
         expect(!status.includes('SaveFailed') && !status.includes('ReadMemoryBudget'), 'Readable native history');
         await table.locator('tbody button').first().click();
         await page.getByRole('region', { name: '実行計画グラフ', exact: true }).waitFor();
-        const identity = await page.locator('.計画メタデータ').innerText();
-        expect(identity.includes('.Amount(') && identity.includes('公開版 v1'), 'Historical query identity');
+        await verifyDisplayedPlan('dbo1.Amount');
         observations.push({ cells, status, historicalPlanBound: true });
         await page.screenshot({ path: path.join(artifactDirectory, 'historical-plan.png'), fullPage: true });
     }
@@ -421,7 +455,14 @@ try {
         const executions = new Set();
         for (const recordMode of ['TimeSampled', 'BoundaryEvents']) {
             for (const eventRefresh of [false, true]) {
+                if (executions.size) {
+                    await page.reload({ waitUntil: 'domcontentloaded' });
+                    await waitForInteractiveWorkspace();
+                }
                 const results = await openQuery();
+                await results.locator('[data-query-run]:enabled').waitFor();
+                const initialRows = await queryRows(results);
+                await openMeasurement(results, 'Summary');
                 const record = results.getByLabel('トレースの記録方式', { exact: true });
                 expect(await record.inputValue() === 'None', 'A newly selected query starts without additional recording');
                 await record.selectOption(recordMode);
@@ -436,15 +477,12 @@ try {
                 await reliability.selectOption(configuredReliability);
                 if (configuredReliability === 'Complete') await results.getByRole('status').filter({ hasText: '記録容量が空くまでクエリを待たせます。' }).waitFor();
                 if (recordMode === 'TimeSampled') expect(await reliability.locator('option[value="Complete"]').getAttribute('disabled') !== null, 'Unsupported sampled-complete combination is disabled');
-                expect(await results.getByRole('table', { name: '問い合わせ結果', exact: true }).count() === 0, 'Changing recording options did not produce a result');
+                expect(JSON.stringify(await queryRows(results)) === JSON.stringify(initialRows), 'Changing recording options preserves the initial view');
                 expect(await results.getByRole('region', { name: '実行の軽量実測', exact: true }).count() === 0, 'Changing recording options did not execute a measured query');
                 expect(await results.getByRole('button', { name: '実行を取り消す', exact: true }).count() === 0, 'Changing recording options did not start a pending query');
-                await results.getByLabel('実行時の計測', { exact: true }).selectOption('Summary');
                 const started = performance.now();
-                await results.getByRole('button', { name: '実行', exact: true }).click();
-                const table = results.getByRole('table', { name: '問い合わせ結果', exact: true });
-                await table.waitFor({ timeout: 30000 });
-                const rows = await table.locator('tbody tr').evaluateAll(elements => elements.map(row => [...row.cells].map(cell => cell.textContent.trim())));
+                await runMeasurement(results, 'ビュー');
+                const rows = await queryRows(results);
                 expect(rows.length === 2 && rows.map(row => row[0]).sort().join(',') === '1,2', 'Traced ItemList preserves its actual result');
                 const statistics = results.getByRole('region', { name: '実行の軽量実測', exact: true });
                 await statistics.waitFor();
@@ -506,18 +544,23 @@ try {
                     expect(traceRows.at(-1)[7] === 'v1' && !traceRows.some(row => row[7].includes('v@')), 'Trace version is rendered from actual identity');
                     traceStatus = await trace.innerText();
                     expect(!traceStatus.includes('SaveFailed') && !traceStatus.includes('FrameHashMismatch'), 'Trace storage has no failure diagnostic');
-                    await graph.getByLabel('計画の表示層', { exact: true }).selectOption('元のクエリ');
-                    await page.waitForFunction(() => [...document.querySelectorAll('.実行計画領域 > div > .計画グラフ [data-ノード-id]')].some(node => node.title.includes('\n')), null, { timeout: 30000 });
-                    const mapped = await graph.locator('[data-ノード-id]').evaluateAll(elements => elements.map(node => ({ id: node.getAttribute('data-ノード-id'), title: node.title, label: node.querySelector('strong')?.textContent ?? '' })).find(node => node.title.includes('\n')));
-                    // IDで対象を確定し、hover自体では実行や取得を開始しない。
-                    const sourceNode = graph.locator(`[data-ノード-id="${mapped.id}"]`);
-                    await sourceNode.hover(); tooltip = await sourceNode.getAttribute('title');
-                    expect(tooltip === mapped.title, 'The source tooltip is already available before hover');
+                    const sourceNode = await selectViewProjection(graph);
+                    const beforeHover = await sourceNode.getAttribute('title');
+                    await sourceNode.hover();
+                    tooltip = await sourceNode.getAttribute('title');
+                    expect(tooltip === beforeHover && tooltip.startsWith('Select\n'), 'The source tooltip is already available before hover');
                     await sourceNode.click();
-                    const code = page.getByLabel('計画ノードの元ソース', { exact: true });
-                    await code.waitFor({ state: 'attached' });
-                    const full = (await code.inputValue()).replace(/\r\n/g, '\n'); fullSourceLength = full.length;
-                    const preview = tooltip.replace(/\r\n/g, '\n').slice(mapped.label.replace(/\r\n/g, '\n').length + 1).replace(/\n全文はノードを選択して確認できます。$/, '');
+                    const nodeId = await sourceNode.getAttribute('data-ノード-id');
+                    const span = page.locator(`.実行計画領域:visible [data-plan-code-side="original"] [data-plan-span-node="${nodeId}"]`);
+                    expect(Number(await span.getAttribute('data-plan-span-length')) > 0, 'The selected node highlights the formatted source');
+                    // グラフの本文は整形済み。ツールチップは同じ選択を引き継いだデータ量表示の原文と照合する。
+                    const plan = page.locator('.実行計画領域:visible');
+                    await selectPlanMode(plan, 'Sankey');
+                    const code = plan.getByRole('textbox', { name: '計画ノードの元ソース', exact: true });
+                    const full = (await code.inputValue()).replace(/\r\n/g, '\n');
+                    await selectPlanMode(plan, 'DAG');
+                    fullSourceLength = full.length;
+                    const preview = tooltip.replace(/\r\n/g, '\n').slice('Select\n'.length).replace(/\n全文はノードを選択して確認できます。$/, '');
                     expect(preview.length > 0 && preview.length <= 512 && full.startsWith(preview), 'Tooltip matches the authorized full source span');
                     const finalIdentifiers = await trace.locator('[data-トレース実行]').evaluateAll(elements => [...new Set(elements.map(element => element.getAttribute('data-トレース実行')))]);
                     expect(finalIdentifiers.length === 1 && finalIdentifiers[0] === executionId, 'Display and source controls retain the current execution identity');
@@ -536,16 +579,16 @@ try {
                 await selectedTrace.locator(`[data-トレース実行="${executionId}"] circle.トレース完了`).waitFor({ timeout: 30000 });
                 const pendingObserved = updates.some(item => /保存待ち [1-9]\d* バイト/.test(item.status));
                 const arrivalsObserved = new Set(updates.map(item => item.sequences.join(','))).size > 1;
-                observations.push({ recordMode, displayRefresh: eventRefresh ? 'event' : 'time', configuredReliability, executionId, startedAt, resultMilliseconds, resultRows: rows, traceRows, traceStatus, summarySnapshot, updates, pendingObserved, arrivalsObserved, sampledFrames: traceRows.filter(row => row[5] === 'サンプル').length, sourceTooltip: tooltip, fullSourceLength, historyCells, timeCoordinates, coordinatesUnchanged, historyTraceIdentityMatched: true, noResultBeforeExplicitExecution: true, sameExecutionAfterDisplayChanges: true });
+                observations.push({ recordMode, displayRefresh: eventRefresh ? 'event' : 'time', configuredReliability, executionId, startedAt, resultMilliseconds, resultRows: rows, traceRows, traceStatus, summarySnapshot, updates, pendingObserved, arrivalsObserved, sampledFrames: traceRows.filter(row => row[5] === 'サンプル').length, sourceTooltip: tooltip, fullSourceLength, historyCells, timeCoordinates, coordinatesUnchanged, historyTraceIdentityMatched: true, initialRows, noMeasurementBeforeExplicitExecution: true, sameExecutionAfterDisplayChanges: true });
                 await writeFile(path.join(artifactDirectory, 'trace-progress.json'), JSON.stringify({ completedCases: observations.filter(item => item.recordMode).length, observations }, null, 2));
             }
         }
     }
     expect(observations.every(observation => observation.passed !== false), 'A child DOM verification failed. See contextual-additions.json.');
-    await writeFile(path.join(artifactDirectory, `${phase}.json`), JSON.stringify({ outcome: 'Passed', harnessSha256, pathPolicySha256, observations }, null, 2));
+    await writeFile(path.join(artifactDirectory, `${phase}.json`), JSON.stringify({ outcome: 'Passed', harnessSha256, observations }, null, 2));
     console.log(JSON.stringify({ outcome: 'Passed', phase }));
 } catch (error) {
-    await writeFile(path.join(artifactDirectory, `${phase}.json`), JSON.stringify({ outcome: 'Failed', harnessSha256, pathPolicySha256, error: error.name, message: error.message.replace(/https?:\/\/\S+/g, '[url]') }, null, 2));
+    await writeFile(path.join(artifactDirectory, `${phase}.json`), JSON.stringify({ outcome: 'Failed', harnessSha256, error: error.name, message: error.message.replace(/https?:\/\/\S+/g, '[url]') }, null, 2));
     await page.screenshot({ path: path.join(artifactDirectory, `${phase}-failure.png`), fullPage: true }).catch(() => {});
     console.log(JSON.stringify({ outcome: 'Failed', phase, error: error.name }));
     process.exitCode = 1;

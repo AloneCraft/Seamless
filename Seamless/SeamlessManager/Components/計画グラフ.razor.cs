@@ -12,6 +12,8 @@ public partial class 計画グラフ{
     [Parameter]public EventCallback<ExecutionPlanNode?> ノード選択時{get;set;}
     [Parameter]public Func<ExecutionPlanNode,EventCallback>? 構築コードへの移動{get;set;}
     [Parameter]public IReadOnlyDictionary<string,string>? 対応コード一覧{get;set;}
+    [Parameter]public SourceSnapshot? 確認済みソース{get;set;}
+    private SourceSnapshot? 前ソース;
     [Parameter]public string? 初期表示層{get;set;}
     [Parameter]public bool 表示層固定か{get;set;}
     [Parameter]public ExecutionPlanNode? 同じ図の最適化後{get;set;}
@@ -64,11 +66,16 @@ public partial class 計画グラフ{
     private int 表示倍率=>Math.Clamp((int)Math.Round(this.全体表示か&&this.実表示倍率>0?this.実表示倍率:this.倍率),1,400);
     protected override Task OnParametersSetAsync(){
         if(this.計画 is null){return Task.CompletedTask;}
-        if(ReferenceEquals(this.計画,this.前計画)&&this.初期表示層==this.前初期表示層){this.共有状態を適用();return Task.CompletedTask;}
+        var ソース変更=!ReferenceEquals(this.確認済みソース,this.前ソース);
+        this.前ソース=this.確認済みソース;
+        if(ReferenceEquals(this.計画,this.前計画)&&this.初期表示層==this.前初期表示層){
+            if(ソース変更&&!string.IsNullOrWhiteSpace(this.検索)){this.検索を更新();}
+            this.共有状態を適用();return Task.CompletedTask;
+        }
         var 識別=this.計画.MethodKey+"\n"+this.計画.SourceHash+"\n"+this.計画.GeneratedBodyHash;
         var 別計画か=this.計画識別!=識別;
         if(別計画か){
-            this.選択ID=null;this.検索="";this.全体表示か=true;this.倍率=100;
+            this.選択ID=null;this.検索="";this.一致=new(StringComparer.Ordinal);this.全体表示か=true;this.倍率=100;
             this.表示層=計画表示層.処理;
             if(!this.計画.Nodes.Any(ノード=>計画グラフ配置.層を取得(ノード)==this.表示層)){this.表示層=計画表示層.すべて;}
         }
@@ -108,7 +115,7 @@ public partial class 計画グラフ{
             var 詳細=this.詳細ノード.Select(項目=>項目.元.Id).ToHashSet(StringComparer.Ordinal);
             this.簡略ノード=候補.Where(項目=>!詳細.Contains(項目.元.Id)).ToArray();
         }
-        this.描画接続=this.配置.接続.Where(接続=>this.接続表示か(接続.種類)&&(this.簡略表示か||!this.大規模か||窓 is{} 接続範囲&&辺が交差か(接続.入力.中心X,接続.入力.下端,接続.出力.中心X,接続.出力.Y,接続範囲))).ToArray();
+        this.描画接続=this.配置.接続.Where(接続=>this.接続表示か(接続.種類)&&(this.簡略表示か||!this.大規模か||窓 is{} 接続範囲&&辺が交差か(接続,接続範囲))).ToArray();
         this.合成接続=[];
         if(this.大規模か){
             this.合成接続=this.描画接続.GroupBy(接続=>接続.種類).Select(組=>{
@@ -123,6 +130,14 @@ public partial class 計画グラフ{
         }
         this.描画集約元=this.配置.集約元.Where(元=>this.簡略表示か||!this.大規模か||窓 is{} 集約範囲&&辺が交差か(元.中心X,元.下端,this.配置.幅/2,this.配置.結果Y,集約範囲)).ToArray();
     }
+    private static bool 辺が交差か(計画配置接続 接続,描画窓 窓){
+        if(右側へ戻るか(接続)){
+            // 戻り辺はノードの右端から外側へ張り出す。
+            var 右=接続.入力.X+計画配置ノード.幅;
+            return 窓.交差(右,接続.出力.Y,右+戻り幅,接続.入力.下端);
+        }
+        return 辺が交差か(接続.入力.中心X,接続.入力.下端,接続.出力.中心X,接続.出力.Y,窓);
+    }
     private static bool 辺が交差か(int 元X,int 元Y,int 先X,int 先Y,描画窓 窓){
         var 差=Math.Max(30,Math.Abs(先Y-元Y)/2);
         return 窓.交差(Math.Min(元X,先X),Math.Min(元Y,先Y-差),Math.Max(元X,先X),Math.Max(元Y+差,先Y));
@@ -135,14 +150,22 @@ public partial class 計画グラフ{
         if(Enum.TryParse<計画表示層>(引数.Value?.ToString(),out var 層)){this.表示層=層;this.配置を更新();}
         return Task.CompletedTask;
     }
-    private async Task 検索変更時(ChangeEventArgs 引数){this.検索=引数.Value?.ToString()??"";this.検索を更新();await this.共有検索変更時.InvokeAsync(this.検索);}
+    private Task 検索変更時(string 値){this.検索=値;this.検索を更新();return this.共有検索変更時.InvokeAsync(値);}
     private void 検索を更新(){
-        this.一致=this.配置.ノード.Where(配置=>this.検索一致か(配置.元)).Select(配置=>配置.元.Id).ToHashSet(StringComparer.Ordinal);
+        this.一致.Clear();
+        if(string.IsNullOrWhiteSpace(this.検索)){return;}
+        foreach(var 配置 in this.配置.ノード){
+            if(this.検索一致か(配置.元)){this.一致.Add(配置.元.Id);}
+        }
     }
     private bool 検索一致か(ExecutionPlanNode ノード){
-        if(string.IsNullOrWhiteSpace(this.検索)){return false;}
-        return ノード.Id.Contains(this.検索,StringComparison.OrdinalIgnoreCase)||ノード.Label.Contains(this.検索,StringComparison.OrdinalIgnoreCase)||ノード.Kind.Contains(this.検索,StringComparison.OrdinalIgnoreCase)||
-            ノード.SourcePath?.Contains(this.検索,StringComparison.OrdinalIgnoreCase)==true||ノード.Properties.Any(項目=>項目.Key.Contains(this.検索,StringComparison.OrdinalIgnoreCase)||項目.Value.Contains(this.検索,StringComparison.OrdinalIgnoreCase));
+        bool 含む(string 値)=>値.Contains(this.検索,StringComparison.OrdinalIgnoreCase);
+        if(含む(ノード.Id)||含む(ノード.Label)||含む(ノード.Kind)){return true;}
+        if(計画コード表示.対応ファイル(this.確認済みソース,ノード) is {} ファイル&&含む(ファイル.Path)){return true;}
+        foreach(var 項目 in ノード.Properties){
+            if(含む(項目.Key)||含む(項目.Value)){return true;}
+        }
+        return false;
     }
     private string 検索状態(string ID){
         if(string.IsNullOrWhiteSpace(this.検索)){return "none";}
@@ -150,15 +173,22 @@ public partial class 計画グラフ{
         return "other";
     }
     private async Task 次の一致時Async(){
-        var 候補=this.配置.ノード.Where(ノード=>this.一致.Contains(ノード.元.Id)).ToArray();
-        if(候補.Length==0){return;}
-        var 現在=Array.FindIndex(候補,ノード=>ノード.元.Id==this.選択ID);
-        var 次=候補[(現在+1)%候補.Length].元;
+        if(this.一致.Count==0){return;}
+        ExecutionPlanNode? 次=null;
+        var 選択後か=false;
+        foreach(var 配置 in this.配置.ノード){
+            if(!this.一致.Contains(配置.元.Id)){continue;}
+            次??=配置.元;
+            if(選択後か){次=配置.元;break;}
+            選択後か=配置.元.Id==this.選択ID;
+        }
+        if(次 is null){return;}
+        var 世代=this.描画世代;
         await this.ノード選択時Async(次);
-        await this.ノードへ移動Async(次.Id);
+        if(!this.破棄済みか&&世代==this.描画世代&&this.選択ID==次.Id){await this.ノードへ移動Async(次.Id,false);}
     }
     private Task 検索キー時Async(KeyboardEventArgs 引数){
-        if(引数.Key=="Enter"){return this.次の一致時Async();}
+        if(!引数.IsComposing&&引数.Key=="Enter"){return this.次の一致時Async();}
         return Task.CompletedTask;
     }
     private async Task ノード選択時Async(ExecutionPlanNode? ノード){this.選択ID=ノード?.Id;this.描画を更新();await this.ノード選択時.InvokeAsync(ノード);}
@@ -178,7 +208,11 @@ public partial class 計画グラフ{
             if(this.破棄済みか||世代!=this.描画世代){return;}
             var 現在=Array.FindIndex(this.配置.ノード,項目=>項目.元.Id==this.選択ID);
             var 次=Math.Clamp(現在+方向,0,this.配置.ノード.Length-1);
-            var ID=this.配置.ノード[次].元.Id;await this.ノード選択時Async(this.配置.ノード[次].元);await this.ノードへ移動Async(ID);this.StateHasChanged();
+            var 対象=this.配置.ノード[次].元;
+            await this.ノード選択時Async(対象);
+            if(this.破棄済みか||世代!=this.描画世代||this.選択ID!=対象.Id){return;}
+            await this.ノードへ移動Async(対象.Id);
+            if(!this.破棄済みか){this.StateHasChanged();}
         });
     }
     private void 倍率変更時(ChangeEventArgs 引数){
@@ -242,8 +276,19 @@ public partial class 計画グラフ{
         if(接続.入力役割 is{} 役割){return 役割;}
         return 表示文言.取得("入力{0}",接続.入力番号);
     }
-    private static string 入力線(計画配置接続 接続)=>曲線(接続.入力.中心X,接続.入力.下端,接続.出力.中心X,接続.出力.Y);
+    private const int 戻り幅=24;
+    private static bool 右側へ戻るか(計画配置接続 接続)=>接続.入力.X==接続.出力.X&&接続.入力.Y>=接続.出力.Y;
+    internal static string 入力線(計画配置接続 接続){
+        if(!右側へ戻るか(接続)){return 曲線(接続.入力.中心X,接続.入力.下端,接続.出力.中心X,接続.出力.Y);}
+        var 右=接続.入力.X+計画配置ノード.幅;
+        var 元=接続.入力.下端-戻り幅;var 先=接続.出力.Y+戻り幅;
+        return FormattableString.Invariant($"M {右} {元} C {右+戻り幅} {元}, {右+戻り幅} {先}, {右} {先}");
+    }
     private static string 入力矢印(計画配置接続 接続){
+        if(右側へ戻るか(接続)){
+            var 右=接続.出力.X+計画配置ノード.幅;var 先=接続.出力.Y+戻り幅;
+            return FormattableString.Invariant($"M {右+8} {先-5} L {右} {先} L {右+8} {先+5}");
+        }
         var X=接続.出力.中心X;
         var Y=接続.出力.Y;
         // 入力線の終点へは上から垂直に入る。

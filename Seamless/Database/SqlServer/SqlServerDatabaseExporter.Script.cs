@@ -55,19 +55,23 @@ public static partial class SqlServerDatabaseExporter{
                                 var names=string.Join(",",insertColumns.Select(column=>SqlServerSchemaScript.Quote(column.Name)));
                                 var header="INSERT INTO "+relation+" ("+names+") VALUES\n";
                                 var statement=new StringBuilder(header);
+                                var values=new string[insertColumns.Length];
                                 var rowCount=0;
                                 while(rows.Read()){
                                     cancellationToken.ThrowIfCancellationRequested();
-                                    var values=Enumerable.Range(0,insertColumns.Length).Select(index=>ScriptValue(rows.GetValue(index)));
-                                    var row="("+string.Join(",",values)+")";
+                                    long rowLength=values.Length+1L; // 両端の括弧と列間のコンマ
+                                    for(var index=0;index<values.Length;index++){
+                                        values[index]=ScriptValue(rows.GetValue(index));
+                                        rowLength+=values[index].Length;
+                                    }
                                     // SQL Server の VALUES 上限より小さくし、LOB を含むバッチのサイズも抑える。
-                                    if(rowCount>0&&(rowCount==256||statement.Length+row.Length>1_000_000)){
+                                    if(rowCount>0&&(rowCount==256||statement.Length+rowLength>1_000_000)){
                                         await Batch(statement.Append(';').ToString()).ConfigureAwait(false);
                                         statement.Clear().Append(header);
                                         rowCount=0;
                                     }
                                     if(rowCount>0){statement.Append(",\n");}
-                                    statement.Append(row);
+                                    statement.Append('(').AppendJoin(',',values).Append(')');
                                     rowCount++;
                                 }
                                 if(rowCount>0){await Batch(statement.Append(';').ToString()).ConfigureAwait(false);}
@@ -106,6 +110,8 @@ public static partial class SqlServerDatabaseExporter{
         string text=>"CONVERT(nvarchar(max),0x"+Convert.ToHexString(global::System.Runtime.InteropServices.MemoryMarshal.AsBytes(text.AsSpan()))+")",
         byte[] bytes=>"0x"+Convert.ToHexString(bytes),
         bool bit=>bit?"1":"0",
+        TimeSpan time when time>=TimeSpan.Zero&&time<TimeSpan.FromDays(1)=>"CONVERT(time(7),'"+time.ToString(@"hh\:mm\:ss\.fffffff",CultureInfo.InvariantCulture)+"')",
+        DateTimeOffset moment=>"CONVERT(datetimeoffset(7),'"+moment.ToString("O",CultureInfo.InvariantCulture)+"')",
         DateTime date=>"CONVERT(datetime2(7), '"+date.ToString("yyyy-MM-ddTHH:mm:ss.fffffff",CultureInfo.InvariantCulture)+"',126)",
         Guid guid=>"'"+guid.ToString("D")+"'",
         float number when float.IsFinite(number)=>"CONVERT(real,'"+number.ToString("R",CultureInfo.InvariantCulture)+"')",

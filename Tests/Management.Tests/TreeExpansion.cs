@@ -155,6 +155,107 @@ public sealed class TreeExpansion{
             Assert.DoesNotContain("data-対象-id=\"query:"+function.Id+"\"",html);
         });
     }
+    [Fact]public async Task ReopeningAReplacedDefinitionReadsTheNewBody(){
+        var operations=DispatchProxy.Create<IManagementOperations,TreeOperations>();var fake=(TreeOperations)(object)operations;
+        fake.Read=id=>Task.FromResult(Version(id));
+        await using var workspace=Workspace(operations);
+        await(Task)Invoke(workspace,"DBを開く時Async","first")!;
+        Set(workspace,"カタログ版","old");
+        fake.Databases=new([new("first","first","replacement",1,"",false)],0,false,"new");
+        await(Task)Invoke(workspace,"DBを開く時Async","first")!;
+        Assert.Contains("選び直",Get<string>(workspace,"案内"));
+        await(Task)Invoke(workspace,"DBを開く時Async","first")!;
+        Assert.Equal("replacement",Get<Dictionary<string,Document>>(workspace,"文書一覧")["first"].定義.Id);
+    }
+    [Fact]public async Task RefreshRemovesMissingDatabaseButKeepsOpenDocumentOnLaterPage(){
+        var operations=DispatchProxy.Create<IManagementOperations,TreeOperations>();var fake=(TreeOperations)(object)operations;
+        fake.Read=id=>Task.FromResult(Version(id));
+        await using var workspace=Workspace(operations);
+        await(Task)Invoke(workspace,"DBを開く時Async","first")!;
+        await(Task)Invoke(workspace,"DBを開く時Async","second")!;
+        var documents=Get<Dictionary<string,Document>>(workspace,"文書一覧");var second=documents["second"];
+        fake.Page=(cursor,version)=>Task.FromResult(cursor==0
+            ?new CatalogPage<CatalogDatabase>([new("other","other","other",1,"",false)],1,true,"new")
+            :new CatalogPage<CatalogDatabase>([second.DB],2,false,"new"));
+        await(Task)Invoke(workspace,"更新Async")!;
+        Assert.Equal(new[]{"other","second"},Get<CatalogDatabase[]>(workspace,"DB一覧").Select(db=>db.Id));
+        Assert.Same(second,Assert.Single(documents).Value);Assert.Equal("second",Get<string>(workspace,"選択DBID"));
+    }
+    [Fact]public async Task LateUnpublishedListCannotReintroduceADiscardedDraft(){
+        var operations=DispatchProxy.Create<IManagementOperations,TreeOperations>();var fake=(TreeOperations)(object)operations;
+        var pending=new TaskCompletionSource<Page<DraftSummary>>(TaskCreationOptions.RunContinuationsAsynchronously);
+        fake.Unpublished=pending.Task;
+        await using var workspace=Workspace(operations);
+        var previous=(Task)Invoke(workspace,"未公開DBを読むAsync")!;
+        fake.Unpublished=Task.FromResult(new Page<DraftSummary>([],0,false));
+        await(Task)Invoke(workspace,"未公開DBを読むAsync")!;
+        pending.SetResult(new([new(new("removed","removed",DefinitionKind.Database,"","",false),1,0,DateTimeOffset.UtcNow)],1,false));
+        await previous;
+        Assert.DoesNotContain(Get<CatalogDatabase[]>(workspace,"DB一覧"),db=>db.Id=="db:removed");
+    }
+    [Fact]public async Task UnpublishedRefreshKeepsLocalChangesAndDropsOnlyDiscardedDrafts(){
+        var operations=DispatchProxy.Create<IManagementOperations,TreeOperations>();var fake=(TreeOperations)(object)operations;
+        fake.Unpublished=Task.FromResult(new Page<DraftSummary>([],0,false));
+        await using var workspace=Workspace(operations);
+        var documents=Get<Dictionary<string,Document>>(workspace,"文書一覧");
+        foreach(var id in new[]{"local","discarded"}){
+            var db=new CatalogDatabase("db:"+id,id,id,0,"",false);
+            documents.Add(db.Id,new(db,null,new(Designer.EmptyManagedDatabase(id,id),"owner",id=="local"?0:1,0,DateTimeOffset.UtcNow)));
+        }
+        Set(workspace,"DB一覧",documents.Values.Select(document=>document.DB).ToArray());
+        await(Task)Invoke(workspace,"未公開DBを読むAsync")!;
+        Assert.Equal("db:local",Assert.Single(Get<CatalogDatabase[]>(workspace,"DB一覧")).Id);
+        Assert.Equal("db:local",Assert.Single(documents).Key);
+    }
+    [Fact]public async Task LateRefreshCannotReplaceANewerCatalog(){
+        var operations=DispatchProxy.Create<IManagementOperations,TreeOperations>();var fake=(TreeOperations)(object)operations;
+        var pending=new TaskCompletionSource<CatalogPage<CatalogDatabase>>(TaskCreationOptions.RunContinuationsAsynchronously);
+        fake.Page=(_,_)=>pending.Task;
+        await using var workspace=Workspace(operations);
+        var previous=(Task)Invoke(workspace,"更新Async")!;
+        fake.Page=(_,_)=>Task.FromResult(new CatalogPage<CatalogDatabase>([],0,false,"new"));
+        await(Task)Invoke(workspace,"更新Async")!;
+        pending.SetResult(new([new("removed","removed","removed",1,"",false)],1,false,"old"));
+        await previous;
+        Assert.Equal("new",Get<string>(workspace,"カタログ版"));Assert.Empty(Get<CatalogDatabase[]>(workspace,"DB一覧"));
+    }
+    [Fact]public async Task FailedNextPageKeepsThePreviousCatalogAndSelection(){
+        var operations=DispatchProxy.Create<IManagementOperations,TreeOperations>();var fake=(TreeOperations)(object)operations;
+        fake.Read=id=>Task.FromResult(Version(id));
+        await using var workspace=Workspace(operations);
+        await(Task)Invoke(workspace,"DBを開く時Async","first")!;
+        var before=Get<CatalogDatabase[]>(workspace,"DB一覧");
+        fake.Page=(cursor,version)=>cursor==0?Task.FromResult(new CatalogPage<CatalogDatabase>([],1,true,"new"))
+            :Task.FromException<CatalogPage<CatalogDatabase>>(new IOException("disconnected"));
+        await Assert.ThrowsAsync<IOException>(()=>(Task)Invoke(workspace,"更新Async")!);
+        Assert.Same(before,Get<CatalogDatabase[]>(workspace,"DB一覧"));
+        Assert.Equal("first",Get<string>(workspace,"選択DBID"));
+    }
+    [Fact]public async Task LatePageCannotAppendRemovedDatabaseAfterRefresh(){
+        var operations=DispatchProxy.Create<IManagementOperations,TreeOperations>();var fake=(TreeOperations)(object)operations;
+        var pending=new TaskCompletionSource<CatalogPage<CatalogDatabase>>(TaskCreationOptions.RunContinuationsAsynchronously);
+        fake.Page=(cursor,_)=>cursor==0?Task.FromResult(new CatalogPage<CatalogDatabase>([],0,false,"new")):pending.Task;
+        await using var workspace=Workspace(operations);
+        Set(workspace,"次ページがあるか",true);Set(workspace,"次カーソル",2L);Set(workspace,"カタログ版","old");
+        var more=(Task)Invoke(workspace,"DBの次ページを読むAsync")!;
+        await(Task)Invoke(workspace,"更新Async")!;
+        pending.SetResult(new([new("removed","removed","removed",1,"",false)],3,false,"old"));
+        await more;
+        Assert.Empty(Get<CatalogDatabase[]>(workspace,"DB一覧"));
+    }
+    [Fact]public async Task DoubleClickOnMoreAppendsThePageOnlyOnce(){
+        var operations=DispatchProxy.Create<IManagementOperations,TreeOperations>();var fake=(TreeOperations)(object)operations;
+        var pending=new TaskCompletionSource<CatalogPage<CatalogDatabase>>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var reads=0;fake.Page=(_,_)=>{reads++;return pending.Task;};
+        await using var workspace=Workspace(operations);
+        Set(workspace,"次ページがあるか",true);Set(workspace,"次カーソル",2L);Set(workspace,"カタログ版","catalog");
+        var first=(Task)Invoke(workspace,"DBの次ページを読むAsync")!;
+        var second=(Task)Invoke(workspace,"DBの次ページを読むAsync")!;
+        pending.SetResult(new([new("third","third","third",1,"",false)],3,false,"catalog"));
+        await Task.WhenAll(first,second);
+        Assert.Equal(1,reads);
+        Assert.Equal(new[]{"first","second","third"},Get<CatalogDatabase[]>(workspace,"DB一覧").Select(db=>db.Id));
+    }
     [Fact]public async Task SelectingAReplacedPublishedDatabaseRefreshesTheTreeWithoutReadingTheOldDefinition(){
         var operations=DispatchProxy.Create<IManagementOperations,TreeOperations>();var fake=(TreeOperations)(object)operations;
         fake.Databases=new([new("replacement","first","replacement",1,"",false)],0,false,"new");
@@ -265,9 +366,10 @@ public sealed class TreeExpansion{
         var document=new Document(new("first","first","first",1,"",false),new(definition,1,"owner",DateTimeOffset.UtcNow),null);
         Get<Dictionary<string,Document>>(workspace,"文書一覧").Add("first",document);
         Invoke(workspace,"文書を選ぶ","first");Invoke(workspace,"表データ表示時","dbo0.Items");
-        foreach(var display in new[]{"データ","構造","ソース","履歴"}){
-            var field=typeof(管理ワークスペース).GetField("表示",BindingFlags.Instance|BindingFlags.NonPublic)!;
-            field.SetValue(workspace,Enum.Parse(field.FieldType,display));
+        var current=Get<Dictionary<string,対象文書状態>>(workspace,"対象文書一覧")[Get<string>(workspace,"選択作業文書ID")];
+        foreach(var display in current.表示項目){
+            await (Task)Invoke(workspace,"対象タブを開くAsync",current,display)!;
+            Assert.Equal(display,current.表示);
             var selected=(CatalogObject)Invoke(workspace,"ツリー選択オブジェクト","first")!;
             Assert.Equal("dbo0.Items",selected.Id);Assert.Equal("Table",selected.Kind);
             Assert.Null(Invoke(workspace,"ツリー選択オブジェクト","second"));
@@ -288,11 +390,12 @@ public sealed class TreeExpansion{
         Invoke(workspace,"文書を選ぶ","first");Invoke(workspace,"問い合わせ表示時",document,"dbo0.ItemList");
         var selected=(CatalogObject)Invoke(workspace,"ツリー選択オブジェクト","first")!;
         Assert.Equal("dbo0.ItemList",selected.Id);Assert.Equal("View",selected.Kind);
-        Invoke(workspace,"文書を選ぶ","first");Set(workspace,"ツリー所属選択中か",false);Set(workspace,"実行問い合わせ",null);Set(workspace,"計画対象",new QueryPlanRequest("first","dbo0.ItemList",1));
+        var current=Get<Dictionary<string,対象文書状態>>(workspace,"対象文書一覧")[Get<string>(workspace,"選択作業文書ID")];
+        await (Task)Invoke(workspace,"対象タブを開くAsync",current,"実行計画")!;
         Assert.Equal("dbo0.ItemList",((CatalogObject)Invoke(workspace,"ツリー選択オブジェクト","first")!).Id);
-        Set(workspace,"計画対象",new QueryPlanRequest("other-definition","dbo0.ItemList",1));
+        Assert.Null(Invoke(workspace,"ツリー選択オブジェクト","second"));
+        Invoke(workspace,"スキーマを選ぶ","dbo0");
         Assert.Null(Invoke(workspace,"ツリー選択オブジェクト","first"));
-        Invoke(workspace,"クエリ一覧表示時");Assert.Null(Invoke(workspace,"ツリー選択オブジェクト","first"));
     }
     [Theory]
     [InlineData("Table","Table")]
@@ -329,7 +432,8 @@ public sealed class TreeExpansion{
             Assert.Contains("比較エディター",html);
             Assert.DoesNotContain("定義を編集",html);
             Assert.DoesNotContain("編集中のC#を検証しています。",html);
-            Assert.False(document.計画を開いたか);
+            Assert.Contains(表示文言.取得("C#・実行計画"),html);
+            Assert.Contains("class=\"対象の実行計画\"",html);
         }
 
         Assert.NotNull((await first.作成("dbo0",group,"invalid-name")).案内);
@@ -494,11 +598,46 @@ public sealed class TreeExpansion{
         await using var workspace=Workspace(operations);
         var selecting=(Task)Invoke(workspace,"DBを開く時Async","second")!;
         Assert.False(selecting.IsCompleted);Assert.NotEmpty(Get<System.Collections.IList>(workspace,"実行中の操作"));
-        await(Task)Invoke(workspace,"DBツリー開閉時Async","second",true)!;
+        var expanding=(Task)Invoke(workspace,"DBツリー開閉時Async","second",true)!;
         var state=(ツリー展開状態)Invoke(workspace,"DBツリー状態","second")!;Assert.True(state.展開中か);
         await(Task)Invoke(workspace,"DBツリー開閉時Async","second",false)!;Assert.False(state.展開中か);
-        pending.SetResult(Version("second"));await selecting;
+        pending.SetResult(Version("second"));
+        await Task.WhenAll(selecting,expanding);
+        Assert.Equal(1,reads);
         Assert.False(state.展開中か);Assert.Equal("second",Get<string>(workspace,"選択DBID"));
+    }
+
+    [Fact]public async Task RemovingDatabaseInvalidatesThePendingReadBeforeReopeningItsId(){
+        var pending=new TaskCompletionSource<DefinitionVersion>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var operations=DispatchProxy.Create<IManagementOperations,TreeOperations>();var reads=0;
+        ((TreeOperations)(object)operations).Read=id=>++reads==1?pending.Task:Task.FromResult(Version(id));
+        await using var workspace=Workspace(operations);
+        var opening=(Task)Invoke(workspace,"DBツリーを開閉Async","second",true)!;
+        Invoke(workspace,"DB文書を外す",new CatalogDatabase("second","second","second",1,"",false));
+        var reopening=(Task)Invoke(workspace,"DBツリーを開閉Async","second",true)!;
+        pending.SetResult(Version("obsolete"));
+        await reopening;
+        Assert.Equal(2,reads);
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(()=>opening);
+        Assert.Equal("second",Get<Dictionary<string,Document>>(workspace,"文書一覧")["second"].定義.Id);
+        Assert.True(((ツリー展開状態)Invoke(workspace,"DBツリー状態","second")!).展開中か);
+    }
+
+    [Fact]public async Task RemovingDatabaseReleasesItsEditorsAndExpansionOnly(){
+        await using var workspace=Workspace(DispatchProxy.Create<IManagementOperations,TreeOperations>());
+        var editors=Get<Dictionary<(Document,bool),変更ソース表示>>(workspace,"DB比較欄");
+        var documents=Get<Dictionary<string,Document>>(workspace,"文書一覧");
+        foreach(var id in new[]{"first","second"}){
+            var document=new Document(new(id,id,id,1,"",false),Version(id),null);
+            documents.Add(id,document);
+            editors.Add((document,false),new());editors.Add((document,true),new());
+            ((ツリー展開状態)Invoke(workspace,"DBツリー状態",id)!).展開中か=true;
+        }
+        Invoke(workspace,"DB文書を外す",documents["first"].DB);
+        Assert.Equal(2,editors.Count);
+        Assert.All(editors.Keys,key=>Assert.Same(documents["second"],key.Item1));
+        Assert.False(((ツリー展開状態)Invoke(workspace,"DBツリー状態","first")!).展開中か);
+        Assert.True(((ツリー展開状態)Invoke(workspace,"DBツリー状態","second")!).展開中か);
     }
 
     private static 管理ワークスペース Workspace(IManagementOperations operations){
@@ -517,18 +656,56 @@ public sealed class TreeExpansion{
     private static T Get<T>(object target,string name)=>(T)target.GetType().GetField(name,BindingFlags.Instance|BindingFlags.NonPublic)!.GetValue(target)!;
     private static void Set(object target,string name,object? value)=>target.GetType().GetField(name,BindingFlags.Instance|BindingFlags.NonPublic)!.SetValue(target,value);
     private static void Parameter(object target,string name,object? value)=>target.GetType().GetProperty(name,BindingFlags.Instance|BindingFlags.Public|BindingFlags.NonPublic)!.SetValue(target,value);
+    [Theory]
+    [InlineData("switch")][InlineData("dispose")][InlineData("repeat")][InlineData("error")]
+    [InlineData("refresh")][InlineData("return")][InlineData("reopen")]
+    public async Task StorageOpenOnlyCompletesOnceForTheCurrentSelection(string action){
+        var opened=new List<string>();
+        using var services=new ServiceCollection().AddKeyedSingleton<Action<string>>("OpenStorageDirectory",opened.Add).BuildServiceProvider();
+        var operations=DispatchProxy.Create<IManagementOperations,TreeOperations>();
+        var pending=new TaskCompletionSource<ServerInfo>(TaskCreationOptions.RunContinuationsAsynchronously);
+        ((TreeOperations)operations).Info=pending.Task;
+        var view=new 保存先状態ビュー();
+        Parameter(view,"サービス",services);Parameter(view,"管理操作",operations);
+        Invoke(view,"選ぶ","first");
+        Task Open()=>(Task)Invoke(view,"保存先を開くAsync")!;
+        var opening=Open();
+        Assert.False(opening.IsCompleted);
+        var duplicate=action=="repeat"?Open():Task.CompletedTask;
+        if(action=="dispose"){view.Dispose();}
+        if(action is "switch" or "error" or "return" or "reopen"){Invoke(view,"選ぶ","second");}
+        if(action=="return"){Invoke(view,"選ぶ","first");}
+        if(action=="refresh"){await (Task)Invoke(view,"再読込Async")!;}
+        if(action=="reopen"){
+            ((TreeOperations)operations).Info=null;
+            await Open();
+        }
+        if(action=="error"){pending.SetException(new IOException("old request"));}
+        else{pending.SetResult(new ServerInfo(Guid.NewGuid(),"fixture","fixture",[]));}
+        await Task.WhenAll(opening,duplicate);
+        Assert.Null(Get<string?>(view,"失敗"));
+        if(action=="repeat"){Assert.Equal("first",Assert.Single(opened));}
+        else if(action=="reopen"){Assert.Equal("second",Assert.Single(opened));}
+        else{Assert.Empty(opened);}
+        if(action!="dispose"){view.Dispose();}
+    }
     public class TreeOperations:DispatchProxy{
+        public Task<ServerInfo>? Info;
         public Func<string,Task<DefinitionVersion>> Read=null!;
         public bool RejectPublishedFunctions;
+        public Task<Page<DraftSummary>>? Unpublished;
+        public Func<long,string,Task<CatalogPage<CatalogDatabase>>>? Page;
         public CatalogPage<CatalogDatabase>? Databases;
         public int DefinitionReads;
         public int QueryReads;
         public Draft? Draft;
         public DefinitionSummary[] Queries=[];
         protected override object? Invoke(MethodInfo? method,object?[]? args)=>method!.Name switch{
-            nameof(IManagementOperations.InfoAsync)=>Task.FromResult(new ServerInfo(Guid.NewGuid(),"fixture","fixture",[])),
+            nameof(IManagementOperations.InfoAsync)=>this.Info??Task.FromResult(new ServerInfo(Guid.NewGuid(),"fixture","fixture",[])),
             nameof(IManagementOperations.ReadRowsAsync) when args![0] is TableRowsRequest{Database:"system",Table:"StorageStatus"}=>Task.FromResult(new TableRows(0,[],false)),
             nameof(IManagementOperations.GetDefinitionAsync)=>this.ReadDefinition((string)args![0]!),
+            nameof(IManagementOperations.UnpublishedDatabasesAsync) when this.Unpublished is not null=>this.Unpublished,
+            nameof(IManagementOperations.DatabasesAsync) when this.Page is not null=>this.Page((long)args![0]!, (string)args[1]!),
             nameof(IManagementOperations.DatabasesAsync) when this.Databases is not null=>Task.FromResult(this.Databases),
             nameof(IManagementOperations.FindDraftAsync)=>Task.FromResult(this.Draft),
             nameof(IManagementOperations.FunctionsAsync) when this.RejectPublishedFunctions=>Task.FromException<CatalogPage<FunctionSummary>>(new ManagementException("BuildMismatch","保管済み成果物が変更されています: dependency-004.dll")),

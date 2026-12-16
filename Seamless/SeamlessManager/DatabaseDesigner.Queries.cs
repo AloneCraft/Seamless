@@ -372,7 +372,7 @@ public static partial class DatabaseDesigner{
             _=>throw new ManagementException("Unsupported","処理本体の形式を解釈できません。C#で編集してください。")
         };
         var syntax=query.Syntax;
-        var source=new SourceEditor().Apply(updated.Source,new(updated.Source.Hash(),syntax.SyntaxTree.FilePath,syntax.SpanStart,syntax.Span.Length,replaced.WithoutLeadingTrivia().WithoutTrailingTrivia().ToFullString()));
+        var source=SourceEditor.Replace(updated.Source,syntax.SyntaxTree.FilePath,syntax.SpanStart,syntax.Span.Length,replaced.WithoutLeadingTrivia().WithoutTrailingTrivia().ToFullString());
         return updated with{Source=source};
     }
     // 新しいファイルはLFで作る。AppendLineはWindowsでCRLFとなり、同じ定義でもOSごとにソースと成果物のハッシュが変わる。

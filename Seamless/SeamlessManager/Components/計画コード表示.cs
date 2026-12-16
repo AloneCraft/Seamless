@@ -19,12 +19,16 @@ internal sealed record 計画コード表示(string 名前,string 本文,int 開
         }
         return 作成(表示文言.取得("呼び出し先を展開（表示用）"),本文,1,範囲);
     }
+    internal static SourceFile? 対応ファイル(SourceSnapshot? ソース,ExecutionPlanNode ノード){
+        if(ソース is null||ノード.SourcePath is null||ノード.Start<0||ノード.Length<=0){return null;}
+        var ファイル=DatabaseDesigner.ResolvePlanSourceFile(ソース,ノード.SourcePath);
+        return ファイル is not null&&ノード.Start<=ファイル.Text.Length-ノード.Length?ファイル:null;
+    }
     internal static 計画コード表示[] 元コード(ExecutionPlanDocument 計画,SourceSnapshot? ソース){
         if(ソース is null){return [];}
-        var 位置=計画.Nodes.Where(ノード=>ノード.SourcePath is not null&&ノード.Length>0&&
-                計画グラフ配置.層を取得(ノード)==計画表示層.元のクエリ)
-            .Select(ノード=>(ノード,ファイル:DatabaseDesigner.ResolvePlanSourceFile(ソース,ノード.SourcePath!)))
-            .Where(項目=>項目.ファイル is not null&&項目.ノード.Start>=0&&項目.ノード.Start<=項目.ファイル.Text.Length-項目.ノード.Length);
+        var 位置=計画.Nodes.Where(ノード=>計画グラフ配置.層を取得(ノード)==計画表示層.元のクエリ)
+            .Select(ノード=>(ノード,ファイル:対応ファイル(ソース,ノード)))
+            .Where(項目=>項目.ファイル is not null);
         var options=new CSharpParseOptions(LanguageVersion.CSharp14,preprocessorSymbols:ソース.Defines??[]);
         return 位置.GroupBy(項目=>項目.ファイル!).SelectMany(組=>{
             var テキスト=SourceText.From(組.Key.Text);
@@ -73,14 +77,19 @@ internal sealed record 計画コード表示(string 名前,string 本文,int 開
         構文.FindToken(開始).Parent?.AncestorsAndSelf().OfType<MemberDeclarationSyntax>()
             .FirstOrDefault(宣言=>宣言 is PropertyDeclarationSyntax or MethodDeclarationSyntax&&宣言.Span.Contains(new TextSpan(開始,長さ)));
 
-    internal static 計画コード表示[] 生成コード(統合実行計画? 計画,bool 計測か,bool ブロック範囲か=false){
-        if(計画 is null){return [];}
-        var 表示=new List<計画コード表示>();
+    internal static (計画コード表示[] 整形,計画コード表示[] 原文,GeneratedExecutionCode?[] 検証済み,bool 不正あり) 生成コード(統合実行計画? 計画,bool 計測か,bool ブロック範囲か=false){
+        if(計画 is null){return ([],[],[],false);}
+        var 表示=new List<計画コード表示>(計画.元計画.Length);
+        var 原文=new List<計画コード表示>(計画.元計画.Length);
+        var 検証済み=new GeneratedExecutionCode?[計画.元計画.Length];
+        var 不正あり=false;
         for(var 原番号=0;原番号<計画.元計画.Length;原番号++){
             var 元=計画.元計画[原番号];
             var コード=計測か?元.ProfiledGeneratedCode:元.GeneratedCode;
             if(コード?.BodyText is not{} 本文){continue;}
-            try{GeneratedExecutionCodeValidator.Validate(コード);}catch(InvalidDataException){continue;}
+            try{GeneratedExecutionCodeValidator.Validate(コード);}
+            catch(InvalidDataException){不正あり=true;continue;}
+            検証済み[原番号]=コード;
             var ID一覧=元.Nodes.Select(ノード=>ノード.Id).ToHashSet(StringComparer.Ordinal);
             var 範囲一覧=コード.PlanRanges.Where(範囲=>ID一覧.Contains(範囲.NodeId))
                 .Select(範囲=>範囲 with{NodeId=計画.表示ID(元,範囲.NodeId)}).ToList();
@@ -90,10 +99,12 @@ internal sealed record 計画コード表示(string 名前,string 本文,int 開
                     if(範囲.長さ>0){範囲一覧.Add(new(計画グラフ配置.生成ブロックID(計画.計画,原番号,ブロック.Id),範囲.開始,範囲.長さ));}
                 }
             }
-            表示.Add(作成(コード.MethodKey??元.MethodKey,本文,1,範囲一覧.Select(範囲=>
-                new 計画コード範囲(範囲.NodeId,範囲.Start,範囲.Length))));
+            var 本文範囲=範囲一覧.Select(項目=>new 計画コード範囲(項目.NodeId,項目.Start,項目.Length)).ToArray();
+            var 名前=コード.MethodKey??元.MethodKey;
+            表示.Add(作成(名前,本文,1,本文範囲));
+            原文.Add(new(名前,本文,1,本文範囲));
         }
-        return 表示.ToArray();
+        return (表示.ToArray(),原文.ToArray(),検証済み,不正あり);
     }
 
     private static string 長い式を改行(string 本文){

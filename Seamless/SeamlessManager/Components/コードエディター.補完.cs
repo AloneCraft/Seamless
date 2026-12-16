@@ -27,9 +27,14 @@ public partial class コードエディター{
     private bool 補完中か;
 
     private void 補完の入力を照合(){
-        if(this.直前補完範囲!=this.補完範囲){this.補完範囲版++;}
+        var 範囲変更=this.直前補完範囲!=this.補完範囲;
+        if(範囲変更){
+            this.補完範囲版++;
+            this.シンボル解析.Dispose();
+            this.署名取消?.Cancel();
+        }
         // 親の本文は最新より遅れることがある。本文の違いでは取り消さず、ブラウザーが自分の入力と照合して古い結果を捨てる。
-        if(this.直前補完範囲!=this.補完範囲||this.読み取り専用か){this.補完を取消();}
+        if(範囲変更||this.読み取り専用か){this.補完を取消();}
         this.直前補完範囲=this.補完範囲;
     }
     private void 補完を取消(bool 候補を保持か=false){
@@ -38,7 +43,7 @@ public partial class コードエディター{
     }
     private SourceSnapshot 補完入力を作る(string 入力値){
         var 範囲=this.補完範囲??throw new ManagementException("InvalidRequest","補完するソース範囲がありません。");
-        return new SourceEditor().Apply(範囲.ソース,new(範囲.ソース.Hash(),範囲.パス,範囲.開始,範囲.長さ,入力値));
+        return SourceEditor.Replace(範囲.ソース,範囲.パス,範囲.開始,範囲.長さ,入力値);
     }
     [JSInvokable]public async Task<object?> CodeSymbols(int 位置,int 入力版,int 表示版,string? 本文){
         if(this.破棄済みか||this.Sqlか||this.補完範囲?.RELクエリか==true||位置<0){return null;}
@@ -57,17 +62,24 @@ public partial class コードエディター{
         var パス=範囲?.パス??"Editor.cs";
         var 前=外側 is{} 枠?枠.Opening.ReplaceLineEndings("\n")+"\n":"";
         var 開始=範囲 is null?前.Length:
-            範囲.ソース.Files.Single(file=>file.Path==パス).Text[..範囲.開始].ReplaceLineEndings("\n").Length;
+            表示長(範囲.ソース.Files.Single(file=>file.Path==パス).Text.AsSpan(0,範囲.開始));
         try{
-            var 索引=await this.シンボル解析.読む(範囲?.ソース,パス,本文,
-                ()=>範囲 is null
+            var 処理=this.シンボル解析.読む(範囲?.ソース,パス,本文,
+                固定=>範囲 is null
                     ?new SourceSnapshot("editor",[new(パス,前+本文+(外側 is{} 終端?"\n"+終端.Closing:""))],[])
-                    :new SourceEditor().Apply(範囲.ソース,new(範囲.ソース.Hash(),パス,範囲.開始,範囲.長さ,本文)),
+                    :SourceEditor.Replace(固定!,パス,範囲.開始,範囲.長さ,本文),
                 範囲?.DB定義 is not null?static (入力,_)=>new Server.RuntimeCompiler().CompileSchemaForCodeAssistance(入力):コードシンボル索引.コンパイル);
-            if(this.破棄済みか||範囲!=this.補完範囲||外側!=this.外側宣言||索引.選ぶ(開始+位置) is not{} 結果){return null;}
-            コードシンボル索引.範囲 写す(コードシンボル索引.範囲 項目)=>new(項目.From-開始,項目.To-開始);
-            return new{active=写す(結果.現在),
-                ranges=結果.参照.Where(項目=>開始<=項目.From&&項目.To<=開始+本文.Length).Select(写す).ToArray()};
+            var 索引=await 処理;
+            if(this.破棄済みか||!this.シンボル解析.現在か(処理)||範囲!=this.補完範囲||外側!=this.外側宣言||索引.選ぶ(開始+位置) is not{} 結果){return null;}
+            // 参照はソース順。表示範囲に収まる連続部分だけを画面の座標に変換する。
+            var 参照=結果.参照;
+            var 左=0;
+            var 右=参照.Length;
+            while(左<右&&参照[左].From<開始){左++;}
+            while(右>左&&参照[右-1].To>開始+本文.Length){右--;}
+            var 表示=new コードシンボル索引.範囲[右-左];
+            for(var i=左;i<右;i++){表示[i-左]=new(参照[i].From-開始,参照[i].To-開始);}
+            return new{active=new コードシンボル索引.範囲(結果.現在.From-開始,結果.現在.To-開始),ranges=表示};
         }catch(Exception 例外)when(例外 is OperationCanceledException or ManagementException){return null;}
     }
     [JSInvokable]public Task 補完要求Async(int 位置,string 入力値)=>this.候補要求Async(位置,入力値,false);
@@ -129,7 +141,7 @@ public partial class コードエディター{
         if(this.補完範囲 is not{} 範囲||位置<0||位置>入力値.Length){return null;}
         var ソース=this.補完入力を作る(入力値);
         var 本文=ソース.Files.Single(項目=>項目.Path==範囲.パス).Text;
-        var 続き=CSharpCodeCompletion.ClosingStatement(本文,範囲.開始+位置,ソース.Defines);
+        var 続き=CSharpCodeCompletion.ClosingStatement(本文,範囲.開始+位置,ソース.Defines,範囲.開始+入力値.Length);
         return 続き is{} 変更&&変更.Existing<=入力値.Length-位置?new{text=変更.Text,existing=変更.Existing}:null;
     }
     [JSInvokable]public async Task<object?> 引数案内Async(int 位置,string 入力値){
@@ -142,7 +154,8 @@ public partial class コードエディター{
             var ソース=this.補完入力を作る(入力値);
             Func<SourceSnapshot,Microsoft.CodeAnalysis.CSharp.CSharpCompilation>? 解析=null;
             if(範囲.DB定義 is not null){解析=new Server.RuntimeCompiler().CompileSchemaForCodeAssistance;}
-            return await Task.Run(()=>this.補完器.Constructors(ソース,範囲.パス,範囲.開始+位置,解析,取消.Token,includeMethods:true),取消.Token);
+            var 案内=await Task.Run(()=>this.補完器.Constructors(ソース,範囲.パス,範囲.開始+位置,解析,取消.Token,includeMethods:true),取消.Token);
+            return 取消.IsCancellationRequested||this.破棄済みか||this.読み取り専用か||範囲!=this.補完範囲?null:案内;
         }catch(OperationCanceledException)when(取消.IsCancellationRequested){return null;}
         catch(ManagementException){return null;}
         finally{if(ReferenceEquals(this.署名取消,取消)){this.署名取消=null;}}

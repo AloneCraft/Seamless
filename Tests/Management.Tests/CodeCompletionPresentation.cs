@@ -72,6 +72,32 @@ public sealed class CodeCompletionPresentation{
         });
     }
 
+    [Theory]
+    [InlineData("q.Select(a=>a","\n;",")")]
+    [InlineData("F(G(x","\n;","))")]
+    [InlineData("F(x","",");")]
+    [InlineData("F(x",", y);",null)]
+    [InlineData("F(x",");",null)]
+    [InlineData("x","\n;",null)]
+    public async Task CompleteStatementRespectsTheEditableEnd(string input,string after,string? expected){
+        const string before="class C { object M(){return ";
+        var source=new SourceSnapshot("r1",[new("Code.cs",before+after+"\n}}")],[]);
+        using var provider=new ServiceCollection().AddLogging().AddSingleton<IJSRuntime,NoScripts>().BuildServiceProvider();
+        await using var renderer=new HtmlRenderer(provider,provider.GetRequiredService<ILoggerFactory>());
+        await renderer.Dispatcher.InvokeAsync(async()=>{
+            Editor? editor=null;
+            await renderer.RenderComponentAsync<Editor>(ParameterView.FromDictionary(new Dictionary<string,object?>{
+                {"Capture",(Action<Editor>)(value=>editor=value)},{"値",input},{"補完範囲",new コード補完範囲(source,"Code.cs",before.Length,0)}
+            }));
+            var result=editor!.文の続きを取得(input.Length,input);
+            if(expected is null){Assert.Null(result);return;}
+            Assert.NotNull(result);
+            var edit=System.Text.Json.JsonSerializer.SerializeToElement(result);
+            Assert.Equal(expected,edit.GetProperty("text").GetString());
+            Assert.Equal(0,edit.GetProperty("existing").GetInt32());
+        });
+    }
+
     [Fact]
     public async Task ReadOnlyEditorsDoNotExposeCompletionControls(){
         var source=new SourceSnapshot("r1",[new("Code.cs","class C {}")],[]);

@@ -44,6 +44,17 @@ public sealed class QueryPlanPresentation{
             Assert.False(view.TooltipMap.ContainsKey("invalid"));
             if(allowed){await view.Select(node);view.Refresh();Assert.Contains(text,System.Net.WebUtility.HtmlDecode(rendered.ToHtmlString()));Assert.Equal(calls,sourceCalls);}
             Assert.Equal(sourceMode is "Parent" or "Historical"?0:1,sourceCalls);
+            if(allowed){
+                var original=source.Files[0];
+                source.Files[0]=new("Query.cs",new string('Z',text.Length));
+                view.Refresh();
+                Assert.Empty(view.TooltipMap);
+                await view.Select(node);
+                Assert.Null(view.Snippet);
+                source.Files[0]=original;
+                view.Refresh();
+                Assert.Contains(new string('A',511),view.TooltipMap["source"]);
+            }
         });
     }
 

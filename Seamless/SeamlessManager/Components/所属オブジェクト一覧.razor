@@ -87,7 +87,6 @@
         foreach(var 種類 in 固定分類.Concat(this.削除項目.Select(分類)).Distinct(StringComparer.Ordinal)){
                 if(!組.Any(既存=>既存.Key==種類)){
                     組.Add(new 空の分類(種類));
-                }else{
                 }
         }
         return 組.OrderBy(項目=>{var 位置=Array.IndexOf(分類の並び,項目.Key);if(位置<0){return 分類の並び.Length;}return 位置;});
@@ -160,9 +159,11 @@
     private static string 追加文言(string 種類)=>種類 switch{"Table"=>"テーブルを追加","Relation"=>"リレーションを追加","View"=>"ビューを追加","Property"=>"プロパティを追加",_=>"関数を追加"};
     private static string 新しい名前の説明(string 種類)=>種類 switch{"View"=>"新しいビュー名","Property"=>"新しいプロパティ名",_=>"新しい関数名"};
     private static string アイコン(string 種類)=>種類 switch{"Table" or "Set" or "Relation"=>"テーブル","View" or "SystemView" or "RelationQuery"=>"ビュー","Property"=>"型",_=>"関数"};
-    private static string 項目ID(CatalogObject 項目){if(項目.Kind=="Table"){return "table:"+項目.Id;}if(項目.Kind=="Set"){return "set:"+項目.Id;}return "query:"+項目.Id;}
+
     private void 分類を描く(Microsoft.AspNetCore.Components.Rendering.RenderTreeBuilder __builder,IGrouping<string,CatalogObject> 組){
     var 一括対象か=組.Key=="Table"&&テーブル一覧選択時.HasDelegate;
+    var グループID=並びグループ(組.Key);
+    var 接頭辞=オブジェクト表示順序.行接頭辞(組.Key);
     var 削除済み=削除項目.Where(項目=>分類(項目)==組.Key).ToArray();
     <div @key="組.Key" class="オブジェクト分類">
         <対象操作ホスト メニューを表示するか="false" 追加ボタンを表示するか="false" メニュー要求時="メニュー要求時" ID="@("group:"+組.Key+":"+所属)" 未適用か="@(削除済み.Length>0||組.Any(項目=>公開済みか?.Invoke(項目)==false))" 名前="@表示文言.取得(表示名(組.Key))" 選択時="()=>分類選択時.InvokeAsync((所属,組.Key))" 選択中か="@(分類選択中か?.Invoke(所属,組.Key)==true||一括対象か&&テーブル一覧選択中か)" 展開中か="展開状態.分類展開中か(所属,組.Key)" 展開変更時="展開=>展開状態.分類を開閉(所属,組.Key,展開)">
@@ -172,17 +173,18 @@
         <div data-tree-children class="オブジェクト子一覧" hidden="@(!展開状態.分類展開中か(所属,組.Key))" inert="@(!展開状態.分類展開中か(所属,組.Key))">
             @foreach(var 項目 in 展開状態.表示順序.適用(組,所属,組.Key)){
                 var 公開項目=公開時の項目?.Invoke(項目);
-                var 関係図へ移動可能か=関係図へ追加可能か&&項目.Kind=="Table"&&名前変更中ID!=項目.Id;
+                var 行編集中か=名前変更中ID==項目.Id||行編集基準?.Object.Id==項目.Id;
+                var 関係図へ移動可能か=関係図へ追加可能か&&項目.Kind=="Table"&&!行編集中か;
                 <div @key="項目.Id" class="所属並び項目" data-relation-source="@(関係図へ移動可能か?項目.Id:null)" draggable="@(関係図へ移動可能か?"true":null)">
-                <対象操作ホスト メニューを表示するか="false" 追加ボタンを表示するか="false" ID="@項目ID(項目)" 未適用か="@(公開済みか?.Invoke(項目)==false)" 名前="@(項目.Schema+" "+項目.Name)" オブジェクト表示順グループ="@並びグループ(組.Key)" オブジェクト表示順可能か="表示順可能か" 展開中か="@表展開状態(項目)" 展開変更時="展開=>展開状態.テーブルを開閉(項目.Id,展開)" 選択中か="@(選択オブジェクト is{} 選択&&選択.Id==項目.Id&&選択.Kind==項目.Kind&&選択.Schema==項目.Schema)" 選択時="()=>選択時.InvokeAsync(項目)" メニュー要求時="メニュー要求時" 名前変更時="@(名前変更可能か(項目)?EventCallback.Factory.Create(this,()=>名前変更を開始(項目)):default)" 行操作="@行操作(項目)">
+                <対象操作ホスト メニューを表示するか="false" 追加ボタンを表示するか="false" ID="@(接頭辞+項目.Id)" 未適用か="@(公開済みか?.Invoke(項目)==false)" 名前="@(項目.Schema+" "+項目.Name)" オブジェクト表示順グループ="@グループID" オブジェクト表示順可能か="@(表示順可能か&&!関係図へ移動可能か&&!行編集中か)" 展開中か="@表展開状態(項目)" 展開変更時="展開=>展開状態.テーブルを開閉(項目.Id,展開)" 選択中か="@(選択オブジェクト is{} 選択&&選択.Id==項目.Id&&選択.Kind==項目.Kind&&選択.Schema==項目.Schema)" 選択時="()=>選択時.InvokeAsync(項目)" メニュー要求時="メニュー要求時" 名前変更時="@(名前変更可能か(項目)?EventCallback.Factory.Create(this,()=>名前変更を開始(項目)):default)" 行操作="@行操作(項目)">
                     <span class="DBアイコン"><操作アイコン 種類="@アイコン(項目.Kind)"/></span>
                     @if(行編集基準?.Object.Id==項目.Id){
                         <span class="ツリー行編集" data-tree-inline-editor @onclick:stopPropagation="true" @onkeydown:stopPropagation="true">
                             <input @ref="行名前入力" class="ツリー名前入力" data-tree-name-editor aria-label="@表示文言.取得("名前の変更")"
                                    disabled="@(編集操作停止中か||処理中か)" @bind="行の名前" @bind:event="oninput" @onkeydown="行編集キー時Async" autocomplete="off"/>
                             <span class="ツリー行の型入力" @onkeydown="行編集キー時Async"><型入力 @ref="行型入力" ラベル="戻り型" 値="@行の型" 候補="型候補" 値変更時="型=>行の型=型"/></span>
-                            <button type="button" class="行右ボタン" data-tree-edit-commit aria-label="@表示文言.取得("下書きに反映")" disabled="@(編集操作停止中か||処理中か)" data-ui-sound="confirm" @onclick="行編集確定Async"><操作アイコン 種類="確認"/></button>
-                            <button type="button" class="行右ボタン" data-tree-edit-discard aria-label="@表示文言.取得("取消")" disabled="@処理中か" data-ui-sound="cancel" @onclick="行編集取消Async"><操作アイコン 種類="取消"/></button>
+                            <button type="button" class="行右ボタン" aria-label="@表示文言.取得("下書きに反映")" disabled="@(編集操作停止中か||処理中か)" data-ui-sound="confirm" @onclick="行編集確定Async"><操作アイコン 種類="確認"/></button>
+                            <button type="button" class="行右ボタン" data-edit-cancel aria-label="@表示文言.取得("取消")" disabled="@処理中か" data-ui-sound="cancel" @onclick="行編集取消Async"><操作アイコン 種類="取消"/></button>
                         </span>
                     }else if(名前変更中ID==項目.Id){
                         <span class="ツリー名前変更" @onclick:stopPropagation="true" @onkeydown:stopPropagation="true"><インライン名前入力 名前="名前の変更" 初期値="@項目.Name" クラス="ツリー名前入力" 無効か="@(編集操作停止中か||処理中か)" 確定時="名前=>名前変更確定Async(項目,名前)" 取消時="名前変更を閉じる"/></span>

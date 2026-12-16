@@ -30,7 +30,7 @@ public sealed class UnifiedTreeMenus{
     [InlineData("databases","全ソース")]
     [InlineData("table:Items","生成コード,対象コピー,対象削除")]
     public async Task TreeMenusShowOnlyTheRowOwnActions(string id,string expected){
-        await using var workspace=await Workspace(ManagementPermission.All);
+        await using var workspace=Workspace(ManagementPermission.All);
         await(Task)Invoke(workspace,"メニュー要求時Async",new 対象操作要求(id,default,0,0))!;
         var ids=Commands(workspace,Get<object>(workspace,"メニュー対象")).Select(command=>(string)command.GetType().GetProperty("ID")!.GetValue(command)!).ToArray();
         Assert.Equal(expected.Split(',',StringSplitOptions.RemoveEmptyEntries),ids);
@@ -38,7 +38,7 @@ public sealed class UnifiedTreeMenus{
     }
     [Theory,InlineData(ManagementPermission.All,true),InlineData(ManagementPermission.View,false)]
     public async Task TreeMenuCopiesTheTableDraftWhenTheUserCanEdit(ManagementPermission permission,bool canCopy){
-        await using var workspace=await Workspace(permission);
+        await using var workspace=Workspace(permission);
         var document=Get<Dictionary<string,Seamless.Management.Components.文書状態>>(workspace,"文書一覧")["db"];
         var before=document.定義;
         await(Task)Invoke(workspace,"メニュー要求時Async",new 対象操作要求("table:Items",default,0,0))!;
@@ -50,7 +50,7 @@ public sealed class UnifiedTreeMenus{
         }else{Assert.Same(before,document.定義);}
     }
     [Fact]public async Task CommandPaletteStillFindsCreationCommands(){
-        await using var workspace=await Workspace(ManagementPermission.All);
+        await using var workspace=Workspace(ManagementPermission.All);
         await(Task)Invoke(workspace,"メニュー要求時Async",new 対象操作要求("table:Items",default,0,0))!;
         var target=Get<object>(workspace,"メニュー対象");
         Set(workspace,"パレットか",true);
@@ -58,7 +58,7 @@ public sealed class UnifiedTreeMenus{
         Assert.Contains("表データ",ids);Assert.Contains("表の列追加",ids);Assert.DoesNotContain("対象名前変更",ids);
     }
     [Fact]public async Task DatabaseDisplayOrderChangesOnlyTheBrowserOrderForAViewUser(){
-        await using var workspace=await Workspace(ManagementPermission.View);
+        await using var workspace=Workspace(ManagementPermission.View);
         var databases=new[]{new CatalogDatabase("db:a","A","a",1,"",false),new("db:b","B","b",1,"",false)};
         Set(workspace,"DB一覧",databases);Parameter(workspace,"利用者",new UserInfo("owner",[new("*",ManagementPermission.View)],false));Set(workspace,"表示状態操作",new BrowserStorage());
         await(Task)Invoke(workspace,"メニュー要求時Async",new 対象操作要求("db:b",default,0,0))!;
@@ -69,16 +69,22 @@ public sealed class UnifiedTreeMenus{
         var order=Get<DB表示順序>(workspace,"DBの表示順");Assert.Equal(new[]{"db:b","db:a"},order.適用(databases).Select(DB=>DB.Id));Assert.Equal(databases,Get<CatalogDatabase[]>(workspace,"DB一覧"));Assert.Equal(selected,Get<string>(workspace,"選択DBID"));
         await(Task)Invoke(workspace,"DB表示順を戻すAsync")!;Assert.Equal(databases,order.適用(databases));
     }
-    private static async Task<管理ワークスペース> Workspace(ManagementPermission permission){
-        var workspace=new 管理ワークスペース();Parameter(workspace,"管理操作",DispatchProxy.Create<IManagementOperations,InitializationOperations>());await(Task)Invoke(workspace,"OnInitializedAsync")!;Parameter(workspace,"利用者",new UserInfo("owner",[new("DB",permission)],false));
-        Set(workspace,"DB一覧",new[]{new CatalogDatabase("db","DB","db",1,"",false)});var definition=Designer.AddSchema(Designer.Apply(Designer.Empty("db","DB"),new("Items","",[new("Id","int",true)],[])),"dbo0");Get<Dictionary<string,Seamless.Management.Components.文書状態>>(workspace,"文書一覧").Add("db",new(new("db","DB","db",1,"",false),new(definition,1,"owner",DateTimeOffset.UtcNow),null));Set(workspace,"選択DBID","db");Set(workspace,"選択表名","before");return workspace;
+    internal static 管理ワークスペース Workspace(ManagementPermission permission){
+        var workspace=new 管理ワークスペース();
+        Parameter(workspace,"利用者",new UserInfo("owner",[new("DB",permission)],false));
+        Invoke(workspace,"OnInitialized");
+        var database=new CatalogDatabase("db","DB","db",1,"",false);
+        Set(workspace,"DB一覧",new[]{database});
+        var definition=Designer.AddSchema(Designer.Apply(Designer.Empty("db","DB"),new("Items","",[new("Id","int",true)],[])),"dbo0");
+        Get<Dictionary<string,Seamless.Management.Components.文書状態>>(workspace,"文書一覧").Add("db",new(database,new(definition,1,"owner",DateTimeOffset.UtcNow),null));
+        Set(workspace,"選択DBID","db");
+        return workspace;
     }
     private static object[] Commands(object workspace,object target){var registry=Get<object>(workspace,"コマンド");return((IEnumerable)registry.GetType().GetMethod("検索")!.Invoke(registry,[target,""])!).Cast<object>().ToArray();}
     private static object? Invoke(object target,string name,params object[] args)=>target.GetType().GetMethod(name,BindingFlags.Instance|BindingFlags.NonPublic|BindingFlags.Public)!.Invoke(target,args);
     private static T Get<T>(object target,string name)=>(T)target.GetType().GetField(name,BindingFlags.Instance|BindingFlags.NonPublic)!.GetValue(target)!;
     private static void Set(object target,string name,object? value)=>target.GetType().GetField(name,BindingFlags.Instance|BindingFlags.NonPublic)!.SetValue(target,value);
     private static void Parameter(object target,string name,object? value)=>target.GetType().GetProperty(name,BindingFlags.Instance|BindingFlags.Public|BindingFlags.NonPublic)!.SetValue(target,value);
-    public class InitializationOperations:DispatchProxy{protected override object? Invoke(MethodInfo? method,object?[]? args)=>method!.Name switch{nameof(IManagementOperations.InfoAsync)=>Task.FromException<ServerInfo>(new ManagementException("Unsupported","Fixture stops after registering commands.")),_=>throw new NotSupportedException(method.Name)};}
     private sealed class BrowserStorage:Microsoft.JSInterop.IJSObjectReference{
         public ValueTask<TValue> InvokeAsync<TValue>(string identifier,object?[]? args){if(identifier=="dispose"){return ValueTask.FromResult(default(TValue)!);}throw new InvalidOperationException("Menu execution must not perform storage IO directly.");}
         public ValueTask<TValue> InvokeAsync<TValue>(string identifier,CancellationToken cancellationToken,object?[]? args)=>this.InvokeAsync<TValue>(identifier,args);

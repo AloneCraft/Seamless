@@ -44,8 +44,8 @@ public sealed partial class SourceProjectService{
             var output=ReadOutputAsync(process.StandardOutput,deadline);var error=ReadOutputAsync(process.StandardError,deadline);
             await Task.WhenAll(output,error,process.WaitForExitAsync(deadline.Token)).ConfigureAwait(false);
             if(process.ExitCode!=0){
-                var log=(await output.ConfigureAwait(false))+(await error.ConfigureAwait(false));if(log.Length>8000){log="…"+log[^8000..];}
-                throw new ManagementException("BuildFailed","SDKのビルドに失敗しました。\n"+log);
+                var log=(await output.ConfigureAwait(false))+(await error.ConfigureAwait(false));
+                throw new ManagementException("BuildFailed","SDKのビルドに失敗しました。\n"+TextPreview.LogTail(log,8000));
             }
         }finally{
             if(!process.HasExited){process.Kill(entireProcessTree:true);await process.WaitForExitAsync(CancellationToken.None).ConfigureAwait(false);}

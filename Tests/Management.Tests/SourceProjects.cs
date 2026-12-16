@@ -5,6 +5,41 @@ using System.Net;
 namespace Management.Tests;
 
 public sealed class SourceProjects{
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task JapaneseProjectUsesTheDecodedLimitAcrossCompileAndRelFiles(bool solution){
+        var root=Root();
+        var project=Path.Combine(root,"Db.csproj");
+        File.WriteAllText(project,"""
+            <Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><TargetFramework>net10.0</TargetFramework></PropertyGroup>
+            <ItemGroup><AdditionalFiles Include="Query.rel"/></ItemGroup></Project>
+            """);
+        const string code="namespace Example { class DatabaseGenerator {} }\n";
+        var query="//"+new string('日',4*1024*1024-code.Length-2);
+        File.WriteAllText(Path.Combine(root,"Db.cs"),code,System.Text.Encoding.Unicode);
+        var path=Path.Combine(root,"Query.rel");
+        File.WriteAllText(path,query,System.Text.Encoding.UTF8);
+        using var service=new SourceProjectService();
+        var request=new SourceProjectOpenRequest(project,"net10.0"){PreviewOnly=true};
+        async Task<SourceSnapshot> Read(){
+            if(!solution){return (await service.OpenSourceProjectAsync(request)).Source!;}
+            var input=await SourceProjectService.ReadSolutionInputAsync(request,CancellationToken.None);
+            Assert.Equal(input.Files.Select(file=>SourceProjectService.HashSourceFile(file.FullPath)),input.Hashes);
+            return input.Source;
+        }
+        var source=await Read();
+        Assert.Collection(source.Files,file=>Assert.Equal(code,file.Text),file=>Assert.Equal(query,file.Text));
+        File.AppendAllText(path,"x");
+        var error=await Assert.ThrowsAsync<ManagementException>(Read);
+        Assert.Equal("Limit",error.Code);
+        Assert.False(Directory.Exists(Path.Combine(root,".seamless")));
+        if(!solution){
+            File.WriteAllText(path,query,System.Text.Encoding.UTF8);
+            var opened=await service.OpenSourceProjectAsync(request with{PreviewOnly=false});
+            Assert.Equal(query,opened.Source!.Files.Single(file=>file.Path=="Query.rel").Text);
+        }
+    }
     [Fact]public async Task BrowserListsOneServerDirectoryAndProjectFilesWithoutCreatingWorkspace(){
         var root=Root();
         Directory.CreateDirectory(Path.Combine(root,"Child"));

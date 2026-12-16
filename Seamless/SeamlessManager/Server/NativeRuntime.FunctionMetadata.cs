@@ -6,7 +6,7 @@ namespace Seamless.Management.Server;
 
 internal sealed partial class NativeRuntime{
     internal string? QueryDatabaseArtifact(DefinitionVersion query){
-        var manifestPath=this.Full(Path.Combine(query.StoragePath,"manifest.json"));SourceWorkspace.CheckLinks(manifestPath);
+        var manifestPath=Path.Combine(this.Full(query.StoragePath),"manifest.json");SourceWorkspace.CheckLinks(manifestPath);
         using(var manifestFile=File.OpenRead(manifestPath)){
             if(manifestFile.Length>64L<<20){throw new ManagementException("Limit","ビルド情報が上限を超えています。");}
             var manifest=JsonSerializer.Deserialize<ArtifactManifest>(manifestFile,ManagementJson.Options)??throw new ManagementException("Validation","ビルド情報がありません。");

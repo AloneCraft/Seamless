@@ -51,7 +51,7 @@ public sealed partial class SourceWorkspace{
         // Manager が管理する DB の印を、DB 生成器の解析器(使用制限)と生成器へ渡す。
         references.Add(new XElement("CompilerVisibleProperty",new XAttribute("Include","SeamlessManagedDatabase")));
         var project=new XElement("Project",new XAttribute("Sdk","Microsoft.NET.Sdk"),new XElement("PropertyGroup",new XElement("TargetFramework","net10.0"),new XElement("LangVersion","14"),new XElement("Nullable","enable"),new XElement("AllowUnsafeBlocks","true"),new XElement("SeamlessManagedDatabase","true"),new XElement("EnableDefaultCompileItems","false"),new XElement("InterceptorsNamespaces","$(InterceptorsNamespaces);Intercept"),new XElement("DefineConstants",string.Join(";",current.Definition.Source.Defines??[]))),references);
-        project.Add(new XElement("ItemGroup",new XAttribute("Label","SeamlessSources"),current.Definition.Source.Files.Select(file=>new XElement(SourceEditor.ProjectItem(file.Path),new XAttribute("Include",file.Path)))));
+        project.Add(ProjectSources(current.Definition.Source));
         File.WriteAllText(Path.Combine(directory,"Schema.csproj"),project.ToString());
         var sdkPolicy=Path.Combine(repository,"global.json");
         if(File.Exists(sdkPolicy)){
@@ -158,12 +158,14 @@ public sealed partial class SourceWorkspace{
     public static SourceWorkspace Open(string directory){
         directory=Path.GetFullPath(directory);CheckLinks(directory);
         var metadata=Path.Combine(directory,".seamless");var pending=Path.Combine(metadata,"pending.json");
-        var stateFile=Path.Combine(metadata,"workspace.json");var input=stateFile;
-        if(!File.Exists(input)){input=pending;}
-        WorkspaceState state;if(input==pending){state=Read<WorkspaceJournal>(input).State;}else{state=Read<WorkspaceState>(input);}
+        using var lease=Lock(metadata);
+        var stateFile=Path.Combine(metadata,"workspace.json");
+        var journal=File.Exists(pending)?Read<WorkspaceJournal>(pending):null;
+        var state=journal is not null&&!File.Exists(stateFile)?journal.State:Read<WorkspaceState>(stateFile);
         if(state.Format!=1){throw new ManagementException("Unsupported","対応しない同期記録です。");}SourceEditor.Validate(state.Current.Definition.Source);
-        var workspace=new SourceWorkspace(directory,state);using var lease=workspace.Lock();
-        if(File.Exists(pending)){workspace.Recover(Read<WorkspaceJournal>(pending));}return workspace;
+        var workspace=new SourceWorkspace(directory,state);
+        if(journal is not null){workspace.Recover(journal);}
+        return workspace;
     }
     public DefinitionExport Synchronize(Definition manager,Definition? managerBase=null){
         using var lease=this.Lock();this.AssertCurrent();
@@ -177,8 +179,9 @@ public sealed partial class SourceWorkspace{
             this.RecordConflict(new(Guid.NewGuid(),this.State.Synchronized,managerBase,input,disk));
             throw ConflictPending();
         }
-        var state=this.State with{Current=this.Current with{Definition=manager with{Source=merged}},Synchronized=merged};
-        if(state==this.State||JsonSerializer.Serialize(state,ManagementJson.Options)==JsonSerializer.Serialize(this.State,ManagementJson.Options)){return this.Current;}
+        var definition=manager with{Source=merged};
+        if(SameRecord(this.Current.Definition,definition)&&SameRecord(this.State.Synchronized,merged)){return this.Current;}
+        var state=this.State with{Current=this.Current with{Definition=definition},Synchronized=merged};
         this.Commit(state,Writes(disk,merged));return this.Current;
     }
     public void MarkDraftSaved(long revision,long baseVersion,string? savedHash=null){
@@ -232,15 +235,51 @@ public sealed partial class SourceWorkspace{
         this.Commit(this.State with{Published=published.Definition.Source,Current=new(remaining.Definition,remaining.BaseVersion,remaining.Revision),
             SavedDraftHash=remaining.Definition.Hash(),SavedDraftDefinition=remaining.Definition.Freeze(),PendingTablePublication=null},[]);
     }
-    private SourceSnapshot ReadDisk(){
-        var files=new List<SourceFile>();foreach(var file in this.State.Synchronized.Files){var path=this.FilePath(file.Path);if(!File.Exists(path)){throw new ManagementException("Conflict","外部でファイルが削除されています。内容を保全しました: "+file.Path);}if(new FileInfo(path).Length>8*1024*1024){throw new ManagementException("InvalidRequest","ソースが大きすぎます。");}files.Add(new(file.Path,File.ReadAllText(path)));}
-        var result=this.State.Synchronized with{Files=files.ToArray()};SourceEditor.Validate(result);return result;
+    private SourceSnapshot ReadDisk()=>SourceArchive.ReadSources(this.State.Synchronized,this.ResolveSource);
+    private string ResolveSource(SourceFile file){
+        var path=this.FilePath(file.Path);
+        if(!File.Exists(path)){throw new ManagementException("Conflict","外部でファイルが削除されています。内容を保全しました: "+file.Path);}
+        return path;
+    }
+    // 最初に現れたパスの表記と順序を保つ。照合キーだけを正規化し、本文が空のファイルと削除を区別する。
+    internal static List<(string Path,string? First,string? Second,string? Third)> AlignFiles(
+        SourceSnapshot first,SourceSnapshot second,SourceSnapshot? third=null){
+        var capacity=Math.Max(first.Files.Length,second.Files.Length);
+        var rows=new List<(string Path,string? First,string? Second,string? Third)>(capacity);
+        var positions=new Dictionary<string,int>(capacity,StringComparer.OrdinalIgnoreCase);
+        foreach(var file in first.Files){
+            var index=Position(file);
+            rows[index]=rows[index] with{First=Add(rows[index].First,file)};
+        }
+        foreach(var file in second.Files){
+            var index=Position(file);
+            rows[index]=rows[index] with{Second=Add(rows[index].Second,file)};
+        }
+        if(third is not null){
+            foreach(var file in third.Files){
+                var index=Position(file);
+                rows[index]=rows[index] with{Third=Add(rows[index].Third,file)};
+            }
+        }
+        return rows;
+
+        int Position(SourceFile file){
+            var key=SourceEditor.PathKey(file.Path);
+            if(positions.TryGetValue(key,out var index)){return index;}
+            positions.Add(key,rows.Count);
+            rows.Add((file.Path,null,null,null));
+            return rows.Count-1;
+        }
+        static string Add(string? previous,SourceFile file){
+            if(previous is not null||file.Text is null){throw new ManagementException("InvalidRequest","ソースの重複または本文の欠落があります。"+file.Path);}
+            return file.Text;
+        }
     }
     public static SourceSnapshot Merge(SourceSnapshot baseline,SourceSnapshot manager,SourceSnapshot disk){
-        var files=new List<SourceFile>();foreach(var path in baseline.Files.Concat(manager.Files).Concat(disk.Files).Select(file=>file.Path).Distinct(StringComparer.OrdinalIgnoreCase)){
-            string? Text(SourceSnapshot source)=>source.Files.SingleOrDefault(file=>string.Equals(file.Path,path,StringComparison.OrdinalIgnoreCase))?.Text;
-            var merged=MergeFile(path,Text(baseline),Text(manager),Text(disk));
-            if(merged is not null){files.Add(new(path,merged));}
+        var rows=AlignFiles(baseline,manager,disk);
+        var files=new List<SourceFile>(rows.Count);
+        foreach(var (path,original,left,right) in rows){
+            if(MergeFile(path,original,left,right) is{} text){files.Add(new(path,text));}
         }
         var result=manager with{Files=files.ToArray()};SourceEditor.Validate(result);return result;
     }
@@ -285,34 +324,91 @@ public sealed partial class SourceWorkspace{
         if(tables.Length==0&&dropped.Length==0&&added.Length==0){return null;}return new(1,tables,dropped,added);
     }
     private static bool Same(SourceSnapshot first,SourceSnapshot second)=>(first with{Revision=""}).Hash()==(second with{Revision=""}).Hash();
-    private static WorkspaceWrite[] Writes(SourceSnapshot before,SourceSnapshot after)=>before.Files.Concat(after.Files).Select(file=>file.Path).Distinct(StringComparer.OrdinalIgnoreCase).Select(path=>new WorkspaceWrite(path,before.Files.SingleOrDefault(file=>file.Path==path)?.Text,after.Files.SingleOrDefault(file=>file.Path==path)?.Text)).Where(write=>write.Before!=write.After).ToArray();
-    private FileStream Lock(){CheckLinks(this.Metadata);return new(Path.Combine(this.Metadata,"workspace.lock"),FileMode.OpenOrCreate,FileAccess.ReadWrite,FileShare.None);}
+    private static WorkspaceWrite[] Writes(SourceSnapshot before,SourceSnapshot after){
+        var writes=new List<WorkspaceWrite>();
+        foreach(var (path,original,updated,_) in AlignFiles(before,after)){
+            if(original!=updated){writes.Add(new(path,original,updated));}
+        }
+        return writes.ToArray();
+    }
+    private FileStream Lock()=>Lock(this.Metadata);
+    private static FileStream Lock(string metadata){
+        var path=Path.Combine(metadata,"workspace.lock");
+        CheckLinks(path);
+        return new(path,FileMode.OpenOrCreate,FileAccess.ReadWrite,FileShare.None);
+    }
     private void AssertCurrent(){
         var path=Path.Combine(this.Metadata,"workspace.json");if(File.Exists(Path.Combine(this.Metadata,"pending.json"))){throw new ManagementException("Conflict","中断した同期を開き直して復旧してください。");}
-        if(File.Exists(path)&&JsonSerializer.Serialize(Read<WorkspaceState>(path),ManagementJson.Options)!=JsonSerializer.Serialize(this.State,ManagementJson.Options)){throw new ManagementException("Conflict","別のManagerが同期記録を更新しました。開き直してください。");}
+        if(!File.Exists(path)||!SameRecord(Read<WorkspaceState>(path),this.State)){throw new ManagementException("Conflict","別のManagerが同期記録を更新しました。開き直してください。");}
     }
+    private static XElement ProjectSources(SourceSnapshot source)=>new("ItemGroup",new XAttribute("Label","SeamlessSources"),
+        source.Files.Select(file=>new XElement(SourceEditor.ProjectItem(file.Path),new XAttribute("Include",file.Path))));
+
     private void Commit(WorkspaceState state,WorkspaceWrite[] writes){
         if(state.ProjectBinding is not null){
             if(!state.Current.Definition.Source.Files.Select(file=>file.Path).Order(StringComparer.Ordinal).SequenceEqual(state.ProjectBinding.Files.Select(file=>file.Path).Order(StringComparer.Ordinal))){throw new ManagementException("Conflict","Compile対象を変更する場合はプロジェクトを開き直してください。");}
             this.CommitJournal(state,writes);return;
         }
-        var path=Path.Combine(this.DirectoryPath,"Schema.csproj");CheckLinks(path);var before=File.ReadAllText(path);var project=XElement.Parse(before);var group=project.Elements("ItemGroup").Single(element=>(string?)element.Attribute("Label")=="SeamlessSources");
-        if(!group.Elements("Compile").Select(element=>(string?)element.Attribute("Include")).SequenceEqual(this.State.Synchronized.Files.Select(file=>file.Path))){throw new ManagementException("Conflict","プロジェクトのソース一覧が外部で変更されています。連携を確認してください。");}
-        group.ReplaceNodes(state.Current.Definition.Source.Files.Select(file=>new XElement(SourceEditor.ProjectItem(file.Path),new XAttribute("Include",file.Path))));var after=project.ToString();if(before!=after){writes=[..writes,new("Schema.csproj",before,after)];}
+        var path=Path.Combine(this.DirectoryPath,"Schema.csproj");
+        CheckLinks(path);
+        var before=File.ReadAllText(path);
+        var project=XElement.Parse(before);
+        var groups=project.Elements("ItemGroup").Where(element=>(string?)element.Attribute("Label")=="SeamlessSources").ToArray();
+        if(groups.Length!=1||!XNode.DeepEquals(groups[0],ProjectSources(this.State.Synchronized))){
+            throw new ManagementException("Conflict","プロジェクトのソース一覧が外部で変更されています。連携を確認してください。");
+        }
+        var source=state.Current.Definition.Source;
+        if(!source.Files.Select(file=>file.Path).SequenceEqual(this.State.Synchronized.Files.Select(file=>file.Path))){
+            groups[0].ReplaceWith(ProjectSources(source));
+            writes=[..writes,new("Schema.csproj",before,project.ToString())];
+        }
         this.CommitJournal(state,writes);
     }
-    private void CommitJournal(WorkspaceState state,WorkspaceWrite[] writes){var journal=new WorkspaceJournal(state,writes);Atomic(Path.Combine(this.Metadata,"pending.json"),JsonSerializer.Serialize(journal,ManagementJson.Options));this.Recover(journal);}
+    private static void CheckNewDestination(string path){
+        if(File.Exists(path)||Directory.Exists(path)){
+            throw new ManagementException("Conflict","保存先に管理対象外の項目があります。"+path);
+        }
+        var parent=Path.GetDirectoryName(path);
+        while(parent is not null&&!Directory.Exists(parent)){
+            if(File.Exists(parent)){throw new ManagementException("Conflict","保存先の親フォルダーと同名のファイルがあります。"+parent);}
+            parent=Path.GetDirectoryName(parent);
+        }
+    }
+    private void CommitJournal(WorkspaceState state,WorkspaceWrite[] writes){
+        // 新規保存は全件が変更前の状態であることを確認してから復旧記録を残す。
+        foreach(var write in writes){
+            var path=this.FilePath(write.Path);
+            if(write.Before is null){CheckNewDestination(path);}
+            else if(ReadOptional(path)!=write.Before){
+                throw new ManagementException("Conflict","保存前に外部ファイルが変更されました。"+write.Path);
+            }
+        }
+        var journal=new WorkspaceJournal(state,writes);
+        WriteRecord(Path.Combine(this.Metadata,"pending.json"),journal);
+        this.ApplyJournal(journal);
+    }
     private void Recover(WorkspaceJournal journal){
-        foreach(var write in journal.Writes){var path=this.FilePath(write.Path);var current=ReadOptional(path);if(current!=write.Before&&current!=write.After){throw new ManagementException("Conflict","同期中に外部保存がありました。ファイルと復旧記録を保持しています: "+write.Path);}}
+        // 中断時だけ、一部の書き込みが完了済みでも復旧を続ける。
+        foreach(var write in journal.Writes){
+            var path=this.FilePath(write.Path);
+            var current=ReadOptional(path);
+            if(current!=write.Before&&current!=write.After){
+                throw new ManagementException("Conflict","同期中に外部保存がありました。ファイルと復旧記録を保持しています: "+write.Path);
+            }
+            if(current is null&&write.After is not null){CheckNewDestination(path);}
+        }
+        this.ApplyJournal(journal);
+    }
+    private void ApplyJournal(WorkspaceJournal journal){
         foreach(var write in journal.Writes){
             var path=this.FilePath(write.Path);
             var current=ReadOptional(path);
             if(current==write.After){continue;}
             if(current!=write.Before){throw new ManagementException("Conflict","同期中に外部保存がありました: "+write.Path);}
             this.ActiveWatcher?.RecordSelfWritten(path,write.After);
-            if(write.After is null){File.Delete(path);}else{Directory.CreateDirectory(Path.GetDirectoryName(path)!);Atomic(path,write.After);}
+            if(write.After is null){File.Delete(path);}else{Directory.CreateDirectory(Path.GetDirectoryName(path)!);Atomic(path,write.After,WriteText,overwrite:write.Before is not null);}
         }
-        Atomic(Path.Combine(this.Metadata,"workspace.json"),JsonSerializer.Serialize(journal.State,ManagementJson.Options));this.State=journal.State;File.Delete(Path.Combine(this.Metadata,"pending.json"));
+        WriteRecord(Path.Combine(this.Metadata,"workspace.json"),journal.State);this.State=journal.State;File.Delete(Path.Combine(this.Metadata,"pending.json"));
     }
     private static string? ReadOptional(string path){if(File.Exists(path)){return File.ReadAllText(path);}return null;}
     private string FilePath(string relative){
@@ -323,6 +419,42 @@ public sealed partial class SourceWorkspace{
         if(relative!="Schema.csproj"){SourceEditor.Validate(this.Current.Definition.Source with{Files=[new(relative,"")]});}var path=Path.GetFullPath(Path.Combine(this.DirectoryPath,relative.Replace('\\',Path.DirectorySeparatorChar).Replace('/',Path.DirectorySeparatorChar)));CheckLinks(path);return path;
     }
     internal static void CheckLinks(string path){var full=Path.GetFullPath(path);FileSystemInfo? item=new FileInfo(full);if(Directory.Exists(full)){item=new DirectoryInfo(full);}while(item is not null){if(item.LinkTarget is not null||item.Exists&&(item.Attributes&FileAttributes.ReparsePoint)!=0){throw new IOException("同期対象にリンクは使用できません: "+item.FullName);}if(item is FileInfo file){item=file.Directory;}else{item=((DirectoryInfo)item).Parent;}}}
-    private static T Read<T>(string path){CheckLinks(path);if(new FileInfo(path).Length>64*1024*1024){throw new InvalidDataException("同期記録が大きすぎます。");}return JsonSerializer.Deserialize<T>(File.ReadAllText(path),ManagementJson.Options)??throw new InvalidDataException("同期記録がありません。");}
-    internal static void Atomic(string path,string text){CheckLinks(path);var temporary=path+"."+Guid.NewGuid().ToString("N")+".tmp";try{using(var stream=new FileStream(temporary,FileMode.CreateNew,FileAccess.Write,FileShare.None)){using var writer=new StreamWriter(stream,leaveOpen:true);writer.Write(text);writer.Flush();stream.Flush(flushToDisk:true);}File.Move(temporary,path,overwrite:true);}finally{if(File.Exists(temporary)){File.Delete(temporary);}}}
+    // ローカルの同期記録だけで日本語のエスケープによる膨張を防ぐ。公開定義のハッシュ形式は変えない。
+    private static readonly JsonSerializerOptions RecordJson=new(ManagementJson.Options){
+        Encoder=System.Text.Encodings.Web.JavaScriptEncoder.Create(System.Text.Unicode.UnicodeRanges.All)
+    };
+    private static bool SameRecord<T>(T left,T right) where T:IEquatable<T> =>
+        left.Equals(right)||ManagementJson.Hash(left,RecordJson)==ManagementJson.Hash(right,RecordJson);
+
+    private static void CheckRecordSize(Stream stream){
+        if(stream.Length>64*1024*1024){throw new InvalidDataException("同期記録が大きすぎます。");}
+    }
+    private static T Read<T>(string path){
+        CheckLinks(path);
+        using var stream=File.OpenRead(path);
+        CheckRecordSize(stream);
+        return JsonSerializer.Deserialize<T>(stream,RecordJson)??throw new InvalidDataException("同期記録がありません。");
+    }
+    private static void WriteRecord<T>(string path,T record)=>Atomic(path,record,static(stream,value)=>{
+        JsonSerializer.Serialize(stream,value,RecordJson);
+        CheckRecordSize(stream);
+    });
+    internal static void Atomic(string path,string text)=>Atomic(path,text,WriteText);
+    private static void WriteText(FileStream stream,string value){
+        using var writer=new StreamWriter(stream,leaveOpen:true);
+        writer.Write(value);
+    }
+    private static void Atomic<T>(string path,T value,Action<FileStream,T> write,bool overwrite=true){
+        CheckLinks(path);
+        var temporary=path+"."+Guid.NewGuid().ToString("N")+".tmp";
+        try{
+            using(var stream=new FileStream(temporary,FileMode.CreateNew,FileAccess.Write,FileShare.None)){
+                write(stream,value);
+                stream.Flush(flushToDisk:true);
+            }
+            File.Move(temporary,path,overwrite);
+        }finally{
+            if(File.Exists(temporary)){File.Delete(temporary);}
+        }
+    }
 }

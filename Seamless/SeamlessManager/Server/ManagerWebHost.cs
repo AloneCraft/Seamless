@@ -218,10 +218,13 @@ public sealed class ManagerWebHost:IAsyncDisposable{
         var principal=new ClaimsPrincipal(new ClaimsIdentity([new(ClaimTypes.Name,user.Name),new("instance",sessions.InstanceId.ToString()),new("browserSession",id)],CookieAuthenticationDefaults.AuthenticationScheme));
         return context.SignInAsync(CookieAuthenticationDefaults.AuthenticationScheme,principal,new AuthenticationProperties{IsPersistent=false,ExpiresUtc=expires});
     }
+    internal const string BrandIcon="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 28 28'%3E"+
+        "%3Crect width='28' height='28' rx='8' fill='%23286d60'/%3E"+
+        "%3Ctext x='14' y='21' text-anchor='middle' font-family='sans-serif' font-weight='bold' font-size='19' fill='white'%3ES%3C/text%3E%3C/svg%3E";
     private static string LoginPage(string path,bool failed=false){
         var message="";if(failed){message="<p role=\"alert\">"+WebUtility.HtmlEncode(表示文言.取得("利用者名またはパスワードを確認してください。"))+"</p>";}
-        return """
-            <!DOCTYPE html><html lang="__LANG__"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="referrer" content="same-origin"><title>Seamless Manager · __LOGIN__</title>
+        return $$"""
+            <!DOCTYPE html><html lang="__LANG__"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="referrer" content="same-origin"><link rel="icon" href="{{BrandIcon}}"><title>Seamless Manager · __LOGIN__</title>
             <link rel="stylesheet" href="__BASE___content/Seamless.Management.Components/manager.css"></head>
             <body><main class="ログイン画面"><small>SEAMLESS</small><h1>Manager</h1>__MESSAGE__
             <form method="post" action="__BASE__login"><label>__USER__<input name="name" autocomplete="username" required></label><label>__PASSWORD__<input name="password" type="password" autocomplete="current-password" required></label><button class="主要ボタン" type="submit"><svg class="操作アイコン" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M15 3h5v18h-5M3 12h13m-5-5 5 5-5 5"/></svg>__LOGIN__</button></form>
@@ -230,8 +233,8 @@ public sealed class ManagerWebHost:IAsyncDisposable{
                 .Replace("__LANG__",表示文言.言語,StringComparison.Ordinal).Replace("__LOGIN__",WebUtility.HtmlEncode(表示文言.取得("ログイン")),StringComparison.Ordinal)
                 .Replace("__USER__",WebUtility.HtmlEncode(表示文言.取得("利用者名")),StringComparison.Ordinal).Replace("__PASSWORD__",WebUtility.HtmlEncode(表示文言.取得("パスワード")),StringComparison.Ordinal);
     }
-    private static string LaunchPage(string path)=>"""
-        <!DOCTYPE html><html lang="__LANG__"><meta charset="utf-8"><title>Seamless Manager</title>
+    private static string LaunchPage(string path)=>$$"""
+        <!DOCTYPE html><html lang="__LANG__"><meta charset="utf-8"><link rel="icon" href="{{BrandIcon}}"><title>Seamless Manager</title>
         <p id="state">__CHECKING__</p>
         <script>
         const capability=location.hash.slice(1);history.replaceState(null,'','__BASE__launch');
@@ -243,8 +246,8 @@ public sealed class ManagerWebHost:IAsyncDisposable{
             .Replace("__CHECKING__",WebUtility.HtmlEncode(表示文言.取得("所有者の起動セッションを確認しています。")),StringComparison.Ordinal)
             .Replace("__INVALID__",System.Text.Json.JsonSerializer.Serialize(表示文言.取得("起動セッションが無効です。ホストから開き直してください。")),StringComparison.Ordinal)
             .Replace("__UNAVAILABLE__",System.Text.Json.JsonSerializer.Serialize(表示文言.取得("サーバーへ接続できません。ホストから開き直してください。")),StringComparison.Ordinal);
-    private static string OwnerLaunchRequiredPage()=>"""
-        <!DOCTYPE html><html lang="__LANG__"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Seamless Manager</title></head>
+    private static string OwnerLaunchRequiredPage()=>$$"""
+        <!DOCTYPE html><html lang="__LANG__"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><link rel="icon" href="{{BrandIcon}}"><title>Seamless Manager</title></head>
         <body><main><h1>Seamless Manager</h1><p role="status">__MESSAGE__</p></main></body></html>
         """.Replace("__LANG__",表示文言.言語,StringComparison.Ordinal)
             .Replace("__MESSAGE__",WebUtility.HtmlEncode(表示文言.取得("起動セッションが無効です。ホストから開き直してください。")),StringComparison.Ordinal);

@@ -14,6 +14,7 @@ public sealed record ObjectExecutionRequest(string Database,string ObjectId,Json
     public QueryOptimizationStage[]? OptimizationStages{get;init;}
     [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
     public bool CaptureStageReplay{get;init;}
+    public bool MeasureStages{get;init;}
     [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public QueryStageWhereSampleRequest? WhereSample{get;init;}
     [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]

@@ -20,10 +20,10 @@ public sealed class QueryVisualizationIntegration{
         await renderer.Dispatcher.InvokeAsync(async()=>{
             TestPlan? view=null;var rendered=await renderer.RenderComponentAsync<TestPlan>(fixture.Parameters(value=>view=value));
             await view!.Select(new(QueryVisualizationData.PlanKey(fixture.Plan),"filter"));view.Search("Where");
-            foreach(var mode in new[]{"Sankey","Gantt","Tree","DOT","DAG"}){
+            foreach(var mode in new[]{"Sankey","Gantt","Tree","Heat","DAG"}){
                 view.Mode(mode);view.Refresh();var html=WebUtility.HtmlDecode(rendered.ToHtmlString());
-                Assert.Single(Regex.Matches(html,"data-表示方式=\"[^\"]+\" data-選択中=\"true\""));
-                Assert.Contains("data-表示方式=\""+mode+"\" data-選択中=\"true\"",html);
+                Assert.Single(Regex.Matches(html,"data-表示方式=\"[^\"]+\" aria-pressed=\"true\""));
+                Assert.Contains("data-表示方式=\""+mode+"\" aria-pressed=\"true\"",html);
                 Assert.Equal("filter",view.Selected!.Id);Assert.Equal("Where",view.Query);
                 Assert.DoesNotContain("保存済み計画を開く",html);
             }

@@ -17,6 +17,7 @@ public sealed class 問い合わせ結果表{
     [InlineData("[4,5]",false,false,"4|5")]
     [InlineData("[\"alpha\",\"<beta>\"]",true,false,"alpha|<beta>")]
     [InlineData("[4,null,5]",false,true,"4||5")]
+    [InlineData("[\"前\\n後\",\"A\\tB\"]",false,false,"前\n後|A\tB")]
     public async Task ScalarSequencesUseOneValueColumn(string json,bool lengthMetadata,bool hasMore,string expected){
         CatalogField[] columns=[];
         if(lengthMetadata){columns=[new("Length","int")];}
@@ -105,7 +106,7 @@ public sealed class 問い合わせ結果表{
     private static string[] Headers(string html)=>Regex.Matches(html,"<th(?:\\s[^>]*)?>(.*?)</th>",RegexOptions.Singleline)
         .Select(match=>Text(Regex.Replace(match.Groups[1].Value,"<small>.*?</small>","",RegexOptions.Singleline)))
         .Where(header=>header.Length>0).ToArray();
-    private static string[] Cells(string html)=>Regex.Matches(html,"<input\\b(?=[^>]*\\sreadonly(?:\\s|=|>))[^>]*?\\svalue=\"([^\"]*)\"")
+    private static string[] Cells(string html)=>Regex.Matches(html,"<textarea\\b(?=[^>]*\\sreadonly(?:\\s|=|>))[^>]*>(.*?)</textarea>",RegexOptions.Singleline)
         .Select(match=>WebUtility.HtmlDecode(match.Groups[1].Value)).ToArray();
     private static string[] Rows(string html)=>Regex.Matches(Regex.Match(html,"<tbody[^>]*>(.*?)</tbody>",RegexOptions.Singleline).Groups[1].Value,"<tr(?:\\s[^>]*)?>.*?</tr>",RegexOptions.Singleline).Select(match=>match.Value).ToArray();
     private static string Text(string html)=>WebUtility.HtmlDecode(Regex.Replace(html,"<[^>]*>","",RegexOptions.Singleline)).Trim();

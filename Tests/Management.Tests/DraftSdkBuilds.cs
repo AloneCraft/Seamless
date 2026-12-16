@@ -9,6 +9,74 @@ namespace Management.Tests;
 // 設計：Document/refactoring-designs/20261115-Managerの設計と実装の照合.md の段階7。
 [Collection(SourceBuildBudgetCollection.Name)]
 public sealed class DraftSdkBuilds{
+    [Theory]
+    [InlineData("a🍊b",2,"…b")]
+    [InlineData("a🍊b",3,"…🍊b")]
+    [InlineData("a🍊b",4,"a🍊b")]
+    [InlineData("abcd",2,"…cd")]
+    [InlineData("",2,"")]
+    public void BuildLogTailKeepsWholeCharacters(string text,int limit,string expected){
+        Assert.Equal(expected,TextPreview.LogTail(text,limit));
+    }
+
+    [Fact]
+    public void SourceAnalysisReleasesTheSdkBuildBudget(){
+        var root=Path.Combine(Environment.GetEnvironmentVariable("SEAMLESS_MANAGEMENT_TEST_ROOT")!,"sdk-analysis-"+Guid.NewGuid().ToString("N"));
+        using var store=ManagementStore.Initialize(root,"admin","TestPassword-123");
+        using var service=new Seamless.Management.Server.ManagementService(store){UseSdkBuilds=true};
+        var user=service.Authenticate(service.Login(new("admin","TestPassword-123")).Token);
+        var budget=(Seamless.Execution.ResourceBudget)typeof(SourceBuildArtifactInspector)
+            .GetField("SharedBudget",System.Reflection.BindingFlags.Static|System.Reflection.BindingFlags.NonPublic)!.GetValue(null)!;
+        var before=budget.MemoryBytes;
+        var result=service.Analyze(user,NativeWorkflow.Database());
+        Assert.True(result.Current,string.Join("\n",result.Diagnostics.Select(item=>item.Message)));
+        Assert.Equal(before,budget.MemoryBytes);
+        NativeWorkflow.Publish(service,user,NativeWorkflow.Database());
+        var query=new Definition("probe","Native",DefinitionKind.Query,"Model.Query","Run",
+            new("1",[new("query.cs","using Seamless.Management.Server;namespace Model;public static class Query{public static int Run(ManagementExecutionContext context)=>1;}")],[]));
+        before=budget.MemoryBytes;
+        var analysis=service.Analyze(user,query);
+        Assert.True(analysis.Current,string.Join("\n",analysis.Diagnostics.Select(item=>item.Message)));
+        Assert.Equal(before,budget.MemoryBytes);
+    }
+
+    [Fact]
+    public void RegisteredQueryAppliesThePreviewedSdkBuildWithAnInterceptedMethod(){
+        var root=Path.Combine(Environment.GetEnvironmentVariable("SEAMLESS_MANAGEMENT_TEST_ROOT")!,"sdk-query-"+Guid.NewGuid().ToString("N"));
+        using var store=ManagementStore.Initialize(root,"admin","TestPassword-123");
+        using var service=new Seamless.Management.Server.ManagementService(store){UseSdkBuilds=true};
+        var user=service.Authenticate(service.Login(new("admin","TestPassword-123")).Token);
+        NativeWorkflow.Publish(service,user,NativeWorkflow.Database());
+        const string code="""
+            using System.Linq;
+            using Seamless.FLinq;
+            using Seamless.Management.Server;
+            namespace Model;
+            public static class Query{
+                public static int Run(ManagementExecutionContext context)=>Compute(new[]{1,2,3,4});
+                [LinqIntercept(true)] private static int Compute(int[] values){
+                    var source=values.Where(value=>value>0);
+                    var left=source.Where(value=>value%2==1);
+                    var right=source.Where(value=>value>=3);
+                    return left.Union(right).Sum()+values.Where(value=>value*2==6).Sum();
+                }
+            }
+            """;
+        var query=new Definition("sum","Native",DefinitionKind.Query,"Model.Query","Run",new("1",[new("query.cs",code)],[]));
+        var draft=service.SaveDraft(user,new(query,0,0));
+        var preview=service.Preview(user,new(query.Id,draft.Revision));
+        Assert.True(preview.CanApply,string.Join(" | ",preview.Diagnostics.Select(d=>d.Message)));
+        var steps=0;
+        DraftSdkBuilder.ProgressObserver.Value=_=>steps++;
+        try{
+            var result=service.Apply(user,new(query.Id,draft.Revision,preview.Token,Guid.NewGuid()));
+            Assert.True(result.State==OperationState.Succeeded,result.Error);
+            Assert.Equal(0,steps);
+        }finally{DraftSdkBuilder.ProgressObserver.Value=null;}
+        var request=new ExecuteRequest(query.Id,null,System.Text.Json.JsonSerializer.SerializeToElement(new{}));
+        Assert.Equal(11,Assert.Single(service.Execute(user,request,CancellationToken.None)).Value.GetInt32());
+    }
+
     [Fact]
     public async Task GeneratedSourceCancellationStopsTheSdkAndAllowsReopening(){
         var root=Path.Combine(Environment.GetEnvironmentVariable("SEAMLESS_MANAGEMENT_TEST_ROOT")!,"sdk-generated-"+Guid.NewGuid().ToString("N"));
@@ -420,9 +488,15 @@ public sealed class DraftSdkBuilds{
         Assert.Equal(12,Assert.Single(service.Execute(user,functionRequest,CancellationToken.None)).Value.GetInt32());
         var functionTarget=new FunctionTarget(FunctionOrigin.RegisteredEntry,"db:db",function.Id,function.Id);
         Assert.Equal("amount",Assert.Single(service.GetFunctionDetails(user,functionTarget).Parameters).Name);
+        // まだ公開していない登録クエリは、下書きが同じでも参照 DB が進めば再確認が必要。
+        var pending=service.SaveDraft(user,new(sum with{Id="pending"},0,0));
+        var before=service.Preview(user,new("pending",pending.Revision));
+        Assert.True(before.CanApply);
         // DB を公開し直すと、登録クエリも新しい DB の成果物を参照して作り直す。
         var extraTable=NativeWorkflow.Database() with{Source=NativeWorkflow.Database().Source with{Revision="2",Files=NativeWorkflow.Database().Source.Files.Select(file=>file with{Text=file.Text.Replace("public Table<Keys.Row,Tables.Row> Rows=>","public Table<Keys.Row,Tables.Row> Other=>this.Table<Keys.Row,Tables.Row>(row=>new(row.Id));public Table<Keys.Row,Tables.Row> Rows=>",StringComparison.Ordinal)}).ToArray()}};
         NativeWorkflow.Publish(service,user,extraTable,1,1);
+        Assert.Equal("Conflict",Assert.Throws<ManagementException>(()=>
+            service.Apply(user,new("pending",pending.Revision,before.Token,Guid.NewGuid()))).Code);
         Assert.Equal(2,service.GetDefinition(user,"sum").Version);
         Assert.Equal(9,Assert.Single(service.Execute(user,Request("sum"),CancellationToken.None)).Value.GetInt32());
         Assert.Equal(2,service.GetDefinition(user,view.Id).Version);

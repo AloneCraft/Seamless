@@ -36,11 +36,11 @@ public partial class 管理ワークスペース{
     private async Task 対象の生成コードを更新Async(){
         if(this.現在対象文書 is not{表示:"C#",対象:{} 対象} 文書||this.公開情報表示か(文書.DBID)){
             this.対象生成取消?.Cancel();
-            if(this.対象の生成コード is{表示.読込中か:true}){this.対象の生成コード=null;}
+            if(this.対象の生成コード is{表示.読込中か:true} or {表示.未対応か:true}){this.対象の生成コード=null;}
             return;
         }
         var 所有=this.対象の定義文書(文書);
-        var ソース=所有.定義.Source;
+        var ソース=所有.読取定義.Source;
         var 成果物=所有.選択成果物?.BundleHash;
         if(this.対象の生成コード is{} 表示&&表示.文書==文書.ID&&ReferenceEquals(表示.ソース,ソース)&&表示.成果物==成果物){return;}
         this.対象生成取消?.Cancel();
@@ -56,7 +56,7 @@ public partial class 管理ワークスペース{
                 return;
             }
             var ファイル=await 所有.生成ソースを用意Async(取得,this.寿命.Token).WaitAsync(取消.Token);
-            if(取消.IsCancellationRequested){return;}
+            if(取消.IsCancellationRequested||!ReferenceEquals(所有.読取定義.Source,ソース)||所有.選択成果物?.BundleHash!=成果物){return;}
             var 対象指定=new 管理対象("対象",文書.DBID,対象.Id,対象.Schema);
             状態.ファイル=絞り込み(ファイル,所有,対象指定)
                 .OrderByDescending(項目=>項目.Path.EndsWith("."+対象.Name+".Record.g.cs",StringComparison.Ordinal)).ToArray();
@@ -90,9 +90,20 @@ public partial class 管理ワークスペース{
         public required string 題名{get;init;}
         public string? DBID{get;init;}
         public GeneratedSourceFile[] ファイル{get;set;}=[];
+        public List<(string DB,SourceSnapshot ソース,string? 成果物)>? 入力;
         public bool 読込中か{get;set;}=true;
         public string? 案内{get;set;}
         public bool 未対応か{get;set;}
+    }
+
+    private (GeneratedSourceFile[] ファイル,bool 読込中か,string? 案内) 生成表示内容(生成コード表示状態 表示){
+        if(表示.入力 is not null)foreach(var (DB,ソース,成果物) in 表示.入力){
+            if(!this.文書一覧.TryGetValue(DB,out var 文書)||!ReferenceEquals(ソース,文書.読取定義.Source)||
+                成果物!=文書.選択成果物?.BundleHash||!this.権限があるか(文書.DB.Name,ManagementPermission.Edit)){
+                return ([],false,表示文言.取得("下書きまたは権限が変わりました。生成コードを開き直してください。"));
+            }
+        }
+        return (表示.ファイル,表示.読込中か,表示.案内);
     }
 
     private async Task 生成コードを開くAsync(管理対象 対象,bool 全ソースか,bool 埋め込みか=false){
@@ -134,8 +145,11 @@ public partial class 管理ワークスペース{
         var 結果=new List<GeneratedSourceFile>();var 読めないDB=new List<string>();
         try{
             foreach(var DB in 対象DB一覧){
-                if(!this.文書一覧.ContainsKey(DB.Id)&&this.権限があるか(DB.Name,ManagementPermission.Edit)){await this.DB文書を読み込むAsync(DB);}
+                if(!this.権限があるか(DB.Name,ManagementPermission.Edit)){読めないDB.Add(DB.Name);continue;}
+                if(!this.文書一覧.ContainsKey(DB.Id)){await this.DB文書を読み込むAsync(DB);}
+                if(取消.IsCancellationRequested||!表示が一致するか()){return;}
                 if(!this.文書一覧.TryGetValue(DB.Id,out var 文書)){読めないDB.Add(DB.Name);continue;}
+                (状態.入力??=new(対象DB一覧.Count)).Add((DB.Id,文書.読取定義.Source,文書.選択成果物?.BundleHash));
                 var ファイル=await 文書.生成ソースを用意Async(取得,this.寿命.Token).WaitAsync(取消.Token);
                 if(取消.IsCancellationRequested||!表示が一致するか()){return;}
                 if(埋め込みか){
@@ -144,9 +158,7 @@ public partial class 管理ワークスペース{
                     ファイル=絞り込み(ファイル,文書,対象);
                 }
                 foreach(var 項目 in ファイル){
-                    var パス=項目.Path;
-                    if(対象DB一覧.Count>1){パス=DB.Name+"/"+パス;}
-                    結果.Add(項目 with{Path=パス});
+                    結果.Add(対象DB一覧.Count>1?項目 with{Path=DB.Name+"/"+項目.Path}:項目);
                 }
             }
             if(取消.IsCancellationRequested||!表示が一致するか()){return;}
@@ -154,7 +166,6 @@ public partial class 管理ワークスペース{
             if(読めないDB.Count>0){
                 状態.未対応か=true;
                 状態.案内=表示文言.取得("編集権限がないため下書きを読めないDBは表示していません（未対応）: {0}",string.Join(", ",読めないDB));
-            }else{
             }
         }catch(OperationCanceledException)when(取消.IsCancellationRequested){
             return;
@@ -192,7 +203,6 @@ public partial class 管理ワークスペース{
             名前一覧.AddRange(DatabaseDesigner.Objects(文書.定義).Where(項目=>項目.Schema==対象.スキーマ&&(項目.Kind==種類||種類=="Function"&&項目.Kind.EndsWith("Function",StringComparison.Ordinal))).Select(項目=>項目.Name));
         }else if(対象.スキーマ.Length>0){
             名前一覧.Add(対象.スキーマ);
-        }else{
         }
         if(名前一覧.Count==0){return [];}
         var 照合=new Regex(@"\b("+string.Join("|",名前一覧.Distinct(StringComparer.Ordinal).Select(Regex.Escape))+@")\b",RegexOptions.CultureInvariant);

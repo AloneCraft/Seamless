@@ -25,6 +25,10 @@ public sealed partial class ManagementService{
             if(key.Revision==0&&this.FindDraft(this.CurrentActor(user),key.Id) is null&&
                 this.store.Read<DefinitionVersion>("active",key.Id) is null){return true;}
             var draft=this.GetDraft(this.CurrentActor(user),key.Id,key.Revision);
+            // 破棄して同じ ID で作り直すと改訂番号も再利用される。
+            if(key.ExpectedDraft is not{} confirmed||!confirmed.Matches(draft)){
+                throw new ManagementException("Conflict","破棄の確認後に下書きが変わりました。内容を確認してください。");
+            }
             if(draft.Definition.Kind!=DefinitionKind.Database||draft.BaseVersion!=0||this.store.Read<DefinitionVersion>("active",key.Id) is not null||
                 this.running.Keys.Any(id=>this.store.Read<OperationInfo>("operation",id.ToString("N"))?.DefinitionId==key.Id)){
                 throw new ManagementException("Conflict","公開処理中、または公開済みのDBは下書き破棄できません。");

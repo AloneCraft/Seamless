@@ -58,13 +58,32 @@ test('中継を通すと往復が指定の遅れだけ遅くなり、バイト�
     } finally { 中継.close(); こだま.close(); }
 });
 
-test('閉じるときは、保ったままの接続も切って終わる', async () => {
+test('送信終了を先に通知しても、遅延中の本文と応答を順に届ける', {timeout:5000}, async () => {
+    const こだま = await こだまサーバー();
+    const 中継 = await 中継を開始({ listen: 0, targetHost: '127.0.0.1', targetPort: こだま.address().port, rtt: 50, bps: 1_000_000 });
+    const 接続 = net.connect(中継.address().port, '127.0.0.1');
+    try {
+        const 本文 = crypto.randomBytes(96 * 1024);
+        接続.end(本文);
+        const 受信 = [];
+        for await (const 塊 of 接続) 受信.push(塊);
+        assert.equal(中継.数.上り量, 本文.length);
+        assert.equal(中継.数.下り量, 本文.length);
+        assert.ok(Buffer.concat(受信).equals(本文));
+    } finally {
+        接続.destroy();
+        await 中継.閉じる();
+        こだま.close();
+    }
+});
+
+test('閉じるときは、保ったままの接続も切って終わる', {timeout:2000}, async () => {
     const こだま = await こだまサーバー();
     const 中継 = await 中継を開始({ listen: 0, targetHost: '127.0.0.1', targetPort: こだま.address().port, rtt: 0, bps: 0 });
     const 接続 = net.connect(中継.address().port, '127.0.0.1');
     await new Promise(resolve => 接続.once('connect', resolve));
     const 切れた = new Promise(resolve => 接続.once('close', resolve));
-    await Promise.race([中継.閉じる(), new Promise((_, reject) => setTimeout(() => reject(new Error('閉じ終わらない')), 2000))]);
+    await 中継.閉じる();
     await 切れた;
     こだま.close();
 });

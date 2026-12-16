@@ -63,7 +63,7 @@ public static partial class DatabaseDesigner{
     internal static ObjectDefinitionEdit ApplyObjectSource(Definition latest,ObjectDefinitionDesign baseline,string partId,string replacement,Func<SourceSnapshot,CSharpCompilation>? compileSchema,bool allowIncompleteBody=false){
         var current=CheckObjectBaseline(latest,baseline);
         var part=current.Parts.SingleOrDefault(part=>part.Id==partId)??throw new ManagementException("Conflict","対象の宣言が変更されています。入力を保持して再読み込みしてください。");
-        var source=new SourceEditor().Apply(latest.Source,new(latest.Source.Hash(),part.Path,part.Start,part.Length,replacement));
+        var source=SourceEditor.Replace(latest.Source,part.Path,part.Start,part.Length,replacement);
         var candidate=latest with{Source=source with{Revision=Guid.NewGuid().ToString("N")}};
         var diagnostics=ObjectSyntaxDiagnostics(candidate);
         if(diagnostics.Length>0){return allowIncompleteBody?new(candidate,[]):new(null,diagnostics);}
@@ -315,18 +315,23 @@ public static partial class DatabaseDesigner{
             return new ColumnDesign(property.Name,type,primary,property.Name){SqlName=sqlName,AllowsNull=nullable,HasNoSqlMapping=unsupported};
         }).ToArray();
     }
-    private static EditableObject ResolveEditableObject(Definition definition,CatalogObject target,CSharpCompilation compilation){
+    private static bool CanBeQueryMember(CatalogObject target)=>target.Kind is "View" or "TableFunction" or "ScalarFunction" or "Property";
+
+    private static EditableObject ResolveEditableObject(Definition definition,CatalogObject target,CSharpCompilation compilation,
+        ILookup<string,QueryMember>? queries=null){
         ISymbol? member=null;INamedTypeSymbol? row=null;INamedTypeSymbol? key=null;
         if(definition.Kind==DefinitionKind.Query){
             member=RegisteredQueryMember(compilation,definition);
-        }else if(target.Kind is "TableFunction" or "ScalarFunction" or "Property"||target.Kind=="View"&&FindQueryMember(compilation,definition,target.Id) is not null){
-            // ビュー・関数は IReader への拡張メンバー。行型は ISet<行> の行(スカラー関数は行型を持たない)。
-            var query=FindQueryMember(compilation,definition,target.Id)??throw new ManagementException("NotFound","対象の元宣言がありません。");
-            member=query.Member;
-            if(query.Kind!="ScalarFunction"){row=query.Result as INamedTypeSymbol;}
-            if(row?.DeclaringSyntaxReferences.Length==0){row=null;}
-            return new(row,null,member);
         }else{
+            if(CanBeQueryMember(target)){
+                var query=queries is null?FindQueryMember(compilation,definition,target.Id):queries[target.Id].SingleOrDefault();
+                if(query is not null){
+                    var result=query.Kind=="ScalarFunction"?null:query.Result as INamedTypeSymbol;
+                    return new(result?.DeclaringSyntaxReferences.Length>0?result:null,null,query.Member);
+                }
+                // ビューには拡張メンバー以外に、コンテナに直接宣言したプロパティもある。
+                if(target.Kind!="View"){throw new ManagementException("NotFound","対象の元宣言がありません。");}
+            }
             var container=compilation.GetTypeByMetadataName(definition.EntryType);
             ISymbol[] members=[];if(container is not null){members=Owner(container,target.Schema).GetMembers(target.Name).Where(symbol=>!symbol.IsImplicitlyDeclared).ToArray();}
             if(members.Length>1){throw new ManagementException("Unsupported","対象のオーバーロードを一意に選択できません。");}

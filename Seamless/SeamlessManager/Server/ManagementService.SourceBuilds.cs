@@ -6,15 +6,18 @@ using Microsoft.CodeAnalysis.CSharp;
 namespace Seamless.Management.Server;
 
 internal sealed record ConfirmedQueryBuild(string Id,long Version,SourceProjectBuild Build,QueryAuditMetadata? Audit);
-internal sealed record ConfirmedDatabaseBuild(SourceProjectBuild Build,ConfirmedQueryBuild[] Queries,bool FromImport=false);
-internal sealed record SnapshotConfirmation(string InputHash,string? Token,long Revision,long BaseVersion,ConfirmedDatabaseBuild? Build,string? BundleHash);
+internal sealed record ConfirmedPublicationBuild(SourceProjectBuild Build,ConfirmedQueryBuild[] Queries,bool FromImport=false){
+    internal QueryAuditMetadata? Audit{get;init;}
+    internal CompiledSource Open(SourceBuildArtifactStore artifacts)=>NativeRuntime.FromImported(artifacts.Read(this.Build)) with{AuditMetadata=this.Audit};
+}
+internal sealed record SnapshotConfirmation(string InputHash,string? Token,long Revision,long BaseVersion,ConfirmedPublicationBuild? Build,string? BundleHash);
 internal readonly record struct SnapshotConfirmationKey(string Subject,Guid? SnapshotId){
     internal string RetentionKey=>this.SnapshotId is{} id?id.ToString("N")+":"+this.Subject:this.Subject;
 }
 
 public sealed partial class ManagementStore{
     internal Dictionary<SnapshotConfirmationKey,SnapshotConfirmation> SnapshotConfirmations{get;}=new();
-    internal Dictionary<string,ConfirmedDatabaseBuild> ConfirmedSourceBuilds{get;}=new(StringComparer.Ordinal);
+    internal Dictionary<string,ConfirmedPublicationBuild> ConfirmedSourceBuilds{get;}=new(StringComparer.Ordinal);
     internal Dictionary<string,ImportedSourceBuild> ImportedSourceBuilds{get;}=new(StringComparer.Ordinal);
     internal object SourceBuildFileGate{get;}=new();
     internal string BuildWorkRoot{get;}
@@ -53,7 +56,7 @@ public sealed partial class ManagementStore{
 
 public sealed partial class ManagementService{
     internal SourceBuildArtifactStore SourceBuilds=>this.store.SourceBuilds;
-    private ChangePreview PreviewSnapshot(UserAccount user,DraftKey key,SaveDraftRequest request){
+    private ChangePreview PreviewSnapshot(UserAccount user,DraftKey key,SaveDraftRequest request,CancellationToken cancellationToken){
         using var use=this.SourceBuilds.Use();
         var subject=new SnapshotConfirmationKey(DraftSubject(user.Name,key.Id),request.SnapshotId);
         var hash=SnapshotHash(request);
@@ -75,8 +78,8 @@ public sealed partial class ManagementService{
             }
             var imported=key.BundleHash is not null&&this.FindImportedSourceBuild(user,draft)?.Build.BundleHash==key.BundleHash;
             var candidate=imported?draft.Definition:this.DatabasePublicationCandidate(draft);
-            ConfirmedDatabaseBuild? build=null;
-            var preview=this.PreviewPublication(user,draft,active,candidate,null,key.BundleHash,snapshot:value=>build=value,cancellationToken:this.PreviewStopping);
+            ConfirmedPublicationBuild? build=null;
+            var preview=this.PreviewPublication(user,draft,active,candidate,null,key.BundleHash,snapshot:value=>build=value,cancellationToken:cancellationToken);
             if(preview.CanApply){
                 lock(this.store.Gate){
                     var (latest,_,_)=this.ReadDraftSnapshot(user,key.Id,key.Revision,request);
@@ -146,7 +149,7 @@ public sealed partial class ManagementService{
                     throw new ManagementException("Conflict","保管した下書きが検証した内容と一致しません。");
                 }
             }
-            if(confirmation.Build is{} build){this.BindConfirmedDatabaseBuild(user,draft,build);}
+            if(confirmation.Build is{} build){this.BindConfirmedPublicationBuild(user,draft,build);}
             this.ReleaseSnapshotConfirmation(subject);
         }
     }
@@ -179,13 +182,13 @@ public sealed partial class ManagementService{
         return NativeRuntime.FromImported(this.SourceBuilds.Read(build));
     }
 
-    private void RequireCurrentImport(UserAccount user,Draft draft,ConfirmedDatabaseBuild? build){
+    private void RequireCurrentImport(UserAccount user,Draft draft,ConfirmedPublicationBuild? build){
         if(build is{FromImport:true}&&this.FindImportedSourceBuild(user,draft)?.Build.BundleHash!=build.Build.BundleHash){
             throw new ManagementException("Conflict","検証中に取り込み済み成果物が変更されました。");
         }
     }
 
-    private void BindConfirmedDatabaseBuild(UserAccount user,Draft draft,ConfirmedDatabaseBuild build){
+    private void BindConfirmedPublicationBuild(UserAccount user,Draft draft,ConfirmedPublicationBuild build){
         lock(this.store.Gate){
             var latest=this.GetDraft(user,draft.Definition.Id,draft.Revision);
             if(latest.Definition.Hash()!=draft.Definition.Hash()||latest.DatabaseChange!=draft.DatabaseChange||
@@ -199,7 +202,7 @@ public sealed partial class ManagementService{
         }
     }
 
-    private ConfirmedDatabaseBuild? FindConfirmedDatabaseBuild(UserAccount user,Draft draft,Definition candidate){
+    private ConfirmedPublicationBuild? FindConfirmedPublicationBuild(UserAccount user,Draft draft,Definition candidate){
         lock(this.store.Gate){
             if(!this.store.ConfirmedSourceBuilds.TryGetValue(DraftSubject(user.Name,draft.Definition.Id),out var confirmed)){return null;}
             var build=confirmed.Build;

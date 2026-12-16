@@ -18,6 +18,7 @@
         @if(編集中か){
             <form class="利用者編集" @onsubmit="保存Async" @onsubmit:preventDefault>
                 <h2>@(新規か?表示文言.取得("利用者を作成"):名前)</h2>
+                <div class="利用者保存操作"><button type="button" class="控えめボタン" disabled="@処理中か" data-ui-sound="cancel" @onclick="編集取消時Async"><操作アイコン 種類="編集を取り消す"/>@(表示文言.取得("編集を取り消す"))</button><button type="submit" class="主要ボタン" data-ui-sound="pending" disabled="@(処理中か||!編集ありか)"><操作アイコン 種類="保存"/>@(表示文言.取得("保存"))</button></div>
                 <label>@(表示文言.取得("利用者名"))<input aria-label="@表示文言.取得("利用者名")" @bind="名前" @bind:event="oninput" @bind:after="編集変更時Async" readonly="@(!新規か||処理中か)" required maxlength="128" autocomplete="off"/></label>
                 @if(新規か){
                     <label>@(表示文言.取得("初期パスワード"))<input type="password" aria-label="@表示文言.取得("初期パスワード")" @bind="パスワード" @bind:event="oninput" @bind:after="編集変更時Async" readonly="@処理中か" required minlength="12" autocomplete="new-password"/></label><p class="小案内">@(表示文言.取得("12文字以上で設定してください。"))</p>
@@ -33,7 +34,6 @@
                     </fieldset>
                 }
                 @if(権限一覧.Count==0){<p class="小案内">@(表示文言.取得("DB権限はまだありません。"))</p>}
-                <div class="利用者保存操作"><button type="button" class="控えめボタン" disabled="@処理中か" data-ui-sound="cancel" @onclick="編集取消時Async"><操作アイコン 種類="編集を取り消す"/>@(表示文言.取得("編集を取り消す"))</button><button type="submit" class="主要ボタン" data-ui-sound="pending" disabled="@(処理中か||!編集ありか)"><操作アイコン 種類="保存"/>@(表示文言.取得("保存"))</button></div>
             </form>
         }else{<div class="空の構造"><h3>@(表示文言.取得("利用者を選択してください"))</h3><p>@(表示文言.取得("作成または選択すると、ここで権限を編集できます。"))</p></div>}
     </div>

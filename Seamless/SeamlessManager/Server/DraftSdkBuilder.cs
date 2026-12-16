@@ -135,19 +135,28 @@ internal sealed partial class DraftSdkBuilder(string root,SourceBuildArtifactSto
                 trees.Add(Microsoft.CodeAnalysis.CSharp.CSharpSyntaxTree.ParseText(File.ReadAllText(path,Encoding.UTF8),parse,path));
             }
         }
-        var references=SourceEditor.PlatformReferences().Cast<Microsoft.CodeAnalysis.MetadataReference>().ToList();
-        references.AddRange(new ItemsFor().Closure(ReferenceRoots)
-            .Select(path=>Microsoft.CodeAnalysis.MetadataReference.CreateFromFile(path)));
-        references.Add(Microsoft.CodeAnalysis.MetadataReference.CreateFromImage(query.Database));
+        var references=AuditReferences(draft.References).Append(Microsoft.CodeAnalysis.MetadataReference.CreateFromImage(query.Database));
         var compilation=Microsoft.CodeAnalysis.CSharp.CSharpCompilation.Create("audit",trees,references,new(Microsoft.CodeAnalysis.OutputKind.DynamicallyLinkedLibrary,allowUnsafe:true,nullableContextOptions:Microsoft.CodeAnalysis.NullableContextOptions.Enable));
         if(global::Seamless.Database.Generator.ManagedQueryEntryGenerator.FindEntry(compilation,query.EntryType,query.EntryMember) is not{} entry||
             global::Seamless.Database.Generator.ManagedQueryEntryGenerator.AuditMethod(compilation,entry) is not{} method){
             throw new ManagementException("Validation","登録クエリの入口を解析できません。");
         }
-        return QueryAuditMetadataBuilder.Create(method,compilation,compiled.AssemblyBytes,definition.Source.Hash(),compiled.Result.ArtifactHash);
+        return QueryAuditMetadataBuilder.Create(method,compilation,compiled.AssemblyBytes,draft.SourceHash,compiled.Result.ArtifactHash);
     }
 
-    private sealed record DraftDirectory(string Directory,string Project,string Assembly,SourceProjectFile[] Files);
+    private static Microsoft.CodeAnalysis.MetadataReference[] AuditReferences(string[] paths){
+        // ホストが読み込んでいる参照は再利用し、SDKプロジェクトだけが使うパスを補う。
+        var platform=SourceEditor.PlatformReferences();
+        var known=new HashSet<string>(platform.OfType<Microsoft.CodeAnalysis.PortableExecutableReference>()
+            .Select(reference=>reference.FilePath).OfType<string>(),StringComparer.Ordinal);
+        List<Microsoft.CodeAnalysis.MetadataReference>? additional=null;
+        foreach(var path in paths){
+            if(known.Add(path)){(additional??=[]).Add(Microsoft.CodeAnalysis.MetadataReference.CreateFromFile(path));}
+        }
+        return additional is null?platform:[..platform,..additional];
+    }
+
+    private sealed record DraftDirectory(string Directory,string Project,string Assembly,SourceProjectFile[] Files,string[] References,string SourceHash);
     // 登録クエリが参照する DB の成果物と入口。
     private sealed record QueryBinding(byte[] Database,string DatabaseName,string EntryType,string EntryMember);
     private sealed class BuildWorkspace:IDisposable{
@@ -247,7 +256,7 @@ internal sealed partial class DraftSdkBuilder(string root,SourceBuildArtifactSto
             WriteIfChanged(Path.Combine(directory,Seamless.Database.Compilation.PublishedSqlObjects.Resource),System.Text.Json.JsonSerializer.Serialize(exportSource));
         }
         WriteIfChanged(project,Project(source,name,references,analyzers,query,databasePath));
-        return new(directory,project,Path.Combine(directory,"bin",name+".dll"),files.ToArray());
+        return new(directory,project,Path.Combine(directory,"bin",name+".dll"),files.ToArray(),references,sourceHash);
     }
 
     // 内蔵のコンパイルと同じ参照(Seamless.Database と Seamless.Linq と、それらが参照する部品)をサーバーの部品から直接参照し、出力へ写す(共有の部品のバイトがサーバーと一致する)。
@@ -400,7 +409,7 @@ internal sealed partial class DraftSdkBuilder(string root,SourceBuildArtifactSto
             result.Add(new(match.Groups["code"].Value,match.Groups["message"].Value,file?.Path,start,0,severity));
         }
         if(!result.Any(item=>item.Severity=="Error")){
-            var tail=log.Length>4000?"…"+log[^4000..]:log;
+            var tail=TextPreview.LogTail(log,4000);
             result.Add(new("BuildFailed","SDKのビルドに失敗しました。\n"+tail));
         }
         return result.ToArray();

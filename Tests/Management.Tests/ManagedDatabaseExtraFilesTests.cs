@@ -33,6 +33,27 @@ public sealed class ManagedDatabaseExtraFilesTests{
     private static int Price(HostService service,UserAccount owner)=>
         Assert.Single(service.Execute(owner,new("price",null,JsonSerializer.SerializeToElement(new{})),CancellationToken.None)).Value.GetInt32();
 
+    [Fact]public void SavingANewDatabaseReturnsTheRevisionUsedByTheFirstRead(){
+        var owner=LocalOwnerIdentity.Capture().Account();
+        var definition=Designer.EmptyManagedDatabase("db-"+Guid.NewGuid().ToString("N"),"ShopDb");
+        using var store=ManagementStore.Initialize(Root(),"admin","TestPassword-123");
+        using var service=new HostService(store);
+        definition=ManagedDatabaseFiles.WithExtras(definition,[new("Z.cs","// Z"),new("A.cs","// A")]);
+        var saved=service.SaveDraft(owner,new(definition,0,0));
+        Assert.Equal("Z.cs",definition.Source.Files[1].Path);
+        Assert.Equal(["ShopDb.cs","A.cs","Z.cs"],saved.Definition.Source.Files.Select(file=>file.Path));
+        var read=service.GetDraft(owner,definition.Id);
+        Assert.Equal(saved.Revision,read.Revision);
+        Assert.Equal(new DatabaseDraftChange(null),saved.DatabaseChange);
+        Assert.Equal(saved.DatabaseChange,read.DatabaseChange);
+        var path=service.ManagedSourcePath(owner,definition.Id);
+        File.AppendAllText(path,"\n// 外部編集");
+        var edited=service.GetDraft(owner,definition.Id);
+        Assert.Equal(saved.Revision+1,edited.Revision);
+        Assert.EndsWith("// 外部編集",edited.Definition.Source.Files[0].Text);
+        Assert.Equal("Conflict",Assert.Throws<ManagementException>(()=>service.GetDraft(owner,definition.Id,saved.Revision)).Code);
+    }
+
     [Fact]public void ExtraFilesBuildWithTheDatabaseAndSurviveManagerEditsPublicationAndRestart(){
         var root=Root();
         var owner=LocalOwnerIdentity.Capture().Account();
@@ -95,7 +116,7 @@ public sealed class ManagedDatabaseExtraFilesTests{
         // README のサンプルと同じ形。呼ばれたことを、公開の失敗の文言で確かめる。
         var events=new SourceFile("Events/Published.cs","""
             namespace ShopDb{
-                public sealed partial class Database:global::Seamless.Database.IDatabasePublishEvent{
+                public sealed partial class DatabaseContainer:global::Seamless.Database.IDatabasePublishEvent{
                     public void Published(global::Seamless.Database.DatabasePublishContext context){
                         if(context.IsFirstPublication){throw new System.InvalidOperationException("追加ファイルの公開時の処理");}
                     }

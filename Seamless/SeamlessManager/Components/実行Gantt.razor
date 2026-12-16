@@ -2,7 +2,7 @@
 <link rel="stylesheet" href="_content/Seamless.Management.Components/query-gantt.css"/>
 <section class="実行ガント" aria-label="@表示文言.取得("実行タイムライン")">
     <div class="ガント操作">
-        <label>@表示文言.取得("ノードを検索")<input type="search" aria-label="@表示文言.取得("タイムラインを検索")" value="@this.検索" @oninput="this.検索時Async"/></label>
+        <label>@表示文言.取得("ノードを検索")<input type="search" aria-label="@表示文言.取得("タイムラインを検索")" @bind:get="検索" @bind:set="検索変更時.InvokeAsync" @bind:event="oninput"/></label>
         <button type="button" class="控えめボタン" aria-label="@表示文言.取得("縮小")" disabled="@(this.倍率<=1)" data-ui-sound="change" @onclick="()=>this.拡大時(0.8)">−</button>
         <button type="button" class="控えめボタン" aria-label="@表示文言.取得("拡大")" disabled="@(this.倍率>=8)" data-ui-sound="change" @onclick="()=>this.拡大時(1.25)">＋</button>
         <button type="button" class="控えめボタン" data-ui-sound="change" @onclick="()=>this.倍率=1">@表示文言.取得("全体表示")</button>
@@ -63,7 +63,6 @@
     private Dictionary<string,string> ノード検索=[];
     private double 倍率=1;
     protected override void OnParametersSet(){this.配置=実行時間モデル.作成(this.データ);this.ノード検索=this.データ.Plan.Nodes.ToDictionary(ノード=>ノード.Id,ノード=>ノード.Id+" "+ノード.Label+" "+ノード.Kind,StringComparer.Ordinal);}
-    private Task 検索時Async(ChangeEventArgs 引数){this.検索=引数.Value?.ToString()??"";return this.検索変更時.InvokeAsync(this.検索);}
     private void 拡大時(double 比率)=>this.倍率=Math.Clamp(this.倍率*比率,1,8);
     private bool 選択か(PlanNodeRef? 参照)=>参照 is not null&&参照==this.選択ノード;
     private Task 選ぶ時Async(PlanNodeRef? 参照){if(参照 is null){return Task.CompletedTask;}return this.選択時.InvokeAsync(参照);}

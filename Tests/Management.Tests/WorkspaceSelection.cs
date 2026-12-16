@@ -39,17 +39,21 @@ public sealed class WorkspaceSelection{
         Assert.Contains(document.オブジェクト,item=>item.Name=="Items");
         Assert.DoesNotContain(document.公開オブジェクト一覧,item=>item.Name=="Items");
     }
-    [Fact]
-    public async Task DiscardRemovesTheStoredDraftEvenWhenTheOpenDocumentHasRevisionZero(){
+    [Theory]
+    [InlineData(0,false)]
+    [InlineData(0,true)]
+    [InlineData(1,true)]
+    public async Task DiscardRequiresReviewWhenAnotherWindowChangedTheStoredDraft(int revision,bool changed){
         await using var workspace=new 管理ワークスペース();
         const BindingFlags flags=BindingFlags.Instance|BindingFlags.Public|BindingFlags.NonPublic;
         var type=typeof(管理ワークスペース);
         var definition=Seamless.Management.DatabaseDesigner.EmptyManagedDatabase("stored","db");
         var database=new CatalogDatabase("db:stored","db","stored",0,"",false);
-        var local=new Draft(definition,"owner",0,0,DateTimeOffset.UtcNow){DatabaseChange=new(null)};
+        var local=new Draft(definition,"owner",revision,0,DateTimeOffset.UtcNow){DatabaseChange=new(null)};
         var operations=DispatchProxy.Create<IManagementOperations,DraftDiscardOperations>();
         var fake=(DraftDiscardOperations)(object)operations;
-        fake.Stored=local with{Revision=1};
+        var stored=local with{Revision=revision+1,Definition=changed?Seamless.Management.DatabaseDesigner.AddSchema(definition,"OtherWindow"):definition};
+        fake.Stored=stored;
         type.GetProperty("管理操作",flags)!.SetValue(workspace,operations);
         type.GetProperty("スクリプト",flags)!.SetValue(workspace,new ConfirmDiscard());
         type.GetProperty("利用者",flags)!.SetValue(workspace,new UserInfo("owner",[new("*",ManagementPermission.Edit)],false));
@@ -61,18 +65,99 @@ public sealed class WorkspaceSelection{
 
         await (Task)type.GetMethod("DB削除を切り替えるAsync",flags)!.Invoke(workspace,[database])!;
 
-        Assert.Equal(new DraftKey("stored",1),fake.Discarded);
+        if(changed){
+            Assert.Null(fake.Discarded);Assert.Same(stored,fake.Stored);
+            var document=Assert.IsType<Seamless.Management.Components.文書状態>(documents[database.Id]);
+            Assert.Equal(definition.Hash(),document.定義.Hash());
+            Assert.Same(stored,document.競合した下書き);
+            Assert.Contains("差分",(string)type.GetField("案内",flags)!.GetValue(workspace)!);
+            await (Task)type.GetMethod("下書き競合を解消Async",flags)!.Invoke(workspace,[document,true])!;
+            Assert.Equal(stored.Definition.Hash(),document.定義.Hash());
+            await (Task)type.GetMethod("DB削除を切り替えるAsync",flags)!.Invoke(workspace,[database])!;
+        }
+        Assert.Equal(stored.DiscardKey(),fake.Discarded);
         Assert.Null(fake.Stored);
         Assert.Empty((CatalogDatabase[])type.GetField("DB一覧",flags)!.GetValue(workspace)!);
     }
 
+    [Fact]public async Task AcceptingAnotherWindowsRenameUpdatesTheTreeAndTheOpenDocument(){
+        await using var workspace=new 管理ワークスペース();
+        const BindingFlags flags=BindingFlags.Instance|BindingFlags.Public|BindingFlags.NonPublic;
+        var type=typeof(管理ワークスペース);
+        var operations=DispatchProxy.Create<IManagementOperations,DraftDiscardOperations>();
+        type.GetProperty("管理操作",flags)!.SetValue(workspace,operations);
+        var db=new CatalogDatabase("db:stored","OriginalDb","stored",0,"",false);
+        type.GetField("DB一覧",flags)!.SetValue(workspace,new[]{db});
+        var first=new Draft(Seamless.Management.DatabaseDesigner.EmptyManagedDatabase(db.DefinitionId,db.Name),"owner",1,0,DateTimeOffset.UtcNow);
+        var document=new Seamless.Management.Components.文書状態(db,null,first);
+        ((System.Collections.IDictionary)type.GetField("文書一覧",flags)!.GetValue(workspace)!).Add(db.Id,document);
+        ((DraftDiscardOperations)(object)operations).Stored=first with{Revision=2,Definition=Seamless.Management.DatabaseDesigner.EmptyManagedDatabase(db.DefinitionId,"OtherDb")};
+        Assert.True(await(Task<bool>)type.GetMethod("最新下書きと照合Async",flags)!.Invoke(workspace,[document])!);
+        Assert.Equal("OtherDb",document.定義.Database);
+        Assert.Equal("OtherDb",document.DB.Name);
+        Assert.Equal(document.DB,Assert.Single((CatalogDatabase[])type.GetField("DB一覧",flags)!.GetValue(workspace)!));
+    }
+
+    [Fact]public async Task DelayedConflictReadCannotRollBackANewerSave(){
+        await using var workspace=new 管理ワークスペース();
+        const BindingFlags flags=BindingFlags.Instance|BindingFlags.Public|BindingFlags.NonPublic;
+        var operations=DispatchProxy.Create<IManagementOperations,DraftDiscardOperations>();
+        var pending=new TaskCompletionSource<Draft?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        ((DraftDiscardOperations)(object)operations).Pending=pending.Task;
+        typeof(管理ワークスペース).GetProperty("管理操作",flags)!.SetValue(workspace,operations);
+        var initial=new Draft(Seamless.Management.DatabaseDesigner.EmptyManagedDatabase("stored","db"),"owner",1,0,DateTimeOffset.UtcNow);
+        var document=new Seamless.Management.Components.文書状態(new("db:stored","db","stored",0,"",false),null,initial);
+        var reading=(Task<bool>)typeof(管理ワークスペース).GetMethod("最新下書きと照合Async",flags)!.Invoke(workspace,[document])!;
+        var latest=initial with{Revision=3,Definition=Seamless.Management.DatabaseDesigner.AddSchema(initial.Definition,"Latest")};
+        document.保管完了(document.定義,latest);
+        pending.SetResult(initial with{Revision=2,Definition=Seamless.Management.DatabaseDesigner.AddSchema(initial.Definition,"Older")});
+        await reading;
+        Assert.Equal(3,document.下書き版);
+        Assert.Equal(latest.Definition.Hash(),document.定義.Hash());
+        Assert.Null(document.競合した下書き);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ClosingManagedSourceKeepsEditsMadeDuringReload(bool edit){
+        await using var workspace=new 管理ワークスペース();
+        const BindingFlags flags=BindingFlags.Instance|BindingFlags.Public|BindingFlags.NonPublic;
+        var operations=DispatchProxy.Create<IManagementOperations,ClosingSourceOperations>();
+        var response=((ClosingSourceOperations)(object)operations).Published;
+        typeof(管理ワークスペース).GetProperty("管理操作",flags)!.SetValue(workspace,operations);
+        var initial=Seamless.Management.DatabaseDesigner.EmptyManagedDatabase("stored","db");
+        var version=new DefinitionVersion(initial,1,"owner",DateTimeOffset.UtcNow);
+        var document=new Seamless.Management.Components.文書状態(new("db:stored","db","stored",1,"",false),version,new(initial,"owner",2,1,version.CreatedAt));
+        var closing=(Task)typeof(管理ワークスペース).GetMethod("管理ソース編集を終了Async",flags)!.Invoke(workspace,[document])!;
+        Assert.False(closing.IsCompleted);
+        var expected=edit?Seamless.Management.DatabaseDesigner.AddSchema(initial,"Latest"):initial;
+        if(edit){document.定義=expected;}
+        response.SetResult(version);
+        await closing;
+        Assert.Equal(expected.Hash(),document.定義.Hash());
+        Assert.Equal(edit,document.未保管か);
+        Assert.Equal(0,document.下書き版);
+    }
+
+    public class ClosingSourceOperations:WorkspaceStartup.EmptyOperations,Seamless.Management.Server.IManagedDatabaseSourceOperations{
+        internal readonly TaskCompletionSource<DefinitionVersion> Published=new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public bool CanOpenManagedDatabaseSource=>true;
+        public Task<string?> DevelopmentProjectAsync(string id,string? project,CancellationToken cancellationToken)=>throw new NotSupportedException();
+        public Task<string> OpenManagedDatabaseSourceAsync(string id,bool visualStudio,CancellationToken cancellationToken)=>throw new NotSupportedException();
+        public Task<bool> IsManagedSourceEditingAsync(string id,CancellationToken cancellationToken)=>throw new NotSupportedException();
+        public Task<bool> EndManagedSourceEditingAsync(string id,CancellationToken cancellationToken)=>Task.FromResult(false);
+        protected override object? Invoke(MethodInfo? method,object?[]? args)=>method!.Name==nameof(IManagementOperations.GetDefinitionAsync)?this.Published.Task:base.Invoke(method,args);
+    }
+
     public class DraftDiscardOperations:WorkspaceStartup.EmptyOperations{
         internal Draft? Stored;
+        internal Task<Draft?>? Pending;
         internal DraftKey? Discarded;
         protected override object? Invoke(MethodInfo? method,object?[]? args){
             switch(method!.Name){
                 case nameof(IManagementOperations.FindDraftAsync):
-                    return Task.FromResult(this.Stored);
+                    return this.Pending??Task.FromResult(this.Stored);
                 case nameof(IManagementOperations.DiscardUnpublishedDatabaseAsync):
                     this.Discarded=(DraftKey)args![0]!;
                     if(this.Discarded.Revision!=this.Stored?.Revision){return Task.FromResult(false);}
@@ -137,14 +222,12 @@ public sealed class WorkspaceSelection{
         FieldInfo Field(string name)=>component.GetType().GetField(name,flags)!;
         var query=new QueryDesign("OldView","",DatabaseQueryKind.View,[],[],"int","return [];");
         Field("選択DBID").SetValue(component,"first");Field("実行問い合わせ").SetValue(component,query);Field("選択表名").SetValue(component,"OldRows");
-        Field("保持計画").SetValue(component,Array.CreateInstance(Field("保持計画").FieldType.GetElementType()!,0));
-        Field("表示").SetValue(component,Enum.Parse(Field("表示").FieldType,"問い合わせ"));
         var id="first";if(changeDatabase){id="second";}
         component.GetType().GetMethod("文書を選ぶ",flags)!.Invoke(component,[id]);
         if(changeDatabase){
-            Assert.Null(Field("実行問い合わせ").GetValue(component));Assert.Null(Field("選択表名").GetValue(component));Assert.Null(Field("保持計画").GetValue(component));Assert.Equal("構造",Field("表示").GetValue(component)!.ToString());
+            Assert.Null(Field("実行問い合わせ").GetValue(component));Assert.Null(Field("選択表名").GetValue(component));
         }else{
-            Assert.Same(query,Field("実行問い合わせ").GetValue(component));Assert.Equal("OldRows",Field("選択表名").GetValue(component));Assert.Equal("問い合わせ",Field("表示").GetValue(component)!.ToString());
+            Assert.Same(query,Field("実行問い合わせ").GetValue(component));Assert.Equal("OldRows",Field("選択表名").GetValue(component));
         }
     }
 }

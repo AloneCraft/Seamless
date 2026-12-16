@@ -143,8 +143,8 @@ public static partial class DatabaseDesigner{
         }
         return (ReadSelectedSourceParts(source,ToDisplayParts(references),CompleteType),missing.ToArray());
 
-        TypeDeclarationSyntax CompleteType(SourceFile file,TypeDeclarationSyntax type)=>
-            addedTables.TryGetValue((file.Path,type.Span),out var tables)?type.AddMembers(tables):type;
+        TypeDeclarationSyntax CompleteType(string path,TypeDeclarationSyntax type)=>
+            addedTables.TryGetValue((path,type.Span),out var tables)?type.AddMembers(tables):type;
     }
 
     internal static SourceFile? ReadDatabaseSourceFile(Definition definition){
@@ -191,7 +191,7 @@ public static partial class DatabaseDesigner{
 
     internal static ObjectDefinitionPart[] ReadRelationalBuildableSourceParts(Definition definition,IReadOnlyList<CatalogObject> targets,
         CSharpCompilation compilation){
-        var generated=compilation.SyntaxTrees.Where(tree=>tree.FilePath.EndsWith(".Relational.g.cs",StringComparison.Ordinal)).ToArray();
+        var generated=compilation.SyntaxTrees.Where(tree=>SourceEditor.IsGeneratedRelationalPath(tree.FilePath)).ToArray();
         var members=generated.SelectMany(tree=>tree.GetRoot().DescendantNodes().OfType<MemberDeclarationSyntax>())
             .Select(member=>(Member:member,Name:member switch{
                 MethodDeclarationSyntax method=>method.Identifier,
@@ -218,22 +218,26 @@ public static partial class DatabaseDesigner{
             roots.Add(selected.Member.SyntaxTree.GetReference(selected.Member));
         }
         // 手書きの依存宣言と同じように、選んだ生成メンバー・行型・式の参照先だけを残す。
-        var projection=definition with{Source=definition.Source with{
-            Files=[..definition.Source.Files,..generated.Select(tree=>new SourceFile(tree.FilePath,tree.GetText().ToString()))]
-        }};
-        var paths=generated.Select(tree=>tree.FilePath).ToHashSet(StringComparer.Ordinal);
-        return ReadBuildableSourceParts(projection,compilation,roots,[],includeDatabase:true).Select(part=>{
-            if(!paths.Contains(part.Path)){return part;}
-            var root=SyntaxFactory.ParseCompilationUnit(part.Text,options:new CSharpParseOptions(LanguageVersion.CSharp14));
-            // コピー先には元の .rel がないので、元ファイルへの行対応と .rel 用の目印を外す。
-            var directives=root.DescendantTrivia(descendIntoTrivia:true).Where(trivia=>trivia.IsKind(SyntaxKind.LineDirectiveTrivia)
-                ||trivia.IsKind(SyntaxKind.PragmaChecksumDirectiveTrivia)||trivia.IsKind(SyntaxKind.NullableDirectiveTrivia));
-            root=root.ReplaceTrivia(directives,static (_,_)=>default);
+        return ReadBuildableSourceParts(definition,compilation,roots,[],includeDatabase:true);
+    }
+
+    internal static CompilationUnitSyntax PrepareCopyUnit(CompilationUnitSyntax root,string path){
+        var relational=SourceEditor.IsGeneratedRelationalPath(path);
+        if(relational){
+            // コピー先に元の .rel はないため、関係代数の宣言位置を示す属性を外す。
             var attributes=root.DescendantNodes().OfType<AttributeListSyntax>().Where(list=>
                 list.Attributes is [var attribute]&&attribute.Name.ToString()=="global::Seamless.Database.RelationalDefinition");
             root=root.RemoveNodes(attributes,SyntaxRemoveOptions.KeepExteriorTrivia)!;
-            return part with{Text=root.ToFullString()};
-        }).ToArray();
+        }
+        if(!root.ContainsDirectives){return root;}
+        // 元のビルドで有効な分岐を残す。条件を外す前に、元の構文木で範囲を選択する。
+        var directives=root.DescendantTrivia(descendIntoTrivia:true).Where(trivia=>
+            trivia.GetStructure() is DirectiveTriviaSyntax{IsActive:false}||trivia.Kind() is
+            SyntaxKind.IfDirectiveTrivia or SyntaxKind.ElifDirectiveTrivia or SyntaxKind.ElseDirectiveTrivia
+            or SyntaxKind.EndIfDirectiveTrivia or SyntaxKind.DefineDirectiveTrivia or SyntaxKind.UndefDirectiveTrivia
+            or SyntaxKind.DisabledTextTrivia or SyntaxKind.LineDirectiveTrivia or SyntaxKind.PragmaChecksumDirectiveTrivia
+            ||relational&&trivia.IsKind(SyntaxKind.NullableDirectiveTrivia));
+        return root.ReplaceTrivia(directives,static (_,_)=>default);
     }
 
     internal static (ObjectDefinitionPart[] Parts,string[] Missing) ReadObjectGroupSourceParts(Definition definition,CatalogObject[] targets,
@@ -243,6 +247,7 @@ public static partial class DatabaseDesigner{
         var files=compilation.SyntaxTrees.ToDictionary(tree=>tree.FilePath,StringComparer.Ordinal);
         var references=new List<SyntaxReference>();
         var relationalParts=new List<ObjectDefinitionPart>();
+        ILookup<string,QueryMember>? queries=null;
         var missing=new List<string>();
         foreach(var target in targets){
             if(target.SourceDeclaration is{} relational&&SourceEditor.IsRelationalPath(relational.Path)){
@@ -261,7 +266,10 @@ public static partial class DatabaseDesigner{
                 }
             }
             try{
-                var selected=ResolveEditableObject(definition,target,compilation);
+                if(targets.Length>1&&definition.Kind!=DefinitionKind.Query&&CanBeQueryMember(target)){
+                    queries??=QueryMembers(compilation,definition).ToLookup(member=>member.Path,StringComparer.Ordinal);
+                }
+                var selected=ResolveEditableObject(definition,target,compilation,queries);
                 var declarations=new[]{selected.Member,selected.Row,selected.Key}.OfType<ISymbol>()
                     .SelectMany(symbol=>symbol.DeclaringSyntaxReferences)
                     .Where(reference=>reference.SyntaxTree.FilePath!=GeneratedTablesPath).ToArray();
@@ -284,7 +292,8 @@ public static partial class DatabaseDesigner{
         });
         var parts=references.Count>0&&relationalParts.Count==0
             ?ReadBuildableSourceParts(definition,compile(definition.Source),references,
-                targets.Where(target=>target.Kind is "Table" or "Relation").Select(target=>target.Id).ToArray(),includeDatabase:true)
+                targets.Select(target=>target.Kind is "Table" or "Relation"?target.Id:target.Schema)
+                    .Where(path=>path.Length>0).Distinct(StringComparer.Ordinal).ToArray(),includeDatabase:true)
             :ReadSelectedSourceParts(definition.Source,ToDisplayParts(references));
         return ([..parts,..relationalFiles],missing.ToArray());
 
@@ -292,18 +301,27 @@ public static partial class DatabaseDesigner{
     }
 
     private static ObjectDefinitionPart[] ReadBuildableSourceParts(Definition definition,CSharpCompilation compilation,
-        IEnumerable<SyntaxReference> roots,IReadOnlyList<string> tablePaths,bool includeDatabase=false,
-        Func<SourceFile,TypeDeclarationSyntax,TypeDeclarationSyntax>? completeType=null){
+        IEnumerable<SyntaxReference> roots,IReadOnlyList<string> propertyPaths,bool includeDatabase=false,
+        Func<string,TypeDeclarationSyntax,TypeDeclarationSyntax>? completeType=null){
         var selected=roots.ToArray();
         var selectedPaths=selected.Select(item=>item.SyntaxTree.FilePath).ToHashSet(StringComparer.Ordinal);
-        var parts=ToDisplayParts(ReadSourceDependencies(definition,compilation,selected,tablePaths,includeDatabase||tablePaths.Count>0));
-        return ReadSelectedSourceParts(definition.Source,parts,completeType).OrderBy(part=>!selectedPaths.Contains(part.Path)).ToArray();
+        var dependencies=ReadSourceDependencies(definition,compilation,selected,propertyPaths,includeDatabase||propertyPaths.Count>0);
+        return dependencies.GroupBy(reference=>reference.SyntaxTree)
+            .OrderBy(group=>!selectedPaths.Contains(group.Key.FilePath)).ThenBy(group=>group.Key.FilePath,StringComparer.Ordinal)
+            .Select(group=>{
+                var tree=group.Key;
+                var spans=group.Select(reference=>reference.GetSyntax().FullSpan).ToHashSet();
+                var root=SelectDeclarations((CompilationUnitSyntax)tree.GetRoot(),tree.FilePath,spans,completeType);
+                return FormatPart(tree.FilePath,tree.Length,PrepareCopyUnit(root,tree.FilePath));
+            }).ToArray();
     }
 
     private static IEnumerable<SyntaxReference> ReadSourceDependencies(Definition definition,CSharpCompilation compilation,
-        IEnumerable<SyntaxReference> roots,IReadOnlyList<string> tablePaths,bool includeDatabase){
+        IEnumerable<SyntaxReference> roots,IReadOnlyList<string> propertyPaths,bool includeDatabase){
         var paths=definition.Source.Files.Select(file=>file.Path).ToHashSet(StringComparer.Ordinal);
-        var trees=compilation.SyntaxTrees.Where(tree=>paths.Contains(tree.FilePath)).ToDictionary(tree=>tree.FilePath,StringComparer.Ordinal);
+        // C# のビューから参照する REL の宣言も、直接選択した場合と同じ構文木から得る。
+        var trees=compilation.SyntaxTrees.Where(tree=>paths.Contains(tree.FilePath)||SourceEditor.IsGeneratedRelationalPath(tree.FilePath))
+            .ToDictionary(tree=>tree.FilePath,StringComparer.Ordinal);
         var models=new Dictionary<SyntaxTree,SemanticModel>();
         var seen=new HashSet<(string Path,TextSpan Span)>();
         var symbols=new HashSet<ISymbol>(SymbolEqualityComparer.Default);
@@ -316,15 +334,27 @@ public static partial class DatabaseDesigner{
         }
         if(container is not null&&includeDatabase){
             AddDatabase();
-            foreach(var path in tablePaths){
+            // 生成される読取口の再構築には、元のスキーマやテーブルのプロパティが必要。
+            foreach(var path in propertyPaths){
                 var owner=container;
                 foreach(var segment in path.Split('.')){
-                    if(owner.GetMembers(segment).OfType<IPropertySymbol>().SingleOrDefault() is not{} property){break;}
-                    Collect(property);
-                    if(property.Type is not INamedTypeSymbol next){break;}
-                    owner=next;
+                    owner=CollectProperty(owner,segment);
+                    if(owner is null){break;}
                 }
             }
+        }
+        INamedTypeSymbol? CollectProperty(INamedTypeSymbol? owner,string name){
+            if(owner?.GetMembers(name).OfType<IPropertySymbol>().SingleOrDefault() is not{} property){return null;}
+            Collect(property);
+            return property.Type as INamedTypeSymbol;
+        }
+        INamedTypeSymbol? CollectReaderOwner(ISymbol? scope){
+            if(container is null||scope is null){return null;}
+            if(IsQueryReceiverOwner(scope,container)){return container;}
+            // 名前空間側の IReader と、コンテナ内の Readers 以下にある IReader を同じ宣言に戻す。
+            if(scope is INamedTypeSymbol{Name:"Readers"}&&SymbolEqualityComparer.Default.Equals(scope.ContainingType,container)){return container;}
+            if(scope is not (INamespaceSymbol or INamedTypeSymbol)){return null;}
+            return CollectProperty(CollectReaderOwner(scope.ContainingSymbol),scope.Name);
         }
         while(pending.TryDequeue(out var reference)){
             yield return reference;
@@ -339,7 +369,7 @@ public static partial class DatabaseDesigner{
         }
 
         void Add(SyntaxReference reference){
-            if(paths.Contains(reference.SyntaxTree.FilePath)&&seen.Add((reference.SyntaxTree.FilePath,reference.Span))){pending.Enqueue(reference);}
+            if(trees.ContainsKey(reference.SyntaxTree.FilePath)&&seen.Add((reference.SyntaxTree.FilePath,reference.Span))){pending.Enqueue(reference);}
         }
         void ReadNames(SyntaxNode node,SemanticModel model){
             foreach(var name in node.DescendantNodesAndSelf().OfType<SimpleNameSyntax>()){
@@ -384,8 +414,11 @@ public static partial class DatabaseDesigner{
                 else if(syntax is MemberDeclarationSyntax){Add(declaration);}
             }
             // 生成済みの宣言はコピーせず、同じ型を生成し直すための入力を含める。
-            if(container is not null&&declarations.Any(declaration=>!paths.Contains(declaration.SyntaxTree.FilePath))){
+            if(container is not null&&declarations.Any(declaration=>!trees.ContainsKey(declaration.SyntaxTree.FilePath))){
                 AddDatabase();
+                if(symbol is IPropertySymbol{ContainingType:{Name:"IReader",TypeKind:TypeKind.Interface} reader}){
+                    CollectProperty(CollectReaderOwner(reader.ContainingSymbol),symbol.Name);
+                }
             }
         }
     }
@@ -436,28 +469,35 @@ public static partial class DatabaseDesigner{
                 reference.SyntaxTree.FilePath,node.FullSpan.Start,node.FullSpan.Length,node.ToFullString());
         }).ToArray();
 
-    private static ObjectDefinitionPart[] ReadSelectedSourceParts(SourceSnapshot source,ObjectDefinitionPart[] parts,Func<SourceFile,TypeDeclarationSyntax,TypeDeclarationSyntax>? completeType=null){
+    private static ObjectDefinitionPart[] ReadSelectedSourceParts(SourceSnapshot source,ObjectDefinitionPart[] parts,Func<string,TypeDeclarationSyntax,TypeDeclarationSyntax>? completeType=null){
         var options=new CSharpParseOptions(LanguageVersion.CSharp14,preprocessorSymbols:source.Defines??[]);
         return parts.GroupBy(part=>part.Path,StringComparer.Ordinal).OrderBy(group=>group.Key,StringComparer.Ordinal)
             .Select(group=>{
                 var file=source.Files.Single(item=>item.Path==group.Key);
                 var selected=group.Select(part=>new TextSpan(part.Start,part.Length)).ToHashSet();
                 var root=SyntaxFactory.ParseCompilationUnit(file.Text,options:options);
-                var display=root.WithMembers(KeepMembers(root.Members));
-                return new ObjectDefinitionPart(file.Path,"File",file.Path,0,file.Text.Length,FormatCompactSource(display.ToFullString()));
-
-                SyntaxList<MemberDeclarationSyntax> KeepMembers(SyntaxList<MemberDeclarationSyntax> members)=>
-                    SyntaxFactory.List(members.Select(Keep).OfType<MemberDeclarationSyntax>());
-                MemberDeclarationSyntax? Keep(MemberDeclarationSyntax member){
-                    if(selected.Contains(member.FullSpan)){return completeType is not null&&member is TypeDeclarationSyntax selectedType?completeType(file,selectedType):member;}
-                    if(!selected.Any(span=>member.FullSpan.Contains(span))){return null;}
-                    return member switch{
-                        BaseNamespaceDeclarationSyntax scope=>scope.WithMembers(KeepMembers(scope.Members)),
-                        TypeDeclarationSyntax type=>type.WithMembers(KeepMembers(type.Members)),
-                        _=>null
-                    };
-                }
+                return FormatPart(file.Path,file.Text.Length,SelectDeclarations(root,file.Path,selected,completeType));
             }).ToArray();
+    }
+
+    private static ObjectDefinitionPart FormatPart(string path,int length,CompilationUnitSyntax root)=>
+        new(path,"File",path,0,length,FormatCompactSource(root.ToFullString()));
+
+    private static CompilationUnitSyntax SelectDeclarations(CompilationUnitSyntax root,string path,HashSet<TextSpan> selected,
+        Func<string,TypeDeclarationSyntax,TypeDeclarationSyntax>? completeType){
+        return root.WithMembers(KeepMembers(root.Members));
+
+        SyntaxList<MemberDeclarationSyntax> KeepMembers(SyntaxList<MemberDeclarationSyntax> members)=>
+            SyntaxFactory.List(members.Select(Keep).OfType<MemberDeclarationSyntax>());
+        MemberDeclarationSyntax? Keep(MemberDeclarationSyntax member){
+            if(selected.Contains(member.FullSpan)){return completeType is not null&&member is TypeDeclarationSyntax selectedType?completeType(path,selectedType):member;}
+            if(!selected.Any(span=>member.FullSpan.Contains(span))){return null;}
+            return member switch{
+                BaseNamespaceDeclarationSyntax scope=>scope.WithMembers(KeepMembers(scope.Members)),
+                TypeDeclarationSyntax type=>type.WithMembers(KeepMembers(type.Members)),
+                _=>null
+            };
+        }
     }
 
     internal sealed record QueryEditingFrame(string Prefix,string Body,string Suffix,string Opening,string Closing,int OpenEnd,int ClosingOffset){

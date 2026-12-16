@@ -5,6 +5,7 @@ using Microsoft.AspNetCore.Components.Web;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Seamless.Management;
+using Seamless.Management.Server;
 using AuditView=Seamless.Management.Components.監査ビュー;
 using PlanView=Seamless.Management.Components.実行計画ビュー;
 using PlanDocument=Seamless.Management.ExecutionPlanDocument;
@@ -35,6 +36,7 @@ public sealed class ManagerReadState{
             failure=new ManagementException(code,"access-check-"+code);await view!.検索Async();var html=Html(rendered.ToHtmlString());
             Assert.Contains("access-check-"+code,html);Assert.Contains("data-エラー=\"true\"",html);
             if(code=="Connection"){Assert.Contains("SensitiveRecord",html);}else{Assert.DoesNotContain("SensitiveRecord",html);Assert.DoesNotContain("続きを表示",html);}
+            if(mode=="転記状態"){Assert.DoesNotContain("転記ワーカー",html);}
             failure=null;await view.検索Async();Assert.Contains("SensitiveRecord",Html(rendered.ToHtmlString()));
         });
     }
@@ -66,6 +68,82 @@ public sealed class ManagerReadState{
             response=Task.FromResult(Plans("CurrentPlan"));await view.SetParametersAsync(Parameters("SecondDB","same-id",value=>view=value));Assert.True(cancelled.IsCancellationRequested);
             if(failOld){pending.SetException(new IOException("ObsoleteFailure"));}else{pending.SetResult(Plans("ObsoletePlan"));}
             await old;var html=Html(rendered.ToHtmlString());Assert.Contains("CurrentPlan",html);Assert.DoesNotContain("Obsolete",html);Assert.DoesNotContain("読み込んでいます",html);
+        });
+    }
+
+    [Theory][InlineData(true,"アクセス履歴")][InlineData(false,"実行履歴")]
+    public async Task ObjectHistoryCanFindRecordsBeyondAnEmptyPage(bool table,string heading){
+        var operations=DispatchProxy.Create<IManagementOperations,ReadOperations>();
+        ((ReadOperations)(object)operations).InvokeRead=(name,args)=>{
+            var query=Assert.IsType<AuditQuery>(args[0]);
+            Assert.Equal("sales",query.Database);Assert.Equal("SensitiveRecord",query.ObjectId);
+            if(query.Before==0){return Task.FromResult(new AuditPage([],1,4097,true,4096));}
+            Assert.Equal((1L,4097L),(query.Before,query.Ceiling));
+            return AuditResponse(name);
+        };
+        using var provider=Provider(operations);await using var renderer=new HtmlRenderer(provider,provider.GetRequiredService<ILoggerFactory>());
+        await renderer.Dispatcher.InvokeAsync(async()=>{
+            TestHistory? view=null;
+            var rendered=await renderer.RenderComponentAsync<TestHistory>(ParameterView.FromDictionary(new Dictionary<string,object?>{
+                {"Capture",(Action<TestHistory>)(value=>view=value)},{"DB名","sales"},{"対象ID","SensitiveRecord"},{"テーブルか",table}}));
+            var first=Html(rendered.ToHtmlString());
+            Assert.Contains(heading,first);Assert.Contains("このページに該当する記録はありません",first);
+            Assert.Contains("続きを取得",first);
+            Assert.True(first.IndexOf("続きを取得",StringComparison.Ordinal)<first.IndexOf("<table",StringComparison.Ordinal));
+            await view!.Next();
+            var next=Html(rendered.ToHtmlString());
+            Assert.Contains("subject",next);Assert.DoesNotContain("このページに該当する記録はありません",next);
+        });
+    }
+    public sealed class TestHistory:Seamless.Management.Components.オブジェクト履歴{
+        [Parameter]public Action<TestHistory> Capture{get;set;}=null!;
+        protected override void OnInitialized()=>this.Capture(this);
+        internal Task Next()=>EventCallback.Factory.Create(this,()=>(Task)typeof(Seamless.Management.Components.オブジェクト履歴)
+            .GetMethod("読込Async",BindingFlags.Instance|BindingFlags.NonPublic)!.Invoke(this,[true])!).InvokeAsync();
+    }
+
+    [Fact]public async Task EmptyAuditScanCanStillFindMatchesOnTheNextPage(){
+        var operations=DispatchProxy.Create<IManagementOperations,ReadOperations>();
+        ((ReadOperations)(object)operations).InvokeRead=(name,args)=>{
+            var query=Assert.IsType<AuditQuery>(args[0]);
+            if(query.Before==0){return Task.FromResult(new AuditPage([],1,4097,true,4096));}
+            Assert.Equal((1L,4097L),(query.Before,query.Ceiling));
+            return AuditResponse(name);
+        };
+        using var provider=Provider(operations);await using var renderer=new HtmlRenderer(provider,provider.GetRequiredService<ILoggerFactory>());
+        await renderer.Dispatcher.InvokeAsync(async()=>{
+            TestAudit? view=null;var rendered=await renderer.RenderComponentAsync<TestAudit>(ParameterView.FromDictionary(new Dictionary<string,object?>{{"Capture",(Action<TestAudit>)(value=>view=value)}}));
+            var html=Html(rendered.ToHtmlString());
+            Assert.Contains("続きを表示",html);Assert.Contains("このページに該当する記録はありません",html);
+            await view!.続き取得Async();
+            Assert.Contains("SensitiveRecord",Html(rendered.ToHtmlString()));
+        });
+    }
+
+    [Fact]public async Task AuditModeChangeDiscardsPageMetadataAndStopsObsoleteSummaryReads(){
+        var operations=DispatchProxy.Create<IManagementOperations,ReadOperations>();
+        var pending=new TaskCompletionSource<AuditReadPage>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var statusCalls=0;var fail=false;
+        ((ReadOperations)(object)operations).InvokeRead=(name,args)=>{
+            if(name==nameof(IManagementOperations.ReadSummariesAsync)){return pending.Task;}
+            if(name==nameof(IManagementOperations.ReadAuditStatusAsync)){statusCalls++;}
+            if(fail&&name==nameof(IManagementOperations.AuditDeliveryStatusAsync)){return Task.FromException<AuditDeliveryPage>(new ManagementException("Connection","offline"));}
+            return AuditResponse(name);
+        };
+        using var provider=Provider(operations);await using var renderer=new HtmlRenderer(provider,provider.GetRequiredService<ILoggerFactory>());
+        await renderer.Dispatcher.InvokeAsync(async()=>{
+            TestAudit? view=null;var rendered=await renderer.RenderComponentAsync<TestAudit>(ParameterView.FromDictionary(new Dictionary<string,object?>{{"Capture",(Action<TestAudit>)(value=>view=value)}}));
+            string Page()=>Html(rendered.ToHtmlString());
+            await Mode(view!,"転記状態");Assert.Contains("稼働中",Page());
+            await Mode(view!,"イベント");Assert.Contains("1 件を検索",Page());
+            var reading=Mode(view!,"参照集計");
+            fail=true;await Mode(view!,"転記状態");
+            pending.SetResult(new([],0,0,false,0));await reading;
+            Assert.Contains("offline",Page());
+            Assert.DoesNotContain("1 件を検索",Page());
+            Assert.DoesNotContain("転記ワーカー",Page());
+            Assert.Equal(0,statusCalls);
+            fail=false;await view!.検索Async();Assert.Contains("稼働中",Page());
         });
     }
 
@@ -101,6 +179,425 @@ public sealed class ManagerReadState{
         });
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task RecoverySwitchClearsOldInstructionsAndIgnoresLateClipboardResult(bool fail){
+        var operations=DispatchProxy.Create<IManagementOperations,ReadOperations>();
+        var next=new TaskCompletionSource<RecoveryGuideDocument>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var initial=new RecoveryGuideDocument(RecoveryScenario.RestoreFromBackup,"OldTitle",[],"OldChat","OldAgent");
+        ((ReadOperations)(object)operations).InvokeRead=(_,args)=>(RecoveryScenario)args[0]! == initial.Scenario?Task.FromResult(initial):next.Task;
+        var clipboard=new DelayedClipboard();
+        using var provider=new ServiceCollection().AddLogging().AddSingleton(operations).AddSingleton<Microsoft.JSInterop.IJSRuntime>(clipboard).BuildServiceProvider();
+        await using var renderer=new HtmlRenderer(provider,provider.GetRequiredService<ILoggerFactory>());
+        await renderer.Dispatcher.InvokeAsync(async()=>{
+            TestRecovery? view=null;
+            var output=await renderer.RenderComponentAsync<TestRecovery>(ParameterView.FromDictionary(new Dictionary<string,object?>{
+                {"Capture",(Action<TestRecovery>)(value=>view=value)}
+            }));
+            await view!.Run("選択時Async",initial.Scenario);
+            Assert.Contains("OldAgent",output.ToHtmlString());
+            var copying=view.Run("写すAsync",initial.ChatPrompt);
+            Assert.False(copying.IsCompleted);
+            var loading=view.Run("選択時Async",RecoveryScenario.PasswordLost);
+            var during=Html(output.ToHtmlString());
+            next.SetResult(new(RecoveryScenario.PasswordLost,"NewTitle",[],"NewChat","NewAgent"));
+            await loading;
+            var loaded=output.ToHtmlString();
+            if(fail){clipboard.Done.SetException(new Microsoft.JSInterop.JSException("denied"));}
+            else{clipboard.Done.SetResult();}
+            await copying;
+            Assert.Contains("NewAgent",loaded);
+            Assert.DoesNotContain("Old",during);
+            Assert.Contains("読み込み中",during);
+            Assert.Equal(loaded,output.ToHtmlString());
+            // 通信側だけのタイムアウトなら、画面には再試行できる失敗として表示する。
+            clipboard.Done=new(TaskCreationOptions.RunContinuationsAsynchronously);
+            var retry=view.Run("写すAsync","NewAgent");
+            clipboard.Done.SetCanceled();
+            await retry;
+            Assert.Contains("クリップボードへ写せませんでした",Html(output.ToHtmlString()));
+            clipboard.Done=new(TaskCreationOptions.RunContinuationsAsynchronously);
+            var latest=view.Run("写すAsync","NewChat");
+            Assert.DoesNotContain("クリップボードへ",Html(output.ToHtmlString()));
+            clipboard.Done.SetResult();
+            await latest;
+            Assert.Contains("クリップボードへ写しました",Html(output.ToHtmlString()));
+        });
+    }
+    public sealed class TestRecovery:Seamless.Management.Components.復元の手順ビュー{
+        [Parameter]public Action<TestRecovery> Capture{get;set;}=null!;
+        protected override void OnInitialized()=>this.Capture(this);
+        internal Task Run(string name,object arg){
+            var method=typeof(Seamless.Management.Components.復元の手順ビュー).GetMethod(name,BindingFlags.Instance|BindingFlags.NonPublic)!;
+            return EventCallback.Factory.Create(this,()=>(Task)method.Invoke(this,[arg])!).InvokeAsync();
+        }
+    }
+    private sealed class DelayedClipboard:Microsoft.JSInterop.IJSRuntime{
+        internal TaskCompletionSource Done{get;set;}=new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public ValueTask<T> InvokeAsync<T>(string identifier,object?[]? args)=>this.InvokeAsync<T>(identifier,default,args);
+        public async ValueTask<T> InvokeAsync<T>(string identifier,CancellationToken token,object?[]? args){
+            await this.Done.Task.WaitAsync(token);
+            return default!;
+        }
+    }
+
+    [Theory]
+    [InlineData("connect")]
+    [InlineData("preview")]
+    [InlineData("repeat")]
+    [InlineData("publishing")]
+    [InlineData("replace")]
+    public async Task ImportRespectsQueuedInputAndOnlyPublishesOnce(string scenario){
+        var operations=DispatchProxy.Create<IManagementTransferOperations,ReadOperations>();
+        var connection=new TaskCompletionSource<ExternalConnectionInfo>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var preview=new TaskCompletionSource<ExternalImportPreview>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var starts=new List<ExternalImportRequest>();
+        var accepted=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        async Task<ExternalTransferStatus> Publish(ExternalImportRequest request){
+            starts.Add(request);
+            await accepted.Task;
+            return new(request.OperationId,"Succeeded","Done",null,0,0,null,new("FirstDB","db",1,[],[],[],null,null));
+        }
+        ((ReadOperations)(object)operations).InvokeRead=(method,args)=>method switch{
+            nameof(IManagementTransferOperations.ConnectExternalAsync)=>connection.Task,
+            nameof(IManagementTransferOperations.PreviewExternalImportAsync)=>preview.Task,
+            nameof(IManagementTransferOperations.StartExternalImportAsync)=>Publish((ExternalImportRequest)args[0]!),
+            _=>throw new InvalidOperationException(method)
+        };
+        await WithImport(operations,async(view,Screen)=>{
+            var connecting=view.Run("接続Async");
+            if(scenario=="connect"){await view.ChangeServer("OtherServer");}
+            connection.SetResult(new("SqlServer","OldServer",null,true,["FirstDB","SecondDB"],false));
+            await connecting;
+            if(scenario=="connect"){
+                Assert.DoesNotContain("OldServer",Screen());
+                Assert.DoesNotContain("FirstDB",Screen());
+                return;
+            }
+            Assert.Contains("FirstDB",Screen());
+            await view.Run("元DB変更時",new ChangeEventArgs{Value="FirstDB"});
+            if(scenario=="preview"){accepted.SetResult();}
+            var checking=view.Run("下見Async");
+            if(scenario=="preview"){await view.Run("元DB変更時",new ChangeEventArgs{Value="SecondDB"});}
+            preview.SetResult(new("token","FirstDB","FirstDB",scenario=="replace",[],[],[],0,0));
+            await checking;
+            if(scenario=="preview"){
+                Assert.DoesNotContain("3. 取り込み内容",Screen());
+                await view.Run("取り込みAsync",true,false);
+                Assert.Empty(starts);
+                return;
+            }
+            Assert.Contains("3. 取り込み内容",Screen());
+            var publishing=view.Run("取り込みAsync",true,false);
+            if(scenario=="publishing"){await view.Run("元DB変更時",new ChangeEventArgs{Value="SecondDB"});}
+            accepted.SetResult();
+            await publishing;
+            if(scenario=="replace"){Assert.Empty(starts);return;}
+            Assert.Contains("取り込んだ DB を開く",Screen());
+            await view.Run("取り込みAsync",true,false);
+            Assert.Equal("FirstDB",Assert.Single(starts).Preview.TargetDatabase);
+        });
+    }
+    [Theory]
+    [InlineData("timeout")]
+    [InlineData("wrong-id")]
+    [InlineData("no-report")]
+    [InlineData("other-db")]
+    [InlineData("invalid-version")]
+    [InlineData("wrong-poll")]
+    [InlineData("last-phase")]
+    [InlineData("draft")]
+    [InlineData("missing")]
+    [InlineData("cancelled")]
+    public async Task ImportRechecksOriginalOperationUntilPublicationIsConfirmed(string scenario){
+        var operations=DispatchProxy.Create<IManagementTransferOperations,ReadOperations>();
+        var starts=new List<Guid>();
+        var checks=new List<Guid>();
+        ExternalTransferStatus Completed(Guid id)=>new(id,"Succeeded","Done",null,0,0,null,new("Target","db",1,[],[],[],null,null));
+        Task<ExternalTransferStatus> Start(ExternalImportRequest request){
+            starts.Add(request.OperationId);
+            var done=Completed(request.OperationId);
+            return scenario switch{
+                "last-phase"=>Task.FromResult(done with{State="Running",Phase="Reading",Report=null}),
+                "timeout"=>Task.FromCanceled<ExternalTransferStatus>(new CancellationToken(true)),
+                "wrong-id"=>Task.FromResult(done with{OperationId=Guid.NewGuid()}),
+                "no-report"=>Task.FromResult(done with{Report=null}),
+                "other-db"=>Task.FromResult(done with{Report=done.Report! with{Database="AnotherDB"}}),
+                "invalid-version"=>Task.FromResult(done with{Report=done.Report! with{Version=0}}),
+                _=>Task.FromException<ExternalTransferStatus>(new IOException("lost reply"))
+            };
+        }
+        Task<ExternalTransferStatus> Check(Guid id){
+            checks.Add(id);
+            if(scenario=="draft"){
+                var done=Completed(id);
+                return Task.FromResult(done with{Report=done.Report! with{Version=0,DraftRevision=2}});
+            }
+            if(scenario=="wrong-poll"&&checks.Count==1){return Task.FromResult(Completed(Guid.NewGuid()));}
+            if(scenario=="last-phase"&&checks.Count==1){return Task.FromException<ExternalTransferStatus>(new IOException("lost progress"));}
+            if(scenario=="missing"&&checks.Count==1){
+                return Task.FromException<ExternalTransferStatus>(new ManagementException("NotFound","lost history"));
+            }
+            return Task.FromResult(Completed(id));
+        }
+        ((ReadOperations)(object)operations).InvokeRead=(method,args)=>method switch{
+            nameof(IManagementTransferOperations.ConnectExternalAsync)=>Task.FromResult(new ExternalConnectionInfo("SqlServer","server",null,true,["Target"],false)),
+            nameof(IManagementTransferOperations.PreviewExternalImportAsync)=>Task.FromResult(new ExternalImportPreview("token","Target","Target",false,[],[],[],0,0)),
+            nameof(IManagementTransferOperations.StartExternalImportAsync)=>Start((ExternalImportRequest)args[0]!),
+            nameof(IManagementTransferOperations.ExternalTransferStatusAsync)=>Check((Guid)args[0]!),
+            nameof(IManagementTransferOperations.CancelExternalImportAsync)=>Task.FromResult(new ExternalTransferStatus((Guid)args[0]!,"Cancelled","Reading",null,0,0,null,null)),
+            _=>throw new InvalidOperationException(method)
+        };
+        await WithImport(operations,async(view,Screen)=>{
+            await view.Run("接続Async");
+            await view.Run("元DB変更時",new ChangeEventArgs{Value="Target"});
+            await view.Run("下見Async");
+            await view.Run("取り込みAsync",true,scenario=="draft");
+            var id=Assert.Single(starts);
+            Assert.DoesNotContain("取り込んだ DB を開く",Screen());
+            Assert.Contains("進捗を確認",Screen());
+            if(scenario=="cancelled"){
+                await view.Run("破棄Async");
+                Assert.Contains("取り込みを中止しました",Screen());
+                Assert.DoesNotContain("取り込み状況を確認できません",Screen());
+                return;
+            }
+            if(scenario=="last-phase"){Assert.Contains("最後に確認した工程",Screen());}
+            else{Assert.DoesNotContain("最後に確認した工程",Screen());}
+            if(scenario is "missing" or "wrong-poll"){
+                await view.Run("進捗を再確認Async");
+                if(scenario=="missing"){Assert.Contains("DB の履歴",Screen());}
+                Assert.DoesNotContain("取り込んだ DB を開く",Screen());
+                Assert.DoesNotContain("取り込みに失敗しました",Screen());
+                Assert.Contains("進捗を確認",Screen());
+            }
+            await view.Run("取り込みAsync",true,false);
+            Assert.Single(starts);
+            await view.Run("進捗を再確認Async");
+            Assert.NotEmpty(checks);
+            Assert.All(checks,value=>Assert.Equal(id,value));
+            Assert.Contains(scenario=="draft"?"下書きを開く":"取り込んだ DB を開く",Screen());
+        });
+    }
+
+    [Theory]
+    [InlineData("duplicate")]
+    [InlineData("invalid")]
+    [InlineData("next-phase")]
+    [InlineData("retry")]
+    public async Task ImportDecisionAppliesOnlyOnceToTheCurrentPhase(string scenario){
+        var operations=DispatchProxy.Create<IManagementTransferOperations,ReadOperations>();
+        ExternalTransferStatus paused=null!;
+        ExternalTransferStatus? violations=null;
+        var nextPhase=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var decisions=new List<ImportDecision>();
+        var accepted=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var finished=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        Task Decide(ExternalImportDecision input){
+            decisions.Add(input.Decision);
+            if(scenario=="retry"&&decisions.Count==1){return Task.FromException(new IOException("retry choice"));}
+            return scenario=="next-phase"&&decisions.Count>1?Task.CompletedTask:accepted.Task;
+        }
+        async Task<ExternalTransferStatus> Check(Guid id){
+            if(scenario=="next-phase"){
+                if(violations is null){return violations=paused with{Phase="ForeignKeyViolations"};}
+                nextPhase.SetResult();
+            }
+            await finished.Task;
+            return new(id,"Cancelled","Paused",null,0,0,null,null);
+        }
+        ((ReadOperations)(object)operations).InvokeRead=(method,args)=>method switch{
+            nameof(IManagementTransferOperations.ConnectExternalAsync)=>Task.FromResult(new ExternalConnectionInfo("SqlServer","server",null,true,["Target"],false)),
+            nameof(IManagementTransferOperations.PreviewExternalImportAsync)=>Task.FromResult(new ExternalImportPreview("token","Target","Target",false,[],[],[],0,0)),
+            nameof(IManagementTransferOperations.StartExternalImportAsync)=>Task.FromResult(paused=new ExternalTransferStatus(((ExternalImportRequest)args[0]!).OperationId,"Running","Paused",null,0,0,null,null)),
+            nameof(IManagementTransferOperations.ExternalTransferStatusAsync)=>Check((Guid)args[0]!),
+            nameof(IManagementTransferOperations.DecideExternalImportAsync)=>Decide((ExternalImportDecision)args[0]!),
+            _=>throw new InvalidOperationException(method)
+        };
+        await WithImport(operations,async(view,Screen)=>{
+            await view.Run("接続Async");
+            await view.Run("元DB変更時",new ChangeEventArgs{Value="Target"});
+            await view.Run("下見Async");
+            var running=view.Run("取り込みAsync",false,false);
+            Assert.Contains(scenario=="next-phase"?"Import rows read so far":"ここまでのデータを取り込む",Screen());
+            if(scenario=="retry"){
+                await view.Run("判断Async",ImportDecision.KeepRows,paused);
+                Assert.Contains("retry choice",Screen());
+            }
+            var first=view.Run("判断Async",scenario=="invalid"?ImportDecision.DisableViolations:ImportDecision.KeepRows,paused);
+            if(scenario=="next-phase"){
+                await nextPhase.Task.WaitAsync(TimeSpan.FromSeconds(10));
+                Assert.Contains("Import and disable only the listed foreign keys",Screen());
+                accepted.SetException(new IOException("late error"));
+                await first;
+                Assert.DoesNotContain("late error",Screen());
+                await view.Run("判断Async",ImportDecision.SchemaOnly,paused);
+                await view.Run("判断Async",ImportDecision.DisableViolations,violations!);
+                finished.SetResult();
+                await running;
+                Assert.Equal([ImportDecision.KeepRows,ImportDecision.DisableViolations],decisions);
+                return;
+            }
+            var next=view.Run("判断Async",ImportDecision.SchemaOnly,paused);
+            accepted.SetResult();
+            await Task.WhenAll(first,next);
+            await view.Run("判断Async",ImportDecision.SchemaOnly,paused);
+            Assert.DoesNotContain("retry choice",Screen());
+            finished.SetResult();
+            await running;
+            if(scenario=="retry"){Assert.Equal([ImportDecision.KeepRows,ImportDecision.KeepRows],decisions);}
+            else{Assert.Equal(scenario=="invalid"?ImportDecision.SchemaOnly:ImportDecision.KeepRows,Assert.Single(decisions));}
+        },scenario=="next-phase"?"en":"ja");
+    }
+
+    private static async Task WithImport(IManagementTransferOperations operations,Func<TestImport,Func<string>,Task> check,string language="ja"){
+        System.Globalization.CultureInfo.CurrentUICulture=System.Globalization.CultureInfo.GetCultureInfo(language);
+        using var provider=new ServiceCollection().AddLogging().AddSingleton<Microsoft.JSInterop.IJSRuntime,StaticRenderScripts>().BuildServiceProvider();
+        await using var renderer=new HtmlRenderer(provider,provider.GetRequiredService<ILoggerFactory>());
+        await renderer.Dispatcher.InvokeAsync(async()=>{
+            TestImport? view=null;
+            var output=await renderer.RenderComponentAsync<TestImport>(ParameterView.FromDictionary(new Dictionary<string,object?>{
+                {"Capture",(Action<TestImport>)(value=>view=value)},{"操作",operations}
+            }));
+            await check(view!,()=>Html(output.ToHtmlString()));
+        });
+    }
+
+    internal interface ExportOperations:IManagementOperations,IManagementExportOperations{}
+    [Theory]
+    [InlineData("changed")]
+    [InlineData("omissions")]
+    [InlineData("timeout")]
+    [InlineData("closed")]
+    [InlineData("registering")]
+    public async Task ExportKeepsPreviewAndDownloadWithTheirOwner(string scenario){
+        var operations=DispatchProxy.Create<ExportOperations,ReadOperations>();
+        var sessions=DispatchProxy.Create<IManagerBrowserSessions,ReadOperations>();
+        ((ReadOperations)(object)sessions).InvokeRead=(name,_)=>name=="get_PathBase"?"/":null;
+        using var downloads=new ManagerExportDownloads();
+        using var script=new MemoryStream();
+        var registering=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var session=new TaskCompletionSource<string?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        Task<string?> Session(){
+            registering.TrySetResult();
+            return scenario=="registering"?session.Task:Task.FromResult<string?>("session");
+        }
+        var preview=new TaskCompletionSource<DatabaseExportPreview>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var result=new TaskCompletionSource<DatabaseExportResult>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var polled=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var calls=new List<(string Token,bool Confirmed)>();
+        ((ReadOperations)(object)operations).InvokeRead=(name,args)=>{
+            switch(name){
+                case nameof(IManagementExportOperations.PreviewExportAsync):return preview.Task;
+                case nameof(IManagementExportOperations.ExportAsync):
+                    calls.Add(((string)args[1]!, (bool)args[2]!));
+                    return result.Task;
+                case nameof(IManagementOperations.ReadOperationProgressAsync):
+                    polled.TrySetResult();
+                    return Task.FromCanceled<OperationProgress?>(new CancellationToken(true));
+                default:throw new InvalidOperationException(name);
+            }
+        };
+        using var provider=new ServiceCollection().AddLogging().AddSingleton<Microsoft.JSInterop.IJSRuntime,StaticRenderScripts>()
+            .AddSingleton(new ManagerExportDownloadSession(downloads,sessions,Session)).BuildServiceProvider();
+        await using var renderer=new HtmlRenderer(provider,provider.GetRequiredService<ILoggerFactory>());
+        await renderer.Dispatcher.InvokeAsync(async()=>{
+            TestExport? view=null;
+            var output=await renderer.RenderComponentAsync<TestExport>(ParameterView.FromDictionary(new Dictionary<string,object?>{
+                {"Capture",(Action<TestExport>)(value=>view=value)},{"操作",operations},{"DB",new CatalogDatabase("db","Source","id",1,"hash",false)}
+            }));
+            view!.SelectFile();
+            var checking=view.Run("下見時Async");
+            if(scenario=="changed"){await view.Run("下見を消す");}
+            DatabaseExportNotice[] notices=scenario=="omissions"?[new("OldView","not supported",true)]:[];
+            preview.SetResult(new("token",["Orders"],notices,true));
+            await checking;
+            if(scenario=="changed"){
+                Assert.DoesNotContain("Orders",output.ToHtmlString());
+                return;
+            }
+            if(scenario=="omissions"){
+                var old=view.Preview;
+                TestExport.Confirm(old);
+                preview=new(TaskCreationOptions.RunContinuationsAsynchronously);
+                preview.SetResult(new("second",["Items"],[new("NewView","not supported",true)],true));
+                await view.Run("下見時Async");
+                var current=view.Preview;
+                result.SetResult(new(new Dictionary<string,long>(),script));
+                await view.Run("実行時Async",current);
+                Assert.Empty(calls);
+                TestExport.Confirm(current);
+                await view.Run("実行時Async",old);
+                Assert.Empty(calls);
+                await view.Run("実行時Async",current);
+                await view.Run("実行時Async",current);
+                Assert.Equal(("second",true),Assert.Single(calls));
+                Assert.Contains("/exports/",output.ToHtmlString());
+                return;
+            }
+            var exporting=view.Run("実行時Async",view.Preview);
+            if(scenario is "closed" or "registering"){
+                if(scenario=="registering"){
+                    result.SetResult(new(new Dictionary<string,long>(),script));
+                    await registering.Task.WaitAsync(TimeSpan.FromSeconds(10));
+                }
+                await renderer.DisposeAsync();
+                using var newer=new MemoryStream();
+                var ticket=downloads.Add("session","new.sql",newer);
+                if(scenario=="registering"){session.SetResult("session");}
+                else{result.SetResult(new(new Dictionary<string,long>(),script));}
+                await exporting;
+                Assert.False(script.CanRead);
+                Assert.Same(newer,downloads.Take(ticket,"session")?.Stream);
+                return;
+            }
+            await polled.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            Assert.False(exporting.IsCompleted);
+            result.SetResult(new(new Dictionary<string,long>{{"Orders",17}},script));
+            await exporting;
+            Assert.Equal(("token",false),Assert.Single(calls));
+            Assert.Contains("/exports/",output.ToHtmlString());
+            var url=view.DownloadUrl;
+            await view.Run("取得を開始","/exports/obsolete");
+            Assert.Contains(url,output.ToHtmlString());
+            await view.Run("取得を開始",url);
+            Assert.DoesNotContain("/exports/",output.ToHtmlString());
+            Assert.Contains("再取得するには",System.Net.WebUtility.HtmlDecode(output.ToHtmlString()));
+            Assert.Same(script,downloads.Take(Guid.Parse(url.Split('/')[^1]),"session")?.Stream);
+        });
+    }
+    public sealed class TestExport:Seamless.Management.Components.DBエクスポート{
+        [Parameter]public Action<TestExport> Capture{get;set;}=null!;
+        protected override void OnInitialized(){base.OnInitialized();this.Capture(this);}
+        private static readonly Type Export=typeof(Seamless.Management.Components.DBエクスポート);
+        private const BindingFlags Private=BindingFlags.Instance|BindingFlags.NonPublic;
+        internal void SelectFile(){
+            var destination=Export.GetField("出力先",Private)!;
+            destination.SetValue(this,Enum.Parse(destination.FieldType,"ファイル"));
+        }
+        internal string DownloadUrl=>(string)Export.GetField("ダウンロードURL",Private)!.GetValue(this)!;
+        internal object Preview=>Export.GetField("下見",Private)!.GetValue(this)!;
+        internal static void Confirm(object preview)=>preview.GetType().GetProperty("除外を確認したか",Private)!.SetValue(preview,true);
+        internal Task Run(string name,params object[] args){
+            var method=Export.GetMethod(name,Private)!;
+            return EventCallback.Factory.Create(this,()=>method.Invoke(this,args) as Task??Task.CompletedTask).InvokeAsync();
+        }
+    }
+
+    public sealed class TestImport:Seamless.Management.Components.外部DB取り込み{
+        [Parameter]public Action<TestImport> Capture{get;set;}=null!;
+        protected override void OnInitialized()=>this.Capture(this);
+        internal Task ChangeServer(string server){
+            typeof(Seamless.Management.Components.外部DB取り込み).GetField("サーバー名",BindingFlags.Instance|BindingFlags.NonPublic)!.SetValue(this,server);
+            return this.Run("接続項目変更");
+        }
+        internal Task Run(string name,params object[] args){
+            var method=typeof(Seamless.Management.Components.外部DB取り込み).GetMethod(name,BindingFlags.Instance|BindingFlags.NonPublic)!;
+            return EventCallback.Factory.Create(this,()=>method.Invoke(this,args) as Task??Task.CompletedTask).InvokeAsync();
+        }
+    }
+
     private static object AuditResponse(string name){
         var now=DateTimeOffset.UtcNow;
         return name switch{
@@ -111,7 +608,7 @@ public sealed class ManagerReadState{
             _=>throw new InvalidOperationException(name)
         };
     }
-    private static PlanDocument[] Plans(string method)=>[new(1,method,"1","source","body",[new("n","SourceOperator","Where",[],null,"query.cs",0,1,[])],JsonSerializer.SerializeToElement(new{}))];
+    private static PlanDocument[] Plans(string method)=>[new(1,method,"1","source","body",[new("n","SourceOperator",method,[],null,"query.cs",0,1,[])],JsonSerializer.SerializeToElement(new{}))];
     private static ServiceProvider Provider(IManagementOperations operations)=>new ServiceCollection().AddLogging().AddSingleton(operations).AddSingleton<Microsoft.JSInterop.IJSRuntime,StaticRenderScripts>().BuildServiceProvider();
     private static string Html(string value)=>System.Net.WebUtility.HtmlDecode(value);
     private static Task Mode(AuditView view,string mode){var type=typeof(AuditView).GetNestedType("監査種別",BindingFlags.NonPublic)!;return(Task)typeof(AuditView).GetMethod("表示変更時Async",BindingFlags.Instance|BindingFlags.NonPublic)!.Invoke(view,[Enum.Parse(type,mode)])!;}

@@ -13,9 +13,8 @@ public sealed partial class SourceProjectService:IManagementSourceOperations,IDi
     private sealed record OpenProject(string Path,string TargetFramework,string[] TargetFrameworks,SourceWorkspace Workspace,string[] Configurations){
         internal string Configuration=>this.Workspace.State.ProjectBinding!.Configuration;
         internal string CompilerOptimization=>this.Workspace.State.ProjectBinding!.CompilerOptimization;
-        internal string[] ReferenceTypes{get;set;}=[];
         internal string? TypeCompletionDiagnostic{get;set;}
-        internal string? ReferenceStamp{get;set;}
+        internal ReferenceSnapshot? References{get;set;}
     }
     private readonly SemaphoreSlim gate=new(1,1);
     private readonly CancellationTokenSource stopping=new();
@@ -129,8 +128,7 @@ public sealed partial class SourceProjectService:IManagementSourceOperations,IDi
             if(!frameworks.Contains(target,StringComparer.Ordinal)||request.TargetFramework.Length>0&&target!=request.TargetFramework){throw new ManagementException("InvalidRequest","プロジェクトのターゲットが一致しません。");}
             if(target!="net10.0"){throw new ManagementException("Unsupported","現在のDBソース同期はnet10.0を対象にしています。");}
             var files=ReadFiles(path,evaluation);
-            var source=new SourceSnapshot("project",files.Select(file=>new SourceFile(file.Path,File.ReadAllText(file.FullPath))).ToArray(),[],Defines:Defines(evaluation));
-            SourceEditor.Validate(source);
+            var source=ReadProjectSource(files,evaluation,cancellation.Token);
             if(request.PreviewOnly){
                 return new("preview-"+id,path,frameworks,target,Namespaces(source),source){Configuration=request.Configuration,Configurations=configurations,CompilerOptimization=compiler,PreviewOnly=true};
             }
@@ -158,20 +156,25 @@ public sealed partial class SourceProjectService:IManagementSourceOperations,IDi
         var projectHash=HashSourceFile(path)??throw new ManagementException("NotFound","定義プロジェクトがありません。");
         var evaluation=await EvaluateAsync(path,request.TargetFramework,cancellationToken,request.Configuration,request.CompilerOptimization??"Default").ConfigureAwait(false);
         var files=ReadFiles(path,evaluation);
-        var sources=new List<SourceFile>(files.Length);
-        var hashes=new List<string>(files.Length);
-        foreach(var file in files){
-            cancellationToken.ThrowIfCancellationRequested();
-            SourceWorkspace.CheckLinks(file.FullPath);
-            var bytes=File.ReadAllBytes(file.FullPath);
-            using var reader=new StreamReader(new MemoryStream(bytes,false),Encoding.UTF8,true);
-            sources.Add(new(file.Path,reader.ReadToEnd()));
-            hashes.Add(Convert.ToHexString(SHA256.HashData(bytes)));
-        }
+        var hashes=new string[files.Length];
+        var source=ReadProjectSource(files,evaluation,cancellationToken,hashes);
         if(HashSourceFile(path)!=projectHash){throw new ManagementException("Conflict","評価中にプロジェクトが更新されました。");}
-        var source=new SourceSnapshot("project",sources.ToArray(),[],Defines:Defines(evaluation));
+        return new(request with{Path=path},files,source,hashes,projectHash);
+    }
+    private static SourceSnapshot ReadProjectSource(SourceProjectFile[] files,JsonElement evaluation,CancellationToken cancellation,string[]? hashes=null){
+        var sources=new SourceFile[files.Length];
+        var remaining=SourceEditor.MaxCharacters;
+        for(var i=0;i<files.Length;i++){
+            cancellation.ThrowIfCancellationRequested();
+            var file=files[i];
+            SourceWorkspace.CheckLinks(file.FullPath);
+            using var hash=hashes is null?null:SHA256.Create();
+            sources[i]=new(file.Path,SourceArchive.ReadText(file.FullPath,ref remaining,"Limit",hash));
+            if(hashes is not null){hashes[i]=Convert.ToHexString(hash!.Hash!);}
+        }
+        var source=new SourceSnapshot("project",sources,[],Defines:Defines(evaluation));
         SourceEditor.Validate(source);
-        return new(request with{Path=path},files,source,hashes.ToArray(),projectHash);
+        return source;
     }
     internal static string? HashSourceFile(string path){
         SourceWorkspace.CheckLinks(path);
@@ -246,8 +249,7 @@ public sealed partial class SourceProjectService:IManagementSourceOperations,IDi
                     throw new ManagementException("Conflict","作成したプロジェクトのビルド対象に含まれていません: "+file.Path);
                 }
             }
-            var source=new SourceSnapshot("project",files.Select(file=>new SourceFile(file.Path,File.ReadAllText(file.FullPath))).ToArray(),[],Defines:Defines(evaluation));
-            SourceEditor.Validate(source);
+            var source=ReadProjectSource(files,evaluation,cancellation.Token);
             if(this.projects.Count>=16&&!this.projects.ContainsKey(id)){throw new ManagementException("Limit","同時に開けるソースプロジェクトは16件までです。");}
             var workspace=SourceWorkspace.ImportProject(new(projectPath,files){Configuration=configuration},source);
             var synchronized=workspace.Synchronize(workspace.Current.Definition);
@@ -260,7 +262,7 @@ public sealed partial class SourceProjectService:IManagementSourceOperations,IDi
     private static SourceProjectDocument Document(string id,OpenProject project,SourceSnapshot source){
         var result=new SourceProjectDocument(id,project.Path,project.TargetFrameworks,project.TargetFramework,Namespaces(source),source.Freeze()){
             Configuration=project.Configuration,CompilerOptimization=project.CompilerOptimization,Configurations=project.Configurations.ToArray(),
-            ReferenceTypes=project.ReferenceTypes.ToArray(),TypeCompletionDiagnostic=project.TypeCompletionDiagnostic
+            ReferenceTypes=project.References?.Types.ToArray()??[],TypeCompletionDiagnostic=project.TypeCompletionDiagnostic
         };
         if(project.Workspace.IsDatabaseProject){
             var current=project.Workspace.Current;
@@ -272,7 +274,7 @@ public sealed partial class SourceProjectService:IManagementSourceOperations,IDi
     private static SourceProjectFile[] ReadFiles(string project,JsonElement evaluation){
         var solution=DevelopmentSolution.RootFor(project);
         var root=solution is null?Path.GetDirectoryName(project)!:Path.Combine(solution,"Server","Database");
-        var result=new List<SourceProjectFile>();var physical=new HashSet<string>(PathComparer);long length=0;
+        var result=new List<SourceProjectFile>();var physical=new HashSet<string>(PathComparer);
         var items=evaluation.GetProperty("Items");
         var compile=items.GetProperty("Compile").EnumerateArray();
         var relational=items.GetProperty("AdditionalFiles").EnumerateArray().Where(item=>SourceEditor.IsRelationalPath(item.GetProperty("FullPath").GetString()!));
@@ -280,7 +282,7 @@ public sealed partial class SourceProjectService:IManagementSourceOperations,IDi
             var path=FullPath(item.GetProperty("FullPath").GetString()!);
             if(!physical.Add(path)){continue;}
             if(!File.Exists(path)||!(SourceEditor.IsCSharpPath(path)||SourceEditor.IsRelationalPath(path))){throw new ManagementException("InvalidRequest","プロジェクトのソースを読み取れません: "+path);}
-            length+=new FileInfo(path).Length;if(length>4*1024*1024||result.Count>=256){throw new ManagementException("Limit","ソースの容量・件数上限を超えています。");}
+            if(result.Count>=SourceEditor.MaxFiles){throw new ManagementException("Limit","ソースの件数上限を超えています。");}
             var relative=Path.GetRelativePath(root,path).Replace('\\','/');
             if(relative.StartsWith("../",StringComparison.Ordinal)||Path.IsPathRooted(relative)){
                 if(solution is not null){throw new ManagementException("InvalidRequest","Server/Database 外のソースを DB に含められません: "+path);}
@@ -311,7 +313,7 @@ public sealed partial class SourceProjectService:IManagementSourceOperations,IDi
         ValidateConfiguration(configuration);
         using var deadline=CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);deadline.CancelAfter(TimeSpan.FromSeconds(30));
         using var process=new Process{StartInfo=new(DotnetHost()){UseShellExecute=false,CreateNoWindow=true,WorkingDirectory=Path.GetDirectoryName(path)!,RedirectStandardOutput=true,RedirectStandardError=true}};
-        foreach(var argument in new[]{"msbuild",path,"-nologo","-v:quiet","-getItem:Compile,AdditionalFiles,_NETCoreAppVersionsForDefines,ReferencePath","-getProperty:DefineConstants,TargetFramework,TargetFrameworks,TargetFrameworkIdentifier,TargetFrameworkVersion,DisableImplicitFrameworkDefines,Configuration,Configurations,TargetPath,ProjectAssetsFile,SeamlessCompilerOptimization,SeamlessOptimizationLevel,Optimize","-m:1","-nodeReuse:false","-p:Configuration="+configuration}){process.StartInfo.ArgumentList.Add(argument);}
+        foreach(var argument in new[]{"msbuild",path,"-nologo","-v:quiet","-getItem:Compile,AdditionalFiles,_NETCoreAppVersionsForDefines,ReferencePath,Reference,ProjectReference","-getProperty:DefineConstants,TargetFramework,TargetFrameworks,TargetFrameworkIdentifier,TargetFrameworkVersion,DisableImplicitFrameworkDefines,Configuration,Configurations,TargetPath,ProjectAssetsFile,SeamlessCompilerOptimization,SeamlessOptimizationLevel,Optimize","-m:1","-nodeReuse:false","-p:Configuration="+configuration}){process.StartInfo.ArgumentList.Add(argument);}
         var arguments=DatabaseBuildArguments(path,configuration,compiler);
         foreach(var argument in arguments){process.StartInfo.ArgumentList.Add(argument);}
         if(resolveReferences){process.StartInfo.ArgumentList.Add("-target:ResolveReferences");process.StartInfo.ArgumentList.Add("-p:BuildProjectReferences=false");}

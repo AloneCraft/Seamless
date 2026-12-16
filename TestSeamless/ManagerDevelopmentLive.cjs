@@ -134,11 +134,11 @@ async function openManager(server,file){
             for(const [language,text] of [['C#','from a in q.在庫切れ商品 select a'],['REL','在庫切れ商品'],['SQL','SELECT * FROM 在庫切れ商品']]){
                 await target.getByRole('tab',{name:language+'クエリ',exact:true}).click();
                 await target.getByRole('tab',{name:language+'クエリ',exact:true,selected:true}).waitFor();
-                const editor=target.locator('section[data-query-run-scope]:visible textarea');
+                const editor=target.locator('section[data-query-run-scope]:visible .コード操作枠 textarea');
                 await editor.fill(text);
                 await editor.press('Control+Enter');
-                await target.waitForFunction(()=>Array.from(document.querySelectorAll('input.セル入力')).some(input=>input.value==='みかん'&&input.getClientRects().length));
-                const cells=await target.locator('input.セル入力:visible').evaluateAll(items=>items.map(item=>item.value));
+                await target.waitForFunction(()=>Array.from(document.querySelectorAll('.セル入力')).some(input=>input.value==='みかん'&&input.getClientRects().length));
+                const cells=await target.locator('.セル入力:visible').evaluateAll(items=>items.map(item=>item.value));
                 console.log(language,cells);
                 assert.ok(cells.includes('2')&&cells.includes('みかん')&&cells.includes('0'));
             }

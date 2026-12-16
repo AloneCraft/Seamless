@@ -46,6 +46,7 @@ internal sealed class RelationalCSharpWriter{
     private readonly SortedDictionary<string,StringBuilder>rowTypes=new(StringComparer.Ordinal);
     // 読み取り入口の型(スキーマ)ごとの拡張メンバー。
     private readonly SortedDictionary<string,StringBuilder>members=new(StringComparer.Ordinal);
+    private Stack<RelationalBoundDeclaration>? pending;
     private int memberCount;
 
     private RelationalCSharpWriter(RelationalCSharpTarget target,ImmutableArray<RelationalBoundDeclaration>declarations){
@@ -62,8 +63,24 @@ internal sealed class RelationalCSharpWriter{
                 writer.WriteDeclaration(declaration);
             }
         }
-        return new RelationalCSharpOutput(writer.Render(),writer.diagnostics.ToImmutableArray(),writer.memberCount);
+        return writer.Output();
     }
+
+    // 一時クエリの実行用。出力中に参照したビュー・関数だけをたどり、式内のスカラー呼び出しも含める。
+    internal static RelationalCSharpOutput WriteQuery(RelationalCSharpTarget target,ImmutableArray<RelationalBoundDeclaration>declarations,string entry){
+        var writer=new RelationalCSharpWriter(target,declarations){pending=new()};
+        var written=new HashSet<string>(StringComparer.Ordinal);
+        writer.pending.Push(writer.declarations[entry]);
+        while(writer.pending.Count>0){
+            var declaration=writer.pending.Pop();
+            if(written.Add(declaration.QualifiedName)&&writer.IsEmittable(declaration)){
+                writer.WriteDeclaration(declaration);
+            }
+        }
+        return writer.Output();
+    }
+
+    private RelationalCSharpOutput Output()=>new(this.Render(),this.diagnostics.ToImmutableArray(),this.memberCount);
 
     // 訳せるか。訳せない演算と、訳せない定義の呼び出しは REL0901(定義ごとに1つ)。
     private bool IsEmittable(RelationalBoundDeclaration declaration){
@@ -314,6 +331,7 @@ internal sealed class RelationalCSharpWriter{
     private Stage BuildCall(RelationalCallPlan call,Context context){
         var access=this.Access(context,call.Schema,call.Name);
         var callee=this.declarations[RelationalCatalog.Qualify(call.Schema,call.Name)];
+        this.pending?.Push(callee);
         var type=this.ResultType(callee);
         if(this.ExpandCall(callee,call.Arguments,[],context) is{} expanded){
             return Stage.Of(expanded,type,call.Heading);
@@ -627,9 +645,11 @@ internal sealed class RelationalCSharpWriter{
             case RelationalBoundBinary binary:
                 return this.Binary(binary,columns,context);
             case RelationalBoundScalarCall call:
-                if(this.declarations.TryGetValue(RelationalCatalog.Qualify(call.Schema,call.Name),out var callee)&&
-                    this.ExpandCall(callee,call.Arguments,columns,context) is{} expanded){
-                    return new Expr("("+expanded+")",true);
+                if(this.declarations.TryGetValue(RelationalCatalog.Qualify(call.Schema,call.Name),out var callee)){
+                    this.pending?.Push(callee);
+                    if(this.ExpandCall(callee,call.Arguments,columns,context) is{} expanded){
+                        return new Expr("("+expanded+")",true);
+                    }
                 }
                 return new Expr(this.Access(context,call.Schema,call.Name)+"("+
                     string.Join(",",call.Arguments.Select(argument=>this.Expression(argument,columns,context).Text))+")",true);

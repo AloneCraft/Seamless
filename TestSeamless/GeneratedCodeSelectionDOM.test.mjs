@@ -1,20 +1,14 @@
-import test, { before, after } from 'node:test';
+import { assets, managerTestPages } from './ManagerEditorAssets.mjs';
+import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createRequire } from 'node:module';
 import { readFile } from 'node:fs/promises';
 
-const entry = process.env.SEAMLESS_TEST_PLAYWRIGHT_ENTRY;
-const executablePath = process.env.SEAMLESS_TEST_CHROME_EXECUTABLE;
-if (!entry || !executablePath) throw new Error('Explicit owned Playwright and Chrome paths are required.');
-const { chromium } = createRequire(entry)(entry);
-const script = await readFile(new URL('../Seamless.Management.Components/wwwroot/execution-plan.js', import.meta.url), 'utf8');
+const newPage = managerTestPages();
+const script = await readFile(new URL('execution-plan.js', assets), 'utf8');
 const moduleUrl = 'data:text/javascript;base64,' + Buffer.from(script).toString('base64');
-let browser;
-before(async () => { browser = await chromium.launch({ executablePath, headless: true, args: ['--no-first-run', '--no-default-browser-check', '--disable-extensions'] }); });
-after(async () => { await browser?.close(); });
 
 async function select(source, start, length, override) {
-    const page = await browser.newPage();
+    const page = await newPage();
     try {
         await page.setContent('<button id="before">Before</button><div class="コード編集枠"><pre><code></code></pre><textarea style="height:80px;line-height:20px" wrap="off"></textarea></div>');
         return await page.evaluate(async ({ url, source, start, length, override }) => {

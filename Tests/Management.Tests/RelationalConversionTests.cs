@@ -6,7 +6,7 @@ using Designer=Seamless.Management.DatabaseDesigner;
 
 namespace Management.Tests;
 
-public sealed class RelationalConversionTests{
+public sealed class RelationalConversionTests(Xunit.Abstractions.ITestOutputHelper output){
     private static Definition CompletionSample(){
         static SourceFile Read(string path){
             using var stream=typeof(RelationalSampleDatabase).Assembly.GetManifestResourceStream("Seamless.Management.RelationalSample."+path)!;
@@ -194,7 +194,43 @@ public sealed class RelationalConversionTests{
         var csPlan=Assert.IsType<Seamless.Management.ExecutionPlanDocument>(csharp.Plan?.Selection.UnexpandedSourcePlan);
         Assert.Contains(csPlan.Nodes,node=>node.Label=="Where"&&node.Layer=="Original");
         Assert.Contains(csPlan.Nodes,node=>node.Label=="Select"&&node.Layer=="Original");
-        var relational=await service.ExecuteAdHocQueryAsync(owner,new(database.Name,database.Version,"在庫切れ商品"){IsRelational=true,IncludePlan=true});
+        var csFinal=csPlan.Nodes[0].Properties[Designer.DisplayFinalBody];
+        var csGenerated=csharp.Plan!.Selection.Plans.First(item=>item.GeneratedCode?.BodyText is not null).GeneratedCode!;
+        Assert.Contains(csGenerated.BodyText!,csFinal);
+        Assert.Contains("TryGetNext",csFinal);
+        Assert.Contains(".商品",csFinal);
+        Assert.Contains("在庫数",csFinal);
+        Assert.DoesNotContain("生成本文を取得できない呼び出し先",csFinal);
+        var viewPlan=service.QueryPlans(owner,new(database.DefinitionId,"東京か注文あり",database.Version){IncludeGeneratedCode=true});
+        var viewFinal=viewPlan.Selection.UnexpandedSourcePlan!.Nodes[0].Properties[Designer.DisplayFinalBody];
+        var viewGenerated=viewPlan.Selection.Plans.First(item=>item.StandaloneView&&item.GeneratedCode?.BodyText is not null).GeneratedCode!;
+        Assert.Contains(viewGenerated.BodyText!,viewFinal);
+        Assert.Contains(".顧客",viewFinal);
+        Assert.Contains(".注文",viewFinal);
+        Assert.DoesNotContain("生成本文を取得できない呼び出し先",viewFinal);
+        var withoutCode=service.QueryPlans(owner,new(database.DefinitionId,"東京か注文あり",database.Version));
+        Assert.False(withoutCode.Selection.UnexpandedSourcePlan!.Nodes[0].Properties.ContainsKey(Designer.DisplayFinalBody));
+        var request=new AdHocQueryRequest(database.Name,database.Version,"在庫切れ商品"){IsRelational=true,IncludePlan=true};
+        var relational=await service.ExecuteAdHocQueryAsync(owner,request);
+        var querySource=Assert.Single(relational.Plan!.SnapshotSource!.Files,file=>file.Path=="RelationalQuery.g.cs").Text;
+        if(Environment.GetEnvironmentVariable("SEAMLESS_MEASURE_REL")=="1"){
+            using var process=System.Diagnostics.Process.GetCurrentProcess();
+            for(var pass=0;pass<5;pass++){
+                var cpu=process.TotalProcessorTime;
+                var g0=GC.CollectionCount(0);var g1=GC.CollectionCount(1);var g2=GC.CollectionCount(2);
+                var pause=GC.GetTotalPauseDuration();
+                var bytes=GC.GetTotalAllocatedBytes(true);
+                var start=System.Diagnostics.Stopwatch.GetTimestamp();
+                var measured=await service.ExecuteAdHocQueryAsync(owner,request);
+                var elapsed=System.Diagnostics.Stopwatch.GetElapsedTime(start);
+                bytes=GC.GetTotalAllocatedBytes(true)-bytes;
+                var stopped=GC.GetTotalPauseDuration()-pause;
+                output.WriteLine($"REL {querySource.Length} {bytes} {GC.CollectionCount(0)-g0} {GC.CollectionCount(1)-g1} {GC.CollectionCount(2)-g2} {stopped.TotalMilliseconds:F3} {elapsed.TotalMilliseconds:F3} {(process.TotalProcessorTime-cpu).TotalMilliseconds:F3} {process.PeakWorkingSet64}");
+                Assert.Equal("みかん",Assert.Single(measured.Result!.Rows).GetProperty("名前").GetString());
+            }
+        }
+        Assert.Contains("在庫切れ商品",querySource);
+        Assert.DoesNotContain("顧客の注文",querySource);
         var expanded=Assert.IsType<Seamless.Management.ExecutionPlanDocument>(relational.Plan?.Selection.UnexpandedSourcePlan);
         Assert.Contains(expanded.Nodes,node=>node.Label=="商品"&&node.SourcePath=="見本.rel");
         Assert.Contains(expanded.Nodes,node=>node.Label=="Filter"&&node.Layer=="Original");
@@ -233,6 +269,8 @@ public sealed class RelationalConversionTests{
         Assert.DoesNotContain("顧客の注文",code,StringComparison.Ordinal);
         // ブラウザー試験の編集グリッドは、保護対象のリレーションとは別の試験用テーブルを使う。
         var grid=Designer.Apply(Designer.EmptyManagedDatabase("grid-test","編集試験"),new("入力行","",[new("ID","int",true)],[]));
+        // NULL・空文字・改行の保存と編集取消を同じ列で検証する。
+        grid=Designer.Apply(grid,new("取消確認","",[new("ID","int",true),new("備考","string?",false)],[]));
         var gridDraft=service.SaveDraft(owner,new(grid,0,0){DatabaseChange=new(null)});
         var gridPreview=service.Preview(owner,new(grid.Id,gridDraft.Revision));
         Assert.True(gridPreview.CanApply,string.Join("\n",gridPreview.Diagnostics.Select(item=>item.Message)));

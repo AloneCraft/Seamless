@@ -19,6 +19,33 @@ public sealed class PlanGraph{
     private readonly ITestOutputHelper output;
     public PlanGraph(ITestOutputHelper output){this.output=output;}
 
+    [Fact]public async Task GraphShowsOnlyVerifiedAndUnambiguousSourcePaths(){
+        var node=Node("selected") with{SourcePath=@"F:\work\build-unique\Queries\Shared.cs"};
+        using var services=new ServiceCollection().AddLogging().AddSingleton<IJSRuntime,StaticRenderScripts>().BuildServiceProvider();
+        await using var renderer=new HtmlRenderer(services,services.GetRequiredService<ILoggerFactory>());
+        await renderer.Dispatcher.InvokeAsync(async()=>{
+            TestGraph? graph=null;
+            var root=await renderer.RenderComponentAsync<TestGraph>(ParameterView.FromDictionary(new Dictionary<string,object?>{
+                {"計画",Create(2,[node])},{"Capture",(Action<TestGraph>)(value=>graph=value)}
+            }));
+            await graph!.Search("selected");
+            Assert.DoesNotContain("build-unique",root.ToHtmlString());
+            var file=new SourceFile("Queries/Shared.cs","x");
+            var source=new SourceSnapshot("plans",[file],[]);
+            Task Change(SourceSnapshot value)=>graph.SetParametersAsync(ParameterView.FromDictionary(new Dictionary<string,object?>{{"確認済みソース",value}}));
+            await Change(source);
+            await graph.Search("Queries/Shared.cs");
+            Assert.Contains("<code>Queries/Shared.cs</code>",root.ToHtmlString());
+            Assert.Contains("data-検索一致=\"match\"",root.ToHtmlString());
+            Assert.DoesNotContain("build-unique",root.ToHtmlString());
+            await Change(source with{Files=[file,new("Shared.cs","y")]});
+            Assert.DoesNotContain("<code>Queries/Shared.cs</code>",root.ToHtmlString());
+            Assert.DoesNotContain("data-検索一致=\"match\"",root.ToHtmlString());
+            await Change(source with{Files=[file with{Text=""}]});
+            Assert.DoesNotContain("<code>Queries/Shared.cs</code>",root.ToHtmlString());
+        });
+    }
+
     [Fact]public async Task SelectedUnionDetailsNameBothInputOperatorsAndTheirRoles(){
         var left=Node("left") with{Kind="LibraryOperator",Label="Left Select"};
         var right=Node("right") with{Kind="LibraryOperator",Label="Right Select"};
@@ -121,6 +148,40 @@ public sealed class PlanGraph{
         this.output.WriteLine(JsonSerializer.Serialize(new{Measurement="PlanGraphScale",Shape=shape,Nodes=nodes.Length,Edges=edges.Count,LayoutMilliseconds=layoutClock.Elapsed.TotalMilliseconds,LayoutThreadAllocatedBytes=layoutAllocation,RenderMilliseconds=rendered.Milliseconds,RenderProcessAllocatedBytes=rendered.AllocatedBytes,HtmlUtf8Bytes=Encoding.UTF8.GetByteCount(rendered.Html),LayoutWidth=layout.幅,LayoutHeight=layout.高さ,PerformanceThresholdApplied=false}));
     }
 
+    [Fact]public async Task KeyboardNavigationDoesNotRecenterAfterAnotherSelection(){
+        var selected=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var resume=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var view=new NodeView();
+        using var services=new ServiceCollection().AddLogging().AddSingleton<IJSRuntime,StaticRenderScripts>().BuildServiceProvider();
+        await using var renderer=new HtmlRenderer(services,services.GetRequiredService<ILoggerFactory>());
+        await renderer.Dispatcher.InvokeAsync(async()=>{
+            TestGraph? graph=null;
+            await renderer.RenderComponentAsync<TestGraph>(ParameterView.FromDictionary(new Dictionary<string,object?>{
+                {"計画",Create(2,[Node("first"),Node("second","first")])},
+                {"Capture",(Action<TestGraph>)(value=>graph=value)},
+                {"ノード選択時",EventCallback.Factory.Create<ExecutionPlanNode?>(view,async (ExecutionPlanNode? node)=>{
+                    selected.SetResult();await resume.Task;
+                })}
+            }));
+            typeof(計画グラフ).GetField("操作",System.Reflection.BindingFlags.Instance|System.Reflection.BindingFlags.NonPublic)!.SetValue(graph,view);
+            var navigation=graph!.キーボードノード移動Async(graph.Generation,1);
+            await selected.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            await graph.対応ノードを表示Async("second");
+            resume.SetResult();
+            await navigation;
+            Assert.Equal(new[]{"second"},view.Shown);
+        });
+    }
+    private sealed class NodeView:IJSObjectReference{
+        public List<string> Shown{get;}=[];
+        public ValueTask<T> InvokeAsync<T>(string identifier,object?[]? args)=>this.InvokeAsync<T>(identifier,CancellationToken.None,args);
+        public ValueTask<T> InvokeAsync<T>(string identifier,CancellationToken cancellationToken,object?[]? args){
+            if(identifier=="ノードを表示"){this.Shown.Add((string)args![0]!);}
+            return ValueTask.FromResult(default(T)!);
+        }
+        public ValueTask DisposeAsync()=>ValueTask.CompletedTask;
+    }
+
     [Fact]public async Task LargeGraphCullsDetailsButRetainsCrossingEdgesAndFullModelSearch(){
         var nodes=Enumerable.Range(0,512).Select(index=>Node("n"+index) with{Layer="Selected"}).ToArray();
         var plan=Create(2,nodes) with{Edges=Enumerable.Range(1,nodes.Length-1).Select(index=>new ExecutionPlanEdge("n"+(index-1),"n"+index,"SelectedReference")).Append(new("n0","n511","SelectedReference","Shared")).ToArray()};
@@ -140,6 +201,11 @@ public sealed class PlanGraph{
             var destination=layout.ノード[511];
             Assert.Contains($"M {destination.中心X-5} {destination.Y-8} L {destination.中心X} {destination.Y} L {destination.中心X+5} {destination.Y-8}",html);
             await graph.Search("n511");Assert.Equal("n511",Assert.Single(selected));Assert.Contains("data-ノード-id=\"n511\"",root.ToHtmlString());
+            await graph.Search("n51");Assert.Equal("n51",selected[^1]);
+            await graph.Search("n51");Assert.Equal("n510",selected[^1]);
+            await graph.Search("missing");await graph.Search("  ");Assert.Equal(3,selected.Count);
+            await graph.Search("n511");Assert.Equal("n511",selected[^1]);
+            if(Environment.GetEnvironmentVariable("SEAMLESS_MEASURE_PLAN_SEARCH")=="1"){MeasureSearch(graph);}
             var count=graph.DetailedCount;
             await graph.表示範囲変更Async(graph.Generation-1,2,0,0,100,100,100);
             await graph.表示範囲変更Async(graph.Generation,1,0,0,100,100,100);
@@ -247,6 +313,18 @@ public sealed class PlanGraph{
 
     private static ExecutionPlanNode Node(string id,params string[] inputs)=>new(id,"Fragment",id,inputs,"query","query.cs",0,1,[]);
     private static Plan Create(int version,ExecutionPlanNode[] nodes)=>new(version,"Query.Run()","test","source","body",nodes,JsonSerializer.SerializeToElement(new{}));
+    private static void MeasureSearch(TestGraph graph){
+        var change=typeof(計画グラフ).GetMethod("検索変更時",System.Reflection.BindingFlags.Instance|System.Reflection.BindingFlags.NonPublic)!.CreateDelegate<Func<string,Task>>(graph);
+        const int count=200;
+        ThreadMeasurement.Run("Search",()=>{
+            for(var i=0;i<count;i++){
+                change("n").GetAwaiter().GetResult();
+                change("n5").GetAwaiter().GetResult();
+                change("missing").GetAwaiter().GetResult();
+                change("").GetAwaiter().GetResult();
+            }
+        });
+    }
     private static int Count(string text,string value)=>text.Split(value,StringSplitOptions.None).Length-1;
     public sealed class TestGraph:計画グラフ{
         [Parameter]public Action<TestGraph> Capture{get;set;}=null!;
@@ -256,7 +334,7 @@ public sealed class PlanGraph{
         public long Generation=>(long)typeof(計画グラフ).GetField("描画世代",System.Reflection.BindingFlags.Instance|System.Reflection.BindingFlags.NonPublic)!.GetValue(this)!;
         public int DetailedCount=>((Array)typeof(計画グラフ).GetField("詳細ノード",System.Reflection.BindingFlags.Instance|System.Reflection.BindingFlags.NonPublic)!.GetValue(this)!).Length;
         public async Task Search(string text){
-            typeof(計画グラフ).GetMethod("検索変更時",System.Reflection.BindingFlags.Instance|System.Reflection.BindingFlags.NonPublic)!.Invoke(this,[new ChangeEventArgs{Value=text}]);
+            await(Task)typeof(計画グラフ).GetMethod("検索変更時",System.Reflection.BindingFlags.Instance|System.Reflection.BindingFlags.NonPublic)!.Invoke(this,[text])!;
             await(Task)typeof(計画グラフ).GetMethod("次の一致時Async",System.Reflection.BindingFlags.Instance|System.Reflection.BindingFlags.NonPublic)!.Invoke(this,null)!;this.StateHasChanged();
         }
         public void TinyZoom(){typeof(計画グラフ).GetField("倍率",System.Reflection.BindingFlags.Instance|System.Reflection.BindingFlags.NonPublic)!.SetValue(this,0.18);}

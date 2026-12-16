@@ -24,7 +24,7 @@ public partial class 管理ワークスペース{
     private async Task<bool> 保存文書を復元Async(){
         if(!this.文書復元要求か){return false;}
         if(this.文書復元待ち.Count==0){
-            if(this.文書復元を続けられるか()){foreach(var ID in this.タブ順序.順序.ToArray()){this.タブ順序.削除(ID);}this.選択作業文書ID=null;this.選択DBID=null;}
+            if(this.文書復元を続けられるか()){this.タブ順序.クリア();this.選択作業文書ID=null;this.選択DBID=null;}
             else{this.文書復元案内.Add("画面操作または未保存の変更があるため、残りの文書復元を中止しました。");}
             this.文書復元要求か=false;return true;
         }
@@ -75,7 +75,7 @@ public partial class 管理ワークスペース{
             }
         }
         if(this.文書復元待ち.Count==0&&this.復元タブを準備したか&&this.文書復元を続けられるか()){
-            foreach(var ID in this.タブ順序.順序.ToArray()){this.タブ順序.削除(ID);}foreach(var ID in this.復元文書ID.Values){this.タブ順序.追加(ID);}
+            this.タブ順序.クリア();foreach(var ID in this.復元文書ID.Values){this.タブ順序.追加(ID);}
             if(this.復元選択位置 is{} 位置&&this.復元文書ID.TryGetValue(位置,out var 選択ID)){this.作業文書を選ぶ(選択ID);}
             else{this.選択作業文書ID=null;this.選択DBID=null;if(this.復元選択位置 is not null){this.文書復元案内.Add("選択されていた文書を復元できませんでした。対象を選び直してください。");}}
         }
@@ -83,7 +83,7 @@ public partial class 管理ワークスペース{
         return 変更したか;
     }
     private void 復元文書を追加(int 位置,対象文書状態 文書){
-        if(!this.復元タブを準備したか){foreach(var ID in this.タブ順序.順序.ToArray()){this.タブ順序.削除(ID);}this.復元タブを準備したか=true;}
+        if(!this.復元タブを準備したか){this.タブ順序.クリア();this.復元タブを準備したか=true;}
         this.復元文書ID.Add(位置,文書.ID);this.タブ順序.追加(文書.ID);this.文書復元操作印=this.現在の文書操作印();
     }
     private (ブラウザー保存文書[] 文書,int? 選択)? 保存文書を取得(){
@@ -100,12 +100,12 @@ public partial class 管理ワークスペース{
             var 版=DB.Version;var 成果物=DB.ArtifactHash;if(対象.登録関数か){版=対象.関数!.Version;成果物=対象.関数.ArtifactHash;}
             var 種類=対象.対象?.Kind??"Database";if(対象.スキーマか){種類="Schema";}
             var 表示=対象.表示;if(対象.対象 is null){表示="DB情報";}
-            var 参照=new ブラウザー保存文書(DB.Id,DB.Version,DB.ArtifactHash,文書.定義.Id,版,成果物,文書.定義.Hash(),種類,対象.対象?.Id??"",対象.スキーマ??対象.対象?.Schema??"",表示);
+            var 参照=new ブラウザー保存文書(DB.Id,DB.Version,DB.ArtifactHash,文書.定義.Id,版,成果物,文書.定義ハッシュ,種類,対象.対象?.Id??"",対象.スキーマ??対象.対象?.Schema??"",表示);
             try{参照.検証();}catch(InvalidOperationException){this.文書保存診断="版と成果物を確認できない文書は復元情報に含めません。";continue;}
             if(!参照.定義が一致するか(文書,版,成果物)||!this.文書参照権限があるか(DB,参照)){continue;}
             if(ID==this.選択作業文書ID){選択=一覧.Count;}一覧.Add(参照);
         }
-        if(一覧.Count>32){this.文書保存診断="文書の復元情報は32件まで保存できます。タブを閉じてください。";return null;}
+        if(一覧.Count>32){this.文書保存診断="復元できる文書は32件までです。不要な文書を選び、Ctrl+K で「この表示を閉じる」を実行してください。";return null;}
         return(一覧.ToArray(),選択);
     }
 }

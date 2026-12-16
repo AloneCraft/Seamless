@@ -7,10 +7,11 @@ namespace Seamless.Management;
 public static partial class DatabaseDesigner{
     internal const string DisplayBody="CSharp.DisplayBody",DisplayInput="CSharp.Input",DisplayGenerated="CSharp.RelationalGeneration";
     internal const string DisplayStart="CSharp.Start",DisplayLength="CSharp.Length";
+    internal const string DisplayFinalBody="FLinq.ExpandedFinalCode";
     // この投影は応答だけに付ける。実行用構文木と記録済みの計画は変更しない。
     internal static QueryPlanSelection ExpandQueryDisplay(Definition database,Definition query,string objectId,
         CSharpCompilation compilation,CSharpCompilation schema,string assembly,ExecutionPlanDocument[] recorded,
-        QueryPlanSelection selection,string? input=null){
+        QueryPlanSelection selection,string? input=null,bool includeFinalCode=false){
         var container=Container(schema,database);
         var members=QueryMembers(schema,container,Schemas(database,container));
         var entry=query.Kind==DefinitionKind.Query?RegisteredQueryMember(compilation,query):members.SingleOrDefault(item=>item.Path==objectId)?.Member;
@@ -21,7 +22,9 @@ public static partial class DatabaseDesigner{
         var state=new DisplayExpansion(schema,assembly,members,declaration);
         state.Stack.Add(entry);
         var expanded=new DisplayRewriter(state,model).Visit(body)!;
-        if(state.Targets.Count==0&&state.Issues==0){return selection;}
+        if(state.Targets.Count==0&&state.Issues==0){
+            return includeFinalCode?ExpandFinalQueryDisplay(selection,selection.Plans,recorded):selection;
+        }
         var formatted=state.Mark(declaration.ReplaceNode(body,expanded),body,entry.Name,"SourceBody").WithoutLeadingTrivia().NormalizeWhitespace(eol:"\n");
         var text=formatted.ToFullString();
         var nodes=new List<ExecutionPlanNode>();
@@ -50,9 +53,57 @@ public static partial class DatabaseDesigner{
         }
         var original=selection.UnexpandedSourcePlan??ReadUnexpandedQueryPlan(query,objectId,compilation);
         if(original is null){return selection;}
-        return selection with{Methods=methods.ToArray(),Plans=plans.Distinct().ToArray(),UnavailableReason=null,
+        var result=selection with{Methods=methods.ToArray(),Plans=plans.Distinct().ToArray(),UnavailableReason=null,
             UnexpandedSourcePlan=original with{Nodes=nodes.ToArray(),Edges=edges.ToArray()}};
+        return includeFinalCode?ExpandFinalQueryDisplay(result,selection.Plans,recorded):result;
     }
+
+    // 成果物に保存された生成宣言だけを掲載し、型解決時に記録した呼び出しをたどる。
+    internal static QueryPlanSelection ExpandFinalQueryDisplay(QueryPlanSelection selection,
+        IReadOnlyList<ExecutionPlanDocument> entries,ExecutionPlanDocument[] recorded){
+        if(selection.UnexpandedSourcePlan is not{Nodes:[var root,..]} plan){return selection;}
+        var available=entries.Where(item=>item.GeneratedCode?.BodyText is not null).ToArray();
+        var standalone=available.Where(item=>item.StandaloneView).ToArray();
+        if(standalone.Length>0){available=standalone;}
+        if(available.Length==0){return selection;}
+        var bySymbol=recorded.Where(item=>item.StandaloneView&&item.GeneratedCode?.Expansion?.EntryId is not null)
+            .ToLookup(item=>item.GeneratedCode!.Expansion!.EntryId!,StringComparer.Ordinal);
+        var byMethod=recorded.Where(item=>item.StandaloneView&&item.GeneratedCode?.BodyText is not null)
+            .ToLookup(item=>item.MethodKey,StringComparer.Ordinal);
+        var text=new System.Text.StringBuilder();
+        var visited=new HashSet<ExecutionPlanDocument>();
+        var active=new HashSet<ExecutionPlanDocument>();
+        const int limit=262144;
+        var limited=false;
+        foreach(var entry in available){Append(entry,null);}
+        if(text.Length==0){return selection;}
+        if(limited){text.AppendLine("// 表示量の上限に達しました。");}
+        var properties=new Dictionary<string,string>(root.Properties){[DisplayFinalBody]=text.ToString()};
+        return selection with{UnexpandedSourcePlan=plan with{Nodes=[root with{Properties=properties},..plan.Nodes.Skip(1)]}};
+
+        void Append(ExecutionPlanDocument document,string? called){
+            if(limited||document.GeneratedCode is not{BodyText:{} body} code){return;}
+            if(active.Contains(document)){text.AppendLine("// 再帰参照: "+called);return;}
+            if(!visited.Add(document)){return;}
+            var expansion=code.Expansion;
+            var declarations=expansion?.Declarations is {Length:>0} source?source:[body];
+            if(visited.Count>64||declarations.Sum(declaration=>(long)declaration.Length)>limit-text.Length){limited=true;return;}
+            active.Add(document);
+            if(called is not null){text.AppendLine().Append("// 呼び出し先: ").AppendLine(called);}
+            foreach(var declaration in declarations){text.AppendLine(declaration);}
+            if(expansion is null||!expansion.Complete){text.AppendLine("// 一部の生成宣言を取得できません。");}
+            if(expansion is not null){
+                foreach(var call in expansion.Calls){
+                    var candidates=bySymbol[call.Id].Distinct().Take(2).ToArray();
+                    if(candidates.Length==0){candidates=byMethod[call.MethodKey].Distinct().Take(2).ToArray();}
+                    if(candidates is [var target]){Append(target,call.Name);}
+                    else{text.Append("// 生成本文を取得できない呼び出し先: ").AppendLine(call.Name);}
+                }
+            }
+            active.Remove(document);
+        }
+    }
+
     private static CSharpSyntaxNode? QueryBody(MemberDeclarationSyntax declaration){
         if(declaration is MethodDeclarationSyntax method){return method.Body as CSharpSyntaxNode??method.ExpressionBody?.Expression;}
         if(declaration is not PropertyDeclarationSyntax property){return null;}

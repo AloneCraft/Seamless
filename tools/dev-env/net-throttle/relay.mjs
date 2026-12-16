@@ -6,6 +6,7 @@ import { readFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 
 const presets = JSON.parse(readFileSync(new URL('./presets.json', import.meta.url), 'utf8'));
+export const { listenPort: 中継ポート, targetPort: サーバーポート } = presets;
 export const 条件一覧 = presets.roundTripMs.flatMap(rtt => presets.bandwidths.map(
     bandwidth => ({ 名前: `遅れ${rtt}ms・${bandwidth.name}`, rtt, bps: bandwidth.bitsPerSecond })));
 
@@ -19,13 +20,17 @@ export function 帯域を読む(値) {
 
 // 一方向の流れ。到着から片道の遅れの後、帯域で決まる送出時間を順番に積んで書き出す。
 export class 遅延経路 {
-    constructor(書き先, 片道ms, bps, 時計 = () => performance.now()) {
+    constructor(書き先, 片道ms, bps, 読み元) {
         this.書き先 = 書き先;
         this.片道ms = 片道ms;
         this.bps = bps;
-        this.時計 = 時計;
+        this.読み元 = 読み元;
+        this.待機量 = 0;
+        this.上限 = bps > 0 ? (書き先?.writableHighWaterMark ?? 0) + bps * 片道ms / 8000 : Infinity;
         this.前回終了 = 0;
-        this.待ち = 0;
+        this.先頭 = this.末尾 = null;
+        this.時計ID = null;
+        this.送出 = this.送出.bind(this);
     }
     送出予定(バイト数, 到着) {
         const 開始 = Math.max(到着 + this.片道ms, this.前回終了);
@@ -33,38 +38,71 @@ export class 遅延経路 {
         this.前回終了 = 開始 + 送出ms;
         return this.前回終了;
     }
-    流す(塊, 終わり) {
-        const 予定 = this.送出予定(塊.length, this.時計());
-        this.待ち++;
-        setTimeout(() => {
-            this.待ち--;
-            if (!this.書き先.destroyed) this.書き先.write(塊);
-            if (終わり && this.待ち === 0) 終わり();
-        }, Math.max(0, 予定 - this.時計()));
+    流す(塊) {
+        this.待機量 += 塊?.length ?? 0;
+        if (this.待機量 >= this.上限) this.読み元.pause();
+        const 項目 = { 塊, 予定: this.送出予定(塊?.length ?? 0, performance.now()), 次: null };
+        if (this.末尾) {
+            this.末尾.次 = 項目;
+            this.末尾 = 項目;
+            return;
+        }
+        this.先頭 = this.末尾 = 項目;
+        this.送出();
+    }
+    送出() {
+        this.時計ID = null;
+        while (this.先頭) {
+            if (this.書き先.destroyed) return;
+            if (this.書き先.writableNeedDrain) {
+                this.読み元.pause();
+                this.書き先.once('drain', this.送出);
+                return;
+            }
+            const { 塊, 予定, 次 } = this.先頭;
+            const 残り = 予定 - performance.now();
+            if (残り > 0) {
+                this.時計ID = setTimeout(this.送出, Math.ceil(残り));
+                return;
+            }
+            this.先頭 = 次;
+            if (!次) this.末尾 = null;
+            if (塊 === null) this.書き先.end();
+            else {
+                this.待機量 -= 塊.length;
+                this.書き先.write(塊);
+                if (this.待機量 < this.上限 && this.読み元?.isPaused()) this.読み元.resume();
+            }
+        }
+    }
+    破棄() {
+        clearTimeout(this.時計ID);
+        this.書き先.off('drain', this.送出);
+        this.先頭 = this.末尾 = null;
     }
 }
 
 export function 中継を開始({ listen, host = '127.0.0.1', targetHost, targetPort, rtt = 0, bps = 0, ログ = () => {} }) {
     const 片道 = rtt / 2;
     const 接続一覧 = new Set();
-    const 受付 = net.createServer(利用者 => {
+    const 受付 = net.createServer({ allowHalfOpen: true }, 利用者 => {
         利用者.setNoDelay(true);
-        const サーバー = net.connect({ host: targetHost, port: targetPort });
+        const サーバー = net.connect({ host: targetHost, port: targetPort, allowHalfOpen: true });
         for (const 端 of [利用者, サーバー]) { 接続一覧.add(端); 端.on('close', () => 接続一覧.delete(端)); }
         サーバー.setNoDelay(true);
-        const 上り = new 遅延経路(サーバー, 片道, bps);
-        const 下り = new 遅延経路(利用者, 片道, bps);
+        const 上り = new 遅延経路(サーバー, 片道, bps, 利用者);
+        const 下り = new 遅延経路(利用者, 片道, bps, サーバー);
         利用者.on('data', 塊 => { 受付.数.上り回数++; 受付.数.上り量 += 塊.length; 上り.流す(塊); });
         サーバー.on('data', 塊 => { 受付.数.下り回数++; 受付.数.下り量 += 塊.length; 下り.流す(塊); });
-        const 閉じる = (相手, 経路) => () => {
-            if (経路.待ち === 0) 相手.end();
-            else 経路.流す(Buffer.alloc(0), () => 相手.end());
-        };
-        利用者.on('end', 閉じる(サーバー, 上り));
-        サーバー.on('end', 閉じる(利用者, 下り));
-        for (const [甲, 乙] of [[利用者, サーバー], [サーバー, 利用者]]) {
+        // 片側の送信終了も同じ経路で遅延させ、反対方向の応答は最後まで受け取る。
+        利用者.on('end', () => 上り.流す(null));
+        サーバー.on('end', () => 下り.流す(null));
+        for (const [甲, 乙, 受信経路] of [[利用者, サーバー, 下り], [サーバー, 利用者, 上り]]) {
             甲.on('error', 誤り => { ログ(`接続を閉じました: ${誤り.message}`); 乙.destroy(); });
-            甲.on('close', () => 乙.destroy());
+            甲.on('close', () => {
+                受信経路.破棄();
+                if (!甲.readableEnded || !甲.writableFinished) 乙.destroy();
+            });
         }
     });
     // 通った量を数える(暗号化したままのバイト数。通信方式によらず比べられる)。
@@ -81,8 +119,14 @@ export function 中継を開始({ listen, host = '127.0.0.1', targetHost, target
     });
 }
 
-function 引数を読む(引数) {
-    const 値 = {};
+export function 条件を読む(名前) {
+    const 条件 = 条件一覧.find(項目 => 項目.名前 === 名前);
+    if (!条件) throw new Error(`条件の名前が一覧にありません: ${名前}`);
+    return 条件;
+}
+
+export function 引数を読む(引数) {
+    const 値 = Object.create(null);
     for (let i = 0; i < 引数.length; i += 2) {
         if (!引数[i].startsWith('--') || 引数[i + 1] == null) throw new Error(`引数を確認してください: ${引数[i]}`);
         値[引数[i].slice(2)] = 引数[i + 1];
@@ -94,9 +138,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     const 値 = 引数を読む(process.argv.slice(2));
     let rtt = Number(値.rtt ?? 0), bps = 帯域を読む(値.bandwidth);
     if (値.condition) {
-        const 条件 = 条件一覧.find(項目 => 項目.名前 === 値.condition);
-        if (!条件) throw new Error(`条件の名前が一覧にありません: ${値.condition}`);
-        ({ rtt, bps } = 条件);
+        ({ rtt, bps } = 条件を読む(値.condition));
     }
     const [targetHost, targetPort] = (値.target ?? '').split(/:(?=\d+$)/);
     if (!値.listen || !targetHost || !targetPort || !Number.isFinite(rtt) || rtt < 0) {

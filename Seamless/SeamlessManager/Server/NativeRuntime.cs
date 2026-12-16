@@ -137,10 +137,15 @@ internal sealed partial class NativeRuntime:IDisposable{
     private CompiledSource CompileQuery(Definition query,byte[] database,CancellationToken cancellationToken)=>
         this.SdkBuilder?.BuildQuery(query,database,cancellationToken)??this.compiler.Compile(query.Source,[database],query.EntryType,query.EntryMember);
     internal AnalysisResult Analyze(Definition definition){
-        var references=SourceEditor.PlatformReferences().Cast<Microsoft.CodeAnalysis.MetadataReference>().ToList();
-        if(definition.Kind==DefinitionKind.Query){using var database=this.ReadArtifact(this.DatabaseDefinition(this.store.CurrentDatabase(definition)));references.Add(Microsoft.CodeAnalysis.MetadataReference.CreateFromImage(database.AssemblyBytes));}
-        var projection=new SourceEditor(references).Analyze(definition.Source);var build=this.Compile(definition).Result;
-        return projection with{Diagnostics=build.Diagnostics,Current=build.Diagnostics.All(item=>item.Severity!="Error")};
+        // 解析とビルドで同じ公開DBの成果物を使い、診断を取り出したら両方の予約を返す。
+        using var database=definition.Kind==DefinitionKind.Query
+            ?this.ReadArtifact(this.DatabaseDefinition(this.store.CurrentDatabase(definition))):null;
+        var editor=database is null?new SourceEditor():new SourceEditor(SourceEditor.PlatformReferences()
+            .Append(Microsoft.CodeAnalysis.MetadataReference.CreateFromImage(database.AssemblyBytes)));
+        var projection=editor.Analyze(definition.Source);
+        using var build=database is null?this.Compile(definition):this.CompileQuery(definition,database.AssemblyBytes);
+        var diagnostics=build.Result.Diagnostics;
+        return projection with{Diagnostics=diagnostics,Current=diagnostics.All(item=>item.Severity!="Error")};
     }
     private DefinitionVersion DatabaseDefinition(string database)=>this.store.DatabaseDefinition(database);
     internal string[] Dependencies(Definition definition){
@@ -168,20 +173,7 @@ internal sealed partial class NativeRuntime:IDisposable{
         if(before is not null&&after.Kind==DefinitionKind.Database){using var old=this.ReadArtifact(previousVersion!);var next=selected;if(old.AssemblyBytes.Length>0&&next.AssemblyBytes.Length>0){var previousContext=new ManagedLoadContext(imported:old.ImportedBuild);var nextContext=new ManagedLoadContext(imported:next.ImportedBuild);try{using var previousStream=new MemoryStream(old.AssemblyBytes);using var nextStream=new MemoryStream(next.AssemblyBytes);var previousType=previousContext.LoadFromStream(previousStream).GetType(before.EntryType,true)!;var nextType=nextContext.LoadFromStream(nextStream).GetType(after.EntryType,true)!;changes.AddRange(TypedMigration.Describe(previousType,nextType,after.Migration));_ = TypedMigration.Compile(previousType,nextType,old.AssemblyBytes,next.AssemblyBytes,after.Migration,old.ImportedBuild);}finally{previousContext.Unload();nextContext.Unload();}}}
         return changes.ToArray();
     }
-    private string Full(string relative){
-        var root=System.IO.Path.TrimEndingDirectorySeparator(System.IO.Path.GetFullPath(this.store.Root));
-        var path=System.IO.Path.GetFullPath(System.IO.Path.Combine(root,relative));
-        var normalized=System.IO.Path.GetRelativePath(root,path);
-        if(System.IO.Path.IsPathRooted(normalized)||normalized==".."||normalized.StartsWith(".."+System.IO.Path.DirectorySeparatorChar,StringComparison.Ordinal)){
-            throw new InvalidDataException("保存先が管理領域を外れています。");
-        }
-        var parts=normalized.Split(System.IO.Path.DirectorySeparatorChar);
-        if(parts is ["generations",_,_,..]){
-            var generation=ManagementPlacement.GenerationPath(root,System.IO.Path.Combine(parts[..3]));
-            return System.IO.Path.Combine([generation,..parts[3..]]);
-        }
-        return path;
-    }
+    private string Full(string relative)=>ManagementPlacement.GenerationPath(this.store.Root,relative);
     private Dictionary<string,string> PlanTableStorage(DefinitionVersion? old,Definition definition,CompiledSource compiled,string? placementDatabase){
         var database=placementDatabase??this.store.CurrentDatabase(definition);
         var previousPath=old is null?null:this.Full(old.StoragePath);
@@ -209,7 +201,7 @@ internal sealed partial class NativeRuntime:IDisposable{
             });
             throw new ManagementException("Validation",string.Join("\n",errors));
         }
-        var relative=System.IO.Path.Combine("generations",Guid.NewGuid().ToString("N"));
+        string relative;
         var manifestDefinition=definition;
         string? sourceName=null,moduleName=null;
         // 主ファイルは版のフォルダへ DB名.cs として置き、目録では本文を空にする。追加ファイルの本文は目録に残す。
@@ -220,20 +212,17 @@ internal sealed partial class NativeRuntime:IDisposable{
             manifestDefinition=definition with{Source=definition.Source with{Files=[source with{Text=""},..definition.Source.Files[1..]]}};
         }
         string? pending=null;
-        if(publicationEntry is not null){
-            relative=System.IO.Path.Combine("generations",publicationEntry,ManagementPlacement.VersionDirectory(checked(expectedVersion+1)));
-            pending=System.IO.Path.Combine("generations",publicationEntry,".pending-"+Guid.NewGuid().ToString("N"));
-        }
         string directory;
         lock(this.store.Gate){
-            var final=this.Full(relative);SourceWorkspace.CheckLinks(final);
-            if(publicationEntry is not null&&Directory.Exists(final)&&
-                this.store.IsRetiredGeneration(final,publicationEntry,relative,checked(expectedVersion+1),definition.Id)){
-                relative+="-"+Guid.NewGuid().ToString("N");
-                final=this.Full(relative);SourceWorkspace.CheckLinks(final);
+            if(publicationEntry is not null){
+                if(expectedVersion==0){this.store.CheckReusedEntry(publicationEntry,definition.Id);}
+                relative=this.store.PublicationPath(publicationEntry,definition.Id,checked(expectedVersion+1));
+                pending=System.IO.Path.Combine("generations",publicationEntry,".pending-"+Guid.NewGuid().ToString("N"));
+            }else{
+                relative=System.IO.Path.Combine("generations",Guid.NewGuid().ToString("N"));
             }
-            if(Directory.Exists(final)||File.Exists(final)){throw new ManagementException("Conflict","公開先が既にあります。"+final);}
             directory=this.Full(pending??relative);SourceWorkspace.CheckLinks(directory);
+            if(Directory.Exists(directory)||File.Exists(directory)){throw new ManagementException("Conflict","公開先が既にあります。"+directory);}
             Directory.CreateDirectory(directory);
         }
         if(sourceName is not null){
@@ -254,7 +243,7 @@ internal sealed partial class NativeRuntime:IDisposable{
         return this.ReadArtifactCore(version,pendingPath,validation:false);
     }
     private CompiledSource ReadValidationArtifact(DefinitionVersion version){
-        if(version.StoragePath.Split(['/','\\']) is not ["generations",var name]||!Guid.TryParseExact(name,"N",out _)){
+        if(!ManagementPlacement.IsFlatGeneration(version.StoragePath)){
             throw new InvalidDataException("検証DBの保存先が不正です。");
         }
         return this.ReadArtifactCore(version,null,validation:true);
@@ -317,8 +306,9 @@ internal sealed partial class NativeRuntime:IDisposable{
     }
     private DatabaseInstance Open(DefinitionVersion version){
         this.store.RequirePlacement(version);
-        ManagementPlacement.CheckData(this.Full(version.StoragePath));
-        var path=this.Full(System.IO.Path.Combine(version.StoragePath,"data"));
+        var generation=this.Full(version.StoragePath);
+        ManagementPlacement.CheckData(generation);
+        var path=System.IO.Path.Combine(generation,"data");
         if(this.databases.TryGetValue(version.Definition.Id,out var cached)&&(cached.Path!=path||cached.Compiled.Result.ArtifactHash!=version.ArtifactHash||cached.JoinPinVersion!=version.Version)){
             this.RequireNoStoreMove(version.Definition.Id);
             if(this.databases.TryRemove(version.Definition.Id,out var stale)){stale.Dispose();}
@@ -399,7 +389,7 @@ internal sealed partial class NativeRuntime:IDisposable{
             var auditWrites=true;
             var useDatabaseIdForAssembly=fill is not null;
             if(old is not null){
-                using var previousManifest=File.OpenRead(this.Full(System.IO.Path.Combine(old.StoragePath,"manifest.json")));
+                using var previousManifest=File.OpenRead(System.IO.Path.Combine(this.Full(old.StoragePath),"manifest.json"));
                 var previous=JsonSerializer.Deserialize<ArtifactManifest>(previousManifest,ManagementJson.Options);
                 auditWrites=previous?.MetadataConsumer=="audit-v1";
                 tableSizing??=previous?.TableSizing;
@@ -416,7 +406,7 @@ internal sealed partial class NativeRuntime:IDisposable{
             var development=compiled.ImportedBuild?.Build.DevelopmentProject is not null;
             List<string>? allocated=(fill is not null||development)&&candidate.PendingPath is not null?[]:null;
             bool committing=false;
-            var instance=new DatabaseInstance(definition,this.Full(System.IO.Path.Combine(workingPath,"data")),compiled.Retain());
+            var instance=new DatabaseInstance(definition,System.IO.Path.Combine(this.Full(workingPath),"data"),compiled.Retain());
             try{
                 var copying=old is not null&&fill is null?OperationProgressBoard.Step("行を新しい版へ写す",heavy:true):null;
                 if(old is not null){ManagementPlacement.InheritData(this.Full(old.StoragePath),this.Full(workingPath),allocated);}
@@ -454,7 +444,7 @@ internal sealed partial class NativeRuntime:IDisposable{
                 rebuilding.Dispose();
                 importPhase?.Invoke("Reopening");
                 var reopening=OperationProgressBoard.Step("開き直して確認");
-                instance.Dispose();instance=new(definition,this.Full(System.IO.Path.Combine(workingPath,"data")),compiled.Retain());instance.Open();cancellationToken.ThrowIfCancellationRequested();
+                instance.Dispose();instance=new(definition,System.IO.Path.Combine(this.Full(workingPath),"data"),compiled.Retain());instance.Open();cancellationToken.ThrowIfCancellationRequested();
                 verifyReopened?.Invoke(instance,cancellationToken);
                 ManagementPlacement.SealData(this.Full(workingPath));
                 candidate=candidate with{AuditOrigin=this.CreateAuditOrigin(candidate,instance)};
@@ -487,7 +477,7 @@ internal sealed partial class NativeRuntime:IDisposable{
                     // Save がこの操作用に割り当てた候補と InheritData が新設した実体だけを回収する。
                     var pending=this.Full(workingPath);
                     var leaf=System.IO.Path.GetFileName(pending);
-                    if(!leaf.StartsWith(".pending-",StringComparison.Ordinal)||!Guid.TryParseExact(leaf[9..],"N",out _)){throw new InvalidDataException("未公開世代の配置が不正です。");}
+                    if(!ManagementPlacement.IsPendingDirectory(leaf)){throw new InvalidDataException("未公開世代の配置が不正です。");}
                     foreach(var path in allocated.AsEnumerable().Reverse().Append(pending)){
                         SourceWorkspace.CheckLinks(path);
                         if(Directory.Exists(path)){Directory.Delete(path,true);}
@@ -508,7 +498,7 @@ internal sealed partial class NativeRuntime:IDisposable{
         cancellationToken.ThrowIfCancellationRequested();
         using var compiled=this.compiler.CompileOfflineSource(source.Source,original);
         if(compiled.AssemblyBytes.Length==0){throw new ManagementException("Validation",string.Join(Environment.NewLine,compiled.Result.Diagnostics.Select(item=>item.Message)));}
-        var path=this.Full(System.IO.Path.Combine(version.StoragePath,"data"));
+        var path=System.IO.Path.Combine(this.Full(version.StoragePath),"data");
         // 保存済みの監査情報は元の定義と照合する。構文を更新したソースは再コンパイルだけに使う。
         var instance=new DatabaseInstance(version.Definition,path,compiled.Retain());
         try{
@@ -720,7 +710,7 @@ internal sealed partial class NativeRuntime:IDisposable{
     }
     private ValidationDatabase CreateValidation(Definition definition,ValidationDatabase validation,CompiledSource compiled){
         var prepared=this.Save(definition,compiled,validation.SourceVersion,auditWrites:false);
-        using(var instance=new DatabaseInstance(definition,this.Full(System.IO.Path.Combine(prepared.StoragePath,"data")),compiled)){instance.Open();}
+        using(var instance=new DatabaseInstance(definition,System.IO.Path.Combine(this.Full(prepared.StoragePath),"data"),compiled)){instance.Open();}
         this.store.Write(()=>{
             this.store.Put("validation",validation.Id,validation);
             this.store.Put("validationVersion",validation.Id,new DefinitionVersion(definition,validation.SourceVersion,validation.Owner,DateTimeOffset.UtcNow,prepared.ArtifactHash,prepared.StoragePath){Database=validation.Database});
@@ -736,7 +726,7 @@ internal sealed partial class NativeRuntime:IDisposable{
     internal void SeedBatch(SeedBatchRequest request,UserAccount user){
         var (_,version)=this.Validation(request.ValidationDatabaseId,user);if(request.Tables.Sum(table=>(long)table.Rows.Length)>1000){throw new ManagementException("InvalidRequest","投入は合計1000行以下に分割してください。");}
         var gate=this.Gate("validation:"+request.ValidationDatabaseId);gate.Wait();try{
-            _=this.Validation(request.ValidationDatabaseId,user);using var instance=new DatabaseInstance(version.Definition,this.Full(System.IO.Path.Combine(version.StoragePath,"data")),this.ReadValidationArtifact(version));instance.Open();
+            _=this.Validation(request.ValidationDatabaseId,user);using var instance=new DatabaseInstance(version.Definition,System.IO.Path.Combine(this.Full(version.StoragePath),"data"),this.ReadValidationArtifact(version));instance.Open();
             var declarations=DatabaseTableDeclaration.Read(instance.Database.GetType());using var tx=instance.Database.BeginTransaction();
             foreach(var input in request.Tables){var declaration=declarations.SingleOrDefault(table=>table.Path==input.Table)??throw new ManagementException("NotFound","テーブルがありません: "+input.Table);var table=declaration.GetTable(instance.Database);var type=declaration.Property.PropertyType.GetGenericArguments()[^1];var rows=Array.CreateInstance(type,input.Rows.Length);
                 for(var index=0;index<input.Rows.Length;index++){rows.SetValue(Materialize(input.Rows[index],type),index);}
@@ -771,8 +761,8 @@ internal sealed partial class NativeRuntime:IDisposable{
             capture?.EnteredGate();
             if(request.ValidationDatabaseId is null){version=this.store.Read<DefinitionVersion>("active",version.Definition.Id)??throw new ManagementException("NotFound","DBがありません。");}
             else{version=this.Validation(request.ValidationDatabaseId,user).Version;}
-            DatabaseInstance database;if(request.ValidationDatabaseId is null){database=this.Open(version);}else{temporary=new(version.Definition,this.Full(System.IO.Path.Combine(version.StoragePath,"data")),this.ReadValidationArtifact(version));temporary.Open();database=temporary;}
-            CompiledSource query;if(request.DraftRevision.HasValue){query=this.CompileQuery(definition,database.Compiled.AssemblyBytes);loaded=query;}else{var published=this.store.Read<DefinitionVersion>("active",definition.Id)??throw new ManagementException("NotFound","問い合わせがありません。");if(request.ExpectedVersion is{} expectedVersion&&published.Version!=expectedVersion||request.ExpectedArtifactHash is{} expectedArtifact&&published.ArtifactHash!=expectedArtifact){throw new ManagementException("CatalogChanged","関数の公開版または成果物が変わりました。");}definition=published.Definition;query=this.ReadArtifact(published);loaded=query;capture?.Bound(published);var manifest=JsonSerializer.Deserialize<ArtifactManifest>(File.ReadAllText(this.Full(System.IO.Path.Combine(published.StoragePath,"manifest.json"))),ManagementJson.Options)!;if(manifest.DatabaseArtifact!=version.ArtifactHash){throw new ManagementException("SchemaMismatch","問い合わせの参照世代が異なります。");}}
+            DatabaseInstance database;if(request.ValidationDatabaseId is null){database=this.Open(version);}else{temporary=new(version.Definition,System.IO.Path.Combine(this.Full(version.StoragePath),"data"),this.ReadValidationArtifact(version));temporary.Open();database=temporary;}
+            CompiledSource query;if(request.DraftRevision.HasValue){query=this.CompileQuery(definition,database.Compiled.AssemblyBytes);loaded=query;}else{var published=this.store.Read<DefinitionVersion>("active",definition.Id)??throw new ManagementException("NotFound","問い合わせがありません。");if(request.ExpectedVersion is{} expectedVersion&&published.Version!=expectedVersion||request.ExpectedArtifactHash is{} expectedArtifact&&published.ArtifactHash!=expectedArtifact){throw new ManagementException("CatalogChanged","関数の公開版または成果物が変わりました。");}definition=published.Definition;query=this.ReadArtifact(published);loaded=query;capture?.Bound(published);var manifest=JsonSerializer.Deserialize<ArtifactManifest>(File.ReadAllText(System.IO.Path.Combine(this.Full(published.StoragePath),"manifest.json")),ManagementJson.Options)!;if(manifest.DatabaseArtifact!=version.ArtifactHash){throw new ManagementException("SchemaMismatch","問い合わせの参照世代が異なります。");}}
             if(query.AssemblyBytes.Length==0){throw new ManagementException("Validation",string.Join("\n",query.Result.Diagnostics.Select(item=>item.Message)));}
             context=new(database.Assembly);this.LastQueryContext=new(context);using var pe=new MemoryStream(query.AssemblyBytes);var assembly=context.LoadFromStream(pe);
             var method=RegisteredQueryBridge(assembly)??assembly.GetType(definition.EntryType,true)!.GetMethod(definition.EntryMember,BindingFlags.Public|BindingFlags.Static)

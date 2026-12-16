@@ -45,8 +45,7 @@ public static partial class Program{
                         await using var web=await ManagerWebHost.StartGatewayAsync(ownerClient??client,stopGateway.Token);
                         var gatewayLaunch=web.Sessions.CreateLaunch();
                         if(Optional("--launch-file") is{} destination){
-                            await using var output=new FileStream(destination,FileMode.CreateNew,FileAccess.Write,FileShare.None);
-                            await output.WriteAsync(System.Text.Encoding.UTF8.GetBytes(gatewayLaunch.Url),stopGateway.Token);
+                            StartupFile.Publish(destination,gatewayLaunch.Url,cancellation:stopGateway.Token);
                         }else{ManagerBrowserLauncher.Open(gatewayLaunch);}
                         while(!stopGateway.IsCancellationRequested&&(Optional("--stop-file") is not{} signal||!File.Exists(signal))){await Task.Delay(250,stopGateway.Token);}
                     }catch(OperationCanceledException)when(stopGateway.IsCancellationRequested){}
@@ -77,8 +76,7 @@ public static partial class Program{
                 }
                 var launch=await ManagerBrowserLauncher.CreateLaunchAsync(Required("--root"));
                 if(Optional("--launch-file") is{} launchFile){
-                    await using var output=new FileStream(launchFile,FileMode.CreateNew,FileAccess.Write,FileShare.None);
-                    await output.WriteAsync(System.Text.Encoding.UTF8.GetBytes(launch.Url));
+                    StartupFile.Publish(launchFile,launch.Url);
                 }else{ManagerBrowserLauncher.Open(launch);}
                 Console.WriteLine("所有者セッションでManagerを開きました。");return 0;
             }
@@ -240,7 +238,11 @@ public static partial class Program{
             var manager=application.Manager;
             using var stop=new CancellationTokenSource();ConsoleCancelEventHandler cancel=(_,eventArgs)=>{eventArgs.Cancel=true;stop.Cancel();};Console.CancelKeyPress+=cancel;
             try{
-                if(Optional("--ready-file") is{} ready){var process=System.Diagnostics.Process.GetCurrentProcess();File.WriteAllText(ready,JsonSerializer.Serialize(new{store.InstanceId,Port=application.TcpPort,Pid=Environment.ProcessId,CreationUtc=process.StartTime.ToUniversalTime(),ManagerOrigin=manager.Origin.AbsoluteUri,ManagerPath=manager.Sessions.PathBase,PipeName=application.PipeName},ManagementJson.Options));}
+                if(Optional("--ready-file") is{} ready){
+                    using var process=System.Diagnostics.Process.GetCurrentProcess();
+                    var info=new{store.InstanceId,Port=application.TcpPort,Pid=Environment.ProcessId,CreationUtc=process.StartTime.ToUniversalTime(),ManagerOrigin=manager.Origin.AbsoluteUri,ManagerPath=manager.Sessions.PathBase,PipeName=application.PipeName};
+                    StartupFile.Publish(ready,JsonSerializer.Serialize(info,ManagementJson.Options),overwrite:true);
+                }
                 Console.WriteLine("Seamless Management TLS port="+application.TcpPort+" instance="+store.InstanceId);
                 Console.WriteLine("ローカルManager: manager --root <管理領域> でブラウザーを開けます。");
                 if(application.ExternalManager is not null){Console.WriteLine("外部Manager: "+application.ExternalManager.Origin.AbsoluteUri+"manager/");}

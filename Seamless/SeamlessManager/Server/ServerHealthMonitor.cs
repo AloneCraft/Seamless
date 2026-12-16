@@ -149,7 +149,7 @@ public sealed partial class ManagementService{
     }
     private static string? HealthGenerationPath(string root,string relative){
         try{return ManagementPlacement.GenerationPath(root,relative);}
-        catch(Exception error) when(error is IOException or UnauthorizedAccessException or COMException){return null;}
+        catch(Exception error) when(error is IOException or InvalidDataException or UnauthorizedAccessException or COMException){return null;}
     }
     private static string? HealthDataPath(string logical){
         try{return ManagementPlacement.DirectoryPath(logical);}

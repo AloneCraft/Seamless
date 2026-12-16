@@ -21,6 +21,50 @@ public sealed class DatabasePlacementRecovery{
         Assert.Equal("Unsupported",Assert.Throws<ManagementException>(()=>service.GetDefinition(admin,definition.Id)).Code);
     }
 
+    [Theory]
+    [InlineData("missing")][InlineData("other-folder")][InlineData("hash")][InlineData("module")]
+    public async Task RestartDoesNotReplaceTheRecordedGenerationWhenTheCurrentOneIsUnavailable(string damage){
+        var root=Path.Combine(Environment.GetEnvironmentVariable("SEAMLESS_MANAGEMENT_TEST_ROOT")!,"current-generation-"+Guid.NewGuid().ToString("N"));
+        DefinitionVersion published;
+        using(var store=ManagementStore.Initialize(root,"admin","TestPassword-123"))
+        using(var service=new Seamless.Management.Server.ManagementService(store)){
+            var admin=Admin(service);
+            var original=NativeWorkflow.Database();
+            NativeWorkflow.Publish(service,admin,original);
+            NativeWorkflow.Publish(service,admin,original with{Source=original.Source with{Revision="2"}},1,1);
+            await service.CommitRowsAsync(admin,new("Native",2,Guid.NewGuid(),[
+                new("Rows",TableRowChangeKind.Insert,Values:ManagementJson.Element(new{Id=7,Value=35}))]));
+            published=service.GetDefinition(admin,original.Id);
+        }
+        var path=Path.Combine(root,published.StoragePath);
+        var manifest=Path.Combine(path,"manifest.json");
+        var module=Path.Combine(path,"module.dll");
+        var originalBytes=File.ReadAllBytes(damage=="module"?module:manifest);
+        var moved=damage=="missing"?Path.Combine(root,"offline"):path+"-"+Guid.NewGuid().ToString("N");
+        if(damage=="module"){File.WriteAllBytes(module,[1,2,3]);}
+        else if(damage=="hash"){
+            var saved=System.Text.Json.JsonSerializer.Deserialize<ArtifactManifest>(originalBytes,ManagementJson.Options)!;
+            File.WriteAllBytes(manifest,System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(saved with{Sha256=new string('A',64)},ManagementJson.Options));
+        }else{Directory.Move(path,moved);}
+        using(var store=new ManagementStore(root))
+        using(var service=new Seamless.Management.Server.ManagementService(store)){
+            var admin=Admin(service);
+            var active=store.Read<DefinitionVersion>("active","db")!;
+            Assert.Equal(published.Version,active.Version);
+            Assert.Equal(published.StoragePath,active.StoragePath);
+            Assert.Equal(published.ArtifactHash,active.ArtifactHash);
+            Assert.Equal(published.ArtifactHash,store.Read<DefinitionVersion>("version","db:2")!.ArtifactHash);
+            Assert.Contains("v000002",Assert.Single(service.Databases(admin).Items,item=>item.Name=="Native").PlacementError);
+            var error=await Assert.ThrowsAsync<ManagementException>(()=>service.ReadRowsAsync(admin,new("Native","Rows")));
+            Assert.Equal("RecoveryRequired",error.Code);
+        }
+        if(damage is "hash" or "module"){File.WriteAllBytes(damage=="module"?module:manifest,originalBytes);}
+        else{Directory.Move(moved,path);}
+        using var reopened=new ManagementStore(root);
+        using var recovered=new Seamless.Management.Server.ManagementService(reopened);
+        await CheckRow(recovered,Admin(recovered),"Native");
+    }
+
     [Fact]
     public async Task CurrentPlacementSurvivesProcessStopAndManualRenameAcrossDrives(){
         var suffix="database-placement-"+Guid.NewGuid().ToString("N");

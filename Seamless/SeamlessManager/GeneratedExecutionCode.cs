@@ -6,7 +6,11 @@ namespace Seamless.Management;
 /// <summary>最終生成メソッド本文と、型解決済みの制御フロー。範囲は本文先頭からのUTF16位置。</summary>
 public sealed record GeneratedExecutionCode(string Status,string? MethodKey,string? BodyHash,string? BodyText,GeneratedBasicBlock[] Blocks,GeneratedControlEdge[] Edges,GeneratedControlRegion[] Regions,string[] Diagnostics,int OmittedBlockCount=0,int OmittedOperationCount=0){
     public GeneratedPlanRange[] PlanRanges{get;init;}=[];
+    [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public GeneratedSourceExpansion? Expansion{get;init;}
 }
+public sealed record GeneratedSourceExpansion(string? EntryId,string[] Declarations,GeneratedSourceCall[] Calls,bool Complete);
+public sealed record GeneratedSourceCall(string Id,string Name,string MethodKey);
 public sealed record GeneratedPlanRange(string NodeId,int Start,int Length);
 public sealed record GeneratedBasicBlock(int Id,string Kind,bool IsReachable,string ConditionKind,GeneratedOperation[] Operations,GeneratedOperation? BranchValue){
     public string[] SourceOperatorIds{get;init;}=[];
@@ -21,6 +25,12 @@ internal static class GeneratedExecutionCodeValidator{
 
     internal static void Validate(GeneratedExecutionCode? code){
         if(code is null){return;}
+        if(code.Expansion is{} expansion&&
+            (expansion.Declarations is null||expansion.Calls is null||expansion.Declarations.Length>64||expansion.Calls.Length>128||
+            expansion.Declarations.Any(text=>text is null)||expansion.Declarations.Sum(text=>(long)text.Length)>MaximumBodyCharacters*2||
+            expansion.Calls.Any(call=>call is null||string.IsNullOrEmpty(call.Id)||string.IsNullOrEmpty(call.Name)||string.IsNullOrEmpty(call.MethodKey)))){
+            throw new InvalidDataException("生成宣言の展開記録が不正です。");
+        }
         if(code.Status is not ("Available" or "Unknown" or "Limited")||code.Blocks is null||code.Edges is null||code.Regions is null||code.Diagnostics is null||code.OmittedBlockCount<0||code.OmittedOperationCount<0){throw new InvalidDataException("生成コードの収集状態が不正です。");}
         if(code.Blocks.Length>MaximumBlocks||code.Edges.Length>MaximumEdges||code.Regions.Length>MaximumRegions||code.Diagnostics.Length>128){throw new InvalidDataException("生成コードの構造が上限を超えています。");}
         Text(code.MethodKey,4096);

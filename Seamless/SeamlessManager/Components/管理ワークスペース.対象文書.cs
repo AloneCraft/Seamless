@@ -17,11 +17,15 @@ public partial class 管理ワークスペース{
         return this.文書一覧.GetValueOrDefault(ID)?.未適用か is true||this.関数定義文書.Values.Any(文書=>文書.DB.Id==ID&&文書.未適用か);
     }
     private static long? 適用前の版(文書状態 文書){if(文書.未適用か&&文書.下書き版>0){return 文書.下書き版;}return null;}
+    private bool DBに未保管の変更があるか(文書状態 文書){
+        var ID=文書.DB.Id;
+        return 文書.未保管か||this.DBツリー画面.GetValueOrDefault(ID)?.未保存か is true||
+            this.対象文書一覧.Values.Any(対象=>対象.DBID==ID&&対象.編集中か)||
+            this.関数定義文書.Values.Any(関数=>関数.DB.Id==ID&&関数.未保管か);
+    }
     private string DB行の保存状態(文書状態 文書){
         var ID=文書.DB.Id;
-        if(文書.未保管か||this.DBツリー画面.GetValueOrDefault(ID)?.未保存か is true||
-            this.対象文書一覧.Values.Any(対象=>対象.DBID==ID&&対象.編集中か)||
-            this.関数定義文書.Values.Any(関数=>関数.DB.Id==ID&&関数.未保管か)){return "未保管の変更";}
+        if(this.DBに未保管の変更があるか(文書)){return "未保管の変更";}
         if(this.関数定義文書.Values.Any(関数=>関数.DB.Id==ID&&関数.未適用か)){return "下書き · 稼働DBへ未適用";}
         if(文書.未適用か){return 文書.状態;}
         if(this.開いた管理ソース.Contains(ID)){return "編集中・変更なし";}
@@ -89,18 +93,20 @@ public partial class 管理ワークスペース{
         var 項目=this.ツリーオブジェクト(this.文書一覧[対象.ID]).Single(項目=>項目.Id==対象.表);
         await this.登録関数を開くAsync(対象.ID,項目,表示);
     }
-    private async Task 登録関数を読むAsync(CatalogDatabase DB){
+    private async Task 登録関数を読むAsync(CatalogDatabase DB,CancellationToken 取消=default){
+        if(!取消.CanBeCanceled){取消=this.寿命.Token;}
         try{
             var 一覧=new List<FunctionSummary>();long 次=0;var 版="";
             do{
                 // DB内の関数は定義または公開カタログから取得済み。別定義の登録関数だけを管理情報から読む。
-                var 頁=await this.管理操作.QueriesAsync(new(DB.Id,版,次),this.寿命.Token);
+                var 頁=await this.管理操作.QueriesAsync(new(DB.Id,版,次),取消);
+                取消.ThrowIfCancellationRequested();
                 一覧.AddRange(頁.Items.Select(項目=>new FunctionSummary(new(FunctionOrigin.RegisteredEntry,DB.Id,項目.Definition.Id,項目.Definition.Id),
                     項目.Definition.Id,"",項目.Version,項目.ArtifactHash,項目.Definition.WritesData){DeclaringType=項目.Definition.EntryType,EntryMember=項目.Definition.EntryMember}));
                 if(!頁.HasMore){break;}次=頁.NextCursor;版=頁.VersionToken;
             }while(true);
             this.登録関数一覧[DB.Id]=一覧.ToArray();
-        }catch(ManagementException 例外)when(例外.Code=="Unsupported"){this.登録関数一覧[DB.Id]=[];}
+        }catch(ManagementException 例外)when(例外.Code=="Unsupported"){取消.ThrowIfCancellationRequested();this.登録関数一覧[DB.Id]=[];}
     }
     private CatalogObject[] ツリーオブジェクト(文書状態 文書)=>[..文書.オブジェクト,
         ..(文書.DB.Version>0?DatabaseSystemObjects.Visible(this.権限があるか("*",ManagementPermission.Manage),
@@ -114,13 +120,20 @@ public partial class 管理ワークスペース{
     }
     private readonly Dictionary<(文書状態 文書,bool RELか),変更ソース表示> DB比較欄=[];
     private 構造クラス表示? スキーマ比較欄;
-    private async Task 比較編集を待つAsync(文書状態 文書){
-        if(this.DB比較欄.TryGetValue((文書,false),out var CSharp欄)){await CSharp欄.入力を待つAsync();}
-        if(this.DB比較欄.TryGetValue((文書,true),out var REL欄)){await REL欄.入力を待つAsync();}
-        if(this.スキーマ比較欄 is{} スキーマ欄&&スキーマ欄.定義.Id==文書.定義.Id){await スキーマ欄.入力を待つAsync();}
+    private async Task 比較編集後の処理Async(文書状態? 文書,Func<Task> 処理,string 待機案内,string? 時計キー=null,string? 時計対象=null){
+        if(文書 is not null&&!await this.比較編集を待つAsync(文書)){return;}
+        await this.処理Async(処理,待機案内,時計キー,時計対象);
+    }
+    private async Task<bool> 比較編集を待つAsync(文書状態 文書){
+        if(this.DB比較欄.TryGetValue((文書,false),out var CSharp欄)&&!await CSharp欄.入力を待つAsync()){return false;}
+        if(this.DB比較欄.TryGetValue((文書,true),out var REL欄)&&!await REL欄.入力を待つAsync()){return false;}
+        return this.スキーマ比較欄 is not{} スキーマ欄||スキーマ欄.定義.Id!=文書.定義.Id||await スキーマ欄.入力を待つAsync();
     }
     private async Task<bool> 定義編集を同期Async(文書状態 文書,bool DBへ移動か=false){
-        await this.比較編集を待つAsync(文書);
+        if(!await this.比較編集を待つAsync(文書)){
+            if(DBへ移動か){return false;}
+            throw new ManagementException("Validation",変更ソース表示.同期未確認の案内);
+        }
         var 完了か=true;
         foreach(var 対象 in this.対象文書一覧.Values.Where(対象=>対象.定義ID==文書.定義.Id&&対象.編集中か)){
             if(this.対象画面.TryGetValue(対象.ID,out var 画面)&&await 画面.同期Async(DBへ移動か)){continue;}

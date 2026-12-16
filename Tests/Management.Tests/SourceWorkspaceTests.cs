@@ -203,6 +203,52 @@ public sealed class SourceWorkspaceTests(Xunit.Abstractions.ITestOutputHelper ou
         foreach(var file in changed.Source.Files){Assert.Equal(file.Text,File.ReadAllText(Path.Combine(root,file.Path)));Assert.Contains(file.Path,File.ReadAllText(Path.Combine(root,"Schema.csproj")));}
         Assert.True(workspace.HasUnappliedChanges);
     }
+    [Theory]
+    [InlineData("Extra.rel","// external")]
+    [InlineData("Extra.rel","// same")]
+    [InlineData("Extra.rel",null)]
+    [InlineData("Extra.rel/Next.cs","// external")]
+    public void OccupiedDestinationDoesNotLeaveARecoveryJournal(string destination,string? existing){
+        var original=Definition();
+        var root=DirectoryPath();
+        var workspace=SourceWorkspace.Create(root,new(original,1,0),original.Source,RepositoryRoot());
+        var path=Path.Combine(root,"Extra.rel");
+        if(existing is null){Directory.CreateDirectory(path);}else{File.WriteAllText(path,existing);}
+        var edited=original with{Source=original.Source with{Files=[new("Database.cs","// changed"),new(destination,"// same")]}};
+        var error=Assert.Throws<ManagementException>(()=>workspace.Synchronize(edited));
+        Assert.Equal("Conflict",error.Code);
+        Assert.False(File.Exists(Path.Combine(root,".seamless","pending.json")));
+        Assert.Equal(original.Source.Files[0].Text,File.ReadAllText(Path.Combine(root,"Database.cs")));
+        if(existing is null){Assert.True(Directory.Exists(path));}else{Assert.Equal(existing,File.ReadAllText(path));}
+        var reopened=SourceWorkspace.Open(root);
+        reopened.Synchronize(original with{Source=original.Source with{Files=[edited.Source.Files[0]]}});
+        Assert.Equal("// changed",File.ReadAllText(Path.Combine(root,"Database.cs")));
+    }
+    [Fact]public void NewFileCannotBeTheParentOfAnotherPendingFile(){
+        var original=Definition();
+        var root=DirectoryPath();
+        var workspace=SourceWorkspace.Create(root,new(original,1,0),original.Source,RepositoryRoot());
+        var edited=original with{Source=original.Source with{Files=[..original.Source.Files,new("Nested.cs",""),new("Nested.cs/Other.rel","")]}};
+        Assert.Equal("InvalidRequest",Assert.Throws<ManagementException>(()=>workspace.Synchronize(edited)).Code);
+        Assert.False(File.Exists(Path.Combine(root,".seamless","pending.json")));
+        Assert.False(File.Exists(Path.Combine(root,"Nested.cs")));
+        Assert.Equal(original.Hash(),SourceWorkspace.Open(root).Current.Definition.Hash());
+    }
+    [Fact]public void MissingSyncRecordCannotBeRecreatedByAnOlderManager(){
+        var original=Definition();
+        var root=DirectoryPath();
+        var older=SourceWorkspace.Create(root,new(original,1,0),original.Source,RepositoryRoot());
+        var newer=SourceWorkspace.Open(root);
+        newer.MarkDraftSaved(7,1);
+        Assert.Equal("Conflict",Assert.Throws<ManagementException>(()=>older.MarkDraftSaved(2,1)).Code);
+        var record=Path.Combine(root,".seamless","workspace.json");
+        var moved=record+".external";
+        File.Move(record,moved);
+        Assert.Equal("Conflict",Assert.Throws<ManagementException>(()=>older.MarkDraftSaved(2,1)).Code);
+        Assert.False(File.Exists(record));
+        File.Move(moved,record);
+        Assert.Equal(7,SourceWorkspace.Open(root).Current.DraftRevision);
+    }
     [Fact]public void InterruptedWritesRecoverOnlyKnownVersions(){
         var original=Definition();var root=DirectoryPath();var workspace=SourceWorkspace.Create(root,new(original,1,0),original.Source,RepositoryRoot());var before=original.Source.Files[0].Text;var after=before+"// saved during interruption\n";
         var definition=original with{Source=original.Source with{Files=[new("Database.cs",after)]}};var state=workspace.State with{Current=workspace.Current with{Definition=definition},Synchronized=definition.Source};var pending=Path.Combine(root,".seamless","pending.json");
@@ -232,6 +278,117 @@ public sealed class SourceWorkspaceTests(Xunit.Abstractions.ITestOutputHelper ou
             using var process=System.Diagnostics.Process.Start(start)!;var error=process.StandardError.ReadToEnd();process.WaitForExit();Assert.True(process.ExitCode==0,error);
         }else{Directory.CreateSymbolicLink(link,target);}
         var original=Definition();Assert.Throws<IOException>(()=>SourceWorkspace.Create(link,new(original,1,0),original.Source,RepositoryRoot()));Assert.Empty(Directory.EnumerateFileSystemEntries(target));
+    }
+    [Fact]public void MixedProjectKeepsRelationalItemsAcrossSynchronizationAndReopen(){
+        var original=Definition();
+        var root=DirectoryPath();
+        var mixed=original with{Source=original.Source with{Files=[new("Query.rel","// 初版"),..original.Source.Files]}};
+        var workspace=SourceWorkspace.Create(root,new(mixed,1,0),mixed.Source,RepositoryRoot());
+        var changed=mixed with{Source=mixed.Source with{Files=[new("Query.rel","// 編集"),..original.Source.Files]}};
+        workspace.Synchronize(changed);
+        Assert.Equal("// 編集",File.ReadAllText(Path.Combine(root,"Query.rel")));
+        var projectPath=Path.Combine(root,"Schema.csproj");
+        var project=System.Xml.Linq.XElement.Load(projectPath);
+        Assert.Equal("Query.rel",(string?)Assert.Single(project.Descendants("AdditionalFiles")).Attribute("Include"));
+        Assert.Equal("Database.cs",(string?)Assert.Single(project.Descendants("Compile")).Attribute("Include"));
+        var reopened=SourceWorkspace.Open(root);
+        Assert.Equal(changed.Hash(),reopened.Current.Definition.Hash());
+        reopened.Synchronize(original);
+        Assert.False(File.Exists(Path.Combine(root,"Query.rel")));
+        Assert.Empty(System.Xml.Linq.XElement.Load(projectPath).Descendants("AdditionalFiles"));
+    }
+    [Fact]public void ExternalRelationalItemIsNeverRemovedBySavingCSharp(){
+        var original=Definition();
+        var root=DirectoryPath();
+        var workspace=SourceWorkspace.Create(root,new(original,1,0),original.Source,RepositoryRoot());
+        var projectPath=Path.Combine(root,"Schema.csproj");
+        var project=System.Xml.Linq.XElement.Load(projectPath);
+        var group=project.Elements("ItemGroup").Single(item=>(string?)item.Attribute("Label")=="SeamlessSources");
+        group.Add(new System.Xml.Linq.XElement("AdditionalFiles",new System.Xml.Linq.XAttribute("Include","Extra.rel")));
+        var external=project.ToString();
+        File.WriteAllText(projectPath,external);
+        var edited=original with{Source=original.Source with{Files=[new("Database.cs","// new")]}};
+        var error=Assert.Throws<ManagementException>(()=>workspace.Synchronize(edited));
+        Assert.Equal("Conflict",error.Code);
+        Assert.Equal(external,File.ReadAllText(projectPath));
+        Assert.Equal(original.Source.Files[0].Text,File.ReadAllText(Path.Combine(root,"Database.cs")));
+    }
+    [Fact]public void MetadataOnlySynchronizationSurvivesReopen(){
+        var original=Definition();
+        var root=DirectoryPath();
+        var workspace=SourceWorkspace.Create(root,new(original,1,0),original.Source,RepositoryRoot());
+        var changed=original with{Migration=new(1,[new("A","A",[new("Name","DisplayName")],[])],[])};
+        workspace.Synchronize(changed);
+        Assert.Equal(changed.Hash(),SourceWorkspace.Open(root).Current.Definition.Hash());
+    }
+    [Fact]public void JapaneseSourceRoundTripsInTheWorkspace(){
+        var original=Definition();
+        var text="//"+new string('表',3*1024*1024)+"\n"+original.Source.Files[0].Text;
+        original=original with{Source=original.Source with{Files=[new("Database.cs",text)]}};
+        var root=DirectoryPath();
+        SourceWorkspace.Create(root,new(original,1,0),original.Source,RepositoryRoot());
+        var workspace=SourceWorkspace.Open(root);
+        Assert.Equal(text,workspace.Synchronize(original).Definition.Source.Files[0].Text);
+        Assert.False(workspace.HasUnappliedChanges);
+    }
+    private static Definition NestedSource(string path,string text){
+        var definition=Definition();
+        return definition with{Source=definition.Source with{Files=[new(path,text)]}};
+    }
+    [Fact]public void PathAliasDoesNotTurnAnEditIntoDeleteAndCreate(){
+        var original=NestedSource("Nested/Data.rel","// original");
+        var edited=NestedSource(@"NESTED\data.rel","// new");
+        var root=DirectoryPath();
+        var workspace=SourceWorkspace.Create(root,new(original,1,0),original.Source,RepositoryRoot());
+        workspace.Synchronize(edited);
+        Assert.Equal("// new",File.ReadAllText(Path.Combine(root,"Nested","Data.rel")));
+        Assert.Equal(new SourceFile("Nested/Data.rel","// new"),Assert.Single(SourceWorkspace.Open(root).Current.Definition.Source.Files));
+    }
+    [Fact]public void PathAliasConflictShowsBothTextsAfterReopen(){
+        var original=NestedSource(@"Nested\Data.cs","class A{}");
+        var edited=NestedSource("nested/DATA.cs","class B{}");
+        var root=DirectoryPath();
+        var workspace=SourceWorkspace.Create(root,new(original,1,0),original.Source,RepositoryRoot());
+        var path=Path.Combine(root,"Nested","Data.cs");
+        File.WriteAllText(path,"class C{}");
+        Assert.Equal("SourceConflict",Assert.Throws<ManagementException>(()=>workspace.Synchronize(edited)).Code);
+        workspace=SourceWorkspace.Open(root);
+        var conflict=workspace.InspectConflict()!;
+        var item=Assert.Single(conflict.Files);
+        Assert.Equal(@"Nested\Data.cs",item.Path);
+        Assert.Equal("class B{}",item.Manager);
+        Assert.Equal("class C{}",item.Disk);
+        workspace.ResolveConflict(conflict.Id,conflict.DiskHash,new Dictionary<string,string?>{{item.Path,item.Manager}});
+        Assert.Equal("class B{}",File.ReadAllText(path));
+        Assert.Null(SourceWorkspace.Open(root).InspectConflict());
+    }
+    [Fact]public void PathAliasServerDraftIsOneChangeAtTheLocalPath(){
+        var original=NestedSource("Nested/Data.cs","class A{}");
+        var remote=NestedSource(@"NESTED\data.cs","class B{}");
+        var root=DirectoryPath();
+        var workspace=SourceWorkspace.Create(root,new(original,1,0),original.Source,RepositoryRoot());
+        var now=DateTimeOffset.UtcNow;
+        workspace.MarkDraftSaved(new(original,"admin",1,1,now));
+        var published=NestedSource(@"Nested\Data.cs","class A{}");
+        var untracked=Path.Combine(root,"Extra.cs");
+        File.WriteAllText(untracked,"// keep");
+        var unexpected=published with{Source=published.Source with{Files=[..published.Source.Files,new("Extra.cs","// published")]}};
+        ServerDraftMerge Preview(Definition definition)=>workspace.PreviewServerDraftMerge(
+            new(definition,1,"admin",now),new(remote,"admin",2,1,now),original,original,1,1);
+        Assert.Equal("Conflict",Assert.Throws<ManagementException>(()=>Preview(unexpected)).Code);
+        Directory.CreateDirectory(Path.Combine(root,"Taken.rel"));
+        var occupied=published with{Source=published.Source with{Files=[..published.Source.Files,new("Taken.rel","// published")]}};
+        Assert.Equal("Conflict",Assert.Throws<ManagementException>(()=>Preview(occupied)).Code);
+        var plan=Preview(published);
+        var item=Assert.Single(plan.Comparison.Files);
+        Assert.True(item.Automatic);
+        Assert.Equal("Nested/Data.cs",item.Path);
+        var candidate=plan.Resolve(new Dictionary<string,string?>{{item.Path,item.PreferManager}});
+        Assert.Equal(new SourceFile(item.Path,"class B{}"),Assert.Single(candidate.Source.Files));
+        workspace.PrepareServerDraftMerge(plan,candidate);
+        workspace.FinishServerDraftMerge(plan,candidate,new(candidate,"admin",3,1,now));
+        Assert.Equal("class B{}",File.ReadAllText(Path.Combine(root,"Nested","Data.cs")));
+        Assert.Equal("// keep",File.ReadAllText(untracked));
     }
     [Fact]public void SourcePathSeparatorsResolveToTheSameProjectSubdirectory(){
         var original=Definition();original=original with{Source=original.Source with{Files=[..original.Source.Files,new("Nested\\Extra.cs","public struct Extra {} ")]}};var root=DirectoryPath();var workspace=SourceWorkspace.Create(root,new(original,1,0),original.Source,RepositoryRoot());

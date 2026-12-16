@@ -1,30 +1,20 @@
-import test, { before, after } from 'node:test';
+import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createRequire } from 'node:module';
-import { readFile } from 'node:fs/promises';
+import { loadEditorPage, managerTestPages } from './ManagerEditorAssets.mjs';
 
-const entry = process.env.SEAMLESS_TEST_PLAYWRIGHT_ENTRY;
-const executablePath = process.env.SEAMLESS_TEST_CHROME_EXECUTABLE;
-if (!entry || !executablePath) throw new Error('Explicit owned Playwright and Chrome paths are required.');
-const require = createRequire(entry);
-const { chromium } = require(entry);
-const script = await readFile(new URL('../Seamless.Management.Components/wwwroot/interaction.js', import.meta.url), 'utf8');
-const moduleUrl = 'data:text/javascript;base64,' + Buffer.from(script).toString('base64');
-let browser;
-before(async () => { browser = await chromium.launch({ executablePath, headless: true, args: ['--no-first-run', '--no-default-browser-check', '--disable-extensions'] }); });
-after(async () => { await browser?.close(); });
-
+const newPage = managerTestPages();
 async function grid() {
-    const page = await browser.newPage();
+    const page = await newPage();
+    await loadEditorPage(page);
     await page.setContent(`<button id="before">Before</button><table id="grid"><thead><tr><th></th><th>A</th><th>B</th><th>C</th></tr></thead><tbody>
       <tr><td class="行操作列"><button>Delete</button></td><td><input id="a" value="Alpha"></td><td><input id="b" value="Beta"></td><td><input id="c" value=""></td></tr>
       <tr><td class="行操作列"><button>Delete</button></td><td><input id="d" value="Delta"></td><td><input id="e" value="Echo"></td><td><input id="f" value="Foxtrot"></td></tr>
       </tbody></table><button id="after">After</button>`);
-    await page.evaluate(async url => {
-        window.engine = (await import(url)).編集グリッドを初期化(document.querySelector('#grid'));
+    await page.evaluate(async () => {
+        window.engine = (await import('/interaction.js')).編集グリッドを初期化(document.querySelector('#grid'));
         window.inputEvents = 0;
         document.querySelector('#grid').addEventListener('input', () => window.inputEvents++);
-    }, moduleUrl);
+    });
     return page;
 }
 async function select(page, id, start = 0, end) {
@@ -51,11 +41,11 @@ test('full selection moves across rows and columns while caret and partial selec
         await select(page, 'a'); await page.keyboard.press('Shift+ArrowRight'); assert.equal((await state(page)).id, 'a');
     } finally { await page.close(); }
 });
-test('F2 edits at the caret and Tab wraps with full selection without trapping boundary focus', async () => {
+test('F2 starts editing at the beginning and Tab wraps with full selection without trapping boundary focus', async () => {
     const page = await grid();
     try {
-        await select(page, 'a'); await page.keyboard.press('F2'); assert.deepEqual(await state(page), { id: 'a', start: 5, end: 5, value: 'Alpha' });
-        await page.keyboard.press('ArrowLeft'); assert.equal((await state(page)).start, 4);
+        await select(page, 'a'); await page.keyboard.press('F2'); assert.deepEqual(await state(page), { id: 'a', start: 0, end: 0, value: 'Alpha' });
+        await page.keyboard.press('ArrowRight'); assert.equal((await state(page)).start, 1);
         await page.keyboard.press('Tab'); await selected(page, 'b');
         await page.keyboard.press('Tab'); await selected(page, 'c');
         await page.keyboard.press('Tab'); await selected(page, 'd');
@@ -86,6 +76,12 @@ test('IME and expanded comboboxes keep their arrow keys and native selects remai
     try {
         await select(page, 'a'); await page.locator('#a').dispatchEvent('compositionstart'); await page.keyboard.press('ArrowRight'); assert.equal((await state(page)).id, 'a');
         await page.locator('#a').dispatchEvent('compositionend'); await select(page, 'a'); await page.keyboard.press('ArrowRight'); await selected(page, 'b');
+        await select(page, 'a');
+        await page.locator('#a').dispatchEvent('compositionstart');
+        await page.locator('#before').focus();
+        await select(page, 'a');
+        await page.keyboard.press('ArrowRight');
+        assert.equal((await state(page)).id, 'b', 'an interrupted composition cannot block the next edit');
         await page.locator('#b').evaluate(input => { input.setAttribute('role', 'combobox'); input.setAttribute('aria-expanded', 'true'); });
         await page.keyboard.press('ArrowRight'); assert.equal((await state(page)).id, 'b');
         await page.locator('#c').evaluate(input => { input.parentElement.innerHTML = '<select id="native"><option value="1">One</option><option value="2">Two</option></select>'; });
@@ -99,5 +95,398 @@ test('new rows acquire the same navigation and disposal removes the key handler'
         await page.waitForFunction(() => document.querySelector('#g').closest('td').getAttribute('role') === 'gridcell');
         await select(page, 'd'); await page.keyboard.press('ArrowDown'); await selected(page, 'g');
         await page.evaluate(() => window.engine.dispose()); await select(page, 'a'); await page.keyboard.press('ArrowRight'); assert.equal((await state(page)).id, 'a');
+    } finally { await page.close(); }
+});
+
+test('行の再描画は未操作の表や離れた表にフォーカスを戻さない', async () => {
+    const page = await grid();
+    try {
+        const replace = () => page.evaluate(async () => {
+            const body = document.querySelector('tbody');
+            body.innerHTML = body.innerHTML;
+            await Promise.resolve();
+            return document.activeElement.tagName;
+        });
+        assert.equal(await replace(), 'BODY');
+        await select(page, 'b');
+        await page.locator('#after').focus();
+        await page.locator('#after').evaluate(el => el.blur());
+        assert.equal(await replace(), 'BODY');
+        await select(page, 'e');
+        await replace();
+        await selected(page, 'e');
+    } finally { await page.close(); }
+});
+
+test('編集中の行を削除すると同じ列へ移動し、別の表に移された行へは移動しない', async () => {
+    const page = await grid();
+    try {
+        await select(page, 'b');
+        await page.evaluate(() => document.querySelector('#a').closest('tr').remove());
+        await selected(page, 'e');
+        await page.evaluate(() => {
+            const other = document.createElement('table');
+            document.body.append(other);
+            other.createTBody().append(document.querySelector('#e').closest('tr'));
+        });
+        assert.equal(await page.locator('#grid').getAttribute('tabindex'), '0');
+        await page.evaluate(() => document.querySelector('#grid tbody').innerHTML = '<tr><td><input id="g"></td></tr>');
+        await page.waitForFunction(() => document.querySelector('#g').closest('td').getAttribute('role') === 'gridcell');
+        assert.equal(await page.locator('#g').locator('..').getAttribute('tabindex'), '0');
+    } finally { await page.close(); }
+});
+
+test('表本体と見出しの差し替えでもセルの操作と列数を更新する', async () => {
+    const page = await grid();
+    try {
+        await select(page, 'e');
+        await page.evaluate(() => {
+            const table = document.querySelector('#grid');
+            table.tHead.outerHTML = '<thead><tr><th>A</th><th>B</th></tr></thead>';
+            table.tBodies[0].outerHTML = '<tbody><tr><td><input id="x"></td><td><input id="y" value="New"></td></tr></tbody>';
+        });
+        assert.equal(await page.locator('#grid').getAttribute('aria-colcount'), '2');
+        await selected(page, 'y');
+        await page.keyboard.press('Shift+Tab');
+        await selected(page, 'x');
+        await page.evaluate(() => document.querySelector('#grid thead tr').insertCell());
+        assert.equal(await page.locator('#grid').getAttribute('aria-colcount'), '3');
+    } finally { await page.close(); }
+});
+
+test('Tab は操作列だけの行を越えて別の tbody に移り、Shift+Tab で戻る', async () => {
+    const page = await grid();
+    try {
+        await page.evaluate(() => {
+            const table = document.querySelector('#grid');
+            table.createTBody().innerHTML = '<tr><td class="行操作列"></td></tr><tr><td><input id="g" value="Golf"></td></tr>';
+        });
+        await select(page, 'f');
+        await page.keyboard.press('Tab');
+        await selected(page, 'g');
+        await page.keyboard.press('Shift+Tab');
+        await selected(page, 'f');
+    } finally { await page.close(); }
+});
+
+test('ラジオボタンの取消は同じ組の元の選択を戻し、前のセルの編集には触れない', async () => {
+    const page = await grid();
+    try {
+        await page.evaluate(() => {
+            document.querySelector('#b').parentElement.innerHTML = '<input id="one" type="radio" name="value" checked>';
+            document.querySelector('#e').parentElement.innerHTML = '<input id="two" type="radio" name="value">';
+        });
+        await page.locator('#a').fill('edited');
+        await page.locator('#two').click();
+        assert.equal(await page.locator('#one').isChecked(), false);
+        await page.keyboard.press('Escape');
+        assert.equal(await page.locator('#one').isChecked(), true);
+        assert.equal(await page.locator('#two').isChecked(), false);
+        assert.equal(await page.locator('#a').inputValue(), 'edited');
+    } finally { await page.close(); }
+});
+
+async function clipboardGrid() {
+    const page = await newPage();
+    await loadEditorPage(page);
+    await page.setContent('<table><thead><tr><th></th></tr></thead><tbody><tr><td><button data-grid-row-select aria-pressed="true">1</button></td></tr><tr data-grid-placeholder><td></td><td><textarea class="セル入力"></textarea></td></tr></tbody></table>');
+    await page.evaluate(async () => {
+        const grid = document.querySelector('table');
+        const values = ['A\tB', '引用"符', '前\n後', '改\r\n行', ''];
+        for (const value of values) {
+            const cell = document.createElement('textarea');
+            if (value.includes('\r')) cell.dataset.gridCr = value;
+            cell.className = 'セル入力';
+            cell.value = value;
+            grid.tBodies[0].rows[0].insertCell().append(cell);
+        }
+        const module = await import('/interaction.js');
+        window.pasted = [];
+        window.grid = module.編集グリッドを初期化(grid, true, {
+            async invokeMethodAsync(method, rows) { if (method === 'PasteGridRows') window.pasted.push(rows); }
+        });
+        window.transfer = (type, text) => {
+            const data = new DataTransfer();
+            if (type === 'paste') data.setData('text/plain', text);
+            const button = grid.querySelector('[data-grid-row-select]');
+            button.setAttribute('aria-pressed', 'true');
+            button.dispatchEvent(new ClipboardEvent(type, {bubbles:true,cancelable:true,clipboardData:data}));
+            return data.getData('text/plain');
+        };
+    });
+    return page;
+}
+
+test('行コピーと再貼付でタブ・引用符・改行・空文字を保持する', async () => {
+    const page = await clipboardGrid();
+    try {
+        const pasted = await page.evaluate(() => {
+            window.transfer('paste', window.transfer('copy'));
+            return window.pasted;
+        });
+        assert.deepEqual(pasted, [[['A\tB', '引用"符', '前\n後', '改\r\n行', '']]]);
+    } finally { await page.close(); }
+});
+
+test('行形式があれば改行を統一された後もセルごとの CR・LF・CRLF と空欄を復元する', async () => {
+    const page = await clipboardGrid();
+    try {
+        const result = await page.evaluate(() => {
+            const row = document.querySelector('tbody tr');
+            row.cells[1].innerHTML = '<textarea class="セル入力" data-grid-null></textarea>';
+            const value = '単独\r引用"符\n末尾\r\n';
+            const cell = row.cells[2].firstElementChild;
+            cell.dataset.gridCr = cell.value = value;
+            row.after(row.cloneNode(true));
+            const button = row.querySelector('button');
+            for (const newline of ['\r\n','\n']) {
+                const clipboardData = new DataTransfer();
+                button.dispatchEvent(new ClipboardEvent('copy',{bubbles:true,cancelable:true,clipboardData}));
+                const text = clipboardData.getData('text/plain');
+                clipboardData.setData('text/plain',text.replace(/\r\n?|\n/g,newline));
+                button.dispatchEvent(new ClipboardEvent('paste',{bubbles:true,cancelable:true,clipboardData}));
+            }
+            return window.pasted;
+        });
+        const row = [null,'単独\r引用"符\n末尾\r\n','前\n後','改\r\n行',''];
+        assert.deepEqual(result, [[row,row],[row,row]]);
+    } finally { await page.close(); }
+});
+
+test('途中の行に閉じ忘れや閉じ引用符の後の余分な文字があれば全体を拒否する', async () => {
+    const page = await clipboardGrid();
+    try {
+        const pasted = await page.evaluate(() => {
+            for (const text of ['1\t先頭\r\n2\t"途中\n3\t末尾', '1\t"値"余分']) window.transfer('paste', text);
+            window.transfer('paste', '1\t"正""常"\r\n2\t"複数\n行"\r\n');
+            return window.pasted;
+        });
+        assert.deepEqual(pasted, [null, null, [['1', '正"常'], ['2', '複数\n行']]]);
+    } finally { await page.close(); }
+});
+
+test('Esc は再描画前の連続編集でも CRLF と NULL と空文字を区別して戻す', async () => {
+    const page = await clipboardGrid();
+    try {
+        const edits = await page.evaluate(async () => {
+            const fields = document.querySelectorAll('tr:first-child .セル入力');
+            const events = [];
+            for (const field of [fields[3], fields[4], fields[4]]) {
+                field.addEventListener('gridrestore', record);
+                function record(event) { events.push(event.detail); }
+                field.focus();
+                for (const text of ['a','b']) {
+                    field.value = text;
+                    field.dispatchEvent(new Event('input', {bubbles:true}));
+                    field.removeAttribute('data-grid-cr');
+                    field.removeAttribute('data-grid-null');
+                    field.value = '';
+                    field.dispatchEvent(new Event('input', {bubbles:true}));
+                    field.dispatchEvent(new KeyboardEvent('keydown', {key:'Escape', bubbles:true, cancelable:true}));
+                }
+                field.blur();
+                field.removeEventListener('gridrestore', record);
+                await Promise.resolve();
+                if (field === fields[4]) field.setAttribute('data-grid-null', '');
+            }
+            return events;
+        });
+        assert.deepEqual(edits, ['改\r\n行','改\r\n行','','',null,null]);
+    } finally { await page.close(); }
+});
+
+test('描画応答を待たずに行コピーしても、入力後と Esc 直後の空欄と改行が一致する', async () => {
+    const page = await clipboardGrid();
+    try {
+        const pasted = await page.evaluate(() => {
+            const row = document.querySelector('tbody tr');
+            const button = row.querySelector('button');
+            const copy = () => {
+                const clipboardData = new DataTransfer();
+                button.setAttribute('aria-pressed','true');
+                button.dispatchEvent(new ClipboardEvent('copy',{bubbles:true,cancelable:true,clipboardData}));
+                button.dispatchEvent(new ClipboardEvent('paste',{bubbles:true,cancelable:true,clipboardData}));
+            };
+            for (const field of [row.cells[5].firstElementChild, row.cells[4].firstElementChild]) {
+                if (field.value === '') field.setAttribute('data-grid-null','');
+                field.focus();
+                const original = field.value;
+                for (const value of ['変更',original]) {
+                    field.value = value;
+                    field.dispatchEvent(new Event('input',{bubbles:true}));
+                }
+                copy();
+                field.removeAttribute('data-grid-null');
+                field.removeAttribute('data-grid-cr');
+                field.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true,cancelable:true}));
+                copy();
+            }
+            return window.pasted.map(rows=>rows[0].slice(-2));
+        });
+        assert.deepEqual(pasted, [['改\r\n行',''],['改\r\n行',null],['改\n行',null],['改\r\n行',null]]);
+    } finally { await page.close(); }
+});
+
+test('行形式だけが空文字と削除予定行を含む NULL を区別する', async () => {
+    const page = await clipboardGrid();
+    try {
+        const result = await page.evaluate(() => {
+            const row = document.querySelector('tbody tr');
+            row.cells[1].innerHTML = '<textarea class="セル入力" data-grid-null></textarea>';
+            row.cells[3].innerHTML = '<textarea class="セル入力"></textarea>';
+            row.cells[5].innerHTML = '<span class="削除セル" data-grid-null></span>';
+            const clipboardData = new DataTransfer();
+            const button = row.querySelector('button');
+            button.dispatchEvent(new ClipboardEvent('copy',{bubbles:true,cancelable:true,clipboardData}));
+            button.dispatchEvent(new ClipboardEvent('paste',{bubbles:true,cancelable:true,clipboardData}));
+            window.transfer('paste', clipboardData.getData('text/plain'));
+            return window.pasted;
+        });
+        assert.deepEqual(result, [
+            [[null,'引用"符','','改\r\n行',null]],
+            [['','引用"符','','改\r\n行','']]
+        ]);
+    } finally { await page.close(); }
+});
+
+test('空の表ではコピー元が一列一行でも引用符を復元し、通常の文字貼り付けは引き取らない', async () => {
+    const page = await clipboardGrid();
+    try {
+        const result = await page.evaluate(() => {
+            const row = document.querySelector('tbody tr');
+            while (row.cells.length > 2) row.deleteCell(-1);
+            const button = row.querySelector('button');
+            const target = document.querySelector('[data-grid-placeholder] textarea');
+            const paste = clipboardData => target.dispatchEvent(new ClipboardEvent('paste', {bubbles:true, cancelable:true, clipboardData}));
+            const plain = new DataTransfer();
+            plain.setData('text/plain','"文字"');
+            const native = paste(plain);
+            for (const value of ['引用"符','',null,'NULL']) {
+                const input = row.querySelector('textarea');
+                input.toggleAttribute('data-grid-null', value === null || value === 'NULL');
+                input.value = value ?? '';
+                button.setAttribute('aria-pressed','true');
+                const clipboardData = new DataTransfer();
+                button.dispatchEvent(new ClipboardEvent('copy',{bubbles:true,cancelable:true,clipboardData}));
+                paste(clipboardData);
+            }
+            return { native, pasted: window.pasted };
+        });
+        assert.deepEqual(result, { native:true, pasted:[[['引用"符']],[['']],[[null]],[['NULL']]] });
+    } finally { await page.close(); }
+});
+
+async function rowGrid() {
+    const page = await newPage();
+    await loadEditorPage(page);
+    await page.setContent('<style>div{margin:80px;height:200px;overflow:auto;width:400px}table{border-spacing:0;width:100%}td,th{height:28px}th{position:sticky;top:0;background:white}</style><div><table><thead><tr><th>#</th><th>値</th></tr></thead><tbody></tbody></table></div>');
+    await page.evaluate(async () => {
+        const table = document.querySelector('table');
+        table.tBodies[0].innerHTML = Array.from({length:30}, (_, i) =>
+            '<tr><td class="行操作列"><button data-grid-row-select aria-pressed="false">'+i+'</button></td><td><textarea class="セル入力" rows="1">'+i+'</textarea><input type="date" data-grid-accessory></td></tr>').join('');
+        window.engine = (await import('/interaction.js')).編集グリッドを初期化(table, true, {});
+    });
+    return page;
+}
+async function selectedRows(page) {
+    return page.locator('tbody tr[aria-selected=true] button').allTextContents();
+}
+async function pointAtRow(page, index) {
+    const box = await page.locator('tbody button').nth(index).boundingBox();
+    await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+}
+test('行のドラッグを縮めても Ctrl で追加する前の選択を残し、表示順にコピーする', async () => {
+    const page = await rowGrid();
+    try {
+        await page.locator('tbody button').first().click();
+        await page.keyboard.down('Control');
+        await pointAtRow(page, 2);
+        await page.mouse.down();
+        await pointAtRow(page, 4);
+        assert.deepEqual(await selectedRows(page), ['0','2','3','4']);
+        await pointAtRow(page, 1);
+        assert.deepEqual(await selectedRows(page), ['0','1','2']);
+        await pointAtRow(page, 3);
+        await page.mouse.up();
+        await page.keyboard.up('Control');
+        assert.deepEqual(await selectedRows(page), ['0','2','3']);
+        assert.equal(await page.evaluate(() => {
+            const clipboardData = new DataTransfer();
+            document.activeElement.dispatchEvent(new ClipboardEvent('copy',{bubbles:true,cancelable:true,clipboardData}));
+            return clipboardData.getData('text/plain');
+        }), '0\r\n2\r\n3');
+    } finally { await page.close(); }
+});
+
+test('日付の補助入力を操作しても行選択を変更しない', async () => {
+    const page = await rowGrid();
+    try {
+        await page.locator('tbody button').first().click();
+        const date = page.locator('[data-grid-accessory]').nth(1);
+        await date.click({position:{x:10,y:10}});
+        assert.deepEqual(await selectedRows(page), ['0']);
+        assert.equal(await date.evaluate(el => el === document.activeElement), true);
+    } finally { await page.close(); }
+});
+
+test('表の外までドラッグしても自動スクロール中の表示端まで選び、離すと止まる', async () => {
+    const page = await rowGrid();
+    try {
+        await pointAtRow(page, 1);
+        await page.mouse.down();
+        const box = await page.locator('div').boundingBox();
+        await page.mouse.move(box.x + 30, box.y + box.height + 40);
+        await page.waitForFunction(() => document.querySelector('div').scrollTop > 50);
+        await page.mouse.up();
+        const end = await page.locator('div').evaluate(async el => {
+            const before = el.scrollTop;
+            await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+            const rows = [...el.querySelectorAll('tbody tr')].filter(row => row.getBoundingClientRect().bottom <= el.getBoundingClientRect().bottom);
+            return {before, after:el.scrollTop, last:rows.at(-1).querySelector('button').textContent};
+        });
+        assert.equal(end.before, end.after);
+        assert.ok((await selectedRows(page)).includes(end.last));
+    } finally { await page.close(); }
+});
+
+test('ドラッグ途中で上の行が消えても新しい終点まで選択する', async () => {
+    const page = await rowGrid();
+    try {
+        await pointAtRow(page, 2);
+        await page.mouse.down();
+        await pointAtRow(page, 3);
+        assert.deepEqual(await selectedRows(page), ['2','3']);
+        await page.locator('tbody tr').first().evaluate(row => row.remove());
+        await pointAtRow(page, 3);
+        await page.mouse.up();
+        assert.deepEqual(await selectedRows(page), ['2','3','4']);
+    } finally { await page.close(); }
+});
+
+test('選択中の行見出しからも続けてドラッグできる', async () => {
+    const page = await rowGrid();
+    try {
+        await page.locator('tbody button').nth(1).click();
+        await pointAtRow(page, 1);
+        await page.mouse.down();
+        await pointAtRow(page, 3);
+        await page.mouse.up();
+        assert.deepEqual(await selectedRows(page), ['1','2','3']);
+    } finally { await page.close(); }
+});
+
+test('行見出しのキー操作で範囲を伸縮し、Ctrl で選択を保って移動できる', async () => {
+    const page = await rowGrid();
+    try {
+        await page.locator('tbody button').nth(1).click();
+        await page.keyboard.press('Shift+ArrowDown');
+        await page.keyboard.press('Shift+ArrowDown');
+        assert.deepEqual(await selectedRows(page), ['1','2','3']);
+        await page.keyboard.press('Shift+ArrowUp');
+        assert.deepEqual(await selectedRows(page), ['1','2']);
+        await page.keyboard.press('Control+ArrowDown');
+        await page.keyboard.press('Control+ArrowDown');
+        await page.keyboard.press('Control+Space');
+        assert.deepEqual(await selectedRows(page), ['1','2','4']);
     } finally { await page.close(); }
 });

@@ -12,12 +12,12 @@ internal sealed record OptimizationStageGraphView(string? Code,OptimizationStage
         return OptimizationTraceReader.FinalPlanKey(trace,queryPlan.Selection.Plans);
     }
 
-    internal static OptimizationStageGraphView Read(JsonElement trace,QueryOptimizationStage stage){
+    internal static OptimizationStageGraphView Read(JsonElement trace,QueryOptimizationStage stage,bool measured=false){
         var key=stage.ToString();
-        var code=trace.ValueKind==JsonValueKind.Object&&trace.TryGetProperty("Stages",out var bodies)
+        var code=trace.ValueKind==JsonValueKind.Object&&trace.TryGetProperty(measured?"MeasuredStages":"Stages",out var bodies)
             &&bodies.ValueKind==JsonValueKind.Object&&bodies.TryGetProperty(key,out var body)&&body.ValueKind==JsonValueKind.String
             ?body.GetString():null;
-        if(trace.ValueKind!=JsonValueKind.Object||!trace.TryGetProperty("StageGraphs",out var graphs)||graphs.ValueKind!=JsonValueKind.Object
+        if(measured||trace.ValueKind!=JsonValueKind.Object||!trace.TryGetProperty("StageGraphs",out var graphs)||graphs.ValueKind!=JsonValueKind.Object
             ||!graphs.TryGetProperty(key,out var graph)){
             return new(code,[],false);
         }

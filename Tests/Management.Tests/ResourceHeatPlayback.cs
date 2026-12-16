@@ -51,7 +51,55 @@ public sealed class ResourceHeatPlayback{
         while(await renderer.Dispatcher.InvokeAsync(()=>view!.Cursor<=0)){await Task.Delay(20,timeout.Token);}
         await renderer.Dispatcher.InvokeAsync(async()=>{await view!.SetParametersAsync(ParameterView.FromDictionary(new Dictionary<string,object?>{{"表示中か",false}}));await view.Stopped();Assert.False(view.Playing);Assert.True(view.Cursor>0);Assert.Equal(4,trace.Samples.Length);});
     }
+    [Theory][InlineData("Other")][InlineData("Memory")]
+    public async Task RecordingSwitchResetsPositionAndMissingLaneFilter(string nextKind){
+        using var provider=new ServiceCollection().AddLogging().AddSingleton<IJSRuntime,StaticRenderScripts>().BuildServiceProvider();
+        await using var renderer=new HtmlRenderer(provider,provider.GetRequiredService<ILoggerFactory>());
+        await renderer.Dispatcher.InvokeAsync(async()=>{
+            var first=Trace();var next=Trace();TestHeat? view=null;
+            var html=await renderer.RenderComponentAsync<TestHeat>(ParameterView.FromDictionary(new Dictionary<string,object?>{{"記録",first},{"Capture",(Action<TestHeat>)(value=>view=value)}}));
+            view!.Select("Memory",600);
+            await view.SetParametersAsync(ParameterView.FromDictionary(new Dictionary<string,object?>{{"検索","node"}}));
+            Assert.Equal(600,view.Cursor);
+            await view.SetParametersAsync(ParameterView.FromDictionary(new Dictionary<string,object?>{{"記録",next with{Lanes=[next.Lanes[0] with{Kind=nextKind}]}}}));
+            Assert.Contains("data-レーン=",System.Net.WebUtility.HtmlDecode(html.ToHtmlString()));
+            Assert.Equal(0,view.Cursor);
+        });
+    }
+    [Fact]public async Task RepeatedHeatSearchKeepsEveryRecordedSample(){
+        var measure=Environment.GetEnvironmentVariable("SEAMLESS_MEASURE_HEAT")=="1";
+        var source=Trace();
+        var trace=source with{Lanes=[source.Lanes[0] with{PercentBasis=new("Capacity",100,"Bytes","OS")}],
+            Samples=Enumerable.Range(0,100).Select(i=>new ResourceSample("memory",i*10,i*10+10,i,i)).ToArray()};
+        using var provider=new ServiceCollection().AddLogging().AddSingleton<IJSRuntime,StaticRenderScripts>().BuildServiceProvider();
+        await using var renderer=new HtmlRenderer(provider,provider.GetRequiredService<ILoggerFactory>());
+        await renderer.Dispatcher.InvokeAsync(async()=>{
+            TestHeat? view=null;
+            var html=await renderer.RenderComponentAsync<TestHeat>(ParameterView.FromDictionary(new Dictionary<string,object?>{{"記録",trace},{"Capture",(Action<TestHeat>)(value=>view=value)}}));
+            using var process=System.Diagnostics.Process.GetCurrentProcess();
+            for(var round=0;round<(measure?6:1);round++){
+                var cpu=process.TotalProcessorTime;
+                var pause=GC.GetTotalPauseDuration();
+                var g0=GC.CollectionCount(0);var g1=GC.CollectionCount(1);var g2=GC.CollectionCount(2);
+                var start=System.Diagnostics.Stopwatch.GetTimestamp();var bytes=GC.GetAllocatedBytesForCurrentThread();
+                for(var i=0;i<(measure?100:2);i++){
+                    await view!.SetParametersAsync(ParameterView.FromDictionary(new Dictionary<string,object?>{{"検索",i%2==0?"node":""}}));
+                }
+                bytes=GC.GetAllocatedBytesForCurrentThread()-bytes;
+                var elapsed=System.Diagnostics.Stopwatch.GetElapsedTime(start);
+                if(measure){
+                    process.Refresh();
+                    Console.WriteLine($"Heat {round} {bytes} {elapsed.TotalMilliseconds:F3} {(process.TotalProcessorTime-cpu).TotalMilliseconds:F3} {GC.CollectionCount(0)-g0}/{GC.CollectionCount(1)-g1}/{GC.CollectionCount(2)-g2} {(GC.GetTotalPauseDuration()-pause).TotalMilliseconds:F3} {process.PeakWorkingSet64}");
+                }
+            }
+            Assert.Equal(100,html.ToHtmlString().Split("data-帰属=").Length-1);
+        });
+    }
     public sealed class TestHeat:資源ヒートガント{
+        public void Select(string kind,int cursor){
+            typeof(資源ヒートガント).GetField("種類",BindingFlags.Instance|BindingFlags.NonPublic)!.SetValue(this,kind);
+            typeof(資源ヒートガント).GetField("時刻位置",BindingFlags.Instance|BindingFlags.NonPublic)!.SetValue(this,cursor);
+        }
         [Parameter]public Action<TestHeat> Capture{get;set;}=null!;
         protected override void OnInitialized()=>this.Capture(this);
         public int Cursor=>(int)typeof(資源ヒートガント).GetField("時刻位置",BindingFlags.Instance|BindingFlags.NonPublic)!.GetValue(this)!;

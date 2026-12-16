@@ -24,6 +24,7 @@ public sealed record TableRowChange(string Table,TableRowChangeKind Kind,JsonEle
     public long? RuntimeSchemaRevision{get;init;}
 }
 public sealed record TableRowBatch(string Database,long ExpectedVersion,Guid OperationId,TableRowChange[] Changes){
+    internal const int MaximumChanges=1000;
     public TableRowBatch Freeze(){
         if(this.Changes is null||this.Changes.Any(change=>change is null)){throw new ManagementException("InvalidRequest","行の変更内容を指定してください。");}
         return this with{Changes=this.Changes.Select(change=>change with{Key=change.Key?.Clone(),Values=change.Values?.Clone()}).ToArray()};

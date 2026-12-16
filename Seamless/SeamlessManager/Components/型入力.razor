@@ -2,17 +2,17 @@
 @inject IJSRuntime スクリプト
 <div @ref="根" class="型入力" data-候補表示="@表示中か.ToString().ToLowerInvariant()">
     <input @ref="入力" role="combobox" aria-label="@表示文言.取得(ラベル)" aria-autocomplete="list" aria-expanded="@表示中か.ToString().ToLowerInvariant()"
-           aria-controls="@一覧ID" aria-activedescendant="@選択ID" value="@値" @oninput="入力時Async" spellcheck="false" autocomplete="off"/>
+           aria-controls="@一覧ID" aria-activedescendant="@選択ID" @bind:get="値" @bind:set="入力時Async" @bind:event="oninput" spellcheck="false" autocomplete="off"/>
     <button type="button" class="型候補ボタン" tabindex="-1" aria-label="@表示文言.取得(候補の説明)" title="@表示文言.取得(候補の説明)" data-ui-sound="open" @onclick="開閉時"><操作アイコン 種類="下"/></button>
     @if(表示中か){
         <div @ref="一覧" id="@一覧ID" class="操作ポップ 型候補一覧" role="listbox" aria-label="@表示文言.取得(候補の説明)"
-             data-completion-value="@補完値" data-completion-caret="@補完位置">
+             data-completion-version="@一覧版" data-completion-value="@補完値" data-completion-caret="@補完位置">
             @for(var 位置=0;位置<候補一覧.Length;位置++){
-                var 番号=位置;
+                var 番号=位置;var 版=一覧版;
                 var 項目=候補一覧[番号];
                 var 詳細=項目.IsNamespace?表示文言.取得("名前空間"):候補詳細?.Invoke(項目.InsertText);
                 <補完候補行 名前="@項目.Label" アイコン="@(項目.IsNamespace?"フォルダー":"型")" 種類="@詳細" 行クラス="メニュー項目"
-                       選択中か="@(番号==選択位置)" フォーカス保持か="true" 選択時="()=>選択時Async(番号)"
+                       選択中か="@(番号==選択位置)" フォーカス保持か="true" 選択時="()=>選択時Async(番号,版)"
                        id="@(一覧ID+"-"+番号)" aria-label="@項目.Label" title="@詳細" data-ui-sound="select"
                        data-completion-dot="@(項目.IsNamespace?項目.InsertText:null)" data-completion-start="@項目.Start" data-completion-length="@項目.Length"/>
             }
@@ -37,22 +37,36 @@
     private DotNetObjectReference<型入力>? 参照;
     private readonly SemaphoreSlim 表示更新=new(1,1);
     private bool 破棄済みか;
-    private bool 表示中か;
+    private bool 表示中か,全候補表示か,前の指定候補のみか;
     private string 補完値="";
     private int 補完位置;
-    private long 入力世代;
+    private long 入力世代,候補世代,一覧版;
     private IEnumerable<string>? 前の候補;
     private CSharpTypeCompletion? カタログ;
     private TypeCompletionItem[] 候補一覧=[];
-    private sealed record 入力状態(int Caret,bool Focused);
+    private readonly record struct 入力状態(int Caret,bool Focused);
     private int 選択位置;
     protected override void OnParametersSet(){
-        if(ReferenceEquals(this.候補,this.前の候補)){return;}
+        if(ReferenceEquals(this.候補,this.前の候補)&&this.前の指定候補のみか==this.指定候補のみか){return;}
+        this.前の指定候補のみか=this.指定候補のみか;
         this.前の候補=this.候補;
         if(!this.指定候補のみか){this.カタログ=共有候補.GetValue(this.候補,static 候補=>new(候補));}
-        if(this.表示中か){this.候補を更新(false);}
+        if(this.表示中か){
+            var 選択=this.選択位置<this.候補一覧.Length?this.候補一覧[this.選択位置]:null;
+            this.候補を更新(this.全候補表示か,this.候補一覧);
+            var 位置=選択 is null?-1:Array.IndexOf(this.候補一覧,選択);
+            this.選択位置=位置>=0?位置:this.入力一致位置();
+        }
     }
-    private void 候補を更新(bool 全候補か){
+    private int 入力一致位置(){
+        for(var 番号=0;番号<this.候補一覧.Length;番号++){
+            var 項目=this.候補一覧[番号];
+            if(this.補完値.AsSpan(項目.Start,項目.Length).SequenceEqual(項目.InsertText)){return 番号;}
+        }
+        return 0;
+    }
+    private void 候補を更新(bool 全候補か,TypeCompletionItem[]? 前の一覧=null){
+        this.全候補表示か=全候補か;
         if(this.指定候補のみか){
             var 入力=this.補完値[..Math.Clamp(this.補完位置,0,this.補完値.Length)].Trim();
             this.候補一覧=this.候補.Where(名前=>全候補か||名前.StartsWith(入力,StringComparison.OrdinalIgnoreCase)||
@@ -62,7 +76,7 @@
             this.カタログ??=共有候補.GetValue(this.候補,static 候補=>new(候補));
             this.候補一覧=this.カタログ.Complete(this.補完値,this.補完位置,全候補か);
         }
-        this.選択位置=Math.Clamp(this.選択位置,0,Math.Max(0,this.候補一覧.Length-1));
+        if(前の一覧 is null||!前の一覧.AsSpan().SequenceEqual(this.候補一覧)){this.一覧版++;}
     }
     private string? 選択ID{
         get{
@@ -94,28 +108,31 @@
             this.表示更新.Release();
         }
     }
-    private async Task 入力時Async(ChangeEventArgs 引数){
-        var 入力値=引数.Value?.ToString()??"";
-        var 世代=++this.入力世代;
-        var 状態=new 入力状態(入力値.Length,true);
-        if(this.操作 is not null){状態=await this.操作.InvokeAsync<入力状態>("inputState");}
-        if(世代!=this.入力世代||this.破棄済みか){return;}
-        this.補完値=入力値;this.補完位置=状態.Caret;this.選択位置=0;this.表示中か=状態.Focused;this.候補を更新(false);
+    private async Task 入力時Async(string 入力値){
+        this.入力世代++;
+        var 世代=++this.候補世代;
+        // 保存・移動には入力値だけで十分。ブラウザーへの問い合わせは候補の表示にだけ使う。
         await this.値変更時.InvokeAsync(入力値);
+        if(世代!=this.候補世代||this.破棄済みか){return;}
+        var 状態=this.操作 is null?new 入力状態(入力値.Length,true):await this.操作.InvokeAsync<入力状態>("inputState");
+        if(世代!=this.候補世代||this.破棄済みか){return;}
+        this.表示中か=状態.Focused;
+        if(!this.表示中か){return;}
+        this.補完値=入力値;this.補完位置=状態.Caret;this.選択位置=0;this.候補を更新(false);
     }
     private void 全候補を開く(int 位置){
         this.表示中か=true;this.補完値=this.値;this.補完位置=位置;this.選択位置=0;this.候補を更新(true);
-        var 選択=Array.FindIndex(this.候補一覧,候補=>this.値.Substring(候補.Start,候補.Length)==候補.InsertText);
-        if(選択>=0){this.選択位置=選択;}
+        this.選択位置=this.入力一致位置();
     }
     private async Task 開閉時(){
+        var 世代=++this.候補世代;
         if(this.表示中か){this.表示中か=false;return;}
         var 位置=this.値.Length;if(this.操作 is not null){位置=await this.操作.InvokeAsync<int>("caret");}
-        this.全候補を開く(位置);
+        if(世代==this.候補世代&&!this.破棄済みか){this.全候補を開く(位置);}
     }
-    private async Task 選択時Async(int 位置){
+    private async Task 選択時Async(int 位置,long 版){
         var 一覧=this.候補一覧;
-        if(位置<0||位置>=一覧.Length){return;}
+        if(!this.表示中か||版!=this.一覧版||this.補完値!=this.値||位置<0||位置>=一覧.Length){return;}
         var 候補=一覧[位置];
         var 元=this.補完値;
         var 新値=元[..候補.Start]+候補.InsertText+元[(候補.Start+候補.Length)..];
@@ -128,19 +145,20 @@
             if(終了>型引数){選択開始=候補.Start+型引数+1;選択長=終了-型引数-1;}
         }
         var 世代=++this.入力世代;
+        var 表示世代=++this.候補世代;
         if(this.操作 is not null&&!await this.操作.InvokeAsync<bool>("replace",元,候補.Start,候補.Start+候補.Length,
-            候補.InsertText,選択開始,選択開始+選択長)){return;}
+            候補.InsertText,選択開始,選択開始+選択長,版)){return;}
         if(世代!=this.入力世代||this.破棄済みか){return;}
         this.補完値=新値;this.補完位置=新位置;this.値=新値;
-        this.表示中か=候補.IsNamespace;this.選択位置=0;
+        this.表示中か=表示世代==this.候補世代&&候補.IsNamespace;this.選択位置=0;
         if(this.表示中か){this.候補を更新(true);}
         await this.値変更時.InvokeAsync(新値);
         await this.InvokeAsync(this.StateHasChanged);
     }
-    [JSInvokable]public Task 閉じるAsync(){this.表示中か=false;return this.InvokeAsync(this.StateHasChanged);}
-    [JSInvokable]public Task キー入力Async(string キー,bool 全候補か,int 位置){
-        if(!this.表示中か||全候補か){this.全候補を開く(位置);}
-        else if(キー=="Enter"){return this.選択時Async(this.選択位置);}
+    [JSInvokable]public Task 閉じるAsync(){this.候補世代++;this.表示中か=false;return this.InvokeAsync(this.StateHasChanged);}
+    [JSInvokable]public Task キー入力Async(string キー,bool 全候補か,int 位置,long 版){
+        if(キー=="Enter"){return this.選択時Async(this.選択位置,版);}
+        if(!this.表示中か||全候補か){this.候補世代++;this.全候補を開く(位置);}
         else if(this.候補一覧.Length>0){
             var 差=1;if(キー=="ArrowUp"){差=-1;}
             this.選択位置=(this.選択位置+差+this.候補一覧.Length)%this.候補一覧.Length;

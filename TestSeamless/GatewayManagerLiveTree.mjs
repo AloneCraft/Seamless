@@ -48,7 +48,7 @@ try {
   if (value !== '7') throw new Error('Total: expected 7, received ' + JSON.stringify(value));
   await grid.getByText('Note', {exact:true}).waitFor({state:'visible'});
 } catch (error) {
-  console.error(await page.locator('main input.セル入力').evaluateAll(inputs => inputs.map(input=>[input.ariaLabel,input.value])));
+  console.error(await page.locator('main .セル入力').evaluateAll(inputs => inputs.map(input=>[input.ariaLabel,input.value])));
   console.error(await page.locator('main').allInnerTexts());
   throw error;
 } finally {

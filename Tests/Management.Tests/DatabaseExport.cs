@@ -182,11 +182,105 @@ public sealed class DatabaseExport{
         }
     }
 
+    [Theory]
+    [InlineData("System.TimeOnly","00:00:00.0000000","23:59:59.9999999")]
+    [InlineData("System.DateTimeOffset","2024-02-29T00:01:02.1234567-03:30","2024-03-01T00:31:02.1234567+09:00")]
+    [InlineData("Code","0","18446744073709551615")]
+    public async Task RestoreScriptPreservesColumnValues(string type,string first,string last){
+        var root=Path.Combine(Environment.GetEnvironmentVariable("SEAMLESS_MANAGEMENT_TEST_ROOT")!,"export-values-"+Guid.NewGuid().ToString("N"));
+        using var store=ManagementStore.Initialize(root,"admin","TestPassword-123");
+        using var service=new Service(store,null,startAuditWorker:false);
+        var owner=service.Authenticate(service.Login(new("admin","TestPassword-123")).Token);
+        var original=NativeWorkflow.Database();
+        var source=original.Source.Files.Single();
+        var text=source.Text.Replace("public partial int Value",$"public partial {type} Value",StringComparison.Ordinal);
+        if(type=="Code"){text=text.Replace("namespace Tables{","namespace Tables{public enum Code:ulong{Zero=0,Max=ulong.MaxValue}",StringComparison.Ordinal);}
+        var definition=original with{Source=original.Source with{Files=[source with{Text=text}]}};
+        NativeWorkflow.Publish(service,owner,definition);
+        var published=service.GetDefinition(owner,definition.Id);
+        object Input(string value)=>type=="Code"?ulong.Parse(value,System.Globalization.CultureInfo.InvariantCulture):value;
+        await service.CommitRowsAsync(owner,new(definition.Database,published.Version,Guid.NewGuid(),[
+            new("Rows",TableRowChangeKind.Insert,Values:ManagementJson.Element(new{Id=1,Value=Input(first)})),
+            new("Rows",TableRowChangeKind.Insert,Values:ManagementJson.Element(new{Id=2,Value=Input(last)}))]));
+        var transfers=new ExternalTransferService(null,null,new WindowsCredentialStore());
+        var request=new DatabaseExportRequest(definition.Database,definition.Id,published.Version,published.ArtifactHash,true,null,null);
+        var preview=await transfers.PreviewExportAsync(service,owner,request,default);
+        Assert.True(preview.CanExport,string.Join("\n",preview.Notices.Select(item=>item.Reason)));
+        var result=await transfers.ExportAsync(service,owner,request,preview.Token,false,default);
+        await using var file=Assert.IsType<FileStream>(result.Script);
+        using var reader=new StreamReader(file);
+        var sql=await reader.ReadToEndAsync();
+        Assert.Contains("INSERT INTO [dbo].[Rows]",sql);
+        if(type=="System.DateTimeOffset"){
+            // 生成行の時差は保存時に UTC にそろう。出力元と復元用 SQL の双方で同じ瞬間と桁数を確認する。
+            var stored=await service.ReadRowsAsync(owner,new(definition.Database,"Rows"));
+            Assert.Equal(2,stored.Rows.Length);
+            foreach(var row in stored.Rows){
+                var input=row.Key.GetProperty("id").GetInt32()==1?first:last;
+                var expected=DateTimeOffset.ParseExact(input,"O",System.Globalization.CultureInfo.InvariantCulture);
+                var actual=row.Values.GetProperty("value").GetDateTimeOffset();
+                Assert.Equal(expected.UtcTicks,actual.UtcTicks);
+                Assert.Equal(TimeSpan.Zero,actual.Offset);
+                Assert.Contains("'"+actual.ToString("O",System.Globalization.CultureInfo.InvariantCulture)+"'",sql);
+            }
+            return;
+        }
+        Assert.Contains(type=="Code"?"(1,0)":"'"+first+"'",sql);
+        Assert.Contains(type=="Code"?"(2,"+last+")":"'"+last+"'",sql);
+    }
+
+    [Fact]
+    public async Task ClosingExportDuringAuthenticationKeepsNewerDownload(){
+        using var downloads=new ManagerExportDownloads();
+        using var closed=new CancellationTokenSource();
+        using var old=new MemoryStream();
+        using var newer=new MemoryStream();
+        var ticket=Guid.Empty;
+        var sessions=System.Reflection.DispatchProxy.Create<IManagerBrowserSessions,ManagerReadState.ReadOperations>();
+        ((ManagerReadState.ReadOperations)(object)sessions).InvokeRead=(name,_)=>{
+            if(name==nameof(IManagerBrowserSessions.Authenticate)){
+                closed.Cancel();
+                ticket=downloads.Add("owner","new.sql",newer);
+                return new UserInfo("owner",[],false);
+            }
+            return "/";
+        };
+        var export=new ManagerExportDownloadSession(downloads,sessions,()=>Task.FromResult<string?>("owner"));
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(()=>export.RegisterAsync("old",old,closed.Token));
+        Assert.False(old.CanRead);
+        Assert.True(newer.CanRead);
+        Assert.Same(newer,downloads.Take(ticket,"owner")?.Stream);
+    }
+
+    [Fact]
+    public void ClosingDownloadsDisposesOnlyUnclaimedFiles(){
+        using var downloads=new ManagerExportDownloads();
+        using var issued=new MemoryStream();
+        using var first=new MemoryStream();
+        using var second=new MemoryStream();
+        var ticket=downloads.Add("owner","issued.sql",issued);
+        Assert.Same(issued,downloads.Take(ticket,"owner")?.Stream);
+        downloads.Add("owner","first.sql",first);
+        downloads.Add("other","second.sql",second);
+        downloads.Dispose();
+        Assert.True(issued.CanRead);
+        Assert.False(first.CanRead);
+        Assert.False(second.CanRead);
+    }
+
     [Fact]
     public void FileDownloadIsSingleUseAndBoundToTheOwnerSession(){
         using var downloads=new ManagerExportDownloads();
+        using var other=new MemoryStream();
+        var separate=downloads.Add("another-session","other.sql",other);
+        using var old=new MemoryStream();
+        var previous=downloads.Add("owner","old.sql",old);
         using var source=new MemoryStream([1,2,3]);
         var ticket=downloads.Add("owner","sample.sql",source);
+        Assert.False(old.CanRead);
+        Assert.Null(downloads.Take(previous,"owner"));
+        Assert.Same(other,downloads.Take(separate,"another-session")?.Stream);
+        Assert.True(other.CanRead);
         Assert.Null(downloads.Take(ticket,"another-session"));
         var item=Assert.IsType<(string Name,Stream Stream)>(downloads.Take(ticket,"owner"));
         Assert.Equal("sample.sql",item.Name);

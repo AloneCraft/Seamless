@@ -8,6 +8,7 @@ using Microsoft.Extensions.Logging;
 using Microsoft.JSInterop;
 using Seamless.Management;
 using Seamless.Management.Components;
+using Designer=Seamless.Management.DatabaseDesigner;
 
 namespace Management.Tests;
 
@@ -25,7 +26,8 @@ public sealed class ViewPlanSourcePresentation{
         var plan=new global::Seamless.Management.ExecutionPlanDocument(2,"Query","test",new('A',64),hash,[source,operation],JsonSerializer.SerializeToElement(new{})){
             GeneratedCode=code,Edges=[new("source","logical","SourceMapping")]
         };
-        var diagram=計画グラフ配置.三段階(plan,new([plan],"Query"),null,false);
+        var combined=new 統合実行計画([plan],"Query");
+        var diagram=計画グラフ配置.三段階(plan,combined,null,計画コード表示.生成コード(combined,false,true).検証済み);
         Assert.Equal(new[]{"Original","Selected","GeneratedControl"},diagram.Nodes.Select(node=>node.Layer));
         Assert.Contains(diagram.Edges,edge=>edge.From==diagram.Nodes[1].Id&&edge.To==diagram.Nodes[2].Id&&edge.Kind=="SourceMapping");
         Assert.Equal(3,計画グラフ配置.作成(diagram,計画表示層.すべて,true).領域.Count(region=>!region.記録なしか));
@@ -73,13 +75,13 @@ public sealed class ViewPlanSourcePresentation{
         };
         var combined=new 統合実行計画([plan],"Query");
         var before=Assert.Single(計画コード表示.元コード(plan,source));
-        var after=Assert.Single(計画コード表示.生成コード(combined,false));
+        var after=Assert.Single(計画コード表示.生成コード(combined,false).整形);
         Assert.Equal(2,before.開始行);
         Assert.Equal("OriginalCall()",before.本文.Substring(before.範囲[0].開始,before.範囲[0].長さ));
         Assert.Equal("ActualCall()",after.本文.Substring(after.範囲[0].開始,after.範囲[0].長さ));
         Assert.Equal("{\n    var value=ActualCall();\n    return value;\n}",after.本文);
-        Assert.Empty(計画コード表示.生成コード(combined,true));
-        Assert.Empty(計画コード表示.生成コード(new([plan with{GeneratedCode=generated with{BodyHash=new('F',64)}}],"Query"),false));
+        Assert.Empty(計画コード表示.生成コード(combined,true).整形);
+        Assert.Empty(計画コード表示.生成コード(new([plan with{GeneratedCode=generated with{BodyHash=new('F',64)}}],"Query"),false).整形);
 
         using var provider=new ServiceCollection().AddLogging().AddSingleton<IJSRuntime,Scripts>().BuildServiceProvider();
         await using var renderer=new HtmlRenderer(provider,provider.GetRequiredService<ILoggerFactory>());
@@ -92,7 +94,7 @@ public sealed class ViewPlanSourcePresentation{
             Assert.True(html.IndexOf("OriginalCall();",StringComparison.Ordinal)<html.IndexOf("data-ノード-id=\"original\"",StringComparison.Ordinal));
             Assert.True(html.IndexOf("ActualCall();",StringComparison.Ordinal)<html.IndexOf("data-ノード-id=\"selected\"",StringComparison.Ordinal));
             Assert.Contains("aria-label=\"最適化前C#をコピー\"",html);
-            Assert.Contains("aria-label=\"最適化後をコピー\"",html);
+            Assert.Contains("aria-label=\"最終コードをコピー\"",html);
             await comparison!.コード位置選択Async("selected",after.範囲[0].開始);
             html=WebUtility.HtmlDecode(rendered.ToHtmlString());
             Assert.Contains("対応範囲 2件",html);
@@ -107,12 +109,40 @@ public sealed class ViewPlanSourcePresentation{
     }
 
     [Fact]
-    public async Task RelationalPlanDisplaysTranslatedCSharpWithoutFLinqMetadata(){
+    public void FinalDisplayFollowsOnlyBoundGeneratedDeclarations(){
+        var root=Plan("Root","root","ReadView();",[new("view","View","View()")]);
+        var view=Plan("View()","view","ReadNested();",[new("nested","Nested","Nested()")]) with{StandaloneView=true};
+        var nested=Plan("Nested()","nested","return ReadTable();",[]) with{StandaloneView=true};
+        var unrelated=Plan("Nested(int)","unrelated","return DifferentOverload();",[]) with{StandaloneView=true};
+        var selection=new QueryPlanSelection("Root",[],[root]){UnexpandedSourcePlan=root};
+
+        var result=Designer.ExpandFinalQueryDisplay(selection,[root],[view,nested,unrelated]);
+        var text=result.UnexpandedSourcePlan!.Nodes[0].Properties[Designer.DisplayFinalBody];
+        Assert.Contains("ReadView();",text);
+        Assert.Contains("ReadNested();",text);
+        Assert.Contains("return ReadTable();",text);
+        Assert.DoesNotContain("DifferentOverload",text);
+        Assert.Equal("ReadView();",root.GeneratedCode!.BodyText);
+        Assert.False(root.Nodes[0].Properties.ContainsKey(Designer.DisplayFinalBody));
+
+        static global::Seamless.Management.ExecutionPlanDocument Plan(string method,string id,string body,GeneratedSourceCall[] calls)=>
+            new(2,method,"test","","",[new("root","SourceOperator",method,[],null,null,0,0,new())],JsonSerializer.SerializeToElement(new{})){
+                GeneratedCode=new("Unknown",method,null,body,[],[],[],[]){Expansion=new(id,[body],calls,true)}
+            };
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task RelationalPlanShowsExpandedFinalCodeWhenAvailable(bool hasExpansion){
         const string rel="Products = Items";
         var source=new SourceSnapshot("1",[new("Products.rel",rel)],[]);
         var input=new ExecutionPlanNode("rel:0","SourceInput","Items",[],null,"Products.rel",11,5,new(){
             [global::Seamless.Management.DatabaseDesigner.RelationalCSharpProperty]="extension(global::Sample.Db.IReader q){\n    public int Products=>q.Items.Count;\n}\n"
         }){Layer="Original"};
+        if(hasExpansion){
+            input.Properties[global::Seamless.Management.DatabaseDesigner.DisplayFinalBody]="public int Products => q.ExpandedItems.Count;";
+        }
         var plan=new global::Seamless.Management.ExecutionPlanDocument(2,"Products","test",source.Hash(),new('B',64),[input],JsonSerializer.SerializeToElement(new{}));
         using var provider=new ServiceCollection().AddLogging().AddSingleton<IJSRuntime,Scripts>().BuildServiceProvider();
         await using var renderer=new HtmlRenderer(provider,provider.GetRequiredService<ILoggerFactory>());
@@ -122,9 +152,14 @@ public sealed class ViewPlanSourcePresentation{
             }));
             var html=WebUtility.HtmlDecode(component.ToHtmlString());
             Assert.Contains("元の rel",html,StringComparison.Ordinal);
-            Assert.Contains("RELから生成したC#",html,StringComparison.Ordinal);
-            Assert.Contains("最適化後をコピー",html,StringComparison.Ordinal);
-            Assert.DoesNotContain("この計画には最終生成C#構造の記録がありません。",html,StringComparison.Ordinal);
+            Assert.Contains("data-plan-code ",html,StringComparison.Ordinal);
+            Assert.Contains("aria-readonly=\"true\"",html,StringComparison.Ordinal);
+            Assert.DoesNotContain("contenteditable=",html,StringComparison.Ordinal);
+            Assert.DoesNotContain("RELから生成したC#",html,StringComparison.Ordinal);
+            Assert.Contains("生成原文を見る",html,StringComparison.Ordinal);
+            var right=html[html.IndexOf("data-plan-code-side=\"selected\"",StringComparison.Ordinal)..];
+            Assert.Equal(hasExpansion,right.Contains("ExpandedItems",StringComparison.Ordinal));
+            Assert.Equal(!hasExpansion,right.Contains("この段階のコードの記録がありません。",StringComparison.Ordinal));
         });
     }
 

@@ -28,24 +28,13 @@ public sealed class ContextualInteractionTests{
         Assert.False(commands.実行中か);
     }
 
-    [Theory]
-    [InlineData("a","c",false,"b,c,a")]
-    [InlineData("c","a",true,"c,a,b")]
-    [InlineData("a","b",true,"a,b,c")]
-    [InlineData("c","b",false,"a,b,c")]
-    public void DropUsesStableIdsAndTheRequestedSide(string source,string target,bool before,string expected){
-        var tabs=new 文書タブ順序(["a","b","c"]);
-        tabs.ドラッグ開始(source);tabs.移動先を設定(target,before);tabs.ドロップ();
-        Assert.Equal(expected,string.Join(",",tabs.順序));
-        Assert.Null(tabs.移動元ID);
-    }
-
-    [Fact]public void CancellationAndATargetRemovedDuringDraggingPreserveTheRemainingOrder(){
-        var tabs=new 文書タブ順序(["a","b","c"]);
-        tabs.ドラッグ開始("a");tabs.移動先を設定("c",false);tabs.取消();
-        Assert.Equal(["a","b","c"],tabs.順序);
-        tabs.ドラッグ開始("a");tabs.移動先を設定("c",false);tabs.削除("c");
-        Assert.False(tabs.ドロップ());Assert.Equal(["a","b"],tabs.順序);
-        Assert.False(tabs.追加("a"));Assert.True(tabs.追加("d"));
+    [Fact]public void ReopeningADocumentPreservesUniqueOrderUntilItIsClosed(){
+        var documents=new 文書タブ順序(["a","b","c"]);
+        Assert.False(documents.追加("a"));
+        Assert.Equal(["a","b","c"],documents.順序);
+        Assert.True(documents.削除("b"));
+        Assert.False(documents.削除("b"));
+        Assert.True(documents.追加("b"));
+        Assert.Equal(["a","c","b"],documents.順序);
     }
 }

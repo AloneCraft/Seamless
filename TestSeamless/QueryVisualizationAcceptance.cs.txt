@@ -56,12 +56,14 @@ Expect(queryPlan.Selection.Plans.Length>0,"Public query plan exists");
 Expect(queryPlan.Selection.Plans.SelectMany(plan=>plan.Nodes).Any(node=>node.Layer=="OriginalExpression"&&node.Label=="Multiply"),"Public query Multiply expression");
 Expect(queryPlan.Selection.Plans.SelectMany(plan=>plan.Nodes).Any(node=>node.Layer=="OriginalExpression"&&node.Label=="Equal"),"Public query Equal expression");
 cases.Add(new{ObjectId=query.Id,Expected=11,Actual=scalar,Plan=queryPlan});
+var profile=await operations.GetDefinitionAsync(ProfileQuery().Id);
+var profilePlan=await operations.QueryPlansAsync(new(profile.Definition.Id,profile.Definition.Id,profile.Version){IncludeGeneratedCode=true});
 var generator=Assembly.Load("Seamless.FLinq.Generator");
 await Write("proof.json",new{
     Pid=Environment.ProcessId,DbThread=host.Embedded.ExecutionThreadId,Os=System.Runtime.InteropServices.RuntimeInformation.OSDescription,
     SourceHash=published.Definition.Source.Hash(),QuerySourceHash=publishedQuery.Definition.Source.Hash(),
     Generator=Identity(generator),Server=Identity(typeof(ManagementApplicationHost).Assembly),Management=Identity(typeof(Definition).Assembly),UI=Identity(typeof(Seamless.Management.Components.管理ワークスペース).Assembly),
-    PublishedVersion=published.Version,QueryVersion=publishedQuery.Version,Cases=cases,
+    PublishedVersion=published.Version,QueryVersion=publishedQuery.Version,Cases=cases,ProfilePlan=profilePlan,
     Scopes=new[]{"","dbo0","dbo1"},ExpectedPhysicalImeVerified=false
 });
 await Write("database-definition.json",published.Definition);
@@ -103,8 +105,16 @@ async Task Publish(Definition item){
     Expect(applied.State==OperationState.Succeeded,"Apply "+item.Id+" "+applied.Error);
 }
 async Task<ObjectExecutionResult> Execute(string id,JsonElement[] arguments){
-    var plan=await operations.QueryPlansAsync(new(definition.Id,id,published.Version));
-    Expect(plan.Selection.Plans.Length==1,"Exactly one bound plan "+id+" "+plan.Selection.UnavailableReason);
+    var plan=await operations.QueryPlansAsync(new(definition.Id,id,published.Version){
+        IncludeGeneratedCode=id is "ItemList" or "dbo0.Amount" or "dbo1.OrderTotals"
+    });
+    // ビュー本体の計画と、呼び出したヘルパーの計画を区別する。
+    var selection=plan.Selection;
+    var helper="PlanAcceptance.PlanHelpers."+id.Split('.').Last()+"(";
+    var calls=selection.Plans.Where(item=>!item.StandaloneView).ToArray();
+    var bindings=string.Join(" | ",selection.Plans.Select(item=>item.MethodKey+" standalone="+item.StandaloneView));
+    Expect(selection.ObjectId==id&&calls.Length==1&&calls[0].MethodKey.StartsWith(helper,StringComparison.Ordinal)
+        &&selection.Plans.Count(item=>item.StandaloneView&&item.MethodKey==selection.Methods.FirstOrDefault())==1&&selection.Plans.Length==2,"Exactly one bound helper "+id+" "+bindings+" "+selection.UnavailableReason);
     Expect(plan.Selection.Plans.All(item=>item.SchemaVersion==2),"Plan schema2 "+id);
     var result=await operations.ExecuteObjectAsync(new(definition.Database,id,arguments,ExpectedVersion:published.Version){MeasurementMode=ObjectExecutionMeasurementMode.Summary});
     Expect(result.Statistics is not null,"Measured object summary "+id);
@@ -126,16 +136,16 @@ static TableRowChange[] Seed(){
 static Definition Database(){
     var definition=Designer.AddSchema(Designer.AddSchema(Designer.Empty("visual-db","VisualPlanDemo"),"dbo0"),"dbo1");
     definition=definition with{Source=definition.Source with{Files=[..definition.Source.Files,new("PlanHelpers.cs",Helpers())]}};
+    const string project="global::Seamless.Database.SqlServer.Functions.SqlProjection.ProjectRows";
     foreach(var schema in new[]{"","dbo0","dbo1"}){
-        var prefix="container.";if(schema.Length>0){prefix+=schema+".";}
         definition=Designer.Apply(definition,new("Items",schema,[new("Id","int",true),new("Title","string?",false),new("UnitPrice","decimal?",false)],[]));
         definition=Designer.Apply(definition,new("Orders",schema,[new("Id","int",true),new("ItemId","int",false),new("Quantity","int",false)],[]));
-        var items=prefix+"Items.Select(row=>new global::PlanAcceptance.ItemInput(row.Id,row.Title,row.UnitPrice)).ToArray()";
-        var orders=prefix+"Orders.Select(row=>new global::PlanAcceptance.OrderInput(row.Id,row.ItemId,row.Quantity)).ToArray()";
-        definition=Designer.ApplyQuery(definition,new("ItemList",schema,DatabaseQueryKind.View,[new("Id","int",false),new("Title","string?",false),new("UnitPrice","decimal?",false)],[],"","return global::PlanAcceptance.PlanHelpers.ItemList("+items+").Select(row=>new ItemList(row.Id,row.Title,row.UnitPrice));"));
-        definition=Designer.ApplyQuery(definition,new("OrderTotals",schema,DatabaseQueryKind.View,[new("Id","int",false),new("Amount","decimal",false)],[],"","return global::PlanAcceptance.PlanHelpers.OrderTotals("+items+","+orders+").Select(row=>new OrderTotals(row.Id,row.Amount));"));
+        var items="q.Items.AsEnumerable().OrderBy(row=>row.Id).Select(row=>new global::PlanAcceptance.ItemInput(row.Id,row.Title,row.UnitPrice)).ToArray()";
+        var orders="q.Orders.AsEnumerable().OrderBy(row=>row.Id).Select(row=>new global::PlanAcceptance.OrderInput(row.Id,row.ItemId,row.Quantity)).ToArray()";
+        definition=Designer.ApplyQuery(definition,new("ItemList",schema,DatabaseQueryKind.View,[new("Id","int",false),new("Title","string?",false),new("UnitPrice","decimal?",false)],[],"","return "+project+"(global::PlanAcceptance.PlanHelpers.ItemList("+items+"),row=>new ItemList(row.Id,row.Title,row.UnitPrice));"));
+        definition=Designer.ApplyQuery(definition,new("OrderTotals",schema,DatabaseQueryKind.View,[new("Id","int",false),new("Amount","decimal",false)],[],"","return "+project+"(global::PlanAcceptance.PlanHelpers.OrderTotals("+items+","+orders+"),row=>new OrderTotals(row.Id,row.Amount));"));
         definition=Designer.ApplyQuery(definition,new("Amount",schema,DatabaseQueryKind.ScalarFunction,[],[new("orderId","int")],"decimal","return global::PlanAcceptance.PlanHelpers.Amount("+items+","+orders+",orderId);"));
-        definition=Designer.ApplyQuery(definition,new("Find",schema,DatabaseQueryKind.TableFunction,[new("Id","int",false),new("UnitPrice","decimal?",false)],[new("minPrice","decimal")],"IEnumerable<FindResult>","return global::PlanAcceptance.PlanHelpers.Find("+items+",minPrice).Select(row=>new FindResult(row.Id,row.UnitPrice));"));
+        definition=Designer.ApplyQuery(definition,new("Find",schema,DatabaseQueryKind.TableFunction,[new("Id","int",false),new("UnitPrice","decimal?",false)],[new("minPrice","decimal")],"ISet<FindResult>","return "+project+"(global::PlanAcceptance.PlanHelpers.Find("+items+",minPrice),row=>new FindResult(row.Id,row.UnitPrice));"));
     }
     return definition;
 }

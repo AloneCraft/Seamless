@@ -278,6 +278,42 @@ public sealed class NativeRowEditingTests{
             Assert.Equal(savedDraft.BaseVersion,draft.BaseVersion);
             Assert.Equal(savedDraft.Definition.Source.Hash(),draft.Definition.Source.Hash());
         }
+
+        var reusedRoot=Root();
+        using(var store=ManagementStore.Initialize(reusedRoot,"admin","TestPassword-123"))
+        using(var service=new Seamless.Management.Server.ManagementService(store,null,startAuditWorker:false)){
+            var user=Admin(service);
+            var old=NativeWorkflow.Database() with{Id="old"};
+            NativeWorkflow.Publish(service,user,old);
+            await service.CommitRowsAsync(user,new("Native",1,Guid.NewGuid(),[Insert("Rows",new{Id=2,Value=20})]));
+            service.RenameDatabase(user,new("db:old","Native","Renamed",Guid.NewGuid()));
+            NativeWorkflow.Publish(service,user,old with{Source=old.Source with{Revision="2"}},1,1);
+        }
+        using(var store=new ManagementStore(reusedRoot))
+        using(var runtime=new NativeRuntime(store,startAuditWorker:false)){
+            using var trustedKey=System.Security.Cryptography.ECDsa.Create();
+            trustedKey.ImportSubjectPublicKeyInfo(recoveryKey,out _);
+            var entry=Path.Combine(reusedRoot,"generations","Native");
+            var unknown=Path.Combine(entry,"unowned.txt");
+            var conflict=Assert.Throws<ManagementException>(()=>runtime.RestoreOnlineBackup(
+                operation.Destination,trustedKey,"admin",CancellationToken.None,databaseOpened:()=>File.WriteAllText(unknown,"keep")));
+            Assert.Equal("Conflict",conflict.Code);
+            Assert.True(File.Exists(unknown),conflict.Message);
+            Assert.Equal("keep",File.ReadAllText(unknown));
+            Assert.Empty(Directory.EnumerateDirectories(entry,".pending-*"));
+            Assert.Null(store.FindDatabase("Native"));
+            File.Delete(unknown);
+            var restored=runtime.RestoreOnlineBackup(operation.Destination,trustedKey,"admin",CancellationToken.None);
+            Assert.Equal(definition.Id,restored.Definition.Id);
+        }
+        using(var store=new ManagementStore(reusedRoot))
+        using(var service=new Seamless.Management.Server.ManagementService(store,null,startAuditWorker:false)){
+            var user=Admin(service);
+            var previous=await service.ReadRowsAsync(user,new("Renamed","Rows"));
+            var current=await service.ReadRowsAsync(user,new("Native","Rows"));
+            Assert.Equal(20,Assert.Single(previous.Rows).Values.GetProperty("value").GetInt32());
+            Assert.Equal(10,Assert.Single(current.Rows).Values.GetProperty("value").GetInt32());
+        }
     }
 
     [Fact]
@@ -562,6 +598,15 @@ public sealed class NativeRowEditingTests{
         // 取引で書く表と一緒には保存できない(取り消せる書き込みと取り消せない書き込みを混ぜない)。
         Assert.Equal("InvalidRequest",(await Assert.ThrowsAsync<ManagementException>(()=>service.CommitRowsAsync(user,new("Native",1,Guid.NewGuid(),[Insert("Logs",new{Key=500,Amount=5L}),Insert("Rows",new{Id=500,Value=1})])))).Code);
         Assert.Empty((await service.ReadRowsAsync(user,new("Native","Logs",Key:ManagementJson.Element(500)))).Rows);
+        // どちらも取引を通さない表でも、複数表を一括で取り消すことはできない。
+        var direct=Insert("Logs",new{Key=500,Amount=5L});
+        var tag=Insert("Tags","batch");
+        foreach(var pair in new[]{new[]{direct,tag},new[]{tag,direct}}){
+            var invalid=await Assert.ThrowsAsync<ManagementException>(()=>service.CommitRowsAsync(user,new("Native",1,Guid.NewGuid(),pair)));
+            Assert.Equal("InvalidRequest",invalid.Code);
+        }
+        Assert.Empty((await service.ReadRowsAsync(user,new("Native","Logs",Key:ManagementJson.Element(500)))).Rows);
+        Assert.Empty((await service.ReadRowsAsync(user,new("Native","Tags"))).Rows);
         // キー無しの表は行そのものがキー。
         await service.CommitRowsAsync(user,new("Native",1,Guid.NewGuid(),[Insert("Tags",(object)"a"),Insert("Tags",(object)"b")]));
         var tags=await service.ReadRowsAsync(user,new("Native","Tags"));Assert.True(tags.ValueComparisonOnly);Assert.Equal(new[]{"a","b"},tags.Rows.Select(row=>row.Key.GetString()).Order());

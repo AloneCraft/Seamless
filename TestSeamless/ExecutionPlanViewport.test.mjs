@@ -1,7 +1,8 @@
+import { assets } from './ManagerEditorAssets.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
-const source = await readFile(new URL('../Seamless.Management.Components/wwwroot/execution-plan.js', import.meta.url), 'utf8');
+const source = await readFile(new URL('execution-plan.js', assets), 'utf8');
 const { 計画グラフを初期化 } = await import(`data:text/javascript;base64,${Buffer.from(source).toString('base64')}`);
 
 function fixture() {
@@ -21,7 +22,7 @@ function fixture() {
     const viewport = new EventTarget();
     Object.assign(viewport, {
         scrollLeft: 0, scrollTop: 0, clientLeft: 0, clientTop: 0, clientWidth: 800, clientHeight: 600,
-        classList: { add() {}, remove() {} }, closest: () => null, matches: () => false,
+        classList: { add() {}, remove() {} }, closest: () => null, matches: selector => selector === ":focus-within",
         hasPointerCapture: () => false, focus() {}, getBoundingClientRect: () => ({ left: 0, top: 0 }),
         querySelectorAll: () => []
     });

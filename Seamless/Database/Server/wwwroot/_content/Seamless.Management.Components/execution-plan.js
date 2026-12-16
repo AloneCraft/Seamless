@@ -1,3 +1,13 @@
+// 画面を離れた場合と破棄時はキャンセルとして扱い、移動や接続を確定しない。
+export function グラフ移動の中断を監視(画面, 中断, 設定) {
+    画面.addEventListener('lostpointercapture', 引数 => {
+        if (引数.target === 画面) 中断(引数.pointerId);
+    }, 設定);
+    const 全中断 = () => 中断();
+    画面.ownerDocument?.defaultView.addEventListener('blur', 全中断, 設定);
+    設定.signal.addEventListener('abort', 全中断, { once: true });
+}
+
 export function 計画グラフを初期化(画面, 参照, 世代) {
     const 取消 = new AbortController();
     const 監視条件 = { signal: 取消.signal };
@@ -7,8 +17,9 @@ export function 計画グラフを初期化(画面, 参照, 世代) {
     const 現在倍率 = () => (図?.getScreenCTM()?.a || 1) * 100;
     const フォーカスを反映 = () => {
         if (!フォーカスID) return;
-        const ノード = Array.from(画面.querySelectorAll('button[data-ノード-id]')).find(要素 => 要素.getAttribute('data-ノード-id') === フォーカスID);
-        if (ノード) { ノード.focus({ preventScroll: true }); フォーカスID = null; }
+        if (!画面.matches(':focus')) { フォーカスID = null; return; }
+        const ノード = 画面.querySelector('[data-ノード-id="' + CSS.escape(フォーカスID) + '"]');
+        if (ノード) { フォーカスID = null; ノード.focus({ preventScroll: true }); }
     };
     const 範囲を送信 = async () => {
         if (破棄済みか || 送信中か || !最新範囲) return;
@@ -48,7 +59,7 @@ export function 計画グラフを初期化(画面, 参照, 世代) {
         if (画面.hasPointerCapture(引数.pointerId)) 画面.releasePointerCapture(引数.pointerId);
     };
     画面.addEventListener('pointerdown', 引数 => {
-        if (引数.pointerType === 'touch' || 引数.button !== 0 || 引数.target.closest('button,input,select,label,a,[data-ノード-id]')) return;
+        if (移動 || 引数.pointerType === 'touch' || 引数.button !== 0 || 引数.target.closest('button,input,select,label,a,[data-ノード-id]')) return;
         移動 = { ポインターID: 引数.pointerId, 開始X: 引数.clientX, 開始Y: 引数.clientY, 左: 画面.scrollLeft, 上: 画面.scrollTop };
         画面.setPointerCapture(引数.pointerId);
         画面.classList.add('計画移動中');
@@ -61,7 +72,10 @@ export function 計画グラフを初期化(画面, 参照, 世代) {
     }, 監視条件);
     画面.addEventListener('pointerup', 移動終了時, 監視条件);
     画面.addEventListener('pointercancel', 移動終了時, 監視条件);
-    画面.addEventListener('lostpointercapture', 移動終了時, 監視条件);
+    グラフ移動の中断を監視(画面, (pointerId = 移動?.ポインターID) => 移動終了時({ pointerId }), 監視条件);
+    画面.addEventListener('focusout', 引数 => {
+        if (!画面.contains(引数.relatedTarget)) { フォーカスID = null; 最新方向 = null; }
+    }, 監視条件);
     画面.addEventListener('scroll', 範囲を予約, { ...監視条件, passive: true });
     const 方向を送信 = async () => {
         if (破棄済みか || 移動中か || 最新方向 === null) return;
@@ -92,12 +106,15 @@ export function 計画グラフを初期化(画面, 参照, 世代) {
         設定を更新(新世代) { 世代 = 新世代; 送信済み範囲 = ''; 最新範囲 = null; 最新方向 = null; フォーカスID = null; 範囲を予約(); },
         ノードを表示(ID, X, Y, 幅, 高さ, フォーカス = true) {
             if (破棄済みか || ![X, Y, 幅, 高さ].every(Number.isFinite)) return;
+            フォーカスID = null;
+            // フォーカスを伴う矢印操作の応答より先に検索欄等へ移動した場合は追いかけない。
+            if (フォーカス && !画面.matches(':focus-within')) return;
             const 変換 = 図?.getScreenCTM();
             if (!変換) return;
             const 中心 = new DOMPoint(X + 幅 / 2, Y + 高さ / 2).matrixTransform(変換);
             const 枠 = 画面.getBoundingClientRect();
-            画面.scrollLeft += 中心.x - 枠.left - 画面.clientWidth / 2;
-            画面.scrollTop += 中心.y - 枠.top - 画面.clientHeight / 2;
+            画面.scrollLeft += 中心.x - 枠.left - 画面.clientLeft - 画面.clientWidth / 2;
+            画面.scrollTop += 中心.y - 枠.top - 画面.clientTop - 画面.clientHeight / 2;
             if (フォーカス) {
                 フォーカスID = ID; 画面.focus({ preventScroll: true });
                 フォーカスを反映();
@@ -109,8 +126,6 @@ export function 計画グラフを初期化(画面, 参照, 世代) {
             破棄済みか = true; 取消.abort();
             if (フレーム) cancelAnimationFrame(フレーム);
             サイズ監視.disconnect(); 描画監視.disconnect(); 最新範囲 = null; 最新方向 = null;
-            if (移動 && 画面.hasPointerCapture(移動.ポインターID)) 画面.releasePointerCapture(移動.ポインターID);
-            移動 = null; 画面.classList.remove('計画移動中');
         }
     };
 }

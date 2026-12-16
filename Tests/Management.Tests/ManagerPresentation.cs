@@ -12,6 +12,60 @@ using Seamless.Management.Server;
 namespace Management.Tests;
 
 public sealed class ManagerPresentation{
+    [Fact]
+    public void SamplingIsExclusiveAndLimitedToOneRecordedComparison(){
+        const Seamless.Management.QueryOptimizationStage stage=Seamless.Management.QueryOptimizationStage.Final;
+        var settings=new 段階計測設定();
+        var where=new Seamless.Management.QueryStageWhereSampleRequest(stage,new('a',64),1,"filter",global::Seamless.Execution.QueryProfileWherePort.Passed);
+        var join=new Seamless.Management.QueryStageJoinSampleRequest(stage,new('b',64),1,"join",global::Seamless.Linq.JoinStageMeasurement.PortKind.Left);
+        var select=new Seamless.Management.QueryStageOperatorSampleRequest(stage,new('c',64),1,"select",true);
+        settings.指定(where);
+        settings.指定(join);
+        settings.出力を採取するか=true;
+        Assert.True(settings.計測ありか);
+        Assert.False(settings.比較を開始(null,true).記録するか);
+        var first=settings.比較を開始([stage],true);
+        Assert.True(first.出力を採取するか);
+        Assert.Null(first.絞り込み);
+        Assert.Same(join,first.結合);
+        var second=settings.比較を開始([stage],true);
+        Assert.True(second.記録するか);
+        Assert.False(second.出力を採取するか);
+        Assert.Null(second.結合);
+        settings.指定(select);
+        Assert.Null(settings.比較を開始([stage],false).演算);
+        settings.指定(select);
+        Assert.Null(settings.比較を開始([Seamless.Management.QueryOptimizationStage.Original],true).演算);
+        settings.指定(where);
+        settings.出力を採取するか=true;
+        settings.記録するか=false;
+        settings.記録するか=true;
+        Assert.Equal(second,settings.比較を開始([stage],true));
+        settings.指定(select);
+        settings.計測ありか=false;
+        Assert.False(settings.記録するか);
+        Assert.Null(settings.採取先);
+    }
+    [Theory]
+    [InlineData("C#")]
+    [InlineData("REL")]
+    [InlineData("SQL")]
+    public async Task QueryCommandsPrecedeTheEditorAndShareOneRunTarget(string language){
+        using var provider=PublishedMetadataDocuments.RenderServices(new ResultsGridOperations.GridOperations());
+        await using var renderer=new HtmlRenderer(provider,provider.GetRequiredService<ILoggerFactory>());
+        await renderer.Dispatcher.InvokeAsync(async()=>{
+            var parameters=new Dictionary<string,object?>{{"DB名","Sample"},{"公開版",1L}};
+            if(language=="SQL") parameters.Add("DBID","db");
+            else parameters.Add("RELか",language=="REL");
+            var component=await renderer.RenderComponentAsync(language=="SQL"?typeof(SQLクエリ):typeof(CSharpクエリ),ParameterView.FromDictionary(parameters));
+            var html=WebUtility.HtmlDecode(component.ToHtmlString());
+            var run=html.IndexOf("data-query-run ",StringComparison.Ordinal);
+            var copy=html.IndexOf("data-コードコピー=",StringComparison.Ordinal);
+            Assert.True(copy>=0&&copy<run&&run<html.IndexOf("<textarea",StringComparison.Ordinal));
+            Assert.Equal(run,html.LastIndexOf("data-query-run ",StringComparison.Ordinal));
+            Assert.Contains("aria-keyshortcuts=\"Control+Enter\"",html);
+        });
+    }
     [Theory]
     [InlineData("{0} 行","12 rows")]
     [InlineData("元に戻す ({0})","Undo (12)")]
@@ -36,7 +90,7 @@ public sealed class ManagerPresentation{
             var operations=new ResultsGridOperations.GridOperations{
                 Read=(_,_)=>Task.FromResult(new Seamless.Management.TableRows(1,[],false,[new("Id","int")]))
             };
-            using var provider=new ServiceCollection().AddLogging().AddSingleton<IJSRuntime,StaticRenderScripts>().AddSingleton<Seamless.Management.IManagementOperations>(operations).BuildServiceProvider();
+            using var provider=PublishedMetadataDocuments.RenderServices(operations);
             await using var renderer=new HtmlRenderer(provider,provider.GetRequiredService<ILoggerFactory>());
             await renderer.Dispatcher.InvokeAsync(async()=>{
                 var grid=await renderer.RenderComponentAsync<結果グリッド>(ParameterView.FromDictionary(new Dictionary<string,object?>{{"DB名","Sample"},{"テーブル名","Items"}}));
@@ -50,7 +104,7 @@ public sealed class ManagerPresentation{
                 var keyed=Seamless.Management.ManagementJson.Element(new Dictionary<string,int>{{"amount",7}});
                 operations.Read=(_,_)=>Task.FromResult(new Seamless.Management.TableRows(1,[new(keyed,keyed,new string('C',64))],false,[new("amount","int"){DisplayName="Amount"}]));
                 var declared=WebUtility.HtmlDecode((await renderer.RenderComponentAsync<結果グリッド>(ParameterView.FromDictionary(new Dictionary<string,object?>{{"DB名","Sample"},{"テーブル名","Items"}}))).ToHtmlString());
-                Assert.Contains("<span>Amount</span>",declared);Assert.Contains("aria-label=\"Row 1 Amount\"",declared);Assert.Contains("value=\"7\"",declared);
+                Assert.Contains("<span>Amount</span>",declared);Assert.Contains("aria-label=\"Row 1 Amount\"",declared);Assert.Contains(">7</textarea>",declared);
                 Assert.DoesNotContain("<span>amount</span>",declared);
                 Assert.Equal("New row Id",表示文言.取得("新規行 {0}","Id"));
                 Assert.Equal("Query.cs · Start 3 · Length 5",表示文言.取得("{0} · 開始 {1} · 長さ {2}","Query.cs",3,5));
@@ -143,7 +197,7 @@ public sealed class ManagerPresentation{
         var root=Path.Combine(Environment.GetEnvironmentVariable("SEAMLESS_MANAGEMENT_TEST_ROOT")!,"presentation-"+Guid.NewGuid().ToString("N"));
         using var host=InProcessManagementHost.Create(root);
         await using var web=await ManagerWebHost.StartAsync(host);
-        async Task Verify(string? language,string expected,string commandSearch){
+        async Task Verify(string? language,string expected,string sidebarToggle){
             using var client=new HttpClient(new HttpClientHandler{AllowAutoRedirect=false});
             if(language is not null){client.DefaultRequestHeaders.AcceptLanguage.ParseAdd(language);}
             var launch=new Uri(web.Sessions.CreateLaunch().Url);
@@ -161,15 +215,15 @@ public sealed class ManagerPresentation{
             Assert.Equal(HttpStatusCode.OK,page.StatusCode);
             var html=WebUtility.HtmlDecode(await page.Content.ReadAsStringAsync());
             Assert.Contains("<html lang=\""+expected+"\"",html);
-            Assert.Contains(commandSearch,html);
+            Assert.Contains(sidebarToggle,html);
             Assert.Contains("<svg",html);
         }
-        await Task.WhenAll(Verify("ja-JP, en;q=0.8","ja","コマンドを検索"),Verify("en-GB, ja;q=0.7","en","Search commands"));
-        await Verify("fr-FR, en-US;q=0.8, ja;q=0.4","en","Search commands");
-        await Verify("fr-FR, de-DE;q=0.9, es-ES;q=0.8, ja-JP;q=0.7","ja","コマンドを検索");
-        await Verify("fr-FR, ja;q=0","en","Search commands");
-        await Verify("fr-FR","en","Search commands");
-        await Verify(null,"en","Search commands");
+        await Task.WhenAll(Verify("ja-JP, en;q=0.8","ja","サイドバーを開閉"),Verify("en-GB, ja;q=0.7","en","Toggle sidebar"));
+        await Verify("fr-FR, en-US;q=0.8, ja;q=0.4","en","Toggle sidebar");
+        await Verify("fr-FR, de-DE;q=0.9, es-ES;q=0.8, ja-JP;q=0.7","ja","サイドバーを開閉");
+        await Verify("fr-FR, ja;q=0","en","Toggle sidebar");
+        await Verify("fr-FR","en","Toggle sidebar");
+        await Verify(null,"en","Toggle sidebar");
     }
 
     private sealed class NoScript:IJSRuntime{

@@ -1,3 +1,4 @@
+@using Seamless.Management.Components
 @using System.Globalization
 @using System.Text.Json
 @inject IManagementOperations 管理操作
@@ -15,15 +16,16 @@
         </div>
         <div class="グリッド操作">
             @if(!string.IsNullOrEmpty(テーブル名)){
-                @if(変更件数>0&&単独保存可能か()){
-                    <button class="控えめボタン" disabled="@(読込中か||保存中か)" data-ui-sound="cancel" @onclick="変更取消"><操作アイコン 種類="戻す"/>@表示文言.取得("元に戻す ({0})",変更件数)</button>
-                    <button class="主要ボタン" data-grid-save disabled="@(読込中か||保存中か||!編集可能か||版更新待ちか||競合ありか)" data-ui-sound="pending" @onclick="保存実行Async"><操作アイコン 種類="保存"/>@表示文言.取得("変更を保存 ({0})",変更件数)</button>
-                }
-                <button class="控えめボタン" disabled="@(読込中か||保存中か)" data-ui-sound="pending" @onclick="利用者再読込Async"><操作アイコン 種類="再読込"/>@(表示文言.取得("再読込"))</button>
-                @if(変更件数>0&&!単独保存可能か()&&!一括画面か){<span class="小案内">@表示文言.取得("テーブルの一覧でまとめて保存できます。")</span>}
                 @if(版更新待ちか&&変更件数>0){
                     <button class="控えめボタン" disabled="@(読込中か||保存中か||!編集可能か)" data-ui-sound="pending" @onclick="新しい定義を読込Async">@表示文言.取得("入力を保持して新しい定義を読み込む")</button>
-                    <button class="控えめボタン" disabled="@(読込中か||保存中か)" data-ui-sound="pending" @onclick="破棄再読込Async">@表示文言.取得("未保存の変更を破棄して再読込")</button>
+                    <button class="控えめボタン" disabled="@(!変更取消可能か)" data-ui-sound="pending" @onclick="変更取消">@表示文言.取得("未保存の変更を破棄して再読込")</button>
+                }else{
+                    @if(変更件数>0&&単独保存可能か()){
+                        <button class="控えめボタン" disabled="@(!変更取消可能か)" data-ui-sound="cancel" @onclick="変更取消"><操作アイコン 種類="戻す"/>@表示文言.取得("元に戻す ({0})",変更件数)</button>
+                        <button class="主要ボタン" data-grid-save disabled="@(!保存可能か)" data-ui-sound="pending" @onclick="保存実行Async"><操作アイコン 種類="保存"/>@表示文言.取得("変更を保存 ({0})",変更件数)</button>
+                    }
+                    <button class="控えめボタン" disabled="@(読込中か||保存中か)" data-ui-sound="pending" @onclick="利用者再読込Async"><操作アイコン 種類="再読込"/>@(表示文言.取得("再読込"))</button>
+                    @if(変更件数>0&&!単独保存可能か()&&!一括画面か){<span class="小案内">@表示文言.取得("テーブルの一覧でまとめて保存できます。")</span>}
                 }
             }
         </div>
@@ -33,6 +35,9 @@
     <span hidden data-ui-sound-notice="@完了音">@完了番号</span>
     @if(!string.IsNullOrEmpty(案内)){
         <div class="状態通知" role="status" data-エラー="@エラーか.ToString().ToLowerInvariant()">@案内</div>
+    }
+    @if(保存確認案内 is not null){
+        <p class="小案内" role="status" data-ui-sound-warning>@保存確認案内</p>
     }
     @if(競合ありか){
         <p class="小案内" role="status" data-ui-sound-warning>@表示文言.取得("DBと競合する変更があります。表示された競合を解決してから保存してください。")</p>
@@ -82,12 +87,12 @@
                             @foreach(var 列 in 列一覧){
                                 <td>
                                     @if(行.削除予定か||行.行競合==DBで削除){
-                                        <span class="削除セル">@行.GetDisplayValue(列.名前)</span>
+                                        <span class="削除セル" data-grid-null="@(行.現在値がNullか(列.名前)?"":null)">@行.GetDisplayValue(列.名前)</span>
                                     }else{
                                         var 競合か=行.競合セル.ContainsKey(列.名前);
-                                        var 現在値=行.GetDisplayValue(列.名前);
+                                        var 現在値=行.GetDisplayValue(列.名前);var Nullか=行.現在値がNullか(列.名前);
                                         var 無効か=!行入力可能か||競合か;
-                                        <input class="セル入力 @(行.Values.ContainsKey(列.名前) ? "セル変更" : "")" aria-invalid="@(競合か ? "true" : null)" aria-label="@表示文言.取得("行{0} {1}",i+1,列.表示名)" placeholder="@(行.現在値がNullか(列.名前)?"NULL":null)" readonly="@無効か" value="@現在値" @oninput="引数=>行セル変更(行, 列.名前, 引数.Value?.ToString()??string.Empty)"/>
+                                        <textarea rows="1" wrap="off" data-grid-cr="@(現在値.Contains('\r')?現在値:null)" class="セル入力 @(行.Values.ContainsKey(列.名前) ? "セル変更" : "")" aria-invalid="@(競合か ? "true" : null)" aria-label="@表示文言.取得("行{0} {1}",i+1,列.表示名)" data-grid-null="@(Nullか?"":null)" placeholder="@(Nullか?"NULL":null)" readonly="@無効か" @bind:get="現在値" @bind:set="(string? 値)=>行セル変更(行,列.名前,値??string.Empty)" @bind:event="oninput" @ongridrestore="引数=>行セル変更(行,列.名前,引数.Value?.ToString())"></textarea>
                                         @if(編集可能か&&列.日付か){
                                             <input data-grid-accessory type="date" aria-label="@表示文言.取得("{0}の日付を選ぶ",列.表示名)" value="@日付部分(現在値)" disabled="@無効か" @onchange="引数=>{if(日付を適用(現在値,引数.Value?.ToString(),列) is{} 値){行セル変更(行,列.名前,値);}}"/>
                                         }
@@ -119,8 +124,8 @@
                             </td>
                             @foreach(var 列 in 列一覧){
                                 <td>
-                                    @{var 現在値=新規.GetDisplayValue(列.名前);}
-                                    <input class="セル入力" aria-label="@表示文言.取得("新規行 {0}",列.表示名)" placeholder="@(新規.現在値がNullか(列.名前)?"NULL":null)" readonly="@(!行入力可能か)" value="@現在値" @oninput="引数=>新規行セル変更(新規, 列.名前, 引数.Value?.ToString()??string.Empty)"/>
+                                    @{var 現在値=新規.GetDisplayValue(列.名前);var Nullか=新規.現在値がNullか(列.名前);}
+                                    <textarea rows="1" wrap="off" data-grid-cr="@(現在値.Contains('\r')?現在値:null)" class="セル入力" aria-label="@表示文言.取得("新規行 {0}",列.表示名)" data-grid-null="@(Nullか?"":null)" placeholder="@(Nullか?"NULL":null)" readonly="@(!行入力可能か)" @bind:get="現在値" @bind:set="(string? 値)=>新規行セル変更(新規,列.名前,値??string.Empty)" @bind:event="oninput" @ongridrestore="引数=>新規行セル変更(新規,列.名前,引数.Value?.ToString())"></textarea>
                                     @if(編集可能か&&列.日付か){
                                         <input data-grid-accessory type="date" aria-label="@表示文言.取得("{0}の日付を選ぶ",列.表示名)" value="@日付部分(現在値)" disabled="@(!行入力可能か)" @onchange="引数=>{if(日付を適用(現在値,引数.Value?.ToString(),列) is{} 値){新規行セル変更(新規,列.名前,値);}}"/>
                                     }
@@ -150,7 +155,7 @@
     [Parameter] public EventCallback<bool> 未保存変更時 { get; set; }
     [Parameter] public Func<bool> 単独保存可能か { get; set; }=static()=>true;
     [Parameter] public bool 一括画面か { get; set; }
-    private (int 件数,bool 保存可能か)? 通知済み変更;
+    private (int 件数,bool 保存可能か,bool 変更取消可能か)? 通知済み変更;
     private bool 再開読込か;
     private long? 前公開版;
     private bool 版更新待ちか;
@@ -170,6 +175,7 @@
     // 取引を通さない表(Set<T>)。衝突は値の比較だけで見つける。
     private bool 値比較だけか;
     private string 案内 = "";
+    private string? 保存確認案内;
     private bool エラーか;
 
     private readonly List<列情報> 列一覧 = [];
@@ -178,52 +184,61 @@
     private 新規行モデル 次の新規行=new(){直接入力か=true};
 
     private bool 行入力可能か=>編集可能か&&読込完了か&&!読込中か&&!保存中か&&!版更新待ちか;
-    internal int 変更件数 => 新規行.Count + 行一覧.Count(r => r.変更ありか || r.削除予定か);
-    private bool 競合ありか=>this.行一覧.Any(行=>行.行競合!=行競合なし||行.競合セル.Count>0);
+    internal int 変更件数 => 新規行.Count + 行一覧.Count(r=>r.変更ありか);
+    private bool 競合ありか=>this.行一覧.Any(行=>行.行競合!=行競合なし||!行.削除予定か&&行.競合セル.Count>0);
     private enum 行競合種別{なし,DBで削除,DBで変更}
     private const 行競合種別 行競合なし=行競合種別.なし;
     private const 行競合種別 DBで削除=行競合種別.DBで削除;
     protected override async Task OnAfterRenderAsync(bool firstRender){
-        if(this.版更新待ちか&&this.表示中か&&this.変更件数==0&&!this.読込中か&&!this.保存中か){await this.再読込Async();return;}
-        var 状態=(this.変更件数,this.保存可能か);
+        var 件数=this.変更件数;
+        if(this.版更新待ちか&&this.表示中か&&件数==0&&!this.読込中か&&!this.保存中か){await this.再読込Async();return;}
+        var 状態=(変更件数:件数,件数>0&&this.保存可能か,件数>0&&this.変更取消可能か);
         if(this.通知済み変更!=状態){this.通知済み変更=状態;await this.未保存変更時.InvokeAsync(状態.変更件数>0);}
     }
 
     protected override async Task OnParametersSetAsync(){
         if(!this.表示中か){
-            if(this.読込中か){this.再開読込か=!this.読込完了か;this.読込世代++;this.読込取消?.Cancel();this.読込中か=false;}
+            if(this.読込中か){
+                this.再開読込か|=!this.読込完了か;
+                this.読込を中断();
+                if(this.版更新待ちか){this.案内=表示文言.取得(版更新案内);}
+            }
             return;
         }
         var 対象変更か=this.DB名!=this.前DB||this.テーブル名!=this.前テーブル;
         var 版変更か=this.公開版!=this.前公開版;
-        if(対象変更か||版変更か||this.再開読込か||this.版更新待ちか){
-            this.前公開版=this.公開版;
-            if(!対象変更か&&(this.変更件数>0||this.保存中か)){
-                this.版更新待ちか=true;if(!this.保存中か){this.読込世代++;this.読込取消?.Cancel();this.読込中か=false;}
-                this.案内=表示文言.取得(版更新案内);return;
-            }
-            if(対象変更か||版変更か&&this.変更件数==0){
-                this.行一覧.Clear();this.新規行.Clear();this.次の新規行=new(){直接入力か=true};this.列一覧.Clear();this.読込完了か=false;this.さらにあるか=false;this.次カーソル=null;this.動的定義版=null;
-            }
-            this.再開読込か=false;
-            this.前DB=this.DB名;this.前テーブル=this.テーブル名;
-            await this.再読込Async();
+        if(!対象変更か&&!版変更か){
+            if(this.再開読込か&&!this.読込中か){await this.行更新を反映Async();}
+            return;
         }
+        this.前公開版=this.公開版;
+        if(!対象変更か&&(this.変更件数>0||this.保存中か)){
+            this.版更新待ちか=true;
+            if(!this.保存中か){this.読込を中断();}
+            this.案内=表示文言.取得(版更新案内);return;
+        }
+        this.取得状態を破棄();
+        if(対象変更か){this.保存確認案内=null;}
+        this.前DB=this.DB名;this.前テーブル=this.テーブル名;
+        await this.再読込Async();
     }
 
     internal Task SQL更新後の再読込Async(){
         this.再開読込か=true;
-        if(!this.表示中か||this.変更件数>0||this.保存中か){return Task.CompletedTask;}
-        this.再開読込か=false;
-        return this.再読込Async();
+        return this.行更新を反映Async();
     }
+    // 行だけの更新は、同じ定義のまま入力とDB値を照合する。保存結果の確認は利用者の再読込に限る。
+    private Task 行更新を反映Async()=>
+        this.表示中か&&!this.保存中か&&!this.版更新待ちか&&this.保存確認案内 is null?this.再読込Async():Task.CompletedTask;
     public Task 再読込Async()=>this.再読込Async(false);
     private Task 新しい定義を読込Async()=>this.再読込Async(true);
     private async Task 再読込Async(bool 入力保持か){
         if(this.版更新待ちか&&this.変更件数>0&&!入力保持か){this.案内=表示文言.取得(版更新案内);return;}
-        this.読込世代++;var 世代=this.読込世代;
-        var 要求版=this.公開版;this.前公開版=要求版;this.版更新待ちか=false;
-        this.読込取消?.Cancel();this.読込取消?.Dispose();this.読込取消=new();var 取消=this.読込取消.Token;
+        // 旧版への入力を許可する期間を作らない。保持した編集は新しい定義と照合してから解放する。
+        if(this.版更新待ちか&&!入力保持か){this.取得状態を破棄();}
+        this.読込を中断();var 世代=this.読込世代;
+        var 要求版=this.公開版;this.前公開版=要求版;
+        var 取消=this.読込トークン;
         読込中か = true;
         案内 = "";
         エラーか = false;
@@ -237,7 +252,7 @@
             if(this.変更件数>0&&(res.Version!=this.版||res.RuntimeSchemaRevision!=this.動的定義版)){
                 if(!入力保持か){this.版更新待ちか=true;this.案内=表示文言.取得(版更新案内);return;}
                 var 最新列=(res.Columns??[]).Select(列=>列.Name).ToHashSet(StringComparer.Ordinal);
-                var 編集列=this.行一覧.Where(行=>!行.削除予定か).SelectMany(行=>行.Values.Keys)
+                var 編集列=this.行一覧.SelectMany(行=>行.Values.Keys)
                     .Concat(this.新規行.SelectMany(行=>行.Values.Keys));
                 if(編集列.FirstOrDefault(列=>!最新列.Contains(列)) is{} 廃止列){
                     throw new ManagementException("Conflict",表示文言.取得("編集中の列「{0}」が新しい定義にありません。",廃止列));
@@ -261,39 +276,50 @@
 
             行一覧.Clear();行一覧.AddRange(更新行);
             if(列一覧.Count==0&&行一覧.FirstOrDefault() is{} 最初){補完列(最初.Snapshot);}
+            this.版更新待ちか=false;
             読込完了か = true;
+            if(this.保存確認案内 is not null){
+                this.保存確認案内=null;
+                if(this.新規行.Count>0){this.案内=表示文言.取得("未保存の追加行が残っています。DBに同じ行がないか確認してください。");}
+            }
             if(入力保持か&&変更件数>0){this.案内=表示文言.取得("入力を保持しました。新しい列定義で値を確認して保存してください。");}
         }catch(OperationCanceledException)when(取消.IsCancellationRequested){
         }catch(Exception ex){
             if(世代==this.読込世代){this.版更新待ちか=入力保持か&&this.変更件数>0;this.エラーか=true;this.案内=表示文言.取得("データの読み込みに失敗しました: ")+ex.Message;}
         }finally{
-            if(世代==this.読込世代){this.読込中か=false;this.StateHasChanged();}
+            if(世代==this.読込世代){this.再開読込か=false;this.読込中か=false;this.StateHasChanged();}
         }
     }
 
-    private async Task<List<行モデル>> 読込結果を統合Async(TableRows ページ,CancellationToken 取消){
+    private async Task<List<行モデル>> 読込結果を統合Async(TableRows ページ,CancellationToken 取消,int 先頭=0){
         var 更新行=ページ.Rows.Select(行=>new 行モデル(行)).ToList();
+        if(先頭==0&&!this.行一覧.Exists(行=>行.変更ありか)){return 更新行;}
         var 位置=更新行.Select((行,番号)=>(キー:行.Snapshot.Key.GetRawText(),番号)).ToDictionary(項目=>項目.キー,項目=>項目.番号,StringComparer.Ordinal);
         var 型一覧=(ページ.Columns??[]).ToDictionary(列=>列.Name,列=>列.Type,StringComparer.Ordinal);
-        foreach(var 元 in this.行一覧.Where(行=>行.変更ありか||行.削除予定か)){
+        for(var i=先頭;i<this.行一覧.Count;i++){
+            var 元=this.行一覧[i];
+            if(先頭==0&&!元.変更ありか){continue;}
             var ページにあるか=位置.TryGetValue(元.Snapshot.Key.GetRawText(),out var 番号);
             TableRowSnapshot? 最新=ページにあるか?更新行[番号].Snapshot:null;
             if(!ページにあるか&&ページ.HasMore){
-                // ページ外の行が消えたかは主キーで確かめる。
+                // 続きの取得では、まだ到達していない個別取得行を末尾に残す。
+                if(先頭>0){更新行.Add(元);continue;}
+                // 再読込時はページ外の行が消えたか主キーで確かめる。
                 var 個別=await this.管理操作.ReadRowsAsync(new TableRowsRequest(this.DB名,this.テーブル名!,1,ページ.Version,元.Snapshot.Key){RuntimeSchemaRevision=ページ.RuntimeSchemaRevision},取消);
                 取消.ThrowIfCancellationRequested();
                 if(個別.Version!=ページ.Version||個別.RuntimeSchemaRevision!=ページ.RuntimeSchemaRevision){throw new ManagementException("Conflict",表示文言.取得("取得したデータの公開版が一致しません。再読込してください。"));}
                 最新=個別.Rows.SingleOrDefault();
             }
-            if(最新 is null&&元.削除予定か){continue;}
+            if(最新 is null&&(元.削除予定か||!元.変更ありか)){continue;}
             var 統合=new 行モデル(最新??元.Snapshot){削除予定か=元.削除予定か};
             if(最新 is null){統合.行競合=DBで削除;}
             if(最新 is not null&&元.削除予定か){
                 var 削除基準=元.削除前の版??元.Snapshot.Stamp;
                 if(最新.Stamp!=削除基準){統合.行競合=行競合種別.DBで変更;統合.削除前の版=削除基準;}
             }
+            // 削除の確認は更新の同意を兼ねない。保存前に削除を取り消せる間はセルの競合も追跡する。
             foreach(var (列,値) in 元.Values){
-                if(最新 is null||元.削除予定か){統合.Values[列]=値;continue;}
+                if(最新 is null){統合.Values[列]=値;continue;}
                 var DB値=統合.元の値(列);
                 if(入力が一致するか(値,型一覧.GetValueOrDefault(列,""),DB値)){continue;}
                 統合.Values[列]=値;
@@ -301,7 +327,7 @@
                 if(!同じ値か(基準,DB値)){統合.競合セル.Add(列,基準);}
             }
             if(ページにあるか){更新行[番号]=統合;}
-            else if(統合.変更ありか||統合.削除予定か){更新行.Add(統合);}
+            else if(統合.変更ありか){更新行.Add(統合);}
         }
         return 更新行;
     }
@@ -325,8 +351,8 @@
             if(自分の変更か){this.新規行.Add(new(行));}
             this.行一覧.Remove(行);return;
         }
+        if(!自分の変更か){行.変更取消();return;}
         行.行競合=行競合なし;行.削除前の版=null;
-        if(!自分の変更か){行.削除予定か=false;行.Values.Clear();}
     }
 
     private void 補完列(TableRowSnapshot row){
@@ -349,19 +375,26 @@
     public async Task 次ページ読込Async(){
         if(this.版更新待ちか){return;}
         if(this.読込中か||this.保存中か||!this.さらにあるか){return;}
-        if(this.次カーソル is null){this.エラーか=true;this.案内=表示文言.取得("接続先が続き取得に対応していません。サーバーを更新してください。");return;}
-        var 世代=this.読込世代;var 取消=this.読込取消!.Token;
+        if(this.次カーソル is not{} カーソル){this.エラーか=true;this.案内=表示文言.取得("接続先が続き取得に対応していません。サーバーを更新してください。");return;}
+        var 世代=this.読込世代;var 取消=this.読込トークン;
         読込中か = true;
         StateHasChanged();
         try {
-            var res=await this.管理操作.ReadRowsAsync(new TableRowsRequest(this.DB名,this.テーブル名!,100,ExpectedVersion:this.版){Cursor=this.次カーソル,RuntimeSchemaRevision=this.動的定義版},取消);
+            var res=await this.管理操作.ReadRowsAsync(new TableRowsRequest(this.DB名,this.テーブル名!,100,ExpectedVersion:this.版){Cursor=カーソル,RuntimeSchemaRevision=this.動的定義版},取消);
             if(世代!=this.読込世代){return;}
-            さらにあるか = res.HasMore;
-            this.次カーソル=res.NextCursor;this.エラーか=false;this.案内="";
-            var 既存キー=this.行一覧.Select(行=>行.Snapshot.Key.GetRawText()).ToHashSet(StringComparer.Ordinal);
-            foreach(var row in res.Rows){
-                if(既存キー.Add(row.Key.GetRawText())){行一覧.Add(new 行モデル(row));}
+            if(res.Version!=this.版||res.RuntimeSchemaRevision!=this.動的定義版){this.定義更新を通知();return;}
+            // サーバーが照合済みの先頭部分を除き、主キーで個別取得した行だけを再照合する。
+            var 先頭=checked((int)カーソル.Offset);
+            if(先頭==this.行一覧.Count){
+                foreach(var 行 in res.Rows){this.行一覧.Add(new(行));}
+            }else{
+                var 更新行=await this.読込結果を統合Async(res,取消,先頭);
+                if(世代!=this.読込世代){return;}
+                this.行一覧.RemoveRange(先頭,this.行一覧.Count-先頭);
+                this.行一覧.AddRange(更新行);
             }
+            this.さらにあるか=res.HasMore;
+            this.次カーソル=res.NextCursor;this.エラーか=false;this.案内="";
         }catch(OperationCanceledException)when(取消.IsCancellationRequested){
         }catch(ManagementException error)when(error.Code=="SchemaMismatch"){
             if(世代==this.読込世代){this.定義更新を通知();}
@@ -374,8 +407,20 @@
 
     private RenderFragment 行選択ボタン(int 番号)=>@<button type="button" class="省略ボタン 行選択ボタン" data-grid-row-select aria-pressed="false" aria-label="@表示文言.取得("行を選択") @番号" title="@表示文言.取得("行を選択")">@番号</button>;
 
-    private void 行貼付(string[][] 行){
-        if(!this.行入力可能か||行.Length==0){return;}
+    private void 行貼付(string?[][]? 行){
+        if(!this.行入力可能か){return;}
+        if(行 is null){
+            this.エラーか=true;
+            this.案内=表示文言.取得("貼り付ける値の引用符を確認してください。引用符で囲む場合は末尾で閉じ、値の中の引用符は2つ続けてください。");
+            return;
+        }
+        if(行.Length==0){return;}
+        var 残り=Math.Max(0,TableRowBatch.MaximumChanges-this.変更件数);
+        if(行.Length>残り){
+            this.エラーか=true;
+            this.案内=表示文言.取得("一度に保存できるのは {0} 行までです。この表にはあと {1} 行貼り付けられます。行数を減らすか、先に変更を保存してください。",TableRowBatch.MaximumChanges,残り);
+            return;
+        }
         if(行.Any(値=>値.Length!=this.列一覧.Count)){
             this.エラーか=true;
             this.案内=表示文言.取得("貼り付ける行は {0} 列にそろえてください。",this.列一覧.Count);
@@ -393,20 +438,14 @@
     }
 
     internal async Task 変更取消(){
-        if(this.保存中か){return;}
+        if(!this.変更取消可能か){return;}
         新規行.Clear();
         行一覧.RemoveAll(行=>行.行競合==DBで削除);
-        foreach(var row in 行一覧){
-            row.Values.Clear();
-            row.削除予定か = false;
-            row.行競合=行競合なし;row.競合セル.Clear();
-            row.削除前の版=null;
-        }
+        foreach(var row in 行一覧){row.変更取消();}
         案内 = "";
-        if(this.版更新待ちか){await this.再読込Async();}
+        if(this.版更新待ちか||this.保存確認案内 is not null){await this.再読込Async();}
         this.StateHasChanged();
     }
-    private Task 破棄再読込Async(){this.新規行.Clear();this.行一覧.Clear();return this.再読込Async();}
 
     private void 新規行追加(){
         if(this.行入力可能か){this.新規行.Add(new());}
@@ -429,41 +468,45 @@
             original.ValueKind!=JsonValueKind.Null&&val==original.ToString()){row.Values.Remove(key);}else{row.Values[key]=val;}
     }
 
-    internal bool 保存可能か=>this.行入力可能か&&this.変更件数>0&&!this.競合ありか;
+    internal bool 保存可能か=>this.保存確認案内 is null&&this.行入力可能か&&this.変更件数>0&&!this.競合ありか;
     internal long 保存する版=>this.版;
     internal bool 取引なし表か=>this.値比較だけか;
-    internal bool 行確定中か=>this.保存中か;
+    internal bool 変更取消可能か=>!this.保存中か&&!this.読込中か;
+
+    internal static void 保存件数を確認(int 件数){
+        if(件数>TableRowBatch.MaximumChanges){
+            throw new ManagementException("InvalidRequest",表示文言.取得("未保存の変更は {0} 行です。一度に保存できる {1} 行以内に減らしてください。",件数,TableRowBatch.MaximumChanges));
+        }
+    }
 
     internal TableRowChange[] 保存する変更(){
         var 表=this.テーブル名??throw new InvalidOperationException();
-        var changes = new List<TableRowChange>();
-        var 型一覧=列一覧.ToDictionary(列=>列.名前,列=>列.型,StringComparer.Ordinal);
-        var Null不可列=列一覧.Where(列=>!列.Null許容か).Select(列=>列.名前).ToHashSet(StringComparer.Ordinal);
-        var 編集値=this.新規行.SelectMany(行=>行.Values).Concat(this.行一覧.Where(行=>!行.削除予定か).SelectMany(行=>行.Values));
-        foreach(var (列,入力) in 編集値){
-            if(入力 is null&&Null不可列.Contains(列)){
-                throw new ManagementException("Validation",表示文言.取得("列「{0}」にNULLは設定できません。",列));
-            }
+        var changes=new List<TableRowChange>(this.新規行.Count);
+        var 列定義=this.列一覧.ToDictionary(列=>列.名前,StringComparer.Ordinal);
+        foreach(var 行 in this.新規行){
+            changes.Add(new(表,TableRowChangeKind.Insert,Values:保存値(行.元の行,行.Values)){RuntimeSchemaRevision=this.動的定義版});
         }
-        var 動的か=this.動的定義版.HasValue;
-        // 新規追加
-        foreach(var n in 新規行){
-            var vals=n.元の行 is{} 元の行?元の行.CreateMergedValues(型一覧,n.Values,動的か):JsonSerializer.SerializeToElement(n.Values.ToDictionary(
-                値=>値.Key,値=>保存セル値(値.Key,値.Value,型一覧,動的か:動的か),StringComparer.Ordinal));
-            changes.Add(new TableRowChange(表, TableRowChangeKind.Insert, Values: vals));
+        foreach(var 行 in this.行一覧){
+            if(!行.変更ありか){continue;}
+            var 操作=行.削除予定か?TableRowChangeKind.Delete:TableRowChangeKind.Replace;
+            changes.Add(new(表,操作,行.Snapshot.Key,行.Snapshot.Stamp,行.削除予定か?null:保存値(行.Snapshot,行.Values)){RuntimeSchemaRevision=this.動的定義版});
         }
-        // 更新・削除
-        foreach(var r in 行一覧){
-            if(r.削除予定か){
-                changes.Add(new TableRowChange(表, TableRowChangeKind.Delete, Key: r.Snapshot.Key, ExpectedStamp: r.Snapshot.Stamp));
-            }else if(r.変更ありか){
-                // 既存値に変更差分をマージ
-                var merged = r.CreateMergedValues(型一覧,動的か:動的か);
-                changes.Add(new TableRowChange(表, TableRowChangeKind.Replace, Key: r.Snapshot.Key, ExpectedStamp: r.Snapshot.Stamp, Values: merged));
-            }
-        }
+        return changes.ToArray();
 
-        return changes.Select(change=>change with{RuntimeSchemaRevision=this.動的定義版}).ToArray();
+        JsonElement 保存値(TableRowSnapshot? 元,Dictionary<string,string?> 入力){
+            var 値=new Dictionary<string,JsonElement>(元 is null?入力.Count:列定義.Count,StringComparer.Ordinal);
+            if(元?.Values.ValueKind==JsonValueKind.Object){
+                foreach(var 項目 in 元.Values.EnumerateObject()){値[項目.Name]=項目.Value;}
+            }
+            foreach(var (名前,文字列) in 入力){
+                var 列=列定義.GetValueOrDefault(名前);
+                if(文字列 is null&&列 is{Null許容か:false}){
+                    throw new ManagementException("Validation",表示文言.取得("列「{0}」にNULLは設定できません。",名前));
+                }
+                値[名前]=保存セル値(名前,文字列,列?.型??"",元のセル値(元,名前).ValueKind,this.動的定義版.HasValue);
+            }
+            return JsonSerializer.SerializeToElement(値);
+        }
     }
 
     private string? 完了音;
@@ -492,16 +535,65 @@
         this.StateHasChanged();
     }
 
-    internal async Task 保存反映Async(TableRowCommit 確定,int 件数){
+    private void 取得状態を破棄(){
         this.版更新待ちか=false;
+        this.次の新規行=new(){直接入力か=true};
+        this.列一覧.Clear();
+        this.動的定義版=null;
+        this.値比較だけか=false;
         this.新規行.Clear();
         this.行一覧.Clear();
         this.読込完了か=false;
         this.さらにあるか=false;
         this.次カーソル=null;
+    }
+
+    private void 保存確定(){
+        this.取得状態を破棄();
+        this.再開読込か=!this.表示中か;
+    }
+
+    private async Task<bool> 保存後の再読込Async(TableRowCommit 確定,int 件数){
+        if(!this.表示中か){this.再開読込か=true;return true;}
         var 世代=this.読込世代+1;
         await this.再読込Async();
-        if(世代==this.読込世代){this.案内=表示文言.取得("{0} 行の変更を保存しました (v{1})。",件数,確定.Version)+this.案内;}
+        if(世代!=this.読込世代){return true;}
+        var 保存案内=表示文言.取得("{0} 行の変更を保存しました (v{1})。",件数,確定.Version);
+        this.案内=this.エラーか?保存案内+表示文言.取得("「再読込」で最新の行を取得してください。")+this.案内:保存案内;
+        return !this.エラーか;
+    }
+
+    internal static async Task<(string 案内,bool 警告か)> 一括保存反映Async(結果グリッド[] 表一覧,TableRowCommit 確定,TableRowChange[][] 変更){
+        // 全表が同じ取引で確定済み。最初の通信を待つ前に全表から未保存状態を外す。
+        foreach(var 表 in 表一覧){表.保存確定();}
+        List<string>? 失敗表=null;
+        for(var 番号=0;番号<表一覧.Length;番号++){
+            var 表=表一覧[番号];
+            if(!await 表.保存後の再読込Async(確定,変更[番号].Length)){(失敗表??=[]).Add(表.テーブル名!);}
+        }
+        var 案内=表示文言.取得("{0} 行の変更を保存しました (v{1})。",確定.ChangedRows,確定.Version);
+        if(失敗表 is null){return (案内,false);}
+        return (案内+表示文言.取得("次の表で「再読込」を実行してください。{0}",string.Join(", ",失敗表)),true);
+    }
+
+    internal static async Task<TableRowCommit> 行変更を送信Async(IManagementOperations 操作,TableRowBatch 要求,CancellationToken 取消=default){
+        TableRowCommit 確定;
+        try{
+            確定=await 操作.CommitRowsAsync(要求,取消);
+        }catch(Exception 例外)when(例外 is System.IO.IOException or System.Net.Sockets.SocketException or System.Net.Http.HttpRequestException
+            or TimeoutException or OperationCanceledException or JsonException or ManagementException{Code:"Protocol" or "OutcomeUnknown"}){
+            throw 結果不明(例外.Message);
+        }
+        if(確定 is null||確定.OperationId!=要求.OperationId||確定.Version!=要求.ExpectedVersion||確定.ChangedRows!=要求.Changes.Length){
+            throw 結果不明(表示文言.取得("行の保存要求と応答が一致しません。"));
+        }
+        return 確定;
+
+        ManagementException 結果不明(string 理由)=>new("OutcomeUnknown",表示文言.取得("保存結果を確認できません。各対象表で「再読込」を実行し、DBの値を確認してください。操作ID {0}。{1}",要求.OperationId,理由));
+    }
+
+    internal void 保存結果不明(string 案内){
+        this.保存確認案内=案内;
     }
 
     public async Task 保存実行Async(){
@@ -509,9 +601,15 @@
         var 世代=this.読込世代;
         this.保存開始();
         try{
+            保存件数を確認(this.変更件数);
             var 変更=this.保存する変更();
-            var 確定=await this.管理操作.CommitRowsAsync(new(this.DB名,this.版,Guid.NewGuid(),変更));
-            if(世代==this.読込世代){await this.保存反映Async(確定,変更.Length);this.音を通知(this.エラーか?"error":"success");}
+            var 確定=await 行変更を送信Async(this.管理操作,new(this.DB名,this.版,Guid.NewGuid(),変更));
+            if(世代!=this.読込世代){return;}
+            this.保存確定();
+            var 読込成功か=await this.保存後の再読込Async(確定,変更.Length);
+            this.音を通知(読込成功か?"success":"warning");
+        }catch(ManagementException error)when(error.Code=="OutcomeUnknown"){
+            if(世代==this.読込世代){this.保存結果不明(error.Message);this.音を通知("warning");}
         }catch(ManagementException error)when(error.Code=="SchemaMismatch"){
             if(世代==this.読込世代){this.定義更新を通知();this.音を通知("warning");}
         }catch(Exception 例外){
@@ -536,11 +634,19 @@
         return 日付+(列.基本型=="System.DateTimeOffset"?"T00:00:00+00:00":"T00:00:00");
     }
 
-    public void Dispose(){this.読込世代++;this.読込取消?.Cancel();this.読込取消?.Dispose();}
+    // 表示済みの行とカーソルを保持しても、中断した読み込みの取消状態は次ページへ引き継がない。
+    private CancellationToken 読込トークン=>(this.読込取消??=new()).Token;
+    private void 読込を中断(){
+        this.読込世代++;
+        this.読込中か=false;
+        using var 取消=this.読込取消;
+        this.読込取消=null;
+        取消?.Cancel();
+    }
+    public void Dispose()=>this.読込を中断();
 
-    private static JsonElement 保存セル値(string 列,string? 入力,IReadOnlyDictionary<string,string> 型一覧,JsonValueKind 元種類=JsonValueKind.Undefined,bool 動的か=false){
+    private static JsonElement 保存セル値(string 列,string? 入力,string 型,JsonValueKind 元種類,bool 動的か){
         if(動的か){return JsonSerializer.SerializeToElement(入力);}
-        var 型=型一覧.GetValueOrDefault(列,"");
         try{return セル値(入力,型,元種類);}
         catch(JsonException){throw new ManagementException("Validation",表示文言.取得("列「{0}」の入力を {1} に変換できません。",列,型));}
     }
@@ -576,12 +682,19 @@
         catch(JsonException)when(元種類 is not JsonValueKind.Object and not JsonValueKind.Array){return JsonSerializer.SerializeToElement(値);}
     }
 
-    private sealed class 新規行モデル(行モデル? 元=null) {
-        public Dictionary<string,string?> Values{get;}=new(StringComparer.Ordinal);
+    private static JsonElement 元のセル値(TableRowSnapshot? 元,string 名前){
+        if(元 is null){return default;}
+        if(元.Key.ValueKind==JsonValueKind.Object&&元.Key.TryGetProperty(名前,out var キー)){return キー;}
+        return 元.Values.ValueKind==JsonValueKind.Object&&元.Values.TryGetProperty(名前,out var 値)?値:default;
+    }
+
+    private sealed class 新規行モデル(行モデル? 元=null){
+        // DBで削除された行を再追加するときは、行一覧から外した行の入力を引き継ぎ、訂正も同じ辞書に反映する。
+        public Dictionary<string,string?> Values{get;}=元?.Values??new(StringComparer.Ordinal);
         public bool 直接入力か{get;init;}
-        public 行モデル? 元の行{get;}=元;
-        public string GetDisplayValue(string name)=>this.Values.TryGetValue(name,out var value)?value??"":this.元の行?.GetDisplayValue(name)??"";
-        public bool 現在値がNullか(string name)=>this.Values.TryGetValue(name,out var value)?value is null:this.元の行?.現在値がNullか(name)==true;
+        public TableRowSnapshot? 元の行{get;}=元?.Snapshot;
+        public string GetDisplayValue(string name)=>this.Values.TryGetValue(name,out var value)?value??"":元のセル値(this.元の行,name).ToString();
+        public bool 現在値がNullか(string name)=>this.Values.TryGetValue(name,out var value)?value is null:元のセル値(this.元の行,name).ValueKind==JsonValueKind.Null;
     }
 
     private sealed class 行モデル(TableRowSnapshot snapshot){
@@ -591,7 +704,14 @@
         public 行競合種別 行競合{get;set;}
         public string? 削除前の版{get;set;}
         public Dictionary<string,JsonElement> 競合セル{get;}=new(StringComparer.Ordinal);
-        public bool 変更ありか => Values.Count > 0;
+        public bool 変更ありか=>this.削除予定か||this.Values.Count>0;
+        public void 変更取消(){
+            this.Values.Clear();
+            this.削除予定か=false;
+            this.行競合=行競合なし;
+            this.競合セル.Clear();
+            this.削除前の版=null;
+        }
 
         public string GetDisplayValue(string name){
             if(Values.TryGetValue(name, out var modified)){
@@ -602,30 +722,6 @@
 
         public string GetOriginalDisplayValue(string name)=>this.元の値(name).ToString();
         public bool 現在値がNullか(string name)=>this.Values.TryGetValue(name,out var value)?value is null:this.元の値(name).ValueKind==JsonValueKind.Null;
-        public JsonElement 元の値(string name){
-            if(Snapshot.Key.ValueKind == JsonValueKind.Object && Snapshot.Key.TryGetProperty(name, out var kProp)){
-                return kProp;
-            }
-            if(Snapshot.Values.ValueKind == JsonValueKind.Object && Snapshot.Values.TryGetProperty(name, out var vProp)){
-                return vProp;
-            }
-            return default;
-        }
-
-        public JsonElement CreateMergedValues(IReadOnlyDictionary<string,string> 型一覧,IReadOnlyDictionary<string,string?>? 追加編集=null,bool 動的か=false){
-            var dict = new Dictionary<string,JsonElement>(StringComparer.Ordinal);
-            if(Snapshot.Values.ValueKind == JsonValueKind.Object){
-                foreach(var prop in Snapshot.Values.EnumerateObject()){
-                    dict[prop.Name]=prop.Value.Clone();
-                }
-            }
-            foreach(var kv in Values){
-                dict[kv.Key]=保存セル値(kv.Key,kv.Value,型一覧,this.元の値(kv.Key).ValueKind,動的か);
-            }
-            if(追加編集 is not null){
-                foreach(var kv in 追加編集){dict[kv.Key]=保存セル値(kv.Key,kv.Value,型一覧,this.元の値(kv.Key).ValueKind,動的か);}
-            }
-            return JsonSerializer.SerializeToElement(dict);
-        }
+        public JsonElement 元の値(string name)=>元のセル値(this.Snapshot,name);
     }
 }

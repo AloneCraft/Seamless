@@ -54,7 +54,9 @@ internal static class ManagedDatabaseFiles{
     }
 
     internal static bool SameExtras(IReadOnlyList<SourceFile> first,IReadOnlyList<SourceFile> second)=>
-        first.Count==second.Count&&first.Zip(second).All(pair=>pair.First.Path==pair.Second.Path&&pair.First.Text==pair.Second.Text);
+        first.SequenceEqual(second);
+
+    internal static void SortExtras(Span<SourceFile> files)=>files.Sort(static (left,right)=>string.CompareOrdinal(left.Path,right.Path));
 
     /// <summary>下書きのフォルダから追加ファイルを読む。並びはパスの序数順。</summary>
     internal static SourceFile[] Read(string directory,string name){
@@ -62,8 +64,9 @@ internal static class ManagedDatabaseFiles{
         var root=Path.GetFullPath(directory);
         var files=new List<SourceFile>();
         Visit(root);
-        files.Sort(static (left,right)=>string.CompareOrdinal(left.Path,right.Path));
-        return files.ToArray();
+        var result=files.ToArray();
+        SortExtras(result);
+        return result;
 
         void Visit(string current){
             SourceWorkspace.CheckLinks(current);

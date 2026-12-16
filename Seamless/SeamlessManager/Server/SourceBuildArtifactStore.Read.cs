@@ -73,6 +73,27 @@ internal sealed partial class SourceBuildArtifactStore{
         catch(ResourceLimitException error){capture.Dispose();throw new ManagementException("Limit","成果物の読み出し予算を超えています。 "+error.Message);}
         catch{capture.Dispose();throw;}
     }
+    internal static bool ContainsOnlyQueryArtifacts(string directory,List<string> names){
+        if(!names.Contains("manifest.json")||!names.Contains("module.dll")){return false;}
+        var manifest=ManagementStore.ReadGenerationManifest(directory);
+        if(manifest.Definition?.Kind!=DefinitionKind.Query){return false;}
+        foreach(var name in names){
+            var path=Path.Combine(directory,name);
+            SourceWorkspace.CheckLinks(path);
+            if(!File.Exists(path)){return false;}
+        }
+        if(manifest.ImportedBuild is not{} build){return names.Count==2;}
+        if(!names.Contains("source-build.json")||build.Dependencies is null||build.PdbSha256 is null||
+            build.Dependencies.Any(item=>item is null)){return false;}
+        var remaining=new HashSet<string>(names,StringComparer.Ordinal);
+        var release=ManifestFormat(build)==3;
+        foreach(var file in StoredFiles(build)){
+            if(release&&file.File=="module.pdb"){continue;}
+            if(!remaining.Remove(file.File)){return false;}
+        }
+        return remaining.Count==2; // manifest.json と source-build.json
+    }
+
     internal static void WriteGeneration(CapturedSourceBuild captured,string directory,string? moduleName=null){
         var build=captured.Build;var files=StoredFiles(build);
         var paths=StoredPaths(build).ToArray();

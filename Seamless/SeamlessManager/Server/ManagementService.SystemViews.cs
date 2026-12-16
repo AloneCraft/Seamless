@@ -107,6 +107,7 @@ public sealed partial class ManagementService{
         var root=Path.Combine(this.store.Root,"generations");
         var names=OperatingSystem.IsWindows()?StringComparer.OrdinalIgnoreCase:StringComparer.Ordinal;
         var active=this.Records<DefinitionVersion>("active").Where(item=>item.Definition.Kind==DefinitionKind.Database).ToArray();
+        var owners=active.ToDictionary(item=>item.Definition.Id,StringComparer.Ordinal);
         var byFolder=active.ToLookup(item=>ManagementStore.TryNamedGeneration(item.StoragePath,out var entry,out _)?entry:item.Database,names);
         var hostHashes=new Dictionary<string,string>(StringComparer.Ordinal);
         var entries=new HashSet<string>(byFolder.Select(group=>group.Key),names);
@@ -129,29 +130,35 @@ public sealed partial class ManagementService{
             var generations=new List<DatabasePlacement>();
             var storageIssues=new Dictionary<string,string>(names);
             string? accessError=null;
-            string[] other=[];
+            var other=new List<string>();
+            var hasPrevious=false;
             try{
                 var resolved=ManagementPlacement.DirectoryPath(logical,allowShortcut:true);
                 if(resolved!=logical){found.Add("実際の保存先 "+resolved);}
-                var items=Directory.EnumerateFileSystemEntries(resolved).Select(Path.GetFileName).OfType<string>().Order(StringComparer.Ordinal).ToArray();
-                other=items.Where(item=>!ManagementPlacement.TryVersionDirectory(item,out _)).ToArray();
-                foreach(var folder in items){
+                foreach(var folder in Directory.EnumerateFileSystemEntries(resolved).Select(Path.GetFileName).OfType<string>().Order(StringComparer.Ordinal)){
                     cancellation.ThrowIfCancellationRequested();
-                    if(!ManagementPlacement.TryVersionDirectory(folder,out var version)){continue;}
-                    var placement=ManagementStore.ReadPlacement(Path.Combine(resolved,folder),name,Path.Combine("generations",name,folder),version);
-                    generations.Add(placement);
+                    if(!ManagementPlacement.TryVersionDirectory(folder,out var version)){other.Add(folder);continue;}
+                    var directory=Path.Combine(resolved,folder);
+                    var placement=ManagementStore.ReadPlacement(directory,name,Path.Combine("generations",name,folder),version);
                     var id=placement.Definition?.Id;
                     var storageIssue=placement.Error;
                     if(storageIssue is null){
-                        try{storageIssue=ManagementPlacement.PublishedStorageIssue(Path.Combine(resolved,folder));}
+                        try{storageIssue=ManagementPlacement.PublishedStorageIssue(directory);}
                         catch(Exception error)when(ManagementStore.IsPlacementFailure(error)){storageIssue=error.Message;}
                     }
                     if(storageIssue is not null){storageIssues.Add(placement.RelativePath,storageIssue);}
+                    var owner=id is null?null:owners.GetValueOrDefault(id);
+                    var historical=this.store.IsPreviousEntry(placement,owner);
+                    if(historical){hasPrevious=true;}else{generations.Add(placement);}
                     found.Add(folder+" / 公開版 v"+version+(id is null?"":" / DB ID "+id)+
+                        (historical?" / 改名前の世代（現在のDB "+owner!.Database+"）":"")+
                         (storageIssue is null?" / マニフェスト・WAL の存在・ストアの管理情報を確認。全レコードの整合性は未検証。":" / "+storageIssue));
                 }
+                // GUID だけでは DB の入口と区別できない。登録クエリの成果物を確認できたときだけ除外する。
+                if(registrations.Length==0&&!hasPrevious&&generations.Count==0&&Guid.TryParseExact(name,"N",out _)&&
+                    SourceBuildArtifactStore.ContainsOnlyQueryArtifacts(resolved,other)){continue;}
             }catch(Exception error)when(ManagementStore.IsPlacementFailure(error)){accessError=error.Message;}
-            if(other.Length>0){found.Add("公開世代以外の項目 ("+other.Length+") "+string.Join("、",other.Take(30))+(other.Length>30?" …":""));}
+            if(other.Count>0){found.Add("公開世代以外の項目 ("+other.Count+") "+string.Join("、",other.Take(30))+(other.Count>30?" …":""));}
             var retired=generations.Select(placement=>placement.Definition is{} definition?
                 (Placement:placement,Key:this.store.Read<string>("retiredDatabase",definition.Id)):(Placement:placement,Key:null))
                 .Where(item=>item.Key is not null&&this.store.Read<DeletedDatabase>("deletedDatabase",item.Key) is{} archive&&
@@ -200,14 +207,19 @@ public sealed partial class ManagementService{
                 else if(hostErrors.Count!=0){yield return Row("共有 DLL 不一致",string.Join("\n",hostErrors),"互換ホストを用意するか、既存のデータ保持再ビルドの条件を確認してください。");}
                 else if(openErrors.Count!=0){yield return Row("DB の読み取りでエラー",string.Join("\n",openErrors),"エラーに出ている対象ファイルと、復元に使えるバックアップを確認してください。");}
                 else{
-                    var unmatched=generations.Any(placement=>placement.Definition is{} definition&&
-                        !registrations.Any(registered=>registered.Definition.Id==definition.Id)&&!retired.Any(item=>item.Placement==placement));
-                    yield return unmatched
-                        ?Row("公開世代あり・登録未確認","公開登録と対応しない別の DB ID の世代があります。","世代ごとの DB ID と現在の公開登録を照合してください。")
+                    var unmatched=generations.FirstOrDefault(placement=>!retired.Any(item=>item.Placement==placement)&&
+                        (placement.Definition is not{} definition||!registrations.Any(registered=>registered.Definition.Id==definition.Id)||
+                            !this.store.MatchesStoredGeneration(placement)));
+                    yield return unmatched is not null
+                        ?Row("公開世代あり・登録未確認","管理記録と照合できない世代があります。"+unmatched.RelativePath,
+                            "削除せず、DB ID、版、保存先、成果物のハッシュを管理記録と照合してください。")
                         :Row("公開登録あり","現在の公開登録と保存先を照合しました。","世代ごとのファイルの読み取り結果を確認してください。");
                 }
             }
             else if(accessError is not null){yield return Row("保存先の読み取りエラー",accessError,"リンクの接続先とサーバー実行ユーザーの権限を確認してください。");}
+            else if(hasPrevious&&generations.Count==0){
+                yield return Row("改名前の世代","別の入口で公開中のDBの過去世代です。","履歴と監査で参照するため、保存先を保全してください。");
+            }
             else if(retired.Length!=0&&retired.Length==generations.Count){
                 var status="削除済み・データ残存";
                 var reason="公開登録は削除済みです。保存先に世代ファイルとデータが残っています。";
@@ -218,7 +230,7 @@ public sealed partial class ManagementService{
                 yield return Row(status,reason,"復元する場合は、上記のバックアップと復元手順を確認してください。バックアップを確認できない場合は、残存ファイルを保全してください。\n整理する場合は、別の DB やストアがこの保存先を参照していないことと、必要なバックアップを保存済みであることを確認してから、サーバー上でフォルダーを退避してください。");
             }
             else if(generations.Count!=0){yield return Row("公開世代あり・登録未確認","現在の公開登録との対応を確認できませんでした。","DB ID・世代の読み取り結果・管理 DB の公開登録を確認してください。");}
-            else if(other.Length==0){yield return Row("空フォルダー",name+" フォルダーがあります。中にファイルやサブフォルダーはありません。","今後使う保存先なら保管してください。不要なら、使用予定や参照がないことを確認し、サーバー上で空フォルダーを整理してください。");}
+            else if(other.Count==0){yield return Row("空フォルダー",name+" フォルダーがあります。中にファイルやサブフォルダーはありません。","今後使う保存先なら保管してください。不要なら、使用予定や参照がないことを確認し、サーバー上で空フォルダーを整理してください。");}
             else{yield return Row("公開世代なし",name+" フォルダーに公開世代以外の項目があります。","上記の内訳と本来の公開世代の保存先を確認してください。");}
 
             StorageStatusRow Row(string status,string reason,string action)=>new(name,status,string.Join("\n",found),reason,action);

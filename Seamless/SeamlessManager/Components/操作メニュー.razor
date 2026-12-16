@@ -3,7 +3,7 @@
 @inject IJSRuntime スクリプト
 <div @ref="要素" class="操作ポップ" role="dialog" aria-label="@表示文言.取得("操作メニュー")" data-操作メニュー>
     <header class="メニュー見出し"><span>@見出し</span><kbd>esc</kbd></header>
-    <input class="操作検索" aria-label="@表示文言.取得("アクションを検索")" placeholder="@表示文言.取得("アクションを検索…")" value="@検索語" @oninput="検索変更時"/>
+    <input class="操作検索" aria-label="@表示文言.取得("アクションを検索")" placeholder="@表示文言.取得("アクションを検索…")" @bind="検索語" @bind:event="oninput" @bind:after="検索変更時"/>
     @if(階層.Length>0){<button type="button" class="階層戻り" data-ui-sound="close" @onclick="戻る時"><操作アイコン 種類="左"/> @階層表示</button>}
     <div role="menu" aria-label="@表示文言.取得("対象の操作")" class="メニュー候補">
         @foreach(var 組 in 表示グループ()){
@@ -67,7 +67,7 @@
         return this.候補().Select(項目=>項目.グループ??"").Where(組=>組.StartsWith(接頭辞,StringComparison.Ordinal)&&組.Length>接頭辞.Length)
             .Select(組=>組[接頭辞.Length..].Split('/')[0]).Distinct(StringComparer.Ordinal);
     }
-    private void 検索変更時(ChangeEventArgs 引数){this.検索語=引数.Value?.ToString()??"";this.階層="";}
+    private void 検索変更時()=>this.階層="";
     private void 階層へ移動(string 組){if(this.階層.Length>0){this.階層+="/";}this.階層+=組;}
     private void 戻る時(){var 現在=this.階層;var 位置=現在.LastIndexOf('/');this.階層="";if(位置>=0){this.階層=現在[..位置];}}
     [JSInvokable]public Task 閉じるAsync()=>this.閉鎖時.InvokeAsync();

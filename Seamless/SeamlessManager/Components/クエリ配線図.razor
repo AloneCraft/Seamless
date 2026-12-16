@@ -52,9 +52,9 @@
                         @if(node.Type is not null){<small title="@node.Type">@node.Type</small>}
                         <code title="@node.Code">@node.Code</code>
                         <div class="query-wiring-tools">
-                            @if(node.IsScope){<button type="button" aria-expanded="@(!折り畳み.Contains(node.Id))" @onclick="()=>開閉(node.Id)">内側</button>}
+                            @if(node.IsScope){<button type="button" aria-expanded="@(折り畳み.Contains(node.Id)?"false":"true")" @onclick="()=>開閉(node.Id)">内側</button>}
                             @if(graph.CanConnect(node.Id)&&(!node.IsScope||node.Editable)){
-                                <button type="button" disabled="@編集不可" aria-pressed="@(入力元==node.Id)" @onclick="()=>入力元=node.Id">出力を選択</button>
+                                <button type="button" disabled="@編集不可" aria-pressed="@(入力元==node.Id?"true":"false")" @onclick="()=>入力元=node.Id">出力を選択</button>
                             }
                             @if(node.Editable){
                                 <button type="button" disabled="@編集不可" @onclick="()=>式を開く(node.Span)">式を編集</button>
@@ -159,7 +159,7 @@
     private void 操作を取り消す(){入力元=null;編集範囲=null;部分補完=null;}
     private void 式を開く(TextSpan span){
         if(編集不可||元の補完 is not{} range){return;}
-        var snapshot=new SourceEditor().Apply(range.ソース,new(range.ソース.Hash(),range.パス,range.開始,range.長さ,元));
+        var snapshot=SourceEditor.Replace(range.ソース,range.パス,range.開始,range.長さ,元);
         編集範囲=span;
         部分式=元.Substring(span.Start,span.Length);
         部分補完=range with{ソース=snapshot,開始=range.開始+span.Start,長さ=span.Length};

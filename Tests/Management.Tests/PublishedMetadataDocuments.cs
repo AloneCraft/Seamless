@@ -12,7 +12,7 @@ using Seamless.Management.Server;
 namespace Management.Tests;
 
 public sealed class PublishedMetadataDocuments{
-    private static ServiceProvider RenderServices(IManagementOperations operations)=>new ServiceCollection()
+    internal static ServiceProvider RenderServices(IManagementOperations operations)=>new ServiceCollection()
         .AddLogging().AddSingleton(operations).AddSingleton<IJSRuntime,StaticRenderScripts>()
         .AddSingleton<IManagerBrowserSessions>(_=>new LocalBrowserSessions(Guid.NewGuid()))
         .AddSingleton(provider=>new ManagerStageReplaySession(new(null),provider.GetRequiredService<IManagerBrowserSessions>(),()=>Task.FromResult<string?>(null)))
@@ -54,6 +54,85 @@ public sealed class PublishedMetadataDocuments{
             Assert.Equal(0,calls.SourceCalls);
         });
     }
+    [Theory]
+    [InlineData("TableFunction")]
+    [InlineData("Registered")]
+    [InlineData("View")]
+    [InlineData("WrongTarget")]
+    public async Task PublishedExecutionUsesTheDisplayedMetadata(string kind){
+        var operations=DispatchProxy.Create<IManagementOperations,QueryExecutionMeasurements.ReadOperations>();
+        var db=new CatalogDatabase("db:db","Native","db",1,MetadataOperations.Hash,false);
+        var registered=kind is "Registered" or "WrongTarget";
+        var item=new CatalogObject(registered?"registered:calculate":"calculate","calculate","",registered?"RegisteredFunction":kind,"Row");
+        var target=new FunctionTarget(registered?FunctionOrigin.RegisteredEntry:FunctionOrigin.DatabaseMember,db.Id,registered?"calculate":"db","calculate");
+        var summary=new FunctionSummary(target,item.Name,"",registered?7:1,registered?new string('B',64):db.ArtifactHash,false);
+        var document=new 対象文書状態(db.Id,target.DefinitionId,item){関数=registered?summary:null};
+        var source=new CatalogSource(target.DefinitionId,summary.Version,summary.ArtifactHash,null,0,0,false);
+        CatalogField[] parameters=[new("amount","int")];
+        var reads=0;
+        ((QueryExecutionMeasurements.ReadOperations)operations).Read=(name,_)=>{
+            reads++;
+            if(name==nameof(IManagementOperations.GetObjectDetailsAsync)){
+                return Task.FromResult(new CatalogObjectDetails(item,[],[],parameters,"int",source));
+            }
+            Assert.Equal(nameof(IManagementOperations.GetFunctionDetailsAsync),name);
+            var response=kind=="WrongTarget"?summary with{Target=target with{DatabaseId="db:other"}}:summary;
+            return Task.FromResult(new FunctionDetails(response,parameters,"int",false,[],source));
+        };
+        using var services=RenderServices(operations);
+        await using var renderer=new HtmlRenderer(services,services.GetRequiredService<ILoggerFactory>());
+        await renderer.Dispatcher.InvokeAsync(async()=>{
+            var output=await renderer.RenderComponentAsync<公開対象文書>(ParameterView.FromDictionary(new Dictionary<string,object?>{
+                {"DB",db},{"状態",document},{"表示中か",true},{"実行可能か",true},{"カタログ版","v1"}}));
+            var html=WebUtility.HtmlDecode(output.ToHtmlString());
+            if(kind=="WrongTarget"){
+                Assert.Contains("公開情報が変わりました",html);
+                Assert.DoesNotContain("data-query-run",html);
+            }else{
+                Assert.Contains(">v"+summary.Version+"<",html);
+                Assert.Contains("amount",html);
+                Assert.Contains("data-query-run ",html);
+                Assert.DoesNotMatch("data-query-run [^>]*disabled",html);
+            }
+            Assert.Equal(1,reads);
+        });
+    }
+
+    [Fact]public async Task HiddenPublishedDocumentDiscardsLateErrorAndReloadsOnReturn(){
+        var operations=DispatchProxy.Create<IManagementOperations,QueryExecutionMeasurements.ReadOperations>();
+        var pending=new TaskCompletionSource<CatalogObjectDetails>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var reads=0;
+        var db=new CatalogDatabase("db:db","Native","db",1,MetadataOperations.Hash,false);
+        var item=MetadataOperations.View;
+        ((QueryExecutionMeasurements.ReadOperations)operations).Read=(name,_)=>{
+            Assert.Equal(nameof(IManagementOperations.GetObjectDetailsAsync),name);
+            return ++reads==1?pending.Task:Task.FromResult(new CatalogObjectDetails(item,[new("CurrentColumn","int")],[],[],null,new("db",1,db.ArtifactHash,null,0,0,false)));
+        };
+        using var services=RenderServices(operations);
+        await using var renderer=new HtmlRenderer(services,services.GetRequiredService<ILoggerFactory>());
+        await renderer.Dispatcher.InvokeAsync(async()=>{
+            公開対象文書? view=null;
+            RenderFragment child=builder=>{
+                builder.OpenComponent<公開対象文書>(0);
+                builder.AddAttribute(1,"DB",db);
+                builder.AddAttribute(2,"状態",new 対象文書状態(db.Id,db.DefinitionId,item));
+                builder.AddComponentReferenceCapture(3,value=>view=(公開対象文書)value);
+                builder.CloseComponent();
+            };
+            var output=await renderer.RenderComponentAsync<CascadingValue<bool>>(ParameterView.FromDictionary(
+                new Dictionary<string,object?>{{"Value",true},{"ChildContent",child}}));
+            Task Visible(bool visible)=>view!.SetParametersAsync(ParameterView.FromDictionary(new Dictionary<string,object?>{{"表示中か",visible}}));
+            var first=Visible(true);
+            await Visible(false);
+            pending.SetException(new ManagementException("OperationFailed","late-error"));
+            await first;
+            Assert.DoesNotContain("late-error",output.ToHtmlString());
+            await Visible(true);
+            Assert.Contains("CurrentColumn",output.ToHtmlString());
+            Assert.Equal(2,reads);
+        });
+    }
+
     [Fact]public async Task SharedTabsExposeTheSelectedViewInBothStates(){
         using var provider=new ServiceCollection().AddLogging().BuildServiceProvider();
         await using var renderer=new HtmlRenderer(provider,provider.GetRequiredService<ILoggerFactory>());
@@ -63,10 +142,16 @@ public sealed class PublishedMetadataDocuments{
                     [nameof(表示タブ列.ラベル)]="リレーションシップの表示",
                     [nameof(表示タブ列.項目)]=new 表示タブ列.項目情報[]{new("source","C#"),new("graph","グラフ"),new("disabled","無効",無効か:true)},
                     [nameof(表示タブ列.接頭辞)]="relationship",
-                    [nameof(表示タブ列.選択ID)]=selection
+                    [nameof(表示タブ列.選択ID)]=selection,
+                    [nameof(表示タブ列.保持する欄)]=new[]{"source"},
+                    [nameof(表示タブ列.表示欄)]=(RenderFragment<string>)(id=>builder=>builder.AddContent(0,"panel-"+id))
                 }));
                 var sourceSelected=selection!="graph";
                 var html=rendered.ToHtmlString();
+                Assert.Contains("panel-source",html);
+                Assert.DoesNotContain("panel-disabled",html);
+                Assert.Equal(!sourceSelected,html.Contains("panel-graph",StringComparison.Ordinal));
+                Assert.Equal(!sourceSelected,html.Contains("hidden>panel-source",StringComparison.Ordinal));
                 Assert.Contains("role=\"tablist\"",html);
                 Assert.Contains($"aria-selected=\"{(sourceSelected?"true":"false")}\" aria-controls=\"relationship-source\"",html);
                 Assert.Contains($"aria-selected=\"{(sourceSelected?"false":"true")}\" aria-controls=\"relationship-graph\"",html);

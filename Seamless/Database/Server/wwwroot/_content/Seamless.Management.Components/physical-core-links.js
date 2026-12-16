@@ -1,3 +1,5 @@
+import { グラフ移動の中断を監視 } from "./execution-plan.js";
+
 const views = new WeakMap();
 
 export function initTopologyViewport(section) {
@@ -26,16 +28,18 @@ export function initTopologyViewport(section) {
     const dimensions = pane => graph(pane).viewBox.baseVal;
 
     function render() {
+        const percent = Math.round(scale * 100);
+        const label = percent + '%';
         for (const pane of panes) {
             const { clientWidth: width, clientHeight: height } = pane.viewport;
             graph(pane).style.transform = `translate(${width / 2 - x * scale}px,${height / 2 - y * scale}px) scale(${scale})`;
-            const label = `${Math.round(scale * 100)}%`;
-            pane.slider.value = Math.round(scale * 100);
-            pane.slider.setAttribute('aria-valuetext', label);
-            pane.output.value = label;
+            if (pane.slider.valueAsNumber !== percent) pane.slider.valueAsNumber = percent;
+            if (pane.slider.getAttribute('aria-valuetext') !== label) pane.slider.setAttribute('aria-valuetext', label);
+            if (pane.output.value !== label) pane.output.value = label;
         }
     }
     function fit() {
+        cancelAnimationFrame(animation);
         const available = visible();
         if (available.length === 0) return;
         fitted = true;
@@ -52,7 +56,8 @@ export function initTopologyViewport(section) {
         x = Math.max(0, Math.min(bounds.width, x));
         y = Math.max(0, Math.min(bounds.height, y));
     }
-    function zoom(pane, next, offsetX = 0, offsetY = 0) {
+    function zoom(next, offsetX = 0, offsetY = 0) {
+        cancelAnimationFrame(animation);
         fitted = false;
         next = Math.max(.01, Math.min(2, next));
         x += offsetX * (1 / scale - 1 / next);
@@ -96,7 +101,7 @@ export function initTopologyViewport(section) {
     for (const [index, pane] of panes.entries()) {
         const viewport = pane.viewport;
         observer.observe(viewport);
-        pane.slider.addEventListener('input', () => zoom(pane, Number(pane.slider.value) / 100), options);
+        pane.slider.addEventListener('input', () => zoom(Number(pane.slider.value) / 100), options);
         pane.frame.querySelector('[data-graph-zoom-fit]').addEventListener('click', fit, options);
         pane.maximize.addEventListener('click', () => expand(index === 0 ? 'left' : 'right', pane.maximize), options);
         pane.restore.addEventListener('click', () => expand(), options);
@@ -117,16 +122,25 @@ export function initTopologyViewport(section) {
                 render();
             }, options);
         }
+        function visibleArea() {
+            const rect = viewport.getBoundingClientRect();
+            rect.x += viewport.clientLeft;
+            rect.y += viewport.clientTop;
+            rect.width = viewport.clientWidth;
+            rect.height = viewport.clientHeight;
+            return rect;
+        }
+        function zoomAt(next, clientX, clientY) {
+            const rect = visibleArea();
+            zoom(next, clientX - rect.left - rect.width / 2, clientY - rect.top - rect.height / 2);
+        }
         viewport.addEventListener('wheel', event => {
             event.preventDefault();
-            cancelAnimationFrame(animation);
-            const rect = viewport.getBoundingClientRect();
-            zoom(pane, scale * Math.exp(-event.deltaY * .002),
-                event.clientX - rect.left - viewport.clientWidth / 2, event.clientY - rect.top - viewport.clientHeight / 2);
+            zoomAt(scale * Math.exp(-event.deltaY * .002), event.clientX, event.clientY);
         }, { ...options, passive: false });
         viewport.addEventListener('focusin', event => {
             if (event.target === viewport || !graph(pane).contains(event.target)) return;
-            const area = viewport.getBoundingClientRect();
+            const area = visibleArea();
             const node = event.target.getBoundingClientRect();
             if (node.left >= area.left && node.right <= area.right &&
                 node.top >= area.top && node.bottom <= area.bottom) return;
@@ -145,11 +159,12 @@ export function initTopologyViewport(section) {
         viewport.addEventListener('keydown', event => {
             if (event.target !== viewport) return;
             if (event.key === '+' || event.key === '-') {
-                zoom(pane, scale * (event.key === '+' ? 1.2 : 1 / 1.2));
+                zoom(scale * (event.key === '+' ? 1.2 : 1 / 1.2));
                 event.preventDefault();
             }
             const delta = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] }[event.key];
             if (delta) {
+                cancelAnimationFrame(animation);
                 fitted = false;
                 x += delta[0] * 45 / scale;
                 y += delta[1] * 45 / scale;
@@ -159,7 +174,7 @@ export function initTopologyViewport(section) {
             }
         }, options);
         const pointers = new Map();
-        let moved = false, vx = 0, vy = 0, lastMove = 0, ignoreClick = 0;
+        let moved = false, vx = 0, vy = 0, lastMove = 0;
         viewport.addEventListener('pointerdown', event => {
             if (event.button !== 0) return;
             cancelAnimationFrame(animation);
@@ -167,7 +182,8 @@ export function initTopologyViewport(section) {
             pointers.set(event.pointerId, { x: event.clientX, y: event.clientY, at: performance.now() });
         }, options);
         viewport.addEventListener('click', event => {
-            if (performance.now() < ignoreClick && event.detail !== 0) {
+            // ドラッグ由来のクリックだけを抑え、次の pointerdown からは選択を許す。
+            if (moved && event.detail !== 0) {
                 event.preventDefault();
                 event.stopPropagation();
             }
@@ -181,17 +197,17 @@ export function initTopologyViewport(section) {
             fitted = false;
             if (!viewport.hasPointerCapture(event.pointerId)) viewport.setPointerCapture(event.pointerId);
             const now = performance.now();
-            const other = [...pointers.entries()].find(([id]) => id !== event.pointerId)?.[1];
-            pointers.set(event.pointerId, { x: event.clientX, y: event.clientY, at: now });
+            let other;
+            if (pointers.size > 1) {
+                for (const point of pointers.values()) if (point !== old) { other = point; break; }
+            }
             if (other) {
-                const rect = viewport.getBoundingClientRect();
                 const previous = Math.hypot(old.x - other.x, old.y - other.y);
                 const distance = Math.hypot(event.clientX - other.x, event.clientY - other.y);
                 x -= dx / (2 * scale);
                 y -= dy / (2 * scale);
-                zoom(pane, scale * distance / Math.max(previous, 1),
-                    (event.clientX + other.x) / 2 - rect.left - viewport.clientWidth / 2,
-                    (event.clientY + other.y) / 2 - rect.top - viewport.clientHeight / 2);
+                zoomAt(scale * distance / Math.max(previous, 1),
+                    (event.clientX + other.x) / 2, (event.clientY + other.y) / 2);
                 vx = 0;
                 vy = 0;
             } else {
@@ -202,11 +218,13 @@ export function initTopologyViewport(section) {
                 limit();
                 render();
             }
+            old.x = event.clientX;
+            old.y = event.clientY;
+            old.at = now;
             lastMove = now;
         }, options);
         function finish(event) {
             if (!pointers.delete(event.pointerId) || pointers.size || !moved) return;
-            ignoreClick = performance.now() + 160;
             if (event.type !== 'pointerup' || reducedMotion.matches || performance.now() - lastMove > 100) return;
             const drift = () => {
                 vx *= .87;
@@ -219,6 +237,15 @@ export function initTopologyViewport(section) {
             };
             animation = requestAnimationFrame(drift);
         }
+        グラフ移動の中断を監視(viewport, id => {
+            // 通常の pointerup に続く capture 解除では慣性移動を残す。
+            if (id !== undefined && !pointers.has(id)) return;
+            cancelAnimationFrame(animation);
+            for (const key of pointers.keys()) {
+                if (viewport.hasPointerCapture(key)) viewport.releasePointerCapture(key);
+            }
+            pointers.clear();
+        }, options);
         document.addEventListener('pointerup', finish, options);
         document.addEventListener('pointercancel', finish, options);
     }

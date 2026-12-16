@@ -57,10 +57,12 @@ public static partial class DatabaseDesigner{
         SymbolEqualityComparer.Default.Equals(owner,container)||SymbolEqualityComparer.Default.Equals(owner,container.ContainingNamespace);
     private static ITypeSymbol? SetElement(ITypeSymbol type)=>type is INamedTypeSymbol{Name:"ISet",TypeArguments.Length:1} set&&set.ContainingNamespace.ToDisplayString()=="Seamless.Collections"?set.TypeArguments[0]:null;
 
-    private static QueryMember? FindQueryMember(CSharpCompilation compilation,Definition definition,string path){
+    private static QueryMember[] QueryMembers(CSharpCompilation compilation,Definition definition){
         var container=Container(compilation,definition);
-        return QueryMembers(compilation,container,Schemas(definition,container)).SingleOrDefault(member=>member.Path==path);
+        return QueryMembers(compilation,container,Schemas(definition,container));
     }
+    private static QueryMember? FindQueryMember(CSharpCompilation compilation,Definition definition,string path)=>
+        QueryMembers(compilation,definition).SingleOrDefault(member=>member.Path==path);
     private static ISymbol? RegisteredQueryMember(Compilation compilation,Definition definition){
         var type=compilation.GetTypeByMetadataName(definition.EntryType);
         if(type is null){return null;}

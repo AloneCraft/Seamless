@@ -50,7 +50,7 @@ Seamless・.NETホスト・VSTest・NuGet関連の環境変数は、名前と値
 
 失敗した工程以降は開始せず、`regression-result.json` に合格済み工程と停止箇所を記録する。`-ReuseFrom <前回の試行フォルダー>` では、前回の終端記録が再開可能で、合格済み工程が新しい計画の先頭と同じ順序の場合に、各工程の元の証跡を照合する。不一致はそこで停止し、合格記録や後続工程を自動で作り直さない。終了を確認できない試行は、元のプロセスと記録を照合するまで再開対象から外す。この入口の合格は計画に含めた工程の結果を表す。
 
-`New-WindowsRegressionPlan.ps1` は、固定した候補の `-SnapshotManifest` と、同じ候補をDebug・Releaseでビルドした `-ArtifactRoot` を受け取る。MemoryPack生成器のパスを `-MemoryPackGenerator`、使用する.NET SDKとランタイムの版を `-SdkVersion` と `-RuntimeVersion`、計画ファイルを `-OutputPath` に指定する。Gatewayと管理の各構成をフィルターなしで実行する四工程を出力し、回帰再開条件になっているFLinq・復旧ケースと、Managerの実接続・描画の証跡を必須にする。計画を作成する際に、生成器と、テスト・Managerの `.deps.json` が指定するプロジェクトDLL/PDBを固定ソースと照合する。パッケージ由来の依存物は内容のハッシュに含める。
+`New-WindowsRegressionPlan.ps1` は、固定した候補の `-SnapshotManifest` と、同じ候補をDebug・Releaseでビルドした `-ArtifactRoot` を受け取る。MemoryPack生成器のパスを `-MemoryPackGenerator`、使用する.NET SDKとランタイムの版を `-SdkVersion` と `-RuntimeVersion`、計画ファイルを `-OutputPath` に指定する。各構成の `Management.Tests.dll` を完全修飾名に `Seamless.Database.Gateway.Tests.` を含む試験とそれ以外に分け、全件を一度ずつ実行する四工程を出力する。回帰再開条件になっているFLinq・復旧ケースと、Managerの実接続・描画の証跡を必須にする。計画を作成する際に、生成器と、テスト・Managerの `.deps.json` が指定するプロジェクトDLL/PDBを固定ソースと照合する。パッケージ由来の依存物は内容のハッシュに含める。
 
 四工程は、構成ごとの生成器とManagerを指定し、工程の前後で固定ソースと計画に記録した成果物のハッシュを照合する。成果物のハッシュを持たない既存の固定候補計画は作成し直す。試験データとキャッシュは `F:/Seamless` 配下の短い隔離パスへ分け、その所在を `test-runtime.json` に保存する。配布物を照合する際は、完了した全件回帰の元の合格工程を参照する。
 
@@ -191,12 +191,12 @@ namespace ShopDb.Lib{
 
 Managerのコード編集（登録クエリ・C#クエリ）からは、`ShopDb.Lib.Pricing.WithTax(row.Price)` のように呼べる。
 
-DBクラスに `IDatabasePublishEvent` を付けると、公開のたびに新しい版のデータへ `Published` が1回だけ呼ばれる。古い版のデータを移した後、確定の前に、サーバーが開いた取引の中で動くので、表へそのまま書ける。例外を出すと公開は失敗し、前の版がそのまま残る。再起動では呼ばれない。主ファイルの DB クラスは `partial` なので、この処理も追加ファイルに分けて書ける。
+DBクラスに `IDatabasePublishEvent` を付けると、公開のたびに新しい版のデータへ `Published` が1回だけ呼ばれる。古い版のデータを移した後、確定の前に、サーバーが開いた取引の中で動くので、表へそのまま書ける。例外を出すと公開は失敗し、前の版がそのまま残る。再起動では呼ばれない。追加ファイルに分ける場合は、主ファイルと同じ名前空間で `partial class DatabaseContainer` に実装する。
 
 ```csharp
 // Events\Published.cs
 namespace ShopDb{
-    public sealed partial class Database:global::Seamless.Database.IDatabasePublishEvent{
+    public sealed partial class DatabaseContainer:global::Seamless.Database.IDatabasePublishEvent{
         public void Published(global::Seamless.Database.DatabasePublishContext context){
             if(context.IsFirstPublication){ /* 初期データを入れる */ }
         }

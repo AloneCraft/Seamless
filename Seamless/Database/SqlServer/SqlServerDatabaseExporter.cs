@@ -343,7 +343,7 @@ public static partial class SqlServerDatabaseExporter{
             Types.IFixedDecimal fixedDecimal=>fixedDecimal.Value,
             Microsoft.SqlServer.Types.SqlHierarchyId or Microsoft.SqlServer.Types.SqlGeometry or Microsoft.SqlServer.Types.SqlGeography
                 =>(object?)Functions.SqlServerUdtBinary.ToBinary(value)??DBNull.Value,
-            Enum item=>Convert.ChangeType(item,Enum.GetUnderlyingType(item.GetType()),global::System.Globalization.CultureInfo.InvariantCulture),
+            Enum item=>Value(Convert.ChangeType(item,Enum.GetUnderlyingType(item.GetType()),global::System.Globalization.CultureInfo.InvariantCulture)),
             // bit(Seamless.Database.SqlServer.Types.Bit)と固定容量の文字列は、SQL の値へ直す。
             Types.Bit bit=>(bool)bit,
             global::Seamless.Collections.IFixedText text=>text.ToString(),

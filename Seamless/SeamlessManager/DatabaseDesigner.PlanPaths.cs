@@ -10,14 +10,21 @@ public static partial class DatabaseDesigner{
     /// </summary>
     public static SourceFile? ResolvePlanSourceFile(SourceSnapshot source,string recordedPath){
         var path=recordedPath.Replace('\\','/');
-        if(path.Split('/').Any(part=>part is "." or "..")){return null;}
+        foreach(var range in path.AsSpan().Split('/')){
+            if(path.AsSpan()[range] is "." or ".."){return null;}
+        }
         var windows=path.StartsWith("//",StringComparison.Ordinal)
             ||path.Length>=3&&char.IsAsciiLetter(path[0])&&path[1]==':'&&path[2]=='/';
         var absolute=windows||path.StartsWith("/",StringComparison.Ordinal);
         var comparison=windows?StringComparison.OrdinalIgnoreCase:StringComparison.Ordinal;
-        var matches=source.Files.Where(file=>absolute
-            ?path.EndsWith("/"+file.Path.Replace('\\','/'),comparison)
-            :path.Equals(file.Path.Replace('\\','/'),comparison)).Take(2).ToArray();
-        return matches.Length==1?matches[0]:null;
+        SourceFile? match=null;
+        foreach(var file in source.Files){
+            var start=path.Length-file.Path.Length;
+            if(absolute?start<=0||path[start-1]!='/':start!=0){continue;}
+            if(!path.AsSpan(start).Equals(file.Path.Replace('\\','/'),comparison)){continue;}
+            if(match is not null){return null;}
+            match=file;
+        }
+        return match;
     }
 }

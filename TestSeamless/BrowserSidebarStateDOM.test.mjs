@@ -1,20 +1,19 @@
-import test, { before, after } from 'node:test';
+import { assets, managerTestPages } from './ManagerEditorAssets.mjs';
+import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createRequire } from 'node:module';
 import { readFile } from 'node:fs/promises';
 
-const entry = process.env.SEAMLESS_TEST_PLAYWRIGHT_ENTRY;
-const executablePath = process.env.SEAMLESS_TEST_CHROME_EXECUTABLE;
-if (!entry || !executablePath) throw new Error('Explicit owned Playwright and Chrome paths are required.');
-const { chromium } = createRequire(entry)(entry);
-const source = await readFile(new URL('../Seamless.Management.Components/wwwroot/browser-state.js', import.meta.url), 'utf8');
+const newPage = managerTestPages();
+const source = await readFile(new URL('browser-state.js', assets), 'utf8');
 const moduleUrl = 'data:text/javascript;base64,' + Buffer.from(source).toString('base64');
 const key = 'Seamless.Manager.Sidebar.v1.' + 'a'.repeat(32) + '.b3duZXI=';
-let browser;
-before(async () => { browser = await chromium.launch({ executablePath, headless: true, args: ['--no-first-run', '--no-default-browser-check', '--disable-extensions'] }); });
-after(async () => { await browser?.close(); });
-async function fixture() {
-    const page = await browser.newPage();
+async function openTab(page) {
+    const tab = page.waitForEvent('popup');
+    await page.evaluate(() => { window.open('about:blank','_blank'); });
+    return tab;
+}
+async function fixture(opener) {
+    const page = opener ? await openTab(opener) : await newPage();
     await page.route('http://sidebar.invalid/**', route => route.fulfill({ contentType: 'text/html; charset=utf-8', body: '<div id="root"><aside class="ナビゲーション" style="height:100px;overflow:auto"><div style="height:1000px">Sidebar</div></aside></div>' }));
     await page.goto('http://sidebar.invalid/manager/first/');
     return page;
@@ -37,7 +36,7 @@ test('same browser origin restores DB and sidebar state after reload and changed
         });
         await page.goto('http://sidebar.invalid/manager/new-random-path/');
         const state = await initialize(page);
-        assert.deepEqual(state, { format: 2, openDatabaseIds: ['db:one'], systemExpanded: true, scrollTop: 160, sidebarWidth: 254, sidebarCollapsed: false });
+        assert.deepEqual(state, { format: 2, openDatabaseIds: ['db:one'], systemExpanded: true, scrollTop: 160, sidebarWidth: 320, sidebarCollapsed: false });
         await page.evaluate(() => window.engine.restoreScroll());
         assert.equal(await page.locator('aside').evaluate(element => element.scrollTop), 160);
         assert.equal(await page.evaluate(key => localStorage.getItem(key).includes('sourceCode'), key), false);
@@ -78,6 +77,150 @@ test('published metadata uses format five without a source hash and preserves ol
         assert.equal((await page.evaluate(key => JSON.parse(localStorage.getItem(key)),key)).format,4);
         for (const doc of [documentReference({publishedOnly:true,definitionHash:'',view:'C#'}),documentReference({publishedOnly:true,view:'データ'})]) {
             await assert.rejects(page.evaluate(doc => window.engine.save({format:1,openDatabaseIds:[],systemExpanded:false,scrollTop:0},[],{documents:[doc],selectedDocument:0}),doc));
+        }
+    } finally { await page.close(); }
+});
+test('another tab keeps its documents and DB order when the older tab scrolls, resizes or expands a DB', async () => {
+    const page = await fixture();
+    const other = await fixture(page);
+    try {
+        const base = { format:1, openDatabaseIds:['db:a'], systemExpanded:false, scrollTop:0 };
+        const old = documentReference();
+        const current = documentReference({objectId:'Current', kind:'View', view:'最適化'});
+        await initialize(page);
+        await page.evaluate(({base,old}) => window.engine.save(base,['db:a','db:b'],{documents:[old],selectedDocument:0}),{base,old});
+        await initialize(other);
+        await other.evaluate(({base,current}) => window.engine.save({...base,systemExpanded:true},['db:b','db:a'],{documents:[current],selectedDocument:0}),{base,current});
+        const read = () => other.evaluate(key => JSON.parse(localStorage.getItem(key)),key);
+        const expected = await read();
+        await page.evaluate(() => {
+            const sidebar = document.querySelector('aside');
+            sidebar.scrollTop = 150;
+            sidebar.dispatchEvent(new Event('scroll'));
+        });
+        expected.scrollTop = 150;
+        assert.deepEqual(await read(),expected);
+        await page.evaluate(() => {
+            const root = document.querySelector('#root');
+            root.dataset.sidebarWidth = '410';
+            root.dispatchEvent(new CustomEvent('seamless-sidebar-change'));
+        });
+        expected.sidebarWidth = 410;
+        assert.deepEqual(await read(),expected);
+        await page.evaluate(({base,old}) => window.engine.save({...base,openDatabaseIds:['db:b']},['db:a','db:b'],{documents:[old],selectedDocument:0}),{base,old});
+        expected.openDatabaseIds = ['db:b'];
+        assert.deepEqual(await read(),expected);
+        await other.evaluate(({base,current,old}) => window.engine.save({...base,systemExpanded:true},['db:b','db:a'],{documents:[current,old],selectedDocument:1}),{base,current,old});
+        expected.documents = [current,old];
+        expected.selectedDocument = 1;
+        assert.deepEqual(await read(),expected);
+    } finally { await other.close(); await page.close(); }
+});
+
+test('duplicate scroll notifications do not repeat writes or resurrect cleared documents', async () => {
+    const page = await fixture();
+    try {
+        await initialize(page);
+        const result = await page.evaluate(({key,doc}) => {
+            window.engine.save({format:1,openDatabaseIds:[],systemExpanded:false,scrollTop:0},[],{documents:[doc],selectedDocument:0});
+            const set = Storage.prototype.setItem;
+            let writes = 0;
+            Storage.prototype.setItem = function(k,v) { writes++; set.call(this,k,v); };
+            const sidebar = document.querySelector('aside');
+            sidebar.scrollTop = 180;
+            sidebar.dispatchEvent(new Event('scroll'));
+            sidebar.dispatchEvent(new Event('scroll'));
+            const position = JSON.parse(localStorage.getItem(key)).scrollTop;
+            localStorage.removeItem(key);
+            sidebar.scrollTop = 90;
+            sidebar.dispatchEvent(new Event('scroll'));
+            document.querySelector('#root').dispatchEvent(new CustomEvent('seamless-sidebar-change'));
+            return [position,writes,localStorage.getItem(key)];
+        },{key,doc:documentReference()});
+        assert.deepEqual(result,[180,1,null]);
+    } finally { await page.close(); }
+});
+
+test('保存を消した後に古いタブでDBを開いても、変更していない文書と表示順は復活しない', async () => {
+    const page = await fixture();
+    try {
+        await initialize(page);
+        const result = await page.evaluate(({ key, doc }) => {
+            const base = { format:1, openDatabaseIds:[], systemExpanded:true, scrollTop:0 };
+            const order = ['db:b','db:a'];
+            const documents = { documents:[doc], selectedDocument:0 };
+            window.engine.save(base, order, documents);
+            localStorage.removeItem(key);
+            const opened = { ...base, openDatabaseIds:['db:b'] };
+            window.engine.save(opened, order, documents);
+            const saved = JSON.parse(localStorage.getItem(key));
+            window.engine.save(opened, order, { documents:[{ ...doc, view:'データ' }], selectedDocument:0 });
+            return [saved, JSON.parse(localStorage.getItem(key))];
+        }, { key, doc:documentReference() });
+        const [saved, edited] = result;
+        assert.deepEqual(saved.openDatabaseIds,['db:b']);
+        assert.equal(saved.documents,undefined);
+        assert.equal(saved.databaseOrder,undefined);
+        assert.equal(saved.systemExpanded,false);
+        assert.deepEqual(edited.documents,[documentReference({ view:'データ' })]);
+        assert.equal(edited.selectedDocument,0);
+        assert.deepEqual(edited.databaseOrder,[]);
+    } finally { await page.close(); }
+});
+
+test('a tab initialized before the first save preserves the other tab’s new documents', async () => {
+    const page = await fixture();
+    const other = await fixture(page);
+    try {
+        await initialize(page);
+        await initialize(other);
+        const doc = documentReference();
+        await other.evaluate(doc => {
+            document.querySelector('#root').dataset.sidebarWidth = '470';
+            window.engine.save({format:1,openDatabaseIds:['db:a'],systemExpanded:true,scrollTop:0},['db:a'],{documents:[doc],selectedDocument:0});
+        },doc);
+        await page.evaluate(() => window.engine.save({format:1,openDatabaseIds:[],systemExpanded:false,scrollTop:0}));
+        const initial = await page.evaluate(key => JSON.parse(localStorage.getItem(key)),key);
+        assert.deepEqual(initial.documents,[doc]);
+        assert.equal(initial.sidebarWidth,470);
+        await page.evaluate(() => window.engine.save({format:1,openDatabaseIds:[],systemExpanded:false,scrollTop:0},[],{documents:[],selectedDocument:null}));
+        const saved = await page.evaluate(key => JSON.parse(localStorage.getItem(key)),key);
+        assert.deepEqual(saved.documents,[doc]);
+        assert.equal(saved.selectedDocument,0);
+        assert.deepEqual(saved.databaseOrder,['db:a']);
+        assert.deepEqual(saved.openDatabaseIds,['db:a']);
+        assert.equal(saved.systemExpanded,true);
+    } finally { await other.close(); await page.close(); }
+});
+
+test('invalid state written elsewhere is reported once and not overwritten on scroll', async () => {
+    const page = await fixture();
+    try {
+        await initialize(page);
+        const outcome = await page.evaluate(key => {
+            window.engine.save({format:1,openDatabaseIds:[],systemExpanded:false,scrollTop:0});
+            localStorage.setItem(key,'bad-json');
+            document.querySelector('aside').scrollTop = 123;
+            for (let i=0;i<2;i++) document.querySelector('aside').dispatchEvent(new Event('scroll'));
+            return [localStorage.getItem(key),window.failures];
+        },key);
+        assert.deepEqual(outcome,['bad-json',['表示状態保存失敗Async']]);
+    } finally { await page.close(); }
+});
+
+test('mixed workspace restores data-only objects, properties and optimization tabs together', async () => {
+    const page = await fixture(); try {
+        await initialize(page);
+        const documents = [['Set','データ'],['SystemView','データ'],['SystemProperty','データ'],['Property','C#'],
+            ['View','最適化'],['ScalarFunction','最適化'],['TableFunction','最適化']]
+            .map(([kind,view]) => documentReference({kind,view,objectId:kind+'1'}));
+        await page.evaluate(documents => window.engine.save({format:1,openDatabaseIds:[],systemExpanded:false,scrollTop:0},[],{documents,selectedDocument:4}),documents);
+        await page.goto('http://sidebar.invalid/manager/mixed/');
+        const state = await initialize(page);
+        assert.deepEqual(state.documents,documents);
+        assert.equal(state.selectedDocument,4);
+        for (const kind of ['Set','SystemView','SystemProperty','Property','RegisteredFunction','Table']) {
+            await assert.rejects(page.evaluate(doc => window.engine.save({format:1,openDatabaseIds:[],systemExpanded:false,scrollTop:0},[],{documents:[doc],selectedDocument:0}),documentReference({kind,view:'最適化'})));
         }
     } finally { await page.close(); }
 });
@@ -129,7 +272,8 @@ test('scroll persistence reports quota failures once and disposal removes the li
             window.engine.save({ format: 1, openDatabaseIds: [], systemExpanded: false, scrollTop: 0 });
             Storage.prototype.setItem = () => { throw new DOMException('Full', 'QuotaExceededError'); };
             const sidebar = document.querySelector('aside');
-            sidebar.dispatchEvent(new Event('scroll')); sidebar.dispatchEvent(new Event('scroll'));
+            sidebar.scrollTop = 120; sidebar.dispatchEvent(new Event('scroll'));
+            sidebar.scrollTop = 140; sidebar.dispatchEvent(new Event('scroll'));
         });
         assert.deepEqual(await page.evaluate(() => window.failures), ['表示状態保存失敗Async']);
         await page.evaluate(() => { window.engine.dispose(); document.querySelector('aside').dispatchEvent(new Event('scroll')); });
@@ -172,4 +316,31 @@ test('display order rejects duplicate, unbounded and name-derived identifiers', 
             assert.equal(invalid, true);
         }
     } finally { await page.close(); }
+});
+test('外部接続は別タブの最新履歴を維持し、破損時には書き込まない', async () => {
+    const url = 'data:text/javascript;base64,' + (await readFile(new URL('external-history.js', assets))).toString('base64');
+    const id = key.replace('Sidebar', 'ExternalConnections');
+    const first = await fixture();
+    try {
+        const second = await fixture(first);
+        for (const page of [first, second]) {
+            await page.evaluate(async url => { window.connections = await import(url); }, url);
+        }
+        await first.evaluate(id => localStorage.removeItem(id), id);
+        const add = (page, value) => page.evaluate(([id, value]) => connections.remember(id, value), [id, value]);
+        assert.deepEqual(await second.evaluate(id => connections.read(id), id), []);
+        await add(first, 'Server=A');
+        assert.deepEqual(await add(second, 'Server=B'), ['Server=B', 'Server=A']);
+        assert.deepEqual(await add(first, 'Server=A'), ['Server=A', 'Server=B']);
+        await assert.rejects(add(first, 'Server=A;Pwd=example'), /password/);
+        const full = Array.from({ length: 20 }, (_, i) => 'Server=' + i);
+        await first.evaluate(([id, list]) => localStorage.setItem(id, JSON.stringify(list)), [id, full]);
+        assert.deepEqual(await add(second, 'Server=C'), ['Server=C', ...full.slice(0, 19)]);
+        for (const raw of ['', '{', '[null]']) {
+            await first.evaluate(([id, raw]) => localStorage.setItem(id, raw), [id, raw]);
+            await assert.rejects(add(second, 'Server=D'), /SyntaxError|Invalid connection history/);
+            assert.equal(await first.evaluate(id => localStorage.getItem(id), id), raw);
+        }
+        await second.close();
+    } finally { await first.close(); }
 });

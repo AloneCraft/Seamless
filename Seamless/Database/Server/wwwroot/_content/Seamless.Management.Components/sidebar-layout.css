@@ -26,7 +26,6 @@
 .管理ワークスペース>.ナビゲーション :is(.ソース入口,.区分見出し,.対象内容,.管理入口,select:not([multiple])){font-size:16px!important}
 .ナビゲーション .件数{font-size:12px}
 .ナビゲーション .ブランド{font-size:18px}
-.ナビゲーション>[data-対象-id="databases"]>.操作帯{order:1}
 .ナビゲーション>[data-対象-id="databases"],.DB一覧 .対象行{min-height:var(--ツリー行高)}
 .ナビゲーション>[data-対象-id="databases"]{margin-block:0}
 .DB一覧 :is(.対象行,.ツリー列外枠,.ツリー新規行,.ツリー追加行){margin-block:0 var(--行間隔)}

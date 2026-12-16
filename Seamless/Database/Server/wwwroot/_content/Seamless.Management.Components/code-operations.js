@@ -143,6 +143,9 @@ export function コードシンボルを強調(現在を読む, 調べる, 描�
     }};
 }
 
+// 比較欄は別にバンドルされるため、同じ文書のコピー順を両モジュールで共有する。
+const 保留コピー = Symbol.for('Seamless.Management.pendingCopy');
+
 export async function コードをコピー(ボタン, 本文) {
     const 文書 = ボタン.ownerDocument;
     const 枠 = ボタン.parentElement;
@@ -153,17 +156,47 @@ export async function コードをコピー(ボタン, 本文) {
         通知.setAttribute('role', 'status');
         ボタン.after(通知);
     }
+    通知.textContent = '';
+    文書[保留コピー]?.();
+    const 監視 = new AbortController();
+    const 取り消す = () => {
+        監視.abort();
+        delete 文書[保留コピー];
+    };
+    文書[保留コピー] = 取り消す;
+    const 設定 = {capture: true, signal: 監視.signal};
+    文書.addEventListener('copy', 取り消す, 設定);
+    文書.addEventListener('cut', 取り消す, 設定);
+    // Blazor からの書き込みは copy イベントを発生させない。サーバーの応答を待つ前に順序を確定する。
+    文書.addEventListener('click', イベント => {
+        if (イベント.target.closest?.('[data-テキストコピー]:not(:disabled)')) 取り消す();
+    }, 設定);
+    const 最新 = () => 文書[保留コピー] === 取り消す;
+    let 結果;
     try {
         const {navigator: {clipboard}, ClipboardItem, Blob} = 文書.defaultView;
-        if (typeof 本文 === 'function' && ClipboardItem && clipboard.write) {
-            const データ = Promise.resolve().then(本文).then(値 => new Blob([値], {type: 'text/plain'}));
-            await clipboard.write([new ClipboardItem({'text/plain': データ})]);
+        if (typeof 本文 !== 'function') {
+            await clipboard.writeText(本文);
+        } else if (ClipboardItem && clipboard.write) {
+            const データ = Promise.resolve().then(本文).then(値 => {
+                if (!最新()) throw new DOMException('別のコピーが開始されました。', 'AbortError');
+                return new Blob([値], {type: 'text/plain'});
+            });
+            // 書き込みが先に拒否されたときも、遅れて失敗する本文取得を未処理にしない。
+            const 書き込む = async () => clipboard.write([new ClipboardItem({'text/plain': データ})]);
+            await Promise.all([データ, 書き込む()]);
         } else {
-            await clipboard.writeText(typeof 本文 === 'function' ? await 本文() : 本文);
+            const 値 = await 本文();
+            if (最新()) await clipboard.writeText(値);
         }
-        通知.textContent = ボタン.dataset.コピー成功;
+        結果 = ボタン.dataset.コピー成功;
     } catch {
-        通知.textContent = ボタン.dataset.コピー失敗;
+        結果 = ボタン.dataset.コピー失敗;
+    } finally {
+        if (最新()) {
+            取り消す();
+            通知.textContent = 結果;
+        }
     }
 }
 

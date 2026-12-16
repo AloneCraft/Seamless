@@ -30,8 +30,8 @@
                 <div class="ツリー列外枠" data-列名="@列.Name" data-移動先="@(移動先==列.Name?"true":"false")" @ondragover="()=>移動先=列.Name" @ondragover:preventDefault="true" @ondrop="()=>列を移動(列.Name)" @ondrop:preventDefault="true">
                     <span class="ツリー列ドラッグ" draggable="@((編集基準 is null&&!保存中か).ToString().ToLowerInvariant())" title="@表示文言.取得("ドラッグして表示順を変更")" aria-label="@表示文言.取得("ドラッグして表示順を変更")" @ondragstart="()=>移動元=列.Name" @ondragend="移動取消"><操作アイコン 種類="ドラッグ"/></span>
                     <div class="ツリー列行" role="group" tabindex="@(列を編集できるか||列選択時.HasDelegate?0:-1)" aria-label="@列.Name"
-                         aria-current="@(列選択中か?.Invoke(対象,列.Name,引数か)==true?"true":null)" aria-keyshortcuts="@(列を編集できるか?"Enter F2":"Enter")"
-                         title="@表示文言.取得(編集文言)" @onclick="()=>列を選ぶAsync(列)" @ondblclick="()=>編集開始(列)"
+                         aria-current="@(列選択中か?.Invoke(対象,列.Name,引数か)==true?"true":null)" aria-keyshortcuts="@列操作キー"
+                         title="@(列を編集できるか?表示文言.取得(編集文言):null)" @onclick="()=>列を選ぶAsync(列)" @ondblclick="()=>編集開始(列)"
                          @onkeydown="引数=>列表示キー時Async(引数,列)" @onkeydown:stopPropagation="true">
                         @if(差分か){
                             <span class="下書き二段">@列表示(旧!,"下書き変更前")@列表示(列,"下書き変更後")</span>
@@ -95,11 +95,11 @@
     </span>;
     // 表示中の列と同じ1行・同じ高さで編集する。初期値・変換式は行の上へ重ねて開き、他の行の位置を動かさない。
     private RenderFragment 列入力()=>@<text>
-        <div class="ツリー列外枠 ツリー列編集中" data-column-editor data-editor-initial-focus="@(型へフォーカスか?"type":"name")" role="group" aria-label="@表示文言.取得(編集文言)" @onkeydown="列編集キー時Async">
+        <div class="ツリー列外枠 ツリー列編集中" data-column-editor="@(元の列?.Name??"")" data-editor-initial-focus="@(型へフォーカスか?"type":"name")" role="group" aria-label="@表示文言.取得(編集文言)" @onkeydown="列編集キー時Async">
             <span class="ツリー列ドラッグ" aria-hidden="true">@if(元の列 is null){<span class="新規入力印">＊</span>}else{<操作アイコン 種類="ドラッグ"/>}</span>
             <div class="ツリー列行 ツリー列編集行">
                 <input @ref="名前入力" data-column-name-input aria-label="@表示文言.取得(引数か?"引数名":"列名")" disabled="@(!編集可能か||編集操作停止中か||保存中か)" @bind="列名" @bind:event="oninput" @onkeydown="列入力キー時Async"/>
-                <span class="ツリー列型入力" @onkeydown="列入力キー時Async"><型入力 @ref="型入力欄" ラベル="@(引数か?"引数の型":"列の型")" 値="@列型" 候補="列の型候補" 値変更時="型変更"/></span>
+                <span class="ツリー列型入力" @onkeydown="列入力キー時Async"><型入力 ラベル="@(引数か?"引数の型":"列の型")" 値="@列型" 候補="列の型候補" 値変更時="型変更"/></span>
                 @if(テーブルか){
                     <列主キー切替 値="@主キーか" 値変更時="主キー変更" 無効か="@(!編集可能か||編集操作停止中か||保存中か)"/>
                     <label><input type="checkbox" data-column-nullable checked="@NULL許容か" disabled="@(!編集可能か||編集操作停止中か||保存中か||主キーか)" @onchange="NULL許容変更"/>@表示文言.取得("NULL許容")</label>
@@ -109,10 +109,8 @@
                     <button type="button" class="行右ボタン" title="@表示文言.取得("削除")" aria-label="@表示文言.取得("削除")" disabled="@(編集操作停止中か||保存中か)" data-ui-sound="edit" @onclick="()=>反映Async(true)"><操作アイコン 種類="削除"/></button>
                 }
                 <button type="button" class="行右ボタン" title="@表示文言.取得("下書きに反映 · Enter")" aria-label="@表示文言.取得("下書きに反映")" disabled="@(!編集可能か||編集操作停止中か||保存中か)" data-ui-sound="confirm" @onclick="確定Async"><操作アイコン 種類="確認"/></button>
-                <button type="button" class="行右ボタン" title="@表示文言.取得("取消")" aria-label="@表示文言.取得("取消")" disabled="@保存中か" data-ui-sound="cancel" @onclick="取消Async"><操作アイコン 種類="戻す"/></button>
+                <button type="button" class="行右ボタン" title="@表示文言.取得("取消")" aria-label="@表示文言.取得("取消")" disabled="@保存中か" data-edit-cancel data-ui-sound="cancel" @onclick="取消Async"><操作アイコン 種類="戻す"/></button>
             </div>
-            <button type="button" hidden data-tree-edit-commit data-ui-sound="confirm" @onclick="確定Async"></button>
-            <button type="button" hidden data-tree-edit-discard data-ui-sound="cancel" @onclick="取消Async"></button>
             @if(式表示中か){
                 <div class="ツリー列式ポップ" role="dialog" aria-label="@表示文言.取得("初期値・変換式")">
                     <label class="ツリー列式">@表示文言.取得("初期値・変換式")<input aria-label="@表示文言.取得("初期値・変換式")" title="@表示文言.取得("既存行へ設定するC#式。nullも明示できます。")" disabled="@(!編集可能か||編集操作停止中か||保存中か)" @bind="列式" @bind:event="oninput"/></label>
@@ -162,8 +160,7 @@
     private string? 案内;
     private bool 主キーか,NULL許容か,保存中か,式表示中か;
     private ElementReference 名前入力;
-    private 型入力? 型入力欄;
-    private bool 列へフォーカスか,型へフォーカスか;
+    private bool 追加へフォーカスか,型へフォーカスか;
     private Definition? 読取公開定義;
     private CatalogObject? 読取公開対象;
     private ColumnDesign[] 公開列=[];
@@ -179,10 +176,10 @@
         if(this.編集基準 is null&&!ReferenceEquals(this.読取定義,this.定義)){this.読み込む();}
     }
     protected override async Task OnAfterRenderAsync(bool 初回か){
-        if(!this.列へフォーカスか){return;}
-        this.列へフォーカスか=false;
-        if(this.型へフォーカスか&&this.型入力欄 is{} 型){await 型.フォーカスAsync();}
-        else{await this.名前入力.FocusAsync(preventScroll:true);}
+        if(!this.追加へフォーカスか){return;}
+        this.追加へフォーカスか=false;
+        // 親からの列追加は、展開と同時にこの一覧の外からも要求される。
+        if(this.編集基準 is not null&&this.元の列 is null){await this.名前入力.FocusAsync(preventScroll:true);}
     }
     private ColumnDesign? 公開時の列(ColumnDesign 列){
         string? 元の名前=列.Name;
@@ -241,20 +238,23 @@
     public async Task 追加開始Async(){
         if(!this.編集可能か||this.編集操作停止中か||this.保存中か||this.編集基準 is not null){return;}
         if(!this.読み込む()||this.基準 is null){await this.InvokeAsync(this.StateHasChanged);return;}
-        this.編集基準=this.基準;this.元の列=null;this.型へフォーカスか=false;this.列へフォーカスか=true;
+        this.編集基準=this.基準;this.元の列=null;this.型へフォーカスか=false;this.追加へフォーカスか=true;
         var 既定名=this.引数か?"parameter":"Column";
         this.列名=既定名;var 番号=1;while(this.対象項目(this.基準).Any(列=>列.Name==this.列名)){this.列名=既定名+番号++;}
         this.列型="int";this.列式="";this.主キーか=false;this.NULL許容か=false;this.案内=null;await this.未保存変更時.InvokeAsync();await this.InvokeAsync(this.StateHasChanged);
     }
     private bool 列を編集できるか=>this.構造を編集できるか&&this.編集可能か&&!this.編集操作停止中か&&!this.保存中か&&this.編集基準 is null;
+    private string? 列操作キー=>(this.列選択時.HasDelegate,this.列を編集できるか) switch{
+        (true,true)=>"Enter F2",(true,false)=>"Enter",(false,true)=>"F2",_=>null
+    };
     private Task 列を選ぶAsync(ColumnDesign 列)=>this.列選択時.InvokeAsync((this.対象,列.Name,this.引数か));
     private Task 列表示キー時Async(KeyboardEventArgs 引数,ColumnDesign 列)=>引数.Key switch{
         "Enter" when this.列選択時.HasDelegate=>this.列を選ぶAsync(列),
-        "Enter" or "F2"=>this.編集開始(列),
+        "F2"=>this.編集開始(列),
         _=>Task.CompletedTask
     };
     private Task 編集開始(ColumnDesign 列)=>this.列編集を開始Async(列,型へ:false);
-    private async Task 列編集を開始Async(ColumnDesign 列,bool 型へ){if(!this.列を編集できるか){return;}this.編集基準=this.基準;this.元の列=列;this.列名=列.Name;this.列型=列.Type;this.列式=列.Expression??"";this.主キーか=列.PrimaryKey;this.NULL許容か=!列.PrimaryKey&&列.AllowsNull;this.案内=null;this.型へフォーカスか=型へ;this.列へフォーカスか=true;await this.未保存変更時.InvokeAsync();}
+    private async Task 列編集を開始Async(ColumnDesign 列,bool 型へ){if(!this.列を編集できるか){return;}this.編集基準=this.基準;this.元の列=列;this.列名=列.Name;this.列型=列.Type;this.列式=列.Expression??"";this.主キーか=列.PrimaryKey;this.NULL許容か=!列.PrimaryKey&&列.AllowsNull;this.案内=null;this.型へフォーカスか=型へ;await this.未保存変更時.InvokeAsync();}
     private void 型変更(string 型){
         this.列型=型;
         if(!this.テーブルか){return;}

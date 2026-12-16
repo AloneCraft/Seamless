@@ -77,14 +77,10 @@ public sealed class GeneratedAssemblyBuilderTests{
         var path=Path.Combine(packages,"memorypack.generator",version,"analyzers","dotnet","cs","MemoryPack.Generator.dll");
         return File.Exists(path)?path:throw new InvalidOperationException("The MemoryPack generator of the loaded version is missing: "+path);
     }
-    internal static string[] RuntimeReferences()=>Directory.EnumerateFiles(AppContext.BaseDirectory,"*.dll").Where(path=>{
-        var name=Path.GetFileName(path);
-        return name is "Runtime.dll" or "Database.dll" or "Client.dll" or "Server.dll" or "Tsavorite.core.dll" or "Garnet.common.dll" or "Tsavorite.devices.AzureStorageDevice.dll"||name.StartsWith("MemoryPack",StringComparison.Ordinal);
-    }).ToArray();
     internal static GeneratedAssemblyBuilder Compiler(string data,string cache,bool nativeSerialization=false,bool nativeFLinq=false){
         var configuration=new DirectoryInfo(AppContext.BaseDirectory).Name;
         var generator=Environment.GetEnvironmentVariable("SEAMLESS_TEST_GENERATOR_ASSEMBLY")??Path.GetFullPath(Path.Combine(AppContext.BaseDirectory,"..","..","Generator",configuration,"Seamless.Database.Generator.dll"));
-        var references=RuntimeReferences();
+        var references=GeneratedAssemblyBuilder.RuntimeReferences();
         var analyzers=new List<string>();
         if(nativeSerialization){analyzers.Add(Environment.GetEnvironmentVariable("SEAMLESS_TEST_MEMORYPACK_GENERATOR_ASSEMBLY")??MemoryPackGenerator());}
         if(nativeFLinq){analyzers.Add(Environment.GetEnvironmentVariable("SEAMLESS_TEST_FLINQ_GENERATOR_ASSEMBLY")??Path.GetFullPath(Path.Combine(AppContext.BaseDirectory,"..","..","Compiler",configuration,"Seamless.FLinq.Generator.dll")));}
@@ -162,6 +158,9 @@ public sealed class GeneratedAssemblyBuilderTests{
     private static WeakReference Exercise(GeneratedAssemblyArtifact artifact,string data){
         using var generation=artifact.Load(DatabaseContainerOptions.InMemory with{IndexSize=128,PageSize=4096,SegmentSize=1<<20,MemorySize=1<<20,TemporaryDirectory=Path.Combine(data,"generation-tmp")});
         Assert.DoesNotContain(generation.Database.GetType().Assembly.GetTypes().SelectMany(static type=>type.GetInterfaces()),static type=>type.FullName?.StartsWith("MemoryPack.IMemoryPackable",StringComparison.Ordinal)==true);
+        var database=generation.Database.GetType();
+        var row=Assert.Single(DatabaseTableDeclaration.ReadStoredCollections(database)).Property.PropertyType.GenericTypeArguments[^1];
+        Assert.Equal(("dbo","Customer"),DatabaseNames.SqlTableOf(database,row));
         var registry=new DatabaseRegistry();registry.Register("typed",generation.Adapter);var engine=new SqlExecutionEngine(registry);using var session=new SessionContext(1,"typed");
         engine.Execute("INSERT dbo.Customer(Id,Name) VALUES(1,N'first')",session);
         engine.Execute("UPDATE dbo.Customer SET Name=N'changed' WHERE Id=1",session);

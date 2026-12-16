@@ -29,6 +29,7 @@ public sealed record ExecutionPlanDocument(int SchemaVersion,string MethodKey,st
     public GeneratedExecutionCode? GeneratedCode{get;init;}
     [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public GeneratedExecutionCode? ProfiledGeneratedCode{get;init;}
+    public string? StageCodeJson{get;init;}
     public const int MaximumMetadataBytes=2*1024*1024;
     public const int MaximumNodes=2048;
     public const int MaximumEdges=8192;

@@ -91,9 +91,17 @@ internal sealed class コードシンボル索引{
         return new(現在,this.参照[グループ],this.宣言[グループ]);
     }
 
-    internal static SourceSnapshot 改行をそろえる(SourceSnapshot source)=>source with{
-        Files=source.Files.Select(file=>file with{Text=file.Text.ReplaceLineEndings("\n")}).ToArray()
-    };
+    internal static SourceSnapshot 改行をそろえる(SourceSnapshot source){
+        SourceFile[]? files=null;
+        for(var i=0;i<source.Files.Length;i++){
+            var file=source.Files[i];
+            var text=file.Text.ReplaceLineEndings("\n");
+            if(ReferenceEquals(text,file.Text)){continue;}
+            files??=source.Files.ToArray();
+            files[i]=file with{Text=text};
+        }
+        return files is null?source:source with{Files=files};
+    }
 
     internal static CSharpCompilation コンパイル(SourceSnapshot source,CancellationToken 取消)=>
         CSharpCompilation.Create("EditorSymbols",source.Files.Where(SourceEditor.IsCSharp).Select(file=>
@@ -102,30 +110,41 @@ internal sealed class コードシンボル索引{
 }
 
 internal sealed class コードシンボル解析:IDisposable{
-    private (SourceSnapshot? 元,string パス,string 本文)? 入力;
+    private (SourceSnapshot? 元,string パス,string 本文,Func<SourceSnapshot,CancellationToken,CSharpCompilation> コンパイル)? 入力;
+    private SourceSnapshot? 固定;
     private CancellationTokenSource? 取消;
     private Task<コードシンボル索引>? 構築;
 
     internal Task<コードシンボル索引> 読む(SourceSnapshot? 元,string パス,string 本文,
-        Func<SourceSnapshot> ソース,Func<SourceSnapshot,CancellationToken,CSharpCompilation> コンパイル){
-        var 入力=(元,パス,本文);
-        if(this.入力==入力&&this.構築 is{} 構築){return 構築;}
+        Func<SourceSnapshot?,SourceSnapshot> ソース,Func<SourceSnapshot,CancellationToken,CSharpCompilation> コンパイル){
+        var 入力=(元,パス,本文,コンパイル);
+        if(this.入力==入力&&this.構築 is{IsFaulted:false,IsCanceled:false} 構築&&this.現在か(構築)){return 構築;}
         this.Dispose();
         this.入力=入力;
+        this.固定=元?.Freeze();
+        return this.構築=構築する(this.固定,パス,ソース,コンパイル);
+    }
+
+    private Task<コードシンボル索引> 構築する(SourceSnapshot? 固定,string パス,
+        Func<SourceSnapshot?,SourceSnapshot> ソース,Func<SourceSnapshot,CancellationToken,CSharpCompilation> コンパイル){
         this.取消=new();
         var 取消=this.取消.Token;
-        return this.構築=Task.Run(()=>{
+        return Task.Run(()=>{
             取消.ThrowIfCancellationRequested();
-            var コンパイル済み=コンパイル(コードシンボル索引.改行をそろえる(ソース()),取消);
+            var コンパイル済み=コンパイル(コードシンボル索引.改行をそろえる(ソース(固定)),取消);
             return new コードシンボル索引(コンパイル済み,パス,取消);
         },取消);
     }
+
+    internal bool 現在か(Task<コードシンボル索引> 処理)=>ReferenceEquals(this.構築,処理)
+        &&(this.入力?.元 is not{} 元||this.固定 is{} 固定&&ソース照合.配列が一致(元,固定));
 
     public void Dispose(){
         this.取消?.Cancel();
         this.取消?.Dispose();
         this.取消=null;
         this.入力=null;
+        this.固定=null;
         this.構築=null;
     }
 }

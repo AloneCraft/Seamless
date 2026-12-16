@@ -27,8 +27,7 @@ public partial class 管理ワークスペース{
     private Task ツリー関係選択Async(string ID,(string 表,string 名前) 項目)=>this.リレーションシップを開くAsync(ID,項目);
     private bool リレーションシップ選択中か(string ID)=>this.選択作業文書ID==リレーションシップID(ID)&&
         !this.ロール表示か&&!this.設定表示か&&!this.利用者管理表示か&&!this.監査表示か&&!this.プロジェクト表示か;
-    private Task リレーションシップを開くAsync(string ID,(string 表,string 名前)? 項目=null)=>this.処理Async(async()=>{
-        var 世代=await this.ノード選択を始めるAsync();
+    private Task リレーションシップを開くAsync(string ID,(string 表,string 名前)? 項目=null)=>this.ノード選択処理Async(async 世代=>{
         if(!this.ノード選択中か(世代)||!this.文書一覧.ContainsKey(ID)){return;}
         this.文書を選ぶ(ID);
         this.選択作業文書ID=リレーションシップID(ID);
@@ -77,8 +76,7 @@ public partial class 管理ワークスペース{
     private static IEnumerable<CatalogObject> 一括編集対象(文書状態 文書)=>文書.オブジェクト
         .Where(項目=>項目.Kind is "Table" or "Set"&&文書.公開済みか(項目.Kind,項目.Id));
     private bool 一括表示表か(string ID,string 表)=>this.一括選択表.GetValueOrDefault(ID)==表;
-    private Task テーブル一覧を開くAsync(string ID)=>this.処理Async(async()=>{
-        var 世代=await this.ノード選択を始めるAsync();
+    private Task テーブル一覧を開くAsync(string ID)=>this.ノード選択処理Async(async 世代=>{
         if(!this.ノード選択中か(世代)||!this.文書一覧.TryGetValue(ID,out var 文書)){return;}
         this.文書を選ぶ(ID);
         this.選択作業文書ID=テーブル一覧ID(ID);
@@ -100,7 +98,7 @@ public partial class 管理ワークスペース{
     private Task 行変更を一括取消Async(string ID)=>this.処理Async(async()=>{
         if(!this.テーブル一覧選択中か(ID)){return;}
         var 表一覧=this.行変更表(ID).ToArray();
-        if(表一覧.Any(表=>表.行確定中か)){return;}
+        if(表一覧.Any(表=>!表.変更取消可能か)){return;}
         foreach(var 表 in 表一覧){await 表.変更取消();}
     },"行の変更を取り消しています");
     private Task 行変更を一括保存Async(string ID)=>this.処理Async(async()=>{
@@ -114,13 +112,18 @@ public partial class 管理ワークスペース{
         if(表一覧.Length>1&&表一覧.Any(表=>表.取引なし表か)){
             throw new ManagementException("Unsupported",表示文言.取得("取引を通さない表は、複数テーブルと一緒に保存できません。"));
         }
+        結果グリッド.保存件数を確認(表一覧.Sum(表=>表.変更件数));
         var 変更=表一覧.Select(表=>表.保存する変更()).ToArray();
         foreach(var 表 in 表一覧){表.保存開始();}
         try{
-            var 確定=await this.管理操作.CommitRowsAsync(new(文書.DB.Name,文書.基準版,Guid.NewGuid(),変更.SelectMany(行=>行).ToArray()),this.寿命.Token);
-            for(var 番号=0;番号<表一覧.Length;番号++){await 表一覧[番号].保存反映Async(確定,変更[番号].Length);}
-            this.案内=表示文言.取得("{0} 行の変更を保存しました (v{1})。",確定.ChangedRows,確定.Version);
-            this.操作音を通知("success");
+            var 確定=await 結果グリッド.行変更を送信Async(this.管理操作,new(文書.DB.Name,文書.基準版,Guid.NewGuid(),変更.SelectMany(行=>行).ToArray()),this.寿命.Token);
+            var 結果=await 結果グリッド.一括保存反映Async(表一覧,確定,変更);
+            this.案内=結果.案内;
+            this.操作音を通知(結果.警告か?"warning":"success");
+        }catch(ManagementException error)when(error.Code=="OutcomeUnknown"){
+            foreach(var 表 in 表一覧){表.保存結果不明(error.Message);}
+            this.案内=error.Message;
+            this.操作音を通知("warning");
         }catch(ManagementException error)when(error.Code=="SchemaMismatch"){
             foreach(var 表 in 表一覧){表.定義更新を通知();}
             throw;

@@ -2,98 +2,85 @@ import { mkdir, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import assert from 'node:assert/strict';
 
-// 所有する隔離ManagerのPageを利用し、開閉だけを確認する。保存やDB作成は行わない。
-export async function verifyManagerTreeExpansion(page, { artifactDirectory, databaseName = 'VisualPlanDemo' } = {}) {
-    if (!artifactDirectory || !path.resolve(artifactDirectory).toLowerCase().startsWith('f:\\seamless\\')) throw new Error('Supply an owned artifact directory within F:\\Seamless.');
-    await mkdir(artifactDirectory, { recursive: true });
-    const sidebar = page.locator('.ナビゲーション');
-    const row = sidebar.getByRole('group', { name: databaseName, exact: true });
-    const caret = target => target.locator(':scope > .対象内容 > button.枝の開閉');
-    const tree = row.locator('xpath=following-sibling::*[1][@data-db-tree]');
-    const observations = [];
-    const restorations = [];
-    const evidence = { passed: false, physicalInput: false, writes: false, observations };
-    const snapshot = async () => ({
-        title: await page.locator('.作業領域 h1').innerText(),
-        tabs: await page.locator('.文書タブ').evaluateAll(items => items.map(item => item.getAttribute('data-文書-id'))),
-        display: await page.locator('.表示切替 button[data-選択中=true]').allTextContents()
-    });
-    async function expanded(target, expected) {
-        await page.waitForFunction(({ id, expected }) => {
-            const element = document.querySelector(`[data-tree-probe="${id}"]`);
-            return element?.getAttribute('aria-expanded') === String(expected);
-        }, { id: await target.getAttribute('data-tree-probe'), expected }, { timeout: 10000 });
-    }
-    let sequence = 0;
-    async function register(button) {
-        const key = `tree-${process.pid}-${++sequence}`;
-        await button.evaluate((element, key) => element.setAttribute('data-tree-probe', key), key);
-        return button;
-    }
-    async function setExpanded(button, value, key) {
-        await button.press(key ?? (value ? 'ArrowRight' : 'ArrowLeft'));
-        await expanded(button, value);
-    }
+// 再読み込み後は分類の開閉状態に依存せず、対象の DB の中だけを探す。
+export async function treeDocument(page, databaseId, kind, id) {
+    const sidebar = page.locator('aside.ナビゲーション');
+    const expand = async row => {
+        const button = row.locator(':scope > .対象内容 > button.枝の開閉');
+        if (await button.getAttribute('aria-expanded') === 'false') await button.click();
+        await button.and(page.locator('[aria-expanded="true"]')).waitFor();
+    };
+    await expand(sidebar.locator(`[data-対象-id="${databaseId}"]`));
+    const tree = sidebar.locator(`[data-db-tree="${databaseId}"]`);
+    await expand(tree.locator(`[data-対象-id="group:${kind}:"]`));
+    const prefix = kind === 'Table' ? 'table' : 'query';
+    const row = tree.locator(`[data-対象-id="${prefix}:${id}"]`);
+    const document = page.locator(`[data-文書対象="${id}"]:visible`);
+    const open = async () => {
+        await row.locator(':scope > .対象内容 .対象名').first().click();
+        await row.and(page.locator('[data-選択中="true"]')).waitFor();
+        await document.waitFor();
+        assert.equal(await page.locator('.対象文書:visible').count(), 1);
+        return document;
+    };
+    return {tree, row, document, open, expand: () => expand(row)};
+}
+
+// 呼出元の隔離 Manager で、開閉だけでは現在の文書・表示が変わらないことを検査する。
+export async function verifyManagerTreeExpansion(page, {artifactDirectory, databaseId='db:visual-db', tableId='Items'}={}) {
+    if (!artifactDirectory || !path.resolve(artifactDirectory).toLowerCase().startsWith('f:\\seamless\\')) throw new Error('Supply an owned artifact directory within F:/Seamless.');
+    await mkdir(artifactDirectory,{recursive:true});
+    const db=page.locator(`aside [data-対象-id="${databaseId}"]`);
+    const caret=row=>row.locator(':scope > .対象内容 > button.枝の開閉');
+    const before=await caret(db).getAttribute('aria-expanded');
+    await db.locator(':scope > .対象内容 > .対象名').click();
+    await db.and(page.locator('[data-選択中=true]')).waitFor();
+    assert.equal(await caret(db).getAttribute('aria-expanded'),before);
+    const table=await treeDocument(page,databaseId,'Table',tableId);
+    const document=await table.open();
+    const identity=await document.elementHandle();
+    const selected=document.locator(':scope > [role=tablist] [role=tab][aria-selected=true]');
+    const view=await selected.textContent();
+    assert.ok(view);
+    const observations=[];
+    const verify=async()=>{
+        assert.ok(await document.evaluate((el,prior)=>el===prior,identity));
+        assert.equal(await selected.textContent(),view);
+        assert.equal(await table.row.getAttribute('data-選択中'),'true');
+    };
+    const set=async(row,expanded,key)=>{
+        const button=caret(row);
+        await button.press(key ?? (expanded?'ArrowRight':'ArrowLeft'));
+        await button.and(page.locator(`[aria-expanded="${expanded}"]`)).waitFor();
+        const children=row.locator('xpath=following-sibling::*[1][@data-tree-children]');
+        await children.and(page.locator(expanded?'[data-tree-children]:not([inert])':'[inert]')).waitFor({state:'attached'});
+        await verify();
+    };
+    const exercise=async(row,key)=>{
+        const original=await caret(row).getAttribute('aria-expanded');
+        await set(row,false);
+        await set(row,true,key);
+        const id=await row.getAttribute('data-対象-id');
+        if(id==='group:Schema:'){
+            // 閉じる途中は見えていても操作できない。親が開いている間に子を操作する。
+            const schemas=table.tree.locator('[data-対象-id^="schema:"]');
+            for(const schema of await schemas.all())await exercise(schema,'Enter');
+        }
+        if(original==='false')await set(row,false);
+        observations.push(id);
+    };
     try {
-        const selectedExpansion = await caret(row).getAttribute('aria-expanded');
-        await row.locator(':scope > .対象内容 > .対象名').click();
-        await page.getByRole('heading', { name: databaseName, exact: true }).waitFor();
-        assert.equal(await caret(row).getAttribute('aria-expanded'), selectedExpansion, 'Selecting a database does not change its expansion');
-        const before = await snapshot();
-        const dbCaret = await register(caret(row));
-        assert.equal(await dbCaret.getAttribute('type'), 'button');
-        await setExpanded(dbCaret, false);
-        await tree.waitFor({ state: 'hidden' });
-        assert.deepEqual(await snapshot(), before);
-        observations.push({ case: 'database-collapse', editorPreserved: true });
-        await setExpanded(dbCaret, true);
-        await tree.waitFor({ state: 'visible' });
-        const groups = tree.locator('[data-対象-id^="group:"]:visible');
-        const groupIds = await groups.evaluateAll(items => items.map(item => item.getAttribute('data-対象-id')));
-        assert.ok(groupIds.some(id => id.startsWith('group:Table:')), 'The fixture has a table category.');
-        assert.ok(groupIds.some(id => id.startsWith('group:View:')), 'The fixture has a view category.');
-        assert.ok(groupIds.some(id => id.startsWith('group:Function:')), 'The fixture has a function category.');
-        for (const id of groupIds) {
-            const escaped = await page.evaluate(id => CSS.escape(id), id);
-            const actual = tree.locator(`[data-対象-id="${escaped}"]`);
-            let button = await register(caret(actual));
-            const original = await button.getAttribute('aria-expanded') === 'true';
-            restorations.push(async () => { await setExpanded(await register(caret(actual)), original); });
-            await setExpanded(button, false);
-            await actual.locator('xpath=following-sibling::*[1][contains(@class,"オブジェクト子一覧")]').waitFor({ state: 'hidden' });
-            await setExpanded(button, true);
-            await actual.locator('xpath=following-sibling::*[1][contains(@class,"オブジェクト子一覧")]').waitFor({ state: 'visible' });
-            observations.push({ case: 'category', id, leftCollapses: true, rightExpands: true });
-        }
-        const schemaIds = await tree.locator('[data-対象-id^="schema:"]').evaluateAll(items => items.map(item => item.getAttribute('data-対象-id')));
-        for (const id of schemaIds) {
-            const escaped = await page.evaluate(id => CSS.escape(id), id);
-            const schema = tree.locator(`[data-対象-id="${escaped}"]`);
-            let button = await register(caret(schema));
-            const original = await button.getAttribute('aria-expanded') === 'true';
-            restorations.push(async () => { await setExpanded(await register(caret(schema)), original); });
-            await setExpanded(button, false);
-            await schema.locator('xpath=following-sibling::*[contains(@class,"スキーマ子一覧")]').waitFor({ state: 'hidden' });
-            await setExpanded(button, true, 'Enter');
-            await schema.locator('xpath=following-sibling::*[contains(@class,"スキーマ子一覧")]').waitFor({ state: 'visible' });
-            observations.push({ case: 'schema', id, enterExpands: true });
-        }
-        assert.deepEqual(await snapshot(), before);
-        await page.screenshot({ path: path.join(artifactDirectory, 'tree-expanded.png'), fullPage: true });
-        await setExpanded(dbCaret, false);
-        await tree.waitFor({ state: 'hidden' });
-        await page.screenshot({ path: path.join(artifactDirectory, 'tree-collapsed.png'), fullPage: true });
-        await setExpanded(dbCaret, true);
-        await tree.waitFor({ state: 'visible' });
-        observations.push({ case: 'editor-and-tabs-preserved', before, after: await snapshot() });
-        evidence.passed = true;
-    } catch (error) {
-        evidence.error = { name: error.name, message: error.message }; throw error;
-    } finally {
-        for (const restore of restorations.reverse()) {
-            try { await restore(); } catch (error) { (evidence.cleanupErrors ??= []).push(error.message); }
-        }
-        await writeFile(path.join(artifactDirectory, 'tree.json'), JSON.stringify(evidence, null, 2));
-    }
-    return evidence;
+        await set(db,false);
+        await page.screenshot({path:path.join(artifactDirectory,'tree-collapsed.png')});
+        await set(db,true);
+        const groups=table.tree.locator('[data-対象-id^="group:"]:visible');
+        const ids=await groups.evaluateAll(rows=>rows.map(row=>row.getAttribute('data-対象-id')));
+        assert.ok(ids.includes('group:Table:'));
+        for(const id of ids)await exercise(table.tree.locator(`[data-対象-id="${id}"]`));
+        await page.screenshot({path:path.join(artifactDirectory,'tree-expanded.png')});
+        const evidence={passed:true,physicalInput:false,writes:false,observations};
+        await writeFile(path.join(artifactDirectory,'tree.json'),JSON.stringify(evidence,null,2));
+        console.log('CHECK branch expansion preserves active document',observations.length);
+        return evidence;
+    } finally { await identity.dispose(); }
 }

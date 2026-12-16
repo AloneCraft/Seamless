@@ -10,6 +10,11 @@
             <p>@表示文言.取得("外部公開はサーバー型のManagerで設定できます。")</p>
         }else{
             <form @onsubmit="保存Async" @onsubmit:preventDefault>
+                <div class="設定保存操作">
+                    <button type="button" class="控えめボタン" disabled="@処理中か" data-ui-sound="pending" @onclick="再取得Async">@表示文言.取得("最新の設定を取得")</button>
+                    @if(編集ありか){<button type="button" class="控えめボタン" disabled="@処理中か" data-ui-sound="cancel" @onclick="取消時Async">@表示文言.取得("編集を取り消す")</button>}
+                    <button type="submit" class="主要ボタン" data-ui-sound="pending" disabled="@(処理中か||公開固定か||!編集ありか)">@表示文言.取得("保存（再起動時に反映）")</button>
+                </div>
                 <fieldset class="設定入力枠" disabled="@処理中か">
                     <legend>@表示文言.取得("外部ブラウザーの受付")</legend>
                     <label class="設定チェック">
@@ -31,11 +36,6 @@
                         <p class="小案内" data-ui-sound-warning>@表示文言.取得("外部公開の変更を反映するにはサーバーを再起動してください。")</p>
                     }
                 </fieldset>
-                <div class="設定保存操作">
-                    <button type="button" class="控えめボタン" disabled="@処理中か" data-ui-sound="pending" @onclick="再取得Async">@表示文言.取得("最新の設定を取得")</button>
-                    @if(編集ありか){<button type="button" class="控えめボタン" disabled="@処理中か" data-ui-sound="cancel" @onclick="取消時Async">@表示文言.取得("編集を取り消す")</button>}
-                    <button type="submit" class="主要ボタン" data-ui-sound="pending" disabled="@(処理中か||公開固定か||!編集ありか)">@表示文言.取得("保存（再起動時に反映）")</button>
-                </div>
             </form>
         }
         <復元の手順ビュー/>

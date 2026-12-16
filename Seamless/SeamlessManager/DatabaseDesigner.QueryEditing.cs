@@ -42,7 +42,7 @@ public static partial class DatabaseDesigner{
         var changed=method;
         if(expression is not null&&replacement is not null){changed=changed.ReplaceNode(expression,replacement.WithTriviaFrom(expression));}
         changed=changed.WithReturnType(SyntaxFactory.ParseTypeName(returnType).WithTriviaFrom(method.ReturnType));
-        var source=new SourceEditor().Apply(definition.Source,new(definition.Source.Hash(),method.SyntaxTree.FilePath,method.FullSpan.Start,method.FullSpan.Length,changed.ToFullString()));
+        var source=SourceEditor.Replace(definition.Source,method.SyntaxTree.FilePath,method.FullSpan.Start,method.FullSpan.Length,changed.ToFullString());
         if(previousResult?.DeclaringSyntaxReferences is [var result]&&result.SyntaxTree.FilePath.StartsWith("Functions/",StringComparison.Ordinal)
             &&result.GetSyntax() is RecordDeclarationSyntax record&&IsDedicatedResultFile(record)
             &&!source.Files.Where(file=>file.Path!=result.SyntaxTree.FilePath).Any(file=>SyntaxFactory.ParseCompilationUnit(file.Text).DescendantNodes().OfType<SimpleNameSyntax>().Any(name=>name.Identifier.ValueText==previousResult.Name))){

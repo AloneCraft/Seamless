@@ -10,7 +10,7 @@ namespace Seamless.Management.Server;
 
 internal sealed partial class NativeRuntime{
     private const int MaximumRowResponseBytes=4*1024*1024;
-    private const int MaximumRowBatch=1000;
+    private const int MaximumRowBatch=TableRowBatch.MaximumChanges;
 
     internal async Task<TableRows> ReadRowsAsync(TableRowsRequest request,string admittedId,CancellationToken cancellation,Action? authorize=null){
         using var queryActivity=this.store.前景クエリの活動状態.前景クエリを始める();
@@ -56,7 +56,7 @@ internal sealed partial class NativeRuntime{
         using var foreground=this.store.前景クエリの活動状態.前景クエリを始める();
         if(request.ExpectedVersion<=0||request.OperationId==Guid.Empty||request.Changes is null||request.Changes.Length is <1 or >MaximumRowBatch||
             request.Changes.Any(change=>change is null||string.IsNullOrWhiteSpace(change.Table))){
-            throw new ManagementException("InvalidRequest","稼働版、操作ID、1〜1000行の変更を指定してください。");
+            throw new ManagementException("InvalidRequest",$"稼働版、操作ID、1〜{MaximumRowBatch}行の変更を指定してください。");
         }
         var started=DateTimeOffset.UtcNow;
         var gate=this.Gate("db:"+admittedId);
@@ -64,23 +64,20 @@ internal sealed partial class NativeRuntime{
         try{
             var version=this.RowEditingVersion(request.Database,request.ExpectedVersion,admittedId);
             var database=this.Open(version).Database;
-            var declarations=DatabaseTableDeclaration.Read(database.GetType());
             var directSets=DatabaseTableDeclaration.ReadDirectSets(database.GetType());
             var targets=request.Changes.Select(change=>change.Table).Distinct(StringComparer.Ordinal).ToArray();
-            if(targets.Any(target=>directSets.Any(item=>item.Path==target))){
-                if(!targets.All(target=>directSets.Any(item=>item.Path==target))){
-                    throw new ManagementException("InvalidRequest","取引を通さない表の変更は、取引で書く表の変更と一緒には保存できません。分けて保存してください。");
-                }
-                // 取引を通さない表：先に全部の行を照合(値の比較)してから書く。書き始めた後の失敗は取り消せない。
-                var writes=request.Changes.GroupBy(change=>change.Table,StringComparer.Ordinal).Select(group=>{
-                    var direct=directSets.Single(item=>item.Path==group.Key);
-                    var prepare=RowHandler<Func<object,IEnumerable<TableRowChange>,CancellationToken,Action>>(direct,DirectSetHandler(direct,nameof(PrepareDirectSetRows),nameof(PrepareDirectSetRowsKeyless)));
-                    return prepare(direct.GetTable(database),group,cancellation);
-                }).ToArray();
+            if(targets.Length>1&&directSets.Any(item=>targets.Contains(item.Path,StringComparer.Ordinal))){
+                throw new ManagementException("InvalidRequest","取引を通さない表は、複数テーブルと一緒に保存できません。");
+            }
+            if(targets.Length==1&&directSets.SingleOrDefault(item=>item.Path==targets[0]) is{} direct){
+                // 全行を先に照合する。書き始めた後は取り消せない。
+                var prepare=RowHandler<Func<object,IEnumerable<TableRowChange>,CancellationToken,Action>>(direct,DirectSetHandler(direct,nameof(PrepareDirectSetRows),nameof(PrepareDirectSetRowsKeyless)));
+                var write=prepare(direct.GetTable(database),request.Changes,cancellation);
                 cancellation.ThrowIfCancellationRequested();
-                foreach(var write in writes){write();}
+                write();
                 return new(version.Version,request.OperationId,request.Changes.Length);
             }
+            var declarations=DatabaseTableDeclaration.Read(database.GetType());
             var hasRuntime=targets.Any(IsRuntimeTable);
             var tableChanges=request.Changes.Where(change=>!IsRuntimeTable(change.Table)).GroupBy(change=>change.Table,StringComparer.Ordinal).Select(group=>{
                 var declaration=FindRowTable(declarations,group.Key);

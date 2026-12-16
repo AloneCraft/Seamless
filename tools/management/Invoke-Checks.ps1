@@ -42,7 +42,7 @@ if($PackageFallbackRoot){
     $buildOptions+=('-p:RestoreFallbackFolders='+[IO.Path]::GetFullPath($PackageFallbackRoot))
 }
 $env:SEAMLESS_TEST_GENERATOR_ASSEMBLY=Join-Path $repository ('Seamless/Database/Generator/bin/'+$Configuration+'/net10.0/Seamless.Database.Generator.dll')
-if($isolated){$env:SEAMLESS_TEST_GENERATOR_ASSEMBLY=Join-Path $work ('artifacts/bin/Seamless/Database/Generator/'+$Configuration.ToLowerInvariant()+'/Seamless.Database.Generator.dll')}
+if($isolated){$env:SEAMLESS_TEST_GENERATOR_ASSEMBLY=Join-Path $work ('artifacts/bin/Generator/'+$Configuration.ToLowerInvariant()+'/Seamless.Database.Generator.dll')}
 function Get-LatestMemoryPackGenerator([string]$PackageRoot){
     $root=Join-Path $PackageRoot 'memorypack.generator'
     if(-not(Test-Path -LiteralPath $root)){return $null}
@@ -54,13 +54,18 @@ function Get-LatestMemoryPackGenerator([string]$PackageRoot){
 $generatorPackage=Get-LatestMemoryPackGenerator $packages
 if($null -eq $generatorPackage -and $PackageFallbackRoot){$generatorPackage=Get-LatestMemoryPackGenerator $PackageFallbackRoot}
 if($generatorPackage){$env:SEAMLESS_TEST_MEMORYPACK_GENERATOR_ASSEMBLY=Join-Path $generatorPackage 'analyzers/dotnet/cs/MemoryPack.Generator.dll'}
-$flinqGenerator=$env:SEAMLESS_TEST_FLINQ_GENERATOR_ASSEMBLY
-if(!$flinqGenerator){$flinqGenerator=$env:SEAMLESS_TEST_GENERATOR_ASSEMBLY.Replace('Seamless.Database.Generator','Seamless.FLinq.Generator').Replace('net10.0','netstandard2.0')}
+if(!$env:SEAMLESS_TEST_FLINQ_GENERATOR_ASSEMBLY){
+    $env:SEAMLESS_TEST_FLINQ_GENERATOR_ASSEMBLY=if($isolated){
+        Join-Path $work ('artifacts/bin/Compiler/'+$Configuration.ToLowerInvariant()+'/Seamless.FLinq.Generator.dll')
+    }else{
+        Join-Path $repository ('Seamless/FLinq/Generator/bin/'+$Configuration+'/netstandard2.0/Seamless.FLinq.Generator.dll')
+    }
+}
 $arguments=@('test',$target,'-c',$Configuration,'--logger','trx;LogFileName=checks.trx','--results-directory',$logs)
 if($Filter){$arguments+=@('--filter',$Filter)}
 if($BuildUI){$target=Join-Path $repository 'Seamless/Database/Server/Server.csproj';$arguments=@('build',$target,'-c',$Configuration)}
 $arguments+=$buildOptions
-[ordered]@{StartedUtc=[DateTime]::UtcNow.ToString('o');Repository=$repository;WorkRoot=$work;IsolatedArtifacts=$isolated;Configuration=$Configuration;Suite=$Suite;Filter=$Filter;TimeoutSeconds=$TimeoutSeconds;AllowCancellation=[bool]$AllowCancellation;BuildUI=[bool]$BuildUI;WithUI=[bool]$WithUI;ManagementTestRoot=$env:SEAMLESS_MANAGEMENT_TEST_ROOT;TestDataRoot=$env:SEAMLESS_TEST_DATA_ROOT;TestCacheRoot=$env:SEAMLESS_TEST_CACHE_ROOT;PackageRoot=$packages;PackageFallbackRoot=$PackageFallbackRoot;GeneratorAssembly=$env:SEAMLESS_TEST_GENERATOR_ASSEMBLY;MemoryPackGeneratorAssembly=$env:SEAMLESS_TEST_MEMORYPACK_GENERATOR_ASSEMBLY;FLinqGeneratorAssembly=$flinqGenerator;UiExecutable=$env:SEAMLESS_MANAGEMENT_UI_TEST_EXE;ScriptSha256=(Get-FileHash -LiteralPath $PSCommandPath -Algorithm SHA256).Hash} | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath (Join-Path $logs 'execution-input.json') -Encoding utf8
+[ordered]@{StartedUtc=[DateTime]::UtcNow.ToString('o');Repository=$repository;WorkRoot=$work;IsolatedArtifacts=$isolated;Configuration=$Configuration;Suite=$Suite;Filter=$Filter;TimeoutSeconds=$TimeoutSeconds;AllowCancellation=[bool]$AllowCancellation;BuildUI=[bool]$BuildUI;WithUI=[bool]$WithUI;ManagementTestRoot=$env:SEAMLESS_MANAGEMENT_TEST_ROOT;TestDataRoot=$env:SEAMLESS_TEST_DATA_ROOT;TestCacheRoot=$env:SEAMLESS_TEST_CACHE_ROOT;PackageRoot=$packages;PackageFallbackRoot=$PackageFallbackRoot;GeneratorAssembly=$env:SEAMLESS_TEST_GENERATOR_ASSEMBLY;MemoryPackGeneratorAssembly=$env:SEAMLESS_TEST_MEMORYPACK_GENERATOR_ASSEMBLY;FLinqGeneratorAssembly=$env:SEAMLESS_TEST_FLINQ_GENERATOR_ASSEMBLY;UiExecutable=$env:SEAMLESS_MANAGEMENT_UI_TEST_EXE;ScriptSha256=(Get-FileHash -LiteralPath $PSCommandPath -Algorithm SHA256).Hash} | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath (Join-Path $logs 'execution-input.json') -Encoding utf8
 if($WithUI -and !$BuildUI){
     $uiArguments=@('build',(Join-Path $repository 'Seamless/Database/Server/Server.csproj'),'-c',$Configuration)+$buildOptions
     $uiResult=& (Join-Path $repository 'TestSeamless/Invoke-LocalProcess.ps1') -Executable (Get-Command dotnet).Source -Arguments $uiArguments -WorkingDirectory $repository -ArtifactDirectory (Join-Path $logs 'ui-build') -TimeoutSeconds 900 -AllowCancellation:$AllowCancellation

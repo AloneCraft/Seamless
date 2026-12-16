@@ -10,22 +10,14 @@ public partial class 管理ワークスペース{
             while(await timer.WaitForNextTickAsync(cancellation)){
                 if(this.操作中か||!this.認証有効か){continue;}
                 try{
-                    var page=await this.管理操作.DatabasesAsync(cancellationToken:cancellation);
-                    if(page.VersionToken==this.カタログ版&&!retry){continue;}
-                    var databases=page.Items.ToList();
-                    while(page.HasMore){page=await this.管理操作.DatabasesAsync(page.NextCursor,page.VersionToken,cancellation);databases.AddRange(page.Items);}
-                    if(cancellation.IsCancellationRequested){return;}
-                    var ids=databases.Select(db=>db.Id).ToHashSet(StringComparer.Ordinal);
-                    foreach(var old in this.DB一覧.Where(db=>!ids.Contains(db.Id)).ToArray()){this.DB文書を外す(old);}
-                    this.DB一覧=databases.ToArray();this.カタログ版=page.VersionToken;
-                    this.次カーソル=page.NextCursor;this.次ページがあるか=false;
+                    if(!await this.公開一覧を更新Async(強制か:retry)){continue;}
                     foreach(var db in this.DB一覧.Where(db=>this.公開DB一覧.ContainsKey(db.Id)).ToArray()){await this.公開DBを読むAsync(db,true);}
                     if(retry){this.エラーか=false;this.案内="";}
                     retry=false;
                 }catch(Exception error)when(error is ManagementException or IOException or System.Net.Sockets.SocketException){
                     retry=true;this.エラーか=true;this.案内=error.Message;
                     if(error is ManagementException{Code:"Authentication" or "Permission"}){
-                        this.認証有効か=false;foreach(var db in this.DB一覧){this.DB文書を外す(db);}this.DB一覧=[];
+                        this.認証有効か=false;this.反映済み一覧番号=++this.一覧要求番号;this.次ページがあるか=false;foreach(var db in this.DB一覧){this.DB文書を外す(db);}this.DB一覧=[];
                     }
                 }
                 if(!this.破棄済みか){await this.InvokeAsync(this.StateHasChanged);}
@@ -34,15 +26,16 @@ public partial class 管理ワークスペース{
     }
     private readonly Dictionary<string,公開DB表示状態> 公開DB一覧=new(StringComparer.Ordinal);
     private bool 公開情報表示か(string ID)=>this.公開DB一覧.ContainsKey(ID)&&!this.権限があるか(this.公開DB一覧[ID].DB.Name,ManagementPermission.Edit);
-    private async Task 公開DBを読むAsync(CatalogDatabase DB,bool 強制か=false){
+    private async Task 公開DBを読むAsync(CatalogDatabase DB,bool 強制か=false,CancellationToken 取消=default){
+        if(!取消.CanBeCanceled){取消=this.寿命.Token;}
         if(!this.権限があるか(DB.Name,ManagementPermission.View)){throw new ManagementException("Permission",表示文言.取得("権限がありません。"));}
         if(!強制か&&this.公開DB一覧.TryGetValue(DB.Id,out var 既存)&&既存.DB==DB){return;}
         var スキーマ=new List<string>();var 一覧=new List<CatalogObject>();var 版=this.カタログ版;long 次=0;
-        do{var 頁=await this.管理操作.SchemasAsync(new(DB.Id,版,次),this.寿命.Token);スキーマ.AddRange(頁.Items.Where(項目=>項目.Name.Length>0).Select(項目=>項目.Name));版=頁.VersionToken;次=頁.NextCursor;if(!頁.HasMore){break;}if(スキーマ.Count>8192){throw new ManagementException("Limit","公開カタログの表示件数が上限を超えています。");}}while(true);
+        do{var 頁=await this.管理操作.SchemasAsync(new(DB.Id,版,次),取消);取消.ThrowIfCancellationRequested();スキーマ.AddRange(頁.Items.Where(項目=>項目.Name.Length>0).Select(項目=>項目.Name));版=頁.VersionToken;次=頁.NextCursor;if(!頁.HasMore){break;}if(スキーマ.Count>8192){throw new ManagementException("Limit","公開カタログの表示件数が上限を超えています。");}}while(true);
         次=0;
-        do{var 頁=await this.管理操作.ObjectsAsync(new(DB.Id,版,次),this.寿命.Token);一覧.AddRange(頁.Items);次=頁.NextCursor;if(!頁.HasMore){break;}if(一覧.Count>8192){throw new ManagementException("Limit","公開カタログの表示件数が上限を超えています。");}}while(true);
+        do{var 頁=await this.管理操作.ObjectsAsync(new(DB.Id,版,次),取消);取消.ThrowIfCancellationRequested();一覧.AddRange(頁.Items);次=頁.NextCursor;if(!頁.HasMore){break;}if(一覧.Count>8192){throw new ManagementException("Limit","公開カタログの表示件数が上限を超えています。");}}while(true);
         if(this.破棄済みか||!this.権限があるか(DB.Name,ManagementPermission.View)){throw new ManagementException("Permission",表示文言.取得("権限がありません。"));}
-        this.公開DB一覧[DB.Id]=new(DB,版,スキーマ.ToArray(),一覧.ToArray());await this.登録関数を読むAsync(DB);
+        this.公開DB一覧[DB.Id]=new(DB,版,スキーマ.ToArray(),一覧.ToArray());await this.登録関数を読むAsync(DB,取消);
     }
     private CatalogObject[] 公開ツリー項目(公開DB表示状態 文書)=>[..文書.オブジェクト,..this.登録関数一覧.GetValueOrDefault(文書.DB.Id,[]).Select(関数=>new CatalogObject("registered:"+関数.Target.DefinitionId,関数.Name,"","RegisteredFunction",""))];
     private bool 文書は未適用か(対象文書状態 文書){if(this.公開情報表示か(文書.DBID)){return false;}return this.対象の定義文書(文書).未適用か;}

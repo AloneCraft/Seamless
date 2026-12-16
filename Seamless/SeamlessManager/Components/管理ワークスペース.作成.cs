@@ -26,7 +26,7 @@ public partial class 管理ワークスペース{
     private void スキーマ作成開始時(管理対象 対象){
         this.別の作成入力を確認();
         this.DBツリー状態(対象.ID).展開中か=true;
-        this.文書を選ぶ(対象.ID);this.作成入力を閉じる();this.DB名編集中か=false;this.表示=表示種別.構造;this.スキーマ作成DBID=対象.ID;this.スキーマ入力中か=true;
+        this.文書を選ぶ(対象.ID);this.作成入力を閉じる();this.DB名編集中か=false;this.スキーマ作成DBID=対象.ID;this.スキーマ入力中か=true;
     }
     private async Task スキーマ名確定時(string 名前){
         if(!this.スキーマ入力中か||this.スキーマ作成DBID is not{} DBID){return;}
@@ -35,31 +35,19 @@ public partial class 管理ワークスペース{
         this.案内=結果.案内??表示文言.取得("スキーマを下書きへ反映しました。");
         this.エラーか=結果.案内 is not null;
     }
-    private void スキーマを選ぶ(string 名前){this.ツリー所属選択中か=true;this.作成入力を閉じる();this.選択スキーマ名=名前;this.表示=表示種別.構造;this.プロジェクト表示か=false;if(this.選択DBID is{} DBID&&(this.文書一覧.ContainsKey(DBID)||this.公開情報表示か(DBID))){対象文書状態 文書;if(名前.Length==0){文書=this.対象文書を取得(DBID);}else{文書=this.対象文書を取得(DBID,スキーマ:名前);}this.選択作業文書ID=文書.ID;this.タブ順序.追加(文書.ID);}}
-    private void DB直下を選ぶ時()=>this.スキーマを選ぶ("");
-    private static string 問い合わせ種類名(string 種類){if(種類=="View"){return "ビュー";}return "関数";}
+    private void スキーマを選ぶ(string 名前){this.ツリー所属選択中か=true;this.作成入力を閉じる();this.選択スキーマ名=名前;this.プロジェクト表示か=false;if(this.選択DBID is{} DBID&&(this.文書一覧.ContainsKey(DBID)||this.公開情報表示か(DBID))){対象文書状態 文書;if(名前.Length==0){文書=this.対象文書を取得(DBID);}else{文書=this.対象文書を取得(DBID,スキーマ:名前);}this.選択作業文書ID=文書.ID;this.タブ順序.追加(文書.ID);}}
     private void オブジェクトを選ぶ時(CatalogObject 項目){
         if(this.選択DBID is{} ID&&this.公開情報表示か(ID)){this.公開対象を開く(ID,項目);return;}
         this.選択スキーマ名=項目.Schema;
-        this.計画対象=null;this.計画対象名=null;
         if(項目.Kind is "Table" or "Set"){this.実行問い合わせ=null;this.表データ表示時(項目.Id);}
         else if(this.現在文書 is{} 文書){this.選択表名=null;this.問い合わせ表示時(文書,項目.Id);}
     }
-    private void クエリ一覧表示時(){this.選択表名=null;this.実行問い合わせ=null;this.計画対象=null;this.計画対象名=null;this.表示=表示種別.クエリ一覧;}
-    private void 公開クエリ選択時(DefinitionSummary クエリ){
-        this.選択トレース実行ID=null;
-        this.実行問い合わせ=null;this.選択表名=null;
-        this.計画対象=new(クエリ.Definition.Id,クエリ.Definition.Id,クエリ.Version);
-        this.計画対象名=クエリ.Definition.EntryType+"."+クエリ.Definition.EntryMember;
-        this.表示=表示種別.計画;
-    }
     private void 問い合わせ表示時(文書状態 文書,string 名前){
-        this.選択トレース実行ID=null;
-        try{this.実行問い合わせ=DatabaseDesigner.ReadQuery(文書.定義,名前);this.ツリー所属選択中か=false;this.選択表名=null;this.計画対象=null;this.計画対象名=null;this.表示=表示種別.問い合わせ;if(文書.オブジェクト.FirstOrDefault(項目=>項目.Id==名前) is{} 項目){this.対象を文書で開く(項目);}}
+        try{this.実行問い合わせ=DatabaseDesigner.ReadQuery(文書.定義,名前);this.ツリー所属選択中か=false;this.選択表名=null;if(文書.オブジェクト.FirstOrDefault(項目=>項目.Id==名前) is{} 項目){this.対象を文書で開く(項目);}}
         catch(ManagementException 例外){this.案内=例外.Message;this.エラーか=true;}
     }
     private void 問い合わせ作成開始時(管理対象 対象,DatabaseQueryKind 種類){
-        this.作成入力を閉じる();if(!this.作成場所を開く(対象.ID,対象.スキーマ,種類.ToString())){return;}this.表示=表示種別.構造;this.選択スキーマ名=対象.スキーマ;
+        this.作成入力を閉じる();if(!this.作成場所を開く(対象.ID,対象.スキーマ,種類.ToString())){return;}this.選択スキーマ名=対象.スキーマ;
         var 名前="NewFunction";if(種類==DatabaseQueryKind.View){名前="NewView";}
         // ビュー・テーブル関数は ISet<行> を返す。本体は利用者が書くまで、呼ぶと分かる例外にしておく。
         var 本体="throw new global::System.NotImplementedException();";
@@ -70,7 +58,7 @@ public partial class 管理ワークスペース{
     }
     private void 問い合わせ編集開始時(文書状態 文書,string 名前){
         this.別の作成入力を確認();
-        try{this.作成入力を閉じる();this.問い合わせ入力=DatabaseDesigner.ReadQuery(文書.定義,名前);this.選択スキーマ名=this.問い合わせ入力.Schema;this.表示=表示種別.構造;}
+        try{this.作成入力を閉じる();this.問い合わせ入力=DatabaseDesigner.ReadQuery(文書.定義,名前);this.選択スキーマ名=this.問い合わせ入力.Schema;}
         catch(ManagementException 例外){this.案内=例外.Message;this.エラーか=true;}
     }
     private Task 問い合わせを下書きに追加時Async(QueryDesign 設計)=>this.処理Async(async()=>{

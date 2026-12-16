@@ -1,9 +1,9 @@
 @implements IAsyncDisposable
 @inject IJSRuntime スクリプト
 <span data-tree-inline-editor data-tree-edit-revision="@処理番号">
-    <input @ref="入力" data-tree-name-editor data-tree-original-name="@初期値" class="@クラス" aria-label="@表示文言.取得(名前)" title="@表示文言.取得("Enterで確定 · Escで取消")" placeholder="@表示文言.取得(プレースホルダー)" value="@編集値" @oninput="入力時" @onkeydown="キー時Async" disabled="@(無効か||確定中か)" autocomplete="off"/>
-    <button type="button" class="行右ボタン" data-tree-edit-commit title="@表示文言.取得("下書きに反映 · Enter")" aria-label="@表示文言.取得("下書きに反映")" disabled="@(無効か||確定中か||取消済みか)" data-ui-sound="confirm" @onclick="確定Async"><操作アイコン 種類="確認"/></button>
-    <button type="button" class="行右ボタン" data-tree-edit-discard title="@表示文言.取得("取消")" aria-label="@表示文言.取得("取消")" disabled="@(無効か||確定中か||取消済みか)" data-ui-sound="cancel" @onclick="取消Async"><操作アイコン 種類="戻す"/></button>
+    <input @ref="入力" data-tree-name-editor data-tree-original-name="@初期値" class="@クラス" aria-label="@表示文言.取得(名前)" title="@表示文言.取得("Enterで確定 · Escで取消")" placeholder="@表示文言.取得(プレースホルダー)" @bind="編集値" @bind:event="oninput" @onkeydown="キー時Async" disabled="@(無効か||確定中か)" autocomplete="off"/>
+    <button type="button" class="行右ボタン" title="@表示文言.取得("下書きに反映 · Enter")" aria-label="@表示文言.取得("下書きに反映")" disabled="@(無効か||確定中か||取消済みか)" data-ui-sound="confirm" @onclick="確定Async"><操作アイコン 種類="確認"/></button>
+    <button type="button" class="行右ボタン" data-edit-cancel title="@表示文言.取得("取消")" aria-label="@表示文言.取得("取消")" disabled="@(無効か||確定中か||取消済みか)" data-ui-sound="cancel" @onclick="取消Async"><操作アイコン 種類="戻す"/></button>
 </span>
 @code{
     [Parameter]public string 名前{get;set;}="名前";
@@ -37,7 +37,6 @@
         }catch(JSDisconnectedException){}
         finally{this.表示更新.Release();}
     }
-    private void 入力時(ChangeEventArgs 引数)=>this.編集値=引数.Value?.ToString()??"";
     private Task キー時Async(KeyboardEventArgs 引数){
         if(引数.Key=="Escape"){return this.取消Async();}
         if(引数.Key=="Enter"){return this.確定Async();}

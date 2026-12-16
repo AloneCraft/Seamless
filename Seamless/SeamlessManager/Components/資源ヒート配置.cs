@@ -46,18 +46,18 @@ public sealed record 資源ヒート配置(long 開始,long 終了,資源レー�
         var total=candidates.Count();
         return new(start,end,lanes,samples,query.Where(interval=>Intersects(interval.From,interval.To)).Select(interval=>new 資源実行区間配置(interval.Value,X(Math.Max(start,interval.From)),X(Math.Min(end,interval.To))-X(Math.Max(start,interval.From)),queryPositions[interval.Value.LaneId])).ToArray(),Math.Max(180,offset+lanes.Length*26+45),unknown,Math.Max(0,total-samples.Length));
     }
+    private static readonly (int R,int G,int B)[] 通常色=[(36,87,165),(46,151,158),(65,155,90),(224,196,64),(224,124,42),(193,54,52)];
+    private static readonly (int R,int G,int B)[] 色覚対応色=[(68,1,84),(66,65,130),(42,120,142),(34,168,132),(122,209,81),(253,231,37)];
     public static string 色(double percent,string palette){
         var value=Math.Clamp(percent,0,100);
         if(palette=="Mono"){var level=(int)Math.Round(245-value*2);return $"rgb({level},{level},{level})";}
-        var stops=new[]{(R:36,G:87,B:165),(R:46,G:151,B:158),(R:65,G:155,B:90),(R:224,G:196,B:64),(R:224,G:124,B:42),(R:193,G:54,B:52)};
-        if(palette=="Accessible"){stops=[(68,1,84),(66,65,130),(42,120,142),(34,168,132),(122,209,81),(253,231,37)];}
-        var bounds=new[]{0d,20,40,60,80,95};var index=0;
+        var stops=palette=="Accessible"?色覚対応色:通常色;
+        ReadOnlySpan<double> bounds=[0,20,40,60,80,95];var index=0;
         while(index<stops.Length-1&&value>=bounds[index+1]){index++;}
         if(index==stops.Length-1){return $"rgb({stops[index].R},{stops[index].G},{stops[index].B})";}
         var ratio=0d;if(palette!="Steps"){ratio=(value-bounds[index])/(bounds[index+1]-bounds[index]);}
         var first=stops[index];var second=stops[index+1];
         var r=(int)Math.Round(first.R+(second.R-first.R)*ratio);var g=(int)Math.Round(first.G+(second.G-first.G)*ratio);var b=(int)Math.Round(first.B+(second.B-first.B)*ratio);
-        if(value==100){r=stops[^1].R;g=stops[^1].G;b=stops[^1].B;}
         return $"rgb({r},{g},{b})";
     }
 }

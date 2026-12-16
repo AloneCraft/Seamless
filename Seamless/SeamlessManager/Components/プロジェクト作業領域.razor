@@ -150,7 +150,7 @@
     [Parameter]public string? 対象定義ID{get;set;}
     [Parameter]public EventCallback 閉じる時{get;set;}
     [Parameter]public EventCallback<bool> 未保存変更時{get;set;}
-    [Parameter]public EventCallback<string[]> 型候補変更時{get;set;}
+    [Parameter]public EventCallback<(string? 定義ID,string[] 型)> 型候補変更時{get;set;}
     [Parameter]public EventCallback<string> 下書き反映前{get;set;}
     [Parameter]public EventCallback<Draft> 下書き反映後{get;set;}
     [Parameter]public EventCallback<bool> 下書き反映中変更時{get;set;}
@@ -199,7 +199,8 @@
     private bool 破棄済みか;
     private long 宣言選択世代;
     private (ソース文書 文書,SourceSnapshot 基準,SourceObject 宣言,long 世代)? 宣言フォーカス待ち;
-    private string[] 通知済み型候補=[];
+    private ソース文書? 通知元;
+    private (string? 定義ID,string[] 型) 通知済み型候補=(null,[]);
     private string 現在地表示{get{if(this.参照先?.Path.Length>0){return this.参照先.Path;}return "サーバーのドライブ";}}
     private string 案内=表示文言.取得("サーバー側の場所を指定してください。");
     private readonly CancellationTokenSource 寿命=new();
@@ -227,6 +228,22 @@
         this.場所=情報.ProjectPath;
         this.プロジェクト一覧=[..this.プロジェクト一覧.Append(情報.ProjectPath).Distinct(StringComparer.Ordinal)];
         this.案内=表示文言.取得("接続済み · ")+情報.ProjectPath+" · "+情報.TargetFramework;
+    }
+    protected override Task OnParametersSetAsync()=>ReferenceEquals(this.通知元,this.現在)?Task.CompletedTask:this.型候補を通知Async();
+    private Task 型候補を通知Async(){
+        var 文書=this.現在;
+        this.通知元=文書;
+        var 定義ID=文書?.情報.Database?.DefinitionId;
+        var 宣言=文書?.構造.Types??[];
+        var 参照=文書?.情報.ReferenceTypes??[];
+        var 前=this.通知済み型候補;
+        // 重複除去は親が共通型と合わせて行う。変更のない自動同期では連結用の配列も作らない。
+        if(前.定義ID==定義ID&&前.型.Length==宣言.Length+参照.Length&&
+           前.型.AsSpan(0,宣言.Length).SequenceEqual(宣言)&&前.型.AsSpan(宣言.Length).SequenceEqual(参照)){
+            return Task.CompletedTask;
+        }
+        this.通知済み型候補=(定義ID,[..宣言,..参照]);
+        return this.型候補変更時.InvokeAsync(this.通知済み型候補);
     }
     private bool 対象と一致するか(SourceProjectDocument 情報)=>情報.PreviewOnly==this.ソリューション参照か&&(this.対象定義ID is null||情報.Database?.DefinitionId==this.対象定義ID);
     private void 対象を確認(SourceProjectDocument 情報){
@@ -257,8 +274,7 @@
             try{
                 if(!this.破棄済みか){
                     await this.未保存変更時.InvokeAsync(this.文書一覧.Values.Any(文書=>文書.未保存か));
-                    var 候補=(this.現在?.構造.Types??[]).Concat(this.現在?.情報.ReferenceTypes??[]).Distinct(StringComparer.Ordinal).ToArray();
-                    if(!候補.SequenceEqual(this.通知済み型候補)){this.通知済み型候補=候補;await this.型候補変更時.InvokeAsync(候補);}
+                    await this.型候補を通知Async();
                 }
             }finally{this.操作ゲート.Release();}
         }

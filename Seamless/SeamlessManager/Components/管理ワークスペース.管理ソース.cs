@@ -21,10 +21,7 @@ public partial class 管理ワークスペース{
             this.専用プロジェクトを開く(文書);
             return;
         }
-        this.ツリーの入力を確認(文書);
-        await this.定義編集を同期Async(文書);
-        if(文書.未保管か){await this.下書き保管本体Async(文書);}
-        if(文書.未保管か||文書.未確定操作 is not null){throw new ManagementException("Conflict","追加の編集または適用結果を確認してください。");}
+        await this.管理ソース操作前に保管Async(文書);
         await this.管理ソースの下書きを読むAsync(文書);
         if(path is null){
             this.プロジェクト保存開始時(文書);
@@ -52,10 +49,16 @@ public partial class 管理ワークスペース{
         this.管理ソース監視??=this.管理ソース監視Async(this.寿命.Token);
     }
 
-    private Task 管理ソース編集を終了Async(文書状態 文書)=>this.処理Async(async()=>{
+    private async Task 管理ソース操作前に保管Async(文書状態 文書){
         this.ツリーの入力を確認(文書);
         await this.定義編集を同期Async(文書);
-        if(文書.未保管か){await this.下書き保管本体Async(文書);}
+        if(文書.未保管か){await this.同期済み下書きを保管Async(文書);}
+        if(文書.未保管か||文書.未確定操作 is not null){throw new ManagementException("Conflict","追加の編集または適用結果を確認してください。");}
+    }
+
+    private Task 管理ソース編集を終了Async(文書状態 文書)=>this.処理Async(async()=>{
+        await this.管理ソース操作前に保管Async(文書);
+        var 版=文書.下書き版;
         var 残ったか=await ((IManagedDatabaseSourceOperations)this.管理操作).EndManagedSourceEditingAsync(文書.定義.Id,this.寿命.Token);
         this.開いた管理ソース.Remove(文書.DB.Id);
         if(残ったか){
@@ -63,8 +66,8 @@ public partial class 管理ワークスペース{
             this.案内=表示文言.取得("ソース編集を終了しました。未公開の変更は下書きに残っています。");
         }else{
             var version=await this.管理操作.GetDefinitionAsync(文書.定義.Id,this.寿命.Token);
-            文書.管理ソースの下書きを反映(new(version.Definition with{Migration=null},version.Owner,0,version.Version,version.CreatedAt));
-            文書.公開完了(version.Version,成果物ハッシュ:version.ArtifactHash);
+            if(文書.下書き版!=版||文書.未確定操作 is not null){throw new ManagementException("Conflict","追加の編集または適用結果を確認してください。");}
+            文書.管理ソース終了時の公開版を反映(version);
             this.案内=表示文言.取得("ソース編集を終了しました。公開版と同じ下書きを片付けました。");
         }
     },"DB の C# ソース編集を終了中",時計対象:文書.DB.Name);
@@ -77,6 +80,7 @@ public partial class 管理ワークスペース{
         if(下書き is null||下書き.Revision<=版||文書.下書き版!=版||文書.未保管か||文書.未確定操作 is not null||
             this.対象文書一覧.Values.Any(対象=>対象.定義ID==文書.定義.Id&&対象.編集中か)){return false;}
         文書.管理ソースの下書きを反映(下書き);
+        this.未公開DB名を同期(文書);
         return true;
     }
 

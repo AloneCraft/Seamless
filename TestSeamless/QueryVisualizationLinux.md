@@ -43,6 +43,10 @@ bash <LinuxRun>/QueryVisualizationLinux.sh stop open
 
 ビルドは共通CPU0–7、user scopeのMemoryHigh1400M・MemoryMax1700M、MSBuild単一ワーカーを使う。既存SDKとNuGetキャッシュを再利用し、出力はnonce固有のartifacts/runtimeへ分離する。ホストは別の所有scopeでMemoryHigh850M・MemoryMax1200Mとする。
 
+## ブラウザーでの資源履歴の確認
+
+所有する隔離ブラウザーで `QueryVisualizationBrowser.mjs` の `connect`、`heat` を実行する。同じ DB でホストを再起動後、再接続して `heat-history` を実行する。`SEAMLESS_VISUAL_HEAT_SOURCE` は最初の `heat` が出力した `heat.json` を指定する。開始 UTC で履歴を開き、保存済み記録の実行 ID が一致することを確認する。試験名の省略時は従来の `all`（接続、計画、追加操作・IME 合成）で、資源履歴は別工程になる。
+
 ## 合格に必要な証拠
 
 - 固定ソースの全ファイル集合とSHA-256を、準備時・ビルド直前・直後で照合する。差異があれば候補を採用しない。

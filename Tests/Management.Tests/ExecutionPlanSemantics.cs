@@ -88,6 +88,25 @@ public sealed class ExecutionPlanSemantics{
         Assert.All(plan.Nodes.Where(node=>node.Kind=="Expression"),node=>Assert.Equal("NotIndependentlyMeasured",node.Measurement));
     }
 
+    [Fact]public void TruncatedExpressionKeepsWholeUnicodeCharacters(){
+        var prefix=new string('a',2045);
+        var text=$$"""
+            using System.Linq;using Seamless.FLinq;
+            public sealed class Query{
+                [LinqIntercept(true)]private static int Compute(int[] values)=>values.Where(x=>"{{prefix}}🍊ab".Length>x).Count();
+                public static int Run()=>Compute(new[]{1,3000});
+            }
+            """;
+        using var compiled=new RuntimeCompiler().Compile(new("unicode",[new("unicode.cs",text)],[]));
+        Assert.DoesNotContain(compiled.Result.Diagnostics,item=>item.Severity=="Error");
+        Assert.Equal(1,compiled.InvokeStatic("Query","Run"));
+        var plan=Assert.Single(compiled.Result.Plans);
+        Assert.False(plan.MetadataComplete);
+        Assert.Contains("Metadata.TextLimit=2048",plan.Diagnostics);
+        var expressions=plan.Nodes.Where(node=>node.Kind=="Expression").Select(node=>node.Properties["Expression"]);
+        Assert.Contains("\""+prefix+"…",expressions);
+    }
+
     [Fact]public void ExpressionCollectionLimitReportsPartialMetadataAndKeepsValidEdges(){
         var condition=string.Join("||",Enumerable.Range(0,70).Select(value=>"x=="+value));
         var text="using System.Linq;using Seamless.FLinq;public sealed class Query{[LinqIntercept(true)]private static int Compute(int[] values)=>values.Where(x=>"+condition+").Count();public static int Run()=>Compute(new[]{0,100});}";

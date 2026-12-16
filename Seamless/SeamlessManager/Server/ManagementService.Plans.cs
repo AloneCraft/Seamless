@@ -94,8 +94,9 @@ public sealed partial class ManagementService{
             if(plan.Plans.Length==0&&DatabaseDesigner.ReadUnexpandedQueryPlan(definition,request.ObjectId,query) is{} source){
                 plan=plan with{UnavailableReason=null,UnexpandedSourcePlan=source};
             }
-            var schema=compiler.CompileSchemaForEditing(dependency.Definition.Source);
-            plan=DatabaseDesigner.ExpandQueryDisplay(dependency.Definition,definition,request.ObjectId,query,schema,assembly,database.Result.Plans,plan);
+            var schema=compiler.CompileSchemaForEditing(dependency.Definition.Source,relationalOptimization:false);
+            plan=DatabaseDesigner.ExpandQueryDisplay(dependency.Definition,definition,request.ObjectId,query,schema,assembly,database.Result.Plans,plan,
+                includeFinalCode:request.IncludeGeneratedCode);
             return Limit(plan);
         }
         var rel=DatabaseDesigner.ReadRelationalSourcePlan(definition,request.ObjectId);
@@ -112,13 +113,18 @@ public sealed partial class ManagementService{
             }catch(ManagementException){/* 公開成果物の参照を編集解析で解決できない場合は取得済みの案内を維持する。 */}
         }
         if(rel is null&&generated is not null){
-            selection=DatabaseDesigner.ExpandQueryDisplay(definition,definition,request.ObjectId,generated,generated,generated.AssemblyName!,build.Plans,selection);
+            var original=definition.Source.Files.Any(file=>SourceEditor.IsRelationalPath(file.Path))
+                ?compiler.CompileSchemaForEditing(definition.Source,relationalOptimization:false):generated;
+            selection=DatabaseDesigner.ExpandQueryDisplay(definition,definition,request.ObjectId,original,original,original.AssemblyName!,build.Plans,selection,
+                includeFinalCode:request.IncludeGeneratedCode);
+        }else if(request.IncludeGeneratedCode&&generated is not null){
+            selection=DatabaseDesigner.ExpandFinalQueryDisplay(selection,selection.Plans,build.Plans);
         }
         return Limit(selection);
         QueryPlanSelection Limit(QueryPlanSelection value){
             if(request.IncludeGeneratedCode){return value;}
             value.UnexpandedSourcePlan?.Nodes.FirstOrDefault()?.Properties.Remove(DatabaseDesigner.DisplayGenerated);
-            return value with{Plans=value.Plans.Select(plan=>plan with{GeneratedCode=null,ProfiledGeneratedCode=null}).ToArray()};
+            return value with{Plans=value.Plans.Select(plan=>plan with{GeneratedCode=null,ProfiledGeneratedCode=null,StageCodeJson=null}).ToArray()};
         }
     }
 }

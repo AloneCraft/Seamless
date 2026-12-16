@@ -43,7 +43,7 @@ internal sealed partial class NativeRuntime{
             request.OptimizationStages is not null||request.TraceOptions is not null||request.ResourceHeatOptions is not null)){
             throw new ManagementException("InvalidRequest","校正する公開クエリと公開版・成果物を指定してください。");
         }
-        if((request.CaptureStageReplay||request.IncludeOptimizationCode)&&request.OptimizationStages is null){
+        if((request.CaptureStageReplay||request.MeasureStages||request.IncludeOptimizationCode)&&request.OptimizationStages is null){
             throw new ManagementException("InvalidRequest","段階別の詳細記録またはコード取得には実行する段階を指定してください。");
         }
         if(request.JoinBenchmark is {} benchmark&&(request.ExpectedVersion is not >0||request.ExpectedArtifactHash is not {Length:64}
@@ -320,7 +320,7 @@ internal sealed partial class NativeRuntime{
         }
         var scalar=query.Kind==global::Seamless.Database.System.DatabaseObjectKind.ScalarFunction
             ||query.Kind==global::Seamless.Database.System.DatabaseObjectKind.Property;
-        var comparison=ExecuteOptimizationStages(stages,authorize,cancellation,request.CaptureStageReplay,Resolve,
+        var comparison=ExecuteOptimizationStages(stages,authorize,cancellation,(request.CaptureStageReplay,request.MeasureStages),Resolve,
             (value,bytes,observed)=>ReadAdHocValue(version,value,cancellation,scalar,bytes,request.Limit,query.ResultType,observed),
             ProfileForStage,
             request.WhereSample,request.IncludeOptimizationCode?StageReplayCapture.JoinSourceKey(artifactHash,request.ObjectId):null,
@@ -333,22 +333,24 @@ internal sealed partial class NativeRuntime{
         return comparison with{ArtifactHash=artifactHash,Trace=trace,FinalPlanKey=measuredPlan?planKey:null};
 
         (global::Seamless.Execution.ResourceBudget Budget,ExecutionPlanDocument[] Plans)? ProfileForStage(QueryOptimizationStage stage){
-            if(!request.CaptureStageReplay||!request.IncludeOptimizationCode){return null;}
+            if(!(request.MeasureStages||request.CaptureStageReplay)||!request.IncludeOptimizationCode){return null;}
             if(stage==QueryOptimizationStage.Final){return this.StageProfile(true,plans);}
             return trace is {} history&&OptimizationTraceReader.StageProfile(history,stage) is {} plan
                 ?(this.store.ResourceBudget,[plan]):null;
         }
 
-        Func<object?>? Resolve(QueryOptimizationStage stage){
+        Func<object?>? Resolve(QueryOptimizationStage stage,StageEntry entry){
             if(session is null){return null;}
-            var measured=request.CaptureStageReplay?stage switch{
-                QueryOptimizationStage.Original=>session.MeasureOriginal,
-                QueryOptimizationStage.AfterLogicalOptimization=>session.MeasureLogical,
-                QueryOptimizationStage.AfterPipelineOptimization=>session.MeasurePipeline,
-                QueryOptimizationStage.Final when request.IncludeOptimizationCode=>session.MeasureFinal,
-                _=>null
-            }:null;
-            if(measured is not null){return ()=>measured(Arguments());}
+            if(entry==StageEntry.Measured){
+                var measured=stage switch{
+                    QueryOptimizationStage.Original=>session.MeasureOriginal,
+                    QueryOptimizationStage.AfterLogicalOptimization=>session.MeasureLogical,
+                    QueryOptimizationStage.AfterPipelineOptimization=>session.MeasurePipeline,
+                    QueryOptimizationStage.Final when request.IncludeOptimizationCode=>session.MeasureFinal,
+                    _=>null
+                };
+                return measured is null?null:()=>measured(Arguments());
+            }
             return stage switch{
             QueryOptimizationStage.Original=>()=>session.ExecuteOriginal(Arguments()),
             QueryOptimizationStage.AfterLogicalOptimization=>session.ExecuteLogicalWithArguments is {} logical?()=>logical(Arguments()):session.ExecuteLogical,

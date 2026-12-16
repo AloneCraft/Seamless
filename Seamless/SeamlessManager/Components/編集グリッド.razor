@@ -17,9 +17,9 @@
     [Parameter]public string 枠クラス{get;set;}="編集グリッド枠";
     [Parameter]public bool データ入力か{get;set;}
     [Parameter]public bool 読み取り専用か{get;set;}
-    [Parameter]public EventCallback<string[][]> 行貼付時{get;set;}
+    [Parameter]public EventCallback<string?[][]?> 行貼付時{get;set;}
     private DotNetObjectReference<編集グリッド>? 行操作参照;
-    [JSInvokable]public Task PasteGridRows(string[][] 行)=>this.行貼付時.InvokeAsync(行);
+    [JSInvokable]public Task PasteGridRows(string?[][]? 行)=>this.行貼付時.InvokeAsync(行);
     private readonly string 案内ID="grid-help-"+Guid.NewGuid().ToString("N");
     private ElementReference 根;
     private IJSObjectReference? モジュール,操作;

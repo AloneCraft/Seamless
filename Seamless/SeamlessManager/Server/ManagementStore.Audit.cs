@@ -73,8 +73,14 @@ public sealed partial class ManagementStore{
         var terms=Validate(query);lock(this.gate){var data=this.AuditDatabase;using var read=this.database.BeginReadSession();data.AuditState.TryGetValue(new(0),out var state);var ceiling=Ceiling(state.SummarySequence,query);var sequence=ceiling;if(query.Before>0){sequence=Math.Min(sequence,query.Before);}var rows=new List<AuditReadEntry>();var examined=0;var characters=0;var methods=new Dictionary<string,AuditQueryInfo?>(StringComparer.Ordinal);
             while(sequence>0&&rows.Count<query.Limit&&examined<4096&&characters<1<<20){var id=sequence--;examined++;if(!data.ReadSummaries.TryGetValue(new(id),out var row)){continue;}var key=row.Key;
                 if(query.FromUtc.HasValue&&key.WindowEnd<query.FromUtc.Value||query.ToUtc.HasValue&&key.WindowStart>query.ToUtc.Value||query.Database is not null&&key.Database!=query.Database||query.SubjectId is not null&&key.SubjectId!=query.SubjectId||query.Action.HasValue&&query.Action!=AuditAction.Read||query.Outcome.HasValue&&query.Outcome!=AuditOutcome.Succeeded){continue;}
-                AuditQueryInfo? method=null;if(key.CodeVersion is{} artifact){if(!methods.TryGetValue(artifact,out method)){method=this.ReadAuditMethod(artifact);if(methods.Count<64){methods.Add(artifact,method);}}}var allow=canReadQueryTemplate is null||canReadQueryTemplate(key);var entry=ReadAuditEntry(row,method,allow);
-                if(terms.Length>0){var text=ReadAuditSearchText(key,method);var template=entry.Method?.QueryTemplate?.ToUpperInvariant();characters+=text.Length+(template?.Length??0);if(!TextMatches(text,terms,template)){continue;}}rows.Add(entry);
+                AuditQueryInfo? method=null;if(key.CodeVersion is{} artifact){if(!methods.TryGetValue(artifact,out method)){method=this.ReadAuditMethod(artifact);if(methods.Count<64){methods.Add(artifact,method);}}}var allow=canReadQueryTemplate is null||canReadQueryTemplate(key);
+                if(terms.Length>0){
+                    var text=ReadAuditSearchText(key,method);
+                    var template=allow?method?.QueryTemplate?.ToUpperInvariant():null;
+                    characters+=text.Length+(template?.Length??0);
+                    if(!TextMatches(text,terms,template)){continue;}
+                }
+                rows.Add(ReadAuditEntry(row,method,allow));
             }
             return new(rows.ToArray(),sequence,ceiling,sequence>0,examined);
         }

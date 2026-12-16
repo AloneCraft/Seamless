@@ -32,7 +32,7 @@ public sealed partial class SourceWorkspace{
     }
 
     private void RecordConflict(WorkspaceConflict conflict){
-        Atomic(this.ConflictPath,JsonSerializer.Serialize(conflict,ManagementJson.Options));
+        WriteRecord(this.ConflictPath,conflict);
     }
 
     public SourceConflict? InspectConflict(){
@@ -79,9 +79,9 @@ public sealed partial class SourceWorkspace{
         if(!plan.Conflicts.Select(file=>file.Path).ToHashSet(StringComparer.Ordinal).SetEquals(replacements.Keys)){
             throw new ManagementException("Conflict","競合したすべてのファイルの内容を確定してください。");
         }
-        var filesByPath=plan.Merged.ToDictionary(file=>file.Path,StringComparer.OrdinalIgnoreCase);
+        var filesByPath=plan.Merged.ToDictionary(file=>file.Path,StringComparer.Ordinal);
         foreach(var (path,text) in replacements){if(text is not null){filesByPath.Add(path,new(path,text));}}
-        var files=ConflictPaths(conflict,plan.Manager,disk).Where(filesByPath.ContainsKey).Select(path=>filesByPath[path]).ToArray();
+        var files=plan.Paths.Where(filesByPath.ContainsKey).Select(path=>filesByPath[path]).ToArray();
         var source=plan.Manager.Source with{Files=files};
         SourceEditor.Validate(source);
         var definition=plan.Manager with{Source=source};
@@ -101,18 +101,15 @@ public sealed partial class SourceWorkspace{
         catch(UnauthorizedAccessException){}
     }
 
-    private (Definition Manager,List<SourceFile> Merged,SourceConflictFile[] Conflicts) PlanConflict(WorkspaceConflict conflict,SourceSnapshot disk){
+    private (Definition Manager,List<SourceFile> Merged,SourceConflictFile[] Conflicts,IEnumerable<string> Paths) PlanConflict(WorkspaceConflict conflict,SourceSnapshot disk){
         var manager=conflict.Manager;
         if(conflict.ManagerBase is not null){
             manager=MergeDefinitions(conflict.ManagerBase,manager,this.Current.Definition);
         }
         var merged=new List<SourceFile>();
         var conflicts=new List<SourceConflictFile>();
-        foreach(var path in ConflictPaths(conflict,manager,disk)){
-            string? Text(SourceSnapshot source)=>source.Files.SingleOrDefault(file=>string.Equals(file.Path,path,StringComparison.OrdinalIgnoreCase))?.Text;
-            var baseline=Text(conflict.Baseline);
-            var left=Text(manager.Source);
-            var right=Text(disk);
+        var rows=AlignFiles(conflict.Baseline,manager.Source,disk);
+        foreach(var (path,baseline,left,right) in rows){
             if(conflict.ManagerDraft is not null&&left!=right&&baseline!=left&&baseline!=right){
                 conflicts.Add(ConflictFile(path,baseline,left,right));
                 continue;
@@ -120,7 +117,7 @@ public sealed partial class SourceWorkspace{
             try{if(MergeFile(path,baseline,left,right) is{} text){merged.Add(new(path,text));}}
             catch(ManagementException error)when(error.Code=="Conflict"){conflicts.Add(ConflictFile(path,baseline,left,right));}
         }
-        return (manager,merged,conflicts.ToArray());
+        return (manager,merged,conflicts.ToArray(),rows.Select(row=>row.Path));
     }
 
     private static SourceConflictFile ConflictFile(string path,string? baseline,string? manager,string? disk){
@@ -130,7 +127,4 @@ public sealed partial class SourceWorkspace{
         var preferDisk=ApplyFileChanges(baseline,b.Concat(a.Where(change=>!b.Any(other=>ChangesOverlap(change,other)))));
         return new(path,baseline,manager,disk,preferManager,preferDisk);
     }
-
-    private static IEnumerable<string> ConflictPaths(WorkspaceConflict conflict,Definition manager,SourceSnapshot disk)=>
-        conflict.Baseline.Files.Concat(manager.Source.Files).Concat(disk.Files).Select(file=>file.Path).Distinct(StringComparer.OrdinalIgnoreCase);
 }

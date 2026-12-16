@@ -62,6 +62,23 @@ public sealed class PhysicalStoreDiagramTests{
     }
 
     [Fact]
+    public async Task ResourceLabelKeepsWholeCharactersAndTitleKeepsFullName(){
+        var prefix=new string('資',20);
+        var name=prefix+"🍊末尾";
+        using var provider=new ServiceCollection().AddLogging().BuildServiceProvider();
+        await using var renderer=new HtmlRenderer(provider,provider.GetRequiredService<ILoggerFactory>());
+        var html=await renderer.Dispatcher.InvokeAsync(async()=>{
+            var component=await renderer.RenderComponentAsync<キャッシュ構成図>(ParameterView.FromDictionary(new Dictionary<string,object?>{
+                ["コア"]=new[]{new ResourceLane("core","コア 0","PhysicalCore","Host","Topology","")},
+                ["資源"]=new 物理構成ビュー.資源ノード[][]{[new("device",name,"機器")]}
+            }));
+            return WebUtility.HtmlDecode(component.ToHtmlString());
+        });
+        Assert.Contains("<title>"+name,html);
+        Assert.Contains(">"+prefix+"…</text>",html);
+    }
+
+    [Fact]
     public async Task NumaMembershipAndMemoryControllerWiringAreDrawnSeparately(){
         var core=new ResourceLane("core","コア 0","PhysicalCore","Host","Topology","",Topology:new(){["Processors"]="cpu0"});
         var cpu=new ResourceLane("cpu0","CPU 0","CPU","Host","Topology","",Topology:new(){["LogicalProcessor"]="cpu0",["NUMA"]="node0"});

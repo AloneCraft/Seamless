@@ -1,23 +1,30 @@
+import { assets } from './ManagerEditorAssets.mjs';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import test from 'node:test';
 import { runInNewContext } from 'node:vm';
-import { 通知の回避位置 } from '../Seamless/Database/Server/wwwroot/_content/Seamless.Management.Components/progress-notice-position.js';
+const { 通知の回避位置 } = await import(new URL('progress-notice-position.js', assets));
 
-const sourcePath = '../Seamless/Database/Server/wwwroot/_content/Seamless.Management.Components/interaction.js';
-const source = await readFile(new URL(sourcePath, import.meta.url), 'utf8');
+const source = await readFile(new URL('interaction.js', assets), 'utf8');
 const start = source.indexOf("if (typeof customElements !== 'undefined' && !customElements.get('manager-stopwatch'))");
 assert.ok(start >= 0);
 
-test('the import clock is hosted in a floating notice separate from its action footer', async () => {
+test('the import clock is hosted in a floating notice separate from its action bar', async () => {
     const components = '../Seamless/SeamlessManager/Components/';
     const markup = await readFile(new URL(components + '外部DB取り込み.razor', import.meta.url), 'utf8');
     const clock = await readFile(new URL(components + '管理経過時計.razor', import.meta.url), 'utf8');
     assert.match(markup, /<div class="処理通知 取り込み処理通知">\s*<管理経過時計[^\n]+\/>\s*<\/div>/u);
-    assert.doesNotMatch(markup.split('<footer')[1], /<管理経過時計/u);
+    const actions = markup.indexOf('<div class="外部DB操作">');
+    const body = markup.indexOf('<div class="外部DB本体">');
+    assert.ok(actions>=0 && actions<body);
+    assert.doesNotMatch(markup.slice(actions,body), /<管理経過時計/u);
     assert.doesNotMatch(clock, /<details|<summary/u);
 });
 
+test('the first notice starts at the visible top left', () => {
+    const frame = {left:35,right:300,top:66,bottom:220};
+    assert.deepEqual(通知の回避位置(null,null,null,frame,100,60,false).次,{x:35,y:66});
+});
 test('the notice can change sides around the cursor with a safe path', () => {
     const frame = { left: 0, right: 300, top: 0, bottom: 220 };
     const mouse = { x: 3, y: 76 };
@@ -40,7 +47,7 @@ test('the notice can change sides around the cursor with a safe path', () => {
 });
 
 function fixture(overlay = true) {
-    let now = 0, sequence = 0, Clock;
+    let now = 0, sequence = 0, Clock, click;
     const timers = new Map();
     const fields = Object.fromEntries(['label-text','target-text','time','total="actual"']
         .map(name => ['[data-clock-' + name + ']', { textContent: '' }]));
@@ -62,7 +69,7 @@ function fixture(overlay = true) {
     runInNewContext(source.slice(start), {
         HTMLElement: Element,
         customElements: { get() {}, define(_name, constructor) { Clock = constructor; } },
-        document: { addEventListener() {} },
+        document: { addEventListener(type, handler) { if (type === 'click') click = handler; } },
         addEventListener() {},
         requestAnimationFrame: () => 1,
         queueMicrotask,
@@ -78,6 +85,21 @@ function fixture(overlay = true) {
     clock.connectedCallback();
     return {
         clock,
+        time: fields['[data-clock-time]'],
+        async press(key) {
+            let prevented = false;
+            const button = {
+                dataset: { managerClockAction: key, managerClockLabel: '削除予定を保存中', managerClockTarget: 'Demo' },
+                closest: () => ({ querySelector: () => clock })
+            };
+            click({
+                target: { closest: () => button },
+                preventDefault: () => { prevented = true; },
+                stopImmediatePropagation() {}
+            });
+            await Promise.resolve();
+            return prevented;
+        },
         async render(state, attributes = {}) {
             Object.assign(clock.dataset, attributes, { clockState: state });
             clock.attributeChangedCallback();
@@ -167,4 +189,42 @@ test('the import clock can close immediately or expire without reappearing on re
     await view.render('succeeded');
     view.advance(5000);
     assert.equal(view.clock.hidden, true);
+});
+
+test('クリックからの計時を受付後も引き継ぎ、連打を防ぐ', async () => {
+    const view = fixture();
+    const key = 'delete-draft:Demo';
+    await view.render('idle', { clockSequence: '0' });
+    assert.equal(await view.press(key), false);
+    assert.equal(view.clock.hidden, false);
+    assert.equal(await view.press(key), true);
+    view.advance(1500);
+    await view.render('idle', { clockSequence: '1', clockKey: 'another' });
+    assert.equal(view.time.textContent, '00:01');
+    await view.render('running', { clockSequence: '2', clockKey: key, clockOffset: '1200' });
+    view.advance(63750);
+    assert.equal(view.time.textContent, '01:05');
+    assert.equal(view.time.dateTime, 'PT65S');
+    await view.render('idle');
+    assert.equal(view.clock.hidden, true);
+    assert.equal(await view.press(key), false);
+});
+
+test('確認待ちと結果不明の時間を除外し、同じ処理を再開して1時間を超える', async () => {
+    const view = fixture(false);
+    await view.render('running', { clockKey: 'import' });
+    view.advance(2800);
+    assert.equal(view.time.textContent, '00:02');
+    await view.render('paused');
+    view.advance(88000);
+    assert.equal(view.time.textContent, '00:02');
+    await view.render('running');
+    view.advance(1400);
+    await view.render('unknown');
+    view.advance(10000);
+    assert.equal(view.time.textContent, '00:04');
+    await view.render('running');
+    view.advance(3600000);
+    assert.equal(view.time.textContent, '1:00:04');
+    assert.equal(view.time.dateTime, 'PT3604S');
 });

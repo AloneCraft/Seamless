@@ -8,13 +8,13 @@
         </header>
         <ul>
             @foreach(var 項目 in this.診断.Where(項目=>項目.Severity=="Error")){
-                <li><strong>@項目.Code</strong>@if(!string.IsNullOrEmpty(項目.Path)){<small> · @項目.Path</small>}@if(this.行番号 is{} 行){<small> · @表示文言.取得("{0} 行目",行(項目))</small>}<div>@項目.Message</div></li>
+                <li><strong>@項目.Code</strong>@if(!string.IsNullOrEmpty(項目.Path)){<small> · @項目.Path</small>}@if(this.行番号?.Invoke(項目) is {} 行){<small> · @表示文言.取得("{0} 行目",行)</small>}<div>@項目.Message</div></li>
             }
         </ul>
     </section>
 }
 @code{
     [Parameter]public DiagnosticInfo[] 診断{get;set;}=[];
-    [Parameter]public Func<DiagnosticInfo,int>? 行番号{get;set;}
+    [Parameter]public Func<DiagnosticInfo,int?>? 行番号{get;set;}
     private string ID{get;}="validation-"+Guid.NewGuid().ToString("N");
 }

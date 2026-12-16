@@ -21,6 +21,14 @@ public sealed class ExecutionGantt{
         Assert.Throws<InvalidDataException>(()=>実行時間モデル.実測を投影(data,stats with{GateWaitStartedOffset=TimeSpan.FromTicks(-1)}));
         Assert.Throws<InvalidDataException>(()=>実行時間モデル.実測を投影(data,stats with{GateWaitStartedOffset=TimeSpan.FromMilliseconds(7)}));
     }
+    [Fact]public void SubMillisecondObservationsKeepTheirExactOffsets(){
+        var data=Create();
+        var stats=Statistics(data) with{CompletedAtUtc=DateTimeOffset.UnixEpoch.AddMilliseconds(1),Elapsed=TimeSpan.FromMilliseconds(1),
+            DatabaseGateWait=TimeSpan.FromTicks(100),TimeToFirstOutput=TimeSpan.FromTicks(7000)};
+        var projected=実行時間モデル.実測を投影(data,stats);
+        Assert.Equal(new long[]{0,100,7000,10000},projected.Events.Select(point=>point.AtTicks));
+        Assert.Equal(2,projected.Intervals.Length);
+    }
     [Fact]public void LegacySummaryKeepsItsOwnClockAndInclusiveIntervals(){
         var data=Create();var stats=Statistics(data);
         var projected=実行時間モデル.実測を投影(data,stats);

@@ -128,6 +128,109 @@ public sealed class QueryExecutionMeasurements{
         });
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task FunctionRequiresLoadedParametersBeforeExecution(bool repeatWhileLoading){
+        var operations=DispatchProxy.Create<IManagementOperations,ReadOperations>();
+        var target=new FunctionTarget(FunctionOrigin.RegisteredEntry,"db:db","calculate","calculate");
+        var pending=new TaskCompletionSource<FunctionDetails>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var reads=0;
+        ((ReadOperations)(object)operations).Read=(name,_)=>{
+            Assert.Equal(nameof(IManagementOperations.GetFunctionDetailsAsync),name);
+            reads++;
+            return !pending.Task.IsCompleted?pending.Task:Task.FromResult(new FunctionDetails(
+                new(target,"calculate","",1,new('A',64),false),[new("amount","int")],"int",false,[],new("calculate",1,new('A',64),null,0,0,false)));
+        };
+        using var provider=PublishedMetadataDocuments.RenderServices(operations);
+        await using var renderer=new HtmlRenderer(provider,provider.GetRequiredService<ILoggerFactory>());
+        await renderer.Dispatcher.InvokeAsync(async()=>{
+            Seamless.Management.Components.関数データ? view=null;
+            RenderFragment child=builder=>{
+                builder.OpenComponent<Seamless.Management.Components.関数データ>(0);
+                builder.AddAttribute(1,"DB名","db");
+                builder.AddAttribute(2,"対象",new CatalogObject("calculate","calculate","","ScalarFunction","int"));
+                builder.AddAttribute(3,"関数",target);
+                builder.AddAttribute(4,"表示中か",false);
+                builder.AddAttribute(5,"公開版",1L);
+                builder.AddComponentReferenceCapture(6,value=>view=(Seamless.Management.Components.関数データ)value);
+                builder.CloseComponent();
+            };
+            var rendered=await renderer.RenderComponentAsync<CascadingValue<bool>>(ParameterView.FromDictionary(
+                new Dictionary<string,object?>{{"Value",true},{"ChildContent",child}}));
+            Task Visible(bool visible)=>view!.SetParametersAsync(ParameterView.FromDictionary(new Dictionary<string,object?>{{"表示中か",visible}}));
+            string Html()=>System.Net.WebUtility.HtmlDecode(rendered.ToHtmlString());
+            var first=Visible(true);
+            var again=repeatWhileLoading?Visible(true):Task.CompletedTask;
+            pending.SetException(new ManagementException("OperationFailed","metadata-failed"));
+            await Task.WhenAll(first,again);
+            Assert.Equal(1,reads);
+            Assert.Contains("metadata-failed",Html());
+            Assert.Matches("data-query-run[^>]*disabled",Html());
+            Assert.Contains("再読込",Html());
+            await Visible(true);
+            Assert.Equal(1,reads);
+            await Visible(false);
+            await Visible(true);
+            Assert.Equal(2,reads);
+            Assert.Contains("amount",Html());
+            Assert.DoesNotContain("metadata-failed",Html());
+            Assert.DoesNotMatch("data-query-run[^>]*disabled",Html());
+            await view!.SetParametersAsync(ParameterView.FromDictionary(new Dictionary<string,object?>{{"公開版",2L}}));
+            Assert.DoesNotContain("amount",Html());
+            Assert.Contains("公開情報が変わりました",Html());
+            Assert.Matches("data-query-run[^>]*disabled",Html());
+        });
+    }
+
+    [Fact]public async Task ViewRefreshClearsOldRowsAndStatisticsEvenWhenReadFails(){
+        var operations=DispatchProxy.Create<IManagementOperations,ReadOperations>();
+        var next=new TaskCompletionSource<ObjectExecutionResult>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var reads=0;
+        ((ReadOperations)(object)operations).Read=(name,_)=>{
+            Assert.Equal(nameof(IManagementOperations.ExecuteObjectAsync),name);
+            return (++reads) switch{
+                1=>Task.FromResult(Result()),
+                2=>next.Task,
+                _=>Task.FromResult(Result() with{Rows=[JsonSerializer.SerializeToElement(new{Id=2345})]})
+            };
+        };
+        using var provider=PublishedMetadataDocuments.RenderServices(operations);
+        await using var renderer=new HtmlRenderer(provider,provider.GetRequiredService<ILoggerFactory>());
+        await renderer.Dispatcher.InvokeAsync(async()=>{
+            Seamless.Management.Components.関数データ? view=null;
+            RenderFragment child=builder=>{
+                builder.OpenComponent<Seamless.Management.Components.関数データ>(0);
+                builder.AddAttribute(1,"DB名","Measurements");
+                builder.AddAttribute(2,"公開版",1L);
+                builder.AddAttribute(3,"対象",new CatalogObject("Items","Items","","View","Item"));
+                builder.AddComponentReferenceCapture(4,value=>view=(Seamless.Management.Components.関数データ)value);
+                builder.CloseComponent();
+            };
+            var rendered=await renderer.RenderComponentAsync<CascadingValue<bool>>(ParameterView.FromDictionary(
+                new Dictionary<string,object?>{{"Value",true},{"ChildContent",child}}));
+            Task Visible(bool visible)=>view!.SetParametersAsync(ParameterView.FromDictionary(new Dictionary<string,object?>{{"表示中か",visible}}));
+            Assert.Contains("データ実行統計",System.Net.WebUtility.HtmlDecode(rendered.ToHtmlString()));
+            await Visible(false);
+            var refresh=Visible(true);
+            var pending=System.Net.WebUtility.HtmlDecode(rendered.ToHtmlString());
+            next.SetException(new ManagementException("OperationFailed","read-failed"));
+            await refresh;
+            var failed=System.Net.WebUtility.HtmlDecode(rendered.ToHtmlString());
+            Assert.Contains("read-failed",failed);
+            foreach(var html in new[]{pending,failed}){
+                Assert.DoesNotContain("データ実行統計",html);
+                Assert.DoesNotContain("データ表",html);
+            }
+            await Visible(false);
+            await Visible(true);
+            var recovered=System.Net.WebUtility.HtmlDecode(rendered.ToHtmlString());
+            Assert.Contains("2345",recovered);
+            Assert.DoesNotContain("read-failed",recovered);
+            Assert.Equal(3,reads);
+        });
+    }
+
     private static ObjectExecutionResult Result()=>new(1,true,null,[JsonSerializer.SerializeToElement(new{Id=1})],[new("Id","int")],true){Statistics=new(Guid.NewGuid(),"measurements","ItemList",1,new('A',64),DateTimeOffset.UnixEpoch,DateTimeOffset.UnixEpoch.AddMilliseconds(12),TimeSpan.FromMilliseconds(12),TimeSpan.FromMilliseconds(3),TimeSpan.FromMilliseconds(5),2,1,true)};
     private static ServiceProvider Provider(IManagementOperations operations)=>new ServiceCollection().AddLogging().AddSingleton(operations).AddSingleton<IJSRuntime,StaticRenderScripts>().BuildServiceProvider();
     private static ParameterView Parameters(Action<TestResults> capture,Action<ObjectExecutionStatistics> measured,string database="Measurements")=>ParameterView.FromDictionary(new Dictionary<string,object?>{

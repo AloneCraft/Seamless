@@ -6,7 +6,10 @@ public partial class 管理ワークスペース{
     private Guid 表示状態インスタンスID;
     private IJSObjectReference? 表示状態モジュール,表示状態操作;
     private bool 表示状態情報読込済みか,表示状態初期化済みか,表示状態復元中か;
-    private string? 表示状態前値,表示状態診断,表示状態キー;
+    private string? 表示状態診断,表示状態キー;
+    private bool 表示状態再反映か;
+    private sealed record 保存済み表示状態(bool SystemExpanded,string[] OpenDatabaseIds,string[] DatabaseOrder,ブラウザー保存文書[]? Documents,int? SelectedDocument);
+    private 保存済み表示状態? 表示状態前値;
     private readonly HashSet<string> 表示状態復元待ちDB=new(StringComparer.Ordinal);
     private async Task ブラウザー表示状態を準備Async(){
         if(this.破棄済みか||!this.表示状態情報読込済みか||this.表示状態初期化済みか||!this.認証有効か){return;}
@@ -34,10 +37,20 @@ public partial class 管理ワークスペース{
         }finally{this.表示状態復元中か=false;}
     }
     private async Task ブラウザー表示状態を反映Async(){
-        if(this.破棄済みか||!this.表示状態情報読込済みか||this.表示状態復元中か){return;}
+        if(this.破棄済みか||!this.表示状態情報読込済みか){return;}
+        if(this.表示状態復元中か){this.表示状態再反映か=true;return;}
+        this.表示状態復元中か=true;
+        try{
+            // JS 応答を待つ間の再描画は、直近の状態にまとめて反映する。
+            do{
+                this.表示状態再反映か=false;
+                await this.表示状態を同期Async();
+            }while(this.表示状態再反映か&&!this.破棄済みか);
+        }finally{this.表示状態復元中か=false;}
+    }
+    private async Task 表示状態を同期Async(){
         if(!this.認証有効か){if(this.表示状態操作 is not null){await this.表示状態操作.InvokeVoidAsync("dispose");}return;}
         if(this.表示状態操作 is null||this.表示状態診断=="このブラウザーの表示状態を保存・復元できません。"){return;}
-        this.表示状態復元中か=true;
         try{
             if(this.表示状態キー!=ブラウザー表示状態.保存キー(this.表示状態インスタンスID,this.利用者)){await this.表示状態操作.InvokeVoidAsync("dispose");throw new InvalidOperationException("認証主体が変更されています。");}
             var 復元したか=false;
@@ -51,15 +64,25 @@ public partial class 管理ワークスペース{
             var 一覧=this.DBツリー一覧.Where(項目=>項目.Value.展開中か).Select(項目=>項目.Key).Concat(this.表示状態復元待ちDB).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).ToArray();
             var 状態=new ブラウザー表示状態(1,一覧,this.システム展開か,0);状態.検証();
             var 順序=this.DBの表示順.保存値;
-            var 文書状態=this.保存文書を取得();object? 文書参照=null;if(文書状態 is{} 保存){文書参照=new{documents=保存.文書,selectedDocument=保存.選択};}
-            var 比較値=System.Text.Json.JsonSerializer.Serialize(new{状態,順序,文書参照});
-            if(this.表示状態前値!=比較値){await this.表示状態操作.InvokeVoidAsync("save",状態,順序,文書参照);this.表示状態前値=比較値;}
-            if(復元したか){await this.InvokeAsync(this.StateHasChanged);}
-            else{await this.表示状態操作.InvokeVoidAsync("restoreScroll");}
-        }catch(JSDisconnectedException){}
-        catch(OperationCanceledException)when(this.寿命.IsCancellationRequested){}
-        catch(Exception 例外)when(例外 is JSException or InvalidOperationException){this.表示状態診断="このブラウザーの表示状態を保存・復元できません。";await this.InvokeAsync(this.StateHasChanged);}
-        finally{this.表示状態復元中か=false;}
+            var 前の案内=this.文書保存診断;
+            var 文書状態=this.保存文書を取得();
+            var 前=this.表示状態前値;
+            if(前 is null||前.SystemExpanded!=状態.SystemExpanded||!一覧.AsSpan().SequenceEqual(前.OpenDatabaseIds)||
+                !順序.AsSpan().SequenceEqual(前.DatabaseOrder)||前.SelectedDocument!=文書状態?.選択||
+                (前.Documents is null)!=(文書状態 is null)||!前.Documents.AsSpan().SequenceEqual(文書状態?.文書)){
+                object? 文書参照=文書状態 is{} 保存?new{documents=保存.文書,selectedDocument=保存.選択}:null;
+                await this.表示状態操作.InvokeVoidAsync("save",状態,順序,文書参照);
+                this.表示状態前値=new(状態.SystemExpanded,一覧,順序,文書状態?.文書,文書状態?.選択);
+            }
+            if(!復元したか&&前の案内==this.文書保存診断){
+                await this.表示状態操作.InvokeVoidAsync("restoreScroll");
+                return;
+            }
+        }catch(JSDisconnectedException){return;}
+        catch(OperationCanceledException)when(this.寿命.IsCancellationRequested){return;}
+        catch(Exception 例外)when(例外 is JSException or InvalidOperationException){this.表示状態診断="このブラウザーの表示状態を保存・復元できません。";}
+        // 描画中の例外をブラウザー保存の失敗として扱わない。
+        if(!this.破棄済みか){await this.InvokeAsync(this.StateHasChanged);}
     }
     [JSInvokable]public Task 表示状態保存失敗Async(){this.表示状態診断="このブラウザーの表示状態を保存・復元できません。";return this.InvokeAsync(this.StateHasChanged);}
 }

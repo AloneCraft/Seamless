@@ -119,16 +119,18 @@ $uiFiles=@('manager-web-http.json')
 $stages=@(foreach($suite in 'Gateway','Management'){
     foreach($configuration in 'Debug','Release'){
         $config=$configuration.ToLowerInvariant()
-        $name='Seamless.Database.Gateway.Tests'
-        if($suite -eq 'Management'){$name='Management.Tests'}
+        $name='Management.Tests'
+        # 統合済みの同じ DLL を相補条件で分け、各構成の全件を一度ずつ検証する。
+        $operator=if($suite -eq 'Gateway'){'~'}else{'!~'}
+        $suiteFilter="FullyQualifiedName${operator}Seamless.Database.Gateway.Tests."
         $directory=Join-Path $artifacts "bin/$name/$config"
         $assembly=Join-Path $directory "$name.dll"
-        $generator=Join-Path $artifacts "bin/Seamless/Database/Generator/$config/Seamless.Database.Generator.dll"
-        $flinq=Join-Path $artifacts "bin/Seamless/FLinq/Generator/$config/Seamless.FLinq.Generator.dll"
+        $generator=Join-Path $artifacts "bin/Generator/$config/Seamless.Database.Generator.dll"
+        $flinq=Join-Path $artifacts "bin/Compiler/$config/Seamless.FLinq.Generator.dll"
         $prepared=@($directory,$generator,[IO.Path]::ChangeExtension($generator,'.pdb'),$flinq,[IO.Path]::ChangeExtension($flinq,'.pdb'),$packGenerator)
         $stage=[ordered]@{
             Name="$suite-$configuration";Executable=$dotnet;WorkingDirectory=$source
-            Arguments=@('vstest',$assembly,'/Logger:trx;LogFileName=checks.trx','/ResultsDirectory:{results}')
+            Arguments=@('vstest',$assembly,"/TestCaseFilter:$suiteFilter",'/Logger:trx;LogFileName=checks.trx','/ResultsDirectory:{results}')
             InputPath=$commonInputs+$prepared
             Conditions="Windows x64; $suite $configuration full suite; SDK $SdkVersion; runtime $RuntimeVersion"
             TimeoutSeconds=3600;IsolatedTestData=$true

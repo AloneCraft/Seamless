@@ -12,7 +12,7 @@
         <label>@表示文言.取得("配色")<select aria-label="@表示文言.取得("ヒートマップの配色")" @bind="配色"><option value="Continuous">@表示文言.取得("連続")</option><option value="Steps">@表示文言.取得("段階")</option><option value="Mono">@表示文言.取得("モノクロ")</option><option value="Accessible">@表示文言.取得("色覚対応")</option></select></label>
         <label><input type="checkbox" @bind="数値か"/>@表示文言.取得("数値を重ねる")</label>
         <label><input type="checkbox" @bind="折線か"/>@表示文言.取得("観測窓の折線を重ねる")</label>
-        <label>@表示文言.取得("ノードを検索")<input type="search" value="@this.検索" @oninput="this.検索時Async"/></label>
+        <label>@表示文言.取得("ノードを検索")<input type="search" @bind:get="検索" @bind:set="検索変更時.InvokeAsync" @bind:event="oninput"/></label>
         <button type="button" class="控えめボタン" data-ui-sound="change" @onclick="()=>this.倍率=Math.Clamp(this.倍率*1.5,1,8)">@表示文言.取得("拡大")</button><button type="button" class="控えめボタン" data-ui-sound="change" @onclick="()=>this.倍率=1">@表示文言.取得("全体表示")</button>
     </div>
     <div class="ヒート再生操作">
@@ -57,7 +57,8 @@
                         @if(this.数値か&&sample.幅>=35&&sample.値.Percent is{} percent){<g><text class="ヒート数値" x="@数(sample.X+sample.幅/2)" y="@(sample.Y+14)">@percent.ToString("0.#")%</text></g>}
                     </g>
                 }
-                @if(this.折線か&&this.折線 is{} 折線){
+                @if(this.折線か){
+                    var 折線=this.折線??=資源折線配置.作成(図);
                     @foreach(var line in 折線.区間){<path class="ヒート折線" d="@line.経路"><title>@line.レーンID · @line.最小値 → @line.最大値 @line.単位</title></path>}
                     @foreach(var point in 折線.点){<circle class="ヒート折線点" cx="@数(point.X)" cy="@数(point.Y)" r="2.5"><title>@point.レーンID · @point.値 @point.単位</title></circle>}
                 }
@@ -106,7 +107,12 @@
     private IJSObjectReference? モジュール,表示操作;
     private readonly SemaphoreSlim 初期化=new(1,1);
     protected override void OnParametersSet(){
-        if(!ReferenceEquals(this.前記録,this.記録)){this.前記録=this.記録;this.再生取消?.Cancel();this.範囲開始=null;this.範囲終了=null;}
+        if(!ReferenceEquals(this.前記録,this.記録)){
+            this.再生取消?.Cancel();
+            this.範囲開始=null;this.範囲終了=null;this.時刻位置=0;
+            this.前記録=this.記録;
+            if(this.種類.Length>0&&this.記録?.Lanes.Any(値=>値.Kind==this.種類)!=true){this.種類="";}
+        }
         if(!this.表示中か){this.再生取消?.Cancel();}
         this.再配置();
     }
@@ -115,7 +121,8 @@
         try{
             string? kind=null;if(this.種類.Length>0){kind=this.種類;}
             this.全配置=資源ヒート配置.作成(this.記録,this.実行データ,this.範囲,kind);
-            this.配置=資源ヒート配置.作成(this.記録,this.実行データ,this.範囲,kind,this.範囲開始,this.範囲終了);this.折線=資源折線配置.作成(this.配置);
+            this.配置=this.範囲開始 is null&&this.範囲終了 is null?this.全配置:
+                資源ヒート配置.作成(this.記録,this.実行データ,this.範囲,kind,this.範囲開始,this.範囲終了);
             var 長さ=Math.Max(1m,(decimal)this.全配置.終了-this.全配置.開始);
             this.選択開始位置=(int)(((decimal)this.配置.開始-this.全配置.開始)*1000/長さ);this.選択終了位置=1000;
             if(this.範囲終了 is{} 終了){this.選択終了位置=Math.Clamp((int)(((decimal)終了-this.全配置.開始)*1000/長さ),1,1000);}
@@ -165,11 +172,16 @@
         else if(診断.StartsWith("ResponseLimit:",StringComparison.Ordinal)){表示="応答の容量上限に合わせて資源資料を省略しました。";}
         return 表示文言.取得(表示);
     }
-    private Task 検索時Async(ChangeEventArgs value)=>this.検索変更時.InvokeAsync(value.Value?.ToString()??"");
     private string サンプルクラス(資源サンプル配置 value){var name="ヒートサンプル";if(value.値.State!="Available"){name+=" ヒート欠測 ヒート"+value.値.State;}if(!string.IsNullOrWhiteSpace(this.検索)&&(value.レーン.Label.Contains(this.検索,StringComparison.OrdinalIgnoreCase)||value.値.Node?.NodeId.Contains(this.検索,StringComparison.OrdinalIgnoreCase)==true)){name+=" ヒート一致";}return name;}
     private string サンプル色(ResourceSample value){if(value.State!="Available"||value.Percent is null){return "#dfe5e4";}return 資源ヒート配置.色(value.Percent.Value,this.配色);}
     private static string レーン説明(ResourceLane lane){var text=lane.Metric+" · "+lane.Unit;if(lane.PercentBasis is{} basis){text+=" · "+basis.Description+" · "+basis.Capacity+" "+basis.Unit+" · "+basis.Source;}if(lane.Topology is not null){text+=" · "+string.Join(" · ",lane.Topology.Select(pair=>pair.Key+"="+pair.Value));}return text;}
-    private static string サンプル説明(資源サンプル配置 value){var sample=value.値;var text=value.レーン.Label+" · "+sample.State+" · "+sample.Evidence+" · "+sample.Aggregation+" · "+sample.StartTimestamp+" → "+sample.EndTimestamp;if(sample.Value is{} amount){text+=" · "+amount.ToString("0.###",CultureInfo.CurrentCulture)+" "+value.レーン.Unit;}if(sample.Percent is{} percent){text+=" · "+percent.ToString("0.###",CultureInfo.CurrentCulture)+"%";}if(sample.MissingReason is{} reason){text+=" · "+reason;}return text+" · "+レーン説明(value.レーン);}
+    private static string サンプル説明(資源サンプル配置 value){
+        var sample=value.値;
+        var amount=sample.Value is{} number?$" · {number:0.###} {value.レーン.Unit}":"";
+        var percent=sample.Percent is{} ratio?$" · {ratio:0.###}%":"";
+        var reason=sample.MissingReason is{} missing?" · "+missing:"";
+        return $"{value.レーン.Label} · {sample.State} · {sample.Evidence} · {sample.Aggregation} · {sample.StartTimestamp} → {sample.EndTimestamp}{amount}{percent}{reason} · {レーン説明(value.レーン)}";
+    }
     private static string 経過表示(decimal timestamp,ResourceHeatClock clock)=>((timestamp-clock.AnchorTimestamp)/clock.TicksPerSecond*1000).ToString("0.###",CultureInfo.CurrentCulture);
     private static string 範囲名(string value)=>value switch{"Host"=>"システム全体","Process"=>"プロセス全体","Query"=>"クエリ寄与","Node"=>"ノード寄与",_=>value};
     private static string 数(double value)=>value.ToString("0.###",CultureInfo.InvariantCulture);

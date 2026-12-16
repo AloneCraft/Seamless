@@ -90,7 +90,7 @@ internal sealed partial class NativeRuntime{
             try{
                 if(origin.Format!=1||origin.WalId==Guid.Empty||origin.Options.MetadataConsumer!="audit-v1"){throw new InvalidDataException("Invalid audit origin.");}
                 var current=this.store.Read<DefinitionVersion>("active",origin.DefinitionId);var archived=current is null||current.StoragePath!=origin.StoragePath;
-                var live=this.databases.TryGetValue(origin.DefinitionId,out var instance)&&instance.Path==this.Full(System.IO.Path.Combine(origin.StoragePath,"data"));
+                var live=this.databases.TryGetValue(origin.DefinitionId,out var instance)&&instance.Path==System.IO.Path.Combine(this.Full(origin.StoragePath),"data");
                 if(live&&instance!.Compiled.Result.ArtifactHash!=origin.ArtifactHash){throw new InvalidDataException("Active audit artifact mismatch.");}
                 if(!gateHeld&&!live&&!archived&&origin.RecoveredSession==this.auditSession){return;}
                 TransactionJournal? detached=null;AuditDeliveryReceipt receipt;long acknowledged;
@@ -110,11 +110,10 @@ internal sealed partial class NativeRuntime{
         }finally{if(!gateHeld){gate.Release();}}
     }
     private string AuditOriginPath(AuditOrigin origin){
-        var parts=origin.StoragePath.Split(['\\','/'],StringSplitOptions.RemoveEmptyEntries);
-        var legacy=parts is ["generations",var id]&&Guid.TryParseExact(id,"N",out _);
-        var named=parts is ["generations",var name,var version]&&ManagementPlacement.IsEntryName(name)&&
-            global::System.Text.RegularExpressions.Regex.IsMatch(version,@"\Av[0-9]{6,19}(-[0-9a-f]{32})?\z");
-        if(!legacy&&!named){throw new InvalidDataException("Invalid audit generation path.");}
+        if(!ManagementPlacement.IsFlatGeneration(origin.StoragePath)&&
+            (!ManagementStore.TryNamedGeneration(origin.StoragePath,out _,out var folder)||!ManagementPlacement.TryVersionDirectory(folder,out _))){
+            throw new InvalidDataException("Invalid audit generation path.");
+        }
         var root=this.Full(origin.StoragePath);
         ManagementPlacement.CheckData(root);
         var data=ManagementPlacement.DirectoryPath(System.IO.Path.Combine(root,"data"));

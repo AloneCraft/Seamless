@@ -1,4 +1,4 @@
-import { グラフ表示を初期化 } from "./execution-plan.js";
+import { グラフ表示を初期化, グラフ移動の中断を監視 } from "./execution-plan.js";
 import { 配置を計算, 配線を計算 } from "./relationship-layout.js";
 
 export function 関係図を初期化(画面, 参照) {
@@ -7,25 +7,37 @@ export function 関係図を初期化(画面, 参照) {
     const 面 = 画面.querySelector('[data-relation-stage]');
     const 描画 = 画面.querySelector('canvas');
     const 線 = 描画.getContext('2d');
-    const 操作欄 = 画面.querySelector('[data-graph-zoom]');
+    const 文書 = 画面.closest('.関係文書');
+    const 操作欄 = 文書.querySelector('[data-graph-zoom]');
     const スライダー = 操作欄.querySelector('[data-graph-zoom-range]');
     const 倍率表示 = 操作欄.querySelector('[data-graph-zoom-value]');
     const 全文ヒント = 画面.querySelector('[data-relation-hint]');
     const 作業領域 = 画面.closest('.管理ワークスペース');
+    const 編集対象か = (DB, 元) => 画面.dataset.relationDb === DB && 画面.dataset.relationDrop === 'true' &&
+        作業領域.contains(元) && !元.closest('[hidden],[inert]') && !画面.closest('[hidden],[inert]');
     let ドラッグ元 = null;
     const 種類 = 'application/x-seamless-relationship-table';
     作業領域.addEventListener('dragstart', event => {
+        ドラッグ元 = null;
         const 元 = event.target;
-        if (!元.matches?.('[data-relation-source]') || !event.dataTransfer || 画面.dataset.relationDrop !== 'true') return;
+        if (!元.matches?.('[data-relation-source]') || !event.dataTransfer) return;
         const DB = 元.closest('[data-db-tree]')?.dataset.dbTree;
-        if (DB !== 画面.dataset.relationDb) return;
-        ドラッグ元 = 元;
+        if (!DB || !編集対象か(DB, 元)) return;
+        const 表 = 元.dataset.relationSource;
+        編集監視.takeRecords();
+        ドラッグ元 = { 元, DB, 表 };
         event.dataTransfer.effectAllowed = 'copy';
-        event.dataTransfer.setData(種類, 元.dataset.relationSource);
+        event.dataTransfer.setData(種類, 表);
     }, 設定);
     作業領域.addEventListener('dragend', () => { ドラッグ元 = null; }, 設定);
-    const 受け取れるか = event => ドラッグ元?.isConnected && 画面.dataset.relationDrop === 'true' &&
-        event.dataTransfer?.types.includes(種類);
+    const 受け取れるか = event => {
+        if (編集監視.takeRecords().length) 編集を中断();
+        if (!ドラッグ元 || !event.dataTransfer?.types.includes(種類)) return false;
+        const { 元, DB, 表 } = ドラッグ元;
+        if (編集対象か(DB, 元) && 元.closest('[data-db-tree]')?.dataset.dbTree === DB && 元.dataset.relationSource === 表) return true;
+        ドラッグ元 = null;
+        return false;
+    };
     画面.addEventListener('dragover', event => {
         if (!受け取れるか(event)) return;
         event.preventDefault();
@@ -34,11 +46,10 @@ export function 関係図を初期化(画面, 参照) {
     画面.addEventListener('drop', event => {
         if (!受け取れるか(event)) return;
         event.preventDefault();
-        const 表 = event.dataTransfer.getData(種類);
-        const 元 = ドラッグ元;
+        const { DB, 表 } = ドラッグ元;
         ドラッグ元 = null;
-        if (表 === 元.dataset.relationSource) {
-            void 参照.invokeMethodAsync('AddRelationshipTable', 元.closest('[data-db-tree]')?.dataset.dbTree ?? '', 表).catch(console.error);
+        if (event.dataTransfer.getData(種類) === 表) {
+            void 参照.invokeMethodAsync('AddRelationshipTable', DB, 表).catch(console.error);
         }
     }, 設定);
     let 倍率 = 1, 左 = 24, 上 = 24, 幅 = 0, 高さ = 0, 描き直し = 0, 惰性 = 0;
@@ -49,7 +60,7 @@ export function 関係図を初期化(画面, 参照) {
     const 効果音 = 種類 => 画面.dispatchEvent(new CustomEvent('seamless-ui-sound',{ bubbles:true, detail:種類 }));
     const カード一覧 = () => [...面.querySelectorAll('[data-relation-table]')];
     const 接続一覧 = () => [...面.querySelectorAll('[data-relation-edge]')];
-    const 座標 = (引数, 枠 = 画面.getBoundingClientRect()) => ({ x: 引数.clientX - 枠.left, y: 引数.clientY - 枠.top });
+    const 座標 = (引数, 枠 = 描画.getBoundingClientRect()) => ({ x: 引数.clientX - 枠.left, y: 引数.clientY - 枠.top });
     const 倍率変更 = (値, x, y) => {
         全体表示中 = false;
         const 次 = Math.max(Number(スライダー.min) / 100, Math.min(Number(スライダー.max) / 100, 値));
@@ -88,7 +99,8 @@ export function 関係図を初期化(画面, 参照) {
         };
         視点移動 = requestAnimationFrame(描く);
     }
-    let 現在の配置, 経路一覧 = [];
+    let 現在の配置, 配線更新か = true;
+    const 経路一覧 = [];
     let 強調ID = null, 強調開始 = 0;
     let 表示する選択辺 = null;
     let 移動位置 = null, 位置反映中 = false;
@@ -125,6 +137,7 @@ export function 関係図を初期化(画面, 参照) {
             要素.style.top = 表.y + 'px';
         }
         ({ width: 幅, height: 高さ } = 現在の配置);
+        配線更新か = true;
         if (全体表示中) 全体表示();
         else 更新する();
     };
@@ -136,17 +149,8 @@ export function 関係図を初期化(画面, 参照) {
         if (描き直し) return;
         描き直し = requestAnimationFrame(() => { 描き直し = 0; 表示する(); });
     }
-    function 表示する() {
-        const 枠 = 画面.getBoundingClientRect();
-        const 比 = window.devicePixelRatio || 1;
-        const 横 = Math.round(画面.clientWidth * 比), 縦 = Math.round(画面.clientHeight * 比);
-        if (描画.width !== 横 || 描画.height !== 縦) { 描画.width = 横; 描画.height = 縦; }
-        面.style.transform = 'translate(' + 左 + 'px,' + 上 + 'px) scale(' + 倍率 + ')';
-        面.style.setProperty('--関係名倍率補正', String(Math.max(1, 1 / 倍率)));
-        全文ヒントを更新();
-        線.setTransform(比, 0, 0, 比, 0, 0);
-        線.clearRect(0, 0, 画面.clientWidth, 画面.clientHeight);
-        画面.dataset.relationOverview = String(倍率 < .65);
+    // 経路とラベルは図の座標に保持し、視点だけの変更では列の計測を繰り返さない。
+    function 配線を更新() {
         const 表の列 = new Map(カード一覧().map(表 => {
             const 表上端 = 表.getBoundingClientRect().top;
             const 列一覧 = new Map([...表.querySelectorAll('[data-relation-column]')].map(列 => {
@@ -160,15 +164,14 @@ export function 関係図を初期化(画面, 参照) {
             if (!対応.has(組.relationPair)) 対応.set(組.relationPair, []);
             対応.get(組.relationPair).push(組);
         }
-        経路一覧 = [];
+        経路一覧.length = 0;
         for (const [番号, 辺] of 接続一覧().entries()) {
             const { fromTable, toTable, relationEdge, relationId } = 辺.dataset;
             let 表示位置 = null;
             for (const [対, { fromColumn, toColumn }] of (対応.get(relationId ?? relationEdge) ?? []).entries()) {
                 const 元 = 表の列.get(fromTable)?.get(fromColumn), 先 = 表の列.get(toTable)?.get(toColumn);
                 if (元 === undefined || 先 === undefined) continue;
-                const 経路 = 配線を計算(現在の配置, fromTable, toTable, 元, 先, 番号 + 対)
-                    .map(([x, y]) => [左 + x * 倍率, 上 + y * 倍率]);
+                const 経路 = 配線を計算(現在の配置, fromTable, toTable, 元, 先, 番号 + 対);
                 経路一覧.push({ 辺, 経路 });
                 if (表示位置 === null) {
                     const 区間 = 経路.slice(1).reduce((最長, 点, i) => {
@@ -181,31 +184,47 @@ export function 関係図を初期化(画面, 参照) {
             if (表示位置 === null && 辺.dataset.relationError === 'true') {
                 const 元表 = 現在の配置.tables.get(fromTable), 先表 = 現在の配置.tables.get(toTable);
                 if (元表) {
-                    const 経路 = (先表
+                    const 経路 = 先表
                         ? 配線を計算(現在の配置, fromTable, toTable, 22, 22, 番号)
-                        : [[元表.x + 元表.width, 元表.y + 22], [元表.x + 元表.width + 80, 元表.y + 22]])
-                        .map(([x, y]) => [左 + x * 倍率, 上 + y * 倍率]);
+                        : [[元表.x + 元表.width, 元表.y + 22], [元表.x + 元表.width + 80, 元表.y + 22]];
                     経路一覧.push({ 辺, 経路 });
                     表示位置 = { x: 経路[1][0], y: 経路[1][1] };
                 }
             }
             辺.hidden = 表示位置 === null;
             if (表示位置) {
-                辺.style.left = (表示位置.x - 左) / 倍率 + 'px';
-                辺.style.top = (表示位置.y - 上) / 倍率 + 'px';
+                辺.style.left = 表示位置.x + 'px';
+                辺.style.top = 表示位置.y + 'px';
                 const 編集 = 辺.nextElementSibling;
                 if (編集?.hasAttribute('data-relation-name-editor')) {
                     編集.style.left = 辺.style.left;
                     編集.style.top = 辺.style.top;
                 }
-                if (表示する選択辺 === 辺) {
-                    表示する選択辺 = null;
-                    const 辺の枠 = 辺.getBoundingClientRect();
-                    if (辺の枠.left < 枠.left || 辺の枠.right > 枠.right || 辺の枠.top < 枠.top || 辺の枠.bottom > 枠.bottom) {
-                        全体表示中 = false;
-                        視点を変更(倍率, 左 + 画面.clientWidth / 2 - 表示位置.x, 上 + 画面.clientHeight / 2 - 表示位置.y, true);
-                    }
-                }
+            }
+        }
+    }
+    function 表示する() {
+        const 比 = window.devicePixelRatio || 1;
+        const 横 = Math.round(画面.clientWidth * 比), 縦 = Math.round(画面.clientHeight * 比);
+        if (描画.width !== 横 || 描画.height !== 縦) { 描画.width = 横; 描画.height = 縦; }
+        面.style.transform = 'translate(' + 左 + 'px,' + 上 + 'px) scale(' + 倍率 + ')';
+        面.style.setProperty('--関係名倍率補正', String(Math.max(1, 1 / 倍率)));
+        全文ヒントを更新();
+        線.setTransform(比, 0, 0, 比, 0, 0);
+        線.clearRect(0, 0, 画面.clientWidth, 画面.clientHeight);
+        画面.dataset.relationOverview = String(倍率 < .65);
+        if (配線更新か) {
+            配線を更新();
+            配線更新か = false;
+        }
+        if (表示する選択辺 && !表示する選択辺.hidden && 面.contains(表示する選択辺)) {
+            const 枠 = 描画.getBoundingClientRect();
+            const 辺の枠 = 表示する選択辺.getBoundingClientRect();
+            表示する選択辺 = null;
+            if (辺の枠.left < 枠.left || 辺の枠.right > 枠.right || 辺の枠.top < 枠.top || 辺の枠.bottom > 枠.bottom) {
+                全体表示中 = false;
+                視点を変更(倍率, 左 + (枠.left + 枠.right - 辺の枠.left - 辺の枠.right) / 2,
+                    上 + (枠.top + 枠.bottom - 辺の枠.top - 辺の枠.bottom) / 2, true);
             }
         }
         const 強調時間 = performance.now() - 強調開始;
@@ -231,6 +250,7 @@ export function 関係図を初期化(画面, 参照) {
         }
         if (強調中) 更新する();
         if (接続中) {
+            const 枠 = 描画.getBoundingClientRect();
             const { 始点, x, y, 判定 } = 接続中;
             線.strokeStyle = 判定 === 'NG' ? '#ad3d2f' : '#247c64'; 線.lineWidth = 2;
             線.setLineDash([5, 4]);
@@ -238,7 +258,9 @@ export function 関係図を初期化(画面, 参照) {
                 const 元 = 端子.getBoundingClientRect();
                 const x1 = (x > 元.right - 枠.left ? 元.right : 元.left) - 枠.left, y1 = (元.top + 元.bottom) / 2 - 枠.top;
                 const 中 = (x1 + x) / 2;
-                経路を描く([[x1,y1],[中,y1],[中,y],[x,y]]);
+                線.beginPath();
+                線.moveTo(x1, y1); 線.lineTo(中, y1); 線.lineTo(中, y); 線.lineTo(x, y);
+                線.stroke();
             }
             線.setLineDash([]);
         }
@@ -246,7 +268,7 @@ export function 関係図を初期化(画面, 参照) {
     function ホバーを更新(引数) {
         const 辺 = 引数?.target.closest('[data-relation-id]') ?? (引数?.target === 画面 ? 辺を選ぶ(引数) : null);
         画面.toggleAttribute('data-relation-line-hover', !!辺 && 引数.target === 画面);
-        const 対象 = 辺 ?? 引数?.target.closest('[data-relation-caption],[data-relation-column],[data-graph-zoom] button,[data-graph-zoom-range],[data-relation-panel] button,[data-relation-focus]');
+        const 対象 = 辺 ?? 引数?.target.closest('[data-relation-caption],[data-relation-column],[data-relation-panel] button');
         if (対象 !== ホバー対象) {
             ホバー対象 = 対象;
             全文ヒントを更新();
@@ -267,7 +289,7 @@ export function 関係図を初期化(画面, 参照) {
             フォーカス?.matches(候補) && フォーカス.matches(':focus-visible') ? フォーカス : null;
         if (操作?.移動か || !対象 || !面.contains(対象)) { 全文ヒント.hidden = true; return; }
         const ラベル = [...対象.querySelectorAll(':scope > [data-relation-label]')];
-        const 枠 = 画面.getBoundingClientRect();
+        const 枠 = 描画.getBoundingClientRect();
         const 位置 = 対象.getBoundingClientRect();
         if (!ラベル.some(項目 => 項目.scrollWidth > 項目.clientWidth ||
             項目.dataset.relationLabel && 項目.dataset.relationLabel !== 項目.textContent.trim()) ||
@@ -303,12 +325,13 @@ export function 関係図を初期化(画面, 参照) {
     }
     function 経路を描く(経路) {
         線.beginPath();
-        線.moveTo(...経路[0]);
-        for (const 点 of 経路.slice(1)) 線.lineTo(...点);
+        線.moveTo(左 + 経路[0][0] * 倍率, 上 + 経路[0][1] * 倍率);
+        for (let i = 1; i < 経路.length; i++) 線.lineTo(左 + 経路[i][0] * 倍率, 上 + 経路[i][1] * 倍率);
         線.stroke();
     }
     function 端点を描く([x, y], [外側], NULL可) {
         const 向き = Math.sign(外側 - x);
+        x = 左 + x * 倍率; y = 上 + y * 倍率;
         const 大きさ = Math.max(2.4, Math.min(5, 倍率 * 5));
         const 中心 = x + 向き * (大きさ + 1);
         線.save();
@@ -320,14 +343,17 @@ export function 関係図を初期化(画面, 参照) {
         線.stroke();
         if (!NULL可) {
             const 歯 = 中心 + 向き * 大きさ * 1.35;
-            経路を描く([[中心 + 向き * 大きさ * .6,y],[歯,y],[歯,y + 大きさ * .56]]);
+            線.beginPath();
+            線.moveTo(中心 + 向き * 大きさ * .6, y);
+            線.lineTo(歯, y); 線.lineTo(歯, y + 大きさ * .56);
+            線.stroke();
         }
         線.restore();
     }
     function ポインター開始(引数) {
         if (引数.button !== 0 || 操作) return;
         クリック抑止 = false;
-        if (操作欄.contains(引数.target) || 引数.target.closest('[data-relation-panel],.関係エラー吹き出し')) return;
+        if (引数.target.closest('[data-relation-panel]')) return;
         if (引数.pointerType === 'mouse' && 引数.target === 画面 && 辺を選ぶ(引数)) return;
         const 端子 = 引数.target.closest('[data-relation-column]:enabled');
         const カード = !位置反映中 && 画面.dataset.relationDrop === 'true' && 引数.target.closest('[data-relation-caption]')
@@ -336,13 +362,16 @@ export function 関係図を初期化(画面, 参照) {
         cancelAnimationFrame(惰性);
         視点を止める();
         const { x, y } = 座標(引数);
-        const 表ID = カード?.dataset.relationTable;
-        const 開始位置 = 表ID === undefined ? null : 現在の配置.tables.get(表ID);
+        const 元表 = カード ?? 端子?.closest('[data-relation-table]');
+        const 表ID = 元表?.dataset.relationTable;
+        const 表位置 = カード ? 現在の配置.tables.get(表ID) : null;
+        const 開始位置 = 表位置 && { x: 表位置.x, y: 表位置.y };
         const 端子一覧 = !端子 ? [] : 端子.hasAttribute('data-relation-order')
             ? [...端子.closest('[data-relation-table]').querySelectorAll('[data-relation-order]')]
                 .sort((左, 右) => Number(左.dataset.relationOrder) - Number(右.dataset.relationOrder))
             : [端子];
-        操作 = { id: 引数.pointerId, 端子一覧, カード, 表ID, 開始位置, x, y, 前X: x, 前Y: y, 速X: 0, 速Y: 0, 時刻: performance.now(), 移動か: false };
+        if (元表) 編集監視.takeRecords();
+        操作 = { id: 引数.pointerId, DB: 画面.dataset.relationDb, 端子一覧, カード, 元表, 表ID, 開始位置, x, y, 前X: x, 前Y: y, 速X: 0, 速Y: 0, 時刻: performance.now(), 移動か: false };
     }
     function ポインター移動(引数) {
         if (操作?.id !== 引数.pointerId) return;
@@ -360,7 +389,15 @@ export function 関係図を初期化(画面, 参照) {
             const 位置 = 値 => Math.round(Math.min(2147483647, Math.max(0, 値)));
             移動位置 = { id: 操作.表ID, x: 位置(操作.開始位置.x + (x - 操作.x) / 倍率),
                 y: 位置(操作.開始位置.y + (y - 操作.y) / 倍率) };
-            配置();
+            // ドラッグ中の差分はこの表の座標だけ。全表の再計測は確定・中断時に行う。
+            const 表 = 現在の配置.tables.get(操作.表ID);
+            if (!表 || !面.contains(操作.カード)) { 中断(); return; }
+            表.x = 移動位置.x;
+            表.y = 移動位置.y;
+            表.manual = true;
+            操作.カード.style.left = 表.x + 'px';
+            操作.カード.style.top = 表.y + 'px';
+            配線更新か = true;
         }
         else if (操作.端子一覧.length) {
             const { 表, 判定 } = 参照先を評価(引数, 操作.端子一覧);
@@ -382,18 +419,24 @@ export function 関係図を初期化(画面, 参照) {
     function ポインター終了(引数) {
         if (操作?.id !== 引数.pointerId) return;
         const 前 = 操作;
+        const 確定か = 引数.type === 'pointerup' && (!前.元表 ||
+            (!編集監視.takeRecords().length && 編集対象か(前.DB, 前.元表) && 面.contains(前.元表) && 前.元表.dataset.relationTable === 前.表ID &&
+             前.端子一覧.every(端子 => 前.元表.contains(端子) && !端子.disabled)));
         操作 = 接続中 = null;
+        if (画面.hasPointerCapture(前.id)) 画面.releasePointerCapture(前.id);
         参照先を強調(null, null);
         画面.classList.remove('関係図移動中');
-        前.カード?.classList.remove('関係表移動中');
+        if (前.カード) {
+            前.カード.classList.remove('関係表移動中');
+            if (!面.contains(前.カード)) 面.querySelector('.関係表移動中')?.classList.remove('関係表移動中');
+        }
         if (前.移動か) {
             クリック抑止 = true;
-            setTimeout(() => { クリック抑止 = false; }, 0);
             if (前.開始位置) {
                 const 位置 = 移動位置;
-                if (引数.type === 'pointerup' && 位置 && (位置.x !== 前.開始位置.x || 位置.y !== 前.開始位置.y)) {
+                if (確定か && 位置 && (位置.x !== 前.開始位置.x || 位置.y !== 前.開始位置.y)) {
                     位置反映中 = true;
-                    void 参照.invokeMethodAsync('MoveRelationshipTable', 画面.dataset.relationDb, 位置.id, 位置.x, 位置.y)
+                    void 参照.invokeMethodAsync('MoveRelationshipTable', 前.DB, 位置.id, 位置.x, 位置.y)
                             .then(成功 => { if (!停止.signal.aborted) 効果音(成功 ? 'confirm' : 'error'); })
                         .catch(console.error).finally(() => {
                             位置反映中 = false;
@@ -404,17 +447,16 @@ export function 関係図を初期化(画面, 参照) {
                     移動位置 = null;
                     配置();
                 }
-            } else if (引数.type === 'pointerup' && 前.端子一覧.length) {
+            } else if (確定か && 前.端子一覧.length) {
                 const { 表, 判定 } = 参照先を評価(引数, 前.端子一覧);
-                if (判定 === 'OK' && 画面.dataset.relationDrop === 'true') {
-                    const 元 = 前.端子一覧[0].closest('[data-relation-table]').dataset.relationTable;
-                    void 参照.invokeMethodAsync('ConnectRelationshipTables', 画面.dataset.relationDb, 元,
+                if (判定 === 'OK') {
+                    void 参照.invokeMethodAsync('ConnectRelationshipTables', 前.DB, 前.表ID,
                         前.端子一覧.map(端子 => 端子.dataset.relationColumn), 表.dataset.relationTable)
                         .then(成功 => { if (!停止.signal.aborted && 成功) 効果音('success'); }).catch(console.error);
                 } else if (判定 === 'NG') {
                     効果音('cancel');
                 }
-            } else if (引数.type === 'pointerup' && performance.now() - 前.時刻 < 90 && !動きを減らす.matches) {
+            } else if (確定か && performance.now() - 前.時刻 < 90 && !動きを減らす.matches) {
                 const 移動 = () => {
                     前.速X *= .86; 前.速Y *= .86;
                     左 += 前.速X; 上 += 前.速Y; 更新する();
@@ -433,14 +475,28 @@ export function 関係図を初期化(画面, 参照) {
     document.addEventListener('pointermove', ポインター移動, 設定);
     document.addEventListener('pointerup', ポインター終了, 設定);
     document.addEventListener('pointercancel', ポインター終了, 設定);
-    window.addEventListener('blur', () => {
-        if (操作) ポインター終了({ pointerId: 操作.id, type: 'pointercancel' });
-    }, 設定);
+    function 中断(pointerId = 操作?.id) {
+        if (操作) ポインター終了({ pointerId, type: 'pointercancel' });
+    }
+    function 編集を中断() {
+        ドラッグ元 = null;
+        if (操作?.元表) 中断();
+    }
+    const 編集監視 = new MutationObserver(編集を中断);
+    編集監視.observe(画面, { attributes: true, attributeFilter: ['data-relation-db', 'data-relation-drop'] });
+    グラフ移動の中断を監視(画面, 中断, 設定);
+    document.addEventListener('keydown', event => {
+        if (event.key !== 'Escape' || event.isComposing || event.keyCode === 229) return;
+        ドラッグ元 = null;
+        if (!操作?.移動か) return;
+        event.preventDefault();
+        event.stopPropagation();
+        中断();
+    }, { ...設定, capture: true });
     画面.addEventListener('dblclick', 引数 => {
         if (引数.target.closest('[data-relation-caption]') && 画面.dataset.relationDrop === 'true') 効果音('edit');
     }, 設定);
-    画面.addEventListener('click', 引数 => {
-        if (クリック抑止) { 引数.preventDefault(); 引数.stopPropagation(); return; }
+    文書.addEventListener('click', 引数 => {
         const 警告 = 引数.target.closest('[data-relation-focus]');
         if (警告) {
             const ID = 警告.dataset.relationFocus;
@@ -448,12 +504,15 @@ export function 関係図を初期化(画面, 参照) {
             if (経路.length) {
                 const x = 経路.map(点 => 点[0]), y = 経路.map(点 => 点[1]);
                 全体表示中 = false;
-                視点を変更(倍率, 左 + 画面.clientWidth / 2 - (Math.min(...x) + Math.max(...x)) / 2,
-                    上 + 画面.clientHeight / 2 - (Math.min(...y) + Math.max(...y)) / 2, true);
+                視点を変更(倍率, 画面.clientWidth / 2 - (Math.min(...x) + Math.max(...x)) * 倍率 / 2,
+                    画面.clientHeight / 2 - (Math.min(...y) + Math.max(...y)) * 倍率 / 2, true);
                 if (!動きを減らす.matches) { 強調ID = ID; 強調開始 = performance.now(); }
                 更新する();
             }
         }
+    }, 設定);
+    画面.addEventListener('click', 引数 => {
+        if (クリック抑止 && 引数.detail !== 0) { クリック抑止 = false; 引数.preventDefault(); 引数.stopPropagation(); return; }
         if (引数.target === 画面) {
             const 辺 = 辺を選ぶ(引数);
             if (!辺) return;
@@ -462,8 +521,9 @@ export function 関係図を初期化(画面, 参照) {
         }
     }, { ...設定, capture: true });
     function 辺を選ぶ(引数) {
-        const { x, y } = 座標(引数);
-        let 最近 = 5, 選択;
+        const 点 = 座標(引数);
+        const x = (点.x - 左) / 倍率, y = (点.y - 上) / 倍率;
+        let 最近 = 5 / 倍率, 選択;
         for (const { 辺, 経路 } of 経路一覧) {
             if (辺.hasAttribute('data-relation-preview')) continue;
             for (let i = 1; i < 経路.length; i++) {
@@ -477,7 +537,7 @@ export function 関係図を初期化(画面, 参照) {
         return 選択;
     }
     画面.addEventListener('wheel', 引数 => {
-        if (操作欄.contains(引数.target) || 引数.target.closest('[data-relation-panel],.関係エラー吹き出し')) return;
+        if (引数.target.closest('[data-relation-panel]')) return;
         引数.preventDefault();
         const { x, y } = 座標(引数);
         倍率変更((目標視点?.倍率 ?? 倍率) * Math.exp(-引数.deltaY * .0015), x, y);
@@ -493,23 +553,30 @@ export function 関係図を初期化(画面, 参照) {
         引数.preventDefault();
         全体表示中 = false;
         効果音('move');
-        視点を変更(倍率, (目標視点?.左 ?? 左) + 移動[0], (目標視点?.上 ?? 上) + 移動[1], true);
+        視点を変更(目標視点?.倍率 ?? 倍率, (目標視点?.左 ?? 左) + 移動[0], (目標視点?.上 ?? 上) + 移動[1], true);
     }, 設定);
     const サイズ = new ResizeObserver(配置);
     サイズ.observe(画面);
     const 内容 = new MutationObserver(変更 => {
         for (const 項目 of 変更) {
-            if (項目.attributeName === 'aria-pressed' && 項目.target.matches('[data-relation-edge][aria-pressed="true"]')) 表示する選択辺 = 項目.target;
+            if (項目.attributeName === 'aria-pressed') {
+                if (項目.target.matches('[data-relation-edge][aria-pressed="true"]')) 表示する選択辺 = 項目.target;
+                else if (表示する選択辺 === 項目.target) 表示する選択辺 = null;
+            } else 配線更新か = true;
         }
-        if (変更.some(項目 => 項目.type === 'childList' || 項目.attributeName === 'data-relation-x' || 項目.attributeName === 'data-relation-y')) 配置();
+        if (表示する選択辺 && !面.contains(表示する選択辺)) 表示する選択辺 = null;
+        if (変更.some(項目 => 項目.type === 'childList' || 配置属性.includes(項目.attributeName))) 配置();
         else 更新する();
     });
-    内容.observe(面, { childList: true, subtree: true, attributes: true, attributeFilter: ['aria-pressed', 'data-from-column', 'data-to-column', 'data-from-table', 'data-to-table', 'data-relation-optional', 'data-relation-error', 'data-relation-x', 'data-relation-y'] });
-    const 表示操作 = グラフ表示を初期化(画面.closest('.関係文書'), 配置);
+    const 配置属性 = ['data-relation-table', 'data-from-table', 'data-to-table', 'data-relation-preview', 'data-relation-x', 'data-relation-y'];
+    内容.observe(面, { childList: true, subtree: true, characterData: true, attributes: true,
+        attributeFilter: [...配置属性, 'aria-pressed', 'data-relation-edge', 'data-relation-id', 'data-relation-column',
+            'data-relation-pair', 'data-from-column', 'data-to-column', 'data-relation-optional', 'data-relation-error'] });
+    const 表示操作 = グラフ表示を初期化(文書, 配置);
     配置();
     return {
         // 型候補の非同期処理が完了する前に確定しても、確定時の入力を使う。
         列型を読む() { return 画面.querySelector('.関係列入力 [role="combobox"]')?.value ?? null; },
-        dispose() { 停止.abort(); 表示操作.dispose(); サイズ.disconnect(); 内容.disconnect(); 視点を止める(); cancelAnimationFrame(描き直し); cancelAnimationFrame(惰性); }
+        dispose() { 編集監視.disconnect(); 停止.abort(); 表示操作.dispose(); サイズ.disconnect(); 内容.disconnect(); 視点を止める(); cancelAnimationFrame(描き直し); cancelAnimationFrame(惰性); }
     };
 }

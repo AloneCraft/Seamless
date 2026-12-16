@@ -1,9 +1,9 @@
-﻿using Seamless.Management;
+using Seamless.Management;
 
 namespace Seamless.Management.Components;
 
 public partial class 実行計画ビュー{
-    private enum 計画描画方式{DAG,Sankey,Gantt,Heat,Tree,DOT}
+    private enum 計画描画方式{DAG,Sankey,Gantt,Heat,Tree}
     private 計画描画方式 描画方式;
     private string 共通検索="";
     private bool サンキー作成済みか,ガント作成済みか,ヒート作成済みか;
@@ -51,7 +51,6 @@ public partial class 実行計画ビュー{
     }
     private ResourceHeatTrace? 対象適合資源{get{if(this.取得結果 is{FromDraft:false} 対象&&this.資源記録 is{IdentityResolved:true} 記録&&記録.DefinitionId==対象.DefinitionId&&記録.ObjectId==対象.Selection.ObjectId&&記録.Version==対象.Version&&記録.ArtifactHash==対象.ArtifactHash){return 記録;}return null;}}
     private ResourceHeatTrace? 適合資源{get{if(this.資源閲覧拒否か){return null;}if(this.適合保存資源 is{} 保存){return 保存;}var 値=this.対象適合資源;if(値?.ExecutionId==this.現在実行ID){return 値;}return null;}}
-    private PlanNodeRef? 共通選択{get{if(this.選択計画 is{} 計画&&this.選択ノード is{} ノード){return new(QueryVisualizationData.PlanKey(計画),ノード.Id);}return null;}}
     private QueryVisualizationData? 共通可視化{
         get{
             var 計画=this.選択計画;var 対象=this.取得結果;var 実測=this.適合実測;var 観測=this.適合観測;var 実行=this.現在実行ID;var ノード実測=this.適合ノード実測;
@@ -76,7 +75,7 @@ public partial class 実行計画ビュー{
         return this.観測由来実測!;
     }
     private void 表示選択時(string 値){
-        if(!Enum.TryParse<計画描画方式>(値,out var 方式)){return;}
+        if(!Enum.TryParse<計画描画方式>(値,out var 方式)||!Enum.IsDefined(方式)){return;}
         this.描画方式=方式;
         if(方式==計画描画方式.Sankey){this.サンキー作成済みか=true;}
         if(方式==計画描画方式.Gantt){this.ガント作成済みか=true;}
@@ -93,6 +92,18 @@ public partial class 実行計画ビュー{
         this.読込世代++;this.選択世代++;
         this.読込取消?.Cancel();this.読込中か=false;
     }
-    private static string 表示方式名(計画描画方式 値)=>値 switch{計画描画方式.Sankey=>"データサンキー",計画描画方式.Gantt=>"実行タイムライン",計画描画方式.Heat=>"資源使用ヒートガント",計画描画方式.Tree=>"ノードツリー",計画描画方式.DOT=>"DOT グラフ",_=>"実行DAG"};
-    private static string 表示アイコン(計画描画方式 値)=>値 switch{計画描画方式.Tree=>"ノードツリー",計画描画方式.DOT=>"DOT グラフ",計画描画方式.Gantt=>"実行",_=>"グラフ"};
+    private static string 表示方式名(計画描画方式 値)=>値 switch{
+        計画描画方式.Sankey=>"データ量の変化",
+        計画描画方式.Gantt=>"処理時間の比較",
+        計画描画方式.Heat=>"資源の使用状況",
+        計画描画方式.Tree=>"処理の階層",
+        _=>"処理の流れ"
+    };
+    private static string 表示方式の説明(計画描画方式 値)=>値 switch{
+        計画描画方式.Sankey=>"行数やデータ量が増減した処理を確認します。",
+        計画描画方式.Gantt=>"実行の順序と処理にかかった時間を確認します。",
+        計画描画方式.Heat=>"計測した資源使用量を時間に沿って確認します。",
+        計画描画方式.Tree=>"処理の親子関係を一覧で確認します。",
+        _=>"矢印をたどると処理の依存関係が分かります。"
+    };
 }

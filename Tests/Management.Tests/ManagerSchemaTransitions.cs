@@ -66,8 +66,16 @@ public sealed class ManagerSchemaTransitions{
         var restoration=Preview(restoredDraft.Revision);
         Assert.True(restoration.CanApply,string.Join("\n",restoration.Diagnostics.Select(item=>item.Message)));
 
-        var withoutIdentity=RemoveIdentity(stored.Definition);
-        var approved=service.SaveDraft(owner,new(withoutIdentity,restoredDraft.Revision,1));
+        // テーブル規則を持つ追加ファイルは外部で編集し、Manager で主ファイルを変更する。
+        var updated=RemoveIdentity(restoredDraft.Definition);
+        Assert.Equal("Conflict",Assert.Throws<ManagementException>(()=>service.SaveDraft(owner,new(updated,restoredDraft.Revision,1))).Code);
+        var extra=Assert.Single(updated.Source.Files.Except(restoredDraft.Definition.Source.Files));
+        var directory=Path.GetDirectoryName(service.ManagedSourcePath(owner,original.Id))!;
+        File.WriteAllText(Path.Combine(directory,extra.Path),extra.Text);
+        var edited=service.GetDraft(owner,original.Id);
+        Assert.True(edited.Revision>restoredDraft.Revision);
+        var relation=Designer.Apply(edited.Definition,Designer.Read(edited.Definition,target) with{UsesRelation=true});
+        var approved=service.SaveDraft(owner,new(relation,edited.Revision,1));
         Publish(Preview(approved.Revision));
         published=service.GetDefinition(owner,original.Id);
         Assert.Equal(2,published.Version);
@@ -75,7 +83,7 @@ public sealed class ManagerSchemaTransitions{
         Assert.Equal(new[]{(31,1),(38,2)},await Rows());
         var context=new System.Runtime.Loader.AssemblyLoadContext(null,isCollectible:true);
         try{
-            using var stream=File.OpenRead(Path.Combine(root,published.StoragePath,"module.dll"));
+            using var stream=File.OpenRead(Path.Combine(root,published.StoragePath,database+".dll"));
             var type=context.LoadFromStream(stream).GetType(published.Definition.EntryType,throwOnError:true)!;
             var catalog=SeamlessCatalogReader.Read(type).Catalog;
             var table=Assert.Single(Assert.Single(catalog.Schemas,item=>item.Name=="dbo").Tables,item=>item.Name=="Items");
@@ -187,20 +195,20 @@ public sealed class ManagerSchemaTransitions{
             namespace DbTriggerMode.TableRules{
                 internal static partial class Items{
                     private static class AfterInsert{
-                        public static void Record(Database db,global::Seamless.Database.RowChanges<Tables.Items> changes){
+                        public static void Record(DatabaseContainer db,global::Seamless.Database.RowChanges<Tables.Items> changes){
                             foreach(var row in changes.Inserted){
                                 db.AuditRows.Insert(new Tables.AuditRows(new Keys.AuditRows(row.Id+100L*changes.Inserted.Count)));
                             }
                         }
                     }
                     private static class AfterUpdate{
-                        public static void Record(Database db,global::Seamless.Database.RowChanges<Tables.Items> changes){
+                        public static void Record(DatabaseContainer db,global::Seamless.Database.RowChanges<Tables.Items> changes){
                             foreach(var row in changes.Deleted){db.AuditRows.Insert(new Tables.AuditRows(new Keys.AuditRows(300+row.Id)));}
                             foreach(var row in changes.Inserted){db.AuditRows.Insert(new Tables.AuditRows(new Keys.AuditRows(400+row.Id)));}
                         }
                     }
                     private static class AfterDelete{
-                        public static void Record(Database db,global::Seamless.Database.RowChanges<Tables.Items> changes){
+                        public static void Record(DatabaseContainer db,global::Seamless.Database.RowChanges<Tables.Items> changes){
                             foreach(var row in changes.Deleted){db.AuditRows.Insert(new Tables.AuditRows(new Keys.AuditRows(500+row.Id)));}
                         }
                     }
@@ -327,7 +335,7 @@ public sealed class ManagerSchemaTransitions{
         const string handler="""
             namespace DbTriggerToggle;
             internal static class AuditHandler{
-                internal static void Record(Database db,global::Seamless.Database.RowChanges<Tables.Items> changes){
+                internal static void Record(DatabaseContainer db,global::Seamless.Database.RowChanges<Tables.Items> changes){
                     foreach(var row in changes.Inserted){
                         db.Audits.Insert(new Tables.Audits(new Keys.Audits(row.Amount)));
                     }

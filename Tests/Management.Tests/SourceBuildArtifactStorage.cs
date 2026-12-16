@@ -67,6 +67,31 @@ public sealed class SourceBuildArtifactStorage{
             Assert.Same(row,resolve.Invoke(null,[expected]));
         }
     }
+    [Theory]
+    [InlineData(false)][InlineData(true)]
+    public void QueryDiagnosticsKeepUnexpectedFilesVisibleWithOrWithoutPublishedSymbols(bool release){
+        var root=Root();
+        var query=new Definition("sum","Native",DefinitionKind.Query,"Model.Query","Run",new("1",[new("query.cs","public class Query{}")],[]));
+        var (build,buffers)=Fixture(root,query);
+        if(release){build=build with{BundleHash=SourceBuildArtifactStore.ReleaseBundleHash(build)};}
+        var directory=Directory.CreateDirectory(Path.Combine(root,"generations",Guid.NewGuid().ToString("N"))).FullName;
+        Directory.CreateDirectory(Path.GetDirectoryName(build.AssemblyPath)!);
+        var capture=SourceBuildArtifactInspector.CaptureFiles(CancellationToken.None);
+        using var captured=new CapturedSourceBuild(capture,build);
+        foreach(var (path,bytes) in buffers){
+            File.WriteAllBytes(path,bytes);
+            capture.Read(path);
+        }
+        SourceBuildArtifactStore.WriteGeneration(captured,directory);
+        File.WriteAllBytes(Path.Combine(directory,"manifest.json"),System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(
+            new ArtifactManifest(query,build.BundleHash,null){ImportedBuild=build},ManagementJson.Options));
+        bool OnlyArtifacts()=>SourceBuildArtifactStore.ContainsOnlyQueryArtifacts(directory,
+            Directory.EnumerateFileSystemEntries(directory).Select(path=>Path.GetFileName(path)).ToList());
+        Assert.True(OnlyArtifacts());
+        File.Move(Path.Combine(directory,"dependency-000.dll"),Path.Combine(directory,"unrelated.dll"));
+        Assert.False(OnlyArtifacts());
+    }
+
     [Fact]public void SharedDependenciesAreBoundToTheHostWithoutCopiedPayloads(){
         var root=Root();var fixture=Fixture(root);
         var runtime=Seamless.Execution.CompilationReferences.PathFor(typeof(Seamless.Execution.Store).Assembly);

@@ -20,7 +20,7 @@
                 <dt>最後に保存できた時点</dt>
                 <dd>@時刻(履歴情報.LastCompleted?.SavedAt)</dd>
                 @if(履歴情報.LastCompleted is{} 確定){
-                    <dt>保存先</dt><dd><バックアップ保存先 パス="@確定.Destination"/></dd>
+                    <dt>保存先</dt><dd><バックアップ保存先 @key="確定.Destination" パス="@確定.Destination"/></dd>
                 }
                 @if(履歴情報.Latest is{} 最新){
                     <dt>直近の実行</dt>

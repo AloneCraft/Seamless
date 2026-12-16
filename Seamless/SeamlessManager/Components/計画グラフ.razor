@@ -12,11 +12,11 @@
                 }
             </select>
         </label>}
-        <label class="計画グラフ検索">@表示文言.取得("ノードを検索")<input type="search" aria-label="@表示文言.取得("ノードを検索")" value="@this.検索" @oninput="this.検索変更時" @onkeydown="this.検索キー時Async"/></label>
+        <label class="計画グラフ検索">@表示文言.取得("ノードを検索")<input type="search" aria-label="@表示文言.取得("ノードを検索")" @bind:get="this.検索" @bind:set="this.検索変更時" @bind:event="oninput" @onkeydown="this.検索キー時Async"/></label>
         <button type="button" class="控えめボタン" disabled="@(this.一致.Count==0)" data-ui-sound="change" @onclick="this.次の一致時Async">@表示文言.取得("次の一致") <span>@this.一致.Count</span></button>
     </div>
     @if(this.大規模か){
-        <p class="計画描画案内" role="status">@表示文言.取得("全{0}ノード・{1}接続。詳細{2}件、簡略{3}件を表示。検索と保存は全件が対象です。",this.配置.ノード.Length,this.配置.接続.Length,this.詳細ノード.Length,this.簡略ノード.Length) @表示文言.取得("接続は種別ごとの合成表示です。入力番号は詳細一覧で確認できます。")</p>
+        <p class="計画描画案内" role="status">@表示文言.取得("全{0}ノード・{1}接続。詳細{2}件、簡略{3}件を表示。全ノードを検索できます。",this.配置.ノード.Length,this.配置.接続.Length,this.詳細ノード.Length,this.簡略ノード.Length) @表示文言.取得("接続は種別ごとの合成表示です。入力番号は詳細一覧で確認できます。")</p>
     }
     <div class="計画グラフ設定">
         @foreach(var 種類 in this.利用接続種別){
@@ -149,7 +149,7 @@
                 構築コードを開く時="@(this.構築コードへの移動?.Invoke(選択)??default)"/>
         }
         <計画要素説明 ノード="選択"/>
-        @if(選択.SourcePath is{} パス){<p class="計画グラフソース"><code>@パス</code><span>@表示文言.取得("開始 {0} · 長さ {1}",選択.Start,選択.Length)</span></p>}
+        @if(計画コード表示.対応ファイル(this.確認済みソース,選択)?.Path is{} パス){<p class="計画グラフソース"><code>@パス</code><span>@表示文言.取得("開始 {0} · 長さ {1}",選択.Start,選択.Length)</span></p>}
         <dl><dt>@表示文言.取得("出力型")</dt><dd>@this.型表示(選択)</dd><dt>@表示文言.取得("NULL許容性")</dt><dd>@表示文言.取得(NULL許容名(選択))</dd><dt>@表示文言.取得("推定コスト")</dt><dd>@表示文言.取得("計画に記録なし")</dd><dt>@表示文言.取得("ノード別実績")</dt><dd>@if(実測データ?.NodeQuantities?.Any(値=>値.Node.NodeId==選択.Id)==true){@表示文言.取得("物理消費区間の実測")}else{@表示文言.取得(計測状態名(選択))}</dd></dl>
         <ノード実測表示 データ="実測データ" 数量="@(実測データ?.NodeQuantities?.Where(値=>値.Node.NodeId==選択.Id).ToArray()??[])"/>
         @if(入力接続.Length+図にない入力.Length>0){

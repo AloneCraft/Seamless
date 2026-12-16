@@ -38,9 +38,15 @@ public sealed class FixedManagerAddress{
         try{
             var rejected=await anonymous.GetAsync(address);
             Assert.Equal(HttpStatusCode.Unauthorized,rejected.StatusCode);
-            Assert.Contains("role=\"status\"",await rejected.Content.ReadAsStringAsync());
+            const string icon="rel=\"icon\" href=\"data:image/svg+xml,";
+            var message=await rejected.Content.ReadAsStringAsync();
+            Assert.Contains("role=\"status\"",message);
+            Assert.Contains(icon,message);
+            Assert.Contains(icon,await anonymous.GetStringAsync(new Uri(address,"launch")));
             await Launch(client,first);
-            Assert.Equal(HttpStatusCode.OK,(await client.GetAsync(address)).StatusCode);
+            using var manager=await client.GetAsync(address);
+            Assert.Equal(HttpStatusCode.OK,manager.StatusCode);
+            Assert.Contains(icon,WebUtility.HtmlDecode(await manager.Content.ReadAsStringAsync()));
             Assert.Equal(HttpStatusCode.Unauthorized,(await anonymous.GetAsync(address)).StatusCode);
             using var crossOrigin=new HttpRequestMessage(HttpMethod.Get,address);
             crossOrigin.Headers.Add("Origin","http://example.invalid");
