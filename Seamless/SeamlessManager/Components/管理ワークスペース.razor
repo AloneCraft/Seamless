@@ -658,7 +658,7 @@
                 <button type="button" class="控えめボタン" @onclick="DB管理画面を閉じる">@表示文言.取得("閉じる")</button>
             </header>
             @if(管理画面.設定か){<管理DB校正設定 @key="管理対象DB.Id" DBID="@管理対象DB.Id" タブ内か="true"/>}
-            else if(管理操作 is IManagementExportOperations){<DBエクスポート @key="(管理対象DB.Id,管理対象DB.Version)" DB="管理対象DB" 操作="管理操作"/>}
+            else if(管理操作 is IManagementExportOperations){<DBエクスポート @key="(管理対象DB.Id,管理対象DB.Name,管理対象DB.DefinitionId,管理対象DB.Version,管理対象DB.ArtifactHash)" DB="管理対象DB" 操作="管理操作"/>}
         </div>
     }
     @if(関係代数変換元 is not null){

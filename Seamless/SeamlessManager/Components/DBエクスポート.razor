@@ -67,6 +67,7 @@
     [Parameter,EditorRequired]public IManagementOperations 操作{get;set;}=null!;
     private enum 出力方法{外部DB,ファイル}
     private readonly CancellationTokenSource 寿命=new();
+    private CancellationTokenSource? 登録中;
     private enum 出力内容{スキーマ,データ付き}
     private 出力方法 出力先;
     private 出力内容 内容;
@@ -96,6 +97,7 @@
 
     private void 下見を消す(){
         this.入力世代++;
+        this.登録中?.Cancel();
         this.時計状態="idle";
         this.時計案内=null;
         this.時計進捗=null;
@@ -159,7 +161,15 @@
             }
             this.時計進捗=結果.Timeline??this.時計進捗;
             if(結果.Script is{} 本文){
-                this.ダウンロードURL=await this.ダウンロード.RegisterAsync(要求.Database,本文,取消);
+                using var 登録=new CancellationTokenSource();
+                this.登録中=登録;
+                try{
+                    var URL=await this.ダウンロード.RegisterAsync(要求.Database,本文,登録.Token);
+                    if(登録.IsCancellationRequested||世代!=this.入力世代){return;}
+                    this.ダウンロードURL=URL;
+                }
+                catch(OperationCanceledException)when(登録.IsCancellationRequested){return;}
+                finally{this.登録中=null;}
             }
             this.結果=結果 with{Script=null};
         });
@@ -183,6 +193,7 @@
     }
 
     public void Dispose(){
+        this.登録中?.Cancel();
         this.寿命.Cancel();
         this.寿命.Dispose();
     }

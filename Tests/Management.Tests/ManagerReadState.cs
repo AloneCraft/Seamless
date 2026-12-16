@@ -564,6 +564,7 @@ public sealed class ManagerReadState{
     [InlineData("timeout")]
     [InlineData("closed")]
     [InlineData("registering")]
+    [InlineData("register-change")]
     [InlineData("progress-blocked")]
     [InlineData("progress-network")]
     [InlineData("progress-disposed")]
@@ -577,7 +578,7 @@ public sealed class ManagerReadState{
         var session=new TaskCompletionSource<string?>(TaskCreationOptions.RunContinuationsAsynchronously);
         Task<string?> Session(){
             registering.TrySetResult();
-            return scenario=="registering"?session.Task:Task.FromResult<string?>("session");
+            return scenario is "registering" or "register-change"?session.Task:Task.FromResult<string?>("session");
         }
         var preview=new TaskCompletionSource<DatabaseExportPreview>(TaskCreationOptions.RunContinuationsAsynchronously);
         var result=new TaskCompletionSource<DatabaseExportResult>(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -637,17 +638,19 @@ public sealed class ManagerReadState{
                 return;
             }
             var exporting=view.Run("実行時Async",view.Preview);
-            if(scenario is "closed" or "registering"){
-                if(scenario=="registering"){
+            if(scenario is "closed" or "registering" or "register-change"){
+                if(scenario!="closed"){
                     result.SetResult(new(new Dictionary<string,long>(),script));
                     await registering.Task.WaitAsync(TimeSpan.FromSeconds(10));
                 }
-                await renderer.DisposeAsync();
+                if(scenario=="register-change"){await view.Run("下見を消す");}
+                else{await renderer.DisposeAsync();}
                 using var newer=new MemoryStream();
                 var ticket=downloads.Add("session","new.sql",newer);
-                if(scenario=="registering"){session.SetResult("session");}
+                if(scenario!="closed"){session.SetResult("session");}
                 else{result.SetResult(new(new Dictionary<string,long>(),script));}
                 await exporting;
+                if(scenario=="register-change"){Assert.DoesNotContain("/exports/",output.ToHtmlString());}
                 Assert.False(script.CanRead);
                 Assert.Same(newer,downloads.Take(ticket,"session")?.Stream);
                 return;
