@@ -1,45 +1,39 @@
-using System.Reflection;
-using Seamless.Management.Components;
+using Seamless.Management;
 
 namespace Management.Tests;
 
-public sealed class SourceUiOperations{
-    [Fact]public async Task UserActionWaitsForAnInFlightSynchronization(){
-        var component=new プロジェクト作業領域();
-        var release=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var order=new List<int>();
-        var first=Run(component,async()=>{order.Add(1);await release.Task;},false);
-        var second=Run(component,()=>{order.Add(2);return Task.CompletedTask;},false);
-        try{Assert.False(second.IsCompleted);Assert.Equal(new[]{1},order);}
-        finally{release.TrySetResult();await Task.WhenAll(first,second);await component.DisposeAsync();}
-        Assert.Equal(new[]{1,2},order);
-    }
-    [Fact]public async Task AutomaticSynchronizationPreservesTheUserOperationMessage(){
-        var component=new プロジェクト作業領域();
+public sealed partial class SourceProjectConfigurations{
+    [Fact]public async Task UiAutomaticSynchronizationPreservesTheUserOperationMessage(){
+        using var service=new SourceProjectService();
+        var opened=await service.OpenSourceProjectAsync(new(CreateProject()));
+        await using var component=Component(service,opened,out var document);
         Set(component,"案内","explicit operation failed");Set(component,"エラーか",true);
-        try{
-            await Run(component,()=>{Set(component,"案内","automatic synchronization succeeded");return Task.CompletedTask;},true);
-            Assert.Equal("explicit operation failed",Get(component,"案内"));Assert.Equal(true,Get(component,"エラーか"));
-        }finally{await component.DisposeAsync();}
+        Edit(document,"Debug.cs","Value=1","Value=7");
+        await Invoke(component,"同期時Async",document,true);
+        Assert.Contains("Value=7",File.ReadAllText(Path.Combine(Path.GetDirectoryName(opened.ProjectPath)!,"Debug.cs")));
+        Assert.Equal("explicit operation failed",Get(component,"案内"));
+        Assert.Equal(true,Get(component,"エラーか"));
     }
-    [Fact]public async Task DisposalCancelsQueuedUserActions(){
-        var component=new プロジェクト作業領域();
+    [Fact]public async Task UiDisposalCancelsQueuedUserActions(){
+        using var service=new SourceProjectService();
+        var opened=await service.OpenSourceProjectAsync(new(CreateProject()));
         var release=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var first=Run(component,()=>release.Task,false);
-        var executed=false;
-        var queued=Run(component,()=>{executed=true;return Task.CompletedTask;},false);
+        var calls=0;
+        var proxy=new ConfigurationOperations(service){Synchronize=async(_,token)=>{
+            calls++;
+            await release.Task;
+            token.ThrowIfCancellationRequested();
+            return opened;
+        }};
+        var component=Component(proxy,opened,out var document);
+        var first=Invoke(component,"同期時Async",document,true);
+        var queued=Invoke(component,"同期時Async",document,false);
         try{
+            Assert.False(queued.IsCompleted);
             await component.DisposeAsync();
             await queued.WaitAsync(TimeSpan.FromSeconds(3));
-            Assert.False(executed);
+            Assert.Equal(1,calls);
         }finally{release.TrySetResult();await Task.WhenAll(first,queued);}
+        Assert.Equal(1,calls);
     }
-    private static Task Run(プロジェクト作業領域 component,Func<Task> action,bool preserve){
-        var method=typeof(プロジェクト作業領域).GetMethod("実行Async",BindingFlags.Instance|BindingFlags.NonPublic)!;
-        var arguments=new object?[method.GetParameters().Length];arguments[0]=action;arguments[1]=false;
-        if(arguments.Length>2){arguments[2]=preserve;}
-        return(Task)method.Invoke(component,arguments)!;
-    }
-    private static void Set(object component,string field,object value)=>component.GetType().GetField(field,BindingFlags.Instance|BindingFlags.NonPublic)!.SetValue(component,value);
-    private static object? Get(object component,string field)=>component.GetType().GetField(field,BindingFlags.Instance|BindingFlags.NonPublic)!.GetValue(component);
 }

@@ -86,11 +86,11 @@ public sealed class プロジェクト作成接続{
         }
         await Select("a");
         var initial=notifications.Count;
-        var run=component.GetMethod("実行Async",flags)!.CreateDelegate<Func<Func<Task>,bool,bool,bool,Task>>(screen);
-        await run(static()=>Task.CompletedTask,false,false,false);
+        var notify=component.GetMethod("型候補を通知Async",flags)!.CreateDelegate<Func<Task>>(screen);
+        await notify();
         if(Environment.GetEnvironmentVariable("SEAMLESS_MEASURE_REFERENCES")=="1"){
             ThreadMeasurement.Run("Notify",()=>{
-                for(var i=0;i<100;i++){Assert.True(run(static()=>Task.CompletedTask,false,false,false).IsCompletedSuccessfully);}
+                for(var i=0;i<100;i++){Assert.True(notify().IsCompletedSuccessfully);}
             });
         }
         Assert.Equal(1,initial);
@@ -120,7 +120,7 @@ public sealed class プロジェクト作成接続{
         Assert.Contains("ソースプロジェクト",Assert.IsType<string>(案内.GetValue(文書)));
         Assert.True((bool)文書.GetType().GetField("下書きエラーか")!.GetValue(文書)!);
         var 反映結果=案内.GetValue(文書);
-        await (Task)型.GetMethod("実行Async",フラグ)!.Invoke(画面,[new Func<Task>(()=>Task.CompletedTask),false,false,false])!;
+        await (Task)型.GetMethod("同期時Async",フラグ)!.Invoke(画面,[文書,false])!;
         Assert.Equal(反映結果,案内.GetValue(文書));
     }
     [Theory][InlineData(null)][InlineData("参照DLLの型補完は、SDKで復元・ビルド後に同期すると利用できます。")]
