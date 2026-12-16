@@ -24,37 +24,38 @@ def audit(log_root,names):
         receipt=json.loads((folder/'receipt.json').read_text(encoding='utf-8-sig'))
         outcomes[name]=receipt['Outcome']
         if receipt['Outcome']!='Passed':raise RuntimeError('Coverage requires a passed check receipt: '+name)
-        run=collections.Counter()
-        passed=collections.Counter()
+        # Retries and overlapping TRX/JSONL exports must not stand in for another case.
+        cases=set()
+        passed=set()
         for path in (folder/'results').glob('*.trx'):
-            root=ET.parse(path).getroot()
-            for result in root.findall('.//{*}UnitTestResult'):
-                # Parameterized contract wrappers have their complete identities in JSONL receipts.
-                key=method(result.attrib['testName'])
-                if key.startswith('Benchmark.Dynamic.Tests.GeneratorContractTests.'):continue
-                run[key]+=1
-                if result.attrib.get('outcome')=='Passed':passed[key]+=1
+            for result in ET.parse(path).iterfind('.//{*}UnitTestResult'):
+                case=result.attrib['testName']
+                if case.startswith('Benchmark.Dynamic.Tests.GeneratorContractTests.'):continue
+                cases.add(case)
+                if result.attrib.get('outcome')=='Passed':passed.add(case)
         for path in folder.glob('*-results.jsonl'):
-            for line in path.read_text(encoding='utf-8-sig').splitlines():
-                result=json.loads(line)
-                if 'ID' not in result or 'Status' not in result:continue
-                run[method(result['ID'])]+=1
-                if result['Status']=='Passed':passed[method(result['ID'])]+=1
-        # A method can appear in several configurations; this is coverage, not an inflated sum.
-        actual|=run
-        verified|=passed
+            with path.open(encoding='utf-8-sig') as stream:
+                for line in stream:
+                    result=json.loads(line)
+                    if 'ID' not in result or 'Status' not in result:continue
+                    case=result['ID']
+                    cases.add(case)
+                    if result['Status']=='Passed':passed.add(case)
+        # Different configurations can use different argument formats.
+        actual|=collections.Counter(map(method,cases))
+        verified|=collections.Counter(map(method,passed))
     missing={key:count-actual[remaps.get(key,key)] for key,count in baseline.items() if actual[remaps.get(key,key)]<count}
     unverified={key:count-verified[remaps.get(key,key)] for key,count in baseline.items() if verified[remaps.get(key,key)]<count}
     return dict(baselineCases=sum(baseline.values()),baselineMethods=len(baseline),missingCases=sum(missing.values()),missingMethods=missing,unverifiedCases=sum(unverified.values()),unverifiedMethods=unverified,checks=outcomes)
 
 if __name__=='__main__':
     parser=argparse.ArgumentParser()
-    parser.add_argument('--logs',default='F:/CodexTemp/test-retirement-20261104')
+    parser.add_argument('--logs',type=Path,required=True)
     parser.add_argument('--checks',nargs='+',required=True)
     parser.add_argument('--output')
     args=parser.parse_args()
-    report=audit(Path(args.logs),args.checks)
+    report=audit(args.logs,args.checks)
     text=json.dumps(report,ensure_ascii=False,indent=2)
     if args.output:Path(args.output).write_text(text+'\n',encoding='utf-8')
     print(text)
-    if report['missingCases']:raise SystemExit(1)
+    if report['unverifiedCases']:raise SystemExit(1)
