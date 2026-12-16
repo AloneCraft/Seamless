@@ -91,7 +91,13 @@ export function SQL補完を初期化(input, receiver) {
         const choice = current;
         hide();
         if (!choice?.items || choice.scope !== scope() || !matches(choice.value, choice.caret)) return;
-        const insert = choice.items[index].text;
+        const insert = choice.items[index].text.replace(/\r\n?/g, '\n');
+        // maxlength を超えるとブラウザーが候補の途中までを確定してしまう。
+        const limit = input.maxLength;
+        if (limit >= 0 && choice.value.length - (choice.end - choice.start) + insert.length > limit) {
+            status.textContent = `補完すると文字数の上限（${limit}文字）を超えます。`;
+            return;
+        }
         入力欄に適用(input, {開始:choice.start, 終了:choice.end, 挿入:insert, アンカー:choice.start + insert.length});
     }
     function request(explicit) {
@@ -141,7 +147,7 @@ export function SQL補完を初期化(input, receiver) {
         if ((event.ctrlKey || event.metaKey) && (event.code === 'Space' || event.key === ' ')) {
             event.preventDefault(); request(true); return;
         }
-        if (event.key === 'Escape' && current) { event.preventDefault(); hide(); return; }
+        if (event.key === 'Escape' && (current || status.textContent)) { event.preventDefault(); hide(); return; }
         if (補完操作を譲る(event)) { if (current) hide(); return; }
         if (!current?.items) return;
         if (!matches(current.value, current.caret) || current.scope !== scope()) { hide(); return; }

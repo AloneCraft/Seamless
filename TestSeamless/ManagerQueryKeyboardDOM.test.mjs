@@ -220,6 +220,37 @@ test('query keyboard routing, SQL completion, and IME',async()=>{
     }finally{await page.close();}
 });
 
+test('SQL補完が文字数の上限を超えたら本文とキャレットを保ち、上限ちょうどなら全文を挿入する',async()=>{
+    await withCandidates('SQL',async(page,editor,option)=>{
+        for(const [length,action] of [[65534,'Enter'],[65536,'click'],[65533,'Tab']]){
+            await editor.evaluate((input,length)=>{
+                input.maxLength=65536;
+                input.value='sel\n'+'x'.repeat(length-4);
+                input.focus();
+                input.setSelectionRange(3,3);
+                input.scrollTop=0;
+                input.oninput=()=>input.dataset.edited='true';
+            },length);
+            await editor.press('Control+Space');
+            await option.waitFor();
+            if(action==='click')await option.click();else await editor.press(action);
+            const state=await editor.evaluate(input=>[input.value.split('\n')[0],input.value.length,input.selectionStart,input.selectionEnd,!!input.dataset.edited]);
+            const fits=length===65533;
+            assert.deepEqual(state,fits?['SELECT',65536,6,6,true]:['sel',length,3,3,false]);
+            assert.equal(await option.isVisible(),false);
+            const status=page.getByRole('status');
+            assert.equal(await status.textContent(),fits?'':'補完すると文字数の上限（65536文字）を超えます。');
+            if(fits){
+                await editor.press('Control+z');
+                assert.equal(await editor.inputValue(),'sel\n'+'x'.repeat(length-4));
+            }else{
+                await editor.press('Escape');
+                assert.equal(await status.textContent(),'');
+            }
+        }
+    });
+});
+
 async function withCandidates(language,check){
     const page=await newPage();
     try{
