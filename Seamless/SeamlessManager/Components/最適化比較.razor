@@ -76,7 +76,7 @@
             @if(!元か&&現在 is not null&&(現在==this.REL生成原文||現在==this.REL展開||現在.名前==表示文言.取得("呼び出し先を展開（表示用）"))){
                 <small>@現在.名前</small>
             }
-            @if(元か?this.入力原文 is not null:this.選択段階==QueryOptimizationStage.Final){
+            @if(元か?this.入力切替可能か:this.選択段階==QueryOptimizationStage.Final&&this.生成原文 is not null){
                 var 原文か=this.原文表示中(元か);
                 <button type="button" class="控えめボタン" @onclick="()=>this.原文を切り替える(元か)">@表示文言.取得(原文か?"展開に戻る":元か?"入力を見る":"生成原文を見る")</button>
             }

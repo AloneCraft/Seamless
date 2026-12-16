@@ -11,7 +11,7 @@ public partial class 最適化比較{
     [Parameter]public ExecutionPlanDocument? 元rel計画{get;set;}
     private bool 生成コード不正あり;
     private 計画コード表示[] 元コード=[],採用コード=[],採用原文=[];
-    private 計画コード表示? 入力原文,REL生成原文,REL展開;
+    private 計画コード表示? 入力原文,REL生成原文,REL展開,段階の本文;
     private ExecutionPlanDocument? 前計画;
     private ExecutionPlanDocument? 前rel計画;
     private ExecutionPlanDocument[]? 前生成元;
@@ -69,6 +69,15 @@ public partial class 最適化比較{
             this.生成コード不正あり=生成.不正あり;
         }
         if(計画変更){this.段階記録=段階記録を読む(this.計画.StageCodeJson);this.入力原文か=false;this.生成原文か=false;}
+        if(計画変更||this.計測コードか!=this.前計測||this.選択段階!=this.前段階){
+            this.段階の本文=null;
+            if(this.選択段階!=QueryOptimizationStage.Final&&this.段階記録 is{} 記録&&
+                OptimizationStageGraphView.ReadCode(記録,this.選択段階,this.計測コードか) is{} コード){
+                this.段階の本文=new(表示文言.取得(実行計画ビュー.段階名(this.選択段階)),コード,1,[]);
+            }
+        }
+        if(!this.入力切替可能か){this.入力原文か=false;}
+        if(this.生成原文 is null){this.生成原文か=false;}
         if(計画変更||生成変更||this.選択段階!=this.前段階){this.選択ID=null;this.元ID=[];this.採用ID=[];this.元範囲=0;this.採用範囲=0;}
         this.前計画=this.計画;this.前rel計画=this.元rel計画;this.前生成元=this.生成元計画;this.前ソース=this.確認済みソース;this.前計測=this.計測コードか;this.前段階=this.選択段階;
     }
@@ -94,6 +103,8 @@ public partial class 最適化比較{
     }
     [Parameter]public QueryOptimizationStage 選択段階{get;set;}=QueryOptimizationStage.Final;
     private bool 入力原文か,生成原文か;
+    private bool 入力切替可能か=>this.入力原文 is not null&&!ReferenceEquals(this.入力原文,this.元コード.ElementAtOrDefault(this.元文書));
+    private 計画コード表示? 生成原文=>!this.計測コードか&&this.REL生成原文 is not null?this.REL生成原文:this.採用原文.ElementAtOrDefault(this.採用文書);
     private bool 原文表示中(bool 元か)=>元か?this.入力原文か:this.生成原文か;
     private void 原文を切り替える(bool 元か){
         if(元か){this.入力原文か=!this.入力原文か;this.元範囲=0;}
@@ -101,20 +112,16 @@ public partial class 最適化比較{
     }
     private 計画コード表示? 表示本文(bool 元か){
         if(元か){return this.入力原文か?this.入力原文:this.元コード.ElementAtOrDefault(this.元文書);}
-        if(this.選択段階!=QueryOptimizationStage.Final){
-            if(this.段階記録 is not{} 記録){return null;}
-            var 段階記録=OptimizationStageGraphView.Read(記録,this.選択段階,this.計測コードか);
-            return 段階記録.Code is{} 本文
-                ?new(表示文言.取得(実行計画ビュー.段階名(this.選択段階)),本文,1,[]):null;
-        }
-        var 情報=(this.元rel計画??this.計画).Nodes.FirstOrDefault()?.Properties;
-        if(!this.計測コードか&&this.REL生成原文 is not null){return this.生成原文か?this.REL生成原文:this.REL展開;}
-        if(this.生成原文か){return this.採用原文.ElementAtOrDefault(this.採用文書);}
+        if(this.選択段階!=QueryOptimizationStage.Final){return this.段階の本文;}
+        if(this.生成原文か){return this.生成原文;}
         if(this.計測コードか){return this.採用コード.ElementAtOrDefault(this.採用文書);}
-        var 展開=情報?.GetValueOrDefault(DatabaseDesigner.DisplayFinalBody);
-        if(!string.IsNullOrEmpty(展開)){return new(表示文言.取得("呼び出し先を展開（表示用）"),展開,1,[]);}
-        var 参照あり=(this.元rel計画??this.計画).Nodes.FirstOrDefault()?.Properties.ContainsKey(DatabaseDesigner.DisplayBody)==true;
-        return 参照あり?null:this.採用コード.ElementAtOrDefault(this.採用文書);
+        if(this.REL生成原文 is not null){return this.REL展開;}
+        var 情報=(this.元rel計画??this.計画).Nodes.FirstOrDefault()?.Properties;
+        if(情報?.GetValueOrDefault(DatabaseDesigner.DisplayFinalBody) is{Length:>0} 展開){
+            if(this.段階の本文?.本文!=展開){this.段階の本文=new(表示文言.取得("呼び出し先を展開（表示用）"),展開,1,[]);}
+            return this.段階の本文;
+        }
+        return 情報?.ContainsKey(DatabaseDesigner.DisplayBody)==true?null:this.採用コード.ElementAtOrDefault(this.採用文書);
     }
     private static System.Text.Json.JsonElement? 段階記録を読む(string? json){
         if(json is null){return null;}

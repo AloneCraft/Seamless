@@ -97,6 +97,7 @@ public sealed class ViewPlanSourcePresentation{
                 Assert.True(code<html.IndexOf($"data-ノード-id=\"{node}\"",StringComparison.Ordinal));
             }
             Assert.Contains("aria-label=\"最適化前C#をコピー\"",html);
+            Assert.Contains("生成原文を見る",html);
             Assert.Contains("aria-label=\"最終コードをコピー\"",html);
             await comparison!.コード位置選択Async("selected",after.範囲[0].開始);
             html=WebUtility.HtmlDecode(rendered.ToHtmlString());
@@ -106,7 +107,62 @@ public sealed class ViewPlanSourcePresentation{
         });
     }
 
+    [Fact]
+    public async Task StageCodeTracksTheSelectedPlanAndMeasurement(){
+        var statements=string.Concat(Enumerable.Range(0,40).Select(i=>$"int item{i} = {i};\n"));
+        var node=new ExecutionPlanNode("original","SourceOperator","Call",[],null,null,0,0,new(){
+            [Designer.DisplayFinalBody]="FinalOnly();\n"+statements
+        }){Layer="Original"};
+        var plan=new global::Seamless.Management.ExecutionPlanDocument(2,"Query","test",new('A',64),new('B',64),[node],JsonSerializer.SerializeToElement(new{})){
+            StageCodeJson=JsonSerializer.Serialize(new{
+                Stages=new{AfterLogicalOptimization="LogicalOnly();\n"+statements,AfterPipelineOptimization="PipelineOnly();"},
+                MeasuredStages=new{AfterLogicalOptimization="MeasuredOnly();"}
+            })
+        };
+        using var provider=new ServiceCollection().AddLogging().AddSingleton<IJSRuntime,Scripts>().BuildServiceProvider();
+        await using var renderer=new HtmlRenderer(provider,provider.GetRequiredService<ILoggerFactory>());
+        await renderer.Dispatcher.InvokeAsync(async()=>{
+            TestComparison? comparison=null;
+            var rendered=await renderer.RenderComponentAsync<TestComparison>(ParameterView.FromDictionary(new Dictionary<string,object?>{
+                {"計画",plan},{"三段階か",true},{"Capture",(Action<TestComparison>)(value=>comparison=value)}
+            }));
+            string Code(){
+                var html=WebUtility.HtmlDecode(rendered.ToHtmlString());
+                return html[html.IndexOf("data-plan-code-side=\"selected\"",StringComparison.Ordinal)..];
+            }
+            async Task Select(QueryOptimizationStage stage,bool measured,global::Seamless.Management.ExecutionPlanDocument current){
+                await comparison!.SetParametersAsync(ParameterView.FromDictionary(new Dictionary<string,object?>{
+                    {"選択段階",stage},{"計測コードか",measured},{"計画",current}
+                }));
+            }
+            void Measure(string name){
+                if(Environment.GetEnvironmentVariable("SEAMLESS_MEASURE_STAGE_RENDER")=="1"){
+                    ThreadMeasurement.Run(name,()=>{for(var i=0;i<20;i++){comparison!.Refresh();}});
+                }
+            }
+            Assert.Contains("FinalOnly",Code());
+            Measure("Final");
+            await Select(QueryOptimizationStage.AfterLogicalOptimization,false,plan);
+            Assert.Contains("LogicalOnly",Code());
+            Assert.DoesNotContain("FinalOnly",Code());
+            Measure("Logical");
+            await Select(QueryOptimizationStage.AfterLogicalOptimization,true,plan);
+            Assert.Contains("MeasuredOnly",Code());
+            Assert.DoesNotContain("LogicalOnly",Code());
+            await Select(QueryOptimizationStage.AfterPipelineOptimization,true,plan);
+            Assert.DoesNotContain("MeasuredOnly",Code());
+            Assert.Contains("この段階のコードの記録がありません",Code());
+            await Select(QueryOptimizationStage.AfterPipelineOptimization,false,plan);
+            Assert.Contains("PipelineOnly",Code());
+            await Select(QueryOptimizationStage.AfterPipelineOptimization,false,plan with{StageCodeJson=null});
+            Assert.DoesNotContain("PipelineOnly",Code());
+            await Select(QueryOptimizationStage.Final,false,plan);
+            Assert.Contains("FinalOnly",Code());
+        });
+    }
+
     public sealed class TestComparison:最適化比較{
+        internal void Refresh()=>this.StateHasChanged();
         [Parameter]public Action<TestComparison> Capture{get;set;}=null!;
         protected override void OnInitialized()=>this.Capture(this);
     }
@@ -159,7 +215,8 @@ public sealed class ViewPlanSourcePresentation{
             Assert.Contains("aria-readonly=\"true\"",html,StringComparison.Ordinal);
             Assert.DoesNotContain("contenteditable=",html,StringComparison.Ordinal);
             Assert.DoesNotContain("RELから生成したC#",html,StringComparison.Ordinal);
-            Assert.Contains("生成原文を見る",html,StringComparison.Ordinal);
+            Assert.DoesNotContain("生成原文を見る",html,StringComparison.Ordinal);
+            Assert.DoesNotContain("入力を見る",html,StringComparison.Ordinal);
             var right=html[html.IndexOf("data-plan-code-side=\"selected\"",StringComparison.Ordinal)..];
             Assert.Equal(hasExpansion,right.Contains("ExpandedItems",StringComparison.Ordinal));
             Assert.Equal(!hasExpansion,right.Contains("この段階のコードの記録がありません。",StringComparison.Ordinal));

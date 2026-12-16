@@ -464,7 +464,7 @@ public sealed class AdHocQueries{
                 new{Layer="Pipeline",Phase="NormalizeStages",RuleId="Pipeline.Take",Changed=false,Before="unchanged",After="unchanged"}
             }
         }),includeCode:true);
-        using var provider=new ServiceCollection().AddLogging().BuildServiceProvider();
+        using var provider=new ServiceCollection().AddLogging().AddSingleton<IJSRuntime,StaticRenderScripts>().BuildServiceProvider();
         await using var renderer=new HtmlRenderer(provider,provider.GetRequiredService<ILoggerFactory>());
         var markup=await renderer.Dispatcher.InvokeAsync(async ()=>{
             var parameters=ParameterView.FromDictionary(new Dictionary<string,object?>{{"追跡",trace}});

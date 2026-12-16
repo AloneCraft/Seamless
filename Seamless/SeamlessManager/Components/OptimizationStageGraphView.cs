@@ -12,13 +12,14 @@ internal sealed record OptimizationStageGraphView(string? Code,OptimizationStage
         return OptimizationTraceReader.FinalPlanKey(trace,queryPlan.Selection.Plans);
     }
 
-    internal static OptimizationStageGraphView Read(JsonElement trace,QueryOptimizationStage stage,bool measured=false){
-        var key=stage.ToString();
-        var code=trace.ValueKind==JsonValueKind.Object&&trace.TryGetProperty(measured?"MeasuredStages":"Stages",out var bodies)
-            &&bodies.ValueKind==JsonValueKind.Object&&bodies.TryGetProperty(key,out var body)&&body.ValueKind==JsonValueKind.String
+    internal static string? ReadCode(JsonElement trace,QueryOptimizationStage stage,bool measured)=>
+        trace.ValueKind==JsonValueKind.Object&&trace.TryGetProperty(measured?"MeasuredStages":"Stages",out var bodies)
+            &&bodies.ValueKind==JsonValueKind.Object&&bodies.TryGetProperty(stage.ToString(),out var body)&&body.ValueKind==JsonValueKind.String
             ?body.GetString():null;
+    internal static OptimizationStageGraphView Read(JsonElement trace,QueryOptimizationStage stage,bool measured=false){
+        var code=ReadCode(trace,stage,measured);
         if(measured||trace.ValueKind!=JsonValueKind.Object||!trace.TryGetProperty("StageGraphs",out var graphs)||graphs.ValueKind!=JsonValueKind.Object
-            ||!graphs.TryGetProperty(key,out var graph)){
+            ||!graphs.TryGetProperty(stage.ToString(),out var graph)){
             return new(code,[],false);
         }
         return ReadGraph(graph,code);
