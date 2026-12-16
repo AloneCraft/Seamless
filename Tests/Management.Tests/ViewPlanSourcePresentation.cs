@@ -90,9 +90,12 @@ public sealed class ViewPlanSourcePresentation{
             var rendered=await renderer.RenderComponentAsync<TestComparison>(ParameterView.FromDictionary(new Dictionary<string,object?>{
                 {"計画",plan},{"確認済みソース",source},{"生成元計画",new[]{plan}},{"Capture",(Action<TestComparison>)(value=>comparison=value)}
             }));
-            var html=WebUtility.HtmlDecode(rendered.ToHtmlString());
-            Assert.True(html.IndexOf("OriginalCall();",StringComparison.Ordinal)<html.IndexOf("data-ノード-id=\"original\"",StringComparison.Ordinal));
-            Assert.True(html.IndexOf("ActualCall();",StringComparison.Ordinal)<html.IndexOf("data-ノード-id=\"selected\"",StringComparison.Ordinal));
+            var html=WebUtility.HtmlDecode(System.Text.RegularExpressions.Regex.Replace(rendered.ToHtmlString(),@"</?span\b[^>]*>",""));
+            foreach(var (call,node) in new[]{("OriginalCall();","original"),("ActualCall();","selected")}){
+                var code=html.IndexOf(call,StringComparison.Ordinal);
+                Assert.True(code>=0,$"{call} が表示されていません。");
+                Assert.True(code<html.IndexOf($"data-ノード-id=\"{node}\"",StringComparison.Ordinal));
+            }
             Assert.Contains("aria-label=\"最適化前C#をコピー\"",html);
             Assert.Contains("aria-label=\"最終コードをコピー\"",html);
             await comparison!.コード位置選択Async("selected",after.範囲[0].開始);

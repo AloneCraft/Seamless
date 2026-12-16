@@ -12,7 +12,7 @@ internal sealed record 計画コード範囲(string ID,int 開始,int 長さ);
 
 internal sealed record 計画コード表示(string 名前,string 本文,int 開始行,計画コード範囲[] 範囲){
     internal CSharpHighlighting.Segment[] 色付き本文{get;}=SourceEditor.IsRelationalPath(名前)?関係式の色分け(本文):CSharpHighlighting.Parse(本文);
-    internal IEnumerable<int> 表示行番号=>Enumerable.Range(this.開始行,this.本文.Count(c=>c=='\n')+1);
+    internal IEnumerable<int> 表示行番号{get;}=Enumerable.Range(開始行,本文.AsSpan().Count('\n')+1);
     private static CSharpHighlighting.Segment[] 関係式の色分け(string 本文){
         var 字句=RelLexer.Lex(本文,[]);
         var 結果=new List<CSharpHighlighting.Segment>();
@@ -201,18 +201,29 @@ internal sealed record 計画コード表示(string 名前,string 本文,int 開
                 本文=整形;
             }
         }
-        var 位置=new int[本文.Length+1];
-        var 正規化=new System.Text.StringBuilder(本文.Length);
-        for(var i=0;i<本文.Length;i++){
-            位置[i]=正規化.Length;
-            if(本文[i]=='\r'){
-                if(i+1<本文.Length&&本文[i+1]=='\n'){continue;}
-                正規化.Append('\n');
-            }else{正規化.Append(本文[i]);}
+        var 有効=対応範囲.Where(値=>値.開始>=0&&値.長さ>0&&値.開始<=本文.Length-値.長さ);
+        var 正規化=本文;
+        if(本文.Contains('\r')){
+            正規化=本文.Replace("\r\n","\n",StringComparison.Ordinal).Replace('\r','\n');
+            if(正規化.Length!=本文.Length&&対応範囲.Length!=0){
+                // CRLFのCRだけが消える。範囲が重なるので、両端より前に消える個数を別々に求める。
+                var 削除=new int[本文.Length-正規化.Length];
+                var 位置=0;
+                for(var i=0;i<削除.Length;i++){
+                    削除[i]=本文.IndexOf("\r\n",位置,StringComparison.Ordinal);
+                    位置=削除[i]+2;
+                }
+                int 表示位置(int 元){
+                    var 番号=Array.BinarySearch(削除,元);
+                    return 元-(番号<0?~番号:番号);
+                }
+                有効=有効.Select(値=>{
+                    var 開始=表示位置(値.開始);
+                    return new 計画コード範囲(値.ID,開始,表示位置(値.開始+値.長さ)-開始);
+                }).Where(値=>値.長さ>0);
+            }
         }
-        位置[^1]=正規化.Length;
-        var 対応=対応範囲.Where(値=>値.開始>=0&&値.長さ>0&&値.開始<=本文.Length-値.長さ).Select(値=>new 計画コード範囲(値.ID,位置[値.開始],位置[値.開始+値.長さ]-位置[値.開始]))
-            .Where(値=>値.長さ>0).Distinct().OrderBy(値=>値.開始).ThenBy(値=>値.長さ).ToArray();
-        return new(名前,正規化.ToString(),開始行,対応);
+        var 対応=有効.Distinct().OrderBy(値=>値.開始).ThenBy(値=>値.長さ).ToArray();
+        return new(名前,正規化,開始行,対応);
     }
 }

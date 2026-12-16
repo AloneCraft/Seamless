@@ -25,6 +25,28 @@ public sealed class QueryPlanPresentation{
         }
     }
 
+    [Theory][InlineData("\n")][InlineData("\r")][InlineData("\r\n")][InlineData("\r\n\n\r")]
+    public void PlanRangesKeepOnlyValidDistinctLocationsAcrossLineEndings(string newline){
+        var source="集計"+newline+"    注文"+newline+"    where 数量 > 0";
+        var start=source.IndexOf("注文",StringComparison.Ordinal);
+        var view=Seamless.Management.Components.計画コード表示.作成("test.rel",source,4,[
+            new("end",source.Length-1,1),new("table",start,2),new("table",start,2),
+            new("negative",-1,1),new("empty",0,0),new("overflow",int.MaxValue,1),new("outside",source.Length,1)]);
+        Assert.Equal(source.Replace("\r\n","\n").Replace('\r','\n'),view.本文);
+        Assert.Equal(["注文","0"],view.範囲.Select(item=>view.本文.Substring(item.開始,item.長さ)));
+        Assert.Equal(Enumerable.Range(4,view.本文.Split('\n').Length),view.表示行番号);
+        if(Environment.GetEnvironmentVariable("SEAMLESS_MEASURE_PLAN_LINES")!="1"||newline is not ("\n" or "\r\n")){return;}
+        var text=string.Concat(Enumerable.Repeat(source+newline,300));
+        ThreadMeasurement.Run(newline.Length==1?"LF":"CRLF",()=>{
+            var lines=0;
+            for(var i=0;i<10;i++){
+                var current=Seamless.Management.Components.計画コード表示.作成("test.rel",text,4,[new("table",start,2)]);
+                for(var j=0;j<50;j++){lines+=current.表示行番号.Last();}
+            }
+            Assert.Equal(904*500,lines);
+        });
+    }
+
     [Theory][InlineData("Parent")][InlineData("Historical")][InlineData("Fetch")][InlineData("HashMismatch")][InlineData("VersionMismatch")][InlineData("Permission")]
     public async Task TooltipsUseOnlyAuthorizedMatchingSourceAndKeepTheFullSelectedSnippet(string sourceMode){
         var text=new string('A',511)+"\U0001F600"+new string('B',700);
