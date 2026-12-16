@@ -307,7 +307,7 @@
                 throw new ManagementException("NotFound","起動設定のプロジェクトがソリューションにありません。対象のプロジェクトを選択してください。");
             }
             await this.プロジェクトを開くAsync(起動時の要求);
-        }else if(場所.Projects.Length==1){await this.プロジェクトを開くAsync(new(場所.Projects[0]));}
+        }else if(場所.Projects.Length==1){await this.プロジェクトを表示Async(場所.Projects[0]);}
     }
     protected override async Task OnAfterRenderAsync(bool firstRender){
         if(this.表示中か&&!this.起動場所を開いたか&&this.起動ソリューション is{} 起動場所){
@@ -378,18 +378,29 @@
     }
     private static string 項目アイコン(SourceDirectoryEntry 項目){if(項目.IsDirectory){return "フォルダー";}return "ソース";}
     private static string 項目種類(SourceDirectoryEntry 項目){if(項目.IsDirectory){return "フォルダー";}return System.IO.Path.GetExtension(項目.Path);}
-    private Task プロジェクトを開く時Async(string パス)=>this.実行Async(()=>this.プロジェクトを開くAsync(new(パス)));
-    private async Task プロジェクトを開くAsync(SourceProjectOpenRequest 要求){
+    private Task プロジェクトを開く時Async(string パス)=>this.実行Async(()=>this.プロジェクトを表示Async(パス));
+    private Task プロジェクトを開くAsync(SourceProjectOpenRequest 要求)=>this.プロジェクトを表示Async(要求.Path,要求);
+    private async Task プロジェクトを表示Async(string パス,SourceProjectOpenRequest? 指定=null){
         var 対象=this.対象定義ID;
         var 参照のみ=this.ソリューション参照か;
-        var 既存=参照のみ?null:this.文書一覧.Values.FirstOrDefault(文書=>!文書.情報.PreviewOnly&&文書.情報.ProjectPath==要求.Path&&文書.情報.Configuration==要求.Configuration&&(要求.TargetFramework.Length==0||文書.情報.TargetFramework==要求.TargetFramework));
-        if(既存 is not null){this.対象を確認(既存.情報);this.現在=既存;return;}
-        var 情報=await this.操作.OpenSourceProjectAsync(要求 with{PreviewOnly=参照のみ},this.寿命.Token);
-        if(対象!=this.対象定義ID||参照のみ!=this.ソリューション参照か){return;}
-        if(情報.Source is null){this.ターゲット待ち=情報;this.案内=表示文言.取得("ターゲットを選択してください。");return;}
-        this.対象を確認(情報);
-        this.ターゲット待ち=null;this.現在=new(情報);this.文書一覧[情報.Id]=this.現在;
-        this.案内=表示文言.取得("接続済み · ")+情報.ProjectPath+" · "+情報.TargetFramework;
+        var 元=this.現在;
+        // パスだけの再選択では構成を変更しない。同じパスの再評価はサーバーでも同じ文書IDを置き換える。
+        var 比較=OperatingSystem.IsWindows()?StringComparison.OrdinalIgnoreCase:StringComparison.Ordinal;
+        var 次=参照のみ?null:this.文書一覧.Values.FirstOrDefault(文書=>!文書.情報.PreviewOnly&&文書.情報.ProjectPath.Equals(パス,比較));
+        if(次 is null||指定 is not null&&(次.情報.Configuration!=指定.Configuration||指定.TargetFramework.Length>0&&次.情報.TargetFramework!=指定.TargetFramework)){
+            if(次 is{未保存か:true} or {競合ありか:true}){throw new ManagementException("Conflict","未保存の変更または競合を解決してから構成を変更してください。");}
+            var 要求=指定??new SourceProjectOpenRequest(パス);
+            var 情報=await this.操作.OpenSourceProjectAsync(要求 with{PreviewOnly=参照のみ},this.寿命.Token);
+            if(対象!=this.対象定義ID||参照のみ!=this.ソリューション参照か||!ReferenceEquals(元,this.現在)){return;}
+            if(情報.Source is null){this.ターゲット待ち=情報;this.案内=表示文言.取得("ターゲットを選択してください。");return;}
+            次=new(情報);
+        }
+        this.対象を確認(次.情報);
+        if(元 is not null&&!ReferenceEquals(元,次)&&this.コード入力 is{} 入力&&!参照のみ){
+            if(this.ファイル移動中か||!await 入力.移動前に確定Async()||this.破棄済みか||!ReferenceEquals(元,this.現在)||!ReferenceEquals(入力,this.コード入力)){return;}
+        }
+        this.ターゲット待ち=null;this.現在=次;this.文書一覧[次.情報.Id]=次;
+        this.案内=表示文言.取得("接続済み · ")+次.情報.ProjectPath+" · "+次.情報.TargetFramework;
     }
     private Task ターゲット変更時Async(ChangeEventArgs 引数){
         var ターゲット=引数.Value?.ToString()??"";

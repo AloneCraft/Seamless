@@ -29,6 +29,61 @@ public sealed partial class SourceProjectConfigurations{
         Assert.Contains("Value=8",File.ReadAllText(Path.Combine(Path.GetDirectoryName(project)!,"Debug.cs")));
         Assert.Contains("ファイル保存済み",(string)Get(component,"案内")!);
     }
+    [Fact]public async Task UiReselectingProjectPreservesUnsavedReleaseFile(){
+        var project=CreateProject();using var service=new SourceProjectService();
+        var opened=await service.OpenSourceProjectAsync(new(project){Configuration="Release"});
+        var proxy=new ConfigurationOperations(service);
+        await using var component=Component(proxy,opened,out var document);
+        Set(document,"ファイル","Release.cs");
+        var edited=Current(document).Files.Single(file=>file.Path=="Release.cs").Text+"\n// 未保存の編集";
+        await Invoke(component,"ソース入力時Async",document,edited);
+        await Invoke(component,"プロジェクトを開く時Async",project);
+        var selected=Get(component,"現在")!;
+        Assert.Equal("Release",Info(selected).Configuration);
+        Assert.Equal(edited,Current(selected).Files.Single(file=>file.Path=="Release.cs").Text);
+        Set(component,"場所",project);
+        await Invoke(component,"場所を開く時Async");
+        Assert.Same(selected,Get(component,"現在"));
+        Assert.Equal(0,proxy.Opens);
+        await Invoke(component,"同期時Async",selected,false);
+        Assert.Equal(edited,File.ReadAllText(Path.Combine(Path.GetDirectoryName(project)!,"Release.cs")));
+    }
+    [Fact]public async Task UiProjectChangeWaitsForTheLastEditOfTheOriginalFile(){
+        using var service=new SourceProjectService();
+        var opened=await service.OpenSourceProjectAsync(new(CreateProject()));
+        var second=await service.OpenSourceProjectAsync(new(CreateProject()));
+        await using var component=Component(service,opened,out var first);
+        var other=Activator.CreateInstance(first.GetType(),[second])!;
+        ((IDictionary)Get(component,"文書一覧")!).Add(second.Id,other);
+        var editor=new コードエディター();
+        var browser=new PendingEdit();
+        Set(editor,"操作",browser);
+        Set(component,"コード入力",editor);
+        var move=Invoke(component,"プロジェクトを開く時Async",second.ProjectPath);
+        Assert.False(move.IsCompleted);
+        Assert.Same(first,Get(component,"現在"));
+        var original=Current(first).Files.First();
+        await Invoke(component,"ソース入力時Async",first,original.Text+"// 追加");
+        browser.Result.SetResult(true);
+        await move;
+        Assert.Same(other,Get(component,"現在"));
+        Assert.EndsWith("// 追加",Current(first).Files.First().Text);
+        Assert.Equal(second.Source,Current(other));
+        Set(editor,"操作",new PendingEdit());
+        var rejected=(PendingEdit)Get(editor,"操作")!;
+        rejected.Result.SetResult(false);
+        await Invoke(component,"プロジェクトを開く時Async",opened.ProjectPath);
+        Assert.Same(other,Get(component,"現在"));
+    }
+    private sealed class PendingEdit:Microsoft.JSInterop.IJSObjectReference{
+        internal readonly TaskCompletionSource<bool> Result=new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public ValueTask<T> InvokeAsync<T>(string identifier,object?[]? args)=>this.InvokeAsync<T>(identifier,default,args);
+        public async ValueTask<T> InvokeAsync<T>(string identifier,CancellationToken cancellationToken,object?[]? args){
+            Assert.Equal("finish",identifier);
+            return (T)(object)await this.Result.Task.WaitAsync(cancellationToken);
+        }
+        public ValueTask DisposeAsync()=>ValueTask.CompletedTask;
+    }
     [Fact]public async Task UiUndoReportsRemainingUnsavedProjects(){
         var project=CreateProject();using var service=new SourceProjectService();var opened=await service.OpenSourceProjectAsync(new(project));
         await using var component=Component(service,opened,out var document);

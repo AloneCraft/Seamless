@@ -191,6 +191,22 @@ async function verifyConcurrent(input,errors){
         assert.equal(await disk(0),late);
         before=late;
     }
+    // パスを指定して同じプロジェクトを開いても、選択中の2番目のファイルや追記を失わない。
+    const kept=other+'\n// プロジェクトを再選択';
+    const location=area.locator('.場所入力 input');
+    await location.fill(join(folder,'solution','Server','Server.csproj'));
+    await input.fill(kept);
+    // ファイルが書き込まれた直後でも、手動同期の応答が届くまでフォームは送信できない。
+    await area.locator('.場所入力 button[type=submit]:enabled').waitFor();
+    await location.press('Enter');
+    await area.locator('.ソース通知').filter({hasText:'接続済み'}).waitFor();
+    assert.equal(await second.getAttribute('data-選択中'),'true');
+    assert.equal(await input.inputValue(),kept);
+    await sync.click();
+    for(let i=0;i<100&&await disk(1)!==kept;i++)await wait(50);
+    assert.equal(await disk(1),kept);
+    assert.equal(await disk(0),before);
+    await step('project reselected');
     assert.deepEqual(errors,[]);
     await step('navigation verified');
     }catch(e){
