@@ -1053,8 +1053,14 @@ public sealed class GatewayTdsTransactionAuthorization{
         var end=ownerPage.IndexOf("</details>",start,StringComparison.Ordinal);
         Assert.True(end>start);
         var renderedExecution=ownerPage[start..end];
-        Assert.Contains($"<code>{failingRequest}</code>",renderedExecution);
-        Assert.Contains($"<code>{failingInner}</code>",renderedExecution);
+        AssertSqlEditor("実行した SQL",failingRequest);
+        AssertSqlEditor("手続き内で実行した SQL",failingInner);
+        void AssertSqlEditor(string label,string expected){
+            var input=Assert.Single(renderedExecution.Split("<textarea").Skip(1),item=>item[..item.IndexOf('>')].Contains($" aria-label=\"{label}\"",StringComparison.Ordinal));
+            var tagEnd=input.IndexOf('>');
+            Assert.Contains("readonly",input[..tagEnd],StringComparison.Ordinal);
+            Assert.Equal(expected,input[(tagEnd+1)..input.IndexOf("</textarea>",StringComparison.Ordinal)]);
+        }
         Assert.Contains("失敗（エラー 208）",renderedExecution);
         Assert.Contains("文 2",renderedExecution);
         Assert.Contains("SqlBoundProjection",renderedExecution,StringComparison.Ordinal);
@@ -1115,7 +1121,8 @@ public sealed class GatewayTdsTransactionAuthorization{
             browser.BindOrigin(new(origin));
             var session=browser.Redeem(new Uri(browser.CreateLaunch().Url).Fragment[1..],origin);
             var operations=new BrowserManagementOperations(browser,client,()=>Task.FromResult<string?>(session.Id));
-            using var provider=new ServiceCollection().AddLogging().AddSingleton<IManagementOperations>(operations).BuildServiceProvider();
+            using var provider=new ServiceCollection().AddLogging().AddSingleton<IManagementOperations>(operations)
+                .AddSingleton<Microsoft.JSInterop.IJSRuntime,StaticRenderScripts>().BuildServiceProvider();
             await using var renderer=new HtmlRenderer(provider,provider.GetRequiredService<ILoggerFactory>());
             return await renderer.Dispatcher.InvokeAsync(async()=>{
                 var parameters=ParameterView.FromDictionary(new Dictionary<string,object?>{

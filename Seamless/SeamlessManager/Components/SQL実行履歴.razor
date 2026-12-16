@@ -2,19 +2,21 @@
 @inject IManagementOperations 管理
 <section aria-label="SQL 実行履歴">
     <h2>SQL 実行履歴</h2>
-    <button type="button" disabled="@読込中か" data-ui-sound="pending" @onclick="取得Async">更新</button>
+    <button type="button" disabled="@処理中か" data-ui-sound="pending" @onclick="取得Async">更新</button>
     <label><input type="checkbox" @bind="メタデータも表示" />メタデータ取得も表示</label>
     @if(閲覧権限を管理できるか){
         <details>
             <summary>SQL 履歴の閲覧権限</summary>
             <div class="設定入力一覧">
-                <label>認証元 ID<input maxlength="36" @bind="認証元ID"/></label>
-                <label>利用者 ID<input maxlength="1024" @bind="利用者ID"/></label>
+                <label>認証元 ID<input maxlength="36" @bind="認証元ID" @bind:event="oninput" @bind:after="通知を消す" disabled="@権限変更中か"/></label>
+                <label>利用者 ID<input maxlength="1024" @bind="利用者ID" @bind:event="oninput" @bind:after="通知を消す" disabled="@権限変更中か"/></label>
             </div>
-            <button type="button" disabled="@権限変更中か" data-ui-sound="pending" @onclick="()=>権限変更Async(true)">付与</button>
-            <button type="button" disabled="@権限変更中か" data-ui-sound="pending" @onclick="()=>権限変更Async(false)">解除</button>
-            @if(権限エラー is not null){<p role="alert">@権限エラー</p>}
-            @if(権限結果 is not null){<p role="status">@権限結果</p>}
+            <button type="button" disabled="@処理中か" data-ui-sound="pending" @onclick="()=>権限変更Async(true)">付与</button>
+            <button type="button" disabled="@処理中か" data-ui-sound="pending" @onclick="()=>権限変更Async(false)">解除</button>
+            @if(権限対象==(認証元ID,利用者ID)){
+                @if(権限エラー is not null){<p role="alert">@権限エラー</p>}
+                @if(権限結果 is not null){<p role="status">@権限結果</p>}
+            }
         </details>
     }
     @if(読込中か){
@@ -100,12 +102,15 @@
     private string 認証元ID="";
     private string 利用者ID="";
     private bool 権限変更中か;
+    private bool 処理中か=>this.読込中か||this.権限変更中か;
+    private (string 認証元,string 利用者)? 権限対象;
+    private void 通知を消す()=>this.権限対象=null;
     private string? 権限エラー;
     private string? 権限結果;
     protected override Task OnInitializedAsync()=>this.取得Async();
 
     private async Task 取得Async(){
-        if(this.読込中か){return;}
+        if(this.処理中か||this.取消.IsCancellationRequested){return;}
         var token=this.取消.Token;
         this.読込中か=true;
         this.エラー=null;
@@ -121,7 +126,8 @@
     }
 
     private async Task 権限変更Async(bool 付与する){
-        if(!this.閲覧権限を管理できるか||this.権限変更中か){return;}
+        if(!this.閲覧権限を管理できるか||this.処理中か||this.取消.IsCancellationRequested){return;}
+        this.権限対象=(this.認証元ID,this.利用者ID);
         this.権限エラー=null;
         this.権限結果=null;
         if(!Guid.TryParse(this.認証元ID,out var 認証元)||認証元==Guid.Empty||string.IsNullOrWhiteSpace(this.利用者ID)){
@@ -133,15 +139,16 @@
         try{
             var 操作=(IGatewaySqlProcedureHistoryOperations)this.管理;
             var 変更=await 操作.SetSqlHistoryReaderAsync(new(this.DBID,new(認証元,this.利用者ID),付与する),token);
+            if(token.IsCancellationRequested){return;}
             this.権限結果=変更?(付与する?"閲覧権限を付与しました。":"閲覧権限を解除しました。")
                 :(付与する?"閲覧権限は付与済みです。":"この利用者への付与はありません。");
-            await this.取得Async();
-        }catch(OperationCanceledException) when(token.IsCancellationRequested){
+        }catch(OperationCanceledException) when(token.IsCancellationRequested){return;
         }catch(ManagementException error){
-            this.権限エラー=error.Message;
+            this.権限エラー=error.Message;return;
         }catch(Exception error) when(error is System.IO.IOException or System.Net.Sockets.SocketException){
-            this.権限エラー="Gateway に SQL 履歴の閲覧権限を変更できませんでした。";
+            this.権限エラー="Gateway に SQL 履歴の閲覧権限を変更できませんでした。";return;
         }finally{this.権限変更中か=false;}
+        await this.取得Async();
     }
 
     private static string 結果(string 状態,int? 番号)=>状態 switch{

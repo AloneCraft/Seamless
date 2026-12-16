@@ -557,6 +557,65 @@ public sealed class ManagerReadState{
         }
     }
 
+    internal interface SqlHistoryOperations:IManagementOperations,IGatewaySqlProcedureHistoryOperations{}
+    [Theory]
+    [InlineData("closed")]
+    [InlineData("changed")]
+    [InlineData("changed-error")]
+    [InlineData("denied")]
+    [InlineData("same")]
+    public async Task SqlHistoryChangeStaysWithTheOriginalReader(string scenario){
+        var operations=DispatchProxy.Create<SqlHistoryOperations,ReadOperations>();
+        var pending=new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var reads=0;
+        CancellationToken token=default;
+        ((ReadOperations)(object)operations).InvokeRead=(name,args)=>{
+            switch(name){
+                case nameof(IGatewaySqlProcedureHistoryOperations.ReadSqlProcedureHistoryAsync):
+                    reads++;
+                    return Task.FromResult(Array.Empty<SqlProcedureExecution>());
+                case nameof(IGatewaySqlProcedureHistoryOperations.SetSqlHistoryReaderAsync):
+                    token=(CancellationToken)args[1]!;
+                    return pending.Task;
+                default:throw new InvalidOperationException(name);
+            }
+        };
+        using var provider=new ServiceCollection().AddLogging().AddSingleton<IManagementOperations>(operations).BuildServiceProvider();
+        await using var renderer=new HtmlRenderer(provider,provider.GetRequiredService<ILoggerFactory>());
+        await renderer.Dispatcher.InvokeAsync(async()=>{
+            TestSqlHistory view=null!;
+            var output=await renderer.RenderComponentAsync<TestSqlHistory>(ParameterView.FromDictionary(new Dictionary<string,object?>{
+                {"Capture",(Action<TestSqlHistory>)(instance=>view=instance)},{"DBID","db"},{"閲覧権限を管理できるか",true}
+            }));
+            var type=typeof(Seamless.Management.Components.SQL実行履歴);
+            const BindingFlags flags=BindingFlags.NonPublic|BindingFlags.Instance;
+            type.GetField("認証元ID",flags)!.SetValue(view,Guid.NewGuid().ToString());
+            var reader=type.GetField("利用者ID",flags)!;
+            reader.SetValue(view,"first");
+            var change=(Task)type.GetMethod("権限変更Async",flags)!.Invoke(view,[true])!;
+            Assert.False(change.IsCompleted);
+            if(scenario=="same"){
+                await (Task)type.GetMethod("取得Async",flags)!.Invoke(view,null)!;
+                Assert.Equal(1,reads);
+            }
+            if(scenario=="closed"){await renderer.DisposeAsync();Assert.True(token.IsCancellationRequested);}
+            if(scenario.StartsWith("changed",StringComparison.Ordinal)){reader.SetValue(view,"second");}
+            if(scenario is "changed-error" or "denied"){pending.SetException(new ManagementException("Permission","first denied"));}
+            else{pending.SetResult(true);}
+            await change;
+            if(scenario=="closed"){Assert.Equal(1,reads);return;}
+            await view.SetParametersAsync(ParameterView.Empty);
+            var html=System.Net.WebUtility.HtmlDecode(output.ToHtmlString());
+            Assert.Equal(scenario=="denied",html.Contains("first denied",StringComparison.Ordinal));
+            Assert.Equal(scenario=="same",html.Contains("閲覧権限を付与しました。",StringComparison.Ordinal));
+            Assert.Equal(scenario is "changed-error" or "denied"?1:2,reads);
+        });
+    }
+    public sealed class TestSqlHistory:Seamless.Management.Components.SQL実行履歴{
+        [Parameter]public Action<TestSqlHistory> Capture{get;set;}=null!;
+        protected override void OnInitialized(){base.OnInitialized();this.Capture(this);}
+    }
+
     internal interface ExportOperations:IManagementOperations,IManagementExportOperations{}
     [Theory]
     [InlineData("changed")]
