@@ -6,7 +6,8 @@ public partial class 管理ワークスペース{
     private Guid 表示状態インスタンスID;
     private IJSObjectReference? 表示状態モジュール,表示状態操作;
     private bool 表示状態情報読込済みか,表示状態初期化済みか,表示状態復元中か;
-    private string? 表示状態診断,表示状態キー;
+    private string? 表示状態診断;
+    private (Guid インスタンスID,string 利用者名,string キー)? 表示状態保存先;
     private bool 表示状態再反映か;
     private sealed record 保存済み表示状態(bool SystemExpanded,string[] OpenDatabaseIds,string[] DatabaseOrder,ブラウザー保存文書[]? Documents,int? SelectedDocument);
     private 保存済み表示状態? 表示状態前値;
@@ -21,10 +22,11 @@ public partial class 管理ワークスペース{
         this.表示状態復元中か=true;
         var 終了=this.寿命.Token;
         try{
-            var キー=ブラウザー表示状態.保存キー(this.表示状態インスタンスID,this.利用者);
-            this.表示状態キー=キー;
+            var キー=this.表示状態の保存先を設定();
             this.表示状態モジュール=await this.スクリプト.InvokeAsync<IJSObjectReference>("import",終了,"./_content/Seamless.Management.Components/browser-state.js");
+            if(!await this.表示状態の保存先を確認Async()){return;}
             this.表示状態操作=await this.表示状態モジュール.InvokeAsync<IJSObjectReference>("initialize",終了,this.根,キー,this.参照);
+            if(!await this.表示状態の保存先を確認Async()){return;}
             var 状態=await this.表示状態操作.InvokeAsync<ブラウザー表示状態?>("read",終了);
             if(終了.IsCancellationRequested||!await this.表示状態の保存先を確認Async()||状態 is null){return;}
             状態.検証();
@@ -48,12 +50,22 @@ public partial class 管理ワークスペース{
             }while(this.表示状態再反映か&&!this.破棄済みか);
         }finally{this.表示状態復元中か=false;}
     }
-    private bool 表示状態の保存先が同じか()=>this.認証有効か&&this.利用者 is{Disabled:false} 利用者&&this.表示状態インスタンスID!=Guid.Empty&&this.表示状態キー==ブラウザー表示状態.保存キー(this.表示状態インスタンスID,利用者);
+    private string 表示状態の保存先を設定(){
+        var 利用者=this.利用者;
+        var キー=ブラウザー表示状態.保存キー(this.表示状態インスタンスID,利用者);
+        this.表示状態保存先=(this.表示状態インスタンスID,利用者!.Name,キー);
+        return キー;
+    }
+    private bool 表示状態の保存先が同じか()=>this.表示状態保存先 is{} 保存先&&this.表示状態インスタンスID==保存先.インスタンスID&&this.一覧の取得者が現行か(保存先.利用者名);
+    private ValueTask 表示状態を解放Async(){
+        var 操作=this.表示状態操作;var モジュール=this.表示状態モジュール;
+        this.表示状態操作=null;this.表示状態モジュール=null;this.表示状態保存先=null;
+        return スクリプト参照.解放Async(操作,モジュール);
+    }
     private async ValueTask<bool> 表示状態の保存先を確認Async(){
-        if(this.破棄済みか){return false;}
         if(this.表示状態の保存先が同じか()){return true;}
-        await this.表示状態操作!.InvokeVoidAsync("dispose");
-        if(this.認証有効か){throw new InvalidOperationException("認証主体が変更されています。");}
+        await this.表示状態を解放Async();
+        if(!this.破棄済みか&&this.認証有効か){throw new InvalidOperationException("認証主体が変更されています。");}
         return false;
     }
     private bool 展開中のDBが同じか(string[] 前){
@@ -97,10 +109,12 @@ public partial class 管理ワークスペース{
                 var 状態=new ブラウザー表示状態(1,一覧,this.システム展開か,0);状態.検証();
                 object? 文書参照=文書状態 is{} 保存?new{documents=保存.文書,selectedDocument=保存.選択}:null;
                 await this.表示状態操作.InvokeVoidAsync("save",状態,順序,文書参照);
+                if(!await this.表示状態の保存先を確認Async()){return;}
                 this.表示状態前値=new(状態.SystemExpanded,一覧,順序,文書状態?.文書,文書状態?.選択);
             }
             if(!復元したか&&前の案内==this.文書保存診断){
                 await this.表示状態操作.InvokeVoidAsync("restoreScroll");
+                await this.表示状態の保存先を確認Async();
                 return;
             }
         }catch(JSDisconnectedException){return;}

@@ -1157,7 +1157,7 @@ public partial class 管理ワークスペース{
             foreach(var 状態 in this.自動検証一覧.Values){
                 if(状態.検証キー is{} キー){await this.検証成果物を解放Async(キー);}
             }
-            try{await スクリプト参照.解放Async(this.オブジェクト順操作,this.オブジェクト順モジュール);}finally{try{await スクリプト参照.解放Async(this.サイドバー操作,this.サイドバーモジュール);}finally{try{await スクリプト参照.解放Async(this.表示状態操作,this.表示状態モジュール);}finally{await スクリプト参照.解放Async(this.相互操作,this.モジュール);}}}}
+            try{await スクリプト参照.解放Async(this.オブジェクト順操作,this.オブジェクト順モジュール);}finally{try{await スクリプト参照.解放Async(this.サイドバー操作,this.サイドバーモジュール);}finally{try{await this.表示状態を解放Async();}finally{await スクリプト参照.解放Async(this.相互操作,this.モジュール);}}}}
         finally{try{await Task.WhenAll(this.公開カタログ監視??Task.CompletedTask,this.デバッガー監視??Task.CompletedTask);}finally{this.参照?.Dispose();this.寿命.Dispose();}}
     }
     private sealed record 管理対象(string 種類,string ID,string? 表=null,string スキーマ="",string? 追加種類=null){public string? 文書ID{get;init;}}

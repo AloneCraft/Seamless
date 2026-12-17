@@ -247,6 +247,33 @@ public sealed class BrowserDocumentRestoration{
         Assert.Empty(storage.Saved);
         Assert.DoesNotContain("db:b",Get<Dictionary<string,Document>>(workspace,"文書一覧"));
     });
+    [Theory,InlineData("import","user"),InlineData("initialize","instance"),InlineData("read","expired")]
+    [InlineData("save","user"),InlineData("save","instance"),InlineData("save","disabled"),InlineData("save","expired"),InlineData("save","same")]
+    [InlineData("restoreScroll","user")]
+    public Task BrowserStorageStopsAfterTheOwnerChangesDuringAnAwait(string step,string change)=>WithWorkspace(async workspace=>{
+        var storage=new DelayedStorage{PauseAt=step};
+        typeof(管理ワークスペース).GetProperty("スクリプト",BindingFlags.Instance|BindingFlags.NonPublic)!.SetValue(workspace,storage);
+        Set(workspace,"表示状態情報読込済みか",true);
+        var prepare=(Task)Invoke(workspace,"ブラウザー表示状態を準備Async")!;
+        if(step is "save" or "restoreScroll"){await prepare;}
+        var pending=step is "save" or "restoreScroll"?(Task)Invoke(workspace,"ブラウザー表示状態を反映Async")!:prepare;
+        Assert.False(pending.IsCompleted);
+        switch(change){
+            case "expired":Set(workspace,"認証有効か",false);break;
+            case "instance":Set(workspace,"表示状態インスタンスID",Guid.NewGuid());break;
+            default:SetUser(workspace,new(change=="user"?"other":"owner",[new("*",ManagementPermission.All)],change=="disabled"));break;
+        }
+        storage.Release.SetResult();
+        await pending;
+        var expected=new[]{"import","initialize","read","save","restoreScroll"}.TakeWhile(name=>name!=step).Append(step).ToList();
+        if(change=="same"){expected.Add("restoreScroll");}
+        else if(step!="import"){expected.Add("dispose");}
+        Assert.Equal(expected,storage.Calls);
+        if(change!="same"){
+            await(Task)Invoke(workspace,"ブラウザー表示状態を反映Async")!;
+            Assert.Equal(expected,storage.Calls);
+        }
+    });
     [Fact]public Task ASlowBrowserSaveKeepsTheLastTreeChangeWithoutAnotherRender()=>WithWorkspace(async workspace=>{
         var storage=new DelayedStorage();
         Set(workspace,"表示状態情報読込済みか",true);
@@ -290,18 +317,22 @@ public sealed class BrowserDocumentRestoration{
         Assert.Equal(2,storage.Open.Count);
         Assert.Equal(new[]{"db:b","db:c"},storage.Open[1]);
     });
-    private sealed class DelayedStorage:IJSObjectReference{
+    private sealed class DelayedStorage:IJSObjectReference,IJSRuntime{
+        internal string PauseAt="save";
+        internal readonly List<string> Calls=[];
         internal readonly List<string[]> Open=[];
         internal readonly List<bool> Saved=[];
         internal readonly TaskCompletionSource Release=new(TaskCreationOptions.RunContinuationsAsynchronously);
         public ValueTask<T> InvokeAsync<T>(string name,object?[]? args)=>this.InvokeAsync<T>(name,default,args);
         public async ValueTask<T> InvokeAsync<T>(string name,CancellationToken token,object?[]? args){
+            this.Calls.Add(name);
             if(name=="save"){
                 var state=(ブラウザー表示状態)args![0]!;
                 this.Saved.Add(state.SystemExpanded);
                 this.Open.Add(state.OpenDatabaseIds);
-                await this.Release.Task.WaitAsync(token);
-            }else{Assert.True(name is "restoreScroll" or "dispose");}
+            }else{Assert.True(name is "import" or "initialize" or "read" or "restoreScroll" or "dispose");}
+            if(name==this.PauseAt){await this.Release.Task.WaitAsync(token);}
+            if(name is "import" or "initialize"){return (T)(object)this;}
             return default!;
         }
         public ValueTask DisposeAsync()=>ValueTask.CompletedTask;
@@ -311,7 +342,7 @@ public sealed class BrowserDocumentRestoration{
         var operations=DispatchProxy.Create<IManagementOperations,RestoreOperations>();using var provider=PublishedMetadataDocuments.RenderServices(operations);await using var renderer=new HtmlRenderer(provider,provider.GetRequiredService<ILoggerFactory>());
         await renderer.Dispatcher.InvokeAsync(async()=>{
             WorkspaceStartup.TestWorkspace? workspace=null;var root=await renderer.RenderComponentAsync<WorkspaceStartup.TestWorkspace>(ParameterView.FromDictionary(new Dictionary<string,object?>{{"Capture",(Action<WorkspaceStartup.TestWorkspace>)(value=>workspace=value)},{"利用者",new UserInfo("owner",[new("*",ManagementPermission.All)],false)}}));
-            var instance=Guid.NewGuid();Set(workspace!,"表示状態インスタンスID",instance);Set(workspace!,"表示状態キー",ブラウザー表示状態.保存キー(instance,workspace!.利用者));await action(workspace,root.ToHtmlString);
+            var instance=Guid.NewGuid();Set(workspace!,"表示状態インスタンスID",instance);Assert.Equal(ブラウザー表示状態.保存キー(instance,workspace!.利用者),Invoke(workspace,"表示状態の保存先を設定"));await action(workspace,root.ToHtmlString);
         });
     }
     private static void Cache(管理ワークスペース workspace,string id){
