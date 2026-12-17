@@ -114,6 +114,54 @@ public sealed class BrowserDocumentRestoration{
         if(revoke){SetUser(workspace,new("owner",[],false));}else{Invoke(workspace,"文書を選ぶ","db:b");}
         operations.DelayedSchemas.SetResult(new([],0,false,"v"));await restore;Assert.NotEmpty(Get<HashSet<string>>(workspace,"文書復元案内"));Assert.DoesNotContain(Get<Dictionary<string,対象文書状態>>(workspace,"対象文書一覧").Values,item=>item.DBID=="db:a"&&item.対象 is not null);Assert.Equal("db:b",Get<string>(workspace,"選択DBID"));
     });
+    [Theory][InlineData("removed")][InlineData("changed")][InlineData("editable")][InlineData("permission")]
+    public Task InvalidatedRestoreLeavesOtherDocumentsAvailable(string scenario)=>WithWorkspace(async workspace=>{
+        Cache(workspace,"b");
+        var db=DB("a");
+        Set(workspace,"DB一覧",new[]{db,DB("b")});
+        Invoke(workspace,"文書を選ぶ","db:b");
+        var operations=(RestoreOperations)Get<IManagementOperations>(workspace,"管理操作");
+        if(scenario=="editable"){
+            operations.Delayed=new(TaskCreationOptions.RunContinuationsAsynchronously);
+            Prepare(workspace,[Reference("a")],0);
+        }else{
+            SetUser(workspace,new("owner",[new("*",ManagementPermission.View)],false));
+            operations.DelayedSchemas=new(TaskCreationOptions.RunContinuationsAsynchronously);
+            var reference=Reference("a") with{PublishedOnly=true,DefinitionHash="",View="データ"};
+            Invoke(workspace,"文書復元を準備",State([reference],0) with{Format=5});
+        }
+        var restore=Restore(workspace);
+        Assert.False(restore.IsCompleted);
+        if(scenario=="permission"){SetUser(workspace,new("owner",[new("*",ManagementPermission.All)],false));}
+        else if(scenario=="changed"){Set(workspace,"DB一覧",new[]{db with{Version=2},DB("b")});}
+        else{Invoke(workspace,"DB文書を外す",db);Set(workspace,"DB一覧",new[]{DB("b")});}
+        operations.DelayedSchemas?.SetResult(new([],0,false,"v"));
+        operations.Delayed?.SetResult(new(Definition("a"),1,"owner",DateTimeOffset.UtcNow,Hash));
+        await restore;
+        Assert.NotEmpty(Get<HashSet<string>>(workspace,"文書復元案内"));
+        Assert.DoesNotContain(Get<Dictionary<string,対象文書状態>>(workspace,"対象文書一覧").Values,item=>item.DBID=="db:a");
+        Assert.Equal("db:b",Get<string>(workspace,"選択DBID"));
+    });
+    [Fact]public Task RemovingOneRestoringDatabaseStillOpensTheNextTree()=>WithWorkspace(async workspace=>{
+        Cache(workspace,"b");
+        var db=DB("a");
+        Set(workspace,"DB一覧",new[]{db,DB("b")});
+        var storage=new DelayedStorage();
+        storage.Release.SetResult();
+        Set(workspace,"表示状態情報読込済みか",true);
+        Set(workspace,"表示状態操作",storage);
+        Get<HashSet<string>>(workspace,"表示状態復元待ちDB").UnionWith(["db:a","db:b"]);
+        var operations=(RestoreOperations)Get<IManagementOperations>(workspace,"管理操作");
+        operations.Delayed=new(TaskCreationOptions.RunContinuationsAsynchronously);
+        var restore=(Task)Invoke(workspace,"ブラウザー表示状態を反映Async")!;
+        Assert.False(restore.IsCompleted);
+        Invoke(workspace,"DB文書を外す",db);
+        Set(workspace,"DB一覧",new[]{DB("b")});
+        operations.Delayed.SetResult(new(Definition("a"),1,"owner",DateTimeOffset.UtcNow,Hash));
+        await restore;
+        Assert.Equal("db:b",Assert.Single(Assert.Single(storage.Open)));
+        Assert.True(((ツリー展開状態)Invoke(workspace,"DBツリー状態","db:b")!).展開中か);
+    });
     [Fact]public Task RestoreLimitNoticeFollowsOpeningAndClosingTheLastDocument()=>WithWorkspace(async (workspace,html)=>{
         var storage=new DelayedStorage();
         storage.Release.SetResult();

@@ -78,7 +78,7 @@ public partial class 管理ワークスペース{
                 // 先の DB を待つ間に利用者が閉じた枝は開き直さない。
                 if(DB.IsSystem||!this.表示状態復元待ちDB.Remove(DB.Id)){continue;}
                 try{await this.DBツリーを開閉Async(DB.Id,true);}
-                catch(ManagementException){this.表示状態診断="一部のデータベースの表示状態を復元できませんでした。";}
+                catch(Exception 例外)when(例外 is ManagementException||例外 is OperationCanceledException&&!this.寿命.IsCancellationRequested&&!this.復元元のDBが現行か(DB)){this.表示状態診断="一部のデータベースの表示状態を復元できませんでした。";}
                 if(!await this.表示状態の保存先を確認Async()){return;}
                 復元したか=true;
             }

@@ -94,8 +94,9 @@ public partial class 管理ワークスペース{
     private async Task<(CatalogObject? 対象,string? スキーマ,FunctionSummary? 関数)?> 公開復元対象を読むAsync(CatalogDatabase DB,ブラウザー保存文書 参照){
         if(this.権限があるか(DB.Name,ManagementPermission.Edit)){this.文書復元案内.Add("公開文書の表示権限が変わりました。対象を選び直してください。");return null;}
         await this.公開DBを読むAsync(DB);
-        if(!this.文書復元を続けられるか()||!this.権限があるか(DB.Name,ManagementPermission.View)){return null;}
-        var 公開=this.公開DB一覧[DB.Id];FunctionSummary? 関数=null;CatalogObject? 対象=null;string? スキーマ=null;
+        if(!this.文書復元を続けられるか()||!this.復元対象を確認(DB,参照)){return null;}
+        if(!this.公開DB一覧.TryGetValue(DB.Id,out var 公開)||公開.DB!=DB){this.文書復元案内.Add("保存された文書の対象が見つからないため、復元しませんでした。");return null;}
+        FunctionSummary? 関数=null;CatalogObject? 対象=null;string? スキーマ=null;
         if(参照.Kind=="RegisteredFunction"){
             関数=this.登録関数一覧.GetValueOrDefault(DB.Id,[]).SingleOrDefault(関数=>関数.Target.DefinitionId==参照.DefinitionId&&"registered:"+関数.Target.DefinitionId==参照.ObjectId&&関数.Version==参照.Version&&関数.ArtifactHash==参照.ArtifactHash);
             if(関数 is null){this.文書復元案内.Add("定義版・成果物または下書きが変わった文書は復元しませんでした。");return null;}

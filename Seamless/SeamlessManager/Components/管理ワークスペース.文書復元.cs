@@ -14,6 +14,24 @@ public partial class 管理ワークスペース{
         this.文書復元待ち.AddRange(状態.Documents.Select((参照,位置)=>(位置,参照)));this.復元選択位置=状態.SelectedDocument;this.文書復元操作印=this.現在の文書操作印();this.文書復元要求か=true;
     }
     private bool 文書復元を続けられるか()=>!this.破棄済みか&&this.表示状態の保存先が同じか()&&this.文書復元操作印==this.現在の文書操作印()&&!this.未保管の作業があるか;
+    private bool 文書復元を中止したか(){
+        if(this.文書復元を続けられるか()){return false;}
+        this.文書復元案内.Add("画面操作または未保存の変更があるため、残りの文書復元を中止しました。");
+        this.文書復元待ち.Clear();this.文書復元要求か=false;
+        return true;
+    }
+    private bool 復元元のDBが現行か(CatalogDatabase DB){
+        foreach(var 現在 in this.DB一覧){
+            if(現在.Id==DB.Id){return 現在.DefinitionId==DB.DefinitionId&&現在.Name==DB.Name&&現在.Version==DB.Version&&現在.ArtifactHash==DB.ArtifactHash;}
+        }
+        return false;
+    }
+    private bool 復元対象を確認(CatalogDatabase DB,ブラウザー保存文書 参照){
+        if(!this.復元元のDBが現行か(DB)){this.文書復元案内.Add("定義版・成果物または下書きが変わった文書は復元しませんでした。");return false;}
+        if(参照.PublishedOnly&&this.権限があるか(DB.Name,ManagementPermission.Edit)){this.文書復元案内.Add("公開文書の表示権限が変わりました。対象を選び直してください。");return false;}
+        if(!this.文書参照権限があるか(DB,参照)){this.文書復元案内.Add("文書の参照権限が不足しているため、復元しませんでした。");return false;}
+        return true;
+    }
     private bool 文書参照権限があるか(CatalogDatabase DB,ブラウザー保存文書 参照){
         if(参照.PublishedOnly){return this.権限があるか(DB.Name,ManagementPermission.View);}
         if(!this.権限があるか(DB.Name,ManagementPermission.View)||!this.権限があるか(DB.Name,ManagementPermission.Edit)){return false;}
@@ -30,9 +48,7 @@ public partial class 管理ワークスペース{
         }
         var 変更したか=false;
         foreach(var 待ち in this.文書復元待ち.ToArray()){
-            if(!this.文書復元を続けられるか()){
-                this.文書復元案内.Add("画面操作または未保存の変更があるため、残りの文書復元を中止しました。");this.文書復元待ち.Clear();this.文書復元要求か=false;return true;
-            }
+            if(this.文書復元を中止したか()){return true;}
             var 参照=待ち.参照;var DB=this.DB一覧.FirstOrDefault(DB=>DB.Id==参照.DatabaseId);
             if(DB is null&&this.次ページがあるか){continue;}
             this.文書復元待ち.Remove(待ち);変更したか=true;
@@ -42,18 +58,21 @@ public partial class 管理ワークスペース{
             try{
                 if(参照.PublishedOnly){
                     var 公開対象=await this.公開復元対象を読むAsync(DB,参照);
-                    if(!this.文書復元を続けられるか()){this.文書復元案内.Add("画面操作または未保存の変更があるため、残りの文書復元を中止しました。");this.文書復元待ち.Clear();this.文書復元要求か=false;return true;}
+                    if(this.文書復元を中止したか()){return true;}
                     if(公開対象 is{} 復元対象){var 公開文書=this.対象文書を取得(DB.Id,復元対象.対象,復元対象.スキーマ,復元対象.関数);公開文書.表示=参照.View;this.復元文書を追加(待ち.位置,公開文書);}continue;
                 }
                 await this.DB文書を読み込むAsync(DB);
-                if(!this.文書復元を続けられるか()){this.文書復元案内.Add("画面操作または未保存の変更があるため、残りの文書復元を中止しました。");this.文書復元待ち.Clear();this.文書復元要求か=false;return true;}
-                var 定義文書=this.文書一覧[DB.Id];FunctionSummary? 関数=null;
+                if(this.文書復元を中止したか()){return true;}
+                if(!this.復元対象を確認(DB,参照)){continue;}
+                if(!this.文書一覧.TryGetValue(DB.Id,out var DB文書)){this.文書復元案内.Add("保存された文書のDBが見つからないため、復元しませんでした。");continue;}
+                var 定義文書=DB文書;FunctionSummary? 関数=null;
                 if(参照.Kind=="RegisteredFunction"){
                     関数=this.登録関数一覧.GetValueOrDefault(DB.Id,[]).SingleOrDefault(関数=>関数.Target.DefinitionId==参照.DefinitionId&&"registered:"+関数.Target.DefinitionId==参照.ObjectId&&関数.Schema==参照.Schema);
                     if(関数 is null){this.文書復元案内.Add("保存された文書の対象が見つからないため、復元しませんでした。");continue;}
                     if(!this.関数定義文書.TryGetValue(参照.DefinitionId,out 定義文書)){
                         var 公開=await this.管理操作.GetDefinitionAsync(参照.DefinitionId,this.寿命.Token);var 下書き=await this.管理操作.FindDraftAsync(参照.DefinitionId,this.寿命.Token);
-                        if(!this.文書復元を続けられるか()){this.文書復元案内.Add("画面操作または未保存の変更があるため、残りの文書復元を中止しました。");this.文書復元待ち.Clear();this.文書復元要求か=false;return true;}
+                        if(this.文書復元を中止したか()){return true;}
+                        if(!this.復元対象を確認(DB,参照)){continue;}
                         定義文書=new(DB,公開,下書き);this.関数定義文書.Add(参照.DefinitionId,定義文書);
                     }
                 }
@@ -63,12 +82,13 @@ public partial class 管理ワークスペース{
                 if(参照.Kind=="Schema"){
                     if(!定義文書.スキーマ.Contains(参照.Schema,StringComparer.Ordinal)){this.文書復元案内.Add("保存された文書の対象が見つからないため、復元しませんでした。");continue;}スキーマ=参照.Schema;
                 }else if(参照.Kind!="Database"){
-                    対象=this.ツリーオブジェクト(this.文書一覧[DB.Id]).SingleOrDefault(項目=>項目.Id==参照.ObjectId&&項目.Kind==参照.Kind&&項目.Schema==参照.Schema);
+                    対象=this.ツリーオブジェクト(DB文書).SingleOrDefault(項目=>項目.Id==参照.ObjectId&&項目.Kind==参照.Kind&&項目.Schema==参照.Schema);
                     if(対象 is null){this.文書復元案内.Add("保存された文書の対象が見つからないため、復元しませんでした。");continue;}
                 }
-                if(!this.文書参照権限があるか(DB,参照)){this.文書復元案内.Add("文書の参照権限が不足しているため、復元しませんでした。");continue;}
                 var 文書=this.対象文書を取得(DB.Id,対象,スキーマ,関数);文書.表示=参照.View;
                 this.復元文書を追加(待ち.位置,文書);
+            }catch(OperationCanceledException)when(!this.寿命.IsCancellationRequested&&!this.復元元のDBが現行か(DB)){
+                this.文書復元案内.Add("保存された文書のDBが見つからないため、復元しませんでした。");
             }catch(ManagementException 例外){
                 if(例外.Code is "Permission" or "Unauthorized" or "Forbidden"){this.文書復元案内.Add("文書の参照権限が不足しているため、復元しませんでした。");}
                 else{this.文書復元案内.Add("保存された文書を取得できませんでした。対象を選び直してください。");}
