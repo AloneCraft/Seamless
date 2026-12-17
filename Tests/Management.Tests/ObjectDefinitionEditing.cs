@@ -152,6 +152,50 @@ public sealed class ObjectDefinitionEditing{
         });
     }
     // 関数の戻り型も画面で変えられる(処理本体からの推論は無い)。
+    [Fact]public async Task DeletedRowCannotInsertAnotherColumnOrArgument(){
+        var table=Declared();
+        var function=Designer.ApplyQuery(Designer.Empty("db","DB"),new("Amount","",DatabaseQueryKind.ScalarFunction,[],
+            [new("first","int"),new("second","int")],"int","return 1;"));
+        using var provider=new ServiceCollection().AddLogging().AddSingleton<IJSRuntime,StaticRenderScripts>().BuildServiceProvider();
+        await Check<TestEditor>(Existing(table,Target()),"Title","Id");
+        await Check<TestEditor>(Existing(function,Designer.Objects(function).Single(item=>item.Name=="Amount")),"second","first");
+        await Check<問い合わせ設計>(NewQuery(new("Lookup","",DatabaseQueryKind.ScalarFunction,[],[new("first","int"),new("second","int")],"int","return 1;")),"second","first");
+        await Check<問い合わせ設計>(NewQuery(new("V","",DatabaseQueryKind.View,[new("Id","int",false),new("Title","string",false)],[],"","")),"Title","Id");
+
+        static Func<List<bool>,Dictionary<string,object?>> Existing(Definition definition,CatalogObject target)=>changes=>new(){
+            {"定義",definition},{"対象",target},{"Capture",(Action<TestEditor>)(_=>{})},
+            {"未保存変更時",EventCallback.Factory.Create<bool>(changes,(bool value)=>changes.Add(value))}
+        };
+        static Func<List<bool>,Dictionary<string,object?>> NewQuery(QueryDesign design)=>changes=>new(){
+            {"定義",design},{"入力変更時",EventCallback.Factory.Create<QueryDesign>(changes,(QueryDesign _)=>changes.Add(true))}
+        };
+
+        async Task Check<TEditor>(Func<List<bool>,Dictionary<string,object?>> parameters,string removed,string kept) where TEditor:IComponent{
+            await using var renderer=new PendingRender<TEditor>(provider,provider.GetRequiredService<ILoggerFactory>());
+            await renderer.Dispatcher.InvokeAsync(async()=>{
+                var changes=new List<bool>();
+                renderer.Pending=new(TaskCreationOptions.RunContinuationsAsynchronously);
+                try{
+                    await renderer.Render(parameters(changes));
+                    var row=Assert.Single(renderer.Components<行操作>(),item=>item.名前.StartsWith(removed,StringComparison.Ordinal));
+                    var before=row.前へ追加時;
+                    var after=row.後へ追加時;
+                    await row.削除時.InvokeAsync();
+                    Assert.Equal(new[]{true},changes);
+                    changes.Clear();
+                    await before.InvokeAsync();
+                    await after.InvokeAsync();
+                    Assert.Empty(changes);
+                    var remaining=Assert.Single(renderer.Components<行操作>());
+                    Assert.StartsWith(kept,remaining.名前,StringComparison.Ordinal);
+                    await remaining.後へ追加時.InvokeAsync();
+                    Assert.Equal(2,renderer.Components<行操作>().Count());
+                    Assert.Equal(new[]{true},changes);
+                }finally{renderer.Pending.TrySetCanceled();}
+            });
+        }
+    }
+
     [Fact]public void FunctionReturnTypeIsEditedThroughTheStructure(){
         var definition=Designer.Empty("db","DB");definition=Designer.ApplyQuery(definition,new("Amount","",DatabaseQueryKind.ScalarFunction,[],[],"int","return 1;"));
         var target=Designer.Objects(definition).Single(item=>item.Name=="Amount");var design=Designer.ReadObjectDefinition(definition,target);

@@ -27,6 +27,15 @@ internal class PendingRender<T>(IServiceProvider services,ILoggerFactory logger)
     }
     internal string Text()=>string.Join(" ",this.Frames().Where(f=>f.FrameType is RenderTreeFrameType.Text or RenderTreeFrameType.Markup)
         .Select(f=>f.FrameType==RenderTreeFrameType.Text?f.TextContent:f.MarkupContent));
+    internal IEnumerable<TChild> Components<TChild>() where TChild:IComponent=>Descendants(this.Frames()).OfType<TChild>();
+    private IEnumerable<IComponent> Descendants(IEnumerable<RenderTreeFrame> frames){
+        foreach(var frame in frames){
+            if(frame.FrameType!=RenderTreeFrameType.Component){continue;}
+            yield return frame.Component;
+            var child=this.GetCurrentRenderTreeFrames(frame.ComponentId);
+            foreach(var component in this.Descendants(child.Array.Take(child.Count))){yield return component;}
+        }
+    }
     internal Task Click(ulong id)=>this.DispatchEventAsync(id,null,new MouseEventArgs());
     protected RenderTreeFrame[] Frames(){
         var frames=this.GetCurrentRenderTreeFrames(this.id!.Value);

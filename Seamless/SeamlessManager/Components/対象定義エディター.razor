@@ -30,10 +30,10 @@
         }else if(!設計.StructureAvailable){
             <p class="小案内">@設計.StructureUnavailableReason</p>
         }else{
-            <fieldset disabled="@(!this.編集可能か||this.同期中か)" style="border:0;margin:0;padding:0;min-width:0">
+            <fieldset @key="設計" disabled="@(!this.編集可能か||this.同期中か)" style="border:0;margin:0;padding:0;min-width:0">
             @if(this.元の表方式 is not null){
                 <label>@表示文言.取得("C# での書き込み方式")
-                    <select value="@this.表方式" @onchange="this.表方式変更Async">
+                    <select value="@this.表方式" @onchange="引数=>ReferenceEquals(this.基準,設計)?this.表方式変更Async(引数):Task.CompletedTask">
                         <option value="Table">@表示文言.取得("行操作（Table）")</option>
                         <option value="Relation">@表示文言.取得("関係代入（Relation）")</option>
                     </select>
@@ -45,30 +45,30 @@
                     <見出し><th class="行操作列"></th><th>@表示文言.取得("列名")</th><th>@表示文言.取得("C#型")</th>@if(this.対象.Kind is "Table" or "View"){<th>@表示文言.取得("NULL許容")</th>}@if(this.対象.Kind=="Table"){<th>@表示文言.取得("主キー")</th><th>@表示文言.取得("初期値・変換式")</th>}</見出し>
                     <行>@foreach(var 列 in this.列一覧){
                         <tr @key="列">
-                            <td class="行操作列"><行操作 名前="@列.名前" 前へ追加時="()=>this.列追加時Async(this.列一覧.IndexOf(列))" 後へ追加時="()=>this.列追加時Async(this.列一覧.IndexOf(列)+1)" 削除時="()=>this.列削除時Async(列)"/></td>
+                            <td class="行操作列"><行操作 名前="@列.名前" 前へ追加時="()=>this.行挿入Async(this.列一覧,列,false)" 後へ追加時="()=>this.行挿入Async(this.列一覧,列,true)" 削除時="()=>this.列削除時Async(列)"/></td>
                             <td>@if(列.SQL名 is not null&&列.SQL名!=列.名前){<div>@列.SQL名</div>}<input aria-label="@表示文言.取得("列名")" value="@列.名前" disabled="@(!this.編集可能か||this.同期中か)" @oninput="引数=>this.列名変更時Async(列,引数)"/></td>
                             @* ビュー・関数の行の型も、表の列と同じく画面で編集する(I11)。処理本体はこの行の型を返す。 *@
                             <td><型入力 ラベル="@(this.対象.Kind=="Table"?"列の型":"結果列の型")" 値="@列.型" 候補="this.列の型候補" 値変更時="型=>this.列型変更時Async(列,型)"/>@if(列.SQL型への対応なしか){<small>@表示文言.取得("SQL型への対応なし")</small>}</td>
                             @if(this.対象.Kind=="Table"){
                                 <td><input type="checkbox" aria-label="@表示文言.取得("NULL許容")" checked="@列.NULL許容か" disabled="@(列.主キーか||this.リレーションか&&!列.NULL許容か)" @onchange="引数=>this.NULL許容変更時Async(列,引数)"/></td>
                                 <td><input type="checkbox" aria-label="@表示文言.取得("主キー")" checked="@列.主キーか" disabled="@(!this.編集可能か||this.同期中か)" @onchange="引数=>this.キー変更時Async(列,引数)"/></td>
-                                <td><input aria-label="@表示文言.取得("初期値・変換式")" title="@表示文言.取得("既存行へ設定するC#式。nullも明示できます。")" @bind="列.式" @bind:event="oninput" @bind:after="変更通知Async"/></td>
+                                <td><input aria-label="@表示文言.取得("初期値・変換式")" title="@表示文言.取得("既存行へ設定するC#式。nullも明示できます。")" @bind:get="列.式" @bind:event="oninput" @bind:set="値=>this.列式変更時Async(列,値)"/></td>
                             }else if(this.対象.Kind=="View"){
                                 <td>@表示文言.取得(列.NULL許容か?"NULL許容":"NULL非許容")</td>
                             }
                         </tr>
                     }</行>
                 </編集グリッド>
-                <button type="button" class="テキストボタン" disabled="@(!this.編集可能か||this.同期中か)" data-ui-sound="edit" @onclick="()=>this.列追加時Async(this.列一覧.Count)"><操作アイコン 種類="列を追加"/>@表示文言.取得("列を追加")</button>
+                <button type="button" class="テキストボタン" disabled="@(!this.編集可能か||this.同期中か)" data-ui-sound="edit" @onclick="()=>ReferenceEquals(this.基準,設計)?this.行挿入Async(this.列一覧):Task.CompletedTask"><操作アイコン 種類="列を追加"/>@表示文言.取得("列を追加")</button>
             }
             @if(this.対象.Kind!="Table"&&this.対象.Kind!="View"){
-                <label>@表示文言.取得("戻り型")<型入力 ラベル="戻り型" 値="@this.戻り型" 候補="this.型候補" 値変更時="this.戻り型変更時Async"/></label>
+                <label>@表示文言.取得("戻り型")<型入力 ラベル="戻り型" 値="@this.戻り型" 候補="this.型候補" 値変更時="型=>ReferenceEquals(this.基準,設計)?this.戻り型変更時Async(型):Task.CompletedTask"/></label>
                 <h4>@表示文言.取得("引数")</h4>
                 <編集グリッド 名前="関数の引数">
                     <見出し><th class="行操作列"></th><th>@表示文言.取得("名前")</th><th>@表示文言.取得("C#型")</th></見出し>
-                    <行>@foreach(var 引数 in this.引数一覧){<tr @key="引数"><td class="行操作列"><行操作 名前="@引数.名前" 前へ追加時="()=>this.引数追加時Async(this.引数一覧.IndexOf(引数))" 後へ追加時="()=>this.引数追加時Async(this.引数一覧.IndexOf(引数)+1)" 削除時="()=>this.引数削除時Async(引数)"/></td><td><input aria-label="@表示文言.取得("引数名")" value="@引数.名前" disabled="@(!this.編集可能か||this.同期中か)" @oninput="値=>this.引数名変更時Async(引数,値)"/></td><td><型入力 ラベル="引数の型" 値="@引数.型" 候補="this.型候補" 値変更時="型=>this.引数型変更時Async(引数,型)"/></td></tr>}</行>
+                    <行>@foreach(var 引数 in this.引数一覧){<tr @key="引数"><td class="行操作列"><行操作 名前="@引数.名前" 前へ追加時="()=>this.行挿入Async(this.引数一覧,引数,false)" 後へ追加時="()=>this.行挿入Async(this.引数一覧,引数,true)" 削除時="()=>this.引数削除時Async(引数)"/></td><td><input aria-label="@表示文言.取得("引数名")" value="@引数.名前" disabled="@(!this.編集可能か||this.同期中か)" @oninput="値=>this.引数名変更時Async(引数,値)"/></td><td><型入力 ラベル="引数の型" 値="@引数.型" 候補="this.型候補" 値変更時="型=>this.引数型変更時Async(引数,型)"/></td></tr>}</行>
                 </編集グリッド>
-                <button type="button" class="テキストボタン" disabled="@(!this.編集可能か||this.同期中か)" data-ui-sound="edit" @onclick="()=>this.引数追加時Async(this.引数一覧.Count)"><操作アイコン 種類="引数を追加"/>@表示文言.取得("引数を追加")</button>
+                <button type="button" class="テキストボタン" disabled="@(!this.編集可能か||this.同期中か)" data-ui-sound="edit" @onclick="()=>ReferenceEquals(this.基準,設計)?this.行挿入Async(this.引数一覧):Task.CompletedTask"><操作アイコン 種類="引数を追加"/>@表示文言.取得("引数を追加")</button>
             }
             </fieldset>
         }
@@ -254,8 +254,13 @@
         &&this.対象.Kind is "View" or "ScalarFunction" or "TableFunction" or "Property";
     private string 表示コード(Definition 定義,ObjectDefinitionPart 部分)=>this.対象.Kind is "View" or "ScalarFunction" or "TableFunction" or "Property"
         ?DatabaseDesigner.FormatObjectPart(定義.Source,部分):部分.Text;
+    private bool 構造を編集できるか=>this.編集可能か&&!this.同期中か&&this.内部表示!="Source"&&this.基準?.StructureAvailable==true;
+    private bool 列を編集できるか(列入力 列)=>this.構造を編集できるか&&this.列一覧.Contains(列);
+    private bool 引数を編集できるか(引数入力 引数)=>this.構造を編集できるか&&this.引数一覧.Contains(引数);
+    private Task 行挿入Async<T>(List<T> 行一覧,T? 基準行=null,bool 後ろか=false) where T:class,new()=>
+        this.構造を編集できるか&&行操作.挿入する(行一覧,基準行,後ろか)?this.変更通知Async():Task.CompletedTask;
     private Task 表方式変更Async(ChangeEventArgs 引数){
-        if(引数.Value is not string 方式||方式 is not ("Table" or "Relation")||方式==this.表方式){return Task.CompletedTask;}
+        if(!this.構造を編集できるか||引数.Value is not string 方式||方式 is not ("Table" or "Relation")||方式==this.表方式){return Task.CompletedTask;}
         this.表方式=方式;
         return this.変更通知Async();
     }
@@ -264,8 +269,13 @@
         if(this.コード読み取り専用か){return Task.CompletedTask;}
         this.入力コード=値;return this.変更通知Async();
     }
-    private Task 列名変更時Async(列入力 列,ChangeEventArgs 値){列.名前=値.Value?.ToString()??"";return this.変更通知Async();}
+    private Task 列名変更時Async(列入力 列,ChangeEventArgs 値){if(!this.列を編集できるか(列)){return Task.CompletedTask;}列.名前=値.Value?.ToString()??"";return this.変更通知Async();}
+    private Task 列式変更時Async(列入力 列,string? 値){
+        if(!this.列を編集できるか(列)){return Task.CompletedTask;}
+        列.式=値;return this.変更通知Async();
+    }
     private Task 列型変更時Async(列入力 列,string 型){
+        if(!this.列を編集できるか(列)){return Task.CompletedTask;}
         列.型=列.主キーか?DatabaseDesigner.SetColumnNullability(型,false):型;
         列.NULL許容か=!列.主キーか&&DatabaseDesigner.ExplicitNullableType(列.型);
         return this.変更通知Async();
@@ -273,20 +283,19 @@
     // リレーションの列は NULL を許せない。候補から ? の型と配列を外し、NULL 許容は外す向きだけ選べる(Table から切り替えた表の列を直せるように)。
     private bool リレーションか=>this.対象.Kind=="Table"&&this.表方式=="Relation";
     private IEnumerable<string> 列の型候補{get{if(this.リレーションか){return リレーション列の型.候補(this.型候補);}return this.型候補;}}
-    private Task 戻り型変更時Async(string 型){this.戻り型=型;return this.変更通知Async();}
+    private Task 戻り型変更時Async(string 型){if(!this.構造を編集できるか){return Task.CompletedTask;}this.戻り型=型;return this.変更通知Async();}
     private Task キー変更時Async(列入力 列,ChangeEventArgs 値){
+        if(!this.列を編集できるか(列)){return Task.CompletedTask;}
         列.主キーか=値.Value is true;
         if(列.主キーか){return this.列型変更時Async(列,列.型);}
         return this.変更通知Async();
     }
     private Task NULL許容変更時Async(列入力 列,ChangeEventArgs 値)
         =>this.列型変更時Async(列,DatabaseDesigner.SetColumnNullability(列.型,!列.主キーか&&値.Value is true));
-    private Task 列追加時Async(int 位置){if(!this.編集可能か||this.同期中か){return Task.CompletedTask;}this.列一覧.Insert(位置,new());return this.変更通知Async();}
-    private Task 列削除時Async(列入力 列){if(!this.編集可能か||this.同期中か){return Task.CompletedTask;}this.列一覧.Remove(列);return this.変更通知Async();}
-    private Task 引数名変更時Async(引数入力 引数,ChangeEventArgs 値){引数.名前=値.Value?.ToString()??"";return this.変更通知Async();}
-    private Task 引数型変更時Async(引数入力 引数,string 型){引数.型=型;return this.変更通知Async();}
-    private Task 引数追加時Async(int 位置){if(!this.編集可能か||this.同期中か){return Task.CompletedTask;}this.引数一覧.Insert(位置,new());return this.変更通知Async();}
-    private Task 引数削除時Async(引数入力 引数){if(!this.編集可能か||this.同期中か){return Task.CompletedTask;}this.引数一覧.Remove(引数);return this.変更通知Async();}
+    private Task 列削除時Async(列入力 列)=>this.構造を編集できるか&&this.列一覧.Remove(列)?this.変更通知Async():Task.CompletedTask;
+    private Task 引数名変更時Async(引数入力 引数,ChangeEventArgs 値){if(!this.引数を編集できるか(引数)){return Task.CompletedTask;}引数.名前=値.Value?.ToString()??"";return this.変更通知Async();}
+    private Task 引数型変更時Async(引数入力 引数,string 型){if(!this.引数を編集できるか(引数)){return Task.CompletedTask;}引数.型=型;return this.変更通知Async();}
+    private Task 引数削除時Async(引数入力 引数)=>this.構造を編集できるか&&this.引数一覧.Remove(引数)?this.変更通知Async():Task.CompletedTask;
     private sealed class 列入力{public string 名前{get;set;}="Column";public string 型{get;set;}="int";public bool 主キーか{get;set;}public bool NULL許容か{get;set;}public bool SQL型への対応なしか{get;set;}public string? SQL名{get;set;}public string? 元名{get;set;}public string? 式{get;set;}}
     private sealed class 引数入力{public string 名前{get;set;}="parameter";public string 型{get;set;}="int";}
 }

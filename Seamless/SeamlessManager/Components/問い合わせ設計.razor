@@ -8,18 +8,18 @@
         <h4>@(表示文言.取得("引数"))</h4><編集グリッド 名前="関数の引数">
             <見出し><th class="行操作列"></th><th>@(表示文言.取得("名前"))</th><th>@(表示文言.取得("C#型"))</th></見出し>
             <行>
-            @foreach(var 引数 in 引数一覧){<tr @key="引数"><td class="行操作列"><行操作 名前="@表示文言.取得("{0}引数",引数.名前)" 前へ追加時="async()=>{引数一覧.Insert(引数一覧.IndexOf(引数),new());await 入力を通知Async();}" 後へ追加時="async()=>{引数一覧.Insert(引数一覧.IndexOf(引数)+1,new());await 入力を通知Async();}" 削除時="async()=>{引数一覧.Remove(引数);await 入力を通知Async();}"/></td><td><input aria-label="@表示文言.取得("引数名")" @bind="引数.名前" @bind:event="oninput" @bind:after="入力を通知Async"/></td><td><型入力 ラベル="引数の型" 値="@引数.型" 値変更時="async 型=>{引数.型=型;await 入力を通知Async();}" 候補="型候補"/></td></tr>}
+            @foreach(var 引数 in 引数一覧){<tr @key="引数"><td class="行操作列"><行操作 名前="@表示文言.取得("{0}引数",引数.名前)" 前へ追加時="()=>行追加Async(引数一覧,引数,false)" 後へ追加時="()=>行追加Async(引数一覧,引数,true)" 削除時="()=>行削除Async(引数一覧,引数)"/></td><td><input aria-label="@表示文言.取得("引数名")" @bind:get="引数.名前" @bind:event="oninput" @bind:set="値=>行名変更Async(引数一覧,引数,値)"/></td><td><型入力 ラベル="引数の型" 値="@引数.型" 値変更時="型=>行型変更Async(引数一覧,引数,型)" 候補="型候補"/></td></tr>}
             </行>
-        </編集グリッド><button class="テキストボタン" data-ui-sound="edit" @onclick="async()=>{引数一覧.Add(new());await 入力を通知Async();}"><操作アイコン 種類="引数を追加"/>@(表示文言.取得("引数を追加"))</button>
+        </編集グリッド><button class="テキストボタン" data-ui-sound="edit" @onclick="()=>行追加Async(引数一覧)"><操作アイコン 種類="引数を追加"/>@(表示文言.取得("引数を追加"))</button>
     }
     @* ビューとテーブル関数の行の型は、表の列と同じく画面で編集する(I11)。処理本体はこの行の型を返す。 *@
-    @if(定義.Kind==DatabaseQueryKind.View||DatabaseDesigner.FunctionElementType(戻り型) is not null){
+    @if(結果列を表示するか){
         <h4>@(表示文言.取得("結果列"))</h4><編集グリッド 名前="問い合わせの結果列">
             <見出し><th class="行操作列"></th><th>@(表示文言.取得("列名"))</th><th>@(表示文言.取得("C#型"))</th></見出し>
             <行>
-            @foreach(var 列 in 列一覧){<tr @key="列"><td class="行操作列"><行操作 名前="@表示文言.取得("{0}結果列",列.名前)" 前へ追加時="async()=>{列一覧.Insert(列一覧.IndexOf(列),new());await 入力を通知Async();}" 後へ追加時="async()=>{列一覧.Insert(列一覧.IndexOf(列)+1,new());await 入力を通知Async();}" 削除時="async()=>{列一覧.Remove(列);await 入力を通知Async();}"/></td><td><input aria-label="@表示文言.取得("結果列名")" @bind="列.名前" @bind:event="oninput" @bind:after="入力を通知Async"/></td><td><型入力 ラベル="結果列の型" 値="@列.型" 候補="型候補" 値変更時="async 型=>{列.型=型;await 入力を通知Async();}"/></td></tr>}
+            @foreach(var 列 in 列一覧){<tr @key="列"><td class="行操作列"><行操作 名前="@表示文言.取得("{0}結果列",列.名前)" 前へ追加時="()=>行追加Async(列一覧,列,false)" 後へ追加時="()=>行追加Async(列一覧,列,true)" 削除時="()=>行削除Async(列一覧,列)"/></td><td><input aria-label="@表示文言.取得("結果列名")" @bind:get="列.名前" @bind:event="oninput" @bind:set="値=>行名変更Async(列一覧,列,値)"/></td><td><型入力 ラベル="結果列の型" 値="@列.型" 候補="型候補" 値変更時="型=>行型変更Async(列一覧,列,型)"/></td></tr>}
             </行>
-        </編集グリッド><button class="テキストボタン" data-ui-sound="edit" @onclick="async()=>{列一覧.Add(new());await 入力を通知Async();}"><操作アイコン 種類="結果列を追加"/>@(表示文言.取得("結果列を追加"))</button>
+        </編集グリッド><button class="テキストボタン" data-ui-sound="edit" @onclick="()=>行追加Async(列一覧)"><操作アイコン 種類="結果列を追加"/>@(表示文言.取得("結果列を追加"))</button>
     }
     <div class="処理本体ラベル">@(表示文言.取得("C#処理本体"))<コードエディター ラベル="C#処理本体" 行数="8" 値="@本体" 値変更時="async 値=>{本体=値;await 入力を通知Async();}"/></div>
     @if(定義.Kind==DatabaseQueryKind.View){<p class="小案内">@表示文言.取得("処理本体は、結果列の行の型の集合を返してください。")</p>}
@@ -52,6 +52,20 @@
     private Task 名前変更時Async(string 名前){
         if(this.定義.Kind==DatabaseQueryKind.View&&this.定義.OriginalPath is null&&this.本体==管理ワークスペース.新規ビュー本体(this.名前)){this.本体=管理ワークスペース.新規ビュー本体(名前);}
         this.名前=名前;return this.入力を通知Async();
+    }
+    private bool 結果列を表示するか=>this.定義.Kind==DatabaseQueryKind.View||DatabaseDesigner.FunctionElementType(this.戻り型) is not null;
+    private bool 一覧を編集できるか(List<入力> 一覧)=>ReferenceEquals(一覧,this.列一覧)?this.結果列を表示するか:this.定義.Kind!=DatabaseQueryKind.View;
+    private Task 行追加Async(List<入力> 一覧,入力? 基準行=null,bool 後ろか=false)=>
+        this.一覧を編集できるか(一覧)&&行操作.挿入する(一覧,基準行,後ろか)?this.入力を通知Async():Task.CompletedTask;
+    private Task 行削除Async(List<入力> 一覧,入力 行)=>
+        this.一覧を編集できるか(一覧)&&一覧.Remove(行)?this.入力を通知Async():Task.CompletedTask;
+    private Task 行名変更Async(List<入力> 一覧,入力 行,string? 名前){
+        if(!this.一覧を編集できるか(一覧)||!一覧.Contains(行)){return Task.CompletedTask;}
+        行.名前=名前??"";return this.入力を通知Async();
+    }
+    private Task 行型変更Async(List<入力> 一覧,入力 行,string 型){
+        if(!this.一覧を編集できるか(一覧)||!一覧.Contains(行)){return Task.CompletedTask;}
+        行.型=型;return this.入力を通知Async();
     }
     private Task 入力を通知Async(){
         if(!this.入力変更時.HasDelegate){return Task.CompletedTask;}
