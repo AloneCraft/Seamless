@@ -51,8 +51,8 @@ public partial class 管理ワークスペース{
             if(!this.公開項目読込中か(DB,要求,一覧番号)){return;}
             foreach(var 項目 in 頁.Items){if(項目.Name.Length>0){スキーマ.Add(項目.Name);}}
             版=頁.VersionToken;
-            if(!頁.HasMore){break;}
             if(スキーマ.Count>8192){throw new ManagementException("Limit","公開カタログの表示件数が上限を超えています。");}
+            if(!頁.HasMore){break;}
             次=頁.NextCursor;
         }
         次=0;
@@ -61,8 +61,8 @@ public partial class 管理ワークスペース{
             取消.ThrowIfCancellationRequested();
             if(!this.公開項目読込中か(DB,要求,一覧番号)){return;}
             一覧.AddRange(頁.Items);
-            if(!頁.HasMore){break;}
             if(一覧.Count>8192){throw new ManagementException("Limit","公開カタログの表示件数が上限を超えています。");}
+            if(!頁.HasMore){break;}
             次=頁.NextCursor;
         }
         // 表だけを取得済みにすると、登録クエリの通信失敗後に開き直しても再取得されない。

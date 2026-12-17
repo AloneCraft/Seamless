@@ -295,6 +295,29 @@ public sealed class TreeExpansion{
         if(scenario=="removed"){Assert.DoesNotContain("first",queries);}
         else{Assert.Equal("current",Assert.Single(queries["first"]).Target.DefinitionId);}
     }
+    [Theory,InlineData(true),InlineData(false)]
+    public async Task PublishedCatalogChecksTheFinalPageAndRecoversAtTheLimit(bool schemas){
+        var operations=DispatchProxy.Create<IManagementOperations,TreeOperations>();var fake=(TreeOperations)(object)operations;
+        await using var workspace=Workspace(operations);
+        Parameter(workspace,"利用者",new UserInfo("viewer",[new("*",ManagementPermission.View)],false));
+        var db=Get<CatalogDatabase[]>(workspace,"DB一覧")[0];
+        Task Open()=>(Task)Invoke(workspace,"DB文書を読み込むAsync",db)!;
+        var count=8193;
+        if(schemas){fake.SchemaPage=request=>Page(request,i=>new CatalogSchema("S"+i));}
+        else{fake.ObjectPage=request=>Page(request,i=>new CatalogObject("T"+i,"T"+i,"","Table",""));}
+        var published=Get<Dictionary<string,公開DB表示状態>>(workspace,"公開DB一覧");
+        Assert.Equal("Limit",(await Assert.ThrowsAsync<ManagementException>(Open)).Code);
+        Assert.DoesNotContain(db.Id,published);
+        Assert.Equal(0,fake.QueryReads);
+        count=8192;
+        await Open();
+        Assert.Equal(count,schemas?published[db.Id].スキーマ.Length:published[db.Id].オブジェクト.Length);
+        CatalogPage<T> Page<T>(CatalogRequest request,Func<int,T> create){
+            var first=(int)request.Cursor;
+            var end=Math.Min(count,first+100);
+            return new(Enumerable.Range(first,end-first).Select(create).ToArray(),end,end<count,"v1");
+        }
+    }
     [Fact]public async Task ReopeningPublishedDatabaseRetriesFailedQueryList(){
         var operations=DispatchProxy.Create<IManagementOperations,TreeOperations>();var fake=(TreeOperations)(object)operations;
         await using var workspace=Workspace(operations);
@@ -890,6 +913,8 @@ public sealed class TreeExpansion{
         public int QueryReads;
         public string? QueryVersion;
         public Draft? Draft;
+        public Func<CatalogRequest,CatalogPage<CatalogSchema>>? SchemaPage;
+        public Func<CatalogRequest,CatalogPage<CatalogObject>>? ObjectPage;
         public Task<CatalogPage<CatalogObject>> Objects=Task.FromResult(new CatalogPage<CatalogObject>([],0,false,"v1"));
         public Task<CatalogPage<DefinitionSummary>>? PendingQueries;
         public DefinitionSummary[] Queries=[];
@@ -903,6 +928,8 @@ public sealed class TreeExpansion{
             nameof(IManagementOperations.FindDraftAsync)=>Task.FromResult(this.Draft),
             nameof(IManagementOperations.FunctionsAsync) when this.RejectPublishedFunctions=>Task.FromException<CatalogPage<FunctionSummary>>(new ManagementException("BuildMismatch","保管済み成果物が変更されています: dependency-004.dll")),
             nameof(IManagementOperations.FunctionsAsync)=>Task.FromResult(new CatalogPage<FunctionSummary>([],0,false,"")),
+            nameof(IManagementOperations.SchemasAsync) when this.SchemaPage is not null=>Task.FromResult(this.SchemaPage((CatalogRequest)args![0]!)),
+            nameof(IManagementOperations.ObjectsAsync) when this.ObjectPage is not null=>Task.FromResult(this.ObjectPage((CatalogRequest)args![0]!)),
             nameof(IManagementOperations.SchemasAsync)=>Task.FromResult(new CatalogPage<CatalogSchema>([],0,false,this.Databases?.VersionToken??"v1")),
             nameof(IManagementOperations.ObjectsAsync)=>this.Objects,
             nameof(IManagementOperations.QueriesAsync)=>this.PendingQueries??this.ReadQueries((CatalogRequest)args![0]!),
