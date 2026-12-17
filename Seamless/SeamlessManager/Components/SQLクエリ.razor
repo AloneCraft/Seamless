@@ -41,11 +41,12 @@
         @if(その他の判断 is{Length:>0}&&実行.SqlDecisions is{} 記録){<実行時の最適化判断 記録="@(記録 with{Decisions=その他の判断})"/>}
         else if(実行.SqlDecisions?.Decisions.Length is not >0&&実行.SqlGroupPlan is not{Length:>0}){<実行時の最適化判断/>}
         @if(実行.SqlGroupPlan is {Length:>0} ノード){
+            var 表示結果=結果;
             <section aria-label="SQL 実行計画">
                 <h3>SQL 実行計画</h3>
                 @foreach(var node in ノード){
                     <button type="button" class="控えめボタン" aria-pressed="@((選択==(文番号,node.Site)).ToString().ToLowerInvariant())"
-                            data-group-by-node="@node.Site" @onclick="()=>選択=(文番号,node.Site)">GROUP BY（位置 @(node.Offset+1)）</button>
+                            data-group-by-node="@node.Site" @onclick="()=>{if(ReferenceEquals(表示結果,結果)){選択=(文番号,node.Site);}}">GROUP BY（位置 @(node.Offset+1)）</button>
                 }
                 @if(選択 is{} 選択箇所&&選択箇所.文==文番号){
                     var site=選択箇所.位置;
@@ -243,10 +244,10 @@
         実行中=true;エラー=null;選択=null;結果=null;
         try{
             結果=await 管理.ExecuteObjectAsync(new(DB名,"SQL",[],ExpectedVersion:公開版){SqlText=実行時SQL},this.終了.Token);
-            if(結果.SqlStatements?.Any(文=>文.RowsAffected is >0)==true){await this.行更新時.InvokeAsync(this.DBID);}
             foreach(var 文 in 結果.SqlStatements??[]){
                 if(文.Data?.SqlGroupPlan?.FirstOrDefault() is{} ノード){選択=(文.Number,ノード.Site);break;}
             }
+            if(結果.SqlStatements?.Any(文=>文.RowsAffected is >0)==true){await this.行更新時.InvokeAsync(this.DBID);}
         }
         catch(Exception exception){エラー=exception.Message;}
         finally{実行中=false;}

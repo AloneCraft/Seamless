@@ -1070,7 +1070,7 @@ let browser,page,second;
             assert.equal(await sample.isChecked(),false,'記録を解除した後に以前の値の採取指定を復活させない');
         }
         for(const [language,text] of [['SQL','SELECT * FROM 在庫切れ商品'],['C#','from a in q.在庫切れ商品 select a'],['REL','在庫切れ商品']]){
-            if(['plan-focus','wiring-reload','stage-replay','plan-range'].includes(process.argv[4])&&language!=='C#')continue;
+            if(['plan-focus','wiring-reload','stage-replay'].includes(process.argv[4])&&language!=='C#')continue;
             const tab=page.getByRole('tab',{name:language+'クエリ',exact:true});
             await tab.click();
             await page.getByRole('tab',{name:language+'クエリ',exact:true,selected:true}).waitFor();
@@ -1078,20 +1078,46 @@ let browser,page,second;
             await editor.focus();
             if(process.argv[4]==='plan-range'){
                 const scope=page.locator('section[data-query-run-scope="editor"]:visible');
+                if(language==='SQL'){
+                    const sql='SELECT 在庫数, COUNT(*) FROM 商品 GROUP BY 在庫数; SELECT 商品ID, COUNT(*) FROM 商品 GROUP BY 商品ID;';
+                    await editor.fill(sql);
+                    await editor.press('Control+Enter');
+                    const nodes=scope.locator('[data-group-by-node]');
+                    await nodes.nth(1).waitFor();
+                    const active=scope.locator('[data-group-by-node][aria-pressed=true]');
+                    assert.equal(await active.count(),1);
+                    assert.ok(await nodes.first().evaluate(el=>el.matches('[aria-pressed=true]')));
+                    await nodes.nth(1).click();
+                    await scope.locator('.SQL実行結果').nth(1).locator('[data-group-by-node][aria-pressed=true]').waitFor();
+                    assert.equal(await active.count(),1);
+                    await editor.press('Control+Enter');
+                    await scope.locator('.SQL実行結果').first().locator('[data-group-by-node][aria-pressed=true]').waitFor();
+                    assert.equal(await active.count(),1);
+                    console.log('SQL group selection reset on rerun');
+                    continue;
+                }
                 await editor.fill(text);
                 await scope.getByRole('button',{name:'実行計画',exact:true}).click();
                 const original=scope.locator('[data-plan-code-side="original"]:visible').first();
                 const code=original.locator('[data-plan-code]');
                 await code.waitFor();
+                const rel=language==='REL';
+                if(rel){
+                    await scope.locator('button[data-ノード-id^="Original"][aria-label^="Filter"]:visible').first().click();
+                }
                 const select=original.getByLabel('コードからノードを選択');
-                const option=select.locator('option').filter({hasText:'Select'}).first();
+                const option=select.locator('option').filter({hasText:rel?'Project':'Select'}).first();
                 await select.selectOption(await option.getAttribute('value'));
                 const selected=original.locator('[data-plan-span-node]');
-                await selected.waitFor();
+                await scope.locator(rel?'button[aria-label^="Project"][aria-pressed=true]':'button[aria-label^="Select"][aria-pressed=true]').first().waitFor();
                 const first=await selected.getAttribute('data-plan-span-node');
-                await code.locator('span').filter({hasText:/^Where$/}).first().click();
+                await code.locator('span').filter({hasText:rel?/^where$/:/^Where$/}).first().click();
                 await original.locator('[data-plan-span-node]:not([data-plan-span-node="'+first+'"])').waitFor();
-                assert.ok(Number(await selected.getAttribute('data-plan-span-length'))>0);
+                const start=Number(await selected.getAttribute('data-plan-span-start'));
+                const length=Number(await selected.getAttribute('data-plan-span-length'));
+                assert.match((await code.textContent()).slice(start,start+length),rel?/where 在庫数 == 0/:/Where/);
+                console.log(language,'plan code menu and pointer selection');
+                if(!rel)continue;
                 console.log('CHECK plan code menu and pointer selection');
                 return;
             }

@@ -13,6 +13,37 @@ namespace Management.Tests;
 
 public sealed class ManagerPresentation{
     [Fact]
+    public async Task SqlGroupSelectionDoesNotCrossExecutions(){
+        using var provider=PublishedMetadataDocuments.RenderServices(new ResultsGridOperations.GridOperations());
+        await using var renderer=new PendingRender<SqlResults>(provider,provider.GetRequiredService<ILoggerFactory>());
+        await renderer.Dispatcher.InvokeAsync(async()=>{
+            renderer.Pending=new(TaskCreationOptions.RunContinuationsAsynchronously);
+            Task Show(){
+                Seamless.Management.ObjectExecutionResult Data()=>new(1,true,null,[],[],false){SqlGroupPlan=[new("30",30,8)]};
+                var batch=new Seamless.Management.ObjectExecutionResult(1,false,null,[],[],false){
+                    SqlStatements=[new(1,"SELECT",Data(),null),new(2,"SELECT",Data(),null)]
+                };
+                return renderer.Render(new(){{"DBID","db"},{"DB名","Sample"},{"公開版",1L},{"Batch",batch}});
+            }
+            try{
+                await Show();
+                var old=renderer.Clicks().Last();
+                await Show();
+                await renderer.Click(renderer.Clicks().First());
+                Assert.Equal("true",renderer.Attribute("aria-pressed"));
+                await renderer.Click(old);
+                Assert.Equal("true",renderer.Attribute("aria-pressed"));
+                await renderer.Click(renderer.Clicks().Last());
+                Assert.Equal("false",renderer.Attribute("aria-pressed"));
+            }finally{renderer.Pending.TrySetCanceled();}
+        });
+    }
+    public sealed class SqlResults:SQLクエリ{
+        [Parameter]public Seamless.Management.ObjectExecutionResult Batch{get;set;}=null!;
+        protected override void OnParametersSet()=>typeof(SQLクエリ).GetField("結果",System.Reflection.BindingFlags.Instance|System.Reflection.BindingFlags.NonPublic)!.SetValue(this,this.Batch);
+    }
+
+    [Fact]
     public void SamplingIsExclusiveAndLimitedToOneRecordedComparison(){
         const Seamless.Management.QueryOptimizationStage stage=Seamless.Management.QueryOptimizationStage.Final;
         var settings=new 段階計測設定();
