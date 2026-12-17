@@ -64,8 +64,7 @@
             var 文書=this.文書一覧(元か);
             var 番号=this.文書番号(元か);
             var 現在=this.表示本文(元か);
-            var 選択=this.対応項目(元か);
-            var 現在範囲=現在 is not null&&ReferenceEquals(現在,文書.ElementAtOrDefault(番号))?選択.ElementAtOrDefault(this.対応番号(元か)):null;
+            var 現在範囲=現在 is not null&&ReferenceEquals(現在,文書.ElementAtOrDefault(番号))?this.対応範囲(元か):null;
             var 全候補=this.全対応候補(元か);
             var 選択候補=Array.FindIndex(全候補,値=>値.文書==番号&&値.範囲==現在範囲);
         }
@@ -84,7 +83,7 @@
         <div class="計画コードスクロール" tabindex="0" aria-label="@コード見出し"
             data-plan-span-start="@現在範囲?.開始" data-plan-span-length="@現在範囲?.長さ" data-plan-span-node="@現在範囲?.ID" data-plan-reveal="@this.移動番号">
             @if(現在 is not null){
-                <pre class="計画コード行番号" aria-hidden="true">@string.Join('\n',現在.表示行番号)</pre><pre class="計画コード本文"><code data-plan-code role="textbox" aria-multiline="true" aria-readonly="true" aria-label="@コード見出し">@foreach(var 断片 in 現在.色付き本文){<span class="@断片.Style">@断片.Text</span>}</code></pre>
+                <pre class="計画コード行番号" aria-hidden="true">@string.Join('\n',現在.表示行番号)</pre><pre class="計画コード本文"><code data-plan-code data-plan-document="@現在.表示ID" role="textbox" aria-multiline="true" aria-readonly="true" aria-label="@コード見出し">@foreach(var 断片 in 現在.色付き本文){<span class="@断片.Style">@断片.Text</span>}</code></pre>
             }else{<p role="status">@表示文言.取得(元か?"対応するソース範囲を取得できません。":"この段階のコードの記録がありません。")</p>}
         </div>
         @if(!元か&&現在 is not null&&this.元コード.FirstOrDefault()?.本文==現在.本文){
@@ -93,7 +92,7 @@
         <div class="計画対応操作">
             @if(全候補.Length>1){
                 <label>@表示文言.取得("対応範囲 {0}件",全候補.Length)
-                    <select value="@選択候補" @onchange="引数=>this.対応変更Async(元か,引数)">
+                    <select value="@選択候補" @onchange="引数=>this.対応変更Async(元か,全候補,引数)">
                         @for(var i=0;i<全候補.Length;i++){<option value="@i">@文書[全候補[i].文書].名前 · @this.範囲名(文書[全候補[i].文書],全候補[i].範囲)</option>}
                     </select>
                 </label>
@@ -102,7 +101,7 @@
                 <button type="button" class="控えめボタン" data-ui-sound="open" @onclick="()=>this.対応へ移動Async(元か)">@表示文言.取得("対応箇所へ移動")</button>
             }else if(this.選択ありか){<span role="status">@表示文言.取得("対応範囲の記録なし")</span>}
             @if(現在?.範囲.Length>0){
-                <select aria-label="@表示文言.取得("コードからノードを選択")" value="" @onchange="引数=>this.範囲選択時Async(元か,引数)">
+                <select aria-label="@表示文言.取得("コードからノードを選択")" value="" @onchange="引数=>this.範囲選択時Async(元か,現在,引数)">
                     <option value="">@表示文言.取得("コードからノードを選択")</option>
                     @for(var i=0;i<現在.範囲.Length;i++){<option value="@i">@this.範囲名(現在,現在.範囲[i])</option>}
                 </select>

@@ -141,7 +141,7 @@ export function attach(root, callback) {
         const prefix = document.createRange();
         prefix.selectNodeContents(code);
         prefix.setEnd(node, caret?.offset ?? legacy.startOffset);
-        callback.invokeMethodAsync('コード位置選択Async', code.closest('[data-plan-code-side]').dataset.planCodeSide, prefix.toString().length).catch(() => {});
+        callback.invokeMethodAsync('コード位置選択Async', code.closest('[data-plan-code-side]').dataset.planCodeSide, code.dataset.planDocument, prefix.toString().length).catch(() => {});
     }
     function lineAt(gutter, y) {
         const typography = getComputedStyle(gutter);

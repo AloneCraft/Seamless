@@ -17,6 +17,7 @@ internal class PendingRender<T>(IServiceProvider services,ILoggerFactory logger)
     }
     internal Task Change(ulong id,string value)=>this.DispatchEventAsync(id,null,new ChangeEventArgs{Value=value});
     internal ulong ChangeHandler()=>this.Frames().Single(f=>f.FrameType==RenderTreeFrameType.Attribute&&f.AttributeName=="onchange").AttributeEventHandlerId;
+    internal string Attribute(string name)=>(string)this.Frames().First(f=>f.FrameType==RenderTreeFrameType.Attribute&&f.AttributeName==name).AttributeValue;
     internal string Text()=>string.Join(" ",this.Frames().Where(f=>f.FrameType is RenderTreeFrameType.Text or RenderTreeFrameType.Markup)
         .Select(f=>f.FrameType==RenderTreeFrameType.Text?f.TextContent:f.MarkupContent));
     internal Task Click(ulong id)=>this.DispatchEventAsync(id,null,new MouseEventArgs());

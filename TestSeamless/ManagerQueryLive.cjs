@@ -1070,12 +1070,31 @@ let browser,page,second;
             assert.equal(await sample.isChecked(),false,'記録を解除した後に以前の値の採取指定を復活させない');
         }
         for(const [language,text] of [['SQL','SELECT * FROM 在庫切れ商品'],['C#','from a in q.在庫切れ商品 select a'],['REL','在庫切れ商品']]){
-            if(['plan-focus','wiring-reload','stage-replay'].includes(process.argv[4])&&language!=='C#')continue;
+            if(['plan-focus','wiring-reload','stage-replay','plan-range'].includes(process.argv[4])&&language!=='C#')continue;
             const tab=page.getByRole('tab',{name:language+'クエリ',exact:true});
             await tab.click();
             await page.getByRole('tab',{name:language+'クエリ',exact:true,selected:true}).waitFor();
             const editor=page.locator('section[data-query-run-scope]:visible .コード操作枠 textarea:not([readonly])');
             await editor.focus();
+            if(process.argv[4]==='plan-range'){
+                const scope=page.locator('section[data-query-run-scope="editor"]:visible');
+                await editor.fill(text);
+                await scope.getByRole('button',{name:'実行計画',exact:true}).click();
+                const original=scope.locator('[data-plan-code-side="original"]:visible').first();
+                const code=original.locator('[data-plan-code]');
+                await code.waitFor();
+                const select=original.getByLabel('コードからノードを選択');
+                const option=select.locator('option').filter({hasText:'Select'}).first();
+                await select.selectOption(await option.getAttribute('value'));
+                const selected=original.locator('[data-plan-span-node]');
+                await selected.waitFor();
+                const first=await selected.getAttribute('data-plan-span-node');
+                await code.locator('span').filter({hasText:/^Where$/}).first().click();
+                await original.locator('[data-plan-span-node]:not([data-plan-span-node="'+first+'"])').waitFor();
+                assert.ok(Number(await selected.getAttribute('data-plan-span-length'))>0);
+                console.log('CHECK plan code menu and pointer selection');
+                return;
+            }
             if(process.argv[4]==='stage-replay'){
                 const scope=page.locator('section[data-query-run-scope="editor"]:visible');
                 await scope.getByRole('checkbox',{name:'計測あり',exact:true}).check();

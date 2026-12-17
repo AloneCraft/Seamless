@@ -11,6 +11,8 @@ namespace Seamless.Management.Components;
 internal sealed record 計画コード範囲(string ID,int 開始,int 長さ);
 
 internal sealed record 計画コード表示(string 名前,string 本文,int 開始行,計画コード範囲[] 範囲){
+    private static long 次の表示ID;
+    internal string 表示ID{get;}=Interlocked.Increment(ref 次の表示ID).ToString(System.Globalization.CultureInfo.InvariantCulture);
     internal CSharpHighlighting.Segment[] 色付き本文{get;}=SourceEditor.IsRelationalPath(名前)?関係式の色分け(本文):CSharpHighlighting.Parse(本文);
     internal IEnumerable<int> 表示行番号{get;}=Enumerable.Range(開始行,本文.AsSpan().Count('\n')+1);
     private static CSharpHighlighting.Segment[] 関係式の色分け(string 本文){

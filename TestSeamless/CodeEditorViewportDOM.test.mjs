@@ -620,7 +620,7 @@ test('行番号を逆向きにドラッグでき、本文の差し替え後は�
 async function loadPlanCode(page,numbers,spans){
     await loadEditorPage(page);
     const style=await readFile(new URL('plan-code-link.css',assets),'utf8');
-    await page.setContent('<style>'+style+'</style><main data-plan-code-side="selected"><p>最適化前</p><div class="計画コードスクロール" tabindex="0"><pre class="計画コード行番号">'+numbers+'</pre><pre class="計画コード本文"><code data-plan-code role="textbox" aria-multiline="true" aria-readonly="true">'+spans+'</code></pre></div><p>最適化後</p></main>');
+    await page.setContent('<style>'+style+'</style><main data-plan-code-side="selected"><p>最適化前</p><div class="計画コードスクロール" tabindex="0"><pre class="計画コード行番号">'+numbers+'</pre><pre class="計画コード本文"><code data-plan-code data-plan-document="42" role="textbox" aria-multiline="true" aria-readonly="true">'+spans+'</code></pre></div><p>最適化後</p></main>');
     await page.evaluate(async()=>{
         window.engine=(await import('/plan-code-link.js')).attach(document.querySelector('main'),{invokeMethodAsync:async(...args)=>{window.chosen=args;}});
     });
@@ -658,7 +658,7 @@ test('実行計画の対応位置は改行と補助文字を含む原文のUTF-1
         await drawn();
         await verify();
         await page.locator('code span').last().click({position:{x:1,y:4}});
-        assert.deepEqual(await page.evaluate(()=>window.chosen),['コード位置選択Async','selected',prefix.length+2]);
+        assert.deepEqual(await page.evaluate(()=>window.chosen),['コード位置選択Async','selected','42',prefix.length+2]);
         await page.evaluate(()=>{
             const spans=document.querySelectorAll('code span');
             spans[0].firstChild.data=spans[0].textContent.slice(0,-1)+' ';

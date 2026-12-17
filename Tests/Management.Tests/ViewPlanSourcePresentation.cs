@@ -57,6 +57,38 @@ public sealed class ViewPlanSourcePresentation{
         Assert.Equal("OriginalCall()",result.本文.Substring(range.開始,range.長さ));
     }
 
+    [Theory,InlineData("menu"),InlineData("click")]
+    public async Task DelayedRangeCannotSelectAnotherPlan(string action){
+        using var provider=new ServiceCollection().AddLogging().AddSingleton<IJSRuntime,Scripts>().BuildServiceProvider();
+        await using var renderer=new PendingRender<TestComparison>(provider,provider.GetRequiredService<ILoggerFactory>());
+        await renderer.Dispatcher.InvokeAsync(async()=>{
+            renderer.Pending=new(TaskCreationOptions.RunContinuationsAsynchronously);
+            TestComparison comparison=null!;
+            ExecutionPlanNode? chosen=null;
+            Task Show(string name){
+                var node=new ExecutionPlanNode(name,"SourceOperator",name,[],null,"Query.cs",0,name.Length+2,new()){Layer="Original"};
+                var plan=new global::Seamless.Management.ExecutionPlanDocument(2,"Query","test",new('A',64),new('B',64),[node],JsonSerializer.SerializeToElement(new{}));
+                return renderer.Render(new(){
+                    {"計画",plan},{"確認済みソース",new SourceSnapshot("1",[new("Query.cs",name+"();")],[])},
+                    {"Capture",(Action<TestComparison>)(value=>comparison=value)},
+                    {"ノード選択時",EventCallback.Factory.Create<ExecutionPlanNode?>(this,value=>chosen=value)}
+                });
+            }
+            try{
+                await Show("First");
+                var old=renderer.ChangeHandler();
+                var document=renderer.Attribute("data-plan-document");
+                await Show("Second");
+                if(action=="menu"){await renderer.Change(old,"0");}
+                else{await comparison.コード位置選択Async("original",document,1);}
+                Assert.Null(chosen);
+                if(action=="menu"){await renderer.Change(renderer.ChangeHandler(),"0");}
+                else{await comparison.コード位置選択Async("original",renderer.Attribute("data-plan-document"),1);}
+                Assert.Equal("Second",chosen?.Id);
+            }finally{renderer.Pending.TrySetCanceled();}
+        });
+    }
+
     [Fact]
     public async Task BeforeAndAfterCodeUseTheirOwnRecordedRangesAndLiveSourceLines(){
         const string recordedCall="ActualCall ()";
@@ -99,9 +131,15 @@ public sealed class ViewPlanSourcePresentation{
             Assert.Contains("aria-label=\"最適化前C#をコピー\"",html);
             Assert.Contains("生成原文を見る",html);
             Assert.Contains("aria-label=\"最終コードをコピー\"",html);
-            await comparison!.コード位置選択Async("selected",after.範囲[0].開始);
+            var right=html[html.IndexOf("data-plan-code-side=\"selected\"",StringComparison.Ordinal)..];
+            var document=System.Text.RegularExpressions.Regex.Match(right,"data-plan-document=\"([0-9]+)\"").Groups[1].Value;
+            Assert.NotEmpty(document);
+            await comparison!.コード位置選択Async("selected",document,after.範囲[0].開始);
             html=WebUtility.HtmlDecode(rendered.ToHtmlString());
             Assert.Contains("対応範囲 2件",html);
+            if(Environment.GetEnvironmentVariable("SEAMLESS_MEASURE_STAGE_RENDER")=="1"){
+                ThreadMeasurement.Run("RangeSelection",()=>{for(var i=0;i<100;i++){comparison.Refresh();}});
+            }
             Assert.Contains("data-plan-span-node=\"original\"",html);
             Assert.Contains("data-plan-span-node=\"selected\"",html);
         });

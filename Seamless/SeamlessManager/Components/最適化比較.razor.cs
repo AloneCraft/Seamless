@@ -25,7 +25,9 @@ public partial class 最適化比較{
     private DotNetObjectReference<最適化比較>? 参照;
     private IJSObjectReference? スクリプト実体,対応線;
     private bool 破棄済み;
-    private int 元文書,採用文書,元範囲,採用範囲,移動番号;
+    private int 元文書,採用文書,移動番号;
+    private 計画コード範囲? 元範囲,採用範囲;
+    private (計画コード表示[] 文書,string[] ID,(int 文書,計画コード範囲 範囲)[] 候補) 元候補,採用候補;
     private string? 選択ID;
     private string[] 元ID=[],採用ID=[];
     private bool 選択ありか=>this.選択ID is not null;
@@ -78,24 +80,40 @@ public partial class 最適化比較{
         }
         if(!this.入力切替可能か){this.入力原文か=false;}
         if(this.生成原文 is null){this.生成原文か=false;}
-        if(計画変更||生成変更||this.選択段階!=this.前段階){this.選択ID=null;this.元ID=[];this.採用ID=[];this.元範囲=0;this.採用範囲=0;}
+        if(計画変更||生成変更||this.選択段階!=this.前段階){this.選択ID=null;this.元ID=[];this.採用ID=[];this.元範囲=null;this.採用範囲=null;}
         this.前計画=this.計画;this.前rel計画=this.元rel計画;this.前生成元=this.生成元計画;this.前ソース=this.確認済みソース;this.前計測=this.計測コードか;this.前段階=this.選択段階;
     }
 
     private 計画コード表示[] 文書一覧(bool 元か)=>元か?this.元コード:this.生成原文か?this.採用原文:this.採用コード;
     private int 文書番号(bool 元か)=>元か?this.元文書:this.採用文書;
-    private int 対応番号(bool 元か)=>元か?this.元範囲:this.採用範囲;
-    private 計画コード範囲[] 対応項目(bool 元か){
-        var 一覧=元か?this.元ID:this.採用ID;
-        return this.文書一覧(元か).ElementAtOrDefault(this.文書番号(元か))?.範囲.Where(範囲=>一覧.Contains(範囲.ID,StringComparer.Ordinal)).ToArray()??[];
+    private 計画コード範囲? 対応範囲(bool 元か){
+        var 文書=this.文書番号(元か);
+        var 選択=元か?this.元範囲:this.採用範囲;
+        計画コード範囲? 先頭=null;
+        foreach(var 候補 in this.全対応候補(元か)){
+            if(候補.文書!=文書){continue;}
+            if(選択 is null||ReferenceEquals(候補.範囲,選択)){return 候補.範囲;}
+            先頭??=候補.範囲;
+        }
+        return 先頭;
     }
-    private string? 対応ID(bool 元か)=>this.対応項目(元か).ElementAtOrDefault(this.対応番号(元か))?.ID;
+    private string? 対応ID(bool 元か)=>this.対応範囲(元か)?.ID;
 
     private (int 文書,計画コード範囲 範囲)[] 全対応候補(bool 元か){
         var ID一覧=元か?this.元ID:this.採用ID;
-        if(ID一覧.Length==0){return [];}
-        return this.文書一覧(元か).SelectMany((文書,番号)=>文書.範囲
-            .Where(範囲=>ID一覧.Contains(範囲.ID,StringComparer.Ordinal)).Select(範囲=>(番号,範囲))).ToArray();
+        var 文書=this.文書一覧(元か);
+        ref var 前回=ref (元か?ref this.元候補:ref this.採用候補);
+        if(ReferenceEquals(前回.文書,文書)&&ReferenceEquals(前回.ID,ID一覧)){return 前回.候補;}
+        List<(int,計画コード範囲)>? 候補=null;
+        if(ID一覧.Length>0){
+            for(var i=0;i<文書.Length;i++){
+                foreach(var 範囲 in 文書[i].範囲){
+                    if(Array.IndexOf(ID一覧,範囲.ID)>=0){(候補??=[]).Add((i,範囲));}
+                }
+            }
+        }
+        前回=(文書,ID一覧,候補?.ToArray()??[]);
+        return 前回.候補;
     }
     private string 範囲名(計画コード表示 文書,計画コード範囲 範囲){
         var 行=文書.表示行番号.ElementAt(文書.本文.AsSpan(0,範囲.開始).Count('\n'));
@@ -107,8 +125,8 @@ public partial class 最適化比較{
     private 計画コード表示? 生成原文=>!this.計測コードか&&this.REL生成原文 is not null?this.REL生成原文:this.採用原文.ElementAtOrDefault(this.採用文書);
     private bool 原文表示中(bool 元か)=>元か?this.入力原文か:this.生成原文か;
     private void 原文を切り替える(bool 元か){
-        if(元か){this.入力原文か=!this.入力原文か;this.元範囲=0;}
-        else{this.生成原文か=!this.生成原文か;this.採用範囲=0;}
+        if(元か){this.入力原文か=!this.入力原文か;this.元範囲=null;}
+        else{this.生成原文か=!this.生成原文か;this.採用範囲=null;}
     }
     private 計画コード表示? 表示本文(bool 元か){
         if(元か){return this.入力原文か?this.入力原文:this.元コード.ElementAtOrDefault(this.元文書);}
@@ -132,13 +150,12 @@ public partial class 最適化比較{
             return null;
         }
     }
-    private async Task 対応変更Async(bool 元か,ChangeEventArgs 引数){
-        var 候補=this.全対応候補(元か);
+    private async Task 対応変更Async(bool 元か,(int 文書,計画コード範囲 範囲)[] 候補,ChangeEventArgs 引数){
+        if(this.破棄済み||!ReferenceEquals(候補,this.全対応候補(元か))){return;}
         if(!int.TryParse(引数.Value?.ToString(),out var 番号)||番号<0||番号>=候補.Length){return;}
         var 選択=候補[番号];
         if(元か){this.入力原文か=false;this.元文書=選択.文書;}else{this.採用文書=選択.文書;}
-        var 範囲番号=Array.IndexOf(this.対応項目(元か),選択.範囲);
-        if(元か){this.元範囲=範囲番号;}else{this.採用範囲=範囲番号;}
+        if(元か){this.元範囲=選択.範囲;}else{this.採用範囲=選択.範囲;}
         await this.対応へ移動Async(元か);
     }
     private async Task 対応へ移動Async(bool 元か){
@@ -154,28 +171,27 @@ public partial class 最適化比較{
         }
         return default;
     }
-    private Task 範囲選択時Async(bool 元か,ChangeEventArgs 引数){
-        var 候補=this.表示本文(元か)?.範囲;
-        if(候補 is not null&&int.TryParse(引数.Value?.ToString(),out var 番号)&&番号>=0&&番号<候補.Length){return this.範囲を選ぶAsync(元か,候補[番号]);}
+    private Task 範囲選択時Async(bool 元か,計画コード表示 文書,ChangeEventArgs 引数){
+        if(this.破棄済み||!ReferenceEquals(文書,this.表示本文(元か))){return Task.CompletedTask;}
+        var 候補=文書.範囲;
+        if(int.TryParse(引数.Value?.ToString(),out var 番号)&&番号>=0&&番号<候補.Length){return this.範囲を選ぶAsync(元か,候補[番号]);}
         return Task.CompletedTask;
     }
-    [JSInvokable]public async Task コード位置選択Async(string 段階,int 位置){
+    [JSInvokable]public async Task コード位置選択Async(string 段階,string 表示ID,int 位置){
         if(this.破棄済み||段階 is not ("original" or "selected")){return;}
         var 元か=段階=="original";
         var 文書=this.表示本文(元か);
-        var 範囲=文書?.範囲.Where(値=>値.開始<=位置&&位置<値.開始+値.長さ).MinBy(値=>値.長さ);
+        if(文書 is null||文書.表示ID!=表示ID){return;}
+        var 範囲=文書.範囲.Where(値=>値.開始<=位置&&位置<値.開始+値.長さ).MinBy(値=>値.長さ);
         if(範囲 is not null){await this.範囲を選ぶAsync(元か,範囲);this.StateHasChanged();}
     }
     private async Task 範囲を選ぶAsync(bool 元か,計画コード範囲 範囲){
         await this.ノードを選ぶ時Async((this.三段階か?this.三段階の計画:this.計画).Nodes.FirstOrDefault(値=>値.Id==範囲.ID));
-        var 番号=Array.IndexOf(this.対応項目(元か),範囲);
-        if(番号>=0){
-            if(元か){this.元範囲=番号;}else{this.採用範囲=番号;}
-        }
+        if(元か){this.元範囲=範囲;}else{this.採用範囲=範囲;}
         await this.対応へ移動Async(元か);
     }
     private async Task ノードを選ぶ時Async(ExecutionPlanNode? ノード){
-        this.選択ID=ノード?.Id;this.元範囲=0;this.採用範囲=0;this.移動番号++;
+        this.選択ID=ノード?.Id;this.元範囲=null;this.採用範囲=null;this.移動番号++;
         this.元ID=[];this.採用ID=[];
         if(ノード is not null){
             var 計画=this.三段階か?this.三段階の計画:this.計画;
