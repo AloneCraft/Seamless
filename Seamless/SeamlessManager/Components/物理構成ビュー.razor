@@ -135,14 +135,14 @@
         <button type="button" class="控えめボタン" disabled="@観測中" @onclick="観測Async">比較用の観測を追加</button>
         <label>比較する観測時間 <select @bind="比較番号">
             <option value="-1">未選択</option>
-            @for(var index=0;index<履歴.Count;index++){
-                <option value="@(index.ToString())">@(時刻(履歴[index]))</option>
+            @foreach(var 項目 in 履歴){
+                <option value="@項目.ID">@項目.期間</option>
             }
         </select></label>
         <p>OS のカウンターを差分で取得した観測窓です。ディスク転送量には同じ機器を使う処理が含まれます。</p>
         <div style="overflow:auto">
             <table>
-                <thead><tr><th>資源・指標</th><th>自動計測</th><th>最新 @時刻(現在)</th><th>比較 @(比較 is {} 過去?時刻(過去):"未選択")</th></tr></thead>
+                <thead><tr><th>資源・指標</th><th>自動計測</th><th>最新 @観測期間</th><th>比較 @(比較 is null?"未選択":履歴[比較番号-先頭番号].期間)</th></tr></thead>
                 <tbody>
                     @foreach(var lane in 現在.Lanes.Concat(比較?.Lanes??[]).Where(item=>item.Kind is "Storage" or "NUMA" or "Memory").DistinctBy(item=>item.Id)){
                         <tr @key="lane.Id"><th scope="row">@lane.Label</th><td>未計測</td><td>@値(現在,lane)</td><td>@値(比較,lane)</td></tr>
@@ -227,7 +227,7 @@
                     <dt>観測した空き容量</dt><dd>@容量(候補.AvailableBytes)</dd>
                     <dt>現在地のディスク運用実測</dt><dd>@ディスク観測(現在,store.Volume)</dd>
                     <dt>候補地のディスク運用実測</dt><dd>@ディスク観測(現在,候補.Root)</dd>
-                    <dt>観測条件</dt><dd>@時刻(現在) · ディスク全体の読み書き</dd>
+                    <dt>観測条件</dt><dd>@観測期間 · ディスク全体の読み書き</dd>
                     <dt>移動費の見込み</dt><dd>未評価</dd>
                 </dl>
                 @if(現在.StorePlacementComparisonSupported&&store.Dedicated&&store.Role.StartsWith("Table:",StringComparison.Ordinal)){
@@ -265,9 +265,18 @@
     [Parameter]public EventCallback<(string DB,string 表)> 表選択{get;set;}
     private readonly CancellationTokenSource 終了=new();
     private (Guid ID,TaskCompletionSource 完了)? 移動完了待ち;
-    private readonly List<PhysicalHostReading> 履歴=[];
+    private readonly List<(string ID,string 期間,PhysicalHostReading 観測)> 履歴=[];
+    private string 観測期間="";
+    private int 先頭番号;
+    private bool 観測中に比較変更;
     private PhysicalHostReading? 最新;
-    private int 比較番号=-1;
+    private int 比較番号{
+        get;
+        set{
+            if(this.観測中){this.観測中に比較変更=true;}
+            field=(uint)(value-this.先頭番号)<(uint)this.履歴.Count?value:-1;
+        }
+    }=-1;
     private int ストア番号=-1;
     private string[] ストアID=[];
     private string 選択ストア=>this.ストア番号<0?"":this.ストアID[this.ストア番号];
@@ -292,7 +301,7 @@
     [CascadingParameter]private 管理作業時計? 共通時計{get;set;}
     private bool 移動受付中か;
     private PhysicalStoreMoveStatus[] 移動一覧=[];
-    private PhysicalHostReading? 比較=>比較番号>=0&&比較番号<履歴.Count?履歴[比較番号]:null;
+    private PhysicalHostReading? 比較=>比較番号<0?null:履歴[比較番号-先頭番号].観測;
 
     private void ストア変更(){
         this.候補ルート=null;
@@ -388,18 +397,23 @@
         lane.Topology?.GetValueOrDefault("Processors")?.Split(';',StringSplitOptions.RemoveEmptyEntries)??[];
 
     private async Task 観測Async(){
+        if(this.観測中){return;}
         var 終了=this.終了.Token;
         this.観測中=true;
+        this.観測中に比較変更=false;
         this.エラー=null;
         try{
             var 開始時の移動=this.移動一覧;
             var 新規=await this.管理.ReadPhysicalHostAsync(終了);
             if(終了.IsCancellationRequested){return;}
             if(this.最新 is {} 前回){
-                this.履歴.Add(前回);
-                if(this.履歴.Count>30){this.履歴.RemoveAt(0);}
-                this.比較番号=this.履歴.Count-1;
+                // 上限で先頭を外しても、遅れて届いた選択が別の観測を指さないようにする。
+                var 番号=this.先頭番号+this.履歴.Count;
+                if(this.履歴.Count==30){this.履歴.RemoveAt(0);this.先頭番号++;}
+                this.履歴.Add((番号.ToString(),this.観測期間,前回));
+                this.比較番号=this.観測中に比較変更?this.比較番号:番号;
             }
+            this.観測期間=時刻(新規);
             // 観測中に届いた移動結果は観測値より新しい。通常の再観測では新しい実測を優先する。
             this.ストアID=Array.ConvertAll(新規.Stores,static 場所=>$"{場所.DatabaseId.Length}:{場所.DatabaseId}{場所.Role}");
             this.配置を反映(新規,開始時の移動);

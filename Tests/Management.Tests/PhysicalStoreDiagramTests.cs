@@ -322,6 +322,54 @@ public sealed class PhysicalStoreDiagramTests{
         Assert.Contains("未計測",html);
     }
 
+    [Theory,InlineData("retained"),InlineData("expired"),InlineData("during"),InlineData("clear"),InlineData("double")]
+    public async Task ObservationHistoryKeepsTheChosenWindow(string scenario){
+        var operations=DispatchProxy.Create<IManagementOperations,ManagerReadState.ReadOperations>();
+        var index=0;
+        PhysicalHostReading Next(){
+            var time=DateTimeOffset.UnixEpoch.AddMinutes(index++);
+            return new(time,time,[],[],[],[],[]);
+        }
+        TaskCompletionSource<PhysicalHostReading>? waiting=null;
+        var reads=0;
+        ((ManagerReadState.ReadOperations)(object)operations).InvokeRead=(name,_)=>{
+            Assert.Equal(nameof(IManagementOperations.ReadPhysicalHostAsync),name);
+            reads++;
+            return waiting?.Task??Task.FromResult(Next());
+        };
+        using var view=new 物理構成ビュー();
+        const BindingFlags flags=BindingFlags.NonPublic|BindingFlags.Instance;
+        var type=view.GetType();
+        type.GetProperty("管理",flags)!.SetValue(view,operations);
+        Task Refresh()=>(Task)type.GetMethod("観測Async",flags)!.Invoke(view,null)!;
+        var id=type.GetProperty("比較番号",flags)!;
+        PhysicalHostReading? Selected()=>(PhysicalHostReading?)type.GetProperty("比較",flags)!.GetValue(view);
+        await Refresh();
+        await Refresh();
+        var expired=id.GetValue(view);
+        await Refresh();
+        var retained=id.GetValue(view);
+        var chosen=Selected();
+        Assert.Equal(DateTimeOffset.UnixEpoch.AddMinutes(1),chosen!.Started);
+        for(var i=3;i<31;i++){await Refresh();}
+        waiting=new(TaskCreationOptions.RunContinuationsAsynchronously);
+        var pending=Refresh();
+        var duplicate=scenario=="double"?Refresh():Task.CompletedTask;
+        if(scenario=="during"){id.SetValue(view,retained);}
+        if(scenario=="clear"){id.SetValue(view,-1);}
+        waiting.SetResult(Next());
+        await Task.WhenAll(pending,duplicate);
+        if(scenario=="double"){
+            Assert.Equal(32,reads);
+            Assert.Equal(DateTimeOffset.UnixEpoch.AddMinutes(30),Selected()!.Started);
+            return;
+        }
+        if(scenario=="retained"){id.SetValue(view,retained);}
+        if(scenario=="expired"){id.SetValue(view,expired);}
+        if(scenario is "expired" or "clear"){Assert.Null(Selected());}
+        else{Assert.Same(chosen,Selected());}
+    }
+
     [Fact]
     public async Task ObservationInFlightCannotUndoCompletedMove(){
         var store=new PhysicalStoreLocation("db","Sales","Table:dbo.Orders","/a/orders","A"){PublishedVersion=7,Dedicated=true};
