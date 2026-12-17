@@ -752,6 +752,35 @@ let browser,page,second;
             });
             return region;
         };
+        if(process.argv[4]==='registered-restore'){
+            await open('Function',/選択と射影|在庫切れ商品のクエリ/);
+            const selected=page.locator('[data-対象-id^="query:registered:"][data-選択中="true"]:visible');
+            const id=(await selected.getAttribute('data-対象-id')).slice('query:'.length);
+            const active=page.locator('.対象文書:visible');
+            const name=await active.getAttribute('data-文書対象');
+            await page.waitForFunction(id=>Object.keys(localStorage).some(key=>{
+                if(!key.startsWith('Seamless.Manager.Sidebar.v1.'))return false;
+                const state=JSON.parse(localStorage.getItem(key));
+                const doc=state.documents?.[state.selectedDocument];
+                return doc?.kind==='RegisteredFunction'&&doc.objectId===id&&doc.view==='データ';
+            }),id);
+            await page.reload();
+            await page.locator('[data-interactive-ready="true"] [data-browser-state="true"]').waitFor({state:'attached'});
+            assert.equal(await active.getAttribute('data-文書対象'),name);
+            // 保存するのは DB の開閉状態。分類を展開するだけで復元済みの選択を確認する。
+            const group=page.locator('[data-対象-id="group:Function:"]:visible .枝の開閉').first();
+            if(await group.getAttribute('aria-expanded')==='false')await group.click();
+            assert.equal(await selected.getAttribute('data-対象-id'),'query:'+id);
+            const region=page.locator('section.問い合わせ結果[data-query-run-scope]:visible');
+            await region.locator('[data-query-run]:enabled').waitFor();
+            await region.focus();
+            await region.press('Control+Enter');
+            const cells=region.locator('.セル入力:visible');
+            await cells.first().waitFor();
+            assert.deepEqual(await cells.evaluateAll(items=>items.map(el=>el.value)),['2','みかん','0']);
+            console.log('CHECK registered function restored and executed',id);
+            return;
+        }
         if(process.argv[4]==='heat'||historyOnly){
             const {measureResourceHeat,restoreResourceHeat}=await import('./ManagerResourceHeatDom.mjs');
             await open('RelationQuery',/^在庫切れ商品$/);

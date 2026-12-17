@@ -99,8 +99,8 @@ public partial class 管理ワークスペース{
         if(!this.公開DB一覧.TryGetValue(DB.Id,out var 公開)||公開.DB!=DB){this.文書復元案内.Add("保存された文書の対象が見つからないため、復元しませんでした。");return null;}
         FunctionSummary? 関数=null;CatalogObject? 対象=null;string? スキーマ=null;
         if(参照.Kind=="RegisteredFunction"){
-            関数=this.登録関数一覧.GetValueOrDefault(DB.Id,[]).SingleOrDefault(関数=>関数.Target.DefinitionId==参照.DefinitionId&&"registered:"+関数.Target.DefinitionId==参照.ObjectId&&関数.Version==参照.Version&&関数.ArtifactHash==参照.ArtifactHash);
-            if(関数 is null){this.文書復元案内.Add("定義版・成果物または下書きが変わった文書は復元しませんでした。");return null;}
+            関数=this.復元する登録関数(参照);
+            if(関数 is null){return null;}
         }else if(参照.DefinitionId!=DB.DefinitionId||参照.Version!=DB.Version||参照.ArtifactHash!=DB.ArtifactHash){this.文書復元案内.Add("定義版・成果物または下書きが変わった文書は復元しませんでした。");return null;}
         if(参照.Kind=="Schema"){
             if(!公開.スキーマ.Contains(参照.Schema,StringComparer.Ordinal)){this.文書復元案内.Add("保存された文書の対象が見つからないため、復元しませんでした。");return null;}スキーマ=参照.Schema;

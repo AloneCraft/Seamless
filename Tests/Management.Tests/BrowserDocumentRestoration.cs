@@ -77,11 +77,52 @@ public sealed class BrowserDocumentRestoration{
         if(revoke){Assert.DoesNotContain("db:b",Get<Dictionary<string,Document>>(workspace,"文書一覧"));}
         else{Assert.Equal("db:a",Get<string>(workspace,"選択DBID"));}
     });
-    [Fact]public Task RegisteredFunctionsUseTheirOwnDefinitionVersionAndArtifactWithinTheParentDatabase()=>WithWorkspace(async workspace=>{
+    [Theory,InlineData("cached"),InlineData("normal"),InlineData("selection"),InlineData("permission"),InlineData("user")]
+    [InlineData("replaced"),InlineData("changedDuringDraft"),InlineData("tab"),InlineData("sameTab"),InlineData("wrongVersion")]
+    [InlineData("wrongArtifact"),InlineData("wrongDefinition"),InlineData("tabClosed")]
+    public Task RegisteredFunctionRestorationChecksEachReadAndKeepsTheCurrentSelection(string change)=>WithWorkspace(async workspace=>{
         Cache(workspace,"a");var definition=new Definition("registered-query","a",DefinitionKind.Query,"Functions","Run",new("fixture",[new("Function.cs","public static class Functions { public static int Run()=>3; }")],[]));var hash=new string('C',64);
         var function=new FunctionSummary(new(FunctionOrigin.RegisteredEntry,"db:a",definition.Id,definition.Id),"Registered","",3,hash,false);Get<Dictionary<string,FunctionSummary[]>>(workspace,"登録関数一覧")["db:a"]=[function];
-        Get<Dictionary<string,Document>>(workspace,"関数定義文書")[definition.Id]=new(DB("a"),new(definition,3,"owner",DateTimeOffset.UtcNow,hash),null);
-        var reference=new ブラウザー保存文書("db:a",1,Hash,definition.Id,3,hash,definition.Hash(),"RegisteredFunction","registered:"+definition.Id,"","構造");Prepare(workspace,[reference],0);Assert.True(await Restore(workspace));Assert.Empty(Get<HashSet<string>>(workspace,"文書復元案内"));
+        var documents=Get<Dictionary<string,Document>>(workspace,"関数定義文書");
+        var version=new DefinitionVersion(definition,3,"owner",DateTimeOffset.UtcNow,hash);
+        var operations=(RestoreOperations)Get<IManagementOperations>(workspace,"管理操作");
+        var tabs=Get<文書タブ順序>(workspace,"タブ順序");
+        tabs.追加("db:a");
+        if(change=="cached"){documents[definition.Id]=new(DB("a"),version,null);}
+        else{operations.Delayed=new(TaskCreationOptions.RunContinuationsAsynchronously);}
+        if(change=="changedDuringDraft"){operations.DraftRead=new(TaskCreationOptions.RunContinuationsAsynchronously);operations.Delayed!.SetResult(version);}
+        var reference=new ブラウザー保存文書("db:a",1,Hash,definition.Id,3,hash,definition.Hash(),"RegisteredFunction","registered:"+definition.Id,"","構造");
+        Prepare(workspace,[reference],0);
+        var restore=Restore(workspace);
+        if(change!="cached"){
+            Assert.False(restore.IsCompleted);
+            switch(change){
+                case "selection":Invoke(workspace,"文書を選ぶ","db:a");break;
+                case "permission":SetUser(workspace,new("owner",[new("*",ManagementPermission.View)],false));break;
+                case "user":SetUser(workspace,new("other",[new("*",ManagementPermission.All)],false));break;
+                case "tab":tabs.追加("db:b");break;
+                case "tabClosed":tabs.削除("db:a");break;
+                case "sameTab":Assert.False(tabs.追加("db:a"));break;
+                case "replaced":case "changedDuringDraft":Get<Dictionary<string,FunctionSummary[]>>(workspace,"登録関数一覧")["db:a"]=[function with{Version=4}];break;
+            }
+            if(change=="changedDuringDraft"){operations.DraftRead!.SetResult(null);}
+            else{operations.Delayed!.SetResult(change switch{
+                "wrongVersion"=>version with{Version=4},
+                "wrongArtifact"=>version with{ArtifactHash=new string('D',64)},
+                "wrongDefinition"=>version with{Definition=definition with{Id="other"}},
+                _=>version
+            });}
+        }
+        Assert.True(await restore);
+        if(change is not ("cached" or "normal" or "sameTab")){
+            Assert.Equal(change=="changedDuringDraft"?1:0,operations.DraftReads);
+            Assert.Empty(documents);
+            Assert.NotEmpty(Get<HashSet<string>>(workspace,"文書復元案内"));
+            if(change=="tabClosed"){Assert.Empty(tabs.順序);}
+            else{Assert.Equal(change=="tab"?new[]{"db:a","db:b"}:new[]{"db:a"},tabs.順序);}
+            return;
+        }
+        Assert.Empty(Get<HashSet<string>>(workspace,"文書復元案内"));
         var selected=Get<Dictionary<string,対象文書状態>>(workspace,"対象文書一覧")[Get<string>(workspace,"選択作業文書ID")];Assert.True(selected.登録関数か);Assert.Equal(definition.Id,selected.定義ID);
         var saved=((ブラウザー保存文書[] 文書,int? 選択))Invoke(workspace,"保存文書を取得")!;Assert.Equal(reference,Assert.Single(saved.文書));
     });
@@ -284,13 +325,16 @@ public sealed class BrowserDocumentRestoration{
     private static void Set(object workspace,string name,object value)=>Field(name).SetValue(workspace,value);
     private static object? Invoke(object workspace,string name,params object?[] args)=>typeof(管理ワークスペース).GetMethod(name,BindingFlags.Instance|BindingFlags.NonPublic)!.Invoke(workspace,args);
     public class RestoreOperations:DispatchProxy{
+        public int DraftReads;
+        public TaskCompletionSource<Draft?>? DraftRead;
+        private Task<Draft?> ReadDraft(){this.DraftReads++;return this.DraftRead?.Task??Task.FromResult<Draft?>(null);}
         public TaskCompletionSource<DefinitionVersion>? Delayed{get;set;}
         public TaskCompletionSource<CatalogPage<CatalogSchema>>? DelayedSchemas{get;set;}
         protected override object? Invoke(MethodInfo? method,object?[]? args)=>method!.Name switch{
             nameof(IManagementOperations.InfoAsync)=>Task.FromResult(new ServerInfo(Guid.NewGuid(),"fixture","fixture",[])),
             nameof(IManagementOperations.DatabasesAsync)=>Task.FromResult(new CatalogPage<CatalogDatabase>([],0,false,"v")),
             nameof(IManagementOperations.GetDefinitionAsync)=>this.Delayed!.Task,
-            nameof(IManagementOperations.FindDraftAsync)=>Task.FromResult<Draft?>(null),
+            nameof(IManagementOperations.FindDraftAsync)=>this.ReadDraft(),
             nameof(IManagementOperations.SchemasAsync)=>this.DelayedSchemas!.Task,
             nameof(IManagementOperations.ObjectsAsync)=>Task.FromResult(new CatalogPage<CatalogObject>(Designer.Objects(Definition("a")),0,false,"v")),
             nameof(IManagementOperations.QueriesAsync)=>Task.FromResult(new CatalogPage<DefinitionSummary>([],0,false,"v")),

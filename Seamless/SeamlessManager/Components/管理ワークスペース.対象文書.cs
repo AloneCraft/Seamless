@@ -80,7 +80,8 @@ public partial class 管理ワークスペース{
         if(項目.Kind is "Table" or "View" or "ScalarFunction" or "TableFunction" or "Property"&&表示=="構造"){this.左の構造を開く(ID,項目);}
         else if(初回){対象.表示=表示;}
     }
-    private FunctionSummary 登録関数を照合(string DBID,string 項目ID){
+    private FunctionSummary 登録関数を照合(string DBID,string 項目ID)=>this.登録関数を探す(DBID,項目ID)??throw 登録関数の変更エラー();
+    private FunctionSummary? 登録関数を探す(string DBID,string 項目ID){
         const string 接頭辞="registered:";
         FunctionSummary? 一致=null;
         if(項目ID.StartsWith(接頭辞,StringComparison.Ordinal)&&this.登録関数一覧.TryGetValue(DBID,out var 一覧)){
@@ -91,7 +92,7 @@ public partial class 管理ワークスペース{
                 一致=候補;
             }
         }
-        return 一致??throw 登録関数の変更エラー();
+        return 一致;
     }
     private static ManagementException 登録関数の変更エラー()=>new("CatalogChanged",表示文言.取得("登録関数が変更されました。選び直してください。"));
     private async Task 登録関数を開くAsync(string DBID,CatalogObject 項目,string? 表示=null,対象文書状態? 元=null){
