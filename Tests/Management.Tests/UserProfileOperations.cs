@@ -69,6 +69,23 @@ public sealed class UserProfileOperations{
         var names=new HashSet<string>(StringComparer.Ordinal);long cursor=0;var counts=new List<int>();
         while(true){var page=await operations.UserProfilesAsync(cursor);counts.Add(page.Items.Length);foreach(var item in page.Items){Assert.True(names.Add(item.User.Name));Assert.Equal(64,item.Stamp.Length);}if(!page.HasMore){break;}cursor=page.NextCursor;}
         Assert.Equal(new[]{100,100,6},counts);Assert.Equal(206,names.Count);
+        if(Environment.GetEnvironmentVariable("SEAMLESS_MEASURE_USER_RENDER")=="1"){
+            var grants=Enumerable.Range(1,24).Select(index=>new DatabaseGrant("DB"+index,ManagementPermission.View)).ToArray();
+            store.Write(()=>store.Put("user",ManagementStore.Normalize("user001"),account with{Name="user001",Grants=grants}));
+            using var provider=PublishedMetadataDocuments.RenderServices(operations);
+            await using var renderer=new HtmlRenderer(provider,provider.GetRequiredService<ILoggerFactory>());
+            await renderer.Dispatcher.InvokeAsync(async()=>{
+                TestView? view=null;
+                var rendered=await renderer.RenderComponentAsync<TestView>(ParameterView.FromDictionary(new Dictionary<string,object?>{
+                    {"表示中か",true},{"Capture",(Action<TestView>)(component=>view=component)}
+                }));
+                var profile=Assert.Single((await operations.UserProfilesAsync()).Items,item=>item.User.Name=="user001");
+                await Invoke(view!,"編集開始時Async",profile);
+                view!.Refresh();
+                Assert.Contains("DB24",Html(rendered.ToHtmlString()));
+                ThreadMeasurement.Run("UserProfiles",()=>{for(int i=0;i<20;i++){view.Refresh();}});
+            });
+        }
     }
     [Fact]public async Task EditorCreatesUsersPreservesConflictsAndTracksUnstoredInput(){
         using var store=ManagementStore.Initialize(Root("user-ui"),"admin","TestPassword-123");
@@ -87,6 +104,15 @@ public sealed class UserProfileOperations{
             parameters["表示中か"]=true;await view.SetParametersAsync(ParameterView.FromDictionary(parameters));Assert.True(dirty);
             await Invoke(view,"編集取消時Async");await view.一覧取得Async(false);Assert.False(dirty);
             Assert.Equal(ManagementPermission.View,Assert.Single(((UserProfile)Get(view,"原本")!).User.Grants).Permissions);
+            var grants=Assert.IsAssignableFrom<System.Collections.IList>(Get(view,"権限一覧"));
+            await Invoke(view,"権限変更時Async",grants[0]!,ManagementPermission.ReadRows,true);
+            Assert.True(dirty);
+            await Invoke(view,"権限変更時Async",grants[0]!,ManagementPermission.ReadRows,false);
+            Assert.False(dirty);
+            await Invoke(view,"権限追加時Async");
+            Assert.True(dirty);
+            await Invoke(view,"権限削除時Async",grants[1]!);
+            Assert.False(dirty);
             await Invoke(view,"新規開始時Async");Set(view,"名前","created-in-ui");Set(view,"パスワード","InitialPassword-123");await Invoke(view,"編集変更時Async");await view.保存Async();
             Assert.False(dirty);Assert.Equal("",Get(view,"パスワード"));Assert.Contains("利用者を保存しました",Html(rendered.ToHtmlString()));
             Assert.Contains((await operations.UserProfilesAsync()).Items,item=>item.User.Name=="created-in-ui");
@@ -133,6 +159,7 @@ public sealed class UserProfileOperations{
         });
     }
     public sealed class TestView:UsersView{
+        internal void Refresh()=>StateHasChanged();
         [Parameter]public Action<TestView> Capture{get;set;}=null!;
         protected override void OnInitialized()=>this.Capture(this);
     }

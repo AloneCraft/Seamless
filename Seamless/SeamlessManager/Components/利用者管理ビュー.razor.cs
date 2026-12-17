@@ -20,7 +20,14 @@ public partial class 利用者管理ビュー{
             if(!this.編集中か){return false;}
             if(this.パスワード.Length>0){return true;}
             if(this.原本 is null){return this.名前.Length>0||this.権限一覧.Count>0||this.無効か;}
-            return this.無効か!=this.原本.User.Disabled||!this.権限を取得().SequenceEqual(this.原本.User.Grants);
+            var 元の設定=this.原本.User;
+            var 権限=元の設定.Grants;
+            if(this.無効か!=元の設定.Disabled||this.権限一覧.Count!=権限.Length){return true;}
+            for(var i=0;i<権限.Length;i++){
+                var 行=this.権限一覧[i];
+                if(行.DB!=権限[i].Database||行.許可!=権限[i].Permissions){return true;}
+            }
+            return false;
         }
     }
     protected override async Task OnParametersSetAsync(){if(this.表示中か&&!this.読込済みか){await this.一覧取得Async(false);}}
