@@ -12,30 +12,37 @@
             <button type="button" class="文字ボタン" @onclick="再読込Async"><操作アイコン 種類="再読込"/>@表示文言.取得("再読込")</button>
         }
         @if(下書き is not null){<span class="小案内">@(未保管か?"下書き（未保管）":"下書き")</span>}
-        @if(this.最適化計画 is null){
+        @if(this.最適化計画 is null&&!this.統合モードか){
             <button class="主要ボタン" data-ui-sound="pending" data-query-run title="Ctrl+Enter" aria-keyshortcuts="Control+Enter" disabled="@実行禁止か" @onclick="()=>実行時Async(false)"><操作アイコン 種類="@(ビューか?"再読込":"実行")"/>@表示文言.取得(ビューか?"再読込":"実行")</button>
         }
         @if(this.段階実行可能か){
-            @if(this.最適化計画 is null){
-                <label>@表示文言.取得("実行・表示する段階")
-                    <select @bind="選択段階" disabled="@実行禁止か">
-                        @foreach(var 段階 in 全段階){<option value="@段階">@段階計測設定.段階名(段階)</option>}
-                    </select>
-                </label>
-            }
-            <label class="設定チェック"><input type="checkbox" @bind="段階計測.計測ありか" disabled="@実行中か"/>@表示文言.取得("計測あり")</label>
-            @if(this.段階計測.計測ありか){
-                <label class="設定チェック"><input type="checkbox" @bind="段階計測.記録するか" disabled="@実行中か"/>@表示文言.取得("行の流れを記録")</label>
-            }
-            @if(this.段階計測.記録するか){
-                <label class="設定チェック"><input type="checkbox" @bind="段階計測.出力を採取するか" disabled="@実行中か"/>@表示文言.取得("結果出力の値をサンプル表示")</label>
-                @if(this.段階計測.採取先 is {} 採取先){
-                    <span role="status">@採取先</span>
-                    <button type="button" class="控えめボタン" @onclick="this.段階計測.ポートを解除">@表示文言.取得("採取指定を解除")</button>
+            @if(this.統合モードか){
+                <button type="button" class="主要ボタン" data-ui-sound="pending" data-query-run title="Ctrl+Enter" aria-keyshortcuts="Control+Enter" disabled="@実行禁止か" @onclick="this.統合実行時Async"><操作アイコン 種類="実行"/>@表示文言.取得("実行")</button>
+                <button type="button" class="控えめボタン" disabled="@実行禁止か" @onclick="()=>実行時Async(false,段階:全段階)">@表示文言.取得("全段階を比較実行")</button>
+            }else{
+                @if(this.最適化計画 is null){
+                    <label>@表示文言.取得("実行・表示する段階")
+                        <select @bind="選択段階" disabled="@実行禁止か">
+                            @foreach(var 段階 in 全段階){<option value="@段階">@段階計測設定.段階名(段階)</option>}
+                        </select>
+                    </label>
                 }
+                <label class="設定チェック"><input type="checkbox" @bind="段階計測.計測ありか" disabled="@実行中か"/>@表示文言.取得("計測あり")</label>
+                @if(this.段階計測.計測ありか){
+                    <label class="設定チェック"><input type="checkbox" @bind="段階計測.記録するか" disabled="@実行中か"/>@表示文言.取得("行の流れを記録")</label>
+                }
+                @if(this.段階計測.記録するか){
+                    <label class="設定チェック"><input type="checkbox" @bind="段階計測.出力を採取するか" disabled="@実行中か"/>@表示文言.取得("結果出力の値をサンプル表示")</label>
+                    @if(this.段階計測.採取先 is {} 採取先){
+                        <span role="status">@採取先</span>
+                        <button type="button" class="控えめボタン" @onclick="this.段階計測.ポートを解除">@表示文言.取得("採取指定を解除")</button>
+                    }
+                }
+                <button type="button" class="控えめボタン" disabled="@実行禁止か" @onclick="()=>実行時Async(false,段階:[現在段階])">@表示文言.取得("この段階を実行")</button>
+                <button type="button" class="控えめボタン" disabled="@実行禁止か" @onclick="()=>実行時Async(false,段階:全段階)">@表示文言.取得("全段階を比較実行")</button>
             }
-            <button type="button" class="控えめボタン" disabled="@実行禁止か" @onclick="()=>実行時Async(false,段階:[選択段階])">@表示文言.取得("この段階を実行")</button>
-            <button type="button" class="控えめボタン" disabled="@実行禁止か" @onclick="()=>実行時Async(false,段階:全段階)">@表示文言.取得("全段階を比較実行")</button>
+        }else if(this.統合モードか){
+            <button class="主要ボタン" data-ui-sound="pending" data-query-run title="Ctrl+Enter" aria-keyshortcuts="Control+Enter" disabled="@実行禁止か" @onclick="()=>実行時Async(false)"><操作アイコン 種類="実行"/>@表示文言.取得("実行")</button>
         }
         @if(計測設定可能か){
             <details class="データ計測設定" open="@計測設定表示か">
@@ -60,17 +67,27 @@
         @if(実行中か){<button class="控えめボタン" data-ui-sound="cancel" @onclick="利用者取消時"><操作アイコン 種類="取消"/>@表示文言.取得("実行を取り消す")</button>}
     </div>
     @if(結果 is{} 値){
-        @if(!値.IsSequence){<output aria-label="@表示文言.取得("戻り値")">@単一値表示(値.Value)</output>}
-        else{<問い合わせ結果表 結果="値"/>}
+        @if(this.統合モードか){
+            <details class="結果データ折りたたみ" open="@this.結果を開いているか">
+                <summary @onclick:preventDefault="true" @onclick="()=>this.結果を開いているか=!this.結果を開いているか">@表示文言.取得("結果データ")@if(値.IsSequence){<text> (@値.Rows.Length)</text>}</summary>
+                <div class="結果データ本体">
+                    @if(!値.IsSequence){<output aria-label="@表示文言.取得("戻り値")">@単一値表示(値.Value)</output>}
+                    else{<問い合わせ結果表 結果="値"/>}
+                </div>
+            </details>
+        }else{
+            @if(!値.IsSequence){<output aria-label="@表示文言.取得("戻り値")">@単一値表示(値.Value)</output>}
+            else{<問い合わせ結果表 結果="値"/>}
+        }
     }
     @if(this.比較 is {} 比較結果){
         <段階実行結果 比較="比較結果" 段階図を開く時="段階図へ移動"/>
     }
-    @if(this.最適化計画 is null&&this.比較 is {Trace:{} 段階記録} 図付き){
+    @if(!this.統合モードか&&this.最適化計画 is null&&this.比較 is {Trace:{} 段階記録} 図付き){
         <最適化段階図 @key="(nameof(最適化段階図),図付き.ComparisonId)" @ref="this.段階図" 追跡="段階記録" 選択欄を隠すか="true"
-            選択段階="this.選択段階" 段階選択時="段階=>this.選択段階=段階" 段階変更禁止か="this.実行中か"/>
+            選択段階="this.現在段階" 段階選択時="段階=>this.段階変更時Async(段階)" 段階変更禁止か="this.実行中か"/>
     }
-    @if(this.最適化計画 is null&&this.比較 is {Trace:{} 追跡Json} 比較付き
+    @if(!this.統合モードか&&this.最適化計画 is null&&this.比較 is {Trace:{} 追跡Json} 比較付き
         &&OptimizationTraceReader.Read(追跡Json,includeCode:true) is {Available:true} 追跡
         &&追跡.Events.Any(OptimizationTraceReader.IsExpressionChange)){
         <最適化変更履歴 @key="比較付き.ComparisonId" 追跡="追跡"/>
@@ -103,6 +120,21 @@
     [Parameter]public bool ノード実測可能か{get;set;}
     [Parameter]public QueryPlanRequest? 最適化計画{get;set;}
     [Parameter]public bool 計測設定可能か{get;set;}=true;
+    [Parameter]public bool 統合モードか{get;set;}
+    [Parameter]public QueryOptimizationStage? 外部段階{get;set;}
+    [Parameter]public EventCallback<QueryOptimizationStage> 外部段階変更時{get;set;}
+    [Parameter]public bool? 外部計測か{get;set;}
+    [Parameter]public EventCallback<bool> 外部計測変更時{get;set;}
+    private bool 結果を開いているか=true;
+    private QueryOptimizationStage 現在段階=>this.外部段階??this.選択段階;
+    private bool 現在計測か=>this.外部計測か??this.段階計測.計測ありか;
+    private Task 段階変更時Async(QueryOptimizationStage 段階){
+        this.選択段階=段階;
+        return this.外部段階変更時.InvokeAsync(段階);
+    }
+    private Task 統合実行時Async()=>this.現在段階==QueryOptimizationStage.Final&&!this.現在計測か
+        ?this.実行時Async(false)
+        :this.実行時Async(false,段階:[this.現在段階]);
     [Parameter]public EventCallback<ObjectExecutionStatistics?> 実測完了時{get;set;}
     [Parameter]public EventCallback<Guid?> トレース実行時{get;set;}
     [Parameter]public EventCallback<ResourceHeatTrace?> 資源記録時{get;set;}
@@ -229,7 +261,7 @@
                     IncludeOptimizationCode=段階 is not null&&this.ノード実測可能か
                 };
                 var 応答=await this.管理.ExecuteAdHocQueryAsync(new(this.DB名,this.公開版,"0"){
-                    Draft=下書き,DraftObject=対象,OptimizationStages=段階,CaptureStageReplay=採取.記録するか,MeasureStages=段階 is not null&&this.段階計測.計測ありか,WhereSample=採取.絞り込み,JoinSample=採取.結合,OperatorSample=採取.演算
+                    Draft=下書き,DraftObject=対象,OptimizationStages=段階,CaptureStageReplay=採取.記録するか,MeasureStages=段階 is not null&&this.現在計測か,WhereSample=採取.絞り込み,JoinSample=採取.結合,OperatorSample=採取.演算
                 },取消);
                 if(応答.OptimizationComparison is{} 比較結果){
                     結果=new(this.公開版,false,null,[],[],false){OptimizationComparison=比較結果};
@@ -238,11 +270,11 @@
                 }
             }else if(段階 is not null&&this.関数 is {} 段階関数){
                 結果=await this.管理.ExecuteFunctionAsync(new(段階関数,引数,ExpectedVersion:this.公開版,
-                    ExpectedArtifactHash:this.実行成果物){OptimizationStages=段階,CaptureStageReplay=採取.記録するか,MeasureStages=段階 is not null&&this.段階計測.計測ありか,
+                    ExpectedArtifactHash:this.実行成果物){OptimizationStages=段階,CaptureStageReplay=採取.記録するか,MeasureStages=段階 is not null&&this.現在計測か,
                         IncludeOptimizationCode=this.ノード実測可能か,WhereSample=採取.絞り込み,JoinSample=採取.結合,OperatorSample=採取.演算},取消);
             }else if(段階 is not null){
                 var 要求=new ObjectExecutionRequest(this.DB名,this.対象.Id,引数,ExpectedVersion:this.公開版){
-                    OptimizationStages=段階,ExpectedArtifactHash=this.実行成果物,CaptureStageReplay=採取.記録するか,MeasureStages=段階 is not null&&this.段階計測.計測ありか,
+                    OptimizationStages=段階,ExpectedArtifactHash=this.実行成果物,CaptureStageReplay=採取.記録するか,MeasureStages=段階 is not null&&this.現在計測か,
                     IncludeOptimizationCode=this.ノード実測可能か,WhereSample=採取.絞り込み,JoinSample=採取.結合,OperatorSample=採取.演算
                 };
                 結果=await this.管理.ExecuteObjectAsync(要求,取消);
@@ -258,6 +290,7 @@
                 this.案内=表示文言.取得("選択したポートから値を採取できませんでした。");
             }
             this.結果=this.比較 is null?結果:null;
+            if(this.結果 is not null){this.結果を開いているか=true;}
             await this.実測完了時.InvokeAsync(結果.Statistics);
             if(!this.実行が現行か(世代,取消)){return;}
             await this.資源記録時.InvokeAsync(結果.ResourceHeat);

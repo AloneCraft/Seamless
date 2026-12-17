@@ -101,7 +101,10 @@ public sealed partial class ManagementService{
         }
         var rel=DatabaseDesigner.ReadRelationalSourcePlan(definition,request.ObjectId);
         var generated=definition.Kind==DefinitionKind.Database?compiler.CompileSchemaForEditing(definition.Source):null;
-        var selection=DatabaseDesigner.SelectQueryPlans(definition,request.ObjectId,build.Plans,generated,rel);
+        var localPlans=request.IncludeGeneratedCode&&definition.Kind==DefinitionKind.Database
+            ?compiler.GeneratePlanDocuments(definition.Source):[];
+        var effectiveBuildPlans=MergeLocalPlans(build.Plans,localPlans);
+        var selection=DatabaseDesigner.SelectQueryPlans(definition,request.ObjectId,effectiveBuildPlans,generated,rel);
         if(rel is not null){
             selection=selection with{UnexpandedSourcePlan=rel,UnavailableReason=null};
         }else if(selection.Plans.Length==0){
@@ -115,12 +118,23 @@ public sealed partial class ManagementService{
         if(rel is null&&generated is not null){
             var original=definition.Source.Files.Any(file=>SourceEditor.IsRelationalPath(file.Path))
                 ?compiler.CompileSchemaForEditing(definition.Source,relationalOptimization:false):generated;
-            selection=DatabaseDesigner.ExpandQueryDisplay(definition,definition,request.ObjectId,original,original,original.AssemblyName!,build.Plans,selection,
+            selection=DatabaseDesigner.ExpandQueryDisplay(definition,definition,request.ObjectId,original,original,original.AssemblyName!,effectiveBuildPlans,selection,
                 includeFinalCode:request.IncludeGeneratedCode);
         }else if(request.IncludeGeneratedCode&&generated is not null){
-            selection=DatabaseDesigner.ExpandFinalQueryDisplay(selection,selection.Plans,build.Plans);
+            selection=DatabaseDesigner.ExpandFinalQueryDisplay(selection,selection.Plans,effectiveBuildPlans);
         }
         return Limit(selection);
+        static ExecutionPlanDocument[] MergeLocalPlans(ExecutionPlanDocument[] recorded,ExecutionPlanDocument[] local){
+            if(local.Length==0){return recorded;}
+            if(recorded.Length==0){return local;}
+            var byKey=local.GroupBy(item=>item.MethodKey,StringComparer.Ordinal).ToDictionary(group=>group.Key,group=>group.First(),StringComparer.Ordinal);
+            return recorded.Select(plan=>byKey.TryGetValue(plan.MethodKey,out var fresh)
+                ?plan with{
+                    StageCodeJson=fresh.StageCodeJson??plan.StageCodeJson,
+                    GeneratedCode=fresh.GeneratedCode??plan.GeneratedCode,
+                    ProfiledGeneratedCode=fresh.ProfiledGeneratedCode??plan.ProfiledGeneratedCode
+                }:plan).ToArray();
+        }
         QueryPlanSelection Limit(QueryPlanSelection value){
             if(request.IncludeGeneratedCode){return value;}
             value.UnexpandedSourcePlan?.Nodes.FirstOrDefault()?.Properties.Remove(DatabaseDesigner.DisplayGenerated);

@@ -216,25 +216,28 @@ public sealed partial class FLinqIncrementalGenerator{
         var measuredLogical=BuildMeasured("Logical","AfterLogicalOptimization",logical.Length==0?null:状態.LogicalStageExpression,状態.LogicalStageSelectTypes);
         var measuredPipeline=BuildMeasured("Pipeline","AfterPipelineOptimization",pipeline.Length==0?null:状態.PipelineStageExpression);
         var stageTrace=string.Empty;
-        if(helper.GetMembers("CaptureStages"+entryName).Length!=0){
+        var hasCaptureStages=helper.GetMembers("CaptureStages"+entryName).Length!=0;
+        {
             var trace=状態.Trace!.CreateDocument();
             // 計測の識別子とコード位置は、段階の入口へ実際に出力した式から採番する。
-            var original=stageProfiles.ContainsKey("Original")
-                ?$"return {状態.OriginalStageExpression};"
+            var original=状態.OriginalStageExpression is{Length:>0} origExpr
+                ?$"return {origExpr};"
                 :(query.AssociatedSymbol??query).DeclaringSyntaxReferences.FirstOrDefault()?.GetSyntax(cancellation).ToString();
-            var logicalCode=logical.Length==0?null:$"return {状態.LogicalStageExpression};";
-            var pipelineCode=pipeline.Length==0?null:$"return {状態.PipelineStageExpression};";
+            var logicalCode=状態.LogicalStageExpression is{Length:>0} logExpr?$"return {logExpr};":null;
+            var pipelineCode=状態.PipelineStageExpression is{Length:>0} pipeExpr?$"return {pipeExpr};":null;
             var plan=計画一覧[0].Document;
             var profiles=stageProfiles.Count==0?null:stageProfiles;
             var json=SerializeStageTrace(trace,original,logicalCode,pipelineCode,本体,plan,stageProfiles:profiles);
             計画一覧[0]=計画一覧[0] with{StageTrace=new(trace,original,logicalCode,pipelineCode,本体,plan,json,profiles)};
-            var traceBuilder=new StringBuilder();
-            if(名前空間.Length>0){traceBuilder.AppendLine($"namespace {名前空間}{{");}
-            traceBuilder.AppendLine($"internal static partial class {helper.Name}{{");
-            traceBuilder.AppendLine($"    static partial void CaptureStages{entryName}(ref string? trace)=>trace={Microsoft.CodeAnalysis.CSharp.SymbolDisplay.FormatLiteral(json,true)};");
-            traceBuilder.AppendLine("}");
-            if(名前空間.Length>0){traceBuilder.AppendLine("}");}
-            stageTrace=traceBuilder.ToString();
+            if(hasCaptureStages){
+                var traceBuilder=new StringBuilder();
+                if(名前空間.Length>0){traceBuilder.AppendLine($"namespace {名前空間}{{");}
+                traceBuilder.AppendLine($"internal static partial class {helper.Name}{{");
+                traceBuilder.AppendLine($"    static partial void CaptureStages{entryName}(ref string? trace)=>trace={Microsoft.CodeAnalysis.CSharp.SymbolDisplay.FormatLiteral(json,true)};");
+                traceBuilder.AppendLine("}");
+                if(名前空間.Length>0){traceBuilder.AppendLine("}");}
+                stageTrace=traceBuilder.ToString();
+            }
         }
 
         return GeneratedControlFlowCapture.Complete(source+logical+pipeline+stageTrace+measuredOriginal+measuredLogical+measuredPipeline,[target],計画一覧.ToArray(),判定ソース);

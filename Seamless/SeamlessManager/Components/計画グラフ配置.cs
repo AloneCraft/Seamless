@@ -59,8 +59,14 @@ internal sealed class 計画グラフ配置{
             foreach(var ブロック in 生成.Blocks.OrderBy(値=>値.Id)){
                 var ID=ブロックID[ブロック.Id];
                 var 範囲=生成操作範囲(ブロック);
-                var ラベル=$"B{ブロック.Id} · {ブロック.ConditionKind}";
-                ノード.Add(new(ID,"GeneratedControl",ラベル,[],null,null,範囲.開始,範囲.長さ,new()){
+                var ラベル=ブロックラベル(ブロック,生成.BodyText,範囲);
+                var 情報=new Dictionary<string,string>(StringComparer.Ordinal);
+                if(範囲.長さ>0&&生成.BodyText is{} 本文&&範囲.開始<=本文.Length-範囲.長さ){
+                    var 開始行=本文.AsSpan(0,範囲.開始).Count('\n')+1;
+                    var 終了行=開始行+本文.AsSpan(範囲.開始,範囲.長さ).Count('\n');
+                    情報["GeneratedLineRange"]=開始行==終了行?$"{開始行}行目":$"{開始行}〜{終了行}行目";
+                }
+                ノード.Add(new(ID,"GeneratedControl",ラベル,[],null,null,範囲.開始,範囲.長さ,情報){
                     Layer="GeneratedControl"
                 });
                 foreach(var 元演算 in ブロック.SourceOperatorIds.Concat(生成.PlanRanges.Where(項目=>
@@ -97,6 +103,22 @@ internal sealed class 計画グラフ配置{
             開始=Math.Min(開始,操作.Start);
             終了=Math.Max(終了,操作.Start+操作.Length);
         }
+    }
+
+    private static string ブロックラベル(GeneratedBasicBlock ブロック,string? 本文,(int 開始,int 長さ) 範囲){
+        if(ブロック.Kind=="Entry"&&ブロック.Operations.Length==0){return "開始";}
+        if(ブロック.Kind=="Exit"&&ブロック.Operations.Length==0){return "終了";}
+        var 要約=new List<string>();
+        if(ブロック.Operations.Any(static op=>op.Kind.Contains("ObjectCreation",StringComparison.Ordinal))){要約.Add("生成");}
+        if(ブロック.Operations.Any(static op=>op.Kind.Contains("Loop",StringComparison.Ordinal))){要約.Add("反復");}
+        if(ブロック.ConditionKind is not ("None" or "")||ブロック.BranchValue is not null){要約.Add("分岐");}
+        if(ブロック.Operations.Any(static op=>op.Kind.Contains("Return",StringComparison.Ordinal))){要約.Add("返却");}
+        if(要約.Count>0){return string.Join("・",要約);}
+        if(範囲.長さ>0&&本文 is not null&&範囲.開始<=本文.Length-範囲.長さ){
+            var 抜粋=本文.Substring(範囲.開始,Math.Min(範囲.長さ,40)).Replace('\r',' ').Replace('\n',' ').Trim();
+            if(抜粋.Length>0){return 抜粋.Length>28?抜粋[..28]+"…":抜粋;}
+        }
+        return $"処理 {ブロック.Id}";
     }
 
     internal static 計画グラフ配置 作成(ExecutionPlanDocument 計画,計画表示層 表示層,bool 三段階か=false){

@@ -242,6 +242,7 @@ public partial class 計画グラフ{
         _=>"その他のノード"
     };
     private string 型表示(ExecutionPlanNode ノード){
+        if(ノード.Kind=="GeneratedControl"){return ノード.Properties.GetValueOrDefault("GeneratedLineRange")??"";}
         if(ノード.OutputType is{} 出力型){return 出力型;}
         if(ノード.Properties.TryGetValue("OutputType",out var 型)){return 型;}
         return 表示文言.取得("型の記録なし");

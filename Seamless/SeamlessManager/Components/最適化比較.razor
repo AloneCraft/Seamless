@@ -89,13 +89,22 @@
         @{var コード見出し=表示文言.取得(元か?(現在 is not null&&SourceEditor.IsRelationalPath(現在.名前)?"元の rel":"最適化前C#"):実行計画ビュー.段階名(this.選択段階));}
         <div class="計画コード見出し">
             @if(現在 is not null){<コードコピー操作 説明="@表示文言.取得("{0}をコピー",コード見出し)"/>}
-            <strong>@コード見出し</strong>
+            @if(元か){
+                <strong>@コード見出し</strong>
+            }else{
+                <select aria-label="@表示文言.取得("表示する段階")" value="@this.選択段階" disabled="@this.段階変更禁止か" @onchange="this.右段階変更時Async">
+                    @foreach(var 段階 in Enum.GetValues<QueryOptimizationStage>()){
+                        <option value="@段階">@表示文言.取得(実行計画ビュー.段階名(段階))</option>
+                    }
+                </select>
+                <label class="設定チェック"><input type="checkbox" checked="@this.計測コードか" disabled="@this.段階変更禁止か" @onchange="this.右計測変更時Async"/>@表示文言.取得("計測あり")</label>
+            }
             @if(!元か&&現在 is not null&&(現在==this.REL生成原文||現在==this.REL展開||現在.名前==表示文言.取得("呼び出し先を展開（表示用）"))){
                 <small>@現在.名前</small>
             }
-            @if(元か?this.入力切替可能か:this.選択段階==QueryOptimizationStage.Final&&this.生成原文 is not null){
+            @if(元か?this.入力切替可能か:this.生成原文切替可能か){
                 var 原文か=this.原文表示中(元か);
-                <button type="button" class="控えめボタン" @onclick="()=>this.原文を切り替える(元か)">@表示文言.取得(原文か?"展開に戻る":元か?"入力を見る":"生成原文を見る")</button>
+                <button type="button" class="控えめボタン" @onclick="()=>this.原文を切り替える(元か)">@表示文言.取得(元か?(原文か?"展開に戻る":"入力を見る"):(原文か?"表示用に戻る":"生成原文を見る"))</button>
             }
         </div>
         <div class="計画コードスクロール" tabindex="0" aria-label="@コード見出し"

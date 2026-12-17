@@ -13,16 +13,6 @@
         </div>
     </div>
 
-    @if(this.外部段階 is null){
-        <div class="計画段階選択">
-            <label>@表示文言.取得("表示する段階")
-                <select @bind="this.表示段階">
-                    @foreach(var 段階 in Enum.GetValues<QueryOptimizationStage>()){<option value="@段階">@表示文言.取得(段階名(段階))</option>}
-                </select>
-            </label>
-            <label><input type="checkbox" @bind="this.計測表示か"/> @表示文言.取得("計測あり")</label>
-        </div>
-    }
     @if(!string.IsNullOrEmpty(案内)){
         <div class="状態通知" role="status" data-エラー="@エラーか.ToString().ToLowerInvariant()">@案内</div>
     }
@@ -47,7 +37,7 @@
         @if((外部計画の応答??取得結果) is{} 抽出&&ソース計画.GeneratedBodyHash.Length==64){
             <span>@(抽出.FromDraft?表示文言.取得("下書き r{0}",抽出.DraftRevision):表示文言.取得("公開版 v{0}",抽出.Version))</span>
         }
-        <最適化比較 計画="@ソース計画" 選択段階="this.現在段階" 計測コードか="this.現在計測か" 三段階か="true" 確認済みソース="@this.適合するソース()" 展開記録なしか="true" ノード選択時="ノード選択時Async"/>
+        <最適化比較 計画="@ソース計画" 選択段階="this.現在段階" 選択段階変更時="this.段階変更時Async" 計測コードか="this.現在計測か" 計測コード変更時="this.計測変更時Async" 段階変更禁止か="this.段階変更禁止か" 三段階か="true" 確認済みソース="@this.適合するソース()" 展開記録なしか="true" ノード選択時="ノード選択時Async"/>
     }else if(現在計画一覧 is null or { Length: 0 }){
         <div class="空の構造">
             <span>☡</span>
@@ -64,14 +54,11 @@
                 :表示結果 is{FromDraft:false} 公開?表示文言.取得("公開版 v{0}",公開.Version):計画区分;
             <div class="計画表示切替">
                 <span>@表示版</span>
-                <button type="button" data-表示方式="DAG" aria-pressed="@((this.描画方式==計画描画方式.DAG).ToString().ToLowerInvariant())" @onclick='()=>this.可視化選択時Async("DAG")'>@表示文言.取得("処理の流れ")</button>
-                <details class="計画の別表示">
-                    <summary>@表示文言.取得("別の見方")</summary>
-                    @foreach(var 方式 in Enum.GetValues<計画描画方式>().Where(方式=>方式!=計画描画方式.DAG)){
-                        <button type="button" data-表示方式="@方式" aria-pressed="@((this.描画方式==方式).ToString().ToLowerInvariant())" @onclick="()=>this.可視化選択時Async(方式.ToString())">@表示文言.取得(表示方式名(方式))</button>
-                        <small>@表示文言.取得(表示方式の説明(方式))</small>
+                <select aria-label="@表示文言.取得("別の見方")" value="@this.描画方式.ToString()" @onchange="this.表示方式選択時Async">
+                    @foreach(var 方式 in Enum.GetValues<計画描画方式>()){
+                        <option value="@方式">@表示文言.取得(表示方式名(方式))</option>
                     }
-                </details>
+                </select>
             </div>
             @if(適合実測 is{} 表示実測){<実行統計表示 実測="@表示実測" 実行結果="@this.適合観測?.Outcome"/>}
             @if(this.現在実行ID is not null&&this.適合実測 is null){<p role="status">@表示文言.取得("選択した実行IDに一致する全体実測はありません。別の実行の値は表示しません。")</p>}
@@ -87,8 +74,8 @@
 
             @if(this.処理図作成済みか){
                 <div hidden="@(!処理図を表示)">
-                    <最適化比較 @key="this.表示計画" 計画="@plan" 選択段階="this.現在段階" 元rel計画="rel計画" 三段階か="true" 対応コード一覧="@this.ノード対応コード"
-                        確認済みソース="@this.適合するソース()" 生成元計画="@this.現在計画一覧" 計測コードか="this.現在計測か"
+                    <最適化比較 @key="this.表示計画" 計画="@plan" 選択段階="this.現在段階" 選択段階変更時="this.段階変更時Async" 元rel計画="rel計画" 三段階か="true" 対応コード一覧="@this.ノード対応コード"
+                        確認済みソース="@this.適合するソース()" 生成元計画="@this.現在計画一覧" 計測コードか="this.現在計測か" 計測コード変更時="this.計測変更時Async" 段階変更禁止か="this.段階変更禁止か"
                         演算再生記録="this.再生記録" 再生位置="@(this.再生位置.実行ID==this.現在実行ID?this.再生位置.位置:null)"
                         ノード選択時="ノード選択時Async" 実測データ="this.共通可視化" 共有検索語="@this.共通検索" 共有検索変更時="this.検索を共有する時"/>
                 </div>
@@ -209,11 +196,24 @@
     private bool エラーか;
     private static string 実績状態名(string 状態)=>状態 switch{"Succeeded"=>"正常完了","Failed"=>"失敗","Cancelled"=>"取消済み",_=>"不明"};
     [Parameter]public QueryOptimizationStage? 外部段階{get;set;}
+    [Parameter]public EventCallback<QueryOptimizationStage> 外部段階変更時{get;set;}
     [Parameter]public bool 外部計測か{get;set;}
+    [Parameter]public EventCallback<bool> 外部計測変更時{get;set;}
+    [Parameter]public bool 段階変更禁止か{get;set;}
     private QueryOptimizationStage 表示段階=QueryOptimizationStage.Final;
     private bool 計測表示か;
     private QueryOptimizationStage 現在段階=>this.外部段階??this.表示段階;
     private bool 現在計測か=>this.外部段階 is null?this.計測表示か:this.外部計測か;
+    private async Task 段階変更時Async(QueryOptimizationStage 段階){
+        if(this.外部段階 is null){this.表示段階=段階;}
+        else{await this.外部段階変更時.InvokeAsync(段階);}
+    }
+    private async Task 計測変更時Async(bool 計測){
+        if(this.外部段階 is null){this.計測表示か=計測;}
+        else{await this.外部計測変更時.InvokeAsync(計測);}
+    }
+    private Task 表示方式選択時Async(ChangeEventArgs 引数)=>
+        引数.Value?.ToString() is{Length:>0} 方式?this.可視化選択時Async(方式):Task.CompletedTask;
     internal static string 段階名(QueryOptimizationStage 段階)=>段階 switch{
         QueryOptimizationStage.Original=>"元の LINQ",
         QueryOptimizationStage.AfterLogicalOptimization=>"論理最適化後",

@@ -2,8 +2,10 @@
 @using System.Globalization
 @using Seamless.Linq
 @using Seamless.Management.Server
+@using Microsoft.Extensions.DependencyInjection
 @implements IAsyncDisposable
-@inject ManagerStageReplaySession 記録保管
+@inject IServiceProvider サービス
+@code{private ManagerStageReplaySession? 記録保管=>this.サービス.GetService<ManagerStageReplaySession>();}
 
 @if(this.実行一覧.Length>0||this.保存一覧.Length>0||this.保存案内 is not null){
     var 一覧=this.実行一覧;
@@ -44,7 +46,7 @@
             <p>@表示文言.取得("この実行で表示できる生成 C# はありません。")</p>
         }
         <button type="button" class="控えめボタン" @onclick="()=>表示中の実行か(実行)?再生時Async():Task.CompletedTask">@(this.再生中 is null?表示文言.取得("再生"):表示文言.取得("停止"))</button>
-        @if(this.保存選択.Length==0&&this.保存対象 is not null&&this.記録保管.Available){
+        @if(this.保存選択.Length==0&&this.保存対象 is not null&&this.記録保管?.Available==true){
             <button type="button" class="控えめボタン" disabled="@(this.保存操作中か||this.保存一覧.Any(保存=>保存.ExecutionId==実行.ExecutionId))"
                 @onclick="()=>this.保存時Async(実行)">@表示文言.取得("この実行を保存")</button>
         }
@@ -356,10 +358,10 @@
         var 世代=++this.保存世代;
         this.保存一覧=[];this.保存案内=null;this.操作中=保管操作.なし;
         this.今回の実行に戻る();
-        if(this.保存対象 is not {} 対象||!this.記録保管.Available){return;}
+        if(this.保存対象 is not {} 対象||this.記録保管 is not{Available:true} 保管){return;}
         this.操作中=保管操作.一覧取得;
         try{
-            var 一覧=await this.記録保管.ListAsync(対象);
+            var 一覧=await 保管.ListAsync(対象);
             if(世代==this.保存世代){this.保存一覧=一覧;}
         }catch(Exception 例外)when(保存操作例外か(例外)){this.保存失敗時(世代,例外);}
         finally{if(世代==this.保存世代){this.操作中=保管操作.なし;}}
@@ -415,13 +417,13 @@
     }
 
     private async Task 保存時Async(StageReplayArchive 記録){
-        if(!this.表示中の実行か(記録)||this.保存表示か||this.保存操作中か||this.保存対象 is not {} 対象||!this.記録保管.Available||
+        if(!this.表示中の実行か(記録)||this.保存表示か||this.保存操作中か||this.保存対象 is not {} 対象||this.記録保管 is not{Available:true} 保管||
             this.比較 is not {} 比較||比較.ComparisonId!=記録.ComparisonId){return;}
         var 世代=this.保存世代;
         this.保存案内=null;this.操作中=保管操作.保存;
         try{
             this.段階図のコード対応.TryGetValue(記録.Stage,out var 対応);
-            var 保存=await this.記録保管.SaveAsync(対象,記録.WithSource(対象,比較,対応.計画キー,対応.ノード));
+            var 保存=await 保管.SaveAsync(対象,記録.WithSource(対象,比較,対応.計画キー,対応.ノード));
             if(世代!=this.保存世代){return;}
             this.保存一覧=[保存,..this.保存一覧.Where(既存=>既存.ExecutionId!=保存.ExecutionId)];
             this.保存案内=表示文言.取得("実行を保存しました。");
@@ -438,8 +440,8 @@
         var 世代=this.保存世代;
         this.保存案内=null;this.操作中=保管操作.読込;
         try{
-            var 記録=await this.記録保管.ReadAsync(対象,ID);
-            if(世代!=this.保存世代){return;}
+            var 記録=this.記録保管 is null?null:await this.記録保管.ReadAsync(対象,ID);
+            if(世代!=this.保存世代||記録 is null){return;}
             this.保存図に絞り込みあり=記録.Source is {} ソース&&OptimizationStageGraphView.Read(ソース.Trace,記録.Stage).Nodes.Any(ノード=>ノード.Label=="Where");
             this.実行を表示([記録],値);
         }catch(Exception 例外)when(保存操作例外か(例外)){this.保存失敗時(世代,例外);}

@@ -74,7 +74,7 @@
                     <foreignObject @key="ノード.元.Id" x="@ノード.X" y="@ノード.Y" width="@計画配置ノード.幅" height="@計画配置ノード.高さ">
                         <button xmlns="http://www.w3.org/1999/xhtml" type="button" class="計画グラフノード 計画演算ノード" data-ノード-id="@ノード.元.Id" data-選択中="@((this.選択ID==ノード.元.Id).ToString().ToLowerInvariant())" data-検索一致="@this.検索状態(ノード.元.Id)" aria-pressed="@((this.選択ID==ノード.元.Id).ToString().ToLowerInvariant())" aria-label="@表示文言.取得("{0}、ノード{1}",ノード.元.Label,ノード.元.Id)" title="@this.ノード説明(ノード.元)" data-ui-sound="select" @onclick="()=>this.ノード選択時Async(ノード.元)">
                             <計画演算アイコン 演算名="@ノード.元.Label" 演算種別="@ノード.元.Kind" 結合方式="@(ノード.元.Properties.GetValueOrDefault("PhysicalJoin.Method"))"/>
-                            <small>@ノード.元.Kind <code>#@ノード.元.Id</code></small>
+                            <small>@(ノード.元.Kind=="GeneratedControl"?"生成処理":ノード.元.Kind)@if(ノード.元.Kind!="GeneratedControl"){<text> </text><code>#@ノード.元.Id</code>}</small>
                             <strong>@ノード.元.Label</strong>
                             <span>@this.型表示(ノード.元)</span>
                         </button>

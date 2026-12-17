@@ -53,6 +53,26 @@ public sealed class RuntimeCompiler{
         files.AddRange(output.SyntaxTrees.Except(prepared.Compilation.SyntaxTrees).Select(static tree=>new GeneratedSourceFile("FLinq",GeneratedPath(tree),tree.GetText().ToString())));
         return files.ToArray();
     }
+    /// <summary>ユーザー環境でソースから FLinq 実行計画（段階コード・展開宣言を含む）を生成する。Emit は行わない。</summary>
+    internal ExecutionPlanDocument[] GeneratePlanDocuments(SourceSnapshot source,IReadOnlyList<byte[]>? dependencies=null){
+        var prepared=this.Prepare(source,dependencies,null,checkPolicy:false);
+        if(prepared.Policy.Length>0){return [];}
+        var output=RunLinqGenerator(prepared.Compilation,prepared.Parse,prepared.AdditionalFiles,out _);
+        var plans=new List<ExecutionPlanDocument>();
+        foreach(var tree in output.SyntaxTrees.Except(prepared.Compilation.SyntaxTrees)){
+            foreach(var attribute in tree.GetRoot().DescendantNodes().OfType<AttributeSyntax>()){
+                if(!attribute.Name.ToString().EndsWith(".ExecutionPlanAttribute",StringComparison.Ordinal)||
+                    attribute.ArgumentList?.Arguments.Count!=2||
+                    attribute.ArgumentList.Arguments[0].Expression is not LiteralExpressionSyntax versionLiteral||
+                    versionLiteral.Token.Value is not int version||
+                    attribute.ArgumentList.Arguments[1].Expression is not LiteralExpressionSyntax jsonLiteral||
+                    jsonLiteral.Token.Value is not string json){continue;}
+                try{plans.Add(ExecutionPlanDocument.ParseJson(json,version));}
+                catch(Exception ex) when (ex is InvalidDataException or NotSupportedException or System.Text.Json.JsonException){}
+            }
+        }
+        return plans.ToArray();
+    }
     private static string GeneratedPath(SyntaxTree tree)=>GeneratedHintPath(tree.FilePath);
 
     // Roslyn と SDK が先頭に付けるアセンブリ名・生成器名を除き、生成器が指定した相対パスを保持する。

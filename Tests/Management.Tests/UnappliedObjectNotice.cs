@@ -1,10 +1,13 @@
 using System.Globalization;
 using System.Net;
+using System.Reflection;
 using System.Text.RegularExpressions;
 using Microsoft.AspNetCore.Components;
 using Microsoft.AspNetCore.Components.Web;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
+using Microsoft.JSInterop;
+using Seamless.Management;
 using Seamless.Management.Components;
 using Designer=Seamless.Management.DatabaseDesigner;
 using DocumentView=Seamless.Management.Components.対象文書ビュー;
@@ -26,8 +29,12 @@ public sealed class 対象文書ビュー{
         CultureInfo.CurrentUICulture=CultureInfo.GetCultureInfo(language);
         try{
             var definition=Designer.Empty("draft","DraftDatabase");
-            var state=new 対象文書状態("db:draft",definition.Id,new("Pending","Pending","",kind,"int")){データを開いたか=true,表示="データ"};
-            using var services=new ServiceCollection().AddLogging().BuildServiceProvider();
+            var integrated=kind is "View" or "ScalarFunction" or "TableFunction";
+            var state=integrated
+                ?new 対象文書状態("db:draft",definition.Id,new("Pending","Pending","",kind,"int")){計画を開いたか=true,表示="実行計画"}
+                :new 対象文書状態("db:draft",definition.Id,new("Pending","Pending","",kind,"int")){データを開いたか=true,表示="データ"};
+            var ops=DispatchProxy.Create<IManagementOperations,NoOpOperations>();
+            using var services=new ServiceCollection().AddLogging().AddSingleton(ops).AddSingleton<IJSRuntime,NoOpJs>().BuildServiceProvider();
             await using var renderer=new HtmlRenderer(services,services.GetRequiredService<ILoggerFactory>());
             var html=await renderer.Dispatcher.InvokeAsync(async()=>{
                 var root=await renderer.RenderComponentAsync<DocumentView>(ParameterView.FromDictionary(new Dictionary<string,object?>{
@@ -41,7 +48,7 @@ public sealed class 対象文書ビュー{
             string[] expected=kind switch{
                 "Table"=>["C#","データ","アクセス履歴"],
                 "RegisteredFunction"=>["C#・実行計画","データ","実行履歴","構造"],
-                _=>["C#・実行計画","最適化","データ","実行履歴"]
+                _=>["C#・実行計画","実行履歴"]
             };
             Assert.Equal(expected.Select(tab=>表示文言.取得(tab)),tabs);
             Assert.Contains(表示文言.取得("未適用"),html);
@@ -58,5 +65,21 @@ public sealed class 対象文書ビュー{
                 Assert.DoesNotContain("この定義は下書きにあります。",html);
             }
         }finally{CultureInfo.CurrentUICulture=previous;}
+    }
+
+    public class NoOpOperations:DispatchProxy{
+        protected override object? Invoke(MethodInfo? method,object?[]? args){
+            if(method?.Name==nameof(IManagementOperations.QueryPlansAsync)){
+                return Task.FromResult(new QueryPlanResult("draft",0,"","",false,new("Pending",[],[])));
+            }
+            if(method?.Name==nameof(IManagementOperations.PlansAsync)){
+                return Task.FromResult(Array.Empty<ExecutionPlanDocument>());
+            }
+            throw new NotSupportedException(method?.Name);
+        }
+    }
+    public sealed class NoOpJs:IJSRuntime{
+        public ValueTask<T> InvokeAsync<T>(string identifier,object?[]? args)=>ValueTask.FromResult(default(T)!);
+        public ValueTask<T> InvokeAsync<T>(string identifier,CancellationToken cancellationToken,object?[]? args)=>ValueTask.FromResult(default(T)!);
     }
 }

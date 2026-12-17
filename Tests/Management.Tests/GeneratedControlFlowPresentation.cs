@@ -68,7 +68,7 @@ public sealed class GeneratedControlFlowPresentation{
         if(!matching){Assert.Empty(documents);Assert.Empty(views.原文);Assert.Empty(graph.Nodes);return;}
         var document=Assert.Single(documents);var span=Assert.Single(document.範囲);
         Assert.Equal("return seed;",document.本文.Substring(span.開始,span.長さ));
-        Assert.Contains(graph.Nodes,node=>node.Id==span.ID&&node.Label.StartsWith("B1 ",StringComparison.Ordinal));
+        Assert.Contains(graph.Nodes,node=>node.Id==span.ID&&node.Label=="分岐・返却");
     }
 
     [Fact]public void SyntheticOperationsHaveNoFalseSourceZeroRange(){

@@ -72,17 +72,17 @@
     }
     <段階実行再生 表示中か="this.表示中か" 比較="比較" 保存対象="this.再生の保存対象" 対応最終計画キー="@比較の最終計画キー" 結果出力をサンプル表示か="比較の結果出力をサンプル表示か"
         段階図を開く時="段階図へ移動" 実測ノード図を開く時="実測ノード図へ移動" 採取指定時="ポート採取時" 結合採取指定時="結合ポート採取時" 演算採取指定時="演算ポート採取時"/>
-    @if(this.比較 is {Trace:{} 段階記録} 図付き){
+    @if(this.計画 is null&&this.比較 is {Trace:{} 段階記録} 図付き){
         <最適化段階図 @key="(nameof(最適化段階図),図付き.ComparisonId)" @ref="this.段階図" 追跡="段階記録" 選択欄を隠すか="true"
             選択段階="this.選択段階" 段階選択時="段階=>this.選択段階=段階" 段階変更禁止か="this.実行中か"/>
     }
-    @if(this.比較 is {Trace:{} 追跡Json} 比較付き
+    @if(this.計画 is null&&this.比較 is {Trace:{} 追跡Json} 比較付き
         &&OptimizationTraceReader.Read(追跡Json,includeCode:true) is {Available:true} 追跡
         &&追跡.Events.Any(OptimizationTraceReader.IsExpressionChange)){
         <最適化変更履歴 @key="比較付き.ComparisonId" 追跡="追跡"/>
     }
     @if(this.計画 is{} 検証済み計画){
-        <実行計画ビュー DB名="@DB名" 外部計画="検証済み計画.Selection.Plans" 外部計画の応答="検証済み計画" 外部段階="this.選択段階" 外部計測か="this.段階計測.計測ありか" 表示中か="表示中か"/>
+        <実行計画ビュー DB名="@DB名" 外部計画="検証済み計画.Selection.Plans" 外部計画の応答="検証済み計画" 外部段階="this.選択段階" 外部段階変更時="段階=>this.選択段階=段階" 外部計測か="this.段階計測.計測ありか" 外部計測変更時="計測=>this.段階計測.計測ありか=計測" 段階変更禁止か="this.実行中か" 表示中か="表示中か"/>
     }
 </section>
 

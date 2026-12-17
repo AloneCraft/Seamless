@@ -12,7 +12,8 @@ public partial class 最適化比較{
     [Parameter]public ExecutionPlanDocument? 元rel計画{get;set;}
     private bool 生成コード不正あり;
     private 計画コード表示[] 元コード=[],採用コード=[],採用原文=[];
-    private 計画コード表示? 入力原文,REL生成原文,REL展開,段階の本文;
+    private 計画コード表示? 入力原文,REL生成原文,REL変換前CSharp,REL展開,段階の本文,段階の原文,展開の本文;
+    private string? 展開元テキスト;
     private ExecutionPlanDocument? 前計画;
     private ExecutionPlanDocument? 前rel計画;
     private ExecutionPlanDocument[]? 前生成元;
@@ -38,7 +39,7 @@ public partial class 最適化比較{
         var 生成変更=this.三段階か!=this.前三段階||!ReferenceEquals(this.生成元計画,this.前生成元)||this.計測コードか!=this.前計測;
         if(計画変更||!ReferenceEquals(this.確認済みソース,this.前ソース)){
             this.元範囲=null;this.元候補=default;
-            this.入力原文=null;this.REL生成原文=null;this.REL展開=null;
+            this.入力原文=null;this.REL生成原文=null;this.REL変換前CSharp=null;this.REL展開=null;
             this.元コード=計画コード表示.元コード(this.元rel計画??this.計画,this.確認済みソース);
             var 元の先頭=this.元コード.FirstOrDefault();
             var 展開=this.元rel計画??this.計画;
@@ -50,14 +51,16 @@ public partial class 最適化比較{
                 }
                 this.元コード=[先頭,..this.元コード];
             }else if(this.確認済みソース is not null&&展開.Nodes.FirstOrDefault()?.Properties is{} rel&&
-                rel.GetValueOrDefault(DatabaseDesigner.RelationalOptimizedCSharpProperty) is{Length:>0} 生成本文&&
                 rel.GetValueOrDefault(DatabaseDesigner.RelationalCSharpProperty) is{Length:>0} 変換前){
-                this.REL生成原文=new(表示文言.取得("RELの最適化を経てコンパイルに渡したC#"),生成本文,1,[]);
-                if(rel.GetValueOrDefault(DatabaseDesigner.RelationalOptimizedExpansionProperty) is{Length:>0} 展開本文){
-                    this.REL展開=計画コード表示.作成(表示文言.取得("RELの最適化後C#（呼び出し先を展開）"),展開本文,1,[]);
+                this.REL変換前CSharp=new(表示文言.取得("RELから生成したC#"),変換前,1,[]);
+                if(rel.GetValueOrDefault(DatabaseDesigner.RelationalOptimizedCSharpProperty) is{Length:>0} 生成本文){
+                    this.REL生成原文=new(表示文言.取得("RELの最適化を経てコンパイルに渡したC#"),生成本文,1,[]);
+                    if(rel.GetValueOrDefault(DatabaseDesigner.RelationalOptimizedExpansionProperty) is{Length:>0} 展開本文){
+                        this.REL展開=計画コード表示.作成(表示文言.取得("RELの最適化後C#（呼び出し先を展開）"),展開本文,1,[]);
+                    }
+                    // REL 上の位置は生成 C# の位置と一致しない。ノード選択には元の宣言の範囲を使う。
+                    this.元コード=[計画コード表示.作成(表示文言.取得("RELから生成したC#"),変換前,1,[]),..this.元コード];
                 }
-                // REL 上の位置は生成 C# の位置と一致しない。ノード選択には元の宣言の範囲を使う。
-                this.元コード=[計画コード表示.作成(表示文言.取得("RELから生成したC#"),変換前,1,[]),..this.元コード];
             }else if(this.元rel計画 is{} 元&&元.Nodes.All(node=>node.SourcePath is null||!SourceEditor.IsRelationalPath(node.SourcePath))){
                 this.元コード=[..this.元コード,..計画コード表示.元コード(this.計画,this.確認済みソース)];
             }
@@ -69,19 +72,44 @@ public partial class 最適化比較{
             var 統合=this.生成元計画.Length>0?new 統合実行計画(this.生成元計画,this.計画.MethodKey):null;
             var 生成=計画コード表示.生成コード(統合,this.計測コードか,this.三段階か);
             this.三段階の計画=計画グラフ配置.三段階(this.計画,this.三段階か?統合:null,this.元rel計画,生成.検証済み);
-            this.採用コード=生成.整形;this.採用原文=生成.原文;this.採用文書=0;
+            var 外枠=this.外枠コード();
+            this.採用コード=外枠 is not null
+                ?生成.原文.Select(項目=>{
+                    var 構成=計画コード表示.Extension内部を書き換える(外枠,項目.本文);
+                    return 構成==項目.本文
+                        ?計画コード表示.作成(項目.名前,項目.本文,項目.開始行,項目.範囲,表示用加工:true)
+                        :計画コード表示.作成(項目.名前,構成,項目.開始行,[],表示用加工:true);
+                }).ToArray()
+                :生成.整形;
+            this.採用原文=生成.原文;this.採用文書=0;
             this.生成コード不正あり=生成.不正あり;
         }
         if(計画変更){this.段階記録=段階記録を読む(this.計画.StageCodeJson);this.入力原文か=false;this.生成原文か=false;}
-        if(計画変更||this.計測コードか!=this.前計測||this.選択段階!=this.前段階){
-            this.段階の本文=null;
-            if(this.選択段階!=QueryOptimizationStage.Final&&this.段階記録 is{} 記録&&
+        if(計画変更||生成変更||this.選択段階!=this.前段階){
+            this.段階の本文=null;this.段階の原文=null;
+            var 外枠=this.外枠コード();
+            if(this.選択段階==QueryOptimizationStage.Original){
+                var 原文コード=!this.計測コードか?(this.REL変換前CSharp??this.REL生成原文):null;
+                if(原文コード is not null){
+                    this.段階の原文=計画コード表示.作成(原文コード.名前,原文コード.本文,1,[],表示用加工:false);
+                    this.段階の本文=計画コード表示.作成(原文コード.名前,原文コード.本文,1,[],表示用加工:true);
+                }else if(this.段階記録 is{} 記録&&OptimizationStageGraphView.ReadCode(記録,this.選択段階,this.計測コードか) is{} コード){
+                    var 構成=外枠 is not null?計画コード表示.Extension内部を書き換える(外枠,コード):コード;
+                    this.段階の原文=計画コード表示.作成(表示文言.取得(実行計画ビュー.段階名(this.選択段階)),構成,1,[],表示用加工:false);
+                    this.段階の本文=計画コード表示.作成(表示文言.取得(実行計画ビュー.段階名(this.選択段階)),構成,1,[],表示用加工:true);
+                }else if(!this.計測コードか&&外枠 is not null){
+                    this.段階の原文=計画コード表示.作成(表示文言.取得("元の LINQ"),外枠,1,[],表示用加工:false);
+                    this.段階の本文=計画コード表示.作成(表示文言.取得("元の LINQ"),外枠,1,[],表示用加工:true);
+                }
+            }else if(this.選択段階!=QueryOptimizationStage.Final&&this.段階記録 is{} 記録&&
                 OptimizationStageGraphView.ReadCode(記録,this.選択段階,this.計測コードか) is{} コード){
-                this.段階の本文=new(表示文言.取得(実行計画ビュー.段階名(this.選択段階)),コード,1,[]);
+                var 構成=外枠 is not null?計画コード表示.Extension内部を書き換える(外枠,コード):コード;
+                this.段階の原文=計画コード表示.作成(表示文言.取得(実行計画ビュー.段階名(this.選択段階)),構成,1,[],表示用加工:false);
+                this.段階の本文=計画コード表示.作成(表示文言.取得(実行計画ビュー.段階名(this.選択段階)),構成,1,[],表示用加工:true);
             }
         }
         if(!this.入力切替可能か){this.入力原文か=false;}
-        if(this.生成原文 is null){this.生成原文か=false;}
+        if(!this.生成原文切替可能か){this.生成原文か=false;}
         var 選択解除=計画変更||生成変更||this.選択段階!=this.前段階;
         if(選択解除||!ReferenceEquals(this.確認済みソース,this.前ソース)){this.移動番号++;this.範囲名一覧=null;}
         if(選択解除){this.元候補=default;this.採用候補=default;this.選択ID=null;this.元ID=[];this.採用ID=[];this.元範囲=null;this.採用範囲=null;}
@@ -139,9 +167,32 @@ public partial class 最適化比較{
         return this.範囲名一覧[キー]=表示文言.取得("{0}・{1}行目",this.対応ノード(範囲.ID)?.Label??範囲.ID,行);
     }
     [Parameter]public QueryOptimizationStage 選択段階{get;set;}=QueryOptimizationStage.Final;
+    [Parameter]public EventCallback<QueryOptimizationStage> 選択段階変更時{get;set;}
+    [Parameter]public EventCallback<bool> 計測コード変更時{get;set;}
+    [Parameter]public bool 段階変更禁止か{get;set;}
+    private async Task 右段階変更時Async(ChangeEventArgs 引数){
+        if(Enum.TryParse<QueryOptimizationStage>(引数.Value?.ToString(),out var 段階)){
+            this.選択段階=段階;
+            await this.選択段階変更時.InvokeAsync(段階);
+        }
+    }
+    private async Task 右計測変更時Async(ChangeEventArgs 引数){
+        var 計測=引数.Value is bool b&&b;
+        await this.計測コード変更時.InvokeAsync(計測);
+    }
+    private string? 外枠コード(){
+        if(this.REL生成原文 is not null){return this.REL生成原文.本文;}
+        if(this.REL変換前CSharp is not null){return this.REL変換前CSharp.本文;}
+        var 拡張=this.元コード.FirstOrDefault(文書=>!SourceEditor.IsRelationalPath(文書.名前)&&文書.本文.Contains("extension(",StringComparison.Ordinal));
+        if(拡張 is not null){return 拡張.本文;}
+        return this.元コード.FirstOrDefault(文書=>!SourceEditor.IsRelationalPath(文書.名前))?.本文;
+    }
     private bool 入力原文か,生成原文か;
     private bool 入力切替可能か=>this.入力原文 is not null&&!ReferenceEquals(this.入力原文,this.元コード.ElementAtOrDefault(this.元文書));
-    private 計画コード表示? 生成原文=>!this.計測コードか&&this.REL生成原文 is not null?this.REL生成原文:this.採用原文.ElementAtOrDefault(this.採用文書);
+    private 計画コード表示? 生成原文=>this.選択段階==QueryOptimizationStage.Final
+        ?(!this.計測コードか&&this.REL生成原文 is not null?this.REL生成原文:this.採用原文.ElementAtOrDefault(this.採用文書))
+        :this.段階の原文;
+    private bool 生成原文切替可能か=>this.生成原文 is not null&&this.表示本文(false) is not null&&this.生成原文.本文!=this.表示本文(false)?.本文;
     private bool 原文表示中(bool 元か)=>元か?this.入力原文か:this.生成原文か;
     private void 原文を切り替える(bool 元か){
         this.移動番号++;
@@ -150,14 +201,19 @@ public partial class 最適化比較{
     }
     private 計画コード表示? 表示本文(bool 元か){
         if(元か){return this.入力原文か?this.入力原文:this.元コード.ElementAtOrDefault(this.元文書);}
-        if(this.選択段階!=QueryOptimizationStage.Final){return this.段階の本文;}
+        if(this.選択段階!=QueryOptimizationStage.Final){return this.生成原文か?this.段階の原文:this.段階の本文;}
         if(this.生成原文か){return this.生成原文;}
         if(this.計測コードか){return this.採用コード.ElementAtOrDefault(this.採用文書);}
         if(this.REL生成原文 is not null){return this.REL展開;}
         var 情報=(this.元rel計画??this.計画).Nodes.FirstOrDefault()?.Properties;
         if(情報?.GetValueOrDefault(DatabaseDesigner.DisplayFinalBody) is{Length:>0} 展開){
-            if(this.段階の本文?.本文!=展開){this.段階の本文=new(表示文言.取得("呼び出し先を展開（表示用）"),展開,1,[]);}
-            return this.段階の本文;
+            if(this.展開元テキスト!=展開||this.展開の本文 is null){
+                this.展開元テキスト=展開;
+                var 外枠=this.外枠コード();
+                var 本文=外枠 is not null?計画コード表示.Extension内部を書き換える(外枠,展開):展開;
+                this.展開の本文=計画コード表示.作成(表示文言.取得("呼び出し先を展開（表示用）"),本文,1,[],表示用加工:true);
+            }
+            return this.展開の本文;
         }
         return 情報?.ContainsKey(DatabaseDesigner.DisplayBody)==true?null:this.採用コード.ElementAtOrDefault(this.採用文書);
     }

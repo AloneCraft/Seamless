@@ -38,8 +38,11 @@
     private RenderFragment ビルド用ソース操作(文書状態 文書)=> @<text>
         @{var 対象=new 管理対象("DB",文書.DB.Id);}
         @if(ビルドソースをコピーできるか(対象)){
+            var ラベル=文書.公開定義 is null||文書.未適用か||文書.未保管か||文書.競合した下書き is not null
+                ?表示文言.取得("下書きのDB全体のC#をコピー")
+                :表示文言.取得("現在 v{0} のDB全体のC#をコピー",文書.基準版);
             <button type="button" class="控えめボタン" disabled="@操作中か" data-ui-sound="copy" data-テキストコピー @onclick="()=>ビルドソースをコピーAsync(対象)">
-                <操作アイコン 種類="コピー"/>@表示文言.取得("ビルド用のDB全体のC#をコピー")
+                <操作アイコン 種類="コピー"/>@ラベル
             </button>
         }
     </text>;

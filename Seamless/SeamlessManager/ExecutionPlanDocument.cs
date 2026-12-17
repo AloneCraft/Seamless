@@ -62,17 +62,22 @@ public sealed record ExecutionPlanDocument(int SchemaVersion,string MethodKey,st
             var blob=reader.GetBlobReader(attribute.Value);if(blob.ReadUInt16()!=1){throw new InvalidDataException("計画属性の形式が不正です。");}
             var version=blob.ReadInt32();if(version is not (1 or 2)){throw new NotSupportedException("未対応の計画スキーマ: "+version);}
             var json=blob.ReadSerializedString()??throw new InvalidDataException("計画データがありません。");
-            if(version==2&&Encoding.UTF8.GetByteCount(json)>MaximumMetadataBytes){throw new InvalidDataException("計画メタデータが上限を超えています。");}
-            var plan=JsonSerializer.Deserialize<ExecutionPlanDocument>(json,ManagementJson.Options)??throw new InvalidDataException("計画が不正です。");
-            if(plan.SchemaVersion!=version||plan.Nodes is null||plan.Nodes.Any(node=>node is null||string.IsNullOrEmpty(node.Id)||node.Inputs is null||node.Properties is null)||plan.Nodes.Select(node=>node.Id).Distinct(StringComparer.Ordinal).Count()!=plan.Nodes.Length){throw new InvalidDataException("計画の版またはノード識別子が不正です。");}
-            var ids=plan.Nodes.Select(node=>node.Id).ToHashSet(StringComparer.Ordinal);if(plan.Nodes.Any(node=>node.Inputs.Any(input=>!ids.Contains(input)))){throw new InvalidDataException("接続先のない計画です。");}
-            if(plan.Edges is null||plan.Diagnostics is null||plan.Edges.Any(edge=>edge is null||!ids.Contains(edge.From)||!ids.Contains(edge.To)||string.IsNullOrEmpty(edge.Kind))){throw new InvalidDataException("意味付き接続が不正です。");}
-            if(version==2&&(plan.Nodes.Length>MaximumNodes||plan.Edges.Length>MaximumEdges||plan.OmittedNodeCount<0||plan.MetadataComplete&&plan.OmittedNodeCount>0)){throw new InvalidDataException("計画の収集状態または件数が不正です。");}
-            if(plan.CallSite is{} site&&(string.IsNullOrEmpty(site.Path)||string.IsNullOrEmpty(site.Caller)||site.Path.Length>4096||site.Caller.Length>4096||site.Path.Any(char.IsControl)||site.Caller.Any(char.IsControl)||site.Start<0||site.Length<=0||site.Length>int.MaxValue-site.Start)){throw new InvalidDataException("計画の呼び出し位置が不正です。");}
-            GeneratedExecutionCodeValidator.Validate(plan.GeneratedCode);
-            GeneratedExecutionCodeValidator.Validate(plan.ProfiledGeneratedCode);
-            plans.Add(plan);
+            plans.Add(ParseJson(json,version));
         }
         return plans.ToArray();
+    }
+
+    internal static ExecutionPlanDocument ParseJson(string json,int version){
+        if(version is not (1 or 2)){throw new NotSupportedException("未対応の計画スキーマ: "+version);}
+        if(version==2&&Encoding.UTF8.GetByteCount(json)>MaximumMetadataBytes){throw new InvalidDataException("計画メタデータが上限を超えています。");}
+        var plan=JsonSerializer.Deserialize<ExecutionPlanDocument>(json,ManagementJson.Options)??throw new InvalidDataException("計画が不正です。");
+        if(plan.SchemaVersion!=version||plan.Nodes is null||plan.Nodes.Any(node=>node is null||string.IsNullOrEmpty(node.Id)||node.Inputs is null||node.Properties is null)||plan.Nodes.Select(node=>node.Id).Distinct(StringComparer.Ordinal).Count()!=plan.Nodes.Length){throw new InvalidDataException("計画の版またはノード識別子が不正です。");}
+        var ids=plan.Nodes.Select(node=>node.Id).ToHashSet(StringComparer.Ordinal);if(plan.Nodes.Any(node=>node.Inputs.Any(input=>!ids.Contains(input)))){throw new InvalidDataException("接続先のない計画です。");}
+        if(plan.Edges is null||plan.Diagnostics is null||plan.Edges.Any(edge=>edge is null||!ids.Contains(edge.From)||!ids.Contains(edge.To)||string.IsNullOrEmpty(edge.Kind))){throw new InvalidDataException("意味付き接続が不正です。");}
+        if(version==2&&(plan.Nodes.Length>MaximumNodes||plan.Edges.Length>MaximumEdges||plan.OmittedNodeCount<0||plan.MetadataComplete&&plan.OmittedNodeCount>0)){throw new InvalidDataException("計画の収集状態または件数が不正です。");}
+        if(plan.CallSite is{} site&&(string.IsNullOrEmpty(site.Path)||string.IsNullOrEmpty(site.Caller)||site.Path.Length>4096||site.Caller.Length>4096||site.Path.Any(char.IsControl)||site.Caller.Any(char.IsControl)||site.Start<0||site.Length<=0||site.Length>int.MaxValue-site.Start)){throw new InvalidDataException("計画の呼び出し位置が不正です。");}
+        GeneratedExecutionCodeValidator.Validate(plan.GeneratedCode);
+        GeneratedExecutionCodeValidator.Validate(plan.ProfiledGeneratedCode);
+        return plan;
     }
 }

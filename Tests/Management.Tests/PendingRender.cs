@@ -16,7 +16,7 @@ internal class PendingRender<T>(IServiceProvider services,ILoggerFactory logger)
         return this.RenderRootComponentAsync(this.id.Value,ParameterView.FromDictionary(parameters));
     }
     internal Task Change(ulong id,object value)=>this.DispatchEventAsync(id,null,new ChangeEventArgs{Value=value});
-    internal ulong ChangeHandler()=>this.Frames().Single(f=>f.FrameType==RenderTreeFrameType.Attribute&&f.AttributeName=="onchange").AttributeEventHandlerId;
+    internal ulong ChangeHandler()=>this.Frames().First(f=>f.FrameType==RenderTreeFrameType.Attribute&&f.AttributeName=="onchange").AttributeEventHandlerId;
     internal string Attribute(string name){
         var frames=this.Frames();
         var attributes=frames.Concat(frames.Where(f=>f.FrameType==RenderTreeFrameType.Component).SelectMany(f=>{

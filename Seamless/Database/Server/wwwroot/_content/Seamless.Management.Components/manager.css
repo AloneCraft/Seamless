@@ -881,6 +881,12 @@ button.テキストボタン.ツリー追加行:hover{color:#405b49}
 .生成コード枠 .コード編集枠 textarea{height:clamp(84px,calc(var(--DB定義コード高さ,55vh)/2 - 64px),70vh);max-height:none;resize:none}
 .比較見出し>div{display:flex;align-items:center;justify-content:flex-start;gap:6px;min-width:0}
 :is(.DB定義コード,.対象定義エディター) .比較エディター .cm-mergeView{height:var(--比較コード高さ,56vh);max-height:none}
+.統合ソース折りたたみ{margin-bottom:10px;border:1px solid #d9e5db;border-radius:8px;padding:6px 10px;background:#fafcfb}
+.統合ソース折りたたみ>summary{cursor:pointer;font-weight:600;user-select:none}
+.統合ソース折りたたみ:not([open])>summary{margin-bottom:0}
+.統合ソース編集枠{margin-top:8px}
+.統合ソース編集枠 .比較エディター .cm-mergeView{height:auto;min-height:120px;max-height:30vh}
+.統合ソース編集枠 .DBコード枠 .コード編集枠 textarea{height:auto;min-height:120px;max-height:30vh}
 .DB定義コード二段 .比較エディター .cm-mergeView{height:clamp(96px,calc(var(--DB定義コード高さ,55vh)/2 - 82px),70vh)}
 .管理ワークスペース:has(.文書領域>div:not([hidden]) .比較全高){block-size:100dvh;min-block-size:100dvh}
 .文書領域:has(>div:not([hidden]) .比較全高){display:flex;flex-direction:column;padding-block-end:0}

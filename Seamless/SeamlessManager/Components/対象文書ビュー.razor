@@ -27,30 +27,28 @@
         }
         </div>
     }
-    @if(this.最適化を開いたか){
-        <div @attributes="@(タブ欄("最適化"))" hidden="@(状態.表示!="最適化")">
-            @if(this.下書きありか&&this.公開計画要求() is not null){
-                <label>@表示文言.取得("表示する版")
-                    <select @bind="this.最適化で選んだ版">
-                        <option value="Draft">@表示文言.取得("下書き")</option>
-                        <option value="Published">@表示文言.取得("公開版")</option>
-                    </select>
-                </label>
-            }
-            @if(this.最適化要求 is {} 最適化){
-                <関数データ @key="最適化" DB名="@DB名" 定義ID="@状態.定義ID" 対象="状態.対象!" ビュー="@(最適化.DraftRevision is null?this.公開の読取ビュー:this.読取ビュー)"
-                    関数="@(最適化.DraftRevision is null?関数対象:null)" 公開版="公開版" 下書き="最適化.ValidatedSnapshot"
-                    表示中か="@(表示中か&&状態.表示=="最適化")" 実行可能か="実行可能か" 計測設定可能か="false"
-                    ノード実測可能か="編集可能か" 最適化計画="最適化"/>
-            }else{
-                <p role="status">@表示文言.取得("クエリ図を見るには下書きを検証するか、公開版を選んでください。")</p>
-            }
-        </div>
-    }
     @if(状態.編集部品を開いたか){
         @if((状態.表示=="C#"||統合タブ表示中か)&&!一括データ表示か){@ビルド用操作}
         <div @attributes="@(タブ欄(統合タブ表示中か?状態.表示:状態.表示=="構造"?"構造":"C#"))" class="@(状態.表示=="C#"&&生成欄 is not null?"DB定義コード DB定義コード二段":null)" hidden="@(一括データ表示か||!統合タブ表示中か&&状態.表示 is not ("構造" or "C#"))">
-            @if(状態.relか){
+            @if(this.計画と編集を統合か){
+                <details class="統合ソース折りたたみ" open="@this.ソース定義を展開か">
+                    <summary @onclick:preventDefault="true" @onclick="()=>this.ソース定義を展開か=!this.ソース定義を展開か">@表示文言.取得(状態.relか?"REL 定義":"C# 定義")</summary>
+                    <div class="統合ソース編集枠">
+                    @if(状態.relか){
+                        var 現在=DatabaseDesigner.ReadRelationalMemberPart(定義,状態.対象!);
+                        var 公開=公開定義 is{} 公開版定義?DatabaseDesigner.ReadRelationalMemberPart(公開版定義,公開対象??状態.対象!):null;
+                        <変更ソース表示 @ref="relエディター" @key="状態.ID" 定義="定義" 公開="公開定義?.Source" 公開版="公開版"
+                            下書き部分一覧="@(現在 is null?[]:new[]{現在})" 公開部分一覧="@(公開 is null?[]:new[]{公開})"
+                            対象一覧="new[]{状態.対象!}" 編集可能か="編集可能か" 変更時="比較本文変更時"
+                            全定義表示か="true" 診断一覧="検証診断" 診断への初回スクロールか="false"
+                            ビルド用コピー対象="状態.対象" 公開ビルド入力="(公開定義,公開対象)"/>
+                    }else{
+                        <div class="@(状態.表示=="C#"?"DB定義コード上段":null)"><対象定義エディター @ref="エディター" ビルド用公開DB="ビルド用公開DB" 定義="定義" 公開定義="公開定義" 公開対象="公開対象" 比較本文変更時="比較本文変更時" 定義を開く時="定義を開く時" 検証診断="検証診断" 公開版="公開版" 対象="状態.対象!" 確認診断="@(状態.CSharp診断 is{} 診断&&ReferenceEquals(診断.定義,定義)?(診断.部分ID,診断.診断):null)" 表示モード="@編集表示" 表示モード変更時="編集表示変更時" 定義変更時="定義変更時" 未保存変更時="未保存時" 型候補="型候補" 編集可能か="編集可能か"/></div>
+                        @if((状態.表示=="C#"||統合タブ表示中か)&&!一括データ表示か){@生成欄}
+                    }
+                    </div>
+                </details>
+            }else if(状態.relか){
                 var 現在=DatabaseDesigner.ReadRelationalMemberPart(定義,状態.対象!);
                 var 公開=公開定義 is{} 公開版定義?DatabaseDesigner.ReadRelationalMemberPart(公開版定義,公開対象??状態.対象!):null;
                 <変更ソース表示 @ref="relエディター" @key="状態.ID" 定義="定義" 公開="公開定義?.Source" 公開版="公開版"
@@ -86,7 +84,27 @@
             }
             @if((計画要求??公開計画要求()) is{} 要求){
                 @if(公開計画を表示か){<p class="小案内">@表示文言.取得("公開版 v{0} の実行計画",公開版)</p>}
-                <実行計画ビュー DB名="@DB名" 定義ID="@状態.定義ID" 対象="要求" ソース="@(公開計画を表示か?公開定義!.Source:定義.Source)" 実測="@(公開計画を表示か?null:状態.実測)" 実績記録="@(公開計画を表示か?null:状態.実績)" トレース実行ID="@(公開計画を表示か?null:状態.トレース実行ID)" 資源記録="@(公開計画を表示か?null:状態.資源記録)" ノード実測="@(公開計画を表示か?null:状態.ノード実測)" 表示中か="@(表示中か&&(状態.表示=="実行計画"||this.統合タブ表示中か))" 共有描画方式="@共有描画方式" 描画方式変更時="描画方式変更時"/>
+                <実行計画ビュー DB名="@DB名" 定義ID="@状態.定義ID" 対象="要求" ソース="@(公開計画を表示か?公開定義!.Source:定義.Source)" 実測="@(公開計画を表示か?null:状態.実測)" 実績記録="@(公開計画を表示か?null:状態.実績)" トレース実行ID="@(公開計画を表示か?null:状態.トレース実行ID)" 資源記録="@(公開計画を表示か?null:状態.資源記録)" ノード実測="@(公開計画を表示か?null:状態.ノード実測)" 表示中か="@(表示中か&&(状態.表示=="実行計画"||this.統合タブ表示中か))" 共有描画方式="@共有描画方式" 描画方式変更時="描画方式変更時" 外部段階="this.選択段階" 外部段階変更時="段階=>this.選択段階=段階" 外部計測か="this.選択計測か" 外部計測変更時="計測=>this.選択計測か=計測"/>
+            }
+            @if(this.統合実行表示か){
+                this.データ定義を読む();
+                @if(this.下書きデータか){
+                    @if(this.下書き実行可能か&&this.計画の検証キー is{} 下書き&&this.読取ビュー is{} 定義){
+                        <関数データ DB名="@DB名" 定義ID="@状態.定義ID" 対象="状態.対象!" ビュー="定義" 公開版="公開版" 下書き="下書き"
+                            未保管か="未保管か" 表示中か="@(表示中か&&(状態.表示=="実行計画"||this.統合タブ表示中か))" 実行可能か="実行可能か" 計測設定可能か="false" ノード実測可能か="編集可能か"
+                            統合モードか="true" 外部段階="this.選択段階" 外部段階変更時="段階=>this.選択段階=段階" 外部計測か="this.選択計測か" 外部計測変更時="計測=>this.選択計測か=計測"/>
+                    }else{
+                        <p role="status">@(this.下書き実行案内??"下書きの読み取り実行を利用できません。")</p>
+                    }
+                }else if(!公開済みか){
+                    <section class="未適用テーブル">
+                        <span class="未適用印">@表示文言.取得("未適用")</span>
+                        @DBを開くボタン
+                    </section>
+                }else{
+                    <関数データ DB名="@DB名" 定義ID="@状態.定義ID" 対象="状態.対象!" 関数="関数対象" ビュー="ビュー定義" 公開版="公開版" 表示中か="@(表示中か&&(状態.表示=="実行計画"||this.統合タブ表示中か))" 実行可能か="実行可能か" 資源計測可能か="資源計測可能か" ノード実測可能か="編集可能か" ノード実測時="ノード実測時" 実測完了時="実測時" トレース実行時="トレース時" 資源記録時="資源記録時"
+                        統合モードか="true" 外部段階="this.選択段階" 外部段階変更時="段階=>this.選択段階=段階" 外部計測か="this.選択計測か" 外部計測変更時="計測=>this.選択計測か=計測"/>
+                }
             }
             @if(校正比較DB is{} DB&&公開対象 is{Kind:"View" or "TableFunction" or "ScalarFunction" or "Property"} 対象){
                 <details class="対象の校正比較" @ontoggle="校正比較開閉時">
@@ -156,18 +174,11 @@
     private string? ビュー読取対象;
     private QueryDesign? 読取ビュー,公開の読取ビュー;
     private Definition? ビュー読取公開定義;
-    private bool 最適化を開いたか;
-    private string 最適化で選んだ版="Draft";
-    private QueryPlanRequest? 最適化要求{
-        get{
-            if(this.削除予定か||this.下書き競合か){return null;}
-            if(this.下書きありか&&this.最適化で選んだ版=="Published"){return this.公開計画要求();}
-            if(this.計画の検証キー is not null&&this.計画要求 is {ValidatedSnapshot:not null} 検証){return 検証;}
-            if(this.下書きありか||this.未保管か||this.状態.編集中か){return null;}
-            return this.公開計画要求();
-        }
-    }
-    private bool 下書きデータか=>this.下書きありか&&this.状態.対象?.Kind is "View" or "ScalarFunction" or "TableFunction";
+    private QueryOptimizationStage 選択段階=QueryOptimizationStage.Final;
+    private bool 選択計測か;
+    private bool ソース定義を展開か=true;
+    private bool 統合実行表示か=>this.状態.対象?.Kind is "View" or "ScalarFunction" or "TableFunction" or "Property";
+    private bool 下書きデータか=>this.下書きありか&&this.統合実行表示か;
     private RenderFragment DBを開くボタン=>@<button type="button" class="主要ボタン" data-navigation-source="database" data-navigation-db="@状態.DBID" data-ui-sound="open" @onclick="DBを開くボタン時Async"><操作アイコン 種類="DB"/>@表示文言.取得("DBを開く")</button>;
     private string? 計画の案内=>this.下書き競合か?"DB画面で下書きの競合を解消してください。"
         :this.削除予定か?"このDBは削除予定です。"
@@ -184,7 +195,7 @@
     private QueryDesign? ビュー定義=>this.読取ビュー;
     private QueryPlanRequest? 公開計画要求(){
         if(this.削除予定か||this.公開定義 is null||this.公開版<=0){return null;}
-        if(this.公開対象 is{} 対象&&(対象.Kind is "View" or "ScalarFunction" or "TableFunction")){
+        if(this.公開対象 is{} 対象&&(対象.Kind is "View" or "ScalarFunction" or "TableFunction" or "Property")){
             return new(this.状態.定義ID,対象.Id,this.公開版);
         }
         if(this.状態.登録関数か){return new(this.状態.定義ID,this.実行対象ID,this.公開版);}
@@ -211,7 +222,7 @@
         this.読取ビュー=読む(this.定義,this.状態.対象);
         this.公開の読取ビュー=ReferenceEquals(this.定義,this.公開定義)?this.読取ビュー:読む(this.公開定義,this.公開対象);
         static QueryDesign? 読む(Definition? 定義,CatalogObject? 対象){
-            if(定義 is null||対象?.Kind is not ("View" or "ScalarFunction" or "TableFunction")){return null;}
+            if(定義 is null||対象?.Kind is not ("View" or "ScalarFunction" or "TableFunction" or "Property")){return null;}
             try{return DatabaseDesigner.ReadQuery(定義,対象.Id);}catch(ManagementException){return null;}
         }
     }
@@ -245,7 +256,6 @@
         else if(this.状態.表示=="データ"){this.データ定義を読む();this.状態.データを開いたか=true;}
         else if(this.状態.表示 is "構造" or "C#"){this.状態.編集部品を開いたか=true;}
         else if(this.状態.表示=="実行計画"){this.状態.計画を開いたか=true;}
-        else if(this.状態.表示=="最適化"){this.データ定義を読む();this.最適化を開いたか=true;}
         else{this.状態.履歴を開いたか=true;}
     }
     private async Task 未保存時(bool 値){this.状態.編集中か=値;await this.未保存変更時.InvokeAsync();}

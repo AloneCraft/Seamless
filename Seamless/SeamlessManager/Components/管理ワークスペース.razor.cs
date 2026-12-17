@@ -984,7 +984,9 @@ public partial class 管理ワークスペース{
         }
         var 本文=DatabaseDesigner.FormatCompactSource(ファイル.Text);
         await this.スクリプト.InvokeVoidAsync("navigator.clipboard.writeText",this.寿命.Token,本文);
-        this.案内=表示文言.取得("ビルド用に DB 全体の C# をコピーしました。");
+        this.案内=文書.公開定義 is null||文書.未適用か||文書.未保管か||文書.競合した下書き is not null
+            ?表示文言.取得("下書きの DB 全体の C# をコピーしました。")
+            :表示文言.取得("現在 v{0} の DB 全体の C# をコピーしました。",文書.基準版);
     },"ビルド用の DB ソースをコピー中",時計対象:this.対象DB(対象)?.Name);
 
     private async Task 操作IDをコピーAsync(Guid ID){

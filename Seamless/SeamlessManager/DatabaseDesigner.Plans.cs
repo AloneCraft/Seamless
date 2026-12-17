@@ -13,8 +13,11 @@ public static partial class DatabaseDesigner{
     private static string? ReadRelationalCSharp(QueryMember member){
         if(!member.Member.GetAttributes().Any(attribute=>attribute.AttributeClass?.ToDisplayString()=="Seamless.Database.RelationalDefinitionAttribute")||
             member.Syntax.Parent is not ExtensionBlockDeclarationSyntax extension){return null;}
-        var block=extension.WithMembers(Microsoft.CodeAnalysis.CSharp.SyntaxFactory.SingletonList(member.Syntax));
-        var text=block.ReplaceTrivia(block.DescendantTrivia(descendIntoTrivia:true).Where(trivia=>trivia.IsDirective),(_,_)=>default)
+        MemberDeclarationSyntax root=extension.WithMembers(Microsoft.CodeAnalysis.CSharp.SyntaxFactory.SingletonList(member.Syntax));
+        if(extension.Parent is Microsoft.CodeAnalysis.CSharp.Syntax.ClassDeclarationSyntax owner){
+            root=owner.WithAttributeLists(default).WithMembers(Microsoft.CodeAnalysis.CSharp.SyntaxFactory.SingletonList(root));
+        }
+        var text=root.ReplaceTrivia(root.DescendantTrivia(descendIntoTrivia:true).Where(trivia=>trivia.IsDirective),(_,_)=>default)
             .NormalizeWhitespace(eol:"\n").ToFullString().Trim()+"\n";
         return text.Length<=65536?text:null;
     }
@@ -117,12 +120,12 @@ public static partial class DatabaseDesigner{
             if(exactMember is not null){
                 method=exactMember as IMethodSymbol??(exactMember as IPropertySymbol)?.GetMethod;
             }else if(FindQueryMember(compilation,definition,objectId) is{} query){
-                if(query.Kind is not ("View" or "ScalarFunction" or "TableFunction")){throw new ManagementException("InvalidRequest","実行計画の対象にはビュー・関数・クエリを指定してください。");}
+                if(query.Kind is not ("View" or "ScalarFunction" or "TableFunction" or "Property")){throw new ManagementException("InvalidRequest","実行計画の対象にはビュー・関数・クエリを指定してください。");}
                 method=query.Member as IMethodSymbol??(query.Member as IPropertySymbol)?.GetMethod;
                 if(relationalSource is not null&&ReadRelationalCSharp(query) is{} code){relationalSource.Nodes[0].Properties.Add(RelationalCSharpProperty,code);}
             }else{
                 var item=Objects(definition).SingleOrDefault(item=>item.Id==objectId)??throw new ManagementException("NotFound","問い合わせがありません。");
-                if(item.Kind is not ("View" or "ScalarFunction" or "TableFunction" or "StoredProcedure")){throw new ManagementException("InvalidRequest","実行計画の対象にはビュー・関数・クエリを指定してください。");}
+                if(item.Kind is not ("View" or "ScalarFunction" or "TableFunction" or "StoredProcedure" or "Property")){throw new ManagementException("InvalidRequest","実行計画の対象にはビュー・関数・クエリを指定してください。");}
                 var members=Owner(Container(compilation,definition),item.Schema).GetMembers(item.Name);
                 if(members.Length>1){throw new ManagementException("Unsupported","実行計画の対象メンバーが複数あります。オーバーロードを区別できる宣言を指定してください。");}
                 var member=members.SingleOrDefault();

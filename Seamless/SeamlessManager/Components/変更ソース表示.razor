@@ -20,8 +20,8 @@
         <div class="比較スクロール" data-definition-label="@表示文言.取得("定義に移動")" data-definition-retry="@表示文言.取得("定義を再取得")" data-definition-unavailable="@表示文言.取得("表示できるソース定義がありません。")">
             <div class="比較内側">
                 <div class="比較見出し">
-                    <div>@if(ファイル.Before is not null){<コードコピー操作 比較側="a" 説明="@コピー説明(ファイル,コピー本文.現在)"/>}<span>@(左見出し??(公開版>0?表示文言.取得("現在 v{0}",公開版):表示文言.取得("現在 · 未公開")))</span></div>
-                    <div>@if(ファイル.After is not null){<コードコピー操作 比較側="b" 説明="@コピー説明(ファイル,コピー本文.下書き)"/>}<span>@表示文言.取得(ファイル.After is null?"削除予定":"下書き")</span></div>
+                    <div>@if(ファイル.Before is not null){<コードコピー操作 比較側="a" 説明="@コピー説明(ファイル,コピー本文.現在,公開側か:true)"/>}<span>@(左見出し??(公開版>0?表示文言.取得("現在 v{0}",公開版):表示文言.取得("現在 · 未公開")))</span></div>
+                    <div>@if(ファイル.After is not null){<コードコピー操作 比較側="b" 説明="@コピー説明(ファイル,コピー本文.下書き,公開側か:false)"/>}<span>@表示文言.取得(ファイル.After is null?"削除予定":"下書き")</span></div>
                 </div>
                 <div @ref="比較欄" class="比較エディター"></div>
             </div>
@@ -84,9 +84,11 @@
     [Parameter]public (Definition? DB,Definition? 公開クエリ) クエリコピー入力{get;set;}
     [Parameter]public CatalogObject? ビルド用コピー対象{get;set;}
     [Parameter]public (Definition? 定義,CatalogObject? 対象) 公開ビルド入力{get;set;}
-    private string コピー説明(SourceFileChange ファイル,string? 本文)=>this.クエリコピー入力.DB is not null
-        ||SourceEditor.IsRelationalPath(ファイル.Path)&&(this.ビルド用コピー対象 is not null||本文 is not null)
-            ?"ビルド用 C# をコピー":"コピー";
+    private string コピー説明(SourceFileChange ファイル,string? 本文,bool 公開側か=false){
+        var 版=公開側か?(this.公開版>0?$"現在 v{this.公開版}":"現在"):"下書き";
+        return this.クエリコピー入力.DB is not null||SourceEditor.IsRelationalPath(ファイル.Path)&&(this.ビルド用コピー対象 is not null||本文 is not null)
+            ?$"{版}のビルド用 C# をコピー":$"{版}をコピー";
+    }
     [Parameter]public bool 全定義表示か{get;set;}
     [Parameter]public bool 全高か{get;set;}
     [Parameter]public (string パス,int 位置)? 初回表示位置{get;set;}

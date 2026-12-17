@@ -395,6 +395,72 @@ public sealed class ViewPlanSourcePresentation{
             else{Assert.Contains(snippet,html);Assert.DoesNotContain("DifferentSource",html);}
         });
     }
+
+    [Fact]
+    public void BlockBodyFormatsIndentationAndOmitsSafeGlobalPrefix(){
+        const string raw="{\nvar items=global::System.Linq.Enumerable.Empty<int>();\nreturn items;\n    }";
+        var formatted=計画コード表示.作成("Method",raw,1,[],表示用加工:true);
+        Assert.Equal("{\n    var items=System.Linq.Enumerable.Empty<int>();\n    return items;\n}",formatted.本文);
+        var preserved=計画コード表示.作成("Method","{\nvar System=1;\nreturn global::System.Linq.Enumerable.Empty<int>();\n}",1,[],表示用加工:true);
+        Assert.Contains("global::System.Linq.Enumerable.Empty<int>()",preserved.本文);
+    }
+
+    [Fact]
+    public void ExtensionBodyRewritesInsideExtensionBlock(){
+        const string shell="public static partial class S {\n    extension(global::Db.IReader q) {\n        public int V => q.Items.Count;\n    }\n}";
+        var single=計画コード表示.Extension内部を書き換える(shell,"return q.Filtered.Count;");
+        Assert.Contains("public static partial class S",single);
+        Assert.Contains("extension(global::Db.IReader q)",single);
+        Assert.Contains("public int V => q.Filtered.Count;",single);
+        var block=計画コード表示.Extension内部を書き換える(shell,"{\nvar c = q.Filtered.Count;\nreturn c;\n}");
+        Assert.Contains("get",block);
+        Assert.Contains("var c = q.Filtered.Count;",block);
+    }
+
+    [Fact]
+    public async Task RightCodeHeaderHasStageSelectorAndNoTopStageRow(){
+        var source=new SourceSnapshot("1",[new("Query.cs","int Query()=>1;")],[]);
+        var node=new ExecutionPlanNode("n","SourceOperator","Where",[],null,"Query.cs",0,15,new()){Layer="Original"};
+        var plan=new global::Seamless.Management.ExecutionPlanDocument(2,"Query","test",new('A',64),new('B',64),[node],JsonSerializer.SerializeToElement(new{}));
+        var result=new QueryPlanResult("db",1,new('C',64),source.Hash(),false,new("Query",["Query"],[plan]));
+        var operations=DispatchProxy.Create<IManagementOperations,Reads>();
+        ((Reads)(object)operations).Result=result;
+        using var provider=new ServiceCollection().AddLogging().AddSingleton(operations).AddSingleton<IJSRuntime,Scripts>().BuildServiceProvider();
+        await using var renderer=new HtmlRenderer(provider,provider.GetRequiredService<ILoggerFactory>());
+        await renderer.Dispatcher.InvokeAsync(async()=>{
+            var rendered=await renderer.RenderComponentAsync<実行計画ビュー>(ParameterView.FromDictionary(new Dictionary<string,object?>{
+                {"DB名","DB"},{"定義ID","db"},{"対象",new QueryPlanRequest("db","Query",1)},{"ソース",source}
+            }));
+            var html=WebUtility.HtmlDecode(rendered.ToHtmlString());
+            Assert.DoesNotContain("class=\"計画段階選択\"",html);
+            var right=html[html.IndexOf("data-plan-code-side=\"selected\"",StringComparison.Ordinal)..];
+            Assert.Contains("aria-label=\"表示する段階\"",right);
+            Assert.Contains("計測あり",right);
+        });
+    }
+
+    [Fact]
+    public void LinqStageRewritesToExtensionMethodChainWithIndentedArgumentsAndNoRedundantCast(){
+        const string shell="public static partial class スキーマ {\n    extension(global::Db.IReader q) {\n        public global::Seamless.Collections.ISet<global::Db.OutRow> 在庫切れ商品 => q.商品;\n    }\n}";
+        const string stage="return global::System.Linq.Enumerable.Distinct<global::Db.OutRow>(global::System.Linq.Enumerable.Select<global::Db.Item,global::Db.OutRow>(global::System.Linq.Enumerable.Where<global::Db.Item>((global::System.Collections.Generic.IEnumerable<global::Db.Item>)reader.商品, 行 => (行.在庫数 == 0)), 行 => new global::Db.OutRow(行.商品ID, 行.名前, 行.在庫数)));";
+        var combined=計画コード表示.Extension内部を書き換える(shell,stage);
+        var formatted=計画コード表示.作成("Stage",combined,1,[],表示用加工:true);
+        Assert.Contains("extension(Db.IReader q)",formatted.本文);
+        Assert.Contains("=>",formatted.本文);
+        Assert.DoesNotContain("return ",formatted.本文);
+        Assert.DoesNotContain("IEnumerable<",formatted.本文);
+        Assert.DoesNotContain("System.Linq.Enumerable.",formatted.本文);
+        Assert.DoesNotContain("reader.",formatted.本文);
+        Assert.Contains("q.商品",formatted.本文);
+        Assert.Contains(".Where(",formatted.本文);
+        Assert.Contains(".Select(",formatted.本文);
+        Assert.Contains(".Distinct()",formatted.本文);
+        Assert.Contains("\n                .Where(",formatted.本文);
+        Assert.Contains("\n                .Select(",formatted.本文);
+        Assert.Contains("\n                .Distinct()",formatted.本文);
+        Assert.Contains("new Db.OutRow(",formatted.本文);
+        Assert.Contains("行.商品ID,",formatted.本文);
+    }
     public sealed class Editor:実行計画ビュー{
         [Parameter]public Action<Editor> Capture{get;set;}=null!;
         protected override void OnInitialized()=>this.Capture(this);
