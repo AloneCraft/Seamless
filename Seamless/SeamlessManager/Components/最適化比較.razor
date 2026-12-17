@@ -59,6 +59,24 @@
     [Parameter]public QueryVisualizationData? 実測データ{get;set;}
     [Parameter]public IReadOnlyDictionary<string,QueryExecutionOperatorFlow>? 演算再生記録{get;set;}
     [Parameter]public long? 再生位置{get;set;}
+    private static RenderFragment 本文表示(計画コード表示 文書,string 見出し)=>描画=>{
+        描画.OpenComponent<色付きコード>(0);
+        描画.AddAttribute(1,nameof(色付きコード.文書),文書);
+        描画.AddAttribute(2,nameof(色付きコード.見出し),見出し);
+        描画.CloseComponent();
+    };
+    // 強調範囲とスクロールは親で更新し、同じ文書の行番号と字句は描画し直さない。
+    private sealed class 色付きコード:ComponentBase{
+        [Parameter]public 計画コード表示 文書{get;set;}=default!;
+        [Parameter]public string 見出し{get;set;}="";
+        private (計画コード表示? 文書,string? 見出し) 表示済み;
+        protected override bool ShouldRender()=>!ReferenceEquals(this.表示済み.文書,this.文書)||this.表示済み.見出し!=this.見出し;
+        protected override void BuildRenderTree(Microsoft.AspNetCore.Components.Rendering.RenderTreeBuilder builder){
+            this.表示済み=(this.文書,this.見出し);
+            本文(this.文書,this.見出し)(builder);
+        }
+    }
+    private static RenderFragment 本文(計画コード表示 現在,string コード見出し)=>@<text><pre class="計画コード行番号" aria-hidden="true">@string.Join('\n',現在.表示行番号)</pre><pre class="計画コード本文"><code data-plan-code data-plan-document="@現在.表示ID" role="textbox" aria-multiline="true" aria-readonly="true" aria-label="@コード見出し">@foreach(var 断片 in 現在.色付き本文){<span class="@断片.Style">@断片.Text</span>}</code></pre></text>;
     private RenderFragment コード欄(bool 元か)=>@<div class="計画コード欄" data-plan-code-side="@(元か?"original":"selected")">
         @{
             var 文書=this.文書一覧(元か);
@@ -83,7 +101,7 @@
         <div class="計画コードスクロール" tabindex="0" aria-label="@コード見出し"
             data-plan-span-start="@現在範囲?.開始" data-plan-span-length="@現在範囲?.長さ" data-plan-span-node="@現在範囲?.ID" data-plan-reveal="@this.移動番号">
             @if(現在 is not null){
-                <pre class="計画コード行番号" aria-hidden="true">@string.Join('\n',現在.表示行番号)</pre><pre class="計画コード本文"><code data-plan-code data-plan-document="@現在.表示ID" role="textbox" aria-multiline="true" aria-readonly="true" aria-label="@コード見出し">@foreach(var 断片 in 現在.色付き本文){<span class="@断片.Style">@断片.Text</span>}</code></pre>
+                @本文表示(現在,コード見出し)
             }else{<p role="status">@表示文言.取得(元か?"対応するソース範囲を取得できません。":"この段階のコードの記録がありません。")</p>}
         </div>
         @if(!元か&&現在 is not null&&this.元コード.FirstOrDefault()?.本文==現在.本文){
