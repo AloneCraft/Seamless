@@ -25,7 +25,9 @@ public sealed partial class DatabaseRegistry:ISqlCatalog{
         IReadOnlyList<DatabaseViewDefinition>? views=null,IReadOnlyList<DatabaseRoutineDefinition>? routines=null,string? defaultCollation=null)=>
         this.Register(new DatabaseRegistration(name,adapter,readOnly,schemaFingerprint,views??[],routines??[],defaultCollation){SqlOrigin=sqlOrigin});
     internal void Register(DatabaseRegistration registration){
-        var (name,adapter,_,_,views,routines,_)=registration;
+        // 登録は共通復旧より先に行う。動的スキーマを読む SchemaFingerprint はここでは取得しない。
+        var name=registration.Name;
+        var adapter=registration.Adapter;
         ArgumentException.ThrowIfNullOrWhiteSpace(name);
         ArgumentNullException.ThrowIfNull(adapter);
         lock(this.publicationGate){
@@ -34,8 +36,8 @@ public sealed partial class DatabaseRegistry:ISqlCatalog{
             if(this.GatewayTransactions is not null){if(candidate.Database.Options.GatewayProfile is null){throw new InvalidOperationException("All registered Gateway databases must use the common storage profile.");}this.GatewayTransactions.Register(name,candidate);}
             else if(candidate.Database.Options.GatewayProfile is not null){throw new InvalidOperationException("The database requires its owning Gateway transaction manager.");}
         }
-        var registeredViews=views;
-        var registeredRoutines=routines;
+        var registeredViews=registration.Views;
+        var registeredRoutines=registration.Routines;
         if(adapter is InProcessDatabaseAdapter inProcess){
             registeredViews=inProcess.IncludeNativeViews(name,registeredViews);
             registeredRoutines=inProcess.IncludeRelationalRoutines(registeredRoutines);
