@@ -295,6 +295,39 @@ public sealed class TreeExpansion{
         if(scenario=="removed"){Assert.DoesNotContain("first",queries);}
         else{Assert.Equal("current",Assert.Single(queries["first"]).Target.DefinitionId);}
     }
+    [Fact]public async Task ReopeningPublishedDatabaseRetriesFailedQueryList(){
+        var operations=DispatchProxy.Create<IManagementOperations,TreeOperations>();var fake=(TreeOperations)(object)operations;
+        await using var workspace=Workspace(operations);
+        Parameter(workspace,"利用者",new UserInfo("viewer",[new("*",ManagementPermission.View)],false));
+        var db=Get<CatalogDatabase[]>(workspace,"DB一覧")[0];
+        Task Open()=>(Task)Invoke(workspace,"DB文書を読み込むAsync",db)!;
+        fake.PendingQueries=Task.FromException<CatalogPage<DefinitionSummary>>(new IOException("disconnected"));
+        await Assert.ThrowsAsync<IOException>(Open);
+        fake.PendingQueries=null;
+        fake.Queries=[new(new("retry",db.Id,DefinitionKind.Query,"Reports","Run",false),1,"owner",DateTimeOffset.UtcNow,"artifact")];
+        await Open();
+        await Open();
+        Assert.Equal(1,fake.QueryReads);
+        Assert.Equal("v1",fake.QueryVersion);
+        Assert.Equal("retry",Assert.Single(Get<Dictionary<string,FunctionSummary[]>>(workspace,"登録関数一覧")[db.Id]).Target.DefinitionId);
+    }
+    [Theory,InlineData("user"),InlineData("revoked"),InlineData("unsupported")]
+    public async Task PublishedTreeRejectsLateQueryListAfterAccessChanges(string scenario){
+        var operations=DispatchProxy.Create<IManagementOperations,TreeOperations>();var fake=(TreeOperations)(object)operations;
+        await using var workspace=Workspace(operations);
+        Parameter(workspace,"利用者",new UserInfo("viewer",[new("*",ManagementPermission.View)],false));
+        var db=Get<CatalogDatabase[]>(workspace,"DB一覧")[0];
+        var pending=new TaskCompletionSource<CatalogPage<DefinitionSummary>>(TaskCreationOptions.RunContinuationsAsynchronously);
+        fake.PendingQueries=pending.Task;
+        var open=(Task)Invoke(workspace,"DB文書を読み込むAsync",db)!;
+        Assert.False(open.IsCompleted);
+        Parameter(workspace,"利用者",scenario=="revoked"?new UserInfo("viewer",[],false):new UserInfo("other",[new("*",ManagementPermission.View)],false));
+        if(scenario=="unsupported"){pending.SetException(new ManagementException("Unsupported","登録クエリ未対応"));}
+        else{pending.SetResult(new([],0,false,"v1"));}
+        Assert.Equal("Permission",(await Assert.ThrowsAsync<ManagementException>(()=>open)).Code);
+        Assert.DoesNotContain(db.Id,Get<Dictionary<string,公開DB表示状態>>(workspace,"公開DB一覧"));
+        Assert.DoesNotContain(db.Id,Get<Dictionary<string,FunctionSummary[]>>(workspace,"登録関数一覧"));
+    }
     [Theory,InlineData(true,false,false),InlineData(false,false,false),InlineData(false,true,false),InlineData(false,true,true),InlineData(false,false,true)]
     public async Task LatePublishedObjectsCannotRestoreAnObsoleteTree(bool removed,bool failed,bool monitor){
         var operations=DispatchProxy.Create<IManagementOperations,TreeOperations>();var fake=(TreeOperations)(object)operations;
@@ -855,6 +888,7 @@ public sealed class TreeExpansion{
         public CatalogPage<CatalogDatabase>? Databases;
         public int DefinitionReads;
         public int QueryReads;
+        public string? QueryVersion;
         public Draft? Draft;
         public Task<CatalogPage<CatalogObject>> Objects=Task.FromResult(new CatalogPage<CatalogObject>([],0,false,"v1"));
         public Task<CatalogPage<DefinitionSummary>>? PendingQueries;
@@ -871,11 +905,12 @@ public sealed class TreeExpansion{
             nameof(IManagementOperations.FunctionsAsync)=>Task.FromResult(new CatalogPage<FunctionSummary>([],0,false,"")),
             nameof(IManagementOperations.SchemasAsync)=>Task.FromResult(new CatalogPage<CatalogSchema>([],0,false,this.Databases?.VersionToken??"v1")),
             nameof(IManagementOperations.ObjectsAsync)=>this.Objects,
-            nameof(IManagementOperations.QueriesAsync)=>this.PendingQueries??this.ReadQueries(),
+            nameof(IManagementOperations.QueriesAsync)=>this.PendingQueries??this.ReadQueries((CatalogRequest)args![0]!),
             _=>throw new InvalidOperationException(method.Name)
         };
         private Task<DefinitionVersion> ReadDefinition(string id){this.DefinitionReads++;return this.Read(id);}
-        private Task<CatalogPage<DefinitionSummary>> ReadQueries(){
+        private Task<CatalogPage<DefinitionSummary>> ReadQueries(CatalogRequest request){
+            this.QueryVersion=request.VersionToken;
             this.QueryReads++;
             return Task.FromResult(new CatalogPage<DefinitionSummary>(this.Queries,0,false,""));
         }

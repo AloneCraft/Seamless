@@ -43,12 +43,12 @@ public partial class 管理ワークスペース{
         if(!取消.CanBeCanceled){取消=this.寿命.Token;}
         if(!this.権限があるか(DB.Name,ManagementPermission.View)){throw new ManagementException("Permission",表示文言.取得("権限がありません。"));}
         if(一覧番号 is null&&this.公開DB一覧.TryGetValue(DB.Id,out var 既存)&&既存.DB==DB){return;}
-        var 番号=this.公開項目読込開始(DB.Id);
+        var 要求=this.公開項目読込開始(DB.Id);
         var スキーマ=new List<string>();var 一覧=new List<CatalogObject>();var 版=this.カタログ版;long 次=0;
         while(true){
             var 頁=await this.管理操作.SchemasAsync(new(DB.Id,版,次),取消);
             取消.ThrowIfCancellationRequested();
-            if(!this.公開項目読込中か(DB.Id,番号,一覧番号)){return;}
+            if(!this.公開項目読込中か(DB,要求,一覧番号)){return;}
             foreach(var 項目 in 頁.Items){if(項目.Name.Length>0){スキーマ.Add(項目.Name);}}
             版=頁.VersionToken;
             if(!頁.HasMore){break;}
@@ -59,14 +59,14 @@ public partial class 管理ワークスペース{
         while(true){
             var 頁=await this.管理操作.ObjectsAsync(new(DB.Id,版,次),取消);
             取消.ThrowIfCancellationRequested();
-            if(!this.公開項目読込中か(DB.Id,番号,一覧番号)){return;}
+            if(!this.公開項目読込中か(DB,要求,一覧番号)){return;}
             一覧.AddRange(頁.Items);
             if(!頁.HasMore){break;}
             if(一覧.Count>8192){throw new ManagementException("Limit","公開カタログの表示件数が上限を超えています。");}
             次=頁.NextCursor;
         }
-        if(this.破棄済みか||!this.権限があるか(DB.Name,ManagementPermission.View)){throw new ManagementException("Permission",表示文言.取得("権限がありません。"));}
-        this.公開DB一覧[DB.Id]=new(DB,版,スキーマ.ToArray(),一覧.ToArray());await this.登録関数を読むAsync(DB,取消,一覧番号);
+        // 表だけを取得済みにすると、登録クエリの通信失敗後に開き直しても再取得されない。
+        await this.登録関数を読むAsync(DB,取消,一覧番号,new(DB,版,スキーマ.ToArray(),一覧.ToArray()));
     }
     private CatalogObject[] 公開ツリー項目(公開DB表示状態 文書)=>[..文書.オブジェクト,..this.登録関数一覧.GetValueOrDefault(文書.DB.Id,[]).Select(関数=>new CatalogObject("registered:"+関数.Target.DefinitionId,関数.Name,"","RegisteredFunction",""))];
     private bool 文書は未適用か(対象文書状態 文書){if(this.公開情報表示か(文書.DBID)){return false;}return this.対象の定義文書(文書).未適用か;}

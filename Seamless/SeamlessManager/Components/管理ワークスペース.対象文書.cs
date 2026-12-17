@@ -96,33 +96,42 @@ public partial class 管理ワークスペース{
     // 一覧の版が同じでも登録クエリは変わる。DB ごとに最後に開始した読み取りだけを採用する。
     private readonly Dictionary<string,long> 公開項目読込番号=new(StringComparer.Ordinal);
     private long 公開項目連番;
-    private long 公開項目読込開始(string ID)=>this.公開項目読込番号[ID]=++this.公開項目連番;
+    private (long 番号,string? 取得者) 公開項目読込開始(string ID)=>(this.公開項目読込番号[ID]=++this.公開項目連番,this.利用者?.Name);
     // 一覧の順序が変わると、同じ DB の次の読込が始まる前にも旧一覧の応答が届く。
-    private bool 公開項目読込中か(string ID,long 番号,long? 一覧番号)=>
-        this.公開項目読込番号.GetValueOrDefault(ID)==番号&&(一覧番号 is null||this.一覧が現行か(一覧番号.Value));
-    private async Task 登録関数を読むAsync(CatalogDatabase DB,CancellationToken 取消=default,long? 一覧番号=null){
+    private bool 公開項目読込中か(CatalogDatabase DB,(long 番号,string? 取得者) 要求,long? 一覧番号){
+        if(this.公開項目読込番号.GetValueOrDefault(DB.Id)!=要求.番号||一覧番号 is{} 世代&&!this.一覧が現行か(世代)){return false;}
+        if(this.破棄済みか||要求.取得者!=this.利用者?.Name||!this.権限があるか(DB.Name,ManagementPermission.View)){
+            throw new ManagementException("Permission",表示文言.取得("権限がありません。"));
+        }
+        return true;
+    }
+    private async Task 登録関数を読むAsync(CatalogDatabase DB,CancellationToken 取消=default,long? 一覧番号=null,公開DB表示状態? 公開=null){
         if(!取消.CanBeCanceled){取消=this.寿命.Token;}
-        var 番号=this.公開項目読込開始(DB.Id);
+        var 要求=this.公開項目読込開始(DB.Id);
         try{
-            List<FunctionSummary>? 一覧=null;long 次=0;var 版="";
+            List<FunctionSummary>? 一覧=null;long 次=0;var 版=公開?.カタログ版??"";
             while(true){
                 var 頁=await this.管理操作.QueriesAsync(new(DB.Id,版,次),取消);
                 取消.ThrowIfCancellationRequested();
-                if(!this.公開項目読込中か(DB.Id,番号,一覧番号)){return;}
+                if(!this.公開項目読込中か(DB,要求,一覧番号)){return;}
                 if(一覧 is null&&!頁.HasMore){
                     FunctionSummary[] 結果=頁.Items.Length==0?[]:new FunctionSummary[頁.Items.Length];
                     for(var i=0;i<結果.Length;i++){結果[i]=要約(頁.Items[i]);}
-                    this.登録関数一覧[DB.Id]=結果;
+                    反映(結果);
                     return;
                 }
                 一覧??=new(頁.Items.Length);
                 foreach(var 項目 in 頁.Items){一覧.Add(要約(項目));}
-                if(!頁.HasMore){this.登録関数一覧[DB.Id]=一覧.ToArray();return;}
+                if(!頁.HasMore){反映(一覧.ToArray());return;}
                 次=頁.NextCursor;版=頁.VersionToken;
             }
         }catch(ManagementException 例外)when(例外.Code=="Unsupported"){
             取消.ThrowIfCancellationRequested();
-            if(this.公開項目読込中か(DB.Id,番号,一覧番号)){this.登録関数一覧[DB.Id]=[];}
+            if(this.公開項目読込中か(DB,要求,一覧番号)){反映([]);}
+        }
+        void 反映(FunctionSummary[] 関数){
+            if(公開 is not null){this.公開DB一覧[DB.Id]=公開;}
+            this.登録関数一覧[DB.Id]=関数;
         }
         FunctionSummary 要約(DefinitionSummary 項目)=>new(new(FunctionOrigin.RegisteredEntry,DB.Id,項目.Definition.Id,項目.Definition.Id),
             項目.Definition.Id,"",項目.Version,項目.ArtifactHash,項目.Definition.WritesData){DeclaringType=項目.Definition.EntryType,EntryMember=項目.Definition.EntryMember};
