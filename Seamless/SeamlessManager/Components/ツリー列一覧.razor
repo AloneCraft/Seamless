@@ -95,25 +95,26 @@
     </span>;
     // 表示中の列と同じ1行・同じ高さで編集する。初期値・変換式は行の上へ重ねて開き、他の行の位置を動かさない。
     private RenderFragment 列入力()=>@<text>
-        <div class="ツリー列外枠 ツリー列編集中" data-column-editor="@(元の列?.Name??"")" data-editor-initial-focus="@(型へフォーカスか?"type":"name")" role="group" aria-label="@表示文言.取得(編集文言)" @onkeydown="列編集キー時Async">
+        @{var 編集元=編集世代;}
+        <div @key="編集元" class="ツリー列外枠 ツリー列編集中" data-column-editor="@(元の列?.Name??"")" data-editor-initial-focus="@(型へフォーカスか?"type":"name")" role="group" aria-label="@表示文言.取得(編集文言)" @onkeydown="引数=>編集中か(編集元)?列編集キー時Async(引数):Task.CompletedTask">
             <span class="ツリー列ドラッグ" aria-hidden="true">@if(元の列 is null){<span class="新規入力印">＊</span>}else{<操作アイコン 種類="ドラッグ"/>}</span>
             <div class="ツリー列行 ツリー列編集行">
-                <input @ref="名前入力" data-column-name-input aria-label="@表示文言.取得(引数か?"引数名":"列名")" disabled="@(!編集可能か||編集操作停止中か||保存中か)" @bind="列名" @bind:event="oninput" @onkeydown="列入力キー時Async"/>
-                <span class="ツリー列型入力" @onkeydown="列入力キー時Async"><型入力 ラベル="@(引数か?"引数の型":"列の型")" 値="@列型" 候補="列の型候補" 値変更時="型変更"/></span>
+                <input @ref="名前入力" data-column-name-input aria-label="@表示文言.取得(引数か?"引数名":"列名")" disabled="@(!編集可能か||編集操作停止中か||保存中か)" @bind:get="列名" @bind:set="値=>{if(入力できるか(編集元)){列名=値??string.Empty;}}" @bind:event="oninput" @onkeydown="引数=>編集中か(編集元)?列入力キー時Async(引数):Task.CompletedTask"/>
+                <span class="ツリー列型入力" @onkeydown="引数=>編集中か(編集元)?列入力キー時Async(引数):Task.CompletedTask"><型入力 ラベル="@(引数か?"引数の型":"列の型")" 値="@列型" 候補="列の型候補" 値変更時="型=>{if(入力できるか(編集元)){型変更(型);}}"/></span>
                 @if(テーブルか){
-                    <列主キー切替 値="@主キーか" 値変更時="主キー変更" 無効か="@(!編集可能か||編集操作停止中か||保存中か)"/>
-                    <label><input type="checkbox" data-column-nullable checked="@NULL許容か" disabled="@(!編集可能か||編集操作停止中か||保存中か||主キーか)" @onchange="NULL許容変更"/>@表示文言.取得("NULL許容")</label>
-                    <button type="button" class="行右ボタン" aria-expanded="@式表示中か.ToString().ToLowerInvariant()" title="@表示文言.取得("初期値・変換式")" aria-label="@表示文言.取得("初期値・変換式")" data-ui-sound="change" @onclick="()=>式表示中か=!式表示中か"><操作アイコン 種類="編集"/></button>
+                    <列主キー切替 値="@主キーか" 値変更時="値=>{if(入力できるか(編集元)){主キー変更(値);}}" 無効か="@(!編集可能か||編集操作停止中か||保存中か)"/>
+                    <label><input type="checkbox" data-column-nullable checked="@NULL許容か" disabled="@(!編集可能か||編集操作停止中か||保存中か||主キーか)" @onchange="引数=>{if(入力できるか(編集元)){NULL許容変更(引数);}}"/>@表示文言.取得("NULL許容")</label>
+                    <button type="button" class="行右ボタン" aria-expanded="@式表示中か.ToString().ToLowerInvariant()" title="@表示文言.取得("初期値・変換式")" aria-label="@表示文言.取得("初期値・変換式")" data-ui-sound="change" @onclick="()=>{if(入力できるか(編集元)){式表示中か=!式表示中か;}}"><操作アイコン 種類="編集"/></button>
                 }
                 @if(元の列 is not null){
-                    <button type="button" class="行右ボタン" title="@表示文言.取得("削除")" aria-label="@表示文言.取得("削除")" disabled="@(編集操作停止中か||保存中か)" data-ui-sound="edit" @onclick="()=>反映Async(true)"><操作アイコン 種類="削除"/></button>
+                    <button type="button" class="行右ボタン" title="@表示文言.取得("削除")" aria-label="@表示文言.取得("削除")" disabled="@(編集操作停止中か||保存中か)" data-ui-sound="edit" @onclick="()=>編集中か(編集元)?反映Async(true):Task.CompletedTask"><操作アイコン 種類="削除"/></button>
                 }
-                <button type="button" class="行右ボタン" title="@表示文言.取得("下書きに反映 · Enter")" aria-label="@表示文言.取得("下書きに反映")" disabled="@(!編集可能か||編集操作停止中か||保存中か)" data-ui-sound="confirm" @onclick="確定Async"><操作アイコン 種類="確認"/></button>
-                <button type="button" class="行右ボタン" title="@表示文言.取得("取消")" aria-label="@表示文言.取得("取消")" disabled="@保存中か" data-edit-cancel data-ui-sound="cancel" @onclick="取消Async"><操作アイコン 種類="戻す"/></button>
+                <button type="button" class="行右ボタン" title="@表示文言.取得("下書きに反映 · Enter")" aria-label="@表示文言.取得("下書きに反映")" disabled="@(!編集可能か||編集操作停止中か||保存中か)" data-ui-sound="confirm" @onclick="()=>編集中か(編集元)?確定Async():Task.CompletedTask"><操作アイコン 種類="確認"/></button>
+                <button type="button" class="行右ボタン" title="@表示文言.取得("取消")" aria-label="@表示文言.取得("取消")" disabled="@保存中か" data-edit-cancel data-ui-sound="cancel" @onclick="()=>編集中か(編集元)?取消Async():Task.CompletedTask"><操作アイコン 種類="戻す"/></button>
             </div>
             @if(式表示中か){
                 <div class="ツリー列式ポップ" role="dialog" aria-label="@表示文言.取得("初期値・変換式")">
-                    <label class="ツリー列式">@表示文言.取得("初期値・変換式")<input aria-label="@表示文言.取得("初期値・変換式")" title="@表示文言.取得("既存行へ設定するC#式。nullも明示できます。")" disabled="@(!編集可能か||編集操作停止中か||保存中か)" @bind="列式" @bind:event="oninput"/></label>
+                    <label class="ツリー列式">@表示文言.取得("初期値・変換式")<input aria-label="@表示文言.取得("初期値・変換式")" title="@表示文言.取得("既存行へ設定するC#式。nullも明示できます。")" disabled="@(!編集可能か||編集操作停止中か||保存中か)" @bind:get="列式" @bind:set="値=>{if(入力できるか(編集元)){列式=値??string.Empty;}}" @bind:event="oninput"/></label>
                     <p class="ツリー列未対応" role="status">@表示文言.取得("新規行の既定値は未対応です。初期式は既存行の移行時に使用します。")</p>
                 </div>
             }
@@ -156,6 +157,9 @@
         this.移動取消();
     }
     private void 移動取消(){this.移動元=null;this.移動先=null;}
+    private long 編集世代;
+    private bool 編集中か(long 編集元)=>編集元==this.編集世代&&this.編集基準 is not null;
+    private bool 入力できるか(long 編集元)=>this.編集中か(編集元)&&this.編集可能か&&!this.編集操作停止中か&&!this.保存中か;
     private string 列名="",列型="int",列式="";
     private string? 案内;
     private bool 主キーか,NULL許容か,保存中か,式表示中か;
@@ -238,7 +242,7 @@
     public async Task 追加開始Async(){
         if(!this.編集可能か||this.編集操作停止中か||this.保存中か||this.編集基準 is not null){return;}
         if(!this.読み込む()||this.基準 is null){await this.InvokeAsync(this.StateHasChanged);return;}
-        this.編集基準=this.基準;this.元の列=null;this.型へフォーカスか=false;this.追加へフォーカスか=true;
+        this.編集世代++;this.編集基準=this.基準;this.元の列=null;this.型へフォーカスか=false;this.追加へフォーカスか=true;
         var 既定名=this.引数か?"parameter":"Column";
         this.列名=既定名;var 番号=1;while(this.対象項目(this.基準).Any(列=>列.Name==this.列名)){this.列名=既定名+番号++;}
         this.列型="int";this.列式="";this.主キーか=false;this.NULL許容か=false;this.案内=null;await this.未保存変更時.InvokeAsync();await this.InvokeAsync(this.StateHasChanged);
@@ -254,7 +258,7 @@
         _=>Task.CompletedTask
     };
     private Task 編集開始(ColumnDesign 列)=>this.列編集を開始Async(列,型へ:false);
-    private async Task 列編集を開始Async(ColumnDesign 列,bool 型へ){if(!this.列を編集できるか){return;}this.編集基準=this.基準;this.元の列=列;this.列名=列.Name;this.列型=列.Type;this.列式=列.Expression??"";this.主キーか=列.PrimaryKey;this.NULL許容か=!列.PrimaryKey&&列.AllowsNull;this.案内=null;this.型へフォーカスか=型へ;await this.未保存変更時.InvokeAsync();}
+    private async Task 列編集を開始Async(ColumnDesign 列,bool 型へ){if(!this.列を編集できるか){return;}this.編集世代++;this.編集基準=this.基準;this.元の列=列;this.列名=列.Name;this.列型=列.Type;this.列式=列.Expression??"";this.主キーか=列.PrimaryKey;this.NULL許容か=!列.PrimaryKey&&列.AllowsNull;this.案内=null;this.型へフォーカスか=型へ;await this.未保存変更時.InvokeAsync();}
     private void 型変更(string 型){
         this.列型=型;
         if(!this.テーブルか){return;}
@@ -278,9 +282,8 @@
         if(!削除か&&string.IsNullOrWhiteSpace(this.列名)){await this.取消Async();return;}
         if(!削除か&&this.リレーションの列か&&!リレーション列の型.使えるか(this.列型)){this.案内=リレーション列の型.使えない案内(this.列名,this.列型);return;}
         this.保存中か=true;
-        await Task.Yield();
         try{
-            if(this.確定時 is null){throw new ManagementException("Unsupported",表示文言.取得("この画面では列の変更を反映できません。"));}
+            if(this.確定時 is not{} 確定){throw new ManagementException("Unsupported",表示文言.取得("この画面では列の変更を反映できません。"));}
             var 要求=new ツリー列編集要求(基準,基準.Columns);
             var 次=(this.元の列??new ColumnDesign(this.列名,this.列型,this.主キーか)) with{Name=this.列名,Type=this.列型,PrimaryKey=this.主キーか,Expression=this.テーブルか?this.列式:null};
             if(this.元の列 is{} 元の列){要求=要求 with{名前編集=(元の列.Name,削除か?null:次.Name)};}
@@ -289,7 +292,9 @@
             else if(this.元の列 is{} 元){列[列.IndexOf(元)]=次;}
             else{列.Add(次);}
             要求=this.引数か?要求 with{引数一覧=列.Select(引数=>new ParameterDesign(引数.Name,引数.Type)).ToArray()}:要求 with{列一覧=列.ToArray()};
-            var 結果=await this.確定時(要求);
+            // 入力を確定した時点の要求を作ってから、処理中の表示を先に反映する。
+            await Task.Yield();
+            var 結果=await 確定(要求);
             if(!結果.Succeeded){this.案内=string.Join("\n",結果.Diagnostics.Select(診断=>診断.Message));return;}
             this.編集基準=null;this.元の列=null;this.式表示中か=false;
             var 更新後=DatabaseDesigner.Objects(結果.Definition!).Single(項目=>項目.Id==this.対象.Id);

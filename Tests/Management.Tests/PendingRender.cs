@@ -27,11 +27,11 @@ internal class PendingRender<T>(IServiceProvider services,ILoggerFactory logger)
     }
     internal string Text()=>string.Join(" ",this.Frames().Where(f=>f.FrameType is RenderTreeFrameType.Text or RenderTreeFrameType.Markup)
         .Select(f=>f.FrameType==RenderTreeFrameType.Text?f.TextContent:f.MarkupContent));
-    internal IEnumerable<TChild> Components<TChild>() where TChild:IComponent=>Descendants(this.Frames()).OfType<TChild>();
-    private IEnumerable<IComponent> Descendants(IEnumerable<RenderTreeFrame> frames){
+    internal IEnumerable<TChild> Components<TChild>() where TChild:IComponent=>Descendants(this.Frames()).Select(frame=>frame.Component).OfType<TChild>();
+    private IEnumerable<RenderTreeFrame> Descendants(IEnumerable<RenderTreeFrame> frames){
         foreach(var frame in frames){
             if(frame.FrameType!=RenderTreeFrameType.Component){continue;}
-            yield return frame.Component;
+            yield return frame;
             var child=this.GetCurrentRenderTreeFrames(frame.ComponentId);
             foreach(var component in this.Descendants(child.Array.Take(child.Count))){yield return component;}
         }
@@ -42,7 +42,12 @@ internal class PendingRender<T>(IServiceProvider services,ILoggerFactory logger)
         return frames.Array.AsSpan(0,frames.Count).ToArray();
     }
     internal IEnumerable<ulong> Clicks()=>Handlers("onclick");
-    internal IEnumerable<ulong> Handlers(string name)=>this.Frames().Where(f=>f.FrameType==RenderTreeFrameType.Attribute&&f.AttributeName==name).Select(f=>f.AttributeEventHandlerId);
+    internal IEnumerable<ulong> Handlers(string name,IComponent? component=null){
+        if(component is null){return Find(this.Frames());}
+        var frames=this.GetCurrentRenderTreeFrames(this.Descendants(this.Frames()).Single(frame=>ReferenceEquals(frame.Component,component)).ComponentId);
+        return Find(frames.Array.Take(frames.Count));
+        IEnumerable<ulong> Find(IEnumerable<RenderTreeFrame> frames)=>frames.Where(f=>f.FrameType==RenderTreeFrameType.Attribute&&f.AttributeName==name).Select(f=>f.AttributeEventHandlerId);
+    }
     internal Task Submit(ulong id)=>this.DispatchEventAsync(id,null,EventArgs.Empty);
     protected override Task UpdateDisplayAsync(in RenderBatch batch)=>Pending?.Task??Task.CompletedTask;
     protected override void HandleException(Exception error)=>throw new InvalidOperationException($"{typeof(T).Name} の描画に失敗しました。",error);

@@ -45,6 +45,49 @@ public sealed class TreeColumnEditing{
         await fixture.Invoke("列編集キー時Async",new KeyboardEventArgs{Key="Escape"});
         Assert.Contains("data-列名=\"Title\"",await fixture.Html());Assert.Equal(0,fixture.Writes);
     }
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task DelayedNameCannotChangeAnotherEditOrAConfirmedColumn(bool duringCommit){
+        using var services=new ServiceCollection().AddLogging().AddSingleton<IJSRuntime,NoScripts>().BuildServiceProvider();
+        await using var renderer=new PendingRender<Host>(services,services.GetRequiredService<ILoggerFactory>());
+        await renderer.Dispatcher.InvokeAsync(async()=>{
+            var definition=Definition();
+            ツリー列一覧? editor=null;
+            var writes=0;
+            renderer.Pending=new(TaskCreationOptions.RunContinuationsAsynchronously);
+            try{
+                await renderer.Render(new(){{"Definition",definition},{"Capture",(Action<ツリー列一覧>)(value=>editor=value)},
+                    {"Commit",(Func<ツリー列編集要求,Task<ObjectDefinitionEdit>>)(request=>{
+                        writes++;
+                        var result=Designer.ApplyObjectStructure(definition,request.基準,request.列一覧,request.基準.Parameters,request.基準.ReturnType);
+                        if(result.Succeeded){definition=result.Definition!;}
+                        return Task.FromResult(result);
+                    })}});
+                Task Invoke(string name)=>(Task)typeof(ツリー列一覧).GetMethod(name,BindingFlags.Instance|BindingFlags.NonPublic)!.Invoke(editor,null)!;
+                async Task NewColumn(){
+                    await editor!.追加開始Async();
+                    await renderer.Render(new());
+                }
+                await NewColumn();
+                var oldName=renderer.Handlers("oninput",editor!).Single();
+                if(!duringCommit){
+                    await Invoke("取消Async");
+                    await NewColumn();
+                }
+                await renderer.Change(renderer.Handlers("oninput",editor!).Single(),"ConfirmedColumn");
+                if(!duringCommit){await renderer.Change(oldName,"LateColumn");}
+                var commit=Invoke("確定Async");
+                if(duringCommit){await renderer.Change(oldName,"LateColumn");}
+                await commit;
+                Assert.Equal(1,writes);
+                var columns=Designer.ReadObjectDefinition(definition,Target()).Columns;
+                Assert.Contains(columns,column=>column.Name=="ConfirmedColumn");
+                Assert.DoesNotContain(columns,column=>column.Name=="LateColumn");
+            }finally{renderer.Pending.TrySetCanceled();}
+        });
+    }
+
     [Fact]public async Task ReorderingOnlyChangesTheDisplayedOrder(){
         await using var fixture=await Fixture.Create();var before=fixture.Latest;
         Assert.Contains("draggable=\"true\"",await fixture.Html());
