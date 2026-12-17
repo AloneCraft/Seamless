@@ -51,6 +51,46 @@ public sealed class RoleManagementOperations{
         }
     }
 
+    [Fact]public async Task DelayedRoleDeletionCannotRemoveTheNextSelection(){
+        using var store=ManagementStore.Initialize(Root("roles-delayed"),"admin","TestPassword-123");
+        var database=Guid.NewGuid();
+        InitializePolicy(store,database);
+        using var service=new Seamless.Management.Server.ManagementService(store,null,startAuditWorker:false);
+        await using var operations=new ConcurrentManagementOperations(service);
+        var current=await operations.DatabaseAuthorizationAsync(new(database));
+        var second=Guid.NewGuid();
+        await operations.ChangeDatabaseAuthorizationAsync(new(Guid.NewGuid(),database,current.Version){
+            UpsertRoles=[new(second,"SecondReader",[new(database,SecurityPermission.Read)])]
+        });
+        var roles=await operations.DatabaseAuthorizationAsync(new(database));
+        using var provider=PublishedMetadataDocuments.RenderServices(operations);
+        await using var renderer=new PendingRender<TestView>(provider,provider.GetRequiredService<ILoggerFactory>());
+        await renderer.Dispatcher.InvokeAsync(async()=>{
+            TestView? view=null;
+            renderer.Pending=new(TaskCreationOptions.RunContinuationsAsynchronously);
+            try{
+                await renderer.Render(new(){{"表示中か",true},{"Capture",(Action<TestView>)(component=>view=component)}});
+                async Task Select(string name){
+                    var role=Assert.Single(roles.Items,item=>item.Role?.Name==name).Role!;
+                    await Invoke(view!,"選択時Async",role);
+                    await renderer.Render(new());
+                }
+                await Select("Reader");
+                // 一覧の再取得、取消、削除の順。
+                var oldDelete=renderer.Clicks().ElementAt(2);
+                await Select("SecondReader");
+                await renderer.Click(oldDelete);
+                var unchanged=await operations.DatabaseAuthorizationAsync(new(database));
+                Assert.Equal(roles.Version,unchanged.Version);
+                Assert.Contains(unchanged.Items,item=>item.Role?.Id==second);
+                await renderer.Click(renderer.Clicks().ElementAt(2));
+                var after=await operations.DatabaseAuthorizationAsync(new(database));
+                Assert.DoesNotContain(after.Items,item=>item.Role?.Id==second);
+                Assert.Contains(after.Items,item=>item.Role?.Name=="Reader");
+            }finally{renderer.Pending.TrySetCanceled();}
+        });
+    }
+
     [Fact]public async Task EditorPreservesInputOnConflictCanUndoAndEditsAssignments(){
         using var store=ManagementStore.Initialize(Root("roles-ui"),"admin","TestPassword-123");var database=Guid.NewGuid();InitializePolicy(store,database);
         using var service=new Seamless.Management.Server.ManagementService(store,null,startAuditWorker:false);await using var operations=new ConcurrentManagementOperations(service);

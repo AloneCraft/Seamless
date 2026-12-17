@@ -34,7 +34,7 @@ public partial class ロール管理ビュー{
             do{var ページ=await this.管理操作.AuthorizationDatabasesAsync(new(取得版,カーソル),this.寿命.Token);取得版=ページ.Version;結果.AddRange(ページ.Items);if(!ページ.HasMore){break;}カーソル=ページ.NextCursor;}while(true);
             if(this.サーバーID is{} サーバー){結果.Add(new(サーバー,null,SecurityResourceKind.Server,"サーバー全体"));}
             this.DB一覧.Clear();this.DB一覧.AddRange(結果);this.取得済みか=true;
-            if(this.DBID is{} ID&&結果.Any(DB=>DB.Id==ID)){await this.定義取得Async(ID);}else if(結果.FirstOrDefault() is{} DB){await this.定義取得Async(DB.Id);}else{this.DBID=null;this.メタデータ.Clear();this.ロールID=null;this.案内=表示文言.取得("管理できるDB資源がありません。");}
+            if(this.DBID is{} ID&&結果.Any(DB=>DB.Id==ID)){await this.定義取得Async(ID);}else if(結果.FirstOrDefault() is{} DB){await this.定義取得Async(DB.Id);}else{this.DBID=null;this.メタデータ.Clear();this.編集を切り替える(null);this.案内=表示文言.取得("管理できるDB資源がありません。");}
         });
     }
     private Task DB変更時Async(ChangeEventArgs 引数){
@@ -49,30 +49,39 @@ public partial class ロール管理ビュー{
             else{var DB=await this.管理操作.DatabaseAuthorizationAsync(new(ID,取得版,カーソル),this.寿命.Token);ページ=new(DB.Version,DB.DatabaseId,DB.Items,DB.NextCursor,DB.HasMore);}
             取得版=ページ.Version;結果.AddRange(ページ.Items);if(!ページ.HasMore){break;}カーソル=ページ.NextCursor;
         }while(true);
-        this.DBID=ID;this.版=取得版;this.メタデータ.Clear();this.メタデータ.AddRange(結果);this.ロールページ=0;this.ロールID=null;this.規則.Clear();this.割当.Clear();this.名前="";await this.変更通知Async(false);
+        this.DBID=ID;this.版=取得版;this.メタデータ.Clear();this.メタデータ.AddRange(結果);this.ロールページ=0;this.編集を切り替える(null);await this.変更通知Async(false);
     }
+    private long 編集世代;
+    private void 編集を切り替える(Guid? id,string name="",bool 新規=false){
+        this.編集世代++;
+        this.ロールID=id;this.名前=name;this.新規か=新規;
+        this.規則.Clear();this.割当.Clear();
+        this.主体認証元="";this.主体名="";this.主体種別=default;this.割当展開か=false;
+    }
+    private bool 操作可能か(long 世代)=>世代==this.編集世代&&!this.処理中か&&this.未確定操作 is null&&this.ロールID is not null&&!this.寿命.IsCancellationRequested;
     private async Task 選択時Async(AuthorizationRoleHeader ロール){
-        if(this.編集ありか||this.未確定操作 is not null){this.案内=表示文言.取得("編集を保存するか取り消してからロールを切り替えてください。");return;}
-        this.ロールID=ロール.Id;this.名前=ロール.Name;this.新規か=false;this.規則.Clear();this.割当.Clear();
+        if(this.処理中か||this.編集ありか||this.未確定操作 is not null){this.案内=表示文言.取得("編集を保存するか取り消してからロールを切り替えてください。");return;}
+        this.編集を切り替える(ロール.Id,ロール.Name);
         this.規則.AddRange(this.メタデータ.Where(項目=>項目.Rule?.RoleId==ロール.Id).Select(項目=>new 規則入力(項目.Rule!.Rule)));
         this.割当.AddRange(this.メタデータ.Where(項目=>項目.Binding?.RoleId==ロール.Id).Select(項目=>項目.Binding!));await this.変更通知Async(false);
     }
     private async Task 新規時Async(){
         if(this.DBID is null||this.編集ありか||this.未確定操作 is not null){this.案内=表示文言.取得("現在の編集を保存するか取り消してください。");return;}
         var 許可=SecurityPermission.Read;if(this.DBID==this.サーバーID){許可=SecurityPermission.None;}
-        this.ロールID=Guid.NewGuid();this.名前="NewRole";this.新規か=true;this.規則.Clear();this.規則.Add(new(new(this.DBID.Value,許可)));this.割当.Clear();await this.変更通知Async(true);
+        this.編集を切り替える(Guid.NewGuid(),"NewRole",新規:true);this.規則.Add(new(new(this.DBID.Value,許可)));await this.変更通知Async(true);
     }
     private async Task 取消時Async(){
         if(this.未確定操作 is not null){this.案内=表示文言.取得("保存結果を照会してから編集を続けてください。");return;}
         var 元=this.全ロール.FirstOrDefault(ロール=>ロール.Id==this.ロールID);await this.変更通知Async(false);
-        if(元 is not null){await this.選択時Async(元);}else{this.ロールID=null;this.規則.Clear();this.割当.Clear();}this.案内="";
+        if(元 is not null){await this.選択時Async(元);}else{this.編集を切り替える(null);}this.案内="";
     }
     private Task 変更時Async()=>this.変更通知Async(true);
     private Task 変更通知Async(bool 値){this.編集ありか=値;return this.未保存変更時.InvokeAsync(値||this.未確定操作 is not null);}
     private async Task 規則追加時Async(){if(this.DBID is{} ID){this.規則.Add(new(new(ID,SecurityPermission.None)));await this.変更時Async();}}
-    private async Task 規則削除時Async(規則入力 入力){this.規則.Remove(入力);await this.変更時Async();}
+    private async Task 規則削除時Async(規則入力 入力){if(this.規則.Remove(入力)){await this.変更時Async();}}
     private bool サーバー資源か(規則入力 入力)=>this.資源.Any(対象=>対象.Id==入力.資源ID&&対象.Kind==SecurityResourceKind.Server);
     private async Task 資源変更時Async(規則入力 入力){
+        if(!this.規則.Contains(入力)){return;}
         if(!this.サーバー資源か(入力)){入力.許可&=~サーバー専用権限;入力.拒否&=~サーバー専用権限;}
         await this.変更時Async();
     }
@@ -82,6 +91,7 @@ public partial class ロール管理ビュー{
         return string.Join(" / ",名前);
     }
     private async Task 権限変更時Async(規則入力 入力,SecurityPermission 権限,bool 拒否か,bool 値){
+        if(!this.規則.Contains(入力)){return;}
         if(拒否か){入力.拒否=値?入力.拒否|権限:入力.拒否&~権限;}else{入力.許可=値?入力.許可|権限:入力.許可&~権限;}await this.変更時Async();
     }
     private async Task 割当追加時Async(){
@@ -89,7 +99,7 @@ public partial class ロール管理ビュー{
         var 値=new RoleBinding(new(認証元,this.主体名),this.主体種別,this.ロールID.Value);
         if(!this.割当.Contains(値)){this.割当.Add(値);await this.変更時Async();}this.主体名="";
     }
-    private async Task 割当解除時Async(RoleBinding 値){this.割当.Remove(値);await this.変更時Async();}
+    private async Task 割当解除時Async(RoleBinding 値){if(this.割当.Remove(値)){await this.変更時Async();}}
     public async Task 保存Async(){
         if(this.処理中か||this.DBID is null||this.ロールID is null||!this.編集ありか||this.未確定操作 is not null){return;}
         var 元=this.メタデータ.Where(項目=>項目.Binding?.RoleId==this.ロールID).Select(項目=>項目.Binding!).ToArray();
@@ -132,7 +142,7 @@ public partial class ロール管理ビュー{
         if(this.処理中か){return;}this.処理中か=true;this.エラーか=false;this.案内="";
         try{await 処理();}catch(OperationCanceledException)when(this.寿命.IsCancellationRequested){}
         catch(ManagementException 例外)when(例外.Code=="InitializationRequired"){
-            this.取得済みか=true;this.DB一覧.Clear();this.DBID=null;this.メタデータ.Clear();this.ロールID=null;
+            this.取得済みか=true;this.DB一覧.Clear();this.DBID=null;this.メタデータ.Clear();this.編集を切り替える(null);
             this.案内=表示文言.取得("共通の権限ポリシーは未設定です。");
         }
         catch(Exception 例外){this.エラーか=true;this.案内=表示文言.取得("操作に失敗しました。編集内容は保持しています。")+例外.Message;this.完了音="error";this.完了音番号++;}

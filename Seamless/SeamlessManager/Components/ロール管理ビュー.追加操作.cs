@@ -14,6 +14,6 @@ public partial class ロール管理ビュー{
         if(this.ロールID?.ToString()==ID){return;}
         var 対象=this.全ロール.Single(値=>値.Id.ToString()==ID);await this.選択時Async(対象);
     }
-    private Task ロール行選択Async(AuthorizationRoleHeader ロール){if(this.処理中か){return Task.CompletedTask;}return this.選択時Async(ロール);}
+    private Task ロール行選択Async(AuthorizationRoleHeader ロール){if(this.処理中か||!this.全ロール.Any(候補=>ReferenceEquals(候補,ロール))){return Task.CompletedTask;}return this.選択時Async(ロール);}
 
 }
