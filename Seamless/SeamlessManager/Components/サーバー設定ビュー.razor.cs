@@ -9,7 +9,7 @@ public partial class サーバー設定ビュー{
     private string? 公開起点;
     private bool 読込中か,保存中か,エラーか;
     private string 案内="";
-    private long 世代;
+    private long 世代,編集世代,起点入力世代;
     private string? 保存音;
     private long 保存音番号;
     private readonly CancellationTokenSource 寿命=new();
@@ -27,9 +27,16 @@ public partial class サーバー設定ビュー{
         finally{if(現在世代==this.世代){this.読込中か=false;this.StateHasChanged();}}
     }
     private Task 値変更時Async(string? 値){this.公開起点=値;return this.変更通知Async();}
-    private Task 外部変更時Async(ChangeEventArgs 引数)=>this.値変更時Async(引数.Value is true?"":null);
+    private bool 編集操作できるか(long 編集元)=>編集元==this.編集世代&&!this.処理中か&&!this.公開固定か&&!this.寿命.IsCancellationRequested;
+    private Task 外部変更時Async(ChangeEventArgs 引数){
+        this.起点入力世代++;
+        return this.値変更時Async(引数.Value is true?"":null);
+    }
     private Task 変更通知Async()=>this.未保存変更時.InvokeAsync(this.編集ありか);
-    private Task 入力復元Async()=>this.値変更時Async(this.情報?.Next.ExternalManagerOrigin);
+    private Task 入力復元Async(){
+        this.編集世代++;
+        return this.値変更時Async(this.情報?.Next.ExternalManagerOrigin);
+    }
     private Task 取消時Async(){this.案内="";this.エラーか=false;return this.入力復元Async();}
     public async Task 保存Async(){
         if(this.処理中か||this.公開固定か||!this.編集ありか||this.情報 is null){return;}
@@ -43,5 +50,5 @@ public partial class サーバー設定ビュー{
         catch(Exception 例外){if(現在世代==this.世代){this.エラーか=true;this.案内=表示文言.取得("保存に失敗しました。入力は保持しています。")+例外.Message;this.保存音="error";this.保存音番号++;}}
         finally{if(現在世代==this.世代){this.保存中か=false;this.StateHasChanged();}}
     }
-    public void Dispose(){this.世代++;this.寿命.Cancel();this.寿命.Dispose();}
+    public void Dispose(){this.世代++;this.編集世代++;this.寿命.Cancel();this.寿命.Dispose();}
 }

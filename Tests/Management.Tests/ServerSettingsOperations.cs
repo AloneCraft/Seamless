@@ -94,6 +94,58 @@ public sealed class ServerSettingsOperations{
         });
     }
 
+    [Fact]public async Task CancelledEditorCannotRestoreOrSaveItsDelayedInput(){
+        using var store=ManagementStore.Initialize(Root("settings-late-input"),"admin","TestPassword-123");
+        using var service=new Seamless.Management.Server.ManagementService(store,null,startAuditWorker:false);
+        using var key=System.Security.Cryptography.RSA.Create(2048);
+        var request=new System.Security.Cryptography.X509Certificates.CertificateRequest("CN=localhost",key,System.Security.Cryptography.HashAlgorithmName.SHA256,System.Security.Cryptography.RSASignaturePadding.Pkcs1);
+        var san=new System.Security.Cryptography.X509Certificates.SubjectAlternativeNameBuilder();
+        san.AddDnsName("localhost");
+        request.CertificateExtensions.Add(san.Build());
+        using var certificate=request.CreateSelfSigned(DateTimeOffset.UtcNow.AddMinutes(-1),DateTimeOffset.UtcNow.AddDays(1));
+        const string original="https://localhost:24504/";
+        const string replacement="https://localhost:24505/";
+        var defaults=new ManagementServerSettings{ManagerPort=24503,ExternalManagerOrigin=original};
+        service.AttachServerSettings(new(defaults,defaults with{Port=0},[],"certificate.pfx",null,23456,"http://127.0.0.1:24503/"){PublicationCertificate=certificate});
+        await using var operations=new ConcurrentManagementOperations(service);
+        using var provider=PublishedMetadataDocuments.RenderServices(operations);
+        await using var renderer=new PendingRender<TestView>(provider,provider.GetRequiredService<ILoggerFactory>());
+        await renderer.Dispatcher.InvokeAsync(async()=>{
+            TestView? view=null;
+            var dirty=false;
+            renderer.Pending=new(TaskCreationOptions.RunContinuationsAsynchronously);
+            try{
+                await renderer.Render(new(){{"表示中か",true},{"Capture",(Action<TestView>)(component=>view=component)},
+                    {"未保存変更時",EventCallback.Factory.Create<bool>(new object(),value=>dirty=value)}});
+                var before=await operations.ServerSettingsAsync();
+                await renderer.Change(renderer.Handlers("oninput").Single(),replacement);
+                var oldInput=renderer.Handlers("oninput").Single();
+                var oldSubmit=renderer.Handlers("onsubmit").Single();
+                var cancel=renderer.Clicks().Last();
+                await renderer.Click(cancel);
+                Assert.False(dirty);
+                await renderer.Change(oldInput,replacement);
+                Assert.Equal(original,Get(view!,"公開起点"));
+                Assert.False(dirty);
+                await renderer.Change(renderer.Handlers("oninput").Single(),replacement);
+                Assert.True(dirty);
+                await renderer.Submit(oldSubmit);
+                Assert.Equal(before.Version,(await operations.ServerSettingsAsync()).Version);
+                Assert.True(dirty);
+                await renderer.Submit(renderer.Handlers("onsubmit").Single());
+                Assert.Equal(replacement,(await operations.ServerSettingsAsync()).Next.ExternalManagerOrigin);
+                Assert.False(dirty);
+                var beforeToggle=renderer.Handlers("oninput").Single();
+                await renderer.Change(renderer.Handlers("onchange").Single(),false);
+                await renderer.Change(renderer.Handlers("onchange").Single(),true);
+                await renderer.Change(beforeToggle,original);
+                Assert.Equal("",Get(view!,"公開起点"));
+                await renderer.Change(renderer.Handlers("oninput").Single(),original);
+                Assert.Equal(original,Get(view!,"公開起点"));
+            }finally{renderer.Pending.TrySetCanceled();}
+        });
+    }
+
     [Fact]public async Task SavedSettingsAreAppliedByTheRealServerAfterRestart(){
         var directory=Root("settings-live");var root=Path.Combine(directory,"db");var config=Path.Combine(directory,"launch.json");
         Seamless.Management.Server.LocalServerSetup.Initialize(root,"admin","SetupPassword-123",config);

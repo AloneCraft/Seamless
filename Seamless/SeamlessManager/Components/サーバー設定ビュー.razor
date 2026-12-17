@@ -9,22 +9,24 @@
         @if(現在.ExecutionMode==ManagementExecutionMode.Embedded){
             <p>@表示文言.取得("外部公開はサーバー型のManagerで設定できます。")</p>
         }else{
-            <form @onsubmit="保存Async" @onsubmit:preventDefault>
+            var 編集元=編集世代;
+            <form @key="編集元" @onsubmit="()=>編集操作できるか(編集元)?保存Async():Task.CompletedTask" @onsubmit:preventDefault>
                 <div class="設定保存操作">
                     <button type="button" class="控えめボタン" disabled="@処理中か" data-ui-sound="pending" @onclick="再取得Async">@表示文言.取得("最新の設定を取得")</button>
-                    @if(編集ありか){<button type="button" class="控えめボタン" disabled="@処理中か" data-ui-sound="cancel" @onclick="取消時Async">@表示文言.取得("編集を取り消す")</button>}
+                    @if(編集ありか){<button type="button" class="控えめボタン" disabled="@処理中か" data-ui-sound="cancel" @onclick="()=>編集操作できるか(編集元)?取消時Async():Task.CompletedTask">@表示文言.取得("編集を取り消す")</button>}
                     <button type="submit" class="主要ボタン" data-ui-sound="pending" disabled="@(処理中か||公開固定か||!編集ありか)">@表示文言.取得("保存（再起動時に反映）")</button>
                 </div>
                 <fieldset class="設定入力枠" disabled="@処理中か">
                     <legend>@表示文言.取得("外部ブラウザーの受付")</legend>
                     <label class="設定チェック">
-                        <input type="checkbox" checked="@(公開起点 is not null)" @onchange="外部変更時Async" disabled="@公開固定か"/>
+                        <input type="checkbox" checked="@(公開起点 is not null)" @onchange="引数=>編集操作できるか(編集元)?外部変更時Async(引数):Task.CompletedTask" disabled="@公開固定か"/>
                         @表示文言.取得("外部Managerを有効にする")
                     </label>
                     @if(公開起点 is not null){
+                        var 入力元=起点入力世代;
                         <div class="設定入力一覧">
                             <label>@表示文言.取得("公開HTTPSアドレス")
-                                <input name="external-origin" @bind:get="公開起点" @bind:set="値変更時Async" @bind:event="oninput" readonly="@公開固定か" required/>
+                                <input name="external-origin" @bind:get="公開起点" @bind:set="値=>編集操作できるか(編集元)&&入力元==起点入力世代&&公開起点 is not null?値変更時Async(値):Task.CompletedTask" @bind:event="oninput" readonly="@公開固定か" required/>
                             </label>
                         </div>
                     }
