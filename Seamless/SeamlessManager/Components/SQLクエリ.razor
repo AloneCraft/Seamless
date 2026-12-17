@@ -67,6 +67,8 @@
     private DotNetObjectReference<SQLクエリ>? 補完参照;
     private IJSObjectReference? モジュール,補完;
     private readonly CancellationTokenSource 終了=new();
+    private readonly SemaphoreSlim 補完初期化=new(1);
+    private bool 破棄済みか;
     [CascadingParameter]private DBクエリ入力? 文書入力{get;set;}
     private DBクエリ入力 入力状態=>this.文書入力??=new();
     private string? 実行時SQL;
@@ -76,12 +78,17 @@
     private ObjectExecutionResult? 結果;
     protected override async Task OnAfterRenderAsync(bool firstRender){
         if(!firstRender||this.エディター is null){return;}
+        await this.補完初期化.WaitAsync();
         try{
-            this.モジュール=await this.スクリプト.InvokeAsync<IJSObjectReference>("import",this.終了.Token,"./_content/Seamless.Management.Components/code-completion.js");
+            if(this.破棄済みか){return;}
+            // 破棄中も参照を受け取り、ブラウザー側の初期化が済んでいれば同じ参照で解除する。
+            this.モジュール=await this.スクリプト.InvokeAsync<IJSObjectReference>("import","./_content/Seamless.Management.Components/code-completion.js");
+            if(this.破棄済みか){return;}
             this.補完参照=DotNetObjectReference.Create(this);
-            this.補完=await this.モジュール.InvokeAsync<IJSObjectReference>("SQL補完を初期化",this.終了.Token,this.エディター.入力要素,this.補完参照);
-        }catch(OperationCanceledException)when(this.終了.IsCancellationRequested){}
+            this.補完=await this.モジュール.InvokeAsync<IJSObjectReference>("SQL補完を初期化",this.エディター.入力要素,this.補完参照);
+        }catch(OperationCanceledException)when(this.破棄済みか){}
         catch(JSDisconnectedException){}
+        finally{this.補完初期化.Release();}
     }
     [JSInvokable]public async Task<object?> SQL補完候補Async(string 入力,int 位置){
         if(this.終了.IsCancellationRequested||this.実行中||this.公開版<=0||入力.Length>65536||位置<0||位置>入力.Length){return null;}
@@ -233,10 +240,16 @@
         return 語句.Where(語=>語.TokenType is not(TSqlTokenType.WhiteSpace or TSqlTokenType.EndOfFile)).ToArray();
     }
     public async ValueTask DisposeAsync(){
+        if(this.破棄済みか){return;}
+        this.破棄済みか=true;
         this.終了.Cancel();
-        await スクリプト参照.解放Async(this.補完,this.モジュール);
-        this.補完参照?.Dispose();
-        this.終了.Dispose();
+        await this.補完初期化.WaitAsync();
+        try{await スクリプト参照.解放Async(this.補完,this.モジュール);}
+        finally{
+            this.補完参照?.Dispose();
+            this.終了.Dispose();
+            this.補完初期化.Release();
+        }
     }
     private async Task 実行Async(){
         if(実行中||string.IsNullOrWhiteSpace(入力状態.SQL)){return;}
