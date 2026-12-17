@@ -83,6 +83,14 @@ public sealed class RoleManagementOperations{
             Assert.Equal(database,Get(view,"DBID"));
             Assert.Contains("Reader",rendered.ToHtmlString());
             Assert.DoesNotContain("reload failed",rendered.ToHtmlString());
+            if(Environment.GetEnvironmentVariable("SEAMLESS_MEASURE_ROLE_RENDER")=="1"){
+                var items=Assert.IsType<List<AuthorizationMetadataEntry>>(Get(view,"メタデータ"));
+                items.Clear();
+                for(int i=0;i<100;i++){items.Add(new(Role:new(Guid.NewGuid(),"Reader"+i)));}
+                view.Refresh();
+                Assert.Contains("Reader99",rendered.ToHtmlString());
+                ThreadMeasurement.Run("RoleRows",()=>{for(int i=0;i<20;i++){view.Refresh();}});
+            }
         });
     }
 
@@ -157,6 +165,7 @@ public sealed class RoleManagementOperations{
         using var initialized=StoredAuthorization.Initialize(store,policy,new(admin,"Administrator",[],now.AddMinutes(5),now));
     }
     public sealed class TestView:RolesView{
+        internal void Refresh()=>StateHasChanged();
         [Parameter]public Action<TestView> Capture{get;set;}=null!;
         protected override void OnInitialized()=>this.Capture(this);
     }
