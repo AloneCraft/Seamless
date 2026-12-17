@@ -290,6 +290,32 @@ public sealed class AdHocQueries{
     }
 
     [Fact]
+    public async Task StageReplayUpdatesTheFlowScaleForANewComparison(){
+        using var provider=StageReplayRenderServices();
+        await using var renderer=new HtmlRenderer(provider,provider.GetRequiredService<ILoggerFactory>());
+        await renderer.Dispatcher.InvokeAsync(async()=>{
+            PlaybackProbe probe=null!;
+            var view=await renderer.RenderComponentAsync<PlaybackProbe>(ParameterView.FromDictionary(new Dictionary<string,object?>{
+                {"Capture",(Action<PlaybackProbe>)(value=>probe=value)}
+            }));
+            async Task<string> Width(long emitted){
+                var execution=new QueryOptimizationExecution(QueryOptimizationStage.Final,Guid.NewGuid(),null,0.5,null,null){
+                    ObservedOutputCount=1,Replay=new(5000,[100],true,[new([]){RecordsEmitted=emitted}],0)
+                };
+                await probe.SetParametersAsync(ParameterView.FromDictionary(new Dictionary<string,object?>{
+                    {"比較",new QueryOptimizationComparison(Guid.NewGuid(),[execution])}
+                }));
+                var match=System.Text.RegularExpressions.Regex.Match(view.ToHtmlString(),"""stroke-width="([0-9.]+)" stroke="#368263" """);
+                Assert.True(match.Success);
+                return match.Groups[1].Value;
+            }
+            var equal=await Width(1);
+            Assert.NotEqual(equal,await Width(4));
+            Assert.Equal(equal,await Width(1));
+        });
+    }
+
+    [Fact]
     public async Task StageReplayRendersScanLanesAndMissingRecordStatus(){
         var id=Guid.NewGuid();
         var execution=new QueryOptimizationExecution(QueryOptimizationStage.Final,id,null,0.5,null,"System.IO.IOException"){
