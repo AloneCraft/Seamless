@@ -251,7 +251,7 @@
             }else{
                 結果=await this.管理.ExecuteObjectAsync(new(this.DB名,this.対象.Id,引数,ExpectedVersion:this.公開版){ExpectedArtifactHash=this.実行成果物,MeasurementMode=計測付き?this.計測:ObjectExecutionMeasurementMode.None,TraceOptions=計測付き?this.記録設定:null,ResourceHeatOptions=資源設定},取消);
             }
-            if(this.破棄済みか||取消.IsCancellationRequested||世代!=this.世代){return;}
+            if(!this.実行が現行か(世代,取消)){return;}
             this.比較=結果.OptimizationComparison;
             this.比較の結果出力をサンプル表示か=採取.出力を採取するか;
             if(採取.採取失敗か(this.比較)){
@@ -259,14 +259,18 @@
             }
             this.結果=this.比較 is null?結果:null;
             await this.実測完了時.InvokeAsync(結果.Statistics);
+            if(!this.実行が現行か(世代,取消)){return;}
             await this.資源記録時.InvokeAsync(結果.ResourceHeat);
+            if(!this.実行が現行か(世代,取消)){return;}
             await this.ノード実測時.InvokeAsync(結果.Profile);
+            if(!this.実行が現行か(世代,取消)){return;}
             await this.トレース実行時.InvokeAsync(結果.TraceExecutionId??結果.ResourceHeat?.ExecutionId);
-            if(操作音か&&世代==this.世代){this.完了音を通知("success");}
+            if(操作音か&&this.実行が現行か(世代,取消)){this.完了音を通知("success");}
         }catch(OperationCanceledException)when(取消.IsCancellationRequested){}
         catch(Exception 例外){if(世代==this.世代){this.案内=例外.Message;if(操作音か){this.完了音を通知(例外 is OperationCanceledException?"cancel":"error");}}}
         finally{if(世代==this.世代){this.実行中か=false;}}
     }
+    private bool 実行が現行か(long 世代,CancellationToken 取消)=>!this.破棄済みか&&!取消.IsCancellationRequested&&世代==this.世代;
     private void 完了音を通知(string 結果){this.完了音=結果;this.完了音番号++;}
     private void 取消時(){this.世代++;this.取消?.Cancel();this.取消?.Dispose();this.取消=null;this.実行中か=false;this.読込中か=false;}
     private static JsonElement 引数JSON(string 値,string 型){

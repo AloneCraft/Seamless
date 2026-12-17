@@ -6,6 +6,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Microsoft.JSInterop;
 using Seamless.Management;
+using Seamless.Management.Components;
 using Seamless.Management.Server;
 using Designer=Seamless.Management.DatabaseDesigner;
 using ResultsView=Seamless.Management.Components.問い合わせ結果;
@@ -180,6 +181,56 @@ public sealed class QueryExecutionMeasurements{
             Assert.DoesNotContain("amount",Html());
             Assert.Contains("公開情報が変わりました",Html());
             Assert.Matches("data-query-run[^>]*disabled",Html());
+        });
+    }
+
+    [Fact]public async Task HiddenExecutionDoesNotPublishItsTraceAfterTheNextRun(){
+        var oldTrace=Guid.NewGuid();
+        var newTrace=Guid.NewGuid();
+        var reads=0;
+        var stats=0;
+        var resourceNotifications=0;
+        var traces=new List<Guid?>();
+        var waiting=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var operations=DispatchProxy.Create<IManagementOperations,ReadOperations>();
+        ((ReadOperations)(object)operations).Read=(name,_)=>{
+            Assert.Equal(nameof(IManagementOperations.ExecuteObjectAsync),name);
+            return Task.FromResult(Result() with{TraceExecutionId=++reads==1?oldTrace:newTrace});
+        };
+        using var provider=PublishedMetadataDocuments.RenderServices(operations);
+        await using var renderer=new HtmlRenderer(provider,provider.GetRequiredService<ILoggerFactory>());
+        await renderer.Dispatcher.InvokeAsync(async()=>{
+            関数データ? view=null;
+            RenderFragment child=builder=>{
+                builder.OpenComponent<関数データ>(0);
+                builder.AddAttribute(1,"DB名","Measurements");
+                builder.AddAttribute(2,"公開版",1L);
+                builder.AddAttribute(3,"対象",new CatalogObject("Items","Items","","View","Item"));
+                builder.AddAttribute(4,"表示中か",false);
+                builder.AddAttribute(5,"実測完了時",EventCallback.Factory.Create<ObjectExecutionStatistics?>(traces,async _=>{
+                    if(++stats!=1){return;}
+                    waiting.SetResult();
+                    await release.Task;
+                }));
+                builder.AddAttribute(6,"資源記録時",EventCallback.Factory.Create<ResourceHeatTrace?>(traces,_=>{resourceNotifications++;}));
+                builder.AddAttribute(7,"トレース実行時",EventCallback.Factory.Create<Guid?>(traces,traces.Add));
+                builder.AddComponentReferenceCapture(8,value=>view=(関数データ)value);
+                builder.CloseComponent();
+            };
+            await renderer.RenderComponentAsync<CascadingValue<bool>>(ParameterView.FromDictionary(
+                new Dictionary<string,object?>{{"Value",true},{"ChildContent",child}}));
+            Task Visible(bool visible)=>view!.SetParametersAsync(ParameterView.FromDictionary(new Dictionary<string,object?>{{"表示中か",visible}}));
+            var first=Visible(true);
+            try{
+                await waiting.Task.WaitAsync(TimeSpan.FromSeconds(5));
+                await Visible(false);
+                await Visible(true);
+                Assert.Equal(2,reads);
+            }finally{release.TrySetResult();}
+            await first;
+            Assert.Equal(new Guid?[]{newTrace},traces.Where(trace=>trace.HasValue));
+            Assert.Equal(1,resourceNotifications);
         });
     }
 
