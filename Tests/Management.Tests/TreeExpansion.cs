@@ -444,7 +444,7 @@ public sealed class TreeExpansion{
             ?Task.FromResult(new CatalogPage<CatalogDatabase>([],1,true,"old")):pending.Task;
         Func<Task> refresh=()=>(Task)Invoke(workspace,"更新Async")!;
         var previous=phase is "more" or "moreChanged"?(Task)Invoke(workspace,"次ページ時Async")!:
-            (Task)Invoke(workspace,"処理Async",refresh,"一覧を更新",null,null)!;
+            (Task)Invoke(workspace,"処理Async",refresh,"一覧を更新",null,null,null)!;
         Assert.False(previous.IsCompleted);
         fake.Page=(_,_)=>Task.FromResult(new CatalogPage<CatalogDatabase>([],0,false,"new"));
         await refresh();
@@ -716,7 +716,7 @@ public sealed class TreeExpansion{
         var function=Assert.Single(document.オブジェクト,item=>item.Id=="dbo0.Find");
         var pending=Get<System.Collections.IList>(workspace,"実行中の操作");
         var entryType=pending.GetType().GetGenericArguments()[0];
-        pending.Add(Activator.CreateInstance(entryType,1L,"削除しています…",null,Environment.TickCount64,false));
+        pending.Add(Activator.CreateInstance(entryType,1L,"削除しています…",null,Environment.TickCount64,false,null));
         var occupied=await (Task<ツリー操作結果>)Invoke(workspace,"ツリー削除Async","first",function,false)!;
         Assert.NotNull(occupied.案内);
         var removed=await (Task<ツリー操作結果>)Invoke(workspace,"ツリー削除Async","first",function,true)!;
@@ -972,6 +972,10 @@ public sealed class TreeExpansion{
         var selecting=(Task)Invoke(workspace,"DBを開く時Async","second")!;
         Assert.False(selecting.IsCompleted);Assert.NotEmpty(Get<System.Collections.IList>(workspace,"実行中の操作"));
         var expanding=(Task)Invoke(workspace,"DBツリー開閉時Async","second",true)!;
+        var active=Get<System.Collections.IList>(workspace,"実行中の操作").Cast<object>().Last();
+        var plan=Assert.IsType<OperationProgress>(active.GetType().GetProperty("進捗")!.GetValue(active));
+        Assert.Equal(1,plan.DoneSteps);
+        Assert.Equal("DB定義とスキーマの読み込み",plan.Current?.Name);
         var state=(ツリー展開状態)Invoke(workspace,"DBツリー状態","second")!;Assert.True(state.展開中か);
         await(Task)Invoke(workspace,"DBツリー開閉時Async","second",false)!;Assert.False(state.展開中か);
         pending.SetResult(Version("second"));

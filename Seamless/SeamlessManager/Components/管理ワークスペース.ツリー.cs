@@ -75,16 +75,28 @@ public partial class 管理ワークスペース{
         }
         return 状態;
     }
-    private Task DBツリー開閉時Async(string ID,bool 展開か)=>this.比較編集後の処理Async(this.現在文書,async()=>{
-        this.表示状態復元待ちDB.Remove(ID);
-        if(展開か){
-            var 開始=Environment.TickCount64;
-            var 開けるか=await this.DB選択を照合Async(ID);
-            DB読込時間("公開一覧の照合",開始);
-            if(!開けるか){return;}
-        }
-        await this.DBツリーを開閉Async(ID,展開か);
-    },展開か?"DB ツリーの定義を読み込み中":"DB ツリーを閉じています",時計対象:this.DB一覧.FirstOrDefault(DB=>DB.Id==ID)?.Name);
+    private Task DBツリー開閉時Async(string ID,bool 展開か){
+        var 開始時刻=DateTimeOffset.UtcNow;
+        OperationProgress? 進捗=展開か?new(Guid.NewGuid(),開始時刻,開始時刻,[
+            new("公開一覧の照合",false,0,0,null,開始時刻,null),
+            new("DB定義とスキーマの読み込み",false,0,0,null,null,null)
+        ]):null;
+        return this.比較編集後の処理Async(this.現在文書,async()=>{
+            this.表示状態復元待ちDB.Remove(ID);
+            if(進捗 is not null){
+                var 開始=Environment.TickCount64;
+                var 計測開始=System.Diagnostics.Stopwatch.GetTimestamp();
+                var 開けるか=await this.DB選択を照合Async(ID);
+                DB読込時間("公開一覧の照合",開始);
+                if(!開けるか){return;}
+                var 照合完了=開始時刻+System.Diagnostics.Stopwatch.GetElapsedTime(計測開始);
+                進捗.Steps[0]=進捗.Steps[0] with{FinishedAt=照合完了};
+                進捗.Steps[1]=進捗.Steps[1] with{StartedAt=照合完了};
+                if(this.操作受付中か&&!this.破棄済みか){this.StateHasChanged();}
+            }
+            await this.DBツリーを開閉Async(ID,展開か);
+        },展開か?"DB ツリーの定義を読み込み中":"DB ツリーを閉じています",時計対象:this.DB一覧.FirstOrDefault(DB=>DB.Id==ID)?.Name,進捗:進捗);
+    }
     private async Task DBツリーを開閉Async(string ID,bool 展開か){
         var 状態=this.DBツリー状態(ID);状態.展開中か=展開か;
         if(!展開か){return;}

@@ -185,8 +185,50 @@ public sealed class ProgressTimelineTests{
             Assert.Contains($"aria-valuenow=\"{remaining}\" aria-valuetext=",html,StringComparison.Ordinal);
             Assert.Contains("工程の推定時間",html,StringComparison.Ordinal);
         }else{
-            Assert.Contains("進捗残り時間未確定",html,StringComparison.Ordinal);
+            Assert.Contains("aria-valuetext=\"00:50\"",html,StringComparison.Ordinal);
+            Assert.Contains(">01:20</strong>",html);
         }
+    }
+
+    [Fact]
+    public async Task ReopeningUsesOverallWorkWhenThereIsNoCountForTheCurrentPhase(){
+        var start=DateTimeOffset.UnixEpoch;
+        var id=Guid.NewGuid();
+        var progress=new OperationProgress(id,start,start.AddSeconds(123),[
+            new("Loading",false,500,500,"rows",start,start.AddSeconds(120)),
+            new("Reopening",false,0,0,null,start.AddSeconds(120),null)
+        ]);
+        var status=new ExternalTransferStatus(id,"Running","Reopening",null,0,0,null,null){WorkCompleted=99,WorkTotal=100};
+        var markup=await RenderAsync("running",123000,progress,operationKey:"import",import:status);
+        var html=System.Net.WebUtility.HtmlDecode(markup);
+        Assert.Contains("aria-label=\"処理進捗率\" aria-valuenow=\"99\"",html);
+        Assert.Contains("aria-label=\"推定残り時間\"",html);
+        Assert.Contains("aria-valuetext=\"00:02\"",html);
+        Assert.Contains(">02:05</strong>",html);
+        Assert.DoesNotContain("進捗残り時間未確定",html);
+        Assert.Contains("data-clock-plan=\"0.99\"",html);
+        SaveBrowserFixture("reopening",markup);
+        foreach(var state in new[]{"paused","cancelled","failed","unknown"}){
+            var stopped=await RenderAsync(state,123000,progress,operationKey:"import",import:status);
+            Assert.DoesNotContain("role=\"meter\"",stopped);
+        }
+    }
+
+    [Fact]
+    public async Task APlannedOperationEstimatesFromFinishedStepsWhenUnitCountsAreMissing(){
+        var start=DateTimeOffset.UnixEpoch;
+        var progress=new OperationProgress(Guid.NewGuid(),start,start.AddSeconds(12),[
+            new("read",false,0,0,null,start,start.AddSeconds(8)),
+            new("write",false,0,0,null,start.AddSeconds(8),null),
+            new("publish",false,0,0,null,null,null)
+        ]);
+        var html=System.Net.WebUtility.HtmlDecode(await RenderAsync("running",12000,progress));
+        Assert.Contains("aria-label=\"処理進捗率\" aria-valuenow=\"33.33\"",html);
+        Assert.Contains("aria-valuetext=\"00:24\"",html);
+        Assert.Contains(">00:36</strong>",html);
+        var background=System.Net.WebUtility.HtmlDecode(await RenderAsync("background",12000,progress,true,"workspace"));
+        Assert.Contains("aria-label=\"処理進捗率\" aria-valuenow=\"33.33\"",background);
+        Assert.Contains("aria-valuetext=\"00:24\"",background);
     }
 
     [Fact]
@@ -232,7 +274,7 @@ public sealed class ProgressTimelineTests{
         var html=System.Net.WebUtility.HtmlDecode(await RenderAsync(state,12000,progress,operationKey:"preview"));
         Assert.Contains($"aria-label=\"確認工程進捗率\" aria-valuenow=\"{percent}\"",html,StringComparison.Ordinal);
         Assert.Contains("取り込み用の C# を生成",html,StringComparison.Ordinal);
-        Assert.Contains(finished?"実測総時間":"進捗残り時間未確定",html,StringComparison.Ordinal);
+        Assert.Contains(finished?"実測総時間":"aria-valuetext=\"00:12\"",html,StringComparison.Ordinal);
     }
 
     [Theory]

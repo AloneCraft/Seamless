@@ -69,7 +69,7 @@ public partial class 管理ワークスペース{
         this.ロール表示か||this.設定表示か||this.利用者管理表示か||this.監査表示か||this.プロジェクト表示か;
     private bool 物理構成を表示するか=>this.設定を利用できるか&&(this.物理構成表示||!this.作業画面を選択中か);
     private string 作業場所{get{if(this.物理構成を表示するか){return "物理構成";}if(this.ロール表示か){return "ロールと権限";}if(this.設定表示か){return "サーバー設定";}if(this.利用者管理表示か){return "利用者";}if(this.監査表示か){return "監査";}return "データベース";}}
-    private sealed record 実行操作(long 番号,string 案内,string? 対象,long 開始時刻,bool 専用の時計か);
+    private sealed record 実行操作(long 番号,string 案内,string? 対象,long 開始時刻,bool 専用の時計か,OperationProgress? 進捗=null);
     private readonly List<実行操作> 実行中の操作=[];
     private long 操作受付番号;
     private int 処理中数=>this.実行中の操作.Count;
@@ -282,12 +282,12 @@ public partial class 管理ワークスペース{
     private string? 操作完了音;
     private long 操作完了音番号;
     private void 操作音を通知(string 音){this.操作完了音=音;this.操作完了音番号++;}
-    private async Task 処理Async(Func<Task> 処理,string 待機案内,string? 時計キー=null,string? 時計対象=null){
+    private async Task 処理Async(Func<Task> 処理,string 待機案内,string? 時計キー=null,string? 時計対象=null,OperationProgress? 進捗=null){
         using var 時計=時計キー is null?null:this.作業時計.開始(時計キー,表示文言.取得(待機案内),時計対象);
         if(時計キー is not null&&時計 is null){return;}
         this.エラーか=false;
         var 番号=++this.操作受付番号;
-        this.実行中の操作.Add(new(番号,表示文言.取得(待機案内),時計対象,Environment.TickCount64,時計キー is not null));
+        this.実行中の操作.Add(new(番号,表示文言.取得(待機案内),時計対象,Environment.TickCount64,時計キー is not null,進捗));
         try{
             if(this.操作受付中か){this.StateHasChanged();await Task.Yield();}
             await 処理();

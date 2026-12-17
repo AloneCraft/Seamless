@@ -189,9 +189,9 @@ public partial class 管理ワークスペース{
     }
     private readonly Dictionary<(文書状態 文書,bool RELか),変更ソース表示> DB比較欄=[];
     private 構造クラス表示? スキーマ比較欄;
-    private async Task 比較編集後の処理Async(文書状態? 文書,Func<Task> 処理,string 待機案内,string? 時計キー=null,string? 時計対象=null){
+    private async Task 比較編集後の処理Async(文書状態? 文書,Func<Task> 処理,string 待機案内,string? 時計キー=null,string? 時計対象=null,OperationProgress? 進捗=null){
         if(文書 is not null&&!await this.比較編集を待つAsync(文書)){return;}
-        await this.処理Async(処理,待機案内,時計キー,時計対象);
+        await this.処理Async(処理,待機案内,時計キー,時計対象,進捗);
     }
     private async Task<bool> 比較編集を待つAsync(文書状態 文書){
         if(this.DB比較欄.TryGetValue((文書,false),out var CSharp欄)&&!await CSharp欄.入力を待つAsync()){return false;}

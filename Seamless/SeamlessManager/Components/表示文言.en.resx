@@ -3209,4 +3209,6 @@
   <data name="この段階は計測に対応していません。「計測あり」を外すと実行できます。" xml:space="preserve"><value>This stage does not support measurement. Clear “Measure execution” to run it.</value></data>
   <data name="定義を再取得" xml:space="preserve"><value>Retry Go to Definition</value></data>
   <data name="公開DB一覧を更新できませんでした。" xml:space="preserve"><value>Could not refresh the published database list.</value></data>
+  <data name="公開一覧の照合" xml:space="preserve"><value>Checking the published catalog</value></data>
+  <data name="DB定義とスキーマの読み込み" xml:space="preserve"><value>Loading database definition and schemas</value></data>
 </root>

@@ -24,6 +24,7 @@ internal sealed partial class ExternalTransferService(ManagementService? service
     private readonly ConcurrentDictionary<Guid,GatewayImport> gatewayImports=new();
 
     private sealed class ImportCancellation(string? owner=null):IDisposable{
+        internal readonly long TimelineStart=System.Diagnostics.Stopwatch.GetTimestamp();
         private readonly Lock gate=new();
         private readonly CancellationTokenSource source=new();
         private bool disposed;
@@ -78,7 +79,6 @@ internal sealed partial class ExternalTransferService(ManagementService? service
     }
 
     private sealed class GatewayImport(SecuritySubjectId subject,ExternalTransferStatus status){
-        internal readonly long TimelineStart=System.Diagnostics.Stopwatch.GetTimestamp();
         internal readonly SecuritySubjectId Subject=subject;
         internal readonly TaskCompletionSource Completed=new(TaskCreationOptions.RunContinuationsAsynchronously);
         internal readonly ImportCancellation Cancellation=new();
@@ -153,7 +153,7 @@ internal sealed partial class ExternalTransferService(ManagementService? service
 
     public ExternalTransferStatus Status(Guid operationId){
         if(this.cancellations.TryGetValue(operationId,out var control)){control.Observe();}
-        return this.operations.TryGetValue(operationId,out var status)?status:throw new ManagementException("NotFound","取り込みの操作がありません(Manager を起動し直すと進み具合は消えます。DB の履歴を確かめてください)。");
+        return this.operations.TryGetValue(operationId,out var status)?ObservedStatus(status,control):throw new ManagementException("NotFound","取り込みの操作がありません(Manager を起動し直すと進み具合は消えます。DB の履歴を確かめてください)。");
     }
 
     internal ExternalTransferStatus Cancel(UserAccount user,Guid id){
@@ -241,7 +241,7 @@ internal sealed partial class ExternalTransferService(ManagementService? service
     private async Task RunImportAsync(UserAccount user,ExternalImportRequest request,string? directory,ImportCancellation cancellation){
         var id=request.OperationId;
         var token=cancellation.Token;
-        var timelineStart=System.Diagnostics.Stopwatch.GetTimestamp();
+        var timelineStart=cancellation.TimelineStart;
         void Set(Func<ExternalTransferStatus,ExternalTransferStatus> change){
             var status=this.operations.AddOrUpdate(id,_=>throw new InvalidOperationException(),(_,current)=>Track(current,change(current),timelineStart));
             onProgress?.Invoke(status);
@@ -392,7 +392,7 @@ internal sealed partial class ExternalTransferService(ManagementService? service
         void Set(Func<ExternalTransferStatus,ExternalTransferStatus> change){
             if(entry is null){return;}
             var before=Volatile.Read(ref entry.Status);
-            var status=Track(before,change(before),entry.TimelineStart);
+            var status=Track(before,change(before),entry.Cancellation.TimelineStart);
             Volatile.Write(ref entry.Status,status);
             onProgress?.Invoke(status);
         }
@@ -485,10 +485,10 @@ internal sealed partial class ExternalTransferService(ManagementService? service
                 try{
                     var report=await this.ImportGatewayAsync(transactions,operation,request,entry.Cancellation.Token).ConfigureAwait(false);
                     var before=Volatile.Read(ref entry.Status);
-                    Volatile.Write(ref entry.Status,Track(before,FinishedStatus(before,report),entry.TimelineStart));
+                    Volatile.Write(ref entry.Status,Track(before,FinishedStatus(before,report),entry.Cancellation.TimelineStart));
                 }catch(Exception error){
                     var before=Volatile.Read(ref entry.Status);
-                    Volatile.Write(ref entry.Status,Track(before,WithImportError(before,error,entry.Cancellation.Token),entry.TimelineStart));
+                    Volatile.Write(ref entry.Status,Track(before,WithImportError(before,error,entry.Cancellation.Token),entry.Cancellation.TimelineStart));
                 }finally{entry.Cancellation.Dispose();entry.Completed.TrySetResult();}
             }
         }
@@ -498,7 +498,7 @@ internal sealed partial class ExternalTransferService(ManagementService? service
             throw new ManagementException("NotFound","取り込みの操作がありません。");
         }
         entry.Cancellation.Observe();
-        return Volatile.Read(ref entry.Status);
+        return ObservedStatus(Volatile.Read(ref entry.Status),entry.Cancellation);
     }
     internal ExternalTransferStatus CancelGateway(Guid id,SecuritySubjectId subject){
         var status=this.GatewayStatus(id,subject);
@@ -538,6 +538,13 @@ internal sealed partial class ExternalTransferService(ManagementService? service
     private static ExternalTransferStatus BeginCountedPhase(ExternalTransferStatus status,string phase,long total,string unit){
         if(status.Timeline is not{} timeline){return status with{Phase=phase};}
         return status with{Phase=phase,Timeline=timeline with{Steps=[..timeline.Steps,new(phase,false,0,total,unit,null,null){TotalIsKnown=true}]}};
+    }
+
+    // 工程の切り替えや件数の通知がない間も、照会時点までの実測時間を返す。
+    private static ExternalTransferStatus ObservedStatus(ExternalTransferStatus status,ImportCancellation? control){
+        if(control is null||status.State!="Running"||status.Phase is "Paused" or "ForeignKeyViolations"||status.Timeline is not{} timeline){return status;}
+        var now=timeline.StartedAt+System.Diagnostics.Stopwatch.GetElapsedTime(control.TimelineStart);
+        return now>timeline.At?status with{Timeline=timeline with{At=now}}:status;
     }
 
     private static ExternalTransferStatus Track(ExternalTransferStatus before,ExternalTransferStatus status,long start){

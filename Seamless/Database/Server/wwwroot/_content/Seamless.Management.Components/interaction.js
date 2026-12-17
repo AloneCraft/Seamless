@@ -2233,7 +2233,7 @@ if (typeof customElements !== 'undefined' && !customElements.get('manager-stopwa
     })();
 
     class 管理経過時計 extends HTMLElement {
-        static observedAttributes = ['data-clock-key','data-clock-anchor','data-clock-sequence','data-clock-state','data-clock-label','data-clock-target','data-clock-offset'];
+        static observedAttributes = ['data-clock-key','data-clock-anchor','data-clock-sequence','data-clock-state','data-clock-label','data-clock-target','data-clock-offset','data-clock-plan'];
         #受付;
         #操作;
         #開始;
@@ -2402,13 +2402,16 @@ if (typeof customElements !== 'undefined' && !customElements.get('manager-stopwa
             this.#タイマー = undefined;
         }
 
+        static #時刻(秒) {
+            const 時 = Math.floor(秒 / 3600);
+            const 二桁 = 値 => String(値).padStart(2,'0');
+            return (時 ? 時 + ':' : '') + 二桁(Math.floor(秒 / 60) % 60) + ':' + 二桁(秒 % 60);
+        }
+
         #時刻欄を更新する(現在) {
             const 経過 = Math.max(0,(this.#累計 + (this.#開始 === undefined ? 0 : 現在 - this.#開始)) / 1000);
             const 秒 = Math.floor(経過);
-            const 分 = Math.floor(秒 / 60);
-            const 時 = Math.floor(分 / 60);
-            const 二桁 = 値 => String(値).padStart(2,'0');
-            const 時刻 = (時 ? 時 + ':' : '') + 二桁(分 % 60) + ':' + 二桁(秒 % 60);
+            const 時刻 = 管理経過時計.#時刻(秒);
             const 時刻欄 = this.querySelector('[data-clock-time]');
             if (時刻欄.textContent !== 時刻) {
                 時刻欄.textContent = 時刻;
@@ -2416,6 +2419,24 @@ if (typeof customElements !== 'undefined' && !customElements.get('manager-stopwa
             }
             const 合計欄 = this.querySelector('[data-clock-total="actual"]');
             if (合計欄 && 合計欄.textContent !== 時刻) 合計欄.textContent = 時刻;
+            // 通知がない間も、同じ操作の実測時間と直近の完了割合から全体の見込みを更新する。
+            const 割合 = Number(this.dataset.clockPlan);
+            if (!this.#受付 && this.#開始 !== undefined && 経過 > 0 && 割合 > 0 && 割合 < 1) {
+                const 総秒 = 経過 / 割合;
+                const 残り = 総秒 - 経過;
+                const 総時間欄 = this.querySelector('[data-clock-total="estimate"]');
+                const 残り欄 = this.querySelector('.進捗残り時間値');
+                const 軌道 = this.querySelector('.進捗残り時間軌道[role="meter"]');
+                if (総時間欄 && 残り欄 && 軌道) {
+                    const 表記 = 管理経過時計.#時刻(Math.ceil(残り));
+                    const 総時間 = 管理経過時計.#時刻(Math.ceil(総秒));
+                    if (残り欄.textContent !== 表記) 残り欄.textContent = 表記;
+                    if (総時間欄.textContent !== 総時間) 総時間欄.textContent = 総時間;
+                    軌道.setAttribute('aria-valuemax',String(Math.max(1,総秒)));
+                    軌道.setAttribute('aria-valuenow',String(残り));
+                    軌道.setAttribute('aria-valuetext',表記);
+                }
+            }
             if (this.#開始 !== undefined && this.isConnected) {
                 const 次の秒まで = Math.max(16, (秒 + 1 - 経過) * 1000);
                 this.#タイマー = setTimeout(() => this.#時刻欄を更新する(performance.now()), 次の秒まで);
