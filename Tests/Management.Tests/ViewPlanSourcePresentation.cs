@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Net;
 using System.Reflection;
 using System.Text.Json;
@@ -178,6 +179,17 @@ public sealed class ViewPlanSourcePresentation{
             }
             Assert.Contains("data-plan-span-node=\"original\"",html);
             Assert.Contains("data-plan-span-node=\"selected\"",html);
+            Assert.Contains("ActualCall・2行目",html);
+            var culture=CultureInfo.CurrentUICulture;
+            try{
+                CultureInfo.CurrentUICulture=CultureInfo.GetCultureInfo("en-US");
+                comparison.Refresh();
+                var english=WebUtility.HtmlDecode(rendered.ToHtmlString());
+                Assert.Contains("ActualCall · line 2",english);
+                Assert.DoesNotContain("行目",english);
+            }finally{CultureInfo.CurrentUICulture=culture;}
+            comparison.Refresh();
+            Assert.Contains("ActualCall・2行目",WebUtility.HtmlDecode(rendered.ToHtmlString()));
         });
     }
 

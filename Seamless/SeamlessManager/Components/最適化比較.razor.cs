@@ -1,3 +1,4 @@
+using System.Globalization;
 using Microsoft.AspNetCore.Components;
 using Microsoft.JSInterop;
 
@@ -82,7 +83,7 @@ public partial class 最適化比較{
         if(!this.入力切替可能か){this.入力原文か=false;}
         if(this.生成原文 is null){this.生成原文か=false;}
         var 選択解除=計画変更||生成変更||this.選択段階!=this.前段階;
-        if(選択解除||!ReferenceEquals(this.確認済みソース,this.前ソース)){this.移動番号++;}
+        if(選択解除||!ReferenceEquals(this.確認済みソース,this.前ソース)){this.移動番号++;this.範囲名一覧=null;}
         if(選択解除){this.元候補=default;this.採用候補=default;this.選択ID=null;this.元ID=[];this.採用ID=[];this.元範囲=null;this.採用範囲=null;}
         this.前三段階=this.三段階か;this.前計画=this.計画;this.前rel計画=this.元rel計画;this.前生成元=this.生成元計画;this.前ソース=this.確認済みソース;this.前計測=this.計測コードか;this.前段階=this.選択段階;
     }
@@ -124,9 +125,18 @@ public partial class 最適化比較{
         }
         return null;
     }
+    private Dictionary<(string 文書,計画コード範囲 範囲),string>? 範囲名一覧;
+    private (CultureInfo? 言語,CultureInfo? 書式) 範囲名の文化;
     private string 範囲名(計画コード表示 文書,計画コード範囲 範囲){
+        if(this.範囲名一覧 is null||!ReferenceEquals(this.範囲名の文化.言語,CultureInfo.CurrentUICulture)
+            ||!ReferenceEquals(this.範囲名の文化.書式,CultureInfo.CurrentCulture)){
+            this.範囲名一覧=[];
+            this.範囲名の文化=(CultureInfo.CurrentUICulture,CultureInfo.CurrentCulture);
+        }
+        var キー=(文書.表示ID,範囲);
+        if(this.範囲名一覧.TryGetValue(キー,out var 名前)){return 名前;}
         var 行=文書.開始行+文書.本文.AsSpan(0,範囲.開始).Count('\n');
-        return 表示文言.取得("{0}・{1}行目",this.対応ノード(範囲.ID)?.Label??範囲.ID,行);
+        return this.範囲名一覧[キー]=表示文言.取得("{0}・{1}行目",this.対応ノード(範囲.ID)?.Label??範囲.ID,行);
     }
     [Parameter]public QueryOptimizationStage 選択段階{get;set;}=QueryOptimizationStage.Final;
     private bool 入力原文か,生成原文か;

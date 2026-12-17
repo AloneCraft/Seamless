@@ -119,8 +119,9 @@
                 <button type="button" class="控えめボタン" data-ui-sound="open" @onclick="()=>this.対応へ移動Async(元か)">@表示文言.取得("対応箇所へ移動")</button>
             }else if(this.選択ありか){<span role="status">@表示文言.取得("対応範囲の記録なし")</span>}
             @if(現在?.範囲.Length>0){
-                <select aria-label="@表示文言.取得("コードからノードを選択")" value="" @onchange="引数=>this.範囲選択時Async(元か,現在,引数)">
-                    <option value="">@表示文言.取得("コードからノードを選択")</option>
+                var 選択位置=現在範囲 is null?-1:Array.IndexOf(現在.範囲,現在範囲);
+                <select aria-label="@表示文言.取得("コードからノードを選択")" value="@選択位置" @onchange="引数=>this.範囲選択時Async(元か,現在,引数)">
+                    <option value="-1" disabled>@表示文言.取得("コードからノードを選択")</option>
                     @for(var i=0;i<現在.範囲.Length;i++){<option value="@i">@this.範囲名(現在,現在.範囲[i])</option>}
                 </select>
             }

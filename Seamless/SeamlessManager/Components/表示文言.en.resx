@@ -2685,6 +2685,7 @@
   <data name="対応範囲 {0}件" xml:space="preserve"><value>{0} matching ranges</value></data>
   <data name="対応箇所へ移動" xml:space="preserve"><value>Go to the match</value></data>
   <data name="対応範囲の記録なし" xml:space="preserve"><value>No recorded matching range</value></data>
+  <data name="{0}・{1}行目" xml:space="preserve"><value>{0} · line {1}</value></data>
   <data name="コードからノードを選択" xml:space="preserve"><value>Select a node from code</value></data>
   <data name="適用された最適化" xml:space="preserve"><value>Applied optimizations</value></data>
   <data name="元の集合演算が保証する結果の一意性を保つため、射影の後で重複を除きます。" xml:space="preserve"><value>Duplicates are removed after projection to preserve the original set operation’s uniqueness guarantee.</value></data>
