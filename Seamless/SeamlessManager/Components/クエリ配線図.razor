@@ -27,14 +27,11 @@
                 @if(接続不可の理由 is{} 理由){<p role="status">@理由</p>}
             </fieldset>
         }
-        var 表示 = graph.Nodes.Where(表示するか).ToArray();
-        var 深さ=表示.Select(node=>node.Depth).DefaultIfEmpty().Max();
-        var 座標 = 表示.GroupBy(node=>node.Depth).SelectMany(group=>group.Select((node,row)=>(node.Id,X:(深さ-group.Key)*260,Y:row*132))).ToDictionary(p=>p.Id);
         <div class="query-wiring-scroll">
-            <div class="query-wiring-canvas" style="width:@(座標.Values.Select(p=>p.X+240).DefaultIfEmpty(240).Max())px;height:@(座標.Values.Select(p=>p.Y+125).DefaultIfEmpty(125).Max())px">
+            <div class="query-wiring-canvas" style="width:@(幅)px;height:@(高さ)px">
                 <svg aria-hidden="true" width="100%" height="100%">
                     <defs><marker id="@矢印" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="6" markerHeight="6" orient="auto"><path d="M0 0 L8 4 L0 8 Z" fill="currentColor"/></marker></defs>
-                    @foreach(var 線 in graph.Edges.Where(edge=>座標.ContainsKey(edge.From)&&座標.ContainsKey(edge.To)).GroupBy(edge=>(edge.From,edge.To))){
+                    @foreach(var 線 in 接続線){
                         var 始点=座標[線.Key.From];
                         var 終点=座標[線.Key.To];
                         var 番号=0;
@@ -66,7 +63,7 @@
         </div>
         @if(入力元 is{} id){
             <label>「@graph.Nodes[id].Label」の接続先
-                <select disabled="@編集不可" value="" @onchange="値=>接続時Async(graph,id,値)">
+                <select @key="id" disabled="@編集不可" @bind:get="string.Empty" @bind:set="値=>接続時Async(graph,id,値)">
                     <option value="">入力端子を選ぶ</option>
                     @for(var i=0;i<graph.Edges.Count;i++){
                         var edge=graph.Edges[i];
@@ -76,6 +73,7 @@
                     }
                 </select>
             </label>
+            @if(接続拒否){<p role="status">この式は選択した入力端子へ安全に接続できません。</p>}
         }
     }
     @if(部分補完 is{} 補完&&編集範囲 is{} 範囲){
@@ -94,6 +92,11 @@
     private string? 案内;
     private bool 処理中;
     private int? 入力元;
+    private bool 接続拒否;
+    private VisualQueryGraph.Node[] 表示=[];
+    private readonly Dictionary<int,(int X,int Y)> 座標=[];
+    private IGrouping<(int From,int To),VisualQueryGraph.Edge>[] 接続線=[];
+    private int 幅,高さ;
     private string 演算="Join",左の表="",右の表="",左キー="",右キー="",結合出力="両方";
     private TextSpan? 編集範囲;
     private readonly HashSet<int> 折り畳み=[];
@@ -117,6 +120,7 @@
             元の補完=range;
             折り畳み.Clear();
             foreach(var node in graph.Nodes.Where(node=>node.IsScope&&node.Label=="ラムダ")){折り畳み.Add(node.Id);}
+            配置を更新(graph);
             if(graph.Nodes.Count==0&&graph.Tables.Count==0){案内="この定義から表の候補を取得できませんでした。クエリ欄に式を入力して図を読み込めます。";}
         }catch(OperationCanceledException) when(終了.IsCancellationRequested){}
         catch(Exception error){案内=error.Message;}
@@ -151,7 +155,7 @@
     // 描画の完了通知より先に、以前の図の操作が届くことがある。ノード番号と文字位置は図ごとに異なる。
     private bool 操作可能か(VisualQueryGraph graph)=>ReferenceEquals(graph,図)&&!編集不可;
     private void 出力を選択(VisualQueryGraph graph,int id){
-        if(操作可能か(graph)){入力元=id;}
+        if(操作可能か(graph)&&座標.ContainsKey(id)){入力元=id;接続拒否=false;}
     }
     private Task 新規反映Async(VisualQueryGraph graph)=>操作可能か(graph)&&生成式 is{} code?反映Async(new(0,元.Length,code)):Task.CompletedTask;
     private bool 表示するか(VisualQueryGraph.Node node){
@@ -160,8 +164,30 @@
         }
         return true;
     }
-    private void 開閉(VisualQueryGraph graph,int id){if(ReferenceEquals(graph,図)&&!折り畳み.Add(id)){折り畳み.Remove(id);}}
-    private void 操作を取り消す(){入力元=null;編集範囲=null;部分補完=null;}
+    private void 配置を更新(VisualQueryGraph graph){
+        表示=graph.Nodes.Where(表示するか).ToArray();
+        var 深さ=表示.Length==0?0:表示.Max(node=>node.Depth);
+        座標.Clear();
+        幅=240;高さ=125;
+        foreach(var 列 in 表示.GroupBy(node=>node.Depth)){
+            var x=(深さ-列.Key)*260;
+            var y=0;
+            foreach(var node in 列){
+                座標.Add(node.Id,(x,y));
+                幅=Math.Max(幅,x+240);
+                高さ=Math.Max(高さ,y+125);
+                y+=132;
+            }
+        }
+        接続線=graph.Edges.Where(edge=>座標.ContainsKey(edge.From)&&座標.ContainsKey(edge.To)).GroupBy(edge=>(edge.From,edge.To)).ToArray();
+        if(入力元 is{} id&&!座標.ContainsKey(id)){入力元=null;接続拒否=false;}
+    }
+    private void 開閉(VisualQueryGraph graph,int id){
+        if(!ReferenceEquals(graph,図)){return;}
+        if(!折り畳み.Add(id)){折り畳み.Remove(id);}
+        配置を更新(graph);
+    }
+    private void 操作を取り消す(){入力元=null;接続拒否=false;編集範囲=null;部分補完=null;}
     private void 式を開く(VisualQueryGraph graph,TextSpan span){
         if(!操作可能か(graph)||元の補完 is not{} range){return;}
         var snapshot=SourceEditor.Replace(range.ソース,range.パス,range.開始,range.長さ,元);
@@ -169,11 +195,12 @@
         部分式=元.Substring(span.Start,span.Length);
         部分補完=range with{ソース=snapshot,開始=range.開始+span.Start,長さ=span.Length};
     }
-    private Task 接続時Async(VisualQueryGraph graph,int source,ChangeEventArgs args){
+    private Task 接続時Async(VisualQueryGraph graph,int source,string? 値){
         if(!操作可能か(graph)||入力元!=source||
-            !int.TryParse(args.Value?.ToString(),out var i)||i<0||i>=graph.Edges.Count||graph.Edges[i].Target is not{} target){return Task.CompletedTask;}
+            !int.TryParse(値,out var i)||i<0||i>=graph.Edges.Count||!座標.ContainsKey(graph.Edges[i].To)||graph.Edges[i].Target is not{} target){return Task.CompletedTask;}
+        接続拒否=false;
         if(graph.Rewire(source,target) is{} edit){return 反映Async(edit);}
-        案内="この式は選択した入力端子へ安全に接続できません。";
+        接続拒否=true;
         return Task.CompletedTask;
     }
     private async Task 反映Async(VisualQueryGraph.Edit edit){

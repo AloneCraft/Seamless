@@ -20,7 +20,13 @@ public sealed class VisualQueryGraphTests{
         using var provider=new ServiceCollection().AddLogging().BuildServiceProvider();
         await using var renderer=new WiringRenderer(provider,provider.GetRequiredService<ILoggerFactory>());
         await renderer.Dispatcher.InvokeAsync(async()=>{
-            await renderer.Show("q.Rows.Where(row => row.Value > 2)",range);
+            const string query="q.Rows.Where(row => row.Value > 2)";
+            await renderer.Show(query,range);
+            if(Environment.GetEnvironmentVariable("SEAMLESS_MEASURE_STAGE_RENDER")=="1"){
+                ThreadMeasurement.Run("Wiring",()=>{
+                    for(var i=0;i<100;i++){Assert.True(renderer.Show(query,range).IsCompletedSuccessfully);}
+                });
+            }
             var old=renderer.Outputs().ToArray();
             Assert.True(old.Length>1);
             renderer.Pending=new(TaskCreationOptions.RunContinuationsAsynchronously);
