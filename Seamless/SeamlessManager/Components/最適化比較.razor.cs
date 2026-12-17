@@ -16,7 +16,7 @@ public partial class 最適化比較{
     private ExecutionPlanDocument? 前rel計画;
     private ExecutionPlanDocument[]? 前生成元;
     private SourceSnapshot? 前ソース;
-    private bool 前計測;
+    private bool 前計測,前三段階;
     private QueryOptimizationStage 前段階;
     private System.Text.Json.JsonElement? 段階記録;
     private 計画グラフ? 元の図,採用図,共通図;
@@ -34,8 +34,9 @@ public partial class 最適化比較{
 
     protected override void OnParametersSet(){
         var 計画変更=!ReferenceEquals(this.計画,this.前計画)||!ReferenceEquals(this.元rel計画,this.前rel計画);
-        var 生成変更=!ReferenceEquals(this.生成元計画,this.前生成元)||this.計測コードか!=this.前計測;
+        var 生成変更=this.三段階か!=this.前三段階||!ReferenceEquals(this.生成元計画,this.前生成元)||this.計測コードか!=this.前計測;
         if(計画変更||!ReferenceEquals(this.確認済みソース,this.前ソース)){
+            this.元範囲=null;this.元候補=default;
             this.入力原文=null;this.REL生成原文=null;this.REL展開=null;
             this.元コード=計画コード表示.元コード(this.元rel計画??this.計画,this.確認済みソース);
             var 元の先頭=this.元コード.FirstOrDefault();
@@ -80,8 +81,10 @@ public partial class 最適化比較{
         }
         if(!this.入力切替可能か){this.入力原文か=false;}
         if(this.生成原文 is null){this.生成原文か=false;}
-        if(計画変更||生成変更||this.選択段階!=this.前段階){this.選択ID=null;this.元ID=[];this.採用ID=[];this.元範囲=null;this.採用範囲=null;}
-        this.前計画=this.計画;this.前rel計画=this.元rel計画;this.前生成元=this.生成元計画;this.前ソース=this.確認済みソース;this.前計測=this.計測コードか;this.前段階=this.選択段階;
+        var 選択解除=計画変更||生成変更||this.選択段階!=this.前段階;
+        if(選択解除||!ReferenceEquals(this.確認済みソース,this.前ソース)){this.移動番号++;}
+        if(選択解除){this.元候補=default;this.採用候補=default;this.選択ID=null;this.元ID=[];this.採用ID=[];this.元範囲=null;this.採用範囲=null;}
+        this.前三段階=this.三段階か;this.前計画=this.計画;this.前rel計画=this.元rel計画;this.前生成元=this.生成元計画;this.前ソース=this.確認済みソース;this.前計測=this.計測コードか;this.前段階=this.選択段階;
     }
 
     private 計画コード表示[] 文書一覧(bool 元か)=>元か?this.元コード:this.生成原文か?this.採用原文:this.採用コード;
@@ -115,9 +118,15 @@ public partial class 最適化比較{
         前回=(文書,ID一覧,候補?.ToArray()??[]);
         return 前回.候補;
     }
+    private ExecutionPlanNode? 対応ノード(string ID){
+        foreach(var 値 in (this.三段階か?this.三段階の計画:this.計画).Nodes){
+            if(値.Id==ID){return 値;}
+        }
+        return null;
+    }
     private string 範囲名(計画コード表示 文書,計画コード範囲 範囲){
-        var 行=文書.表示行番号.ElementAt(文書.本文.AsSpan(0,範囲.開始).Count('\n'));
-        return 表示文言.取得("{0}・{1}行目",(this.三段階か?this.三段階の計画:this.計画).Nodes.FirstOrDefault(値=>値.Id==範囲.ID)?.Label??範囲.ID,行);
+        var 行=文書.開始行+文書.本文.AsSpan(0,範囲.開始).Count('\n');
+        return 表示文言.取得("{0}・{1}行目",this.対応ノード(範囲.ID)?.Label??範囲.ID,行);
     }
     [Parameter]public QueryOptimizationStage 選択段階{get;set;}=QueryOptimizationStage.Final;
     private bool 入力原文か,生成原文か;
@@ -125,6 +134,7 @@ public partial class 最適化比較{
     private 計画コード表示? 生成原文=>!this.計測コードか&&this.REL生成原文 is not null?this.REL生成原文:this.採用原文.ElementAtOrDefault(this.採用文書);
     private bool 原文表示中(bool 元か)=>元か?this.入力原文か:this.生成原文か;
     private void 原文を切り替える(bool 元か){
+        this.移動番号++;
         if(元か){this.入力原文か=!this.入力原文か;this.元範囲=null;}
         else{this.生成原文か=!this.生成原文か;this.採用範囲=null;}
     }
@@ -182,16 +192,19 @@ public partial class 最適化比較{
         var 元か=段階=="original";
         var 文書=this.表示本文(元か);
         if(文書 is null||文書.表示ID!=表示ID){return;}
-        var 範囲=文書.範囲.Where(値=>値.開始<=位置&&位置<値.開始+値.長さ).MinBy(値=>値.長さ);
+        計画コード範囲? 範囲=null;
+        foreach(var 値 in 文書.範囲){
+            if(値.開始<=位置&&位置<値.開始+値.長さ&&(範囲 is null||値.長さ<範囲.長さ)){範囲=値;}
+        }
         if(範囲 is not null){await this.範囲を選ぶAsync(元か,範囲);this.StateHasChanged();}
     }
-    private async Task 範囲を選ぶAsync(bool 元か,計画コード範囲 範囲){
-        await this.ノードを選ぶ時Async((this.三段階か?this.三段階の計画:this.計画).Nodes.FirstOrDefault(値=>値.Id==範囲.ID));
-        if(元か){this.元範囲=範囲;}else{this.採用範囲=範囲;}
-        await this.対応へ移動Async(元か);
-    }
-    private async Task ノードを選ぶ時Async(ExecutionPlanNode? ノード){
-        this.選択ID=ノード?.Id;this.元範囲=null;this.採用範囲=null;this.移動番号++;
+    private Task 範囲を選ぶAsync(bool 元か,計画コード範囲 範囲)=>
+        this.選択Async(this.対応ノード(範囲.ID),元か?範囲:null,元か?null:範囲);
+    private Task ノードを選ぶ時Async(ExecutionPlanNode? ノード)=>this.選択Async(ノード,null,null);
+    private async Task 選択Async(ExecutionPlanNode? ノード,計画コード範囲? 元範囲,計画コード範囲? 採用範囲){
+        if(this.破棄済み){return;}
+        var 番号=++this.移動番号;
+        this.選択ID=ノード?.Id;this.元範囲=元範囲;this.採用範囲=採用範囲;
         this.元ID=[];this.採用ID=[];
         if(ノード is not null){
             var 計画=this.三段階か?this.三段階の計画:this.計画;
@@ -215,7 +228,11 @@ public partial class 最適化比較{
             if(!元か&&元ID is not null&&this.元の図 is not null){await this.元の図.対応ノードを表示Async(元ID);}
             if(元か&&採用ID is not null&&this.採用図 is not null){await this.採用図.対応ノードを表示Async(採用ID);}
         }
+        if(this.破棄済み||番号!=this.移動番号){return;}
         await this.ノード選択時.InvokeAsync(ノード);
+        if(!this.破棄済み&&番号==this.移動番号&&(元範囲 is not null||採用範囲 is not null)){
+            await this.対応へ移動Async(元範囲 is not null);
+        }
     }
     private static int 適合文書(計画コード表示[] 文書,string[] ID,int 現在){
         if(文書.ElementAtOrDefault(現在)?.範囲.Any(範囲=>ID.Contains(範囲.ID,StringComparer.Ordinal))==true){return 現在;}

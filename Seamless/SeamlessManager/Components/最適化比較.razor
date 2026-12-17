@@ -66,7 +66,7 @@
             var 現在=this.表示本文(元か);
             var 現在範囲=現在 is not null&&ReferenceEquals(現在,文書.ElementAtOrDefault(番号))?this.対応範囲(元か):null;
             var 全候補=this.全対応候補(元か);
-            var 選択候補=Array.FindIndex(全候補,値=>値.文書==番号&&値.範囲==現在範囲);
+            var 選択候補=現在範囲 is null?-1:Array.IndexOf(全候補,(番号,現在範囲));
         }
         @{var コード見出し=表示文言.取得(元か?(現在 is not null&&SourceEditor.IsRelationalPath(現在.名前)?"元の rel":"最適化前C#"):実行計画ビュー.段階名(this.選択段階));}
         <div class="計画コード見出し">

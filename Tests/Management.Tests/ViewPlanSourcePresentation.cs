@@ -90,6 +90,42 @@ public sealed class ViewPlanSourcePresentation{
     }
 
     [Fact]
+    public async Task DelayedRangeCompletionKeepsLatestOccurrence(){
+        const string body="First(); Second();";
+        var node=new ExecutionPlanNode("selected","LibraryOperator","Calls",[],null,null,0,0,new()){Layer="Selected"};
+        var hash=Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(body)));
+        var plan=new global::Seamless.Management.ExecutionPlanDocument(2,"Query","test",new('A',64),new('B',64),[node],JsonSerializer.SerializeToElement(new{})){
+            GeneratedCode=new GeneratedExecutionCode("Unknown","Query",hash,body,[],[],[],[]){
+                PlanRanges=[new("selected",0,7),new("selected",9,8)]
+            }
+        };
+        var ranges=Assert.Single(計画コード表示.生成コード(new([plan],"Query"),false).整形).範囲;
+        Assert.Equal(2,ranges.Length);
+        using var provider=new ServiceCollection().AddLogging().AddSingleton<IJSRuntime,Scripts>().BuildServiceProvider();
+        await using var renderer=new HtmlRenderer(provider,provider.GetRequiredService<ILoggerFactory>());
+        await renderer.Dispatcher.InvokeAsync(async()=>{
+            TestComparison? comparison=null;
+            var pending=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var calls=0;
+            var rendered=await renderer.RenderComponentAsync<TestComparison>(ParameterView.FromDictionary(new Dictionary<string,object?>{
+                {"計画",plan},{"生成元計画",new[]{plan}},{"Capture",(Action<TestComparison>)(value=>comparison=value)},
+                {"ノード選択時",EventCallback.Factory.Create<ExecutionPlanNode?>(this,_=>++calls==1?pending.Task:Task.CompletedTask)}
+            }));
+            var html=rendered.ToHtmlString();
+            var right=html[html.IndexOf("data-plan-code-side=\"selected\"",StringComparison.Ordinal)..];
+            var document=System.Text.RegularExpressions.Regex.Match(right,"data-plan-document=\"([0-9]+)\"").Groups[1].Value;
+            var first=comparison!.コード位置選択Async("selected",document,ranges[0].開始);
+            try{
+                Assert.False(first.IsCompleted);
+                await comparison.コード位置選択Async("selected",document,ranges[1].開始);
+                Assert.Contains($"data-plan-span-start=\"{ranges[1].開始}\"",rendered.ToHtmlString());
+            }finally{pending.TrySetResult();}
+            await first;
+            Assert.Contains($"data-plan-span-start=\"{ranges[1].開始}\"",rendered.ToHtmlString());
+        });
+    }
+
+    [Fact]
     public async Task BeforeAndAfterCodeUseTheirOwnRecordedRangesAndLiveSourceLines(){
         const string recordedCall="ActualCall ()";
         const string body="{\r\nvar value = "+recordedCall+";\r\n\r\n      return value;\r\n      }";
