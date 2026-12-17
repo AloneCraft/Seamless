@@ -1,7 +1,7 @@
 @if(保存中か){<div class="処理表示 小案内" role="status">@表示文言.取得("下書きに反映しています…")</div>}
 <section class="ツリー列一覧" aria-label="@表示文言.取得(引数か?"{0}の引数":"{0}の列",対象.Name)" aria-busy="@保存中か.ToString().ToLowerInvariant()">
     @if(基準 is{} 設計){
-        var 現在列=対象項目(設計);
+        var 現在列=表示列(設計);
         @if(表方式 is not null){
             <label class="ツリー表方式">@表示文言.取得("C# での書き込み方式")
                 <select @bind:get="表方式" @bind:set="表方式変更Async" disabled="@(!編集可能か||編集操作停止中か||編集基準 is not null||保存中か||確定時 is null)">
@@ -21,8 +21,8 @@
                 }
             </fieldset>
         }
-        @foreach(var 列 in 表示列(現在列)){
-            var 旧=公開時の列(列);
+        @foreach(var 列 in 現在列){
+            var 旧=公開列.Length==0?null:公開時の列(列);
             var 差分か=旧 is not null&&列に差分があるか(旧,列);
             @if(編集基準 is not null&&Equals(元の列,列)){
                 @列入力()
@@ -152,13 +152,27 @@
     private IEnumerable<ColumnDesign> 対象項目(ObjectDefinitionDesign 設計)=>this.引数か?設計.Parameters.Select(引数=>new ColumnDesign(引数.Name,引数.Type,false)):設計.Columns;
     private readonly List<string> 列表示順=[];
     private string? 移動元,移動先;
-    private IEnumerable<ColumnDesign> 表示列(IEnumerable<ColumnDesign> 列){
-        var 配列=列.ToArray();this.列表示順.RemoveAll(名前=>!配列.Any(項目=>項目.Name==名前));
+    private ObjectDefinitionDesign? 表示列の設計;
+    private bool 表示列は引数か;
+    private ColumnDesign[] 表示順の列=[];
+    private ColumnDesign[] 表示列(ObjectDefinitionDesign 設計){
+        if(ReferenceEquals(this.表示列の設計,設計)&&this.表示列は引数か==this.引数か){return this.表示順の列;}
+        var 配列=this.対象項目(設計).ToArray();
+        this.列表示順.RemoveAll(名前=>!配列.Any(項目=>項目.Name==名前));
         foreach(var 項目 in 配列){if(!this.列表示順.Contains(項目.Name,StringComparer.Ordinal)){this.列表示順.Add(項目.Name);}}
-        return 配列.OrderBy(項目=>this.列表示順.IndexOf(項目.Name));
+        this.表示順の列=配列.OrderBy(項目=>this.列表示順.IndexOf(項目.Name)).ToArray();
+        this.表示列の設計=設計;
+        this.表示列は引数か=this.引数か;
+        return this.表示順の列;
     }
     private void 列を移動(string 対象){
-        if(this.移動元 is{} 元&&元!=対象){var 元位置=this.列表示順.IndexOf(元);var 対象位置=this.列表示順.IndexOf(対象);if(元位置>=0&&対象位置>=0){this.列表示順.RemoveAt(元位置);this.列表示順.Insert(対象位置,元);}}
+        if(this.移動元 is{} 元&&元!=対象){
+            var 元位置=this.列表示順.IndexOf(元);var 対象位置=this.列表示順.IndexOf(対象);
+            if(元位置>=0&&対象位置>=0){
+                this.列表示順.RemoveAt(元位置);this.列表示順.Insert(対象位置,元);
+                this.表示列の設計=null;
+            }
+        }
         this.移動取消();
     }
     private void 移動取消(){this.移動元=null;this.移動先=null;}
@@ -199,6 +213,7 @@
         return this.公開列.FirstOrDefault(旧=>旧.Name==元の名前);
     }
     private ColumnDesign[] 削除した列(IEnumerable<ColumnDesign> 現在列){
+        if(this.公開列.Length==0){return [];}
         var 残す=現在列.Select(this.公開時の列).ToHashSet();
         return this.公開列.Where(列=>!残す.Contains(列)).ToArray();
     }

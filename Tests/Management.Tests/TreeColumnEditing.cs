@@ -123,6 +123,27 @@ public sealed class TreeColumnEditing{
         fixture.Set("移動元","Title");await fixture.Move("Id");
         var html=await fixture.Html();Assert.True(html.IndexOf("data-列名=\"Title\"",StringComparison.Ordinal)<html.IndexOf("data-列名=\"Id\"",StringComparison.Ordinal));
         Assert.Same(before,fixture.Latest);Assert.Equal(0,fixture.Writes);
+        var basis=Designer.ReadObjectDefinition(before,Target());
+        var columns=basis.Columns.Select(column=>column.Name=="Title"?column with{Type="long"}:column);
+        var updated=Designer.ApplyObjectStructure(before,basis,[..columns,new("Added","int",false)],basis.Parameters,basis.ReturnType);
+        Assert.True(updated.Succeeded);
+        fixture.Latest=updated.Definition!;
+        await fixture.Refresh(before);
+        var after=await fixture.Html();
+        var title=after.IndexOf("data-列名=\"Title\"",StringComparison.Ordinal);
+        var id=after.IndexOf("data-列名=\"Id\"",StringComparison.Ordinal);
+        var added=after.IndexOf("data-列名=\"Added\"",StringComparison.Ordinal);
+        Assert.True(title>=0&&title<id&&id<added);
+        Assert.Contains("title=\"long\"",after);
+        if(Environment.GetEnvironmentVariable("SEAMLESS_MEASURE_TREE_COLUMNS")=="1"){
+            var template=Definition();
+            var source=Assert.Single(template.Source.Files);
+            var declarations=string.Join(",",Enumerable.Range(1,100).Select(index=>"int Column"+index));
+            var wide=template with{Source=template.Source with{Files=[source with{Text=source.Text.Replace("int Id,string Title",declarations,StringComparison.Ordinal)}]}};
+            await using var measurement=await Fixture.Create(wide);
+            Assert.Contains("data-列名=\"Column100\"",await measurement.Html());
+            await measurement.MeasureAsync();
+        }
     }
     [Fact]public async Task DuplicateNameKeepsAllEnteredValuesAndShowsTheDiagnostic(){
         await using var fixture=await Fixture.Create();await fixture.Open();fixture.Set("列名","Id");fixture.Set("列型","long");fixture.Set("主キーか",true);await fixture.Invoke("確定Async");
@@ -144,11 +165,16 @@ public sealed class TreeColumnEditing{
         internal Definition Latest=Definition();
         internal int Notifications,Writes;
         private Fixture(){this.services=new ServiceCollection().AddLogging().AddSingleton<IJSRuntime,NoScripts>().BuildServiceProvider();this.renderer=new(this.services,this.services.GetRequiredService<ILoggerFactory>());}
-        internal static async Task<Fixture> Create(){
-            var fixture=new Fixture();await fixture.renderer.Dispatcher.InvokeAsync(async()=>{fixture.root=await fixture.renderer.RenderComponentAsync<Host>(ParameterView.FromDictionary(new Dictionary<string,object?>{{"Definition",fixture.Latest},{"Capture",(Action<ツリー列一覧>)(editor=>fixture.Editor=editor)},{"Commit",(Func<ツリー列編集要求,Task<ObjectDefinitionEdit>>)(request=>{fixture.Writes++;var result=Designer.ApplyObjectStructure(fixture.Latest,request.基準,request.列一覧,request.基準.Parameters,request.基準.ReturnType);if(result.Succeeded){fixture.Latest=result.Definition!;}return Task.FromResult(result);})},{"Changed",EventCallback.Factory.Create(fixture,()=>fixture.Notifications++)}}));});return fixture;
+        internal static async Task<Fixture> Create(Definition? definition=null){
+            var fixture=new Fixture();if(definition is not null){fixture.Latest=definition;}await fixture.renderer.Dispatcher.InvokeAsync(async()=>{fixture.root=await fixture.renderer.RenderComponentAsync<Host>(ParameterView.FromDictionary(new Dictionary<string,object?>{{"Definition",fixture.Latest},{"Capture",(Action<ツリー列一覧>)(editor=>fixture.Editor=editor)},{"Commit",(Func<ツリー列編集要求,Task<ObjectDefinitionEdit>>)(request=>{fixture.Writes++;var result=Designer.ApplyObjectStructure(fixture.Latest,request.基準,request.列一覧,request.基準.Parameters,request.基準.ReturnType);if(result.Succeeded){fixture.Latest=result.Definition!;}return Task.FromResult(result);})},{"Changed",EventCallback.Factory.Create(fixture,()=>fixture.Notifications++)}}));});return fixture;
         }
         internal Task Refresh(Definition published)=>this.renderer.Dispatcher.InvokeAsync(()=>this.Editor.SetParametersAsync(
             ParameterView.FromDictionary(new Dictionary<string,object?>{{"定義",this.Latest},{"公開定義",published},{"公開対象",Target()}})));
+        internal Task MeasureAsync()=>this.renderer.Dispatcher.InvokeAsync(()=>{
+            var editor=this.Editor;
+            var refresh=typeof(ComponentBase).GetMethod("StateHasChanged",BindingFlags.Instance|BindingFlags.NonPublic)!.CreateDelegate<Action>(editor);
+            ThreadMeasurement.Run("TreeColumns",()=>{for(int i=0;i<20;i++){refresh();}});
+        });
         internal Task Open()=>this.renderer.Dispatcher.InvokeAsync(()=>this.Editor.追加開始Async());
         internal Task Move(string target)=>this.renderer.Dispatcher.InvokeAsync(()=>{typeof(ツリー列一覧).GetMethod("列を移動",BindingFlags.Instance|BindingFlags.NonPublic)!.Invoke(this.Editor,[target]);typeof(ComponentBase).GetMethod("StateHasChanged",BindingFlags.Instance|BindingFlags.NonPublic)!.Invoke(this.Editor,null);});
         internal Task<string> Html()=>this.renderer.Dispatcher.InvokeAsync(()=>System.Net.WebUtility.HtmlDecode(this.root.ToHtmlString()));
