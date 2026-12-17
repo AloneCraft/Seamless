@@ -50,10 +50,18 @@ public partial class 管理ワークスペース{
             ?this.文書一覧.GetValueOrDefault(文書.DB.Id)?.公開定義:null;
     private 対象文書状態 対象文書を取得(string DBID,CatalogObject? 対象=null,string? スキーマ=null,FunctionSummary? 関数=null){
         var 定義ID=this.文書一覧.GetValueOrDefault(DBID)?.定義.Id;if(this.公開情報表示か(DBID)){定義ID=this.公開DB一覧[DBID].DB.DefinitionId;}if(定義ID is null){throw new ManagementException("NotFound",表示文言.取得("データベースがありません。"));}if(関数?.Target.Origin==FunctionOrigin.RegisteredEntry){定義ID=関数.Target.DefinitionId;}
-        var 文書=this.対象文書一覧.Values.FirstOrDefault(文書=>文書.一致するか(DBID,定義ID,対象,スキーマ));
+        var DB文書か=対象 is null&&スキーマ is null;
+        対象文書状態? 文書=null;
+        if(DB文書か){
+            this.対象文書一覧.TryGetValue(DBID,out 文書);
+            if(文書 is not null&&!文書.一致するか(DBID,定義ID,null,null)){throw new InvalidOperationException("DB文書の識別子と定義が一致しません。");}
+        }else{
+            foreach(var 候補 in this.対象文書一覧.Values){
+                if(候補.一致するか(DBID,定義ID,対象,スキーマ)){文書=候補;break;}
+            }
+        }
         if(文書 is null){
-            string? ID=null;if(対象 is null&&スキーマ is null){ID=DBID;}
-            文書=new(DBID,定義ID,対象,スキーマ,ID);this.対象文書一覧.Add(文書.ID,文書);
+            文書=new(DBID,定義ID,対象,スキーマ,DB文書か?DBID:null);this.対象文書一覧.Add(文書.ID,文書);
         }
         文書.関数=関数;return 文書;
     }
