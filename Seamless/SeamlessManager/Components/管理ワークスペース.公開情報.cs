@@ -78,7 +78,7 @@ public partial class 管理ワークスペース{
     }
     private void 公開対象を開く(string ID,CatalogObject 項目)=>this.公開対象を選ぶ(ID,項目,null);
     private void 公開対象を選ぶ(string ID,CatalogObject 項目,string? 表示){
-        var 関数=this.登録関数一覧.GetValueOrDefault(ID,[]).FirstOrDefault(関数=>"registered:"+関数.Target.DefinitionId==項目.Id);
+        var 関数=項目.Kind=="RegisteredFunction"?this.登録関数を照合(ID,項目.Id):null;
         var 文書=this.対象文書を取得(ID,項目,関数:関数);
         文書.表示="データ";
         文書.公開表示=表示??"データ";

@@ -80,16 +80,48 @@ public partial class 管理ワークスペース{
         if(項目.Kind is "Table" or "View" or "ScalarFunction" or "TableFunction" or "Property"&&表示=="構造"){this.左の構造を開く(ID,項目);}
         else if(初回){対象.表示=表示;}
     }
+    private FunctionSummary 登録関数を照合(string DBID,string 項目ID){
+        const string 接頭辞="registered:";
+        FunctionSummary? 一致=null;
+        if(項目ID.StartsWith(接頭辞,StringComparison.Ordinal)&&this.登録関数一覧.TryGetValue(DBID,out var 一覧)){
+            var ID=項目ID.AsSpan(接頭辞.Length);
+            foreach(var 候補 in 一覧){
+                if(!ID.SequenceEqual(候補.Target.DefinitionId)){continue;}
+                if(一致 is not null){throw new InvalidOperationException("登録関数の識別子が重複しています。");}
+                一致=候補;
+            }
+        }
+        return 一致??throw 登録関数の変更エラー();
+    }
+    private static ManagementException 登録関数の変更エラー()=>new("CatalogChanged",表示文言.取得("登録関数が変更されました。選び直してください。"));
     private async Task 登録関数を開くAsync(string DBID,CatalogObject 項目,string? 表示=null,対象文書状態? 元=null){
         var 世代=++this.対象選択世代;
-        var 関数=this.登録関数一覧.GetValueOrDefault(DBID,[]).Single(関数=>"registered:"+関数.Target.DefinitionId==項目.Id);
-        if(!this.関数定義文書.ContainsKey(関数.Target.DefinitionId)){
-            var 公開=await this.管理操作.GetDefinitionAsync(関数.Target.DefinitionId,this.寿命.Token);
-            var 下書き=await this.管理操作.FindDraftAsync(関数.Target.DefinitionId,this.寿命.Token);
-            if(this.破棄済みか||世代!=this.対象選択世代){return;}
-            this.関数定義文書[関数.Target.DefinitionId]=new(this.文書一覧[DBID].DB,公開,下書き);
+        var 取得者=this.利用者?.Name;
+        if(!this.文書一覧.TryGetValue(DBID,out var 親)){throw new ManagementException("NotFound",表示文言.取得("データベースがありません。"));}
+        var 関数=this.登録関数を照合(DBID,項目.Id);
+        var 取得時一覧=this.登録関数一覧[DBID];
+        bool 読込中か(){
+            if(!this.ノード選択中か(世代)||!this.一覧の取得者が現行か(取得者)){return false;}
+            if(!this.権限があるか(親.DB.Name,ManagementPermission.Edit)){throw new ManagementException("Permission",表示文言.取得("権限がありません。"));}
+            if(this.文書一覧.GetValueOrDefault(DBID)!=親||this.登録関数一覧.GetValueOrDefault(DBID)!=取得時一覧&&this.登録関数を照合(DBID,項目.Id)!=関数){
+                throw 登録関数の変更エラー();
+            }
+            return true;
         }
-        if(this.破棄済みか||世代!=this.対象選択世代){return;}
+        if(!読込中か()){return;}
+        if(!this.関数定義文書.ContainsKey(関数.Target.DefinitionId)){
+            try{
+                var 公開=await this.管理操作.GetDefinitionAsync(関数.Target.DefinitionId,this.寿命.Token);
+                if(!読込中か()){return;}
+                var 下書き=await this.管理操作.FindDraftAsync(関数.Target.DefinitionId,this.寿命.Token);
+                if(!読込中か()){return;}
+                this.関数定義文書[関数.Target.DefinitionId]=new(親.DB,公開,下書き);
+            }catch(Exception 例外)when(this.旧一覧の取得失敗か(例外,取得者,!this.ノード選択中か(世代))){
+                旧一覧の取得失敗を記録(例外);
+                return;
+            }
+        }
+        this.ツリー文書を選ぶ(DBID);
         var 文書=this.対象文書を取得(DBID,項目,関数:関数);this.作業文書を選ぶ(文書.ID);
         await this.対象タブを開くAsync(文書,表示??文書.表示を引き継ぐ(元));
     }

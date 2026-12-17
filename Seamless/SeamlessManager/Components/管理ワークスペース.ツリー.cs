@@ -5,15 +5,22 @@ namespace Seamless.Management.Components;
 public partial class 管理ワークスペース{
     private Task 配置表を開くAsync((string DB,string 表) 選択)=>this.ノード選択処理Async(async 世代=>{
         if(!this.ノード選択中か(世代)){return;}
-        var db=this.DB一覧.FirstOrDefault(item=>item.DefinitionId==選択.DB);
-        while(db is null&&this.次ページがあるか&&this.ノード選択中か(世代)){
-            await this.DBの次ページを読むAsync();
+        var 取得者=this.利用者?.Name;
+        CatalogDatabase? db;
+        try{
             db=this.DB一覧.FirstOrDefault(item=>item.DefinitionId==選択.DB);
+            while(db is null&&this.次ページがあるか){
+                await this.DBの次ページを読むAsync();
+                if(!this.ノード選択中か(世代)||!this.一覧の取得者が現行か(取得者)){return;}
+                db=this.DB一覧.FirstOrDefault(item=>item.DefinitionId==選択.DB);
+            }
+            if(db is null){throw new ManagementException("Unavailable","対象のデータベースを開けません。");}
+            await this.DB文書を読み込むAsync(db);
+        }catch(Exception 例外)when(this.旧一覧の取得失敗か(例外,取得者,!this.ノード選択中か(世代))){
+            旧一覧の取得失敗を記録(例外);
+            return;
         }
-        if(!this.ノード選択中か(世代)){return;}
-        if(db is null){throw new ManagementException("Unavailable","対象のデータベースを開けません。");}
-        await this.DB文書を読み込むAsync(db);
-        if(!this.ノード選択中か(世代)){return;}
+        if(!this.ノード選択中か(世代)||!this.一覧の取得者が現行か(取得者)){return;}
         var items=this.公開情報表示か(db.Id)?this.公開DB一覧[db.Id].オブジェクト:this.文書一覧[db.Id].オブジェクト;
         var table=items.FirstOrDefault(item=>item.Kind is "Table" or "Set"&&item.Id==選択.表)
             ??throw new ManagementException("Unavailable","対象のテーブルを開けません。");
@@ -164,6 +171,12 @@ public partial class 管理ワークスペース{
         var 元=this.現在対象文書;
         var 世代=await this.ノード選択を始めるAsync();
         if(!this.ノード選択中か(世代)){return;}
+        if(項目.Kind=="RegisteredFunction"&&!this.公開情報表示か(ID)){
+            var 取得者=this.利用者?.Name;
+            await this.処理Async(()=>this.ノード選択中か(世代)&&this.一覧の取得者が現行か(取得者)
+                ?this.登録関数を開くAsync(ID,項目,表示??"実行計画",元):Task.CompletedTask,"登録関数の定義を読み込み中",時計対象:項目.Id);
+            return;
+        }
         this.ツリー文書を選ぶ(ID);
         if(this.公開情報表示か(ID)){this.公開対象を選ぶ(ID,項目,表示??元?.公開表示);return;}
         if(項目.SourceDeclaration is{} 宣言){
@@ -180,9 +193,6 @@ public partial class 管理ワークスペース{
             return;
         }
         if(項目.Kind is "SystemView" or "SystemProperty"){this.対象を文書で開く(項目);return;}
-        if(項目.Kind=="RegisteredFunction"){
-            await this.処理Async(()=>this.登録関数を開くAsync(ID,項目,表示??"実行計画",元),"登録関数の定義を読み込み中",時計対象:項目.Id);return;
-        }
         if(表示=="構造"&&項目.Kind is "Table" or "View" or "ScalarFunction" or "TableFunction" or "Property"){
             this.対象を文書で開く(項目,表示);
             return;

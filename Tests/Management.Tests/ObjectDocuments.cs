@@ -59,6 +59,7 @@ public sealed class ObjectDocuments{
         var operations=DispatchProxy.Create<IManagementOperations,DelayedFunctions>();
         ((DelayedFunctions)(object)operations).Pending=pending.Task;
         await using var workspace=new 管理ワークスペース();
+        typeof(管理ワークスペース).GetProperty("利用者",BindingFlags.Instance|BindingFlags.Public|BindingFlags.NonPublic)!.SetValue(workspace,new UserInfo("owner",[new("*",ManagementPermission.All)],false));
         typeof(管理ワークスペース).GetProperty("管理操作",BindingFlags.Instance|BindingFlags.Public|BindingFlags.NonPublic)!.SetValue(workspace,operations);
         Get<Dictionary<string,Document>>(workspace,"文書一覧").Add("db:first",new(new("db:first","First","first",1,"",false),new(definition,1,"owner",DateTimeOffset.UtcNow),null));
         Get<Dictionary<string,FunctionSummary[]>>(workspace,"登録関数一覧").Add("db:first",[new(new(FunctionOrigin.RegisteredEntry,"db:first","query","query"),"Query","",1,new('A',64),false)]);

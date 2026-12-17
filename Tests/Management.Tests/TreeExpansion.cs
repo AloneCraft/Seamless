@@ -873,20 +873,71 @@ public sealed class TreeExpansion{
         Assert.Equal("second",Get<string>(workspace,"選択DBID"));
         Assert.Equal("second",Get<string>(workspace,"選択作業文書ID"));
     }
-    [Theory,InlineData("failed"),InlineData("success"),InlineData("authentication")]
-    public async Task LateDatabaseOpenCannotReplaceTheNewSelectionOrItsMessage(string result){
+    [Theory,InlineData("success"),InlineData("current"),InlineData("differentUser"),InlineData("permission"),InlineData("draftUser"),InlineData("removed")]
+    public async Task RegisteredFunctionRequiresTheOriginalEditorThroughBothReads(string result){
+        var operations=DispatchProxy.Create<IManagementOperations,TreeOperations>();var fake=(TreeOperations)(object)operations;
+        await using var workspace=Workspace(operations);
+        fake.Read=id=>Task.FromResult(Version(id));
+        await(Task)Invoke(workspace,"DBを開く時Async","first")!;
+        await PrepareRegisteredFunction(workspace,fake);
+        var definition=new TaskCompletionSource<DefinitionVersion>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var draft=new TaskCompletionSource<Draft?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        if(result=="draftUser"){fake.PendingDraft=draft.Task;}
+        else{fake.Read=_=>definition.Task;}
+        var opening=OpenRegisteredFunction(workspace);
+        Assert.False(opening.IsCompleted);
+        if(result=="permission"){Parameter(workspace,"利用者",new UserInfo("owner",[new("*",ManagementPermission.View)],false));}
+        else if(result is "differentUser" or "draftUser"){Parameter(workspace,"利用者",new UserInfo("other",[new("*",ManagementPermission.All)],false));}
+        if(result=="removed"){Get<Dictionary<string,FunctionSummary[]>>(workspace,"登録関数一覧").Remove("second");}
+        if(result=="current"){definition.SetException(new IOException("関数を取得できません"));}
+        else if(result=="draftUser"){draft.SetResult(null);}
+        else{definition.SetResult(new(Designer.Empty("report","Reports") with{Kind=DefinitionKind.Query},2,"owner",DateTimeOffset.UtcNow));}
+        await opening;
+        if(result=="success"){
+            Assert.False(Get<bool>(workspace,"エラーか"));
+            Assert.Equal("second",Get<string>(workspace,"選択DBID"));
+            var selected=Get<Dictionary<string,対象文書状態>>(workspace,"対象文書一覧")[Get<string>(workspace,"選択作業文書ID")];
+            Assert.Equal("report",selected.定義ID);
+            Assert.True(selected.登録関数か);
+            Assert.Contains("second",Get<文書タブ順序>(workspace,"タブ順序").順序);
+            return;
+        }
+        Assert.Empty(Get<Dictionary<string,Document>>(workspace,"関数定義文書"));
+        if(result!="draftUser"){Assert.DoesNotContain("report",fake.DraftRequests);}
+        Assert.Equal("first",Get<string>(workspace,"選択作業文書ID"));
+        Assert.Equal("first",Assert.Single(Get<文書タブ順序>(workspace,"タブ順序").順序));
+        if(result=="current"){Assert.Equal("関数を取得できません",Get<string>(workspace,"案内"));}
+        if(result=="permission"){Assert.True(Get<bool>(workspace,"エラーか"));}
+        if(result=="removed"){Assert.Contains("選び直",Get<string>(workspace,"案内"));}
+    }
+    private static async Task PrepareRegisteredFunction(管理ワークスペース workspace,TreeOperations fake){
+        fake.Queries=[new(new("report","second",DefinitionKind.Query,"Reports","Run",false),2,"owner",DateTimeOffset.UtcNow,"artifact")];
+        await(Task)Invoke(workspace,"DBツリー開閉時Async","second",true)!;
+    }
+    private static Task OpenRegisteredFunction(管理ワークスペース workspace)=>(Task)Invoke(workspace,"ツリー項目選択時","second",new CatalogObject("registered:report","Run","","RegisteredFunction",""),false,"C#")!;
+    [Theory,InlineData("database","failed"),InlineData("database","success"),InlineData("database","authentication")]
+    [InlineData("storage","failed"),InlineData("storage","success"),InlineData("storage","authentication")]
+    [InlineData("function","failed"),InlineData("function","success"),InlineData("function","authentication")]
+    public async Task LateOpenCannotReplaceTheNewSelectionOrItsMessage(string source,string result){
         var operations=DispatchProxy.Create<IManagementOperations,TreeOperations>();var fake=(TreeOperations)(object)operations;
         await using var workspace=Workspace(operations);
         var pending=new TaskCompletionSource<DefinitionVersion>(TaskCreationOptions.RunContinuationsAsynchronously);
-        fake.Read=id=>id=="second"?pending.Task:Task.FromResult(Version(id));
-        var opening=(Task)Invoke(workspace,"DBを開く時Async","second")!;
+        var target=source=="function"?"report":"second";
+        fake.Read=id=>id==target?pending.Task:Task.FromResult(Version(id));
+        if(source=="function"){await PrepareRegisteredFunction(workspace,fake);}
+        var opening=(Task)(source switch{
+            "storage"=>Invoke(workspace,"配置表を開くAsync",("second","Items")),
+            "function"=>OpenRegisteredFunction(workspace),
+            _=>Invoke(workspace,"DBを開く時Async","second")
+        })!;
         Assert.False(opening.IsCompleted);
         await(Task)Invoke(workspace,"DBを開く時Async","first")!;
         Set(workspace,"案内","新しい操作の結果");
-        if(result=="success"){pending.SetResult(Version("second"));}
+        if(result=="success"){pending.SetResult(Version(target));}
         else if(result=="authentication"){pending.SetException(new ManagementException("Authentication","expired"));}
         else{pending.SetException(new IOException("旧要求"));}
         await opening;
+        Assert.DoesNotContain("report",fake.DraftRequests);
         Assert.Equal("first",Get<string>(workspace,"選択DBID"));
         Assert.Equal("first",Get<string>(workspace,"選択作業文書ID"));
         Assert.Equal(result=="authentication"?"expired":"新しい操作の結果",Get<string>(workspace,"案内"));
@@ -1018,6 +1069,8 @@ public sealed class TreeExpansion{
         public Task<Page<DraftSummary>>? Unpublished;
         public Func<long,string,Task<CatalogPage<CatalogDatabase>>>? Page;
         public CatalogPage<CatalogDatabase>? Databases;
+        public Task<Draft?>? PendingDraft;
+        public readonly List<string> DraftRequests=[];
         public int DefinitionReads;
         public int QueryReads;
         public string? QueryVersion;
@@ -1034,7 +1087,7 @@ public sealed class TreeExpansion{
             nameof(IManagementOperations.UnpublishedDatabasesAsync) when this.Unpublished is not null=>this.Unpublished,
             nameof(IManagementOperations.DatabasesAsync) when this.Page is not null=>this.Page((long)args![0]!, (string)args[1]!),
             nameof(IManagementOperations.DatabasesAsync) when this.Databases is not null=>Task.FromResult(this.Databases),
-            nameof(IManagementOperations.FindDraftAsync)=>Task.FromResult(this.Draft),
+            nameof(IManagementOperations.FindDraftAsync)=>ReadDraft((string)args![0]!),
             nameof(IManagementOperations.FunctionsAsync) when this.RejectPublishedFunctions=>Task.FromException<CatalogPage<FunctionSummary>>(new ManagementException("BuildMismatch","保管済み成果物が変更されています: dependency-004.dll")),
             nameof(IManagementOperations.FunctionsAsync)=>Task.FromResult(new CatalogPage<FunctionSummary>([],0,false,"")),
             nameof(IManagementOperations.SchemasAsync) when this.SchemaPage is not null=>Task.FromResult(this.SchemaPage((CatalogRequest)args![0]!)),
@@ -1044,6 +1097,7 @@ public sealed class TreeExpansion{
             nameof(IManagementOperations.QueriesAsync)=>this.PendingQueries??this.ReadQueries((CatalogRequest)args![0]!),
             _=>throw new InvalidOperationException(method.Name)
         };
+        private Task<Draft?> ReadDraft(string id){this.DraftRequests.Add(id);return this.PendingDraft??Task.FromResult(this.Draft);}
         private Task<DefinitionVersion> ReadDefinition(string id){this.DefinitionReads++;return this.Read(id);}
         private Task<CatalogPage<DefinitionSummary>> ReadQueries(CatalogRequest request){
             this.QueryVersion=request.VersionToken;
