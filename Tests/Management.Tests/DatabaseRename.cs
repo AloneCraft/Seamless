@@ -38,6 +38,24 @@ public sealed class DatabaseRename{
             Assert.Equal("After",service.GetDefinition(Admin(),"db").Database);Assert.Equal("After",service.RenameDatabase(Admin(),request).Name);
         }
     }
+    [Fact]public void CatalogReadsUseCurrentGrantsAfterRenameRevocationAndDisable(){
+        using var store=ManagementStore.Initialize(Root(),"admin","TestPassword-123");
+        using var service=new Service(store,null,startAuditWorker:false);
+        var admin=Admin();
+        NativeWorkflow.Publish(service,admin,Designer.Empty("db","Before"));
+        service.ChangeUser(admin,new("reader","ReaderPassword-123",[new("Before",ManagementPermission.View)]));
+        var reader=service.Authenticate(service.Login(new("reader","ReaderPassword-123")).Token);
+        service.RenameDatabase(admin,Request());
+        Assert.Equal("After",Assert.Single(service.Databases(reader).Items).Name);
+        Assert.Empty(service.Queries(reader,new("db:db")).Items);
+        var current=service.Authenticate(service.Login(new("reader","ReaderPassword-123")).Token);
+        service.ChangeUser(admin,new("reader",null,[]));
+        Assert.Empty(service.Databases(current).Items);
+        Assert.Equal("Permission",Assert.Throws<ManagementException>(()=>service.Queries(current,new("db:db"))).Code);
+        service.ChangeUser(admin,new("reader",null,[],true));
+        Assert.Equal("Authentication",Assert.Throws<ManagementException>(()=>service.Databases(current)).Code);
+        Assert.Equal("Authentication",Assert.Throws<ManagementException>(()=>service.Queries(current,new("db:db"))).Code);
+    }
     [Fact]public void SavingMultiFileQueryPreservesUnexpectedExternalTextUntilResolved(){
         var root=Root();
         using var store=ManagementStore.Initialize(root,"admin","TestPassword-123");

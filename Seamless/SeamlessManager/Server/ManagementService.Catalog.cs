@@ -3,7 +3,9 @@ namespace Seamless.Management.Server;
 public sealed partial class ManagementService{
     public const string SystemDatabaseId="system";
     public CatalogPage<CatalogDatabase> Databases(UserAccount user,long cursor=0,string versionToken=""){
-        lock(this.store.Gate){var token=this.CatalogToken(versionToken);if(cursor<0){throw new ManagementException("InvalidRequest","ページ指定が不正です。");}
+        lock(this.store.Gate){
+            user=this.CurrentActor(user);
+            var token=this.CatalogToken(versionToken);if(cursor<0){throw new ManagementException("InvalidRequest","ページ指定が不正です。");}
             var hostHashes=new Dictionary<string,string>(StringComparer.Ordinal);
             var page=this.store.SelectPage<DefinitionVersion,CatalogDatabase>("active",cursor,100,
                 item=>item.Definition.Kind==DefinitionKind.Database&&!this.store.IsDisplacedPlacement(item)&&Can(user,item.Database,ManagementPermission.View)&&ManagementPlacement.HasDatabaseEntry(this.store.Root,item),
@@ -28,6 +30,7 @@ public sealed partial class ManagementService{
     public CatalogPage<CatalogSchema> Schemas(UserAccount user,CatalogRequest request)=>this.CatalogRead(user,request,(type,items)=>Slice(NativeCatalog.Schemas(type).Concat(items.Select(item=>item.Details.Object.Schema)).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).Select(name=>new CatalogSchema(name)),request.Cursor,this.CatalogToken(request.VersionToken)));
     public CatalogPage<DefinitionSummary> Queries(UserAccount user,CatalogRequest request){
         lock(this.store.Gate){
+            user=this.CurrentActor(user);
             var database=this.CatalogVersion(user,request.DatabaseId)??throw new ManagementException("InvalidRequest","利用者DBを指定してください。");
             var token=this.CatalogToken(request.VersionToken);
             if(request.Cursor<0){throw new ManagementException("InvalidRequest","ページ指定が不正です。");}
