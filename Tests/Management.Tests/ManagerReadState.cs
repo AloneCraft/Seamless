@@ -242,14 +242,14 @@ public sealed class ManagerReadState{
         }
     }
 
-    [Theory,InlineData("read"),InlineData("readError"),InlineData("select"),InlineData("remove"),InlineData("edit"),InlineData("module"),InlineData("broken"),InlineData("overflow")]
+    [Theory,InlineData("read"),InlineData("readError"),InlineData("select"),InlineData("remove"),InlineData("edit"),InlineData("module"),InlineData("broken"),InlineData("overflow"),InlineData("late"),InlineData("lateRemoved")]
     public async Task ImportHistoryDoesNotReplaceANewerChoice(string change){
         var operations=DispatchProxy.Create<IManagementTransferOperations,ReadOperations>();
         ((ReadOperations)(object)operations).InvokeRead=(method,args)=>method switch{
             nameof(IManagementTransferOperations.ConnectExternalAsync)=>Task.FromResult(new ExternalConnectionInfo("SqlServer","NewServer",null,true,["ConnectedDB"],false)),
             _=>throw new InvalidOperationException(method)
         };
-        var history=new ImportHistory{RemovePrevious=change=="remove"};
+        var history=new ImportHistory{RemovePrevious=change is "remove" or "lateRemoved"};
         var previous=history.Previous=change switch{
             "broken"=>"Unexpected=1",
             "overflow"=>"Data Source=Example;Connect Timeout=9999999999999999",
@@ -258,26 +258,43 @@ public sealed class ManagerReadState{
         if(change!="module"){history.Import.SetResult();}
         if(change is not ("read" or "readError")){history.Read.SetResult([previous]);}
         await WithImport(operations,async(view,screen)=>{
+            string Option(string label){
+                var option=System.Text.RegularExpressions.Regex.Match(screen(),"""<option [^>]*value="([^"]+)"[^>]*>"""+label);
+                Assert.True(option.Success,label);
+                return option.Groups[1].Value;
+            }
             var loading=view.LoadHistory();
+            var original=change is "select" or "remove" or "late" or "lateRemoved"?Option("OldServer"):"";
             await view.ChangeServer("NewServer");
             var connecting=view.Run("接続Async");
             if(change=="module"){history.Import.SetResult();}
-            if(change is "select" or "remove"){await view.ChooseHistory("0");}
+            if(change is "select" or "remove"){await view.ChooseHistory(original);}
             if(change=="edit"){await view.ChangeServer("EditedServer");}
             history.Write.SetResult();
             if(change is "read" or "readError"){await connecting.WaitAsync(TimeSpan.FromSeconds(5));}
             if(change=="readError"){history.Read.SetException(new Microsoft.JSInterop.JSException("Read failed"));}
             if(change=="read"){history.Read.SetResult([previous]);}
             await Task.WhenAll(loading,connecting);
+            var current=Option("NewServer");
+            if(change is "late" or "lateRemoved"){
+                await view.ChooseHistory(original);
+                Assert.DoesNotContain("Data Source=NewServer",screen());
+                Assert.DoesNotContain("ConnectedDB",screen());
+                if(change=="lateRemoved"){
+                    Assert.Empty(view.SelectedHistory);
+                    Assert.Contains("接続履歴を読めません。",screen());
+                    return;
+                }
+            }
             if(change is "broken" or "overflow"){
                 Assert.Contains("ConnectedDB",screen());
-                await view.ChooseHistory("1");
+                await view.ChooseHistory(Option("接続履歴を読めません"));
                 Assert.Empty(view.SelectedHistory);
                 Assert.DoesNotContain("ConnectedDB",screen());
                 Assert.DoesNotContain("Data Source=NewServer",screen());
                 Assert.Contains("接続履歴を読めません。",screen());
-                await view.ChooseHistory("0");
-                Assert.Equal("0",view.SelectedHistory);
+                await view.ChooseHistory(current);
+                Assert.Equal(current,view.SelectedHistory);
                 Assert.Contains("Data Source=NewServer",screen());
                 Assert.DoesNotContain("<p class=\"小案内\">接続履歴を読めません。",screen());
                 return;
@@ -285,15 +302,15 @@ public sealed class ManagerReadState{
             var html=screen();
             Assert.DoesNotContain("履歴を読めません",html);
             Assert.Contains(">NewServer · Windows 認証</option>",html);
-            if(change is "select" or "remove"){
+            if(change is "select" or "remove" or "late"){
                 Assert.Contains("Data Source=OldServer",html);
                 Assert.DoesNotContain("ConnectedDB",html);
-                Assert.Equal(change=="remove"?"":"1",view.SelectedHistory);
+                Assert.Equal(change=="remove"?"":Option("OldServer"),view.SelectedHistory);
             }else if(change=="edit"){
                 Assert.Contains("Data Source=EditedServer",html);
                 Assert.Empty(view.SelectedHistory);
             }else{
-                Assert.Equal("0",view.SelectedHistory);
+                Assert.Equal(current,view.SelectedHistory);
                 Assert.Contains("ConnectedDB",html);
             }
         },history:history);

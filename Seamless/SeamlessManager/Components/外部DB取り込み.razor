@@ -91,9 +91,8 @@
                 @if(履歴 is{Length:>0}){
                     <label>@表示文言.取得("接続履歴")<select @bind:get="履歴選択" @bind:set="値=>入力変更(ref 履歴選択,値,履歴を使う)">
                         <option value="">@表示文言.取得("選んでください")</option>
-                        @for(var 番号=0;番号<履歴.Length;番号++){
-                            var 項目=履歴[番号];
-                            <option value="@番号" disabled="@(項目.表示 is null)">@(項目.表示??表示文言.取得("接続履歴を読めません。"))</option>
+                        @foreach(var 項目 in 履歴){
+                            <option value="@項目.ID" disabled="@(項目.表示 is null)">@(項目.表示??表示文言.取得("接続履歴を読めません。"))</option>
                         }
                     </select></label>
                 }
@@ -255,7 +254,9 @@
     private 照会結果 照会;
     private bool 進捗照会に失敗したか=>this.照会!=照会結果.通常;
     private bool 閉じられるか=>!this.処理中か&&(!this.実行中か||this.照会==照会結果.記録なし);
-    private (string 接続文字列,string? 表示)[]? 履歴;
+    private readonly record struct 履歴項目(string ID,string 接続文字列,string? 表示);
+    private 履歴項目[]? 履歴;
+    private long 履歴連番;
     private Task 履歴モジュール準備=Task.CompletedTask;
     private string? 履歴診断;
     private readonly コピー通知 コピー=new();
@@ -315,13 +316,27 @@
         try{var builder=new SqlConnectionStringBuilder(項目);return builder.DataSource+" · "+(builder.IntegratedSecurity?表示文言.取得("Windows 認証"):builder.UserID);}
         catch(Exception エラー)when(エラー is ArgumentException or FormatException or OverflowException){return null;}
     }
-    private string? 選択した接続文字列=>this.履歴 is{} 一覧&&int.TryParse(this.履歴選択,out var 番号)&&(uint)番号<(uint)一覧.Length&&一覧[番号].表示 is not null?一覧[番号].接続文字列:null;
+    private string? 選択した接続文字列{
+        get{
+            if(this.履歴 is null||this.履歴選択.Length==0){return null;}
+            foreach(var 項目 in this.履歴){
+                if(項目.ID==this.履歴選択&&項目.表示 is not null){return 項目.接続文字列;}
+            }
+            return null;
+        }
+    }
+    private 履歴項目 履歴項目を取得(string 接続文字列){
+        // 保存前の画面から遅れて届く選択を、移動後の同じ接続に対応付ける。削除した ID は再利用しない。
+        if(this.履歴 is not null){
+            foreach(var 項目 in this.履歴){
+                if(項目.接続文字列==接続文字列){return 項目;}
+            }
+        }
+        return new((++this.履歴連番).ToString(),接続文字列,履歴の表示(接続文字列));
+    }
     private void 履歴を反映(string[] 一覧){
-        // 保存で先頭に追加されるため、待機中に選ばれた接続は内容から選び直す。
-        var 選択=this.選択した接続文字列;
-        var 番号=選択 is null?-1:Array.IndexOf(一覧,選択);
-        this.履歴選択=番号<0?"":番号.ToString();
-        this.履歴=Array.ConvertAll(一覧,static 項目=>(項目,履歴の表示(項目)));
+        this.履歴=Array.ConvertAll(一覧,this.履歴項目を取得);
+        if(this.選択した接続文字列 is null){this.履歴選択="";}
     }
     private void 履歴を使う(){
         if(this.履歴選択.Length==0){return;}
@@ -388,7 +403,7 @@
             if(this.寿命.IsCancellationRequested){return;}
             this.履歴を反映(一覧);
             this.履歴診断=null;
-            if(世代==this.入力世代){this.履歴選択="0";}
+            if(世代==this.入力世代&&this.履歴 is [var 先頭,..]&&先頭.接続文字列==要求.ConnectionString){this.履歴選択=先頭.ID;}
         }catch(JSException){this.履歴診断="このブラウザーに接続文字列の履歴を残せません。";}
     }
 
