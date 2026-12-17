@@ -97,14 +97,14 @@ public sealed class ServerRoleManagement{
         using var provider=new ServiceCollection().AddLogging().AddSingleton<IManagementOperations>(operations).BuildServiceProvider();await using var renderer=new HtmlRenderer(provider,provider.GetRequiredService<ILoggerFactory>());
         await renderer.Dispatcher.InvokeAsync(async()=>{
             RoleManagementOperations.TestView? view=null;var rendered=await renderer.RenderComponentAsync<RoleManagementOperations.TestView>(ParameterView.FromDictionary(new Dictionary<string,object?>{{"表示中か",true},{"Capture",(Action<RoleManagementOperations.TestView>)(value=>view=value)}}));
-            await Invoke(view!,"DB変更時Async",new ChangeEventArgs{Value=store.InstanceId.ToString()});Assert.Contains("サーバー全体",Html(rendered.ToHtmlString()));
+            await Invoke(view!,"DB変更時Async",store.InstanceId);Assert.Contains("サーバー全体",Html(rendered.ToHtmlString()));
             await Invoke(view!,"新規時Async");Set(view!,"名前","AcrossDatabases");var rules=(IList)Get(view!,"規則")!;var firstRule=rules[0]!;SetRule(firstRule,"資源ID",first);SetRule(firstRule,"許可",SecurityPermission.Read);
             await Invoke(view!,"規則追加時Async");var secondRule=rules[1]!;SetRule(secondRule,"資源ID",second);SetRule(secondRule,"許可",SecurityPermission.Update);
             Set(view!,"主体認証元",Guid.NewGuid().ToString());Set(view!,"主体名","operators");await Invoke(view!,"割当追加時Async");await view!.保存Async();
             Assert.Contains("ロールを保存しました",Html(rendered.ToHtmlString()));var saved=await operations.AuthorizationScopeAsync(new(store.InstanceId));var role=Assert.Single(saved.Items,item=>item.Role?.Name=="AcrossDatabases").Role!;
             Assert.Equal(2,saved.Items.Count(item=>item.Rule?.RoleId==role.Id));await Invoke(view,"選択時Async",role);
             SetRule(((IList)Get(view,"規則")!)[0]!,"資源ID",store.InstanceId);await Invoke(view,"変更時Async");await view.SetParametersAsync(ParameterView.Empty);Assert.Contains("サーバー管理を許可",Html(rendered.ToHtmlString()));
-            Set(view,"名前","Unsaved");await Invoke(view,"変更時Async");await Invoke(view,"DB変更時Async",new ChangeEventArgs{Value=first.ToString()});Assert.Equal(store.InstanceId,Get(view,"DBID"));await Invoke(view,"取消時Async");
+            Set(view,"名前","Unsaved");await Invoke(view,"変更時Async");await Invoke(view,"DB変更時Async",first);Assert.Equal(store.InstanceId,Get(view,"DBID"));await Invoke(view,"取消時Async");
             await Invoke(view,"削除時Async");Assert.DoesNotContain((await operations.AuthorizationScopeAsync(new(store.InstanceId))).Items,item=>item.Role?.Id==role.Id);
         });
     }

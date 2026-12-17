@@ -51,6 +51,41 @@ public sealed class RoleManagementOperations{
         }
     }
 
+    [Fact]public async Task FailedScopeRefreshCannotLeaveAnUnlistedDatabaseEditable(){
+        using var store=ManagementStore.Initialize(Root("roles-reload"),"admin","TestPassword-123");
+        var database=Guid.NewGuid();
+        InitializePolicy(store,database);
+        using var service=new Seamless.Management.Server.ManagementService(store,null,startAuditWorker:false);
+        await using var operations=new ConcurrentManagementOperations(service);
+        var unreliable=DispatchProxy.Create<IManagementOperations,ReplyLoss>();
+        var access=(ReplyLoss)(object)unreliable;
+        access.Target=operations;
+        using var provider=PublishedMetadataDocuments.RenderServices(unreliable);
+        await using var renderer=new HtmlRenderer(provider,provider.GetRequiredService<ILoggerFactory>());
+        await renderer.Dispatcher.InvokeAsync(async()=>{
+            TestView? view=null;
+            var rendered=await renderer.RenderComponentAsync<TestView>(ParameterView.FromDictionary(new Dictionary<string,object?>{
+                {"表示中か",true},{"Capture",(Action<TestView>)(component=>view=component)}
+            }));
+            var data=await operations.DatabaseAuthorizationAsync(new(database));
+            await Invoke(view!,"選択時Async",Assert.Single(data.Items,item=>item.Role is not null).Role!);
+            await view!.SetParametersAsync(ParameterView.Empty);
+            Assert.Contains("Reader",rendered.ToHtmlString());
+            access.Replacement=new(data.Version,[new(Guid.NewGuid(),store.InstanceId,SecurityResourceKind.Database,"Replacement")],0,false);
+            await view.一覧取得Async();
+            var failed=rendered.ToHtmlString();
+            Assert.Contains("Replacement",failed);
+            Assert.Contains("reload failed",failed);
+            Assert.DoesNotContain("Reader",failed);
+            Assert.Null(Get(view,"DBID"));
+            access.Replacement=null;
+            await view.一覧取得Async();
+            Assert.Equal(database,Get(view,"DBID"));
+            Assert.Contains("Reader",rendered.ToHtmlString());
+            Assert.DoesNotContain("reload failed",rendered.ToHtmlString());
+        });
+    }
+
     [Fact]public async Task DelayedRoleDeletionCannotRemoveTheNextSelection(){
         using var store=ManagementStore.Initialize(Root("roles-delayed"),"admin","TestPassword-123");
         var database=Guid.NewGuid();
@@ -127,8 +162,13 @@ public sealed class RoleManagementOperations{
     }
     public class ReplyLoss:DispatchProxy{
         public IManagementOperations Target=null!;
+        internal DatabaseAuthorizationList? Replacement;
         private bool drop=true;
         protected override object? Invoke(MethodInfo? method,object?[]? args){
+            if(this.Replacement is{} replacement){
+                if(method!.Name==nameof(IManagementOperations.AuthorizationDatabasesAsync)){return Task.FromResult(replacement);}
+                if(method.Name==nameof(IManagementOperations.DatabaseAuthorizationAsync)){return Task.FromException<DatabaseAuthorizationInfo>(new IOException("reload failed"));}
+            }
             var result=method!.Invoke(this.Target,args);
             if(method.Name==nameof(IManagementOperations.ChangeDatabaseAuthorizationAsync)){return this.HideAsync((Task<AuthorizationChangeResult>)result!);}return result;
         }

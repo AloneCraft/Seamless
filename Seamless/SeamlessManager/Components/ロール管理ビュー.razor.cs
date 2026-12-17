@@ -8,7 +8,7 @@ public partial class ロール管理ビュー{
     [Parameter]public bool 表示中か{get;set;}
     [Parameter]public EventCallback<bool> 未保存変更時{get;set;}
     private readonly CancellationTokenSource 寿命=new();
-    private readonly List<SecurityResource> DB一覧=[];
+    private List<SecurityResource> DB一覧=[];
     private readonly List<AuthorizationMetadataEntry> メタデータ=[];
     private readonly List<規則入力> 規則=[];
     private readonly List<RoleBinding> 割当=[];
@@ -28,18 +28,26 @@ public partial class ロール管理ビュー{
     public async Task 一覧取得Async(){
         if(this.処理中か){return;}if(this.編集ありか||this.未確定操作 is not null){this.案内=表示文言.取得("編集を保存するか取り消してから再取得してください。");return;}
         await this.実行Async(async()=>{
-            var 情報=await this.管理操作.InfoAsync(this.寿命.Token);this.サーバーID=null;
-            if(情報.Capabilities.Contains("AuthorizationScopesV1",StringComparer.Ordinal)){this.サーバーID=情報.InstanceId;}
+            var 情報=await this.管理操作.InfoAsync(this.寿命.Token);
+            Guid? サーバーID=情報.Capabilities.Contains("AuthorizationScopesV1",StringComparer.Ordinal)?情報.InstanceId:null;
             var 結果=new List<SecurityResource>();long カーソル=0,取得版=0;
             do{var ページ=await this.管理操作.AuthorizationDatabasesAsync(new(取得版,カーソル),this.寿命.Token);取得版=ページ.Version;結果.AddRange(ページ.Items);if(!ページ.HasMore){break;}カーソル=ページ.NextCursor;}while(true);
-            if(this.サーバーID is{} サーバー){結果.Add(new(サーバー,null,SecurityResourceKind.Server,"サーバー全体"));}
-            this.DB一覧.Clear();this.DB一覧.AddRange(結果);this.取得済みか=true;
-            if(this.DBID is{} ID&&結果.Any(DB=>DB.Id==ID)){await this.定義取得Async(ID);}else if(結果.FirstOrDefault() is{} DB){await this.定義取得Async(DB.Id);}else{this.DBID=null;this.メタデータ.Clear();this.編集を切り替える(null);this.案内=表示文言.取得("管理できるDB資源がありません。");}
+            if(サーバーID is{} サーバー){結果.Add(new(サーバー,null,SecurityResourceKind.Server,"サーバー全体"));}
+            this.DB一覧=結果;this.取得済みか=true;
+            if(this.DBID is{} ID&&((ID==this.サーバーID)!=(ID==サーバーID)||!結果.Any(DB=>DB.Id==ID))){
+                this.対象を解除する();
+            }
+            this.サーバーID=サーバーID;
+            if((this.DBID??結果.FirstOrDefault()?.Id) is{} 対象){await this.定義取得Async(対象);}
+            else{this.案内=表示文言.取得("管理できるDB資源がありません。");}
         });
     }
-    private Task DB変更時Async(ChangeEventArgs 引数){
+    private void 対象を解除する(){
+        this.DBID=null;this.メタデータ.Clear();this.編集を切り替える(null);
+    }
+    private Task DB変更時Async(Guid? 値){
         if(this.編集ありか||this.未確定操作 is not null){this.案内=表示文言.取得("編集を保存するか取り消してからDBを切り替えてください。");return Task.CompletedTask;}
-        if(Guid.TryParse(引数.Value?.ToString(),out var ID)){return this.実行Async(()=>this.定義取得Async(ID));}return Task.CompletedTask;
+        if(値 is{} ID&&this.DB一覧.Any(DB=>DB.Id==ID)){return this.実行Async(()=>this.定義取得Async(ID));}return Task.CompletedTask;
     }
     private async Task 定義取得Async(Guid ID){
         var 結果=new List<AuthorizationMetadataEntry>();long カーソル=0,取得版=0;
@@ -142,10 +150,10 @@ public partial class ロール管理ビュー{
         if(this.処理中か){return;}this.処理中か=true;this.エラーか=false;this.案内="";
         try{await 処理();}catch(OperationCanceledException)when(this.寿命.IsCancellationRequested){}
         catch(ManagementException 例外)when(例外.Code=="InitializationRequired"){
-            this.取得済みか=true;this.DB一覧.Clear();this.DBID=null;this.メタデータ.Clear();this.編集を切り替える(null);
+            this.取得済みか=true;this.DB一覧.Clear();this.サーバーID=null;this.対象を解除する();
             this.案内=表示文言.取得("共通の権限ポリシーは未設定です。");
         }
-        catch(Exception 例外){this.エラーか=true;this.案内=表示文言.取得("操作に失敗しました。編集内容は保持しています。")+例外.Message;this.完了音="error";this.完了音番号++;}
+        catch(Exception 例外){this.エラーか=true;this.案内=表示文言.取得(this.DBID is null?"操作に失敗しました。":"操作に失敗しました。編集内容は保持しています。")+例外.Message;this.完了音="error";this.完了音番号++;}
         finally{this.処理中か=false;if(!this.寿命.IsCancellationRequested){this.StateHasChanged();}}
     }
     private static string 権限名(SecurityPermission 値)=>表示文言.文脈("権限",値 switch{SecurityPermission.Discover=>"一覧",SecurityPermission.Read=>"参照",SecurityPermission.Insert=>"追加",SecurityPermission.Update=>"更新",SecurityPermission.Delete=>"削除",SecurityPermission.Execute=>"実行",SecurityPermission.ReadSource=>"ソース参照",SecurityPermission.Edit=>"設計編集",SecurityPermission.Validate=>"検証",SecurityPermission.Apply=>"適用",SecurityPermission.ManagePermissions=>"権限管理",SecurityPermission.ManageServer=>"サーバー管理",SecurityPermission.CreateDatabase=>"データベースの作成",_=>値.ToString()});

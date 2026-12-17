@@ -6,7 +6,7 @@
     <h1>@(表示文言.取得("ロールと権限"))</h1><p class="文書説明">@(表示文言.取得("DBやサーバーでできる操作をロールにまとめ、利用者やグループに割り当てます。"))</p>
     <span hidden data-ui-sound-notice="@完了音">@完了音番号</span>
     @if(案内.Length>0){<div class="状態通知" role="status" data-エラー="@エラーか.ToString().ToLowerInvariant()">@案内</div>}
-    <div class="設定見出し">@if(DB一覧.Count>0){<label>@(表示文言.取得("対象"))<select aria-label="@表示文言.取得("ロールの対象")" value="@DBID" disabled="@(処理中か||編集ありか||未確定操作 is not null)" @onchange="DB変更時Async">@foreach(var DB in DB一覧){<option value="@DB.Id">@DB.Name</option>}</select></label>}<button class="控えめボタン" disabled="@処理中か" data-ui-sound="pending" @onclick="一覧取得Async"><操作アイコン 種類="最新のポリシーを取得"/>@(表示文言.取得("最新のポリシーを取得"))</button></div>
+    <div class="設定見出し">@if(DB一覧.Count>0){<label>@(表示文言.取得("対象"))<select aria-label="@表示文言.取得("ロールの対象")" @key="DB一覧" @bind:get="DBID" @bind:set="DB変更時Async" disabled="@(処理中か||編集ありか||未確定操作 is not null)">@if(DBID is null){<option value="" disabled>@表示文言.取得("ロールの対象")</option>}@foreach(var DB in DB一覧){<option value="@DB.Id">@DB.Name</option>}</select></label>}<button class="控えめボタン" disabled="@処理中か" data-ui-sound="pending" @onclick="一覧取得Async"><操作アイコン 種類="最新のポリシーを取得"/>@(表示文言.取得("最新のポリシーを取得"))</button></div>
     @if(DBID is not null){
         <div class="ロール作業領域"><aside class="ロール一覧"><div class="設定見出し"><追加メニューホスト ID="roles" 名前="@表示文言.取得("ロール")" 登録="追加コマンド" 実行時="@(ID=>追加コマンド.実行Async(ID,"roles"))" 追加可能か="@(!処理中か)"><h2>@表示文言.取得("ロール")</h2></追加メニューホスト></div>
             @foreach(var ロール in 表示ロール){<追加メニューホスト ID="@ロール.Id.ToString()" 名前="@ロール.Name" 選択中か="@(ロールID==ロール.Id)" 登録="追加コマンド" 実行時="@(ID=>追加コマンド.実行Async(ID,ロール.Id.ToString()))" 選択時="()=>ロール行選択Async(ロール)" 追加可能か="追加対象を選べるか(ロール.Id.ToString())"><span>@ロール.Name</span></追加メニューホスト>}
