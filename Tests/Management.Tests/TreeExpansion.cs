@@ -845,6 +845,74 @@ public sealed class TreeExpansion{
         Assert.True(Get<Dictionary<string,Document>>(workspace,"文書一覧").ContainsKey("second"));
     }
 
+    [Theory,InlineData("definition"),InlineData("queries")]
+    public async Task FailedDatabaseOpenKeepsTheCurrentDocumentUntilRetrySucceeds(string step){
+        var operations=DispatchProxy.Create<IManagementOperations,TreeOperations>();var fake=(TreeOperations)(object)operations;
+        await using var workspace=Workspace(operations);
+        fake.Read=id=>Task.FromResult(Version(id));
+        await(Task)Invoke(workspace,"DBを開く時Async","first")!;
+        var selected=Get<string>(workspace,"選択作業文書ID");
+        Set(workspace,"選択表名","Items");
+        var pending=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        async Task<T> Fail<T>(){await pending.Task;throw new IOException("接続が切れました");}
+        if(step=="definition"){fake.Read=_=>Fail<DefinitionVersion>();}
+        else{fake.PendingQueries=Fail<CatalogPage<DefinitionSummary>>();}
+        var opening=(Task)Invoke(workspace,"DBを開く時Async","second")!;
+        Assert.False(opening.IsCompleted);
+        var during=Get<string?>(workspace,"選択作業文書ID");
+        pending.SetResult();await opening;
+        Assert.Equal("接続が切れました",Get<string>(workspace,"案内"));
+        Assert.Equal("first",Get<string>(workspace,"選択DBID"));
+        Assert.Equal(selected,during);
+        Assert.Equal(selected,Get<string>(workspace,"選択作業文書ID"));
+        Assert.Equal("Items",Get<string>(workspace,"選択表名"));
+        Assert.Equal("first",Assert.Single(Get<文書タブ順序>(workspace,"タブ順序").順序));
+        fake.Read=id=>Task.FromResult(Version(id));fake.PendingQueries=null;
+        await(Task)Invoke(workspace,"DBを開く時Async","second")!;
+        Assert.False(Get<bool>(workspace,"エラーか"));
+        Assert.Equal("second",Get<string>(workspace,"選択DBID"));
+        Assert.Equal("second",Get<string>(workspace,"選択作業文書ID"));
+    }
+    [Theory,InlineData("failed"),InlineData("success"),InlineData("authentication")]
+    public async Task LateDatabaseOpenCannotReplaceTheNewSelectionOrItsMessage(string result){
+        var operations=DispatchProxy.Create<IManagementOperations,TreeOperations>();var fake=(TreeOperations)(object)operations;
+        await using var workspace=Workspace(operations);
+        var pending=new TaskCompletionSource<DefinitionVersion>(TaskCreationOptions.RunContinuationsAsynchronously);
+        fake.Read=id=>id=="second"?pending.Task:Task.FromResult(Version(id));
+        var opening=(Task)Invoke(workspace,"DBを開く時Async","second")!;
+        Assert.False(opening.IsCompleted);
+        await(Task)Invoke(workspace,"DBを開く時Async","first")!;
+        Set(workspace,"案内","新しい操作の結果");
+        if(result=="success"){pending.SetResult(Version("second"));}
+        else if(result=="authentication"){pending.SetException(new ManagementException("Authentication","expired"));}
+        else{pending.SetException(new IOException("旧要求"));}
+        await opening;
+        Assert.Equal("first",Get<string>(workspace,"選択DBID"));
+        Assert.Equal("first",Get<string>(workspace,"選択作業文書ID"));
+        Assert.Equal(result=="authentication"?"expired":"新しい操作の結果",Get<string>(workspace,"案内"));
+        Assert.Equal(result=="authentication",Get<bool>(workspace,"エラーか"));
+        Assert.Equal(result!="authentication",Get<bool>(workspace,"認証有効か"));
+    }
+
+    [Fact]public async Task ObsoleteSelectionCannotReportAMissingDatabaseOverTheCurrentSelection(){
+        var operations=DispatchProxy.Create<IManagementOperations,TreeOperations>();var fake=(TreeOperations)(object)operations;
+        await using var workspace=Workspace(operations);
+        fake.Read=id=>Task.FromResult(Version(id));
+        Set(workspace,"カタログ版","v1");
+        var pending=new TaskCompletionSource<CatalogPage<CatalogDatabase>>(TaskCreationOptions.RunContinuationsAsynchronously);
+        fake.Page=(_,_)=>pending.Task;
+        var opening=(Task)Invoke(workspace,"DBを開く時Async","second")!;
+        Assert.False(opening.IsCompleted);
+        var current=new CatalogPage<CatalogDatabase>([Get<CatalogDatabase[]>(workspace,"DB一覧")[0]],0,false,"v2");
+        fake.Page=(_,_)=>Task.FromResult(current);
+        await(Task)Invoke(workspace,"DBを開く時Async","first")!;
+        Set(workspace,"案内","現在の操作");
+        pending.SetResult(current);await opening;
+        Assert.Equal("first",Get<string>(workspace,"選択DBID"));
+        Assert.False(Get<bool>(workspace,"エラーか"));
+        Assert.Equal("現在の操作",Get<string>(workspace,"案内"));
+    }
+
     [Fact]public async Task DatabaseCaretRemainsActiveWhileSelectionIsLoading(){
         var pending=new TaskCompletionSource<DefinitionVersion>(TaskCreationOptions.RunContinuationsAsynchronously);var reads=0;
         var operations=DispatchProxy.Create<IManagementOperations,TreeOperations>();
