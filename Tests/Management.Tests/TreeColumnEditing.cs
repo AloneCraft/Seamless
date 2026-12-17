@@ -88,6 +88,35 @@ public sealed class TreeColumnEditing{
         });
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task EarlierRowsCannotEditOrRestoreAfterTheDefinitionChanges(bool removed){
+        await using var fixture=await Fixture.Create();
+        var original=fixture.Latest;
+        var basis=Designer.ReadObjectDefinition(original,Target());
+        var old=Assert.Single(basis.Columns,item=>item.Name=="Title");
+        var columns=removed?basis.Columns.Where(item=>item.Name!="Title").ToArray():
+            basis.Columns.Select(item=>item.Name=="Title"?item with{Type="long"}:item).ToArray();
+        var edit=Designer.ApplyObjectStructure(original,basis,columns,basis.Parameters,basis.ReturnType);
+        Assert.True(edit.Succeeded);
+        fixture.Latest=edit.Definition!;
+        await fixture.Refresh(original);
+        var latestColumns=Designer.ReadObjectDefinition(fixture.Latest,Target()).Columns;
+        await fixture.Invoke("列表示キー時Async",new KeyboardEventArgs{Key="F2"},old);
+        Assert.False(fixture.Editor.未保存か);
+        await fixture.Invoke("列を公開時へ戻すAsync",old,old);
+        Assert.Equal(0,fixture.Writes);
+        await fixture.Invoke("列を公開時へ戻すAsync",old,latestColumns.SingleOrDefault(item=>item.Name=="Title")!);
+        Assert.Equal(1,fixture.Writes);
+        var restored=Designer.ReadObjectDefinition(fixture.Latest,Target()).Columns;
+        Assert.Equal(old.Type,Assert.Single(restored,item=>item.Name=="Title").Type);
+        await fixture.Invoke("列を公開時へ戻すAsync",old,(object)null!);
+        Assert.Equal(1,fixture.Writes);
+        await fixture.Invoke("列表示キー時Async",new KeyboardEventArgs{Key="F2"},restored[0]);
+        Assert.True(fixture.Editor.未保存か);
+    }
+
     [Fact]public async Task ReorderingOnlyChangesTheDisplayedOrder(){
         await using var fixture=await Fixture.Create();var before=fixture.Latest;
         Assert.Contains("draggable=\"true\"",await fixture.Html());
@@ -118,6 +147,8 @@ public sealed class TreeColumnEditing{
         internal static async Task<Fixture> Create(){
             var fixture=new Fixture();await fixture.renderer.Dispatcher.InvokeAsync(async()=>{fixture.root=await fixture.renderer.RenderComponentAsync<Host>(ParameterView.FromDictionary(new Dictionary<string,object?>{{"Definition",fixture.Latest},{"Capture",(Action<ツリー列一覧>)(editor=>fixture.Editor=editor)},{"Commit",(Func<ツリー列編集要求,Task<ObjectDefinitionEdit>>)(request=>{fixture.Writes++;var result=Designer.ApplyObjectStructure(fixture.Latest,request.基準,request.列一覧,request.基準.Parameters,request.基準.ReturnType);if(result.Succeeded){fixture.Latest=result.Definition!;}return Task.FromResult(result);})},{"Changed",EventCallback.Factory.Create(fixture,()=>fixture.Notifications++)}}));});return fixture;
         }
+        internal Task Refresh(Definition published)=>this.renderer.Dispatcher.InvokeAsync(()=>this.Editor.SetParametersAsync(
+            ParameterView.FromDictionary(new Dictionary<string,object?>{{"定義",this.Latest},{"公開定義",published},{"公開対象",Target()}})));
         internal Task Open()=>this.renderer.Dispatcher.InvokeAsync(()=>this.Editor.追加開始Async());
         internal Task Move(string target)=>this.renderer.Dispatcher.InvokeAsync(()=>{typeof(ツリー列一覧).GetMethod("列を移動",BindingFlags.Instance|BindingFlags.NonPublic)!.Invoke(this.Editor,[target]);typeof(ComponentBase).GetMethod("StateHasChanged",BindingFlags.Instance|BindingFlags.NonPublic)!.Invoke(this.Editor,null);});
         internal Task<string> Html()=>this.renderer.Dispatcher.InvokeAsync(()=>System.Net.WebUtility.HtmlDecode(this.root.ToHtmlString()));

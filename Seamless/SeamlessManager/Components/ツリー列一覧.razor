@@ -60,14 +60,19 @@
         return @<button type="button" class="行右ボタン" title="@説明" aria-label="@説明" disabled="@(!列を編集できるか)" data-ui-sound="cancel" @onclick="()=>列を公開時へ戻すAsync(旧,現在)"><操作アイコン 種類="戻す"/></button>;
     }
     private async Task 列を公開時へ戻すAsync(ColumnDesign 旧,ColumnDesign? 現在){
-        if(!this.列を編集できるか||this.基準 is not{} 基準||this.確定時 is null){return;}
+        if(!this.列を編集できるか||this.基準 is not{} 基準||this.確定時 is not{} 確定){return;}
+        var 公開順=Array.IndexOf(this.公開列,旧);
+        if(公開順<0){return;}
+        var 列=this.対象項目(基準).ToList();
+        var 現在位置=現在 is null?-1:列.IndexOf(現在);
+        if(現在 is not null){
+            if(現在位置<0||this.公開時の列(列[現在位置])!=旧||!列に差分があるか(旧,列[現在位置])){return;}
+        }else if(列.Any(項目=>項目.Name==旧.Name||this.公開時の列(項目)==旧)){return;}
         this.保存中か=true;
         try{
-            var 列=this.対象項目(基準).ToList();
             var 復元=旧 with{OriginalName=現在?.Name,Expression=""};
-            if(現在 is not null){列[列.IndexOf(現在)]=復元;}
+            if(現在 is not null){列[現在位置]=復元;}
             else{
-                var 公開順=Array.IndexOf(this.公開列,旧);
                 var 位置=列.FindIndex(項目=>Array.IndexOf(this.公開列,this.公開時の列(項目))>公開順);
                 if(位置<0){位置=列.Count;}
                 列.Insert(位置,復元);
@@ -76,7 +81,7 @@
             if(現在 is not null){要求=要求 with{名前編集=(現在.Name,旧.Name)};}
             if(this.テーブルか){要求=要求 with{復元する表の列=旧.Name};}
             要求=this.引数か?要求 with{引数一覧=列.Select(項目=>new ParameterDesign(項目.Name,項目.Type)).ToArray()}:要求 with{列一覧=列.ToArray()};
-            var 結果=await this.確定時(要求);
+            var 結果=await 確定(要求);
             if(!結果.Succeeded){this.案内=string.Join("\n",結果.Diagnostics.Select(診断=>診断.Message));return;}
             var 更新後=DatabaseDesigner.Objects(結果.Definition!).Single(項目=>項目.Id==this.対象.Id);
             this.基準=DatabaseDesigner.ReadObjectDefinition(結果.Definition!,更新後);this.読取定義=結果.Definition;this.案内=null;
@@ -251,14 +256,17 @@
     private string? 列操作キー=>(this.列選択時.HasDelegate,this.列を編集できるか) switch{
         (true,true)=>"Enter F2",(true,false)=>"Enter",(false,true)=>"F2",_=>null
     };
-    private Task 列を選ぶAsync(ColumnDesign 列)=>this.列選択時.InvokeAsync((this.対象,列.Name,this.引数か));
+    private bool 現在の列か(ColumnDesign 列)=>this.基準 is{} 設計&&(this.引数か
+        ?設計.Parameters.Any(引数=>引数.Name==列.Name&&引数.Type==列.Type)
+        :Array.IndexOf(設計.Columns,列)>=0);
+    private Task 列を選ぶAsync(ColumnDesign 列)=>this.現在の列か(列)?this.列選択時.InvokeAsync((this.対象,列.Name,this.引数か)):Task.CompletedTask;
     private Task 列表示キー時Async(KeyboardEventArgs 引数,ColumnDesign 列)=>引数.Key switch{
         "Enter" when this.列選択時.HasDelegate=>this.列を選ぶAsync(列),
         "F2"=>this.編集開始(列),
         _=>Task.CompletedTask
     };
     private Task 編集開始(ColumnDesign 列)=>this.列編集を開始Async(列,型へ:false);
-    private async Task 列編集を開始Async(ColumnDesign 列,bool 型へ){if(!this.列を編集できるか){return;}this.編集世代++;this.編集基準=this.基準;this.元の列=列;this.列名=列.Name;this.列型=列.Type;this.列式=列.Expression??"";this.主キーか=列.PrimaryKey;this.NULL許容か=!列.PrimaryKey&&列.AllowsNull;this.案内=null;this.型へフォーカスか=型へ;await this.未保存変更時.InvokeAsync();}
+    private async Task 列編集を開始Async(ColumnDesign 列,bool 型へ){if(!this.列を編集できるか||!this.現在の列か(列)){return;}this.編集世代++;this.編集基準=this.基準;this.元の列=列;this.列名=列.Name;this.列型=列.Type;this.列式=列.Expression??"";this.主キーか=列.PrimaryKey;this.NULL許容か=!列.PrimaryKey&&列.AllowsNull;this.案内=null;this.型へフォーカスか=型へ;await this.未保存変更時.InvokeAsync();}
     private void 型変更(string 型){
         this.列型=型;
         if(!this.テーブルか){return;}
