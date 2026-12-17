@@ -242,6 +242,66 @@ public sealed class ManagerReadState{
         }
     }
 
+    [Theory,InlineData("read"),InlineData("readError"),InlineData("select"),InlineData("remove"),InlineData("edit"),InlineData("module")]
+    public async Task ImportHistoryDoesNotReplaceANewerChoice(string change){
+        var operations=DispatchProxy.Create<IManagementTransferOperations,ReadOperations>();
+        ((ReadOperations)(object)operations).InvokeRead=(method,args)=>method switch{
+            nameof(IManagementTransferOperations.ConnectExternalAsync)=>Task.FromResult(new ExternalConnectionInfo("SqlServer","NewServer",null,true,["ConnectedDB"],false)),
+            _=>throw new InvalidOperationException(method)
+        };
+        var history=new ImportHistory{RemovePrevious=change=="remove"};
+        const string previous="Data Source=OldServer;Integrated Security=True";
+        if(change!="module"){history.Import.SetResult();}
+        if(change is not ("read" or "readError")){history.Read.SetResult([previous]);}
+        await WithImport(operations,async(view,screen)=>{
+            var loading=view.LoadHistory();
+            await view.ChangeServer("NewServer");
+            var connecting=view.Run("接続Async");
+            if(change=="module"){history.Import.SetResult();}
+            if(change is "select" or "remove"){await view.ChooseHistory("0");}
+            if(change=="edit"){await view.ChangeServer("EditedServer");}
+            history.Write.SetResult();
+            if(change is "read" or "readError"){await connecting.WaitAsync(TimeSpan.FromSeconds(5));}
+            if(change=="readError"){history.Read.SetException(new Microsoft.JSInterop.JSException("Read failed"));}
+            if(change=="read"){history.Read.SetResult([previous]);}
+            await Task.WhenAll(loading,connecting);
+            var html=screen();
+            Assert.DoesNotContain("履歴を読めません",html);
+            Assert.Contains(">NewServer · Windows 認証</option>",html);
+            if(change is "select" or "remove"){
+                Assert.Contains("Data Source=OldServer",html);
+                Assert.DoesNotContain("ConnectedDB",html);
+                Assert.Equal(change=="remove"?"":"1",view.SelectedHistory);
+            }else if(change=="edit"){
+                Assert.Contains("Data Source=EditedServer",html);
+                Assert.Empty(view.SelectedHistory);
+            }else{
+                Assert.Equal("0",view.SelectedHistory);
+                Assert.Contains("ConnectedDB",html);
+            }
+        },history:history);
+        Assert.Equal(1,history.Writes);
+    }
+    private sealed class ImportHistory:Microsoft.JSInterop.IJSRuntime,Microsoft.JSInterop.IJSObjectReference{
+        internal readonly TaskCompletionSource Import=new(TaskCreationOptions.RunContinuationsAsynchronously);
+        internal readonly TaskCompletionSource<string[]> Read=new(TaskCreationOptions.RunContinuationsAsynchronously);
+        internal readonly TaskCompletionSource Write=new(TaskCreationOptions.RunContinuationsAsynchronously);
+        internal int Writes;
+        public ValueTask<T> InvokeAsync<T>(string name,object?[]? args)=>this.InvokeAsync<T>(name,default,args);
+        public async ValueTask<T> InvokeAsync<T>(string name,CancellationToken token,object?[]? args){
+            if(name=="import"){await this.Import.Task.WaitAsync(token);return (T)(object)this;}
+            if(name=="read"){return (T)(object)await this.Read.Task.WaitAsync(token);}
+            Assert.Equal("remember",name);
+            this.Writes++;
+            await this.Write.Task.WaitAsync(token);
+            var current=(string)args![1]!;
+            string[] items=RemovePrevious?[current]:[current,"Data Source=OldServer;Integrated Security=True"];
+            return (T)(object)items;
+        }
+        internal bool RemovePrevious;
+        public ValueTask DisposeAsync()=>ValueTask.CompletedTask;
+    }
+
     [Theory]
     [InlineData("connect")]
     [InlineData("preview")]
@@ -463,14 +523,14 @@ public sealed class ManagerReadState{
         },scenario=="next-phase"?"en":"ja");
     }
 
-    private static async Task WithImport(IManagementTransferOperations operations,Func<TestImport,Func<string>,Task> check,string language="ja"){
+    private static async Task WithImport(IManagementTransferOperations operations,Func<TestImport,Func<string>,Task> check,string language="ja",ImportHistory? history=null){
         System.Globalization.CultureInfo.CurrentUICulture=System.Globalization.CultureInfo.GetCultureInfo(language);
-        using var provider=new ServiceCollection().AddLogging().AddSingleton<Microsoft.JSInterop.IJSRuntime,StaticRenderScripts>().BuildServiceProvider();
+        using var provider=new ServiceCollection().AddLogging().AddSingleton<Microsoft.JSInterop.IJSRuntime>((Microsoft.JSInterop.IJSRuntime?)history??new StaticRenderScripts()).BuildServiceProvider();
         await using var renderer=new HtmlRenderer(provider,provider.GetRequiredService<ILoggerFactory>());
         await renderer.Dispatcher.InvokeAsync(async()=>{
             TestImport? view=null;
             var output=await renderer.RenderComponentAsync<TestImport>(ParameterView.FromDictionary(new Dictionary<string,object?>{
-                {"Capture",(Action<TestImport>)(value=>view=value)},{"操作",operations}
+                {"Capture",(Action<TestImport>)(value=>view=value)},{"操作",operations},{"履歴キー",history is null?null:"test"}
             }));
             await check(view!,()=>Html(output.ToHtmlString()));
         });
@@ -751,6 +811,10 @@ public sealed class ManagerReadState{
     public sealed class TestImport:Seamless.Management.Components.外部DB取り込み{
         [Parameter]public Action<TestImport> Capture{get;set;}=null!;
         protected override void OnInitialized()=>this.Capture(this);
+        internal Task LoadHistory()=>base.OnAfterRenderAsync(true);
+        private static readonly FieldInfo History=typeof(Seamless.Management.Components.外部DB取り込み).GetField("履歴選択",BindingFlags.Instance|BindingFlags.NonPublic)!;
+        internal string SelectedHistory=>(string)History.GetValue(this)!;
+        internal Task ChooseHistory(string index){History.SetValue(this,index);return this.Run("履歴を使う");}
         internal Task ChangeServer(string server){
             typeof(Seamless.Management.Components.外部DB取り込み).GetField("サーバー名",BindingFlags.Instance|BindingFlags.NonPublic)!.SetValue(this,server);
             return this.Run("接続項目変更");

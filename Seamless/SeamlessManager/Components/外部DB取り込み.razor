@@ -88,12 +88,12 @@
                 @if(Windows認証か){<small class="取り込み接続注記">@表示文言.取得("Manager サーバーを実行している Windows アカウントで接続します。")</small>}
             </legend>
             <div class="設定入力一覧">
-                @if(履歴.Length>0){
+                @if(履歴 is{Length:>0}){
                     <label>@表示文言.取得("接続履歴")<select @bind:get="履歴選択" @bind:set="値=>入力変更(ref 履歴選択,値,履歴を使う)">
                         <option value="">@表示文言.取得("選んでください")</option>
                         @for(var 番号=0;番号<履歴.Length;番号++){
                             var 項目=履歴[番号];
-                            <option value="@番号">@履歴の表示(項目)</option>
+                            <option value="@番号">@項目.表示</option>
                         }
                     </select></label>
                 }
@@ -255,7 +255,8 @@
     private 照会結果 照会;
     private bool 進捗照会に失敗したか=>this.照会!=照会結果.通常;
     private bool 閉じられるか=>!this.処理中か&&(!this.実行中か||this.照会==照会結果.記録なし);
-    private string[] 履歴=[];
+    private (string 接続文字列,string 表示)[]? 履歴;
+    private Task 履歴モジュール準備=Task.CompletedTask;
     private string? 履歴診断;
     private readonly コピー通知 コピー=new();
     private IJSObjectReference? 履歴モジュール;
@@ -313,10 +314,18 @@
         try{var builder=new SqlConnectionStringBuilder(項目);return builder.DataSource+" · "+(builder.IntegratedSecurity?表示文言.取得("Windows 認証"):builder.UserID);}
         catch(Exception エラー)when(エラー is ArgumentException or FormatException){return 表示文言.取得("接続履歴を読めません。");}
     }
+    private string? 選択した接続文字列=>this.履歴 is{} 一覧&&int.TryParse(this.履歴選択,out var 番号)&&(uint)番号<(uint)一覧.Length?一覧[番号].接続文字列:null;
+    private void 履歴を反映(string[] 一覧){
+        // 保存で先頭に追加されるため、待機中に選ばれた接続は内容から選び直す。
+        var 選択=this.選択した接続文字列;
+        var 番号=選択 is null?-1:Array.IndexOf(一覧,選択);
+        this.履歴選択=番号<0?"":番号.ToString();
+        this.履歴=Array.ConvertAll(一覧,static 項目=>(項目,履歴の表示(項目)));
+    }
     private void 履歴を使う(){
-        if(!int.TryParse(this.履歴選択,out var 番号)||(uint)番号>=(uint)this.履歴.Length){return;}
+        if(this.選択した接続文字列 is not{} 接続文字列){return;}
         try{
-            var builder=new SqlConnectionStringBuilder(this.履歴[番号]);
+            var builder=new SqlConnectionStringBuilder(接続文字列);
             this.サーバー名=builder.DataSource;this.認証方式=builder.IntegratedSecurity?"Windows":"SqlServer";this.ユーザー名=builder.UserID;
             this.暗号化=builder.Encrypt switch{
                 var 設定 when 設定.Equals(SqlConnectionEncryptOption.Strict)=>"Strict",
@@ -331,13 +340,26 @@
     protected override async Task OnAfterRenderAsync(bool 初回){
         if(!初回){return;}
         if(this.履歴キー is null){this.履歴診断="この画面では接続文字列の履歴を使えません（認証済みの利用者の表示状態を確かめられません）。";this.StateHasChanged();return;}
+        this.履歴モジュール準備=this.履歴モジュールを準備Async();
+        await this.履歴モジュール準備;
+        if(this.寿命.IsCancellationRequested){return;}
+        if(this.履歴モジュール is{} モジュール&&this.履歴 is null){
+            try{
+                var 一覧=await モジュール.InvokeAsync<string[]>("read",this.履歴キー);
+                // 接続の成功で保存した一覧を、初回の読取結果で巻き戻さない。
+                if(!this.寿命.IsCancellationRequested&&this.履歴 is null){this.履歴を反映(一覧);}
+            }catch(Exception 例外)when(例外 is JSException or InvalidOperationException){
+                if(this.履歴 is null){this.履歴診断="このブラウザーの接続文字列の履歴を読めません。";}
+            }
+        }
+        if(!this.寿命.IsCancellationRequested){this.StateHasChanged();}
+    }
+    private async Task 履歴モジュールを準備Async(){
         try{
             var モジュール=await this.スクリプト.InvokeAsync<IJSObjectReference>("import","./_content/Seamless.Management.Components/external-history.js");
             if(this.寿命.IsCancellationRequested){await モジュール.DisposeAsync();return;}
             this.履歴モジュール=モジュール;
-            this.履歴=await モジュール.InvokeAsync<string[]>("read",this.履歴キー);
         }catch(Exception 例外)when(例外 is JSException or InvalidOperationException){this.履歴診断="このブラウザーの接続文字列の履歴を読めません。";}
-        if(!this.寿命.IsCancellationRequested){this.StateHasChanged();}
     }
 
     private Task 接続Async(){
@@ -353,9 +375,12 @@
         this.接続済み=(要求 with{SavePassword=false,Password=要求.SavePassword&&結果.PasswordSaved?null:要求.Password},結果);
         this.認証情報をクリア();
         this.案内=表示文言.取得("接続しました。DB {0} 個",結果.Databases.Length);
-        if(this.履歴モジュール is null||this.履歴キー is null){return;}
+        await this.履歴モジュール準備;
+        if(this.寿命.IsCancellationRequested||this.履歴モジュール is null||this.履歴キー is null){return;}
         try{
-            this.履歴=await this.履歴モジュール.InvokeAsync<string[]>("remember",this.履歴キー,要求.ConnectionString);
+            var 一覧=await this.履歴モジュール.InvokeAsync<string[]>("remember",this.履歴キー,要求.ConnectionString);
+            if(this.寿命.IsCancellationRequested){return;}
+            this.履歴を反映(一覧);
             this.履歴診断=null;
             if(世代==this.入力世代){this.履歴選択="0";}
         }catch(JSException){this.履歴診断="このブラウザーに接続文字列の履歴を残せません。";}

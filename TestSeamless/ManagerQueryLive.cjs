@@ -7,6 +7,8 @@ const assert=require('node:assert/strict');
 const [store,output]=process.argv.slice(2);
 assert.match(store,/^F:[\\/]Seamless[\\/]manager-inline-[0-9a-f]{32}[\\/]rel-samples-[0-9a-f]{32}$/i);
 assert.match(output,/^F:[\\/]Seamless[\\/]manager-inline-[0-9a-f]{32}$/i);
+// 外部DBの取り込みはサーバー型のローカル所有者だけが利用できる。
+const importHistory=process.argv[4]==='import-history';
 const publishedOpen=process.argv[4]==='published-open';
 const draftOpen=process.argv[4]==='draft-open'||publishedOpen;
 const historyOnly=process.argv[4]==='heat-history';
@@ -15,7 +17,7 @@ const prefix=historyOnly?'history-':restoredGrid?'restored-':process.argv[4]==='
 const stop=join(output,prefix+'stop');
 const launch=join(output,prefix+'launch');
 const dll=process.env.SEAMLESS_TEST_MANAGER_DLL??join(process.cwd(),'Seamless/Database/Server/bin/Debug/net10.0/Server.dll');
-const server=spawn('dotnet',[dll,'ide-standalone','--root',store,'--launch-file',launch,'--stop-file',stop],{windowsHide:true,stdio:['ignore','inherit','inherit']});
+const server=spawn('dotnet',[dll,importHistory?'ide-server':'ide-standalone','--root',store,'--launch-file',launch,'--stop-file',stop],{windowsHide:true,stdio:['ignore','inherit','inherit']});
 const closed=new Promise(resolve=>server.once('exit',resolve));
 let browser,page,second;
 (async()=>{
@@ -51,7 +53,7 @@ let browser,page,second;
             if(message.type()==='error')console.error('Manager console',message.location().url.split(/[?#]/)[0],message.text().replace(/https?:\/\/\S+/g,'[url]'));
         });
         await page.goto(url);
-        if(!restoredGrid)await page.getByText('RELサンプル',{exact:true}).first().click();
+        if(!restoredGrid&&!importHistory)await page.getByText('RELサンプル',{exact:true}).first().click();
         const icon=page.locator('head link[rel="icon"]');
         await icon.waitFor({state:'attached'});
         assert.ok(await icon.evaluate(async element=>{
@@ -797,6 +799,32 @@ let browser,page,second;
                 await writeFile(idFile,JSON.stringify({executionId:measured.executionId,startedAt:measured.startedAt,processSamples:measured.processSamples,processHash:measured.processHash}),{flag:'wx'});
                 console.log('Manager heat accepted');
             }
+            return;
+        }
+        if(importHistory){
+            await page.locator('[data-browser-state="true"]').waitFor({state:'attached'});
+            await page.waitForFunction(()=>Object.keys(localStorage).some(k=>k.startsWith('Seamless.Manager.Sidebar.v1.')));
+            await page.evaluate(()=>{
+                const key=Object.keys(localStorage).find(k=>k.startsWith('Seamless.Manager.Sidebar.v1.')).replace('Sidebar','ExternalConnections');
+                localStorage.setItem(key,JSON.stringify(['Data Source=ExampleA;Integrated Security=True','Data Source=ExampleB;Integrated Security=False;User ID=ExampleUser']));
+            });
+            await page.locator('button.外部取り込み入口').click();
+            const dialog=page.getByRole('dialog',{name:'外部DBからインポート'});
+            const history=dialog.getByLabel('接続履歴');
+            const server=dialog.getByLabel('サーバー名');
+            await history.selectOption('1');
+            await dialog.getByLabel('ユーザー名').waitFor();
+            assert.equal(await server.inputValue(),'ExampleB');
+            assert.equal(await history.inputValue(),'1');
+            await server.fill('EditedServer');
+            await page.waitForFunction(()=>document.querySelector('.外部DB取り込み select')?.value==='');
+            await history.selectOption('0');
+            await dialog.getByLabel('ユーザー名').waitFor({state:'detached'});
+            assert.equal(await server.inputValue(),'ExampleA');
+            assert.equal(await history.inputValue(),'0');
+            await dialog.getByRole('button',{name:'閉じる',exact:true}).click();
+            await dialog.waitFor({state:'detached'});
+            console.log('CHECK external import history selection and edit without connecting');
             return;
         }
         if(process.argv[4]==='sidebar-quota'){
