@@ -117,19 +117,19 @@ public partial class ロール管理ビュー{
     private async Task 送信Async(){
         if(this.未確定操作 is not{} 要求||this.処理中か){return;}
         await this.実行Async(async()=>{
+            AuthorizationChangeResult 結果;
             try{
-                AuthorizationChangeResult 結果;
                 if(要求.ScopeId==this.サーバーID){結果=await this.管理操作.ChangeAuthorizationScopeAsync(要求,this.寿命.Token);}
                 else{結果=await this.管理操作.ChangeDatabaseAuthorizationAsync(要求.DatabaseEdit(),this.寿命.Token);}
-                await this.保存完了Async(結果);
             }
             catch(ManagementException 例外)when(例外.Code=="Conflict"){
-                try{var 結果=await this.管理操作.AuthorizationChangeResultAsync(要求.OperationId,this.寿命.Token);await this.保存完了Async(結果);}
+                try{結果=await this.管理操作.AuthorizationChangeResultAsync(要求.OperationId,this.寿命.Token);}
                 catch(ManagementException 照会例外)when(照会例外.Code=="NotFound"){this.未確定操作=null;await this.変更時Async();throw 例外;}
             }
             catch(ManagementException 例外)when(例外.Code is "Validation" or "Permission" or "OutsideDatabaseScope" or "UnknownRole" or "UnknownTargetOrOperation"){
                 this.未確定操作=null;await this.変更時Async();throw;
             }
+            await this.保存完了Async(結果);
         });
     }
     private async Task 削除時Async(){
@@ -143,8 +143,21 @@ public partial class ロール管理ビュー{
     private string? 完了音;
     private long 完了音番号;
     private async Task 保存完了Async(AuthorizationChangeResult 結果){
-        var 対象=this.未確定操作!.ScopeId;this.未確定操作=null;await this.変更通知Async(false);await this.定義取得Async(対象);this.案内=表示文言.取得("ロールを保存しました。ポリシー v")+結果.Version;
+        var 要求=this.未確定操作!;
+        this.未確定操作=null;
+        this.対象を解除する();
+        await this.変更通知Async(false);
+        this.案内=表示文言.取得(要求.RemoveRoles.Length>0?"ロールを削除しました。ポリシー v":"ロールを保存しました。ポリシー v")+結果.Version;
+        try{await this.定義取得Async(要求.ScopeId);}
+        catch(Exception 例外)when(!this.寿命.IsCancellationRequested){
+            if(例外 is ManagementException{Code:"InitializationRequired"}){this.DB一覧.Clear();this.サーバーID=null;}
+            this.失敗を通知する(this.案内+" "+表示文言.取得("権限定義を読み込めませんでした。最新のポリシーを取得してください。")+例外.Message);
+            return;
+        }
         this.完了音="success";this.完了音番号++;
+    }
+    private void 失敗を通知する(string 案内){
+        this.エラーか=true;this.案内=案内;this.完了音="error";this.完了音番号++;
     }
     private async Task 実行Async(Func<Task> 処理){
         if(this.処理中か){return;}this.処理中か=true;this.エラーか=false;this.案内="";
@@ -153,7 +166,7 @@ public partial class ロール管理ビュー{
             this.取得済みか=true;this.DB一覧.Clear();this.サーバーID=null;this.対象を解除する();
             this.案内=表示文言.取得("共通の権限ポリシーは未設定です。");
         }
-        catch(Exception 例外){this.エラーか=true;this.案内=表示文言.取得(this.DBID is null?"操作に失敗しました。":"操作に失敗しました。編集内容は保持しています。")+例外.Message;this.完了音="error";this.完了音番号++;}
+        catch(Exception 例外){this.失敗を通知する(表示文言.取得(this.DBID is null?"操作に失敗しました。":"操作に失敗しました。編集内容は保持しています。")+例外.Message);}
         finally{this.処理中か=false;if(!this.寿命.IsCancellationRequested){this.StateHasChanged();}}
     }
     private static string 権限名(SecurityPermission 値)=>表示文言.文脈("権限",値 switch{SecurityPermission.Discover=>"一覧",SecurityPermission.Read=>"参照",SecurityPermission.Insert=>"追加",SecurityPermission.Update=>"更新",SecurityPermission.Delete=>"削除",SecurityPermission.Execute=>"実行",SecurityPermission.ReadSource=>"ソース参照",SecurityPermission.Edit=>"設計編集",SecurityPermission.Validate=>"検証",SecurityPermission.Apply=>"適用",SecurityPermission.ManagePermissions=>"権限管理",SecurityPermission.ManageServer=>"サーバー管理",SecurityPermission.CreateDatabase=>"データベースの作成",_=>値.ToString()});

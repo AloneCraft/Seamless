@@ -151,6 +151,26 @@ public sealed class RoleManagementOperations{
             var refreshed=Assert.Single((await operations.DatabaseAuthorizationAsync(new(database))).Items,item=>item.Role is not null).Role!;
             await Invoke(view,"選択時Async",refreshed);Set(view,"名前","SavedReader");Set(view,"主体認証元",Guid.NewGuid().ToString());Set(view,"主体名","group-a");Set(view,"主体種別",SecurityPrincipalKind.Group);await Invoke(view,"割当追加時Async");await view.保存Async();Assert.True(dirty);Assert.NotNull(Get(view,"未確定操作"));await view.結果照会Async();Assert.False(dirty);
             var saved=await operations.DatabaseAuthorizationAsync(new(database));Assert.Contains(saved.Items,item=>item.Role?.Name=="SavedReader");Assert.Contains(saved.Items,item=>item.Binding?.Subject.Value=="group-a"&&item.Binding.Kind==SecurityPrincipalKind.Group);
+            await Invoke(view,"選択時Async",Assert.Single(saved.Items,item=>item.Role is not null).Role!);
+            var proxy=(ReplyLoss)(object)unreliable;
+            proxy.DenyRead=true;
+            await Invoke(view,"削除時Async");
+            var deleted=await operations.DatabaseAuthorizationAsync(new(database));
+            Assert.Equal(saved.Version+1,deleted.Version);
+            Assert.DoesNotContain(deleted.Items,item=>item.Role is not null);
+            Assert.False(dirty);
+            Assert.Null(Get(view,"未確定操作"));
+            Assert.Null(Get(view,"DBID"));
+            var notice=System.Net.WebUtility.HtmlDecode(rendered.ToHtmlString());
+            Assert.DoesNotContain("SavedReader",notice);
+            Assert.Contains("ロールを削除しました。ポリシー v"+deleted.Version,notice);
+            Assert.Contains("read denied",notice);
+            await view.保存Async();
+            proxy.DenyRead=false;
+            await view.一覧取得Async();
+            Assert.Equal(database,Get(view,"DBID"));
+            Assert.Equal(deleted.Version,(await operations.DatabaseAuthorizationAsync(new(database))).Version);
+            Assert.DoesNotContain("read denied",rendered.ToHtmlString());
         });
     }
 
@@ -172,8 +192,12 @@ public sealed class RoleManagementOperations{
     public class ReplyLoss:DispatchProxy{
         public IManagementOperations Target=null!;
         internal DatabaseAuthorizationList? Replacement;
+        internal bool DenyRead;
         private bool drop=true;
         protected override object? Invoke(MethodInfo? method,object?[]? args){
+            if(this.DenyRead&&method!.Name==nameof(IManagementOperations.DatabaseAuthorizationAsync)){
+                return Task.FromException<DatabaseAuthorizationInfo>(new ManagementException("Permission","read denied"));
+            }
             if(this.Replacement is{} replacement){
                 if(method!.Name==nameof(IManagementOperations.AuthorizationDatabasesAsync)){return Task.FromResult(replacement);}
                 if(method.Name==nameof(IManagementOperations.DatabaseAuthorizationAsync)){return Task.FromException<DatabaseAuthorizationInfo>(new IOException("reload failed"));}

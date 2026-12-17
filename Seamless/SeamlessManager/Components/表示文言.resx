@@ -1245,6 +1245,9 @@
   <data name="DB作成 · " xml:space="preserve">
     <value>DB作成 · </value>
   </data>
+  <data name="ロールを削除しました。ポリシー v" xml:space="preserve"><value>ロールを削除しました。ポリシー v</value></data>
+  <data name="権限定義を読み込めませんでした。最新のポリシーを取得してください。" xml:space="preserve"><value>権限定義を読み込めませんでした。最新のポリシーを取得してください。</value></data>
+  <data name="操作に失敗しました。" xml:space="preserve"><value>操作に失敗しました。</value></data>
   <data name="ロールを保存しました。ポリシー v" xml:space="preserve">
     <value>ロールを保存しました。ポリシー v</value>
   </data>

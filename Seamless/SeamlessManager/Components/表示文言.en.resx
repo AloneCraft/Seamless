@@ -1245,6 +1245,9 @@
   <data name="DB作成 · " xml:space="preserve">
     <value>Database creation · </value>
   </data>
+  <data name="ロールを削除しました。ポリシー v" xml:space="preserve"><value>Role deleted. Policy v</value></data>
+  <data name="権限定義を読み込めませんでした。最新のポリシーを取得してください。" xml:space="preserve"><value>Could not load permissions. Fetch the latest policy. </value></data>
+  <data name="操作に失敗しました。" xml:space="preserve"><value>The operation failed. </value></data>
   <data name="ロールを保存しました。ポリシー v" xml:space="preserve">
     <value>Role saved. Policy v</value>
   </data>
