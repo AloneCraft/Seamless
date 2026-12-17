@@ -1,3 +1,8 @@
+using Microsoft.AspNetCore.Components;
+using Microsoft.AspNetCore.Components.RenderTree;
+using Microsoft.AspNetCore.Components.Web;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
@@ -7,6 +12,66 @@ using Seamless.Management.Components;
 namespace Management.Tests;
 
 public sealed class VisualQueryGraphTests{
+    [Fact]
+    public async Task DelayedOutputSelectionCannotSelectANodeInTheReloadedGraph(){
+        var definition=NativeWorkflow.Database();
+        const string path="Manager.AdHocQuery.cs";
+        var prefix="using System.Linq; static class Entry { public static object Run(global::"+definition.EntryType+".IReader q){ return ";
+        var snapshot=definition.Source with{Files=[..definition.Source.Files,new(path,prefix+"\n;\n}}")]};
+        var range=new コード補完範囲(snapshot,path,prefix.Length,0);
+        using var provider=new ServiceCollection().AddLogging().BuildServiceProvider();
+        await using var renderer=new WiringRenderer(provider,provider.GetRequiredService<ILoggerFactory>());
+        await renderer.Dispatcher.InvokeAsync(async()=>{
+            await renderer.Show("q.Rows.Where(row => row.Value > 2)",range);
+            var old=renderer.Outputs().ToArray();
+            Assert.True(old.Length>1);
+            renderer.Pending=new(TaskCreationOptions.RunContinuationsAsynchronously);
+            try{
+                await renderer.Show("1",range);
+                await renderer.Click(renderer.Clicks().First());
+                foreach(var output in old){
+                    await renderer.Click(output);
+                    Assert.False(renderer.HasTarget);
+                }
+                await renderer.Click(renderer.Outputs().Single());
+                Assert.True(renderer.HasTarget);
+            }finally{renderer.Pending.TrySetResult();}
+        });
+    }
+
+#pragma warning disable BL0006 // 旧画面の描画応答が戻るまでイベントを保持する。
+    private sealed class WiringRenderer(IServiceProvider services,ILoggerFactory logger):Renderer(services,logger){
+        public override Dispatcher Dispatcher{get;}=Dispatcher.CreateDefault();
+        internal TaskCompletionSource? Pending;
+        private int? id;
+        internal Task Show(string text,コード補完範囲 range){
+            this.id??=this.AssignRootComponentId(this.InstantiateComponent(typeof(クエリ配線図)));
+            return this.RenderRootComponentAsync(this.id.Value,ParameterView.FromDictionary(new Dictionary<string,object?>{
+                [nameof(クエリ配線図.本文)]=text,[nameof(クエリ配線図.補完範囲)]=range
+            }));
+        }
+        internal Task Click(ulong id)=>this.DispatchEventAsync(id,null,new MouseEventArgs());
+        private RenderTreeFrame[] Frames(){
+            var frames=this.GetCurrentRenderTreeFrames(this.id!.Value);
+            return frames.Array.AsSpan(0,frames.Count).ToArray();
+        }
+        internal IEnumerable<ulong> Clicks()=>this.Frames().Where(f=>f.FrameType==RenderTreeFrameType.Attribute&&f.AttributeName=="onclick").Select(f=>f.AttributeEventHandlerId);
+        internal IEnumerable<ulong> Outputs(){
+            var frames=this.Frames();
+            for(var i=0;i<frames.Length;i++){
+                if(frames[i].FrameType!=RenderTreeFrameType.Element||frames[i].ElementName!="button"){continue;}
+                var attributes=frames.Skip(i+1).TakeWhile(f=>f.FrameType==RenderTreeFrameType.Attribute).ToArray();
+                if(attributes.Any(f=>f.AttributeName=="aria-pressed")){
+                    yield return attributes.Single(f=>f.AttributeName=="onclick").AttributeEventHandlerId;
+                }
+            }
+        }
+        internal bool HasTarget=>this.Frames().Any(f=>f.FrameType==RenderTreeFrameType.Element&&f.ElementName=="select");
+        protected override Task UpdateDisplayAsync(in RenderBatch batch)=>Pending?.Task??Task.CompletedTask;
+        protected override void HandleException(Exception error)=>throw new InvalidOperationException("配線図の描画に失敗しました。",error);
+    }
+#pragma warning restore BL0006
+
     [Fact]
     public void ManagerSourceFindsTheGeneratedReaderTableAndBindsItsQuery(){
         var definition=NativeWorkflow.Database();

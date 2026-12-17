@@ -23,7 +23,7 @@
                 @if(演算=="Join"){
                     <label>出力 <select @bind="結合出力"><option>両方</option><option>左</option><option>右</option></select></label>
                 }
-                <button type="button" disabled="@(編集不可||生成式 is null)" @onclick="新規反映Async">接続を反映</button>
+                <button type="button" disabled="@(編集不可||生成式 is null)" @onclick="()=>新規反映Async(graph)">接続を反映</button>
                 @if(接続不可の理由 is{} 理由){<p role="status">@理由</p>}
             </fieldset>
         }
@@ -52,12 +52,12 @@
                         @if(node.Type is not null){<small title="@node.Type">@node.Type</small>}
                         <code title="@node.Code">@node.Code</code>
                         <div class="query-wiring-tools">
-                            @if(node.IsScope){<button type="button" aria-expanded="@(折り畳み.Contains(node.Id)?"false":"true")" @onclick="()=>開閉(node.Id)">内側</button>}
+                            @if(node.IsScope){<button type="button" aria-expanded="@(折り畳み.Contains(node.Id)?"false":"true")" @onclick="()=>開閉(graph,node.Id)">内側</button>}
                             @if(graph.CanConnect(node.Id)&&(!node.IsScope||node.Editable)){
-                                <button type="button" disabled="@編集不可" aria-pressed="@(入力元==node.Id?"true":"false")" @onclick="()=>入力元=node.Id">出力を選択</button>
+                                <button type="button" disabled="@編集不可" aria-pressed="@(入力元==node.Id?"true":"false")" @onclick="()=>出力を選択(graph,node.Id)">出力を選択</button>
                             }
                             @if(node.Editable){
-                                <button type="button" disabled="@編集不可" @onclick="()=>式を開く(node.Span)">式を編集</button>
+                                <button type="button" disabled="@編集不可" @onclick="()=>式を開く(graph,node.Span)">式を編集</button>
                             }
                         </div>
                     </div>
@@ -66,7 +66,7 @@
         </div>
         @if(入力元 is{} id){
             <label>「@graph.Nodes[id].Label」の接続先
-                <select disabled="@編集不可" value="" @onchange="接続時Async">
+                <select disabled="@編集不可" value="" @onchange="値=>接続時Async(graph,id,値)">
                     <option value="">入力端子を選ぶ</option>
                     @for(var i=0;i<graph.Edges.Count;i++){
                         var edge=graph.Edges[i];
@@ -78,9 +78,9 @@
             </label>
         }
     }
-    @if(部分補完 is not null&&編集範囲 is{} 範囲){
-        <コードエディター @key="範囲" 値="@部分式" 値変更時="値=>部分式=値" 補完範囲="部分補完" 行数="3" ラベル="配線図の部分式"/>
-        <button type="button" disabled="@編集不可" @onclick="()=>反映Async(new(範囲.Start,範囲.Length,部分式))">式を反映</button>
+    @if(部分補完 is{} 補完&&編集範囲 is{} 範囲){
+        <コードエディター @key="範囲" 値="@部分式" 値変更時="値=>{if(ReferenceEquals(部分補完,補完)){部分式=値;}}" 補完範囲="補完" 行数="3" ラベル="配線図の部分式"/>
+        <button type="button" disabled="@編集不可" @onclick="()=>ReferenceEquals(部分補完,補完)?反映Async(new(範囲.Start,範囲.Length,部分式)):Task.CompletedTask">式を反映</button>
     }
 </section>
 
@@ -148,24 +148,29 @@
             return $"{left.Path}.Join({right.Path}, left => left.@{leftKey.Name}, right => right.@{rightKey.Name}, (left, right) => {projection})";
         }
     }
-    private Task 新規反映Async()=>生成式 is{} code?反映Async(new(0,元.Length,code)):Task.CompletedTask;
+    // 描画の完了通知より先に、以前の図の操作が届くことがある。ノード番号と文字位置は図ごとに異なる。
+    private bool 操作可能か(VisualQueryGraph graph)=>ReferenceEquals(graph,図)&&!編集不可;
+    private void 出力を選択(VisualQueryGraph graph,int id){
+        if(操作可能か(graph)){入力元=id;}
+    }
+    private Task 新規反映Async(VisualQueryGraph graph)=>操作可能か(graph)&&生成式 is{} code?反映Async(new(0,元.Length,code)):Task.CompletedTask;
     private bool 表示するか(VisualQueryGraph.Node node){
         for(var scope=node.Scope;scope is{} id;scope=図!.Nodes[id].Scope){
             if(折り畳み.Contains(id)){return false;}
         }
         return true;
     }
-    private void 開閉(int id){if(!折り畳み.Add(id)){折り畳み.Remove(id);}}
+    private void 開閉(VisualQueryGraph graph,int id){if(ReferenceEquals(graph,図)&&!折り畳み.Add(id)){折り畳み.Remove(id);}}
     private void 操作を取り消す(){入力元=null;編集範囲=null;部分補完=null;}
-    private void 式を開く(TextSpan span){
-        if(編集不可||元の補完 is not{} range){return;}
+    private void 式を開く(VisualQueryGraph graph,TextSpan span){
+        if(!操作可能か(graph)||元の補完 is not{} range){return;}
         var snapshot=SourceEditor.Replace(range.ソース,range.パス,range.開始,range.長さ,元);
         編集範囲=span;
         部分式=元.Substring(span.Start,span.Length);
         部分補完=range with{ソース=snapshot,開始=range.開始+span.Start,長さ=span.Length};
     }
-    private Task 接続時Async(ChangeEventArgs args){
-        if(編集不可||図 is not{} graph||入力元 is not{} source||
+    private Task 接続時Async(VisualQueryGraph graph,int source,ChangeEventArgs args){
+        if(!操作可能か(graph)||入力元!=source||
             !int.TryParse(args.Value?.ToString(),out var i)||i<0||i>=graph.Edges.Count||graph.Edges[i].Target is not{} target){return Task.CompletedTask;}
         if(graph.Rewire(source,target) is{} edit){return 反映Async(edit);}
         案内="この式は選択した入力端子へ安全に接続できません。";

@@ -1035,12 +1035,32 @@ let browser,page,second;
             assert.equal(await sample.isChecked(),false,'記録を解除した後に以前の値の採取指定を復活させない');
         }
         for(const [language,text] of [['SQL','SELECT * FROM 在庫切れ商品'],['C#','from a in q.在庫切れ商品 select a'],['REL','在庫切れ商品']]){
-            if(process.argv[4]==='plan-focus'&&language!=='C#')continue;
+            if(['plan-focus','wiring-reload'].includes(process.argv[4])&&language!=='C#')continue;
             const tab=page.getByRole('tab',{name:language+'クエリ',exact:true});
             await tab.click();
             await page.getByRole('tab',{name:language+'クエリ',exact:true,selected:true}).waitFor();
             const editor=page.locator('section[data-query-run-scope]:visible .コード操作枠 textarea:not([readonly])');
             await editor.focus();
+            if(process.argv[4]==='wiring-reload'){
+                await editor.fill('1 + 2');
+                await page.getByRole('button',{name:/クエリの配線図/}).click();
+                const graph=page.locator('.query-wiring');
+                const output=graph.getByRole('button',{name:'出力を選択'});
+                await output.last().click();
+                await graph.locator('select').waitFor();
+                await editor.fill('3');
+                await graph.getByText(/コードが変わりました/).waitFor();
+                await graph.getByRole('button',{name:'コードから図を読み込む'}).click();
+                await graph.locator('.query-wiring-node code').filter({hasText:/^3$/}).waitFor();
+                assert.equal(await graph.locator('select').count(),0);
+                await output.click();
+                await graph.locator('select').waitFor();
+                await graph.getByRole('button',{name:'選択を取り消す'}).click();
+                await graph.locator('select').waitFor({state:'detached'});
+                assert.equal(await editor.inputValue(),'3');
+                console.log('CHECK query wiring reload and selection');
+                return;
+            }
             if(!process.argv[4]){
                 if(language!=='SQL'){
                     await editor.fill('    x  ');
