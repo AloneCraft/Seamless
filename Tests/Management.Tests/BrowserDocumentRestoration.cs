@@ -274,6 +274,33 @@ public sealed class BrowserDocumentRestoration{
             Assert.Equal(expected,storage.Calls);
         }
     });
+    [Theory,InlineData("read"),InlineData("save"),InlineData("notification"),InlineData("whileSaving")]
+    public Task FailedBrowserStorageDetachesTheListenerWithoutResettingTheCurrentImport(string failure)=>WithWorkspace(async workspace=>{
+        var storage=new DelayedStorage{FailAt=failure};
+        if(failure!="whileSaving"){storage.Release.SetResult();}
+        typeof(管理ワークスペース).GetProperty("スクリプト",BindingFlags.Instance|BindingFlags.NonPublic)!.SetValue(workspace,storage);
+        Set(workspace,"表示状態情報読込済みか",true);
+        var history=typeof(管理ワークスペース).GetProperty("外部接続履歴キー",BindingFlags.Instance|BindingFlags.NonPublic)!;
+        var key=Assert.IsType<string>(history.GetValue(workspace));
+        await(Task)Invoke(workspace,"ブラウザー表示状態を準備Async")!;
+        if(failure=="notification"){await workspace.表示状態保存失敗Async();}
+        var update=(Task)Invoke(workspace,"ブラウザー表示状態を反映Async")!;
+        if(failure=="whileSaving"){
+            Assert.False(update.IsCompleted);
+            await workspace.表示状態保存失敗Async();
+            storage.Release.SetResult();
+        }
+        await update;
+        Assert.Contains("保存・復元できません",Get<string>(workspace,"表示状態診断"));
+        Assert.Single(storage.Calls,name=>name=="dispose");
+        Assert.DoesNotContain("restoreScroll",storage.Calls);
+        Assert.Equal(key,history.GetValue(workspace));
+        SetUser(workspace,new("other",[new("*",ManagementPermission.All)],false));
+        Assert.Null(history.GetValue(workspace));
+        var count=storage.Calls.Count;
+        await(Task)Invoke(workspace,"ブラウザー表示状態を反映Async")!;
+        Assert.Equal(count,storage.Calls.Count);
+    });
     [Fact]public Task ASlowBrowserSaveKeepsTheLastTreeChangeWithoutAnotherRender()=>WithWorkspace(async workspace=>{
         var storage=new DelayedStorage();
         Set(workspace,"表示状態情報読込済みか",true);
@@ -318,6 +345,7 @@ public sealed class BrowserDocumentRestoration{
         Assert.Equal(new[]{"db:b","db:c"},storage.Open[1]);
     });
     private sealed class DelayedStorage:IJSObjectReference,IJSRuntime{
+        internal string? FailAt;
         internal string PauseAt="save";
         internal readonly List<string> Calls=[];
         internal readonly List<string[]> Open=[];
@@ -331,6 +359,7 @@ public sealed class BrowserDocumentRestoration{
                 this.Saved.Add(state.SystemExpanded);
                 this.Open.Add(state.OpenDatabaseIds);
             }else{Assert.True(name is "import" or "initialize" or "read" or "restoreScroll" or "dispose");}
+            if(name==this.FailAt){throw new JSException("storage failed");}
             if(name==this.PauseAt){await this.Release.Task.WaitAsync(token);}
             if(name is "import" or "initialize"){return (T)(object)this;}
             return default!;

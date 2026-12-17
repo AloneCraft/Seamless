@@ -35,7 +35,7 @@ public partial class 管理ワークスペース{
             if(状態.DatabaseOrder is{} 順序){this.DBの表示順.復元(順序);}
             this.文書復元を準備(状態);
         }catch(Exception 例外)when(例外 is JSException or InvalidOperationException){
-            this.表示状態診断="このブラウザーの表示状態を保存・復元できません。";
+            await this.表示状態の失敗を処理Async();
         }finally{this.表示状態復元中か=false;}
     }
     private async Task ブラウザー表示状態を反映Async(){
@@ -59,11 +59,13 @@ public partial class 管理ワークスペース{
     private bool 表示状態の保存先が同じか()=>this.表示状態保存先 is{} 保存先&&this.表示状態インスタンスID==保存先.インスタンスID&&this.一覧の取得者が現行か(保存先.利用者名);
     private ValueTask 表示状態を解放Async(){
         var 操作=this.表示状態操作;var モジュール=this.表示状態モジュール;
-        this.表示状態操作=null;this.表示状態モジュール=null;this.表示状態保存先=null;
+        this.表示状態操作=null;this.表示状態モジュール=null;
+        // 保存失敗だけで同じ利用者の外部取り込み画面を作り直さない。
+        if(!this.表示状態の保存先が同じか()){this.表示状態保存先=null;}
         return スクリプト参照.解放Async(操作,モジュール);
     }
     private async ValueTask<bool> 表示状態の保存先を確認Async(){
-        if(this.表示状態の保存先が同じか()){return true;}
+        if(this.表示状態の保存先が同じか()){return this.表示状態操作 is not null||this.表示状態モジュール is not null;}
         await this.表示状態を解放Async();
         if(!this.破棄済みか&&this.認証有効か){throw new InvalidOperationException("認証主体が変更されています。");}
         return false;
@@ -81,7 +83,7 @@ public partial class 管理ワークスペース{
         return true;
     }
     private async Task 表示状態を同期Async(){
-        if(this.表示状態操作 is null||this.表示状態診断=="このブラウザーの表示状態を保存・復元できません。"){return;}
+        if(this.表示状態操作 is null){return;}
         try{
             if(!await this.表示状態の保存先を確認Async()){return;}
             var 復元したか=false;
@@ -119,9 +121,16 @@ public partial class 管理ワークスペース{
             }
         }catch(JSDisconnectedException){return;}
         catch(OperationCanceledException)when(this.寿命.IsCancellationRequested){return;}
-        catch(Exception 例外)when(例外 is JSException or InvalidOperationException){this.表示状態診断="このブラウザーの表示状態を保存・復元できません。";}
+        catch(Exception 例外)when(例外 is JSException or InvalidOperationException){await this.表示状態の失敗を処理Async();}
         // 描画中の例外をブラウザー保存の失敗として扱わない。
         if(!this.破棄済みか){await this.InvokeAsync(this.StateHasChanged);}
     }
-    [JSInvokable]public Task 表示状態保存失敗Async(){this.表示状態診断="このブラウザーの表示状態を保存・復元できません。";return this.InvokeAsync(this.StateHasChanged);}
+    private ValueTask 表示状態の失敗を処理Async(){
+        this.表示状態診断="このブラウザーの表示状態を保存・復元できません。";
+        return this.表示状態を解放Async();
+    }
+    [JSInvokable]public async Task 表示状態保存失敗Async(){
+        await this.表示状態の失敗を処理Async();
+        if(!this.破棄済みか){await this.InvokeAsync(this.StateHasChanged);}
+    }
 }

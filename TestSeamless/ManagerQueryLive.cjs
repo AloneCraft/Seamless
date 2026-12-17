@@ -799,6 +799,39 @@ let browser,page,second;
             }
             return;
         }
+        if(process.argv[4]==='sidebar-quota'){
+            await page.locator('[data-browser-state="true"]').waitFor({state:'attached'});
+            const divider=page.locator('[data-sidebar-resize]');
+            const width=async()=>Number(await divider.getAttribute('aria-valuenow'));
+            const original=await width();
+            await page.waitForFunction(()=>Object.keys(localStorage).some(key=>key.startsWith('Seamless.Manager.Sidebar.v1.')));
+            await page.evaluate(()=>{
+                const write=Storage.prototype.setItem;
+                window.sidebarAttempts=0;
+                Storage.prototype.setItem=function(key,value){
+                    if(key.startsWith('Seamless.Manager.Sidebar.v1.')){
+                        window.sidebarAttempts++;
+                        throw new DOMException('Full','QuotaExceededError');
+                    }
+                    return write.call(this,key,value);
+                };
+            });
+            await divider.press('ArrowRight');
+            await page.getByRole('status').filter({hasText:'このブラウザーの表示状態を保存・復元できません。'}).waitFor();
+            await divider.press('ArrowRight');
+            assert.equal(await width(),original+16);
+            assert.equal(await page.evaluate(()=>window.sidebarAttempts),1);
+            await page.reload();
+            await page.locator('[data-browser-state="true"]').waitFor({state:'attached'});
+            assert.equal(await width(),original);
+            await divider.press('ArrowRight');
+            assert.equal(await width(),original+8);
+            await page.reload();
+            await page.locator('[data-browser-state="true"]').waitFor({state:'attached'});
+            assert.equal(await width(),original+8);
+            console.log('CHECK sidebar quota reported once and saving resumed after reload');
+            return;
+        }
         if(process.argv[4]==='sidebar-order'){
             await page.locator('[data-browser-state="true"]').waitFor({state:'attached'});
             const expand=page.getByRole('button',{name:/RELサンプル.*表示を切り替え/}).first();
