@@ -1,5 +1,9 @@
 @using System.Text.Json
-@{var 単一列か=this.結果.Columns.Length==0||this.結果.Rows.Any(行=>行.ValueKind is not(JsonValueKind.Object or JsonValueKind.Null));}
+@using System.Globalization
+@{
+    this.表示済み=(this.結果,CultureInfo.CurrentUICulture,CultureInfo.CurrentCulture);
+    var 単一列か=this.結果.Columns.Length==0||this.結果.Rows.Any(行=>行.ValueKind is not(JsonValueKind.Object or JsonValueKind.Null));
+}
 <編集グリッド @key="結果" 枠クラス="グリッド枠" 表クラス="データ表" 名前="問い合わせ結果" データ入力か="true" 読み取り専用か="true">
     <見出し>
         <th class="操作列 行操作列" aria-label="@表示文言.取得("行を選択")"></th>
@@ -25,6 +29,11 @@
 <p class="小案内">@表示文言.取得("{0} 行を表示",this.結果.Rows.Length)@if(this.結果.HasMore){<span>@表示文言.取得("· 表示上限に達しました")</span>}</p>
 @code{
     [Parameter,EditorRequired]public ObjectExecutionResult 結果{get;set;}=default!;
+    // 実行結果は読み取り専用。親の入力変更や計画選択ではセルを組み立て直さない。
+    private (ObjectExecutionResult? 結果,CultureInfo? 言語,CultureInfo? 書式) 表示済み;
+    protected override bool ShouldRender()=>!ReferenceEquals(this.表示済み.結果,this.結果)
+        ||!ReferenceEquals(this.表示済み.言語,CultureInfo.CurrentUICulture)
+        ||!ReferenceEquals(this.表示済み.書式,CultureInfo.CurrentCulture);
     private static RenderFragment 表示セル(string? 値,string 説明)=>@<td><textarea class="セル入力" rows="1" wrap="off" readonly data-grid-null="@(値 is null?"":null)" data-grid-cr="@(値?.Contains('\r')==true?値:null)" aria-label="@説明">@値</textarea></td>;
     private static string? セル値(JsonElement 行,string 名前){
         if(行.ValueKind==JsonValueKind.Object&&行.TryGetProperty(名前,out var 値)){return セル文字列(値);}

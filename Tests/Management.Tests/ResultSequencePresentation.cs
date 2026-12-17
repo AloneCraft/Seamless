@@ -85,6 +85,48 @@ public sealed class 問い合わせ結果表{
         Assert.DoesNotContain("<value>",html,StringComparison.Ordinal);
     }
 
+    [Fact]
+    public async Task QueryGridRefreshTracksResultAndCulture(){
+        using var services=new ServiceCollection().AddLogging().AddSingleton<IJSRuntime,StaticRenderScripts>().BuildServiceProvider();
+        await using var renderer=new HtmlRenderer(services,services.GetRequiredService<ILoggerFactory>());
+        await renderer.Dispatcher.InvokeAsync(async()=>{
+            var previous=CultureInfo.CurrentUICulture;
+            try{
+                CultureInfo.CurrentUICulture=CultureInfo.GetCultureInfo("ja-JP");
+                var result=Result(JsonSerializer.Serialize(Enumerable.Range(1,100)),[]);
+                GridHost? host=null;
+                var rendered=await renderer.RenderComponentAsync<GridHost>(ParameterView.FromDictionary(new Dictionary<string,object?>{
+                    {"Capture",(Action<GridHost>)(value=>host=value)},{"Result",result}
+                }));
+                Assert.Equal(100,Cells(rendered.ToHtmlString()).Length);
+                if(Environment.GetEnvironmentVariable("SEAMLESS_MEASURE_STAGE_RENDER")=="1"){
+                    ThreadMeasurement.Run("QueryGrid",()=>{for(var i=0;i<20;i++){host!.Refresh();}});
+                }
+                CultureInfo.CurrentUICulture=CultureInfo.GetCultureInfo("en-US");
+                host!.Refresh();
+                Assert.Equal(new[]{"Value"},Headers(rendered.ToHtmlString()));
+                await host.SetParametersAsync(ParameterView.FromDictionary(new Dictionary<string,object?>{{"Result",Result("[42]",[],true)}}));
+                Assert.Equal(new[]{"42"},Cells(rendered.ToHtmlString()));
+                CultureInfo.CurrentUICulture=CultureInfo.GetCultureInfo("ja-JP");
+                host.Refresh();
+                Assert.Equal(new[]{"値"},Headers(rendered.ToHtmlString()));
+                Assert.Contains("表示上限に達しました",Text(rendered.ToHtmlString()));
+            }finally{CultureInfo.CurrentUICulture=previous;}
+        });
+    }
+
+    public sealed class GridHost:ComponentBase{
+        [Parameter]public ObjectExecutionResult Result{get;set;}=null!;
+        [Parameter]public Action<GridHost> Capture{get;set;}=null!;
+        internal void Refresh()=>this.StateHasChanged();
+        protected override void BuildRenderTree(Microsoft.AspNetCore.Components.Rendering.RenderTreeBuilder builder){
+            this.Capture(this);
+            builder.OpenComponent<ResultTable>(0);
+            builder.AddAttribute(1,"結果",this.Result);
+            builder.CloseComponent();
+        }
+    }
+
     private static ObjectExecutionResult Result(string json,CatalogField[] columns,bool hasMore=false){
         using var document=JsonDocument.Parse(json);
         return new(2,true,null,document.RootElement.EnumerateArray().Select(static row=>row.Clone()).ToArray(),columns,hasMore);
