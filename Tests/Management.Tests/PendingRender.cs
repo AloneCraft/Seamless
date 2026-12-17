@@ -1,0 +1,31 @@
+using Microsoft.AspNetCore.Components;
+using Microsoft.AspNetCore.Components.RenderTree;
+using Microsoft.AspNetCore.Components.Web;
+using Microsoft.Extensions.Logging;
+
+namespace Management.Tests;
+
+// 旧画面の操作を再現するため、描画の完了通知を試験から制御する。
+#pragma warning disable BL0006
+internal class PendingRender<T>(IServiceProvider services,ILoggerFactory logger):Renderer(services,logger) where T:IComponent{
+    public override Dispatcher Dispatcher{get;}=Dispatcher.CreateDefault();
+    internal TaskCompletionSource? Pending;
+    private int? id;
+    internal Task Render(Dictionary<string,object?> parameters){
+        this.id??=this.AssignRootComponentId(this.InstantiateComponent(typeof(T)));
+        return this.RenderRootComponentAsync(this.id.Value,ParameterView.FromDictionary(parameters));
+    }
+    internal Task Change(ulong id,string value)=>this.DispatchEventAsync(id,null,new ChangeEventArgs{Value=value});
+    internal ulong ChangeHandler()=>this.Frames().Single(f=>f.FrameType==RenderTreeFrameType.Attribute&&f.AttributeName=="onchange").AttributeEventHandlerId;
+    internal string Text()=>string.Join(" ",this.Frames().Where(f=>f.FrameType is RenderTreeFrameType.Text or RenderTreeFrameType.Markup)
+        .Select(f=>f.FrameType==RenderTreeFrameType.Text?f.TextContent:f.MarkupContent));
+    internal Task Click(ulong id)=>this.DispatchEventAsync(id,null,new MouseEventArgs());
+    protected RenderTreeFrame[] Frames(){
+        var frames=this.GetCurrentRenderTreeFrames(this.id!.Value);
+        return frames.Array.AsSpan(0,frames.Count).ToArray();
+    }
+    internal IEnumerable<ulong> Clicks()=>this.Frames().Where(f=>f.FrameType==RenderTreeFrameType.Attribute&&f.AttributeName=="onclick").Select(f=>f.AttributeEventHandlerId);
+    protected override Task UpdateDisplayAsync(in RenderBatch batch)=>Pending?.Task??Task.CompletedTask;
+    protected override void HandleException(Exception error)=>throw new InvalidOperationException($"{typeof(T).Name} の描画に失敗しました。",error);
+}
+#pragma warning restore BL0006

@@ -1,6 +1,4 @@
-using Microsoft.AspNetCore.Components;
 using Microsoft.AspNetCore.Components.RenderTree;
-using Microsoft.AspNetCore.Components.Web;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Microsoft.CodeAnalysis;
@@ -40,22 +38,10 @@ public sealed class VisualQueryGraphTests{
     }
 
 #pragma warning disable BL0006 // 旧画面の描画応答が戻るまでイベントを保持する。
-    private sealed class WiringRenderer(IServiceProvider services,ILoggerFactory logger):Renderer(services,logger){
-        public override Dispatcher Dispatcher{get;}=Dispatcher.CreateDefault();
-        internal TaskCompletionSource? Pending;
-        private int? id;
-        internal Task Show(string text,コード補完範囲 range){
-            this.id??=this.AssignRootComponentId(this.InstantiateComponent(typeof(クエリ配線図)));
-            return this.RenderRootComponentAsync(this.id.Value,ParameterView.FromDictionary(new Dictionary<string,object?>{
-                [nameof(クエリ配線図.本文)]=text,[nameof(クエリ配線図.補完範囲)]=range
-            }));
-        }
-        internal Task Click(ulong id)=>this.DispatchEventAsync(id,null,new MouseEventArgs());
-        private RenderTreeFrame[] Frames(){
-            var frames=this.GetCurrentRenderTreeFrames(this.id!.Value);
-            return frames.Array.AsSpan(0,frames.Count).ToArray();
-        }
-        internal IEnumerable<ulong> Clicks()=>this.Frames().Where(f=>f.FrameType==RenderTreeFrameType.Attribute&&f.AttributeName=="onclick").Select(f=>f.AttributeEventHandlerId);
+    private sealed class WiringRenderer(IServiceProvider services,ILoggerFactory logger):PendingRender<クエリ配線図>(services,logger){
+        internal Task Show(string text,コード補完範囲 range)=>this.Render(new(){
+            [nameof(クエリ配線図.本文)]=text,[nameof(クエリ配線図.補完範囲)]=range
+        });
         internal IEnumerable<ulong> Outputs(){
             var frames=this.Frames();
             for(var i=0;i<frames.Length;i++){
@@ -67,8 +53,6 @@ public sealed class VisualQueryGraphTests{
             }
         }
         internal bool HasTarget=>this.Frames().Any(f=>f.FrameType==RenderTreeFrameType.Element&&f.ElementName=="select");
-        protected override Task UpdateDisplayAsync(in RenderBatch batch)=>Pending?.Task??Task.CompletedTask;
-        protected override void HandleException(Exception error)=>throw new InvalidOperationException("配線図の描画に失敗しました。",error);
     }
 #pragma warning restore BL0006
 

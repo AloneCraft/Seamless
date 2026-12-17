@@ -162,6 +162,44 @@ public sealed class AdHocQueries{
             .GetMethod("再生時Async",System.Reflection.BindingFlags.Instance|System.Reflection.BindingFlags.NonPublic)!.Invoke(this,null)!;
     }
 
+    [Theory,InlineData("rerun"),InlineData("hidden"),InlineData("save")]
+    public async Task StageReplayIgnoresDelayedActions(string scenario){
+        using var sessions=new ReplayTestSessions();
+        var target=new Seamless.Management.Components.StageReplayTarget("ReplayDb","replay",1,"Sales.OpenOrders");
+        var store=new ManagerStageReplaySession(new(Root()),sessions,()=>Task.FromResult<string?>("session"));
+        using var provider=new ServiceCollection().AddLogging().AddSingleton<IJSRuntime,StaticRenderScripts>().AddSingleton(store).BuildServiceProvider();
+        await using var renderer=new PendingRender<Seamless.Management.Components.段階実行再生>(provider,provider.GetRequiredService<ILoggerFactory>());
+        await renderer.Dispatcher.InvokeAsync(async()=>{
+            QueryOptimizationExecution Run(QueryOptimizationStage stage)=>new(stage,Guid.NewGuid(),null,0.5,null,null){
+                ObservedOutputCount=1,Replay=new(5000,[100],true,[],0)
+            };
+            QueryOptimizationComparison Compare()=>new(Guid.NewGuid(),[Run(QueryOptimizationStage.Original),Run(QueryOptimizationStage.Final)]){ArtifactHash=new string('A',64)};
+            var comparison=Compare();
+            Task Show(bool visible=true)=>renderer.Render(new(){{"比較",comparison},{"保存対象",target},{"表示中か",visible}});
+            await Show();
+            var change=renderer.ChangeHandler();
+            var save=renderer.Clicks().Last();
+            renderer.Pending=new(TaskCreationOptions.RunContinuationsAsynchronously);
+            try{
+                if(scenario=="save"){
+                    await renderer.Change(change,"1");
+                    await renderer.Click(save);
+                    Assert.Empty(await store.ListAsync(target));
+                    await renderer.Click(renderer.Clicks().Last());
+                    Assert.Equal(comparison.Executions[1].ExecutionId,Assert.Single(await store.ListAsync(target)).ExecutionId);
+                    return;
+                }
+                if(scenario=="rerun"){comparison=Compare();}
+                await Show(scenario!="hidden");
+                await renderer.Change(change,"1");
+                await Show();
+                Assert.Contains(comparison.Executions[0].ExecutionId.ToString()!,renderer.Text());
+                await renderer.Change(renderer.ChangeHandler(),"1");
+                Assert.Contains(comparison.Executions[1].ExecutionId.ToString()!,renderer.Text());
+            }finally{renderer.Pending.TrySetResult();}
+        });
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]

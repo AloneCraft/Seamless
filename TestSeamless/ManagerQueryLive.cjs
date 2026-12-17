@@ -1023,6 +1023,41 @@ let browser,page,second;
             await verifyModules([['relationship-graph.js',modules.get('relationship-graph.js')]]);
             return;
         }
+        async function checkStageReplay(scope,editor){
+            await editor.fill('new[]{10,4,-1,4,0,7}.Where(x=>x>0).Where(x=>x<10).ToArray()');
+            const runStage=scope.getByRole('button',{name:'この段階を実行',exact:true});
+            const playback=scope.locator('details.データ実行統計').filter({has:page.locator('summary',{hasText:'行の流れを再生'})});
+            const execution=playback.locator(':scope > p').filter({hasText:'消費'});
+            await runStage.click();
+            await playback.locator(':scope > summary').click();
+            async function checkReplayCounts(){
+                const slider=playback.locator(':scope > label input[type=range]');
+                const counts=playback.locator(':scope > p').filter({hasText:'結果の記録'});
+                await counts.filter({hasText:'0 / 3 件'}).waitFor();
+                await slider.press('End');
+                await counts.filter({hasText:'3 / 3 件'}).waitFor();
+                await slider.press('Home');
+                await counts.filter({hasText:'0 / 3 件'}).waitFor();
+            }
+            await checkReplayCounts();
+            const original=await execution.innerText();
+            await playback.getByRole('button',{name:'この実行を保存',exact:true}).click();
+            const runs=playback.getByRole('combobox',{name:/再生する実行/});
+            await runs.waitFor();
+            const id=await runs.locator('option').nth(1).getAttribute('value');
+            assert.ok(id&&original.includes(id));
+            await runStage.click();
+            await execution.filter({hasNotText:id}).waitFor();
+            const latest=await execution.innerText();
+            await runs.selectOption(id);
+            await execution.filter({hasText:id}).waitFor();
+            assert.equal(await execution.innerText(),original);
+            await checkReplayCounts();
+            console.log('Current and saved playback counts 0 -> 3 -> 0');
+            await runs.selectOption('');
+            await execution.filter({hasText:latest}).waitFor();
+            console.log('C# saved replay and latest run have distinct execution IDs');
+        }
         async function checkSamplingReset(scope){
             const flow=scope.getByRole('checkbox',{name:'行の流れを記録',exact:true});
             const sample=scope.getByRole('checkbox',{name:'結果出力の値をサンプル表示',exact:true});
@@ -1035,12 +1070,19 @@ let browser,page,second;
             assert.equal(await sample.isChecked(),false,'記録を解除した後に以前の値の採取指定を復活させない');
         }
         for(const [language,text] of [['SQL','SELECT * FROM 在庫切れ商品'],['C#','from a in q.在庫切れ商品 select a'],['REL','在庫切れ商品']]){
-            if(['plan-focus','wiring-reload'].includes(process.argv[4])&&language!=='C#')continue;
+            if(['plan-focus','wiring-reload','stage-replay'].includes(process.argv[4])&&language!=='C#')continue;
             const tab=page.getByRole('tab',{name:language+'クエリ',exact:true});
             await tab.click();
             await page.getByRole('tab',{name:language+'クエリ',exact:true,selected:true}).waitFor();
             const editor=page.locator('section[data-query-run-scope]:visible .コード操作枠 textarea:not([readonly])');
             await editor.focus();
+            if(process.argv[4]==='stage-replay'){
+                const scope=page.locator('section[data-query-run-scope="editor"]:visible');
+                await scope.getByRole('checkbox',{name:'計測あり',exact:true}).check();
+                await scope.getByRole('checkbox',{name:'行の流れを記録',exact:true}).check();
+                await checkStageReplay(scope,editor);
+                return;
+            }
             if(process.argv[4]==='wiring-reload'){
                 await editor.fill('1 + 2');
                 await page.getByRole('button',{name:/クエリの配線図/}).click();
@@ -1299,39 +1341,7 @@ let browser,page,second;
                     await editor.fill(text);
                     await error.waitFor({state:'detached'});
                     assert.equal(await sample.isChecked(),false,'別のクエリに採取指定を引き継がない');
-                    await editor.fill('new[]{10,4,-1,4,0,7}.Where(x=>x>0).Where(x=>x<10).ToArray()');
-                    const runStage=scope.getByRole('button',{name:'この段階を実行',exact:true});
-                    const playback=scope.locator('details.データ実行統計').filter({has:page.locator('summary',{hasText:'行の流れを再生'})});
-                    const execution=playback.locator(':scope > p').filter({hasText:'消費'});
-                    await runStage.click();
-                    await playback.locator(':scope > summary').click();
-                    async function checkReplayCounts(){
-                        const slider=playback.locator(':scope > label input[type=range]');
-                        const counts=playback.locator(':scope > p').filter({hasText:'結果の記録'});
-                        await counts.filter({hasText:'0 / 3 件'}).waitFor();
-                        await slider.press('End');
-                        await counts.filter({hasText:'3 / 3 件'}).waitFor();
-                        await slider.press('Home');
-                        await counts.filter({hasText:'0 / 3 件'}).waitFor();
-                    }
-                    await checkReplayCounts();
-                    const original=await execution.innerText();
-                    await playback.getByRole('button',{name:'この実行を保存',exact:true}).click();
-                    const runs=playback.getByRole('combobox',{name:/再生する実行/});
-                    await runs.waitFor();
-                    const id=await runs.locator('option').nth(1).getAttribute('value');
-                    assert.ok(id&&original.includes(id));
-                    await runStage.click();
-                    await execution.filter({hasNotText:id}).waitFor();
-                    const latest=await execution.innerText();
-                    await runs.selectOption(id);
-                    await execution.filter({hasText:id}).waitFor();
-                    assert.equal(await execution.innerText(),original);
-                    await checkReplayCounts();
-                    console.log('Current and saved playback counts 0 -> 3 -> 0');
-                    await runs.selectOption('');
-                    await execution.filter({hasText:latest}).waitFor();
-                    console.log('C# saved replay and latest run have distinct execution IDs');
+                    await checkStageReplay(scope,editor);
                     await measure.uncheck();
                     console.log('C# measured and normal failures agree');
                     const directive=scope.locator('[data-diagnostic-jump]').filter({hasText:'QuerySyntax'});
