@@ -242,7 +242,7 @@ public sealed class ManagerReadState{
         }
     }
 
-    [Theory,InlineData("read"),InlineData("readError"),InlineData("select"),InlineData("remove"),InlineData("edit"),InlineData("module")]
+    [Theory,InlineData("read"),InlineData("readError"),InlineData("select"),InlineData("remove"),InlineData("edit"),InlineData("module"),InlineData("broken"),InlineData("overflow")]
     public async Task ImportHistoryDoesNotReplaceANewerChoice(string change){
         var operations=DispatchProxy.Create<IManagementTransferOperations,ReadOperations>();
         ((ReadOperations)(object)operations).InvokeRead=(method,args)=>method switch{
@@ -250,7 +250,11 @@ public sealed class ManagerReadState{
             _=>throw new InvalidOperationException(method)
         };
         var history=new ImportHistory{RemovePrevious=change=="remove"};
-        const string previous="Data Source=OldServer;Integrated Security=True";
+        var previous=history.Previous=change switch{
+            "broken"=>"Unexpected=1",
+            "overflow"=>"Data Source=Example;Connect Timeout=9999999999999999",
+            _=>"Data Source=OldServer;Integrated Security=True"
+        };
         if(change!="module"){history.Import.SetResult();}
         if(change is not ("read" or "readError")){history.Read.SetResult([previous]);}
         await WithImport(operations,async(view,screen)=>{
@@ -265,6 +269,19 @@ public sealed class ManagerReadState{
             if(change=="readError"){history.Read.SetException(new Microsoft.JSInterop.JSException("Read failed"));}
             if(change=="read"){history.Read.SetResult([previous]);}
             await Task.WhenAll(loading,connecting);
+            if(change is "broken" or "overflow"){
+                Assert.Contains("ConnectedDB",screen());
+                await view.ChooseHistory("1");
+                Assert.Empty(view.SelectedHistory);
+                Assert.DoesNotContain("ConnectedDB",screen());
+                Assert.DoesNotContain("Data Source=NewServer",screen());
+                Assert.Contains("接続履歴を読めません。",screen());
+                await view.ChooseHistory("0");
+                Assert.Equal("0",view.SelectedHistory);
+                Assert.Contains("Data Source=NewServer",screen());
+                Assert.DoesNotContain("<p class=\"小案内\">接続履歴を読めません。",screen());
+                return;
+            }
             var html=screen();
             Assert.DoesNotContain("履歴を読めません",html);
             Assert.Contains(">NewServer · Windows 認証</option>",html);
@@ -295,9 +312,10 @@ public sealed class ManagerReadState{
             this.Writes++;
             await this.Write.Task.WaitAsync(token);
             var current=(string)args![1]!;
-            string[] items=RemovePrevious?[current]:[current,"Data Source=OldServer;Integrated Security=True"];
+            string[] items=RemovePrevious?[current]:[current,Previous];
             return (T)(object)items;
         }
+        internal string Previous="";
         internal bool RemovePrevious;
         public ValueTask DisposeAsync()=>ValueTask.CompletedTask;
     }

@@ -93,7 +93,7 @@
                         <option value="">@表示文言.取得("選んでください")</option>
                         @for(var 番号=0;番号<履歴.Length;番号++){
                             var 項目=履歴[番号];
-                            <option value="@番号">@項目.表示</option>
+                            <option value="@番号" disabled="@(項目.表示 is null)">@(項目.表示??表示文言.取得("接続履歴を読めません。"))</option>
                         }
                     </select></label>
                 }
@@ -255,7 +255,7 @@
     private 照会結果 照会;
     private bool 進捗照会に失敗したか=>this.照会!=照会結果.通常;
     private bool 閉じられるか=>!this.処理中か&&(!this.実行中か||this.照会==照会結果.記録なし);
-    private (string 接続文字列,string 表示)[]? 履歴;
+    private (string 接続文字列,string? 表示)[]? 履歴;
     private Task 履歴モジュール準備=Task.CompletedTask;
     private string? 履歴診断;
     private readonly コピー通知 コピー=new();
@@ -272,10 +272,11 @@
         :表示文言.取得("DB「{0}」を版 {1} として公開しました。",報告.Database,報告.Version);
     private bool 接続できるか=>!string.IsNullOrWhiteSpace(this.サーバー名)&&(this.Windows認証か||!string.IsNullOrWhiteSpace(this.ユーザー名));
     private bool 証明書名を使うか=>this.暗号化=="Strict"||this.暗号化=="Mandatory"&&!this.証明書を信頼するか;
+    private string? 確認用接続文字列;
     private string? 接続文字列の表示{
         get{
             if(!this.接続できるか){return null;}
-            try{return this.接続文字列を作る();}catch(ArgumentException){return null;}
+            try{return this.確認用接続文字列??=this.接続文字列を作る();}catch(ArgumentException){return null;}
         }
     }
 
@@ -291,7 +292,7 @@
     }
 
     private void 接続結果をクリア(){
-        this.接続済み=null;this.元DB="";this.取り込み先="";
+        this.確認用接続文字列=null;this.接続済み=null;this.元DB="";this.取り込み先="";
         this.コピー.消去();this.下見をクリア();
     }
     // 取り込み開始後は、無効化前に送られた変更で進捗やキャンセルの対象を失わない。
@@ -310,11 +311,11 @@
         this.接続項目変更();
     }
 
-    private static string 履歴の表示(string 項目){
+    private static string? 履歴の表示(string 項目){
         try{var builder=new SqlConnectionStringBuilder(項目);return builder.DataSource+" · "+(builder.IntegratedSecurity?表示文言.取得("Windows 認証"):builder.UserID);}
-        catch(Exception エラー)when(エラー is ArgumentException or FormatException){return 表示文言.取得("接続履歴を読めません。");}
+        catch(Exception エラー)when(エラー is ArgumentException or FormatException or OverflowException){return null;}
     }
-    private string? 選択した接続文字列=>this.履歴 is{} 一覧&&int.TryParse(this.履歴選択,out var 番号)&&(uint)番号<(uint)一覧.Length?一覧[番号].接続文字列:null;
+    private string? 選択した接続文字列=>this.履歴 is{} 一覧&&int.TryParse(this.履歴選択,out var 番号)&&(uint)番号<(uint)一覧.Length&&一覧[番号].表示 is not null?一覧[番号].接続文字列:null;
     private void 履歴を反映(string[] 一覧){
         // 保存で先頭に追加されるため、待機中に選ばれた接続は内容から選び直す。
         var 選択=this.選択した接続文字列;
@@ -323,18 +324,23 @@
         this.履歴=Array.ConvertAll(一覧,static 項目=>(項目,履歴の表示(項目)));
     }
     private void 履歴を使う(){
-        if(this.選択した接続文字列 is not{} 接続文字列){return;}
-        try{
-            var builder=new SqlConnectionStringBuilder(接続文字列);
-            this.サーバー名=builder.DataSource;this.認証方式=builder.IntegratedSecurity?"Windows":"SqlServer";this.ユーザー名=builder.UserID;
-            this.暗号化=builder.Encrypt switch{
-                var 設定 when 設定.Equals(SqlConnectionEncryptOption.Strict)=>"Strict",
-                var 設定 when 設定.Equals(SqlConnectionEncryptOption.Optional)=>"Optional",
-                _=>"Mandatory"
-            };
-            this.証明書を信頼するか=builder.TrustServerCertificate;this.証明書名=builder.HostNameInCertificate;
-            this.認証情報をクリア();this.接続結果をクリア();
-        }catch(Exception エラー)when(エラー is ArgumentException or FormatException){this.履歴診断="接続履歴を読めません。";}
+        if(this.履歴選択.Length==0){return;}
+        this.認証情報をクリア();
+        this.接続結果をクリア();
+        if(this.選択した接続文字列 is not{} 接続文字列){
+            this.履歴選択=this.サーバー名=this.ユーザー名="";
+            this.履歴診断="接続履歴を読めません。";
+            return;
+        }
+        this.履歴診断=null;
+        var builder=new SqlConnectionStringBuilder(接続文字列);
+        this.サーバー名=builder.DataSource;this.認証方式=builder.IntegratedSecurity?"Windows":"SqlServer";this.ユーザー名=builder.UserID;
+        this.暗号化=builder.Encrypt switch{
+            var 設定 when 設定.Equals(SqlConnectionEncryptOption.Strict)=>"Strict",
+            var 設定 when 設定.Equals(SqlConnectionEncryptOption.Optional)=>"Optional",
+            _=>"Mandatory"
+        };
+        this.証明書を信頼するか=builder.TrustServerCertificate;this.証明書名=builder.HostNameInCertificate;
     }
 
     protected override async Task OnAfterRenderAsync(bool 初回){
