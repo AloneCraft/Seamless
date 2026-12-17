@@ -7,14 +7,14 @@ public sealed partial class ManagementService{
     private const long RegisteredFunctionCursor=1L<<62;
     public CatalogPage<FunctionSummary> Functions(UserAccount user,CatalogRequest request){
         lock(this.store.Gate){
+            user=this.CurrentActor(user);
             var database=this.CatalogVersion(user,request.DatabaseId)??throw new ManagementException("InvalidRequest","利用者DBを指定してください。");
             var token=this.CatalogToken(request.VersionToken);
             if(request.Cursor<0){throw new ManagementException("InvalidRequest","ページ指定が不正です。");}
             if(request.Cursor<RegisteredFunctionCursor){
-                var members=this.CatalogRead(user,request,(_,items)=>items.Select(item=>item.Details.Object).Where(item=>item.Kind is "ScalarFunction" or "TableFunction")
+                var page=this.CatalogRead(user,request,(_,items)=>Slice(items.Select(item=>item.Details.Object).Where(item=>item.Kind is "ScalarFunction" or "TableFunction")
                     .Where(item=>(request.Schema is null||item.Schema==request.Schema)&&(string.IsNullOrEmpty(request.NameFilter)||item.Name.Contains(request.NameFilter,StringComparison.OrdinalIgnoreCase)))
-                    .Select(item=>new FunctionSummary(new(FunctionOrigin.DatabaseMember,request.DatabaseId,database.Definition.Id,item.Id),item.Name,item.Schema,database.Version,database.ArtifactHash,false)).ToArray(),includeRuntimeTables:false);
-                var page=Slice(members,request.Cursor,token);
+                    .Select(item=>new FunctionSummary(new(FunctionOrigin.DatabaseMember,request.DatabaseId,database.Definition.Id,item.Id),item.Name,item.Schema,database.Version,database.ArtifactHash,false)),request.Cursor,token),includeRuntimeTables:false);
                 if(page.HasMore){return page;}
                 if(request.Schema is{Length:>0}){return page;}
                 var registered=this.RegisteredFunctions(user,request,database,0,token);

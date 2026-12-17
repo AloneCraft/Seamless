@@ -76,9 +76,16 @@ public sealed class NativeCatalog{
         using var store=ManagementStore.Initialize(Root(),"admin","TestPassword-123");using var service=new Seamless.Management.Server.ManagementService(store);var user=service.Authenticate(service.Login(new("admin","TestPassword-123")).Token);
         var definition=NativeWorkflow.Database();var source=definition.Source.Files[0].Text+"\nnamespace Model.Views{"+string.Concat(Enumerable.Range(0,205).Select(index=>"public readonly record struct V"+index.ToString("D3")+"(int Id);"))+"}"
             +"\nnamespace Model{public static class DbQueries{extension(Db.IReader q){"+string.Concat(Enumerable.Range(0,205).Select(index=>"public global::Seamless.Collections.ISet<Views.V"+index.ToString("D3")+"> V"+index.ToString("D3")+"=>throw new System.InvalidOperationException();"))+"}}}";
+        source+="\nnamespace Model{public static class ReportFunctions{extension(Db.IReader q){"+string.Concat(Enumerable.Range(0,101).Select(i=>"public int Report"+i.ToString("D3")+"(int value)=>value;"))+"}}}";
         NativeWorkflow.Publish(service,user,definition with{Source=definition.Source with{Files=[new("schema.cs",source)]}});
         var db=service.Databases(user).Items.Single(item=>!item.IsSystem);var request=new CatalogRequest(db.Id,Kind:"View");var first=service.Objects(user,request);Assert.Equal(100,first.Items.Length);Assert.True(first.HasMore);
         var second=service.Objects(user,request with{VersionToken=first.VersionToken,Cursor=first.NextCursor});var third=service.Objects(user,request with{VersionToken=first.VersionToken,Cursor=second.NextCursor});Assert.Equal(100,second.Items.Length);Assert.Equal(5,third.Items.Length);Assert.False(third.HasMore);Assert.Equal(205,first.Items.Concat(second.Items).Concat(third.Items).Select(item=>item.Id).Distinct().Count());
+        var functions=new CatalogRequest(db.Id,first.VersionToken,NameFilter:"Report");
+        var head=service.Functions(user,functions);
+        Assert.True(head.HasMore);Assert.Equal(100,head.Items.Length);
+        var tail=service.Functions(user,functions with{Cursor=head.NextCursor});
+        Assert.False(tail.HasMore);Assert.Single(tail.Items);
+        Assert.Equal(101,head.Items.Concat(tail.Items).Select(item=>item.Target.ObjectId).Distinct().Count());
         service.SaveDraft(user,new(definition with{Source=definition.Source with{Revision="2"}},1,1));var published=service.ObjectSource(user,new(db.Id,ObjectId:"Rows"));Assert.Equal(source,published.Definition!.Definition.Source.Files[0].Text);
         Assert.Equal(first.VersionToken,service.Objects(user,request with{VersionToken=first.VersionToken}).VersionToken);
         NativeWorkflow.Publish(service,user,definition with{Source=definition.Source with{Revision="2"}},2,1);Assert.Equal("CatalogChanged",Assert.Throws<ManagementException>(()=>service.Objects(user,request with{VersionToken=first.VersionToken})).Code);

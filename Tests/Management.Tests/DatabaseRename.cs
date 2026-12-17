@@ -48,13 +48,16 @@ public sealed class DatabaseRename{
         service.RenameDatabase(admin,Request());
         Assert.Equal("After",Assert.Single(service.Databases(reader).Items).Name);
         Assert.Empty(service.Queries(reader,new("db:db")).Items);
+        Assert.Empty(service.Functions(reader,new("db:db")).Items);
         var current=service.Authenticate(service.Login(new("reader","ReaderPassword-123")).Token);
         service.ChangeUser(admin,new("reader",null,[]));
         Assert.Empty(service.Databases(current).Items);
         Assert.Equal("Permission",Assert.Throws<ManagementException>(()=>service.Queries(current,new("db:db"))).Code);
+        Assert.Equal("Permission",Assert.Throws<ManagementException>(()=>service.Functions(current,new("db:db"))).Code);
         service.ChangeUser(admin,new("reader",null,[],true));
         Assert.Equal("Authentication",Assert.Throws<ManagementException>(()=>service.Databases(current)).Code);
         Assert.Equal("Authentication",Assert.Throws<ManagementException>(()=>service.Queries(current,new("db:db"))).Code);
+        Assert.Equal("Authentication",Assert.Throws<ManagementException>(()=>service.Functions(current,new("db:db"))).Code);
     }
     [Fact]public void SavingMultiFileQueryPreservesUnexpectedExternalTextUntilResolved(){
         var root=Root();
