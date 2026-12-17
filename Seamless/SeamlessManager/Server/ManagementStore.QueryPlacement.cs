@@ -102,7 +102,7 @@ public sealed partial class ManagementStore{
     }
 
 
-    internal async Task<PhysicalHostReading> ObservePhysicalHostAsync(Func<List<string>,(PhysicalStoreLocation Location,string LogicalPath)[]> getLocations,
+    internal async Task<PhysicalHostReading> ObservePhysicalHostAsync(Func<List<string>,Func<(PhysicalStoreLocation Location,string LogicalPath)[]>> prepareLocations,
         Action authorize,CancellationToken token,string? storageDirectory=null){
         if(!await this.PhysicalHostRead.WaitAsync(0,token).ConfigureAwait(false)){
             throw new ManagementException("Busy","物理構成を観測中です。現在の観測が終わってから読み直してください。");
@@ -138,10 +138,12 @@ public sealed partial class ManagementStore{
                 }catch(IOException){}catch(UnauthorizedAccessException){}
             }
             var storageTopology=PhysicalStorageTopology.Read(volumes,diagnostics,token);
+            token.ThrowIfCancellationRequested();
+            var getLocations=prepareLocations(diagnostics);
             lock(this.Gate){
                 token.ThrowIfCancellationRequested();
                 authorize();
-                var locations=getLocations(diagnostics);
+                var locations=getLocations();
                 foreach(var (location,logical) in locations){
                     CapturePath(location.Path,true);
                     if(Path.IsPathFullyQualified(logical)){CapturePath(logical,true,location.Path);}

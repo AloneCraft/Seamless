@@ -31,6 +31,24 @@ public sealed class PhysicalPlacementPersistence{
     }
 
     [Fact]
+    public async Task PhysicalTableAnalysisLeavesTheCatalogAvailableUntilPlacementIsCommitted(){
+        var root=Path.Combine(Environment.GetEnvironmentVariable("SEAMLESS_MANAGEMENT_TEST_ROOT")!,"physical-catalog-"+Guid.NewGuid().ToString("N"));
+        using var store=ManagementStore.Initialize(root,"admin","TestPassword-123");
+        using var service=new Seamless.Management.Server.ManagementService(store,null,startAuditWorker:false);
+        var admin=service.Authenticate(service.Login(new("admin","TestPassword-123")).Token);
+        var reading=await store.ObservePhysicalHostAsync(_=>{
+            Assert.False(Monitor.IsEntered(store.Gate));
+            var catalog=service.Databases(admin);
+            Assert.Contains(catalog.Items,item=>item.IsSystem);
+            return ()=>{
+                Assert.True(Monitor.IsEntered(store.Gate));
+                return [];
+            };
+        },()=>service.AuthorizeQueryTrace(admin),CancellationToken.None);
+        Assert.NotNull(reading.PlacementFingerprint);
+    }
+
+    [Fact]
     public Task RemoteManagerUsesHostAuthorizationAndCommitsItsObservation()=>ManagementTransport.WithServerCertificate(async certificate=>{
         var parent=Environment.GetEnvironmentVariable("SEAMLESS_MANAGEMENT_TEST_ROOT")??Path.GetTempPath();
         var root=Path.Combine(Path.GetFullPath(parent),"remote-physical-"+Guid.NewGuid().ToString("N"));

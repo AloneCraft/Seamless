@@ -77,17 +77,30 @@ public partial class 管理ワークスペース{
     }
     private Task DBツリー開閉時Async(string ID,bool 展開か)=>this.比較編集後の処理Async(this.現在文書,async()=>{
         this.表示状態復元待ちDB.Remove(ID);
-        if(展開か&&!await this.DB選択を照合Async(ID)){return;}
+        if(展開か){
+            var 開始=Environment.TickCount64;
+            var 開けるか=await this.DB選択を照合Async(ID);
+            DB読込時間("公開一覧の照合",開始);
+            if(!開けるか){return;}
+        }
         await this.DBツリーを開閉Async(ID,展開か);
     },展開か?"DB ツリーの定義を読み込み中":"DB ツリーを閉じています",時計対象:this.DB一覧.FirstOrDefault(DB=>DB.Id==ID)?.Name);
     private async Task DBツリーを開閉Async(string ID,bool 展開か){
         var 状態=this.DBツリー状態(ID);状態.展開中か=展開か;
         if(!展開か){return;}
         try{
+            var 開始=Environment.TickCount64;
             await this.DB文書を読み込むAsync(this.DB一覧.Single(DB=>DB.Id==ID));
+            DB読込時間("文書取得全体",開始);
+            開始=Environment.TickCount64;
             this.DBツリーのスキーマを初期表示(ID,状態);
+            DB読込時間("スキーマ初期表示",開始);
         }
         catch{状態.展開中か=false;throw;}
+    }
+    [System.Diagnostics.Conditional("DEBUG")]
+    private static void DB読込時間(string 工程,long 開始){
+        System.Diagnostics.Debug.WriteLine($"[DBツリー] {工程} {Environment.TickCount64-開始} ms");
     }
     private void DBツリーのスキーマを初期表示(string ID,ツリー展開状態 状態){
         if(状態.スキーマ初期表示済みか){return;}

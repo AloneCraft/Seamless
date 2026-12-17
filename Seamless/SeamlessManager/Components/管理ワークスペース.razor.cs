@@ -506,11 +506,13 @@ public partial class 管理ワークスペース{
             void 編集権限を確認(){
                 if(取得者!=this.利用者?.Name||!this.権限があるか(DB.Name,ManagementPermission.Edit)){throw new ManagementException("Permission",表示文言.取得("権限がありません。"));}
             }
+            var 取得開始=Environment.TickCount64;
             var 公開取得=DB.Version>0?this.管理操作.GetDefinitionAsync(DB.DefinitionId,取消):null;
             var 下書き取得=this.管理操作.FindDraftAsync(DB.DefinitionId,取消);
             if(公開取得 is not null){await Task.WhenAll(公開取得,下書き取得);}
             var 公開=公開取得 is null?null:await 公開取得;
             var 下書き=await 下書き取得;
+            DB読込時間("公開定義と下書き",取得開始);
             取消.ThrowIfCancellationRequested();
             編集権限を確認();
             if(公開 is null&&下書き is null){throw new ManagementException("NotFound","未公開DBの下書きがありません。");}
@@ -534,7 +536,11 @@ public partial class 管理ワークスペース{
         }
         else if(this.開いた管理ソース.Contains(ID)){await this.管理ソースの下書きを読むAsync(this.文書一覧[ID]);}
         取消.ThrowIfCancellationRequested();
-        if(DB.HostCompatibilityError is null&&DB.Version>0&&!this.登録関数一覧.ContainsKey(ID)){await this.登録関数を読むAsync(DB,取消);}
+        if(DB.HostCompatibilityError is null&&DB.Version>0&&!this.登録関数一覧.ContainsKey(ID)){
+            var 取得開始=Environment.TickCount64;
+            await this.登録関数を読むAsync(DB,取消);
+            DB読込時間("登録関数一覧",取得開始);
+        }
     }
     private bool DB変更一覧表示か;
     private IEnumerable<文書状態> DB変更一覧=>this.DB一覧.Select(DB=>this.文書一覧.GetValueOrDefault(DB.Id))

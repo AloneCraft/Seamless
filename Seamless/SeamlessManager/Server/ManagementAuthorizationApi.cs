@@ -95,7 +95,7 @@ internal sealed class ManagementAuthorizationApi(StoredAuthorization policy,Oidc
             void Authorize()=>operation.Demand(policy.Policy.ServerId,SecurityPermission.ManageServer);
             Authorize();
             if(request.Operation=="readPhysicalHost"){
-                return await physicalStore.ObservePhysicalHostAsync(_=>[],Authorize,operation.CancellationToken,this.PhysicalStorageDirectory).ConfigureAwait(false);
+                return await physicalStore.ObservePhysicalHostAsync(_=>()=>[],Authorize,operation.CancellationToken,this.PhysicalStorageDirectory).ConfigureAwait(false);
             }
             lock(physicalStore.Gate){
                 operation.CancellationToken.ThrowIfCancellationRequested();
