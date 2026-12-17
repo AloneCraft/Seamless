@@ -1,5 +1,8 @@
-using Seamless.Management.Components;
+using System.Text.Json;
+using Microsoft.AspNetCore.Components;
 using Microsoft.SqlServer.TransactSql.ScriptDom;
+using Seamless.Management;
+using Seamless.Management.Components;
 
 namespace Management.Tests;
 
@@ -48,7 +51,7 @@ public sealed class SqlEditorCompletion{
     public void FindsOnlyTheObjectNameAtTheCaret(string input,string schema,string prefix,string replaced){
         var index=input.IndexOf('|',StringComparison.Ordinal);
         var text=input.Remove(index,1);
-        var result=SQLクエリ.補完範囲(text,index);
+        var result=SQLクエリ.補完範囲(text,index,new TSql170Parser(true),out _);
         Assert.NotNull(result);
         var (name,filter,start,end)=result.Value;
         Assert.Equal(schema,name);
@@ -60,5 +63,25 @@ public sealed class SqlEditorCompletion{
     [InlineData("select 'from HumanResources.'")]
     [InlineData("select alias.Column")]
     [InlineData("select * -- from HumanResources.")]
-    public void LeavesExpressionsAndCommentsAlone(string sql)=>Assert.Null(SQLクエリ.補完範囲(sql,sql.Length));
+    public void LeavesExpressionsAndCommentsAlone(string sql)=>Assert.Null(SQLクエリ.補完範囲(sql,sql.Length,new TSql170Parser(true),out _));
+
+    [Theory]
+    [InlineData("SEL|","SEL","SELECT")]
+    [InlineData("select * from [dbo].[It|","[It","[Items]")]
+    [InlineData("select N'from [dbo].|'","",null)]
+    public async Task CompletionEntryPointPreservesTheReplacementRangeAndText(string input,string replaced,string? expected){
+        await using var editor=new SQLクエリ();
+        ParameterView.FromDictionary(new Dictionary<string,object?>{
+            {"DBID","sample"},{"公開版",1L},{"公開構造を取得",(Func<(string[],CatalogObject[])>)(()=>(["dbo"],[new("dbo.Items","Items","dbo","Table","")]))}
+        }).SetParameterProperties(editor);
+        var caret=input.IndexOf('|',StringComparison.Ordinal);
+        var sql=input.Remove(caret,1);
+        var result=await editor.SQL補完候補Async(sql,caret);
+        if(expected is null){Assert.Null(result);return;}
+        var json=JsonSerializer.SerializeToElement(result);
+        var start=json.GetProperty("start").GetInt32();
+        var end=json.GetProperty("end").GetInt32();
+        Assert.Equal(replaced,sql[start..end]);
+        Assert.Contains(json.GetProperty("items").EnumerateArray(),item=>item.GetProperty("text").GetString()==expected);
+    }
 }

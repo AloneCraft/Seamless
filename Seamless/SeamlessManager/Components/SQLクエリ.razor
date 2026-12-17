@@ -92,8 +92,9 @@
     }
     [JSInvokable]public async Task<object?> SQL補完候補Async(string 入力,int 位置){
         if(this.終了.IsCancellationRequested||this.実行中||this.公開版<=0||入力.Length>65536||位置<0||位置>入力.Length){return null;}
-        var 範囲=補完範囲(入力,位置);
-        if(範囲 is not{} 要求){return await 式の補完Async(入力,位置);}
+        var 解析器=new TSql170Parser(true);
+        var 範囲=補完範囲(入力,位置,解析器,out var 語句);
+        if(範囲 is not{} 要求){return await 式の補完Async(入力,位置,解析器,語句);}
         if(this.公開構造を取得 is{} 取得&&!要求.スキーマ.Equals("sys",StringComparison.OrdinalIgnoreCase)&&
             !要求.スキーマ.Equals("INFORMATION_SCHEMA",StringComparison.OrdinalIgnoreCase)){
             var (スキーマ一覧,項目一覧)=取得();
@@ -131,9 +132,7 @@
     }
     private static bool テーブルか(CatalogObject 項目)=>項目.Kind is "Table" or "Set" or "View" or "SystemView" or "SystemTable";
     private static string 識別子(string 名前)=>"["+名前.Replace("]","]]",StringComparison.Ordinal)+"]";
-    private async Task<object?> 式の補完Async(string 入力,int 位置){
-        var 解析器=new TSql170Parser(true);
-        var 語句=補完用字句(解析器,入力,位置);
+    private async Task<object?> 式の補完Async(string 入力,int 位置,TSql170Parser 解析器,TSqlParserToken[] 語句){
         var 前=Array.FindLastIndex(語句,語=>語.Offset<位置);
         if(前>=0&&語句[前].Offset+語句[前].Text.Length>=位置&&
             語句[前].TokenType is TSqlTokenType.SingleLineComment or TSqlTokenType.MultilineComment or
@@ -207,8 +206,8 @@
             name=名前,text="["+名前.Replace("]","]]",StringComparison.Ordinal)+"]"
         }).ToArray()
     };
-    internal static (string スキーマ,string 接頭辞,int 開始,int 終了)? 補完範囲(string 入力,int 位置){
-        var トークン=補完用字句(new TSql170Parser(true),入力,位置);
+    internal static (string スキーマ,string 接頭辞,int 開始,int 終了)? 補完範囲(string 入力,int 位置,TSqlParser 解析器,out TSqlParserToken[] トークン){
+        トークン=補完用字句(解析器,入力,位置);
         TSqlParserToken? 名前=null;
         var 前=Array.FindLastIndex(トークン,項目=>項目.Offset<位置);
         if(前>=0&&名前か(トークン[前])&&トークン[前].Offset+トークン[前].Text.Length>=位置){名前=トークン[前--];}
