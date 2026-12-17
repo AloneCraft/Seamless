@@ -205,7 +205,7 @@ public abstract class PersistedBlittableDictionaryScalable<TProvider, TKey, TVal
     where TProvider : IDictTestStrategy<TKey,TValue>
     where TKey : unmanaged, IEquatable<TKey>
     where TValue : unmanaged, IEquatable<TValue> {
-    private static readonly ConcurrentDictionary<string,Lazy<global::Seamless.Collections.Persisted.Dictionary<TKey,TValue>>> SharedTryGetValueDictionaries = new(StringComparer.Ordinal);
+    private static readonly ConcurrentDictionary<string,Lazy<global::Seamless.Collections.Persisted.HashDictionary<TKey,TValue>>> SharedTryGetValueDictionaries = new(StringComparer.Ordinal);
 
     [Benchmark, BenchTheory]
 #if BENCH_AS_TEST
@@ -263,7 +263,7 @@ public abstract class PersistedBlittableDictionaryScalable<TProvider, TKey, TVal
         return found;
     }
 
-    private static void AddRange(global::Seamless.Collections.Persisted.Dictionary<TKey,TValue> dictionary,int count) {
+    private static void AddRange(global::Seamless.Collections.Persisted.HashDictionary<TKey,TValue> dictionary,int count) {
         foreach(var pair in GetSharedPairs<PersistedBlittableDictionaryScalable<TProvider,TKey,TValue>,TKey,TValue>(
             count,
             static index => TProvider.K(index),
@@ -272,18 +272,18 @@ public abstract class PersistedBlittableDictionaryScalable<TProvider, TKey, TVal
         }
     }
 
-    private static global::Seamless.Collections.Persisted.Dictionary<TKey,TValue> GetSharedTryGetValueDictionary(int count,long initial,long data) {
+    private static global::Seamless.Collections.Persisted.HashDictionary<TKey,TValue> GetSharedTryGetValueDictionary(int count,long initial,long data) {
         var key = count.ToString(System.Globalization.CultureInfo.InvariantCulture)
             +"|"+initial.ToString(System.Globalization.CultureInfo.InvariantCulture)
             +"|"+data.ToString(System.Globalization.CultureInfo.InvariantCulture);
         return SharedTryGetValueDictionaries.GetOrAdd(
             key,
-            _ => new Lazy<global::Seamless.Collections.Persisted.Dictionary<TKey,TValue>>(
+            _ => new Lazy<global::Seamless.Collections.Persisted.HashDictionary<TKey,TValue>>(
                 () => CreateTryGetValueDictionary(count,initial,data),
                 LazyThreadSafetyMode.ExecutionAndPublication)).Value;
     }
 
-    private static global::Seamless.Collections.Persisted.Dictionary<TKey,TValue> CreateTryGetValueDictionary(int count,long initial,long data) {
+    private static global::Seamless.Collections.Persisted.HashDictionary<TKey,TValue> CreateTryGetValueDictionary(int count,long initial,long data) {
         var path = ScalablePath.Create<TProvider,KeyValuePair<TKey,TValue>>(nameof(TryGetValue));
         var dictionary = global::Seamless.Collections.Persisted.Store.CreateDictionary<TKey,TValue>(path,InitialCapacity: initial,InitialDataCapacity: data);
         AddRange(dictionary,count);
@@ -298,7 +298,7 @@ public abstract class PersistedSerializedDictionaryScalable<TProvider, TKey, TVa
     where TProvider : IDictTestStrategy<TKey,TValue>
     where TKey : notnull, IEquatable<TKey>
     where TValue : IEquatable<TValue> {
-    private static readonly ConcurrentDictionary<string,Lazy<global::Seamless.Collections.Persisted.Dictionary<TKey,TValue>>> SharedTryGetValueDictionaries = new(StringComparer.Ordinal);
+    private static readonly ConcurrentDictionary<string,Lazy<global::Seamless.Collections.Persisted.HashDictionary<TKey,TValue>>> SharedTryGetValueDictionaries = new(StringComparer.Ordinal);
 
     [Benchmark, BenchTheory]
 #if BENCH_AS_TEST
@@ -356,7 +356,7 @@ public abstract class PersistedSerializedDictionaryScalable<TProvider, TKey, TVa
         return found;
     }
 
-    private static void AddRange(global::Seamless.Collections.Persisted.Dictionary<TKey,TValue> dictionary,int count) {
+    private static void AddRange(global::Seamless.Collections.Persisted.HashDictionary<TKey,TValue> dictionary,int count) {
         foreach(var pair in GetSharedPairs<PersistedSerializedDictionaryScalable<TProvider,TKey,TValue>,TKey,TValue>(
             count,
             static index => TProvider.K(index),
@@ -365,18 +365,18 @@ public abstract class PersistedSerializedDictionaryScalable<TProvider, TKey, TVa
         }
     }
 
-    private static global::Seamless.Collections.Persisted.Dictionary<TKey,TValue> GetSharedTryGetValueDictionary(int count,long initial,long data) {
+    private static global::Seamless.Collections.Persisted.HashDictionary<TKey,TValue> GetSharedTryGetValueDictionary(int count,long initial,long data) {
         var key = count.ToString(System.Globalization.CultureInfo.InvariantCulture)
             +"|"+initial.ToString(System.Globalization.CultureInfo.InvariantCulture)
             +"|"+data.ToString(System.Globalization.CultureInfo.InvariantCulture);
         return SharedTryGetValueDictionaries.GetOrAdd(
             key,
-            _ => new Lazy<global::Seamless.Collections.Persisted.Dictionary<TKey,TValue>>(
+            _ => new Lazy<global::Seamless.Collections.Persisted.HashDictionary<TKey,TValue>>(
                 () => CreateTryGetValueDictionary(count,initial,data),
                 LazyThreadSafetyMode.ExecutionAndPublication)).Value;
     }
 
-    private static global::Seamless.Collections.Persisted.Dictionary<TKey,TValue> CreateTryGetValueDictionary(int count,long initial,long data) {
+    private static global::Seamless.Collections.Persisted.HashDictionary<TKey,TValue> CreateTryGetValueDictionary(int count,long initial,long data) {
         var path = ScalablePath.Create<TProvider,KeyValuePair<TKey,TValue>>(nameof(TryGetValue));
         var dictionary = global::Seamless.Collections.Persisted.Store.CreateDictionary<TKey,TValue>(path,InitialCapacity: initial,InitialDataCapacity: data);
         AddRange(dictionary,count);

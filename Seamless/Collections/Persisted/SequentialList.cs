@@ -10,10 +10,10 @@ using System.Runtime.InteropServices;
 using Seamless.Collections;
 namespace Seamless.Collections.Persisted;
 
-public class AppendOnlyList<T>(string path,long initialDataCapacity=4096,StorageTuning? tuning=null)
-    :AppendOnlyList<T,global::Seamless.Collections.Serializers.MemoryPack<T>>(path,initialDataCapacity,tuning);
+public class SequentialList<T>(string path,long initialDataCapacity=4096,StorageTuning? tuning=null)
+    :SequentialList<T,global::Seamless.Collections.Serializers.MemoryPack<T>>(path,initialDataCapacity,tuning);
 
-public class AppendOnlyList<T, TSerializer>:IEnumerable<T>, IDisposable
+public class SequentialList<T, TSerializer>:IEnumerable<T>, IDisposable
     where TSerializer : global::Seamless.Collections.Serializers.IStrategy<T> {
     private readonly Stream stream;
     private readonly StorageTuning tuning;
@@ -24,7 +24,7 @@ public class AppendOnlyList<T, TSerializer>:IEnumerable<T>, IDisposable
     public long Count { get; private set; }
     public StorageTuning Tuning => this.tuning;
 
-    public AppendOnlyList(string path,long initialDataCapacity = 4096,StorageTuning? tuning = null) {
+    public SequentialList(string path,long initialDataCapacity = 4096,StorageTuning? tuning = null) {
         ArgumentException.ThrowIfNullOrWhiteSpace(path);
         if(initialDataCapacity<1) {
             throw new ArgumentOutOfRangeException(nameof(initialDataCapacity));

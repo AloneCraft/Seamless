@@ -24,7 +24,7 @@ public class MemoryStore{
         {
             //List と Dictionary も同じ
             using var store=CommonStore.CreateMemory();
-            using var list=PersistedExtensions.CreatePersistedList<int>(store,"items");
+            using var list=PersistedExtensions.CreatePersistedRandomAccessList<int>(store,"items");
             using var dictionary=PersistedExtensions.CreatePersistedDictionary<int,string>(store,"names");
             for(var i=0;i<20_000;i++){
                 list.Add(i*2);

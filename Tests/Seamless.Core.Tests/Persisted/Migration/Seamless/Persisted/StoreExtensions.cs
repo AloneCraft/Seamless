@@ -114,12 +114,12 @@ public class StoreExtensions{
             }
         }finally{Directory.Delete(root,true);}
     }
-    [Fact,Trait("Category","Unit")]public void CreatePersistedList(){
+    [Fact,Trait("Category","Unit")]public void CreatePersistedRandomAccessList(){
         var root=NewRoot();
         try{
             foreach(var tuning in StorageModes){
                 using var temporary=CommonStore.CreateTemporary(temporaryDirectory:root);
-                var list=PersistedExtensions.CreatePersistedList<long>(temporary,"values",tuning:tuning);
+                var list=PersistedExtensions.CreatePersistedRandomAccessList<long>(temporary,"values",tuning:tuning);
                 Assert.Equal(tuning,list.Tuning);
                 list.Add(42);
                 var token=temporary.Save();
@@ -130,7 +130,7 @@ public class StoreExtensions{
             //固定長の要素でも、保存した時点へ開き直せる
             var directory=Path.Combine(root,"list");
             using(var store=CommonStore.Open(directory)){
-                var list=PersistedExtensions.CreatePersistedList<long>(store,"values");
+                var list=PersistedExtensions.CreatePersistedRandomAccessList<long>(store,"values");
                 for(long i=0;i<10;i++){
                     list.Add(i*10);
                 }
@@ -138,7 +138,7 @@ public class StoreExtensions{
                 list.Add(-1);
             }
             using(var store=CommonStore.Open(directory)){
-                var list=PersistedExtensions.CreatePersistedList<long>(store,"values");
+                var list=PersistedExtensions.CreatePersistedRandomAccessList<long>(store,"values");
                 Assert.Equal(10,list.Count);
                 Assert.Equal(90,list[9]);
             }

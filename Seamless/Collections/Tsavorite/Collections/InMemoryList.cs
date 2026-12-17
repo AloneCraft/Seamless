@@ -30,7 +30,7 @@ namespace Seamless.Collections.Tsavorite;
 /// これはSystem.Collections.Generic.List<T>に使えるならそれに置き換えてこれは削除して
 /// </summary>
 /// <typeparam name="T"></typeparam>
-public sealed class InMemoryList<T>:PersistedList<T> {
+public sealed class InMemoryList<T>:RandomAccessList<T> {
     private readonly List<T> items;
     private StorageTuning tuning = StorageTuning.Default;
 

@@ -56,7 +56,7 @@ public sealed class Set<T>:Seamless.Collections.ISet<T>, IDisposable {
     public bool IsSupersetOf(IEnumerable<T> other) => this.set.IsSupersetOf(other);
     public bool Overlaps(IEnumerable<T> other) => this.set.Overlaps(other);
     public bool SetEquals(IEnumerable<T> other) => this.set.SetEquals(other);
-    public PersistedList<T>.Enumerator GetEnumerator() => this.list.GetEnumerator();
+    public RandomAccessList<T>.Enumerator GetEnumerator() => this.list.GetEnumerator();
     IEnumerator<T> IEnumerable<T>.GetEnumerator() => this.GetEnumerator();
     IEnumerator IEnumerable.GetEnumerator() => this.GetEnumerator();
     public void Dispose() => this.list.Dispose();

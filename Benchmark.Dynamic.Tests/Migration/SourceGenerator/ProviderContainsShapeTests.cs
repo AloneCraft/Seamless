@@ -218,7 +218,7 @@ public sealed class ProviderContainsShapeTests {
                 generated.Contains("IEnumerator<int>",StringComparison.Ordinal)
                 &&generated.Contains(".GetEnumerator()",StringComparison.Ordinal)
                 &&generated.Contains(".MoveNext()",StringComparison.Ordinal)
-                &&!generated.Contains("global::Seamless.Collections.PersistedList<int>.Enumerator",StringComparison.Ordinal)
+                &&!generated.Contains("global::Seamless.Collections.RandomAccessList<int>.Enumerator",StringComparison.Ordinal)
                 &&!generated.Contains("UnsupportedLinqExpansion",StringComparison.Ordinal),
                 $"Work.{typeName}<T> must compile through IEnumerable enumeration instead of a legacy provider or direct span root.",generated,null);
         }

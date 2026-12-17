@@ -67,7 +67,7 @@ internal sealed class GroupRun<TKey>:IDisposable{
     private IEnumerable<IGrouping<TKey,string>> Sets(IEnumerable<int> source,Func<int,TKey> key,Func<int,string> element,Storage store){
         var start=Stopwatch.GetTimestamp();
         using var index=store.CreatePersistedDictionary<ValueTuple<TKey>,long>("group-index");
-        var keys=store.CreatePersistedList<TKey>("first-keys");
+        var keys=store.CreatePersistedRandomAccessList<TKey>("first-keys");
         var open=new System.Collections.Generic.Dictionary<long,Set<(long,string)>>();
         var fifo=new Queue<long>();
         long ordinal=0;
@@ -121,7 +121,7 @@ internal sealed class GroupRun<TKey>:IDisposable{
         var rows=store.CreatePersistedSortedList<(TKey Key,long Ordinal,string Value)>("rows",
             Comparer<(TKey Key,long Ordinal,string Value)>.Create((a,b)=>order.Compare(a.Key,b.Key)),"group-key");
         using var seen=hash?store.CreatePersistedSet<ValueTuple<TKey>>("seen"):null;
-        var firstKeys=hash?store.CreatePersistedList<TKey>("first-keys"):null;
+        var firstKeys=hash?store.CreatePersistedRandomAccessList<TKey>("first-keys"):null;
         using var keys=sortKeys?store.CreatePersistedSortedSet<TKey>("all-keys",order,"group-key"):null;
         long ordinal=0;
         foreach(var item in source){
@@ -143,7 +143,7 @@ internal sealed class GroupRun<TKey>:IDisposable{
         keys?.CompleteAdding();
         SortMs=Stopwatch.GetElapsedTime(start).TotalMilliseconds;
         start=Stopwatch.GetTimestamp();
-        var copied=packed?store.CreatePersistedList<string>("packed"):null;
+        var copied=packed?store.CreatePersistedRandomAccessList<string>("packed"):null;
         using var byKey=hash?store.CreatePersistedDictionary<ValueTuple<TKey>,(long Start,long Count)>("ranges-by-key"):null;
         using var byFirst=hash?null:store.CreatePersistedSortedList<(long First,TKey Key,long Start,long Count)>("ranges",
             Comparer<(long First,TKey Key,long Start,long Count)>.Create((a,b)=>a.First.CompareTo(b.First)),"first-position");

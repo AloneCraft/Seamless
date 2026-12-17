@@ -135,7 +135,7 @@ public readonly record struct StorageTuning {
     }
 }
 
-public abstract class PersistedList<T>:IReadOnlyList<T>, IDisposable, IPersistedCommittable {
+public abstract class RandomAccessList<T>:IReadOnlyList<T>, IDisposable, IPersistedCommittable {
     private Action? disposeAction;
     public string Path { get; }
     public long Count { get; protected set; }
@@ -183,11 +183,11 @@ public abstract class PersistedList<T>:IReadOnlyList<T>, IDisposable, IPersisted
         return items;
     }
 
-    protected PersistedList() {
+    protected RandomAccessList() {
         this.Path=string.Empty;
     }
 
-    protected PersistedList(string path) {
+    protected RandomAccessList(string path) {
         ArgumentException.ThrowIfNullOrWhiteSpace(path);
 
         PersistedFile.EnsureDirectory(global::System.IO.Path.GetDirectoryName(path));
@@ -280,7 +280,7 @@ public abstract class PersistedList<T>:IReadOnlyList<T>, IDisposable, IPersisted
     protected abstract void OnCountChanged();
     protected abstract void DisposeCore();
 
-    public struct Enumerator(PersistedList<T> list,bool ownsList = false,Action? disposeAction = null):IEnumerator<T> {
+    public struct Enumerator(RandomAccessList<T> list,bool ownsList = false,Action? disposeAction = null):IEnumerator<T> {
         private long index = -1;
         public T Current => list[this.index];
         object IEnumerator.Current => this.Current!;

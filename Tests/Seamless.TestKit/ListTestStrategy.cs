@@ -2,8 +2,8 @@ using Seamless.Collections;
 using Seamless.Collections.Persisted;
 namespace Seamless.TestKit;
 
-public sealed class ListHandle<T>(string path,PersistedList<T> list):IDisposable {
-    public PersistedList<T> List => list;
+public sealed class ListHandle<T>(string path,RandomAccessList<T> list):IDisposable {
+    public RandomAccessList<T> List => list;
     public string Path => path;
     public void Dispose() => list.Dispose();
 }
@@ -29,7 +29,7 @@ public readonly struct MemoryPackListStrategy<TProvider, T>:IListTestStrategy<T>
     where TProvider : IListValueProvider<T> {
     public static T Elem(int i) => TProvider.Create(i);
     public static ListHandle<T> CreateList(string path,long initialCapacity = 16,long initialDataCapacity = 4096) {
-        var list = global::Seamless.Collections.Persisted.Store.CreateList<T>(path,InitialCapacity: initialCapacity,InitialDataCapacity: initialDataCapacity);
+        var list = global::Seamless.Collections.Persisted.Store.CreateRandomAccessList<T>(path,InitialCapacity: initialCapacity,InitialDataCapacity: initialDataCapacity);
         return new ListHandle<T>(path,list);
     }
 }
@@ -39,7 +39,7 @@ public readonly struct BlittableListStrategy<TProvider, T>:IListTestStrategy<T>
     where T : unmanaged {
     public static T Elem(int i) => TProvider.Create(i);
     public static ListHandle<T> CreateList(string path,long initialCapacity = 16,long initialDataCapacity = 4096) {
-        var list = global::Seamless.Collections.Persisted.Store.CreateList<T>(path,InitialCapacity: initialCapacity,InitialDataCapacity: initialDataCapacity);
+        var list = global::Seamless.Collections.Persisted.Store.CreateRandomAccessList<T>(path,InitialCapacity: initialCapacity,InitialDataCapacity: initialDataCapacity);
         return new ListHandle<T>(path,list);
     }
 }

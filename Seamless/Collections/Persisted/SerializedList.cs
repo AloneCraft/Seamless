@@ -11,9 +11,9 @@ using System.Runtime.InteropServices;
 namespace Seamless.Collections;
 
 public class SerializedList<T>(string path,long initialCapacity = 16,long initialDataCapacity = 4096,StorageTuning? tuning = null):SerializedList<T,global::Seamless.Collections.Serializers.MemoryPack<T>>(path,initialCapacity,initialDataCapacity,tuning);
-public class SerializedList<T, TSerializer>:PersistedList<T>, IPersistedKeyMatcher where TSerializer : global::Seamless.Collections.Serializers.IStrategy<T> {
+public class SerializedList<T, TSerializer>:RandomAccessList<T>, IPersistedKeyMatcher where TSerializer : global::Seamless.Collections.Serializers.IStrategy<T> {
     private const long UnusedIndex = -1;
-    // Set/Dictionary が override して true にすると、レコードキー→データオフセットのディスク上のハッシュ索引を維持する。
+    // Set/HashDictionary が override して true にすると、レコードキー→データオフセットのディスク上のハッシュ索引を維持する。
     // これにより Contains/TryGetValue が O(n) 走査から O(1) 索引 lookup になる(技法 c/d)。
     private PersistedHashIndex? keyIndex;
     private readonly IPersistedKeyPolicy? keyPolicy;
@@ -77,7 +77,7 @@ public class SerializedList<T, TSerializer>:PersistedList<T>, IPersistedKeyMatch
         }
     }
 
-    // Set/Dictionary が override する。ExtractKeyBytes は payload からキーバイト範囲を切り出す(既定=payload 全体)。
+    // Set/HashDictionary が override する。ExtractKeyBytes は payload からキーバイト範囲を切り出す(既定=payload 全体)。
     protected virtual bool UsesKeyIndex => false;
     protected virtual ReadOnlySpan<byte> ExtractKeyBytes(ReadOnlySpan<byte> recordPayload) => recordPayload;
 
@@ -736,7 +736,7 @@ public class SerializedList<T, TSerializer>:PersistedList<T>, IPersistedKeyMatch
     }
 }
 
-public sealed class BlittableList<T>:PersistedList<T>
+public sealed class BlittableList<T>:RandomAccessList<T>
     where T : unmanaged {
     private const long HeaderLength = sizeof(long);
     private Stream stream = null!;

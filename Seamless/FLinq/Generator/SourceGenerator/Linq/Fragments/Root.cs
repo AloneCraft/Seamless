@@ -30,7 +30,7 @@ Root 系 Fragment は LINQ チェーンの最初の source を struct enumerator
   - RangeRoot/RepeatRoot/SequenceRoot: 元の collection を持たず、値を計算で生成する。
 */
 // 以下 3 つは Root 系専用の基底。派生はこのファイル内の Root / ArrayRoot / ListRoot /
-// PersistedListRoot だけなので、Bases ではなく本体ファイルへ置く（AI_SYNTAX_RULES の
+// RandomAccessListRoot だけなので、Bases ではなく本体ファイルへ置く（AI_SYNTAX_RULES の
 // File Layout Rules: 実質 1 系列専用の基底は対応する本体ファイルへ集約する）。
 // 複数ファイルから派生される ProviderNativeRootBase だけが Bases に残っている。
 internal abstract class SourceRootBase(int number,string sourceExpression):Enumerable(number) {
@@ -347,8 +347,8 @@ internal sealed class ListRoot(int 番号,string sourceExpression,string element
 // TEnum の struct 制約が不要なため CS0315 が発生しない。
 // Dispose() は no-op。duck-typing で IDisposable も実装するなら IEnumerator<T> も実装するはずで、
 // その場合は通常の Root パスで処理されるため、ここには到達しない。
-internal sealed class PersistedListRoot(int 番号,string sourceExpression,string elementType):DirectSpanRootBase(番号,sourceExpression,elementType) {
-    protected override string SourceTypeName => $"global::Seamless.Collections.PersistedList<{elementType}>";
+internal sealed class RandomAccessListRoot(int 番号,string sourceExpression,string elementType):DirectSpanRootBase(番号,sourceExpression,elementType) {
+    protected override string SourceTypeName => $"global::Seamless.Collections.RandomAccessList<{elementType}>";
     protected override string IndexTypeName => "long";
     protected override string CountExpression(string sourceName) => $"{sourceName}.Count";
     protected override string RemainingCountExpression(string sourceName,string indexName) => $"checked((int)({sourceName}.Count-({indexName}+1)))";

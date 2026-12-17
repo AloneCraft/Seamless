@@ -11,7 +11,7 @@ using Seamless.Collections;
 namespace Seamless.Collections.Persisted;
 
 public static class Store {
-    public static PersistedList<T> CreateList<T>(
+    public static RandomAccessList<T> CreateRandomAccessList<T>(
         string Path,
         long InitialCapacity = 16,
         long InitialDataCapacity = 4096,
@@ -27,7 +27,7 @@ public static class Store {
         StorageTuning? StorageTuning = null) =>
         new(Path,InitialCapacity,InitialDataCapacity,StorageTuning);
 
-    public static Dictionary<TKey,TValue> CreateDictionary<TKey, TValue>(
+    public static HashDictionary<TKey,TValue> CreateDictionary<TKey, TValue>(
         string Path,
         long InitialCapacity = 16,
         long InitialDataCapacity = 4096,
@@ -35,19 +35,19 @@ public static class Store {
         where TKey : notnull =>
         new(Path,InitialCapacity,InitialDataCapacity,StorageTuning);
 
-    public static AppendOnlyList<T> CreateAppendOnlyList<T>(
+    public static SequentialList<T> CreateSequentialList<T>(
         string Path,
         long InitialDataCapacity = 4096,
         StorageTuning? StorageTuning = null) =>
         new(Path,InitialDataCapacity,StorageTuning);
 
-    public static PersistedList<T> CreateTempList<T>(
+    public static RandomAccessList<T> CreateTempRandomAccessList<T>(
         long InitialCapacity = 16,
         long InitialDataCapacity = 4096,
         StorageTuning? StorageTuning = null,
         string? TemporaryRoot = null) {
         var path = CreateTemporaryPath(TemporaryRoot);
-        var list = CreateList<T>(path,InitialCapacity,InitialDataCapacity,StorageTuning);
+        var list = CreateRandomAccessList<T>(path,InitialCapacity,InitialDataCapacity,StorageTuning);
         list.SetDisposeAction(() => DeleteTemporaryDirectory(path));
         return list;
     }
@@ -63,7 +63,7 @@ public static class Store {
         return set;
     }
 
-    public static Dictionary<TKey,TValue> CreateTempDictionary<TKey, TValue>(
+    public static HashDictionary<TKey,TValue> CreateTempDictionary<TKey, TValue>(
         long InitialCapacity = 16,
         long InitialDataCapacity = 4096,
         StorageTuning? StorageTuning = null,
@@ -75,18 +75,18 @@ public static class Store {
         return dictionary;
     }
 
-    public static AppendOnlyList<T> CreateTempAppendOnlyList<T>(
+    public static SequentialList<T> CreateTempSequentialList<T>(
         long InitialDataCapacity = 4096,
         StorageTuning? StorageTuning = null,
         string? TemporaryRoot = null) {
         var path = CreateTemporaryPath(TemporaryRoot);
-        var list = CreateAppendOnlyList<T>(path,InitialDataCapacity,StorageTuning);
+        var list = CreateSequentialList<T>(path,InitialDataCapacity,StorageTuning);
         list.SetDisposeAction(() => DeleteTemporaryDirectory(path));
         return list;
     }
 
-    private static PersistedList<T> CreateBlittableList<T>(string path,long initialCapacity,StorageTuning? tuning) =>
-        (PersistedList<T>)Activator.CreateInstance(
+    private static RandomAccessList<T> CreateBlittableList<T>(string path,long initialCapacity,StorageTuning? tuning) =>
+        (RandomAccessList<T>)Activator.CreateInstance(
             typeof(BlittableList<>).MakeGenericType(typeof(T)),
             path,
             initialCapacity,

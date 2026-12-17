@@ -2829,7 +2829,7 @@ public sealed partial class FLinqIncrementalGenerator {
             return new TsavoriteHashSetRoot(number,sourceExpression,elementTypeName,enumeratorTypeName);
         }
         if(IsPersistedConcreteListType(expressionType,out _)) {
-            return new PersistedListRoot(number,sourceExpression,elementTypeName);
+            return new RandomAccessListRoot(number,sourceExpression,elementTypeName);
         }
         if(IsPersistedConcreteSetType(expressionType,out _)) {
             return new PersistedSetRoot(number,sourceExpression,elementTypeName,enumeratorTypeName);

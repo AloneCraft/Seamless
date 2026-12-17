@@ -25,7 +25,7 @@ public sealed class 開店準備章:物語の章{
         using var 来店客=ストア.CreateTsavoriteHashSet<int>("来店客",小さいログ);
         using(var 名簿=来店客.Create()){ 名簿.Add(顧客ID); }   // 重複は入らない
         var 統計=来店客.GetStatistics();                     // メモリ上とディスク上のログ
-        var 入荷=ストア.CreatePersistedList<入荷記録>("入荷");
+        var 入荷=ストア.CreatePersistedRandomAccessList<入荷記録>("入荷");
         入荷.Add(new 入荷記録(商品ID,数量));
         """;
 
@@ -86,8 +86,8 @@ public sealed class 開店準備章:物語の章{
         文脈.指標("索引のバケット数",統計.IndexSize.ToString("N0"));
         await 文脈.間を置くAsync();
 
-        文脈.コードを指す("CreatePersistedList");
-        var 入荷=ストア.CreatePersistedList<入荷記録>("入荷");
+        文脈.コードを指す("CreatePersistedRandomAccessList");
+        var 入荷=ストア.CreatePersistedRandomAccessList<入荷記録>("入荷");
         文脈.コードを指す("入荷.Add");
         foreach(var 商品 in Shop.初期データ.商品一覧){
             入荷.Add(new 入荷記録(商品.商品ID,商品.在庫数));

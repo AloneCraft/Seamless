@@ -150,7 +150,7 @@ public sealed partial class FLinqIncrementalGenerator {
     }
 
     private static bool IsPersistedConcreteListType(ITypeSymbol? type,out ITypeSymbol elementType) {
-        if(TryMatchGenericNamedType(type,"Seamless.Collections","PersistedList`1",out var named)) {
+        if(TryMatchGenericNamedType(type,"Seamless.Collections","RandomAccessList`1",out var named)) {
             elementType=named.TypeArguments[0];
             return true;
         }

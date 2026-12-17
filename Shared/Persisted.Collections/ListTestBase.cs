@@ -111,9 +111,9 @@ public abstract class ListTestBase<TStrategy, T>
     [BenchFact, Benchmark]
     public void CreateTemp_ReturnsDisposablePersistentList() {
         string? path = null;
-        global::Seamless.Collections.PersistedList<T>? list = null;
+        global::Seamless.Collections.RandomAccessList<T>? list = null;
         try {
-            list=global::Seamless.Collections.Persisted.Store.CreateTempList<T>(InitialCapacity: 1);
+            list=global::Seamless.Collections.Persisted.Store.CreateTempRandomAccessList<T>(InitialCapacity: 1);
             path=list.Path;
             list.Add(TStrategy.Elem(1));
             Assert.Equal(1L,list.Count);
@@ -225,10 +225,10 @@ public abstract class ListTestBase<TStrategy, T>
                     8192);
                 var tunedPath = path+"."+mode;
                 if(mode==global::Seamless.Collections.StorageBufferingMode.Unbuffered&&!OperatingSystem.IsWindows()) {
-                    Assert.Throws<PlatformNotSupportedException>(() => global::Seamless.Collections.Persisted.Store.CreateAppendOnlyList<T>(tunedPath,InitialDataCapacity: 128,StorageTuning: tuning));
+                    Assert.Throws<PlatformNotSupportedException>(() => global::Seamless.Collections.Persisted.Store.CreateSequentialList<T>(tunedPath,InitialDataCapacity: 128,StorageTuning: tuning));
                     continue;
                 }
-                using(var list = global::Seamless.Collections.Persisted.Store.CreateAppendOnlyList<T>(tunedPath,InitialDataCapacity: 128,StorageTuning: tuning)) {
+                using(var list = global::Seamless.Collections.Persisted.Store.CreateSequentialList<T>(tunedPath,InitialDataCapacity: 128,StorageTuning: tuning)) {
                     for(var index = 1;index<=129;index++) {
                         list.Append(TStrategy.Elem(index));
                     }
@@ -237,13 +237,13 @@ public abstract class ListTestBase<TStrategy, T>
                 }
                 //整列IOの余白を要素と誤認せず、方式を変えて開いても同じ末尾へ追記できる。
                 var expected=Enumerable.Range(1,130).Append(130).Select(static index => TStrategy.Elem(index)).ToArray();
-                using(var reopened = global::Seamless.Collections.Persisted.Store.CreateAppendOnlyList<T>(tunedPath)) {
+                using(var reopened = global::Seamless.Collections.Persisted.Store.CreateSequentialList<T>(tunedPath)) {
                     Assert.Equal(129,reopened.Count);
                     reopened.Append(TStrategy.Elem(130));
                     reopened.Append(TStrategy.Elem(130));
                     Assert.Equal(expected,reopened.ToArray());
                 }
-                using var tunedReopen = global::Seamless.Collections.Persisted.Store.CreateAppendOnlyList<T>(tunedPath,StorageTuning: tuning);
+                using var tunedReopen = global::Seamless.Collections.Persisted.Store.CreateSequentialList<T>(tunedPath,StorageTuning: tuning);
                 Assert.Equal(expected.LongLength,tunedReopen.Count);
                 Assert.Equal(expected,tunedReopen.ToArray());
             }

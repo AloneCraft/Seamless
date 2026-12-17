@@ -18,7 +18,7 @@ internal interface IPersistedDictionary<TKey, TValue>:IReadOnlyDictionary<TKey,T
     void SetDisposeAction(Action? action);
 }
 
-public sealed class Dictionary<TKey,TValue>(
+public sealed class HashDictionary<TKey,TValue>(
     string         path,
     long           initialCapacity    =16,
     long           initialDataCapacity=4096,
@@ -42,7 +42,7 @@ where TKey : notnull {
     /// 書き換えは保存済みの内容を壊すので、書き換えたあと保存の前に閉じると保存した状態へ戻せない。それを起こさないよう、必ず保存までを 1 回で行う。
     /// この辞書の、書き換え前の保存(古い保存番号)は使えなくなる。
     /// </summary>
-    public Dictionary<TKey,TValue> CompactSave() {
+    public HashDictionary<TKey,TValue> CompactSave() {
         this.dictionary.Compact();
         if(this.saveAction is { } save) {
             save();
@@ -230,7 +230,7 @@ public class SerializedDictionary<TKey, TValue, TKeySerializer, TValueSerializer
     // レコードを順に読み、キー索引が指す最新のオフセットと一致するレコードだけを返す(メモリに全件を持たない)。
     private IEnumerable<KeyValuePair<TKey,TValue>> EnumerateLatest() {
         // Count(int) は相異キー数を返すよう隠しているので、レコード数は基底の long Count から読む。
-        var count = ((PersistedList<Entry>)this).Count;
+        var count = ((RandomAccessList<Entry>)this).Count;
         for(var index = 0L;index<count;index++) {
             var recordOffset = this.GetRecordOffset(index);
             var payload = this.ReadRecordPayload(recordOffset);

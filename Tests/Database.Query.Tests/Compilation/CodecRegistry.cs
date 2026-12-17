@@ -37,11 +37,11 @@ public sealed class CodecRegistry{
         var path=Path.Combine(Path.GetTempPath(),"SeamlessRoundtripTests",Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(path);
         var file=Path.Combine(path,"strings");
-        using(var list=global::Seamless.Collections.Persisted.Store.CreateList<FixedText<TextBuffer32>>(file)){
+        using(var list=global::Seamless.Collections.Persisted.Store.CreateRandomAccessList<FixedText<TextBuffer32>>(file)){
             list.Add("abcdefghijklmnopqrstuvwxyz日本😀");
             list.Add("");
         }
-        using(var list=global::Seamless.Collections.Persisted.Store.CreateList<FixedText<TextBuffer32>>(file)){
+        using(var list=global::Seamless.Collections.Persisted.Store.CreateRandomAccessList<FixedText<TextBuffer32>>(file)){
             Assert.Equal(2,list.Count);
             Assert.Equal("abcdefghijklmnopqrstuvwxyz日本😀",list[0].ToString());
             Assert.Equal("",list[1].ToString());

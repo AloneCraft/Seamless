@@ -37,9 +37,9 @@ internal sealed class ScalableStore:IDisposable{
 
 internal sealed class ScalableData:IEnumerable<KeyValuePair<int,int>>,IDisposable{
     private readonly IReadOnlyDictionary<int,int> read;
-    private readonly global::Seamless.Collections.Persisted.Dictionary<int,int>? persisted;
+    private readonly global::Seamless.Collections.Persisted.HashDictionary<int,int>? persisted;
     private readonly global::Seamless.Collections.Tsavorite.IDictionary<int,int>? tsavorite;
-    public ScalableData(global::Seamless.Collections.Persisted.Dictionary<int,int> data){this.read=data;this.persisted=data;}
+    public ScalableData(global::Seamless.Collections.Persisted.HashDictionary<int,int> data){this.read=data;this.persisted=data;}
     public ScalableData(global::Seamless.Collections.Tsavorite.IDictionary<int,int> data){this.read=data;this.tsavorite=data;}
     public int Count=>this.read.Count;
     public IEnumerable<int> Values=>this.read.Values;

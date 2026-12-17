@@ -13,7 +13,7 @@ public class Dictionary{
                     old.Add(1,10);
                     old.Add(2,20);
                 }
-                using var dictionary=new global::Seamless.Collections.Persisted.Dictionary<int,long>(path);
+                using var dictionary=new global::Seamless.Collections.Persisted.HashDictionary<int,long>(path);
                 Assert.True(dictionary.TryGetValue(2,out var value));
                 Assert.Equal(20,value);
                 Assert.Equal(2,dictionary.Count);
@@ -24,7 +24,7 @@ public class Dictionary{
                 using(var old=new global::Seamless.Collections.Persisted.SerializedDictionary<int,string,global::Seamless.Collections.Serializers.MemoryPack<int>,global::Seamless.Collections.Serializers.MemoryPack<string>>(path)){
                     old.Add(1,"one");
                 }
-                using var dictionary=new global::Seamless.Collections.Persisted.Dictionary<int,string>(path);
+                using var dictionary=new global::Seamless.Collections.Persisted.HashDictionary<int,string>(path);
                 Assert.Equal("one",dictionary[1]);
             }
         }finally{

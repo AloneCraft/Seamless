@@ -11,7 +11,7 @@
 | パッケージ | 依存 | 用途 |
 |---|---|---|
 | `Seamless.Collections` | MemoryPack | コレクション契約 (`ISet` / `IRecord`)、シリアライザ、Persisted リストのファイル入出力基盤 |
-| `Seamless.Collections.Persisted` | ↑ + Seamless.Execution | ファイル backed の `Set` / `Dictionary` / `AppendOnlyList` |
+| `Seamless.Collections.Persisted` | ↑ + Seamless.Execution | ファイルに保存する `Set` / `HashDictionary` / `SequentialList` と `Seamless.Collections.RandomAccessList` の生成 |
 | `Seamless.Collections.Tsavorite` | ↑基盤 + Seamless.Execution + Microsoft.Garnet | Tsavorite backed の `HashSet` / `Dictionary` / `Set` |
 | `Seamless.Linq` | Collections.Persisted / .Tsavorite | value-enumerable な LINQ ランタイム |
 | `Seamless.Database` | Collections.Tsavorite | 宣言的データベースコンテナ (`Table` / `View` / `TableFunction`) |
@@ -57,7 +57,7 @@ git push origin vX.Y.Z
 
 ```csharp
 using Seamless.Collections.Tsavorite;   // CreateTsavorite / CreateTsavoriteHashSet
-using Seamless.Collections.Persisted;   // CreatePersistedSet / CreatePersistedList / CreatePersistedDictionary
+using Seamless.Collections.Persisted;   // CreatePersistedSet / CreatePersistedRandomAccessList / CreatePersistedDictionary
 
 // 一時: Store.CreateTemporary()   破棄でフォルダごと削除。メモリ上限を超えた分はディスクへ退避
 // 永続: Store.Open(path)          Save() した時点だけが確定し、開き直すとその時点へ戻る
@@ -113,7 +113,7 @@ Console.WriteLine($"memory log={statistics.MemoryLogBytes}, disk log={statistics
 Console.WriteLine(data.DumpIndexDistribution());
 
 // Persisted の Unbuffered は Windows の直接 I/O。Buffered / Unbuffered 間で Save/Load の契約と保存形式は同じ。
-var list = store.CreatePersistedList<long>("cold", tuning: new StorageTuning(
+var list = store.CreatePersistedRandomAccessList<long>("cold", tuning: new StorageTuning(
     FileAccess.ReadWrite, StorageAccessPattern.Sequential, StorageBufferingMode.Unbuffered));
 list.Add(42);
 store.Save();

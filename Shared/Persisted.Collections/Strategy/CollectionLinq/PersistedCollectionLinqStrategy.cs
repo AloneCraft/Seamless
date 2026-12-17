@@ -13,8 +13,8 @@ public sealed class PersistedSetLinqSource<T>(string path,global::Seamless.Colle
     }
 }
 
-public sealed class PersistedListLinqSource<T>(string path,ListHandle<T> handle):IDisposable {
-    public global::Seamless.Collections.PersistedList<T> List => handle.List;
+public sealed class RandomAccessListLinqSource<T>(string path,ListHandle<T> handle):IDisposable {
+    public global::Seamless.Collections.RandomAccessList<T> List => handle.List;
 
     public void Dispose() {
         handle.Dispose();
@@ -76,16 +76,16 @@ public readonly struct PersistedSetCollectionLinqStrategy<TProvider, TElement>
 }
 
 public readonly struct PersistedListCollectionLinqStrategy<TListStrategy, TElement>
-    :ICollectionLinqStrategy<PersistedListLinqSource<TElement>,TElement,TElement,TElement>
+    :ICollectionLinqStrategy<RandomAccessListLinqSource<TElement>,TElement,TElement,TElement>
     where TListStrategy : IListTestStrategy<TElement>
     where TElement : IEquatable<TElement> {
-    public static PersistedListLinqSource<TElement> Create(int count) =>
+    public static RandomAccessListLinqSource<TElement> Create(int count) =>
         CreateRange(nameof(Create),1,count);
 
-    public static PersistedListLinqSource<TElement> CreateSecond(int count) =>
+    public static RandomAccessListLinqSource<TElement> CreateSecond(int count) =>
         CreateRange(nameof(CreateSecond),count/2+1,count);
 
-    public static IEnumerable<TElement> AsEnumerable(PersistedListLinqSource<TElement> source) =>
+    public static IEnumerable<TElement> AsEnumerable(RandomAccessListLinqSource<TElement> source) =>
         source.List;
 
     public static TElement Key(TElement element) =>
@@ -103,13 +103,13 @@ public readonly struct PersistedListCollectionLinqStrategy<TListStrategy, TEleme
     public static int ValueNumber(TElement value) =>
         CollectionLinqNumber.Parse(value);
 
-    private static PersistedListLinqSource<TElement> CreateRange(string tag,int start,int count) {
+    private static RandomAccessListLinqSource<TElement> CreateRange(string tag,int start,int count) {
         var path = PersistedCollectionLinqPaths.CreatePath<PersistedListCollectionLinqStrategy<TListStrategy,TElement>,TElement>(tag);
         var handle = TListStrategy.CreateList(path,initialCapacity: 1,initialDataCapacity: 4096);
         for(var index = 0;index<count;index++) {
             handle.List.Add(TListStrategy.Elem(start+index));
         }
-        return new PersistedListLinqSource<TElement>(path,handle);
+        return new RandomAccessListLinqSource<TElement>(path,handle);
     }
 }
 
@@ -156,7 +156,7 @@ public readonly struct PersistedBlittableDictionaryCollectionLinqStrategy<TProvi
         return new PersistedDictionaryLinqSource<TKey,TValue>(path,dictionary,dictionary);
     }
 
-    private static void Populate(global::Seamless.Collections.Persisted.Dictionary<TKey,TValue> dictionary,int start,int count) {
+    private static void Populate(global::Seamless.Collections.Persisted.HashDictionary<TKey,TValue> dictionary,int start,int count) {
         for(var index = 0;index<count;index++) {
             var value = start+index;
             dictionary.Add(TProvider.K(value),TProvider.V(value));
@@ -207,7 +207,7 @@ public readonly struct PersistedSerializedDictionaryCollectionLinqStrategy<TProv
         return new PersistedDictionaryLinqSource<TKey,TValue>(path,dictionary,dictionary);
     }
 
-    private static void Populate(global::Seamless.Collections.Persisted.Dictionary<TKey,TValue> dictionary,int start,int count) {
+    private static void Populate(global::Seamless.Collections.Persisted.HashDictionary<TKey,TValue> dictionary,int start,int count) {
         for(var index = 0;index<count;index++) {
             var value = start+index;
             dictionary.Add(TProvider.K(value),TProvider.V(value));

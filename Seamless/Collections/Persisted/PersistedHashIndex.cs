@@ -14,7 +14,7 @@ namespace Seamless.Collections;
 /// スロット=(ulong keyHash,long dataOffset)。空きは dataOffset==-1。
 /// Buffered は mmap、Unbuffered は整列したファイル IO を使う。拡張も同じ設定の一時ファイルへ
 /// 再ハッシュして、要素数に比例した管理メモリを確保しない。
-/// 削除は Persisted の Set/Dictionary が公開しないため未対応(tombstone 不要)。
+/// 削除は Persisted の Set/HashDictionary が公開しないため未対応(tombstone 不要)。
 /// </summary>
 internal sealed class PersistedHashIndex:IDisposable {
     // 形式1: [0]=-slotCapacity(long) [8]=entryCount(long) [16]=listCountAtFlush(long) [24]=formatVersion(long)

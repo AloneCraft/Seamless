@@ -12,7 +12,7 @@ public class FLinqNativeIterateTests {
         var path=CreatePath();
         try {
             using var set=global::Seamless.Collections.Persisted.Store.CreateSet<int>(path,InitialCapacity: 1,InitialDataCapacity: 128);
-            using var list=new global::Seamless.Collections.Persisted.AppendOnlyList<int>(Path.Combine(Path.GetDirectoryName(path)!,"list.dat"));
+            using var list=new global::Seamless.Collections.Persisted.SequentialList<int>(Path.Combine(Path.GetDirectoryName(path)!,"list.dat"));
             Assert.True(AppendAndReadImpl(set,list));
             Assert.Equal(new[]{41,41},list.ToArray());
             Assert.Equal(41,Assert.Single(set.AsEnumerable()));
@@ -29,7 +29,7 @@ public class FLinqNativeIterateTests {
     }
 
     [LinqIntercept(true,LinqInstrumentation.Counter)]
-    private static bool AppendAndReadImpl(global::Seamless.Collections.Persisted.Set<int> set,global::Seamless.Collections.Persisted.AppendOnlyList<int> list) {
+    private static bool AppendAndReadImpl(global::Seamless.Collections.Persisted.Set<int> set,global::Seamless.Collections.Persisted.SequentialList<int> list) {
         set.Append(41);
         set.Append(41);
         list.Append(41);
