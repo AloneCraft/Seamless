@@ -32,7 +32,9 @@ internal class PendingRender<T>(IServiceProvider services,ILoggerFactory logger)
         var frames=this.GetCurrentRenderTreeFrames(this.id!.Value);
         return frames.Array.AsSpan(0,frames.Count).ToArray();
     }
-    internal IEnumerable<ulong> Clicks()=>this.Frames().Where(f=>f.FrameType==RenderTreeFrameType.Attribute&&f.AttributeName=="onclick").Select(f=>f.AttributeEventHandlerId);
+    internal IEnumerable<ulong> Clicks()=>Handlers("onclick");
+    internal IEnumerable<ulong> Handlers(string name)=>this.Frames().Where(f=>f.FrameType==RenderTreeFrameType.Attribute&&f.AttributeName==name).Select(f=>f.AttributeEventHandlerId);
+    internal Task Submit(ulong id)=>this.DispatchEventAsync(id,null,EventArgs.Empty);
     protected override Task UpdateDisplayAsync(in RenderBatch batch)=>Pending?.Task??Task.CompletedTask;
     protected override void HandleException(Exception error)=>throw new InvalidOperationException($"{typeof(T).Name} の描画に失敗しました。",error);
 }

@@ -92,6 +92,46 @@ public sealed class UserProfileOperations{
             Assert.Contains((await operations.UserProfilesAsync()).Items,item=>item.User.Name=="created-in-ui");
         });
     }
+    [Fact]public async Task DelayedPasswordAndFormActionsCannotAffectAnotherAccount(){
+        using var store=ManagementStore.Initialize(Root("user-delayed"),"admin","TestPassword-123");
+        using var service=new Seamless.Management.Server.ManagementService(store,null,startAuditWorker:false);
+        await using var operations=new ConcurrentManagementOperations(service);
+        foreach(var name in new[]{"first","second"}){
+            await operations.EditUserProfileAsync(new(new(name,"TestPassword-123",[]),CreateOnly:true));
+        }
+        using var provider=PublishedMetadataDocuments.RenderServices(operations);
+        await using var renderer=new PendingRender<TestView>(provider,provider.GetRequiredService<ILoggerFactory>());
+        await renderer.Dispatcher.InvokeAsync(async()=>{
+            TestView? view=null;
+            renderer.Pending=new(TaskCreationOptions.RunContinuationsAsynchronously);
+            try{
+                await renderer.Render(new(){{"表示中か",true},{"Capture",(Action<TestView>)(component=>view=component)}});
+                var accounts=(UserProfile[])Get(view!,"一覧")!;
+                async Task Select(string name){
+                    await Invoke(view!,"編集開始時Async",accounts.Single(item=>item.User.Name==name));
+                    await renderer.Render(new());
+                }
+                await Select("first");
+                var password=renderer.Handlers("oninput").ElementAt(1);
+                var cancel=renderer.Clicks().ElementAt(1);
+                var submit=renderer.Handlers("onsubmit").Single();
+                var original=accounts.Single(item=>item.User.Name=="second").Stamp;
+                await Select("second");
+                await renderer.Change(password,"First-Password-123");
+                Assert.Equal("",Get(view!,"パスワード"));
+                await renderer.Change(renderer.Handlers("oninput").ElementAt(1),"Second-Password-123");
+                await renderer.Click(cancel);
+                Assert.Equal("Second-Password-123",Get(view!,"パスワード"));
+                await renderer.Submit(submit);
+                Assert.Equal("Second-Password-123",Get(view!,"パスワード"));
+                async Task<string> Stamp()=>(await operations.UserProfilesAsync()).Items.Single(item=>item.User.Name=="second").Stamp;
+                Assert.Equal(original,await Stamp());
+                await renderer.Submit(renderer.Handlers("onsubmit").Single());
+                Assert.NotEqual(original,await Stamp());
+                Assert.Equal("",Get(view!,"パスワード"));
+            }finally{renderer.Pending.TrySetCanceled();}
+        });
+    }
     public sealed class TestView:UsersView{
         [Parameter]public Action<TestView> Capture{get;set;}=null!;
         protected override void OnInitialized()=>this.Capture(this);
