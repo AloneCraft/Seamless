@@ -14,18 +14,19 @@ public partial class 管理ワークスペース{
         }catch(OperationCanceledException)when(cancellation.IsCancellationRequested){}
     }
     private async Task<bool> 公開カタログを照合Async(){
+        var 取得者=this.利用者?.Name;
         long? 番号=null;
         try{
             番号=await this.公開一覧を更新Async(強制か:this.公開一覧読込エラー is not null);
             if(番号 is null){return false;}
             foreach(var db in this.DB一覧){
-                if(!this.一覧が現行か(番号.Value)){return false;}
+                if(!this.一覧が現行か(番号.Value)||!this.一覧の取得者が現行か(取得者)){return false;}
                 if(this.公開DB一覧.ContainsKey(db.Id)){await this.公開DBを読むAsync(db,一覧番号:番号);}
             }
-            if(!this.一覧が現行か(番号.Value)){return false;}
+            if(!this.一覧が現行か(番号.Value)||!this.一覧の取得者が現行か(取得者)){return false;}
             this.公開一覧読込エラー=null;
-        }catch(Exception error)when(番号 is{} 旧番号&&!this.一覧が現行か(旧番号)&&一覧通信エラーか(error)){
-            旧一覧の通信失敗を記録(error);
+        }catch(Exception error)when(this.旧一覧の取得失敗か(error,取得者,番号 is{} 旧番号&&!this.一覧が現行か(旧番号))){
+            旧一覧の取得失敗を記録(error);
             return false;
         }catch(Exception error)when(error is ManagementException||一覧通信エラーか(error)){
             this.公開一覧読込エラー=error.Message;

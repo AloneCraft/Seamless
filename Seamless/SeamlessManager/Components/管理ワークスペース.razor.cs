@@ -305,16 +305,23 @@ public partial class 管理ワークスペース{
         this.次ページがあるか=ページ.HasMore;
     }
     private long 一覧要求番号,反映済み一覧番号,一覧置換番号;
+    private bool 一覧の取得者が現行か(string? 取得者)=>!this.破棄済みか&&this.認証有効か&&this.利用者 is{Disabled:false} 現在&&現在.Name==取得者;
+    // 同じ利用者の認証・権限エラーは、一覧の更新順序にかかわらず通知する。
+    private bool 旧一覧の取得失敗か(Exception 例外,string? 取得者,bool 置換済みか){
+        if(取得者!=this.利用者?.Name){return 例外 is ManagementException||一覧通信エラーか(例外);}
+        return 置換済みか&&(例外 is ManagementException{Code:"CatalogChanged"}||一覧通信エラーか(例外));
+    }
     // 同じ版を照合しただけの要求では、進行中の項目取得を無効にしない。
     private bool 一覧が現行か(long 番号)=>番号==this.一覧置換番号&&this.認証有効か&&!this.破棄済みか;
     private async Task<long?> 公開一覧を更新Async(bool 強制か){
+        var 取得者=this.利用者?.Name;
         var 番号=++this.一覧要求番号;
         var 終了=this.寿命.Token;
         CatalogPage<CatalogDatabase> ページ;
         List<CatalogDatabase>? 全件=null;
         try{
             ページ=await this.管理操作.DatabasesAsync(cancellationToken:終了);
-            if(番号<this.反映済み一覧番号){return null;}
+            if(番号<this.反映済み一覧番号||!this.一覧の取得者が現行か(取得者)){return null;}
             if(!強制か&&ページ.VersionToken==this.カタログ版){
                 // 現在の版を確認した後は、それ以前の要求で届く別の版を採用しない。
                 this.反映済み一覧番号=番号;
@@ -323,11 +330,11 @@ public partial class 管理ワークスペース{
             while(ページ.HasMore){
                 全件??=new(ページ.Items);
                 ページ=await this.管理操作.DatabasesAsync(ページ.NextCursor,ページ.VersionToken,終了);
-                if(番号<this.反映済み一覧番号){return null;}
+                if(番号<this.反映済み一覧番号||!this.一覧の取得者が現行か(取得者)){return null;}
                 全件.AddRange(ページ.Items);
             }
-        }catch(Exception 例外)when(番号<this.反映済み一覧番号&&一覧通信エラーか(例外)){
-            旧一覧の通信失敗を記録(例外);
+        }catch(Exception 例外)when(this.旧一覧の取得失敗か(例外,取得者,番号<this.反映済み一覧番号)){
+            旧一覧の取得失敗を記録(例外);
             return null;
         }
         終了.ThrowIfCancellationRequested();
@@ -347,15 +354,16 @@ public partial class 管理ワークスペース{
         return 番号;
     }
     private async Task 更新Async(){
+        var 取得者=this.利用者?.Name;
         if(await this.公開一覧を更新Async(強制か:true) is not{} 番号){return;}
         try{
             if(this.DB一括適用対応か){
                 await (this.初回未公開DB読込??Task.CompletedTask);
-                if(!this.一覧が現行か(番号)){return;}
+                if(!this.一覧が現行か(番号)||!this.一覧の取得者が現行か(取得者)){return;}
                 await this.未公開DBを読むAsync();
             }
             foreach(var DB in this.DB一覧){
-                if(!this.一覧が現行か(番号)){return;}
+                if(!this.一覧が現行か(番号)||!this.一覧の取得者が現行か(取得者)){return;}
                 if(DB.Version<=0){continue;}
                 if(this.公開情報表示か(DB.Id)){await this.公開DBを読むAsync(DB,一覧番号:番号);}
                 else if(this.文書一覧.TryGetValue(DB.Id,out var 文書)){
@@ -363,9 +371,9 @@ public partial class 管理ワークスペース{
                     await this.登録関数を読むAsync(DB,一覧番号:番号);
                 }
             }
-            if(this.一覧が現行か(番号)){this.案内=表示文言.取得("接続済み");}
-        }catch(Exception 例外)when(!this.一覧が現行か(番号)&&一覧通信エラーか(例外)){
-            旧一覧の通信失敗を記録(例外);
+            if(this.一覧が現行か(番号)&&this.一覧の取得者が現行か(取得者)){this.案内=表示文言.取得("接続済み");}
+        }catch(Exception 例外)when(this.旧一覧の取得失敗か(例外,取得者,!this.一覧が現行か(番号))){
+            旧一覧の取得失敗を記録(例外);
         }
     }
     private Task 次ページ時Async()=>this.処理Async(this.DBの次ページを読むAsync,"DB 一覧の続きを読み込み中");
@@ -379,18 +387,18 @@ public partial class 管理ワークスペース{
         finally{if(this.次ページ読込中==処理){this.次ページ読込中=null;}}
     }
     private static bool 一覧通信エラーか(Exception 例外)=>例外 is IOException or System.Net.Sockets.SocketException or System.Net.Http.HttpRequestException{StatusCode:null} or TimeoutException;
-    private static void 旧一覧の通信失敗を記録(Exception 例外)=>System.Diagnostics.Trace.TraceInformation("更新前のDB一覧の取得が失敗しました。{0}",例外.GetType().Name);
+    private static void 旧一覧の取得失敗を記録(Exception 例外)=>System.Diagnostics.Trace.TraceInformation("更新前のDB一覧の取得が失敗しました。{0}",例外.GetType().Name);
     private async Task DBの次ページを追加Async(){
-        var 版=this.カタログ版;var 次=this.次カーソル;
+        var 取得者=this.利用者?.Name;var 版=this.カタログ版;var 次=this.次カーソル;
         bool 続きを追加できるか()=>this.次ページがあるか&&版==this.カタログ版&&次==this.次カーソル;
         CatalogPage<CatalogDatabase> ページ;
         try{ページ=await this.管理操作.DatabasesAsync(次,版,this.寿命.Token);}
-        catch(Exception 例外)when(!続きを追加できるか()&&一覧通信エラーか(例外)){
-            旧一覧の通信失敗を記録(例外);
+        catch(Exception 例外)when(this.旧一覧の取得失敗か(例外,取得者,!続きを追加できるか())){
+            旧一覧の取得失敗を記録(例外);
             return;
         }
         if(!this.認証有効か||this.破棄済みか){this.次ページがあるか=false;return;}
-        if(!続きを追加できるか()){return;}
+        if(!this.一覧の取得者が現行か(取得者)||!続きを追加できるか()){return;}
         this.DB一覧=[..this.DB一覧,..ページ.Items];
         this.次カーソル=ページ.NextCursor;this.次ページがあるか=ページ.HasMore;
     }
@@ -420,10 +428,11 @@ public partial class 管理ワークスペース{
     private async Task<bool> DB選択を照合Async(string ID,bool 削除予定を開くか=false){
         var DB=this.DB一覧.FirstOrDefault(項目=>項目.Id==ID);
         if(DB is not null&&DB.Version>0&&!DB.IsSystem&&this.カタログ版.Length>0){
-            var 定義ID=DB.DefinitionId;
+            var 定義ID=DB.DefinitionId;var 取得者=this.利用者?.Name;
             using var 照合=this.文書読込と自動検証?.前景クエリを始める();
             if(this.文書一覧.TryGetValue(ID,out var 文書)){this.自動検証を中断(文書);}
             await this.公開一覧を更新Async(強制か:false);
+            if(!this.一覧の取得者が現行か(取得者)){return false;}
             DB=this.DB一覧.FirstOrDefault(項目=>項目.Id==ID&&項目.DefinitionId==定義ID);
         }
         if(DB is null){

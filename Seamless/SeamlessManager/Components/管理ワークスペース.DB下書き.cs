@@ -22,6 +22,7 @@ public partial class 管理ワークスペース{
     private static bool 未公開DBか(CatalogDatabase DB)=>DB.Version==0&&!DB.IsSystem&&DB.DefinitionId.Length>0;
     private long 未公開DB取得番号;
     private async Task 未公開DBを読むAsync(){
+        var 取得者=this.利用者?.Name;
         var 番号=++this.未公開DB取得番号;
         var 終了=this.寿命.Token;
         var 未公開=new Dictionary<string,CatalogDatabase>(StringComparer.Ordinal);
@@ -29,11 +30,11 @@ public partial class 管理ワークスペース{
         while(true){
             Page<DraftSummary> ページ;
             try{ページ=await this.管理操作.UnpublishedDatabasesAsync(カーソル,終了);}
-            catch(Exception 例外)when(番号!=this.未公開DB取得番号&&一覧通信エラーか(例外)){
-                旧一覧の通信失敗を記録(例外);
+            catch(Exception 例外)when(this.旧一覧の取得失敗か(例外,取得者,番号!=this.未公開DB取得番号)){
+                旧一覧の取得失敗を記録(例外);
                 return;
             }
-            if(番号!=this.未公開DB取得番号||終了.IsCancellationRequested||!this.認証有効か){return;}
+            if(番号!=this.未公開DB取得番号||終了.IsCancellationRequested||!this.一覧の取得者が現行か(取得者)){return;}
             foreach(var 下書き in ページ.Items){
                 var 定義=下書き.Definition;
                 var ID="db:"+定義.Id;

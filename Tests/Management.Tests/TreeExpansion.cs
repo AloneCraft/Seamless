@@ -264,7 +264,7 @@ public sealed class TreeExpansion{
         Assert.Same(current,Get<CatalogDatabase[]>(workspace,"DB一覧"));
         Assert.Equal("first",Get<string>(workspace,"選択DBID"));
     }
-    [Theory,InlineData("refresh"),InlineData("removed"),InlineData("unsupported"),InlineData("timeout"),InlineData("unchanged")]
+    [Theory,InlineData("refresh"),InlineData("removed"),InlineData("unsupported"),InlineData("timeout"),InlineData("changed"),InlineData("unchanged")]
     public async Task LateRegisteredQueriesCannotReplaceTheCurrentTree(string scenario){
         var operations=DispatchProxy.Create<IManagementOperations,TreeOperations>();var fake=(TreeOperations)(object)operations;
         fake.Read=id=>Task.FromResult(Version(id));
@@ -287,6 +287,7 @@ public sealed class TreeExpansion{
         await(Task)Invoke(workspace,"更新Async")!;
         Set(workspace,"案内","新しい操作の結果");
         if(scenario=="timeout"){pending.SetException(new TimeoutException("旧要求"));}
+        else if(scenario=="changed"){pending.SetException(new ManagementException("CatalogChanged","旧版の登録クエリ"));}
         else if(scenario=="unsupported"){pending.SetException(new ManagementException("Unsupported","登録クエリ未対応"));}
         else{pending.SetResult(new([],0,false,"old"));}
         await previous;
@@ -433,7 +434,7 @@ public sealed class TreeExpansion{
         await more;
         Assert.Empty(Get<CatalogDatabase[]>(workspace,"DB一覧"));
     }
-    [Theory,InlineData("first"),InlineData("next"),InlineData("more"),InlineData("authentication")]
+    [Theory,InlineData("first"),InlineData("next"),InlineData("more"),InlineData("authentication"),InlineData("changed"),InlineData("moreChanged")]
     public async Task LateCatalogFailureCannotReplaceANewerResultUnlessAccessWasLost(string phase){
         var operations=DispatchProxy.Create<IManagementOperations,TreeOperations>();var fake=(TreeOperations)(object)operations;
         await using var workspace=Workspace(operations);
@@ -442,19 +443,59 @@ public sealed class TreeExpansion{
         fake.Page=(cursor,_)=>phase=="next"&&cursor==0
             ?Task.FromResult(new CatalogPage<CatalogDatabase>([],1,true,"old")):pending.Task;
         Func<Task> refresh=()=>(Task)Invoke(workspace,"更新Async")!;
-        var previous=phase=="more"?(Task)Invoke(workspace,"次ページ時Async")!:
+        var previous=phase is "more" or "moreChanged"?(Task)Invoke(workspace,"次ページ時Async")!:
             (Task)Invoke(workspace,"処理Async",refresh,"一覧を更新",null,null)!;
         Assert.False(previous.IsCompleted);
         fake.Page=(_,_)=>Task.FromResult(new CatalogPage<CatalogDatabase>([],0,false,"new"));
         await refresh();
         var message=Get<string>(workspace,"案内");
         var authentication=phase=="authentication";
-        pending.SetException(authentication?new ManagementException("Authentication","expired"):new IOException("disconnected"));
+        pending.SetException(authentication?new ManagementException("Authentication","expired"):
+            phase is "changed" or "moreChanged"?new ManagementException("CatalogChanged","旧版の続き"):new IOException("disconnected"));
         await previous;
         Assert.Equal(!authentication,Get<bool>(workspace,"認証有効か"));
         Assert.Equal(authentication,Get<bool>(workspace,"エラーか"));
         Assert.Equal(authentication?"expired":message,Get<string>(workspace,"案内"));
         Assert.Equal("new",Get<string>(workspace,"カタログ版"));
+    }
+    [Theory,InlineData("refresh"),InlineData("more"),InlineData("expired"),InlineData("monitor"),InlineData("oldAuthentication")]
+    public async Task PreviousUserCatalogResponseCannotChangeTheList(string phase){
+        var operations=DispatchProxy.Create<IManagementOperations,TreeOperations>();var fake=(TreeOperations)(object)operations;
+        await using var workspace=Workspace(operations);
+        var before=Get<CatalogDatabase[]>(workspace,"DB一覧");
+        Set(workspace,"次ページがあるか",true);Set(workspace,"次カーソル",2L);Set(workspace,"カタログ版","current");
+        var pending=new TaskCompletionSource<CatalogPage<CatalogDatabase>>(TaskCreationOptions.RunContinuationsAsynchronously);
+        fake.Page=(_,_)=>pending.Task;
+        var read=(Task)Invoke(workspace,phase switch{"more"=>"DBの次ページを読むAsync","monitor"=>"公開カタログを照合Async",_=>"更新Async"})!;
+        Assert.False(read.IsCompleted);
+        if(phase=="expired"){Set(workspace,"認証有効か",false);}
+        else{Parameter(workspace,"利用者",new UserInfo("other",[new("*",ManagementPermission.All)],false));}
+        if(phase=="oldAuthentication"){pending.SetException(new ManagementException("Authentication","expired"));}
+        else{pending.SetResult(new([new("old","old","old",1,"",false)],3,false,phase=="more"?"current":"previous"));}
+        await read;
+        Assert.Same(before,Get<CatalogDatabase[]>(workspace,"DB一覧"));
+        Assert.Equal("current",Get<string>(workspace,"カタログ版"));
+    }
+    [Fact]public async Task CurrentPageVersionFailureStillRequiresRefresh(){
+        var operations=DispatchProxy.Create<IManagementOperations,TreeOperations>();var fake=(TreeOperations)(object)operations;
+        await using var workspace=Workspace(operations);
+        Set(workspace,"次ページがあるか",true);Set(workspace,"次カーソル",2L);Set(workspace,"カタログ版","current");
+        fake.Page=(_,_)=>Task.FromException<CatalogPage<CatalogDatabase>>(new ManagementException("CatalogChanged","一覧を更新してください。"));
+        await(Task)Invoke(workspace,"次ページ時Async")!;
+        Assert.True(Get<bool>(workspace,"エラーか"));
+        Assert.Equal("一覧を更新してください。",Get<string>(workspace,"案内"));
+    }
+    [Fact]public async Task UnpublishedReadFromPreviousUserCannotAppendDrafts(){
+        var operations=DispatchProxy.Create<IManagementOperations,TreeOperations>();
+        var pending=new TaskCompletionSource<Page<DraftSummary>>(TaskCreationOptions.RunContinuationsAsynchronously);
+        ((TreeOperations)(object)operations).Unpublished=pending.Task;
+        await using var workspace=Workspace(operations);
+        var read=(Task)Invoke(workspace,"未公開DBを読むAsync")!;
+        Parameter(workspace,"利用者",new UserInfo("other",[new("*",ManagementPermission.All)],false));
+        pending.SetResult(new([new(new("draft","draft",DefinitionKind.Database,"","",false),1,0,DateTimeOffset.UtcNow)],1,false));
+        await read;
+        Assert.DoesNotContain(Get<CatalogDatabase[]>(workspace,"DB一覧"),db=>db.Id=="db:draft");
+        Assert.False(Get<bool>(workspace,"未公開DB読込済みか"));
     }
     [Fact]public async Task DoubleClickOnMoreAppendsThePageOnlyOnce(){
         var operations=DispatchProxy.Create<IManagementOperations,TreeOperations>();var fake=(TreeOperations)(object)operations;
