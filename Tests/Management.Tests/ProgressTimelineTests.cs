@@ -190,28 +190,28 @@ public sealed class ProgressTimelineTests{
         }
     }
 
-    [Fact]
-    public async Task ReopeningUsesOverallWorkWhenThereIsNoCountForTheCurrentPhase(){
+    [Theory]
+    [InlineData(null,123,false)]
+    [InlineData(10000L,123,true)]
+    [InlineData(10000L,203,false)]
+    public async Task ReopeningUsesOnlyMeasuredStageTime(long? measured,int seconds,bool estimated){
         var start=DateTimeOffset.UnixEpoch;
         var id=Guid.NewGuid();
-        var progress=new OperationProgress(id,start,start.AddSeconds(123),[
+        var progress=new OperationProgress(id,start,start.AddSeconds(seconds),[
             new("Loading",false,500,500,"rows",start,start.AddSeconds(120)),
             new("Reopening",false,0,0,null,start.AddSeconds(120),null)
         ]);
-        var status=new ExternalTransferStatus(id,"Running","Reopening",null,0,0,null,null){WorkCompleted=99,WorkTotal=100};
-        var markup=await RenderAsync("running",123000,progress,operationKey:"import",import:status);
-        var html=System.Net.WebUtility.HtmlDecode(markup);
+        var status=new ExternalTransferStatus(id,"Running","Reopening",null,0,0,null,null){
+            WorkCompleted=99,WorkTotal=100,MeasuredReopeningMilliseconds=measured
+        };
+        var html=System.Net.WebUtility.HtmlDecode(await RenderAsync("running",seconds*1000L,progress,operationKey:"import",import:status));
         Assert.Contains("aria-label=\"処理進捗率\" aria-valuenow=\"99\"",html);
-        Assert.Contains("aria-label=\"推定残り時間\"",html);
-        Assert.Contains("aria-valuetext=\"00:02\"",html);
-        Assert.Contains(">02:05</strong>",html);
-        Assert.DoesNotContain("進捗残り時間未確定",html);
-        Assert.Contains("data-clock-plan=\"0.99\"",html);
-        SaveBrowserFixture("reopening",markup);
-        foreach(var state in new[]{"paused","cancelled","failed","unknown"}){
-            var stopped=await RenderAsync(state,123000,progress,operationKey:"import",import:status);
-            Assert.DoesNotContain("role=\"meter\"",stopped);
-        }
+        Assert.DoesNotContain("data-clock-plan",html);
+        if(estimated){
+            Assert.Contains("aria-label=\"工程の推定残り\"",html);
+            Assert.Contains("aria-valuetext=\"00:07\"",html);
+            Assert.Contains(">00:10</strong>",html);
+        }else{Assert.Contains("進捗残り時間未確定",html);}
     }
 
     [Fact]

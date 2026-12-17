@@ -55,6 +55,8 @@ public sealed record ExternalImportReport(string Database,string DefinitionId,lo
 public sealed record ExternalTransferStatus(Guid OperationId,string State,string Phase,string? Table,long Rows,long TotalRows,string? Error,ExternalImportReport? Report){
     /// <summary>同じ取り込みで実際に観測した工程の進捗。</summary>
     public OperationProgress? Timeline{get;init;}
+    /// <summary>同じ取り込み条件で直近に成功した再オープン工程の実測時間。標本がなければ null。</summary>
+    public long? MeasuredReopeningMilliseconds{get;init;}
     public ImportForeignKeyViolation[] Violations{get;init;}=[];
     /// <summary>現在の段階で全表を通じて処理した行数。計数できない段階では null。</summary>
     public long? ProcessedRows{get;init;}

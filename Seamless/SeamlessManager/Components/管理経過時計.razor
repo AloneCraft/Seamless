@@ -14,10 +14,17 @@
         (全工程判明||操作キー=="preview"||計画.Current is{UnitName:null})){
         計画の割合=割合(計画.DoneSteps,工程一覧.Length);
     }
+    var 再開確認中=状態=="running"&&取り込み進捗?.Phase=="Reopening";
+    if(再開確認中&&取り込み進捗?.MeasuredReopeningMilliseconds is long 実測ミリ秒&&実測ミリ秒>0&&
+        進捗 is{Current:{Name:"Reopening",StartedAt:{} 開始}}&&!工程一覧.Any(工程=>工程.Name is "Paused" or "ForeignKeyViolations")){
+        var 総秒=実測ミリ秒/1000d;
+        var 済み秒=Math.Max(0,(進捗.At-開始).TotalSeconds);
+        if(済み秒<総秒){工程時間の推定=new(済み秒,総秒-済み秒,総秒,null,null,[]);}
+    }
     var 工程残りを表示=工程時間の推定?.RemainingSeconds is >0;
     var 残り時間の名=工程残りを表示?"工程の推定残り":"推定残り時間";
     var 時計表示=工程残りを表示?工程時間の推定!:表示;
-    var 推定に使う割合=時計表示.RemainingSeconds is null&&計画の割合 is >0 and <1?計画の割合:null;
+    var 推定に使う割合=!再開確認中&&時計表示.RemainingSeconds is null&&計画の割合 is >0 and <1?計画の割合:null;
     if(推定に使う割合 is double 完了割合){
         var 実測秒=表示.ElapsedSeconds;
         if(実測秒==0&&進捗?.Current?.StartedAt is{} 工程開始){実測秒=(工程開始-進捗.StartedAt).TotalSeconds;}

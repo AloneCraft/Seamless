@@ -22,6 +22,23 @@ internal sealed partial class ExternalTransferService(ManagementService? service
     private readonly ConcurrentDictionary<Guid,ExternalTransferStatus> operations=new();
     private readonly ConcurrentDictionary<Guid,ImportCancellation> cancellations=new();
     private readonly ConcurrentDictionary<Guid,GatewayImport> gatewayImports=new();
+    private sealed record ReopeningKey(string Actor,string Server,string Database,bool SchemaOnly,bool Capture);
+    private sealed record ReopeningSample(ReopeningKey Key,long Milliseconds);
+    private ReopeningSample? lastReopening;
+
+    private long? ReopeningEstimate(ReopeningKey key){
+        var sample=Volatile.Read(ref this.lastReopening);
+        return sample?.Key==key?sample.Milliseconds:null;
+    }
+
+    private void RecordReopening(ReopeningKey key,ExternalTransferStatus status){
+        var steps=status.Timeline?.Steps;
+        if(steps is null||steps.Any(step=>step.Name is "Paused" or "ForeignKeyViolations")){return;}
+        var step=steps.LastOrDefault(step=>step.Name=="Reopening"&&step.FinishedAt is not null);
+        if(step?.StartedAt is not{} start||step.FinishedAt is not{} finish||finish<=start){return;}
+        Volatile.Write(ref this.lastReopening,new(key,(long)Math.Ceiling((finish-start).TotalMilliseconds)));
+    }
+
 
     private sealed class ImportCancellation(string? owner=null):IDisposable{
         internal readonly long TimelineStart=System.Diagnostics.Stopwatch.GetTimestamp();
@@ -141,13 +158,14 @@ internal sealed partial class ExternalTransferService(ManagementService? service
             if(Directory.Exists(directory)&&Directory.EnumerateFileSystemEntries(directory).Any()){throw new ManagementException("Conflict","空のプロジェクト保存先を指定してください。");}
         }
         // 接続とパスワードを、裏で動かす前に確かめる(パスワードは要求の中だけに持ち、記録に残さない)。
-        _=this.Resolve(request.Preview.Connection);
-        var status=StartStatus(request);
+        var (_,builder)=this.Resolve(request.Preview.Connection);
+        var reopening=new ReopeningKey(user.Name,builder.DataSource,request.Preview.SourceDatabase,request.SchemaOnly,request.AllowPartialImport);
+        var status=StartStatus(request) with{MeasuredReopeningMilliseconds=this.ReopeningEstimate(reopening)};
         if(!this.operations.TryAdd(request.OperationId,status)){throw new ManagementException("Conflict","操作IDは別の要求に使用されています。");}
         var cancellation=new ImportCancellation(user.Name);
         if(request.AllowPartialImport&&!request.SchemaOnly){cancellation.BeginCapture();}
         this.cancellations[request.OperationId]=cancellation;
-        _=Task.Run(()=>this.RunImportAsync(user,request,directory,cancellation));
+        _=Task.Run(()=>this.RunImportAsync(user,request,directory,cancellation,reopening));
         return status;
     }
 
@@ -238,7 +256,7 @@ internal sealed partial class ExternalTransferService(ManagementService? service
         public void Dispose(){if(ownsSource){source.Dispose();}}
     }
 
-    private async Task RunImportAsync(UserAccount user,ExternalImportRequest request,string? directory,ImportCancellation cancellation){
+    private async Task RunImportAsync(UserAccount user,ExternalImportRequest request,string? directory,ImportCancellation cancellation,ReopeningKey reopening){
         var id=request.OperationId;
         var token=cancellation.Token;
         var timelineStart=cancellation.TimelineStart;
@@ -354,6 +372,7 @@ internal sealed partial class ExternalTransferService(ManagementService? service
             }
             var tables=prepared.Generated.Tables.Select(table=>new ExternalTableSummary(table.SourceSchema,table.SourceTable,counts.GetValueOrDefault(table.ObjectName))).ToArray();
             var report=new ExternalImportReport(published.Definition.Database,published.Definition.Id,published.Version,tables,prepared.Views,prepared.Issues,operation.BackupPath,projectPath){Routines=prepared.Routines,DisabledForeignKeys=schemaOnly?[]:this.Status(id).Violations};
+            this.RecordReopening(reopening,this.operations[id]);
             Set(current=>FinishedStatus(current,report));
         }catch(Exception error){
             Set(current=>WithImportError(current,error,token));
@@ -470,8 +489,9 @@ internal sealed partial class ExternalTransferService(ManagementService? service
         operation.Demand(operation.Snapshot.ServerId,SecurityPermission.CreateDatabase);
         ArgumentNullException.ThrowIfNull(request);
         if(request.OperationId==Guid.Empty){throw new ManagementException("InvalidRequest","操作IDを指定してください。");}
-        _=this.Resolve(request.Preview.Connection);
-        var status=StartStatus(request);
+        var (_,builder)=this.Resolve(request.Preview.Connection);
+        var reopening=new ReopeningKey(operation.Snapshot.Subject.ToString(),builder.DataSource,request.Preview.SourceDatabase,request.SchemaOnly,request.AllowPartialImport);
+        var status=StartStatus(request) with{MeasuredReopeningMilliseconds=this.ReopeningEstimate(reopening)};
         var entry=new GatewayImport(operation.Snapshot.Subject,status);
         if(request.AllowPartialImport&&!request.SchemaOnly){entry.Cancellation.BeginCapture();}
         if(!this.gatewayImports.TryAdd(request.OperationId,entry)){
@@ -485,6 +505,7 @@ internal sealed partial class ExternalTransferService(ManagementService? service
                 try{
                     var report=await this.ImportGatewayAsync(transactions,operation,request,entry.Cancellation.Token).ConfigureAwait(false);
                     var before=Volatile.Read(ref entry.Status);
+                    this.RecordReopening(reopening,before);
                     Volatile.Write(ref entry.Status,Track(before,FinishedStatus(before,report),entry.Cancellation.TimelineStart));
                 }catch(Exception error){
                     var before=Volatile.Read(ref entry.Status);

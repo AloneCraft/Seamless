@@ -21,6 +21,34 @@ namespace Management.Tests;
 /// 下見 → 保存先なしで取り込み → プロジェクトを保存 → 行の読み取り → バックアップ付きの置き換えまで通す。
 /// </summary>
 public sealed class ExternalImport{
+    [ExternalSqlServerFact,Trait("Category","LiveSqlServer")]
+    public async Task AdventureWorksReopeningUsesMeasuredStageTime(){
+        var root=Path.Combine(Environment.GetEnvironmentVariable("SEAMLESS_MANAGEMENT_TEST_ROOT")!,"adventure-reopening-"+Guid.NewGuid().ToString("N"));
+        using var store=ManagementStore.Initialize(root,"admin","TestPassword-123");
+        using var service=new Seamless.Management.Server.ManagementService(store,null,startAuditWorker:false){UseSdkBuilds=true};
+        using var projects=new SourceProjectService();
+        var user=new UserAccount("admin","",[new("*",ManagementPermission.All)]);
+        var observed=new System.Collections.Concurrent.ConcurrentQueue<ExternalTransferStatus>();
+        var transfer=new ExternalTransferService(service,projects,new MemoryCredentials(),observed.Enqueue);
+        long? measured=null;
+        for(int i=0;i<2;i++){
+            var request=new ExternalImportPreviewRequest(new("SqlServer",Connection!),"AdventureWorks2016","MeasuredAdventure"+i);
+            var preview=await transfer.PreviewAsync(user,request,CancellationToken.None);
+            var result=await RunAsync(transfer,new(request,preview.Token,null,false,Guid.NewGuid()){AllowPartialImport=true});
+            Assert.True(result.State=="Succeeded",result.Error);
+            Assert.Equal(71,result.Report!.Tables.Length);
+            Assert.Equal(760838,result.Report.Tables.Sum(table=>table.Rows));
+            var timeline=Assert.IsType<OperationProgress>(result.Timeline);
+            var reopen=Assert.Single(timeline.Steps,step=>step.Name=="Reopening");
+            var duration=reopen.FinishedAt!.Value-reopen.StartedAt!.Value;
+            Console.WriteLine($"AdventureReopen {i} {duration.TotalSeconds:F3} total {(timeline.At-timeline.StartedAt).TotalSeconds:F3}");
+            Assert.True(duration>TimeSpan.Zero);
+            var reopening=Assert.Single(observed,status=>status.OperationId==result.OperationId&&status.Phase=="Reopening");
+            Assert.Equal(measured,reopening.MeasuredReopeningMilliseconds);
+            measured=(long)Math.Ceiling(duration.TotalMilliseconds);
+        }
+    }
+
     [Fact]
     public void FullImportWorkIncludesDefinitionChecksAndPerTablePhases(){
         const int definitions=71+20+21+17;
