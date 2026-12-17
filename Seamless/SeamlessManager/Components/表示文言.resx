@@ -1551,9 +1551,6 @@
   <data name="変更を保存 ({0})" xml:space="preserve">
     <value>変更を保存 ({0})</value>
   </data>
-  <data name="公開版 v{0} の問い合わせを実行します。" xml:space="preserve">
-    <value>公開版 v{0} の問い合わせを実行します。</value>
-  </data>
   <data name="引数 {0}" xml:space="preserve">
     <value>引数 {0}</value>
   </data>
@@ -1951,10 +1948,8 @@
   <data name="実行時の計測" xml:space="preserve"><value>実行時の計測</value></data>
   <data name="計測なし" xml:space="preserve"><value>計測なし</value></data>
   <data name="軽量実測" xml:space="preserve"><value>軽量実測</value></data>
-  <data name="計測設定は次回の実行に適用します。" xml:space="preserve"><value>計測設定は次回の実行に適用します。</value></data>
   <data name="実行を取り消す" xml:space="preserve"><value>実行を取り消す</value></data>
   <data name="実行を取り消しました。" xml:space="preserve"><value>実行を取り消しました。</value></data>
-  <data name="統計を表示" xml:space="preserve"><value>統計を表示</value></data>
   <data name="実行の軽量実測" xml:space="preserve"><value>実行の軽量実測</value></data>
   <data name="経過時間" xml:space="preserve"><value>経過時間</value></data>
   <data name="DBゲート待機" xml:space="preserve"><value>DBゲート待機</value></data>

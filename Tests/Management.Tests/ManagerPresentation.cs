@@ -102,7 +102,6 @@ public sealed class ManagerPresentation{
     [InlineData("元に戻す ({0})","Undo (12)")]
     [InlineData("変更を保存 ({0})","Save changes (12)")]
     [InlineData("操作イベント · {0} 件","Operation events · 12 entries")]
-    [InlineData("公開版 v{0} の問い合わせを実行します。","Run the query from published version v12.")]
     public void DynamicDetailsUseTheCurrentLanguage(string template,string expected){
         var previous=CultureInfo.CurrentUICulture;
         try{
@@ -140,11 +139,12 @@ public sealed class ManagerPresentation{
                 Assert.Equal("New row Id",表示文言.取得("新規行 {0}","Id"));
                 Assert.Equal("Query.cs · Start 3 · Length 5",表示文言.取得("{0} · 開始 {1} · 長さ {2}","Query.cs",3,5));
                 var query=new Seamless.Management.QueryDesign("FindItems","dbo",Seamless.Management.DatabaseQueryKind.TableFunction,[],[new("minPrice","decimal")],"ISet<Item>","");
-                var result=await renderer.RenderComponentAsync<問い合わせ結果>(ParameterView.FromDictionary(new Dictionary<string,object?>{{"DB名","Sample"},{"定義",query},{"公開版",12L}}));
+                var result=await renderer.RenderComponentAsync<関数データ>(ParameterView.FromDictionary(new Dictionary<string,object?>{
+                    {"DB名","Sample"},{"対象",new Seamless.Management.CatalogObject("dbo.FindItems","FindItems","dbo","TableFunction","ISet<Item>")},{"ビュー",query},{"公開版",12L}
+                }));
                 var queryHtml=WebUtility.HtmlDecode(result.ToHtmlString());
-                Assert.Contains("Run the query from published version v12.",queryHtml);
-                Assert.Contains("Argument minPrice",queryHtml);Assert.Contains("dbo.FindItems",queryHtml);
-                Assert.DoesNotContain("公開版",queryHtml);
+                Assert.Contains("Argument minPrice",queryHtml);Assert.Contains("Run query",queryHtml);
+                Assert.DoesNotContain("引数 minPrice",queryHtml);
             });
         }finally{CultureInfo.CurrentUICulture=previous;}
     }

@@ -1551,9 +1551,6 @@
   <data name="変更を保存 ({0})" xml:space="preserve">
     <value>Save changes ({0})</value>
   </data>
-  <data name="公開版 v{0} の問い合わせを実行します。" xml:space="preserve">
-    <value>Run the query from published version v{0}.</value>
-  </data>
   <data name="引数 {0}" xml:space="preserve">
     <value>Argument {0}</value>
   </data>
@@ -1955,10 +1952,8 @@
   <data name="計測設定" xml:space="preserve"><value>Measurement settings</value></data>
   <data name="計測して再読込" xml:space="preserve"><value>Reload and measure</value></data>
   <data name="計測して実行" xml:space="preserve"><value>Run and measure</value></data>
-  <data name="計測設定は次回の実行に適用します。" xml:space="preserve"><value>Measurement settings apply to the next execution.</value></data>
   <data name="実行を取り消す" xml:space="preserve"><value>Cancel execution</value></data>
   <data name="実行を取り消しました。" xml:space="preserve"><value>Execution canceled.</value></data>
-  <data name="統計を表示" xml:space="preserve"><value>Show statistics</value></data>
   <data name="実行の軽量実測" xml:space="preserve"><value>Lightweight execution statistics</value></data>
   <data name="経過時間" xml:space="preserve"><value>Elapsed time</value></data>
   <data name="DBゲート待機" xml:space="preserve"><value>DB gate wait</value></data>

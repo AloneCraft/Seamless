@@ -4,12 +4,10 @@ using Microsoft.AspNetCore.Components;
 using Microsoft.AspNetCore.Components.Web;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
-using Microsoft.JSInterop;
 using Seamless.Management;
 using Seamless.Management.Components;
 using Seamless.Management.Server;
 using Designer=Seamless.Management.DatabaseDesigner;
-using ResultsView=Seamless.Management.Components.問い合わせ結果;
 
 namespace Management.Tests;
 
@@ -90,25 +88,30 @@ public sealed class QueryExecutionMeasurements{
         Assert.Equal("InvalidRequest",invalid.Code);
     }
 
-    [Fact]public async Task MeasurementAndVisibilityChangesDoNotExecuteAndOnlySummaryPublishesStatistics(){
-        var calls=0;var callbacks=0;
+    [Fact]public async Task MeasurementAndVisibilityChangesDoNotExecuteAndOnlyMeasuredRunsPublishStatistics(){
+        var calls=0;var measurements=new List<ObjectExecutionStatistics>();
         var operations=DispatchProxy.Create<IManagementOperations,ReadOperations>();
         ((ReadOperations)(object)operations).Read=(_,args)=>{
             calls++;var request=(ObjectExecutionRequest)args[0]!;
             Assert.Equal(calls==1?ObjectExecutionMeasurementMode.None:ObjectExecutionMeasurementMode.Summary,request.MeasurementMode);
-            return Task.FromResult(Result());
+            var result=Result();
+            return Task.FromResult(calls==1?result with{Statistics=null}:result);
         };
-        using var provider=Provider(operations);await using var renderer=new HtmlRenderer(provider,provider.GetRequiredService<ILoggerFactory>());
+        using var provider=PublishedMetadataDocuments.RenderServices(operations);
+        await using var renderer=new HtmlRenderer(provider,provider.GetRequiredService<ILoggerFactory>());
         await renderer.Dispatcher.InvokeAsync(async()=>{
-            TestResults? view=null;
-            var rendered=await renderer.RenderComponentAsync<TestResults>(Parameters(value=>view=value,_=>callbacks++));
-            Assert.Equal(0,calls);await view!.Execute();Assert.Equal(1,calls);Assert.Equal(0,callbacks);
-            view.Mode(ObjectExecutionMeasurementMode.Summary);view.Show(false);view.Show(true);Assert.Equal(1,calls);
-            await view.Execute();view.Refresh();Assert.Equal(2,calls);Assert.Equal(1,callbacks);
-            Assert.Contains("軽量実測表示",System.Net.WebUtility.HtmlDecode(rendered.ToHtmlString()));
+            DataView? view=null;
+            var rendered=await renderer.RenderComponentAsync<DataView>(Parameters(value=>view=value,measurements.Add));
+            view!.SetMeasurement(ObjectExecutionMeasurementMode.None);
+            Assert.Equal(0,calls);await view.Execute();Assert.Equal(1,calls);Assert.Empty(measurements);
+            view.SetMeasurement(ObjectExecutionMeasurementMode.Summary);
+            await view.SetParametersAsync(ParameterView.FromDictionary(new Dictionary<string,object?>{{"表示中か",false}}));
+            await view.SetParametersAsync(ParameterView.FromDictionary(new Dictionary<string,object?>{{"表示中か",true}}));
+            Assert.Equal(1,calls);
+            await view.Execute(measured:true);view.Refresh();
+            Assert.Equal(2,calls);Assert.Single(measurements);
+            Assert.Contains("データ実行統計",System.Net.WebUtility.HtmlDecode(rendered.ToHtmlString()));
             Assert.Contains("<strong>v1</strong>",rendered.ToHtmlString());
-            Assert.DoesNotContain("v@",rendered.ToHtmlString());
-            view.Show(false);Assert.DoesNotContain("軽量実測表示",System.Net.WebUtility.HtmlDecode(rendered.ToHtmlString()));Assert.Equal(2,calls);Assert.Equal(1,callbacks);
         });
     }
 
@@ -118,14 +121,47 @@ public sealed class QueryExecutionMeasurements{
         var completion=new TaskCompletionSource<ObjectExecutionResult>(TaskCreationOptions.RunContinuationsAsynchronously);
         var operations=DispatchProxy.Create<IManagementOperations,ReadOperations>();
         ((ReadOperations)(object)operations).Read=(_,args)=>{token=(CancellationToken)args[1]!;return completion.Task;};
-        using var provider=Provider(operations);await using var renderer=new HtmlRenderer(provider,provider.GetRequiredService<ILoggerFactory>());
+        using var provider=PublishedMetadataDocuments.RenderServices(operations);
+        await using var renderer=new HtmlRenderer(provider,provider.GetRequiredService<ILoggerFactory>());
         await renderer.Dispatcher.InvokeAsync(async()=>{
-            TestResults? view=null;
-            var rendered=await renderer.RenderComponentAsync<TestResults>(Parameters(value=>view=value,_=>callbacks++));
-            view!.Mode(ObjectExecutionMeasurementMode.Summary);var executing=view.Execute();
+            DataView? view=null;
+            var rendered=await renderer.RenderComponentAsync<DataView>(Parameters(value=>view=value,_=>callbacks++));
+            var executing=view!.Execute(measured:true);
             if(dispose){view.Dispose();view.Dispose();}else{await view.SetParametersAsync(Parameters(value=>view=value,_=>callbacks++,"AnotherDB"));}
             Assert.True(token.IsCancellationRequested);completion.SetResult(Result());await executing;view.Refresh();
-            Assert.Equal(0,callbacks);Assert.DoesNotContain("軽量実測表示",System.Net.WebUtility.HtmlDecode(rendered.ToHtmlString()));
+            Assert.Equal(0,callbacks);Assert.DoesNotContain("データ実行統計",System.Net.WebUtility.HtmlDecode(rendered.ToHtmlString()));
+        });
+    }
+
+    [Theory][InlineData(false)][InlineData(true)]
+    public async Task ExplicitCancellationDiscardsLateResponse(bool failed){
+        var callbacks=0;
+        var traces=new List<Guid?>();
+        CancellationToken token=default;
+        var completion=new TaskCompletionSource<ObjectExecutionResult>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var operations=DispatchProxy.Create<IManagementOperations,ReadOperations>();
+        ((ReadOperations)(object)operations).Read=(_,args)=>{token=(CancellationToken)args[1]!;return completion.Task;};
+        using var provider=PublishedMetadataDocuments.RenderServices(operations);
+        await using var renderer=new HtmlRenderer(provider,provider.GetRequiredService<ILoggerFactory>());
+        await renderer.Dispatcher.InvokeAsync(async()=>{
+            DataView? view=null;
+            var rendered=await renderer.RenderComponentAsync<DataView>(Parameters(value=>view=value,_=>callbacks++,traced:traces.Add));
+            var executing=view!.Execute(measured:true);
+            view.Cancel();
+            Assert.True(token.IsCancellationRequested);
+            if(failed){
+                completion.SetException(new ManagementException("OperationFailed","late-query-error"));
+            }else{
+                completion.SetResult(Result() with{TraceExecutionId=Guid.NewGuid()});
+            }
+            await executing;
+            view.Refresh();
+            var html=System.Net.WebUtility.HtmlDecode(rendered.ToHtmlString());
+            Assert.Contains("実行を取り消しました。",html);
+            Assert.DoesNotContain("late-query-error",html);
+            Assert.DoesNotContain("データ実行統計",html);
+            Assert.Equal(0,callbacks);
+            Assert.Empty(traces);
         });
     }
 
@@ -283,16 +319,18 @@ public sealed class QueryExecutionMeasurements{
     }
 
     private static ObjectExecutionResult Result()=>new(1,true,null,[JsonSerializer.SerializeToElement(new{Id=1})],[new("Id","int")],true){Statistics=new(Guid.NewGuid(),"measurements","ItemList",1,new('A',64),DateTimeOffset.UnixEpoch,DateTimeOffset.UnixEpoch.AddMilliseconds(12),TimeSpan.FromMilliseconds(12),TimeSpan.FromMilliseconds(3),TimeSpan.FromMilliseconds(5),2,1,true)};
-    private static ServiceProvider Provider(IManagementOperations operations)=>new ServiceCollection().AddLogging().AddSingleton(operations).AddSingleton<IJSRuntime,StaticRenderScripts>().BuildServiceProvider();
-    private static ParameterView Parameters(Action<TestResults> capture,Action<ObjectExecutionStatistics> measured,string database="Measurements")=>ParameterView.FromDictionary(new Dictionary<string,object?>{
-        {"Capture",capture},{"DB名",database},{"公開版",1L},{"定義",new QueryDesign("ItemList","",DatabaseQueryKind.View,[],[],"","")},{"実測完了時",EventCallback.Factory.Create(measured,measured)}
+    internal static ParameterView Parameters(Action<DataView> capture,Action<ObjectExecutionStatistics>? measured=null,string database="Measurements",Action<Guid?>? traced=null)=>ParameterView.FromDictionary(new Dictionary<string,object?>{
+        {"Capture",capture},{"DB名",database},{"公開版",1L},{"対象",new CatalogObject("Amount","Amount","","ScalarFunction","int")},
+        {"実測完了時",measured is null?default(EventCallback<ObjectExecutionStatistics?>):EventCallback.Factory.Create<ObjectExecutionStatistics?>(measured,value=>{if(value is not null){measured(value);}})},
+        {"トレース実行時",traced is null?default(EventCallback<Guid?>):EventCallback.Factory.Create(traced,traced)}
     });
-    public sealed class TestResults:ResultsView{
-        [Parameter]public Action<TestResults> Capture{get;set;}=null!;
+    public sealed class DataView:関数データ{
+        [Parameter]public Action<DataView> Capture{get;set;}=null!;
         protected override void OnInitialized()=>this.Capture(this);
-        public Task Execute()=>(Task)typeof(ResultsView).GetMethod("実行時Async",BindingFlags.Instance|BindingFlags.NonPublic)!.Invoke(this,null)!;
-        public void Mode(ObjectExecutionMeasurementMode value)=>typeof(ResultsView).GetField("計測モード",BindingFlags.Instance|BindingFlags.NonPublic)!.SetValue(this,value);
-        public void Show(bool value){typeof(ResultsView).GetField("統計表示か",BindingFlags.Instance|BindingFlags.NonPublic)!.SetValue(this,value);this.StateHasChanged();}
+        public Task Execute(bool measured=false)=>(Task)typeof(関数データ).GetMethod("実行時Async",BindingFlags.Instance|BindingFlags.NonPublic)!.Invoke(this,[measured,true,null])!;
+        public void Cancel()=>typeof(関数データ).GetMethod("利用者取消時",BindingFlags.Instance|BindingFlags.NonPublic)!.Invoke(this,null);
+        public void SetMeasurement(ObjectExecutionMeasurementMode value)=>typeof(関数データ).GetField("計測",BindingFlags.Instance|BindingFlags.NonPublic)!.SetValue(this,value);
+        public void SetTrace(QueryTraceOptions? value)=>typeof(関数データ).GetField("記録設定",BindingFlags.Instance|BindingFlags.NonPublic)!.SetValue(this,value);
         public void Refresh()=>this.StateHasChanged();
     }
     public class ReadOperations:DispatchProxy{

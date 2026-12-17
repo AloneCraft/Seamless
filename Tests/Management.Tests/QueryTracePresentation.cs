@@ -9,7 +9,6 @@ using Microsoft.Extensions.Logging;
 using Seamless.Management;
 using TraceView=Seamless.Management.Components.クエリトレース;
 using TraceOptionsView=Seamless.Management.Components.トレース設定;
-using ResultView=Seamless.Management.Components.問い合わせ結果;
 
 namespace Management.Tests;
 
@@ -29,27 +28,34 @@ public sealed class QueryTracePresentation{
             Assert.Contains("今回起動の収集状況",html);Assert.Contains("表示中の記録8件",html);
         });
     }
-    [Fact]public async Task SettingsApplyOnlyToTheNextExecutionAndEachExecutionResetsTheTraceIdentity(){
-        var requests=new List<ObjectExecutionRequest>();var notifications=new List<Guid?>();var id=Guid.NewGuid();
+    [Fact]public async Task SettingsApplyOnlyToTheNextMeasuredExecutionAndReportItsTraceIdentity(){
+        var requests=new List<ObjectExecutionRequest>();var notifications=new List<Guid?>();
+        var boundaryTrace=Guid.NewGuid();var sampledTrace=Guid.NewGuid();
         var operations=Operations((name,args)=>{
             Assert.Equal(nameof(IManagementOperations.ExecuteObjectAsync),name);var request=(ObjectExecutionRequest)args[0]!;requests.Add(request);
-            return Task.FromResult(new ObjectExecutionResult(1,false,JsonSerializer.SerializeToElement(7),[],[],false){TraceExecutionId=request.TraceOptions is null?null:id});
+            var trace=request.TraceOptions?.RecordMode switch{
+                QueryTraceRecordMode.BoundaryEvents=>boundaryTrace,
+                QueryTraceRecordMode.TimeSampled=>sampledTrace,
+                _=>(Guid?)null
+            };
+            return Task.FromResult(new ObjectExecutionResult(1,false,JsonSerializer.SerializeToElement(7),[],[],false){TraceExecutionId=trace});
         });
-        using var provider=Provider(operations);await using var renderer=new HtmlRenderer(provider,provider.GetRequiredService<ILoggerFactory>());
+        using var provider=PublishedMetadataDocuments.RenderServices(operations);
+        await using var renderer=new HtmlRenderer(provider,provider.GetRequiredService<ILoggerFactory>());
         await renderer.Dispatcher.InvokeAsync(async()=>{
-            TestResults? view=null;
-            await renderer.RenderComponentAsync<TestResults>(ParameterView.FromDictionary(new Dictionary<string,object?>{
-                {"Capture",(Action<TestResults>)(value=>view=value)},{"DB名","DB"},{"公開版",1L},{"定義",new QueryDesign("Amount","",DatabaseQueryKind.ScalarFunction,[],[],"int","")},
-                {"トレース実行時",EventCallback.Factory.Create<Guid?>(notifications,(Guid? value)=>notifications.Add(value))}
-            }));
+            QueryExecutionMeasurements.DataView? view=null;
+            await renderer.RenderComponentAsync<QueryExecutionMeasurements.DataView>(
+                QueryExecutionMeasurements.Parameters(value=>view=value,traced:notifications.Add));
             var settings=new TraceOptionsView();
             typeof(TraceOptionsView).GetProperty("値変更時")!.SetValue(settings,EventCallback.Factory.Create<QueryTraceOptions?>(new object(),(QueryTraceOptions? value)=>view!.SetTrace(value)));
             await Change(settings,"方式変更時Async","BoundaryEvents");await Change(settings,"完全性変更時Async","Complete");Assert.Empty(requests);
-            await view!.Execute();Assert.Equal(QueryTraceReliability.Complete,Assert.Single(requests).TraceOptions!.Reliability);Assert.Equal(new Guid?[]{null,id},notifications);
-            await Change(settings,"方式変更時Async","TimeSampled");Assert.Single(requests);
-            await view.Execute();Assert.Equal(QueryTraceReliability.BestEffort,requests[1].TraceOptions!.Reliability);
-            await Change(settings,"方式変更時Async","None");Assert.Equal(2,requests.Count);
-            await view.Execute();Assert.Null(requests[2].TraceOptions);Assert.Equal(new Guid?[]{null,id,null,id,null,null},notifications);
+            await view!.Execute();Assert.Null(Assert.Single(requests).TraceOptions);
+            await view.Execute(measured:true);Assert.Equal(QueryTraceReliability.Complete,requests[1].TraceOptions!.Reliability);
+            await Change(settings,"方式変更時Async","TimeSampled");Assert.Equal(2,requests.Count);
+            await view.Execute(measured:true);Assert.Equal(QueryTraceReliability.BestEffort,requests[2].TraceOptions!.Reliability);
+            await Change(settings,"方式変更時Async","None");Assert.Equal(3,requests.Count);
+            await view.Execute(measured:true);Assert.Null(requests[3].TraceOptions);
+            Assert.Equal(new Guid?[]{null,boundaryTrace,sampledTrace,null},notifications);
         });
     }
 
@@ -170,11 +176,5 @@ public sealed class QueryTracePresentation{
             var layout=(Seamless.Management.Components.トレース配置)typeof(TraceView).GetField("配置",BindingFlags.Instance|BindingFlags.NonPublic)!.GetValue(this)!;
             typeof(TraceView).GetMethod("説明を選ぶ",BindingFlags.Instance|BindingFlags.NonPublic)!.Invoke(this,[layout.説明[^1]]);this.StateHasChanged();
         }
-    }
-    public sealed class TestResults:ResultView{
-        [Parameter]public Action<TestResults> Capture{get;set;}=null!;
-        protected override void OnInitialized()=>this.Capture(this);
-        public Task Execute()=>(Task)typeof(ResultView).GetMethod("実行時Async",BindingFlags.Instance|BindingFlags.NonPublic)!.Invoke(this,null)!;
-        public void SetTrace(QueryTraceOptions? options)=>typeof(ResultView).GetField("トレース設定値",BindingFlags.Instance|BindingFlags.NonPublic)!.SetValue(this,options);
     }
 }
