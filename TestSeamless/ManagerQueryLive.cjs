@@ -949,6 +949,26 @@ let browser,page,second;
             console.log('Relationship zoom verified in normal and maximized views');
             return frame;
         };
+        if(process.argv[4]==='store-selection'){
+            await page.locator('aside.ナビゲーション [data-対象-id=physical-topology]').click();
+            const screen=page.locator('section.物理構成');
+            const picker=screen.getByLabel('対象ストア');
+            const placement=screen.locator('[data-physical-placement]');
+            await picker.selectOption({index:1});
+            await placement.waitFor();
+            const selected=await picker.locator('option:checked').textContent();
+            assert.notEqual(selected,'すべてのストア');
+            await screen.locator('.物理構成補足 > summary').click();
+            const history=screen.getByLabel('比較する観測時間').locator('option');
+            const count=await history.count();
+            await screen.getByRole('button',{name:'比較用の観測を追加'}).click();
+            await history.nth(count).waitFor({state:'attached'});
+            assert.equal(await picker.locator('option:checked').textContent(),selected);
+            await picker.selectOption({label:'すべてのストア'});
+            await placement.waitFor({state:'detached'});
+            console.log('CHECK store selection through observation and reset');
+            return;
+        }
         if(process.argv[4]==='cache-view'){
             await page.locator('aside.ナビゲーション [data-対象-id=physical-topology]').click();
             const canvas=page.locator('[data-physical-comparison]');

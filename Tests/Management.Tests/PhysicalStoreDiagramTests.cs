@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Net;
+using System.Reflection;
 using Microsoft.AspNetCore.Components;
 using Microsoft.AspNetCore.Components.Web;
 using Microsoft.Extensions.DependencyInjection;
@@ -322,6 +323,49 @@ public sealed class PhysicalStoreDiagramTests{
     }
 
     [Fact]
+    public async Task ObservationInFlightCannotUndoCompletedMove(){
+        var store=new PhysicalStoreLocation("db","Sales","Table:dbo.Orders","/a/orders","A"){PublishedVersion=7,Dedicated=true};
+        var reading=new PhysicalHostReading(default,default,[],[],[],[store],[new("A",150,200,true),new("B",100,200,true)]);
+        var pending=new TaskCompletionSource<PhysicalHostReading>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var operations=DispatchProxy.Create<IManagementOperations,ManagerReadState.ReadOperations>();
+        ((ManagerReadState.ReadOperations)(object)operations).InvokeRead=(name,_)=>name==nameof(IManagementOperations.ReadPhysicalHostAsync)
+            ?pending.Task:throw new InvalidOperationException(name);
+        using var view=new 物理構成ビュー();
+        const BindingFlags flags=BindingFlags.NonPublic|BindingFlags.Instance;
+        var type=view.GetType();
+        type.GetProperty("管理",flags)!.SetValue(view,operations);
+        var observed=type.GetField("最新",flags)!;
+        observed.SetValue(view,reading);
+        type.GetField("ストア番号",flags)!.SetValue(view,0);
+        type.GetField("候補ルート",flags)!.SetValue(view,"B");
+        type.GetField("予定表示",flags)!.SetValue(view,true);
+        var refresh=(Task)type.GetMethod("観測Async",flags)!.Invoke(view,null)!;
+        var move=new PhysicalStoreMoveStatus(Guid.NewGuid(),"db","dbo.Orders","/a/orders","B","Succeeded","/b/orders"){PublishedVersion=7,SourceVolume="A"};
+        type.GetField("移動一覧",flags)!.SetValue(view,new[]{move});
+        observed.SetValue(view,reading with{Stores=[store with{Volume="B",Path="/b/orders"}]});
+        pending.SetResult(reading);
+        await refresh;
+        var current=Assert.Single(((PhysicalHostReading)observed.GetValue(view)!).Stores);
+        Assert.Equal(("/b/orders","B"),(current.Path,current.Volume));
+        Assert.Null(type.GetField("候補ルート",flags)!.GetValue(view));
+        Assert.False((bool)type.GetField("予定表示",flags)!.GetValue(view)!);
+        var selected=type.GetProperty("選択ストア",flags)!;
+        var original=selected.GetValue(view);
+        var choose=type.GetMethod("ストアを選択",flags)!;
+        pending=new(TaskCreationOptions.RunContinuationsAsynchronously);
+        var other=store with{DatabaseId="other",DatabaseName="Other"};
+        pending.SetResult(reading with{Stores=[other,current]});
+        await (Task)type.GetMethod("観測Async",flags)!.Invoke(view,null)!;
+        choose.Invoke(view,[original]);
+        Assert.Equal(1,type.GetField("ストア番号",flags)!.GetValue(view));
+        pending=new(TaskCreationOptions.RunContinuationsAsynchronously);
+        pending.SetResult(reading with{Stores=[other]});
+        await (Task)type.GetMethod("観測Async",flags)!.Invoke(view,null)!;
+        choose.Invoke(view,[original]);
+        Assert.Equal("",selected.GetValue(view));
+    }
+
+    [Fact]
     public void PlacementUpdateHandlesConsecutiveMovesAndIgnoresEarlierPublishedVersions(){
         var older=new PhysicalStoreLocation("db","Sales","Table:dbo.Orders","/a/orders","A"){PublishedVersion=7,Dedicated=true};
         var other=older with{Role="Table:dbo.Customers",Path="/a/customers"};
@@ -335,6 +379,9 @@ public sealed class PhysicalStoreDiagramTests{
         Assert.Equal(("/c/orders","C"),(actual.Path,actual.Volume));
         var copying=物理構成ビュー.移動後の配置(other,[second,first]);
         Assert.Equal(("/b/customers","B"),(copying.Path,copying.Volume));
+        Assert.Equal(new PhysicalStoreCopy("C",true),copying.ActiveCopy);
+        Assert.Null(物理構成ビュー.移動後の配置(copying,[]).ActiveCopy);
+        Assert.Equal(older,物理構成ビュー.移動後の配置(older,[first,second],[first]));
         var observedAfterSwitch=other with{Path="/c/customers",Volume="C"};
         Assert.Equal(observedAfterSwitch,物理構成ビュー.移動後の配置(observedAfterSwitch,[second,first]));
         var nextVersion=older with{PublishedVersion=8,Path="/new/orders"};

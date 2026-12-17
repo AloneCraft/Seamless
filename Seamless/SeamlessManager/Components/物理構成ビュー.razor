@@ -61,7 +61,7 @@
     @if(観測中&&最新 is null){<span role="status">OS の構成を取得中</span>}
     @if(エラー is not null){<p role="alert">@エラー</p>}
     @if(最新 is {} 観測){
-        var 現在=this.実際の移動を表示(観測);
+        var 現在=観測;
         var cpuGroups=現在.Lanes.Where(lane=>lane.Kind=="CPU"&&lane.Topology?.ContainsKey("NUMA")==true).GroupBy(lane=>lane.Topology!["NUMA"]).ToArray();
         var cores=現在.Lanes.Where(lane=>lane.Kind=="PhysicalCore").ToArray();
         var cpuNuma=cpuGroups.SelectMany(group=>group.Select(lane=>(Cpu:lane.Topology?.GetValueOrDefault("ProcessorInstance")??lane.Topology?.GetValueOrDefault("LogicalProcessor"),Numa:group.Key)))
@@ -78,10 +78,10 @@
         var memoryLanes=現在.Lanes.Where(lane=>lane.Kind=="NUMA").ToArray();
         var 資源=資源を配置(現在,cores,memoryLanes,disks.Select(group=>group.First()).ToArray(),interfaces.Select(group=>group.First()).ToArray(),store,候補);
         <div class="物理配置操作">
-            <label>対象ストア <select @bind="ストア番号" @bind:after="ストア変更">
-                <option value="-1">すべてのストア</option>
+            <label>対象ストア <select @bind:get="選択ストア" @bind:set="ストアを選択">
+                <option value="">すべてのストア</option>
                 @for(var index=0;index<現在.Stores.Length;index++){
-                    <option value="@index">@現在.Stores[index].DatabaseName / @現在.Stores[index].Role</option>
+                    <option value="@ストアID[index]">@現在.Stores[index].DatabaseName / @現在.Stores[index].Role</option>
                 }
             </select></label>
             @if(store is not null){
@@ -269,6 +269,12 @@
     private PhysicalHostReading? 最新;
     private int 比較番号=-1;
     private int ストア番号=-1;
+    private string[] ストアID=[];
+    private string 選択ストア=>this.ストア番号<0?"":this.ストアID[this.ストア番号];
+    private void ストアを選択(string? ID){
+        this.ストア番号=Array.IndexOf(this.ストアID,ID);
+        this.ストア変更();
+    }
     private int トポロジー番号;
     private void トポロジー変更(){
         this.起点=this.終点=this.コア選択ID=this.選択経路=null;
@@ -386,6 +392,7 @@
         this.観測中=true;
         this.エラー=null;
         try{
+            var 開始時の移動=this.移動一覧;
             var 新規=await this.管理.ReadPhysicalHostAsync(終了);
             if(終了.IsCancellationRequested){return;}
             if(this.最新 is {} 前回){
@@ -393,9 +400,9 @@
                 if(this.履歴.Count>30){this.履歴.RemoveAt(0);}
                 this.比較番号=this.履歴.Count-1;
             }
-            var 選択=this.最新?.Stores.ElementAtOrDefault(this.ストア番号);
-            this.最新=新規;
-            this.ストア番号=選択 is null?-1:Array.FindIndex(新規.Stores,場所=>場所.DatabaseId==選択.DatabaseId&&場所.Role==選択.Role);
+            // 観測中に届いた移動結果は観測値より新しい。通常の再観測では新しい実測を優先する。
+            this.ストアID=Array.ConvertAll(新規.Stores,static 場所=>$"{場所.DatabaseId.Length}:{場所.DatabaseId}{場所.Role}");
+            this.配置を反映(新規,開始時の移動);
         }catch(Exception error) when(error is ManagementException or IOException or System.Net.Sockets.SocketException){this.エラー=error.Message;}
         catch(OperationCanceledException) when(終了.IsCancellationRequested){}
         finally{this.観測中=false;}
@@ -425,7 +432,7 @@
             var 受付=await this.管理.StartStoreMoveAsync(new(Guid.NewGuid(),場所.DatabaseId,場所.Role[6..],場所.Path,宛先.Root,識別),終了);
             if(終了.IsCancellationRequested){return;}
             if(this.移動一覧.FirstOrDefault(移動=>移動.Id==受付.Id) is{} 確認){受付=確認;}
-            else{this.移動一覧=[..this.移動一覧.Where(移動=>移動.DatabaseId!=受付.DatabaseId||移動.Table!=受付.Table),受付];}
+            else{this.移動を反映([..this.移動一覧.Where(移動=>移動.DatabaseId!=受付.DatabaseId||移動.Table!=受付.Table),受付]);}
             if(時計 is not null&&受付.State is not ("Succeeded" or "Failed")){
                 var 完了=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
                 this.移動完了待ち=(受付.Id,完了);
@@ -460,10 +467,7 @@
                         }else{this.共通時計?.段階を変更("unknown","移動結果を確認中");}
                     }
                     if(!this.移動一覧.SequenceEqual(状態)){
-                        this.移動一覧=状態;
-                        if(this.最新 is{} 観測){
-                            this.最新=観測 with{Stores=観測.Stores.Select(場所=>移動後の配置(場所,状態)).ToArray()};
-                        }
+                        this.移動を反映(状態);
                         await this.InvokeAsync(this.StateHasChanged);
                     }
                 }catch(Exception error) when(error is ManagementException or IOException or System.Net.Sockets.SocketException){
@@ -476,26 +480,47 @@
         }catch(OperationCanceledException) when(キャンセル.IsCancellationRequested){}
     }
 
-    private PhysicalHostReading 実際の移動を表示(PhysicalHostReading 観測)=>観測 with{Stores=観測.Stores.Select(場所=>{
-        var 移動=this.移動一覧.FirstOrDefault(状態=>移動元か(場所,状態));
-        if(移動 is{DestinationPath:not null,State:"Allocated" or "Copying" or "CatchingUp" or "ReadyForCutover" or "WaitingForCutover"}){
-            return 場所 with{ActiveCopy=new(移動.DestinationVolume,移動.State is "Copying" or "CatchingUp")};
-        }
-        return 場所;
-    }).ToArray()};
-
-    internal static PhysicalStoreLocation 移動後の配置(PhysicalStoreLocation 場所,PhysicalStoreMoveStatus[] 状態){
-        var 移動=状態.FirstOrDefault(移動=>同じ表か(場所,移動));
-        if(移動 is{State:"Succeeded",DestinationPath:{} 宛先}){
-            return 場所 with{Path=宛先,Volume=移動.DestinationVolume,ActiveCopy=null};
-        }
-        if(移動 is{State:not ("Failed" or "Succeeded"),SourceVolume:{} 移動元ボリューム}&&場所.Path!=移動.SourcePath&&場所.Path!=移動.DestinationPath){
-            return 場所 with{Path=移動.SourcePath,Volume=移動元ボリューム,ActiveCopy=null};
-        }
-        return 場所;
+    private void 移動を反映(PhysicalStoreMoveStatus[] 状態){
+        var 以前=this.移動一覧;
+        this.移動一覧=状態;
+        if(this.最新 is{} 観測){this.配置を反映(観測,以前);}
     }
 
-    private static bool 移動元か(PhysicalStoreLocation 場所,PhysicalStoreMoveStatus 移動)=>同じ表か(場所,移動)&&場所.Path==移動.SourcePath;
+    private void 配置を反映(PhysicalHostReading 観測,PhysicalStoreMoveStatus[] 以前){
+        var 選択=this.最新?.Stores.ElementAtOrDefault(this.ストア番号);
+        PhysicalStoreLocation[]? 更新=null;
+        for(var i=0;i<観測.Stores.Length;i++){
+            var 元=観測.Stores[i];
+            var 場所=移動後の配置(元,this.移動一覧,以前);
+            if(場所!=元){(更新??=(PhysicalStoreLocation[])観測.Stores.Clone())[i]=場所;}
+        }
+        this.最新=更新 is null?観測:観測 with{Stores=更新};
+        this.ストア番号=選択 is null?-1:Array.FindIndex(this.最新.Stores,場所=>場所.DatabaseId==選択.DatabaseId&&場所.Role==選択.Role);
+        var 現在=this.最新.Stores.ElementAtOrDefault(this.ストア番号);
+        if(選択 is null||現在 is null||現在.Path!=選択.Path||現在.PublishedVersion!=選択.PublishedVersion||
+            !観測.Volumes.Any(候補=>候補.Root==this.候補ルート&&this.候補にできるか(現在,候補))){
+            this.ストア変更();
+        }
+    }
+
+    internal static PhysicalStoreLocation 移動後の配置(PhysicalStoreLocation 場所,PhysicalStoreMoveStatus[] 状態,PhysicalStoreMoveStatus[]? 以前=null){
+        foreach(var 移動 in 状態){
+            if(!同じ表か(場所,移動)){continue;}
+            if(以前 is null||!以前.Contains(移動)){
+                if(移動 is{State:"Succeeded",DestinationPath:{} 宛先}){
+                    return 場所 with{Path=宛先,Volume=移動.DestinationVolume,ActiveCopy=null};
+                }
+                if(移動 is{State:not ("Failed" or "Succeeded"),SourceVolume:{} 移動元ボリューム}&&場所.Path!=移動.SourcePath&&場所.Path!=移動.DestinationPath){
+                    場所=場所 with{Path=移動.SourcePath,Volume=移動元ボリューム};
+                }
+            }
+            if(場所.Path==移動.SourcePath&&移動 is{DestinationPath:not null,State:"Allocated" or "Copying" or "CatchingUp" or "ReadyForCutover" or "WaitingForCutover"}){
+                return 場所 with{ActiveCopy=new(移動.DestinationVolume,移動.State is "Copying" or "CatchingUp")};
+            }
+            break;
+        }
+        return 場所.ActiveCopy is null?場所:場所 with{ActiveCopy=null};
+    }
 
     private static bool 同じ表か(PhysicalStoreLocation 場所,PhysicalStoreMoveStatus 移動)=>
         場所.DatabaseId==移動.DatabaseId&&場所.Role=="Table:"+移動.Table&&場所.PublishedVersion==移動.PublishedVersion;
