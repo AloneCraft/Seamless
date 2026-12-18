@@ -1,10 +1,6 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
-using System.Linq;
-using System.Net.Http;
-using System.Threading;
-using System.Threading.Tasks;
 using Seamless.Execution;
 
 namespace Seamless.Transactions.Collections;
@@ -23,8 +19,8 @@ public sealed partial class TransactionChangeSet<TKey,TRecord> where TKey:notnul
 
     private bool TryReadEncoded(TKey key,out TransactionChange<TRecord> change){
         using var encodedKey=this.resources.Encode(key);
-        if(this.spillIndex is not null){
-            if(!this.spillIndex.TryGetValue(encodedKey.Memory.Span,out var offset)||offset<0){change=default;return false;}
+        if(this.spill is{} spilled){
+            if(!spilled.TryGet(encodedKey.Memory.Span,out var offset)){change=default;return false;}
             change=this.ReadChange(offset);return true;
         }
         if(!this.encodedChanges!.TryGetValue(encodedKey.Memory,out var entry)){change=default;return false;}
@@ -39,16 +35,16 @@ public sealed partial class TransactionChangeSet<TKey,TRecord> where TKey:notnul
 
     /// <summary>true の場合はバッファの所有を引き取る。上書きでは保存済みのキーを維持する。</summary>
     private bool StoreEncoded(OwnedBuffer key,OwnedBuffer change){
-        if(this.spillIndex is not null){this.WriteSpillEncoded(key.Memory.Span,change.Memory.Span);return false;}
+        if(this.spill is{} spilled){spilled.Set(key.Memory.Span,change.Memory.Span);return false;}
         var found=this.encodedChanges!.TryGetValue(key.Memory,out var previous);
         var count=this.encodedChanges.Count;if(!found){count=checked(count+1);}
         var metadata=checked(256L+count*384L);
         var payload=checked(this.encodedPayloadBytes+change.MemoryBytes);
         if(found){payload=checked(payload-previous.Change.MemoryBytes);}else{payload=checked(payload+key.MemoryBytes);}
-        if(checked(metadata+payload)>this.memoryLimit){this.Spill();this.WriteSpillEncoded(key.Memory.Span,change.Memory.Span);return false;}
+        if(checked(metadata+payload)>this.memoryLimit){this.Spill();this.spill!.Set(key.Memory.Span,change.Memory.Span);return false;}
         var before=this.memory.Bytes;
         try{this.memory.Resize(metadata);}
-        catch(ResourceLimitException){this.Spill();this.WriteSpillEncoded(key.Memory.Span,change.Memory.Span);return false;}
+        catch(ResourceLimitException){this.Spill();this.spill!.Set(key.Memory.Span,change.Memory.Span);return false;}
         var storedKey=key;if(found){storedKey=previous.Key;}
         try{this.encodedChanges[key.Memory]=new(storedKey,change);}
         catch{this.memory.Resize(before);throw;}
@@ -72,23 +68,11 @@ public sealed partial class TransactionChangeSet<TKey,TRecord> where TKey:notnul
     }
 
     private IEnumerable<EncodedEntry> EncodedEntries(){
-        if(this.spillIndex is null){foreach(var entry in this.encodedChanges!.Values){this.Check();yield return entry;}yield break;}
-        var order=this.spillOrder!;long position=0;
-        while(position<order.Length){
-            this.Check();order.Position=position;var length=ReadInt(order);
-            if(length<0||length>order.Length-order.Position){throw new InvalidDataException("Invalid transaction key record.");}
-            using var key=this.resources.Rent(length);order.ReadExactly(key.Memory.Span);position=order.Position;
-            if(!this.spillIndex.TryGetValue(key.Memory.Span,out var offset)){throw new InvalidDataException("Transaction change index is missing a key.");}
-            if(offset<0){continue;}
-            using var change=this.ReadEncodedChange(offset);yield return new(key,change);
+        if(this.spill is{} spilled){
+            foreach(var entry in spilled.Entries()){yield return new(entry.Key,entry.Change);}
+            yield break;
         }
-    }
-
-    private OwnedBuffer ReadEncodedChange(long offset){
-        var values=this.spillValues!;values.Position=offset;var length=ReadInt(values);
-        if(length<=0||length>values.Length-values.Position){throw new InvalidDataException("Invalid transaction change record.");}
-        var buffer=this.resources.Rent(length);
-        try{values.ReadExactly(buffer.Memory.Span);return buffer;}catch{buffer.Dispose();throw;}
+        foreach(var entry in this.encodedChanges!.Values){this.Check();yield return entry;}
     }
 
     private IEnumerable<KeyValuePair<TKey,TransactionChange<TRecord>>> EnumerateEncodedValues(){

@@ -32,6 +32,8 @@ callbackのない `.Rows.Count()` / `.Rows.LongCount()` は、同じsnapshotをp
 
 `Seamless.Transactions` は Benchmark に依存しない取引・所有権・WAL の基盤です。型付き保存先への接続と変更集合は `Seamless.Transactions.Collections`、テーブル宣言と取引ビューの生成は `Seamless.Database` / `Seamless.Database.Generator` が担当します。
 
+トランザクションの変更集合がディスクへ退避すると、可変長の変更レコードと動的に拡張するハッシュ索引を、一時ファイル各1本に格納します。一時ファイルは取引の作業領域で、確定データの復旧には既存のWALと保存先を使います。
+
 `TransactionScope.CreateSavepoint(name)` はその時点の変更集合を保持し、`RollbackToSavepoint(name)` は後続の変更と後続の保存点を取り消します。同名は最後の保存点を使用し、大文字小文字を区別します。復帰先の保存点は再利用できます。内部の文単位保存点は `ReleaseSavepoint(name)` で解放します。`ITransactionChanges` の独自参加者は `CreateSnapshot()` を実装する必要があり、未対応の参加者がある場合は保存点の作成を失敗させます。変更集合のコピーも共有予算とディスク退避を使います。
 
 新規領域には `PreparedTransactionJournal` と `new TransactionCoordinator(preparedJournal:journal)` を選択できます。通常の WAL と保存プロファイルの識別情報を分け、既存領域を自動変換しません。変更は上限内の preparation frame (type 3) に分け、最後の commit に LSN 範囲・行数・連鎖 hash・利用者 metadata を保存します。準備だけの ID を確定結果として返しません。metadata だけの DDL 用確定も記録します。既存の単一 frame プロファイルの動作は維持します。

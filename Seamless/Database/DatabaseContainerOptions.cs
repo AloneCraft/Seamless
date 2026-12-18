@@ -15,6 +15,8 @@ public enum DatabaseRecordSerialization{Default,CanonicalV1,RecordGraphV1}
 public sealed record DatabaseContainerOptions {
     [global::System.Text.Json.Serialization.JsonIgnore]
     internal bool PreparedTransactionWal{get;init;}
+    [global::System.Text.Json.Serialization.JsonIgnore]
+    internal int? ExperimentalWalFrameBytes{get;init;}
     /// <summary>新規の保存用SharedV2で、処理済み保存までWALの付随情報を保持する。</summary>
     public string? TransactionMetadataConsumer{get;init;}
     public global::Seamless.Transactions.TransactionConcurrencyMode TransactionConcurrency{get;init;}=global::Seamless.Transactions.TransactionConcurrencyMode.Exclusive;

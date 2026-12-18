@@ -39,6 +39,8 @@ public sealed class TransactionCommitException(Guid id,TransactionOutcomeKind ou
 }
 public sealed partial class TransactionCoordinator:IAsyncDisposable{
     private readonly object initialization=new();
+    // 試験プロセスがWAL同期とStore反映の間で終了するための内部観測点。
+    internal static Action<long>? ExperimentalAfterDurableWal{get;set;}
     private readonly SemaphoreSlim gate=new(1,1);
     private readonly TableAdmission tableAdmission=new();
     private readonly object storeCopiesGate=new();

@@ -628,6 +628,7 @@ public abstract partial class DatabaseContainer{
                 }
                 if(this.Options.GatewayProfile is null){
                     var walOptions=new WalOptions{CatalogIdentity=catalog,MetadataConsumer=this.Options.TransactionMetadataConsumer};
+                    if(this.Options.ExperimentalWalFrameBytes is int frameBytes){walOptions=walOptions with{MaxFrameBytes=frameBytes};}
                     if(this.Options.PreparedTransactionWal){
                         this.preparedSharedJournal=new(Path.Combine(root,walDirectory),walOptions,this.executionResources.Budget);
                         failure=this.preparedSharedJournal.Failure;

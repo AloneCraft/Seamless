@@ -54,7 +54,7 @@
         <Compile Include="TransactionModes/**/*.cs" Exclude="TransactionModes/bin/**;TransactionModes/obj/**" />
       </ItemGroup>
     </When>
-    <When Condition="'$(ExperimentMode)'=='ProductTransactions'">
+    <When Condition="'$(ExperimentMode)'=='ProductTransactions' Or '$(ExperimentMode)'=='ProductSpill'">
       <PropertyGroup>
         <OutputType>Exe</OutputType>
         <TargetFramework>net10.0</TargetFramework>
@@ -78,11 +78,12 @@
         <Using Include="Seamless.Database.Client.Results" />
       </ItemGroup>
       <PropertyGroup>
-        <AssemblyName>ProductTransactions</AssemblyName>
+        <AssemblyName>$(ExperimentMode)</AssemblyName>
         <RootNamespace>ProductTransactions</RootNamespace>
       </PropertyGroup>
       <ItemGroup>
-        <Compile Include="ProductTransactions/**/*.cs" Exclude="ProductTransactions/bin/**;ProductTransactions/obj/**" />
+        <Compile Include="ProductTransactions/**/*.cs" Exclude="ProductTransactions/bin/**;ProductTransactions/obj/**;ProductTransactions/Program.Spill*.cs" Condition="'$(ExperimentMode)'=='ProductTransactions'" />
+        <Compile Include="ProductTransactions/Program.Spill*.cs" Condition="'$(ExperimentMode)'=='ProductSpill'" />
       </ItemGroup>
     </When>
     <When Condition="'$(ExperimentMode)'=='HistoryStoreModes'">
@@ -129,14 +130,14 @@
   </Choose>
   <ItemGroup>
     <None Include="TransactionModes/**/*.cs" Exclude="**/bin/**;**/obj/**" Condition="'$(ExperimentMode)'!='TransactionModes'" />
-    <None Include="ProductTransactions/**/*.cs" Exclude="**/bin/**;**/obj/**" Condition="'$(ExperimentMode)'!='ProductTransactions'" />
+    <None Include="ProductTransactions/**/*.cs" Exclude="**/bin/**;**/obj/**" Condition="'$(ExperimentMode)'!='ProductTransactions' And '$(ExperimentMode)'!='ProductSpill'" />
     <None Include="HistoryStoreModes/**/*.cs" Exclude="**/bin/**;**/obj/**" Condition="'$(ExperimentMode)'!='HistoryStoreModes'" />
     <None Include="GroupByLazyBench/**/*.cs" Exclude="**/bin/**;**/obj/**" Condition="'$(ExperimentMode)'!='GroupByLazyBench'" />
   </ItemGroup>
   <Import Project="../../Seamless/Tsavorite/Core/buildTransitive/Seamless.Tsavorite.Core.targets" Condition="'$(ExperimentMode)'=='TransactionModes'" />
   <Import Project="Sdk.targets" Sdk="Microsoft.NET.Sdk" />
   <Target Name="ValidateExperimentMode" BeforeTargets="PrepareForBuild">
-    <Error Condition="'$(ExperimentMode)'!='TransactionModes' And '$(ExperimentMode)'!='ProductTransactions' And '$(ExperimentMode)'!='HistoryStoreModes' And '$(ExperimentMode)'!='GroupByLazyBench'" Text="Unknown ExperimentMode. Use TransactionModes, ProductTransactions, HistoryStoreModes or GroupByLazyBench." />
+    <Error Condition="'$(ExperimentMode)'!='TransactionModes' And '$(ExperimentMode)'!='ProductTransactions' And '$(ExperimentMode)'!='ProductSpill' And '$(ExperimentMode)'!='HistoryStoreModes' And '$(ExperimentMode)'!='GroupByLazyBench'" Text="Unknown ExperimentMode. Use TransactionModes, ProductTransactions, ProductSpill, HistoryStoreModes or GroupByLazyBench." />
   </Target>
   <PropertyGroup>
     <SeamlessLinqAnalysis>false</SeamlessLinqAnalysis>

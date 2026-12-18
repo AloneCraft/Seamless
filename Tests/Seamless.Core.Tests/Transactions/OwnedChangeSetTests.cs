@@ -65,11 +65,10 @@ public sealed class OwnedChangeSetTests{
         changes.Set(1,new(false,CreateRow(1)));
         TransactionChangeSet<int,Row>.HistoryPoint? point=null;if(history){point=changes.CreateHistoryPoint();}
         using(point){
-            var beforeIndex=checked(4+scope.Codecs.Get<int>().GetEncodedLength(2)+4+1+scope.Codecs.Get<Row>().GetEncodedLength(CreateRow(2)));
-            var available=beforeIndex+10;
-            if(stage==0){available=0;}
-            else if(stage==1){available=4+scope.Codecs.Get<int>().GetEncodedLength(2)+2;}
-            if(history){available+=scope.Codecs.Get<int>().GetEncodedLength(2)+16;}
+            // 2ファイル方式は追記レコードの全長を索引の更新前に確保する。
+            var keyLength=scope.Codecs.Get<int>().GetEncodedLength(2);
+            var recordLength=checked(16+keyLength+1+scope.Codecs.Get<Row>().GetEncodedLength(CreateRow(2))+4);
+            var available=stage switch{0=>0,1=>16+keyLength, _=>recordLength-1};
             using(var pressure=scope.Budget.ReserveTemporaryStorage(scope.Budget.TemporaryStorageLimitBytes-scope.Budget.TemporaryStorageBytes-available)){
                 var occupied=scope.Budget.TemporaryStorageBytes;
                 Assert.Throws<ResourceLimitException>(()=>changes.Set(2,new(false,CreateRow(2))));

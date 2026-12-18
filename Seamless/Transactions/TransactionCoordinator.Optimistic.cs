@@ -242,6 +242,7 @@ public sealed partial class TransactionCoordinator{
                     var receipt=await this.owner.journal.AppendAsync(draft!,cancellationToken).ConfigureAwait(false);accepted=true;lsn=receipt.Lsn;order.Accepted.TrySetResult();
                     await receipt.Durable.ConfigureAwait(false);durable=true;
                 }
+                if(durable){TransactionCoordinator.ExperimentalAfterDurableWal?.Invoke(lsn);}
                 order.Accepted.TrySetResult();
                 if(accepted){await order.PreviousPublication.ConfigureAwait(false);}else{await order.PreviousPublication.WaitAsync(cancellationToken).ConfigureAwait(false);CheckCancellation(context,cancellationToken);}
                 this.owner.failure.ThrowIfFailed();
