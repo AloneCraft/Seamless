@@ -45,7 +45,8 @@ internal sealed class SeamlessAttachBuild:StaticGlobalPropertiesProviderBase{
         // Client だけを起動する場合も依存する Server に直前のプロファイルが残り得る。
         var fileName=Path.GetFileName(project);
         var isServerProject=string.Equals(fileName,"Server.csproj",StringComparison.OrdinalIgnoreCase)
-            ||string.Equals(fileName,"SeamlessDbApp.Server.csproj",StringComparison.OrdinalIgnoreCase);
+            ||string.Equals(fileName,"SeamlessDbApp.Server.csproj",StringComparison.OrdinalIgnoreCase)
+            ||(!string.IsNullOrEmpty(solution)&&string.Equals(fileName,Path.GetFileNameWithoutExtension(solution)+".Server.csproj",StringComparison.OrdinalIgnoreCase));
         if(command!="SeamlessAttach"||(flags&launch)==0||startup?.Length!=1||startup[0] is not string name||
             string.IsNullOrEmpty(solution)||!isServerProject||
             !string.Equals(Path.GetFullPath(Path.Combine(Path.GetDirectoryName(solution),name)),project,StringComparison.OrdinalIgnoreCase)){

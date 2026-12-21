@@ -78,15 +78,19 @@ try {
         $server.Dispose()
     }
     Set-Location $stage
+    $env:PATH="$(Split-Path -Parent $code);$env:PATH"
+    $package=Get-Content .\Editors\package.json -Raw -Encoding UTF8 | ConvertFrom-Json
+    $id=$package.publisher+'.'+$package.name
     foreach($action in 'install','update','remove','reinstall'){
-        & .\Editors\Install-VSCode.ps1 -ExtensionsRoot "$stage\extensions" -Uninstall:($action -eq 'remove')
-        $items=@(Get-ChildItem "$stage\extensions" -Directory)
-        if($items.Count -ne [int]($action -ne 'remove')){throw $action}
+        & .\Editors\Install-VSCode.ps1 -ExtensionsRoot "$stage\extensions" -UserDataDir "$root\profile" -Uninstall:($action -eq 'remove')
+        $list=@(& $code --user-data-dir "$root\profile" --extensions-dir "$stage\extensions" --list-extensions --show-versions)
+        if($LASTEXITCODE){throw "VS Code $action"}
+        $versions=@($list | Where-Object { $_.StartsWith("$id@") })
+        if($action -eq 'remove' -and $versions.Count){throw "削除後も登録済み: $versions"}
         if($action -ne 'remove'){
-            $grid=Join-Path $items[0].FullName 'dataGridPanel.js'
+            if($versions.Count -ne 1 -or $versions[0] -ne "$id@$($package.version)"){throw "VS Code $action $list"}
+            $grid="$stage\extensions\$id-$($package.version)\dataGridPanel.js"
             if((Get-FileHash $grid).Hash -ne (Get-FileHash .\Editors\dataGridPanel.js).Hash){throw "grid $action"}
-            $list=& $code --user-data-dir "$root\profile" --extensions-dir "$stage\extensions" --list-extensions --show-versions
-            if($LASTEXITCODE -or !($list -match '^seamless-local\.seamless-rel@0\.2\.0$')){throw "VS Code $action $list"}
         }
         "PASS $action"
     }

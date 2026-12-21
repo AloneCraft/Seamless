@@ -6,7 +6,7 @@
   "main": "./extension.js",
   "activationEvents": [
     "workspaceContains:Schema/Schema.csproj",
-    "workspaceContains:SeamlessDbApp.Schema/SeamlessDbApp.Schema.csproj",
+    "workspaceContains:*.Schema/*.Schema.csproj",
     "workspaceContains:Server/Seamless.Database.targets"
   ],
   "dependencies": {

@@ -8,7 +8,15 @@ const { openDataGridPanel } = require('./dataGridPanel');
 function isSeamlessSolutionFolder(folderPath, existsSync = fs.existsSync) {
     return existsSync(path.join(folderPath, 'Schema', 'Schema.csproj'))
         || existsSync(path.join(folderPath, 'SeamlessDbApp.Schema', 'SeamlessDbApp.Schema.csproj'))
-        || existsSync(path.join(folderPath, 'Server', 'Seamless.Database.targets'));
+        || existsSync(path.join(folderPath, 'Server', 'Seamless.Database.targets'))
+        || (existsSync(folderPath) && fs.readdirSync(folderPath).some(file => {
+            if (!file.endsWith('.slnx') || file === '.slnx') return false;
+            const name = file.slice(0, -5);
+            return ['Schema', 'Server', 'Client', 'Migration'].every(role => {
+                const project = name + '.' + role;
+                return existsSync(path.join(folderPath, project, project + '.csproj'));
+            });
+        }));
 }
 
 /**
@@ -64,7 +72,7 @@ class SeamlessDbExplorerProvider {
                 return [{
                     kind: 'notice',
                     label: 'SeamlessDB ソリューションが開かれていません',
-                    description: 'Schema/Schema.csproj を含むフォルダーを開いてください',
+                    description: 'SeamlessDB のソリューションがあるフォルダーを開いてください',
                     collapsibleState: none
                 }];
             }

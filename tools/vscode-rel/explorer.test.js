@@ -1,7 +1,22 @@
 'use strict';
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
-const { SeamlessDbExplorerProvider } = require('./explorer');
+const { SeamlessDbExplorerProvider, isSeamlessSolutionFolder } = require('./explorer');
+
+test('生成名とフォルダー名が違っても同名の4プロジェクトがそろったソリューションを認識する', t => {
+    const fs = require('node:fs');
+    const path = require('node:path');
+    const root = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'seamless-grid-'));
+    t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+    fs.writeFileSync(path.join(root, 'Blue_Shop.slnx'), '<Solution/>');
+    for (const role of ['Schema', 'Client', 'Server', 'Migration']) {
+        assert.equal(isSeamlessSolutionFolder(root), false);
+        const name = 'Blue_Shop.' + role;
+        fs.mkdirSync(path.join(root, name));
+        fs.writeFileSync(path.join(root, name, name + '.csproj'), '<Project/>');
+    }
+    assert.equal(isSeamlessSolutionFolder(root), true);
+});
 
 function createFakeVscode(folders) {
     return {

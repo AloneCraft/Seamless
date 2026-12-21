@@ -9,7 +9,7 @@
 ./Install-VisualStudio.ps1
 ```
 
-両方の拡張がこのフォルダーの `LanguageServer/Server.dll` を専用プロセスとして起動します。配布フォルダーを移動したときは、新しい場所から導入し直します。削除は、それぞれのスクリプトに `-Uninstall` を付けます。Visual Studio は言語クライアントの VSIX と TextMate 文法を登録します。VS Code は標準の拡張機能フォルダーを使います。
+両方の拡張がこのフォルダーの `LanguageServer/Server.dll` を専用プロセスとして起動します。配布フォルダーを移動したときは、新しい場所から導入し直します。削除は、それぞれのスクリプトに `-Uninstall` を付けます。Visual Studio は言語クライアントの VSIX と TextMate 文法を登録します。VS Code は PATH 上の `code` コマンドでローカル VSIX を登録します。検証時は `-ExtensionsRoot` と `-UserDataDir` に専用の場所を指定し、更新・削除でも同じ指定を使います。削除後に旧フォルダーが残ることがあるため、登録状態は `code --list-extensions --show-versions` で確認します。
 
 ## 開発ソリューションの編集
 

@@ -213,7 +213,14 @@ public static partial class Program{
         if(!Directory.Exists(solution)){
             throw new ManagementException("NotFound","指定されたソリューションフォルダーが見つかりません。");
         }
-        var isNewLayout=File.Exists(Path.Combine(solution,"Schema","Schema.csproj"))||File.Exists(Path.Combine(solution,"SeamlessDbApp.Schema","SeamlessDbApp.Schema.csproj"));
+        var isNewLayout=File.Exists(Path.Combine(solution,"Schema","Schema.csproj"))||File.Exists(Path.Combine(solution,"SeamlessDbApp.Schema","SeamlessDbApp.Schema.csproj"))||
+            Directory.EnumerateFiles(solution,"*.slnx").Any(file=>{
+                var name=Path.GetFileNameWithoutExtension(file);
+                return name.Length>0&&new[]{"Schema","Server","Client","Migration"}.All(role=>{
+                    var project=name+"."+role;
+                    return File.Exists(Path.Combine(solution,project,project+".csproj"));
+                });
+            });
         var isLegacyLayout=File.Exists(Path.Combine(solution,"Server","Seamless.Database.targets"));
         if(!isNewLayout&&!isLegacyLayout){
             throw new ManagementException("InvalidRequest","SeamlessDBの開発ソリューションを指定してください。");

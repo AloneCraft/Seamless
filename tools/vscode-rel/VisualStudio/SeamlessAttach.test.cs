@@ -36,6 +36,9 @@ internal static class AttachTests{
             Skip(attach,debug,client)||Skip(attach,debug,server,client)||Skip(attach,debug)||Skip(attach,debug,@"別\Server.csproj")){
             throw new Exception("アタッチ以外のビルドまで省略したか、アタッチ用の事前ビルドが残っています。");
         }
+        var startup=new object[]{@"Shop.Server\Shop.Server.csproj"};
+        var generated=SeamlessAttachBuild.BuildProperties(attach,debug,startup,@"F:\開発\Shop.slnx",@"F:\開発\Shop.Server\Shop.Server.csproj");
+        if(!generated.ContainsKey("BuildDependsOn")){throw new Exception("生成した Server のアタッチ時にビルドが残っています。");}
         Console.WriteLine("PASS: skip pre-build only for the selected Server attach profile");
     }
     private static async Task RunAsync(){
