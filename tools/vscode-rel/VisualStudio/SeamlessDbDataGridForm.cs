@@ -33,7 +33,7 @@ internal sealed class SeamlessDbDataGridForm:Form{
     private bool hasMore;
     private readonly List<string> columns=new List<string>();
     private readonly List<RowEntry> rows=new List<RowEntry>();
-    private readonly List<JObject> pendingChanges=new List<JObject>();
+    private readonly Dictionary<RowEntry,JObject> pendingChanges=new Dictionary<RowEntry,JObject>();
 
     private sealed class RowEntry{
         public JToken Key;
@@ -122,9 +122,10 @@ internal sealed class SeamlessDbDataGridForm:Form{
     private void AddDraftRow(){
         var values=new JObject();
         foreach(var name in this.columns){values[name]=JValue.CreateNull();}
-        this.rows.Add(new RowEntry{Key=null,Stamp=null,Values=values});
+        var entry=new RowEntry{Key=null,Stamp=null,Values=values};
+        this.rows.Add(entry);
         this.grid.Rows.Add(this.columns.Select(_=>"null").ToArray());
-        this.pendingChanges.Add(new JObject{["table"]=this.table,["kind"]=(int)TableRowChangeKind.Insert,["values"]=values});
+        this.pendingChanges[entry]=new JObject{["table"]=this.table,["kind"]=(int)TableRowChangeKind.Insert,["values"]=values};
         this.saveButton.Enabled=true;
     }
 
@@ -133,8 +134,15 @@ internal sealed class SeamlessDbDataGridForm:Form{
         var index=this.grid.CurrentRow.Index;
         if(index<0||index>=this.rows.Count){return;}
         var entry=this.rows[index];
-        if(entry.Key==null){return;}
-        this.pendingChanges.Add(new JObject{["table"]=this.table,["kind"]=(int)TableRowChangeKind.Delete,["key"]=entry.Key,["expectedStamp"]=entry.Stamp});
+        if(entry.Key==null){
+            this.pendingChanges.Remove(entry);
+            this.rows.RemoveAt(index);
+            this.grid.Rows.RemoveAt(index);
+            this.saveButton.Enabled=this.pendingChanges.Count!=0;
+            return;
+        }
+        this.pendingChanges[entry]=new JObject{["table"]=this.table,["kind"]=(int)TableRowChangeKind.Delete,["key"]=entry.Key,["expectedStamp"]=entry.Stamp};
+        this.grid.Rows[index].ReadOnly=true;
         this.grid.Rows[index].DefaultCellStyle.BackColor=Color.MistyRose;
         this.saveButton.Enabled=true;
     }
@@ -145,8 +153,8 @@ internal sealed class SeamlessDbDataGridForm:Form{
         var name=this.columns[columnIndex];
         var text=this.grid.Rows[rowIndex].Cells[columnIndex].Value?.ToString()??string.Empty;
         entry.Values[name]=ParseValue(text);
-        if(entry.Key!=null){
-            this.pendingChanges.Add(new JObject{["table"]=this.table,["kind"]=(int)TableRowChangeKind.Replace,["key"]=entry.Key,["expectedStamp"]=entry.Stamp,["values"]=entry.Values});
+        if(entry.Key!=null&&!this.pendingChanges.ContainsKey(entry)){
+            this.pendingChanges[entry]=new JObject{["table"]=this.table,["kind"]=(int)TableRowChangeKind.Replace,["key"]=entry.Key,["expectedStamp"]=entry.Stamp,["values"]=entry.Values};
         }
         this.grid.Rows[rowIndex].Cells[columnIndex].Style.BackColor=Color.LightYellow;
         this.saveButton.Enabled=true;
@@ -160,7 +168,7 @@ internal sealed class SeamlessDbDataGridForm:Form{
                 database=this.database,
                 expectedVersion=this.version,
                 operationId=Guid.NewGuid(),
-                changes=this.pendingChanges
+                changes=this.pendingChanges.Values.ToArray()
             };
             var result=await this.client.RequestAsync("commitRows",batch);
             this.statusLabel.Text="確定しました ("+result.Value<int>("changedRows")+" 行)";

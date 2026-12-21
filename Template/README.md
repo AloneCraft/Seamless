@@ -1,5 +1,15 @@
 # Seamlessアプリケーションのテンプレート
 
+## Windows ゲスト内での配布試験
+
+新規 Windows 11 のスナップショットを作成してから、ゲスト内で `Verification/Verify-WindowsGuest.ps1` を実行します。同じフォルダーに `SeamlessDBClient.cs.txt` と `offline.zip` を置きます。ZIP の直下には、テンプレートと本体および復元に必要な依存パッケージを含む `feed/` と、`Publish-Editors.ps1` の出力一式を含む `Editors/` が必要です。
+
+既定では既存の .NET SDK 10.0.405 と VS Code を使います。新規ゲストで `-InstallPrerequisites` を指定すると、足りない場合に同梱の Microsoft 署名付き `sdk.exe` と `VSCodeSetup.exe` を実行します。ゲストの管理者確認が表示されることがあります。
+
+試験はユーザーフォルダー直下の新しい `Acceptance-<GUID>` に展開し、独立した NuGet キャッシュと VS Code プロファイルを使います。Debug と Release のビルド、スキーマ変更後の別プロセス間での検索・追加・更新・削除、拡張の導入・同版上書き・削除・再導入と検出を確認します。結果は `acceptance.log` と終了コードで確認します。異なる版からの更新、F5 起動、Visual Studio の画面操作は別途検証します。
+
+## 開発環境への導入
+
 4プロジェクトの新規作成・導入手順は [SeamlessDB](SeamlessDB.md) を参照してください。Visual Studio 2026 向けには、導入スクリプトが Visual Studio SDK で `Work/SeamlessDB/feed/SeamlessDB.vsix` を作成し、現在のユーザーのテンプレート一覧に登録します。作成済みの VSIX は単独でインストールできます。生成したアプリの復元には、同じフィードの Seamless SDK パッケージを使用します。
 
 `Seamless.Application/Seamless.Application.slnx`は、編集・ビルドできるテンプレートの正本です。リポジトリの`Seamless.slnx`の`Template`フォルダーからも、同じ5プロジェクトを開けます。
