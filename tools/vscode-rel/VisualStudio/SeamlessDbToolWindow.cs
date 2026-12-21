@@ -55,6 +55,10 @@ public sealed class SeamlessDbToolWindow:ToolWindowPane{
         var dte=ServiceProvider.GlobalProvider.GetService(typeof(EnvDTE.DTE)) as EnvDTE.DTE;
         var solutionFullName=dte?.Solution?.FullName;
         var solutionRoot=!string.IsNullOrEmpty(solutionFullName)?Path.GetDirectoryName(solutionFullName):null;
+        if(string.IsNullOrWhiteSpace(solutionRoot)||!File.Exists(solutionFullName)){
+            MessageBox.Show("SeamlessDB のソリューションを開いてください。","SeamlessDB",MessageBoxButtons.OK,MessageBoxIcon.Information);
+            return;
+        }
         if(string.IsNullOrWhiteSpace(serverDll)||!File.Exists(serverDll)){
             MessageBox.Show("Server.dll が見つかりません。拡張機能を再インストールしてください。","SeamlessDB",MessageBoxButtons.OK,MessageBoxIcon.Warning);
             return;
@@ -83,12 +87,11 @@ public sealed class SeamlessDbToolWindow:ToolWindowPane{
             }
             foreach(var pair in manager.Connections){
                 var conn=pair.Value;
-                var display=string.IsNullOrWhiteSpace(conn.DisplayName)?pair.Key:conn.DisplayName;
-                var detail=conn.Connection!=null?conn.Connection.DisplayConnectionString:string.Empty;
-                this.connectionsList.Items.Add(string.IsNullOrWhiteSpace(detail)?display:display+" — "+detail);
+                // 接続文字列やプロバイダーの内部キーは一覧に出さない。
+                this.connectionsList.Items.Add(string.IsNullOrWhiteSpace(conn.DisplayName)?"(名前のない接続)":conn.DisplayName);
             }
         }catch(Exception error){
-            this.connectionsList.Items.Add("(接続一覧の取得失敗: "+error.Message+")");
+            this.connectionsList.Items.Add("(接続一覧の取得失敗: "+error.GetType().Name+")");
         }
     }
 }

@@ -29,13 +29,29 @@ $app=Join-Path $root 'Shop'
 Invoke-Dotnet @('new','seamlessdb','-n','Shop','-o',$app)
 $hyphenated=Join-Path $root 'Blue-Shop'
 Invoke-Dotnet @('new','seamlessdb','-n','Blue-Shop','-o',$hyphenated)
-foreach($project in ([xml](Get-Content (Join-Path $hyphenated 'Blue_Shop.slnx') -Raw)).Solution.Project){
-    if(!(Test-Path -LiteralPath (Join-Path $hyphenated $project.Path))){throw "プロジェクト名の置換が不一致です: $($project.Path)"}
+function Assert-SeamlessTemplateProjects($directory,$name){
+    $projects=@(([xml](Get-Content (Join-Path $directory "$name.slnx") -Raw)).Solution.Project)
+    $roles=@('Schema','Server','Client','Migration')
+    if($projects.Count -ne $roles.Count){throw "$name のプロジェクト数が不正です: $($projects.Count)"}
+    foreach($role in $roles){
+        $path="$name.$role/$name.$role.csproj"
+        if($projects.Path -cnotcontains $path -or !(Test-Path -LiteralPath (Join-Path $directory $path) -PathType Leaf)){
+            throw "ソリューションの登録または出力が不正です: $path"
+        }
+    }
 }
+Assert-SeamlessTemplateProjects $hyphenated 'Blue_Shop'
+Assert-SeamlessTemplateProjects $app 'Shop'
 $solution=Join-Path $app 'Shop.slnx'
-if(@(([xml](Get-Content $solution -Raw)).Solution.Project).Count -ne 3){throw '3プロジェクトが必要です。'}
-$restore=@('restore',$solution,'--source',$Feed,'-p:NuGetAudit=false')
-if($FallbackPackages){$restore+="-p:RestoreFallbackFolders=$FallbackPackages"}else{$restore+=@('--source','https://api.nuget.org/v3/index.json')}
+$configPath=Join-Path $root 'NuGet.Config'
+$sources=[xml]'<configuration><packageSources><clear/><add key="Seamless" value=""/><add key="nuget.org" value="https://api.nuget.org/v3/index.json"/></packageSources></configuration>'
+$sources.configuration.packageSources.add[0].SetAttribute('value',$Feed)
+$restore=@('restore',$solution,'--configfile',$configPath,'-p:NuGetAudit=false')
+if($FallbackPackages){
+    $null=$sources.configuration.packageSources.RemoveChild($sources.configuration.packageSources.add[1])
+    $restore+="-p:RestoreFallbackFolders=$FallbackPackages"
+}
+$sources.Save($configPath)
 Invoke-Dotnet $restore
 foreach($config in 'Debug','Release'){Invoke-Dotnet @('build',$solution,'--no-restore','-c',$config,'-m:1','-nr:false','-p:EmitCompilerGeneratedFiles=true','-p:UseSharedCompilation=false')}
 $interceptors=@(Get-ChildItem (Join-Path $app 'Shop.Schema/obj/Release') -Recurse -Filter '*.RpcDispatch.FLinq.g.cs')

@@ -39,6 +39,7 @@ internal sealed class SeamlessDbExplorerForm:Form{
         this.backupsButton=new Button{Text="バックアップ一覧",Width=104,Height=24,Left=702,Top=7,Anchor=AnchorStyles.Top|AnchorStyles.Right,Enabled=false};
         this.createBackupButton=new Button{Text="バックアップ作成",Width=104,Height=24,Left=810,Top=7,Anchor=AnchorStyles.Top|AnchorStyles.Right,Enabled=false};
         this.previewExportButton=new Button{Text="出力下見",Width=72,Height=24,Left=702,Top=7,Anchor=AnchorStyles.Top|AnchorStyles.Right,Enabled=false};
+        this.solutionBox.ReadOnly=true;
         this.solutionBox.Width=430;
         this.refreshButton.Left=534;
         this.refreshButton.Width=58;
@@ -95,10 +96,11 @@ internal sealed class SeamlessDbExplorerForm:Form{
         this.detailBox.Clear();
         this.backupsButton.Enabled=false;
         this.createBackupButton.Enabled=false;
+        this.previewExportButton.Enabled=false;
         var root=this.solutionBox.Text?.Trim();
         if(string.IsNullOrEmpty(root)||!Directory.Exists(root)){
             this.tree.Nodes.Add(new TreeNode("SeamlessDB ソリューションが開かれていません"));
-            this.statusLabel.Text="ソリューションフォルダーを指定してください。";
+            this.statusLabel.Text="Visual Studio でソリューションを開いてください。";
             return;
         }
         this.statusLabel.Text="接続中…";

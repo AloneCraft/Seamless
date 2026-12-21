@@ -25,6 +25,9 @@
     },
     {
       "path": "SeamlessDbApp.Client/SeamlessDbApp.Client.csproj"
+    },
+    {
+      "path": "SeamlessDbApp.Migration/SeamlessDbApp.Migration.csproj"
     }
   ],
   "sources": [

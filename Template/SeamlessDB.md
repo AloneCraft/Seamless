@@ -1,5 +1,26 @@
 # SeamlessDB の新規作成
 
+## 配布物から作成する
+
+.NET 10 SDK を用意します。配布担当者は Visual Studio 18 と Visual Studio SDK が入った環境で次のコマンドを実行します。配布担当者の NuGet ソースや IDE への登録は行いません。
+
+```powershell
+./Template/Install-SeamlessDB.ps1 -BuildOnly -Feed ./bin/SeamlessDB-feed
+```
+
+生成した 2 個の `.nupkg` と `SeamlessDB.vsix` を配布します。受け取った側では、この 3 ファイルだけを保管するフォルダーで以下を実行します。以後も復元に使うのでフォルダーは残してください。依存パッケージの取得には nuget.org または必要なパッケージを収録したローカルフィードが必要です。
+
+```powershell
+dotnet nuget add source "$PWD" --name SeamlessDB-local
+dotnet new install (Get-Item ./SeamlessDB.Templates.*.nupkg).FullName
+dotnet new seamlessdb -n Shop -o Shop
+dotnet build ./Shop/Shop.slnx
+```
+
+同名のソースが登録済みの場合は `dotnet nuget list source` で場所を確認します。Visual Studio の新規作成画面から使う場合は `SeamlessDB.vsix` も導入します。生成されるのは Schema、Server、Client、Migration の 4 プロジェクトです。管理画面と REL 編集用の拡張機能は別途 IDE 配布キットから導入します。
+
+## リポジトリから開発環境に登録する
+
 .NET 10 SDK を使います。リポジトリのルートから PowerShell 7 で次を一度実行します。
 
 ```powershell
