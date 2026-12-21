@@ -29,6 +29,10 @@
     ],
     "commands": [
       {
+        "command": "seamless.restoreBackup",
+        "title": "SeamlessDB: 署名付きバックアップを復元"
+      },
+      {
         "command": "seamless.importSchema",
         "title": "SeamlessDB: SQL Server から定義のみ取込"
       },
@@ -95,6 +99,11 @@
         }
       ],
       "view/item/context": [
+        {
+          "command": "seamless.restoreBackup",
+          "when": "view == seamlessDbExplorer && viewItem == seamlessSolution",
+          "group": "transfer"
+        },
         {
           "command": "seamless.importSchema",
           "when": "view == seamlessDbExplorer && viewItem == seamlessSolution",

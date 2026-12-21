@@ -58,6 +58,16 @@ public static partial class Program{
             return new(request.Id,true,new IdeBridgePingResult(IdeBridgeProtocolVersion,RuntimeInformation.OSDescription,Environment.ProcessId));
         }
         var (solutionRoot,serverRoot)=ResolveIdeBridgeSolution(solutionArg,rootArg);
+        if(request.Method=="pendingRestores"){return new(request.Id,true,IdeRestore.Pending(solutionRoot));}
+        if(request.Method=="prepareRestore"&&request.Params is{} restore){
+            return new(request.Id,true,IdeRestore.Prepare(solutionRoot,restore.GetProperty("backup").GetString()!,restore.GetProperty("trustedKey").GetString()!,cancellation));
+        }
+        if(request.Method=="reviewRestore"&&request.Params is{} review){
+            return new(request.Id,true,new{folder=IdeRestore.Review(solutionRoot,review.GetProperty("id").GetGuid())});
+        }
+        if(request.Method=="switchRestore"&&request.Params is{} change&&change.GetProperty("confirmed").GetBoolean()){
+            return new(request.Id,true,new{folder=IdeRestore.Switch(solutionRoot,serverRoot,change.GetProperty("id").GetGuid())});
+        }
         if(request.Method is "externalConnect" or "previewSchema" or "importSchema"){
             try{
                 return await ImportIdeSchemaAsync(request,solutionRoot,cancellation).ConfigureAwait(false);

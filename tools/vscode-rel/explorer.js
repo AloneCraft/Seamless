@@ -277,6 +277,44 @@ function register(vscode, context, serverDll) {
         } finally { client.dispose(); }
     });
     context.subscriptions.push(importSchema);
+    context.subscriptions.push(vscode.commands.registerCommand('seamless.restoreBackup', async element => {
+        const folders = provider.getSolutionFolders();
+        const root = element?.solutionRoot || (folders.length === 1 && folders[0].uri.fsPath);
+        if (!folders.some(folder => folder.uri.fsPath === root)) {
+            return vscode.window.showErrorMessage('対象のソリューションを選択してください。');
+        }
+        const client = provider.getClient(root);
+        try {
+            const pending = await client.request('pendingRestores');
+            let info;
+            if (pending.length) {
+                const item = await vscode.window.showQuickPick([{ label: '別のバックアップから復元' },
+                    ...pending.map(entry => ({ label: entry.database + ' ' + entry.savedAt, description: entry.id, entry }))]);
+                if (!item) return;
+                info = item.entry;
+            }
+            if (!info) {
+                const folder = await vscode.window.showOpenDialog({ title: '署名付きバックアップのフォルダー', canSelectFolders: true, canSelectFiles: false });
+                if (!folder?.length) return;
+                const key = await vscode.window.showOpenDialog({ title: '信頼できる復旧用の確認ファイルを選択' });
+                if (!key?.length) return;
+                info = await vscode.window.withProgress({ title: '署名検証・復元準備中', location: vscode.ProgressLocation.Notification },
+                    () => client.request('prepareRestore', { backup: folder[0].fsPath, trustedKey: key[0].fsPath }));
+            }
+            const choice = await vscode.window.showWarningMessage(
+                info.database + ' を ' + info.savedAt + ' の状態に切り替えますか？',
+                { modal: true, detail: '切替には Server の停止が必要です。保存時点より後の変更は旧世代に残ります。閉じると切替待ちになります。' },
+                '切り替える', '確認用に保存');
+            if (!choice) return;
+            const result = choice === '切り替える'
+                ? await client.request('switchRestore', { id: info.id, confirmed: true })
+                : await client.request('reviewRestore', { id: info.id });
+            vscode.window.showInformationMessage('復元先 ' + result.folder);
+            provider.refresh();
+        } catch (error) {
+            vscode.window.showErrorMessage('復元処理を確認してください。' + error.message);
+        }
+    }));
     const openGrid = vscode.commands.registerCommand('seamless.openTableGrid', element => {
         if (!element || !element.solutionRoot || !element.databaseName || !element.label) {
             return;

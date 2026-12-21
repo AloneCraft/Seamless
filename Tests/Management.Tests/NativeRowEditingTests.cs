@@ -241,6 +241,18 @@ public sealed class NativeRowEditingTests{
             Assert.Equal(operationId,overview.LastCompleted!.Id);
         }
 
+        var solution=Root();
+        var candidate=IdeRestore.Prepare(solution,operation.Destination,Path.Combine(sourceRoot,"test-backup-recovery.der"),CancellationToken.None);
+        var ready=Path.Combine(solution,".seamless","restore","ready",candidate.Id.ToString("N"));
+        Assert.Contains("削除しない",File.ReadAllText(Path.Combine(ready,"README.txt")));
+        var review=IdeRestore.Review(solution,candidate.Id);
+        Assert.False(Directory.Exists(ready));
+        Assert.Contains("削除できます",File.ReadAllText(Path.Combine(review,"README.txt")));
+        using(var copy=new ManagementStore(Path.Combine(review,"store")))
+        using(var service=new Seamless.Management.Server.ManagementService(copy,null,startAuditWorker:false)){
+            var rows=await service.ReadRowsAsync(LocalOwnerIdentity.Capture().Account(),new("Native","Rows"));
+            Assert.Equal(10,Assert.Single(rows.Rows).Values.GetProperty("value").GetInt32());
+        }
         using(var store=ManagementStore.Initialize(restoredRoot,"admin","TestPassword-123"))
         using(var runtime=new NativeRuntime(store,startAuditWorker:false)){
             Assert.NotEqual(sourceServer,store.InstanceId);
@@ -279,6 +291,14 @@ public sealed class NativeRowEditingTests{
             Assert.Equal(savedDraft.Definition.Source.Hash(),draft.Definition.Source.Hash());
         }
 
+        var switchInfo=IdeRestore.Prepare(solution,operation.Destination,Path.Combine(sourceRoot,"test-backup-recovery.der"),CancellationToken.None);
+        var switched=IdeRestore.Switch(solution,sourceRoot,switchInfo.Id);
+        Assert.True(Directory.Exists(switched));
+        using(var switchedStore=new ManagementStore(sourceRoot))
+        using(var switchedService=new Seamless.Management.Server.ManagementService(switchedStore,null,startAuditWorker:false)){
+            var results=await switchedService.ReadRowsAsync(Admin(switchedService),new("Native","Rows"));
+            Assert.Equal(10,Assert.Single(results.Rows).Values.GetProperty("value").GetInt32());
+        }
         var reusedRoot=Root();
         using(var store=ManagementStore.Initialize(reusedRoot,"admin","TestPassword-123"))
         using(var service=new Seamless.Management.Server.ManagementService(store,null,startAuditWorker:false)){

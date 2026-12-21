@@ -40,7 +40,15 @@ internal sealed class SeamlessDbExplorerForm:Form{
         this.createBackupButton=new Button{Text="バックアップ作成",Width=104,Height=24,Left=810,Top=7,Anchor=AnchorStyles.Top|AnchorStyles.Right,Enabled=false};
         this.previewExportButton=new Button{Text="出力下見",Width=72,Height=24,Left=702,Top=7,Anchor=AnchorStyles.Top|AnchorStyles.Right,Enabled=false};
         this.solutionBox.ReadOnly=true;
-        this.solutionBox.Width=430;
+        this.solutionBox.Width=360;
+        var restore=new Button{Text="復元",Width=62,Height=24,Left=466,Top=7,Anchor=AnchorStyles.Top|AnchorStyles.Right};
+        top.Controls.Add(restore);
+        restore.Click+=async(_,__)=>{
+            restore.Enabled=false;
+            try{await this.RestoreAsync();}
+            catch(Exception error){this.detailBox.Text=error.Message;this.statusLabel.Text="復元状態を確認してください。";}
+            finally{restore.Enabled=true;}
+        };
         this.refreshButton.Left=534;
         this.refreshButton.Width=58;
         this.backupsButton.Left=596;
@@ -79,6 +87,42 @@ internal sealed class SeamlessDbExplorerForm:Form{
         public string SchemaName;
         public string Label;
         public bool Loaded;
+    }
+
+    private async Task RestoreAsync(){
+        var client=this.EnsureBridge(this.solutionBox.Text);
+        var pending=(JArray)await client.RequestAsync("pendingRestores");
+        if(pending.Count>0){
+            using var dialog=new Form{Text="切替待ちの復元版",Width=650,Height=190,StartPosition=FormStartPosition.CenterParent};
+            var list=new ComboBox{Dock=DockStyle.Top,DropDownStyle=ComboBoxStyle.DropDownList};
+            foreach(var entry in pending){list.Items.Add(entry["database"]+" "+entry["savedAt"]+" "+entry["id"]);}
+            list.SelectedIndex=0;
+            dialog.Controls.Add(list);
+            dialog.Controls.Add(new Button{Dock=DockStyle.Bottom,Text="選択した復元版を確認",DialogResult=DialogResult.OK});
+            dialog.Controls.Add(new Button{Dock=DockStyle.Bottom,Text="別のバックアップから復元",DialogResult=DialogResult.Retry});
+            var choice=dialog.ShowDialog(this);
+            if(choice==DialogResult.OK){await this.ConfirmRestoreAsync(client,pending[list.SelectedIndex]);return;}
+            if(choice!=DialogResult.Retry){return;}
+        }
+        using var folder=new FolderBrowserDialog{Description="署名付きバックアップのフォルダー",ShowNewFolderButton=false};
+        if(folder.ShowDialog(this)!=DialogResult.OK){return;}
+        using var key=new OpenFileDialog{Title="信頼できる復旧用の確認ファイルを選択"};
+        if(key.ShowDialog(this)!=DialogResult.OK){return;}
+        this.statusLabel.Text="署名検証・復元準備中";
+        var info=await client.RequestAsync("prepareRestore",new{backup=folder.SelectedPath,trustedKey=key.FileName});
+        await this.ConfirmRestoreAsync(client,info);
+    }
+    private async Task ConfirmRestoreAsync(SeamlessDbBridgeClient client,JToken info){
+        this.statusLabel.Text="復元準備済み";
+        var choice=MessageBox.Show(this,info["database"]+" を "+info["savedAt"]+" の状態に切り替えますか？\r\n"+
+            "はい　Server 停止後に切替。復元時点以降の変更は旧世代に残ります。\r\nいいえ　確認用に保存\r\nキャンセル　切替待ち",
+            "復元準備完了",MessageBoxButtons.YesNoCancel,MessageBoxIcon.Warning,MessageBoxDefaultButton.Button3);
+        if(choice==DialogResult.Cancel){return;}
+        var result=choice==DialogResult.Yes
+            ?await client.RequestAsync("switchRestore",new{id=info["id"],confirmed=true})
+            :await client.RequestAsync("reviewRestore",new{id=info["id"]});
+        this.statusLabel.Text="復元先 "+result["folder"];
+        this.detailBox.Text=result.ToString();
     }
 
     private SeamlessDbBridgeClient EnsureBridge(string solutionRoot){
