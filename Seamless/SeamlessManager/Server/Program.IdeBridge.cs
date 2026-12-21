@@ -58,7 +58,7 @@ public static partial class Program{
             return new(request.Id,true,new IdeBridgePingResult(IdeBridgeProtocolVersion,RuntimeInformation.OSDescription,Environment.ProcessId));
         }
         var (solutionRoot,serverRoot)=ResolveIdeBridgeSolution(solutionArg,rootArg);
-        if(request.Method=="pendingRestores"){return new(request.Id,true,IdeRestore.Pending(solutionRoot));}
+        if(request.Method=="pendingRestores"){return new(request.Id,true,IdeRestore.Pending(solutionRoot,serverRoot));}
         if(request.Method=="prepareRestore"&&request.Params is{} restore){
             return new(request.Id,true,IdeRestore.Prepare(solutionRoot,restore.GetProperty("backup").GetString()!,restore.GetProperty("trustedKey").GetString()!,cancellation));
         }

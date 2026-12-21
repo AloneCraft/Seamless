@@ -2,6 +2,12 @@ namespace Management.Tests;
 
 internal static class TestProcessEntryPoint{
     public static Task<int> Main(string[] arguments){
+        if(arguments is ["--restore-interruption",var solution,var root,var id,var phase]){
+            Seamless.Management.Server.IdeRestore.Switch(solution,root,Guid.Parse(id),point=>{
+                if(point==phase){System.Diagnostics.Process.GetCurrentProcess().Kill();}
+            });
+            return Task.FromResult(1);
+        }
         if(arguments is ["--development-sample",.. var sample]){
             return SourceProjectBuildInspection.DevelopmentSampleProcess(sample);
         }

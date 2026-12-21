@@ -292,8 +292,28 @@ public sealed class NativeRowEditingTests{
         }
 
         var switchInfo=IdeRestore.Prepare(solution,operation.Destination,Path.Combine(sourceRoot,"test-backup-recovery.der"),CancellationToken.None);
-        var switched=IdeRestore.Switch(solution,sourceRoot,switchInfo.Id);
-        Assert.True(Directory.Exists(switched));
+        async Task Interrupt(string phase){
+            var start=new System.Diagnostics.ProcessStartInfo("dotnet"){UseShellExecute=false,CreateNoWindow=true};
+            foreach(var arg in new[]{typeof(TestProcessEntryPoint).Assembly.Location,"--restore-interruption",solution,sourceRoot,switchInfo.Id.ToString(),phase}){
+                start.ArgumentList.Add(arg);
+            }
+            using var process=System.Diagnostics.Process.Start(start)!;
+            using var deadline=new CancellationTokenSource(TimeSpan.FromMinutes(2));
+            try{await process.WaitForExitAsync(deadline.Token);}
+            finally{if(!process.HasExited){process.Kill(entireProcessTree:true);await process.WaitForExitAsync();}}
+            Assert.NotEqual(0,process.ExitCode);
+            Assert.True(Directory.Exists(Path.Combine(solution,".seamless","restore","switching",switchInfo.Id.ToString("N"))));
+        }
+        await Interrupt("staged");
+        Assert.Equal(switchInfo,Assert.Single(IdeRestore.Pending(solution,sourceRoot)));
+        using(var original=new ManagementStore(sourceRoot)){Assert.Equal(2,original.DatabaseDefinition("Native").Version);}
+        await Interrupt("committed");
+        Assert.Empty(IdeRestore.Pending(solution,sourceRoot));
+        Assert.Empty(IdeRestore.Pending(solution,sourceRoot));
+        var note="README-restore-"+switchInfo.Id.ToString("N")+".txt";
+        foreach(var generation in new[]{"v000002","v000003"}){
+            Assert.Contains("手動で削除しない",File.ReadAllText(Path.Combine(sourceRoot,"generations","Native",generation,note)));
+        }
         using(var switchedStore=new ManagementStore(sourceRoot))
         using(var switchedService=new Seamless.Management.Server.ManagementService(switchedStore,null,startAuditWorker:false)){
             var results=await switchedService.ReadRowsAsync(Admin(switchedService),new("Native","Rows"));

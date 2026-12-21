@@ -60,7 +60,25 @@ internal static class IdeRestore{
         return info;
     }
 
-    internal static IdeRestoreInfo[] Pending(string solution){
+    private sealed record SwitchRecord(IdeRestoreInfo Info,string Source,string Previous,string Final,long PreviousVersion,long Version,
+        DateTimeOffset Started,Guid? AuditDestination,bool Committed=false);
+
+    internal static IdeRestoreInfo[] Pending(string solution,string root){
+        var switching=Path.GetDirectoryName(Location(solution,"switching",Guid.Empty))!;
+        if(Directory.Exists(switching)&&Directory.EnumerateDirectories(switching).Any()){
+            SourceWorkspace.CheckLinks(root);
+            using var owner=Program.LockOffline(root);
+            using var store=new ManagementStore(root,owner,leaveOwnerOpen:true);
+            store.LoadDatabasePlacement();
+            foreach(var folder in Directory.GetDirectories(switching)){
+                if(!Guid.TryParseExact(Path.GetFileName(folder),"N",out var id)){continue;}
+                var record=store.Read<SwitchRecord>("ideRestore",id.ToString("N"));
+                if(record is null||record.Info!=ReadInfo(Location(solution,"switching",id),id)){
+                    throw new InvalidDataException("切替の記録と管理領域が一致しません。");
+                }
+                ResolveSwitch(solution,store,record);
+            }
+        }
         var parent=Path.GetDirectoryName(Location(solution,"ready",Guid.Empty))!;
         if(!Directory.Exists(parent)){return [];}
         var result=new List<IdeRestoreInfo>();
@@ -72,7 +90,7 @@ internal static class IdeRestore{
         return result.ToArray();
     }
 
-    internal static string Switch(string solution,string root,Guid id){
+    internal static string Switch(string solution,string root,Guid id,Action<string>? checkpoint=null){
         var ready=Location(solution,"ready",id);
         var info=ReadInfo(ready,id);
         var copy=Path.Combine(ready,"store");
@@ -106,47 +124,75 @@ internal static class IdeRestore{
         var final=store.PublicationPath(prior.Database,info.DefinitionId,version);
         var pending=Path.Combine("generations",prior.Database,".pending-"+id.ToString("N"));
         var temp=ManagementPlacement.GenerationPath(root,pending);
-        var old=ManagementPlacement.GenerationPath(root,prior.StoragePath);
         var next=saved with{Version=version,StoragePath=final,CreatedAt=DateTimeOffset.UtcNow,Owner="ide-restore"};
         var candidate=new PreparedDefinition(saved.Definition,prior.Version,saved.ArtifactHash,final){Database=prior.Database,PendingPath=pending};
-        var receipt=Location(solution,"switched",id);
+        var switching=Location(solution,"switching",id);
         if(audit is not null&&store.Read<AuditOrigin>("auditOrigin",audit.WalId.ToString("N")) is{} previous){
             if(previous.DefinitionId!=info.DefinitionId){throw new ManagementException("Conflict","監査ログの識別情報が一致しません。");}
             using var runtime=new NativeRuntime(store,startAuditWorker:false);
             runtime.DrainDatabaseDeletionAudit(info.DefinitionId,[previous.StoragePath],CancellationToken.None);
         }
-        Directory.CreateDirectory(Path.GetDirectoryName(receipt)!);
-        Explain(ready,info,"切替処理中","切替処理の管理記録です。状態の確認が終わるまで削除禁止です。");
-        Directory.Move(source,temp);
+        var record=new SwitchRecord(info,saved.StoragePath,prior.StoragePath,final,prior.Version,version,next.CreatedAt,manifest.AuditDestination);
+        Directory.CreateDirectory(Path.GetDirectoryName(switching)!);
+        store.Write(()=>store.Put("ideRestore",id.ToString("N"),record));
+        Directory.Move(ready,switching);
         try{
+            Explain(switching,info,"切替処理中","切替処理の管理記録です。状態の確認が終わるまで削除禁止です。");
+            Directory.Move(ManagementPlacement.GenerationPath(Path.Combine(switching,"store"),saved.StoragePath),temp);
             SourceWorkspace.Atomic(Path.Combine(temp,"manifest.json"),JsonSerializer.Serialize(manifest with{PublishedVersion=version,AuditDestination=audit is null?null:store.InstanceId},ManagementJson.Options));
+            checkpoint?.Invoke("staged");
             store.WritePublication(candidate,()=>{
+                store.Put("ideRestore",id.ToString("N"),record with{Committed=true});
                 store.Put("version",info.DefinitionId+":"+version,next);
                 store.Put("active",info.DefinitionId,next);
                 if(audit is not null){store.Put("auditOrigin",audit.WalId.ToString("N"),audit with{StoragePath=final});}
                 store.AddHistory("ide-restore",prior.Database,"DatabaseRestoredFromBackup",info.DefinitionId,version);
-            });
+            },()=>checkpoint?.Invoke("committed"));
         }catch{
-            if(store.Read<DefinitionVersion>("active",info.DefinitionId)?.StoragePath!=final&&Directory.Exists(temp)){
-                SourceWorkspace.Atomic(Path.Combine(temp,"manifest.json"),JsonSerializer.Serialize(manifest,ManagementJson.Options));
-                Directory.Move(temp,source);
-            }
+            if(store.Read<SwitchRecord>("ideRestore",id.ToString("N")) is {Committed:false}){ResolveSwitch(solution,store,record);}
             throw;
         }
-        Directory.Move(ready,receipt);
-        var active=ManagementPlacement.GenerationPath(root,final);
+        return ResolveSwitch(solution,store,record with{Committed=true});
+    }
+
+    private static string ResolveSwitch(string solution,ManagementStore store,SwitchRecord record){
+        var info=record.Info;
+        var id=info.Id;
+        var switching=Location(solution,"switching",id);
+        var temp=ManagementPlacement.GenerationPath(store.Root,Path.Combine("generations",info.Database,".pending-"+id.ToString("N")));
+        if(!record.Committed){
+            var source=ManagementPlacement.GenerationPath(Path.Combine(switching,"store"),record.Source);
+            if(Directory.Exists(temp)==Directory.Exists(source)){throw new InvalidDataException("切替前の復元版の位置が不正です。");}
+            if(Directory.Exists(temp)){
+                var manifest=ManagementStore.ReadGenerationManifest(temp);
+                SourceWorkspace.Atomic(Path.Combine(temp,"manifest.json"),JsonSerializer.Serialize(manifest with{PublishedVersion=info.Version,AuditDestination=record.AuditDestination},ManagementJson.Options));
+                Directory.Move(temp,source);
+            }
+            Explain(switching,info,"復元準備済み","切替が確定前に中断したため切替待ちに戻しました。削除しないでください。");
+            var ready=Location(solution,"ready",id);
+            Directory.Move(switching,ready);
+            return ready;
+        }
+        var receipt=Location(solution,"switched",id);
+        Directory.CreateDirectory(Path.GetDirectoryName(receipt)!);
+        var active=ManagementPlacement.GenerationPath(store.Root,record.Final);
+        var old=ManagementPlacement.GenerationPath(store.Root,record.Previous);
+        if(Directory.Exists(temp)||!Directory.Exists(active)||!Directory.Exists(old)){
+            throw new InvalidDataException("公開世代の移動が完了していません。");
+        }
         var note="README-restore-"+id.ToString("N")+".txt";
         void Record(string directory,string reason){
-            using var output=new FileStream(Path.Combine(directory,note),FileMode.CreateNew,FileAccess.Write,FileShare.None);
-            using var writer=new StreamWriter(output,Encoding.UTF8);
-            writer.WriteLine($"SeamlessDB　{prior.Database}　復元操作 {id}");
-            writer.WriteLine($"切替日時　{next.CreatedAt:O}　復元元　{info.SavedAt:O}");
+            using var writer=new StringWriter();
+            writer.WriteLine($"SeamlessDB　{info.Database}　復元操作 {id}");
+            writer.WriteLine($"切替日時　{record.Started:O}　復元元　{info.SavedAt:O}");
             writer.WriteLine(reason);
             writer.WriteLine("管理対象の世代です。履歴や稼働データを失うため、フォルダーや中のファイルを手動で削除しないでください。");
+            SourceWorkspace.Atomic(Path.Combine(directory,note),writer.ToString());
         }
-        Record(old,$"復元直前の状態を保管した旧世代 v{prior.Version} です。切替先は v{version} です。");
-        Record(active,$"バックアップを復元して切替時に稼働を開始した世代 v{version} です。");
-        Explain(receipt,info,"切替記録",$"復元版の移動先　{active}\n切替前の世代　{old}\nこの記録は障害調査用です。世代フォルダーは管理対象のため手動削除禁止です。");
+        Record(old,$"復元直前の状態を保管した旧世代 v{record.PreviousVersion} です。切替先は v{record.Version} です。");
+        Record(active,$"バックアップを復元して切替時に稼働を開始した世代 v{record.Version} です。");
+        Explain(switching,info,"切替記録",$"復元版の移動先　{active}\n切替前の世代　{old}\nこの記録は障害調査用です。世代フォルダーは管理対象のため手動削除禁止です。");
+        Directory.Move(switching,receipt);
         return active;
     }
 
