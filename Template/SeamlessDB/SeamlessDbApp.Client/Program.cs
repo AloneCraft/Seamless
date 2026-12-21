@@ -1,3 +1,4 @@
+#if (!empty)
 using Seamless.Database.Client;
 using SeamlessDbApp.Client;
 using SeamlessDbApp.Schema;
@@ -9,3 +10,6 @@ Console.WriteLine($"商品数: {await client.CountAsync()}");
 await foreach(var item in client.FindByPriceAsync(1000m,5000m)){
     Console.WriteLine($"{item.Id}: {item.Price}");
 }
+#else
+Console.WriteLine("スキーマに公開操作を定義してください。");
+#endif

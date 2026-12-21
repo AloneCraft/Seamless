@@ -42,6 +42,13 @@
     }
   ],
   "symbols": {
+    "empty": {
+      "type": "parameter",
+      "datatype": "bool",
+      "defaultValue": "false",
+      "displayName": "外部 DB 取込用に空の構成を作成",
+      "description": "商品テーブルとサンプル操作を含めずに 4 プロジェクトを生成します。"
+    },
     "projectIdentifier": {
       "type": "derived",
       "valueSource": "name",

@@ -17,6 +17,15 @@ dotnet new seamlessdb -n Shop -o Shop
 dotnet build ./Shop/Shop.slnx
 ```
 
+既定では商品テーブルと操作例を生成します。外部 DB 取込用に空の構成を用意する場合は、新しいフォルダーに次のように生成します。
+
+```powershell
+dotnet new seamlessdb -n Blank -o Blank --empty
+dotnet build ./Blank/Blank.slnx
+```
+
+どちらも Schema、Server、Client、Migration の 4 プロジェクトです。空の構成はテーブルと公開操作を含みません。Server は起動でき、Client は公開操作の定義を案内します。生成時に外部 DB への接続や取込は行いません。
+
 同名のソースが登録済みの場合は `dotnet nuget list source` で場所を確認します。Visual Studio の新規作成画面から使う場合は `SeamlessDB.vsix` も導入します。生成されるのは Schema、Server、Client、Migration の 4 プロジェクトです。管理画面と REL 編集用の拡張機能は別途 IDE 配布キットから導入します。
 
 ## リポジトリから開発環境に登録する

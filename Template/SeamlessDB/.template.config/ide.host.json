@@ -1,5 +1,8 @@
 {
   "$schema": "http://json.schemastore.org/vs-2017.3.host",
+  "symbolInfo": [
+    { "id": "empty", "isVisible": true }
+  ],
   "tags": [
     {
       "type": "projectType",

@@ -44,6 +44,13 @@ try {
     }
     Set-Location $stage
     Invoke-Dotnet new install (Get-Item .\feed\SeamlessDB.Templates*.nupkg).FullName
+    Invoke-Dotnet new seamlessdb -n Blank -o Blank --empty
+    if((Get-ChildItem Blank -Recurse -Filter *.csproj).Count -ne 4){throw '空の構成のプロジェクト数が不正です。'}
+    if(Select-String -Path Blank/Blank.Schema/Schema.cs,Blank/Blank.Client/Program.cs -Pattern 'struct Item|FindByPrice|商品数'){
+        throw '空の構成に商品サンプルが残っています。'
+    }
+    Invoke-Dotnet build Blank/Blank.slnx -c Release --source "$stage\feed" '-p:NuGetAudit=false' '-m:1'
+    'PASS empty solution'
     Invoke-Dotnet new seamlessdb -n Shop -o Shop
     Set-Location Shop
     Invoke-Dotnet --version
