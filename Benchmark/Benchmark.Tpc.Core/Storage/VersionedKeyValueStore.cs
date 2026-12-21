@@ -18,8 +18,8 @@ public sealed class VersionedKeyValueStore<TKey,TValue>:IKeyValueStore<TKey,TVal
     public string Name{get;}
     private TransactionCollection<TKey,(TKey Key,TValue Value)> Rows=>this.participant.For(this.domain.Current);
     public bool TryGet(TKey key,out TValue value){if(this.Rows.TryGetValue(key,out var row)){value=row.Value;return true;}value=default;return false;}
-    public void Put(TKey key,TValue value)=>this.Rows[key]=(key,value);
-    public bool Remove(TKey key)=>this.Rows.Remove(key);
+    public void Put(TKey key,TValue value)=>_=this.Rows.Merge(key,k=>(k,value),_=>(key,value));
+    public bool Remove(TKey key)=>this.Rows.Delete(key);
     public IEnumerable<KeyValuePair<TKey,TValue>> Enumerate(){foreach(var row in this.Rows.Rows){yield return new(row.Key,row.Value);}}
     public void Dispose(){}
     // InlineArrayをfield一つとして符号化せず、従来の索引chunkと同じunmanaged全領域を保持する。

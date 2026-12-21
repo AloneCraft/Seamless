@@ -10,7 +10,7 @@ public sealed class VersionedTpcTable<TKey,TRow>(VersionedTpcDomain domain,Versi
     public override long Count=>global::System.Linq.Enumerable.LongCount(this.Rows);
     public override bool TryGet(TKey key,out TRow row)=>this.Collection.TryGetValue(key,out row);
     public override IEnumerable<TRow> EnumerateRows()=>this.Rows;
-    protected override void InsertRaw(TKey key,TRow row){if(!this.Collection.Add(row)){throw new InvalidOperationException($"{this.Name}: duplicate key {key}.");}}
+    protected override void InsertRaw(TKey key,TRow row){try{this.Collection.Insert(row);}catch(global::Seamless.Database.PrimaryKeyViolationException error){throw new InvalidOperationException($"{this.Name}: duplicate key {key}.",error);}}
     protected override void ReplaceRaw(TKey key,TRow row)=>this.Collection[key]=row;
-    protected override void DeleteRaw(TKey key){if(!this.Collection.Remove(key)){throw new KeyNotFoundException($"{this.Name}: missing key {key}.");}}
+    protected override void DeleteRaw(TKey key){if(!this.Collection.Delete(key)){throw new KeyNotFoundException($"{this.Name}: missing key {key}.");}}
 }
