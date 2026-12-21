@@ -311,7 +311,12 @@ public sealed class NativeRowEditingTests{
         Assert.Empty(IdeRestore.Pending(solution,sourceRoot));
         Assert.Empty(IdeRestore.Pending(solution,sourceRoot));
         var note="README-restore-"+switchInfo.Id.ToString("N")+".txt";
+        var receipt=Path.Combine(solution,".seamless","restore","switched",switchInfo.Id.ToString("N"));
+        var guidance=File.ReadAllText(Path.Combine(receipt,"README.txt"));
+        Assert.Contains("削除できます",guidance);
+        Assert.Contains("switching 内にある間は削除禁止",guidance);
         foreach(var generation in new[]{"v000002","v000003"}){
+            Assert.Contains(generation,guidance);
             Assert.Contains("手動で削除しない",File.ReadAllText(Path.Combine(sourceRoot,"generations","Native",generation,note)));
         }
         using(var switchedStore=new ManagementStore(sourceRoot))

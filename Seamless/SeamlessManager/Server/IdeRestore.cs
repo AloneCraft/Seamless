@@ -191,7 +191,15 @@ internal static class IdeRestore{
         }
         Record(old,$"復元直前の状態を保管した旧世代 v{record.PreviousVersion} です。切替先は v{record.Version} です。");
         Record(active,$"バックアップを復元して切替時に稼働を開始した世代 v{record.Version} です。");
-        Explain(switching,info,"切替記録",$"復元版の移動先　{active}\n切替前の世代　{old}\nこの記録は障害調査用です。世代フォルダーは管理対象のため手動削除禁止です。");
+        Explain(switching,info,"切替記録",$"""
+            切替日時　{record.Started:O}
+            復元版の移動先　{active}
+            切替前の世代　{old}
+            上記の両世代は DB が管理しています。手動で削除しないでください。
+            このフォルダーには障害調査用に切替の記録と復元作業の残りを保管しています。
+            switching 内にある間は削除禁止です。switched 内に移動後、復元結果を確認し、調査に必要な記録を保存したら、
+            switched 内のこの操作 ID のフォルダー全体を削除できます。削除するとこの記録は失われます。
+            """);
         Directory.Move(switching,receipt);
         return active;
     }
