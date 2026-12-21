@@ -52,7 +52,8 @@
       },
       {
         "command": "seamless.openTableGrid",
-        "title": "SeamlessDB: テーブルデータを表示・編集"
+        "title": "SeamlessDB: テーブルデータを表示・編集",
+        "icon": "$(table)"
       },
       {
         "command": "seamless.showBackups",
