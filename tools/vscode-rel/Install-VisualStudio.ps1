@@ -22,10 +22,14 @@ if(-not $VisualStudioPath){
 if(-not $VisualStudioPath){throw 'Visual Studio と MSBuild が必要です。'}
 $ide=Join-Path $VisualStudioPath 'Common7\IDE'
 $installer=Join-Path $ide 'VSIXInstaller.exe'
+function Invoke-SeamlessVsixInstaller([string]$operation){
+    # Windows PowerShell は GUI 実行ファイルを待たずに戻るため、直前の $LASTEXITCODE は使えない。
+    $process=Start-Process -FilePath $installer -ArgumentList '/quiet', $operation -WindowStyle Hidden -PassThru -Wait
+    if($process.ExitCode -ne 0){throw "VSIXInstaller failed: $($process.ExitCode)"}
+}
 if($Uninstall){
     if(-not $BuildOnly){
-        & $installer /quiet /uninstall:Seamless.Rel.Editor
-        if($LASTEXITCODE -ne 0){throw "VSIX の削除に失敗しました: $LASTEXITCODE"}
+        Invoke-SeamlessVsixInstaller '/uninstall:Seamless.Rel.Editor'
     }
     if(Test-Path -LiteralPath (Join-Path $target 'Syntaxes\rel.tmLanguage.json')){
         Remove-Item -LiteralPath (Join-Path $target 'Syntaxes\rel.tmLanguage.json')
@@ -127,6 +131,10 @@ if($prepared){
         "$ide\PublicAssemblies\Microsoft.VisualStudio.Data.Core.dll",
         "$ide\PrivateAssemblies\Newtonsoft.Json.dll",
         'System.ComponentModel.Composition.dll','System.Data.dll','System.Drawing.dll','System.Windows.Forms.dll',
+        "$env:windir\Microsoft.NET\Framework\v4.0.30319\WPF\WindowsBase.dll",
+        "$env:windir\Microsoft.NET\Framework\v4.0.30319\WPF\PresentationCore.dll",
+        "$env:windir\Microsoft.NET\Framework\v4.0.30319\WPF\PresentationFramework.dll",
+        "$env:windir\Microsoft.NET\Framework\v4.0.30319\WPF\WindowsFormsIntegration.dll",
         "$env:windir\Microsoft.NET\Framework\v4.0.30319\netstandard.dll"
     )
     $pkgSources=@('SeamlessDbBridgeClient.cs','SeamlessDbExplorerForm.cs','SeamlessDbDataGridForm.cs','SeamlessDbToolWindow.cs','SeamlessDbPackage.cs') | ForEach-Object {Join-Path $source "VisualStudio\$_"}
@@ -235,8 +243,7 @@ try{
 }finally{$package.Dispose()}
 Write-Output ('作成しました: '+$vsix)
 if($BuildOnly){return}
-& $installer /quiet $vsix
-if($LASTEXITCODE -ne 0){throw "VSIX の登録に失敗しました: $LASTEXITCODE"}
+Invoke-SeamlessVsixInstaller ('"'+$vsix+'"')
 New-Item -ItemType Directory -Force -Path (Join-Path $target 'Syntaxes') | Out-Null
 Copy-Item -LiteralPath (Join-Path $source 'syntaxes\rel.tmLanguage.json') -Destination (Join-Path $target 'Syntaxes')
 Write-Output 'Visual Studio を開き直して .rel の編集を開始してください。'

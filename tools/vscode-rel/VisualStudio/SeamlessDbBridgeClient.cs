@@ -52,8 +52,11 @@ internal sealed class SeamlessDbBridgeClient:IDisposable{
                 var id=(++this.sequence).ToString(System.Globalization.CultureInfo.InvariantCulture);
                 var payload=new JObject{["id"]=id,["method"]=method};
                 if(parameters!=null){payload["params"]=JToken.FromObject(parameters);}
-                this.process.StandardInput.WriteLine(payload.ToString(Formatting.None));
-                this.process.StandardInput.Flush();
+                // Visual Studio の既定コードページに依存せず日本語の DB 名・表名を送る。
+                var requestBytes=Encoding.UTF8.GetBytes(payload.ToString(Formatting.None)+"\n");
+                var input=this.process.StandardInput.BaseStream;
+                input.Write(requestBytes,0,requestBytes.Length);
+                input.Flush();
                 var line=this.process.StandardOutput.ReadLine();
                 if(line==null){throw new IOException("ide-management-bridge が応答前に終了しました。");}
                 var response=JObject.Parse(line);

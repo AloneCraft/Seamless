@@ -19,10 +19,6 @@ public sealed class SeamlessDbToolWindow:ToolWindowPane{
     private readonly Button openExplorerButton;
     private readonly Button pickConnectionButton;
     private readonly ListBox connectionsList;
-    private string serverDll;
-    private string initialSolutionRoot;
-    private IServiceProvider vsServices;
-
     public SeamlessDbToolWindow():base(null){
         this.Caption="SeamlessDB エクスプローラー";
         this.host=new Panel{Dock=DockStyle.Fill,Padding=new Padding(8)};
@@ -31,7 +27,7 @@ public sealed class SeamlessDbToolWindow:ToolWindowPane{
             Height=42,
             Text="ソリューションを開いた状態でエクスプローラーを起動できます。\r\nVS 既存の「サーバー エクスプローラー」の接続一覧も参照できます。"
         };
-        var buttons=new FlowLayoutPanel{Dock=DockStyle.Top,Height=36,WrapContents=false};
+        var buttons=new FlowLayoutPanel{Dock=DockStyle.Top,AutoSize=true,WrapContents=true};
         this.openExplorerButton=new Button{Text="エクスプローラーを開く",AutoSize=true};
         this.pickConnectionButton=new Button{Text="VS の接続一覧を更新",AutoSize=true};
         buttons.Controls.AddRange(new Control[]{this.openExplorerButton,this.pickConnectionButton});
@@ -39,39 +35,49 @@ public sealed class SeamlessDbToolWindow:ToolWindowPane{
         this.host.Controls.Add(this.connectionsList);
         this.host.Controls.Add(buttons);
         this.host.Controls.Add(this.infoLabel);
+        var container=new System.Windows.Forms.Integration.WindowsFormsHost();
+        container.PropertyMap.Remove("Background");
+        container.PropertyMap.Remove("Foreground");
+        this.host.BackColor=System.Drawing.SystemColors.Control;
+        this.host.ForeColor=System.Drawing.SystemColors.ControlText;
+        container.Child=this.host;
+        this.Content=container;
 
         this.openExplorerButton.Click+=(_,__)=>this.OpenExplorer();
         this.pickConnectionButton.Click+=(_,__)=>this.RefreshVsConnections();
     }
 
-    public override IWin32Window Window=>this.host;
-
-    internal void Configure(IServiceProvider services,string dll,string solutionRoot){
-        this.vsServices=services;
-        this.serverDll=dll;
-        this.initialSolutionRoot=solutionRoot;
-        this.RefreshVsConnections();
-    }
-
     private void OpenExplorer(){
-        if(string.IsNullOrWhiteSpace(this.serverDll)||!File.Exists(this.serverDll)){
+        ThreadHelper.ThrowIfNotOnUIThread();
+        var folder=Path.GetDirectoryName(typeof(SeamlessDbPackage).Assembly.Location);
+        var serverPathFile=Path.Combine(folder,"server-path.txt");
+        var serverDll=File.Exists(serverPathFile)?File.ReadAllText(serverPathFile).Trim():null;
+        var dte=ServiceProvider.GlobalProvider.GetService(typeof(EnvDTE.DTE)) as EnvDTE.DTE;
+        var solutionFullName=dte?.Solution?.FullName;
+        var solutionRoot=!string.IsNullOrEmpty(solutionFullName)?Path.GetDirectoryName(solutionFullName):null;
+        if(string.IsNullOrWhiteSpace(serverDll)||!File.Exists(serverDll)){
             MessageBox.Show("Server.dll が見つかりません。拡張機能を再インストールしてください。","SeamlessDB",MessageBoxButtons.OK,MessageBoxIcon.Warning);
             return;
         }
-        using var form=new SeamlessDbExplorerForm(this.serverDll,this.initialSolutionRoot);
+        using var form=new SeamlessDbExplorerForm(serverDll,solutionRoot);
         form.ShowDialog(this.host);
     }
 
-    private void RefreshVsConnections(){
+    internal void RefreshVsConnections(){
         ThreadHelper.ThrowIfNotOnUIThread();
         this.connectionsList.Items.Clear();
-        if(this.vsServices==null){
+        var services=ServiceProvider.GlobalProvider;
+        if(services==null){
             this.connectionsList.Items.Add("(Visual Studio 接続サービス未取得)");
             return;
         }
         try{
-            var manager=this.vsServices.GetService(typeof(IVsDataExplorerConnectionManager)) as IVsDataExplorerConnectionManager;
-            if(manager==null||manager.Connections==null||manager.Connections.Count==0){
+            var manager=services.GetService(typeof(IVsDataExplorerConnectionManager)) as IVsDataExplorerConnectionManager;
+            if(manager==null){
+                this.connectionsList.Items.Add("(Visual Studio 接続サービス未取得)");
+                return;
+            }
+            if(manager.Connections==null||manager.Connections.Count==0){
                 this.connectionsList.Items.Add("(登録されている VS データ接続はありません)");
                 return;
             }

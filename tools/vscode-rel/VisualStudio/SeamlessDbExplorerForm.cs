@@ -32,7 +32,7 @@ internal sealed class SeamlessDbExplorerForm:Form{
         this.Height=580;
         this.StartPosition=FormStartPosition.CenterParent;
 
-        var top=new Panel{Dock=DockStyle.Top,Height=38,Padding=new Padding(6)};
+        var top=new Panel{Dock=DockStyle.Top,Width=this.ClientSize.Width,Height=38,Padding=new Padding(6)};
         var label=new Label{Text="ソリューション:",AutoSize=true,Location=new Point(8,11)};
         this.solutionBox=new TextBox{Left=96,Top=8,Width=520,Anchor=AnchorStyles.Top|AnchorStyles.Left|AnchorStyles.Right,Text=initialSolutionRoot??string.Empty};
         this.refreshButton=new Button{Text="更新",Width=72,Height=24,Left=624,Top=7,Anchor=AnchorStyles.Top|AnchorStyles.Right};

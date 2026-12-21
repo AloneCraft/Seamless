@@ -1,6 +1,5 @@
 using System;
 using System.ComponentModel.Design;
-using System.IO;
 using System.Runtime.InteropServices;
 using System.Threading;
 using Microsoft.VisualStudio.Shell;
@@ -12,7 +11,7 @@ namespace Seamless.VisualStudio;
 /// <summary>
 /// SeamlessDB の Visual Studio パッケージ (D12)。
 /// 「表示 → その他のウィンドウ → SeamlessDB エクスプローラー」および「ツール」メニューを登録し、
-/// 現在のソリューションと VS 既存データ接続サービスを Tool Window へ渡す。
+/// Tool Window を表示する。
 /// </summary>
 [PackageRegistration(UseManagedResourcesOnly=true,AllowsBackgroundLoading=true)]
 [ProvideMenuResource("Menus.ctmenu",1)]
@@ -38,13 +37,7 @@ public sealed class SeamlessDbPackage:AsyncPackage{
         if(window?.Frame==null){
             throw new NotSupportedException("SeamlessDB エクスプローラー Tool Window を作成できません。");
         }
-        var folder=Path.GetDirectoryName(typeof(SeamlessDbPackage).Assembly.Location);
-        var serverPathFile=Path.Combine(folder,"server-path.txt");
-        var serverDll=File.Exists(serverPathFile)?File.ReadAllText(serverPathFile).Trim():null;
-        var dte=this.GetService(typeof(EnvDTE.DTE)) as EnvDTE.DTE;
-        var solutionFullName=dte?.Solution?.FullName;
-        var solutionRoot=!string.IsNullOrEmpty(solutionFullName)?Path.GetDirectoryName(solutionFullName):null;
-        window.Configure(this,serverDll,solutionRoot);
+        window.RefreshVsConnections();
         var frame=(IVsWindowFrame)window.Frame;
         Microsoft.VisualStudio.ErrorHandler.ThrowOnFailure(frame.Show());
     }
