@@ -114,13 +114,16 @@ test('Server 稼働中は PID・DB・スキーマ・オブジェクト・関数�
                 }
                 if (method === 'schemas') {
                     assert.deepEqual(params, { databaseId: 'db-1' });
-                    return { items: [{ name: 'dbo' }] };
+                    return { items: [{ name: 'dbo' }, { name: '' }] };
                 }
                 if (method === 'objects') {
-                    assert.deepEqual(params, { databaseId: 'db-1', schema: 'dbo' });
+                    assert.equal(params.databaseId, 'db-1');
+                    if (params.schema === '') return { items: [{ id: 't-2', name: 'DefaultTable', kind: 'Table' }] };
+                    assert.equal(params.schema, 'dbo');
                     return { items: [{ id: 't-1', name: 'Items', kind: 'Table' }] };
                 }
                 if (method === 'functions') {
+                    if (params.schema === '') return { items: [] };
                     assert.deepEqual(params, { databaseId: 'db-1', schema: 'dbo' });
                     return { items: [{ id: 'f-1', name: 'FindByPrice' }] };
                 }
@@ -136,8 +139,12 @@ test('Server 稼働中は PID・DB・スキーマ・オブジェクト・関数�
     const schemas = await provider.getChildren(children[1]);
     assert.equal(schemas[0].label, 'dbo');
     assert.equal(schemas[0].kind, 'schema');
+    assert.equal(schemas[1].label, '(default)');
+    assert.equal((await provider.getChildren(schemas[1]))[0].label, 'DefaultTable');
     const items = await provider.getChildren(schemas[0]);
     assert.equal(items[0].label, 'Items');
+    assert.equal(items[0].databaseId, 'db-1');
+    assert.equal(items[0].databaseName, '販売DB');
     assert.equal(items[0].description, 'Table');
     assert.equal(items[1].label, 'FindByPrice');
     assert.equal(items[1].description, 'Function');

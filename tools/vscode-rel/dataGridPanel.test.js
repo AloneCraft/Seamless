@@ -11,6 +11,9 @@ test('グリッド HTML はタイトルをエスケープし CSP nonce を含む
     assert.match(html, /TSVコピー/);
     assert.match(html, /TSV貼付/);
     assert.match(html, /filterInput/);
+    const script = html.match(/<script nonce="NONCE123">([\s\S]*?)<\/script>/);
+    assert.ok(script);
+    new (require('node:vm').Script)(script[1]);
 });
 
 test('parseTsvRows は型と null を保って行オブジェクトへ変換する', () => {
@@ -81,13 +84,14 @@ test('commit メッセージで table と operationId を補い commitRows を�
     await handleGridMessage(
         client,
         { database: 'db1', table: 'Items' },
-        { type: 'commit', expectedVersion: 3, changes: [{ kind: 'Insert', values: { Id: 1 } }] },
+        { type: 'commit', expectedVersion: 3, changes: [{ kind: 'Insert', values: { Id: 1 } }, { kind: 'Replace' }, { kind: 'Delete' }] },
         msg => posted.push(msg),
         () => '00000000-0000-0000-0000-000000000001'
     );
     assert.equal(calls[0].method, 'commitRows');
     assert.equal(calls[0].params.expectedVersion, 3);
     assert.equal(calls[0].params.operationId, '00000000-0000-0000-0000-000000000001');
+    assert.deepEqual(calls[0].params.changes.map(c => c.kind), [0, 1, 2]);
     assert.equal(calls[0].params.changes[0].table, 'Items');
     assert.equal(posted[0].type, 'committed');
 });

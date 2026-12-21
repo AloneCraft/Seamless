@@ -16,6 +16,7 @@ namespace Seamless.VisualStudio;
 /// ページ分割・直接編集・行追加・削除・競合検出付き確定保存を提供する。
 /// </summary>
 internal sealed class SeamlessDbDataGridForm:Form{
+    private enum TableRowChangeKind{Insert=0,Replace=1,Delete=2}
     private readonly SeamlessDbBridgeClient client;
     private readonly string database;
     private readonly string table;
@@ -123,7 +124,7 @@ internal sealed class SeamlessDbDataGridForm:Form{
         foreach(var name in this.columns){values[name]=JValue.CreateNull();}
         this.rows.Add(new RowEntry{Key=null,Stamp=null,Values=values});
         this.grid.Rows.Add(this.columns.Select(_=>"null").ToArray());
-        this.pendingChanges.Add(new JObject{["table"]=this.table,["kind"]="Insert",["values"]=values});
+        this.pendingChanges.Add(new JObject{["table"]=this.table,["kind"]=(int)TableRowChangeKind.Insert,["values"]=values});
         this.saveButton.Enabled=true;
     }
 
@@ -133,7 +134,7 @@ internal sealed class SeamlessDbDataGridForm:Form{
         if(index<0||index>=this.rows.Count){return;}
         var entry=this.rows[index];
         if(entry.Key==null){return;}
-        this.pendingChanges.Add(new JObject{["table"]=this.table,["kind"]="Delete",["key"]=entry.Key,["expectedStamp"]=entry.Stamp});
+        this.pendingChanges.Add(new JObject{["table"]=this.table,["kind"]=(int)TableRowChangeKind.Delete,["key"]=entry.Key,["expectedStamp"]=entry.Stamp});
         this.grid.Rows[index].DefaultCellStyle.BackColor=Color.MistyRose;
         this.saveButton.Enabled=true;
     }
@@ -145,7 +146,7 @@ internal sealed class SeamlessDbDataGridForm:Form{
         var text=this.grid.Rows[rowIndex].Cells[columnIndex].Value?.ToString()??string.Empty;
         entry.Values[name]=ParseValue(text);
         if(entry.Key!=null){
-            this.pendingChanges.Add(new JObject{["table"]=this.table,["kind"]="Replace",["key"]=entry.Key,["expectedStamp"]=entry.Stamp,["values"]=entry.Values});
+            this.pendingChanges.Add(new JObject{["table"]=this.table,["kind"]=(int)TableRowChangeKind.Replace,["key"]=entry.Key,["expectedStamp"]=entry.Stamp,["values"]=entry.Values});
         }
         this.grid.Rows[rowIndex].Cells[columnIndex].Style.BackColor=Color.LightYellow;
         this.saveButton.Enabled=true;

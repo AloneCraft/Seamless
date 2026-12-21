@@ -72,6 +72,7 @@ internal sealed class SeamlessDbExplorerForm:Form{
     private sealed class NodeTag{
         public string Kind;
         public string DatabaseId;
+        public string DatabaseName;
         public string DefinitionId;
         public bool IsSystem;
         public string SchemaName;
@@ -147,7 +148,7 @@ internal sealed class SeamlessDbExplorerForm:Form{
                 foreach(var schema in items){
                     var name=schema.Value<string>("name")??string.Empty;
                     var schemaNode=new TreeNode(name.Length==0?"(default)":name){
-                        Tag=new NodeTag{Kind="schema",DatabaseId=tag.DatabaseId,SchemaName=name,Label=name}
+                        Tag=new NodeTag{Kind="schema",DatabaseId=tag.DatabaseId,DatabaseName=tag.Label,SchemaName=name,Label=name}
                     };
                     schemaNode.Nodes.Add(new TreeNode("読込中…"));
                     node.Nodes.Add(schemaNode);
@@ -158,7 +159,7 @@ internal sealed class SeamlessDbExplorerForm:Form{
                 foreach(var obj in objects?["items"] as JArray??new JArray()){
                     var name=obj.Value<string>("name")??obj.Value<string>("id");
                     var kind=obj.Value<string>("kind")??"Object";
-                    node.Nodes.Add(new TreeNode(name+" ["+kind+"]"){Tag=new NodeTag{Kind="object",DatabaseId=tag.DatabaseId,SchemaName=tag.SchemaName,Label=name}});
+                    node.Nodes.Add(new TreeNode(name+" ["+kind+"]"){Tag=new NodeTag{Kind="object",DatabaseId=tag.DatabaseId,DatabaseName=tag.DatabaseName,SchemaName=tag.SchemaName,Label=name}});
                 }
                 foreach(var fn in functions?["items"] as JArray??new JArray()){
                     var name=fn.Value<string>("name")??fn.Value<string>("id");
@@ -185,7 +186,7 @@ internal sealed class SeamlessDbExplorerForm:Form{
     private void OpenSelectedTable(TreeNode node){
         if(!(node?.Tag is NodeTag tag)||tag.Kind!="object"){return;}
         var table=string.IsNullOrEmpty(tag.SchemaName)?tag.Label:tag.SchemaName+"."+tag.Label;
-        using var grid=new SeamlessDbDataGridForm(this.EnsureBridge(this.currentSolution),tag.DatabaseId,table);
+        using var grid=new SeamlessDbDataGridForm(this.EnsureBridge(this.currentSolution),tag.DatabaseName,table);
         grid.ShowDialog(this);
     }
 

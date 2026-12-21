@@ -41,3 +41,9 @@ Visual Studio の更新で、プロジェクトシステムが参照する `Syst
 ```
 
 リポジトリから直接試す場合は、導入スクリプトの `-ServerPath` に、ランタイム設定と依存 DLL のそろった `Server.dll` を指定します。省略するとリポジトリの Debug 出力を使います。VSIX の作成だけを試すには `-BuildOnly -ExtensionsRoot $testDirectory` を指定します。VS Code も `-ExtensionsRoot $testDirectory` で導入先を分けられます。
+
+## 開発用 Server の管理
+
+対象ソリューションを開き、VS Code ではワークスペースの信頼を確認してから DB アイコンを選択します。Visual Studio では「表示」→「その他のウィンドウ」→「SeamlessDB エクスプローラー」を開きます。DB の下にある `(default)` は名前が空の既定スキーマです。
+
+表を開いてセルを編集し、変更を確定します。DB 単位でバックアップの作成・一覧表示と外部 DB への出力下見ができます。稼働中の開発用 Server での下見には、OS 所有者を確認したローカル接続を使います。下見は外部 DB へ接続せず、対象の表と除外事項を返します。

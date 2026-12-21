@@ -178,6 +178,19 @@ public sealed partial class ManagementServer:IAsyncDisposable{
                 };
                 await this.Send(stream,request.Id,"result",sourceResult);return;
             }
+            if(request.Operation=="previewExport"){
+                if(owner is null||this.authorization is not null){
+                    throw new ManagementException("Permission","出力下見には開発用 Server のローカル所有者接続が必要です。");
+                }
+                var export=ManagementJson.Read<DatabaseExportRequest>(request.Payload);
+                if(export.Connection is not null||export.Destination is not null){
+                    throw new ManagementException("Unsupported","IDE の下見は外部 DB に接続せずに行います。");
+                }
+                using var previewCancellation=CancellationTokenSource.CreateLinkedTokenSource(this.stopping.Token,connectionClosed);
+                var transfer=LazyInitializer.EnsureInitialized(ref this.transfer,()=>new(this.service,this.sourceProjects,new WindowsCredentialStore()));
+                var preview=await transfer.PreviewExportAsync(this.service,owner.Account(),export,previewCancellation.Token);
+                await this.Send(stream,request.Id,"result",preview);return;
+            }
             // 外部DBの取り込み(接続文字列とパスワードを扱う)は、OS の所有者を確かめた接続だけ。
             if(request.Operation is "externalConnect" or "externalPreview" or "externalImport" or "externalStatus" or "externalCancel" or "externalDecision"){
                 if(this.authorization is{} gatewayAuthorization){

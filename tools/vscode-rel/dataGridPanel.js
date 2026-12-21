@@ -2,6 +2,16 @@
 const crypto = require('node:crypto');
 const { ManagementBridgeClient } = require('./managementBridge');
 
+// TableRowChangeKind の数値は .NET 管理 API の JSON 契約。
+function rowChangeKind(kind) {
+    switch (kind) {
+        case 'Insert': return 0;
+        case 'Replace': return 1;
+        case 'Delete': return 2;
+        default: throw new Error('不明な行操作です。');
+    }
+}
+
 function escapeHtml(text) {
     return String(text ?? '')
         .replace(/&/g, '&amp;')
@@ -198,7 +208,7 @@ function render() {
       input.value = formatCell(values[name]);
       input.addEventListener('change', () => {
         input.classList.add('dirty');
-        const nextValues = { ...values, [name]: parseCell(input.value) };
+        const nextValues = { ...row.values, [name]: parseCell(input.value) };
         row.values = nextValues;
         state.changes = state.changes.filter(c => !(c.kind === 'Replace' && c.rowIndex === rowIndex));
         state.changes.push({ rowIndex, kind: 'Replace', key: row.key, expectedStamp: row.stamp, values: nextValues });
@@ -263,7 +273,7 @@ document.getElementById('copyBtn').addEventListener('click', () => {
     const values = row && row.values ? row.values : {};
     lines.push(cols.map(name => formatCell(values[name])).join('\t'));
   }
-  vscode.postMessage({ type: 'copy', text: lines.join('\n') });
+  vscode.postMessage({ type: 'copy', text: lines.join('\\n') });
 });
 document.getElementById('pasteToggleBtn').addEventListener('click', () => {
   const box = document.getElementById('pasteBox');
@@ -343,7 +353,7 @@ async function handleGridMessage(client, target, message, postMessage, uuidFn = 
         if (message.type === 'commit') {
             const changes = (Array.isArray(message.changes) ? message.changes : []).map(c => ({
                 table: target.table,
-                kind: c.kind,
+                kind: rowChangeKind(c.kind),
                 key: c.key,
                 expectedStamp: c.expectedStamp,
                 values: c.values

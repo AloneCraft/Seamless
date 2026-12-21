@@ -24,6 +24,13 @@ public sealed class LocalOwnerServerTests{
             }));
             using var local=ManagementClient.ForLocalPipe(server.PipeName!);
             Assert.Equal(ManagementPermission.All,Assert.Single((await local.LocalIdentityAsync()).Grants).Permissions);
+            var externalTarget=new{database="test",definitionId="id",version=1,artifactHash="hash",includeRows=true,destination="other"};
+            using var remote=new ManagementClient("localhost",server.Port,certificate);
+            await remote.LoginAsync("admin","TestPassword-123");
+            Assert.Equal("Permission",(await Assert.ThrowsAsync<ManagementException>(
+                ()=>remote.CallAsync<object>("previewExport","",externalTarget))).Code);
+            Assert.Equal("Unsupported",(await Assert.ThrowsAsync<ManagementException>(
+                ()=>local.CallAsync<object>("previewExport","",externalTarget))).Code);
         }finally{managerConnection.Remove(root);}
     });
     [Fact]public async Task EmbeddedHostExecutesReadRowsCommitRowsAndPlans(){

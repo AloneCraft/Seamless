@@ -75,14 +75,16 @@ public static partial class Program{
                     return new IdeBridgeResponse(request.Id,true,await operations.DatabasesAsync(cancellationToken:cancellation).ConfigureAwait(false));
                 }
                 if(request.Method=="previewExport"){
-                    if(operations is not IManagementExportOperations exports){
-                        throw new ManagementException("Unsupported","この接続は外部DBエクスポートのプレビューに対応していません。");
-                    }
                     var exportRequest=request.Params.HasValue?request.Params.Value.Deserialize<DatabaseExportRequest>(ManagementJson.Options):null;
                     if(exportRequest is null||string.IsNullOrWhiteSpace(exportRequest.Database)||string.IsNullOrWhiteSpace(exportRequest.DefinitionId)){
                         throw new ManagementException("InvalidRequest","previewExport には params.database と params.definitionId が必要です。");
                     }
-                    return new IdeBridgeResponse(request.Id,true,await exports.PreviewExportAsync(exportRequest,cancellation).ConfigureAwait(false));
+                    var preview=operations switch{
+                        ManagementClient local=>await local.CallAsync<DatabaseExportPreview>("previewExport","",exportRequest,cancellation).ConfigureAwait(false),
+                        IManagementExportOperations exports=>await exports.PreviewExportAsync(exportRequest,cancellation).ConfigureAwait(false),
+                        _=>throw new ManagementException("Unsupported","この接続は外部DBエクスポートのプレビューに対応していません。")
+                    };
+                    return new IdeBridgeResponse(request.Id,true,preview);
                 }
                 if(request.Method=="export"){
                     if(operations is not IManagementExportOperations exports){

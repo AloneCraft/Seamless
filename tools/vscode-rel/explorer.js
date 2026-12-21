@@ -135,15 +135,19 @@ class SeamlessDbExplorerProvider {
                         collapsibleState: none
                     }];
                 }
-                return items.map(schema => ({
-                    kind: 'schema',
-                    solutionRoot: element.solutionRoot,
-                    databaseId: element.databaseId,
-                    schemaName: schema.name || schema.schema || String(schema),
-                    label: schema.name || schema.schema || String(schema),
-                    contextValue: 'seamlessSchema',
-                    collapsibleState: this.vscode.TreeItemCollapsibleState.Collapsed
-                }));
+                return items.map(schema => {
+                    const name = schema.name ?? schema.schema ?? String(schema);
+                    return {
+                        kind: 'schema',
+                        solutionRoot: element.solutionRoot,
+                        databaseId: element.databaseId,
+                        databaseName: element.label,
+                        schemaName: name,
+                        label: name || '(default)',
+                        contextValue: 'seamlessSchema',
+                        collapsibleState: this.vscode.TreeItemCollapsibleState.Collapsed
+                    };
+                });
             } catch (error) {
                 return [{
                     kind: 'error',
@@ -169,6 +173,7 @@ class SeamlessDbExplorerProvider {
                         kind: 'object',
                         solutionRoot: element.solutionRoot,
                         databaseId: element.databaseId,
+                        databaseName: element.databaseName,
                         schemaName: element.schemaName,
                         objectId: obj.id || obj.name,
                         label: obj.name || obj.id || 'Object',
@@ -224,13 +229,13 @@ function register(vscode, context, serverDll) {
     const output = vscode.window.createOutputChannel('SeamlessDB');
     const refresh = vscode.commands.registerCommand('seamless.refreshExplorer', () => provider.refresh());
     const openGrid = vscode.commands.registerCommand('seamless.openTableGrid', element => {
-        if (!element || !element.solutionRoot || !element.databaseId || !element.label) {
+        if (!element || !element.solutionRoot || !element.databaseName || !element.label) {
             return;
         }
         const table = element.schemaName ? `${element.schemaName}.${element.label}` : element.label;
         openDataGridPanel(vscode, serverDll, {
             solutionRoot: element.solutionRoot,
-            database: element.databaseId,
+            database: element.databaseName,
             table
         });
     });
