@@ -11,16 +11,19 @@ using Seamless.Collections;
 namespace Seamless.Collections.Persisted;
 
 public sealed class Set<T>:Seamless.Collections.ISet<T>, IDisposable {
-    // global::Seamless.Collections.Serializers.Auto は固定長の型を global::Seamless.Collections.Serializers.Blittable と同じ生バイトで、それ以外を MemoryPack で書くので、
-    // 型ごとにリフレクションで作り分けなくても従来(BlittableSet / MemoryPack の SerializedSet)と同じレコード本体の形式になる。
-    private readonly SerializedSet<T,global::Seamless.Collections.Serializers.Auto<T>> list;
-    private readonly IReadOnlySet<T> set;
-
-    public Set(string path,long initialCapacity = 16,long initialDataCapacity = 4096,StorageTuning? tuning = null) {
-        this.list=new SerializedSet<T,global::Seamless.Collections.Serializers.Auto<T>>(path,initialCapacity,initialDataCapacity,tuning);
-        this.set=this.list;
+    private readonly RandomAccessList<T> list;
+    private readonly IPersistedSetOperations<T> set;
+    public Set(string path,long initialCapacity=16,long initialDataCapacity=4096,StorageTuning? tuning=null)
+        :this(new SerializedSet<T,global::Seamless.Collections.Serializers.Auto<T>>(path,initialCapacity,initialDataCapacity,tuning)){
     }
-
+    private Set(RandomAccessList<T> list){
+        this.list=list;
+        this.set=(IPersistedSetOperations<T>)list;
+    }
+    /// <summary>要素の保存形式を指定して集合を開く。既存ファイルには作成時と同じ形式を指定する。</summary>
+    public static Set<T> CreateWithSerializer<TSerializer>(string path,long initialCapacity=16,long initialDataCapacity=4096,StorageTuning? tuning=null)
+        where TSerializer:global::Seamless.Collections.Serializers.IStrategy<T>
+        =>new(new SerializedSet<T,TSerializer>(path,initialCapacity,initialDataCapacity,tuning));
     public string Path => this.list.Path;
     public int Count => checked((int)this.list.Count);
     public long GetLongCount() => this.list.Count;
@@ -36,7 +39,7 @@ public sealed class Set<T>:Seamless.Collections.ISet<T>, IDisposable {
     /// この集合の、書き換え前の保存(古い保存番号)は使えなくなる。
     /// </summary>
     public Set<T> CompactSave() {
-        this.list.Compact();
+        this.set.Compact();
         if(this.saveAction is { } save) {
             save();
         } else {
@@ -74,20 +77,15 @@ public sealed class Set<T>:Seamless.Collections.ISet<T>, IDisposable {
     }
 }
 
-public class SerializedSet<T>(
+internal interface IPersistedSetOperations<T>:IReadOnlySet<T>{
+    void Compact();
+}
+internal sealed class SerializedSet<T,TSerializer>(
     string         path,
     long           initialCapacity    =16,
     long           initialDataCapacity=4096,
     StorageTuning? tuning             =null)
-    :SerializedSet<T,global::Seamless.Collections.Serializers.MemoryPack<T>>(path,initialCapacity,initialDataCapacity,tuning)
-where T : struct;
-
-public class SerializedSet<T,TSerializer>(
-    string         path,
-    long           initialCapacity    =16,
-    long           initialDataCapacity=4096,
-    StorageTuning? tuning             =null)
-    :SerializedList<T,TSerializer>(path,initialCapacity,initialDataCapacity,tuning),IReadOnlySet<T>
+    :SerializedList<T,TSerializer>(path,initialCapacity,initialDataCapacity,tuning),IPersistedSetOperations<T>
 where TSerializer : global::Seamless.Collections.Serializers.IStrategy<T> {
     // 要素の serialize バイト列をキーとするファイル上のハッシュ索引を維持し、Contains を O(1) 化する。
     protected override bool UsesKeyIndex => true;
@@ -96,6 +94,8 @@ where TSerializer : global::Seamless.Collections.Serializers.IStrategy<T> {
         this.DuplicateRemoval();
         return this;
     }
+
+    void IPersistedSetOperations<T>.Compact()=>this.Compact();
 
     public bool Contains(T item) {
         var key = TSerializer.Serialize(ref item);
@@ -178,11 +178,3 @@ where TSerializer : global::Seamless.Collections.Serializers.IStrategy<T> {
         }
     }
 }
-
-public sealed class BlittableSet<T>(
-    string         path,
-    long           initialCapacity    =16,
-    long           initialDataCapacity=4096,
-    StorageTuning? tuning             =null)
-    :SerializedSet<T,global::Seamless.Collections.Serializers.Blittable<T>>(path,initialCapacity,initialDataCapacity,tuning)
-where T : unmanaged;

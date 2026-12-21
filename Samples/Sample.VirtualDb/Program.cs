@@ -36,7 +36,7 @@ internal static class Program{
     private static void RunPersisted(Store store,StockQueries queries){
         using var table=store.CreatePersistedDictionary<int,Stock>("securities-persisted",initialCapacity:8);
         if(table.Count==0){
-            foreach(var row in SeedData()) table.Add(row.Id,row);
+            foreach(var row in SeedData()) table.Set(row.Id,row);
             store.Save();
         }
         PrintReport(Backend.Persisted,store,table.Values,queries);

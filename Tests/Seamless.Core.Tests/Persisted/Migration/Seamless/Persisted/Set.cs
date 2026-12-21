@@ -31,9 +31,11 @@ public class Set{
             {
                 //固定長の要素: 従来の BlittableSet で書いたファイルを、そのまま開いて読める
                 var path=Path.Combine(directory,"blittable.dat");
-                using(var old=new global::Seamless.Collections.Persisted.BlittableSet<int>(path)){
+                using(var old=new global::Seamless.Collections.Persisted.SerializedSet<int,global::Seamless.Collections.Serializers.Blittable<int>>(path)){
+                    old.Add(2);
                     old.Add(1);
                     old.Add(2);
+                    old.Compact();
                 }
                 using var set=new global::Seamless.Collections.Persisted.Set<int>(path);
                 Assert.Equal(2,set.GetLongCount());
@@ -43,13 +45,27 @@ public class Set{
             {
                 //参照を含む要素: 従来の MemoryPack の SerializedSet で書いたファイルを、そのまま開いて読める
                 var path=Path.Combine(directory,"memorypack.dat");
-                using(var old=new global::Seamless.Collections.Persisted.SerializedSet<string,global::Seamless.Collections.Serializers.MemoryPack<string>>(path)){
-                    old.Add("a");
-                    old.Add("b");
+                using(var old=global::Seamless.Collections.Persisted.Set<string>.CreateWithSerializer<global::Seamless.Collections.Serializers.MemoryPack<string>>(path)){
+                    old.Append("a");
+                    old.Append("b");
                 }
                 using var set=new global::Seamless.Collections.Persisted.Set<string>(path);
                 Assert.True(set.Contains("b"));
                 Assert.Equal(["a","b"],set.Order(StringComparer.Ordinal).ToArray());
+            }
+            {
+                var path=Path.Combine(directory,"raw.dat");
+                byte[] value=[1,2,3];
+                using(var old=new global::Seamless.Collections.Persisted.SerializedSet<byte[],global::Seamless.Collections.Serializers.RawByteArray>(path)){
+                    old.Add(value);
+                    old.Add(value);
+                }
+                using var set=global::Seamless.Collections.Persisted.Set<byte[]>.CreateWithSerializer<global::Seamless.Collections.Serializers.RawByteArray>(path);
+                Assert.Equal(2,set.Count);
+                Assert.True(set.Contains(value));
+                Assert.Equal(value,set.First());
+                set.CompactSave();
+                Assert.Single(set);
             }
         }finally{
             Directory.Delete(directory,true);

@@ -28,7 +28,7 @@ public class MemoryStore{
             using var dictionary=PersistedExtensions.CreatePersistedDictionary<int,string>(store,"names");
             for(var i=0;i<20_000;i++){
                 list.Add(i*2);
-                dictionary.Add(i,"v"+i);
+                dictionary.Set(i,"v"+i);
             }
             Assert.Equal(20_000,list.Count);
             Assert.Equal(19_999*2,list[19_999]);

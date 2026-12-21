@@ -9,7 +9,7 @@ using Seamless.Collections;
 using System.Collections;
 using System.Diagnostics.CodeAnalysis;
 using CommonStore=Seamless.Execution.Store;
-namespace Seamless.Collections.Persisted.Work;
+namespace Seamless.Collections.Persisted;
 /// <summary>追加後に明示確定する辞書。同値キーは最後の Add が勝つ。単一スレッド専用。</summary>
 public sealed class SortedDictionary<TKey,TValue>:IReadOnlyDictionary<TKey,TValue>,IDisposable where TKey:notnull{
     private readonly SortedWorkData<KeyValuePair<TKey,TValue>,TKey> data;
@@ -23,7 +23,7 @@ public sealed class SortedDictionary<TKey,TValue>:IReadOnlyDictionary<TKey,TValu
     public TValue this[TKey key]{get{if(this.TryGetValue(key,out var value)){return value;}throw new KeyNotFoundException();}}
     public IEnumerable<TKey> Keys{get{foreach(var pair in this.data.Enumerate()){yield return pair.Key;}}}
     public IEnumerable<TValue> Values{get{foreach(var pair in this.data.Enumerate()){yield return pair.Value;}}}
-    public void Add(TKey key,TValue value){ArgumentNullException.ThrowIfNull(key);this.data.Add(new(key,value));}
+    public void Set(TKey key,TValue value){ArgumentNullException.ThrowIfNull(key);this.data.Add(new(key,value));}
     public void CompleteAdding()=>this.data.CompleteAdding();
     public bool ContainsKey(TKey key){ArgumentNullException.ThrowIfNull(key);return this.data.Find(key)>=0;}
     public bool TryGetValue(TKey key,[MaybeNullWhen(false)]out TValue value){

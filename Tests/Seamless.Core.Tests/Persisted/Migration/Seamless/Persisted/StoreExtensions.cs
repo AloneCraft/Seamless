@@ -151,7 +151,7 @@ public class StoreExtensions{
                 var tunedDirectory=Path.Combine(root,tuning.AccessPattern+"-"+tuning.BufferingMode);
                 using(var store=CommonStore.Open(tunedDirectory)){
                     var dictionary=PersistedExtensions.CreatePersistedDictionary<string,int>(store,"names",tuning:tuning);
-                    dictionary.Add("one",1);dictionary.Add("two",2);
+                    dictionary.Set("one",1);dictionary.Set("two",2);
                     store.Save();
                 }
                 using(var store=CommonStore.Open(tunedDirectory)){
@@ -164,10 +164,10 @@ public class StoreExtensions{
             var directory=Path.Combine(root,"dictionary");
             using(var store=CommonStore.Open(directory)){
                 var dictionary=PersistedExtensions.CreatePersistedDictionary<string,int>(store,"names");
-                dictionary.Add("a",1);
-                dictionary.Add("b",2);
+                dictionary.Set("a",1);
+                dictionary.Set("b",2);
                 store.Save();
-                dictionary.Add("c",3);
+                dictionary.Set("c",3);
             }
             using(var store=CommonStore.Open(directory)){
                 var dictionary=PersistedExtensions.CreatePersistedDictionary<string,int>(store,"names");
@@ -212,10 +212,10 @@ public class StoreExtensions{
                 var directory=Path.Combine(root,"dictionary");
                 using(var store=CommonStore.Open(directory)){
                     var dictionary=PersistedExtensions.CreatePersistedDictionary<string,int>(store,"names");
-                    dictionary.Add("a",1);
+                    dictionary.Set("a",1);
                     store.Save();
-                    dictionary.Add("a",10);
-                    dictionary.Add("b",2);
+                    dictionary.Set("a",10);
+                    dictionary.Set("b",2);
                     dictionary.CompactSave();
                 }
                 using(var store=CommonStore.Open(directory)){

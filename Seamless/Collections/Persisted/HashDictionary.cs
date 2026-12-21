@@ -13,27 +13,32 @@ namespace Seamless.Collections.Persisted;
 internal interface IPersistedDictionary<TKey, TValue>:IReadOnlyDictionary<TKey,TValue>, IDisposable
     where TKey : notnull {
     string Path { get; }
-    void Add(TKey key,TValue value);
+    void Set(TKey key,TValue value);
     IPersistedDictionary<TKey,TValue> Compact();
     void SetDisposeAction(Action? action);
 }
 
-public sealed class HashDictionary<TKey,TValue>(
-    string         path,
-    long           initialCapacity    =16,
-    long           initialDataCapacity=4096,
-    StorageTuning? tuning             =null)
-    :IReadOnlyDictionary<TKey,TValue>,IDisposable
-where TKey : notnull {
-    private readonly IPersistedDictionary<TKey,TValue> dictionary=CreateCore(path,initialCapacity,initialDataCapacity,tuning);
+public sealed class HashDictionary<TKey,TValue>:IReadOnlyDictionary<TKey,TValue>,IDisposable where TKey:notnull{
+    private readonly IPersistedDictionary<TKey,TValue> dictionary;
+    public HashDictionary(string path,long initialCapacity=16,long initialDataCapacity=4096,StorageTuning? tuning=null)
+        :this(CreateCore(path,initialCapacity,initialDataCapacity,tuning)){
+    }
+    private HashDictionary(IPersistedDictionary<TKey,TValue> dictionary){
+        this.dictionary=dictionary;
+    }
+    /// <summary>キーと値の保存形式を指定して辞書を開く。既存ファイルには作成時と同じ形式を指定する。</summary>
+    public static HashDictionary<TKey,TValue> CreateWithSerializers<TKeySerializer,TValueSerializer>(string path,long initialCapacity=16,long initialDataCapacity=4096,StorageTuning? tuning=null)
+        where TKeySerializer:global::Seamless.Collections.Serializers.IStrategy<TKey>
+        where TValueSerializer:global::Seamless.Collections.Serializers.IStrategy<TValue>
+        =>new(new SerializedDictionary<TKey,TValue,TKeySerializer,TValueSerializer>(path,initialCapacity,initialDataCapacity,tuning));
     public           string                            Path   => this.dictionary.Path;
     public           IEnumerable<TKey>                 Keys   => this.dictionary.Keys;
     public           IEnumerable<TValue>               Values => this.dictionary.Values;
     public           int                               Count  => this.dictionary.Count;
     public TValue this[TKey key] => this.dictionary[key];
 
-    public void Add(TKey key,TValue value) =>
-        this.dictionary.Add(key,value);
+    public void Set(TKey key,TValue value) =>
+        this.dictionary.Set(key,value);
 
     /// <summary>
     /// 同じキーの最新の値だけを残してキー順に並べ直し(ファイルをその場で書き換える)、そのまま保存する。
@@ -78,7 +83,7 @@ where TKey : notnull {
     internal IPersistedCommittable Committable => (IPersistedCommittable)this.dictionary;
 
     private static IPersistedDictionary<TKey,TValue> CreateCore(string path,long initialCapacity,long initialDataCapacity,StorageTuning? tuning) {
-        // キーと値の両方が固定長なら、global::Seamless.Collections.Serializers.Auto は BlittableDictionary と同じ生バイトを書く(リフレクション不要)。
+        // キーと値の両方が固定長なら、global::Seamless.Collections.Serializers.Auto は Blittable と同じ生バイトを書く(リフレクション不要)。
         // どちらかが参照を含むときは、従来どおり両方とも MemoryPack にしてレコード本体の形式を変えない。
         if(!RuntimeHelpers.IsReferenceOrContainsReferences<TKey>()&&!RuntimeHelpers.IsReferenceOrContainsReferences<TValue>()) {
             return new SerializedDictionary<TKey,TValue,global::Seamless.Collections.Serializers.Auto<TKey>,global::Seamless.Collections.Serializers.Auto<TValue>>(path,initialCapacity,initialDataCapacity,tuning);
@@ -88,33 +93,7 @@ where TKey : notnull {
     }
 }
 
-public class SerializedDictionary<TKey, TValue>
-    :SerializedDictionary<TKey,TValue,global::Seamless.Collections.Serializers.MemoryPack<TKey>,global::Seamless.Collections.Serializers.MemoryPack<TValue>>
-    where TKey : struct
-    where TValue : struct {
-    public SerializedDictionary(string path,long initialCapacity = 16,long initialDataCapacity = 4096)
-        : base(path,initialCapacity,initialDataCapacity) {
-    }
-
-    public SerializedDictionary(string path,long initialCapacity,long initialDataCapacity,StorageTuning? tuning)
-        : base(path,initialCapacity,initialDataCapacity,tuning) {
-    }
-}
-
-public sealed class BlittableDictionary<TKey, TValue>
-    :SerializedDictionary<TKey,TValue,global::Seamless.Collections.Serializers.Blittable<TKey>,global::Seamless.Collections.Serializers.Blittable<TValue>>
-    where TKey : unmanaged
-    where TValue : unmanaged {
-    public BlittableDictionary(string path,long initialCapacity = 16,long initialDataCapacity = 4096)
-        : base(path,initialCapacity,initialDataCapacity) {
-    }
-
-    public BlittableDictionary(string path,long initialCapacity,long initialDataCapacity,StorageTuning? tuning)
-        : base(path,initialCapacity,initialDataCapacity,tuning) {
-    }
-}
-
-public class SerializedDictionary<TKey, TValue, TKeySerializer, TValueSerializer>
+internal sealed class SerializedDictionary<TKey, TValue, TKeySerializer, TValueSerializer>
     :SerializedList<SerializedDictionary<TKey,TValue,TKeySerializer,TValueSerializer>.Entry,SerializedDictionary<TKey,TValue,TKeySerializer,TValueSerializer>.EntrySerializer>, IPersistedDictionary<TKey,TValue>
     where TKey : notnull
     where TKeySerializer : global::Seamless.Collections.Serializers.IStrategy<TKey>
@@ -192,7 +171,7 @@ public class SerializedDictionary<TKey, TValue, TKeySerializer, TValueSerializer
         ? value
         : throw new KeyNotFoundException();
 
-    public void Add(TKey key,TValue value) => this.Add(new Entry(key,value));
+    public void Set(TKey key,TValue value) => this.Add(new Entry(key,value));
 
     public bool ContainsKey(TKey key) {
         var keyBytes = TKeySerializer.Serialize(ref key);

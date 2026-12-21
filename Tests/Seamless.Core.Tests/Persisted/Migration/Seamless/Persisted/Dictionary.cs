@@ -9,9 +9,11 @@ public class Dictionary{
             {
                 //キーと値が固定長: 従来の BlittableDictionary で書いたファイルを、そのまま開いて読める
                 var path=Path.Combine(directory,"blittable.dat");
-                using(var old=new global::Seamless.Collections.Persisted.BlittableDictionary<int,long>(path)){
-                    old.Add(1,10);
-                    old.Add(2,20);
+                using(var old=new global::Seamless.Collections.Persisted.SerializedDictionary<int,long,global::Seamless.Collections.Serializers.Blittable<int>,global::Seamless.Collections.Serializers.Blittable<long>>(path)){
+                    old.Set(1,10);
+                    old.Set(2,-1);
+                    old.Set(2,20);
+                    old.Compact();
                 }
                 using var dictionary=new global::Seamless.Collections.Persisted.HashDictionary<int,long>(path);
                 Assert.True(dictionary.TryGetValue(2,out var value));
@@ -21,11 +23,22 @@ public class Dictionary{
             {
                 //片方が参照を含む: 従来どおり両方 MemoryPack の形式で読める
                 var path=Path.Combine(directory,"mixed.dat");
-                using(var old=new global::Seamless.Collections.Persisted.SerializedDictionary<int,string,global::Seamless.Collections.Serializers.MemoryPack<int>,global::Seamless.Collections.Serializers.MemoryPack<string>>(path)){
-                    old.Add(1,"one");
+                using(var old=global::Seamless.Collections.Persisted.HashDictionary<int,string>.CreateWithSerializers<global::Seamless.Collections.Serializers.MemoryPack<int>,global::Seamless.Collections.Serializers.MemoryPack<string>>(path)){
+                    old.Set(1,"one");
                 }
                 using var dictionary=new global::Seamless.Collections.Persisted.HashDictionary<int,string>(path);
                 Assert.Equal("one",dictionary[1]);
+            }
+            {
+                var path=Path.Combine(directory,"raw.dat");
+                byte[] value=[1,2,3];
+                using(var old=new global::Seamless.Collections.Persisted.SerializedDictionary<int,byte[],global::Seamless.Collections.Serializers.Blittable<int>,global::Seamless.Collections.Serializers.RawByteArray>(path)){
+                    old.Set(1,value);
+                }
+                using var dictionary=global::Seamless.Collections.Persisted.HashDictionary<int,byte[]>.CreateWithSerializers<global::Seamless.Collections.Serializers.Blittable<int>,global::Seamless.Collections.Serializers.RawByteArray>(path);
+                Assert.Equal(value,dictionary[1]);
+                dictionary.Set(1,[4,5]);
+                Assert.Equal(new byte[]{4,5},dictionary[1]);
             }
         }finally{
             Directory.Delete(directory,true);
@@ -35,11 +48,13 @@ public class Dictionary{
         {
             //同じキーを後から追加すると後勝ちで、列挙・Keys・Values には最新の値だけが 1 回ずつ現れる
             using var dictionary=PersistedStore.CreateTempDictionary<string,int>();
-            dictionary.Add("a",1);
-            dictionary.Add("b",2);
-            dictionary.Add("a",3);
-            dictionary.Add("c",4);
-            dictionary.Add("b",5);
+            dictionary.Set("a",1);
+            dictionary.Set("b",2);
+            dictionary.Set("a",3);
+            Assert.True(dictionary.TryGetValue("a",out var updated));
+            Assert.Equal(3,updated);
+            dictionary.Set("c",4);
+            dictionary.Set("b",5);
             var pairs=dictionary.OrderBy(static pair=>pair.Key,StringComparer.Ordinal).Select(static pair=>$"{pair.Key}={pair.Value}").ToArray();
             Assert.Equal(["a=3","b=5","c=4"],pairs);
             Assert.Equal(["a","b","c"],dictionary.Keys.Order(StringComparer.Ordinal).ToArray());
@@ -51,7 +66,7 @@ public class Dictionary{
             using var dictionary=PersistedStore.CreateTempDictionary<int,long>();
             for(var round=0;round<3;round++){
                 for(var key=0;key<100;key++){
-                    dictionary.Add(key,round*1000L+key);
+                    dictionary.Set(key,round*1000L+key);
                 }
             }
             var pairs=dictionary.ToArray();

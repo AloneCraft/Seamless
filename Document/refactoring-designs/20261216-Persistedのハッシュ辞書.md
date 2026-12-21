@@ -13,6 +13,8 @@
 | 公開メンバー | 機能 | 導入 | 指示の根拠 | 判定 |
 |---|---|---|---|---|
 | Persisted.HashDictionary<TKey,TValue> | 永続ハッシュ辞書 | 既存型の改名 | 利用者の改名指定 | 採用 |
+| Persisted.HashDictionary<TKey,TValue>.Set / Persisted.SortedDictionary<TKey,TValue>.Set | 同値キーの最新値を指定する | 2026-12-19 | 利用者の操作名統一の指示 | 採用 |
+| Persisted.HashDictionary<TKey,TValue>.CreateWithSerializers / Persisted.Set<T>.CreateWithSerializer | 明示した保存形式で共通公開型を作る | 2026-12-19 | 専用公開型の整理と明示シリアライザー選択の維持 | 採用 |
 ## 影響範囲
 型宣言、CompactSave の戻り値、生成箇所、明示的な型参照。利用側は再ビルドが必要。
 ## 移行手順

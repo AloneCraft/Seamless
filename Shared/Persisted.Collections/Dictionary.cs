@@ -4,11 +4,11 @@ public sealed class Dictionary {
     [BenchFact, Benchmark]
     public void BlittableDictionary_AddTryGetContains_CompareBcl() {
         var       path    = CreatePath(nameof(this.BlittableDictionary_AddTryGetContains_CompareBcl));
-        using var actual  = new global::Seamless.Collections.Persisted.BlittableDictionary<int,int>(path,initialCapacity: 1,initialDataCapacity: 128);
+        using var actual  = new global::Seamless.Collections.Persisted.HashDictionary<int,int>(path,initialCapacity: 1,initialDataCapacity: 128);
         var       expected= new global::System.Collections.Generic.Dictionary<int,int>();
 
         for(var i = 0;i<32;i++) {
-            actual.Add(i,i*2);
+            actual.Set(i,i*2);
             expected.Add(i,i*2);
         }
 
@@ -22,18 +22,18 @@ public sealed class Dictionary {
     [BenchFact, Benchmark]
     public void SerializedDictionary_DuplicateKeysCompact_CompareBcl() {
         var       path    = CreatePath(nameof(this.SerializedDictionary_DuplicateKeysCompact_CompareBcl));
-        using var actual  = new global::Seamless.Collections.Persisted.SerializedDictionary<int,ManagedStruct>(path,initialCapacity: 1,initialDataCapacity: 128);
+        using var actual  = new global::Seamless.Collections.Persisted.HashDictionary<int,ManagedStruct>(path,initialCapacity: 1,initialDataCapacity: 128);
         var       expected= new global::System.Collections.Generic.Dictionary<int,ManagedStruct>();
 
         for(var i = 0;i<16;i++) {
             var first = new ManagedStruct { Name=$"first-{i}" };
             var latest = new ManagedStruct { Name=$"latest-{i}" };
-            actual.Add(i,first);
-            actual.Add(i,latest);
+            actual.Set(i,first);
+            actual.Set(i,latest);
             expected[i]=latest;
         }
 
-        actual.Compact();
+        actual.CompactSave();
 
         Assert.Equal(expected.Count,actual.Count);
         Assert.True(actual.ContainsKey(3));
@@ -45,11 +45,11 @@ public sealed class Dictionary {
     [BenchFact, Benchmark]
     public void BlittableDictionary_KeysValuesAndEnumeration_CompareBcl() {
         var       path    = CreatePath(nameof(this.BlittableDictionary_KeysValuesAndEnumeration_CompareBcl));
-        using var actual  = new global::Seamless.Collections.Persisted.BlittableDictionary<int,int>(path,initialCapacity: 1,initialDataCapacity: 128);
+        using var actual  = new global::Seamless.Collections.Persisted.HashDictionary<int,int>(path,initialCapacity: 1,initialDataCapacity: 128);
         var       expected= new global::System.Collections.Generic.Dictionary<int,int>();
 
         for(var i = 0;i<24;i++) {
-            actual.Add(i%8,i);
+            actual.Set(i%8,i);
             expected[i%8]=i;
         }
 
@@ -65,7 +65,7 @@ public sealed class Dictionary {
         var       expected= new global::System.Collections.Generic.Dictionary<int,int>();
 
         for(var i = 0;i<24;i++) {
-            actual.Add(i%8,i);
+            actual.Set(i%8,i);
             expected[i%8]=i;
         }
 
@@ -86,7 +86,7 @@ public sealed class Dictionary {
 
         for(var i = 0;i<16;i++) {
             var value = new ManagedStruct { Name=$"value-{i}" };
-            actual.Add(i,value);
+            actual.Set(i,value);
             expected[i]=value;
         }
 
@@ -98,7 +98,7 @@ public sealed class Dictionary {
         var actual = global::Seamless.Collections.Persisted.Store.CreateTempDictionary<int,int>(InitialCapacity: 1,InitialDataCapacity: 128);
         var path = actual.Path;
 
-        actual.Add(1,2);
+        actual.Set(1,2);
         actual.Dispose();
 
         Assert.False(Directory.Exists(Path.GetDirectoryName(path)));

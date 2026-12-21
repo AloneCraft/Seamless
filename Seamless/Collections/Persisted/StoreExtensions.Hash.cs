@@ -12,7 +12,7 @@ namespace Seamless.Collections.Persisted;
 
 public static partial class StoreExtensions{
     /// <summary>完了操作を必要としない作業用集合を作る。comparerId は比較器の設定を区別する、再 open 時も同じ識別子。</summary>
-    public static Work.HashSet<T> CreatePersistedHashSet<T>(this global::Seamless.Execution.Store store,string name,IEqualityComparer<T>? comparer=null,string? comparerId=null,StorageTuning? tuning=null){
+    public static HashSet<T> CreatePersistedHashSet<T>(this global::Seamless.Execution.Store store,string name,IEqualityComparer<T>? comparer=null,string? comparerId=null,StorageTuning? tuning=null){
         ArgumentNullException.ThrowIfNull(store);
         comparer??=EqualityComparer<T>.Default;
         var identity=HashComparerIdentity(typeof(T),comparer,comparerId);

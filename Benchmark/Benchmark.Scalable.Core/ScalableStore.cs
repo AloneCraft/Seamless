@@ -45,7 +45,7 @@ internal sealed class ScalableData:IEnumerable<KeyValuePair<int,int>>,IDisposabl
     public IEnumerable<int> Values=>this.read.Values;
     public bool CanRemove=>this.tsavorite is not null;
     public int this[int key]{set=>this.Add(key,value);}
-    public void Add(int key,int value){if(this.persisted is not null){this.persisted.Add(key,value);}else{this.tsavorite![key]=value;}}
+    public void Add(int key,int value){if(this.persisted is not null){this.persisted.Set(key,value);}else{this.tsavorite![key]=value;}}
     public void Add(KeyValuePair<int,int> pair)=>this.Add(pair.Key,pair.Value);
     public bool Remove(int key)=>this.tsavorite!.Remove(key);
     public bool TryGetValue(int key,out int value)=>this.read.TryGetValue(key,out value);

@@ -8,7 +8,7 @@ using System.Linq;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using Seamless.Collections;
-namespace Seamless.Collections.Persisted.Work;
+namespace Seamless.Collections.Persisted;
 
 /// <summary>追加と検索を交互に行う、共通 Store 所有のディスク上の集合。等しい要素は一度だけ保存する。</summary>
 public sealed class HashSet<T>:IReadOnlyCollection<T>,IDisposable{

@@ -16,15 +16,15 @@ public partial struct Slot<T>{
     }
 }
 /// <summary>
-/// Persisted の <c>Dictionary&lt;TKey,Slot&lt;TRow&gt;&gt;</c> に置いた表。
+/// Persisted の <c>HashDictionary&lt;TKey,Slot&lt;TRow&gt;&gt;</c> に置いた表。
 /// 更新と削除はどちらも追記で、古いレコードはファイルに残る(列挙は全レコードを読み、最新の生きている行だけを返す)。
 /// </summary>
 public sealed class PersistedTable<TKey,TRow>:TableCore<TKey,TRow>,ILiveCounter
     where TKey:unmanaged
     where TRow:struct,IRecord<TKey>{
-    private readonly PersistedDictionary.Dictionary<TKey,Slot<TRow>> data;
+    private readonly PersistedDictionary.HashDictionary<TKey,Slot<TRow>> data;
     private long live;
-    public PersistedTable(PersistedDictionary.Dictionary<TKey,Slot<TRow>> data,TxnLog log,int tableId,string name):base(log,tableId,name){
+    public PersistedTable(PersistedDictionary.HashDictionary<TKey,Slot<TRow>> data,TxnLog log,int tableId,string name):base(log,tableId,name){
         this.data=data;
     }
     /// <summary>生きている行の列。FLinq では汎用の起点になる。列挙順は不定(追記順)。</summary>
@@ -50,19 +50,19 @@ public sealed class PersistedTable<TKey,TRow>:TableCore<TKey,TRow>,ILiveCounter
         }
     }
     protected override void InsertRaw(TKey key,TRow row){
-        this.data.Add(key,new(true,row));
+        this.data.Set(key,new(true,row));
         this.live++;
     }
     protected override void ReplaceRaw(TKey key,TRow row){
-        this.data.Add(key,new(true,row));
+        this.data.Set(key,new(true,row));
     }
     protected override void DeleteRaw(TKey key){
-        this.data.Add(key,new(false,default!));
+        this.data.Set(key,new(false,default!));
         this.live--;
     }
 }
 /// <summary>Persisted の表の生きている行を列挙する(削除済みを飛ばす)。順序なしの列として扱う。</summary>
-public readonly struct LiveRows<TKey,TRow>(PersistedDictionary.Dictionary<TKey,Slot<TRow>> data):IUnorderedEnumerable<TRow>
+public readonly struct LiveRows<TKey,TRow>(PersistedDictionary.HashDictionary<TKey,Slot<TRow>> data):IUnorderedEnumerable<TRow>
     where TKey:unmanaged
     where TRow:struct{
     public Enumerator GetEnumerator()=>new(data.GetEnumerator());

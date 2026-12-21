@@ -159,7 +159,7 @@ public readonly struct PersistedBlittableDictionaryCollectionLinqStrategy<TProvi
     private static void Populate(global::Seamless.Collections.Persisted.HashDictionary<TKey,TValue> dictionary,int start,int count) {
         for(var index = 0;index<count;index++) {
             var value = start+index;
-            dictionary.Add(TProvider.K(value),TProvider.V(value));
+            dictionary.Set(TProvider.K(value),TProvider.V(value));
         }
     }
 }
@@ -210,7 +210,7 @@ public readonly struct PersistedSerializedDictionaryCollectionLinqStrategy<TProv
     private static void Populate(global::Seamless.Collections.Persisted.HashDictionary<TKey,TValue> dictionary,int start,int count) {
         for(var index = 0;index<count;index++) {
             var value = start+index;
-            dictionary.Add(TProvider.K(value),TProvider.V(value));
+            dictionary.Set(TProvider.K(value),TProvider.V(value));
         }
     }
 }

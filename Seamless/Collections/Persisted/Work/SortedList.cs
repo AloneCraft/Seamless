@@ -9,7 +9,7 @@ using System.Runtime.InteropServices;
 using Seamless.Collections;
 using System.Collections;
 using CommonStore=Seamless.Execution.Store;
-namespace Seamless.Collections.Persisted.Work;
+namespace Seamless.Collections.Persisted;
 /// <summary>重複行を保持する作業リスト。確定後は比較順、同値行は追加順。単一スレッド専用。</summary>
 public sealed class SortedList<T>:IReadOnlyList<T>,IDisposable{
     private readonly SortedWorkData<T,T> data;

@@ -11,7 +11,7 @@ internal static class SqlCountGroups{
     internal static IEnumerable<(object?[],object?[])> Read(IEnumerable<object?[]> rows,QueryExecution execution,
         object?[]? outer,Func<EvalFrame,object?[]> readKey,SqlRowComparer comparer,IReadOnlyList<AggregateBinding> aggregates,
         Func<EvalFrame,(object?[],object?[])?> project){
-        var groups=new SortedDictionary<object?[],Group>(comparer);
+        var groups=new global::System.Collections.Generic.SortedDictionary<object?[],Group>(comparer);
         var scope=execution.Scope;
         using var memory=scope.Budget.ReserveMemory(0);
         ScopedStoredSequence<object?[]>? partials=null;

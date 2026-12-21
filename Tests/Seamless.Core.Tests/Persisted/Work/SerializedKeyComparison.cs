@@ -61,10 +61,10 @@ public class SerializedKeyComparison{
             int[] numbers=[int.MaxValue,1,int.MinValue,256,1];
             foreach(var n in numbers){
                 list.Add(n);
-                ints.Add(n,(ints.AddedCount+1).ToString());
+                ints.Set(n,(ints.AddedCount+1).ToString());
             }
             sorted.Add("\ue000");sorted.Add("😀");sorted.Add("😀");
-            strings.Add("😀",1);strings.Add("a",2);strings.Add("😀",3);
+            strings.Set("😀",1);strings.Set("a",2);strings.Set("😀",3);
             sorted.CompleteAdding();list.CompleteAdding();strings.CompleteAdding();ints.CompleteAdding();
             Assert.Equal(new[]{"😀","\ue000"},sorted.ToArray());
             Assert.Equal(new[]{1,1},list.Range(1,256).ToArray());
@@ -101,7 +101,7 @@ public class SerializedKeyComparison{
                 using var set=store.CreatePersistedHashSet<int>("hash");
                 using var dictionary=store.CreatePersistedSortedDictionary<string,int>("sorted");
                 set.Add(int.MinValue);set.Add(256);
-                dictionary.Add("😀",1);dictionary.Add("😀",5);dictionary.Add("\ue000",9);
+                dictionary.Set("😀",1);dictionary.Set("😀",5);dictionary.Set("\ue000",9);
                 dictionary.CompleteAdding();
                 store.Save();
             });

@@ -197,8 +197,11 @@ public sealed class ProviderContainsShapeTests {
             "Provider AsX<T>.Contains must remain a native provider lookup and must not create an interceptor forwarder.",generated,null);
     }
     [Fact]
-    public void WorkCollectionsUseEnumerableFallbackWithoutLegacyProviderDispatch(){
-        foreach(var typeName in new[]{"SortedSet","HashSet","SortedList"}){
+    public void PersistedCollectionsUseEnumerableFallbackWithoutLegacyProviderDispatch(){
+        foreach(var (typeName,elementType) in new[]{
+            ("SortedSet<int>","int"),("HashSet<int>","int"),("SortedList<int>","int"),
+            ("SortedDictionary<int,int>","global::System.Collections.Generic.KeyValuePair<int,int>")
+        }){
             var source=$$"""
                 using System.Linq;
                 using Seamless.FLinq;
@@ -206,21 +209,21 @@ public sealed class ProviderContainsShapeTests {
                 public sealed class Consumer { public void Consume(bool value) { } }
                 public sealed class Container {
                     private readonly Consumer consumer = new();
-                    [LinqIntercept(true)] private void ContainsValues(global::Seamless.Collections.Persisted.Work.{{typeName}}<int> source,int value) {
+                    [LinqIntercept(true)] private void ContainsValues(global::Seamless.Collections.Persisted.{{typeName}} source,{{elementType}} value) {
                         this.consumer.Consume(global::System.Linq.Enumerable.Contains(source,value));
                     }
-                    public void Run(global::Seamless.Collections.Persisted.Work.{{typeName}}<int> source,int value) => this.ContainsValues(source,value);
+                    public void Run(global::Seamless.Collections.Persisted.{{typeName}} source,{{elementType}} value) => this.ContainsValues(source,value);
                 }
                 """;
             // Generate は生成後の compilation diagnostics も検証する。
             var generated=Generate(source);
             GeneratedSourceAssert.True(
-                generated.Contains("IEnumerator<int>",StringComparison.Ordinal)
+                generated.Contains("IEnumerator<",StringComparison.Ordinal)
                 &&generated.Contains(".GetEnumerator()",StringComparison.Ordinal)
                 &&generated.Contains(".MoveNext()",StringComparison.Ordinal)
                 &&!generated.Contains("global::Seamless.Collections.RandomAccessList<int>.Enumerator",StringComparison.Ordinal)
                 &&!generated.Contains("UnsupportedLinqExpansion",StringComparison.Ordinal),
-                $"Work.{typeName}<T> must compile through IEnumerable enumeration instead of a legacy provider or direct span root.",generated,null);
+                $"Persisted.{typeName} must compile through IEnumerable enumeration instead of a legacy provider or direct span root.",generated,null);
         }
     }
     private static string Generate(string source) {

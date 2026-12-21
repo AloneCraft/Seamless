@@ -11,7 +11,7 @@ using Seamless.Collections;
 using System.Text.Json;
 using Seamless.Execution;
 using CommonStore=Seamless.Execution.Store;
-namespace Seamless.Collections.Persisted.Work;
+namespace Seamless.Collections.Persisted;
 
 internal abstract class HashRecords<T,TSerializer>:SerializedList<T,TSerializer> where TSerializer:global::Seamless.Collections.Serializers.IStrategy<T>{
     protected HashRecords(string path,StorageTuning? tuning,IPersistedKeyPolicy policy,IPersistedStorageQuota quota)

@@ -47,7 +47,7 @@ public sealed class TsavoriteKeyValueStore<TKey,TValue>:IKeyValueStore<TKey,TVal
     public void Dispose()=>this.ReleaseHandle();
 }
 /// <summary>Persisted の辞書に置いた入れ物。削除は墓標を追記する。</summary>
-public sealed class PersistedKeyValueStore<TKey,TValue>(PersistedCollections.Dictionary<TKey,Slot<TValue>> data,string name):IKeyValueStore<TKey,TValue>
+public sealed class PersistedKeyValueStore<TKey,TValue>(PersistedCollections.HashDictionary<TKey,Slot<TValue>> data,string name):IKeyValueStore<TKey,TValue>
     where TKey:unmanaged
     where TValue:unmanaged{
     public string Name{get;}=name;
@@ -60,13 +60,13 @@ public sealed class PersistedKeyValueStore<TKey,TValue>(PersistedCollections.Dic
         return false;
     }
     public void Put(TKey key,TValue value){
-        data.Add(key,new(true,value));
+        data.Set(key,new(true,value));
     }
     public bool Remove(TKey key){
         if(!this.TryGet(key,out _)){
             return false;
         }
-        data.Add(key,new(false,default));
+        data.Set(key,new(false,default));
         return true;
     }
     public IEnumerable<KeyValuePair<TKey,TValue>> Enumerate(){

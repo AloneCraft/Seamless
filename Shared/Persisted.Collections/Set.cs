@@ -5,17 +5,16 @@ public class Set {
     public void ManagedSerializedSet_Distinct_SortsAndDeduplicates() {
         var path = CreatePath("managed-view-set");
         try {
-            using var set = new global::Seamless.Collections.Persisted.SerializedSet<ManagedStruct>(path,initialCapacity: 1,initialDataCapacity: 128);
-            set.Add(new ManagedStruct { Name="bravo" });
-            set.Add(new ManagedStruct { Name="alpha" });
-            set.Add(new ManagedStruct { Name="alpha" });
+            using var set = new global::Seamless.Collections.Persisted.Set<ManagedStruct>(path,initialCapacity: 1,initialDataCapacity: 128);
+            set.Append(new ManagedStruct { Name="bravo" });
+            set.Append(new ManagedStruct { Name="alpha" });
+            set.Append(new ManagedStruct { Name="alpha" });
 
-            var same = set.Compact();
+            var same = set.CompactSave();
 
             Assert.Same(set,same);
-            Assert.Equal(2L,set.Count);
-            Assert.Equal(new ManagedStruct { Name="alpha" },set[0]);
-            Assert.Equal(new ManagedStruct { Name="bravo" },set[1]);
+            Assert.Equal(2L,set.GetLongCount());
+            Assert.Equal(new[]{new ManagedStruct { Name="alpha" },new ManagedStruct { Name="bravo" }},set.ToArray());
         } finally {
             TryDeleteDirectory(path);
         }
@@ -25,20 +24,18 @@ public class Set {
     public void UnmanagedBlittableSet_Distinct_SortsAndDeduplicates() {
         var path = CreatePath("unmanaged-view-set");
         try {
-            using var set = new global::Seamless.Collections.Persisted.BlittableSet<int>(path,initialCapacity: 1,initialDataCapacity: 128);
-            set.Add(5);
-            set.Add(3);
-            set.Add(5);
-            set.Add(1);
-            set.Add(3);
+            using var set = new global::Seamless.Collections.Persisted.Set<int>(path,initialCapacity: 1,initialDataCapacity: 128);
+            set.Append(5);
+            set.Append(3);
+            set.Append(5);
+            set.Append(1);
+            set.Append(3);
 
-            var same = set.Compact();
+            var same = set.CompactSave();
 
             Assert.Same(set,same);
-            Assert.Equal(3L,set.Count);
-            Assert.Equal(1,set[0]);
-            Assert.Equal(3,set[1]);
-            Assert.Equal(5,set[2]);
+            Assert.Equal(3L,set.GetLongCount());
+            Assert.Equal(new[]{1,3,5},set.ToArray());
         } finally {
             TryDeleteDirectory(path);
         }

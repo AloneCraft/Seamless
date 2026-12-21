@@ -12,7 +12,7 @@ using System.Buffers.Binary;
 using System.Text.Json;
 using Seamless.Execution;
 using CommonStore=Seamless.Execution.Store;
-namespace Seamless.Collections.Persisted.Work;
+namespace Seamless.Collections.Persisted;
 
 /// <summary>入力を変更せず、予算内の位置索引を外部ソートする。完成索引だけを公開する。</summary>
 internal sealed class SortedWorkData<T,TKey>:IStoreComponent,IPersistedStorageQuota{

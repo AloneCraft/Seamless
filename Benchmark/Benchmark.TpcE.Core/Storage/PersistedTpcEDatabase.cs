@@ -3,7 +3,7 @@ using Seamless.Collections.Persisted;
 using Store=Seamless.Execution.Store;
 namespace Benchmark.TpcE.Core;
 // 骨組みは gen_db.py で生成し、以後は手で直す。
-/// <summary>Persisted に置いた TPC-E の DB。表も索引も <c>Dictionary&lt;TKey,Slot&lt;T&gt;&gt;</c>(削除は墓標)。</summary>
+/// <summary>Persisted に置いた TPC-E の DB。表も索引も <c>HashDictionary&lt;TKey,Slot&lt;T&gt;&gt;</c>(削除は墓標)。</summary>
 public sealed class PersistedTpcEDatabase:TpcEDatabaseBase{
     private readonly List<ILiveCounter> counters=[];
     public PersistedTpcEDatabase(Store store,TpcEScale scale):base(store,scale){

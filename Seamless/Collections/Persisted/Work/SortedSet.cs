@@ -9,7 +9,7 @@ using System.Runtime.InteropServices;
 using Seamless.Collections;
 using System.Collections;
 using CommonStore=Seamless.Execution.Store;
-namespace Seamless.Collections.Persisted.Work;
+namespace Seamless.Collections.Persisted;
 /// <summary>追加後に明示確定する集合。確定前は追加順、確定後は比較順・重複除去済みで列挙する。単一スレッド専用。</summary>
 public sealed class SortedSet<T>:IReadOnlyCollection<T>,IDisposable{
     private readonly SortedWorkData<T,T> data;

@@ -9,7 +9,7 @@ using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using Seamless.Collections;
 using Seamless.Execution;
-namespace Seamless.Collections.Persisted.Work;
+namespace Seamless.Collections.Persisted;
 
 /// <summary>保存済み世代を保持する。生データの形式には依存しない。</summary>
 internal sealed class WorkSnapshotFiles:IDisposable{

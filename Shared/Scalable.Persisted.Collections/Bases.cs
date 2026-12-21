@@ -268,7 +268,7 @@ public abstract class PersistedBlittableDictionaryScalable<TProvider, TKey, TVal
             count,
             static index => TProvider.K(index),
             static index => TProvider.V(index))) {
-            dictionary.Add(pair.Key,pair.Value);
+            dictionary.Set(pair.Key,pair.Value);
         }
     }
 
@@ -361,7 +361,7 @@ public abstract class PersistedSerializedDictionaryScalable<TProvider, TKey, TVa
             count,
             static index => TProvider.K(index),
             static index => TProvider.V(index))) {
-            dictionary.Add(pair.Key,pair.Value);
+            dictionary.Set(pair.Key,pair.Value);
         }
     }
 
