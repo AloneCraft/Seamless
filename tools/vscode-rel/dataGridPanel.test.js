@@ -26,7 +26,11 @@ test('削除中は編集できず、戻すと他行も含めて未保存の編�
         acquireVsCodeApi: () => ({ postMessage: message => messages.push(message) })
     });
     const rows = [1, 2].map(key => ({ key, stamp: key, values: { qty: 5 } }));
-    window.message({ data: { type: 'rows', data: { version: 3, columns: ['qty'], rows } } });
+    const nextCursor = { offset: 2, prefixHash: 'A'.repeat(64) };
+    window.message({ data: { type: 'rows', data: { version: 3, columns: ['qty'], rows, nextCursor, hasMore: true } } });
+    get('nextBtn').click();
+    assert.equal(messages.at(-1).expectedVersion, 3);
+    assert.equal(messages.at(-1).cursor, nextCursor);
     const cell = (row, column) => get('body').children[row].children[column].children[0];
     for (const i of [0, 1]) {
         cell(i, 0).value = '6';

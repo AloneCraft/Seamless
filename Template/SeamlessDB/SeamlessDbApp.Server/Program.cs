@@ -42,3 +42,4 @@ await server.StopAsync();
 #if (empty)
 }finally{endpoint?.Remove(root);}
 #endif
+return;

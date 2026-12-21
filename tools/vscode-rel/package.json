@@ -59,6 +59,10 @@
         "title": "SeamlessDB: バックアップ一覧を表示"
       },
       {
+        "command": "seamless.saveRecoveryKey",
+        "title": "SeamlessDB: 復旧用の確認ファイルを保存"
+      },
+      {
         "command": "seamless.createBackup",
         "title": "SeamlessDB: バックアップを作成"
       },
@@ -118,6 +122,11 @@
           "command": "seamless.showBackups",
           "when": "view == seamlessDbExplorer && viewItem == seamlessDatabase",
           "group": "backup@1"
+        },
+        {
+          "command": "seamless.saveRecoveryKey",
+          "when": "view == seamlessDbExplorer && viewItem == seamlessDatabase",
+          "group": "backup@3"
         },
         {
           "command": "seamless.createBackup",

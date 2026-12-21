@@ -345,6 +345,26 @@ function register(vscode, context, serverDll) {
             vscode.window.showErrorMessage(`バックアップ一覧の取得に失敗しました: ${error && error.message ? error.message : String(error)}`);
         }
     });
+    context.subscriptions.push(vscode.commands.registerCommand('seamless.saveRecoveryKey', async element => {
+        const folders = provider.getSolutionFolders();
+        const root = element?.solutionRoot || (folders.length === 1 && folders[0].uri.fsPath);
+        if (!folders.some(folder => folder.uri.fsPath === root)) {
+            return vscode.window.showErrorMessage('対象のソリューションを開き、DB を選択してください。');
+        }
+        const destination = await vscode.window.showSaveDialog({
+            title: 'バックアップとは別の信頼できる場所に保存（新規ファイルのみ）',
+            filters: { '復旧用の確認ファイル': ['pub'] }
+        });
+        if (!destination) return;
+        if (destination.scheme !== 'file') return vscode.window.showErrorMessage('ローカルファイルを選択してください。');
+        try {
+            const key = await provider.getClient(root).request('backupRecoveryKey');
+            await fs.promises.writeFile(destination.fsPath, Buffer.from(key, 'base64'), { flag: 'wx' });
+            vscode.window.showInformationMessage('復旧用の確認ファイルを保存しました。');
+        } catch (error) {
+            vscode.window.showErrorMessage('確認ファイルを保存できませんでした。' + error.message);
+        }
+    }));
     const createBackup = vscode.commands.registerCommand('seamless.createBackup', async element => {
         if (!element || !element.solutionRoot) {
             return;
@@ -377,7 +397,9 @@ function register(vscode, context, serverDll) {
             vscode.window.showErrorMessage('DB操作には対象の開発ソリューションを開く必要があります。');
             return;
         }
-        const solutionRoot = solutions[0].uri.fsPath;
+        const solution = solutions.length === 1 ? solutions[0] : vscode.workspace.getWorkspaceFolder(editor.document.uri);
+        if (!solutions.includes(solution)) return vscode.window.showErrorMessage('対象のソリューション内のファイルを開いてください。');
+        const solutionRoot = solution.uri.fsPath;
         const code = editor.selection && !editor.selection.isEmpty
             ? editor.document.getText(editor.selection)
             : editor.document.getText();
@@ -389,11 +411,12 @@ function register(vscode, context, serverDll) {
         try {
             const databases = await client.request('databases');
             const items = Array.isArray(databases) ? databases : (databases && Array.isArray(databases.items) ? databases.items : []);
-            if (items.length === 0) {
-                vscode.window.showErrorMessage('対象のデータベースが見つかりません。');
+            const targets = items.filter(item => !item.isSystem && item.definitionId);
+            if (targets.length !== 1) {
+                vscode.window.showErrorMessage('対象のデータベースを一つに特定できません。');
                 return;
             }
-            const db = items[0];
+            const db = targets[0];
             const result = await client.request('executeAdHocQuery', {
                 database: db.name || db.id,
                 expectedVersion: db.version || 0,

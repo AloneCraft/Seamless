@@ -3,6 +3,43 @@ const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const { SeamlessDbExplorerProvider, isSeamlessSolutionFolder } = require('./explorer');
 
+test('確認ファイルは上書きせず、問い合わせは先頭のシステムDBを除いて実行する', async t => {
+    const fs = require('node:fs');
+    const path = require('node:path');
+    const root = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'seamless-key-'));
+    t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+    const file = path.join(root, 'check.pub');
+    const handlers = new Map(), errors = [], queries = [];
+    const vscode = createFakeVscode([{ uri: { scheme: 'file', fsPath: root } }]);
+    vscode.commands = { registerCommand: (id, run) => handlers.set(id, run) };
+    vscode.window = {
+        createTreeView() {}, createOutputChannel: () => ({ appendLine() {}, show() {} }),
+        showSaveDialog: async () => ({ scheme: 'file', fsPath: file }),
+        showErrorMessage: text => errors.push(text), showInformationMessage() {},
+        activeTextEditor: { document: { getText: () => 'query' } }
+    };
+    const provider = require('./explorer').register(vscode, { subscriptions: [] }, 'Server.dll');
+    provider.existsSync = name => name.endsWith('Schema.csproj');
+    provider.createClient = () => ({
+        async request(method, data) {
+            if (method === 'backupRecoveryKey') return Buffer.from([0, 1, 255]).toString('base64');
+            if (method === 'databases') return { items: [{ name: 'system', isSystem: true }, { name: 'Shop', version: 3, definitionId: 'shop' }] };
+            if (method === 'executeAdHocQuery') queries.push(data);
+        },
+        dispose() {}
+    });
+    await handlers.get('seamless.saveRecoveryKey')();
+    assert.deepEqual(fs.readFileSync(file), Buffer.from([0, 1, 255]));
+    fs.writeFileSync(file, 'keep');
+    await handlers.get('seamless.saveRecoveryKey')();
+    assert.equal(fs.readFileSync(file, 'utf8'), 'keep');
+    assert.equal(errors.length, 1);
+    await handlers.get('seamless.runSelectionQuery')();
+    assert.equal(queries[0].database, 'Shop');
+    assert.equal(queries[0].expectedVersion, 3);
+    provider.dispose();
+});
+
 test('生成名とフォルダー名が違っても同名の4プロジェクトがそろったソリューションを認識する', t => {
     const fs = require('node:fs');
     const path = require('node:path');

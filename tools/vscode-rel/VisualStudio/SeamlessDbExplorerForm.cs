@@ -40,7 +40,23 @@ internal sealed class SeamlessDbExplorerForm:Form{
         this.createBackupButton=new Button{Text="バックアップ作成",Width=104,Height=24,Left=810,Top=7,Anchor=AnchorStyles.Top|AnchorStyles.Right,Enabled=false};
         this.previewExportButton=new Button{Text="出力下見",Width=72,Height=24,Left=702,Top=7,Anchor=AnchorStyles.Top|AnchorStyles.Right,Enabled=false};
         this.solutionBox.ReadOnly=true;
-        this.solutionBox.Width=360;
+        this.solutionBox.Width=246;
+        var exportKey=new Button{Text="復旧確認用に保存",Width=114,Height=24,Left=348,Top=7,Anchor=AnchorStyles.Top|AnchorStyles.Right};
+        top.Controls.Add(exportKey);
+        exportKey.Click+=async(_,__)=>{
+            var solution=this.currentSolution;
+            if(string.IsNullOrEmpty(solution)){this.statusLabel.Text="対象のソリューションを開いて更新してください。";return;}
+            using var dialog=new SaveFileDialog{Title="バックアップとは別の信頼できる場所に保存（新規ファイルのみ）",FileName="SeamlessDB.pub"};
+            if(dialog.ShowDialog(this)!=DialogResult.OK){return;}
+            exportKey.Enabled=false;
+            try{
+                var key=await this.EnsureBridge(solution).RequestAsync("backupRecoveryKey");
+                var bytes=Convert.FromBase64String(key.Value<string>());
+                using(var file=new FileStream(dialog.FileName,FileMode.CreateNew,FileAccess.Write)){file.Write(bytes,0,bytes.Length);}
+                this.statusLabel.Text="復旧用の確認ファイルを保存しました。";
+            }catch(Exception error){this.detailBox.Text=error.Message;this.statusLabel.Text="確認ファイルを保存できませんでした。";}
+            finally{exportKey.Enabled=true;}
+        };
         var restore=new Button{Text="復元",Width=62,Height=24,Left=466,Top=7,Anchor=AnchorStyles.Top|AnchorStyles.Right};
         top.Controls.Add(restore);
         restore.Click+=async(_,__)=>{
