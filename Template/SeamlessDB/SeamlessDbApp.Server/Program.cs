@@ -7,7 +7,11 @@ using SeamlessDbApp.Schema;
 using SeamlessDbApp.Server;
 
 var port=args.Length==0?51234:int.Parse(args.Single());
+#if (empty)
+using var database=DatabaseFactory.Create();
+#else
 using var database=new ApplicationDatabase(DatabaseContainerOptions.InMemory);
+#endif
 var fingerprint=typeof(Queries).Module.ModuleVersionId.ToString("N");
 var registry=new DatabaseRegistry();
 registry.Register(DatabaseGenerator.ClientDatabase,new InProcessDatabaseAdapter(database),schemaFingerprint:fingerprint);

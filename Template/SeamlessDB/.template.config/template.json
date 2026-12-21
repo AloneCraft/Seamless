@@ -32,6 +32,9 @@
   ],
   "sources": [
     {
+      "modifiers": [
+        { "condition": "(!empty)", "exclude": ["SeamlessDbApp.Schema/EmptyDatabase.cs"] }
+      ],
       "exclude": [
         "**/[Bb]in/**",
         "**/[Oo]bj/**",

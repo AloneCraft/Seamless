@@ -19,6 +19,11 @@ namespace Seamless.Management.Server;
 internal sealed partial class ExternalTransferService(ManagementService? service,SourceProjectService? sourceProjects,IExternalCredentialStore credentials,Action<ExternalTransferStatus>? onProgress=null){
     private readonly OperationProgressBoard previews=new();
     internal const string SqlServerProvider="SqlServer";
+    internal async Task<(ExternalImportPreview Preview,string Source)> PrepareIdeSchemaAsync(ExternalImportPreviewRequest request,CancellationToken token){
+        var prepared=await this.PrepareAsync(request,token).ConfigureAwait(false);
+        var generated=prepared.Generated;
+        return(prepared.Preview(false),"global using ApplicationDatabase=global::"+generated.TypeFullName+";\n"+generated.Files.Single().Content);
+    }
     private readonly ConcurrentDictionary<Guid,ExternalTransferStatus> operations=new();
     private readonly ConcurrentDictionary<Guid,ImportCancellation> cancellations=new();
     private readonly ConcurrentDictionary<Guid,GatewayImport> gatewayImports=new();

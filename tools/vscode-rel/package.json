@@ -29,6 +29,10 @@
     ],
     "commands": [
       {
+        "command": "seamless.importSchema",
+        "title": "SeamlessDB: SQL Server から定義のみ取込"
+      },
+      {
         "command": "seamless.attachServer",
         "title": "Seamless: 実行中の Server を照合"
       },
@@ -91,6 +95,11 @@
         }
       ],
       "view/item/context": [
+        {
+          "command": "seamless.importSchema",
+          "when": "view == seamlessDbExplorer && viewItem == seamlessSolution",
+          "group": "transfer"
+        },
         {
           "command": "seamless.openTableGrid",
           "when": "view == seamlessDbExplorer && viewItem == seamlessObject",

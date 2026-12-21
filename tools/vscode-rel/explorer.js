@@ -236,6 +236,47 @@ function register(vscode, context, serverDll) {
     const view = vscode.window.createTreeView('seamlessDbExplorer', { treeDataProvider: provider });
     const output = vscode.window.createOutputChannel('SeamlessDB');
     const refresh = vscode.commands.registerCommand('seamless.refreshExplorer', () => provider.refresh());
+    const importSchema = vscode.commands.registerCommand('seamless.importSchema', async element => {
+        const folders = provider.getSolutionFolders();
+        const root = element?.solutionRoot || (folders.length === 1 && folders[0].uri.fsPath);
+        if (!folders.some(folder => folder.uri.fsPath === root)) {
+            return vscode.window.showErrorMessage('対象のソリューションを開き、エクスプローラーから選んでください。');
+        }
+        const connectionString = await vscode.window.showInputBox({
+            prompt: 'SQL Server 接続文字列（パスワードを含めないでください）', password: true
+        });
+        if (!connectionString) return;
+        const connection = { provider: 'SqlServer', connectionString };
+        const password = await vscode.window.showInputBox({ prompt: 'SQL 認証のパスワード（Windows 認証は空欄）', password: true });
+        if (password === undefined) return;
+        if (password) connection.password = password;
+        const client = new ManagementBridgeClient(serverDll, root);
+        try {
+            const info = await client.request('externalConnect', connection);
+            const sourceDatabase = await vscode.window.showQuickPick(info.databases, { placeHolder: '取込元の DB' });
+            if (!sourceDatabase) return;
+            const params = { connection, sourceDatabase };
+            const preview = await vscode.window.withProgress({
+                location: vscode.ProgressLocation.Notification, title: 'テーブルとビューを確認中', cancellable: true
+            }, (_, token) => {
+                const cancel = token.onCancellationRequested(() => client.dispose());
+                return client.request('previewSchema', params).finally(() => cancel.dispose());
+            });
+            output.clear();
+            output.appendLine(JSON.stringify({ tables: preview.tables, views: preview.views, routines: preview.routines, issues: preview.issues }, null, 2));
+            output.show(true);
+            const action = await vscode.window.showWarningMessage(
+                sourceDatabase + ' → ' + preview.targetDatabase + '（表 ' + preview.tables.length + ' 件、互換性の注意 ' + preview.issues.length + ' 件）。出力の下見を確認してください。行データは含みません。',
+                '定義を取り込む', '中止');
+            if (action !== '定義を取り込む') return;
+            await client.request('importSchema', { ...params, previewToken: preview.token });
+            vscode.window.showInformationMessage('Schema に Imported.cs を追加しました。');
+            provider.refresh();
+        } catch (error) {
+            if (!client.disposed) vscode.window.showErrorMessage('定義取込に失敗しました。空の構成と接続先を確認してください。');
+        } finally { client.dispose(); }
+    });
+    context.subscriptions.push(importSchema);
     const openGrid = vscode.commands.registerCommand('seamless.openTableGrid', element => {
         if (!element || !element.solutionRoot || !element.databaseName || !element.label) {
             return;

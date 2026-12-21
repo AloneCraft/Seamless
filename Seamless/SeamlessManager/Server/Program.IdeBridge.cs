@@ -58,6 +58,16 @@ public static partial class Program{
             return new(request.Id,true,new IdeBridgePingResult(IdeBridgeProtocolVersion,RuntimeInformation.OSDescription,Environment.ProcessId));
         }
         var (solutionRoot,serverRoot)=ResolveIdeBridgeSolution(solutionArg,rootArg);
+        if(request.Method is "externalConnect" or "previewSchema" or "importSchema"){
+            try{
+                return await ImportIdeSchemaAsync(request,solutionRoot,cancellation).ConfigureAwait(false);
+            }catch(OperationCanceledException){throw;}
+            catch(ManagementException error){
+                return new(request.Id,false,ErrorCode:error.Code,Message:"接続設定、取込先の空の構成、下見の内容を確認してください。");
+            }catch(Exception){
+                return new(request.Id,false,ErrorCode:"ImportFailed",Message:"SQL Server への接続またはスキーマの取込に失敗しました。");
+            }
+        }
         if(request.Method=="status"){
             var endpoint=ReadValidatedLocalConnection(serverRoot);
             var hasStore=Directory.Exists(serverRoot)&&!ManagementStore.CanInitialize(serverRoot);
@@ -204,6 +214,41 @@ public static partial class Program{
             },cancellation).ConfigureAwait(false);
         }
         return new(request.Id,false,ErrorCode:"Unsupported",Message:"未対応の要求です: "+request.Method);
+    }
+    private sealed record IdeSchemaRequest(ExternalConnectionRequest Connection,string SourceDatabase,string? PreviewToken);
+    private static async Task<IdeBridgeResponse> ImportIdeSchemaAsync(IdeBridgeRequest request,string root,CancellationToken token){
+        var transfer=new ExternalTransferService(null,null,new WindowsCredentialStore());
+        if(request.Method=="externalConnect"){
+            var connection=request.Params?.Deserialize<ExternalConnectionRequest>(ManagementJson.Options);
+            if(connection is null||connection.SavePassword){throw new ManagementException("InvalidRequest","接続を指定してください。");}
+            return new(request.Id,true,await transfer.ConnectAsync(connection,token).ConfigureAwait(false));
+        }
+        var input=request.Params?.Deserialize<IdeSchemaRequest>(ManagementJson.Options);
+        if(input?.Connection is null||input.Connection.SavePassword){throw new ManagementException("InvalidRequest","接続を指定してください。");}
+        var name=Path.GetFileNameWithoutExtension(Directory.GetFiles(root,"*.slnx").Single());
+        var schema=Path.Combine(root,name+".Schema");
+        var destination=Path.Combine(schema,"Imported.cs");
+        void CheckEmpty(){
+            SourceWorkspace.CheckLinks(destination);
+            var path=Path.Combine(schema,"EmptyDatabase.cs");
+            SourceWorkspace.CheckLinks(path);
+            var expected="namespace "+name+".Schema;\npublic sealed partial class ApplicationDatabase(Seamless.Database.DatabaseContainerOptions options):Seamless.Database.DatabaseContainer(options);";
+            if(Directory.GetFiles(schema,"*.cs").Length!=2||!File.Exists(path)||File.Exists(destination)
+                ||!File.Exists(Path.Combine(schema,"Schema.cs"))||File.ReadAllText(path).ReplaceLineEndings("\n").Trim()!=expected){
+                throw new ManagementException("Conflict","空の構成が必要です。");
+            }
+        }
+        CheckEmpty();
+        var (preview,source)=await transfer.PrepareIdeSchemaAsync(new(input.Connection,input.SourceDatabase,name),token).ConfigureAwait(false);
+        if(request.Method=="previewSchema"){return new(request.Id,true,preview);}
+        if(preview.Token!=input.PreviewToken){throw new ManagementException("Conflict","再確認が必要です。");}
+        CheckEmpty();
+        var temp=destination+"."+Guid.NewGuid().ToString("N")+".tmp";
+        try{
+            await File.WriteAllTextAsync(temp,source,token).ConfigureAwait(false);
+            File.Move(temp,destination);
+        }finally{File.Delete(temp);}
+        return new(request.Id,true,new{file="Imported.cs"});
     }
     private static (string SolutionRoot,string ServerRoot) ResolveIdeBridgeSolution(string? solutionArg,string? rootArg){
         if(string.IsNullOrWhiteSpace(solutionArg)){

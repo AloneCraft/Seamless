@@ -14,11 +14,15 @@ namespace SeamlessDbApp.Schema{
         public const string NativePublicApi="SeamlessDbApp.Schema.Queries";
     }
 
-    public sealed partial class ApplicationDatabase(DatabaseContainerOptions options):DatabaseContainer(options){
 #if (!empty)
+    public sealed partial class ApplicationDatabase(DatabaseContainerOptions options):DatabaseContainer(options){
         public partial Table<Keys.Item,Tables.Item> Items{get;}
-#endif
     }
+#else
+    public static class DatabaseFactory{
+        public static ApplicationDatabase Create()=>new(DatabaseContainerOptions.InMemory);
+    }
+#endif
 
     // 直接宣言した public メソッドがクライアントに公開される。
     [Seamless.FLinq.LinqIntercept(true)]

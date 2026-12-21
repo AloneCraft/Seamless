@@ -2,4 +2,7 @@
   <PropertyGroup>
     <WarningsAsErrors>$(WarningsAsErrors);FLINQ002</WarningsAsErrors>
   </PropertyGroup>
+  <ItemGroup Condition="Exists('Imported.cs')">
+    <Compile Remove="EmptyDatabase.cs" />
+  </ItemGroup>
 </Project>

@@ -26,6 +26,12 @@ dotnet build ./Blank/Blank.slnx
 
 どちらも Schema、Server、Client、Migration の 4 プロジェクトです。空の構成はテーブルと公開操作を含みません。Server は起動でき、Client は公開操作の定義を案内します。生成時に外部 DB への接続や取込は行いません。
 
+### SQL Server の定義を取り込む
+
+新しく生成した空のソリューションを開きます。Visual Studio では SeamlessDB エクスプローラーで「VS の接続一覧を更新」を押して登録済み SQL Server 接続を選びます。VS Code ではソリューションのメニューから「SQL Server から定義のみ取込」を選び、接続文字列とパスワードを別々に入力します。
+
+元の DB を選択し、下見で表・ビュー・互換性の注意を確認してから確定してください。行データは含まれません。Schema に Imported.cs が追加されると、空の定義 EmptyDatabase.cs がコンパイル対象から外れます。再ビルドして Server を起動してください。公開操作は Queries に記述します。既存の Imported.cs は上書きできません。
+
 同名のソースが登録済みの場合は `dotnet nuget list source` で場所を確認します。Visual Studio の新規作成画面から使う場合は `SeamlessDB.vsix` も導入します。生成されるのは Schema、Server、Client、Migration の 4 プロジェクトです。管理画面と REL 編集用の拡張機能は別途 IDE 配布キットから導入します。
 
 ## リポジトリから開発環境に登録する
