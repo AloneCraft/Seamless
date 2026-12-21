@@ -10,6 +10,7 @@ public static partial class Program{
     public static async Task<int> Main(string[] args){
         try{
             if(args.Length>0&&args[0]=="development-attach"){return await DescribeAttachTargetAsync(args);}
+            if(args.Length>0&&args[0]=="ide-management-bridge"){return await RunIdeBridgeAsync(args);}
             if(args.Length==0&&File.Exists(Path.Combine(AppContext.BaseDirectory,ManagerSolutionStartup.FileName))){
                 return await RunIdeAsync(["ide-standalone"]);
             }
@@ -30,55 +31,7 @@ public static partial class Program{
                 return 0;
             }
             if(args.Length>0&&args[0]=="manager"){
-                if(Optional("--gateway") is{} address){
-                    if(!Uri.TryCreate(address,UriKind.Absolute,out var endpoint)||endpoint.Scheme!="https"||endpoint.UserInfo.Length!=0||endpoint.PathAndQuery!="/"||endpoint.Fragment.Length!=0){
-                        throw new ArgumentException("--gateway に https://ホスト:管理RPCポート を指定してください。");
-                    }
-                    if(!Console.IsInputRedirected){throw new ArgumentException("Gateway のアクセストークンを標準入力から渡してください。");}
-                    using var trust=Optional("--trusted-root") is{} path?X509CertificateLoader.LoadCertificateFromFile(path):null;
-                    using var client=ManagementClient.ForAccessToken(endpoint.Host,endpoint.Port,await Console.In.ReadLineAsync()??"",trust);
-                    using var stopGateway=new CancellationTokenSource();
-                    using var ownerClient=await OpenGatewayOwnerClientAsync();
-                    ConsoleCancelEventHandler cancelGateway=(_,e)=>{e.Cancel=true;stopGateway.Cancel();};
-                    Console.CancelKeyPress+=cancelGateway;
-                    try{
-                        await using var web=await ManagerWebHost.StartGatewayAsync(ownerClient??client,stopGateway.Token);
-                        var gatewayLaunch=web.Sessions.CreateLaunch();
-                        if(Optional("--launch-file") is{} destination){
-                            StartupFile.Publish(destination,gatewayLaunch.Url,cancellation:stopGateway.Token);
-                        }else{ManagerBrowserLauncher.Open(gatewayLaunch);}
-                        while(!stopGateway.IsCancellationRequested&&(Optional("--stop-file") is not{} signal||!File.Exists(signal))){await Task.Delay(250,stopGateway.Token);}
-                    }catch(OperationCanceledException)when(stopGateway.IsCancellationRequested){}
-                    finally{Console.CancelKeyPress-=cancelGateway;}
-                    return 0;
-
-                    async Task<ManagementClient?> OpenGatewayOwnerClientAsync(){
-                        if(!args.Contains("--gateway-owner",StringComparer.Ordinal)){return null;}
-                        if(!endpoint.Host.Equals("localhost",StringComparison.OrdinalIgnoreCase)&&
-                           (!IPAddress.TryParse(endpoint.DnsSafeHost,out var localAddress)||!IPAddress.IsLoopback(localAddress))){
-                            throw new ArgumentException("--gateway-owner は同じ PC の Gateway にのみ使用できます。");
-                        }
-                        var remote=await client.InfoAsync(stopGateway.Token);
-                        if(!remote.Capabilities.Contains("OsOwnerPipeV1",StringComparer.Ordinal)){
-                            throw new ManagementException("Unsupported","この Gateway はローカル所有者の管理接続に対応していません。");
-                        }
-                        if(remote.OwnerPipeName is not{} ownerPipe){throw new ManagementException("Unsupported","この Gateway はローカル所有者の管理接続の名前を返しません。");}
-                        var local=ManagementClient.ForGatewayOwnerPipe(ownerPipe,client.Token!);
-                        try{
-                            var info=await local.InfoAsync(stopGateway.Token);
-                            if(info.InstanceId!=remote.InstanceId){throw new ManagementException("Connection","Gateway のローカル管理接続の識別子が一致しません。");}
-                            if(!info.Capabilities.Contains("OwnerExternalTransferV1",StringComparer.Ordinal)){
-                                throw new ManagementException("Permission","この Gateway で外部 DB を取り込むには、DB 作成権限が必要です。");
-                            }
-                            return local;
-                        }catch{local.Dispose();throw;}
-                    }
-                }
-                var launch=await ManagerBrowserLauncher.CreateLaunchAsync(Required("--root"));
-                if(Optional("--launch-file") is{} launchFile){
-                    StartupFile.Publish(launchFile,launch.Url);
-                }else{ManagerBrowserLauncher.Open(launch);}
-                Console.WriteLine("所有者セッションでManagerを開きました。");return 0;
+                throw new ManagementException("Unsupported","ブラウザー版 Seamless Manager は廃止されました。Visual Studio または VS Code 拡張機能を使用してください。");
             }
             if(args.Length==0||args[0]=="--help"){Console.WriteLine("Manager: manager --root <稼働中サーバーの保存先>。serveは同じプロセスでローカルWeb画面を配信します。--manager-port <ポート>で待受けポートを指定できます。");}
             if(args.Length==0||args[0]=="--help"){Console.WriteLine("Gateway の公開 DB を表示: manager --gateway https://ホスト:管理RPCポート [--trusted-root <CA証明書>]。同じPCで外部DBを取り込む場合は --gateway-owner を指定します。アクセストークンは標準入力から読みます。");}
@@ -219,8 +172,9 @@ public static partial class Program{
             if(Optional("--address") is{} addressText){running=running with{Address=addressText};overrides.Add(nameof(ManagementServerSettings.Address));}
             if(Optional("--port") is{} portText){running=running with{Port=int.Parse(portText,System.Globalization.CultureInfo.InvariantCulture)};overrides.Add(nameof(ManagementServerSettings.Port));}
             if(Optional("--manager-port") is{} managerPortText){running=running with{ManagerPort=int.Parse(managerPortText,System.Globalization.CultureInfo.InvariantCulture)};overrides.Add(nameof(ManagementServerSettings.ManagerPort));}
-            if(Optional("--manager-external-origin") is{} publicOriginText){running=running with{ExternalManagerOrigin=publicOriginText};overrides.Add(nameof(ManagementServerSettings.ExternalManagerOrigin));}
-            if(Optional("--manager-external-address") is{} externalAddressText){running=running with{ExternalManagerAddress=externalAddressText};overrides.Add(nameof(ManagementServerSettings.ExternalManagerAddress));}
+            if(Optional("--manager-external-origin") is not null||Optional("--manager-external-address") is not null){
+                throw new ManagementException("Unsupported","外部 PC 向けブラウザー版 Manager は廃止されました。");
+            }
             if(OptionalPositiveNumber("--maximum-buffered-request-bytes") is{} buffered){running=running with{MaximumBufferedRequestBytes=buffered};overrides.Add(nameof(ManagementServerSettings.MaximumBufferedRequestBytes));}
             if(OptionalPositiveNumber("--maximum-pending-write-bytes") is{} pending){running=running with{MaximumPendingWriteBytes=pending};overrides.Add(nameof(ManagementServerSettings.MaximumPendingWriteBytes));}
             if(OptionalPositiveNumber("--response-write-timeout-ms") is{} milliseconds){
@@ -235,18 +189,16 @@ public static partial class Program{
             running=running.Validate();
             var environmentName=ManagementLaunchConfiguration.NormalizeEnvironmentName(Optional("--environment")??config?.EnvironmentName);
             await using var application=await ManagementApplicationHost.StartServerAsync(store,bootstrap,running,overrides.ToArray(),certificatePath,Environment.GetEnvironmentVariable("SEAMLESS_MANAGEMENT_CERT_PASSWORD"),configPath,environmentName);
-            var manager=application.Manager;
             using var stop=new CancellationTokenSource();ConsoleCancelEventHandler cancel=(_,eventArgs)=>{eventArgs.Cancel=true;stop.Cancel();};Console.CancelKeyPress+=cancel;
             try{
                 if(Optional("--ready-file") is{} ready){
                     using var process=System.Diagnostics.Process.GetCurrentProcess();
-                    var info=new{store.InstanceId,Port=application.TcpPort,Pid=Environment.ProcessId,CreationUtc=process.StartTime.ToUniversalTime(),ManagerOrigin=manager.Origin.AbsoluteUri,ManagerPath=manager.Sessions.PathBase,PipeName=application.PipeName};
+                    var info=new{store.InstanceId,Port=application.TcpPort,Pid=Environment.ProcessId,CreationUtc=process.StartTime.ToUniversalTime(),ManagerOrigin="",ManagerPath="",PipeName=application.PipeName};
                     StartupFile.Publish(ready,JsonSerializer.Serialize(info,ManagementJson.Options),overwrite:true);
                 }
                 Console.WriteLine("Seamless Management TLS port="+application.TcpPort+" instance="+store.InstanceId);
-                Console.WriteLine("ローカルManager: manager --root <管理領域> でブラウザーを開けます。");
-                if(application.ExternalManager is not null){Console.WriteLine("外部Manager: "+application.ExternalManager.Origin.AbsoluteUri+"manager/");}
-                if(args.Contains("--open-manager",StringComparer.Ordinal)){ManagerBrowserLauncher.Open(manager.Sessions.CreateLaunch());}
+                Console.WriteLine("管理サーバーを起動しました。");
+                if(args.Contains("--open-manager",StringComparer.Ordinal)){throw new ManagementException("Unsupported","ブラウザー版 Seamless Manager は廃止されました。Visual Studio または VS Code 拡張機能を使用してください。");}
                 while(!stop.IsCancellationRequested){if(!OwnerAlive()||Optional("--stop-file") is{} stopFile&&File.Exists(stopFile)){break;}try{await Task.Delay(250,stop.Token);}catch(OperationCanceledException){break;}}
             }finally{Console.CancelKeyPress-=cancel;}
             return 0;

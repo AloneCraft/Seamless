@@ -23,6 +23,7 @@
     <Project Path="Template/SeamlessDB/SeamlessDbApp.Schema/SeamlessDbApp.Schema.csproj" />
     <Project Path="Template/SeamlessDB/SeamlessDbApp.Server/SeamlessDbApp.Server.csproj" />
     <Project Path="Template/SeamlessDB/SeamlessDbApp.Client/SeamlessDbApp.Client.csproj" />
+    <Project Path="Template/SeamlessDB/SeamlessDbApp.Migration/SeamlessDbApp.Migration.csproj" />
     <File Path="Template/Verify.ps1" />
     <File Path="Template/Seamless.Application/Seamless.Application.slnx" />
     <File Path="Template/Seamless.Application/Directory.Build.props" />

@@ -88,28 +88,11 @@ internal static partial class DevelopmentSolution{
         </Project>
         """;
     private const string ServerProject="""
-        <Project Sdk="Microsoft.NET.Sdk.Web">
+        <Project Sdk="Microsoft.NET.Sdk">
           <PropertyGroup>
             <AssemblyName>Seamless.UserServer</AssemblyName>
             <OutputType>Exe</OutputType>
-            <RequiresAspNetWebAssets>true</RequiresAspNetWebAssets>
           </PropertyGroup>
-          <ItemGroup Condition="'$(SeamlessDatabaseBuild)' != 'true' and '$(PkgSeamless)' != ''">
-            <_ManagerAsset Include="$(PkgSeamless)/tools/manager/wwwroot/**/*" Link="wwwroot/%(RecursiveDir)%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
-          </ItemGroup>
-          <Target Name="ResolveSeamlessManagerAssets" AfterTargets="ResolveProjectStaticWebAssets"
-                  Condition="'$(SeamlessDatabaseBuild)' != 'true' and '$(PkgSeamless)' != ''">
-            <Error Condition="'@(_ManagerAsset)' == ''" Text="Seamless パッケージに Manager の画面資産がありません。" />
-            <DefineStaticWebAssets CandidateAssets="@(_ManagerAsset)" RelativePathPattern="wwwroot/**"
-                                   SourceType="Discovered" SourceId="$(PackageId)"
-                                   ContentRoot="$(PkgSeamless)/tools/manager/wwwroot/" BasePath="$(StaticWebAssetBasePath)">
-              <Output TaskParameter="Assets" ItemName="StaticWebAsset" />
-              <Output TaskParameter="Assets" ItemName="_ManagerStaticAsset" />
-            </DefineStaticWebAssets>
-            <DefineStaticWebAssetEndpoints CandidateAssets="@(_ManagerStaticAsset)" ContentTypeMappings="@(StaticWebAssetContentTypeMapping)">
-              <Output TaskParameter="Endpoints" ItemName="StaticWebAssetEndpoint" />
-            </DefineStaticWebAssetEndpoints>
-          </Target>
           <Import Project="Seamless.Database.targets" />
         </Project>
         """;

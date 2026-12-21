@@ -1,0 +1,240 @@
+using System.Runtime.InteropServices;
+using System.Text;
+using System.Text.Json;
+namespace Seamless.Management.Server;
+public static partial class Program{
+    private const int IdeBridgeProtocolVersion=1;
+    private sealed record IdeBridgeRequest(string? Id,string? Method,JsonElement? Params);
+    private sealed record IdeBridgeResponse(string? Id,bool Ok,object? Result=null,string? ErrorCode=null,string? Message=null);
+    private sealed record IdeBridgePingResult(int ProtocolVersion,string Platform,int ProcessId);
+    private sealed record IdeBridgeStatusResult(string SolutionRoot,string ServerRoot,bool Running,bool HasStore,int? ProcessId,Guid? InstanceId,string? PipeName);
+    private sealed record IdeBridgeDefinitionParams(string? Id);
+    private sealed record IdeBridgeExportParams(DatabaseExportRequest? Request,string? PreviewToken,bool ConfirmOmissions=false,string? OutputPath=null);
+    /// <summary>VS Code拡張から共通.NET管理基盤(ManagementClient/LocalServerConnection)を呼ぶための薄いstdio JSON-Lines窓口。</summary>
+    private static async Task<int> RunIdeBridgeAsync(string[] args){
+        string? solutionArg=null;
+        string? rootArg=null;
+        for(var i=1;i<args.Length;i+=2){
+            if(i+1>=args.Length||args[i] is not("--solution" or "--root")){
+                throw new ArgumentException("ide-management-bridge [--solution <開発ソリューションのフォルダー>] [--root <管理領域>]");
+            }
+            if(args[i]=="--solution"){
+                if(solutionArg is not null){throw new ArgumentException("--solution が重複しています。");}
+                solutionArg=args[i+1];
+            }else{
+                if(rootArg is not null){throw new ArgumentException("--root が重複しています。");}
+                rootArg=args[i+1];
+            }
+        }
+        var utf8=new UTF8Encoding(false);
+        Console.InputEncoding=utf8;
+        Console.OutputEncoding=utf8;
+        while(await Console.In.ReadLineAsync().ConfigureAwait(false) is{} line){
+            if(string.IsNullOrWhiteSpace(line)){continue;}
+            IdeBridgeResponse response;
+            string? requestId=null;
+            try{
+                var request=JsonSerializer.Deserialize<IdeBridgeRequest>(line,ManagementJson.Options);
+                if(request is null||string.IsNullOrWhiteSpace(request.Method)){
+                    response=new(null,false,ErrorCode:"InvalidRequest",Message:"要求JSONにmethodが必要です。");
+                }else{
+                    requestId=request.Id;
+                    response=await DispatchIdeBridgeRequestAsync(request,solutionArg,rootArg,CancellationToken.None).ConfigureAwait(false);
+                }
+            }catch(ManagementException error){
+                response=new(requestId,false,ErrorCode:error.Code,Message:error.Message);
+            }catch(JsonException error){
+                response=new(requestId,false,ErrorCode:"InvalidRequest",Message:"要求JSONを解析できません: "+error.Message);
+            }catch(Exception error){
+                response=new(requestId,false,ErrorCode:"Error",Message:error.Message);
+            }
+            await Console.Out.WriteLineAsync(JsonSerializer.Serialize(response,ManagementJson.Options)).ConfigureAwait(false);
+            await Console.Out.FlushAsync().ConfigureAwait(false);
+        }
+        return 0;
+    }
+    private static async Task<IdeBridgeResponse> DispatchIdeBridgeRequestAsync(IdeBridgeRequest request,string? solutionArg,string? rootArg,CancellationToken cancellation){
+        if(request.Method=="ping"){
+            return new(request.Id,true,new IdeBridgePingResult(IdeBridgeProtocolVersion,RuntimeInformation.OSDescription,Environment.ProcessId));
+        }
+        var (solutionRoot,serverRoot)=ResolveIdeBridgeSolution(solutionArg,rootArg);
+        if(request.Method=="status"){
+            var endpoint=ReadValidatedLocalConnection(serverRoot);
+            var hasStore=Directory.Exists(serverRoot)&&!ManagementStore.CanInitialize(serverRoot);
+            if(endpoint is null){
+                return new(request.Id,true,new IdeBridgeStatusResult(solutionRoot,serverRoot,false,hasStore,null,null,null));
+            }
+            return new(request.Id,true,new IdeBridgeStatusResult(solutionRoot,serverRoot,true,hasStore,endpoint.Pid,endpoint.InstanceId,endpoint.PipeName));
+        }
+        if(request.Method is "info" or "databases" or "definition" or "schemas" or "objects" or "functions" or "objectDetails" or "readRows" or "commitRows" or "backups" or "createBackup" or "backupRecoveryKey" or "executeAdHocQuery" or "executeObject" or "executeFunction" or "apply" or "operation" or "operationProgress" or "serverHealth" or "previewExport" or "export"){
+            return await WithIdeOperationsAsync(serverRoot,async operations=>{
+                if(request.Method=="info"){
+                    return new IdeBridgeResponse(request.Id,true,await operations.InfoAsync(cancellation).ConfigureAwait(false));
+                }
+                if(request.Method=="databases"){
+                    return new IdeBridgeResponse(request.Id,true,await operations.DatabasesAsync(cancellationToken:cancellation).ConfigureAwait(false));
+                }
+                if(request.Method=="previewExport"){
+                    if(operations is not IManagementExportOperations exports){
+                        throw new ManagementException("Unsupported","この接続は外部DBエクスポートのプレビューに対応していません。");
+                    }
+                    var exportRequest=request.Params.HasValue?request.Params.Value.Deserialize<DatabaseExportRequest>(ManagementJson.Options):null;
+                    if(exportRequest is null||string.IsNullOrWhiteSpace(exportRequest.Database)||string.IsNullOrWhiteSpace(exportRequest.DefinitionId)){
+                        throw new ManagementException("InvalidRequest","previewExport には params.database と params.definitionId が必要です。");
+                    }
+                    return new IdeBridgeResponse(request.Id,true,await exports.PreviewExportAsync(exportRequest,cancellation).ConfigureAwait(false));
+                }
+                if(request.Method=="export"){
+                    if(operations is not IManagementExportOperations exports){
+                        throw new ManagementException("Unsupported","この接続は外部DBエクスポートに対応していません。");
+                    }
+                    var exportParams=request.Params.HasValue?request.Params.Value.Deserialize<IdeBridgeExportParams>(ManagementJson.Options):null;
+                    if(exportParams?.Request is null||string.IsNullOrWhiteSpace(exportParams.PreviewToken)){
+                        throw new ManagementException("InvalidRequest","export には params.request と params.previewToken が必要です。");
+                    }
+                    var exported=await exports.ExportAsync(exportParams.Request,exportParams.PreviewToken,exportParams.ConfirmOmissions,cancellation).ConfigureAwait(false);
+                    string? writtenPath=null;
+                    if(exported.Script is not null){
+                        await using(exported.Script){
+                            if(!string.IsNullOrWhiteSpace(exportParams.OutputPath)){
+                                writtenPath=Path.GetFullPath(exportParams.OutputPath);
+                                Directory.CreateDirectory(Path.GetDirectoryName(writtenPath)!);
+                                await using var output=File.Create(writtenPath);
+                                await exported.Script.CopyToAsync(output,cancellation).ConfigureAwait(false);
+                            }
+                        }
+                    }
+                    return new IdeBridgeResponse(request.Id,true,new{rows=exported.Rows,scriptPath=writtenPath});
+                }
+                if(request.Method=="serverHealth"){
+                    return new IdeBridgeResponse(request.Id,true,await operations.ServerHealthAsync(cancellation).ConfigureAwait(false));
+                }
+                if(request.Method=="backupRecoveryKey"){
+                    return new IdeBridgeResponse(request.Id,true,await operations.ExportDatabaseBackupRecoveryKeyAsync(cancellation).ConfigureAwait(false));
+                }
+                if(request.Method=="apply"){
+                    var applyRequest=request.Params.HasValue?request.Params.Value.Deserialize<ApplyRequest>(ManagementJson.Options):null;
+                    if(applyRequest is null||string.IsNullOrWhiteSpace(applyRequest.Id)||applyRequest.OperationId==Guid.Empty){
+                        throw new ManagementException("InvalidRequest","apply には params.id と params.operationId が必要です。");
+                    }
+                    return new IdeBridgeResponse(request.Id,true,await operations.ApplyAsync(applyRequest,cancellation).ConfigureAwait(false));
+                }
+                if(request.Method is "operation" or "operationProgress"){
+                    var opParams=request.Params.HasValue?request.Params.Value.Deserialize<IdeBridgeDefinitionParams>(ManagementJson.Options):null;
+                    if(!Guid.TryParse(opParams?.Id,out var operationId)||operationId==Guid.Empty){
+                        throw new ManagementException("InvalidRequest",request.Method+" には params.id (GUID) が必要です。");
+                    }
+                    if(request.Method=="operation"){
+                        return new IdeBridgeResponse(request.Id,true,await operations.GetOperationAsync(operationId,cancellation).ConfigureAwait(false));
+                    }
+                    return new IdeBridgeResponse(request.Id,true,await operations.ReadOperationProgressAsync(operationId,cancellation).ConfigureAwait(false));
+                }
+                if(request.Method=="executeAdHocQuery"){
+                    var queryRequest=request.Params.HasValue?request.Params.Value.Deserialize<AdHocQueryRequest>(ManagementJson.Options):null;
+                    if(queryRequest is null||string.IsNullOrWhiteSpace(queryRequest.Database)||queryRequest.Code is null){
+                        throw new ManagementException("InvalidRequest","executeAdHocQuery には params.database と params.code が必要です。");
+                    }
+                    return new IdeBridgeResponse(request.Id,true,await operations.ExecuteAdHocQueryAsync(queryRequest,cancellation).ConfigureAwait(false));
+                }
+                if(request.Method=="executeObject"){
+                    var objectRequest=request.Params.HasValue?request.Params.Value.Deserialize<ObjectExecutionRequest>(ManagementJson.Options):null;
+                    if(objectRequest is null||string.IsNullOrWhiteSpace(objectRequest.Database)){
+                        throw new ManagementException("InvalidRequest","executeObject には params.database が必要です。");
+                    }
+                    return new IdeBridgeResponse(request.Id,true,await operations.ExecuteObjectAsync(objectRequest,cancellation).ConfigureAwait(false));
+                }
+                if(request.Method=="executeFunction"){
+                    var functionRequest=request.Params.HasValue?request.Params.Value.Deserialize<FunctionExecutionRequest>(ManagementJson.Options):null;
+                    if(functionRequest is null||functionRequest.Target is null){
+                        throw new ManagementException("InvalidRequest","executeFunction には params.target が必要です。");
+                    }
+                    return new IdeBridgeResponse(request.Id,true,await operations.ExecuteFunctionAsync(functionRequest,cancellation).ConfigureAwait(false));
+                }
+                if(request.Method=="backups"){
+                    var backupParams=request.Params.HasValue?request.Params.Value.Deserialize<IdeBridgeDefinitionParams>(ManagementJson.Options):null;
+                    if(string.IsNullOrWhiteSpace(backupParams?.Id)){
+                        throw new ManagementException("InvalidRequest","backups には params.id (definitionId) が必要です。");
+                    }
+                    return new IdeBridgeResponse(request.Id,true,await operations.DatabaseBackupsAsync(backupParams.Id,cancellation).ConfigureAwait(false));
+                }
+                if(request.Method=="createBackup"){
+                    var backupRequest=request.Params.HasValue?request.Params.Value.Deserialize<CreateDatabaseBackupRequest>(ManagementJson.Options):null;
+                    if(backupRequest is null||string.IsNullOrWhiteSpace(backupRequest.DefinitionId)||backupRequest.OperationId==Guid.Empty){
+                        throw new ManagementException("InvalidRequest","createBackup には params.definitionId と params.operationId が必要です。");
+                    }
+                    return new IdeBridgeResponse(request.Id,true,await operations.CreateDatabaseBackupAsync(backupRequest,cancellation).ConfigureAwait(false));
+                }
+                if(request.Method=="readRows"){
+                    var rowsRequest=request.Params.HasValue?request.Params.Value.Deserialize<TableRowsRequest>(ManagementJson.Options):null;
+                    if(rowsRequest is null||string.IsNullOrWhiteSpace(rowsRequest.Database)||string.IsNullOrWhiteSpace(rowsRequest.Table)){
+                        throw new ManagementException("InvalidRequest","readRows には params.database と params.table が必要です。");
+                    }
+                    return new IdeBridgeResponse(request.Id,true,await operations.ReadRowsAsync(rowsRequest,cancellation).ConfigureAwait(false));
+                }
+                if(request.Method=="commitRows"){
+                    var batch=request.Params.HasValue?request.Params.Value.Deserialize<TableRowBatch>(ManagementJson.Options):null;
+                    if(batch is null||string.IsNullOrWhiteSpace(batch.Database)||batch.Changes is null){
+                        throw new ManagementException("InvalidRequest","commitRows には params.database と params.changes が必要です。");
+                    }
+                    return new IdeBridgeResponse(request.Id,true,await operations.CommitRowsAsync(batch,cancellation).ConfigureAwait(false));
+                }
+                if(request.Method is "schemas" or "objects" or "functions" or "objectDetails"){
+                    var catalogRequest=request.Params.HasValue?request.Params.Value.Deserialize<CatalogRequest>(ManagementJson.Options):null;
+                    if(catalogRequest is null||string.IsNullOrWhiteSpace(catalogRequest.DatabaseId)){
+                        throw new ManagementException("InvalidRequest",request.Method+" には params.databaseId が必要です。");
+                    }
+                    if(request.Method=="schemas"){
+                        return new IdeBridgeResponse(request.Id,true,await operations.SchemasAsync(catalogRequest,cancellation).ConfigureAwait(false));
+                    }
+                    if(request.Method=="objects"){
+                        return new IdeBridgeResponse(request.Id,true,await operations.ObjectsAsync(catalogRequest,cancellation).ConfigureAwait(false));
+                    }
+                    if(request.Method=="functions"){
+                        return new IdeBridgeResponse(request.Id,true,await operations.FunctionsAsync(catalogRequest,cancellation).ConfigureAwait(false));
+                    }
+                    return new IdeBridgeResponse(request.Id,true,await operations.GetObjectDetailsAsync(catalogRequest,cancellation).ConfigureAwait(false));
+                }
+                var definitionParams=request.Params.HasValue?request.Params.Value.Deserialize<IdeBridgeDefinitionParams>(ManagementJson.Options):null;
+                if(string.IsNullOrWhiteSpace(definitionParams?.Id)){
+                    throw new ManagementException("InvalidRequest","definition には params.id が必要です。");
+                }
+                return new IdeBridgeResponse(request.Id,true,await operations.GetDefinitionAsync(definitionParams.Id,cancellation).ConfigureAwait(false));
+            },cancellation).ConfigureAwait(false);
+        }
+        return new(request.Id,false,ErrorCode:"Unsupported",Message:"未対応の要求です: "+request.Method);
+    }
+    private static (string SolutionRoot,string ServerRoot) ResolveIdeBridgeSolution(string? solutionArg,string? rootArg){
+        if(string.IsNullOrWhiteSpace(solutionArg)){
+            throw new ManagementException("SolutionRequired","DB操作には対象の開発ソリューションを開く必要があります。");
+        }
+        var solution=Path.GetFullPath(solutionArg);
+        if(!Directory.Exists(solution)){
+            throw new ManagementException("NotFound","指定されたソリューションフォルダーが見つかりません。");
+        }
+        var isNewLayout=File.Exists(Path.Combine(solution,"Schema","Schema.csproj"))||File.Exists(Path.Combine(solution,"SeamlessDbApp.Schema","SeamlessDbApp.Schema.csproj"));
+        var isLegacyLayout=File.Exists(Path.Combine(solution,"Server","Seamless.Database.targets"));
+        if(!isNewLayout&&!isLegacyLayout){
+            throw new ManagementException("InvalidRequest","SeamlessDBの開発ソリューションを指定してください。");
+        }
+        var serverRoot=string.IsNullOrWhiteSpace(rootArg)?Path.Combine(solution,".seamless","test"):Path.GetFullPath(rootArg,solution);
+        return(solution,serverRoot);
+    }
+    private static LocalServerConnection? ReadValidatedLocalConnection(string serverRoot){
+        SourceWorkspace.CheckLinks(Path.Combine(serverRoot,LocalServerConnection.FileName));
+        return LocalServerConnection.Read(serverRoot);
+    }
+    /// <summary>稼働中は既存Serverへパイプ接続し、停止中で管理領域が存在するときだけ一時的に管理ホストを開く(D8)。</summary>
+    private static async Task<T> WithIdeOperationsAsync<T>(string serverRoot,Func<IManagementOperations,Task<T>> action,CancellationToken cancellation){
+        var endpoint=ReadValidatedLocalConnection(serverRoot);
+        if(endpoint is not null){
+            var pipe=endpoint.GetPipeEndpoint()??throw new ManagementException("Unavailable","ローカル所有者の接続パイプが利用できません。");
+            using var client=ManagementClient.ForLocalPipe(pipe);
+            return await action(client).ConfigureAwait(false);
+        }
+        if(!Directory.Exists(serverRoot)||ManagementStore.CanInitialize(serverRoot)){
+            throw new ManagementException("NotFound","対象のローカルServerが起動しておらず、管理領域も見つかりません。");
+        }
+        using var host=InProcessManagementHost.Open(serverRoot);
+        return await action(host).ConfigureAwait(false);
+    }
+}

@@ -45,7 +45,7 @@ public sealed partial class ManagementServer:IAsyncDisposable{
     public static ManagementServer ForLocalOwner(ManagementService service,LocalBrowserSessions browser)=>CreateLocalOwner(service,null,null,browser);
     public static ManagementServer ForLocalOwner(ManagementService service,X509Certificate2 certificate,IPEndPoint endpoint,LocalBrowserSessions? browser=null)=>
         CreateLocalOwner(service,certificate,endpoint,browser);
-    public static ManagementServer ForLocalOwner(ManagementService service,X509Certificate2 certificate,IPEndPoint endpoint,LocalBrowserSessions browser,long? maximumBufferedRequestBytes,long? maximumPendingWriteBytes,TimeSpan? responseWriteTimeout)=>
+    public static ManagementServer ForLocalOwner(ManagementService service,X509Certificate2 certificate,IPEndPoint endpoint,LocalBrowserSessions? browser,long? maximumBufferedRequestBytes,long? maximumPendingWriteBytes,TimeSpan? responseWriteTimeout)=>
         CreateLocalOwner(service,certificate,endpoint,browser,maximumBufferedRequestBytes,maximumPendingWriteBytes,responseWriteTimeout);
     private static ManagementServer CreateLocalOwner(ManagementService service,X509Certificate2? certificate,IPEndPoint? endpoint,LocalBrowserSessions? browser,long? maximumBufferedRequestBytes=4*1024*1024,long? maximumPendingWriteBytes=4*1024*1024,TimeSpan? responseWriteTimeout=null){
         ArgumentNullException.ThrowIfNull(service);
@@ -78,7 +78,7 @@ public sealed partial class ManagementServer:IAsyncDisposable{
         if(certificate is not null){this.tcp=new(endpoint??throw new ArgumentNullException(nameof(endpoint)),this.ServeTcpAsync,certificate,this.quota,error=>this.ConnectionFailed?.Invoke(error));}
         if(localUser is not null){ManagementStore.ValidateAccountName(localUser);this.PipeName=LocalServerConnection.NewPipeName();}
         if(localOwner is not null){this.PipeName=LocalServerConnection.NewPipeName();}
-        if(OperatingSystem.IsLinux()&&this.PipeName is not null){this.UnixPipePath=LocalServerConnection.PipeEndpointFor(this.PipeName);}
+        if((OperatingSystem.IsLinux()||OperatingSystem.IsMacOS())&&this.PipeName is not null){this.UnixPipePath=LocalServerConnection.PipeEndpointFor(this.PipeName);}
         if(this.PipeName is not null){this.pipeResources=ownerPipeResources?.Invoke()??this.service.CreateTransportResources();this.pipeMemoryPool=new(this.pipeResources);}
     }
     public int Port=>this.tcp?.Port??0;

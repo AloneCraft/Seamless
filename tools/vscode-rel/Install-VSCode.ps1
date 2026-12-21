@@ -29,11 +29,16 @@ if(!$ServerPath){
 $dll=(Get-Item -LiteralPath $ServerPath).FullName
 if(-not (Test-Path -LiteralPath ([IO.Path]::ChangeExtension($dll,'runtimeconfig.json')))){throw '実行可能な Server.dll を指定してください。'}
 New-Item -ItemType Directory -Force -Path (Join-Path $target 'syntaxes') | Out-Null
+New-Item -ItemType Directory -Force -Path (Join-Path $target 'snippets') | Out-Null
 Copy-Item -LiteralPath (Join-Path $source 'package.json') -Destination $target
 Copy-Item -LiteralPath (Join-Path $source 'package-lock.json') -Destination $target
 Copy-Item -LiteralPath (Join-Path $source 'extension.js') -Destination $target
 Copy-Item -LiteralPath (Join-Path $source 'profile.js') -Destination $target
 Copy-Item -LiteralPath (Join-Path $source 'attach.js') -Destination $target
+Copy-Item -LiteralPath (Join-Path $source 'localGuard.js') -Destination $target
+Copy-Item -LiteralPath (Join-Path $source 'managementBridge.js') -Destination $target
+Copy-Item -LiteralPath (Join-Path $source 'explorer.js') -Destination $target
+Copy-Item -LiteralPath (Join-Path $source 'dataGridPanel.js') -Destination $target
 Set-Content -LiteralPath (Join-Path $target 'server-path.txt') -Value $dll -Encoding UTF8
 if($prepared){
     Copy-Item -LiteralPath (Join-Path $source 'node_modules') -Destination $target -Recurse -Force
@@ -43,5 +48,7 @@ if($prepared){
 }
 Copy-Item -LiteralPath (Join-Path $source 'language-configuration.json') -Destination $target
 Copy-Item -LiteralPath (Join-Path $source 'syntaxes\rel.tmLanguage.json') -Destination (Join-Path $target 'syntaxes')
+Copy-Item -LiteralPath (Join-Path $source 'snippets\seamless-csharp.json') -Destination (Join-Path $target 'snippets')
+Copy-Item -LiteralPath (Join-Path $source 'snippets\seamless-rel.json') -Destination (Join-Path $target 'snippets')
 Write-Output ('入れました: '+$target)
 Write-Output 'VS Code を開き直して .rel の編集を開始してください。'

@@ -399,10 +399,8 @@ public sealed partial class ExternalTableStorage(Xunit.Abstractions.ITestOutputH
             }
         };
         await using var operations=new ConcurrentManagementOperations(service);
-        await using var manager=await ManagerWebHost.StartAsync(operations);
         var settings=new ManagementServerSettings();
-        service.AttachServerSettings(new(settings,settings,[],"",null,0,manager.Origin.AbsoluteUri));
-        SourceWorkspace.Atomic(Path.Combine(work,"launch.txt"),manager.Sessions.CreateLaunch().Url);
+        service.AttachServerSettings(new(settings,settings,[],"",null,0,""));
         await Task.Delay(Timeout.Infinite);
         return 0;
 

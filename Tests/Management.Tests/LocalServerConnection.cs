@@ -9,41 +9,6 @@ using Seamless.Management.Server;
 namespace Management.Tests;
 
 public sealed class LocalServerConnection{
-    [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public async Task ManagerLaunchUsesTheServerPipeWhenClientTemporaryDirectoryDiffers(bool managerRecord){
-        var root=Path.Combine(Environment.GetEnvironmentVariable("SEAMLESS_MANAGEMENT_TEST_ROOT")!,"pipe-path-"+Guid.NewGuid().ToString("N"));
-        using var store=ManagementStore.Initialize(root,"admin","TestPassword-123");
-        using var service=new Seamless.Management.Server.ManagementService(store,null,startAuditWorker:false);
-        await using var operations=new ConcurrentManagementOperations(service);
-        await using var web=await ManagerWebHost.StartAsync(operations);
-        await using var server=Seamless.Management.Server.ManagementServer.ForLocalOwner(service,web.Sessions);
-        server.Start();
-        using var key=RSA.Create(2048);
-        var request=new CertificateRequest("CN=localhost",key,HashAlgorithmName.SHA256,RSASignaturePadding.Pkcs1);
-        using var certificate=request.CreateSelfSigned(DateTimeOffset.UtcNow.AddMinutes(-1),DateTimeOffset.UtcNow.AddHours(1));
-        if(managerRecord){LocalManagerConnection.Publish(root,store.InstanceId,server.PipeName!,server.UnixPipePath);}
-        else{Connection.Publish(root,store.InstanceId,14336,certificate,server.PipeName,null,server.UnixPipePath);}
-        var temporary=Path.Combine(root,"client-temporary");Directory.CreateDirectory(temporary);
-        using var process=new Process{StartInfo=new(Environment.GetEnvironmentVariable("DOTNET_HOST_PATH")??"dotnet"){
-            UseShellExecute=false,CreateNoWindow=true,RedirectStandardOutput=true,RedirectStandardError=true,WorkingDirectory=root
-        }};
-        process.StartInfo.ArgumentList.Add(typeof(CrashProbe).Assembly.Location);
-        process.StartInfo.ArgumentList.Add("--manager-launch-probe");process.StartInfo.ArgumentList.Add(root);
-        process.StartInfo.Environment["TMPDIR"]=temporary;
-        Assert.True(process.Start());var output=process.StandardOutput.ReadToEndAsync();var errors=process.StandardError.ReadToEndAsync();
-        try{
-            using var deadline=new CancellationTokenSource(TimeSpan.FromSeconds(30));
-            await process.WaitForExitAsync(deadline.Token);
-            Assert.True(process.WaitForExit(30000));
-            Assert.True(process.ExitCode==0,await errors);
-            Assert.Equal("launched",(await output).Trim());
-        }finally{
-            if(!process.HasExited){process.Kill(entireProcessTree:true);Assert.True(process.WaitForExit(30000));}
-        }
-    }
-
     [Fact]
     public void PipeEndpointValidationPreservesLegacyNamesAndRejectsMismatchedPaths(){
         var name=Connection.NewPipeName();
@@ -53,7 +18,7 @@ public sealed class LocalServerConnection{
         }
         Assert.Throws<InvalidDataException>(()=>Connection.ResolvePipeEndpoint(null,"/tmp/CoreFxPipe_"+name));
         var unix="/tmp/CoreFxPipe_"+name;
-        if(OperatingSystem.IsLinux()){Assert.Equal(unix,Connection.ResolvePipeEndpoint(name,unix));}
+        if(OperatingSystem.IsLinux()||OperatingSystem.IsMacOS()){Assert.Equal(unix,Connection.ResolvePipeEndpoint(name,unix));}
         else{Assert.Equal(name,Connection.ResolvePipeEndpoint(name,unix));}
     }
 

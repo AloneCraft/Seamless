@@ -49,7 +49,7 @@ $libs=@(
     "$ide\PublicAssemblies\StreamJsonRpc.2.x\StreamJsonRpc.dll",
     "$ide\PrivateAssemblies\Newtonsoft.Json.dll",
     "$ide\PublicAssemblies\Microsoft.VisualStudio.Threading.17.x\Microsoft.VisualStudio.Threading.dll",
-    'System.ComponentModel.Composition.dll','System.Drawing.dll','System.Windows.Forms.dll',
+    'System.ComponentModel.Composition.dll','System.Data.dll','System.Drawing.dll','System.Windows.Forms.dll',
     "$env:windir\Microsoft.NET\Framework\v4.0.30319\netstandard.dll"
 )
 $stage=Join-Path $target 'package'
@@ -57,6 +57,8 @@ New-Item -ItemType Directory -Force -Path $stage | Out-Null
 if($prepared){
     Copy-Item -LiteralPath (Join-Path $source 'VisualStudio\SeamlessRelClient.dll') -Destination $stage
     Copy-Item -LiteralPath (Join-Path $source 'VisualStudio\SeamlessDebug.dll') -Destination $stage
+    Copy-Item -LiteralPath (Join-Path $source 'VisualStudio\SeamlessDbPackage.dll') -Destination $stage
+    Copy-Item -LiteralPath (Join-Path $source 'VisualStudio\SeamlessDbPackage.pkgdef') -Destination $stage
 }else{
     $relSources=@('SeamlessRelClient.cs','RelationalWorkspaceEdit.cs','RelationalChanges.cs') | ForEach-Object {Join-Path $source "VisualStudio\$_"}
     $relReferences=@($libs | ForEach-Object {"/reference:$_"})
@@ -104,23 +106,131 @@ if($prepared){
     $debugReferences=@($debugLibs | ForEach-Object {"/reference:$_"})
     & $compiler /nologo /target:library "/out:$stage\SeamlessDebug.dll" $debugReferences $debugSources
     if($LASTEXITCODE -ne 0){throw 'Visual Studio のアタッチ処理をビルドできませんでした。'}
+    $vsct=Join-Path $VisualStudioPath 'VSSDK\VisualStudioIntegration\Tools\Bin\VSCT.exe'
+    $vsctInc=Join-Path $VisualStudioPath 'VSSDK\VisualStudioIntegration\Common\Inc'
+    $cto=Join-Path $stage 'Menus.ctmenu'
+    & $vsct (Join-Path $source 'VisualStudio\SeamlessDbPackage.vsct') $cto "-I$vsctInc"
+    if($LASTEXITCODE -ne 0){throw 'VSCT コマンドテーブルをコンパイルできませんでした。'}
+    $vsPkgRes=Join-Path $stage 'VSPackage.resources'
+    $resWriter=[System.Resources.ResourceWriter]::new($vsPkgRes)
+    try{
+        $resWriter.AddResource('Menus.ctmenu',[IO.File]::ReadAllBytes($cto))
+        $resWriter.Generate()
+    }finally{$resWriter.Close()}
+    $pkgLibs=@(
+        "$ide\PublicAssemblies\Microsoft.VisualStudio.Shell.15.0.dll",
+        "$ide\PublicAssemblies\Microsoft.VisualStudio.Shell.Framework.dll",
+        "$ide\PublicAssemblies\Microsoft.VisualStudio.Interop.dll",
+        "$ide\PublicAssemblies\Microsoft.VisualStudio.OLE.Interop.dll",
+        "$ide\PublicAssemblies\Microsoft.VisualStudio.Threading.17.x\Microsoft.VisualStudio.Threading.dll",
+        "$ide\PublicAssemblies\Microsoft.VisualStudio.Data.Services.dll",
+        "$ide\PublicAssemblies\Microsoft.VisualStudio.Data.Core.dll",
+        "$ide\PrivateAssemblies\Newtonsoft.Json.dll",
+        'System.ComponentModel.Composition.dll','System.Data.dll','System.Drawing.dll','System.Windows.Forms.dll',
+        "$env:windir\Microsoft.NET\Framework\v4.0.30319\netstandard.dll"
+    )
+    $pkgSources=@('SeamlessDbBridgeClient.cs','SeamlessDbExplorerForm.cs','SeamlessDbDataGridForm.cs','SeamlessDbToolWindow.cs','SeamlessDbPackage.cs') | ForEach-Object {Join-Path $source "VisualStudio\$_"}
+    $pkgReferences=@($pkgLibs | ForEach-Object {"/reference:$_"})
+    & $compiler /nologo /target:library "/out:$stage\SeamlessDbPackage.dll" "/resource:$vsPkgRes,VSPackage.resources" $pkgReferences $pkgSources
+    if($LASTEXITCODE -ne 0){throw 'SeamlessDbPackage.dll をビルドできませんでした。'}
+    Copy-Item -LiteralPath (Join-Path $source 'VisualStudio\SeamlessDbPackage.pkgdef') -Destination $stage
 }
 Copy-Item -LiteralPath (Join-Path $source 'VisualStudio\extension.vsixmanifest') -Destination $stage
 Set-Content -LiteralPath (Join-Path $stage 'server-path.txt') -Value $dll -Encoding UTF8
-@'
-<?xml version="1.0" encoding="utf-8"?>
-<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
-  <Default Extension="vsixmanifest" ContentType="text/xml" />
-  <Default Extension="dll" ContentType="application/octet-stream" />
-  <Default Extension="txt" ContentType="text/plain" />
-</Types>
-'@ | Set-Content -LiteralPath (Join-Path $stage '[Content_Types].xml') -Encoding UTF8
-Add-Type -AssemblyName System.IO.Compression.FileSystem
 $vsix=Join-Path $target 'SeamlessRel.vsix'
-$package=[IO.Compression.ZipArchive]::new([IO.File]::Create($vsix),[IO.Compression.ZipArchiveMode]::Create)
+if(Test-Path -LiteralPath $vsix){Remove-Item -LiteralPath $vsix -Force}
+$fileNames=@('extension.vsixmanifest','SeamlessRelClient.dll','SeamlessDebug.dll','SeamlessDbPackage.dll','SeamlessDbPackage.pkgdef','server-path.txt')
+$manifestFiles=@()
+$totalSize=0L
+foreach($name in $fileNames){
+    $path=Join-Path $stage $name
+    $item=Get-Item -LiteralPath $path
+    $totalSize+=$item.Length
+    $hash=(Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash.ToLowerInvariant()
+    $manifestFiles+=[ordered]@{
+        fileName="/$name"
+        sha256=$hash
+    }
+}
+$manifestId='Seamless.Rel.Editor'
+$manifestVersion='0.2.0'
+$extensionDir='[installdir]\Common7\IDE\Extensions\SeamlessRel'
+$manifestJson=([ordered]@{
+    id=$manifestId
+    version=$manifestVersion
+    type='Vsix'
+    vsixId=$manifestId
+    extensionDir=$extensionDir
+    files=$manifestFiles
+    installSize=$totalSize
+    dependencies=[ordered]@{
+        'Microsoft.VisualStudio.Component.CoreEditor'='[17.0,19.0)'
+    }
+} | ConvertTo-Json -Depth 10 -Compress)
+$catalogJson=([ordered]@{
+    manifestVersion='1.1'
+    info=[ordered]@{
+        id="$manifestId,version=$manifestVersion"
+    }
+    packages=@(
+        [ordered]@{
+            id=$manifestId
+            version=$manifestVersion
+            type='Vsix'
+            extension=$true
+            extensionDir=$extensionDir
+            vsixId=$manifestId
+            dependencies=[ordered]@{
+                'Microsoft.VisualStudio.Component.CoreEditor'='[17.0,19.0)'
+            }
+            payloads=@(
+                [ordered]@{
+                    fileName='SeamlessRel.vsix'
+                    size=$totalSize
+                }
+            )
+        },
+        [ordered]@{
+            id="Component.$manifestId"
+            version=$manifestVersion
+            type='Component'
+            extension=$true
+            dependencies=[ordered]@{
+                "$manifestId"="$manifestVersion"
+                'Microsoft.VisualStudio.Component.CoreEditor'='[17.0,19.0)'
+            }
+            localizedResources=@(
+                [ordered]@{
+                    language='en-US'
+                    title='Seamless REL'
+                    description='Language client and database explorer for SeamlessDB.'
+                },
+                [ordered]@{
+                    language='ja-JP'
+                    title='Seamless REL'
+                    description='Seamless の関係代数言語を編集するための言語クライアントです。'
+                }
+            )
+        }
+    )
+} | ConvertTo-Json -Depth 10 -Compress)
+Add-Type -AssemblyName WindowsBase
+$package=[System.IO.Packaging.Package]::Open($vsix,[System.IO.FileMode]::Create)
 try{
-    foreach($name in @('[Content_Types].xml','extension.vsixmanifest','SeamlessRelClient.dll','SeamlessDebug.dll','server-path.txt')){
-        [IO.Compression.ZipFileExtensions]::CreateEntryFromFile($package,(Join-Path $stage $name),$name) | Out-Null
+    foreach($name in $fileNames){
+        $contentType=if($name -like '*.dll'){'application/octet-stream'}elseif($name -like '*.vsixmanifest'){'text/xml'}else{'text/plain'}
+        $uri=[System.IO.Packaging.PackUriHelper]::CreatePartUri([Uri]::new($name,[UriKind]::Relative))
+        $part=$package.CreatePart($uri,$contentType,[System.IO.Packaging.CompressionOption]::Normal)
+        $fs=[IO.File]::OpenRead((Join-Path $stage $name))
+        $ps=$part.GetStream()
+        try{$fs.CopyTo($ps)}finally{$ps.Close();$fs.Close()}
+    }
+    foreach($jsonPart in @(@{Name='manifest.json';Text=$manifestJson},@{Name='catalog.json';Text=$catalogJson})){
+        $uri=[System.IO.Packaging.PackUriHelper]::CreatePartUri([Uri]::new($jsonPart.Name,[UriKind]::Relative))
+        $part=$package.CreatePart($uri,'application/json',[System.IO.Packaging.CompressionOption]::Normal)
+        $bytes=[Text.UTF8Encoding]::new($false).GetBytes($jsonPart.Text)
+        $ps=$part.GetStream()
+        try{$ps.Write($bytes,0,$bytes.Length)}finally{$ps.Close()}
     }
 }finally{$package.Dispose()}
 Write-Output ('作成しました: '+$vsix)

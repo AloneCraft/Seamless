@@ -1,0 +1,116 @@
+'use strict';
+const { spawn } = require('node:child_process');
+const path = require('node:path');
+
+/**
+ * .NET の `ide-management-bridge` (stdio JSON-Lines) へ接続する薄いクライアント。
+ * DB 管理ロジックは .NET 側に集約し、JS 側では要求・応答の受け渡しだけを行う（D7）。
+ */
+class ManagementBridgeClient {
+    constructor(serverDll, solutionRoot, options = {}) {
+        this.serverDll = serverDll;
+        this.solutionRoot = solutionRoot;
+        this.spawnFn = options.spawn || spawn;
+        this.process = null;
+        this.buffer = '';
+        this.sequence = 0;
+        this.pending = new Map();
+        this.disposed = false;
+    }
+    ensureStarted() {
+        if (this.disposed) {
+            throw new Error('ManagementBridgeClient は破棄済みです。');
+        }
+        if (this.process) {
+            return;
+        }
+        const args = [this.serverDll, 'ide-management-bridge'];
+        if (this.solutionRoot) {
+            args.push('--solution', this.solutionRoot);
+        }
+        const child = this.spawnFn('dotnet', args, {
+            cwd: path.dirname(this.serverDll),
+            stdio: ['pipe', 'pipe', 'pipe'],
+            windowsHide: true
+        });
+        this.process = child;
+        child.stdout.setEncoding('utf8');
+        child.stdout.on('data', chunk => this.onData(chunk));
+        child.on('error', error => this.failAll(error));
+        child.on('exit', code => {
+            this.process = null;
+            this.failAll(new Error(`ide-management-bridge が終了しました (code=${code ?? 'unknown'})。`));
+        });
+    }
+    onData(chunk) {
+        this.buffer += chunk;
+        while (true) {
+            const newline = this.buffer.indexOf('\n');
+            if (newline < 0) {
+                break;
+            }
+            const line = this.buffer.slice(0, newline).trim();
+            this.buffer = this.buffer.slice(newline + 1);
+            if (!line) {
+                continue;
+            }
+            let message;
+            try {
+                message = JSON.parse(line);
+            } catch (error) {
+                this.failAll(new Error(`ide-management-bridge の応答を解析できません: ${error.message}`));
+                return;
+            }
+            const entry = this.pending.get(message.id);
+            if (!entry) {
+                continue;
+            }
+            this.pending.delete(message.id);
+            if (message.ok) {
+                entry.resolve(message.result);
+            } else {
+                const err = new Error(message.message || message.errorCode || '管理要求に失敗しました。');
+                err.code = message.errorCode || 'Error';
+                entry.reject(err);
+            }
+        }
+    }
+    failAll(error) {
+        for (const entry of this.pending.values()) {
+            entry.reject(error);
+        }
+        this.pending.clear();
+    }
+    request(method, params) {
+        this.ensureStarted();
+        const id = String(++this.sequence);
+        const payload = params === undefined ? { id, method } : { id, method, params };
+        return new Promise((resolve, reject) => {
+            this.pending.set(id, { resolve, reject });
+            this.process.stdin.write(JSON.stringify(payload) + '\n', 'utf8', error => {
+                if (error && this.pending.has(id)) {
+                    this.pending.delete(id);
+                    reject(error);
+                }
+            });
+        });
+    }
+    dispose() {
+        this.disposed = true;
+        const child = this.process;
+        this.process = null;
+        this.failAll(new Error('ManagementBridgeClient を終了しました。'));
+        if (child) {
+            try {
+                child.stdin.end();
+            } catch {
+            }
+            try {
+                child.kill();
+            } catch {
+            }
+        }
+    }
+}
+
+module.exports = { ManagementBridgeClient };

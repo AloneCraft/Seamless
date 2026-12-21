@@ -25,10 +25,6 @@ public static class CrashProbe{
         }
     }
     private static int Run(string[] args){
-        if(args.Length==2&&args[0]=="--manager-launch-probe"){
-            _=ManagerBrowserLauncher.CreateLaunchAsync(args[1]).GetAwaiter().GetResult();
-            Console.WriteLine("launched");return 0;
-        }
         if(args.Length==3&&args[0]=="--read-local-connections"){return LocalServerConnection.ReadConnections(args[1],Guid.Parse(args[2]));}
         if(args.Length==2&&args[0]=="--publication-recovery-comparison"){return PublicationCrash.RunRecoveryComparisonAsync(int.Parse(args[1],System.Globalization.CultureInfo.InvariantCulture)).GetAwaiter().GetResult();}
         if(args.Length==2&&args[0]=="--publication-recovery-stress"){return PublicationCrash.RunRecoveryProbeAsync(int.Parse(args[1],System.Globalization.CultureInfo.InvariantCulture)).GetAwaiter().GetResult();}

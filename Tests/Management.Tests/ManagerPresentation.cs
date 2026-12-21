@@ -223,40 +223,6 @@ public sealed class ManagerPresentation{
         }finally{CultureInfo.CurrentUICulture=previous;}
     }
 
-    [Fact]
-    public async Task BrowserLanguageSelectsEachAuthenticatedPageWithoutAffectingOtherSessions(){
-        var root=Path.Combine(Environment.GetEnvironmentVariable("SEAMLESS_MANAGEMENT_TEST_ROOT")!,"presentation-"+Guid.NewGuid().ToString("N"));
-        using var host=InProcessManagementHost.Create(root);
-        await using var web=await ManagerWebHost.StartAsync(host);
-        async Task Verify(string? language,string expected,string sidebarToggle){
-            using var client=new HttpClient(new HttpClientHandler{AllowAutoRedirect=false});
-            if(language is not null){client.DefaultRequestHeaders.AcceptLanguage.ParseAdd(language);}
-            var launch=new Uri(web.Sessions.CreateLaunch().Url);
-            using(var response=await client.GetAsync(new Uri(launch.GetLeftPart(UriPartial.Path)))){
-                Assert.Equal(HttpStatusCode.OK,response.StatusCode);
-                Assert.Equal(expected,Assert.Single(response.Content.Headers.ContentLanguage));
-                Assert.Contains("lang=\""+expected+"\"",await response.Content.ReadAsStringAsync());
-            }
-            var url=new Uri(web.Origin,web.Sessions.PathBase);
-            using var request=new HttpRequestMessage(HttpMethod.Post,new Uri(url,"session"));
-            request.Headers.Add("Origin",web.Origin.GetLeftPart(UriPartial.Authority));
-            request.Content=new StringContent(launch.Fragment[1..],Encoding.UTF8,"text/plain");
-            using(var response=await client.SendAsync(request)){Assert.Equal(HttpStatusCode.NoContent,response.StatusCode);}
-            using var page=await client.GetAsync(url);
-            Assert.Equal(HttpStatusCode.OK,page.StatusCode);
-            var html=WebUtility.HtmlDecode(await page.Content.ReadAsStringAsync());
-            Assert.Contains("<html lang=\""+expected+"\"",html);
-            Assert.Contains(sidebarToggle,html);
-            Assert.Contains("<svg",html);
-        }
-        await Task.WhenAll(Verify("ja-JP, en;q=0.8","ja","サイドバーを開閉"),Verify("en-GB, ja;q=0.7","en","Toggle sidebar"));
-        await Verify("fr-FR, en-US;q=0.8, ja;q=0.4","en","Toggle sidebar");
-        await Verify("fr-FR, de-DE;q=0.9, es-ES;q=0.8, ja-JP;q=0.7","ja","サイドバーを開閉");
-        await Verify("fr-FR, ja;q=0","en","Toggle sidebar");
-        await Verify("fr-FR","en","Toggle sidebar");
-        await Verify(null,"en","Toggle sidebar");
-    }
-
     private sealed class NoScript:IJSRuntime{
         public ValueTask<TValue> InvokeAsync<TValue>(string identifier,object?[]? args)=>throw new InvalidOperationException("Static rendering does not call JavaScript.");
         public ValueTask<TValue> InvokeAsync<TValue>(string identifier,CancellationToken cancellationToken,object?[]? args)=>this.InvokeAsync<TValue>(identifier,args);

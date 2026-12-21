@@ -93,12 +93,10 @@ public static partial class Program{
         ConsoleCancelEventHandler cancel=(_,eventArgs)=>{eventArgs.Cancel=true;stop.Cancel();};
         Console.CancelKeyPress+=cancel;
         try{
-            var launch=host.Manager.Sessions.CreateLaunch();
-            if(options.TryGetValue("--launch-file",out var launchFile)){
-                StartupFile.Publish(launchFile,launch.Url);
-            }else{
-                ManagerBrowserLauncher.Open(launch);
+            if(options.ContainsKey("--launch-file")){
+                throw new ManagementException("Unsupported","ブラウザー版 Manager は廃止されました。Visual Studio または VS Code 拡張機能から接続してください。");
             }
+            Console.WriteLine("ブラウザー版 Manager は廃止されました。Visual Studio または VS Code 拡張機能から接続してください。");
             Console.WriteLine($"開発用 {mode} を起動しました。保存先: {root}");
             options.TryGetValue("--stop-file",out var stopFile);
             while(!stop.IsCancellationRequested&&(stopFile is null||!File.Exists(stopFile))){

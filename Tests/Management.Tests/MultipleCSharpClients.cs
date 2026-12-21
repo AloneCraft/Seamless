@@ -24,7 +24,6 @@ public sealed class MultipleCSharpClients{
         var children=new List<Child>();
         await using(var application=await Host.OpenAsync(options)){
             try{
-                Assert.Equal(Environment.ProcessId,application.Manager.ProcessId);
                 var instance=(await application.Operations.InfoAsync()).InstanceId;
                 for(var worker=0;worker<4;worker++){children.Add(StartClient(root,application.TcpPort,control,worker,"write"));}
                 using var deadline=new CancellationTokenSource(TimeSpan.FromSeconds(45));
@@ -33,23 +32,21 @@ public sealed class MultipleCSharpClients{
                 Assert.Equal(4,ready.Select(item=>item.ProcessId).Distinct().Count());
                 Assert.All(ready,item=>{Assert.NotEqual(application.ProcessId,item.ProcessId);Assert.Equal(instance,item.InstanceId);Assert.InRange(System.Numerics.BitOperations.PopCount(unchecked((ulong)item.Affinity)),1,8);});
                 Assert.Single(ready.Select(item=>item.Affinity).Distinct());
-                var launch=application.Manager.Sessions.CreateLaunch();var session=application.Manager.Sessions.Redeem(new Uri(launch.Url).Fragment[1..],application.Manager.Origin.GetLeftPart(UriPartial.Authority));
-                IManagementOperations browser=new BrowserManagementOperations(application.Manager.Sessions,application.Operations,()=>Task.FromResult<string?>(session.Id));
                 File.WriteAllText(Path.Combine(control,"go"),"");
-                var during=browser.ReadRowsAsync(new("Native","Rows"),deadline.Token);
+                var during=application.Operations.ReadRowsAsync(new("Native","Rows"),deadline.Token);
                 var results=new List<ClientResult>();
                 foreach(var child in children){results.Add(await Finish(child,deadline.Token));}
                 Assert.Equal(Enumerable.Range(1,20),results.SelectMany(item=>item.Counts).Order());
                 await during;
-                var rows=await browser.ReadRowsAsync(new("Native","Rows"),deadline.Token);Assert.Equal(20,rows.Rows.Length);
+                var rows=await application.Operations.ReadRowsAsync(new("Native","Rows"),deadline.Token);Assert.Equal(20,rows.Rows.Length);
                 Assert.Equal(Enumerable.Range(0,4).SelectMany(worker=>Enumerable.Range(1,5).Select(id=>worker*100+id)).Order(),rows.Rows.Select(row=>row.Values.GetProperty("id").GetInt32()).Order());
                 var interrupted=StartClient(root,application.TcpPort,control,9,"disconnect");children.Add(interrupted);
                 await WaitReady(interrupted,control,deadline.Token);var cancelled=await Finish(interrupted,deadline.Token);Assert.Equal(1,cancelled.ReceivedRows);
                 using var pin=X509CertificateLoader.LoadCertificateFromFile(Path.Combine(root,Seamless.Management.LocalServerConnection.CertificateFileName));
                 using var client=new ManagementClient("localhost",application.TcpPort,pin);await client.LoginAsync("admin","ClientTestPassword-123",deadline.Token);
                 var count=await Execute(client,"count",0,deadline.Token);Assert.Equal(20,count);
-                Assert.Equal(20,(await browser.ReadRowsAsync(new("Native","Rows"),deadline.Token)).Rows.Length);
-                await File.WriteAllTextAsync(Path.Combine(directory,"clients-evidence.json"),JsonSerializer.Serialize(new{ServerProcessId=application.ProcessId,ManagerProcessId=application.Manager.ProcessId,InstanceId=instance,Clients=ready,Results=results,Interrupted=cancelled,FinalCount=count},ManagementJson.Options));
+                Assert.Equal(20,(await application.Operations.ReadRowsAsync(new("Native","Rows"),deadline.Token)).Rows.Length);
+                await File.WriteAllTextAsync(Path.Combine(directory,"clients-evidence.json"),JsonSerializer.Serialize(new{ServerProcessId=application.ProcessId,InstanceId=instance,Clients=ready,Results=results,Interrupted=cancelled,FinalCount=count},ManagementJson.Options));
             }finally{
                 foreach(var child in children){
                     try{if(!child.Process.HasExited){Assert.Equal(child.Created,child.Process.StartTime.ToUniversalTime());child.Process.Kill(entireProcessTree:true);await child.Process.WaitForExitAsync();}}

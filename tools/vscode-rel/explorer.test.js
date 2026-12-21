@@ -1,0 +1,145 @@
+'use strict';
+const { test } = require('node:test');
+const assert = require('node:assert/strict');
+const { SeamlessDbExplorerProvider } = require('./explorer');
+
+function createFakeVscode(folders) {
+    return {
+        EventEmitter: class {
+            constructor() { this.event = () => {}; }
+            fire() {}
+            dispose() {}
+        },
+        TreeItem: class {
+            constructor(label, collapsibleState) {
+                this.label = label;
+                this.collapsibleState = collapsibleState;
+            }
+        },
+        TreeItemCollapsibleState: { None: 0, Collapsed: 1, Expanded: 2 },
+        workspace: { workspaceFolders: folders }
+    };
+}
+
+test('対象ソリューション未選択時は操作を出さず案内のみ返す（D4）', async () => {
+    const vscode = createFakeVscode([{ name: 'Other', uri: { scheme: 'file', fsPath: 'G:\\Other' } }]);
+    const provider = new SeamlessDbExplorerProvider(vscode, 'Server.dll', { existsSync: () => false });
+    const roots = await provider.getChildren();
+    assert.equal(roots.length, 1);
+    assert.match(roots[0].label, /開かれていません/);
+    provider.dispose();
+});
+
+test('Server 停止中で管理領域もないときは未起動を表示し databases を呼ばない', async () => {
+    const calls = [];
+    const vscode = createFakeVscode([{ name: 'App', uri: { scheme: 'file', fsPath: 'G:\\App' } }]);
+    const provider = new SeamlessDbExplorerProvider(vscode, 'Server.dll', {
+        existsSync: file => file.endsWith('Schema.csproj'),
+        createClient: () => ({
+            async request(method) {
+                calls.push(method);
+                return { running: false, hasStore: false };
+            },
+            dispose() {}
+        })
+    });
+    const roots = await provider.getChildren();
+    assert.equal(roots[0].kind, 'solution');
+    const children = await provider.getChildren(roots[0]);
+    assert.equal(children[0].label, 'Server 未起動');
+    assert.deepEqual(calls, ['status']);
+    provider.dispose();
+});
+
+test('システム DB は definitionId を空にし contextValue を区別する', async () => {
+    const vscode = createFakeVscode([{ name: 'App', uri: { scheme: 'file', fsPath: 'G:\\App' } }]);
+    const provider = new SeamlessDbExplorerProvider(vscode, 'Server.dll', {
+        existsSync: file => file.endsWith('Schema.csproj'),
+        createClient: () => ({
+            async request(method) {
+                if (method === 'status') {
+                    return { running: false, hasStore: true };
+                }
+                if (method === 'databases') {
+                    return { items: [{ id: 'system', name: 'system', definitionId: '', isSystem: true }] };
+                }
+                throw new Error('unexpected ' + method);
+            },
+            dispose() {}
+        })
+    });
+    const [solution] = await provider.getChildren();
+    const children = await provider.getChildren(solution);
+    assert.equal(children[1].contextValue, 'seamlessSystemDatabase');
+    assert.equal(children[1].definitionId, '');
+    assert.equal(children[1].isSystem, true);
+    provider.dispose();
+});
+
+test('Server 停止中でも管理領域があれば一時読取で DB を展開できる（D8）', async () => {
+    const vscode = createFakeVscode([{ name: 'App', uri: { scheme: 'file', fsPath: 'G:\\App' } }]);
+    const provider = new SeamlessDbExplorerProvider(vscode, 'Server.dll', {
+        existsSync: file => file.endsWith('Schema.csproj'),
+        createClient: () => ({
+            async request(method) {
+                if (method === 'status') {
+                    return { running: false, hasStore: true };
+                }
+                if (method === 'databases') {
+                    return { items: [{ id: 'db-1', name: '販売DB' }] };
+                }
+                throw new Error('unexpected ' + method);
+            },
+            dispose() {}
+        })
+    });
+    const [solution] = await provider.getChildren();
+    const children = await provider.getChildren(solution);
+    assert.equal(children[0].label, 'Server 停止中（一時読取）');
+    assert.equal(children[1].label, '販売DB');
+    provider.dispose();
+});
+
+test('Server 稼働中は PID・DB・スキーマ・オブジェクト・関数を展開する', async () => {
+    const vscode = createFakeVscode([{ name: 'App', uri: { scheme: 'file', fsPath: 'G:\\App' } }]);
+    const provider = new SeamlessDbExplorerProvider(vscode, 'Server.dll', {
+        existsSync: file => file.endsWith('Schema.csproj'),
+        createClient: () => ({
+            async request(method, params) {
+                if (method === 'status') {
+                    return { running: true, hasStore: true, processId: 4321 };
+                }
+                if (method === 'databases') {
+                    return [{ id: 'db-1', name: '販売DB' }];
+                }
+                if (method === 'schemas') {
+                    assert.deepEqual(params, { databaseId: 'db-1' });
+                    return { items: [{ name: 'dbo' }] };
+                }
+                if (method === 'objects') {
+                    assert.deepEqual(params, { databaseId: 'db-1', schema: 'dbo' });
+                    return { items: [{ id: 't-1', name: 'Items', kind: 'Table' }] };
+                }
+                if (method === 'functions') {
+                    assert.deepEqual(params, { databaseId: 'db-1', schema: 'dbo' });
+                    return { items: [{ id: 'f-1', name: 'FindByPrice' }] };
+                }
+                throw new Error('unexpected ' + method);
+            },
+            dispose() {}
+        })
+    });
+    const [solution] = await provider.getChildren();
+    const children = await provider.getChildren(solution);
+    assert.equal(children[0].label, 'Server 稼働中 (PID 4321)');
+    assert.equal(children[1].label, '販売DB');
+    const schemas = await provider.getChildren(children[1]);
+    assert.equal(schemas[0].label, 'dbo');
+    assert.equal(schemas[0].kind, 'schema');
+    const items = await provider.getChildren(schemas[0]);
+    assert.equal(items[0].label, 'Items');
+    assert.equal(items[0].description, 'Table');
+    assert.equal(items[1].label, 'FindByPrice');
+    assert.equal(items[1].description, 'Function');
+    provider.dispose();
+});

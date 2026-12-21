@@ -20,7 +20,7 @@ public sealed record LocalManagerConnection(Guid InstanceId,string PipeName,int 
     }
     public static LocalManagerConnection Publish(string root,Guid instanceId,string pipeName){
         string? unixPipePath=null;
-        if(OperatingSystem.IsLinux()){unixPipePath=LocalServerConnection.PipeEndpointFor(pipeName);}
+        if(OperatingSystem.IsLinux()||OperatingSystem.IsMacOS()){unixPipePath=LocalServerConnection.PipeEndpointFor(pipeName);}
         return Publish(root,instanceId,pipeName,unixPipePath);
     }
     public static LocalManagerConnection Publish(string root,Guid instanceId,string pipeName,string? unixPipePath){

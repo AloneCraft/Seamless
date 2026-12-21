@@ -1,4 +1,4 @@
-[CmdletBinding()]
+﻿[CmdletBinding()]
 param(
     # 同一の SDK と一緒に発行した Server が置かれたフォルダー。
     [Parameter(Mandatory)][string]$PublishedDirectory,
@@ -18,7 +18,7 @@ if($fullPath.StartsWith($published+[IO.Path]::DirectorySeparatorChar,[StringComp
 $stage=(New-Item -ItemType Directory -Path $fullPath).FullName
 $server=Join-Path $stage 'LanguageServer'
 Copy-Item -LiteralPath $published -Destination $server -Recurse
-foreach($name in 'README.md','extension.js','profile.js','attach.js','package.json','package-lock.json','Install-VSCode.ps1','Install-VisualStudio.ps1','language-configuration.json','syntaxes'){
+foreach($name in 'README.md','extension.js','profile.js','attach.js','localGuard.js','managementBridge.js','explorer.js','dataGridPanel.js','package.json','package-lock.json','Install-VSCode.ps1','Install-VisualStudio.ps1','language-configuration.json','syntaxes','snippets'){
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot $name) -Destination $stage -Recurse
 }
 & npm ci --prefix $stage --ignore-scripts --no-audit --no-fund --omit=dev
@@ -27,7 +27,7 @@ if($LASTEXITCODE -ne 0){throw 'VS Code の言語クライアントを復元で�
 $build=Join-Path $stage 'Build'
 & (Join-Path $PSScriptRoot 'Install-VisualStudio.ps1') -BuildOnly -ExtensionsRoot $build -VisualStudioPath $VisualStudioPath -ServerPath (Join-Path $server 'Server.dll')
 $vs=(New-Item -ItemType Directory -Path (Join-Path $stage 'VisualStudio')).FullName
-foreach($name in 'extension.vsixmanifest','SeamlessRelClient.dll','SeamlessDebug.dll'){
+foreach($name in 'extension.vsixmanifest','SeamlessRelClient.dll','SeamlessDebug.dll','SeamlessDbPackage.dll','SeamlessDbPackage.pkgdef'){
     Copy-Item -LiteralPath (Join-Path $build "SeamlessRel/package/$name") -Destination $vs
 }
 if((Get-Item -LiteralPath $build).Parent.FullName -ne $stage){throw '作業フォルダーの場所が変わりました。'}

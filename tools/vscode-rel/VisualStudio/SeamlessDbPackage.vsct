@@ -1,0 +1,38 @@
+<?xml version="1.0" encoding="utf-8"?>
+<CommandTable xmlns="http://schemas.microsoft.com/VisualStudio/2005-10-18/CommandTable" xmlns:xs="http://www.w3.org/2001/XMLSchema">
+  <Extern href="stdidcmd.h"/>
+  <Extern href="vsshlids.h"/>
+  <Commands package="guidSeamlessDbPackage">
+    <Groups>
+      <Group guid="guidSeamlessDbCmdSet" id="ViewMenuGroup" priority="0x0600">
+        <Parent guid="guidSHLMainMenu" id="IDM_VS_MENU_VIEW"/>
+      </Group>
+      <Group guid="guidSeamlessDbCmdSet" id="ToolsMenuGroup" priority="0x0600">
+        <Parent guid="guidSHLMainMenu" id="IDM_VS_MENU_TOOLS"/>
+      </Group>
+    </Groups>
+    <Buttons>
+      <Button guid="guidSeamlessDbCmdSet" id="OpenExplorerCommandId" priority="0x0100" type="Button">
+        <Parent guid="guidSHLMainMenu" id="IDG_VS_WNDO_OTRWNDWS1"/>
+        <Strings>
+          <ButtonText>SeamlessDB エクスプローラー</ButtonText>
+        </Strings>
+      </Button>
+      <Button guid="guidSeamlessDbCmdSet" id="OpenExplorerToolsCommandId" priority="0x0100" type="Button">
+        <Parent guid="guidSHLMainMenu" id="IDG_VS_TOOLS_EXT_TOOLS"/>
+        <Strings>
+          <ButtonText>SeamlessDB エクスプローラー...</ButtonText>
+        </Strings>
+      </Button>
+    </Buttons>
+  </Commands>
+  <Symbols>
+    <GuidSymbol name="guidSeamlessDbPackage" value="{8A6E4D12-5B3C-4E91-9A2F-7C1D3E5F8B01}" />
+    <GuidSymbol name="guidSeamlessDbCmdSet" value="{8A6E4D12-5B3C-4E91-9A2F-7C1D3E5F8B02}">
+      <IDSymbol name="ViewMenuGroup" value="0x1020" />
+      <IDSymbol name="ToolsMenuGroup" value="0x1021" />
+      <IDSymbol name="OpenExplorerCommandId" value="0x0100" />
+      <IDSymbol name="OpenExplorerToolsCommandId" value="0x0101" />
+    </GuidSymbol>
+  </Symbols>
+</CommandTable>

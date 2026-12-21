@@ -65,11 +65,9 @@ public sealed class EmbeddedBusinessOperations{
             Assert.Null(host.ExecuteScalar<string?>(Request("mutate",2,5)));
             var rows=host.ReadRows(new("Native","Rows"));Assert.Equal(2,rows.Rows.Length);var original=Assert.Single(rows.Rows,row=>row.Values.GetProperty("id").GetInt32()==1);
             var commit=host.CommitRows(new("Native",rows.Version,Guid.NewGuid(),[new("Rows",TableRowChangeKind.Replace,original.Key,original.Stamp,ManagementJson.Element(new{Id=1,Value=42}))]));Assert.Equal(1,commit.ChangedRows);
-            var launch=application.Manager.Sessions.CreateLaunch();var session=application.Manager.Sessions.Redeem(new Uri(launch.Url).Fragment[1..],application.Manager.Origin.GetLeftPart(UriPartial.Authority));
-            IManagementOperations browser=new BrowserManagementOperations(application.Manager.Sessions,host,()=>Task.FromResult<string?>(session.Id));
-            var browserRows=await browser.ReadRowsAsync(new("Native","Rows"));Assert.Equal(42,Assert.Single(browserRows.Rows,row=>row.Values.GetProperty("id").GetInt32()==1).Values.GetProperty("value").GetInt32());
+            var browserRows=await application.Operations.ReadRowsAsync(new("Native","Rows"));Assert.Equal(42,Assert.Single(browserRows.Rows,row=>row.Values.GetProperty("id").GetInt32()==1).Values.GetProperty("value").GetInt32());
             var writes=await Task.WhenAll(Enumerable.Range(10,6).Select(id=>Task.Run(()=>host.ExecuteScalar<int>(Request("mutate",id,0)))));Assert.Equal(Enumerable.Range(3,6),writes.Order());
-            await browser.CommitRowsAsync(new("Native",rows.Version,Guid.NewGuid(),[new("Rows",TableRowChangeKind.Insert,Values:ManagementJson.Element(new{Id=30,Value=300}))]));
+            await application.Operations.CommitRowsAsync(new("Native",rows.Version,Guid.NewGuid(),[new("Rows",TableRowChangeKind.Insert,Values:ManagementJson.Element(new{Id=30,Value=300}))]));
             Assert.Equal(9,host.ExecuteScalar<int>(Request("count")));
             Assert.Equal(50,host.ExecuteObject(new("Native","TimesTen",[ManagementJson.Element(5)])).Value!.Value.GetInt32());
             using var auditDeadline=new CancellationTokenSource(TimeSpan.FromSeconds(5));

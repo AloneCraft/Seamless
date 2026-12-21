@@ -35,7 +35,7 @@ public sealed record LocalServerConnection(Guid InstanceId,string Host,int Port,
     }
     public string? GetPipeEndpoint()=>ResolvePipeEndpoint(this.PipeName,this.UnixPipePath);
     public static string PipeEndpointFor(string pipeName){
-        if(OperatingSystem.IsLinux()){return Path.GetFullPath(Path.Combine(Path.GetTempPath(),"CoreFxPipe_"+pipeName));}
+        if(OperatingSystem.IsLinux()||OperatingSystem.IsMacOS()){return Path.GetFullPath(Path.Combine(Path.GetTempPath(),"CoreFxPipe_"+pipeName));}
         return pipeName;
     }
     public static string? ResolvePipeEndpoint(string? pipeName,string? unixPipePath){
@@ -44,7 +44,7 @@ public sealed record LocalServerConnection(Guid InstanceId,string Host,int Port,
                 ||Path.GetFileName(unixPipePath)!="CoreFxPipe_"+pipeName||unixPipePath.Split('/').Any(static part=>part is "." or "..")){
                 throw new InvalidDataException("Unix IPCの接続先が不正です。");
             }
-            if(OperatingSystem.IsLinux()){return unixPipePath;}
+            if(OperatingSystem.IsLinux()||OperatingSystem.IsMacOS()){return unixPipePath;}
         }
         return pipeName;
     }
@@ -58,7 +58,7 @@ public sealed record LocalServerConnection(Guid InstanceId,string Host,int Port,
     public static LocalServerConnection Publish(string root,Guid instanceId,int port,X509Certificate2 certificate,string? pipeName=null)=>Publish(root,instanceId,port,certificate,pipeName,null);
     public static LocalServerConnection Publish(string root,Guid instanceId,int port,X509Certificate2 certificate,string? pipeName,IPAddress? loopbackAddress){
         string? unixPipePath=null;
-        if(OperatingSystem.IsLinux()&&pipeName is not null){unixPipePath=PipeEndpointFor(pipeName);}
+        if((OperatingSystem.IsLinux()||OperatingSystem.IsMacOS())&&pipeName is not null){unixPipePath=PipeEndpointFor(pipeName);}
         return Publish(root,instanceId,port,certificate,pipeName,loopbackAddress,unixPipePath);
     }
     public static LocalServerConnection Publish(string root,Guid instanceId,int port,X509Certificate2 certificate,string? pipeName,IPAddress? loopbackAddress,string? unixPipePath){

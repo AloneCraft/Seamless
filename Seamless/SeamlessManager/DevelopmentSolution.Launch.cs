@@ -24,7 +24,7 @@ internal static partial class DevelopmentSolution{
             ?await ManagementApplicationHost.StartDevelopmentAsync(root,configuration,Path.Combine(AppContext.BaseDirectory,"Database","Seamless.UserDatabase.dll"),compiler,stop.Token)
             :await ManagementApplicationHost.OpenAsync(new ManagementHostOptions(root,ManagementExecutionMode.Server){Certificate=Path.Combine(root,"server.pfx")},stop.Token);
         // ここで host.Operations と stop.Token を使って独自の処理を開始できます。
-        if(development){ManagerBrowserLauncher.Open(host.Manager.Sessions.CreateLaunch());}
+        // ブラウザー版 Manager は廃止済み。開発・管理は VS / VS Code 拡張から接続します。
         try{await Task.Delay(Timeout.Infinite,stop.Token);}
         catch(OperationCanceledException) when(stop.IsCancellationRequested){}
         """;
@@ -59,8 +59,8 @@ internal static partial class DevelopmentSolution{
         var json=new JsonSerializerOptions{WriteIndented=true,DefaultIgnoreCondition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull};
         void Write(string path,object value)=>File.WriteAllText(Path.Combine(root,path),JsonSerializer.Serialize(value,json));
         string[] programs=["Server","Client"];
-        const string both="Server + Manager + Client";
-        const string server="Server + Manager";
+        const string both="Server + Client";
+        const string server="Server";
         const string attach="実行中の Server にアタッチ";
         foreach(var program in programs){
             Directory.CreateDirectory(Path.Combine(root,program,"Properties"));

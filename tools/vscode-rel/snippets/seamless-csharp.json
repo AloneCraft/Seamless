@@ -1,0 +1,41 @@
+{
+  "SeamlessDB テーブル行定義": {
+    "prefix": "smdb-table",
+    "description": "SeamlessDB の主キー付きテーブル行 struct を定義する",
+    "body": [
+      "public partial struct ${1:Item}{",
+      "    [Key] public partial ${2:int} ${3:Id}{get;}",
+      "    public partial ${4:string} ${5:Name}{get;}",
+      "}"
+    ]
+  },
+  "SeamlessDB テーブルプロパティ": {
+    "prefix": "smdb-table-prop",
+    "description": "DatabaseContainer に Table プロパティを追加する",
+    "body": [
+      "public partial Table<Keys.${1:Item},Tables.${1:Item}> ${2:Items}{get;}"
+    ]
+  },
+  "SeamlessDB 公開クエリクラス": {
+    "prefix": "smdb-queries",
+    "description": "クライアントへ公開する FLinq クエリクラスを定義する",
+    "body": [
+      "[Seamless.FLinq.LinqIntercept(true)]",
+      "public sealed class ${1:Queries}(${2:ApplicationDatabase} database){",
+      "    internal readonly ${2:ApplicationDatabase} db=database;",
+      "    public int Count()=>this.db.${3:Items}.Count();",
+      "    $0",
+      "}"
+    ]
+  },
+  "SeamlessDB DatabaseContainer": {
+    "prefix": "smdb-db",
+    "description": "SeamlessDB の DatabaseContainer 定義を追加する",
+    "body": [
+      "public sealed partial class ${1:ApplicationDatabase}(DatabaseContainerOptions options):DatabaseContainer(options){",
+      "    public partial Table<Keys.${2:Item},Tables.${2:Item}> ${3:Items}{get;}",
+      "    $0",
+      "}"
+    ]
+  }
+}

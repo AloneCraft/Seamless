@@ -1,0 +1,16 @@
+[$RootKey$\Packages\{8A6E4D12-5B3C-4E91-9A2F-7C1D3E5F8B01}]
+@="SeamlessDbPackage"
+"InprocServer32"="$WinDir$\SYSTEM32\MSCOREE.DLL"
+"Class"="Seamless.VisualStudio.SeamlessDbPackage"
+"CodeBase"="$PackageFolder$\SeamlessDbPackage.dll"
+"AllowsBackgroundLoad"=dword:00000001
+
+[$RootKey$\Menus]
+"{8A6E4D12-5B3C-4E91-9A2F-7C1D3E5F8B01}"=", Menus.ctmenu, 1"
+
+[$RootKey$\ToolWindows\{8A6E4D12-5B3C-4E91-9A2F-7C1D3E5F8B03}]
+@="{8A6E4D12-5B3C-4E91-9A2F-7C1D3E5F8B01}"
+"Name"="Seamless.VisualStudio.SeamlessDbToolWindow"
+"Style"="Linked"
+"Orientation"="Left"
+"Window"="{3AE79031-E1BC-11D0-8F78-00A0C9110057}"

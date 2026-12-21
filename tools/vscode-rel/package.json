@@ -5,6 +5,8 @@
   "version": "0.2.0",
   "main": "./extension.js",
   "activationEvents": [
+    "workspaceContains:Schema/Schema.csproj",
+    "workspaceContains:SeamlessDbApp.Schema/SeamlessDbApp.Schema.csproj",
     "workspaceContains:Server/Seamless.Database.targets"
   ],
   "dependencies": {
@@ -34,14 +36,91 @@
         "command": "seamless.selectBuildProfile",
         "title": "Seamless: ビルド構成と C# 最適化を選択",
         "enablement": "seamless.hasDatabaseProject"
+      },
+      {
+        "command": "seamless.refreshExplorer",
+        "title": "SeamlessDB: エクスプローラーを更新",
+        "icon": "$(refresh)"
+      },
+      {
+        "command": "seamless.openTableGrid",
+        "title": "SeamlessDB: テーブルデータを表示・編集"
+      },
+      {
+        "command": "seamless.showBackups",
+        "title": "SeamlessDB: バックアップ一覧を表示"
+      },
+      {
+        "command": "seamless.createBackup",
+        "title": "SeamlessDB: バックアップを作成"
+      },
+      {
+        "command": "seamless.previewExport",
+        "title": "SeamlessDB: 外部 DB エクスポートの下見"
+      },
+      {
+        "command": "seamless.runSelectionQuery",
+        "title": "SeamlessDB: 選択範囲（または全文）のクエリを実行",
+        "enablement": "!seamless.isRemoteWorkspace"
       }
     ],
+    "viewsContainers": {
+      "activitybar": [
+        {
+          "id": "seamlessDb",
+          "title": "SeamlessDB",
+          "icon": "$(database)"
+        }
+      ]
+    },
+    "views": {
+      "seamlessDb": [
+        {
+          "id": "seamlessDbExplorer",
+          "name": "SeamlessDB エクスプローラー",
+          "when": "!seamless.isRemoteWorkspace"
+        }
+      ]
+    },
     "menus": {
+      "view/title": [
+        {
+          "command": "seamless.refreshExplorer",
+          "when": "view == seamlessDbExplorer",
+          "group": "navigation"
+        }
+      ],
+      "view/item/context": [
+        {
+          "command": "seamless.openTableGrid",
+          "when": "view == seamlessDbExplorer && viewItem == seamlessObject",
+          "group": "inline"
+        },
+        {
+          "command": "seamless.showBackups",
+          "when": "view == seamlessDbExplorer && viewItem == seamlessDatabase",
+          "group": "backup@1"
+        },
+        {
+          "command": "seamless.createBackup",
+          "when": "view == seamlessDbExplorer && viewItem == seamlessDatabase",
+          "group": "backup@2"
+        },
+        {
+          "command": "seamless.previewExport",
+          "when": "view == seamlessDbExplorer && viewItem == seamlessDatabase",
+          "group": "transfer@1"
+        }
+      ],
       "commandPalette": [
         { "command": "seamless.attachServer", "when": "false" },
         {
           "command": "seamless.selectBuildProfile",
           "when": "seamless.hasDatabaseProject"
+        },
+        {
+          "command": "seamless.runSelectionQuery",
+          "when": "!seamless.isRemoteWorkspace && editorTextFocus"
         }
       ]
     },
@@ -71,6 +150,16 @@
         }
       }
     },
+    "snippets": [
+      {
+        "language": "csharp",
+        "path": "./snippets/seamless-csharp.json"
+      },
+      {
+        "language": "seamless-rel",
+        "path": "./snippets/seamless-rel.json"
+      }
+    ],
     "languages": [
       {
         "id": "seamless-rel",

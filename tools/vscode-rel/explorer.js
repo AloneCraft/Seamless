@@ -1,0 +1,344 @@
+'use strict';
+const crypto = require('node:crypto');
+const fs = require('node:fs');
+const path = require('node:path');
+const { ManagementBridgeClient } = require('./managementBridge');
+const { openDataGridPanel } = require('./dataGridPanel');
+
+function isSeamlessSolutionFolder(folderPath, existsSync = fs.existsSync) {
+    return existsSync(path.join(folderPath, 'Schema', 'Schema.csproj'))
+        || existsSync(path.join(folderPath, 'SeamlessDbApp.Schema', 'SeamlessDbApp.Schema.csproj'))
+        || existsSync(path.join(folderPath, 'Server', 'Seamless.Database.targets'));
+}
+
+/**
+ * SeamlessDB エクスプローラー（Tree View）。
+ * ソリューション必須（D4）・1 ソリューション = 1 DB（D5）・停止時は未起動を明示する。
+ */
+class SeamlessDbExplorerProvider {
+    constructor(vscode, serverDll, options = {}) {
+        this.vscode = vscode;
+        this.serverDll = serverDll;
+        this.existsSync = options.existsSync || fs.existsSync;
+        this.createClient = options.createClient || ((dll, root) => new ManagementBridgeClient(dll, root));
+        this.emitter = new vscode.EventEmitter();
+        this.onDidChangeTreeData = this.emitter.event;
+        this.clients = new Map();
+    }
+    getSolutionFolders() {
+        const folders = this.vscode.workspace.workspaceFolders || [];
+        return folders
+            .filter(folder => folder && folder.uri && folder.uri.scheme === 'file')
+            .filter(folder => isSeamlessSolutionFolder(folder.uri.fsPath, this.existsSync));
+    }
+    getClient(solutionRoot) {
+        let client = this.clients.get(solutionRoot);
+        if (!client) {
+            client = this.createClient(this.serverDll, solutionRoot);
+            this.clients.set(solutionRoot, client);
+        }
+        return client;
+    }
+    refresh() {
+        this.emitter.fire(undefined);
+    }
+    getTreeItem(element) {
+        const item = new this.vscode.TreeItem(element.label, element.collapsibleState);
+        if (element.description) {
+            item.description = element.description;
+        }
+        if (element.tooltip) {
+            item.tooltip = element.tooltip;
+        }
+        if (element.contextValue) {
+            item.contextValue = element.contextValue;
+        }
+        return item;
+    }
+    async getChildren(element) {
+        const none = this.vscode.TreeItemCollapsibleState.None;
+        const expanded = this.vscode.TreeItemCollapsibleState.Expanded;
+        if (!element) {
+            const solutions = this.getSolutionFolders();
+            if (solutions.length === 0) {
+                return [{
+                    kind: 'notice',
+                    label: 'SeamlessDB ソリューションが開かれていません',
+                    description: 'Schema/Schema.csproj を含むフォルダーを開いてください',
+                    collapsibleState: none
+                }];
+            }
+            return solutions.map(folder => ({
+                kind: 'solution',
+                solutionRoot: folder.uri.fsPath,
+                label: folder.name || path.basename(folder.uri.fsPath),
+                description: 'ソリューション',
+                contextValue: 'seamlessSolution',
+                collapsibleState: expanded
+            }));
+        }
+        if (element.kind === 'solution') {
+            const client = this.getClient(element.solutionRoot);
+            try {
+                const status = await client.request('status');
+                if (!status || (!status.running && !status.hasStore)) {
+                    return [{
+                        kind: 'status',
+                        label: 'Server 未起動',
+                        description: 'F5 で起動するか更新してください',
+                        contextValue: 'seamlessServerStopped',
+                        collapsibleState: none
+                    }];
+                }
+                const nodes = [{
+                    kind: 'status',
+                    label: status.running
+                        ? `Server 稼働中 (PID ${status.processId})`
+                        : 'Server 停止中（一時読取）',
+                    contextValue: status.running ? 'seamlessServerRunning' : 'seamlessServerStoppedWithStore',
+                    collapsibleState: none
+                }];
+                const databases = await client.request('databases');
+                const items = Array.isArray(databases) ? databases : (databases && Array.isArray(databases.items) ? databases.items : []);
+                for (const db of items) {
+                    nodes.push({
+                        kind: 'database',
+                        solutionRoot: element.solutionRoot,
+                        databaseId: db.id || db.name,
+                        definitionId: db.definitionId || '',
+                        isSystem: !!db.isSystem,
+                        label: db.name || db.database || db.id || 'Database',
+                        description: db.isSystem ? 'system' : '',
+                        contextValue: db.isSystem ? 'seamlessSystemDatabase' : 'seamlessDatabase',
+                        collapsibleState: this.vscode.TreeItemCollapsibleState.Collapsed
+                    });
+                }
+                return nodes;
+            } catch (error) {
+                return [{
+                    kind: 'error',
+                    label: '接続エラー',
+                    description: error && error.message ? error.message : String(error),
+                    collapsibleState: none
+                }];
+            }
+        }
+        if (element.kind === 'database') {
+            const client = this.getClient(element.solutionRoot);
+            try {
+                const page = await client.request('schemas', { databaseId: element.databaseId });
+                const items = Array.isArray(page) ? page : (page && Array.isArray(page.items) ? page.items : []);
+                if (items.length === 0) {
+                    return [{
+                        kind: 'notice',
+                        label: 'スキーマはありません',
+                        collapsibleState: none
+                    }];
+                }
+                return items.map(schema => ({
+                    kind: 'schema',
+                    solutionRoot: element.solutionRoot,
+                    databaseId: element.databaseId,
+                    schemaName: schema.name || schema.schema || String(schema),
+                    label: schema.name || schema.schema || String(schema),
+                    contextValue: 'seamlessSchema',
+                    collapsibleState: this.vscode.TreeItemCollapsibleState.Collapsed
+                }));
+            } catch (error) {
+                return [{
+                    kind: 'error',
+                    label: 'スキーマ取得エラー',
+                    description: error && error.message ? error.message : String(error),
+                    collapsibleState: none
+                }];
+            }
+        }
+        if (element.kind === 'schema') {
+            const client = this.getClient(element.solutionRoot);
+            try {
+                const request = { databaseId: element.databaseId, schema: element.schemaName };
+                const [objectPage, functionPage] = await Promise.all([
+                    client.request('objects', request),
+                    client.request('functions', request)
+                ]);
+                const objects = Array.isArray(objectPage) ? objectPage : (objectPage && Array.isArray(objectPage.items) ? objectPage.items : []);
+                const functions = Array.isArray(functionPage) ? functionPage : (functionPage && Array.isArray(functionPage.items) ? functionPage.items : []);
+                const nodes = [];
+                for (const obj of objects) {
+                    nodes.push({
+                        kind: 'object',
+                        solutionRoot: element.solutionRoot,
+                        databaseId: element.databaseId,
+                        schemaName: element.schemaName,
+                        objectId: obj.id || obj.name,
+                        label: obj.name || obj.id || 'Object',
+                        description: obj.kind || '',
+                        contextValue: 'seamlessObject',
+                        collapsibleState: none
+                    });
+                }
+                for (const fn of functions) {
+                    nodes.push({
+                        kind: 'function',
+                        solutionRoot: element.solutionRoot,
+                        databaseId: element.databaseId,
+                        schemaName: element.schemaName,
+                        functionId: fn.id || fn.name,
+                        label: fn.name || fn.id || 'Function',
+                        description: 'Function',
+                        contextValue: 'seamlessFunction',
+                        collapsibleState: none
+                    });
+                }
+                if (nodes.length === 0) {
+                    return [{
+                        kind: 'notice',
+                        label: 'オブジェクトはありません',
+                        collapsibleState: none
+                    }];
+                }
+                return nodes;
+            } catch (error) {
+                return [{
+                    kind: 'error',
+                    label: 'オブジェクト取得エラー',
+                    description: error && error.message ? error.message : String(error),
+                    collapsibleState: none
+                }];
+            }
+        }
+        return [];
+    }
+    dispose() {
+        for (const client of this.clients.values()) {
+            client.dispose();
+        }
+        this.clients.clear();
+        this.emitter.dispose();
+    }
+}
+
+function register(vscode, context, serverDll) {
+    const provider = new SeamlessDbExplorerProvider(vscode, serverDll);
+    const view = vscode.window.createTreeView('seamlessDbExplorer', { treeDataProvider: provider });
+    const output = vscode.window.createOutputChannel('SeamlessDB');
+    const refresh = vscode.commands.registerCommand('seamless.refreshExplorer', () => provider.refresh());
+    const openGrid = vscode.commands.registerCommand('seamless.openTableGrid', element => {
+        if (!element || !element.solutionRoot || !element.databaseId || !element.label) {
+            return;
+        }
+        const table = element.schemaName ? `${element.schemaName}.${element.label}` : element.label;
+        openDataGridPanel(vscode, serverDll, {
+            solutionRoot: element.solutionRoot,
+            database: element.databaseId,
+            table
+        });
+    });
+    const showBackups = vscode.commands.registerCommand('seamless.showBackups', async element => {
+        if (!element || !element.solutionRoot) {
+            return;
+        }
+        if (element.isSystem || !element.definitionId) {
+            vscode.window.showWarningMessage('システム DB はバックアップ対象外です。');
+            return;
+        }
+        try {
+            const result = await provider.getClient(element.solutionRoot).request('backups', { id: element.definitionId });
+            output.appendLine(`[バックアップ一覧] ${element.label}`);
+            output.appendLine(JSON.stringify(result, null, 2));
+            output.show(true);
+        } catch (error) {
+            vscode.window.showErrorMessage(`バックアップ一覧の取得に失敗しました: ${error && error.message ? error.message : String(error)}`);
+        }
+    });
+    const createBackup = vscode.commands.registerCommand('seamless.createBackup', async element => {
+        if (!element || !element.solutionRoot) {
+            return;
+        }
+        if (element.isSystem || !element.definitionId) {
+            vscode.window.showWarningMessage('システム DB はバックアップ対象外です。');
+            return;
+        }
+        try {
+            const result = await provider.getClient(element.solutionRoot).request('createBackup', {
+                definitionId: element.definitionId,
+                operationId: crypto.randomUUID()
+            });
+            vscode.window.showInformationMessage(`バックアップ要求を受け付けました: ${element.label}`);
+            output.appendLine(`[バックアップ作成] ${element.label}`);
+            output.appendLine(JSON.stringify(result, null, 2));
+            output.show(true);
+        } catch (error) {
+            vscode.window.showErrorMessage(`バックアップ作成に失敗しました: ${error && error.message ? error.message : String(error)}`);
+        }
+    });
+    const runSelectionQuery = vscode.commands.registerCommand('seamless.runSelectionQuery', async () => {
+        const editor = vscode.window.activeTextEditor;
+        if (!editor) {
+            vscode.window.showWarningMessage('実行するクエリを含むエディターを開いてください。');
+            return;
+        }
+        const solutions = provider.getSolutionFolders();
+        if (solutions.length === 0) {
+            vscode.window.showErrorMessage('DB操作には対象の開発ソリューションを開く必要があります。');
+            return;
+        }
+        const solutionRoot = solutions[0].uri.fsPath;
+        const code = editor.selection && !editor.selection.isEmpty
+            ? editor.document.getText(editor.selection)
+            : editor.document.getText();
+        if (!code || !code.trim()) {
+            vscode.window.showWarningMessage('実行するクエリが空です。');
+            return;
+        }
+        const client = provider.getClient(solutionRoot);
+        try {
+            const databases = await client.request('databases');
+            const items = Array.isArray(databases) ? databases : (databases && Array.isArray(databases.items) ? databases.items : []);
+            if (items.length === 0) {
+                vscode.window.showErrorMessage('対象のデータベースが見つかりません。');
+                return;
+            }
+            const db = items[0];
+            const result = await client.request('executeAdHocQuery', {
+                database: db.name || db.id,
+                expectedVersion: db.version || 0,
+                code,
+                isRelational: editor.document.languageId === 'seamless-rel'
+            });
+            output.appendLine(`[クエリ実行] ${db.name || db.id} (${editor.document.languageId})`);
+            output.appendLine(JSON.stringify(result, null, 2));
+            output.show(true);
+        } catch (error) {
+            vscode.window.showErrorMessage(`クエリ実行に失敗しました: ${error && error.message ? error.message : String(error)}`);
+        }
+    });
+    const previewExport = vscode.commands.registerCommand('seamless.previewExport', async element => {
+        if (!element || !element.solutionRoot || !element.databaseId) {
+            return;
+        }
+        if (element.isSystem || !element.definitionId) {
+            vscode.window.showWarningMessage('システム DB はエクスポート対象外です。');
+            return;
+        }
+        try {
+            const definition = await provider.getClient(element.solutionRoot).request('definition', { id: element.definitionId });
+            const preview = await provider.getClient(element.solutionRoot).request('previewExport', {
+                database: element.label,
+                definitionId: element.definitionId,
+                version: definition.version,
+                artifactHash: definition.artifactHash,
+                includeRows: true
+            });
+            output.appendLine(`[エクスポート下見] ${element.label}`);
+            output.appendLine(JSON.stringify(preview, null, 2));
+            output.show(true);
+        } catch (error) {
+            vscode.window.showErrorMessage(`エクスポート下見に失敗しました: ${error && error.message ? error.message : String(error)}`);
+        }
+    });
+    context.subscriptions.push(view, output, refresh, openGrid, showBackups, createBackup, previewExport, runSelectionQuery, provider);
+    return provider;
+}
+
+module.exports = { SeamlessDbExplorerProvider, isSeamlessSolutionFolder, register };

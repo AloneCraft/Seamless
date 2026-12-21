@@ -27,7 +27,7 @@ Windows x64のSDK同梱Managerは、検証済みSDKを用意してから次の�
 
 ```powershell
 ./tools/management/New-BundledDotNetSdk.ps1 -Destination F:/Seamless/manager-sdk -SdkVersion 10.0.404
-./tools/management/Publish-Manager.ps1 -BundledSdkDirectory F:/Seamless/manager-sdk -WorkRoot F:/Seamless/manager-publish -Configuration Release
+ブラウザー版・単体 Seamless Manager の配布スクリプト（`Publish-Manager.ps1`）は廃止されました。開発・管理環境は Visual Studio および VS Code 拡張機能に一本化しています（[20261219-IDE統合による開発管理環境の再設計.md](../../Document/refactoring-designs/20261219-IDE統合による開発管理環境の再設計.md)）。
 ```
 
 SDK一式はファイルごとのSHAを検査する。`New-BundledDotNetSdk.ps1` は、手書き C# DB のコンパイルに使う `Microsoft.WindowsDesktop.App.Ref` も、同じ SDK が指定する .NET ランタイム版で収録する。Managerをビルドした確定出力から専用パッケージを作成し、同じ出力をNoBuildで発行する。発行後もDLLの指紋を照合し、工程間で入力が変化した場合は失敗する。

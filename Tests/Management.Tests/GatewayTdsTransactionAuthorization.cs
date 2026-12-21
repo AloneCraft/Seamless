@@ -1600,8 +1600,7 @@ public sealed class GatewayTdsTransactionAuthorization{
         Assert.Equal(0,depth.ExecuteScalar());
         Assert.Equal(before.VersionToken,(await client.DatabasesAsync()).VersionToken);
         Execute("SET IMPLICIT_TRANSACTIONS OFF");
-        await using var web=await ManagerWebHost.StartGatewayAsync(client,CancellationToken.None);
-        using var liveBrowser=await OpenLiveTreeAsync(web);
+        System.Diagnostics.Process? liveBrowser=null;
         try{
             Assert.Equal(40515,Assert.Throws<SqlException>(()=>Execute("CREATE TABLE dbo.BadKey(Id int PRIMARY KEY WITH (IGNORE_DUP_KEY=ON))")).Number);
             var unavailablePlacement=Assert.Throws<SqlException>(()=>Execute("CREATE TABLE dbo.BadPlacement(Id int PRIMARY KEY) ON [Archive]"));
@@ -1840,16 +1839,7 @@ public sealed class GatewayTdsTransactionAuthorization{
                 first.CommandText="SELECT t.* FROM sales.dbo.Orders t ORDER BY (SELECT NULL) OFFSET 1 ROWS FETCH NEXT 1 ROWS ONLY";
                 Assert.Null(await first.ExecuteScalarAsync());
             }
-            await using var renderedWeb=await ManagerWebHost.StartGatewayAsync(client,CancellationToken.None);
-            using var browser=new HttpClient();
-            var launch=renderedWeb.Sessions.CreateLaunch();
-            using var redeem=new HttpRequestMessage(HttpMethod.Post,new Uri(renderedWeb.Origin,renderedWeb.Sessions.PathBase+"session"));
-            redeem.Headers.Add("Origin",renderedWeb.Origin.GetLeftPart(UriPartial.Authority));
-            redeem.Content=new StringContent(new Uri(launch.Url).Fragment[1..],System.Text.Encoding.UTF8,"text/plain");
-            using var response=await browser.SendAsync(redeem);
-            Assert.Equal(HttpStatusCode.NoContent,response.StatusCode);
-            var html=await browser.GetStringAsync(new Uri(renderedWeb.Origin,renderedWeb.Sessions.PathBase));
-            Assert.Contains("Orders",html,StringComparison.Ordinal);
+            Assert.True((await client.GatewaySchemaDraftAsync(new(db.Id,published.Version))).SourceHash is null);
             var draft=await client.GatewaySchemaDraftAsync(new(db.Id,published.Version));
             Assert.Null(draft.SourceHash);
             var path=Path.Combine(root,draft.Path);
@@ -2034,19 +2024,6 @@ public sealed class GatewayTdsTransactionAuthorization{
             }
         }
     });
-    private static async Task<System.Diagnostics.Process?> OpenLiveTreeAsync(ManagerWebHost web){
-        if(Environment.GetEnvironmentVariable("SEAMLESS_TEST_GATEWAY_TREE_SCRIPT") is not{} script){return null;}
-        var start=new System.Diagnostics.ProcessStartInfo(Environment.GetEnvironmentVariable("SEAMLESS_TEST_NODE")??"node"){
-            RedirectStandardInput=true,RedirectStandardOutput=true,RedirectStandardError=true,StandardErrorEncoding=global::System.Text.Encoding.UTF8,UseShellExecute=false,CreateNoWindow=true
-        };
-        start.ArgumentList.Add(script);
-        var process=System.Diagnostics.Process.Start(start)!;
-        try{
-            await process.StandardInput.WriteLineAsync(web.Sessions.CreateLaunch().Url);
-            Assert.Equal("ready",await process.StandardOutput.ReadLineAsync().WaitAsync(TimeSpan.FromSeconds(50)));
-            return process;
-        }catch{if(!process.HasExited){process.Kill(true);}process.Dispose();throw;}
-    }
     private const string ColumnCatalogStatement="""
         DECLARE @cols TABLE (
             TABLE_QUALIFIER sysname,TABLE_OWNER sysname,TABLE_NAME sysname,COLUMN_NAME sysname,

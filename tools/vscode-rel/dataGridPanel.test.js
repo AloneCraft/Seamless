@@ -1,0 +1,105 @@
+'use strict';
+const { test } = require('node:test');
+const assert = require('node:assert/strict');
+const { renderGridHtml, handleGridMessage, parseTsvRows, filterAndSortRows } = require('./dataGridPanel');
+
+test('グリッド HTML はタイトルをエスケープし CSP nonce を含む', () => {
+    const html = renderGridHtml('<db>', 't"1', 'NONCE123');
+    assert.match(html, /&lt;db&gt; \/ t&quot;1/);
+    assert.match(html, /script-src 'nonce-NONCE123'/);
+    assert.match(html, /default-src 'none'/);
+    assert.match(html, /TSVコピー/);
+    assert.match(html, /TSV貼付/);
+    assert.match(html, /filterInput/);
+});
+
+test('parseTsvRows は型と null を保って行オブジェクトへ変換する', () => {
+    const rows = parseTsvRows('1\t"apple"\tnull\n2\tbanana\t', ['Id', 'Name', 'Note']);
+    assert.deepEqual(rows, [
+        { Id: 1, Name: 'apple', Note: null },
+        { Id: 2, Name: 'banana', Note: null }
+    ]);
+});
+
+test('filterAndSortRows は元インデックスを保って絞り込みと数値ソートを行う', () => {
+    const rows = [
+        { values: { Id: 30, Name: 'apple' } },
+        { values: { Id: 10, Name: 'orange' } },
+        { values: { Id: 20, Name: 'apple pie' } }
+    ];
+    const filtered = filterAndSortRows(rows, ['Id', 'Name'], 'apple', 'Id', 'asc');
+    assert.deepEqual(filtered.map(e => e.rowIndex), [2, 0]);
+    const desc = filterAndSortRows(rows, ['Id', 'Name'], '', 'Id', 'desc');
+    assert.deepEqual(desc.map(e => e.row.values.Id), [30, 20, 10]);
+});
+
+test('copy メッセージはクリップボード関数へテキストを渡す', async () => {
+    let copied = '';
+    await handleGridMessage(
+        { async request() { throw new Error('should not call bridge'); } },
+        { database: 'db1', table: 'Items' },
+        { type: 'copy', text: 'Id\tName\n1\tA' },
+        () => {},
+        undefined,
+        async text => { copied = text; }
+    );
+    assert.equal(copied, 'Id\tName\n1\tA');
+});
+
+test('load メッセージで readRows を呼び rows を返す', async () => {
+    const calls = [];
+    const posted = [];
+    const client = {
+        async request(method, params) {
+            calls.push({ method, params });
+            return { version: 3, rows: [], hasMore: false };
+        }
+    };
+    await handleGridMessage(
+        client,
+        { database: 'db1', table: 'Items', limit: 50 },
+        { type: 'load', cursor: { offset: 50, prefixHash: 'ABC' } },
+        msg => posted.push(msg)
+    );
+    assert.deepEqual(calls, [{
+        method: 'readRows',
+        params: { database: 'db1', table: 'Items', limit: 50, cursor: { offset: 50, prefixHash: 'ABC' } }
+    }]);
+    assert.equal(posted[0].type, 'rows');
+    assert.equal(posted[0].data.version, 3);
+});
+
+test('commit メッセージで table と operationId を補い commitRows を呼ぶ', async () => {
+    const calls = [];
+    const posted = [];
+    const client = {
+        async request(method, params) {
+            calls.push({ method, params });
+            return { version: 4, changedRows: 1 };
+        }
+    };
+    await handleGridMessage(
+        client,
+        { database: 'db1', table: 'Items' },
+        { type: 'commit', expectedVersion: 3, changes: [{ kind: 'Insert', values: { Id: 1 } }] },
+        msg => posted.push(msg),
+        () => '00000000-0000-0000-0000-000000000001'
+    );
+    assert.equal(calls[0].method, 'commitRows');
+    assert.equal(calls[0].params.expectedVersion, 3);
+    assert.equal(calls[0].params.operationId, '00000000-0000-0000-0000-000000000001');
+    assert.equal(calls[0].params.changes[0].table, 'Items');
+    assert.equal(posted[0].type, 'committed');
+});
+
+test('エラー時は error メッセージとして通知する', async () => {
+    const posted = [];
+    const client = { async request() { throw new Error('競合しました'); } };
+    await handleGridMessage(
+        client,
+        { database: 'db1', table: 'Items' },
+        { type: 'load' },
+        msg => posted.push(msg)
+    );
+    assert.deepEqual(posted, [{ type: 'error', message: '競合しました' }]);
+});

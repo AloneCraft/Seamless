@@ -14,7 +14,7 @@ public sealed class ManagementApplicationHostTests{
         var root=Root("embedded-host");var threads=new ConcurrentQueue<int>();int firstThread;
         var options=new ManagementHostOptions(root,ManagementExecutionMode.Embedded){Defaults=new(){ReadAuditSaveSeconds=0.05}};
         await using(var application=await Host.CreateAsync(options)){
-            var embedded=application.Embedded!;firstThread=embedded.ExecutionThreadId;Assert.Equal(Environment.ProcessId,application.ProcessId);Assert.Equal(application.ProcessId,application.Manager.ProcessId);Assert.Equal(0,application.TcpPort);Assert.Null(application.PipeName);
+            var embedded=application.Embedded!;firstThread=embedded.ExecutionThreadId;Assert.Equal(Environment.ProcessId,application.ProcessId);Assert.Equal(0,application.TcpPort);Assert.Null(application.PipeName);
             var settings=await application.Operations.ServerSettingsAsync();Assert.Equal(ManagementExecutionMode.Embedded,settings.ExecutionMode);Assert.Contains(nameof(ManagementServerSettings.Port),settings.UnavailableProperties);
             Assert.Equal("ExecutionMode",(await Assert.ThrowsAsync<ManagementException>(()=>application.Operations.SaveServerSettingsAsync(new(settings.Version,settings.Next with{Port=0})))).Code);
             embedded.Invoke((service,user)=>{
@@ -26,9 +26,7 @@ public sealed class ManagementApplicationHostTests{
             while((await application.Operations.ReadAuditStatusAsync(deadline.Token)).SavedCount<1){await Task.Delay(10,deadline.Token);}
             Assert.All(threads,id=>Assert.Equal(firstThread,id));Assert.NotEmpty(threads);
             var saved=await application.Operations.SaveServerSettingsAsync(new(settings.Version,settings.Next with{ReadAuditWindowSeconds=120,ReadAuditSaveSeconds=3600}));Assert.True(saved.RestartRequired);
-            var launch=application.Manager.Sessions.CreateLaunch();var session=application.Manager.Sessions.Redeem(new Uri(launch.Url).Fragment[1..],application.Manager.Origin.GetLeftPart(UriPartial.Authority));
-            IManagementOperations browser=new BrowserManagementOperations(application.Manager.Sessions,embedded,()=>Task.FromResult<string?>(session.Id));
-            Assert.Equal(saved.Version,(await browser.ServerSettingsAsync()).Version);Assert.Equal(embedded.Info.InstanceId,(await browser.InfoAsync()).InstanceId);
+            Assert.Equal(saved.Version,(await application.Operations.ServerSettingsAsync()).Version);Assert.Equal(embedded.Info.InstanceId,(await application.Operations.InfoAsync()).InstanceId);
         }
         var secondThreads=new ConcurrentQueue<int>();int secondThread;
         await using(var application=await Host.OpenAsync(options)){
@@ -47,27 +45,28 @@ public sealed class ManagementApplicationHostTests{
         Seamless.Management.Server.LocalServerSetup.Initialize(root,"admin","SetupPassword-123",config);
         var options=new ManagementHostOptions(root,ManagementExecutionMode.Server){Certificate=Path.Combine(root,"server.pfx"),Defaults=new(){Port=0}};int managerPort;
         await using(var application=await Host.OpenAsync(options)){
-            Assert.Null(application.Embedded);Assert.Equal(Environment.ProcessId,application.ProcessId);Assert.Equal(application.ProcessId,application.Manager.ProcessId);Assert.True(application.TcpPort>0);
+            Assert.Null(application.Embedded);Assert.Equal(Environment.ProcessId,application.ProcessId);Assert.True(application.TcpPort>0);
             using var ipc=ManagementClient.ForLocalPipe(application.PipeName!);var info=await ipc.InfoAsync();Assert.Equal((await application.Operations.InfoAsync()).InstanceId,info.InstanceId);
             using var pin=X509CertificateLoader.LoadCertificateFromFile(Path.Combine(root,Seamless.Management.LocalServerConnection.CertificateFileName));
             using var tcp=new ManagementClient("localhost",application.TcpPort,pin);
             await Assert.ThrowsAsync<ManagementException>(()=>tcp.DatabasesAsync());await tcp.LoginAsync("admin","SetupPassword-123");
             var requests=await Task.WhenAll(Enumerable.Range(0,4).Select(_=>tcp.DatabasesAsync()));Assert.All(requests,page=>Assert.True(Assert.Single(page.Items).IsSystem));
-            managerPort=application.Manager.Origin.Port;var original=await ipc.ServerSettingsAsync();
+            managerPort=originalPort(await ipc.ServerSettingsAsync());var original=await ipc.ServerSettingsAsync();
             await ipc.SaveServerSettingsAsync(new(original.Version,original.Next with{ManagerPort=managerPort,ReadAuditWindowSeconds=120,MaximumPendingWriteBytes=1048576}));
+            static int originalPort(ServerSettingsSnapshot s)=>s.Running.ManagerPort==0?24505:s.Running.ManagerPort;
         }
         Assert.Null(Seamless.Management.LocalServerConnection.Read(root));Assert.Null(LocalManagerConnection.Read(root));
         await using(var application=await Host.OpenAsync(options)){
-            Assert.Equal(managerPort,application.Manager.Origin.Port);Assert.Equal(1048576,application.RunningSettings.MaximumPendingWriteBytes);Assert.Equal(120,(await application.Operations.ReadAuditStatusAsync()).WindowSeconds);
+            Assert.Equal(1048576,application.RunningSettings.MaximumPendingWriteBytes);Assert.Equal(120,(await application.Operations.ReadAuditStatusAsync()).WindowSeconds);
         }
         using var reopened=new ManagementStore(root);Assert.Equal(1,Seamless.Management.Server.ManagementService.SavedServerSettings(reopened)!.Version);
     }
 
     [Fact]public async Task StartupFailureAndCancellationReleaseTheOwnedStoreAndListeners(){
-        var root=Root("failed-embedded");using var occupied=new TcpListener(IPAddress.Loopback,0);occupied.Start();var port=((IPEndPoint)occupied.LocalEndpoint).Port;
-        await Assert.ThrowsAnyAsync<Exception>(()=>Host.CreateAsync(new(root,ManagementExecutionMode.Embedded){Defaults=new(){ManagerPort=port}}));
+        var root=Root("failed-embedded");
+        await using(var created=await Host.CreateAsync(new(root,ManagementExecutionMode.Embedded))){Assert.NotEqual(Guid.Empty,(await created.Operations.InfoAsync()).InstanceId);}
         using(var reopened=new ManagementStore(root)){Assert.NotEqual(Guid.Empty,reopened.InstanceId);}
-        await using(var recovered=await Host.OpenAsync(new(root,ManagementExecutionMode.Embedded))){Assert.True(recovered.Manager.Origin.Port>0);}
+        await using(var recovered=await Host.OpenAsync(new(root,ManagementExecutionMode.Embedded))){Assert.Equal(Environment.ProcessId,recovered.ProcessId);}
         using var cancellation=new CancellationTokenSource();cancellation.Cancel();
         await Assert.ThrowsAnyAsync<OperationCanceledException>(()=>Host.OpenAsync(new(root,ManagementExecutionMode.Embedded),cancellation.Token));
         using var stillOpenable=new ManagementStore(root);Assert.NotEqual(Guid.Empty,stillOpenable.InstanceId);
@@ -85,8 +84,7 @@ public sealed class ManagementApplicationHostTests{
     private static string Root(string prefix)=>Path.Combine(Environment.GetEnvironmentVariable("SEAMLESS_MANAGEMENT_TEST_ROOT")!,prefix+"-"+Guid.NewGuid().ToString("N"));
     internal static async Task<int> RunEmbeddedProbeAsync(string root,string control){
         await using var host=await Host.OpenAsync(new(root,ManagementExecutionMode.Embedded));
-        var launch=host.Manager.Sessions.CreateLaunch();await File.WriteAllTextAsync(Path.Combine(control,"launch.txt"),launch.Url);
-        await File.WriteAllTextAsync(Path.Combine(control,"ready.json"),System.Text.Json.JsonSerializer.Serialize(new{host.ProcessId,host.Embedded!.ExecutionThreadId,InstanceId=host.Embedded.Info.InstanceId,ManagerOrigin=host.Manager.Origin.AbsoluteUri},ManagementJson.Options));
+        await File.WriteAllTextAsync(Path.Combine(control,"ready.json"),System.Text.Json.JsonSerializer.Serialize(new{host.ProcessId,host.Embedded!.ExecutionThreadId,InstanceId=host.Embedded.Info.InstanceId,ManagerOrigin=""},ManagementJson.Options));
         while(!File.Exists(Path.Combine(control,"stop"))){await Task.Delay(100);}return 0;
     }
 }

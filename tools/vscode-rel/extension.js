@@ -3,14 +3,24 @@ const fs = require('node:fs');
 const path = require('node:path');
 const vscode = require('vscode');
 const { LanguageClient } = require('vscode-languageclient/node');
+const { checkLocalWorkspace } = require('./localGuard');
 let client;
 async function activate(context) {
+    const local = checkLocalWorkspace(vscode);
+    if (!local.allowed) {
+        await vscode.commands.executeCommand('setContext', 'seamless.isRemoteWorkspace', true);
+        await vscode.commands.executeCommand('setContext', 'seamless.hasDatabaseProject', false);
+        vscode.window.showWarningMessage(local.reason);
+        return;
+    }
+    await vscode.commands.executeCommand('setContext', 'seamless.isRemoteWorkspace', false);
     require('./profile').register(vscode, context);
     const dll = fs.readFileSync(context.asAbsolutePath('server-path.txt'), 'utf8').trim();
     if (!path.isAbsolute(dll) || !fs.existsSync(dll)) {
         throw new Error('Seamless の言語サーバーが見つかりません。拡張機能を再インストールしてください。');
     }
     require('./attach').register(vscode, context, dll);
+    require('./explorer').register(vscode, context, dll);
     const watcher = vscode.workspace.createFileSystemWatcher('**/*.cs');
     context.subscriptions.push(watcher);
     client = new LanguageClient('seamless-rel', 'Seamless REL', {
