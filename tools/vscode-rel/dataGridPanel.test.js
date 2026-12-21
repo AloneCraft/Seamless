@@ -3,6 +3,43 @@ const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const { renderGridHtml, handleGridMessage, parseTsvRows, filterAndSortRows } = require('./dataGridPanel');
 
+test('削除中は編集できず、戻すと他行も含めて未保存の編集を確定できる', () => {
+    function element() {
+        return {
+            children: [], classList: { add() {} },
+            set innerHTML(value) { this.children = []; },
+            appendChild(child) { this.children.push(child); },
+            addEventListener(name, handler) { this[name] = handler; }
+        };
+    }
+    const ids = new Map();
+    const get = id => {
+        if (!ids.has(id)) ids.set(id, element());
+        return ids.get(id);
+    };
+    const messages = [];
+    const window = element();
+    const html = renderGridHtml('db', 'Items', 'test');
+    const script = html.match(/<script nonce="test">([\s\S]*?)<\/script>/)[1];
+    require('node:vm').runInNewContext(script, {
+        document: { getElementById: get, createElement: element }, window,
+        acquireVsCodeApi: () => ({ postMessage: message => messages.push(message) })
+    });
+    const rows = [1, 2].map(key => ({ key, stamp: key, values: { qty: 5 } }));
+    window.message({ data: { type: 'rows', data: { version: 3, columns: ['qty'], rows } } });
+    const cell = (row, column) => get('body').children[row].children[column].children[0];
+    for (const i of [0, 1]) {
+        cell(i, 0).value = '6';
+        cell(i, 0).change();
+    }
+    cell(0, 1).click();
+    assert.equal(cell(0, 0).disabled, true);
+    cell(0, 1).click();
+    get('saveBtn').click();
+    const changes = Array.from(messages.at(-1).changes, c => [c.key, c.kind, c.values.qty]);
+    assert.deepEqual(changes.sort(), [[1, 'Replace', 6], [2, 'Replace', 6]]);
+});
+
 test('グリッド HTML はタイトルをエスケープし CSP nonce を含む', () => {
     const html = renderGridHtml('<db>', 't"1', 'NONCE123');
     assert.match(html, /&lt;db&gt; \/ t&quot;1/);

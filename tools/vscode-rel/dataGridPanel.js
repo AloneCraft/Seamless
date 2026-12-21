@@ -206,6 +206,7 @@ function render() {
       const td = document.createElement('td');
       const input = document.createElement('input');
       input.value = formatCell(values[name]);
+      input.disabled = delIdx >= 0;
       input.addEventListener('change', () => {
         input.classList.add('dirty');
         const nextValues = { ...row.values, [name]: parseCell(input.value) };
@@ -221,10 +222,12 @@ function render() {
     const delBtn = document.createElement('button');
     delBtn.textContent = delIdx >= 0 ? '戻す' : '削除';
     delBtn.addEventListener('click', () => {
-      if (delIdx >= 0) { state.changes.splice(delIdx, 1); }
-      else {
-        state.changes = state.changes.filter(c => c.rowIndex !== rowIndex);
-        state.changes.push({ rowIndex, kind: 'Delete', key: row.key, expectedStamp: row.stamp });
+      const pending = state.changes.find(c => c.rowIndex === rowIndex);
+      state.changes = state.changes.filter(c => c.rowIndex !== rowIndex);
+      if (pending?.kind === 'Delete') {
+        if (pending.previous) { state.changes.push(pending.previous); }
+      } else {
+        state.changes.push({ rowIndex, kind: 'Delete', key: row.key, expectedStamp: row.stamp, previous: pending });
       }
       updateSaveButton();
       render();
