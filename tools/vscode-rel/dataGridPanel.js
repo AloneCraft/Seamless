@@ -301,6 +301,12 @@ document.getElementById('saveBtn').addEventListener('click', () => {
   setError('');
   const changes = state.changes.map(c => ({ kind: c.kind, key: c.key, expectedStamp: c.expectedStamp, values: c.values }))
     .concat(state.inserts.map(values => ({ kind: 'Insert', values })));
+  for (const column of state.columns) {
+    if (column.isNullable === false && changes.some(c => c.values && c.values[column.name] === null)) {
+      setError('列「' + column.name + '」には NULL を保存できません。値を入力してください。');
+      return;
+    }
+  }
   vscode.postMessage({ type: 'commit', expectedVersion: state.version, changes });
 });
 window.addEventListener('message', event => {

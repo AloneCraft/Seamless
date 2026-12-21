@@ -32,6 +32,7 @@ internal sealed class SeamlessDbDataGridForm:Form{
     private JToken nextCursor;
     private bool hasMore;
     private readonly List<string> columns=new List<string>();
+    private readonly List<string> requiredColumns=new List<string>();
     private readonly List<RowEntry> rows=new List<RowEntry>();
     private readonly Dictionary<RowEntry,JObject> pendingChanges=new Dictionary<RowEntry,JObject>();
 
@@ -101,8 +102,12 @@ internal sealed class SeamlessDbDataGridForm:Form{
             this.hasMore=data.Value<bool>("hasMore");
             this.nextCursor=data["nextCursor"];
             this.columns.Clear();
+            this.requiredColumns.Clear();
             foreach(var col in data["columns"] as JArray??new JArray()){
                 this.columns.Add(col.Type==JTokenType.Object?col.Value<string>("name"):col.ToString());
+                if(col is JObject metadata&&metadata.Value<bool?>("isNullable")==false){
+                    this.requiredColumns.Add(metadata.Value<string>("name"));
+                }
             }
             this.rows.Clear();
             this.pendingChanges.Clear();
@@ -195,6 +200,14 @@ internal sealed class SeamlessDbDataGridForm:Form{
     private async Task CommitAsync(){
         if(this.pendingChanges.Count==0){return;}
         this.ShowError(string.Empty);
+        foreach(var change in this.pendingChanges.Values){
+            if(!(change["values"] is JObject values)){continue;}
+            foreach(var name in this.requiredColumns){
+                if(values[name]?.Type!=JTokenType.Null){continue;}
+                this.ShowError("列「"+name+"」には NULL を保存できません。値を入力してください。");
+                return;
+            }
+        }
         try{
             var batch=new{
                 database=this.database,

@@ -42,6 +42,20 @@ test('削除中は編集できず、戻すと他行も含めて未保存の編�
     get('saveBtn').click();
     const changes = Array.from(messages.at(-1).changes, c => [c.key, c.kind, c.values.qty]);
     assert.deepEqual(changes.sort(), [[1, 'Replace', 6], [2, 'Replace', 6]]);
+    for (const isNullable of [false, true]) {
+        window.message({ data: { type: 'rows', data: { version: 3, columns: [{ name: 'qty', isNullable }], rows } } });
+        cell(0, 0).value = 'null';
+        cell(0, 0).change();
+        const before = messages.length;
+        get('saveBtn').click();
+        if (isNullable) {
+            assert.equal(messages.length, before + 1);
+            assert.equal(messages.at(-1).changes[0].values.qty, null);
+        } else {
+            assert.equal(messages.length, before);
+            assert.match(get('error').textContent, /qty.*NULL/);
+        }
+    }
 });
 
 test('グリッド HTML はタイトルをエスケープし CSP nonce を含む', () => {

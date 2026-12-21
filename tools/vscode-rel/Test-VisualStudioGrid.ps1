@@ -20,7 +20,7 @@ class SeamlessDbBridgeClient{
  public Task<JObject> RequestAsync(string method,object args){
  if(method=="commitRows"){sent=JObject.FromObject(args);return Task.FromResult(new JObject());}
  read=JObject.FromObject(args);
- return Task.FromResult(JObject.Parse("{version:1,columns:['a','b'],rows:[{key:1,stamp:'abc',values:{a:2,b:3}}]}"));
+ return Task.FromResult(JObject.Parse("{version:1,columns:[{name:'a',isNullable:false},{name:'b',isNullable:true}],rows:[{key:1,stamp:'abc',values:{a:2,b:3}}]}"));
  }
 }
 class Program{
@@ -39,6 +39,10 @@ class Program{
  Call("PasteCells","8\t9\t10");
  if(g[0,0].Value.ToString()!="2")throw new Exception("partial paste");
  Call("AddDraftRow");
+ Call("PasteCells","null\t9");
+ ((Task)Call("CommitAsync")).Wait();
+ var error=((TextBox)t.GetField("errorBox",flags).GetValue(f)).Text;
+ if(c.sent!=null||!error.Contains("a")||!error.Contains("NULL"))throw new Exception("required column");
  Call("PasteCells","8\tnull\r\n9\t10\r\n");
  ((Task)Call("CommitAsync")).Wait();
  var changes=(JArray)c.sent["changes"];
