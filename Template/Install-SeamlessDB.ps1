@@ -24,6 +24,11 @@ try{
     if(!($sources | Where-Object {$_.Trim() -eq "E $Feed"})){
         Invoke-Dotnet @('nuget','add','source',$Feed,'--name','SeamlessDB-local')
     }
-    Invoke-Dotnet @('new','install',$templatePackage,'--force')
+    # SDK 10.0.405 では同じローカルパッケージの強制再導入で登録が重複し、生成できなくなる。
+    $installed=@(Invoke-Dotnet @('new','uninstall'))
+    if($installed | Where-Object {$_.Trim() -eq 'SeamlessDB.Templates'}){
+        Invoke-Dotnet @('new','uninstall','SeamlessDB.Templates')
+    }
+    Invoke-Dotnet @('new','install',$templatePackage)
     & (Join-Path $PSScriptRoot 'VisualStudio/Register-SeamlessDB.ps1') -TemplatePackage $templatePackage
 }finally{Pop-Location}

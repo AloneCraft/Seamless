@@ -34,7 +34,7 @@
       },
       {
         "command": "seamless.importSchema",
-        "title": "SeamlessDB: SQL Server から定義のみ取込"
+        "title": "SeamlessDB: SQL Server から取込"
       },
       {
         "command": "seamless.attachServer",

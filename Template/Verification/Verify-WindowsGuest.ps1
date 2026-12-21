@@ -51,7 +51,12 @@ try {
     }
     Invoke-Dotnet build Blank/Blank.slnx -c Release --source "$stage\feed" '-p:NuGetAudit=false' '-m:1'
     'PASS empty solution'
+    Invoke-Dotnet new uninstall SeamlessDB.Templates
+    $registered=@(Invoke-Dotnet new uninstall)
+    if($registered | Where-Object {$_.Trim() -eq 'SeamlessDB.Templates'}){throw 'テンプレートの削除失敗'}
+    Invoke-Dotnet new install (Get-Item .\feed\SeamlessDB.Templates*.nupkg).FullName
     Invoke-Dotnet new seamlessdb -n Shop -o Shop
+    'PASS template reinstall'
     Set-Location Shop
     Invoke-Dotnet --version
     Invoke-Dotnet restore Shop.slnx --source "$stage\feed" '-p:NuGetAudit=false'

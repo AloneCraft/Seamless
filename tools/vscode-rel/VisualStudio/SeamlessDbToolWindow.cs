@@ -31,7 +31,7 @@ public sealed class SeamlessDbToolWindow:ToolWindowPane{
         var buttons=new FlowLayoutPanel{Dock=DockStyle.Top,AutoSize=true,WrapContents=true};
         this.openExplorerButton=new Button{Text="エクスプローラーを開く",AutoSize=true};
         this.pickConnectionButton=new Button{Text="VS の接続一覧を更新",AutoSize=true};
-        var import=new Button{Text="選択した SQL Server から定義のみ取込",AutoSize=true};
+        var import=new Button{Text="選択した SQL Server から取込",AutoSize=true};
         buttons.Controls.AddRange(new Control[]{this.openExplorerButton,this.pickConnectionButton,import});
         import.Click+=async(_,__)=>{
             import.Enabled=false;
@@ -104,12 +104,18 @@ public sealed class SeamlessDbToolWindow:ToolWindowPane{
         using var confirm=new Form{Text=sourceDatabase+" → "+solution,Width=720,Height=540,StartPosition=FormStartPosition.CenterParent};
         confirm.Controls.Add(new TextBox{Dock=DockStyle.Fill,ReadOnly=true,Multiline=true,ScrollBars=ScrollBars.Both,Text=preview.ToString()});
         confirm.Controls.Add(new Button{Dock=DockStyle.Bottom,Text="定義のみ取り込む（行データを含まない）",DialogResult=DialogResult.OK});
+        confirm.Controls.Add(new Button{Dock=DockStyle.Bottom,Text="定義と行データを取り込む",DialogResult=DialogResult.Yes});
         confirm.Controls.Add(new Button{Dock=DockStyle.Bottom,Text="中止",DialogResult=DialogResult.Cancel});
-        if(confirm.ShowDialog(this.host)!=DialogResult.OK){return;}
+        var selection=confirm.ShowDialog(this.host);
+        if(selection!=DialogResult.OK&&selection!=DialogResult.Yes){return;}
         ThreadHelper.ThrowIfNotOnUIThread();
         if(solution!=dte.Solution.FullName){MessageBox.Show("ソリューションが変わったため中止しました。");return;}
-        await client.RequestAsync("importSchema",new{connection,sourceDatabase,previewToken=preview["token"]});
-        MessageBox.Show("Schema に Imported.cs を追加しました。");
+        var label=this.infoLabel.Text;
+        this.infoLabel.Text="SQL Server から取込中です。";
+        try{
+            await client.RequestAsync("importSchema",new{connection,sourceDatabase,previewToken=preview["token"],includeRows=selection==DialogResult.Yes});
+        }finally{this.infoLabel.Text=label;}
+        MessageBox.Show("取込が完了しました。ソリューションを再ビルドしてください。");
     }
 
     internal void RefreshVsConnections(){

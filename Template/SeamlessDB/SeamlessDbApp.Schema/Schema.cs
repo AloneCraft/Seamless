@@ -20,7 +20,8 @@ namespace SeamlessDbApp.Schema{
     }
 #else
     public static class DatabaseFactory{
-        public static ApplicationDatabase Create()=>new(DatabaseContainerOptions.InMemory);
+        public static ApplicationDatabase Create(Seamless.Management.Server.ManagementService? service=null,string? source=null)=>
+            service is null?new(DatabaseContainerOptions.InMemory):service.OpenDevelopmentDatabase<ApplicationDatabase>("SeamlessDbApp",source!);
     }
 #endif
 

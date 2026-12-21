@@ -266,11 +266,13 @@ function register(vscode, context, serverDll) {
             output.appendLine(JSON.stringify({ tables: preview.tables, views: preview.views, routines: preview.routines, issues: preview.issues }, null, 2));
             output.show(true);
             const action = await vscode.window.showWarningMessage(
-                sourceDatabase + ' → ' + preview.targetDatabase + '（表 ' + preview.tables.length + ' 件、互換性の注意 ' + preview.issues.length + ' 件）。出力の下見を確認してください。行データは含みません。',
-                '定義を取り込む', '中止');
-            if (action !== '定義を取り込む') return;
-            await client.request('importSchema', { ...params, previewToken: preview.token });
-            vscode.window.showInformationMessage('Schema に Imported.cs を追加しました。');
+                sourceDatabase + ' → ' + preview.targetDatabase + '（表 ' + preview.tables.length + ' 件、互換性の注意 ' + preview.issues.length + ' 件）。出力の下見を確認してください。',
+                '定義と行データ', '定義のみ', '中止');
+            if (action !== '定義のみ' && action !== '定義と行データ') return;
+            const includeRows = action === '定義と行データ';
+            await vscode.window.withProgress({ location: vscode.ProgressLocation.Notification, title: action + 'を取込中' },
+                () => client.request('importSchema', { ...params, previewToken: preview.token, includeRows }));
+            vscode.window.showInformationMessage(action + 'を取り込みました。ソリューションを再ビルドしてください。');
             provider.refresh();
         } catch (error) {
             if (!client.disposed) vscode.window.showErrorMessage('定義取込に失敗しました。空の構成と接続先を確認してください。');

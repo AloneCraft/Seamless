@@ -2,7 +2,7 @@
 <package>
   <metadata>
     <id>SeamlessDB.Templates</id>
-    <version>0.0.0-seamlessdb.3</version>
+    <version>0.0.0-seamlessdb.4</version>
     <authors>Seamless</authors>
     <description>SeamlessDB の Schema・Server・Client・Migration ソリューション。</description>
     <readme>README.md</readme>

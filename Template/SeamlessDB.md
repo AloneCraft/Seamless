@@ -17,6 +17,8 @@ dotnet new seamlessdb -n Shop -o Shop
 dotnet build ./Shop/Shop.slnx
 ```
 
+更新・再導入時は `dotnet new uninstall SeamlessDB.Templates` で既存のテンプレート登録を削除してから、新しいパッケージをインストールします。同じローカルパッケージを `--force` で重ねて登録すると、SDK 10.0.405 では生成に失敗することがあります。登録済みの NuGet ソースは再追加不要です。
+
 既定では商品テーブルと操作例を生成します。外部 DB 取込用に空の構成を用意する場合は、新しいフォルダーに次のように生成します。
 
 ```powershell
@@ -26,11 +28,13 @@ dotnet build ./Blank/Blank.slnx
 
 どちらも Schema、Server、Client、Migration の 4 プロジェクトです。空の構成はテーブルと公開操作を含みません。Server は起動でき、Client は公開操作の定義を案内します。生成時に外部 DB への接続や取込は行いません。
 
-### SQL Server の定義を取り込む
+### SQL Server の定義と行を取り込む
 
-新しく生成した空のソリューションを開きます。Visual Studio では SeamlessDB エクスプローラーで「VS の接続一覧を更新」を押して登録済み SQL Server 接続を選びます。VS Code ではソリューションのメニューから「SQL Server から定義のみ取込」を選び、接続文字列とパスワードを別々に入力します。
+新しく生成した空のソリューションを開きます。Visual Studio では SeamlessDB エクスプローラーで「VS の接続一覧を更新」を押して登録済み SQL Server 接続を選びます。VS Code ではソリューションのメニューから「SQL Server から取込」を選び、接続文字列とパスワードを別々に入力します。
 
-元の DB を選択し、下見で表・ビュー・互換性の注意を確認してから確定してください。行データは含まれません。Schema に Imported.cs が追加されると、空の定義 EmptyDatabase.cs がコンパイル対象から外れます。再ビルドして Server を起動してください。公開操作は Queries に記述します。既存の Imported.cs は上書きできません。
+元の DB を選択し、下見で表・ビュー・互換性の注意を確認してから、定義だけを取り込むか、行も取り込むかを選びます。Schema に Imported.cs が追加されると、空の定義 EmptyDatabase.cs がコンパイル対象から外れます。再ビルドして Server を起動してください。公開操作は Queries に記述します。既存の Imported.cs は上書きできません。
+
+定義だけの場合、起動時のデータは空で、変更はメモリ内に限られます。行も取り込む場合は管理領域 `.seamless/test` が未作成のソリューションが必要です。生成された Server と IDE はこの領域の同じ DB を開きます。保存形式に含まれる型の識別情報を一致させるため、Schema の Imported.assembly と Imported.cs は対で保管してください。取込途中のまま残ったフォルダーは中の README.txt を確認してください。データや接続情報をソース管理へ登録しないでください。
 
 同名のソースが登録済みの場合は `dotnet nuget list source` で場所を確認します。Visual Studio の新規作成画面から使う場合は `SeamlessDB.vsix` も導入します。生成されるのは Schema、Server、Client、Migration の 4 プロジェクトです。管理画面と REL 編集用の拡張機能は別途 IDE 配布キットから導入します。
 

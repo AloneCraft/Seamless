@@ -98,12 +98,12 @@ test('load メッセージで readRows を呼び rows を返す', async () => {
     await handleGridMessage(
         client,
         { database: 'db1', table: 'Items', limit: 50 },
-        { type: 'load', cursor: { offset: 50, prefixHash: 'ABC' } },
+        { type: 'load', expectedVersion: 7, cursor: { offset: 50, prefixHash: 'ABC' } },
         msg => posted.push(msg)
     );
     assert.deepEqual(calls, [{
         method: 'readRows',
-        params: { database: 'db1', table: 'Items', limit: 50, cursor: { offset: 50, prefixHash: 'ABC' } }
+        params: { database: 'db1', table: 'Items', limit: 50, expectedVersion: 7, cursor: { offset: 50, prefixHash: 'ABC' } }
     }]);
     assert.equal(posted[0].type, 'rows');
     assert.equal(posted[0].data.version, 3);

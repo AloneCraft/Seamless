@@ -225,7 +225,7 @@ public static partial class Program{
         }
         return new(request.Id,false,ErrorCode:"Unsupported",Message:"未対応の要求です: "+request.Method);
     }
-    private sealed record IdeSchemaRequest(ExternalConnectionRequest Connection,string SourceDatabase,string? PreviewToken);
+    private sealed record IdeSchemaRequest(ExternalConnectionRequest Connection,string SourceDatabase,string? PreviewToken,bool IncludeRows=false);
     private static async Task<IdeBridgeResponse> ImportIdeSchemaAsync(IdeBridgeRequest request,string root,CancellationToken token){
         var transfer=new ExternalTransferService(null,null,new WindowsCredentialStore());
         if(request.Method=="externalConnect"){
@@ -256,7 +256,48 @@ public static partial class Program{
         var temp=destination+"."+Guid.NewGuid().ToString("N")+".tmp";
         try{
             await File.WriteAllTextAsync(temp,source,token).ConfigureAwait(false);
-            File.Move(temp,destination);
+            if(!input.IncludeRows){File.Move(temp,destination);}
+            else{
+                var target=Path.Combine(root,".seamless","test");
+                SourceWorkspace.CheckLinks(target);
+                if(Directory.Exists(target)||File.Exists(target)){throw new ManagementException("Conflict","管理領域が既にあります。");}
+                var id=Guid.NewGuid();
+                var stage=Path.Combine(root,".seamless","import-"+id.ToString("N"));
+                var marker=Path.Combine(schema,"Imported.assembly");
+                string assembly;
+                using(var store=ManagementStore.Initialize(stage,"local-owner",Convert.ToHexString(System.Security.Cryptography.RandomNumberGenerator.GetBytes(32))))
+                using(var service=new ManagementService(store,null,startAuditWorker:false)){
+                    File.WriteAllText(Path.Combine(stage,"README.txt"),
+                        "SeamlessDB の外部 DB 取込領域です。test に移動済みの場合は使用中のデータを含むため削除禁止です。import- で始まる作業フォルダーは、取込の終了と失敗を確認し、必要なデータを保管した後に限りフォルダー全体を削除できます。");
+                    var importer=new ExternalTransferService(service,null,new WindowsCredentialStore());
+                    var owner=LocalOwnerIdentity.Capture().Account();
+                    var status=importer.Start(owner,new(new(input.Connection,input.SourceDatabase,name),preview.Token,null,false,id));
+                    using var cancel=token.Register(()=>importer.Cancel(owner,id));
+                    while(status.State=="Running"){
+                        await Task.Delay(100,CancellationToken.None).ConfigureAwait(false);
+                        status=importer.Status(id);
+                    }
+                    if(status.State!="Succeeded"){throw new ManagementException(status.State,"行の取込が完了しませんでした。");}
+                    var published=store.DatabaseDefinition(name);
+                    var module=Path.Combine(ManagementPlacement.GenerationPath(stage,published.StoragePath),"module.dll");
+                    var identity=System.Reflection.AssemblyName.GetAssemblyName(module);
+                    assembly="Seamless.Managed_"+published.Definition.Source.Hash()[..24];
+                    if(identity.Name!=assembly||identity.Version!=new Version(0,0,0,0)){
+                        throw new InvalidDataException("取込版のアセンブリを確認できません。");
+                    }
+                    if(!source.EndsWith(published.Definition.Source.Files.Single().Text,StringComparison.Ordinal)){
+                        throw new ManagementException("Conflict","公開版と下見の定義が一致しません。");
+                    }
+                }
+                CheckEmpty();
+                token.ThrowIfCancellationRequested();
+                using(var file=new FileStream(marker,FileMode.CreateNew,FileAccess.Write)){file.Write(System.Text.Encoding.UTF8.GetBytes(assembly));}
+                try{
+                    Directory.Move(stage,target);
+                    try{File.Move(temp,destination);}
+                    catch{Directory.Move(target,stage);throw;}
+                }catch{File.Delete(marker);throw;}
+            }
         }finally{File.Delete(temp);}
         return new(request.Id,true,new{file="Imported.cs"});
     }
@@ -283,9 +324,15 @@ public static partial class Program{
         var serverRoot=string.IsNullOrWhiteSpace(rootArg)?Path.Combine(solution,".seamless","test"):Path.GetFullPath(rootArg,solution);
         return(solution,serverRoot);
     }
-    private static LocalServerConnection? ReadValidatedLocalConnection(string serverRoot){
+    private static LocalManagerConnection? ReadValidatedLocalConnection(string serverRoot){
         SourceWorkspace.CheckLinks(Path.Combine(serverRoot,LocalServerConnection.FileName));
-        return LocalServerConnection.Read(serverRoot);
+        SourceWorkspace.CheckLinks(Path.Combine(serverRoot,LocalManagerConnection.FileName));
+        var local=LocalManagerConnection.Read(serverRoot);
+        if(local is not null){return local;}
+        var endpoint=LocalServerConnection.Read(serverRoot);
+        if(endpoint is null){return null;}
+        if(endpoint.PipeName is null){throw new ManagementException("Unavailable","管理パイプが見つかりません。");}
+        return new(endpoint.InstanceId,endpoint.PipeName,endpoint.Pid,endpoint.CreationUtc){UnixPipePath=endpoint.UnixPipePath};
     }
     /// <summary>稼働中は既存Serverへパイプ接続し、停止中で管理領域が存在するときだけ一時的に管理ホストを開く(D8)。</summary>
     private static async Task<T> WithIdeOperationsAsync<T>(string serverRoot,Func<IManagementOperations,Task<T>> action,CancellationToken cancellation){

@@ -261,7 +261,7 @@ function render() {
   updateSaveButton();
 }
 document.getElementById('refreshBtn').addEventListener('click', () => { setError(''); vscode.postMessage({ type: 'load', cursor: null }); });
-document.getElementById('nextBtn').addEventListener('click', () => { if (state.nextCursor) { setError(''); vscode.postMessage({ type: 'load', cursor: state.nextCursor }); } });
+document.getElementById('nextBtn').addEventListener('click', () => { if (state.nextCursor) { setError(''); vscode.postMessage({ type: 'load', cursor: state.nextCursor, expectedVersion: state.version }); } });
 document.getElementById('filterInput').addEventListener('input', e => { state.filter = e.target.value; render(); });
 document.getElementById('addBtn').addEventListener('click', () => {
   const row = {};
@@ -348,6 +348,7 @@ async function handleGridMessage(client, target, message, postMessage, uuidFn = 
             };
             if (message.cursor) {
                 request.cursor = message.cursor;
+                request.expectedVersion = message.expectedVersion;
             }
             const data = await client.request('readRows', request);
             await postMessage({ type: 'rows', data });

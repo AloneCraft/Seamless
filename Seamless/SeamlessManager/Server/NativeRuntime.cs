@@ -58,9 +58,10 @@ internal sealed class DatabaseInstance(Definition definition,string path,Compile
     internal DatabaseContainer Database{get;private set;}=null!;
     internal Guid? AuditDestination{get;private set;}
     internal long? JoinPinVersion{get;set;}
-    internal void Open(DatabaseContainerOptions? debugOptions=null,bool scratch=false,string? verifiedOriginalArtifact=null){
+    internal void Open(DatabaseContainerOptions? debugOptions=null,bool scratch=false,string? verifiedOriginalArtifact=null,Type? developmentType=null){
         using var stream=new MemoryStream(this.Compiled.AssemblyBytes,false);
-        if(this.Compiled.ImportedBuild?.PdbBytes is{} symbols){using var pdb=new MemoryStream(symbols,false);this.Assembly=this.Context.LoadFromStream(stream,pdb);}
+        if(developmentType is not null){this.Assembly=developmentType.Assembly;}
+        else if(this.Compiled.ImportedBuild?.PdbBytes is{} symbols){using var pdb=new MemoryStream(symbols,false);this.Assembly=this.Context.LoadFromStream(stream,pdb);}
         else{this.Assembly=this.Context.LoadFromStream(stream);}
         var type=this.Assembly.GetType(this.Definition.EntryType,true)!;
         if(!typeof(DatabaseContainer).IsAssignableFrom(type)){throw new ManagementException("Validation","DBの入口はDatabaseContainer派生型にしてください。");}
@@ -304,7 +305,14 @@ internal sealed partial class NativeRuntime:IDisposable{
             return new([],build){ImportedBuild=imported};
         }catch{imported.Dispose();throw;}
     }
-    private DatabaseInstance Open(DefinitionVersion version){
+    internal DatabaseContainer OpenDevelopment(DefinitionVersion version,Type type){
+        if(!version.Definition.IsSqlImport||version.Definition.EntryType!=type.FullName){
+            throw new ManagementException("Conflict","取込済みの定義と開発用の型が一致しません。");
+        }
+        return this.Open(version,type).Database;
+    }
+    private DatabaseInstance Open(DefinitionVersion version)=>this.Open(version,null);
+    private DatabaseInstance Open(DefinitionVersion version,Type? developmentType){
         this.store.RequirePlacement(version);
         var generation=this.Full(version.StoragePath);
         ManagementPlacement.CheckData(generation);
@@ -317,7 +325,7 @@ internal sealed partial class NativeRuntime:IDisposable{
             DatabaseInstance? instance=null;
             try{
                 instance=new DatabaseInstance(version.Definition,path,this.ReadArtifact(version),this.store.QueryPlacement);
-                instance.Open();
+                instance.Open(developmentType:developmentType);
                 instance.Database.DB校正設定の読取処理=()=>this.store.DB校正設定を読む(id);
                 instance.Database.管理側の校正モードを設定する(this.公開時の自動校正を使うか(id));
                 結合方式の固定指定を反映する(instance.Database,this.ReadJoinPins(version));

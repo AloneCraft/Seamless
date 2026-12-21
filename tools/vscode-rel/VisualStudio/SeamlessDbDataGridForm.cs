@@ -95,7 +95,7 @@ internal sealed class SeamlessDbDataGridForm:Form{
         try{
             object request=cursor==null
                 ?(object)new{database=this.database,table=this.table,limit=100}
-                :new{database=this.database,table=this.table,limit=100,cursor};
+                :new{database=this.database,table=this.table,limit=100,cursor,expectedVersion=this.version};
             var data=await this.client.RequestAsync("readRows",request);
             this.version=data.Value<long>("version");
             this.hasMore=data.Value<bool>("hasMore");

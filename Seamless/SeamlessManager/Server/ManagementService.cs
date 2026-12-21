@@ -8,6 +8,15 @@ namespace Seamless.Management.Server;
 internal sealed record ManagementSession(string User,DateTimeOffset ExpiresAt,string CredentialHash);
 
 public sealed partial class ManagementService:IDisposable{
+    /// <summary>取込版の開発 Server と所有者用管理パイプで同一の DB を共有する。寿命はサービスが管理する。</summary>
+    public T OpenDevelopmentDatabase<T>(string database,string importedSource) where T:global::Seamless.Database.DatabaseContainer{
+        var version=this.store.DatabaseDefinition(database);
+        var source=version.Definition.Source.Files.Single().Text;
+        if(importedSource.ReplaceLineEndings("\n")!=("global using ApplicationDatabase=global::"+version.Definition.EntryType+";\n"+source).ReplaceLineEndings("\n")){
+            throw new ManagementException("Conflict","取込済みの定義と開発ソリューションが一致しません。");
+        }
+        return (T)this.runtime.OpenDevelopment(version,typeof(T));
+    }
     internal global::Seamless.Execution.ExecutionScope CreateTransportResources()=>new(new(){
         ParentBudget=this.store.ResourceBudget,MemoryLimitBytes=this.store.ResourceBudget.MemoryLimitBytes,TemporaryStorageLimitBytes=0,
         TemporaryDirectory=Path.Combine(this.store.Root,"temporary","ipc")
