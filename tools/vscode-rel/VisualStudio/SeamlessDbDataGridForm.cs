@@ -73,6 +73,14 @@ internal sealed class SeamlessDbDataGridForm:Form{
         this.deleteButton.Click+=(_,__)=>this.DeleteSelectedRow();
         this.saveButton.Click+=async(_,__)=>await this.CommitAsync();
         this.grid.CellEndEdit+=(_,e)=>this.OnCellEdited(e.RowIndex,e.ColumnIndex);
+        this.grid.ClipboardCopyMode=DataGridViewClipboardCopyMode.EnableWithoutHeaderText;
+        this.grid.KeyDown+=(_,e)=>{
+            if(e.KeyData!=(Keys.Control|Keys.V)||this.grid.IsCurrentCellInEditMode){return;}
+            e.SuppressKeyPress=true;
+            try{
+                if(Clipboard.ContainsText()){this.PasteCells(Clipboard.GetText());}
+            }catch(System.Runtime.InteropServices.ExternalException error){this.ShowError(error.Message);}
+        };
         this.Shown+=async(_,__)=>await this.LoadAsync(null);
     }
 
@@ -101,7 +109,9 @@ internal sealed class SeamlessDbDataGridForm:Form{
             this.grid.Columns.Clear();
             this.grid.Rows.Clear();
             foreach(var name in this.columns){
-                this.grid.Columns.Add(name,name);
+                // 表示行とキーを同じ添字で管理するため、表示だけの並べ替えを防ぐ。
+                var index=this.grid.Columns.Add(name,name);
+                this.grid.Columns[index].SortMode=DataGridViewColumnSortMode.NotSortable;
             }
             foreach(var row in data["rows"] as JArray??new JArray()){
                 var values=row["values"] as JObject??new JObject();
@@ -145,6 +155,28 @@ internal sealed class SeamlessDbDataGridForm:Form{
         this.grid.Rows[index].ReadOnly=true;
         this.grid.Rows[index].DefaultCellStyle.BackColor=Color.MistyRose;
         this.saveButton.Enabled=true;
+    }
+
+    private void PasteCells(string text){
+        var start=this.grid.CurrentCell;
+        if(start==null||text.Length==0){return;}
+        var normalized=text.Replace("\r\n","\n").Replace('\r','\n');
+        if(normalized.EndsWith("\n",StringComparison.Ordinal)){normalized=normalized.Substring(0,normalized.Length-1);}
+        var lines=normalized.Split('\n').Select(line=>line.Split('\t')).ToArray();
+        int row=start.RowIndex,column=start.ColumnIndex;
+        if(row+lines.Length>this.rows.Count||lines.Any(line=>column+line.Length>this.columns.Count)
+            ||Enumerable.Range(row,lines.Length).Any(i=>this.grid.Rows[i].ReadOnly)){
+            this.ShowError("貼り付け先が表示範囲を超えるか、削除予定の行を含んでいます。");
+            return;
+        }
+        this.ShowError(string.Empty);
+        foreach(var line in lines){
+            for(int j=0;j<line.Length;j++){
+                this.grid[column+j,row].Value=line[j];
+                this.OnCellEdited(row,column+j);
+            }
+            row++;
+        }
     }
 
     private void OnCellEdited(int rowIndex,int columnIndex){

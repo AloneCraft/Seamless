@@ -29,6 +29,16 @@ class Program{
  object Call(string n,params object[] a)=>t.GetMethod(n,flags).Invoke(f,a);
  f.LoadAsync(null).Wait();
  var g=(DataGridView)t.GetField("grid",flags).GetValue(f);
+ g.CurrentCell=g.Rows[0].Cells[0];
+ if(t.GetMethod("PasteCells",flags)==null)throw new Exception("missing paste");
+ Call("PasteCells","8\t9\t10");
+ if(g[0,0].Value.ToString()!="2")throw new Exception("partial paste");
+ Call("AddDraftRow");
+ Call("PasteCells","8\tnull\r\n9\t10\r\n");
+ ((Task)Call("CommitAsync")).Wait();
+ var changes=(JArray)c.sent["changes"];
+ if(changes.Count!=2||!changes.Any(x=>(int)x["kind"]==1&&(int)x["values"]["a"]==8&&x["values"]["b"].Type==JTokenType.Null)
+    ||!changes.Any(x=>(int)x["kind"]==0&&(int)x["values"]["b"]==10))throw new Exception("paste");
  void Edit(int i,int j,string v){g.Rows[i].Cells[j].Value=v;Call("OnCellEdited",i,j);}
  Edit(0,0,"4");Edit(0,1,"5");
  ((Task)Call("CommitAsync")).Wait();
