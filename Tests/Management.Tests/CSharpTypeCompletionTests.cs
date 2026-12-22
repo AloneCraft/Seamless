@@ -94,10 +94,10 @@ public sealed class CSharpTypeCompletionTests(Xunit.Abstractions.ITestOutputHelp
         Assert.Equal("global::Sample.Box<T>.Nested<U>",bare.InsertText);
     }
     [Fact]public void ReferenceMetadataHonorsTheFriendAssemblyWithoutExecutingIt(){
-        var path=typeof(Seamless.Management.Components.コマンド登録<>).Assembly.Location;
+        var path=typeof(Seamless.Management.Definition).Assembly.Location;
         var publicTypes=CSharpTypeCompletion.ReadMetadataTypes([path]);
-        Assert.DoesNotContain("Seamless.Management.Components.CSharpHighlighting",publicTypes);
+        Assert.DoesNotContain("Seamless.Management.DraftContent",publicTypes);
         var accessible=CSharpTypeCompletion.ReadMetadataTypes([path],typeof(CSharpTypeCompletionTests).Assembly.GetName());
-        Assert.Contains("Seamless.Management.Components.CSharpHighlighting",accessible);
+        Assert.Contains("Seamless.Management.DraftContent",accessible);
     }
 }

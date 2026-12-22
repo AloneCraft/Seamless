@@ -1,12 +1,8 @@
-using System.Reflection;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
-using Microsoft.JSInterop;
 using Seamless.Management;
-using Seamless.Management.Components;
 using Seamless.Management.Server;
 using Designer=Seamless.Management.DatabaseDesigner;
-using DraftDocument=Seamless.Management.Components.文書状態;
 
 namespace Management.Tests;
 
@@ -114,42 +110,6 @@ public sealed class NameChangeBindingsTests{
         var added=Append(source,"namespace App{static class Local{public static int[] Where(this int[] input,global::System.Func<int,bool> predicate)=>input;}}");
         var error=Assert.Throws<ManagementException>(()=>NameChangeBindings.Analyze(source,added,new RuntimeCompiler().CompileSchemaForEditing));
         Assert.Contains("自動修正ができません",error.Message);
-    }
-
-    [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public async Task CancellationOrAConcurrentDraftLeavesTheSourceAndNameUncommitted(bool stale){
-        var original=Source("Enumerable.Range(0, 1).ToArray()");
-        var next=Append(original,"namespace App{class Enumerable{public static int[] Range(int start,int count)=>[];}}");
-        var database=new CatalogDatabase("db:first","db0",original.Id,0,"",false);
-        var document=new DraftDocument(database,null,new(original,"owner",1,0,DateTimeOffset.UtcNow));
-        var oldDraft=document.定義;
-        var dialog=new DialogChoice();
-        await using var workspace=new 管理ワークスペース();
-        const BindingFlags fields=BindingFlags.Instance|BindingFlags.NonPublic;
-        typeof(管理ワークスペース).GetField("モジュール",fields)!.SetValue(workspace,dialog);
-        typeof(管理ワークスペース).GetProperty("利用者",fields|BindingFlags.Public)!.SetValue(workspace,new UserInfo("owner",[new("*",ManagementPermission.All)],false));
-        var operation=(Task<ツリー操作結果>)typeof(管理ワークスペース).GetMethod("下書きを更新Async",fields)!.Invoke(workspace,
-            [document,(Func<Definition,Definition>)(_=>next),true,null])!;
-        Assert.False(operation.IsCompleted);
-        var latest=stale?Append(oldDraft,"// concurrent draft"):oldDraft;
-        document.定義=latest;
-        dialog.Decision.SetResult(stale?"full":"cancel");
-        var result=await operation;
-        Assert.Equal(!stale,result.キャンセルか);
-        if(stale){Assert.Contains("確認中に定義が変わりました",result.案内);}
-        Assert.Same(latest,document.定義);
-    }
-
-    private sealed class DialogChoice:IJSObjectReference{
-        internal TaskCompletionSource<string> Decision{get;}=new(TaskCreationOptions.RunContinuationsAsynchronously);
-        public ValueTask<TValue> InvokeAsync<TValue>(string identifier,object?[]? args)=>this.InvokeAsync<TValue>(identifier,CancellationToken.None,args);
-        public async ValueTask<TValue> InvokeAsync<TValue>(string identifier,CancellationToken cancellationToken,object?[]? args){
-            Assert.Equal("名前参照確認",identifier);
-            return (TValue)(object)await this.Decision.Task.WaitAsync(cancellationToken);
-        }
-        public ValueTask DisposeAsync()=>ValueTask.CompletedTask;
     }
 
     private static Definition Source(string expression)=>Append(Designer.EmptyManagedDatabase("db0","db0"),

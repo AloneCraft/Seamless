@@ -16,11 +16,8 @@
     <AssemblyName>Server</AssemblyName>
     <OutputType>Exe</OutputType>
     <StartupObject>Seamless.Database.Server.ProductProgram</StartupObject>
-    <EnableDefaultRazorGenerateItems>false</EnableDefaultRazorGenerateItems>
-    <EnableDefaultRazorComponentItems>false</EnableDefaultRazorComponentItems>
     <EnableDefaultContentItems>false</EnableDefaultContentItems>
     <DefaultItemExcludes>$(DefaultItemExcludes);work/**</DefaultItemExcludes>
-    <RequiresAspNetWebAssets>true</RequiresAspNetWebAssets>
   </PropertyGroup>
   <ItemGroup>
     <RuntimeHostConfigurationOption Include="System.Threading.DefaultStackSize" Value="8388608" />
@@ -29,7 +26,6 @@
     <Compile Include="../Gateway/**/*.cs" Exclude="**/bin/**;**/obj/**;**/Artifacts/**;**/Work/**" />
     <Compile Include="../../Transport/Kestrel/**/*.cs" Exclude="**/bin/**;**/obj/**;**/Artifacts/**;**/Work/**" />
     <Compile Include="../../SeamlessManager/Server/**/*.cs" Exclude="**/bin/**;**/obj/**;**/Artifacts/**;**/Work/**" />
-    <Compile Include="../../SeamlessManager/Components/**/*.cs" Exclude="**/bin/**;**/obj/**;**/Artifacts/**;**/Work/**" />
     <Compile Include="../Tool/**/*.cs" Exclude="**/bin/**;**/obj/**;**/Artifacts/**;**/Work/**" />
   </ItemGroup>
   <ItemGroup>
@@ -69,12 +65,8 @@
     <InternalsVisibleTo Include="DataGrip.Stage1.Server" />
   </ItemGroup>
   <ItemGroup>
-    <EmbeddedResource Include="../../SeamlessManager/Components/表示文言.resx" LogicalName="Seamless.Management.Components.表示文言.resources" />
-    <EmbeddedResource Include="../../SeamlessManager/Components/表示文言.en.resx" LogicalName="Seamless.Management.Components.表示文言.en.resources" />
     <EmbeddedResource Include="../../../Samples/RelationalAlgebra/RELサンプル.cs" LogicalName="Seamless.Management.RelationalSample.RELサンプル.cs" />
     <EmbeddedResource Include="../../../Samples/RelationalAlgebra/見本.rel" LogicalName="Seamless.Management.RelationalSample.見本.rel" />
-    <RazorComponent Include="../../SeamlessManager/Components/**/*.razor" Link="Components/%(RecursiveDir)%(Filename)%(Extension)" />
-    <Content Include="wwwroot/**" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
   </ItemGroup>
   <!-- 発行ファイルの収集時だけ、推移参照を含む全経路で Garnet DLL の供給元を Runtime にそろえる。 -->
   <Target Name="SelectServerGarnetPublishSource" BeforeTargets="GetCopyToPublishDirectoryItems">

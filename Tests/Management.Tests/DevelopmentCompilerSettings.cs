@@ -10,13 +10,11 @@ public sealed partial class SourceProjectConfigurations{
         var project=await SourceProjectBuildInspection.CreateDevelopmentProjectAsync(root,definition);
         Assert.Equal("Default",project.CompilerOptimization);
         using(var first=new SourceProjectService()){
-            var opened=await first.OpenSourceProjectAsync(new(project.ProjectPath));
-            await using var component=Component(first,opened,out var document);
-            await Invoke(component,"最適化変更時Async",document,"Off");
-            Assert.Equal("Off",Info(document).CompilerOptimization);
-            await Switch(component,document,"Release-O2");
-            Assert.Equal("Off",Info(document).CompilerOptimization);
-            Assert.Equal("Release-O2",Info(document).Configuration);
+            var optimized=await first.OpenSourceProjectAsync(new(project.ProjectPath){CompilerOptimization="Off"});
+            Assert.Equal("Off",optimized.CompilerOptimization);
+            var switched=await first.OpenSourceProjectAsync(new(project.ProjectPath){Configuration="Release-O2"});
+            Assert.Equal("Off",switched.CompilerOptimization);
+            Assert.Equal("Release-O2",switched.Configuration);
         }
         var workspace=SourceWorkspace.Open(root);
         var saved=new Draft(workspace.Current.Definition,"owner",1,workspace.Current.BaseVersion,DateTimeOffset.UtcNow);

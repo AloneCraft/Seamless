@@ -17,14 +17,6 @@ public sealed partial class InProcessManagementHost:IDevelopmentDataOperations{
     Task<DevelopmentDataResult> IDevelopmentDataOperations.TransferAsync(DevelopmentDataRequest request,CancellationToken cancellation)=>
         this.InvokeAsync((service,user)=>service.TransferDevelopmentDataAsync(user,request,cancellation).GetAwaiter().GetResult(),cancellation).AsTask();
 }
-public sealed partial class BrowserManagementOperations:IDevelopmentDataOperations{
-    Task<DevelopmentDataResult> IDevelopmentDataOperations.TransferAsync(DevelopmentDataRequest request,CancellationToken cancellation)=>
-        this.InvokeAsync(()=>this.operations switch{
-            IDevelopmentDataOperations local=>local.TransferAsync(request,cancellation),
-            ManagementClient client=>client.CallAsync<DevelopmentDataResult>("developmentData","",request,cancellation),
-            _=>throw new ManagementException("Unsupported","この接続では公開データを取り込めません。")
-        });
-}
 public sealed partial class ManagementService{
     // 公開側は DB だけを固定する。取り込み先の DLL と移行指定はテスト側だけで実行する。
     internal async Task<DevelopmentDataResult> TransferDevelopmentDataAsync(UserAccount actor,DevelopmentDataRequest request,CancellationToken cancellation){

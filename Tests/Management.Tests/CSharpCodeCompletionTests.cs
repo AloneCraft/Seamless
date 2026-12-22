@@ -305,7 +305,7 @@ public sealed class CSharpCodeCompletionTests{
 
     [Fact]
     public void NewManagedViewQualifiesItsOwnResultTypeWithoutImportingTheNamespace(){
-        var definition=Designer.CreateStarterView(Designer.EmptyManagedDatabase("db0","db0"),"v1","",Seamless.Management.Components.管理ワークスペース.新規ビュー本体);
+        var definition=Designer.CreateStarterView(Designer.EmptyManagedDatabase("db0","db0"),"v1","",StarterViewBody.Create);
         var text=Assert.Single(definition.Source.Files).Text;
         Assert.DoesNotContain("using global::db0.Views;",text);
         Assert.Contains("Set.Empty<global::db0.Views.@v1>()",text);

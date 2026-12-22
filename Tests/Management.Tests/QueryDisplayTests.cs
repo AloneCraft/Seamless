@@ -1,7 +1,6 @@
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Seamless.Management;
-using Seamless.Management.Components;
 using Designer=Seamless.Management.DatabaseDesigner;
 namespace Management.Tests;
 public sealed class QueryDisplayTests{
@@ -39,13 +38,7 @@ public sealed class QueryDisplayTests{
         var errors=CSharpCompilation.Create("Display",[syntax],global::Seamless.Management.SourceEditor.PlatformReferences(),new(OutputKind.DynamicallyLinkedLibrary))
             .GetDiagnostics().Where(d=>d.Severity==DiagnosticSeverity.Error);
         Assert.Empty(errors);
-        var document=計画コード表示.展開コード(plan,text);
-        var call=Assert.Single(plan.Nodes,node=>node.Label=="F");
-        var range=Assert.Single(document.範囲,item=>item.ID==call.Id);
-        var selected=document.本文.Substring(range.開始,range.長さ);
-        Assert.Contains("a_2",selected);
-        Assert.DoesNotContain("a++",selected);
-        Assert.Equal(call.Id,document.範囲.Where(item=>item.開始<=range.開始&&range.開始<item.開始+item.長さ).MinBy(item=>item.長さ)!.ID);
+        Assert.Single(plan.Nodes,node=>node.Label=="F");
     }
     [Fact]
     public void CycleEndsAtTheBoundReference(){

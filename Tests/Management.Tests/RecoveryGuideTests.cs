@@ -40,15 +40,6 @@ public sealed class RecoveryGuideTests{
         Assert.Equal(RecoveryScenario.RestoreFromBackup,guide.Scenario);
         Assert.Contains(Path.GetFullPath(root),guide.ChatPrompt);
         Assert.Contains(guide.Steps,step=>step.Command?.Contains("restore --backup",StringComparison.Ordinal)==true);
-        // 画面の部品は、選んだ場面の手順をサーバーから受け取って持つ。
-        using var screen=new Seamless.Management.Components.復元の手順ビュー();
-        var flags=System.Reflection.BindingFlags.Instance|System.Reflection.BindingFlags.NonPublic;
-        var type=typeof(Seamless.Management.Components.復元の手順ビュー);
-        type.GetProperty("管理操作",flags)!.SetValue(screen,host);
-        await (Task)type.GetMethod("選択時Async",flags)!.Invoke(screen,[RecoveryScenario.PasswordLost])!;
-        var shown=Assert.IsType<RecoveryGuideDocument>(type.GetField("手順",flags)!.GetValue(screen));
-        Assert.Equal(RecoveryScenario.PasswordLost,shown.Scenario);
-        Assert.Null(type.GetField("読込エラー",flags)!.GetValue(screen));
     }
 
     [Fact]

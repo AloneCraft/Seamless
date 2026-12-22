@@ -72,7 +72,7 @@ public sealed class SourceProjects{
         using var service=new SourceProjectService();var opened=await service.OpenSourceProjectAsync(new(project));
         Assert.Contains("Explicit",opened.Namespaces);Assert.Equal(framework,opened.Namespaces.Contains("Framework"));
     }
-    [Fact]public Task SourceFilesRequireVerifiedOwnerIpcAndBrowserSessionIsRechecked()=>ManagementTransport.WithServerCertificate(async certificate=>{
+    [Fact]public Task SourceFilesRequireVerifiedOwnerIpc()=>ManagementTransport.WithServerCertificate(async certificate=>{
         var root=Root();var project=Path.Combine(root,"Db.csproj");File.WriteAllText(project,"<Project/>");
         using var store=ManagementStore.Initialize(Path.Combine(root,"store"),"admin","TestPassword-123");
         using var service=new Seamless.Management.Server.ManagementService(store,null,startAuditWorker:false);
@@ -88,14 +88,6 @@ public sealed class SourceProjects{
         await remote.LoginAsync("admin","TestPassword-123");
         Assert.Equal("Permission",(await Assert.ThrowsAsync<ManagementException>(()=>remote.OpenSourceLocationAsync(project))).Code);
         Assert.Equal("Permission",(await Assert.ThrowsAsync<ManagementException>(()=>remote.BrowseSourceDirectoryAsync(root))).Code);
-        using var sessions=new LocalBrowserSessions(store.InstanceId);sessions.BindOrigin(new("http://127.0.0.1:25001/"));
-        var session=sessions.Redeem(new Uri(sessions.CreateLaunch().Url).Fragment[1..],"http://127.0.0.1:25001");
-        var browser=new BrowserManagementOperations(sessions,local,()=>Task.FromResult<string?>(session.Id));
-        Assert.Contains((await browser.BrowseSourceDirectoryAsync(root)).Entries,entry=>entry.Path==project);
-        Assert.Equal([project],(await browser.OpenSourceLocationAsync(project)).Projects);
-        sessions.RevokeAll();
-        Assert.Equal("Authentication",(await Assert.ThrowsAsync<ManagementException>(()=>browser.BrowseSourceDirectoryAsync(root))).Code);
-        Assert.Equal("Authentication",(await Assert.ThrowsAsync<ManagementException>(()=>browser.OpenSourceLocationAsync(project))).Code);
     });
     [Fact]public async Task SolutionAndFolderResolveProjectsAndEvaluateTheActualCompileSet(){
         var root=Root();var directory=Path.Combine(root,"Db");Directory.CreateDirectory(directory);

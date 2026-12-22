@@ -49,35 +49,16 @@ public sealed class ManagerContentHash(ITestOutputHelper output){
         Assert.NotEqual(before,definition.Hash());
         Assert.Equal(Previous(source),source.Hash());
     }
-    [Fact]public void DocumentTracksChangesToEveryArrayAndToTheDefinition(){
-        var source=new SourceSnapshot("1",[new("A.cs","old")],[new("lib","1")],Defines:["A"]);
-        var initial=new Definition("db","db",DefinitionKind.Database,"db.DatabaseContainer","",source);
-        var doc=new Seamless.Management.Components.文書状態(new("db:db","db","db",1,"",false),new(initial,1,"owner",DateTimeOffset.UnixEpoch),null);
-        void Check(){
-            Assert.Equal(Utf8(doc.定義),doc.定義ハッシュ);
-            Assert.Equal(Utf8(initial)!=Utf8(doc.定義),doc.未保管か);
-        }
-        Check();
-        doc.定義.Source.Files[0]=new("A.cs","new");Check();
-        doc.定義.Source.References[0]=new("lib","2");Check();
-        doc.定義.Source.Defines![0]="B";Check();
-        doc.定義=doc.定義 with{WritesData=true};Check();
-        doc.定義=initial.Freeze();Check();
-        doc.定義=initial with{Migration=new(1,[new("T","S",[new("id","key")],[])],[])};
-        Check();
-        doc.定義.Migration.Tables[0].Columns[0]=new("id","other");Check();
-    }
     [Fact]public void HashingDoesNotAllocateAnotherFullDocument(){
         foreach(var lines in new[]{8,2048}){
             var text=string.Concat(Enumerable.Repeat("    public int 数量 { get; set; } // 売上\r\n",lines));
             var source=new SourceSnapshot("1",[new("注文.cs",text)],[]);
             var definition=new Definition("db","注文",DefinitionKind.Database,"注文.DatabaseContainer","",source);
-            var document=new Seamless.Management.Components.文書状態(new("db:db","注文","db",1,"",false),new(definition,1,"owner",DateTimeOffset.UnixEpoch),null);
             var cases=new (string Name,Func<string> Hash)[]{
-                ("Source",source.Hash),("Definition",definition.Hash),("Status",()=>document.状態)
+                ("Source",source.Hash),("Definition",definition.Hash)
             };
             foreach(var item in cases){
-                var expected=item.Name switch{"Source"=>Previous(source),"Definition"=>Utf8(definition),_=>"すべての変更を公開済み"};
+                var expected=item.Name switch{"Source"=>Previous(source),_=>Utf8(definition)};
                 for(var i=0;i<12;i++){Assert.Equal(expected,item.Hash());}
             }
             if(lines==2048){

@@ -5,8 +5,6 @@
     <AssemblyName>SeamlessManager</AssemblyName>
     <RootNamespace>Seamless.Management</RootNamespace>
     <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
-    <EnableDefaultRazorGenerateItems>false</EnableDefaultRazorGenerateItems>
-    <EnableDefaultRazorComponentItems>false</EnableDefaultRazorComponentItems>
     <EnableDefaultContentItems>false</EnableDefaultContentItems>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>

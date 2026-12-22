@@ -1,7 +1,3 @@
-using Microsoft.AspNetCore.Components;
-using Microsoft.AspNetCore.Components.Web;
-using Microsoft.Extensions.DependencyInjection;
-using Microsoft.Extensions.Logging;
 using Seamless.Database;
 using Seamless.Management;
 using Seamless.Management.Server;
@@ -82,17 +78,6 @@ public sealed class NativeRowEditingTests{
             Assert.Null(item.CleanupError);
             Assert.Equal(new DatabaseBackupRehearsalTable("Rows",1),Assert.Single(item.Tables));
             var history=(await client.DatabaseBackupsAsync(definition.Id)).Rehearsals;
-            using var services=new ServiceCollection().AddLogging().BuildServiceProvider();
-            await using var renderer=new HtmlRenderer(services,services.GetRequiredService<ILoggerFactory>());
-            var html=await renderer.Dispatcher.InvokeAsync(async ()=>{
-                var parameters=ParameterView.FromDictionary(new Dictionary<string,object?>{["履歴"]=history});
-                var panel=await renderer.RenderComponentAsync<Seamless.Management.Components.管理復元試験履歴>(parameters);
-                return System.Net.WebUtility.HtmlDecode(panel.ToHtmlString());
-            });
-            Assert.Contains("復元試験の履歴",html);
-            Assert.Contains("合格",html);
-            Assert.Contains(latest.Id.ToString(),html);
-            Assert.Contains("Rows",html);
             if(real&&Environment.GetEnvironmentVariable("SEAMLESS_TEST_REHEARSAL_EVIDENCE") is{} evidence){
                 File.WriteAllText(evidence,System.Text.Json.JsonSerializer.Serialize(new{Root=root,History=history},ManagementJson.Options));
             }

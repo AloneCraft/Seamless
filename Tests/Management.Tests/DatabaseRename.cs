@@ -1,11 +1,9 @@
 using System.Text.Json;
 using System.Reflection;
 using Seamless.Management;
-using Seamless.Management.Components;
 using Seamless.Management.Server;
 using Service=Seamless.Management.Server.ManagementService;
 using Designer=Seamless.Management.DatabaseDesigner;
-using Document=Seamless.Management.Components.文書状態;
 
 namespace Management.Tests;
 
@@ -376,42 +374,5 @@ public sealed class DatabaseRename{
         var owner=LocalOwnerIdentity.Capture().Account();
         Assert.Equal(renamed,Assert.Single(service.Databases(owner).Items,item=>!item.IsSystem));
         Assert.Equal(renamed,service.RenameDatabase(owner,final));
-    }
-    [Fact]public async Task F2OpensTheDatabaseNameInputAndKeepsItEditableAfterAConflict(){
-        using var store=ManagementStore.Initialize(Root(),"admin","TestPassword-123");using var service=new Service(store,null,startAuditWorker:false);
-        var owner=LocalOwnerIdentity.Capture().Account();
-        Publish("db","Before");
-        Publish("other","Taken");
-        void Publish(string id,string name){
-            var draft=service.SaveDraft(owner,new(Designer.EmptyManagedDatabase(id,name),0,0){DatabaseChange=new(null)});
-            var preview=service.Preview(owner,new(id,draft.Revision));
-            Assert.True(preview.CanApply,string.Join("\n",preview.Diagnostics.Select(item=>item.Message)));
-            var result=service.Apply(owner,new(id,draft.Revision,preview.Token,Guid.NewGuid()));
-            Assert.True(result.State==OperationState.Succeeded,result.Error);
-        }
-        await using var operations=new ConcurrentManagementOperations(service);await using var component=new 管理ワークスペース();
-        const BindingFlags flags=BindingFlags.Instance|BindingFlags.Public|BindingFlags.NonPublic;
-        component.GetType().GetProperty("管理操作",flags)!.SetValue(component,operations);
-        component.GetType().GetProperty("利用者",flags)!.SetValue(component,new UserInfo("admin",[new("*",ManagementPermission.All)],false));
-        Task Invoke(string method,params object?[] values)=>(Task)component.GetType().GetMethod(method,flags)!.Invoke(component,values)!;
-        object? Field(string name)=>component.GetType().GetField(name,flags)!.GetValue(component);
-        await Invoke("初期カタログを読むAsync");
-        await Invoke("初回未公開DBを読むAsync");
-        var database=service.Databases(Admin()).Items.Single(item=>item.Id=="db:db");
-        var row=new 対象操作ホスト();
-        row.GetType().GetProperty("名前変更時")!.SetValue(row,Microsoft.AspNetCore.Components.EventCallback.Factory.Create(new object(),
-            ()=>Invoke("DB名前変更開始時Async",database)));
-        await(Task)row.GetType().GetMethod("キー押下時Async",flags)!.Invoke(row,[new Microsoft.AspNetCore.Components.Web.KeyboardEventArgs{Key="F2"}])!;
-        Assert.Equal("db:db",Field("DB名前変更ID"));
-        component.GetType().GetMethod("DB名前変更取消時",flags)!.Invoke(component,null);Assert.Null(Field("DB名前変更ID"));
-        await Invoke("DB名前変更開始時Async",database);
-        await Invoke("DB名前変更確定時Async","Taken");Assert.Equal("db:db",Field("DB名前変更ID"));Assert.True((bool)Field("エラーか")!);
-        await Invoke("DB名前変更確定時Async","After");Assert.Null(Field("DB名前変更ID"));
-        var catalog=Assert.Single((CatalogDatabase[])Field("DB一覧")!,item=>item.Id=="db:db");
-        Assert.Equal("Before",catalog.Name);
-        Assert.Equal("After",component.GetType().GetMethod("DB表示名",flags)!.Invoke(component,[catalog]));
-        var documents=(Dictionary<string,Document>)Field("文書一覧")!;
-        Assert.Equal(new DatabaseDraftChange("Before","After"),documents["db:db"].DB変更);
-        Assert.Equal("Before",Assert.Single(service.Databases(Admin()).Items,item=>item.Id=="db:db").Name);
     }
 }

@@ -17,7 +17,6 @@ param(
     [ValidatePattern('^[A-Fa-f0-9]{64}$')][string]$SnapshotSha256,
     [string[]]$PreparedArtifactPath=@(),
     [ValidatePattern('^[A-Fa-f0-9]{64}$')][string]$PreparedArtifactSha256,
-    [switch]$ManagementUiEvidence,
     [switch]$IsolatedTestData
 )
 
@@ -48,11 +47,6 @@ function Resolve-EvidenceRoot([string]$path){
 
 function Get-IdentityJson {
     $paths=@(@($InputPath)+@($Executable,$runner,$PSCommandPath,$identityScript))
-    $uiDirectory=$null
-    if($ManagementUiEvidence){
-        $uiDirectory=[IO.Path]::GetDirectoryName($env:SEAMLESS_MANAGEMENT_SERVER_TEST_EXE)
-        $paths+=$uiDirectory
-    }
     $paths=@($paths|Sort-Object -Unique)
     if(($SnapshotManifest -and !$PreparedArtifactSha256) -or
         [bool]$PreparedArtifactPath.Count -ne [bool]$PreparedArtifactSha256 -or
@@ -84,7 +78,7 @@ function Get-IdentityJson {
         Format=3;Conditions=$Conditions;Arguments=$Arguments;WorkingDirectory=$WorkingDirectory
         TimeoutSeconds=$TimeoutSeconds;AllowedSkippedTest=@($AllowedSkippedTest|Sort-Object -Unique)
         MinimumPassedTests=$MinimumPassedTests;RequiredPassedTest=@($RequiredPassedTest|Sort-Object -Unique)
-        RequiredArtifact=@($RequiredArtifact|Sort-Object -Unique);ManagementUiDirectory=$uiDirectory
+        RequiredArtifact=@($RequiredArtifact|Sort-Object -Unique)
         IsolatedTestData=[bool]$IsolatedTestData;SnapshotManifest=$SnapshotManifest;SnapshotSha256=$SnapshotSha256;Environment=Get-EnvironmentIdentity
         PreparedArtifactPath=$PreparedArtifactPath;PreparedArtifactSha256=$PreparedArtifactSha256
         Affinity=('0x{0:X}' -f $initial.AffinityMask.ToInt64())
@@ -95,7 +89,6 @@ function Get-IdentityJson {
 function Get-EnvironmentIdentity {
     $variables=@(Get-ChildItem Env: | Where-Object Name -Match '^(SEAMLESS_|DOTNET_|COREHOST_|COMPlus_|VSTEST_|NUGET_)' | Select-Object -ExpandProperty Name)
     $names=@(($variables+$EnvironmentVariable) | ForEach-Object {$_.ToUpperInvariant()} | Sort-Object -Unique)
-    if($ManagementUiEvidence){$names=@($names|Where-Object {$_ -ne 'SEAMLESS_MANAGEMENT_TEST_LOG'})}
     if($IsolatedTestData){$names=@($names|Where-Object {$_ -notin $testDataVariables.Keys})}
     $state=@(foreach($name in $names){
         [ordered]@{Name=$name;Value=[Environment]::GetEnvironmentVariable($name,'Process')}
@@ -167,11 +160,6 @@ if($IsolatedTestData -and !$AttemptRoot.StartsWith('F:\Seamless\',[StringCompari
     throw 'Isolated test data requires a directory under F:\Seamless.'
 }
 if(!($Arguments | Where-Object {$_.Contains('{results}')})){throw 'Include a {results} placeholder so this attempt produces its own checks.trx.'}
-if($ManagementUiEvidence -and (!$RequiredArtifact.Count -or !$env:SEAMLESS_MANAGEMENT_SERVER_TEST_EXE -or
-    ![IO.Path]::IsPathFullyQualified($env:SEAMLESS_MANAGEMENT_SERVER_TEST_EXE) -or
-    !(Test-Path -LiteralPath $env:SEAMLESS_MANAGEMENT_SERVER_TEST_EXE -PathType Leaf))){
-    throw 'Management Web evidence requires explicit HTTP artifacts and an absolute, existing server executable.'
-}
 $originalAffinity=[Diagnostics.Process]::GetCurrentProcess().ProcessorAffinity
 $originalCount=$env:DOTNET_PROCESSOR_COUNT
 $originalTelemetry=$env:POWERSHELL_TELEMETRY_OPTOUT
@@ -198,10 +186,8 @@ try{
     [IO.Directory]::CreateDirectory($AttemptRoot)|Out-Null
     Write-NewRecord (Join-Path $AttemptRoot 'stage-input.json') $identity
     $expanded=@($Arguments|ForEach-Object {$_.Replace('{results}',$AttemptRoot)})
-    $originalUiLog=$env:SEAMLESS_MANAGEMENT_TEST_LOG
     $originalData=@{}
     try{
-        if($ManagementUiEvidence){$env:SEAMLESS_MANAGEMENT_TEST_LOG=$AttemptRoot}
         if($IsolatedTestData){
             # Tsavoriteのチェックポイントは深い階層を作るため、証跡先の長さから分離する。
             $dataRoot=Join-Path 'F:\Seamless' ('r'+[guid]::NewGuid().ToString('N').Substring(0,12))
@@ -218,7 +204,6 @@ try{
         }
         $result=& $runner -Executable $Executable -Arguments $expanded -WorkingDirectory $WorkingDirectory -ArtifactDirectory $AttemptRoot -TimeoutSeconds $TimeoutSeconds -AllowCancellation
     }finally{
-        if($ManagementUiEvidence){$env:SEAMLESS_MANAGEMENT_TEST_LOG=$originalUiLog}
         foreach($name in $originalData.Keys){[Environment]::SetEnvironmentVariable($name,$originalData[$name],'Process')}
     }
     if($result.Outcome -ne 'Passed'){throw "Stage ended with $($result.Outcome). See $AttemptRoot."}

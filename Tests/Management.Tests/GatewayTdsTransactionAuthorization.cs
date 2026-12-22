@@ -4,11 +4,7 @@ using System.Net;
 using System.Net.Sockets;
 using System.Security.Cryptography.X509Certificates;
 using System.Threading.Channels;
-using Microsoft.AspNetCore.Components;
-using Microsoft.AspNetCore.Components.Web;
 using Microsoft.Data.SqlClient;
-using Microsoft.Extensions.DependencyInjection;
-using Microsoft.Extensions.Logging;
 using Microsoft.SqlServer.TransactSql.ScriptDom;
 using Seamless.Authentication;
 using Seamless.Database;
@@ -19,7 +15,6 @@ using Seamless.Database.Gateway.Tds;
 using Seamless.Database.Rdbms;
 using Seamless.Execution;
 using Seamless.Management;
-using Seamless.Management.Components;
 using Seamless.Management.Server;
 using Seamless.Security;
 using Seamless.Transport.Kestrel;
@@ -1046,33 +1041,6 @@ public sealed class GatewayTdsTransactionAuthorization{
         Assert.NotEmpty(readerHistory);
         Assert.DoesNotContain(readerHistory,item=>item.ExecutionId==failedProcedure.ExecutionId);
         Assert.Contains("GatewaySqlProcedureHistoryV1",(await ownerManager.InfoAsync()).Capabilities);
-        var ownerPage=await RenderHistory(ownerManager,databaseId);
-        Assert.Contains("SQL 履歴の閲覧権限",ownerPage,StringComparison.Ordinal);
-        Assert.Contains(directSql,ownerPage,StringComparison.Ordinal);
-        Assert.Contains("sql-execution-sources",ownerPage,StringComparison.Ordinal);
-        Assert.Contains("<code>NULL</code>",ownerPage,StringComparison.Ordinal);
-        Assert.DoesNotContain(catalogSql,ownerPage,StringComparison.Ordinal);
-        Assert.DoesNotContain(connectionProbe,ownerPage,StringComparison.Ordinal);
-        Assert.Contains(databaseNameQuery,ownerPage,StringComparison.Ordinal);
-        var start=ownerPage.IndexOf($"data-execution-id=\"{failedProcedure.ExecutionId}\"",StringComparison.Ordinal);
-        Assert.True(start>=0);
-        var end=ownerPage.IndexOf("</details>",start,StringComparison.Ordinal);
-        Assert.True(end>start);
-        var renderedExecution=ownerPage[start..end];
-        AssertSqlEditor("実行した SQL",failingRequest);
-        AssertSqlEditor("手続き内で実行した SQL",failingInner);
-        void AssertSqlEditor(string label,string expected){
-            var input=Assert.Single(renderedExecution.Split("<textarea").Skip(1),item=>item[..item.IndexOf('>')].Contains($" aria-label=\"{label}\"",StringComparison.Ordinal));
-            var tagEnd=input.IndexOf('>');
-            Assert.Contains("readonly",input[..tagEnd],StringComparison.Ordinal);
-            Assert.Equal(expected,input[(tagEnd+1)..input.IndexOf("</textarea>",StringComparison.Ordinal)]);
-        }
-        Assert.Contains("失敗（エラー 208）",renderedExecution);
-        Assert.Contains("文 2",renderedExecution);
-        Assert.Contains("SqlBoundProjection",renderedExecution,StringComparison.Ordinal);
-        var readerPage=await RenderHistory(readerManager,databaseId);
-        Assert.DoesNotContain(failingRequest,readerPage);
-        Assert.DoesNotContain("SQL 履歴の閲覧権限",readerPage,StringComparison.Ordinal);
 
         var grant=new GatewaySqlHistoryReaderChange(databaseId,reader,true);
         Assert.Equal("Permission",(await Assert.ThrowsAsync<ManagementException>(()=>
@@ -1119,23 +1087,6 @@ public sealed class GatewayTdsTransactionAuthorization{
             var values=new List<int>();
             while(await result.ReadAsync()){values.Add(result.GetInt32(ordinal));}
             return values.ToArray();
-        }
-        static async Task<string> RenderHistory(ManagementClient client,string databaseId){
-            const string origin="http://127.0.0.1:25001";
-            var database=Assert.Single((await client.DatabasesAsync()).Items,item=>item.Id==databaseId);
-            using var browser=new LocalBrowserSessions(Guid.NewGuid());
-            browser.BindOrigin(new(origin));
-            var session=browser.Redeem(new Uri(browser.CreateLaunch().Url).Fragment[1..],origin);
-            var operations=new BrowserManagementOperations(browser,client,()=>Task.FromResult<string?>(session.Id));
-            using var provider=new ServiceCollection().AddLogging().AddSingleton<IManagementOperations>(operations)
-                .AddSingleton<Microsoft.JSInterop.IJSRuntime,StaticRenderScripts>().BuildServiceProvider();
-            await using var renderer=new HtmlRenderer(provider,provider.GetRequiredService<ILoggerFactory>());
-            return await renderer.Dispatcher.InvokeAsync(async()=>{
-                var parameters=ParameterView.FromDictionary(new Dictionary<string,object?>{
-                    {nameof(SQL実行履歴.DBID),databaseId},{nameof(SQL実行履歴.閲覧権限を管理できるか),database.CanManageSqlHistoryReaders}});
-                var rendered=await renderer.RenderComponentAsync<SQL実行履歴>(parameters);
-                return WebUtility.HtmlDecode(rendered.ToHtmlString());
-            });
         }
     });
 

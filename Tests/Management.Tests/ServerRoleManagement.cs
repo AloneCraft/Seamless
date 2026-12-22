@@ -1,15 +1,9 @@
 using System.Collections;
-using System.Reflection;
 using System.Text.Json;
-using Microsoft.AspNetCore.Components;
-using Microsoft.AspNetCore.Components.Web;
-using Microsoft.Extensions.DependencyInjection;
-using Microsoft.Extensions.Logging;
 using Seamless.Authentication;
 using Seamless.Management;
 using Seamless.Management.Server;
 using Seamless.Security;
-using RolesView=Seamless.Management.Components.ロール管理ビュー;
 using Policy=Seamless.Security.AuthorizationPolicySnapshot;
 
 namespace Management.Tests;
@@ -59,14 +53,13 @@ public sealed class ServerRoleManagement{
             instance=store.InstanceId;Initialize(store,first,second);
             await using var operations=new ConcurrentManagementOperations(service);await Check(operations,instance,first,second);
             await using var server=Seamless.Management.Server.ManagementServer.ForLocalOwner(service);server.Start();using var ipc=ManagementClient.ForLocalPipe(server.PipeName!);await Check(ipc,instance,first,second);
-            using var sessions=new LocalBrowserSessions(instance);sessions.BindOrigin(new("http://127.0.0.1:24508/"));var session=sessions.Redeem(new Uri(sessions.CreateLaunch().Url).Fragment[1..],"http://127.0.0.1:24508");
-            var browser=new BrowserManagementOperations(sessions,operations,()=>Task.FromResult<string?>(session.Id));await Check(browser,instance,first,second);
-            sessions.RevokeAll();Assert.Equal("Authentication",(await Assert.ThrowsAsync<ManagementException>(()=>browser.AuthorizationScopeAsync(new(instance)))).Code);
             var admin=service.Authenticate(service.Login(new("admin","TestPassword-123")).Token);service.ChangeUser(admin,new("editor","TestPassword-123",[new("*",ManagementPermission.All)]));
-            using var users=new UserBrowserSessions(service);var user=users.SignIn(new("editor","TestPassword-123"));var authenticated=new AuthenticatedManagementOperations(operations,users,()=>Task.FromResult<string?>(user.Id));await Check(authenticated,instance,first,second);
-            service.ChangeUser(admin,new("editor",null,[new("First",ManagementPermission.Manage)]));
-            Assert.Equal("Permission",(await Assert.ThrowsAsync<ManagementException>(()=>authenticated.AuthorizationScopeAsync(new(instance)))).Code);
-            Assert.Equal("Permission",(await Assert.ThrowsAsync<ManagementException>(()=>authenticated.ChangeAuthorizationScopeAsync(new(Guid.NewGuid(),instance,1)))).Code);
+            await StoredUserConnection.Use(service,"editor","TestPassword-123",async authenticated=>{
+                await Check(authenticated,instance,first,second);
+                service.ChangeUser(admin,new("editor",null,[new("First",ManagementPermission.Manage)]));
+                Assert.Equal("Permission",(await Assert.ThrowsAsync<ManagementException>(()=>authenticated.AuthorizationScopeAsync(new(instance)))).Code);
+                Assert.Equal("Permission",(await Assert.ThrowsAsync<ManagementException>(()=>authenticated.ChangeAuthorizationScopeAsync(new(Guid.NewGuid(),instance,1)))).Code);
+            });
             var beforeClose=await operations.AuthorizationScopeAsync(new(instance));
             retainedResult=await operations.ChangeAuthorizationScopeAsync(new(Guid.NewGuid(),instance,beforeClose.Version){UpsertRoles=[new(retained,"RetainedAcrossDatabases",[new(first,SecurityPermission.Read),new(second,SecurityPermission.Update,SecurityPermission.Delete)])]});
         }
@@ -91,33 +84,10 @@ public sealed class ServerRoleManagement{
         }
     }
 
-    [Fact]public async Task ServerEditorUsesSharedControlsForMultipleDatabasesAndServerPermissions(){
-        using var store=ManagementStore.Initialize(Root(),"admin","TestPassword-123");var first=Guid.NewGuid();var second=Guid.NewGuid();Initialize(store,first,second);
-        using var service=new Seamless.Management.Server.ManagementService(store,null,startAuditWorker:false);await using var operations=new ConcurrentManagementOperations(service);
-        using var provider=new ServiceCollection().AddLogging().AddSingleton<IManagementOperations>(operations).BuildServiceProvider();await using var renderer=new HtmlRenderer(provider,provider.GetRequiredService<ILoggerFactory>());
-        await renderer.Dispatcher.InvokeAsync(async()=>{
-            RoleManagementOperations.TestView? view=null;var rendered=await renderer.RenderComponentAsync<RoleManagementOperations.TestView>(ParameterView.FromDictionary(new Dictionary<string,object?>{{"表示中か",true},{"Capture",(Action<RoleManagementOperations.TestView>)(value=>view=value)}}));
-            await Invoke(view!,"DB変更時Async",store.InstanceId);Assert.Contains("サーバー全体",Html(rendered.ToHtmlString()));
-            await Invoke(view!,"新規時Async");Set(view!,"名前","AcrossDatabases");var rules=(IList)Get(view!,"規則")!;var firstRule=rules[0]!;SetRule(firstRule,"資源ID",first);SetRule(firstRule,"許可",SecurityPermission.Read);
-            await Invoke(view!,"規則追加時Async");var secondRule=rules[1]!;SetRule(secondRule,"資源ID",second);SetRule(secondRule,"許可",SecurityPermission.Update);
-            Set(view!,"主体認証元",Guid.NewGuid().ToString());Set(view!,"主体名","operators");await Invoke(view!,"割当追加時Async");await view!.保存Async();
-            Assert.Contains("ロールを保存しました",Html(rendered.ToHtmlString()));var saved=await operations.AuthorizationScopeAsync(new(store.InstanceId));var role=Assert.Single(saved.Items,item=>item.Role?.Name=="AcrossDatabases").Role!;
-            Assert.Equal(2,saved.Items.Count(item=>item.Rule?.RoleId==role.Id));await Invoke(view,"選択時Async",role);
-            SetRule(((IList)Get(view,"規則")!)[0]!,"資源ID",store.InstanceId);await Invoke(view,"変更時Async");await view.SetParametersAsync(ParameterView.Empty);Assert.Contains("サーバー管理を許可",Html(rendered.ToHtmlString()));
-            Set(view,"名前","Unsaved");await Invoke(view,"変更時Async");await Invoke(view,"DB変更時Async",first);Assert.Equal(store.InstanceId,Get(view,"DBID"));await Invoke(view,"取消時Async");
-            await Invoke(view,"削除時Async");Assert.DoesNotContain((await operations.AuthorizationScopeAsync(new(store.InstanceId))).Items,item=>item.Role?.Id==role.Id);
-        });
-    }
-
     private static void Initialize(ManagementStore store,Guid first,Guid second){
         var identity=Identity(Guid.NewGuid(),"bootstrap");var role=Guid.NewGuid();
         using var policy=StoredAuthorization.Initialize(store,new(1,[new(store.InstanceId,null,SecurityResourceKind.Server,"Server"),new(first,store.InstanceId,SecurityResourceKind.Database,"First"),new(second,store.InstanceId,SecurityResourceKind.Database,"Second")],[new(role,"ServerAdministrator",[new(store.InstanceId,SecurityPermission.All)])],[new(identity.Subject,SecurityPrincipalKind.User,role)]),identity);
     }
     private static AuthenticatedIdentity Identity(Guid authority,string subject){var now=DateTimeOffset.UtcNow;return new(new(authority,subject),subject,[],now.AddHours(1),now);}
     private static string Root()=>Path.Combine(Environment.GetEnvironmentVariable("SEAMLESS_MANAGEMENT_TEST_ROOT")!,"server-roles-"+Guid.NewGuid().ToString("N"));
-    private static string Html(string value)=>System.Net.WebUtility.HtmlDecode(value);
-    private static object? Get(RolesView target,string name)=>typeof(RolesView).GetField(name,BindingFlags.Instance|BindingFlags.NonPublic)!.GetValue(target);
-    private static void Set(RolesView target,string name,object value)=>typeof(RolesView).GetField(name,BindingFlags.Instance|BindingFlags.NonPublic)!.SetValue(target,value);
-    private static void SetRule(object rule,string name,object value)=>rule.GetType().GetField(name)!.SetValue(rule,value);
-    private static Task Invoke(RolesView target,string name,params object[] args)=>(Task)typeof(RolesView).GetMethod(name,BindingFlags.Instance|BindingFlags.NonPublic)!.Invoke(target,args)!;
 }

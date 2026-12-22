@@ -38,7 +38,6 @@
     <file src="$output$/Database.dll" target="lib/net10.0" />
     <file src="$output$/Client.dll" target="lib/net10.0" />
     <file src="$output$/Server.dll" target="lib/net10.0" />
-    <file src="$output$/en/Server.resources.dll" target="lib/net10.0/en" />
     <file src="$output$/Sample.NetShop.Core.dll" target="lib/net10.0" />
     <file src="$output$/Tsavorite.core.dll" target="lib/net10.0" />
     <file src="$output$/Garnet.common.dll" target="lib/net10.0" />

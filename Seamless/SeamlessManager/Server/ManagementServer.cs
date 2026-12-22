@@ -26,7 +26,6 @@ public sealed partial class ManagementServer:IAsyncDisposable{
     private Task? pipeAccept;
     private readonly string? localUser;
     private readonly LocalOwnerIdentity? localOwner;
-    private readonly LocalBrowserSessions? localBrowser;
     private readonly SourceProjectService sourceProjects=new();
     private ExternalTransferService? transfer;
     private ConcurrentManagementOperations? execution;
@@ -41,16 +40,14 @@ public sealed partial class ManagementServer:IAsyncDisposable{
     internal long BufferedRequestBytes=>this.bufferedRequests?.UsedBytes??0;
     internal long PendingWriteBytes=>this.pendingWrites?.UsedBytes??0;
     public event Action<Exception>? ConnectionFailed;
-    public static ManagementServer ForLocalOwner(ManagementService service)=>CreateLocalOwner(service,null,null,null);
-    public static ManagementServer ForLocalOwner(ManagementService service,LocalBrowserSessions browser)=>CreateLocalOwner(service,null,null,browser);
-    public static ManagementServer ForLocalOwner(ManagementService service,X509Certificate2 certificate,IPEndPoint endpoint,LocalBrowserSessions? browser=null)=>
-        CreateLocalOwner(service,certificate,endpoint,browser);
-    public static ManagementServer ForLocalOwner(ManagementService service,X509Certificate2 certificate,IPEndPoint endpoint,LocalBrowserSessions? browser,long? maximumBufferedRequestBytes,long? maximumPendingWriteBytes,TimeSpan? responseWriteTimeout)=>
-        CreateLocalOwner(service,certificate,endpoint,browser,maximumBufferedRequestBytes,maximumPendingWriteBytes,responseWriteTimeout);
-    private static ManagementServer CreateLocalOwner(ManagementService service,X509Certificate2? certificate,IPEndPoint? endpoint,LocalBrowserSessions? browser,long? maximumBufferedRequestBytes=4*1024*1024,long? maximumPendingWriteBytes=4*1024*1024,TimeSpan? responseWriteTimeout=null){
+    public static ManagementServer ForLocalOwner(ManagementService service)=>CreateLocalOwner(service,null,null);
+    public static ManagementServer ForLocalOwner(ManagementService service,X509Certificate2 certificate,IPEndPoint endpoint)=>
+        CreateLocalOwner(service,certificate,endpoint);
+    public static ManagementServer ForLocalOwner(ManagementService service,X509Certificate2 certificate,IPEndPoint endpoint,long? maximumBufferedRequestBytes,long? maximumPendingWriteBytes,TimeSpan? responseWriteTimeout)=>
+        CreateLocalOwner(service,certificate,endpoint,maximumBufferedRequestBytes,maximumPendingWriteBytes,responseWriteTimeout);
+    private static ManagementServer CreateLocalOwner(ManagementService service,X509Certificate2? certificate,IPEndPoint? endpoint,long? maximumBufferedRequestBytes=4*1024*1024,long? maximumPendingWriteBytes=4*1024*1024,TimeSpan? responseWriteTimeout=null){
         ArgumentNullException.ThrowIfNull(service);
-        if(browser is not null&&browser.InstanceId!=service.Info.InstanceId){throw new ArgumentException("ブラウザーセッションのインスタンスが一致しません。",nameof(browser));}
-        return new(service,null,certificate,endpoint,null,maximumBufferedRequestBytes,maximumPendingWriteBytes,responseWriteTimeout??TimeSpan.FromSeconds(15),LocalOwnerIdentity.Capture(),browser);
+        return new(service,null,certificate,endpoint,null,maximumBufferedRequestBytes,maximumPendingWriteBytes,responseWriteTimeout??TimeSpan.FromSeconds(15),LocalOwnerIdentity.Capture());
     }
     public ManagementServer(ManagementService service,X509Certificate2 certificate,IPEndPoint endpoint,string? localUser=null):this(service,certificate,endpoint,localUser,null){}
     public ManagementServer(ManagementService service,X509Certificate2 certificate,IPEndPoint endpoint,string? localUser,long? maximumBufferedRequestBytes):this(service,certificate,endpoint,localUser,maximumBufferedRequestBytes,null,null){}
@@ -63,7 +60,7 @@ public sealed partial class ManagementServer:IAsyncDisposable{
         new(null,new ManagementAuthorizationApi(policy,tokens,gatewayPublication,gatewayPublications,gatewayApproval,gatewayApprovalRegistration){Catalog=catalog,PhysicalStore=physicalStore,PhysicalStorageDirectory=storageDirectory},
             certificate,endpoint,null,4*1024*1024,4*1024*1024,TimeSpan.FromSeconds(15),
             ownerPipeResources is null?null:LocalOwnerIdentity.Capture(),ownerPipeResources:ownerPipeResources);
-    private ManagementServer(ManagementService? service,ManagementAuthorizationApi? authorization,X509Certificate2? certificate,IPEndPoint? endpoint,string? localUser,long? maximumBufferedRequestBytes,long? maximumPendingWriteBytes,TimeSpan? responseWriteTimeout,LocalOwnerIdentity? localOwner=null,LocalBrowserSessions? localBrowser=null,
+    private ManagementServer(ManagementService? service,ManagementAuthorizationApi? authorization,X509Certificate2? certificate,IPEndPoint? endpoint,string? localUser,long? maximumBufferedRequestBytes,long? maximumPendingWriteBytes,TimeSpan? responseWriteTimeout,LocalOwnerIdentity? localOwner=null,
         Func<global::Seamless.Execution.ExecutionScope>? ownerPipeResources=null){
         if(certificate is null&&localOwner is null){throw new ArgumentNullException(nameof(certificate));}
         if(certificate is not null&&!certificate.HasPrivateKey){throw new ArgumentException("秘密鍵を持つサーバー証明書が必要です。",nameof(certificate));}
@@ -74,7 +71,7 @@ public sealed partial class ManagementServer:IAsyncDisposable{
         }
         if(responseWriteTimeout is{} timeout&&(timeout<=TimeSpan.Zero||timeout.TotalMilliseconds>uint.MaxValue-1)){throw new ArgumentOutOfRangeException(nameof(responseWriteTimeout));}
         this.responseWriteTimeout=responseWriteTimeout;
-        this.managementService=service;this.authorization=authorization;this.localUser=localUser;this.localOwner=localOwner;this.localBrowser=localBrowser;
+        this.managementService=service;this.authorization=authorization;this.localUser=localUser;this.localOwner=localOwner;
         if(certificate is not null){this.tcp=new(endpoint??throw new ArgumentNullException(nameof(endpoint)),this.ServeTcpAsync,certificate,this.quota,error=>this.ConnectionFailed?.Invoke(error));}
         if(localUser is not null){ManagementStore.ValidateAccountName(localUser);this.PipeName=LocalServerConnection.NewPipeName();}
         if(localOwner is not null){this.PipeName=LocalServerConnection.NewPipeName();}
@@ -97,7 +94,7 @@ public sealed partial class ManagementServer:IAsyncDisposable{
         }}catch(OperationCanceledException)when(this.stopping.IsCancellationRequested){}
     }
     private async Task ServeTcpAsync(ConnectionContext connection){using var stream=new DuplexPipeStream(connection.Transport);await this.ServeConnectionAsync(stream,null,new(connection.Transport,ManagementWire.MaximumBytes,bigEndian:true),connection.Abort,connection.ConnectionClosed);}
-    // 接続は1要求ごとに閉じる。Manager はブラウザーからだけ使い、接続を保つ切替は持たない（2026-11-12 の決定）。
+    // 接続は1要求ごとに閉じる。接続を保つ切替は持たない（2026-11-12 の決定）。
     private Task ServeConnectionAsync(Stream stream,string? localUser,LengthPrefixedPipe? frames=null,Action? abort=null,CancellationToken connectionClosed=default)=>
         this.ServeRequestAsync(stream,localUser,frames,abort,connectionClosed);
     private async Task ServeRequestAsync(Stream stream,string? localUser,LengthPrefixedPipe? frames,Action? abort,CancellationToken connectionClosed){
@@ -135,15 +132,8 @@ public sealed partial class ManagementServer:IAsyncDisposable{
                     }else{
                         info=info with{TestDatabase=this.service.ReadTestDatabase(),Capabilities=[..info.Capabilities,"OwnerSourceProjectsV1","OwnerSourceDirectoryV1","OwnerSourceDraftsV1","OwnerSourceBuildsV1","OwnerSourceSdkBuildV1","OwnerSourceBuildImportsV1","OwnerSourceBuildPublicationV1","OwnerSourceConflictsV1","OwnerSourceConfigurationsV1","OwnerExternalTransferV1"]};
                     }
-                    if(this.localBrowser is not null){info=info with{Capabilities=[..info.Capabilities,"LocalBrowserV1"]};}
                 }
                 await this.Send(stream,request.Id,"result",info);return;
-            }
-            if(request.Operation is "browserLaunch" or "browserRevoke"){
-                if(owner is null||this.localBrowser is null){throw new ManagementException("Unsupported","ブラウザー起動はOS所有者を確認したローカルIPCでのみ利用できます。");}
-                if(request.Operation=="browserLaunch"){await this.Send(stream,request.Id,"result",this.localBrowser.CreateLaunch());}
-                else{this.localBrowser.RevokeAll();await this.Send(stream,request.Id,"result",new{Completed=true});}
-                return;
             }
             using var requestCancellation=CancellationTokenSource.CreateLinkedTokenSource(this.stopping.Token,connectionClosed);
             var operationToken=requestCancellation.Token;
@@ -432,7 +422,7 @@ public sealed partial class ManagementServer:IAsyncDisposable{
             (request,token)=>{token.ThrowIfCancellationRequested();return Task.FromResult(this.service.SaveDraft(user,request));},cancellationToken);
     }
     public async ValueTask DisposeAsync(){
-        this.localBrowser?.Dispose();this.stopping.Cancel();this.managementService?.RequestStop();
+        this.stopping.Cancel();this.managementService?.RequestStop();
         try{if(this.tcp is not null){await this.tcp.DisposeAsync();}}
         finally{
             try{

@@ -38,7 +38,7 @@ foreach ($id in $packages) {
         if ($names -notcontains 'README.md') { $errors.Add("no README.md in $id") }
         foreach ($required in @(
             'lib/net10.0/Runtime.dll','lib/net10.0/Database.dll','lib/net10.0/Client.dll','lib/net10.0/Server.dll',
-            'lib/net10.0/en/Server.resources.dll','lib/net10.0/Tsavorite.core.dll','lib/net10.0/Garnet.common.dll',
+            'lib/net10.0/Tsavorite.core.dll','lib/net10.0/Garnet.common.dll',
             'lib/net10.0/Tsavorite.devices.AzureStorageDevice.dll','lib/net10.0/Sample.NetShop.Core.dll',
             'analyzers/dotnet/cs/Seamless.FLinq.Generator.dll','analyzers/dotnet/cs/Seamless.Database.Generator.dll',
             'buildTransitive/Seamless.props','buildTransitive/Seamless.targets','buildTransitive/Seamless.Tsavorite.Core.targets',

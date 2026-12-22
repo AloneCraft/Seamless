@@ -67,7 +67,7 @@ function Read-RegressionStage([string]$path){
         throw 'Distribution provenance requires a fixed VSTest assembly.'
     }
     $testDirectory=[IO.Path]::GetDirectoryName($arguments[1])
-    if($reference -ne $testDirectory -and $reference -ne $inputRecord.ManagementUiDirectory){
+    if($reference -ne $testDirectory -and $reference -notin @($inputRecord.PreparedArtifactPath)){
         throw 'The reference directory was not used by the passing regression.'
     }
     $evidence=[Collections.Generic.Dictionary[string,string]]::new([StringComparer]::OrdinalIgnoreCase)

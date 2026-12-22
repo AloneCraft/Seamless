@@ -38,10 +38,10 @@ $plan=$planText|ConvertFrom-Json -AsHashtable
 $stages=@($plan.Stages)
 if($plan.Format -ne 1 -or !$stages.Count){throw 'The plan must contain one or more ordered stages in format 1.'}
 $parameterNames=@('Executable','Arguments','WorkingDirectory','InputPath','Conditions','TimeoutSeconds','AllowedSkippedTest',
-    'MinimumPassedTests','RequiredPassedTest','RequiredArtifact','EnvironmentVariable','ManagementUiEvidence','IsolatedTestData','SnapshotManifest','SnapshotSha256',
+    'MinimumPassedTests','RequiredPassedTest','RequiredArtifact','EnvironmentVariable','IsolatedTestData','SnapshotManifest','SnapshotSha256',
     'PreparedArtifactPath','PreparedArtifactSha256')
 $pathVariables=@('SEAMLESS_SOURCE_REPOSITORY','SEAMLESS_TEST_GENERATOR_ASSEMBLY','SEAMLESS_TEST_FLINQ_GENERATOR_ASSEMBLY',
-    'SEAMLESS_TEST_MEMORYPACK_GENERATOR_ASSEMBLY','SEAMLESS_MANAGEMENT_UI_TEST_EXE','SEAMLESS_MANAGEMENT_SERVER_TEST_EXE')
+    'SEAMLESS_TEST_MEMORYPACK_GENERATOR_ASSEMBLY','SEAMLESS_MANAGEMENT_UI_TEST_EXE')
 $names=[Collections.Generic.List[string]]::new()
 foreach($stage in $stages){
     if($stage -isnot [Collections.IDictionary] -or $stage.Name -notmatch '^[A-Za-z][A-Za-z0-9-]{0,63}$' -or $stage.Name -in $names){

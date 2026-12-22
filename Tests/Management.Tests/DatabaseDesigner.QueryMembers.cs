@@ -125,7 +125,7 @@ public sealed class DatabaseDesignerQueryMembers{
         var definition=WithItems("Sales");
         definition=definition with{Source=definition.Source with{Files=[..definition.Source.Files,
             new("Projection.cs","namespace Members; internal static class Projection{internal static int Id(int value)=>value;}")]}};
-        var starter=Seamless.Management.Components.管理ワークスペース.新規ビュー本体;
+        var starter=StarterViewBody.Create;
         definition=Designer.ApplyQuery(definition,new("Daily","Sales",DatabaseQueryKind.View,[new("Id","int",false)],[],"",
             "return q.Items.Select(row=>new Daily(global::Members.Projection.Id(row.Id)));"));
         definition=Designer.CreateStarterView(definition,"Monthly","Sales",starter);
@@ -159,7 +159,7 @@ public sealed class DatabaseDesignerQueryMembers{
     [Theory][InlineData("")][InlineData("Sales")]
     public void RecreatingAViewReportsAnOccupiedQueryFileWithoutReplacingIt(string schema){
         var definition=WithItems(schema);
-        var starter=Seamless.Management.Components.管理ワークスペース.新規ビュー本体;
+        var starter=StarterViewBody.Create;
         var folder=schema.Length==0?"":schema+"/";
         var path=schema.Length==0?"v":schema+".v";
         var originalPath="Queries/"+folder+"v.cs";
@@ -179,7 +179,7 @@ public sealed class DatabaseDesignerQueryMembers{
     [Theory][InlineData("")][InlineData("Sales")]
     public void RecreatingAViewCleansUpUnusedLegacyFilesAndUsesCanonicalNames(string schema){
         var definition=WithItems(schema);
-        var starter=Seamless.Management.Components.管理ワークスペース.新規ビュー本体;
+        var starter=StarterViewBody.Create;
         var folder=schema.Length==0?"":schema+"/";
         var queryPath=schema.Length==0?"v":schema+".v";
         var memberFile="Queries/"+folder+"v.cs";
@@ -215,7 +215,7 @@ public sealed class DatabaseDesignerQueryMembers{
         using var service=new Seamless.Management.Server.ManagementService(store);
         var user=service.Authenticate(service.Login(new("admin","TestPassword-123")).Token);
         var definition=WithItems("");
-        var starter=Seamless.Management.Components.管理ワークスペース.新規ビュー本体;
+        var starter=StarterViewBody.Create;
         definition=Designer.CreateStarterView(definition,"v","",starter);
         definition=Designer.ApplyQuery(definition,new("FindItem","",DatabaseQueryKind.ScalarFunction,[],[new("id","int")],"int","return q.v.Count(row=>row.Id==id);"));
         NativeWorkflow.Publish(service,user,definition);
@@ -285,7 +285,7 @@ public sealed class DatabaseDesignerQueryMembers{
     [Fact]
     public void TheStarterViewShowsBothWaysToReadATableInASchema(){
         var definition=WithItems("dbo0");
-        var starter=Seamless.Management.Components.管理ワークスペース.新規ビュー本体("Example");
+        var starter=StarterViewBody.Create("Example");
         definition=Designer.ApplyQuery(definition,new("Example","",DatabaseQueryKind.View,[new("Id","int",false)],[],"",starter),formatBody:true);
         var generated=definition.Source.Files.Single(file=>file.Path=="Queries/Example.cs").Text;
         Assert.Contains("\n                        // return q.スキーマ名.テーブル名.Select",generated);

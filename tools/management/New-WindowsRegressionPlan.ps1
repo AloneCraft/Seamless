@@ -106,15 +106,13 @@ $gatewayTests=@(
 $managementTests=@(
     'Management.Tests.ManagementServer.Connect(collectReads: False)',
     'Management.Tests.ManagementServer.Connect(collectReads: True)',
-    'Management.Tests.ManagerWebHostTests.EmbeddedManagerUsesTheSameHostAndRequiresAnOwnerLaunch',
-    'Management.Tests.ManagerWebHostTests.CoLocatedServerSharesTheStoreWithCSharpClientsAndOwnerLaunch',
-    'Management.Tests.ManagerWebRemoteTests.HttpsLoginIsSeparateFromTheLocalOwnerSession',
+    'Management.Tests.LocalOwnerServerTests.EmbeddedHostExecutesReadRowsCommitRowsAndPlans',
+    'Management.Tests.LocalOwnerServerTests.CoLocatedServerSharesTheStoreWithCSharpClientsAndOwnerLaunch',
     'Management.Tests.ManagerWebRemoteTests.UserOperationsRecheckGrantsAndDisabledAccounts',
     'Management.Tests.GatewaySubjectStatus.OneManagementDisableRollsBackHttpAndNativeWritesBeforeTheirClientsClose',
     'Management.Tests.GatewayHttpAuthorization.StrictTdsValidatesOidcAndChecksEachSqlOperation',
     'Management.Tests.GatewayTdsTransactionAuthorization.TransactionUsesStartPolicyAndReleasesWritesOnRollbackDisconnectAndDisable'
 )
-$uiFiles=@('manager-web-http.json')
 
 $stages=@(foreach($suite in 'Gateway','Management'){
     foreach($configuration in 'Debug','Release'){
@@ -148,15 +146,14 @@ $stages=@(foreach($suite in 'Gateway','Management'){
             $stage.RequiredPassedTest=$gatewayTests
             $stage.AllowedSkippedTest=$sqlServerSkips
         }else{
-            $ui=Join-Path $artifacts "bin/Server/$config/Server.exe"
-            $stage.PathEnvironment.SEAMLESS_MANAGEMENT_SERVER_TEST_EXE=$ui
-            $requiredPaths+=@($ui)
-            $entryAssemblies+=[IO.Path]::ChangeExtension($ui,'.dll')
-            $prepared+=[IO.Path]::GetDirectoryName($ui)
+            $server=Join-Path $artifacts "bin/Server/$config/Server.exe"
+            $requiredPaths+=@($server)
+            $entryAssemblies+=[IO.Path]::ChangeExtension($server,'.dll')
+            # 照合対象は固定入力にも含める必要がある。
+            $prepared+=[IO.Path]::GetDirectoryName($server)
+            $stage.InputPath+=[IO.Path]::GetDirectoryName($server)
             $stage.MinimumPassedTests=405
             $stage.RequiredPassedTest=$managementTests
-            $stage.RequiredArtifact=$uiFiles
-            $stage.ManagementUiEvidence=$true
         }
         foreach($path in $requiredPaths){if(!(Test-Path -LiteralPath $path)){throw "Missing fixed input for $($stage.Name): $path"}}
         $stage.PreparedArtifactPath=$prepared

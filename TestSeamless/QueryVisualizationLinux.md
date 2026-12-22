@@ -1,5 +1,7 @@
 # クエリ可視化のLinux候補を固定する手順
 
+ブラウザー版の管理画面を撤去したため、この手順の確認用ホスト（`QueryVisualizationAcceptance.cs.txt`）と検証スクリプトは、そのままでは動かない。画面と `ManagerWebHost` に依存する部分を、管理クライアントの経路へ置き換えてから使う。
+
 ## 固定前
 
 保存基盤を含む担当変更を保存し、各担当から編集停止の通知を受けてから候補を固定する。現在の作業ツリーを直接参照したLinuxビルドは行わない。通常利用のPID90899と、そのDB・ブラウザープロファイルは継続利用する。
@@ -43,17 +45,13 @@ bash <LinuxRun>/QueryVisualizationLinux.sh stop open
 
 ビルドは共通CPU0–7、user scopeのMemoryHigh1400M・MemoryMax1700M、MSBuild単一ワーカーを使う。既存SDKとNuGetキャッシュを再利用し、出力はnonce固有のartifacts/runtimeへ分離する。ホストは別の所有scopeでMemoryHigh850M・MemoryMax1200Mとする。
 
-## ブラウザーでの資源履歴の確認
-
-所有する隔離ブラウザーで `QueryVisualizationBrowser.mjs` の `connect`、`heat` を実行する。同じ DB でホストを再起動後、再接続して `heat-history` を実行する。`SEAMLESS_VISUAL_HEAT_SOURCE` は最初の `heat` が出力した `heat.json` を指定する。開始 UTC で履歴を開き、保存済み記録の実行 ID が一致することを確認する。試験名の省略時は従来の `all`（接続、計画、追加操作・IME 合成）で、資源履歴は別工程になる。
-
 ## 合格に必要な証拠
 
 - 固定ソースの全ファイル集合とSHA-256を、準備時・ビルド直前・直後で照合する。差異があれば候補を採用しない。
 - プローブ・プロジェクト・global.json・検証スクリプトのハッシュ、SDK版、出力パスを保持する。
-- ネイティブ5資産とdepsの階層、公開静的資産、WindowsのContentRoots混入がないことを確認する。実HTTPのCSS・JS取得とDOM操作も別途確認する。
+- ネイティブ5資産とdepsの階層、WindowsのContentRoots混入がないことを確認する。
 - 通常利用PID90899の開始時刻・UID・実行ファイル・cgroupが各工程前後で一致する。
-- 通常APIの実結果と実計画の版・ソース対応を確認し、同じ所有ブラウザーで表示・追加操作・IME合成イベントを確認する。物理IMEは別の受入とする。
+- 通常APIの実結果と実計画の版・ソース対応を確認する。
 - create後の停止、openでの再起動、定義と行・履歴の保持、所有scopeの正常終了を確認する。
 
 この手順の準備スクリプトは構文確認済み。保存基盤を含む最終候補の固定・Linuxビルド・実行受入は未実施。

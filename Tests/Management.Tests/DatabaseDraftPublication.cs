@@ -54,22 +54,16 @@ public sealed class DatabaseDraftPublication{
         using var store=ManagementStore.Initialize(root,"admin","TestPassword-123");
         using var service=new HostService(store);
         var first=service.SaveDraft(owner,new(definition,0,0){DatabaseChange=new(null)});
-        await using var workspace=new Seamless.Management.Components.管理ワークスペース();
-        var document=new Seamless.Management.Components.文書状態(new("db:pending","PendingDb","pending",0,"",false),null,first);
-        document.下書き定義を変更(Designer.AddSchema(first.Definition,"MyWindow"));
-        var method=workspace.GetType().GetMethod("保管要求",System.Reflection.BindingFlags.Instance|System.Reflection.BindingFlags.NonPublic)!;
-        var request=(SaveDraftRequest)method.Invoke(workspace,[document])!;
+        // 別の画面が古い下書きを読んだまま、保存の要求を組み立てた状態。
+        var request=new SaveDraftRequest(Designer.AddSchema(first.Definition,"MyWindow"),first.Revision,0,0){ExpectedDraft=DraftContent.From(first),DatabaseChange=first.DatabaseChange};
         var sent=ManagementJson.Read<SaveDraftRequest>(ManagementJson.Element(request));
         Assert.True(service.DiscardUnpublishedDatabase(owner,first.DiscardKey()));
         var replacement=service.SaveDraft(owner,new(Designer.AddSchema(definition,"OtherWindow"),0,0){DatabaseChange=new(null)});
         Assert.Equal(first.Revision,replacement.Revision);
         Assert.Equal("Conflict",Assert.Throws<ManagementException>(()=>service.SaveDraft(owner,sent)).Code);
         Assert.Equal(replacement.Definition.Hash(),service.GetDraft(owner,definition.Id).Definition.Hash());
-        Assert.True(document.下書き版を照合(replacement));
-        Assert.Same(replacement,document.競合した下書き);
-        document.競合した下書きの版を採用(replacement);
-        var reviewed=(SaveDraftRequest)method.Invoke(workspace,[document])!;
-        Assert.Equal(document.定義.Hash(),service.SaveDraft(owner,reviewed).Definition.Hash());
+        var reviewed=request with{ExpectedDraft=DraftContent.From(replacement)};
+        Assert.Equal(request.Definition.Hash(),service.SaveDraft(owner,reviewed).Definition.Hash());
     }
 
     [Fact]public void RecreatedUnpublishedDraftRejectsDiscardConfirmedForDifferentContent(){
@@ -506,13 +500,7 @@ public sealed class DatabaseDraftPublication{
             var owner=Admin(service);
             NativeWorkflow.Publish(service,owner,original);
             var edited=Designer.ApplyQuery(Designer.RemoveQuery(original,"ById"),new("ByKey","",DatabaseQueryKind.ScalarFunction,[],[new("key","long")],"int","return default;"));
-            var state=new Seamless.Management.Components.文書状態(new("db:query-draft","QueryDraft","query-draft",1,"",false),
-                service.GetDefinition(owner,original.Id),null);
-            state.定義=edited;
-            state.問い合わせ改名を記録("ById","ByKey");
-            var current=Assert.Single(state.オブジェクト);
-            state.問い合わせ列の改名を記録(current,true,"id","key");
-            var saved=service.SaveDraft(owner,new(edited,1,1,1){QueryRenames=state.保管する問い合わせ改名});
+            var saved=service.SaveDraft(owner,new(edited,1,1,1){QueryRenames=[new("ByKey","ById","ByKey",QueryDraftRenamePart.Query),new("ByKey","id","key",QueryDraftRenamePart.Parameter)]});
             Assert.Equal(2,saved.QueryRenames!.Length);
             Assert.Equal(1,service.GetDefinition(owner,original.Id).Version);
         }
@@ -520,33 +508,12 @@ public sealed class DatabaseDraftPublication{
         using(var service=new HostService(store)){
             var owner=Admin(service);
             var draft=service.FindDraft(owner,original.Id)!;
-            var published=service.GetDefinition(owner,original.Id);
-            var state=new Seamless.Management.Components.文書状態(new("db:query-draft","QueryDraft","query-draft",1,"",false),published,draft);
-            var current=Assert.Single(state.オブジェクト);
-            Assert.Equal("ById",state.公開時の項目(current)?.Name);
-            Assert.Equal("id",state.公開時の問い合わせ列(current,true,"key"));
-            Assert.Empty(state.削除したオブジェクト());
+            Assert.Equal(2,draft.QueryRenames!.Length);
             var preview=service.Preview(owner,new(original.Id,draft.Revision));
             Assert.True(preview.CanApply);
             Assert.Equal(OperationState.Succeeded,service.Apply(owner,Request(preview)).State);
             Assert.Null(service.FindDraft(owner,original.Id)?.QueryRenames);
         }
-    }
-
-    [Fact]public void ReopenedTreeUsesThePublishedNameForRenamedAndDeletedTablesUntilApply(){
-        var published=Designer.Empty("db","DraftTree");
-        published=Designer.Apply(published,new("First","",[new("Id","int",true)],[]));
-        published=Designer.Apply(published,new("Second","",[new("Id","int",true)],[])) with{Migration=null};
-        var renamed=Designer.Apply(published,Designer.Read(published,"First") with{Name="Renamed",OriginalPath="First"});
-        var edited=Designer.Remove(renamed,"Second");
-        var document=new Seamless.Management.Components.文書状態(new("db:db","DraftTree","db",1,"",false),
-            new(published,1,"owner",DateTimeOffset.UtcNow),new(edited,"owner",1,1,DateTimeOffset.UtcNow));
-        var row=Assert.Single(document.オブジェクト);
-        Assert.Equal("First",document.公開時の項目(row)?.Name);
-        Assert.Equal("Second",Assert.Single(document.削除したオブジェクト()).Name);
-        document.公開完了(2);
-        Assert.Equal("Renamed",document.公開時の項目(row)?.Name);
-        Assert.Empty(document.削除したオブジェクト());
     }
 
     [Fact]public async Task PrivateNewDatabaseDraftSurvivesRestartAndPublishesItsFirstTableTogether(){

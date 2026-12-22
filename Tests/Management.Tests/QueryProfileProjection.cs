@@ -1,10 +1,6 @@
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
-using Microsoft.AspNetCore.Components;
-using Microsoft.AspNetCore.Components.Web;
-using Microsoft.Extensions.DependencyInjection;
-using Microsoft.Extensions.Logging;
 using Seamless.Management;
 using Projection=Seamless.Management.QueryProfileProjection;
 using PlanDocument=Seamless.Management.ExecutionPlanDocument;
@@ -51,17 +47,6 @@ public sealed class QueryProfileProjection{
         Assert.Single(projection.Intervals);
         var observed=Assert.Single(projection.NodeQuantities!,value=>value.Scope=="WherePredicate");
         Assert.Equal(filter.Id,observed.Node.NodeId);Assert.Equal("3",observed.InputRows.DecimalValue);Assert.Equal("2",observed.OutputRows.DecimalValue);
-        using var provider=new ServiceCollection().AddLogging().BuildServiceProvider();
-        await using var renderer=new HtmlRenderer(provider,provider.GetRequiredService<ILoggerFactory>());
-        var markup=await renderer.Dispatcher.InvokeAsync(async ()=>{
-            var parameters=ParameterView.FromDictionary(new Dictionary<string,object?>{
-                {"データ",projection},{"数量",projection.NodeQuantities}
-            });
-            var component=await renderer.RenderComponentAsync<Seamless.Management.Components.ノード実測表示>(parameters);
-            return System.Net.WebUtility.HtmlDecode(component.ToHtmlString());
-        });
-        Assert.Contains("述語で除外",markup);
-        Assert.Contains("<td>3</td><td>2</td><td>1</td>",markup);
     }
     private static (QueryPlanResult Target,QueryVisualizationData Data,ObjectExecutionProfile Profile) Example(){
         var source=new ExecutionPlanNode("private-source-secret","SourceOperator","private-source-secret",[],null,"private/path.cs",10,4,[]){Layer="Original"};

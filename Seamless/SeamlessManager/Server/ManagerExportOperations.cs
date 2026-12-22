@@ -17,14 +17,3 @@ public sealed partial class InProcessManagementHost:IManagementExportOperations{
     Task<DatabaseExportResult> IManagementExportOperations.ExportAsync(DatabaseExportRequest request,string previewToken,bool confirmOmissions,CancellationToken cancellationToken)=>
         this.InvokeAsync((service,user)=>this.exportTransfer.ExportAsync(service,user,request,previewToken,confirmOmissions,cancellationToken).GetAwaiter().GetResult(),cancellationToken).AsTask();
 }
-
-public sealed partial class BrowserManagementOperations:IManagementExportOperations{
-    private IManagementExportOperations Exports=>this.operations as IManagementExportOperations??
-        throw new ManagementException("Unsupported","この接続はDBのエクスポートに対応していません。");
-
-    Task<DatabaseExportPreview> IManagementExportOperations.PreviewExportAsync(DatabaseExportRequest request,CancellationToken cancellationToken)=>
-        this.InvokeAsync(()=>this.Exports.PreviewExportAsync(request,cancellationToken));
-
-    Task<DatabaseExportResult> IManagementExportOperations.ExportAsync(DatabaseExportRequest request,string previewToken,bool confirmOmissions,CancellationToken cancellationToken)=>
-        this.InvokeAsync(()=>this.Exports.ExportAsync(request,previewToken,confirmOmissions,cancellationToken));
-}

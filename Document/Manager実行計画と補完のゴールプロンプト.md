@@ -4,7 +4,7 @@ G:\GitHub\Seamless の現在の作業ツリーを引き継ぎ、実装、回帰�
 
 ## 作業の開始時に確認すること
 
-- `Document/20261114Argon.md` と `Document/作業ツリー.md` にある最新の試験結果を実装と照合し、合格済みの機能を保ちながら不足分を修正してください。対象には `QueryDisplayTests`、`SqlEditorCompletion`、`RelationalConversionTests` と `TestSeamless/ManagerQueryLive.cjs` が含まれます。
+- `Document/20261114Argon.md` と `Document/作業ツリー.md` にある最新の試験結果を実装と照合し、合格済みの機能を保ちながら不足分を修正してください。対象には `QueryDisplayTests`、`SqlEditorCompletion`、`RelationalConversionTests` と `ManagerQueryLive.cjs`（ブラウザー版の画面とともに撤去、`bf7ebf834`）が含まれます。
 - 稼働中の開発用 Manager の保存先や公開データには手を加えず、今回も隔離環境で検証する。
 
 ## 1. C# の実行計画で、呼び出し先を含む処理全体を表示する

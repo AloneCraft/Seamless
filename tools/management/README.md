@@ -1,6 +1,6 @@
-# Seamless管理ホストとブラウザーManager
+# Seamless管理ホスト
 
-Windows/Linuxのサーバーと同じプロセス内のKestrelが、共通のRazor管理画面を配信する。業務クライアントはC# EXEからネイティブTCP/TLSを利用する。Managerの組み込み同期・サーバー同居・独立サーバーの構成と現在の受入範囲は [ブラウザー統一と実行形態](../../Document/20261114Argon.md) を参照する。
+開発・管理の画面は Visual Studio と VS Code の拡張機能が受け持つ。サーバーは同じ OS 所有者だけが使えるパイプで管理操作を受け付け、画面は配信しない。業務クライアントはC# EXEからネイティブTCP/TLSを利用する。[IDE統合による再設計](../../Document/refactoring-designs/20261219-IDE統合による開発管理環境の再設計.md)
 
 ## プロジェクト
 
@@ -11,7 +11,7 @@ Windows/Linuxのサーバーと同じプロセス内のKestrelが、共通のRaz
 | プロジェクト | 責務 |
 |---|---|
 | `Seamless/Database/Client/Client.csproj` | 通信契約、TLSクライアント、Roslynの編集投影、ソース交換形式、計画のPE読取とDOT出力 |
-| `Seamless/Database/Server/Server.csproj` | 認証・権限、永続システムDB、ビルド、検証DB、世代公開、CLI、共通Razor管理画面 |
+| `Seamless/Database/Server/Server.csproj` | 認証・権限、永続システムDB、ビルド、検証DB、世代公開、CLI |
 | `Seamless/SeamlessManager/SeamlessManager.csproj` | 管理ホストの起動用EXEと同梱SDK |
 | `Tests/Management.Tests` | 単体・実TLS・永続化・移行・公開境界でのプロセス停止試験 |
 
@@ -23,7 +23,7 @@ Windows/Linuxのサーバーと同じプロセス内のKestrelが、共通のRaz
 
 ストレージの既定測定プロファイルは `Runtime.dll` に収録する。発行先と `Seamless` NuGet パッケージには `Seamless.Execution.Profiles/measured.json` を別ファイルとして含めない。独自カタログを使う場合は、アプリケーションのベースディレクトリに `Seamless.Execution.Profiles/measured.json` を明示的に配置する。カタログは初回参照時に読み込まれ、配置したファイルが埋め込み版に優先する。プロファイルの適用条件と測定証拠の照合は引き続き行う。
 
-Windows x64のSDK同梱Managerは、検証済みSDKを用意してから次の入口で発行する。配布先の`distribution`には`SeamlessManager.exe`が1個入り、SDK、ソースパッケージ、管理画面の資産、自己完結ランタイムはEXEへ収録される。起動時にこれらを展開し、DBと設定は指定した保存先へ作成する。対象は.NET 10である。
+Windows x64のSDK同梱Managerは、検証済みSDKを用意してから次の入口で発行する。配布先の`distribution`には`SeamlessManager.exe`が1個入り、SDK、ソースパッケージ、自己完結ランタイムはEXEへ収録される。起動時にこれらを展開し、DBと設定は指定した保存先へ作成する。対象は.NET 10である。
 
 ```powershell
 ./tools/management/New-BundledDotNetSdk.ps1 -Destination F:/Seamless/manager-sdk -SdkVersion 10.0.404
@@ -42,7 +42,7 @@ Gatewayの生成ビルド試験には、通常出力／分離出力に対応す�
 
 固定済みの実行体から直接テストする工程には `Invoke-VerifiedTestStage.ps1` を使える。`-InputPath` に対象ソースまたはビルド済み出力と、解決済みの依存物・SDK・設定を指定し、`-Conditions` に構成と環境条件を記録する。引数の `{results}` は新しい `-AttemptRoot` に置き換わるので、その場所に `checks.trx` を出力するよう指定する。引数と条件は証跡に記録するため、認証情報を含めない。工程が合格してから、開始・終了記録とTRXのハッシュを保存する。`-ReuseFrom` では、同じ入力・条件と有効な合格証跡を再照合し、新しい実行を起動せずに参照を記録する。照合できない場合は停止し、入力変更を確認したうえで新しい試行として実行する。
 
-`-MinimumPassedTests` と `-RequiredPassedTest` で合格件数の下限とTRX上の必須テスト名を指定できる。`-RequiredArtifact` は試行フォルダーからの相対ファイル名を指定し、合格時と再利用時に内容を照合する。Webホストの試験では互換名の `-ManagementUiEvidence` を指定すると、`SEAMLESS_MANAGEMENT_SERVER_TEST_EXE` の配置フォルダーも照合し、HTTP検証JSONの出力先をその試行フォルダーに設定する。`manager-web-http.json` を `-RequiredArtifact` に列挙する。
+`-MinimumPassedTests` と `-RequiredPassedTest` で合格件数の下限とTRX上の必須テスト名を指定できる。`-RequiredArtifact` は試行フォルダーからの相対ファイル名を指定し、合格時と再利用時に内容を照合する。
 
 Seamless・.NETホスト・VSTest・NuGet関連の環境変数は、名前と値の集合のハッシュを照合する。別の環境変数が試験条件に影響するときは `-EnvironmentVariable` に名前を追加する。値は証跡へ書かない。変更前の証跡形式からの再利用には、現在の形式で合格記録を作り直す。
 
@@ -60,17 +60,15 @@ Seamless・.NETホスト・VSTest・NuGet関連の環境変数は、名前と値
 
 管理TCP/TLSはKestrelを使い、同一OS利用者のIPCは既存NamedPipeを維持する。[通信基盤の仕様と制限](../../Document/Kestrel通信基盤.md)を参照する。クライアントにASP.NET Core依存は追加しない。
 
-ローカルManagerは `manager --root <稼働中サーバーの保存先>` で開く。OS所有者を確認したIPCから短時間・一回用の起動情報を取得し、ブラウザーのセッションへ交換する。同じOSアカウントの利用者はSeamless独自パスワードの入力を省ける。Managerの起動情報は `manager-connection.json` に保存し、ネイティブTCPの待受け先から独立させる。
-
 `Publish.ps1`はMITのLICENSEと、実際のpublish出力に含まれる依存資産の`THIRD-PARTY-NOTICES.md`・`ThirdParty/packages.json`・同梱通知をZIPへ保持する。パッケージにないApache条文とDiskANNの通知は`Licenses/sources.json`の公式取得元を記録して含める。DiskANNパッケージにはビルド元コミットの記載がないため、取得した通知のコミットをパッケージのビルドコミットと断定しない。独立した配布検証の`-WorkRoot`と`-LogRoot`は`F:/Seamless`配下を指定する。両方の既定は`F:/Seamless/Management`で、SDK用ホーム・一時ファイル・NuGetキャッシュも選択した作業領域へ保存する。`Publish.ps1 -PackageFallbackRoot <既存キャッシュ>`を指定した場合、第三者通知も主キャッシュとその参照先から取得し、参照先へは書き込まない。Windowsだけを確認する場合は、配布と検証の両方へ`-Targets ServerWindows`を指定する。
 
 framework-dependent配布でも、起動用の.NET apphostは含まれる。`Publish.ps1`は同じSDK条件で`ResolveFrameworkReferences`の`AppHostSourcePath`を取得し、元バイナリのSHA-256が`Licenses/AppHost.sources.json`と一致する場合だけ、その公式パッケージのLICENSE・THIRD-PARTY-NOTICESを同梱する。配布側の起動ファイルと通知のハッシュは`ThirdParty/apphost.json`に記録する。SDK更新等で未知のapphostになった場合は、対応する公式パッケージと元バイナリを照合して通知カタログを更新するまでpublishを止める。ランタイムやSDK本体の同梱とは別である。Gatewayのtool packは既存の通知生成ターゲットから同じ処理を呼び、既存キャッシュを参照する場合は`SeamlessPackageFallbackRoot`で明示する。
 
-配布版の起動を確認する場合は、`Test-Package.ps1 -Distribution <配布先> -Targets ServerWindows -VerifyWindowsConnection` を実行する。隔離したサーバーを空きポートで起動し、正式CLIによるOS所有者IPCの起動情報取得、未認証HTTPの拒否、認証後の画面とCSS・Blazorスクリプトの取得、正常停止と接続記述子の削除を確認する。ブラウザーの描画・入力は別のUI操作確認で受け入れる。
+配布版の起動を確認する場合は、`Test-Package.ps1 -Distribution <配布先> -Targets ServerWindows -VerifyWindowsConnection` を実行する。隔離したサーバーを空きポートで起動し、OS所有者IPCの接続記録、正常停止、接続記述子の削除を確認する。
 
 | 用途 | 必要な導入物 |
 |---|---|
-| Manager画面を表示 | Webブラウザー |
+| DBの開発・管理 | Visual Studio または VS Code と Seamless 拡張機能 |
 | Windows／Linuxの管理サーバーを実行 | ASP.NET Core Runtime 10（現在の配布はx64。Microsoft.NETCore.AppとMicrosoft.AspNetCore.Appが必要） |
 | VS／VS Code／CLIで.csprojをビルド | .NET 10 SDK |
 | Gatewayの .NET ツールを `dotnet pack` で作成 | .NET 10 SDKとPowerShell 7（MSBuildの子シェルから `pwsh` を起動できること） |
@@ -107,7 +105,7 @@ Visual Studioでは `Seamless.slnx` を開き、ツールバーから起動プ�
 
 | 起動メニュー | 起動するもの | 開発用の保存先 |
 | --- | --- | --- |
-| Seamless 開発サーバー | ServerがDBを開き、既定のブラウザーにManagerを表示する | `Server.exe` が置かれているフォルダー |
+| Seamless 開発サーバー | ServerがDBを開き、管理操作のパイプを待ち受ける | `Server.exe` が置かれているフォルダー |
 | SeamlessDB Server + Manager + Client | 同じServerとManagerに加え、所有者IPCに接続するWindowsテストGUIを起動する | 同じ `Server.exe` のフォルダー |
 | 通信を遅くして試す | 開発サーバーを起動し、ローカルのHTTPS中継を通してブラウザーでManagerを開く | 同じ `Server.exe` のフォルダー |
 
@@ -122,10 +120,7 @@ VS CodeのF5は、Serverを発行して変更のある発行ファイルを `Sea
 既存領域を指定してCLIからサーバーを運用する場合、新規領域の初期設定は `setup-local --root <空の保存先> --admin <管理者> --config <設定ファイル>` で行う。パスワードは非表示入力、または自動試験用の `SEAMLESS_MANAGEMENT_PASSWORD` から受け取り、引数や設定ファイルへ保存しない。通常の設定ファイルは保存先・証明書・待受け設定を持つ。
 
 ```powershell
-# 共通画面を配信し、OS所有者のセッションでブラウザーを開く
-Server.exe serve --config <設定ファイル> --open-manager
-# 稼働中の同じホストのManagerを追加で開く
-Server.exe manager --root <保存先>
+Server.exe serve --config <設定ファイル>
 ```
 
 `serve --workspace-config` はGit管理対象外の `seamless-management.local.json` を読む。
@@ -134,7 +129,7 @@ Server.exe manager --root <保存先>
 
 運用中のサーバーとは別に、同じソースとデータの写しで開発用のサーバーを動かす。取り違えを防ぐため、置き場所と設定で見分け、ファイル名は変えない。
 
-- **環境名**: 起動設定ファイルの `EnvironmentName`、または `serve --environment <名前>` で指定する（引数が優先）。Managerの上部バーの札とブラウザーのタブ名（`[開発] Seamless Manager`）に出る。`運用`・`本番`・`production` は赤、それ以外は青で出す。指定しなければ何も出さない。IDEからの開発用起動（`ide`・`ide-standalone`）は常に `開発` と名乗る。
+- **環境名**: 起動設定ファイルの `EnvironmentName`、または `serve --environment <名前>` で指定する（引数が優先）。IDEからの開発用起動（`ide`・`ide-standalone`）は常に `開発` と名乗る。
 - **環境名は管理領域に保存しない**: 置き場所ごとの起動設定にだけ持たせる。管理領域を写しても、写した先が運用の名前を名乗らないようにするため。
 - **DBのDLL名は変えない**: 保存データの型の識別には、DLLのアセンブリ名と版が入る（`PersistedTypeIdentity`）。`Develop_db1.dll` のように名前を変えると、運用へ戻したときに型の識別が一致しなくなる。試したDLLを、同じ名前のまま運用へ写す。
 
@@ -156,14 +151,12 @@ Server.exe serve --config <開発の設定ファイル> --environment 開発
 
 写した管理領域は運用と同じインスタンスIDを持つ。ローカルIPCの名前はインスタンスIDから作らず、起動ごとに `seamless-management-<プロセス番号>-<通し番号>` を作る。つなぐ側は名前を自分で作らず、管理領域の接続情報ファイル（`local-connection.json`・`manager-connection.json`）か、同じPCのGatewayならTCPで受け取るサーバー情報の `OwnerPipeName` から受け取る。そのため、運用と写しを同じ機械で同時に動かしても、IPCが別のサーバーへつながることはない。Windowsでは、同じ名前の受け口が既にあればサーバーの起動を失敗させる。
 
-ローカルWebの既定待受けは数値ループバック・空きポートである。固定する場合は `--manager-port <ポート>` を指定する。外部ブラウザー用の明示設定は `--manager-external-origin https://<DNS名>:<ポート>/` と、必要に応じて `--manager-external-address <待受けIP>` を使う。既存の秘密鍵付き証明書によりHTTPSを提供し、利用者ごとにログイン・認可する。ブラウザーが接続するDNS名と証明書のSAN・信頼チェーンを一致させる。
-
-組み込みホストは `InProcessManagementHost.Create/Open` を `ManagerWebHost.StartAsync` へ渡し、同じPID内の管理APIとDB実行スレッドへ接続する。同居サーバーは `ConcurrentManagementOperations` とネイティブ受付から同じ `ManagementService` を使う。各ホストはライフサイクルに従って `Dispose/DisposeAsync` で終了する。詳しい受入の残りは設計文書の再開一覧へ記録する。
+組み込みホストは `InProcessManagementHost.Create/Open` で、同じPID内の管理APIとDB実行スレッドへ接続する。同居サーバーは `ConcurrentManagementOperations` とネイティブ受付から同じ `ManagementService` を使う。各ホストはライフサイクルに従って `Dispose/DisposeAsync` で終了する。詳しい受入の残りは設計文書の再開一覧へ記録する。
 
 ```powershell
 # Debugの管理契約を検証
 ./tools/management/Invoke-Checks.ps1 -Configuration Debug
-# Webホストをビルドする。BuildUI／WithUIは既存スクリプト用の互換名
+# サーバーをビルドする。BuildUI／WithUIは既存スクリプト用の互換名
 ./tools/management/Invoke-Checks.ps1 -Configuration Debug -BuildUI
 ./tools/management/Invoke-Checks.ps1 -Configuration Debug -WithUI
 # ソース同期の試験と、作成したDBプロジェクトの実ビルド
@@ -281,13 +274,13 @@ FLinqの生成に成功したインターセプトメソッドへ`ExecutionPlanA
 
 WindowsのDebug/Releaseビルドと管理契約の試験を実施する。TLS試験では利用者が許可した一時的なWindowsユーザー暗号鍵を作成し、finallyで削除と不存在を検査する。証明書ストアへの登録は行わない。この比較環境の作業・データ・キャッシュ・ログはFへ出力する。
 
-`-WithUI` は共通Webホストのビルドを先に行い、管理契約の試験を実行する。HTTP取得、実ブラウザーの描画・操作、配布パッケージの導入は、それぞれ実行した証跡で確認する。
+`-WithUI` はサーバーのビルドを先に行い、管理契約の試験を実行する。配布パッケージの導入は、実行した証跡で確認する。
 
 Linux用のCIジョブは`.github/workflows/management.yml`にある。このローカル環境には実行可能なLinuxエンジンがないため、Linux実行結果は未検証。容量不足・全停止点・巨大スキーマ・すべてのFLinq/SQL/DataGrip経路を網羅した製品受け入れも未完了。二次索引、実測計画、NUMA、他プロセス分析、多DB変換・転送はこの管理モジュールには含めない。SQL定義変換・転送・比較は`tools/sql-migration/README.md`の独立した機能を使用する。
 
 ### 移行元の検証記録
 
-以下は旧WPF版の受入証拠である。現在のブラウザー版の配布条件と合格範囲は冒頭の設計文書に従う。
+以下は旧WPF版の受入証拠である。
 
 ### 2026-11-03の検証結果
 

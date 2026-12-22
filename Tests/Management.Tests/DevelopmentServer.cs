@@ -1,9 +1,5 @@
 using System.Text.Json;
 using System.Xml.Linq;
-using Microsoft.AspNetCore.Components;
-using Microsoft.AspNetCore.Components.Web;
-using Microsoft.Extensions.DependencyInjection;
-using Microsoft.Extensions.Logging;
 using Seamless.Management;
 using Seamless.Management.Server;
 namespace Management.Tests;
@@ -179,18 +175,6 @@ public sealed partial class SourceProjectBuildInspection{
             Assert.True(info.MatchesFiles);
             Assert.True(info.MatchesOutput);
             Assert.NotEqual(Guid.Empty,info.ModuleVersionId);
-            using var provider=new ServiceCollection().AddLogging().AddSingleton(first.Operations).BuildServiceProvider();
-            await using var renderer=new HtmlRenderer(provider,provider.GetRequiredService<ILoggerFactory>());
-            var markup=await renderer.Dispatcher.InvokeAsync(async ()=>{
-                var parameters=ParameterView.FromDictionary(new Dictionary<string,object?>{{"初期情報",info}});
-                var component=await renderer.RenderComponentAsync<Seamless.Management.Components.テスト実行情報>(parameters);
-                return System.Net.WebUtility.HtmlDecode(component.ToHtmlString());
-            });
-            Assert.Contains("PID "+Environment.ProcessId,markup);
-            Assert.Contains("v42",markup);
-            Assert.Contains(info.Configuration,markup);
-            Assert.Contains(info.ModuleVersionId.ToString(),markup);
-            Assert.Contains(info.BundleHash,markup);
             using var client=ManagementClient.ForLocalPipe(first.PipeName);
             Assert.Equal(info.ModuleVersionId,(await client.InfoAsync()).TestDatabase!.ModuleVersionId);
             var actual=await Seamless.Management.Server.Program.ResolveAttachTargetAsync(root,null,CancellationToken.None);

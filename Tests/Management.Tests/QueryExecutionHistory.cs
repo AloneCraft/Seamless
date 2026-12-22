@@ -1,15 +1,10 @@
 using System.Reflection;
 using System.Text.Json;
-using Microsoft.AspNetCore.Components;
-using Microsoft.AspNetCore.Components.Web;
-using Microsoft.Extensions.DependencyInjection;
-using Microsoft.Extensions.Logging;
 using Seamless.Execution;
 using Seamless.Management;
 using Seamless.Management.Server;
 using Service=Seamless.Management.Server.ManagementService;
 using Designer=Seamless.Management.DatabaseDesigner;
-using HistoryView=Seamless.Management.Components.実績履歴;
 
 namespace Management.Tests;
 
@@ -134,63 +129,6 @@ public sealed partial class QueryExecutionHistory{
         Assert.Equal(7,(await service.ExecuteObjectAsync(owner,new("History","Value",[]){MeasurementMode=ObjectExecutionMeasurementMode.Summary})).Value!.Value.GetInt32());
         Assert.Equal("do not persist this secret",(await Assert.ThrowsAsync<InvalidOperationException>(()=>service.ExecuteObjectAsync(owner,new("History","Fail",[]){MeasurementMode=ObjectExecutionMeasurementMode.Summary}))).Message);
         var diagnostic=await service.QueryExecutionHistoryAsync(owner,new("definition","Value"));Assert.Equal(2,diagnostic.Status.ObservationFailures);Assert.Equal("ObservationFailed",diagnostic.Status.ErrorCode);
-    }
-    [Theory][InlineData("Permission")][InlineData("Authentication")]
-    public async Task HistoryViewClearsPreviouslyVisibleRowsAfterAccessLoss(string code){
-        var operations=DispatchProxy.Create<IManagementOperations,HistoryOperations>();var proxy=(HistoryOperations)(object)operations;
-        Exception? error=null;var entry=new QueryExecutionHistoryEntry(Guid.NewGuid(),1,Observation());
-        proxy.Read=()=>error is null?Task.FromResult(new QueryExecutionHistoryPage([entry],null,false,new(Guid.NewGuid(),1,1,0,0,0,0,null,false),0,0,false,false)):Task.FromException<QueryExecutionHistoryPage>(error);
-        using var provider=new ServiceCollection().AddLogging().AddSingleton(operations).BuildServiceProvider();await using var renderer=new HtmlRenderer(provider,provider.GetRequiredService<ILoggerFactory>());
-        await renderer.Dispatcher.InvokeAsync(async()=>{
-            TestHistory? view=null;var rendered=await renderer.RenderComponentAsync<TestHistory>(ParameterView.FromDictionary(new Dictionary<string,object?>{{"DB定義ID","definition"},{"対象ID","Value"},{"Capture",(Action<TestHistory>)(value=>view=value)}}));
-            Assert.Contains(entry.Observation.StartedAtUtc.ToString("yyyy-MM-dd HH:mm:ss.fff"),System.Net.WebUtility.HtmlDecode(rendered.ToHtmlString()));
-            Assert.Contains("<span>v1</span>",rendered.ToHtmlString());
-            Assert.DoesNotContain("v@",rendered.ToHtmlString());
-            var historyHtml=System.Net.WebUtility.HtmlDecode(rendered.ToHtmlString());
-            Assert.Contains("資源使用",historyHtml);Assert.DoesNotContain("ノード別時間、CPU、I/O、詳細イベントは未収集です。",historyHtml);
-            Assert.Contains("今回起動の収集状況",historyHtml);Assert.Contains("表示中の記録1件",historyHtml);
-            error=new ManagementException(code,"access lost");await view!.読むAsync();view.Refresh();
-            Assert.Contains("access lost",rendered.ToHtmlString());Assert.DoesNotContain(entry.Observation.StartedAtUtc.ToString("yyyy-MM-dd HH:mm:ss.fff"),rendered.ToHtmlString());
-        });
-    }
-    [Theory][InlineData(true)][InlineData(false)]
-    public async Task HistoryClearsPendingReadsAndErrorsWhenTargetDisappears(bool pending){
-        var operations=DispatchProxy.Create<IManagementOperations,HistoryOperations>();
-        var proxy=(HistoryOperations)(object)operations;
-        var read=new TaskCompletionSource<QueryExecutionHistoryPage>(TaskCreationOptions.RunContinuationsAsynchronously);
-        proxy.Read=()=>read.Task;
-        using var provider=new ServiceCollection().AddLogging().AddSingleton(operations).BuildServiceProvider();
-        await using var renderer=new HtmlRenderer(provider,provider.GetRequiredService<ILoggerFactory>());
-        await renderer.Dispatcher.InvokeAsync(async()=>{
-            TestHistory? view=null;
-            var rendered=await renderer.RenderComponentAsync<TestHistory>(ParameterView.FromDictionary(new Dictionary<string,object?>{
-                {"Capture",(Action<TestHistory>)(value=>view=value)},{"DB定義ID","definition"}}));
-            Task Target(string id)=>view!.SetParametersAsync(ParameterView.FromDictionary(new Dictionary<string,object?>{{"対象ID",id}}));
-            var loading=Target("Value");
-            if(!pending){
-                read.SetException(new InvalidOperationException("previous failure"));
-                await loading;
-                Assert.Contains("previous failure",rendered.ToHtmlString());
-            }
-            await Target("");
-            if(pending){read.SetException(new InvalidOperationException("late failure"));await loading;}
-            var html=System.Net.WebUtility.HtmlDecode(rendered.ToHtmlString());
-            Assert.DoesNotContain("failure",html);
-            Assert.DoesNotContain("履歴を更新",html);
-            await Target("Another");
-            Assert.Contains("履歴を更新",System.Net.WebUtility.HtmlDecode(rendered.ToHtmlString()));
-            view!.Dispose();
-            await view.読むAsync();
-        });
-    }
-    public sealed class TestHistory:HistoryView{
-        [Parameter]public Action<TestHistory> Capture{get;set;}=null!;
-        protected override void OnInitialized()=>this.Capture(this);
-        public void Refresh()=>this.StateHasChanged();
-    }
-    public class HistoryOperations:DispatchProxy{
-        public Func<Task<QueryExecutionHistoryPage>> Read=null!;
-        protected override object? Invoke(MethodInfo? method,object?[]? args)=>this.Read();
     }
     private static string Root()=>Path.Combine(Environment.GetEnvironmentVariable("SEAMLESS_MANAGEMENT_TEST_ROOT")!,"execution-history-"+Guid.NewGuid().ToString("N"));
     private static QueryExecutionObservation Observation()=>new(Guid.NewGuid(),"definition","Value",1,new('A',64),true,DateTimeOffset.UnixEpoch,DateTimeOffset.UnixEpoch.AddMilliseconds(10),TimeSpan.FromMilliseconds(10),TimeSpan.FromMilliseconds(2),TimeSpan.FromMilliseconds(4),1,1,false,"Succeeded","Execution",null);

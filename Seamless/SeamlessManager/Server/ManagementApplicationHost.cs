@@ -111,7 +111,7 @@ public sealed partial class ManagementApplicationHost:IAsyncDisposable{
         if(running.ExternalManagerOrigin is not null){
             throw new ManagementException("Unsupported","外部 PC 向けブラウザー版 Manager は廃止されました。");
         }
-        this.server=ManagementServer.ForLocalOwner(this.service,this.certificate,new(IPAddress.Parse(running.Address),running.Port),null,running.MaximumBufferedRequestBytes,running.MaximumPendingWriteBytes,running.ResponseWriteTimeout);
+        this.server=ManagementServer.ForLocalOwner(this.service,this.certificate,new(IPAddress.Parse(running.Address),running.Port),running.MaximumBufferedRequestBytes,running.MaximumPendingWriteBytes,running.ResponseWriteTimeout);
         this.server.ShareExecutionSlots(this.concurrent);
         cancellation.ThrowIfCancellationRequested();this.server.Start();
         this.service.AttachServerSettings(new(defaults,running,overrides,Path.GetFullPath(certificatePath),configuration,this.server.Port,""){PublicationCertificate=this.certificate});

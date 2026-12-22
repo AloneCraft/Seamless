@@ -38,15 +38,6 @@ public sealed partial class QueryPlanBinding{
         Assert.Single((await client.QueryPlansAsync(new(query.Id,query.Id,1))).Selection.Plans);
         Assert.Equal("Available",Assert.Single((await client.QueryPlansAsync(new(query.Id,query.Id,1){IncludeGeneratedCode=true})).Selection.Plans).GeneratedCode!.Status);
         Assert.Equal(query.Id,Assert.Single((await client.QueriesAsync(new("db:db"))).Items).Definition.Id);
-        using var sessions=new LocalBrowserSessions(store.InstanceId);sessions.BindOrigin(new("http://127.0.0.1:24502/"));
-        var session=sessions.Redeem(new Uri(sessions.CreateLaunch().Url).Fragment[1..],"http://127.0.0.1:24502");
-        var browser=new BrowserManagementOperations(sessions,client,()=>Task.FromResult<string?>(session.Id));
-        Assert.Single((await browser.QueryPlansAsync(new(query.Id,query.Id,1))).Selection.Plans);
-        Assert.Equal(query.Id,Assert.Single((await browser.QueriesAsync(new("db:db"))).Items).Definition.Id);
-        sessions.RevokeAll();
-        Assert.Equal("Authentication",(await Assert.ThrowsAsync<ManagementException>(()=>browser.QueryPlansAsync(new(query.Id,query.Id,1)))).Code);
-        Assert.Equal("Authentication",(await Assert.ThrowsAsync<ManagementException>(()=>browser.QueryPlansAsync(new(query.Id,query.Id,1){IncludeGeneratedCode=true}))).Code);
-        Assert.Equal("Authentication",(await Assert.ThrowsAsync<ManagementException>(()=>browser.QueriesAsync(new("db:db")))).Code);
         var changed=query with{Source=source with{Files=[source.Files[0] with{Text=source.Files[0].Text.Replace("value>0","value>1",StringComparison.Ordinal)}]}};
         var saved=await client.SaveDraftAsync(new(changed,0,1));
         var draft=await client.QueryPlansAsync(new(query.Id,query.Id,1,saved.Revision));

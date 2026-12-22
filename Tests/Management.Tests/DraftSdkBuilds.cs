@@ -84,7 +84,7 @@ public sealed class DraftSdkBuilds{
         using var service=new Seamless.Management.Server.ManagementService(store){UseSdkBuilds=true};
         SourceFile[] files=[ReadSample("RELサンプル.cs"),ReadSample("見本.rel")];
         var source=new SourceSnapshot("generated-sample",files,[]);
-        var reader=new 生成ソース取得サービス(()=>service.SdkBuilder);
+        var builder=service.SdkBuilder!;
         using var cancellation=new CancellationTokenSource();
         string? canceledProcessWait=null;
         void ObserveException(object? sender,System.Runtime.ExceptionServices.FirstChanceExceptionEventArgs args){
@@ -96,7 +96,7 @@ public sealed class DraftSdkBuilds{
         DraftSdkBuilder.ProgressObserver.Value=step=>{if(step.Unit=="inputs"){cancellation.Cancel();}};
         OperationCanceledException canceled;
         try{
-            canceled=await Assert.ThrowsAnyAsync<OperationCanceledException>(()=>reader.取得Async(source,cancellation.Token));
+            canceled=await Assert.ThrowsAnyAsync<OperationCanceledException>(()=>Task.Run(()=>builder.GenerateSources(source,cancellation.Token),cancellation.Token));
         }finally{
             DraftSdkBuilder.ProgressObserver.Value=null;
             AppDomain.CurrentDomain.FirstChanceException-=ObserveException;
@@ -105,7 +105,7 @@ public sealed class DraftSdkBuilds{
         Assert.Null(canceledProcessWait);
         Assert.Equal(cancellation.Token,canceled.CancellationToken);
         Assert.False(Directory.Exists(store.SdkBuildWorkRoot));
-        var generated=await reader.取得Async(source,CancellationToken.None);
+        var generated=await Task.Run(()=>builder.GenerateSources(source,CancellationToken.None),CancellationToken.None);
         Assert.Contains(generated,file=>file.Kind=="Database"&&file.Path.EndsWith(".Relational.g.cs",StringComparison.Ordinal)&&file.Text.Contains("顧客別注文件数",StringComparison.Ordinal));
         Assert.False(Directory.Exists(store.SdkBuildWorkRoot));
 

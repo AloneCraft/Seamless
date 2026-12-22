@@ -4,14 +4,9 @@ using System.Diagnostics;
 using System.Net;
 using System.Runtime.Loader;
 using System.Text.Json;
-using Microsoft.AspNetCore.Components;
-using Microsoft.AspNetCore.Components.RenderTree;
-using Microsoft.AspNetCore.Components.Web;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
-using Microsoft.Extensions.DependencyInjection;
-using Microsoft.Extensions.Logging;
 using Seamless.Database;
 using Seamless.Database.Compilation;
 using Seamless.Database.Rdbms;
@@ -20,7 +15,6 @@ using Seamless.Database.SqlServer.Functions;
 using Seamless.Database.Transfer;
 using Seamless.Execution;
 using Seamless.Management;
-using Seamless.Management.Components;
 using Seamless.Management.Server;
 using Xunit.Abstractions;
 
@@ -217,8 +211,6 @@ public sealed class OptimizationDecisionContracts(ITestOutputHelper output){
             }
             Capture(主キー探索:false,"Hash");
 
-            using var サービスプロバイダー=new ServiceCollection().AddLogging().BuildServiceProvider();
-            await using var レンダラー=new HtmlRenderer(サービスプロバイダー,サービスプロバイダー.GetRequiredService<ILoggerFactory>());
             foreach(var 観測した判断 in 主キー探索の時間.Decisions){
                 var 計画=Assert.Single(計画一覧,計画=>QueryVisualizationData.PlanKey(計画)==観測した判断.PlanKey);
                 var ノード=Assert.Single(計画.Nodes,ノード=>ノード.Id==観測した判断.NodeId);
@@ -227,14 +219,6 @@ public sealed class OptimizationDecisionContracts(ITestOutputHelper output){
                 Assert.Equal(観測した判断.Site,Assert.Single(選んだ方式.Decisions).Site);
                 var 別の対象=Assert.Single(主キー探索の時間.Decisions,比較する値=>比較する値.Site!=観測した判断.Site);
                 Assert.Null(QueryVisualizationData.OptimizationDecisionsForNode(ハッシュ,主キー探索の時間.ExecutionId,計画一覧,計画,ノード));
-                var マークアップ=await レンダラー.Dispatcher.InvokeAsync(async ()=>{
-                    var 引数一覧=ParameterView.FromDictionary(new Dictionary<string,object?>{{"記録",選んだ方式}});
-                    var コンポーネント=await レンダラー.RenderComponentAsync<実行時の最適化判断>(引数一覧);
-                    return WebUtility.HtmlDecode(コンポーネント.ToHtmlString());
-                });
-                Assert.Contains("主キー探索",マークアップ);
-                Assert.Contains("<code>"+観測した判断.NodeId+"</code>",マークアップ);
-                if(別の対象.NodeId!=観測した判断.NodeId){Assert.DoesNotContain("<code>"+別の対象.NodeId+"</code>",マークアップ);}
             }
 
             OptimizationDecisionSnapshot Capture(bool 主キー探索,string 観測した経路,string? 観測した選んだ方式=null,string? 上書きする経路=null){
@@ -514,24 +498,6 @@ public sealed class OptimizationDecisionContracts(ITestOutputHelper output){
                 Trials=学習結果.Trials.Where(試行=>試行.Iteration>0).Select(試行=>new{
                     試行.ExecutionId,Mode=試行.Mode.ToString(),Route=試行.Route.ToString(),試行.Iteration,試行.Milliseconds,試行.TypedCompositeProbe
                 }).ToArray()}));
-
-            using var サービスプロバイダー=new ServiceCollection().AddLogging().BuildServiceProvider();
-            await using var レンダラー=new HtmlRenderer(サービスプロバイダー,サービスプロバイダー.GetRequiredService<ILoggerFactory>());
-            var マークアップ=await レンダラー.Dispatcher.InvokeAsync(async()=>{
-                var 元の入力=System.Globalization.CultureInfo.CurrentUICulture;
-                try{
-                    System.Globalization.CultureInfo.CurrentUICulture=System.Globalization.CultureInfo.GetCultureInfo("ja-JP");
-                    var 引数一覧=ParameterView.FromDictionary(new Dictionary<string,object?>{
-                        ["記録"]=new OptimizationDecisionSnapshot(1,Guid.NewGuid(),[予約拒否,許容遅延率を超えた結果,作業領域の削減がない場合],0)
-                    });
-                    return WebUtility.HtmlDecode((await レンダラー.RenderComponentAsync<実行時の最適化判断>(引数一覧)).ToHtmlString());
-                }finally{System.Globalization.CultureInfo.CurrentUICulture=元の入力;}
-            });
-            Assert.Contains("<dt>選んだ方式</dt><dd>型付き予約付きハッシュ結合</dd>",マークアップ);
-            Assert.Contains("<dt>実際に使った方式</dt><dd>型付き主キー探索</dd>",マークアップ);
-            Assert.Contains("ハッシュ結合の作業メモリを予約できなかったため、型付き主キー探索を実行しました。",マークアップ);
-            Assert.Contains("最速の固定方式に対し、DB 設定の許容遅延率を超えています。",マークアップ);
-            Assert.Contains("計測した作業領域から、省メモリ効果を確認できませんでした。",マークアップ);
 
             string[] Rows()=>ReadRows(クエリ,データベース);
             static string[] ReadRows(DatabaseQuery 入力元,DatabaseContainer DBインスタンス){
@@ -1704,8 +1670,7 @@ public sealed class OptimizationDecisionContracts(ITestOutputHelper output){
             Assert.Equal("Unsupported",(await Assert.ThrowsAsync<ManagementException>(()=>クライアント.ExecuteObjectAsync(開発画面からか))).Code);
             サービス.DevelopmentCalibrationComparison=true;
             Assert.Contains(ManagementService.DevelopmentCalibrationComparisonCapability,(await クライアント.InfoAsync()).Capabilities);
-            var カタログのDB=(await クライアント.DatabasesAsync()).Items.Single(データベース=>データベース.DefinitionId==定義.Id);
-            await CompareFromDatabasePaneAsync(クライアント,カタログのDB,要求.ObjectId,適格か.index);
+            Assert.IsType<JoinBenchmarkRecord>((await クライアント.ExecuteObjectAsync(開発画面からか)).JoinBenchmark);
             専用読取=開発画面からか with{JoinBenchmark=開発画面からか.JoinBenchmark! with{ReadSaved=true}};
             var 初回校正=Assert.IsType<JoinBenchmarkRecord>((await クライアント.ExecuteObjectAsync(専用読取)).JoinBenchmark);
             Assert.Equal(2,初回校正.Result.Rows);
@@ -1849,68 +1814,6 @@ public sealed class OptimizationDecisionContracts(ITestOutputHelper output){
             return Assert.Single(計測校正.Values,値=>値.Name=="OuterRows").Value;
         }
     }
-
-#pragma warning disable BL0006
-    private static async Task CompareFromDatabasePaneAsync(ManagementClient client,CatalogDatabase database,string objectId,int joinIndex){
-        using var サービス=new ServiceCollection().AddLogging().AddSingleton<IManagementOperations>(client).BuildServiceProvider();
-        await using var レンダラー=new DatabaseCalibrationRenderer(サービス,サービス.GetRequiredService<ILoggerFactory>());
-        await レンダラー.Dispatcher.InvokeAsync(async()=>{
-            var 画面の欄=await レンダラー.RenderPaneAsync(database);
-            await レンダラー.DispatchEventAsync(レンダラー.Event(画面の欄,"data-calibration-target","onchange"),null,new ChangeEventArgs{Value=objectId},waitForQuiescence:true);
-            await レンダラー.DispatchEventAsync(レンダラー.Event(画面の欄,"data-calibration-join","onchange"),null,new ChangeEventArgs{Value=joinIndex.ToString()},waitForQuiescence:true);
-            var 方式比較=レンダラー.Child(画面の欄,typeof(結合方式の比較));
-            await レンダラー.DispatchEventAsync(レンダラー.Event(方式比較,"data-calibration-benchmark","onclick"),null,new MouseEventArgs(),waitForQuiescence:true);
-            var 表示結果=レンダラー.Text(方式比較);
-            Assert.True(表示結果.Contains(表示文言.取得("比較結果を保存しました。"),StringComparison.Ordinal),表示結果);
-            Assert.Contains(表示文言.取得("専用校正が選んだ方式"),表示結果);
-            Assert.Contains(表示文言.取得("予約付きハッシュ結合"),表示結果);
-            Assert.Contains(表示文言.取得("整数キーの予約付きハッシュ結合"),表示結果);
-            Assert.Contains(表示文言.取得("診断試行の結合構築と結果取得"),表示結果);
-            Assert.Contains(表示文言.取得("探索表の構築 (ms)"),表示結果);
-            Assert.Contains(表示文言.取得("探索表の配列要素領域 (B)"),表示結果);
-            Assert.Contains(表示文言.取得("適用外"),表示結果);
-        });
-    }
-
-    private sealed class DatabaseCalibrationRenderer(IServiceProvider services,ILoggerFactory logger):Renderer(services,logger){
-        public override Dispatcher Dispatcher{get;}=Dispatcher.CreateDefault();
-
-        internal async Task<int> RenderPaneAsync(CatalogDatabase database){
-            var 識別子=this.AssignRootComponentId(this.InstantiateComponent(typeof(DB校正比較)));
-            await this.RenderRootComponentAsync(識別子,ParameterView.FromDictionary(new Dictionary<string,object?>{
-                [nameof(DB校正比較.DB)]=database
-            }));
-            return 識別子;
-        }
-
-        internal int Child(int id,Type type)=>Assert.Single(this.Frames(id),
-            フレーム=>フレーム.FrameType==RenderTreeFrameType.Component&&フレーム.ComponentType==type).ComponentId;
-
-        internal ulong Event(int id,string marker,string eventName){
-            var フレーム一覧=this.Frames(id).ToArray();
-            for(var 位置=0;位置<フレーム一覧.Length;位置++){
-                if(フレーム一覧[位置].FrameType!=RenderTreeFrameType.Element){continue;}
-                var 属性一覧=フレーム一覧.Skip(位置+1).TakeWhile(フレーム=>フレーム.FrameType==RenderTreeFrameType.Attribute).ToArray();
-                if(属性一覧.Any(フレーム=>フレーム.AttributeName==marker)){
-                    Assert.DoesNotContain(属性一覧,フレーム=>フレーム.AttributeName=="disabled"&&フレーム.AttributeValue is true);
-                    return Assert.Single(属性一覧,フレーム=>フレーム.AttributeName==eventName).AttributeEventHandlerId;
-                }
-            }
-            throw new InvalidOperationException("DB校正比較の操作が表示されていません。");
-        }
-
-        internal string Text(int id)=>string.Join(" ",this.Frames(id).Where(フレーム=>フレーム.FrameType is RenderTreeFrameType.Text or RenderTreeFrameType.Markup)
-            .Select(フレーム=>フレーム.FrameType==RenderTreeFrameType.Text?フレーム.TextContent:フレーム.MarkupContent));
-
-        private IEnumerable<RenderTreeFrame> Frames(int id){
-            var フレーム一覧=this.GetCurrentRenderTreeFrames(id);
-            return フレーム一覧.Array.Take(フレーム一覧.Count);
-        }
-
-        protected override Task UpdateDisplayAsync(in RenderBatch renderBatch)=>Task.CompletedTask;
-        protected override void HandleException(Exception exception)=>throw new InvalidOperationException("DB校正比較の描画に失敗しました。",exception);
-    }
-#pragma warning restore BL0006
 
     internal static GeneratedDatabase GenerateTwoJoinView(bool nullableLeftMatch=false,bool wideKeys=false){
         var 識別子=new ColumnCatalog(1,"Id",new(wideKeys?DatabaseTypeKind.Int64:DatabaseTypeKind.Int32,false,SqlTypeName:wideKeys?"bigint":"int"),false);

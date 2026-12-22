@@ -1,14 +1,8 @@
 using Seamless.Management;
 using TsavoriteStores=Seamless.Collections.Tsavorite.StoreExtensions;
 using Seamless.Management.Server;
-using Microsoft.AspNetCore.Components;
-using Microsoft.AspNetCore.Components.Web;
-using Microsoft.Extensions.DependencyInjection;
-using Microsoft.Extensions.Logging;
-using Microsoft.JSInterop;
 using Service=Seamless.Management.Server.ManagementService;
 using Designer=Seamless.Management.DatabaseDesigner;
-using OptimizationStageGraphView=Seamless.Management.Components.OptimizationStageGraphView;
 
 namespace Management.Tests;
 
@@ -153,500 +147,6 @@ public sealed class AdHocQueries{
         private int[] Values=>values;
     }
 
-    private sealed class PlaybackProbe:Seamless.Management.Components.段階実行再生{
-        [Parameter]public Action<PlaybackProbe> Capture{get;set;}=null!;
-        protected override void OnInitialized()=>this.Capture(this);
-        internal int Frames{get;private set;}
-        protected override bool ShouldRender(){this.Frames++;return true;}
-        internal Task PlayAsync()=>(Task)typeof(Seamless.Management.Components.段階実行再生)
-            .GetMethod("再生時Async",System.Reflection.BindingFlags.Instance|System.Reflection.BindingFlags.NonPublic)!.Invoke(this,null)!;
-    }
-
-    [Theory,InlineData("rerun"),InlineData("hidden"),InlineData("save")]
-    public async Task StageReplayIgnoresDelayedActions(string scenario){
-        using var sessions=new ReplayTestSessions();
-        var target=new Seamless.Management.Components.StageReplayTarget("ReplayDb","replay",1,"Sales.OpenOrders");
-        var store=new ManagerStageReplaySession(new(Root()),sessions,()=>Task.FromResult<string?>("session"));
-        using var provider=new ServiceCollection().AddLogging().AddSingleton<IJSRuntime,StaticRenderScripts>().AddSingleton(store).BuildServiceProvider();
-        await using var renderer=new PendingRender<Seamless.Management.Components.段階実行再生>(provider,provider.GetRequiredService<ILoggerFactory>());
-        await renderer.Dispatcher.InvokeAsync(async()=>{
-            QueryOptimizationExecution Run(QueryOptimizationStage stage)=>new(stage,Guid.NewGuid(),null,0.5,null,null){
-                ObservedOutputCount=1,Replay=new(5000,[100],true,[],0)
-            };
-            QueryOptimizationComparison Compare()=>new(Guid.NewGuid(),[Run(QueryOptimizationStage.Original),Run(QueryOptimizationStage.Final)]){ArtifactHash=new string('A',64)};
-            var comparison=Compare();
-            Task Show(bool visible=true)=>renderer.Render(new(){{"比較",comparison},{"保存対象",target},{"表示中か",visible}});
-            await Show();
-            var change=renderer.ChangeHandler();
-            var save=renderer.Clicks().Last();
-            renderer.Pending=new(TaskCreationOptions.RunContinuationsAsynchronously);
-            try{
-                if(scenario=="save"){
-                    await renderer.Change(change,"1");
-                    await renderer.Click(save);
-                    Assert.Empty(await store.ListAsync(target));
-                    await renderer.Click(renderer.Clicks().Last());
-                    Assert.Equal(comparison.Executions[1].ExecutionId,Assert.Single(await store.ListAsync(target)).ExecutionId);
-                    return;
-                }
-                if(scenario=="rerun"){comparison=Compare();}
-                await Show(scenario!="hidden");
-                await renderer.Change(change,"1");
-                await Show();
-                Assert.Contains(comparison.Executions[0].ExecutionId.ToString()!,renderer.Text());
-                await renderer.Change(renderer.ChangeHandler(),"1");
-                Assert.Contains(comparison.Executions[1].ExecutionId.ToString()!,renderer.Text());
-            }finally{renderer.Pending.TrySetResult();}
-        });
-    }
-
-    [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task StageReplayKeepsTheNewRunWhenAnEarlierReadFinishes(bool failed){
-        var target=new Seamless.Management.Components.StageReplayTarget("ReplayDb","replay",1,"Sales.OpenOrders");
-        var replay=new QueryOptimizationReplay(5000,[100],true,[],0);
-        using var sessions=new ReplayTestSessions();
-        var pending=new TaskCompletionSource<string?>(TaskCreationOptions.RunContinuationsAsynchronously);
-        var session=Task.FromResult<string?>("session");
-        var store=new ManagerStageReplaySession(new(Root()),sessions,()=>session);
-        var saved=await store.SaveAsync(target,new(1,QueryOptimizationStage.Final,Guid.NewGuid(),1,1,replay){ArtifactHash=new string('A',64),ComparisonId=Guid.NewGuid()});
-        using var provider=new ServiceCollection().AddLogging().AddSingleton<IJSRuntime,StaticRenderScripts>().AddSingleton(store).BuildServiceProvider();
-        await using var renderer=new HtmlRenderer(provider,provider.GetRequiredService<ILoggerFactory>());
-        await renderer.Dispatcher.InvokeAsync(async()=>{
-            PlaybackProbe probe=null!;
-            var view=await renderer.RenderComponentAsync<PlaybackProbe>(ParameterView.FromDictionary(new Dictionary<string,object?>{
-                {"保存対象",target},{"Capture",(Action<PlaybackProbe>)(instance=>probe=instance)}
-            }));
-            session=pending.Task;
-            var change=typeof(Seamless.Management.Components.段階実行再生)
-                .GetMethod("保存切替時Async",System.Reflection.BindingFlags.Instance|System.Reflection.BindingFlags.NonPublic)!;
-            Task Read()=>(Task)change.Invoke(probe,[saved.ExecutionId.ToString()])!;
-            var loading=Read();
-            Assert.False(loading.IsCompleted);
-            var currentId=Guid.NewGuid();
-            var current=new QueryOptimizationExecution(QueryOptimizationStage.Final,currentId,null,0.5,null,null){ObservedOutputCount=1,Replay=replay};
-            await probe.SetParametersAsync(ParameterView.FromDictionary(new Dictionary<string,object?>{
-                {"比較",new QueryOptimizationComparison(Guid.NewGuid(),[current])}
-            }));
-            Assert.Contains(currentId.ToString(),view.ToHtmlString());
-            if(failed){pending.SetException(new IOException("late failure"));}
-            else{pending.SetResult("session");}
-            await loading;
-            await probe.SetParametersAsync(ParameterView.Empty);
-            Assert.Contains(currentId.ToString(),view.ToHtmlString());
-            Assert.DoesNotContain("role=\"status\"",view.ToHtmlString());
-            session=Task.FromResult<string?>("session");
-            await Read();
-            await probe.SetParametersAsync(ParameterView.Empty);
-            Assert.DoesNotContain(currentId.ToString(),view.ToHtmlString());
-            Assert.Contains(saved.ExecutionId.ToString(),view.ToHtmlString());
-        });
-    }
-
-    [Fact]
-    public void StageReplayIncludesEveryRowAtTheSelectedTickInBothDirections(){
-        long[] ticks=[0,0,2,3,3,3,8,long.MaxValue];
-        foreach(var position in new long[]{-1,0,1,2,3,4,8,long.MaxValue,7,3,0}){
-            Assert.Equal(ticks.Count(tick=>tick<=position),Seamless.Management.Components.再生時刻.件数(ticks,position));
-        }
-        Assert.Equal(0,Seamless.Management.Components.再生時刻.件数([],0));
-    }
-
-    [Fact]
-    public async Task StageReplayStopsAtTheCurrentPositionWhenItsDocumentIsHidden(){
-        var execution=new QueryOptimizationExecution(QueryOptimizationStage.Final,Guid.NewGuid(),null,0.5,null,null){
-            ObservedOutputCount=1,Replay=new(5000,[100],false,[],1)
-        };
-        var comparison=new QueryOptimizationComparison(Guid.NewGuid(),[execution]);
-        using var provider=StageReplayRenderServices();
-        await using var renderer=new HtmlRenderer(provider,provider.GetRequiredService<ILoggerFactory>());
-        await renderer.Dispatcher.InvokeAsync(async ()=>{
-            PlaybackProbe probe=null!;
-            var target=new Seamless.Management.Components.StageReplayTarget("demo","demo",1,"Items");
-            var parameters=ParameterView.FromDictionary(new Dictionary<string,object?>{
-                {"比較",comparison},{"保存対象",target},{"Capture",(Action<PlaybackProbe>)(instance=>probe=instance)}
-            });
-            var view=await renderer.RenderComponentAsync<PlaybackProbe>(parameters);
-            typeof(Seamless.Management.Components.段階実行再生)
-                .GetMethod("移動時",System.Reflection.BindingFlags.Instance|System.Reflection.BindingFlags.NonPublic)!.Invoke(probe,[2500L]);
-            var playing=probe.PlayAsync();
-            Assert.False(playing.IsCompleted);
-            Task SetVisible(bool visible)=>probe.SetParametersAsync(ParameterView.FromDictionary(new Dictionary<string,object?>{{"表示中か",visible},{"保存対象",visible?target:null}}));
-            await SetVisible(false);
-            var before=probe.Frames;
-            await playing;
-            Assert.Equal(before,probe.Frames);
-            await probe.PlayAsync();
-            Assert.Equal(before,probe.Frames);
-            await SetVisible(true);
-            var range=System.Text.RegularExpressions.Regex.Match(view.ToHtmlString(),"""type="range"[^>]*value="(\d+)""");
-            Assert.InRange(long.Parse(range.Groups[1].Value),2500,4999);
-            var resumed=probe.PlayAsync();
-            Assert.False(resumed.IsCompleted);
-            await probe.DisposeAsync();
-            await resumed;
-        });
-    }
-
-    [Fact]
-    public async Task StageReplayUpdatesTheFlowScaleForANewComparison(){
-        using var provider=StageReplayRenderServices();
-        await using var renderer=new HtmlRenderer(provider,provider.GetRequiredService<ILoggerFactory>());
-        await renderer.Dispatcher.InvokeAsync(async()=>{
-            PlaybackProbe probe=null!;
-            var view=await renderer.RenderComponentAsync<PlaybackProbe>(ParameterView.FromDictionary(new Dictionary<string,object?>{
-                {"Capture",(Action<PlaybackProbe>)(value=>probe=value)}
-            }));
-            async Task<string> Width(long emitted){
-                var execution=new QueryOptimizationExecution(QueryOptimizationStage.Final,Guid.NewGuid(),null,0.5,null,null){
-                    ObservedOutputCount=1,Replay=new(5000,[100],true,[new([]){RecordsEmitted=emitted}],0)
-                };
-                await probe.SetParametersAsync(ParameterView.FromDictionary(new Dictionary<string,object?>{
-                    {"比較",new QueryOptimizationComparison(Guid.NewGuid(),[execution])}
-                }));
-                var match=System.Text.RegularExpressions.Regex.Match(view.ToHtmlString(),"""stroke-width="([0-9.]+)" stroke="#368263" """);
-                Assert.True(match.Success);
-                return match.Groups[1].Value;
-            }
-            var equal=await Width(1);
-            Assert.NotEqual(equal,await Width(4));
-            Assert.Equal(equal,await Width(1));
-        });
-    }
-
-    [Fact]
-    public async Task StageReplayRendersScanLanesAndMissingRecordStatus(){
-        var id=Guid.NewGuid();
-        var execution=new QueryOptimizationExecution(QueryOptimizationStage.Final,id,null,0.5,null,"System.IO.IOException"){
-            ObservedOutputCount=1,
-            Replay=new(5000,[100],false,[
-                new([
-                    new("ReadRequested",0,0,100,null,true,null),
-                    new("WaitCancelled",0,0,500,2501,null,null),
-                    new("ReadFailed",0,0,2500,null,null,1),
-                    new("DemandReady",1,1,2600,null,null,null),
-                    new("WaitFailed",2,0,2700,2900,null,2),
-                    new("WaitCompleted",3,1,3200,4100,null,null),
-                    new("ReadCancelled",4,0,4900,null,null,995)
-                ]){RecordsEmitted=2,EmissionTicks=[200,3000]}
-            ],2){
-                Joins=[new(3,1,2,false)],
-                OperatorRegions=[new(1,[
-                    new(new string('a',64),"where",[100],[200],false){Incoming=[new("source",[100])]},
-                    new(new string('a',64),"sum",[200],[300],false){Scalar=true,Incoming=[new("where",[200])]},
-                    new(new string('a',64),"source",[],[100],false)
-                ],new(){{"where","Where"},{"sum","Sum"},{"source","Source"}}){
-                    Totals=new(){{"where",new(5,2,new(){{"source",5}})},{"sum",new(2,1,new(){{"where",2}})},{"source",new(0,5)}}
-                }]
-            }
-        };
-        var comparison=new QueryOptimizationComparison(Guid.NewGuid(),[execution]);
-        using var provider=StageReplayRenderServices();
-        await using var renderer=new HtmlRenderer(provider,provider.GetRequiredService<ILoggerFactory>());
-        var markup=await renderer.Dispatcher.InvokeAsync(async ()=>{
-            var parameters=ParameterView.FromDictionary(new Dictionary<string,object?>{{"比較",comparison}});
-            var component=await renderer.RenderComponentAsync<Seamless.Management.Components.段階実行再生>(parameters);
-            return System.Net.WebUtility.HtmlDecode(component.ToHtmlString());
-        });
-        Assert.Contains(id.ToString(),markup);
-        Assert.Contains("ダブルバッファ A/B 時間軸",markup);
-        Assert.Contains("走査からの送出 0 / 2 件",markup);
-        Assert.Contains("aria-label=\"クエリの結果出力 0 / 1 件\"",markup);
-        Assert.Contains("走査の接続先ノードは未記録です。",markup);
-        Assert.Contains("ページ記録の欠落 2 件",markup);
-        Assert.Contains("読込エラー",markup);
-        Assert.Contains("到達時に準備済み",markup);
-        Assert.Contains("先読み要求 · ページ 0 · 0.01 ms",markup);
-        Assert.Contains("待機終了（取消） · 0.05–0.25 ms",markup);
-        Assert.Contains("待機エラー · エラーコード 0x00000002 · 0.27–0.29 ms",markup);
-        Assert.Contains("読込取消 · エラーコード 0x000003E3",markup);
-        Assert.Contains("待機完了 · 0.32–0.41 ms",markup);
-        Assert.Contains("待機開始 0.32 ms へ移動",markup);
-        Assert.Contains("待機終了 0.41 ms へ移動",markup);
-        Assert.Contains("左入力 3 件、右入力 1 件、出力 2 件",markup);
-        Assert.Contains("部分観測",markup);
-        Assert.Contains("この段階の絞り込み流量は未収集です。",markup);
-        Assert.Contains("実行成果物ハッシュは未記録です。",markup);
-        Assert.Contains("aria-label=\"Where where 入力\" aria-pressed=\"false\"",markup);
-        Assert.Contains("aria-label=\"Sum sum 出力\" aria-pressed=\"false\"",markup);
-        var graph=System.Text.RegularExpressions.Regex.Match(markup,"<svg[^>]*aria-label=\"演算子の入出力の再生\"[^>]*>.*?</svg>",
-            System.Text.RegularExpressions.RegexOptions.Singleline);
-        Assert.True(graph.Success);
-        Assert.Contains("Source → Where · 0 / 1 件 · 観測 5 件",graph.Value);
-        Assert.Contains("Where → Sum · 0 / 1 件 · 観測 2 件",graph.Value);
-        Assert.Contains("stroke-width=\"64\"",graph.Value);
-        Assert.Contains("stroke-width=\"25.6\"",graph.Value);
-        Assert.Contains("height=\"150\"",graph.Value[..graph.Value.IndexOf('>')]);
-        Assert.Contains("aria-pressed=\"false\">Where → Sum · 0 / 1 件 · 観測 2 件</button>",markup);
-        Assert.DoesNotContain("選択ポート",markup);
-    }
-
-
-    [Fact]
-    public async Task StageReplayShowsMissingWhereCountsOnlyWhenTheStageHasAWhereNode(){
-        const QueryOptimizationStage stage=QueryOptimizationStage.AfterLogicalOptimization;
-        const string missing="この段階の絞り込み流量は未収集です。";
-        var planKey=new string('a',64);
-        var execution=new QueryOptimizationExecution(stage,Guid.NewGuid(),null,0.5,null,null){
-            ObservedOutputCount=1,Replay=new(100,[30],true,[],0){
-                OperatorRegions=[new(1,[
-                    new(planKey,"source",[],[10,20],true),
-                    new(planKey,"count",[10,20],[30],true){Incoming=[new("source",[10,20])]}
-                ],new(){{"source","入力"},{"count","Count"}})]
-            }
-        };
-        using var provider=StageReplayRenderServices();
-        await using var renderer=new HtmlRenderer(provider,provider.GetRequiredService<ILoggerFactory>());
-
-        var fused=await Render("Count");
-        Assert.Contains("入力 → Count",fused);
-        Assert.DoesNotContain(missing,fused);
-        var withoutTrace=await Render(null);
-        Assert.Contains("入力 → Count",withoutTrace);
-        Assert.DoesNotContain(missing,withoutTrace);
-        var unmeasuredWhere=await Render("Where");
-        Assert.Contains(missing,unmeasuredWhere);
-
-        Task<string> Render(string? label)=>renderer.Dispatcher.InvokeAsync(async ()=>{
-            System.Text.Json.JsonElement? trace=label is null?null:System.Text.Json.JsonSerializer.SerializeToElement(new{
-                StageGraphs=new Dictionary<string,object>{{stage.ToString(),new{Nodes=new[]{new{Id="node",Label=label,Inputs=Array.Empty<string>()}}}}}
-            });
-            var comparison=new QueryOptimizationComparison(Guid.NewGuid(),[execution]){Trace=trace,ArtifactHash=planKey};
-            var parameters=ParameterView.FromDictionary(new Dictionary<string,object?>{{"比較",comparison}});
-            var component=await renderer.RenderComponentAsync<Seamless.Management.Components.段階実行再生>(parameters);
-            return System.Net.WebUtility.HtmlDecode(component.ToHtmlString());
-        });
-    }
-
-    private static ServiceProvider StageReplayRenderServices()=>new ServiceCollection().AddLogging()
-        .AddSingleton<IJSRuntime,StaticRenderScripts>()
-        .AddSingleton<IManagerBrowserSessions>(_=>new ReplayTestSessions())
-        .AddSingleton(provider=>new ManagerStageReplaySession(new(null),provider.GetRequiredService<IManagerBrowserSessions>(),()=>Task.FromResult<string?>(null)))
-        .BuildServiceProvider();
-
-
-    [Fact]
-    public async Task StageReplayShowsOnlyOptedInReturnedValuesAtRecordedTimes(){
-        var rows=new ObjectExecutionResult(1,true,null,[ManagementJson.Element("first sample"),ManagementJson.Element("second sample"),
-            ManagementJson.Element("third sample"),ManagementJson.Element("fourth sample")],[],true);
-        var execution=new QueryOptimizationExecution(QueryOptimizationStage.Final,Guid.NewGuid(),rows,0.5,null,null){
-            ObservedOutputCount=5,Replay=new(5000,[0,0,0,0,100],false,[],0)
-        };
-        using var provider=StageReplayRenderServices();
-        await using var renderer=new HtmlRenderer(provider,provider.GetRequiredService<ILoggerFactory>());
-        var ordinary=await Render(execution,false);
-        Assert.DoesNotContain("first sample",ordinary);
-        var optedIn=await Render(execution,true);
-        Assert.Contains("first sample",optedIn);
-        Assert.Contains("second sample",optedIn);
-        Assert.Contains("third sample",optedIn);
-        Assert.DoesNotContain("fourth sample",optedIn);
-        var pending=await Render(execution with{Replay=execution.Replay with{OutputTicks=[0,100,200,300,400]}},true);
-        Assert.Contains("first sample",pending);
-        Assert.DoesNotContain("second sample",pending);
-        var unrecorded=await Render(execution with{Replay=null},true);
-        Assert.DoesNotContain("first sample",unrecorded);
-        var scalar=await Render(execution with{
-            Result=new(1,false,null,[],[],false),ObservedOutputCount=1,Replay=execution.Replay with{OutputTicks=[0],OutputComplete=true}
-        },true);
-        Assert.Contains("<li><code>null</code></li>",scalar);
-        var archive=Assert.Single(Seamless.Management.Components.StageReplayArchive.FromComparison(new(Guid.NewGuid(),[execution])));
-        var json=System.Text.Json.JsonSerializer.Serialize(archive,ManagementJson.Options);
-        Assert.DoesNotContain("first sample",json);
-
-        Task<string> Render(QueryOptimizationExecution stage,bool samples)=>renderer.Dispatcher.InvokeAsync(async ()=>{
-            var parameters=ParameterView.FromDictionary(new Dictionary<string,object?>{
-                {"比較",new QueryOptimizationComparison(Guid.NewGuid(),[stage])},{"結果出力をサンプル表示か",samples}
-            });
-            var component=await renderer.RenderComponentAsync<Seamless.Management.Components.段階実行再生>(parameters);
-            return System.Net.WebUtility.HtmlDecode(component.ToHtmlString());
-        });
-    }
-
-    [Fact]
-    public async Task StageResultsIdentifyMeasurementModeAndPartialConsumption(){
-        var id=Guid.NewGuid();
-        var rows=new ObjectExecutionResult(1,true,null,[ManagementJson.Element(new{Id=1})],[],true);
-        var comparison=new QueryOptimizationComparison(Guid.NewGuid(),[
-            new(QueryOptimizationStage.Original,id,rows,1.5,null,null){ObservedOutputCount=2},
-            new(QueryOptimizationStage.AfterLogicalOptimization,Guid.NewGuid(),null,2.5,null,"System.IO.IOException"){
-                ObservedOutputCount=1,Replay=new(10,[1],false,[],0)
-            },
-            new(QueryOptimizationStage.AfterPipelineOptimization,null,null,null,"この段階は未対応です。",null)
-        ]);
-        using var provider=new ServiceCollection().AddLogging().AddSingleton<IJSRuntime,StaticRenderScripts>().BuildServiceProvider();
-        await using var renderer=new HtmlRenderer(provider,provider.GetRequiredService<ILoggerFactory>());
-        var markup=await Render(comparison);
-        Assert.Contains(id.ToString(),markup);
-        Assert.Contains("計測範囲は各段階の呼び出し、列挙、応答用の値への変換です。",markup);
-        Assert.Contains("詳細記録なし",markup);
-        Assert.Contains("詳細記録込み",markup);
-        Assert.Contains("実行時の最適化判断は未取得です。",markup);
-        Assert.Contains("表示 1 件・消費 2 件",markup);
-        Assert.Contains("取得上限で終了",markup);
-        Assert.Contains("System.IO.IOException",markup);
-        Assert.Contains("元の LINQ は結果を返し、この段階は例外で終了しました。",markup);
-        Assert.Contains("例外までの観測出力 1 件",markup);
-        Assert.Contains("この段階は未対応です。",markup);
-        var summary=markup[..markup.IndexOf("<details open>",StringComparison.Ordinal)];
-        Assert.Contains("段階別の所要時間",summary);
-        Assert.Contains("1.500 ms",summary);
-        Assert.Contains("2.500 ms",summary);
-        Assert.Contains("詳細記録なし",summary);
-        Assert.Contains("詳細記録込み",summary);
-        Assert.Contains("取得上限で終了",summary);
-        Assert.Contains("例外で終了",summary);
-        Assert.Contains("未計測",summary);
-
-        var complete=rows with{Rows=[rows.Rows[0],ManagementJson.Element(new{Id=2})],HasMore=false};
-        var allStages=await Render(comparison with{Executions=[
-            new(QueryOptimizationStage.Original,id,complete,1,null,null),
-            new(QueryOptimizationStage.AfterLogicalOptimization,Guid.NewGuid(),complete,1,null,null),
-            new(QueryOptimizationStage.AfterPipelineOptimization,Guid.NewGuid(),rows,1,null,null),
-            new(QueryOptimizationStage.Final,Guid.NewGuid(),complete with{Rows=[complete.Rows[1],complete.Rows[0]]},1,null,null)
-        ]});
-        Assert.Contains("結果比較の基準",allStages);
-        Assert.Contains("元の LINQ と結果が一致します。",allStages);
-        Assert.Contains("共通の表示範囲は一致しました。全行の一致は未確認です。",allStages);
-        Assert.Contains("元の LINQ と結果が異なります。",allStages);
-
-        var shortResult=complete with{Rows=[complete.Rows[0]]};
-        foreach(var (original,optimized) in new[]{(shortResult,rows),(rows,shortResult)}){
-            var confirmedDifference=await Render(comparison with{Executions=[
-                new(QueryOptimizationStage.Original,id,original,1,null,null),
-                new(QueryOptimizationStage.Final,Guid.NewGuid(),optimized,1,null,null)
-            ]});
-            Assert.Contains("元の LINQ と結果が異なります。",confirmedDifference);
-            Assert.DoesNotContain("全行の一致は未確認です。",confirmedDifference);
-        }
-
-        var single=await Render(comparison with{Executions=[comparison.Executions[0]]});
-        Assert.DoesNotContain("段階別の所要時間",single);
-        Assert.Contains("1.500 ms",single);
-
-        var originalError=comparison.Executions[1] with{Stage=QueryOptimizationStage.Original};
-        var otherError=originalError with{Stage=QueryOptimizationStage.Final,ExecutionId=Guid.NewGuid()};
-        foreach(var (execution,expected) in new[]{
-            (otherError,"元の LINQ と例外の型と例外までの出力件数が一致します。"),
-            (otherError with{ObservedOutputCount=0},"元の LINQ と同じ型の例外ですが、例外までの出力件数が異なります。"),
-            (otherError with{ObservedOutputCount=null},"元の LINQ と同じ型の例外です。"),
-            (otherError with{ErrorType="System.InvalidOperationException"},"元の LINQ と例外の型が異なります。"),
-            (comparison.Executions[0] with{Stage=QueryOptimizationStage.Final},"元の LINQ は例外で終了し、この段階は結果を返しました。")
-        }){
-            var errorComparison=await Render(comparison with{Executions=[originalError,execution]});
-            Assert.Contains(expected,errorComparison);
-        }
-
-        var final=new QueryOptimizationExecution(QueryOptimizationStage.Final,id,complete,1,null,null){
-            Replay=new(10,[1],true,[],0){OptimizationDecisions=new(1,id,[
-                new("JoinLookup","join-site","PrimaryKey","PrimaryKey",[
-                    new("Hash","Available","EligibleButPointLookupSelected"),new("PrimaryKey","Selected","PrimaryKey")
-                ]){PlanKey="observed-plan",NodeId="fragment0"},
-                new("HistoryScan",null,"HashIndex","InitialLogChanged",[
-                    new("InitialLog","Excluded","InitialLogChanged"),new("HashIndex","Selected","InitialLogChanged")
-                ]){Partition=0,TableId=7,ReadVersion=2},
-                new("NumaCountPlacement",null,"Unpinned","NoImprovement",[
-                    new("Unpinned","Selected","ReturnBaselineDuringComparison"),new("NumaPinned","Compared","NoImprovement")
-                ]){ComparedRoutes=["Unpinned","NumaPinned"],Calibration=[new("BaselineElapsed",1.25,"ms","DirectMeasurement")]}
-            ],1)}
-        };
-        var recorded=await Render(comparison with{Executions=[final]});
-        Assert.Contains("data-plan-key=\"observed-plan\"",recorded);
-        Assert.Contains("fragment0",recorded);
-        Assert.Contains("主キー探索",recorded);
-        Assert.Contains("ハッシュ索引順",recorded);
-        Assert.Contains("ログの世代または範囲が初期ロード時から変わっています。",recorded);
-        Assert.Contains("初期ログ順</th><td>除外",recorded);
-        Assert.Contains("固定なしの経過時間",recorded);
-        Assert.Contains("1.25 ms",recorded);
-        Assert.Contains("今回の比較実測",recorded);
-        Assert.Contains("採取上限などで記録できなかった判断 1 件",recorded);
-        Assert.DoesNotContain("実行時の最適化判断は未取得です。",recorded);
-
-        Task<string> Render(QueryOptimizationComparison result)=>renderer.Dispatcher.InvokeAsync(async ()=>{
-            var parameters=ParameterView.FromDictionary(new Dictionary<string,object?>{{"比較",result}});
-            var component=await renderer.RenderComponentAsync<Seamless.Management.Components.段階実行結果>(parameters);
-            return System.Net.WebUtility.HtmlDecode(component.ToHtmlString());
-        });
-    }
-
-    [Fact]
-    public async Task StageResultsReplaceCodeAndGraphTogether(){
-        var trace=System.Text.Json.JsonSerializer.SerializeToElement(new{
-            SchemaVersion=1,Events=Array.Empty<object>(),LayerTerminations=Array.Empty<object>(),
-            Stages=new{Original="FirstCall();"+new string(' ',50_000)},
-            StageGraphs=new{Original=new{Nodes=new[]{new{Id="call",Label="Call",Inputs=Array.Empty<string>(),Start=0,Length=9}},Complete=true}}
-        });
-        var original=new QueryOptimizationComparison(Guid.NewGuid(),[new(QueryOptimizationStage.Original,null,null,null,"missing",null)]){Trace=trace};
-        using var provider=new ServiceCollection().AddLogging().AddSingleton<IJSRuntime,StaticRenderScripts>().BuildServiceProvider();
-        await using var renderer=new HtmlRenderer(provider,provider.GetRequiredService<ILoggerFactory>());
-        await renderer.Dispatcher.InvokeAsync(async()=>{
-            TestStageResults? view=null;
-            var open=EventCallback.Factory.Create<QueryOptimizationStage>(this,static _=>{});
-            ParameterView Parameters(QueryOptimizationComparison comparison,bool enabled=true)=>ParameterView.FromDictionary(new Dictionary<string,object?>{
-                {"比較",comparison},{"段階図を開く時",enabled?open:default},{"Capture",(Action<TestStageResults>)(value=>view=value)}
-            });
-            var rendered=await renderer.RenderComponentAsync<TestStageResults>(Parameters(original));
-            string Html()=>System.Net.WebUtility.HtmlDecode(rendered.ToHtmlString());
-            const string button="この段階のクエリ図を開く";
-            const string notice="段階別の生成 C# の記録あり";
-            Assert.Contains("FirstCall",Html());
-            Assert.Contains(button,Html());
-            Assert.Contains(notice,Html());
-            if(Environment.GetEnvironmentVariable("SEAMLESS_MEASURE_STAGE_RENDER")=="1"){
-                ThreadMeasurement.Run("Result",()=>{for(var i=0;i<20;i++){view!.Refresh();}});
-            }
-            await view!.SetParametersAsync(Parameters(original,false));
-            Assert.DoesNotContain(button,Html());
-            Assert.Contains("FirstCall",Html());
-            var updated=original with{Trace=System.Text.Json.JsonSerializer.SerializeToElement(new{Stages=new{Original="NextCall();"}})};
-            await view.SetParametersAsync(Parameters(original with{Trace=null}));
-            Assert.DoesNotContain("FirstCall",Html());
-            Assert.DoesNotContain(notice,Html());
-            await view.SetParametersAsync(Parameters(updated));
-            Assert.Contains("NextCall",Html());
-            Assert.DoesNotContain("FirstCall",Html());
-            Assert.DoesNotContain(button,Html());
-            await view.SetParametersAsync(Parameters(original));
-            Assert.Contains(button,Html());
-        });
-    }
-    public sealed class TestStageResults:Seamless.Management.Components.段階実行結果{
-        [Parameter]public Action<TestStageResults> Capture{get;set;}=null!;
-        protected override void OnInitialized()=>this.Capture(this);
-        internal void Refresh()=>this.StateHasChanged();
-    }
-
-    [Fact]
-    public async Task OptimizationHistoryNavigatesRewritesAndReportsMissingNodeCorrespondence(){
-        var trace=OptimizationTraceReader.Read(ManagementJson.Element(new{
-            SchemaVersion=1,LayerTerminations=Array.Empty<object>(),Events=new[]{
-                new{Layer="Pipeline",Phase="SemanticPlan",RuleId="JoinConsumptionPlan",Changed=true,Before="candidate",After="plan"},
-                new{Layer="Syntax",Phase="OptimizeVisitor",RuleId="Optimize.PredicatePushdown",Changed=true,Before="before pushdown",After="after pushdown"},
-                new{Layer="Pipeline",Phase="NormalizeStages",RuleId="Pipeline.Where",Changed=true,Before="before fusion",After="after fusion"},
-                new{Layer="Pipeline",Phase="NormalizeStages",RuleId="Pipeline.Take",Changed=false,Before="unchanged",After="unchanged"}
-            }
-        }),includeCode:true);
-        using var provider=new ServiceCollection().AddLogging().AddSingleton<IJSRuntime,StaticRenderScripts>().BuildServiceProvider();
-        await using var renderer=new HtmlRenderer(provider,provider.GetRequiredService<ILoggerFactory>());
-        var markup=await renderer.Dispatcher.InvokeAsync(async ()=>{
-            var parameters=ParameterView.FromDictionary(new Dictionary<string,object?>{{"追跡",trace}});
-            var component=await renderer.RenderComponentAsync<Seamless.Management.Components.最適化変更履歴>(parameters);
-            return System.Net.WebUtility.HtmlDecode(component.ToHtmlString());
-        });
-        Assert.Contains("1 / 2",markup);
-        Assert.Contains("2 / 2",markup);
-        Assert.Contains("変更の前後の C#",markup);
-        Assert.Contains("Optimize.PredicatePushdown",markup);
-        Assert.DoesNotContain("Syntax ·",markup);
-        Assert.DoesNotContain("JoinConsumptionPlan",markup);
-        Assert.DoesNotContain("Pipeline.Take",markup);
-        Assert.Contains("before pushdown",markup);
-        Assert.Contains("after pushdown",markup);
-        Assert.Contains("この変更のノード対応は未記録です。",markup);
-    }
-
     [Fact]
     public void StageReplayArchiveKeepsRealReadEventsAndExecutionIdentity(){
         var directory=Root();
@@ -679,11 +179,11 @@ public sealed class AdHocQueries{
         Assert.All(scan.Events.Where(entry=>entry.EndTicks.HasValue),wait=>
             Assert.DoesNotContain(emitted,tick=>wait.Ticks<tick&&tick<wait.EndTicks));
 
-        var archive=new Seamless.Management.Components.StageReplayArchive(1,QueryOptimizationStage.AfterPipelineOptimization,Guid.NewGuid(),rows,rows,replay);
+        var archive=new StageReplayArchive(1,QueryOptimizationStage.AfterPipelineOptimization,Guid.NewGuid(),rows,rows,replay);
         var bytes=System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(archive,ManagementJson.Options);
         var archivePath=Path.Combine(directory,"stage-replay.json");
         File.WriteAllBytes(archivePath,bytes);
-        var restored=Seamless.Management.Components.StageReplayArchive.Read(File.ReadAllBytes(archivePath));
+        var restored=StageReplayArchive.Read(File.ReadAllBytes(archivePath));
         Assert.Equal(archive.ExecutionId,restored.ExecutionId);
         Assert.Equal(archive.Stage,restored.Stage);
         Assert.Equal(rows,restored.Observed);
@@ -692,127 +192,6 @@ public sealed class AdHocQueries{
         Assert.Equal(scan.Events,restoredScan.Events);
         Assert.Equal(scan.RecordsEmitted,restoredScan.RecordsEmitted);
         Assert.Equal(emitted,restoredScan.EmissionTicks);
-    }
-
-    [Fact]
-    public async Task ManagerSavedStageReplayReopensTheSameWaitAndIsolatesAccountAndQuery(){
-        var root=Root();
-        var target=new Seamless.Management.Components.StageReplayTarget("ReplayDb","replay",1,"Sales.OpenOrders");
-        var wait=new QueryScanEvent("WaitCompleted",71,1,20,60,true,null);
-        var scan=new QueryScanTimeline([wait]){RecordsEmitted=2,EmissionTicks=[8,72]};
-        var replay=new QueryOptimizationReplay(100,[10,76],true,[scan],0);
-        var archive=new Seamless.Management.Components.StageReplayArchive(1,QueryOptimizationStage.Final,Guid.NewGuid(),2,2,replay){
-            ArtifactHash=new string('A',64),ComparisonId=Guid.NewGuid()
-        };
-        using var sessions=new ReplayTestSessions();
-        Task<string?> BrowserId()=>Task.FromResult<string?>("session");
-        var first=new ManagerStageReplaySession(new(root),sessions,BrowserId);
-        Assert.Empty(await first.ListAsync(target));
-        var saved=await first.SaveAsync(target,archive);
-        Assert.Equal(saved,await first.SaveAsync(target,archive));
-        await Assert.ThrowsAsync<InvalidDataException>(()=>first.SaveAsync(target,archive with{ComparisonId=Guid.NewGuid()}));
-
-        var reopened=new ManagerStageReplaySession(new(root),sessions,BrowserId);
-        var newer=target with{PublishedVersion=2};
-        Assert.Equal(saved,Assert.Single(await reopened.ListAsync(newer)));
-        var restored=await reopened.ReadAsync(newer,archive.ExecutionId);
-        Assert.Equal(archive.ExecutionId,restored.ExecutionId);
-        Assert.Equal(archive.ComparisonId,restored.ComparisonId);
-        Assert.Equal(archive.ArtifactHash,restored.ArtifactHash);
-        Assert.Equal(QueryOptimizationStage.Final,restored.Stage);
-        Assert.Equal((2,2),(restored.Observed,restored.Returned));
-        Assert.Equal(new long[]{10,76},restored.Replay.OutputTicks);
-        var restoredScan=Assert.Single(restored.Replay.Scans);
-        Assert.Equal(wait,Assert.Single(restoredScan.Events));
-        Assert.Equal(new long[]{8,72},restoredScan.EmissionTicks);
-        Assert.Empty(await reopened.ListAsync(target with{ObjectId="Sales.OtherOrders"}));
-        Assert.Empty(await reopened.ListAsync(target with{DefinitionId="another-db"}));
-        Assert.Empty(await reopened.ListAsync(target with{DraftBundleHash=new string('B',64)}));
-
-        var source=target with{ObjectId=null,SourceHash=Seamless.Management.Components.StageReplayTarget.HashSource("q.Sales.Orders.Count()")};
-        await first.SaveAsync(source,archive);
-        Assert.Empty(await reopened.ListAsync(source with{SourceHash=Seamless.Management.Components.StageReplayTarget.HashSource("q.Sales.Orders.Sum(row=>row.Id)")}));
-        var key=new string('C',64);
-        var withSamples=archive with{ExecutionId=Guid.NewGuid(),Replay=replay with{
-            WhereRegions=[new(key,1,true,[new("filter",2,1)])],
-            WhereSamples=new(key,1,"filter",global::Seamless.Execution.QueryProfileWherePort.Passed,[new(10,"42")])
-        }};
-        await first.SaveAsync(target,withSamples);
-        sessions.Permissions=ManagementPermission.View|ManagementPermission.ReadRows|ManagementPermission.Execute;
-        var sourceDenied=await Assert.ThrowsAsync<ManagementException>(()=>reopened.ReadAsync(target,withSamples.ExecutionId));
-        Assert.Equal("Permission",sourceDenied.Code);
-        Assert.Equal(archive.ExecutionId,(await reopened.ReadAsync(target,archive.ExecutionId)).ExecutionId);
-        sessions.Permissions|=ManagementPermission.Apply;
-        await first.SaveAsync(source,withSamples);
-        Assert.Equal(withSamples.ExecutionId,(await reopened.ReadAsync(source,withSamples.ExecutionId)).ExecutionId);
-        sessions.Permissions=ManagementPermission.All;
-        sessions.Name="another-user";
-        Assert.Empty(await reopened.ListAsync(target));
-        var denied=await Assert.ThrowsAsync<ManagementException>(()=>reopened.ReadAsync(target,archive.ExecutionId));
-        Assert.Equal("NotFound",denied.Code);
-        sessions.Name="owner";sessions.Permissions=ManagementPermission.View;
-        denied=await Assert.ThrowsAsync<ManagementException>(()=>reopened.ReadAsync(target,archive.ExecutionId));
-        Assert.Equal("Permission",denied.Code);
-    }
-
-    [Fact]
-    public async Task SavedStageSourceReopensTheExecutedVersionWithCurrentPermissions(){
-        var root=Root();
-        var target=new Seamless.Management.Components.StageReplayTarget("ReplayDb","replay",1,"Sales.OpenOrders");
-        const QueryOptimizationStage stage=QueryOptimizationStage.AfterLogicalOptimization;
-        var code="return rows.Where(predicate);"+new string(' ',140_000);
-        var trace=System.Text.Json.JsonSerializer.SerializeToElement(new{
-            Stages=new{Original="other stage",AfterLogicalOptimization=code},
-            StageGraphs=new{AfterLogicalOptimization=new{Nodes=new[]{new{Id="filter",Label="Where",Inputs=Array.Empty<string>(),Start=7,Length=4}},Complete=true}}
-        });
-        var run=new QueryOptimizationExecution(stage,Guid.NewGuid(),null,1,null,"System.Exception"){
-            ObservedOutputCount=0,Replay=new(1,[],false,[],0)
-        };
-        var comparison=new QueryOptimizationComparison(Guid.NewGuid(),[run]){ArtifactHash=new string('F',64),Trace=trace};
-        var replay=Assert.Single(Seamless.Management.Components.StageReplayArchive.FromComparison(comparison));
-        var planKey=new string('C',64);
-        var archive=replay.WithSource(target,comparison,planKey,["filter"]);
-        Assert.Null(replay.WithSource(target,comparison with{Trace=null},null,null).Source);
-        using var sessions=new ReplayTestSessions();
-        ManagerStageReplaySession Open()=>new(new(root),sessions,()=>Task.FromResult<string?>("session"));
-        var first=Open();
-        await Assert.ThrowsAsync<InvalidDataException>(()=>first.SaveAsync(target,replay.WithSource(target,comparison,null,["filter"])));
-        await Assert.ThrowsAsync<InvalidDataException>(()=>first.SaveAsync(target,replay.WithSource(target,comparison,planKey,["other"])));
-        var entry=await first.SaveAsync(target,archive);
-        Assert.Equal(entry,await first.SaveAsync(target,archive));
-        Assert.Throws<InvalidDataException>(()=>replay.WithSource(target,comparison with{ArtifactHash=new string('B',64)},planKey,["filter"]));
-        Assert.Throws<InvalidDataException>(()=>replay.WithSource(target,comparison with{Executions=[run with{ExecutionId=Guid.NewGuid()}]},planKey,["filter"]));
-        var reopened=Open();
-        var nextVersion=target with{PublishedVersion=2};
-        var restored=await reopened.ReadAsync(nextVersion,entry.ExecutionId);
-        var source=Assert.IsType<Seamless.Management.Components.SavedStageSource>(restored.Source);
-        Assert.Equal(target,source.Target);
-        Assert.Equal(planKey,source.PlanKey);
-        Assert.Equal("filter",Assert.Single(source.MeasuredNodes));
-        var graph=OptimizationStageGraphView.Read(source.Trace,stage);
-        Assert.Equal(code,graph.Code);
-        Assert.Equal(7,Assert.Single(graph.Nodes).Start);
-        Assert.Null(OptimizationStageGraphView.Read(source.Trace,QueryOptimizationStage.Original).Code);
-        await Assert.ThrowsAsync<InvalidDataException>(()=>first.SaveAsync(nextVersion,archive));
-        sessions.Permissions=ManagementPermission.View|ManagementPermission.ReadRows|ManagementPermission.Execute;
-        Assert.Equal("Permission",(await Assert.ThrowsAsync<ManagementException>(()=>first.SaveAsync(target,archive))).Code);
-        var timingOnly=await reopened.ReadAsync(target,entry.ExecutionId);
-        Assert.Null(timingOnly.Source);
-        Assert.False(timingOnly.CanOpenSource);
-        Assert.Equal(run.Replay.DurationTicks,timingOnly.Replay.DurationTicks);
-    }
-
-    private sealed class ReplayTestSessions:IManagerBrowserSessions{
-        public string Name="owner";
-        public ManagementPermission Permissions=ManagementPermission.All;
-        public Guid InstanceId{get;}=Guid.NewGuid();
-        public string PathBase=>"/manager/";
-        public TimeSpan SessionLifetime=>TimeSpan.FromMinutes(1);
-        public UserInfo Authenticate(string? id){
-            if(id!="session"){throw new ManagementException("Authentication","Invalid test session");}
-            return new(this.Name,[new("ReplayDb",this.Permissions)],false);
-        }
-        public void Dispose(){}
     }
 
     [Fact]
@@ -1011,12 +390,12 @@ public sealed class AdHocQueries{
                 }
             }
 
-            var archive=new Seamless.Management.Components.StageReplayArchive(1,QueryOptimizationStage.Final,Guid.NewGuid(),1,1,replay);
+            var archive=new StageReplayArchive(1,QueryOptimizationStage.Final,Guid.NewGuid(),1,1,replay);
             var bytes=System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(archive,ManagementJson.Options);
             File.WriteAllBytes(Path.Combine(root,"bound-scan-replay.json"),bytes);
             var trace=Assert.IsType<string>(steps.GetField("OptimizationTraceJson")!.GetRawConstantValue());
             File.WriteAllText(Path.Combine(root,"bound-scan-trace.json"),trace);
-            var restored=Seamless.Management.Components.StageReplayArchive.Read(bytes);
+            var restored=StageReplayArchive.Read(bytes);
             Assert.Equal(replay.Scans.Length,restored.Replay.Scans.Length);
             for(var index=0;index<replay.Scans.Length;index++){
                 Assert.Equal(replay.Scans[index].Kind,restored.Replay.Scans[index].Kind);
@@ -1026,7 +405,7 @@ public sealed class AdHocQueries{
                 Assert.Equal(replay.Scans[index].EmissionTicks,restored.Replay.Scans[index].EmissionTicks);
             }
             var bad=archive with{Stage=QueryOptimizationStage.Original};
-            Assert.Throws<InvalidDataException>(()=>Seamless.Management.Components.StageReplayArchive.Read(
+            Assert.Throws<InvalidDataException>(()=>StageReplayArchive.Read(
                 System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(bad,ManagementJson.Options)));
 
             QueryOptimizationReplay Record(System.Reflection.MethodInfo entry){
@@ -1131,15 +510,15 @@ public sealed class AdHocQueries{
             var fallback=Assert.Single(Record(incompatible.For(read).Rows,65,Expected(65)).JoinRouteChanges!);
             Assert.Equal((global::Seamless.Linq.JoinStageMeasurement.LookupRoute.Hash,0),(fallback.Route,fallback.PointProbes));
 
-            var archive=new Seamless.Management.Components.StageReplayArchive(1,QueryOptimizationStage.Final,Guid.NewGuid(),
+            var archive=new StageReplayArchive(1,QueryOptimizationStage.Final,Guid.NewGuid(),
                 Expected(65).Length,Expected(65).Length,switched);
             var bytes=Json(archive);
-            Assert.Equal(switched.JoinRouteChanges,Seamless.Management.Components.StageReplayArchive.Read(bytes).Replay.JoinRouteChanges);
+            Assert.Equal(switched.JoinRouteChanges,StageReplayArchive.Read(bytes).Replay.JoinRouteChanges);
             var invalid=switched.JoinRouteChanges!.ToArray();
             invalid[1]=invalid[1] with{Ticks=switched.DurationTicks+1};
-            Assert.Throws<InvalidDataException>(()=>Seamless.Management.Components.StageReplayArchive.Read(
+            Assert.Throws<InvalidDataException>(()=>StageReplayArchive.Read(
                 Json(archive with{Replay=switched with{JoinRouteChanges=invalid}})));
-            Assert.Throws<InvalidDataException>(()=>Seamless.Management.Components.StageReplayArchive.Read(
+            Assert.Throws<InvalidDataException>(()=>StageReplayArchive.Read(
                 Json(archive with{Stage=QueryOptimizationStage.Original})));
             File.WriteAllBytes(Path.Combine(root,"adaptive-join-replay.json"),bytes);
 
@@ -1155,7 +534,7 @@ public sealed class AdHocQueries{
                 return replay;
             }
             int[] Expected(int count)=>Enumerable.Range(1,count).Where(id=>id%3!=0).ToArray();
-            static byte[] Json(Seamless.Management.Components.StageReplayArchive value)=>
+            static byte[] Json(StageReplayArchive value)=>
                 System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(value,ManagementJson.Options);
             global::Seamless.Transactions.Collections.VersionedTransactionalTable<int,(int Id,long Balance)> CreateTable(int id,Func<(int Id,long Balance),int> selector){
                 var name="adaptive"+id;
@@ -1338,11 +717,11 @@ public sealed class AdHocQueries{
         Assert.True(countFlow.Complete);
         var countRange=Assert.Single(countPlan.GeneratedCode!.PlanRanges!,range=>range.NodeId==countFlow.NodeId);
         Assert.Contains(".MoveNext()",countPlan.GeneratedCode.BodyText!.Substring(countRange.Start,countRange.Length));
-        var saved=Assert.Single(Seamless.Management.Components.StageReplayArchive.FromComparison(count.OptimizationComparison));
+        var saved=Assert.Single(StageReplayArchive.FromComparison(count.OptimizationComparison));
         var savedBytes=System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(saved,ManagementJson.Options);
         File.WriteAllBytes(Path.Combine(countEvidence,"reader-count-replay.json"),savedBytes);
         File.WriteAllText(Path.Combine(countEvidence,"reader-count-trace.json"),count.OptimizationComparison.Trace!.Value.GetRawText());
-        var restored=Seamless.Management.Components.StageReplayArchive.Read(savedBytes);
+        var restored=StageReplayArchive.Read(savedBytes);
         var restoredCount=Assert.Single(restored.Replay.OperatorRegions!);
         Assert.Equal(countRegion.Totals[countFlow.NodeId].Input,restoredCount.Totals![countFlow.NodeId].Input);
         Assert.Equal(countRegion.Totals[countFlow.NodeId].Output,restoredCount.Totals[countFlow.NodeId].Output);
@@ -1417,11 +796,11 @@ public sealed class AdHocQueries{
                 Assert.Equal(3,values.Distinct().Count());
                 Assert.All(values,id=>Assert.InRange(id,1,4));
             }else{Assert.Equal(index==1?new[]{100}:new[]{1,4},values.Order());}
-            var archive=Assert.Single(Seamless.Management.Components.StageReplayArchive.FromComparison(sampled.OptimizationComparison));
+            var archive=Assert.Single(StageReplayArchive.FromComparison(sampled.OptimizationComparison));
             var bytes=System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(archive,ManagementJson.Options);
-            Assert.Equal(recorded.Values,Seamless.Management.Components.StageReplayArchive.Read(bytes).Replay.JoinSamples!.Values);
+            Assert.Equal(recorded.Values,StageReplayArchive.Read(bytes).Replay.JoinSamples!.Values);
             var invalid=archive with{Replay=archive.Replay with{JoinSamples=recorded with{JoinNumber=2}}};
-            Assert.Throws<InvalidDataException>(()=>Seamless.Management.Components.StageReplayArchive.Read(
+            Assert.Throws<InvalidDataException>(()=>StageReplayArchive.Read(
                 System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(invalid,ManagementJson.Options)));
         }
         var namedRequest=new ObjectExecutionRequest("JoinStages","Matched",[],ExpectedVersion:1){
@@ -1488,9 +867,9 @@ public sealed class AdHocQueries{
             Assert.Equal(2,order.GetProperty("id").GetInt32());
             Assert.Equal(0,order.GetProperty("amount").GetInt32());
             Assert.Null(replay.JoinSamples);
-            var archive=Assert.Single(Seamless.Management.Components.StageReplayArchive.FromComparison(comparison));
+            var archive=Assert.Single(StageReplayArchive.FromComparison(comparison));
             var bytes=System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(archive,ManagementJson.Options);
-            Assert.Equal(samples.Values,Seamless.Management.Components.StageReplayArchive.Read(bytes).Replay.WhereSamples!.Values);
+            Assert.Equal(samples.Values,StageReplayArchive.Read(bytes).Replay.WhereSamples!.Values);
         }
         var pushed=OptimizationTraceReader.Read(comparison.Trace!.Value,includeCode:true).Events
             .First(change=>change.RuleId=="Optimize.PredicatePushdown"&&change.GraphChange is not null);
@@ -1501,11 +880,11 @@ public sealed class AdHocQueries{
         foreach(var measured in new[]{comparison,namedMeasured}){
             var named=ReferenceEquals(measured,namedMeasured);
             if(named){File.WriteAllText(Path.Combine(joinFlowEvidence,"named-join-flow-trace.json"),measured.Trace!.Value.GetRawText());}
-            foreach(var archived in Seamless.Management.Components.StageReplayArchive.FromComparison(measured).Where(item=>item.Stage!=QueryOptimizationStage.Final)){
+            foreach(var archived in StageReplayArchive.FromComparison(measured).Where(item=>item.Stage!=QueryOptimizationStage.Final)){
                 var bytes=System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(archived,ManagementJson.Options);
                 File.WriteAllBytes(Path.Combine(joinFlowEvidence,(named?"named-":"")+archived.Stage+"-join-flow.json"),bytes);
                 var beforePushdown=archived.Stage==QueryOptimizationStage.Original;
-                var stageGraph=Seamless.Management.Components.OptimizationStageGraphView.Read(measured.Trace!.Value,archived.Stage);
+                var stageGraph=OptimizationStageGraphView.Read(measured.Trace!.Value,archived.Stage);
                 var joinNode=Assert.Single(stageGraph.Nodes,node=>node.Label=="Join");
                 var whereNode=Assert.Single(stageGraph.Nodes,node=>node.Label=="Where");
                 var region=Assert.Single(archived.Replay.OperatorRegions!);
@@ -1522,7 +901,7 @@ public sealed class AdHocQueries{
                     Assert.Equal(joinNode.Id,Assert.Single(distinct.Inputs));
                     Assert.Empty(observedWhere.Incoming??[]);
                 }else{Assert.Equal(joinNode.Id,Assert.Single(observedWhere.Incoming!).SourceNodeId);}
-                var restoredFlowArchive=Seamless.Management.Components.StageReplayArchive.Read(bytes);
+                var restoredFlowArchive=StageReplayArchive.Read(bytes);
                 var restoredRegion=Assert.Single(restoredFlowArchive.Replay.OperatorRegions!);
                 var restoredJoin=Assert.Single(restoredRegion.Flows,flow=>flow.NodeId==joinNode.Id);
                 Assert.Equal(observedJoin.Incoming.Select(edge=>edge.SourceNodeId),restoredJoin.Incoming!.Select(edge=>edge.SourceNodeId));
@@ -1532,9 +911,9 @@ public sealed class AdHocQueries{
             }
         }
         foreach(var stage in stages){
-            var graph=Seamless.Management.Components.OptimizationStageGraphView.Read(comparison.Trace!.Value,stage);
+            var graph=OptimizationStageGraphView.Read(comparison.Trace!.Value,stage);
             Assert.NotEmpty(graph.Nodes);
-            var viewGraph=Seamless.Management.Components.OptimizationStageGraphView.Read(limited.OptimizationComparison.Trace!.Value,stage);
+            var viewGraph=OptimizationStageGraphView.Read(limited.OptimizationComparison.Trace!.Value,stage);
             Assert.NotEmpty(viewGraph.Nodes);
             if(stage!=QueryOptimizationStage.Final){
                 var joinNode=Assert.Single(graph.Nodes,node=>node.Label=="Join");
@@ -1557,24 +936,10 @@ public sealed class AdHocQueries{
             Assert.Equal(new QueryStageJoinCounts(3,1,2,true),Assert.Single(measured.Executions[2].Replay!.Joins!));
             Assert.Equal(new QueryStageJoinCounts(3,1,2,true),Assert.Single(measured.Executions[3].Replay!.Joins??[]));
             var executed=measured.Executions[0];
-            var archive=new Seamless.Management.Components.StageReplayArchive(1,executed.Stage,executed.ExecutionId!.Value,2,2,executed.Replay!);
+            var archive=new StageReplayArchive(1,executed.Stage,executed.ExecutionId!.Value,2,2,executed.Replay!);
             var bytes=System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(archive,ManagementJson.Options);
-            Assert.Equal(executed.Replay!.Joins,Seamless.Management.Components.StageReplayArchive.Read(bytes).Replay.Joins);
+            Assert.Equal(executed.Replay!.Joins,StageReplayArchive.Read(bytes).Replay.Joins);
         }
-        using var provider=new ServiceCollection().AddLogging().BuildServiceProvider();
-        await using var renderer=new HtmlRenderer(provider,provider.GetRequiredService<ILoggerFactory>());
-        var evidence=await renderer.Dispatcher.InvokeAsync(async ()=>{
-            var parameters=ParameterView.FromDictionary(new Dictionary<string,object?>{
-                {"比較",comparison},{"追跡",OptimizationTraceReader.Read(comparison.Trace!.Value,includeCode:true)}
-            });
-            var component=await renderer.RenderComponentAsync<Seamless.Management.Components.最適化記録の概要>(parameters);
-            return System.Net.WebUtility.HtmlDecode(component.ToHtmlString());
-        });
-        Assert.Contains("処理の変更",evidence);
-        Assert.Contains("段階別の生成 C# の記録あり",evidence);
-        Assert.Contains("結果 4 件・例外 0 件・未実行 0 件",evidence);
-        Assert.DoesNotContain("共有台帳は未接続",evidence);
-        Assert.DoesNotContain("個別の効果を照合する対照測定は未接続",evidence);
     }
 
     [Fact]
@@ -1634,7 +999,7 @@ public sealed class AdHocQueries{
             foreach(var execution in comparison.Executions){
                 Assert.Null(execution.UnavailableReason);
                 Assert.Null(execution.ErrorType);
-                var graph=Seamless.Management.Components.OptimizationStageGraphView.Read(comparison.Trace!.Value,execution.Stage);
+                var graph=OptimizationStageGraphView.Read(comparison.Trace!.Value,execution.Stage);
                 var select=Assert.Single(graph.Nodes,node=>node.Label=="Select");
                 var region=Assert.Single(Assert.IsType<QueryStageOperatorRegion[]>(execution.Replay!.OperatorRegions));
                 Assert.Equal(select.Id,Assert.Single(Assert.IsType<string[]>(region.SampleableNodes)));
@@ -1668,7 +1033,7 @@ public sealed class AdHocQueries{
                 Assert.Null(stage.ErrorType);
                 Assert.Equal(expected,stage.Result!.Rows.Select(row=>row.GetProperty("id").GetInt32()));
             });
-            var graph=Seamless.Management.Components.OptimizationStageGraphView.Read(comparison.Trace!.Value,
+            var graph=OptimizationStageGraphView.Read(comparison.Trace!.Value,
                 QueryOptimizationStage.AfterPipelineOptimization);
             Assert.True(graph.Complete,graph.Code);
             Assert.Equal(new[]{"入力","Where","Select","Distinct","Take","ProjectRows"},graph.Nodes.Select(node=>node.Label));
@@ -1711,8 +1076,8 @@ public sealed class AdHocQueries{
             Assert.Equal(9,Assert.Single(execution.Result!.Rows).GetProperty("id").GetInt32());
             var sample=Assert.IsType<QueryStageOperatorSamples>(execution.Replay!.OperatorSamples);
             Assert.Equal(new[]{"9","9","9"},sample.Values.Select(value=>value.Json));
-            var archive=Assert.Single(Seamless.Management.Components.StageReplayArchive.FromComparison(comparison));
-            var restored=Seamless.Management.Components.StageReplayArchive.Read(
+            var archive=Assert.Single(StageReplayArchive.FromComparison(comparison));
+            var restored=StageReplayArchive.Read(
                 System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(archive,ManagementJson.Options));
             Assert.Equal(sample.Values,restored.Replay.OperatorSamples!.Values);
         }
@@ -1808,7 +1173,7 @@ public sealed class AdHocQueries{
                 var count=Assert.Single(region.Counts);
                 Assert.Equal(2,count.InputCount);
                 Assert.Equal(1,count.OutputCount);
-                Assert.Contains(Seamless.Management.Components.OptimizationStageGraphView.Read(comparison.Trace!.Value,QueryOptimizationStage.Final).Nodes,
+                Assert.Contains(OptimizationStageGraphView.Read(comparison.Trace!.Value,QueryOptimizationStage.Final).Nodes,
                     node=>node.Id==count.NodeId&&node.Start is not null);
                 var withSamples=await client.ExecuteFunctionAsync(new(new(FunctionOrigin.DatabaseMember,"db:comparison","comparison",request.ObjectId),
                     request.Arguments,ExpectedVersion:1){OptimizationStages=[QueryOptimizationStage.Final],CaptureStageReplay=true,IncludeOptimizationCode=true,
@@ -1829,7 +1194,7 @@ public sealed class AdHocQueries{
             Assert.True(execution.UnavailableReason is null,$"{execution.Stage}: {execution.UnavailableReason}");
             Assert.Equal(9,execution.Result!.Value!.Value.GetInt32());
         });
-        var limitedGraph=Seamless.Management.Components.OptimizationStageGraphView.Read(limitedComparison.Trace!.Value,QueryOptimizationStage.AfterPipelineOptimization);
+        var limitedGraph=OptimizationStageGraphView.Read(limitedComparison.Trace!.Value,QueryOptimizationStage.AfterPipelineOptimization);
         Assert.Contains(limitedGraph.Nodes,node=>node.Label=="Take"&&node.Start.HasValue);
         Assert.Contains("count: arg0",limitedGraph.Code);
         var limitedReplay=limitedComparison.Executions.Single(execution=>execution.Stage==QueryOptimizationStage.AfterPipelineOptimization).Replay!;
@@ -1850,24 +1215,12 @@ public sealed class AdHocQueries{
         Assert.False(partialRegion.Complete);
         Assert.Equal(2,Assert.Single(partialRegion.Counts).OutputCount);
         var previous=service.GetDefinition(owner,definition.Id);
-        var replayRoot=Root();
-        var replayTarget=new Seamless.Management.Components.StageReplayTarget("ComparisonDb",definition.Id,previous.Version,permitted.ObjectId);
-        var archive=Assert.Single(Seamless.Management.Components.StageReplayArchive.FromComparison(partial.OptimizationComparison));
-        var selectedNode=Assert.Single(partialRegion.Counts,count=>count.InputCount>0);
-        var saved=new ManagerStageReplayStore(replayRoot).Save(owner.Name,replayTarget,
-            archive.WithSource(replayTarget,partial.OptimizationComparison,partialRegion.PlanKey,[selectedNode.NodeId]));
         var changed=definition with{Source=definition.Source with{Files=definition.Source.Files.Select(file=>file with{
             Text=file.Text.Replace("row.Value<100","row.Value<8",StringComparison.Ordinal)
         }).ToArray()}};
         NativeWorkflow.Publish(service,owner,changed,revision:1,version:1);
         var current=service.GetDefinition(owner,definition.Id);
         Assert.NotEqual(previous.ArtifactHash,current.ArtifactHash);
-        var restored=new ManagerStageReplayStore(replayRoot).Read(owner.Name,replayTarget with{PublishedVersion=current.Version},saved.ExecutionId);
-        Assert.Equal(previous.ArtifactHash,restored.ArtifactHash);
-        var savedCode=OptimizationStageGraphView.Read(restored.Source!.Trace,saved.Stage).Code;
-        Assert.Equal(OptimizationStageGraphView.Read(partial.OptimizationComparison.Trace!.Value,saved.Stage).Code,savedCode);
-        var currentPlan=await client.QueryPlansAsync(new(definition.Id,permitted.ObjectId,current.Version){IncludeOptimizationTrace=true});
-        Assert.NotEqual(savedCode,OptimizationStageGraphView.Read(currentPlan.OptimizationTrace!.Value,saved.Stage).Code);
         var staleDiagram=await Assert.ThrowsAsync<ManagementException>(()=>client.QueryPlansAsync(
             new("comparison","Sales.Active",previous.Version){IncludeOptimizationTrace=true}));
         Assert.Equal("SchemaMismatch",staleDiagram.Code);
@@ -2026,8 +1379,8 @@ public sealed class AdHocQueries{
         }
         static void CheckRemoval(PlanOptimizationEvent recorded,string[] removed,string from,string to){
             var graph=recorded.GraphChange!.Value;
-            var before=Seamless.Management.Components.OptimizationStageGraphView.ReadGraph(graph.GetProperty("Before"));
-            var after=Seamless.Management.Components.OptimizationStageGraphView.ReadGraph(graph.GetProperty("After"));
+            var before=OptimizationStageGraphView.ReadGraph(graph.GetProperty("Before"));
+            var after=OptimizationStageGraphView.ReadGraph(graph.GetProperty("After"));
             var removedNodes=graph.GetProperty("Links").EnumerateArray().Select(link=>{
                 Assert.Equal("Removed",link.GetProperty("Kind").GetString());
                 return Assert.Single(before.Nodes,node=>node.Id==link.GetProperty("From").GetString()).Label;
@@ -2073,10 +1426,10 @@ public sealed class AdHocQueries{
             var history=OptimizationTraceReader.Read(comparison.Trace!.Value,includeCode:true);
             var recorded=Assert.Single(history.Events,change=>change.RuleId==rule&&change.GraphChange is not null);
             var graph=recorded.GraphChange!.Value;
-            var before=Seamless.Management.Components.OptimizationStageGraphView.ReadGraph(graph.GetProperty("Before"));
-            var after=Seamless.Management.Components.OptimizationStageGraphView.ReadGraph(graph.GetProperty("After"));
+            var before=OptimizationStageGraphView.ReadGraph(graph.GetProperty("Before"));
+            var after=OptimizationStageGraphView.ReadGraph(graph.GetProperty("After"));
             var destination=Assert.Single(after.Nodes,node=>node.Label==target);
-            var logical=Seamless.Management.Components.OptimizationStageGraphView.Read(
+            var logical=OptimizationStageGraphView.Read(
                 comparison.Trace.Value,QueryOptimizationStage.AfterLogicalOptimization);
             Assert.True(logical.Complete,logical.Code??"No logical code recorded.");
             var logicalNode=Assert.Single(logical.Nodes,node=>node.Label==target);
@@ -2122,7 +1475,7 @@ public sealed class AdHocQueries{
             Assert.Contains(after.Nodes,node=>node.Id==joinNode.Inputs[branch]&&node.Label=="Where");
 
             var (_,destination)=Output(fusions[branch],branch);
-            var before=Seamless.Management.Components.OptimizationStageGraphView.ReadGraph(fusions[branch].GetProperty("Before"));
+            var before=OptimizationStageGraphView.ReadGraph(fusions[branch].GetProperty("Before"));
             var links=fusions[branch].GetProperty("Links").EnumerateArray().ToArray();
             Assert.Equal(2,links.Length);
             Assert.Equal(2,links.Select(link=>link.GetProperty("From").GetString()).Distinct().Count());
@@ -2148,9 +1501,9 @@ public sealed class AdHocQueries{
             Assert.Equal(changes[0].After,changes[1].Before);
             return changes.Select(change=>Assert.IsType<System.Text.Json.JsonElement>(change.GraphChange)).ToArray();
         }
-        static (Seamless.Management.Components.OptimizationStageGraphView Graph,Seamless.Management.Components.OptimizationStageGraphItem Branch)
+        static (OptimizationStageGraphView Graph,OptimizationStageGraphItem Branch)
             Output(System.Text.Json.JsonElement change,int branch){
-            var after=Seamless.Management.Components.OptimizationStageGraphView.ReadGraph(change.GetProperty("After"));
+            var after=OptimizationStageGraphView.ReadGraph(change.GetProperty("After"));
             var concat=Assert.Single(after.Nodes,node=>node.Label=="Concat");
             var select=Assert.Single(after.Nodes,node=>node.Id==concat.Inputs[branch]);
             Assert.Equal("Select",select.Label);
@@ -2331,8 +1684,8 @@ public sealed class AdHocQueries{
             var sampled=await client.ExecuteAdHocQueryAsync(request with{
                 OptimizationStages=[stage],OperatorSample=new(stage,flow.PlanKey,region.InstanceId,node,false)
             });
-            var archive=Assert.Single(Seamless.Management.Components.StageReplayArchive.FromComparison(sampled.OptimizationComparison!));
-            var saved=Seamless.Management.Components.StageReplayArchive.Read(
+            var archive=Assert.Single(StageReplayArchive.FromComparison(sampled.OptimizationComparison!));
+            var saved=StageReplayArchive.Read(
                 System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(archive,ManagementJson.Options));
             Assert.Equal(new[]{"2","4"},saved.Replay.OperatorSamples!.Values.Select(value=>value.Json));
         }
@@ -2354,8 +1707,8 @@ public sealed class AdHocQueries{
             OptimizationStages=[final],WhereSample=new(final,sampledWhere.PlanKey,sampledWhere.InstanceId,
                 Assert.Single(sampledWhere.Counts).NodeId,global::Seamless.Execution.QueryProfileWherePort.Rejected)
         });
-        var archiveWithBoth=Assert.Single(Seamless.Management.Components.StageReplayArchive.FromComparison(withSample.OptimizationComparison!));
-        var restoredBoth=Seamless.Management.Components.StageReplayArchive.Read(
+        var archiveWithBoth=Assert.Single(StageReplayArchive.FromComparison(withSample.OptimizationComparison!));
+        var restoredBoth=StageReplayArchive.Read(
             System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(archiveWithBoth,ManagementJson.Options)).Replay;
         Assert.Equal("-1",Assert.Single(restoredBoth.WhereSamples!.Values).Json);
         Assert.Equal(sampledWhere.InstanceId,NestedFlow(restoredBoth,"Any · 条件が偽のとき").Region.InstanceId);
@@ -2452,7 +1805,7 @@ public sealed class AdHocQueries{
             Assert.Contains("return true;",expanded,StringComparison.Ordinal);
             Assert.Contains("Any(",Code(whenFalse),StringComparison.Ordinal);
 
-            string Code(Seamless.Management.Components.OptimizationStageGraphItem node){
+            string Code(OptimizationStageGraphItem node){
                 Assert.NotNull(node.Start);
                 Assert.NotNull(node.Length);
                 return graph.Code!.Substring(node.Start.Value,node.Length.Value);
@@ -2523,8 +1876,8 @@ public sealed class AdHocQueries{
                 Assert.Equal(expectedCalls,flow.InputTicks.Length);
                 Assert.Equal(expectedCalls,flow.OutputTicks.Length);
             }
-            var archive=Assert.Single(Seamless.Management.Components.StageReplayArchive.FromComparison(comparison),item=>item.Stage==run.Stage);
-            var reopened=Seamless.Management.Components.StageReplayArchive.Read(System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(archive,ManagementJson.Options));
+            var archive=Assert.Single(StageReplayArchive.FromComparison(comparison),item=>item.Stage==run.Stage);
+            var reopened=StageReplayArchive.Read(System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(archive,ManagementJson.Options));
             Assert.Equal(region.Labels,Assert.Single(reopened.Replay.OperatorRegions!).Labels);
         }
     }
@@ -2552,15 +1905,15 @@ public sealed class AdHocQueries{
         var history=OptimizationTraceReader.Read(trace,includeCode:true);
         var change=Assert.Single(history.Events,item=>item.RuleId=="Optimize.PredicatePushdown");
         var graphChange=Assert.IsType<System.Text.Json.JsonElement>(change.GraphChange);
-        var before=Seamless.Management.Components.OptimizationStageGraphView.ReadGraph(graphChange.GetProperty("Before"));
-        var after=Seamless.Management.Components.OptimizationStageGraphView.ReadGraph(graphChange.GetProperty("After"));
+        var before=OptimizationStageGraphView.ReadGraph(graphChange.GetProperty("Before"));
+        var after=OptimizationStageGraphView.ReadGraph(graphChange.GetProperty("After"));
         var link=Assert.Single(graphChange.GetProperty("Links").EnumerateArray());
         Assert.Equal("Moved",link.GetProperty("Kind").GetString());
         Assert.Equal(Assert.Single(before.Nodes,node=>node.Label=="Where").Id,link.GetProperty("From").GetString());
         Assert.Equal(Assert.Single(after.Nodes,node=>node.Label=="SelectMany").Inputs[1],link.GetProperty("To").GetString());
 
         foreach(var execution in comparison.Executions.Where(item=>item.Stage!=QueryOptimizationStage.Final)){
-            var graph=Seamless.Management.Components.OptimizationStageGraphView.Read(trace,execution.Stage);
+            var graph=OptimizationStageGraphView.Read(trace,execution.Stage);
             Assert.True(graph.Complete);
             var selectMany=Assert.Single(graph.Nodes,node=>node.Label=="SelectMany");
             Assert.Equal(2,selectMany.Inputs.Length);
@@ -2579,10 +1932,10 @@ public sealed class AdHocQueries{
             Assert.Equal(filter.Id,observed.NodeId);
             Assert.Equal((6L,4L),(observed.InputCount,observed.OutputCount));
         }
-        var normalized=Seamless.Management.Components.OptimizationStageGraphView.Read(trace,pipeline);
+        var normalized=OptimizationStageGraphView.Read(trace,pipeline);
         Assert.Contains("global::System.Linq.Enumerable.SelectMany<",normalized.Code);
         const QueryOptimizationStage final=QueryOptimizationStage.Final;
-        var finalGraph=Seamless.Management.Components.OptimizationStageGraphView.Read(trace,final);
+        var finalGraph=OptimizationStageGraphView.Read(trace,final);
         var finalFilter=Assert.Single(finalGraph.Nodes,node=>node.Label=="Where");
         Assert.Equal(finalFilter.Id,Assert.Single(finalGraph.Nodes,node=>node.Label=="SelectMany").Inputs[1]);
         Assert.Equal("Where",finalGraph.Code!.Substring(finalFilter.Start!.Value,finalFilter.Length!.Value));
@@ -2593,15 +1946,15 @@ public sealed class AdHocQueries{
         var finalCount=Assert.Single(finalRegion.Counts);
         Assert.Equal(finalFilter.Id,finalCount.NodeId);
         Assert.Equal((6L,4L),(finalCount.InputCount,finalCount.OutputCount));
-        Assert.Equal(finalRegion.PlanKey,Seamless.Management.Components.OptimizationStageGraphView.FinalPlanKey(comparison,response.Plan));
+        Assert.Equal(finalRegion.PlanKey,OptimizationStageGraphView.FinalPlanKey(comparison,response.Plan));
         foreach(var stage in new[]{logical,pipeline,final}){
             var measured=Assert.Single(comparison.Executions,item=>item.Stage==stage);
             var region=Assert.Single(measured.Replay!.WhereRegions!);
             var selected=new QueryStageWhereSampleRequest(stage,region.PlanKey,region.InstanceId,Assert.Single(region.Counts).NodeId,
                 global::Seamless.Execution.QueryProfileWherePort.Passed);
             var sampled=(await client.ExecuteAdHocQueryAsync(request with{OptimizationStages=[stage],WhereSample=selected})).OptimizationComparison!;
-            var archive=Assert.Single(Seamless.Management.Components.StageReplayArchive.FromComparison(sampled));
-            var restored=Seamless.Management.Components.StageReplayArchive.Read(System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(archive,ManagementJson.Options));
+            var archive=Assert.Single(StageReplayArchive.FromComparison(sampled));
+            var restored=StageReplayArchive.Read(System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(archive,ManagementJson.Options));
             var samples=Assert.IsType<QueryStageWhereSamples>(restored.Replay.WhereSamples);
             Assert.Equal((region.PlanKey,region.InstanceId,selected.NodeId,selected.Port),
                 (samples.PlanKey,samples.InstanceId,samples.NodeId,samples.Port));
@@ -2637,7 +1990,7 @@ public sealed class AdHocQueries{
         var comparison=Assert.IsType<QueryOptimizationComparison>(response.OptimizationComparison);
         Assert.Equal(request.OptimizationStages,comparison.Executions.Select(execution=>execution.Stage));
         Assert.All(comparison.Executions,execution=>Assert.Equal(new[]{4,5},execution.Result!.Rows.Select(row=>row.GetInt32())));
-        var graph=Seamless.Management.Components.OptimizationStageGraphView.Read(comparison.Trace!.Value,final);
+        var graph=OptimizationStageGraphView.Read(comparison.Trace!.Value,final);
         var flatten=Assert.Single(graph.Nodes,node=>node.Label=="SelectMany");
         Assert.Equal(2,flatten.Inputs.Length);
         var outer=Assert.Single(graph.Nodes,node=>node.Id==flatten.Inputs[0]);
@@ -2652,7 +2005,7 @@ public sealed class AdHocQueries{
         Assert.Null(replay.WhereSamples);
         var region=Assert.Single(replay.WhereRegions!);
         Assert.True(region.Complete);
-        Assert.Equal(region.PlanKey,Seamless.Management.Components.OptimizationStageGraphView.FinalPlanKey(comparison,response.Plan));
+        Assert.Equal(region.PlanKey,OptimizationStageGraphView.FinalPlanKey(comparison,response.Plan));
         Assert.Collection(region.Counts,
             count=>Assert.Equal((outer.Id,3L,2L),(count.NodeId,count.InputCount,count.OutputCount)),
             count=>Assert.Equal((inner.Id,4L,2L),(count.NodeId,count.InputCount,count.OutputCount)));
@@ -2660,8 +2013,8 @@ public sealed class AdHocQueries{
             var selected=new QueryStageWhereSampleRequest(final,region.PlanKey,region.InstanceId,node,
                 global::Seamless.Execution.QueryProfileWherePort.Passed);
             var sampled=await client.ExecuteAdHocQueryAsync(request with{OptimizationStages=[final],WhereSample=selected});
-            var archive=Assert.Single(Seamless.Management.Components.StageReplayArchive.FromComparison(sampled.OptimizationComparison!));
-            var restored=Seamless.Management.Components.StageReplayArchive.Read(System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(archive,ManagementJson.Options));
+            var archive=Assert.Single(StageReplayArchive.FromComparison(sampled.OptimizationComparison!));
+            var restored=StageReplayArchive.Read(System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(archive,ManagementJson.Options));
             var samples=Assert.IsType<QueryStageWhereSamples>(restored.Replay.WhereSamples);
             Assert.Equal((region.PlanKey,region.InstanceId,node),(samples.PlanKey,samples.InstanceId,samples.NodeId));
             Assert.Equal(expected,samples.Values.Select(item=>item.Json));
@@ -2704,7 +2057,7 @@ public sealed class AdHocQueries{
         foreach(var execution in comparison.Executions){
             Assert.Null(execution.ErrorType);
             Assert.Equal(expectedRows,execution.Result!.Rows.Select(row=>row.GetInt32()));
-            var graph=Seamless.Management.Components.OptimizationStageGraphView.Read(comparison.Trace!.Value,execution.Stage);
+            var graph=OptimizationStageGraphView.Read(comparison.Trace!.Value,execution.Stage);
             var filters=graph.Nodes.Where(node=>node.Label=="Where").ToArray();
             var region=Assert.Single(execution.Replay!.WhereRegions!);
             Assert.True(region.Complete);
@@ -2713,7 +2066,7 @@ public sealed class AdHocQueries{
                 return (count.InputCount,count.OutputCount);
             }));
         }
-        var finalGraph=Seamless.Management.Components.OptimizationStageGraphView.Read(comparison.Trace!.Value,final);
+        var finalGraph=OptimizationStageGraphView.Read(comparison.Trace!.Value,final);
         var innerFilters=finalGraph.Nodes.Where(node=>node.Label=="Where"&&node.Id.StartsWith("enumerated",StringComparison.Ordinal)).ToArray();
         Assert.Equal(2,innerFilters.Length);
         Assert.All(innerFilters,filter=>Assert.Equal("Where",finalGraph.Code!.Substring(filter.Start!.Value,filter.Length!.Value)));
@@ -2722,8 +2075,8 @@ public sealed class AdHocQueries{
         var selection=new QueryStageWhereSampleRequest(final,finalRegion.PlanKey,finalRegion.InstanceId,innerFilters[1].Id,
             global::Seamless.Execution.QueryProfileWherePort.Rejected);
         var sampled=await client.ExecuteAdHocQueryAsync(request with{OptimizationStages=[final],WhereSample=selection});
-        var archive=Assert.Single(Seamless.Management.Components.StageReplayArchive.FromComparison(sampled.OptimizationComparison!));
-        var restored=Seamless.Management.Components.StageReplayArchive.Read(System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(archive,ManagementJson.Options));
+        var archive=Assert.Single(StageReplayArchive.FromComparison(sampled.OptimizationComparison!));
+        var restored=StageReplayArchive.Read(System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(archive,ManagementJson.Options));
         var values=Assert.IsType<QueryStageWhereSamples>(restored.Replay.WhereSamples);
         Assert.Equal(innerFilters[1].Id,values.NodeId);
         Assert.Equal(new[]{"9","10"},values.Values.Select(value=>value.Json));
@@ -2750,7 +2103,7 @@ public sealed class AdHocQueries{
             Assert.Null(execution.ErrorType);
             Assert.Equal(new[]{8,8,18},execution.Result!.Rows.Select(row=>row.GetInt32()));
             Assert.Equal(new QueryStageJoinCounts(3,4,3,true),Assert.Single(execution.Replay!.Joins!));
-            var graph=Seamless.Management.Components.OptimizationStageGraphView.Read(comparison.Trace!.Value,execution.Stage);
+            var graph=OptimizationStageGraphView.Read(comparison.Trace!.Value,execution.Stage);
             var filters=graph.Nodes.Where(node=>node.Label=="Where").ToArray();
             Assert.Equal(3,filters.Length);
             var region=Assert.Single(execution.Replay.WhereRegions!);
@@ -2760,15 +2113,15 @@ public sealed class AdHocQueries{
                 return (count.InputCount,count.OutputCount);
             }));
         }
-        var finalGraph=Seamless.Management.Components.OptimizationStageGraphView.Read(comparison.Trace!.Value,final);
+        var finalGraph=OptimizationStageGraphView.Read(comparison.Trace!.Value,final);
         var orderedFilters=finalGraph.Nodes.Where(node=>node.Label=="Where").ToArray();
         Assert.All(orderedFilters,filter=>Assert.True(filter.Start.HasValue&&filter.Length>0));
         var finalRegion=Assert.Single(comparison.Executions[^1].Replay!.WhereRegions!);
         var selection=new QueryStageWhereSampleRequest(final,finalRegion.PlanKey,finalRegion.InstanceId,orderedFilters[1].Id,
             global::Seamless.Execution.QueryProfileWherePort.Rejected);
         var sampled=await client.ExecuteAdHocQueryAsync(request with{OptimizationStages=[final],WhereSample=selection});
-        var archive=Assert.Single(Seamless.Management.Components.StageReplayArchive.FromComparison(sampled.OptimizationComparison!));
-        var restored=Seamless.Management.Components.StageReplayArchive.Read(System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(archive,ManagementJson.Options));
+        var archive=Assert.Single(StageReplayArchive.FromComparison(sampled.OptimizationComparison!));
+        var restored=StageReplayArchive.Read(System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(archive,ManagementJson.Options));
         var values=Assert.IsType<QueryStageWhereSamples>(restored.Replay.WhereSamples);
         Assert.Equal(orderedFilters[1].Id,values.NodeId);
         Assert.Equal("0",Assert.Single(values.Values).Json);
@@ -2780,7 +2133,7 @@ public sealed class AdHocQueries{
         Assert.Equal(typeof(DivideByZeroException).FullName,failedExecution.ErrorType);
         var partial=Assert.Single(failedExecution.Replay!.WhereRegions!);
         Assert.False(partial.Complete);
-        var failedGraph=Seamless.Management.Components.OptimizationStageGraphView.Read(failed.OptimizationComparison.Trace!.Value,final);
+        var failedGraph=OptimizationStageGraphView.Read(failed.OptimizationComparison.Trace!.Value,final);
         var lastFilter=failedGraph.Nodes.Last(node=>node.Label=="Where");
         var partialCount=Assert.Single(partial.Counts,count=>count.NodeId==lastFilter.Id);
         Assert.Equal((2L,2L),(partialCount.InputCount,partialCount.OutputCount));
@@ -2795,7 +2148,7 @@ public sealed class AdHocQueries{
             Assert.Null(execution.ErrorType);
             Assert.Equal(new[]{8,8,8},execution.Result!.Rows.Select(row=>row.GetInt32()));
             Assert.Equal(new QueryStageJoinCounts(3,4,3,true),Assert.Single(execution.Replay!.Joins!));
-            var graph=Seamless.Management.Components.OptimizationStageGraphView.Read(mixedComparison.Trace!.Value,execution.Stage);
+            var graph=OptimizationStageGraphView.Read(mixedComparison.Trace!.Value,execution.Stage);
             var filters=graph.Nodes.Where(node=>node.Label=="Where").ToArray();
             Assert.Equal(4,filters.Length);
             var region=Assert.Single(execution.Replay.WhereRegions!);
@@ -2841,7 +2194,7 @@ public sealed class AdHocQueries{
         foreach(var execution in comparison.Executions){
             Assert.Null(execution.ErrorType);
             Assert.Equal(expectedRows,execution.Result!.Rows.Select(row=>row.GetInt32()));
-            var graph=Seamless.Management.Components.OptimizationStageGraphView.Read(comparison.Trace!.Value,execution.Stage);
+            var graph=OptimizationStageGraphView.Read(comparison.Trace!.Value,execution.Stage);
             var filters=graph.Nodes.Where(node=>node.Label=="Where").ToArray();
             var region=Assert.Single(execution.Replay!.WhereRegions!);
             Assert.True(region.Complete);
@@ -2878,7 +2231,7 @@ public sealed class AdHocQueries{
         foreach(var execution in comparison.Executions){
             Assert.Null(execution.ErrorType);
             Assert.Equal(expectedRows,execution.Result!.Rows.Select(row=>row.GetInt32()));
-            var graph=Seamless.Management.Components.OptimizationStageGraphView.Read(comparison.Trace!.Value,execution.Stage);
+            var graph=OptimizationStageGraphView.Read(comparison.Trace!.Value,execution.Stage);
             var filters=graph.Nodes.Where(node=>node.Label=="Where").ToArray();
             var region=Assert.Single(execution.Replay!.WhereRegions!);
             Assert.True(region.Complete);
@@ -2925,7 +2278,7 @@ public sealed class AdHocQueries{
         foreach(var execution in comparison.Executions){
             Assert.Null(execution.ErrorType);
             Assert.Equal(new[]{13,11},execution.Result!.Rows.Select(row=>row.GetInt32()));
-            var stageGraph=Seamless.Management.Components.OptimizationStageGraphView.Read(comparison.Trace!.Value,execution.Stage);
+            var stageGraph=OptimizationStageGraphView.Read(comparison.Trace!.Value,execution.Stage);
             var where=Assert.Single(stageGraph.Nodes,node=>node.Label=="Where");
             var replay=Assert.IsType<QueryOptimizationReplay>(execution.Replay);
             var region=Assert.Single(replay.WhereRegions!);
@@ -2934,7 +2287,7 @@ public sealed class AdHocQueries{
             Assert.Null(replay.WhereSamples);
         }
         const QueryOptimizationStage final=QueryOptimizationStage.Final;
-        var graph=Seamless.Management.Components.OptimizationStageGraphView.Read(comparison.Trace!.Value,final);
+        var graph=OptimizationStageGraphView.Read(comparison.Trace!.Value,final);
         var body=Assert.IsType<string>(graph.Code);
         Assert.Contains("Math.Min(takeCap,",body,StringComparison.Ordinal);
         var materialization=terminal[..^2];
@@ -2975,8 +2328,8 @@ public sealed class AdHocQueries{
         var selected=new QueryStageWhereSampleRequest(final,finalRegion.PlanKey,finalRegion.InstanceId,nodeId,
             global::Seamless.Execution.QueryProfileWherePort.Rejected);
         var sampled=await client.ExecuteAdHocQueryAsync(request with{OptimizationStages=[final],WhereSample=selected});
-        var saved=Assert.Single(Seamless.Management.Components.StageReplayArchive.FromComparison(sampled.OptimizationComparison!));
-        var restored=Seamless.Management.Components.StageReplayArchive.Read(System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(saved,ManagementJson.Options));
+        var saved=Assert.Single(StageReplayArchive.FromComparison(sampled.OptimizationComparison!));
+        var restored=StageReplayArchive.Read(System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(saved,ManagementJson.Options));
         var values=Assert.IsType<QueryStageWhereSamples>(restored.Replay.WhereSamples);
         Assert.Equal(nodeId,values.NodeId);
         Assert.Equal("12",Assert.Single(values.Values).Json);
@@ -3025,20 +2378,20 @@ public sealed class AdHocQueries{
         var storeTotal=longTotals[longStore.NodeId];
         Assert.Equal((12L,12L),(storeTotal.Input,storeTotal.Output));
         Assert.Equal(12,storeTotal.Incoming![longLimit.NodeId]);
-        var longFile=Assert.Single(Seamless.Management.Components.StageReplayArchive.FromComparison(longScan.OptimizationComparison));
+        var longFile=Assert.Single(StageReplayArchive.FromComparison(longScan.OptimizationComparison));
         byte[] SerializeRegion(QueryStageOperatorRegion updated)=>
             System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(longFile with{Replay=longFile.Replay with{OperatorRegions=[updated]}},ManagementJson.Options);
-        var savedRegion=Assert.Single(Seamless.Management.Components.StageReplayArchive.Read(SerializeRegion(longFlows)).Replay.OperatorRegions!);
+        var savedRegion=Assert.Single(StageReplayArchive.Read(SerializeRegion(longFlows)).Replay.OperatorRegions!);
         Assert.Equal(32,savedRegion.Totals![longOrder.NodeId].Input);
         Assert.Equal(12,savedRegion.Totals[longLimit.NodeId].Incoming![longOrder.NodeId]);
         Assert.Equal(12,savedRegion.Totals[longStore.NodeId].Incoming![longLimit.NodeId]);
-        Assert.Null(Assert.Single(Seamless.Management.Components.StageReplayArchive.Read(SerializeRegion(longFlows with{Totals=null})).Replay.OperatorRegions!).Totals);
+        Assert.Null(Assert.Single(StageReplayArchive.Read(SerializeRegion(longFlows with{Totals=null})).Replay.OperatorRegions!).Totals);
         var invalidTotals=new Dictionary<string,QueryStageOperatorTotals>(longTotals){
             [longLimit.NodeId]=takeTotal with{Input=11}
         };
-        Assert.Throws<InvalidDataException>(()=>Seamless.Management.Components.StageReplayArchive.Read(SerializeRegion(longFlows with{Totals=invalidTotals})));
+        Assert.Throws<InvalidDataException>(()=>StageReplayArchive.Read(SerializeRegion(longFlows with{Totals=invalidTotals})));
         invalidTotals[longLimit.NodeId]=takeTotal with{Output=7};
-        Assert.Throws<InvalidDataException>(()=>Seamless.Management.Components.StageReplayArchive.Read(SerializeRegion(longFlows with{Totals=invalidTotals})));
+        Assert.Throws<InvalidDataException>(()=>StageReplayArchive.Read(SerializeRegion(longFlows with{Totals=invalidTotals})));
 
         var exceptionalCode=code.Replace("x!=12","120/(x-12)>0",StringComparison.Ordinal);
         var empty=await client.ExecuteAdHocQueryAsync(request with{
@@ -3106,7 +2459,7 @@ public sealed class AdHocQueries{
         Assert.Equal((2,2),(projectedSelect.InputTicks.Length,projectedSelect.OutputTicks.Length));
         Assert.Equal(projectedOrder.NodeId,Assert.Single(projectedSelect.Incoming!).SourceNodeId);
         Assert.Equal(projectedSelect.NodeId,Assert.Single(projectedTake.Incoming!).SourceNodeId);
-        var projectedGraph=Seamless.Management.Components.OptimizationStageGraphView.Read(projectedComparison.Trace!.Value,final);
+        var projectedGraph=OptimizationStageGraphView.Read(projectedComparison.Trace!.Value,final);
         var projectedCode=Assert.Single(projectedGraph.Nodes,node=>node.Id==projectedSelect.NodeId);
         Assert.True(projectedCode.Start.HasValue&&projectedCode.Length>0);
         Assert.Contains("*2",projectedGraph.Code!.Substring(projectedCode.Start!.Value,projectedCode.Length!.Value),StringComparison.Ordinal);
@@ -3151,7 +2504,7 @@ public sealed class AdHocQueries{
         var region=Assert.Single(Assert.IsType<QueryStageOperatorRegion[]>(replay.OperatorRegions));
         var select=Assert.Single(region.Flows,flow=>region.Labels[flow.NodeId]=="Select");
         Assert.Equal(select.NodeId,Assert.Single(Assert.IsType<string[]>(region.SampleableNodes)));
-        var graph=Seamless.Management.Components.OptimizationStageGraphView.Read(comparison.Trace!.Value,final);
+        var graph=OptimizationStageGraphView.Read(comparison.Trace!.Value,final);
         var node=Assert.Single(graph.Nodes,item=>item.Id==select.NodeId);
         Assert.True(node.Start.HasValue&&node.Length>0);
         Assert.Contains("+100",graph.Code!.Substring(node.Start.Value,node.Length!.Value),StringComparison.Ordinal);
@@ -3164,8 +2517,8 @@ public sealed class AdHocQueries{
         var sampledStage=Assert.Single(sampled.Executions);
         var values=Assert.IsType<QueryStageOperatorSamples>(sampledStage.Replay!.OperatorSamples);
         Assert.Equal(new[]{"101","102","103"},values.Values.Select(value=>value.Json));
-        var archived=Assert.Single(Seamless.Management.Components.StageReplayArchive.FromComparison(sampled));
-        var restored=Seamless.Management.Components.StageReplayArchive.Read(
+        var archived=Assert.Single(StageReplayArchive.FromComparison(sampled));
+        var restored=StageReplayArchive.Read(
             System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(archived,ManagementJson.Options));
         Assert.Equal(values.Values,restored.Replay.OperatorSamples!.Values);
         var executor=new UserAccount("executor","",[new(database,ManagementPermission.View|ManagementPermission.ReadRows|ManagementPermission.Execute)]);
@@ -3175,7 +2528,7 @@ public sealed class AdHocQueries{
             var earlierRegion=Assert.Single(Assert.IsType<QueryStageOperatorRegion[]>(earlierReplay.OperatorRegions));
             var earlierSelect=Assert.Single(earlierRegion.Flows,flow=>earlierRegion.Labels[flow.NodeId]=="Select");
             Assert.Equal(earlierSelect.NodeId,Assert.Single(Assert.IsType<string[]>(earlierRegion.SampleableNodes)));
-            var earlierGraph=Seamless.Management.Components.OptimizationStageGraphView.Read(comparison.Trace.Value,earlier.Stage);
+            var earlierGraph=OptimizationStageGraphView.Read(comparison.Trace.Value,earlier.Stage);
             var earlierNode=Assert.Single(earlierGraph.Nodes,item=>item.Id==earlierSelect.NodeId);
             Assert.Equal("Select",earlierGraph.Code!.Substring(earlierNode.Start!.Value,earlierNode.Length!.Value));
             var earlierRequest=request with{
@@ -3259,13 +2612,13 @@ public sealed class AdHocQueries{
             Assert.Null(replay.JoinSamples);
             var measured=Assert.Single(Assert.Single(replay.OperatorRegions!).Flows,flow=>flow.NodeId==select.NodeId);
             Assert.Equal((output?measured.OutputTicks:measured.InputTicks).Take(3),samples.Values.Select(value=>value.Ticks));
-            var archive=Assert.Single(Seamless.Management.Components.StageReplayArchive.FromComparison(comparison));
+            var archive=Assert.Single(StageReplayArchive.FromComparison(comparison));
             byte[] Serialize(QueryStageOperatorSamples value)=>System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(
                 archive with{Replay=archive.Replay with{OperatorSamples=value}},ManagementJson.Options);
-            var restored=Seamless.Management.Components.StageReplayArchive.Read(Serialize(samples));
+            var restored=StageReplayArchive.Read(Serialize(samples));
             Assert.Equal(samples.Values,restored.Replay.OperatorSamples!.Values);
             var altered=samples with{Values=[samples.Values[0] with{Ticks=samples.Values[0].Ticks+1},..samples.Values.Skip(1)]};
-            Assert.Throws<InvalidDataException>(()=>Seamless.Management.Components.StageReplayArchive.Read(Serialize(altered)));
+            Assert.Throws<InvalidDataException>(()=>StageReplayArchive.Read(Serialize(altered)));
         }
         var stale=await client.ExecuteAdHocQueryAsync(request with{OperatorSample=target with{PlanKey=new string('0',64)}});
         Assert.Null(Assert.Single(stale.OptimizationComparison!.Executions).Replay!.OperatorSamples);
@@ -3307,7 +2660,7 @@ public sealed class AdHocQueries{
         Assert.Null(execution.ErrorType);
         Assert.Equal(new[]{22,10,0,16},execution.Result!.Rows.Select(value=>value.GetInt32()));
         Assert.Null(execution.Replay!.OperatorSamples);
-        var graph=Seamless.Management.Components.OptimizationStageGraphView.Read(comparison.Trace!.Value,stage);
+        var graph=OptimizationStageGraphView.Read(comparison.Trace!.Value,stage);
         var projections=graph.Nodes.Where(node=>node.Label=="Select").ToArray();
         var before=stage==QueryOptimizationStage.Original;
         Assert.Equal(before?2:1,projections.Length);
@@ -3325,8 +2678,8 @@ public sealed class AdHocQueries{
         var replay=Assert.Single(result.Executions).Replay!;
         var values=Assert.IsType<QueryStageOperatorSamples>(replay.OperatorSamples);
         Assert.Equal(before?new[]{"11","5","0"}:new[]{"22","10","0"},values.Values.Select(value=>value.Json));
-        var archive=Assert.Single(Seamless.Management.Components.StageReplayArchive.FromComparison(result));
-        var restored=Seamless.Management.Components.StageReplayArchive.Read(
+        var archive=Assert.Single(StageReplayArchive.FromComparison(result));
+        var restored=StageReplayArchive.Read(
             System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(archive,ManagementJson.Options));
         Assert.Equal(values.Values,restored.Replay.OperatorSamples!.Values);
         if(before){
@@ -3392,14 +2745,14 @@ public sealed class AdHocQueries{
         foreach(var execution in comparison.Executions){
             Assert.Null(execution.ErrorType);
             Assert.Equal(expected,execution.Result!.Rows.Select(row=>row.GetInt32()));
-            var stageGraph=Seamless.Management.Components.OptimizationStageGraphView.Read(comparison.Trace!.Value,execution.Stage);
+            var stageGraph=OptimizationStageGraphView.Read(comparison.Trace!.Value,execution.Stage);
             var stageFilter=Assert.Single(stageGraph.Nodes,node=>node.Label=="Where");
             var observed=Assert.Single(execution.Replay!.WhereRegions!);
             Assert.True(observed.Complete);
             var observedCount=Assert.Single(observed.Counts);
             Assert.Equal((stageFilter.Id,6L,4L),(observedCount.NodeId,observedCount.InputCount,observedCount.OutputCount));
         }
-        var graph=Seamless.Management.Components.OptimizationStageGraphView.Read(comparison.Trace!.Value,final);
+        var graph=OptimizationStageGraphView.Read(comparison.Trace!.Value,final);
         var filter=Assert.Single(graph.Nodes,node=>node.Label=="Where");
         Assert.Equal(filter.Id,Assert.Single(graph.Nodes,node=>node.Label.StartsWith("SelectMany",StringComparison.Ordinal)).Inputs[1]);
         Assert.Equal("Where",graph.Code!.Substring(filter.Start!.Value,filter.Length!.Value));
@@ -3410,8 +2763,8 @@ public sealed class AdHocQueries{
         var sample=new QueryStageWhereSampleRequest(final,region.PlanKey,region.InstanceId,filter.Id,
             global::Seamless.Execution.QueryProfileWherePort.Passed);
         var sampled=await client.ExecuteAdHocQueryAsync(request with{OptimizationStages=[final],WhereSample=sample});
-        var stored=Assert.Single(Seamless.Management.Components.StageReplayArchive.FromComparison(sampled.OptimizationComparison!));
-        var restored=Seamless.Management.Components.StageReplayArchive.Read(System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(stored,ManagementJson.Options));
+        var stored=Assert.Single(StageReplayArchive.FromComparison(sampled.OptimizationComparison!));
+        var restored=StageReplayArchive.Read(System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(stored,ManagementJson.Options));
         var values=Assert.IsType<QueryStageWhereSamples>(restored.Replay.WhereSamples);
         Assert.Equal(filter.Id,values.NodeId);
         Assert.Equal(new[]{"1","1","4"},values.Values.Select(item=>item.Json));
@@ -3438,7 +2791,7 @@ public sealed class AdHocQueries{
         foreach(var execution in comparison.Executions){
             Assert.Null(execution.ErrorType);
             Assert.Equal(new[]{1,2,4,5},execution.Result!.Rows.Select(row=>row.GetInt32()));
-            var graph=Seamless.Management.Components.OptimizationStageGraphView.Read(comparison.Trace!.Value,execution.Stage);
+            var graph=OptimizationStageGraphView.Read(comparison.Trace!.Value,execution.Stage);
             var filter=Assert.Single(graph.Nodes,node=>node.Label=="Where");
             var whereCode=graph.Code!.Substring(filter.Start!.Value,filter.Length!.Value);
             if(execution.Stage==final){
@@ -3458,8 +2811,8 @@ public sealed class AdHocQueries{
             var selected=new QueryStageWhereSampleRequest(execution.Stage,region.PlanKey,region.InstanceId,filter.Id,
                 global::Seamless.Execution.QueryProfileWherePort.Passed);
             var sampled=await client.ExecuteAdHocQueryAsync(request with{OptimizationStages=[execution.Stage],WhereSample=selected});
-            var archived=Assert.Single(Seamless.Management.Components.StageReplayArchive.FromComparison(sampled.OptimizationComparison!));
-            var restored=Seamless.Management.Components.StageReplayArchive.Read(System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(archived,ManagementJson.Options));
+            var archived=Assert.Single(StageReplayArchive.FromComparison(sampled.OptimizationComparison!));
+            var restored=StageReplayArchive.Read(System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(archived,ManagementJson.Options));
             var samples=Assert.IsType<QueryStageWhereSamples>(restored.Replay.WhereSamples);
             Assert.Equal(filter.Id,samples.NodeId);
             Assert.Equal(new[]{"1","2","4"},samples.Values.Select(item=>item.Json));
@@ -3502,9 +2855,9 @@ public sealed class AdHocQueries{
             Assert.Equal(new[]{1,4},execution.Result!.Rows.Select(row=>row.GetInt32()));
         }
         var guardedTrace=guarded.OptimizationComparison.Trace!.Value;
-        var logicalGraph=Seamless.Management.Components.OptimizationStageGraphView.Read(guardedTrace,QueryOptimizationStage.AfterLogicalOptimization);
+        var logicalGraph=OptimizationStageGraphView.Read(guardedTrace,QueryOptimizationStage.AfterLogicalOptimization);
         Assert.Equal(2,logicalGraph.Nodes.Count(node=>node.Label=="Where"));
-        var pipelineGraph=Seamless.Management.Components.OptimizationStageGraphView.Read(guardedTrace,pipeline);
+        var pipelineGraph=OptimizationStageGraphView.Read(guardedTrace,pipeline);
         var fused=Assert.Single(pipelineGraph.Nodes,node=>node.Label=="Where");
         var measuredPipeline=Assert.Single(guarded.OptimizationComparison.Executions,execution=>execution.Stage==pipeline);
         var fusedCount=Assert.Single(Assert.Single(measuredPipeline.Replay!.WhereRegions!).Counts);
@@ -3520,38 +2873,29 @@ public sealed class AdHocQueries{
         await using var server=Seamless.Management.Server.ManagementServer.ForLocalOwner(service);
         server.Start();
         using var client=ManagementClient.ForLocalPipe(server.PipeName!);
-        using var provider=new ServiceCollection().AddLogging().BuildServiceProvider();
-        await using var renderer=new HtmlRenderer(provider,provider.GetRequiredService<ILoggerFactory>());
         const string left="new[]{3,1,2}.Where(x=>x>0)";
         const string right="new[]{1,3}.Where(x=>x>0)";
         foreach(var removedInput in new[]{0,1}){
             var outer=removedInput==0?left+".Reverse().Reverse()":left;
             var inner=removedInput==1?right+".Reverse().Reverse()":right;
             var change=Assert.Single(await Record(outer+".Join("+inner+",a=>a,b=>b,(a,b)=>a).ToArray()",[3,1])).GraphChange!.Value;
-            var graph=Seamless.Management.Components.OptimizationStageGraphView.ReadGraph(change.GetProperty("After"));
+            var graph=OptimizationStageGraphView.ReadGraph(change.GetProperty("After"));
             var join=Assert.Single(graph.Nodes,node=>node.Label=="Join");
             Assert.Equal(2,join.Inputs.Length);
             Assert.All(join.Inputs,input=>Assert.Contains(graph.Nodes,node=>node.Id==input&&node.Label=="Where"));
             var edge=Assert.Single(change.GetProperty("Reconnections").EnumerateArray());
             Assert.Equal(join.Inputs[removedInput],edge.GetProperty("From").GetString());
             Assert.Equal(join.Id,edge.GetProperty("To").GetString());
-            var markup=await Render(change);
-            Assert.Contains("つなぎ替え Where → Join · "+(removedInput==0?"左入力":"右入力"),markup);
-            Assert.DoesNotContain("つなぎ替え Where → Join · "+(removedInput==0?"右入力":"左入力"),markup);
             var archive=System.Text.Json.Nodes.JsonNode.Parse(change.GetRawText())!.AsObject();
             archive.Remove("Reconnections");
-            var legacy=await Render(ManagementJson.Element(archive));
-            Assert.Contains("つなぎ替えた接続の対応は未記録です。",legacy);
             archive["Reconnections"]=System.Text.Json.Nodes.JsonNode.Parse("""[{"From":"missing","To":"missing"}]""");
-            var invalid=await Render(ManagementJson.Element(archive));
-            Assert.Contains("つなぎ替えた接続の対応は未記録です。",invalid);
         }
         var both=await Record(left+".Reverse().Reverse().Join("+right+".Reverse().Reverse(),a=>a,b=>b,(a,b)=>a).ToArray()",[3,1]);
         Assert.Equal(2,both.Length);
         Assert.Equal(both[0].After,both[1].Before);
         for(var input=0;input<both.Length;input++){
             var graph=both[input].GraphChange!.Value;
-            var after=Seamless.Management.Components.OptimizationStageGraphView.ReadGraph(graph.GetProperty("After"));
+            var after=OptimizationStageGraphView.ReadGraph(graph.GetProperty("After"));
             var join=Assert.Single(after.Nodes,node=>node.Label=="Join");
             var edge=Assert.Single(graph.GetProperty("Reconnections").EnumerateArray());
             Assert.Equal(join.Inputs[input],edge.GetProperty("From").GetString());
@@ -3560,14 +2904,6 @@ public sealed class AdHocQueries{
         }
         var terminal=Assert.Single(await Record(left+".Reverse().Reverse()",[3,1,2])).GraphChange!.Value;
         Assert.Empty(terminal.GetProperty("Reconnections").EnumerateArray());
-        Assert.Contains("削除後の接続のつなぎ替えはありません。",await Render(terminal));
-
-        Task<string> Render(System.Text.Json.JsonElement graph)=>renderer.Dispatcher.InvokeAsync(async ()=>{
-            var change=new PlanOptimizationEvent(null,null,"Syntax","AlgebraicRewriter","Algebraic.Reverse",null,null,true,null,null,null){GraphChange=graph};
-            var parameters=ParameterView.FromDictionary(new Dictionary<string,object?>{{"変更",change}});
-            var component=await renderer.RenderComponentAsync<Seamless.Management.Components.最適化変更対応図>(parameters);
-            return System.Net.WebUtility.HtmlDecode(component.ToHtmlString());
-        });
 
         async Task<PlanOptimizationEvent[]> Record(string expression,int[] expected){
             var response=await client.ExecuteAdHocQueryAsync(new("Native",1,expression){
@@ -3583,8 +2919,6 @@ public sealed class AdHocQueries{
             return changes;
         }
     }
-
-
 
     [Fact]
     public async Task PublishedScalarReplaysTheInputsAndResultOfAFusedCount(){
@@ -3617,7 +2951,7 @@ public sealed class AdHocQueries{
             Assert.Equal(2L,item.Result!.Value!.Value.GetInt64());
         });
         var final=Assert.Single(comparison.Executions,item=>item.Stage==QueryOptimizationStage.Final);
-        var finalGraph=Seamless.Management.Components.OptimizationStageGraphView.Read(comparison.Trace!.Value,final.Stage);
+        var finalGraph=OptimizationStageGraphView.Read(comparison.Trace!.Value,final.Stage);
         Assert.True(final.Replay!.OperatorRegions?.Length>0,finalGraph.Code);
         var finalCount=Assert.Single(finalGraph.Nodes,node=>node.Label=="LongCount");
         Assert.Contains("MoveNext()",finalGraph.Code!.Substring(finalCount.Start!.Value,finalCount.Length!.Value));
@@ -3628,8 +2962,8 @@ public sealed class AdHocQueries{
         Assert.Equal(1,finalRegion.Totals[finalCount.Id].Output);
         Assert.Equal(Assert.Single(finalCount.Inputs),Assert.Single(finalFlow.Incoming!).SourceNodeId);
         var execution=Assert.Single(comparison.Executions,item=>item.Stage==stage);
-        var logical=Seamless.Management.Components.OptimizationStageGraphView.Read(comparison.Trace!.Value,QueryOptimizationStage.AfterLogicalOptimization);
-        var graph=Seamless.Management.Components.OptimizationStageGraphView.Read(comparison.Trace!.Value,stage);
+        var logical=OptimizationStageGraphView.Read(comparison.Trace!.Value,QueryOptimizationStage.AfterLogicalOptimization);
+        var graph=OptimizationStageGraphView.Read(comparison.Trace!.Value,stage);
         Assert.Equal(logical.Code,graph.Code);
         Assert.DoesNotContain(graph.Nodes,node=>node.Label=="Where");
         var count=Assert.Single(graph.Nodes,node=>node.Label=="LongCount");
@@ -3648,7 +2982,6 @@ public sealed class AdHocQueries{
         var finalSample=Assert.IsType<QueryStageOperatorSamples>(Assert.Single(sampledFinal.OptimizationComparison!.Executions).Replay!.OperatorSamples);
         Assert.Equal("2",Assert.Single(finalSample.Values).Json);
     }
-
 
     [Theory]
     [InlineData("Count")]
@@ -3677,8 +3010,8 @@ public sealed class AdHocQueries{
                 OptimizationStages=[stage],OperatorSample=new(stage,flow.PlanKey,region.InstanceId,node.Id,output)
             });
             var comparison=Assert.IsType<QueryOptimizationComparison>(response.OptimizationComparison);
-            var archive=Assert.Single(Seamless.Management.Components.StageReplayArchive.FromComparison(comparison));
-            var restored=Seamless.Management.Components.StageReplayArchive.Read(
+            var archive=Assert.Single(StageReplayArchive.FromComparison(comparison));
+            var restored=StageReplayArchive.Read(
                 System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(archive,ManagementJson.Options));
             var samples=Assert.IsType<QueryStageOperatorSamples>(restored.Replay.OperatorSamples);
             Assert.Equal(node.Id,samples.NodeId);
@@ -3690,7 +3023,7 @@ public sealed class AdHocQueries{
         await Read(request with{Code=request.Code.Replace("new[]{2,-1,3}","new[]{2,-1,0,3}",StringComparison.Ordinal)},
             result:null,input:3,error:typeof(DivideByZeroException).FullName);
 
-        async Task<(QueryOptimizationExecution Execution,Seamless.Management.Components.OptimizationStageGraphItem Node,QueryStageOperatorRegion Region)>
+        async Task<(QueryOptimizationExecution Execution,OptimizationStageGraphItem Node,QueryStageOperatorRegion Region)>
             Read(AdHocQueryRequest inputRequest,int? result,long input,string? error=null){
             var response=await client.ExecuteAdHocQueryAsync(inputRequest);
             Assert.DoesNotContain(response.Diagnostics,diagnostic=>diagnostic.Severity=="Error");
@@ -3702,7 +3035,7 @@ public sealed class AdHocQueries{
                 if(result.HasValue){Assert.Equal((long)result.Value,item.Result!.Value!.Value.GetInt64());}
             });
             var final=Assert.Single(comparison.Executions,item=>item.Stage==QueryOptimizationStage.Final);
-            var finalGraph=Seamless.Management.Components.OptimizationStageGraphView.Read(comparison.Trace!.Value,final.Stage);
+            var finalGraph=OptimizationStageGraphView.Read(comparison.Trace!.Value,final.Stage);
             Assert.True(final.Replay!.OperatorRegions?.Length>0,finalGraph.Code);
             var finalCount=Assert.Single(finalGraph.Nodes,item=>item.Label==terminal);
             Assert.Contains("TryGetSpan",finalGraph.Code!.Substring(finalCount.Start!.Value,finalCount.Length!.Value));
@@ -3717,8 +3050,8 @@ public sealed class AdHocQueries{
                 var sampled=await client.ExecuteAdHocQueryAsync(inputRequest with{
                     OptimizationStages=[final.Stage],OperatorSample=new(final.Stage,finalFlow.PlanKey,finalRegion.InstanceId,finalCount.Id,false)
                 });
-                var archive=Assert.Single(Seamless.Management.Components.StageReplayArchive.FromComparison(sampled.OptimizationComparison!));
-                var restored=Seamless.Management.Components.StageReplayArchive.Read(
+                var archive=Assert.Single(StageReplayArchive.FromComparison(sampled.OptimizationComparison!));
+                var restored=StageReplayArchive.Read(
                     System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(archive,ManagementJson.Options));
                 var samples=Assert.IsType<QueryStageOperatorSamples>(restored.Replay.OperatorSamples);
                 Assert.Equal(finalCount.Id,samples.NodeId);
@@ -3727,8 +3060,8 @@ public sealed class AdHocQueries{
             }
             var execution=Assert.Single(comparison.Executions,item=>item.Stage==stage);
             var logicalExecution=Assert.Single(comparison.Executions,item=>item.Stage==QueryOptimizationStage.AfterLogicalOptimization);
-            var logical=Seamless.Management.Components.OptimizationStageGraphView.Read(comparison.Trace!.Value,logicalExecution.Stage);
-            var graph=Seamless.Management.Components.OptimizationStageGraphView.Read(comparison.Trace!.Value,stage);
+            var logical=OptimizationStageGraphView.Read(comparison.Trace!.Value,logicalExecution.Stage);
+            var graph=OptimizationStageGraphView.Read(comparison.Trace!.Value,stage);
             Assert.Equal(logical.Code,graph.Code);
             var node=Assert.Single(graph.Nodes,item=>item.Label==terminal);
             Assert.DoesNotContain(graph.Nodes,item=>item.Label=="Where");
@@ -3747,7 +3080,6 @@ public sealed class AdHocQueries{
             return (execution,node,region);
         }
     }
-
 
     [Theory]
     [InlineData("Count")]
@@ -3777,7 +3109,7 @@ public sealed class AdHocQueries{
                 Assert.Equal(error,execution.ErrorType);
                 if(error is null){Assert.Equal(2L,execution.Result!.Value!.Value.GetInt64());}
                 if(execution.Stage==QueryOptimizationStage.Final){continue;}
-                var graph=Seamless.Management.Components.OptimizationStageGraphView.Read(comparison.Trace!.Value,execution.Stage);
+                var graph=OptimizationStageGraphView.Read(comparison.Trace!.Value,execution.Stage);
                 var filter=Assert.Single(graph.Nodes,node=>node.Label=="Where");
                 Assert.Contains(graph.Nodes,node=>node.Label==terminal);
                 Assert.NotNull(execution.Replay!.WhereRegions);
@@ -3830,7 +3162,7 @@ public sealed class AdHocQueries{
                     Assert.Equal(expected,execution.Result!.Rows.Select(row=>row.GetInt32()));
                 }
             }
-            var pipeline=Seamless.Management.Components.OptimizationStageGraphView.Read(comparison.Trace!.Value,
+            var pipeline=OptimizationStageGraphView.Read(comparison.Trace!.Value,
                 QueryOptimizationStage.AfterPipelineOptimization);
             Assert.True(pipeline.Complete,pipeline.Code);
             Assert.Equal(operators,pipeline.Nodes.Skip(1).Select(node=>node.Label));
@@ -3911,8 +3243,8 @@ public sealed class AdHocQueries{
 
         static void Check(PlanOptimizationEvent change,int beforeCount,int afterCount){
             var graph=change.GraphChange!.Value;
-            var before=Seamless.Management.Components.OptimizationStageGraphView.ReadGraph(graph.GetProperty("Before"));
-            var after=Seamless.Management.Components.OptimizationStageGraphView.ReadGraph(graph.GetProperty("After"));
+            var before=OptimizationStageGraphView.ReadGraph(graph.GetProperty("Before"));
+            var after=OptimizationStageGraphView.ReadGraph(graph.GetProperty("After"));
             Assert.Equal(beforeCount,before.Nodes.Count(node=>node.Label=="Where"));
             Assert.Equal(afterCount,after.Nodes.Count(node=>node.Label=="Where"));
             var links=graph.GetProperty("Links").EnumerateArray().ToArray();
@@ -3958,7 +3290,7 @@ public sealed class AdHocQueries{
         var fusedLinks=fused.GraphChange!.Value.GetProperty("Links").EnumerateArray().ToArray();
         Assert.Equal(2,fusedLinks.Length);
         Assert.Single(fusedLinks.Select(link=>link.GetProperty("To").GetString()).Distinct());
-        var final=Seamless.Management.Components.OptimizationStageGraphView.Read(comparison.Trace.Value,QueryOptimizationStage.Final);
+        var final=OptimizationStageGraphView.Read(comparison.Trace.Value,QueryOptimizationStage.Final);
         Assert.Contains(final.Nodes,node=>node.Label=="Where"&&node.Start.HasValue&&node.Length>0);
         Assert.Equal(stages,comparison.Executions.Select(execution=>execution.Stage));
         foreach(var execution in comparison.Executions){
@@ -3990,7 +3322,7 @@ public sealed class AdHocQueries{
             var recording=Assert.Single(execution.Replay.WhereRegions);
             Assert.True(recording.Complete);
             Assert.True(planKeys.Add(recording.PlanKey));
-            var graph=Seamless.Management.Components.OptimizationStageGraphView.Read(measured.Trace!.Value,execution.Stage);
+            var graph=OptimizationStageGraphView.Read(measured.Trace!.Value,execution.Stage);
             Assert.Equal(graph.Nodes.Where(node=>node.Label=="Where").Select(node=>node.Id),recording.Counts.Select(count=>count.NodeId));
             var expected=execution.Stage is QueryOptimizationStage.AfterPipelineOptimization or QueryOptimizationStage.Final
                 ?new[]{(6L,3L)}:new[]{(6L,4L),(4L,3L)};
@@ -4021,10 +3353,10 @@ public sealed class AdHocQueries{
         var path=Root();
         Directory.CreateDirectory(path);
         File.WriteAllText(Path.Combine(path,"stage-flow-trace.json"),measured.Trace!.Value.GetRawText());
-        foreach(var archived in Seamless.Management.Components.StageReplayArchive.FromComparison(measured)){
+        foreach(var archived in StageReplayArchive.FromComparison(measured)){
             var bytes=System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(archived,ManagementJson.Options);
             File.WriteAllBytes(Path.Combine(path,archived.Stage+"-filter-replay.json"),bytes);
-            var read=Seamless.Management.Components.StageReplayArchive.Read(bytes);
+            var read=StageReplayArchive.Read(bytes);
             Assert.Equal(archived.ExecutionId,read.ExecutionId);
             if(archived.Stage==QueryOptimizationStage.Original){
                 var region=Assert.Single(read.Replay.OperatorRegions!);
@@ -4141,7 +3473,7 @@ public sealed class AdHocQueries{
             Assert.Equal(new[]{2,1},execution.Result!.Rows.Select(item=>item.GetInt32()));
             var region=Assert.Single(execution.Replay!.WhereRegions!);
             Assert.True(region.Complete);
-            var graph=Seamless.Management.Components.OptimizationStageGraphView.Read(completed.Trace!.Value,execution.Stage);
+            var graph=OptimizationStageGraphView.Read(completed.Trace!.Value,execution.Stage);
             var filter=Assert.Single(graph.Nodes,node=>node.Label=="Where");
             Assert.True(filter.Start.HasValue&&filter.Length>0);
             var count=Assert.Single(region.Counts);
@@ -4191,7 +3523,7 @@ public sealed class AdHocQueries{
         var baseline=Assert.IsType<QueryOptimizationComparison>(response.OptimizationComparison);
         Assert.Equal(request.OptimizationStages,baseline.Executions.Select(execution=>execution.Stage));
         var trace=baseline.Trace!.Value;
-        var finalGraph=Seamless.Management.Components.OptimizationStageGraphView.Read(trace,QueryOptimizationStage.Final);
+        var finalGraph=OptimizationStageGraphView.Read(trace,QueryOptimizationStage.Final);
         var finalJoin=Assert.Single(finalGraph.Nodes,node=>node.Label=="Join");
         Assert.Equal("Hash",finalJoin.JoinMethod);
         Assert.Equal(finalJoin.Inputs[0],finalJoin.JoinOuterInput);
@@ -4200,7 +3532,7 @@ public sealed class AdHocQueries{
         Assert.StartsWith("new global::Seamless.Linq.ContiguousLookupBuilder<",
             finalGraph.Code!.Substring(finalJoin.Start!.Value,finalJoin.Length!.Value));
         Assert.DoesNotContain("flinq-probe:join-method",finalGraph.Code);
-        var originalGraph=Seamless.Management.Components.OptimizationStageGraphView.Read(trace,QueryOptimizationStage.Original);
+        var originalGraph=OptimizationStageGraphView.Read(trace,QueryOptimizationStage.Original);
         Assert.Null(Assert.Single(originalGraph.Nodes,node=>node.Label=="Join").JoinMethod);
         File.WriteAllText(Path.Combine(root,"array-join-icons-trace.json"),trace.GetRawText());
         foreach(var execution in baseline.Executions){
@@ -4246,11 +3578,11 @@ public sealed class AdHocQueries{
             var observed=Assert.IsType<QueryStageWhereSamples>(execution.Replay!.WhereSamples);
             Assert.Equal(new[]{"4","6","8"},observed.Values.Select(value=>value.Json));
             Assert.All(recorded.Executions.Where(item=>item.Stage!=stage),item=>Assert.Null(item.Replay!.WhereSamples));
-            var archive=Assert.Single(Seamless.Management.Components.StageReplayArchive.FromComparison(recorded),item=>item.Stage==stage);
-            var restored=Seamless.Management.Components.StageReplayArchive.Read(System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(archive,ManagementJson.Options));
+            var archive=Assert.Single(StageReplayArchive.FromComparison(recorded),item=>item.Stage==stage);
+            var restored=StageReplayArchive.Read(System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(archive,ManagementJson.Options));
             Assert.Equal(observed.Values,restored.Replay.WhereSamples!.Values);
             var oversized=archive with{Replay=archive.Replay with{WhereSamples=observed with{Values=[..observed.Values,observed.Values[^1]]}}};
-            Assert.Throws<InvalidDataException>(()=>Seamless.Management.Components.StageReplayArchive.Read(
+            Assert.Throws<InvalidDataException>(()=>StageReplayArchive.Read(
                 System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(oversized,ManagementJson.Options)));
             var withoutDetail=await Assert.ThrowsAsync<ManagementException>(()=>client.ExecuteAdHocQueryAsync(request with{CaptureStageReplay=false,WhereSample=selected}));
             Assert.Equal("InvalidRequest",withoutDetail.Code);
@@ -4339,7 +3671,7 @@ public sealed class AdHocQueries{
         Assert.Equal(10,enumeratedExecution.Result!.Value!.Value.GetInt32());
         var enumeratedCount=Assert.Single(Assert.Single(enumeratedExecution.Replay!.WhereRegions!).Counts);
         Assert.Equal((4L,2L),(enumeratedCount.InputCount,enumeratedCount.OutputCount));
-        var enumeratedGraph=Seamless.Management.Components.OptimizationStageGraphView.Read(enumerated.Trace!.Value,QueryOptimizationStage.Original);
+        var enumeratedGraph=OptimizationStageGraphView.Read(enumerated.Trace!.Value,QueryOptimizationStage.Original);
         var asEnumerable=Assert.Single(enumeratedGraph.Nodes,node=>node.Label=="AsEnumerable");
         var enumeratedWhere=Assert.Single(enumeratedGraph.Nodes,node=>node.Label=="Where");
         Assert.Equal(asEnumerable.Id,Assert.Single(enumeratedWhere.Inputs));
@@ -4352,22 +3684,22 @@ public sealed class AdHocQueries{
         Assert.Equal(2,count.OutputCount);
         var plan=Assert.Single(response.Plan!.Selection.Plans,plan=>QueryVisualizationData.PlanKey(plan)==region.PlanKey);
         Assert.Contains(plan.Nodes,node=>node.Id==count.NodeId&&node.Label=="Where");
-        Assert.Equal(region.PlanKey,Seamless.Management.Components.OptimizationStageGraphView.FinalPlanKey(comparison,response.Plan));
-        Assert.Null(Seamless.Management.Components.OptimizationStageGraphView.FinalPlanKey(
+        Assert.Equal(region.PlanKey,OptimizationStageGraphView.FinalPlanKey(comparison,response.Plan));
+        Assert.Null(OptimizationStageGraphView.FinalPlanKey(
             comparison with{ArtifactHash=new string('0',64)},response.Plan));
         var differentBody=plan with{GeneratedCode=plan.GeneratedCode! with{BodyText="return 0;"}};
-        Assert.Null(Seamless.Management.Components.OptimizationStageGraphView.FinalPlanKey(comparison,
+        Assert.Null(OptimizationStageGraphView.FinalPlanKey(comparison,
             response.Plan with{Selection=response.Plan.Selection with{Plans=[differentBody]}}));
         var callSite=Assert.IsType<ExecutionPlanCallSite>(plan.CallSite);
         var secondCallSite=plan with{CallSite=callSite with{Start=callSite.Start+1}};
-        Assert.Null(Seamless.Management.Components.OptimizationStageGraphView.FinalPlanKey(comparison,
+        Assert.Null(OptimizationStageGraphView.FinalPlanKey(comparison,
             response.Plan with{Selection=response.Plan.Selection with{Plans=[plan,secondCallSite]}}));
-        var archive=Assert.Single(Seamless.Management.Components.StageReplayArchive.FromComparison(comparison),item=>item.Stage==QueryOptimizationStage.Final);
+        var archive=Assert.Single(StageReplayArchive.FromComparison(comparison),item=>item.Stage==QueryOptimizationStage.Final);
         var archiveDirectory=Root();
         Directory.CreateDirectory(archiveDirectory);
         var archivePath=Path.Combine(archiveDirectory,"editor-where-stage-replay.json");
         File.WriteAllBytes(archivePath,System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(archive,ManagementJson.Options));
-        var restored=Seamless.Management.Components.StageReplayArchive.Read(File.ReadAllBytes(archivePath));
+        var restored=StageReplayArchive.Read(File.ReadAllBytes(archivePath));
         Assert.Equal(comparison.ComparisonId,restored.ComparisonId);
         Assert.Equal(response.Plan.ArtifactHash,restored.ArtifactHash);
         Assert.Equal(final.ExecutionId,restored.ExecutionId);
@@ -4375,19 +3707,8 @@ public sealed class AdHocQueries{
         Assert.Equal(region.PlanKey,restoredRegion.PlanKey);
         Assert.Equal(region.Counts,restoredRegion.Counts);
         var invalid=archive with{Replay=archive.Replay with{WhereRegions=[region with{Counts=[count with{OutputCount=5}]}]}};
-        Assert.Throws<InvalidDataException>(()=>Seamless.Management.Components.StageReplayArchive.Read(
+        Assert.Throws<InvalidDataException>(()=>StageReplayArchive.Read(
             System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(invalid,ManagementJson.Options)));
-        using var provider=StageReplayRenderServices();
-        await using var renderer=new HtmlRenderer(provider,provider.GetRequiredService<ILoggerFactory>());
-        var markup=await renderer.Dispatcher.InvokeAsync(async ()=>{
-            var parameters=ParameterView.FromDictionary(new Dictionary<string,object?>{{"比較",comparison with{Executions=[final]}}});
-            var component=await renderer.RenderComponentAsync<Seamless.Management.Components.段階実行再生>(parameters);
-            return System.Net.WebUtility.HtmlDecode(component.ToHtmlString());
-        });
-        Assert.Contains("判定済み 4 件、通過 2 件、除外 2 件",markup);
-        Assert.Contains(restored.ArtifactHash!,markup);
-        Assert.Contains("stroke-width=\"24\"",markup);
-        Assert.Contains("stroke-width=\"12\"",markup);
         var ordinary=await client.ExecuteAdHocQueryAsync(request with{CaptureStageReplay=false});
         Assert.All(ordinary.OptimizationComparison!.Executions,execution=>Assert.Null(execution.Replay));
         var failed=await client.ExecuteAdHocQueryAsync(request with{
@@ -4412,7 +3733,7 @@ public sealed class AdHocQueries{
             Assert.True(whereRegion.Complete);
             var observed=Assert.Single(whereRegion.Counts);
             Assert.Equal((4L,2L),(observed.InputCount,observed.OutputCount));
-            var graph=Seamless.Management.Components.OptimizationStageGraphView.Read(projection.Trace!.Value,execution.Stage);
+            var graph=OptimizationStageGraphView.Read(projection.Trace!.Value,execution.Stage);
             Assert.Contains(graph.Nodes,node=>node.Label=="Where"&&node.Id==observed.NodeId);
         }
         var projectedFinal=Assert.Single(projection.Executions,execution=>execution.Stage==QueryOptimizationStage.Final);
@@ -4437,13 +3758,13 @@ public sealed class AdHocQueries{
             Assert.True(item.Complete);
             Assert.All(item.InputTicks.Concat(item.OutputTicks),tick=>Assert.InRange(tick,0,projectedFinal.Replay.DurationTicks));
         });
-        var projectedArchives=Seamless.Management.Components.StageReplayArchive.FromComparison(projection);
+        var projectedArchives=StageReplayArchive.FromComparison(projection);
         Assert.Equal(projection.Executions.Select(execution=>execution.ExecutionId),projectedArchives.Select(archive=>(Guid?)archive.ExecutionId));
         var projectedArchive=Assert.Single(projectedArchives,archive=>archive.Stage==QueryOptimizationStage.Final);
         var projectedBytes=System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(projectedArchive,ManagementJson.Options);
         var projectedFile=Path.Combine(archiveDirectory,"editor-operator-stage-replay.json");
         File.WriteAllBytes(projectedFile,projectedBytes);
-        var projectedRestored=Seamless.Management.Components.StageReplayArchive.Read(projectedBytes);
+        var projectedRestored=StageReplayArchive.Read(projectedBytes);
         var restoredFlows=Assert.Single(projectedRestored.Replay.OperatorRegions!).Flows;
         Assert.Equal(intoSelect.Ticks,Assert.Single(Assert.Single(restoredFlows,item=>item.NodeId==select.NodeId).Incoming!).Ticks);
         var restoredSum=Assert.Single(restoredFlows,item=>item.Scalar);
@@ -4451,7 +3772,7 @@ public sealed class AdHocQueries{
         Assert.Equal(intoSum.Ticks,Assert.Single(restoredSum.Incoming!).Ticks);
         var invalidFlow=select with{Incoming=[intoSelect with{Ticks=[-1]}]};
         var invalidArchive=projectedArchive with{Replay=projectedArchive.Replay with{OperatorRegions=[flows with{Flows=[filter,invalidFlow,sum]}]}};
-        Assert.Throws<InvalidDataException>(()=>Seamless.Management.Components.StageReplayArchive.Read(
+        Assert.Throws<InvalidDataException>(()=>StageReplayArchive.Read(
             System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(invalidArchive,ManagementJson.Options)));
 
         var truncated=await client.ExecuteAdHocQueryAsync(request with{
@@ -4488,7 +3809,7 @@ public sealed class AdHocQueries{
         var replay=Assert.IsType<QueryOptimizationReplay>(initialExecution.Replay);
         Assert.Null(replay.OperatorSamples);
         var region=Assert.Single(Assert.IsType<QueryStageOperatorRegion[]>(replay.OperatorRegions));
-        var graph=Seamless.Management.Components.OptimizationStageGraphView.Read(comparison.Trace!.Value,stage);
+        var graph=OptimizationStageGraphView.Read(comparison.Trace!.Value,stage);
         var node=Assert.Single(graph.Nodes,item=>item.Label=="Select");
         Assert.Contains(node.Id,region.SampleableNodes??[]);
         Assert.Contains("*2",graph.Code!.Substring(node.Start!.Value,node.Length!.Value),StringComparison.Ordinal);
@@ -4506,8 +3827,8 @@ public sealed class AdHocQueries{
             Assert.Null(execution.ErrorType);
             var values=Assert.IsType<QueryStageOperatorSamples>(execution.Replay!.OperatorSamples);
             Assert.Equal(output?new[]{"62","64","66"}:new[]{"31","32","33"},values.Values.Select(value=>value.Json));
-            var archive=Assert.Single(Seamless.Management.Components.StageReplayArchive.FromComparison(sampled));
-            var restored=Seamless.Management.Components.StageReplayArchive.Read(
+            var archive=Assert.Single(StageReplayArchive.FromComparison(sampled));
+            var restored=StageReplayArchive.Read(
                 System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(archive,ManagementJson.Options));
             Assert.Equal(values.Values,restored.Replay.OperatorSamples!.Values);
         }
@@ -4646,7 +3967,7 @@ public sealed class AdHocQueries{
             Assert.True(targetPlan.FromDraft);
             Assert.True(targetPlan.Selection.Plans.Length>0||targetPlan.Selection.UnexpandedSourcePlan is not null,target);
             if(target=="Projected"){
-                var stage=Seamless.Management.Components.OptimizationStageGraphView.Read(
+                var stage=OptimizationStageGraphView.Read(
                     Assert.IsType<System.Text.Json.JsonElement>(targetPlan.OptimizationTrace),QueryOptimizationStage.Original);
                 Assert.Contains(stage.Nodes,node=>node.Label=="Where");
             }
@@ -4711,7 +4032,7 @@ public sealed class AdHocQueries{
                 Assert.Equal(region.PlanKey,comparison.FinalPlanKey);
                 var count=Assert.Single(region.Counts);
                 Assert.Equal((2L,1L),(count.InputCount,count.OutputCount));
-                Assert.Contains(Seamless.Management.Components.OptimizationStageGraphView.Read(comparison.Trace!.Value,QueryOptimizationStage.Final).Nodes,
+                Assert.Contains(OptimizationStageGraphView.Read(comparison.Trace!.Value,QueryOptimizationStage.Final).Nodes,
                     node=>node.Id==count.NodeId&&node.Start is not null);
                 var sampled=await service.ExecuteAdHocQueryAsync(owner,new("PreviewDb",1,"0"){
                     Draft=key,DraftObject=new("PreviewDb",target,[ManagementJson.Element(19L)],ExpectedVersion:1){IncludeOptimizationCode=true},

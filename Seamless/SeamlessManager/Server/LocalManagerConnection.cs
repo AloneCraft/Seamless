@@ -3,7 +3,7 @@ using System.Text.Json;
 
 namespace Seamless.Management.Server;
 
-/// <summary>ネイティブTCPの待受け場所に依存しない、同一OS所有者のブラウザー起動入口。</summary>
+/// <summary>ネイティブTCPの待受け場所に依存しない、同一OS所有者の管理接続の入口。</summary>
 public sealed record LocalManagerConnection(Guid InstanceId,string PipeName,int Pid,DateTime CreationUtc){
     public string? ProcessIdentity{get;init;}
     public string? UnixPipePath{get;init;}
