@@ -122,10 +122,11 @@ public sealed class ManagementPlacementTests{
                     reader.Dispose();
                     throw;
                 }
-                release=Task.Run(async()=>{
-                    await Task.Delay(350);
+                // 共用の実行枠が埋まっていても遅れないよう、専用のスレッドで閉じる。
+                release=Task.Factory.StartNew(()=>{
+                    Thread.Sleep(350);
                     reader.Dispose();
-                });
+                },CancellationToken.None,TaskCreationOptions.LongRunning,TaskScheduler.Default);
             });
         }finally{
             if(release is not null){await release;}
