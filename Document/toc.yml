@@ -1,5 +1,7 @@
 - name: Home
   href: index.md
+- name: 図で分かる
+  href: guide.html
 - name: Guides
   href: guides/
 - name: Architecture

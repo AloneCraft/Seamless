@@ -1,0 +1,238 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>図で分かる Seamless — 仕組み・工夫・妥協・限界</title>
+  <meta name="description" content="Seamless が何を解決するか、なぜ速くできるのか、何をあきらめたのかを、動かせる図で説明します。" />
+  <link rel="stylesheet" href="public/page-design/tokens.css" />
+  <link rel="stylesheet" href="guide.css" />
+</head>
+<body>
+  <header class="guide-head">
+    <div class="wrap">
+      <p class="crumb"><a href="index.html">Seamless</a> › 図で分かる Seamless</p>
+      <h1>図で分かる Seamless</h1>
+      <p class="lead">Seamless は、C# のプログラムの中に置けるデータベースと、データ探しの文を速いコードに変える道具です。</p>
+      <p>このページでは、はじめての人に向けて、仕組みから限界までを順に説明します。どの章にも、動かせる図があります。</p>
+      <nav class="toc" aria-label="このページの章">
+        <a href="#what">1. 何をする物か</a>
+        <a href="#first">2. はじめての一歩</a>
+        <a href="#how">3. 仕組み</a>
+        <a href="#trick">4. 速さの工夫</a>
+        <a href="#tradeoff">5. 妥協したこと</a>
+        <a href="#limit">6. 限界</a>
+        <a href="#future">7. これから</a>
+      </nav>
+    </div>
+  </header>
+
+  <main class="wrap">
+    <section id="what" class="chapter">
+      <h2>1. 何をする物か</h2>
+      <p>在庫、名簿、注文の記録。プログラムは、たくさんのデータをしまい、必要な物だけを探します。ふつうは、<strong>データベース</strong>という別のプログラムに頼みます。</p>
+      <p><strong>困りごと:</strong> 別のプログラムに頼むと、質問の文を作り、送り、返事を C# の形に直す手間が毎回かかります。文の間違いは、動かすまで分からないこともあります。</p>
+      <p><strong>Seamless の答え:</strong> データベースを、あなたのプログラムの中に置きます。質問は C# で書くので、多くの間違いを組み立てのときに見つけられます。</p>
+
+      <figure class="fig" id="fig-path">
+        <figcaption><strong>在庫を 1 件調べるまでの道のり</strong><span>2 つの方法を切り替えてください。</span></figcaption>
+        <div class="seg-buttons" role="group" aria-label="データベースの場所" data-role="modes"></div>
+        <ol class="flow" data-role="flow"></ol>
+        <button type="button" data-role="play">1 段ずつ見る</button>
+        <p class="detail" data-role="detail" aria-live="polite"></p>
+        <p class="note">主キー（1 件を決める番号）で探す場合の図です。段の数は、速さの比ではありません。1 バイトごとの記録は<a href="architecture/ORマッパーとの相違.html">読み書きの比較</a>にあります。</p>
+      </figure>
+    </section>
+
+    <section id="first" class="chapter">
+      <h2>2. はじめての一歩</h2>
+      <p>必要な言葉は 3 つだけです。</p>
+      <dl class="terms">
+        <div><dt>LINQ</dt><dd>C# に最初からある、データ探しの書き方です。<code>Where</code> で選び、<code>Select</code> で形を変えます。</dd></div>
+        <div><dt>FLinq</dt><dd>Seamless の一部です。LINQ で書いた文を、組み立てのときに速い形へ置き換えます。</dd></div>
+        <div><dt>取引</dt><dd>「全部できたか、何もしなかったか」のどちらかにする、書き込みのまとまりです。トランザクションとも呼びます。</dd></div>
+      </dl>
+
+      <figure class="fig" id="fig-first">
+        <figcaption><strong>「選んで、2 倍して、足す」をやってみる</strong><span>数を書き換えたり、境目を動かしたりしてください。</span></figcaption>
+        <div class="cells" data-role="inputs"></div>
+        <div class="seg-buttons">
+          <button type="button" data-role="add">1 つ増やす</button>
+          <button type="button" data-role="remove">1 つ減らす</button>
+        </div>
+        <label class="slider">この数より大きい物を選ぶ <output data-role="value"></output>
+          <input type="range" min="-5" max="9" value="0" data-role="range" /></label>
+        <pre class="code"><code data-role="code"></code></pre>
+        <h4>選ばれた数</h4>
+        <div class="chips" data-role="picked"></div>
+        <h4>2 倍した数</h4>
+        <div class="chips" data-role="doubled"></div>
+        <p class="detail" data-role="detail" aria-live="polite"></p>
+        <p class="note">書くのは、ふつうの LINQ です。Seamless 用の特別な命令は出てきません。</p>
+      </figure>
+
+      <h3>自分のパソコンで動かす</h3>
+      <ol class="steps">
+        <li><a href="https://dotnet.microsoft.com/download">.NET 10 SDK</a> を入れます。</li>
+        <li><a href="https://github.com/AloneCraft/Seamless/releases/latest">公開ページ</a>から、<code>.nupkg</code> のファイルを 1 つのフォルダーへ取り込みます。</li>
+        <li>次の 2 行を実行します。1 行目で、取り込んだフォルダーを部品の置き場として登録します。</li>
+      </ol>
+      <pre class="code"><code>dotnet nuget add source &lt;取り込んだフォルダー&gt; --name seamless-local
+dotnet add package Seamless --version 0.1.0</code></pre>
+      <p>続きは<a href="guides/はじめに.html">5 分で始める Seamless</a>にあります。</p>
+    </section>
+
+    <section id="how" class="chapter">
+      <h2>3. 仕組み</h2>
+      <p>Seamless は 2 つの場面で働きます。<strong>組み立てるとき</strong>はコードを作り、<strong>動いているとき</strong>はデータを守ります。</p>
+
+      <figure class="fig" id="fig-build">
+        <figcaption><strong>組み立てるとき: 文がループに変わるまで</strong><span>「次へ」で 1 段ずつ進みます。</span></figcaption>
+        <div class="seg-buttons">
+          <button type="button" data-role="prev">戻る</button>
+          <button type="button" data-role="next">次へ</button>
+          <span class="step-count" data-role="count"></span>
+        </div>
+        <p class="detail" data-role="title" aria-live="polite"></p>
+        <pre class="code"><code data-role="code"></code></pre>
+        <p data-role="explain"></p>
+        <p class="note">最後のコードは、考え方が分かるように整えた物です。あなたの書いたファイルは変わりません。</p>
+      </figure>
+
+      <figure class="fig" id="fig-commit">
+        <figcaption><strong>動いているとき: 途中で電源が切れたら</strong><span>ボタンを好きな順に押してください。確定の前と後で、結果が変わります。</span></figcaption>
+        <div class="seg-buttons">
+          <button type="button" data-role="write">在庫を 1 増やす</button>
+          <button type="button" data-role="commit">確定する</button>
+          <button type="button" data-role="cancel">取り消す</button>
+          <button type="button" data-role="crash">電源を切って、開き直す</button>
+        </div>
+        <div class="result-grid">
+          <div class="result"><span>書いている人だけに見える値</span><b data-role="pending"></b></div>
+          <div class="result"><span>ほかの人に見える値</span><b data-role="visible"></b></div>
+          <div class="result"><span>ファイルの記録（ログ）</span><b data-role="log"></b></div>
+        </div>
+        <p class="detail" data-role="detail" aria-live="polite"></p>
+        <p class="note">ディスクへ保存する設定の場合です。確定するときは、先に記録をファイルへ書き終えます。開き直すときは、確定した記録だけを使います。</p>
+      </figure>
+      <p>ファイルの中身を実際に読んだ結果は、<a href="architecture/データベースエンジン内部構造.html">データベースの内部構造</a>にあります。</p>
+    </section>
+
+    <section id="trick" class="chapter">
+      <h2>4. 速さの工夫</h2>
+      <p>ふつうの LINQ は、「選ぶ係」「2 倍する係」「足す係」が、値を 1 つずつ手渡しします。係を用意するためのメモリも使います。FLinq は、係をなくして <strong>1 本のループ</strong>にまとめます。</p>
+
+      <figure class="fig" id="fig-fuse">
+        <figcaption><strong>手渡しの回数を数える</strong><span>切り替えと件数で、回数がどう変わるかを見てください。</span></figcaption>
+        <div class="seg-buttons" role="group" aria-label="まとめる・まとめない" data-role="modes"></div>
+        <label class="slider">件数 <output data-role="value"></output>
+          <input type="range" min="2" max="24" value="12" data-role="range" /></label>
+        <div class="chips" data-role="chips" aria-hidden="true"></div>
+        <button type="button" data-role="play">動きを見る</button>
+        <p class="detail" data-role="detail" aria-live="polite"></p>
+        <p class="note">回数は考え方の説明です。.NET 自身も、手渡しの一部を省くことがあります。実際の速さは、次の図で確かめてください。</p>
+      </figure>
+
+      <figure class="fig" id="fig-time">
+        <figcaption><strong>実際に測った結果</strong><span>短いほど良いことを表します。</span></figcaption>
+        <div class="seg-buttons" role="group" aria-label="見る値" data-role="kinds"></div>
+        <div data-role="bars"></div>
+        <p class="note" data-role="note"></p>
+      </figure>
+      <p>同じ測定を自分で行う手順は、<a href="performance/トップページの比較を再現する.html">比較を再現する</a>にあります。ほかの工夫と、試している案は、<a href="https://github.com/AloneCraft/Seamless/tree/main/Document/performance/%E6%9C%80%E9%81%A9%E5%8C%96">最適化の候補</a>にあります。</p>
+    </section>
+
+    <section id="tradeoff" class="chapter">
+      <h2>5. 妥協したこと</h2>
+      <p>置き換えは、組み立てのときに行います。そのため、<strong>組み立てのときに呼び先が決まらない書き方</strong>は、置き換えられません。結果は同じですが、速くはなりません。</p>
+
+      <figure class="fig" id="fig-method">
+        <figcaption><strong>書き方を変えると、置き換わるか</strong><span>書き方を選んでください。</span></figcaption>
+        <div class="seg-buttons" role="group" aria-label="書き方" data-role="cases"></div>
+        <pre class="code"><code data-role="code"></code></pre>
+        <p class="verdict" data-role="verdict" aria-live="polite"></p>
+        <p class="note">公開中の 0.1.0 を .NET 10 で動かし、1 回の呼び出しで使ったメモリを確かめました（2026-12-22、11 個の整数）。どの書き方でも、答えは同じでした。</p>
+      </figure>
+
+      <table class="pairs">
+        <caption>得たものと、あきらめたもの</caption>
+        <thead><tr><th scope="col">得たもの</th><th scope="col">そのために、あきらめたもの</th></tr></thead>
+        <tbody>
+          <tr><td>LINQ の書き方のまま、手渡しをなくせる</td><td>置き換わらない書き方がある。組み立ての仕事も増える</td></tr>
+          <tr><td>DB がプログラムの中にあり、通信がいらない</td><td>1 つのプログラムの中で動くのが基本。メモリもディスクも、そのプログラムの分を使う</td></tr>
+          <tr><td>確定した変更は、電源が切れても残せる</td><td>確定のたびに、ファイルへの書き込みを待つ</td></tr>
+          <tr><td>表の形を C# の型で決め、間違いを早く見つける</td><td>表の形を変えるときは、プログラムも組み立て直す</td></tr>
+          <tr><td>使うメモリとディスクに上限を決められる</td><td>上限を超える処理は、途中で断られる</td></tr>
+        </tbody>
+      </table>
+    </section>
+
+    <section id="limit" class="chapter">
+      <h2>6. 限界</h2>
+      <p>しまう場所は 3 種類あります。速さだけで選ぶと、データが消えたり、メモリに入り切らなかったりします。</p>
+
+      <figure class="fig" id="fig-store">
+        <figcaption><strong>どの場所なら使えるか</strong><span>データの大きさと、使えるメモリを変えてください。</span></figcaption>
+        <div class="sliders">
+          <label class="slider">データの大きさ <output data-role="data-value"></output>
+            <input type="range" min="0" max="10" value="6" data-role="data" /></label>
+          <label class="slider">使えるメモリ <output data-role="ram-value"></output>
+            <input type="range" min="0" max="6" value="4" data-role="ram" /></label>
+        </div>
+        <label><input type="checkbox" data-role="keep" checked /> プログラムを終えても、データを残したい</label>
+        <div class="result-grid" data-role="result" aria-live="polite"></div>
+        <p class="note">おおよその選び方です。1 件の大きさや索引の分も、メモリとディスクを使います。詳しくは<a href="guides/永続化ストレージの選び方.html">保存先の選び方</a>を見てください。</p>
+      </figure>
+
+      <h3>使う前に知っておくこと</h3>
+      <div class="limits">
+        <details>
+          <summary>まだ最初の公開版です</summary>
+          <p>公開しているのは 0.1.0 です。版を上げると、型の名前や保存の形が変わることがあります。大事なデータは、別の形でも残してください。</p>
+        </details>
+        <details>
+          <summary>入れ方と、動く環境</summary>
+          <p>nuget.org では配っていません。GitHub の公開ページから取り込みます。いまの部品は .NET 10 向けです。</p>
+        </details>
+        <details>
+          <summary>置き換わったかを確かめたいとき</summary>
+          <p>エディターで LINQ のメソッドを選び、「定義へ移動」（F12）を使います。作られたコードが開けば、置き換わっています。止めたい所には <code>[LinqIntercept(false)]</code> を付けます。</p>
+        </details>
+        <details>
+          <summary>取引を通さない入口もあります</summary>
+          <p>速さのために、取引を通さず直接書く入口（<code>Set</code>）もあります。ログを書かないので、確定や取り消しはできません。消えると困るデータには、取引を通る <code>Table</code> を使ってください。</p>
+        </details>
+        <details>
+          <summary>測定の数字の範囲</summary>
+          <p>公開している速さは、1 台の Windows パソコンで測った値です。短い時間の測定で、誤差もあります。大事な用途では、自分のデータで測ってください。</p>
+        </details>
+      </div>
+    </section>
+
+    <section id="future" class="chapter">
+      <h2>7. これから</h2>
+      <p>確かめたことと、まだ決まっていないことを分けて示します。「検討中」は約束ではありません。</p>
+
+      <figure class="fig" id="fig-map">
+        <figcaption><strong>いまの立ち位置</strong><span>知りたい状態だけを選べます。</span></figcaption>
+        <div class="seg-buttons" role="group" aria-label="状態で絞り込む" data-role="filters"></div>
+        <ul class="map" data-role="items"></ul>
+      </figure>
+
+      <h3>次に読むページ</h3>
+      <ul class="next">
+        <li><a href="guides/はじめに.html">5 分で始める Seamless</a></li>
+        <li><a href="guides/型付きDBアクセス入門.html">データベースの使い方</a></li>
+        <li><a href="architecture/全体アーキテクチャ.html">全体の作り</a></li>
+        <li><a href="api/index.html">型とメソッドの一覧</a></li>
+      </ul>
+    </section>
+  </main>
+
+  <footer class="guide-foot">
+    <div class="wrap">ページの更新日: <time datetime="2026-12-22">2026-12-22</time> · <a href="index.html">Seamless のトップ</a> · <a href="/">AloneCraft の製品一覧</a></div>
+  </footer>
+  <script src="guide-kit.js"></script>
+  <script src="guide.js"></script>
+</body>
+</html>
