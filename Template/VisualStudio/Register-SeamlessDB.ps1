@@ -8,7 +8,9 @@ if(!(Test-Path -LiteralPath $locator)){
     if($BuildOnly){throw '配布用 VSIX の作成には Visual Studio SDK が必要です。'}
     return
 }
-$instances=@(& $locator -products '*' -version '[18.0,19.0)' -requires Microsoft.VisualStudio.Component.CoreEditor -format json | Out-String | ConvertFrom-Json)
+# Windows PowerShell 5.1 の ConvertFrom-Json は配列を1個の値として渡すので、変数に受けてから1件ずつに分ける。
+$found=& $locator -products '*' -version '[18.0,19.0)' -requires Microsoft.VisualStudio.Component.CoreEditor -format json | Out-String | ConvertFrom-Json
+$instances=@($found)
 foreach($instance in $instances){
     if(!$instance.installationPath){continue}
     $registryTool=Join-Path $instance.installationPath 'Common7/IDE/VsRegEdit.exe'
@@ -30,7 +32,8 @@ foreach($instance in $instances){
     $start=[Diagnostics.ProcessStartInfo]::new($exe)
     $start.UseShellExecute=$false
     $start.CreateNoWindow=$true
-    foreach($arg in '/quiet',('/instanceIds:'+$instance.instanceId),('/logFile:'+$log),$vsix){$start.ArgumentList.Add($arg)}
+    # Windows PowerShell 5.1 には ArgumentList が無いので、1つの文字列で渡す。
+    $start.Arguments='/quiet "/instanceIds:{0}" "/logFile:{1}" "{2}"' -f $instance.instanceId,$log,$vsix
     $process=[Diagnostics.Process]::Start($start)
     try{$process.WaitForExit();if($process.ExitCode -ne 0){throw "Visual Studio 登録に失敗しました ($($process.ExitCode)): $log"}}
     finally{$process.Dispose()}

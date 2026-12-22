@@ -68,19 +68,21 @@ Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'Verification/SeamlessDBClient.c
 [IO.File]::SetLastWriteTimeUtc((Join-Path $client 'Program.cs'),[DateTime]::UtcNow)
 Invoke-Dotnet @('build',$solution,'--no-restore','-c','Release','-m:1','-nr:false','-p:UseSharedCompilation=false')
 $start=[Diagnostics.ProcessStartInfo]::new((Get-Command dotnet).Source)
-$start.ArgumentList.Add((Join-Path $app 'Shop.Server/bin/Release/net10.0/Shop.Server.dll'))
-$start.ArgumentList.Add('0')
+# Windows PowerShell 5.1 でも動く書き方にそろえる(ArgumentList・WaitAsync・Kill(true) は無い)。
+$start.Arguments='"{0}" 0' -f (Join-Path $app 'Shop.Server/bin/Release/net10.0/Shop.Server.dll')
 $start.UseShellExecute=$false
 $start.CreateNoWindow=$true
 $start.RedirectStandardOutput=$true
 $server=[Diagnostics.Process]::Start($start)
 try{
-    $ready=$server.StandardOutput.ReadLineAsync().WaitAsync([TimeSpan]::FromSeconds(30)).GetAwaiter().GetResult()
+    $line=$server.StandardOutput.ReadLineAsync()
+    if(!$line.Wait(30000)){throw '30秒以内にサーバーが起動しませんでした。'}
+    $ready=$line.Result
     if($ready -notmatch '^SeamlessDB listening on 127\.0\.0\.1:(\d+)$'){throw "起動結果: $ready"}
     $result=Invoke-Dotnet @((Join-Path $client 'bin/Release/net10.0/Shop.Client.dll'),$Matches[1])
     if($result -notcontains 'PASS: Count, FindByPrice, AddItem, SetPrice, DeleteItem'){throw "検証クライアントの完了結果がありません: $result"}
     $result
 }finally{
-    if(!$server.HasExited){$server.Kill($true);$server.WaitForExit()}
+    if(!$server.HasExited){$server.Kill();$server.WaitForExit()}
     $server.Dispose()
 }

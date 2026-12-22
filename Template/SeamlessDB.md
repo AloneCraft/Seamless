@@ -40,7 +40,7 @@ dotnet build ./Blank/Blank.slnx
 
 ## リポジトリから開発環境に登録する
 
-.NET 10 SDK を使います。リポジトリのルートから PowerShell 7 で次を一度実行します。
+.NET 10 SDK を使います。リポジトリのルートから PowerShell で次を一度実行します。Windows 標準の PowerShell 5.1 でも PowerShell 7 でも動きます。
 
 ```powershell
 ./Template/Install-SeamlessDB.ps1
