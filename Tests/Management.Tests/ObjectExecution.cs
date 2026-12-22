@@ -38,8 +38,18 @@ public sealed class ObjectExecution{
             var find=await service.ExecuteObjectAsync(owner,new("Objects",schema+"Find",[JsonSerializer.SerializeToElement(18m)]));
             var count=0;if(schema.Length>0){count=1;}Assert.Equal(count,find.Rows.Length);
         }
-        var viewer=new UserAccount("viewer","",[new("Objects",ManagementPermission.View|ManagementPermission.ReadRows)]);
-        Assert.Equal("Permission",(await Assert.ThrowsAsync<ManagementException>(()=>service.ExecuteObjectAsync(viewer,new("Objects","Amount",[JsonSerializer.SerializeToElement(1)])))).Code);
+        // DB を閲覧できる利用者は公開された関数とビューを実行できる。SQL の直接実行と詳細計測には追加の権限が要る。
+        var viewer=new UserAccount("viewer","",[new("Objects",ManagementPermission.View)]);
+        ObjectExecutionRequest amountOfOne=new("Objects","Amount",[JsonSerializer.SerializeToElement(1)]);
+        Assert.Equal(10m,(await service.ExecuteObjectAsync(viewer,amountOfOne)).Value!.Value.GetDecimal());
+        Assert.Equal(2,(await service.ExecuteObjectAsync(viewer,new("Objects","ItemList",[]))).Rows.Length);
+        foreach(var (user,denied) in new[]{
+            (viewer,amountOfOne with{MeasurementMode=ObjectExecutionMeasurementMode.Profiled}),
+            (viewer,new("Objects","SQL",[],ExpectedVersion:1){SqlText="SELECT Value FROM Items;"}),
+            (new UserAccount("outsider","",[]),amountOfOne)
+        }){
+            Assert.Equal("Permission",(await Assert.ThrowsAsync<ManagementException>(()=>service.ExecuteObjectAsync(user,denied))).Code);
+        }
         Assert.Equal("InvalidRequest",(await Assert.ThrowsAsync<ManagementException>(()=>service.ExecuteObjectAsync(owner,new("Objects","Amount",[])))).Code);
         Assert.Equal("NotFound",(await Assert.ThrowsAsync<ManagementException>(()=>service.ExecuteObjectAsync(owner,new("Objects","CreateView",[])))).Code);
         Assert.Equal("SchemaMismatch",(await Assert.ThrowsAsync<ManagementException>(()=>service.ExecuteObjectAsync(owner,new("Objects","ItemList",[],ExpectedVersion:2)))).Code);

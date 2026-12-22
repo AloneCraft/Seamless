@@ -159,7 +159,7 @@ public sealed class GatewayTdsTransactionAuthorization{
     });
 
     [Fact]
-    public Task SchemaScriptProtectsImportedDatabasePermissions()=>ManagementTransport.WithServerCertificate(async certificate=>{
+    public Task SchemaScriptRequiresSourceAccessAndDiscardsImportedPermissions()=>ManagementTransport.WithServerCertificate(async certificate=>{
         var root=Path.Combine(Environment.GetEnvironmentVariable("SEAMLESS_MANAGEMENT_TEST_ROOT")!,"schema-security-"+Guid.NewGuid().ToString("N"));
         var number=new DatabaseType(DatabaseTypeKind.Int32,false,SqlTypeName:"int");
         var table=new TableCatalog("Items",[new(0,"Id",number,false,"((1))"){DefaultConstraintName="DF_Items_Id"}],
@@ -226,7 +226,6 @@ public sealed class GatewayTdsTransactionAuthorization{
         await using var ordinary=Connect("custodian","clean");
         await using var owning=Connect("creator","owned");
         foreach(var connection in new[]{limited,allowed,noSource,ordinary,owning}){await connection.OpenAsync();}
-        Assert.Equal(229,(await Assert.ThrowsAsync<SqlException>(()=>ReadScript(limited))).Number);
         Assert.Equal(229,(await Assert.ThrowsAsync<SqlException>(()=>ReadScript(noSource))).Number);
         using(var smoke=new SqlCommand("SELECT 1",limited)){Assert.Equal(1,await smoke.ExecuteScalarAsync());}
         var plain=await ReadScript(ordinary);
@@ -236,11 +235,13 @@ public sealed class GatewayTdsTransactionAuthorization{
         Assert.DoesNotContain("RestoreRole",plain.After,StringComparison.Ordinal);
         var privileged=await ReadScript(allowed);
         Assert.Equal(privileged,await ReadScript(owning));
-        Assert.DoesNotContain("RestoreRole",privileged.Before,StringComparison.Ordinal);
-        Assert.Contains("CREATE ROLE [RestoreRole] AUTHORIZATION [dbo];",privileged.After,StringComparison.Ordinal);
-        Assert.Contains("CREATE USER [RestoreUser] WITHOUT LOGIN",privileged.After,StringComparison.Ordinal);
-        Assert.Contains("ALTER ROLE [RestoreRole] ADD MEMBER [RestoreUser];",privileged.After,StringComparison.Ordinal);
-        Assert.Contains("GRANT SELECT ON OBJECT::[dbo].[Items] TO [RestoreRole] AS [dbo];",privileged.After,StringComparison.Ordinal);
+        // 書き出しは元の権限情報を破棄するため、権限を管理しない利用者にも同じ内容を返す。
+        Assert.Equal(privileged,await ReadScript(limited));
+        foreach(var text in new[]{privileged.Before,privileged.After}){
+            Assert.DoesNotContain("RestoreRole",text,StringComparison.Ordinal);
+            Assert.DoesNotContain("RestoreUser",text,StringComparison.Ordinal);
+        }
+        Assert.Contains("GRANT SELECT, INSERT, UPDATE, DELETE ON OBJECT::[dbo].[Items] TO [public];",privileged.After,StringComparison.Ordinal);
 
         var published=host.Transactions.PublishedCatalog().Single(item=>item.Name=="owned");
         var database=published.DatabaseType;
@@ -297,7 +298,7 @@ public sealed class GatewayTdsTransactionAuthorization{
             var filtered=Assert.Single(views.Items,item=>item.Name=="Filtered");
             var imported=Assert.IsType<CatalogObjectDetails>(Catalog("catalogPublishedDetails",new CatalogRequest(db.Id,databases.VersionToken,ObjectId:filtered.Id)));
             Assert.Contains("row.Id>10",imported.ViewSource?.OriginalCSharp);
-            Assert.Contains("SELECT 999 AS Id",imported.ViewSource?.ImportedSql);
+            Assert.Null(imported.ViewSource?.ImportedSql);
             var tables=Assert.IsType<CatalogPage<CatalogObject>>(Catalog("catalogObjects",new CatalogRequest(db.Id,databases.VersionToken,Kind:"Table")));
             var items=Assert.Single(tables.Items,item=>item.Name=="Items");
             var tableDetails=Assert.IsType<CatalogObjectDetails>(Catalog("catalogPublishedDetails",new CatalogRequest(db.Id,databases.VersionToken,ObjectId:items.Id)));
@@ -402,7 +403,7 @@ public sealed class GatewayTdsTransactionAuthorization{
     });
 
     [Fact]
-    public Task NativeViewSeparatesReadSourceFromReadPermissions()=>ManagementTransport.WithServerCertificate(async certificate=>{
+    public Task PublishedViewRunsForEveryConnectedReaderWhileSourceAndTablesStayProtected()=>ManagementTransport.WithServerCertificate(async certificate=>{
         const string databaseName="view_access";
         var root=Path.Combine(Environment.GetEnvironmentVariable("SEAMLESS_MANAGEMENT_TEST_ROOT")!,"view-access-"+Guid.NewGuid().ToString("N"));
         var integer=new DatabaseType(DatabaseTypeKind.Int32,false,SqlTypeName:"int");
@@ -436,9 +437,10 @@ public sealed class GatewayTdsTransactionAuthorization{
         ]);
         var sourceReader=new SecurityRole(Guid.NewGuid(),"source-reader",[new(databaseId,SecurityPermission.Discover),new(viewId,SecurityPermission.ReadSource)]);
         var tableReader=new SecurityRole(Guid.NewGuid(),"table-reader",[new(databaseId,SecurityPermission.Discover),new(tableId,SecurityPermission.Read)]);
+        var outsider=new SecurityRole(Guid.NewGuid(),"outsider",[new(viewId,SecurityPermission.Read)]);
         await using var issuer=await OidcDevelopmentIssuer.StartAsync();
         using var verifier=new OidcTokenVerifier(issuer.Settings);
-        var roles=new[]{viewReader,sourceReader,tableReader};
+        var roles=new[]{viewReader,sourceReader,tableReader,outsider};
         using var policy=new AuthorizationManager(new(1,[
             new(serverId,null,SecurityResourceKind.Server,"host"),new(databaseId,serverId,SecurityResourceKind.Database,databaseName),
             new(schemaId,databaseId,SecurityResourceKind.Schema,"dbo"),new(viewId,schemaId,SecurityResourceKind.View,"VisibleIds"),
@@ -469,8 +471,12 @@ public sealed class GatewayTdsTransactionAuthorization{
         Assert.Equal(DBNull.Value,await Scalar(view,metadata));
         Assert.Equal(229,(await Assert.ThrowsAsync<SqlException>(()=>Scalar(view,selectTable))).Number);
         var generated=Assert.IsType<string>(await Scalar(source,metadata));
-        Assert.Equal(229,(await Assert.ThrowsAsync<SqlException>(()=>Scalar(source,selectView))).Number);
+        // DB に接続できる利用者は、ビュー自体の権限がなくても公開された C# ビューを実行できる。
+        Assert.Equal(42,await Scalar(source,selectView));
+        Assert.Equal(42,await Scalar(rows,selectView));
+        Assert.Equal(DBNull.Value,await Scalar(rows,metadata));
         Assert.Equal(229,(await Assert.ThrowsAsync<SqlException>(()=>Scalar(source,generated))).Number);
+        await using(var outside=Connect(outsider)){await Assert.ThrowsAsync<SqlException>(()=>outside.OpenAsync());}
         Assert.Equal(42,await Scalar(rows,selectTable));
         Assert.Equal(42,await Scalar(rows,generated));
         Assert.Equal((42,(string?)null),await Projected(view,"SELECT Id, Label FROM dbo.VisibleIds"));
