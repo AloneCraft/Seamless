@@ -15,7 +15,7 @@ public static class SetMergeWithExtensions {
     /// 照合・追加・更新の判定は呼び出し開始時の状態で固定され、循環キー置換を許容し、呼出単位の原子性を保証する。
     /// </summary>
     public static (long Updated, long Changed, long Added) MergeRange<TKey, TRecord, TInner, TMatchKey>(
-        this Table<TKey, TRecord> outer,
+        [UnorderedEnumerable] this Table<TKey, TRecord> outer,
         IEnumerable<TInner> inner,
         Func<TRecord, TMatchKey> outerKeySelector,
         Func<TInner, TMatchKey> innerKeySelector,
@@ -49,7 +49,7 @@ public static class SetMergeWithExtensions {
     }
 
     private static (long Updated, long Changed, long Added) MergeRangeCore<TKey, TRecord, TInner, TMatchKey>(
-        Table<TKey, TRecord> outer,IEnumerable<TInner> inner,Func<TRecord, TMatchKey> outerKeySelector,Func<TInner, TMatchKey> innerKeySelector,
+        [UnorderedEnumerable] Table<TKey, TRecord> outer,IEnumerable<TInner> inner,Func<TRecord, TMatchKey> outerKeySelector,Func<TInner, TMatchKey> innerKeySelector,
         Func<TMatchKey, TInner, TRecord> create,Func<TRecord, TInner, TRecord> update)
         where TKey : struct where TRecord : struct where TMatchKey : notnull {
 
