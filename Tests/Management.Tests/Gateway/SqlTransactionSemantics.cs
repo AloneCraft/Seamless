@@ -1325,6 +1325,46 @@ public sealed class SqlTransactionSemantics{
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
+    public async Task AddedPublishedCheckValidatesExistingRows(bool versioned){
+        var data=Environment.GetEnvironmentVariable("SEAMLESS_TEST_DATA_ROOT")??throw new InvalidOperationException("Missing isolated data root.");
+        var cache=Environment.GetEnvironmentVariable("SEAMLESS_TEST_CACHE_ROOT")??throw new InvalidOperationException("Missing isolated cache root.");
+        var directory=Path.Combine(data,"keyed-check-"+Guid.NewGuid().ToString("N"));
+        var options=GatewayVersionedTransactions.Options() with{ManagedMemoryLimitBytes=128<<20};
+        if(!versioned){options=options with{TransactionHistory=null,TransactionConcurrency=global::Seamless.Transactions.TransactionConcurrencyMode.Exclusive};}
+        var integer=new DatabaseType(DatabaseTypeKind.Int32,false,SqlTypeName:"int");
+        var rate=new DatabaseType(DatabaseTypeKind.Decimal,false,Precision:5,Scale:2,SqlTypeName:"decimal");
+        // 照合順序とビューを持つ DB では、CHECK を C# の規則として公開し、行の書き込み時に検査する。
+        var catalog=new DatabaseCatalog("fixture",[new("dbo",[new TableCatalog("Items",
+            [new(0,"Id",integer,false),new(1,"Qty",integer,false),new(2,"Rate",rate,false)],new("PK_Items",[new("Id",false)]))],
+            [new ViewCatalog("ItemIds",[new(0,"Id",integer,false)],null,"CREATE VIEW dbo.ItemIds AS SELECT Id FROM dbo.Items")])],"Japanese_CI_AS");
+        using var host=await GatewayDatabaseHost.OpenAsync(directory,GeneratedAssemblyBuilderTests.Compiler(data,cache),options,[catalog]);
+        var engine=new SqlExecutionEngine(host.Databases);
+        using var session=new SessionContext(312,"fixture");
+        Execute(engine,session,"INSERT dbo.Items VALUES(1,-1,0.4);");
+        Reject("ALTER TABLE dbo.Items ADD CONSTRAINT CK_Qty CHECK(Qty>0);");
+        Assert.Equal(0,Trusted());
+        Run("ALTER TABLE dbo.Items WITH NOCHECK ADD CONSTRAINT CK_Qty CHECK(Qty>0);");
+        Reject("ALTER TABLE dbo.Items WITH CHECK CHECK CONSTRAINT CK_Qty;");
+        Assert.Equal(0,Trusted());
+        Run("UPDATE dbo.Items SET Qty=1 WHERE Id=1; ALTER TABLE dbo.Items WITH CHECK CHECK CONSTRAINT CK_Qty;");
+        Run("ALTER TABLE dbo.Items ADD CONSTRAINT CK_Rate CHECK(Rate>0);");
+        Run("ALTER TABLE dbo.Items ADD Extra int NULL;");
+        Assert.Equal(2,Trusted());
+        var adapter=Assert.IsType<InProcessDatabaseAdapter>(host.Databases.Resolve("fixture").Adapter);
+        Assert.True(adapter.HasPublishedCheck("dbo","Items","CK_Qty")&&adapter.HasPublishedCheck("dbo","Items","CK_Rate"));
+        Reject("UPDATE dbo.Items SET Qty=0 WHERE Id=1;");
+        // 型の変更で値が変わる行は、検証済みの CHECK でも検査し直す。
+        Reject("ALTER TABLE dbo.Items ALTER COLUMN Rate int NOT NULL;");
+        Assert.Equal(1,Scalar(engine,session,"SELECT COUNT(*) FROM dbo.Items WHERE Rate=0.4;"));
+
+        void Run(string sql){Execute(engine,session,sql);if(versioned){host.Transactions.Checkpoint();}}
+        void Reject(string sql)=>Assert.Equal(547,Assert.Throws<SqlQueryException>(()=>Execute(engine,session,sql)).Number);
+        int Trusted()=>Scalar(engine,session,"SELECT COUNT(*) FROM sys.check_constraints WHERE is_not_trusted=0;");
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
     public async Task PublishedFullRowIdentityTruncateFollowsTransaction(bool versioned){
         var data=Environment.GetEnvironmentVariable("SEAMLESS_TEST_DATA_ROOT")??throw new InvalidOperationException("Missing isolated data root.");
         var cache=Environment.GetEnvironmentVariable("SEAMLESS_TEST_CACHE_ROOT")??throw new InvalidOperationException("Missing isolated cache root.");

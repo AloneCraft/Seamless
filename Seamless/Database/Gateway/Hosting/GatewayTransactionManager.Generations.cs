@@ -64,7 +64,27 @@ public sealed partial class GatewayTransactionManager{
         using var binding=DatabaseRegistry.EnterSqlSession(session);
         return (true,this.NextIdentity(session,database,table,identity,field));
     }
-    internal void ValidateConstraints(SessionContext session,string database){if(this.generationStore is null){return;}using var binding=DatabaseRegistry.EnterSqlSession(session);var registration=this.generationRegistry!.Resolve(database);var adapter=(InProcessDatabaseAdapter)registration.Adapter;var id=adapter.Database.Options.GatewayProfile!.DatabaseId;var participant=session.SnapshotTransaction?.Participants.GetValueOrDefault(id);if(participant?.Transaction is not null||participant?.Written==true){adapter.NormalizePersistedComputed(session);}Func<string,string,bool>? native=null;if(this.versioned is not null){native=(owner,table)=>adapter.HasNativeIntegerPrimaryKey(owner+"."+table);}Sql.GatewayConstraintValidator.Validate(this.TransactionSchema(session,database),database,this.generationRegistry!,new(){ParentBudget=this.budget,CancellationToken=session.CancellationToken},native,adapter.HasPublishedCheck);}
+    internal void ValidateConstraints(SessionContext session,string database,GatewaySchemaCatalog? previous=null){if(this.generationStore is null){return;}using var binding=DatabaseRegistry.EnterSqlSession(session);var registration=this.generationRegistry!.Resolve(database);var adapter=(InProcessDatabaseAdapter)registration.Adapter;var id=adapter.Database.Options.GatewayProfile!.DatabaseId;var participant=session.SnapshotTransaction?.Participants.GetValueOrDefault(id);if(participant?.Transaction is not null||participant?.Written==true){adapter.NormalizePersistedComputed(session);}Func<string,string,bool>? native=null;if(this.versioned is not null){native=(owner,table)=>adapter.HasNativeIntegerPrimaryKey(owner+"."+table);}
+        var schema=this.TransactionSchema(session,database);
+        // 公開済みの CHECK は行の書き込み時に検査する。世代の移行は行を検査せずに写すため、新しく信頼する CHECK は既存行も検査する。
+        Func<string,string,string,bool> validated=adapter.HasPublishedCheck;
+        if(previous is not null){validated=(owner,table,check)=>adapter.HasPublishedCheck(owner,table,check)&&WasTrusted(previous,schema,owner,table,check);}
+        Sql.GatewayConstraintValidator.Validate(schema,database,this.generationRegistry!,new(){ParentBudget=this.budget,CancellationToken=session.CancellationToken},native,validated);
+    }
+    private static bool WasTrusted(GatewaySchemaCatalog previous,GatewaySchemaCatalog current,string owner,string table,string check){
+        var target=current.Tables.Single(item=>item.Schema==owner&&item.Name==table);
+        if(previous.Tables.SingleOrDefault(item=>item.Id==target.Id) is not{} source){return false;}
+        var before=Table(previous,source);
+        var after=Table(current,target);
+        if(before.CheckConstraints.SingleOrDefault(item=>item.Name==check) is not{IsDisabled:false,IsNotTrusted:false} trusted
+            ||trusted.Definition!=after.CheckConstraints.Single(item=>item.Name==check).Definition){return false;}
+        // 列の型を変えると移行で値が変わることがある。
+        return source.Columns.All(old=>target.Columns.SingleOrDefault(item=>item.Id==old.Id) is not{} column
+            ||before.Columns.Single(item=>item.Name==old.Name).Type==after.Columns.Single(item=>item.Name==column.Name).Type);
+
+        static TableCatalog Table(GatewaySchemaCatalog schema,GatewayTableIdentity identity)=>schema.Definition.Schemas.Single(item=>item.Name==identity.Schema)
+            .Tables.Single(item=>item.Name==identity.Name);
+    }
     internal IReadOnlyDictionary<string,object?> CompleteUpdate(SessionContext session,InProcessDatabaseAdapter adapter,TableMetadata table,IReadOnlyDictionary<string,object?> supplied){
         if(!supplied.Values.Any(static value=>value is Sql.SqlDefaultValue)){return supplied;}if(this.generationStore is null){throw new SqlQueryException("UPDATE DEFAULT requires a persisted default definition.",40515);}var id=adapter.Database.Options.GatewayProfile!.DatabaseId;var database=this.databases[id].Name;var definition=this.TransactionSchema(session,database).Definition.Schemas.Single(owner=>owner.Name==table.SchemaName).Tables.Single(item=>item.Name==table.TableName);var values=new Dictionary<string,object?>(supplied,StringComparer.OrdinalIgnoreCase);using var binding=DatabaseRegistry.EnterSqlSession(session);var queries=new SqlQueryEngine(this.generationRegistry!);
         foreach(var pair in supplied){if(pair.Value is not Sql.SqlDefaultValue){continue;}var column=definition.Columns.Single(column=>column.Name.Equals(pair.Key,StringComparison.OrdinalIgnoreCase));values[pair.Key]=column.DefaultDefinition is{} expression?queries.Prepare("SELECT "+expression,database).Execute(options:new(){ParentBudget=this.budget,CancellationToken=session.CancellationToken,StatementTimestamp=session.StatementTimestamp}).Rows.Single()[0]:null;}return values;
@@ -116,7 +136,7 @@ public sealed partial class GatewayTransactionManager{
             var effective=new MigrationContext(column=>rowIds.TryGetValue(column,out var last)?rowIds[column]=checked(last+1):context.EvaluateDefault(column),session.CancellationToken);
             this.failureInjection?.Invoke(GatewayCommitPhase.CandidateBuilt,id);TypedGenerationMigrator.Prepare(sourceLoaded,candidate.Loaded,plans,effective,created);this.failureInjection?.Invoke(GatewayCommitPhase.CandidateCopied,id);candidate.Loaded.Adapter.GatewayTransactions=this;
             var next=new GatewayParticipant(candidate.Loaded.Adapter,EmptyLease.Instance){Version=checked(++transaction.NextVersion),Epoch=Interlocked.Increment(ref this.nextGenerationEpoch),Candidate=candidate};
-            next.Registration=GenerationRegistration(registration.Name,next.Adapter,candidate.Artifact,candidate.Schema);transaction.Memory!.Resize(checked(transaction.Memory.Bytes+512));transaction.RetiredParticipants.EnsureCapacity(transaction.RetiredParticipants.Count+1);next.Transaction=next.Adapter.BeginGatewayDatabaseTransaction(new(transaction.Id,session.SessionId),session.CancellationToken);transaction.RetiredParticipants.Add(source);transaction.Participants[id]=next;candidate=null;session.RefreshTransactionContext();this.ValidateConstraints(session,database);this.RebuildNativeForSchema(session,database);
+            next.Registration=GenerationRegistration(registration.Name,next.Adapter,candidate.Artifact,candidate.Schema);transaction.Memory!.Resize(checked(transaction.Memory.Bytes+512));transaction.RetiredParticipants.EnsureCapacity(transaction.RetiredParticipants.Count+1);next.Transaction=next.Adapter.BeginGatewayDatabaseTransaction(new(transaction.Id,session.SessionId),session.CancellationToken);transaction.RetiredParticipants.Add(source);transaction.Participants[id]=next;candidate=null;session.RefreshTransactionContext();this.ValidateConstraints(session,database,oldSchema);this.RebuildNativeForSchema(session,database);
         }finally{candidate?.Dispose();}
     }
     private static (IReadOnlyList<GeneratedTableMigration> Plans,IReadOnlySet<string> Created)MigrationPlans(GatewaySchemaCatalog oldSchema,GeneratedDatabase oldGenerated,GatewaySchemaCatalog schema,GeneratedDatabase generated){
