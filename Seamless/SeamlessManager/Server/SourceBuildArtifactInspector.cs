@@ -166,7 +166,8 @@ internal static class SourceBuildArtifactInspector{
             else{throw Mismatch("PDBのソースチェックサム形式に対応していません。");}
             if(!expected.AsSpan().SequenceEqual(symbols.GetBlobBytes(document.Hash))){throw Mismatch("DLLの元ソースと下書きが異なります: "+source.Path);}
         }
-        return options.GetValueOrDefault("optimization") switch{
+        // コンパイラーは既定値の「最適化なし」を PDB に記録しない。
+        return options.GetValueOrDefault("optimization","debug") switch{
             "debug" or "debug-plus"=>false,
             "release" or "release-debug-plus"=>true,
             _=>null

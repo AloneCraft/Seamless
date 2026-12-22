@@ -129,7 +129,7 @@ internal sealed partial class NativeRuntime{
                 SourceWorkspace.Atomic(path,JsonSerializer.Serialize(manifest with{AuditDestination=this.store.InstanceId},ManagementJson.Options));
             }
             using var source=new DatabaseInstance(snapshot.Version.Definition,Path.Combine(directory,"data"),
-                this.ReadArtifact(snapshot.Version,Path.GetRelativePath(this.store.Root,directory)));
+                this.ReadCopiedArtifact(snapshot.Version,directory));
             source.Open();
             if(snapshot.Position is{} position){
                 using var read=source.Database.BeginReadSession(cancellation);

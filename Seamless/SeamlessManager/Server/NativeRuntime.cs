@@ -243,21 +243,24 @@ internal sealed partial class NativeRuntime:IDisposable{
         this.store.RequirePlacement(version);
         return this.ReadArtifactCore(version,pendingPath,validation:false);
     }
+    /// <summary>公開世代の外に置いた一時コピーから、版の識別情報を照合して読む。</summary>
+    private CompiledSource ReadCopiedArtifact(DefinitionVersion version,string directory)=>
+        this.ReadArtifactCore(version,null,validation:false,copy:directory);
     private CompiledSource ReadValidationArtifact(DefinitionVersion version){
         if(!ManagementPlacement.IsFlatGeneration(version.StoragePath)){
             throw new InvalidDataException("検証DBの保存先が不正です。");
         }
         return this.ReadArtifactCore(version,null,validation:true);
     }
-    private CompiledSource ReadArtifactCore(DefinitionVersion version,string? pendingPath,bool validation,bool plansOnly=false){
-        var path=this.Full(pendingPath??version.StoragePath);SourceWorkspace.CheckLinks(path);
+    private CompiledSource ReadArtifactCore(DefinitionVersion version,string? pendingPath,bool validation,bool plansOnly=false,string? copy=null){
+        var path=copy??this.Full(pendingPath??version.StoragePath);SourceWorkspace.CheckLinks(path);
         var manifestPath=System.IO.Path.Combine(path,"manifest.json");SourceWorkspace.CheckLinks(manifestPath);
         using var manifest=File.OpenRead(manifestPath);if(manifest.Length>64L<<20){throw new ManagementException("Limit","ビルドのmanifestは64MiB以下にしてください。");}
         var identity=JsonSerializer.Deserialize<ArtifactManifest>(manifest,ManagementJson.Options)??throw new InvalidDataException("ビルド情報がありません。");
         if(identity.ReadDefinition(path).Hash()!=version.Definition.Hash()||identity.Sha256!=version.ArtifactHash
             ||version.Definition.Kind==DefinitionKind.Database&&identity.PublishedVersion!=(validation?(long?)null:version.Version)){throw new InvalidDataException("版とビルドの識別情報が一致しません。");}
         if(identity.MetadataConsumer is not null&&(identity.MetadataConsumer!="audit-v1"||identity.AuditDestination!=this.store.InstanceId||identity.Definition.Kind!=DefinitionKind.Database)||identity.MetadataConsumer is null&&identity.AuditDestination is not null){throw new InvalidDataException("監査プロファイルの転記先が一致しません。");}
-        if(pendingPath is null&&!validation){this.store.CheckPublishedDatabaseAssembly(version,identity);}
+        if(pendingPath is null&&copy is null&&!validation){this.store.CheckPublishedDatabaseAssembly(version,identity);}
         var build=this.store.Read<BuildResult>("build",version.ArtifactHash);if(build is not null&&(build.SourceHash!=version.Definition.Source.Hash()||build.ArtifactHash!=version.ArtifactHash)){throw new InvalidDataException("保存された計画の識別情報が一致しません。");}
         if(identity.ImportedBuild is{} imported){
             if(imported.DefinitionHash!=version.Definition.Hash()||imported.SourceHash!=version.Definition.Source.Hash()||imported.BundleHash!=version.ArtifactHash){throw new InvalidDataException("版と取り込み済み成果物が一致しません。");}
