@@ -67,7 +67,7 @@ public sealed class TransactionTests{
             using(var resources=new ExecutionScope()){
                 await using var journal=new TransactionJournal(directory);await using var coordinator=new TransactionCoordinator(journal);
                 var data=new Dictionary<int,(int,long)>();var table=Accounts(coordinator,resources,data);
-                await using var transaction=await coordinator.BeginAsync();id=transaction.Id;table.For(transaction)[1]=(1,100);await transaction.CommitAsync();
+                await using var transaction=await coordinator.BeginAsync();id=transaction.Id;table.For(transaction).Insert((1,100));await transaction.CommitAsync();
                 Assert.Equal(TransactionOutcomeKind.Committed,(await coordinator.GetOutcomeAsync(id)).Kind);
             }
             await using(var journal=new TransactionJournal(directory)){
@@ -107,7 +107,7 @@ public sealed class TransactionTests{
         try{
             using var resources=new ExecutionScope();await using var journal=new TransactionJournal(path,new WalOptions{MaxFrameBytes=512,QueueBytes=512});await using var coordinator=new TransactionCoordinator(journal);
             var data=new Dictionary<int,(int,long)>();var table=Accounts(coordinator,resources,data);await using var transaction=await coordinator.BeginAsync();
-            for(var index=0;index<20;index++){table.For(transaction)[index]=(index,100);}
+            for(var index=0;index<20;index++){table.For(transaction).Insert((index,100));}
             var error=await Assert.ThrowsAsync<TransactionCommitException>(async()=>await transaction.CommitAsync());Assert.IsType<InvalidDataException>(error.InnerException);
             Assert.Equal(0,journal.Writer.LastAcceptedLsn);Assert.Empty(data);
         }finally{if(Directory.Exists(path)){Directory.Delete(path,true);}}

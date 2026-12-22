@@ -40,7 +40,7 @@ public sealed class SqlServerExportRoundTrip(ITestOutputHelper output){
             AS RETURN (SELECT 1 A,2 B);
             """,false,1,1);
         var fixture=new DatabaseCatalog("SchemaFunctionImport",[new("dbo",[first,second],routines:[employees])],"Japanese_CI_AS");
-        var generated=CSharpDatabaseGenerator.CombineImportedSource(CSharpDatabaseGenerator.Generate(fixture,new ViewImportOptions(new SqlServerViewTranslator())));
+        var generated=CSharpDatabaseGenerator.GenerateManagedImport(fixture,new ViewImportOptions(new SqlServerViewTranslator()));
         var source=Assert.Single(generated.Files).Content;
         Assert.Single(global::System.Text.RegularExpressions.Regex.Matches(source,@"partial class DatabaseContainer\b"));
         Assert.DoesNotContain("PrimaryKeyRule",source);
@@ -54,8 +54,8 @@ public sealed class SqlServerExportRoundTrip(ITestOutputHelper output){
         Assert.Contains("global::Seamless.Linq.Set.Of(new global::SchemaFunctionImport.Functions.dbo.GetEmployees(1,2))",source);
         Assert.DoesNotContain("Cannot insert NULL into a non-nullable function result column",source);
         var filtered=employees with{Definition=employees.Definition!.Replace("SELECT 1 A,2 B","SELECT 1 A,2 B WHERE @DepartmentId IS NOT NULL",StringComparison.Ordinal)};
-        var filteredSource=CSharpDatabaseGenerator.CombineImportedSource(CSharpDatabaseGenerator.Generate(
-            fixture with{Schemas=[new("dbo",[first,second],routines:[filtered])]},new ViewImportOptions(new SqlServerViewTranslator())));
+        var filteredSource=CSharpDatabaseGenerator.GenerateManagedImport(
+            fixture with{Schemas=[new("dbo",[first,second],routines:[filtered])]},new ViewImportOptions(new SqlServerViewTranslator()));
         Assert.Contains("using global::System.Linq;",Assert.Single(filteredSource.Files).Content);
         Assert.Matches(@"public partial string\?\s+@?value\s*\{",source);
         Assert.Matches(@"partial\s+global::Seamless.Database.Table<[^>]+>\s+Table_1",source);
@@ -737,7 +737,7 @@ public sealed class SqlServerExportRoundTrip(ITestOutputHelper output){
             using ImportedRuleWrites.TableRules.dbo;
             public static class Probe {
                 public static bool Run(){
-                    using var db=new ImportedRuleWrites.ImportedRuleWrites(global::Seamless.Database.DatabaseContainerOptions.InMemory);
+                    using var db=new ImportedRuleWrites.DatabaseContainer(global::Seamless.Database.DatabaseContainerOptions.InMemory);
                     var before=global::System.DateTime.UtcNow;
                     db.dbo.Items.Insert(Id:1);
                     db.dbo.Items.Insert(Id:2,Amount:null);

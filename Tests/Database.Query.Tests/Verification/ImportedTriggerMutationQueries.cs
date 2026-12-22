@@ -283,7 +283,7 @@ public sealed class ImportedTriggerMutationQueries{
             new("dbo",[Table("Orders",orderTrigger),Table("Totals",totalsTrigger,disabledTrigger),Table("Audit")])]));
         const string routineSource="""
             namespace TriggerBridge{
-                public sealed partial class TriggerBridge{
+                public sealed partial class DatabaseContainer{
                     internal static readonly global::Seamless.Database.SqlRoutineSignature[] RoutineRules=[
                         new("dbo","ReadBound",[],[]){ReturnValue=new(global::Seamless.Database.SqlColumnStorage.DateTime)}
                     ];
@@ -291,7 +291,7 @@ public sealed class ImportedTriggerMutationQueries{
             }
             namespace TriggerBridge.Functions{
             public static class TestDates{
-                public static global::System.DateTime ReadBound(global::TriggerBridge.TriggerBridge.Readers.dbo.IReader reader)=>new(2020,1,2);
+                public static global::System.DateTime ReadBound(global::TriggerBridge.dbo.IReader reader)=>new(2020,1,2);
             }
             }
             """;

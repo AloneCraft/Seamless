@@ -79,19 +79,26 @@ public class Set {
     }
 
     [BenchFact, Benchmark]
-    public void ManagedSet_UnionWith_KeepsExistingRecordForDuplicateKey() {
+    public void ManagedSet_UnionWith_RejectsDifferentRecordForDuplicateKey() {
         using var store = Store.Create().CreateSet<int,ManagedSetRecord>();
         using var otherStore = Store.Create().CreateSet<int,ManagedSetRecord>();
+        using var conflictStore = Store.Create().CreateSet<int,ManagedSetRecord>();
         using var set = store.Create();
         using var other = otherStore.Create();
+        using var conflict = conflictStore.Create();
 
         var original = new ManagedSetRecord(1,"alpha");
-        var duplicate = new ManagedSetRecord(1,"beta");
         var added = new ManagedSetRecord(2,"gamma");
 
         set.Add(original);
-        other.Add(duplicate);
+        other.Add(original);
         other.Add(added);
+        conflict.Add(new ManagedSetRecord(1,"beta"));
+
+        //同じキーで中身が違う行は、黙って捨てずに拒む。元の行は変わらない。
+        var duplicate=Assert.Throws<global::Seamless.Database.PrimaryKeyViolationException>(()=>set.UnionWith(conflict));
+        Assert.Equal(1,duplicate.Key);
+        Assert.Equal(original,Assert.Single(set));
 
         set.UnionWith(other);
 
@@ -162,15 +169,22 @@ public class Set {
 
         var alpha = new ManagedSetRecord(1,"alpha");
         var bravo = new ManagedSetRecord(2,"bravo");
-        var duplicateBravo = new ManagedSetRecord(2,"shadow");
+        var differentBravo = new ManagedSetRecord(2,"shadow");
         var charlie = new ManagedSetRecord(3,"charlie");
 
         set.Add(alpha);
         set.Add(bravo);
-        other.Add(duplicateBravo);
+        other.Add(differentBravo);
         other.Add(charlie);
 
-        using var union = set.Union(other);
+        var duplicate=Assert.Throws<global::Seamless.Database.PrimaryKeyViolationException>(()=>set.Union(other));
+        Assert.Equal(2,duplicate.Key);
+
+        using var matchingStore = Store.Create().CreateSet<int,ManagedSetRecord>();
+        using var matching = matchingStore.Create();
+        matching.Add(bravo);
+        matching.Add(charlie);
+        using var union = set.Union(matching);
         Assert.IsType<Set<int,ManagedSetRecord>>(union);
         Assert.Equal(3,union.Count);
         Assert.True(union.TryGetValue(2,out var foundBravo));
@@ -241,15 +255,22 @@ public class Set {
 
         var alpha = new UnmanagedSetRecord(1,10);
         var bravo = new UnmanagedSetRecord(2,20);
-        var duplicateBravo = new UnmanagedSetRecord(2,99);
+        var differentBravo = new UnmanagedSetRecord(2,99);
         var charlie = new UnmanagedSetRecord(3,30);
 
         set.Add(alpha);
         set.Add(bravo);
-        other.Add(duplicateBravo);
+        other.Add(differentBravo);
         other.Add(charlie);
 
-        using var union = set.Union(other);
+        var duplicate=Assert.Throws<global::Seamless.Database.PrimaryKeyViolationException>(()=>set.Union(other));
+        Assert.Equal(2,duplicate.Key);
+
+        using var matchingStore = Store.Create().CreateSet<int,UnmanagedSetRecord>();
+        using var matching = matchingStore.Create();
+        matching.Add(bravo);
+        matching.Add(charlie);
+        using var union = set.Union(matching);
         Assert.IsType<Set<int,UnmanagedSetRecord>>(union);
         Assert.Equal(3,union.Count);
         Assert.True(union.TryGetValue(2,out var foundBravo));

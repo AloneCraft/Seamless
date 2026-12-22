@@ -24,8 +24,8 @@ public sealed class CSharpDatabaseGenerator{
         var catalog=new DatabaseCatalog("FunctionExportProbe",[new("dbo",[items],routines:[inline,multi])],"Latin1_General_100_BIN2");
         var generated=global::Seamless.Database.Rdbms.CSharpDatabaseGenerator.Generate(catalog,
             new ViewImportOptions(new global::Seamless.Database.SqlServer.SqlServerViewTranslator()));
-        Assert.Contains(generated.Files,file=>file.Content.Contains("IsInlineTableFunction=true",StringComparison.Ordinal));
-        Assert.Contains(generated.Files,file=>file.Content.Contains("ReturnColumns=[new(global::Seamless.Database.SqlColumnStorage.Int)]",StringComparison.Ordinal));
+        //引数と戻り列をC#の型と名前から導ける関数には、SQLの署名を重ねて宣言しない。
+        Assert.DoesNotContain(generated.Files,file=>file.Content.Contains("RoutineRules",StringComparison.Ordinal));
         var snapshot=NativeCompilationSnapshot.Create("imported-table-functions",
             generated.Files.Select(file=>new NativeSourceFile(file.RelativePath,file.Content)));
         var analysis=new global::Seamless.Database.Compilation.NativeDatabaseCompiler().Analyze(snapshot,generated.TypeFullName);

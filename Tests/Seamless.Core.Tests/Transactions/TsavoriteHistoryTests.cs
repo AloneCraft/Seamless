@@ -140,6 +140,8 @@ public sealed partial class TsavoriteHistoryTests{
         using var access=region.Create();
         var key=BitConverter.GetBytes(9);
         access.AppendCommittedVersion(key,BitConverter.GetBytes(180L),1,false);
+        //まだ触れていないページは配置が決まらず -1 になる。ないキーを引いて索引の全体に触れておく。
+        for(var i=0;i<4096;i++){Assert.Null(access.ReadRecord(BitConverter.GetBytes(1000+i)));}
         using var snapshot=access.OpenSnapshot(1);
         Span<int> nodes=stackalloc int[4];
         var available=snapshot.TrySamplePrimaryNuma(nodes,out var sampled,out var total);

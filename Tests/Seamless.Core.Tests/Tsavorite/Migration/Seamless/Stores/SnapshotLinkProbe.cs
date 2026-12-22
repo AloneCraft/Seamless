@@ -13,7 +13,7 @@ public class SnapshotLinkProbe {
         var alias=Path.Combine(root,"snapshot");
         var tuning=new TsavoriteTuning{PageSize=4096,SegmentSize=65536,LogMemorySize=65536,IndexSize=4096};
         using var reader=new Process();
-        reader.StartInfo=new ProcessStartInfo("pwsh"){UseShellExecute=false,CreateNoWindow=true,RedirectStandardInput=true,RedirectStandardOutput=true};
+        reader.StartInfo=new ProcessStartInfo("powershell"){UseShellExecute=false,CreateNoWindow=true,RedirectStandardInput=true,RedirectStandardOutput=true};
         reader.StartInfo.Environment["LINK_PATH"]=alias;
         reader.StartInfo.ArgumentList.Add("-NoProfile");
         reader.StartInfo.ArgumentList.Add("-Command");
@@ -22,7 +22,7 @@ public class SnapshotLinkProbe {
             New-Item -ItemType HardLink -Path $env:TAIL_LINK -Target $env:TAIL_PATH | Out-Null
             New-Item -ItemType HardLink -Path $env:LINK_PATH -Target $env:SOURCE_PATH | Out-Null
             $f=[IO.File]::Open($env:LINK_PATH,'Open','Read','ReadWrite,Delete')
-            function ReadDigest { $f.Position=0; [Console]::WriteLine([Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($f))) }
+            function ReadDigest { $f.Position=0; [Console]::WriteLine([BitConverter]::ToString([Security.Cryptography.SHA256]::Create().ComputeHash($f)).Replace('-','')) }
             ReadDigest
             if([Console]::ReadLine() -eq 'check'){ReadDigest}
             $f.Dispose()
