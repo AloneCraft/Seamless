@@ -1,4 +1,4 @@
-[CmdletBinding()]
+﻿[CmdletBinding()]
 param([string]$Feed=(Join-Path $PSScriptRoot '../Work/SeamlessDB/feed'),[switch]$BuildOnly)
 $ErrorActionPreference='Stop'
 $repository=(Resolve-Path (Join-Path $PSScriptRoot '..')).Path
@@ -6,7 +6,7 @@ $null=& (Join-Path $repository 'TestSeamless/Invoke-LocalProcess.ps1') -Initiali
 $Feed=[IO.Path]::GetFullPath($Feed)
 [void][IO.Directory]::CreateDirectory($Feed)
 $spec=Join-Path $PSScriptRoot 'SeamlessDB.Templates.nuspec'
-$version=([xml](Get-Content -LiteralPath $spec -Raw)).package.metadata.version
+$version=([xml](Get-Content -LiteralPath $spec -Raw -Encoding UTF8)).package.metadata.version
 function Invoke-Dotnet([string[]]$Arguments){
     & dotnet @Arguments
     if($LASTEXITCODE -ne 0){throw "dotnet $($Arguments -join ' ') => $LASTEXITCODE"}

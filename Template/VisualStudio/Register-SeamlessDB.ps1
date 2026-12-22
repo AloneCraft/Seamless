@@ -1,4 +1,4 @@
-[CmdletBinding()]
+﻿[CmdletBinding()]
 param([Parameter(Mandatory)][string]$TemplatePackage,[switch]$BuildOnly)
 $ErrorActionPreference='Stop'
 $package=Get-Item -LiteralPath $TemplatePackage
@@ -8,7 +8,7 @@ if(!(Test-Path -LiteralPath $locator)){
     if($BuildOnly){throw '配布用 VSIX の作成には Visual Studio SDK が必要です。'}
     return
 }
-$instances=@(& $locator -products '*' -version '[18.0,19.0)' -requires Microsoft.VisualStudio.Component.CoreEditor -utf8 -format json | Out-String | ConvertFrom-Json)
+$instances=@(& $locator -products '*' -version '[18.0,19.0)' -requires Microsoft.VisualStudio.Component.CoreEditor -format json | Out-String | ConvertFrom-Json)
 foreach($instance in $instances){
     if(!$instance.installationPath){continue}
     $registryTool=Join-Path $instance.installationPath 'Common7/IDE/VsRegEdit.exe'

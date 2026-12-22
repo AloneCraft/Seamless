@@ -1,4 +1,4 @@
-# Visual Studio の非表示グリッドを実行し、管理ブリッジへ渡す行変更を検査する。
+﻿# Visual Studio の非表示グリッドを実行し、管理ブリッジへ渡す行変更を検査する。
 $repo=(Resolve-Path "$PSScriptRoot/../..").Path
 & "$repo/TestSeamless/Invoke-LocalProcess.ps1" -InitializeOnly -MaxLogicalProcessors 8|Out-Null
 $ErrorActionPreference='Stop'

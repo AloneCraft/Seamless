@@ -1,4 +1,4 @@
-# 指定フィードの配布物を新規ソリューションに導入し、別プロセス間で実際に CRUD する。
+﻿# 指定フィードの配布物を新規ソリューションに導入し、別プロセス間で実際に CRUD する。
 [CmdletBinding()]
 param(
     [Parameter(Mandatory)][string]$Feed,
@@ -22,7 +22,7 @@ function Invoke-Dotnet([string[]]$Arguments){
     & dotnet @Arguments
     if($LASTEXITCODE -ne 0){throw "dotnet $($Arguments -join ' ') => $LASTEXITCODE"}
 }
-$version=([xml](Get-Content -Raw (Join-Path $PSScriptRoot 'SeamlessDB.Templates.nuspec'))).package.metadata.version
+$version=([xml](Get-Content -Raw -Encoding UTF8 (Join-Path $PSScriptRoot 'SeamlessDB.Templates.nuspec'))).package.metadata.version
 $package=Join-Path $Feed "SeamlessDB.Templates.$version.nupkg"
 Invoke-Dotnet @('new','install',$package)
 $app=Join-Path $root 'Shop'
@@ -30,7 +30,7 @@ Invoke-Dotnet @('new','seamlessdb','-n','Shop','-o',$app)
 $hyphenated=Join-Path $root 'Blue-Shop'
 Invoke-Dotnet @('new','seamlessdb','-n','Blue-Shop','-o',$hyphenated)
 function Assert-SeamlessTemplateProjects($directory,$name){
-    $projects=@(([xml](Get-Content (Join-Path $directory "$name.slnx") -Raw)).Solution.Project)
+    $projects=@(([xml](Get-Content (Join-Path $directory "$name.slnx") -Raw -Encoding UTF8)).Solution.Project)
     $roles=@('Schema','Server','Client','Migration')
     if($projects.Count -ne $roles.Count){throw "$name のプロジェクト数が不正です: $($projects.Count)"}
     foreach($role in $roles){
