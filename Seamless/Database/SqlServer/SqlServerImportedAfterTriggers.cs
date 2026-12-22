@@ -267,7 +267,7 @@ internal static class SqlServerImportedAfterTriggers{
                 foreach(var method in owner.GetMethods(BindingFlags.Public|BindingFlags.Static|BindingFlags.DeclaredOnly)){
                     if(method.ReturnType!=typeof(int)&&method.ReturnType!=typeof(void)){continue;}
                     var parameters=method.GetParameters();
-                    if(parameters.Length<2||parameters[0].ParameterType.DeclaringType!=type
+                    if(parameters.Length<2||parameters[0].ParameterType.DeclaringType!=type&&DatabaseNames.ReaderDatabase(parameters[0].ParameterType)!=type
                         ||(parameters[1].ParameterType!=typeof(ISqlProcedureControl)&&parameters[1].ParameterType!=typeof(ISqlProcedureWriteControl))){continue;}
                     var schema=DatabaseNames.ReceiverSchema(parameters[0].ParameterType)??"dbo";
                     var name=DatabaseNames.Of(method);

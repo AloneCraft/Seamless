@@ -174,7 +174,8 @@ public sealed partial class FLinqIncrementalGenerator{
                 ContainingType.TypeKind:TypeKind.Interface,Type:INamedTypeSymbol{TypeArguments.Length:1} tableType} tableMember||
             tableType.OriginalDefinition.ToDisplayString()!="Seamless.Collections.ISet<T>"||
             tableType.TypeArguments[0] is not INamedTypeSymbol row||
-            tableMember.ContainingType.ContainingType?.GetTypeMembers("__IReadOnlyQueryReader").FirstOrDefault() is not{} snapshotReader||
+            tableMember.ContainingType.GetMembers("Database").OfType<IPropertySymbol>().FirstOrDefault()?.Type.ContainingType?
+                .GetTypeMembers("__IReadOnlyQueryReader").FirstOrDefault() is not{} snapshotReader||
             model.GetDeclaredSymbol(lambda.Parameter,取消トークン) is not IParameterSymbol rowParameter||
             !単独クエリのキー候補を読み取る(model.GetOperation(predicate,取消トークン),rowParameter,取消トークン,out var alternatives)||
             !取り込み表のキーを証明する(row,alternatives[0],コンパイル,取消トークン,out var keyType,out _,out var members)){
