@@ -42,6 +42,10 @@
       {
         "files": [
           "images/**",
+          "guide.html",
+          "guide.css",
+          "guide-kit.js",
+          "guide.js",
           "downloads/benchmarks/**",
           "benchmarks/adventureworks/Program.cs",
           "benchmarks/adventureworks/ViewComparison.csproj"
