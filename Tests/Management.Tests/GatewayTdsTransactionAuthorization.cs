@@ -1821,6 +1821,8 @@ public sealed class GatewayTdsTransactionAuthorization{
                                 changed+=1;
                                 return new((new ResultSet<Answer>([new Answer(arg+1)]),new ResultSet([new ResultColumn("Second",typeof(int))],[[changed]])),7);
                             }
+                        }
+                        extension(global::{{typeNamespace}}.dbo.IReader db){
                             [Procedure]
                             public int StreamCSharp(int arg,IProcedureOutput output){
                                 output.Write(new ResultSet<Answer>([new Answer(arg)]));

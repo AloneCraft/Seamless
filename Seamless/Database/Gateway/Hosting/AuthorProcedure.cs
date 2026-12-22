@@ -36,8 +36,7 @@ internal sealed class AuthorProcedure(MethodInfo method,Type receiver,IReadOnlyL
         if(catalog.HasMutation&&!hasOutput
             ||(hasOutput?method.ReturnType!=typeof(void)&&method.ReturnType!=typeof(int):method.ReturnType!=typeof(ResultSet))
             ||arguments.Length!=catalog.Parameters.Count+firstInput
-            ||arguments[0].ParameterType.DeclaringType!=database
-            ||!arguments[0].ParameterType.IsInterface||!arguments[0].ParameterType.Name.EndsWith(catalog.HasMutation?"Transaction":"Reader",StringComparison.Ordinal)){
+            ||!IsReceiver(database,arguments[0].ParameterType,catalog.HasMutation)){
             throw Invalid(method,"The generated reader or parameter signature is invalid.");
         }
         if(catalog.Definition is not{} definition||SqlExecutionEngine.ParseAuthorizedStatement(definition) is not SqlProcedureStatement statement
@@ -73,6 +72,14 @@ internal sealed class AuthorProcedure(MethodInfo method,Type receiver,IReadOnlyL
         return new(method,arguments[0].ParameterType,arguments[firstInput..],output,binding.CSharpSource,parameters);
     }
 
+    // 読み取り口はスキーマ別の IReader。書き込み口と Container 直下の入口は Container の入れ子の型。
+    private static bool IsReceiver(Type database,Type receiver,bool writes){
+        if(!writes&&DatabaseNames.ReaderDatabase(receiver)==database){return true;}
+        var suffix="Reader";
+        if(writes){suffix="Transaction";}
+        return receiver.IsInterface&&receiver.DeclaringType==database&&receiver.Name.EndsWith(suffix,StringComparison.Ordinal);
+    }
+
     internal static DatabaseRoutineDefinition[] Discover(DatabaseContainer instance,DatabaseCatalog catalog,string authorSource){
         var database=instance.GetType();
         var authored=CSharpSyntaxTree.ParseText(authorSource).GetRoot().DescendantNodes()
@@ -93,7 +100,7 @@ internal sealed class AuthorProcedure(MethodInfo method,Type receiver,IReadOnlyL
                 if(!method.IsDefined(typeof(ProcedureAttribute),false)){continue;}
                 var arguments=method.GetParameters();
                 if(!method.IsPublic||!method.IsStatic||method.IsGenericMethod||arguments.Length==0
-                    ||type.Namespace!=database.Namespace+".Procedures"||!receivers.TryGetValue(arguments[0].ParameterType,out var target)
+                    ||type.Namespace!=database.Namespace+".Procedures"||!TryReceiver(arguments[0].ParameterType,out var target)
                     ||!names.Add((target.Schema.ToUpperInvariant(),method.Name.ToUpperInvariant()))){
                     throw Invalid(method,"Use a unique public procedure on the generated reader or transaction in the Procedures namespace.");
                 }
@@ -121,6 +128,15 @@ internal sealed class AuthorProcedure(MethodInfo method,Type receiver,IReadOnlyL
             }
         }
         return procedures.ToArray();
+
+        bool TryReceiver(Type type,out (string Schema,bool Writes) target){
+            if(receivers.TryGetValue(type,out target)){return true;}
+            if(DatabaseNames.ReaderDatabase(type)!=database||DatabaseNames.ReceiverSchema(type) is not{} name
+                ||catalog.Schemas.FirstOrDefault(schema=>schema.Name==name) is not{} owner){return false;}
+            target=(owner.Name,false);
+            receivers.Add(type,target);
+            return true;
+        }
 
         void AddReceivers(string prefix,string schema){
             foreach(var (suffix,writes) in new[]{("Reader",false),("Transaction",true)}){

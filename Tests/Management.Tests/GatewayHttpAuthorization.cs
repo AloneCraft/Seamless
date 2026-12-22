@@ -139,9 +139,17 @@ public sealed class GatewayHttpAuthorization{
                 using var result=JsonDocument.Parse(response);Assert.Equal(7,Assert.Single(result.RootElement.GetProperty("rows").EnumerateArray()).GetProperty("Score").GetInt32());
             }
             using(var sameDatabase=await SqlAsync("USE sales")){Assert.Equal(HttpStatusCode.OK,sameDatabase.StatusCode);}
+            // 公開された C# の読み取り関数は、DB を閲覧できる全員が実行できる。引数や表の直接参照には呼び出し元の権限が要る。
+            foreach(var query in new[]{"SELECT COUNT(*) AS Total FROM dbo.ReadPayroll(0)","SELECT dbo.RestrictedScore() AS Total","SELECT dbo.ScoreWrapper() AS Total"}){
+                var expected=9;if(query.Contains("ReadPayroll",StringComparison.Ordinal)){expected=0;}
+                using var published=await SqlAsync(query);var response=await published.Content.ReadAsStringAsync();
+                Assert.True(published.IsSuccessStatusCode,response);
+                using var result=JsonDocument.Parse(response);
+                Assert.Equal(expected,Assert.Single(result.RootElement.GetProperty("rows").EnumerateArray()).GetProperty("Total").GetInt32());
+            }
             var deniedQueryIndex=0;
             foreach(var query in new[]{"SELECT * FROM dbo.Payroll","SELECT * FROM dbo.Orders CROSS JOIN dbo.Payroll",
-                "SELECT * FROM dbo.PayrollView","SELECT * FROM dbo.ReadPayroll(0)","SELECT dbo.RestrictedScore()","SELECT dbo.ScoreWrapper()",
+                "SELECT * FROM dbo.PayrollView","SELECT * FROM dbo.ReadPayroll((SELECT MIN(Id) FROM dbo.Payroll))","SELECT dbo.DelegatedCount((SELECT COUNT(*) FROM dbo.Payroll))",
                 "SELECT * FROM master.sys.databases","SELECT * FROM sales.sys.tables","SELECT dbo.UnregisteredFunction()",
                 "SELECT Id INTO dbo.Copy FROM dbo.Orders","INSERT INTO dbo.Orders VALUES (1)","USE master"}){
                 using var deniedSql=await SqlAsync(query);Assert.True(deniedSql.StatusCode==HttpStatusCode.Forbidden,$"Denied SQL check {++deniedQueryIndex} returned HTTP {deniedSql.StatusCode}.");
@@ -168,11 +176,13 @@ public sealed class GatewayHttpAuthorization{
                 using var refused=await SqlAsync(query);Assert.Equal(HttpStatusCode.Forbidden,refused.StatusCode);
             }
             client.DefaultRequestHeaders.Authorization=new("Bearer",issuer.CreateToken(OidcDevelopmentIssuer.Audience,writer.Value,scope:"seamless.database"));
-            foreach(var query in new[]{"INSERT INTO dbo.Orders VALUES (1),(2)","UPDATE sales.dbo.Orders SET Id=Id+2 WHERE Id=1","DELETE FROM dbo.Orders WHERE Id=2"}){
+            foreach(var query in new[]{"INSERT INTO dbo.Orders VALUES (1),(2)","UPDATE sales.dbo.Orders SET Id=Id+2 WHERE Id=1","DELETE FROM dbo.Orders WHERE Id=2",
+                "DELETE FROM dbo.Orders WHERE dbo.RestrictedScore()=1"}){
                 using var changed=await SqlAsync(query);Assert.True(changed.IsSuccessStatusCode,await changed.Content.ReadAsStringAsync());
             }
-            foreach(var query in new[]{"INSERT INTO dbo.Orders VALUES (8),(dbo.RestrictedScore())","UPDATE dbo.Orders SET Id=dbo.RestrictedScore()",
-                "DELETE FROM dbo.Orders WHERE dbo.RestrictedScore()=1","INSERT INTO dbo.Payroll VALUES (9)",
+            foreach(var query in new[]{"INSERT INTO dbo.Orders VALUES (8),(dbo.DelegatedCount((SELECT COUNT(*) FROM dbo.Payroll)))",
+                "UPDATE dbo.Orders SET Id=dbo.DelegatedCount((SELECT COUNT(*) FROM dbo.Payroll))",
+                "DELETE FROM dbo.Orders WHERE dbo.DelegatedCount((SELECT COUNT(*) FROM dbo.Payroll))=0","INSERT INTO dbo.Payroll VALUES (9)",
                 "WITH Orders AS (SELECT Id FROM dbo.Payroll) DELETE FROM Orders","INSERT INTO master.dbo.Orders VALUES (7)"}){
                 using var deniedWrite=await SqlAsync(query);Assert.Equal(HttpStatusCode.Forbidden,deniedWrite.StatusCode);
             }
@@ -236,8 +246,9 @@ public sealed class GatewayHttpAuthorization{
             Assert.Equal(revokedOperation,(await management.AuthorizationChangeResultAsync(access,revokedOperation)).OperationId);
             using var client=CreateClient(record.GetProperty("HttpPort").GetInt32(),certificate);
             client.DefaultRequestHeaders.Authorization=new("Bearer",issuer.CreateToken(OidcDevelopmentIssuer.Audience,actor.Value,scope:"seamless.database"));
-            foreach(var query in new[]{"SELECT Id FROM dbo.OrderView","SELECT dbo.ApprovedScore()"}){
-                using var response=await client.PostAsync("/api/sql",new StringContent(JsonSerializer.Serialize(new{query})));Assert.Equal(HttpStatusCode.Forbidden,response.StatusCode);
+            // 古い世代への対応付けは SQL 定義のビューだけに影響し、公開された関数の実行は個別の対応付けを使わない。
+            foreach(var (query,status) in new[]{("SELECT Id FROM dbo.OrderView",HttpStatusCode.Forbidden),("SELECT dbo.ApprovedScore()",HttpStatusCode.OK)}){
+                using var response=await client.PostAsync("/api/sql",new StringContent(JsonSerializer.Serialize(new{query})));Assert.Equal(status,response.StatusCode);
             }
             using(var persisted=await client.PostAsync("/api/sql",new StringContent("{\"query\":\"SELECT Id FROM dbo.Orders\"}"))){
                 using var result=JsonDocument.Parse(await persisted.Content.ReadAsStringAsync());
