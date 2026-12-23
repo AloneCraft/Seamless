@@ -23,6 +23,20 @@ $env:SEAMLESS_SOURCE_REPOSITORY=$repository
 $env:SEAMLESS_TEST_DATA_ROOT=Join-Path 'F:\Seamless' ('t'+[guid]::NewGuid().ToString('N').Substring(0,12))
 $env:SEAMLESS_TEST_CACHE_ROOT=Join-Path 'F:\Seamless' ('c'+[guid]::NewGuid().ToString('N').Substring(0,12))
 if((Test-Path -LiteralPath $env:SEAMLESS_MANAGEMENT_TEST_ROOT) -or (Test-Path -LiteralPath $env:SEAMLESS_TEST_DATA_ROOT) -or (Test-Path -LiteralPath $env:SEAMLESS_TEST_CACHE_ROOT)){throw '検証領域が既に存在します。新しい実行IDで再実行してください。'}
+# 試験ごとの使い捨て領域を消す。rd は中のリンクをたどらず、リンク先を消さない。
+function Remove-TestRoots([string[]]$Roots){
+    foreach($root in $Roots){
+        if($root -notmatch '^F:\\Seamless\\[mtc][0-9a-f]{12}$'){throw "使い捨て領域ではないため削除しません: $root"}
+        for($attempt=0;$attempt -lt 10 -and (Test-Path -LiteralPath $root);$attempt++){
+            if($attempt -gt 0){Start-Sleep -Milliseconds 500}
+            & "$env:SystemRoot\System32\cmd.exe" /d /c "rd /s /q `"\\?\$root`" >nul 2>&1"
+        }
+        if(Test-Path -LiteralPath $root){Write-Warning "使用中のファイルなどがあり、試験の使い捨て領域を削除できませんでした: $root"}
+    }
+}
+$testRoots=@($env:SEAMLESS_MANAGEMENT_TEST_ROOT,$env:SEAMLESS_TEST_DATA_ROOT,$env:SEAMLESS_TEST_CACHE_ROOT)
+$uiResult=$null;$result=$null
+try{
 New-Item -ItemType Directory -Path $env:SEAMLESS_MANAGEMENT_TEST_ROOT,$env:SEAMLESS_TEST_DATA_ROOT,$env:SEAMLESS_TEST_CACHE_ROOT -Force | Out-Null
 $env:SEAMLESS_MANAGEMENT_TEST_LOG=$logs
 Remove-Item Env:SEAMLESS_MANAGEMENT_UI_TEST_EXE -ErrorAction SilentlyContinue
@@ -87,4 +101,12 @@ if($result.Outcome -ne 'Passed'){exit 1}
 if(!$BuildUI){
     [xml]$trx=Get-Content -LiteralPath (Join-Path $logs 'checks.trx') -Raw
     if([int]$trx.TestRun.ResultSummary.Counters.total -eq 0){throw 'テストが0件のため合格として扱いません。Filterと対象成果物を確認してください。'}
+}
+}finally{
+    # 試験の停止を確認できないときは、動作中の試験の領域を消さない。
+    if(($uiResult -and $uiResult.Outcome -eq 'Unknown') -or ($result -and $result.Outcome -eq 'Unknown')){
+        Write-Warning "試験の停止を確認できないため、使い捨て領域を残します: $($testRoots -join ', ')"
+    }else{
+        Remove-TestRoots $testRoots
+    }
 }

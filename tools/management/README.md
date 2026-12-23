@@ -32,7 +32,7 @@ Windows x64のSDK同梱Managerは、検証済みSDKを用意してから次の�
 
 SDK一式はファイルごとのSHAを検査する。`New-BundledDotNetSdk.ps1` は、手書き C# DB のコンパイルに使う `Microsoft.WindowsDesktop.App.Ref` も、同じ SDK が指定する .NET ランタイム版で収録する。Managerをビルドした確定出力から専用パッケージを作成し、同じ出力をNoBuildで発行する。発行後もDLLの指紋を照合し、工程間で入力が変化した場合は失敗する。
 
-`Invoke-Checks.ps1`の通常実行はリポジトリ内の`bin/obj`をビルド先、`Work/Management`をログ・一時ファイル・キャッシュの保存先とする。稼働DBから分離する試験DBと試験用キャッシュは、実行ごとに新しい`F:/Seamless`配下へ作成する。成果物自体の隔離も必要な場合だけ`-WorkRoot F:/Seamless/<実行名>`を指定する。既存のNuGetキャッシュをコピーせず参照するには`-PackageFallbackRoot <キャッシュの絶対パス>`を指定でき、書込先は選択した作業領域のままとする。この参照先は試験中に起動する SDK にも渡す。開発版プロジェクトの作成試験では別途 Seamless の開発版フィードが必要で、隔離先から見つからない場合は環境変数 `SEAMLESS_PACKAGE_FEED` に既存の `Work/VirtualDbFeed` の絶対パスを指定する。
+`Invoke-Checks.ps1`の通常実行はリポジトリ内の`bin/obj`をビルド先、`Work/Management`をログ・一時ファイル・キャッシュの保存先とする。稼働DBから分離する試験DBと試験用キャッシュは、実行ごとに新しい`F:/Seamless`配下へ作成する。この使い捨て領域は、合否や取消にかかわらず終了時に削除する。試験の停止を確認できない場合と、使用中のファイルがあって消せない場合は、場所を警告して残す。成果物自体の隔離も必要な場合だけ`-WorkRoot F:/Seamless/<実行名>`を指定する。既存のNuGetキャッシュをコピーせず参照するには`-PackageFallbackRoot <キャッシュの絶対パス>`を指定でき、書込先は選択した作業領域のままとする。この参照先は試験中に起動する SDK にも渡す。開発版プロジェクトの作成試験では別途 Seamless の開発版フィードが必要で、隔離先から見つからない場合は環境変数 `SEAMLESS_PACKAGE_FEED` に既存の `Work/VirtualDbFeed` の絶対パスを指定する。
 
 各実行先の`execution-input.json`に、対象・構成・フィルター・出力方式・隔離DBとキャッシュのパス・入口スクリプトのハッシュを記録する。プロセスを開始したら、実行器は`process-start.json`に実行器と子プロセスのPID・開始時刻を保存する。`TestSeamless/Get-GatewayVerificationSummary.ps1 -RunRoot <実行先> -Suite ManagementChecks`は、終了記録があれば同じ試行の`receipt.json`と`checks.trx`を集計する。終了記録がない場合は、子プロセスのPIDと開始時刻を照合できれば`Running`、開始記録や試行の確保だけが残っていれば`Unknown`と表示する。旧形式の`NoReceipt`や`Missing`も含め、終了や失敗を推定せず元の実行ハンドルを確認する。同じ証跡フォルダーを再利用すると実行器が拒否するため、再試験を明示的に開始するときは新しいフォルダーを指定する。
 
