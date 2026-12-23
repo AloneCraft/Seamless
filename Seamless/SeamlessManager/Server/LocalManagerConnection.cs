@@ -11,8 +11,8 @@ public sealed record LocalManagerConnection(Guid InstanceId,string PipeName,int 
     public const string FileName="manager-connection.json";
     public static LocalManagerConnection? Read(string root){
         var path=Path.Combine(root,FileName);
-        if(!File.Exists(path)){return null;}
-        var connection=JsonSerializer.Deserialize<LocalManagerConnection>(File.ReadAllText(path),ManagementJson.Options)??throw new InvalidDataException("Managerの接続情報が空です。");
+        if(StartupFile.Read(path) is not{} text){return null;}
+        var connection=JsonSerializer.Deserialize<LocalManagerConnection>(text,ManagementJson.Options)??throw new InvalidDataException("Managerの接続情報が空です。");
         if(connection.InstanceId==Guid.Empty||!LocalServerConnection.IsPipeName(connection.PipeName)){throw new InvalidDataException("ManagerのIPC接続情報が不正です。");}
         _=connection.GetPipeEndpoint();
         if(!LocalProcessIdentity.Matches(connection.Pid,connection.CreationUtc,connection.ProcessIdentity)){return null;}
@@ -34,24 +34,6 @@ public sealed record LocalManagerConnection(Guid InstanceId,string PipeName,int 
     }
     public void Remove(string root){
         var path=Path.Combine(root,FileName);
-        if(File.Exists(path)&&JsonSerializer.Deserialize<LocalManagerConnection>(File.ReadAllText(path),ManagementJson.Options)==this){File.Delete(path);}
-    }
-}
-
-internal static class StartupFile{
-    // 読み手はファイルの出現を起動完了とみなす。書き込みを閉じてから同じディレクトリ内で公開する。
-    internal static void Publish(string path,string text,bool overwrite=false,CancellationToken cancellation=default){
-        cancellation.ThrowIfCancellationRequested();
-        var destination=Path.GetFullPath(path);
-        var temporary=Path.Combine(Path.GetDirectoryName(destination)!,Path.GetRandomFileName());
-        var stream=new FileStream(temporary,FileMode.CreateNew,FileAccess.Write,FileShare.None);
-        try{
-            using(stream){stream.Write(System.Text.Encoding.UTF8.GetBytes(text));}
-            cancellation.ThrowIfCancellationRequested();
-            File.Move(temporary,destination,overwrite);
-        }catch{
-            File.Delete(temporary);
-            throw;
-        }
+        if(StartupFile.Read(path) is{} text&&JsonSerializer.Deserialize<LocalManagerConnection>(text,ManagementJson.Options)==this){File.Delete(path);}
     }
 }

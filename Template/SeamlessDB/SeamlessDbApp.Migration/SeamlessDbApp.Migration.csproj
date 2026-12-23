@@ -5,4 +5,8 @@
   <ItemGroup>
     <ProjectReference Include="../SeamlessDbApp.Schema/SeamlessDbApp.Schema.csproj" />
   </ItemGroup>
+  <!-- 運用中の版の型。extern alias previous; を書くと previous:: で参照できる。 -->
+  <ItemGroup Condition="Exists('$(SeamlessPreviousReference)')">
+    <Reference Include="$(SeamlessPreviousReference)*.dll" Aliases="previous" />
+  </ItemGroup>
 </Project>

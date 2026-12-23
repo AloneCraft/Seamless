@@ -76,13 +76,13 @@ internal sealed class GatewayManagementCatalog(GatewayTransactionManager transac
         operation.ThrowIfCancellationRequested();
         var visible=transactions.PublishedCatalog().Where(db=>authorization.CanDiscover(operation,db.Name)).ToArray();
         if(request.Operation=="gatewaySqlProcedureHistory"){
-            var history=ManagementJson.Read<GatewaySqlProcedureHistoryRequest>(request.Payload);
+            var history=ManagementJson.ReadRequest<GatewaySqlProcedureHistoryRequest>(request.Payload);
             var source=visible.SingleOrDefault(db=>Id(db)==history.DatabaseId)
                 ??throw new ManagementException("NotFound","公開DBがありません。");
             return transactions.ReadSqlProcedures(source,operation.Audit.Subject,history.ExecutionId,operation.CancellationToken);
         }
         if(request.Operation=="readRows"){
-            var rows=ManagementJson.Read<TableRowsRequest>(request.Payload);
+            var rows=ManagementJson.ReadRequest<TableRowsRequest>(request.Payload);
             NativeRuntime.ValidateReadRows(rows);
             var source=visible.SingleOrDefault(item=>item.Name.Equals(rows.Database,StringComparison.OrdinalIgnoreCase))
                 ??throw new ManagementException("NotFound","公開DBがありません。");
@@ -101,14 +101,14 @@ internal sealed class GatewayManagementCatalog(GatewayTransactionManager transac
             string.Join("/",visible.Select(db=>db.Id+"-"+db.Epoch+"-"+db.Hash));
         var token=Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(stamp)));
         if(request.Operation=="catalogDatabases"){
-            var page=ManagementJson.Read<DatabasePage>(request.Payload);
+            var page=ManagementJson.ReadRequest<DatabasePage>(request.Payload);
             Check(page.VersionToken);
             return ManagementService.Slice(visible.Select(db=>new CatalogDatabase(Id(db),db.Name,Id(db),db.Epoch,db.Hash,false){
                 CanManageSqlHistoryReaders=db.Schema.HasSqlHistoryReaders&&authorization.CanManageDatabasePermissions(operation,db.Name,db.Adapter),
                 CanManageCalibrationSettings=authorization.CanManageDatabasePermissions(operation,db.Name,db.Adapter)
             }),page.Cursor,token);
         }
-        var query=ManagementJson.Read<CatalogRequest>(request.Payload);
+        var query=ManagementJson.ReadRequest<CatalogRequest>(request.Payload);
         Check(query.VersionToken);
         var db=visible.SingleOrDefault(item=>Id(item)==query.DatabaseId)??throw new ManagementException("NotFound","公開DBがありません。");
         var objects=Objects(db,operation);

@@ -1,0 +1,10 @@
+{
+  "profiles": {
+    "SeamlessDbApp.Server": {
+      "commandName": "Project"
+    },
+    "実行中の Server にアタッチ": {
+      "commandName": "SeamlessAttach"
+    }
+  }
+}

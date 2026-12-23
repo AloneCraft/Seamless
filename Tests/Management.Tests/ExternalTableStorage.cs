@@ -400,7 +400,7 @@ public sealed partial class ExternalTableStorage(Xunit.Abstractions.ITestOutputH
         };
         await using var operations=new ConcurrentManagementOperations(service);
         var settings=new ManagementServerSettings();
-        service.AttachServerSettings(new(settings,settings,[],"",null,0,""));
+        service.AttachServerSettings(new(settings,settings,[],"",null,0));
         await Task.Delay(Timeout.Infinite);
         return 0;
 

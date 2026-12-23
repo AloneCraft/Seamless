@@ -15,19 +15,6 @@
       }
     },
     {
-      "name": "Seamless 開発サーバー(中継用)",
-      "type": "coreclr",
-      "request": "launch",
-      "program": "${workspaceFolder}/Seamless/Database/Server/work/Server.exe",
-      "cwd": "${workspaceFolder}/Seamless/Database/Server/work",
-      "console": "internalConsole",
-      "args": ["ide-server", "--manager-https", "--manager-port", "47444", "--manager-public-port", "47443"],
-      "preLaunchTask": "deploy-management-server-debug",
-      "presentation": {
-        "hidden": true
-      }
-    },
-    {
       "name": "FLinq 段階別デバッグ · 元の LINQ",
       "type": "coreclr",
       "request": "launch",
@@ -273,168 +260,16 @@
       "presentation": {
         "order": 24
       }
-    },
-    {
-      "name": "▶ 中継 遅れ0ms・帯域制限なし",
-      "type": "node",
-      "request": "launch",
-      "program": "${workspaceFolder}/tools/dev-env/net-throttle/relay.mjs",
-      "args": ["--listen", "47443", "--target", "127.0.0.1:47444", "--condition", "遅れ0ms・帯域制限なし"],
-      "console": "internalConsole",
-      "presentation": {
-        "hidden": true
-      }
-    },
-    {
-      "name": "▶ 中継 遅れ0ms・1Mbps",
-      "type": "node",
-      "request": "launch",
-      "program": "${workspaceFolder}/tools/dev-env/net-throttle/relay.mjs",
-      "args": ["--listen", "47443", "--target", "127.0.0.1:47444", "--condition", "遅れ0ms・1Mbps"],
-      "console": "internalConsole",
-      "presentation": {
-        "hidden": true
-      }
-    },
-    {
-      "name": "▶ 中継 遅れ50ms・帯域制限なし",
-      "type": "node",
-      "request": "launch",
-      "program": "${workspaceFolder}/tools/dev-env/net-throttle/relay.mjs",
-      "args": ["--listen", "47443", "--target", "127.0.0.1:47444", "--condition", "遅れ50ms・帯域制限なし"],
-      "console": "internalConsole",
-      "presentation": {
-        "hidden": true
-      }
-    },
-    {
-      "name": "▶ 中継 遅れ50ms・1Mbps",
-      "type": "node",
-      "request": "launch",
-      "program": "${workspaceFolder}/tools/dev-env/net-throttle/relay.mjs",
-      "args": ["--listen", "47443", "--target", "127.0.0.1:47444", "--condition", "遅れ50ms・1Mbps"],
-      "console": "internalConsole",
-      "presentation": {
-        "hidden": true
-      }
-    },
-    {
-      "name": "▶ 中継 遅れ150ms・帯域制限なし",
-      "type": "node",
-      "request": "launch",
-      "program": "${workspaceFolder}/tools/dev-env/net-throttle/relay.mjs",
-      "args": ["--listen", "47443", "--target", "127.0.0.1:47444", "--condition", "遅れ150ms・帯域制限なし"],
-      "console": "internalConsole",
-      "presentation": {
-        "hidden": true
-      }
-    },
-    {
-      "name": "▶ 中継 遅れ150ms・1Mbps",
-      "type": "node",
-      "request": "launch",
-      "program": "${workspaceFolder}/tools/dev-env/net-throttle/relay.mjs",
-      "args": ["--listen", "47443", "--target", "127.0.0.1:47444", "--condition", "遅れ150ms・1Mbps"],
-      "console": "internalConsole",
-      "presentation": {
-        "hidden": true
-      }
-    },
-    {
-      "name": "▶ 中継 遅れ300ms・帯域制限なし",
-      "type": "node",
-      "request": "launch",
-      "program": "${workspaceFolder}/tools/dev-env/net-throttle/relay.mjs",
-      "args": ["--listen", "47443", "--target", "127.0.0.1:47444", "--condition", "遅れ300ms・帯域制限なし"],
-      "console": "internalConsole",
-      "presentation": {
-        "hidden": true
-      }
-    },
-    {
-      "name": "▶ 中継 遅れ300ms・1Mbps",
-      "type": "node",
-      "request": "launch",
-      "program": "${workspaceFolder}/tools/dev-env/net-throttle/relay.mjs",
-      "args": ["--listen", "47443", "--target", "127.0.0.1:47444", "--condition", "遅れ300ms・1Mbps"],
-      "console": "internalConsole",
-      "presentation": {
-        "hidden": true
-      }
     }
   ],
   "compounds": [
     {
-      "name": "SeamlessDB Server + Manager + Client",
+      "name": "SeamlessDB Server + Client",
       "configurations": ["Seamless 開発サーバー", "Seamless テストクライアント"],
       "preLaunchTask": "build-seamless-test-client",
       "stopAll": true,
       "presentation": {
         "order": 25
-      }
-    },
-    {
-      "name": "通信を遅くして試す: 遅れ0ms・帯域制限なし",
-      "configurations": ["Seamless 開発サーバー(中継用)", "▶ 中継 遅れ0ms・帯域制限なし"],
-      "stopAll": true,
-      "presentation": {
-        "order": 26
-      }
-    },
-    {
-      "name": "通信を遅くして試す: 遅れ0ms・1Mbps",
-      "configurations": ["Seamless 開発サーバー(中継用)", "▶ 中継 遅れ0ms・1Mbps"],
-      "stopAll": true,
-      "presentation": {
-        "order": 27
-      }
-    },
-    {
-      "name": "通信を遅くして試す: 遅れ50ms・帯域制限なし",
-      "configurations": ["Seamless 開発サーバー(中継用)", "▶ 中継 遅れ50ms・帯域制限なし"],
-      "stopAll": true,
-      "presentation": {
-        "order": 28
-      }
-    },
-    {
-      "name": "通信を遅くして試す: 遅れ50ms・1Mbps",
-      "configurations": ["Seamless 開発サーバー(中継用)", "▶ 中継 遅れ50ms・1Mbps"],
-      "stopAll": true,
-      "presentation": {
-        "order": 29
-      }
-    },
-    {
-      "name": "通信を遅くして試す: 遅れ150ms・帯域制限なし",
-      "configurations": ["Seamless 開発サーバー(中継用)", "▶ 中継 遅れ150ms・帯域制限なし"],
-      "stopAll": true,
-      "presentation": {
-        "order": 30
-      }
-    },
-    {
-      "name": "通信を遅くして試す: 遅れ150ms・1Mbps",
-      "configurations": ["Seamless 開発サーバー(中継用)", "▶ 中継 遅れ150ms・1Mbps"],
-      "stopAll": true,
-      "presentation": {
-        "order": 31
-      }
-    },
-    {
-      "name": "通信を遅くして試す: 遅れ300ms・帯域制限なし",
-      "configurations": ["Seamless 開発サーバー(中継用)", "▶ 中継 遅れ300ms・帯域制限なし"],
-      "stopAll": true,
-      "presentation": {
-        "order": 32
-      }
-    },
-    {
-      "name": "通信を遅くして試す: 遅れ300ms・1Mbps",
-      "configurations": ["Seamless 開発サーバー(中継用)", "▶ 中継 遅れ300ms・1Mbps"],
-      "stopAll": true,
-      "presentation": {
-        "order": 33
       }
     }
   ]

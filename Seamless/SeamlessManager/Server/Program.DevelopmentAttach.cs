@@ -1,53 +1,35 @@
 using System.Text.Json;
 namespace Seamless.Management.Server;
 public static partial class Program{
-    internal sealed record DevelopmentAttachTarget(int ProcessId,DateTime CreationUtc,Guid InstanceId,string DefinitionId,string Database,
-        long Version,string BundleHash,string? Configuration,Guid? ModuleVersionId,bool IsTest,bool? MatchesFiles,bool? MatchesOutput);
-
+    /// <summary>デバッガーを接続できる、動作中の Server。BundleHash は実行中の DB の識別値で、確認の前後で変わっていないかを照合する。</summary>
+    internal sealed record AttachTarget(int ProcessId,DateTime CreationUtc,Guid InstanceId,bool Development,string Database,long Version,string BundleHash);
     private static async Task<int> DescribeAttachTargetAsync(string[] args){
-        if(args.Length is not (3 or 5)||args[1]!="--solution"||args.Length==5&&args[3]!="--root"){
-            throw new ArgumentException("development-attach --solution <開発ソリューションのフォルダー> [--root <稼働領域>]");
-        }
+        if(args.Length!=3||args[1]!="--solution"){throw new ArgumentException("development-attach --solution <ソリューションのフォルダー>");}
         using var timeout=new CancellationTokenSource(TimeSpan.FromSeconds(15));
-        var target=await ResolveAttachTargetAsync(args[2],args.Length==5?args[4]:null,timeout.Token);
-        Console.WriteLine(JsonSerializer.Serialize(target,ManagementJson.Options));
+        Console.OutputEncoding=ApplicationCommand.Encoding;
+        Console.WriteLine(JsonSerializer.Serialize(await FindAttachTargetsAsync(args[2],timeout.Token),ManagementJson.Options));
         return 0;
     }
+    /// <summary>ソリューションの運用用と開発用のうち、動いているものを探す。Server の起動や DB の変更は行わない。</summary>
+    internal static async Task<AttachTarget[]> FindAttachTargetsAsync(string directory,CancellationToken cancellation){
+        var projects=DevelopmentProjects.Read(directory)??throw new ManagementException("InvalidRequest","SeamlessDB のソリューションを指定してください。");
+        var generations=new SolutionGenerations(projects.Root);
+        var targets=new List<AttachTarget>();
+        if(generations.Current is{} number){await AddAsync(generations.StoreOf(number),number).ConfigureAwait(false);}
+        await AddAsync(projects.DevelopmentStore,null).ConfigureAwait(false);
+        if(targets.Count==0){throw new ManagementException("NotFound","動いている Server がありません。Server を起動してから、もう一度選んでください。");}
+        return targets.ToArray();
 
-    internal static async Task<DevelopmentAttachTarget> ResolveAttachTargetAsync(string directory,string? serverRoot,CancellationToken cancellation){
-        cancellation.ThrowIfCancellationRequested();
-        var solution=Path.GetFullPath(directory);
-        var project=Path.Combine(solution,"Server","Server.csproj");
-        SourceWorkspace.CheckLinks(project);
-        if(DevelopmentSolution.RootFor(project) is null||!File.Exists(project)){
-            throw new ManagementException("InvalidRequest","Seamless の開発ソリューションを指定してください。");
+        async Task AddAsync(string store,int? generation){
+            SourceWorkspace.CheckLinks(Path.Combine(store,LocalManagerConnection.FileName));
+            if(LocalManagerConnection.Read(store) is not{} connection){return;}
+            using var client=ManagementClient.ForLocalPipe(connection.GetPipeEndpoint());
+            var info=await client.InfoAsync(cancellation).ConfigureAwait(false);
+            var database=(await client.DatabasesAsync(cancellationToken:cancellation).ConfigureAwait(false)).Items.Single(item=>!item.IsSystem);
+            if(info.InstanceId!=connection.InstanceId||LocalManagerConnection.Read(store)!=connection){
+                throw new ManagementException("Conflict","確認中に Server が入れ替わりました。もう一度選んでください。");
+            }
+            targets.Add(new(connection.Pid,connection.CreationUtc,connection.InstanceId,generation is null,database.Name,generation??database.Version,database.ArtifactHash));
         }
-        // アタッチで同期処理、復旧処理、DB の起動は行わない。
-        var file=Path.Combine(solution,".seamless","workspace.json");
-        SourceWorkspace.CheckLinks(file);
-        await using var input=File.OpenRead(file);
-        var workspace=await JsonSerializer.DeserializeAsync<WorkspaceState>(input,ManagementJson.Options,cancellation);
-        if(workspace is not{Format:1,ProjectBinding:{} binding}||workspace.Current.Definition.Kind!=DefinitionKind.Database||
-            !string.Equals(Path.GetFullPath(binding.ProjectPath),project,OperatingSystem.IsWindows()?StringComparison.OrdinalIgnoreCase:StringComparison.Ordinal)){
-            throw new ManagementException("Conflict","このソリューションの DB 同期記録を確認できません。");
-        }
-        var id=workspace.Current.Definition.Id;
-        var root=serverRoot is null?Path.Combine(solution,".seamless","test"):Path.GetFullPath(serverRoot,solution);
-        SourceWorkspace.CheckLinks(Path.Combine(root,LocalServerConnection.FileName));
-        var endpoint=LocalServerConnection.Read(root)??throw new ManagementException("NotFound","対象の Server が起動していません。");
-        using var client=ManagementClient.ForLocalPipe(endpoint.GetPipeEndpoint()??throw new ManagementException("Unavailable","所有者接続が必要です。"));
-        var info=await client.InfoAsync(cancellation);
-        var test=info.TestDatabase;
-        if(info.InstanceId!=endpoint.InstanceId||info.OwnerPipeName!=endpoint.PipeName||serverRoot is null&&test is null||
-            test is not null&&(test.DefinitionId!=id||test.ProcessId!=endpoint.Pid)){
-            throw new ManagementException("Conflict","対象の DB または Server が一致しません。");
-        }
-        var active=await client.GetDefinitionAsync(id,cancellation);
-        if(active.Definition.Id!=id||string.IsNullOrWhiteSpace(active.ArtifactHash)||LocalServerConnection.Read(root)!=endpoint||
-            test is not null&&(test.Version!=active.Version||test.BundleHash!=active.ArtifactHash)){
-            throw new ManagementException("Conflict","アタッチ先の確認中に Server または DB の世代が変わりました。");
-        }
-        return new(endpoint.Pid,endpoint.CreationUtc,endpoint.InstanceId,id,active.Database,active.Version,active.ArtifactHash,
-            test?.Configuration,test?.ModuleVersionId,test is not null,test?.MatchesFiles,test?.MatchesOutput);
     }
 }

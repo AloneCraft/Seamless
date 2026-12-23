@@ -12,7 +12,7 @@ public sealed class ProcessResourceHandoff{
         const int expectedFormat=6;
         var directory=Path.Combine(Environment.GetEnvironmentVariable("SEAMLESS_MANAGEMENT_TEST_ROOT")!,"handoff-"+Guid.NewGuid().ToString("N"));Directory.CreateDirectory(directory);
         var seed=Path.Combine(directory,"seed");var root=Path.Combine(directory,"copy");var backup=Path.Combine(directory,"backup");Guid instance;
-        using(var store=ManagementStore.Initialize(seed,"admin","HandoffOriginal-123")){instance=store.InstanceId;store.Write(()=>store.Put("serverSettings","active",new StoredServerSettings(1,new(){ManagerPort=12345})));}
+        using(var store=ManagementStore.Initialize(seed,"admin","HandoffOriginal-123")){instance=store.InstanceId;store.Write(()=>store.Put("serverSettings","active",new StoredServerSettings(1,new(){Port=12345})));}
         Assert.Equal(0,await Seamless.Management.Server.Program.Main(["backup","--root",seed,"--destination",root]));
         var physicalFiles=Directory.EnumerateFiles(root,"*",SearchOption.AllDirectories).ToArray();Assert.NotEmpty(physicalFiles);var physicalBytes=physicalFiles.Sum(file=>new FileInfo(file).Length);
         var start=new ProcessStartInfo(Environment.GetEnvironmentVariable("DOTNET_HOST_PATH")??"dotnet"){UseShellExecute=false,CreateNoWindow=true,WindowStyle=ProcessWindowStyle.Hidden,RedirectStandardOutput=true,RedirectStandardError=true};

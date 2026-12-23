@@ -1,7 +1,6 @@
 using System.Globalization;
 using System.Reflection;
 using System.Runtime.CompilerServices;
-using System.Text.Json;
 using System.Text.RegularExpressions;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
@@ -27,10 +26,7 @@ internal sealed partial record AuthoredSqlTrigger(string Method,TriggerActionTyp
     }
 
     internal SqlServerTriggerProgram Read(Type database,string name,string schema,string table,bool insteadOf){
-        var index=sourceCache.GetValue(database.Assembly,static assembly=>{
-            using var stream=assembly.GetManifestResourceStream(PublishedSqlObjects.Resource);
-            return new(stream is null?null:JsonSerializer.Deserialize<PublishedSqlObjects>(stream));
-        });
+        var index=sourceCache.GetValue(database.Assembly,_=>new(PublishedSqlObjects.ReadSource(database)));
         lock(index){
             var parse=new CSharpParseOptions(LanguageVersion.CSharp14,preprocessorSymbols:index.Sources?.Defines??[]);
             index.Methods??=(index.Sources?.Files??[]).Where(file=>file.Content.Contains(nameof(SqlServerTriggerContext),StringComparison.Ordinal))

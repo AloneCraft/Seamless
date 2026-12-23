@@ -11,8 +11,7 @@ public sealed partial class SourceWorkspace{
         if(!source.Files.Select(file=>file.Path).Order(StringComparer.Ordinal).SequenceEqual(binding.Files.Select(file=>file.Path).Order(StringComparer.Ordinal))){throw new ManagementException("InvalidRequest","評価済みソースの対応が一致しません。");}
         var identity=project;if(OperatingSystem.IsWindows()){identity=identity.ToUpperInvariant();}
         var id=Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(identity))).ToLowerInvariant();
-        var development=DevelopmentSolution.RootFor(project);
-        var directory=development??Path.GetDirectoryName(project)!;
+        var directory=Path.GetDirectoryName(project)!;
         var importedMetadata=Path.Combine(directory,".seamless","projects",id);
         var metadata=importedMetadata;
         var createdMetadata=Path.Combine(directory,".seamless");
@@ -46,11 +45,8 @@ public sealed partial class SourceWorkspace{
         if(!File.Exists(stateFile)){workspace.Commit(state,[]);}
         else if(workspace.State.ProjectBinding!.Configuration!=binding.Configuration||!workspace.State.ProjectBinding.Files.SequenceEqual(binding.Files)||!Header(workspace.Current.Definition.Source).Equals(Header(source),StringComparison.Ordinal)){
             if(workspace.ActiveConflict() is not null){throw ConflictPending();}
-            // 通常の参照プロジェクトは選択した構成のファイルだけを比べる。開発ソリューションは
-            // 構成の評価条件だけを合わせ、未適用の追加・改名・削除を公開済みの一覧に混ぜない。
-            SourceSnapshot Rebase(SourceSnapshot previous)=>source with{Files=development is not null
-                ?previous.Files
-                :source.Files.Select(file=>previous.Files.FirstOrDefault(old=>old.Path==file.Path)??file).ToArray()};
+            // 選択した構成のファイルだけを比べる。
+            SourceSnapshot Rebase(SourceSnapshot previous)=>source with{Files=source.Files.Select(file=>previous.Files.FirstOrDefault(old=>old.Path==file.Path)??file).ToArray()};
             state=workspace.State;
             var merged=Merge(state.Synchronized,state.Current.Definition.Source,source);
             // Compileから外れたファイルは同期対象から外すだけで、実ファイルを削除しない。
@@ -58,9 +54,6 @@ public sealed partial class SourceWorkspace{
                 Current=state.Current with{Definition=state.Current.Definition with{Source=source with{Files=merged.Files}}},
                 Published=Rebase(state.Published),Synchronized=source with{Files=merged.Files},ProjectBinding=binding
             },[]);
-        }else if(workspace.State.ProjectBinding.CompilerOptimization!=binding.CompilerOptimization){
-            if(workspace.ActiveConflict() is not null){throw ConflictPending();}
-            workspace.Commit(workspace.State with{ProjectBinding=binding},[]);
         }
         return workspace;
     }

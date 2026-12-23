@@ -30,11 +30,11 @@ dotnet build ./Blank/Blank.slnx
 
 ### SQL Server の定義と行を取り込む
 
-新しく生成した空のソリューションを開きます。Visual Studio では SeamlessDB エクスプローラーで「VS の接続一覧を更新」を押して登録済み SQL Server 接続を選びます。VS Code ではソリューションのメニューから「SQL Server から取込」を選び、接続文字列とパスワードを別々に入力します。
+新しく生成した空のソリューションを開き、SeamlessDB エクスプローラーでソリューションの「SQL Server から取り込む」を開きます。Visual Studio では登録済みの SQL Server 接続を選べます。VS Code では接続文字列とパスワードを別々に入力します。
 
 元の DB を選択し、下見で表・ビュー・互換性の注意を確認してから、定義だけを取り込むか、行も取り込むかを選びます。Schema に Imported.cs が追加されると、空の定義 EmptyDatabase.cs がコンパイル対象から外れます。再ビルドして Server を起動してください。公開操作は Queries に記述します。既存の Imported.cs は上書きできません。
 
-定義だけの場合、起動時のデータは空で、変更はメモリ内に限られます。行も取り込む場合は管理領域 `.seamless/test` が未作成のソリューションが必要です。生成された Server と IDE はこの領域の同じ DB を開きます。保存形式に含まれる型の識別情報を一致させるため、Schema の Imported.assembly と Imported.cs は対で保管してください。取込途中のまま残ったフォルダーは中の README.txt を確認してください。データや接続情報をソース管理へ登録しないでください。
+行も取り込む場合は、運用用と開発用の DB がまだ無いソリューションが必要です。行は運用用（版 1）に入り、同じ写しを開発用に置きます。定義だけの場合は、F5 で空の開発用 DB が作られます。データや接続情報をソース管理へ登録しないでください。
 
 同名のソースが登録済みの場合は `dotnet nuget list source` で場所を確認します。Visual Studio の新規作成画面から使う場合は `SeamlessDB.vsix` も導入します。生成されるのは Schema、Server、Client、Migration の 4 プロジェクトです。管理画面と REL 編集用の拡張機能は別途 IDE 配布キットから導入します。
 
@@ -56,13 +56,17 @@ dotnet build ./Blank/Blank.slnx
 
 サーバーは生成したモジュールを登録し、受け取った要求をスキーマの関数へ渡します。FLinq はスキーマのビルドで関数本体を解析し、対応する LINQ を最適化します。クライアントは単一結果や更新を `await` で、行の列を `await foreach` で受け取ります。スキーマの変更後はソリューションをビルドし、サーバーとクライアントを同じビルドのスキーマで起動してください。
 
+## 運用用に公開する
+
+Release でビルドして内容を確認した後、SeamlessDB エクスプローラーの「公開と版」で「最初の版を作る」か「変更を確認して公開」を選びます。型の変更や改名など、自動で移せない列は Migration プロジェクトに移行コードを書きます。版は `generations/<番号>/` に残り、前の版の内容へ戻せます。
+
 ## Shop を実行する
 
-両方の IDE で `Shop.Server` を先に起動します。サーバーが待ち受けを表示したら `Shop.Client` を起動します。初期状態は空のインメモリ DB で、既定の接続先は `127.0.0.1:51234` です。ターミナルでは別々のウィンドウで次を実行できます。
+両方の IDE で `Shop.Server` を先に起動します。サーバーが待ち受けを表示したら `Shop.Client` を起動します。F5 や `dotnet run` で起動する Server は開発用で、行は `.seamless/test` に保存され、次の起動にも残ります。開発用の接続先は `127.0.0.1:51235`、公開した運用用は `127.0.0.1:51234` です。生成した Client の起動設定は開発用を指します。ターミナルでは別々のウィンドウで次を実行できます。
 
 ```powershell
 dotnet run --project Shop.Server
-dotnet run --project Shop.Client
+dotnet run --project Shop.Client -- 51235
 ```
 
 たとえばクライアントの `Program.cs` で、生成済みの `client` を使って次のように書けます。

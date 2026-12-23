@@ -1,0 +1,13 @@
+<Project>
+  <!-- Production 構成は、Release で試した成果物から運用用の版を作る。ここではコンパイルしない。 -->
+  <PropertyGroup>
+    <DisableFastUpToDateCheck>true</DisableFastUpToDateCheck>
+    <_SeamlessReleaseServer>$(MSBuildProjectDirectory)/bin/Release/$(TargetFramework)/$(MSBuildProjectName).dll</_SeamlessReleaseServer>
+  </PropertyGroup>
+  <Target Name="Build">
+    <Error Condition="!Exists('$(_SeamlessReleaseServer)')" Text="先にソリューションを Release 構成でビルドしてください。" />
+    <Exec Command="&quot;$(DOTNET_HOST_PATH)&quot; &quot;$(_SeamlessReleaseServer)&quot;" StandardOutputImportance="high" LogStandardErrorAsError="false"
+          EnvironmentVariables="SEAMLESS_APPLICATION_COMMAND=apply;SEAMLESS_APPLICATION_APPROVAL=$(SeamlessApproval)" />
+  </Target>
+  <Target Name="Rebuild" DependsOnTargets="Build" />
+</Project>

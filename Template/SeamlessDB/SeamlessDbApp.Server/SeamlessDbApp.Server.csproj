@@ -1,6 +1,11 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
     <OutputType>Exe</OutputType>
+    <SeamlessServerProject>true</SeamlessServerProject>
+    <!-- 試したビルドを作り直さずに、1つの実行ファイルへまとめるための設定。 -->
+    <UseCurrentRuntimeIdentifier>true</UseCurrentRuntimeIdentifier>
+    <AppendRuntimeIdentifierToOutputPath>false</AppendRuntimeIdentifierToOutputPath>
+    <SelfContained>false</SelfContained>
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="../SeamlessDbApp.Schema/SeamlessDbApp.Schema.csproj" />

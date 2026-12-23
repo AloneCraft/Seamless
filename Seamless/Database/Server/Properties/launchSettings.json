@@ -3,10 +3,6 @@
     "Seamless 開発サーバー": {
       "commandName": "Project",
       "commandLineArgs": "ide-server"
-    },
-    "Seamless 開発サーバー(中継用)": {
-      "commandName": "Project",
-      "commandLineArgs": "ide-server --manager-https --manager-port 47444 --manager-public-port 47443"
     }
   }
 }

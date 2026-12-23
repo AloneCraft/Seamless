@@ -1,0 +1,128 @@
+/* 色は VS Code の変数を使う。Visual Studio では、同じ名前の変数を拡張機能がテーマから設定する。 */
+:root {
+    color-scheme: light dark;
+    --文字: var(--vscode-foreground, CanvasText);
+    --背景: var(--vscode-editor-background, Canvas);
+    --側面: var(--vscode-sideBar-background, Canvas);
+    --枠: var(--vscode-panel-border, #8886);
+    --薄い: var(--vscode-descriptionForeground, #888);
+    --選択: var(--vscode-list-activeSelectionBackground, Highlight);
+    --選択文字: var(--vscode-list-activeSelectionForeground, HighlightText);
+    --重ね: var(--vscode-list-hoverBackground, #8882);
+    --ボタン: var(--vscode-button-background, #0e639c);
+    --ボタン文字: var(--vscode-button-foreground, #fff);
+    --控えめ: var(--vscode-button-secondaryBackground, #8883);
+    --控えめ文字: var(--vscode-button-secondaryForeground, var(--文字));
+    --入力: var(--vscode-input-background, Field);
+    --入力文字: var(--vscode-input-foreground, FieldText);
+    --誤り: var(--vscode-errorForeground, #d33);
+    --注意: var(--vscode-editorWarning-foreground, #b80);
+    --良好: var(--vscode-testing-iconPassed, #2a2);
+    --強調: var(--vscode-focusBorder, #07c);
+}
+* { box-sizing: border-box; }
+html, body { height: 100%; margin: 0; }
+body { display: grid; grid-template-columns: 220px minmax(0, 1fr); font: var(--vscode-font-size, 13px)/1.5 var(--vscode-font-family, "Segoe UI", "Yu Gothic UI", sans-serif); color: var(--文字); background: var(--背景); padding: 0; }
+nav { overflow: auto; background: var(--側面); border-right: 1px solid var(--枠); padding: 8px 0; }
+main { display: grid; grid-template-rows: auto minmax(0, 1fr); min-width: 0; min-height: 0; }
+#本体 { overflow: auto; position: relative; }
+#本体 > section { padding: 12px 16px; min-height: 100%; }
+#本体 > section[hidden] { display: none; }
+#見出し { display: flex; overflow-x: auto; border-bottom: 1px solid var(--枠); }
+#見出し > div { display: flex; align-items: center; white-space: nowrap; border-right: 1px solid var(--枠); border-top: 2px solid transparent; }
+#見出し > div.選択 { background: var(--背景); border-top-color: var(--強調); }
+#見出し button { background: none; color: inherit; padding: 5px 4px 5px 10px; }
+#見出し button.閉じる { padding: 5px 8px 5px 4px; color: var(--薄い); }
+.運用用 { --対象色: #c2410c; }
+.開発用 { --対象色: #2563a8; }
+.札 { display: inline-block; font-size: 11px; padding: 0 6px; border-radius: 3px; border: 1px solid var(--対象色, var(--枠)); color: var(--対象色, var(--薄い)); margin-right: 6px; }
+section.運用用 { box-shadow: inset 3px 0 0 var(--対象色); }
+.対象 { display: flex; gap: 4px; padding: 0 8px 8px; }
+.対象 button { flex: 1; background: var(--控えめ); color: var(--控えめ文字); border-bottom: 3px solid transparent; }
+.対象 button[aria-pressed=true] { border-bottom-color: var(--対象色); font-weight: 600; }
+.状態 { padding: 0 10px 8px; color: var(--薄い); font-size: 12px; }
+h1 { font-size: 16px; margin: 0 0 10px; }
+h2 { font-size: 14px; margin: 18px 0 6px; }
+nav h2 { font-size: 11px; color: var(--薄い); margin: 12px 10px 2px; }
+nav button, .枝 { display: block; width: 100%; text-align: left; background: none; color: inherit; padding: 3px 10px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+nav .対象 button { text-align: center; padding: 4px; }
+nav button:hover { background: var(--重ね); }
+nav details > :not(summary) { padding-left: 22px; }
+nav summary { padding: 3px 10px; cursor: default; }
+button { font: inherit; border: 0; border-radius: 2px; padding: 4px 12px; background: var(--ボタン); color: var(--ボタン文字); cursor: pointer; }
+button.控えめ { background: var(--控えめ); color: var(--控えめ文字); border-color: var(--枠); }
+button.危険 { background: #b3261e; color: #fff; }
+button:disabled { opacity: .5; cursor: default; }
+button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-visible, summary:focus-visible { outline: 1px solid var(--強調); outline-offset: 1px; }
+input, select, textarea { font: inherit; background: var(--入力); color: var(--入力文字); border: 1px solid var(--vscode-input-border, var(--枠)); padding: 3px 6px; }
+input[type=checkbox] { accent-color: var(--ボタン); }
+textarea.コード, pre { font-family: var(--vscode-editor-font-family, Consolas, monospace); font-size: var(--vscode-editor-font-size, 13px); }
+textarea.コード { width: 100%; min-height: 140px; resize: vertical; tab-size: 4; }
+pre { overflow: auto; border: 1px solid var(--枠); padding: 8px; margin: 6px 0; white-space: pre-wrap; }
+.道具 { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin: 8px 0; }
+.欄 { display: grid; grid-template-columns: minmax(130px, max-content) minmax(0, 420px); gap: 6px 12px; align-items: center; margin: 8px 0; }
+.欄 > .全幅 { grid-column: 1 / -1; }
+.薄い { color: var(--薄い); }
+.誤り { color: var(--誤り); white-space: pre-wrap; }
+.注意 { color: var(--注意); }
+.良好 { color: var(--良好); }
+.札列 { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 10px; margin: 8px 0; }
+.札列 > div { border: 1px solid var(--枠); border-top: 3px solid var(--対象色, var(--枠)); padding: 10px 12px; }
+.表枠 { overflow: auto; max-height: 70vh; border: 1px solid var(--枠); }
+table { border-collapse: separate; border-spacing: 0; }
+th, td { border-right: 1px solid var(--枠); border-bottom: 1px solid var(--枠); padding: 3px 8px; text-align: left; vertical-align: top; max-width: 480px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+th { position: sticky; top: 0; background: var(--側面); z-index: 1; font-weight: 600; }
+th.並べ替え { cursor: pointer; user-select: none; }
+td.数 { text-align: right; font-variant-numeric: tabular-nums; }
+td.無 { color: var(--薄い); font-style: italic; }
+td.編集 { padding: 0; }
+td.編集 input { width: 100%; min-width: 80px; border: 1px solid transparent; background: transparent; color: inherit; padding: 3px 7px; }
+td.編集 input:focus { background: var(--入力); }
+td.編集 input.変更 { border-color: var(--注意); }
+td.編集 input::placeholder { font-style: italic; }
+tr.削除 td { opacity: .5; text-decoration: line-through; }
+tr.追加 td { background: var(--vscode-diffEditor-insertedLineBackground, #2a22); }
+tr.選べる { cursor: pointer; }
+tr.選べる:hover td { background: var(--重ね); }
+tr.選択 td { background: var(--選択); color: var(--選択文字); }
+progress { width: 160px; }
+dialog { color: var(--文字); background: var(--背景); border: 1px solid var(--枠); border-top: 3px solid var(--対象色, var(--強調)); padding: 16px 20px; max-width: min(640px, 90vw); }
+dialog::backdrop { background: #0007; }
+dialog .道具 { justify-content: flex-end; margin: 14px 0 0; }
+svg { display: block; max-width: 100%; }
+svg text { fill: var(--文字); font-size: 12px; }
+@media (max-width: 560px) { body { grid-template-columns: 1fr; grid-template-rows: auto minmax(0, 1fr); } nav { max-height: 35vh; border-right: 0; border-bottom: 1px solid var(--枠); } }
+.図枠 { overflow: auto; max-height: 62vh; border: 1px solid var(--枠); }
+.図枠 > svg { max-width: none; }
+.節 rect { fill: var(--側面); stroke: var(--枠); }
+.節.入力 rect { stroke: #2b8a57; }
+.節.出力 rect { stroke: #8250c4; }
+.節.注目 rect { stroke: var(--注意); stroke-width: 2; }
+.節[tabindex] { cursor: pointer; outline: none; }
+.節[tabindex]:focus-visible rect, .節.選択 rect { stroke: var(--強調); stroke-width: 2; }
+svg text.副 { fill: var(--薄い); font-size: 11px; }
+.線 { fill: none; stroke: var(--薄い); }
+.線.流れ { stroke: var(--強調); stroke-width: 3; }
+.やじり { fill: var(--薄い); }
+.目盛 { stroke: var(--枠); }
+.棒 { fill: var(--強調); }
+.色0 { --系列: #2f7ed8; } .色1 { --系列: #d9772b; } .色2 { --系列: #2b8a57; } .色3 { --系列: #8250c4; } .色4 { --系列: #c23b5e; } .色5 { --系列: #8a7a1c; }
+.折れ線 { fill: none; stroke: var(--系列); stroke-width: 2; }
+.点 { fill: var(--系列); }
+.凡例 { display: flex; flex-wrap: wrap; gap: 4px 14px; margin: 6px 0; }
+.凡例 i { display: inline-block; width: 10px; height: 10px; margin-right: 5px; background: var(--系列); }
+.再生 { display: flex; gap: 8px; align-items: center; margin: 8px 0; }
+.再生 input { flex: 1; }
+.CPU図 { display: flex; flex-wrap: wrap; gap: 8px; }
+.CPU図 .囲み { border: 1px solid var(--枠); padding: 4px 6px; display: flex; flex-wrap: wrap; gap: 4px; align-content: flex-start; }
+.CPU図 .囲み > span { width: 100%; font-size: 11px; color: var(--薄い); }
+.CPU図 button { padding: 2px 8px; }
+.CPU図 button[aria-pressed=true] { background: var(--ボタン); color: var(--ボタン文字); }
+.関係面 { position: relative; }
+.関係面 > svg { position: absolute; inset: 0; max-width: none; pointer-events: none; }
+.関係表 { position: absolute; width: 210px; background: var(--側面); border: 1px solid var(--枠); }
+.関係表 > strong { display: block; padding: 4px 8px; border-bottom: 1px solid var(--枠); cursor: move; touch-action: none; overflow: hidden; text-overflow: ellipsis; }
+.関係表 > div { display: flex; justify-content: space-between; gap: 8px; height: 22px; padding: 1px 8px; font-size: 12px; overflow: hidden; white-space: nowrap; touch-action: none; cursor: crosshair; }
+.関係表 > div > span:last-child { color: var(--薄い); overflow: hidden; text-overflow: ellipsis; }
+.関係表.受け先 { outline: 2px solid var(--強調); }
+.誤り線 { stroke: var(--誤り); stroke-dasharray: 4 3; }

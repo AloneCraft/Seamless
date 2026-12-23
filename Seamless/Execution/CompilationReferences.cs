@@ -16,14 +16,11 @@ public static class CompilationReferences{
     private const string Prefix="Seamless.CompilationReference.";
     private const string FrameworkPrefix="Seamless.FrameworkReference.";
     private static readonly Lazy<IReadOnlyDictionary<string,string>> bundled=new(Extract);
+    // 一覧はプロセスの開始時に決まる。呼ぶたびに全ファイルの有無を調べ直さない。
+    private static readonly Lazy<IReadOnlyList<string>> paths=new(ReadPaths);
     private static readonly Lazy<IReadOnlySet<string>> frameworkRuntimeAssemblies=new(()=>ReadFrameworkRuntimeAssemblies(Path.Combine(AppContext.BaseDirectory,Assembly.GetEntryAssembly()?.GetName().Name+".deps.json")));
 
-    public static IEnumerable<string> Paths{
-        get{
-            var platform=((string?)AppContext.GetData("TRUSTED_PLATFORM_ASSEMBLIES"))?.Split(Path.PathSeparator)??[];
-            return platform.Where(File.Exists).Concat(bundled.Value.Values).GroupBy(Path.GetFileName,StringComparer.OrdinalIgnoreCase).Select(group=>group.First());
-        }
-    }
+    public static IEnumerable<string> Paths=>paths.Value;
 
     public static string PathFor(Assembly assembly){
         ArgumentNullException.ThrowIfNull(assembly);
@@ -69,6 +66,11 @@ public static class CompilationReferences{
             }
         }
         return result;
+    }
+
+    private static IReadOnlyList<string> ReadPaths(){
+        var platform=((string?)AppContext.GetData("TRUSTED_PLATFORM_ASSEMBLIES"))?.Split(Path.PathSeparator)??[];
+        return Array.AsReadOnly(platform.Where(File.Exists).Concat(bundled.Value.Values).GroupBy(Path.GetFileName,StringComparer.OrdinalIgnoreCase).Select(group=>group.First()).ToArray());
     }
 
     private static IReadOnlyDictionary<string,string> Extract(){

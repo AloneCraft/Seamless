@@ -1,0 +1,7 @@
+bin/
+obj/
+.vs/
+*.user
+# 運用用の DB と実行ファイル、開発用の DB。データを含むため登録しない。
+generations/
+.seamless/

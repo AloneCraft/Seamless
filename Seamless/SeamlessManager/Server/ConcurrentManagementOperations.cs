@@ -1,7 +1,7 @@
 namespace Seamless.Management.Server;
 
 /// <summary>同居サーバーの管理処理を、同じServiceへ有界に配送する。</summary>
-public sealed partial class ConcurrentManagementOperations:IManagementOperations,IManagementSourceOperations,IManagedDatabaseSourceOperations,IRelationalConversionOperations,IAsyncDisposable{
+public sealed partial class ConcurrentManagementOperations:IManagementOperations,IManagementSourceOperations,IRelationalConversionOperations,IAsyncDisposable{
     bool IRelationalConversionOperations.CanConvertRelations=>true;
     Task<RelationalConversionPreview> IRelationalConversionOperations.PreviewRelationsAsync(string id,long version,string name,CancellationToken cancellationToken)=>
         this.InvokeAsync(()=>this.service.PreviewRelations(this.owner,id,version,name),cancellationToken);
@@ -11,15 +11,6 @@ public sealed partial class ConcurrentManagementOperations:IManagementOperations
         this.InvokeAsync(static()=>System.Diagnostics.Debugger.IsAttached,cancellationToken);
     public Task<ServerHealthSnapshot> ServerHealthAsync(CancellationToken cancellationToken=default)=>
         this.InvokeAsync(()=>this.service.ServerHealth(this.owner,cancellationToken),cancellationToken);
-    bool IManagedDatabaseSourceOperations.CanOpenManagedDatabaseSource=>true;
-    Task<string?> IManagedDatabaseSourceOperations.DevelopmentProjectAsync(string id,string? project,CancellationToken cancellationToken)=>
-        this.InvokeAsync(()=>this.service.DevelopmentProject(this.owner,id,project),cancellationToken);
-    Task<string> IManagedDatabaseSourceOperations.OpenManagedDatabaseSourceAsync(string id,bool visualStudio,CancellationToken cancellationToken)=>
-        this.InvokeAsync(()=>this.service.OpenManagedDatabaseSource(this.owner,id,visualStudio),cancellationToken);
-    Task<bool> IManagedDatabaseSourceOperations.IsManagedSourceEditingAsync(string id,CancellationToken cancellationToken)=>
-        this.InvokeAsync(()=>this.service.IsManagedSourceEditing(this.owner,id),cancellationToken);
-    Task<bool> IManagedDatabaseSourceOperations.EndManagedSourceEditingAsync(string id,CancellationToken cancellationToken)=>
-        this.InvokeAsync(()=>this.service.EndManagedSourceEditing(this.owner,id),cancellationToken);
     public Task<QueryExecutionHistoryPage> QueryExecutionHistoryAsync(QueryExecutionHistoryQuery query,CancellationToken cancellationToken=default)=>this.InvokeTaskAsync(()=>this.service.QueryExecutionHistoryAsync(this.owner,query,cancellationToken),cancellationToken);
     public Task<AuthorizationScopeInfo> AuthorizationScopeAsync(AuthorizationScopeQuery query,CancellationToken cancellationToken=default)=>this.InvokeTaskAsync(()=>this.service.ManageAuthorizationAsync<AuthorizationScopeInfo>(this.owner,"authorizationScope",query,cancellationToken),cancellationToken);
     public Task<AuthorizationChangeResult> ChangeAuthorizationScopeAsync(AuthorizationScopeEdit edit,CancellationToken cancellationToken=default){var frozen=edit.Freeze();return this.InvokeTaskAsync(()=>this.service.ManageAuthorizationAsync<AuthorizationChangeResult>(this.owner,"authorizationScopeChange",frozen,cancellationToken),cancellationToken);}
@@ -72,7 +63,7 @@ public sealed partial class ConcurrentManagementOperations:IManagementOperations
         this.InvokeAsync(()=>operation(this.service,authenticate()),cancellationToken);
     internal Task<T> InvokeAuthenticatedTaskAsync<T>(Func<UserAccount> authenticate,Func<ManagementService,UserAccount,Task<T>> operation,CancellationToken cancellationToken,bool isQuery=false)=>
         this.InvokeTaskAsync(()=>operation(this.service,authenticate()),cancellationToken,isQuery);
-    public Task<ServerInfo> InfoAsync(CancellationToken cancellationToken=default)=>this.InvokeAsync(()=>this.service.Info with{TestDatabase=this.service.ReadTestDatabase(),Capabilities=[..this.service.Info.Capabilities,"OwnerExternalTransferV1","OwnerExternalExportV1","OwnerSourceProjectsV1","OwnerSourceDirectoryV1","OwnerSourceDraftsV1","OwnerSourceBuildsV1","OwnerSourceSdkBuildV1","OwnerSourceBuildImportsV1","OwnerSourceBuildPublicationV1","OwnerSourceConflictsV1","OwnerSourceConfigurationsV1"]},cancellationToken);
+    public Task<ServerInfo> InfoAsync(CancellationToken cancellationToken=default)=>this.InvokeAsync(()=>this.service.Info with{Capabilities=[..this.service.Info.Capabilities,"OwnerExternalTransferV1","OwnerExternalExportV1","OwnerSourceProjectsV1","OwnerSourceDirectoryV1","OwnerSourceDraftsV1","OwnerSourceBuildsV1","OwnerSourceSdkBuildV1","OwnerSourceBuildImportsV1","OwnerSourceBuildPublicationV1","OwnerSourceConflictsV1","OwnerSourceConfigurationsV1"]},cancellationToken);
     public Task<CatalogPage<CatalogDatabase>> DatabasesAsync(long cursor=0,string versionToken="",CancellationToken cancellationToken=default)=>this.InvokeAsync(()=>this.service.Databases(this.owner,cursor,versionToken),cancellationToken);
     public Task<CatalogDatabase> RenameDatabaseAsync(RenameDatabaseRequest request,CancellationToken cancellationToken=default)=>
         this.InvokeAsync(()=>this.service.RenameDatabase(this.owner,request,cancellationToken),cancellationToken);
@@ -153,7 +144,7 @@ public sealed partial class ConcurrentManagementOperations:IManagementOperations
     public Task<SourceProjectLocation> OpenSourceLocationAsync(string path,CancellationToken cancellationToken=default)=>this.sources.OpenSourceLocationAsync(path,cancellationToken);
     public Task<SourceProjectDocument> OpenSourceProjectAsync(SourceProjectOpenRequest request,CancellationToken cancellationToken=default)=>this.sources.OpenSourceProjectAsync(request,cancellationToken);
     public Task<SourceProjectDocument> SynchronizeSourceProjectAsync(SourceProjectSynchronization request,CancellationToken cancellationToken=default)=>this.sources.SynchronizeSourceProjectAsync(request,cancellationToken);
-    public Task<SourceProjectDocument> CreateSourceProjectAsync(SourceProjectCreateRequest request,CancellationToken cancellationToken=default)=>this.sources.CreateSourceProjectAsync(request,this.GetDraftAsync,this.GetDefinitionAsync,cancellationToken);
+    public Task<SourceProjectDocument> CreateSourceProjectAsync(SourceProjectCreateRequest request,CancellationToken cancellationToken=default)=>this.sources.CreateSourceProjectAsync(request,this.GetDraftAsync,cancellationToken);
     public Task<Draft> SaveSourceProjectDraftAsync(string id,CancellationToken cancellationToken=default)=>
         this.sources.SaveDatabaseDraftAsync(id,this,cancellationToken);
     public Task<SourceProjectBuild> InspectSourceProjectBuildAsync(SourceProjectBuildRequest request,CancellationToken cancellationToken=default)=>

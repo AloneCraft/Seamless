@@ -1,49 +1,47 @@
 'use strict';
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
-const { SeamlessDbExplorerProvider, isSeamlessSolutionFolder } = require('./explorer');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const { SeamlessDbExplorerProvider, isSeamlessSolutionFolder, register } = require('./explorer');
 
-test('確認ファイルは上書きせず、問い合わせは先頭のシステムDBを除いて実行する', async t => {
-    const fs = require('node:fs');
-    const path = require('node:path');
-    const root = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'seamless-key-'));
-    t.after(() => fs.rmSync(root, { recursive: true, force: true }));
-    const file = path.join(root, 'check.pub');
-    const handlers = new Map(), errors = [], queries = [];
-    const vscode = createFakeVscode([{ uri: { scheme: 'file', fsPath: root } }]);
-    vscode.commands = { registerCommand: (id, run) => handlers.set(id, run) };
-    vscode.window = {
-        createTreeView() {}, createOutputChannel: () => ({ appendLine() {}, show() {} }),
-        showSaveDialog: async () => ({ scheme: 'file', fsPath: file }),
-        showErrorMessage: text => errors.push(text), showInformationMessage() {},
-        activeTextEditor: { document: { getText: () => 'query' } }
+const folder = { name: 'Shop', uri: { scheme: 'file', fsPath: 'G:\\Shop' } };
+function fakeVscode(folders) {
+    return {
+        EventEmitter: class { event() { } fire() { this.fired = true; } dispose() { } },
+        TreeItem: class { constructor(label, collapsibleState) { Object.assign(this, { label, collapsibleState }); } },
+        ThemeIcon: class { constructor(id) { this.id = id; } },
+        TreeItemCollapsibleState: { None: 0, Collapsed: 1, Expanded: 2 },
+        workspace: {
+            workspaceFolders: folders, getWorkspaceFolder: () => folders[0],
+            createFileSystemWatcher(pattern) {
+                const watcher = { pattern, dispose() { } };
+                for (const name of ['onDidCreate', 'onDidChange', 'onDidDelete']) {
+                    watcher[name] = run => { watcher.changed = run; };
+                }
+                this.watcher = watcher;
+                return watcher;
+            }
+        }
     };
-    const provider = require('./explorer').register(vscode, { subscriptions: [] }, 'Server.dll');
-    provider.existsSync = name => name.endsWith('Schema.csproj');
-    provider.createClient = () => ({
-        async request(method, data) {
-            if (method === 'backupRecoveryKey') return Buffer.from([0, 1, 255]).toString('base64');
-            if (method === 'databases') return { items: [{ name: 'system', isSystem: true }, { name: 'Shop', version: 3, definitionId: 'shop' }] };
-            if (method === 'executeAdHocQuery') queries.push(data);
-        },
-        dispose() {}
+}
+function create(folders, answers, calls = []) {
+    return new SeamlessDbExplorerProvider(fakeVscode(folders), 'Server.dll', {
+        isSolution: root => root === folder.uri.fsPath,
+        createClient: () => ({
+            async request(method, params, target) {
+                calls.push([method, target]);
+                const answer = answers[method];
+                return typeof answer === 'function' ? answer(params, target) : answer;
+            },
+            dispose() { }
+        })
     });
-    await handlers.get('seamless.saveRecoveryKey')();
-    assert.deepEqual(fs.readFileSync(file), Buffer.from([0, 1, 255]));
-    fs.writeFileSync(file, 'keep');
-    await handlers.get('seamless.saveRecoveryKey')();
-    assert.equal(fs.readFileSync(file, 'utf8'), 'keep');
-    assert.equal(errors.length, 1);
-    await handlers.get('seamless.runSelectionQuery')();
-    assert.equal(queries[0].database, 'Shop');
-    assert.equal(queries[0].expectedVersion, 3);
-    provider.dispose();
-});
+}
 
-test('生成名とフォルダー名が違っても同名の4プロジェクトがそろったソリューションを認識する', t => {
-    const fs = require('node:fs');
-    const path = require('node:path');
-    const root = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'seamless-grid-'));
+test('同じ名前の4プロジェクトがそろったソリューションだけを認識する', t => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'seamless-explorer-'));
     t.after(() => fs.rmSync(root, { recursive: true, force: true }));
     fs.writeFileSync(path.join(root, 'Blue_Shop.slnx'), '<Solution/>');
     for (const role of ['Schema', 'Client', 'Server', 'Migration']) {
@@ -55,150 +53,70 @@ test('生成名とフォルダー名が違っても同名の4プロジェクト�
     assert.equal(isSeamlessSolutionFolder(root), true);
 });
 
-function createFakeVscode(folders) {
-    return {
-        EventEmitter: class {
-            constructor() { this.event = () => {}; }
-            fire() {}
-            dispose() {}
-        },
-        TreeItem: class {
-            constructor(label, collapsibleState) {
-                this.label = label;
-                this.collapsibleState = collapsibleState;
-            }
-        },
-        TreeItemCollapsibleState: { None: 0, Collapsed: 1, Expanded: 2 },
-        workspace: { workspaceFolders: folders }
-    };
-}
-
-test('対象ソリューション未選択時は操作を出さず案内のみ返す（D4）', async () => {
-    const vscode = createFakeVscode([{ name: 'Other', uri: { scheme: 'file', fsPath: 'G:\\Other' } }]);
-    const provider = new SeamlessDbExplorerProvider(vscode, 'Server.dll', { existsSync: () => false });
-    const roots = await provider.getChildren();
-    assert.equal(roots.length, 1);
-    assert.match(roots[0].label, /開かれていません/);
-    provider.dispose();
+test('対象のソリューションがないときは、操作を出さず案内だけを出す', async () => {
+    const [notice] = await create([{ name: 'Other', uri: { scheme: 'file', fsPath: 'G:\\Other' } }], {}).getChildren();
+    assert.match(notice.label, /開かれていません/);
+    assert.equal(notice.children, undefined);
 });
 
-test('Server 停止中で管理領域もないときは未起動を表示し databases を呼ばない', async () => {
+test('止まっている運用用は開かず、開発用だけを読む', async () => {
     const calls = [];
-    const vscode = createFakeVscode([{ name: 'App', uri: { scheme: 'file', fsPath: 'G:\\App' } }]);
-    const provider = new SeamlessDbExplorerProvider(vscode, 'Server.dll', {
-        existsSync: file => file.endsWith('Schema.csproj'),
-        createClient: () => ({
-            async request(method) {
-                calls.push(method);
-                return { running: false, hasStore: false };
-            },
-            dispose() {}
-        })
-    });
-    const roots = await provider.getChildren();
-    assert.equal(roots[0].kind, 'solution');
-    const children = await provider.getChildren(roots[0]);
-    assert.equal(children[0].label, 'Server 未起動');
-    assert.deepEqual(calls, ['status']);
-    provider.dispose();
+    const provider = create([folder], {
+        applicationStatus: { production: { exists: true, running: false, generation: 3 }, development: { exists: true, running: false } },
+        databases: { items: [{ id: 'system', isSystem: true, definitionId: '' }, { id: 'db:1', name: 'Shop', definitionId: 'db-1' }] },
+        schemas: { items: [{ name: 'dbo' }] },
+        objects: { items: [{ id: 'dbo.Orders', name: 'Orders', schema: 'dbo', kind: 'Table' }, { id: 'dbo.Big', name: 'Big', schema: 'dbo', kind: 'View' }] },
+        functions: { items: [{ name: 'Total', target: { databaseId: 'db:1', token: 7 } }] }
+    }, calls);
+    const [solution] = await provider.getChildren();
+    const [production, development] = await provider.getChildren(solution);
+    assert.equal(production.description, '版 3・停止中');
+    assert.equal(production.children, undefined);
+    const [schema] = await provider.getChildren(development);
+    const [table, view, method] = await provider.getChildren(schema);
+    assert.deepEqual(table.args, { 名: 'dbo.Orders', id: 'dbo.Orders', 種類: 'Table' });
+    assert.deepEqual([table.view, view.view, method.view], ['表', '対象', '関数']);
+    assert.deepEqual(method.args.target, { databaseId: 'db:1', token: 7 });
+    assert.ok(calls.slice(1).every(([, target]) => target === 'development'));
+    assert.equal(provider.getTreeItem(table).command.arguments[0], table);
 });
 
-test('システム DB は definitionId を空にし contextValue を区別する', async () => {
-    const vscode = createFakeVscode([{ name: 'App', uri: { scheme: 'file', fsPath: 'G:\\App' } }]);
-    const provider = new SeamlessDbExplorerProvider(vscode, 'Server.dll', {
-        existsSync: file => file.endsWith('Schema.csproj'),
-        createClient: () => ({
-            async request(method) {
-                if (method === 'status') {
-                    return { running: false, hasStore: true };
-                }
-                if (method === 'databases') {
-                    return { items: [{ id: 'system', name: 'system', definitionId: '', isSystem: true }] };
-                }
-                throw new Error('unexpected ' + method);
-            },
-            dispose() {}
-        })
-    });
+test('読めないときは理由を出す', async () => {
+    const provider = create([folder], { applicationStatus: () => { throw new Error('接続できません'); } });
     const [solution] = await provider.getChildren();
-    const children = await provider.getChildren(solution);
-    assert.equal(children[1].contextValue, 'seamlessSystemDatabase');
-    assert.equal(children[1].definitionId, '');
-    assert.equal(children[1].isSystem, true);
-    provider.dispose();
+    const [problem] = await provider.getChildren(solution);
+    assert.equal(problem.description, '接続できません');
 });
 
-test('Server 停止中でも管理領域があれば一時読取で DB を展開できる（D8）', async () => {
-    const vscode = createFakeVscode([{ name: 'App', uri: { scheme: 'file', fsPath: 'G:\\App' } }]);
-    const provider = new SeamlessDbExplorerProvider(vscode, 'Server.dll', {
-        existsSync: file => file.endsWith('Schema.csproj'),
-        createClient: () => ({
-            async request(method) {
-                if (method === 'status') {
-                    return { running: false, hasStore: true };
-                }
-                if (method === 'databases') {
-                    return { items: [{ id: 'db-1', name: '販売DB' }] };
-                }
-                throw new Error('unexpected ' + method);
-            },
-            dispose() {}
-        })
-    });
-    const [solution] = await provider.getChildren();
-    const children = await provider.getChildren(solution);
-    assert.equal(children[0].label, 'Server 停止中（一時読取）');
-    assert.equal(children[1].label, '販売DB');
-    provider.dispose();
+test('エディターからのクエリは、選択範囲を開発用で実行する', async () => {
+    const handlers = new Map();
+    const opened = [];
+    const vscode = fakeVscode([folder]);
+    vscode.commands = { registerCommand: (id, run) => handlers.set(id, run) };
+    vscode.window = {
+        createTreeView() { },
+        activeTextEditor: { selection: { isEmpty: false }, document: { languageId: 'csharp', uri: folder.uri, getText: range => range ? 'q.Orders' : '全文' } }
+    };
+    const provider = register(vscode, { subscriptions: [] }, 'Server.dll', (...values) => opened.push(values.slice(3, 5)));
+    provider.isSolution = () => true;
+    await handlers.get('seamless.runSelectionQuery')();
+    await handlers.get('seamless.showBackups')({ solutionRoot: 'G:\\Shop', target: 'production' });
+    assert.deepEqual(opened[0], ['G:\\Shop', { view: 'クエリ', target: 'development', args: { code: 'q.Orders', relational: false, run: true } }]);
+    assert.deepEqual(opened[1], ['G:\\Shop', { view: 'バックアップ', target: 'production' }]);
 });
 
-test('Server 稼働中は PID・DB・スキーマ・オブジェクト・関数を展開する', async () => {
-    const vscode = createFakeVscode([{ name: 'App', uri: { scheme: 'file', fsPath: 'G:\\App' } }]);
-    const provider = new SeamlessDbExplorerProvider(vscode, 'Server.dll', {
-        existsSync: file => file.endsWith('Schema.csproj'),
-        createClient: () => ({
-            async request(method, params) {
-                if (method === 'status') {
-                    return { running: true, hasStore: true, processId: 4321 };
-                }
-                if (method === 'databases') {
-                    return [{ id: 'db-1', name: '販売DB' }];
-                }
-                if (method === 'schemas') {
-                    assert.deepEqual(params, { databaseId: 'db-1' });
-                    return { items: [{ name: 'dbo' }, { name: '' }] };
-                }
-                if (method === 'objects') {
-                    assert.equal(params.databaseId, 'db-1');
-                    if (params.schema === '') return { items: [{ id: 't-2', name: 'DefaultTable', kind: 'Table' }] };
-                    assert.equal(params.schema, 'dbo');
-                    return { items: [{ id: 't-1', name: 'Items', kind: 'Table' }] };
-                }
-                if (method === 'functions') {
-                    if (params.schema === '') return { items: [] };
-                    assert.deepEqual(params, { databaseId: 'db-1', schema: 'dbo' });
-                    return { items: [{ id: 'f-1', name: 'FindByPrice' }] };
-                }
-                throw new Error('unexpected ' + method);
-            },
-            dispose() {}
-        })
-    });
-    const [solution] = await provider.getChildren();
-    const children = await provider.getChildren(solution);
-    assert.equal(children[0].label, 'Server 稼働中 (PID 4321)');
-    assert.equal(children[1].label, '販売DB');
-    const schemas = await provider.getChildren(children[1]);
-    assert.equal(schemas[0].label, 'dbo');
-    assert.equal(schemas[0].kind, 'schema');
-    assert.equal(schemas[1].label, '(default)');
-    assert.equal((await provider.getChildren(schemas[1]))[0].label, 'DefaultTable');
-    const items = await provider.getChildren(schemas[0]);
-    assert.equal(items[0].label, 'Items');
-    assert.equal(items[0].databaseId, 'db-1');
-    assert.equal(items[0].databaseName, '販売DB');
-    assert.equal(items[0].description, 'Table');
-    assert.equal(items[1].label, 'FindByPrice');
-    assert.equal(items[1].description, 'Function');
-    provider.dispose();
+test('Server が起動または停止したら、続けて起きた分をまとめて一覧を1回だけ読み直す', async () => {
+    const vscode = fakeVscode([folder]);
+    vscode.commands = { registerCommand() { } };
+    vscode.window = { createTreeView() { } };
+    const context = { subscriptions: [] };
+    const provider = register(vscode, context, 'Server.dll', () => { });
+    let refreshed = 0;
+    provider.refresh = () => refreshed++;
+    assert.match(vscode.workspace.watcher.pattern, /manager-connection\.json$/);
+    vscode.workspace.watcher.changed();
+    vscode.workspace.watcher.changed();
+    assert.equal(refreshed, 0);
+    await new Promise(resolve => setTimeout(resolve, 500));
+    assert.equal(refreshed, 1);
 });

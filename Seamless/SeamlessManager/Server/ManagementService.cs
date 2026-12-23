@@ -8,15 +8,6 @@ namespace Seamless.Management.Server;
 internal sealed record ManagementSession(string User,DateTimeOffset ExpiresAt,string CredentialHash);
 
 public sealed partial class ManagementService:IDisposable{
-    /// <summary>取込版の開発 Server と所有者用管理パイプで同一の DB を共有する。寿命はサービスが管理する。</summary>
-    public T OpenDevelopmentDatabase<T>(string database,string importedSource) where T:global::Seamless.Database.DatabaseContainer{
-        var version=this.store.DatabaseDefinition(database);
-        var source=version.Definition.Source.Files.Single().Text;
-        if(importedSource.ReplaceLineEndings("\n")!=("global using ApplicationDatabase=global::"+version.Definition.EntryType+";\n"+source).ReplaceLineEndings("\n")){
-            throw new ManagementException("Conflict","取込済みの定義と開発ソリューションが一致しません。");
-        }
-        return (T)this.runtime.OpenDevelopment(version,typeof(T));
-    }
     internal global::Seamless.Execution.ExecutionScope CreateTransportResources()=>new(new(){
         ParentBudget=this.store.ResourceBudget,MemoryLimitBytes=this.store.ResourceBudget.MemoryLimitBytes,TemporaryStorageLimitBytes=0,
         TemporaryDirectory=Path.Combine(this.store.Root,"temporary","ipc")
@@ -414,7 +405,7 @@ public sealed partial class ManagementService:IDisposable{
         if(!preview.CanApply||preview.Token!=request.PreviewToken){throw new ManagementException("Conflict","変更影響を再確認してください。");}
         checking.Dispose();
         if(preview.RequiresBackup&&!request.ConfirmDataLoss){throw new ManagementException("BackupRequired","データ削除の明示確認が必要です。");}
-        string? backup=null;if(preview.RequiresBackup&&!request.SkipDatabaseBackup){backup=Path.Combine(this.store.Root,"backups",request.OperationId.ToString("N"));}
+        string? backup=null;if(preview.RequiresBackup&&!request.SkipDatabaseBackup&&!request.SourceIsKept){backup=Path.Combine(this.store.Root,"backups",request.OperationId.ToString("N"));}
         var operation=new OperationInfo(request.OperationId,user.Name,this.store.CurrentDatabase(draft.Definition),request.Id,OperationState.Running,null,null,DateTimeOffset.UtcNow,intent,backup);
         using var cancellation=CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);if(!this.running.TryAdd(operation.Id,cancellation)){throw new ManagementException("Conflict","同じ操作が実行中です。");}
         CompiledSource? selected=null;
@@ -497,7 +488,6 @@ public sealed partial class ManagementService:IDisposable{
                 }
             }
         }
-        if(table is null&&operation.State==OperationState.Succeeded){this.AlignDevelopmentPublication(user,draft,operation);}
         return operation;
     }
     private OperationInfo? ExistingApply(UserAccount user,Guid id,string intent){

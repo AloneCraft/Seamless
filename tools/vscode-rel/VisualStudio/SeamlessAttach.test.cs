@@ -6,7 +6,8 @@ using Microsoft.VisualStudio.ProjectSystem.Debug;
 using Microsoft.VisualStudio.ProjectSystem.VS.Debug;
 namespace Seamless.VisualStudio;
 internal static class AttachTests{
-    private const string Data="{\"processId\":129,\"creationUtc\":\"2026-12-14T01:00:00Z\",\"instanceId\":\"instance\",\"version\":18,\"database\":\"顧客\",\"isTest\":true,\"configuration\":\"Debug-O2\",\"moduleVersionId\":\"mvid\",\"bundleHash\":\"hash\"}";
+    private const string Data="[{\"processId\":128,\"creationUtc\":\"2026-12-14T00:00:00Z\",\"instanceId\":\"first\",\"version\":18,\"database\":\"顧客\",\"development\":false,\"bundleHash\":\"old\"},"+
+        "{\"processId\":129,\"creationUtc\":\"2026-12-14T01:00:00Z\",\"instanceId\":\"instance\",\"version\":18,\"database\":\"顧客\",\"development\":true,\"bundleHash\":\"hash\"}]";
     public static void Main(string[] libraries){
         AppDomain.CurrentDomain.AssemblyResolve+=(_,eventArgs)=>{
             var file=new AssemblyName(eventArgs.Name).Name+".dll";
@@ -19,15 +20,16 @@ internal static class AttachTests{
         RunAsync().GetAwaiter().GetResult();
         CheckBuildProperties();
         Seamless.Rel.Editor.RelationalWorkspaceEditTests.RunAsync().GetAwaiter().GetResult();
+        SeamlessDbAppTests.Run();
     }
     private static void CheckBuildProperties(){
         const string attach="SeamlessAttach";
         const uint build=0x10000;
         const uint debug=build|0x80000;
-        const string server=@"Server\Server.csproj";
-        const string client=@"Client\Client.csproj";
+        const string server=@"見本.Server\見本.Server.csproj";
+        const string client=@"見本.Client\見本.Client.csproj";
         static bool Skip(string profile,uint flags,params object[] startup){
-            var properties=SeamlessAttachBuild.BuildProperties(profile,flags,startup,@"F:\開発\見本.slnx",@"F:\開発\Server\Server.csproj");
+            var properties=SeamlessAttachBuild.BuildProperties(profile,flags,startup,@"F:\開発\見本.slnx",@"F:\開発\見本.Server\見本.Server.csproj");
             if(properties.Count==0){return false;}
             if(properties.Count!=1||properties["BuildDependsOn"]!=""){throw new Exception("アタッチ時のビルド設定が不正です。");}
             return true;
@@ -36,9 +38,6 @@ internal static class AttachTests{
             Skip(attach,debug,client)||Skip(attach,debug,server,client)||Skip(attach,debug)||Skip(attach,debug,@"別\Server.csproj")){
             throw new Exception("アタッチ以外のビルドまで省略したか、アタッチ用の事前ビルドが残っています。");
         }
-        var startup=new object[]{@"Shop.Server\Shop.Server.csproj"};
-        var generated=SeamlessAttachBuild.BuildProperties(attach,debug,startup,@"F:\開発\Shop.slnx",@"F:\開発\Shop.Server\Shop.Server.csproj");
-        if(!generated.ContainsKey("BuildDependsOn")){throw new Exception("生成した Server のアタッチ時にビルドが残っています。");}
         Console.WriteLine("PASS: skip pre-build only for the selected Server attach profile");
     }
     private static async Task RunAsync(){
@@ -51,13 +50,13 @@ internal static class AttachTests{
             return Task.CompletedTask;
         }
         Task Reject(int pid,DateTime created)=>throw new Exception("無効な対象に接続しました。");
-        string message=null;
+        string message="";
         var ready=await SeamlessAttach.PrepareAsync(options,()=>{count++;return Task.FromResult(Data);},text=>{
-            message=text;
-            return Task.FromResult(true);
+            message+=text;
+            return Task.FromResult(text.Contains("PID 129"));
         },Attach);
         if(count!=2||ready.Count!=0||attached!=1||
-            !message.Contains("PID 129")||!message.Contains("顧客 v18")||!message.Contains("Debug-O2")||!message.Contains("mvid")||!message.Contains("hash")||
+            !message.Contains("運用用 顧客 版 18 (PID 128)")||!message.Contains("開発用 顧客 (PID 129)")||!message.Contains("hash")||
             !message.Contains("DLL を入れ替えません")||!message.Contains("他の処理も停止します")){
             throw new Exception("アタッチ設定の不一致");
         }

@@ -1,6 +1,20 @@
 <Solution>
-  <Project Path="SeamlessDbApp.Schema/SeamlessDbApp.Schema.csproj" />
+  <Configurations>
+    <BuildType Name="Debug" />
+    <BuildType Name="Release" />
+    <BuildType Name="Production" />
+  </Configurations>
+  <Project Path="SeamlessDbApp.Schema/SeamlessDbApp.Schema.csproj">
+    <BuildType Solution="Production|*" Project="Release" />
+    <Build Solution="Production|*" Project="false" />
+  </Project>
   <Project Path="SeamlessDbApp.Server/SeamlessDbApp.Server.csproj" />
-  <Project Path="SeamlessDbApp.Client/SeamlessDbApp.Client.csproj" />
-  <Project Path="SeamlessDbApp.Migration/SeamlessDbApp.Migration.csproj" />
+  <Project Path="SeamlessDbApp.Client/SeamlessDbApp.Client.csproj">
+    <BuildType Solution="Production|*" Project="Release" />
+    <Build Solution="Production|*" Project="false" />
+  </Project>
+  <Project Path="SeamlessDbApp.Migration/SeamlessDbApp.Migration.csproj">
+    <BuildType Solution="Production|*" Project="Release" />
+    <Build Solution="Production|*" Project="false" />
+  </Project>
 </Solution>

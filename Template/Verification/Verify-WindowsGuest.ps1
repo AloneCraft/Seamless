@@ -63,7 +63,9 @@ try {
     foreach($config in 'Debug','Release'){
         Invoke-Dotnet build Shop.slnx --no-restore -c $config '-m:1'
         foreach($role in 'Client','Server','Schema','Migration'){
-            if(!(Test-Path "Shop.$role\bin\$config\net10.0\Shop.$role.dll")){throw "$role $config"}
+            # Schema の DLL 名には世代の番号が付く。
+            $name="Shop.$role";if($role -eq 'Schema'){$name='Shop.Schema_G*'}
+            if(!(Test-Path "Shop.$role\bin\$config\net10.0\$name.dll")){throw "$role $config"}
         }
     }
     $schema="$pwd\Shop.Schema\Schema.cs"
@@ -101,8 +103,8 @@ try {
         if($action -eq 'remove' -and $versions.Count){throw "削除後も登録済み: $versions"}
         if($action -ne 'remove'){
             if($versions.Count -ne 1 -or $versions[0] -ne "$id@$($package.version)"){throw "VS Code $action $list"}
-            $grid="$stage\extensions\$id-$($package.version)\dataGridPanel.js"
-            if((Get-FileHash $grid).Hash -ne (Get-FileHash .\Editors\dataGridPanel.js).Hash){throw "grid $action"}
+            $panel="$stage\extensions\$id-$($package.version)\appPanel.js"
+            if((Get-FileHash $panel).Hash -ne (Get-FileHash .\Editors\appPanel.js).Hash){throw "panel $action"}
         }
         "PASS $action"
     }

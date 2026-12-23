@@ -11,11 +11,7 @@ public static partial class Program{
         try{
             if(args.Length>0&&args[0]=="development-attach"){return await DescribeAttachTargetAsync(args);}
             if(args.Length>0&&args[0]=="ide-management-bridge"){return await RunIdeBridgeAsync(args);}
-            if(args.Length==0&&File.Exists(Path.Combine(AppContext.BaseDirectory,ManagerSolutionStartup.FileName))){
-                return await RunIdeAsync(["ide-standalone"]);
-            }
-            if(args.Length>0&&args[0]=="--solution"){return await RunIdeAsync(["ide-standalone",..args]);}
-            if(args.Length>0&&args[0] is "ide-server" or "ide-standalone"){
+            if(args.Length>0&&args[0]=="ide-server"){
                 return await RunIdeAsync(args);
             }
             if(args.Length>0&&args[0]=="close-backup-lock-window"){
@@ -30,11 +26,6 @@ public static partial class Program{
                 Console.WriteLine("閉じる操作を依頼しました。アプリ側の確認が出る場合があります。");
                 return 0;
             }
-            if(args.Length>0&&args[0]=="manager"){
-                throw new ManagementException("Unsupported","ブラウザー版 Seamless Manager は廃止されました。Visual Studio または VS Code 拡張機能を使用してください。");
-            }
-            if(args.Length==0||args[0]=="--help"){Console.WriteLine("Manager: manager --root <稼働中サーバーの保存先>。serveは同じプロセスでローカルWeb画面を配信します。--manager-port <ポート>で待受けポートを指定できます。");}
-            if(args.Length==0||args[0]=="--help"){Console.WriteLine("Gateway の公開 DB を表示: manager --gateway https://ホスト:管理RPCポート [--trusted-root <CA証明書>]。同じPCで外部DBを取り込む場合は --gateway-owner を指定します。アクセストークンは標準入力から読みます。");}
             if(args.Length==0||args[0]=="--help"){Console.WriteLine("初回設定: setup-local --root <新しい保存先> --admin <管理者> --config <起動設定ファイル> / 既存登録: configure-local --root <保存先> --certificate <pfx> --config <起動設定ファイル> / 起動: serve --config <起動設定ファイル> またはIDE用 serve --workspace-config。");}
             if(args.Length==0||args[0]=="--help"){Console.WriteLine("既存DBへ更新監査を導入: enable-update-audit --root <停止中の管理領域> --database <DB名> --backup <空の退避先> [--operation-id <GUID>] / 結果照会: get-operation --root <停止中の管理領域> --operation-id <GUID>。");}
             if(args.Length==0||args[0]=="--help"){Console.WriteLine("空DBの公開版を復旧: rebuild-empty-database --root <停止中の管理領域> --database-id <定義ID> --version <公開版> --artifact <成果物SHA-256> --backup <空の退避先> --verification-copy <空の検証先> --verifier <旧依存DLLで動かす検証用実行ファイル>。");}
@@ -43,7 +34,7 @@ public static partial class Program{
             if(args.Length==0||args[0]=="--help"){Console.WriteLine("署名付きバックアップから同名 DB を復元: restore-database-backup --root <停止中の復元先の管理領域> --backup <バックアップのフォルダー> --trusted-key <作成元の確認ファイル>。");}
             if(args.Length==0||args[0]=="--help"){Console.WriteLine("隔離 Windows VM で復元試験: rehearse-database-backup --machine <VM名> --scratch-root <VM内の作業領域> --backup <バックアップのフォルダー> --trusted-key <作成元の確認ファイル>。");}
             if(args.Length==0||args[0]=="--help"){Console.WriteLine("通常読み取りの集計: 形式5では既定で1分単位・5秒ごとに保存。--read-audit-window-seconds <秒数>と--read-audit-save-seconds <秒数>で変更、--no-read-auditで停止。旧形式の自動更新は行いません。");}
-            if(args.Length==0||args[0]=="--help"){Console.WriteLine("環境名: serve --environment <運用・開発など>。起動設定ファイルの EnvironmentName でも指定できます。Managerのタブ名に出します。管理領域には保存しません。");}
+            if(args.Length==0||args[0]=="--help"){Console.WriteLine("環境名: serve --environment <運用・開発など>。起動設定ファイルの EnvironmentName でも指定できます。IDE の画面に出します。管理領域には保存しません。");}
             if(args.Length==0||args[0]=="--help"){Console.WriteLine("管理RPCの共有受信予算:serve --maximum-buffered-request-bytes <バイト数>。TCP/TLSとローカルIPCに適用します。");}
             if(args.Length==0||args[0]=="--help"){Console.WriteLine("管理RPCの共有送信予算・期限: serve --maximum-pending-write-bytes <バイト数> --response-write-timeout-ms <ミリ秒>。");}
             if(args.Length==0||args[0]=="--help"){Console.WriteLine("共通認可の初期登録: initialize-authorization --root <停止中の管理領域> --backup <空の退避先> --policy <ポリシーJSON> --oidc <認証元JSON>。API用アクセストークンは標準入力から受け取ります。");}
@@ -171,10 +162,6 @@ public static partial class Program{
             var overrides=new List<string>();
             if(Optional("--address") is{} addressText){running=running with{Address=addressText};overrides.Add(nameof(ManagementServerSettings.Address));}
             if(Optional("--port") is{} portText){running=running with{Port=int.Parse(portText,System.Globalization.CultureInfo.InvariantCulture)};overrides.Add(nameof(ManagementServerSettings.Port));}
-            if(Optional("--manager-port") is{} managerPortText){running=running with{ManagerPort=int.Parse(managerPortText,System.Globalization.CultureInfo.InvariantCulture)};overrides.Add(nameof(ManagementServerSettings.ManagerPort));}
-            if(Optional("--manager-external-origin") is not null||Optional("--manager-external-address") is not null){
-                throw new ManagementException("Unsupported","外部 PC 向けブラウザー版 Manager は廃止されました。");
-            }
             if(OptionalPositiveNumber("--maximum-buffered-request-bytes") is{} buffered){running=running with{MaximumBufferedRequestBytes=buffered};overrides.Add(nameof(ManagementServerSettings.MaximumBufferedRequestBytes));}
             if(OptionalPositiveNumber("--maximum-pending-write-bytes") is{} pending){running=running with{MaximumPendingWriteBytes=pending};overrides.Add(nameof(ManagementServerSettings.MaximumPendingWriteBytes));}
             if(OptionalPositiveNumber("--response-write-timeout-ms") is{} milliseconds){
@@ -193,7 +180,7 @@ public static partial class Program{
             try{
                 if(Optional("--ready-file") is{} ready){
                     using var process=System.Diagnostics.Process.GetCurrentProcess();
-                    var info=new{store.InstanceId,Port=application.TcpPort,Pid=Environment.ProcessId,CreationUtc=process.StartTime.ToUniversalTime(),ManagerOrigin="",ManagerPath="",PipeName=application.PipeName};
+                    var info=new{store.InstanceId,Port=application.TcpPort,Pid=Environment.ProcessId,CreationUtc=process.StartTime.ToUniversalTime(),PipeName=application.PipeName};
                     StartupFile.Publish(ready,JsonSerializer.Serialize(info,ManagementJson.Options),overwrite:true);
                 }
                 Console.WriteLine("Seamless Management TLS port="+application.TcpPort+" instance="+store.InstanceId);
@@ -260,10 +247,10 @@ public static partial class Program{
             foreach(var entry in Directory.GetFileSystemEntries(staging)){
                 if(Path.GetRelativePath(system,entry)=="."){continue;}
                 var target=Path.Combine(destination,Path.GetFileName(entry));
-                if(Directory.Exists(entry)){NativeRuntime.PublishBackupDirectory(entry,target,cancellation);}
+                if(Directory.Exists(entry)){NativeRuntime.MoveDirectory(entry,target,cancellation);}
                 else{cancellation.ThrowIfCancellationRequested();File.Move(entry,target);}
             }
-            NativeRuntime.PublishBackupDirectory(system,Path.Combine(destination,"system"),cancellation);
+            NativeRuntime.MoveDirectory(system,Path.Combine(destination,"system"),cancellation);
         });
 
         void Copy(string staging)=>CopyTree(source,destination,staging,cancellation);

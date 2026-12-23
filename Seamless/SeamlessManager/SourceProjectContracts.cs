@@ -5,11 +5,7 @@ public sealed record SourceDirectoryEntry(string Name,string Path,bool IsDirecto
 public sealed record SourceDirectory(string Path,string? Parent,SourceDirectoryEntry[] Entries);
 public sealed record SourceProjectOpenRequest(string Path,string TargetFramework=""){
     public string Configuration{get;init;}="Debug";
-    /// <summary>開発ソリューションの C# 最適化。未指定で開くと、前回の選択を維持する。</summary>
-    public string? CompilerOptimization{get;init;}
     public bool PreviewOnly{get;init;}
-    internal DefinitionVersion? DevelopmentPublication{get;init;}
-    internal Draft? DevelopmentDraft{get;init;}
 }
 public sealed record SourceProjectDocument(string Id,string ProjectPath,string[] TargetFrameworks,string TargetFramework,string[] Namespaces,SourceSnapshot? Source){
     public bool PreviewOnly{get;init;}
@@ -20,7 +16,6 @@ public sealed record SourceProjectDocument(string Id,string ProjectPath,string[]
     public bool HasConflict{get;init;}
     public string Configuration{get;init;}="Debug";
     public string[] Configurations{get;init;}=[];
-    public string CompilerOptimization{get;init;}="Default";
 }
 public sealed record SourceProjectDatabase(string DefinitionId,string Name,long BaseVersion,long DraftRevision);
 public sealed record SourceProjectSynchronization(string Id,SourceSnapshot Baseline,SourceSnapshot Source);
@@ -31,11 +26,8 @@ public sealed record SourceProjectConflictResult(SourceProjectDocument Document,
 public sealed record SourceProjectFile(string Path,string FullPath);
 public sealed record SourceProjectBinding(string ProjectPath,SourceProjectFile[] Files){
     public string Configuration{get;init;}="Debug";
-    public string CompilerOptimization{get;init;}="Default";
 }
-public sealed record SourceProjectCreateRequest(string DirectoryPath,string DatabaseName,DefinitionExport Current,string? ProjectName=null){
-    public bool CreateDevelopmentSolution{get;init;}
-}
+public sealed record SourceProjectCreateRequest(string DirectoryPath,string DatabaseName,DefinitionExport Current,string? ProjectName=null);
 public sealed record SourceProjectBuildRequest(string Id,string AssemblyPath,string ExpectedSourceHash);
 public sealed record SourceBuildDependency(string Name,string Version,string Path,string Sha256,bool Shared);
 public sealed record SourceProjectBuild(string ProjectId,string DefinitionId,long DraftRevision,long BaseVersion,string DefinitionHash,string SourceHash,

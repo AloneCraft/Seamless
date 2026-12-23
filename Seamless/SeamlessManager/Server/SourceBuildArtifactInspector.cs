@@ -34,12 +34,7 @@ internal static class SourceBuildArtifactInspector{
             if(!metadata.IsAssembly||!metadata.TypeDefinitions.Any(handle=>TypeName(metadata,handle)==context.Current.Definition.EntryType)){
                 throw Mismatch("DB定義の入口型がDLLにありません。");
             }
-            var developmentSolution=DevelopmentSolution.RootFor(context.Binding.ProjectPath) is not null;
-            if(developmentSolution){CheckConfiguration(metadata,context.Binding);}
             var embedded=pe.ReadDebugDirectory().SingleOrDefault(item=>item.Type==DebugDirectoryEntryType.EmbeddedPortablePdb);
-            if(developmentSolution&&embedded.Type==DebugDirectoryEntryType.EmbeddedPortablePdb){
-                throw Mismatch("開発ソリューションでは別ファイルのポータブル PDB が必要です。");
-            }
             var pdbHash="";
             MetadataReaderProvider provider;
             if(embedded.Type==DebugDirectoryEntryType.EmbeddedPortablePdb){provider=pe.ReadEmbeddedPortablePdbDebugDirectoryData(embedded);}
@@ -56,17 +51,13 @@ internal static class SourceBuildArtifactInspector{
                 return codeView.Guid==new Guid(id.AsSpan(0,16))&&codeView.Age==1&&entry.Stamp==BitConverter.ToUInt32(id,16);
             })){throw Mismatch("DLLとPDBの識別情報が一致しません。");}
             var optimized=CheckSources(context,symbols,capture);
-            if(developmentSolution&&optimized!=SourceProjectService.CompilerOptimized(context.Binding.Configuration,context.Binding.CompilerOptimization)){
-                throw Mismatch("PDB の C# 最適化が選択した構成の実効値と一致しません。");
-            }
             var dependencies=CheckDependencies(path,image,capture);
             var result=new SourceProjectBuild(context.ProjectId,context.Current.Definition.Id,context.Current.DraftRevision,context.Current.BaseVersion,
                 context.Current.Definition.Hash(),context.Current.Definition.Source.Hash(),path,Hash(image),pdbHash,
                 metadata.GetGuid(metadata.GetModuleDefinition().Mvid),dependencies);
-            var archive=developmentSolution&&!context.DevelopmentServer&&context.Binding.Configuration.StartsWith("Release-",StringComparison.Ordinal);
             result=result with{
-                BundleHash=archive?SourceBuildArtifactStore.ReleaseBundleHash(result):SourceBuildArtifactStore.BundleHash(result),
-                DevelopmentProject=developmentSolution?context.Binding with{Files=context.Binding.Files.ToArray()}:null,
+                BundleHash=SourceBuildArtifactStore.BundleHash(result),
+                DevelopmentProject=context.DevelopmentServer?context.Binding with{Files=context.Binding.Files.ToArray()}:null,
                 CompilerOptimized=optimized
             };
             captured?.Invoke(result,capture.Files);
@@ -76,41 +67,6 @@ internal static class SourceBuildArtifactInspector{
         catch(ResourceLimitException error){throw new ManagementException("Limit","成果物の検査予算を超えています。 "+error.Message);}
     }
 
-    private static void CheckConfiguration(MetadataReader metadata,SourceProjectBinding binding){
-        string? configuration=null,compiler=null,level=null;
-        bool? optimized=null;
-        foreach(var handle in metadata.GetAssemblyDefinition().GetCustomAttributes()){
-            var attribute=metadata.GetCustomAttribute(handle);
-            if(attribute.Constructor.Kind!=HandleKind.MemberReference){continue;}
-            var parent=metadata.GetMemberReference((MemberReferenceHandle)attribute.Constructor).Parent;
-            if(parent.Kind!=HandleKind.TypeReference){continue;}
-            var type=metadata.GetTypeReference((TypeReferenceHandle)parent);
-            var name=metadata.GetString(type.Namespace)+"."+metadata.GetString(type.Name);
-            var value=metadata.GetBlobReader(attribute.Value);
-            if(value.ReadUInt16()!=1){continue;}
-            if(name=="System.Reflection.AssemblyConfigurationAttribute"){configuration=value.ReadSerializedString();}
-            if(name=="System.Reflection.AssemblyMetadataAttribute"){
-                switch(value.ReadSerializedString()){
-                    case "SeamlessCompilerOptimization":
-                        if(compiler is not null){throw Mismatch("DLL の C# 最適化設定が重複しています。");}
-                        compiler=value.ReadSerializedString();break;
-                    case "SeamlessOptimizationLevel":
-                        if(level is not null){throw Mismatch("DLL の DB 最適化設定が重複しています。");}
-                        level=value.ReadSerializedString();break;
-                }
-            }
-            if(name=="System.Diagnostics.DebuggableAttribute"){
-                var flags=(System.Diagnostics.DebuggableAttribute.DebuggingModes)value.ReadInt32();
-                optimized=(flags&System.Diagnostics.DebuggableAttribute.DebuggingModes.DisableOptimizations)==0;
-            }
-        }
-        if(configuration!=binding.Configuration||!DevelopmentSolution.Profiles.Contains(configuration,StringComparer.Ordinal)||level!=configuration[^1..]){
-            throw Mismatch("DB 定義 DLL のビルド構成または DB 最適化段階が選択中の構成と一致しません。");
-        }
-        if(compiler!=binding.CompilerOptimization||optimized!=SourceProjectService.CompilerOptimized(configuration,compiler)){
-            throw Mismatch("DB 定義 DLL の C# 最適化設定または実効値が選択中の構成と一致しません。");
-        }
-    }
     private static bool? CheckSources(SourceBuildInspectionContext context,MetadataReader symbols,Capture capture){
         if(symbols.Documents.Count>4096||symbols.CustomDebugInformation.Count>16384){throw Mismatch("PDBの文書・設定件数が上限を超えています。");}
         var options=new Dictionary<string,string>(StringComparer.Ordinal);
@@ -137,16 +93,6 @@ internal static class SourceBuildArtifactInspector{
             var name=symbols.GetString(document.Name);
             if(context.ProjectId=="server-draft"){documents.TryAdd(name.Replace('\\','/'),document);}
             else if(Path.IsPathFullyQualified(name)){documents.TryAdd(Path.GetFullPath(name),document);}
-        }
-        // 現在の入力だけを検査すると、削除したソースを含む古い DLL まで通る。
-        if(DevelopmentSolution.RootFor(context.Binding.ProjectPath) is{} root){
-            var directory=Path.Combine(root,"Server","Database")+Path.DirectorySeparatorChar;
-            var evaluated=context.Binding.Files.Select(file=>Path.GetFullPath(file.FullPath)).ToHashSet(PathComparer);
-            foreach(var path in documents.Keys){
-                if(path.StartsWith(directory,PathComparison)&&(SourceEditor.IsCSharpPath(path)||SourceEditor.IsRelationalPath(path))&&!evaluated.Contains(path)){
-                    throw Mismatch("ビルド時に使用されたソースが現在の DB 定義にありません: "+path);
-                }
-            }
         }
         foreach(var source in context.Current.Definition.Source.Files){
             var file=context.Binding.Files.Single(item=>item.Path==source.Path);
@@ -175,7 +121,7 @@ internal static class SourceBuildArtifactInspector{
     }
 
     internal static Capture CaptureFiles(CancellationToken cancellationToken)=>new(SharedBudget.CreateChild(128L<<20,0),cancellationToken);
-    internal static SourceBuildDependency[] CheckDependencies(string path,byte[] image,Capture capture,IReadOnlyDictionary<string,string>? storedPaths=null){
+    internal static SourceBuildDependency[] CheckDependencies(string path,byte[] image,Capture capture,IReadOnlyDictionary<string,string>? storedPaths=null,bool acceptHostUpdate=false){
         var platformPaths=global::Seamless.Execution.CompilationReferences.Paths
             .GroupBy(Path.GetFileNameWithoutExtension,StringComparer.OrdinalIgnoreCase).ToDictionary(group=>group.Key!,group=>group.First(),StringComparer.OrdinalIgnoreCase);
         platformPaths[typeof(DatabaseContainer).Assembly.GetName().Name!]=global::Seamless.Execution.CompilationReferences.PathFor(typeof(DatabaseContainer).Assembly);
@@ -201,8 +147,7 @@ internal static class SourceBuildArtifactInspector{
             using var ownedInput=input;
             using var readBuffer=capture.ReserveMemory(65536);
             if(current.Bytes is null){
-                if(Convert.ToHexString(SHA256.HashData(input))!=current.Hash){throw Mismatch("共有依存DLLが検査中に変更されています。");}
-                input.Position=0;
+                if(capture.HashHostFile(current.Path!)!=current.Hash){throw Mismatch("共有依存DLLが検査中に変更されています。");}
             }
             using var pe=new PEReader(input,PEStreamOptions.LeaveOpen);
             using var metadataMemory=capture.ReserveMemory(pe.PEHeaders.CorHeader?.MetadataDirectory.Size??throw Mismatch("依存DLLに管理メタデータがありません。"));
@@ -215,7 +160,10 @@ internal static class SourceBuildArtifactInspector{
                     continue;
                 }
                 var dependencyPath=Path.Combine(directory,name.Name+".dll");
-                if(storedPaths is not null&&!storedPaths.TryGetValue(name.Name!,out dependencyPath)){
+                // 実行中のアプリの出力では、OS 別の DLL など実際に読み込むファイルを照合する。直下の同名ファイルは代用品のことがある。
+                if(storedPaths is null&&resolver is null&&runtime is not null&&Path.GetFullPath(runtime).StartsWith(directory,PathComparison)){dependencyPath=runtime;}
+                if(acceptHostUpdate&&runtime is not null){dependencyPath=runtime;}
+                else if(storedPaths is not null&&!storedPaths.TryGetValue(name.Name!,out dependencyPath)){
                     throw Mismatch("保管済み成果物に依存DLLがありません: "+name.Name);
                 }
                 if(storedPaths is null&&resolver is not null){
@@ -229,8 +177,8 @@ internal static class SourceBuildArtifactInspector{
                 var isShared=runtime is not null;
                 byte[]? bytes=null;AssemblyName identity;string hash;
                 if(isShared){
-                    hash=capture.HashFile(dependencyPath);
-                    if(capture.HashFile(runtime!)!=hash){throw Mismatch("サーバーと異なるビルドの依存DLLです: "+name.Name);}
+                    hash=capture.HashHostFile(runtime!);
+                    if(!string.Equals(Path.GetFullPath(runtime!),Path.GetFullPath(dependencyPath),PathComparison)&&capture.HashFile(dependencyPath)!=hash){throw Mismatch("サーバーと異なるビルドの依存DLLです: "+name.Name);}
                     identity=AssemblyName.GetAssemblyName(runtime!);
                 }else{
                     bytes=capture.Read(dependencyPath);
@@ -279,6 +227,7 @@ internal static class SourceBuildArtifactInspector{
     private static ManagementException Mismatch(string message)=>new("BuildMismatch",message);
 
     internal sealed class Capture(ResourceBudget budget,CancellationToken cancellationToken):IDisposable{
+        private static readonly System.Collections.Concurrent.ConcurrentDictionary<string,((long Length,DateTime Written) Stamp,string Hash)> hostHashes=new(PathComparer);
         private readonly Dictionary<string,byte[]> files=new(PathComparer);
         private readonly List<ResourceReservation> reservations=[];
         private bool disposed;
@@ -303,6 +252,20 @@ internal static class SourceBuildArtifactInspector{
             this.files.Add(path,bytes);return bytes;
         }
         internal ResourceReservation ReserveMemory(long bytes)=>budget.ReserveMemory(bytes);
+        // 実行中のプロセスが参照する共有 DLL だけに使う。大きさと更新時刻が同じ間は計算し直さない。
+        internal string HashHostFile(string path){
+            path=Path.GetFullPath(path);
+            var before=Stamp(path);
+            if(hostHashes.TryGetValue(path,out var known)&&known.Stamp==before){return known.Hash;}
+            var hash=this.HashFile(path);
+            if(Stamp(path)==before){hostHashes[path]=(before,hash);}
+            return hash;
+        }
+        private static (long Length,DateTime Written) Stamp(string path){
+            var file=new FileInfo(path);
+            if(!file.Exists){throw Mismatch("共有依存DLLがありません: "+Path.GetFileName(path));}
+            return (file.Length,file.LastWriteTimeUtc);
+        }
         internal string HashFile(string path){
             ObjectDisposedException.ThrowIf(this.disposed,this);
             cancellationToken.ThrowIfCancellationRequested();

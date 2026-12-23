@@ -90,8 +90,8 @@ public sealed class RuntimeCompiler{
     }
     internal CSharpCompilation CompileSchemaForEditing(SourceSnapshot source)=>this.CompileSchemaForEditing(source,relationalOptimization:true);
     internal CSharpCompilation CompileSchemaForEditing(SourceSnapshot source,bool relationalOptimization){
-        var prepared=this.Prepare(source,null,null);
-        if(prepared.Policy.Length>0){throw new ManagementException("Validation",prepared.Policy[0].Message);}
+        // 受け入れ済みの定義を表示するための解析。ソリューションの定義は Server を開く入口も含むので、使用制限はかけ直さない。
+        var prepared=this.Prepare(source,null,null,checkPolicy:false);
         return (CSharpCompilation)RunSchemaGenerators(prepared.Compilation,prepared.Parse,prepared.AdditionalFiles,out _,relationalOptimization);
     }
     internal CSharpCompilation CompileSchemaForCodeAssistance(SourceSnapshot source){
@@ -146,7 +146,10 @@ public sealed class RuntimeCompiler{
 
     internal (RelationalConversionDraft Tables,Definition Definition,RelationalQueryConversion[] Queries) ConvertDatabaseRelations(Definition source,string targetId,string targetName){
         var tables=DatabaseDesigner.ConvertRelations(source,targetId,targetName);
-        var (definition,queries)=DatabaseDesigner.ConvertRelationQueries(source,this.CompileSchemaForEditing(source.Source),tables);
+        var prepared=this.Prepare(source.Source,null,null);
+        if(prepared.Policy.Length>0){throw new ManagementException("Validation",prepared.Policy[0].Message);}
+        var compilation=(CSharpCompilation)RunSchemaGenerators(prepared.Compilation,prepared.Parse,prepared.AdditionalFiles,out _);
+        var (definition,queries)=DatabaseDesigner.ConvertRelationQueries(source,compilation,tables);
         return (tables,definition,queries);
     }
     private sealed record PreparedCompilation(SourceSnapshot Source,string Hash,CSharpParseOptions Parse,CSharpCompilation Compilation,SyntaxTree[] Trees,AdditionalText[] AdditionalFiles,DiagnosticInfo[] Policy);

@@ -11,7 +11,11 @@ namespace Seamless.Management.Server;
 internal static partial class TypedMigration{
     internal sealed record CompiledMigration(byte[] Assembly,byte[] Symbols,string Source);
     // Columns: 行を作るのに要る列の名前(生成した行は作り方の順、手書きの行はコンストラクターの引数の順)。Types・Values は同じ順の列の型と値の式。
-    private sealed record TablePlan(DatabaseTableDeclaration Before,DatabaseTableDeclaration After,string[] Columns,Type[] Types,string[] Values,string?[] RequiredValues);
+    private sealed record TablePlan(DatabaseTableDeclaration Before,DatabaseTableDeclaration After,string[] Columns,Type[] Types,string[] Values,string?[] RequiredValues){
+        internal string? Method{get;init;}
+        internal string[] Outputs{get;init;}=[];
+        internal bool IsOutput(int index)=>this.Method is not null&&this.Outputs.Any(name=>this.Values[index]==OutputName(name));
+    }
     private static (TablePlan[] Tables,string[] Changes) Plan(Type? before,Type after,MigrationDefinition? migration){
         if(migration is not null&&migration.Version!=1){throw new ManagementException("Unsupported","未対応の移行定義です。");}
         var previous=new Dictionary<string,DatabaseTableDeclaration>(StringComparer.Ordinal);if(before is not null){previous=DatabaseTableDeclaration.Read(before).ToDictionary(table=>table.Path,StringComparer.Ordinal);}
@@ -26,6 +30,7 @@ internal static partial class TypedMigration{
         foreach(var table in next.Values){
             var mapping=mappings.SingleOrDefault(item=>item.Target==table.Path);var source=mapping?.Source??table.Path;
             if(!previous.TryGetValue(source,out var old)){continue;}
+            if(mapping is null&&migration?.EmptyTables?.Contains(source)==true){consumed.Add(source);changes.Add("空の表を作り直す: "+source);continue;}
             if(!consumed.Add(source)||dropped.Contains(source)){throw new ManagementException("MigrationRequired","表の移行元または削除指定が競合しています: "+source);}
             if(source!=table.Path){changes.Add("表の名前を変更: "+source+" → "+table.Path);}
             var oldFields=Fields(old);var newFields=Fields(table);var columns=mapping?.Columns??[];var removed=mapping?.DroppedColumns??[];
@@ -59,6 +64,7 @@ internal static partial class TypedMigration{
             }
             foreach(var field in oldFields.Keys.Where(name=>!used.Contains(name))){if(!removed.Contains(field)){throw new ManagementException("MigrationRequired","列の削除または名前変更を明示してください: "+source+"."+field);}changes.Add("データを削除: "+source+"."+field);}
             if(removed.Any(used.Contains)){throw new ManagementException("MigrationRequired","使用中の列を削除指定しています: "+source);}
+            AddConstraintChanges(changes,table.Path,Constraints(old),Constraints(table));
             // [行の作り方] 生成した行は生成コンストラクターの列名の一覧に従う(キーの型を先に作る)。手書きの行は引数の最も多いコンストラクター。
             var rowType=table.Property.PropertyType.GenericTypeArguments[^1];string[] members;Type[] types;
             if(GeneratedRecordShape.TryCreate(rowType) is{} shape){members=shape.Columns.ToArray();types=members.Select(name=>newFields.TryGetValue(name,out var property)?property.PropertyType:throw new ManagementException("MigrationRequired","行コンストラクターと列の対応を指定してください: "+table.Path)).ToArray();}
@@ -68,10 +74,42 @@ internal static partial class TypedMigration{
             }
             if(members.Any(name=>!values.Keys.Any(field=>field.Equals(name,StringComparison.OrdinalIgnoreCase)))){throw new ManagementException("MigrationRequired","行コンストラクターと列の対応を指定してください: "+table.Path);}
             var arguments=members.Select(name=>values.Single(pair=>pair.Key.Equals(name,StringComparison.OrdinalIgnoreCase)).Value).ToArray();
-            plans.Add(new(old,table,members,types,arguments,members.Select(name=>required.GetValueOrDefault(name)).ToArray()));
+            plans.Add(new(old,table,members,types,arguments,members.Select(name=>required.GetValueOrDefault(name)).ToArray()){
+                Method=mapping?.Method,Outputs=mapping?.Method is null?[]:columns.Where(item=>item.Expression==OutputName(item.Target)).Select(item=>item.Target).ToArray()
+            });
         }
         foreach(var table in previous.Keys.Where(name=>!consumed.Contains(name))){if(!dropped.Contains(table)){throw new ManagementException("MigrationRequired","表の削除または名前変更を明示してください: "+table);}changes.Add("表のデータを削除: "+table);}
         return(plans.ToArray(),changes.ToArray());
+    }
+    // 制約が増えると、今の行が合わずに移行が止まることがある。確認できるように、行の形とは別に示す。
+    private static string[] Constraints(DatabaseTableDeclaration table){
+        var row=table.Property.PropertyType.GenericTypeArguments[^1];
+        static string Names(IEnumerable<PropertyInfo> columns)=>string.Join(",",columns.Select(DatabaseNames.Of));
+        static string Column(Type owner,string name)=>DatabaseNames.Of(owner.GetProperty(name)??throw new ManagementException("Validation",$"外部キーの列がありません: {owner.FullName}.{name}"));
+        var rules=SqlTableDeclarations.ForeignKeys(row);
+        var keys=DatabaseNames.ForeignKeys(row).Where(key=>!rules.Any(rule=>rule.IsSameReference(key)))
+            .Select(key=>"外部キー: "+Names(key.Columns)+" → "+DatabaseNames.Of(key.Referenced)+"("+Names(key.ReferencedColumns)+")")
+            .Concat(rules.Select(rule=>{
+                var text="外部キー: "+string.Join(",",rule.Columns.Select(pair=>Column(row,pair.Column)))+" → "+DatabaseNames.Of(rule.ReferencedRow)+
+                    "("+string.Join(",",rule.Columns.Select(pair=>Column(rule.ReferencedRow,pair.ReferencedColumn)))+")";
+                if(rule.IsDisabled){text+=" 無効";}
+                else if(rule.IsNotTrusted){text+=" 今ある行は未検証";}
+                return text;
+            }));
+        var indexes=DatabaseNames.Indexes(row).GroupBy(index=>index.Name??DatabaseNames.Of(index.Column),StringComparer.Ordinal).Select(group=>{
+            var kind="索引: ";
+            if(group.Any(index=>index.IsUnique)){kind="重複を許さない索引: ";}
+            return kind+string.Join(",",group.OrderBy(index=>index.Order).Select(index=>{
+                var name=DatabaseNames.Of(index.Column);
+                if(index.IsDescending){name+=" 降順";}
+                return name;
+            }));
+        });
+        return keys.Concat(indexes).ToArray();
+    }
+    private static void AddConstraintChanges(List<string> changes,string table,string[] before,string[] after){
+        changes.AddRange(before.Except(after,StringComparer.Ordinal).Select(item=>"制約を削除: "+table+" "+item));
+        changes.AddRange(after.Except(before,StringComparer.Ordinal).Select(item=>"制約を追加: "+table+" "+item));
     }
     internal static string[] Describe(Type? before,Type after,MigrationDefinition? migration=null)=>Plan(before,after,migration).Changes;
     private static string NullError(DatabaseTableDeclaration table,PropertyInfo property){
@@ -110,18 +148,18 @@ internal static partial class TypedMigration{
         var keys=shape.KeyColumns.Count();var keyType=rowType.GetProperty("Key")!.PropertyType;
         return "new next::"+TypeName(rowType)+"(new next::"+TypeName(keyType)+"("+string.Join(",",values.Take(keys))+")"+string.Concat(values.Skip(keys).Select(value=>","+value))+")";
     }
-    internal static CompiledMigration Compile(Type before,Type after,byte[] beforeBytes,byte[] afterBytes,MigrationDefinition? migration,CapturedSourceBuild? beforeBuild=null){
+    internal static CompiledMigration Compile(Type before,Type after,byte[] beforeBytes,byte[] afterBytes,MigrationDefinition? migration,CapturedSourceBuild? beforeBuild=null,byte[]? code=null){
         var plan=Plan(before,after,migration);
-        if(UseValueBridge(before,after,plan.Tables)){return CompileReader(before,after,beforeBytes,plan.Tables,beforeBuild);}
-        var code=new StringBuilder("extern alias previous;extern alias next;public static class Migration{");
+        if(UseValueBridge(before,after,plan.Tables)){return CompileReader(before,after,beforeBytes,plan.Tables,beforeBuild,afterBytes,code);}
+        var source=new StringBuilder("extern alias previous;extern alias next;public static class Migration{");
         for(var index=0;index<plan.Tables.Length;index++){
             var table=plan.Tables[index];var rowType=table.After.Property.PropertyType.GenericTypeArguments[^1];
-            code.Append("public static global::System.Collections.Generic.IEnumerable<next::").Append(TypeName(rowType)).Append("> Read").Append(index)
+            source.Append("public static global::System.Collections.Generic.IEnumerable<next::").Append(TypeName(rowType)).Append("> Read").Append(index)
                 .Append("(object source,global::System.Threading.CancellationToken cancellation){var before=(previous::").Append(TypeName(before)).Append(")source;foreach(var row in before.")
                 .Append(Access(table.Before.Path)).Append("){cancellation.ThrowIfCancellationRequested();yield return ").Append(NewRow(table,after.Assembly)).Append(";}}");
         }
-        code.Append('}');var references=SourceEditor.PlatformReferences().ToList();references.Add(MetadataReference.CreateFromImage(beforeBytes,new MetadataReferenceProperties(aliases:["previous"])));references.Add(MetadataReference.CreateFromImage(afterBytes,new MetadataReferenceProperties(aliases:["next"])));
-        return Emit(code,references);
+        source.Append('}');var references=SourceEditor.PlatformReferences().ToList();references.Add(MetadataReference.CreateFromImage(beforeBytes,new MetadataReferenceProperties(aliases:["previous"])));references.Add(MetadataReference.CreateFromImage(afterBytes,new MetadataReferenceProperties(aliases:["next"])));
+        return Emit(source,references);
     }
     private static CompiledMigration Emit(StringBuilder code,IEnumerable<MetadataReference> references){
         var source=SyntaxFactory.ParseCompilationUnit(code.ToString()).NormalizeWhitespace(eol:"\n").ToFullString();var sourceText=Microsoft.CodeAnalysis.Text.SourceText.From(source,Encoding.UTF8);
@@ -129,8 +167,8 @@ internal static partial class TypedMigration{
         var policy=RuntimeCompiler.ValidatePolicy(compilation,[tree]);if(policy.Length>0){throw new ManagementException("ManagementCodePolicy",string.Join("\n",policy.Select(item=>item.Message)));}
         using var pe=new MemoryStream();using var pdb=new MemoryStream();var result=compilation.Emit(pe,pdb,options:new Microsoft.CodeAnalysis.Emit.EmitOptions(debugInformationFormat:Microsoft.CodeAnalysis.Emit.DebugInformationFormat.PortablePdb),embeddedTexts:[EmbeddedText.FromSource(tree.FilePath,sourceText)]);if(!result.Success){throw new ManagementException("MigrationRequired",string.Join("\n",result.Diagnostics.Where(item=>item.Severity==DiagnosticSeverity.Error).Select(item=>item.GetMessage())));}return new(pe.ToArray(),pdb.ToArray(),source);
     }
-    internal static void Copy(DatabaseInstance before,DatabaseInstance after,CancellationToken cancellation,MigrationDefinition? migration=null,Action<string,long>? checkpoint=null,Action<string>? sourceGenerated=null){
-        var bytes=Compile(before.Database.GetType(),after.Database.GetType(),before.Compiled.AssemblyBytes,after.Compiled.AssemblyBytes,migration,before.Compiled.ImportedBuild);var context=new MigrationLoadContext(before.Assembly,after.Assembly);
+    internal static void Copy(DatabaseInstance before,DatabaseInstance after,CancellationToken cancellation,MigrationDefinition? migration=null,Action<string,long>? checkpoint=null,Action<string>? sourceGenerated=null,byte[]? code=null){
+        var bytes=Compile(before.Database.GetType(),after.Database.GetType(),before.Compiled.AssemblyBytes,after.Compiled.AssemblyBytes,migration,before.Compiled.ImportedBuild,code);var context=new MigrationLoadContext(before.Assembly,after.Assembly,code);
         sourceGenerated?.Invoke(bytes.Source);
         try{using var pe=new MemoryStream(bytes.Assembly);using var pdb=new MemoryStream(bytes.Symbols);var assembly=context.LoadFromStream(pe,pdb);
             Action<object,object,CancellationToken,Action<string,long>?,DatabaseContainer.UnpublishedSnapshotBuilder?> copy;

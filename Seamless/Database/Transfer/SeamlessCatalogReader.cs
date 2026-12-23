@@ -120,10 +120,12 @@ public static class SeamlessCatalogReader{
         var native=new Dictionary<(string Schema,string Name),List<ForeignKeyCatalog>>();
         foreach(var (declaration,schema,name,columns) in pending){
             var row=declaration.Property.PropertyType.GetGenericArguments()[^1];
+            var rules=SqlTableDeclarations.ForeignKeys(row);
             foreach(var key in DatabaseNames.ForeignKeys(row)){
+                if(rules.Any(rule=>rule.IsSameReference(key))){continue;}
                 Add(key.Referenced,key.Name,key.Columns.Zip(key.ReferencedColumns,(child,parent)=>(child.Name,parent.Name)));
             }
-            foreach(var key in SqlTableDeclarations.ForeignKeys(row)){
+            foreach(var key in rules){
                 Add(key.ReferencedRow,key.Name,key.Columns.Select(pair=>(pair.Column,pair.ReferencedColumn)),key);
             }
 

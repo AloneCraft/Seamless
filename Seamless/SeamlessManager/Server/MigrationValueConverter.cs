@@ -39,15 +39,17 @@ internal sealed class MigrationValueConverter(Assembly before,Assembly after){
     internal void PrepareDefault(Type target){
         if(target.IsValueType&&Nullable.GetUnderlyingType(target) is null){this.defaults.TryAdd(target,RuntimeHelpers.GetUninitializedObject(target));}
     }
-    internal IEnumerable<object[]> ConvertRows(IEnumerable<object[]> rows,Type[] parameters,ResourceBudget budget,CancellationToken cancellation){
+    internal IEnumerable<object[]> ConvertRows(IEnumerable<object[]> rows,Type[] parameters,ResourceBudget budget,CancellationToken cancellation,Func<int,bool>? converted=null){
         if(this.defaults.Count==0&&parameters.All(type=>Scalar(Nullable.GetUnderlyingType(type)??type))){return rows;}
-        return this.ConvertValues(rows,parameters,budget,cancellation);
+        return this.ConvertValues(rows,parameters,budget,cancellation,converted);
     }
-    private IEnumerable<object[]> ConvertValues(IEnumerable<object[]> rows,Type[] parameters,ResourceBudget budget,CancellationToken cancellation){
+    private IEnumerable<object[]> ConvertValues(IEnumerable<object[]> rows,Type[] parameters,ResourceBudget budget,CancellationToken cancellation,Func<int,bool>? converted){
         foreach(var values in rows){
             using var memory=budget.ReserveMemory(checked(1024L+values.Length*IntPtr.Size));
             var references=new Dictionary<object,object>(ReferenceEqualityComparer.Instance);var result=new object[values.Length];
             for(var index=0;index<values.Length;index++){
+                // 利用者の Migration が作った値は、すでに新しい型になっている。
+                if(converted?.Invoke(index)==true){result[index]=values[index];continue;}
                 result[index]=this.Copy(values[index],parameters[index],references,memory,cancellation)!;
             }
             yield return result;

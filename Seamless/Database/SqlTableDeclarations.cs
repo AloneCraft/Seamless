@@ -29,6 +29,11 @@ public abstract record TableForeignKey{
     public bool IsDisabled{get;init;}
     public bool IsNotTrusted{get;init;}
 
+    /// <summary>列の属性で書いた外部キーと、同じ参照か。同じなら1つの外部キーとして扱い、この規則の設定に従う。</summary>
+    internal bool IsSameReference(DatabaseForeignKey key)=>key.Referenced==this.ReferencedRow&&
+        this.Columns.Select(static pair=>(pair.Column,pair.ReferencedColumn)).ToHashSet()
+            .SetEquals(key.Columns.Zip(key.ReferencedColumns,static (child,parent)=>(child.Name,parent.Name)));
+
     internal static string ActionName(ForeignKeyAction action)=>action switch{
         ForeignKeyAction.NoAction=>"NO_ACTION",ForeignKeyAction.Cascade=>"CASCADE",
         ForeignKeyAction.SetNull=>"SET_NULL",ForeignKeyAction.SetDefault=>"SET_DEFAULT",

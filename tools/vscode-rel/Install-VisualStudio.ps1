@@ -130,14 +130,15 @@ if($prepared){
         "$ide\PublicAssemblies\Microsoft.VisualStudio.Data.Services.dll",
         "$ide\PublicAssemblies\Microsoft.VisualStudio.Data.Core.dll",
         "$ide\PrivateAssemblies\Newtonsoft.Json.dll",
-        'System.ComponentModel.Composition.dll','System.Data.dll','System.Drawing.dll','System.Windows.Forms.dll',
+        "$ide\PrivateAssemblies\Microsoft.Web.WebView2.Core.dll",
+        "$ide\PrivateAssemblies\Microsoft.Web.WebView2.Wpf.dll",
+        'System.ComponentModel.Composition.dll','System.Data.dll','System.Drawing.dll','System.Windows.Forms.dll','System.Xaml.dll',
         "$env:windir\Microsoft.NET\Framework\v4.0.30319\WPF\WindowsBase.dll",
         "$env:windir\Microsoft.NET\Framework\v4.0.30319\WPF\PresentationCore.dll",
         "$env:windir\Microsoft.NET\Framework\v4.0.30319\WPF\PresentationFramework.dll",
-        "$env:windir\Microsoft.NET\Framework\v4.0.30319\WPF\WindowsFormsIntegration.dll",
         "$env:windir\Microsoft.NET\Framework\v4.0.30319\netstandard.dll"
     )
-    $pkgSources=@('SeamlessDbBridgeClient.cs','SeamlessDbExplorerForm.cs','SeamlessDbDataGridForm.cs','SeamlessDbToolWindow.cs','SeamlessDbPackage.cs') | ForEach-Object {Join-Path $source "VisualStudio\$_"}
+    $pkgSources=@('SeamlessDbBridgeClient.cs','SeamlessDbAppBridge.cs','SeamlessDbPage.cs','SeamlessDbToolWindow.cs','SeamlessDbPackage.cs') | ForEach-Object {Join-Path $source "VisualStudio\$_"}
     $pkgReferences=@($pkgLibs | ForEach-Object {"/reference:$_"})
     & $compiler /nologo /target:library "/out:$stage\SeamlessDbPackage.dll" "/resource:$vsPkgRes,VSPackage.resources" $pkgReferences $pkgSources
     if($LASTEXITCODE -ne 0){throw 'SeamlessDbPackage.dll をビルドできませんでした。'}
@@ -145,9 +146,14 @@ if($prepared){
 }
 Copy-Item -LiteralPath (Join-Path $source 'VisualStudio\extension.vsixmanifest') -Destination $stage
 Set-Content -LiteralPath (Join-Path $stage 'server-path.txt') -Value $dll -Encoding UTF8
+# 画面は VS Code と同じファイルを使う。前の版にだけあったファイルは残さない。
+$ui=Join-Path $stage 'ui'
+if(Test-Path -LiteralPath $ui){Remove-Item -LiteralPath $ui -Recurse -Force}
+Copy-Item -LiteralPath (Join-Path $source 'ui') -Destination $ui -Recurse
 $vsix=Join-Path $target 'SeamlessRel.vsix'
 if(Test-Path -LiteralPath $vsix){Remove-Item -LiteralPath $vsix -Force}
 $fileNames=@('extension.vsixmanifest','SeamlessRelClient.dll','SeamlessDebug.dll','SeamlessDbPackage.dll','SeamlessDbPackage.pkgdef','server-path.txt')
+$fileNames+=@(Get-ChildItem -LiteralPath $ui -File -Recurse | ForEach-Object {$_.FullName.Substring($stage.Length+1).Replace('\','/')})
 $manifestFiles=@()
 $totalSize=0L
 foreach($name in $fileNames){
@@ -161,7 +167,7 @@ foreach($name in $fileNames){
     }
 }
 $manifestId='Seamless.Rel.Editor'
-$manifestVersion='0.2.0'
+$manifestVersion='0.3.0'
 $extensionDir='[installdir]\Common7\IDE\Extensions\SeamlessRel'
 $manifestJson=([ordered]@{
     id=$manifestId

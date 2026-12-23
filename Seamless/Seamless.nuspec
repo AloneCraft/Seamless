@@ -49,6 +49,7 @@
     <file src="$output$/Seamless.Database.Generator.dll" target="lib/net10.0" />
     <file src="$root$/tools/build/SingleFileCompilation.props" target="buildTransitive/Seamless.props" />
     <file src="$root$/tools/build/SingleFileCompilation.targets" target="buildTransitive/Seamless.targets" />
+    <file src="$root$/tools/build/ProductionBuild.targets" target="buildTransitive/ProductionBuild.targets" />
     <file src="$root$/Seamless/Tsavorite/Core/buildTransitive/Seamless.Tsavorite.Core.targets" target="buildTransitive/Seamless.Tsavorite.Core.targets" />
     <file src="$root$/README.md" target="/" />
     <file src="$root$/Seamless/Database/Query/ThirdPartyNotices.txt" target="contentFiles/any/any/Seamless.SqlParserCS.Notices.txt" />

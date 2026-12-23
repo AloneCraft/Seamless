@@ -78,11 +78,29 @@ internal static class RuntimeValueJson{
         projected=fields;
         return true;
     }
+    /// <summary>
+    /// 標準の変換は、読み取り専用の列と値タプルの項目を黙って捨てる。利用者の型を含むものは、取り外せない型でも自前で組み立てる。
+    /// </summary>
+    private static bool UseStandardReader(Type type){
+        if(type.IsCollectible||type.IsAssignableTo(typeof(System.Runtime.CompilerServices.ITuple))){return false;}
+        if(type.IsArray){return UseStandardReader(type.GetElementType()!);}
+        if(type.GenericTypeArguments.Any(argument=>!UseStandardReader(argument))){return false;}
+        return type.Namespace is{} name&&(name=="System"||name.StartsWith("System.",StringComparison.Ordinal))
+            ||type.Assembly==typeof(RuntimeValueJson).Assembly||type.Assembly==typeof(CollationAttribute).Assembly;
+    }
+    private static object? ReadColumn(string name,JsonElement value,Type type,int depth)=>ReadNamed("列",name,value,type,depth+1);
+    internal static object? ReadArgument(string name,JsonElement value,Type type)=>ReadNamed("引数",name,value,type,0);
+    private static object? ReadNamed(string kind,string name,JsonElement value,Type type,int depth){
+        try{return Deserialize(value,type,depth);}
+        catch(Exception error)when(error is JsonException or InvalidOperationException or FormatException or OverflowException){
+            throw new ManagementException("Validation",kind+"「"+name+"」に入れられない値です。型は "+(Nullable.GetUnderlyingType(type)??type).Name+" です。");
+        }
+    }
     internal static object? Deserialize(JsonElement value,Type type,int depth=0){
         if(depth>64){throw new ManagementException("Validation","引数の入れ子が深すぎます。");}
         var valueType=Nullable.GetUnderlyingType(type)??type;
         if(SqlServerImportSource.SqlValueType(valueType) is{} sqlType&&value.ValueKind!=JsonValueKind.Null){return ReadSqlValue(value,valueType,sqlType);}
-        if(!type.IsCollectible){return value.Deserialize(type,ReadOptions);}
+        if(UseStandardReader(type)){return value.Deserialize(type,ReadOptions);}
         if(value.ValueKind==JsonValueKind.Null){if(type.IsValueType&&Nullable.GetUnderlyingType(type) is null){throw new ManagementException("Validation","nullにできない型です: "+type.Name);}return null;}
         if(Nullable.GetUnderlyingType(type) is{} nullable){return Deserialize(value,nullable,depth+1);}
         if(type.IsEnum){if(value.TryGetInt64(out var number)){return Enum.ToObject(type,number);}return Enum.ToObject(type,value.GetUInt64());}
@@ -94,7 +112,7 @@ internal static class RuntimeValueJson{
         var values=new Dictionary<string,JsonElement>(StringComparer.OrdinalIgnoreCase);foreach(var item in value.EnumerateObject()){if(!values.TryAdd(item.Name,item.Value)){throw new ManagementException("Validation","引数の列名が重複しています: "+item.Name);}}
         // [生成した行] キーの型を先に作るので、列の名前と値から生成した作り方で作る(Key プロパティは列ではない)。
         if(GeneratedRecordShape.TryCreate(type) is{IsKeyed:true} shape){
-            var created=shape.Create(column=>{var property=type.GetProperty(column)!;if(!values.Remove(Name(property),out var item)){throw new ManagementException("Validation","値が必要な列です: "+Name(property));}return Deserialize(item,property.PropertyType,depth+1);});
+            var created=shape.Create(column=>{var property=type.GetProperty(column)!;if(!values.Remove(Name(property),out var item)){throw new ManagementException("Validation","値が必要な列です: "+Name(property));}return ReadColumn(Name(property),item,property.PropertyType,depth);});
             if(values.Count!=0){throw new ManagementException("Validation","不明または書き込めない列です: "+values.Keys.First());}
             return created;
         }
@@ -108,12 +126,12 @@ internal static class RuntimeValueJson{
             member??=fields.FirstOrDefault(item=>string.Equals(item.Name,name,StringComparison.OrdinalIgnoreCase));
             if(member is not null){name=Name(member);}
             else if(constructorMembers is not null){throw new ManagementException("Validation","生成コンストラクターの列がありません: "+name);}
-            if(values.Remove(name,out var item)){arguments[index]=Deserialize(item,parameter.ParameterType,depth+1);}
+            if(values.Remove(name,out var item)){arguments[index]=ReadColumn(name,item,parameter.ParameterType,depth);}
             else if(parameter.HasDefaultValue){arguments[index]=parameter.DefaultValue;}
             else{throw new ManagementException("Validation","値が必要な列です: "+name);}
         }
         object result;if(constructor is not null){result=constructor.Invoke(arguments);}else{result=Activator.CreateInstance(type)??throw new ManagementException("Validation","引数を構築できません。");}
-        foreach(var item in values){var property=properties.FirstOrDefault(candidate=>string.Equals(Name(candidate),item.Key,StringComparison.OrdinalIgnoreCase));if(property?.SetMethod?.IsPublic==true){property.SetValue(result,Deserialize(item.Value,property.PropertyType,depth+1));continue;}var field=fields.FirstOrDefault(candidate=>string.Equals(Name(candidate),item.Key,StringComparison.OrdinalIgnoreCase));if(field is not null&&!field.IsInitOnly){field.SetValue(result,Deserialize(item.Value,field.FieldType,depth+1));continue;}throw new ManagementException("Validation","不明または書き込めない列です: "+item.Key);}
+        foreach(var item in values){var property=properties.FirstOrDefault(candidate=>string.Equals(Name(candidate),item.Key,StringComparison.OrdinalIgnoreCase));if(property?.SetMethod?.IsPublic==true){property.SetValue(result,ReadColumn(item.Key,item.Value,property.PropertyType,depth));continue;}var field=fields.FirstOrDefault(candidate=>string.Equals(Name(candidate),item.Key,StringComparison.OrdinalIgnoreCase));if(field is not null&&!field.IsInitOnly){field.SetValue(result,ReadColumn(item.Key,item.Value,field.FieldType,depth));continue;}throw new ManagementException("Validation","不明または書き込めない列です: "+item.Key);}
         return result;
     }
     // 通貨・固定幅の文字・XML・階層・座標は、公開された項目を持たない型なので、中身の値で送り、受け取るときに元の型へ戻す。

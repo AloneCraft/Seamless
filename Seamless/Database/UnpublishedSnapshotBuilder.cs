@@ -143,7 +143,7 @@ public abstract partial class DatabaseContainer{
                     if(this.owner.Options.TransactionHistory is not null){this.owner.sharedCheckpoint.CommitVersion=1;}
                     this.owner.unpublishedSnapshot=null;this.owner.EnsureSharedReady();
                     // Gateway の世代は、公開する取引の中で GatewayConstraintValidator が外部キーと CHECK を検査する。単独の取引は開けない。
-                    if(this.owner.Options.GatewayProfile is null&&this.owner.RelationValidators.Length>0){var read=this.owner.BeginReadOnlyTransactionScopeAsync().AsTask().GetAwaiter().GetResult();try{foreach(var relation in this.owner.RelationValidators){relation.Validate(this.owner,read,null,null);}}finally{read.DisposeAsync().AsTask().GetAwaiter().GetResult();}}
+                    if(this.owner.Options.GatewayProfile is null&&this.owner.RelationValidators.Length>0){var read=this.owner.BeginReadOnlyTransactionScopeAsync().AsTask().GetAwaiter().GetResult();try{foreach(var relation in this.owner.RelationValidators){if(relation.ChecksExistingRows){relation.Validate(this.owner,read,null,null);}}}finally{read.DisposeAsync().AsTask().GetAwaiter().GetResult();}}
                     if(this.owner.Options.GatewayProfile is null){this.owner.ValidatePublishedDatabaseConstraints();}
                     this.completed=true;
                 }

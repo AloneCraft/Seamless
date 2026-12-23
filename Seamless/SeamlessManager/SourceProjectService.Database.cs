@@ -2,8 +2,7 @@ namespace Seamless.Management;
 
 public sealed partial class SourceProjectService{
     private async Task CheckProjectAsync(OpenProject project,CancellationToken cancellationToken){
-        if(DevelopmentSolution.RootFor(project.Path) is not null){project.Workspace.RefreshProjectPublication();}
-        var evaluation=await EvaluateAsync(project.Path,project.TargetFramework,cancellationToken,project.Configuration,project.CompilerOptimization).ConfigureAwait(false);
+        var evaluation=await EvaluateAsync(project.Path,project.TargetFramework,cancellationToken,project.Configuration).ConfigureAwait(false);
         if(!ReadFiles(project.Path,evaluation).SequenceEqual(project.Workspace.State.ProjectBinding!.Files)||
             !Defines(evaluation).SequenceEqual(project.Workspace.Current.Definition.Source.Defines??[])){
             throw new ManagementException("Conflict","Compile対象または条件定義が変更されました。表示中の編集を保持してプロジェクトを再評価してください。");

@@ -4,22 +4,13 @@ using System.Threading.Channels;
 namespace Seamless.Management.Server;
 
 /// <summary>組み込み試作で管理領域と管理操作を、同じプロセスの専用DB実行スレッドで所有する。</summary>
-public sealed partial class InProcessManagementHost:IDisposable,IManagementOperations,IManagedDatabaseSourceOperations,IRelationalConversionOperations{
+public sealed partial class InProcessManagementHost:IDisposable,IManagementOperations,IRelationalConversionOperations{
     internal global::Seamless.Database.Gateway.Hosting.前景クエリの活動 文書読込と自動検証{get;}=new();
     bool IRelationalConversionOperations.CanConvertRelations=>true;
     Task<RelationalConversionPreview> IRelationalConversionOperations.PreviewRelationsAsync(string id,long version,string name,CancellationToken cancellationToken)=>
         this.InvokeAsync((service,user)=>service.PreviewRelations(user,id,version,name),cancellationToken).AsTask();
     Task<Draft> IRelationalConversionOperations.SaveRelationsAsync(RelationalConversionPreview preview,CancellationToken cancellationToken)=>
         this.InvokeAsync((service,user)=>service.SaveRelations(user,preview),cancellationToken).AsTask();
-    bool IManagedDatabaseSourceOperations.CanOpenManagedDatabaseSource=>true;
-    Task<string?> IManagedDatabaseSourceOperations.DevelopmentProjectAsync(string id,string? project,CancellationToken cancellationToken)=>
-        this.InvokeAsync((service,user)=>service.DevelopmentProject(user,id,project),cancellationToken).AsTask();
-    Task<string> IManagedDatabaseSourceOperations.OpenManagedDatabaseSourceAsync(string id,bool visualStudio,CancellationToken cancellationToken)=>
-        this.InvokeAsync((service,user)=>service.OpenManagedDatabaseSource(user,id,visualStudio),cancellationToken).AsTask();
-    Task<bool> IManagedDatabaseSourceOperations.IsManagedSourceEditingAsync(string id,CancellationToken cancellationToken)=>
-        this.InvokeAsync((service,user)=>service.IsManagedSourceEditing(user,id),cancellationToken).AsTask();
-    Task<bool> IManagedDatabaseSourceOperations.EndManagedSourceEditingAsync(string id,CancellationToken cancellationToken)=>
-        this.InvokeAsync((service,user)=>service.EndManagedSourceEditing(user,id),cancellationToken).AsTask();
     private ManagementStore? store;
     private ManagementService? service;
     private readonly ExecutionThread execution;

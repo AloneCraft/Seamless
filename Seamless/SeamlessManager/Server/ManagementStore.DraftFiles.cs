@@ -219,8 +219,6 @@ public sealed partial class ManagementStore{
         var owner=previous?.Row.Owner??PlainDraftOwner(path);
         if(owner is null){return null;}
         var definition=published?.Definition??previous?.Draft?.Definition;
-        var linked=definition is null&&IsLocalDraft(path)?this.ReadDevelopmentDraft(owner,stem):null;
-        if(linked is not null){definition=DatabaseDesigner.EmptyManagedDatabase(linked.Id,stem);}
         if(definition is null){
             var salt=0;
             string id;
@@ -250,7 +248,6 @@ public sealed partial class ManagementStore{
         if(previous is null&&published is not null&&change is null&&text==published.Definition.Source.Files[0].Text&&ManagedDatabaseFiles.SameExtras(extras,publishedExtras)){
             revision=published.AppliedDraftRevision??0;
         }
-        if(linked is not null){revision=edited.Source.Hash()==linked.SourceHash?linked.Revision:checked(linked.Revision+1);}
         var stored=PlainState(new(edited,owner,revision,previous?.Row.BaseVersion??published?.Version??0,File.GetLastWriteTimeUtc(path)){
             DatabaseChange=change,QueryRenames=previous?.Draft?.QueryRenames
         },hash,previous?.Editing==true);
@@ -306,7 +303,6 @@ public sealed partial class ManagementStore{
             if(!File.Exists(destination)||File.ReadAllText(destination)!=text){SourceWorkspace.Atomic(destination,text);}
         }
         this.plainDrafts[destination]=PlainState(draft,DraftHash(text),isEditing);
-        if(local&&active is null&&File.Exists(this.DevelopmentDraftPath(draft.Owner,name))){this.RememberDevelopmentDraft(draft);}
         if(existing is{} previous&&!SameDraftPath(destination,previous.Path)){
             if(local&&previous.File.Draft is{} moved){ManagedDatabaseFiles.RemoveUnchanged(Path.GetDirectoryName(previous.Path)!,ManagedDatabaseFiles.Extras(moved.Definition));}
             RemoveDraftFile(previous.Path);
@@ -467,7 +463,6 @@ public sealed partial class ManagementStore{
         CheckDraftReplacement(entry,expectedHash??entry.File.SourceHash);
         if(entry.File.Plain&&IsLocalDraft(entry.Path)&&entry.File.Draft is{} removed){
             ManagedDatabaseFiles.RemoveUnchanged(Path.GetDirectoryName(entry.Path)!,ManagedDatabaseFiles.Extras(removed.Definition));
-            this.ForgetDevelopmentDraft(removed);
         }
         RemoveDraftFile(entry.Path);
         this.plainDrafts.Remove(entry.Path);

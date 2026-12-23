@@ -57,7 +57,7 @@ internal sealed partial class NativeRuntime{
                     var arguments=new object?[parameters.Length];
                     arguments[0]=receiver;
                     for(var index=0;index<target.Arguments.Length;index++){
-                        arguments[index+1]=RuntimeValueJson.Deserialize(target.Arguments[index],parameters[index+1].ParameterType);
+                        arguments[index+1]=RuntimeValueJson.ReadArgument(parameters[index+1].Name!,target.Arguments[index],parameters[index+1].ParameterType);
                     }
                     return InvokeAdHoc(method,null,arguments);
                 }

@@ -171,7 +171,7 @@ internal sealed partial class NativeRuntime:IDisposable{
             changes.AddRange(placements.Select(item=>"テーブルの保存先 "+item.Key+" → "+item.Value));
         }
         if(after.Kind!=DefinitionKind.Database){changes.Add("入口: "+after.EntryType+"."+after.EntryMember+" / 更新取引: "+after.WritesData);}
-        if(before is not null&&after.Kind==DefinitionKind.Database){using var old=this.ReadArtifact(previousVersion!);var next=selected;if(old.AssemblyBytes.Length>0&&next.AssemblyBytes.Length>0){var previousContext=new ManagedLoadContext(imported:old.ImportedBuild);var nextContext=new ManagedLoadContext(imported:next.ImportedBuild);try{using var previousStream=new MemoryStream(old.AssemblyBytes);using var nextStream=new MemoryStream(next.AssemblyBytes);var previousType=previousContext.LoadFromStream(previousStream).GetType(before.EntryType,true)!;var nextType=nextContext.LoadFromStream(nextStream).GetType(after.EntryType,true)!;changes.AddRange(TypedMigration.Describe(previousType,nextType,after.Migration));_ = TypedMigration.Compile(previousType,nextType,old.AssemblyBytes,next.AssemblyBytes,after.Migration,old.ImportedBuild);}finally{previousContext.Unload();nextContext.Unload();}}}
+        if(before is not null&&after.Kind==DefinitionKind.Database){using var old=this.ReadArtifact(previousVersion!);var next=selected;if(old.AssemblyBytes.Length>0&&next.AssemblyBytes.Length>0){var previousContext=new ManagedLoadContext(imported:old.ImportedBuild);var nextContext=new ManagedLoadContext(imported:next.ImportedBuild);try{using var previousStream=new MemoryStream(old.AssemblyBytes);using var nextStream=new MemoryStream(next.AssemblyBytes);var previousType=previousContext.LoadFromStream(previousStream).GetType(before.EntryType,true)!;var nextType=nextContext.LoadFromStream(nextStream).GetType(after.EntryType,true)!;changes.AddRange(TypedMigration.Describe(previousType,nextType,after.Migration));_ = TypedMigration.Compile(previousType,nextType,old.AssemblyBytes,next.AssemblyBytes,after.Migration,old.ImportedBuild,this.MigrationCode);}finally{previousContext.Unload();nextContext.Unload();}}}
         return changes.ToArray();
     }
     private string Full(string relative)=>ManagementPlacement.GenerationPath(this.store.Root,relative);
@@ -243,6 +243,12 @@ internal sealed partial class NativeRuntime:IDisposable{
         this.store.RequirePlacement(version);
         return this.ReadArtifactCore(version,pendingPath,validation:false);
     }
+    /// <summary>前の版を、ビルドした時と違う共有 DLL で読むことを許す。利用者の Server が行を新しい版へ移すときだけ使う。</summary>
+    internal bool AcceptHostUpdate{get;set;}
+    /// <summary>行の変換に使う Migration プロジェクトの DLL。</summary>
+    internal byte[]? MigrationCode{get;set;}
+    internal DerivedMigration DeriveMigration(DefinitionVersion active,Type after,bool development)=>
+        TypedMigration.Derive(this.OpenExclusive(active).Database,after,this.MigrationCode,development);
     /// <summary>公開世代の外に置いた一時コピーから、版の識別情報を照合して読む。</summary>
     private CompiledSource ReadCopiedArtifact(DefinitionVersion version,string directory)=>
         this.ReadArtifactCore(version,null,validation:false,copy:directory);
@@ -265,7 +271,7 @@ internal sealed partial class NativeRuntime:IDisposable{
         if(identity.ImportedBuild is{} imported){
             if(imported.DefinitionHash!=version.Definition.Hash()||imported.SourceHash!=version.Definition.Source.Hash()||imported.BundleHash!=version.ArtifactHash){throw new InvalidDataException("版と取り込み済み成果物が一致しません。");}
             if(plansOnly){return new([],SourceBuildArtifactStore.ReadGenerationPlans(imported,path,System.IO.Path.ChangeExtension(identity.SourceFile,".dll"),build));}
-            return FromImported(SourceBuildArtifactStore.ReadGeneration(imported,path,System.IO.Path.ChangeExtension(identity.SourceFile,".dll")),build);
+            return FromImported(SourceBuildArtifactStore.ReadGeneration(imported,path,System.IO.Path.ChangeExtension(identity.SourceFile,".dll"),this.AcceptHostUpdate),build);
         }
         var bytes=File.ReadAllBytes(System.IO.Path.Combine(path,"module.dll"));if(Convert.ToHexString(SHA256.HashData(bytes))!=version.ArtifactHash){throw new InvalidDataException("公開済みDLLのハッシュが一致しません。");}
         if(build is not null){return new(bytes,build);}
@@ -308,13 +314,13 @@ internal sealed partial class NativeRuntime:IDisposable{
             return new([],build){ImportedBuild=imported};
         }catch{imported.Dispose();throw;}
     }
-    internal DatabaseContainer OpenDevelopment(DefinitionVersion version,Type type){
-        if(!version.Definition.IsSqlImport||version.Definition.EntryType!=type.FullName){
-            throw new ManagementException("Conflict","取込済みの定義と開発用の型が一致しません。");
-        }
-        return this.Open(version,type).Database;
-    }
     private DatabaseInstance Open(DefinitionVersion version)=>this.Open(version,null);
+    /// <summary>順番を待ってから開く。まだ開いていない DB では、監査記録を運ぶ処理が同じログを短時間だけ開くため。</summary>
+    private DatabaseInstance OpenExclusive(DefinitionVersion version){
+        var gate=this.Gate("db:"+version.Definition.Id);
+        gate.Wait();
+        try{return this.Open(version);}finally{gate.Release();}
+    }
     private DatabaseInstance Open(DefinitionVersion version,Type? developmentType){
         this.store.RequirePlacement(version);
         var generation=this.Full(version.StoragePath);
@@ -517,7 +523,7 @@ internal sealed partial class NativeRuntime:IDisposable{
             return instance;
         }catch{instance.Dispose();throw;}
     }
-    private void Copy(DatabaseInstance source,DatabaseInstance target,CancellationToken cancellationToken)=>TypedMigration.Copy(source,target,cancellationToken,target.Definition.Migration);
+    private void Copy(DatabaseInstance source,DatabaseInstance target,CancellationToken cancellationToken)=>TypedMigration.Copy(source,target,cancellationToken,target.Definition.Migration,code:this.MigrationCode);
     // 公開する新しい版のデータに、利用者の公開時の処理(IDatabasePublishEvent)を1回だけ実行する。
     // 封印の前なので、失敗すれば新しい版は確定せず、前の版が公開されたまま残る。
     private static void RunPublishedEvent(DatabaseInstance instance,long previousVersion,CancellationToken cancellationToken){
@@ -604,7 +610,7 @@ internal sealed partial class NativeRuntime:IDisposable{
         var parent=Path.GetDirectoryName(destination)??throw new IOException("バックアップ先に親フォルダーが必要です。");
         StageBackup(parent,staging=>{
             write(staging);
-            PublishBackupDirectory(staging,destination,cancellation);
+            MoveDirectory(staging,destination,cancellation);
         });
     }
 
@@ -625,7 +631,8 @@ internal sealed partial class NativeRuntime:IDisposable{
             }
         }
     }
-    internal static void PublishBackupDirectory(string staging,string destination,CancellationToken cancellation){
+    /// <summary>フォルダーの名前を変える。Windows で一時的に断られたときは、使用中のプログラムを記録して少し待つ。</summary>
+    internal static void MoveDirectory(string staging,string destination,CancellationToken cancellation){
         var started=System.Diagnostics.Stopwatch.GetTimestamp();
         var retryWindow=TimeSpan.FromSeconds(4);
         var observed=false;
@@ -641,9 +648,9 @@ internal sealed partial class NativeRuntime:IDisposable{
                     observed=true;
                     try{
                         var observation=WindowsBackupLocks.Capture(DateTimeOffset.UtcNow,staging,destination,error.HResult&0xffff);
-                        Console.Error.WriteLine("BackupRenameFailure "+JsonSerializer.Serialize(observation,ManagementJson.Options));
+                        Console.Error.WriteLine("DirectoryRenameFailure "+JsonSerializer.Serialize(observation,ManagementJson.Options));
                     }catch(Exception diagnosticError)when(diagnosticError is IOException or UnauthorizedAccessException or EntryPointNotFoundException){
-                        System.Diagnostics.Trace.TraceWarning("バックアップの使用状況を記録できませんでした: {0}",diagnosticError.Message);
+                        System.Diagnostics.Trace.TraceWarning("フォルダーの使用状況を記録できませんでした: {0}",diagnosticError.Message);
                     }
                 }
                 if(System.Diagnostics.Stopwatch.GetElapsedTime(started)>=retryWindow){throw;}
@@ -788,7 +795,7 @@ internal sealed partial class NativeRuntime:IDisposable{
             context=new(database.Assembly);this.LastQueryContext=new(context);using var pe=new MemoryStream(query.AssemblyBytes);var assembly=context.LoadFromStream(pe);
             var method=RegisteredQueryBridge(assembly)??assembly.GetType(definition.EntryType,true)!.GetMethod(definition.EntryMember,BindingFlags.Public|BindingFlags.Static)
                 ??throw new ManagementException("Validation","公開された登録入口がありません。");
-            execution=new ManagementExecutionContext(database.Database,cancellationToken,static()=>new ManagementException("SchemaMismatch","DB型が実行環境と一致しません。"));var arguments=method.GetParameters().Select(parameter=>{if(parameter.ParameterType==typeof(ManagementExecutionContext)){return execution;}return RuntimeValueJson.Deserialize(request.Arguments.GetProperty(parameter.Name!),parameter.ParameterType);}).ToArray();
+            execution=new ManagementExecutionContext(database.Database,cancellationToken,static()=>new ManagementException("SchemaMismatch","DB型が実行環境と一致しません。"));var arguments=method.GetParameters().Select(parameter=>{if(parameter.ParameterType==typeof(ManagementExecutionContext)){return execution;}return RuntimeValueJson.ReadArgument(parameter.Name!,request.Arguments.GetProperty(parameter.Name!),parameter.ParameterType);}).ToArray();
             // 更新する公開定義だけが取引を開始できる。結果上限・取消・列挙例外では確定しない。
             DatabaseReadSession? readScope=null;DatabaseTransaction? writeScope=null;if(definition.WritesData){writeScope=database.Database.BeginTransaction(cancellationToken);}else{readScope=database.Database.BeginReadSession(cancellationToken);}
             using var read=readScope;using var write=writeScope;

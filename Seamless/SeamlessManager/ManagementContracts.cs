@@ -126,6 +126,8 @@ public sealed record ApplyRequest(string Id,long DraftRevision,string PreviewTok
     public SaveDraftRequest? Snapshot{get;init;}
     [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
     public bool SkipDatabaseBackup{get;init;}
+    /// <summary>移行元が別に残る適用。外からの要求では指定できないように、通信の項目には含めない。</summary>
+    internal bool SourceIsKept{get;init;}
 }
 public sealed record TableChangePreview(ChangePreview Preview,TableSelection[] Tables);
 public sealed record ApplyTableRequest(ApplyRequest Apply,string Table);
@@ -197,21 +199,15 @@ public sealed record SeedBatchRequest(string ValidationDatabaseId,SeedTable[] Ta
 public sealed record ExecutionRow(JsonElement Value);
 public sealed record LoginRequest(string Name,string Password);
 public sealed record LoginResult(string Token,DateTimeOffset ExpiresAt,UserInfo User);
-/// <summary>ローカル所有者が照合したテスト世代。比較値の null は比較対象がないか、現在は確認できないことを表す。</summary>
-public sealed record TestDatabaseInfo(string DefinitionId,string Database,long BaseVersion,long Version,long DraftRevision,
-    int ProcessId,string Configuration,bool? CompilerOptimized,Guid ModuleVersionId,string BundleHash,bool MatchesStartupBuild,
-    bool? MatchesOutput,bool? MatchesFiles,bool? MatchesSynchronized,bool? MatchesDraft,bool? MatchesPublished,
-    long? DataVersion,DateTimeOffset? DataSavedAt,DateTimeOffset CheckedAt);
 public sealed record ServerInfo(Guid InstanceId,string ProductVersion,string OperatingSystem,string[] Capabilities){
     /// <summary>運用・開発など、このサーバーの置き場所を見分ける名前。起動設定から渡し、管理領域には保存しない。未設定なら null。</summary>
     public string? EnvironmentName{get;init;}
-    public TestDatabaseInfo? TestDatabase{get;init;}
     /// <summary>OS所有者向けIPCの名前。起動ごとに変わるため、同じPCのGatewayへ所有者としてつなぐときはここから受け取る。</summary>
     public string? OwnerPipeName{get;init;}
 }
 public sealed record RpcRequest(Guid Id,string Operation,string? Token,string Database,JsonElement Payload);
 public sealed record RpcResponse(Guid Id,string Kind,JsonElement Payload,string? ErrorCode=null,string? Error=null);
-public sealed class ManagementException(string code,string message):Exception(message){public string Code{get;}=code;}
+public class ManagementException(string code,string message):Exception(message){public string Code{get;}=code;}
 public static class ManagementJson{
     // 保管済みの識別値と同じ UTF-8 JSON を使い、本文全体の文字列や返却用バイト配列を作らない。
     internal static string Hash<T>(T value,JsonSerializerOptions? options=null){
@@ -237,5 +233,11 @@ public static class ManagementJson{
     }
     public static JsonSerializerOptions Options{get;}=new(JsonSerializerDefaults.Web){PropertyNameCaseInsensitive=true,MaxDepth=128};
     public static JsonElement Element<T>(T value)=>JsonSerializer.SerializeToElement(value,Options);
+    private static readonly JsonSerializerOptions RequestOptions=new(Options){UnmappedMemberHandling=System.Text.Json.Serialization.JsonUnmappedMemberHandling.Disallow};
+    /// <summary>要求を読む。知らない項目は、黙って捨てずに断る。</summary>
+    internal static T ReadRequest<T>(JsonElement value){
+        try{return value.Deserialize<T>(RequestOptions)??throw new ManagementException("InvalidRequest","要求の内容がありません。");}
+        catch(JsonException error){throw new ManagementException("InvalidRequest","要求の項目を読めません: "+error.Path);}
+    }
     public static T Read<T>(JsonElement value)=>value.Deserialize<T>(Options)??throw new ManagementException("InvalidRequest","要求の内容がありません。");
 }

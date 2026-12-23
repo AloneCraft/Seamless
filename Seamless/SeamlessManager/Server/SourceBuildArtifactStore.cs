@@ -118,10 +118,6 @@ internal sealed partial class SourceBuildArtifactStore(string root,object gate,l
     internal SourceProjectBuild Capture(SourceBuildInspectionContext context,string path,string expectedBundleHash,CancellationToken cancellationToken)=>
         SourceBuildArtifactInspector.Inspect(context,path,cancellationToken,(build,captured)=>{
             if(build.BundleHash!=expectedBundleHash){throw new ManagementException("Conflict","検査後に成果物が変更されています。再検査してください。");}
-            if(DevelopmentSolution.RootFor(context.Binding.ProjectPath) is{} root){
-                if(ManifestFormat(build)!=3){throw new ManagementException("BuildMismatch","開発ソリューションの公開には Release 構成を指定してください。");}
-                ArchiveSymbols(root,context,build,captured,cancellationToken);
-            }
             this.Store(build,captured,cancellationToken);
         });
 

@@ -84,9 +84,7 @@ public sealed partial class SourceWorkspace{
         }
         throw new ManagementException("PackageFeed","Seamlessの開発版パッケージが見つかりません。SEAMLESS_PACKAGE_FEEDへフィードのパスを指定してください。");
     }
-    public static (SourceWorkspace Workspace,string ProjectPath) CreatePackageProject(string directory,DefinitionExport current,SourceSnapshot published,string databaseName,string? projectName=null,string? packageFeed=null,string? packageVersion=null)=>
-        CreatePackageProjectCore(directory,current,published,databaseName,projectName,false,packageFeed,packageVersion);
-    internal static (SourceWorkspace Workspace,string ProjectPath) CreatePackageProjectCore(string directory,DefinitionExport current,SourceSnapshot published,string databaseName,string? projectName,bool development,string? packageFeed=null,string? packageVersion=null){
+    public static (SourceWorkspace Workspace,string ProjectPath) CreatePackageProject(string directory,DefinitionExport current,SourceSnapshot published,string databaseName,string? projectName=null,string? packageFeed=null,string? packageVersion=null){
         SourceEditor.Validate(current.Definition.Source);SourceEditor.Validate(published);directory=Path.GetFullPath(directory);CheckLinks(directory);
         if(Directory.Exists(directory)&&Directory.EnumerateFileSystemEntries(directory).Any()){throw new IOException("空のプロジェクト保存先を指定してください。");}
         var feed=ResolvePackageFeed(packageFeed);
@@ -117,13 +115,10 @@ public sealed partial class SourceWorkspace{
             current=current with{Definition=current.Definition with{EntryType=name+"."+DatabaseDesigner.ContainerClassName,Source=current.Definition.Source with{Files=files}}};
             published=current.Definition.Source;
         }
-        var projectFile=development?DevelopmentSolution.Create(directory,name,packageVersion,current.Definition):
-            WriteDatabaseProject(directory,name,packageVersion,current);
-        var sourceRoot=development?Path.Combine(directory,"Server","Database"):directory;
-        var projectFiles=files.Select(file=>new SourceProjectFile(file.Path,Path.Combine(sourceRoot,file.Path.Replace('/',Path.DirectorySeparatorChar)))).ToArray();
-        var binding=new SourceProjectBinding(projectFile,projectFiles){Configuration=development?DevelopmentSolution.DefaultConfiguration:"Debug"};
-        var baseline=development?current.Definition.Freeze():null;
-        var workspace=new SourceWorkspace(directory,new(1,current,published,current.Definition.Source,baseline?.Hash(),ProjectBinding:binding,SavedDraftDefinition:baseline){CreatedSource=current.Definition.Source.Freeze()});
+        var projectFile=WriteDatabaseProject(directory,name,packageVersion,current);
+        var projectFiles=files.Select(file=>new SourceProjectFile(file.Path,Path.Combine(directory,file.Path.Replace('/',Path.DirectorySeparatorChar)))).ToArray();
+        var binding=new SourceProjectBinding(projectFile,projectFiles);
+        var workspace=new SourceWorkspace(directory,new(1,current,published,current.Definition.Source,null,ProjectBinding:binding){CreatedSource=current.Definition.Source.Freeze()});
         using var lease=workspace.Lock();
         workspace.Commit(workspace.State,files.Select(file=>new WorkspaceWrite(file.Path,null,file.Text)).ToArray());
         return (workspace,projectFile);

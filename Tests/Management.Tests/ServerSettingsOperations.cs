@@ -9,7 +9,7 @@ public sealed class ServerSettingsOperations{
         var root=Root("settings");var bootstrap=new ManagementServerSettings();var running=bootstrap with{Port=0};
         using(var store=ManagementStore.Initialize(root,"admin","TestPassword-123"))
         using(var service=new Seamless.Management.Server.ManagementService(store,null,startAuditWorker:false)){
-            service.AttachServerSettings(new(bootstrap,running,[nameof(ManagementServerSettings.Port)],"certificate.pfx",null,12345,"http://127.0.0.1:24503/"));
+            service.AttachServerSettings(new(bootstrap,running,[nameof(ManagementServerSettings.Port)],"certificate.pfx",null,12345));
             await using var operations=new ConcurrentManagementOperations(service);await Check(operations);
             await using var server=Seamless.Management.Server.ManagementServer.ForLocalOwner(service);server.Start();using var ipc=ManagementClient.ForLocalPipe(server.PipeName!);await Check(ipc);
             var admin=service.Authenticate(service.Login(new("admin","TestPassword-123")).Token);
@@ -26,7 +26,7 @@ public sealed class ServerSettingsOperations{
         using var embedded=InProcessManagementHost.Open(root);
         Assert.DoesNotContain("ServerSettingsV1",(await embedded.InfoAsync()).Capabilities);
         Assert.Equal("Unsupported",(await Assert.ThrowsAsync<ManagementException>(()=>embedded.ServerSettingsAsync())).Code);
-        embedded.Invoke((service,_)=>{service.AttachServerSettings(new(bootstrap,running,[nameof(ManagementServerSettings.Port)],"certificate.pfx",null,12345,"http://127.0.0.1:24503/"));return true;});
+        embedded.Invoke((service,_)=>{service.AttachServerSettings(new(bootstrap,running,[nameof(ManagementServerSettings.Port)],"certificate.pfx",null,12345));return true;});
         await Check(embedded);
 
         static async Task Check(IManagementOperations operations){
@@ -36,7 +36,7 @@ public sealed class ServerSettingsOperations{
             Assert.Equal(before.Version+1,saved.Version);Assert.Equal(before.Running,saved.Running);Assert.True(saved.RestartRequired);
             Assert.Equal("Conflict",(await Assert.ThrowsAsync<ManagementException>(()=>operations.SaveServerSettingsAsync(new(before.Version,before.Next)))).Code);
             Assert.Equal("ConfigurationOverride",(await Assert.ThrowsAsync<ManagementException>(()=>operations.SaveServerSettingsAsync(new(saved.Version,saved.Next with{Port=1000})))).Code);
-            foreach(var invalid in new[]{saved.Next with{Address="invalid"},saved.Next with{ManagerPort=65536},saved.Next with{MaximumPendingWriteBytes=0},saved.Next with{ResponseWriteTimeout=TimeSpan.Zero},saved.Next with{ReadAuditSaveSeconds=0},saved.Next with{ExternalManagerOrigin="http://example.test/"}}){
+            foreach(var invalid in new[]{saved.Next with{Address="invalid"},saved.Next with{Port=65536},saved.Next with{MaximumPendingWriteBytes=0},saved.Next with{ResponseWriteTimeout=TimeSpan.Zero},saved.Next with{ReadAuditSaveSeconds=0}}){
                 Assert.Equal("Validation",(await Assert.ThrowsAsync<ManagementException>(()=>operations.SaveServerSettingsAsync(new(saved.Version,invalid)))).Code);
             }
             var after=await operations.ServerSettingsAsync();Assert.Equal(saved.Version,after.Version);Assert.Equal(saved.Next,after.Next);
@@ -48,7 +48,6 @@ public sealed class ServerSettingsOperations{
     [Fact]public async Task SavedSettingsAreAppliedByTheRealServerAfterRestart(){
         var directory=Root("settings-live");var root=Path.Combine(directory,"db");var config=Path.Combine(directory,"launch.json");
         Seamless.Management.Server.LocalServerSetup.Initialize(root,"admin","SetupPassword-123",config);
-        const int managerPort=24504;
         for(var iteration=0;iteration<2;iteration++){
             var ready=Path.Combine(directory,$"ready{iteration}.json");var stop=Path.Combine(directory,$"stop{iteration}");
             var server=ServerProgram.Main(["serve","--config",config,"--port","0","--ready-file",ready,"--stop-file",stop]);
@@ -59,16 +58,15 @@ public sealed class ServerSettingsOperations{
                 var connection=Seamless.Management.LocalServerConnection.Read(root)!;using var client=ManagementClient.ForLocalPipe(connection.PipeName!);
                 var current=await client.ServerSettingsAsync();var audit=await client.ReadAuditStatusAsync();
                 if(iteration==0){
-                    var saved=await client.SaveServerSettingsAsync(new(current.Version,current.Next with{ManagerPort=managerPort,ReadAuditWindowSeconds=120,ReadAuditSaveSeconds=10,MaximumPendingWriteBytes=1048576}));
-                    Assert.True(saved.RestartRequired);Assert.Equal(0,saved.Running.ManagerPort);Assert.Equal(60,audit.WindowSeconds);Assert.Equal(5,audit.SaveIntervalSeconds);
+                    var saved=await client.SaveServerSettingsAsync(new(current.Version,current.Next with{ReadAuditWindowSeconds=120,ReadAuditSaveSeconds=10,MaximumPendingWriteBytes=1048576}));
+                    Assert.True(saved.RestartRequired);Assert.Equal(60,audit.WindowSeconds);Assert.Equal(5,audit.SaveIntervalSeconds);
                 }else{
-                    Assert.False(current.RestartRequired);Assert.Equal(managerPort,current.Running.ManagerPort);
-                    Assert.Equal(1048576,current.Running.MaximumPendingWriteBytes);Assert.Equal(120,audit.WindowSeconds);Assert.Equal(10,audit.SaveIntervalSeconds);
+                    Assert.False(current.RestartRequired);Assert.Equal(1048576,current.Running.MaximumPendingWriteBytes);Assert.Equal(120,audit.WindowSeconds);Assert.Equal(10,audit.SaveIntervalSeconds);
                 }
             }finally{await LocalServerSetup.StopAndConfirmClosedAsync(server,stop,root);}
         }
         using var reopened=new ManagementStore(root);var persisted=Seamless.Management.Server.ManagementService.SavedServerSettings(reopened)!;
-        Assert.Equal(14336,persisted.Settings.Port);Assert.Equal(managerPort,persisted.Settings.ManagerPort);
+        Assert.Equal(14336,persisted.Settings.Port);Assert.Equal(120,persisted.Settings.ReadAuditWindowSeconds);
         Assert.Contains(reopened.History(0,100,static _=>true).Items,item=>item.Action=="ServerSettingsChanged");
     }
     private static string Root(string prefix)=>Path.Combine(Environment.GetEnvironmentVariable("SEAMLESS_MANAGEMENT_TEST_ROOT")!,prefix+"-"+Guid.NewGuid().ToString("N"));

@@ -71,3 +71,37 @@ test('ok=false の応答は errorCode 付きの Error として拒否する', as
     });
     client.dispose();
 });
+
+test('進み具合を渡し、取り消しは対象の要求番号で伝える', async () => {
+    const received = [];
+    const spawnFn = () => {
+        const child = new EventEmitter();
+        child.stdin = new PassThrough();
+        child.stdout = new PassThrough();
+        child.kill = () => child.emit('exit', 0);
+        const write = message => child.stdout.write(JSON.stringify(message) + '\n');
+        child.stdin.setEncoding('utf8');
+        // 実際の子プロセスと同じく、書き込みが終わった後に答える。
+        child.stdin.on('data', line => setImmediate(() => {
+            const request = JSON.parse(line);
+            received.push(request);
+            if (request.method === 'cancel') {
+                write({ id: request.id, ok: true, result: { cancelled: true } });
+                write({ id: request.params.id, ok: false, errorCode: 'Cancelled', message: '中止しました。' });
+            } else {
+                write({ id: request.id, progress: '1/3 行' });
+            }
+        }));
+        return child;
+    };
+    const client = new ManagementBridgeClient('Server.dll', undefined, { spawn: spawnFn });
+    const texts = [];
+    let cancel;
+    const token = { isCancellationRequested: false, onCancellationRequested: callback => { cancel = callback; return { dispose() { } }; } };
+    const running = client.request('importSchema', {}, undefined, { token, progress: text => { texts.push(text); cancel(); } });
+    await assert.rejects(running, error => error.code === 'Cancelled');
+    assert.deepEqual(texts, ['1/3 行']);
+    assert.deepEqual(received.map(request => request.method), ['importSchema', 'cancel']);
+    assert.equal(received[1].params.id, received[0].id);
+    client.dispose();
+});

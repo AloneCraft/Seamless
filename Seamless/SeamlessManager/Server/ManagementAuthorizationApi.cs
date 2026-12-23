@@ -28,7 +28,7 @@ internal sealed class ManagementAuthorizationApi(StoredAuthorization policy,Oidc
         if(request.Operation=="externalImport"){
             cancellation.ThrowIfCancellationRequested();
             var transfer=session.BeginTransaction(stopping);
-            try{return this.gatewayTransfer.StartGateway(this.Catalog!.Transactions,transfer,ManagementJson.Read<ExternalImportRequest>(request.Payload));}
+            try{return this.gatewayTransfer.StartGateway(this.Catalog!.Transactions,transfer,ManagementJson.ReadRequest<ExternalImportRequest>(request.Payload));}
             catch{transfer.Dispose();throw;}
         }
         using var operation=session.BeginOperation(cancellation);
@@ -38,11 +38,11 @@ internal sealed class ManagementAuthorizationApi(StoredAuthorization policy,Oidc
             return this.gatewayTransfer.PreviewStatus(id,ExternalTransferService.PreviewOwner(subject))??this.gatewayTransfer.GatewayStatus(id,subject);
         }
         if(request.Operation=="externalCancel"){return this.gatewayTransfer.CancelGateway(request.Payload.GetProperty("operationId").GetGuid(),operation.Snapshot.Subject);}
-        if(request.Operation=="externalDecision"){return this.gatewayTransfer.DecideGateway(operation.Snapshot.Subject,ManagementJson.Read<ExternalImportDecision>(request.Payload));}
+        if(request.Operation=="externalDecision"){return this.gatewayTransfer.DecideGateway(operation.Snapshot.Subject,ManagementJson.ReadRequest<ExternalImportDecision>(request.Payload));}
         operation.Demand(operation.Snapshot.ServerId,SecurityPermission.CreateDatabase);
         return request.Operation switch{
-            "externalConnect"=>await this.gatewayTransfer.ConnectAsync(ManagementJson.Read<ExternalConnectionRequest>(request.Payload),operation.CancellationToken),
-            "externalPreview"=>await this.gatewayTransfer.PreviewGatewayAsync(this.Catalog!.Transactions,operation,ManagementJson.Read<ExternalImportPreviewRequest>(request.Payload),operation.CancellationToken),
+            "externalConnect"=>await this.gatewayTransfer.ConnectAsync(ManagementJson.ReadRequest<ExternalConnectionRequest>(request.Payload),operation.CancellationToken),
+            "externalPreview"=>await this.gatewayTransfer.PreviewGatewayAsync(this.Catalog!.Transactions,operation,ManagementJson.ReadRequest<ExternalImportPreviewRequest>(request.Payload),operation.CancellationToken),
             _=>throw new ManagementException("Unsupported","未対応の取り込み操作です。")
         };
     }
@@ -100,7 +100,7 @@ internal sealed class ManagementAuthorizationApi(StoredAuthorization policy,Oidc
             lock(physicalStore.Gate){
                 operation.CancellationToken.ThrowIfCancellationRequested();
                 Authorize();
-                physicalStore.SavePhysicalMeasurements(ManagementJson.Read<PhysicalPlacementMeasurements>(request.Payload));
+                physicalStore.SavePhysicalMeasurements(ManagementJson.ReadRequest<PhysicalPlacementMeasurements>(request.Payload));
             }
             return true;
         }
@@ -112,23 +112,23 @@ internal sealed class ManagementAuthorizationApi(StoredAuthorization policy,Oidc
         }
         if(this.Catalog is{} settingsCatalog){
             if(request.Operation=="readDatabaseCalibrationSettings"){
-                return settingsCatalog.校正設定を読む(ManagementJson.Read<string>(request.Payload),operation);
+                return settingsCatalog.校正設定を読む(ManagementJson.ReadRequest<string>(request.Payload),operation);
             }
             if(request.Operation=="saveDatabaseCalibrationSettings"){
-                return settingsCatalog.校正設定を保存する(ManagementJson.Read<DatabaseCalibrationSettingsEdit>(request.Payload),operation);
+                return settingsCatalog.校正設定を保存する(ManagementJson.ReadRequest<DatabaseCalibrationSettingsEdit>(request.Payload),operation);
             }
         }
         if(request.Operation=="gatewaySetSqlHistoryReader"&&this.Catalog is{} historyCatalog){
-            return historyCatalog.SetSqlHistoryReader(ManagementJson.Read<GatewaySqlHistoryReaderChange>(request.Payload),operation);
+            return historyCatalog.SetSqlHistoryReader(ManagementJson.ReadRequest<GatewaySqlHistoryReaderChange>(request.Payload),operation);
         }
         if(request.Operation=="gatewaySchemaDraft"&&this.Catalog is{SupportsDrafts:true} publisher){
-            return publisher.SchemaDraft(ManagementJson.Read<GatewaySchemaDraftRequest>(request.Payload),operation);
+            return publisher.SchemaDraft(ManagementJson.ReadRequest<GatewaySchemaDraftRequest>(request.Payload),operation);
         }
         if(request.Operation is "catalogDatabases" or "catalogSchemas" or "catalogObjects" or "catalogPublishedDetails" or "readRows" or "gatewaySqlProcedureHistory" && this.Catalog is{} catalog){
             return catalog.Read(request,operation);
         }
         if(request.Operation=="authorizationSubjectChange"){
-            var change=ManagementJson.Read<AuthorizationSubjectChange>(request.Payload);
+            var change=ManagementJson.ReadRequest<AuthorizationSubjectChange>(request.Payload);
             if(change.ExpectedInstanceId is{} instance&&instance!=policy.Policy.ServerId){
                 throw new ManagementException("Connection","組織アカウントの変更先が接続プロファイルと一致しません。");
             }
@@ -138,13 +138,13 @@ internal sealed class ManagementAuthorizationApi(StoredAuthorization policy,Oidc
             return SubjectResult(result);
         }
         if(request.Operation=="authorizationSubjectOperation"){
-            var id=ManagementJson.Read<Guid>(request.Payload);
+            var id=ManagementJson.ReadRequest<Guid>(request.Payload);
             var result=policy.FindSubjectStatusOperation(id);
             if(result is null||result.AppliedBy.Subject!=operation.Audit.Subject){throw new ManagementException("NotFound","本人の操作結果がありません。");}
             return SubjectResult(result);
         }
         if(request.Operation is "gatewayApprovalExport" or "gatewayApprovalRegister"){
-            var approval=ManagementJson.Read<GatewayPublicationApprovalRequest>(request.Payload);
+            var approval=ManagementJson.ReadRequest<GatewayPublicationApprovalRequest>(request.Payload);
             var register=request.Operation=="gatewayApprovalRegister";
             if(register){operation.Demand(policy.Policy.ServerId,SecurityPermission.ManageServer);}
             if(approval.Publication is not{} publication||publication.ExpectedGenerationId is null||approval.QueryResourceId==Guid.Empty||
@@ -155,7 +155,7 @@ internal sealed class ManagementAuthorizationApi(StoredAuthorization policy,Oidc
             return gatewayApproval!(approval,operation,register);
         }
         if(request.Operation=="gatewayPublications"){
-            var query=ManagementJson.Read<GatewayPublicationListRequest>(request.Payload);
+            var query=ManagementJson.ReadRequest<GatewayPublicationListRequest>(request.Payload);
             if(query.PageSize is <1 or >100||query.After is{} cursor&&(cursor.CatalogVersion==Guid.Empty||cursor.PolicyVersion<0||
                 cursor.Scope is not{Length:64}||string.IsNullOrWhiteSpace(cursor.ModuleId)||cursor.ModuleId.Length>1024||
                 string.IsNullOrWhiteSpace(cursor.QueryId)||cursor.QueryId.Length>1024)){
@@ -164,23 +164,23 @@ internal sealed class ManagementAuthorizationApi(StoredAuthorization policy,Oidc
             return gatewayPublications!(query,operation);
         }
         if(request.Operation=="gatewayPublication"){
-            var publication=ManagementJson.Read<GatewayPublicationRequest>(request.Payload);
+            var publication=ManagementJson.ReadRequest<GatewayPublicationRequest>(request.Payload);
             DemandPublication(publication,operation);
             return gatewayPublication!(publication,operation);
         }
         if(request.Operation=="authorizationDatabase"){
-            return ReadDatabase(ManagementJson.Read<DatabaseAuthorizationQuery>(request.Payload),operation);
+            return ReadDatabase(ManagementJson.ReadRequest<DatabaseAuthorizationQuery>(request.Payload),operation);
         }
         if(request.Operation=="authorizationScope"){
-            return this.ReadScope(ManagementJson.Read<AuthorizationScopeQuery>(request.Payload),operation);
+            return this.ReadScope(ManagementJson.ReadRequest<AuthorizationScopeQuery>(request.Payload),operation);
         }
         if(request.Operation=="authorizationDatabases"){
-            return this.ReadDatabases(ManagementJson.Read<DatabaseAuthorizationListQuery>(request.Payload),operation);
+            return this.ReadDatabases(ManagementJson.ReadRequest<DatabaseAuthorizationListQuery>(request.Payload),operation);
         }
         if(request.Operation is "authorizationChange" or "authorizationScopeChange"){
             DatabaseAuthorizationEdit edit;
-            if(request.Operation=="authorizationScopeChange"){edit=ManagementJson.Read<AuthorizationScopeEdit>(request.Payload).DatabaseEdit();}
-            else{edit=ManagementJson.Read<DatabaseAuthorizationEdit>(request.Payload);}
+            if(request.Operation=="authorizationScopeChange"){edit=ManagementJson.ReadRequest<AuthorizationScopeEdit>(request.Payload).DatabaseEdit();}
+            else{edit=ManagementJson.ReadRequest<DatabaseAuthorizationEdit>(request.Payload);}
             if(edit.OperationId==Guid.Empty||edit.UpsertRoles is null||edit.RemoveRoles is null||edit.Assign is null||edit.Unassign is null
                 ||edit.UpsertRoles.Any(static role=>role is null||role.Rules.IsDefault||role.Rules.Any(static rule=>rule is null))
                 ||edit.Assign.Any(static binding=>binding is null)||edit.Unassign.Any(static binding=>binding is null)){
@@ -191,7 +191,7 @@ internal sealed class ManagementAuthorizationApi(StoredAuthorization policy,Oidc
             else{policy.ApplyDatabaseChange(operation,new(edit.DatabaseId,edit.ExpectedVersion,roles,edit.RemoveRoles,edit.Assign,edit.Unassign),edit.OperationId);}
             return Result(edit.OperationId,operation.Audit.Subject);
         }
-        return Result(ManagementJson.Read<Guid>(request.Payload),operation.Audit.Subject);
+        return Result(ManagementJson.ReadRequest<Guid>(request.Payload),operation.Audit.Subject);
     }
     private static void DemandPublication(GatewayPublicationRequest publication,AuthorizationLease operation){
         if(publication.DatabaseResourceId==Guid.Empty||string.IsNullOrWhiteSpace(publication.ModuleId)||publication.ModuleId.Length>1024||

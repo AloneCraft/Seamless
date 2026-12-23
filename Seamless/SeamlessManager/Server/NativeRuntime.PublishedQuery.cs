@@ -36,7 +36,7 @@ internal sealed partial class NativeRuntime{
                 ||!MatchesPublishedResult(query.ResultType,request)){
                 throw new ManagementException("SchemaMismatch","接続先の公開クエリが Client の契約と一致しません: "+request.ObjectId);
             }
-            var arguments=query.Parameters.Select((parameter,index)=>RuntimeValueJson.Deserialize(request.Arguments[index],parameter.Type)).ToArray();
+            var arguments=query.Parameters.Select((parameter,index)=>RuntimeValueJson.ReadArgument(parameter.Name,request.Arguments[index],parameter.Type)).ToArray();
             cancellation.ThrowIfCancellationRequested();
             using var result=query.Execute(database,arguments);
             if(query.Kind==DatabaseObjectKind.ScalarFunction){

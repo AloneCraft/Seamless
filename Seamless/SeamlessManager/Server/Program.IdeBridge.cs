@@ -4,12 +4,16 @@ using System.Text.Json;
 namespace Seamless.Management.Server;
 public static partial class Program{
     private const int IdeBridgeProtocolVersion=1;
-    private sealed record IdeBridgeRequest(string? Id,string? Method,JsonElement? Params);
+    private sealed record IdeBridgeRequest(string? Id,string? Method,JsonElement? Params,string? Target=null){
+        internal T? Read<T>() where T:class{
+            if(this.Params is{} given){return ManagementJson.ReadRequest<T>(given);}
+            return null;
+        }
+    }
     private sealed record IdeBridgeResponse(string? Id,bool Ok,object? Result=null,string? ErrorCode=null,string? Message=null);
     private sealed record IdeBridgePingResult(int ProtocolVersion,string Platform,int ProcessId);
     private sealed record IdeBridgeStatusResult(string SolutionRoot,string ServerRoot,bool Running,bool HasStore,int? ProcessId,Guid? InstanceId,string? PipeName);
     private sealed record IdeBridgeDefinitionParams(string? Id);
-    private sealed record IdeBridgeExportParams(DatabaseExportRequest? Request,string? PreviewToken,bool ConfirmOmissions=false,string? OutputPath=null);
     /// <summary>VS Code拡張から共通.NET管理基盤(ManagementClient/LocalServerConnection)を呼ぶための薄いstdio JSON-Lines窓口。</summary>
     private static async Task<int> RunIdeBridgeAsync(string[] args){
         string? solutionArg=null;
@@ -29,35 +33,72 @@ public static partial class Program{
         var utf8=new UTF8Encoding(false);
         Console.InputEncoding=utf8;
         Console.OutputEncoding=utf8;
+        // 要求は届いた順に1件ずつ処理する。取り消しだけは、処理中でも受け付ける。
+        var pending=new System.Collections.Concurrent.ConcurrentDictionary<string,CancellationTokenSource>(StringComparer.Ordinal);
+        using var output=new SemaphoreSlim(1);
+        async Task WriteAsync(object message){
+            await output.WaitAsync().ConfigureAwait(false);
+            try{
+                await Console.Out.WriteLineAsync(JsonSerializer.Serialize(message,ManagementJson.Options)).ConfigureAwait(false);
+                await Console.Out.FlushAsync().ConfigureAwait(false);
+            }finally{output.Release();}
+        }
+        async Task RunAsync(Task previous,IdeBridgeRequest request,CancellationTokenSource cancel){
+            await previous.ConfigureAwait(false);
+            IdeBridgeResponse response;
+            try{
+                cancel.Token.ThrowIfCancellationRequested();
+                response=await DispatchIdeBridgeRequestAsync(request,solutionArg,rootArg,
+                    text=>WriteAsync(new{id=request.Id,progress=text}).GetAwaiter().GetResult(),cancel.Token).ConfigureAwait(false);
+            }catch(OperationCanceledException){response=new(request.Id,false,ErrorCode:"Cancelled",Message:"中止しました。");}
+            catch(ManagementException error){response=new(request.Id,false,ErrorCode:error.Code,Message:error.Message);}
+            catch(Exception error){response=new(request.Id,false,ErrorCode:"Error",Message:error.Message);}
+            pending.TryRemove(request.Id??"",out _);
+            await WriteAsync(response).ConfigureAwait(false);
+        }
+        var last=Task.CompletedTask;
         while(await Console.In.ReadLineAsync().ConfigureAwait(false) is{} line){
             if(string.IsNullOrWhiteSpace(line)){continue;}
-            IdeBridgeResponse response;
-            string? requestId=null;
-            try{
-                var request=JsonSerializer.Deserialize<IdeBridgeRequest>(line,ManagementJson.Options);
-                if(request is null||string.IsNullOrWhiteSpace(request.Method)){
-                    response=new(null,false,ErrorCode:"InvalidRequest",Message:"要求JSONにmethodが必要です。");
-                }else{
-                    requestId=request.Id;
-                    response=await DispatchIdeBridgeRequestAsync(request,solutionArg,rootArg,CancellationToken.None).ConfigureAwait(false);
-                }
-            }catch(ManagementException error){
-                response=new(requestId,false,ErrorCode:error.Code,Message:error.Message);
-            }catch(JsonException error){
-                response=new(requestId,false,ErrorCode:"InvalidRequest",Message:"要求JSONを解析できません: "+error.Message);
-            }catch(Exception error){
-                response=new(requestId,false,ErrorCode:"Error",Message:error.Message);
+            IdeBridgeRequest? request;
+            try{request=JsonSerializer.Deserialize<IdeBridgeRequest>(line,ManagementJson.Options);}
+            catch(JsonException error){
+                await WriteAsync(new IdeBridgeResponse(null,false,ErrorCode:"InvalidRequest",Message:"要求JSONを解析できません: "+error.Message)).ConfigureAwait(false);
+                continue;
             }
-            await Console.Out.WriteLineAsync(JsonSerializer.Serialize(response,ManagementJson.Options)).ConfigureAwait(false);
-            await Console.Out.FlushAsync().ConfigureAwait(false);
+            if(request is null||string.IsNullOrWhiteSpace(request.Method)){
+                await WriteAsync(new IdeBridgeResponse(null,false,ErrorCode:"InvalidRequest",Message:"要求JSONにmethodが必要です。")).ConfigureAwait(false);
+                continue;
+            }
+            if(request.Method=="cancel"){
+                var target=request.Params is{} parameters&&parameters.TryGetProperty("id",out var id)?id.GetString():null;
+                var found=pending.TryGetValue(target??"",out var running);
+                running?.Cancel();
+                await WriteAsync(new IdeBridgeResponse(request.Id,true,new{cancelled=found})).ConfigureAwait(false);
+                continue;
+            }
+            var source=new CancellationTokenSource();
+            pending[request.Id??""]=source;
+            last=RunAsync(last,request,source);
         }
+        await last.ConfigureAwait(false);
         return 0;
     }
-    private static async Task<IdeBridgeResponse> DispatchIdeBridgeRequestAsync(IdeBridgeRequest request,string? solutionArg,string? rootArg,CancellationToken cancellation){
+    private static async Task<IdeBridgeResponse> DispatchIdeBridgeRequestAsync(IdeBridgeRequest request,string? solutionArg,string? rootArg,Action<string> progress,CancellationToken cancellation){
         if(request.Method=="ping"){
             return new(request.Id,true,new IdeBridgePingResult(IdeBridgeProtocolVersion,RuntimeInformation.OSDescription,Environment.ProcessId));
         }
         var (solutionRoot,serverRoot)=ResolveIdeBridgeSolution(solutionArg,rootArg);
+        if(request.Target is "production"){
+            var generations=new SolutionGenerations(solutionRoot);
+            serverRoot=generations.StoreOf(generations.Current??throw new ManagementException("NotFound","運用用の版がまだありません。"));
+        }else if(request.Target is not(null or "development")){
+            throw new ManagementException("InvalidRequest","対象には production または development を指定してください。");
+        }
+        if(request.Method is "applicationStatus" or "previewRelease" or "createMigrations" or "applyRelease" or "cloneDevelopment" or "resetDevelopment" or "startProduction" or "stopProduction" or "generations" or "restoreGeneration" or "schemaDiagram" or "editSchemaDiagram"){
+            var projects=DevelopmentProjects.Read(solutionRoot)??throw new ManagementException("Unsupported","4 プロジェクトのソリューションで使える操作です。");
+            return new(request.Id,true,await RunSolutionOperationAsync(request,projects,progress,cancellation).ConfigureAwait(false));
+        }
+        if(request.Method=="call"){return await CallManagementAsync(request,serverRoot,cancellation).ConfigureAwait(false);}
         if(request.Method=="pendingRestores"){return new(request.Id,true,IdeRestore.Pending(solutionRoot,serverRoot));}
         if(request.Method=="prepareRestore"&&request.Params is{} restore){
             return new(request.Id,true,IdeRestore.Prepare(solutionRoot,restore.GetProperty("backup").GetString()!,restore.GetProperty("trustedKey").GetString()!,cancellation));
@@ -66,12 +107,12 @@ public static partial class Program{
             return new(request.Id,true,new{folder=IdeRestore.Review(solutionRoot,review.GetProperty("id").GetGuid())});
         }
         if(request.Method=="switchRestore"&&request.Params is{} change&&change.GetProperty("confirmed").GetBoolean()){
-            return new(request.Id,true,new{folder=IdeRestore.Switch(solutionRoot,serverRoot,change.GetProperty("id").GetGuid())});
+            return new(request.Id,true,new{folder=IdeRestore.Switch(solutionRoot,serverRoot,change.GetProperty("id").GetGuid(),request.Target=="production")});
         }
         if(request.Method is "externalConnect" or "previewSchema" or "importSchema"){
             try{
-                return await ImportIdeSchemaAsync(request,solutionRoot,cancellation).ConfigureAwait(false);
-            }catch(OperationCanceledException){throw;}
+                return await ImportIdeSchemaAsync(request,solutionRoot,progress,cancellation).ConfigureAwait(false);
+            }catch(Exception error)when(error is OperationCanceledException or ManagementException{Code:"PlacementFailed"}){throw;}
             catch(ManagementException error){
                 return new(request.Id,false,ErrorCode:error.Code,Message:"接続設定、取込先の空の構成、下見の内容を確認してください。");
             }catch(Exception){
@@ -87,7 +128,7 @@ public static partial class Program{
             return new(request.Id,true,new IdeBridgeStatusResult(solutionRoot,serverRoot,true,hasStore,endpoint.Pid,endpoint.InstanceId,endpoint.PipeName));
         }
         if(request.Method is "info" or "databases" or "definition" or "schemas" or "objects" or "functions" or "objectDetails" or "readRows" or "commitRows" or "backups" or "createBackup" or "backupRecoveryKey" or "executeAdHocQuery" or "executeObject" or "executeFunction" or "apply" or "operation" or "operationProgress" or "serverHealth" or "previewExport" or "export"){
-            return await WithIdeOperationsAsync(serverRoot,async operations=>{
+            return await WithIdeOperationsAsync(serverRoot,request.Target,async operations=>{
                 if(request.Method=="info"){
                     return new IdeBridgeResponse(request.Id,true,await operations.InfoAsync(cancellation).ConfigureAwait(false));
                 }
@@ -95,7 +136,7 @@ public static partial class Program{
                     return new IdeBridgeResponse(request.Id,true,await operations.DatabasesAsync(cancellationToken:cancellation).ConfigureAwait(false));
                 }
                 if(request.Method=="previewExport"){
-                    var exportRequest=request.Params.HasValue?request.Params.Value.Deserialize<DatabaseExportRequest>(ManagementJson.Options):null;
+                    var exportRequest=request.Read<DatabaseExportRequest>();
                     if(exportRequest is null||string.IsNullOrWhiteSpace(exportRequest.Database)||string.IsNullOrWhiteSpace(exportRequest.DefinitionId)){
                         throw new ManagementException("InvalidRequest","previewExport には params.database と params.definitionId が必要です。");
                     }
@@ -107,26 +148,18 @@ public static partial class Program{
                     return new IdeBridgeResponse(request.Id,true,preview);
                 }
                 if(request.Method=="export"){
-                    if(operations is not IManagementExportOperations exports){
-                        throw new ManagementException("Unsupported","この接続は外部DBエクスポートに対応していません。");
-                    }
-                    var exportParams=request.Params.HasValue?request.Params.Value.Deserialize<IdeBridgeExportParams>(ManagementJson.Options):null;
-                    if(exportParams?.Request is null||string.IsNullOrWhiteSpace(exportParams.PreviewToken)){
+                    var command=request.Read<DatabaseExportCommand>();
+                    if(command?.Request is null||string.IsNullOrWhiteSpace(command.PreviewToken)){
                         throw new ManagementException("InvalidRequest","export には params.request と params.previewToken が必要です。");
                     }
-                    var exported=await exports.ExportAsync(exportParams.Request,exportParams.PreviewToken,exportParams.ConfirmOmissions,cancellation).ConfigureAwait(false);
-                    string? writtenPath=null;
-                    if(exported.Script is not null){
-                        await using(exported.Script){
-                            if(!string.IsNullOrWhiteSpace(exportParams.OutputPath)){
-                                writtenPath=Path.GetFullPath(exportParams.OutputPath);
-                                Directory.CreateDirectory(Path.GetDirectoryName(writtenPath)!);
-                                await using var output=File.Create(writtenPath);
-                                await exported.Script.CopyToAsync(output,cancellation).ConfigureAwait(false);
-                            }
-                        }
+                    if(operations is ManagementClient running){
+                        return new IdeBridgeResponse(request.Id,true,await running.CallAsync<DatabaseExportOutput>("export","",command,cancellation).ConfigureAwait(false));
                     }
-                    return new IdeBridgeResponse(request.Id,true,new{rows=exported.Rows,scriptPath=writtenPath});
+                    if(operations is not IManagementExportOperations exports){
+                        throw new ManagementException("Unsupported","この接続は書き出しに対応していません。");
+                    }
+                    var exported=await exports.ExportAsync(command.Request,command.PreviewToken,command.ConfirmOmissions,cancellation).ConfigureAwait(false);
+                    return new IdeBridgeResponse(request.Id,true,await command.SaveAsync(exported,cancellation).ConfigureAwait(false));
                 }
                 if(request.Method=="serverHealth"){
                     return new IdeBridgeResponse(request.Id,true,await operations.ServerHealthAsync(cancellation).ConfigureAwait(false));
@@ -135,14 +168,14 @@ public static partial class Program{
                     return new IdeBridgeResponse(request.Id,true,await operations.ExportDatabaseBackupRecoveryKeyAsync(cancellation).ConfigureAwait(false));
                 }
                 if(request.Method=="apply"){
-                    var applyRequest=request.Params.HasValue?request.Params.Value.Deserialize<ApplyRequest>(ManagementJson.Options):null;
+                    var applyRequest=request.Read<ApplyRequest>();
                     if(applyRequest is null||string.IsNullOrWhiteSpace(applyRequest.Id)||applyRequest.OperationId==Guid.Empty){
                         throw new ManagementException("InvalidRequest","apply には params.id と params.operationId が必要です。");
                     }
                     return new IdeBridgeResponse(request.Id,true,await operations.ApplyAsync(applyRequest,cancellation).ConfigureAwait(false));
                 }
                 if(request.Method is "operation" or "operationProgress"){
-                    var opParams=request.Params.HasValue?request.Params.Value.Deserialize<IdeBridgeDefinitionParams>(ManagementJson.Options):null;
+                    var opParams=request.Read<IdeBridgeDefinitionParams>();
                     if(!Guid.TryParse(opParams?.Id,out var operationId)||operationId==Guid.Empty){
                         throw new ManagementException("InvalidRequest",request.Method+" には params.id (GUID) が必要です。");
                     }
@@ -152,56 +185,56 @@ public static partial class Program{
                     return new IdeBridgeResponse(request.Id,true,await operations.ReadOperationProgressAsync(operationId,cancellation).ConfigureAwait(false));
                 }
                 if(request.Method=="executeAdHocQuery"){
-                    var queryRequest=request.Params.HasValue?request.Params.Value.Deserialize<AdHocQueryRequest>(ManagementJson.Options):null;
+                    var queryRequest=request.Read<AdHocQueryRequest>();
                     if(queryRequest is null||string.IsNullOrWhiteSpace(queryRequest.Database)||queryRequest.Code is null){
                         throw new ManagementException("InvalidRequest","executeAdHocQuery には params.database と params.code が必要です。");
                     }
                     return new IdeBridgeResponse(request.Id,true,await operations.ExecuteAdHocQueryAsync(queryRequest,cancellation).ConfigureAwait(false));
                 }
                 if(request.Method=="executeObject"){
-                    var objectRequest=request.Params.HasValue?request.Params.Value.Deserialize<ObjectExecutionRequest>(ManagementJson.Options):null;
+                    var objectRequest=request.Read<ObjectExecutionRequest>();
                     if(objectRequest is null||string.IsNullOrWhiteSpace(objectRequest.Database)){
                         throw new ManagementException("InvalidRequest","executeObject には params.database が必要です。");
                     }
                     return new IdeBridgeResponse(request.Id,true,await operations.ExecuteObjectAsync(objectRequest,cancellation).ConfigureAwait(false));
                 }
                 if(request.Method=="executeFunction"){
-                    var functionRequest=request.Params.HasValue?request.Params.Value.Deserialize<FunctionExecutionRequest>(ManagementJson.Options):null;
+                    var functionRequest=request.Read<FunctionExecutionRequest>();
                     if(functionRequest is null||functionRequest.Target is null){
                         throw new ManagementException("InvalidRequest","executeFunction には params.target が必要です。");
                     }
                     return new IdeBridgeResponse(request.Id,true,await operations.ExecuteFunctionAsync(functionRequest,cancellation).ConfigureAwait(false));
                 }
                 if(request.Method=="backups"){
-                    var backupParams=request.Params.HasValue?request.Params.Value.Deserialize<IdeBridgeDefinitionParams>(ManagementJson.Options):null;
+                    var backupParams=request.Read<IdeBridgeDefinitionParams>();
                     if(string.IsNullOrWhiteSpace(backupParams?.Id)){
                         throw new ManagementException("InvalidRequest","backups には params.id (definitionId) が必要です。");
                     }
                     return new IdeBridgeResponse(request.Id,true,await operations.DatabaseBackupsAsync(backupParams.Id,cancellation).ConfigureAwait(false));
                 }
                 if(request.Method=="createBackup"){
-                    var backupRequest=request.Params.HasValue?request.Params.Value.Deserialize<CreateDatabaseBackupRequest>(ManagementJson.Options):null;
+                    var backupRequest=request.Read<CreateDatabaseBackupRequest>();
                     if(backupRequest is null||string.IsNullOrWhiteSpace(backupRequest.DefinitionId)||backupRequest.OperationId==Guid.Empty){
                         throw new ManagementException("InvalidRequest","createBackup には params.definitionId と params.operationId が必要です。");
                     }
                     return new IdeBridgeResponse(request.Id,true,await operations.CreateDatabaseBackupAsync(backupRequest,cancellation).ConfigureAwait(false));
                 }
                 if(request.Method=="readRows"){
-                    var rowsRequest=request.Params.HasValue?request.Params.Value.Deserialize<TableRowsRequest>(ManagementJson.Options):null;
+                    var rowsRequest=request.Read<TableRowsRequest>();
                     if(rowsRequest is null||string.IsNullOrWhiteSpace(rowsRequest.Database)||string.IsNullOrWhiteSpace(rowsRequest.Table)){
                         throw new ManagementException("InvalidRequest","readRows には params.database と params.table が必要です。");
                     }
                     return new IdeBridgeResponse(request.Id,true,await operations.ReadRowsAsync(rowsRequest,cancellation).ConfigureAwait(false));
                 }
                 if(request.Method=="commitRows"){
-                    var batch=request.Params.HasValue?request.Params.Value.Deserialize<TableRowBatch>(ManagementJson.Options):null;
+                    var batch=request.Read<TableRowBatch>();
                     if(batch is null||string.IsNullOrWhiteSpace(batch.Database)||batch.Changes is null){
                         throw new ManagementException("InvalidRequest","commitRows には params.database と params.changes が必要です。");
                     }
                     return new IdeBridgeResponse(request.Id,true,await operations.CommitRowsAsync(batch,cancellation).ConfigureAwait(false));
                 }
                 if(request.Method is "schemas" or "objects" or "functions" or "objectDetails"){
-                    var catalogRequest=request.Params.HasValue?request.Params.Value.Deserialize<CatalogRequest>(ManagementJson.Options):null;
+                    var catalogRequest=request.Read<CatalogRequest>();
                     if(catalogRequest is null||string.IsNullOrWhiteSpace(catalogRequest.DatabaseId)){
                         throw new ManagementException("InvalidRequest",request.Method+" には params.databaseId が必要です。");
                     }
@@ -216,7 +249,7 @@ public static partial class Program{
                     }
                     return new IdeBridgeResponse(request.Id,true,await operations.GetObjectDetailsAsync(catalogRequest,cancellation).ConfigureAwait(false));
                 }
-                var definitionParams=request.Params.HasValue?request.Params.Value.Deserialize<IdeBridgeDefinitionParams>(ManagementJson.Options):null;
+                var definitionParams=request.Read<IdeBridgeDefinitionParams>();
                 if(string.IsNullOrWhiteSpace(definitionParams?.Id)){
                     throw new ManagementException("InvalidRequest","definition には params.id が必要です。");
                 }
@@ -226,17 +259,67 @@ public static partial class Program{
         return new(request.Id,false,ErrorCode:"Unsupported",Message:"未対応の要求です: "+request.Method);
     }
     private sealed record IdeSchemaRequest(ExternalConnectionRequest Connection,string SourceDatabase,string? PreviewToken,bool IncludeRows=false);
-    private static async Task<IdeBridgeResponse> ImportIdeSchemaAsync(IdeBridgeRequest request,string root,CancellationToken token){
+    private sealed record IdeStoreStatus(bool Exists,bool Running,int? ProcessId,int? Generation);
+    private static IdeStoreStatus ReadStoreStatus(string root,int? generation){
+        var connection=LocalManagerConnection.Read(root);
+        return new(Directory.Exists(root)&&!ManagementStore.CanInitialize(root),connection is not null,connection?.Pid,generation);
+    }
+    private static async Task<object> RunSolutionOperationAsync(IdeBridgeRequest request,DevelopmentProjects projects,Action<string> progress,CancellationToken cancellation){
+        var generations=new SolutionGenerations(projects.Root);
+        var confirmed=request.Params is{} parameters&&parameters.TryGetProperty("confirmed",out var answer)&&answer.ValueKind==JsonValueKind.True;
+        switch(request.Method){
+            case "previewRelease":
+                progress("Release 構成でビルドしています。");
+                await SolutionCommands.BuildAsync(projects,"Release",cancellation).ConfigureAwait(false);
+                return (await SolutionCommands.RunServerAsync(projects,"Release","preview",null,null,progress,cancellation).ConfigureAwait(false)).Plan!;
+            case "createMigrations":
+                progress("Release 構成でビルドしています。");
+                await SolutionCommands.BuildAsync(projects,"Release",cancellation).ConfigureAwait(false);
+                try{await SolutionCommands.RunServerAsync(projects,"Release","preview",null,null,progress,cancellation).ConfigureAwait(false);}
+                catch(MigrationRequiredException required){return MigrationSource.Create(projects,required.Drafts);}
+                return Array.Empty<string>();
+            case "applyRelease":
+                var approval=request.Params?.GetProperty("approval").GetString();
+                if(string.IsNullOrWhiteSpace(approval)){throw new ManagementException("ApprovalRequired","変更内容を確認してから公開してください。");}
+                return await SolutionCommands.RunServerAsync(projects,"Release","apply",approval,null,progress,cancellation).ConfigureAwait(false);
+            case "cloneDevelopment" when confirmed:return await SolutionCommands.CloneAsync(projects,progress,cancellation).ConfigureAwait(false);
+            case "resetDevelopment" when confirmed:
+                SolutionCommands.ResetDevelopment(projects);
+                break;
+            case "startProduction":
+                await ProductionProcess.StartAsync(generations.PathOf(generations.Current??throw new ManagementException("NotFound","運用用の版がまだありません。")),[],null,cancellation).ConfigureAwait(false);
+                break;
+            case "stopProduction" when confirmed:
+                await ProductionProcess.StopAsync(generations.StoreOf(generations.Current??throw new ManagementException("NotFound","運用用の版がまだありません。")),cancellation).ConfigureAwait(false);
+                break;
+            case "generations":return GenerationFiles.List(generations);
+            case "restoreGeneration" when confirmed:
+                // current は、確認画面に出した現行の版。確認の後に変わっていたら戻さない。
+                return await GenerationFiles.RestoreAsync(projects,request.Params!.Value.GetProperty("generation").GetInt32(),
+                    request.Params.Value.GetProperty("current").GetInt32(),progress,cancellation).ConfigureAwait(false);
+            case "schemaDiagram":return await SchemaRelations.ReadAsync(projects,cancellation).ConfigureAwait(false);
+            case "editSchemaDiagram":
+                return await SchemaRelations.EditAsync(projects,request.Read<SchemaDiagramEdit>()
+                    ??throw new ManagementException("InvalidRequest","関係図の変更を指定してください。"),cancellation).ConfigureAwait(false);
+            case "applicationStatus":break;
+            default:throw new ManagementException("ConfirmationRequired","この操作には確認が必要です。");
+        }
+        var current=generations.Current;
+        return new{database=projects.Name,candidate=generations.Candidate,development=ReadStoreStatus(projects.DevelopmentStore,null),
+            production=current is{} number?ReadStoreStatus(generations.StoreOf(number),number):null};
+    }
+    private static async Task<IdeBridgeResponse> ImportIdeSchemaAsync(IdeBridgeRequest request,string root,Action<string> progress,CancellationToken token){
         var transfer=new ExternalTransferService(null,null,new WindowsCredentialStore());
         if(request.Method=="externalConnect"){
-            var connection=request.Params?.Deserialize<ExternalConnectionRequest>(ManagementJson.Options);
+            var connection=request.Read<ExternalConnectionRequest>();
             if(connection is null||connection.SavePassword){throw new ManagementException("InvalidRequest","接続を指定してください。");}
             return new(request.Id,true,await transfer.ConnectAsync(connection,token).ConfigureAwait(false));
         }
-        var input=request.Params?.Deserialize<IdeSchemaRequest>(ManagementJson.Options);
+        var input=request.Read<IdeSchemaRequest>();
         if(input?.Connection is null||input.Connection.SavePassword){throw new ManagementException("InvalidRequest","接続を指定してください。");}
-        var name=Path.GetFileNameWithoutExtension(Directory.GetFiles(root,"*.slnx").Single());
-        var schema=Path.Combine(root,name+".Schema");
+        var projects=DevelopmentProjects.Read(root)??throw new ManagementException("InvalidRequest","4 プロジェクトのソリューションが必要です。");
+        var name=projects.Name;
+        var schema=projects.SchemaDirectory;
         var destination=Path.Combine(schema,"Imported.cs");
         void CheckEmpty(){
             SourceWorkspace.CheckLinks(destination);
@@ -258,45 +341,41 @@ public static partial class Program{
             await File.WriteAllTextAsync(temp,source,token).ConfigureAwait(false);
             if(!input.IncludeRows){File.Move(temp,destination);}
             else{
-                var target=Path.Combine(root,".seamless","test");
+                var target=projects.DevelopmentStore;
                 SourceWorkspace.CheckLinks(target);
-                if(Directory.Exists(target)||File.Exists(target)){throw new ManagementException("Conflict","管理領域が既にあります。");}
+                if(Directory.Exists(target)||File.Exists(target)||new SolutionGenerations(root).Current is not null){throw new ManagementException("Conflict","管理領域が既にあります。");}
                 var id=Guid.NewGuid();
                 var stage=Path.Combine(root,".seamless","import-"+id.ToString("N"));
-                var marker=Path.Combine(schema,"Imported.assembly");
-                string assembly;
                 using(var store=ManagementStore.Initialize(stage,"local-owner",Convert.ToHexString(System.Security.Cryptography.RandomNumberGenerator.GetBytes(32))))
                 using(var service=new ManagementService(store,null,startAuditWorker:false)){
                     File.WriteAllText(Path.Combine(stage,"README.txt"),
-                        "SeamlessDB の外部 DB 取込領域です。test に移動済みの場合は使用中のデータを含むため削除禁止です。import- で始まる作業フォルダーは、取込の終了と失敗を確認し、必要なデータを保管した後に限りフォルダー全体を削除できます。");
+                        "SeamlessDB の外部 DB 取込領域です。取込の間だけ使います。取込が終わったか失敗したことを確認した後は、このフォルダー全体を削除できます。");
                     var importer=new ExternalTransferService(service,null,new WindowsCredentialStore());
                     var owner=LocalOwnerIdentity.Capture().Account();
                     var status=importer.Start(owner,new(new(input.Connection,input.SourceDatabase,name),preview.Token,null,false,id));
                     using var cancel=token.Register(()=>importer.Cancel(owner,id));
+                    var reported="";
                     while(status.State=="Running"){
+                        var state=status.Table is null?"取り込みを準備しています。":status.Table+" を取り込んでいます（全体 "+status.Rows+"/"+status.TotalRows+" 行）。";
+                        if(state!=reported){progress(reported=state);}
                         await Task.Delay(100,CancellationToken.None).ConfigureAwait(false);
                         status=importer.Status(id);
                     }
                     if(status.State!="Succeeded"){throw new ManagementException(status.State,"行の取込が完了しませんでした。");}
                     var published=store.DatabaseDefinition(name);
-                    var module=Path.Combine(ManagementPlacement.GenerationPath(stage,published.StoragePath),"module.dll");
-                    var identity=System.Reflection.AssemblyName.GetAssemblyName(module);
-                    assembly="Seamless.Managed_"+published.Definition.Source.Hash()[..24];
-                    if(identity.Name!=assembly||identity.Version!=new Version(0,0,0,0)){
-                        throw new InvalidDataException("取込版のアセンブリを確認できません。");
-                    }
                     if(!source.EndsWith(published.Definition.Source.Files.Single().Text,StringComparison.Ordinal)){
                         throw new ManagementException("Conflict","公開版と下見の定義が一致しません。");
                     }
                 }
                 CheckEmpty();
                 token.ThrowIfCancellationRequested();
-                using(var file=new FileStream(marker,FileMode.CreateNew,FileAccess.Write)){file.Write(System.Text.Encoding.UTF8.GetBytes(assembly));}
-                try{
-                    Directory.Move(stage,target);
-                    try{File.Move(temp,destination);}
-                    catch{Directory.Move(target,stage);throw;}
-                }catch{File.Delete(marker);throw;}
+                File.Move(temp,destination);
+                try{await SolutionCommands.PlaceImportAsync(projects,stage,progress,token).ConfigureAwait(false);}
+                catch(Exception error){
+                    File.Delete(destination);
+                    if(error is ManagementException){throw new ManagementException("PlacementFailed","取り込んだ DB を運用用と開発用に置けませんでした。取り込み前の状態に戻しました。"+Environment.NewLine+error.Message);}
+                    throw;
+                }finally{Directory.Delete(stage,true);}
             }
         }finally{File.Delete(temp);}
         return new(request.Id,true,new{file="Imported.cs"});
@@ -309,16 +388,8 @@ public static partial class Program{
         if(!Directory.Exists(solution)){
             throw new ManagementException("NotFound","指定されたソリューションフォルダーが見つかりません。");
         }
-        var isNewLayout=File.Exists(Path.Combine(solution,"Schema","Schema.csproj"))||File.Exists(Path.Combine(solution,"SeamlessDbApp.Schema","SeamlessDbApp.Schema.csproj"))||
-            Directory.EnumerateFiles(solution,"*.slnx").Any(file=>{
-                var name=Path.GetFileNameWithoutExtension(file);
-                return name.Length>0&&new[]{"Schema","Server","Client","Migration"}.All(role=>{
-                    var project=name+"."+role;
-                    return File.Exists(Path.Combine(solution,project,project+".csproj"));
-                });
-            });
         var isLegacyLayout=File.Exists(Path.Combine(solution,"Server","Seamless.Database.targets"));
-        if(!isNewLayout&&!isLegacyLayout){
+        if(DevelopmentProjects.Read(solution) is null&&!isLegacyLayout){
             throw new ManagementException("InvalidRequest","SeamlessDBの開発ソリューションを指定してください。");
         }
         var serverRoot=string.IsNullOrWhiteSpace(rootArg)?Path.Combine(solution,".seamless","test"):Path.GetFullPath(rootArg,solution);
@@ -334,14 +405,19 @@ public static partial class Program{
         if(endpoint.PipeName is null){throw new ManagementException("Unavailable","管理パイプが見つかりません。");}
         return new(endpoint.InstanceId,endpoint.PipeName,endpoint.Pid,endpoint.CreationUtc){UnixPipePath=endpoint.UnixPipePath};
     }
+    /// <summary>運用用の保存先は、その版の Server だけが開く。今の道具で開くと、形を書き換えることがある。</summary>
+    private static void RequireOpenable(string? target){
+        if(target is "production"){throw new ManagementException("Stopped","運用用の Server は停止しています。起動してから操作してください。");}
+    }
     /// <summary>稼働中は既存Serverへパイプ接続し、停止中で管理領域が存在するときだけ一時的に管理ホストを開く(D8)。</summary>
-    private static async Task<T> WithIdeOperationsAsync<T>(string serverRoot,Func<IManagementOperations,Task<T>> action,CancellationToken cancellation){
+    private static async Task<T> WithIdeOperationsAsync<T>(string serverRoot,string? target,Func<IManagementOperations,Task<T>> action,CancellationToken cancellation){
         var endpoint=ReadValidatedLocalConnection(serverRoot);
         if(endpoint is not null){
             var pipe=endpoint.GetPipeEndpoint()??throw new ManagementException("Unavailable","ローカル所有者の接続パイプが利用できません。");
             using var client=ManagementClient.ForLocalPipe(pipe);
             return await action(client).ConfigureAwait(false);
         }
+        RequireOpenable(target);
         if(!Directory.Exists(serverRoot)||ManagementStore.CanInitialize(serverRoot)){
             throw new ManagementException("NotFound","対象のローカルServerが起動しておらず、管理領域も見つかりません。");
         }

@@ -1,150 +1,245 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.IO;
+using System.Linq;
 using System.Runtime.InteropServices;
-using System.Windows.Forms;
+using System.Windows;
+using System.Windows.Controls;
+using Microsoft.VisualStudio;
 using Microsoft.VisualStudio.Data.Services;
+using Microsoft.VisualStudio.PlatformUI;
 using Microsoft.VisualStudio.Shell;
+using Microsoft.VisualStudio.Shell.Interop;
+using Microsoft.VisualStudio.TextManager.Interop;
+using Microsoft.Web.WebView2.Core;
+using Microsoft.Web.WebView2.Wpf;
+using Newtonsoft.Json.Linq;
+using SolutionEvents=Microsoft.VisualStudio.Shell.Events.SolutionEvents;
+using Task=System.Threading.Tasks.Task;
 
 namespace Seamless.VisualStudio;
 
 /// <summary>
-/// Visual Studio にドッキングする SeamlessDB エクスプローラー Tool Window (D4/D5/D7/D8/D12)。
-/// VS 既存の「サーバー エクスプローラー／データ接続」から接続情報を取得する連携を備える。
+/// SeamlessDB の画面を載せる Tool Window。画面は VS Code と共通の HTML(ui/)で、WebView2 に拡張機能のフォルダーから直接読ませる。
+/// 待ち受けるポートは作らない。
 /// </summary>
 [Guid("8A6E4D12-5B3C-4E91-9A2F-7C1D3E5F8B03")]
-public sealed class SeamlessDbToolWindow:ToolWindowPane{
-    private readonly Panel host;
-    private readonly Label infoLabel;
-    private readonly Button openExplorerButton;
-    private readonly Button pickConnectionButton;
-    private readonly ListBox connectionsList;
-    private readonly List<IVsDataExplorerConnection> registered=new List<IVsDataExplorerConnection>();
+public sealed class SeamlessDbToolWindow:ToolWindowPane,ISeamlessDbHost{
+    private readonly TextBlock message=new TextBlock{TextWrapping=TextWrapping.Wrap,Margin=new Thickness(16)};
+    private readonly Grid area=new Grid();
+    private readonly List<IVsDataExplorerConnection> connections=new List<IVsDataExplorerConnection>();
+    private WebView2 view;
+    private SeamlessDbAppBridge bridge;
+    private FileSystemWatcher running;
+    private readonly System.Windows.Threading.DispatcherTimer changed=new System.Windows.Threading.DispatcherTimer{Interval=TimeSpan.FromMilliseconds(300)};
+    private string root;
+    private Tuple<string,object,string> requested;
+
     public SeamlessDbToolWindow():base(null){
-        this.Caption="SeamlessDB エクスプローラー";
-        this.host=new Panel{Dock=DockStyle.Fill,Padding=new Padding(8)};
-        this.infoLabel=new Label{
-            Dock=DockStyle.Top,
-            Height=42,
-            Text="ソリューションを開いた状態でエクスプローラーを起動できます。\r\nVS 既存の「サーバー エクスプローラー」の接続一覧も参照できます。"
-        };
-        var buttons=new FlowLayoutPanel{Dock=DockStyle.Top,AutoSize=true,WrapContents=true};
-        this.openExplorerButton=new Button{Text="エクスプローラーを開く",AutoSize=true};
-        this.pickConnectionButton=new Button{Text="VS の接続一覧を更新",AutoSize=true};
-        var import=new Button{Text="選択した SQL Server から取込",AutoSize=true};
-        buttons.Controls.AddRange(new Control[]{this.openExplorerButton,this.pickConnectionButton,import});
-        import.Click+=async(_,__)=>{
-            import.Enabled=false;
-            try{await this.ImportSchemaAsync();}
-            catch(Exception){MessageBox.Show("取込に失敗しました。SQL Server 接続、空の構成、下見後の変更を確認してください。","SeamlessDB");}
-            finally{import.Enabled=true;}
-        };
-        this.connectionsList=new ListBox{Dock=DockStyle.Fill};
-        this.host.Controls.Add(this.connectionsList);
-        this.host.Controls.Add(buttons);
-        this.host.Controls.Add(this.infoLabel);
-        var container=new System.Windows.Forms.Integration.WindowsFormsHost();
-        container.PropertyMap.Remove("Background");
-        container.PropertyMap.Remove("Foreground");
-        this.host.BackColor=System.Drawing.SystemColors.Control;
-        this.host.ForeColor=System.Drawing.SystemColors.ControlText;
-        container.Child=this.host;
-        this.Content=container;
-
-        this.openExplorerButton.Click+=(_,__)=>this.OpenExplorer();
-        this.pickConnectionButton.Click+=(_,__)=>this.RefreshVsConnections();
+        this.Caption="SeamlessDB";
+        this.area.SetResourceReference(Panel.BackgroundProperty,EnvironmentColors.ToolWindowBackgroundBrushKey);
+        this.message.SetResourceReference(TextBlock.ForegroundProperty,EnvironmentColors.ToolWindowTextBrushKey);
+        this.area.Children.Add(this.message);
+        this.Content=this.area;
+    }
+    protected override void Initialize(){
+        ThreadHelper.ThrowIfNotOnUIThread();
+        base.Initialize();
+        SolutionEvents.OnAfterOpenSolution+=this.OnSolutionChanged;
+        SolutionEvents.OnAfterCloseSolution+=this.OnSolutionChanged;
+        VSColorTheme.ThemeChanged+=this.OnThemeChanged;
+        this.changed.Tick+=this.OnRunningChanged;
+        this.Reload();
+    }
+    protected override void Dispose(bool disposing){
+        if(disposing){
+            SolutionEvents.OnAfterOpenSolution-=this.OnSolutionChanged;
+            SolutionEvents.OnAfterCloseSolution-=this.OnSolutionChanged;
+            VSColorTheme.ThemeChanged-=this.OnThemeChanged;
+            this.CloseView();
+        }
+        base.Dispose(disposing);
+    }
+    private void OnSolutionChanged(object sender,EventArgs args)=>this.Reload();
+    // Server は、使える間だけ接続用のファイルを置く。その出入りで、起動と停止を画面へ映す。
+    private void WatchServers(string folder){
+        this.running=new FileSystemWatcher(folder,"manager-connection.json"){IncludeSubdirectories=true};
+        FileSystemEventHandler restart=(_,__)=>this.changed.Dispatcher.BeginInvoke(new Action(()=>{
+            this.changed.Stop();
+            this.changed.Start();
+        }));
+        this.running.Created+=restart;
+        this.running.Changed+=restart;
+        this.running.Deleted+=restart;
+        this.running.EnableRaisingEvents=true;
+    }
+    private void OnRunningChanged(object sender,EventArgs args){
+        this.changed.Stop();
+        this.bridge?.Refresh();
+    }
+    private void OnThemeChanged(ThemeChangedEventArgs args){
+        if(this.view?.CoreWebView2 is{} core){
+            this.ApplyScheme(core);
+            core.PostWebMessageAsJson(new JObject{["type"]="theme",["colors"]=Colors()}.ToString());
+        }
     }
 
-    private void OpenExplorer(){
+    internal static string CurrentSolutionRoot(){
         ThreadHelper.ThrowIfNotOnUIThread();
-        var folder=Path.GetDirectoryName(typeof(SeamlessDbPackage).Assembly.Location);
-        var serverPathFile=Path.Combine(folder,"server-path.txt");
-        var serverDll=File.Exists(serverPathFile)?File.ReadAllText(serverPathFile).Trim():null;
-        var dte=ServiceProvider.GlobalProvider.GetService(typeof(EnvDTE.DTE)) as EnvDTE.DTE;
-        var solutionFullName=dte?.Solution?.FullName;
-        var solutionRoot=!string.IsNullOrEmpty(solutionFullName)?Path.GetDirectoryName(solutionFullName):null;
-        if(string.IsNullOrWhiteSpace(solutionRoot)||!File.Exists(solutionFullName)){
-            MessageBox.Show("SeamlessDB のソリューションを開いてください。","SeamlessDB",MessageBoxButtons.OK,MessageBoxIcon.Information);
-            return;
-        }
-        if(string.IsNullOrWhiteSpace(serverDll)||!File.Exists(serverDll)){
-            MessageBox.Show("Server.dll が見つかりません。拡張機能を再インストールしてください。","SeamlessDB",MessageBoxButtons.OK,MessageBoxIcon.Warning);
-            return;
-        }
-        using var form=new SeamlessDbExplorerForm(serverDll,solutionRoot);
-        form.ShowDialog(this.host);
+        var solution=(ServiceProvider.GlobalProvider.GetService(typeof(EnvDTE.DTE)) as EnvDTE.DTE)?.Solution?.FullName;
+        if(string.IsNullOrEmpty(solution)){return null;}
+        var folder=File.Exists(solution)?Path.GetDirectoryName(solution):solution;
+        return SeamlessDbAppBridge.IsSolutionFolder(folder)?folder:null;
     }
-
-    private async System.Threading.Tasks.Task ImportSchemaAsync(){
+    /// <summary>画面の中の1つを開く。まだ読み込み中なら、準備ができてから開く。</summary>
+    internal void Open(string name,object args,string target){
         ThreadHelper.ThrowIfNotOnUIThread();
-        var index=this.connectionsList.SelectedIndex;
-        if(index<0||index>=this.registered.Count){
-            MessageBox.Show("VS の接続一覧を更新して SQL Server 接続を選択してください。");
+        this.requested=Tuple.Create(name,args,target);
+        this.Reload();
+        this.OpenRequested();
+    }
+    private void OpenRequested(){
+        if(this.bridge!=null&&this.requested is{} next){
+            this.requested=null;
+            this.bridge.Open(next.Item1,next.Item2,next.Item3);
+        }
+    }
+    private void Reload(){
+        ThreadHelper.ThrowIfNotOnUIThread();
+        var current=CurrentSolutionRoot();
+        if(current!=null&&current==this.root){return;}
+        this.CloseView();
+        this.root=current;
+        if(current==null){
+            this.Show("SeamlessDB のソリューションを開くと、ここで DB を操作できます。\n新しく作るときは、「新しいプロジェクト」から SeamlessDB のテンプレートを選んでください。");
             return;
         }
-        var dte=ServiceProvider.GlobalProvider.GetService(typeof(EnvDTE.DTE)) as EnvDTE.DTE;
-        var solution=dte?.Solution?.FullName;
-        if(!File.Exists(solution)){MessageBox.Show("取込先の空のソリューションを開いてください。");return;}
-        var folder=Path.GetDirectoryName(typeof(SeamlessDbPackage).Assembly.Location);
-        var server=File.ReadAllText(Path.Combine(folder,"server-path.txt")).Trim();
-        var connection=new{provider="SqlServer",connectionString=this.registered[index].Connection.SafeConnectionString};
-        using var client=new SeamlessDbBridgeClient(server,Path.GetDirectoryName(solution));
-        using var dialog=new Form{Text="取込元の DB を選択",Width=480,Height=160,StartPosition=FormStartPosition.CenterParent};
-        var list=new ComboBox{Dock=DockStyle.Top,DropDownStyle=ComboBoxStyle.DropDownList};
-        var next=new Button{Dock=DockStyle.Bottom,Text="下見",DialogResult=DialogResult.OK};
-        dialog.Controls.Add(list);
-        dialog.Controls.Add(next);
-        var info=await client.RequestAsync("externalConnect",connection);
-        foreach(var db in info["databases"]){list.Items.Add(db.ToString());}
-        if(list.Items.Count==0){MessageBox.Show("利用できる DB がありません。");return;}
-        list.SelectedIndex=0;
-        if(dialog.ShowDialog(this.host)!=DialogResult.OK){return;}
-        var sourceDatabase=list.SelectedItem.ToString();
-        var preview=await client.RequestAsync("previewSchema",new{connection,sourceDatabase});
-        using var confirm=new Form{Text=sourceDatabase+" → "+solution,Width=720,Height=540,StartPosition=FormStartPosition.CenterParent};
-        confirm.Controls.Add(new TextBox{Dock=DockStyle.Fill,ReadOnly=true,Multiline=true,ScrollBars=ScrollBars.Both,Text=preview.ToString()});
-        confirm.Controls.Add(new Button{Dock=DockStyle.Bottom,Text="定義のみ取り込む（行データを含まない）",DialogResult=DialogResult.OK});
-        confirm.Controls.Add(new Button{Dock=DockStyle.Bottom,Text="定義と行データを取り込む",DialogResult=DialogResult.Yes});
-        confirm.Controls.Add(new Button{Dock=DockStyle.Bottom,Text="中止",DialogResult=DialogResult.Cancel});
-        var selection=confirm.ShowDialog(this.host);
-        if(selection!=DialogResult.OK&&selection!=DialogResult.Yes){return;}
-        ThreadHelper.ThrowIfNotOnUIThread();
-        if(solution!=dte.Solution.FullName){MessageBox.Show("ソリューションが変わったため中止しました。");return;}
-        var label=this.infoLabel.Text;
-        this.infoLabel.Text="SQL Server から取込中です。";
+        this.Show("画面を準備しています。");
+        ThreadHelper.JoinableTaskFactory.RunAsync(()=>this.StartAsync(current)).FileAndForget("seamlessdb/start");
+    }
+    private async Task StartAsync(string solutionRoot){
+        await ThreadHelper.JoinableTaskFactory.SwitchToMainThreadAsync();
         try{
-            await client.RequestAsync("importSchema",new{connection,sourceDatabase,previewToken=preview["token"],includeRows=selection==DialogResult.Yes});
-        }finally{this.infoLabel.Text=label;}
-        MessageBox.Show("取込が完了しました。ソリューションを再ビルドしてください。");
-    }
-
-    internal void RefreshVsConnections(){
-        ThreadHelper.ThrowIfNotOnUIThread();
-        this.registered.Clear();
-        this.connectionsList.Items.Clear();
-        var services=ServiceProvider.GlobalProvider;
-        if(services==null){
-            this.connectionsList.Items.Add("(Visual Studio 接続サービス未取得)");
-            return;
-        }
-        try{
-            var manager=services.GetService(typeof(IVsDataExplorerConnectionManager)) as IVsDataExplorerConnectionManager;
-            if(manager==null){
-                this.connectionsList.Items.Add("(Visual Studio 接続サービス未取得)");
-                return;
-            }
-            if(manager.Connections==null||manager.Connections.Count==0){
-                this.connectionsList.Items.Add("(登録されている VS データ接続はありません)");
-                return;
-            }
-            foreach(var pair in manager.Connections){
-                var conn=pair.Value;
-                // 接続文字列やプロバイダーの内部キーは一覧に出さない。
-                this.connectionsList.Items.Add(string.IsNullOrWhiteSpace(conn.DisplayName)?"(名前のない接続)":conn.DisplayName);
-                this.registered.Add(conn);
-            }
+            var folder=Path.GetDirectoryName(typeof(SeamlessDbToolWindow).Assembly.Location);
+            var serverFile=Path.Combine(folder,"server-path.txt");
+            var server=File.Exists(serverFile)?File.ReadAllText(serverFile).Trim():"";
+            var ui=Path.Combine(folder,"ui");
+            if(!File.Exists(server)||!Directory.Exists(ui)){throw new FileNotFoundException("拡張機能のファイルが足りません。拡張機能を入れ直してください。");}
+            var control=new WebView2();
+            this.view=control;
+            this.area.Children.Insert(0,control);
+            var data=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"SeamlessDB","VisualStudio","WebView2");
+            await SeamlessDbPage.PrepareAsync(control,data,ui,Colors().ToString());
+            // 準備を待つ間に、別のソリューションへ変わることがある。
+            if(this.view!=control){return;}
+            var core=control.CoreWebView2;
+            core.ProcessFailed+=(_,args)=>{
+                if(args.ProcessFailedKind==CoreWebView2ProcessFailedKind.BrowserProcessExited&&this.view==control){
+                    this.CloseView();
+                    this.root=null;
+                    this.Show("画面を表示する処理が止まりました。「表示」メニューから SeamlessDB を開き直してください。");
+                }
+            };
+            this.ApplyScheme(core);
+            var current=new SeamlessDbAppBridge(server,solutionRoot,json=>{if(this.view==control){core.PostWebMessageAsJson(json);}},this);
+            this.bridge=current;
+            SeamlessDbPage.Start(core,json=>ThreadHelper.JoinableTaskFactory.RunAsync(()=>current.ReceiveAsync(json)).FileAndForget("seamlessdb/message"));
+            this.WatchServers(solutionRoot);
+            this.message.Visibility=Visibility.Collapsed;
+            this.OpenRequested();
         }catch(Exception error){
-            this.connectionsList.Items.Add("(接続一覧の取得失敗: "+error.GetType().Name+")");
+            this.CloseView();
+            this.root=null;
+            var reason=error is WebView2RuntimeNotFoundException?"Microsoft Edge WebView2 ランタイムが必要です。":error.Message;
+            this.Show("画面を開けませんでした。\n"+reason);
+        }
+    }
+    private void Show(string text){
+        this.message.Text=text;
+        this.message.Visibility=Visibility.Visible;
+    }
+    private void CloseView(){
+        this.running?.Dispose();
+        this.running=null;
+        this.changed.Stop();
+        this.bridge?.Dispose();
+        this.bridge=null;
+        if(this.view!=null){
+            this.area.Children.Remove(this.view);
+            this.view.Dispose();
+            this.view=null;
+        }
+    }
+
+    // 画面は VS Code の色の名前を使う。Visual Studio のテーマの色を、同じ名前で渡す。
+    private static JObject Colors(){
+        var colors=new JObject();
+        void Add(string name,ThemeResourceKey key){
+            var color=VSColorTheme.GetThemedColor(key);
+            colors[name]="#"+color.R.ToString("x2")+color.G.ToString("x2")+color.B.ToString("x2");
+        }
+        Add("foreground",EnvironmentColors.ToolWindowTextColorKey);
+        Add("editor-background",EnvironmentColors.ToolWindowBackgroundColorKey);
+        Add("sideBar-background",EnvironmentColors.ToolWindowBackgroundColorKey);
+        Add("panel-border",EnvironmentColors.ToolWindowBorderColorKey);
+        Add("descriptionForeground",EnvironmentColors.SystemGrayTextColorKey);
+        Add("list-activeSelectionBackground",TreeViewColors.SelectedItemActiveColorKey);
+        Add("list-activeSelectionForeground",TreeViewColors.SelectedItemActiveTextColorKey);
+        Add("list-hoverBackground",EnvironmentColors.CommandBarMouseOverBackgroundBeginColorKey);
+        Add("button-background",EnvironmentColors.SystemHighlightColorKey);
+        Add("button-foreground",EnvironmentColors.SystemHighlightTextColorKey);
+        Add("button-secondaryBackground",EnvironmentColors.CommandBarMouseOverBackgroundBeginColorKey);
+        Add("button-secondaryForeground",EnvironmentColors.ToolWindowTextColorKey);
+        Add("input-background",EnvironmentColors.ComboBoxBackgroundColorKey);
+        Add("input-foreground",EnvironmentColors.ComboBoxTextColorKey);
+        Add("input-border",EnvironmentColors.ComboBoxBorderColorKey);
+        Add("focusBorder",EnvironmentColors.SystemHighlightColorKey);
+        return colors;
+    }
+    private void ApplyScheme(CoreWebView2 core)=>
+        core.Profile.PreferredColorScheme=VSColorTheme.GetThemedColor(EnvironmentColors.ToolWindowBackgroundColorKey).GetBrightness()<0.5f?CoreWebView2PreferredColorScheme.Dark:CoreWebView2PreferredColorScheme.Light;
+
+    string[] ISeamlessDbHost.ConnectionNames(){
+        ThreadHelper.ThrowIfNotOnUIThread();
+        this.connections.Clear();
+        if(ServiceProvider.GlobalProvider.GetService(typeof(IVsDataExplorerConnectionManager)) is IVsDataExplorerConnectionManager manager){
+            // SQL Server 用の .NET データ プロバイダーで登録した接続だけを出す。接続文字列は画面へ渡さない。
+            this.connections.AddRange(manager.Connections.Values.Where(item=>SqlServerProviders.Contains(item.Provider)));
+        }
+        return this.connections.Select(item=>string.IsNullOrWhiteSpace(item.DisplayName)?"(名前のない接続)":item.DisplayName).ToArray();
+    }
+    private static readonly Guid[] SqlServerProviders={new Guid("91510608-8809-4020-8897-FBA057E22D54"),new Guid("067EA0D9-BA62-43f7-9106-34930C60C528")};
+    string ISeamlessDbHost.ConnectionString(int index){
+        if(index<0||index>=this.connections.Count){throw new InvalidOperationException("接続の一覧が変わりました。画面を開き直してください。");}
+        // SafeConnectionString にはパスワードがない。利用者が選んだ接続の保存済みの値を、この PC の橋渡しだけへ渡す。
+        return DataProtection.DecryptString(this.connections[index].EncryptedConnectionString);
+    }
+    void ISeamlessDbHost.Copy(string text)=>Clipboard.SetDataObject(text,true);
+    string ISeamlessDbHost.SelectFolder(string title){
+        using var dialog=new System.Windows.Forms.FolderBrowserDialog{Description=title,ShowNewFolderButton=true,SelectedPath=this.root};
+        return dialog.ShowDialog()==System.Windows.Forms.DialogResult.OK?dialog.SelectedPath:null;
+    }
+    string ISeamlessDbHost.SelectFile(string title){
+        var dialog=new Microsoft.Win32.OpenFileDialog{Title=title,CheckFileExists=true};
+        return dialog.ShowDialog()==true?dialog.FileName:null;
+    }
+    string ISeamlessDbHost.SaveFile(string name,string filter,string extension){
+        var dialog=new Microsoft.Win32.SaveFileDialog{FileName=name,DefaultExt=extension,Filter=filter+"|*."+extension,InitialDirectory=Path.GetDirectoryName(this.root)};
+        return dialog.ShowDialog()==true?dialog.FileName:null;
+    }
+    void ISeamlessDbHost.ShowInFolder(string path){
+        if(!File.Exists(path)&&!Directory.Exists(path)){throw new FileNotFoundException("見つかりません: "+path);}
+        Process.Start(new ProcessStartInfo("explorer.exe","/select,\""+path+"\""){UseShellExecute=true})?.Dispose();
+    }
+    void ISeamlessDbHost.OpenDocument(string path,int start,int length){
+        ThreadHelper.ThrowIfNotOnUIThread();
+        VsShellUtilities.OpenDocument(ServiceProvider.GlobalProvider,path,VSConstants.LOGVIEWID_Code,out _,out _,out IVsWindowFrame frame);
+        ErrorHandler.ThrowOnFailure(frame.Show());
+        if(length>0&&VsShellUtilities.GetTextView(frame) is{} text&&
+            ErrorHandler.Succeeded(text.GetLineAndColumn(start,out var line,out var column))&&ErrorHandler.Succeeded(text.GetLineAndColumn(start+length,out var lastLine,out var lastColumn))){
+            text.SetSelection(line,column,lastLine,lastColumn);
+            text.EnsureSpanVisible(new TextSpan{iStartLine=line,iStartIndex=column,iEndLine=lastLine,iEndIndex=lastColumn});
         }
     }
 }

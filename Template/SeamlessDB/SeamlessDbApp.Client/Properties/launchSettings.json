@@ -1,0 +1,8 @@
+{
+  "profiles": {
+    "SeamlessDbApp.Client": {
+      "commandName": "Project",
+      "commandLineArgs": "51235"
+    }
+  }
+}

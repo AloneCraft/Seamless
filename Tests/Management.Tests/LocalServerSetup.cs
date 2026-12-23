@@ -20,6 +20,26 @@ public sealed class LocalServerSetup{
         Assert.Equal("準備完了"u8.ToArray(),File.ReadAllBytes(path));
         Assert.Single(directory.GetFiles());
     }
+    // IDE は、Server の起動中や終了中にも接続情報を読む。
+    [Fact]public async Task ReadingNeverBlocksPublishingOrRemoving(){
+        var directory=Directory.CreateDirectory(Path.Combine(Environment.GetEnvironmentVariable("SEAMLESS_MANAGEMENT_TEST_ROOT")!,Guid.NewGuid().ToString("N")));
+        var path=Path.Combine(directory.FullName,"connection.json");
+        using var stop=new CancellationTokenSource();
+        var readers=Enumerable.Range(0,3).Select(_=>Task.Run(()=>{
+            var seen=0;
+            while(!stop.IsCancellationRequested){
+                if(StartupFile.Read(path) is{} text){Assert.Equal("接続情報",text);seen++;}
+            }
+            return seen;
+        })).ToArray();
+        try{
+            for(var index=0;index<1000;index++){
+                StartupFile.Publish(path,"接続情報",overwrite:true);
+                if(index%3==0){File.Delete(path);}
+            }
+        }finally{stop.Cancel();}
+        Assert.All(await Task.WhenAll(readers),seen=>Assert.True(seen>0));
+    }
     [Fact]public async Task AnExpiredOwnerDoesNotOpenTheLocalStore(){
         var directory=Path.Combine(Environment.GetEnvironmentVariable("SEAMLESS_MANAGEMENT_TEST_ROOT")!,Guid.NewGuid().ToString("N"));
         var root=Path.Combine(directory,"instance");

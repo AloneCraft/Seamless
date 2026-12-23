@@ -245,6 +245,7 @@ public static partial class CSharpDatabaseGenerator {
         if(views is not null||collectible&&executableViews){
             compatibility.AddRange(RoutineIssues(routines));
             compatibility.AddRange(TableRuleIssues(originalCatalog));
+            if(managedImport){compatibility.AddRange(KeyIssues(catalog));}
             if(originalCatalog.ImportedSqlAliases is{} importedTypes){compatibility.AddRange(importedTypes.TableTypeIssues());}
             foreach(var policy in originalCatalog.ImportedSqlSecurityPolicies??[]){
                 var tablesAffected=string.Join("、",policy.Predicates.Select(predicate=>predicate.Schema+"."+predicate.Table).Distinct(StringComparer.Ordinal));
@@ -309,6 +310,41 @@ public static partial class CSharpDatabaseGenerator {
             files[index]=file with{Content=FormatGeneratedSource(file.Content)};
         }
         return new(catalog.Name,FileName(databaseName),fingerprint,files.AsReadOnly(),tables){Routines=routines.AsReadOnly(),RootNamespace=runtimeSql?typeNamespace:null,IsCollectible=collectible,Compatibility=compatibility.AsReadOnly(),Views=views?.Views??[]};
+    }
+
+    /// <summary>
+    /// 取り込んだ DB の行の変更で、SQL Server と違う動きになる外部キーと一意の指定。
+    /// 外部キーの条件は、実行時に検査できるかの判定(DatabaseContainer.CanCheck)と同じにする。
+    /// </summary>
+    private static IEnumerable<CompatibilityIssue> KeyIssues(DatabaseCatalog catalog){
+        foreach(var schema in catalog.Schemas){
+            foreach(var table in schema.Tables){
+                foreach(var key in table.ForeignKeys.Where(static key=>!key.IsDisabled)){
+                    var target=$"{table.Name} から {key.ReferencedSchema}.{key.ReferencedTable} への外部キー {key.Name}";
+                    var parent=catalog.Schemas.Where(item=>item.Name==key.ReferencedSchema).SelectMany(static item=>item.Tables).SingleOrDefault(item=>item.Name==key.ReferencedTable);
+                    if(parent?.PrimaryKey is not{} primary||!primary.Columns.Select(static column=>column.Name).ToHashSet(StringComparer.Ordinal).SetEquals(key.Columns.Select(static pair=>pair.ReferencedColumn))){
+                        yield return new(CompatibilityObjectKind.Constraint,schema.Name,key.Name,null,"SQL_FOREIGN_KEY_WRITE_PATH",
+                            target+" は、主キーではない列を指しています。定義は保持しますが、行の変更での検査は未対応です。",[]);
+                        continue;
+                    }
+                    if(key.Columns.Any(pair=>TypeName(table.Columns.Single(column=>column.Name==pair.Column).Type with{IsNullable=false})!=
+                        TypeName(parent.Columns.Single(column=>column.Name==pair.ReferencedColumn).Type with{IsNullable=false}))){
+                        yield return new(CompatibilityObjectKind.Constraint,schema.Name,key.Name,null,"SQL_FOREIGN_KEY_WRITE_PATH",
+                            target+" は、参照元と参照先の C# の型が違います。定義は保持しますが、行の変更での検査は未対応です。",[]);
+                        continue;
+                    }
+                    if(key.DeleteAction!="NO_ACTION"||key.UpdateAction!="NO_ACTION"){
+                        yield return new(CompatibilityObjectKind.Constraint,schema.Name,key.Name,null,"SQL_FOREIGN_KEY_ACTION",
+                            target+" の連鎖動作は行いません。参照している行が残る削除とキーの変更は、エラーにして取り消します。",[]);
+                    }
+                }
+                foreach(var key in table.UniqueKeys){yield return Unique(key.Name);}
+                foreach(var index in table.AdditionalIndexes??[]){if(index.Definition?.IsUnique==true){yield return Unique(index.Name);}}
+
+                CompatibilityIssue Unique(string name)=>new(CompatibilityObjectKind.Constraint,schema.Name,name,null,"SQL_UNIQUE_WRITE_PATH",
+                    $"{table.Name} の一意の指定 {name} は定義を保持します。行の変更で重複を断る検査は未対応です。",[]);
+            }
+        }
     }
 
     private static IEnumerable<CompatibilityIssue> TableRuleIssues(DatabaseCatalog catalog){

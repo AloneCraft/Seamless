@@ -18,12 +18,13 @@ namespace SeamlessDbApp.Schema{
     public sealed partial class ApplicationDatabase(DatabaseContainerOptions options):DatabaseContainer(options){
         public partial Table<Keys.Item,Tables.Item> Items{get;}
     }
-#else
-    public static class DatabaseFactory{
-        public static ApplicationDatabase Create(Seamless.Management.Server.ManagementService? service=null,string? source=null)=>
-            service is null?new(DatabaseContainerOptions.InMemory):service.OpenDevelopmentDatabase<ApplicationDatabase>("SeamlessDbApp",source!);
-    }
 #endif
+
+    /// <summary>Server が使う DB を開く。開発中は保存済みの行を今の定義へ移してから開く。</summary>
+    public static class DatabaseFactory{
+        public static Task<Seamless.Management.Server.ApplicationServer<ApplicationDatabase>> OpenAsync()=>
+            Seamless.Management.Server.ApplicationServer<ApplicationDatabase>.OpenAsync();
+    }
 
     // 直接宣言した public メソッドがクライアントに公開される。
     [Seamless.FLinq.LinqIntercept(true)]

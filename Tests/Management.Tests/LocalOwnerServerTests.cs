@@ -29,7 +29,8 @@ public sealed class LocalOwnerServerTests{
             await remote.LoginAsync("admin","TestPassword-123");
             Assert.Equal("Permission",(await Assert.ThrowsAsync<ManagementException>(
                 ()=>remote.CallAsync<object>("previewExport","",externalTarget))).Code);
-            Assert.Equal("Unsupported",(await Assert.ThrowsAsync<ManagementException>(
+            // 所有者の接続は書き出しの処理まで届き、指定した DB が無いことを返す。
+            Assert.Equal("NotFound",(await Assert.ThrowsAsync<ManagementException>(
                 ()=>local.CallAsync<object>("previewExport","",externalTarget))).Code);
         }finally{managerConnection.Remove(root);}
     });

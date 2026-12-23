@@ -5,15 +5,15 @@
   "version": "0.2.0",
   "main": "./extension.js",
   "activationEvents": [
-    "workspaceContains:Schema/Schema.csproj",
-    "workspaceContains:*.Schema/*.Schema.csproj",
-    "workspaceContains:Server/Seamless.Database.targets"
+    "workspaceContains:*.Schema/*.Schema.csproj"
   ],
   "dependencies": {
     "vscode-languageclient": "9.0.1"
   },
   "capabilities": {
-    "untrustedWorkspaces": { "supported": false }
+    "untrustedWorkspaces": {
+      "supported": false
+    }
   },
   "publisher": "seamless-local",
   "private": true,
@@ -25,25 +25,22 @@
   ],
   "contributes": {
     "breakpoints": [
-      { "language": "seamless-rel" }
+      {
+        "language": "seamless-rel"
+      }
     ],
     "commands": [
       {
         "command": "seamless.restoreBackup",
-        "title": "SeamlessDB: 署名付きバックアップを復元"
+        "title": "SeamlessDB: バックアップから復元"
       },
       {
         "command": "seamless.importSchema",
-        "title": "SeamlessDB: SQL Server から取込"
+        "title": "SeamlessDB: SQL Server から取り込む"
       },
       {
         "command": "seamless.attachServer",
         "title": "Seamless: 実行中の Server を照合"
-      },
-      {
-        "command": "seamless.selectBuildProfile",
-        "title": "Seamless: ビルド構成と C# 最適化を選択",
-        "enablement": "seamless.hasDatabaseProject"
       },
       {
         "command": "seamless.refreshExplorer",
@@ -51,30 +48,31 @@
         "icon": "$(refresh)"
       },
       {
-        "command": "seamless.openTableGrid",
-        "title": "SeamlessDB: テーブルデータを表示・編集",
-        "icon": "$(table)"
-      },
-      {
         "command": "seamless.showBackups",
-        "title": "SeamlessDB: バックアップ一覧を表示"
-      },
-      {
-        "command": "seamless.saveRecoveryKey",
-        "title": "SeamlessDB: 復旧用の確認ファイルを保存"
-      },
-      {
-        "command": "seamless.createBackup",
-        "title": "SeamlessDB: バックアップを作成"
-      },
-      {
-        "command": "seamless.previewExport",
-        "title": "SeamlessDB: 外部 DB エクスポートの下見"
+        "title": "SeamlessDB: バックアップ"
       },
       {
         "command": "seamless.runSelectionQuery",
-        "title": "SeamlessDB: 選択範囲（または全文）のクエリを実行",
+        "title": "SeamlessDB: 選択範囲（または全文）を開発用で実行",
         "enablement": "!seamless.isRemoteWorkspace"
+      },
+      {
+        "command": "seamless.openApp",
+        "title": "SeamlessDB: 公開と版",
+        "icon": "$(rocket)"
+      },
+      {
+        "command": "seamless.newQuery",
+        "title": "SeamlessDB: クエリ",
+        "icon": "$(play)"
+      },
+      {
+        "command": "seamless.exportDatabase",
+        "title": "SeamlessDB: 外部 DB へ書き出す"
+      },
+      {
+        "command": "seamless.open",
+        "title": "SeamlessDB: 開く"
       }
     ],
     "viewsContainers": {
@@ -105,78 +103,57 @@
       ],
       "view/item/context": [
         {
-          "command": "seamless.restoreBackup",
+          "command": "seamless.openApp",
           "when": "view == seamlessDbExplorer && viewItem == seamlessSolution",
-          "group": "transfer"
+          "group": "inline"
         },
         {
           "command": "seamless.importSchema",
           "when": "view == seamlessDbExplorer && viewItem == seamlessSolution",
-          "group": "transfer"
+          "group": "transfer@1"
         },
         {
-          "command": "seamless.openTableGrid",
-          "when": "view == seamlessDbExplorer && viewItem == seamlessObject",
+          "command": "seamless.restoreBackup",
+          "when": "view == seamlessDbExplorer && viewItem == seamlessSolution",
+          "group": "transfer@2"
+        },
+        {
+          "command": "seamless.newQuery",
+          "when": "view == seamlessDbExplorer && viewItem =~ /^seamlessTarget-/",
           "group": "inline"
         },
         {
           "command": "seamless.showBackups",
-          "when": "view == seamlessDbExplorer && viewItem == seamlessDatabase",
-          "group": "backup@1"
+          "when": "view == seamlessDbExplorer && viewItem =~ /^seamlessTarget-/",
+          "group": "backup"
         },
         {
-          "command": "seamless.saveRecoveryKey",
-          "when": "view == seamlessDbExplorer && viewItem == seamlessDatabase",
-          "group": "backup@3"
-        },
+          "command": "seamless.exportDatabase",
+          "when": "view == seamlessDbExplorer && viewItem =~ /^seamlessTarget-/",
+          "group": "transfer"
+        }
+      ],
+      "editor/context": [
         {
-          "command": "seamless.createBackup",
-          "when": "view == seamlessDbExplorer && viewItem == seamlessDatabase",
-          "group": "backup@2"
-        },
-        {
-          "command": "seamless.previewExport",
-          "when": "view == seamlessDbExplorer && viewItem == seamlessDatabase",
-          "group": "transfer@1"
+          "command": "seamless.runSelectionQuery",
+          "when": "!seamless.isRemoteWorkspace && seamless.hasDatabaseProject && editorLangId =~ /^(csharp|seamless-rel)$/",
+          "group": "seamless"
         }
       ],
       "commandPalette": [
-        { "command": "seamless.attachServer", "when": "false" },
         {
-          "command": "seamless.selectBuildProfile",
-          "when": "seamless.hasDatabaseProject"
+          "command": "seamless.attachServer",
+          "when": "false"
         },
         {
           "command": "seamless.runSelectionQuery",
-          "when": "!seamless.isRemoteWorkspace && editorTextFocus"
+          "when": "!seamless.isRemoteWorkspace && editorIsOpen"
+        },
+        {
+          "command": "seamless.open",
+          "when": "false"
         }
       ]
-    },
-    "configuration": {
-      "title": "Seamless",
-      "properties": {
-        "seamless.attachServerRoot": {
-          "type": "string",
-          "scope": "resource",
-          "default": "",
-          "description": "アタッチ先の管理領域。空欄ではこのソリューションのテスト用 Server を対象とします。"
-        },
-        "seamless.buildConfiguration": {
-          "type": "string",
-          "scope": "resource",
-          "default": "Debug-O0",
-          "enum": ["Debug-O0", "Debug-O1", "Debug-O2", "Debug-O3", "Release-O0", "Release-O1", "Release-O2", "Release-O3"],
-          "description": "Server と Client のビルド構成と DB の最適化段階。"
-        },
-        "seamless.compilerOptimization": {
-          "type": "string",
-          "scope": "resource",
-          "default": "Default",
-          "enum": ["Default", "On", "Off"],
-          "enumDescriptions": ["Debug ではオフ、Release ではオン", "常にオン", "常にオフ"],
-          "description": "DB の最適化とは独立した C# コンパイラの最適化。"
-        }
-      }
     },
     "snippets": [
       {

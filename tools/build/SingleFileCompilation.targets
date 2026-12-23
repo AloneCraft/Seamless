@@ -27,6 +27,37 @@
       <EmbeddedResource Include="@(ReferencePath)" Condition="'%(ReferencePath.NuGetPackageId)'=='Microsoft.NETCore.App.Ref' Or '%(ReferencePath.NuGetPackageId)'=='Microsoft.AspNetCore.App.Ref'" LogicalName="Seamless.FrameworkReference.%(Filename)%(Extension)" WithCulture="false" />
     </ItemGroup>
   </Target>
+  <!-- DB の定義を SQL へ直すには C# の本文が要る。Client も Schema の DLL を受け取るため、本文は Server にだけ埋め込む。 -->
+  <Target Name="GetSeamlessDatabaseSources" DependsOnTargets="PrepareForBuild;GenerateGlobalUsings;AddImplicitDefineConstants" Returns="@(_SeamlessDatabaseSource)">
+    <PropertyGroup>
+      <_SeamlessIntermediateRoot>$([System.IO.Path]::GetFullPath('$(MSBuildProjectDirectory)/$(BaseIntermediateOutputPath)'))</_SeamlessIntermediateRoot>
+      <_SeamlessSourceSettings>$([System.IO.Path]::GetFullPath('$(MSBuildProjectDirectory)/$(IntermediateOutputPath)Seamless.DatabaseSourceSettings.txt'))</_SeamlessSourceSettings>
+    </PropertyGroup>
+    <WriteLinesToFile File="$(_SeamlessSourceSettings)" Lines="CheckOverflow=$(CheckForOverflowUnderflow);$(DefineConstants)" Overwrite="true" WriteOnlyWhenDifferent="true" />
+    <ItemGroup>
+      <_SeamlessDatabaseSource Remove="@(_SeamlessDatabaseSource)" />
+      <_SeamlessDatabaseSource Include="@(Compile->'%(FullPath)')" Condition="!$([System.String]::Copy('%(Compile.FullPath)').StartsWith('$(_SeamlessIntermediateRoot)'))">
+        <LogicalName>Seamless.DatabaseSource/$(AssemblyName)/%(Compile.Identity)</LogicalName>
+      </_SeamlessDatabaseSource>
+      <_SeamlessDatabaseSource Include="$([System.IO.Path]::GetFullPath('$(MSBuildProjectDirectory)/$(GeneratedGlobalUsingsFile)'))" Condition="'@(Using)'!=''">
+        <LogicalName>Seamless.DatabaseSource/$(AssemblyName)/GlobalUsings.g.cs</LogicalName>
+      </_SeamlessDatabaseSource>
+      <_SeamlessDatabaseSource Include="$(_SeamlessSourceSettings)">
+        <LogicalName>Seamless.DatabaseSourceSettings/$(AssemblyName)</LogicalName>
+      </_SeamlessDatabaseSource>
+    </ItemGroup>
+  </Target>
+  <Target Name="EmbedSeamlessDatabaseSources" BeforeTargets="AssignTargetPaths" DependsOnTargets="ResolveReferences" Condition="'$(SeamlessServerProject)'=='true'">
+    <MSBuild Projects="@(_MSBuildProjectReferenceExistent)" Targets="GetSeamlessDatabaseSources" SkipNonexistentTargets="true"
+             Properties="%(_MSBuildProjectReferenceExistent.SetConfiguration);%(_MSBuildProjectReferenceExistent.SetPlatform);%(_MSBuildProjectReferenceExistent.SetTargetFramework)"
+             RemoveProperties="%(_MSBuildProjectReferenceExistent.GlobalPropertiesToRemove)$(_GlobalPropertiesToRemoveFromProjectReferences)"
+             Condition="'%(_MSBuildProjectReferenceExistent.Identity)'!=''">
+      <Output TaskParameter="TargetOutputs" ItemName="_SeamlessReferencedDatabaseSource" />
+    </MSBuild>
+    <ItemGroup>
+      <EmbeddedResource Include="@(_SeamlessReferencedDatabaseSource)" LogicalName="%(LogicalName)" WithCulture="false" Type="Non-Resx" Visible="false" />
+    </ItemGroup>
+  </Target>
   <Target Name="BundleSeamlessStaticWebAssets" BeforeTargets="_GenerateSingleFileBundleInputCache" DependsOnTargets="GenerateStaticWebAssetsPublishManifest;_SplitPublishStaticWebAssetsByCopyOptions" Condition="'$(PublishSingleFile)'=='true' And '$(StaticWebAssetEndpointsPublishManifestPath)'!=''">
     <ItemGroup>
       <_SeamlessStaticAssetToBundle Include="@(_PublishStaticWebAssetsTargetPath)">
@@ -44,4 +75,5 @@
       <DefineConstants>$(DefineConstants);SEAMLESS_FLINQ_GENERATION_DISABLED</DefineConstants>
     </PropertyGroup>
   </Target>
+  <Import Project="$(MSBuildThisFileDirectory)ProductionBuild.targets" Condition="'$(SeamlessServerProject)'=='true' And '$(Configuration)'=='Production'" />
 </Project>

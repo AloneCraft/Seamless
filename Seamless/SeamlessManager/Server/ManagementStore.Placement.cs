@@ -359,7 +359,7 @@ public sealed partial class ManagementStore{
             throw new InvalidDataException(prepared.Error??"確定待ちの公開世代の識別情報が一致しません。");
         }
         var assemblyDirectory=this.PublishDatabaseAssembly(entry,sourceExists?source:destination);
-        if(sourceExists){Directory.Move(source,destination);}
+        if(sourceExists){NativeRuntime.MoveDirectory(source,destination,CancellationToken.None);}
         if(promotion.PreviousPath is{} previous){this.RetirePublishedDatabaseAssembly(previous,assemblyDirectory);}
         this.Write(()=>{
             this.Put<GenerationPromotion?>("generationPromotion",promotion.Id,null);

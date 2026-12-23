@@ -15,7 +15,7 @@ public static partial class Program{
         if(ready is not null){
             using var process=global::System.Diagnostics.Process.GetCurrentProcess();
             var info=new{Generation=host.Generation.Id,Pid=process.Id,CreatedUtc=process.StartTime.ToUniversalTime()};
-            Seamless.Management.Server.StartupFile.Publish(ready,global::System.Text.Json.JsonSerializer.Serialize(info),overwrite:true);
+            Seamless.Management.StartupFile.Publish(ready,global::System.Text.Json.JsonSerializer.Serialize(info),overwrite:true);
         }
         var completion=new TaskCompletionSource();Console.CancelKeyPress+=(_,e)=>{e.Cancel=true;completion.TrySetResult();};
         if(stop is null){await completion.Task;}else{while(!File.Exists(stop)&&!completion.Task.IsCompleted){await Task.WhenAny(completion.Task,Task.Delay(250));}}

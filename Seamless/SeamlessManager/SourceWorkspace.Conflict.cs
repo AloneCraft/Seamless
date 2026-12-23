@@ -3,7 +3,7 @@ using System.Text.Json;
 
 namespace Seamless.Management;
 
-internal sealed record WorkspaceConflict(Guid Id,SourceSnapshot Baseline,Definition? ManagerBase,Definition Manager,SourceSnapshot Disk,Draft? ManagerDraft=null);
+internal sealed record WorkspaceConflict(Guid Id,SourceSnapshot Baseline,Definition? ManagerBase,Definition Manager,SourceSnapshot Disk);
 public sealed record SourceConflictFile(string Path,string? Baseline,string? Manager,string? Disk,string? PreferManager,string? PreferDisk){
     public bool Automatic{get;init;}
     public bool IsMetadata{get;init;}
@@ -24,8 +24,7 @@ public sealed partial class SourceWorkspace{
             conflict=conflict with{Id=new Guid(hash.AsSpan(0,16))};
         }
         if(conflict.Id==this.State.ResolvedConflictId){return null;}
-        var baseline=conflict.ManagerDraft is null?this.State.Synchronized:this.State.SavedDraftDefinition?.Source;
-        if(baseline is null||conflict.Manager.Id!=this.Current.Definition.Id||!Same(conflict.Baseline,baseline)){
+        if(conflict.Manager.Id!=this.Current.Definition.Id||!Same(conflict.Baseline,this.State.Synchronized)){
             throw new ManagementException("Conflict","競合記録の基準が現在の作業と一致しません。記録とソースを保持しています。");
         }
         return conflict;
@@ -85,9 +84,8 @@ public sealed partial class SourceWorkspace{
         var source=plan.Manager.Source with{Files=files};
         SourceEditor.Validate(source);
         var definition=plan.Manager with{Source=source};
-        var state=conflict.ManagerDraft is{} saved?this.WithManagerDraft(saved):this.State;
-        this.Commit(state with{
-            Current=state.Current with{Definition=definition},Synchronized=source,
+        this.Commit(this.State with{
+            Current=this.Current with{Definition=definition},Synchronized=source,
             ResolvedConflictId=id
         },Writes(disk,source));
         this.RemoveResolvedConflict();
@@ -114,10 +112,6 @@ public sealed partial class SourceWorkspace{
         foreach(var (path,baseline,left,right) in rows){
             if(editorConflicts is not null&&editorConflicts.TryGetValue(SourceEditor.PathKey(path),out var original)){
                 conflicts.Add(ConflictFile(path,original,left,right));
-                continue;
-            }
-            if(conflict.ManagerDraft is not null&&left!=right&&baseline!=left&&baseline!=right){
-                conflicts.Add(ConflictFile(path,baseline,left,right));
                 continue;
             }
             try{if(MergeFile(path,baseline,left,right) is{} text){merged.Add(new(path,text));}}

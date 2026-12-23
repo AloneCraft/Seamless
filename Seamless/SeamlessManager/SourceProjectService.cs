@@ -12,7 +12,6 @@ namespace Seamless.Management;
 public sealed partial class SourceProjectService:IManagementSourceOperations,IDisposable{
     private sealed record OpenProject(string Path,string TargetFramework,string[] TargetFrameworks,SourceWorkspace Workspace,string[] Configurations){
         internal string Configuration=>this.Workspace.State.ProjectBinding!.Configuration;
-        internal string CompilerOptimization=>this.Workspace.State.ProjectBinding!.CompilerOptimization;
         internal string? TypeCompletionDiagnostic{get;set;}
         internal ReferenceSnapshot? References{get;set;}
     }
@@ -106,38 +105,25 @@ public sealed partial class SourceProjectService:IManagementSourceOperations,IDi
         await this.gate.WaitAsync(cancellation.Token);
         try{
             var path=FullPath(request.Path);
-            var development=DevelopmentSolution.RootFor(path);
-            if(development is not null&&(request.Configuration=="Debug"||request.CompilerOptimization is null)){
-                var previous=File.Exists(Path.Combine(development,".seamless","workspace.json"))?SourceWorkspace.Open(development).State.ProjectBinding:null;
-                request=request with{
-                    Configuration=request.Configuration=="Debug"?previous?.Configuration??DevelopmentSolution.DefaultConfiguration:request.Configuration,
-                    CompilerOptimization=request.CompilerOptimization??previous?.CompilerOptimization
-                };
-            }
             if(!path.EndsWith(".csproj",StringComparison.OrdinalIgnoreCase)||!File.Exists(path)){throw new ManagementException("InvalidRequest","既存の.csprojが必要です。");}
             ValidateConfiguration(request.Configuration);
-            var compiler=request.CompilerOptimization??"Default";
-            var evaluation=await EvaluateAsync(path,request.TargetFramework,cancellation.Token,request.Configuration,compiler).ConfigureAwait(false);
+            var evaluation=await EvaluateAsync(path,request.TargetFramework,cancellation.Token,request.Configuration).ConfigureAwait(false);
             var properties=evaluation.GetProperty("Properties");
             var configurations=Configurations(properties,request.Configuration);
             var frameworks=(properties.GetProperty("TargetFrameworks").GetString()??"").Split(';',StringSplitOptions.RemoveEmptyEntries);
             var target=properties.GetProperty("TargetFramework").GetString()??"";
             if(frameworks.Length==0){frameworks=[target];}
             var id=ProjectId(path);
-            if(frameworks.Length>1&&request.TargetFramework.Length==0){return new(id,path,frameworks,"",[],null){Configuration=request.Configuration,Configurations=configurations,CompilerOptimization=compiler,PreviewOnly=request.PreviewOnly};}
+            if(frameworks.Length>1&&request.TargetFramework.Length==0){return new(id,path,frameworks,"",[],null){Configuration=request.Configuration,Configurations=configurations,PreviewOnly=request.PreviewOnly};}
             if(!frameworks.Contains(target,StringComparer.Ordinal)||request.TargetFramework.Length>0&&target!=request.TargetFramework){throw new ManagementException("InvalidRequest","プロジェクトのターゲットが一致しません。");}
             if(target!="net10.0"){throw new ManagementException("Unsupported","現在のDBソース同期はnet10.0を対象にしています。");}
             var files=ReadFiles(path,evaluation);
             var source=ReadProjectSource(files,evaluation,cancellation.Token);
             if(request.PreviewOnly){
-                return new("preview-"+id,path,frameworks,target,Namespaces(source),source){Configuration=request.Configuration,Configurations=configurations,CompilerOptimization=compiler,PreviewOnly=true};
+                return new("preview-"+id,path,frameworks,target,Namespaces(source),source){Configuration=request.Configuration,Configurations=configurations,PreviewOnly=true};
             }
             if(this.projects.Count>=16&&!this.projects.ContainsKey(id)){throw new ManagementException("Limit","同時に開けるソースプロジェクトは16件までです。");}
-            var workspace=SourceWorkspace.ImportProject(new(path,files){Configuration=request.Configuration,CompilerOptimization=compiler},source);
-            if(development is not null&&workspace.PendingConflictSource() is null){
-                if(request.DevelopmentPublication is{} version){workspace.AlignProjectPublication(version);}
-                if(request.DevelopmentDraft is{} draft){workspace.RefreshDevelopmentDraft(draft);}
-            }
+            var workspace=SourceWorkspace.ImportProject(new(path,files){Configuration=request.Configuration},source);
             var pending=workspace.PendingConflictSource();
             var current=workspace.Current;
             if(pending is null){current=workspace.Synchronize(current.Definition);}
@@ -154,7 +140,7 @@ public sealed partial class SourceProjectService:IManagementSourceOperations,IDi
             throw new ManagementException("InvalidRequest","DB定義のプロジェクトと net10.0 を選択してください。");
         }
         var projectHash=HashSourceFile(path)??throw new ManagementException("NotFound","定義プロジェクトがありません。");
-        var evaluation=await EvaluateAsync(path,request.TargetFramework,cancellationToken,request.Configuration,request.CompilerOptimization??"Default").ConfigureAwait(false);
+        var evaluation=await EvaluateAsync(path,request.TargetFramework,cancellationToken,request.Configuration).ConfigureAwait(false);
         var files=ReadFiles(path,evaluation);
         var hashes=new string[files.Length];
         var source=ReadProjectSource(files,evaluation,cancellationToken,hashes);
@@ -203,10 +189,9 @@ public sealed partial class SourceProjectService:IManagementSourceOperations,IDi
         }finally{this.gate.Release();}
     }
     public Task<SourceProjectDocument> CreateSourceProjectAsync(SourceProjectCreateRequest request,CancellationToken cancellationToken=default)=>
-        this.CreateSourceProjectAsync(request,null,null,cancellationToken);
+        this.CreateSourceProjectAsync(request,null,cancellationToken);
     internal async Task<SourceProjectDocument> CreateSourceProjectAsync(SourceProjectCreateRequest request,
-        Func<string,CancellationToken,Task<Draft>>? getDraft,
-        Func<string,CancellationToken,Task<DefinitionVersion>>? getPublished,CancellationToken cancellationToken){
+        Func<string,CancellationToken,Task<Draft>>? getDraft,CancellationToken cancellationToken){
         var current=request.Current with{Definition=request.Current.Definition.Freeze()};
         using var cancellation=CancellationTokenSource.CreateLinkedTokenSource(cancellationToken,this.stopping.Token);
         await this.gate.WaitAsync(cancellation.Token);
@@ -219,20 +204,11 @@ public sealed partial class SourceProjectService:IManagementSourceOperations,IDi
                     throw new ManagementException("Conflict","保管済みのDB下書きが変わっています。内容を確認してからプロジェクトを保存してください。");
                 }
             }
-            // 下書きから初めて作るときも、比較元には所有者が確認した公開版のファイルを使う。
-            var published=current.Definition.Source;
-            if(request.CreateDevelopmentSolution&&getPublished is not null&&current.BaseVersion>0){
-                var active=await getPublished(current.Definition.Id,cancellation.Token).ConfigureAwait(false);
-                if(active.Version!=current.BaseVersion||active.Definition.Id!=current.Definition.Id){
-                    throw new ManagementException("Conflict","公開版が変わっています。下書きの基準版を確認してください。");
-                }
-                published=active.Definition.Source.Freeze();
-            }
             var directory=FullPath(request.DirectoryPath);
             if(Directory.Exists(directory)&&Directory.EnumerateFileSystemEntries(directory).Any()){
                 throw new ManagementException("Conflict","空のプロジェクト保存先を指定してください。");
             }
-            var (initialWorkspace,projectPath)=SourceWorkspace.CreatePackageProjectCore(directory,current,published,request.DatabaseName,request.ProjectName,request.CreateDevelopmentSolution);
+            var (initialWorkspace,projectPath)=SourceWorkspace.CreatePackageProject(directory,current,current.Definition.Source,request.DatabaseName,request.ProjectName);
             if(saved is not null){initialWorkspace.MarkDraftSaved(saved);}
             var id=ProjectId(projectPath);
             var configuration=initialWorkspace.State.ProjectBinding!.Configuration;
@@ -261,7 +237,7 @@ public sealed partial class SourceProjectService:IManagementSourceOperations,IDi
     }
     private static SourceProjectDocument Document(string id,OpenProject project,SourceSnapshot source){
         var result=new SourceProjectDocument(id,project.Path,project.TargetFrameworks,project.TargetFramework,Namespaces(source),source.Freeze()){
-            Configuration=project.Configuration,CompilerOptimization=project.CompilerOptimization,Configurations=project.Configurations.ToArray(),
+            Configuration=project.Configuration,Configurations=project.Configurations.ToArray(),
             ReferenceTypes=project.References?.Types.ToArray()??[],TypeCompletionDiagnostic=project.TypeCompletionDiagnostic
         };
         if(project.Workspace.IsDatabaseProject){
@@ -272,8 +248,7 @@ public sealed partial class SourceProjectService:IManagementSourceOperations,IDi
     }
     public static string[] Namespaces(SourceSnapshot source)=>SourceStructure.Read(source).Namespaces;
     private static SourceProjectFile[] ReadFiles(string project,JsonElement evaluation){
-        var solution=DevelopmentSolution.RootFor(project);
-        var root=solution is null?Path.GetDirectoryName(project)!:Path.Combine(solution,"Server","Database");
+        var root=Path.GetDirectoryName(project)!;
         var result=new List<SourceProjectFile>();var physical=new HashSet<string>(PathComparer);
         var items=evaluation.GetProperty("Items");
         var compile=items.GetProperty("Compile").EnumerateArray();
@@ -285,7 +260,6 @@ public sealed partial class SourceProjectService:IManagementSourceOperations,IDi
             if(result.Count>=SourceEditor.MaxFiles){throw new ManagementException("Limit","ソースの件数上限を超えています。");}
             var relative=Path.GetRelativePath(root,path).Replace('\\','/');
             if(relative.StartsWith("../",StringComparison.Ordinal)||Path.IsPathRooted(relative)){
-                if(solution is not null){throw new ManagementException("InvalidRequest","Server/Database 外のソースを DB に含められません: "+path);}
                 relative="Linked/"+ProjectId(path)+"_"+Path.GetFileName(path);
             }
             result.Add(new(relative,path));
@@ -309,13 +283,11 @@ public sealed partial class SourceProjectService:IManagementSourceOperations,IDi
         }
         return result.Order(StringComparer.Ordinal).ToArray();
     }
-    private static async Task<JsonElement> EvaluateAsync(string path,string target,CancellationToken cancellationToken,string configuration="Debug",string compiler="Default",bool resolveReferences=false){
+    private static async Task<JsonElement> EvaluateAsync(string path,string target,CancellationToken cancellationToken,string configuration="Debug",bool resolveReferences=false){
         ValidateConfiguration(configuration);
         using var deadline=CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);deadline.CancelAfter(TimeSpan.FromSeconds(30));
         using var process=new Process{StartInfo=new(DotnetHost()){UseShellExecute=false,CreateNoWindow=true,WorkingDirectory=Path.GetDirectoryName(path)!,RedirectStandardOutput=true,RedirectStandardError=true}};
-        foreach(var argument in new[]{"msbuild",path,"-nologo","-v:quiet","-getItem:Compile,AdditionalFiles,_NETCoreAppVersionsForDefines,ReferencePath,Reference,ProjectReference","-getProperty:DefineConstants,TargetFramework,TargetFrameworks,TargetFrameworkIdentifier,TargetFrameworkVersion,DisableImplicitFrameworkDefines,Configuration,Configurations,TargetPath,ProjectAssetsFile,SeamlessCompilerOptimization,SeamlessOptimizationLevel,Optimize","-m:1","-nodeReuse:false","-p:Configuration="+configuration}){process.StartInfo.ArgumentList.Add(argument);}
-        var arguments=DatabaseBuildArguments(path,configuration,compiler);
-        foreach(var argument in arguments){process.StartInfo.ArgumentList.Add(argument);}
+        foreach(var argument in new[]{"msbuild",path,"-nologo","-v:quiet","-getItem:Compile,AdditionalFiles,_NETCoreAppVersionsForDefines,ReferencePath,Reference,ProjectReference","-getProperty:DefineConstants,TargetFramework,TargetFrameworks,TargetFrameworkIdentifier,TargetFrameworkVersion,DisableImplicitFrameworkDefines,Configuration,Configurations,TargetPath,ProjectAssetsFile","-m:1","-nodeReuse:false","-p:Configuration="+configuration}){process.StartInfo.ArgumentList.Add(argument);}
         if(resolveReferences){process.StartInfo.ArgumentList.Add("-target:ResolveReferences");process.StartInfo.ArgumentList.Add("-p:BuildProjectReferences=false");}
         if(target.Length>0){if(target.Length>128||target.Any(character=>!char.IsAsciiLetterOrDigit(character)&&character is not '.' and not '-')){throw new ManagementException("InvalidRequest","ターゲット名が不正です。");}process.StartInfo.ArgumentList.Add("-p:TargetFramework="+target);}
         if(!process.Start()){throw new ManagementException("Unavailable","SDKを起動できません。");}
@@ -324,16 +296,6 @@ public sealed partial class SourceProjectService:IManagementSourceOperations,IDi
             await Task.WhenAll(output,error,process.WaitForExitAsync(deadline.Token));
             if(process.ExitCode!=0){throw new ManagementException("ProjectEvaluation",await error+await output);}
             using var json=JsonDocument.Parse(await output);
-            if(arguments.Length!=0){
-                var properties=json.RootElement.GetProperty("Properties");
-                if(!DevelopmentSolution.Profiles.Contains(configuration,StringComparer.Ordinal)||
-                    properties.GetProperty("Configuration").GetString()!=configuration||
-                    properties.GetProperty("SeamlessOptimizationLevel").GetString()!=configuration[^1..]||
-                    properties.GetProperty("SeamlessCompilerOptimization").GetString()!=compiler||
-                    !bool.TryParse(properties.GetProperty("Optimize").GetString(),out var optimized)||optimized!=CompilerOptimized(configuration,compiler)){
-                    throw new ManagementException("ProjectEvaluation","DB または C# の最適化が選択した構成と一致しません。");
-                }
-            }
             return json.RootElement.Clone();
         }finally{
             if(!process.HasExited){process.Kill(entireProcessTree:true);await process.WaitForExitAsync();}

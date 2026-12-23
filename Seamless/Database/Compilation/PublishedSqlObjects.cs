@@ -1,3 +1,4 @@
+using System.Reflection;
 using System.Text.Json;
 using System.Runtime.CompilerServices;
 using Microsoft.CodeAnalysis;
@@ -63,11 +64,26 @@ internal sealed record PublishedSqlObjects(NativeSourceFile[] Files,string[] Def
         }
     }
 
-    internal static PublishedSqlObjects? ReadSource(Type database){
+    internal static PublishedSqlObjects? ReadSource(Type database)=>ReadSource(database,Assembly.GetEntryAssembly());
+    internal static PublishedSqlObjects? ReadSource(Type database,Assembly? server){
         using var stream=database.Assembly.GetManifestResourceStream(Resource);
-        if(stream is null){return null;}
+        if(stream is null){return ReadServerSource(database.Assembly.GetName().Name!,server);}
         var source=JsonSerializer.Deserialize<PublishedSqlObjects>(stream)??throw new InvalidDataException("公開 C# ソースが空です。");
         return source with{Defines=ReadDefines(database)??source.Defines};
+    }
+
+    /// <summary>IDE でビルドした DB の本文は、その DB を開く Server に埋め込まれている。Schema の DLL は Client にも渡るため、そこには入れない。</summary>
+    private static PublishedSqlObjects? ReadServerSource(string name,Assembly? server){
+        if(server?.GetManifestResourceInfo("Seamless.DatabaseSourceSettings/"+name) is null){return null;}
+        var prefix="Seamless.DatabaseSource/"+name+"/";
+        var files=server.GetManifestResourceNames().Where(resource=>resource.StartsWith(prefix,StringComparison.Ordinal))
+            .Select(resource=>new NativeSourceFile(resource[prefix.Length..].Replace('\\','/'),Read(resource))).ToArray();
+        var settings=Read("Seamless.DatabaseSourceSettings/"+name).Split([';','\r','\n',','],StringSplitOptions.TrimEntries|StringSplitOptions.RemoveEmptyEntries);
+        return new(files,settings[1..],settings[0].Equals("CheckOverflow=true",StringComparison.OrdinalIgnoreCase));
+        string Read(string resource){
+            using var reader=new StreamReader(server.GetManifestResourceStream(resource)!);
+            return reader.ReadToEnd();
+        }
     }
 
     private static string[]? ReadDefines(Type database){

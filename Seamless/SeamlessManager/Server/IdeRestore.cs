@@ -48,7 +48,7 @@ internal static class IdeRestore{
         SourceWorkspace.Atomic(Path.Combine(staging,"restore.json"),JsonSerializer.Serialize(info,ManagementJson.Options));
         Explain(staging,info,"復元準備済み","署名とデータを検証して復元した切替候補です。現在の DB は変更していません。切替待ちの間は削除しないでください。");
         Directory.CreateDirectory(Path.GetDirectoryName(ready)!);
-        Directory.Move(staging,ready);
+        GenerationFiles.Move(staging,ready);
         return info;
     }
 
@@ -73,7 +73,10 @@ internal static class IdeRestore{
             foreach(var folder in Directory.GetDirectories(switching)){
                 if(!Guid.TryParseExact(Path.GetFileName(folder),"N",out var id)){continue;}
                 var record=store.Read<SwitchRecord>("ideRestore",id.ToString("N"));
-                if(record is null||record.Info!=ReadInfo(Location(solution,"switching",id),id)){
+                if(record is null){
+                    throw new ManagementException("Conflict","途中で止まった切り替えが、もう一方の DB（運用用または開発用）にあります。対象を変えて開くと、続きから片付けます。");
+                }
+                if(record.Info!=ReadInfo(Location(solution,"switching",id),id)){
                     throw new InvalidDataException("切替の記録と管理領域が一致しません。");
                 }
                 ResolveSwitch(solution,store,record);
@@ -90,7 +93,7 @@ internal static class IdeRestore{
         return result.ToArray();
     }
 
-    internal static string Switch(string solution,string root,Guid id,Action<string>? checkpoint=null){
+    internal static string Switch(string solution,string root,Guid id,bool production=false,Action<string>? checkpoint=null){
         var ready=Location(solution,"ready",id);
         var info=ReadInfo(ready,id);
         var copy=Path.Combine(ready,"store");
@@ -114,6 +117,10 @@ internal static class IdeRestore{
             store.PlacementRecords<OperationInfo>("operation").Any(o=>(o.DefinitionId==info.DefinitionId||o.Database==prior.Database)&&o.State is OperationState.Running or OperationState.OutcomeUnknown)){
             throw new ManagementException("Conflict","対象 DB の識別情報、登録クエリ、未確定の操作を確認してください。");
         }
+        if(production&&saved.ArtifactHash!=prior.ArtifactHash){
+            // 運用用の Server は表の形を変えずに開くので、別の版の形へ替えると起動できなくなる。
+            throw new ManagementException("Conflict","今の運用用と違う版で作ったバックアップです。同じ版へ戻してから復元するか、開発用へ復元してください。");
+        }
         var source=ManagementPlacement.GenerationPath(copy,saved.StoragePath);
         var manifest=ManagementStore.ReadGenerationManifest(source);
         if((manifest.MetadataConsumer=="audit-v1")!=(audit is not null)||manifest.PublishedVersion!=saved.Version||manifest.Sha256!=saved.ArtifactHash){
@@ -135,10 +142,10 @@ internal static class IdeRestore{
         var record=new SwitchRecord(info,saved.StoragePath,prior.StoragePath,final,prior.Version,version,next.CreatedAt,manifest.AuditDestination);
         Directory.CreateDirectory(Path.GetDirectoryName(switching)!);
         store.Write(()=>store.Put("ideRestore",id.ToString("N"),record));
-        Directory.Move(ready,switching);
+        GenerationFiles.Move(ready,switching);
         try{
             Explain(switching,info,"切替処理中","切替処理の管理記録です。状態の確認が終わるまで削除禁止です。");
-            Directory.Move(ManagementPlacement.GenerationPath(Path.Combine(switching,"store"),saved.StoragePath),temp);
+            GenerationFiles.Move(ManagementPlacement.GenerationPath(Path.Combine(switching,"store"),saved.StoragePath),temp);
             SourceWorkspace.Atomic(Path.Combine(temp,"manifest.json"),JsonSerializer.Serialize(manifest with{PublishedVersion=version,AuditDestination=audit is null?null:store.InstanceId},ManagementJson.Options));
             checkpoint?.Invoke("staged");
             store.WritePublication(candidate,()=>{
@@ -166,11 +173,11 @@ internal static class IdeRestore{
             if(Directory.Exists(temp)){
                 var manifest=ManagementStore.ReadGenerationManifest(temp);
                 SourceWorkspace.Atomic(Path.Combine(temp,"manifest.json"),JsonSerializer.Serialize(manifest with{PublishedVersion=info.Version,AuditDestination=record.AuditDestination},ManagementJson.Options));
-                Directory.Move(temp,source);
+                GenerationFiles.Move(temp,source);
             }
             Explain(switching,info,"復元準備済み","切替が確定前に中断したため切替待ちに戻しました。削除しないでください。");
             var ready=Location(solution,"ready",id);
-            Directory.Move(switching,ready);
+            GenerationFiles.Move(switching,ready);
             return ready;
         }
         var receipt=Location(solution,"switched",id);
@@ -200,7 +207,7 @@ internal static class IdeRestore{
             switching 内にある間は削除禁止です。switched 内に移動後、復元結果を確認し、調査に必要な記録を保存したら、
             switched 内のこの操作 ID のフォルダー全体を削除できます。削除するとこの記録は失われます。
             """);
-        Directory.Move(switching,receipt);
+        GenerationFiles.Move(switching,receipt);
         return active;
     }
 
@@ -209,7 +216,7 @@ internal static class IdeRestore{
         var review=Location(solution,"review",id);
         var info=ReadInfo(ready,id);
         Directory.CreateDirectory(Path.GetDirectoryName(review)!);
-        Directory.Move(ready,review);
+        GenerationFiles.Move(ready,review);
         Explain(review,info,"確認用の復元コピー","切り替えずに内容を確認するためのコピーです。確認を終え、使用中の接続を閉じ、必要なデータを保存した後、この操作 ID のフォルダー全体を削除できます。稼働中の DB には影響しません。");
         return review;
     }

@@ -38,31 +38,66 @@ public sealed record DatabaseTableDeclaration(string Path,PropertyInfo[] Access)
 public abstract partial class DatabaseContainer{
     private static readonly global::System.Diagnostics.ActivitySource RelationAssignmentActivities=new("Seamless.Database.RelationAssignments");
 
-    private sealed record RelationValidator(string Constraint,string Child,string Parent,Action<DatabaseContainer,TransactionScope?,DatabaseTransactionState?,Dictionary<object,ChildScan>?> Validate,
+    private sealed record RelationValidator(string Constraint,string Child,string Parent,bool ChecksExistingRows,Action<DatabaseContainer,TransactionScope?,DatabaseTransactionState?,Dictionary<object,ChildScan>?> Validate,
         Action<Func<string,IEnumerable>,Func<string,object,bool>,CancellationToken> ValidateProjected);
     private sealed record ChildScan(IEnumerable Rows,List<Action<object>> Checks);
     private RelationValidator[]? relationValidators;
     internal Action<RelationValidationWork>? ObserveRelationValidation{get;set;}
-    private RelationValidator[] RelationValidators=>this.relationValidators??=BuildRelationValidators(this.GetType());
+    private RelationValidator[] RelationValidators=>this.relationValidators??=BuildRelationValidators(this.GetType(),this.Options.GatewayProfile is null);
     public static void ValidateRelationDeclarations(Type databaseType){_ = BuildRelationValidators(databaseType);}
-    private static RelationValidator[] BuildRelationValidators(Type databaseType){
+    // Gateway は規則の一覧(ForeignKeyRules)を自分で検査し、連鎖動作も行う。ここでは属性だけを見る。
+    private static RelationValidator[] BuildRelationValidators(Type databaseType,bool includeRules=true){
         var tables=DatabaseTableDeclaration.Read(databaseType);var result=new List<RelationValidator>();var names=new global::System.Collections.Generic.HashSet<string>(StringComparer.Ordinal);
         // [外部キー/宣言] 子の行型の列に付けた [ForeignKey<参照先>] から読む。参照先の表は、行型が参照先の型である表。
-        foreach(var child in tables){foreach(var relation in DatabaseNames.ForeignKeys(child.Property.PropertyType.GenericTypeArguments[^1])){
-            var parents=tables.Where(table=>table.Property.PropertyType.GenericTypeArguments[^1]==relation.Referenced).ToArray();
-            if(parents.Length!=1){throw new InvalidOperationException((parents.Length==0?"Referenced table not found: ":"Referenced table is ambiguous: ")+relation.Referenced.FullName);}
-            var parent=parents[0];
-            var name=relation.Name??DatabaseNames.ForeignKeyName(DatabaseNames.TableOf(child),DatabaseNames.TableOf(parent),relation.Columns.Select(DatabaseNames.Of));
-            if(!names.Add(name)){throw new InvalidOperationException("Duplicate foreign key: "+name);}
-            var childTypes=child.Property.PropertyType.GenericTypeArguments;var parentTypes=parent.Property.PropertyType.GenericTypeArguments;
-            if(childTypes.Length!=2||parentTypes.Length!=2){throw new NotSupportedException("Foreign keys require keyed tables: "+name);}
+        foreach(var child in tables){
+            var row=child.Property.PropertyType.GenericTypeArguments[^1];
+            var rules=includeRules?SqlTableDeclarations.ForeignKeys(row):[];
+            foreach(var relation in DatabaseNames.ForeignKeys(row)){
+                if(rules.Any(rule=>rule.IsSameReference(relation))){continue;}
+                var parents=tables.Where(table=>table.Property.PropertyType.GenericTypeArguments[^1]==relation.Referenced).ToArray();
+                if(parents.Length!=1){throw new InvalidOperationException((parents.Length==0?"Referenced table not found: ":"Referenced table is ambiguous: ")+relation.Referenced.FullName);}
+                var parent=parents[0];
+                var name=relation.Name??DatabaseNames.ForeignKeyName(DatabaseNames.TableOf(child),DatabaseNames.TableOf(parent),relation.Columns.Select(DatabaseNames.Of));
+                if(!names.Add(name)){throw new InvalidOperationException("Duplicate foreign key: "+name);}
+                var childTypes=child.Property.PropertyType.GenericTypeArguments;var parentTypes=parent.Property.PropertyType.GenericTypeArguments;
+                if(childTypes.Length!=2||parentTypes.Length!=2){throw new NotSupportedException("Foreign keys require keyed tables: "+name);}
+                result.Add(Create(child,parent,name,relation.Columns.Select(static column=>column.Name).ToArray(),relation.ReferencedColumns.Select(static column=>column.Name).ToArray(),true));
+            }
+            // 取り込んだ外部キー。SQL Server の制約名はスキーマごとなので、同じ名前が2つあってもよい。
+            foreach(var rule in rules){
+                if(rule.IsDisabled){continue;}
+                var parents=tables.Where(table=>table.Property.PropertyType.GenericTypeArguments[^1]==rule.ReferencedRow).ToArray();
+                if(parents.Length!=1){throw new InvalidOperationException((parents.Length==0?"Referenced table not found: ":"Referenced table is ambiguous: ")+rule.ReferencedRow.FullName);}
+                if(!CanCheck(child,parents[0],rule)){continue;}
+                result.Add(Create(child,parents[0],rule.Name,rule.Columns.Select(static pair=>pair.Column).ToArray(),rule.Columns.Select(static pair=>pair.ReferencedColumn).ToArray(),!rule.IsNotTrusted));
+            }
+        }return result.ToArray();
+        static RelationValidator Create(DatabaseTableDeclaration child,DatabaseTableDeclaration parent,string name,string[] columns,string[] referencedColumns,bool checksExistingRows){
+            var childTypes=child.Property.PropertyType.GenericTypeArguments;
+            var parentTypes=parent.Property.PropertyType.GenericTypeArguments;
             var method=typeof(DatabaseContainer).GetMethod(nameof(CreateRelationValidator),BindingFlags.NonPublic|BindingFlags.Static)!.MakeGenericMethod(childTypes[0],childTypes[1],parentTypes[0],parentTypes[1]);
-            try{result.Add((RelationValidator)method.Invoke(null,[child,parent,name,relation.Columns.Select(static column=>column.Name).ToArray(),relation.ReferencedColumns.Select(static column=>column.Name).ToArray()])!);}catch(TargetInvocationException error)when(error.InnerException is not null){global::System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(error.InnerException).Throw();throw;}
-        }}return result.ToArray();
+            try{return (RelationValidator)method.Invoke(null,[child,parent,name,columns,referencedColumns,checksExistingRows])!;}
+            catch(TargetInvocationException error)when(error.InnerException is not null){global::System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(error.InnerException).Throw();throw;}
+        }
+    }
+    /// <summary>
+    /// 取り込んだ外部キーを行の変更で検査できるか。参照先の主キー全体を同じ型の列で指すものだけを検査する。
+    /// できないものは、取り込みの下見が SQL_FOREIGN_KEY_WRITE_PATH として同じ条件で知らせる(CSharpDatabaseGenerator.KeyIssues)。
+    /// </summary>
+    private static bool CanCheck(DatabaseTableDeclaration child,DatabaseTableDeclaration parent,TableForeignKey rule){
+        var childTypes=child.Property.PropertyType.GenericTypeArguments;
+        var parentTypes=parent.Property.PropertyType.GenericTypeArguments;
+        if(childTypes.Length!=2||parentTypes.Length!=2){return false;}
+        var keys=parentTypes[0].GetProperties(BindingFlags.Public|BindingFlags.Instance).Where(static property=>property.GetIndexParameters().Length==0)
+            .ToDictionary(static property=>property.Name,static property=>property.PropertyType,StringComparer.Ordinal);
+        return keys.Count==rule.Columns.Length&&rule.Columns.All(pair=>{
+            var column=childTypes[1].GetProperty(pair.Column)??throw new InvalidOperationException("Foreign key column not found: "+pair.Column);
+            return keys.Remove(pair.ReferencedColumn,out var type)&&(Nullable.GetUnderlyingType(column.PropertyType)??column.PropertyType)==type;
+        });
     }
     // 覚える参照先の上限。超えたら忘れて覚え直すので、メモリは増え続けない。
     private const int ConfirmedReferenceLimit=1<<16;
-    private static RelationValidator CreateRelationValidator<TChildKey,TChild,TParentKey,TParent>(DatabaseTableDeclaration child,DatabaseTableDeclaration parent,string relationName,string[] relationColumns,string[] referencedColumns)
+    private static RelationValidator CreateRelationValidator<TChildKey,TChild,TParentKey,TParent>(DatabaseTableDeclaration child,DatabaseTableDeclaration parent,string relationName,string[] relationColumns,string[] referencedColumns,bool checksExistingRows)
         where TChildKey:struct where TChild:struct where TParentKey:struct where TParent:struct{
         var keyFields=typeof(TParentKey).GetProperties(BindingFlags.Public|BindingFlags.Instance).Where(field=>field.GetIndexParameters().Length==0).ToArray();
         if(relationColumns.Length==0||relationColumns.Length!=referencedColumns.Length||relationColumns.Distinct().Count()!=relationColumns.Length||referencedColumns.Length!=keyFields.Length||referencedColumns.Distinct().Count()!=keyFields.Length||!keyFields.All(field=>referencedColumns.Contains(field.Name,StringComparer.Ordinal))){throw new InvalidOperationException("Foreign key must reference the complete primary key: "+relationName);}
@@ -80,7 +115,7 @@ public abstract partial class DatabaseContainer{
             }
             return (TParentKey)constructor.Invoke(values);
         }
-        ForeignKeyViolationException Violation()=>new(relationName,"Foreign key '"+relationName+"' has no referenced row: "+child.Path+" -> "+parent.Path);
+        ForeignKeyViolationException Violation()=>new(relationName,$"外部キー「{relationName}」に反します。{child.Path} の行が、{parent.Path} にない行を参照しています。");
         // 子の全行を確かめる。親の表がメモリに載らないと、探すたびにディスクを読む。同じ参照先を何度も探さないよう、確かめたものを覚える。
         void CheckAll(IEnumerable<TChild> rows,Func<TParentKey,bool> contains,IEqualityComparer<TParentKey>? comparer,CancellationToken cancellation=default){
             var confirmed=new global::System.Collections.Generic.HashSet<TParentKey>(comparer);
@@ -92,7 +127,7 @@ public abstract partial class DatabaseContainer{
                 confirmed.Add(key);
             }
         }
-        return new(relationName,child.Path,parent.Path,(database,scope,legacy,scans)=>{
+        return new(relationName,child.Path,parent.Path,checksExistingRows,(database,scope,legacy,scans)=>{
             var childTable=(StoredTable<TChildKey,TChild>)child.GetTable(database);var parentTable=(StoredTable<TParentKey,TParent>)parent.GetTable(database);
             var childCollection=scope is null?null:database.GetTransactionCollection(scope,childTable);
             var parentCollection=scope is null?null:database.GetTransactionCollection(scope,parentTable);
@@ -135,7 +170,7 @@ public abstract partial class DatabaseContainer{
         var checkedRelations=new global::System.Collections.Generic.HashSet<RelationValidator>();
         return table=>{
             foreach(var relation in validators){
-                if((relation.Child==table||relation.Parent==table)&&!checkedRelations.Contains(relation)){
+                if(relation.ChecksExistingRows&&(relation.Child==table||relation.Parent==table)&&!checkedRelations.Contains(relation)){
                     relation.ValidateProjected(rows,contains,cancellation);
                     checkedRelations.Add(relation);
                 }
@@ -143,7 +178,7 @@ public abstract partial class DatabaseContainer{
         };
     }
     /// <summary>未公開の構築結果も通常取引と同じ検査を使用する。</summary>
-    public void ValidateRelations(){foreach(var relation in this.RelationValidators){relation.Validate(this,null,null,null);}}
+    public void ValidateRelations(){foreach(var relation in this.RelationValidators){if(relation.ChecksExistingRows){relation.Validate(this,null,null,null);}}}
     private void ValidateRelations(TransactionScope scope){
         if(this.ambientTransaction.Value is null){this.ValidateRelationChanges(scope,null);}
         this.ValidateDatabaseConstraintChanges(scope);
@@ -294,7 +329,7 @@ public abstract partial class DatabaseContainer{
     internal void CheckTruncateReferences(string tableName){
         foreach(var relation in this.RelationValidators){
             if(relation.Parent==tableName&&relation.Child!=tableName){
-                throw new ForeignKeyViolationException(relation.Constraint,$"Table '{tableName}' is referenced by foreign key '{relation.Constraint}' on '{relation.Child}'.");
+                throw new ForeignKeyViolationException(relation.Constraint,$"表 {tableName} は、{relation.Child} の外部キー「{relation.Constraint}」から参照されています。");
             }
         }
     }

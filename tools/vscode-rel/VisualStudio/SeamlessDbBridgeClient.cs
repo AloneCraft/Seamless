@@ -15,6 +15,7 @@ internal sealed class SeamlessDbBridgeClient:IDisposable{
     private readonly string serverDll;
     private readonly string solutionRoot;
     private readonly object gate=new object();
+    private readonly object writing=new object();
     private Process process;
     private int sequence;
     private bool disposed;
@@ -42,34 +43,56 @@ internal sealed class SeamlessDbBridgeClient:IDisposable{
         this.process=Process.Start(start)??throw new InvalidOperationException("ide-management-bridge を起動できませんでした。");
     }
 
-    public Task<JToken> RequestAsync(string method,object parameters=null,CancellationToken cancellationToken=default){
+    /// <summary>target は production(運用用)または development(開発用)。省略時は開発用。</summary>
+    /// <remarks>取り消すと .NET 側へ中止を伝え、後片付けが終わってから OperationCanceledException になる。</remarks>
+    public Task<JToken> RequestAsync(string method,object parameters=null,CancellationToken cancellationToken=default,string target=null,Action<string> progress=null){
         if(string.IsNullOrWhiteSpace(method)){throw new ArgumentException("method が必要です。",nameof(method));}
         cancellationToken.ThrowIfCancellationRequested();
         return Task.Run(()=>{
             lock(this.gate){
                 cancellationToken.ThrowIfCancellationRequested();
                 this.EnsureStarted();
-                var id=(++this.sequence).ToString(System.Globalization.CultureInfo.InvariantCulture);
-                var payload=new JObject{["id"]=id,["method"]=method};
-                if(parameters!=null){payload["params"]=JToken.FromObject(parameters);}
-                // Visual Studio の既定コードページに依存せず日本語の DB 名・表名を送る。
-                var requestBytes=Encoding.UTF8.GetBytes(payload.ToString(Formatting.None)+"\n");
-                var input=this.process.StandardInput.BaseStream;
-                input.Write(requestBytes,0,requestBytes.Length);
-                input.Flush();
-                var line=this.process.StandardOutput.ReadLine();
-                if(line==null){throw new IOException("ide-management-bridge が応答前に終了しました。");}
-                var response=JObject.Parse(line);
-                if(response.Value<bool>("ok")){return response["result"];}
-                var code=response.Value<string>("errorCode")??"Error";
-                var message=response.Value<string>("message")??code;
-                throw new InvalidOperationException(code+": "+message);
+                var id=this.NextId();
+                this.Write(id,method,parameters,target);
+                using(cancellationToken.Register(()=>this.Write(this.NextId(),"cancel",new{id},null))){
+                    while(true){
+                        var line=this.process.StandardOutput.ReadLine();
+                        if(line==null){throw new IOException("ide-management-bridge が応答前に終了しました。");}
+                        var response=JObject.Parse(line);
+                        // 取り消しの受付の返事など、この要求以外の行は読み飛ばす。
+                        if(response.Value<string>("id")!=id){continue;}
+                        if(response["progress"]!=null){
+                            progress?.Invoke(response.Value<string>("progress"));
+                            continue;
+                        }
+                        if(response.Value<bool>("ok")){return response["result"];}
+                        var code=response.Value<string>("errorCode")??"Error";
+                        if(code=="Cancelled"){throw new OperationCanceledException(cancellationToken);}
+                        throw new SeamlessDbBridgeException(code,response.Value<string>("message")??code);
+                    }
+                }
             }
-        },cancellationToken);
+        });
+    }
+
+    private string NextId()=>Interlocked.Increment(ref this.sequence).ToString(System.Globalization.CultureInfo.InvariantCulture);
+
+    private void Write(string id,string method,object parameters,string target){
+        var payload=new JObject{["id"]=id,["method"]=method};
+        if(parameters!=null){payload["params"]=JToken.FromObject(parameters);}
+        if(target!=null){payload["target"]=target;}
+        // Visual Studio の既定コードページに依存せず日本語の DB 名・表名を送る。
+        var bytes=Encoding.UTF8.GetBytes(payload.ToString(Formatting.None)+"\n");
+        lock(this.writing){
+            var input=this.process.StandardInput.BaseStream;
+            input.Write(bytes,0,bytes.Length);
+            input.Flush();
+        }
     }
 
     public void Dispose(){
-        lock(this.gate){
+        // 応答待ちの要求があっても閉じられるよう、gate は取らない。
+        lock(this.writing){
             if(this.disposed){return;}
             this.disposed=true;
             var current=this.process;
@@ -81,4 +104,10 @@ internal sealed class SeamlessDbBridgeClient:IDisposable{
             }
         }
     }
+}
+
+/// <summary>橋渡しが返した失敗。Message は利用者へそのまま見せられる文。</summary>
+internal sealed class SeamlessDbBridgeException:InvalidOperationException{
+    public string Code{get;}
+    public SeamlessDbBridgeException(string code,string message):base(message){this.Code=code;}
 }

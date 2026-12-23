@@ -18,7 +18,7 @@ public sealed partial class InProcessManagementHost:IManagementSourceOperations{
         return await this.InvokeAsync((service,user)=>service.ImportSolutionDraft(user,input),cancellationToken).ConfigureAwait(false);
     }
     public Task<SourceProjectDocument> SynchronizeSourceProjectAsync(SourceProjectSynchronization request,CancellationToken cancellationToken=default)=>this.sourceProjects.SynchronizeSourceProjectAsync(request,cancellationToken);
-    public Task<SourceProjectDocument> CreateSourceProjectAsync(SourceProjectCreateRequest request,CancellationToken cancellationToken=default)=>this.sourceProjects.CreateSourceProjectAsync(request,this.GetDraftAsync,this.GetDefinitionAsync,cancellationToken);
+    public Task<SourceProjectDocument> CreateSourceProjectAsync(SourceProjectCreateRequest request,CancellationToken cancellationToken=default)=>this.sourceProjects.CreateSourceProjectAsync(request,this.GetDraftAsync,cancellationToken);
     public Task<Draft> SaveSourceProjectDraftAsync(string id,CancellationToken cancellationToken=default)=>
         this.sourceProjects.SaveDatabaseDraftAsync(id,this,cancellationToken);
     public Task<SourceProjectBuild> InspectSourceProjectBuildAsync(SourceProjectBuildRequest request,CancellationToken cancellationToken=default)=>

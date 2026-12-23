@@ -576,20 +576,14 @@ function Get-ExePath([string]$projectRel, [string]$configuration) {
 
 $launchFile = Read-TextFile '.vscode/launch.json'
 $launch = $launchFile.Text | ConvertFrom-Json
-$relaySettings = (Read-TextFile 'tools/dev-env/net-throttle/presets.json').Text | ConvertFrom-Json
-$relayPrefix = '通信を遅くして試す: '
 $serverProfile = 'Seamless 開発サーバー'
 $stageProfilePrefix = 'FLinq 段階別デバッグ · '
 $clientProfile = 'Seamless テストクライアント'
-$serverRelayProfile = 'Seamless 開発サーバー(中継用)'
-$combinedProfile = 'SeamlessDB Server + Manager + Client'
+$combinedProfile = 'SeamlessDB Server + Client'
 $serverArgs = @('ide-server')
-$relayArgs = @('--listen', [string]$relaySettings.listenPort, '--target', "127.0.0.1:$($relaySettings.targetPort)")
-$serverRelayArgs = @('ide-server', '--manager-https', '--manager-port', [string]$relaySettings.targetPort,
-    '--manager-public-port', [string]$relaySettings.listenPort)
 $manual = New-Object System.Collections.Generic.List[object]
 foreach ($c in @($launch.configurations)) {
-    if ($c.name.StartsWith($LaunchPrefix) -or $c.name.StartsWith($stageProfilePrefix) -or $c.name -in @($serverProfile, $serverRelayProfile, '通信を遅くする中継')) { continue }
+    if ($c.name.StartsWith($LaunchPrefix) -or $c.name.StartsWith($stageProfilePrefix) -or $c.name -eq $serverProfile) { continue }
     $c = Repair-Strings $c '.vscode/launch.json'
     $hasPreLaunch = $c.PSObject.Properties.Name -contains 'preLaunchTask'
     if ($c.type -eq 'coreclr' -and $hasPreLaunch -and $c.preLaunchTask) {
@@ -614,7 +608,6 @@ foreach ($c in @($launch.configurations)) {
 }
 
 $serverProject = Repair-PathText 'Seamless/Database/Server/Server.csproj' '起動メニュー'
-$managerProject = Repair-PathText 'Seamless/SeamlessManager/SeamlessManager.csproj' '起動メニュー'
 $clientProject = Repair-PathText 'Samples/Sample.Management.Client/Sample.Management.Client.csproj' '起動メニュー'
 $benchmarkProject = Repair-PathText 'Benchmark/Benchmark.Dynamic.UI/Benchmark.Dynamic.UI.csproj' '起動メニュー'
 $stageProject = Repair-PathText 'Samples/Sample.FLinq.Stages/Sample.FLinq.Stages.csproj' '起動メニュー'
@@ -626,7 +619,6 @@ if ($serverDeployTask -notin @($tasks.tasks | ForEach-Object { $_.label })) {
 }
 $serverConfigurations = [ordered]@{}
 $serverConfigurations[$serverProfile] = $serverArgs
-$serverConfigurations[$serverRelayProfile] = $serverRelayArgs
 $codeServerConfigurations = @(
     foreach ($name in $serverConfigurations.Keys) {
         $config = [ordered]@{
@@ -634,7 +626,6 @@ $codeServerConfigurations = @(
             program = "$serverWork/Server.exe"; cwd = $serverWork
             console = 'internalConsole'; args = $serverConfigurations[$name]; preLaunchTask = $serverDeployTask
         }
-        if ($name -eq $serverRelayProfile) { $config.presentation = [pscustomobject]@{ hidden = $true } }
         [pscustomobject]$config
     }
 )
@@ -668,36 +659,6 @@ foreach ($name in $serverConfigurations.Keys) {
     }
 }
 Write-ProjectLaunchSettings $serverSettings
-
-$managerSettings = Read-ProjectLaunchSettings $managerProject
-foreach ($key in @($managerSettings.Settings.profiles.Keys)) {
-    if ($key.StartsWith('中継 ')) { $managerSettings.Settings.profiles.Remove($key) }
-}
-$relayConfigurations = New-Object System.Collections.Generic.List[object]
-$relayCompounds = New-Object System.Collections.Generic.List[object]
-foreach ($delay in $relaySettings.roundTripMs) {
-    foreach ($bandwidth in $relaySettings.bandwidths) {
-        $condition = "遅れ${delay}ms・$($bandwidth.name)"
-        $target = "中継 $condition"
-        $name = $relayPrefix + $condition
-        $codeTarget = $LaunchPrefix + $target
-        $args = @($relayArgs + @('--condition', $condition))
-        $relayConfigurations.Add([pscustomobject][ordered]@{
-            name = $codeTarget; type = 'node'; request = 'launch'
-            program = '${workspaceFolder}/tools/dev-env/net-throttle/relay.mjs'
-            args = $args; console = 'internalConsole'; presentation = [pscustomobject]@{ hidden = $true }
-        })
-        $relayCompounds.Add([pscustomobject][ordered]@{ name = $name; configurations = @($serverRelayProfile, $codeTarget); stopAll = $true })
-        $managerSettings.Settings.profiles[$target] = [ordered]@{
-            commandName = 'Executable'; executablePath = 'node'
-            workingDirectory = '../../tools/dev-env/net-throttle'
-            commandLineArgs = 'relay.mjs ' + ($args -join ' ')
-        }
-        $vsProjects[$name] = @((New-VsStartupProject $serverProject $serverRelayProfile),
-            (New-VsStartupProject $managerProject $target 'StartWithoutDebugging'))
-    }
-}
-Write-ProjectLaunchSettings $managerSettings
 
 $benchmarkSettings = Read-ProjectLaunchSettings $benchmarkProject
 $benchmarkDefault = 'Benchmark.Dynamic.UI'
@@ -773,19 +734,15 @@ $combined = [pscustomobject][ordered]@{
     stopAll = $true
 }
 $compounds = @($combined) + @($launch.compounds | Where-Object {
-    $_.name -ne $combinedProfile -and -not $_.name.StartsWith($relayPrefix) -and
-        $_.name -ne '通信を遅くして試す(開発サーバー + 中継)'
-}) + $relayCompounds.ToArray()
+    $_.name -ne $combinedProfile
+})
 $newLaunch = [ordered]@{
     version = $launch.version
-    configurations = @($codeServerConfigurations + $codeStageConfigurations + $manual.ToArray() + $sortedGenerated + $relayConfigurations.ToArray())
+    configurations = @($codeServerConfigurations + $codeStageConfigurations + $manual.ToArray() + $sortedGenerated)
     compounds = $compounds
 }
 foreach ($p in @($launch.PSObject.Properties)) {
-    if ($p.Name -eq 'inputs') {
-        $inputs = @($p.Value | Where-Object { $_.id -ne '中継の条件' })
-        if ($inputs.Count -gt 0) { $newLaunch.inputs = $inputs }
-    } elseif ($p.Name -notin @('version', 'configurations', 'compounds')) { $newLaunch[$p.Name] = $p.Value }
+    if ($p.Name -notin @('version', 'configurations', 'compounds')) { $newLaunch[$p.Name] = $p.Value }
 }
 # ---------------------------------------------------------------- 4. VS / VS Code 共通のメニュー表示
 

@@ -12,17 +12,30 @@ internal static partial class TypedMigration{
     private delegate void RowWriter(IEnumerable<object[]> rows,CancellationToken cancellation,Action rowCopied,DatabaseContainer.UnpublishedSnapshotBuilder? snapshot);
     private delegate void TableCopy(object source,CancellationToken cancellation,Action rowCopied,DatabaseContainer.UnpublishedSnapshotBuilder? snapshot);
     private static bool SameAssemblyName(Type before,Type after)=>string.Equals(before.Assembly.GetName().Name,after.Assembly.GetName().Name,StringComparison.OrdinalIgnoreCase);
-    private static bool UseValueBridge(Type before,Type after,TablePlan[] tables)=>SameAssemblyName(before,after)||tables.Any(table=>table.Types.Any(type=>type.IsCollectible));
-    private static CompiledMigration CompileReader(Type before,Type after,byte[] beforeBytes,TablePlan[] tables,CapturedSourceBuild? beforeBuild){
+    private static bool UseValueBridge(Type before,Type after,TablePlan[] tables)=>SameAssemblyName(before,after)||tables.Any(table=>table.Method is not null||table.Types.Any(type=>type.IsCollectible));
+    private static CompiledMigration CompileReader(Type before,Type after,byte[] beforeBytes,TablePlan[] tables,CapturedSourceBuild? beforeBuild,byte[]? afterBytes=null,byte[]? migrationCode=null){
+        var usesCode=tables.Any(table=>table.Method is not null);
+        if(usesCode&&(migrationCode is null||afterBytes is null||SameAssemblyName(before,after))){
+            throw new ManagementException("MigrationRequired","Migration プロジェクトの DLL を読み込めません。ソリューションをビルドし直してください。");
+        }
         //同名の新旧DLLを一つのALCへ束縛できないため、旧型だけを参照する読み出し側を生成する。
-        var code=new StringBuilder("extern alias previous;public static class Migration{");
+        var code=new StringBuilder("extern alias previous;");
+        if(usesCode){code.Append("extern alias next;");}
+        code.Append("public static class Migration{");
         var converter=new MigrationValueConverter(before.Assembly,after.Assembly);
         for(var index=0;index<tables.Length;index++){
             var table=tables[index];var parameters=table.Types;
-            code.Append("public static global::System.Collections.Generic.IEnumerable<object[]> Read").Append(index).Append("(object source,global::System.Threading.CancellationToken cancellation){var before=(previous::").Append(TypeName(before)).Append(")source;foreach(var row in before.").Append(Access(table.Before.Path)).Append("){cancellation.ThrowIfCancellationRequested();yield return new object[]{");
+            code.Append("public static global::System.Collections.Generic.IEnumerable<object[]> Read").Append(index).Append("(object source,global::System.Threading.CancellationToken cancellation){var before=(previous::").Append(TypeName(before)).Append(")source;foreach(var row in before.").Append(Access(table.Before.Path)).Append("){cancellation.ThrowIfCancellationRequested();");
+            if(table.Method is not null){AppendCall(code,table,after.Assembly);}
+            code.Append("yield return new object[]{");
             for(var column=0;column<parameters.Length;column++){
                 if(column>0){code.Append(',');}
                 if(UsesDefault(table,column)){code.Append("null");continue;}
+                if(table.IsOutput(column)){
+                    code.Append("(object)").Append(table.Values[column]);
+                    if(table.RequiredValues[column] is{} missing){code.Append(NullCheck(missing));}
+                    continue;
+                }
                 var type=converter.Prepare(parameters[column]);
                 if(table.RequiredValues[column] is{} message){
                     code.Append(CheckedExpression(table.Values[column],type,message,before.Assembly,"previous::"));continue;
@@ -36,6 +49,10 @@ internal static partial class TypedMigration{
             foreach(var dependency in beforeBuild.Build.Dependencies.Where(dependency=>!dependency.Shared)){
                 references.Add(MetadataReference.CreateFromImage(beforeBuild.Bytes(dependency.Path)));
             }
+        }
+        if(usesCode){
+            references.Add(MetadataReference.CreateFromImage(afterBytes!,new MetadataReferenceProperties(aliases:["next"])));
+            references.Add(MetadataReference.CreateFromImage(migrationCode!));
         }
         return Emit(code,references);
     }
@@ -61,6 +78,7 @@ internal static partial class TypedMigration{
             var table=tables[index];var reader=readerAssembly.GetType("Migration")!.GetMethod("Read"+index)!.CreateDelegate<Func<object,CancellationToken,IEnumerable<object[]>>>();
             var converter=new MigrationValueConverter(before.Assembly,after.Assembly);
             for(var parameter=0;parameter<table.Types.Length;parameter++){
+                if(table.IsOutput(parameter)){continue;}
                 if(UsesDefault(table,parameter)){converter.PrepareDefault(table.Types[parameter]);}
                 else{converter.Prepare(table.Types[parameter]);}
             }
@@ -68,7 +86,7 @@ internal static partial class TypedMigration{
             var factory=typeof(TypedMigration).GetMethod(method,BindingFlags.Static|BindingFlags.NonPublic)!.MakeGenericMethod(types).CreateDelegate<Func<object,TablePlan,RowWriter>>();
             var writer=factory(table.After.GetTable(after.Database),table);
             copies[index]=(source,cancellation,rowCopied,snapshot)=>{
-                var rows=converter.ConvertRows(reader(source,cancellation),table.Types,after.Database.ExecutionResources.Budget,cancellation);
+                var rows=converter.ConvertRows(reader(source,cancellation),table.Types,after.Database.ExecutionResources.Budget,cancellation,table.IsOutput);
                 writer(rows,cancellation,rowCopied,snapshot);
             };
         }

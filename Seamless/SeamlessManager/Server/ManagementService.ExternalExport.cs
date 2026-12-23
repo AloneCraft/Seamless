@@ -17,6 +17,23 @@ internal sealed record DatabaseExportResult(IReadOnlyDictionary<string,long> Row
     internal OperationProgress? Timeline{get;init;}
 }
 
+internal sealed record DatabaseExportOutput(IReadOnlyDictionary<string,long> Rows,string? ScriptPath);
+/// <summary>IDE からの書き出しの実行。SQL ファイルへ書くときは、同じ PC の OutputPath へ保存する。</summary>
+internal sealed record DatabaseExportCommand(DatabaseExportRequest Request,string PreviewToken,bool ConfirmOmissions=false,string? OutputPath=null){
+    internal async Task<DatabaseExportOutput> SaveAsync(DatabaseExportResult result,CancellationToken cancellation){
+        if(result.Script is not{} script){return new(result.Rows,null);}
+        await using var source=script;
+        if(!Path.IsPathFullyQualified(this.OutputPath??"")){throw new ManagementException("InvalidRequest","保存先のファイルを指定してください。");}
+        var path=Path.GetFullPath(this.OutputPath!);
+        var temporary=path+"."+Guid.NewGuid().ToString("N")+".tmp";
+        try{
+            await using(var output=File.Create(temporary)){await source.CopyToAsync(output,cancellation).ConfigureAwait(false);}
+            File.Move(temporary,path,true);
+        }finally{File.Delete(temporary);}
+        return new(result.Rows,path);
+    }
+}
+
 internal interface IManagementExportOperations{
     Task<DatabaseExportPreview> PreviewExportAsync(DatabaseExportRequest request,CancellationToken cancellationToken);
     Task<DatabaseExportResult> ExportAsync(DatabaseExportRequest request,string previewToken,bool confirmOmissions,CancellationToken cancellationToken);

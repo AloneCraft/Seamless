@@ -1,0 +1,137 @@
+using System.Reflection;
+using System.Security.Cryptography;
+using System.Text.Json;
+using Seamless.Database;
+namespace Seamless.Management.Server;
+/// <summary>実行中の Server が、IDE からの状態照会と停止に答えるための情報。</summary>
+internal sealed record RunningApplication(bool Development,Action Stop);
+/// <summary>稼働中の Server の状態。起動時の引数は、版を切り替えた後に同じ条件で起動するために使う。</summary>
+internal sealed record ApplicationState(string[] Arguments,string WorkingDirectory,bool Development);
+internal sealed record ApplicationChange(string Base,string Bundle,string[] Changes,DiscardedData[] Discarded,Dictionary<string,long> Rows);
+public sealed partial class ManagementService{
+    internal RunningApplication? Application{get;set;}
+    internal object? HandleApplication(string operation,JsonElement payload,CancellationToken cancellation){
+        if(this.Application is not{} application){throw new ManagementException("Unsupported","この Server は、この操作に対応していません。");}
+        switch(operation){
+            case "stopApplication":
+                application.Stop();
+                return new ApplicationState(Environment.GetCommandLineArgs().Skip(1).ToArray(),Environment.CurrentDirectory,application.Development);
+            case "copyApplication":
+                var destination=payload.GetProperty("destination").GetString();
+                if(string.IsNullOrEmpty(destination)||!Path.IsPathFullyQualified(destination)||Directory.Exists(destination)){
+                    throw new ManagementException("InvalidRequest","写しの保存先には、まだ無いフォルダーを指定してください。");
+                }
+                using(var key=ECDsa.Create(ECCurve.NamedCurves.nistP256)){
+                    this.runtime.CreateOnlineBackup(this.ApplicationVersion().Definition.Id,Guid.NewGuid(),destination,key,cancellation);
+                    return key.ExportSubjectPublicKeyInfo();
+                }
+            default:throw new ManagementException("InvalidRequest","Server への操作が不正です。");
+        }
+    }
+    private DefinitionVersion? FindApplicationVersion(){
+        var databases=this.store.PlacementRecords<DefinitionVersion>("active").Where(item=>item.Definition.Kind==DefinitionKind.Database).ToArray();
+        if(databases.Length>1){throw new ManagementException("Conflict","管理領域に DB が複数あります。1つのソリューションで使える DB は1つです。");}
+        return databases.SingleOrDefault();
+    }
+    private DefinitionVersion ApplicationVersion()=>this.FindApplicationVersion()??throw new ManagementException("NotFound","管理領域に DB がありません。");
+    internal DatabaseContainer OpenProductionDatabase(Type type){
+        var active=this.ApplicationVersion();
+        if(!this.runtime.IsBuiltFrom(active,type.Assembly)){
+            throw new ManagementException("BuildMismatch","Server と運用用 DB の版が一致しません。同じ版のフォルダーにある Server と Store を使ってください。");
+        }
+        return this.runtime.OpenApplication(active,type);
+    }
+    internal Dictionary<string,long> ReadRowCounts()=>this.runtime.CountRows(this.ApplicationVersion());
+    internal async Task<DatabaseContainer> OpenDevelopmentDatabaseAsync(DevelopmentProjects projects,Type type,CancellationToken cancellation){
+        // Seamless や利用者の部品を更新しても、前の版の行を読めるようにする。違いがあれば必ず新しい版を作る。
+        this.runtime.AcceptHostUpdate=true;
+        var active=this.FindApplicationVersion();
+        if(active is null||!this.runtime.IsBuiltFrom(active,type.Assembly)){
+            var input=await ReadApplicationInputAsync(projects,type,cancellation).ConfigureAwait(false);
+            try{active=this.PublishApplication(input,projects,type,active,true,cancellation);}
+            catch(ManagementException error)when(active is not null&&error.Code is "MigrationRequired" or "MigrationFailed" or "Validation"){
+                throw new ManagementException(error.Code,"開発用 DB の行を新しい定義へ移せません。元の行は残っています。"+Environment.NewLine+error.Message+Environment.NewLine+
+                    "定義を直して起動し直すか、開発用 DB を作り直してください。");
+            }
+        }
+        var database=this.runtime.OpenApplication(active,type);
+        this.runtime.RemoveSupersededGenerations(active,cancellation);
+        return database;
+    }
+    /// <summary>運用用の写しを、実行中の Server と同じ DLL の版へ移す。</summary>
+    internal Dictionary<string,long> MigrateApplication(SourceProjectService.SolutionInput input,DevelopmentProjects projects,Type type,byte[] code,CancellationToken cancellation){
+        this.runtime.AcceptHostUpdate=true;
+        this.runtime.MigrationCode=code;
+        var active=this.PublishApplication(input,projects,type,this.FindApplicationVersion(),false,cancellation);
+        this.runtime.RemoveSupersededGenerations(active,cancellation);
+        return this.runtime.CountRows(active);
+    }
+    internal ApplicationChange PlanApplication(SourceProjectService.SolutionInput input,DevelopmentProjects projects,Type type,byte[] code,CancellationToken cancellation){
+        this.runtime.AcceptHostUpdate=true;
+        this.runtime.MigrationCode=code;
+        var active=this.FindApplicationVersion();
+        var (database,definition)=ReadApplication(input,projects,type,active);
+        var version=active?.Version??0;
+        var build=SourceBuildArtifactInspector.Inspect(DevelopmentContext(input,definition with{Source=input.Source},version),database.AssemblyPath,cancellation);
+        if(active is null){return new("",build.BundleHash,["新しい DB を作ります。"],[],[]);}
+        var derived=this.runtime.DeriveMigration(active,type,development:false);
+        return new(active.Definition.Id+"/"+active.ArtifactHash,build.BundleHash,this.runtime.DescribeApplicationChange(active,type,derived.Definition),derived.Discarded,this.runtime.CountRows(active));
+    }
+    internal static Task<SourceProjectService.SolutionInput> ReadApplicationInputAsync(DevelopmentProjects projects,Type type,CancellationToken cancellation)=>
+        SourceProjectService.ReadSolutionInputAsync(new(projects.SchemaProject,"net10.0"){Configuration=projects.ReadConfiguration(type.Assembly)},cancellation);
+    private static (DevelopmentDatabase Database,Definition Definition) ReadApplication(SourceProjectService.SolutionInput input,DevelopmentProjects projects,Type type,DefinitionVersion? active){
+        var original=active?.Definition??new Definition("db-"+Guid.NewGuid().ToString("N"),projects.Name,DefinitionKind.Database,type.FullName!,"",new("project",[],[]));
+        original=original with{EntryType=type.FullName!,IsSqlImport=false,Migration=null};
+        return (new(input,original,type.Assembly.Location),original);
+    }
+    /// <summary>実行中の Server と同じ DLL を、この管理領域の新しい版にする。既存の行は新しい形へ移す。</summary>
+    private DefinitionVersion PublishApplication(SourceProjectService.SolutionInput input,DevelopmentProjects projects,Type type,DefinitionVersion? active,bool development,CancellationToken cancellation){
+        var (database,definition)=ReadApplication(input,projects,type,active);
+        this.StartDevelopmentDatabase(database,cancellation,type,development);
+        return this.store.Read<DefinitionVersion>("active",definition.Id)!;
+    }
+}
+internal sealed partial class NativeRuntime{
+    /// <summary>公開中の版が、実行中の DLL と同じビルドから作られたかを調べる。</summary>
+    internal bool IsBuiltFrom(DefinitionVersion version,Assembly assembly){
+        var (_,manifest)=this.ReadPublishedPlacement(version);
+        return manifest.ImportedBuild is{} build&&build.ModuleVersionId==assembly.ManifestModule.ModuleVersionId&&
+            build.AssemblySha256==SourceProjectService.HashSourceFile(assembly.Location)&&
+            SourceBuildArtifactStore.HostCompatibilityError(build,new(StringComparer.OrdinalIgnoreCase)) is null;
+    }
+    internal string[] DescribeApplicationChange(DefinitionVersion active,Type after,MigrationDefinition? migration)=>
+        TypedMigration.Describe(this.OpenExclusive(active).Database.GetType(),after,migration);
+    /// <summary>実行中のプログラムの型で DB を開く。業務の処理と管理の操作は同じ DB を使う。</summary>
+    internal DatabaseContainer OpenApplication(DefinitionVersion version,Type type){
+        if(version.Definition.EntryType!=type.FullName){throw new ManagementException("Conflict","公開中の DB と Server の型が一致しません。再ビルドしてください。");}
+        // 監査記録を運ぶ処理も同じログを開く。閉じてから開き直すまで割り込ませない。
+        var gate=this.Gate("db:"+version.Definition.Id);
+        gate.Wait();
+        try{
+            if(this.databases.TryRemove(version.Definition.Id,out var previous)){previous.Dispose();}
+            return this.Open(version,type).Database;
+        }finally{gate.Release();}
+    }
+    internal Dictionary<string,long> CountRows(DefinitionVersion version){
+        var database=this.OpenExclusive(version).Database;
+        using var read=database.BeginReadSession();
+        return DatabaseTableDeclaration.Read(database.GetType()).ToDictionary(table=>table.Path,table=>TypedMigration.CountRows(database,table),StringComparer.Ordinal);
+    }
+    /// <summary>行を次の版へ移し終えた古い版を消す。未配送の監査記録は先に転記する。</summary>
+    internal void RemoveSupersededGenerations(DefinitionVersion active,CancellationToken cancellation){
+        var current=this.Full(active.StoragePath);
+        var parent=Path.GetDirectoryName(current)!;
+        SourceWorkspace.CheckLinks(parent);
+        var gate=this.Gate("db:"+active.Definition.Id);
+        gate.Wait(cancellation);
+        try{
+            var old=Directory.EnumerateDirectories(parent).Where(path=>ManagementPlacement.TryVersionDirectory(Path.GetFileName(path),out var number)&&number<active.Version&&path!=current).ToArray();
+            if(old.Length==0){return;}
+            this.DrainDatabaseDeletionAudit(active.Definition.Id,old.Select(path=>Path.GetRelativePath(this.store.Root,path)).ToArray(),cancellation);
+            foreach(var path in old){
+                SourceWorkspace.CheckLinks(path);
+                Directory.Delete(path,true);
+            }
+        }finally{gate.Release();}
+    }
+}

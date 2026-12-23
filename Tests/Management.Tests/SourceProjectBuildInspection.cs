@@ -205,11 +205,27 @@ public sealed partial class SourceProjectBuildInspection{
         await operations.SaveDraftAsync(new(competing,0,activeVersion.Version,activeVersion.Version));
         Assert.Equal("Conflict",(await Assert.ThrowsAsync<ManagementException>(()=>sources.InspectSourceProjectBuildAsync(request))).Code);
     }
-    private static async Task Build(string project,string artifacts,string configuration="Debug",bool databaseOnly=false){
+    [Fact]
+    public void CandidateCanBeCorrectedAfterAnUnsuccessfulValidation(){
+        var root=Path.Combine(Environment.GetEnvironmentVariable("SEAMLESS_MANAGEMENT_TEST_ROOT")!,"candidate-"+Guid.NewGuid().ToString("N"));
+        var database=Seamless.Management.DatabaseDesigner.EmptyManagedDatabase("candidate","Candidate");
+        var definition=database with{Source=database.Source with{
+            Defines=["DEBUG"],Files=[..database.Source.Files,new("Extra.cs","internal class Extra{")]
+        }};
+        using var store=ManagementStore.Initialize(root,"owner","TestPassword-123");
+        using var service=new Seamless.Management.Server.ManagementService(store,null,startAuditWorker:false);
+        var owner=service.AuthenticateLocal("owner");
+        var first=service.SaveDraft(owner,new(definition,0,0){DatabaseChange=new(null)});
+        Assert.False(service.Preview(owner,new(definition.Id,first.Revision)).CanApply);
+        var fixedSource=definition.Source with{Files=[..database.Source.Files,new("Extra.cs","internal class Extra{}")]};
+        var next=service.SaveDraft(owner,new(definition with{Source=fixedSource},first.Revision,0){DatabaseChange=new(null)});
+        Assert.True(next.Revision>first.Revision);
+        Assert.Equal(fixedSource.Files,service.FindDraft(owner,definition.Id)!.Definition.Source.Files);
+    }
+    private static async Task Build(string project,string artifacts,string configuration="Debug"){
         var executable=Environment.GetEnvironmentVariable("DOTNET_HOST_PATH")??Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles),"dotnet","dotnet.exe");
         using var process=new Process{StartInfo=new(executable){UseShellExecute=false,CreateNoWindow=true,RedirectStandardOutput=true,RedirectStandardError=true}};
         foreach(var argument in new[]{"build",project,"-c",configuration,"--artifacts-path",artifacts,"-m:1","-p:UseSharedCompilation=false","-p:NuGetAudit=false","-nodeReuse:false"}){process.StartInfo.ArgumentList.Add(argument);}
-        if(databaseOnly){process.StartInfo.ArgumentList.Add("-p:SeamlessDatabaseBuild=true");}
         Assert.True(process.Start());
         using var timeout=new CancellationTokenSource(TimeSpan.FromSeconds(90));
         var output=process.StandardOutput.ReadToEndAsync(timeout.Token);var error=process.StandardError.ReadToEndAsync(timeout.Token);

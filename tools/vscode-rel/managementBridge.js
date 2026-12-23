@@ -65,6 +65,10 @@ class ManagementBridgeClient {
             if (!entry) {
                 continue;
             }
+            if (message.progress !== undefined) {
+                entry.progress?.(message.progress);
+                continue;
+            }
             this.pending.delete(message.id);
             if (message.ok) {
                 entry.resolve(message.result);
@@ -81,19 +85,31 @@ class ManagementBridgeClient {
         }
         this.pending.clear();
     }
-    request(method, params) {
+    /**
+     * target は 'production'(運用用)または 'development'(開発用)。省略時は開発用。
+     * options.progress は進み具合の文を受け取る関数。options.token は VS Code の CancellationToken で、
+     * 取り消すと .NET 側へ中止を伝え、後片付けが終わってから code が 'Cancelled' のエラーになる。
+     */
+    request(method, params, target, options = {}) {
         this.ensureStarted();
         const id = String(++this.sequence);
-        const payload = params === undefined ? { id, method } : { id, method, params };
+        const payload = { id, method, params, target };
+        let watch;
         return new Promise((resolve, reject) => {
-            this.pending.set(id, { resolve, reject });
+            this.pending.set(id, { resolve, reject, progress: options.progress });
             this.process.stdin.write(JSON.stringify(payload) + '\n', 'utf8', error => {
                 if (error && this.pending.has(id)) {
                     this.pending.delete(id);
                     reject(error);
                 }
             });
-        });
+            const cancel = () => this.pending.has(id) && this.request('cancel', { id }).catch(() => { });
+            if (options.token?.isCancellationRequested) {
+                cancel();
+            } else {
+                watch = options.token?.onCancellationRequested(cancel);
+            }
+        }).finally(() => watch?.dispose());
     }
     dispose() {
         this.disposed = true;

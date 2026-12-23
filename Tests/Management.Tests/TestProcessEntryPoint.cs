@@ -3,13 +3,10 @@ namespace Management.Tests;
 internal static class TestProcessEntryPoint{
     public static Task<int> Main(string[] arguments){
         if(arguments is ["--restore-interruption",var solution,var root,var id,var phase]){
-            Seamless.Management.Server.IdeRestore.Switch(solution,root,Guid.Parse(id),point=>{
+            Seamless.Management.Server.IdeRestore.Switch(solution,root,Guid.Parse(id),checkpoint:point=>{
                 if(point==phase){System.Diagnostics.Process.GetCurrentProcess().Kill();}
             });
             return Task.FromResult(1);
-        }
-        if(arguments is ["--development-sample",.. var sample]){
-            return SourceProjectBuildInspection.DevelopmentSampleProcess(sample);
         }
         if(arguments.Length>0&&arguments[0] is "gateway-process-kill" or "--transport-probe" or "--record-owned-tls-client" or "--record-owned-ipc-client"){
             return global::Seamless.Database.Gateway.Tests.GatewayCrashEntryPoint.Main(arguments);

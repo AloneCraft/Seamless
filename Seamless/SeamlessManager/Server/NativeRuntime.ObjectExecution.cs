@@ -142,7 +142,7 @@ internal sealed partial class NativeRuntime{
                     instance.Compiled.Result.Plans,requested,authorize??(()=>{}),cancellation);
                 return new(version.Version,false,null,[],[],false){OptimizationComparison=comparison};
             }
-            var arguments=query.Parameters.Select((parameter,index)=>RuntimeValueJson.Deserialize(request.Arguments[index],parameter.Type)).ToArray();
+            var arguments=query.Parameters.Select((parameter,index)=>RuntimeValueJson.ReadArgument(parameter.Name,request.Arguments[index],parameter.Type)).ToArray();
             cancellation.ThrowIfCancellationRequested();
             measurement?.Invoking();
             trace?.Invoking();
@@ -359,6 +359,6 @@ internal sealed partial class NativeRuntime{
             _=>null
             };
         }
-        object?[] Arguments()=>query.Parameters.Select((parameter,index)=>RuntimeValueJson.Deserialize(request.Arguments[index],parameter.Type)).ToArray();
+        object?[] Arguments()=>query.Parameters.Select((parameter,index)=>RuntimeValueJson.ReadArgument(parameter.Name,request.Arguments[index],parameter.Type)).ToArray();
     }
 }

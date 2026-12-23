@@ -43,7 +43,7 @@ public sealed class ManagementApplicationHostTests{
     [Fact]public async Task ServerHostSharesTheManagerIpcTlsAndSavedStartupSettings(){
         var directory=Root("server-host");var root=Path.Combine(directory,"db");var config=Path.Combine(directory,"launch.json");
         Seamless.Management.Server.LocalServerSetup.Initialize(root,"admin","SetupPassword-123",config);
-        var options=new ManagementHostOptions(root,ManagementExecutionMode.Server){Certificate=Path.Combine(root,"server.pfx"),Defaults=new(){Port=0}};int managerPort;
+        var options=new ManagementHostOptions(root,ManagementExecutionMode.Server){Certificate=Path.Combine(root,"server.pfx"),Defaults=new(){Port=0}};
         await using(var application=await Host.OpenAsync(options)){
             Assert.Null(application.Embedded);Assert.Equal(Environment.ProcessId,application.ProcessId);Assert.True(application.TcpPort>0);
             using var ipc=ManagementClient.ForLocalPipe(application.PipeName!);var info=await ipc.InfoAsync();Assert.Equal((await application.Operations.InfoAsync()).InstanceId,info.InstanceId);
@@ -51,9 +51,8 @@ public sealed class ManagementApplicationHostTests{
             using var tcp=new ManagementClient("localhost",application.TcpPort,pin);
             await Assert.ThrowsAsync<ManagementException>(()=>tcp.DatabasesAsync());await tcp.LoginAsync("admin","SetupPassword-123");
             var requests=await Task.WhenAll(Enumerable.Range(0,4).Select(_=>tcp.DatabasesAsync()));Assert.All(requests,page=>Assert.True(Assert.Single(page.Items).IsSystem));
-            managerPort=originalPort(await ipc.ServerSettingsAsync());var original=await ipc.ServerSettingsAsync();
-            await ipc.SaveServerSettingsAsync(new(original.Version,original.Next with{ManagerPort=managerPort,ReadAuditWindowSeconds=120,MaximumPendingWriteBytes=1048576}));
-            static int originalPort(ServerSettingsSnapshot s)=>s.Running.ManagerPort==0?24505:s.Running.ManagerPort;
+            var original=await ipc.ServerSettingsAsync();
+            await ipc.SaveServerSettingsAsync(new(original.Version,original.Next with{ReadAuditWindowSeconds=120,MaximumPendingWriteBytes=1048576}));
         }
         Assert.Null(Seamless.Management.LocalServerConnection.Read(root));Assert.Null(LocalManagerConnection.Read(root));
         await using(var application=await Host.OpenAsync(options)){

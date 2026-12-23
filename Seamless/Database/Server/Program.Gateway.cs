@@ -70,7 +70,7 @@ public static partial class Program{
             var databases=host.Databases.Databases.Select(static entry=>(entry.Name,Profile:(entry.Adapter as InProcessDatabaseAdapter)?.Database.Options.GatewayProfile))
                 .Where(static entry=>entry.Profile is not null).Select(static entry=>new{entry.Name,entry.Profile!.DatabaseId,entry.Profile.GenerationId}).ToArray();
             var info=new{Pid=process.Id,CreatedUtc=process.StartTime.ToUniversalTime(),Storage=configuration.StorageDirectory,GatewayWalId=host.Transactions.WalId,Databases=databases,TdsPort=configuration.Endpoints.TdsEnabled?(int?)gateway.TdsPort:null,TdsAuthenticated=protectTds,HttpPort=configuration.Endpoints.HttpEnabled?(int?)gateway.HttpPort:null,NativeListenAddress=nativeAddress?.ToString(),NativePort=configuration.Endpoints.NativeEnabled?(int?)gateway.NativePort:null,NativeTls=nativeAddress is not null&&configuration.Endpoints.NativeCertificate is not null,NativeAuthenticated=configuration.Endpoints.NativeAuthorization is not null,AuthorizationManagementPort=authorizationServer?.Port};
-            Seamless.Management.Server.StartupFile.Publish(ready,JsonSerializer.Serialize(info),overwrite:true);
+            Seamless.Management.StartupFile.Publish(ready,JsonSerializer.Serialize(info),overwrite:true);
         }
         var httpProtocol="HTTP";
         if(configuration.Endpoints.Http.Certificate is not null){httpProtocol="HTTPS";}

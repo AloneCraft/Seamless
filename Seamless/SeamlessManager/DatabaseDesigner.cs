@@ -353,7 +353,7 @@ public static partial class DatabaseDesigner{
     }
     // [外部キー/宣言] 外部キーは子の行型の列のプロパティに [ForeignKey<参照先>] で書く。表のプロパティには書かない。
     // 参照先のキーが複数列なら指す列を nameof で書き、同じ参照先を複数列のキーで2組以上指すときと、自動の名前と違うときだけ Name= を書く。
-    internal static Definition ApplyRelationships(Definition definition,string path,ForeignKeyDesign[] relations){
+    internal static Definition ApplyRelationships(Definition definition,string path,ForeignKeyDesign[] relations,bool keepExisting=false){
         var container=Container(Compilation(definition),definition);
         var property=Property(container,path);
         var row=RowTypes(property)[1];
@@ -385,7 +385,7 @@ public static partial class DatabaseDesigner{
             var ordered=targetKeys.Select(key=>relation.Columns[Array.IndexOf(relation.ReferencedColumns,key)]).ToArray();
             var automatic=DatabaseSqlNames.ForeignKeyName(DatabaseSqlNames.TableName(property),targetName,
                 ordered.Select(column=>DatabaseSqlNames.Of(columns.Single(item=>item.Column.Name==column).Column)));
-            var grouped=targetKeys.Length>1&&relations.Count(other=>other.ReferencedTable==relation.ReferencedTable)>1;
+            var grouped=targetKeys.Length>1&&(keepExisting||relations.Count(other=>other.ReferencedTable==relation.ReferencedTable)>1);
             var name=relation.Name!=automatic||grouped?"Name="+Literal(relation.Name):null;
             for(var index=0;index<relation.Columns.Length;index++){
                 var arguments=new List<string>();
@@ -398,15 +398,78 @@ public static partial class DatabaseDesigner{
         var root=tree.GetRoot();
         var updated=root.ReplaceNodes(columns.Select(static column=>column.Syntax!),(original,_)=>{
             var column=columns.Single(item=>item.Syntax==original);
-            var lists=original.AttributeLists.Select(list=>list.WithAttributes(SyntaxFactory.SeparatedList(list.Attributes.Where(static attribute=>!IsForeignKeyAttribute(attribute)))))
+            var trimmed=original.WithoutLeadingTrivia();
+            var lists=trimmed.AttributeLists.Select(list=>list.WithAttributes(SyntaxFactory.SeparatedList(list.Attributes.Where(attribute=>keepExisting||!IsForeignKeyAttribute(attribute)))))
                 .Where(static list=>list.Attributes.Count>0).ToList();
             foreach(var attribute in added[column.Column.Name]){
                 lists.Add(((PropertyDeclarationSyntax)SyntaxFactory.ParseMemberDeclaration(attribute+" int Placeholder{get;}")!).AttributeLists[0].WithTrailingTrivia(SyntaxFactory.Space));
             }
-            return original.WithAttributeLists(SyntaxFactory.List(lists));
+            return trimmed.WithAttributeLists(SyntaxFactory.List(lists)).WithLeadingTrivia(original.GetLeadingTrivia());
         });
         var files=definition.Source.Files.Select(file=>file.Path==tree.FilePath?file with{Text=updated.ToFullString()}:file).ToArray();
         return definition with{Source=definition.Source with{Files=files,Revision=Guid.NewGuid().ToString("N")}};
+    }
+    /// <summary>今ある宣言を残したまま、外部キーを1つ足す。</summary>
+    internal static Definition AddRelationship(Definition definition,string path,ForeignKeyDesign relation){
+        var tables=ReadTables(definition,out _);
+        var child=tables.SingleOrDefault(table=>table.Path==path)??throw new ManagementException("NotFound","表がありません: "+path);
+        if(tables.Any(table=>table.ForeignKeys.Any(other=>other.Name==relation.Name))){throw new ManagementException("Conflict","同じ名前の外部キーがあります: "+relation.Name);}
+        if(child.ForeignKeys.Any(other=>other.ReferencedTable==relation.ReferencedTable&&other.Columns.ToHashSet(StringComparer.Ordinal).SetEquals(relation.Columns))){
+            throw new ManagementException("Conflict","同じ列の外部キーがもうあります。");
+        }
+        if(RelationshipProblem(child,tables.SingleOrDefault(table=>table.Path==relation.ReferencedTable),relation,false) is{} problem){throw new ManagementException("Validation",problem);}
+        return ApplyRelationships(definition,path,[relation],keepExisting:true);
+    }
+    /// <summary>外部キーを1つ消す。取り込んだ規則がある表では、規則の一覧からも消す。</summary>
+    internal static Definition RemoveRelationship(Definition definition,string path,string name){
+        var compilation=Compilation(definition);
+        var properties=TableProperties(Container(compilation,definition));
+        var relation=ReadTables(definition,out _).SingleOrDefault(table=>table.Path==path)?.ForeignKeys.SingleOrDefault(item=>item.Name==name)
+            ??throw new ManagementException("NotFound","外部キーがありません: "+name);
+        var row=RowTypes(properties[path])[1];
+        var target=RowTypes(properties[relation.ReferencedTable])[1];
+        var rules=row.GetMembers("ForeignKeyRules").OfType<IFieldSymbol>().SingleOrDefault()?.DeclaringSyntaxReferences.SingleOrDefault()?.GetSyntax();
+        var rule=rules?.DescendantNodes().OfType<BaseObjectCreationExpressionSyntax>().SingleOrDefault(item=>item.Initializer?.Expressions.OfType<AssignmentExpressionSyntax>()
+            .Any(assignment=>assignment.Left.ToString()=="Name"&&assignment.Right is LiteralExpressionSyntax literal&&Equals(literal.Token.Value,name))==true);
+        var removed=new List<SyntaxNode>();
+        foreach(var column in Columns(row).Where(column=>relation.Columns.Contains(column.Name,StringComparer.Ordinal))){
+            var attributes=column.GetAttributes().Where(attribute=>attribute.AttributeClass is{Name:"ForeignKeyAttribute",TypeArguments:[var referenced]}&&SymbolEqualityComparer.Default.Equals(referenced,target)).ToArray();
+            // 規則の一覧にある外部キーや、同じ表を2つ以上の外部キーで指す列では、名前の一致する属性だけを選ぶ。
+            var named=attributes.Where(attribute=>attribute.NamedArguments.Any(argument=>argument.Key=="Name"&&Equals(argument.Value.Value,name))).ToArray();
+            removed.AddRange((named.Length>0?named:rule is null&&attributes.Length==1?attributes:[]).Select(attribute=>attribute.ApplicationSyntaxReference!.GetSyntax()));
+        }
+        if(rule is not null){
+            var element=(SyntaxNode?)rule.FirstAncestorOrSelf<ExpressionElementSyntax>()??rule;
+            var last=rules!.DescendantNodes().OfType<BaseObjectCreationExpressionSyntax>().Count(item=>item.Initializer?.Expressions.OfType<AssignmentExpressionSyntax>().Any(assignment=>assignment.Left.ToString()=="Columns")==true)==1;
+            removed.Add(last?rules.FirstAncestorOrSelf<FieldDeclarationSyntax>()!:element);
+        }
+        if(removed.Count==0){throw new ManagementException("Unsupported","この外部キーは C# で編集してください。");}
+        var files=definition.Source.Files.ToArray();
+        foreach(var group in removed.GroupBy(node=>node.SyntaxTree)){
+            // 属性の一覧が空になるときは、角かっこごと消す。
+            var nodes=group.Select(node=>node.Parent is AttributeListSyntax{Attributes.Count:1} list?list:node).Distinct().ToArray();
+            var index=Array.FindIndex(files,file=>file.Path==group.Key.FilePath);
+            var text=files[index].Text;
+            foreach(var node in nodes.OrderByDescending(static node=>node.SpanStart)){text=RemoveText(text,node);}
+            files[index]=files[index] with{Text=text};
+        }
+        return definition with{Source=definition.Source with{Files=files,Revision=Guid.NewGuid().ToString("N")}};
+    }
+    // 前後の字下げとコメントを残して、節の文字だけを消す。並びの1つなら区切りの「,」も、行に何も残らないなら改行も消す。
+    private static string RemoveText(string text,SyntaxNode node){
+        var (start,end)=(node.SpanStart,node.Span.End);
+        if(node.Parent is CollectionExpressionSyntax or AttributeListSyntax or InitializerExpressionSyntax){
+            if(node.GetLastToken().GetNextToken() is var next&&next.IsKind(Microsoft.CodeAnalysis.CSharp.SyntaxKind.CommaToken)){end=next.Span.End;}
+            else if(node.GetFirstToken().GetPreviousToken() is var previous&&previous.IsKind(Microsoft.CodeAnalysis.CSharp.SyntaxKind.CommaToken)){start=previous.SpanStart;}
+        }
+        while(end<text.Length&&text[end] is (' ' or '\t')){end++;}
+        var line=start;
+        while(line>0&&text[line-1] is (' ' or '\t')){line--;}
+        if((line==0||text[line-1]=='\n')&&end<text.Length&&text[end] is ('\r' or '\n')){
+            start=line;
+            end+=text[end]=='\r'&&end+1<text.Length&&text[end+1]=='\n'?2:1;
+        }
+        return text.Remove(start,end-start);
     }
     // 型引数の中にも「.」があるので、名前を文字列で区切らず、構文の最後の名前(ForeignKey<…>)で見分ける。
     private static bool IsForeignKeyAttribute(AttributeSyntax attribute)=>(attribute.Name switch{

@@ -1,0 +1,160 @@
+import { 要素, ボタン, 入れ替え } from './dom.js';
+import { 要求, 管理, 知らせを受ける, 準備完了 } from './host.js';
+import * as データ from './views/data.js';
+import * as クエリ from './views/query.js';
+import * as 公開 from './views/release.js';
+import * as 転送 from './views/transfer.js';
+import * as 保全 from './views/backup.js';
+import * as 管理設定 from './views/admin.js';
+import * as 観測 from './views/observe.js';
+import * as 関係 from './views/design.js';
+
+const 画面表 = Object.assign({}, ...[データ, クエリ, 公開, 転送, 保全, 管理設定, 観測, 関係].map(部品 => 部品.画面));
+const 案内 = document.getElementById('案内');
+const 見出し = document.getElementById('見出し');
+const 本体 = document.getElementById('本体');
+export const 対象名 = { production: '運用用', development: '開発用' };
+const 開いた = new Map();
+let 対象 = 'development';
+let 状態 = null;
+let 選択中 = null;
+let 描いた回 = 0;
+
+/** 画面へ渡す道具。対象は、画面を開いた時点のものに固定する。 */
+const 文脈 = 対象 => ({
+    対象,
+    対象名: 対象名[対象],
+    get 状態() { return 状態; },
+    要求: (method, params, 残り) => 要求(method, params, 対象, 残り),
+    管理: (operation, payload, 残り) => 管理(operation, payload, 対象, 残り),
+    async DB() {
+        const 一覧 = await 要求('databases', undefined, 対象);
+        const 候補 = 一覧.items.filter(項目 => !項目.isSystem && 項目.definitionId);
+        if (候補.length !== 1) {
+            throw new Error('対象の DB を1つに決められません。');
+        }
+        return 候補[0];
+    },
+    開く: (画面, 引数, 先 = 対象) => 開く(画面, 引数, 先),
+    更新: () => 案内を更新()
+});
+
+export function 開く(名前, 引数 = {}, 先 = 対象) {
+    const 定義 = 画面表[名前];
+    if (!定義) {
+        throw new Error('画面が見つかりません: ' + 名前);
+    }
+    const 共通 = 定義.共通 === true;
+    const 鍵 = [名前, 共通 ? '' : 先, JSON.stringify(定義.一つだけ ? {} : 引数)].join('|');
+    let 項目 = 開いた.get(鍵);
+    if (!項目) {
+        const 題 = 定義.題(引数);
+        const 場所 = 要素('section' + (共通 ? '' : '.' + 対象名[先]), { role: 'tabpanel', 'aria-label': 題 });
+        const 札 = 要素('div' + (共通 ? '' : '.' + 対象名[先]), {},
+            要素('button', { type: 'button', role: 'tab', onclick: () => 選ぶ(鍵) }, !共通 && 要素('span.札', {}, 対象名[先]), 題),
+            要素('button.閉じる', { type: 'button', 'aria-label': 題 + 'を閉じる', onclick: () => 閉じる(鍵) }, '×'));
+        項目 = { 場所, 札, 操作: null };
+        開いた.set(鍵, 項目);
+        見出し.append(札);
+        本体.append(場所);
+        場所.append(要素('h1', {}, !共通 && 要素('span.札', {}, 対象名[先]), 題));
+        const 中 = 要素('div');
+        場所.append(中);
+        Promise.resolve(定義.描く(中, 引数, 文脈(先))).then(操作 => { 項目.操作 = 操作; }, 誤り => 中.append(要素('p.誤り', { role: 'alert' }, 誤り.message)));
+    } else if (定義.一つだけ) {
+        項目.操作?.受け取る?.(引数);
+    }
+    選ぶ(鍵);
+}
+function 選ぶ(鍵) {
+    選択中 = 鍵;
+    for (const [別, { 場所, 札 }] of 開いた) {
+        場所.hidden = 別 !== 鍵;
+        札.classList.toggle('選択', 別 === 鍵);
+        札.firstChild.setAttribute('aria-selected', String(別 === 鍵));
+    }
+}
+function 閉じる(鍵) {
+    const 項目 = 開いた.get(鍵);
+    if (項目.操作?.閉じてよいか && !項目.操作.閉じてよいか()) {
+        選ぶ(鍵);
+        return;
+    }
+    項目.操作?.片付ける?.();
+    項目.場所.remove();
+    項目.札.remove();
+    開いた.delete(鍵);
+    if (選択中 === 鍵) {
+        const 残り = [...開いた.keys()].at(-1);
+        if (残り) {
+            選ぶ(残り);
+        } else {
+            開く('公開');
+        }
+    }
+}
+
+function 状態の文(情報) {
+    if (!情報?.exists) {
+        return 'まだありません';
+    }
+    return 情報.running ? '稼働中' : '停止中';
+}
+async function 案内を更新() {
+    const 今 = ++描いた回;
+    try {
+        状態 = await 要求('applicationStatus');
+        if (!状態[対象]?.exists && 状態[対象 === 'production' ? 'development' : 'production']?.exists) {
+            対象 = 対象 === 'production' ? 'development' : 'production';
+        }
+    } catch (誤り) {
+        入れ替え(案内, 要素('p.誤り', { role: 'alert' }, 誤り.message), ボタン('もう一度読み込む', () => 案内を更新()));
+        return;
+    }
+    if (今 !== 描いた回) {
+        return;
+    }
+    const 情報 = 状態[対象];
+    const ツリー = 要素('div');
+    入れ替え(案内,
+        要素('div.対象', { role: 'group', 'aria-label': '操作する DB' }, ['production', 'development'].map(値 =>
+            要素('button.' + 対象名[値], { type: 'button', 'aria-pressed': String(値 === 対象), onclick: () => { 対象 = 値; 案内を更新(); } }, 対象名[値]))),
+        要素('div.状態', {}, 状態.database, 情報?.generation ? ` 版 ${情報.generation}` : '', '・', 状態の文(情報)),
+        ['ソリューション', 'データ', '観測', '管理'].flatMap(群 => [
+            要素('h2', {}, 群),
+            Object.entries(画面表).filter(([, 定義]) => 定義.群 === 群).map(([名前, 定義]) => 要素('button', { type: 'button', onclick: () => 開く(名前) }, 定義.題({}))),
+            群 === 'データ' && ツリー
+        ]));
+    if (情報?.exists && (対象 === 'development' || 情報.running)) {
+        try {
+            const 文 = 文脈(対象);
+            入れ替え(ツリー, await データ.ツリー(文));
+        } catch (誤り) {
+            入れ替え(ツリー, 要素('p.誤り.枝', { title: 誤り.message }, 誤り.message));
+        }
+    } else {
+        入れ替え(ツリー, 要素('p.薄い.枝', {}, 情報?.exists ? 'Server を起動すると表示します' : 'DB はまだありません'));
+    }
+}
+知らせを受ける('open', ({ view, args, target }) => {
+    if (target) {
+        対象 = target;
+    }
+    開く(view, args ?? {}, target ?? 対象);
+    案内を更新();
+});
+知らせを受ける('refresh', () => 案内を更新());
+知らせを受ける('theme', ({ colors }) => {
+    for (const [名前, 値] of Object.entries(colors)) {
+        document.documentElement.style.setProperty('--vscode-' + 名前, 値);
+    }
+});
+// ボタンの処理で受け止めなかった失敗も、黙って消さずに今の画面へ出す。
+addEventListener('unhandledrejection', 出来事 => {
+    const 場所 = 開いた.get(選択中)?.場所;
+    場所?.querySelector(':scope > .誤り')?.remove();
+    場所?.firstChild.after(要素('p.誤り', { role: 'alert' }, 出来事.reason?.message ?? String(出来事.reason), ' ', 要素('button.控えめ', { type: 'button', onclick: 押した => 押した.currentTarget.parentElement.remove() }, '閉じる')));
+});
+addEventListener('beforeunload', () => 開いた.forEach(({ 操作 }) => 操作?.片付ける?.()));
+await 案内を更新();
+準備完了();

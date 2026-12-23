@@ -130,20 +130,17 @@ public sealed partial class ManagementServer:IAsyncDisposable{
                             info=info with{Capabilities=[..info.Capabilities,"OwnerExternalTransferV1"]};
                         }
                     }else{
-                        info=info with{TestDatabase=this.service.ReadTestDatabase(),Capabilities=[..info.Capabilities,"OwnerSourceProjectsV1","OwnerSourceDirectoryV1","OwnerSourceDraftsV1","OwnerSourceBuildsV1","OwnerSourceSdkBuildV1","OwnerSourceBuildImportsV1","OwnerSourceBuildPublicationV1","OwnerSourceConflictsV1","OwnerSourceConfigurationsV1","OwnerExternalTransferV1"]};
+                        info=info with{Capabilities=[..info.Capabilities,"OwnerSourceProjectsV1","OwnerSourceDirectoryV1","OwnerSourceDraftsV1","OwnerSourceBuildsV1","OwnerSourceSdkBuildV1","OwnerSourceBuildImportsV1","OwnerSourceBuildPublicationV1","OwnerSourceConflictsV1","OwnerSourceConfigurationsV1","OwnerExternalTransferV1"]};
                     }
                 }
                 await this.Send(stream,request.Id,"result",info);return;
             }
             using var requestCancellation=CancellationTokenSource.CreateLinkedTokenSource(this.stopping.Token,connectionClosed);
             var operationToken=requestCancellation.Token;
-            if(request.Operation is "developmentData" or "inspectDevelopmentData" or "prepareDevelopmentData" or "confirmDevelopmentData" or "cancelDevelopmentData"){
-                if(owner is null){throw new ManagementException("Permission","公開データの取り込みには所有者 IPC が必要です。");}
-                if(this.execution is{} dataExecution){executionLease=await dataExecution.EnterExecutionAsync(operationToken).ConfigureAwait(false);}
-                var developmentResult=request.Operation=="developmentData"
-                    ?await this.service.TransferDevelopmentDataAsync(owner.Account(),ManagementJson.Read<DevelopmentDataRequest>(request.Payload),operationToken)
-                    :this.service.ReceiveDevelopmentData(owner.Account(),request.Operation,ManagementJson.Read<DevelopmentDataTransfer>(request.Payload),operationToken);
-                await this.Send(stream,request.Id,"result",developmentResult);return;
+            if(request.Operation is "stopApplication" or "copyApplication"){
+                if(owner is null){throw new ManagementException("Permission","Server の停止と写しの作成には、同じ PC の所有者の接続が必要です。");}
+                var applicationResult=await Task.Run(()=>this.service.HandleApplication(request.Operation,request.Payload,operationToken),operationToken).ConfigureAwait(false);
+                await this.Send(stream,request.Id,"result",applicationResult!);return;
             }
             if(request.Operation is "sourceDirectory" or "sourceLocation" or "sourceProject" or "sourceSynchronize" or "sourceCreate" or "sourceSaveDraft" or "sourceInspectBuild" or "sourceImportBuild" or "sourceImportedBuild" or "sourceFindImportedBuild" or "sourceInspectConflict" or "sourceResolveConflict"){
                 if(owner is null){throw new ManagementException("Permission","開発ソースはOS所有者を確認したローカルIPCでのみ操作できます。");}
@@ -151,35 +148,36 @@ public sealed partial class ManagementServer:IAsyncDisposable{
                 using var sourceCancellation=CancellationTokenSource.CreateLinkedTokenSource(this.stopping.Token,connectionClosed);
                 object sourceResult=request.Operation switch{
                     "sourceDirectory"=>await this.sourceProjects.BrowseSourceDirectoryAsync(request.Payload.GetProperty("path").GetString()!,sourceCancellation.Token),
-                    "sourceInspectConflict"=>await this.sourceProjects.InspectSourceConflictAsync(ManagementJson.Read<SourceProjectConflictRequest>(request.Payload),sourceCancellation.Token),
-                    "sourceResolveConflict"=>await this.sourceProjects.ResolveSourceConflictAsync(ManagementJson.Read<SourceProjectConflictResolution>(request.Payload),sourceCancellation.Token),
+                    "sourceInspectConflict"=>await this.sourceProjects.InspectSourceConflictAsync(ManagementJson.ReadRequest<SourceProjectConflictRequest>(request.Payload),sourceCancellation.Token),
+                    "sourceResolveConflict"=>await this.sourceProjects.ResolveSourceConflictAsync(ManagementJson.ReadRequest<SourceProjectConflictResolution>(request.Payload),sourceCancellation.Token),
                     "sourceLocation"=>await this.sourceProjects.OpenSourceLocationAsync(request.Payload.GetProperty("path").GetString()!,sourceCancellation.Token),
-                    "sourceProject"=>await this.sourceProjects.OpenSourceProjectAsync(ManagementJson.Read<SourceProjectOpenRequest>(request.Payload),sourceCancellation.Token),
-                    "sourceCreate"=>await this.sourceProjects.CreateSourceProjectAsync(ManagementJson.Read<SourceProjectCreateRequest>(request.Payload),
-                        (id,token)=>{token.ThrowIfCancellationRequested();return Task.FromResult(this.service.GetDraft(owner.Account(),id));},
-                        (id,token)=>{token.ThrowIfCancellationRequested();return Task.FromResult(this.service.GetDefinition(owner.Account(),id));},sourceCancellation.Token),
+                    "sourceProject"=>await this.sourceProjects.OpenSourceProjectAsync(ManagementJson.ReadRequest<SourceProjectOpenRequest>(request.Payload),sourceCancellation.Token),
+                    "sourceCreate"=>await this.sourceProjects.CreateSourceProjectAsync(ManagementJson.ReadRequest<SourceProjectCreateRequest>(request.Payload),
+                        (id,token)=>{token.ThrowIfCancellationRequested();return Task.FromResult(this.service.GetDraft(owner.Account(),id));},sourceCancellation.Token),
                     "sourceSaveDraft"=>await this.SaveOwnerSourceDraftAsync(request.Payload.GetProperty("id").GetString()!,owner,sourceCancellation.Token),
-                    "sourceInspectBuild"=>await this.sourceProjects.InspectBuildAsync(ManagementJson.Read<SourceProjectBuildRequest>(request.Payload),
+                    "sourceInspectBuild"=>await this.sourceProjects.InspectBuildAsync(ManagementJson.ReadRequest<SourceProjectBuildRequest>(request.Payload),
                         (id,token)=>{token.ThrowIfCancellationRequested();return Task.FromResult(this.service.GetDraft(owner.Account(),id));},SourceBuildArtifactInspector.Inspect,sourceCancellation.Token),
-                    "sourceImportBuild"=>await this.ImportOwnerSourceBuildAsync(ManagementJson.Read<SourceProjectBuildImportRequest>(request.Payload),owner,sourceCancellation.Token),
-                    "sourceImportedBuild"=>this.service.GetImportedSourceBuild(owner.Account(),ManagementJson.Read<DraftKey>(request.Payload)),
-                    "sourceFindImportedBuild"=>new SourceBuildLookup(this.service.FindImportedSourceBuild(owner.Account(),ManagementJson.Read<DraftKey>(request.Payload))),
-                    _=>await this.sourceProjects.SynchronizeSourceProjectAsync(ManagementJson.Read<SourceProjectSynchronization>(request.Payload),sourceCancellation.Token)
+                    "sourceImportBuild"=>await this.ImportOwnerSourceBuildAsync(ManagementJson.ReadRequest<SourceProjectBuildImportRequest>(request.Payload),owner,sourceCancellation.Token),
+                    "sourceImportedBuild"=>this.service.GetImportedSourceBuild(owner.Account(),ManagementJson.ReadRequest<DraftKey>(request.Payload)),
+                    "sourceFindImportedBuild"=>new SourceBuildLookup(this.service.FindImportedSourceBuild(owner.Account(),ManagementJson.ReadRequest<DraftKey>(request.Payload))),
+                    _=>await this.sourceProjects.SynchronizeSourceProjectAsync(ManagementJson.ReadRequest<SourceProjectSynchronization>(request.Payload),sourceCancellation.Token)
                 };
                 await this.Send(stream,request.Id,"result",sourceResult);return;
             }
-            if(request.Operation=="previewExport"){
+            // 書き出しは接続文字列とパスワードを扱い、所有者のファイルを作るので、OS の所有者を確かめた接続だけ。
+            if(request.Operation is "previewExport" or "export"){
                 if(owner is null||this.authorization is not null){
-                    throw new ManagementException("Permission","出力下見には開発用 Server のローカル所有者接続が必要です。");
+                    throw new ManagementException("Permission","書き出しには、この PC の所有者としての接続が必要です。");
                 }
-                var export=ManagementJson.Read<DatabaseExportRequest>(request.Payload);
-                if(export.Connection is not null||export.Destination is not null){
-                    throw new ManagementException("Unsupported","IDE の下見は外部 DB に接続せずに行います。");
-                }
-                using var previewCancellation=CancellationTokenSource.CreateLinkedTokenSource(this.stopping.Token,connectionClosed);
+                using var exportCancellation=CancellationTokenSource.CreateLinkedTokenSource(this.stopping.Token,connectionClosed);
                 var transfer=LazyInitializer.EnsureInitialized(ref this.transfer,()=>new(this.service,this.sourceProjects,new WindowsCredentialStore()));
-                var preview=await transfer.PreviewExportAsync(this.service,owner.Account(),export,previewCancellation.Token);
-                await this.Send(stream,request.Id,"result",preview);return;
+                if(request.Operation=="previewExport"){
+                    var preview=await transfer.PreviewExportAsync(this.service,owner.Account(),ManagementJson.ReadRequest<DatabaseExportRequest>(request.Payload),exportCancellation.Token);
+                    await this.Send(stream,request.Id,"result",preview);return;
+                }
+                var command=ManagementJson.ReadRequest<DatabaseExportCommand>(request.Payload);
+                var exported=await transfer.ExportAsync(this.service,owner.Account(),command.Request,command.PreviewToken,command.ConfirmOmissions,exportCancellation.Token);
+                await this.Send(stream,request.Id,"result",await command.SaveAsync(exported,exportCancellation.Token));return;
             }
             // 外部DBの取り込み(接続文字列とパスワードを扱う)は、OS の所有者を確かめた接続だけ。
             if(request.Operation is "externalConnect" or "externalPreview" or "externalImport" or "externalStatus" or "externalCancel" or "externalDecision"){
@@ -192,11 +190,11 @@ public sealed partial class ManagementServer:IAsyncDisposable{
                 using var transferCancellation=CancellationTokenSource.CreateLinkedTokenSource(this.stopping.Token,connectionClosed);
                 var transfer=LazyInitializer.EnsureInitialized(ref this.transfer,()=>new(this.service,this.sourceProjects,new WindowsCredentialStore()));
                 object transferResult=request.Operation switch{
-                    "externalConnect"=>await transfer.ConnectAsync(ManagementJson.Read<ExternalConnectionRequest>(request.Payload),transferCancellation.Token),
-                    "externalPreview"=>await transfer.PreviewAsync(owner.Account(),ManagementJson.Read<ExternalImportPreviewRequest>(request.Payload),transferCancellation.Token),
-                    "externalImport"=>transfer.Start(owner.Account(),ManagementJson.Read<ExternalImportRequest>(request.Payload)),
+                    "externalConnect"=>await transfer.ConnectAsync(ManagementJson.ReadRequest<ExternalConnectionRequest>(request.Payload),transferCancellation.Token),
+                    "externalPreview"=>await transfer.PreviewAsync(owner.Account(),ManagementJson.ReadRequest<ExternalImportPreviewRequest>(request.Payload),transferCancellation.Token),
+                    "externalImport"=>transfer.Start(owner.Account(),ManagementJson.ReadRequest<ExternalImportRequest>(request.Payload)),
                     "externalCancel"=>transfer.Cancel(owner.Account(),request.Payload.GetProperty("operationId").GetGuid()),
-                    "externalDecision"=>transfer.Decide(owner.Account(),ManagementJson.Read<ExternalImportDecision>(request.Payload)),
+                    "externalDecision"=>transfer.Decide(owner.Account(),ManagementJson.ReadRequest<ExternalImportDecision>(request.Payload)),
                     _=>ReadTransferStatus(request.Payload.GetProperty("operationId").GetGuid())
                 };
                 ExternalTransferStatus ReadTransferStatus(Guid id)=>transfer.PreviewStatus(id,owner.Account().Name)??transfer.Status(id);
@@ -206,7 +204,7 @@ public sealed partial class ManagementServer:IAsyncDisposable{
                 using var operationCancellation=CancellationTokenSource.CreateLinkedTokenSource(this.stopping.Token,connectionClosed);
                 var authorizedResult=await authorization.InvokeAsync(request,operationCancellation.Token);await this.Send(stream,request.Id,"result",authorizedResult);return;
             }
-            if(request.Operation=="login"){await this.Send(stream,request.Id,"result",this.service.Login(ManagementJson.Read<LoginRequest>(request.Payload)));return;}
+            if(request.Operation=="login"){await this.Send(stream,request.Id,"result",this.service.Login(ManagementJson.ReadRequest<LoginRequest>(request.Payload)));return;}
             UserAccount Authenticate(){if(owner is not null){return owner.Account();}if(localUser is not null){return this.service.AuthenticateLocal(localUser);}return this.service.Authenticate(request.Token);}
             var user=Authenticate();
             if(request.Operation=="debuggerAttached"){await this.Send(stream,request.Id,"result",System.Diagnostics.Debugger.IsAttached,operationToken);return;}
@@ -214,11 +212,11 @@ public sealed partial class ManagementServer:IAsyncDisposable{
             // 満杯の実行枠を待たず、処理中の操作を取り消せる制御経路を維持する。
             if(request.Operation=="cancel"){await this.Send(stream,request.Id,"result",this.Cancel(user,request.Payload),operationToken);return;}
             // 適用中の進み具合。実行枠を待たず、管理DBも読まないので、適用の最中でもすぐ答えられる。
-            if(request.Operation=="operationProgress"){await this.Send(stream,request.Id,"result",new OperationProgressResponse(this.service.ReadOperationProgress(user,ManagementJson.Read<Guid>(request.Payload))),operationToken);return;}
+            if(request.Operation=="operationProgress"){await this.Send(stream,request.Id,"result",new OperationProgressResponse(this.service.ReadOperationProgress(user,ManagementJson.ReadRequest<Guid>(request.Payload))),operationToken);return;}
             if(request.Operation=="savePhysicalPlacementMeasurements"){
                 if(this.execution is{} placementAdmission){executionLease=await placementAdmission.EnterExecutionAsync(operationToken).ConfigureAwait(false);}
                 var placementResult=this.service.SavePhysicalPlacementMeasurements(Authenticate(),
-                    ManagementJson.Read<PhysicalPlacementMeasurements>(request.Payload),operationToken);
+                    ManagementJson.ReadRequest<PhysicalPlacementMeasurements>(request.Payload),operationToken);
                 await this.Send(stream,request.Id,"result",placementResult,operationToken);return;
             }
             if(request.Operation is "queryTrace" or "watchQueryTrace" or "queryResourceHeat" or "readPhysicalHost" or
@@ -226,14 +224,14 @@ public sealed partial class ManagementServer:IAsyncDisposable{
                 if(this.execution is{} traceAdmission){executionLease=await traceAdmission.EnterExecutionAsync(operationToken).ConfigureAwait(false);}
                 user=Authenticate();
                 async Task<object> ReadTraceAsync(){
-                    if(request.Operation=="queryResourceHeat"){return await this.service.QueryResourceHeatAsync(user,ManagementJson.Read<ResourceHeatQuery>(request.Payload),operationToken).ConfigureAwait(false);}
+                    if(request.Operation=="queryResourceHeat"){return await this.service.QueryResourceHeatAsync(user,ManagementJson.ReadRequest<ResourceHeatQuery>(request.Payload),operationToken).ConfigureAwait(false);}
                     if(request.Operation=="readPhysicalHost"){return await this.service.ReadPhysicalHostAsync(user,operationToken).ConfigureAwait(false);}
-                    if(request.Operation=="measurePhysicalCores"){return await this.service.MeasurePhysicalCoresAsync(user,ManagementJson.Read<PhysicalCorePair>(request.Payload),operationToken).ConfigureAwait(false);}
-                    if(request.Operation=="measurePhysicalPairSmoke"){return await this.service.MeasurePhysicalPairSmokeAsync(user,ManagementJson.Read<PhysicalPairSmokeRequest>(request.Payload),operationToken).ConfigureAwait(false);}
-                    if(request.Operation=="surveyPhysicalInterference"){return await this.service.SurveyPhysicalInterferenceAsync(user,ManagementJson.Read<PhysicalInterferenceRequest>(request.Payload),operationToken).ConfigureAwait(false);}
-                    if(request.Operation=="measurePhysicalCache"){return await this.service.MeasurePhysicalCacheAsync(user,ManagementJson.Read<PhysicalCacheProbeRequest>(request.Payload),operationToken).ConfigureAwait(false);}
-                    if(request.Operation=="queryTrace"){return await this.service.QueryTraceAsync(user,ManagementJson.Read<QueryTraceQuery>(request.Payload),operationToken).ConfigureAwait(false);}
-                    using var watch=this.service.BeginQueryTraceWatch(user,ManagementJson.Read<QueryTraceWatchQuery>(request.Payload));
+                    if(request.Operation=="measurePhysicalCores"){return await this.service.MeasurePhysicalCoresAsync(user,ManagementJson.ReadRequest<PhysicalCorePair>(request.Payload),operationToken).ConfigureAwait(false);}
+                    if(request.Operation=="measurePhysicalPairSmoke"){return await this.service.MeasurePhysicalPairSmokeAsync(user,ManagementJson.ReadRequest<PhysicalPairSmokeRequest>(request.Payload),operationToken).ConfigureAwait(false);}
+                    if(request.Operation=="surveyPhysicalInterference"){return await this.service.SurveyPhysicalInterferenceAsync(user,ManagementJson.ReadRequest<PhysicalInterferenceRequest>(request.Payload),operationToken).ConfigureAwait(false);}
+                    if(request.Operation=="measurePhysicalCache"){return await this.service.MeasurePhysicalCacheAsync(user,ManagementJson.ReadRequest<PhysicalCacheProbeRequest>(request.Payload),operationToken).ConfigureAwait(false);}
+                    if(request.Operation=="queryTrace"){return await this.service.QueryTraceAsync(user,ManagementJson.ReadRequest<QueryTraceQuery>(request.Payload),operationToken).ConfigureAwait(false);}
+                    using var watch=this.service.BeginQueryTraceWatch(user,ManagementJson.ReadRequest<QueryTraceWatchQuery>(request.Payload));
                     return await watch.WaitAsync(operationToken).ConfigureAwait(false);
                 }
                 var pendingTrace=ReadTraceAsync();
@@ -244,7 +242,7 @@ public sealed partial class ManagementServer:IAsyncDisposable{
                 await this.Send(stream,request.Id,"result",traceResult,operationToken);return;
             }
             if(request.Operation=="createDatabaseBackup"){
-                var backup=ManagementJson.Read<CreateDatabaseBackupRequest>(request.Payload);
+                var backup=ManagementJson.ReadRequest<CreateDatabaseBackupRequest>(request.Payload);
                 user=Authenticate();
                 var backupResult=await Task.Run(()=>this.service.CreateDatabaseBackup(user,backup,operationToken),operationToken).ConfigureAwait(false);
                 await this.Send(stream,request.Id,"result",backupResult.Status(),operationToken);
@@ -253,7 +251,7 @@ public sealed partial class ManagementServer:IAsyncDisposable{
             if(this.execution is{} executionSlots){executionLease=await executionSlots.EnterExecutionAsync(operationToken).ConfigureAwait(false);}
             operationToken.ThrowIfCancellationRequested();user=Authenticate();
             if(request.Operation=="streamPublishedQuery"){
-                var query=ManagementJson.Read<PublishedQueryRequest>(request.Payload);
+                var query=ManagementJson.ReadRequest<PublishedQueryRequest>(request.Payload);
                 await foreach(var row in this.service.StreamPublishedQueryAsync(user,request.Database,query,operationToken).ConfigureAwait(false)){
                     await this.Send(stream,request.Id,"row",row,operationToken).ConfigureAwait(false);
                 }
@@ -262,28 +260,28 @@ public sealed partial class ManagementServer:IAsyncDisposable{
             }
             if(request.Operation=="execute"){
                 var cancellationToken=operationToken;
-                foreach(var row in this.service.Execute(user,ManagementJson.Read<ExecuteRequest>(request.Payload),cancellationToken)){
+                foreach(var row in this.service.Execute(user,ManagementJson.ReadRequest<ExecuteRequest>(request.Payload),cancellationToken)){
                     await this.Send(stream,request.Id,"row",row,cancellationToken);
                 }
                 await this.Send(stream,request.Id,"complete",new{Complete=true},cancellationToken);
                 return;
             }
             object result=request.Operation switch{
-                "startStoreMove"=>this.service.StartStoreMove(user,ManagementJson.Read<PhysicalStoreMoveRequest>(request.Payload),operationToken),
+                "startStoreMove"=>this.service.StartStoreMove(user,ManagementJson.ReadRequest<PhysicalStoreMoveRequest>(request.Payload),operationToken),
                 "readStoreMoves"=>this.service.ReadStoreMoves(user,operationToken),
                 "storePlacementComparison"=>new PhysicalStorePlacementResponse(this.service.StorePlacementComparison(user,
-                    ManagementJson.Read<PhysicalStorePlacementRequest>(request.Payload),operationToken)),
-                "auditEvents"=>this.service.AuditEvents(user,ManagementJson.Read<AuditQuery>(request.Payload)),
-                "queryExecutionHistory"=>await this.service.QueryExecutionHistoryAsync(user,ManagementJson.Read<QueryExecutionHistoryQuery>(request.Payload),operationToken),
-                "auditSummaries"=>this.service.ReadSummaries(user,ManagementJson.Read<AuditQuery>(request.Payload)),
+                    ManagementJson.ReadRequest<PhysicalStorePlacementRequest>(request.Payload),operationToken)),
+                "auditEvents"=>this.service.AuditEvents(user,ManagementJson.ReadRequest<AuditQuery>(request.Payload)),
+                "queryExecutionHistory"=>await this.service.QueryExecutionHistoryAsync(user,ManagementJson.ReadRequest<QueryExecutionHistoryQuery>(request.Payload),operationToken),
+                "auditSummaries"=>this.service.ReadSummaries(user,ManagementJson.ReadRequest<AuditQuery>(request.Payload)),
                 "catalogDatabases"=>this.service.Databases(user,Cursor(request.Payload),request.Payload.TryGetProperty("versionToken",out var catalogVersion)?catalogVersion.GetString()??"":""),
-                "renameDatabase"=>this.service.RenameDatabase(user,ManagementJson.Read<RenameDatabaseRequest>(request.Payload),operationToken),
-                "catalogSchemas"=>this.service.Schemas(user,ManagementJson.Read<CatalogRequest>(request.Payload)),
-                "catalogObjects"=>this.service.Objects(user,ManagementJson.Read<CatalogRequest>(request.Payload)),
-                "catalogQueries"=>this.service.Queries(user,ManagementJson.Read<CatalogRequest>(request.Payload)),
-                "catalogDetails"=>this.service.ObjectDetails(user,ManagementJson.Read<CatalogRequest>(request.Payload)),
-                "catalogPublishedDetails"=>this.service.PublishedObjectDetails(user,ManagementJson.Read<CatalogRequest>(request.Payload)),
-                "catalogSource"=>this.service.ObjectSource(user,ManagementJson.Read<CatalogRequest>(request.Payload)),
+                "renameDatabase"=>this.service.RenameDatabase(user,ManagementJson.ReadRequest<RenameDatabaseRequest>(request.Payload),operationToken),
+                "catalogSchemas"=>this.service.Schemas(user,ManagementJson.ReadRequest<CatalogRequest>(request.Payload)),
+                "catalogObjects"=>this.service.Objects(user,ManagementJson.ReadRequest<CatalogRequest>(request.Payload)),
+                "catalogQueries"=>this.service.Queries(user,ManagementJson.ReadRequest<CatalogRequest>(request.Payload)),
+                "catalogDetails"=>this.service.ObjectDetails(user,ManagementJson.ReadRequest<CatalogRequest>(request.Payload)),
+                "catalogPublishedDetails"=>this.service.PublishedObjectDetails(user,ManagementJson.ReadRequest<CatalogRequest>(request.Payload)),
+                "catalogSource"=>this.service.ObjectSource(user,ManagementJson.ReadRequest<CatalogRequest>(request.Payload)),
                 "definitions"=>this.service.Definitions(user,Cursor(request.Payload)),
                 "definition"=>this.service.GetDefinition(user,Id(request.Payload)),
                 "definitionInfo"=>this.service.DefinitionInfo(user,Id(request.Payload)),
@@ -291,22 +289,22 @@ public sealed partial class ManagementServer:IAsyncDisposable{
                 "findDraft"=>new DraftLookup(this.service.FindDraft(user,Id(request.Payload))),
                 "drafts"=>this.service.Drafts(user,Cursor(request.Payload)),
                 "unpublishedDatabases"=>this.service.UnpublishedDatabases(user,Cursor(request.Payload)),
-                "saveDraft"=>this.service.SaveDraft(user,ManagementJson.Read<SaveDraftRequest>(request.Payload)),
-                "build"=>this.service.Build(user,ManagementJson.Read<DraftKey>(request.Payload)),
-                "analyze"=>this.service.Analyze(user,ManagementJson.Read<Definition>(request.Payload)),
+                "saveDraft"=>this.service.SaveDraft(user,ManagementJson.ReadRequest<SaveDraftRequest>(request.Payload)),
+                "build"=>this.service.Build(user,ManagementJson.ReadRequest<DraftKey>(request.Payload)),
+                "analyze"=>this.service.Analyze(user,ManagementJson.ReadRequest<Definition>(request.Payload)),
                 "version"=>this.service.Version(user,Id(request.Payload),request.Payload.GetProperty("version").GetInt64()),
-                "preview"=>this.service.Preview(user,ManagementJson.Read<DraftKey>(request.Payload)),
-                "cancelConfirmation"=>this.service.CancelConfirmation(user,ManagementJson.Read<DraftKey>(request.Payload)),
-                "discardUnpublishedDatabase"=>this.service.DiscardUnpublishedDatabase(user,ManagementJson.Read<DraftKey>(request.Payload)),
-                "previewTable"=>this.service.PreviewTable(user,ManagementJson.Read<TableDraftKey>(request.Payload)),
-                "apply"=>this.service.Apply(user,ManagementJson.Read<ApplyRequest>(request.Payload)),
-                "applyTable"=>this.service.ApplyTable(user,ManagementJson.Read<ApplyTableRequest>(request.Payload)),
-                "operation"=>this.service.GetOperation(user,ManagementJson.Read<Guid>(request.Payload)),
+                "preview"=>this.service.Preview(user,ManagementJson.ReadRequest<DraftKey>(request.Payload)),
+                "cancelConfirmation"=>this.service.CancelConfirmation(user,ManagementJson.ReadRequest<DraftKey>(request.Payload)),
+                "discardUnpublishedDatabase"=>this.service.DiscardUnpublishedDatabase(user,ManagementJson.ReadRequest<DraftKey>(request.Payload)),
+                "previewTable"=>this.service.PreviewTable(user,ManagementJson.ReadRequest<TableDraftKey>(request.Payload)),
+                "apply"=>this.service.Apply(user,ManagementJson.ReadRequest<ApplyRequest>(request.Payload)),
+                "applyTable"=>this.service.ApplyTable(user,ManagementJson.ReadRequest<ApplyTableRequest>(request.Payload)),
+                "operation"=>this.service.GetOperation(user,ManagementJson.ReadRequest<Guid>(request.Payload)),
                 "validation"=>this.Validation(user,request.Payload),
                 "validations"=>this.service.Validations(user,Cursor(request.Payload)),
                 "dropValidation"=>this.DropValidation(user,request.Payload),
                 "plans"=>this.service.Plans(user,Id(request.Payload)),
-                "queryPlans"=>this.service.QueryPlans(user,ManagementJson.Read<QueryPlanRequest>(request.Payload)),
+                "queryPlans"=>this.service.QueryPlans(user,ManagementJson.ReadRequest<QueryPlanRequest>(request.Payload)),
                 "publishedAnalysis"=>this.service.AnalyzePublished(user,Id(request.Payload)),
                 "history"=>this.service.History(user,Cursor(request.Payload)),
                 "auditDelivery"=>this.service.AuditDeliveryStatus(user,Cursor(request.Payload)),
@@ -314,32 +312,32 @@ public sealed partial class ManagementServer:IAsyncDisposable{
                 "users"=>this.service.Users(user,Cursor(request.Payload)),
                 "serverSettings"=>this.service.ServerSettings(user),
                 "databaseBackupRecoveryKey"=>this.service.ExportDatabaseBackupRecoveryKey(user),
-                "readDatabaseCalibrationSettings"=>this.service.校正設定を読む(user,ManagementJson.Read<string>(request.Payload)),
-                "saveDatabaseCalibrationSettings"=>this.service.校正設定を保存する(user,ManagementJson.Read<DatabaseCalibrationSettingsEdit>(request.Payload)),
-                "databaseBackups"=>this.service.DatabaseBackups(user,ManagementJson.Read<string>(request.Payload)),
-                "saveDatabaseBackupSchedule"=>this.service.SaveDatabaseBackupSchedule(user,ManagementJson.Read<DatabaseBackupSchedulingEdit>(request.Payload) with{Rehearsal=false}),
-                "saveDatabaseRehearsalSchedule"=>this.service.SaveDatabaseBackupSchedule(user,ManagementJson.Read<DatabaseBackupSchedulingEdit>(request.Payload) with{Rehearsal=true}),
-                "databaseBackupOperation"=>this.service.ReadDatabaseBackup(user,ManagementJson.Read<Guid>(request.Payload)).Status(),
+                "readDatabaseCalibrationSettings"=>this.service.校正設定を読む(user,ManagementJson.ReadRequest<string>(request.Payload)),
+                "saveDatabaseCalibrationSettings"=>this.service.校正設定を保存する(user,ManagementJson.ReadRequest<DatabaseCalibrationSettingsEdit>(request.Payload)),
+                "databaseBackups"=>this.service.DatabaseBackups(user,ManagementJson.ReadRequest<string>(request.Payload)),
+                "saveDatabaseBackupSchedule"=>this.service.SaveDatabaseBackupSchedule(user,ManagementJson.ReadRequest<DatabaseBackupSchedulingEdit>(request.Payload) with{Rehearsal=false}),
+                "saveDatabaseRehearsalSchedule"=>this.service.SaveDatabaseBackupSchedule(user,ManagementJson.ReadRequest<DatabaseBackupSchedulingEdit>(request.Payload) with{Rehearsal=true}),
+                "databaseBackupOperation"=>this.service.ReadDatabaseBackup(user,ManagementJson.ReadRequest<Guid>(request.Payload)).Status(),
                 "serverHealth"=>this.service.ServerHealth(user,operationToken),
-                "recoveryGuide"=>this.service.RecoveryGuide(user,ManagementJson.Read<RecoveryGuideRequest>(request.Payload).Scenario),
-                "authorizationDatabases"=>await this.service.ManageAuthorizationAsync<DatabaseAuthorizationList>(user,request.Operation,ManagementJson.Read<DatabaseAuthorizationListQuery>(request.Payload),operationToken),
-                "authorizationDatabase"=>await this.service.ManageAuthorizationAsync<DatabaseAuthorizationInfo>(user,request.Operation,ManagementJson.Read<DatabaseAuthorizationQuery>(request.Payload),operationToken),
-                "authorizationScope"=>await this.service.ManageAuthorizationAsync<AuthorizationScopeInfo>(user,request.Operation,ManagementJson.Read<AuthorizationScopeQuery>(request.Payload),operationToken),
-                "authorizationScopeChange"=>await this.service.ManageAuthorizationAsync<AuthorizationChangeResult>(user,request.Operation,ManagementJson.Read<AuthorizationScopeEdit>(request.Payload),operationToken),
-                "authorizationChange"=>await this.service.ManageAuthorizationAsync<AuthorizationChangeResult>(user,request.Operation,ManagementJson.Read<DatabaseAuthorizationEdit>(request.Payload),operationToken),
-                "authorizationOperation"=>await this.service.ManageAuthorizationAsync<AuthorizationChangeResult>(user,request.Operation,ManagementJson.Read<Guid>(request.Payload),operationToken),
-                "saveServerSettings"=>this.service.SaveServerSettings(user,ManagementJson.Read<ServerSettingsEdit>(request.Payload)),
+                "recoveryGuide"=>this.service.RecoveryGuide(user,ManagementJson.ReadRequest<RecoveryGuideRequest>(request.Payload).Scenario),
+                "authorizationDatabases"=>await this.service.ManageAuthorizationAsync<DatabaseAuthorizationList>(user,request.Operation,ManagementJson.ReadRequest<DatabaseAuthorizationListQuery>(request.Payload),operationToken),
+                "authorizationDatabase"=>await this.service.ManageAuthorizationAsync<DatabaseAuthorizationInfo>(user,request.Operation,ManagementJson.ReadRequest<DatabaseAuthorizationQuery>(request.Payload),operationToken),
+                "authorizationScope"=>await this.service.ManageAuthorizationAsync<AuthorizationScopeInfo>(user,request.Operation,ManagementJson.ReadRequest<AuthorizationScopeQuery>(request.Payload),operationToken),
+                "authorizationScopeChange"=>await this.service.ManageAuthorizationAsync<AuthorizationChangeResult>(user,request.Operation,ManagementJson.ReadRequest<AuthorizationScopeEdit>(request.Payload),operationToken),
+                "authorizationChange"=>await this.service.ManageAuthorizationAsync<AuthorizationChangeResult>(user,request.Operation,ManagementJson.ReadRequest<DatabaseAuthorizationEdit>(request.Payload),operationToken),
+                "authorizationOperation"=>await this.service.ManageAuthorizationAsync<AuthorizationChangeResult>(user,request.Operation,ManagementJson.ReadRequest<Guid>(request.Payload),operationToken),
+                "saveServerSettings"=>this.service.SaveServerSettings(user,ManagementJson.ReadRequest<ServerSettingsEdit>(request.Payload)),
                 "userProfiles"=>this.service.UserProfiles(user,Cursor(request.Payload)),
-                "editUserProfile"=>this.service.EditUserProfile(user,ManagementJson.Read<UserProfileEdit>(request.Payload)),
+                "editUserProfile"=>this.service.EditUserProfile(user,ManagementJson.ReadRequest<UserProfileEdit>(request.Payload)),
                 "seedBatch"=>this.SeedBatch(user,request.Payload),
                 "seed"=>this.Seed(user,request.Payload),
-                "readRows"=>await this.service.ReadRowsAsync(user,ManagementJson.Read<TableRowsRequest>(request.Payload),operationToken),
-                "functions"=>this.service.Functions(user,ManagementJson.Read<CatalogRequest>(request.Payload)),
-                "functionDetails"=>this.service.GetFunctionDetails(user,ManagementJson.Read<FunctionTarget>(request.Payload)),
-                "executeFunction"=>await this.service.ExecuteFunctionAsync(user,ManagementJson.Read<FunctionExecutionRequest>(request.Payload),operationToken),
-                "executeAdHocQuery"=>await this.service.ExecuteAdHocQueryAsync(user,ManagementJson.Read<AdHocQueryRequest>(request.Payload),operationToken),
+                "readRows"=>await this.service.ReadRowsAsync(user,ManagementJson.ReadRequest<TableRowsRequest>(request.Payload),operationToken),
+                "functions"=>this.service.Functions(user,ManagementJson.ReadRequest<CatalogRequest>(request.Payload)),
+                "functionDetails"=>this.service.GetFunctionDetails(user,ManagementJson.ReadRequest<FunctionTarget>(request.Payload)),
+                "executeFunction"=>await this.service.ExecuteFunctionAsync(user,ManagementJson.ReadRequest<FunctionExecutionRequest>(request.Payload),operationToken),
+                "executeAdHocQuery"=>await this.service.ExecuteAdHocQueryAsync(user,ManagementJson.ReadRequest<AdHocQueryRequest>(request.Payload),operationToken),
                 "executeObject" or "executeSql"=>await this.service.ExecuteObjectAsync(user,ReadObjectRequest(request),operationToken),
-                "commitRows"=>await this.service.CommitRowsAsync(user,ManagementJson.Read<TableRowBatch>(request.Payload),operationToken),
+                "commitRows"=>await this.service.CommitRowsAsync(user,ManagementJson.ReadRequest<TableRowBatch>(request.Payload),operationToken),
                 "changeUser"=>this.ChangeUser(user,request.Payload),
                 "changePassword"=>this.ChangePassword(user,request.Payload),
                 _=>throw new ManagementException("Unsupported","未対応の管理操作です。")
@@ -353,21 +351,25 @@ public sealed partial class ManagementServer:IAsyncDisposable{
             this.ConnectionFailed?.Invoke(error);
         }catch(Exception error){
             if(request is null){this.ConnectionFailed?.Invoke(error);return;}var actual=error;if(error is System.Reflection.TargetInvocationException{InnerException:{} inner}){actual=inner;}
+            var message=actual.Message;
             var code="OperationFailed";if(actual is ManagementException management){code=management.Code;}else if(actual is Seamless.Security.AuthorizationException denied){code=denied.Code;}else if(actual is Seamless.Authentication.OidcAuthenticationException authentication){code=authentication.Code;}else if(actual is OperationCanceledException){code="Cancelled";}
-            else if(actual is Seamless.Database.DatabaseConstraintViolationException||
-                request.Operation=="commitRows"&&actual is Seamless.Database.ForeignKeyViolationException){code="Constraint";}
+            else if(actual is Seamless.Database.DatabaseConstraintViolationException){code="Constraint";}
+            else if(request.Operation=="commitRows"&&actual is Seamless.Database.ForeignKeyViolationException relation){
+                code="Constraint";
+                message="外部キー「"+relation.Constraint+"」に反するため、保存できません。参照先の行がないか、消す行がほかの表から参照されています。";
+            }
             else if(request.Operation=="commitRows"&&actual is JsonException or FormatException or OverflowException){code="Validation";}
-            try{await this.WriteResponseAsync(stream,new RpcResponse(request.Id,"error",ManagementJson.Element(new{}),code,actual.Message));}
+            try{await this.WriteResponseAsync(stream,new RpcResponse(request.Id,"error",ManagementJson.Element(new{}),code,message));}
             catch(ResponseDeliveryAborted){abort?.Invoke();}
         }finally{executionLease?.Dispose();reservation?.Dispose();queryActivity?.Dispose();}
     }
     private static RpcRequest ReadRequest(System.Buffers.ReadOnlySequence<byte> bytes){var reader=new Utf8JsonReader(bytes);var request=JsonSerializer.Deserialize<RpcRequest>(ref reader,ManagementJson.Options)??throw new ManagementException("Protocol","要求がありません。");if(reader.Read()){throw new ManagementException("Protocol","要求の末尾に余分なJSONがあります。");}return request;}
-    private object SeedBatch(UserAccount user,JsonElement payload){this.service.SeedBatch(user,ManagementJson.Read<SeedBatchRequest>(payload));return new{success=true};}
-    private object Cancel(UserAccount user,JsonElement payload){this.service.Cancel(user,ManagementJson.Read<Guid>(payload));return new{Accepted=true};}
-    private object Seed(UserAccount user,JsonElement payload){this.service.Seed(user,ManagementJson.Read<SeedRequest>(payload));return new{Completed=true};}
+    private object SeedBatch(UserAccount user,JsonElement payload){this.service.SeedBatch(user,ManagementJson.ReadRequest<SeedBatchRequest>(payload));return new{success=true};}
+    private object Cancel(UserAccount user,JsonElement payload){this.service.Cancel(user,ManagementJson.ReadRequest<Guid>(payload));return new{Accepted=true};}
+    private object Seed(UserAccount user,JsonElement payload){this.service.Seed(user,ManagementJson.ReadRequest<SeedRequest>(payload));return new{Completed=true};}
     private object DropValidation(UserAccount user,JsonElement payload){this.service.DropValidation(user,Id(payload));return new{Completed=true};}
-    private object ChangeUser(UserAccount user,JsonElement payload){this.service.ChangeUser(user,ManagementJson.Read<ChangeUserRequest>(payload));return new{Completed=true};}
-    private object ChangePassword(UserAccount user,JsonElement payload){this.service.ChangePassword(user,ManagementJson.Read<ChangePasswordRequest>(payload));return new{Completed=true};}
+    private object ChangeUser(UserAccount user,JsonElement payload){this.service.ChangeUser(user,ManagementJson.ReadRequest<ChangeUserRequest>(payload));return new{Completed=true};}
+    private object ChangePassword(UserAccount user,JsonElement payload){this.service.ChangePassword(user,ManagementJson.ReadRequest<ChangePasswordRequest>(payload));return new{Completed=true};}
     private object Validation(UserAccount user,JsonElement payload){
         if(payload.TryGetProperty("draftRevision",out var revision)&&revision.ValueKind==JsonValueKind.Number){
             string? bundleHash=null;if(payload.TryGetProperty("bundleHash",out var bundle)&&bundle.ValueKind!=JsonValueKind.Null){bundleHash=bundle.GetString();}
@@ -439,7 +441,7 @@ public sealed partial class ManagementServer:IAsyncDisposable{
         }
     }
     private static ObjectExecutionRequest ReadObjectRequest(RpcRequest request){
-        var execution=ManagementJson.Read<ObjectExecutionRequest>(request.Payload);
+        var execution=ManagementJson.ReadRequest<ObjectExecutionRequest>(request.Payload);
         if((request.Operation=="executeSql")!=(execution.SqlText is not null)){
             throw new ManagementException("InvalidRequest","SQL 実行の要求が一致しません。");
         }

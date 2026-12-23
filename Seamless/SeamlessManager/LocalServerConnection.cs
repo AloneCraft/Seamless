@@ -23,8 +23,8 @@ public sealed record LocalServerConnection(Guid InstanceId,string Host,int Port,
     public const string FileName="local-connection.json";
     public const string CertificateFileName="local-server.cer";
     public static LocalServerConnection? Read(string root){
-        var path=Path.Combine(root,FileName);if(!File.Exists(path)){return null;}
-        var info=JsonSerializer.Deserialize<LocalServerConnection>(File.ReadAllText(path),ManagementJson.Options)??throw new InvalidDataException("ローカル接続情報が空です。");
+        var path=Path.Combine(root,FileName);if(StartupFile.Read(path) is not{} text){return null;}
+        var info=JsonSerializer.Deserialize<LocalServerConnection>(text,ManagementJson.Options)??throw new InvalidDataException("ローカル接続情報が空です。");
         if(info.PipeName is not null&&!IsPipeName(info.PipeName)){throw new InvalidDataException("IPC接続情報が不正です。");}
         _=info.GetPipeEndpoint();
         _=info.GetLoopbackAddress();
@@ -68,13 +68,12 @@ public sealed record LocalServerConnection(Guid InstanceId,string Host,int Port,
         _=info.GetPipeEndpoint();
         _=info.GetLoopbackAddress();
         File.WriteAllBytes(Path.Combine(root,CertificateFileName),bytes);
-        var temporary=Path.Combine(root,FileName+"."+Guid.NewGuid().ToString("N"));
-        try{File.WriteAllText(temporary,JsonSerializer.Serialize(info,ManagementJson.Options));File.Move(temporary,Path.Combine(root,FileName),overwrite:true);}finally{if(File.Exists(temporary)){File.Delete(temporary);}}
+        StartupFile.Publish(Path.Combine(root,FileName),JsonSerializer.Serialize(info,ManagementJson.Options),overwrite:true);
         return info;
     }
     public void Remove(string root){
-        var path=Path.Combine(root,FileName);if(!File.Exists(path)){return;}
-        var current=JsonSerializer.Deserialize<LocalServerConnection>(File.ReadAllText(path),ManagementJson.Options);
+        var path=Path.Combine(root,FileName);if(StartupFile.Read(path) is not{} text){return;}
+        var current=JsonSerializer.Deserialize<LocalServerConnection>(text,ManagementJson.Options);
         if(current==this){File.Delete(path);}
     }
 }

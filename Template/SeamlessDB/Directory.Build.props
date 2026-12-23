@@ -9,6 +9,13 @@
     <InterceptorsPreviewNamespaces>$(InterceptorsPreviewNamespaces);Intercept</InterceptorsPreviewNamespaces>
     <SeamlessPackageVersion Condition="'$(SeamlessPackageVersion)'==''">0.0.0-seamlessdb.4</SeamlessPackageVersion>
   </PropertyGroup>
+  <!-- 運用用の版は generations の中の数字のフォルダー。次に作る版の番号を Schema の DLL 名に付け、新旧の型を同時に使えるようにする。 -->
+  <Import Project="generations/Candidate.props" Condition="Exists('generations/Candidate.props')" />
+  <PropertyGroup>
+    <SeamlessGeneration Condition="'$(SeamlessGeneration)'==''">1</SeamlessGeneration>
+    <SeamlessGeneration Condition="Exists('$(MSBuildThisFileDirectory)generations/$(SeamlessGeneration)')">$([MSBuild]::Add($(SeamlessGeneration),1))</SeamlessGeneration>
+    <SeamlessPreviousReference>$(MSBuildThisFileDirectory)generations/$([MSBuild]::Subtract($(SeamlessGeneration),1))/Reference/</SeamlessPreviousReference>
+  </PropertyGroup>
   <ItemGroup>
     <PackageReference Include="Seamless" Version="[$(SeamlessPackageVersion)]" />
     <FrameworkReference Include="Microsoft.AspNetCore.App" />

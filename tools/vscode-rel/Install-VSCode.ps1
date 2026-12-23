@@ -41,12 +41,12 @@ New-Item -ItemType Directory -Force -Path (Join-Path $target 'snippets') | Out-N
 Copy-Item -LiteralPath (Join-Path $source 'package.json') -Destination $target
 Copy-Item -LiteralPath (Join-Path $source 'package-lock.json') -Destination $target
 Copy-Item -LiteralPath (Join-Path $source 'extension.js') -Destination $target
-Copy-Item -LiteralPath (Join-Path $source 'profile.js') -Destination $target
 Copy-Item -LiteralPath (Join-Path $source 'attach.js') -Destination $target
 Copy-Item -LiteralPath (Join-Path $source 'localGuard.js') -Destination $target
 Copy-Item -LiteralPath (Join-Path $source 'managementBridge.js') -Destination $target
 Copy-Item -LiteralPath (Join-Path $source 'explorer.js') -Destination $target
-Copy-Item -LiteralPath (Join-Path $source 'dataGridPanel.js') -Destination $target
+Copy-Item -LiteralPath (Join-Path $source 'appPanel.js') -Destination $target
+Copy-Item -LiteralPath (Join-Path $source 'ui') -Destination $target -Recurse
 Set-Content -LiteralPath (Join-Path $target 'server-path.txt') -Value $dll -Encoding UTF8
 if($prepared){
     Copy-Item -LiteralPath (Join-Path $source 'node_modules') -Destination $target -Recurse -Force
@@ -72,7 +72,7 @@ $manifest=@"
 </PackageManifest>
 "@
 [IO.File]::WriteAllText("$work/extension.vsixmanifest",$manifest)
-[IO.File]::WriteAllText("$work/[Content_Types].xml",'<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="vsixmanifest" ContentType="text/xml"/><Default Extension="json" ContentType="application/json"/><Default Extension="js" ContentType="application/javascript"/></Types>')
+[IO.File]::WriteAllText("$work/[Content_Types].xml",'<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="vsixmanifest" ContentType="text/xml"/><Default Extension="json" ContentType="application/json"/><Default Extension="js" ContentType="application/javascript"/><Default Extension="html" ContentType="text/html"/><Default Extension="css" ContentType="text/css"/></Types>')
 Add-Type -AssemblyName System.IO.Compression.FileSystem
 $vsix=Join-Path $work "$id.vsix"
 $archive=[IO.Compression.ZipFile]::Open($vsix,'Create')

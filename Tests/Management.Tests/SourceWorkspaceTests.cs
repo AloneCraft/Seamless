@@ -31,17 +31,9 @@ public sealed class SourceWorkspaceTests(Xunit.Abstractions.ITestOutputHelper ou
         var references=System.Xml.Linq.XDocument.Load(automatic.ProjectPath).Descendants("PackageReference").ToArray();
         Assert.Equal("Seamless",Assert.Single(references).Attribute("Include")!.Value);
         Assert.All(references,reference=>Assert.Equal("["+version+"]",reference.Attribute("Version")!.Value));
-        string SolutionVersion(string name){
-            var directory=Path.Combine(root,name);
-            SourceWorkspace.CreatePackageProjectCore(directory,new(definition,1,0),definition.Source,"Customers",null,true,packageFeed:feed);
-            var targets=System.Xml.Linq.XDocument.Load(Path.Combine(directory,"Directory.Build.targets"));
-            return Assert.Single(targets.Descendants("PackageReference")).Attribute("Version")!.Value;
-        }
-        Assert.Equal("["+version+"]",SolutionVersion("packaged-solution"));
         var explicitVersion=SourceWorkspace.CreatePackageProject(Path.Combine(root,"explicit"),new(definition,1,0),definition.Source,"Customers",packageFeed:feed,packageVersion:"0.0.0");
         Assert.All(System.Xml.Linq.XDocument.Load(explicitVersion.ProjectPath).Descendants("PackageReference"),reference=>Assert.Equal("0.0.0",reference.Attribute("Version")!.Value));
         File.Delete(manifest);
-        Assert.Equal("[0.0.0]",SolutionVersion("development-solution"));
         var legacy=SourceWorkspace.CreatePackageProject(Path.Combine(root,"legacy"),new(definition,1,0),definition.Source,"Customers",packageFeed:feed);
         Assert.All(System.Xml.Linq.XDocument.Load(legacy.ProjectPath).Descendants("PackageReference"),reference=>Assert.Equal("0.0.0",reference.Attribute("Version")!.Value));
         Assert.Equal(definition.Hash(),SourceWorkspace.Open(Path.Combine(root,"automatic")).Current.Definition.Hash());

@@ -46,7 +46,7 @@ public sealed partial class SourceProjectService{
                 project.TypeCompletionDiagnostic="参照DLLの型補完は、SDKで復元・ビルド後に同期すると利用できます。";
                 return;
             }
-            var resolved=await EvaluateAsync(project.Path,project.TargetFramework,cancellationToken,project.Configuration,project.CompilerOptimization,resolveReferences:true).ConfigureAwait(false);
+            var resolved=await EvaluateAsync(project.Path,project.TargetFramework,cancellationToken,project.Configuration,resolveReferences:true).ConfigureAwait(false);
             var paths=resolved.GetProperty("Items").GetProperty("ReferencePath").EnumerateArray();
             var references=new HashSet<string>(PathComparer);
             var inputs=new HashSet<string>(PathComparer){project.Path,assets};

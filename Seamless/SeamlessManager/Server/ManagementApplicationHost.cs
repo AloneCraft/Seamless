@@ -5,23 +5,14 @@ using System.Security.Cryptography.X509Certificates;
 namespace Seamless.Management.Server;
 
 public sealed record ManagementHostOptions(string Root,ManagementExecutionMode Mode){
-    internal ManagerSolutionStartup? SolutionStartup{get;init;}
-    internal DevelopmentDatabase? DevelopmentDatabase{get;init;}
     internal bool DevelopmentCalibrationComparison{get;init;}
     public string? Certificate{get;init;}
     public string? CertificatePassword{get;init;}
     public ManagementServerSettings? Defaults{get;init;}
     public int EmbeddedQueueCapacity{get;init;}=64;
     public int ConcurrentCapacity{get;init;}=32;
-    /// <summary>運用・開発など、Manager の画面に出す環境名。管理領域には保存しない。</summary>
+    /// <summary>運用・開発など、IDE の画面に出す環境名。管理領域には保存しない。</summary>
     public string? EnvironmentName{get;init;}
-    /// <summary>エディターの本文の受け渡し方。省略時は旧処理。</summary>
-    /// <summary>ローカル Manager を HTTPS で配信する証明書。呼び出し元が所有し、ホストの停止後に破棄する。</summary>
-    internal X509Certificate2? ManagerCertificate{get;init;}
-    /// <summary>ローカル Manager の待受けポート。指定時は保存済みの設定より優先する。</summary>
-    internal int? ManagerPort{get;init;}
-    /// <summary>試験用の中継のポート。画面の起点をこのポートにする。</summary>
-    internal int? ManagerPublicPort{get;init;}
 }
 
 /// <summary>DBを所有するアプリに、共通Manager・設定・管理受付の寿命を組み込む。</summary>
@@ -58,7 +49,6 @@ public sealed partial class ManagementApplicationHost:IAsyncDisposable{
             if(options.Mode==ManagementExecutionMode.Embedded){
                 host.Embedded=InProcessManagementHost.OpenConfigured(options.Root,create,options.Defaults,options.EmbeddedQueueCapacity);
                 host.Operations=host.Embedded;host.RunningSettings=host.Embedded.RunningSettings!;
-                if(host.RunningSettings.ExternalManagerOrigin is not null){throw new ManagementException("Unsupported","外部 PC 向けブラウザー版 Manager は廃止されました。");}
                 // 組み込み型でも、DB の下書きと生成コードの表示は SDK のビルドを使う(11/12・11/15 の決定)。
                 await host.Embedded.InvokeAsync((service,_)=>{
                     service.UseSdkBuilds=true;
@@ -68,7 +58,7 @@ public sealed partial class ManagementApplicationHost:IAsyncDisposable{
                     return true;
                 },cancellation).ConfigureAwait(false);
                 await host.Embedded.InvokeAsync((service,_)=>{
-                    service.AttachServerSettings(new(host.Embedded.SettingsDefaults!,host.RunningSettings,[],"",null,0,""){Mode=ManagementExecutionMode.Embedded});
+                    service.AttachServerSettings(new(host.Embedded.SettingsDefaults!,host.RunningSettings,[],"",null,0){Mode=ManagementExecutionMode.Embedded});
                     service.公開結合校正ワーカーを開始する();return true;
                 },cancellation).ConfigureAwait(false);
                 host.audit=host.RunEmbeddedAuditAsync();
@@ -103,18 +93,11 @@ public sealed partial class ManagementApplicationHost:IAsyncDisposable{
         };
         ManagementStartupTiming.Write("recover-management-service",started);
         this.certificate=X509CertificateLoader.LoadPkcs12FromFile(certificatePath,password);
-        // テスト世代の切り替えと実際の読み込みが完了する前に接続を公開しない。
-        if(options?.DevelopmentDatabase is{} development){
-            this.service.StartDevelopmentDatabase(development,cancellation);
-        }
         this.concurrent=new(this.service,capacity);this.Operations=this.concurrent;
-        if(running.ExternalManagerOrigin is not null){
-            throw new ManagementException("Unsupported","外部 PC 向けブラウザー版 Manager は廃止されました。");
-        }
         this.server=ManagementServer.ForLocalOwner(this.service,this.certificate,new(IPAddress.Parse(running.Address),running.Port),running.MaximumBufferedRequestBytes,running.MaximumPendingWriteBytes,running.ResponseWriteTimeout);
         this.server.ShareExecutionSlots(this.concurrent);
         cancellation.ThrowIfCancellationRequested();this.server.Start();
-        this.service.AttachServerSettings(new(defaults,running,overrides,Path.GetFullPath(certificatePath),configuration,this.server.Port,""){PublicationCertificate=this.certificate});
+        this.service.AttachServerSettings(new(defaults,running,overrides,Path.GetFullPath(certificatePath),configuration,this.server.Port));
         var address=IPAddress.Parse(running.Address);
         if(IPAddress.IsLoopback(address)){this.local=LocalServerConnection.Publish(store.Root,store.InstanceId,this.server.Port,this.certificate,this.server.PipeName,address,this.server.UnixPipePath);}
         this.localManager=LocalManagerConnection.Publish(store.Root,store.InstanceId,this.server.PipeName!,this.server.UnixPipePath);
