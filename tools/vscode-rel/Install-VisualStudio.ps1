@@ -4,6 +4,8 @@ param(
     [string]$ExtensionsRoot=(Join-Path $env:USERPROFILE '.vs\Extensions'),
     [string]$ServerPath,
     [string]$VisualStudioPath,
+    # 拡張の版。同じ版は VSIXInstaller が入れ直さないので、入れ直すたびに大きくする。
+    [string]$ExtensionVersion='0.3.0',
     [switch]$BuildOnly,
     # 入れた物を消す。
     [switch]$Uninstall
@@ -144,7 +146,11 @@ if($prepared){
     if($LASTEXITCODE -ne 0){throw 'SeamlessDbPackage.dll をビルドできませんでした。'}
     Copy-Item -LiteralPath (Join-Path $source 'VisualStudio\SeamlessDbPackage.pkgdef') -Destination $stage
 }
-Copy-Item -LiteralPath (Join-Path $source 'VisualStudio\extension.vsixmanifest') -Destination $stage
+$identity='Id="Seamless.Rel.Editor" Version="'
+$manifestText=[IO.File]::ReadAllText((Join-Path $source 'VisualStudio\extension.vsixmanifest'))
+if($manifestText -notmatch [regex]::Escape($identity)){throw '拡張の版の指定がありません。'}
+$manifestText=$manifestText -replace ([regex]::Escape($identity)+'[^"]*'),($identity+$ExtensionVersion)
+[IO.File]::WriteAllText((Join-Path $stage 'extension.vsixmanifest'),$manifestText,[Text.UTF8Encoding]::new($false))
 Set-Content -LiteralPath (Join-Path $stage 'server-path.txt') -Value $dll -Encoding UTF8
 # 画面は VS Code と同じファイルを使う。前の版にだけあったファイルは残さない。
 $ui=Join-Path $stage 'ui'
@@ -167,7 +173,7 @@ foreach($name in $fileNames){
     }
 }
 $manifestId='Seamless.Rel.Editor'
-$manifestVersion='0.3.0'
+$manifestVersion=$ExtensionVersion
 $extensionDir='[installdir]\Common7\IDE\Extensions\SeamlessRel'
 $manifestJson=([ordered]@{
     id=$manifestId

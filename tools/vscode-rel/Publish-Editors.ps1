@@ -18,7 +18,7 @@ if($fullPath.StartsWith($published+[IO.Path]::DirectorySeparatorChar,[StringComp
 $stage=(New-Item -ItemType Directory -Path $fullPath).FullName
 $server=Join-Path $stage 'LanguageServer'
 Copy-Item -LiteralPath $published -Destination $server -Recurse
-foreach($name in 'README.md','extension.js','attach.js','localGuard.js','managementBridge.js','explorer.js','appPanel.js','ui','package.json','package-lock.json','Install-VSCode.ps1','Install-VisualStudio.ps1','language-configuration.json','syntaxes','snippets'){
+foreach($name in 'README.md','extension.js','attach.js','localGuard.js','managementBridge.js','explorer.js','appPanel.js','newSolution.js','ui','package.json','package-lock.json','Install-VSCode.ps1','Install-VisualStudio.ps1','language-configuration.json','syntaxes','snippets'){
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot $name) -Destination $stage -Recurse
 }
 & npm ci --prefix $stage --ignore-scripts --no-audit --no-fund --omit=dev

@@ -52,4 +52,4 @@ async function 描く(場所, 引数, 文脈) {
     await 受け取る(引数);
     return { 受け取る };
 }
-export const 画面 = { クエリ: { 群: 'データ', 題: () => 'クエリ', 一つだけ: true, 描く } };
+export const 画面 = { クエリ: { 題: () => 'クエリ', 一つだけ: true, 描く } };

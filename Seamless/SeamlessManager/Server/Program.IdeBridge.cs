@@ -305,8 +305,16 @@ public static partial class Program{
             default:throw new ManagementException("ConfirmationRequired","この操作には確認が必要です。");
         }
         var current=generations.Current;
-        return new{database=projects.Name,candidate=generations.Candidate,development=ReadStoreStatus(projects.DevelopmentStore,null),
+        return new{database=projects.Name,candidate=generations.Candidate,emptySchema=IsEmptySchema(projects),development=ReadStoreStatus(projects.DevelopmentStore,null),
             production=current is{} number?ReadStoreStatus(generations.StoreOf(number),number):null};
+    }
+    // 取り込めるのは、テンプレートの空の構成 (EmptyDatabase.cs と Schema.cs だけ) のまま変えていないソリューションだけ。
+    private static bool IsEmptySchema(DevelopmentProjects projects){
+        var schema=projects.SchemaDirectory;
+        var path=Path.Combine(schema,"EmptyDatabase.cs");
+        var expected="namespace "+projects.Name+".Schema;\npublic sealed partial class ApplicationDatabase(Seamless.Database.DatabaseContainerOptions options):Seamless.Database.DatabaseContainer(options);";
+        return Directory.GetFiles(schema,"*.cs").Length==2&&File.Exists(path)&&File.Exists(Path.Combine(schema,"Schema.cs"))
+            &&File.ReadAllText(path).ReplaceLineEndings("\n").Trim()==expected;
     }
     private static async Task<IdeBridgeResponse> ImportIdeSchemaAsync(IdeBridgeRequest request,string root,Action<string> progress,CancellationToken token){
         var transfer=new ExternalTransferService(null,null,new WindowsCredentialStore());
@@ -323,13 +331,8 @@ public static partial class Program{
         var destination=Path.Combine(schema,"Imported.cs");
         void CheckEmpty(){
             SourceWorkspace.CheckLinks(destination);
-            var path=Path.Combine(schema,"EmptyDatabase.cs");
-            SourceWorkspace.CheckLinks(path);
-            var expected="namespace "+name+".Schema;\npublic sealed partial class ApplicationDatabase(Seamless.Database.DatabaseContainerOptions options):Seamless.Database.DatabaseContainer(options);";
-            if(Directory.GetFiles(schema,"*.cs").Length!=2||!File.Exists(path)||File.Exists(destination)
-                ||!File.Exists(Path.Combine(schema,"Schema.cs"))||File.ReadAllText(path).ReplaceLineEndings("\n").Trim()!=expected){
-                throw new ManagementException("Conflict","空の構成が必要です。");
-            }
+            SourceWorkspace.CheckLinks(Path.Combine(schema,"EmptyDatabase.cs"));
+            if(!IsEmptySchema(projects)){throw new ManagementException("Conflict","空の構成が必要です。");}
         }
         CheckEmpty();
         var (preview,source)=await transfer.PrepareIdeSchemaAsync(new(input.Connection,input.SourceDatabase,name),token).ConfigureAwait(false);

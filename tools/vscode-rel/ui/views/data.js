@@ -6,15 +6,18 @@ const 種類名 = { Table: '表', View: 'ビュー', TableFunction: '表を返�
 const 完全名 = 物 => 物.schema ? 物.schema + '.' + 物.name : 物.name;
 
 /** 案内に出す、スキーマごとの表・ビュー・関数。 */
-export async function ツリー(文脈) {
+/** 表の一覧。システム が真なら System スキーマだけ、偽ならそれ以外を返す。 */
+export async function ツリー(文脈, システム = false) {
     const DB = await 文脈.DB();
-    const { items } = await 文脈.要求('schemas', { databaseId: DB.id });
+    const items = (await 文脈.要求('schemas', { databaseId: DB.id })).items.filter(スキーマ => (スキーマ.name === 'System') === システム);
+    // 名前のないスキーマ1つだけなら、段を作らずに中身を出す。
+    const 段なし = items.length === 1 && !items[0].name;
     return items.map((スキーマ, 位置) => {
         const 中 = 要素('div');
-        const 枠 = 要素('details', { open: items.length === 1 || 位置 === 0 }, 要素('summary', {}, スキーマ.name || '（スキーマなし）'), 中);
+        const 枠 = 段なし ? 中 : 要素('details', { open: items.length === 1 || 位置 === 0 }, 要素('summary', {}, スキーマ.name || '（スキーマなし）'), 中);
         let 読んだ = false;
         const 読む = async () => {
-            if (読んだ || !枠.open) {
+            if (読んだ || (!段なし && !枠.open)) {
                 return;
             }
             読んだ = true;

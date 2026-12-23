@@ -46,6 +46,7 @@ Copy-Item -LiteralPath (Join-Path $source 'localGuard.js') -Destination $target
 Copy-Item -LiteralPath (Join-Path $source 'managementBridge.js') -Destination $target
 Copy-Item -LiteralPath (Join-Path $source 'explorer.js') -Destination $target
 Copy-Item -LiteralPath (Join-Path $source 'appPanel.js') -Destination $target
+Copy-Item -LiteralPath (Join-Path $source 'newSolution.js') -Destination $target
 Copy-Item -LiteralPath (Join-Path $source 'ui') -Destination $target -Recurse
 Set-Content -LiteralPath (Join-Path $target 'server-path.txt') -Value $dll -Encoding UTF8
 if($prepared){

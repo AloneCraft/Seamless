@@ -30,13 +30,13 @@ dotnet build ./Blank/Blank.slnx
 
 ### SQL Server の定義と行を取り込む
 
-新しく生成した空のソリューションを開き、SeamlessDB エクスプローラーでソリューションの「SQL Server から取り込む」を開きます。Visual Studio では登録済みの SQL Server 接続を選べます。VS Code では接続文字列とパスワードを別々に入力します。
+新しく生成した空のソリューションを開き、SeamlessDB の画面の「ホーム」か、「くわしい機能」の「データの出し入れ」から「SQL Server から取り込む」を開きます。取り込めないソリューションでは、接続を入力する前に理由が出ます。Visual Studio では登録済みの SQL Server 接続を選べます。VS Code では接続文字列とパスワードを別々に入力します。
 
 元の DB を選択し、下見で表・ビュー・互換性の注意を確認してから、定義だけを取り込むか、行も取り込むかを選びます。Schema に Imported.cs が追加されると、空の定義 EmptyDatabase.cs がコンパイル対象から外れます。再ビルドして Server を起動してください。公開操作は Queries に記述します。既存の Imported.cs は上書きできません。
 
-行も取り込む場合は、運用用と開発用の DB がまだ無いソリューションが必要です。行は運用用（版 1）に入り、同じ写しを開発用に置きます。定義だけの場合は、F5 で空の開発用 DB が作られます。データや接続情報をソース管理へ登録しないでください。
+行も取り込む場合は、運用用の版がまだ無いソリューションが必要です。開発用の DB があるときは、確認してから消して取り込みます。行は運用用（版 1）に入り、同じ写しを開発用に置きます。定義だけの場合は、F5 で空の開発用 DB が作られます。データや接続情報をソース管理へ登録しないでください。
 
-同名のソースが登録済みの場合は `dotnet nuget list source` で場所を確認します。Visual Studio の新規作成画面から使う場合は `SeamlessDB.vsix` も導入します。生成されるのは Schema、Server、Client、Migration の 4 プロジェクトです。管理画面と REL 編集用の拡張機能は別途 IDE 配布キットから導入します。
+同名のソースが登録済みの場合は `dotnet nuget list source` で場所を確認します。Visual Studio の新規作成画面から使う場合は `SeamlessDB.vsix` も導入します。生成されるのは Schema、Server、Client、Migration の 4 プロジェクトです。SeamlessDB の画面と REL 編集の拡張機能は、別途 IDE 配布キットから導入します。
 
 ## リポジトリから開発環境に登録する
 
@@ -46,10 +46,12 @@ dotnet build ./Blank/Blank.slnx
 ./Template/Install-SeamlessDB.ps1
 ```
 
-このコマンドは Seamless SDK とテンプレートをビルドし、既定ではリポジトリ内の `Work/SeamlessDB/feed` をローカル NuGet ソースに登録します。生成したアプリは SDK を NuGet から復元します。フィードの場所を移す場合は NuGet のソース設定も更新します。
+これ1つで、SDK とテンプレート、Visual Studio への登録、VS Code と Visual Studio の拡張がそろいます。Visual Studio は閉じてから実行してください。入れない IDE は `-SkipVisualStudio` か `-SkipVSCode` で外せます。入れるたびに新しい版を作るので、もう一度実行すれば新しい中身に替わります。拡張が使う Server は `Work/SeamlessDB/editors/<版>/` に置きます。使わなくなった古い版のフォルダーは削除できます。
 
-- Visual Studio の「新しいプロジェクトの作成」で **SeamlessDB** を選び、名前を入力します。
-- VS Code では C# Dev Kit をインストールし、空のウィンドウで **.NET: New Project** を実行して **SeamlessDB** を選びます。
+このコマンドは、既定ではリポジトリ内の `Work/SeamlessDB/feed` をローカル NuGet ソースに登録します。生成したアプリは SDK を NuGet から復元します。フィードの場所を移す場合は NuGet のソース設定も更新します。
+
+- Visual Studio の「新しいプロジェクトの作成」で **SeamlessDB** を検索して選び、名前を入力します。
+- VS Code では左端の DB のアイコンから **新しく作る** を押すか、コマンドの **SeamlessDB: 新しいソリューションを作る** を実行します。「見本つき」か「空 (SQL Server から取り込む)」を選びます。
 - ターミナルからは `dotnet new seamlessdb -n Shop` で同じ構成を作れます。ハイフンなどは C# の名前として使える形にそろえます。例として `Blue-Shop` のソリューション名とプロジェクト名の先頭は `Blue_Shop` になります。
 
 `Shop.Schema/Schema.cs` に表と LINQ を書きます。`Queries` クラスに直接宣言する `public` インスタンスメソッドがクライアント API になります。非公開の補助メソッドや行のプロパティは通信の入口になりません。同期の通常メソッドに引数を必要な数だけ宣言でき、更新には `void` も使えます。ジェネリックメソッド、同名のオーバーロード、参照渡しはビルド時に診断します。
@@ -58,7 +60,7 @@ dotnet build ./Blank/Blank.slnx
 
 ## 運用用に公開する
 
-Release でビルドして内容を確認した後、SeamlessDB エクスプローラーの「公開と版」で「最初の版を作る」か「変更を確認して公開」を選びます。型の変更や改名など、自動で移せない列は Migration プロジェクトに移行コードを書きます。版は `generations/<番号>/` に残り、前の版の内容へ戻せます。
+Release でビルドして内容を確認した後、SeamlessDB の「運用へ公開」で「運用へ公開する」か「変更を確認して公開」を選びます。今のソースから作るので、開発用の行は運用用へ移りません。型の変更や改名など、自動で移せない列は Migration プロジェクトに移行コードを書きます。版は `generations/<番号>/` に残り、前の版の内容へ戻せます。
 
 ## Shop を実行する
 

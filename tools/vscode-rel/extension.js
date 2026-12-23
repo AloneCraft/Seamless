@@ -14,14 +14,20 @@ async function activate(context) {
     }
     await vscode.commands.executeCommand('setContext', 'seamless.isRemoteWorkspace', false);
     const dll = fs.readFileSync(context.asAbsolutePath('server-path.txt'), 'utf8').trim();
-    if (!path.isAbsolute(dll) || !fs.existsSync(dll)) {
-        throw new Error('Seamless の言語サーバーが見つかりません。拡張機能を再インストールしてください。');
+    const installed = path.isAbsolute(dll) && fs.existsSync(dll);
+    if (!installed) {
+        // 作る・開くのボタンは使えるように、画面の登録は続ける。
+        vscode.window.showErrorMessage('Seamless の言語サーバーが見つかりません。Install-SeamlessDB.ps1 で拡張を入れ直してください。');
+    } else {
+        require('./attach').register(vscode, context, dll);
     }
-    require('./attach').register(vscode, context, dll);
     const explorer = require('./explorer').register(vscode, context, dll);
     const showQueryMenu = () => vscode.commands.executeCommand('setContext', 'seamless.hasDatabaseProject', explorer.getSolutionFolders().length > 0);
     context.subscriptions.push(vscode.workspace.onDidChangeWorkspaceFolders(showQueryMenu));
     await showQueryMenu();
+    if (!installed) {
+        return;
+    }
     const watcher = vscode.workspace.createFileSystemWatcher('**/*.cs');
     context.subscriptions.push(watcher);
     client = new LanguageClient('seamless-rel', 'Seamless REL', {

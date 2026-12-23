@@ -1,8 +1,23 @@
 ﻿[CmdletBinding()]
-param([Parameter(Mandatory)][string]$TemplatePackage,[switch]$BuildOnly)
+param(
+    [Parameter(Mandatory)][string]$TemplatePackage,
+    [switch]$BuildOnly,
+    # VSIX の版。同じ版は入れ直せないので、省くと作るたびに大きくなる値にする。
+    [string]$VsixVersion
+)
 $ErrorActionPreference='Stop'
 $package=Get-Item -LiteralPath $TemplatePackage
 $vsix=Join-Path $package.DirectoryName 'SeamlessDB.vsix'
+if(!$VsixVersion){
+    $now=Get-Date
+    $VsixVersion='1.0.{0}.{1}' -f ($now.Date-[datetime]'2026-01-01').Days,[int][math]::Floor($now.TimeOfDay.TotalSeconds/2)
+}
+$manifest=Join-Path $package.DirectoryName 'vsix-manifest/extension.vsixmanifest'
+[void][IO.Directory]::CreateDirectory((Split-Path $manifest -Parent))
+$source=[IO.File]::ReadAllText((Join-Path $PSScriptRoot 'extension.vsixmanifest'))
+$marker='Id="SeamlessDB.ProjectTemplates" Version="1.0.0"'
+if(!$source.Contains($marker)){throw 'テンプレートの VSIX の版の指定がありません。'}
+[IO.File]::WriteAllText($manifest,$source.Replace($marker,"Id=`"SeamlessDB.ProjectTemplates`" Version=`"$VsixVersion`""),[Text.UTF8Encoding]::new($false))
 $locator=Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio/Installer/vswhere.exe'
 if(!(Test-Path -LiteralPath $locator)){
     if($BuildOnly){throw '配布用 VSIX の作成には Visual Studio SDK が必要です。'}
@@ -24,7 +39,7 @@ foreach($instance in $instances){
     $tool=Join-Path $instance.installationPath 'VSSDK/VisualStudioIntegration/Tools/Bin/VsixUtil.exe'
     $msbuild=Join-Path $instance.installationPath 'MSBuild/Current/Bin/amd64/MSBuild.exe'
     if(!(Test-Path -LiteralPath $tool)){throw 'VSIX の作成には Visual Studio SDK が必要です。作成済みの SeamlessDB.vsix は単独でインストールできます。'}
-    & $msbuild (Join-Path $PSScriptRoot 'Package.proj') "-p:TemplatePackage=$($package.FullName)" "-p:Feed=$($package.DirectoryName)" "-p:VSIXTool=$tool" -nologo -verbosity:minimal -nr:false
+    & $msbuild (Join-Path $PSScriptRoot 'Package.proj') "-p:TemplatePackage=$($package.FullName)" "-p:Feed=$($package.DirectoryName)" "-p:VSIXTool=$tool" "-p:VsixManifest=$manifest" -nologo -verbosity:minimal -nr:false
     if($LASTEXITCODE -ne 0){throw 'VSIX のパッケージ作成に失敗しました。'}
     if($BuildOnly){return}
     $exe=Join-Path $instance.installationPath 'Common7/IDE/VSIXInstaller.exe'

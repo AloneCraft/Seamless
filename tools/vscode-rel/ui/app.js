@@ -1,5 +1,7 @@
 import { 要素, ボタン, 入れ替え } from './dom.js';
-import { 要求, 管理, 知らせを受ける, 準備完了 } from './host.js';
+import { 要求, 管理, 知らせを受ける, 準備完了, VSCodeである } from './host.js';
+import { 主な画面, 組々 } from './menu.js';
+import * as ホーム from './views/home.js';
 import * as データ from './views/data.js';
 import * as クエリ from './views/query.js';
 import * as 公開 from './views/release.js';
@@ -9,7 +11,7 @@ import * as 管理設定 from './views/admin.js';
 import * as 観測 from './views/observe.js';
 import * as 関係 from './views/design.js';
 
-const 画面表 = Object.assign({}, ...[データ, クエリ, 公開, 転送, 保全, 管理設定, 観測, 関係].map(部品 => 部品.画面));
+const 画面表 = Object.assign({}, ...[ホーム, データ, クエリ, 公開, 転送, 保全, 管理設定, 観測, 関係].map(部品 => 部品.画面));
 const 案内 = document.getElementById('案内');
 const 見出し = document.getElementById('見出し');
 const 本体 = document.getElementById('本体');
@@ -19,6 +21,7 @@ let 対象 = 'development';
 let 状態 = null;
 let 選択中 = null;
 let 描いた回 = 0;
+let くわしい = false;
 
 /** 画面へ渡す道具。対象は、画面を開いた時点のものに固定する。 */
 const 文脈 = 対象 => ({
@@ -58,6 +61,15 @@ export function 開く(名前, 引数 = {}, 先 = 対象) {
         見出し.append(札);
         本体.append(場所);
         場所.append(要素('h1', {}, !共通 && 要素('span.札', {}, 対象名[先]), 題));
+        const 組 = 組々.find(候補 => Object.hasOwn(候補.画面, 名前));
+        const 切替 = [
+            組 && Object.entries(組.画面).map(([別, 別の題]) => 要素('button.控えめ', { type: 'button', 'aria-pressed': String(別 === 名前), onclick: () => 開く(別, {}, 先) }, 別の題)),
+            // VS Code は画面の中にメニューがないので、対象の切り替えを画面の上に置く。
+            VSCodeである && !共通 && !引数.名 && ['development', 'production'].map(値 => 要素('button.控えめ.' + 対象名[値], { type: 'button', 'aria-pressed': String(値 === 先), onclick: () => 開く(名前, 引数, 値) }, 対象名[値]))
+        ];
+        if (組 || (VSCodeである && !共通 && !引数.名)) {
+            場所.append(要素('div.道具.切替', {}, 切替));
+        }
         const 中 = 要素('div');
         場所.append(中);
         Promise.resolve(定義.描く(中, 引数, 文脈(先))).then(操作 => { 項目.操作 = 操作; }, 誤り => 中.append(要素('p.誤り', { role: 'alert' }, 誤り.message)));
@@ -89,7 +101,7 @@ function 閉じる(鍵) {
         if (残り) {
             選ぶ(残り);
         } else {
-            開く('公開');
+            開く('ホーム');
         }
     }
 }
@@ -114,21 +126,33 @@ async function 案内を更新() {
     if (今 !== 描いた回) {
         return;
     }
+    // ホームは状態で中身が変わるので、開いていれば読み直す。
+    開いた.get('ホーム||{}')?.操作?.受け取る?.();
+    if (VSCodeである) {
+        return;
+    }
     const 情報 = 状態[対象];
     const ツリー = 要素('div');
+    const システム = 要素('div');
+    const 画面の釦 = (名前, 題) => 要素('button', { type: 'button', onclick: () => 開く(名前) }, 題);
+    const 詳細 = 要素('details', { open: くわしい, ontoggle: () => { くわしい = 詳細.open; } }, 要素('summary', {}, 'くわしい機能'),
+        組々.map(組 => 画面の釦(Object.keys(組.画面)[0], 組.題)), システム);
     入れ替え(案内,
-        要素('div.対象', { role: 'group', 'aria-label': '操作する DB' }, ['production', 'development'].map(値 =>
+        要素('div.対象', { role: 'group', 'aria-label': '操作する DB' }, ['development', 'production'].map(値 =>
             要素('button.' + 対象名[値], { type: 'button', 'aria-pressed': String(値 === 対象), onclick: () => { 対象 = 値; 案内を更新(); } }, 対象名[値]))),
         要素('div.状態', {}, 状態.database, 情報?.generation ? ` 版 ${情報.generation}` : '', '・', 状態の文(情報)),
-        ['ソリューション', 'データ', '観測', '管理'].flatMap(群 => [
-            要素('h2', {}, 群),
-            Object.entries(画面表).filter(([, 定義]) => 定義.群 === 群).map(([名前, 定義]) => 要素('button', { type: 'button', onclick: () => 開く(名前) }, 定義.題({}))),
-            群 === 'データ' && ツリー
-        ]));
+        画面の釦('ホーム', 主な画面.ホーム),
+        画面の釦('クエリ', 主な画面.クエリ),
+        要素('h2', {}, '表'), ツリー,
+        画面の釦('関係', 主な画面.関係),
+        画面の釦('公開', 主な画面.公開),
+        詳細);
     if (情報?.exists && (対象 === 'development' || 情報.running)) {
         try {
             const 文 = 文脈(対象);
             入れ替え(ツリー, await データ.ツリー(文));
+            const 内部 = await データ.ツリー(文, true);
+            入れ替え(システム, 内部);
         } catch (誤り) {
             入れ替え(ツリー, 要素('p.誤り.枝', { title: 誤り.message }, 誤り.message));
         }
@@ -156,5 +180,10 @@ addEventListener('unhandledrejection', 出来事 => {
     場所?.firstChild.after(要素('p.誤り', { role: 'alert' }, 出来事.reason?.message ?? String(出来事.reason), ' ', 要素('button.控えめ', { type: 'button', onclick: 押した => 押した.currentTarget.parentElement.remove() }, '閉じる')));
 });
 addEventListener('beforeunload', () => 開いた.forEach(({ 操作 }) => 操作?.片付ける?.()));
+if (VSCodeである) {
+    document.body.classList.add('一覧なし');
+    案内.hidden = true;
+}
 await 案内を更新();
+開く('ホーム');
 準備完了();

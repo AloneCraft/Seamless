@@ -3,7 +3,8 @@
   "author": "Seamless",
   "classifications": [
     "Database",
-    "Seamless"
+    "Seamless",
+    "Windows"
   ],
   "identity": "Seamless.DB.CSharp",
   "groupIdentity": "Seamless.DB",
@@ -41,7 +42,8 @@
         "**/.vs/**",
         ".template.config/**",
         "**/*.user"
-      ]
+      ],
+      "rename": { "gitignore.template": ".gitignore" }
     }
   ],
   "symbols": {

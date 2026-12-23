@@ -19,6 +19,8 @@ internal interface ISeamlessDbHost{
     string SaveFile(string name,string filter,string extension);
     void ShowInFolder(string path);
     void OpenDocument(string path,int start,int length);
+    void StartDevelopment();
+    void NewSolution();
 }
 
 /// <summary>画面1枚の受け渡し。長い処理は別の橋渡しで動かし、ほかの操作を待たせない。VS Code の appPanel.js と同じ約束に従う。</summary>
@@ -141,6 +143,12 @@ internal sealed class SeamlessDbAppBridge:IDisposable{
             }
             case "openFolder":
                 this.host.ShowInFolder(Text("path"));
+                return true;
+            case "startDevelopment":
+                this.host.StartDevelopment();
+                return true;
+            case "newSolution":
+                this.host.NewSolution();
                 return true;
             case "openGeneration":
                 this.host.ShowInFolder(Path.Combine(this.solutionRoot,"generations",parameters.Value<int>("generation").ToString(System.Globalization.CultureInfo.InvariantCulture)));

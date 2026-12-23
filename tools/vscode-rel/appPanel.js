@@ -113,6 +113,12 @@ class AppBridge {
             case 'openFolder':
                 await commands.executeCommand('revealFileInOS', Uri.file(params.path));
                 return true;
+            case 'startDevelopment':
+                await commands.executeCommand('workbench.action.debug.start');
+                return true;
+            case 'newSolution':
+                await commands.executeCommand('seamless.newSolution');
+                return true;
             case 'openGeneration':
                 await commands.executeCommand('revealFileInOS', Uri.file(path.join(this.solutionRoot, 'generations', String(Number(params.generation)))));
                 return true;

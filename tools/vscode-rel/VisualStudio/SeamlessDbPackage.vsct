@@ -27,6 +27,12 @@
           <ButtonText>SeamlessDB</ButtonText>
         </Strings>
       </Button>
+      <Button guid="guidSeamlessDbCmdSet" id="OpenExplorerViewCommandId" priority="0x0100" type="Button">
+        <Parent guid="guidSeamlessDbCmdSet" id="ViewMenuGroup"/>
+        <Strings>
+          <ButtonText>SeamlessDB</ButtonText>
+        </Strings>
+      </Button>
       <Button guid="guidSeamlessDbCmdSet" id="RunSelectionCommandId" priority="0x0100" type="Button">
         <Parent guid="guidSeamlessDbCmdSet" id="CodeMenuGroup"/>
         <CommandFlag>DynamicVisibility</CommandFlag>
@@ -45,6 +51,7 @@
       <IDSymbol name="RunSelectionCommandId" value="0x0102" />
       <IDSymbol name="OpenExplorerCommandId" value="0x0100" />
       <IDSymbol name="OpenExplorerToolsCommandId" value="0x0101" />
+      <IDSymbol name="OpenExplorerViewCommandId" value="0x0103" />
     </GuidSymbol>
   </Symbols>
 </CommandTable>

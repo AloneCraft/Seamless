@@ -1,8 +1,8 @@
 {
   "name": "seamless-rel",
-  "displayName": "Seamless 関係代数言語(.rel)",
-  "description": "Seamless の関係代数言語(.rel)の色分け、診断、補完、参照、リファクタリング。",
-  "version": "0.2.0",
+  "displayName": "SeamlessDB",
+  "description": "SeamlessDB の作成・開発・管理と、関係代数言語(.rel)の色分け、診断、補完、参照、リファクタリング。",
+  "version": "0.3.0",
   "main": "./extension.js",
   "activationEvents": [
     "workspaceContains:*.Schema/*.Schema.csproj"
@@ -30,6 +30,19 @@
       }
     ],
     "commands": [
+      {
+        "command": "seamless.newSolution",
+        "title": "SeamlessDB: 新しいソリューションを作る",
+        "icon": "$(add)"
+      },
+      {
+        "command": "seamless.browseSolution",
+        "title": "SeamlessDB: ソリューションのフォルダーを開く"
+      },
+      {
+        "command": "seamless.openSolutionFolder",
+        "title": "SeamlessDB: このソリューションを開く"
+      },
       {
         "command": "seamless.restoreBackup",
         "title": "SeamlessDB: バックアップから復元"
@@ -96,6 +109,11 @@
     "menus": {
       "view/title": [
         {
+          "command": "seamless.newSolution",
+          "when": "view == seamlessDbExplorer",
+          "group": "navigation"
+        },
+        {
           "command": "seamless.refreshExplorer",
           "when": "view == seamlessDbExplorer",
           "group": "navigation"
@@ -152,6 +170,10 @@
         {
           "command": "seamless.open",
           "when": "false"
+        },
+        {
+          "command": "seamless.openSolutionFolder",
+          "when": "false"
         }
       ]
     },
@@ -191,6 +213,12 @@
         "editor.tabSize": 4,
         "editor.detectIndentation": false
       }
-    }
+    },
+    "viewsWelcome": [
+      {
+        "view": "seamlessDbExplorer",
+        "contents": "SeamlessDB のソリューションが開かれていません。\n[新しく作る](command:seamless.newSolution)\n[フォルダーを開く](command:seamless.browseSolution)\nソリューション (.slnx) のあるフォルダーを開くと、ここに DB が出ます。"
+      }
+    ]
   }
 }

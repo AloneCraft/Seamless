@@ -165,4 +165,4 @@ async function 描く(場所, 引数, 文脈) {
     await 読む();
     return { 片付ける: () => { 消えた = true; } };
 }
-export const 画面 = { 物理構成: { 群: '観測', 題: () => 'PC の構成と保存先', 一つだけ: true, 描く } };
+export const 画面 = { 物理構成: { 題: () => 'PC の構成と保存先', 一つだけ: true, 描く } };

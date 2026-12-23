@@ -26,8 +26,10 @@ namespace Seamless.VisualStudio;
 /// </summary>
 [Guid("8A6E4D12-5B3C-4E91-9A2F-7C1D3E5F8B03")]
 public sealed class SeamlessDbToolWindow:ToolWindowPane,ISeamlessDbHost{
-    private readonly TextBlock message=new TextBlock{TextWrapping=TextWrapping.Wrap,Margin=new Thickness(16)};
+    private readonly TextBlock message=new TextBlock{TextWrapping=TextWrapping.Wrap,Margin=new Thickness(0,0,0,8)};
     private readonly Grid area=new Grid();
+    // ソリューションが開かれていないときの案内とボタン。
+    private readonly StackPanel start=new StackPanel{Margin=new Thickness(16)};
     private readonly List<IVsDataExplorerConnection> connections=new List<IVsDataExplorerConnection>();
     private WebView2 view;
     private SeamlessDbAppBridge bridge;
@@ -40,7 +42,8 @@ public sealed class SeamlessDbToolWindow:ToolWindowPane,ISeamlessDbHost{
         this.Caption="SeamlessDB";
         this.area.SetResourceReference(Panel.BackgroundProperty,EnvironmentColors.ToolWindowBackgroundBrushKey);
         this.message.SetResourceReference(TextBlock.ForegroundProperty,EnvironmentColors.ToolWindowTextBrushKey);
-        this.area.Children.Add(this.message);
+        this.start.Children.Add(this.message);
+        this.area.Children.Add(this.start);
         this.Content=this.area;
     }
     protected override void Initialize(){
@@ -48,6 +51,8 @@ public sealed class SeamlessDbToolWindow:ToolWindowPane,ISeamlessDbHost{
         base.Initialize();
         SolutionEvents.OnAfterOpenSolution+=this.OnSolutionChanged;
         SolutionEvents.OnAfterCloseSolution+=this.OnSolutionChanged;
+        SolutionEvents.OnAfterOpenFolder+=this.OnSolutionChanged;
+        SolutionEvents.OnAfterCloseFolder+=this.OnSolutionChanged;
         VSColorTheme.ThemeChanged+=this.OnThemeChanged;
         this.changed.Tick+=this.OnRunningChanged;
         this.Reload();
@@ -56,6 +61,8 @@ public sealed class SeamlessDbToolWindow:ToolWindowPane,ISeamlessDbHost{
         if(disposing){
             SolutionEvents.OnAfterOpenSolution-=this.OnSolutionChanged;
             SolutionEvents.OnAfterCloseSolution-=this.OnSolutionChanged;
+            SolutionEvents.OnAfterOpenFolder-=this.OnSolutionChanged;
+            SolutionEvents.OnAfterCloseFolder-=this.OnSolutionChanged;
             VSColorTheme.ThemeChanged-=this.OnThemeChanged;
             this.CloseView();
         }
@@ -87,10 +94,42 @@ public sealed class SeamlessDbToolWindow:ToolWindowPane,ISeamlessDbHost{
 
     internal static string CurrentSolutionRoot(){
         ThreadHelper.ThrowIfNotOnUIThread();
+        var folder=OpenedFolder();
+        return folder!=null&&SeamlessDbAppBridge.IsSolutionFolder(folder)?folder:null;
+    }
+    /// <summary>開いているソリューションまたはフォルダー。</summary>
+    private static string OpenedFolder(){
+        ThreadHelper.ThrowIfNotOnUIThread();
         var solution=(ServiceProvider.GlobalProvider.GetService(typeof(EnvDTE.DTE)) as EnvDTE.DTE)?.Solution?.FullName;
         if(string.IsNullOrEmpty(solution)){return null;}
-        var folder=File.Exists(solution)?Path.GetDirectoryName(solution):solution;
-        return SeamlessDbAppBridge.IsSolutionFolder(folder)?folder:null;
+        return File.Exists(solution)?Path.GetDirectoryName(solution):solution;
+    }
+    // 開いていないときは、作る・開くのボタンを出す。親のフォルダーを開いたときは、下のソリューションも並べる。
+    private void ShowStart(){
+        ThreadHelper.ThrowIfNotOnUIThread();
+        this.Show("SeamlessDB のソリューションを開くと、ここで DB を操作できます。");
+        var folder=OpenedFolder();
+        if(folder!=null&&Directory.Exists(folder)){
+            foreach(var child in Directory.GetDirectories(folder).Where(SeamlessDbAppBridge.IsSolutionFolder)){
+                var solution=Directory.GetFiles(child,"*.slnx").First();
+                this.AddStartButton(Path.GetFileName(child)+" を開く",dte=>dte.Solution.Open(solution));
+            }
+        }
+        this.AddStartButton("新しく作る",dte=>dte.ExecuteCommand("File.NewProject"));
+        this.AddStartButton("ソリューションを開く",dte=>dte.ExecuteCommand("File.OpenProject"));
+        this.start.Children.Add(new TextBlock{Text="新しく作るときは、テンプレートの一覧で「SeamlessDB」を検索してください。",TextWrapping=TextWrapping.Wrap,Margin=new Thickness(0,8,0,0),Foreground=this.message.Foreground});
+    }
+    private void AddStartButton(string text,Action<EnvDTE.DTE> run){
+        var button=new Button{Content=text,Margin=new Thickness(0,0,0,4),Padding=new Thickness(12,4,12,4),HorizontalAlignment=HorizontalAlignment.Left};
+        button.SetResourceReference(FrameworkElement.StyleProperty,VsResourceKeys.ButtonStyleKey);
+        button.Click+=(_,__)=>{
+            ThreadHelper.ThrowIfNotOnUIThread();
+            if(ServiceProvider.GlobalProvider.GetService(typeof(EnvDTE.DTE)) is not EnvDTE.DTE dte){return;}
+            try{run(dte);}
+            // 開く画面を閉じただけのときも、ここへ来る。
+            catch(COMException){}
+        };
+        this.start.Children.Add(button);
     }
     /// <summary>画面の中の1つを開く。まだ読み込み中なら、準備ができてから開く。</summary>
     internal void Open(string name,object args,string target){
@@ -112,7 +151,7 @@ public sealed class SeamlessDbToolWindow:ToolWindowPane,ISeamlessDbHost{
         this.CloseView();
         this.root=current;
         if(current==null){
-            this.Show("SeamlessDB のソリューションを開くと、ここで DB を操作できます。\n新しく作るときは、「新しいプロジェクト」から SeamlessDB のテンプレートを選んでください。");
+            this.ShowStart();
             return;
         }
         this.Show("画面を準備しています。");
@@ -146,7 +185,7 @@ public sealed class SeamlessDbToolWindow:ToolWindowPane,ISeamlessDbHost{
             this.bridge=current;
             SeamlessDbPage.Start(core,json=>ThreadHelper.JoinableTaskFactory.RunAsync(()=>current.ReceiveAsync(json)).FileAndForget("seamlessdb/message"));
             this.WatchServers(solutionRoot);
-            this.message.Visibility=Visibility.Collapsed;
+            this.start.Visibility=Visibility.Collapsed;
             this.OpenRequested();
         }catch(Exception error){
             this.CloseView();
@@ -156,8 +195,9 @@ public sealed class SeamlessDbToolWindow:ToolWindowPane,ISeamlessDbHost{
         }
     }
     private void Show(string text){
+        while(this.start.Children.Count>1){this.start.Children.RemoveAt(1);}
         this.message.Text=text;
-        this.message.Visibility=Visibility.Visible;
+        this.start.Visibility=Visibility.Visible;
     }
     private void CloseView(){
         this.running?.Dispose();
@@ -231,6 +271,14 @@ public sealed class SeamlessDbToolWindow:ToolWindowPane,ISeamlessDbHost{
     void ISeamlessDbHost.ShowInFolder(string path){
         if(!File.Exists(path)&&!Directory.Exists(path)){throw new FileNotFoundException("見つかりません: "+path);}
         Process.Start(new ProcessStartInfo("explorer.exe","/select,\""+path+"\""){UseShellExecute=true})?.Dispose();
+    }
+    void ISeamlessDbHost.StartDevelopment(){
+        ThreadHelper.ThrowIfNotOnUIThread();
+        (ServiceProvider.GlobalProvider.GetService(typeof(EnvDTE.DTE)) as EnvDTE.DTE)?.ExecuteCommand("Debug.Start");
+    }
+    void ISeamlessDbHost.NewSolution(){
+        ThreadHelper.ThrowIfNotOnUIThread();
+        (ServiceProvider.GlobalProvider.GetService(typeof(EnvDTE.DTE)) as EnvDTE.DTE)?.ExecuteCommand("File.NewProject");
     }
     void ISeamlessDbHost.OpenDocument(string path,int start,int length){
         ThreadHelper.ThrowIfNotOnUIThread();

@@ -10,7 +10,7 @@ namespace Seamless.VisualStudio;
 
 /// <summary>
 /// SeamlessDB の Visual Studio パッケージ (D12)。
-/// 「表示 → その他のウィンドウ」と「ツール」に SeamlessDB の画面を開く項目を、コードの右クリックメニューに選択範囲の実行を加える。
+/// 「表示」「表示 → その他のウィンドウ」「ツール」に SeamlessDB の画面を開く項目を、コードの右クリックメニューに選択範囲の実行を加える。
 /// </summary>
 [PackageRegistration(UseManagedResourcesOnly=true,AllowsBackgroundLoading=true)]
 [ProvideMenuResource("Menus.ctmenu",1)]
@@ -22,6 +22,7 @@ public sealed class SeamlessDbPackage:AsyncPackage{
     private const int OpenExplorerCommandId=0x0100;
     private const int OpenExplorerToolsCommandId=0x0101;
     private const int RunSelectionCommandId=0x0102;
+    private const int OpenExplorerViewCommandId=0x0103;
 
     protected override async Task InitializeAsync(CancellationToken cancellationToken,IProgress<ServiceProgressData> progress){
         await this.JoinableTaskFactory.SwitchToMainThreadAsync(cancellationToken);
@@ -29,6 +30,7 @@ public sealed class SeamlessDbPackage:AsyncPackage{
         if(commandService==null){return;}
         commandService.AddCommand(new MenuCommand((_,__)=>this.OpenToolWindow(),new CommandID(CommandSetGuid,OpenExplorerCommandId)));
         commandService.AddCommand(new MenuCommand((_,__)=>this.OpenToolWindow(),new CommandID(CommandSetGuid,OpenExplorerToolsCommandId)));
+        commandService.AddCommand(new MenuCommand((_,__)=>this.OpenToolWindow(),new CommandID(CommandSetGuid,OpenExplorerViewCommandId)));
         var run=new OleMenuCommand((_,__)=>this.RunSelection(),new CommandID(CommandSetGuid,RunSelectionCommandId));
         run.BeforeQueryStatus+=(_,__)=>run.Visible=SeamlessDbToolWindow.CurrentSolutionRoot()!=null;
         commandService.AddCommand(run);

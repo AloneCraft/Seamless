@@ -3,8 +3,9 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { ManagementBridgeClient } = require('./managementBridge');
 const { openApp, refreshApps } = require('./appPanel');
+const { createSolution } = require('./newSolution');
 
-const targets = [{ target: 'production', label: '運用用', icon: 'server-environment' }, { target: 'development', label: '開発用', icon: 'beaker' }];
+const targets = [{ target: 'development', label: '開発用', icon: 'beaker' }, { target: 'production', label: '運用用', icon: 'server-environment' }];
 const objectIcons = { Table: 'table', View: 'eye' };
 
 /** ソリューション名.Schema / .Server / .Client / .Migration の4つがそろったフォルダーかを調べる。 */
@@ -18,12 +19,22 @@ function isSeamlessSolutionFolder(folderPath) {
     });
 }
 
+/** 開いたフォルダーの1つ下にあるソリューションを返す。親のフォルダーを開いた人が、ここから開き直せる。 */
+function findSolutionsBelow(folderPath, isSolution = isSeamlessSolutionFolder) {
+    if (!fs.existsSync(folderPath)) {
+        return [];
+    }
+    return fs.readdirSync(folderPath, { withFileTypes: true }).filter(entry => entry.isDirectory())
+        .map(entry => path.join(folderPath, entry.name)).filter(child => isSolution(child));
+}
+
 /** SeamlessDB エクスプローラー。1つのソリューションの下に、同じ DB の運用用と開発用を分けて出す。 */
 class SeamlessDbExplorerProvider {
     constructor(vscode, serverDll, options = {}) {
         this.vscode = vscode;
         this.createClient = options.createClient ?? (root => new ManagementBridgeClient(serverDll, root));
         this.isSolution = options.isSolution ?? isSeamlessSolutionFolder;
+        this.findBelow = options.findBelow ?? (root => findSolutionsBelow(root, this.isSolution));
         this.emitter = new vscode.EventEmitter();
         this.onDidChangeTreeData = this.emitter.event;
         this.clients = new Map();
@@ -51,6 +62,9 @@ class SeamlessDbExplorerProvider {
         if (element.icon) {
             item.iconPath = new this.vscode.ThemeIcon(element.icon);
         }
+        if (element.command) {
+            item.command = element.command;
+        }
         if (element.view) {
             item.command = { command: 'seamless.open', title: '開く', arguments: [element] };
         }
@@ -66,12 +80,51 @@ class SeamlessDbExplorerProvider {
     getSolutions() {
         const solutions = this.getSolutionFolders();
         if (solutions.length === 0) {
-            return [{ label: 'SeamlessDB のソリューションが開かれていません', description: 'ソリューションのあるフォルダーを開いてください', icon: 'info' }];
+            return this.getStartItems();
         }
         return solutions.map(folder => ({
             solutionRoot: folder.uri.fsPath, label: folder.name || path.basename(folder.uri.fsPath), icon: 'database',
-            contextValue: 'seamlessSolution', open: true, children: () => this.getTargets(folder.uri.fsPath)
+            contextValue: 'seamlessSolution', open: true, children: () => this.getSolutionItems(folder.uri.fsPath)
         }));
+    }
+    /** ソリューションが開かれていないとき。何もなければ空を返し、package.json の案内とボタンを出す。 */
+    getStartItems() {
+        const below = (this.vscode.workspace.workspaceFolders ?? []).filter(folder => folder.uri.scheme === 'file')
+            .flatMap(folder => this.findBelow(folder.uri.fsPath));
+        if (below.length === 0) {
+            return [];
+        }
+        const action = (label, icon, command, ...args) => ({ label, icon, command: { command, title: label, arguments: args } });
+        return [
+            ...below.map(root => ({ ...action(path.basename(root) + ' を開く', 'folder-opened', 'seamless.openSolutionFolder', root), tooltip: root })),
+            action('新しく作る', 'add', 'seamless.newSolution'),
+            action('別の場所を開く', 'folder', 'seamless.browseSolution')
+        ];
+    }
+    /** ソリューションの下の一覧。画面の中のメニュー(ui/menu.js)と同じ並びにする。 */
+    async getSolutionItems(solutionRoot) {
+        const { 主な画面, 組々 } = await import('./ui/menu.js');
+        const screen = (view, label, icon) => ({ solutionRoot, label, icon, view });
+        let databases;
+        try {
+            databases = await this.getTargets(solutionRoot);
+        } catch (error) {
+            databases = [{ label: '読み込めませんでした', description: error.message, tooltip: error.message, icon: 'error' }];
+        }
+        return [
+            screen('ホーム', 主な画面.ホーム, 'home'),
+            ...databases,
+            screen('関係', 主な画面.関係, 'references'),
+            screen('公開', 主な画面.公開, 'rocket'),
+            {
+                label: 'くわしい機能', icon: 'tools', children: () => [
+                    ...組々.map(組 => ({
+                        label: 組.題, icon: 'folder', children: () => Object.entries(組.画面).map(([view, label]) => screen(view, label, 'window'))
+                    })),
+                    { label: 'System の表 (開発用)', icon: 'gear', children: () => this.getSchemas(solutionRoot, 'development', true) }
+                ]
+            }
+        ];
     }
     async getTargets(solutionRoot) {
         const status = await this.getClient(solutionRoot).request('applicationStatus');
@@ -87,17 +140,22 @@ class SeamlessDbExplorerProvider {
             if (target === 'production' && !info.running) {
                 return node;
             }
-            return { ...node, open: true, children: () => this.getSchemas(solutionRoot, target) };
+            const query = { solutionRoot, target, label: 'クエリ', icon: 'play', view: 'クエリ' };
+            return { ...node, open: target === 'development', children: async () => [query, ...await this.getSchemas(solutionRoot, target)] };
         });
     }
-    async getSchemas(solutionRoot, target) {
+    async getSchemas(solutionRoot, target, system = false) {
         const client = this.getClient(solutionRoot);
         const databases = (await client.request('databases', undefined, target)).items.filter(item => !item.isSystem && item.definitionId);
         if (databases.length !== 1) {
             throw new Error('対象の DB を1つに決められません。');
         }
         const databaseId = databases[0].id;
-        const { items } = await client.request('schemas', { databaseId }, target);
+        const items = (await client.request('schemas', { databaseId }, target)).items.filter(schema => (schema.name === 'System') === system);
+        // 名前のないスキーマ1つだけなら、段を作らずに中身を出す。
+        if (items.length === 1 && !items[0].name) {
+            return this.getObjects(solutionRoot, target, { databaseId, schema: items[0].name });
+        }
         return items.map(schema => ({
             solutionRoot, target, label: schema.name || '（スキーマなし）', icon: 'symbol-namespace', open: items.length === 1,
             children: () => this.getObjects(solutionRoot, target, { databaseId, schema: schema.name })
@@ -158,6 +216,9 @@ function register(vscode, context, serverDll, open = openApp) {
         }
     });
     command('seamless.refreshExplorer', () => provider.refresh());
+    command('seamless.newSolution', () => createSolution(vscode));
+    command('seamless.openSolutionFolder', root => vscode.commands.executeCommand('vscode.openFolder', vscode.Uri.file(root)));
+    command('seamless.browseSolution', () => vscode.commands.executeCommand('workbench.action.files.openFolder'));
     command('seamless.open', element => show(element.solutionRoot, element));
     viewCommand('seamless.openApp', '公開');
     viewCommand('seamless.importSchema', '取り込み');
@@ -196,4 +257,4 @@ function register(vscode, context, serverDll, open = openApp) {
     return provider;
 }
 
-module.exports = { SeamlessDbExplorerProvider, isSeamlessSolutionFolder, register };
+module.exports = { SeamlessDbExplorerProvider, findSolutionsBelow, isSeamlessSolutionFolder, register };

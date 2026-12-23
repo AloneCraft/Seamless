@@ -40,6 +40,8 @@ section.運用用 { box-shadow: inset 3px 0 0 var(--対象色); }
 .対象 { display: flex; gap: 4px; padding: 0 8px 8px; }
 .対象 button { flex: 1; background: var(--控えめ); color: var(--控えめ文字); border-bottom: 3px solid transparent; }
 .対象 button[aria-pressed=true] { border-bottom-color: var(--対象色); font-weight: 600; }
+body.一覧なし { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); }
+.切替 button[aria-pressed=true] { border-bottom: 3px solid var(--対象色, var(--強調)); font-weight: 600; }
 .状態 { padding: 0 10px 8px; color: var(--薄い); font-size: 12px; }
 h1 { font-size: 16px; margin: 0 0 10px; }
 h2 { font-size: 14px; margin: 18px 0 6px; }

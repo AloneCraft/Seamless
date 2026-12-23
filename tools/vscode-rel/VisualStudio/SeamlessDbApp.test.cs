@@ -21,6 +21,8 @@ internal static class SeamlessDbAppTests{
         public string SaveFile(string name,string filter,string extension)=>this.Saved;
         public void ShowInFolder(string path)=>this.Opened=path;
         public void OpenDocument(string path,int start,int length)=>this.Opened=path+"|"+start+"|"+length;
+        public void StartDevelopment(){}
+        public void NewSolution(){}
     }
     internal static void Run(){
         var root=Path.Combine(Path.GetTempPath(),"seamless-app-"+Guid.NewGuid().ToString("N"));
