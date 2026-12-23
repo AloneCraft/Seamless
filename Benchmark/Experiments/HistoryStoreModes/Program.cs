@@ -12,6 +12,8 @@ internal static partial class Program{
     private static readonly JsonSerializerOptions Json=new(){WriteIndented=true};
     private static int Main(string[] args){
         try{
+            if(args.Length==3&&args[0]=="--mapped-log"){MappedLogProbe.Run(args[1],args[2]);return 0;}
+            if(args.Length==3&&args[0]=="--mapped-hot"){MappedHotProbe.Run(args[1],args[2]);return 0;}
             if(args.Length is not(4 or 5)||args[0] is not("--verify" or "--run")||args.Length==5&&(args[0]!="--run"||args[4]!="--buffered")){throw new ArgumentException("--verify|--run F:data F:report source-manifest-sha256 [--buffered]");}
             var root=Path.GetFullPath(args[1]);var report=Path.GetFullPath(args[2]);
             if(Path.GetPathRoot(root)!="F:\\"||Path.GetPathRoot(report)!="F:\\"||Directory.Exists(root)&&Directory.EnumerateFileSystemEntries(root).Any()){throw new ArgumentException("Use a fresh private F root and F report.");}

@@ -11,6 +11,7 @@ public static class Program{
             }
             if(args[0]=="accept"){Acceptance.Run(args[1],args[2]);return 0;}
             if(args[0]=="bench"){Benchmarks.Run(args[1],args[2]);return 0;}
+            if(args[0]=="tail-probe"){TailProbe.Run(args[1],args[2],args.Skip(3).Single());return 0;}
             if(args[0]=="change-set-probe"){ChangeSetProbe.Run(args[1],args[2],args.Skip(3).SingleOrDefault());return 0;}
             throw new ArgumentException("Unknown command: "+args[0]);
         }catch(Exception error){Console.Error.WriteLine(error);return 1;}
