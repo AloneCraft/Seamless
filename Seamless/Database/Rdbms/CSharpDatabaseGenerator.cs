@@ -839,7 +839,7 @@ public static partial class CSharpDatabaseGenerator {
             if(threeValued&&expression is{Operation:SqlConstraintOperation.IsNull or SqlConstraintOperation.IsNotNull,
                 Left:{Operation:SqlConstraintOperation.Column,Column:{} name}}&&
                 table.Columns.FirstOrDefault(column=>column.Source.Name==name) is{} column&&
-                (column.Source.Type.IsNullable||column.Source.Type is{Kind:DatabaseTypeKind.String,RuntimeType:null})){
+                (column.Source.Type.IsNullable||column.Source.Type is{Kind:DatabaseTypeKind.String,RuntimeType:null,TextBufferType:null})){
                 var test=expression.Operation==SqlConstraintOperation.IsNull?"is null":"is not null";
                 return $"((bool?)(row.{column.Name} {test}))";
             }
@@ -919,7 +919,8 @@ public static partial class CSharpDatabaseGenerator {
         string? TextValue(SqlServerConstraintExpression expression){
             if(expression.Operation==SqlConstraintOperation.Upper&&expression.Left is{Operation:SqlConstraintOperation.Column} operand){expression=operand;}
             return expression switch{
-                {Operation:SqlConstraintOperation.Column,Column:{} name}=>table.Columns.FirstOrDefault(column=>column.Source.Name==name) is{} column?"row."+column.Name:null,
+                {Operation:SqlConstraintOperation.Column,Column:{} name}=>table.Columns.FirstOrDefault(column=>column.Source.Name==name) is{} column
+                    ?"row."+column.Name+(column.Source.Type switch{{TextBufferType:null}=>"",{IsNullable:true}=>"?.ToString()",_=>".ToString()"}):null,
                 {Operation:SqlConstraintOperation.Null}=>"null",
                 {Operation:SqlConstraintOperation.String,Unicode:true,Literal:{} literal}=>Literal(literal),
                 {Operation:SqlConstraintOperation.String,Literal:{} literal}=>$"global::Seamless.Database.SqlServer.Functions.SqlCompare.CheckAsciiLiteral({Literal(literal)})",

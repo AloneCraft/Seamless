@@ -3,6 +3,7 @@ using System.Reflection.Emit;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Runtime.Loader;
+using Seamless.Collections;
 using Seamless.Execution;
 
 namespace Seamless.Management.Server;
@@ -12,6 +13,7 @@ internal sealed class MigrationValueConverter(Assembly before,Assembly after){
     private sealed class Plan{
         internal Field[] Fields=[];
         internal long Bytes,ElementBytes;
+        internal Func<string,object>? CreateText;
     }
     private sealed record Field(Func<object,object?> Read,Action<object,object?> Write,Type Target);
     private readonly Dictionary<(Type,Type),Plan> plans=[];
@@ -63,6 +65,7 @@ internal sealed class MigrationValueConverter(Assembly before,Assembly after){
         if(references.TryGetValue(source,out var previous)){return previous;}
         var plan=this.GetPlan(sourceType,actual);
         memory.Resize(checked(memory.Bytes+plan.Bytes+256));
+        if(plan.CreateText is{} createText){var text=createText(source.ToString()!);references.Add(source,text);return text;}
         if(sourceType.IsEnum){var value=Enum.ToObject(actual,System.Convert.ChangeType(source,Enum.GetUnderlyingType(sourceType))!);references.Add(source,value);return value;}
         object result;
         if(source is Array array){
@@ -97,6 +100,13 @@ internal sealed class MigrationValueConverter(Assembly before,Assembly after){
         if(source.IsEnum&&target.IsEnum){
             if(Enum.GetUnderlyingType(source)!=Enum.GetUnderlyingType(target)){throw Incompatible(source,target);}
             plan.Bytes=Size(target);return plan;
+        }
+        // 固定幅の文字列は中の配列ではなく文字列として移す。容量が違う型は、ほかの保存形式の違いと同じく明示的な変換を求める。
+        if(IsFixedText(source)&&IsFixedText(target)&&Size(source.GetGenericArguments()[0])==Size(target.GetGenericArguments()[0])){
+            plan.Bytes=32+2*Size(target);
+            plan.CreateText=typeof(MigrationValueConverter).GetMethod(nameof(CreateFixedText),BindingFlags.Static|BindingFlags.NonPublic)!
+                .MakeGenericMethod(target.GetGenericArguments()).CreateDelegate<Func<string,object>>();
+            return plan;
         }
         if(source.IsArray&&target.IsArray){
             this.GetPlan(source.GetElementType()!,target.GetElementType()!);plan.Bytes=64L+target.GetArrayRank()*16L;plan.ElementBytes=Size(target.GetElementType()!);return plan;
@@ -146,6 +156,8 @@ internal sealed class MigrationValueConverter(Assembly before,Assembly after){
             throw new ManagementException("MigrationRequired","列値の移行に専用の変換が必要です: "+type.FullName);
         }
     }
+    private static bool IsFixedText(Type type)=>type.IsConstructedGenericType&&type.GetGenericTypeDefinition()==typeof(FixedText<>);
+    private static object CreateFixedText<TBuffer>(string text)where TBuffer:unmanaged,IFixedTextBuffer=>new FixedText<TBuffer>(text);
     private static FieldInfo[] Fields(Type type){
         var fields=new List<FieldInfo>();
         for(var current=type;current is not null&&current!=typeof(object);current=current.BaseType){

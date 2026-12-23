@@ -150,6 +150,35 @@ public sealed class DatabaseAccessPolicyAnalyzerTests{
         Assert.All(diagnostics,diagnostic=>Assert.Equal("SDB010",diagnostic.Id));
     }
 
+    [Fact,Trait("Category","Unit")]
+    public async Task SqlSubqueriesMayReadTheReaderOnlyInsideOneQuery(){
+        var diagnostics=await Analyze("""
+            public static global::Seamless.Collections.ISet<int> Allowed(Shop.IReader reader)=>
+                global::Seamless.Database.SqlServer.Functions.SqlProjection.ProjectRows(new int[]{0}
+                    .Where(x=>global::Seamless.Database.SqlServer.Functions.SqlSubquery.Scalar<int?>(
+                        global::System.Linq.Enumerable.Select(reader.Items,item=>(int?)item.Key))==1)
+                    .Select(x=>global::Seamless.Database.SqlServer.Functions.AggregateFunctions.Max(
+                        global::System.Linq.Enumerable.Select(reader.Other,item=>(int?)item.Key))??0),row=>row);
+
+            public static bool AllowedExists(Shop.IReader reader)=>global::System.Linq.Enumerable.Any(
+                new int[]{0}.Where(x=>global::System.Linq.Enumerable.Any(reader.Items)));
+
+            public static global::Seamless.Collections.ISet<int> AllowedCrossJoin(Shop.IReader reader)=>
+                global::Seamless.Database.SqlServer.Functions.SqlProjection.ProjectRows(global::Seamless.Linq.Set.JoinPairs(
+                    global::Seamless.Linq.Set.SelectMany(reader.Items,left=>global::Seamless.Linq.Set.Select(reader.Other,right=>(left,right))),
+                    reader.Items,pair=>pair.right.Key,item=>item.Key),row=>row.Item2.Key);
+
+            public static void Rejected(Shop.IReader reader){
+                var rows=new int[]{0}.Where(x=>global::System.Linq.Enumerable.Any(reader.Items));
+                GC.KeepAlive(new int[]{0}.Select(x=>reader.Items.Count));
+            }
+            """);
+        Assert.All(diagnostics,item=>Assert.Equal("SDB010",item.Id));
+        Assert.Equal(["x=>global::System.Linq.Enumerable.Any(reader.Items)","new int[]{0}.Select(x=>reader.Items.Count)","x=>reader.Items.Count"],
+            diagnostics.OrderBy(item=>item.Location.SourceSpan.Start)
+                .Select(item=>item.Location.SourceTree!.GetText().ToString(item.Location.SourceSpan)));
+    }
+
     // 再帰の部品は、基底・変わらない入力・1回分の式を同じ問い合わせの中で読むだけなので、DB の集合を渡してよい。
     [Fact,Trait("Category","Unit")]
     public async Task RecursiveAcceptsReaderSetsAndStepCapturingTheReader(){

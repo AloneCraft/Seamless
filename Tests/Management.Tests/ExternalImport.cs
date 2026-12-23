@@ -1605,7 +1605,10 @@ public sealed class ExternalImport{
         Assert.Equal(229,(await Assert.ThrowsAsync<SqlException>(()=>forbidden.ExecuteReaderAsync())).Number);
         await using var forbiddenContacts=new SqlCommand("SELECT * FROM dbo.ufnGetContactInformation(3)",unauthorized);
         Assert.Equal(229,(await Assert.ThrowsAsync<SqlException>(()=>forbiddenContacts.ExecuteReaderAsync())).Number);
-        await using var forbiddenTable=new SqlCommand($"SELECT dbo.ufnGetProductListPrice(707,{date})",unauthorized);
+        // C# の本体で公開した読み取り専用の関数は、DB を閲覧できる全員が実行できる(20261114Argon.md)。表の直接の読み取りは拒む。
+        var listPrice=$"SELECT dbo.ufnGetProductListPrice(707,{date}) AS ListPrice";
+        Assert.Equal((await ReadProcedure(adventureSql,listPrice)).Rows,(await ReadProcedure(unauthorized,listPrice)).Rows);
+        await using var forbiddenTable=new SqlCommand("SELECT TOP(1) ListPrice FROM Production.ProductListPriceHistory",unauthorized);
         Assert.Equal(229,(await Assert.ThrowsAsync<SqlException>(()=>forbiddenTable.ExecuteScalarAsync())).Number);
         await using var forbiddenPrint=new SqlCommand("BEGIN TRY SELECT 1/0; END TRY BEGIN CATCH EXEC dbo.uspPrintError; END CATCH",unauthorized);
         Assert.Equal(229,(await Assert.ThrowsAsync<SqlException>(()=>forbiddenPrint.ExecuteNonQueryAsync())).Number);

@@ -285,7 +285,31 @@ public sealed class SqlServerImportSource:global::Seamless.Database.IDatabaseImp
 
     private static string Quote(string value)=>$"[{value.Replace("]","]]",StringComparison.Ordinal)}]";
 
-    private static object ConvertValue(object value,Type destinationType) {
+    /// <summary>行の型の値を、SQL の処理が扱う基本の型の値にする。<see cref="ConvertValue"/> の逆。</summary>
+    internal static object? ToSqlValue(object? value){
+        if(value is SqlXmlValue xml){return xml.ToString();}
+        if(value is ISchemaXmlValue typedXml){return typedXml.Value.ToString();}
+        if(value is Types.Money money){return (decimal)money;}
+        if(value is Types.SmallMoney smallMoney){return (decimal)smallMoney;}
+        if(value is Types.IFixedDecimal fixedDecimal){return fixedDecimal.Value;}
+        if(value is global::Seamless.Collections.IFixedText text){return text.ToString();}
+        if(value?.GetType().FullName=="Seamless.Database.SqlServer.Types.Bit"){return Convert.ToByte(value.GetType().GetProperty("Value")!.GetValue(value))!=0;}
+        if(value is Microsoft.SqlServer.Types.SqlHierarchyId or Microsoft.SqlServer.Types.SqlGeometry or Microsoft.SqlServer.Types.SqlGeography){
+            return Functions.SqlServerUdtBinary.ToBinary(value);
+        }
+        return value;
+    }
+
+    /// <summary><see cref="ToSqlValue"/> が別の型の値に直す行の型なら、直した後の型を返す。直さない型なら null。</summary>
+    internal static Type? SqlValueType(Type type){
+        if(type==typeof(Types.Money)||type==typeof(Types.SmallMoney)||Types.FixedDecimal.IsType(type)){return typeof(decimal);}
+        if(type==typeof(SqlXmlValue)||SchemaXml.Binding(type) is not null
+            ||type.IsGenericType&&type.GetGenericTypeDefinition()==typeof(global::Seamless.Collections.FixedText<>)){return typeof(string);}
+        if(type==typeof(Types.Bit)){return typeof(bool);}
+        return Functions.SqlServerUdtBinary.IsUdt(type)?typeof(byte[]):null;
+    }
+
+    internal static object ConvertValue(object value,Type destinationType) {
         var type=Nullable.GetUnderlyingType(destinationType)??destinationType;
         if(type.IsInstanceOfType(value)) {
             return value;

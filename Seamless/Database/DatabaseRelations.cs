@@ -60,6 +60,8 @@ public abstract partial class DatabaseContainer{
             try{result.Add((RelationValidator)method.Invoke(null,[child,parent,name,relation.Columns.Select(static column=>column.Name).ToArray(),relation.ReferencedColumns.Select(static column=>column.Name).ToArray()])!);}catch(TargetInvocationException error)when(error.InnerException is not null){global::System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(error.InnerException).Throw();throw;}
         }}return result.ToArray();
     }
+    // 覚える参照先の上限。超えたら忘れて覚え直すので、メモリは増え続けない。
+    private const int ConfirmedReferenceLimit=1<<16;
     private static RelationValidator CreateRelationValidator<TChildKey,TChild,TParentKey,TParent>(DatabaseTableDeclaration child,DatabaseTableDeclaration parent,string relationName,string[] relationColumns,string[] referencedColumns)
         where TChildKey:struct where TChild:struct where TParentKey:struct where TParent:struct{
         var keyFields=typeof(TParentKey).GetProperties(BindingFlags.Public|BindingFlags.Instance).Where(field=>field.GetIndexParameters().Length==0).ToArray();
@@ -79,17 +81,31 @@ public abstract partial class DatabaseContainer{
             return (TParentKey)constructor.Invoke(values);
         }
         ForeignKeyViolationException Violation()=>new(relationName,"Foreign key '"+relationName+"' has no referenced row: "+child.Path+" -> "+parent.Path);
+        // 子の全行を確かめる。親の表がメモリに載らないと、探すたびにディスクを読む。同じ参照先を何度も探さないよう、確かめたものを覚える。
+        void CheckAll(IEnumerable<TChild> rows,Func<TParentKey,bool> contains,IEqualityComparer<TParentKey>? comparer,CancellationToken cancellation=default){
+            var confirmed=new global::System.Collections.Generic.HashSet<TParentKey>(comparer);
+            foreach(var row in rows){
+                cancellation.ThrowIfCancellationRequested();
+                if(Reference(row) is not{} key||confirmed.Contains(key)){continue;}
+                if(!contains(key)){throw Violation();}
+                if(confirmed.Count==ConfirmedReferenceLimit){confirmed.Clear();}
+                confirmed.Add(key);
+            }
+        }
         return new(relationName,child.Path,parent.Path,(database,scope,legacy,scans)=>{
             var childTable=(StoredTable<TChildKey,TChild>)child.GetTable(database);var parentTable=(StoredTable<TParentKey,TParent>)parent.GetTable(database);
             var childCollection=scope is null?null:database.GetTransactionCollection(scope,childTable);
             var parentCollection=scope is null?null:database.GetTransactionCollection(scope,parentTable);
             IEnumerable<TChild> rows=childCollection is null?childTable:childCollection;
             Func<TParentKey,bool> contains=parentCollection is null?parentTable.ContainsKey:parentCollection.ContainsKey;
+            var comparer=parentTable.GatewayKeyComparer??database.executionResources.Codecs.GetEqualityComparer<TParentKey>();
             if(scans is null){
-                foreach(var row in rows){if(Reference(row) is{} key&&!contains(key)){throw Violation();}}
+                CheckAll(rows,key=>{
+                    database.ObserveRelationValidation?.Invoke(RelationValidationWork.ParentLookup);
+                    return contains(key);
+                },comparer);
                 return;
             }
-            var comparer=parentTable.GatewayKeyComparer??database.executionResources.Codecs.GetEqualityComparer<TParentKey>();
             var references=new global::System.Collections.Generic.HashSet<TParentKey>(comparer);
             void VisitChild(TChildKey _,(bool Found,TChild Row) before,(bool Found,TChild Row) after){
                 if(!after.Found||Reference(after.Row) is not{} target){return;}
@@ -112,12 +128,7 @@ public abstract partial class DatabaseContainer{
             if(deleted.Count==0){return;}
             if(!scans.TryGetValue(childTable,out var scan)){scans.Add(childTable,scan=new(rows,[]));}
             scan.Checks.Add(row=>{if(Reference((TChild)row) is{} key&&deleted.Contains(key)){throw Violation();}});
-        },(rows,contains,cancellation)=>{
-            foreach(TChild row in rows(child.Path)){
-                cancellation.ThrowIfCancellationRequested();
-                if(Reference(row) is{} key&&!contains(parent.Path,key)){throw Violation();}
-            }
-        });
+        },(rows,contains,cancellation)=>CheckAll(rows(child.Path).Cast<TChild>(),key=>contains(parent.Path,key),null,cancellation));
     }
     internal static Action<string> ProjectedRelationValidation(Type databaseType,Func<string,IEnumerable> rows,Func<string,object,bool> contains,CancellationToken cancellation){
         var validators=BuildRelationValidators(databaseType);

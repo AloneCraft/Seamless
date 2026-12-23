@@ -54,6 +54,7 @@ public sealed class DatabaseAccessPolicyAnalyzer:DiagnosticAnalyzer{
             if(IsBuiltInDatabaseInput(context.Compilation,method,argument.Parameter)){continue;}
             if(argument.Parameter?.Name=="predicate"&&operation is IInvocationOperation filter
                 &&IsDatabaseSetFilter(context.Compilation,filter,inspection)){continue;}
+            if(operation is IInvocationOperation step&&IsSqlQueryStep(context.Compilation,step,argument)){continue;}
             if(inspection.ExportsHandle(argument.Value)){
                 context.ReportDiagnostic(Diagnostic.Create(ExternalAccess,argument.Syntax.GetLocation()));
             }
@@ -68,6 +69,34 @@ public sealed class DatabaseAccessPolicyAnalyzer:DiagnosticAnalyzer{
         // この集合を別の API へ渡す場合は、列挙元と述語の両方を通常どおり検査する。
         var source=call.Instance??call.Arguments.FirstOrDefault(argument=>argument.Parameter?.Name=="source")?.Value;
         return source is not null&&inspection.ExportsHandle(source);
+    }
+
+    // FROM の無い問い合わせや結合した行の条件・射影でも、副問い合わせで同じ取引の表を読む。
+    // 製品の行処理へ直接つながる列挙だけを許し、途中の列挙を変数や別の API へ渡す場合は通常どおり検査する。
+    private static bool IsSqlQueryStep(Microsoft.CodeAnalysis.Compilation compilation,IInvocationOperation call,IArgumentOperation argument){
+        if(argument.Parameter?.Type.TypeKind!=TypeKind.Delegate||call.TargetMethod.Name is not ("Where" or "Select" or "SelectMany")){return false;}
+        while(IsQueryOperator(compilation,call)){
+            IOperation value=call;
+            while(value.Parent is IConversionOperation or IParenthesizedOperation){value=value.Parent;}
+            if(value.Parent is not IArgumentOperation{Parameter:{} parameter} input){return false;}
+            if(input.Parent is IObjectCreationOperation{Constructor:{} constructor}){
+                return constructor.ContainingAssembly.Name=="Database"&&IsBuiltInDatabaseInput(compilation,constructor,parameter);
+            }
+            if(input.Parent is not IInvocationOperation consumer){return false;}
+            if(consumer.TargetMethod.ContainingAssembly.Name=="Database"){return IsBuiltInDatabaseInput(compilation,consumer.TargetMethod,parameter);}
+            if(parameter.Ordinal!=0||!IsQueryOperator(compilation,consumer)){return false;}
+            // EXISTS はその場で読み終え、列挙を外へ渡さない。
+            if(consumer.TargetMethod.Name=="Any"){return true;}
+            call=consumer;
+        }
+        return false;
+    }
+
+    private static bool IsQueryOperator(Microsoft.CodeAnalysis.Compilation compilation,IInvocationOperation call){
+        var method=call.TargetMethod.ReducedFrom??call.TargetMethod;
+        return SymbolEqualityComparer.Default.Equals(method.ContainingType,compilation.GetTypeByMetadataName("System.Linq.Enumerable"))||
+            method.ContainingAssembly.Name=="Runtime"&&
+            SymbolEqualityComparer.Default.Equals(method.ContainingType,compilation.GetTypeByMetadataName("Seamless.Linq.Set"));
     }
 
     private static bool IsBuiltInDatabaseInput(Microsoft.CodeAnalysis.Compilation compilation,IMethodSymbol method,IParameterSymbol? parameter){
@@ -91,7 +120,10 @@ public sealed class DatabaseAccessPolicyAnalyzer:DiagnosticAnalyzer{
                 ("Seamless.Database.SqlServer.SqlServerAfterTriggerTables",".ctor","database" or "scope") or
                 ("Seamless.Database.SqlServer.SqlServerAfterTriggerTables","Apply","afterMutation") or
                 // SQL の行処理は、取引スコープ内の列挙元と射影・再帰処理を受け取る。
-                ("Seamless.Database.SqlServer.Functions.AggregateFunctions","Sum" or "Avg","values") or
+                ("Seamless.Database.SqlServer.Functions.AggregateFunctions","Sum" or "Avg" or "Min" or "Max" or "Count" or "StringAgg","values") or
+                ("Seamless.Database.SqlServer.Functions.SqlSubquery","Scalar","values") or
+                ("Seamless.Database.SqlServer.Functions.SqlCompare","In","comparisons") or
+                ("Seamless.Database.SqlServer.Functions.SqlRollup","Group","source") or
                 ("Seamless.Database.SqlServer.Functions.SqlProjection" or "Seamless.Database.SqlServer.Functions.XmlFunctions","ProjectRows","rows" or "projection") or
                 ("Seamless.Database.SqlServer.Functions.SqlRecursiveCte","Project","anchor" or "step" or "project") or
                 ("Seamless.Database.SqlServer.Functions.SqlRecursiveCte","CrossJoin","left" or "right") or

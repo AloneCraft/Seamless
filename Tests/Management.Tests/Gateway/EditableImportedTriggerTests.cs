@@ -175,7 +175,7 @@ public sealed class EditableImportedTriggerTests(ITestOutputHelper output){
         Add(person,2,("Demographics",$"<IndividualSurvey xmlns=\"{Survey}\"><BirthDate>1980-05-04</BirthDate></IndividualSurvey>"));
         foreach(var id in new[]{1,2}){
             var row=CallKey(person,"get_Item",id)!;
-            Assert.Equal(edited?7.5m:0m,Purchase((string)row.GetType().GetProperty("Demographics")!.GetValue(row)!));
+            Assert.Equal(edited?7.5m:0m,Purchase(row.GetType().GetProperty("Demographics")!.GetValue(row)!.ToString()!));
         }
     }
 
@@ -190,7 +190,7 @@ public sealed class EditableImportedTriggerTests(ITestOutputHelper output){
     private static object Key(Type table,object value){
         var key=table.GenericTypeArguments[0];
         var constructor=key.GetConstructors().Single(item=>item.GetParameters().Length==1);
-        return constructor.Invoke([Convert.ChangeType(value,constructor.GetParameters()[0].ParameterType,CultureInfo.InvariantCulture)]);
+        return constructor.Invoke([Seamless.Database.SqlServer.SqlServerImportSource.ConvertValue(value,constructor.GetParameters()[0].ParameterType)]);
     }
     private static object? CallKey(object table,string name,object value){
         var type=table.GetType();
@@ -204,7 +204,7 @@ public sealed class EditableImportedTriggerTests(ITestOutputHelper output){
         var key=Key(type,id);
         var values=columns.ToDictionary(column=>column.Name,column=>column.Value,StringComparer.OrdinalIgnoreCase);
         var arguments=constructor.GetParameters().Select(parameter=>parameter.ParameterType==key.GetType()?key:
-            values.TryGetValue(parameter.Name!,out var value)?value:parameter.ParameterType.IsValueType?Activator.CreateInstance(parameter.ParameterType):null).ToArray();
+            values.TryGetValue(parameter.Name!,out var value)?value is null?null:Seamless.Database.SqlServer.SqlServerImportSource.ConvertValue(value,parameter.ParameterType):parameter.ParameterType.IsValueType?Activator.CreateInstance(parameter.ParameterType):null).ToArray();
         type.GetMethod("Insert",[row])!.Invoke(table,BindingFlags.DoNotWrapExceptions,null,[constructor.Invoke(arguments)],CultureInfo.InvariantCulture);
     }
 

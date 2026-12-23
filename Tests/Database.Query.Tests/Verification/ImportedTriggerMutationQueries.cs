@@ -13,6 +13,44 @@ namespace Database.Verification.Tests;
 
 public sealed class ImportedTriggerMutationQueries{
     [Fact]
+    public void TriggerWritesXmlAndMoneyThroughTheRowTypes(){
+        const string sql="""
+            CREATE TRIGGER dbo.FillNote ON dbo.Notes AFTER INSERT AS BEGIN
+                SET NOCOUNT ON;
+                UPDATE dbo.Notes SET Body=N'<note>filled</note>',Fee=3 FROM inserted WHERE dbo.Notes.Id=inserted.Id;
+            END;
+            """;
+        var program=SqlServerTriggerProgram.Parse("dbo","Notes","FillNote",false,sql);
+        Assert.NotNull(program);
+        var notes=new TableCatalog("Notes",[
+            new ColumnCatalog(0,"Id",new(DatabaseTypeKind.Int32,false,SqlTypeName:"int"),false),
+            new ColumnCatalog(1,"Body",new(DatabaseTypeKind.Xml,true,SqlTypeName:"xml"),false),
+            new ColumnCatalog(2,"Fee",new(DatabaseTypeKind.Decimal,true,Precision:19,Scale:4,SqlTypeName:"money"),false)
+        ],new("PK_Notes",[new("Id",false)]),triggers:[new("FillNote",sql,false,false){Program=program}]);
+        var generated=CSharpDatabaseGenerator.Generate(new DatabaseCatalog("XmlTrigger",[new("dbo",[notes])],"SQL_Latin1_General_CP1_CI_AS"),
+            new ViewImportOptions(new SqlServerViewTranslator()));
+        const string probe="""
+            using global::System.Linq;
+            using global::Seamless.Database;
+            public static class XmlProbe{
+                public static string Run(){
+                    using var db=new XmlTrigger.DatabaseContainer(DatabaseContainerOptions.InMemory);
+                    db.dbo.Notes.Insert(new(new(1),null,null));
+                    // 2行目を入れるときは、値の入った XML と通貨の列をトリガーが読む。
+                    db.dbo.Notes.Insert(new(new(2),null,null));
+                    return string.Join(",",db.dbo.Notes.AsEnumerable().OrderBy(note=>note.Id)
+                        .Select(note=>$"{note.Id}{note.Body}|"+(global::System.Convert.ToDecimal(note.Fee.ToString())==3m)));
+                }
+            }
+            """;
+        var context=new AssemblyLoadContext(nameof(TriggerWritesXmlAndMoneyThroughTheRowTypes),isCollectible:true);
+        try{
+            var assembly=TranslatedViewImport.Compile(context,generated with{Files=[..generated.Files,new("XmlProbe.cs",probe)]});
+            Assert.Equal("1<note>filled</note>|True,2<note>filled</note>|True",Assert.IsType<string>(assembly.GetType("XmlProbe",true)!.GetMethod("Run")!.Invoke(null,null)));
+        }finally{context.Unload();}
+    }
+
+    [Fact]
     public void DirectTriggerUsesComputedValuesFromCurrentAndTransitionRows(){
         const string sql="""
             CREATE TRIGGER dbo.CaptureComputed ON dbo.Lines AFTER INSERT, UPDATE AS BEGIN

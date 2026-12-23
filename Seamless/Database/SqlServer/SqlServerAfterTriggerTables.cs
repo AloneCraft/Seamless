@@ -304,10 +304,9 @@ internal sealed partial class SqlServerAfterTriggerTables:ISqlCatalog{
             }
         }
 
-        private object? ReadValue(object row,int index){
-            var value=this.properties[index].GetValue(row);
-            return value is Types.Bit bit?(bool)bit:value;
-        }
+        // XML・通貨・固定幅の文字・階層・座標は、公開した表と同じ規則で SQL の値にする。
+        private object? ReadValue(object row,int index)=>
+            SqlServerImportSource.ToSqlValue(this.properties[index].GetValue(row));
 
         internal void Apply(DatabaseContainer database,TransactionScope? scope,SqlServerTriggerProgram.Mutation mutation,
             IEnumerable<(object?[] Key,object?[] Values)> results,Func<SqlObjectName,string,object?> omittedInsertValue,Action<AppliedMutation> afterMutation,long? memoryLimit){
@@ -367,9 +366,8 @@ internal sealed partial class SqlServerAfterTriggerTables:ISqlCatalog{
         private object? ToRecordValue(SqlColumn column,object? value){
             if(value is null&&!column.IsNullable){throw new SqlQueryException("Cannot write NULL to trigger column "+column.Name,515);}
             var converted=SqlValues.ConvertTo(value,column.Type);
-            var type=this.properties[column.Ordinal].PropertyType;
-            if(converted is bool flag&&(Nullable.GetUnderlyingType(type)??type)==typeof(Types.Bit)){return new Types.Bit(Convert.ToByte(flag));}
-            return converted;
+            // XML・通貨・固定幅の文字などは、取り込みと同じ規則で行の型の値にする。
+            return converted is null?null:SqlServerImportSource.ConvertValue(converted,this.properties[column.Ordinal].PropertyType);
         }
     }
 

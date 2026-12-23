@@ -1263,7 +1263,8 @@ public sealed class NativeDatabaseCompiler{
 
             bool UsesOnlyColumnCollation(ExpressionSyntax input,string name){
                 var textMembers=input.DescendantNodesAndSelf().OfType<MemberAccessExpressionSyntax>()
-                    .Select(member=>this.Symbol(member)).OfType<IPropertySymbol>().Where(static property=>property.Type.SpecialType==SpecialType.System_String).ToArray();
+                    .Select(member=>this.Symbol(member)).OfType<IPropertySymbol>()
+                    .Where(static property=>property.Type.SpecialType==SpecialType.System_String||TextCapacity(property.Type) is not null).ToArray();
                 return textMembers.Length!=0&&textMembers.All(property=>SqlColumnDeclarations.Read(property,compilation)?.Collation==name);
             }
         }

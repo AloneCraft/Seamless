@@ -4,6 +4,7 @@ using System.Reflection;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using Seamless.Database;
+using Seamless.Database.SqlServer;
 
 namespace Seamless.Management.Server;
 
@@ -79,7 +80,9 @@ internal static class RuntimeValueJson{
     }
     internal static object? Deserialize(JsonElement value,Type type,int depth=0){
         if(depth>64){throw new ManagementException("Validation","引数の入れ子が深すぎます。");}
-        if(!type.IsCollectible){return value.Deserialize(type,ManagementJson.Options);}
+        var valueType=Nullable.GetUnderlyingType(type)??type;
+        if(SqlServerImportSource.SqlValueType(valueType) is{} sqlType&&value.ValueKind!=JsonValueKind.Null){return ReadSqlValue(value,valueType,sqlType);}
+        if(!type.IsCollectible){return value.Deserialize(type,ReadOptions);}
         if(value.ValueKind==JsonValueKind.Null){if(type.IsValueType&&Nullable.GetUnderlyingType(type) is null){throw new ManagementException("Validation","nullにできない型です: "+type.Name);}return null;}
         if(Nullable.GetUnderlyingType(type) is{} nullable){return Deserialize(value,nullable,depth+1);}
         if(type.IsEnum){if(value.TryGetInt64(out var number)){return Enum.ToObject(type,number);}return Enum.ToObject(type,value.GetUInt64());}
@@ -113,10 +116,30 @@ internal static class RuntimeValueJson{
         foreach(var item in values){var property=properties.FirstOrDefault(candidate=>string.Equals(Name(candidate),item.Key,StringComparison.OrdinalIgnoreCase));if(property?.SetMethod?.IsPublic==true){property.SetValue(result,Deserialize(item.Value,property.PropertyType,depth+1));continue;}var field=fields.FirstOrDefault(candidate=>string.Equals(Name(candidate),item.Key,StringComparison.OrdinalIgnoreCase));if(field is not null&&!field.IsInitOnly){field.SetValue(result,Deserialize(item.Value,field.FieldType,depth+1));continue;}throw new ManagementException("Validation","不明または書き込めない列です: "+item.Key);}
         return result;
     }
+    // 通貨・固定幅の文字・XML・階層・座標は、公開された項目を持たない型なので、中身の値で送り、受け取るときに元の型へ戻す。
+    private static object ReadSqlValue(JsonElement value,Type type,Type sqlType){
+        try{return SqlServerImportSource.ConvertValue(value.Deserialize(sqlType,ManagementJson.Options)!,type);}
+        catch(Exception error)when(error is not OperationCanceledException){
+            throw new ManagementException("Validation",type.Name+" の値にできません: "+error.GetBaseException().Message);
+        }
+    }
+    private static readonly JsonSerializerOptions ReadOptions=new(ManagementJson.Options){Converters={new SqlValueConverterFactory()}};
+    /// <summary>生成型ではない行の中にある SQL の値を読む。</summary>
+    private sealed class SqlValueConverterFactory:JsonConverterFactory{
+        public override bool CanConvert(Type type)=>SqlServerImportSource.SqlValueType(type) is not null;
+        public override JsonConverter CreateConverter(Type type,JsonSerializerOptions options)=>
+            (JsonConverter)Activator.CreateInstance(typeof(SqlValueConverter<>).MakeGenericType(type))!;
+    }
+    private sealed class SqlValueConverter<T>:JsonConverter<T>{
+        public override T Read(ref Utf8JsonReader reader,Type type,JsonSerializerOptions options)=>
+            (T)ReadSqlValue(JsonElement.ParseValue(ref reader),type,SqlServerImportSource.SqlValueType(type)!);
+        public override void Write(Utf8JsonWriter writer,T value,JsonSerializerOptions options)=>throw new NotSupportedException();
+    }
     private static object? Project(object? value,HashSet<object> path,int depth){
         if(depth>64){throw new ManagementException("ResultLimit","結果の入れ子が深すぎます。");}
         if(value is null||value is string or bool or char or byte or sbyte or short or ushort or int or uint or long or ulong or float or double or decimal or DateTime or DateTimeOffset or DateOnly or TimeOnly or TimeSpan or Guid or byte[] or JsonElement){return value;}
         var type=value.GetType();if(type.IsEnum){return Convert.ChangeType(value,Enum.GetUnderlyingType(type),CultureInfo.InvariantCulture);}
+        if(SqlServerImportSource.SqlValueType(type) is not null){return SqlServerImportSource.ToSqlValue(value);}
         if(!type.IsValueType&&!path.Add(value)){throw new ManagementException("Validation","結果に循環参照があります。");}
         try{
             if(value is IDictionary dictionary){var result=new Dictionary<string,object?>();foreach(DictionaryEntry item in dictionary){var key=Convert.ToString(item.Key,CultureInfo.InvariantCulture)??throw new ManagementException("Validation","JSONのキーがありません。");result.Add(key,Project(item.Value,path,depth+1));}return result;}

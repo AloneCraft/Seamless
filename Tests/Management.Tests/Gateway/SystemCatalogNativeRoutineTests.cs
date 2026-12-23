@@ -139,10 +139,9 @@ namespace Seamless.Database.Gateway.Tests{
             Assert.Contains("FREETEXTTABLE",diagnostic,StringComparison.Ordinal);
         }
 
-        [Fact,Trait("Category","SqlServer")]
+        [global::Seamless.Database.Gateway.Tests.SqlServerPrintFact,Trait("Category","SqlServer")]
         public async Task AdventureWorksDateRoutinesGenerateFromTheImportedCatalogAndMatchSqlServer(){
-            if(Environment.GetEnvironmentVariable("SEAMLESS_SQLSERVER_TEST_CONNECTION") is not{}connectionString){return;}
-            var source=new Microsoft.Data.SqlClient.SqlConnectionStringBuilder(connectionString){InitialCatalog="AdventureWorks2016"};
+            var source=new Microsoft.Data.SqlClient.SqlConnectionStringBuilder(global::Seamless.Database.Gateway.Tests.SqlServerPrintFactAttribute.SourceConnection().ConnectionString){InitialCatalog="AdventureWorks2016"};
             var catalog=await new SqlServerCatalogReader(source.ConnectionString).ReadForTransferAsync();
             var schema=catalog.Schemas.Single(static schema=>schema.Name=="dbo");
             var start=schema.Routines.Single(static routine=>routine.Name=="ufnGetAccountingStartDate");

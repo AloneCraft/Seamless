@@ -549,19 +549,7 @@ public sealed partial class InProcessDatabaseAdapter:IDatabaseAdapter{
         return completed??supplied;
     }
 
-    private static object? NormalizeValue(object? value){
-        if(value is SqlXmlValue xml){return xml.ToString();}
-        if(value is ISchemaXmlValue typedXml){return typedXml.Value.ToString();}
-        if(value is SqlServer.Types.Money money){return (decimal)money;}
-        if(value is SqlServer.Types.SmallMoney smallMoney){return (decimal)smallMoney;}
-        if(value is SqlServer.Types.IFixedDecimal fixedDecimal){return fixedDecimal.Value;}
-        if(value is global::Seamless.Collections.IFixedText text){return text.ToString();}
-        if(value?.GetType().FullName=="Seamless.Database.SqlServer.Types.Bit"){return Convert.ToByte(value.GetType().GetProperty("Value")!.GetValue(value))!=0;}
-        if(value is Microsoft.SqlServer.Types.SqlHierarchyId or Microsoft.SqlServer.Types.SqlGeometry or Microsoft.SqlServer.Types.SqlGeography){
-            return SqlServer.Functions.SqlServerUdtBinary.ToBinary(value);
-        }
-        return value;
-    }
+    private static object? NormalizeValue(object? value)=>SqlServer.SqlServerImportSource.ToSqlValue(value);
     private static byte[] EncodeRecord<T>(CodecRegistry codecs,object record){var codec=codecs.Get<T>();var typed=(T)record;var bytes=new byte[codec.GetEncodedLength(typed)];codec.Encode(typed,bytes);return bytes;}
     private static object DecodeRecord<T>(CodecRegistry codecs,byte[] bytes)=>codecs.Get<T>().Decode(bytes)!;
     private static byte[] EncodeLegacyRecord<T>(object record)=>MemoryPackSerializer.Serialize((T)record);

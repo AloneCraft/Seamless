@@ -277,7 +277,8 @@ public sealed partial class SqlViewTranslator{
         return error;
     }
     // 行を、型の違い(DateOnly と DateTime、float と double、decimal の桁の0)を吸収した文字列にする。
-    private static string Key(object?[] values)=>string.Join(",",values.Select(static value=>value switch{
+    // 空間の値は、文字にすると測地系の番号が落ちるので、SQL Server と同じバイナリー形式で比べる。
+    private static string Key(object?[] values)=>string.Join(",",values.Select(static value=>(value is Microsoft.SqlServer.Types.SqlGeography or Microsoft.SqlServer.Types.SqlGeometry?SqlServerUdtBinary.ToBinary(value):value) switch{
         null=>"∅",
         DateOnly date=>date.ToDateTime(TimeOnly.MinValue).ToString("o",CultureInfo.InvariantCulture),
         DateTime date=>date.ToString("o",CultureInfo.InvariantCulture),
@@ -291,7 +292,7 @@ public sealed partial class SqlViewTranslator{
         TimeSpan time=>time.ToString("c",CultureInfo.InvariantCulture),
         DateTimeOffset offset=>offset.ToString("o",CultureInfo.InvariantCulture),
         byte[] bytes=>"0x"+System.Convert.ToHexString(bytes),
-        _=>value.ToString()!
+        _=>value!.ToString()!
     }));
     private static void Execute(SqlConnection connection,string sql){
         using var command=connection.CreateCommand();

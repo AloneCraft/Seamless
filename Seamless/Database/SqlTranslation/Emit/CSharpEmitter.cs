@@ -12,6 +12,7 @@ internal sealed class CSharpEmitter(bool tableRoutine=false,bool offerImportedLe
     private const string Enumerable="global::System.Linq.Enumerable";
     private int counter;
     private string? generatedViewType;
+    private bool generatedViewUsesClrTypes;
     /// <summary>範囲ごとの、いまの行の変数と、その変数が表す FROM の部分の道のり。Groups は集約する行の集まりの式。</summary>
     private sealed record RowContext(string Variable,List<PathSegment> Prefix,bool InRollup=false);
     private sealed class Context{
@@ -46,10 +47,12 @@ internal sealed class CSharpEmitter(bool tableRoutine=false,bool offerImportedLe
 
     internal string Query(BoundQuery query,string rowType,IReadOnlyList<SqlTypeDescriptor> columnTypes,bool preserveDuplicateRows,bool useClrResultTypes){
         var previous=this.generatedViewType;
+        var previousClrTypes=this.generatedViewUsesClrTypes;
         this.generatedViewType??=rowType;
+        this.generatedViewUsesClrTypes=useClrResultTypes;
         try{
             return this.Query(query,(codes,_)=>$"new {rowType}({string.Join(",",codes.Select((code,index)=>ViewOutput(code,columnTypes[index],useClrResultTypes)))})",new Context(),0,preserveDuplicateRows);
-        }finally{this.generatedViewType=previous;}
+        }finally{this.generatedViewType=previous;this.generatedViewUsesClrTypes=previousClrTypes;}
     }
     internal string ScalarResult(BoundExpression expression)=>Output(this.ScalarValue(expression),expression.Type);
     internal string ScalarValue(BoundExpression expression)=>this.Expression(expression,new Context());
@@ -272,7 +275,9 @@ internal sealed class CSharpEmitter(bool tableRoutine=false,bool offerImportedLe
                 return $"{table}.Where({variable}=>({this.Expression(filtered.Predicate,context.With(scope,new(variable,filtered.Prefix)))})==true)";
             }
             case BoundExpandedViewFrom view:
-                return this.Query(view.Query,view.Row.Relation.RowType,[..view.Row.Relation.Columns.Select(static column=>column.Type)],preserveDuplicateRows:true);
+                return this.Query(view.Query,view.Row.Relation.RowType,[..view.Row.Relation.Columns.Select(static column=>column.Type)],preserveDuplicateRows:true,
+                    // 展開したビューの行も、公開したビューの行型と同じ列の型で作る。
+                    this.generatedViewUsesClrTypes);
             case BoundDerivedFrom derived:
                 return this.Query(derived.Query,(codes,row)=>TupleValue(derived.Types,derived.Identity,codes,row),context,0);
             case BoundJoinFrom join:{

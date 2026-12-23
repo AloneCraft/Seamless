@@ -246,6 +246,10 @@ public sealed class NativeRelationScenarios{
             counts.Clear();
             CommitStep(3);
             Assert.Equal([RelationValidationWork.ChildScan],counts);
+            // 全件の検査も、10万行が同じ親を指すなら親を1回だけ探す。
+            counts.Clear();
+            database.ValidateRelations();
+            Assert.Equal([RelationValidationWork.ParentLookup],counts);
         }finally{loaded.Context.Unload();}
     }
     private sealed class ImportSource(Dictionary<string,object[]> rows,bool fail=false):IDatabaseImportSource{

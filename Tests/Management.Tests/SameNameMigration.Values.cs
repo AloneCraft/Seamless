@@ -117,6 +117,38 @@ public sealed partial class SameNameMigration{
         Assert.Equal(-1,copied.GetLowerBound(0));Assert.Equal(3,copied.GetLowerBound(1));Assert.Equal(2,copied.Length);
         Assert.Same(after.Assembly,copied.GetValue(-1,4)!.GetType().Assembly);Assert.Equal(17,Property(copied.GetValue(-1,4)!,"Number"));Assert.Equal(0,budget.MemoryBytes);
     }
+    // 固定幅の文字の型は定義ごとに生成し直される。取り込んだ DB の定義を公開し直しても、値をそのまま引き継ぐ。
+    [Theory][InlineData(false,"FixedSdkName")][InlineData(true,"FixedSdkName")][InlineData(true,"ChangedSdkName")]
+    public void FixedTextCrossesGenerations(bool canonical,string assemblyName){
+        static string Declarations(int capacity,string extra="")=>
+            $"[System.Runtime.CompilerServices.InlineArray({capacity})]public struct Width:Seamless.Collections.IFixedTextBuffer{{private char value;public static int Capacity=>{capacity};}}"+
+            $"public readonly record struct Row(int Id,Seamless.Collections.FixedText<Width> Code,Seamless.Collections.FixedText<Width>? Note,Seamless.Collections.FixedText<Seamless.Collections.TextBuffer16> Shared{extra});";
+        using var before=Create(false,Declarations(4));
+        using var after=Create(true,Declarations(4,",int? Extra"),assemblyName);
+        using var narrower=Create(true,Declarations(3),"NarrowerSdkName");
+        var root=Path.Combine(Environment.GetEnvironmentVariable("SEAMLESS_MANAGEMENT_TEST_ROOT")!,"fixed-text-"+Guid.NewGuid().ToString("N"));
+        OpenCustom(before,Path.Combine(root,"before"),canonical,!canonical);
+        OpenCustom(after,Path.Combine(root,"after"),canonical,!canonical);
+        OpenCustom(narrower,Path.Combine(root,"narrower"),canonical,!canonical);
+        var rowType=before.Assembly.GetType("Model.Row")!;
+        var types=rowType.GetConstructors().Single(constructor=>constructor.GetParameters().Length==4).GetParameters().Select(parameter=>parameter.ParameterType).ToArray();
+        object? Text(int index,string value)=>Activator.CreateInstance(Nullable.GetUnderlyingType(types[index])??types[index],[value]);
+        using(var write=before.Database.BeginTransaction()){
+            var table=Property(before.Database,"Rows")!;
+            var insert=table.GetType().GetMethod("Insert",[rowType])!;
+            insert.Invoke(table,[Activator.CreateInstance(rowType,[1,Text(1,"漢字AB"),null,Text(3,"shared")])]);
+            insert.Invoke(table,[Activator.CreateInstance(rowType,[2,Text(1,""),Text(2,"a "),Text(3,"")])]);
+            write.Commit();
+        }
+        TypedMigration.Copy(before,after,CancellationToken.None);
+        using(var read=after.Database.BeginReadSession()){
+            var rows=CustomRows(after).OrderBy(row=>(int)Property(row,"Id")!).ToArray();
+            Assert.Equal(["漢字AB||shared","|a |"],rows.Select(row=>$"{Property(row,"Code")}|{Property(row,"Note")}|{Property(row,"Shared")}"));
+            Assert.Null(Property(rows[0],"Note"));
+            Assert.Same(after.Assembly,Property(rows[0],"Code")!.GetType().GetGenericArguments()[0].Assembly);
+        }
+        Assert.Equal("MigrationRequired",Assert.Throws<ManagementException>(()=>TypedMigration.Copy(before,narrower,CancellationToken.None)).Code);
+    }
     private static void OpenCustom(DatabaseInstance instance,string root,bool canonical,bool graph=false){
         var options=DatabaseContainerOptions.InMemory with{IndexSize=128,PageSize=4096,SegmentSize=1<<20,MemorySize=1<<20,TemporaryDirectory=Path.Combine(root,"temp")};
         if(canonical){options=options with{StorageMode=DatabaseStorageMode.Storage,StorageDirectory=root,RecordSerialization=DatabaseRecordSerialization.CanonicalV1};}

@@ -591,6 +591,47 @@ public sealed class GatewayGenerationStoreTests{
         Assert.Equal(7,Assert.Single(reopenedEngine.Execute("SELECT Id FROM dbo.Items",reader).Rows)[0]);
     }
 
+    [Theory,InlineData(1),InlineData(99),Trait("Category","Integration")]
+    public async Task LiveCreationWithForeignKeyChecksTheInitialRows(int parent){
+        var data=Environment.GetEnvironmentVariable("SEAMLESS_TEST_DATA_ROOT")??throw new InvalidOperationException("Missing isolated data root.");
+        var cache=Environment.GetEnvironmentVariable("SEAMLESS_TEST_CACHE_ROOT")??throw new InvalidOperationException("Missing isolated cache root.");
+        var root=Path.Combine(data,"live-foreign-key-"+Guid.NewGuid().ToString("N"));
+        var compiler=GeneratedAssemblyBuilderTests.Compiler(data,cache);
+        var server=Guid.NewGuid();
+        var subject=new SecuritySubjectId(Guid.NewGuid(),"creator");
+        var role=new SecurityRole(Guid.NewGuid(),"create",[new(server,SecurityPermission.CreateDatabase)]);
+        using var policy=new AuthorizationManager(new(1,[new(server,null,SecurityResourceKind.Server,"host")],[role],[new(subject,SecurityPrincipalKind.User,role.Id)]));
+        using var creator=policy.CreateSession(new(subject,"creator",[],DateTimeOffset.UtcNow.AddHours(1),DateTimeOffset.UtcNow)).BeginOperation();
+        using var host=await GatewayDatabaseHost.OpenAsync(root,compiler,GatewayVersionedTransactions.Options() with{ManagedMemoryLimitBytes=96L<<20},[]);
+        var integer=new DatabaseType(DatabaseTypeKind.Int32,false,SqlTypeName:"int");
+        var parents=new TableCatalog("Parents",[new(0,"Id",integer,false)],new("PK_Parents",[new("Id",false)]));
+        var children=new TableCatalog("Children",[new(0,"Id",integer,false),new(1,"ParentId",integer,false)],new("PK_Children",[new("Id",false)]),
+            foreignKeys:[new("FK_Children_Parents","dbo","Parents",[("ParentId","Id")],"NO_ACTION","NO_ACTION")]);
+        var definition=new DatabaseCatalog("Related",[new("dbo",[parents,children])]);
+        Task Create()=>host.Transactions.CreateDatabaseAsync(definition,creator,server,(_,_)=>new RelatedRows(parent));
+        if(parent!=1){
+            var error=await Assert.ThrowsAsync<SqlQueryException>(Create);
+            Assert.Equal(547,error.Number);
+            Assert.DoesNotContain(host.Databases.Databases,item=>item.Name==definition.Name);
+            return;
+        }
+        await Create();
+        var engine=new SqlExecutionEngine(host.Databases);
+        using var session=new SessionContext(42,definition.Name);
+        Assert.Equal(1,Assert.Single(engine.Execute("SELECT ParentId FROM dbo.Children",session).Rows)[0]);
+        Assert.Equal(547,Assert.Throws<SqlQueryException>(()=>engine.Execute("INSERT dbo.Children VALUES(8,99)",session)).Number);
+    }
+
+    private sealed class RelatedRows(int parent):IDatabaseImportSource{
+        public IEnumerable<TRecord> ReadTable<TRecord>(global::Seamless.Database.System.Keys.DatabaseObject key){
+            var constructor=typeof(TRecord).GetConstructors().Single(item=>item.GetParameters() is{Length:>0} parameters&&parameters[0].ParameterType!=typeof(TRecord));
+            var types=constructor.GetParameters().Select(item=>item.ParameterType).ToArray();
+            object?[] values=typeof(TRecord).Name=="Parents"?[Key(1)]:[Key(7),parent];
+            yield return (TRecord)constructor.Invoke(values);
+            object Key(int id)=>Activator.CreateInstance(types[0],[id])!;
+        }
+    }
+
     [Fact,Trait("Category","Integration")]
     public async Task LegacyJsonGenerationAndNewBinaryGenerationRecoverInTheSameWal(){
         var data=Environment.GetEnvironmentVariable("SEAMLESS_TEST_DATA_ROOT")??throw new InvalidOperationException("Missing isolated data root.");

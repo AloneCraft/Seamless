@@ -444,9 +444,9 @@ public sealed class ExternalExport{
         ParseStatements(plan.FullTextStatements);
     }
 
-    [Fact,Trait("Category","SqlServer")]
+    [global::Seamless.Database.Gateway.Tests.SqlServerPrintFact,Trait("Category","SqlServer")]
     public async Task AdventureWorksFullTextMetadataSurvivesTheGeneratedAssembly(){
-        if(Environment.GetEnvironmentVariable("SEAMLESS_SQLSERVER_TEST_CONNECTION") is not{}connectionString){return;}
+        var connectionString=global::Seamless.Database.Gateway.Tests.SqlServerPrintFactAttribute.SourceConnection().ConnectionString;
         var source=new Microsoft.Data.SqlClient.SqlConnectionStringBuilder(connectionString){InitialCatalog="AdventureWorks2016"};
         var catalog=await new SqlServerCatalogReader(source.ConnectionString).ReadForTransferAsync();
         var original=Assert.IsType<SqlFullTextCatalog>(catalog.ImportedSqlFullText);

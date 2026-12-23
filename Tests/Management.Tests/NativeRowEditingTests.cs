@@ -546,6 +546,57 @@ public sealed class NativeRowEditingTests{
         }
     }
 
+    [Fact]public async Task SqlValueTypesAreShownAndEditedAsTheirValues(){
+        using var store=ManagementStore.Initialize(Root(),"admin","TestPassword-123");
+        using var service=new Seamless.Management.Server.ManagementService(store);
+        var user=Admin(service);
+        var template=NativeWorkflow.Database();
+        var source=template.Source.Files.Single();
+        NativeWorkflow.Publish(service,user,template with{Source=template.Source with{Files=[source with{Text="""
+            using Seamless.Collections;
+            using Seamless.Database;
+            using Seamless.Database.SqlServer.Types;
+            namespace Model{
+                internal static partial class DatabaseGenerator;
+                public sealed partial class Db(DatabaseContainerOptions options):DatabaseContainer(options){
+                    public Table<Keys.Row,Tables.Row> Rows=>this.Table<Keys.Row,Tables.Row>(row=>new(row.Code));
+                }
+                namespace Tables{
+                    public partial struct Row{
+                        [Key]public partial FixedText<TextBuffer16> Code{get;}
+                        public partial Money Amount{get;}
+                        public partial SmallMoney? Fee{get;}
+                        public partial SqlXmlValue? Note{get;}
+                        public partial Bit Active{get;}
+                    }
+                }
+            }
+            """}]}});
+        await service.CommitRowsAsync(user,new("Native",1,Guid.NewGuid(),[
+            Insert("Rows",new{Code="JP",Amount=1234.5678m,Fee=(decimal?)null,Note="<a>1</a>",Active=true}),
+            Insert("Rows",new{Code="US",Amount=-1m,Fee=2.5m,Note=(string?)null,Active=false})
+        ]));
+        var row=await Read("JP");
+        Assert.Equal(1234.5678m,row.Values.GetProperty("amount").GetDecimal());
+        Assert.Equal(System.Text.Json.JsonValueKind.Null,row.Values.GetProperty("fee").ValueKind);
+        Assert.Equal("<a>1</a>",row.Values.GetProperty("note").GetString());
+        Assert.True(row.Values.GetProperty("active").GetBoolean());
+        await service.CommitRowsAsync(user,new("Native",1,Guid.NewGuid(),[new("Rows",TableRowChangeKind.Replace,row.Key,row.Stamp,
+            ManagementJson.Element(new{Code="JP",Amount=0.0001m,Fee=3m,Note="<b/>",Active=false}))]));
+        row=await Read("JP");
+        Assert.Equal((0.0001m,3m,"<b/>",false),(row.Values.GetProperty("amount").GetDecimal(),row.Values.GetProperty("fee").GetDecimal(),
+            row.Values.GetProperty("note").GetString(),row.Values.GetProperty("active").GetBoolean()));
+        var other=await Read("US");
+        Assert.Equal((-1m,2.5m),(other.Values.GetProperty("amount").GetDecimal(),other.Values.GetProperty("fee").GetDecimal()));
+        Assert.Equal("Validation",(await Assert.ThrowsAsync<ManagementException>(()=>service.CommitRowsAsync(user,new("Native",1,Guid.NewGuid(),[
+            Insert("Rows",new{Code="12345678901234567",Amount=1m,Fee=1m,Note="<a/>",Active=true})])))).Code);
+        await service.CommitRowsAsync(user,new("Native",1,Guid.NewGuid(),[new("Rows",TableRowChangeKind.Delete,row.Key,row.Stamp)]));
+        Assert.Equal("US",Assert.Single((await service.ReadRowsAsync(user,new("Native","Rows"))).Rows).Key.GetProperty("code").GetString());
+
+        async Task<TableRowSnapshot> Read(string code)=>
+            Assert.Single((await service.ReadRowsAsync(user,new("Native","Rows"))).Rows,item=>item.Key.GetProperty("code").GetString()==code);
+    }
+
     [Fact]public async Task StaleRowsAndGenerationsCannotOverwriteCurrentData(){
         using var store=ManagementStore.Initialize(Root(),"admin","TestPassword-123");
         using var service=new Seamless.Management.Server.ManagementService(store);
