@@ -1,13 +1,16 @@
+extern alias DatabaseModel;
 using System.Reflection;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Seamless.Database;
+using DatabaseRowCollections=DatabaseModel::Shared.Database.Generation.DatabaseRowCollections;
 
 namespace Seamless.Management.Server;
 
 /// <summary>型の形だけを調べる。コンストラクター、getter、関数、属性のコードを呼び出さない。</summary>
 internal static class NativeCatalog{
-    internal sealed record Item(CatalogObjectDetails Details,MethodInfo? QueryMethod=null);
+    /// <summary>目録の1件。AllowsDuplicates は、重なる行をそのまま返すビュー・テーブル関数(戻り値が IEnumerable&lt;行&gt;)。</summary>
+    internal sealed record Item(CatalogObjectDetails Details,MethodInfo? QueryMethod=null,bool AllowsDuplicates=false);
     internal static IEnumerable<string> Schemas(Type type)=>SchemaPaths(type,"",new HashSet<Type>());
     private static IEnumerable<string> SchemaPaths(Type type,string prefix,HashSet<Type> ancestors){
         if(!ancestors.Add(type)){yield break;}try{
@@ -29,7 +32,7 @@ internal static class NativeCatalog{
     }
     // ビュー・関数は、生成されたルートまたはスキーマの IReader への拡張メンバー。
     // 拡張メンバーは、受け手を先頭の引数にとる静的メソッド(プロパティは get_名前)として静的クラスへコンパイルされるので、その形から読む(呼び出さない)。
-    // 種類の決め方は DB生成器(Shared/Database.Generation の CollectQueries)と同じ。
+    // 種類の決め方は DB生成器(Shared/Database.Generation の CollectQueries)と同じで、行の集まりかは DatabaseRowCollections が決める。
     private static IEnumerable<Item> Queries(Type container,CSharpCompilation? source,DefinitionVersion? version){
         var prefixes=SchemaPaths(container,"",new HashSet<Type>()).Prepend("").ToArray();
         var interfaces=new Dictionary<Type,string>();
@@ -58,12 +61,12 @@ internal static class NativeCatalog{
                 var property=method.Name.StartsWith("get_",StringComparison.Ordinal)&&parameters.Length==1
                     &&type.GetNestedTypes(BindingFlags.Public|BindingFlags.NonPublic).Any(nested=>nested.GetProperty(method.Name["get_".Length..],BindingFlags.Public|BindingFlags.NonPublic|BindingFlags.Instance|BindingFlags.Static|BindingFlags.DeclaredOnly) is not null);
                 var memberName=property?method.Name["get_".Length..]:method.Name;
-                var set=method.ReturnType.IsGenericType&&method.ReturnType.GetGenericTypeDefinition()==typeof(global::Seamless.Collections.ISet<>);
+                var rows=DatabaseRowCollections.Read(method.ReturnType);
                 string kind;
-                if(property){kind=set?"View":"Property";}
+                if(property){kind=rows is null?"Property":"View";}
                 else if(method.IsSpecialName||method.Name.StartsWith("get_",StringComparison.Ordinal)||method.Name.StartsWith("set_",StringComparison.Ordinal)){continue;}
-                else{kind=set?"TableFunction":"ScalarFunction";}
-                var record=set?method.ReturnType.GetGenericArguments()[0]:method.ReturnType;
+                else{kind=rows is null?"ScalarFunction":"TableFunction";}
+                var record=rows?.Row??method.ReturnType;
                 var schema=prefix.TrimEnd('.');var id=prefix+memberName;
                 var memberSymbol=extensions.Where(extension=>extension.ContainingType.ToDisplayString()==type.FullName?.Replace('+','.'))
                     .SelectMany(extension=>extension.GetMembers(memberName)).FirstOrDefault(member=>member is IPropertySymbol==property);
@@ -75,7 +78,7 @@ internal static class NativeCatalog{
                     relational=type.GetNestedTypes(BindingFlags.Public|BindingFlags.NonPublic).Any(nested=>nested.GetProperty(memberName,BindingFlags.Public|BindingFlags.NonPublic|BindingFlags.Instance|BindingFlags.Static|BindingFlags.DeclaredOnly)?.IsDefined(typeof(RelationalDefinitionAttribute),false)==true);
                 }
                 var descriptor=new CatalogObject(id,memberName,schema,kind,Display(record),null){UsesRelation=relational};
-                yield return new(new(descriptor,kind=="ScalarFunction"?[]:Fields(record),[],parameters.Skip(1).Select(parameter=>new CatalogField(parameter.Name??"",Display(parameter.ParameterType))).ToArray(),kind=="View"?null:Display(record),catalogSource,[]),method);
+                yield return new(new(descriptor,kind=="ScalarFunction"?[]:Fields(record),[],parameters.Skip(1).Select(parameter=>new CatalogField(parameter.Name??"",Display(parameter.ParameterType))).ToArray(),kind=="View"?null:Display(record),catalogSource,[]),method,rows?.AllowsDuplicates==true);
             }
         }
     }

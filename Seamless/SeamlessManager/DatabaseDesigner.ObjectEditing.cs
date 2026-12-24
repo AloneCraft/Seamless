@@ -123,7 +123,7 @@ public static partial class DatabaseDesigner{
         // 明示Tableのキー抽出式も、既存の受け手・属性・本文の外側を保持して列だけ更新する。
         if(selected.Member is IPropertySymbol scalar&&baseline.Object.Kind=="Property"&&returnType!=current.ReturnType){
             ValidateObjectType(returnType);
-            if(FunctionElementType(returnType) is not null){throw new ManagementException("Validation","プロパティの戻り型には1件の値の型を指定してください。");}
+            if(RowCollectionType(returnType) is{AllowsDuplicates:false}){throw new ManagementException("Validation","プロパティの戻り型には1件の値の型を指定してください。");}
             var declaration=(PropertyDeclarationSyntax)scalar.DeclaringSyntaxReferences.Single().GetSyntax();
             edits.Add((declaration.SyntaxTree.FilePath,declaration.Type.SpanStart,declaration.Type.Span.Length,returnType));
         }
@@ -169,6 +169,7 @@ public static partial class DatabaseDesigner{
                 candidate=candidate with{Migration=migration with{Tables=[..migration.Tables.Where(item=>item.Target!=baseline.Object.Id),table]}};
             }
         }
+        if(baseline.Object.Kind=="Property"){candidate=RequireSingleValue(candidate,baseline.Object.Id,returnType);}
         _=ReadObjectDefinition(candidate,baseline.Object);return new(candidate,[]);
 
         void EditType(INamedTypeSymbol type,ColumnDesign[] desired,bool keyAttributes){

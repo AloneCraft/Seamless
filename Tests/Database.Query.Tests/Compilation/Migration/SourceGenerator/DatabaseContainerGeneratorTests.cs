@@ -558,6 +558,166 @@ public sealed class DatabaseContainerGeneratorTests {
         }finally{context.Unload();}
     }
 
+    // 分け方の表は Document/refactoring-designs/20261224-素直なCSharpへの変換.md の「ビューとプロパティの分け方」。
+    // 名前は、その型を返すプロパティの名前。同じ型を返す引数付きのメソッドの名前は、後ろに Of を付ける。
+    private static readonly (string Name,string Type,bool Rows)[] ReturnTypes=[
+        ("SetRows","global::Seamless.Collections.ISet<Views.Row>",true),
+        ("SetNumbers","global::Seamless.Collections.ISet<int>",true),
+        ("Rows","IEnumerable<Views.Row>",true),
+        ("ClassRows","IEnumerable<Views.ClassRow>",true),
+        ("InheritedRows","IEnumerable<Views.InheritedRow>",true),
+        ("FieldRows","IEnumerable<Views.FieldRow>",true),
+        ("NestedRows","IEnumerable<Views.Owner.NestedRow>",true),
+        ("Text","string",false),
+        ("Bytes","byte[]",false),
+        ("Number","int",false),
+        ("One","Views.Row",false),
+        ("Numbers","IEnumerable<int>",false),
+        ("Texts","IEnumerable<string>",false),
+        ("Dates","IEnumerable<global::System.DateTime>",false),
+        ("Decimals","IEnumerable<decimal>",false),
+        ("Amounts","IEnumerable<global::Seamless.Database.SqlServer.Types.Money>",false),
+        ("Documents","IEnumerable<global::Seamless.Database.SqlXmlValue>",false),
+        ("FixedTexts","IEnumerable<global::Seamless.Collections.FixedText<global::Seamless.Collections.TextBuffer32>>",false),
+        ("Objects","IEnumerable<object>",false),
+        ("ListRows","List<Views.Row>",false),
+        ("ReadOnlyRows","IReadOnlyList<Views.Row>",false),
+        ("ArrayRows","Views.Row[]",false),
+        ("ArraysOfRows","IEnumerable<Views.Row[]>",false),
+        ("ListsOfRows","IEnumerable<List<Views.Row>>",false),
+        ("OptionalRows","IEnumerable<Views.Row?>",false),
+        ("Tuples","IEnumerable<(int Id,string Name)>",false),
+        ("Pairs","IEnumerable<KeyValuePair<int,string>>",false),
+        ("Contracts","IEnumerable<Views.IContract>",false),
+        ("Colors","IEnumerable<Views.Color>",false),
+        ("Callbacks","IEnumerable<Views.Callback>",false),
+        ("Empties","IEnumerable<Views.NoColumns>",false),
+        ("Untyped","global::System.Collections.IEnumerable",false)
+    ];
+
+    [Fact,Trait("Category","Unit")]
+    public void RowCollectionsBecomeViewsAndTableFunctionsOnBothSidesOfTheBuild(){
+        const string rows="""
+            namespace Sample.Views{
+                public readonly record struct Row(int Id,string Name);
+                public sealed record ClassRow(int Id);
+                public class BaseRow{public int Id{get;init;}}
+                public sealed class InheritedRow:BaseRow;
+                public struct FieldRow{public int Id;}
+                public static class Owner{public readonly record struct NestedRow(int Id);}
+                public interface IContract{int Id{get;}}
+                public enum Color{Red}
+                public delegate void Callback();
+                public sealed class NoColumns{public static int Shared=>0;public int this[int index]=>index;public int Hidden{private get;set;}internal int Internal=>0;}
+            }
+            """;
+        var members=string.Concat(ReturnTypes.Select(static item=>
+            "public "+item.Type+" "+item.Name+"=>throw new global::System.NotImplementedException();"+
+            "public "+item.Type+" "+item.Name+"Of(int value)=>throw new global::System.NotImplementedException();"));
+        var source="""
+            using System.Collections.Generic;
+            namespace Sample{
+                internal static partial class DatabaseGenerator;
+                public sealed partial class Catalog(global::Seamless.Database.DatabaseContainerOptions options):global::Seamless.Database.DatabaseContainer(options);
+                public static class CatalogQueries{extension(Catalog.IReader q){
+            """+members+"}}}"+rows;
+        var output=Compile(source);
+        using var dll=new MemoryStream();
+        var emitted=output.Emit(dll);
+        Assert.True(emitted.Success,string.Join(Environment.NewLine,emitted.Diagnostics));
+        dll.Position=0;
+        var context=new global::System.Runtime.Loader.AssemblyLoadContext(nameof(RowCollectionsBecomeViewsAndTableFunctionsOnBothSidesOfTheBuild),isCollectible:true);
+        try{
+            var assembly=context.LoadFromStream(dll);
+            using var catalog=Assert.IsAssignableFrom<global::Seamless.Database.DatabaseContainer>(
+                Activator.CreateInstance(assembly.GetType("Sample.Catalog",throwOnError:true)!,global::Seamless.Database.DatabaseContainerOptions.InMemory));
+            var kinds=catalog.Queries.ToDictionary(static query=>query.Name,static query=>query.Kind.ToString(),StringComparer.Ordinal);
+            var implementation=assembly.GetType("Sample.CatalogQueries",throwOnError:true)!;
+            foreach(var (name,_,isRows) in ReturnTypes){
+                var (property,function)=isRows?("View","TableFunction"):("Property","ScalarFunction");
+                Assert.Equal((name,property),(name,kinds[name]));
+                Assert.Equal((name,function),(name,kinds[name+"Of"]));
+                // 実行時の型から読む側(Manager の目録など)も、ソースから読む DB 生成器と同じ答えになる。
+                var read=global::Shared.Database.Generation.DatabaseRowCollections.Read(implementation.GetMethod(name+"Of")!.ReturnType);
+                Assert.Equal((name,isRows),(name,read is not null));
+            }
+            // 重なる行がありうるものだけ、自動の入口も IEnumerable<行> になる。
+            Assert.Equal(typeof(IEnumerable<>),catalog.GetType().GetProperty("Rows")!.PropertyType.GetGenericTypeDefinition());
+            Assert.Equal(typeof(IEnumerable<>),catalog.GetType().GetMethod("RowsOf")!.ReturnType.GetGenericTypeDefinition());
+            Assert.Equal(typeof(global::Seamless.Collections.ISet<>),catalog.GetType().GetProperty("SetRows")!.PropertyType.GetGenericTypeDefinition());
+            Assert.Equal(typeof(global::Seamless.Collections.ISet<>),catalog.GetType().GetMethod("SetRowsOf")!.ReturnType.GetGenericTypeDefinition());
+        }finally{context.Unload();}
+    }
+
+    [Fact,Trait("Category","Unit")]
+    public void EnumerableViewKeepsDuplicateRowsThroughEveryGeneratedEntry(){
+        const string source="""
+            using System.Collections.Generic;
+            using Seamless.Database;
+            namespace Sample;
+            internal static partial class DatabaseGenerator;
+            public sealed partial class Catalog(DatabaseContainerOptions options):DatabaseContainer(options){
+                public Table<Keys.Item,Tables.Item> Items=>this.Table<Keys.Item,Tables.Item>(static row=>new(row.Id));
+                public static int[] Run(){
+                    using var db=new Catalog(DatabaseContainerOptions.InMemory);
+                    using(var transaction=db.BeginTransaction()){
+                        transaction.Items.Insert(new Tables.Item(1,7));
+                        transaction.Items.Insert(new Tables.Item(2,7));
+                        transaction.Items.Insert(new Tables.Item(3,8));
+                        transaction.Commit();
+                    }
+                    var view=db.Scores;
+                    // 入口は列挙のたびに読み取りを開くので、2回数えても同じ。明示の読み取りは、入口を読み終えてから開く。
+                    var counts=new[]{global::System.Linq.Enumerable.Count(view),global::System.Linq.Enumerable.Count(view),global::System.Linq.Enumerable.Count(db.ScoresFrom(7))};
+                    using var read=db.BeginRead();
+                    return [..counts,global::System.Linq.Enumerable.Count(read.Scores)];
+                }
+            }
+            public static class Keys{public readonly record struct Item(int Id);}
+            public static class Tables{public readonly record struct Item(int Id,int Score):global::Seamless.Collections.IRecord<Keys.Item>{public Keys.Item Key{get=>new(this.Id);init=>this.Id=value.Id;}}}
+            public static class Views{public readonly record struct Score(int Value);}
+            public static class CatalogQueries{
+                extension(Catalog.IReader q){
+                    public IEnumerable<Views.Score> Scores=>global::System.Linq.Enumerable.Select(q.Items,static row=>new Views.Score(row.Score));
+                    public IEnumerable<Views.Score> ScoresFrom(int minimum)=>global::System.Linq.Enumerable.Select(
+                        global::System.Linq.Enumerable.Where(q.Items,row=>row.Score>=minimum),static row=>new Views.Score(row.Score));
+                }
+            }
+            """;
+        var output=Compile(source);
+        using var dll=new MemoryStream();
+        var emitted=output.Emit(dll);
+        Assert.True(emitted.Success,string.Join(Environment.NewLine,emitted.Diagnostics));
+        dll.Position=0;
+        var context=new global::System.Runtime.Loader.AssemblyLoadContext(nameof(EnumerableViewKeepsDuplicateRowsThroughEveryGeneratedEntry),isCollectible:true);
+        try{
+            var type=context.LoadFromStream(dll).GetType("Sample.Catalog",throwOnError:true)!;
+            Assert.Equal([3,3,3,3],Assert.IsType<int[]>(type.GetMethod("Run")!.Invoke(null,null)));
+        }finally{context.Unload();}
+    }
+
+    [Theory,Trait("Category","Unit")]
+    [InlineData("global::Seamless.Collections.ISet<Views.Row>")]
+    [InlineData("global::System.Collections.Generic.IEnumerable<Views.Row>")]
+    [InlineData("global::System.Collections.Generic.IEnumerable<int>")]
+    public void RelationalSourceRejectsEveryHandWrittenView(string type){
+        // 関係代数言語が読めるのは Relation と .rel の定義だけ。C# のビュー・プロパティは、返す型を問わず読めない。
+        var source="""
+            namespace Sample{
+                internal static partial class DatabaseGenerator;
+                public sealed partial class Catalog(global::Seamless.Database.DatabaseContainerOptions options):global::Seamless.Database.DatabaseContainer(options);
+                public static class CatalogQueries{extension(Catalog.IReader q){public
+            """+" "+type+"""
+             Written=>throw new global::System.NotImplementedException();}}
+                namespace Views{public readonly record struct Row(int Id);}
+            }
+            """;
+        var compilation=GeneratorTestHelpers.CreateCompilation([("Database.cs",source)]);
+        AdditionalText relational=new global::Test.Seamless.Database.Relational.RelText("Queries.rel","database Catalog\n    Copied =\n        Written\n");
+        var driver=GeneratorTestHelpers.CreateDatabaseDriver().AddAdditionalTexts([relational]).RunGenerators(compilation);
+        Assert.Equal("REL0106",Assert.Single(driver.GetRunResult().Diagnostics).Id);
+    }
+
     [Fact,Trait("Category","Unit")]
     public void NullableScalarFunctionWrapperCompiles(){
         const string source="""

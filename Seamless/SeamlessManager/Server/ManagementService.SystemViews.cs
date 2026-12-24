@@ -86,14 +86,18 @@ public sealed partial class ManagementService{
                             .Select(grant=>new PermissionRow(account.Name,grant.Database,grant.Permissions.ToString(),account.Disabled)))),database.Version);
                 case DatabaseSystemObjects.Objects:
                     return this.CatalogRead(actor,new("db:"+database.Definition.Id,""),(_,items)=>Page(
-                        new ViewSet<ObjectRow>(items.Select(item=>item.Details).Select(details=>new ObjectRow(
-                            details.Object.Schema,details.Object.Name,details.Object.Kind,
-                            details.Object.Kind is "View" or "TableFunction" or "SystemView"
-                                ? "ISet<"+details.Object.RecordType+">"
-                                : details.ReturnType??details.Object.RecordType))),database.Version));
+                        new ViewSet<ObjectRow>(items.Select(item=>new ObjectRow(
+                            item.Details.Object.Schema,item.Details.Object.Name,item.Details.Object.Kind,ReturnType(item)))),database.Version));
                 default:
                     throw new ManagementException("NotFound","システムビューがありません。");
             }
+        }
+
+        static string ReturnType(NativeCatalog.Item item){
+            var details=item.Details;
+            if(details.Object.Kind is not("View" or "TableFunction" or "SystemView")){return details.ReturnType??details.Object.RecordType;}
+            if(item.AllowsDuplicates){return "IEnumerable<"+details.Object.RecordType+">";}
+            return "ISet<"+details.Object.RecordType+">";
         }
 
         TableRows Page<T>(global::Seamless.Collections.ISet<T> rows,long version){

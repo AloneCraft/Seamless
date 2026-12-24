@@ -850,7 +850,7 @@ internal sealed partial class DatabaseContainerGeneration:IIncrementalGenerator 
             .Where(static property=>!property.IsStatic&&property.Type is INamedTypeSymbol type&&IsSchema(type));
     }
 
-    // ビュー・関数を拡張メンバーから集める。ビューは ISet<行> を返すプロパティ、テーブル関数は ISet<行> を返すメソッド、スカラー関数はそれ以外の値を返すメソッド。
+    // ビュー・関数を拡張メンバーから集める。行の集まり(DatabaseRowCollections)を返すプロパティはビュー、メソッドはテーブル関数。それ以外の値を返すプロパティはプロパティ、メソッドはスカラー関数。
     // 受け手が入口のインターフェース(スキーマごとに1つ)なら、名前はそのスキーマに属する。
     private static ImmutableArray<ObjectDeclaration> CollectQueries(INamedTypeSymbol container,ExtensionReceiver[] receivers,ObjectDeclaration[] tables,bool namespaceReader){
         var prefixes=new HashSet<string>(StringComparer.Ordinal);
@@ -877,22 +877,22 @@ internal sealed partial class DatabaseContainerGeneration:IIncrementalGenerator 
                     .Any(part=>SymbolEqualityComparer.Default.Equals(part,container.ContainingNamespace))){prefix="";}
             else{continue;}
             foreach(var member in receiver.Extension.GetMembers().Where(static member=>!member.IsStatic&&member.DeclaredAccessibility==Accessibility.Public)){
-                string kind;ITypeSymbol result;IParameterSymbol[] parameters=[];
+                string kind;ITypeSymbol result;IParameterSymbol[] parameters=[];var allowsDuplicates=false;
                 if(member is IPropertySymbol{IsIndexer:false,GetMethod:not null,SetMethod:null} property){
-                    if(TryGetRecordType(property.Type,"ISet",out var viewRecord)){kind="View";result=viewRecord;}
+                    if(DatabaseRowCollections.Read(property.Type) is{} rows){kind="View";(result,allowsDuplicates)=rows;}
                     else{kind="Property";result=property.Type;}
                 }
                 else if(member is IMethodSymbol{MethodKind:MethodKind.Ordinary,IsGenericMethod:false,ReturnsVoid:false} method){
                     if(method.GetAttributes().Any(static attribute=>attribute.AttributeClass?.ToDisplayString()=="Seamless.Database.ProcedureAttribute")){continue;}
                     parameters=[..method.Parameters];
-                    if(TryGetRecordType(method.ReturnType,"ISet",out var functionRecord)){kind="TableFunction";result=functionRecord;}
+                    if(DatabaseRowCollections.Read(method.ReturnType) is{} rows){kind="TableFunction";(result,allowsDuplicates)=rows;}
                     else{kind="ScalarFunction";result=method.ReturnType;}
                 }else{continue;}
                 var declaration=CreateObject(kind,prefix+member.Name,result,null,member);
                 builder.Add(declaration.WithQuery(new(receiver.Namespace,member.Name,member is IPropertySymbol,
                     [..parameters.Select(static parameter=>(parameter.Name,parameter.Type.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat),parameter.Type.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat.AddMiscellaneousOptions(SymbolDisplayMiscellaneousOptions.IncludeNullableReferenceTypeModifier))))],
                     prefix,kind=="View"&&member.DeclaringSyntaxReferences.FirstOrDefault()?.GetSyntax() is PropertyDeclarationSyntax view
-                        ?(view.ExpressionBody?.Expression as SyntaxNode??view.AccessorList)?.ToString():null,result.ToDisplayString(annotatedType))));
+                        ?(view.ExpressionBody?.Expression as SyntaxNode??view.AccessorList)?.ToString():null,result.ToDisplayString(annotatedType)){AllowsDuplicates=allowsDuplicates}));
             }
         }
         return builder.ToImmutable();
@@ -1119,11 +1119,17 @@ internal sealed partial class DatabaseContainerGeneration:IIncrementalGenerator 
                 var name=Identifier(query.Member);
                 var parameters=string.Join(",",query.Parameters.Select(static parameter=>$"{parameter.CastType} {Identifier(parameter.Name)}"));
                 var arguments="["+string.Join(",",query.Parameters.Select(static parameter=>Identifier(parameter.Name)))+"]";
-                var set=$"global::Seamless.Collections.ISet<{recordType}>";
+                // 重なる行がありうるものは、集合(ISet)として見せない。
+                var rows=$"global::Seamless.Collections.ISet<{recordType}>";
+                var entry="new global::Seamless.Database.GeneratedQuerySet";
+                if(query.AllowsDuplicates){
+                    rows=$"global::System.Collections.Generic.IEnumerable<{recordType}>";
+                    entry="global::Seamless.Database.GeneratedQueryEntry.Rows";
+                }
                 if(kind=="View"){
-                    builder.AppendLine($"    public {set} {name}=>new global::Seamless.Database.GeneratedQuerySet<{recordType}>({database},{execute},[]);");
+                    builder.AppendLine($"    public {rows} {name}=>{entry}<{recordType}>({database},{execute},[]);");
                 }else if(kind=="TableFunction"){
-                    builder.AppendLine($"    public {set} {name}({parameters})=>new global::Seamless.Database.GeneratedQuerySet<{recordType}>({database},{execute},{arguments});");
+                    builder.AppendLine($"    public {rows} {name}({parameters})=>{entry}<{recordType}>({database},{execute},{arguments});");
                 }else{
                     builder.AppendLine($"    public {query.CSharpReturnType} {name}({parameters})=>global::Seamless.Database.GeneratedQueryEntry.Scalar<{query.CSharpReturnType}>({database},{execute},{arguments});");
                 }
@@ -1319,8 +1325,7 @@ internal sealed partial class DatabaseContainerGeneration:IIncrementalGenerator 
     private static bool TryGetRecordType(ITypeSymbol type,string genericName,out ITypeSymbol recordType) {
         if(type is INamedTypeSymbol { IsGenericType: true } named
             &&named.OriginalDefinition.Name==genericName
-            &&(named.OriginalDefinition.ContainingNamespace.ToDisplayString()==DatabaseNamespace&&genericName!="ISet"
-                ||named.OriginalDefinition.ContainingNamespace.ToDisplayString()=="Seamless.Collections"&&genericName=="ISet")
+            &&named.OriginalDefinition.ContainingNamespace.ToDisplayString()==DatabaseNamespace
             &&named.TypeArguments.Length==1) {
             recordType=named.TypeArguments[0];
             return true;
@@ -1626,7 +1631,10 @@ internal sealed partial class DatabaseContainerGeneration:IIncrementalGenerator 
     private sealed record ExtensionReceiver(ISymbol? Owner,string InterfaceName,string? SchemaReader,INamedTypeSymbol Extension,string Namespace);
 
     /// <summary>ビュー・関数として呼ぶ拡張メンバー。</summary>
-    private sealed record QueryMember(string Namespace,string Member,bool IsProperty,ImmutableArray<(string Name,string RuntimeType,string CastType)> Parameters,string SchemaPrefix,string? OriginalCSharp,string CSharpReturnType);
+    private sealed record QueryMember(string Namespace,string Member,bool IsProperty,ImmutableArray<(string Name,string RuntimeType,string CastType)> Parameters,string SchemaPrefix,string? OriginalCSharp,string CSharpReturnType){
+        /// <summary>重なる行をそのまま返すビュー・テーブル関数(戻り値が IEnumerable&lt;行&gt;)。</summary>
+        public bool AllowsDuplicates{get;init;}
+    }
 
     private sealed class ObjectDeclaration(
         string kind,string name,string recordTypeName,string? importKind,Location location,string? keyTypeName) {
