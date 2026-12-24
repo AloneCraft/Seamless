@@ -339,15 +339,49 @@ ExternalTransferService(Server)
 - 呼んだ側がすでに取引を始めているとき、SQL Server の ROLLBACK は呼んだ側の分まで取り消す。PostgreSQL では、手続きの中の分だけを取り消す。
 - `StatementProcedure` の本数（131本中37本という下調べの数）は、見本の DB で数え直していない。
 
-#### B3 の要点
+#### B3 の作り（実装済み。PostgreSQL 18.7 で確かめた）
 
-- 出力先は新しい DB だけ。`CREATE DATABASE … TEMPLATE template0 ENCODING 'UTF8'`。これは取引の中では実行できない。
-- 失敗したら、**この処理が作った DB だけ**を消す。前からある DB は消さない。上書きの機能は作らない。
-- 表、行、制約、関数、ビュー、手続きの順。DB を作った後は1つの取引にする。行は二進の COPY。入れた後に件数を照合する。
-- 作る順番は、T-SQL の構文解析ではなく意味の並びから求める。今の並べ方（`SqlServerDatabaseExporter.Script.cs` の OrderSchemaObjects）は T-SQL の構文解析なので使えない。
-- 一意の制約は `UNIQUE NULLS NOT DISTINCT`。PostgreSQL 15 以上が要る。文字の列は、後ろの空白の違いを無視させるため、制約の代わりに `CREATE UNIQUE INDEX … (rtrim(列)) NULLS NOT DISTINCT` にする。
-- datetime2(7) は6桁までしか入らない。7桁目が0でない行があれば止め、表、列、件数を出す。
-- 単一ファイルは psql で流せる形にする。行は `COPY … FROM stdin`。
+| ファイル | 役目 |
+|---|---|
+| `PostgreSqlWriter.Tables.cs` | 列の型、既定値、計算列、CHECK の式。問い合わせと同じ書き手と型の決め方を使う |
+| `PostgreSqlSchemaScript.cs` | スキーマ、番号、表、索引、制約、外部キーの文。名前の長さと重なり |
+| `PostgreSqlObjectOrder.cs` | ビュー、関数、手続きを、使われる物が先になる順に並べる |
+| `PostgreSqlExportRows.cs` | 1つの表の行を COPY の文字にする。同じ値で入れられない値を見つける |
+| `PostgreSqlExporter.cs` | 下見、DB への書き出し、SQL ファイル |
+
+- 出力先は新しい DB だけ。版18以上。DB の比べ方の既定は、サーバーの設定に左右されないように `builtin` の `C.UTF-8` に決める。列と式には、比べ方を必ず書く。
+- DB を作った後は、全部を1つの取引で行う。失敗と取り消しでは、**この処理が作った DB だけ**を消す。同じ名前の別の DB を消さないように、番号（oid）が同じことを確かめる。
+- 順番: 補助の物、スキーマ、番号、表、行、索引と主キー、CHECK、外部キー、番号の位置、ビューと関数と手続き。行を入れた後に件数を照合する。
+- 行は**文字の COPY** で送る。初めの案の二進の COPY は使わない。DB への書き出しと SQL ファイルで値の直し方を1つにできることと、Npgsql が 0001-01-01 を黙って無限の過去に変えるのを避けられることが理由。
+- 文は、文字の定数に入れて `DO` で実行させる。Npgsql は、関数の本体の中の `;` でも文を分けてしまう。
+- 作る順番は、書き手がいつも `"スキーマ"."名前"` と書くことを使い、書いた文から拾って決める。
+- 主キーは普通の主キー。文字の列があれば、後ろの空白だけが違うキーを断るために `rtrim(列)` の一意の索引も足す。一意の制約と一意の索引は `NULLS NOT DISTINCT`。文字は `rtrim(列)` の一意の索引にし、外部キーの参照先のときだけ、列そのものの一意の決まりも足す。
+- 止めてある CHECK と外部キーは `NOT ENFORCED`、信頼していない物は `NOT VALID`。
+- 番号の列は `GENERATED ALWAYS AS IDENTITY`。tinyint は 0〜255 の CHECK を付けた smallint。次の番号は、行のいちばん先の番号の次。
+- 計算列は `STORED`。今の時刻、日付を文字にする式のように、答えの変わりうる式は PostgreSQL が断るので、表ごと断る。
+- SQL ファイルは `psql -f` で流す。空の DB、版18以上、UTF8 を初めに確かめ、`BEGIN` から `COMMIT` まで1つの取引で行う。1つでも失敗したら何も残らない。
+
+**表ごと断る形**: xml、hierarchyid、geography、geometry、sql_variant、rowversion、datetimeoffset の列。暗号化した列。時制の表。止めると消えるメモリ上の表。動いているトリガー。整数でない番号の列。長さの変わるバイト列の主キーと一意。重なる行を黙って捨てる索引。書けない式の CHECK、既定値、計算列。名前が `pg_` で始まるスキーマ、`information_schema`、`seamless`。
+
+**行があると断る値**: 日時の7桁目が0でない（下見で件数まで出す）、番号0の文字、対になっていないサロゲート、列の桁や長さに入らない値。文字の2つは、書いている途中で見つけて止める。
+
+**書き出すが、違いを知らせる所**: 独立した番号は、取り込んだときの位置から続ける。今の時刻の既定値は1つの INSERT の中でも行ごとに少しずつ違う。文字の外部キーは後ろの空白の違いも区別する。バイト列には長さの上限が付かない。長すぎるか重なる索引と制約の名前は短くする。列ごとにまとめる索引、全文検索の索引、DB のトリガー、止めてあるトリガーは作らない。行を返す手続きは関数になる。
+
+**確かめたこと**（`PostgreSqlExports.cs` と `Tests/Management.Tests/ExternalPostgreSql.cs`）
+
+- PostgreSQL → SeamlessDB → 新しい PostgreSQL の往復で、表の型、キー、外部キー、番号の続き、全行が同じ。DB への書き出しと、SQL ファイルを psql で流した DB の両方。
+- SQL Server の形の表で、既定値、一意、CHECK、外部キー、番号、計算列の動き。
+- CHECK の条件24個を300行で、計算列8個を300行で、C# の答えと比べて全部同じ。
+- 見本の AdventureWorks2017 の71表のうち、54表を行の無い形で作れた。17表は上の理由で断る。
+- 失敗、取り消し、同じ名前の DB。どれも、作りかけの DB とファイルは残らず、前からある DB は変わらない。
+
+**まだ確かめていないこと**: 見本の7つの DB の行を入れた書き出し。見本の行はクラウドに無い。
+
+**共通の部分に残ること**
+
+- 公開した後に進んだ番号（IDENTITY と独立した番号）を、書き出しが読む口が無い。番号の列は行から決めるので、いちばん先の行を消していると、その番号をもう1度使う。独立した番号は、取り込んだときの位置から始まるので、公開した後に使った番号と重なる。SQL Server への書き出しも同じ。
+- 管理画面の取り込みは、キーと索引に使わない文字の列の長さ、char と varchar の違いを C# に残さない。書き出すと text になる。値は変わらない。SQL Server への書き出しも同じ決まり。
+- 小数の -0 は、SeamlessDB に入れた時点で 0 になる。
 
 #### B4 の作り（目録と行の読み取りを実装済み）
 
@@ -393,16 +427,17 @@ ExternalTransferService(Server)
 - 別に、`Management.Tests` の `ExternalVendors` 7件が合格。
 - 未実行: Npgsql を通した読み取りの、版19と Windows での確かめ。UTF-8 でない DB。版15と17。Manager の画面からの取り込み。
 
-#### B7 の作り（接続と取り込みを実装済み。書き出しは残っている）
+#### B7 の作り（接続、取り込み、書き出しを実装済み）
 
-`Seamless/SeamlessManager/Server/PostgreSqlVendor.cs`。書き出し（B3）ができるまで `ExternalVendor.All` に入れないので、画面には出ない。書き出しの口は「まだできません」と断る。
+`Seamless/SeamlessManager/Server/PostgreSqlVendor.cs`。`ExternalVendor.All` には、画面（A4）を直す段C で入れる。それまで画面には出ない。
 
 - 接続文字列に `SSL Mode` が無ければ `VerifyFull` にする（7章の案）。Npgsql の初期値は、証明書を確かめない。
 - パスワード（証明書の鍵のパスワードも）が接続文字列にあれば断る。サーバーを2つ以上並べた指定も断る。続けて開く接続が別のサーバーへ行くと、表の形と行が食い違うため。
 - 失敗の文: ログインできない、DB が無い、pg_hba.conf が断った、権限が足りない、相手がいない、証明書を確かめられない、暗号化を受け付けない、接続の数が上限、起動中、時間の上限。サーバーの文の言葉は設定で変わるので、番号で見分ける。
-- 確かめたこと（版18.7 の実物、使い捨ての試験）: 接続文字列の組、上の失敗のうち7つ、20000行の表2つと空の表の取り込み（途中で止められる形と普通の形）、行ごとの権限で見えない行がある利用者、NaN のある表。この試験は `Tests/Management.Tests` に置く必要があり、まだリポジトリに入れていない。
+- 確かめたこと（版18.7 の実物、使い捨ての試験）: 接続文字列の組、上の失敗のうち7つ、20000行の表2つと空の表の取り込み（途中で止められる形と普通の形）、行ごとの権限で見えない行がある利用者、NaN のある表。サーバーの設定を変えずに確かめられる物は、`Tests/Management.Tests/ExternalPostgreSql.cs` に入れた。
+- 書き出し先の確認は、版、同じ名前の DB、DB を作る権限を見る。
 
-- スキーマ `public` のように、C# の予約語と同じ名前の DB・スキーマ・表も取り込める。`ImportedTableRules.DatabasesNamedLikeKeywordsWork` が、取り込み、SQL、書き出す定義までを確かめる。PostgreSQL の実物からの `public` の取り込みは、まだ流していない。
+- スキーマ `public` のように、C# の予約語と同じ名前の DB・スキーマ・表も取り込める。`ImportedTableRules.DatabasesNamedLikeKeywordsWork` が、取り込み、SQL、書き出す定義までを確かめる。PostgreSQL 18.7 の実物でも、`public.class`（列 `namespace`、外部キー付き）を取り込み、新しい DB へ書き出して、行と外部キーが同じことを確かめた（`ExternalPostgreSql.TablesComeInAndGoOutAgain`）。
 
 **まだできないこと**: CHECK、計算列、式や条件の付いた索引、ビュー、関数、手続き。どれも SQL を読む部品（B5・B6）が要る。それまで、ビュー、関数、手続きは、目録を読む所で理由を付けて外し、表だけを取り込む。
 
@@ -494,7 +529,7 @@ ExternalTransferService(Server)
 
 ## 8. 許可が要る点
 
-1. **pgsqlparser 2.1.0 と、それが要る版の Google.Protobuf の取得。** 無ければ A7、B5、B6 が止まる。B1〜B4 は進む。
+1. **pgsqlparser 2.1.0 と、それが要る版の Google.Protobuf の取得。** 無ければ A7、B5、B6 が止まる。B1〜B4 は進む。どちらも nuget.org にある。pgsqlparser 2.1.0 は約9.5MB、MIT。Google.Protobuf は 3.36.2 が要り、約0.7MB、BSD-3-Clause（2026-12-24 に公開の説明で確かめた。まだ取得していない）。
 2. **試験用の PostgreSQL。** どちらかが要る。
    - 利用者が環境変数 `SEAMLESS_POSTGRESQL_TEST_CONNECTION` に、捨ててよい DB への接続を入れる。
    - 手元の `C:\Program Files\PostgreSQL\19\bin\` の部品で、`F:\Seamless\` の下に使い捨ての PostgreSQL を作る。別のポート、localhost だけ。終わったら自分が起動した分だけ止めて消す。
