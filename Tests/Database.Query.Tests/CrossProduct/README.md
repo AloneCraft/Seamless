@@ -8,6 +8,7 @@
 | `objects.sql` | 元の定義（SQL Server のビュー・関数・手続き）と、呼び方 | 手で書く |
 | `CSharp/*.cs.txt` | 元の定義を変換した、素直な C# の全文 | 自動 |
 | `answers.json` | 期待する答え。答えを作った SQL Server の版と照合順序は、先頭の `madeBy` | 自動 |
+| `answers.組の名前.json`、`CSharp/組の名前/` | 表を変えた組の答えと C#（下の「表を変えた組」） | 自動 |
 
 ## 別の製品で使う手順
 
@@ -17,6 +18,19 @@
 4. 結果を `CrossAnswer` に入れ、`CrossProductFiles.Difference(期待, 実際)` で比べる。`null` なら同じ。`differs` のある物は、違いを表示するだけにし、合否に入れない。
 
 作れない形は、理由を出して断った物として別に数える。合格に入れない。
+
+## 表を変えた組
+
+空の文字列と NULL を分けられない製品（Oracle）のために、文字の表 `Texts` だけを変えた組を2つ足してある。`tables.json` の `sets` に、元の組との違いだけを書く。元の組と答えは変わらない。
+
+| 組 | 違い | C# |
+|---|---|---|
+| `TextsWithoutEmpty` | 空の文字列の行（Id 4）が無い。空白1つの行（Id 5）と NULL の行（Id 6）はある | 表の形が同じなので、元の組と同じ |
+| `TextsRequired` | 文字の4列が NULL を許さない（C# では `string`）。NULL の行（Id 6）が無く、空の文字列の行はある | `CSharp/TextsRequired/` |
+
+- 使うときは、`Tables`・`CSharp`・`Answers` に組の名前を渡す。渡さなければ元の組。
+- 答えがあるのは、`Texts` を直接か、別の定義を通して読む定義だけ。C# には、ほかの定義も入っている。
+- 決まった空の文字（`N''`）や、結果が空になる計算（`LEFT(Name,0)`、空白だけの文字の `TRIM` など）は、どちらの組にも残る。
 
 ## 値の書き方
 
@@ -37,13 +51,15 @@
 
 ## 答えの作り直し
 
-`tables.json` か `objects.sql` を変えたら作り直す。環境変数 `SEAMLESS_SQLSERVER_TEST_CONNECTION` に接続を入れ、`SEAMLESS_CROSS_PRODUCT_WRITE=1` を付けて `SqlServerGivesTheSameAnswersAgain` を流す。使い捨ての DB を2つ作り、2回の答えが同じときだけ書く。付けなければ、保存した答えと同じかを確かめるだけで、書かない。
+`tables.json` か `objects.sql` を変えたら作り直す。環境変数 `SEAMLESS_SQLSERVER_TEST_CONNECTION` に接続を入れ、`SEAMLESS_CROSS_PRODUCT_WRITE=1` を付けて `SqlServerGivesTheSameAnswersAgain` を流す。表の組も、すべて作り直す。使い捨ての DB を2つ作り、2回の答えが同じときだけ書く。付けなければ、保存した答えと同じかを確かめるだけで、書かない。
 
 ## 試験（`CrossProductAnswers`）
 
+どの試験も、元の組と、表を変えた組のそれぞれで流す。
+
 | 試験 | SQL Server | 確かめること |
 |---|---|---|
-| `FilesDescribeTheSameCases` | 不要 | 4つのファイルがそろっている |
+| `FilesDescribeTheSameCases` | 不要 | ファイルがそろっている |
 | `CSharpGivesTheAnswersOfSqlServer` | 不要 | C# のビュー・関数・読むだけの手続きが、答えと同じ |
 | `SqlServerGivesTheSameAnswersAgain` | 要る | 答えと C# を作り直しても同じ |
 | `ReturnedSqlGivesTheSameAnswers` | 要る | C# から戻した T-SQL が、書く手続きも含めて答えと同じ |

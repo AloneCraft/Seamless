@@ -130,5 +130,9 @@
       {"name":"Id","type":"int","sqlServer":"int"},
       {"name":"Stock","type":"int","sqlServer":"int"}],
      "rows":[]}
+  ],
+  "sets":[
+    {"name":"TextsWithoutEmpty","note":"文字の表から、空の文字列の行を除く。NULL の行は残す","table":"Texts","without":["4"]},
+    {"name":"TextsRequired","note":"文字の列が NULL を許さず、空の文字列の行がある。NULL の行は無い","table":"Texts","without":["6"],"required":["Name","Code","Fixed","Exact"]}
   ]
 }
