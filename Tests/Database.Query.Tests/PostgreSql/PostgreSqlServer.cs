@@ -171,7 +171,9 @@ internal sealed partial class PostgreSqlServer:IAsyncDisposable{
     };
 
     /// <summary>文を続けて実行する。1つでも失敗したら、そこで止めて、その失敗を返す。</summary>
-    private async Task<string> Run(string script,bool administrator=false){
+    /// <summary>SQL を実行し、1行1列の文字を返す。目録の読み取りに渡す。</summary>
+    internal async Task<string> ReadText(string sql)=>(await this.Run("\\pset format unaligned\n\\pset tuples_only on\n"+string.Join(";\n",PostgreSqlCatalogReader.Begin)+";\n"+sql+";\nCOMMIT;")).TrimEnd('\n');
+    internal async Task<string> Run(string script,bool administrator=false){
         var start=new ProcessStartInfo("psql"){RedirectStandardInput=true,RedirectStandardOutput=true,RedirectStandardError=true,UseShellExecute=false,
             StandardInputEncoding=new UTF8Encoding(false),StandardOutputEncoding=Encoding.UTF8,StandardErrorEncoding=Encoding.UTF8};
         foreach(var argument in new[]{"-X","-q","-v","ON_ERROR_STOP=1","-v","VERBOSITY=verbose"}){start.ArgumentList.Add(argument);}
