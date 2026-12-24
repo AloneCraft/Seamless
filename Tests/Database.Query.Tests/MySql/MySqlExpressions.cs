@@ -19,7 +19,7 @@ public sealed class MySqlExpressions(ITestOutputHelper output){
         this.Dates();
         this.Functions();
         this.Texts();
-        this.Sets();
+        foreach(var item in NestedSets.All()){this.Add(item.Name,item.Query,item.Expected);}
         string[] expressions=[..this.items.Select(static item=>item.Expression)];
         await using var server=await MySqlServer.CreateAsync([],[],expressions);
         var different=this.items.Zip(await server.CalculateAsync(expressions)).Where(static pair=>pair.First.Expected!=pair.Second)
@@ -74,26 +74,6 @@ public sealed class MySqlExpressions(ITestOutputHelper output){
     private static NativeSqlConversion Convert(string type,NativeExpression operand,int? style=null)=>new(type,operand,style);
     private static NativeSqlOperator Function(string name,params NativeExpression[] operands)=>new("Function",[Constant(name),..operands]);
     private static NativeSqlOperator Dated(string name,string part,params NativeExpression[] operands)=>Function(name,[new NativeSqlOperator("Keyword",[Constant(part)]),..operands]);
-    // ---- 入れ子の集合演算。右側が先に計算され、件数の指定が書いた側だけに効くこと ----
-    private void Sets(){
-        foreach(var text in new[]{false,true}){
-            var kind=text?"文字 ":"数 ";
-            this.Add(kind+"a EXCEPT (b UNION ALL c)",Rows([1,2,3],"Except",Rows([2,3])),"1");
-            this.Add(kind+"a EXCEPT (b UNION c)",Rows([1,2],"Except",With(Rows([2,3]),new NativeDistinct())),"1");
-            this.Add(kind+"a INTERSECT (b UNION ALL c)",Rows([1,2,3],"Intersect",Rows([2,3])),"2,3");
-            this.Add(kind+"a UNION ALL (先頭の1行)",Rows([1,2],"Concat",With(Rows([3,4]),First())),"1,2,3");
-            this.Add(kind+"(先頭の1行) UNION ALL a",With(With(Rows([3,4]),First()),new NativeSetOperation(Rows([1,2]),"Concat")),"1,2,3");
-
-            NativeQuery Rows(int[] values,string? operation=null,NativeQuery? right=null){
-                var query=One(values[0]);
-                foreach(var value in values[1..]){query=With(query,new NativeSetOperation(One(value),"Concat"));}
-                return right is null?query:With(query,new NativeSetOperation(right,operation!));
-            }
-            NativeQuery One(int value)=>new(null,[new NativeSelect([new("Value",text?Convert("nvarchar(5)",Constant(value.ToString(CultureInfo.InvariantCulture))):Constant(value))])]){Singleton=0};
-        }
-        static NativeQuery With(NativeQuery query,NativeQueryStage stage)=>query with{Stages=query.Stages.Add(stage)};
-        static NativeLimit First()=>new(Constant(1),false,[new(new NativeColumnExpression("Value"),false)]);
-    }
     private void Add(string name,NativeQuery query,string expected)=>
         this.items.Add((name,"(SELECT GROUP_CONCAT(`Value` ORDER BY `Value`) FROM ("+new Writer(source).SelectOf(new("Test","dbo",[],query,new("",0,0,0,0)))+") AS every)",expected));
     private static NativeSqlOperator Choice(NativeExpression condition)=>new("Case",[condition,Constant(1),Constant(0)]);

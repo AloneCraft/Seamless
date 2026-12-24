@@ -271,10 +271,21 @@ test('開いた直後に、空の場所なら画面を1回出し、関係のな�
 });
 
 test('DB の名前は、使えない文字だけを変えてプロジェクト名にする', async () => {
-    const { ソリューション名, 接続の要求 } = await import('./ui/connection.js');
+    const { ソリューション名 } = await import('./ui/connection.js');
     const names = ['AdventureWorks2016', '販売 管理', '2024Sales', 'a.b-c.2'].map(ソリューション名);
     assert.deepEqual(names, ['AdventureWorks2016', '販売_管理', '_2024Sales', 'a.b_c._2']);
-    const request = 接続の要求({ server: 'a"b', windows: false, user: 'sa', password: 'x', trust: false });
-    assert.equal(request.connectionString, 'Data Source="a""b";Encrypt=True;TrustServerCertificate=False;User ID="sa"');
-    assert.equal(request.password, 'x');
+});
+
+test('接続の文は製品ごとに作り、パスワードを入れない', async () => {
+    const { 接続の形, 接続の要求 } = await import('./ui/connection.js');
+    const make = (provider, server, more) => 接続の要求({ provider, server, windows: false, user: 'sa', password: 'x', encryption: 'verify', ...more });
+    assert.deepEqual(make('SqlServer', 'a"b'), { provider: 'SqlServer', connectionString: 'Data Source="a""b";Encrypt=True;TrustServerCertificate=False;User ID="sa"', password: 'x' });
+    assert.deepEqual(make('SqlServer', 'a', { windows: true, encryption: 'trust' }), { provider: 'SqlServer', connectionString: 'Data Source="a";Encrypt=True;TrustServerCertificate=True;Integrated Security=True' });
+    assert.deepEqual(make('PostgreSql', 'db'), { provider: 'PostgreSql', connectionString: 'Host="db";Username="sa";SSL Mode=VerifyFull', password: 'x' });
+    // Windows 認証の無い製品では、前の画面から引き継いだ指定を使わない。
+    assert.equal(make('PostgreSql', ' 10.0.0.1:5433 ', { windows: true, encryption: 'none' }).connectionString, 'Host="10.0.0.1";Port=5433;Username="sa";SSL Mode=Disable');
+    assert.equal(make('PostgreSql', '[::1]:5433', { encryption: 'trust' }).connectionString, 'Host="::1";Port=5433;Username="sa";SSL Mode=Require');
+    assert.equal(make('PostgreSql', '::1').connectionString, 'Host="::1";Username="sa";SSL Mode=VerifyFull');
+    // 画面の初期値は、証明書まで確かめる。
+    assert.ok(Object.values(接続の形).every(形 => 形.暗号化[0][0] === 'verify'));
 });

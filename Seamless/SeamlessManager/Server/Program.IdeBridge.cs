@@ -92,6 +92,8 @@ public static partial class Program{
             // 取り込み元を選んでから同じ名前のソリューションを作れるように、ソリューションが無くても一覧を返す。
             return await ConnectExternalAsync(request,cancellation).ConfigureAwait(false);
         }
+        // 画面で選べる製品。取り込みと書き出しの両方ができる製品だけを返す。
+        if(request.Method=="externalVendors"){return new(request.Id,true,ExternalVendor.All.Select(static vendor=>new{id=vendor.Id,name=vendor.Name}));}
         // この2つは、SeamlessDB をまだ作っていないソリューションやフォルダーでも使う。
         if(request.Method=="workspaceStatus"){return new(request.Id,true,SolutionScaffold.Inspect(OpenedFolder(solutionArg)));}
         if(request.Method=="createSolution"){

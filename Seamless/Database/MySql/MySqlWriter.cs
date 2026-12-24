@@ -1,4 +1,3 @@
-using System.Text.RegularExpressions;
 using System.Globalization;
 using Seamless.Database.Compilation;
 using Seamless.Database.Rdbms;
@@ -273,9 +272,8 @@ internal sealed partial class MySqlWriter(NativeTypeSource? given=null):SqlWrite
     private protected override string SetOperation(NativeSetOperation set,string left,string right,string[] columns){
         var (row,other)=(Row(this.types.Before(set),columns),Row(this.types.After(set.Right),columns));
         var common=row.Zip(other,SqlTypeRules.Common).ToArray();
-        // LIMIT は、書かれた側だけでなく、集合演算の全体に効く。右側の集合演算は、左から順に計算される。
-        left=Widen(left,row,Limited().IsMatch(left));
-        right=Widen(right,other,Limited().IsMatch(right)||set.Right.Stages.LastOrDefault(static stage=>stage is not NativeDistinct) is NativeSetOperation);
+        left=Widen(left,row);
+        right=Widen(right,other);
         if(set.Operator=="Concat"){return left+" UNION ALL "+right;}
         // 比べ方の決まりは、列の型ごとに同じ所で確かめる。
         foreach(var type in common){_=this.RowKey(type,"","比べる");}
@@ -286,10 +284,9 @@ internal sealed partial class MySqlWriter(NativeTypeSource? given=null):SqlWrite
         return this.Distinct("SELECT "+this.ColumnList(columns)+" FROM ("+left+")"+this.As(first)+" WHERE "+(set.Operator=="Intersect"?"":"NOT ")
             +"EXISTS (SELECT 1 FROM ("+right+")"+this.As(second)+" WHERE "+same+")",columns,common);
 
-        // 両側の型が違えば、共通の型へそろえる。nested なら、先に計算されるように包む。
-        string Widen(string sql,SqlTypeDescriptor[] actual,bool nested){
-            var plain=actual.Zip(common).All(static pair=>pair.First with{Collation=null}==pair.Second with{Collation=null});
-            if(plain&&!nested){return sql;}
+        // 両側の型が違えば、共通の型へそろえる。
+        string Widen(string sql,SqlTypeDescriptor[] actual){
+            if(actual.Zip(common).All(static pair=>pair.First with{Collation=null}==pair.Second with{Collation=null})){return sql;}
             var list=columns.Select((name,index)=>{
                 var (text,column)=(this.Quote(name),new NativeColumnExpression(name));
                 if(actual[index] with{Collation=null}==common[index] with{Collation=null}){return text;}
@@ -299,7 +296,6 @@ internal sealed partial class MySqlWriter(NativeTypeSource? given=null):SqlWrite
             return "SELECT "+string.Join(",",list)+" FROM ("+sql+")"+this.As(this.RowAlias("s"));
         }
     }
-    [GeneratedRegex(@" LIMIT \d+\z",RegexOptions.CultureInvariant)]private static partial Regex Limited();
     private protected override string OrderKey(NativeExpression expression,string? qualifier=null){
         var type=this.types.Get(expression);
         if(type.Name=="uniqueidentifier"){throw new NotSupportedException("uniqueidentifier の並び順は、製品で違います。");}

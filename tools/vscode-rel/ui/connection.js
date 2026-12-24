@@ -1,11 +1,29 @@
-// SQL Server への接続の文と、DB から決めるソリューション名。画面と VS Code の拡張の両方がここを読む。
+// 相手の DB への接続の文と、DB から決めるソリューション名。画面と VS Code の拡張の両方がここを読む。
 const 包む = 値 => '"' + 値.replaceAll('"', '""') + '"';
 
+// 暗号化は、安全な順に並べる。初めの値が、画面の初期値になる。
+const 証明書まで = ['verify', '暗号化し、証明書を確かめる'];
+const 証明書なし = ['trust', '暗号化し、証明書は確かめない'];
+/** 製品ごとの、接続の入力と文の作り方。鍵は、Server が返す製品の id。 */
+export const 接続の形 = {
+    SqlServer: {
+        Windows認証: true, 暗号化: [証明書まで, 証明書なし],
+        文: ({ server, windows, user, encryption }) => ['Data Source=' + 包む(server), 'Encrypt=True', 'TrustServerCertificate=' + (encryption === 'trust' ? 'True' : 'False'),
+            windows ? 'Integrated Security=True' : 'User ID=' + 包む(user)]
+    },
+    PostgreSql: {
+        Windows認証: false, 暗号化: [証明書まで, 証明書なし, ['none', '暗号化しない（同じ PC の中など）']],
+        文({ server, user, encryption }) {
+            const [, 住所, 名, 番号] = /^(?:\[(.+)\]|([^:]+))(?::(\d+))?$/.exec(server) ?? [, server];
+            return ['Host=' + 包む(住所 ?? 名), ...(番号 ? ['Port=' + 番号] : []), 'Username=' + 包む(user), 'SSL Mode=' + { verify: 'VerifyFull', trust: 'Require', none: 'Disable' }[encryption]];
+        }
+    }
+};
 /** パスワードは接続の文に入れず、別の項目で渡す。 */
-export function 接続の要求({ server, windows, user = '', password = '', trust }) {
-    const 部分 = ['Data Source=' + 包む(server.trim()), 'Encrypt=True', 'TrustServerCertificate=' + (trust ? 'True' : 'False'),
-        windows ? 'Integrated Security=True' : 'User ID=' + 包む(user.trim())];
-    return { provider: 'SqlServer', connectionString: 部分.join(';'), ...(!windows && password ? { password } : {}) };
+export function 接続の要求({ provider, server, windows, user = '', password = '', encryption }) {
+    const 形 = 接続の形[provider];
+    const OSで = 形.Windows認証 && windows;
+    return { provider, connectionString: 形.文({ server: server.trim(), windows: OSで, user: user.trim(), encryption }).join(';'), ...(!OSで && password ? { password } : {}) };
 }
 /** 元の DB と同じ名前。プロジェクト名に使えない文字だけを _ に変える。テンプレートが作る名前と同じになるようにする。 */
 export function ソリューション名(DB名) {
