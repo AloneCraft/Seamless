@@ -95,6 +95,7 @@ public sealed class RowRepetitionTests(ITestOutputHelper output){
         ("Recursive",null,"PROCEDURE AS BEGIN SET NOCOUNT ON; WITH r AS (SELECT p.A,p.B,p.B AS D FROM dbo.Pairs p UNION ALL SELECT r.A,p.B,r.D+2 FROM r JOIN dbo.Pairs p ON p.A=r.B WHERE r.D<4) SELECT A,B FROM r; END"),
         ("RecursiveCross",null,"PROCEDURE AS BEGIN SET NOCOUNT ON; WITH r AS (SELECT p.A,p.B AS D FROM dbo.Pairs p UNION ALL SELECT p.A,r.D+2 FROM r CROSS JOIN dbo.Pairs p WHERE r.D<4) SELECT A FROM r; END"),
         ("ReadUnionAll",null,"PROCEDURE AS BEGIN SET NOCOUNT ON; SELECT City FROM dbo.AllCities UNION ALL SELECT City FROM dbo.Orders UNION ALL SELECT City FROM dbo.Customers; END"),
+        ("ReadUnionAllByVariable",null,"PROCEDURE AS BEGIN SET NOCOUNT ON; DECLARE @city nvarchar(20); SET @city=N'none'; SELECT City FROM dbo.Orders WHERE City<>@city UNION ALL SELECT City FROM dbo.Customers WHERE City<>@city; END"),
         ("ReadView",null,"PROCEDURE AS BEGIN SET NOCOUNT ON; SELECT City FROM dbo.AllCities WHERE City IS NOT NULL ORDER BY City; END"),
     ];
     private static readonly string[] functionsOfId=["RowsOfOrder","GroupsOver","CitiesOf","GroupCounts","CountOver","DistinctInside","Collected"];
