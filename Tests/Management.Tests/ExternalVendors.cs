@@ -221,7 +221,7 @@ public sealed class ExternalVendors{
         private static ExportTable[] Tables(SeamlessCatalog catalog,DatabaseExportOptions options)=>
             catalog.Tables.Where(table=>!options.ExcludedTables.Contains(table.Schema+"."+table.Name)).ToArray();
         internal override void ValidateName(string database){}
-        internal override DatabaseExportPlan Prepare(SeamlessCatalog catalog,DatabaseExportOptions options,Type database,ICollection<ExportFailure> failures,CancellationToken token){
+        internal override DatabaseExportPlan Prepare(SeamlessCatalog catalog,DatabaseExportOptions options,DatabaseContainer database,ICollection<ExportFailure> failures,CancellationToken token){
             var tables=Tables(catalog,options);
             foreach(var table in tables.Where(static table=>table.Name=="Notes")){failures.Add(new(table.Schema+"."+table.Name,"見本には、長さの決まっていない文字の列がありません。"));}
             return new(tables,[],[],null);

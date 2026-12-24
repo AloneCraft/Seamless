@@ -105,7 +105,7 @@ ExternalTransferService(Server)
 ### 4-2. 書き出し（実装済み）
 
 - 型は `Seamless/Database/Transfer/DatabaseExporter.cs`。`DatabaseExporter` が、名前の確認、下見（`Prepare`）、DB への書き出し（`ExportAsync`）、SQL ファイルへの書き出し（`WriteScriptAsync`）を持つ。
-- 下見では、書けない物を1件ずつ `ExportFailure` に入れて続ける。書けるが動きが変わる所は `DatabaseExportPlan.Differences` に入れる。
+- 下見では、書けない物を1件ずつ `ExportFailure` に入れて続ける。書けるが動きが変わる所は `DatabaseExportPlan.Differences` に入れる。値を見ないと書けるか決まらない製品（Oracle の空の文字列など）は、受け取った DB の行もここで調べる。
 - SQL Server の実装は `SqlServerExporter`。公開の `SqlServerDatabaseExporter` を呼ぶ。
 - 公開した表の行は `ExportRowReader` で読む。どの製品も、同じ時点の中身を1行ずつ受け取れる。
 

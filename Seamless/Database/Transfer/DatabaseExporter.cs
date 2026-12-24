@@ -25,8 +25,11 @@ internal sealed record ExportFailure(string? Object,string Reason);
 /// <summary>公開した DB を、ほかの製品の DB か SQL ファイルへ書き出す。</summary>
 internal abstract class DatabaseExporter{
     internal abstract void ValidateName(string database);
-    /// <summary>書き出しの下見。書けない物は1件ずつ failures に入れて続ける。</summary>
-    internal abstract DatabaseExportPlan Prepare(SeamlessCatalog catalog,DatabaseExportOptions options,Type database,ICollection<ExportFailure> failures,CancellationToken token);
+    /// <summary>
+    /// 書き出しの下見。書けない物は1件ずつ failures に入れて続ける。
+    /// 値を見ないと書けるか決まらない製品は、<see cref="DatabaseExportOptions.SchemaOnly"/> でないときに、ここで行も調べる。
+    /// </summary>
+    internal abstract DatabaseExportPlan Prepare(SeamlessCatalog catalog,DatabaseExportOptions options,DatabaseContainer database,ICollection<ExportFailure> failures,CancellationToken token);
     /// <summary>新しい DB を作って書き出し、表ごとの行数を返す。</summary>
     internal abstract Task<IReadOnlyDictionary<string,long>> ExportAsync(DatabaseContainer database,SeamlessCatalog catalog,DatabaseExportOptions options,
         IProgress<GeneratedTableLoadProgress>? progress,Action? finalizing,CancellationToken token);

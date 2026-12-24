@@ -175,7 +175,7 @@ internal sealed partial class ExternalTransferService{
         try{
             while(true){
                 var failures=new List<ExportFailure>();
-                plan=vendor.Exporter.Prepare(catalog,options,type,failures,cancellationToken);
+                plan=vendor.Exporter.Prepare(catalog,options,instance.Database,failures,cancellationToken);
                 if(failures.Count==0){break;}
                 var added=false;
                 foreach(var failure in failures){

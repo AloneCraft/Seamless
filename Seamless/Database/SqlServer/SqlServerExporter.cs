@@ -14,9 +14,9 @@ internal sealed class SqlServerExporter:DatabaseExporter{
         SchemaOnly=options.SchemaOnly,ExcludedTables=options.ExcludedTables,ExcludedViews=options.ExcludedViews,DataDirectory=options.DataDirectory,RequireFullText=true
     };
     internal override void ValidateName(string database)=>SqlServerDatabaseExporter.ValidateDestinationName(database);
-    internal override DatabaseExportPlan Prepare(SeamlessCatalog catalog,DatabaseExportOptions options,Type database,ICollection<ExportFailure> failures,CancellationToken token){
+    internal override DatabaseExportPlan Prepare(SeamlessCatalog catalog,DatabaseExportOptions options,DatabaseContainer database,ICollection<ExportFailure> failures,CancellationToken token){
         var errors=new List<string>();
-        var plan=SqlServerDatabaseExporter.Prepare(catalog,Options(options),database,token,errors);
+        var plan=SqlServerDatabaseExporter.Prepare(catalog,Options(options),database.GetType(),token,errors);
         if(errors.Count==0){_=SqlServerDatabaseExporter.OrderExportObjects(plan,token);}
         foreach(var message in errors){
             var separator=message.IndexOf(" — ",StringComparison.Ordinal);
