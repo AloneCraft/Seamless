@@ -1119,17 +1119,21 @@ internal sealed partial class DatabaseContainerGeneration:IIncrementalGenerator 
                 var name=Identifier(query.Member);
                 var parameters=string.Join(",",query.Parameters.Select(static parameter=>$"{parameter.CastType} {Identifier(parameter.Name)}"));
                 var arguments="["+string.Join(",",query.Parameters.Select(static parameter=>Identifier(parameter.Name)))+"]";
-                // 重なる行がありうるものは、集合(ISet)として見せない。
+                // 重なる行がありうるものは、集合(ISet)として見せない。並び順は約束しないので、ISet と同じく順序なしの列として印を付ける。
                 var rows=$"global::Seamless.Collections.ISet<{recordType}>";
                 var entry="new global::Seamless.Database.GeneratedQuerySet";
+                var propertyAttribute="";
+                var returnAttribute="";
                 if(query.AllowsDuplicates){
                     rows=$"global::System.Collections.Generic.IEnumerable<{recordType}>";
                     entry="global::Seamless.Database.GeneratedQueryEntry.Rows";
+                    propertyAttribute="[global::Seamless.Linq.UnorderedEnumerable]";
+                    returnAttribute="[return:global::Seamless.Linq.UnorderedEnumerable]";
                 }
                 if(kind=="View"){
-                    builder.AppendLine($"    public {rows} {name}=>{entry}<{recordType}>({database},{execute},[]);");
+                    builder.AppendLine($"    {propertyAttribute}public {rows} {name}=>{entry}<{recordType}>({database},{execute},[]);");
                 }else if(kind=="TableFunction"){
-                    builder.AppendLine($"    public {rows} {name}({parameters})=>{entry}<{recordType}>({database},{execute},{arguments});");
+                    builder.AppendLine($"    {returnAttribute}public {rows} {name}({parameters})=>{entry}<{recordType}>({database},{execute},{arguments});");
                 }else{
                     builder.AppendLine($"    public {query.CSharpReturnType} {name}({parameters})=>global::Seamless.Database.GeneratedQueryEntry.Scalar<{query.CSharpReturnType}>({database},{execute},{arguments});");
                 }

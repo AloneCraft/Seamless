@@ -650,6 +650,48 @@ public sealed class DatabaseContainerGeneratorTests {
     }
 
     [Fact,Trait("Category","Unit")]
+    public async Task GeneratedEntriesOfEnumerableRowsStayUnordered(){
+        const string source="""
+            using System.Collections.Generic;
+            using System.Linq;
+            namespace Sample;
+            internal static partial class DatabaseGenerator;
+            public sealed partial class Catalog(global::Seamless.Database.DatabaseContainerOptions options):global::Seamless.Database.DatabaseContainer(options);
+            public static class Views{public readonly record struct Row(int Id);}
+            public static class CatalogQueries{
+                extension(Catalog.IReader q){
+                    public IEnumerable<Views.Row> Rows=>throw new global::System.NotImplementedException();
+                    public IEnumerable<Views.Row> RowsOf(int minimum)=>throw new global::System.NotImplementedException();
+                    public global::Seamless.Collections.ISet<Views.Row> SetRows=>throw new global::System.NotImplementedException();
+                    public global::Seamless.Collections.ISet<Views.Row> SetRowsOf(int minimum)=>throw new global::System.NotImplementedException();
+                    public IEnumerable<int> NumbersOf(int minimum)=>throw new global::System.NotImplementedException();
+                }
+            }
+            public static class Uses{
+                static Views.Row View(Catalog db)=>Enumerable.First(db.Rows);
+                static Views.Row Function(Catalog db)=>Enumerable.First(db.RowsOf(1));
+                static Views.Row SetView(Catalog db)=>Enumerable.First(db.SetRows);
+                static Views.Row SetFunction(Catalog db)=>Enumerable.First(db.SetRowsOf(1));
+                static int Value(Catalog db)=>Enumerable.First(db.NumbersOf(1));
+                static int Count(Catalog db)=>Enumerable.Count(db.Rows)+Enumerable.Count(db.RowsOf(1));
+                static Views.Row Explicit(Catalog db)=>Enumerable.First(Enumerable.AsEnumerable(db.Rows));
+            }
+            """;
+        var output=Compile(source);
+        var generated=string.Join('\n',output.SyntaxTrees.Skip(1).Select(static tree=>tree.ToString()));
+        const string rows="global::System.Collections.Generic.IEnumerable<global::Sample.Views.Row>";
+        Assert.Contains("[global::Seamless.Linq.UnorderedEnumerable]public "+rows+" Rows=>",generated);
+        Assert.Contains("[return:global::Seamless.Linq.UnorderedEnumerable]public "+rows+" RowsOf(int minimum)=>",generated);
+        Assert.Equal(2,generated.Split("Seamless.Linq.UnorderedEnumerable]").Length-1);
+        var diagnostics=await Microsoft.CodeAnalysis.Diagnostics.DiagnosticAnalyzerExtensions.WithAnalyzers(output,
+            [new global::Seamless.Linq.Analyzers.UnorderedEnumerableAnalyzer()]).GetAnalyzerDiagnosticsAsync();
+        // 重なる行を残す入口も、ISet の入口と同じところで止まる。値の並び(NumbersOf)と、明示的に列挙へ切り替えたものは止まらない。
+        Assert.Equal(["Enumerable.First(db.Rows)","Enumerable.First(db.RowsOf(1))","Enumerable.First(db.SetRows)","Enumerable.First(db.SetRowsOf(1))"],
+            diagnostics.Where(static item=>item.Id=="SEAMLINQ001").Select(static item=>item.Location.SourceTree!.ToString().Substring(item.Location.SourceSpan.Start,item.Location.SourceSpan.Length)).Order(StringComparer.Ordinal));
+        Assert.DoesNotContain(diagnostics,static item=>item.Id!="SEAMLINQ001");
+    }
+
+    [Fact,Trait("Category","Unit")]
     public void EnumerableViewKeepsDuplicateRowsThroughEveryGeneratedEntry(){
         const string source="""
             using System.Collections.Generic;
