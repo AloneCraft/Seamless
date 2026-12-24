@@ -114,6 +114,11 @@
       "parent": "main",
       "forkPoint": "18d2e8ee3178781ae41fac62e0c20f2808c46882",
       "purpose": "Manager のツリーの2段化(C#・関係代数言語(仮))とリレーションを追加(RelationとManagerの設計の段階7、2026-12-07)"
+    },
+    "claude/quirky-knuth-dcoory": {
+      "parent": "main",
+      "forkPoint": "2ae1e67e9b16ee742917df1a1e6e41f50cd54ae0",
+      "purpose": "チャットの作業ブランチを分岐元へ戻してから完了とする規則を加える"
     }
   },
   "rule": "Merge each child into its immediate recorded fork parent; return deepest children first.",
