@@ -71,6 +71,7 @@ public sealed class PublishedViewSqlTests{
             namespace {{database.Namespace}}.Views.dbo{
                 public readonly record struct Scores(int Score);
                 public readonly record struct AllScores(int Score);
+                public readonly record struct UnionAllRows(int Score);
                 public readonly record struct UniqueScores(int Score);
             }
             namespace {{database.Namespace}}.Queries{
@@ -83,6 +84,10 @@ public sealed class PublishedViewSqlTests{
                         public System.Collections.Generic.IEnumerable<Views.dbo.AllScores> AllScores=>System.Linq.Enumerable.Concat(
                             System.Linq.Enumerable.AsEnumerable(System.Linq.Enumerable.Select(q.Ranks,row=>new Views.dbo.AllScores(row.Score))),
                             System.Linq.Enumerable.AsEnumerable(System.Linq.Enumerable.Select(q.Ranks,row=>new Views.dbo.AllScores(row.Score))));
+                        public System.Collections.Generic.IEnumerable<Views.dbo.UnionAllRows> UnionAllRows=>
+                            System.Linq.Enumerable.Concat(
+                                System.Linq.Enumerable.Select(q.Database.dbo.Ranks,x1=>new Views.dbo.UnionAllRows(x1.Score)),
+                                System.Linq.Enumerable.Select(q.Database.dbo.Ranks,x2=>new Views.dbo.UnionAllRows(x2.Score)));
                         public Seamless.Collections.ISet<Views.dbo.UniqueScores> UniqueScores=>
                             Seamless.Linq.Set.Select(q.Ranks,row=>new Views.dbo.UniqueScores(row.Score));
                         public System.Collections.Generic.IEnumerable<int> Numbers=>
@@ -98,7 +103,7 @@ public sealed class PublishedViewSqlTests{
         engine.Execute("INSERT dbo.Ranks VALUES (1,90),(2,90),(3,15),(4,90)",session);
         var adapter=Assert.IsType<InProcessDatabaseAdapter>(host.Databases.Resolve(databaseName).Adapter);
         var declaringType=adapter.Database.GetType().Assembly.GetType(database.Namespace+".Queries.ScoreViews",throwOnError:true)!;
-        foreach(var (name,scores) in new[]{("Scores",new[]{15,90,90,90}),("AllScores",new[]{15,15,90,90,90,90,90,90}),("UniqueScores",new[]{15,90})}){
+        foreach(var (name,scores) in new[]{("Scores",new[]{15,90,90,90}),("AllScores",new[]{15,15,90,90,90,90,90,90}),("UnionAllRows",new[]{15,15,90,90,90,90,90,90}),("UniqueScores",new[]{15,90})}){
             var query=adapter.Database.Queries.Single(item=>item.Name=="dbo."+name);
             Assert.Equal(global::Seamless.Database.System.DatabaseObjectKind.View,query.Kind);
             var getter=declaringType.GetMethod("get_"+name)!;
