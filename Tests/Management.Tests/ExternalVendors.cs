@@ -71,7 +71,13 @@ public sealed class ExternalVendors{
         Assert.True(preview.CanExport);
         // 外す物があるときは、確かめるまで書かない。
         Assert.Equal("Conflict",(await Assert.ThrowsAsync<ManagementException>(()=>transfer.ExportAsync(service,owner,request,preview.Token,false,default))).Code);
+        // 書き出すと変わる所が、確かめた後に増えたときも書かない。
+        vendor.Changed="空の文字は NULL になります。";
+        Assert.Equal("Conflict",(await Assert.ThrowsAsync<ManagementException>(()=>transfer.ExportAsync(service,owner,request,preview.Token,true,default))).Code);
         Assert.Empty(vendor.Written);
+        preview=await transfer.PreviewExportAsync(service,owner,request,default);
+        var issue=Assert.Single(preview.Issues);
+        Assert.Equal(("app","Items","Id",vendor.Changed),(issue.Schema,issue.Name,issue.Column,issue.Difference));
         var written=await transfer.ExportAsync(service,owner,request,preview.Token,true,default);
         Assert.Equal(Sample.ItemCount,Assert.Single(written.Rows).Value);
         Assert.Equal(Enumerable.Range(1,Sample.ItemCount),vendor.Written);
@@ -121,10 +127,14 @@ public sealed class ExternalVendors{
         Assert.DoesNotContain(Password,error.Message,StringComparison.Ordinal);
     }
 
-    [Fact]public void QueriesDistinguishTrailingSpacesInOrdinalColumns(){
+    [Theory]
+    [InlineData("Ordinal",false)]
+    [InlineData("Latin1_General_100_CI_AI_NOPAD",true)]
+    [InlineData("Latin1_General_100_CI_AS_NOPAD",true)]
+    public void QueriesDistinguishTrailingSpaces(string collation,bool ignoresCase){
         var table=new TableCatalog("Items",[new(1,"Id",new(DatabaseTypeKind.Int32,false,SqlTypeName:"int"),false),
-            new(2,"Code",new(DatabaseTypeKind.String,true,SqlTypeName:"nvarchar",Collation:"Ordinal"),false)],new("PK_Items",[new("Id",false)]));
-        var generated=CSharpDatabaseGenerator.GenerateManagedImport(new("OrdinalText",[new("dbo",[table])],"Ordinal"),new ViewImportOptions(new SqlServerViewTranslator()));
+            new(2,"Code",new(DatabaseTypeKind.String,true,SqlTypeName:"nvarchar",Collation:collation),false)],new("PK_Items",[new("Id",false)]));
+        var generated=CSharpDatabaseGenerator.GenerateManagedImport(new("OrdinalText",[new("dbo",[table])],collation),new ViewImportOptions(new SqlServerViewTranslator()));
         var file=Assert.Single(generated.Files);
         using var build=new RuntimeCompiler().Compile(new("ordinal-text",[new(file.RelativePath,file.Content)],[]));
         Assert.True(build.AssemblyBytes.Length>0,string.Join("\n",build.Result.Diagnostics.Select(item=>item.Message)));
@@ -138,7 +148,7 @@ public sealed class ExternalVendors{
             engine.Execute("INSERT INTO dbo.Items (Id,Code) VALUES (1,N'a'),(2,N'a '),(3,N'A'),(4,N'')",session);
             foreach(var (code,id) in new[]{("a",1),("a ",2),("A",3),("",4)}){
                 var result=engine.Execute($"SELECT Id FROM dbo.Items WHERE Code=N'{code}'",session);
-                Assert.Equal(id,Assert.Single(result.Rows)[0]);
+                Assert.Equal(ignoresCase&&(id is 1 or 3)?[1,3]:[id],result.Rows.Select(static row=>(int)row[0]!).Order());
             }
         }finally{context.Unload();}
     }
@@ -157,10 +167,11 @@ public sealed class ExternalVendors{
         internal bool Refused{get;init;}
         internal int? FailAfter{get;set;}
         internal string? Existing{get;set;}
+        internal string? Changed{get;set;}
         internal List<int> Written{get;}=[];
         internal override string Id=>"Sample";
         internal override string Name=>"見本";
-        internal override DatabaseExporter Exporter=>new SampleExporter(this.Written);
+        internal override DatabaseExporter Exporter=>new SampleExporter(this.Written,this.Changed);
         internal override ExternalEndpoint Resolve(ExternalConnectionRequest request,IExternalCredentialStore credentials)=>
             new(request.ConnectionString+";password="+(request.Password??credentials.Read("Sample/db1/reader")),request.ConnectionString,"Sample/db1/reader","db1","reader");
         internal override Task<string[]> DatabasesAsync(ExternalEndpoint endpoint,CancellationToken token)=>
@@ -217,14 +228,14 @@ public sealed class ExternalVendors{
         public void Dispose(){}
     }
 
-    private sealed class SampleExporter(List<int> written):DatabaseExporter{
+    private sealed class SampleExporter(List<int> written,string? changed):DatabaseExporter{
         private static ExportTable[] Tables(SeamlessCatalog catalog,DatabaseExportOptions options)=>
             catalog.Tables.Where(table=>!options.ExcludedTables.Contains(table.Schema+"."+table.Name)).ToArray();
         internal override void ValidateName(string database){}
         internal override DatabaseExportPlan Prepare(SeamlessCatalog catalog,DatabaseExportOptions options,DatabaseContainer database,ICollection<ExportFailure> failures,CancellationToken token){
             var tables=Tables(catalog,options);
             foreach(var table in tables.Where(static table=>table.Name=="Notes")){failures.Add(new(table.Schema+"."+table.Name,"見本には、長さの決まっていない文字の列がありません。"));}
-            return new(tables,[],[],null);
+            return new(tables,[],changed is null?[]:[new(CompatibilityObjectKind.Column,"app","Items","Id","SAMPLE_CHANGE",changed,[])],null);
         }
         internal override Task<IReadOnlyDictionary<string,long>> ExportAsync(DatabaseContainer database,SeamlessCatalog catalog,DatabaseExportOptions options,
             IProgress<GeneratedTableLoadProgress>? progress,Action? finalizing,CancellationToken token){

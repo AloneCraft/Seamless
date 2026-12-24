@@ -203,7 +203,7 @@ internal sealed partial class ExternalTransferService{
         }
         var ordered=notices.Distinct().OrderBy(notice=>notice.Object,StringComparer.Ordinal).ThenBy(notice=>notice.Reason,StringComparer.Ordinal).ToArray();
         var token=Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(new{
-            request.Database,request.DefinitionId,request.Version,request.ArtifactHash,request.IncludeRows,Vendor=vendor.Id,External=endpoint is not null,Target=endpoint?.PublicText??"",Destination=destination,Tables=tables,Notices=ordered
+            request.Database,request.DefinitionId,request.Version,request.ArtifactHash,request.IncludeRows,Vendor=vendor.Id,External=endpoint is not null,Target=endpoint?.PublicText??"",Destination=destination,Tables=tables,Notices=ordered,Issues=issues
         })));
         return new(vendor,catalog,options,new(token,tables,ordered,ordered.All(notice=>notice.CanOmit)){Issues=issues});
     }

@@ -36,6 +36,8 @@ internal sealed class SqlServerVendor:ExternalVendor{
     }
     // コマンドの取消は、取消を要求していても SqlException で返る場合がある。
     internal override bool IsCancellation(Exception error)=>error is SqlException;
+    private const string NoConnection="SQL Server につながりません。サーバーの名前、起動しているか、通信を受け付けているかを確かめてください。";
+    private const string Certificate="SQL Server の証明書を確かめられません。サーバーの証明書を直すか、信頼できる相手なら「サーバー証明書を信頼する」を選んでください。";
     internal override string? Explain(Exception error)=>error is SqlException sql?sql.Number switch{
         18452 or 18456=>"SQL Server にログインできません。利用者の名前とパスワードを確かめてください。",
         18486=>"この利用者は SQL Server でロックされています。管理者に解除を頼んでください。",
@@ -43,9 +45,12 @@ internal sealed class SqlServerVendor:ExternalVendor{
         911 or 4060=>"DB を開けません。DB の名前と、この利用者が開ける DB かを確かめてください。",
         229 or 230 or 262 or 297 or 300 or 916=>"SQL Server の権限が足りません: "+sql.Message,
         -2=>"SQL Server の返事が時間内に来ませんでした。ほかの処理で混んでいないかを確かめて、もう一度行ってください。",
-        -1 or 2 or 40 or 53 or 258 or 1225 or 10060 or 10061 or 11001=>"SQL Server につながりません。サーバーの名前、起動しているか、通信を受け付けているかを確かめてください。",
+        -1 or 2 or 40 or 53 or 258 or 1225 or 10060 or 10061 or 11001=>NoConnection,
         // 0x80090325(信頼できない発行者)と 0x80090322(名前の違い)。
-        -2146893019 or -2146893022=>"SQL Server の証明書を確かめられません。サーバーの証明書を直すか、信頼できる相手なら「サーバー証明書を信頼する」を選んでください。",
+        -2146893019 or -2146893022=>Certificate,
+        // Windows 以外では、つなぐ前の失敗に番号が付かない。証明書の失敗は、内側の例外で見分ける。
+        0 when sql.InnerException is System.Security.Authentication.AuthenticationException=>Certificate,
+        0 when sql.Class>=20=>NoConnection,
         var number=>$"SQL Server が失敗を返しました(番号 {number}): {sql.Message}",
     }:null;
 

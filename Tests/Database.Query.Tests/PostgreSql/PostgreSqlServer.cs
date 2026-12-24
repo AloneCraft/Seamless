@@ -182,8 +182,8 @@ internal sealed partial class PostgreSqlServer:IAsyncDisposable{
         }
         if(!administrator){start.Environment["PGDATABASE"]=this.name;}
         start.Environment["PGCLIENTENCODING"]="UTF8";
-        // 値の書き方と、エラーの文の言葉を、利用者の設定に左右されないようにする。
-        start.Environment["PGOPTIONS"]="-c client_min_messages=warning -c datestyle=ISO,YMD -c lc_messages=C";
+        // 値の書き方、エラーの文の言葉、名前に付くスキーマを、利用者の設定と名前に左右されないようにする。
+        start.Environment["PGOPTIONS"]="-c client_min_messages=warning -c datestyle=ISO,YMD -c lc_messages=C -c search_path=pg_catalog";
         using var process=Process.Start(start)!;
         var output=process.StandardOutput.ReadToEndAsync();
         var errors=process.StandardError.ReadToEndAsync();
@@ -194,7 +194,8 @@ internal sealed partial class PostgreSqlServer:IAsyncDisposable{
         if(process.ExitCode!=0){
             throw new PostgreSqlException(StateName().Match(message).Groups[1].Value,message);
         }
-        return await output;
+        // Windows の psql は、行の終わりを CR と LF で書く。値の中の CR は \r と書かれるので、混ざらない。
+        return (await output).Replace("\r\n","\n",StringComparison.Ordinal);
     }
     [GeneratedRegex(@"(?:ERROR|FATAL):  ([0-9A-Z]{5}): ")]private static partial Regex StateName();
     public async ValueTask DisposeAsync()=>await this.Run($"DROP DATABASE \"{this.name}\" WITH (FORCE)",administrator:true);

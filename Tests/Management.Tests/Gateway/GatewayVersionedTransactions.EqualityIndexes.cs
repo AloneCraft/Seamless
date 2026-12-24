@@ -65,23 +65,25 @@ public sealed partial class GatewayVersionedTransactions{
             "SELECT Id FROM dbo.Orders WHERE Warehouse=3 AND District=5 ORDER BY Id",session).Rows.Select(static row=>row[0]).ToArray();
     }
 
-    /// <summary>符号単位で比べる列(Ordinal)の一意索引は、大文字と小文字も、後ろの空白も、別の値として扱う。</summary>
-    [Fact,Trait("Category","Integration")]
-    public async Task OrdinalUniqueIndexKeepsCaseAndTrailingSpaces(){
+    /// <summary>SQL Server に無い照合順序の一意索引は、後ろの空白だけが違う値を、別の値として扱う。Ordinal は大文字と小文字も区別する。</summary>
+    [Theory,Trait("Category","Integration")]
+    [InlineData("Ordinal","A")]
+    [InlineData("Latin1_General_100_CI_AI_NOPAD","b")]
+    public async Task UniqueIndexKeepsTrailingSpaces(string collation,string third){
         var data=Environment.GetEnvironmentVariable("SEAMLESS_TEST_DATA_ROOT")!;
         var cache=Environment.GetEnvironmentVariable("SEAMLESS_TEST_CACHE_ROOT")!;
         var path=Path.Combine(data,"ordinal-index-"+Guid.NewGuid().ToString("N"));
         var options=Options() with{ManagedMemoryLimitBytes=64<<20};
         var table=new TableCatalog("Items",[new(0,"Id",new(DatabaseTypeKind.Int32,false,SqlTypeName:"int"),false),
-            new(1,"Code",new(DatabaseTypeKind.String,false,MaximumLength:20,SqlTypeName:"nvarchar",Collation:"Ordinal"),false)],new("PK_Items",[new("Id",false)])){
+            new(1,"Code",new(DatabaseTypeKind.String,false,MaximumLength:20,SqlTypeName:"nvarchar",Collation:collation),false)],new("PK_Items",[new("Id",false)])){
             AdditionalIndexes=[new("UX_Items",null,new(SqlAdditionalIndexKind.Nonclustered,true,[new("Code",false)],[],new(0,false,false,true,true)))]
         };
-        using var host=await GatewayDatabaseHost.OpenAsync(path,GeneratedAssemblyBuilderTests.Compiler(data,cache),options,[new("a",[new SchemaCatalog("dbo",[table])],"Ordinal")]);
+        using var host=await GatewayDatabaseHost.OpenAsync(path,GeneratedAssemblyBuilderTests.Compiler(data,cache),options,[new("a",[new SchemaCatalog("dbo",[table])],collation)]);
         var engine=new SqlExecutionEngine(host.Databases);
         using var session=new SessionContext(63,"a");
-        Execute(engine,session,"INSERT dbo.Items VALUES (1,N'a'),(2,N'a '),(3,N'A'),(4,N'')");
+        Execute(engine,session,$"INSERT dbo.Items VALUES (1,N'a'),(2,N'a '),(3,N'{third}'),(4,N'')");
         Assert.Single(Assert.IsType<InProcessDatabaseAdapter>(host.Databases.Resolve("a").Adapter).FindCompositeEqualityIndexes("[dbo].[Items]"));
-        foreach(var (code,id) in new[]{("a",1),("a ",2),("A",3),("",4)}){
+        foreach(var (code,id) in new[]{("a",1),("a ",2),(third,3),("",4)}){
             Assert.Equal(id,Assert.Single(engine.Execute($"SELECT Id FROM dbo.Items WHERE Code=N'{code}'",session).Rows)[0]);
             Assert.Equal(2601,Assert.Throws<SqlQueryException>(()=>Execute(engine,session,$"INSERT dbo.Items VALUES ({id+10},N'{code}')")).Number);
         }

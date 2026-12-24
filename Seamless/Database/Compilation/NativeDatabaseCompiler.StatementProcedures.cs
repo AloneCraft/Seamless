@@ -860,8 +860,12 @@ public sealed partial class NativeDatabaseCompiler{
                         continue;
                 }
                 if(name=="DATALENGTH"&&index==1){
-                    // 文字の種類で長さが変わる。変数と列は、宣言した種類のまま数える。
-                    if(values[0] is not(NativeParameterExpression or NativeColumnExpression)){values[0]=To(this.ConstantOf(argument) is true?"nvarchar(4000)":"varchar(8000)",values[0]);}
+                    // 文字の種類で長さが変わる。変数は、宣言した種類のまま数える。
+                    if(this.ConstantOf(argument) is not true){
+                        // C# の列は、元が varchar だったかを持たず、nvarchar で書き出す。直してから数える。varchar(max) の長さは bigint になるので、int に戻す。
+                        if(values[0] is NativeColumnExpression){return To("int",Call(name,To("varchar(max)",values[0])));}
+                        if(values[0] is not NativeParameterExpression){values[0]=To("varchar(8000)",values[0]);}
+                    }else if(values[0] is not(NativeParameterExpression or NativeColumnExpression)){values[0]=To("nvarchar(4000)",values[0]);}
                     collation=null;
                     break;
                 }
