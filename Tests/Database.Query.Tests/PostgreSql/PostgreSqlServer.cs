@@ -170,10 +170,11 @@ internal sealed partial class PostgreSqlServer:IAsyncDisposable{
         _=>error.Message
     };
 
-    /// <summary>文を続けて実行する。1つでも失敗したら、そこで止めて、その失敗を返す。</summary>
+    /// <summary>行の読み取りに渡す、開いたまま使う接続。</summary>
+    internal PsqlConnection Connect()=>new(()=>this.Start(administrator:false));
     /// <summary>SQL を実行し、1行1列の文字を返す。目録の読み取りに渡す。</summary>
     internal async Task<string> ReadText(string sql)=>(await this.Run("\\pset format unaligned\n\\pset tuples_only on\n"+string.Join(";\n",PostgreSqlCatalogReader.Begin)+";\n"+sql+";\nCOMMIT;")).TrimEnd('\n');
-    internal async Task<string> Run(string script,bool administrator=false){
+    private Process Start(bool administrator){
         var start=new ProcessStartInfo("psql"){RedirectStandardInput=true,RedirectStandardOutput=true,RedirectStandardError=true,UseShellExecute=false,
             StandardInputEncoding=new UTF8Encoding(false),StandardOutputEncoding=Encoding.UTF8,StandardErrorEncoding=Encoding.UTF8};
         foreach(var argument in new[]{"-X","-q","-v","ON_ERROR_STOP=1","-v","VERBOSITY=verbose"}){start.ArgumentList.Add(argument);}
@@ -184,7 +185,11 @@ internal sealed partial class PostgreSqlServer:IAsyncDisposable{
         start.Environment["PGCLIENTENCODING"]="UTF8";
         // 値の書き方、エラーの文の言葉、名前に付くスキーマを、利用者の設定と名前に左右されないようにする。
         start.Environment["PGOPTIONS"]="-c client_min_messages=warning -c datestyle=ISO,YMD -c lc_messages=C -c search_path=pg_catalog";
-        using var process=Process.Start(start)!;
+        return Process.Start(start)!;
+    }
+    /// <summary>文を続けて実行する。1つでも失敗したら、そこで止めて、その失敗を返す。</summary>
+    internal async Task<string> Run(string script,bool administrator=false){
+        using var process=this.Start(administrator);
         var output=process.StandardOutput.ReadToEndAsync();
         var errors=process.StandardError.ReadToEndAsync();
         await process.StandardInput.WriteAsync(script+(administrator?";":"")+"\n");

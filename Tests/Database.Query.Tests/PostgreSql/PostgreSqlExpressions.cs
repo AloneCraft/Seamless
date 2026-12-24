@@ -15,6 +15,7 @@ public sealed class PostgreSqlExpressions(ITestOutputHelper output){
         this.Conversions();
         this.Dates();
         this.Functions();
+        this.Collations();
         string[] expressions=[..this.items.Select(static item=>item.Expression)];
         await using var server=await PostgreSqlServer.CreateAsync([],[],expressions);
         var different=this.items.Zip(await server.CalculateAsync(expressions)).Where(static pair=>pair.First.Expected!=pair.Second)
@@ -80,6 +81,17 @@ public sealed class PostgreSqlExpressions(ITestOutputHelper output){
         this.items.Add((name,Write(expression),text));
     }
 
+    // 末尾が _NOPAD の照合順序は、後ろの空白の違いを区別する。
+    private void Collations(){
+        foreach(var name in new[]{"Latin1_General_100_CI_AS_NOPAD","Latin1_General_100_CI_AI_NOPAD","Latin1_General_100_CI_AS","Ordinal"}){
+            var rule=SqlCollation.Get(name);
+            foreach(var (left,right) in new[]{("a","A"),("a","a "),("a ","A "),("e","\u00e9"),("\uff71","\u30a2"),(""," ")}){
+                this.Add($"{name} {left}|{right}",
+                    new NativeSqlOperator("Case",[new NativeBinaryExpression("==",Convert("nvarchar(10)",Constant(left)),Convert("nvarchar(10)",Constant(right))){SqlCollation=name,UsesSqlNullSemantics=true},Constant(1),Constant(0)]),
+                    ()=>rule.Compare(rule.Significant(left),rule.Significant(right))==0?1:0);
+            }
+        }
+    }
     private void Conversions(){
         foreach(var number in new[]{0L,-7,12345,2147483647,-2147483648}){
             var value=Convert("int",Constant(number.ToString(CultureInfo.InvariantCulture)));

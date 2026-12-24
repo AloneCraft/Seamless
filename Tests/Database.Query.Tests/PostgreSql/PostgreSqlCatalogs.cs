@@ -39,6 +39,8 @@ public sealed class PostgreSqlCatalogs(ITestOutputHelper output){
         CREATE INDEX parent_hash ON app.parent USING hash(c);
         CREATE TABLE app.child(id integer PRIMARY KEY,a integer,b varchar(5) COLLATE "C",c integer CONSTRAINT child_positive CHECK(c>0),up integer REFERENCES app.child ON DELETE SET NULL DEFERRABLE,
             CONSTRAINT child_parent FOREIGN KEY(a,b) REFERENCES app.parent(a,b) ON DELETE CASCADE ON UPDATE SET DEFAULT);
+        CREATE TABLE app.refers(id integer PRIMARY KEY,note text,c integer,d integer,
+            CONSTRAINT refers_note FOREIGN KEY(note) REFERENCES app.parent(note),CONSTRAINT refers_strict FOREIGN KEY(c,note) REFERENCES app.parent(c,note));
         ALTER TABLE app.child ADD CONSTRAINT child_c FOREIGN KEY(c) REFERENCES app.parent(c) NOT VALID;
         CREATE TABLE app.parted(id integer NOT NULL,v text COLLATE "C",PRIMARY KEY(id)) PARTITION BY RANGE(id);
         CREATE TABLE app.parted_low PARTITION OF app.parted FOR VALUES FROM(0) TO(10);
@@ -72,7 +74,7 @@ public sealed class PostgreSqlCatalogs(ITestOutputHelper output){
         Assert.Equal("Ordinal",catalog.DefaultCollation);
         Assert.Equal(SqlDialect.PostgreSql,catalog.SqlOrigin!.Dialect);
         var tables=Assert.Single(catalog.Schemas).Tables.ToDictionary(static table=>table.Name);
-        Assert.Equal(["All Types","child","defaults","derived","guarded","orphan","parent","parted","serials","toward"],tables.Keys.Order(StringComparer.Ordinal));
+        Assert.Equal(["All Types","child","defaults","derived","guarded","orphan","parent","parted","refers","serials","toward"],tables.Keys.Order(StringComparer.Ordinal));
 
         // 型
         Assert.Equal(["b:bit","i2:smallint?","i4:int?","i8:bigint?","r:real?","d:float?","u:uniqueidentifier?","dt:date?","t0:time(0)?","t:time(6)?","ts3:datetime2(3)?","ts:datetime2(6)?","tz:datetimeoffset(1)?",
@@ -95,12 +97,12 @@ public sealed class PostgreSqlCatalogs(ITestOutputHelper output){
         Assert.Equal(new SecondaryIndexCatalog("parent_simple","note"),Assert.Single(parent.SecondaryIndexes));
         Assert.Equal(["parent_strict True note-,c ","parent_wide False c- note"],parent.AdditionalIndexes!.Select(static index=>
             $"{index.Name} {index.Definition!.IsUnique} {string.Join(",",index.Definition.Keys.Select(static key=>key.Name+(key.IsDescending?"-":"")))} {string.Join(",",index.Definition.IncludedColumns)}"));
-        Assert.Equal(["child_c parent c>c NO_ACTION NO_ACTION True","child_parent parent a>a,b>b CASCADE SET_DEFAULT False","child_up_fkey child up>id SET_NULL NO_ACTION False","toward_part parted part>id NO_ACTION NO_ACTION False"],
-            tables["child"].ForeignKeys.Concat(tables["toward"].ForeignKeys).Select(static key=>
+        Assert.Equal(["child_c parent c>c NO_ACTION NO_ACTION True","child_parent parent a>a,b>b CASCADE SET_DEFAULT False","child_up_fkey child up>id SET_NULL NO_ACTION False","toward_part parted part>id NO_ACTION NO_ACTION False",
+            "refers_strict parent c>c,note>note NO_ACTION NO_ACTION False"],tables["child"].ForeignKeys.Concat(tables["toward"].ForeignKeys).Concat(tables["refers"].ForeignKeys).Select(static key=>
             $"{key.Name} {key.ReferencedTable} {string.Join(",",key.Columns.Select(static pair=>pair.Column+">"+pair.ReferencedColumn))} {key.DeleteAction} {key.UpdateAction} {key.IsNotTrusted}"));
 
         // 取り込まない物には、必ず理由がある。
-        Assert.Equal(["CONSTRAINT child_positive","CONSTRAINT orphan_computed","CONSTRAINT parent_note","DEFAULT defaults","DEFAULT defaults","DEFERRABLE child_up_fkey",
+        Assert.Equal(["CONSTRAINT child_positive","CONSTRAINT orphan_computed","CONSTRAINT parent_note","CONSTRAINT refers_note","DEFAULT defaults","DEFAULT defaults","DEFERRABLE child_up_fkey",
             "INDEX parent_expression","INDEX parent_hash","INDEX parent_part","OBJECT f","OBJECT fire","OBJECT fires","OBJECT g","OBJECT ignore","OBJECT m","OBJECT p","OBJECT v","PARTITIONS parted","ROW_SECURITY guarded",
             "TABLE Same","TABLE bad_types","TABLE base","TABLE computed","TABLE empty","TABLE names","TABLE same"],
             catalog.ImportIssues.Select(static issue=>issue.Code["POSTGRESQL_".Length..]+" "+issue.Name).Order(StringComparer.Ordinal));

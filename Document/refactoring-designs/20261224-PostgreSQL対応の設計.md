@@ -251,14 +251,11 @@ ExternalTransferService(Server)
 
 **確かめた範囲（PostgreSQL 16.16 の実物。2026-12-24）**
 
-- 共通の正解のうち、C# に変換でき、比べられる137回の呼び出しで同じ答えになった（手続きの23回を含む）。日時の7桁目が答えに出る2件（`AllDates`、`ExtremeDate`）は、6桁までが同じ。7桁目の扱いは7章の判断を待つ。
-- 版16に無い機能のため、まだ確かめていない物が9件ある（`CaseText`、`ReplaceText`、`FindText`、`LikeAnywhere`、`LikeOne`、`LikeUnicodeTail`、`LikeTail`、`LikeEscape`、`LikeNot`）。18 以上で流す。
-- 断る物: `LikeSet` と `LikeNotSet`（`[ ]` の LIKE）、`BytesOfText`（下の「共通の部分に残ること」）、手続きの一部（B2）、変数や分岐のある関数、再帰の問い合わせ。
+- 共通の正解のうち、C# に変換でき、比べられる138回の呼び出しで同じ答えになった（手続きの23回を含む）。日時の7桁目が答えに出る2件（`AllDates`、`ExtremeDate`）は、6桁までが同じ。7桁目の扱いは7章の判断を待つ。
+- 版16に無い機能を使う9件（`CaseText`、`ReplaceText`、`FindText`、`LikeAnywhere`、`LikeOne`、`LikeUnicodeTail`、`LikeTail`、`LikeEscape`、`LikeNot`）は、ルートが PostgreSQL 19.0 で同じ答えになることを確かめた。18 の実物では、まだ確かめていない。
+- 照合順序 `Latin1_General_100_CI_AS_NOPAD` と `Latin1_General_100_CI_AI_NOPAD` は、後ろの空白の違いを区別したまま、C# と同じ比べ方になる。
+- 断る物: `LikeSet` と `LikeNotSet`（`[ ]` の LIKE）、手続きの一部（B2）、変数や分岐のある関数、再帰の問い合わせ。
 - 試験は `Tests/Database.Query.Tests/PostgreSql/`。環境変数 `SEAMLESS_POSTGRESQL_TEST_CONNECTION` に接続を入れると、使い捨ての DB を作って流す。接続の部品が無いので `psql` を使う。
-
-**共通の部分に残ること**
-
-- C# の表の文字の列は、元が varchar だったかと、長さを持たない。`DATALENGTH` は `DataLength(x,false,…)` の `false` で varchar と分かるが、`NativeDatabaseCompiler` が列のときに捨てている。
 
 **基本の約束**
 
@@ -353,7 +350,7 @@ ExternalTransferService(Server)
 - datetime2(7) は6桁までしか入らない。7桁目が0でない行があれば止め、表、列、件数を出す。
 - 単一ファイルは psql で流せる形にする。行は `COPY … FROM stdin`。
 
-#### B4 の作り（目録の読み取りだけ実装済み）
+#### B4 の作り（目録と行の読み取りを実装済み。接続の部品へのつなぎは残っている）
 
 **確かめた範囲（PostgreSQL 16.16 の実物。2026-12-24）**
 
@@ -367,6 +364,34 @@ ExternalTransferService(Server)
 - IDENTITY と serial は、番号の列にする。1つの表の2つ目からと、範囲や折り返しを変えた物は、独立した番号（`ImportedSqlSequences`）と `NEXT VALUE FOR` の既定値にする。`RESTART WITH` の後でまだ使っていない番号も、次の番号として正しく引き継ぐ。
 - 既定値は、数、文字、真偽、NULL、`gen_random_uuid()`、`nextval` だけを読む。ほかは外して知らせる。`now()` は取引の始めの時刻なので、SQL Server の今の時刻とは違う。
 - 名前の付いた型（domain）は、元の型へ直す。CHECK の付いた物は断る。`seamless.tinyint` だけは、書き出しで自分が作った物なので tinyint に戻す。
+
+- 外部キーは、参照先の列に、残した主キーか一意の決まりがあるときだけ残す。一意の決まりの方を外したときは（NULL を許す列の UNIQUE、条件の付いた索引など）、外部キーも理由を付けて外す。
+
+**行の読み取り**（`PostgreSqlImportSource.cs`）と**行の数・大きさ**（`PostgreSqlImportSizer.cs`）
+
+- どちらも `DbConnection` だけを使い、Npgsql の型を書かない。Npgsql を入れた後は、`PostgreSqlVendor.cs` が開いていない接続を渡す。
+- 1つの読むだけの取引の中で読む。始めに全部の表を `ACCESS SHARE` で押さえる。押さえないと、読む前に `TRUNCATE` された表が、空に見えてしまう。押さえている間、表の読み書きは止めない。表の作り直しや `TRUNCATE` は、読み終えるまで待たせる。
+- 途中で止められる取り込みは、一時表を取引の前に作り、保存されている場所（ctid）の順に2 MB ずつ写す。止めたときは、写し終えた所までが残る。
+- 同じ値にできない値があれば、表、列、理由、行の場所（ctid）を示して、取り込み全体を止める。値を変えたり、切ったり、行を飛ばしたりはしない。
+
+| 止める値 | 理由 |
+| --- | --- |
+| numeric の `NaN`、real と double precision の `NaN` と無限 | 取り込む先の型に無い |
+| date、timestamp、timestamptz の無限、紀元前、9999年より後 | 同上。timestamptz は UTC に直した値で見る |
+| time の `24:00:00`（`time(0)` で 23:59:59.9 が丸められた物も同じ） | 同上。`00:00:00` とは違う値 |
+| varchar(n)、char(n) で、UTF-16 の長さが n を超える文字 | 下のとおり |
+
+- varchar(n) の長さは n のままにする。PostgreSQL は文字の数、取り込んだ後は UTF-16 の数で数えるので、絵文字などは2つになる。長さを 2n に広げると、元の DB が断る長い文字を、取り込んだ後は受け付けてしまう。書き出しても元の宣言に戻らない。長さいっぱいに絵文字の入った値は少ないと見て、その値があるときだけ止める方を選んだ。
+- char(n) の後ろの空白は、UTF-16 の長さで n にそろえ直す。後ろの空白は比べるときに無視するので、同じ値である。
+- 行の数の目安は `pg_class.reltuples`。分割表は、分けた先だけを足す。`ANALYZE` をしたことの無い表は、目安を出さない。
+- 確かめ方: 試験は psql を開いたまま使う小さな接続（`PsqlConnection.cs`）で、版16の実物に流す。**Npgsql を通した読み取りは、まだ確かめていない。** 値の型は Npgsql 10 の説明に合わせてあるが、入れた後に同じ試験を流し直す。UTF-8 でない DB では、長さを SQL ではなく読んだ後に確かめる。この道も、まだ試験していない。
+
+**試験の結果（2026-12-24、Linux、PostgreSQL 16.16、`Database.Query.Tests` の全体）**
+
+- 合格 910件。このうち行の読み取りと大きさは6件。
+- 不合格 3件。2件は SQL Server の接続が無いため（`AdventureWorksSalesPersonViewsMatchSqlServer`）。1件は、版16に無い機能を使う9つの定義を含む答えの比較（`PostgreSqlGivesTheAnswersOfSqlServer`）。
+- 飛ばされた物 68件。
+- 未実行: 行の読み取りと外部キーの直しの、版18と19での確かめ。Npgsql を通した読み取り。UTF-8 でない DB。Manager の画面からの取り込み。
 
 **まだできないこと**: CHECK、計算列、式や条件の付いた索引、ビュー、関数、手続き。どれも SQL を読む部品（B5・B6）が要る。`IViewTranslator.For` に PostgreSQL が無いので、`SqlOrigin` を付けた目録からは、まだ C# を作れない。行の読み取り（`PostgreSqlImportSource.cs`）は、接続の部品（Npgsql）を入れてから作る。
 
