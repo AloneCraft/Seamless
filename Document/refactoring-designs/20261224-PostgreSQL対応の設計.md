@@ -397,7 +397,7 @@ ExternalTransferService(Server)
 
 **共通の部分に残ること**: スキーマの名前が C# の予約語（PostgreSQL の初めからある `public` など）だと、取り込みの最後の組み立てが失敗する。`Shared/Database.Generation/DatabaseSchemaGeneration.cs` が、`@public` の `@` を含む名前をファイル名に使うため（`The hintName … contains an invalid character '@'`）。`DatabaseContainerGenerator` の出力も組み立てられない。直るまで、`public` に表がある DB は取り込めない。
 
-**まだできないこと**: CHECK、計算列、式や条件の付いた索引、ビュー、関数、手続き。どれも SQL を読む部品（B5・B6）が要る。`IViewTranslator.For` に PostgreSQL が無いので、`SqlOrigin` を付けた目録からは、まだ C# を作れない。
+**まだできないこと**: CHECK、計算列、式や条件の付いた索引、ビュー、関数、手続き。どれも SQL を読む部品（B5・B6）が要る。それまで、ビュー、関数、手続きは、目録を読む所で理由を付けて外し、表だけを取り込む。
 
 #### B4 の要点
 

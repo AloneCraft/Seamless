@@ -1,5 +1,4 @@
 using Seamless.Database.PostgreSql;
-using Seamless.Database.Query;
 using Seamless.Database.Rdbms;
 using Seamless.Database.SqlServer;
 using Xunit.Abstractions;
@@ -197,7 +196,7 @@ public sealed class PostgreSqlImports(ITestOutputHelper output){
     // 目録から、取り込みと同じ道で C# を作り、表と列の対応を得る。
     private static async Task<(DatabaseCatalog Catalog,Dictionary<string,GeneratedTableBinding> Tables)> Tables(PostgreSqlServer server){
         var catalog=await PostgreSqlCatalogReader.ReadAsync((sql,_)=>server.ReadText(sql));
-        return (catalog,CSharpDatabaseGenerator.GenerateManagedImport(catalog with{SqlOrigin=null},new ViewImportOptions(new SqlServerViewTranslator())).Tables.ToDictionary(static table=>table.SourceTable));
+        return (catalog,CSharpDatabaseGenerator.GenerateManagedImport(catalog,new ViewImportOptions(IViewTranslator.For(catalog))).Tables.ToDictionary(static table=>table.SourceTable));
     }
     private static Seamless.Database.System.Keys.DatabaseObject Key(GeneratedTableBinding table)=>new(table.ObjectName);
 }
