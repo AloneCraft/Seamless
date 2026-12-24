@@ -93,6 +93,8 @@ internal sealed class NativeExpressionTypes(NativeTypeSource source){
     internal SqlTypeDescriptor Get(NativeExpression expression)=>this.Find(expression)??throw new NotSupportedException("式の型が決まらないため、ほかの製品の SQL には書けません。 "+Name(expression));
     /// <summary>問い合わせの段(射影や並べ替えなど)の前にある行の、列の型。</summary>
     internal IReadOnlyDictionary<string,SqlTypeDescriptor?> Before(NativeQueryStage stage)=>this.rows.GetValueOrDefault(stage)??[];
+    /// <summary>問い合わせの結果の、列の型。</summary>
+    internal IReadOnlyDictionary<string,SqlTypeDescriptor?> After(NativeQuery query)=>this.rows.GetValueOrDefault(query)??[];
     /// <summary>書く側で作った式に、型を付ける。</summary>
     internal T Add<T>(T expression,SqlTypeDescriptor? type) where T:NativeExpression{
         this.types[expression]=type;
@@ -119,7 +121,7 @@ internal sealed class NativeExpressionTypes(NativeTypeSource source){
                 :query.Table is{} table?table.Columns.ToDictionary(static column=>column.Name,column=>source.Column(table.Schema,table.Name,column),StringComparer.Ordinal):[];
             if(query.SystemTimeAsOf is{} time){_=this.Of(time);}
             foreach(var stage in query.Stages){this.Stage(stage);}
-            return query.VisibleResultColumns is{} count&&count<this.row.Count?this.row.Take(count).ToDictionary(StringComparer.Ordinal):this.row;
+            return this.rows[query]=query.VisibleResultColumns is{} count&&count<this.row.Count?this.row.Take(count).ToDictionary(StringComparer.Ordinal):this.row;
         }finally{this.row=enclosing;}
     }
     /// <summary>問い合わせの行を1行ずつ使う式。</summary>

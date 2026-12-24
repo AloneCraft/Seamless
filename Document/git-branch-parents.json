@@ -134,6 +134,11 @@
       "parent": "db/root",
       "forkPoint": "325b0d363e3f1fb78597449dcb882d62f8853828",
       "purpose": "MySQL への対応。第1段の下調べと設計(2026-12-24)"
+    },
+    "claude/practical-pascal-mv67x5": {
+      "parent": "db/root",
+      "forkPoint": "fccc8dc65fdfddfc0aabc5fa8e41c44ca6ff593d",
+      "purpose": "PostgreSQL への対応。書き出しの書き手と、共通の正解を実物で確かめる試験から始める(2026-12-24)。指示書の db/postgresql に当たる。クラウドでは決まった名前の枝だけを使うため、この名前にした"
     }
   },
   "rule": "Merge each child into its immediate recorded fork parent; return deepest children first.",

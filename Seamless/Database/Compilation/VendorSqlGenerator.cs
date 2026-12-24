@@ -19,7 +19,7 @@ public sealed class VendorSqlGenerator{
         var diagnostics=ImmutableArray.CreateBuilder<NativeDiagnostic>();
         var statements=ImmutableArray.CreateBuilder<string>();
         var available=new HashSet<NativeTable>();
-        var writer=SqlWriter.Create(vendor);
+        var writer=SqlWriter.Create(vendor,new(null,database));
         statements.AddRange(writer.Schemas(database.Tables.Select(static table=>table.Schema).Distinct(StringComparer.Ordinal)));
         foreach(var table in database.Tables){
             try{

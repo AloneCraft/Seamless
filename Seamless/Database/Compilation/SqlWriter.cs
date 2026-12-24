@@ -12,7 +12,8 @@ internal enum SqlFeature{Rollup,Join,SetOperation,Limit,SqlAggregate,ScalarCall}
 /// ここには、どの製品でも同じ組み立て方だけを置く。書けない形は <see cref="NotSupportedException"/> で断る。
 /// </summary>
 internal abstract class SqlWriter{
-    internal static SqlWriter Create(SqlVendor vendor)=>vendor switch{
+    /// <param name="types">列と関数の SQL の型。式の型が要る製品だけが使う。</param>
+    internal static SqlWriter Create(SqlVendor vendor,NativeTypeSource? types=null)=>vendor switch{
         SqlVendor.SqlServer=>new SqlServer.SqlServerWriter(),
         SqlVendor.MySql=>new MySql.MySqlWriter(),
         _=>throw new NotSupportedException($"{vendor} の SQL は、まだ書けません。")
@@ -32,7 +33,7 @@ internal abstract class SqlWriter{
         return this.Routine(definition,this.SelectOf(definition));
     }
     /// <summary>1つの問い合わせでできた定義の、その問い合わせ。文を1つずつ実行する定義では空。</summary>
-    internal string SelectOf(NativeQueryDefinition definition)=>definition.ProcedurePrints.IsDefault&&definition.ProcedureStatements.IsDefault?this.Query(definition.Query):"";
+    internal virtual string SelectOf(NativeQueryDefinition definition)=>definition.ProcedurePrints.IsDefault&&definition.ProcedureStatements.IsDefault?this.Query(definition.Query):"";
     internal abstract IReadOnlyList<string> Routine(NativeQueryDefinition definition,string select);
     internal abstract IReadOnlyList<string> Scalar(NativeScalarFunction function);
     private protected abstract bool Supports(SqlFeature feature);
@@ -52,6 +53,27 @@ internal abstract class SqlWriter{
     private protected virtual string NullOrder(bool descending)=>"";
     private protected virtual string CountFunction(bool big)=>"COUNT";
     private protected virtual string AggregateFunction(string function)=>function;
+    /// <summary>集約。operand は集める値で、行を数えるときは無い。text はその書き方。</summary>
+    private protected virtual string Aggregate(string function,NativeExpression? operand,string text,bool distinct)=>function+"("+(distinct?"DISTINCT ":"")+text+")";
+    /// <summary>選ぶ列の値の仕上げ。text は、その式の書き方。</summary>
+    private protected virtual string Item(NativeExpression expression,string text)=>text;
+    /// <summary>結合のキーが等しいという条件。</summary>
+    private protected virtual string KeyEquals(NativeJoinKey key,string left,string right)=>left+" = "+right;
+    /// <summary>GROUP BY に書くキー。</summary>
+    private protected virtual string GroupKey(NativeExpression key)=>this.Expression(key);
+    /// <summary>まとめた結果(射影と HAVING)の式。</summary>
+    private protected virtual string GroupValue(NativeExpression expression,NativeGroup? group)=>this.Expression(GroupProjection(expression,group));
+    /// <summary>並べ替えのキー。向きは含めない。</summary>
+    private protected virtual string OrderKey(NativeExpression expression,string? qualifier=null)=>this.Expression(expression,qualifier);
+    /// <summary>最後に付ける並べ替え。</summary>
+    private protected virtual string Ordered(string sql,string[] columns,IReadOnlyList<NativeOrdering> orders)=>sql+this.Order(orders);
+    /// <summary>重複を除く指定を、SELECT に続けて書けず、外側に分けて書くか。</summary>
+    private protected virtual bool SeparatesDistinct(NativeDistinct distinct)=>false;
+    private protected virtual string Distinct(NativeDistinct distinct,string sql,string[] columns)=>"SELECT DISTINCT "+this.ColumnList(columns)+" FROM ("+sql+")"+this.As(this.RowAlias("q"));
+    private protected virtual string SetOperation(NativeSetOperation set,string left,string right,string[] columns)=>left+set.Operator switch{
+        "Union"=>" UNION ","Concat"=>" UNION ALL ","Intersect"=>" INTERSECT ","Except"=>" EXCEPT ",
+        _=>throw new NotSupportedException("集合演算を解決できません。")
+    }+right;
     private protected virtual string SystemTime(NativeExpression time)=>throw new NotSupportedException("FOR SYSTEM_TIME AS OF は SQL Server の OWNER 手続きでのみ復元できます。");
     private protected virtual (string Sql,string[] Columns) XmlApply(string sql,string[] columns,ImmutableArray<NativeQueryStage> stages,ref int index)=>
         throw new NotSupportedException("この XML APPLY は SQL に復元できません。");
@@ -111,14 +133,14 @@ internal abstract class SqlWriter{
             }
             switch(stage){
                 case NativeFilter filter when grouping is not null:
-                    having+=(having.Length==0?" HAVING ":" AND ")+this.Expression(GroupProjection(filter.Predicate,grouping));
+                    having+=(having.Length==0?" HAVING ":" AND ")+this.GroupValue(filter.Predicate,grouping);
                     break;
                 case NativeFilter filter:sql="SELECT "+this.ColumnList(columns)+" FROM ("+sql+")"+this.As(row)+" WHERE "+this.Expression(filter.Predicate);break;
                 case NativeSelect select:
                     if(orders.Any(o=>o.Expression is not NativeColumnExpression c||!select.Columns.Any(p=>p.Name==c.Name&&p.Expression==c))){throw new NotSupportedException("Projection removes an ordering key; order-preserving projection is not implemented.");}
-                    sql="SELECT "+string.Join(",",select.Columns.Select(c=>this.Expression(GroupProjection(c.Expression,grouping))+" AS "+this.Quote(c.Name)))+" FROM ("+sql+")"+this.As(row);
+                    sql="SELECT "+string.Join(",",select.Columns.Select(c=>this.Item(c.Expression,this.GroupValue(c.Expression,grouping))+" AS "+this.Quote(c.Name)))+" FROM ("+sql+")"+this.As(row);
                     if(grouping is not null){
-                        var keys=string.Join(",",grouping.Keys.Select(key=>this.Expression(key)));
+                        var keys=string.Join(",",grouping.Keys.Select(this.GroupKey));
                         if(grouping.Rollup&&!this.Supports(SqlFeature.Rollup)){throw new NotSupportedException("ROLLUP の SQL Server 以外への変換は未対応です。");}
                         sql+=" GROUP BY "+(grouping.Rollup?"ROLLUP ("+keys+")":keys);
                         sql+=having;
@@ -140,7 +162,7 @@ internal abstract class SqlWriter{
                     var rightAlias=this.RowAlias("r");
                     var projection=leftColumns.Select(column=>leftAlias+"."+this.Quote(column)+" AS "+this.Quote("Item1."+column))
                         .Concat(rightColumns.Select(column=>rightAlias+"."+this.Quote(column)+" AS "+this.Quote("Item2."+column)));
-                    var predicate=join.Keys.Select(key=>this.Expression(key.Left,leftAlias)+" = "+this.Expression(key.Right,rightAlias));
+                    var predicate=join.Keys.Select(key=>this.KeyEquals(key,this.Expression(key.Left,leftAlias),this.Expression(key.Right,rightAlias)));
                     var conditions=predicate.ToList();
                     if(join.On is{} extra){
                         var enclosing=this.appliedColumns;
@@ -165,11 +187,7 @@ internal abstract class SqlWriter{
                     if(!columns.SequenceEqual(rhsColumns,StringComparer.Ordinal)){
                         throw new NotSupportedException("集合演算の出力列が一致しません。");
                     }
-                    var setOperator=set.Operator switch{
-                        "Union"=>" UNION ","Concat"=>" UNION ALL ","Intersect"=>" INTERSECT ","Except"=>" EXCEPT ",
-                        _=>throw new NotSupportedException("集合演算を解決できません。")
-                    };
-                    sql+=setOperator+right;
+                    sql=this.SetOperation(set,sql,right,columns);
                     // 最後の演算なら、そのまま結果になる。
                     if(index<query.Stages.Length-1||query.VisibleResultColumns is not null){sql="SELECT "+this.ColumnList(columns)+" FROM ("+sql+")"+this.As(row);}
                     break;
@@ -188,9 +206,9 @@ internal abstract class SqlWriter{
                     var kept=this.RowLimit(this.Expression(limit.Count),limit.Percent);
                     sql="SELECT "+kept.Before+this.ColumnList(columns)+" FROM ("+sql+")"+this.As(row)+this.Order(limit.Order)+kept.After;
                     break;
-                case NativeDistinct:
+                case NativeDistinct distinct:
                     if(orders.Count>0){throw new NotSupportedException("Distinct over an ordered sequence requires a stable-distinct implementation.");}
-                    sql="SELECT DISTINCT "+this.ColumnList(columns)+" FROM ("+sql+")"+this.As(row);break;
+                    sql=this.Distinct(distinct,sql,columns);break;
                 case NativeAggregate aggregate:
                     var operand="*";if(aggregate.Expression is not null){operand=this.Expression(aggregate.Expression);}
                     var operation=aggregate.Operator.ToUpperInvariant();
@@ -201,7 +219,7 @@ internal abstract class SqlWriter{
                         operation=operation[3..];
                     }
                     else if(operation is not "SUM"){throw new NotSupportedException("The empty-sequence and numeric semantics for "+aggregate.Operator+" are not implemented.");}
-                    var value=operation+"("+operand+")";
+                    var value=this.Aggregate(operation,aggregate.Expression,operand,distinct:false);
                     if(aggregate.Operator.Equals("Sum",StringComparison.OrdinalIgnoreCase)){value="COALESCE("+value+",0)";}
                     sql="SELECT "+value+" AS "+this.Quote("Value")+" FROM ("+sql+")"+this.As(row);orders.Clear();break;
                 default:throw new NotSupportedException("Unknown native query stage.");
@@ -214,7 +232,7 @@ internal abstract class SqlWriter{
             columns=columns[..count];
             sql="SELECT "+this.ColumnList(columns)+" FROM ("+sql+")"+this.As(row);
         }
-        return sql+this.Order(orders);
+        return this.Ordered(sql,columns,orders);
     }
     private protected string? Flat(NativeQuery query,out string[] columns){
         columns=[];
@@ -255,30 +273,33 @@ internal abstract class SqlWriter{
                 filters.AddRange(stages[start..end].Cast<NativeFilter>().Select(filter=>this.Expression(filter.Predicate)));
             }
             var items=(select is null?names.Select(static name=>new NativeProjection(name,new NativeColumnExpression(name))):select.Columns)
-                .Select(column=>(column.Name,Value:column.Expression is NativeColumnExpression{OuterDepth:0},Text:this.Expression(GroupProjection(column.Expression,group)))).ToArray();
+                .Select(column=>(column.Name,column.Expression,Value:column.Expression is NativeColumnExpression{OuterDepth:0},Raw:this.GroupValue(column.Expression,group)))
+                .Select(item=>(item.Name,item.Value,item.Raw,Text:this.Item(item.Expression,item.Raw))).ToArray();
             // 同じ名前の列をそのまま返すときは、名前を付けない。
             var list=string.Join(",",items.Select(item=>item.Value&&(item.Text==this.Quote(item.Name)||item.Text.EndsWith("."+this.Quote(item.Name),StringComparison.Ordinal))
                 ?item.Text:item.Text+" AS "+this.Quote(item.Name)));
             var tail=filters.Count==0?"":" WHERE "+string.Join(" AND ",filters);
             if(group is not null){
-                var keys=string.Join(",",group.Keys.Select(key=>this.Expression(key)));
+                var keys=string.Join(",",group.Keys.Select(this.GroupKey));
                 // まとめたキーが全部出ていれば、同じ行は2つ出ない。
-                if(!group.Rollup&&group.Keys.All(key=>this.Expression(key) is var text&&items.Any(item=>item.Text==text))){distinct=false;}
+                if(!group.Rollup&&group.Keys.All(key=>this.GroupValue(key,group) is var text&&items.Any(item=>item.Raw==text))){distinct=false;}
                 tail+=" GROUP BY "+(group.Rollup?"ROLLUP ("+keys+")":keys);
-                if(!having.IsEmpty){tail+=" HAVING "+string.Join(" AND ",having.Cast<NativeFilter>().Select(filter=>this.Expression(GroupProjection(filter.Predicate,group))));}
+                if(!having.IsEmpty){tail+=" HAVING "+string.Join(" AND ",having.Cast<NativeFilter>().Select(filter=>this.GroupValue(filter.Predicate,group)));}
             }
             var (before,after)=("","");
             if(limit is not null){
                 (before,after)=this.RowLimit(this.Expression(limit.Count),limit.Percent);
                 // 名前だけを書くと、同じ名前の結果の列の方で並ぶ。
-                if(!limit.Order.IsEmpty){tail+=" ORDER BY "+string.Join(",",limit.Order.Select(key=>this.Expression(key.Expression,this.appliedColumns is null?row:null)+(key.Descending?" DESC":"")+this.NullOrder(key.Descending)));}
+                if(!limit.Order.IsEmpty){tail+=" ORDER BY "+string.Join(",",limit.Order.Select(key=>this.OrderKey(key.Expression,this.appliedColumns is null?row:null)+(key.Descending?" DESC":"")+this.NullOrder(key.Descending)));}
             }
             // 表を読まない SELECT は、値が仮の行を見ていなければ、FROM が要らない。
             if(singleton&&select is not null&&group is null&&!this.ReadsSingleton(list+tail)){from="";}
             // 表の別名は、副問い合わせや並べ替えが見るときと、入れ子の SELECT だけに要る。
             else if(this.appliedColumns is null&&(from.EndsWith(')')||this.ReadsRow(list+tail,row))){from+=this.As(row);}
             columns=items.Select(static item=>item.Name).ToArray();
-            return "SELECT "+(distinct?"DISTINCT ":"")+before+list+from+tail+after;
+            var separate=distinct&&this.SeparatesDistinct((NativeDistinct)stages[^1]);
+            var sql="SELECT "+(distinct&&!separate?"DISTINCT ":"")+before+list+from+tail+after;
+            return separate?this.Distinct((NativeDistinct)stages[^1],sql,columns):sql;
         }finally{this.appliedColumns=enclosing;}
     }
     private static NativeExpression GroupProjection(NativeExpression expression,NativeGroup? group){
@@ -290,7 +311,7 @@ internal abstract class SqlWriter{
         return expression;
     }
     private protected string Order(IEnumerable<NativeOrdering>orders){
-        var items=orders.Select(o=>{var direction=" ASC";if(o.Descending){direction=" DESC";}return this.Expression(o.Expression)+direction+this.NullOrder(o.Descending);}).ToArray();
+        var items=orders.Select(o=>{var direction=" ASC";if(o.Descending){direction=" DESC";}return this.OrderKey(o.Expression)+direction+this.NullOrder(o.Descending);}).ToArray();
         if(items.Length==0){return "";}return " ORDER BY "+string.Join(",",items);
     }
     private protected string Where(NativeExpression? predicate)=>predicate is null?"":" WHERE "+this.Expression(predicate);
@@ -347,7 +368,7 @@ internal abstract class SqlWriter{
             while(end>0&&join.Right.Stages[end-1] is NativeFilter){end--;}
             if(Leaf(join.Right with{Stages=join.Right.Stages[..end]}) is not{} right){return null;}
             this.appliedColumns=right.Columns;
-            var conditions=join.Keys.Select((key,index)=>lefts[index]+" = "+this.Expression(key.Right)).ToList();
+            var conditions=join.Keys.Select((key,index)=>this.KeyEquals(key,lefts[index],this.Expression(key.Right))).ToList();
             // 外部結合では、右側の絞り込みを WHERE に出すと、相手の無い行まで消える。
             (join.IsLeft?conditions:filters).AddRange(join.Right.Stages.Skip(end).Cast<NativeFilter>().Select(filter=>this.Expression(filter.Predicate)));
             if(join.On is{} extra){
@@ -381,7 +402,7 @@ internal abstract class SqlWriter{
     /// <summary>ビューの定義。並べ替えの付いたビューは断る。</summary>
     private protected string View(string name,NativeQueryDefinition definition,string select)=>
         definition.Query.Stages.Any(static stage=>stage is NativeOrder)?throw new NotSupportedException("ビューの行順序を保証できません。"):"CREATE VIEW "+name+" AS "+select+";";
-    private protected string Expression(NativeExpression expression,string? qualifier=null){
+    private protected virtual string Expression(NativeExpression expression,string? qualifier=null){
         switch(expression){
             case NativeColumnExpression column:
                 if(column.OuterDepth==0&&qualifier is null&&this.appliedColumns?.TryGetValue(column.Name,out var applied)==true){return applied;}
@@ -406,7 +427,7 @@ internal abstract class SqlWriter{
                 var function=grouped.Function is "COUNT" or "COUNT_BIG" or "SUM" or "AVG" or "MIN" or "MAX"?grouped.Function
                     :throw new NotSupportedException("集約関数を解決できません。");
                 var operand=grouped.Operand is{} value?this.Expression(value,qualifier):"*";
-                return this.AggregateFunction(function)+"("+(grouped.IsDistinct?"DISTINCT ":"")+operand+")";
+                return this.Aggregate(this.AggregateFunction(function),grouped.Operand,operand,grouped.IsDistinct);
             case NativeSqlConversion conversion:return this.Conversion(conversion,qualifier);
             case NativeSqlOperator sqlOperator:return this.Operator(sqlOperator,qualifier);
             case NativeScalarQuery scalar:
