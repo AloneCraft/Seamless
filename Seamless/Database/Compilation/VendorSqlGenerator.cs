@@ -55,6 +55,7 @@ public sealed class VendorSqlGenerator{
                 statements.AddRange(routine);
             }catch(NotSupportedException error){diagnostics.Add(new("SQL_UNSUPPORTED_QUERY",error.Message,NativeDiagnosticSeverity.Unsupported,query.Name,query.Source));}
         }
+        statements.InsertRange(0,writer.Prerequisites(statements));
         return new(vendor,database.SourceFingerprint,string.Join("\n\n",statements),queries.ToImmutable(),diagnostics.ToImmutable()){Statements=statements.ToImmutable()};
     }
 

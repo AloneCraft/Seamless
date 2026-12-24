@@ -153,6 +153,14 @@ internal static partial class PostgreSqlSupport{
                 RETURN value;
             END $$;
             """),
+        // 列へ入れる文字。長すぎれば PostgreSQL と同じエラーにし、はみ出すのが後ろの空白だけなら切る。長さは UTF-16 の数え方。
+        ("to_length","CREATE FUNCTION seamless.to_length(value text,size integer) RETURNS text"+Immutable
+            +"""
+            BEGIN
+                IF seamless.utf16_length(rtrim(value,' '))>size THEN RAISE EXCEPTION '文字が列の長さに入りません。' USING ERRCODE='string_data_right_truncation'; END IF;
+                RETURN seamless.utf16_substring(value,1,size);
+            END $$;
+            """),
         // varchar に入らない文字は、SQL Server では ? などに変わる。黙って違う値にしないで、エラーにする。
         ("to_windows1252","CREATE FUNCTION seamless.to_windows1252(value text) RETURNS text LANGUAGE sql IMMUTABLE STRICT PARALLEL SAFE\n"
             +"RETURN convert_from(convert_to(value,'WIN1252'),'WIN1252');"),
