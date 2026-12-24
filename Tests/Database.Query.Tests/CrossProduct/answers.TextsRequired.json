@@ -1,0 +1,1705 @@
+{
+  "madeBy": {
+    "product": "SQL Server",
+    "version": "17.0.5075.4",
+    "edition": "Enterprise Developer Edition (64-bit)",
+    "platform": "Linux",
+    "serverCollation": "SQL_Latin1_General_CP1_CI_AS",
+    "databaseCollation": "SQL_Latin1_General_CP1_CI_AS",
+    "compatibilityLevel": 170
+  },
+  "cases": [
+    {
+      "name": "AllTexts",
+      "group": "表の読み取り",
+      "kind": "view",
+      "note": "表の全部の列と行。型の端の値を含む。",
+      "calls": [
+        {
+          "answer": {
+            "results": [
+              {
+                "columns": [
+                  {
+                    "name": "Id",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": false
+                  },
+                  {
+                    "name": "Name",
+                    "type": "string",
+                    "sqlServer": "nvarchar(20)",
+                    "nullable": false
+                  },
+                  {
+                    "name": "Code",
+                    "type": "string",
+                    "sqlServer": "varchar(10)",
+                    "nullable": false
+                  },
+                  {
+                    "name": "Fixed",
+                    "type": "string",
+                    "sqlServer": "char(5)",
+                    "nullable": false
+                  },
+                  {
+                    "name": "Exact",
+                    "type": "string",
+                    "sqlServer": "nvarchar(20)",
+                    "nullable": false
+                  }
+                ],
+                "ordered": false,
+                "rows": [
+                  ["1","abc","abc","abc  ","abc"],
+                  ["10","かな","a_c","a_c  ","かな"],
+                  ["11","カナ","12","12   ","カナ"],
+                  ["12","ｶﾅ","-7","-7   ","ｶﾅ"],
+                  ["13","\uD83D\uDE00","1.50","1.50 ","\uD83D\uDE00"],
+                  ["14","a\uD83D\uDE00b","[x]","[x]  ","a\uD83D\uDE00b"],
+                  ["15","Ａｂｃ","zzz","zzz  ","Ａｂｃ"],
+                  ["16","aAa","aAa","aAa  ","aAa"],
+                  ["2","ABC","ABC","ABC  ","ABC"],
+                  ["3","abc ","abc ","abc  ","abc "],
+                  ["4","","","     ",""],
+                  ["5"," "," ","     "," "],
+                  ["7"," abc"," abc"," abc "," abc"],
+                  ["8","abd","abd","abd  ","abd"],
+                  ["9","日本語","a%c","a%c  ","日本語"]
+                ]
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "ExtremeText",
+      "group": "平均と合計",
+      "kind": "view",
+      "note": "文字の最大と最小。",
+      "calls": [
+        {
+          "answer": {
+            "results": [
+              {
+                "columns": [
+                  {
+                    "name": "Smallest",
+                    "type": "string",
+                    "sqlServer": "nvarchar(20)",
+                    "nullable": true
+                  },
+                  {
+                    "name": "Largest",
+                    "type": "string",
+                    "sqlServer": "nvarchar(20)",
+                    "nullable": true
+                  }
+                ],
+                "ordered": false,
+                "rows": [
+                  ["","ｶﾅ"]
+                ]
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "IsNullKeepsType",
+      "group": "NULL",
+      "kind": "view",
+      "note": "ISNULL は1番目の型にそろえるので、長い文字は切れる。",
+      "calls": [
+        {
+          "answer": {
+            "results": [
+              {
+                "columns": [
+                  {
+                    "name": "Id",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": false
+                  },
+                  {
+                    "name": "Code",
+                    "type": "string",
+                    "sqlServer": "varchar(10)",
+                    "nullable": false
+                  }
+                ],
+                "ordered": false,
+                "rows": [
+                  ["1","abc"],
+                  ["10","a_c"],
+                  ["11","12"],
+                  ["12","-7"],
+                  ["13","1.50"],
+                  ["14","[x]"],
+                  ["15","zzz"],
+                  ["16","aAa"],
+                  ["2","ABC"],
+                  ["3","abc "],
+                  ["4",""],
+                  ["5"," "],
+                  ["7"," abc"],
+                  ["8","abd"],
+                  ["9","a%c"]
+                ]
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "EqualIgnoresCase",
+      "group": "文字の比較",
+      "kind": "view",
+      "note": "大文字と小文字、後ろの空白を区別しない等しさ。",
+      "calls": [
+        {
+          "answer": {
+            "results": [
+              {
+                "columns": [
+                  {
+                    "name": "Id",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": false
+                  }
+                ],
+                "ordered": false,
+                "rows": [
+                  ["1"],
+                  ["15"],
+                  ["2"],
+                  ["3"]
+                ]
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "EqualExact",
+      "group": "文字の比較",
+      "kind": "view",
+      "note": "文字の番号で比べる等しさ。後ろの空白だけ無視する。",
+      "calls": [
+        {
+          "answer": {
+            "results": [
+              {
+                "columns": [
+                  {
+                    "name": "Id",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": false
+                  }
+                ],
+                "ordered": false,
+                "rows": [
+                  ["1"],
+                  ["3"]
+                ]
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "EqualEmpty",
+      "group": "文字の比較",
+      "kind": "view",
+      "note": "空の文字と空白だけの文字は等しい。",
+      "calls": [
+        {
+          "answer": {
+            "results": [
+              {
+                "columns": [
+                  {
+                    "name": "Id",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": false
+                  }
+                ],
+                "ordered": false,
+                "rows": [
+                  ["4"],
+                  ["5"]
+                ]
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "EmojiEqualsEmpty",
+      "group": "文字の比較",
+      "kind": "view",
+      "note": "絵文字と空の文字。",
+      "calls": [
+        {
+          "answer": {
+            "results": [
+              {
+                "columns": [
+                  {
+                    "name": "Id",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": false
+                  }
+                ],
+                "ordered": false,
+                "rows": [
+                  ["13"]
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "differs": "文字の並びの表が違う。古い照合順序(SQL_Latin1_General_CP1_CI_AS)は絵文字に重みを持たず、空の文字と同じとみなす。設計書の「残る違い」には、まだ載っていない"
+    },
+    {
+      "name": "EqualFixed",
+      "group": "文字の比較",
+      "kind": "view",
+      "note": "長さの決まった文字と、可変長の文字の比較。",
+      "calls": [
+        {
+          "answer": {
+            "results": [
+              {
+                "columns": [
+                  {
+                    "name": "Id",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": false
+                  }
+                ],
+                "ordered": false,
+                "rows": [
+                  ["1"],
+                  ["10"],
+                  ["11"],
+                  ["12"],
+                  ["13"],
+                  ["14"],
+                  ["15"],
+                  ["16"],
+                  ["2"],
+                  ["3"],
+                  ["4"],
+                  ["5"],
+                  ["7"],
+                  ["8"],
+                  ["9"]
+                ]
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "LessIgnoresCase",
+      "group": "文字の比較",
+      "kind": "view",
+      "note": "大小の比較。",
+      "calls": [
+        {
+          "answer": {
+            "results": [
+              {
+                "columns": [
+                  {
+                    "name": "Id",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": false
+                  }
+                ],
+                "ordered": false,
+                "rows": [
+                  ["1"],
+                  ["16"],
+                  ["2"],
+                  ["3"],
+                  ["4"],
+                  ["5"]
+                ]
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "LessExact",
+      "group": "文字の比較",
+      "kind": "view",
+      "note": "文字の番号の順の大小。",
+      "calls": [
+        {
+          "answer": {
+            "results": [
+              {
+                "columns": [
+                  {
+                    "name": "Id",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": false
+                  }
+                ],
+                "ordered": false,
+                "rows": [
+                  ["16"],
+                  ["2"],
+                  ["4"],
+                  ["5"],
+                  ["7"]
+                ]
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "EqualKana",
+      "group": "文字の比較",
+      "kind": "view",
+      "note": "ひらがな・カタカナ・半角カナの等しさ。",
+      "calls": [
+        {
+          "answer": {
+            "results": [
+              {
+                "columns": [
+                  {
+                    "name": "Id",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": false
+                  }
+                ],
+                "ordered": false,
+                "rows": [
+                  ["10"],
+                  ["11"],
+                  ["12"]
+                ]
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "EqualWidth",
+      "group": "文字の比較",
+      "kind": "view",
+      "note": "全角と半角の英字の等しさ。",
+      "calls": [
+        {
+          "answer": {
+            "results": [
+              {
+                "columns": [
+                  {
+                    "name": "Id",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": false
+                  }
+                ],
+                "ordered": false,
+                "rows": [
+                  ["15"]
+                ]
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "EqualEmoji",
+      "group": "文字の比較",
+      "kind": "view",
+      "note": "絵文字の等しさ。",
+      "calls": [
+        {
+          "answer": {
+            "results": [
+              {
+                "columns": [
+                  {
+                    "name": "Id",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": false
+                  }
+                ],
+                "ordered": false,
+                "rows": [
+                  ["13"]
+                ]
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "GroupIgnoresCase",
+      "group": "文字の比較",
+      "kind": "view",
+      "note": "まとめる単位も、大文字と小文字を区別しない。",
+      "calls": [
+        {
+          "answer": {
+            "results": [
+              {
+                "columns": [
+                  {
+                    "name": "N",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": true
+                  },
+                  {
+                    "name": "First",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": true
+                  }
+                ],
+                "ordered": false,
+                "rows": [
+                  ["1","14"],
+                  ["1","16"],
+                  ["1","7"],
+                  ["1","8"],
+                  ["1","9"],
+                  ["2","4"],
+                  ["3","10"],
+                  ["4","1"]
+                ]
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "CountDifferentText",
+      "group": "文字の比較",
+      "kind": "view",
+      "note": "違う文字の数。",
+      "calls": [
+        {
+          "answer": {
+            "results": [
+              {
+                "columns": [
+                  {
+                    "name": "Loose",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": true
+                  },
+                  {
+                    "name": "Strict",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": true
+                  }
+                ],
+                "ordered": false,
+                "rows": [
+                  ["8","12"]
+                ]
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "JoinIgnoresCase",
+      "group": "文字の比較",
+      "kind": "view",
+      "note": "文字での結合。",
+      "calls": [
+        {
+          "answer": {
+            "results": [
+              {
+                "columns": [
+                  {
+                    "name": "Id",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": false
+                  },
+                  {
+                    "name": "Other",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": false
+                  }
+                ],
+                "ordered": false,
+                "rows": [
+                  ["1","2"],
+                  ["1","3"],
+                  ["2","3"],
+                  ["4","5"]
+                ]
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "DistinctIgnoresCase",
+      "group": "文字の比較",
+      "kind": "view",
+      "note": "重なりを除くとき、大文字と小文字だけが違う行は1行になる。",
+      "calls": [
+        {
+          "answer": {
+            "results": [
+              {
+                "columns": [
+                  {
+                    "name": "Size",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": true
+                  },
+                  {
+                    "name": "Code",
+                    "type": "string",
+                    "sqlServer": "varchar(10)",
+                    "nullable": false
+                  }
+                ],
+                "ordered": false,
+                "rows": [
+                  ["3","abc"]
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "differs": "大文字と小文字だけが違う行を、SQL Server は1行にまとめ、C# は別の行にする"
+    },
+    {
+      "name": "SharpS",
+      "group": "文字の比較",
+      "kind": "view",
+      "note": "ß と ss。文字の並びの表の違いが出る。",
+      "calls": [
+        {
+          "answer": {
+            "results": [
+              {
+                "columns": [
+                  {
+                    "name": "Id",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": false
+                  }
+                ],
+                "ordered": false,
+                "rows": [
+                  ["1"]
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "differs": "文字の並びの表が違う。SQL Server は ß と ss を同じとみなす"
+    },
+    {
+      "name": "Concatenate",
+      "group": "文字の計算",
+      "kind": "view",
+      "note": "+ は、どちらかが NULL なら NULL。CONCAT は NULL を空とみなす。",
+      "calls": [
+        {
+          "answer": {
+            "results": [
+              {
+                "columns": [
+                  {
+                    "name": "Id",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": false
+                  },
+                  {
+                    "name": "Plus",
+                    "type": "string",
+                    "sqlServer": "nvarchar(31)",
+                    "nullable": false
+                  },
+                  {
+                    "name": "Joined",
+                    "type": "string",
+                    "sqlServer": "nvarchar(33)",
+                    "nullable": false
+                  }
+                ],
+                "ordered": false,
+                "rows": [
+                  ["1","abc-abc","abc-1"],
+                  ["10","かな-a_c","かな-10"],
+                  ["11","カナ-12","カナ-11"],
+                  ["12","ｶﾅ--7","ｶﾅ-12"],
+                  ["13","\uD83D\uDE00-1.50","\uD83D\uDE00-13"],
+                  ["14","a\uD83D\uDE00b-[x]","a\uD83D\uDE00b-14"],
+                  ["15","Ａｂｃ-zzz","Ａｂｃ-15"],
+                  ["16","aAa-aAa","aAa-16"],
+                  ["2","ABC-ABC","ABC-2"],
+                  ["3","abc -abc ","abc -3"],
+                  ["4","-","-4"],
+                  ["5"," - "," -5"],
+                  ["7"," abc- abc"," abc-7"],
+                  ["8","abd-abd","abd-8"],
+                  ["9","日本語-a%c","日本語-9"]
+                ]
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "LengthOfText",
+      "group": "文字の計算",
+      "kind": "view",
+      "note": "LEN は後ろの空白を数えない。絵文字は2と数える。",
+      "calls": [
+        {
+          "answer": {
+            "results": [
+              {
+                "columns": [
+                  {
+                    "name": "Id",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": false
+                  },
+                  {
+                    "name": "Name",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": true
+                  },
+                  {
+                    "name": "Code",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": true
+                  },
+                  {
+                    "name": "Fixed",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": true
+                  }
+                ],
+                "ordered": false,
+                "rows": [
+                  ["1","3","3","3"],
+                  ["10","2","3","3"],
+                  ["11","2","2","2"],
+                  ["12","2","2","2"],
+                  ["13","2","4","4"],
+                  ["14","4","3","3"],
+                  ["15","3","3","3"],
+                  ["16","3","3","3"],
+                  ["2","3","3","3"],
+                  ["3","3","3","3"],
+                  ["4","0","0","0"],
+                  ["5","0","0","0"],
+                  ["7","4","4","4"],
+                  ["8","3","3","3"],
+                  ["9","3","3","3"]
+                ]
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "BytesOfText",
+      "group": "文字の計算",
+      "kind": "view",
+      "note": "後ろの空白も含めたバイト数。",
+      "calls": [
+        {
+          "answer": {
+            "results": [
+              {
+                "columns": [
+                  {
+                    "name": "Id",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": false
+                  },
+                  {
+                    "name": "Name",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": true
+                  },
+                  {
+                    "name": "Code",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": true
+                  }
+                ],
+                "ordered": false,
+                "rows": [
+                  ["1","6","3"],
+                  ["10","4","3"],
+                  ["11","4","2"],
+                  ["12","4","2"],
+                  ["13","4","4"],
+                  ["14","8","3"],
+                  ["15","6","3"],
+                  ["16","6","3"],
+                  ["2","6","3"],
+                  ["3","8","4"],
+                  ["4","0","0"],
+                  ["5","2","1"],
+                  ["7","8","4"],
+                  ["8","6","3"],
+                  ["9","6","3"]
+                ]
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "TrimText",
+      "group": "文字の計算",
+      "kind": "view",
+      "note": "前と後ろの空白を取る。",
+      "calls": [
+        {
+          "answer": {
+            "results": [
+              {
+                "columns": [
+                  {
+                    "name": "Id",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": false
+                  },
+                  {
+                    "name": "LeftSide",
+                    "type": "string",
+                    "sqlServer": "nvarchar(21)",
+                    "nullable": true
+                  },
+                  {
+                    "name": "RightSide",
+                    "type": "string",
+                    "sqlServer": "nvarchar(21)",
+                    "nullable": true
+                  }
+                ],
+                "ordered": false,
+                "rows": [
+                  ["1","abc|","abc|"],
+                  ["10","かな|","かな|"],
+                  ["11","カナ|","カナ|"],
+                  ["12","ｶﾅ|","ｶﾅ|"],
+                  ["13","\uD83D\uDE00|","\uD83D\uDE00|"],
+                  ["14","a\uD83D\uDE00b|","a\uD83D\uDE00b|"],
+                  ["15","Ａｂｃ|","Ａｂｃ|"],
+                  ["16","aAa|","aAa|"],
+                  ["2","ABC|","ABC|"],
+                  ["3","abc |","abc|"],
+                  ["4","|","|"],
+                  ["5","|","|"],
+                  ["7","abc|"," abc|"],
+                  ["8","abd|","abd|"],
+                  ["9","日本語|","日本語|"]
+                ]
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "CaseText",
+      "group": "文字の計算",
+      "kind": "view",
+      "note": "大文字と小文字にする。",
+      "calls": [
+        {
+          "answer": {
+            "results": [
+              {
+                "columns": [
+                  {
+                    "name": "Id",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": false
+                  },
+                  {
+                    "name": "Upper",
+                    "type": "string",
+                    "sqlServer": "nvarchar(20)",
+                    "nullable": true
+                  },
+                  {
+                    "name": "Lower",
+                    "type": "string",
+                    "sqlServer": "nvarchar(20)",
+                    "nullable": true
+                  }
+                ],
+                "ordered": false,
+                "rows": [
+                  ["1","ABC","abc"],
+                  ["10","かな","かな"],
+                  ["11","カナ","カナ"],
+                  ["12","ｶﾅ","ｶﾅ"],
+                  ["13","\uD83D\uDE00","\uD83D\uDE00"],
+                  ["14","A\uD83D\uDE00B","a\uD83D\uDE00b"],
+                  ["16","AAA","aaa"],
+                  ["2","ABC","abc"],
+                  ["3","ABC ","abc "],
+                  ["4","",""],
+                  ["5"," "," "],
+                  ["7"," ABC"," abc"],
+                  ["8","ABD","abd"],
+                  ["9","日本語","日本語"]
+                ]
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "PartOfText",
+      "group": "文字の計算",
+      "kind": "view",
+      "note": "範囲を外れた切り出しはエラーにならない。",
+      "calls": [
+        {
+          "answer": {
+            "results": [
+              {
+                "columns": [
+                  {
+                    "name": "Id",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": false
+                  },
+                  {
+                    "name": "Head",
+                    "type": "string",
+                    "sqlServer": "nvarchar(2)",
+                    "nullable": true
+                  },
+                  {
+                    "name": "Tail",
+                    "type": "string",
+                    "sqlServer": "nvarchar(2)",
+                    "nullable": true
+                  },
+                  {
+                    "name": "Middle",
+                    "type": "string",
+                    "sqlServer": "nvarchar(2)",
+                    "nullable": true
+                  },
+                  {
+                    "name": "Before",
+                    "type": "string",
+                    "sqlServer": "nvarchar(2)",
+                    "nullable": true
+                  },
+                  {
+                    "name": "After",
+                    "type": "string",
+                    "sqlServer": "nvarchar(2)",
+                    "nullable": true
+                  }
+                ],
+                "ordered": false,
+                "rows": [
+                  ["1","ab","bc","bc","a",""],
+                  ["10","かな","かな","な","か",""],
+                  ["11","カナ","カナ","ナ","カ",""],
+                  ["12","ｶﾅ","ｶﾅ","ﾅ","ｶ",""],
+                  ["15","Ａｂ","ｂｃ","ｂｃ","Ａ",""],
+                  ["16","aA","Aa","Aa","a",""],
+                  ["2","AB","BC","BC","A",""],
+                  ["3","ab","c ","bc","a",""],
+                  ["4","","","","",""],
+                  ["5"," "," ",""," ",""],
+                  ["7"," a","bc","ab"," ",""],
+                  ["8","ab","bd","bd","a",""],
+                  ["9","日本","本語","本語","日",""]
+                ]
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "PartOfEmoji",
+      "group": "文字の計算",
+      "kind": "view",
+      "note": "絵文字は2と数えるので、3文字分で「a」と絵文字1つになる。",
+      "calls": [
+        {
+          "answer": {
+            "results": [
+              {
+                "columns": [
+                  {
+                    "name": "Id",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": false
+                  },
+                  {
+                    "name": "Head",
+                    "type": "string",
+                    "sqlServer": "nvarchar(3)",
+                    "nullable": true
+                  }
+                ],
+                "ordered": false,
+                "rows": [
+                  ["14","a\uD83D\uDE00"]
+                ]
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "ReplaceText",
+      "group": "文字の計算",
+      "kind": "view",
+      "note": "置き換えは、大文字と小文字を区別しない。",
+      "calls": [
+        {
+          "answer": {
+            "results": [
+              {
+                "columns": [
+                  {
+                    "name": "Id",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": false
+                  },
+                  {
+                    "name": "Replaced",
+                    "type": "string",
+                    "sqlServer": "nvarchar(4000)",
+                    "nullable": true
+                  }
+                ],
+                "ordered": false,
+                "rows": [
+                  ["1","xbc"],
+                  ["10","かな"],
+                  ["11","カナ"],
+                  ["12","ｶﾅ"],
+                  ["13","\uD83D\uDE00"],
+                  ["14","x\uD83D\uDE00b"],
+                  ["15","xｂｃ"],
+                  ["16","xxx"],
+                  ["2","xBC"],
+                  ["3","xbc "],
+                  ["4",""],
+                  ["5"," "],
+                  ["7"," xbc"],
+                  ["8","xbd"],
+                  ["9","日本語"]
+                ]
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "FindText",
+      "group": "文字の計算",
+      "kind": "view",
+      "note": "位置は1から。無ければ0。",
+      "calls": [
+        {
+          "answer": {
+            "results": [
+              {
+                "columns": [
+                  {
+                    "name": "Id",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": false
+                  },
+                  {
+                    "name": "Position",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": true
+                  }
+                ],
+                "ordered": false,
+                "rows": [
+                  ["1","2"],
+                  ["10","0"],
+                  ["11","0"],
+                  ["12","0"],
+                  ["13","0"],
+                  ["14","4"],
+                  ["15","2"],
+                  ["16","0"],
+                  ["2","2"],
+                  ["3","2"],
+                  ["4","0"],
+                  ["5","0"],
+                  ["7","3"],
+                  ["8","2"],
+                  ["9","0"]
+                ]
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "TextToNumber",
+      "group": "文字の計算",
+      "kind": "view",
+      "note": "文字を整数にする。前後の空白は無視する。",
+      "calls": [
+        {
+          "answer": {
+            "results": [
+              {
+                "columns": [
+                  {
+                    "name": "Id",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": false
+                  },
+                  {
+                    "name": "Whole",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": true
+                  }
+                ],
+                "ordered": false,
+                "rows": [
+                  ["11","12"],
+                  ["12","-7"]
+                ]
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "EmptyToNumber",
+      "group": "文字の計算",
+      "kind": "view",
+      "note": "空の文字を整数にすると0。",
+      "calls": [
+        {
+          "answer": {
+            "results": [
+              {
+                "columns": [
+                  {
+                    "name": "Id",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": false
+                  },
+                  {
+                    "name": "Whole",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": true
+                  }
+                ],
+                "ordered": false,
+                "rows": [
+                  ["4","0"],
+                  ["5","0"]
+                ]
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "TextToNumberFails",
+      "group": "文字の計算",
+      "kind": "view",
+      "note": "読めない文字を整数にするとエラー。",
+      "calls": [
+        {
+          "answer": {
+            "results": [
+              {
+                "columns": [
+                  {
+                    "name": "Id",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": false
+                  },
+                  {
+                    "name": "Whole",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": true
+                  }
+                ],
+                "ordered": false,
+                "rows": []
+              }
+            ],
+            "error": {
+              "kind": "conversion",
+              "number": 245
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "ShortenText",
+      "group": "文字の計算",
+      "kind": "view",
+      "note": "短い型へ変えると、後ろを切る。",
+      "calls": [
+        {
+          "answer": {
+            "results": [
+              {
+                "columns": [
+                  {
+                    "name": "Id",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": false
+                  },
+                  {
+                    "name": "Short",
+                    "type": "string",
+                    "sqlServer": "nvarchar(2)",
+                    "nullable": true
+                  }
+                ],
+                "ordered": false,
+                "rows": [
+                  ["1","ab"],
+                  ["10","かな"],
+                  ["11","カナ"],
+                  ["12","ｶﾅ"],
+                  ["15","Ａｂ"],
+                  ["16","aA"],
+                  ["2","AB"],
+                  ["3","ab"],
+                  ["4",""],
+                  ["5"," "],
+                  ["7"," a"],
+                  ["8","ab"],
+                  ["9","日本"]
+                ]
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "LikeAnywhere",
+      "group": "LIKE",
+      "kind": "view",
+      "note": "% は0文字以上。大文字と小文字を区別しない。",
+      "calls": [
+        {
+          "answer": {
+            "results": [
+              {
+                "columns": [
+                  {
+                    "name": "Id",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": false
+                  }
+                ],
+                "ordered": false,
+                "rows": [
+                  ["1"],
+                  ["14"],
+                  ["15"],
+                  ["2"],
+                  ["3"],
+                  ["7"],
+                  ["8"]
+                ]
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "LikeOne",
+      "group": "LIKE",
+      "kind": "view",
+      "note": "_ はちょうど1文字。",
+      "calls": [
+        {
+          "answer": {
+            "results": [
+              {
+                "columns": [
+                  {
+                    "name": "Id",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": false
+                  }
+                ],
+                "ordered": false,
+                "rows": [
+                  ["1"],
+                  ["15"],
+                  ["2"],
+                  ["8"]
+                ]
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "LikeUnicodeTail",
+      "group": "LIKE",
+      "kind": "view",
+      "note": "nvarchar では、値の後ろの空白を無視しない。",
+      "calls": [
+        {
+          "answer": {
+            "results": [
+              {
+                "columns": [
+                  {
+                    "name": "Id",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": false
+                  }
+                ],
+                "ordered": false,
+                "rows": [
+                  ["1"],
+                  ["15"],
+                  ["2"]
+                ]
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "LikeTail",
+      "group": "LIKE",
+      "kind": "view",
+      "note": "varchar では、値の後ろの空白を無視する。",
+      "calls": [
+        {
+          "answer": {
+            "results": [
+              {
+                "columns": [
+                  {
+                    "name": "Id",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": false
+                  }
+                ],
+                "ordered": false,
+                "rows": [
+                  ["1"],
+                  ["2"],
+                  ["3"]
+                ]
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "LikeSet",
+      "group": "LIKE",
+      "kind": "view",
+      "note": "[ ] は、中のどれか1文字。",
+      "calls": [
+        {
+          "answer": {
+            "results": [
+              {
+                "columns": [
+                  {
+                    "name": "Id",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": false
+                  }
+                ],
+                "ordered": false,
+                "rows": [
+                  ["1"],
+                  ["2"],
+                  ["3"],
+                  ["8"]
+                ]
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "LikeNotSet",
+      "group": "LIKE",
+      "kind": "view",
+      "note": "[^ ] は、中のどれでもない1文字。",
+      "calls": [
+        {
+          "answer": {
+            "results": [
+              {
+                "columns": [
+                  {
+                    "name": "Id",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": false
+                  }
+                ],
+                "ordered": false,
+                "rows": [
+                  ["11"],
+                  ["12"],
+                  ["13"],
+                  ["14"],
+                  ["15"],
+                  ["5"],
+                  ["7"]
+                ]
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "LikeEscape",
+      "group": "LIKE",
+      "kind": "view",
+      "note": "ESCAPE で、記号をただの文字にする。",
+      "calls": [
+        {
+          "answer": {
+            "results": [
+              {
+                "columns": [
+                  {
+                    "name": "Id",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": false
+                  },
+                  {
+                    "name": "Percentage",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": false
+                  },
+                  {
+                    "name": "Underline",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": false
+                  }
+                ],
+                "ordered": false,
+                "rows": [
+                  ["1","0","0"],
+                  ["10","0","1"],
+                  ["11","0","0"],
+                  ["12","0","0"],
+                  ["13","0","0"],
+                  ["14","0","0"],
+                  ["15","0","0"],
+                  ["16","0","0"],
+                  ["2","0","0"],
+                  ["3","0","0"],
+                  ["4","0","0"],
+                  ["5","0","0"],
+                  ["7","0","0"],
+                  ["8","0","0"],
+                  ["9","1","0"]
+                ]
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "LikeNot",
+      "group": "LIKE",
+      "kind": "view",
+      "note": "LIKE の否定も、NULL の行は選ばない。",
+      "calls": [
+        {
+          "answer": {
+            "results": [
+              {
+                "columns": [
+                  {
+                    "name": "Id",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": false
+                  }
+                ],
+                "ordered": false,
+                "rows": [
+                  ["10"],
+                  ["11"],
+                  ["12"],
+                  ["13"],
+                  ["16"],
+                  ["4"],
+                  ["5"],
+                  ["9"]
+                ]
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "SortExact",
+      "group": "手続き",
+      "kind": "procedure",
+      "note": "文字の番号の順。",
+      "calls": [
+        {
+          "answer": {
+            "results": [
+              {
+                "columns": [
+                  {
+                    "name": "Id",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": false
+                  },
+                  {
+                    "name": "Exact",
+                    "type": "string",
+                    "sqlServer": "nvarchar(20)",
+                    "nullable": false
+                  }
+                ],
+                "ordered": true,
+                "rows": [
+                  ["4",""],
+                  ["5"," "],
+                  ["7"," abc"],
+                  ["2","ABC"],
+                  ["16","aAa"],
+                  ["1","abc"],
+                  ["3","abc "],
+                  ["8","abd"],
+                  ["14","a\uD83D\uDE00b"],
+                  ["10","かな"],
+                  ["11","カナ"],
+                  ["9","日本語"],
+                  ["13","\uD83D\uDE00"],
+                  ["15","Ａｂｃ"],
+                  ["12","ｶﾅ"]
+                ]
+              }
+            ],
+            "returned": "0",
+            "openTransactions": "0",
+            "tables": {
+              "Work": [
+                ["1","one","10.5","5"],
+                ["2","two",null,"3"],
+                ["3","three","0.01","0"]
+              ],
+              "Journal": [
+                ["1","1","first"]
+              ]
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "SortIgnoresCase",
+      "group": "手続き",
+      "kind": "procedure",
+      "note": "大文字と小文字を区別しない順。",
+      "calls": [
+        {
+          "answer": {
+            "results": [
+              {
+                "columns": [
+                  {
+                    "name": "Id",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": false
+                  },
+                  {
+                    "name": "Code",
+                    "type": "string",
+                    "sqlServer": "varchar(10)",
+                    "nullable": false
+                  }
+                ],
+                "ordered": true,
+                "rows": [
+                  ["4",""],
+                  ["16","aAa"],
+                  ["1","abc"],
+                  ["2","ABC"],
+                  ["3","abc "],
+                  ["8","abd"]
+                ]
+              }
+            ],
+            "returned": "0",
+            "openTransactions": "0",
+            "tables": {
+              "Work": [
+                ["1","one","10.5","5"],
+                ["2","two",null,"3"],
+                ["3","three","0.01","0"]
+              ],
+              "Journal": [
+                ["1","1","first"]
+              ]
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "CallFunction",
+      "group": "関数",
+      "kind": "view",
+      "note": "ビューから関数を呼ぶ。引数は、関数の宣言の長さで切れる。",
+      "calls": [
+        {
+          "answer": {
+            "results": [
+              {
+                "columns": [
+                  {
+                    "name": "Id",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": false
+                  },
+                  {
+                    "name": "Joined",
+                    "type": "string",
+                    "sqlServer": "nvarchar(20)",
+                    "nullable": true
+                  }
+                ],
+                "ordered": false,
+                "rows": [
+                  ["1","abc12 x"],
+                  ["2","ABC12 x"],
+                  ["3","abc 1 x"],
+                  ["4","12345 x"],
+                  ["5"," 1234 x"],
+                  ["7"," abc1 x"],
+                  ["8","abd12 x"]
+                ]
+              }
+            ]
+          }
+        }
+      ]
+    }
+  ]
+}
