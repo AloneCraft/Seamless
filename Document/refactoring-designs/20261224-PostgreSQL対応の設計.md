@@ -530,7 +530,7 @@ ExternalTransferService(Server)
 
 ## 8. 許可が要る点
 
-1. **pgsqlparser 2.1.0 と、それが要る版の Google.Protobuf の取得。** 無ければ A7、B5、B6 が止まる。B1〜B4 は進む。
+1. **pgsqlparser 2.1.0 と、それが要る版の Google.Protobuf の取得。** 無ければ A7、B5、B6 が止まる。B1〜B4 は進む。どちらも nuget.org にある。pgsqlparser 2.1.0 は約9.5MB、MIT。Google.Protobuf は 3.36.2 が要り、約0.7MB、BSD-3-Clause（2026-12-24 に公開の説明で確かめた。まだ取得していない）。
 2. **試験用の PostgreSQL。** どちらかが要る。
    - 利用者が環境変数 `SEAMLESS_POSTGRESQL_TEST_CONNECTION` に、捨ててよい DB への接続を入れる。
    - 手元の `C:\Program Files\PostgreSQL\19\bin\` の部品で、`F:\Seamless\` の下に使い捨ての PostgreSQL を作る。別のポート、localhost だけ。終わったら自分が起動した分だけ止めて消す。

@@ -93,8 +93,10 @@ internal sealed class PostgreSqlExporter:DatabaseExporter{
         await server.OpenAsync(token).ConfigureAwait(false);
         if(server.PostgreSqlVersion.Major<MinimumVersion){throw new InvalidDataException(VersionProblem(server.PostgreSqlVersion.Major));}
         var name="\""+options.DatabaseName.Replace("\"","\"\"",StringComparison.Ordinal)+"\"";
+        // 作る途中で止めると、作れたかどうかが分からず、空の DB が残りうる。最後まで待ち、取り消しは、この後の作業で確かめる。
+        token.ThrowIfCancellationRequested();
         // 列と式には、比べ方を必ず書く。サーバーの設定で答えが変わらないように、DB の既定も決めておく。
-        try{await ExecuteAsync(server,"CREATE DATABASE "+name+" TEMPLATE template0 ENCODING 'UTF8' LOCALE_PROVIDER builtin BUILTIN_LOCALE 'C.UTF-8' LOCALE 'C'",token).ConfigureAwait(false);}
+        try{await ExecuteAsync(server,"CREATE DATABASE "+name+" TEMPLATE template0 ENCODING 'UTF8' LOCALE_PROVIDER builtin BUILTIN_LOCALE 'C.UTF-8' LOCALE 'C'",CancellationToken.None).ConfigureAwait(false);}
         catch(PostgresException error)when(error.SqlState==PostgresErrorCodes.DuplicateDatabase){throw new InvalidDataException($"PostgreSQL に DB '{options.DatabaseName}' が既にあります。別の名前を指定してください。",error);}
         var identity=await IdentityAsync().ConfigureAwait(false);
         try{return await FillAsync().ConfigureAwait(false);}
