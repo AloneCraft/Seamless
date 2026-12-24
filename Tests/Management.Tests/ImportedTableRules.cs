@@ -106,4 +106,50 @@ public sealed class ImportedTableRules{
             Assert.Contains("[Due]>=getdate()",Assert.Single(restored["Due"].CheckConstraints).Definition,StringComparison.Ordinal);
         }finally{context.Unload();}
     }
+
+    /// <summary>C# の予約語と同じ名前の DB、スキーマ、表も、ほかの名前と同じに取り込めて、SQL から使え、書き出しの目録へ戻ること。</summary>
+    [Theory,InlineData("KeywordNames","app","Items"),InlineData("KeywordNames","public","Items"),InlineData("namespace","class","event")]
+    public void DatabasesNamedLikeKeywordsWork(string databaseName,string schema,string name){
+        DatabaseType integer=new(DatabaseTypeKind.Int32,false,SqlTypeName:"int"),text=new(DatabaseTypeKind.String,false,40,SqlTypeName:"nvarchar",Collation:TextOrder);
+        var items=new TableCatalog(name,[new(1,"Id",integer,false),new(2,"Name",text,false),new(3,"Price",integer,false,"((5))")],new("PK_Items",[new("Id",false)]),
+            checkConstraints:[new("CK_Price","([Price]>(0))",false)]);
+        var lines=new TableCatalog("Lines",[new(1,"Id",integer,false),new(2,"Item",integer,false)],new("PK_Lines",[new("Id",false)]),
+            foreignKeys:[new("FK_Lines_Items",schema,name,[("Item","Id")],"NO_ACTION","NO_ACTION")]);
+        var source=$"[{schema}].[{name}]";
+        var generated=CSharpDatabaseGenerator.GenerateManagedImport(new(databaseName,[new(schema,[items,lines],[
+                new("Cheap",[new(1,"Id",integer,false),new(2,"Price",integer,false)],null,$"CREATE VIEW [{schema}].Cheap AS SELECT Id,Price FROM {source} WHERE Price<10")
+            ],[
+                new(schema,"PriceFrom",RoutineKind.ScalarFunction,integer with{IsNullable=true},[new(1,"@value",integer,false)],[],$"CREATE FUNCTION [{schema}].PriceFrom(@value int) RETURNS int AS BEGIN DECLARE @price int;SELECT @price=Price FROM {source} WHERE Id=@value;RETURN @price; END",false,0,1){SourceObjectType="FN"},
+                new(schema,"PriceOf",RoutineKind.TableFunction,null,[new(1,"@id",integer,false)],[new(1,"Price",integer,false)],
+                    $"CREATE FUNCTION [{schema}].PriceOf(@id int) RETURNS TABLE AS RETURN SELECT Price FROM {source} WHERE Id=@id",false,1,0){SourceObjectType="IF"},
+                new(schema,"Raise",RoutineKind.StoredProcedure,null,[new(1,"@id",integer,false)],[],
+                    $"CREATE PROCEDURE [{schema}].Raise @id int AS UPDATE {source} SET Price=Price*2 WHERE Id=@id;",true,0,1){SourceObjectType="P"}
+            ])],TextOrder),new ViewImportOptions(new SqlServerViewTranslator()){PreserveDuplicateRows=true});
+        Assert.Empty(generated.Compatibility.Where(static issue=>issue.Code!="PROCEDURE_STOPS_ON_ERROR"));
+        using var build=new RuntimeCompiler().Compile(new("keyword-names",[..generated.Files.Select(static file=>new SourceFile(file.RelativePath,file.Content))],[]));
+        Assert.True(build.AssemblyBytes.Length>0,string.Join("\n",build.Result.Diagnostics.Select(static item=>item.Message)));
+        var context=new ManagedLoadContext();
+        try{
+            using var image=new MemoryStream(build.AssemblyBytes);
+            var type=context.LoadFromStream(image).GetType(generated.TypeFullName,true)!;
+            using var database=(DatabaseContainer)Activator.CreateInstance(type,[DatabaseContainerOptions.InMemory with{RecordSerialization=DatabaseRecordSerialization.CanonicalV1}])!;
+            var engine=new SqlExecutionEngine(new InProcessDatabaseAdapter(database));
+            using var session=new SessionContext(1,databaseName);
+            foreach(var sql in new[]{$"INSERT {source}(Id,Name) VALUES(1,N'a')",$"INSERT {source}(Id,Name,Price) VALUES(2,N'b',20)",$"INSERT [{schema}].Lines(Id,Item) VALUES(1,2)"}){engine.Execute(sql,session);}
+            int[] Read(string sql)=>[..engine.Execute(sql,session).Rows.Select(static row=>Convert.ToInt32(row[0],CultureInfo.InvariantCulture))];
+            Assert.Equal([1],Read($"SELECT Id FROM [{schema}].Cheap"));
+            Assert.Equal([20],Read($"SELECT i.Price FROM [{schema}].Lines l JOIN {source} i ON i.Id=l.Item"));
+            Assert.Throws<ForeignKeyViolationException>(()=>engine.Execute($"INSERT [{schema}].Lines(Id,Item) VALUES(2,9)",session));
+            Assert.Equal(547,Assert.Throws<Seamless.Database.Query.SqlQueryException>(()=>engine.Execute($"INSERT {source}(Id,Name,Price) VALUES(3,N'c',0)",session)).Number);
+            var catalog=PublishedSqlObjects.BindAuthoredTableRules(type,SeamlessCatalogReader.Read(type).Catalog,CancellationToken.None);
+            var restored=Assert.Single(catalog.Schemas);
+            Assert.Equal(schema,restored.Name);
+            Assert.Equal(new[]{"Lines",name}.Order(StringComparer.Ordinal),restored.Tables.Select(static table=>table.Name).Order(StringComparer.Ordinal));
+            Assert.Equal((schema,name),restored.Tables.Single(static table=>table.Name=="Lines").ForeignKeys.Select(static key=>(key.ReferencedSchema,key.ReferencedTable)).Single());
+            var problems=new List<string>();
+            var objects=PublishedSqlObjects.ReadObjects(type,catalog,[(schema,"Cheap")],[(schema,"PriceFrom"),(schema,"PriceOf"),(schema,"Raise")],CancellationToken.None,previewErrors:problems);
+            Assert.True(problems.Count==0,string.Join("\n",problems));
+            Assert.Equal(["Cheap","PriceFrom","PriceOf","Raise"],objects.Where(item=>item.Definition.Schema==schema).Select(static item=>item.Definition.Name).Order(StringComparer.Ordinal));
+        }finally{context.Unload();}
+    }
 }
