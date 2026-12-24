@@ -1,0 +1,229 @@
+using Seamless.Database.Compilation;
+using Seamless.Database.Rdbms;
+using Seamless.Database.SqlTranslation;
+
+namespace Seamless.Database.Oracle;
+
+/// <summary>
+/// Oracle で NULL になる値の、元の意味。Oracle は、長さ0の文字とバイト列を NULL として扱う。
+/// </summary>
+/// <param name="Null">元の値が NULL になりうる。</param>
+/// <param name="Empty">元の値が空の文字列(長さ0のバイト列)になりえて、Oracle では NULL になる。</param>
+/// <param name="Large">CLOB か BLOB。長さ0の値を、NULL と別に持てる。</param>
+/// <param name="Long">大文字と小文字などを区別しない比べ方で、比べる値が途中で切られるほど長くなりうる。表の列は、表の CHECK で防ぐので、当てはまらない。</param>
+internal readonly record struct OracleTextState(bool Null,bool Empty,bool Large=false,bool Long=false){
+    /// <summary>NULL を見ても、元が NULL か空かが分からない。</summary>
+    internal bool IsAmbiguous=>this.Null&&this.Empty;
+}
+
+/// <summary>
+/// 意味の並びの式ごとに、Oracle の NULL が何を表すかを求める。
+/// filled は、空の文字列を持たない列。
+/// 列は、C# の型で決まる。NULL を許さない列の NULL は空の文字列。NULL を許す列に空の文字列がある表は、行を書く前に断るので、NULL は NULL。
+/// </summary>
+internal sealed class OracleTextStates(NativeTypeSource source,NativeExpressionTypes types,IReadOnlySet<(string Schema,string Table,string Column)>? filled=null){
+    private static readonly OracleTextState Missing=new(true,false);
+    private readonly Dictionary<NativeExpression,OracleTextState> states=new(ReferenceEqualityComparer.Instance);
+    private readonly Dictionary<object,Dictionary<string,OracleTextState>> rows=new(ReferenceEqualityComparer.Instance);
+    private readonly List<Dictionary<string,OracleTextState>> outer=[];
+    private readonly HashSet<NativeScalarFunction> calling=[];
+    private Dictionary<string,OracleTextState> row=[];
+    // まとめた結果の中か。まとまりには必ず行があるので、集めた値が「行が無いための NULL」にならない。
+    private bool grouped;
+    internal Dictionary<string,OracleTextState> Parameters{get;}=new(StringComparer.OrdinalIgnoreCase);
+
+    internal static OracleTextState Parameter(NativeParameter parameter)=>parameter.ClrType is "System.String" or "System.Byte[]"?new(parameter.IsNullable,!parameter.IsNullable,Long:true):Missing;
+    internal OracleTextState Get(NativeExpression expression)=>this.states.TryGetValue(expression,out var state)?state:this.Of(expression);
+    internal IReadOnlyDictionary<string,OracleTextState> Before(NativeQueryStage stage)=>this.rows.GetValueOrDefault(stage)??[];
+    internal IReadOnlyDictionary<string,OracleTextState> After(NativeQuery query)=>this.rows.GetValueOrDefault(query)??[];
+    internal static OracleTextState Either(OracleTextState left,OracleTextState right)=>new(left.Null||right.Null,left.Empty||right.Empty,left.Large||right.Large,left.Long||right.Long);
+    private static bool HoldsText(SqlTypeDescriptor? type)=>type is not null&&(SqlTypeRules.IsString(type)||SqlTypeRules.IsBinary(type));
+    private OracleTextState Column(NativeTable table,NativeColumn column){
+        var type=source.Column(table.Schema,table.Name,column);
+        if(!HoldsText(type)){return new(column.IsNullable,false);}
+        var large=OracleWriter.IsLarge(type!);
+        // キーの列に空の文字列がある表は、行を書く前に断る。長さの決まった文字は、空白で埋めて持つ。
+        var never=large||filled?.Contains((table.Schema,table.Name,column.Name))==true||type!.Name is "char" or "nchar" or "binary"||table.PrimaryKey.Contains(column.Name)
+            ||source.Catalog?.Schemas.FirstOrDefault(schema=>schema.Name==table.Schema)?.Tables.Any(item=>item.Name==table.Name)==true&&source.IsUnique(table.Schema,table.Name,column.Name);
+        return new(column.IsNullable,!column.IsNullable&&!never,large);
+    }
+
+    // ---- 問い合わせ ----
+    internal Dictionary<string,OracleTextState> Query(NativeQuery query){
+        var enclosing=(this.row,this.grouped);
+        try{
+            this.grouped=false;
+            this.row=query.Singleton is not null?new(StringComparer.Ordinal){["Value"]=default}
+                :query.Table is{} table?table.Columns.ToDictionary(static column=>column.Name,column=>this.Column(table,column),StringComparer.Ordinal):[];
+            foreach(var stage in query.Stages){this.Stage(stage);}
+            return this.rows[query]=query.VisibleResultColumns is{} count&&count<this.row.Count?this.row.Take(count).ToDictionary(StringComparer.Ordinal):this.row;
+        }finally{(this.row,this.grouped)=enclosing;}
+    }
+    private void Stage(NativeQueryStage stage){
+        // 同じ段の実体が2か所にあり、行が違えば、どちらの意味もありうる。
+        this.rows[stage]=this.rows.TryGetValue(stage,out var known)
+            ?this.row.ToDictionary(static pair=>pair.Key,pair=>known.TryGetValue(pair.Key,out var other)?Either(pair.Value,other):pair.Value,StringComparer.Ordinal):this.row;
+        switch(stage){
+            case NativeFilter filter:_=this.Of(filter.Predicate);break;
+            case NativeSelect select:{
+                var result=new Dictionary<string,OracleTextState>(StringComparer.Ordinal);
+                foreach(var column in select.Columns){result[column.Name]=this.Of(column.Expression);}
+                (this.row,this.grouped)=(result,false);
+                break;
+            }
+            case NativeOrder order:_=this.Of(order.Ordering.Expression);break;
+            case NativeLimit limit:
+                _=this.Of(limit.Count);
+                foreach(var key in limit.Order){_=this.Of(key.Expression);}
+                break;
+            case NativeGroup group:
+                foreach(var key in group.Keys){
+                    var state=this.Of(key);
+                    // 小計の行では、キーが NULL になる。
+                    if(group.Rollup){this.states[key]=state with{Null=true};}
+                }
+                this.grouped=!group.Keys.IsEmpty&&!group.Rollup;
+                if(group.Rollup){this.row=this.row.ToDictionary(static pair=>pair.Key,static pair=>pair.Value with{Null=true},StringComparer.Ordinal);}
+                break;
+            case NativeAggregate aggregate:
+                this.row=new(StringComparer.Ordinal){["Value"]=aggregate.Expression is{} value?this.Of(value) with{Null=true}:Missing};
+                break;
+            case NativeJoin join:{
+                var left=this.row;
+                foreach(var key in join.Keys){_=this.Of(key.Left);}
+                var right=this.Query(join.Right);
+                this.row=right;
+                foreach(var key in join.Keys){_=this.Of(key.Right);}
+                this.row=Joined(left,right);
+                if(join.On is{} on){_=this.Of(on);}
+                // 相手の行が無ければ、右側の列はどれも NULL になる。
+                if(join.IsLeft){this.row=Joined(left,right.ToDictionary(static pair=>pair.Key,static pair=>pair.Value with{Null=true},StringComparer.Ordinal));}
+                break;
+            }
+            case NativeSetOperation set:{
+                var right=this.Query(set.Right);
+                this.row=this.row.ToDictionary(static pair=>pair.Key,pair=>right.TryGetValue(pair.Key,out var other)&&set.Operator!="Except"?Either(pair.Value,other):pair.Value,StringComparer.Ordinal);
+                break;
+            }
+            case NativeXmlApply:this.row=[];break;
+        }
+        static Dictionary<string,OracleTextState> Joined(Dictionary<string,OracleTextState> left,Dictionary<string,OracleTextState> right)=>
+            left.Select(static pair=>KeyValuePair.Create("Item1."+pair.Key,pair.Value)).Concat(right.Select(static pair=>KeyValuePair.Create("Item2."+pair.Key,pair.Value))).ToDictionary(StringComparer.Ordinal);
+    }
+
+    // ---- 式 ----
+    private OracleTextState Of(NativeExpression expression){
+        var state=this.Compute(expression);
+        // 型の長さが短ければ、どんな値でも切られない。
+        if(state.Long&&types.Find(expression) is{Length:>0 and<=OracleCollation.SafeLength}){state=state with{Long=false};}
+        if(this.states.TryGetValue(expression,out var known)){state=Either(state,known);}
+        return this.states[expression]=state;
+    }
+    private OracleTextState Compute(NativeExpression expression){
+        switch(expression){
+            case NativeColumnExpression column:
+                return (column.OuterDepth==0?this.row:column.OuterDepth<=this.outer.Count?this.outer[^column.OuterDepth]:[]).GetValueOrDefault(column.Name,Missing);
+            case NativeParameterExpression parameter:return this.Parameters.GetValueOrDefault(parameter.Name,Missing);
+            case NativeConstantExpression constant:return new(constant.Value is null,constant.Value is ""||constant.Value is byte[]{Length:0},Long:constant.Value is string{Length:>OracleCollation.SafeLength});
+            case NativeUnaryExpression unary:return this.Of(unary.Operand) with{Empty=false};
+            case NativeBinaryExpression binary:
+                _=this.Of(binary.Left);
+                _=this.Of(binary.Right);
+                return Missing;
+            case NativeGroupedAggregate aggregate:{
+                if(aggregate.Operand is null){return default;}
+                var state=this.Of(aggregate.Operand);
+                return aggregate.Function is "COUNT" or "COUNT_BIG"?default:aggregate.Function is "MIN" or "MAX"?state with{Null=state.Null||!this.grouped}:Missing;
+            }
+            case NativeSqlConversion conversion:{
+                var state=this.Of(conversion.Operand);
+                var to=NativeTypeSource.Parse(conversion.Type);
+                if(!HoldsText(to)){return state with{Empty=false,Large=false};}
+                if(to.Name is "char" or "nchar" or "binary"){return state with{Empty=false,Large=false};}
+                // 長さの決まった文字は後ろの空白も持つので、変換しても空にならない。
+                return state.Large&&!OracleWriter.IsLarge(to)?state with{Empty=true,Large=false,Long=true}:state;
+            }
+            case NativeScalarQuery scalar:
+                this.outer.Add(this.row);
+                try{return this.Query(scalar.Query).Values.FirstOrDefault(Missing) with{Null=true};}finally{this.outer.RemoveAt(this.outer.Count-1);}
+            case NativeScalarCall call:
+                foreach(var argument in call.Arguments){_=this.Of(argument);}
+                return source.Function(call.Schema,call.Name) is{} function?this.Function(function):Missing;
+            case NativeSqlOperator operation:return this.Operator(operation);
+            default:return Missing;
+        }
+    }
+    /// <summary>関数の戻り値。</summary>
+    internal OracleTextState Function(NativeScalarFunction function){
+        // 自分を呼ぶ関数の途中では決まらない。どちらの意味もありうるとする。
+        if(!this.calling.Add(function)){return new(true,true);}
+        var enclosing=this.Parameters.ToArray();
+        try{
+            this.Parameters.Clear();
+            foreach(var parameter in function.Parameters){this.Parameters[parameter.Name]=Parameter(parameter);}
+            var state=this.Compute(function.Result);
+            return HoldsText(NativeTypeSource.Parse(function.ReturnSqlType))?state with{Large=false}:state with{Empty=false,Large=false};
+        }finally{
+            this.calling.Remove(function);
+            this.Parameters.Clear();
+            foreach(var (name,state) in enclosing){this.Parameters[name]=state;}
+        }
+    }
+    private OracleTextState Operator(NativeSqlOperator operation){
+        var name=operation.Operator;
+        var operands=operation.Operands.Select(this.Of).ToArray();
+        if(name=="Function"&&operation.Operands[0] is NativeConstantExpression{Value:string function}){
+            name=function;
+            operands=operands[1..];
+        }
+        var expressions=name==operation.Operator?operation.Operands:operation.Operands[1..];
+        var first=operands.Length>0?operands[0]:Missing;
+        var any=operands.Any(static state=>state.Null);
+        switch(name.ToUpperInvariant()){
+            // 空白だけの文字は、空になる。
+            case "LTRIM" or "RTRIM" or "TRIM":return first with{Empty=!first.Large};
+            case "UPPER" or "LOWER":return first;
+            case "COLLATE" or "GROUPCOLLATION":return first;
+            // 先頭から取り出すなら、空でない値からは空にならない。
+            case "SUBSTRING":return new(any,!first.Large&&(first.Empty||Whole(expressions[1]) is not 1||Whole(expressions[2]) is not>0),first.Large,first.Long&&Whole(expressions[2]) is not<=OracleCollation.SafeLength);
+            case "LEFT" or "RIGHT":return new(any,!first.Large&&(first.Empty||Whole(expressions[1]) is not>0),first.Large,first.Long&&Whole(expressions[1]) is not<=OracleCollation.SafeLength);
+            case "REPLICATE":return new(any||Whole(expressions[1]) is not>=0,!first.Large&&(first.Empty||Whole(expressions[1]) is not>0),first.Large,Long:true);
+            case "SPACE":return new(any,Whole(expressions[0]) is not>0,Long:true);
+            case "REPLACE":return new(any,!first.Large&&(first.Empty||operands[2].Empty||operands[2].Large),first.Large,Long:true);
+            case "CONCAT" when operation.Operator=="Concat":return new(any,operands.All(static state=>state.Empty),operands.Any(static state=>state.Large),Long:true);
+            case "CONCAT" or "CONCATSTRINGS":return new(false,operands.All(static state=>state.Null||state.Empty),operands.Any(static state=>state.Large),Long:true);
+            case "CASE":{
+                var result=Either(operands[1],operands[2]);
+                // 「式 != "" ? 式 : null」の式は、空を返さない。
+                return operands[1].Empty&&!operands[2].Empty&&this.ExcludesEmpty(operation.Operands[0],operation.Operands[1])?result with{Empty=false}:result;
+            }
+            case "INTEGERSWITCH":return operands.Where((_,index)=>index%2==1||index==operands.Length-1).Aggregate(Either);
+            case "COALESCE" or "ISNULLVALUE" or "NONNULLLITERAL":return Either(first,operands[1]) with{Null=first.Null&&operands[1].Null};
+            case "ISNULL" or "EXISTS" or "BOOLEANVALUE" or "GROUPING" or "GETDATE" or "GETUTCDATE" or "SYSDATETIME" or "SYSUTCDATETIME":return default;
+            // 残りは、どれかの引数が NULL なら NULL になる計算。文字を返す物は、書く側が知っている形だけ。
+            default:return new(any||name is "SQRT" or "NULLIF",false);
+        }
+    }
+    /// <summary>整数の定数の値。定数でなければ null。</summary>
+    internal static long? Whole(NativeExpression expression)=>expression is NativeConstantExpression{Value:(byte or short or int or long) and var value}?Convert.ToInt64(value,global::System.Globalization.CultureInfo.InvariantCulture)
+        :expression is NativeUnaryExpression{Operator:"-",Operand:NativeConstantExpression operand}?-Whole(operand):null;
+    /// <summary>条件が真なら、値が空の文字列でないと分かるか。</summary>
+    private bool ExcludesEmpty(NativeExpression condition,NativeExpression value)=>condition switch{
+        NativeBinaryExpression{Operator:"&&"} both=>this.ExcludesEmpty(both.Left,value)||this.ExcludesEmpty(both.Right,value),
+        NativeBinaryExpression{Operator:"!=",Right:NativeConstantExpression{Value:""}} different=>Same(different.Left,value),
+        NativeBinaryExpression{Operator:"!=",Left:NativeConstantExpression{Value:""}} different=>Same(different.Right,value),
+        _=>false
+    };
+    // 同じ形の式か。並びの入れ物は中身で比べないので、文字にして比べる。
+    private static bool Same(NativeExpression left,NativeExpression right)=>ReferenceEquals(left,right)||Text(left)==Text(right);
+    private static string Text(NativeExpression expression)=>expression switch{
+        NativeColumnExpression column=>"列 "+column.OuterDepth+" "+column.Name,
+        NativeParameterExpression parameter=>"引数 "+parameter.Name,
+        NativeConstantExpression constant=>FormattableString.Invariant($"定数 {constant.Value?.GetType()} {(constant.Value as string)?.Length} {constant.Value}"),
+        NativeSqlConversion conversion=>"変換 "+conversion.Type+" "+conversion.Style+"("+Text(conversion.Operand)+")",
+        NativeSqlOperator operation=>operation.Operator+"("+string.Join("|",operation.Operands.Select(Text))+")",
+        _=>Guid.NewGuid().ToString()
+    };
+    /// <summary>式の型が文字かバイト列か。</summary>
+    internal bool IsText(NativeExpression expression)=>HoldsText(types.Find(expression));
+}
