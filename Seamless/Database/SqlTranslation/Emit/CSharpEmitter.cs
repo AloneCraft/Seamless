@@ -332,8 +332,8 @@ internal sealed partial class CSharpEmitter(bool tableRoutine=false,bool offerIm
                     return CrossJoin();
                 }
                 // 左右の表を = で結ぶ条件は、Set.Join(右側をキーで引く)のキーにする。残りの条件は結んだあとに絞る。
-                var leftRows=SqlBinder.RowsUnder(join.Left);
-                var rightRows=SqlBinder.RowsUnder(join.Right);
+                var leftRows=BoundTree.RowsUnder(join.Left);
+                var rightRows=BoundTree.RowsUnder(join.Right);
                 var leftKeys=new List<string>();
                 var rightKeys=new List<string>();
                 var residual=new List<BoundExpression>();
@@ -342,7 +342,7 @@ internal sealed partial class CSharpEmitter(bool tableRoutine=false,bool offerIm
                     &&join.Right is BoundTableFrom{AsOf:null,Row:{LocalSource:null,Relation.IsView:false}}
                     &&AppContext.TryGetSwitch(SqlViewTranslator.EarlyIntegerJoinPredicateSwitch,out var earlyEnabled)
                     &&earlyEnabled;
-                foreach(var conjunct in SqlBinder.Conjuncts(join.Condition)){
+                foreach(var conjunct in BoundTree.Conjuncts(join.Condition)){
                     if(conjunct is BoundComparison{Operation:"Equal"} equal&&this.EquiKeys(equal,scope,leftRows,rightRows,join,context,l,r) is{} keys){
                         leftKeys.Add(keys.Left);
                         rightKeys.Add(keys.Right);
@@ -431,21 +431,21 @@ internal sealed partial class CSharpEmitter(bool tableRoutine=false,bool offerIm
         if(join.Condition is null){
             return null;
         }
-        var leftRows=SqlBinder.RowsUnder(join.Left);
-        var rightRows=SqlBinder.RowsUnder(join.Right);
+        var leftRows=BoundTree.RowsUnder(join.Left);
+        var rightRows=BoundTree.RowsUnder(join.Right);
         var uniquePairs=!tableRoutine&&PhysicalTableSets(join);
         var rightRow=r;
         if(!uniquePairs){rightRow=$"{r}.Value";}
         var leftKeys=new List<string>();
         var rightKeys=new List<string>();
         var rightOnly=new List<BoundExpression>();
-        foreach(var conjunct in SqlBinder.Conjuncts(join.Condition)){
+        foreach(var conjunct in BoundTree.Conjuncts(join.Condition)){
             if(conjunct is BoundComparison{Operation:"Equal"} equal&&this.EquiKeys(equal,scope,leftRows,rightRows,join,context,l,rightRow) is{} keys){
                 leftKeys.Add(keys.Left);
                 rightKeys.Add(keys.Right);
                 continue;
             }
-            var rows=SqlBinder.RowsOf(conjunct,scope);
+            var rows=BoundTree.RowsOf(conjunct,scope);
             if(rows.IsSubsetOf(rightRows)&&!ContainsSubquery(conjunct)){
                 rightOnly.Add(conjunct);
                 continue;
@@ -498,7 +498,7 @@ internal sealed partial class CSharpEmitter(bool tableRoutine=false,bool offerIm
 
     private static bool ContainsSubquery(BoundExpression expression){
         var found=false;
-        SqlBinder.Visit(expression,node=>{
+        BoundTree.Visit(expression,node=>{
             if(node is BoundExists or BoundInSubquery or BoundScalarSubquery){
                 found=true;
             }
@@ -507,8 +507,8 @@ internal sealed partial class CSharpEmitter(bool tableRoutine=false,bool offerIm
     }
     // = の片側が左の表だけ、もう片側が右の表だけを参照していれば、両側のキーの式を返す。文字列は照合順序で等しいものを同じキーにする。
     private (string Left,string Right)? EquiKeys(BoundComparison equal,BoundScope scope,HashSet<RowBinding> leftRows,HashSet<RowBinding> rightRows,BoundJoinFrom join,Context context,string l,string r){
-        var a=SqlBinder.RowsOf(equal.Left,scope);
-        var b=SqlBinder.RowsOf(equal.Right,scope);
+        var a=BoundTree.RowsOf(equal.Left,scope);
+        var b=BoundTree.RowsOf(equal.Right,scope);
         BoundExpression leftSide;
         BoundExpression rightSide;
         if(a.Count>0&&b.Count>0&&a.IsSubsetOf(leftRows)&&b.IsSubsetOf(rightRows)){

@@ -170,7 +170,7 @@ internal sealed partial class SqlBinder(TranslationCatalog catalog,string xmlNam
         this.recursiveSource=input;
         var recursive=this.BindSpecification(step,null);
         if(recursive.Distinct||recursive.HasAggregates||recursive.GroupBy.Count!=0||recursive.Having is not null
-            ||!RowsUnder(recursive.From).Any(row=>row.LocalSource==input&&!row.Nullable)
+            ||!BoundTree.RowsUnder(recursive.From).Any(row=>row.LocalSource==input&&!row.Nullable)
             ||!recursive.Items.Select(item=>item.Expression.Type).SequenceEqual(types)){
             throw Unsupported(step,"SQLT004","再帰項の列型、結合または集約");
         }
@@ -226,7 +226,7 @@ internal sealed partial class SqlBinder(TranslationCatalog catalog,string xmlNam
             }
         }
         from??=new BoundUnitFrom();
-        AssignPaths(from,[],false);
+        BoundTree.AssignPaths(from,[],false);
         // 結合の条件は、FROM の表をすべて範囲に加えてから束縛する。
         foreach(var (join,condition) in joins){
             join.Condition=this.BindBoolean(condition,scope,false);
@@ -236,7 +236,7 @@ internal sealed partial class SqlBinder(TranslationCatalog catalog,string xmlNam
             if(where.Cursor is not null){
                 throw Unsupported(where,"SQLT036","WHERE CURRENT OF");
             }
-            select.Where=PushDownJoinConditions(this.BindBoolean(where.SearchCondition,scope,false),from,scope);
+            select.Where=BoundTree.PushDownJoinConditions(this.BindBoolean(where.SearchCondition,scope,false),from,scope);
         }
         if(query.GroupByClause is{} groupBy){
             if(groupBy.All||groupBy.GroupByOption is not (GroupByOption.None or GroupByOption.Rollup)){
@@ -294,9 +294,12 @@ internal sealed partial class SqlBinder(TranslationCatalog catalog,string xmlNam
         if(query.HavingClause is{} having){
             select.Having=this.BindBoolean(having.SearchCondition,scope,true);
         }
-        select.HasAggregates=select.SelectItems.Any(static item=>ContainsAggregate(item.Expression))||select.Having is not null&&ContainsAggregate(select.Having);
+        select.HasAggregates=select.SelectItems.Any(static item=>BoundTree.ContainsAggregate(item.Expression))||select.Having is not null&&BoundTree.ContainsAggregate(select.Having);
         if(select.GroupBy.Count>0||select.HasAggregates){
-            this.CheckGrouped(select);
+            // SQL Server の 8120。
+            if(BoundTree.Ungrouped(select) is{} item){
+                throw new TranslationUnsupportedException("SQLT040",$"列 {item.Name} は集約にも GROUP BY にも含まれていない(本物ではエラー 8120)。",0,0);
+            }
         }
         if(top is not null){
             if(select.HasAggregates){throw Unsupported(query,"SQLT033","集約と一緒の TOP");}
@@ -316,242 +319,6 @@ internal sealed partial class SqlBinder(TranslationCatalog catalog,string xmlNam
             }
             return key;
         }
-    }
-    // GROUP BY のある問い合わせで、集約の外の列は GROUP BY の式でなければならない(SQL Server の 8120)。
-    private void CheckGrouped(BoundSelect select){
-        foreach(var item in select.SelectItems){
-            if(!IsGroupedExpression(item.Expression,select)){
-                throw new TranslationUnsupportedException("SQLT040",$"列 {item.Name} は集約にも GROUP BY にも含まれていない(本物ではエラー 8120)。",0,0);
-            }
-        }
-    }
-    private static bool IsGroupedExpression(BoundExpression expression,BoundSelect select){
-        if(select.GroupBy.Contains(expression)){
-            return true;
-        }
-        return expression switch{
-            BoundAggregate or BoundGrouping=>true,
-            BoundColumn column=>column.Row.Scope!=select.Scope,
-            BoundLiteral=>true,
-            BoundConvert convert=>IsGroupedExpression(convert.Operand,select),
-            BoundArithmetic arithmetic=>IsGroupedExpression(arithmetic.Left,select)&&IsGroupedExpression(arithmetic.Right,select),
-            BoundConcat concat=>IsGroupedExpression(concat.Left,select)&&IsGroupedExpression(concat.Right,select),
-            BoundNegate negate=>IsGroupedExpression(negate.Operand,select),
-            BoundCall call=>call.Arguments.All(argument=>argument.Expression is null||IsGroupedExpression(argument.Expression,select)),
-            BoundCoalesce coalesce=>coalesce.Items.All(item=>IsGroupedExpression(item,select)),
-            BoundCase @case=>@case.Branches.All(branch=>IsGroupedExpression(branch.When,select)&&IsGroupedExpression(branch.Then,select))&&(@case.Else is null||IsGroupedExpression(@case.Else,select)),
-            BoundComparison comparison=>IsGroupedExpression(comparison.Left,select)&&IsGroupedExpression(comparison.Right,select),
-            BoundLogical logical=>IsGroupedExpression(logical.Left,select)&&IsGroupedExpression(logical.Right,select),
-            BoundNot not=>IsGroupedExpression(not.Operand,select),
-            BoundIsNull isNull=>IsGroupedExpression(isNull.Operand,select),
-            BoundNullIf nullIf=>IsGroupedExpression(nullIf.Left,select)&&IsGroupedExpression(nullIf.Right,select),
-            _=>false
-        };
-    }
-    internal static bool ContainsAggregate(BoundExpression expression)=>expression switch{
-        BoundAggregate=>true,
-        BoundConvert convert=>ContainsAggregate(convert.Operand),
-        BoundArithmetic arithmetic=>ContainsAggregate(arithmetic.Left)||ContainsAggregate(arithmetic.Right),
-        BoundConcat concat=>ContainsAggregate(concat.Left)||ContainsAggregate(concat.Right),
-        BoundNegate negate=>ContainsAggregate(negate.Operand),
-        BoundCall call=>call.Arguments.Any(static argument=>argument.Expression is not null&&ContainsAggregate(argument.Expression)),
-        BoundCoalesce coalesce=>coalesce.Items.Any(ContainsAggregate),
-        BoundCase @case=>@case.Branches.Any(static branch=>ContainsAggregate(branch.When)||ContainsAggregate(branch.Then))||@case.Else is not null&&ContainsAggregate(@case.Else),
-        BoundComparison comparison=>ContainsAggregate(comparison.Left)||ContainsAggregate(comparison.Right),
-        BoundLogical logical=>ContainsAggregate(logical.Left)||ContainsAggregate(logical.Right),
-        BoundNot not=>ContainsAggregate(not.Operand),
-        BoundIsNull isNull=>ContainsAggregate(isNull.Operand),
-        BoundNullIf nullIf=>ContainsAggregate(nullIf.Left)||ContainsAggregate(nullIf.Right),
-        _=>false
-    };
-    // ---- 条件の移動 ----
-    /// <summary>
-    /// WHERE の AND でつながった条件のうち、2つ以上の表にまたがるものを、それらを含む一番下の内部結合(またはクロス結合)の条件へ移す。
-    /// 内部結合では WHERE に書いても ON に書いても結果は同じなので、等結合をハッシュ結合で出せるようにするため。
-    /// 左外部結合の NULL になりうる側へは移さない。残った条件を返す(無ければ null)。
-    /// </summary>
-    private static BoundExpression? PushDownJoinConditions(BoundExpression where,BoundFrom from,BoundScope scope){
-        var remaining=new List<BoundExpression>();
-        foreach(var conjunct in Conjuncts(where)){
-            var rows=RowsOf(conjunct,scope);
-            if(rows.Count<2||!Place(from,conjunct,rows)){
-                remaining.Add(conjunct);
-            }
-        }
-        if(remaining.Count==0){
-            return null;
-        }
-        return remaining.Aggregate(static (left,right)=>new BoundLogical('&',left,right));
-    }
-    internal static IEnumerable<BoundExpression> Conjuncts(BoundExpression expression){
-        if(expression is BoundLogical{Operation:'&'} and){
-            return Conjuncts(and.Left).Concat(Conjuncts(and.Right));
-        }
-        return [expression];
-    }
-    // 条件が参照する、この範囲の表。
-    internal static HashSet<RowBinding> RowsOf(BoundExpression expression,BoundScope scope){
-        var rows=new HashSet<RowBinding>();
-        Visit(expression,expression=>{
-            if(expression is BoundColumn column&&column.Row.Scope==scope){
-                rows.Add(column.Row);
-            }
-        });
-        return rows;
-    }
-    internal static HashSet<RowBinding> RowsUnder(BoundFrom from){
-        var rows=new HashSet<RowBinding>();
-        void Walk(BoundFrom node){
-            switch(node){
-                case BoundTableFrom table:
-                    rows.Add(table.Row);
-                    break;
-                case BoundFilteredTableFrom filtered:
-                    rows.Add(filtered.Table.Row);
-                    break;
-                case BoundExpandedViewFrom expanded:
-                    rows.Add(expanded.Row);
-                    break;
-                case BoundDerivedFrom derived:
-                    rows.Add(derived.Row);
-                    break;
-                case BoundNodesFrom nodes:
-                    rows.Add(nodes.Row);
-                    break;
-                case BoundJoinFrom join:
-                    Walk(join.Left);
-                    Walk(join.Right);
-                    break;
-            }
-        }
-        Walk(from);
-        return rows;
-    }
-    private static bool Place(BoundFrom from,BoundExpression conjunct,HashSet<RowBinding> rows){
-        // APPLY の右側(nodes)は左の行ごとに作るので、条件を移さない。
-        if(from is not BoundJoinFrom join||join.Kind==JoinKind.Left||join.Right is BoundNodesFrom){
-            return false;
-        }
-        if(rows.IsSubsetOf(RowsUnder(join.Left))){
-            return Place(join.Left,conjunct,rows);
-        }
-        if(rows.IsSubsetOf(RowsUnder(join.Right))){
-            return Place(join.Right,conjunct,rows);
-        }
-        if(!rows.IsSubsetOf(RowsUnder(join))){
-            return false;
-        }
-        if(join.Condition is null){
-            join.Condition=conjunct;
-        }else{
-            join.Condition=new BoundLogical('&',join.Condition,conjunct);
-        }
-        return true;
-    }
-    // 副問い合わせの中までたどる。
-    internal static void Visit(BoundExpression expression,Action<BoundExpression> action){
-        action(expression);
-        switch(expression){
-            case BoundConvert convert:
-                Visit(convert.Operand,action);
-                break;
-            case BoundArithmetic arithmetic:
-                Visit(arithmetic.Left,action);
-                Visit(arithmetic.Right,action);
-                break;
-            case BoundConcat concat:
-                Visit(concat.Left,action);
-                Visit(concat.Right,action);
-                break;
-            case BoundNegate negate:
-                Visit(negate.Operand,action);
-                break;
-            case BoundComparison comparison:
-                Visit(comparison.Left,action);
-                Visit(comparison.Right,action);
-                break;
-            case BoundLogical logical:
-                Visit(logical.Left,action);
-                Visit(logical.Right,action);
-                break;
-            case BoundNot not:
-                Visit(not.Operand,action);
-                break;
-            case BoundIsNull isNull:
-                Visit(isNull.Operand,action);
-                break;
-            case BoundLike like:
-                Visit(like.Value,action);
-                Visit(like.Pattern,action);
-                break;
-            case BoundIn @in:
-                Visit(@in.Value,action);
-                foreach(var item in @in.Items){
-                    Visit(item,action);
-                }
-                break;
-            case BoundInSubquery inSubquery:
-                Visit(inSubquery.Value,action);
-                VisitQuery(inSubquery.Query,action);
-                break;
-            case BoundExists exists:
-                VisitQuery(exists.Query,action);
-                break;
-            case BoundScalarSubquery scalar:
-                VisitQuery(scalar.Query,action);
-                break;
-            case BoundCase @case:
-                foreach(var (when,then) in @case.Branches){
-                    Visit(when,action);
-                    Visit(then,action);
-                }
-                if(@case.Else is not null){
-                    Visit(@case.Else,action);
-                }
-                break;
-            case BoundCoalesce coalesce:
-                foreach(var item in coalesce.Items){
-                    Visit(item,action);
-                }
-                break;
-            case BoundNullIf nullIf:
-                Visit(nullIf.Left,action);
-                Visit(nullIf.Right,action);
-                break;
-            case BoundCall call:
-                foreach(var argument in call.Arguments){
-                    if(argument.Expression is not null){
-                        Visit(argument.Expression,action);
-                    }
-                }
-                break;
-            case BoundAggregate aggregate:
-                if(aggregate.Argument is not null){
-                    Visit(aggregate.Argument,action);
-                }
-                if(aggregate.Separator is not null){
-                    Visit(aggregate.Separator,action);
-                }
-                break;
-        }
-    }
-    private static void VisitQuery(BoundSelect query,Action<BoundExpression> action){
-        if(query.Where is not null){
-            Visit(query.Where,action);
-        }
-        foreach(var item in query.SelectItems){
-            Visit(item.Expression,action);
-        }
-        void Walk(BoundFrom node){
-            if(node is BoundJoinFrom join){
-                if(join.Condition is not null){
-                    Visit(join.Condition,action);
-                }
-                Walk(join.Left);
-                Walk(join.Right);
-            }
-        }
-        Walk(query.From);
     }
     // ---- FROM ----
     private BoundFrom BindTableReference(TableReference reference,BoundScope scope,List<(BoundJoinFrom Join,BooleanExpression Condition)> joins){
@@ -629,29 +396,6 @@ internal sealed partial class SqlBinder(TranslationCatalog catalog,string xmlNam
                 throw Unsupported(reference,"SQLT054",reference.GetType().Name);
         }
     }
-    private static void AssignPaths(BoundFrom from,List<PathSegment> prefix,bool nullable){
-        from.Prefix=prefix;
-        switch(from){
-            case BoundTableFrom table:
-                table.Row.Path=prefix;
-                table.Row.Nullable=nullable;
-                break;
-            case BoundDerivedFrom derived:
-                derived.Row.Path=prefix;
-                derived.Row.Nullable=nullable;
-                break;
-            case BoundNodesFrom nodes:
-                nodes.Row.Path=prefix;
-                nodes.Row.Nullable=nullable;
-                break;
-            case BoundJoinFrom join:{
-                AssignPaths(join.Left,[..prefix,new("Item1",false)],nullable);
-                var rightNullable=join.Kind==JoinKind.Left;
-                AssignPaths(join.Right,[..prefix,new("Item2",rightNullable)],nullable||rightNullable);
-                break;
-            }
-        }
-    }
     private IEnumerable<RowBinding> StarRows(SelectStarExpression star,BoundScope scope){
         if(star.Qualifier is null){
             return scope.Rows;
@@ -717,18 +461,12 @@ internal sealed partial class SqlBinder(TranslationCatalog catalog,string xmlNam
             if(SqlTypeRules.IsString(type)){this.derivedLabels[column]=this.Label(query,index);}
             columns.Add(column);
         }
-        var identity=!IsSetLike(query);
+        var identity=!BoundTree.IsSetLike(query);
         var relation=new CatalogRelation("",alias,"",CSharpEmitter.TupleType(types,identity),columns){InternalValues=true};
         var row=new RowBinding(scope,alias,relation);
         scope.Rows.Add(row);
         return new BoundDerivedFrom(row,query,types,identity);
     }
-    // 結果が初めから重複を持たない問い合わせか(GROUP BY・集約・DISTINCT、UNION・INTERSECT・EXCEPT)。
-    private static bool IsSetLike(BoundQuery query)=>query switch{
-        BoundSelect select=>select.GroupBy.Count>0||select.HasAggregates||select.Distinct,
-        BoundSetQuery set=>!set.All,
-        _=>true
-    };
     /// <summary>集合演算の左右の列の型を、共通の型へそろえる。一番外側の問い合わせなら、結果の列の照合順序も確かめる。</summary>
     internal BoundQuery Unify(BoundQuery query,bool outermost=true){
         if(outermost){this.CheckResultCollations(query);}
@@ -780,7 +518,7 @@ internal sealed partial class SqlBinder(TranslationCatalog catalog,string xmlNam
         var inner=new BoundScope(scope.Outer);
         var joins=new List<(BoundJoinFrom Join,BooleanExpression Condition)>();
         var source=this.BindTableReference(pivot.TableReference,inner,joins);
-        AssignPaths(source,[],false);
+        BoundTree.AssignPaths(source,[],false);
         foreach(var (join,condition) in joins){
             join.Condition=this.BindBoolean(condition,inner,false);
         }

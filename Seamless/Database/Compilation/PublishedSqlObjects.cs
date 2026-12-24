@@ -313,7 +313,8 @@ internal sealed record PublishedSqlObjects(NativeSourceFile[] Files,string[] Def
     }
 
     internal static IReadOnlyList<(ExportSourceDefinition Definition,CompatibilityObjectKind Kind)> ReadObjects(Type database,DatabaseCatalog catalog,IEnumerable<(string Schema,string Name)> requiredViews,
-        IEnumerable<(string Schema,string Name)> routines,CancellationToken cancellationToken,IReadOnlySet<string>? excludedViews=null,ICollection<string>? previewErrors=null){
+        IEnumerable<(string Schema,string Name)> routines,CancellationToken cancellationToken,IReadOnlySet<string>? excludedViews=null,ICollection<string>? previewErrors=null,
+        SqlVendor vendor=SqlVendor.SqlServer){
         var required=requiredViews.ToHashSet();
         var errors=new List<string>();
         void Missing(string name,string kind)=>errors.Add($"{name} — {kind}を表す C# 定義がありません。");
@@ -324,7 +325,7 @@ internal sealed record PublishedSqlObjects(NativeSourceFile[] Files,string[] Def
                 var columns=table.Columns.Select(static column=>column.Name).ToHashSet(StringComparer.Ordinal);
                 foreach(var trigger in table.Triggers.Where(static trigger=>trigger.Program is null)){Missing(prefix+trigger.Name,"トリガー");}
                 foreach(var check in table.CheckConstraints.Where(check=>check.Expression?.CanApply(columns,check:true)!=true)){Missing(prefix+check.Name,"CHECK 式");}
-                foreach(var index in table.AdditionalIndexes??[]){
+                foreach(var index in vendor==SqlVendor.SqlServer?table.AdditionalIndexes??[]:[]){
                     var relation=SqlServer.SqlServerSchemaScript.Quote(schema.Name)+"."+SqlServer.SqlServerSchemaScript.Quote(table.Name);
                     if(SqlServer.SqlServerSchemaScript.AdditionalIndex(relation,table,index).Error is{} error){errors.Add($"{prefix}{index.Name} — {error}");}
                 }
@@ -366,7 +367,7 @@ internal sealed record PublishedSqlObjects(NativeSourceFile[] Files,string[] Def
                         AddScalar(requiredFunction);
                         if(!emitted.Contains(dependency)){throw new NotSupportedException($"参照先のスカラー関数 {dependency.Schema}.{dependency.Name} を復元できません。");}
                     }
-                    var definition=RestoreOwner(new(function.Schema,function.Name,VendorSqlGenerator.ScalarSql(function)),function.ExecuteAsOwner);
+                    var definition=Definition(function.Schema,function.Name,SqlWriter.Create(vendor).Scalar(function),function.ExecuteAsOwner);
                     objects.Add((definition,CompatibilityObjectKind.ScalarFunction));
                     emitted.Add(key);
                     requiredRoutines.Remove(key);
@@ -511,7 +512,7 @@ internal sealed record PublishedSqlObjects(NativeSourceFile[] Files,string[] Def
                     }
                     var kind=query.IsView?CompatibilityObjectKind.View
                         :query.IsInlineTableFunction||query.TableFunction is not null?CompatibilityObjectKind.TableFunction:CompatibilityObjectKind.StoredProcedure;
-                    objects.Add((RestoreOwner(new(query.Schema,query.Name,VendorSqlGenerator.ObjectSql(query,analysis.Database.Queries)),query.ExecuteAsOwner),kind));
+                    objects.Add((Definition(query.Schema,query.Name,SqlWriter.Create(vendor).Object(query,analysis.Database.Queries),query.ExecuteAsOwner),kind));
                     if(query.IsView){required.Remove((query.Schema,query.Name));}
                     else{requiredRoutines.Remove((query.Schema,query.Name));}
                 }catch(NotSupportedException error){errors.Add($"{query.Schema}.{query.Name} — {error.Message}");}
@@ -589,10 +590,11 @@ internal sealed record PublishedSqlObjects(NativeSourceFile[] Files,string[] Def
         return objects;
     }
 
-    private static ExportSourceDefinition RestoreOwner(ExportSourceDefinition definition,bool executeAsOwner){
+    private static ExportSourceDefinition Definition(string schema,string name,IReadOnlyList<string> statements,bool executeAsOwner){
+        var definition=new ExportSourceDefinition(schema,name,statements[0]){Following=[..statements.Skip(1)]};
         if(!executeAsOwner){return definition;}
-        var name=SqlServer.SqlServerSchemaScript.Quote(definition.Schema)+"."+SqlServer.SqlServerSchemaScript.Quote(definition.Name);
-        return definition with{OwnershipStatement=$"ALTER AUTHORIZATION ON OBJECT::{name} TO [dbo];"};
+        return definition with{OwnershipStatement="ALTER AUTHORIZATION ON OBJECT::"+SqlServer.SqlServerSchemaScript.Quote(schema)+"."
+            +SqlServer.SqlServerSchemaScript.Quote(name)+" TO [dbo];"};
     }
 
     private static IEnumerable<NativeExpression> StatementExpressions(NativeScalarStatement statement)=>statement switch{

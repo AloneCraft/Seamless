@@ -7,6 +7,7 @@ namespace Seamless.Database.SqlServer.Functions;
 /// 照合順序。文字列の比較・検索・大文字小文字の変換と、varchar の文字コードを決める。
 /// 名前の末尾(_CI/_CS、_AI/_AS、_KS、_WS、_BIN/_BIN2、_UTF8)から比較の仕方を作る。
 /// 扱える言語は Latin1_General と SQL_Latin1_General_CP1(コードページ1252)、Japanese(932)だけで、ほかは 448 のエラーにする。
+/// ほかに、SQL Server には無い <see cref="Ordinal"/> がある。
 /// </summary>
 /// <remarks>
 /// SQL_ で始まる照合順序の varchar は、本物では SQL 独自の並び順を使う。ここでは Windows の照合順序と同じ比較で代用している。
@@ -17,7 +18,7 @@ public sealed class SqlCollation{
         public override int Compare(string? left,string? right){
             if(left is null){return right is null?0:-1;}
             if(right is null){return 1;}
-            return collation.Compare(left.TrimEnd(' '),right.TrimEnd(' '));
+            return collation.Compare(collation.Significant(left),collation.Significant(right));
         }
         public override bool Equals(string? left,string? right)=>this.Compare(left,right)==0;
         public override int GetHashCode(string value)=>StringComparer.Ordinal.GetHashCode(collation.GroupKey(value)!);
@@ -28,6 +29,11 @@ public sealed class SqlCollation{
     private SqlCollation(string name){
         this.Name=name;
         this.Comparer=new CollatedComparer(this);
+        if(name.Equals("Ordinal",StringComparison.OrdinalIgnoreCase)){
+            (this.Name,this.culture,this.CodePage,this.IsBinary)=("Ordinal",CultureInfo.InvariantCulture,65001,true);
+            this.compareInfo=this.culture.CompareInfo;
+            return;
+        }
         var upper=name.ToUpperInvariant();
         string cultureName;
         if(upper.StartsWith("JAPANESE",StringComparison.Ordinal)){
@@ -59,6 +65,7 @@ public sealed class SqlCollation{
             options|=CompareOptions.IgnoreWidth;
         }
         this.Options=options;
+        this.IgnoresTrailingSpaces=true;
     }
     internal string CultureName=>this.culture.Name;
     /// <summary>照合順序の名前。</summary>
@@ -69,12 +76,16 @@ public sealed class SqlCollation{
     public int CodePage{get;}
     /// <summary>_BIN・_BIN2 のとき true。比較は UTF-16 の符号単位の順になる。</summary>
     public bool IsBinary{get;}
+    /// <summary>等しいか、どちらが大きいかを決めるときに、後ろの空白の違いを無視するか。SQL Server の照合順序はすべて無視する。</summary>
+    public bool IgnoresTrailingSpaces{get;}
     /// <summary>文字の比較の仕方。<see cref="IsBinary"/> のときは使わない。</summary>
     public CompareOptions Options{get;}
     /// <summary>名前から照合順序を得る。同じ名前には同じものを返す。</summary>
     public static SqlCollation Get(string name)=>cache.GetOrAdd(name,static key=>new SqlCollation(key));
     /// <summary>SQL Server を既定の設定で入れたときの照合順序。</summary>
     public static SqlCollation Default{get;}=Get("SQL_Latin1_General_CP1_CI_AS");
+    /// <summary>文字の符号単位の順に比べ、後ろの空白の違いも区別する。SQL Server には無く、PostgreSQL などから取り込んだ列に使う。</summary>
+    public static SqlCollation Ordinal{get;}=Get("Ordinal");
     /// <summary>varchar の文字コード。</summary>
     public Encoding Encoding{
         get{
@@ -96,6 +107,8 @@ public sealed class SqlCollation{
         }
         return this.compareInfo.Compare(left,right,this.Options);
     }
+    // 大小と等しさを決める部分。後ろの空白を無視する照合順序では、それを除く。
+    internal string Significant(string text)=>this.IgnoresTrailingSpaces?text.TrimEnd(' '):text;
     /// <summary>text の startIndex 以降で value が最初に現れる位置と、一致した長さ。無ければ -1。</summary>
     public int IndexOf(string text,string value,int startIndex,out int matchLength){
         if(this.IsBinary){
@@ -117,13 +130,13 @@ public sealed class SqlCollation{
             return null;
         }
         if(this.IsBinary){
-            return text.TrimEnd(' ');
+            return this.Significant(text);
         }
         return Convert.ToHexString(this.GetEqualitySortKey(text));
     }
-    // SQL の等価比較と同じ末尾空白の規則で、保存できるキーを作る。NULL は呼び出し側で扱う。
+    // この照合順序の等価比較と同じ末尾空白の規則で、保存できるキーを作る。NULL は呼び出し側で扱う。
     internal byte[] GetEqualitySortKey(string text){
-        var trimmed=text.TrimEnd(' ');
+        var trimmed=this.Significant(text);
         if(!this.IsBinary){
             return this.compareInfo.GetSortKey(trimmed,this.Options).KeyData;
         }

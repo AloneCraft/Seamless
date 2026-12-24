@@ -29,6 +29,9 @@ public sealed record DatabaseCatalog(string Name,IReadOnlyList<SchemaCatalog> Sc
     [global::System.Text.Json.Serialization.JsonInclude]
     [global::System.Text.Json.Serialization.JsonIgnore(Condition=global::System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     internal SqlFullTextCatalog? ImportedSqlFullText{get;init;}
+    /// <summary>元の DB の目録を読んだときに、取り込めないと分かった所。取り込みの下見でだけ使い、保存しない。</summary>
+    [global::System.Text.Json.Serialization.JsonIgnore]
+    internal IReadOnlyList<CompatibilityIssue> ImportIssues{get;init;}=[];
 }
 
 internal sealed record ImportedSqlOrigin(string Database,Query.SqlDialect Dialect);

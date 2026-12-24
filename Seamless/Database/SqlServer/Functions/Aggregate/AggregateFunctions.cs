@@ -190,7 +190,7 @@ public static class AggregateFunctions{
     private static string? Extreme(IEnumerable<string?> values,SqlCollation collation,int direction){
         string? best=null;
         foreach(var value in values){
-            if(value is not null&&(best is null||collation.Compare(value.TrimEnd(' '),best.TrimEnd(' '))*direction>0)){
+            if(value is not null&&(best is null||collation.Compare(collation.Significant(value),collation.Significant(best))*direction>0)){
                 best=value;
             }
         }

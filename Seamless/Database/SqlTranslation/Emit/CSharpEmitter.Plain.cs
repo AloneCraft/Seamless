@@ -185,14 +185,13 @@ internal sealed partial class CSharpEmitter{
         return(flag,(number.Code=="(int?)1")==(operation=="Equal"));
     }
     private Term CompareText(string operation,Term left,Term right,string? collation){
-        var a=TrimEnd(left);
-        var b=TrimEnd(right);
         var name=collation??this.TextRules.DatabaseCollation;
-        var rules=SqlCollation.Get(name).IsBinary?null:this.TextRules.Of(name);
+        var order=SqlCollation.Get(name);
+        var (a,b)=order.IgnoresTrailingSpaces?(TrimEnd(left),TrimEnd(right)):(left.Code,right.Code);
+        var rules=order.IsBinary?null:this.TextRules.Of(name);
         var code=rules is null?$"string.CompareOrdinal({a},{b})":$"string.Compare({a},{b},{rules}.Culture,{rules}.Options)";
         return Bool($"{code}{Operator(operation)}0",OperatorLevel(operation));
 
-        // SQL Server の比較は、後ろの空白の違いを無視する。
         static string TrimEnd(Term text){
             if(text.Code is ['"',..,not ' ','"'] or "\"\""){return text.Code;}
             return $"{Wrap(text,Primary)}{text.Access}TrimEnd(' ')";

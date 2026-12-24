@@ -178,7 +178,7 @@ public sealed partial class GatewayTransactionManager{
         var viewIds=(schema.ViewIdentities??[]).ToDictionary(view=>(view.Schema.ToUpperInvariant(),view.Name.ToUpperInvariant()));
         var registeredViews=adapter.IncludeNativeViews(name,views,schema.ViewSelects,schema.ViewDependencies)
             .Select(view=>view with{StableObjectId=viewIds.GetValueOrDefault((view.Schema.ToUpperInvariant(),view.Name.ToUpperInvariant()))?.Id}).ToArray();
-        if(definition.SqlOrigin is not null){
+        if(definition.SqlOrigin is{Dialect:Query.SqlDialect.SqlServer}){
             registeredViews=Sql.SystemCatalogEmulator.ValidateImportedViewDefinitions(name,definition.DefaultCollation,
                 this.generationRegistry!.SchemaResolution,adapter.GenerationTableMetadata,registeredViews);
         }

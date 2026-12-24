@@ -47,7 +47,7 @@ public static partial class CSharpDatabaseGenerator{
         while(true){
             var result=options.Translator.Translate(new(typeNamespace,containerType,collation,schemaIdentifiers,relations,candidates){
                 ScalarRoutines=ScalarRelations(schemas,typeNamespace,collation),PreserveDuplicateRows=options.PreserveDuplicateRows,
-                UseNamespaceReaders=options.Translator is SqlServerViewTranslator,UseClrResultTypes=managedImport
+                UseNamespaceReaders=true,UseClrResultTypes=managedImport
             });
             var translated=new HashSet<string>(result.Translated.Select(static target=>Key(target.Schema,target.View.Name)),StringComparer.OrdinalIgnoreCase);
             var blocked=new List<(ViewTranslationTarget Target,string Dependency)>();
@@ -64,10 +64,7 @@ public static partial class CSharpDatabaseGenerator{
                 var bindings=result.Translated.Select(target=>{
                     var schema=schemas.Single(schema=>string.Equals(schema.Source.Name,target.Schema,StringComparison.Ordinal));
                     var view=schema.Views.Single(view=>ReferenceEquals(view.Source,target.View));
-                    var declaringType=options.Translator is SqlServerViewTranslator
-                        ?$"{typeNamespace}.Extensions.{FileName(schema.Name)}"
-                        :$"{typeNamespace}.Queries.{FileName(schema.Name)}Views";
-                    return new GeneratedViewBinding(target.Schema,target.View.Name,FileName(schema.Name),declaringType,FileName(view.Name));
+                    return new GeneratedViewBinding(target.Schema,target.View.Name,FileName(schema.Name),$"{typeNamespace}.Extensions.{FileName(schema.Name)}",FileName(view.Name));
                 }).ToArray();
                 return new(result.Source,issues,bindings);
             }
@@ -107,7 +104,7 @@ public static partial class CSharpDatabaseGenerator{
                     .Select(parameter=>SqlServerRoutineCompiler.ExpressionType(parameter.Type,collation)).ToArray(),
                 SqlServerRoutineCompiler.ExpressionType(routine.Source.ReturnType!,collation)))).ToArray();
 
-    private static void TranslateReaderRoutines(DatabaseCatalog catalog,IReadOnlyList<SchemaName> schemas,string typeNamespace,string databaseName){
+    private static void TranslateReaderRoutines(IViewTranslator translator,DatabaseCatalog catalog,IReadOnlyList<SchemaName> schemas,string typeNamespace,string databaseName){
         if(catalog.DefaultCollation is not{} collation){return;}
         var relations=RoutineTableRelations(schemas,typeNamespace);
         int previous;
@@ -123,12 +120,19 @@ public static partial class CSharpDatabaseGenerator{
                     string? body,diagnostic;
                     switch(routine.Source.Kind){
                         case RoutineKind.ScalarFunction when !routine.Source.HasMutation:
-                            _=SqlServerRoutineCompiler.TryCompileWithReader(routine.Source,translation,out body,out diagnostic,out var owner);
-                            routine.OwnerRestore=owner;
+                            (body,diagnostic,routine.OwnerRestore)=translator.ScalarFunction(routine.Source,translation);
                             break;
                         case RoutineKind.TableFunction:
                             var rowType=$"global::{typeNamespace}.{RoutineRowQualifier(routine)}.{routine.TypeName}";
-                            (body,diagnostic)=TranslateTableFunction(routine,translation,rowType);
+                            var table=translator.TableFunction(routine.Source,routine.Columns.Select(static column=>column.Source).ToArray(),translation,
+                                RoutineParameterNames(routine.Source,hasReceiver:true),rowType);
+                            (body,diagnostic)=(table.Body,table.Diagnostic);
+                            if(table.ColumnTypes is{} types){
+                                routine.Columns=routine.Columns.Select((column,index)=>column with{Source=column.Source with{Type=types[index]}}).ToArray();
+                            }
+                            routine.HasMultiStatementTableBody=table.HasStatements;
+                            routine.InlineTableFunctionSchemaBinding=table.SchemaBinding;
+                            routine.NativeTableFunction=table.IsNative;
                             break;
                         default:
                             continue;
@@ -140,7 +144,7 @@ public static partial class CSharpDatabaseGenerator{
         }while(ScalarRelations(schemas,typeNamespace,collation).Length>previous);
     }
 
-    private static void TranslateStaticScalars(IReadOnlyList<SchemaName> schemas,string typeNamespace,string databaseName,string collation){
+    private static void TranslateStaticScalars(IViewTranslator translator,IReadOnlyList<SchemaName> schemas,string typeNamespace,string databaseName,string collation){
         var candidates=new List<(SchemaName Schema,RoutineName Routine,string Name)>();
         foreach(var schema in schemas){
             var names=new CSharpIdentifierScope();
@@ -166,10 +170,8 @@ public static partial class CSharpDatabaseGenerator{
                     DefaultSchema=schema.Source.Name,ScalarRoutines=known
                 };
                 // 表を解決できない目録で訳せた本体だけを候補とする。関数の参照先も確認済みの本体に限る。
-                if(!SqlServerRoutineCompiler.TryCompileWithReader(routine.Source,translation,out var body,out _,out var owner)){
-                    SqlServerRoutineCompiler.TryCompile(routine.Source,collation,out var implementation,out _);
-                    body=implementation?.CSharpBody;
-                }
+                var (body,_,owner)=translator.ScalarFunction(routine.Source,translation);
+                body??=translator.StandaloneScalarBody(routine.Source,collation);
                 if(body is null||owner||!IsStaticScalarBody(body)){continue;}
                 routine.StaticScalar=new(name,body);
                 changed=true;
@@ -203,154 +205,7 @@ public static partial class CSharpDatabaseGenerator{
         }
     }
 
-    private static (string? Body,string? Diagnostic) TranslateTableFunction(RoutineName routine,TranslationCatalog catalog,string rowType){
-        var definition=routine.Source;
-        using var reader=new StringReader(definition.Definition!);
-        var parsed=new TSql180Parser(true).Parse(reader,out var errors);
-        if(errors.Count!=0){return(null,errors[0].Message);}
-        if(parsed is not TSqlScript{Batches:[{Statements:[FunctionStatementBody{MethodSpecifier:null} function]}]}
-            ||routine.Columns.Count==0||function.Parameters.Count!=definition.Parameters.Count
-            ||function.Name.BaseIdentifier.Value!=definition.Name
-            ||(function.Name.SchemaIdentifier?.Value??"dbo")!=definition.SchemaName){
-            return(null,"テーブル値関数の SQL 定義と目録が一致しません。");
-        }
-        var parameters=definition.Parameters.OrderBy(parameter=>parameter.Ordinal).ToArray();
-        var names=RoutineParameterNames(definition,hasReceiver:true);
-        const string outputRow="__seamlessFunctionRow";
-        if(names.Values.Contains(outputRow,StringComparer.Ordinal)){return(null,"引数名が結果表の変数名と重なっています。");}
-        var generatedNames=new HashSet<string>(names.Values.Select(FileName),StringComparer.Ordinal);
-        string Allocate(string prefix){
-            var name=prefix;
-            for(var suffix=2;!generatedNames.Add(name);suffix++){name=prefix+suffix;}
-            return name;
-        }
-        var sequence=Allocate("__seamlessFunctionRows");
-        var projectedRow=Allocate("__seamlessProjectedRow");
-        string AsSet(string rows)=>$"return global::Seamless.Database.SqlServer.Functions.SqlProjection.ProjectRows({rows},static {projectedRow}=>{projectedRow});";
-        var variables=new Dictionary<string,BoundExpression>(StringComparer.Ordinal);
-        try{
-            for(var index=0;index<parameters.Length;index++){
-                var parameter=parameters[index];
-                if(parameter.IsOutput||parameter.IsTableValued||!string.Equals(parameter.Name,function.Parameters[index].VariableName.Value,StringComparison.Ordinal)){
-                    return(null,"テーブル値関数の引数メタデータが定義と一致しません。");
-                }
-                var type=SqlServerRoutineCompiler.ExpressionType(parameter.Type,catalog.DatabaseCollation);
-                var name=names[parameter.Name];
-                var value=type.Name=="date"?$"global::Seamless.Database.SqlServer.Functions.SqlTemporal.FromDateOnly({name})":$"({SqlTypeRules.ClrType(type)}){name}";
-                variables.Add(parameter.Name,new BoundLiteral(value,type));
-            }
-            var binder=new SqlBinder(catalog,variables:variables,useDefaultSession:false,useDefaultCalendarSettings:true,useAuthenticatedRoutineSession:true);
-            var emitter=new CSharpEmitter(tableRoutine:true){TextRules=catalog.TextRules};
-            var columns=routine.Columns.Select(column=>column.Source.Type).ToArray();
-            var types=columns.Select(column=>SqlServerRoutineCompiler.ExpressionType(column,catalog.DatabaseCollation)).ToArray();
-            if(function.ReturnType is SelectFunctionReturnType{SelectStatement:{
-                WithCtesAndXmlNamespaces:null,Into:null,OptimizerHints.Count:0,QueryExpression:var inlineQuery}}){
-                if(function.Options.Any(option=>option.OptionKind is not (FunctionOptionKind.SchemaBinding or FunctionOptionKind.NativeCompilation))){
-                    return(null,"インラインテーブル値関数のオプションが未対応です。");
-                }
-                var schemaBinding=function.Options.Any(static option=>option.OptionKind==FunctionOptionKind.SchemaBinding);
-                var native=function.Options.Any(static option=>option.OptionKind==FunctionOptionKind.NativeCompilation);
-                if(native&&!schemaBinding){return(null,"ネイティブ関数には SCHEMABINDING が必要です。");}
-                var inlineBody=ResultRows(inlineQuery,requireColumnNames:true,asSet:true);
-                if(binder.Warnings.Count==0&&function.Parameters.All(static parameter=>parameter.Value is null)){
-                    routine.InlineTableFunctionSchemaBinding=schemaBinding;
-                    routine.NativeTableFunction=native;
-                }
-                return binder.Warnings.Count>0?(null,binder.Warnings[0].Message):(inlineBody,null);
-            }
-            if(function is not{Options.Count:0,ReturnType:TableValuedFunctionReturnType{DeclareTableVariableBody:
-                {VariableName.Value:var target,Definition:{TableConstraints.Count:0,Indexes.Count:0,SystemTimePeriod:null,ColumnDefinitions:var declarations}}},
-                StatementList:{} statements}||declarations.Count!=routine.Columns.Count){
-                return(null,"単一 SELECT または単純な戻り表を持つテーブル値関数の定義が必要です。");
-            }
-            for(var index=0;index<declarations.Count;index++){
-                var column=declarations[index];
-                if(column.ColumnIdentifier.Value!=routine.Columns[index].Source.Name||column.Constraints.Any(constraint=>constraint is not NullableConstraintDefinition)
-                    ||column.DefaultConstraint is not null||column.ComputedColumnExpression is not null||column.IdentityOptions is not null
-                    ||column.Index is not null||column.IsRowGuidCol||column.StorageOptions is not null||column.Collation is not null){
-                    return(null,"戻り表に未対応の列定義または制約があります。");
-                }
-            }
-            for(var index=0;index<columns.Length;index++){
-                if(columns[index] is{Kind:DatabaseTypeKind.String,RuntimeType:null,SqlTypeName:"nvarchar",MaximumLength:>0 and <=4000 and var width} text){
-                    columns[index]=text with{TextBufferType=$"global::{catalog.RootNamespace}.TextWidths.TextBuffer{width}"};
-                }
-            }
-            var body=new StringBuilder();
-            var statementList=statements.Statements;
-            while(statementList is [BeginEndBlockStatement{StatementList:{} nested}]){statementList=nested.Statements;}
-            if(statementList.Count==0||statementList[^1] is not ReturnStatement{Expression:null}){
-                return(null,"テーブル値関数の最後に RETURN が必要です。");
-            }
-            foreach(var statement in statementList.Take(statementList.Count-1)){Append(statement);}
-            if(binder.Warnings.Count>0){return(null,binder.Warnings[0].Message);}
-            routine.Columns=routine.Columns.Select((column,index)=>column with{Source=column.Source with{Type=columns[index]}}).ToArray();
-            routine.HasMultiStatementTableBody=function.Parameters.All(static parameter=>parameter.Value is null);
-            return($"{AsSet(sequence+"()")}global::System.Collections.Generic.IEnumerable<{rowType}> {sequence}(){{{body}yield break;}}",null);
-
-            string ResultRows(QueryExpression query,bool requireColumnNames,bool asSet=false){
-                if(binder.BindQuery(query,null) is not BoundSelect{Distinct:false} select){
-                    throw SqlBinder.Unsupported(query,"SQLT116","テーブル値関数の集合演算または DISTINCT");
-                }
-                if(select.Items.Count!=types.Length){throw SqlBinder.Unsupported(query,"SQLT116","テーブル値関数の結果列数");}
-                for(var index=0;index<types.Length;index++){
-                    var item=select.SelectItems[index];
-                    if(requireColumnNames&&item.Name!=routine.Columns[index].Source.Name){
-                        throw SqlBinder.Unsupported(query,"SQLT116","テーブル値関数の結果列名と目録が一致しません");
-                    }
-                    select.SelectItems[index]=item with{Expression=binder.Convert(item.Expression,types[index],query,explicitConversion:true)};
-                }
-                if(asSet&&select is {From:BoundUnitFrom,Where:null,GroupBy.Count:0,Having:null,HasAggregates:false}
-                    &&columns.All(static column=>column is {Kind:DatabaseTypeKind.Int32,IsNullable:false,RuntimeType:null})){
-                    var values=select.Items.Select(static item=>IntegerConstant(item.Expression)).ToArray();
-                    if(values.All(static value=>value is not null)){
-                        return $"return global::Seamless.Linq.Set.Of(new {rowType}({string.Join(",",values)}));";
-                    }
-                }
-                var rows=emitter.TableRoutineRows(select,rowType,columns);
-                return asSet?AsSet(rows):rows;
-            }
-
-            static string? IntegerConstant(BoundExpression value){
-                // SQL Server の目録が持つ int の格納幅は、式の int リテラルには付かない。値は同じ int のまま。
-                if(value is BoundConvert{Target.Name:"int",Operand:{Type.Name:"int"} operand}){value=operand;}
-                return value is BoundLiteral{LiteralType.Name:"int",Code:var code}&&code.StartsWith("(int?)",StringComparison.Ordinal)
-                    &&int.TryParse(code.AsSpan(6),global::System.Globalization.NumberStyles.AllowLeadingSign,global::System.Globalization.CultureInfo.InvariantCulture,out _)
-                    ?code[6..]:null;
-            }
-
-            void Append(TSqlStatement statement){
-                switch(statement){
-                    case BeginEndBlockStatement block:
-                        foreach(var child in block.StatementList.Statements){Append(child);}
-                        break;
-                    case IfStatement conditional:
-                        var test=binder.BindBoolean(conditional.Predicate,new BoundScope(null),aggregateAllowed:false);
-                        body.Append($"if({emitter.ConditionResult(test)}){{");
-                        Append(conditional.ThenStatement);
-                        body.Append('}');
-                        if(conditional.ElseStatement is{} otherwise){
-                            body.Append("else{");
-                            Append(otherwise);
-                            body.Append('}');
-                        }
-                        break;
-                    case InsertStatement{WithCtesAndXmlNamespaces:null,OptimizerHints.Count:0,InsertSpecification:{
-                        Target:VariableTableReference{Variable.Name:var name},Columns.Count:0,TopRowFilter:null,OutputClause:null,OutputIntoClause:null,
-                        InsertSource:SelectInsertSource{Select:QuerySpecification{UniqueRowFilter:not UniqueRowFilter.Distinct,WindowClause:null} query}}}
-                        when string.Equals(name,target,StringComparison.Ordinal):
-                        body.Append($"foreach(var {outputRow} in {ResultRows(query,requireColumnNames:false)}){{yield return {outputRow};}}");
-                        break;
-                    default:
-                        throw SqlBinder.Unsupported(statement,"SQLT116",$"テーブル値関数の {statement.GetType().Name}");
-                }
-            }
-        }catch(Exception error) when(error is TranslationUnsupportedException or FormatException or OverflowException or InvalidOperationException or ArgumentException){
-            return(null,error.Message);
-        }
-    }
-
-    private static Dictionary<(string Schema,string Name),GeneratedRoutineBinding> TranslateProcedures(
+    private static Dictionary<(string Schema,string Name),GeneratedRoutineBinding> TranslateProcedures(IViewTranslator translator,
         DatabaseCatalog catalog,IReadOnlyList<SchemaName> schemas,string typeNamespace,string databaseName,
         IReadOnlyList<GeneratedViewBinding> translatedViews,List<string> sqlSignatures,
         HashSet<(string Schema,string Name)> omittedProcedures,List<CompatibilityIssue> compatibility,bool managedImport,out GeneratedSourceFile? file){
@@ -384,8 +239,8 @@ public static partial class CSharpDatabaseGenerator{
                         :p.Type.SqlTypeName is null)){
                     continue;
                 }
-                // 専用の読み取りは、XML や smallmoney のような専用の C# の型を持つ引数を扱わない。
-                if(routine.Source.Parameters.Any(static p=>!p.IsTableValued&&p.Type.RuntimeType is{} type&&type!=typeof(SqlServer.Types.Bit))){
+                // 専用の読み取りは SQL Server の手続きだけ。XML や smallmoney のような専用の C# の型を持つ引数も扱わない。
+                if(translator.Dialect!=Query.SqlDialect.SqlServer||routine.Source.Parameters.Any(static p=>!p.IsTableValued&&p.Type.RuntimeType is{} type&&type!=typeof(SqlServer.Types.Bit))){
                     ConvertStatements();
                     continue;
                 }
@@ -486,7 +341,7 @@ public static partial class CSharpDatabaseGenerator{
                     if(AddStatementProcedure(schema,routine,translation,className,source,result,out var reason)){return;}
                     omittedProcedures.Add((schema.Source.Name,routine.Source.Name));
                     compatibility.Add(new(CompatibilityObjectKind.StoredProcedure,schema.Source.Name,routine.Source.Name,null,
-                        "ROUTINE_SQL_SERVER_RESTORE",OmittedProcedureReason(routine.Source.Definition!,reason),
+                        "ROUTINE_SQL_SERVER_RESTORE",translator.OmittedProcedureReason(routine.Source,reason),
                         [new("ManualCSharp","必要なら、同じ動きを C# の操作として Schema に書く。")]));
                 }
             }
@@ -494,7 +349,8 @@ public static partial class CSharpDatabaseGenerator{
         }
         if(result.Count>0){file=new(path,source.ToString());}
         foreach(var routine in schemas.SelectMany(static schema=>schema.Routines).Where(routine=>result.ContainsKey((routine.Source.SchemaName,routine.Source.Name)))){
-            compatibility.AddRange(ProcedureDifferenceIssues(routine.Source));
+            compatibility.AddRange(translator.ProcedureDifferences(routine.Source).Select(item=>
+                new CompatibilityIssue(CompatibilityObjectKind.StoredProcedure,routine.Source.SchemaName,routine.Source.Name,null,item.Code,item.Difference,[])));
         }
         return result;
 
@@ -502,8 +358,8 @@ public static partial class CSharpDatabaseGenerator{
         bool AddStatementProcedure(SchemaName schema,RoutineName routine,TranslationCatalog translation,string className,StringBuilder source,
             Dictionary<(string,string),GeneratedRoutineBinding> result,out string reason){
             var names=RoutineParameterNames(routine.Source,hasReceiver:true);
-            if(ProcedureTranslator.Translate(routine.Source,translation,names,
-                (observed??=ProcedureTranslator.ObservedProcedures(catalog)).Contains((schema.Source.Name.ToUpperInvariant(),routine.Source.Name.ToUpperInvariant())),out reason) is not{} translated){return false;}
+            if(translator.Procedure(routine.Source,translation,names,
+                (observed??=translator.ObservedProcedures(catalog)).Contains((schema.Source.Name.ToUpperInvariant(),routine.Source.Name.ToUpperInvariant())),out reason) is not{} translated){return false;}
             var signature=$"this global::{typeNamespace}.{schema.Name}.IReader q,global::Seamless.Database.IProcedureExecution sql";
             if(translated.Parameters.Length>0){signature+=","+translated.Parameters;}
             var method=$"public static int {routine.Name}({signature}){translated.Body}";
@@ -514,16 +370,6 @@ public static partial class CSharpDatabaseGenerator{
                 RoutineKind.StoredProcedure,$"{typeNamespace}.Procedures.{FileName(className)}",FileName(routine.Name),path,method,false){OwnerRestore=translated.RunsAsOwner});
             return true;
         }
-    }
-
-    // 変換できた手続きのうち、SQL Server と動きが変わるもの。取り込みは止めない。
-    private static IEnumerable<CompatibilityIssue> ProcedureDifferenceIssues(RoutineCatalog routine){
-        var differences=ProcedureTranslator.Differences(routine.Definition!);
-        if(differences.StopsOnError){yield return Issue("PROCEDURE_STOPS_ON_ERROR","元の手続きは、エラーの後も次の文へ進みます。変換後は、エラーが起きた所で止まります。");}
-        if(differences.FailsOnComputationError){yield return Issue("PROCEDURE_FAILS_ON_COMPUTATION_ERROR","元の手続きは、失敗した計算を NULL にして続けます。変換後は、エラーになります。");}
-        if(differences.DroppedLockHints){yield return Issue("PROCEDURE_DROPPED_LOCK_HINTS","ロックの指定は、結果に影響しないため外しました。");}
-
-        CompatibilityIssue Issue(string code,string difference)=>new(CompatibilityObjectKind.StoredProcedure,routine.SchemaName,routine.Name,null,code,difference,[]);
     }
 
     private static bool TryTranslateScalarProcedure(RoutineName routine,TranslationCatalog catalog,IReadOnlyDictionary<string,string> names,out string body,
@@ -1069,32 +915,6 @@ public static partial class CSharpDatabaseGenerator{
                 }
             }
         }
-    }
-
-    // 対象外の手続きに何が含まれているかを、利用者が読める言葉で並べる。
-    private static string OmittedProcedureReason(string definition,string reason){
-        using var reader=new StringReader(definition);
-        var features=new ProcedureFeatures();
-        new TSql180Parser(true).Parse(reader,out _).Accept(features);
-        return features.FullText
-            ?"SQL Server の全文検索を使う手続きです。SeamlessDB にはこの検索が無いため、取り込みません。"
-            :"C# に変換できない処理があるため、取り込みません。"+(reason.Length==0?"":"理由: "+reason)+
-                (features.Names.Count==0?"":" 含まれる処理: "+string.Join("、",features.Names)+"。");
-    }
-
-    private sealed class ProcedureFeatures:TSqlFragmentVisitor{
-        public List<string> Names{get;}=[];
-        public bool FullText{get;private set;}
-        private void Add(string name){if(!this.Names.Contains(name)){this.Names.Add(name);}}
-        public override void Visit(FullTextTableReference node)=>this.FullText=true;
-        public override void Visit(FullTextPredicate node)=>this.FullText=true;
-        public override void Visit(DataModificationStatement node)=>this.Add("行の変更");
-        public override void Visit(TryCatchStatement node)=>this.Add("失敗したときの処理 (TRY…CATCH)");
-        public override void Visit(BeginTransactionStatement node)=>this.Add("取引の開始と確定");
-        public override void Visit(ExecutableStringList node)=>this.Add("文字列で組み立てた SQL の実行");
-        public override void Visit(DeclareCursorStatement node)=>this.Add("カーソル");
-        public override void Visit(AlterTableStatement node)=>this.Add("表の定義の変更");
-        public override void Visit(IndexStatement node)=>this.Add("索引の定義の変更");
     }
 
     private static IEnumerable<CompatibilityIssue> RoutineIssues(IReadOnlyList<GeneratedRoutineBinding> routines){

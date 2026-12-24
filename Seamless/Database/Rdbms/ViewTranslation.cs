@@ -54,6 +54,43 @@ public interface IViewTranslator{
     string Version{get;}
     /// <summary>ビューを訳す。訳せないビューは例外にせず、結果の Issues に入れる。</summary>
     ViewTranslationResult Translate(ViewTranslationRequest request);
+    /// <summary>目録の元の製品に合う、訳の部品。元の製品の記録が無い目録は SQL Server のもの。</summary>
+    internal static IViewTranslator For(DatabaseCatalog catalog)=>(catalog.SqlOrigin?.Dialect??Query.SqlDialect.SqlServer) switch{
+        Query.SqlDialect.SqlServer=>new SqlServer.SqlServerViewTranslator(),
+        var dialect=>throw new NotSupportedException($"{dialect} のビュー、関数、手続きを C# へ訳す部品がありません。")
+    };
+    /// <summary>元の定義が書かれている SQL の製品。</summary>
+    internal Query.SqlDialect Dialect{get;}
+    /// <summary>1つの値を返す関数を、C# の本体へ訳す。訳せなければ理由を返す。</summary>
+    internal TranslatedScalarFunction ScalarFunction(RoutineCatalog routine,SqlTranslation.TranslationCatalog catalog);
+    /// <summary>表を読まない関数の、取り込みの時に作っておいた C# の本体。無ければ null。</summary>
+    internal string? StandaloneScalarBody(RoutineCatalog routine,string collation)=>null;
+    /// <summary>行の集まりを返す関数を、C# の本体へ訳す。訳せなければ理由を返す。</summary>
+    internal TranslatedTableFunction TableFunction(RoutineCatalog routine,IReadOnlyList<ColumnCatalog> columns,SqlTranslation.TranslationCatalog catalog,
+        IReadOnlyDictionary<string,string> parameterNames,string rowType);
+    /// <summary>手続きを、文を1つずつ C# へ訳す。訳せなければ null と理由を返す。</summary>
+    /// <param name="observed">ほかの手続きが、この手続きの結果や戻り値を使うか。</param>
+    internal SqlTranslation.TranslatedProcedure? Procedure(RoutineCatalog routine,SqlTranslation.TranslationCatalog catalog,IReadOnlyDictionary<string,string> parameterNames,
+        bool observed,out string reason);
+    /// <summary>訳せなかった手続きを取り込まない理由。何が含まれているかを、利用者が読める言葉で書く。</summary>
+    internal string OmittedProcedureReason(RoutineCatalog routine,string reason);
+    /// <summary>結果や戻り値を、ほかの手続きが使う手続き。名前はどちらも大文字。</summary>
+    internal HashSet<(string Schema,string Name)> ObservedProcedures(DatabaseCatalog catalog);
+    /// <summary>訳せた手続きのうち、元の製品と動きが変わる所。取り込みは止めない。</summary>
+    internal IEnumerable<(string Code,string Difference)> ProcedureDifferences(RoutineCatalog routine);
+}
+
+/// <summary>1つの値を返す関数の訳。Body は波括弧を除いた中身。</summary>
+internal sealed record TranslatedScalarFunction(string? Body,string? Diagnostic,bool RunsAsOwner);
+/// <summary>行の集まりを返す関数の訳。</summary>
+internal sealed record TranslatedTableFunction(string? Body,string? Diagnostic){
+    /// <summary>訳した後に列の型が変わったときの、新しい型。</summary>
+    internal IReadOnlyList<DatabaseType>? ColumnTypes{get;init;}
+    /// <summary>1つの SELECT ではなく、文を順に実行して行を作る形。</summary>
+    internal bool HasStatements{get;init;}
+    /// <summary>SQL Server の指定。1つの SELECT の関数だけが持つ。</summary>
+    internal bool? SchemaBinding{get;init;}
+    internal bool IsNative{get;init;}
 }
 
 /// <summary>

@@ -21,6 +21,8 @@ public sealed record ExportColumn(string PropertyName,string Name);
 
 /// <summary>スキーマ付きオブジェクト名と定義。取り込み履歴から識別子のみを読む場合は本文が空。</summary>
 public sealed record ExportSourceDefinition(string Schema,string Name,string Definition){
+    /// <summary>1つの定義が複数の文になる製品で、Definition の後に続けて実行する文。</summary>
+    internal IReadOnlyList<string> Following{get;init;}=[];
     internal string? OwnershipStatement{get;init;}
 }
 

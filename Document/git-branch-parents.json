@@ -114,6 +114,11 @@
       "parent": "main",
       "forkPoint": "18d2e8ee3178781ae41fac62e0c20f2808c46882",
       "purpose": "Manager のツリーの2段化(C#・関係代数言語(仮))とリレーションを追加(RelationとManagerの設計の段階7、2026-12-07)"
+    },
+    "db/root": {
+      "parent": "main",
+      "forkPoint": "e4b3ded284e2a024603ed2dc267e04a5b64e5c91",
+      "purpose": "SQL Server・PostgreSQL・MySQL・Oracle のどれとも、取り込みと書き出しができるようにする(2026-12-25)。製品ごとの作業はクラウドの枝 claude/* で行い、ここへ戻す"
     }
   },
   "rule": "Merge each child into its immediate recorded fork parent; return deepest children first.",

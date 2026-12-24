@@ -1,4 +1,5 @@
 using Microsoft.Data.SqlClient;
+using Microsoft.SqlServer.TransactSql.ScriptDom;
 using Seamless.Database.Rdbms;
 using Seamless.Database.SqlTranslation;
 
@@ -67,6 +68,52 @@ public sealed class SqlServerViewTranslator:IViewTranslator{
             source=new("Queries/Views.cs",translator.SourceFile(translations));
         }
         return new(translated,source,issues);
+    }
+
+    Query.SqlDialect IViewTranslator.Dialect=>Query.SqlDialect.SqlServer;
+    TranslatedScalarFunction IViewTranslator.ScalarFunction(RoutineCatalog routine,TranslationCatalog catalog){
+        SqlServerRoutineCompiler.TryCompileWithReader(routine,catalog,out var body,out var reason,out var owner);
+        return new(body,reason,owner);
+    }
+    string? IViewTranslator.StandaloneScalarBody(RoutineCatalog routine,string collation){
+        SqlServerRoutineCompiler.TryCompile(routine,collation,out var implementation,out _);
+        return implementation?.CSharpBody;
+    }
+    TranslatedTableFunction IViewTranslator.TableFunction(RoutineCatalog routine,IReadOnlyList<ColumnCatalog> columns,TranslationCatalog catalog,
+        IReadOnlyDictionary<string,string> parameterNames,string rowType)=>SqlServerTableFunctionTranslator.Translate(routine,columns,catalog,parameterNames,rowType);
+    TranslatedProcedure? IViewTranslator.Procedure(RoutineCatalog routine,TranslationCatalog catalog,IReadOnlyDictionary<string,string> parameterNames,
+        bool observed,out string reason)=>ProcedureTranslator.Translate(routine,catalog,parameterNames,observed,out reason);
+    HashSet<(string Schema,string Name)> IViewTranslator.ObservedProcedures(DatabaseCatalog catalog)=>ProcedureTranslator.ObservedProcedures(catalog);
+    IEnumerable<(string Code,string Difference)> IViewTranslator.ProcedureDifferences(RoutineCatalog routine){
+        var differences=ProcedureTranslator.Differences(routine.Definition!);
+        if(differences.StopsOnError){yield return ("PROCEDURE_STOPS_ON_ERROR","元の手続きは、エラーの後も次の文へ進みます。変換後は、エラーが起きた所で止まります。");}
+        if(differences.FailsOnComputationError){yield return ("PROCEDURE_FAILS_ON_COMPUTATION_ERROR","元の手続きは、失敗した計算を NULL にして続けます。変換後は、エラーになります。");}
+        if(differences.DroppedLockHints){yield return ("PROCEDURE_DROPPED_LOCK_HINTS","ロックの指定は、結果に影響しないため外しました。");}
+    }
+    // 対象外の手続きに何が含まれているかを、利用者が読める言葉で並べる。
+    string IViewTranslator.OmittedProcedureReason(RoutineCatalog routine,string reason){
+        using var reader=new StringReader(routine.Definition!);
+        var features=new ProcedureFeatures();
+        new TSql180Parser(true).Parse(reader,out _).Accept(features);
+        return features.FullText
+            ?"SQL Server の全文検索を使う手続きです。SeamlessDB にはこの検索が無いため、取り込みません。"
+            :"C# に変換できない処理があるため、取り込みません。"+(reason.Length==0?"":"理由: "+reason)+
+                (features.Names.Count==0?"":" 含まれる処理: "+string.Join("、",features.Names)+"。");
+    }
+
+    private sealed class ProcedureFeatures:TSqlFragmentVisitor{
+        public List<string> Names{get;}=[];
+        public bool FullText{get;private set;}
+        private void Add(string name){if(!this.Names.Contains(name)){this.Names.Add(name);}}
+        public override void Visit(FullTextTableReference node)=>this.FullText=true;
+        public override void Visit(FullTextPredicate node)=>this.FullText=true;
+        public override void Visit(DataModificationStatement node)=>this.Add("行の変更");
+        public override void Visit(TryCatchStatement node)=>this.Add("失敗したときの処理 (TRY…CATCH)");
+        public override void Visit(BeginTransactionStatement node)=>this.Add("取引の開始と確定");
+        public override void Visit(ExecutableStringList node)=>this.Add("文字列で組み立てた SQL の実行");
+        public override void Visit(DeclareCursorStatement node)=>this.Add("カーソル");
+        public override void Visit(AlterTableStatement node)=>this.Add("表の定義の変更");
+        public override void Visit(IndexStatement node)=>this.Add("索引の定義の変更");
     }
 
     internal static CatalogRelation Relation(ViewTranslationRelation relation)=>

@@ -327,7 +327,7 @@ public static partial class Program{
         catch(ManagementException error){
             return new(request.Id,false,ErrorCode:error.Code,Message:"接続設定、取込先の空の構成、下見の内容を確認してください。");
         }catch(Exception){
-            return new(request.Id,false,ErrorCode:"ImportFailed",Message:"SQL Server への接続またはスキーマの取込に失敗しました。");
+            return new(request.Id,false,ErrorCode:"ImportFailed",Message:"外部 DB への接続またはスキーマの取込に失敗しました。");
         }
     }
     private static async Task<IdeBridgeResponse> ConnectExternalAsync(IdeBridgeRequest request,CancellationToken token){

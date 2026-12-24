@@ -1,24 +1,22 @@
 using System.Collections.Concurrent;
 using System.Reflection;
-using Microsoft.Data.SqlClient;
 using Seamless.Database;
 using Seamless.Database.Gateway.Hosting;
 using Seamless.Database.Rdbms;
-using Seamless.Database.SqlServer;
 using Seamless.Database.Transfer;
 using Seamless.Security;
 
 namespace Seamless.Management.Server;
 
 /// <summary>
-/// 外部DB(今は SQL Server だけ。決定1)からの取り込み。接続・下見・取り込み(裏で動かし、進み具合を見に行く)。
-/// 取り込みは、生成した C# を DB 定義にして公開し、その新しい世代へ SQL Server の行を入れる(<see cref="ManagementService.ApplyExternalImport"/>)。
+/// 外部DB(<see cref="ExternalVendor"/> の製品)からの取り込み。接続・下見・取り込み(裏で動かし、進み具合を見に行く)。
+/// 取り込みは、生成した C# を DB 定義にして公開し、その新しい世代へ元の DB の行を入れる(<see cref="ManagementService.ApplyExternalImport"/>)。
 /// 生成した C# は公開定義に保持する。保存先を指定した既存クライアントにはプロジェクトも作る。
 /// 設計：Document/refactoring-designs/20261117-外部DBとファイルの取り込みと書き出し.md の「Manager の取り込み」。
 /// </summary>
-internal sealed partial class ExternalTransferService(ManagementService? service,SourceProjectService? sourceProjects,IExternalCredentialStore credentials,Action<ExternalTransferStatus>? onProgress=null){
+internal sealed partial class ExternalTransferService(ManagementService? service,SourceProjectService? sourceProjects,IExternalCredentialStore credentials,Action<ExternalTransferStatus>? onProgress=null,
+    IReadOnlyList<ExternalVendor>? vendors=null){
     private readonly OperationProgressBoard previews=new();
-    internal const string SqlServerProvider="SqlServer";
     internal async Task<(ExternalImportPreview Preview,string Source)> PrepareIdeSchemaAsync(ExternalImportPreviewRequest request,CancellationToken token){
         var prepared=await this.PrepareAsync(request,token).ConfigureAwait(false);
         var generated=prepared.Generated;
@@ -108,18 +106,12 @@ internal sealed partial class ExternalTransferService(ManagementService? service
     }
 
     public async Task<ExternalConnectionInfo> ConnectAsync(ExternalConnectionRequest request,CancellationToken cancellationToken){
-        var (connection,builder)=this.Resolve(request);
-        await using var sql=new SqlConnection(new SqlConnectionStringBuilder(connection){InitialCatalog="master"}.ConnectionString);
-        await sql.OpenAsync(cancellationToken).ConfigureAwait(false);
-        var databases=new List<string>();
-        await using(var command=new SqlCommand("SELECT name FROM sys.databases WHERE database_id>4 AND state=0 AND HAS_DBACCESS(name)=1 ORDER BY name;",sql))
-        await using(var reader=await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false)){
-            while(await reader.ReadAsync(cancellationToken).ConfigureAwait(false)){databases.Add(reader.GetString(0));}
-        }
+        var (vendor,endpoint)=this.Resolve(request);
+        var databases=await vendor.DatabasesAsync(endpoint,cancellationToken).ConfigureAwait(false);
         // 接続できてから保存する(打ち間違えたパスワードを残さない)。
-        if(request.SavePassword&&!builder.IntegratedSecurity&&request.Password is{} password){credentials.Write(Target(builder),builder.UserID,password);}
-        var saved=!builder.IntegratedSecurity&&credentials.Read(Target(builder)) is not null;
-        return new(SqlServerProvider,builder.DataSource,builder.IntegratedSecurity?null:builder.UserID,builder.IntegratedSecurity,databases.ToArray(),saved);
+        if(request.SavePassword&&endpoint.UserName is{} user&&request.Password is{} password){credentials.Write(endpoint.CredentialName,user,password);}
+        var saved=endpoint.UserName is not null&&credentials.Read(endpoint.CredentialName) is not null;
+        return new(vendor.Id,endpoint.Server,endpoint.UserName,endpoint.UserName is null,databases,saved);
     }
 
     public Task<ExternalImportPreview> PreviewAsync(UserAccount user,ExternalImportPreviewRequest request,CancellationToken cancellationToken)=>
@@ -163,8 +155,8 @@ internal sealed partial class ExternalTransferService(ManagementService? service
             if(Directory.Exists(directory)&&Directory.EnumerateFileSystemEntries(directory).Any()){throw new ManagementException("Conflict","空のプロジェクト保存先を指定してください。");}
         }
         // 接続とパスワードを、裏で動かす前に確かめる(パスワードは要求の中だけに持ち、記録に残さない)。
-        var (_,builder)=this.Resolve(request.Preview.Connection);
-        var reopening=new ReopeningKey(user.Name,builder.DataSource,request.Preview.SourceDatabase,request.SchemaOnly,request.AllowPartialImport);
+        var (vendor,endpoint)=this.Resolve(request.Preview.Connection);
+        var reopening=new ReopeningKey(user.Name,vendor.Id+"/"+endpoint.Server,request.Preview.SourceDatabase,request.SchemaOnly,request.AllowPartialImport);
         var status=StartStatus(request) with{MeasuredReopeningMilliseconds=this.ReopeningEstimate(reopening)};
         if(!this.operations.TryAdd(request.OperationId,status)){throw new ManagementException("Conflict","操作IDは別の要求に使用されています。");}
         var cancellation=new ImportCancellation(user.Name);
@@ -197,7 +189,7 @@ internal sealed partial class ExternalTransferService(ManagementService? service
         return true;
     }
 
-    private static async Task<(Prepared Prepared,bool SchemaOnly)> CaptureAsync(Prepared prepared,SqlServerImportSource source,ImportCancellation control,Action<Func<ExternalTransferStatus,ExternalTransferStatus>> update,bool gateway,CancellationToken token){
+    private static async Task<(Prepared Prepared,bool SchemaOnly)> CaptureAsync(Prepared prepared,IExternalImportSource source,ImportCancellation control,Action<Func<ExternalTransferStatus,ExternalTransferStatus>> update,bool gateway,CancellationToken token){
         control.BeginCapture();
         update(current=>BeginCountedPhase(current,"Capturing",prepared.Generated.Tables.Count,"tables"));
         var scanned=0;
@@ -208,7 +200,7 @@ internal sealed partial class ExternalTransferService(ManagementService? service
         if(!control.EndCapture()){return (prepared,false);}
         return await ChoosePrefixAsync(prepared,source,control,update,gateway,token,skippedCaptureTables:prepared.Tables.Length-scanned).ConfigureAwait(false);
     }
-    private static async Task<(Prepared Prepared,bool SchemaOnly)> ChoosePrefixAsync(Prepared prepared,SqlServerImportSource source,ImportCancellation control,Action<Func<ExternalTransferStatus,ExternalTransferStatus>> update,bool gateway,CancellationToken token,int? attemptStart=null,int skippedCaptureTables=0){
+    private static async Task<(Prepared Prepared,bool SchemaOnly)> ChoosePrefixAsync(Prepared prepared,IExternalImportSource source,ImportCancellation control,Action<Func<ExternalTransferStatus,ExternalTransferStatus>> update,bool gateway,CancellationToken token,int? attemptStart=null,int skippedCaptureTables=0){
         async Task<ImportDecision> Choose(ImportForeignKeyViolation[] violations,int? restoredWork=null,int skippedTables=0){
             var decision=control.WaitForDecision(violations.Length>0,token);
             update(current=>current with{
@@ -244,12 +236,10 @@ internal sealed partial class ExternalTransferService(ManagementService? service
             }).ToArray()
         }).ToArray()};
     }
-    private static SqlServerImportSource OpenCapture(Prepared prepared,CancellationToken token){
-        var settings=new SqlConnectionStringBuilder(prepared.ConnectionString){Pooling=false};
-        return new(settings.ConnectionString,prepared.Generated.Tables,consistentRead:true,cancellationToken:token);
-    }
-    private sealed class ImportRows(SqlServerImportSource source,bool ownsSource,Action<string,long,bool> progress):IDatabaseImportSource,IDisposable{
-        internal SqlServerImportSource Source=>source;
+    private static IExternalImportSource OpenCapture(Prepared prepared,CancellationToken token)=>
+        prepared.Vendor.OpenRows(prepared.Endpoint,prepared.Request.SourceDatabase,prepared.Generated.Tables,true,token);
+    private sealed class ImportRows(IExternalImportSource source,bool ownsSource,Action<string,long,bool> progress):IDatabaseImportSource,IDisposable{
+        internal IExternalImportSource Source=>source;
         public IEnumerable<TRow> ReadTable<TRow>(Seamless.Database.System.Keys.DatabaseObject key){
             long count=0;
             foreach(var row in source.ReadTable<TRow>(key)){
@@ -332,7 +322,7 @@ internal sealed partial class ExternalTransferService(ManagementService? service
                     }
                     Set(current=>BeginCountedPhase(current,interruptible?"LoadingInterruptible":"Loading",
                         captured is null?prepared.Generated.Tables.Count:total,captured is null?"tables":"rows") with{ProcessedRows=0});
-                    using var direct=captured is null?new SqlServerImportSource(prepared.ConnectionString,prepared.Generated.Tables,consistentRead:true,cancellationToken:loadToken):null;
+                    using var direct=captured is null?prepared.Vendor.OpenRows(prepared.Endpoint,request.Preview.SourceDatabase,prepared.Generated.Tables,false,loadToken):null;
                     var source=captured??direct!;
                     var loaded=GeneratedDatabaseLoader.Load(instance.Database,prepared.Generated.Tables,source,progress,loadToken);
                     foreach(var schema in prepared.Catalog.Schemas){
@@ -380,7 +370,7 @@ internal sealed partial class ExternalTransferService(ManagementService? service
             this.RecordReopening(reopening,this.operations[id]);
             Set(current=>FinishedStatus(current,report));
         }catch(Exception error){
-            Set(current=>WithImportError(current,error,token));
+            Set(current=>WithImportError(current,ExternalVendor.Get(request.Preview.Connection.Provider,vendors),error,token));
         }finally{
             DraftSdkBuilder.ProgressObserver.Value=previousObserver;
             this.cancellations.TryRemove(id,out _);
@@ -465,7 +455,7 @@ internal sealed partial class ExternalTransferService(ManagementService? service
                 (_,generated)=>{
                     Set(current=>BeginCountedPhase(CompleteWork(current),interruptible?"LoadingInterruptible":"Loading",
                         captured is null?generated.Tables.Count:current.TotalRows,captured is null?"tables":"rows") with{ProcessedRows=0});
-                    var source=captured??new SqlServerImportSource(prepared.ConnectionString,generated.Tables,consistentRead:true,cancellationToken:cancellation.Token);
+                    var source=captured??prepared.Vendor.OpenRows(prepared.Endpoint,request.Preview.SourceDatabase,generated.Tables,false,cancellation.Token);
                     return new ImportRows(source,captured is null,(table,rows,completed)=>Set(current=>CompleteWork(current,completed?1:0) with{
                         Table=table,Rows=rows,ProcessedRows=RowsAcrossTables(current,table,rows)
                     }));
@@ -494,8 +484,8 @@ internal sealed partial class ExternalTransferService(ManagementService? service
         operation.Demand(operation.Snapshot.ServerId,SecurityPermission.CreateDatabase);
         ArgumentNullException.ThrowIfNull(request);
         if(request.OperationId==Guid.Empty){throw new ManagementException("InvalidRequest","操作IDを指定してください。");}
-        var (_,builder)=this.Resolve(request.Preview.Connection);
-        var reopening=new ReopeningKey(operation.Snapshot.Subject.ToString(),builder.DataSource,request.Preview.SourceDatabase,request.SchemaOnly,request.AllowPartialImport);
+        var (vendor,endpoint)=this.Resolve(request.Preview.Connection);
+        var reopening=new ReopeningKey(operation.Snapshot.Subject.ToString(),vendor.Id+"/"+endpoint.Server,request.Preview.SourceDatabase,request.SchemaOnly,request.AllowPartialImport);
         var status=StartStatus(request) with{MeasuredReopeningMilliseconds=this.ReopeningEstimate(reopening)};
         var entry=new GatewayImport(operation.Snapshot.Subject,status);
         if(request.AllowPartialImport&&!request.SchemaOnly){entry.Cancellation.BeginCapture();}
@@ -514,7 +504,7 @@ internal sealed partial class ExternalTransferService(ManagementService? service
                     Volatile.Write(ref entry.Status,Track(before,FinishedStatus(before,report),entry.Cancellation.TimelineStart));
                 }catch(Exception error){
                     var before=Volatile.Read(ref entry.Status);
-                    Volatile.Write(ref entry.Status,Track(before,WithImportError(before,error,entry.Cancellation.Token),entry.Cancellation.TimelineStart));
+                    Volatile.Write(ref entry.Status,Track(before,WithImportError(before,ExternalVendor.Get(request.Preview.Connection.Provider,vendors),error,entry.Cancellation.Token),entry.Cancellation.TimelineStart));
                 }finally{entry.Cancellation.Dispose();entry.Completed.TrySetResult();}
             }
         }
@@ -533,10 +523,10 @@ internal sealed partial class ExternalTransferService(ManagementService? service
     }
     internal Task WaitForGatewayImportsAsync()=>Task.WhenAll(this.gatewayImports.Values.Select(static entry=>entry.Completed.Task));
 
-    private static ExternalTransferStatus WithImportError(ExternalTransferStatus status,Exception error,CancellationToken token){
+    private static ExternalTransferStatus WithImportError(ExternalTransferStatus status,ExternalVendor vendor,Exception error,CancellationToken token){
         var cause=error.GetBaseException();
-        // SQL Server のコマンド取消は、取消を要求していても SqlException で返る場合がある。
-        if(token.IsCancellationRequested&&cause is SqlException){return status with{State="Cancelled",Error=null};}
+        // 取消を要求しても、製品によっては取消ではない例外で返る。
+        if(token.IsCancellationRequested&&vendor.IsCancellation(cause)){return status with{State="Cancelled",Error=null};}
         return status with{State=error is OperationCanceledException?"Cancelled":"Failed",Error=cause.Message};
     }
 
@@ -626,27 +616,26 @@ internal sealed partial class ExternalTransferService(ManagementService? service
         public void Report(GeneratedTableLoadProgress value)=>report(value);
     }
 
-    private sealed record Prepared(string ConnectionString,DatabaseCatalog Catalog,GeneratedDatabase Generated,ExternalImportPreviewRequest Request,ExternalTableSummary[] Tables,ExternalViewSummary[] Views,ExternalRoutineSummary[] Routines,ExternalCompatibilityIssue[] Issues){
+    private sealed record Prepared(ExternalVendor Vendor,ExternalEndpoint Endpoint,DatabaseCatalog Catalog,GeneratedDatabase Generated,ExternalImportPreviewRequest Request,ExternalTableSummary[] Tables,ExternalViewSummary[] Views,ExternalRoutineSummary[] Routines,ExternalCompatibilityIssue[] Issues){
         public ExternalImportPreview Preview(bool targetExists)=>new(this.Generated.SchemaFingerprint,this.Request.SourceDatabase,this.Request.TargetDatabase,targetExists,this.Tables,this.Views,this.Issues,
             this.Generated.Files.Count,this.Generated.Files.Sum(static file=>(long)file.Content.Length)){Routines=this.Routines};
     }
 
     private static async Task<Dictionary<string,DatabaseTableStorageOptions>> MeasureTableStorageAsync(Prepared prepared,Action<string> tableMeasured,CancellationToken cancellationToken){
-        var measured=await SqlServerImportSizer.MeasureTablesAsync(prepared.ConnectionString,prepared.Generated.Tables,tableMeasured,cancellationToken).ConfigureAwait(false);
+        var measured=await prepared.Vendor.MeasureTablesAsync(prepared.Endpoint,prepared.Request.SourceDatabase,prepared.Generated.Tables,tableMeasured,cancellationToken).ConfigureAwait(false);
         return measured.ToDictionary(static pair=>pair.Key,static pair=>new DatabaseTableStorageOptions{
             IndexSize=pair.Value.IndexSize,PageSize=pair.Value.PageSize,SegmentSize=pair.Value.SegmentSize,MemorySize=pair.Value.MemorySize
         },StringComparer.Ordinal);
     }
 
-    // 元の DB を読み、ビューを訳す指定で C# を生成する。行数は SQL Server の目安(sys.partitions)。件数は取り込みで数え直す。
+    // 元の DB を読み、ビューを訳す指定で C# を生成する。行数は元の DB が持つ目安。件数は取り込みで数え直す。
     private async Task<Prepared> PrepareAsync(ExternalImportPreviewRequest request,CancellationToken cancellationToken,bool gateway=false,Action<string>? phase=null,
         Action<string>? previewPhase=null){
         ArgumentNullException.ThrowIfNull(request);
         if(string.IsNullOrWhiteSpace(request.SourceDatabase)){throw new ManagementException("InvalidRequest","取り込む元の DB を選んでください。");}
         if(string.IsNullOrWhiteSpace(request.TargetDatabase)||request.TargetDatabase.Length>128||request.TargetDatabase.Any(char.IsControl)){throw new ManagementException("InvalidRequest","取り込み先の DB の名前が不正です。");}
-        var (connection,_)=this.Resolve(request.Connection);
-        var source=new SqlConnectionStringBuilder(connection){InitialCatalog=request.SourceDatabase}.ConnectionString;
-        var catalog=await new SqlServerCatalogReader(source).ReadForTransferAsync(cancellationToken,previewPhase).ConfigureAwait(false);
+        var (vendor,endpoint)=this.Resolve(request.Connection);
+        var catalog=await vendor.ReadCatalogAsync(endpoint,request.SourceDatabase,previewPhase,cancellationToken).ConfigureAwait(false);
         var target=gateway?GatewayCatalog(catalog,request.TargetDatabase):catalog;
         phase?.Invoke("Generating");
         previewPhase?.Invoke("取り込み用の C# を生成");
@@ -654,14 +643,8 @@ internal sealed partial class ExternalTransferService(ManagementService? service
         previewPhase?.Invoke("生成した C# を確認");
         try{SourceEditor.Validate(new SourceSnapshot("preview",generated.Files.Select(static file=>new SourceFile(file.RelativePath,file.Content)).ToArray(),[]));}
         catch(ManagementException error){throw new ManagementException("Limit","生成した C# が DB 定義の上限(256ファイル・4MB)を超えます: "+generated.Files.Count+" ファイル。"+error.Message);}
-        var rows=new Dictionary<(string,string),long>();
         previewPhase?.Invoke("行数の目安を取得");
-        await using(var sql=new SqlConnection(source)){
-            await sql.OpenAsync(cancellationToken).ConfigureAwait(false);
-            await using var command=new SqlCommand("SELECT s.name,o.name,SUM(p.rows) FROM sys.objects AS o INNER JOIN sys.schemas AS s ON s.schema_id=o.schema_id INNER JOIN sys.partitions AS p ON p.object_id=o.object_id AND p.index_id IN (0,1) WHERE o.type='U' GROUP BY s.name,o.name;",sql);
-            await using var reader=await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
-            while(await reader.ReadAsync(cancellationToken).ConfigureAwait(false)){rows[(reader.GetString(0),reader.GetString(1))]=reader.GetInt64(2);}
-        }
+        var rows=await vendor.EstimateRowsAsync(endpoint,request.SourceDatabase,cancellationToken).ConfigureAwait(false);
         previewPhase?.Invoke("取り込み内容をまとめる");
         var tables=generated.Tables.Select(table=>new ExternalTableSummary(table.SourceSchema,table.SourceTable,rows.GetValueOrDefault((table.SourceSchema,table.SourceTable)))).ToArray();
         var translated=generated.Views.Select(static view=>(view.SourceSchema,view.SourceName)).ToHashSet();
@@ -680,14 +663,14 @@ internal sealed partial class ExternalTransferService(ManagementService? service
         // 手続きの動きの違いは、同じ文が何度も出る。取り込めないものが埋もれないように、同じ文をまとめて後ろへ置く。
         var issues=generated.Compatibility.OrderBy(static issue=>issue.Code.StartsWith("PROCEDURE_",StringComparison.Ordinal)?issue.Code:"",StringComparer.Ordinal).Select(static issue=>new ExternalCompatibilityIssue(issue.Kind.ToString(),issue.Schema,issue.Name,issue.Column,issue.Code,issue.Difference,
             issue.Workarounds.Select(static workaround=>new ExternalWorkaround(workaround.Code,workaround.Description,workaround.Draft)).ToArray())).ToArray();
-        return new(source,target,generated,request,tables,views,routines,issues);
+        return new(vendor,endpoint,target,generated,request,tables,views,routines,issues);
     }
 
     private static GeneratedDatabase GenerateImportedSource(DatabaseCatalog catalog,bool gateway){
         return gateway
             ?CSharpDatabaseGenerator.CombineImportedSource(CSharpDatabaseGenerator.Generate(catalog,preserveSqlRows:true,executableViews:true,runtimeSql:false,collectible:true))
             :CSharpDatabaseGenerator.GenerateManagedImport(catalog,
-                new ViewImportOptions(new SqlServerViewTranslator()){PreserveDuplicateRows=true});
+                new ViewImportOptions(IViewTranslator.For(catalog)){PreserveDuplicateRows=true});
     }
 
     internal static bool IsSplitImportedDefinition(Definition definition)=>definition.Source.Files.Length>1&&IsImportedDefinition(definition);
@@ -736,20 +719,9 @@ internal sealed partial class ExternalTransferService(ManagementService? service
             }).ToArray())).ToArray()};
     }
 
-    // 接続文字列を確かめ、パスワードを足す。パスワードは接続文字列に入れさせない(履歴に残るため。決定2)。
-    private (string ConnectionString,SqlConnectionStringBuilder Builder) Resolve(ExternalConnectionRequest request){
+    private (ExternalVendor Vendor,ExternalEndpoint Endpoint) Resolve(ExternalConnectionRequest request){
         ArgumentNullException.ThrowIfNull(request);
-        if(!string.Equals(request.Provider,SqlServerProvider,StringComparison.Ordinal)){throw new ManagementException("Unsupported","対応している製品は SQL Server だけです。");}
-        SqlConnectionStringBuilder builder;
-        try{builder=new(request.ConnectionString);}catch(Exception error) when(error is ArgumentException or FormatException or KeyNotFoundException){throw new ManagementException("InvalidRequest","接続文字列を読めません: "+error.Message);}
-        if(builder.Password.Length>0){throw new ManagementException("InvalidRequest","パスワードは接続文字列に入れず、パスワードの欄に入れてください。");}
-        if(string.IsNullOrWhiteSpace(builder.DataSource)){throw new ManagementException("InvalidRequest","接続文字列にサーバー(Server)がありません。");}
-        if(builder.IntegratedSecurity){return (builder.ConnectionString,builder);}
-        if(string.IsNullOrEmpty(builder.UserID)){throw new ManagementException("InvalidRequest","接続文字列に利用者(User ID)がないか、Windows 認証(Integrated Security=True)を指定してください。");}
-        var password=request.Password??credentials.Read(Target(builder))??throw new ManagementException("Credential","パスワードを入れてください(資格情報マネージャーに保存がありません)。");
-        var withPassword=new SqlConnectionStringBuilder(builder.ConnectionString){Password=password};
-        return (withPassword.ConnectionString,builder);
+        var vendor=ExternalVendor.Get(request.Provider,vendors);
+        return (vendor,vendor.Resolve(request,credentials));
     }
-
-    private static string Target(SqlConnectionStringBuilder builder)=>"Seamless.Manager/SqlServer/"+builder.DataSource+"/"+builder.UserID;
 }
