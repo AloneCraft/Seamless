@@ -124,6 +124,11 @@
       "parent": "main",
       "forkPoint": "2ae1e67e9b16ee742917df1a1e6e41f50cd54ae0",
       "purpose": "チャットの作業ブランチを分岐元へ戻してから完了とする規則を加える"
+    },
+    "claude/sleepy-pascal-3ym5dn": {
+      "parent": "db/root",
+      "forkPoint": "325b0d363e3f1fb78597449dcb882d62f8853828",
+      "purpose": "MySQL への対応。第1段の下調べと設計(2026-12-24)"
     }
   },
   "rule": "Merge each child into its immediate recorded fork parent; return deepest children first.",
