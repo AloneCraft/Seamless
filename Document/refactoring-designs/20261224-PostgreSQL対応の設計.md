@@ -247,7 +247,19 @@ ExternalTransferService(Server)
 - 今の時刻は `clock_timestamp() AT TIME ZONE '…'` を1文に1回。
 - 断る: `[a-c]` の形の LIKE、XML、階層、空間型、datetimeoffset（7章の判断しだい）、sql_variant、rowversion。
 
-#### B1 の作り（2026-12-25 に決めた考え。動く実装はまだ無い）
+#### B1 の作り（実装済み。PostgreSQL 18 での確かめは残っている）
+
+**確かめた範囲（PostgreSQL 16.16 の実物。2026-12-24）**
+
+- 共通の正解のうち、C# に変換でき、比べられる114回の呼び出しで同じ答えになった。日時の7桁目が答えに出る2件（`AllDates`、`ExtremeDate`）は、6桁までが同じ。7桁目の扱いは7章の判断を待つ。
+- 版16に無い機能のため、まだ確かめていない物が9件ある（`CaseText`、`ReplaceText`、`FindText`、`LikeAnywhere`、`LikeOne`、`LikeUnicodeTail`、`LikeTail`、`LikeEscape`、`LikeNot`）。18 以上で流す。
+- 断る物: `LikeSet` と `LikeNotSet`（`[ ]` の LIKE）、`BytesOfText`（下の「共通の部分に残ること」）、手続き全部（B2）、変数や分岐のある関数、再帰の問い合わせ。
+- 試験は `Tests/Database.Query.Tests/PostgreSql/`。環境変数 `SEAMLESS_POSTGRESQL_TEST_CONNECTION` に接続を入れると、使い捨ての DB を作って流す。接続の部品が無いので `psql` を使う。
+
+**共通の部分に残ること**
+
+- C# の表の文字の列は、元が varchar だったかと、長さを持たない。`DATALENGTH` は `DataLength(x,false,…)` の `false` で varchar と分かるが、`NativeDatabaseCompiler` が列のときに捨てている。
+- `VendorSqlGenerator` は、補助の物（スキーマ `seamless`）を作る文を出力に入れていない。`PostgreSqlSupport.Statements` を呼ぶ所が要る。
 
 **基本の約束**
 
@@ -256,7 +268,7 @@ ExternalTransferService(Server)
 - 型の対応: bit→boolean、tinyint→`seamless.tinyint`（smallint の領域型。0〜255）、int→integer、decimal(p,s)→numeric(p,s)、money→numeric(19,4)、smallmoney→numeric(10,4)、real→real、float→double precision、varchar(n)・nvarchar(n)→varchar(n)、max→text、char(n)→character(n)、varbinary→bytea、uniqueidentifier→uuid、datetime→timestamp(3)、datetime2(n)→timestamp(6まで)、smalldatetime→timestamp(0)。
 - char(n) を文字の値として使うときは `rpad(x,n)`、比べるときは `rtrim(x)` にする。
 
-**補助の物（`…\Database\PostgreSql\PostgreSqlSupport.cs`。書いただけで、実物ではまだ流していない）**
+**補助の物（`…\Database\PostgreSql\PostgreSqlSupport.cs`。C# の関数と同じ答えになることを、実物で確かめた）**
 
 - 書き出し先の DB にスキーマ `seamless` を作り、使う物だけを置く。書いた文の中の `seamless.` の名前を探して選ぶ。
 - 照合順序は、SQL Server と同じ名前で作る。`_CI_AS` は ICU の `ks-level2`、`_CI_AI` は `ks-level1`、`_CS_AS` は `ks-level2-kc-true`、`_BIN2` と `Ordinal` は `C`。列には必ず COLLATE を付ける。
@@ -267,7 +279,9 @@ ExternalTransferService(Server)
 | 形 | 書き方 |
 |---|---|
 | 文字の比較 | 両側の後ろの空白を落とす（定数は書く前に落とす）。片方が望む照合順序の列で、もう片方が定数か引数なら COLLATE を省く |
-| 小数の割り算 | `div(a*10^桁,b)*10^-桁`。いつもこの形でよい |
+| `_BIN2` の大小 | `seamless.utf16_order` を通す。PostgreSQL は文字の番号の順、SQL Server は UTF-16 の順なので、絵文字と半角カナの前後が違う |
+| 小数の割り算 | `div(a*10^桁,b)*10^-桁`。いつもこの形でよい。整数の定数は、書いた桁数の小数として数える（3 は decimal(1,0)） |
+| float から小数へ | `seamless.to_exact`。PostgreSQL の変換は先に15桁へ丸めるので、そのまま使わない |
 | 足し算・引き算・掛け算 | そのまま。結果の精度が38で切れるときだけ `numeric(38,桁)` にする |
 | real の入る計算 | もう片方を real にする |
 | 整数への変換 | 小数は `trunc` してから。money は `round` してから |

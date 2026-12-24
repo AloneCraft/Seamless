@@ -139,6 +139,11 @@
       "parent": "main",
       "forkPoint": "e4b3ded284e2a024603ed2dc267e04a5b64e5c91",
       "purpose": "IDE の接続パネルに手続きの一覧と定義を出し、足りない試験を足し、FLinq の不具合を直す(2026-12-24)。利用者の指示により、先に db/root へ戻す"
+    },
+    "claude/practical-pascal-mv67x5": {
+      "parent": "db/root",
+      "forkPoint": "fccc8dc65fdfddfc0aabc5fa8e41c44ca6ff593d",
+      "purpose": "PostgreSQL への対応。書き出しの書き手と、共通の正解を実物で確かめる試験から始める(2026-12-24)。指示書の db/postgresql に当たる。クラウドでは決まった名前の枝だけを使うため、この名前にした"
     }
   },
   "rule": "Merge each child into its immediate recorded fork parent; return deepest children first.",

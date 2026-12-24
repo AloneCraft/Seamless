@@ -348,6 +348,7 @@ internal sealed record PublishedSqlObjects(NativeSourceFile[] Files,string[] Def
             var diagnosed=diagnostics.Select(static diagnostic=>diagnostic.ObjectName).ToHashSet(StringComparer.Ordinal);
             required.RemoveWhere(item=>diagnosed.Contains(item.Schema+"."+item.Name));
             requiredRoutines.RemoveWhere(item=>diagnosed.Contains(item.Schema+"."+item.Name));
+            var types=new NativeTypeSource(catalog,analysis.Database);
             var functions=analysis.Database.ScalarFunctions.ToDictionary(function=>(function.Schema,function.Name));
             var emitted=new HashSet<(string Schema,string Name)>();
             var visiting=new HashSet<(string Schema,string Name)>();
@@ -367,7 +368,7 @@ internal sealed record PublishedSqlObjects(NativeSourceFile[] Files,string[] Def
                         AddScalar(requiredFunction);
                         if(!emitted.Contains(dependency)){throw new NotSupportedException($"参照先のスカラー関数 {dependency.Schema}.{dependency.Name} を復元できません。");}
                     }
-                    var definition=Definition(function.Schema,function.Name,SqlWriter.Create(vendor).Scalar(function),function.ExecuteAsOwner);
+                    var definition=Definition(function.Schema,function.Name,SqlWriter.Create(vendor,types).Scalar(function),function.ExecuteAsOwner);
                     objects.Add((definition,CompatibilityObjectKind.ScalarFunction));
                     emitted.Add(key);
                     requiredRoutines.Remove(key);
@@ -512,7 +513,7 @@ internal sealed record PublishedSqlObjects(NativeSourceFile[] Files,string[] Def
                     }
                     var kind=query.IsView?CompatibilityObjectKind.View
                         :query.IsInlineTableFunction||query.TableFunction is not null?CompatibilityObjectKind.TableFunction:CompatibilityObjectKind.StoredProcedure;
-                    objects.Add((Definition(query.Schema,query.Name,SqlWriter.Create(vendor).Object(query,analysis.Database.Queries),query.ExecuteAsOwner),kind));
+                    objects.Add((Definition(query.Schema,query.Name,SqlWriter.Create(vendor,types).Object(query,analysis.Database.Queries),query.ExecuteAsOwner),kind));
                     if(query.IsView){required.Remove((query.Schema,query.Name));}
                     else{requiredRoutines.Remove((query.Schema,query.Name));}
                 }catch(NotSupportedException error){errors.Add($"{query.Schema}.{query.Name} — {error.Message}");}
