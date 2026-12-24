@@ -1,0 +1,97 @@
+using System.Collections;
+using System.Reflection;
+using System.Runtime.Loader;
+using Seamless.Database;
+using Seamless.Database.Query;
+using Seamless.Database.Rdbms;
+using Seamless.Database.SqlServer;
+using Seamless.Database.SqlServer.Functions;
+using Seamless.Database.Transfer;
+
+namespace Database.Verification.Tests;
+
+/// <summary>保存してある C# を組み立て、試験用の行を入れたメモリ上の DB で、ビュー・関数・読むだけの手続きを動かす。SQL Server は要らない。</summary>
+[global::Seamless.FLinq.LinqIntercept(false)]
+internal sealed class CrossProductCSharp:IDisposable{
+    private readonly AssemblyLoadContext context=new(nameof(CrossProductCSharp),isCollectible:true);
+    private readonly Assembly assembly;
+    private readonly DatabaseContainer database;
+    private readonly IDisposable read;
+    internal CrossProductCSharp(IReadOnlyList<GeneratedSourceFile> files,CrossTable[] tables){
+        const string name=CrossProductFiles.DatabaseName;
+        // 組み立てに要るのはファイルだけ。表の一覧は、行を入れるときに使う。
+        var bindings=tables.Select(static table=>new GeneratedTableBinding("dbo."+table.Name,"dbo",table.Name,[])).ToArray();
+        this.assembly=TranslatedViewImport.Compile(this.context,new(name,name,"",files,bindings));
+        this.DatabaseType=this.assembly.GetType(name+"."+GeneratedDatabase.ContainerClassName,true)!;
+        this.database=(DatabaseContainer)Activator.CreateInstance(this.DatabaseType,[DatabaseContainerOptions.InMemory with{RecordSerialization=DatabaseRecordSerialization.CanonicalV1}])!;
+        _=GeneratedDatabaseLoader.Load(this.database,bindings,new Rows(tables));
+        this.read=(IDisposable)CompiledFixtureCall.Bind(this.DatabaseType.GetMethod("BeginRead")!,false).Invoke(this.database,[CancellationToken.None])!;
+    }
+    internal Type DatabaseType{get;}
+
+    /// <summary>答えを返す。書く手続きなど、ゲートウェイが無いと動かない物は null。</summary>
+    internal CrossAnswer? Ask(CrossCase item,Dictionary<string,string?>? arguments){
+        var owner=this.assembly.GetType($"{CrossProductFiles.DatabaseName}.{(item.Kind=="procedure"?"Procedures":"Extensions")}.dbo",true)!;
+        var method=owner.GetMethods(BindingFlags.Public|BindingFlags.Static).Single(method=>method.Name==(item.Kind=="view"?"get_":"")+item.Name);
+        var parameters=method.GetParameters();
+        if(item.Kind=="procedure"&&(method.ReturnType!=typeof(ResultSet)||parameters.Length!=1+(arguments?.Count??0))){return null;}
+        var schema=this.read.GetType().GetProperty("dbo")!.GetValue(this.read);
+        // 引数を宣言の長さへ直すのは、呼ぶ側の仕事。
+        var declared=SqlRoutineSignatures.Find(this.DatabaseType,"dbo",item.Name)?.Parameters;
+        object?[] values=[schema,..parameters.Skip(1).Select((parameter,index)=>{
+            var text=arguments!.Single(argument=>argument.Key.Equals(parameter.Name,StringComparison.OrdinalIgnoreCase)).Value;
+            if(parameter.ParameterType==typeof(string)&&declared?[index].Length is>0 and var length){text=ConversionFunctions.TruncateUnicode(text,length);}
+            return Value(text,parameter.ParameterType);
+        })];
+        try{
+            var result=CompiledFixtureCall.Bind(method,false).Invoke(null,values);
+            if(result is ResultSet set){return new([new([..set.Columns.Select(static column=>Column(column.Name,column.Type))],true,[..set.Rows.Select(static row=>Texts(row))])],Returned:"0");}
+            if(method.ReturnType.IsGenericType&&result is IEnumerable rows){
+                var properties=method.ReturnType.GenericTypeArguments[0].GetProperties().Where(static property=>property.Name!="EqualityContract").ToArray();
+                return new([new([..properties.Select(static property=>Column(DatabaseNames.Of(property),property.PropertyType))],false,
+                    [..SqlProjection.ReadSqlRows(rows).Cast<object>().Select(row=>Texts(properties.Select(property=>property.GetValue(row))))])]);
+            }
+            return new(ValueType:Neutral(method.ReturnType),Value:Texts([result])[0]);
+        }catch(Exception error) when(Number(error) is not null){
+            return new(Error:new(CrossProductServer.ErrorKind(Number(error)!.Value,error.Message),Number(error)!.Value));
+        }
+    }
+    private static CrossResultColumn Column(string name,Type type)=>new(name,Neutral(type),"",true);
+    private static string?[] Texts(IEnumerable<object?> values)=>[..values.Select(static value=>SqlServerImportSource.ToSqlValue(value) is{} plain?CrossValue.Text(plain,Neutral(plain.GetType())):null)];
+    private static object? Value(string? text,Type type)=>text is null?null:SqlServerImportSource.ConvertValue(CrossValue.Parse(text,Neutral(type))!,type);
+    private static string Neutral(Type type){
+        type=Nullable.GetUnderlyingType(type)??type;
+        type=SqlServerImportSource.SqlValueType(type)??type;
+        return type==typeof(byte)?"byte":type==typeof(short)?"short":type==typeof(int)?"int":type==typeof(long)?"long":type==typeof(bool)?"bool":type==typeof(decimal)?"decimal"
+            :type==typeof(float)?"float":type==typeof(double)?"double":type==typeof(string)?"string":type==typeof(DateOnly)?"date":type==typeof(DateTime)?"datetime"
+            :type==typeof(Guid)?"guid":type==typeof(byte[])?"bytes":throw new NotSupportedException("種類を決めていない型: "+type);
+    }
+    // 普通の C# の計算は .NET の例外で失敗する。ゲートウェイは、これを SQL Server の番号にして返す。
+    private static int? Number(Exception error)=>error switch{
+        SqlFunctionException function=>function.Number,
+        SqlQueryException query=>query.Number,
+        DivideByZeroException=>8134,
+        OverflowException=>8115,
+        ArgumentOutOfRangeException{TargetSite.DeclaringType:var owner} when owner==typeof(DateTime)||owner==typeof(DateOnly)=>517,
+        _=>null
+    };
+    public void Dispose(){
+        this.read.Dispose();
+        this.database.Dispose();
+        this.context.Unload();
+    }
+
+    private sealed class Rows(CrossTable[] tables):IDatabaseImportSource{
+        public IEnumerable<TRecord> ReadTable<TRecord>(global::Seamless.Database.System.Keys.DatabaseObject key){
+            var table=tables.Single(table=>"dbo."+table.Name==key.Name);
+            var shape=GeneratedRecordShape.TryCreate(typeof(TRecord))!;
+            foreach(var row in table.Rows){
+                yield return (TRecord)shape.Create(name=>{
+                    var index=Array.FindIndex(table.Columns,column=>column.Name==name);
+                    var type=typeof(TRecord).GetProperty(name)!.PropertyType;
+                    return row[index] is null?null:SqlServerImportSource.ConvertValue(CrossValue.Parse(row[index],table.Columns[index].Type)!,type);
+                });
+            }
+        }
+    }
+}

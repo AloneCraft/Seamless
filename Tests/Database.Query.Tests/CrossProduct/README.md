@@ -1,0 +1,47 @@
+# 製品をまたぐ試験の正解
+
+どの DB 製品でも同じ1組を使う。答えは SQL Server の実物で作った。手で書いた答えは無い。**読むだけなら SQL Server は要らない。**
+
+| ファイル | 中身 | 作り方 |
+|---|---|---|
+| `tables.json` | 表の定義と行 | 手で書く |
+| `objects.sql` | 元の定義（SQL Server のビュー・関数・手続き）と、呼び方 | 手で書く |
+| `CSharp/*.cs.txt` | 元の定義を変換した、素直な C# の全文 | 自動 |
+| `answers.json` | 期待する答え。答えを作った SQL Server の版と照合順序は、先頭の `madeBy` | 自動 |
+
+## 別の製品で使う手順
+
+1. `CrossProductFiles.Tables()` で表を読み、その製品に作って行を入れる。文字の比べ方は列の `compare`（無ければ問わない）に合わせる。
+2. `CrossProductFiles.CSharp()` の C# から、その製品の SQL を作る。`refused` のある物は C# が無いので飛ばす。
+3. `CrossProductFiles.Answers().Cases` の `calls` を順に呼ぶ。手続きは、呼ぶ前に毎回 `Work` と `Journal` を初めの行に戻す。
+4. 結果を `CrossAnswer` に入れ、`CrossProductFiles.Difference(期待, 実際)` で比べる。`null` なら同じ。`differs` のある物は、違いを表示するだけにし、合否に入れない。
+
+作れない形は、理由を出して断った物として別に数える。合格に入れない。
+
+## 値の書き方
+
+- 値はすべて文字。`null` は NULL で、空の文字 `""` とは別。形は列の `type` で決まる（`CrossValue` が読み書きする）。
+- 日付は `2024-02-29`、日時は `2024-02-29T12:34:56.1234567`、バイト列は16進、`bool` は `true`・`false`。小数の後ろの0は落とす。
+- `sqlServer` は SQL Server での型。参考であり、比べない。
+
+## 答えの読み方
+
+- `ordered` が `false` の結果は、行の順番を問わない（文字の順に並べて保存してある）。重なった行の数は問う。
+- `error.kind` がエラーの種類で、これを比べる。`error.number` は SQL Server の番号で、比べない。種類は `divideByZero`・`overflow`・`duplicate`・`check`・`foreignKey`・`notNull`・`tooLong`・`conversion`・`manyRows`・`user`。
+- 失敗したときは、それまでに返した行を比べない。手続きが終わった後の表の行と、開いたままの取引の数は比べる。
+- 手続きの戻り値 `returned` の負の数（`-4`、`-6` など）は、手続きの中で失敗があったときに SQL Server が決める値なので、比べない。
+- 手続きの `stopped` は、最初のエラーで止めたときの答え。SQL Server はエラーの後も次の文へ進むが、C# はそこで止まる。C# と別の製品は `stopped` に合わせる。無ければ `answer` と同じ。
+- `differs` は、SQL Server と C# で答えが違うと分かっている理由。
+
+## 答えの作り直し
+
+`tables.json` か `objects.sql` を変えたら作り直す。環境変数 `SEAMLESS_SQLSERVER_TEST_CONNECTION` に接続を入れ、`SEAMLESS_CROSS_PRODUCT_WRITE=1` を付けて `SqlServerGivesTheSameAnswersAgain` を流す。使い捨ての DB を2つ作り、2回の答えが同じときだけ書く。付けなければ、保存した答えと同じかを確かめるだけで、書かない。
+
+## 試験（`CrossProductAnswers`）
+
+| 試験 | SQL Server | 確かめること |
+|---|---|---|
+| `FilesDescribeTheSameCases` | 不要 | 4つのファイルがそろっている |
+| `CSharpGivesTheAnswersOfSqlServer` | 不要 | C# のビュー・関数・読むだけの手続きが、答えと同じ |
+| `SqlServerGivesTheSameAnswersAgain` | 要る | 答えと C# を作り直しても同じ |
+| `ReturnedSqlGivesTheSameAnswers` | 要る | C# から戻した T-SQL が、書く手続きも含めて答えと同じ |
