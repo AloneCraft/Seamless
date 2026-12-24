@@ -129,7 +129,9 @@ internal static class PostgreSqlCatalogReader{
                 else if(table.Inherited){this.Refuse(table,"ほかの表に継承されています。この表を読むと継承した表の行も返る動きを、同じにできません。");}
                 else if(this.Columns(table,database) is{} read){built.Add(table.Id,(table,read));}
             }
-            var tables=built.Values.Select(item=>(item.Row,Table:this.Table(item.Row,item.Columns,built))).ToArray();
+            // 外部キーは、参照先に残った一意の決まりを見てから決める。
+            var keyed=built.ToDictionary(static item=>item.Key,item=>(item.Value.Row,Table:this.Table(item.Value.Row,item.Value.Columns)));
+            var tables=keyed.Values.Select(item=>(item.Row,Table:item.Table with{ForeignKeys=this.ForeignKeys(item.Row,item.Table,keyed)})).ToArray();
             this.OtherIssues();
             return new(database.Name,[..tables.GroupBy(static item=>item.Row.Schema).Select(static group=>new SchemaCatalog(group.Key,[..group.Select(static item=>item.Table)]))],PostgreSqlTypes.TextCollation){
                 SqlOrigin=new(database.Name,SqlDialect.PostgreSql),
@@ -244,43 +246,65 @@ internal static class PostgreSqlCatalogReader{
         }
 
         // ---- 制約と索引 ----
-        private TableCatalog Table(TableRow table,ColumnCatalog[] columns,Dictionary<long,(TableRow Row,ColumnCatalog[] Columns)> tables){
+        private void Refuse(TableRow table,ConstraintRow constraint,string reason)=>
+            this.Issue(CompatibilityObjectKind.Constraint,table.Schema,constraint.Name,null,"CONSTRAINT",$"{table.Name} の制約を取り込みません。{reason} 元の定義: {constraint.Definition}");
+        private void ExplainDeferrable(TableRow table,ConstraintRow constraint){
+            if(!constraint.Deferrable){return;}
+            this.Issue(CompatibilityObjectKind.Constraint,table.Schema,constraint.Name,null,"DEFERRABLE",$"{table.Name} の制約は、確かめを取引の終わりまで遅らせることができます。取り込んだ後は、文ごとに確かめます。");
+        }
+        private static string Column(TableCatalog table,int number)=>table.Columns.Single(column=>column.Ordinal==number-1).Name;
+        private ForeignKeyCatalog[] ForeignKeys(TableRow table,TableCatalog built,Dictionary<long,(TableRow Row,TableCatalog Table)> tables){
+            var foreign=new List<ForeignKeyCatalog>();
+            foreach(var constraint in rows.Constraints.Where(constraint=>constraint.Table==table.Id&&constraint.Kind=="f")){
+                var found=tables.TryGetValue(constraint.Referenced,out var parent);
+                var targets=found?constraint.ReferencedColumns.Select(number=>Column(parent.Table,number)).ToArray():[];
+                var reason=constraint.Period?"期間の重なりを見る外部キーは、対応する物がありません。"
+                    :constraint.Match=="f"&&constraint.Columns.Length>1?"一部だけが NULL の行を断る外部キー(MATCH FULL)は、対応する物がありません。"
+                    :constraint.PartialDelete?"一部の列だけを NULL か既定値にする外部キーは、対応する物がありません。"
+                    :!found?"参照先の表を取り込まないためです。"
+                    :!IsKey(parent.Table,targets)?"参照先の列の、一意の制約か索引を取り込まないためです。":null;
+                if(reason is not null){
+                    this.Refuse(table,constraint,reason);
+                    continue;
+                }
+                this.ExplainDeferrable(table,constraint);
+                foreign.Add(new(constraint.Name,parent.Row.Schema,parent.Row.Name,[..constraint.Columns.Zip(targets,(number,target)=>(Column(built,number),target))],Action(constraint.Delete),Action(constraint.Update)){
+                    IsDisabled=!constraint.Enforced,IsNotTrusted=!constraint.Validated
+                });
+            }
+            return [..foreign];
+
+            static string Action(string code)=>code switch{"c"=>"CASCADE","n"=>"SET_NULL","d"=>"SET_DEFAULT",_=>"NO_ACTION"};
+            // 参照先の列の組が、主キーか一意の決まりとして残っているか。
+            static bool IsKey(TableCatalog parent,string[] columns)=>
+                (parent.PrimaryKey is{} primary?new[]{primary.Columns}:[]).Concat(parent.UniqueKeys.Select(static key=>key.Columns))
+                    .Concat((parent.AdditionalIndexes??[]).Where(static index=>index.Definition!.IsUnique).Select(static index=>(IReadOnlyList<KeyColumnCatalog>)index.Definition!.Keys))
+                    .Any(key=>key.Select(static column=>column.Name).ToHashSet().SetEquals(columns));
+        }
+        private TableCatalog Table(TableRow table,ColumnCatalog[] columns){
             PrimaryKeyCatalog? primary=null;
             var unique=new List<UniqueKeyCatalog>();
-            var foreign=new List<ForeignKeyCatalog>();
             var secondary=new List<SecondaryIndexCatalog>();
             var additional=new List<SqlAdditionalIndex>();
             if(table.Partitioned){this.Issue(CompatibilityObjectKind.Table,table.Schema,table.Name,null,"PARTITIONS","分割した表は、1つの表として取り込みます。行は全部入ります。分割した先の名前では読めなくなります。");}
             if(table.RowSecurity){this.Issue(CompatibilityObjectKind.Table,table.Schema,table.Name,null,"ROW_SECURITY","行ごとの権限は取り込みません。取り込んだ後は、すべての行が見えます。");}
-            foreach(var constraint in rows.Constraints.Where(constraint=>constraint.Table==table.Id)){
+            foreach(var constraint in rows.Constraints.Where(constraint=>constraint.Table==table.Id&&constraint.Kind!="f")){
                 var reason=constraint.Kind switch{
                     "c"=>"条件の読み取りがまだできません。",
                     "x"=>"行どうしの重なりを断る制約は、対応する物がありません。",
                     _ when constraint.Period=>"期間の重なりを見る制約は、対応する物がありません。",
                     "u" when constraint.Fuzzy=>"違う文字を等しいと見なす一意の制約は、同じ決まりにできません。",
                     "u" when !constraint.NullsNotDistinct&&constraint.Columns.Any(number=>Column(number).Type.IsNullable)=>"NULL を何個でも許す一意の制約です。取り込んだ後は NULL も1つしか入らず、行が入らなくなるためです。",
-                    "f" when constraint.Match=="f"&&constraint.Columns.Length>1=>"一部だけが NULL の行を断る外部キー(MATCH FULL)は、対応する物がありません。",
-                    "f" when constraint.PartialDelete=>"一部の列だけを NULL か既定値にする外部キーは、対応する物がありません。",
-                    "f" when !tables.ContainsKey(constraint.Referenced)=>"参照先の表を取り込まないためです。",
                     _=>null
                 };
                 if(reason is not null){
-                    this.Issue(CompatibilityObjectKind.Constraint,table.Schema,constraint.Name,null,"CONSTRAINT",$"{table.Name} の制約を取り込みません。{reason} 元の定義: {constraint.Definition}");
+                    this.Refuse(table,constraint,reason);
                     continue;
                 }
-                if(constraint.Deferrable){
-                    this.Issue(CompatibilityObjectKind.Constraint,table.Schema,constraint.Name,null,"DEFERRABLE",$"{table.Name} の制約は、確かめを取引の終わりまで遅らせることができます。取り込んだ後は、文ごとに確かめます。");
-                }
+                this.ExplainDeferrable(table,constraint);
                 var keys=constraint.Columns.Select(number=>new KeyColumnCatalog(Column(number).Name,false)).ToArray();
                 if(constraint.Kind=="p"){primary=new(constraint.Name,keys);}
-                else if(constraint.Kind=="u"){unique.Add(new(constraint.Name,keys));}
-                else{
-                    var (parent,parentColumns)=tables[constraint.Referenced];
-                    foreign.Add(new(constraint.Name,parent.Schema,parent.Name,
-                        [..constraint.Columns.Zip(constraint.ReferencedColumns,(number,target)=>(Column(number).Name,parentColumns.Single(column=>column.Ordinal==target-1).Name))],Action(constraint.Delete),Action(constraint.Update)){
-                        IsDisabled=!constraint.Enforced,IsNotTrusted=!constraint.Validated
-                    });
-                }
+                else{unique.Add(new(constraint.Name,keys));}
             }
             foreach(var index in rows.Indexes.Where(index=>index.Table==table.Id)){
                 var reason=!index.Valid?"作りかけの索引です。":index.Method!="btree"?$"索引の種類 {index.Method} は、対応する物がありません。":index.Filtered?"一部の行だけの索引は、条件の読み取りがまだできません。"
@@ -297,10 +321,9 @@ internal static class PostgreSqlCatalogReader{
                 if(!index.Unique&&included.Length==0&&keys is [{IsDescending:false} single]){secondary.Add(new(index.Name,single.Name));}
                 else{additional.Add(new(index.Name,null,new(SqlAdditionalIndexKind.Nonclustered,index.Unique,keys,included,new(0,false,false,true,true))));}
             }
-            return new(table.Name,columns,primary,unique,foreign){SecondaryIndexes=secondary,AdditionalIndexes=additional.Count==0?null:[..additional]};
+            return new(table.Name,columns,primary,unique){SecondaryIndexes=secondary,AdditionalIndexes=additional.Count==0?null:[..additional]};
 
             ColumnCatalog Column(int number)=>columns.Single(column=>column.Ordinal==number-1);
-            static string Action(string code)=>code switch{"c"=>"CASCADE","n"=>"SET_NULL","d"=>"SET_DEFAULT",_=>"NO_ACTION"};
         }
         private void OtherIssues(){
             foreach(var item in rows.Others){
