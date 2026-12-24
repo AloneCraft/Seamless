@@ -43,6 +43,17 @@ public sealed class ExternalPostgreSql{
         Assert.StartsWith("PostgreSQL につながりません。",error.Message,StringComparison.Ordinal);
     }
 
+    /// <summary>画面には接続の文の欄が無いので、直し方は画面の選択の言葉で伝える。</summary>
+    [Fact]public void EncryptionFailuresNameTheChoiceOnTheScreen(){
+        foreach(var (error,choice) in new[]{
+            (new NpgsqlException("Exception while performing SSL handshake",new System.Security.Authentication.AuthenticationException("証明書")),"「通信の暗号化」で「暗号化し、証明書は確かめない」を選んでください。"),
+            (new NpgsqlException("SSL connection requested. No SSL enabled connection from this host is configured."),"「通信の暗号化」で「暗号化しない」を選んでください。")}){
+            var message=vendor.Reason(error);
+            Assert.EndsWith(choice,message,StringComparison.Ordinal);
+            Assert.DoesNotContain("SSL Mode",message,StringComparison.Ordinal);
+        }
+    }
+
     [ExternalPostgreSqlFact]public async Task TablesComeInAndGoOutAgain(){
         await using var server=await Server.CreateAsync();
         await server.Run("""
@@ -51,6 +62,7 @@ public sealed class ExternalPostgreSql{
             INSERT INTO app.items SELECT i,'品'||i,i/4.0,'2024-02-29 12:30:15.123456',decode(lpad(to_hex(i),8,'0'),'hex') FROM generate_series(1,5000) i;
             CREATE TABLE app.lines(id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,item integer NOT NULL REFERENCES app.items,ratio double precision);
             INSERT INTO app.lines(item,ratio) SELECT i,i/3.0 FROM generate_series(1,5000) i;
+            CREATE TABLE public.class(id integer PRIMARY KEY,namespace integer NOT NULL REFERENCES app.items,note text);INSERT INTO public.class VALUES(1,10,'一'),(2,20,NULL),(3,20,'');
             CREATE TABLE app.zoned(id integer PRIMARY KEY,at timestamptz);INSERT INTO app.zoned VALUES(1,'2024-02-29 12:30:15+09');
             CREATE TABLE app.odd(id integer PRIMARY KEY,j jsonb);
             CREATE TABLE app.numbers(id integer PRIMARY KEY,n numeric(9,2));INSERT INTO app.numbers VALUES(1,'NaN');
@@ -72,7 +84,7 @@ public sealed class ExternalPostgreSql{
         await server.Run("DROP TABLE app.numbers;");
         var status=await Import("Shop");
         Assert.True(status.State=="Succeeded",status.Error);
-        Assert.Equal([("items",5000L),("lines",5000L),("zoned",1L)],status.Report!.Tables.Select(static table=>(table.Name,table.Rows)).Order());
+        Assert.Equal([("class",3L),("items",5000L),("lines",5000L),("zoned",1L)],status.Report!.Tables.Select(static table=>(table.Name,table.Rows)).Order());
 
         await using var copy=new Server();
         var published=service.GetDefinition(owner,status.Report.DefinitionId);
@@ -80,12 +92,13 @@ public sealed class ExternalPostgreSql{
         var preview=await transfer.PreviewExportAsync(service,owner,request,default);
         Assert.True(preview.CanExport,string.Join("\n",preview.Notices.Select(static notice=>notice.ToString())));
         Assert.Equal(("app.zoned",true),(Assert.Single(preview.Notices).Object,preview.Notices[0].CanOmit));
-        Assert.Equal(["app.items","app.lines"],preview.Tables.Order());
+        Assert.Equal(["app.items","app.lines","public.class"],preview.Tables.Order());
         var written=await transfer.ExportAsync(service,owner,request,preview.Token,true,default);
-        Assert.Equal([("app.items",5000L),("app.lines",5000L)],written.Rows.Select(static table=>(table.Key,table.Value)).Order());
+        Assert.Equal([("app.items",5000L),("app.lines",5000L),("public.class",3L)],written.Rows.Select(static table=>(table.Key,table.Value)).Order());
         const string all="SELECT md5(string_agg(t::text,'|' ORDER BY id)) FROM ";
-        foreach(var table in new[]{"app.items","app.lines"}){Assert.Equal(await server.Read(all+table+" t"),await copy.Read(all+table+" t"));}
+        foreach(var table in new[]{"app.items","app.lines","public.class"}){Assert.Equal(await server.Read(all+table+" t"),await copy.Read(all+table+" t"));}
         Assert.Equal("23503",(await Assert.ThrowsAsync<PostgresException>(()=>copy.Run("INSERT INTO app.lines(item) VALUES(0)"))).SqlState);
+        Assert.Equal("23503",(await Assert.ThrowsAsync<PostgresException>(()=>copy.Run("INSERT INTO public.class(id,namespace) VALUES(4,0)"))).SqlState);
         // 同じ名前の DB があれば、下見で断る。
         var blocked=await transfer.PreviewExportAsync(service,owner,request,default);
         Assert.False(blocked.CanExport);

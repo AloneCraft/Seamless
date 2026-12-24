@@ -437,7 +437,7 @@ ExternalTransferService(Server)
 - 確かめたこと（版18.7 の実物、使い捨ての試験）: 接続文字列の組、上の失敗のうち7つ、20000行の表2つと空の表の取り込み（途中で止められる形と普通の形）、行ごとの権限で見えない行がある利用者、NaN のある表。サーバーの設定を変えずに確かめられる物は、`Tests/Management.Tests/ExternalPostgreSql.cs` に入れた。
 - 書き出し先の確認は、版、同じ名前の DB、DB を作る権限を見る。
 
-- スキーマ `public` のように、C# の予約語と同じ名前の DB・スキーマ・表も取り込める。`ImportedTableRules.DatabasesNamedLikeKeywordsWork` が、取り込み、SQL、書き出す定義までを確かめる。PostgreSQL の実物からの `public` の取り込みは、まだ流していない。
+- スキーマ `public` のように、C# の予約語と同じ名前の DB・スキーマ・表も取り込める。`ImportedTableRules.DatabasesNamedLikeKeywordsWork` が、取り込み、SQL、書き出す定義までを確かめる。PostgreSQL 18.7 の実物でも、`public.class`（列 `namespace`、外部キー付き）を取り込み、新しい DB へ書き出して、行と外部キーが同じことを確かめた（`ExternalPostgreSql.TablesComeInAndGoOutAgain`）。
 
 **まだできないこと**: CHECK、計算列、式や条件の付いた索引、ビュー、関数、手続き。どれも SQL を読む部品（B5・B6）が要る。それまで、ビュー、関数、手続きは、目録を読む所で理由を付けて外し、表だけを取り込む。
 

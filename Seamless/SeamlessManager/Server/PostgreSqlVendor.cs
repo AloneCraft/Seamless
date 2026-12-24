@@ -74,10 +74,10 @@ internal sealed class PostgreSqlVendor:ExternalVendor{
             var number=>$"PostgreSQL が失敗を返しました(番号 {number}): {answer.MessageText}"
         },
         NpgsqlException{InnerException:System.Security.Authentication.AuthenticationException}=>
-            "PostgreSQL の証明書を確かめられません。サーバーの証明書を直すか、信頼できる相手なら、接続文字列に SSL Mode=Require を入れてください(暗号化だけを行い、相手は確かめません)。",
+            "PostgreSQL の証明書を確かめられません。サーバーの証明書を直すか、信頼できる相手なら、「通信の暗号化」で「暗号化し、証明書は確かめない」を選んでください。",
         // サーバーが暗号化を断ったときだけ、番号も内側の例外も無い。
         NpgsqlException{InnerException:null}when error.Message.Contains("SSL",StringComparison.Ordinal)=>
-            "PostgreSQL が暗号化した通信を受け付けていません。サーバーの設定を直すか、同じ機械の中など暗号化の要らない相手なら、接続文字列に SSL Mode=Disable を入れてください。",
+            "PostgreSQL が暗号化した通信を受け付けていません。サーバーの設定を直すか、同じ機械の中など暗号化の要らない相手なら、「通信の暗号化」で「暗号化しない」を選んでください。",
         NpgsqlException{InnerException:TimeoutException}=>"PostgreSQL の返事が時間内に来ませんでした。サーバーの名前と、ほかの処理で混んでいないかを確かめて、もう一度行ってください。",
         NpgsqlException{InnerException:System.Net.Sockets.SocketException or IOException}=>"PostgreSQL につながりません。サーバーの名前と番号(Port)、起動しているか、通信を受け付けているかを確かめてください。",
         NpgsqlException=>"PostgreSQL との通信に失敗しました: "+error.Message,
