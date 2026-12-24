@@ -171,18 +171,36 @@ internal sealed partial class MySqlServer:IAsyncDisposable{
         _=>message
     };
 
-    /// <summary>文を続けて実行する。1つでも失敗したら、そこで止めて、その失敗を返す。</summary>
-    private async Task<string> Run(IEnumerable<string> statements,bool administrator=false,bool describes=false){
+    /// <summary>この DB への、まだ開いていない接続。</summary>
+    /// <param name="initial">開いたときに流す文。</param>
+    internal DbConnection Connect(string initial="SELECT 1")=>new MySqlToolConnection(()=>Process.Start(this.Tool(administrator:false,describes:true,"--force","--unbuffered"))!,initial);
+    /// <summary>目録の読み取りと同じ設定で SQL を実行し、1行1列の文字を返す。</summary>
+    internal async Task<string> ReadText(string sql){
+        await using var connection=this.Connect();
+        await connection.OpenAsync();
+        await using var command=connection.CreateCommand();
+        foreach(var statement in MySqlCatalogReader.Settings){
+            command.CommandText=statement;
+            await command.ExecuteNonQueryAsync();
+        }
+        command.CommandText=sql;
+        return (string)(await command.ExecuteScalarAsync())!;
+    }
+    private ProcessStartInfo Tool(bool administrator,bool describes,params string[] options){
         var start=new ProcessStartInfo("mysql"){RedirectStandardInput=true,RedirectStandardOutput=true,RedirectStandardError=true,UseShellExecute=false,
             StandardInputEncoding=new UTF8Encoding(false),StandardOutputEncoding=Encoding.UTF8,StandardErrorEncoding=Encoding.UTF8};
-        foreach(var argument in new[]{"--no-defaults",describes?"--table":"--batch","--default-character-set=utf8mb4","--protocol=TCP",describes?"--column-type-info":"--skip-column-names"}){start.ArgumentList.Add(argument);}
+        foreach(var argument in (string[])["--no-defaults",describes?"--table":"--batch","--default-character-set=utf8mb4","--protocol=TCP",describes?"--column-type-info":"--skip-column-names",..options]){start.ArgumentList.Add(argument);}
         foreach(var (keys,option) in new[]{(new[]{"Server","Host"},"--host="),(["Port"],"--port="),(["User ID","Uid","User","Username"],"--user=")}){
             foreach(var key in keys){if(this.connection.TryGetValue(key,out var value)){start.ArgumentList.Add(option+Convert.ToString(value,CultureInfo.InvariantCulture));}}
         }
         // パスワードは、ほかの利用者にも見える引数には書かない。
         foreach(var key in new[]{"Password","Pwd"}){if(this.connection.TryGetValue(key,out var value)){start.Environment["MYSQL_PWD"]=Convert.ToString(value,CultureInfo.InvariantCulture);}}
         if(!administrator){start.ArgumentList.Add(this.name);}
-        using var process=Process.Start(start)!;
+        return start;
+    }
+    /// <summary>文を続けて実行する。1つでも失敗したら、そこで止めて、その失敗を返す。</summary>
+    internal async Task<string> Run(IEnumerable<string> statements,bool administrator=false,bool describes=false){
+        using var process=Process.Start(this.Tool(administrator,describes))!;
         var output=process.StandardOutput.ReadToEndAsync();
         var errors=process.StandardError.ReadToEndAsync();
         try{
