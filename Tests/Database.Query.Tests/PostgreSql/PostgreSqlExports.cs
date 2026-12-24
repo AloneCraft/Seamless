@@ -18,6 +18,20 @@ public sealed class PostgreSqlExports(ITestOutputHelper output){
     private const string order="SQL_Latin1_General_CP1_CI_AS";
     private static readonly PostgreSqlExporter exporter=new();
 
+    // ---- 書き出しの入口 ----
+    // SDB010 は利用者のコードが DB を外部の処理へ渡すのを止める規則。書き出しの部品は DB を受け取る製品の口なので、ここだけ止める。
+#pragma warning disable SDB010
+    private static DatabaseExportPlan Prepare(SeamlessCatalog catalog,DatabaseExportOptions options,DatabaseContainer database,ICollection<ExportFailure> failures,CancellationToken token)=>
+        exporter.Prepare(catalog,options,database,failures,token);
+    private static Task<IReadOnlyDictionary<string,long>> ExportAsync(DatabaseContainer database,SeamlessCatalog catalog,DatabaseExportOptions options,IProgress<GeneratedTableLoadProgress>? progress,Action? finalizing,CancellationToken token)=>
+        exporter.ExportAsync(database,catalog,options,progress,finalizing,token);
+    private static Task WriteScriptAsync(DatabaseContainer database,SeamlessCatalog catalog,string destination,DatabaseExportOptions options,IProgress<GeneratedTableLoadProgress>? progress,Action? finalizing,CancellationToken token)=>
+        exporter.WriteScriptAsync(database,catalog,destination,options,progress,finalizing,token);
+    private static IDisposable BeginRead(DatabaseContainer database)=>ExportRowReader.BeginRead(database,default);
+#pragma warning restore SDB010
+    /// <summary>書き出しが、決めた種類の失敗で止まることを確かめる。</summary>
+    private static Task<TError> Stops<TError>(Func<Task> export) where TError:Exception=>Assert.ThrowsAnyAsync<TError>(export);
+
     // ---- 公開した DB を作る ----
     private sealed class Published(DatabaseContainer database,AssemblyLoadContext context,GeneratedDatabase generated):IDisposable{
         internal DatabaseContainer Database=>database;
@@ -65,14 +79,14 @@ public sealed class PostgreSqlExports(ITestOutputHelper output){
     /// <summary>DB への書き出しと、SQL ファイルを psql で流した DB の両方を確かめる。</summary>
     private static async Task Both(Published source,Func<PostgreSqlServer,Task> verify){
         await using(var target=PostgreSqlServer.Open(NewName())){
-            var counts=await exporter.ExportAsync(source.Database,source.Catalog,To(target.Name),null,null,default);
+            var counts=await ExportAsync(source.Database,source.Catalog,To(target.Name),null,null,default);
             Assert.Equal(source.Catalog.Tables.Count,counts.Count);
             await verify(target);
         }
         var file=Path.Combine(Path.GetTempPath(),NewName()+".sql");
         await using var restored=PostgreSqlServer.Open(NewName());
         try{
-            await exporter.WriteScriptAsync(source.Database,source.Catalog,file,new("",restored.Name),null,null,default);
+            await WriteScriptAsync(source.Database,source.Catalog,file,new("",restored.Name),null,null,default);
             await restored.Run($"CREATE DATABASE \"{restored.Name}\" TEMPLATE template0 ENCODING 'UTF8' LOCALE 'C'",administrator:true);
             await restored.Run(await File.ReadAllTextAsync(file));
         }finally{File.Delete(file);}
@@ -80,7 +94,7 @@ public sealed class PostgreSqlExports(ITestOutputHelper output){
     }
     private static List<ExportFailure> Refusals(Published source,bool schemaOnly=false){
         var failures=new List<ExportFailure>();
-        exporter.Prepare(source.Catalog,new("","any"){SchemaOnly=schemaOnly},source.Database,failures,default);
+        Prepare(source.Catalog,new("","any"){SchemaOnly=schemaOnly},source.Database,failures,default);
         return failures;
     }
     private static async Task<string> State(PostgreSqlServer server,string sql){
@@ -117,7 +131,7 @@ public sealed class PostgreSqlExports(ITestOutputHelper output){
         Assert.Empty(before.ImportIssues??[]);
         using var source=Publish(before,tables=>new PostgreSqlImportSource(origin.Connect(),tables,false,default),managed:true);
         Assert.Empty(Refusals(source));
-        Assert.Contains(exporter.Prepare(source.Catalog,new("","any"),source.Database,[],default).Differences,static item=>item.Code=="POSTGRESQL_SEQUENCE_POSITION");
+        Assert.Contains(Prepare(source.Catalog,new("","any"),source.Database,[],default).Differences,static item=>item.Code=="POSTGRESQL_SEQUENCE_POSITION");
         await Both(source,async target=>{
             var after=await PostgreSqlCatalogReader.ReadAsync((sql,_)=>target.ReadText(sql));
             Assert.Equal(Shape(before),Shape(after));
@@ -187,7 +201,7 @@ public sealed class PostgreSqlExports(ITestOutputHelper output){
             ["Children"]=[[1,5,"abc"],[2,null,null]]
         }));
         Assert.Empty(Refusals(source));
-        var plan=exporter.Prepare(source.Catalog,new("","any"),source.Database,[],default);
+        var plan=Prepare(source.Catalog,new("","any"),source.Database,[],default);
         Assert.Equal(["POSTGRESQL_BINARY_LENGTH","POSTGRESQL_DEFAULT_TIME"],plan.Differences.Select(static item=>item.Code));
         await Both(source,async target=>{
             Assert.Equal("""
@@ -259,7 +273,7 @@ public sealed class PostgreSqlExports(ITestOutputHelper output){
         // 答えが偽になる行も入れたいので、CHECK を止めて書き出し、式だけを取り出して比べる。
         var published=source.Catalog with{Catalog=source.Catalog.Catalog with{Schemas=[..source.Catalog.Catalog.Schemas.Select(static schema=>schema with{Tables=[..schema.Tables.Select(static item=>item with{CheckConstraints=[..item.CheckConstraints.Select(static check=>check with{IsDisabled=true})]})]})]}};
         await using var target=PostgreSqlServer.Open(NewName());
-        await exporter.ExportAsync(source.Database,published,To(target.Name),null,null,default);
+        await ExportAsync(source.Database,published,To(target.Name),null,null,default);
         var checks=(await target.Run("COPY (SELECT conname,pg_get_expr(conbin,conrelid) FROM pg_constraint WHERE contype='c' AND conrelid='dbo.\"Items\"'::regclass ORDER BY substr(conname,4)::integer) TO STDOUT;")).TrimEnd('\n').Split('\n').Select(static line=>line.Split('\t')[1].Replace(@"\\",@"\",StringComparison.Ordinal)).ToArray();
         Assert.Equal(conditions.Length,checks.Length);
         var script=string.Join(",",checks.Select(static check=>"COALESCE("+check+",true)").Concat(calculations.Select(static (_,index)=>"\"C"+index+"\"")));
@@ -271,7 +285,7 @@ public sealed class PostgreSqlExports(ITestOutputHelper output){
         var rules=source.Assembly.GetType("Exported.TableRules.dbo.Items",true)!.GetNestedType("Check",BindingFlags.NonPublic|BindingFlags.Public)!;
         var answer=conditions.Select((condition,index)=>rules.GetMethod("CK_"+index,BindingFlags.NonPublic|BindingFlags.Public|BindingFlags.Static) is{} rule?item=>(bool?)rule.Invoke(null,[item])
             :new Func<object,bool?>(item=>(bool?)((Delegate)bind.Invoke(null,[SqlServerConstraintExpression.Parse(condition,check:true),properties])!).DynamicInvoke(item))).ToArray();
-        using var read=ExportRowReader.BeginRead(source.Database,default);
+        using var read=BeginRead(source.Database);
         var items=ExportRowReader.Rows(read,source.Catalog.Tables.Single().ObjectName).Cast<object>().OrderBy(item=>(int)row.GetProperty("Id")!.GetValue(item)!).ToArray();
         Assert.Equal(300,items.Length);
         var wrong=new List<string>();
@@ -315,7 +329,7 @@ public sealed class PostgreSqlExports(ITestOutputHelper output){
         });
         // 表を外すと、その表を読む物も書き出せない。
         var failures=new List<ExportFailure>();
-        exporter.Prepare(source.Catalog,new("","any"){ExcludedTables=["dbo.Items"]},source.Database,failures,default);
+        Prepare(source.Catalog,new("","any"){ExcludedTables=["dbo.Items"]},source.Database,failures,default);
         output.WriteLine(string.Join("\n",failures));
         Assert.Contains(failures,static failure=>failure.Object=="dbo.ZLast");
     }
@@ -339,7 +353,7 @@ public sealed class PostgreSqlExports(ITestOutputHelper output){
         var options=To(target.Name) with{SchemaOnly=true,ExcludedTables=tables,ExcludedViews=others};
         while(true){
             var failures=new List<ExportFailure>();
-            var plan=(PostgreSqlExportPlan)exporter.Prepare(catalog,options,database,failures,default);
+            var plan=(PostgreSqlExportPlan)Prepare(catalog,options,database,failures,default);
             if(failures.Count==0){
                 output.WriteLine($"表 {plan.Tables.Count} 違い {string.Join(" ",plan.Differences.GroupBy(static item=>item.Code).Select(static group=>group.Key+"="+group.Count()))}");
                 break;
@@ -349,7 +363,7 @@ public sealed class PostgreSqlExports(ITestOutputHelper output){
                 Assert.True((catalog.Tables.Any(table=>table.Schema+"."+table.Name==failure.Object)?tables:others).Add(failure.Object!),failure.ToString());
             }
         }
-        await exporter.ExportAsync(database,catalog,options,null,null,default);
+        await ExportAsync(database,catalog,options,null,null,default);
         // xml、hierarchyid、geography の列、トリガー、[ ] を使う LIKE のある表だけを外す。
         Assert.Equal(["HumanResources.Employee","HumanResources.JobCandidate","Person.Address","Person.Person","Production.Document","Production.Illustration","Production.ProductDocument","Production.ProductInventory","Production.ProductModel",
             "Production.WorkOrder","Purchasing.PurchaseOrderDetail","Purchasing.PurchaseOrderHeader","Purchasing.Vendor","Sales.SalesOrderDetail","Sales.SalesOrderHeader","Sales.Store","dbo.DatabaseLog"],tables.Order(StringComparer.Ordinal));
@@ -442,31 +456,31 @@ public sealed class PostgreSqlExports(ITestOutputHelper output){
             Assert.Contains("列 At",failure.Reason);
             Assert.Contains("2 行",failure.Reason);
             Assert.Empty(Refusals(seventh,schemaOnly:true));
-            await Assert.ThrowsAsync<InvalidDataException>(()=>exporter.ExportAsync(seventh.Database,seventh.Catalog,To(target.Name),null,null,default));
+            await Stops<InvalidDataException>(()=>ExportAsync(seventh.Database,seventh.Catalog,To(target.Name),null,null,default));
             Assert.False(await Exists());
         }
         // 番号0の文字は、書いている途中で見つかる。作った DB も、書きかけのファイルも残らない。
         using(var zero=Source(new(2024,1,1),"a\0b")){
             Assert.Empty(Refusals(zero));
-            var error=await Assert.ThrowsAsync<InvalidDataException>(()=>exporter.ExportAsync(zero.Database,zero.Catalog,To(target.Name),null,null,default));
+            var error=await Stops<InvalidDataException>(()=>ExportAsync(zero.Database,zero.Catalog,To(target.Name),null,null,default));
             Assert.Contains("dbo.Items — 列 Note",error.Message);
             Assert.False(await Exists());
             var folder=Directory.CreateTempSubdirectory("seamless-export-");
             try{
-                await Assert.ThrowsAsync<InvalidDataException>(()=>exporter.WriteScriptAsync(zero.Database,zero.Catalog,Path.Combine(folder.FullName,"out.sql"),new("","any"),null,null,default));
+                await Stops<InvalidDataException>(()=>WriteScriptAsync(zero.Database,zero.Catalog,Path.Combine(folder.FullName,"out.sql"),new("","any"),null,null,default));
                 Assert.Empty(folder.GetFileSystemInfos());
             }finally{folder.Delete(recursive:true);}
         }
         using var good=Source(new(2024,1,1),"ok");
         // 途中で取り消した書き出し。
         using(var stopped=new CancellationTokenSource()){
-            await Assert.ThrowsAnyAsync<OperationCanceledException>(()=>exporter.ExportAsync(good.Database,good.Catalog,To(target.Name),null,stopped.Cancel,stopped.Token));
+            await Stops<OperationCanceledException>(()=>ExportAsync(good.Database,good.Catalog,To(target.Name),null,stopped.Cancel,stopped.Token));
             Assert.False(await Exists());
         }
         // 前からある DB には触らない。
         await target.Run($"CREATE DATABASE \"{target.Name}\"",administrator:true);
         await target.Run("CREATE TABLE public.kept(id integer);");
-        var refused=await Assert.ThrowsAsync<InvalidDataException>(()=>exporter.ExportAsync(good.Database,good.Catalog,To(target.Name),null,null,default));
+        var refused=await Stops<InvalidDataException>(()=>ExportAsync(good.Database,good.Catalog,To(target.Name),null,null,default));
         Assert.Contains("既にあります",refused.Message);
         Assert.Equal("0\n",await target.Run("COPY (SELECT count(*) FROM public.kept) TO STDOUT;"));
         Assert.Throws<ArgumentException>(()=>exporter.ValidateName("postgres"));
