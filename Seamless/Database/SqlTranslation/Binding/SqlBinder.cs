@@ -717,18 +717,12 @@ internal sealed partial class SqlBinder(TranslationCatalog catalog,string xmlNam
             if(SqlTypeRules.IsString(type)){this.derivedLabels[column]=this.Label(query,index);}
             columns.Add(column);
         }
-        var identity=!IsSetLike(query);
+        var identity=RowRepetition.CanMark(query);
         var relation=new CatalogRelation("",alias,"",CSharpEmitter.TupleType(types,identity),columns){InternalValues=true};
         var row=new RowBinding(scope,alias,relation);
         scope.Rows.Add(row);
         return new BoundDerivedFrom(row,query,types,identity);
     }
-    // 結果が初めから重複を持たない問い合わせか(GROUP BY・集約・DISTINCT、UNION・INTERSECT・EXCEPT)。
-    private static bool IsSetLike(BoundQuery query)=>query switch{
-        BoundSelect select=>select.GroupBy.Count>0||select.HasAggregates||select.Distinct,
-        BoundSetQuery set=>!set.All,
-        _=>true
-    };
     /// <summary>集合演算の左右の列の型を、共通の型へそろえる。一番外側の問い合わせなら、結果の列の照合順序も確かめる。</summary>
     internal BoundQuery Unify(BoundQuery query,bool outermost=true){
         if(outermost){this.CheckResultCollations(query);}

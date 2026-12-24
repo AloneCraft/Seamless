@@ -12,8 +12,9 @@ public sealed record ViewTranslation(string Schema,string Name,string? RowType,s
     public bool Succeeded=>this.MemberSource is not null&&this.Diagnostics.All(static diagnostic=>diagnostic.Severity!=TranslationSeverity.Unsupported);
 }
 /// <summary>
-/// T-SQL のビューの定義(CREATE VIEW)を、ISet を返す読み取りの入口への拡張プロパティへ訳す。
-/// 出力は FLinq が呼び出し側へ展開できる形(Seamless.Linq.Set の演算と、値の関数の部品の呼び出し)だけにする。
+/// T-SQL のビューの定義(CREATE VIEW)を、読み取りの入口への拡張プロパティへ訳す。
+/// 行が重ならないと証明できるビューは ISet、重なりうるビューは IEnumerable を返す(<see cref="RowRepetition"/>)。
+/// 出力は FLinq が呼び出し側へ展開できる形(Seamless.Linq.Set と System.Linq.Enumerable の演算と、値の関数の部品の呼び出し)だけにする。
 /// </summary>
 public sealed class SqlViewTranslator(TranslationCatalog catalog){
     internal const string ExpandViewPredicateSwitch="Seamless.SqlTranslation.CompareExpandedViewPredicate";
@@ -93,11 +94,12 @@ public sealed class SqlViewTranslator(TranslationCatalog catalog){
                 if(fixedComparison||requiresDefaultDateTime){bound=candidate;}
             }
             var types=columns.Select(static column=>column.Type).ToList();
+            var asSet=RowRepetition.ReturnsSet(original);
             var expression=new CSharpEmitter(offerImportedLeftPrimaryKey:this.catalog.UseNamespaceReaders){TextRules=this.catalog.TextRules}
-                .Query(bound,rowType,types,preserveDuplicateRows,useClrResultTypes);
+                .Query(bound,rowType,types,asSet,useClrResultTypes);
             if(requiresDefaultDateTime){
                 var unchanged=new CSharpEmitter(offerImportedLeftPrimaryKey:this.catalog.UseNamespaceReaders){TextRules=this.catalog.TextRules}
-                    .Query(original,rowType,types,preserveDuplicateRows,useClrResultTypes);
+                    .Query(original,rowType,types,asSet,useClrResultTypes);
                 var site=CSharpNames.String(schema+"."+name);
                 var choice=fixedComparison
                     ?$"global::Seamless.Database.SqlServer.Functions.SqlTemporal.CanUseDefaultDateTimeForPredicatePushdown({site})"
@@ -106,7 +108,9 @@ public sealed class SqlViewTranslator(TranslationCatalog catalog){
             }
             // [名前] ビューの名前はプロパティ名、スキーマは受け手(<スキーマ>.IReader)。SQL の名前が違うときだけ SqlName で持つ。
             var sqlName=typeName.TrimStart('@')==name?"":$"[global::Seamless.Database.SqlName({CSharpNames.String(name)})]";
-            var member=$"{sqlName}public global::Seamless.Collections.ISet<{rowType}> {typeName}=>{expression};";
+            var rows="global::System.Collections.Generic.IEnumerable";
+            if(asSet){rows="global::Seamless.Collections.ISet";}
+            var member=$"{sqlName}public {rows}<{rowType}> {typeName}=>{expression};";
             return new(schema,name,rowType,rowSource,member,columns,diagnostics);
         }catch(TranslationUnsupportedException error){
             diagnostics.Add(error.Diagnostic);
@@ -167,7 +171,7 @@ public sealed class SqlViewTranslator(TranslationCatalog catalog){
             if(binder.Unify(binder.BindQuery(parsed,null)) is not BoundSelect{HasAggregates:false,Distinct:false,GroupBy.Count:0,
                 Having:null,Where:null,From:BoundJoinFrom} view||view.Items.Count!=source.Row.Relation.Columns.Count
                 ||(explicitColumns is not null&&explicitColumns.Count!=view.Items.Count)
-                ||!view.Items.Zip(source.Row.Relation.Columns).All(static pair=>SameExpandedColumnType(pair.First.Expression.Type,pair.Second.Type))
+                ||!view.Items.Zip(source.Row.Relation.Columns).All(static pair=>SameType(pair.First.Expression.Type,pair.Second.Type))
                 ||!IsSafeJoin(view.From)){
                 return query;
             }
@@ -193,7 +197,7 @@ public sealed class SqlViewTranslator(TranslationCatalog catalog){
                 for(var index=0;index<view.Items.Count;index++){
                     var name=explicitColumns?[index]??view.Items[index].Name;
                     if(!string.Equals(name,reference.Column.Name,StringComparison.OrdinalIgnoreCase)){continue;}
-                    if(view.Items[index].Expression is not BoundColumn origin||!SameExpandedColumnType(origin.Type,reference.Type)){return false;}
+                    if(view.Items[index].Expression is not BoundColumn origin||!SameType(origin.Type,reference.Type)){return false;}
                     column=origin;
                     rebound=Substitute(operand,origin);
                     fixedValue=constant;
@@ -205,7 +209,7 @@ public sealed class SqlViewTranslator(TranslationCatalog catalog){
             return query;
         }
     }
-    private static bool SameExpandedColumnType(SqlTypeDescriptor expression,SqlTypeDescriptor declared)=>
+    internal static bool SameType(SqlTypeDescriptor expression,SqlTypeDescriptor declared)=>
         NormalizeIntegerStorageWidth(expression)==NormalizeIntegerStorageWidth(declared);
 
     private static SqlTypeDescriptor NormalizeIntegerStorageWidth(SqlTypeDescriptor type){
