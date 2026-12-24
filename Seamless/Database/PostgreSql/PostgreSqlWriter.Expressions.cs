@@ -20,6 +20,7 @@ internal sealed partial class PostgreSqlWriter{
             NativeBinaryExpression binary=>this.BinaryText(binary,qualifier),
             NativeGroupedAggregate or NativeScalarQuery=>this.Ungrouped(()=>base.Expression(expression,qualifier)),
             NativeScalarCall call=>this.Call(call,qualifier),
+            NativeSqlOperator{Operator:"GlobalVariable",Operands:[NativeConstantExpression{Value:"ROWCOUNT"}]}=>this.ReadRowCount(),
             _=>base.Expression(expression,qualifier)
         };
         return this.groupKeys?.GetValueOrDefault(text)??text;

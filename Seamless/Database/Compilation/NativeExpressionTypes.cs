@@ -19,6 +19,14 @@ internal sealed class NativeTypeSource(DatabaseCatalog? catalog,NativeDatabaseDe
         item.Schema.Equals(schema,StringComparison.OrdinalIgnoreCase)&&item.Name.Equals(name,StringComparison.OrdinalIgnoreCase));
     internal NativeQueryDefinition? Procedure(string schema,string name)=>database.Queries.FirstOrDefault(item=>item.IsProcedure
         &&item.Schema.Equals(schema,StringComparison.OrdinalIgnoreCase)&&item.Name.Equals(name,StringComparison.OrdinalIgnoreCase));
+    internal NativeTable? Table(string schema,string name)=>database.Tables.FirstOrDefault(item=>item.Schema==schema&&item.Name==name);
+    /// <summary>主キーか一意の決まりに入る列か。目録が無く、決まりを読み取れない表では、入ると見なす。</summary>
+    internal bool IsUnique(string schema,string table,string column){
+        if(this.Table(schema,table)?.PrimaryKey.Contains(column)==true){return true;}
+        if(catalog?.Schemas.FirstOrDefault(item=>item.Name==schema)?.Tables.FirstOrDefault(item=>item.Name==table) is not{} known){return this.Table(schema,table) is not{SourceFeatures:null};}
+        return known.UniqueKeys.Any(key=>key.Columns.Any(item=>item.Name==column))
+            ||(known.AdditionalIndexes??[]).Any(index=>index.Definition is null or{IsUnique:true}&&index.Definition?.Keys.All(item=>item.Name!=column)!=true);
+    }
     internal SqlTypeDescriptor? Column(string schema,string table,NativeColumn column)=>
         this.columns.TryGetValue((schema,table,column.Name),out var type)?Describe(type,this.DefaultCollation):Describe(column);
     internal SqlTypeDescriptor? Column(string schema,string table,string column)=>
@@ -36,7 +44,7 @@ internal sealed class NativeTypeSource(DatabaseCatalog? catalog,NativeDatabaseDe
             "money" or "smallmoney" or "bit" or "datetime" or "smalldatetime" or "date" or "uniqueidentifier"=>Parse(column.SourceSqlTypeName),
             "varchar"=>SqlTypeRules.VarChar(column.LogicalMaximumLength??column.TextCapacity??-1,column.SourceCollation??BaseCollation),
             null or "nvarchar"=>column.ClrType switch{
-                "System.String"=>SqlTypeRules.NVarChar(column.LogicalMaximumLength??column.TextCapacity??-1,column.SourceCollation??BaseCollation),
+                "System.String" or "Seamless.Collections.FixedText"=>SqlTypeRules.NVarChar(column.LogicalMaximumLength??column.TextCapacity??-1,column.SourceCollation??BaseCollation),
                 "System.Boolean" or "Seamless.Database.SqlServer.Types.Bit"=>SqlTypeRules.Bit,
                 "System.Byte"=>new("tinyint"),"System.Int16"=>new("smallint"),"System.Int32"=>SqlTypeRules.Int,"System.Int64"=>SqlTypeRules.BigInt,
                 "System.Double"=>SqlTypeRules.Float,"System.Single"=>new("real"),"System.DateOnly"=>SqlTypeRules.Date,"System.Guid"=>SqlTypeRules.UniqueIdentifier,
