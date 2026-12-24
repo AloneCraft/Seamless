@@ -618,11 +618,37 @@ public sealed class SourceWorkspaceTests(Xunit.Abstractions.ITestOutputHelper ou
         watcher.RecordSelfWritten("Database.cs",selfText);
         File.WriteAllText(path,selfText);
 
-        // デバウンス時間を超えて待機
-        await Task.Delay(200);
+        // OS の通知の早さを固定せず、自前の書き込みと見分けるまで待つ
+        await WaitForIgnoredSelfWriteAsync(watcher);
 
         // 自前書き込みは無視され、外部変更コールバックは呼ばれない
         Assert.Equal(0,externalTriggerCount);
+    }
+
+    [Fact]public async Task SelfWriteIsRecognizedAfterTheFileBecomesReadable(){
+        var original=Definition();
+        var folder=DirectoryPath();
+        var workspace=SourceWorkspace.Create(folder,new(original,1,0),original.Source,RepositoryRoot());
+        var externalTriggerCount=0;
+        using var watcher=workspace.CreateWatcher(_=>{
+            Interlocked.Increment(ref externalTriggerCount);
+            return Task.CompletedTask;
+        },debounceMilliseconds:100);
+        var path=Path.Combine(folder,"Database.cs");
+        var selfText=original.Source.Files[0].Text+"// written by manager\n";
+        watcher.RecordSelfWritten("Database.cs",selfText);
+        File.WriteAllText(path,selfText);
+        // 読むだけの占有なので、閉じても新しい変更の通知は来ない。
+        using(new FileStream(path,FileMode.Open,FileAccess.Read,FileShare.None)){
+            await Task.Delay(1000);
+            Assert.Equal(0,watcher.IgnoredSelfWriteCount);
+        }
+        await WaitForIgnoredSelfWriteAsync(watcher);
+        Assert.Equal(0,externalTriggerCount);
+    }
+
+    private static async Task WaitForIgnoredSelfWriteAsync(SourceWatcher watcher){
+        for(var attempt=0;attempt<200&&watcher.IgnoredSelfWriteCount==0;attempt++){await Task.Delay(50);}
         Assert.True(watcher.IgnoredSelfWriteCount>0,"自前書き込みが除外されていません。");
     }
 
