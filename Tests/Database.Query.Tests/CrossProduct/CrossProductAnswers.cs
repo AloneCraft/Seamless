@@ -19,6 +19,7 @@ public sealed class CrossProductAnswers(ITestOutputHelper output){
     public async Task SqlServerGivesTheSameAnswersAgain(string? set){
         var made=await Task.WhenAll(Task.Run(()=>Make(set)),Task.Run(()=>Make(set)));
         var (first,second)=(made[0],made[1]);
+        this.NoteEnvironment(set,first.MadeBy);
         Assert.Equal(first.Answers,second.Answers);
         Assert.Equal(first.Files,second.Files);
         if(Environment.GetEnvironmentVariable("SEAMLESS_CROSS_PRODUCT_WRITE")=="1"){CrossProductFiles.Write(set,first.Answers,first.Files);}
@@ -80,6 +81,7 @@ public sealed class CrossProductAnswers(ITestOutputHelper output){
                 ?column with{SqlServer="nvarchar"+column.SqlServer[column.SqlServer.IndexOf('(',StringComparison.Ordinal)..]}:column)]})];
         }
         await using var server=await CrossProductServer.CreateAsync(tables,restored.Select(static item=>item.Sql));
+        this.NoteEnvironment(set,await server.EnvironmentAsync());
         var different=new List<string>();
         var (same,known)=(0,0);
         foreach(var item in cases.Where(item=>restored.Any(definition=>definition.Name==item.Name))){
@@ -97,7 +99,13 @@ public sealed class CrossProductAnswers(ITestOutputHelper output){
         Assert.True(different.Count==0,string.Join("\n",different));
     }
 
-    private static async Task<(string Answers,CrossCase[] Cases,(string Path,string Content)[] Files)> Make(string? set){
+    // 本体の照合順序は、照合順序を書いていない一時表の比べ方を変える。答えが違ったときの手がかりになるように、正解を作ったときとの違いを書く。
+    private void NoteEnvironment(string? set,CrossEnvironment used){
+        var made=CrossProductFiles.Answers(set).MadeBy;
+        output.WriteLine($"SQL Server {used.Version} {used.Platform}|本体の照合順序 {used.ServerCollation}{(used.ServerCollation==made.ServerCollation?"":$"(正解を作ったときは {made.ServerCollation})")}");
+    }
+
+    private static async Task<(string Answers,CrossCase[] Cases,CrossEnvironment MadeBy,(string Path,string Content)[] Files)> Make(string? set){
         await using var server=await CrossProductServer.CreateAsync(CrossProductFiles.Tables(set),CrossProductFiles.Sources().Select(static source=>source.Sql));
         var catalog=await new SqlServerCatalogReader(server.ConnectionString).ReadForTransferAsync();
         // 使い捨ての DB の名前を、生成物に残さない。
@@ -108,7 +116,8 @@ public sealed class CrossProductAnswers(ITestOutputHelper output){
         foreach(var source in CrossProductFiles.Sources(set)){
             cases.Add(new(source.Name,source.Group,source.Kind,source.Note,await server.AskAsync(source),source.Differs,refused.GetValueOrDefault(source.Name)));
         }
-        return (CrossProductFiles.Serialize(new CrossAnswers(await server.EnvironmentAsync(),[..cases])),[..cases],
+        var environment=await server.EnvironmentAsync();
+        return (CrossProductFiles.Serialize(new CrossAnswers(environment,[..cases])),[..cases],environment,
             [..generated.Files.Select(static file=>(Path.GetFileName(file.RelativePath),file.Content.ReplaceLineEndings("\n"))).OrderBy(static file=>file.Item1,StringComparer.Ordinal)]);
     }
 }

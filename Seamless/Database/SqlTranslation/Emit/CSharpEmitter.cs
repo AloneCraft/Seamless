@@ -115,11 +115,13 @@ internal sealed partial class CSharpEmitter(bool tableRoutine=false,bool offerIm
     }
     // 問い合わせを ISet の式にする。行は、列の式の並びと、元の行を表す式(重複を残すための目印)から build で作る。
     // branch は UNION ALL の左右を区別する番号(左右に同じ行があっても別の行として残す)。
-    private string Query(BoundQuery query,Func<IReadOnlyList<string>,string,string> build,Context context,int branch,bool preserveProjection=false){
+    // mark は、重複を除くかたまり(DISTINCT・UNION・INTERSECT・EXCEPT)の中の行に付ける、同じ目印。行ごとに違う目印を付けると、重複を除けない。
+    private string Query(BoundQuery query,Func<IReadOnlyList<string>,string,string> build,Context context,int branch,bool preserveProjection=false,string? mark=null){
+        if(query is BoundSetQuery{All:false} or BoundSelect{Distinct:true}){mark??=$"(object){branch}";}
         switch(query){
             case BoundSetQuery set:{
-                var left=this.Query(set.Left,build,context,branch*2+1);
-                var right=this.Query(set.Right,build,context,branch*2+2);
+                var left=this.Query(set.Left,build,context,branch*2+1,mark:mark);
+                var right=this.Query(set.Right,build,context,branch*2+2,mark:mark);
                 // ビューの結果では UNION ALL も集合として重複を除く(ビューは ISet を返す。利用者の決定 2026-11-15)。
                 return $"{left}.{set.Operation}({right})";
             }
@@ -130,7 +132,7 @@ internal sealed partial class CSharpEmitter(bool tableRoutine=false,bool offerIm
                     &&compareCount&&this.TryProjectCorrelatedIntegerCount(select,context,branch,build) is{} counted){
                     return counted;
                 }
-                return this.Select(select,context,(row,inner)=>build(select.SelectItems.Select(item=>this.Expression(item.Expression,inner)).ToList(),$"(object)({branch},{row})"),projection);
+                return this.Select(select,context,(row,inner)=>build(select.SelectItems.Select(item=>this.Expression(item.Expression,inner)).ToList(),mark??$"(object)({branch},{row})"),projection);
             default:
                 throw new InvalidOperationException(query.GetType().Name);
         }

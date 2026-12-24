@@ -609,7 +609,7 @@ public sealed partial class NativeDatabaseCompiler{
                 &&this.Symbol(single) is IMethodSymbol{Name:"Of",ContainingType:{} owner,TypeArguments:[var element]}
                 &&owner.ToDisplayString()=="Seamless.Linq.Set"&&SymbolEqualityComparer.Default.Equals(element,row)){
                 this.tableFunctionRow=row;
-                try{return new NativeQuery(null,[new NativeSelect(this.ProjectionColumns(constructor,out _))]){Singleton=0};}
+                try{return new NativeQuery(null,[new NativeSelect(this.ProjectionColumns(constructor,out _,out _))]){Singleton=0};}
                 finally{this.tableFunctionRow=null;}
             }
             if(projected){
@@ -997,7 +997,7 @@ public sealed partial class NativeDatabaseCompiler{
                 if(owner.EndsWith(".XmlFunctions",StringComparison.Ordinal)&&!input.Stages.Any(static stage=>stage is NativeXmlApply)){
                     throw new Unsupported("NATIVE_XML_APPLY","XML 節の射影には XML APPLY が必要です。",invocation);
                 }
-                return input with{Stages=input.Stages.Add(new NativeSelect(this.Project(projection,null,out _)))};
+                return this.WithMark(input,new NativeSelect(this.Project(projection,null,out _,out var mark)),mark);
             }
             if(owner=="Seamless.Database.SqlServer.Functions.SqlTop"&&invocation.ArgumentList.Arguments is [var limitedRows,var limit,..]){
                 var input=this.Query(limitedRows.Expression);
@@ -1102,12 +1102,20 @@ public sealed partial class NativeDatabaseCompiler{
                     var left=this.Query(operation.Expression);var right=this.Query(branch.Expression);
                     var stage=new NativeSetOperation(right,method.Name);
                     // 左右の番号と元の行を組にした集合は、同じ値の行を1つにまとめない。SQL では UNION ALL になる。
+                    if(this.RowBranches(left).HasValue!=this.RowBranches(right).HasValue){
+                        throw new Unsupported("NATIVE_UNSUPPORTED_QUERY","重複を残す集合と、重複を除く集合を直接つなぐ形は書き出せません。",invocation);
+                    }
                     if(this.RowBranches(left) is{} leftNumbers&&this.RowBranches(right) is{} rightNumbers){
-                        if(method.Name!="Union"||leftNumbers.Overlaps(rightNumbers)){
+                        // 左右の目印が同じなら、重複を除くかたまりの中。集合演算はそのままの意味になる。
+                        if(leftNumbers is [var leftMark]&&rightNumbers is [var rightMark]&&leftMark.Shared&&leftMark==rightMark){
+                            this.rowBranches.Add(stage,leftNumbers);
+                            return left with{Stages=left.Stages.Add(stage)};
+                        }
+                        if(method.Name!="Union"||leftNumbers.Any(mark=>rightNumbers.Any(other=>other.Number==mark.Number))){
                             throw new Unsupported("NATIVE_UNSUPPORTED_QUERY","重複を残す集合どうしは、左右で違う番号を付けた Union だけを書き出せます。",invocation);
                         }
                         stage=stage with{Operator="Concat"};
-                        this.rowBranches.Add(stage,leftNumbers.Union(rightNumbers));
+                        this.rowBranches.Add(stage,leftNumbers.AddRange(rightNumbers));
                     }
                     return left with{Stages=left.Stages.Add(stage)};
                 }
@@ -1130,11 +1138,12 @@ public sealed partial class NativeDatabaseCompiler{
                 if(singletonRow is not null){this.singletonRows.Add(singletonRow);}
                 try{
                     var preservesRows=false;
+                    RowBranch? mark=null;
                     NativeQueryStage stage=method.Name switch{
                         "Where" when arguments.Length==1&&Grouping(query) is{} having&&arguments[0] is LambdaExpressionSyntax groups=>
                             new NativeFilter(this.ReadProjection(groups,having,this.Condition)),
                         "Where" when arguments.Length==1=>new NativeFilter(this.ConditionLambda(arguments[0])),
-                        "Select" when arguments.Length==1=>new NativeSelect(this.Project(arguments[0],Grouping(query),out preservesRows)),
+                        "Select" when arguments.Length==1=>new NativeSelect(this.Project(arguments[0],Grouping(query),out preservesRows,out mark)),
                         "OrderBy" or "OrderByDescending" or "ThenBy" or "ThenByDescending" when arguments.Length==1=>
                             new NativeOrder(new(this.Lambda(arguments[0]),method.Name.EndsWith("Descending",StringComparison.Ordinal)),method.Name.StartsWith("Then",StringComparison.Ordinal)),
                         "Take" when arguments.Length==1&&this.Model(arguments[0]).GetConstantValue(arguments[0]).Value is int count=>new NativeTake(Math.Max(count,0)),
@@ -1143,7 +1152,7 @@ public sealed partial class NativeDatabaseCompiler{
                             new NativeAggregate(method.Name,arguments.Length==1?this.Lambda(arguments[0]):null),
                         _=>throw new Unsupported("NATIVE_UNSUPPORTED_LINQ","Unsupported LINQ operation or overload: "+method.ToDisplayString(),invocation)
                     };
-                    if(preservesRows&&this.rowBranch is{} number){this.rowBranches.Add(stage,[number]);}
+                    if(mark is not null){return this.WithMark(query,stage,mark);}
                     if(setOperation&&method.Name=="Select"&&!preservesRows){return query with{Stages=query.Stages.Add(stage).Add(new NativeDistinct())};}
                     return query with{Stages=query.Stages.Add(stage)};
                 }finally{if(singletonRow is not null){this.singletonRows.Remove(singletonRow);}}
@@ -1720,20 +1729,30 @@ public sealed partial class NativeDatabaseCompiler{
             try{return read();}finally{this.activeRow=previous;}
         }
 
-        // 重複を残すための番号を付けた射影と、それをつないだ集合。
-        private readonly Dictionary<NativeQueryStage,ImmutableHashSet<int>> rowBranches=new(ReferenceEqualityComparer.Instance);
-        private int? rowBranch;
-        private ImmutableHashSet<int>? RowBranches(NativeQuery query){
+        // 重複を残すための目印。Shared は、重複を除くかたまりの中のすべての行に同じ目印を付けた形。
+        private readonly record struct RowBranch(int Number,bool Shared);
+        // 目印を付けた射影と、それをつないだ集合。
+        private readonly Dictionary<NativeQueryStage,ImmutableArray<RowBranch>> rowBranches=new(ReferenceEqualityComparer.Instance);
+        // 目印を付けた射影を足す。かたまりに同じ目印を付けた射影は、重複を除く。
+        private NativeQuery WithMark(NativeQuery query,NativeQueryStage projection,RowBranch? mark){
+            var stages=query.Stages.Add(projection);
+            if(mark is{Shared:true}){stages=stages.Add(new NativeDistinct());}
+            if(mark is{} branch){this.rowBranches.Add(stages[^1],[branch]);}
+            return query with{Stages=stages};
+        }
+        private ImmutableArray<RowBranch>? RowBranches(NativeQuery query){
             var end=query.Stages.Length;
             while(end>0&&query.Stages[end-1] is NativeFilter){end--;}
-            return end>0?this.rowBranches.GetValueOrDefault(query.Stages[end-1]):null;
+            return end>0&&this.rowBranches.TryGetValue(query.Stages[end-1],out var branches)?branches:null;
         }
 
-        private ImmutableArray<NativeProjection>Project(ExpressionSyntax expression,NativeGroup? grouped,out bool preservesRows){
+        private ImmutableArray<NativeProjection>Project(ExpressionSyntax expression,NativeGroup? grouped,out bool preservesRows,out RowBranch? mark){
             if(expression is not LambdaExpressionSyntax lambda){throw new Unsupported("NATIVE_UNSUPPORTED_PROJECTION","Expected a projection lambda.",expression);}
             var identity=false;
-            var columns=this.ReadProjection(lambda,grouped,body=>this.ProjectionColumns(body,out identity));
+            RowBranch? branch=null;
+            var columns=this.ReadProjection(lambda,grouped,body=>this.ProjectionColumns(body,out identity,out branch));
             preservesRows=identity;
+            mark=branch;
             return columns;
         }
 
@@ -1759,9 +1778,9 @@ public sealed partial class NativeDatabaseCompiler{
             throw new Unsupported("NATIVE_UNSUPPORTED_PROJECTION","射影の本体を SQL へ変換できません。",lambda);
         }
 
-        private ImmutableArray<NativeProjection> ProjectionColumns(ExpressionSyntax body,out bool preservesRows){
+        private ImmutableArray<NativeProjection> ProjectionColumns(ExpressionSyntax body,out bool preservesRows,out RowBranch? mark){
             preservesRows=false;
-            this.rowBranch=null;
+            mark=null;
             while(body is ParenthesizedExpressionSyntax parentheses){body=parentheses.Expression;}
             if(body is CastExpressionSyntax {Expression:TupleExpressionSyntax candidate} cast
                 &&this.Model(cast.Type).GetTypeInfo(cast.Type,cancellationToken).Type is INamedTypeSymbol{IsTupleType:true} target
@@ -1783,13 +1802,17 @@ public sealed partial class NativeDatabaseCompiler{
                     &&(SymbolEqualityComparer.Default.Equals(identityRow,this.activeRow)||this.groupRows.ContainsValue(identityRow))){
                     preservesRows=true;
                 }
-                // 列の式の中の問い合わせも番号を読むので、式を読み終えてから入れる。
-                var number=preservesRows&&arguments[^1].Expression is CastExpressionSyntax{Expression:TupleExpressionSyntax{Arguments:[var own,_]}}
-                    ?this.Model(own.Expression).GetConstantValue(own.Expression,cancellationToken).Value as int?:null;
-                var columns=arguments.Take(preservesRows?arguments.Count-1:arguments.Count).Select((argument,index)=>new NativeProjection(
+                if(preservesRows&&arguments[^1].Expression is CastExpressionSyntax{Expression:TupleExpressionSyntax{Arguments:[var own,_]}}
+                    &&this.Model(own.Expression).GetConstantValue(own.Expression,cancellationToken).Value is int number){
+                    mark=new(number,false);
+                }
+                // 重複を除くかたまりの目印。行は区別しないので、この射影は重複を除く。
+                if(!preservesRows&&arguments.Count>1&&arguments[^1].Expression is CastExpressionSyntax{Expression:LiteralExpressionSyntax literal} shared
+                    &&this.Model(shared.Type).GetTypeInfo(shared.Type,cancellationToken).Type?.SpecialType==SpecialType.System_Object&&literal.Token.Value is int whole){
+                    mark=new(whole,true);
+                }
+                return arguments.Take(preservesRows||mark is not null?arguments.Count-1:arguments.Count).Select((argument,index)=>new NativeProjection(
                     "Item"+(index+1).ToString(global::System.Globalization.CultureInfo.InvariantCulture),this.Expression(argument.Expression))).ToImmutableArray();
-                this.rowBranch=number;
-                return columns;
             }
             if(body is AnonymousObjectCreationExpressionSyntax anonymous){return anonymous.Initializers.Select(i=>new NativeProjection(i.NameEquals?.Name.Identifier.ValueText??(i.Expression as MemberAccessExpressionSyntax)?.Name.Identifier.ValueText??throw new Unsupported("NATIVE_UNSUPPORTED_PROJECTION","Projection name is missing.",i),this.Expression(i.Expression))).ToImmutableArray();}
             if(body is BaseObjectCreationExpressionSyntax creation&&this.Symbol(creation) is IMethodSymbol constructor){
