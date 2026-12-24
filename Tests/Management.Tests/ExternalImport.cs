@@ -1128,7 +1128,7 @@ public sealed class ExternalImport{
         engine.Execute("INSERT INTO dbo.Input (Id,Value,Label) VALUES (1,7,N'seven'),(2,7,N'seven')",session);
         foreach(var name in new[]{"InlineRows","MultiRows"}){
             var method=declaringType.GetMethod(name)!;
-            Assert.Equal(typeof(global::Seamless.Collections.ISet<>),method.ReturnType.GetGenericTypeDefinition());
+            Assert.Equal(typeof(IEnumerable<>),method.ReturnType.GetGenericTypeDefinition());
             Assert.Equal(loadedType.Namespace+".Functions.dbo+"+name,method.ReturnType.GenericTypeArguments.Single().FullName);
             using(var read=gateway.Transactions.AcquireRead(session,adapter)){
                 var count=gateway.Transactions.ExecuteNativeOperation(session,()=>{
@@ -1136,7 +1136,8 @@ public sealed class ExternalImport{
                     var result=Assert.IsAssignableFrom<global::System.Collections.IEnumerable>(method.Invoke(null,[receiver.Value]));
                     return result.Cast<object>().Count();
                 });
-                Assert.Equal(1,count);
+                // 重なりうる行は、C# でも減らさない。
+                Assert.Equal(2,count);
             }
             Assert.Equal(2,engine.Execute($"SELECT Value FROM dbo.{name}()",session).Rows.Count());
         }
@@ -1554,7 +1555,7 @@ public sealed class ExternalImport{
         var contactMethod=databaseType.Assembly.GetType($"{databaseType.Namespace}.Extensions.dbo",throwOnError:true)!
             .GetMethod("ufnGetContactInformation",global::System.Reflection.BindingFlags.Public|global::System.Reflection.BindingFlags.Static|global::System.Reflection.BindingFlags.DeclaredOnly);
         Assert.NotNull(contactMethod);
-        Assert.Equal(typeof(global::Seamless.Collections.ISet<>),contactMethod.ReturnType.GetGenericTypeDefinition());
+        Assert.Equal(typeof(IEnumerable<>),contactMethod.ReturnType.GetGenericTypeDefinition());
         await using var contactIds=new SqlCommand("""
             SELECT MIN(PersonID) FROM Person.BusinessEntityContact WHERE BusinessEntityID IN (SELECT BusinessEntityID FROM Purchasing.Vendor)
             UNION ALL SELECT MIN(PersonID) FROM Person.BusinessEntityContact WHERE BusinessEntityID IN (SELECT BusinessEntityID FROM Sales.Store)

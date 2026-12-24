@@ -64,7 +64,7 @@ internal sealed partial class CSharpEmitter{
                 var any=inSubquery.Negated!=truth;
                 var match=any?this.Compare("Equal",inSubquery.Value,item,inSubquery.Collation,context,inner).Code
                     :this.EqualOrUnknown(inSubquery.Value,item,inSubquery.Collation,context,inner).Code;
-                return Bool($"{(any?"":"!")}{Enumerable}.Any({source}.Where({y}=>{match}))",any?Primary:Unary);
+                return Bool($"{(any?"":"!")}{Enumerable}.Any({Step(source,this.Repeats(inSubquery.Query),"Where",$"{y}=>{match}")})",any?Primary:Unary);
             }
             case BoundExists exists:{
                 var source=this.Filtered(exists.Query,context,out _);

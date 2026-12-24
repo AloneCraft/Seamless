@@ -9,7 +9,7 @@ namespace Seamless.Management;
 internal sealed record RelationalQueryConversion(string Source,string Kind,string Original,string? RelationalCode,string[] Notes,string? UnsupportedReason);
 
 public static partial class DatabaseDesigner{
-    private sealed record JoinInput(string Path,HashSet<string> Columns,string Key,string? Collation);
+    private sealed record JoinInput(string Path,HashSet<string> Columns,string Key,string? Collation,string[] PrimaryKey);
     private sealed record ConvertedQuery(string[] Lines,string[] Notes);
     private sealed record ViewInput(string Path,RelationalTableConversion Table,int Index){
         internal HashSet<string> Columns{get;}=new(Table.KeyColumns,StringComparer.Ordinal);
@@ -86,7 +86,7 @@ public static partial class DatabaseDesigner{
             reasons.Add("NULL 判定を補助リレーションの行の有無に置き換える変換が未対応です。");
         }
         if(reasons.Count>0){return string.Join(" ",reasons);}
-        return "現在は、変換済みの2表を等値結合し、主リレーションの列を射影する形に対応しています。";
+        return "現在は、変換済みの2表を等値結合し、主リレーションの列を射影する形のうち、主キーを返していて行が重ならないと分かるものに対応しています。";
     }
 
     private static ConvertedQuery? ConvertDateFunction(QueryMember query,SemanticModel model,ExpressionSyntax expression){
@@ -104,7 +104,7 @@ public static partial class DatabaseDesigner{
     }
 
     private static ConvertedQuery? ConvertJoinView(QueryMember query,SemanticModel model,ExpressionSyntax expression,IReadOnlyDictionary<string,RelationalTableConversion> tables){
-        if(Unparenthesize(expression) is not InvocationExpressionSyntax project||!IsCall(model,project,SqlFunctions+"SqlProjection","ProjectRows")||
+        if(Unparenthesize(expression) is not InvocationExpressionSyntax project||!IsRowProjection(model,project)||
             project.ArgumentList.Arguments is not [var source,var selector]||Unparenthesize(source.Expression) is not InvocationExpressionSyntax join||
             !IsCall(model,join,"Seamless.Linq.Set","JoinPairs")||join.Expression is not MemberAccessExpressionSyntax joinMember||
             join.ArgumentList.Arguments is not [var rightSource,var leftKey,var rightKey]||
@@ -116,6 +116,7 @@ public static partial class DatabaseDesigner{
         var leftFields=new List<string>{left.Key};
         var rightFields=new List<string>{right.Key};
         var output=new List<string>();
+        var returned=new HashSet<(string Side,string Column)>();
         for(var index=0;index<arguments.Count;index++){
             var argument=arguments[index];
             if(argument.NameColon is not null||ProjectionColumn(model,argument.Expression) is not{} field){return null;}
@@ -125,8 +126,15 @@ public static partial class DatabaseDesigner{
             else if(side=="Item2"&&right.Columns.Contains(column)){if(!rightFields.Contains(column)){rightFields.Add(column);}}
             else{return null;}
             output.Add(RelName(constructor.Parameters[index].Name)+" = "+RelName(side+"_"+column));
+            returned.Add((side,column));
         }
-        if(output.Count==0){return null;}
+        // .rel の結果は集合なので、元のビューの行が重ならないと分かるときだけ変換する。
+        // 片方の主キーを全部返し、もう片方も主キーを全部返すか、主キーで1行に決まることを確かめる。
+        bool Returns(string side,JoinInput input)=>input.PrimaryKey.Length>0&&input.PrimaryKey.All(key=>returned.Contains((side,key)));
+        bool IsLookup(JoinInput input)=>input.PrimaryKey is [var key]&&key==input.Key;
+        var leftReturned=Returns("Item1",left);
+        var rightReturned=Returns("Item2",right);
+        if(!(leftReturned&&(rightReturned||IsLookup(right))||rightReturned&&IsLookup(left))){return null;}
         return new([
             RelName(query.Member.Name)+" =",
             "    "+RelPath(left.Path),
@@ -152,13 +160,13 @@ public static partial class DatabaseDesigner{
         if(AccessParts(Unparenthesize(key)) is not [var keyVariable,var column]||keyVariable!=lambda.Parameter.Identifier.ValueText){return null;}
         var columns=table.RetainedColumns.ToHashSet(StringComparer.Ordinal);
         if(!columns.Contains(column)){return null;}
-        return new(name,columns,column,collation);
+        return new(name,columns,column,collation,table.KeyColumns);
     }
 
     // 取込済みの部署ビューの形を束縛して読む。文字列による式の置換や SQL 原文への依存は避ける。
     private static ConvertedQuery? ConvertNullFilteredJoinView(QueryMember query,SemanticModel model,ExpressionSyntax expression,
         IReadOnlyDictionary<string,RelationalTableConversion> tables,RelationalTableConversion? projection,HashSet<string> occupied){
-        if(Unparenthesize(expression) is not InvocationExpressionSyntax project||!IsCall(model,project,SqlFunctions+"SqlProjection","ProjectRows")||
+        if(Unparenthesize(expression) is not InvocationExpressionSyntax project||!IsRowProjection(model,project)||
             project.ArgumentList.Arguments is not [var source,var selector]||
             Unparenthesize(source.Expression) is not InvocationExpressionSyntax filter||!IsCall(model,filter,"Seamless.Linq.Set","Where")||
             filter.Expression is not MemberAccessExpressionSyntax filterMember||
@@ -308,6 +316,9 @@ public static partial class DatabaseDesigner{
 
     private static ITypeSymbol? ValueType(ITypeSymbol? type)=>type is INamedTypeSymbol named&&named.OriginalDefinition.SpecialType==SpecialType.System_Nullable_T
         ?named.TypeArguments[0]:type;
+    // 重なる行を残す射影。SQL Server から取り込んだ C# は Enumerable.Select、以前に取り込んだものは ProjectRows で書いてある。
+    private static bool IsRowProjection(SemanticModel model,InvocationExpressionSyntax invocation)=>
+        IsCall(model,invocation,"System.Linq.Enumerable","Select")||IsCall(model,invocation,SqlFunctions+"SqlProjection","ProjectRows");
     private static bool IsCall(SemanticModel model,InvocationExpressionSyntax invocation,string owner,string name)=>
         model.GetSymbolInfo(invocation).Symbol is IMethodSymbol method&&method.Name==name&&(method.ReducedFrom??method).ContainingType.ToDisplayString()==owner;
 

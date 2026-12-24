@@ -10,12 +10,14 @@ namespace Seamless.FLinq.Generator;
 /// <list type="bullet">
 /// <item><description>集合の連鎖の先頭に IEnumerable<T> への変換を挟み、以降を System.Linq.Enumerable の演算へ結び付ける。</description></item>
 /// <item><description>Set の Select・SelectMany・Join・LeftJoin・RightJoin・GroupJoin と、結果を作る関数を渡す GroupBy は結果の重複を除くので、下げた後に Distinct() を足す。Where・Union・Intersect・Except・Distinct は System.Linq も同じ結果になる。</description></item>
+/// <item><description>ビュー・関数が行の並びを作る System.Linq.Enumerable の静的呼び出し(<see cref="CollectRowCalls"/> の目印)は、同じ演算の拡張呼び出しへ変える。重複は残す。</description></item>
 /// <item><description>下げるのは、結果を LINQ の演算が受け取る連鎖だけ。ISet のまま使う箇所(Count プロパティ・ISet の変数へ代入など)は元のまま残す。</description></item>
 /// </list>
 /// 下げた結果に型の誤りが出たら、何も下げない(呼び出し先の Set のまま動く)。
 /// </summary>
 internal static class SetCallLowering{
     internal const string AddedDistinctAnnotation="SeamlessPreserveSetUniqueness";
+    internal const string RowCallAnnotation="SeamlessViewRowCall";
     private const string SetTypeName="Seamless.Linq.Set";
     private const string SystemEnumerableTypeName="System.Linq.Enumerable";
     private const string SeamlessEnumerableTypeName="Seamless.Linq.Enumerable";
@@ -23,7 +25,7 @@ internal static class SetCallLowering{
 
     internal static bool TryLower(MethodDeclarationSyntax method,SemanticModel model,out MethodDeclarationSyntax lowered,out SemanticModel loweredModel){
         lowered=method;loweredModel=model;
-        if(!method.DescendantNodes().OfType<InvocationExpressionSyntax>().Any(invocation=>IsLowerableSetCall(invocation,model))){return false;}
+        if(!method.DescendantNodes().OfType<InvocationExpressionSyntax>().Any(invocation=>IsRowCall(invocation)||IsLowerableSetCall(invocation,model))){return false;}
         var rewritten=(MethodDeclarationSyntax)new Rewriter(model).Visit(method)!;
         if(SyntaxFactory.AreEquivalent(method,rewritten)){return false;}
         var annotation=new SyntaxAnnotation("SeamlessSetLowering");
@@ -37,6 +39,48 @@ internal static class SetCallLowering{
         if(newModel.GetDiagnostics(annotated.Span).Any(static diagnostic=>diagnostic.Severity==DiagnosticSeverity.Error)){return false;}
         lowered=annotated;loweredModel=newModel;
         return true;
+    }
+
+    private static bool IsRowCall(InvocationExpressionSyntax invocation)=>invocation.HasAnnotations(RowCallAnnotation);
+
+    /// <summary>
+    /// ビュー・関数の本体で、返す行の並びを作っている System.Linq.Enumerable の静的呼び出しを集める。
+    /// ISet の Select と区別するために <c>Enumerable.Select(rows,selector)</c> と書いた形で、利用者が問い合わせに書いた静的呼び出しは対象にしない。
+    /// 述語・射影の中の集約や副問い合わせは並びの外なので集めない。
+    /// </summary>
+    internal static void CollectRowCalls(ExpressionSyntax expression,SemanticModel model,HashSet<InvocationExpressionSyntax> calls){
+        while(expression is ParenthesizedExpressionSyntax parenthesized){expression=parenthesized.Expression;}
+        if(expression is not InvocationExpressionSyntax{Expression:MemberAccessExpressionSyntax access} invocation
+            ||model.GetSymbolInfo(invocation).Symbol is not IMethodSymbol method){return;}
+        var definition=method.ReducedFrom??method;
+        var container=definition.ContainingType.ToDisplayString();
+        if(container is not (SystemEnumerableTypeName or SetTypeName)||definition.Name is not ("Where" or "Select" or "SelectMany" or "Join" or "LeftJoin"
+            or "RightJoin" or "GroupJoin" or "GroupBy" or "Distinct" or "Concat" or "Union" or "Intersect" or "Except" or "JoinPairs")){return;}
+        var arguments=invocation.ArgumentList.Arguments;
+        if(arguments.Any(static argument=>argument.NameColon is not null)){return;}
+        var first=0;
+        if(method.ReducedFrom is null&&definition.IsExtensionMethod){
+            if(container!=SystemEnumerableTypeName||arguments.Count==0){return;}
+            calls.Add(invocation);
+            CollectRowCalls(arguments[0].Expression,model,calls);
+            first=1;
+        }else{
+            CollectRowCalls(access.Expression,model,calls);
+        }
+        if(arguments.Count<=first){return;}
+        var input=arguments[first].Expression;
+        if(definition.Name is "Join" or "LeftJoin" or "RightJoin" or "GroupJoin" or "Concat" or "Union" or "Intersect" or "Except" or "JoinPairs"){
+            CollectRowCalls(input,model,calls);
+        }else if(definition.Name=="SelectMany"&&input is LambdaExpressionSyntax{ExpressionBody:{} collection}){
+            CollectRowCalls(collection,model,calls);
+        }
+    }
+
+    // 下げた後の入力がもう IEnumerable か。ISet のままなら、拡張呼び出しが Set の演算へ結び付かないように、呼び出し側で IEnumerable への変換を挟む。
+    private static bool IsLoweredRows(ExpressionSyntax rows,SemanticModel model){
+        while(rows is ParenthesizedExpressionSyntax parenthesized){rows=parenthesized.Expression;}
+        return rows is InvocationExpressionSyntax call&&(IsRowCall(call)||IsLowerableSetCall(call,model)||IsNestedSqlProjection(call,model))
+            ||model.GetTypeInfo(rows).Type is INamedTypeSymbol{OriginalDefinition.SpecialType:SpecialType.System_Collections_Generic_IEnumerable_T};
     }
 
     private static bool IsSetCall(InvocationExpressionSyntax invocation,SemanticModel model,out IMethodSymbol method){
@@ -146,6 +190,12 @@ internal static class SetCallLowering{
             if(PreservesLeftJoinPairs(node,model)){return node;}
             var visited=(InvocationExpressionSyntax)base.VisitInvocationExpression(node)!;
             if(!visited.HasAnnotations(PlanSourceLocation.AnnotationKind)){visited=visited.WithAdditionalAnnotations(PlanSourceLocation.Annotation(node));}
+            if(IsRowCall(node)&&model.GetSymbolInfo(node).Symbol is IMethodSymbol{ReducedFrom:null} rowMethod&&visited.Expression is MemberAccessExpressionSyntax rowAccess){
+                var arguments=visited.ArgumentList.Arguments;
+                var input=arguments[0].Expression;
+                var source=IsLoweredRows(node.ArgumentList.Arguments[0].Expression,model)?Parenthesize(input):AsEnumerable(input,rowMethod.TypeArguments[0]);
+                return visited.WithExpression(rowAccess.WithExpression(source.WithoutTrivia())).WithArgumentList(visited.ArgumentList.WithArguments(arguments.RemoveAt(0)));
+            }
             if(IsNestedSqlProjection(node,model)&&model.GetSymbolInfo(node).Symbol is IMethodSymbol projection){
                 // 他のビューが集合として読む射影は、射影後の一意性を保ったまま生成パイプラインへ渡す。
                 // SQL に行を返す最外層には元の ProjectRows を残し、多重度つきで読めるようにする。
