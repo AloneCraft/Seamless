@@ -32,6 +32,7 @@ internal sealed class CrossProductServer:IAsyncDisposable{
             await Run(connection,"ALTER DATABASE CURRENT SET ALLOW_SNAPSHOT_ISOLATION ON");
             foreach(var table in tables){await Run(connection,TableSql(table));}
             foreach(var table in tables){await result.Fill(connection,table);}
+            foreach(var type in CrossProductFiles.TableTypes()){await Run(connection,TableTypeSql(type));}
             var failures=new List<string>();
             foreach(var definition in definitions){
                 try{await Run(connection,definition);}catch(SqlException error){failures.Add($"{error.Number} {error.Message}\n{definition}");}
@@ -44,9 +45,12 @@ internal sealed class CrossProductServer:IAsyncDisposable{
         return result;
     }
 
+    private static string ColumnSql(CrossColumn column)=>$"[{column.Name}] {column.SqlServer}{(column.Collation is null?"":" COLLATE "+column.Collation)} {(column.Nullable?"NULL":"NOT NULL")}";
+    /// <summary>表の型の宣言を SQL Server の文にする。表の型の制約には名前を付けられない。</summary>
+    private static string TableTypeSql(CrossTable type)=>$"CREATE TYPE dbo.{type.Name} AS TABLE({string.Join(",",[..type.Columns.Select(ColumnSql),$"PRIMARY KEY({string.Join(",",type.PrimaryKey)})",..(type.Checks??[]).Select(static check=>$"CHECK({check})")])})";
     /// <summary>表の宣言を SQL Server の文にする。</summary>
     internal static string TableSql(CrossTable table){
-        var parts=table.Columns.Select(static column=>$"[{column.Name}] {column.SqlServer}{(column.Collation is null?"":" COLLATE "+column.Collation)} {(column.Nullable?"NULL":"NOT NULL")}").ToList();
+        var parts=table.Columns.Select(ColumnSql).ToList();
         parts.Add($"CONSTRAINT PK_{table.Name} PRIMARY KEY({string.Join(",",table.PrimaryKey)})");
         foreach(var unique in table.Unique??[]){parts.Add($"CONSTRAINT UQ_{table.Name}_{string.Join("_",unique)} UNIQUE({string.Join(",",unique)})");}
         var number=0;
@@ -108,7 +112,7 @@ internal sealed class CrossProductServer:IAsyncDisposable{
 
     private sealed record Declared(string Name,string Type,string SqlServer,bool Output);
     private static async Task<Declared[]> Parameters(SqlConnection connection,string name){
-        await using var command=new SqlCommand("SELECT p.name,t.name,p.max_length,p.precision,p.scale,p.is_output FROM sys.parameters p JOIN sys.types t ON t.user_type_id=p.user_type_id WHERE p.object_id=OBJECT_ID('dbo.'+@name) ORDER BY p.parameter_id",connection);
+        await using var command=new SqlCommand("SELECT p.name,t.name,p.max_length,p.precision,p.scale,p.is_output,t.is_table_type FROM sys.parameters p JOIN sys.types t ON t.user_type_id=p.user_type_id WHERE p.object_id=OBJECT_ID('dbo.'+@name) ORDER BY p.parameter_id",connection);
         command.Parameters.AddWithValue("@name",name);
         await using var reader=await command.ExecuteReaderAsync();
         var result=new List<Declared>();
@@ -116,6 +120,8 @@ internal sealed class CrossProductServer:IAsyncDisposable{
             var type=reader.GetString(1);
             var length=reader.GetInt16(2);
             if(type is "nchar" or "nvarchar"){length/=2;}
+            // 表の形の引数は、この試験からは渡さない。渡さなければ空の表になる。
+            if(reader.GetBoolean(6)){continue;}
             result.Add(new(reader.GetString(0),Neutral(type),Declare(type,length,reader.GetByte(3),reader.GetByte(4)),reader.GetBoolean(5)));
         }
         return [..result];
@@ -215,6 +221,8 @@ internal sealed class CrossProductServer:IAsyncDisposable{
         2628 or 8152=>"tooLong",
         241 or 242 or 245 or 8114=>"conversion",
         512=>"manyRows",
+        530=>"recursionLimit",
+        8672=>"mergeTwice",
         >=50000=>"user",
         _=>throw new NotSupportedException($"種類を決めていないエラー {number}: {message}")
     };
