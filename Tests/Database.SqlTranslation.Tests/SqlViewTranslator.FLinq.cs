@@ -31,7 +31,7 @@ public sealed partial class SqlViewTranslator{
                 continue;
             }
             var stub=TranslationCompiler.StubSource(database.Catalog,database.Relations,translations);
-            var views=translator.SourceFile(translations);
+            var views=translator.SourceFile(translations,textRules:true);
             // ビューごとのメソッド。コンパイルできないものは外して作り直す。
             var included=Enumerable.Range(0,succeeded.Count).ToHashSet();
             TranslationCompiler.FLinqResult? compiled=null;
@@ -153,8 +153,8 @@ public sealed partial class SqlViewTranslator{
             return (new(keys,null),rows.Length-distinct,null);
         }catch(Exception error){
             var inner=Unwrap(error);
-            if(inner is Seamless.Database.SqlServer.Functions.SqlFunctionException function){
-                return (new(null,function.Number),0,null);
+            if(ErrorNumber(inner) is{} number){
+                return (new(null,number),0,null);
             }
             return (null,0,inner.GetType().Name+": "+inner.Message);
         }

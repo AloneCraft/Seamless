@@ -1,3 +1,4 @@
+using System.Collections.Immutable;
 using System.Globalization;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
@@ -6,6 +7,7 @@ using Microsoft.CodeAnalysis.Operations;
 using Microsoft.SqlServer.TransactSql.ScriptDom;
 using Seamless.Database.Rdbms;
 using Seamless.Database.SqlServer;
+using Seamless.Database.SqlServer.Functions;
 
 namespace Seamless.Database.Compilation;
 
@@ -52,14 +54,14 @@ internal sealed record PublishedTableRule(string TablePath,string Schema,string 
             };
             while(body is ParenthesizedExpressionSyntax parenthesized){body=parenthesized.Expression;}
             tables.TryGetValue(path,out var table);
-            var column=group=="Default"?table?.Columns.FirstOrDefault(item=>item.MemberName==member.Name)?.Name:null;
+            var column=group=="Default"?table?.Columns.FirstOrDefault(item=>item.MemberName==member.Name):null;
             SqlServerConstraintExpression? expression=null;
             if(table is not null&&body is not null&&compilation.GetSemanticModel(body.SyntaxTree).GetOperation(body,cancellationToken) is{} operation){
-                expression=group=="Check"?Predicate(operation,table):column is null?null:Default(operation);
+                expression=group=="Check"?Condition(operation,table,unknown:true):column is null?null:Default(operation,column);
             }
             var trigger=table is not null&&group=="AfterInsert"&&syntax is MethodDeclarationSyntax declaration&&member is IMethodSymbol methodSymbol
                 ?AfterInsert(compilation.GetSemanticModel(declaration.SyntaxTree),declaration,methodSymbol,table,tables,cancellationToken):null;
-            result.Add(new(path,table?.Schema??"",table?.Name??"",group,member.Name,column,expression,
+            result.Add(new(path,table?.Schema??"",table?.Name??"",group,member.Name,column?.Name,expression,
                 syntax is null?null:NativeDatabaseCompiler.Location(syntax.GetLocation()),trigger));
         }
         return result;
@@ -93,10 +95,7 @@ internal sealed record PublishedTableRule(string TablePath,string Schema,string 
                 filter.Symbol.Parameters.Length!=1||filter.Body.Operations is not [IReturnOperation{ReturnedValue:{} condition}]){
                 return null;
             }
-            var bound=condition is IBinaryOperation{OperatorKind:BinaryOperatorKind.Equals,IsLifted:true,OperatorMethod:null} truth&&
-                IsNullableBoolean(truth.LeftOperand.Type)&&WithoutConversion(truth.RightOperand).ConstantValue is{HasValue:true,Value:true}
-                ?ThreeValuedPredicate(truth.LeftOperand,source):Predicate(condition,source);
-            if(bound is null||SqlServerImportedInsertTriggers.WriteFilter(bound) is not{} sql){return null;}
+            if(Condition(condition,source,unknown:false) is not{} bound||SqlServerImportedInsertTriggers.WriteFilter(bound) is not{} sql){return null;}
             selected=selectionLocal;
             predicate=sql;
         }
@@ -219,31 +218,310 @@ internal sealed record PublishedTableRule(string TablePath,string Schema,string 
         };
     }
 
-    private static SqlServerConstraintExpression? Predicate(IOperation operation,NativeTable table){
-        if(operation is IParenthesizedOperation parenthesized){return Predicate(parenthesized.Operand,table);}
+    /// <summary>
+    /// C# の条件を SQL の条件に読み替える。unknown は、SQL の答えが「不明」のときにどちらとして扱われるか(検査は true、トリガーの条件は false)。
+    /// 行のどの値でも(NULL を含めて)C# と同じ答えになる SQL だけを返し、できないときは null を返す。
+    /// </summary>
+    internal static SqlServerConstraintExpression? Condition(IOperation operation,NativeTable table,bool unknown)=>
+        Condition(operation,table,unknown,negate:false,[],[]);
+
+    // nonNull は、ここでは NULL を考えなくてよい列。checkedColumns は、そのうち C# でも先に NULL を確かめてある列(.Value や .TrimEnd を呼べる)。
+    private static SqlServerConstraintExpression? Condition(IOperation operation,NativeTable table,bool unknown,bool negate,
+        ImmutableHashSet<string> nonNull,ImmutableHashSet<string> checkedColumns){
+        while(true){
+            if(operation is IParenthesizedOperation parentheses){operation=parentheses.Operand;}
+            else if(operation is IUnaryOperation{OperatorKind:UnaryOperatorKind.Not,OperatorMethod:null,Type.SpecialType:SpecialType.System_Boolean} not){operation=not.Operand;negate=!negate;}
+            else{break;}
+        }
         if(operation.ConstantValue is {HasValue:true,Value:bool value}){
-            return new(SqlConstraintOperation.Equal,new(SqlConstraintOperation.Int32,Integer:1),new(SqlConstraintOperation.Int32,Integer:value?1:0));
+            return new(SqlConstraintOperation.Equal,new(SqlConstraintOperation.Int32,Integer:1),new(SqlConstraintOperation.Int32,Integer:value!=negate?1:0));
         }
-        if(operation is IBinaryOperation{OperatorKind:BinaryOperatorKind.NotEquals,IsLifted:true,OperatorMethod:null} sqlTruth&&
-            IsNullableBoolean(sqlTruth.LeftOperand.Type)&&WithoutConversion(sqlTruth.RightOperand).ConstantValue is{HasValue:true,Value:false}){
-            return ThreeValuedPredicate(sqlTruth.LeftOperand,table);
+        if(operation is IBinaryOperation{OperatorKind:BinaryOperatorKind.ConditionalAnd or BinaryOperatorKind.ConditionalOr,OperatorMethod:null} list){
+            return Conditions(list,table,unknown,negate,nonNull,checkedColumns);
         }
-        if(operation is not IBinaryOperation{IsLifted:false} binary||
-            binary.OperatorMethod is not null&&binary.OperatorMethod.ContainingType.SpecialType!=SpecialType.System_Decimal){return null;}
-        var kind=binary.OperatorKind switch{
-            BinaryOperatorKind.ConditionalAnd=>SqlConstraintOperation.And,BinaryOperatorKind.ConditionalOr=>SqlConstraintOperation.Or,
-            BinaryOperatorKind.Equals=>SqlConstraintOperation.Equal,BinaryOperatorKind.NotEquals=>SqlConstraintOperation.NotEqual,
-            BinaryOperatorKind.LessThan=>SqlConstraintOperation.Less,BinaryOperatorKind.LessThanOrEqual=>SqlConstraintOperation.LessOrEqual,
-            BinaryOperatorKind.GreaterThan=>SqlConstraintOperation.Greater,BinaryOperatorKind.GreaterThanOrEqual=>SqlConstraintOperation.GreaterOrEqual,
-            _=>(SqlConstraintOperation?)null
-        };
-        if(kind is null){return null;}
-        if(kind is SqlConstraintOperation.And or SqlConstraintOperation.Or){
-            return Predicate(binary.LeftOperand,table) is{} left&&Predicate(binary.RightOperand,table) is{} right?new(kind.Value,left,right):null;
+        if(NullTest(operation,table) is{} test){return new(test.IsNull!=negate?SqlConstraintOperation.IsNull:SqlConstraintOperation.IsNotNull,new(SqlConstraintOperation.Column,Column:test.Column));}
+        if(TruthTest(operation) is{} truth){
+            if(UnicodeLike(truth.Value,table) is{} like){
+                // null!=false のように、NULL のときの答えは == か != かで決まる。
+                var kind=like.Operation==SqlConstraintOperation.Like==truth.Expected==truth.IsEqual!=negate?SqlConstraintOperation.Like:SqlConstraintOperation.NotLike;
+                return AtNull(like with{Operation=kind},[like.Left!.Column!],!truth.IsEqual!=negate,default,unknown,table,nonNull);
+            }
+            // 前に公開した C# の、NULL を含む3つの値で組み立てた式。
+            return !negate&&(truth is{IsEqual:false,Expected:false}&&unknown||truth is{IsEqual:true,Expected:true}&&!unknown)?ThreeValuedPredicate(truth.Value,table):null;
         }
-        return NumericOperand(binary.LeftOperand,table) is{} first&&NumericOperand(binary.RightOperand,table) is{} second?new(kind.Value,first,second):null;
+        if(operation is not IBinaryOperation comparison||Comparison(comparison.OperatorKind) is not{} symbol){return null;}
+        if(comparison.OperatorMethod is{} method&&method.ContainingType.SpecialType!=SpecialType.System_Decimal&&!IsWrappedDecimal(method.ContainingType)
+            &&method.ContainingType.ToDisplayString() is not("System.DateTime" or "System.DateOnly")){return null;}
+        var read=TextComparison(comparison,symbol,table,checkedColumns)??DateComparison(comparison,symbol,table,checkedColumns);
+        if(read is null&&NumericOperand(comparison.LeftOperand,table,allowNull:true) is{} left&&NumericOperand(comparison.RightOperand,table,allowNull:true) is{} right
+            &&left.Operation!=SqlConstraintOperation.Null&&right.Operation!=SqlConstraintOperation.Null){read=new(symbol,left,right);}
+        if(read is null){return null;}
+        // C# の比較は、片方が NULL なら != だけが真、両方 NULL なら == だけが真(大小はどちらも偽)。
+        var different=(symbol==SqlConstraintOperation.NotEqual)!=negate;
+        var same=(symbol==SqlConstraintOperation.Equal)!=negate;
+        var sql=negate?read with{Operation=Opposite(symbol)}:read;
+        return AtNull(sql,[ColumnOf(sql.Left!),ColumnOf(sql.Right!)],different,same,unknown,table,nonNull);
     }
 
+    // && と || の並び。NULL の確認がある列は、並びのほかの式では NULL にならないとみなす。
+    private static SqlServerConstraintExpression? Conditions(IBinaryOperation list,NativeTable table,bool unknown,bool negate,
+        ImmutableHashSet<string> nonNull,ImmutableHashSet<string> checkedColumns){
+        var isOr=list.OperatorKind==BinaryOperatorKind.ConditionalOr!=negate;
+        var items=new List<(IOperation Operation,bool Negate,string? Guard)>();
+        Collect(list,negate);
+        var others=nonNull.Union(items.Select(static item=>item.Guard).OfType<string>());
+        var guards=new List<string>();
+        var conditions=new List<SqlServerConstraintExpression>();
+        foreach(var item in items){
+            if(item.Guard is{} guard){
+                if(!guards.Contains(guard)){guards.Add(guard);}
+                checkedColumns=checkedColumns.Add(guard);
+                continue;
+            }
+            if(Condition(item.Operation,table,unknown,item.Negate,others,checkedColumns) is not{} condition){return null;}
+            conditions.Add(condition);
+        }
+        // NULL のときに SQL の答えが不明になり、それで C# と同じになるなら、NULL の確認は SQL に要らない。
+        var needed=guards.Where(guard=>isOr!=unknown||!conditions.Any(condition=>IsUnknownAtNull(condition,guard,unknown)))
+            .Select(guard=>new SqlServerConstraintExpression(isOr?SqlConstraintOperation.IsNull:SqlConstraintOperation.IsNotNull,new(SqlConstraintOperation.Column,Column:guard)));
+        return Join(isOr?SqlConstraintOperation.Or:SqlConstraintOperation.And,[..needed,..conditions]);
+
+        void Collect(IOperation operation,bool inverted){
+            while(true){
+                if(operation is IParenthesizedOperation parentheses){operation=parentheses.Operand;}
+                else if(operation is IUnaryOperation{OperatorKind:UnaryOperatorKind.Not,OperatorMethod:null,Type.SpecialType:SpecialType.System_Boolean} not){operation=not.Operand;inverted=!inverted;}
+                else{break;}
+            }
+            if(operation is IBinaryOperation{OperatorKind:BinaryOperatorKind.ConditionalAnd or BinaryOperatorKind.ConditionalOr,OperatorMethod:null} inner
+                &&inner.OperatorKind==BinaryOperatorKind.ConditionalOr!=inverted==isOr){
+                Collect(inner.LeftOperand,inverted);
+                Collect(inner.RightOperand,inverted);
+                return;
+            }
+            var guard=NullTest(operation,table) is{} test&&test.IsNull!=inverted==isOr?test.Column:null;
+            items.Add((operation,inverted,guard));
+        }
+    }
+
+    // 列が NULL の行で、式の答えが必ず unknown になるか(不明を unknown とみなした答え)。
+    private static bool IsUnknownAtNull(SqlServerConstraintExpression expression,string column,bool unknown)=>expression.Operation switch{
+        SqlConstraintOperation.And or SqlConstraintOperation.Or=>expression.Operation==SqlConstraintOperation.Or==unknown
+            ?IsUnknownAtNull(expression.Left!,column,unknown)||IsUnknownAtNull(expression.Right!,column,unknown)
+            :IsUnknownAtNull(expression.Left!,column,unknown)&&IsUnknownAtNull(expression.Right!,column,unknown),
+        SqlConstraintOperation.IsNull=>unknown&&expression.Left!.Column==column,
+        SqlConstraintOperation.IsNotNull=>!unknown&&expression.Left!.Column==column,
+        _=>ColumnOf(expression.Left!)==column||ColumnOf(expression.Right!)==column
+    };
+
+    /// <summary>
+    /// 比べる列が NULL のとき、C# の答え(片方だけ NULL なら one、両方 NULL なら both)と SQL の答え(unknown)が違うなら、NULL の条件を足す。
+    /// </summary>
+    private static SqlServerConstraintExpression AtNull(SqlServerConstraintExpression comparison,string?[] operands,bool one,bool both,bool unknown,
+        NativeTable table,ImmutableHashSet<string> nonNull){
+        var columns=operands.Where(name=>name is not null&&!nonNull.Contains(name)&&table.Columns.First(column=>column.Name==name).IsNullable).ToArray();
+        if(columns.Length==0){return comparison;}
+        var (outer,inner)=unknown?(SqlConstraintOperation.And,SqlConstraintOperation.Or):(SqlConstraintOperation.Or,SqlConstraintOperation.And);
+        // unknown が true なら「NULL でない」を && で、false なら「NULL である」を || で足す。
+        SqlServerConstraintExpression First(string name)=>new(unknown?SqlConstraintOperation.IsNotNull:SqlConstraintOperation.IsNull,new(SqlConstraintOperation.Column,Column:name));
+        SqlServerConstraintExpression Other(string name)=>new(unknown?SqlConstraintOperation.IsNull:SqlConstraintOperation.IsNotNull,new(SqlConstraintOperation.Column,Column:name));
+        if(columns.Length==1||columns[0]==columns[1]){
+            // 同じ列どうしを比べるときは、NULL なら両方とも NULL になる。
+            var answer=columns.Length==1?one:both;
+            return answer==unknown?comparison:new(outer,comparison,First(columns[0]!));
+        }
+        var (a,b)=(columns[0]!,columns[1]!);
+        if(one!=unknown){comparison=both!=unknown
+            ?Join(outer,[comparison,First(a),First(b)])
+            :Join(outer,[comparison,new(inner,First(a),Other(b)),new(inner,Other(a),First(b))]);}
+        else if(both!=unknown){comparison=new(outer,comparison,new(inner,First(a),First(b)));}
+        return comparison;
+    }
+
+    private static SqlServerConstraintExpression Join(SqlConstraintOperation operation,IEnumerable<SqlServerConstraintExpression> items)=>
+        items.Aggregate((left,right)=>new(operation,left,right));
+
+    private static string? ColumnOf(SqlServerConstraintExpression operand)=>operand.Operation switch{
+        SqlConstraintOperation.Column=>operand.Column,
+        SqlConstraintOperation.Upper=>ColumnOf(operand.Left!),
+        _=>null
+    };
+
+    private static SqlConstraintOperation? Comparison(BinaryOperatorKind kind)=>kind switch{
+        BinaryOperatorKind.Equals=>SqlConstraintOperation.Equal,BinaryOperatorKind.NotEquals=>SqlConstraintOperation.NotEqual,
+        BinaryOperatorKind.LessThan=>SqlConstraintOperation.Less,BinaryOperatorKind.LessThanOrEqual=>SqlConstraintOperation.LessOrEqual,
+        BinaryOperatorKind.GreaterThan=>SqlConstraintOperation.Greater,BinaryOperatorKind.GreaterThanOrEqual=>SqlConstraintOperation.GreaterOrEqual,
+        _=>null
+    };
+
+    private static SqlConstraintOperation Opposite(SqlConstraintOperation operation)=>operation switch{
+        SqlConstraintOperation.Equal=>SqlConstraintOperation.NotEqual,SqlConstraintOperation.NotEqual=>SqlConstraintOperation.Equal,
+        SqlConstraintOperation.Less=>SqlConstraintOperation.GreaterOrEqual,SqlConstraintOperation.GreaterOrEqual=>SqlConstraintOperation.Less,
+        SqlConstraintOperation.Greater=>SqlConstraintOperation.LessOrEqual,_=>SqlConstraintOperation.Greater
+    };
+
+    // 左右を入れ替えたときの比較。
+    private static SqlConstraintOperation Swap(SqlConstraintOperation operation)=>operation switch{
+        SqlConstraintOperation.Less=>SqlConstraintOperation.Greater,SqlConstraintOperation.Greater=>SqlConstraintOperation.Less,
+        SqlConstraintOperation.LessOrEqual=>SqlConstraintOperation.GreaterOrEqual,SqlConstraintOperation.GreaterOrEqual=>SqlConstraintOperation.LessOrEqual,
+        _=>operation
+    };
+
+    // row.X==null、row.X is null と、その逆。
+    private static (string Column,bool IsNull)? NullTest(IOperation operation,NativeTable table){
+        if(operation is IBinaryOperation{OperatorKind:BinaryOperatorKind.Equals or BinaryOperatorKind.NotEquals} binary){
+            var (value,other)=IsNull(binary.RightOperand)?(binary.LeftOperand,binary.RightOperand):(binary.RightOperand,binary.LeftOperand);
+            return IsNull(other)&&RowColumn(WithoutConversion(value),table) is{} compared?(compared.Name,binary.OperatorKind==BinaryOperatorKind.Equals):null;
+        }
+        if(operation is not IIsPatternOperation test||RowColumn(WithoutConversion(test.Value),table) is not{} column){return null;}
+        return test.Pattern switch{
+            IConstantPatternOperation{Value:{} constant} when IsNull(constant)=>(column.Name,true),
+            INegatedPatternOperation{Pattern:IConstantPatternOperation{Value:{} constant}} when IsNull(constant)=>(column.Name,false),
+            _=>null
+        };
+
+        static bool IsNull(IOperation value)=>WithoutConversion(value).ConstantValue is{HasValue:true,Value:null};
+    }
+
+    private static NativeColumn? RowColumn(IOperation operation,NativeTable table)=>
+        operation is IPropertyReferenceOperation{Instance:IParameterReferenceOperation} property
+            ?table.Columns.FirstOrDefault(column=>column.MemberName==property.Property.Name):null;
+
+    // bool? を true・false と比べる式。
+    private static (IOperation Value,bool IsEqual,bool Expected)? TruthTest(IOperation operation)=>
+        operation is IBinaryOperation{OperatorKind:BinaryOperatorKind.Equals or BinaryOperatorKind.NotEquals,OperatorMethod:null} binary&&IsNullableBoolean(binary.LeftOperand.Type)
+            &&WithoutConversion(binary.RightOperand).ConstantValue is{HasValue:true,Value:bool expected}
+            ?(WithoutConversion(binary.LeftOperand),binary.OperatorKind==BinaryOperatorKind.Equals,expected):null;
+
+    // string.Compare(a,b,比べ方.Culture,比べ方.Options)==0 と string.CompareOrdinal(a,b)==0。
+    private static SqlServerConstraintExpression? TextComparison(IBinaryOperation comparison,SqlConstraintOperation symbol,NativeTable table,ImmutableHashSet<string> checkedColumns){
+        if(WithoutConversion(comparison.LeftOperand) is not IInvocationOperation{Instance:null,TargetMethod:{ContainingType.SpecialType:SpecialType.System_String} method,Arguments:var arguments}
+            ||comparison.RightOperand.ConstantValue is not{HasValue:true,Value:0}){return null;}
+        string? culture=null;
+        CompareOptions? options=null;
+        var upperCultures=new HashSet<string>(StringComparer.Ordinal);
+        if(method.Name=="Compare"&&method.Parameters.Length==4&&method.Parameters[2].Type.Name==nameof(CultureInfo)){
+            culture=CultureName(Argument(2));
+            if(Argument(3).ConstantValue is{HasValue:true,Value:int flags}){options=(CompareOptions)flags;}
+            if(culture is null||options is null){return null;}
+        }else if(method.Name!="CompareOrdinal"||arguments.Length!=2){return null;}
+        if(Text(Argument(0)) is not{} left||Text(Argument(1)) is not{} right){return null;}
+        var expression=new SqlServerConstraintExpression(symbol,left,right);
+        // 列の照合順序と同じ比べ方のときだけ、SQL の比較と同じ意味になる。
+        return SqlServerImportedTableChecks.ComparisonCollation(expression,ReadCollation) is{} collation&&Matches(collation)?expression:null;
+
+        IOperation Argument(int ordinal)=>WithoutConversion(arguments.First(argument=>argument.Parameter?.Ordinal==ordinal).Value);
+        // 列の照合順序と違う文化の大文字は、SQL の UPPER と違うことがある。
+        bool Matches(SqlCollation collation)=>upperCultures.All(name=>name==collation.CultureName)
+            &&(collation.IsBinary?options is null:options==collation.Options&&culture==collation.CultureName);
+        SqlCollation? ReadCollation(string name){
+            var column=table.Columns.First(item=>item.Name==name);
+            // 標準の SQL 型は、C# の型から nvarchar として復元する。
+            return SqlServerImportedTableChecks.ReadTextCollation(column.SourceSqlTypeName??"nvarchar",column.SourceCollation);
+        }
+
+        SqlServerConstraintExpression? Text(IOperation value){
+            // SQL の比較は後ろの空白の違いを無視するので、後ろに空白のある定数や、空白を取らない列は同じ意味にならない。
+            if(value.ConstantValue is{HasValue:true,Value:string literal}){return literal.EndsWith(' ')?null:new(SqlConstraintOperation.String,Literal:literal,Unicode:true);}
+            var (trimmed,upper,optional)=(false,false,false);
+            if(value is IConditionalAccessOperation{Operation:{} source,WhenNotNull:{} rest}){
+                optional=true;
+                if(!Calls(rest,out var end)||end is not IConditionalAccessInstanceOperation){return null;}
+                value=WithoutConversion(source);
+            }else{
+                if(!Calls(value,out var end)){return null;}
+                value=end;
+                // Nullable の .Value は、先に NULL を確かめてあるときだけ値になる。
+                if(value is IPropertyReferenceOperation{Property:{Name:"Value",ContainingType.OriginalDefinition.SpecialType:SpecialType.System_Nullable_T},Instance:{} wrapped}){value=WithoutConversion(wrapped);}
+            }
+            if(!trimmed||RowColumn(value,table) is not{} column||value.Type?.SpecialType!=SpecialType.System_String&&!IsFixedText(value.Type)
+                ||!optional&&column.IsNullable&&!checkedColumns.Contains(column.Name)){return null;}
+            var reference=new SqlServerConstraintExpression(SqlConstraintOperation.Column,Column:column.Name);
+            return upper?new(SqlConstraintOperation.Upper,reference):reference;
+
+            // 列に続けて呼んだ TrimEnd(' ')、ToUpper(比べ方.Culture)、固定幅の列の ToString() をたどる。
+            bool Calls(IOperation call,out IOperation end){
+                end=WithoutConversion(call);
+                while(end is IInvocationOperation{Instance:{} instance,TargetMethod:var target} step){
+                    if(target.ContainingType.SpecialType==SpecialType.System_String&&target.Name=="TrimEnd"&&step.Arguments is [{Value.ConstantValue:{HasValue:true,Value:' '}}]){trimmed=true;}
+                    else if(target.ContainingType.SpecialType==SpecialType.System_String&&target.Name=="ToUpper"&&step.Arguments is [{Value:var by}]&&CultureName(WithoutConversion(by)) is{} name){
+                        upperCultures.Add(name);
+                        upper=true;
+                    }else if(target.Name!="ToString"||!target.Parameters.IsEmpty||!IsFixedText(instance.Type)){return false;}
+                    end=WithoutConversion(instance);
+                }
+                return true;
+            }
+        }
+    }
+
+    // CultureInfo.GetCultureInfo("名前")、または、それを入れた static readonly の項目。
+    private static string? CultureName(IOperation operation){
+        if(operation is IFieldReferenceOperation{Field:{IsStatic:true,IsReadOnly:true} field}&&operation.SemanticModel is{} model
+            &&field.DeclaringSyntaxReferences.FirstOrDefault()?.GetSyntax() is VariableDeclaratorSyntax{Initializer.Value:{} initial}){
+            if(model.Compilation.GetSemanticModel(initial.SyntaxTree).GetOperation(initial) is not{} source){return null;}
+            operation=WithoutConversion(source);
+        }
+        return operation is IInvocationOperation{Instance:null,TargetMethod:{Name:"GetCultureInfo",ContainingType:var type},Arguments:[{Value.ConstantValue:{HasValue:true,Value:string name}}]}
+            &&type.ToDisplayString()=="System.Globalization.CultureInfo"?name:null;
+    }
+
+    // DateOnly・DateTime の列と、定数、DateTime.Now の比較。
+    private static SqlServerConstraintExpression? DateComparison(IBinaryOperation comparison,SqlConstraintOperation symbol,NativeTable table,ImmutableHashSet<string> checkedColumns){
+        if(Date(comparison.LeftOperand) is not{} left||Date(comparison.RightOperand) is not{} right){return null;}
+        // DateOnly.FromDateTime(時刻) は時刻を切り捨てる。列<=日付 と 列>日付 だけが、時刻のまま比べる SQL と同じ答えになる。
+        if(right.IsTruncated&&symbol is not(SqlConstraintOperation.LessOrEqual or SqlConstraintOperation.Greater)
+            ||left.IsTruncated&&Swap(symbol) is not(SqlConstraintOperation.LessOrEqual or SqlConstraintOperation.Greater)){return null;}
+        var (a,b)=(left.Expression,right.Expression);
+        return SqlServerImportedTableChecks.IsDateComparison(a,b,name=>a.Column==name?left.ColumnType:right.ColumnType)?new(symbol,a,b):null;
+
+        (SqlServerConstraintExpression Expression,Type? ColumnType,bool IsTruncated)? Date(IOperation operation){
+            operation=WithoutConversion(operation);
+            var type=UnderlyingValueType(operation.Type)?.ToDisplayString();
+            if(type is not("System.DateTime" or "System.DateOnly")){return null;}
+            if(RowColumn(operation,table) is{} column){
+                return (new(SqlConstraintOperation.Column,Column:column.Name),type=="System.DateOnly"?typeof(DateOnly):typeof(DateTime),false);
+            }
+            if(DateLiteral(operation) is{} literal){return (literal,null,false);}
+            if(Clock(operation) is{} clock){return (clock,null,false);}
+            if(operation is not IInvocationOperation call){return null;}
+            if(call is{Instance:null,TargetMethod:{Name:"FromDateTime",ContainingType:var owner},Arguments:[{Value:var time}]}&&owner.ToDisplayString()=="System.DateOnly"){
+                return Clock(WithoutConversion(time)) is{} truncated?(truncated,null,true):null;
+            }
+            // 日付の列.ToDateTime(TimeOnly.MinValue) は、SQL が日付を時刻と比べるときの値。
+            if(call is not{TargetMethod:{Name:"ToDateTime",ContainingType:var date},Instance:{} instance,Arguments:[{Value:IFieldReferenceOperation or IPropertyReferenceOperation} midnight]}
+                ||date.ToDisplayString()!="System.DateOnly"||(midnight.Value as IPropertyReferenceOperation)?.Property.ToDisplayString()!="System.TimeOnly.MinValue"){return null;}
+            instance=WithoutConversion(instance);
+            var wrapped=instance is IPropertyReferenceOperation{Property:{Name:"Value",ContainingType.OriginalDefinition.SpecialType:SpecialType.System_Nullable_T},Instance:{} inner}?WithoutConversion(inner):instance;
+            return RowColumn(wrapped,table) is{} converted&&(!converted.IsNullable||checkedColumns.Contains(converted.Name))
+                ?(new(SqlConstraintOperation.Column,Column:converted.Name),typeof(DateOnly),false):null;
+        }
+
+        // DateTime.Now か SQL の文の時刻と、それに日・年を足したもの。
+        static SqlServerConstraintExpression? Clock(IOperation operation){
+            if(IsNow(operation)){return new(SqlConstraintOperation.GetDate);}
+            if(operation is not IInvocationOperation{TargetMethod:{Name:"AddDays" or "AddYears",ContainingType.SpecialType:SpecialType.System_DateTime} add,Instance:{} instance,Arguments:[{Value:var amount}]}
+                ||!IsNow(WithoutConversion(instance))||Constant(WithoutConversion(amount)) is not{} increment){return null;}
+            var expression=new SqlServerConstraintExpression(add.Name=="AddDays"?SqlConstraintOperation.DateAddDay:SqlConstraintOperation.DateAddYear,increment,new(SqlConstraintOperation.GetDate));
+            return SqlServerImportedTableChecks.TryReadDateAdd(expression,out _,out _)?expression:null;
+
+            static bool IsNow(IOperation operation)=>IsClock(operation,"Now")||StatementClock(operation)==SqlConstraintOperation.GetDate;
+        }
+    }
+
+    private static bool IsClock(IOperation operation,string name)=>
+        operation is IPropertyReferenceOperation{Instance:null,Property:{ContainingType.SpecialType:SpecialType.System_DateTime} property}&&property.Name==name;
+
+    private static SqlServerConstraintExpression? DateLiteral(IOperation operation){
+        if(operation is not IObjectCreationOperation{Type:{} type,Arguments:[
+            {Parameter.Ordinal:0,Value.ConstantValue:{HasValue:true,Value:int year}},
+            {Parameter.Ordinal:1,Value.ConstantValue:{HasValue:true,Value:int month}},
+            {Parameter.Ordinal:2,Value.ConstantValue:{HasValue:true,Value:int day}}]}||type.ToDisplayString()!="System.DateOnly"){return null;}
+        try{return new(SqlConstraintOperation.String,Literal:new DateOnly(year,month,day).ToString("yyyy-MM-dd",CultureInfo.InvariantCulture));}
+        catch(ArgumentOutOfRangeException){return null;}
+    }
+
+    // ここから下の SqlCompare・SqlTemporal を使う形は、もう生成しない。
+    // 前に取り込んで保存した C# を組み立て直したり、SQL へ書き出したりするときに要るので、読めるままにする。
     private static SqlServerConstraintExpression? ThreeValuedPredicate(IOperation operation,NativeTable table){
         operation=WithoutConversion(operation);
         if(operation is IBinaryOperation{OperatorMethod:null,OperatorKind:BinaryOperatorKind.And or BinaryOperatorKind.Or} logical&&
@@ -260,9 +538,7 @@ internal sealed record PublishedTableRule(string TablePath,string Schema,string 
                 _=>null
             };
         }
-        if(operation is IUnaryOperation{OperatorKind:UnaryOperatorKind.Not,OperatorMethod:null,Operand:IInvocationOperation negated}
-            &&UnicodeLike(negated,SqlConstraintOperation.NotLike,table) is{} notLike){return notLike;}
-        if(operation is IInvocationOperation match&&UnicodeLike(match,SqlConstraintOperation.Like,table) is{} like){return like;}
+        if(UnicodeLike(operation,table) is{} like){return like;}
         if(operation is not IInvocationOperation {Instance:null,Arguments:[{Value:IInvocationOperation compare}]} comparison||
             !IsSqlCompare(comparison)||!IsSqlCompare(compare)){return null;}
         var kind=comparison.TargetMethod.Name switch{
@@ -272,7 +548,7 @@ internal sealed record PublishedTableRule(string TablePath,string Schema,string 
             _=>(SqlConstraintOperation?)null
         };
         if(kind is null){return null;}
-        if(compare.TargetMethod.Name=="CompareCheckText"){return TextComparison(compare,kind.Value,table);}
+        if(compare.TargetMethod.Name=="CompareCheckText"){return CheckedTextComparison(compare,kind.Value,table);}
         if(compare.TargetMethod.Name!="Compare"||compare.TargetMethod.TypeArguments is not [var comparedType]||
             compare.Arguments is not [{Parameter.Ordinal:0,Value:var first},{Parameter.Ordinal:1,Value:var second}]){return null;}
         if(comparedType.SpecialType==SpecialType.System_Decimal&&NumericOperand(first,table,allowNull:true) is{} a&&
@@ -288,11 +564,18 @@ internal sealed record PublishedTableRule(string TablePath,string Schema,string 
         return null;
     }
 
-    private static SqlServerConstraintExpression? UnicodeLike(IInvocationOperation call,SqlConstraintOperation kind,NativeTable table){
-        if(call is not{Instance:null,TargetMethod:{Name:"IsUnicodeMatch",ContainingType:var matchType},
+    private static SqlServerConstraintExpression? UnicodeLike(IOperation operation,NativeTable table){
+        var kind=SqlConstraintOperation.Like;
+        if(operation is IUnaryOperation{OperatorKind:UnaryOperatorKind.Not,OperatorMethod:null} not){
+            operation=WithoutConversion(not.Operand);
+            kind=SqlConstraintOperation.NotLike;
+        }
+        if(operation is not IInvocationOperation{Instance:null,TargetMethod:{Name:"IsUnicodeMatch",ContainingType:var matchType},
             Arguments:[{Parameter.Ordinal:0,Value:var value},{Parameter.Ordinal:1,Value:var pattern},
                 {Parameter.Ordinal:2,Value:IInvocationOperation{Instance:null,TargetMethod:{Name:"Get",ContainingType:var collationType},
-                    Arguments:[{Value.ConstantValue:{HasValue:true,Value:string name}}]}}]}
+                    Arguments:[{Value.ConstantValue:{HasValue:true,Value:string name}}]}},..var escape]}
+            // ESCAPE を書いていないものだけを読む。
+            ||escape is not ([] or [{ArgumentKind:ArgumentKind.DefaultValue}])
             ||matchType.ToDisplayString()!="Seamless.Database.SqlServer.Functions.SqlLike"
             ||collationType.ToDisplayString()!="Seamless.Database.SqlServer.Functions.SqlCollation"
             ||TextOperand(value,upper:false,table) is not{} input||TextOperand(pattern,upper:false,table) is not{} literal){return null;}
@@ -304,7 +587,7 @@ internal sealed record PublishedTableRule(string TablePath,string Schema,string 
         return string.Equals(collation?.Name,name,StringComparison.OrdinalIgnoreCase)?expression:null;
     }
 
-    private static SqlServerConstraintExpression? TextComparison(IInvocationOperation compare,SqlConstraintOperation kind,NativeTable table){
+    private static SqlServerConstraintExpression? CheckedTextComparison(IInvocationOperation compare,SqlConstraintOperation kind,NativeTable table){
         if(compare.Arguments is not [{Parameter.Ordinal:0,Value:var first},{Parameter.Ordinal:1,Value:var second},
             {Parameter.Ordinal:2,Value:IInvocationOperation{Instance:null,TargetMethod:{Name:"Get",ContainingType:var collationType},
                 Arguments:[{Value.ConstantValue:{HasValue:true,Value:string name}}]}},
@@ -369,19 +652,10 @@ internal sealed record PublishedTableRule(string TablePath,string Schema,string 
         if(call.TargetMethod.Name=="FromDateOnly"){
             if(UnderlyingValueType(input.Type)?.ToDisplayString()!="System.DateOnly"){return null;}
             if(DateColumn(input,table) is{} date){return (date,typeof(DateOnly),false);}
-            if(input is IObjectCreationOperation{Arguments:[
-                {Parameter.Ordinal:0,Value.ConstantValue:{HasValue:true,Value:int year}},
-                {Parameter.Ordinal:1,Value.ConstantValue:{HasValue:true,Value:int month}},
-                {Parameter.Ordinal:2,Value.ConstantValue:{HasValue:true,Value:int day}}]}){
-                try{
-                    var literal=new DateOnly(year,month,day).ToString("yyyy-MM-dd",CultureInfo.InvariantCulture);
-                    return (new(SqlConstraintOperation.String,Literal:literal),null,false);
-                }catch(ArgumentOutOfRangeException){return null;}
-            }
-            return null;
+            return DateLiteral(input) is{} literal?(literal,null,false):null;
         }
         if(call.TargetMethod.Name!="ToDateTime"){return null;}
-        if(input is IPropertyReferenceOperation{Instance:null,Property:{Name:"Now",ContainingType.SpecialType:SpecialType.System_DateTime}}){
+        if(IsClock(input,"Now")){
             return (new(SqlConstraintOperation.GetDate),null,false);
         }
         if(input is IInvocationOperation add&&add.TargetMethod.Name=="DateAdd"&&add.TargetMethod.ContainingType.ToDisplayString()==dateFunctions&&
@@ -400,13 +674,8 @@ internal sealed record PublishedTableRule(string TablePath,string Schema,string 
         return null;
     }
 
-    private static SqlServerConstraintExpression? DateColumn(IOperation operation,NativeTable table){
-        if(operation is IPropertyReferenceOperation{Instance:IParameterReferenceOperation} property&&
-            table.Columns.FirstOrDefault(column=>column.MemberName==property.Property.Name) is{} column){
-            return new(SqlConstraintOperation.Column,Column:column.Name);
-        }
-        return null;
-    }
+    private static SqlServerConstraintExpression? DateColumn(IOperation operation,NativeTable table)=>
+        RowColumn(operation,table) is{} column?new(SqlConstraintOperation.Column,Column:column.Name):null;
 
     private static bool IsSqlCompare(IInvocationOperation call)=>
         call.TargetMethod.ContainingType.ToDisplayString()=="Seamless.Database.SqlServer.Functions.SqlCompare";
@@ -422,7 +691,7 @@ internal sealed record PublishedTableRule(string TablePath,string Schema,string 
         }
     }
 
-    private static SqlServerConstraintExpression? NumericOperand(IOperation operation,NativeTable table,bool allowNull=false){
+    private static SqlServerConstraintExpression? NumericOperand(IOperation operation,NativeTable table,bool allowNull){
         if(allowNull&&operation.ConstantValue is{HasValue:true,Value:null}){return new(SqlConstraintOperation.Null);}
         var type=allowNull?UnderlyingValueType(operation.Type):operation.Type;
         if(!Integer(type)&&type?.SpecialType!=SpecialType.System_Decimal&&!IsWrappedDecimal(type)){return null;}
@@ -448,10 +717,10 @@ internal sealed record PublishedTableRule(string TablePath,string Schema,string 
     private static bool IsWrappedDecimal(ITypeSymbol? type)=>SqlServer.Types.FixedDecimal.IsType(type)||type?.ToDisplayString() is
         "Seamless.Database.SqlServer.Types.Money" or "Seamless.Database.SqlServer.Types.SmallMoney";
 
-    private static SqlServerConstraintExpression? Default(IOperation operation)=>operation switch{
+    private static SqlServerConstraintExpression? Default(IOperation operation,NativeColumn column)=>operation switch{
         _ when StatementClock(operation) is{} clock=>new(clock),
         IConversionOperation{OperatorMethod:null,Operand:var operand}
-            when IsWrappedDecimal(operand.Type)=>Default(operand),
+            when IsWrappedDecimal(operand.Type)=>Default(operand,column),
         IObjectCreationOperation{Constructor.ContainingType:{} type,Arguments:[{Value:var amount}]}
             when IsWrappedDecimal(type)=>Constant(amount),
         IPropertyReferenceOperation{Property.Name:"Value",Instance:IInvocationOperation
@@ -466,10 +735,9 @@ internal sealed record PublishedTableRule(string TablePath,string Schema,string 
         IPropertyReferenceOperation{Instance:null,Property.Name:"Zero" or "One"} bit
             when bit.Property.ContainingType.ToDisplayString()=="Seamless.Database.SqlServer.Types.Bit"
             =>new(SqlConstraintOperation.Int32,Integer:bit.Property.Name=="Zero"?0:1),
-        IPropertyReferenceOperation{Instance:null,Property:{Name:"UtcNow",ContainingType.SpecialType:SpecialType.System_DateTime}}
-            =>new(SqlConstraintOperation.SysUtcDateTime),
-        IPropertyReferenceOperation{Instance:null,Property:{Name:"Now",ContainingType.SpecialType:SpecialType.System_DateTime}}
-            =>new(SqlConstraintOperation.SysDateTime),
+        // 列の型の細かさに合う関数にする。datetime は GETDATE()、datetime2 は SYSDATETIME()。
+        _ when IsClock(operation,"UtcNow")=>new(column.SourceSqlTypeName is "datetime" or "smalldatetime"?SqlConstraintOperation.GetUtcDate:SqlConstraintOperation.SysUtcDateTime),
+        _ when IsClock(operation,"Now")=>new(column.SourceSqlTypeName is "datetime" or "smalldatetime"?SqlConstraintOperation.GetDate:SqlConstraintOperation.SysDateTime),
         IInvocationOperation{Instance:null,Arguments.IsEmpty:true,TargetMethod.Name:"NewGuid"} call
             when call.TargetMethod.ContainingType.ToDisplayString()=="System.Guid"=>new(SqlConstraintOperation.NewId),
         IInvocationOperation{Instance:null,Arguments.IsEmpty:true,TargetMethod.Name:"NewId"} call
@@ -484,6 +752,7 @@ internal sealed record PublishedTableRule(string TablePath,string Schema,string 
             call.TargetMethod.ContainingType.ToDisplayString()!="Seamless.Database.SqlServer.Functions.DateAndTimeFunctions"){return null;}
         return call.TargetMethod.Name switch{
             "GetDate"=>SqlConstraintOperation.GetDate,
+            "GetUtcDate"=>SqlConstraintOperation.GetUtcDate,
             "SysDateTime"=>SqlConstraintOperation.SysDateTime,
             "SysUtcDateTime"=>SqlConstraintOperation.SysUtcDateTime,
             _=>null

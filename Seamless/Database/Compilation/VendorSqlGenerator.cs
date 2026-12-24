@@ -13,7 +13,7 @@ using Seamless.Database.Rdbms;
 namespace Seamless.Database.Compilation;
 
 /// <summary>ネイティブの意味モデルからSQLを生成する。元SQLの定義は入力にしない。</summary>
-public sealed class VendorSqlGenerator{
+public sealed partial class VendorSqlGenerator{
     internal static string ObjectSql(NativeQueryDefinition definition,IEnumerable<NativeQueryDefinition>? queries=null){
         if(definition.TemporalChanges is{} temporal){return temporal.ToSql(definition.Schema,definition.Name);}
         if(definition.SequenceMaintenance is{} sequence){return sequence.ToSql(definition.Schema,definition.Name);}
@@ -48,7 +48,6 @@ public sealed class VendorSqlGenerator{
         if(definition.TemporalDeactivation is{} deactivate){return deactivate.ToSql(definition.Schema,definition.Name);}
         if(definition.SimulationCleanup is{} cleanup){return cleanup.ToSql(definition.Schema,definition.Name);}
         if(definition.ColumnstoreMaintenance is{} columnstore){return columnstore.ToSql(definition.Schema,definition.Name);}
-        if(definition.KeyedUpdate is{} update){return update.ToSql(definition.Schema,definition.Name);}
         var dialect=new Dialect(SqlVendor.SqlServer,allowTemporalRestore:definition is{IsProcedure:true,ExecuteAsOwner:true});
         if(definition.TableFunction is{} function){return dialect.TableFunction(definition,function);}
         return dialect.Routine(definition,definition.ProcedurePrints.IsDefault&&definition.ProcedureStatements.IsDefault?dialect.Query(definition.Query):"");
@@ -144,7 +143,7 @@ public sealed class VendorSqlGenerator{
         }
     }
 
-    private sealed class Dialect(SqlVendor vendor,bool routineParameters=false,bool allowTemporalRestore=false){
+    private sealed partial class Dialect(SqlVendor vendor,bool routineParameters=false,bool allowTemporalRestore=false){
         private bool Server=>vendor==SqlVendor.SqlServer;
         public string Quote(string name){ArgumentException.ThrowIfNullOrWhiteSpace(name);if(this.Server){return "["+name.Replace("]","]]",StringComparison.Ordinal)+"]";}return "`"+name.Replace("`","``",StringComparison.Ordinal)+"`";}
         public string Relation(string schema,string name){if(this.Server){return this.Quote(schema)+"."+this.Quote(name);}if(schema=="dbo"){return this.Quote(name);}return this.Quote(schema+"__"+name);}
@@ -172,6 +171,8 @@ public sealed class VendorSqlGenerator{
 
         public string Query(NativeQuery query)=>this.Query(query,out _);
         private readonly List<string> outerRows=[];
+        // 外側の行の列に、表ごとの別名を付けているときの、列の書き方。
+        private readonly List<Dictionary<string,string>?> outerColumns=[];
         private Dictionary<string,string>? appliedColumns;
         private const string RecursiveCteName="[__seamless_cte]";
         private string RowAlias(string name)=>this.outerRows.Count==0?name:name+this.outerRows.Count.ToString(CultureInfo.InvariantCulture);
@@ -179,7 +180,16 @@ public sealed class VendorSqlGenerator{
 
         private string Query(NativeQuery query,out string[] columns){
             string sql;
-            if(query.Singleton is{} singleton){
+            // 表を読む部分から射影までは、入れ子にしない1つの SELECT に書く。後ろの並べ替えなどは、その外側に付ける。
+            var done=query.Stages.Length;
+            while(done>0&&query.Stages[done-1] is NativeOrder or NativeTake or NativeLimit or NativeSetOperation or NativeAggregate){done--;}
+            if(this.Flat(query,out columns) is{} whole){return whole;}
+            // 重複を除く集合演算の前では、重複を除かなくてよい。
+            var kept=done>0&&done<query.Stages.Length&&query.Stages[done] is NativeSetOperation{Operator:not "Concat"}&&query.Stages[done-1] is NativeDistinct?done-1:done;
+            var flat=done<query.Stages.Length&&query.VisibleResultColumns is null?this.Flat(query with{Stages=query.Stages[..kept]},out columns):null;
+            if(flat is null){done=0;}
+            if(flat is not null){sql=flat;}
+            else if(query.Singleton is{} singleton){
                 columns=["Value"];
                 sql="SELECT "+this.Literal(singleton)+" AS "+this.Quote("Value");
             }else if(!query.RecursiveSourceColumns.IsDefault){
@@ -198,12 +208,16 @@ public sealed class VendorSqlGenerator{
             var orders=new List<NativeOrdering>();
             var row=this.RowAlias("q");
             NativeGroup? grouping=null;
-            for(var index=0;index<query.Stages.Length;index++){
+            var having="";
+            for(var index=done;index<query.Stages.Length;index++){
                 var stage=query.Stages[index];
-                if(grouping is not null&&stage is not NativeSelect){
+                if(grouping is not null&&stage is not(NativeSelect or NativeFilter)){
                     throw new NotSupportedException("グループ化とその結果の射影の間に未対応の演算があります。");
                 }
                 switch(stage){
+                    case NativeFilter filter when grouping is not null:
+                        having+=(having.Length==0?" HAVING ":" AND ")+this.Expression(GroupProjection(filter.Predicate,grouping));
+                        break;
                     case NativeFilter filter:sql="SELECT "+this.ColumnList(columns)+" FROM ("+sql+") AS "+row+" WHERE "+this.Expression(filter.Predicate);break;
                     case NativeSelect select:
                         if(orders.Any(o=>o.Expression is not NativeColumnExpression c||!select.Columns.Any(p=>p.Name==c.Name&&p.Expression==c))){throw new NotSupportedException("Projection removes an ordering key; order-preserving projection is not implemented.");}
@@ -212,6 +226,8 @@ public sealed class VendorSqlGenerator{
                             var keys=string.Join(",",grouping.Keys.Select(key=>this.Expression(key)));
                             if(grouping.Rollup&&!this.Server){throw new NotSupportedException("ROLLUP の SQL Server 以外への変換は未対応です。");}
                             sql+=" GROUP BY "+(grouping.Rollup?"ROLLUP ("+keys+")":keys);
+                            sql+=having;
+                            having="";
                             grouping=null;
                         }
                         break;
@@ -230,8 +246,15 @@ public sealed class VendorSqlGenerator{
                         var projection=leftColumns.Select(column=>leftAlias+"."+this.Quote(column)+" AS "+this.Quote("Item1."+column))
                             .Concat(rightColumns.Select(column=>rightAlias+"."+this.Quote(column)+" AS "+this.Quote("Item2."+column)));
                         var predicate=join.Keys.Select(key=>this.Expression(key.Left,leftAlias)+" = "+this.Expression(key.Right,rightAlias));
-                        var joinType=join.Keys.Length==0?" CROSS JOIN ":join.IsLeft?" LEFT JOIN ":" INNER JOIN ";
-                        var on=join.Keys.Length==0?"":" ON "+string.Join(" AND ",predicate);
+                        var conditions=predicate.ToList();
+                        if(join.On is{} extra){
+                            var enclosing=this.appliedColumns;
+                            this.appliedColumns=leftColumns.Select(column=>KeyValuePair.Create("Item1."+column,leftAlias+"."+this.Quote(column)))
+                                .Concat(rightColumns.Select(column=>KeyValuePair.Create("Item2."+column,rightAlias+"."+this.Quote(column)))).ToDictionary(StringComparer.Ordinal);
+                            try{conditions.Add(this.Expression(extra));}finally{this.appliedColumns=enclosing;}
+                        }
+                        var joinType=conditions.Count==0?" CROSS JOIN ":join.IsLeft?" LEFT JOIN ":" INNER JOIN ";
+                        var on=conditions.Count==0?"":" ON "+string.Join(" AND ",conditions);
                         sql="SELECT "+string.Join(",",projection)+" FROM ("+sql+") AS "+leftAlias+joinType+"("+rhs+") AS "+rightAlias+on;
                         columns=leftColumns.Select(static column=>"Item1."+column).Concat(rightColumns.Select(static column=>"Item2."+column)).ToArray();
                         break;
@@ -243,7 +266,7 @@ public sealed class VendorSqlGenerator{
                         if(!this.Server||orders.Count!=0||set.Right.Stages.Any(static stage=>stage is NativeOrder)){
                             throw new NotSupportedException("順序付きの集合演算は書き出せません。");
                         }
-                        var right=this.Query(set.Right,out var rhsColumns);
+                        var right=this.Query(this.Server&&set.Operator!="Concat"&&set.Right.Stages.LastOrDefault() is NativeDistinct?set.Right with{Stages=set.Right.Stages[..^1]}:set.Right,out var rhsColumns);
                         if(!columns.SequenceEqual(rhsColumns,StringComparer.Ordinal)){
                             throw new NotSupportedException("集合演算の出力列が一致しません。");
                         }
@@ -251,7 +274,9 @@ public sealed class VendorSqlGenerator{
                             "Union"=>" UNION ","Concat"=>" UNION ALL ","Intersect"=>" INTERSECT ","Except"=>" EXCEPT ",
                             _=>throw new NotSupportedException("集合演算を解決できません。")
                         };
-                        sql="SELECT "+this.ColumnList(columns)+" FROM ("+sql+setOperator+right+") AS "+row;
+                        sql+=setOperator+right;
+                        // 最後の演算なら、そのまま結果になる。
+                        if(!this.Server||index<query.Stages.Length-1||query.VisibleResultColumns is not null){sql="SELECT "+this.ColumnList(columns)+" FROM ("+sql+") AS "+row;}
                         break;
                     case NativeOrder order:
                         if(!order.ThenBy){orders.Clear();}else if(orders.Count==0){throw new NotSupportedException("ThenBy requires an ordering.");}
@@ -262,6 +287,10 @@ public sealed class VendorSqlGenerator{
                         if(this.Server){sql="SELECT TOP ("+take.Count.ToString(CultureInfo.InvariantCulture)+") "+selected+" FROM ("+sql+") AS "+row+this.Order(orders);}
                         else{sql="SELECT "+selected+" FROM ("+sql+") AS "+row+this.Order(orders)+" LIMIT "+take.Count.ToString(CultureInfo.InvariantCulture);}
                         sql="SELECT "+selected+" FROM ("+sql+") AS limited";
+                        break;
+                    case NativeLimit limit:
+                        if(!this.Server||orders.Count!=0){throw new NotSupportedException("先頭の行だけを取る指定は、この形では書き出せません。");}
+                        sql="SELECT TOP ("+this.Expression(limit.Count)+") "+(limit.Percent?"PERCENT ":"")+this.ColumnList(columns)+" FROM ("+sql+") AS "+row+this.Order(limit.Order);
                         break;
                     case NativeDistinct:
                         if(orders.Count>0){throw new NotSupportedException("Distinct over an ordered sequence requires a stable-distinct implementation.");}
@@ -290,6 +319,72 @@ public sealed class VendorSqlGenerator{
                 sql="SELECT "+this.ColumnList(columns)+" FROM ("+sql+") AS "+row;
             }
             return sql+this.Order(orders);
+        }
+
+        private string? Flat(NativeQuery query,out string[] columns){
+            columns=[];
+            var stages=query.Stages;
+            if(!this.Server||query.SystemTimeAsOf is not null||query.RecursiveCte is not null||!query.RecursiveSourceColumns.IsDefault||query.VisibleResultColumns is not null
+                ||stages.Any(static stage=>stage is NativeXmlApply)){return null;}
+            var end=stages.Length;
+            var distinct=end>0&&stages[end-1] is NativeDistinct;
+            if(distinct){end--;}
+            var select=end>0?stages[end-1] as NativeSelect:null;
+            if(select is not null){end--;}
+            var limit=end>0&&!distinct?stages[end-1] as NativeLimit:null;
+            if(limit is not null){end--;}
+            var last=end;
+            while(last>0&&stages[last-1] is NativeFilter){last--;}
+            var group=select is not null&&limit is null&&last>0?stages[last-1] as NativeGroup:null;
+            var having=group is null?[]:stages[last..end];
+            if(group is not null){end=last-1;}
+            var start=end;
+            while(start>0&&stages[start-1] is NativeFilter or NativeJoin){start--;}
+            var source=query with{Stages=stages[..start]};
+            if(start==stages.Length||source.Stages.Any(static stage=>stage is NativeOrder)){return null;}
+            var enclosing=this.appliedColumns;
+            try{
+                var row=this.RowAlias("q");
+                var filters=new List<string>();
+                string from;
+                string[] names;
+                var singleton=false;
+                if(this.Joined(query with{Stages=stages[..end]},filters) is{} joined){(from,names)=(" FROM "+joined,[..this.appliedColumns!.Keys]);}
+                else{
+                    this.appliedColumns=null;
+                    filters.Clear();
+                    if(stages[start..end].Any(static stage=>stage is NativeJoin)){return null;}
+                    singleton=source is{Singleton:not null,Stages.IsEmpty:true};
+                    if(source is{Table:{} table,Stages.IsEmpty:true}){(from,names)=(" FROM "+this.Relation(table.Schema,table.Name),table.Columns.Select(static column=>column.Name).ToArray());}
+                    else{from=" FROM ("+this.Query(source,out names)+")";}
+                    filters.AddRange(stages[start..end].Cast<NativeFilter>().Select(filter=>this.Expression(filter.Predicate)));
+                }
+                var items=(select is null?names.Select(static name=>new NativeProjection(name,new NativeColumnExpression(name))):select.Columns)
+                    .Select(column=>(column.Name,Value:column.Expression is NativeColumnExpression{OuterDepth:0},Text:this.Expression(GroupProjection(column.Expression,group)))).ToArray();
+                // 同じ名前の列をそのまま返すときは、名前を付けない。
+                var list=string.Join(",",items.Select(item=>item.Value&&(item.Text==this.Quote(item.Name)||item.Text.EndsWith("."+this.Quote(item.Name),StringComparison.Ordinal))
+                    ?item.Text:item.Text+" AS "+this.Quote(item.Name)));
+                var tail=filters.Count==0?"":" WHERE "+string.Join(" AND ",filters);
+                if(group is not null){
+                    var keys=string.Join(",",group.Keys.Select(key=>this.Expression(key)));
+                    // まとめたキーが全部出ていれば、同じ行は2つ出ない。
+                    if(!group.Rollup&&group.Keys.All(key=>this.Expression(key) is var text&&items.Any(item=>item.Text==text))){distinct=false;}
+                    tail+=" GROUP BY "+(group.Rollup?"ROLLUP ("+keys+")":keys);
+                    if(!having.IsEmpty){tail+=" HAVING "+string.Join(" AND ",having.Cast<NativeFilter>().Select(filter=>this.Expression(GroupProjection(filter.Predicate,group))));}
+                }
+                var top="";
+                if(limit is not null){
+                    top="TOP ("+this.Expression(limit.Count)+") "+(limit.Percent?"PERCENT ":"");
+                    // 名前だけを書くと、同じ名前の結果の列の方で並ぶ。
+                    if(!limit.Order.IsEmpty){tail+=" ORDER BY "+string.Join(",",limit.Order.Select(key=>this.Expression(key.Expression,this.appliedColumns is null?row:null)+(key.Descending?" DESC":"")));}
+                }
+                // 表を読まない SELECT は、値が仮の行を見ていなければ、FROM が要らない。
+                if(singleton&&select is not null&&group is null&&!Regex.IsMatch(list+tail,@"(?<!AS )\[Value\]",RegexOptions.CultureInvariant)){from="";}
+                // 表の別名は、副問い合わせや並べ替えが見るときと、入れ子の SELECT だけに要る。
+                else if(this.appliedColumns is null&&(from.EndsWith(')')||(list+tail).Contains(row+".[",StringComparison.Ordinal))){from+=" AS "+row;}
+                columns=items.Select(static item=>item.Name).ToArray();
+                return "SELECT "+(distinct?"DISTINCT ":"")+top+list+from+tail;
+            }finally{this.appliedColumns=enclosing;}
         }
 
         private static NativeExpression GroupProjection(NativeExpression expression,NativeGroup? group){
@@ -339,6 +434,10 @@ public sealed class VendorSqlGenerator{
 
         public string Routine(NativeQueryDefinition definition,string sql){
             var name=this.Relation(definition.Schema,definition.Name);
+            if(!definition.ProcedureStatements.IsDefault&&definition.ProcedureOptions==SqlServerProcedureOptions.None){
+                if(!this.Server){throw new NotSupportedException("文を1つずつ実行する手続きは、まだ SQL Server の形でしか書けません。");}
+                return this.StatementProcedure(definition);
+            }
             if(!definition.ProcedureStatements.IsDefault){
                 if(!this.Server||definition.Parameters is not [{IsOutput:true}]||definition.ProcedureOptions!=SqlServerProcedureOptions.NoCount){
                     throw new NotSupportedException("書き込み手続きの SQL 方言または設定を復元できません。");
@@ -426,11 +525,19 @@ public sealed class VendorSqlGenerator{
                 throw new NotSupportedException("SQL Server に対応する引数名がありません。 "+parameter.Name);
             }
             var type=parameter.SqlServerType??SqlRoutineSignatures.ScalarSqlType(parameter.ClrType)??this.Type(parameter.ClrType);
-            if(parameter.SqlServerType is not null&&!CompatibleType(parameter.ClrType,type)){
+            if(parameter.SqlServerType is not null&&!CompatibleType(parameter.ClrType,type)&&!ConversionType.IsMatch(type)){
                 throw new NotSupportedException($"引数 {name} の C# の型と SQL Server の型 {type} を照合できません。");
             }
-            var defaultValue=parameter.DefaultValue is{} value?" = "+this.Literal(value.Value):"";
+            var defaultValue=parameter.DefaultValue is{} value?" = "+(value.Value switch{
+                // 引数の既定値には計算式を書けない。
+                double number when this.Server=>RealDefault(number.ToString("R",CultureInfo.InvariantCulture)),
+                float number when this.Server=>RealDefault(number.ToString("R",CultureInfo.InvariantCulture)),
+                byte[] bytes when this.Server=>"0x"+Convert.ToHexString(bytes),
+                var constant=>this.Literal(constant)
+            }):"";
             return name+" "+type+defaultValue+(parameter.IsOutput?" OUTPUT":"");
+
+            static string RealDefault(string number)=>number.Contains('E',StringComparison.Ordinal)?number:number+"E0";
         }
 
         private string WriteProcedure(string name,NativeParameter parameter,ImmutableArray<NativeScalarStatement> statements){
@@ -563,6 +670,7 @@ public sealed class VendorSqlGenerator{
                         if(column.OuterDepth<1||column.OuterDepth>this.outerRows.Count){
                             throw new NotSupportedException("相関副問い合わせの外側の行を SQL で参照できません。");
                         }
+                        if(this.outerColumns[^column.OuterDepth]?.TryGetValue(column.Name,out var outer)==true){return outer;}
                         qualifier=this.outerRows[^column.OuterDepth];
                     }
                     return (qualifier is null?"":qualifier+".")+this.Quote(column.Name);
@@ -571,7 +679,9 @@ public sealed class VendorSqlGenerator{
                 case NativeConstantExpression constant:return this.Literal(constant.Value);
                 case NativeUnaryExpression unary:
                     var operation=unary.Operator;if(operation=="!"){operation="NOT ";}
-                    return "("+operation+this.Expression(unary.Operand,qualifier)+")";
+                    var unaryText=this.Expression(unary.Operand,qualifier);
+                    // -- は注釈になるので、負の数の前には空白を置く。
+                    return "("+operation+(operation=="-"&&unaryText.StartsWith('-')?" ":"")+unaryText+")";
                 case NativeBinaryExpression binary:return this.Binary(binary,qualifier);
                 case NativeGroupedAggregate grouped:
                     var function=grouped.Function is "COUNT" or "COUNT_BIG" or "SUM" or "AVG" or "MIN" or "MAX"?grouped.Function
@@ -579,7 +689,7 @@ public sealed class VendorSqlGenerator{
                     var operand=grouped.Operand is{} value?this.Expression(value,qualifier):"*";
                     return function+"("+(grouped.IsDistinct?"DISTINCT ":"")+operand+")";
                 case NativeSqlConversion conversion:
-                    if(!this.Server||!Regex.IsMatch(conversion.Type,@"\A(int|bigint|smallint|tinyint|bit|float|real|date|datetime|money|smallmoney|(?:decimal|numeric)\([1-9][0-9]?,[0-9]{1,2}\)|(?:nvarchar|varchar|char)\([1-9][0-9]{0,3}\))\z",RegexOptions.CultureInvariant)){
+                    if(!this.Server||!ConversionType.IsMatch(conversion.Type)){
                         throw new NotSupportedException("SQL の型変換を復元できません。");
                     }
                     var style=conversion.Style is{} number?","+number.ToString(CultureInfo.InvariantCulture):"";
@@ -588,21 +698,36 @@ public sealed class VendorSqlGenerator{
                     if(!this.Server){throw new NotSupportedException("SQL Server 組み込み関数を他の SQL へ変換できません。");}
                     return this.SqlOperator(sqlOperator,qualifier);
                 case NativeScalarQuery scalar:
-                    if(this.appliedColumns is not null){throw new NotSupportedException("XML APPLY の射影内の副問い合わせは未対応です。");}
                     this.outerRows.Add(qualifier??this.RowAlias("q"));
-                    try{return "("+this.Query(scalar.Query)+")";}finally{this.outerRows.RemoveAt(this.outerRows.Count-1);}
+                    var enclosing=this.appliedColumns;
+                    this.outerColumns.Add(enclosing);
+                    this.appliedColumns=null;
+                    try{return "("+this.Query(scalar.Query)+")";}finally{
+                        this.appliedColumns=enclosing;
+                        this.outerColumns.RemoveAt(this.outerColumns.Count-1);
+                        this.outerRows.RemoveAt(this.outerRows.Count-1);
+                    }
                 case NativeScalarCall call when this.Server:
                     return this.Relation(call.Schema,call.Name)+"("+string.Join(",",call.Arguments.Select(argument=>this.Expression(argument,qualifier)))+")";
                 default:throw new NotSupportedException("Unknown native expression.");
             }
         }
 
+        // SQL Server は -2*a を -(2*a) と読むので、途中の値が型の範囲を超えることがある。
+        private static string Signed(string value)=>value.StartsWith('-')?"("+value+")":value;
+
         private string SqlOperator(NativeSqlOperator expression,string? qualifier){
+            // 行があるかどうかだけを見るので、列は要らない。
+            if(expression is{Operator:"Exists",Operands:[NativeScalarQuery{Query:{VisibleResultColumns:null,RecursiveCte:null} rows} exists]}
+                &&rows.Stages.LastOrDefault() is null or NativeFilter or NativeJoin or NativeSelect&&rows.Stages.All(static stage=>stage is NativeFilter or NativeJoin or NativeSelect)){
+                expression=expression with{Operands=[exists with{Query=rows with{Stages=[..rows.Stages.Where((stage,index)=>stage is not NativeSelect||index<rows.Stages.Length-1),
+                    new NativeSelect([new("Value",new NativeConstantExpression(1))])]}}]};
+            }
             var args=expression.Operands.Select(operand=>this.Expression(operand,qualifier)).ToArray();
             switch(expression.Operator){
                 case "Add" or "Subtract" or "Multiply" or "Divide" or "Concat" when args.Length==2:
                     var symbol=expression.Operator switch{"Subtract"=>"-","Multiply"=>"*","Divide"=>"/",_=>"+"};
-                    return "("+args[0]+symbol+args[1]+")";
+                    return "("+(symbol is "*" or "/"?Signed(args[0]):args[0])+symbol+(symbol=="-"&&args[1].StartsWith('-')?" ":"")+args[1]+")";
                 case "Round" when args.Length is 2 or 3:return "ROUND("+string.Join(",",args)+")";
                 case "Substring" when args.Length==3:return "SUBSTRING("+string.Join(",",args)+")";
                 case "Len" when this.Server&&args.Length==1:return "LEN("+args[0]+")";
@@ -624,12 +749,15 @@ public sealed class VendorSqlGenerator{
                 case "XmlValue" when expression.Operands is [NativeColumnExpression,NativeConstantExpression{Value:string},NativeConstantExpression{Value:string xmlType}]
                     &&(xmlType is "int" or "money" or "bit"||CompatibleDecimal(xmlType)||Regex.IsMatch(xmlType,@"\Anvarchar\((max|[1-9][0-9]{0,3})\)\z",RegexOptions.CultureInvariant)):
                     return args[0]+".value("+args[1]+","+args[2]+")";
+                case "XmlExist" or "XmlQuery" when this.Server&&expression.Operands is [NativeColumnExpression,NativeConstantExpression{Value:string}]:
+                    return args[0]+"."+expression.Operator[3..].ToLowerInvariant()+"("+args[1]+")";
                 case "Left" or "Right" when args.Length==2:return expression.Operator.ToUpperInvariant()+"("+string.Join(",",args)+")";
                 case "IsNull" when args.Length==1:return "("+args[0]+" IS NULL)";
                 case "Exists" when expression.Operands is [NativeScalarQuery]:return "EXISTS "+args[0];
                 case "VariantUnicodeEqual" when expression.Operands is [_,_,NativeConstantExpression{Value:string variantCollation}]
                     &&Regex.IsMatch(variantCollation,@"\A[A-Za-z0-9_]+\z",RegexOptions.CultureInvariant):
                     return "("+args[0]+" = CONVERT(sql_variant,"+args[1]+" COLLATE "+variantCollation+"))";
+                case "BooleanValue" when args.Length==1:return "CONVERT(bit,CASE WHEN "+args[0]+" THEN 1 ELSE 0 END)";
                 case "Case" when args.Length==3:return "(CASE WHEN "+args[0]+" THEN "+args[1]+" ELSE "+args[2]+" END)";
                 case "IntegerSwitch" when args.Length>=3&&args.Length%2==1:
                     return "(CASE "+string.Concat(Enumerable.Range(0,args.Length/2)
@@ -637,9 +765,18 @@ public sealed class VendorSqlGenerator{
                 case "Coalesce" when args.Length==2:return "COALESCE("+string.Join(",",args)+")";
                 case "IsNullValue" when this.Server&&args.Length==2:return "ISNULL("+string.Join(",",args)+")";
                 case "Grouping" when args.Length==1:return "GROUPING("+args[0]+")";
-                case "Like" when expression.Operands is [_,_,NativeConstantExpression{Value:string collation},NativeConstantExpression escape]
-                    &&Regex.IsMatch(collation,@"\A[A-Za-z0-9_]+\z",RegexOptions.CultureInvariant)&&escape.Value is null or char:
-                    return "("+args[0]+" COLLATE "+collation+" LIKE "+args[1]+" COLLATE "+collation+(escape.Value is char?" ESCAPE "+args[3]:"")+")";
+                case "Like" or "AnsiLike" when expression.Operands is [_,_,NativeConstantExpression{Value:null or string} likeRule,NativeConstantExpression escape]
+                    &&(likeRule.Value is null||Regex.IsMatch((string)likeRule.Value,@"\A[A-Za-z0-9_]+\z",RegexOptions.CultureInvariant))&&escape.Value is null or char:
+                    // nvarchar の LIKE は、値の後ろの空白も照合する。varchar の LIKE は、余った空白を無視する。
+                    var likePattern=expression.Operator=="Like"||!this.Server?args[1]
+                        :expression.Operands[1] is NativeConstantExpression{Value:string plainPattern}&&plainPattern.All(char.IsAscii)?args[1].TrimStart('N'):"CONVERT(varchar(max),"+args[1]+")";
+                    var likeEscape=escape.Value is char escapeCharacter?" ESCAPE "+(expression.Operator=="Like"||!this.Server?args[3]:args[3].TrimStart('N')):"";
+                    var likeCollation=likeRule.Value is null?"":" COLLATE "+likeRule.Value;
+                    return "("+args[0]+likeCollation+" LIKE "+likePattern+likeCollation+likeEscape+")";
+                // 長さがちょうど合う ASCII の定数は、そのまま varchar の定数で書ける。
+                case "NonNullLiteral" when this.Server&&expression.Operands is [NativeSqlConversion{Style:null,Type:var sized,Operand:NativeConstantExpression{Value:string literal}},_]
+                    &&sized==FormattableString.Invariant($"varchar({literal.Length})")&&literal.All(char.IsAscii):
+                    return args[0][(args[0].IndexOf(",N'",StringComparison.Ordinal)+2)..^1];
                 case "NonNullLiteral" when args.Length==2:return "ISNULL("+args[0]+","+args[1]+")";
                 case "DateNameYear" when args.Length==1:return "DATENAME(year,"+args[0]+")";
                 case "DateNameMonth" when args.Length==1:return "DATENAME(month,"+args[0]+")";
@@ -669,7 +806,7 @@ public sealed class VendorSqlGenerator{
                 case "DateDiffYear" when args.Length==2:return "DATEDIFF(year,"+string.Join(",",args)+")";
                 case "DateAddMillisecond" when args.Length==2:return "DATEADD(millisecond,"+string.Join(",",args)+")";
                 case "DateAddMonth" when args.Length==2:return "DATEADD(month,"+string.Join(",",args)+")";
-                default:throw new NotSupportedException("SQL Server の演算を復元できません。 "+expression.Operator);
+                default:return this.StatementOperator(expression,args);
             }
         }
 
@@ -681,6 +818,14 @@ public sealed class VendorSqlGenerator{
                 }
                 left+=" COLLATE "+collation;
                 right+=" COLLATE "+collation;
+            }
+            if(binary.Text is{} rule){
+                if(!this.Server){throw new NotSupportedException("文字列比較の SQL Server 照合順序を復元できません。");}
+                if(!rule.IgnoresTrailingSpaces){throw new NotSupportedException("SQL Server の文字の比較は、後ろの空白の違いを無視します。比べる値の両方に TrimEnd(' ') を付けてください。");}
+                if(rule.Collation is{} name){
+                    if(!Regex.IsMatch(name,@"\A[A-Za-z0-9_]+\z",RegexOptions.CultureInvariant)){throw new NotSupportedException("文字列比較の SQL Server 照合順序を復元できません。");}
+                    left+=" COLLATE "+name;
+                }
             }
             if(!binary.UsesSqlNullSemantics&&(binary.Left is NativeConstantExpression{Value:null}||binary.Right is NativeConstantExpression{Value:null})){
                 var operand=left;if(binary.Left is NativeConstantExpression{Value:null}){operand=right;}
@@ -709,7 +854,7 @@ public sealed class VendorSqlGenerator{
             if(value is byte or sbyte or short or ushort or int or uint or long or ulong){return Convert.ToString(value,CultureInfo.InvariantCulture)!;}
             if(this.Server&&value is decimal decimalValue){return decimalValue.ToString(CultureInfo.InvariantCulture);}
             if(this.Server&&value is float single&&float.IsFinite(single)){return "CONVERT(real,'"+single.ToString("R",CultureInfo.InvariantCulture)+"')";}
-            if(this.Server&&value is double @double&&double.IsFinite(@double)){return "CONVERT(float,'"+@double.ToString("R",CultureInfo.InvariantCulture)+"')";}
+            if(this.Server&&value is double @double&&double.IsFinite(@double)){var digits=@double.ToString("R",CultureInfo.InvariantCulture);return digits.Contains('E',StringComparison.Ordinal)?digits:digits+"E0";}
             throw new NotSupportedException("Exact SQL literal conversion is not implemented for "+value.GetType());
         }
     }

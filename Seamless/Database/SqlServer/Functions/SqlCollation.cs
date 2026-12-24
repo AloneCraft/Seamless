@@ -60,6 +60,7 @@ public sealed class SqlCollation{
         }
         this.Options=options;
     }
+    internal string CultureName=>this.culture.Name;
     /// <summary>照合順序の名前。</summary>
     public string Name{get;}
     /// <summary>C# クエリの比較・結合・グループ化・並べ替えに使う比較器。</summary>

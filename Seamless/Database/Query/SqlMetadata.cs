@@ -95,6 +95,23 @@ public sealed class SqlQueryException(string message,int number=50000,int line=0
     public int Number{get;}=number;
     public int Line{get;}=line;
     internal int? ProcedureState{get;init;}
+    internal int? ProcedureSeverity{get;init;}
+    // 文ごとに実行する手続きで、エラーの起きた手続き。呼び出し元の CATCH も、起きた場所の名前と行を読む。
+    internal string? ProcedureName{get;init;}
+    // THROW や XACT_ABORT のように、呼び出し元も含めて一括処理を止めるエラー。
+    internal bool StopsBatch{get;init;}
+    // 計算エラーで止まる設定(ANSI_WARNINGS OFF と ARITHABORT ON)のエラー。TRY の外では、一括処理を止めて取引も全部取り消す。
+    internal bool AbortsTransaction{get;private init;}
+    // 止まる前に手続きが出した結果と通知(Gateway の QueryResult)。
+    internal IReadOnlyList<object>? PrecedingResults{get;init;}
+    internal SqlQueryException WithPrecedingResults(IReadOnlyList<object>? results)=>this.Copy(this.StopsBatch,results);
+    internal SqlQueryException WithBatchStopped()=>this.Copy(true,this.PrecedingResults);
+    internal SqlQueryException WithTransactionAborted()=>this.Copy(this.StopsBatch,this.PrecedingResults,true);
+    private SqlQueryException Copy(bool stopsBatch,IReadOnlyList<object>? results,bool abortsTransaction=false)=>new(this.Message,this.Number,this.Line){
+        AbortsTransaction=abortsTransaction||this.AbortsTransaction,
+        ProcedureState=this.ProcedureState,ProcedureSeverity=this.ProcedureSeverity,ProcedureName=this.ProcedureName,
+        TriggerInformation=this.TriggerInformation,StopsBatch=stopsBatch,PrecedingResults=results
+    };
     internal (string Message,byte State)? TriggerRollbackNotice{get;init;}
     internal (string Message,byte State)? TriggerReportedError{get;init;}
     // トリガー内の PRINT は、失敗した書き込みのエラーより前に送信する。

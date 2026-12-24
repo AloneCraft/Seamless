@@ -77,10 +77,10 @@ public sealed class GeneratedAssemblyBuilderTests{
         var path=Path.Combine(packages,"memorypack.generator",version,"analyzers","dotnet","cs","MemoryPack.Generator.dll");
         return File.Exists(path)?path:throw new InvalidOperationException("The MemoryPack generator of the loaded version is missing: "+path);
     }
-    internal static GeneratedAssemblyBuilder Compiler(string data,string cache,bool nativeSerialization=false,bool nativeFLinq=false){
+    internal static GeneratedAssemblyBuilder Compiler(string data,string cache,bool nativeSerialization=false,bool nativeFLinq=false,params string[] additionalReferences){
         var configuration=new DirectoryInfo(AppContext.BaseDirectory).Name;
         var generator=Environment.GetEnvironmentVariable("SEAMLESS_TEST_GENERATOR_ASSEMBLY")??Path.GetFullPath(Path.Combine(AppContext.BaseDirectory,"..","..","Generator",configuration,"Seamless.Database.Generator.dll"));
-        var references=GeneratedAssemblyBuilder.RuntimeReferences();
+        var references=GeneratedAssemblyBuilder.RuntimeReferences().Concat(additionalReferences).ToArray();
         var analyzers=new List<string>();
         if(nativeSerialization){analyzers.Add(Environment.GetEnvironmentVariable("SEAMLESS_TEST_MEMORYPACK_GENERATOR_ASSEMBLY")??MemoryPackGenerator());}
         if(nativeFLinq){analyzers.Add(Environment.GetEnvironmentVariable("SEAMLESS_TEST_FLINQ_GENERATOR_ASSEMBLY")??Path.GetFullPath(Path.Combine(AppContext.BaseDirectory,"..","..","Compiler",configuration,"Seamless.FLinq.Generator.dll")));}

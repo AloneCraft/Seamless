@@ -114,4 +114,14 @@ public sealed class StringFunctions{
             ("FORMAT(12,'D5')",()=>F.Format(Session,12,"D5"))
         );
     }
+    [SqlServerFact,Trait("Category","SqlServer")]public void LikeTreatsTrailingSpacesAsSqlServerDoes(){
+        var collation=SqlCollation.Get("SQL_Latin1_General_CP1_CI_AS");
+        string[] values=["","abc","ABC ","abc  ","ab "," "];
+        string[] patterns=["","abc","abc ","% %","abc_","%c","%[^c]","abc%","ab[ ]","_"];
+        // varchar は、合った後ろに余った空白を無視する。nvarchar は、空白も1文字として照合する。
+        Check([..from value in values from pattern in patterns from unicode in new[]{false,true}
+            let n=unicode?"N":""
+            select ((string,Func<object?>))($"(SELECT CASE WHEN {n}'{value}' COLLATE SQL_Latin1_General_CP1_CI_AS LIKE {n}'{pattern}' THEN 1 ELSE 0 END)",
+                ()=>(unicode?SqlLike.IsUnicodeMatch(value,pattern,collation):SqlLike.IsMatch(value,pattern,collation))==true?1:0)]);
+    }
 }

@@ -163,9 +163,7 @@ public sealed partial class GatewayTransactionManager{
         var routines=adapter.IncludeRelationalRoutines(definition.Schemas.SelectMany(item=>item.Routines.Select(routine=>{
             var binding=methods.GetValueOrDefault((item.Name,routine.Name));
             var entry=new DatabaseRoutineDefinition(item.Name,routine.Name,routine.Definition,routine,routine.Definition is null?binding:null);
-            if(SqlServer.SqlServerKeyedUpdateProcedure.ReadGateway(routine) is{} keyedUpdate){
-                entry=entry with{KeyedUpdate=keyedUpdate};
-            }else if(routine.Kind==RoutineKind.StoredProcedure&&binding is{IsStub:false}){
+            if(routine.Kind==RoutineKind.StoredProcedure&&binding is{IsStub:false}){
                 entry=entry with{Author=AuthorProcedure.BindImported(adapter.Database.GetType(),binding,routine)};
             }
             if(routine.Kind==RoutineKind.ScalarFunction&&binding is{IsStub:false}){

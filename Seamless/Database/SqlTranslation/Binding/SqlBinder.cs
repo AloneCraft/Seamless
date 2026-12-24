@@ -12,6 +12,12 @@ internal sealed partial class SqlBinder(TranslationCatalog catalog,string xmlNam
     private readonly bool useDefaultCalendarSettings=useDefaultCalendarSettings;
     private readonly bool useAuthenticatedRoutineSession=useAuthenticatedRoutineSession;
     internal bool AllowSqlServerRestoreAsOf{get;init;}
+    /// <summary>副問い合わせや派生表の中の TOP、変数や割合の TOP を訳すか。</summary>
+    internal bool AllowTop{get;init;}
+    /// <summary>OUTPUT で読む inserted の列。ここに無い列は、更新前の値のまま。null なら OUTPUT の外。</summary>
+    internal IReadOnlyDictionary<string,(ScalarExpression Value,SqlTypeDescriptor Type)>? WrittenColumns{get;set;}
+    /// <summary>時刻の関数に渡す、いまの文の状態を表す式。null なら、時刻の関数は既定の設定で読む。</summary>
+    internal string? StatementSession{get;init;}
     private CatalogRelation? recursiveRelation;
     private string? recursiveSource;
     /// <summary>WITH XMLNAMESPACES を XQuery の先頭の宣言にしたもの。xml のメソッドの XQuery の前に足す。</summary>
@@ -56,17 +62,21 @@ internal sealed partial class SqlBinder(TranslationCatalog catalog,string xmlNam
             wrapper=outer;
         }
         int? top=null;
-        if(query is QuerySpecification{TopRowFilter:{} filter}){
-            var limit=filter.Expression;
-            while(limit is ParenthesisExpression parenthesis){limit=parenthesis.Expression;}
-            if(query.OrderByClause is null||filter.Percent||filter.WithTies||
+        BoundTop? limitedRows=null;
+        if(this.AllowTop&&query is QuerySpecification{TopRowFilter:{} rows} limitedQuery
+            &&(rows.Percent||Unwrap(rows.Expression) is not IntegerLiteral constant||!int.TryParse(constant.Value,out _))){
+            CheckTop(limitedQuery);
+            limitedRows=this.BindTop(rows,null);
+        }else if(query is QuerySpecification{TopRowFilter:{} filter}){
+            var limit=Unwrap(filter.Expression);
+            if(query.OrderByClause is null&&!this.AllowTop||filter.Percent||filter.WithTies||
                 limit is not IntegerLiteral literal||!int.TryParse(literal.Value,out var count)||count<0){
                 throw Unsupported(filter,"SQLT033","ORDER BY 付きの整数定数 TOP");
             }
             top=count;
         }
         var bound=query is QuerySpecification specification
-            ?this.BindSpecification(specification,null,allowOrderBy:true,allowRollup:true,allowTop:top.HasValue)
+            ?this.Unify(this.BindSpecification(specification,null,allowOrderBy:true,allowRollup:true,allowTop:top.HasValue||limitedRows is not null))
             :this.Unify(this.BindQuery(query,null,allowSetOrderBy:true));
         var resultColumns=bound.Items.Count;
         if(wrapper is not null&&wrapper.SelectElements is not [SelectStarExpression{Qualifier:null}]
@@ -75,6 +85,7 @@ internal sealed partial class SqlBinder(TranslationCatalog catalog,string xmlNam
                 ||name.Value!=bound.Items[index].Name).Any())){
             throw Unsupported(wrapper,"SQLT033","TOP の派生表から列を変更して投影する SELECT");
         }
+        if(limitedRows is not null){((BoundSelect)bound).Top=limitedRows;}
         if(query.OrderByClause is not{} order){return(bound,[],resultColumns,top);}
         var keys=order.OrderByElements.Select(element=>{
             var column=FindColumn(element.Expression);
@@ -84,9 +95,11 @@ internal sealed partial class SqlBinder(TranslationCatalog catalog,string xmlNam
             }
             return(column,element.SortOrder==SortOrder.Descending);
         }).ToArray();
+        if(limitedRows is not null){((BoundSelect)bound).Top=limitedRows with{Order=[..keys.Select(key=>(bound.Items[key.column].Expression,key.Item2))]};}
         return(bound,keys,resultColumns,top);
 
         int FindColumn(ScalarExpression expression){
+            if(expression is PrimaryExpression{Collation:not null}){throw Unsupported(expression,"SQLT030","結果の並べ替えの COLLATE");}
             if(expression is IntegerLiteral ordinal&&int.TryParse(ordinal.Value,out var number)&&number>=1&&number<=resultColumns){
                 return number-1;
             }
@@ -151,6 +164,9 @@ internal sealed partial class SqlBinder(TranslationCatalog catalog,string xmlNam
         SqlTypeDescriptor[] types=[..items.Select(item=>SqlTypeRules.IsNull(item.Expression.Type)?SqlTypeRules.Int:item.Expression.Type)];
         this.Retype(start,[..types]);
         this.recursiveRelation=new("",cte.ExpressionName.Value,"",CSharpEmitter.TupleType(types,true),[..names.Select((name,index)=>new CatalogColumn(name,$"Item{index+1}",types[index],true))]){InternalValues=true};
+        foreach(var (column,index) in this.recursiveRelation.Columns.Select(static (column,index)=>(column,index))){
+            if(SqlTypeRules.IsString(column.Type)){this.derivedLabels[column]=this.Label(start,index);}
+        }
         this.recursiveSource=input;
         var recursive=this.BindSpecification(step,null);
         if(recursive.Distinct||recursive.HasAggregates||recursive.GroupBy.Count!=0||recursive.Having is not null
@@ -173,11 +189,26 @@ internal sealed partial class SqlBinder(TranslationCatalog catalog,string xmlNam
             base.ExplicitVisit(node);
         }
     }
-    private BoundSelect BindSpecification(QuerySpecification query,BoundScope? outer,bool allowOrderBy=false,bool allowRollup=false,bool allowTop=false){
-        if(query.TopRowFilter is not null&&!allowTop){
-            throw Unsupported(query.TopRowFilter,"SQLT033","TOP");
+    private static ScalarExpression Unwrap(ScalarExpression expression){
+        while(expression is ParenthesisExpression parenthesis){expression=parenthesis.Expression;}
+        return expression;
+    }
+    private static void CheckTop(QuerySpecification query){
+        if(query.TopRowFilter.WithTies){throw Unsupported(query.TopRowFilter,"SQLT033","TOP … WITH TIES");}
+        if(query.GroupByClause is not null||query.HavingClause is not null||query.UniqueRowFilter==UniqueRowFilter.Distinct){
+            throw Unsupported(query.TopRowFilter,"SQLT033","GROUP BY・DISTINCT と一緒の TOP");
         }
-        if(!allowOrderBy&&query.OrderByClause is not null||query.OffsetClause is not null){
+    }
+    private BoundTop BindTop(TopRowFilter filter,BoundScope? outer)=>
+        new(this.Convert(this.BindScalar(filter.Expression,new BoundScope(outer),false),filter.Percent?SqlTypeRules.Float:SqlTypeRules.BigInt,filter),filter.Percent,[]);
+    private BoundSelect BindSpecification(QuerySpecification query,BoundScope? outer,bool allowOrderBy=false,bool allowRollup=false,bool allowTop=false){
+        BoundTop? top=null;
+        if(query.TopRowFilter is not null&&!allowTop){
+            if(!this.AllowTop){throw Unsupported(query.TopRowFilter,"SQLT033","TOP");}
+            CheckTop(query);
+            top=this.BindTop(query.TopRowFilter,outer);
+        }
+        if(!allowOrderBy&&top is null&&query.OrderByClause is not null||query.OffsetClause is not null){
             throw Unsupported(query,"SQLT030","ORDER BY・OFFSET");
         }
         if(query.ForClause is not null){
@@ -221,7 +252,9 @@ internal sealed partial class SqlBinder(TranslationCatalog catalog,string xmlNam
                 if(specification is not ExpressionGroupingSpecification expression){
                     throw Unsupported(specification,"SQLT037",specification.GetType().Name);
                 }
-                select.GroupBy.Add(this.BindScalar(expression.Expression,scope,false));
+                var key=this.BindScalar(expression.Expression,scope,false);
+                this.CollationOf(expression,key);
+                select.GroupBy.Add(key);
             }
             if(rollup){
                 if(!allowRollup){throw Unsupported(groupBy,"SQLT037","ROLLUP のビュー・副問い合わせへの変換");}
@@ -250,6 +283,7 @@ internal sealed partial class SqlBinder(TranslationCatalog catalog,string xmlNam
                     if(name is null&&scalar.Expression is ColumnReferenceExpression reference){
                         name=reference.MultiPartIdentifier.Identifiers[^1].Value;
                     }
+                    if(select.Distinct){this.CollationOf(scalar,bound);}
                     select.SelectItems.Add(new(name??"",bound));
                     break;
                 }
@@ -264,7 +298,24 @@ internal sealed partial class SqlBinder(TranslationCatalog catalog,string xmlNam
         if(select.GroupBy.Count>0||select.HasAggregates){
             this.CheckGrouped(select);
         }
+        if(top is not null){
+            if(select.HasAggregates){throw Unsupported(query,"SQLT033","集約と一緒の TOP");}
+            select.Top=top with{Order=[..(query.OrderByClause?.OrderByElements??[]).Select(element=>(OrderKey(element.Expression),element.SortOrder==SortOrder.Descending))]};
+        }
         return select;
+
+        BoundExpression OrderKey(ScalarExpression expression){
+            BoundExpression key;
+            // 結果の列に付けた名前は、表の列より先に見る。
+            if(expression is IntegerLiteral ordinal&&int.TryParse(ordinal.Value,out var number)&&number>=1&&number<=select.SelectItems.Count){key=select.SelectItems[number-1].Expression;}
+            else if(expression is ColumnReferenceExpression{Collation:null,MultiPartIdentifier.Identifiers:[var alias]}
+                &&select.SelectItems.Where(item=>item.Name.Equals(alias.Value,StringComparison.OrdinalIgnoreCase)).Take(2).ToArray() is [var named]){key=named.Expression;}
+            else{key=this.BindScalar(expression,scope,false);}
+            if(SqlTypeRules.IsString(key.Type)&&key.Type.Collation is{} collation&&!Query.SqlValues.IsSupportedCollation(collation)){
+                throw Unsupported(expression,"SQLT030",$"ORDER BY の照合順序 {collation}");
+            }
+            return key;
+        }
     }
     // GROUP BY のある問い合わせで、集約の外の列は GROUP BY の式でなければならない(SQL Server の 8120)。
     private void CheckGrouped(BoundSelect select){
@@ -563,7 +614,7 @@ internal sealed partial class SqlBinder(TranslationCatalog catalog,string xmlNam
             }
             case QueryDerivedTable derived:{
                 // 派生表は、外側の問い合わせの範囲(相関)だけを見る。同じ FROM のほかの表は見えない。
-                var query=this.Unify(this.BindQuery(derived.QueryExpression,scope.Outer));
+                var query=this.Unify(this.BindQuery(derived.QueryExpression,scope.Outer),false);
                 IList<string>? names=null;
                 if(derived.Columns.Count>0){
                     names=derived.Columns.Select(static column=>column.Value).ToList();
@@ -662,7 +713,9 @@ internal sealed partial class SqlBinder(TranslationCatalog catalog,string xmlNam
                 throw new TranslationUnsupportedException("SQLT057",$"派生表の{index+1}番目の列に名前が無い(本物ではエラー 8155)。",at.StartLine,at.StartColumn);
             }
             types.Add(type);
-            columns.Add(new(name,$"Item{index+1}",type,true));
+            var column=new CatalogColumn(name,$"Item{index+1}",type,true);
+            if(SqlTypeRules.IsString(type)){this.derivedLabels[column]=this.Label(query,index);}
+            columns.Add(column);
         }
         var identity=!IsSetLike(query);
         var relation=new CatalogRelation("",alias,"",CSharpEmitter.TupleType(types,identity),columns){InternalValues=true};
@@ -676,14 +729,24 @@ internal sealed partial class SqlBinder(TranslationCatalog catalog,string xmlNam
         BoundSetQuery set=>!set.All,
         _=>true
     };
-    /// <summary>集合演算の左右の列の型を、共通の型へそろえる。</summary>
-    internal BoundQuery Unify(BoundQuery query){
+    /// <summary>集合演算の左右の列の型を、共通の型へそろえる。一番外側の問い合わせなら、結果の列の照合順序も確かめる。</summary>
+    internal BoundQuery Unify(BoundQuery query,bool outermost=true){
+        if(outermost){this.CheckResultCollations(query);}
         if(query is not BoundSetQuery set){
             return query;
         }
-        var left=this.Unify(set.Left);
-        var right=this.Unify(set.Right);
+        var left=this.Unify(set.Left,false);
+        var right=this.Unify(set.Right,false);
         var types=left.Items.Zip(right.Items,static (a,b)=>SqlTypeRules.Common(a.Expression.Type,b.Expression.Type)).ToList();
+        for(var index=0;index<types.Count;index++){
+            if(!SqlTypeRules.IsString(types[index])){continue;}
+            var label=this.Combine([this.Label(left,index),this.Label(right,index)]);
+            // UNION ALL は行を比べないので、派生表の中なら、外側で COLLATE を書くまで決まらなくてもよい。
+            if(label.Strength==CollationStrength.Conflict&&!set.All){
+                throw new TranslationUnsupportedException("SQLT079",$"未対応: 集合演算の{index+1}番目の列の照合順序の競合(本物ではエラー 468)",0,0);
+            }
+            types[index]=types[index] with{Collation=label.Name??this.catalog.DatabaseCollation};
+        }
         return new BoundSetQuery(this.Retype(left,types),this.Retype(right,types),set.Operation,set.All);
     }
     private BoundQuery Retype(BoundQuery query,List<SqlTypeDescriptor> types){
@@ -691,7 +754,12 @@ internal sealed partial class SqlBinder(TranslationCatalog catalog,string xmlNam
             case BoundSelect select:
                 for(var index=0;index<select.SelectItems.Count;index++){
                     var item=select.SelectItems[index];
-                    select.SelectItems[index]=item with{Expression=this.Convert(item.Expression,types[index],new SelectStatement())};
+                    var value=this.Convert(item.Expression,types[index],new SelectStatement());
+                    if(SqlTypeRules.IsString(value.Type)&&value.Type.Collation!=types[index].Collation){
+                        // 左右の行を同じ照合順序で比べる。
+                        value=new BoundConvert(value,value.Type with{Collation=types[index].Collation},-1);
+                    }
+                    select.SelectItems[index]=item with{Expression=value};
                 }
                 return select;
             case BoundSetQuery set:

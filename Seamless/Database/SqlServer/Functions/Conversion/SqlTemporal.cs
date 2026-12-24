@@ -35,7 +35,13 @@ public static class SqlTemporal{
             return null;
         }
         if(date<dateTimeMinimum){
+            // 1753年の直前で、丸めると 1753-01-01 になる値だけは範囲の中。
+            if(ToThirds(date.Ticks%TimeSpan.TicksPerDay)==300L*86400&&date.Date==dateTimeMinimum.AddDays(-1)){return dateTimeMinimum;}
             throw OutOfRange();
+        }
+        if(date>dateTimeMaximum){
+            // 範囲の最後の値より後ろへ丸められるときは、最後の値にする。
+            return dateTimeMaximum;
         }
         try{
             return new SqlDateTime(date).Value;
@@ -53,11 +59,10 @@ public static class SqlTemporal{
         if(remainder>=299_990_000){
             minute++;
         }
-        var rounded=new DateTime(minute*TimeSpan.TicksPerMinute);
-        if(rounded<smallDateTimeMinimum||rounded>smallDateTimeMaximum){
+        if(minute<smallDateTimeMinimum.Ticks/TimeSpan.TicksPerMinute||minute>smallDateTimeMaximum.Ticks/TimeSpan.TicksPerMinute){
             throw OutOfRange();
         }
-        return rounded;
+        return new DateTime(minute*TimeSpan.TicksPerMinute);
     }
     /// <summary>datetime2(scale)・time(scale) の精度へ四捨五入する。</summary>
     public static DateTime? ToDateTime2(DateTime? value,byte scale){
@@ -67,10 +72,24 @@ public static class SqlTemporal{
         var quantum=Quantum(scale);
         var ticks=(date.Ticks+quantum/2)/quantum*quantum;
         if(ticks>DateTime.MaxValue.Ticks){
-            throw OutOfRange();
+            // 9999年の最後で繰り上げると範囲の外になるときは、切り捨てる。
+            ticks=date.Ticks/quantum*quantum;
         }
         return new DateTime(ticks);
     }
+    /// <summary>
+    /// 元の型の実際の値から datetime2(scale) へ変える。datetime は 1/300 秒刻みで、C# ではミリ秒へ丸めた値(.123)を持つが、
+    /// 桁の多い datetime2 では本物と同じ .1233333 にする。
+    /// </summary>
+    public static DateTime? ToDateTime2(DateTime? value,byte scale,SqlTemporalType source){
+        if(value is not{} date||source!=SqlTemporalType.DateTime){
+            return ToDateTime2(value,scale);
+        }
+        var thirds=ToThirds(date.Ticks%TimeSpan.TicksPerDay);
+        return ToDateTime2(date.Date.AddTicks((thirds*TimeSpan.TicksPerSecond+150)/300),scale);
+    }
+    // 1日の中の時刻を、datetime の刻み(1/300 秒)で数える。
+    private static long ToThirds(long ticks)=>(ticks*300+TimeSpan.TicksPerSecond/2)/TimeSpan.TicksPerSecond;
     /// <summary>date へ(時刻を捨てる)。</summary>
     public static DateTime? ToDate(DateTime? value){
         if(value is not{} date){

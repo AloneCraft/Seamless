@@ -11,7 +11,7 @@ namespace Seamless.Database.Gateway.Tests{
         [Theory,Trait("Category","Unit")]
         [InlineData("20030701","",0)]
         [InlineData("20040701","-2",997)]
-        public void DateRoutineUsesSqlServerTemporalFunctions(string date,string milliseconds,int expectedMillisecond){
+        public void DateRoutineRoundsLikeSqlServer(string date,string milliseconds,int expectedMillisecond){
             var conversion=$"CONVERT(datetime,'{date}',112)";
             var expression=conversion;
             if(milliseconds.Length!=0){expression=$"DATEADD(millisecond,{milliseconds},{conversion})";}
@@ -19,9 +19,7 @@ namespace Seamless.Database.Gateway.Tests{
             var type=new DatabaseType(DatabaseTypeKind.DateTime,true,SqlTypeName:"datetime");
             var routine=new RoutineCatalog("dbo","AccountingDate",RoutineKind.ScalarFunction,type,[],[],sql,false,0,1);
             var result=Compile(routine);
-            var body=result.CSharpBody;
-            Assert.Contains("SqlTemporal.ToDateTime",body,StringComparison.Ordinal);
-            var method=CompileMethod("global::System.DateTime?",string.Empty,body);
+            var method=CompileMethod("global::System.DateTime?",string.Empty,result.CSharpBody);
             var actual=Assert.IsType<DateTime>(method.Invoke(null,null));
             Assert.Equal(expectedMillisecond,actual.Millisecond);
             if(milliseconds.Length==0){Assert.Equal(new DateTime(2003,7,1),actual);}

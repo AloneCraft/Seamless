@@ -47,6 +47,39 @@ public sealed class DatabaseExport{
         Assert.Equal([2,2,2,3,1],Assert.IsType<int[]>(compiled.InvokeStatic("Model.Query","Run")));
     }
 
+    [Fact]
+    public async Task ExportPreviewWarnsWhenSqlServerWouldContinueAfterAnError(){
+        const string first="UPDATE dbo.Items SET Value=1 WHERE Id=@id;";
+        const string second="UPDATE dbo.Items SET Value=2 WHERE Id=@id;";
+        var root=Path.Combine(Environment.GetEnvironmentVariable("SEAMLESS_MANAGEMENT_TEST_ROOT")??Path.GetTempPath(),"export-notice-"+Guid.NewGuid().ToString("N"));
+        using var store=ManagementStore.Initialize(root,"admin","TestPassword-123");
+        using var service=new Service(store,null,startAuditWorker:false){UseSdkBuilds=true};
+        var owner=service.Authenticate(service.Login(new("admin","TestPassword-123")).Token);
+        var generated=ExternalImport.ImportProcedures("ExportNotice",
+            ("Continues",first+second),("Aborts","SET XACT_ABORT ON;"+first+second),("Single",first),
+            ("Guarded","BEGIN TRY "+first+second+"END TRY BEGIN CATCH THROW; END CATCH;"));
+        var definition=new Definition("export-notice","ExportNotice",DefinitionKind.Database,generated.TypeFullName,"",
+            new("1",generated.Files.Select(static file=>new SourceFile(file.RelativePath,file.Content)).ToArray(),[]));
+        NativeWorkflow.Publish(service,owner,definition);
+        var published=service.GetDefinition(owner,definition.Id);
+        var transfers=new ExternalTransferService(null,null,new WindowsCredentialStore());
+        var request=new DatabaseExportRequest(definition.Database,definition.Id,published.Version,published.ArtifactHash,false,null,null);
+        var preview=await transfers.PreviewExportAsync(service,owner,request,default);
+        Assert.True(preview.CanExport,string.Join("\n",preview.Notices.Select(item=>item.Reason)));
+        // 確認や除外を求める一覧には入れない。
+        Assert.Empty(preview.Notices);
+        var issue=Assert.Single(preview.Issues);
+        Assert.Equal(("StoredProcedure","dbo","Continues","C# ではエラーの所で止まりますが、SQL Server では次の文へ進みます。"),(issue.Kind,issue.Schema,issue.Name,issue.Difference));
+        Assert.Equal("Continues",ManagementJson.Element(preview).GetProperty("issues")[0].GetProperty("name").GetString());
+        var result=await transfers.ExportAsync(service,owner,request,preview.Token,false,default);
+        await using var file=Assert.IsType<FileStream>(result.Script);
+        using var reader=new StreamReader(file);
+        var script=await reader.ReadToEndAsync();
+        // 元の C# にある指定だけを書き出し、動きを合わせるための指定は足さない。
+        var procedure=script[script.IndexOf("CREATE PROCEDURE [dbo].[Continues]",StringComparison.Ordinal)..];
+        Assert.DoesNotContain("XACT_ABORT",procedure[..procedure.IndexOf("\nGO",StringComparison.Ordinal)],StringComparison.OrdinalIgnoreCase);
+    }
+
     [ExternalSqlServerFact,Trait("Category","LiveSqlServer")]
     public async Task RestoreFilesAndDirectExportsPreserveSchemaAndSelectedRows(){
         var settings=new SqlConnectionStringBuilder(Environment.GetEnvironmentVariable("SEAMLESS_SQLSERVER_TEST_CONNECTION")){InitialCatalog="master",Pooling=false};

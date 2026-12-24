@@ -440,7 +440,6 @@ public sealed record DatabaseViewDefinition(string Schema,string Name,string? De
 }
 public sealed record DatabaseRoutineDefinition(string Schema,string Name,string? Definition,RoutineCatalog? Catalog=null,GeneratedRoutineBinding? GeneratedMethod=null,SqlNativeRoutine? Native=null){
     internal AuthorProcedure? Author{get;init;}
-    internal SqlServer.SqlServerKeyedUpdateProcedure? KeyedUpdate{get;init;}
     internal NativeScalarReader? ScalarReader{get;init;}
     internal NativeTableReader? TableReader{get;init;}
     internal bool IsPublishedReadFunction=>this.Catalog is{HasMutation:false,Kind:RoutineKind.ScalarFunction or RoutineKind.TableFunction}

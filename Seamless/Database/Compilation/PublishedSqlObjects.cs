@@ -387,20 +387,16 @@ internal sealed record PublishedSqlObjects(NativeSourceFile[] Files,string[] Def
                         RequireTables(statements.OfType<NativeTableFunctionInsert>().SelectMany(static insert=>ReferencedTables(insert.Query)));
                         RequireTables(statements.OfType<NativeScalarIf>().SelectMany(static branch=>TableDependencies(branch.Condition)));
                     }
-                    if(query.KeyedUpdate is{} update){
-                        RequireColumns(update.Table,update.Assignments.Append(update.Key));
-                        if(update.InsertTable is{} insert&&update.InsertValues is{} values){RequireColumns(insert,values);}
-                        foreach(var parameter in update.Parameters){
-                            if(parameter.Alias is{} alias&&catalog.ImportedSqlAliases?.Types.Any(type=>type.Schema==alias.Schema&&type.Name==alias.Name
-                                &&SqlServer.SqlServerSchemaScript.TypeText(type.BaseType)==parameter.StorageType)!=true){
-                                throw new NotSupportedException($"引数の別名型 {alias.Schema}.{alias.Name} を復元できません。");
-                            }
-                        }
-                        RequireProcedure(update.ErrorHandler.Schema,update.ErrorHandler.Name);
-                    }
                     if(!query.ProcedureStatements.IsDefault){
                         var statements=query.ProcedureStatements.SelectMany(ProcedureStatements).ToArray();
                         RequireTables(statements.OfType<NativeProcedureInsert>().Select(static item=>(item.Schema,item.Table)));
+                        RequireTables(statements.SelectMany(WrittenTables).Concat(statements.SelectMany(OwnExpressions).SelectMany(TableDependencies)));
+                        foreach(var call in statements.OfType<NativeProcedureCall>()){
+                            if(!analysis.Database.Queries.Any(item=>item.IsProcedure&&item.Schema.Equals(call.Schema,StringComparison.OrdinalIgnoreCase)
+                                &&item.Name.Equals(call.Name,StringComparison.OrdinalIgnoreCase))){
+                                throw new NotSupportedException($"呼び出し先の手続き {call.Schema}.{call.Name} がありません。");
+                            }
+                        }
                         foreach(var call in statements.OfType<NativeProcedureExecute>()){
                             RequireProcedure(call.Schema,call.Name);
                         }
@@ -532,12 +528,6 @@ internal sealed record PublishedSqlObjects(NativeSourceFile[] Files,string[] Def
                     throw new NotSupportedException($"引数を省略して呼ぶ手続き {schema}.{name} を復元できません。");
                 }
             }
-            void RequireColumns(SqlServer.SqlServerKeyedUpdateProcedure.Relation relation,IEnumerable<SqlServer.SqlServerKeyedUpdateProcedure.Value> values){
-                var table=catalog.Schemas.SingleOrDefault(schema=>schema.Name==relation.Schema)?.Tables.SingleOrDefault(item=>item.Name==relation.Name);
-                if(table is null||values.Any(value=>!table.Columns.Any(column=>column.Name==value.Column))){
-                    throw new NotSupportedException($"更新手続きで参照する表または列 {relation.Schema}.{relation.Name} を復元できません。");
-                }
-            }
         }
         var restoredFunctions=objects.Where(static item=>item.Kind==CompatibilityObjectKind.ScalarFunction)
             .Select(static item=>(item.Definition.Schema,item.Definition.Name)).ToHashSet();
@@ -651,11 +641,35 @@ internal sealed record PublishedSqlObjects(NativeSourceFile[] Files,string[] Def
         yield return statement;
         var children=statement switch{
             NativeScalarIf branch=>branch.WhenTrue.Concat(branch.WhenFalse),
+            NativeProcedureWhile loop=>loop.Body,
+            NativeProcedureCatch guarded=>guarded.Body.Concat(guarded.Handler),
             NativeProcedureTry guarded=>guarded.Body.Select(static line=>line.Statement).Concat(guarded.Catch),
             _=>Enumerable.Empty<NativeScalarStatement>()
         };
         foreach(var child in children.SelectMany(ProcedureStatements)){yield return child;}
     }
+
+    private static IEnumerable<(string Schema,string Name)> WrittenTables(NativeScalarStatement statement)=>statement switch{
+        NativeProcedureInsertRows insert=>[(insert.Schema,insert.Table)],
+        NativeProcedureUpdate update=>[(update.Schema,update.Table)],
+        NativeProcedureDelete delete=>[(delete.Schema,delete.Table)],
+        _=>[]
+    };
+    // 文がじかに持つ式。中に入れ子になった文の式は含まない。
+    private static IEnumerable<NativeExpression> OwnExpressions(NativeScalarStatement statement)=>statement switch{
+        NativeScalarSet assignment=>[assignment.Value],
+        NativeScalarIf branch=>[branch.Condition],
+        NativeProcedureWhile loop=>[loop.Condition],
+        NativeProcedureExit{Value:{} value}=>[value],
+        NativeProcedurePrint print=>[print.Value],
+        NativeProcedureResult result=>RowExpressions(result.Rows),
+        NativeProcedureAssignment assignment=>RowExpressions(assignment.Rows),
+        NativeProcedureInsertRows insert=>insert.Values.SelectMany(static row=>row.Values).Concat(insert.Rows is{} rows?RowExpressions(rows):[]),
+        NativeProcedureUpdate update=>update.Values.Concat(update.Predicate is{} filter?[filter]:[]),
+        NativeProcedureDelete{Predicate:{} filter}=>[filter],
+        _=>[]
+    };
+    private static IEnumerable<NativeExpression> RowExpressions(NativeProcedureRows rows)=>rows.Items.Prepend(new NativeScalarQuery(rows.Source));
 
     private static IEnumerable<(string Schema,string Name)> TableDependencies(NativeExpression expression)=>
         expression is NativeScalarQuery scalar?ReferencedTables(scalar.Query):Operands(expression).SelectMany(TableDependencies);

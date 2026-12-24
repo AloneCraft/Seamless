@@ -3,6 +3,7 @@ using System.Runtime.CompilerServices;
 using Seamless.Database.Gateway.Sql;
 using Seamless.Database.Query;
 using Seamless.Database.Rdbms;
+using Seamless.Database.SqlServer.Functions;
 using Seamless.Database.Gateway.Tds;
 using Seamless.Execution;
 using Seamless.Transactions;
@@ -16,6 +17,8 @@ internal sealed class AuthorProcedure(MethodInfo method,Type receiver,IReadOnlyL
     IReadOnlyList<SqlParameter>? importedParameters=null){
     internal Type Receiver=>receiver;
     internal bool IsImported=>importedParameters is not null;
+    /// <summary>取引と TRY を C# の文として持ち、文ごとに確定する手続きか。</summary>
+    internal bool RunsByStatement=>method.GetParameters() is [_,{} control,..]&&control.ParameterType==typeof(IProcedureExecution);
     internal bool CanBeCalledWithoutResults=>importedParameters is {Count:0}&&(method.ReturnType==typeof(int)||method.ReturnType==typeof(void));
     internal string? Source=>source;
     internal IReadOnlyList<SqlParameter> Parameters(RoutineCatalog catalog)=>importedParameters
@@ -29,14 +32,15 @@ internal sealed class AuthorProcedure(MethodInfo method,Type receiver,IReadOnlyL
         }
         var arguments=method.GetParameters();
         var outputType=catalog.HasMutation?typeof(ISqlProcedureWriter):typeof(ISqlProcedureOutput);
-        var hasOutput=arguments.Length>=2&&(arguments[1].ParameterType==outputType
+        var byStatement=arguments.Length>=2&&arguments[1].ParameterType==typeof(IProcedureExecution);
+        var hasOutput=byStatement||arguments.Length>=2&&(arguments[1].ParameterType==outputType
             ||arguments[1].ParameterType==(catalog.HasMutation?typeof(ISqlProcedureWriteControl):typeof(ISqlProcedureControl)));
         var firstInput=1;
         if(hasOutput){firstInput=2;}
         if(catalog.HasMutation&&!hasOutput
             ||(hasOutput?method.ReturnType!=typeof(void)&&method.ReturnType!=typeof(int):method.ReturnType!=typeof(ResultSet))
             ||arguments.Length!=catalog.Parameters.Count+firstInput
-            ||!IsReceiver(database,arguments[0].ParameterType,catalog.HasMutation)){
+            ||!IsReceiver(database,arguments[0].ParameterType,catalog.HasMutation&&!byStatement)){
             throw Invalid(method,"The generated reader or parameter signature is invalid.");
         }
         if(catalog.Definition is not{} definition||SqlExecutionEngine.ParseAuthorizedStatement(definition) is not SqlProcedureStatement statement
@@ -48,15 +52,16 @@ internal sealed class AuthorProcedure(MethodInfo method,Type receiver,IReadOnlyL
         var optionalOutput=SqlRoutineSignatures.OptionalOutputOverload(method)?.GetParameters()[2];
         for(var i=0;i<declared.Length;i++){
             var parameter=declared[i];
-            var type=ComparisonHost.ToSqlType(parameter.Type);
+            // 文を1つずつ訳した手続きは、smallmoney や XML も普通の C# の型で受け取る。
+            var type=ComparisonHost.ToSqlType(byStatement?parameter.Type with{RuntimeType=null}:parameter.Type);
             var argument=arguments[i+firstInput];
             var actual=ElementType(argument.ParameterType);
             var isSqlOutput=statement.Parameters[i].Modifier==Microsoft.SqlServer.TransactSql.ScriptDom.ParameterModifier.Output;
             if(parameter.IsTableValued||argument.IsOut||argument.IsIn||parameter.IsOutput!=argument.ParameterType.IsByRef
                 ||parameter.IsOutput!=isSqlOutput||parameter.IsOutput&&!SqlExecutionEngine.SupportsOutput(type)||
-                (Nullable.GetUnderlyingType(actual)??actual)!=type.ClrType
+                StoredType(actual)!=type.ClrType
                 ||!string.Equals(statement.Parameters[i].VariableName.Value,parameter.Name,StringComparison.OrdinalIgnoreCase)){
-                throw Invalid(method,"The generated parameter type differs from the SQL catalog.");
+                throw Invalid(method,$"The generated parameter type differs from the SQL catalog. {parameter.Name}: {actual} / {type.Name}({type.Length}) {type.ClrType}");
             }
             var defaultExpression=statement.Parameters[i].Value;
             if(parameter.IsOutput&&optionalOutput is not null){
@@ -155,7 +160,10 @@ internal sealed class AuthorProcedure(MethodInfo method,Type receiver,IReadOnlyL
             var parameter=parameters[i];
             var converted=SqlScalarConversion.Assign(input[parameter.Name],parameter.Type);
             if(converted is null&&!parameter.IsNullable){throw new SqlQueryException($"NULL is not allowed for {parameter.Name}.",515);}
-            arguments[Position(i)]=converted;
+            // 階層型と空間型は、接続では SQL Server のバイト列、C# ではその型で受け渡す。
+            var declared=ElementType(inputs[i].ParameterType);
+            declared=Nullable.GetUnderlyingType(declared)??declared;
+            arguments[Position(i)]=converted is byte[] bytes&&SqlServerUdtBinary.IsUdt(declared)?SqlServerUdtBinary.FromBinary(declared,bytes):converted;
         }
         object? returned;
         try{returned=method.Invoke(null,arguments);}
@@ -163,7 +171,7 @@ internal sealed class AuthorProcedure(MethodInfo method,Type receiver,IReadOnlyL
             global::System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(cause).Throw();throw;
         }
         for(var i=0;i<inputs.Count;i++){
-            if(inputs[i].ParameterType.IsByRef){output.Add(parameters[i].Name,SqlScalarConversion.Assign(arguments[Position(i)],parameters[i].Type));}
+            if(inputs[i].ParameterType.IsByRef){output.Add(parameters[i].Name,SqlScalarConversion.Assign(SqlServerUdtBinary.Stored(arguments[Position(i)]),parameters[i].Type));}
         }
         var status=returned is int value?value:0;
         if(IsProcedureResult(method.ReturnType)){
@@ -203,6 +211,10 @@ internal sealed class AuthorProcedure(MethodInfo method,Type receiver,IReadOnlyL
     private static Type Unwrap(Type type)=>IsProcedureResult(type)?type.GetGenericArguments()[0]:type;
     private static bool IsProcedureResult(Type type)=>type.IsGenericType&&type.GetGenericTypeDefinition()==typeof(ProcedureResult<>);
     private static Type ElementType(Type type)=>type.IsByRef?type.GetElementType()!:type;
+    private static Type StoredType(Type type){
+        type=Nullable.GetUnderlyingType(type)??type;
+        return SqlServerUdtBinary.IsUdt(type)?typeof(byte[]):type;
+    }
     private static InvalidDataException Invalid(MethodInfo method,string message)=>new($"Procedure {method.Name}: {message}");
 
     internal static DatabaseType SqlTypeOf(Type clr,bool nullable){
@@ -222,9 +234,13 @@ internal sealed class AuthorProcedure(MethodInfo method,Type receiver,IReadOnlyL
 
 internal sealed class RoutineReceiverLease:IDisposable{
     private Action<string,bool>? demand;
-    internal RoutineReceiverLease(InProcessDatabaseAdapter adapter,Type receiver,TransactionScope? scope,Action<string,bool> demand){
+    internal RoutineReceiverLease(InProcessDatabaseAdapter adapter,Type receiver,TransactionScope? scope,Action<string,bool> demand)
+        :this(adapter,"__OpenProcedureReceiver",receiver,scope,demand){}
+    internal RoutineReceiverLease(InProcessDatabaseAdapter adapter,Type receiver,Func<TransactionScope?> scope,Action<string,bool> demand)
+        :this(adapter,"__OpenLiveProcedureReceiver",receiver,scope,demand){}
+    private RoutineReceiverLease(InProcessDatabaseAdapter adapter,string opener,Type receiver,object? scope,Action<string,bool> demand){
         this.demand=demand;
-        var factory=adapter.Database.GetType().GetMethod("__OpenProcedureReceiver",BindingFlags.Instance|BindingFlags.NonPublic)
+        var factory=adapter.Database.GetType().GetMethod(opener,BindingFlags.Instance|BindingFlags.NonPublic)
             ??throw new InvalidDataException("The generated procedure receiver is unavailable.");
         this.Value=factory.Invoke(adapter.Database,[receiver,scope,(Action<string,bool>)Demand])!;
     }
@@ -235,10 +251,17 @@ internal sealed class RoutineReceiverLease:IDisposable{
 
 internal sealed class AuthorProcedureOutput(ExecutionScope storage,CancellationToken cancellation,SessionContext session,string procedure,bool implicitWrite,
     Action<string,string,string[],object?[]>? insert,Func<string,string,IReadOnlyList<QueryResult>>? execute,Func<string>? currentUser,
-    Func<ProcedureMutation,int>? mutate,Action? rollback=null):IProcedureOutput,ISqlProcedureWriteControl,IDisposable{
+    Func<ProcedureMutation,int>? mutate,Action? rollback=null,int resultLimit=64):IProcedureOutput,ISqlProcedureWriteControl,IDisposable{
     private readonly List<QueryResult> results=[];
     private bool disposed;
     private bool suppressRowCountNotification;
+    internal int Count=>this.results.Count;
+    internal int RowsWritten{get;private set;}
+    internal void Add(QueryResult result){
+        ObjectDisposedException.ThrowIf(this.disposed,this);
+        if(this.results.Count>=resultLimit){throw new SqlQueryException("Procedure result limit exceeded.",40515);}
+        this.results.Add(result);
+    }
     internal IReadOnlyList<QueryResult> Complete(){
         if(this.results.Count!=0){return this.results;}
         return [new([],[],0){SuppressRowCountNotification=this.suppressRowCountNotification}];
@@ -275,7 +298,7 @@ internal sealed class AuthorProcedureOutput(ExecutionScope storage,CancellationT
         ArgumentNullException.ThrowIfNull(property);
         ArgumentNullException.ThrowIfNull(predicate);
         ArgumentNullException.ThrowIfNull(value);
-        return this.Mutate(new(schema,table,typeof(TRow),row=>predicate((TRow)row),(property,row=>value((TRow)row))));
+        return this.Mutate(new(schema,table,typeof(TRow),row=>predicate((TRow)row),[(property,row=>value((TRow)row))]));
     }
     private int Mutate(ProcedureMutation mutation){
         ObjectDisposedException.ThrowIf(this.disposed,this);
@@ -301,7 +324,7 @@ internal sealed class AuthorProcedureOutput(ExecutionScope storage,CancellationT
     public void Print(string? text){
         ObjectDisposedException.ThrowIf(this.disposed,this);
         cancellation.ThrowIfCancellationRequested();
-        if(this.results.Count>=64){throw new SqlQueryException("Procedure result limit exceeded.",40515);}
+        if(this.results.Count>=resultLimit){throw new SqlQueryException("Procedure result limit exceeded.",40515);}
         this.results.Add(QueryResult.Message(string.IsNullOrEmpty(text)?" ":text));
     }
     public void Write<TRow>(ResultSet<TRow> result){
@@ -313,11 +336,12 @@ internal sealed class AuthorProcedureOutput(ExecutionScope storage,CancellationT
     public void Write(ResultSet result){
         ObjectDisposedException.ThrowIf(this.disposed,this);
         ArgumentNullException.ThrowIfNull(result);
-        if(this.results.Count>=64||result.Columns.Count is <1 or >1024){throw new SqlQueryException("Procedure result limit exceeded.",40515);}
+        if(this.results.Count>=resultLimit||result.Columns.Count is <1 or >1024){throw new SqlQueryException("Procedure result limit exceeded.",40515);}
         var types=result.Columns.Select(column=>column.SqlType??ComparisonHost.ToSqlType(AuthorProcedure.SqlTypeOf(column.Type,column.IsNullable))).ToArray();
         var columns=result.Columns.Select((column,index)=>new ColumnMetadata(column.Name,types[index].ClrType,types[index].Name,
             column.IsNullable,false,index,types[index].Length,types[index].Precision,types[index].Scale,types[index].Collation)).ToArray();
         TdsPacketWriter.ValidateMetadata(columns);
+        this.RowsWritten=0;
         this.results.Add(new(columns,SqlQueryResult.StoreRows(storage,Rows()),-1){
             StatementKind=SqlCommandKind.Select,
             SuppressRowCountNotification=this.suppressRowCountNotification||result.SuppressRowCountNotification
@@ -332,6 +356,7 @@ internal sealed class AuthorProcedureOutput(ExecutionScope storage,CancellationT
                     if(value is null&&!columns[i].IsNullable){throw new InvalidDataException("A procedure result column is not nullable.");}
                     converted[i]=value;
                 }
+                this.RowsWritten++;
                 yield return converted;
             }
         }
@@ -340,4 +365,4 @@ internal sealed class AuthorProcedureOutput(ExecutionScope storage,CancellationT
 }
 
 internal sealed record ProcedureMutation(string Schema,string Table,Type RowType,Func<object,bool> Predicate,
-    (string Property,Func<object,object?> Value)? Assignment=null);
+    IReadOnlyList<(string Property,Func<object,object?> Value)>? Assignments=null);

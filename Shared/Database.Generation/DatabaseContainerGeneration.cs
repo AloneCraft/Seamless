@@ -1440,7 +1440,7 @@ internal sealed partial class DatabaseContainerGeneration:IIncrementalGenerator 
         if(constraints.Length>0){
             builder.AppendLine($"{indent}    protected override global::System.Action<global::Seamless.Transactions.TransactionScope?> DatabaseConstraintValidator=>this.__ValidateDatabaseConstraints;");
             builder.AppendLine($"{indent}    private void __ValidateDatabaseConstraints(global::Seamless.Transactions.TransactionScope? scope){{");
-            builder.AppendLine($"{indent}        IReader rows=new __ProcedureScope(this,scope,static (_,write)=>{{if(write)throw new global::System.InvalidOperationException(\"A database constraint cannot write to the database.\");}},table=>this.DatabaseConstraintReadScope(scope,table));");
+            builder.AppendLine($"{indent}        IReader rows=new __ProcedureScope(this,()=>scope,static (_,write)=>{{if(write)throw new global::System.InvalidOperationException(\"A database constraint cannot write to the database.\");}},table=>this.DatabaseConstraintReadScope(scope,table));");
             foreach(var constraint in constraints){
                 builder.AppendLine($"{indent}        if(!((global::System.Func<IReader,bool>){Identifier(constraint.Name)})(rows))throw new global::Seamless.Database.DatabaseConstraintViolationException({Literal(constraint.Name)});");
             }
@@ -1850,7 +1850,9 @@ internal sealed partial class DatabaseContainerGeneration:IIncrementalGenerator 
         const string scope="global::Seamless.Transactions.TransactionScope?";
         const string demand="global::System.Action<string,bool>";
         builder.AppendLine($"{indent}    internal object __OpenViewReader(global::System.Type receiver,{scope} scope)=>this.__OpenProcedureReceiver(receiver,scope,static (_,write)=>{{if(write)throw new global::System.InvalidOperationException(\"A view cannot write to the database.\");}});");
-        builder.AppendLine($"{indent}    private object __OpenProcedureReceiver(global::System.Type receiver,{scope} scope,{demand} demand)=>new __ProcedureScope(this,scope,demand).Open(receiver);");
+        builder.AppendLine($"{indent}    private object __OpenProcedureReceiver(global::System.Type receiver,{scope} scope,{demand} demand)=>new __ProcedureScope(this,()=>scope,demand).Open(receiver);");
+        // 文ごとに確定する手続きは、途中で取引が始まり、終わる。表に触るたびに、いまの取引を見る。
+        builder.AppendLine($"{indent}    private object __OpenLiveProcedureReceiver(global::System.Type receiver,global::System.Func<{scope}> scope,{demand} demand)=>new __ProcedureScope(this,scope,demand).Open(receiver);");
         builder.AppendLine($"{indent}    private sealed class __ProcedureRows<T>(global::System.Collections.Generic.IEnumerable<T> rows):global::Seamless.Collections.ISet<T>{{");
         builder.AppendLine($"{indent}        public int Count=>global::System.Linq.Enumerable.Count(rows);");
         builder.AppendLine($"{indent}        public bool Contains(T row)=>global::System.Linq.Enumerable.Contains(rows,row);");
@@ -1866,14 +1868,14 @@ internal sealed partial class DatabaseContainerGeneration:IIncrementalGenerator 
         builder.AppendLine($"{indent}    protected override object? CreateManagementReader(global::System.Type readerType)=>{readOnly}?this.__OpenViewReader(readerType,null):null;");
         void Emit(ObjectDeclaration[] items,string prefix,string type,string level){
             var root=prefix.Length==0;
-            var parameters=root?$"{className} owner,{scope} scope,{demand} demand,global::System.Func<string,{scope}>? readScope=null":"__ProcedureScope root";
+            var parameters=root?$"{className} owner,global::System.Func<{scope}> scope,{demand} demand,global::System.Func<string,{scope}>? readScope=null":"__ProcedureScope root";
             if(!root){entries.Add((prefix,type));}
             var scopeSource=root?",__IQueryScopeSource,__IExpandedPredicateReader":"";
             builder.AppendLine($"{level}private sealed class {type}({parameters}):{TransactionInterface(prefix)}{scopeSource}{{");
             var parent=root?"this":"root";
             if(root){
                 builder.AppendLine($"{level}    internal readonly {className} Owner=owner;");
-                builder.AppendLine($"{level}    internal readonly {scope} Scope=scope;");
+                builder.AppendLine($"{level}    internal {scope} Scope=>scope();");
                 builder.AppendLine($"{level}    internal readonly {demand} Demand=demand;");
                 builder.AppendLine($"{level}    internal {scope} ReadScope(string table)=>readScope is null?this.Scope:readScope(table);");
                 builder.AppendLine($"{level}    global::Seamless.Execution.ExecutionScope __IQueryScopeSource.CreateQueryScope()=>this.Owner.CreateGeneratedQueryScope(this.Scope);");

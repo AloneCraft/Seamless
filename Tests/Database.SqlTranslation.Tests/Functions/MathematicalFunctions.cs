@@ -1,3 +1,4 @@
+using Seamless.Database.SqlServer.Functions;
 using F=Seamless.Database.SqlServer.Functions.MathematicalFunctions;
 using static Database.SqlServer.Functions.Tests.SqlServerOracle;
 namespace Database.SqlServer.Functions.Tests;
@@ -54,7 +55,28 @@ public sealed class MathematicalFunctions{
             ("DEGREES(PI())",()=>F.Degrees(Math.PI)),
             ("RADIANS(180)",()=>F.Radians(180)),
             ("RADIANS(CAST(180 AS float))",()=>F.Radians(180d)),
-            ("DEGREES(1)",()=>F.Degrees(1))
+            ("DEGREES(1)",()=>F.Degrees(1)),
+            ("DEGREES(2147483647)",()=>F.Degrees(int.MaxValue)),
+            ("DEGREES(CAST(9223372036854775807 AS bigint))",()=>F.Degrees(long.MaxValue)),
+            ("RADIANS(CAST(9223372036854775807 AS bigint))",()=>F.Radians(long.MaxValue)),
+            ("RADIANS(999.99)",()=>SqlArithmetic.Fit(F.Radians(999.99m),38,18)),
+            ("DEGREES(1.0)",()=>SqlArithmetic.Fit(F.Degrees(1.0m),38,18)),
+            ("CEILING(CAST(5000000000 AS bigint))",()=>F.Ceiling(5000000000L)),
+            ("FLOOR(-7)",()=>F.Floor(-7)),
+            ("ROUND(CAST(9223372036854775807 AS bigint),-10)",()=>F.Round(long.MaxValue,-10)),
+            ("ROUND(CAST(9223372036854775807 AS bigint),-1)",()=>F.Round(long.MaxValue,-1)),
+            ("ROUND(CAST(-9223372036854775807 AS bigint),-3,1)",()=>F.Round(-9223372036854775807L,-3,1)),
+            ("POWER(2.0,0.5)",()=>SqlArithmetic.Fit(F.Power(2.0m,0.5d),38,1)),
+            ("POWER(10.0,28)",()=>SqlArithmetic.Fit(F.Power(10.0m,28d),38,1)),
+            ("POWER(0,-1)",()=>F.Power(0,-1d)),
+            ("POWER(0e0,-1)",()=>F.Power(0d,-1d)),
+            ("POWER(0.0,-1)",()=>F.Power(0m,-1d)),
+            ("POWER(0e0,0)",()=>F.Power(0d,0d)),
+            ("POWER(1e200,2)",()=>F.Power(1e200,2d)),
+            ("POWER(-2e0,0.5)",()=>F.Power(-2d,0.5d)),
+            ("POWER(CAST(10 AS bigint),19)",()=>F.Power(10L,19d)),
+            ("SQUARE(1e200)",()=>F.Square(1e200)),
+            ("EXP(1000)",()=>F.Exp(1000))
         );
     }
 }

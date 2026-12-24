@@ -42,6 +42,26 @@ public sealed class DateAndTimeFunctions{
             Assert.Equal(D("2004-06-30T23:59:59.9970000"),SqlTemporal.ToDateTime(F.DateAdd(SqlDatePart.Millisecond,-2,date)));
         }
     }
+    /// <summary>datetime は 1/300 秒刻みの値として、ミリ秒・マイクロ秒を数え、桁の多い datetime2 へ変わる。</summary>
+    [SqlServerFact,Trait("Category","SqlServer")]public void DateTimeFractionsMatchSqlServer(){
+        var cases=new List<(string,Func<object?>)>();
+        foreach(var text in new[]{"2020-01-01T00:00:00.000","2020-01-01T00:00:00.003","2020-01-01T00:00:00.007","2020-01-01T00:00:00.010","2020-01-01T10:20:30.123","2020-01-01T23:59:59.997","9999-12-31T23:59:59.997"}){
+            DateTime? Exact(byte scale=7)=>SqlTemporal.ToDateTime2(D(text),scale,SqlTemporalType.DateTime);
+            cases.Add(($"DATEPART(millisecond,{Dt(text)})",()=>F.DatePart(Session,SqlDatePart.Millisecond,Exact())));
+            cases.Add(($"DATEPART(microsecond,{Dt(text)})",()=>F.DatePart(Session,SqlDatePart.Microsecond,Exact())));
+            cases.Add(($"DATEDIFF_BIG(microsecond,{Dt("2020-01-01T00:00:00.007")},{Dt(text)})",()=>F.DateDiffBig(SqlDatePart.Microsecond,SqlTemporal.ToDateTime2(D("2020-01-01T00:00:00.007"),7,SqlTemporalType.DateTime),Exact())));
+            for(byte digits=0;digits<=7;digits++){
+                var scale=digits;
+                cases.Add(($"CAST({Dt(text)} AS datetime2({scale}))",()=>Exact(scale)));
+            }
+        }
+        foreach(var text in new[]{"1752-12-31T23:59:59.9999999","1752-12-31T23:59:59.9983334","1752-12-31T23:59:59.9983333","9999-12-31T23:59:59.9999999","1753-01-01T00:00:00.0016667"}){
+            cases.Add(($"CAST({Dt2(text)} AS datetime)",()=>SqlTemporal.ToDateTime(D(text))));
+            cases.Add(($"CAST({Dt2(text)} AS datetime2(3))",()=>SqlTemporal.ToDateTime2(D(text),3)));
+        }
+        cases.Add(($"DATEDIFF_BIG(nanosecond,{Dt2("0001-01-01")},{Dt2("9999-12-31")})",()=>F.DateDiffBig(SqlDatePart.Nanosecond,D("0001-01-01"),D("9999-12-31"))));
+        Check([..cases]);
+    }
     [SqlServerFact,Trait("Category","SqlServer")]public void MatchesSqlServer(){
         Check(
             ("YEAR("+Dt2("2004-07-01")+")",()=>F.Year(D("2004-07-01"))),

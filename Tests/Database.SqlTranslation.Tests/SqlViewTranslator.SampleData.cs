@@ -32,7 +32,7 @@ public sealed partial class SqlViewTranslator{
             if(!translations.Any(static translation=>translation.Succeeded)){
                 continue;
             }
-            var compiled=TranslationCompiler.Compile(database.Name,TranslationCompiler.StubSource(database.Catalog,database.Relations,translations),translator.SourceFile(translations));
+            var compiled=TranslationCompiler.Compile(database.Name,TranslationCompiler.StubSource(database.Catalog,database.Relations,translations),translator.SourceFile(translations,textRules:true));
             Assert.True(compiled.Assembly is not null,string.Join("\n",compiled.Errors.Take(10)));
             var assembly=compiled.Assembly!;
             var builder=new SqlConnectionStringBuilder(connectionString){InitialCatalog=database.Name};

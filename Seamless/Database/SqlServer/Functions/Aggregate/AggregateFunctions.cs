@@ -178,11 +178,14 @@ public static class AggregateFunctions{
     private static T? Extreme<T>(IEnumerable<T?> values,int direction)where T:struct,IComparable<T>{
         T? best=null;
         foreach(var value in values){
-            if(value is{} number&&(best is not{} current||number.CompareTo(current)*direction>0)){
+            if(value is{} number&&(best is not{} current||Compare(number,current)*direction>0)){
                 best=number;
             }
         }
         return best;
+
+        // uniqueidentifier の大小は、.NET の Guid と並びが違う。
+        static int Compare(T left,T right)=>left is Guid a&&right is Guid b?new global::System.Data.SqlTypes.SqlGuid(a).CompareTo(new global::System.Data.SqlTypes.SqlGuid(b)):left.CompareTo(right);
     }
     private static string? Extreme(IEnumerable<string?> values,SqlCollation collation,int direction){
         string? best=null;

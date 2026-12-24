@@ -93,10 +93,10 @@ public sealed class SqlViewTranslator(TranslationCatalog catalog){
                 if(fixedComparison||requiresDefaultDateTime){bound=candidate;}
             }
             var types=columns.Select(static column=>column.Type).ToList();
-            var expression=new CSharpEmitter(offerImportedLeftPrimaryKey:this.catalog.UseNamespaceReaders)
+            var expression=new CSharpEmitter(offerImportedLeftPrimaryKey:this.catalog.UseNamespaceReaders){TextRules=this.catalog.TextRules}
                 .Query(bound,rowType,types,preserveDuplicateRows,useClrResultTypes);
             if(requiresDefaultDateTime){
-                var unchanged=new CSharpEmitter(offerImportedLeftPrimaryKey:this.catalog.UseNamespaceReaders)
+                var unchanged=new CSharpEmitter(offerImportedLeftPrimaryKey:this.catalog.UseNamespaceReaders){TextRules=this.catalog.TextRules}
                     .Query(original,rowType,types,preserveDuplicateRows,useClrResultTypes);
                 var site=CSharpNames.String(schema+"."+name);
                 var choice=fixedComparison
@@ -122,7 +122,8 @@ public sealed class SqlViewTranslator(TranslationCatalog catalog){
         _=>false
     };
     /// <summary>訳したビューをまとめて1つの C# ファイルにする。訳せなかったものは含めない。</summary>
-    public string SourceFile(IEnumerable<ViewTranslation> translations){
+    /// <param name="textRules">文字の比べ方の型も、このファイルに入れるか。ビューだけを組み立てるときに使う。</param>
+    public string SourceFile(IEnumerable<ViewTranslation> translations,bool textRules=false){
         var succeeded=translations.Where(static translation=>translation.Succeeded).ToList();
         var builder=new StringBuilder();
         builder.Append("#nullable enable\n#pragma warning disable CS8981\n");
@@ -149,6 +150,7 @@ public sealed class SqlViewTranslator(TranslationCatalog catalog){
             builder.Append("        }\n    }\n");
         }
         builder.Append("}\n");
+        if(textRules){builder.Append(TextRuleSource.Create(this.catalog.RootNamespace,this.catalog.DatabaseCollation,[builder.ToString()]));}
         return builder.ToString();
     }
     private BoundQuery WithExpandedViewPredicate(BoundQuery query,out bool requiresDefaultDateTime){

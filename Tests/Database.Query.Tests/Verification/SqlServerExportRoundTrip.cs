@@ -162,14 +162,14 @@ public sealed class SqlServerExportRoundTrip(ITestOutputHelper output){
         ])],"Latin1_General_100_BIN2");
         var generated=CSharpDatabaseGenerator.CombineImportedSource(CSharpDatabaseGenerator.Generate(catalog,new ViewImportOptions(new SqlServerViewTranslator())));
         var source=Assert.Single(generated.Files).Content;
-        Assert.Contains("ConversionFunctions.MoneyToInteger(",source);
-        Assert.Contains("ConversionFunctions.ToInteger(",source);
+        // smallmoney から整数へは四捨五入、decimal から整数へは切り捨て。どちらも専用の関数を使わない。
+        Assert.DoesNotContain("ConversionFunctions.",source);
         var analysis=new NativeDatabaseCompiler().Analyze(NativeCompilationSnapshot.Create(generated.SchemaFingerprint,
             generated.Files.Select(file=>new NativeSourceFile(file.RelativePath,file.Content)).ToArray()),generated.TypeFullName);
         Assert.Empty(analysis.Diagnostics);
         var commands=new VendorSqlGenerator().Generate(analysis.Database,SqlVendor.SqlServer);
         Assert.Empty(commands.Diagnostics);
-        Assert.Contains("CONVERT(smallmoney,",Assert.Single(commands.Queries,query=>query.Name=="Amounts").Sql,StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("2 AS [MoneyValue],1 AS [DecimalValue]",Assert.Single(commands.Queries,query=>query.Name=="Amounts").Sql,StringComparison.Ordinal);
         Assert.Equal(2L,ConversionFunctions.MoneyToInteger(1.5m,int.MinValue,int.MaxValue,"int",small:true));
         Assert.Equal(-2L,ConversionFunctions.MoneyToInteger(-1.5m,int.MinValue,int.MaxValue,"int",small:true));
         var total=ConversionFunctions.MoneyToInteger(1.5m,int.MinValue,int.MaxValue,"int",small:true);
@@ -847,7 +847,7 @@ public sealed class SqlServerExportRoundTrip(ITestOutputHelper output){
                     try{db.dbo.Products.Update(new ImportedRuleWrites.Keys.dbo.Products(1),row=>new(new(1),row.Class,"X "));return false;}
                     catch(global::Seamless.Database.TableCheckException error)when(error.ConstraintName=="CK_Product_Code"){}
                     try{db.dbo.Products.Insert(new(new(3),"ʜ",null));return false;}
-                    catch(global::System.NotSupportedException error)when(error.Message.Contains("CK_Product_Class")&&error.Message.Contains("ASCII")){}
+                    catch(global::Seamless.Database.TableCheckException error)when(error.ConstraintName=="CK_Product_Class"){}
                     if(db.dbo.Products.ContainsKey(new(3))||db.dbo.Products[new(1)].Code!="x"){return false;}
                     return db.dbo.Items.InsertRange([new(new(4),1,before),new(new(6),5,before)])==2
                         &&db.dbo.Items.Count==5&&db.dbo.Audit.Count==6;
@@ -1067,8 +1067,7 @@ public sealed class SqlServerExportRoundTrip(ITestOutputHelper output){
             var plan=SqlServerDatabaseExporter.Prepare(SeamlessCatalogReader.Read(type),new("","FixedTextChecks"),type);
             var checks=Assert.Single(Assert.Single(plan.Target.Schemas).Tables).CheckConstraints.ToDictionary(static check=>check.Name,StringComparer.Ordinal);
             foreach(var check in table.CheckConstraints){
-                Assert.Equal(SqlServerConstraintExpression.Parse(check.Definition,check:true)!.ToSql(),
-                    (checks[check.Name].Expression??SqlServerConstraintExpression.Parse(checks[check.Name].Definition,check:true))!.ToSql());
+                Assert.True(ImportedTableRules.SameCheck(table,check.Definition,checks[check.Name].Definition),checks[check.Name].Definition);
             }
         }finally{context.Unload();}
     }
@@ -1173,7 +1172,7 @@ public sealed class SqlServerExportRoundTrip(ITestOutputHelper output){
             var edited=generated.Files.Select(source=>source==rule
                 ?source with{Content=source.Content.Replace("Score=>7","Score=>9",StringComparison.Ordinal)
                     .Replace("row.Score>6","row.Score>2",StringComparison.Ordinal)
-                    .Replace("CheckAsciiLiteral(\"OLD\")","CheckAsciiLiteral(\"NEW\")",StringComparison.Ordinal)
+                    .Replace("\"OLD\"","\"NEW\"",StringComparison.Ordinal)
                     .Replace("Score:item.Score","Score:42",StringComparison.Ordinal)}
                 :source);
             var after=TranslatedViewImport.Compile(context,generated with{Files=[..edited,new("Rules.cs",definition)]});
@@ -1748,7 +1747,7 @@ public sealed class SqlServerExportRoundTrip(ITestOutputHelper output){
                 new TableCatalog("Audit",[id,score],new("PK_Audit",[new("Id",false)]))])
         ],"SQL_Latin1_General_CP1_CI_AS"),new ViewImportOptions(new SqlServerViewTranslator()));
         var rule=Assert.Single(generated.Files,static file=>file.RelativePath=="TableRules/dbo/Items.cs");
-        Assert.Contains("row.Score,4",rule.Content,StringComparison.Ordinal);
+        Assert.Contains("row.Score!=null&&row.Score!=4",rule.Content,StringComparison.Ordinal);
         const string probe="""
             public static class Probe {
                 public static int[] Run(){
@@ -1783,7 +1782,7 @@ public sealed class SqlServerExportRoundTrip(ITestOutputHelper output){
             var before=TranslatedViewImport.Compile(beforeContext,generated with{Files=[..generated.Files,new("Probe.cs",probe)]});
             Assert.Equal(new[]{2,4},Run(before));
             var edited=generated.Files.Select(file=>file==rule
-                ?file with{Content=file.Content.Replace("row.Score,4","row.Score,3",StringComparison.Ordinal)}:file);
+                ?file with{Content=file.Content.Replace("row.Score!=4","row.Score!=3",StringComparison.Ordinal)}:file);
             var after=TranslatedViewImport.Compile(afterContext,generated with{Files=[..edited,new("Probe.cs",probe)]});
             Assert.Equal(new[]{3,4},Run(after));
             Assert.Equal(true,after.GetType("Probe",true)!.GetMethod("RollsBack")!.Invoke(null,null));
@@ -1866,6 +1865,10 @@ public sealed class SqlServerExportRoundTrip(ITestOutputHelper output){
         var omitted=generated.Compatibility.Where(issue=>issue.Code=="ROUTINE_SQL_SERVER_RESTORE").ToArray();
         Assert.Equal(routines.Where(routine=>routine.Kind==RoutineKind.StoredProcedure).Select(routine=>routine.Name).Order(),
             omitted.Select(issue=>issue.Name).Order());
+        Assert.All(omitted,issue=>{
+            Assert.Contains("C# に変換できない処理がある",issue.Difference);
+            Assert.NotEmpty(issue.Workarounds);
+        });
         var source=Assert.Single(generated.Files).Content;
         Assert.Single(global::System.Text.RegularExpressions.Regex.Matches(source,@"partial class DatabaseContainer\b"));
         Assert.DoesNotContain("GeneratedSchemaFingerprint",source);
@@ -5318,7 +5321,11 @@ public sealed class SqlServerExportRoundTrip(ITestOutputHelper output){
             yield return $"{name}: 副索引が違う (元 {expected.SecondaryIndexes.Count} / 書き出し先 {actual.SecondaryIndexes.Count})";
         }
         if(Set(expected.ForeignKeys.Select(key=>ForeignKey(PublishedName(expected.Name,key,actual))))!=Set(actual.ForeignKeys.Select(ForeignKey))){yield return $"{name}: 外部キーが違う 元 {Set(expected.ForeignKeys.Select(ForeignKey))} / 書き出し先 {Set(actual.ForeignKeys.Select(ForeignKey))}";}
-        if(Set(expected.CheckConstraints.Select(Check))!=Set(actual.CheckConstraints.Select(Check))){yield return $"{name}: CHECK が違う 元 {Set(expected.CheckConstraints.Select(Check))} / 書き出し先 {Set(actual.CheckConstraints.Select(Check))}";}
+        // 公開した C# から戻した検査は、upper や IS NULL の書き方が変わることがある。通す行が同じなら同じ制約とみなす。
+        var sameChecks=expected.CheckConstraints.Count==actual.CheckConstraints.Count&&expected.CheckConstraints.All(check=>
+            actual.CheckConstraints.SingleOrDefault(item=>item.Name==check.Name) is{} returned&&check.IsDisabled==returned.IsDisabled&&check.IsNotTrusted==returned.IsNotTrusted
+                &&(Check(check)==Check(returned)||ImportedTableRules.SameCheck(expected,check.Definition,returned.Definition)));
+        if(!sameChecks){yield return $"{name}: CHECK が違う 元 {Set(expected.CheckConstraints.Select(Check))} / 書き出し先 {Set(actual.CheckConstraints.Select(Check))}";}
         foreach(var trigger in expected.Triggers){
             var restored=actual.Triggers.SingleOrDefault(item=>item.Name==trigger.Name);
             if(restored is null){yield return $"{name}.{trigger.Name}: 書き出し先にトリガーが無い";continue;}

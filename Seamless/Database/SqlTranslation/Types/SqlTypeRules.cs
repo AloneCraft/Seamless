@@ -25,6 +25,7 @@ internal static class SqlTypeRules{
     public static bool IsExactNumeric(SqlTypeDescriptor type)=>IsInteger(type)||type.Name is "decimal" or "money" or "smallmoney";
     public static bool IsNumeric(SqlTypeDescriptor type)=>IsExactNumeric(type)||type.Name is "float" or "real";
     public static bool IsDecimal(SqlTypeDescriptor type)=>type.Name is "decimal" or "money" or "smallmoney";
+    public static bool IsMoney(SqlTypeDescriptor type)=>type.Name is "money" or "smallmoney";
     public static bool IsTemporal(SqlTypeDescriptor type)=>type.Name is "date" or "datetime" or "datetime2" or "smalldatetime";
     /// <summary>式の中での C# の型(NULL 許容)。扱えない型は例外。</summary>
     public static string ClrType(SqlTypeDescriptor type)=>type.Name switch{
@@ -126,10 +127,11 @@ internal static class SqlTypeRules{
             }
             return new(name,length,null,null,left.Collation??right.Collation);
         }
+        // money と整数・money どうしは、decimal にせず money のまま。
+        if(IsMoney(left)&&right.Name!="decimal"&&IsExactNumeric(right)||IsMoney(right)&&left.Name!="decimal"&&IsExactNumeric(left)){
+            return Precedence(right)>Precedence(left)?right:left;
+        }
         if(IsDecimal(left)&&IsDecimal(right)||IsDecimal(left)&&IsInteger(right)||IsInteger(left)&&IsDecimal(right)){
-            if(left.Name==right.Name&&left.Name is "money" or "smallmoney"){
-                return left;
-            }
             var (p1,s1)=Shape(left);
             var (p2,s2)=Shape(right);
             var integral=Math.Max(p1-s1,p2-s2);
@@ -138,6 +140,9 @@ internal static class SqlTypeRules{
                 scale=Math.Max(0,38-integral);
             }
             return Decimal(integral+scale,scale);
+        }
+        if(left.Name=="datetime2"&&right.Name=="datetime2"){
+            return (right.Scale??7)>(left.Scale??7)?right:left;
         }
         if(Precedence(right)>Precedence(left)){
             return right;
@@ -192,6 +197,9 @@ internal static class SqlTypeRules{
                 if(operation is '*' or '/'){
                     // 精度が38を超えるとき、整数部を残し、桁は6より小さくしない(SQL Server の規則)。
                     scale=Math.Max(Math.Min(scale,38-integral),Math.Min(scale,6));
+                }else if(operation is '+' or '-'){
+                    // 繰り上がりの1桁は、小数の桁を削ってまでは残さない。
+                    scale=Math.Max(0,Math.Min(scale,38-Math.Max(p1-s1,p2-s2)));
                 }else{
                     scale=Math.Max(0,Math.Min(scale,38-integral));
                 }

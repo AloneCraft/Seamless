@@ -355,9 +355,6 @@ public sealed partial class SqlExecutionEngine{
             using var context=DatabaseRegistry.EnterSqlSession(session);
             var generation=catalog.Generation;
             using var scope=catalog.EnterProcedure(name,out var routine);
-            if(routine.KeyedUpdate is{} keyedUpdate){
-                return this.ExecuteKeyedUpdate(name,routine,keyedUpdate,session,catalog,bindArguments,publishReturnStatus);
-            }
             if(routine.Author is{} authored){return this.ExecuteAuthorProcedure(name,authored,routine,session,catalog,bindArguments,publishOutputs,publishReturnStatus);}
             var definition=routine.Definition!;
             if(ParseAuthorizedStatement(definition) is not ProcedureStatementBody{Options.Count:0,IsForReplication:false} procedure){
@@ -591,6 +588,9 @@ public sealed partial class SqlExecutionEngine{
     private IReadOnlyList<QueryResult> ExecuteAuthorProcedure(SqlObjectName name,AuthorProcedure author,DatabaseRoutineDefinition routine,SessionContext session,
         HttpAuthorizedSqlCatalog? catalog,Func<IReadOnlyList<SqlParameter>,IReadOnlySet<string>?,IReadOnlyDictionary<string,object?>> bindArguments,
         Action<IReadOnlyList<SqlParameter>,IReadOnlyDictionary<string,object?>>? publishOutputs,Action<int>? publishReturnStatus){
+        if(author.RunsByStatement){
+            return this.ExecuteStatementProcedure(name,author,routine,session,catalog,bindArguments,publishOutputs,publishReturnStatus);
+        }
         var definition=routine.Catalog!;
         var parameters=author.Parameters(definition);
         var output=definition.Parameters.Where(parameter=>parameter.IsOutput).Select(parameter=>parameter.Name).ToHashSet(StringComparer.OrdinalIgnoreCase);
@@ -738,9 +738,13 @@ public sealed partial class SqlExecutionEngine{
         return(target,"SELECT CASE WHEN "+Text(branch.Predicate)+" THEN 1 ELSE 0 END","SELECT "+Text(expression));
         string Text(TSqlFragment fragment)=>definition.Substring(fragment.StartOffset,fragment.FragmentLength);
     }
-    internal static object? ProcedureDefault(ScalarExpression? expression,SqlType type)=>SqlScalarConversion.Assign(expression switch{
+    internal static object? ProcedureDefault(ScalarExpression? expression,SqlType type)=>SqlScalarConversion.AssignVariable(expression switch{
         null or NullLiteral=>null,
         StringLiteral text=>text.Value,
+        // 引用符の無い名前は、文字の定数と同じ。
+        IdentifierLiteral name=>name.Value,
+        UnaryExpression{UnaryExpressionType:UnaryExpressionType.Negative,Expression:RealLiteral value}=>-double.Parse(value.Value,global::System.Globalization.CultureInfo.InvariantCulture),
+        UnaryExpression{UnaryExpressionType:UnaryExpressionType.Negative,Expression:Literal{LiteralType:LiteralType.Integer or LiteralType.Numeric} value}=>-decimal.Parse(value.Value,global::System.Globalization.CultureInfo.InvariantCulture),
         IntegerLiteral value=>decimal.Parse(value.Value,global::System.Globalization.CultureInfo.InvariantCulture),
         NumericLiteral value=>decimal.Parse(value.Value,global::System.Globalization.CultureInfo.InvariantCulture),
         RealLiteral value=>double.Parse(value.Value,global::System.Globalization.CultureInfo.InvariantCulture),
@@ -752,7 +756,8 @@ public sealed partial class SqlExecutionEngine{
         =>columns.Select((c,i)=>new ColumnMetadata(c.Name,c.Type.ClrType,c.Type.Name,c.IsNullable,false,i,c.Type.Length,c.Type.Precision,c.Type.Scale,c.Type.Collation,sourceDatabase:c.Source?.Database??database,sourceSchema:c.Source?.Schema,sourceTable:c.Source?.Name)).ToArray();
     internal static bool SupportsOutput(SqlType type)=>type.Name.ToLowerInvariant() switch{
         "bit" or "tinyint" or "smallint" or "int" or "bigint" or "decimal" or "numeric" or "real" or "float" or "uniqueidentifier"=>true,
-        "nvarchar" or "nchar" or "varchar" or "char" or "binary" or "varbinary"=>type.Length is >0 and <=4000,
+        "money" or "smallmoney" or "date" or "time" or "datetime" or "smalldatetime" or "datetime2" or "datetimeoffset"=>true,
+        "nvarchar" or "nchar" or "varchar" or "char" or "binary" or "varbinary"=>type.Length is null or -1 or >0 and <=8000,
         _=>false
     };
     private QueryResult SetIdentityInsert(SetIdentityInsertStatement statement,SessionContext session,
@@ -894,21 +899,21 @@ public sealed partial class SqlExecutionEngine{
             },atomicUpdate:true);
     }
 
-    internal int ExecuteProcedureMutation(DatabaseRegistration target,SessionContext session,ProcedureMutation mutation,HttpAuthorizedSqlCatalog? catalog=null){
-        var kind=mutation.Assignment is null?SqlCommandKind.Delete:SqlCommandKind.Update;
+    internal int ExecuteProcedureMutation(DatabaseRegistration target,SessionContext session,ProcedureMutation mutation,HttpAuthorizedSqlCatalog? catalog=null,Action? rowsWritten=null){
+        var kind=mutation.Assignments is null?SqlCommandKind.Delete:SqlCommandKind.Update;
         return this.ExecuteMutation(null,"",session,target,null,null,demandMutation:catalog is null?null:catalog.DemandMutation,
             preparedMutation:(adapter,authorize,markExecuting)=>{
                 if(adapter is not InProcessDatabaseAdapter declared){throw new SqlQueryException("A declared table is required.",40515);}
                 var command=declared.BindProcedureMutation(mutation,authorize);
                 markExecuting();
                 return command;
-            },triggerProcedureCatalog:catalog,preparedKind:kind).RowsAffected;
+            },triggerProcedureCatalog:catalog,preparedKind:kind,rowsWritten:rowsWritten).RowsAffected;
     }
 
     private QueryResult ExecuteMutation(TSqlStatement? statement,string sql,SessionContext session,DatabaseRegistration current,IReadOnlyList<SqlParameter>? parameters,IReadOnlyDictionary<string,object?>? values,SqlQueryEngine? protectedQueries=null,Action<string,IDatabaseAdapter,TableMetadata,SqlCommandKind>? demandMutation=null,Action? requireCurrentProcedure=null,
         Func<IDatabaseAdapter,Action<TableMetadata>?,Action,ParsedCommand>? preparedMutation=null,HttpAuthorizedSqlCatalog? triggerProcedureCatalog=null,bool atomicUpdate=false,
         Func<SqlQueryPlan>? prepareInsertSource=null,IReadOnlyDictionary<string,object?>? insertSourceValues=null,DmlCompilation dmlCompilation=DmlCompilation.Default,
-        SqlCommandKind? preparedKind=null){
+        SqlCommandKind? preparedKind=null,Action? rowsWritten=null){
             using var statementClock=session.BeginStatement();
             using var foreignKeys=session.BeginForeignKeyChecks(this.registry.GatewayTransactions?.QueryExecutionOptions(session.CancellationToken).ParentBudget);
             var previousConstraintUpdate=session.ConstraintUpdate;
@@ -981,6 +986,8 @@ public sealed partial class SqlExecutionEngine{
                 else if(kind==SqlCommandKind.Insert){foreach(var row in command.SelectedInsertRows??command.InsertRows){count=checked(count+current.Adapter.ExecuteInsert(command.TableName,row,session));}}
                 else if(kind==SqlCommandKind.Update){count=current.Adapter.ExecuteUpdateExpressions(command.TableName,command.UpdateValues,command.Predicate,session);}
                 else{count=current.Adapter.ExecuteDelete(command.TableName,command.Predicate,session);}
+                // 行を選ぶ式が開いた読み取りを、トリガーと確定の前に閉じる。
+                rowsWritten?.Invoke();
                 if(triggerStatement is not null){
                     using var triggerIdentity=session.EnterIdentityScope(new SessionContext.IdentityScope());
                     triggerStatement.Complete();
@@ -1034,62 +1041,6 @@ public sealed partial class SqlExecutionEngine{
             }
             }finally{session.ConstraintUpdate=previousConstraintUpdate;session.ConstraintStatementDepth--;}
 
-    }
-
-    private IReadOnlyList<QueryResult> ExecuteKeyedUpdate(SqlObjectName name,DatabaseRoutineDefinition routine,
-        SqlServer.SqlServerKeyedUpdateProcedure program,SessionContext session,HttpAuthorizedSqlCatalog catalog,
-        Func<IReadOnlyList<SqlParameter>,IReadOnlySet<string>?,IReadOnlyDictionary<string,object?>> bindArguments,
-        Action<int>? publishReturnStatus){
-        var parameters=routine.Catalog!.Parameters.OrderBy(parameter=>parameter.Ordinal)
-            .Select(parameter=>new SqlParameter(parameter.Name,ComparisonHost.ToSqlType(parameter.Type),parameter.Type.IsNullable)).ToArray();
-        var values=bindArguments(parameters,null);
-        var registration=this.registry.Resolve(name.Database);
-        this.EnsureWritable(registration);
-        var update=program.UpdateSql();
-        var insert=program.InsertSql()!;
-        var updateStatement=ParseAuthorizedStatement(update) as UpdateStatement??throw new InvalidDataException("Invalid keyed procedure update.");
-        var insertStatement=ParseAuthorizedStatement(insert) as InsertStatement??throw new InvalidDataException("Invalid keyed procedure insert.");
-        var queries=new SqlQueryEngine(catalog,cacheCapacity:0);
-        using var identity=session.EnterIdentityScope(new());
-        var line=program.UpdateLine;
-        var completed=false;
-        var information=new List<string>();
-        registration.Adapter.BeginTransaction(session);
-        session.LastTransactionOperation=8;
-        try{
-            try{
-                using(session.EnterProcedureTry()){
-                    this.ExecuteMutation(updateStatement,update,session,registration,parameters,values,queries,catalog.DemandMutation,RequireCurrent,
-                        triggerProcedureCatalog:catalog);
-                    line=program.InsertLine!.Value;
-                    this.ExecuteMutation(insertStatement,insert,session,registration,parameters,values,queries,catalog.DemandMutation,RequireCurrent,
-                        triggerProcedureCatalog:catalog);
-                    session.CancellationToken.ThrowIfCancellationRequested();
-                    registration.Adapter.CommitTransaction(session);
-                    session.LastTransactionOperation=9;
-                }
-            }catch(SqlQueryException error) when(error.Number is not(229 or 3609 or 3961 or 40515)){
-                Rollback();
-                var handler=new SqlObjectName(name.Database,program.ErrorHandler.Schema,program.ErrorHandler.Name);
-                if(!this.ExecuteImportedErrorProcedure(handler,error,name.Schema+"."+name.Name,line,1,session,catalog,information)){throw;}
-            }
-            completed=true;
-        }finally{
-            if(!completed){Rollback();}
-        }
-        publishReturnStatus?.Invoke(0);
-        return information.Count==0?[QueryResult.Empty]:information.Select(QueryResult.Message).ToArray();
-
-        void RequireCurrent(){
-            using var scope=catalog.EnterProcedure(name,out var current);
-            if(!ReferenceEquals(routine,current)){throw new SqlQueryException("Catalog generation changed while executing the procedure.",3961);}
-        }
-        void Rollback(){
-            if(!session.IsInTransaction){return;}
-            registration.Adapter.RollbackTransaction(session);
-            session.LastTransactionOperation=10;
-            session.DiscardForeignKeyChecks();
-        }
     }
 
     private bool ExecuteTriggerErrorProcedure(string database,SqlServer.SqlServerImportedAfterTriggers.ErrorProcedure call,

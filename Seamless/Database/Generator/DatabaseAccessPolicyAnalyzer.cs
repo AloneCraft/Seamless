@@ -84,7 +84,8 @@ public sealed class DatabaseAccessPolicyAnalyzer:DiagnosticAnalyzer{
             }
             if(input.Parent is not IInvocationOperation consumer){return false;}
             if(consumer.TargetMethod.ContainingAssembly.Name=="Database"){return IsBuiltInDatabaseInput(compilation,consumer.TargetMethod,parameter);}
-            if(parameter.Ordinal!=0||!IsQueryOperator(compilation,consumer)){return false;}
+            // つないだ行は、1つ目も2つ目も同じ場所で読む。
+            if(parameter.Ordinal!=0&&consumer.TargetMethod.Name!="Concat"||!IsQueryOperator(compilation,consumer)){return false;}
             // EXISTS はその場で読み終え、列挙を外へ渡さない。
             if(consumer.TargetMethod.Name=="Any"){return true;}
             call=consumer;
@@ -124,10 +125,16 @@ public sealed class DatabaseAccessPolicyAnalyzer:DiagnosticAnalyzer{
                 ("Seamless.Database.SqlServer.Functions.SqlSubquery","Scalar","values") or
                 ("Seamless.Database.SqlServer.Functions.SqlCompare","In","comparisons") or
                 ("Seamless.Database.SqlServer.Functions.SqlRollup","Group","source") or
+                ("Seamless.Database.SqlServer.Functions.SqlTop","Take" or "TakePercent","rows" or "order") or
                 ("Seamless.Database.SqlServer.Functions.SqlProjection" or "Seamless.Database.SqlServer.Functions.XmlFunctions","ProjectRows","rows" or "projection") or
                 ("Seamless.Database.SqlServer.Functions.SqlRecursiveCte","Project","anchor" or "step" or "project") or
                 ("Seamless.Database.SqlServer.Functions.SqlRecursiveCte","CrossJoin","left" or "right") or
                 ("Seamless.Database.ResultSet",".ctor","Rows") or
+                // 手続きの窓口は、同じ取引の中でその場で読み終える。読む手段を後へ残さない。
+                ("Seamless.Database.IProcedureOutput","Write","result") or
+                ("Seamless.Database.IProcedureExecution","Assign","rows" or "result" or "assign") or
+                ("Seamless.Database.IProcedureExecution","Insert","rows") or
+                ("Seamless.Database.IProcedureExecution","UpdateWhere" or "DeleteWhere","predicate" or "values" or "read" or "output") or
                 ("Seamless.Linq.SetMergeWithExtensions","MergeRange","outer");
         }
         if(type.ContainingAssembly.Name=="Server"){
@@ -168,7 +175,7 @@ public sealed class DatabaseAccessPolicyAnalyzer:DiagnosticAnalyzer{
             &&parameter.Type is INamedTypeSymbol input&&input.Name is "IEnumerable" or "IOrderedEnumerable"){return true;}
         return (metadataName,definition.Name,parameter.Name) is
             ("System.Linq.Enumerable" or "Seamless.Linq.Enumerable","Join" or "GroupJoin","inner") or
-            ("System.Linq.Enumerable" or "Seamless.Linq.Enumerable","Union" or "Intersect" or "Except","second") or
+            ("System.Linq.Enumerable" or "Seamless.Linq.Enumerable","Union" or "Intersect" or "Except" or "Concat","second") or
             ("Seamless.Linq.Set","Union" or "Intersect" or "Except","first" or "second") or
             ("Seamless.Linq.Set","Join" or "JoinPairs" or "LeftJoinPairs" or "LeftJoinPairsWithPrimaryKey" or "GroupJoin","outer" or "inner") or
             ("Seamless.Linq.Set","Where" or "Select" or "SelectMany" or "GroupBy","source") or

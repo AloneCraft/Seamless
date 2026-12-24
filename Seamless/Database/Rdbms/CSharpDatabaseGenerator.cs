@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Security.Cryptography;
 using System.Text;
+using System.Text.RegularExpressions;
 using Seamless.Database.SqlServer;
 using Seamless.Database.SqlServer.Functions;
 
@@ -9,6 +10,7 @@ namespace Seamless.Database.Rdbms;
 public static partial class CSharpDatabaseGenerator {
     private const string SqlServerFunctions="global::Seamless.Database.SqlServer.Functions.";
     private const string SqlStatementSession=SqlServerFunctions+"SqlSession.ForCurrentStatement()";
+    // SQL の文が始まった時刻。1つの文の中では、何度読んでも同じ値になる。
     private const string SqlGetDate=SqlServerFunctions+"DateAndTimeFunctions.GetDate("+SqlStatementSession+")";
     public static GeneratedDatabase Generate(DatabaseCatalog catalog,bool preserveSqlRows=false,bool executableViews=false)=>Generate(catalog,preserveSqlRows,executableViews,false);
     public static GeneratedDatabase Generate(DatabaseCatalog catalog,bool preserveSqlRows,bool executableViews,bool runtimeSql)=>Generate(catalog,preserveSqlRows,executableViews,runtimeSql,false);
@@ -63,9 +65,9 @@ public static partial class CSharpDatabaseGenerator {
         var editableRules=viewImport is not null;
         var authoredTriggersEnabled=editableRules||collectible&&executableViews;
         if(schemas.SelectMany(static schema=>schema.Tables).Any(static table=>table.Columns.Any(column=>SqlServerImportedDefaults.CanApply(column.Source)))){
-            declarationVersion+=editableRules?"|ImportedDefaultRulesV3":"|ImportedDefaultInsertV2";
+            declarationVersion+=editableRules?"|ImportedDefaultRulesV4":"|ImportedDefaultInsertV2";
         }
-        if(editableRules){declarationVersion+="|ImportedCheckRulesV6|ImportedAfterInsertRulesV1|CalculatedGettersV5|TypedSqlServerValuesV1|TypedTableRulesV7|ProcedureDeclarationsV1";}
+        if(editableRules){declarationVersion+="|ImportedCheckRulesV7|ImportedAfterInsertRulesV2|CalculatedGettersV6|TypedSqlServerValuesV1|TypedTableRulesV7|ProcedureDeclarationsV1";}
         if(schemas.Any(schema=>schema.Routines.Any(routine=>routine.Source.Kind==RoutineKind.StoredProcedure))){
             declarationVersion+="|ResultSetRowCountV1";
         }
@@ -172,6 +174,7 @@ public static partial class CSharpDatabaseGenerator {
             files.Add(new("DecimalFormats.cs",source.ToString()));
         }
         // [宣言の形] 表は Tables.<スキーマ> に [Key] 付きで書き、キーの型とコンテナの表のプロパティは DB の生成器が作る。
+        var tableTextRules=Seamless.Database.SqlTranslation.TextRuleSource.For(typeNamespace,catalog.DefaultCollation);
         // ビューを取り込む場合は、変換できた定義から型付きC#を生成する。
         // 指定が無ければ、取り込んだ時点の写しを表として出す(SQL Server へ直接問い合わせる実行用のビューは、行の型だけ Views.<スキーマ> に出す)。
         // 関数・手続きの結果の行は Functions・Procedures に出す。
@@ -184,8 +187,8 @@ public static partial class CSharpDatabaseGenerator {
                             "COMPUTED_GETTER_NOT_TRANSLATED","計算式を C# の getter に変換できません。",[]));
                     }
                 }
-                var checks=editableRules?EditableChecks(table):new Dictionary<string,string>(StringComparer.Ordinal);
-                var triggers=EditableInsertTriggers(catalog,schemas,schema,table,typeNamespace,editableRules);
+                var checks=editableRules?EditableChecks(table,tableTextRules):new Dictionary<string,string>(StringComparer.Ordinal);
+                var triggers=EditableInsertTriggers(catalog,schemas,schema,table,typeNamespace,editableRules,tableTextRules);
                 var authoredTriggers=new Dictionary<string,AuthoredSqlTrigger>(StringComparer.Ordinal);
                 if(authoredTriggersEnabled){
                     var body=CreateAuthoredTriggerSource(catalog,typeNamespace,schema,table,triggers,authoredTriggers,fullRowTables);
@@ -305,11 +308,19 @@ public static partial class CSharpDatabaseGenerator {
                 }
             }
         }
+        // DB の既定の照合順序を読めないときは、列の比べ方だけを書く。符号の順の照合順序を渡すと、DB の既定の比べ方は書かれない。
+        var textCollation=catalog.DefaultCollation is{} defaultCollation&&!IsReadable(defaultCollation)?"Latin1_General_BIN2":catalog.DefaultCollation;
+        if(Seamless.Database.SqlTranslation.TextRuleSource.Create(typeNamespace,textCollation,files.Select(static file=>file.Content)) is{} textRules){files.Add(new("TextRules.cs",Header()+textRules));}
         for(var index=0;index<files.Count;index++){
             var file=files[index];
             files[index]=file with{Content=FormatGeneratedSource(file.Content)};
         }
         return new(catalog.Name,FileName(databaseName),fingerprint,files.AsReadOnly(),tables){Routines=routines.AsReadOnly(),RootNamespace=runtimeSql?typeNamespace:null,IsCollectible=collectible,Compatibility=compatibility.AsReadOnly(),Views=views?.Views??[]};
+
+        static bool IsReadable(string collation){
+            try{SqlCollation.Get(collation);return true;}
+            catch(SqlFunctionException){return false;}
+        }
     }
 
     /// <summary>
@@ -703,8 +714,8 @@ public static partial class CSharpDatabaseGenerator {
             if(column.Source.ComputedDefinition is not{} sql
                 ||table.Source.PrimaryKey?.Columns.Any(key=>key.Name==column.Source.Name)==true
                 ||(column.Source.ComputedExpression??SqlServerConstraintExpression.ParseComputed(sql)) is not{} formula){continue;}
-            if(IsNumeric(column.Source.Type)&&Render(formula,TypeName(column.Source.Type with{IsNullable=false})) is{} expression){
-                getters.Add(column,$"checked({expression})");
+            if(IsNumeric(column.Source.Type)&&Render(formula,TypeName(column.Source.Type with{IsNullable=false}),0) is{} expression){
+                getters.Add(column,formula.Operation==SqlConstraintOperation.HierarchyLevel?expression:$"checked({expression})");
             }else if(column.Source.Type is {Kind:DatabaseTypeKind.String,RuntimeType:null}&&RenderText(formula) is{} text){
                 getters.Add(column,text);
             }else if(column.Source.Type.RuntimeType==typeof(SqlServer.Types.Bit)&&RenderBit(formula) is{} bit){
@@ -796,7 +807,8 @@ public static partial class CSharpDatabaseGenerator {
             return $"this.{input.Name} is null?{bit}Zero:{bit}One";
         }
 
-        string? Render(SqlServerConstraintExpression expression,string resultType){
+        // level は、括弧を付けずに書ける演算子の強さ(0 は ??、1 は + と -、2 は *、3 は値)。
+        string? Render(SqlServerConstraintExpression expression,string resultType,int level){
             if(expression is { Operation:SqlConstraintOperation.HierarchyLevel,Column:{} hierarchy }){
                 var input=table.Columns.FirstOrDefault(item=>item.Source.Name==hierarchy);
                 if(input?.Source.Type is not{} type||type.RuntimeType!=typeof(Microsoft.SqlServer.Types.SqlHierarchyId)){return null;}
@@ -813,17 +825,19 @@ public static partial class CSharpDatabaseGenerator {
                 return number.ToString(CultureInfo.InvariantCulture)+"m";
             }
             if(expression is {Operation:SqlConstraintOperation.ReplaceNull,Left:{} nullableInput,Right:{} replacement}&&
-               replacement.TryExactDecimal(out _)&&Render(nullableInput,resultType) is{} nullable&&Render(replacement,resultType) is{} fallback){
-                return $"(({resultType}?)({nullable})??({resultType})({fallback}))";
+               replacement.TryExactDecimal(out _)&&Render(nullableInput,resultType,3) is{} nullable&&Render(replacement,resultType,3) is{} fallback){
+                return Enclose($"({resultType}?){nullable}??({resultType}){fallback}",0);
             }
-            var symbol=expression.Operation switch{
-                SqlConstraintOperation.Add=>"+",
-                SqlConstraintOperation.Subtract=>"-",
-                SqlConstraintOperation.Multiply=>"*",
-                _=>null
+            var (symbol,strength)=expression.Operation switch{
+                SqlConstraintOperation.Add=>("+",1),
+                SqlConstraintOperation.Subtract=>("-",1),
+                SqlConstraintOperation.Multiply=>("*",2),
+                _=>("",0)
             };
-            return symbol is not null&&expression.Left is{} left&&expression.Right is{} right
-                &&Render(left,resultType) is{} a&&Render(right,resultType) is{} b?$"({a} {symbol} {b})":null;
+            return strength>0&&expression.Left is{} left&&expression.Right is{} right
+                &&Render(left,resultType,strength) is{} a&&Render(right,resultType,strength+1) is{} b?Enclose($"{a}{symbol}{b}",strength):null;
+
+            string Enclose(string code,int own)=>own<level?$"({code})":code;
         }
     }
 
@@ -849,16 +863,14 @@ public static partial class CSharpDatabaseGenerator {
         return builder.ToString();
     }
 
-    private static Dictionary<string,string> EditableChecks(TableName table){
+    private static Dictionary<string,string> EditableChecks(TableName table,Seamless.Database.SqlTranslation.TextRuleSource rules){
         var checks=new Dictionary<string,string>(StringComparer.Ordinal);
         foreach(var check in table.Source.CheckConstraints){
             if(check.IsDisabled||check.IsNotTrusted||table.Name.TrimStart('@')=="Check"||check.Name=="Check"||
                 CSharpIdentifier.Normalize(check.Name).TrimStart('@')!=check.Name){continue;}
             if((check.Expression??SqlServerConstraintExpression.Parse(check.Definition,check:true)) is not{} expression){continue;}
-            if(EditablePredicate(table,expression,sqlNullable:false) is{} predicate){checks.Add(check.Name,predicate);}
-            else if(CheckClockUses(expression)<=1&&EditablePredicate(table,expression,sqlNullable:true) is{} sqlPredicate){
-                checks.Add(check.Name,$"({sqlPredicate}!=false)");
-            }
+            // 時計を2回以上読む式は、読むたびに時刻が変わるので C# の1つの式にしない。
+            if(CheckClockUses(expression)<=1&&EditablePredicate(table,expression,unknown:true,rules) is{} predicate){checks.Add(check.Name,predicate);}
         }
         return checks;
     }
@@ -868,80 +880,189 @@ public static partial class CSharpDatabaseGenerator {
         return (expression.Left is{} left?CheckClockUses(left):0)+(expression.Right is{} right?CheckClockUses(right):0);
     }
 
-    private static string? EditablePredicate(TableName table,SqlServerConstraintExpression candidate,bool sqlNullable){
-        return Predicate(candidate,sqlNullable);
+    /// <summary>
+    /// SQL の条件を、普通の C# の条件にする。SQL の比較は、NULL があると「不明」になる。
+    /// 検査は不明なら通り(unknown=true)、トリガーの条件は不明なら選ばない(unknown=false)。
+    /// 条件に NOT は無いので、比較ごとに NULL の列を先に確かめれば、全体の答えも SQL と同じになる。
+    /// </summary>
+    private static string? EditablePredicate(TableName table,SqlServerConstraintExpression candidate,bool unknown,Seamless.Database.SqlTranslation.TextRuleSource rules){
+        const int orLevel=1;
+        const int andLevel=2;
+        const int valueLevel=3;
+        // Guards は先に NULL を確かめる列。どれかが NULL なら、条件の答えは unknown になる。
+        return Predicate(candidate) is{} result?Write(result).Code:null;
 
-        string? Predicate(SqlServerConstraintExpression expression,bool threeValued){
-            if(threeValued&&expression is{Operation:SqlConstraintOperation.IsNull or SqlConstraintOperation.IsNotNull,
-                Left:{Operation:SqlConstraintOperation.Column,Column:{} name}}&&
-                table.Columns.FirstOrDefault(column=>column.Source.Name==name) is{} column&&
-                (column.Source.Type.IsNullable||column.Source.Type is{Kind:DatabaseTypeKind.String,RuntimeType:null,TextBufferType:null})){
-                var test=expression.Operation==SqlConstraintOperation.IsNull?"is null":"is not null";
-                return $"((bool?)(row.{column.Name} {test}))";
+        (string[] Guards,string? Body,int Level)? Predicate(SqlServerConstraintExpression expression){
+            if(expression is{Operation:SqlConstraintOperation.IsNull or SqlConstraintOperation.IsNotNull,
+                Left:{Operation:SqlConstraintOperation.Column,Column:{} name}}){
+                if(table.Columns.FirstOrDefault(column=>column.Source.Name==name) is not{} column||
+                    !column.Source.Type.IsNullable&&column.Source.Type is not{Kind:DatabaseTypeKind.String,RuntimeType:null,TextBufferType:null}){return null;}
+                var isNull=expression.Operation==SqlConstraintOperation.IsNull;
+                var member="row."+column.Name;
+                if(isNull==unknown){return ([member],null,valueLevel);}
+                return ([],NullTest(member,isNull),valueLevel);
             }
             if(expression.Left is not{} left||expression.Right is not{} right){return null;}
-            if(expression.Operation is SqlConstraintOperation.And or SqlConstraintOperation.Or){
-                if(Predicate(left,threeValued) is not{} first||Predicate(right,threeValued) is not{} second){return null;}
-                var combine=expression.Operation==SqlConstraintOperation.And?"&":"|";
-                if(!threeValued){combine+=combine;}
-                return $"({first}{combine}{second})";
+            if(expression.Operation is SqlConstraintOperation.And or SqlConstraintOperation.Or){return Combine(expression);}
+            if(SqlServerImportedTableChecks.UnicodeLikeCollation(expression,TextCollation) is{} likeCollation&&
+                TextColumn(left) is{} likeText&&right.Literal is{} pattern){
+                var match=$"global::Seamless.Database.SqlServer.Functions.SqlLike.IsUnicodeMatch({likeText.Optional},{Literal(pattern)},global::Seamless.Database.SqlServer.Functions.SqlCollation.Get({Literal(likeCollation.Name)}))";
+                var expected=expression.Operation==SqlConstraintOperation.Like;
+                // 結果の NULL は、検査では「偽でない」、トリガーでは「真でない」に入る。
+                return ([],match+(unknown?"!=":"==")+(unknown!=expected?"true":"false"),valueLevel);
             }
-            if(threeValued){
-                if(SqlServerImportedTableChecks.UnicodeLikeCollation(expression,TextCollation) is{} likeCollation&&
-                    TextValue(left) is{} likeText&&TextValue(right) is{} pattern){
-                    var match=$"global::Seamless.Database.SqlServer.Functions.SqlLike.IsUnicodeMatch({likeText},{pattern},global::Seamless.Database.SqlServer.Functions.SqlCollation.Get({Literal(likeCollation.Name)}))";
-                    return expression.Operation==SqlConstraintOperation.NotLike?$"!{match}":match;
-                }
-                if(expression.Operation is not (SqlConstraintOperation.Equal or SqlConstraintOperation.NotEqual or SqlConstraintOperation.Less
-                    or SqlConstraintOperation.LessOrEqual or SqlConstraintOperation.Greater or SqlConstraintOperation.GreaterOrEqual)){return null;}
-                const string sqlCompare="global::Seamless.Database.SqlServer.Functions.SqlCompare";
-                if(Operand(left,threeValued:true) is{} numberLeft&&Operand(right,threeValued:true) is{} numberRight){
-                    return $"{sqlCompare}.{expression.Operation}({sqlCompare}.Compare<decimal>({numberLeft},{numberRight}))";
-                }
-                if(SqlServerImportedTableChecks.IsDateComparison(left,right,DateColumnType)){
-                    var useDateTime=SqlServerImportedTableChecks.UsesClock(left)||SqlServerImportedTableChecks.UsesClock(right);
-                    if(DateValue(left,useDateTime) is{} dateLeft&&DateValue(right,useDateTime) is{} dateRight){
-                        return $"{sqlCompare}.{expression.Operation}({sqlCompare}.Compare<global::System.DateTime>({dateLeft},{dateRight}))";
-                    }
-                }
-                if(SqlServerImportedTableChecks.ComparisonCollation(expression,TextCollation) is{} collation&&
-                    TextValue(left) is{} textLeft&&TextValue(right) is{} textRight){
-                    var upperLeft=left.Operation==SqlConstraintOperation.Upper?"true":"false";
-                    var upperRight=right.Operation==SqlConstraintOperation.Upper?"true":"false";
-                    return $"{sqlCompare}.{expression.Operation}({sqlCompare}.CompareCheckText({textLeft},{textRight},global::Seamless.Database.SqlServer.Functions.SqlCollation.Get({Literal(collation.Name)}),{upperLeft},{upperRight}))";
-                }
-                return null;
-            }
-            var op=expression.Operation switch{
-                SqlConstraintOperation.Equal=>"==",SqlConstraintOperation.NotEqual=>"!=",
-                SqlConstraintOperation.Less=>"<",SqlConstraintOperation.LessOrEqual=>"<=",
-                SqlConstraintOperation.Greater=>">",SqlConstraintOperation.GreaterOrEqual=>">=",
-                _=>null
-            };
-            if(op is null||Operand(left,threeValued:false) is not{} a||Operand(right,threeValued:false) is not{} b){return null;}
-            return $"({a}{op}{b})";
-        }
-        string? Operand(SqlServerConstraintExpression expression,bool threeValued){
-            if(threeValued&&expression.Operation==SqlConstraintOperation.Null){return "null";}
-            if(expression.Operation==SqlConstraintOperation.Column){
-                var column=table.Columns.FirstOrDefault(column=>column.Source.Name==expression.Column);
-                if(column?.Source.Type is{} typed&&(typed.RuntimeType==typeof(SqlServer.Types.SmallMoney)||typed.DecimalFormatType is not null)
-                    &&(threeValued||!typed.IsNullable)){
-                    return $"({(typed.IsNullable?"decimal?":"decimal")})row.{column.Name}";
-                }
-                if(column?.Source.Type is{RuntimeType:null,Kind:
-                    DatabaseTypeKind.Byte or DatabaseTypeKind.Int16 or DatabaseTypeKind.Int32 or DatabaseTypeKind.Int64 or DatabaseTypeKind.Decimal} type
-                    &&(threeValued||!type.IsNullable)){
-                    return "row."+column.Name;
-                }
-                return null;
-            }
-            if(SqlServerImportedDefaults.TryInteger(expression,out var integer)){
-                return integer.ToString(CultureInfo.InvariantCulture)+(integer is <int.MinValue or >int.MaxValue?"L":"");
-            }
-            if(expression.TryExactDecimal(out var number)){return number.ToString(CultureInfo.InvariantCulture)+"m";}
+            if(Symbol(expression.Operation) is not{} symbol){return null;}
+            if(Operand(left) is{} numberLeft&&Operand(right) is{} numberRight){return Compare(numberLeft,symbol,numberRight);}
+            if(SqlServerImportedTableChecks.IsDateComparison(left,right,DateColumnType)){return CompareDates(left,symbol,right);}
+            if(SqlServerImportedTableChecks.ComparisonCollation(expression,TextCollation) is{} collation){return CompareText(left,symbol,right,collation);}
             return null;
         }
+
+        // 同じ演算子の並びを平らにして、同じ列の NULL の確認を1つにまとめる。
+        (string[] Guards,string? Body,int Level)? Combine(SqlServerConstraintExpression expression){
+            var isOr=expression.Operation==SqlConstraintOperation.Or;
+            var level=isOr?orLevel:andLevel;
+            var parts=new List<(string[] Guards,string? Body,int Level)>();
+            if(!Collect(expression)){return null;}
+            var absorbing=isOr?"true":"false";
+            if(parts.Any(part=>part.Guards.Length==0&&part.Body==absorbing)){return ([],absorbing,valueLevel);}
+            var neutral=isOr?"false":"true";
+            parts.RemoveAll(part=>part.Guards.Length==0&&part.Body==neutral);
+            if(parts.Count==0){return ([],neutral,valueLevel);}
+            var sameGuards=parts.All(part=>part.Guards.ToHashSet(StringComparer.Ordinal).SetEquals(parts[0].Guards));
+            if(isOr!=unknown&&!sameGuards){
+                return ([],string.Join(isOr?"||":"&&",parts.Select(part=>Enclose(Write(part),level))),parts.Count==1?Write(parts[0]).Level:level);
+            }
+            var guards=parts.SelectMany(static part=>part.Guards).Distinct(StringComparer.Ordinal).ToArray();
+            if(isOr!=unknown&&parts.Any(static part=>part.Body is null)){return (guards,null,valueLevel);}
+            var bodies=parts.Where(static part=>part.Body is not null).Select(static part=>(Code:part.Body!,part.Level)).ToArray();
+            return bodies.Length switch{
+                0=>(guards,null,valueLevel),
+                1=>(guards,bodies[0].Code,bodies[0].Level),
+                _=>(guards,string.Join(isOr?"||":"&&",bodies.Select(body=>Enclose(body,level))),level)
+            };
+
+            bool Collect(SqlServerConstraintExpression item){
+                if(item.Operation==expression.Operation&&item is{Left:{} left,Right:{} right}){return Collect(left)&&Collect(right);}
+                if(Predicate(item) is not{} part){return false;}
+                parts.Add(part);
+                return true;
+            }
+        }
+
+        (string Code,int Level) Write((string[] Guards,string? Body,int Level) part){
+            if(part.Guards.Length==0){return (part.Body!,part.Level);}
+            var level=unknown?orLevel:andLevel;
+            var tests=part.Guards.Select(guard=>NullTest(guard,isNull:unknown));
+            if(part.Body is{} body){tests=tests.Append(Enclose((body,part.Level),level));}
+            else if(part.Guards.Length==1){level=valueLevel;}
+            return (string.Join(unknown?"||":"&&",tests),level);
+        }
+
+        static string Enclose((string Code,int Level) part,int level)=>part.Level<level?$"({part.Code})":part.Code;
+
+        static string NullTest(string member,bool isNull)=>member+(isNull?"==null":"!=null");
+
+        static string? Symbol(SqlConstraintOperation operation)=>operation switch{
+            SqlConstraintOperation.Equal=>"==",SqlConstraintOperation.NotEqual=>"!=",
+            SqlConstraintOperation.Less=>"<",SqlConstraintOperation.LessOrEqual=>"<=",
+            SqlConstraintOperation.Greater=>">",SqlConstraintOperation.GreaterOrEqual=>">=",
+            _=>null
+        };
+
+        (string[] Guards,string? Body,int Level) Unknown()=>([],unknown?"true":"false",valueLevel);
+
+        // C# の比較は、NULL があると != だけが真、ほかは偽になる(両方 NULL の == は真、!= は偽)。答えが unknown と違う列だけ先に確かめる。
+        (string[] Guards,string? Body,int Level) Compare((string Code,string? Nullable) left,string symbol,(string Code,string? Nullable) right){
+            if(left.Code=="null"||right.Code=="null"){return Unknown();}
+            var guards=new[]{left.Nullable,right.Nullable}.OfType<string>().Distinct(StringComparer.Ordinal).ToArray();
+            if(symbol=="!="){
+                if(unknown&&guards.Length==1&&left.Code!=right.Code){guards=[];}
+            }else if(!unknown){
+                guards=symbol=="=="&&left.Nullable is not null&&right.Nullable is not null?guards[..1]:[];
+            }
+            return (guards,left.Code+symbol+right.Code,valueLevel);
+        }
+
+        (string Code,string? Nullable)? Operand(SqlServerConstraintExpression expression){
+            if(expression.Operation==SqlConstraintOperation.Null){return ("null",null);}
+            if(expression.Operation==SqlConstraintOperation.Column){
+                var column=table.Columns.FirstOrDefault(column=>column.Source.Name==expression.Column);
+                if(column?.Source.Type is not{} type){return null;}
+                if(type.RuntimeType!=typeof(SqlServer.Types.SmallMoney)&&type.DecimalFormatType is null&&type is not{RuntimeType:null,Kind:
+                    DatabaseTypeKind.Byte or DatabaseTypeKind.Int16 or DatabaseTypeKind.Int32 or DatabaseTypeKind.Int64 or DatabaseTypeKind.Decimal}){return null;}
+                return Member(column);
+            }
+            if(SqlServerImportedDefaults.TryInteger(expression,out var integer)){
+                return (integer.ToString(CultureInfo.InvariantCulture)+(integer is <int.MinValue or >int.MaxValue?"L":""),null);
+            }
+            if(expression.TryExactDecimal(out var number)){return (number.ToString(CultureInfo.InvariantCulture)+"m",null);}
+            return null;
+        }
+
+        static (string Code,string? Nullable) Member(ColumnName column)=>
+            ("row."+column.Name,column.Source.Type.IsNullable?"row."+column.Name:null);
+
+        (string[] Guards,string? Body,int Level)? CompareDates(SqlServerConstraintExpression left,string symbol,SqlServerConstraintExpression right){
+            if(left.Operation!=SqlConstraintOperation.Column){
+                (left,right)=(right,left);
+                symbol=symbol switch{"<"=>">","<="=>">=",">"=>"<",">="=>"<=",_=>symbol};
+            }
+            var column=table.Columns.First(item=>item.Source.Name==left.Column);
+            var value=Member(column);
+            if(right.Operation==SqlConstraintOperation.Null){return Unknown();}
+            if(right.Operation==SqlConstraintOperation.Column){
+                return Compare(value,symbol,Member(table.Columns.First(item=>item.Source.Name==right.Column)));
+            }
+            if(SqlServerImportedTableChecks.TryReadDate(right,out var literal)){
+                return right.Unicode?null:Compare(value,symbol,(FormattableString.Invariant($"new global::System.DateOnly({literal.Year},{literal.Month},{literal.Day})"),null));
+            }
+            // 時刻の列には、同じ文の GETDATE() や既定値の時刻が入る。後から時計を読むと答えが変わるので、文の時刻と比べる。
+            var isTime=column.Source.Type.Kind!=DatabaseTypeKind.Date;
+            var clock=isTime?SqlGetDate:"global::System.DateTime.Now";
+            if(SqlServerImportedTableChecks.TryReadDateAdd(right,out var part,out var amount)){
+                clock+=FormattableString.Invariant($".Add{part}s({amount})");
+            }
+            if(isTime){return Compare(value,symbol,(clock,null));}
+            // 日付の列は、その日の午前0時として時刻と比べる。<= と > は、日付どうしで比べても同じ答えになる。
+            if(symbol is "<=" or ">"){return Compare(value,symbol,($"global::System.DateOnly.FromDateTime({clock})",null));}
+            var midnight=value.Code+(value.Nullable is null?"":".Value")+".ToDateTime(global::System.TimeOnly.MinValue)";
+            return (value.Nullable is{} guard?[guard]:[],midnight+symbol+clock,valueLevel);
+        }
+
+        (string[] Guards,string? Body,int Level)? CompareText(SqlServerConstraintExpression left,string symbol,SqlServerConstraintExpression right,SqlCollation collation){
+            if(left.Operation==SqlConstraintOperation.Null||right.Operation==SqlConstraintOperation.Null){return Unknown();}
+            var guards=new List<string>();
+            var type=rules.Of(collation.Name);
+            if(Text(left,right) is not{} first||Text(right,left) is not{} second){return null;}
+            var compare=collation.IsBinary?$"string.CompareOrdinal({first},{second})":$"string.Compare({first},{second},{type}.Culture,{type}.Options)";
+            return (guards.Distinct(StringComparer.Ordinal).ToArray(),compare+symbol+"0",valueLevel);
+
+            string? Text(SqlServerConstraintExpression value,SqlServerConstraintExpression other){
+                // SQL の比較は後ろの空白の違いを無視する。定数は、書くときに取っておく。
+                if(value is{Operation:SqlConstraintOperation.String,Literal:{} literal}){return Literal(literal.TrimEnd(' '));}
+                var upper=value.Operation==SqlConstraintOperation.Upper;
+                if(TextColumn(upper?value.Left!:value) is not{} column){return null;}
+                if(column.Nullable is{} guard){guards.Add(guard);}
+                var code=column.Code;
+                if(upper&&!UpperMakesNoDifference(collation,other)){
+                    code+=".ToUpper("+(collation.IsBinary?$"global::System.Globalization.CultureInfo.GetCultureInfo({Literal(collation.CultureName)})":type+".Culture")+")";
+                }
+                return code+".TrimEnd(' ')";
+            }
+        }
+
+        // 大文字小文字を区別しない比較では、UPPER を付けてもほとんどの文字で答えが同じになる。
+        // 答えが変わるのは ı(点の無い i)などで、比べる相手が下の英字を含むときだけ。SQL Server 2025 で全部の BMP の文字を調べた。
+        static bool UpperMakesNoDifference(SqlCollation collation,SqlServerConstraintExpression other){
+            if(collation.IsBinary||!collation.Options.HasFlag(CompareOptions.IgnoreCase)||other is not{Operation:SqlConstraintOperation.String,Literal:{} literal}){return false;}
+            var letters="I";
+            if(collation.Options.HasFlag(CompareOptions.IgnoreNonSpace)){letters="DEHILPRSW";}
+            else if(collation.Name.Contains("_100_",StringComparison.Ordinal)){letters="IR";}
+            else if(collation.Name.Contains("_140_",StringComparison.Ordinal)){letters="IS";}
+            return literal.All(char.IsAscii)&&literal.ToUpperInvariant().IndexOfAny(letters.ToCharArray())<0;
+        }
+
         Type? DateColumnType(string name)=>table.Columns.FirstOrDefault(column=>column.Source.Name==name)?.Source.Type switch{
             {RuntimeType:null,Kind:DatabaseTypeKind.Date}=>typeof(DateOnly),
             {RuntimeType:null,Kind:DatabaseTypeKind.DateTime}=>typeof(DateTime),
@@ -952,44 +1073,17 @@ public static partial class CSharpDatabaseGenerator {
             if(type is not{RuntimeType:null,Kind:DatabaseTypeKind.String}){return null;}
             return SqlServerImportedTableChecks.ReadTextCollation(type.SqlTypeName,type.Collation);
         }
-        string? TextValue(SqlServerConstraintExpression expression){
-            if(expression.Operation==SqlConstraintOperation.Upper&&expression.Left is{Operation:SqlConstraintOperation.Column} operand){expression=operand;}
-            return expression switch{
-                {Operation:SqlConstraintOperation.Column,Column:{} name}=>table.Columns.FirstOrDefault(column=>column.Source.Name==name) is{} column
-                    ?"row."+column.Name+(column.Source.Type switch{{TextBufferType:null}=>"",{IsNullable:true}=>"?.ToString()",_=>".ToString()"}):null,
-                {Operation:SqlConstraintOperation.Null}=>"null",
-                {Operation:SqlConstraintOperation.String,Unicode:true,Literal:{} literal}=>Literal(literal),
-                {Operation:SqlConstraintOperation.String,Literal:{} literal}=>$"global::Seamless.Database.SqlServer.Functions.SqlCompare.CheckAsciiLiteral({Literal(literal)})",
-                _=>null
-            };
-        }
-        string? DateValue(SqlServerConstraintExpression expression,bool useDateTime){
-            const string temporal="global::Seamless.Database.SqlServer.Functions.SqlTemporal";
-            const string now=SqlGetDate;
-            const string functions="global::Seamless.Database.SqlServer.Functions.";
-            if(expression.Operation==SqlConstraintOperation.Column){
-                var column=table.Columns.First(item=>item.Source.Name==expression.Column);
-                var member="row."+column.Name;
-                if(column.Source.Type.Kind==DatabaseTypeKind.Date){
-                    var date=$"{temporal}.FromDateOnly({member})";
-                    return useDateTime?$"{temporal}.ToDateTime({date})":date;
-                }
-                return member;
-            }
-            if(expression.Operation==SqlConstraintOperation.Null){return "null";}
-            if(expression.Operation==SqlConstraintOperation.GetDate){return now;}
-            if(SqlServerImportedTableChecks.TryReadDateAdd(expression,out var part,out var increment)){
-                return FormattableString.Invariant($"{temporal}.ToDateTime({functions}DateAndTimeFunctions.DateAdd({functions}SqlDatePart.{part},{increment},{now}))");
-            }
-            if(!expression.Unicode&&SqlServerImportedTableChecks.TryReadDate(expression,out var literal)){
-                return FormattableString.Invariant($"{temporal}.FromDateOnly(new global::System.DateOnly({literal.Year},{literal.Month},{literal.Day}))");
-            }
-            return null;
+        // Code は NULL を除いた後の値、Optional は NULL のままの値。
+        (string Code,string? Nullable,string Optional)? TextColumn(SqlServerConstraintExpression expression){
+            if(expression is not{Operation:SqlConstraintOperation.Column,Column:{} name}||table.Columns.FirstOrDefault(column=>column.Source.Name==name) is not{} column){return null;}
+            var (code,nullable)=Member(column);
+            if(column.Source.Type.TextBufferType is null){return (code,nullable,code);}
+            return nullable is null?(code+".ToString()",null,code+".ToString()"):(code+".Value.ToString()",nullable,code+"?.ToString()");
         }
     }
 
     private static Dictionary<string,string> EditableInsertTriggers(DatabaseCatalog catalog,IReadOnlyList<SchemaName> schemas,
-        SchemaName schema,TableName table,string typeNamespace,bool enabled){
+        SchemaName schema,TableName table,string typeNamespace,bool enabled,Seamless.Database.SqlTranslation.TextRuleSource rules){
         var result=new Dictionary<string,string>(StringComparer.Ordinal);
         if(!enabled||table.Name.TrimStart('@')=="AfterInsert"){return result;}
         foreach(var trigger in table.Source.Triggers){
@@ -1008,8 +1102,8 @@ public static partial class CSharpDatabaseGenerator {
             var input="changes.Inserted";
             var filter="";
             if(projection.Filter is{} condition){
-                if(EditablePredicate(table,condition,sqlNullable:true) is not{} predicate){continue;}
-                filter=$"            var matching=global::System.Linq.Enumerable.Where(changes.Inserted,row=>({predicate})==true);\n";
+                if(EditablePredicate(table,condition,unknown:false,rules) is not{} predicate){continue;}
+                filter=$"            var matching=global::System.Linq.Enumerable.Where(changes.Inserted,row=>{predicate});\n";
                 input="matching";
             }
             result.Add(trigger.Name,filter+$"            db.{owner.Name}.{target.Name}.InsertRange(global::System.Linq.Enumerable.Select({input},item=>{row}));");
@@ -1022,22 +1116,30 @@ public static partial class CSharpDatabaseGenerator {
         return result;
     }
 
+    [GeneratedRegex(@"\b(getdate|getutcdate|sysdatetime|sysutcdatetime|sysdatetimeoffset|current_timestamp)\b",RegexOptions.IgnoreCase|RegexOptions.CultureInvariant)]
+    private static partial Regex ClockFunction{get;}
+
     private static string CreateEditableRules(string databaseName,string databaseType,SchemaName schema,TableName table,
         IReadOnlyDictionary<string,string> checks,IReadOnlyDictionary<string,string> triggers){
         var builder=Header();
         builder.AppendLine($"namespace {databaseName}.TableRules.{schema.Name};");
         builder.AppendLine($"internal static partial class {table.Name}{{");
         var defaults=table.Columns.Where(static column=>SqlServerImportedDefaults.CanApply(column.Source)).ToArray();
+        var clocks=table.Columns.Count(static column=>column.Source.DefaultDefinition is{} definition&&ClockFunction.IsMatch(definition));
         if(defaults.Length>0){builder.AppendLine("    private static class Default{");}
         foreach(var column in defaults){
             var source=column.Source;
             var expression=source.DefaultExpression??SqlServerConstraintExpression.Parse(source.DefaultDefinition!,check:false)!;
             var value=expression.Operation switch{
                 SqlConstraintOperation.Null=>"null",
-                SqlConstraintOperation.NewId=>SqlServerFunctions+"SystemFunctions.NewId()",
-                SqlConstraintOperation.GetDate=>SqlGetDate,
-                SqlConstraintOperation.SysDateTime=>SqlServerFunctions+"DateAndTimeFunctions.SysDateTime("+SqlStatementSession+")",
-                SqlConstraintOperation.SysUtcDateTime=>SqlServerFunctions+"DateAndTimeFunctions.SysUtcDateTime("+SqlStatementSession+")",
+                SqlConstraintOperation.NewId=>"global::System.Guid.NewGuid()",
+                // ほかの時刻と比べることがある列は、同じ文の時刻をそろえる。
+                SqlConstraintOperation.GetDate when SharesClock(source)=>SqlGetDate,
+                SqlConstraintOperation.GetUtcDate or SqlConstraintOperation.SysDateTime or SqlConstraintOperation.SysUtcDateTime when SharesClock(source)
+                    =>$"{SqlServerFunctions}DateAndTimeFunctions.{expression.Operation}({SqlStatementSession})",
+                // GETDATE() は datetime の列、SYSDATETIME() は datetime2 の列だけがここへ来る。
+                SqlConstraintOperation.GetDate or SqlConstraintOperation.SysDateTime=>"global::System.DateTime.Now",
+                SqlConstraintOperation.GetUtcDate or SqlConstraintOperation.SysUtcDateTime=>"global::System.DateTime.UtcNow",
                 _=>Number(source.Type,expression)
             };
             builder.AppendLine($"        public static {TypeName(source.Type)} {column.Name}=>{value};");
@@ -1063,6 +1165,9 @@ public static partial class CSharpDatabaseGenerator {
         }
         builder.AppendLine("}");
         return builder.ToString();
+
+        // 時計を読む既定値がほかの列にもあるか、その列を検査が使う。DateTime.Now は読むたびに進むので、SQL なら通る行を検査が断ることがある。
+        bool SharesClock(ColumnCatalog column)=>clocks>1||table.Source.CheckConstraints.Any(check=>check.Definition.Contains(column.Name.Replace("]","]]",StringComparison.Ordinal),StringComparison.OrdinalIgnoreCase));
 
         static string Number(DatabaseType type,SqlServerConstraintExpression expression){
             if(type.RuntimeType==typeof(global::Seamless.Database.SqlServer.Types.Bit)&&expression.TryExactDecimal(out var bit)){

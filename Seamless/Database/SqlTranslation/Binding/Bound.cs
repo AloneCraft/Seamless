@@ -77,8 +77,12 @@ internal sealed record BoundSelect(BoundScope Scope,BoundFrom From):BoundQuery{
     public bool HasAggregates{get;set;}
     /// <summary>SELECT DISTINCT か。</summary>
     public bool Distinct{get;set;}
+    /// <summary>読んだ行を並べ替えて、先頭の何行かだけを使う指定。</summary>
+    public BoundTop? Top{get;set;}
     public override IReadOnlyList<BoundSelectItem> Items=>this.SelectItems;
 }
+/// <summary>SELECT TOP。Percent なら、Count は行数ではなく割合。</summary>
+internal sealed record BoundTop(BoundExpression Count,bool Percent,IReadOnlyList<(BoundExpression Key,bool Descending)> Order);
 internal enum SetOperation{Union,Intersect,Except}
 internal sealed record BoundSetQuery(BoundQuery Left,BoundQuery Right,SetOperation Operation,bool All=false):BoundQuery{
     public override IReadOnlyList<BoundSelectItem> Items=>this.Left.Items;
@@ -89,7 +93,10 @@ internal sealed record BoundColumn(RowBinding Row,CatalogColumn Column):BoundExp
 /// <summary>C# のリテラル(型つき)をそのまま持つ。</summary>
 internal sealed record BoundLiteral(string Code,SqlTypeDescriptor LiteralType):BoundExpression(LiteralType);
 internal sealed record BoundGrouping(BoundScope Scope,int Index):BoundExpression(new SqlTypeDescriptor("tinyint"));
-internal sealed record BoundConvert(BoundExpression Operand,SqlTypeDescriptor Target,int Style):BoundExpression(Target);
+internal sealed record BoundConvert(BoundExpression Operand,SqlTypeDescriptor Target,int Style):BoundExpression(Target){
+    /// <summary>COLLATE で照合順序を書いたものか。書いた照合順序は、列や定数の照合順序より先に使う。</summary>
+    public bool Collate{get;init;}
+}
 internal sealed record BoundArithmetic(char Operation,BoundExpression Left,BoundExpression Right,SqlTypeDescriptor ResultType):BoundExpression(ResultType);
 internal sealed record BoundConcat(BoundExpression Left,BoundExpression Right,SqlTypeDescriptor ResultType):BoundExpression(ResultType);
 internal sealed record BoundNegate(BoundExpression Operand):BoundExpression(Operand.Type);

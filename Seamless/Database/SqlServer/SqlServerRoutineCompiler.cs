@@ -86,6 +86,8 @@ public static class SqlServerRoutineCompiler{
             _=>value
         };
         static string CallName(CSharpSyntax.InvocationExpressionSyntax call)=>string.Concat(call.Expression.DescendantTokens().Select(static token=>token.Text));
+        static bool IsInvariant(CSharpSyntax.InvocationExpressionSyntax call)=>call.ArgumentList.Arguments is [{Expression:CSharpSyntax.MemberAccessExpressionSyntax culture}]
+            &&string.Concat(culture.DescendantTokens().Select(static token=>token.Text))=="global::System.Globalization.CultureInfo.InvariantCulture";
         static bool IsScalar(CSharpSyntax.ExpressionSyntax value)=>value switch{
             CSharpSyntax.IdentifierNameSyntax=>true,
             CSharpSyntax.LiteralExpressionSyntax literal=>literal.Token.Value switch{
@@ -94,6 +96,16 @@ public static class SqlServerRoutineCompiler{
                 _=>true
             },
             CSharpSyntax.ParenthesizedExpressionSyntax parentheses=>IsScalar(parentheses.Expression),
+            CSharpSyntax.CheckedExpressionSyntax guarded=>IsScalar(guarded.Expression),
+            CSharpSyntax.BinaryExpressionSyntax both=>IsScalar(both.Left)&&IsScalar(both.Right),
+            CSharpSyntax.PrefixUnaryExpressionSyntax sign=>IsScalar(sign.Operand),
+            CSharpSyntax.ConditionalExpressionSyntax choice=>IsScalar(choice.Condition)&&IsScalar(choice.WhenTrue)&&IsScalar(choice.WhenFalse),
+            // 値 is {} v は、NULL でないことを確かめて名前を付けるだけ。
+            CSharpSyntax.IsPatternExpressionSyntax{Pattern:CSharpSyntax.RecursivePatternSyntax{Type:null,PositionalPatternClause:null,PropertyPatternClause.Subpatterns.Count:0}} test=>IsScalar(test.Expression),
+            // 整数の ToString(CultureInfo.InvariantCulture)。
+            CSharpSyntax.ConditionalAccessExpressionSyntax{WhenNotNull:CSharpSyntax.InvocationExpressionSyntax{Expression:CSharpSyntax.MemberBindingExpressionSyntax{Name.Identifier.ValueText:"ToString"}} text} optional
+                =>IsInvariant(text)&&IsScalar(optional.Expression),
+            CSharpSyntax.InvocationExpressionSyntax{Expression:CSharpSyntax.MemberAccessExpressionSyntax{Name.Identifier.ValueText:"ToString"} member} text=>IsInvariant(text)&&IsScalar(member.Expression),
             CSharpSyntax.CastExpressionSyntax{Type:CSharpSyntax.PredefinedTypeSyntax or CSharpSyntax.NullableTypeSyntax{ElementType:CSharpSyntax.PredefinedTypeSyntax}} cast=>IsScalar(cast.Expression),
             CSharpSyntax.InvocationExpressionSyntax call=>CallName(call) is functions+"ConversionFunctions.TruncateAnsi" or functions+"ConversionFunctions.IntegerToString"
                 or functions+"StringFunctions.Replicate" or functions+"StringFunctions.DataLength" or functions+"SqlCollation.Get"
@@ -214,7 +226,7 @@ public static class SqlServerRoutineCompiler{
         }
         var catalog=readerCatalog??new TranslationCatalog("","",collation??"SQL_Latin1_General_CP1_CI_AS",[]);
         var binder=new SqlBinder(catalog,variables:variables,useDefaultSession:false);
-        var emitter=new CSharpEmitter();
+        var emitter=new CSharpEmitter(){TextRules=catalog.TextRules};
         var scope=new BoundScope(null);
         var locals=new Dictionary<string,(string Name,SqlTypeDescriptor Type)>(StringComparer.Ordinal);
         var bodyPrefix=new StringBuilder();
@@ -254,7 +266,7 @@ public static class SqlServerRoutineCompiler{
                     break;
                 case ScriptDom.IfStatement branch:{
                     var predicate=binder.BindBoolean(branch.Predicate,scope,aggregateAllowed:false);
-                    bodyPrefix.Append("if((").Append(emitter.ScalarValue(predicate)).Append(")==true){");
+                    bodyPrefix.Append("if(").Append(emitter.ConditionResult(predicate)).Append("){");
                     AppendStatement(branch.ThenStatement,allowDeclaration:false);
                     bodyPrefix.Append('}');
                     if(branch.ElseStatement is{} otherwise){

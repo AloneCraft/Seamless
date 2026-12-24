@@ -44,6 +44,11 @@ public sealed class AggregateFunctions{
             (Over("AVG(x)","(-1),(-2)"),()=>F.Avg(new int?[]{-1,-2})),
             (Over("AVG(x)","(CAST(1 AS decimal(10,2))),(CAST(2 AS decimal(10,2)))"),()=>F.Avg(new decimal?[]{1m,2m},2)),
             (Over("AVG(x)","(CAST(1 AS decimal(10,2))),(CAST(1 AS decimal(10,2))),(CAST(2 AS decimal(10,2)))"),()=>F.Avg(new decimal?[]{1m,1m,2m},2)),
+            (Over("AVG(x)*10000","(CAST(0.0001 AS money)),(CAST(0.0001 AS money)),(CAST(0 AS money))"),()=>global::System.Math.Round(Enumerable.Average(new decimal?[]{0.0001m,0.0001m,0m})!.Value,4,MidpointRounding.ToZero)*10000),
+            (Over("MIN(x)","(CAST('00000000-0000-0000-0000-000000000001' AS uniqueidentifier)),(CAST('FF000000-0000-0000-0000-000000000000' AS uniqueidentifier))"),
+                ()=>F.Min(new Guid?[]{Guid.Parse("00000000-0000-0000-0000-000000000001"),Guid.Parse("FF000000-0000-0000-0000-000000000000")})),
+            (Over("MAX(x)","(CAST('00000000-0000-0000-0000-000000000001' AS uniqueidentifier)),(CAST('FF000000-0000-0000-0000-000000000000' AS uniqueidentifier))"),
+                ()=>F.Max(new Guid?[]{Guid.Parse("00000000-0000-0000-0000-000000000001"),Guid.Parse("FF000000-0000-0000-0000-000000000000")})),
             (Over("STRING_AGG(x,',')","('a'),(NULL),('b')"),()=>F.StringAgg(new[]{"a",null,"b"},",")),
             (Over("STRING_AGG(x,',')","(CAST(NULL AS varchar(10)))"),()=>F.StringAgg(new string?[]{null},","))
         );

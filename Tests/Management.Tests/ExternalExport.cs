@@ -56,8 +56,8 @@ public sealed class ExternalExport{
             }
             var catalog=Seamless.Database.Compilation.PublishedSqlObjects.BindAuthoredTableRules(type,SeamlessCatalogReader.Read(type).Catalog,CancellationToken.None);
             var ddl=SqlServerSchemaScript.Create(catalog).Constraints;
-            Assert.Contains(ddl,item=>item.Contains("CK_Items_Shelf",StringComparison.Ordinal)&&item.Contains("[Shelf] LIKE '[A-Za-z]'",StringComparison.Ordinal));
-            Assert.Contains(ddl,item=>item.Contains("CK_Items_NoX",StringComparison.Ordinal)&&item.Contains("[Shelf] NOT LIKE '[x]'",StringComparison.Ordinal));
+            Assert.Contains(ddl,item=>item.Contains("CK_Items_Shelf",StringComparison.Ordinal)&&item.Contains("[Shelf] LIKE N'[A-Za-z]'",StringComparison.Ordinal));
+            Assert.Contains(ddl,item=>item.Contains("CK_Items_NoX",StringComparison.Ordinal)&&item.Contains("[Shelf] NOT LIKE N'[x]'",StringComparison.Ordinal));
         }finally{context.Unload();}
     }
 

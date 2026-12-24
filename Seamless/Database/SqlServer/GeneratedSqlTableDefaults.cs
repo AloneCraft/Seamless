@@ -26,6 +26,8 @@ public static class GeneratedSqlTableDefaults<TRow>{
             switch(expression.Operation){
                 case SqlConstraintOperation.GetDate:
                     return (T)(object)DateAndTimeFunctions.GetDate(SqlSession.ForCurrentStatement());
+                case SqlConstraintOperation.GetUtcDate:
+                    return (T)(object)DateAndTimeFunctions.GetUtcDate(SqlSession.ForCurrentStatement());
                 case SqlConstraintOperation.SysDateTime:
                     return (T)(object)DateAndTimeFunctions.SysDateTime(SqlSession.ForCurrentStatement());
                 case SqlConstraintOperation.SysUtcDateTime:
@@ -72,7 +74,7 @@ internal static class SqlServerImportedDefaults{
         if(column.Type.RuntimeType is{} runtime&&runtime!=typeof(SmallMoney)){return false;}
         if(expression.Operation==SqlConstraintOperation.Null){return column.Type.IsNullable;}
         if(expression.Operation==SqlConstraintOperation.NewId){return column.Type.Kind==DatabaseTypeKind.Guid;}
-        if(expression.Operation==SqlConstraintOperation.GetDate){return column.Type is{Kind:DatabaseTypeKind.DateTime,SqlTypeName:"datetime"};}
+        if(expression.Operation is SqlConstraintOperation.GetDate or SqlConstraintOperation.GetUtcDate){return column.Type is{Kind:DatabaseTypeKind.DateTime,SqlTypeName:"datetime"};}
         if(expression.Operation is SqlConstraintOperation.SysDateTime or SqlConstraintOperation.SysUtcDateTime){
             return column.Type is{Kind:DatabaseTypeKind.DateTime,SqlTypeName:"datetime2",Scale:null or 7};
         }

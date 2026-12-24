@@ -5,16 +5,16 @@ namespace Seamless.Database.SqlTranslation;
 /// <summary>
 /// 束縛済みの中間表現から C# の式を作る。集合の演算は Seamless.Linq.Set(ISet を受けて ISet を返す。GROUP BY は Set.GroupBy)を使い、
 /// 集約や副問い合わせの中の列挙は System.Linq.Enumerable を静的に呼ぶ(ISet の Select の重複除去を通さないため)。
-/// 値の演算は関数の部品(SqlCompare・SqlArithmetic など)を呼び、SQL の NULL と三値論理に合わせる。
+/// 値と条件は、できるだけ普通の C# の式にする(CSharpEmitter.Plain.cs)。.NET と結果が違うものだけ、関数の部品を呼ぶ。
 /// </summary>
-internal sealed class CSharpEmitter(bool tableRoutine=false,bool offerImportedLeftPrimaryKey=false){
+internal sealed partial class CSharpEmitter(bool tableRoutine=false,bool offerImportedLeftPrimaryKey=false){
     private const string F="global::Seamless.Database.SqlServer.Functions";
     private const string Enumerable="global::System.Linq.Enumerable";
     private int counter;
     private string? generatedViewType;
     private bool generatedViewUsesClrTypes;
     /// <summary>範囲ごとの、いまの行の変数と、その変数が表す FROM の部分の道のり。Groups は集約する行の集まりの式。</summary>
-    private sealed record RowContext(string Variable,List<PathSegment> Prefix,bool InRollup=false);
+    private sealed record RowContext(string Variable,List<PathSegment> Prefix,bool InRollup=false,bool HasRows=false);
     private sealed class Context{
         public Dictionary<BoundScope,RowContext> Rows{get;}=[];
         public Dictionary<BoundScope,string> Groups{get;}=[];
@@ -39,7 +39,13 @@ internal sealed class CSharpEmitter(bool tableRoutine=false,bool offerImportedLe
             return copy;
         }
     }
-    private string Variable(string prefix)=>prefix+(++this.counter).ToString(CultureInfo.InvariantCulture);
+    /// <summary>利用者の付けた名前。式の中で作る変数は、この名前を避ける。</summary>
+    internal IReadOnlySet<string>? ReservedNames{get;init;}
+    internal string Variable(string prefix){
+        string name;
+        do{name=prefix+(++this.counter).ToString(CultureInfo.InvariantCulture);}while(this.ReservedNames?.Contains(name)==true);
+        return name;
+    }
     // ---- 問い合わせ ----
     /// <summary>問い合わせを、行を rowType の値にした ISet の式にする。</summary>
     public string Query(BoundQuery query,string rowType,IReadOnlyList<SqlTypeDescriptor> columnTypes,bool preserveDuplicateRows=false)=>
@@ -63,6 +69,17 @@ internal sealed class CSharpEmitter(bool tableRoutine=false,bool offerImportedLe
             $"global::System.Linq.Enumerable.Concat({this.ProcedureRows(set.Left)},{this.ProcedureRows(set.Right)})",
         _=>throw new InvalidOperationException("手続きの結果セットに DISTINCT または未対応の集合演算があります。")
     };
+    /// <summary>1つの表の行を選ぶ条件と、その行から求める値。行の変数は共通。</summary>
+    internal (string Row,string Predicate,string[] Values) TargetRow(BoundSelect select){
+        var row=this.Variable("row");
+        var context=new Context().With(select.Scope,new(row,[]));
+        return(row,select.Where is null?"true":$"{this.Test(select.Where,context)}",
+            [..select.Items.Select(item=>VariableOutput(this.Expression(item.Expression,context),item.Expression.Type))]);
+    }
+    /// <summary>手続きの引数と変数が持つ C# の型の値にする。</summary>
+    internal string VariableResult(BoundExpression expression)=>VariableOutput(this.ScalarValue(expression),expression.Type);
+    private string VariableOutput(string code,SqlTypeDescriptor type)=>type.Name is "hierarchyid" or "geometry" or "geography"
+        ?ViewOutput(code,type,false):Output(code,type);
     internal string RecursiveCteRows(BoundSelect select,IReadOnlyList<SqlTypeDescriptor> types)=>this.Select(select,new Context(),(_,inner)=>
         TupleValue(types,true,[..select.Items.Select(item=>this.Expression(item.Expression,inner))],"new object()"));
     internal string TableRoutineRows(BoundSelect select,string rowType,IReadOnlyList<DatabaseType> columns){
@@ -201,7 +218,7 @@ internal sealed class CSharpEmitter(bool tableRoutine=false,bool offerImportedLe
                 var whole=context.WithGroup(select.Scope,source,new(unit,[]));
                 var start=$"global::Seamless.Linq.Set.Of(0)";
                 if(select.Having is not null){
-                    start=$"{start}.Where({unit}=>({this.Expression(select.Having,whole)})==true)";
+                    start=$"{start}.Where({unit}=>{this.Test(select.Having,whole)})";
                 }
                 return $"{F}.SqlProjection.ProjectRows({start},{unit}=>{project(unit,whole)})";
             }
@@ -226,11 +243,11 @@ internal sealed class CSharpEmitter(bool tableRoutine=false,bool offerImportedLe
             var inner=context.WithGroup(scope,g,new(first,[],InRollup:true));
             return $"{Enumerable}.Select({grouped},{g}=>{{var {first}={Enumerable}.FirstOrDefault({g});return {project(first,inner)};}})";
         }
-        var groupContext=context.WithGroup(scope,g,new(first,[]));
+        var groupContext=context.WithGroup(scope,g,new(first,[],HasRows:true));
         var body=new StringBuilder();
         body.Append($"{source}.GroupBy({x}=>{key})");
         if(select.Having is not null){
-            body.Append($".Where({g}=>{{var {first}={Enumerable}.First({g});return ({this.Expression(select.Having,groupContext)})==true;}})");
+            body.Append($".Where({g}=>{{var {first}={Enumerable}.First({g});return {this.Test(select.Having,groupContext)};}})");
         }
         body.Append($".Select({g}=>{{var {first}={Enumerable}.First({g});return {project(first,groupContext)};}})");
         return body.ToString();
@@ -238,10 +255,16 @@ internal sealed class CSharpEmitter(bool tableRoutine=false,bool offerImportedLe
     private string Filtered(BoundSelect select,Context context,out string variable){
         var from=this.From(select.From,context,select.Scope);
         variable=this.Variable("x");
-        if(select.Where is null){
-            return from;
+        if(select.Where is not null){
+            from=$"{from}.Where({variable}=>{this.Test(select.Where,context.With(select.Scope,new(variable,[])))})";
         }
-        return $"{from}.Where({variable}=>({this.Expression(select.Where,context.With(select.Scope,new(variable,[])))})==true)";
+        if(select.Top is not{} top){return from;}
+        // 並べ替えて先頭を取った行も、元の行の型のまま次へ渡す。
+        var row=variable;
+        var keys=top.Order.Select(item=>$",({row}=>{this.Expression(item.Key,context.With(select.Scope,new(row,[])))},{(item.Descending?"true":"false")},"+
+            $"{(SqlTypeRules.IsString(item.Key.Type)?Collation(item.Key.Type.Collation):"null")})");
+        var count=top.Count is BoundConvert{Operand:BoundLiteral literal}&&literal.Code.All(static character=>char.IsAsciiDigit(character)||character=='.')?literal.Code:this.Expression(top.Count,context);
+        return $"{F}.SqlTop.{(top.Percent?"TakePercent":"Take")}({from},{count}{string.Concat(keys)})";
     }
     private string Key(BoundSelect select,Context context){
         var parts=select.GroupBy.Select(expression=>{
@@ -272,7 +295,7 @@ internal sealed class CSharpEmitter(bool tableRoutine=false,bool offerImportedLe
             case BoundFilteredTableFrom filtered:{
                 var table=this.From(filtered.Table,context,scope);
                 var variable=this.Variable("f");
-                return $"{table}.Where({variable}=>({this.Expression(filtered.Predicate,context.With(scope,new(variable,filtered.Prefix)))})==true)";
+                return $"{table}.Where({variable}=>{this.Test(filtered.Predicate,context.With(scope,new(variable,filtered.Prefix)))})";
             }
             case BoundExpandedViewFrom view:
                 return this.Query(view.Query,view.Row.Relation.RowType,[..view.Row.Relation.Columns.Select(static column=>column.Type)],preserveDuplicateRows:true,
@@ -301,7 +324,7 @@ internal sealed class CSharpEmitter(bool tableRoutine=false,bool offerImportedLe
                     // = で結べない条件(左右にまたがる不等式など)は、左の行ごとに右を全部見る。
                     var condition="true";
                     if(join.Condition is not null){
-                        condition=$"({this.Expression(join.Condition,context.With(scope,new(j,join.Prefix)))})==true";
+                        condition=this.Test(join.Condition,context.With(scope,new(j,join.Prefix)));
                     }
                     return $"{left}.SelectMany({l}=>{Enumerable}.DefaultIfEmpty({right}.Select({r}=>({tuple})({l},{r})).Where({j}=>{condition}),({tuple})({l},null)))";
                 }
@@ -331,8 +354,8 @@ internal sealed class CSharpEmitter(bool tableRoutine=false,bool offerImportedLe
                 if(enableEarlyRight&&leftKeys.Count!=0&&residual.Count!=0
                     &&residual.All(c=>IsEarlyIntegerJoinPredicate(c,rightRows))){
                     var filter=residual.Aggregate(static (x,y)=>new BoundLogical('&',x,y));
-                    var predicate=this.Expression(filter,context.With(scope,new(r,join.Right.Prefix)));
-                    right=$"{right}.Where({r}=>({predicate})==true)";
+                    var predicate=this.Test(filter,context.With(scope,new(r,join.Right.Prefix)));
+                    right=$"{right}.Where({r}=>{predicate})";
                     residual.Clear();
                 }
                 string joined;
@@ -357,7 +380,7 @@ internal sealed class CSharpEmitter(bool tableRoutine=false,bool offerImportedLe
                     return joined;
                 }
                 var rest=residual.Aggregate(static (x,y)=>new BoundLogical('&',x,y));
-                return $"{joined}.Where({j}=>({this.Expression(rest,context.With(scope,new(j,join.Prefix)))})==true)";
+                return $"{joined}.Where({j}=>{this.Test(rest,context.With(scope,new(j,join.Prefix)))})";
             }
             default:
                 throw new InvalidOperationException(from.GetType().Name);
@@ -436,7 +459,7 @@ internal sealed class CSharpEmitter(bool tableRoutine=false,bool offerImportedLe
         if(rightOnly.Count>0){
             var v=this.Variable("r");
             var predicate=rightOnly.Aggregate(static (x,y)=>new BoundLogical('&',x,y));
-            source=$"{right}.Where({v}=>({this.Expression(predicate,context.With(scope,new(v,join.Right.Prefix)))})==true)";
+            source=$"{right}.Where({v}=>{this.Test(predicate,context.With(scope,new(v,join.Right.Prefix)))})";
         }
         var leftKey=leftKeys[0];
         var rightKey=rightKeys[0];
@@ -509,7 +532,7 @@ internal sealed class CSharpEmitter(bool tableRoutine=false,bool offerImportedLe
         return (leftKey,rightKey);
     }
     // ---- 式 ----
-    private string Expression(BoundExpression expression,Context context){
+    private string Code(BoundExpression expression,Context context){
         switch(expression){
             case BoundColumn column:
                 if(context.Rows.TryGetValue(column.Row.Scope,out var row)&&row.InRollup&&column.Row.Scope.RollupKeys is{} keys){
@@ -545,56 +568,6 @@ internal sealed class CSharpEmitter(bool tableRoutine=false,bool offerImportedLe
                 return $"{F}.SqlArithmetic.Concat({this.Expression(concat.Left,context)},{this.Expression(concat.Right,context)})";
             case BoundNegate negate:
                 return FitDecimal($"{F}.SqlArithmetic.Negate({this.Expression(negate.Operand,context)})",negate.Type);
-            case BoundComparison comparison:
-                return $"{F}.SqlCompare.{comparison.Operation}({this.CompareCall(comparison.Left,comparison.Right,comparison.Collation,context)})";
-            case BoundLogical logical:
-                return $"({this.Expression(logical.Left,context)}{logical.Operation}{this.Expression(logical.Right,context)})";
-            case BoundNot not:
-                return $"(!{this.Expression(not.Operand,context)})";
-            case BoundIsNull isNull:{
-                var test=$"(({this.Expression(isNull.Operand,context)}) is null)";
-                if(isNull.Negated){
-                    return $"(!{test})";
-                }
-                return test;
-            }
-            case BoundLike like:{
-                var escape="null";
-                if(like.Escape is{} character){
-                    escape=$"(char?){CharLiteral(character[0])}";
-                }
-                var code=$"{F}.SqlLike.IsMatch({this.Expression(like.Value,context)},{this.Expression(like.Pattern,context)},{Collation(like.Collation)},{escape})";
-                if(like.Negated){
-                    return $"(!{code})";
-                }
-                return code;
-            }
-            case BoundIn @in:{
-                var items=@in.Items.Select(item=>$"{F}.SqlCompare.Equal({this.CompareCall(@in.Value,item,@in.Collation,context)})");
-                var code=$"{F}.SqlCompare.In(new bool?[]{{{string.Join(",",items)}}})";
-                if(@in.Negated){
-                    return $"(!{code})";
-                }
-                return code;
-            }
-            case BoundInSubquery inSubquery:{
-                var source=this.Filtered(inSubquery.Query,context,out var y);
-                var inner=context.With(inSubquery.Query.Scope,new(y,[]));
-                var item=inSubquery.Query.SelectItems[0].Expression;
-                var code=$"{F}.SqlCompare.In({Enumerable}.Select({source},{y}=>{F}.SqlCompare.Equal({this.CompareCall(inSubquery.Value,item,inSubquery.Collation,context,inner)})))";
-                if(inSubquery.Negated){
-                    return $"(!{code})";
-                }
-                return code;
-            }
-            case BoundExists exists:{
-                var source=this.Filtered(exists.Query,context,out _);
-                var code=$"{Enumerable}.Any({source})";
-                if(exists.Negated){
-                    return $"(!{code})";
-                }
-                return code;
-            }
             case BoundScalarSubquery scalar:{
                 var query=scalar.Query;
                 var item=query.SelectItems[0].Expression;
@@ -616,7 +589,7 @@ internal sealed class CSharpEmitter(bool tableRoutine=false,bool offerImportedLe
                 }
                 for(var index=@case.Branches.Count-1;index>=0;index--){
                     var (when,then)=@case.Branches[index];
-                    code=$"(({this.Expression(when,context)})==true?({type})({this.Expression(then,context)}):({type})({code}))";
+                    code=$"({this.Test(when,context)}?({type})({this.Expression(then,context)}):({type})({code}))";
                 }
                 return code;
             }
@@ -627,7 +600,7 @@ internal sealed class CSharpEmitter(bool tableRoutine=false,bool offerImportedLe
             case BoundNullIf nullIf:{
                 var left=this.Expression(nullIf.Left,context);
                 var type=SqlTypeRules.ClrType(nullIf.Type);
-                return $"({F}.SqlCompare.Equal({this.CompareCall(nullIf.Left,nullIf.Right,nullIf.Collation,context)})==true?({type})null:{left})";
+                return $"({this.Compare("Equal",nullIf.Left,nullIf.Right,nullIf.Collation,context,context).Code}?({type})null:{left})";
             }
             case BoundCall call:{
                 var arguments=call.Arguments.Select(argument=>{
@@ -649,9 +622,9 @@ internal sealed class CSharpEmitter(bool tableRoutine=false,bool offerImportedLe
                 throw new InvalidOperationException(expression.GetType().Name);
         }
     }
-    private string CompareCall(BoundExpression left,BoundExpression right,string? collation,Context context,Context? rightContext=null){
+    private string CompareCall(BoundExpression left,BoundExpression right,string? collation,Context context,Context rightContext){
         var a=this.Expression(left,context);
-        var b=this.Expression(right,rightContext??context);
+        var b=this.Expression(right,rightContext);
         if(left.Type.Name=="hierarchyid"){
             return $"{F}.SqlHierarchyFunctions.Compare({a},{b})";
         }
@@ -661,21 +634,7 @@ internal sealed class CSharpEmitter(bool tableRoutine=false,bool offerImportedLe
         return $"{F}.SqlCompare.Compare({a},{b})";
     }
     private string Column(BoundColumn column,Context context){
-        if(!context.Rows.TryGetValue(column.Row.Scope,out var row)){
-            throw new InvalidOperationException($"列 {column.Column.Name} の範囲の行が無い。");
-        }
-        var path=column.Row.Path;
-        if(path.Count<row.Prefix.Count){
-            throw new InvalidOperationException($"列 {column.Column.Name} が、いまの FROM の部分の外にある。");
-        }
-        var code=new StringBuilder(row.Variable);
-        var nullable=false;
-        for(var index=row.Prefix.Count;index<path.Count;index++){
-            code.Append(Access(nullable)).Append(path[index].Member);
-            nullable=path[index].Nullable;
-        }
-        code.Append(Access(nullable)).Append(column.Column.CSharpName);
-        var value=code.ToString();
+        var (value,nullable)=this.ColumnPath(column,context);
         if(column.Row.Relation.InternalValues){
             return value;
         }
@@ -693,6 +652,22 @@ internal sealed class CSharpEmitter(bool tableRoutine=false,bool offerImportedLe
             "char" or "varchar" or "text" or "nchar" or "nvarchar" or "ntext" or "xml" or "binary" or "varbinary" or "image" or "timestamp" or "rowversion"=>value,
             _=>$"({SqlTypeRules.ClrType(column.Column.Type)})({value})"
         };
+    }
+    private (string Path,bool Nullable) ColumnPath(BoundColumn column,Context context){
+        if(!context.Rows.TryGetValue(column.Row.Scope,out var row)){
+            throw new InvalidOperationException($"列 {column.Column.Name} の範囲の行が無い。");
+        }
+        var path=column.Row.Path;
+        if(path.Count<row.Prefix.Count){
+            throw new InvalidOperationException($"列 {column.Column.Name} が、いまの FROM の部分の外にある。");
+        }
+        var code=new StringBuilder(row.Variable);
+        var nullable=false;
+        for(var index=row.Prefix.Count;index<path.Count;index++){
+            code.Append(Access(nullable)).Append(path[index].Member);
+            nullable=path[index].Nullable;
+        }
+        return(code.Append(Access(nullable)).Append(column.Column.CSharpName).ToString(),nullable);
     }
     private static string Access(bool nullable){
         if(nullable){
@@ -717,6 +692,8 @@ internal sealed class CSharpEmitter(bool tableRoutine=false,bool offerImportedLe
         }
         var y=this.Variable("y");
         var inner=context.With(scope,new(y,[]));
+        // GROUP BY の組には、必ず1行はある。
+        if(this.PlainAggregate(aggregate,group,y,inner,context.Rows.TryGetValue(scope,out var grouped)&&grouped.HasRows) is{} plain){return plain;}
         var value=this.Expression(aggregate.Argument,inner);
         var collation=aggregate.Argument.Type.Collation;
         var values=$"{Enumerable}.Select({group},{y}=>{value})";
@@ -735,12 +712,8 @@ internal sealed class CSharpEmitter(bool tableRoutine=false,bool offerImportedLe
                 return $"(int?){count}";
             }
             case "SUM":{
-                var sum=$"{F}.AggregateFunctions.Sum({values})";
-                return aggregate.Type.Name switch{
-                    "money"=>$"{F}.ConversionFunctions.ToMoney({sum},false)",
-                    "smallmoney"=>$"{F}.ConversionFunctions.ToMoney({sum},true)",
-                    _=>FitDecimal(sum,aggregate.Type)
-                };
+                // 合計の型は、足す値より桁が多い。C# の decimal の合計と同じ値になる。
+                return $"{F}.AggregateFunctions.Sum({values})";
             }
             case "AVG":{
                 if(SqlTypeRules.IsDecimal(aggregate.Argument.Type)){
@@ -893,7 +866,7 @@ internal sealed class CSharpEmitter(bool tableRoutine=false,bool offerImportedLe
                 if(SqlTypeRules.Precedence(source)<=SqlTypeRules.Precedence(target)){
                     return $"({targetClr})({value})";
                 }
-                return $"({targetClr}){F}.ConversionFunctions.ToInteger((decimal?)({value}),{minimum},{maximum},\"{target.Name}\")";
+                return $"({targetClr}){F}.ConversionFunctions.ToInteger(({(source.Name=="bigint"?"decimal":"int")}?)({value}),{minimum},{maximum},\"{target.Name}\")";
             }
             if(SqlTypeRules.IsDecimal(source)){
                 if(source.Name is "money" or "smallmoney"){
@@ -966,7 +939,9 @@ internal sealed class CSharpEmitter(bool tableRoutine=false,bool offerImportedLe
         }
         if(SqlTypeRules.IsTemporal(target)){
             if(SqlTypeRules.IsString(source)){
-                return Normalize($"{F}.ConversionFunctions.StringToDateTime({F}.SqlSession.Default,{value},{style})",target);
+                // 読めないときのエラーの番号が、datetime と smalldatetime だけ違う。
+                var kind=target.Name is "datetime" or "smalldatetime"?$",{F}.SqlTemporalType.{TemporalType(target)}":"";
+                return Normalize($"{F}.ConversionFunctions.StringToDateTime({F}.SqlSession.Default,{value},{style}{kind})",target);
             }
             if(SqlTypeRules.IsTemporal(source)){
                 return Normalize(value,target);
@@ -1039,7 +1014,7 @@ internal sealed class CSharpEmitter(bool tableRoutine=false,bool offerImportedLe
         "geography"=>"global::Microsoft.SqlServer.Types.SqlGeography?",
         _=>SqlTypeRules.ClrType(type)
     };
-    private static string ViewOutput(string code,SqlTypeDescriptor type,bool useClrResultTypes)=>type.Name switch{
+    private string ViewOutput(string code,SqlTypeDescriptor type,bool useClrResultTypes)=>type.Name switch{
         "xml" when useClrResultTypes=>$"global::Seamless.Database.SqlXmlValue.FromText({code})",
         "money" when useClrResultTypes=>$"(global::Seamless.Database.SqlServer.Types.Money?)({code})",
         "smallmoney" when useClrResultTypes=>$"(global::Seamless.Database.SqlServer.Types.SmallMoney?)({code})",
@@ -1048,9 +1023,23 @@ internal sealed class CSharpEmitter(bool tableRoutine=false,bool offerImportedLe
         "geography"=>$"{F}.SqlServerUdtBinary.Geography({code})",
         _=>Output(code,type)
     };
-    private static string Output(string code,SqlTypeDescriptor type)=>type.Name switch{
-        "date"=>$"{F}.SqlTemporal.ToDateOnly({code})",
-        "real"=>$"(float?)({code})",
-        _=>code
-    };
+    private string Output(string code,SqlTypeDescriptor type){
+        if(type.Name=="real"){return $"(float?)({code})";}
+        if(type.Name!="date"){return code;}
+        // 日付だけの値は、日付と時刻の形に直さずにそのまま返す。
+        const string narrow=F+".SqlTemporal.ToDate(";
+        return DateOnlyCode(code.StartsWith(narrow+F+".SqlTemporal.FromDateOnly(",StringComparison.Ordinal)&&code.EndsWith("))",StringComparison.Ordinal)?code[narrow.Length..^1]:code)
+            ??$"{F}.SqlTemporal.ToDateOnly({code})";
+    }
+    // 全体が FromDateOnly(…) なら、かっこの中の DateOnly の式。
+    private static string? DateOnlyCode(string code){
+        const string call=F+".SqlTemporal.FromDateOnly(";
+        if(!code.StartsWith(call,StringComparison.Ordinal)||!code.EndsWith(')')||code.Contains('"')){return null;}
+        var depth=1;
+        for(var index=call.Length;index<code.Length-1;index++){
+            depth+=code[index] switch{'('=>1,')'=>-1,_=>0};
+            if(depth==0){return null;}
+        }
+        return code[call.Length..^1];
+    }
 }

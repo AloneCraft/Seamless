@@ -6,18 +6,18 @@ namespace Seamless.Database.SqlServer.Functions;
 /// </summary>
 public static class SqlLike{
     private readonly record struct Token(char Kind,string Value,bool Negated);
-    /// <summary>value 全体が pattern に合うか。どちらかが NULL なら NULL。末尾の空白は value 側だけ無視する。</summary>
+    /// <summary>varchar と char の LIKE。value 全体が pattern に合うか。どちらかが NULL なら NULL。合った後ろに余った value の空白は無視する。</summary>
     public static bool? IsMatch(string? value,string? pattern,SqlCollation collation,char? escape=null){
         if(value is null||pattern is null){
             return null;
         }
         var tokens=Parse(pattern,escape);
-        return Matches(TextElements(value.TrimEnd(' ')),0,tokens,collation);
+        return Matches(TextElements(value),0,tokens,collation,allowsTrailingSpaces:true);
     }
     /// <summary>Unicode の LIKE。値の末尾空白も照合し、値やパターンが NULL なら NULL を返す。</summary>
-    public static bool? IsUnicodeMatch(string? value,string? pattern,SqlCollation collation){
+    public static bool? IsUnicodeMatch(string? value,string? pattern,SqlCollation collation,char? escape=null){
         if(value is null||pattern is null){return null;}
-        return Matches(TextElements(value),0,Parse(pattern,null),collation);
+        return Matches(TextElements(value),0,Parse(pattern,escape),collation);
     }
     /// <summary>pattern が value の中で最初に合う位置(1始まり)。合わなければ 0。PATINDEX の本体。</summary>
     internal static int FirstMatch(string value,string pattern,SqlCollation collation){
@@ -144,10 +144,13 @@ public static class SqlLike{
             }
         }
     }
-    private static bool Matches(List<string> elements,int start,List<Token> tokens,SqlCollation collation){
+    private static bool Matches(List<string> elements,int start,List<Token> tokens,SqlCollation collation,bool allowsTrailingSpaces=false){
         var states=new HashSet<int>{0};
         Expand(states,tokens);
+        var end=elements.Count;
+        while(allowsTrailingSpaces&&end>start&&elements[end-1]==" "){end--;}
         for(var i=start;i<elements.Count;i++){
+            if(allowsTrailingSpaces&&i>=end&&states.Contains(tokens.Count)){return true;}
             states=Advance(states,tokens,elements[i],collation);
             if(states.Count==0){
                 return false;

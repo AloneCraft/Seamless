@@ -265,18 +265,20 @@ public sealed partial class FLinqIncrementalGenerator{
     private static bool TryReuseStandaloneSnapshotAverage(string helpers,Compilation compilation,CSharpParseOptions parseOptions,
         CancellationToken cancellation,out string rewritten){
         const string aggregate="global::Seamless.Database.SqlServer.Functions.AggregateFunctions.Avg";
+        const string standard="global::System.Linq.Enumerable.Average";
         const string select="global::System.Linq.Enumerable.Select";
         rewritten=helpers;
-        if(!helpers.Contains(aggregate+"(",StringComparison.Ordinal)){return false;}
+        if(!helpers.Contains(aggregate+"(",StringComparison.Ordinal)&&!helpers.Contains(standard+"(",StringComparison.Ordinal)){return false;}
         var tree=CSharpSyntaxTree.ParseText("#nullable enable\nfile static class SnapshotAverageProbe{\n"+helpers+"\n}",parseOptions,
             cancellationToken:cancellation);
         var root=tree.GetRoot(cancellation);
         var calls=root.DescendantNodes().OfType<InvocationExpressionSyntax>()
-            .Where(call=>call.Expression.ToString()==aggregate).Take(2).ToArray();
+            .Where(call=>call.Expression.ToString() is aggregate or standard).Take(2).ToArray();
         if(calls.Length!=1){return false;}
         var average=calls[0];
         var averageArguments=average.ArgumentList.Arguments;
-        if(averageArguments.Count!=2||averageArguments[0].Expression is not InvocationExpressionSyntax projection
+        var plain=average.Expression.ToString()==standard;
+        if(averageArguments.Count!=(plain?1:2)||averageArguments[0].Expression is not InvocationExpressionSyntax projection
             ||projection.Expression.ToString()!=select){return false;}
         var projectionArguments=projection.ArgumentList.Arguments;
         if(projectionArguments.Count!=2
@@ -288,8 +290,12 @@ public sealed partial class FLinqIncrementalGenerator{
             return false;
         }
         var semantic=compilation.AddSyntaxTrees(tree).GetSemanticModel(tree);
-        if(semantic.GetConstantValue(averageArguments[1].Expression,cancellation) is not{HasValue:true,Value:byte scale}
-            ||semantic.GetTypeInfo(average,cancellation).Type is not INamedTypeSymbol averageType
+        byte scale=0;
+        if(!plain){
+            if(semantic.GetConstantValue(averageArguments[1].Expression,cancellation) is not{HasValue:true,Value:byte digits}){return false;}
+            scale=digits;
+        }
+        if(semantic.GetTypeInfo(average,cancellation).Type is not INamedTypeSymbol averageType
             ||averageType.TypeArguments.Length!=1||averageType.TypeArguments[0].SpecialType!=SpecialType.System_Decimal
             ||averageType.OriginalDefinition.SpecialType!=SpecialType.System_Nullable_T
             ||semantic.GetSymbolInfo(projection,cancellation).Symbol is not IMethodSymbol projectionMethod
@@ -328,8 +334,8 @@ public sealed partial class FLinqIncrementalGenerator{
             return false;
         }
         var guardedReader=readerType.ToDisplayString(完全修飾形式);
-        var scaleLiteral=SyntaxFactory.ParseExpression("(byte)"+scale.ToString(global::System.Globalization.CultureInfo.InvariantCulture));
-        var aggregateExpression=average.ReplaceNode(averageArguments[1].Expression,scaleLiteral);
+        var aggregateExpression=plain?average:average.ReplaceNode(averageArguments[1].Expression,
+            SyntaxFactory.ParseExpression("(byte)"+scale.ToString(global::System.Globalization.CultureInfo.InvariantCulture)));
         var evaluation=SyntaxFactory.ParseMemberDeclaration($$"""
             private decimal? __ReadSnapshotAverage(){
                 if(this.__snapshotAverageReady){return this.__snapshotAverage;}

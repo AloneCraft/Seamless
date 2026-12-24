@@ -81,6 +81,9 @@ public static class DateAndTimeFunctions{
         if(part==SqlDatePart.Weekday){
             return WeekdayName(session,value.DayOfWeek);
         }
+        if(part==SqlDatePart.TzOffset){
+            return "+00:00";
+        }
         return DatePart(session,part,value)!.Value.ToString(CultureInfo.InvariantCulture);
     }
     /// <summary>DATENAME の datetimeoffset 版。tzoffset は "+09:00" の形。</summary>
@@ -148,7 +151,7 @@ public static class DateAndTimeFunctions{
             return null;
         }
         if(difference<int.MinValue||difference>int.MaxValue){
-            throw new SqlFunctionException("The datediff function resulted in an overflow. The number of dateparts separating two date/time instances is too large. Try to use datediff with a less precise datepart.",535);
+            throw DifferenceOverflow();
         }
         return (int)difference;
     }
@@ -173,10 +176,11 @@ public static class DateAndTimeFunctions{
             SqlDatePart.Second=>end.Ticks/TimeSpan.TicksPerSecond-start.Ticks/TimeSpan.TicksPerSecond,
             SqlDatePart.Millisecond=>end.Ticks/TimeSpan.TicksPerMillisecond-start.Ticks/TimeSpan.TicksPerMillisecond,
             SqlDatePart.Microsecond=>end.Ticks/10-start.Ticks/10,
-            SqlDatePart.Nanosecond=>checked((end.Ticks-start.Ticks)*100),
-            _=>throw new SqlFunctionException($"The datepart {part} is not supported by date function datediff.",9810)
+            SqlDatePart.Nanosecond=>Math.Abs(end.Ticks-start.Ticks)>long.MaxValue/100?throw DifferenceOverflow():(end.Ticks-start.Ticks)*100,
+            _=>throw new SqlFunctionException($"The datepart {part} is not supported by date function datediff.",9806)
         };
     }
+    private static SqlFunctionException DifferenceOverflow()=>new("The datediff function resulted in an overflow. The number of dateparts separating two date/time instances is too large. Try to use datediff with a less precise datepart.",535);
     // ---- 作る ----
     /// <summary>EOMONTH。その月の末日(date)。monthsToAdd を足してから求める。</summary>
     [SqlFunction("EOMONTH")]

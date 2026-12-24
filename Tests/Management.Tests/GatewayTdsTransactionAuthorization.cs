@@ -318,7 +318,9 @@ public sealed class GatewayTdsTransactionAuthorization{
         Assert.Contains("Math.Abs",secondSourceGeneration.Adapter.GetViews().Single(view=>view.Name=="AllIds").NativeQuery?.OriginalCSharp);
         var unsupported=await Assert.ThrowsAsync<SqlException>(()=>ReadScript(owning));
         Assert.Equal(40515,unsupported.Number);
-        Assert.Contains("dbo.Filtered",unsupported.Message);
+        // checked で囲まない整数の計算は、SQL と答えが変わるので断る。Math.Abs だけなら書き出せる。
+        Assert.Contains("dbo.AllIds",unsupported.Message);
+        Assert.DoesNotContain("dbo.Filtered",unsupported.Message);
 
         using(var drop=new SqlCommand("DROP TABLE dbo.Items",owning)){
             var error=await Assert.ThrowsAsync<SqlException>(()=>drop.ExecuteNonQueryAsync());

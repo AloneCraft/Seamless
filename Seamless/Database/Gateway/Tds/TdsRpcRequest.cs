@@ -36,6 +36,20 @@ internal sealed record TdsRpcRequest(string Procedure,IReadOnlyList<TdsRpcParame
         public byte Byte()=>this.Read(1)[0];
         public ushort UInt16()=>BinaryPrimitives.ReadUInt16LittleEndian(this.Read(2));
         public string Unicode(int characters)=>Encoding.Unicode.GetString(this.Read(checked(characters*2)));
+        private byte[]? PartiallyLengthPrefixed(){
+            var total=BinaryPrimitives.ReadInt64LittleEndian(this.Read(8));
+            if(total==-1){return null;}
+            if(total>16*1024*1024){throw new InvalidDataException("RPC PLP value exceeds the configured limit.");}
+            using var buffer=new MemoryStream();
+            while(true){
+                var chunk=BinaryPrimitives.ReadInt32LittleEndian(this.Read(4));
+                if(chunk==0){break;}
+                if(chunk<0||buffer.Length+chunk>16*1024*1024){throw new InvalidDataException("Invalid RPC PLP size.");}
+                buffer.Write(this.Read(chunk));
+            }
+            if(total>=0&&total!=buffer.Length){throw new InvalidDataException("RPC PLP length mismatch.");}
+            return buffer.ToArray();
+        }
         public (SqlType Type,object? Value) Value(){
             var code=this.Byte();
             if(code is 0x26 or 0x68 or 0x6D or 0x24 or 0x6F or 0x6E){
@@ -77,11 +91,19 @@ internal sealed record TdsRpcRequest(string Procedure,IReadOnlyList<TdsRpcParame
                 if(code is 0xE7 or 0xEF){collationName=TdsPacketWriter.IncomingCollationName(BinaryPrimitives.ReadUInt32LittleEndian(collation),collation[4]);}
                 var type=new SqlType(name,clr,max,Collation:collationName);byte[]? content;
                 if(maximum==ushort.MaxValue){
-                    var total=BinaryPrimitives.ReadInt64LittleEndian(this.Read(8));if(total==-1){return(type,null);}if(total>16*1024*1024){throw new InvalidDataException("RPC PLP value exceeds the configured limit.");}
-                    using var buffer=new MemoryStream();while(true){var chunk=BinaryPrimitives.ReadInt32LittleEndian(this.Read(4));if(chunk==0){break;}if(chunk<0||buffer.Length+chunk>16*1024*1024){throw new InvalidDataException("Invalid RPC PLP size.");}buffer.Write(this.Read(chunk));}
-                    if(total>=0&&total!=buffer.Length){throw new InvalidDataException("RPC PLP length mismatch.");}content=buffer.ToArray();
+                    content=this.PartiallyLengthPrefixed();
+                    if(content is null){return(type,null);}
                 }else{var length=this.UInt16();if(length==ushort.MaxValue){return(type,null);}if(length>maximum){throw new InvalidDataException("RPC string length exceeds its metadata.");}content=this.Read(length).ToArray();}
                 if(clr==typeof(byte[])){return(type,content);}if(code is 0xA7 or 0xAF){Encoding.RegisterProvider(CodePagesEncodingProvider.Instance);return(type,Encoding.GetEncoding(codePage,EncoderFallback.ExceptionFallback,DecoderFallback.ExceptionFallback).GetString(content));}return(type,Encoding.Unicode.GetString(content));
+            }
+            if(code==0xF0){
+                // 階層型と空間型。DB とスキーマの名前は使わず、型の名前と、分割されたバイト列を読む。
+                _=this.Unicode(this.Byte());
+                _=this.Unicode(this.Byte());
+                var udt=this.Unicode(this.Byte()).ToLowerInvariant();
+                if(udt is not("hierarchyid" or "geometry" or "geography")){throw new NotSupportedException($"RPC user-defined type {udt} is not supported.");}
+                var type=new SqlType(udt,typeof(byte[]),udt=="hierarchyid"?892:-1);
+                return(type,this.PartiallyLengthPrefixed());
             }
             if(code is 0x28 or 0x29 or 0x2A or 0x2B){
                 byte scale=7;if(code!=0x28){scale=this.Byte();}var length=this.Byte();var type=new SqlType(code switch{0x28=>"date",0x29=>"time",0x2B=>"datetimeoffset",_=>"datetime2"},code switch{0x28=>typeof(DateOnly),0x29=>typeof(TimeOnly),0x2B=>typeof(DateTimeOffset),_=>typeof(DateTime)},null,null,scale);

@@ -150,3 +150,83 @@ public interface ISqlProcedureWriteControl:ISqlProcedureWriter,ISqlProcedureCont
     /// <summary>ANSI_WARNINGS OFF の代入変換。算術エラー時は ARITHABORT に従う。</summary>
     T? AssignWithAnsiWarningsOff<T>(Func<T?> convert,int errorNumber,int errorState,int statementLine) where T:struct;
 }
+
+/// <summary>
+/// 文を1つずつ実行し、1つずつ確定する手続きの窓口。取引・TRY・エラーの扱いは、取り込み元の手続きと同じ順に C# の文で書く。
+/// この型を2番目の引数に取る手続きは、手続き全体を1つの取引で包まない。
+/// </summary>
+public interface IProcedureExecution:IProcedureOutput{
+    /// <summary>いま処理している CATCH のエラー。CATCH の外では null。</summary>
+    SqlProcedureError? Error{get;}
+    /// <summary>開いている取引の深さ。</summary>
+    int TransactionCount{get;}
+    /// <summary>取引の状態。0 は取引なし、1 は確定できる、-1 は取り消ししかできない。</summary>
+    short TransactionState{get;}
+    /// <summary>データベース内での利用者の名前。</summary>
+    string CurrentUser{get;}
+    /// <summary>この接続で最後に採番した値。トリガーや、呼んだ手続きの中の採番も含む。</summary>
+    decimal? LastIdentity{get;}
+    /// <summary>この手続きの中で最後に採番した値。</summary>
+    decimal? ScopeIdentity{get;}
+    /// <summary>直前の文が扱った行の数。</summary>
+    int LastRowCount{get;}
+    /// <summary>直前の文のエラー番号。成功していれば 0。</summary>
+    int LastErrorNumber{get;}
+    /// <summary>RETURN に値を書かないときの戻り値。この手続きで起きた一番重いエラーで決まる。</summary>
+    int ReturnStatus{get;}
+    /// <summary>時刻の関数が読む、いまの文の状態。1つの文の中では同じ時刻を返す。</summary>
+    global::Seamless.Database.SqlServer.Functions.SqlSession Session{get;}
+    /// <summary>取り込み元の行番号。エラーの行番号を結果に使う手続きだけが設定する。</summary>
+    int Line{set;}
+    /// <summary>エラーが起きたら、続きの文へ進まずに取引を取り消すか。</summary>
+    bool StopOnError{set;}
+    /// <summary>所有者の権限で動く手続きの先頭に書く。機能が有効になるまでは、何もせずに断る。</summary>
+    void RunAsOwner();
+    /// <summary>この手続きの以降の行数通知を抑える。</summary>
+    void SuppressRowCountNotification();
+    /// <summary>行数とエラー番号を、直前の文の結果として記録する。</summary>
+    void Complete(int rowCount);
+    /// <summary>行を順に読み、1行ごとに変数へ代入する。行が無ければ変数は変わらない。読んだ行の数を返す。</summary>
+    int Assign<TRow>(IEnumerable<TRow> rows,Action<TRow> assign);
+    /// <summary>並べ替えや行数の指定がある結果から、1行ごとに変数へ代入する。</summary>
+    int Assign(ResultSet result,Action<object?[]> assign);
+    /// <summary>TRY の範囲に入る。</summary>
+    IDisposable EnterTry();
+    /// <summary>CATCH で扱えるエラーか。中止や権限の拒否は扱えない。</summary>
+    bool CanCatch(Exception error);
+    /// <summary>CATCH の範囲に入り、エラーの内容を <see cref="Error"/> に出す。</summary>
+    IDisposable EnterCatch(Exception error);
+    /// <summary>取引を始める。すでに取引があれば深さを1つ増やす。</summary>
+    void BeginTransaction();
+    /// <summary>取引を確定する。深さが2以上なら1つ減らす。</summary>
+    void CommitTransaction();
+    /// <summary>取引の全体を取り消す。</summary>
+    void RollbackTransaction();
+    /// <summary>取引の途中に、戻れる場所を作る。</summary>
+    void SaveTransaction(string name);
+    /// <summary><see cref="SaveTransaction"/> で作った場所まで取り消す。</summary>
+    void RollbackTransaction(string name);
+    /// <summary>文字の通知を出す。</summary>
+    void Print(string? text);
+    /// <summary>番号を指定してエラーを起こす。TRY の外では一括処理を止める。</summary>
+    void Throw(int number,string message,int state);
+    /// <summary>CATCH で受けたエラーを、もう一度起こす。</summary>
+    void Throw();
+    /// <summary>重さを指定してエラーを起こす。10 以下は通知だけを出す。</summary>
+    void RaiseError(string? message,int severity,int state);
+    /// <summary>行を1つの文で挿入する。</summary>
+    int Insert(string schema,string table,string[] columns,IEnumerable<object?[]> rows);
+    /// <summary>条件に一致する行の列を1つの文で更新する。列名には C# のプロパティ名を指定する。値は更新前の行から求める。</summary>
+    int UpdateWhere<TRow>(string schema,string table,Func<TRow,bool> predicate,params (string Property,Func<TRow,object?> Value)[] values);
+    /// <summary>行を更新しながら、更新前の行を1行ずつ <paramref name="read"/> へ渡す。変数へ値を取り出すのに使う。</summary>
+    int UpdateWhere<TRow>(string schema,string table,Func<TRow,bool> predicate,Action<TRow> read,params (string Property,Func<TRow,object?> Value)[] values);
+    /// <summary>行を更新しながら、更新した行ごとに1行を <paramref name="output"/> の表へ足す。更新と追加は、両方が成功するか、両方とも行われない。</summary>
+    int UpdateWhere<TRow>(string schema,string table,Func<TRow,bool> predicate,Action<TRow>? read,(string Schema,string Table,string[] Columns,Func<TRow,object?[]> Row) output,
+        params (string Property,Func<TRow,object?> Value)[] values);
+    /// <summary>条件に一致する行を1つの文で削除する。</summary>
+    int DeleteWhere<TRow>(string schema,string table,Func<TRow,bool> predicate);
+    /// <summary>別の手続きを呼び、戻り値を返す。引数の名前を null にすると、並び順で渡す。</summary>
+    int Execute(string schema,string procedure,params (string? Name,object? Value)[] arguments);
+    /// <summary>直前の <see cref="Execute"/> で、指定した位置の引数に返された値。</summary>
+    T? Output<T>(int argument);
+}

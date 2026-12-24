@@ -1,5 +1,6 @@
 using System.Globalization;
 using Microsoft.SqlServer.TransactSql.ScriptDom;
+using Seamless.Database.SqlServer.Functions;
 namespace Seamless.Database.SqlTranslation;
 internal sealed partial class SqlBinder{
     // ---- 真偽の式 ----
@@ -58,21 +59,27 @@ internal sealed partial class SqlBinder{
                     }
                     escape=literal.Value;
                 }
-                var stringType=SqlTypeRules.NVarChar(-1,value.Type.Collation??pattern.Type.Collation);
-                return new BoundLike(this.Convert(value,stringType,like),this.Convert(pattern,stringType,like),escape,this.CollationOf(value,pattern),like.NotDefined);
+                var collation=this.CollationOf(like,value,pattern);
+                var stringType=SqlTypeRules.NVarChar(-1,collation);
+                return new BoundLike(this.Convert(value,stringType,like),this.Convert(pattern,stringType,like),escape,collation,like.NotDefined);
             }
             case InPredicate @in:{
                 var value=this.BindScalar(@in.Expression,scope,aggregateAllowed);
                 if(@in.Subquery is{} subquery){
                     var query=this.BindSubquery(subquery.QueryExpression,scope,1);
                     var item=query.SelectItems[0].Expression;
-                    var common=SqlTypeRules.Common(value.Type,item.Type);
-                    query.SelectItems[0]=query.SelectItems[0] with{Expression=this.Convert(item,common,@in)};
-                    return new BoundInSubquery(this.Convert(value,common,@in),query,this.CollationOf(value,item),@in.NotDefined);
+                    var collation=this.CollationOf(@in,value,item);
+                    (value,item)=this.Comparable(value,item,@in);
+                    query.SelectItems[0]=query.SelectItems[0] with{Expression=item};
+                    return new BoundInSubquery(value,query,collation,@in.NotDefined);
                 }
-                var items=@in.Values.Select(item=>this.BindScalar(item,scope,aggregateAllowed)).ToList();
-                var type=items.Aggregate(value.Type,static (current,item)=>SqlTypeRules.Common(current,item.Type));
-                return new BoundIn(this.Convert(value,type,@in),items.Select(item=>this.Convert(item,type,@in)).ToList(),this.CollationOf([value,..items]),@in.NotDefined);
+                // 本物は、値を1つずつ = で比べる。そろえる型も照合順序も、値ごとに決まる。
+                var tests=@in.Values.Select(item=>this.Compare("Equal",value,this.BindScalar(item,scope,aggregateAllowed),@in)).ToList();
+                if(tests[0] is BoundComparison first&&tests.All(test=>test is BoundComparison equal&&Bare(equal.Left)==Bare(first.Left)&&equal.Collation==first.Collation)){
+                    return new BoundIn(first.Left,tests.Select(static test=>((BoundComparison)test).Right).ToList(),first.Collation,@in.NotDefined);
+                }
+                var any=tests.Aggregate(static (left,right)=>new BoundLogical('|',left,right));
+                return @in.NotDefined?new BoundNot(any):any;
             }
             case ExistsPredicate exists:
                 return new BoundExists(this.BindSubquery(exists.Subquery.QueryExpression,scope,null),false);
@@ -95,24 +102,54 @@ internal sealed partial class SqlBinder{
             throw Unsupported(at,"SQLT064","sql_variant の値比較");
         }
         var type=SqlTypeRules.Common(left.Type,right.Type);
-        if(SqlTypeRules.IsNull(type)){
-            type=SqlTypeRules.Int;
-        }
         if(type.Name is "xml" or "text" or "ntext" or "image" or "geography"){
             throw Unsupported(at,"SQLT064",$"{type.Name} の比較(本物ではエラー 402)");
         }
-        return new BoundComparison(operation,this.Convert(left,type,at),this.Convert(right,type,at),this.CollationOf(left,right));
+        var comparisonCollation=this.CollationOf(at,left,right);
+        (left,right)=this.Comparable(left,right,at);
+        return new BoundComparison(operation,left,right,comparisonCollation);
     }
-    private string CollationOf(params BoundExpression[] expressions){
-        foreach(var expression in expressions){
-            if(expression.Type.Collation is{} collation){
-                return collation;
-            }
+    /// <summary>比べる2つの値を、そのまま比べられる形にする。CASE などと違い、数どうしと日付どうしは型をそろえない(本物は、丸めず、範囲の外の値でもエラーにせずに比べる)。</summary>
+    private (BoundExpression Left,BoundExpression Right) Comparable(BoundExpression left,BoundExpression right,TSqlFragment at){
+        var type=SqlTypeRules.Common(left.Type,right.Type);
+        if(SqlTypeRules.IsNull(type)){
+            type=SqlTypeRules.Int;
         }
-        return this.catalog.DatabaseCollation;
+        if(SqlTypeRules.IsDecimal(type)&&IsExact(left.Type)&&IsExact(right.Type)){
+            return (Exact(left),Exact(right));
+        }
+        if(SqlTypeRules.IsTemporal(left.Type)&&SqlTypeRules.IsTemporal(right.Type)){
+            return (Precise(left,right),Precise(right,left));
+        }
+        if(type.Name=="datetime2"){
+            // 文字は、相手の桁に丸めずに読む。
+            type=SqlTypeRules.DateTime2;
+            return (SqlTypeRules.IsTemporal(left.Type)?left:this.Convert(left,type,at),SqlTypeRules.IsTemporal(right.Type)?right:this.Convert(right,type,at));
+        }
+        return (this.Convert(left,type,at),this.Convert(right,type,at));
+
+        static bool IsExact(SqlTypeDescriptor type)=>SqlTypeRules.IsExactNumeric(type)||type.Name=="bit";
+        BoundExpression Exact(BoundExpression value)=>SqlTypeRules.IsDecimal(value.Type)?value:this.Convert(value,SqlTypeRules.Decimal(SqlTypeRules.Shape(value.Type).Precision,0),at);
+        BoundExpression Precise(BoundExpression value,BoundExpression other){
+            if(value.Type.Name!="datetime"||other.Type.Name!="datetime2"){return value;}
+            if((other.Type.Scale??7)==7){
+                throw Unsupported(at,"SQLT064","datetime と datetime2(7) の比較。本物は datetime の 1/300 秒の端数(.003333…)を丸めずに比べるが、C# の DateTime は7桁までしか持てない。片方を CAST で datetime2(7) か datetime にそろえると訳せる");
+            }
+            // 6桁までの値とは、7桁に丸めた値で比べれば、端数まで持つ値と同じ順になる。
+            return this.Convert(value,SqlTypeRules.DateTime2,at);
+        }
+    }
+    // 型だけの付け替えを外した式。
+    private static BoundExpression Bare(BoundExpression expression){
+        while(expression is BoundConvert{Style:-1,Collate:false,Operand:var inner}){expression=inner;}
+        return expression;
     }
     // ---- 値の式 ----
     public BoundExpression BindScalar(ScalarExpression expression,BoundScope scope,bool aggregateAllowed){
+        var value=this.BindValue(expression,scope,aggregateAllowed);
+        return expression is PrimaryExpression{Collation:{} collation}?this.Collate(value,collation):value;
+    }
+    private BoundExpression BindValue(ScalarExpression expression,BoundScope scope,bool aggregateAllowed){
         switch(expression){
             case ParenthesisExpression parenthesis:
                 return this.BindScalar(parenthesis.Expression,scope,aggregateAllowed);
@@ -123,6 +160,8 @@ internal sealed partial class SqlBinder{
                     return binding;
                 }
                 throw Unsupported(variable,"SQLT117",$"宣言されていない変数 {variable.Name}");
+            case GlobalVariableExpression global when procedureFunctions?.TryGetValue(global.Name.ToUpperInvariant(),out var state)==true:
+                return state;
             case IntegerLiteral integer:
                 return IntegerLiteralOf(integer.Value,false);
             case NumericLiteral numeric:
@@ -132,7 +171,17 @@ internal sealed partial class SqlBinder{
                 return new BoundLiteral($"(double?){value.ToString("R",CultureInfo.InvariantCulture)}d",SqlTypeRules.Float);
             }
             case MoneyLiteral money:{
-                var value=decimal.Parse(money.Value.TrimStart('$'),NumberStyles.Float,CultureInfo.InvariantCulture);
+                // 通貨の記号の後ろの数。money の桁(小数4桁)へ丸める。
+                var digits=money.Value.AsSpan().TrimStart();
+                if(digits.Length>0&&!char.IsAsciiDigit(digits[0])&&digits[0] is not('.' or '-' or '+')){digits=digits[1..].Trim();}
+                var value=0m;
+                if(digits.Length>0){
+                    try{
+                        value=ConversionFunctions.ToMoney(decimal.Parse(digits,NumberStyles.Float,CultureInfo.InvariantCulture),false)!.Value;
+                    }catch(Exception error)when(error is OverflowException or SqlFunctionException){
+                        throw Unsupported(money,"SQLT076","money の範囲を超える定数(本物ではエラー 151)");
+                    }
+                }
                 return new BoundLiteral($"(decimal?){value.ToString(CultureInfo.InvariantCulture)}m",new("money",null,19,4));
             }
             case StringLiteral text:{
@@ -154,18 +203,22 @@ internal sealed partial class SqlBinder{
             case UnaryExpression unary:{
                 if(unary.UnaryExpressionType==UnaryExpressionType.Negative){
                     // 負の数のリテラルは、型を変えずに1つのリテラルにする。
-                    switch(unary.Expression){
+                    switch(Unwrap(unary.Expression)){
                         case IntegerLiteral integer:
                             return IntegerLiteralOf(integer.Value,true);
+                        case NumericLiteral{Value:"2147483648"} minimum:
+                            // 2147483648 だけなら decimal だが、符号を付けた -2147483648 は int になる。
+                            return IntegerLiteralOf(minimum.Value,true);
                         case NumericLiteral numeric:
                             return DecimalLiteralOf(numeric.Value,true);
                     }
                     var operand=this.BindScalar(unary.Expression,scope,aggregateAllowed);
                     if(!SqlTypeRules.IsNumeric(operand.Type)){
-                        throw Unsupported(unary,"SQLT065",$"{operand.Type.Name} の符号反転");
+                        throw Unsupported(unary,"SQLT065",$"{operand.Type.Name} の符号反転(本物ではエラー 8117)");
                     }
-                    if(operand.Type.Name is "tinyint" or "bit"){
-                        operand=this.Convert(operand,SqlTypeRules.Int,unary);
+                    if(operand.Type.Name=="tinyint"){
+                        // tinyint は負の数を持てないので、結果は smallint になる。
+                        operand=this.Convert(operand,new("smallint"),unary);
                     }
                     return new BoundNegate(operand);
                 }
@@ -175,7 +228,7 @@ internal sealed partial class SqlBinder{
                 throw Unsupported(unary,"SQLT065",unary.UnaryExpressionType.ToString());
             }
             case BinaryExpression binary:
-                return this.BindArithmetic(binary,scope,aggregateAllowed);
+                return Regroup(binary) is BinaryExpression regrouped?this.BindArithmetic(regrouped,scope,aggregateAllowed):this.BindScalar(Regroup(binary),scope,aggregateAllowed);
             case CastCall cast:
                 return this.Convert(this.BindScalar(cast.Parameter,scope,aggregateAllowed),this.DataType(cast.DataType),cast,0,true);
             case ConvertCall convert:{
@@ -186,7 +239,12 @@ internal sealed partial class SqlBinder{
                     }
                     style=int.Parse(literal.Value,CultureInfo.InvariantCulture);
                 }
-                return this.Convert(this.BindScalar(convert.Parameter,scope,aggregateAllowed),this.DataType(convert.DataType),convert,style,true);
+                var parameter=this.BindScalar(convert.Parameter,scope,aggregateAllowed);
+                if(convert.Style is not null&&style==0&&parameter.Type.Name is "date" or "datetime2"){
+                    // 書式を書かないときは yyyy-mm-dd の形、0 と書いたときは 100 と同じ形になる。
+                    style=100;
+                }
+                return this.Convert(parameter,this.DataType(convert.DataType),convert,style,true);
             }
             case SearchedCaseExpression searched:{
                 var branches=searched.WhenClauses.Select(clause=>(When:this.BindBoolean(clause.WhenExpression,scope,aggregateAllowed),Then:this.BindScalar(clause.ThenExpression,scope,aggregateAllowed))).ToList();
@@ -211,13 +269,21 @@ internal sealed partial class SqlBinder{
             }
             case CoalesceExpression coalesce:{
                 var items=coalesce.Expressions.Select(item=>this.BindScalar(item,scope,aggregateAllowed)).ToList();
-                var type=items.Aggregate(SqlTypeRules.Null,static (current,item)=>SqlTypeRules.Common(current,item.Type));
+                var type=this.CommonType(items);
                 return new BoundCoalesce(items.Select(item=>this.Convert(item,type,coalesce)).ToList(),type);
             }
             case NullIfExpression nullIf:{
                 var left=this.BindScalar(nullIf.FirstExpression,scope,aggregateAllowed);
                 var right=this.BindScalar(nullIf.SecondExpression,scope,aggregateAllowed);
-                return new BoundNullIf(left,this.Convert(right,left.Type,nullIf),this.CollationOf(left,right));
+                if(SqlTypeRules.IsNull(left.Type)){
+                    throw Unsupported(nullIf,"SQLT077","1つ目が NULL の NULLIF(本物ではエラー 4151)");
+                }
+                // 本物は CASE WHEN a = b THEN NULL ELSE a END と同じ。b を a の型へは変えない。
+                var equal=this.Compare("Equal",left,right,nullIf);
+                if(equal is BoundComparison comparison&&(Bare(comparison.Left)==Bare(left)||SqlTypeRules.IsInteger(left.Type)&&SqlTypeRules.IsExactNumeric(comparison.Right.Type))){
+                    return new BoundNullIf(left,comparison.Right,comparison.Collation);
+                }
+                return new BoundCase([(equal,this.Convert(new BoundLiteral("null",SqlTypeRules.Null),left.Type,nullIf))],left,left.Type);
             }
             case ScalarSubquery subquery:{
                 var query=this.BindSubquery(subquery.QueryExpression,scope,1);
@@ -241,7 +307,11 @@ internal sealed partial class SqlBinder{
         }
     }
     private BoundExpression Case(List<(BoundExpression When,BoundExpression Then)> branches,BoundExpression? @else,TSqlFragment at){
-        var type=branches.Aggregate(@else?.Type??SqlTypeRules.Null,static (current,branch)=>SqlTypeRules.Common(current,branch.Then.Type));
+        List<BoundExpression> results=[..branches.Select(static branch=>branch.Then)];
+        if(@else is not null){
+            results.Add(@else);
+        }
+        var type=this.CommonType(results);
         if(SqlTypeRules.IsNull(type)){
             throw Unsupported(at,"SQLT067","結果がすべて NULL の CASE(本物ではエラー 8133)");
         }
@@ -250,6 +320,12 @@ internal sealed partial class SqlBinder{
             converted=this.Convert(@else,type,at);
         }
         return new BoundCase(branches.Select(branch=>(branch.When,this.Convert(branch.Then,type,at))).ToList(),converted,type);
+    }
+    /// <summary>CASE・COALESCE・IIF の結果の型。decimal が混ざるとき、整数の定数は書いた桁数の decimal として数える。</summary>
+    private SqlTypeDescriptor CommonType(IReadOnlyList<BoundExpression> items){
+        var other=items.FirstOrDefault(static item=>item.Type.Name=="decimal");
+        var type=items.Aggregate(SqlTypeRules.Null,(current,item)=>SqlTypeRules.Common(current,other is null?item.Type:LiteralShape(item,other)));
+        return SqlTypeRules.IsString(type)?type with{Collation=this.ResultCollation(items)}:type;
     }
     private BoundExpression BindArithmetic(BinaryExpression binary,BoundScope scope,bool aggregateAllowed){
         var left=this.BindScalar(binary.FirstExpression,scope,aggregateAllowed);
@@ -268,7 +344,7 @@ internal sealed partial class SqlBinder{
             if(SqlTypeRules.IsUnicode(left.Type)||SqlTypeRules.IsUnicode(right.Type)){
                 name="nvarchar";
             }
-            var type=new SqlTypeDescriptor(name,-1,null,null,this.CollationOf(left,right));
+            var type=new SqlTypeDescriptor(name,-1,null,null,this.ResultCollation([left,right]));
             return new BoundConcat(this.Convert(left,type,binary),this.Convert(right,type,binary),type);
         }
         if(SqlTypeRules.IsTemporal(left.Type)||SqlTypeRules.IsTemporal(right.Type)){
@@ -283,6 +359,9 @@ internal sealed partial class SqlBinder{
         if(!SqlTypeRules.IsNumeric(left.Type)&&!SqlTypeRules.IsNull(left.Type)||!SqlTypeRules.IsNumeric(right.Type)&&!SqlTypeRules.IsNull(right.Type)){
             throw Unsupported(binary,"SQLT068",$"{left.Type.Name} と {right.Type.Name} の算術");
         }
+        if(operation=='%'&&(left.Type.Name is "float" or "real"||right.Type.Name is "float" or "real")){
+            throw Unsupported(binary,"SQLT068",$"{left.Type.Name} と {right.Type.Name} の %(本物ではエラー 402・8117。% は整数と decimal だけで使える)");
+        }
         // 整数のリテラルは、decimal との算術では桁数を精度にした decimal(n,0) として型を決める(本物と同じ。3 は decimal(1,0))。
         var result=SqlTypeRules.Arithmetic(LiteralShape(left,right),LiteralShape(right,left),operation);
         if(result.Name=="bit"){
@@ -295,10 +374,47 @@ internal sealed partial class SqlBinder{
         }
         return new BoundArithmetic(operation,this.ConvertOperand(left,operandType,binary),this.ConvertOperand(right,operandType,binary),result);
     }
+    /// <summary>
+    /// 符号の - と + は、* / % より後に計算する(10 * -3 / 2 は 10 * -(3 / 2) で -10)。構文木は左から順に組まれているので、組み直す。
+    /// </summary>
+    private static ScalarExpression Regroup(BinaryExpression binary){
+        if(!IsProduct(binary)){return binary;}
+        // a * b / c を、左から順に a、* b、/ c と並べる。
+        List<(BinaryExpressionType Operation,ScalarExpression Value)> factors=[];
+        ScalarExpression first=binary;
+        while(first is BinaryExpression product&&IsProduct(product)){
+            factors.Add((product.BinaryExpressionType,product.SecondExpression));
+            first=product.FirstExpression;
+        }
+        factors.Add((default,first));
+        factors.Reverse();
+        var changed=false;
+        for(var index=factors.Count-2;index>=0;index--){
+            if(factors[index].Value is not UnaryExpression{UnaryExpressionType:not UnaryExpressionType.BitwiseNot} sign||index==0&&!Outside(sign)){continue;}
+            // 符号は、後ろに続く * / % を全部計算した値に付く。
+            var rest=factors.Skip(index+1).Aggregate(sign.Expression,(left,factor)=>Product(factor.Operation,left,factor.Value));
+            factors.RemoveRange(index+1,factors.Count-index-1);
+            factors[index]=(factors[index].Operation,Placed(new UnaryExpression{UnaryExpressionType=sign.UnaryExpressionType,Expression=rest}));
+            changed=true;
+        }
+        return changed?factors.Skip(1).Aggregate(factors[0].Value,(left,factor)=>Product(factor.Operation,left,factor.Value)):binary;
+
+        // 先頭の符号は、付けた後の値で計算しても、ふつうは結果が同じ。-I * 2 は、I が 1073741824 なら桁あふれになるので、値の分からない式は組み直す。
+        // 定数は、掛けて最小の値(-2147483648 など)になりうる2の累乗だけ組み直す。-1 * I は -1 のままでよい。
+        bool Outside(UnaryExpression sign)=>sign.UnaryExpressionType==UnaryExpressionType.Negative
+            &&(Unwrap(sign.Expression) is not Literal literal||ulong.TryParse(literal.Value,out var number)&&ulong.IsPow2(number)&&(number>1||factors.Count>2));
+        static bool IsProduct(BinaryExpression value)=>value.BinaryExpressionType is BinaryExpressionType.Multiply or BinaryExpressionType.Divide or BinaryExpressionType.Modulo;
+        ScalarExpression Product(BinaryExpressionType type,ScalarExpression left,ScalarExpression right)=>Placed(new BinaryExpression{BinaryExpressionType=type,FirstExpression=left,SecondExpression=right});
+        T Placed<T>(T node)where T:TSqlFragment{
+            (node.ScriptTokenStream,node.FirstTokenIndex,node.LastTokenIndex)=(binary.ScriptTokenStream,binary.FirstTokenIndex,binary.LastTokenIndex);
+            return node;
+        }
+    }
     private static SqlTypeDescriptor LiteralShape(BoundExpression operand,BoundExpression other){
-        if(operand is BoundLiteral{LiteralType.Name:"int"} literal&&other.Type.Name=="decimal"){
-            var digits=literal.Code.Replace("(int?)","",StringComparison.Ordinal).TrimStart('-').Length;
-            return SqlTypeRules.Decimal(Math.Max(1,digits),0);
+        // 変数や @@ROWCOUNT も BoundLiteral で持つので、数字だけのものに限る。
+        if(operand is BoundLiteral{LiteralType.Name:"int"} literal&&other.Type.Name=="decimal"
+            &&literal.Code.Replace("(int?)","",StringComparison.Ordinal).TrimStart('-') is{Length:>0} digits&&digits.All(char.IsAsciiDigit)){
+            return SqlTypeRules.Decimal(digits.Length,0);
         }
         return operand.Type;
     }
@@ -346,6 +462,13 @@ internal sealed partial class SqlBinder{
         if(parts.Length>=2){
             qualifier=parts[^2];
         }
+        if(this.WrittenColumns is{} written&&parts.Length==2&&scope.Rows is [var target]
+            &&(qualifier!.Equals("inserted",StringComparison.OrdinalIgnoreCase)||qualifier.Equals("deleted",StringComparison.OrdinalIgnoreCase))){
+            if(qualifier.Equals("inserted",StringComparison.OrdinalIgnoreCase)&&written.TryGetValue(columnName,out var value)){
+                return this.Convert(this.BindScalar(value.Value,scope,false),value.Type,reference,explicitConversion:true);
+            }
+            qualifier=target.Alias;
+        }
         for(var current=scope;current is not null;current=current.Outer){
             var found=new List<(RowBinding Row,CatalogColumn Column)>();
             foreach(var row in current.Rows){
@@ -389,7 +512,7 @@ internal sealed partial class SqlBinder{
         return select;
     }
     // ---- 型 ----
-    internal SqlTypeDescriptor LocalVariableType(SqlDataTypeReference reference)=>this.DataType(reference,defaultLength:1);
+    internal SqlTypeDescriptor LocalVariableType(DataTypeReference reference)=>this.DataType(reference,defaultLength:1);
 
     private SqlTypeDescriptor DataType(DataTypeReference reference,int defaultLength=30){
         string name;

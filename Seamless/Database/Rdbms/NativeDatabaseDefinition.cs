@@ -46,6 +46,22 @@ internal sealed record NativeScalarFunction(string Schema,string Name,ImmutableA
 [JsonDerivedType(typeof(NativeProcedureInsert),"Insert")]
 [JsonDerivedType(typeof(NativeProcedureTry),"Try")]
 [JsonDerivedType(typeof(NativeTableFunctionInsert),"InsertResultRows")]
+[JsonDerivedType(typeof(NativeProcedurePosition),"ProcedurePosition")]
+[JsonDerivedType(typeof(NativeProcedureDeclare),"ProcedureDeclare")]
+[JsonDerivedType(typeof(NativeProcedureOption),"ProcedureOption")]
+[JsonDerivedType(typeof(NativeProcedureWhile),"ProcedureWhile")]
+[JsonDerivedType(typeof(NativeProcedureLoopExit),"ProcedureLoopExit")]
+[JsonDerivedType(typeof(NativeProcedureExit),"ProcedureExit")]
+[JsonDerivedType(typeof(NativeProcedureCatch),"ProcedureCatch")]
+[JsonDerivedType(typeof(NativeProcedureTransaction),"ProcedureTransaction")]
+[JsonDerivedType(typeof(NativeProcedureThrow),"ProcedureThrow")]
+[JsonDerivedType(typeof(NativeProcedureRaise),"ProcedureRaise")]
+[JsonDerivedType(typeof(NativeProcedureResult),"ProcedureResult")]
+[JsonDerivedType(typeof(NativeProcedureAssignment),"ProcedureAssignment")]
+[JsonDerivedType(typeof(NativeProcedureInsertRows),"ProcedureInsertRows")]
+[JsonDerivedType(typeof(NativeProcedureUpdate),"ProcedureUpdate")]
+[JsonDerivedType(typeof(NativeProcedureDelete),"ProcedureDelete")]
+[JsonDerivedType(typeof(NativeProcedureCall),"ProcedureCall")]
 internal abstract record NativeScalarStatement;
 internal sealed record NativeTableFunctionInsert(NativeQuery Query):NativeScalarStatement;
 internal sealed record NativeTableFunctionColumn(string Name,string ClrType,string SqlType,bool IsNullable);
@@ -125,8 +141,6 @@ public sealed record NativeQueryDefinition(string Name,string Schema,ImmutableAr
     internal SqlServer.SqlServerTemporalDeactivation? TemporalDeactivation{get;init;}
     internal SqlServer.SqlServerSimulationCleanup? SimulationCleanup{get;init;}
     internal SqlServer.SqlServerColumnstoreMaintenance? ColumnstoreMaintenance{get;init;}
-    [JsonInclude,JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)]
-    internal SqlServer.SqlServerKeyedUpdateProcedure? KeyedUpdate{get;init;}
     [JsonInclude,JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingDefault)]
     internal ImmutableArray<NativeExpression> ProcedurePrints{get;init;}
     [JsonInclude,JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingDefault)]
@@ -156,7 +170,11 @@ public sealed record NativeBinaryExpression(string Operator,NativeExpression Lef
     public bool OrdinalText{get;init;}
     [JsonInclude]internal string? SqlCollation{get;init;}
     [JsonInclude]internal bool UsesSqlNullSemantics{get;init;}
+    /// <summary>文字の並びの決まりで比べるときの、比べ方。</summary>
+    [JsonInclude,JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)]internal NativeTextComparison? Text{get;init;}
 }
+/// <summary>文字の比べ方。Collation は、列に決まっている照合順序と違うときだけ入れる。</summary>
+internal sealed record NativeTextComparison(string? Collation,bool IgnoresTrailingSpaces);
 public sealed record NativeUnaryExpression(string Operator,NativeExpression Operand):NativeExpression;
 internal sealed record NativeGroupedAggregate(string Function,NativeExpression? Operand,bool IsDistinct):NativeExpression;
 internal sealed record NativeSqlOperator(string Operator,ImmutableArray<NativeExpression> Operands):NativeExpression;
@@ -183,6 +201,7 @@ internal sealed record NativeRecursiveCte(NativeQuery Anchor,NativeQuery Step,Im
 [JsonDerivedType(typeof(NativeSelect),"Select")]
 [JsonDerivedType(typeof(NativeOrder),"Order")]
 [JsonDerivedType(typeof(NativeTake),"Take")]
+[JsonDerivedType(typeof(NativeLimit),"Limit")]
 [JsonDerivedType(typeof(NativeDistinct),"Distinct")]
 [JsonDerivedType(typeof(NativeAggregate),"Aggregate")]
 [JsonDerivedType(typeof(NativeJoin),"Join")]
@@ -194,10 +213,15 @@ public sealed record NativeFilter(NativeExpression Predicate):NativeQueryStage;
 public sealed record NativeSelect(ImmutableArray<NativeProjection>Columns):NativeQueryStage;
 public sealed record NativeOrder(NativeOrdering Ordering,bool ThenBy):NativeQueryStage;
 public sealed record NativeTake(int Count):NativeQueryStage;
+/// <summary>並べ替えて先頭の行だけを残す。並べ替えの指定は無くてもよい。Percent なら Count は割合。</summary>
+internal sealed record NativeLimit(NativeExpression Count,bool Percent,ImmutableArray<NativeOrdering> Order):NativeQueryStage;
 public sealed record NativeDistinct:NativeQueryStage;
 public sealed record NativeAggregate(string Operator,NativeExpression?Expression):NativeQueryStage;
 internal sealed record NativeJoinKey(NativeExpression Left,NativeExpression Right);
-internal sealed record NativeJoin(NativeQuery Right,ImmutableArray<NativeJoinKey> Keys,bool IsLeft):NativeQueryStage;
+internal sealed record NativeJoin(NativeQuery Right,ImmutableArray<NativeJoinKey> Keys,bool IsLeft):NativeQueryStage{
+    /// <summary>キーの等号のほかの条件。列の名前は、結合した後の名前(Item1.… と Item2.…)で書く。</summary>
+    internal NativeExpression? On{get;init;}
+}
 internal sealed record NativeXmlApply(string Column,string Query,bool IsOuter):NativeQueryStage;
 internal sealed record NativeSetOperation(NativeQuery Right,string Operator):NativeQueryStage;
 internal sealed record NativeGroup(ImmutableArray<NativeExpression> Keys,bool Rollup=false):NativeQueryStage;

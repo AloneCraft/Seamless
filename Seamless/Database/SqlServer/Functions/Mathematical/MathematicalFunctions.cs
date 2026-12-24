@@ -2,9 +2,16 @@ namespace Seamless.Database.SqlServer.Functions;
 /// <summary>
 /// 数学の関数。整数・decimal・float の版を分け、戻り値の型は SQL Server と同じにする
 /// (例: RADIANS(180) は int の 3、POWER(2,-1) は int の 0)。
-/// float の定義域の外(LOG(0) など)は 3623、整数のあふれは 8115。
+/// float の定義域の外(LOG(0) など)は 3623、float と整数のあふれは 8115、0 の負の累乗は 8134。
 /// </summary>
 public static class MathematicalFunctions{
+    // 掛ける数を先に決めておく。x*180/PI の順では、最後の桁が本物と違うことがある。
+    private const double toDegrees=180/Math.PI;
+    private const double toRadians=Math.PI/180;
+    // ---- 乱数 ----
+    /// <summary>RAND。0 以上 1 未満。種を指定する形は、数の並びを再現できないので持たない。</summary>
+    [SqlFunction("RAND")]
+    public static double Rand()=>Random.Shared.NextDouble();
     // ---- 符号と絶対値 ----
     /// <summary>ABS の int 版。</summary>
     [SqlFunction("ABS")]
@@ -47,12 +54,24 @@ public static class MathematicalFunctions{
     [SqlFunction("SIGN")]
     public static double? Sign(double? value)=>Map(value,static number=>Math.Sign(number));
     // ---- 丸め ----
+    /// <summary>CEILING の int 版。整数はそのまま。</summary>
+    [SqlFunction("CEILING")]
+    public static int? Ceiling(int? value)=>value;
+    /// <summary>CEILING の bigint 版。</summary>
+    [SqlFunction("CEILING")]
+    public static long? Ceiling(long? value)=>value;
     /// <summary>CEILING の decimal 版。</summary>
     [SqlFunction("CEILING")]
     public static decimal? Ceiling(decimal? value)=>Map(value,static number=>decimal.Ceiling(number));
     /// <summary>CEILING の float 版。</summary>
     [SqlFunction("CEILING")]
-    public static double? Ceiling(double? value)=>Map(value,static number=>Math.Ceiling(number));
+    public static double? Ceiling(double? value)=>Map(value,static number=>Math.Ceiling(number)+0d);
+    /// <summary>FLOOR の int 版。整数はそのまま。</summary>
+    [SqlFunction("FLOOR")]
+    public static int? Floor(int? value)=>value;
+    /// <summary>FLOOR の bigint 版。</summary>
+    [SqlFunction("FLOOR")]
+    public static long? Floor(long? value)=>value;
     /// <summary>FLOOR の decimal 版。</summary>
     [SqlFunction("FLOOR")]
     public static decimal? Floor(decimal? value)=>Map(value,static number=>decimal.Floor(number));
@@ -93,10 +112,11 @@ public static class MathematicalFunctions{
             return null;
         }
         var factor=Math.Pow(10,digits);
+        // 本物の結果に -0 は無い。0 を足すと 0 になる。
         if(mode!=0){
-            return Math.Truncate(number*factor)/factor;
+            return Math.Truncate(number*factor)/factor+0d;
         }
-        return Math.Round(number*factor,MidpointRounding.AwayFromZero)/factor;
+        return Math.Round(number*factor,MidpointRounding.AwayFromZero)/factor+0d;
     }
     /// <summary>ROUND の int 版。length が負のときだけ値が変わる。</summary>
     [SqlFunction("ROUND")]
@@ -112,14 +132,29 @@ public static class MathematicalFunctions{
         }
         return (int)rounded;
     }
+    /// <summary>ROUND の bigint 版。</summary>
+    [SqlFunction("ROUND")]
+    public static long? Round(long? value,int? length,int? function=0){
+        if(Round((decimal?)value,length,function) is not{} rounded){
+            return null;
+        }
+        if(rounded>long.MaxValue||rounded<long.MinValue){
+            throw Overflow("bigint");
+        }
+        return (long)rounded;
+    }
     // ---- 累乗と対数 ----
     /// <summary>POWER の float 版。</summary>
     [SqlFunction("POWER")]
-    public static double? Power(double? value,double? exponent)=>Checked(value,exponent,Math.Pow);
+    public static double? Power(double? value,double? exponent)=>value is 0&&exponent<0
+        ?throw new SqlFunctionException("Divide by zero error encountered.",8134):Checked(value,exponent,Math.Pow);
+    /// <summary>POWER の decimal 版。float で計算した正確な値を返す。結果の型の桁へは翻訳器が丸める。</summary>
+    [SqlFunction("POWER")]
+    public static decimal? Power(decimal? value,double? exponent)=>ConversionFunctions.ToDecimal(Power((double?)value,exponent));
     /// <summary>POWER の int 版。float で計算して0の方へ切り捨てる(POWER(2,-1) は 0)。</summary>
     [SqlFunction("POWER")]
     public static int? Power(int? value,double? exponent){
-        if(Checked(value,exponent,Math.Pow) is not{} result){
+        if(Power((double?)value,exponent) is not{} result){
             return null;
         }
         var truncated=Math.Truncate(result);
@@ -131,12 +166,12 @@ public static class MathematicalFunctions{
     /// <summary>POWER の bigint 版。</summary>
     [SqlFunction("POWER")]
     public static long? Power(long? value,double? exponent){
-        if(Checked(value,exponent,Math.Pow) is not{} result){
+        if(Power((double?)value,exponent) is not{} result){
             return null;
         }
         var truncated=Math.Truncate(result);
         if(truncated>=9.2233720368547758E18||truncated<-9.2233720368547758E18){
-            throw new SqlFunctionException("Arithmetic overflow error for type bigint.",232);
+            throw Overflow("bigint");
         }
         return (long)truncated;
     }
@@ -193,16 +228,28 @@ public static class MathematicalFunctions{
     public static double? Atn2(double? y,double? x)=>Checked(y,x,Math.Atan2);
     /// <summary>DEGREES の float 版。</summary>
     [SqlFunction("DEGREES")]
-    public static double? Degrees(double? value)=>Checked(value,static x=>x*180/Math.PI);
+    public static double? Degrees(double? value)=>Checked(value,static x=>x*toDegrees);
     /// <summary>DEGREES の int 版。float で計算して切り捨てる。</summary>
     [SqlFunction("DEGREES")]
-    public static int? Degrees(int? value)=>Map(value,static number=>(int)Math.Truncate(number*180/Math.PI));
+    public static int? Degrees(int? value)=>Map(value,static number=>Math.Truncate(number*toDegrees) is >=int.MinValue and <=int.MaxValue and var degrees?(int)degrees:throw Overflow("int"));
+    /// <summary>DEGREES の bigint 版。</summary>
+    [SqlFunction("DEGREES")]
+    public static long? Degrees(long? value)=>Map(value,static number=>Math.Truncate(number*toDegrees) is >=long.MinValue and <long.MaxValue and var degrees?(long)degrees:throw Overflow("bigint"));
+    /// <summary>DEGREES の decimal 版。float で計算した正確な値を返す。結果の型の桁へは翻訳器が丸める。</summary>
+    [SqlFunction("DEGREES")]
+    public static decimal? Degrees(decimal? value)=>ConversionFunctions.ToDecimal(Degrees((double?)value));
     /// <summary>RADIANS の float 版。</summary>
     [SqlFunction("RADIANS")]
-    public static double? Radians(double? value)=>Checked(value,static x=>x*Math.PI/180);
+    public static double? Radians(double? value)=>Checked(value,static x=>x*toRadians);
     /// <summary>RADIANS の int 版。float で計算して切り捨てる(RADIANS(180) は 3)。</summary>
     [SqlFunction("RADIANS")]
-    public static int? Radians(int? value)=>Map(value,static number=>(int)Math.Truncate(number*Math.PI/180));
+    public static int? Radians(int? value)=>Map(value,static number=>(int)Math.Truncate(number*toRadians));
+    /// <summary>RADIANS の bigint 版。</summary>
+    [SqlFunction("RADIANS")]
+    public static long? Radians(long? value)=>Map(value,static number=>(long)Math.Truncate(number*toRadians));
+    /// <summary>RADIANS の decimal 版。float で計算した正確な値を返す。結果の型の桁へは翻訳器が丸める。</summary>
+    [SqlFunction("RADIANS")]
+    public static decimal? Radians(decimal? value)=>ConversionFunctions.ToDecimal(Radians((double?)value));
     // ---- 補助 ----
     private static TResult? Map<T,TResult>(T? value,Func<T,TResult> function)where T:struct where TResult:struct{
         if(value is{} number){
@@ -223,7 +270,7 @@ public static class MathematicalFunctions{
         }
         var result=function(number);
         if(!double.IsFinite(result)){
-            throw InvalidFloat();
+            throw InvalidFloat(result,number);
         }
         return result;
     }
@@ -239,10 +286,11 @@ public static class MathematicalFunctions{
         }
         var result=function(a,b);
         if(!double.IsFinite(result)){
-            throw InvalidFloat();
+            throw InvalidFloat(result,a);
         }
         return result;
     }
-    private static SqlFunctionException InvalidFloat()=>new("An invalid floating point operation occurred.",3623);
+    // 0 でない値の計算が無限大になるのは、float に収まらないとき。LOG(0) と COT(0) は、値を求められない計算。
+    private static SqlFunctionException InvalidFloat(double result,double value)=>double.IsInfinity(result)&&value!=0?Overflow("float"):new("An invalid floating point operation occurred.",3623);
     private static SqlFunctionException Overflow(string type)=>new($"Arithmetic overflow error converting expression to data type {type}.",8115);
 }

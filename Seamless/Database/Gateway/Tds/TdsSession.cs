@@ -123,8 +123,9 @@ public sealed partial class TdsSession{
                             }
                             using var rpcBinding=DatabaseRegistry.EnterSqlSession(this.sessionContext);
                             using var module=this.sessionContext.EnterIdentityScope(new());
-                            var returnStatus=0;
+                            int? returnStatus=null;
                             (results,output)=this.ExecuteRpc(parsed,authorization,status=>returnStatus=status,beginInDynamicBatch);
+                            if(returnStatus is null&&results is not [..,{StatementError:not null}]){returnStatus=0;}
                             try{await packetWriter.SendQueryResultsAsync(results,request.Token,true,output,ObserveAsync,stopped.Token,returnStatus);}
                             catch{
                                 if(procedure is ("sp_prepare" or "sp_prepexec")&&output.FirstOrDefault()?.Value is int handle){this.prepared.Remove(handle);}
@@ -272,12 +273,26 @@ public sealed partial class TdsSession{
                     await packetWriter.SendErrorAsync("The transaction ended in the trigger. The batch has been aborted.",
                         stopped.Token,ex.Number,ex.Line,ex.TriggerRollbackNotice,ex.TriggerInformation,ex.TriggerReportedError);
                 }
-                catch(Exception ex) when(!stopped.IsCancellationRequested){failure=ex;if(ex is global::Seamless.Transactions.TransactionCommitException{Outcome:not global::Seamless.Transactions.TransactionOutcomeKind.Aborted}){await packetWriter.SendErrorAsync(ex.Message,stopped.Token);return;}await ObserveAsync(stopped.Token);await packetWriter.SendErrorAsync(ex.Message,stopped.Token,(ex as SqlQueryException)?.Number??50000,(ex as SqlQueryException)?.Line??1);}
+                catch(Exception ex) when(!stopped.IsCancellationRequested){failure=ex;if(ex is global::Seamless.Transactions.TransactionCommitException{Outcome:not global::Seamless.Transactions.TransactionOutcomeKind.Aborted}){await packetWriter.SendErrorAsync(ex.Message,stopped.Token);return;}await ObserveAsync(stopped.Token);
+                    if(ex is SqlQueryException{ProcedureName:not null} raised){await packetWriter.SendErrorAsync(raised,stopped.Token);}
+                    else{await packetWriter.SendErrorAsync(ex.Message,stopped.Token,(ex as SqlQueryException)?.Number??50000,(ex as SqlQueryException)?.Line??1);}
+                }
                 catch(Exception ex){failure=ex;throw;}
                 finally{
                     this.FinishSelectHistory(failure);
-                    try{this.sessionContext.FinishRequest();}
-                    finally{
+                    try{
+                        this.sessionContext.FinishRequest();
+                        // 手続きの中で始まり、終わった後も続いている取引を、次の要求でも使えるようにする。
+                        if(this.sessionContext.IsInTransaction&&transactionAuthorization is null&&authenticated is not null&&!stopped.IsCancellationRequested){
+                            try{
+                                transactionAuthorization=await authenticated.BeginTransactionAsync(stopped.Token);
+                                transactionCancellation=transactionAuthorization.CancellationToken.UnsafeRegister(static value=>((CancellationTokenSource)value!).Cancel(),stopped);
+                            }catch(Exception error) when(error is AuthorizationException or OidcAuthenticationException or OperationCanceledException){
+                                // 権限を失っていれば、続きを許さずに取り消す。
+                                this.sqlEngine.Execute("ROLLBACK TRANSACTION",this.sessionContext);
+                            }
+                        }
+                    }finally{
                         if(!this.sessionContext.IsInTransaction){ReleaseTransactionAuthorization();}
                         Interlocked.CompareExchange(ref this.activeRequest,null,request);this.sessionContext.CancellationToken=CancellationToken.None;
                         this.sessionContext.SqlRequestText=null;

@@ -241,7 +241,12 @@ public sealed partial class InProcessDatabaseAdapter:IDatabaseAdapter{
     public int ExecuteUpdateExpressions(string table,IReadOnlyDictionary<string,Func<object,object?>> values,Func<object,bool>? predicate,SessionContext session){
         this.PrepareGatewayWrite(session);
         var dynamic=this.FindRuntime(table);if(dynamic is not null){return this.UpdateRuntime(dynamic,values,predicate,session);}
-        var binding=this.tables[table];using var scope=new ExecutionScope(new(){CancellationToken=session.CancellationToken});using var rows=scope.Query(binding.GetRows(this.database).Cast<object>()).Where(row=>predicate is null||predicate(row)).Select(binding.Encode).ToStorage();var count=0;
+        var binding=this.tables[table];
+        // 主キーを変える文は、行を1つずつ動かすと、まだ動かしていない行の古いキーとぶつかる。全部の行をまとめて置き換える。
+        if(this.GatewayTransactions is not null&&binding.RecordType.IsValueType&&binding.Metadata.Columns.Any(column=>column.IsPrimaryKey&&values.ContainsKey(column.Name))){
+            return this.ExecuteAtomicUpdate(table,values,predicate??(static _=>true),session);
+        }
+        using var scope=new ExecutionScope(new(){CancellationToken=session.CancellationToken});using var rows=scope.Query(binding.GetRows(this.database).Cast<object>()).Where(row=>predicate is null||predicate(row)).Select(binding.Encode).ToStorage();var count=0;
         foreach(var encoded in rows){
             session.CancellationToken.ThrowIfCancellationRequested();
             var old=binding.Decode(encoded);
@@ -260,15 +265,18 @@ public sealed partial class InProcessDatabaseAdapter:IDatabaseAdapter{
         if(!this.tables.TryGetValue(key,out var binding)){throw new SqlQueryException($"Invalid object name '{key}'.",208);}
         authorize?.Invoke(binding.Metadata);
         if(binding.RecordType!=mutation.RowType){throw new SqlQueryException("The procedure row type does not match the target table.",40515);}
-        if(mutation.Assignment is not{} assignment){return new(SqlCommandKind.Delete,key,null,null,mutation.Predicate);}
-        var column=binding.ProcedureUpdateColumn(assignment.Property);
-        var setters=new Dictionary<string,Func<object,object?>>(StringComparer.OrdinalIgnoreCase){
-            [column.Name]=row=>{
+        if(mutation.Assignments is not{} assignments){return new(SqlCommandKind.Delete,key,null,null,mutation.Predicate);}
+        var setters=new Dictionary<string,Func<object,object?>>(StringComparer.OrdinalIgnoreCase);
+        foreach(var assignment in assignments){
+            var column=binding.ProcedureUpdateColumn(assignment.Property);
+            if(!setters.TryAdd(column.Name,Assign)){throw new SqlQueryException($"The column name '{column.Name}' is specified more than once in the SET clause.",264);}
+
+            object? Assign(object row){
                 var value=assignment.Value(row);
                 if(value is null&&!column.IsNullable){throw new SqlQueryException($"Column '{column.Name}' does not allow NULL.",515);}
-                return value;
+                return SqlServer.Functions.SqlServerUdtBinary.Stored(value);
             }
-        };
+        }
         return new(SqlCommandKind.Update,key,null,null,mutation.Predicate){UpdateValues=setters};
     }
 
@@ -688,7 +696,6 @@ public sealed partial class InProcessDatabaseAdapter:IDatabaseAdapter{
             if(column.IsRowVersion){throw new SqlQueryException("A timestamp column cannot be updated explicitly.",272);}
             if(column.IsIdentity){throw new SqlQueryException("An identity column cannot be updated.",8102);}
             if(column.IsComputed){throw new SqlQueryException("A computed column cannot be updated.",271);}
-            if(column.IsPrimaryKey){throw new SqlQueryException("A typed procedure cannot update a primary key.",40515);}
             return column;
         }
         public object GetTable(DatabaseContainer database)=>this.getTable(database);

@@ -20,6 +20,9 @@ public static class SqlServerUdtBinary{
 
     internal static bool IsUdt(Type type)=>SqlName(type) is not null;
 
+    // 接続や行で受け渡す形。階層型と空間型だけをバイト列にし、ほかの値はそのまま返す。
+    internal static object? Stored(object? value)=>value is not null&&IsUdt(value.GetType())?ToBinary(value):value;
+
     /// <summary>階層・平面・地理の値を SQL Server のバイナリー形式へ変換する。</summary>
     public static byte[]? ToBinary(object? value){
         Action<BinaryWriter>? write=value switch{

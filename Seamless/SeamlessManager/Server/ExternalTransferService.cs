@@ -671,16 +671,14 @@ internal sealed partial class ExternalTransferService(ManagementService? service
             target=target with{Schemas=target.Schemas.Select(schema=>new SchemaCatalog(schema.Name,schema.Tables,
                 schema.Views.Where(view=>translated.Contains((schema.Name,view.Name))).ToArray(),schema.Routines)).ToArray()};
         }
-        var gatewayProcedures=gateway?catalog.Schemas.SelectMany(static schema=>schema.Routines)
-            .Where(static routine=>SqlServerKeyedUpdateProcedure.ReadGateway(routine) is not null)
-            .Select(static routine=>(routine.SchemaName,routine.Name)).ToHashSet():[];
-        var executable=generated.Routines.Where(static routine=>!routine.IsStub&&!routine.SqlServerRestoreOnly)
+        // 所有者の権限で動くものは、C# はあっても実行を断る。
+        var executable=generated.Routines.Where(static routine=>!routine.IsStub&&!routine.SqlServerRestoreOnly&&!routine.OwnerRestore)
             .Select(static routine=>(routine.SourceSchemaName,routine.SourceName)).ToHashSet();
         var routines=catalog.Schemas.SelectMany(static schema=>schema.Routines)
             .Select(routine=>new ExternalRoutineSummary(routine.SchemaName,routine.Name,routine.Kind.ToString(),
                 routine.Definition is not null,executable.Contains((routine.SchemaName,routine.Name)))).ToArray();
-        var issues=generated.Compatibility.Where(issue=>issue.Code!="ROUTINE_SQL_SERVER_RESTORE"||!gatewayProcedures.Contains((issue.Schema,issue.Name)))
-            .Select(static issue=>new ExternalCompatibilityIssue(issue.Kind.ToString(),issue.Schema,issue.Name,issue.Column,issue.Code,issue.Difference,
+        // 手続きの動きの違いは、同じ文が何度も出る。取り込めないものが埋もれないように、同じ文をまとめて後ろへ置く。
+        var issues=generated.Compatibility.OrderBy(static issue=>issue.Code.StartsWith("PROCEDURE_",StringComparison.Ordinal)?issue.Code:"",StringComparer.Ordinal).Select(static issue=>new ExternalCompatibilityIssue(issue.Kind.ToString(),issue.Schema,issue.Name,issue.Column,issue.Code,issue.Difference,
             issue.Workarounds.Select(static workaround=>new ExternalWorkaround(workaround.Code,workaround.Description,workaround.Draft)).ToArray())).ToArray();
         return new(source,target,generated,request,tables,views,routines,issues);
     }

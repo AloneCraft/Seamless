@@ -6,6 +6,7 @@ internal sealed partial class SqlBinder{
     private const string FunctionsNamespace="global::Seamless.Database.SqlServer.Functions";
     private static readonly HashSet<string> datePartFunctions=new(StringComparer.OrdinalIgnoreCase){"DATEPART","DATENAME","DATEADD","DATEDIFF","DATEDIFF_BIG"};
     private static readonly HashSet<string> aggregates=new(StringComparer.OrdinalIgnoreCase){"COUNT","COUNT_BIG","SUM","AVG","MIN","MAX","STRING_AGG"};
+    private static readonly HashSet<string> mathematical=new(StringComparer.Ordinal){"ABS","SIGN","ROUND","CEILING","FLOOR","POWER","RADIANS","DEGREES"};
     // ---- 関数 ----
     private BoundExpression BindFunction(FunctionCall call,BoundScope scope,bool aggregateAllowed){
         var name=call.FunctionName.Value.ToUpperInvariant();
@@ -99,11 +100,18 @@ internal sealed partial class SqlBinder{
                 return new BoundCall($"{FunctionsNamespace}.SecurityFunctions.GeneratedRoutineSessionValue",[new(text,null,null)],new("sql_variant"));
             }
         }
+        if(name=="RAND"){
+            // 本物の乱数は1つの文で1回だけ決まる。行ごとに計算する場所では、同じ動きにならない。
+            for(var outer=scope;outer is not null;outer=outer.Outer){
+                if(this.StatementSession is null||outer.Rows.Count!=0){throw Unsupported(at,"SQLT096","行を読む文の中の RAND");}
+            }
+        }
         var methods=SqlFunctionCatalog.Find(name).Where(static method=>!method.GetParameters().Any(static parameter=>parameter.ParameterType.IsGenericType&&parameter.ParameterType.GetGenericTypeDefinition()==typeof(IEnumerable<>))).ToArray();
         if(methods.Length==0){
             throw Unsupported(at,"SQLT096",$"関数 {name}");
         }
         string? datePart=null;
+        SqlDatePart? unit=null;
         var start=0;
         if(datePartFunctions.Contains(name)){
             if(parameters.Count==0){
@@ -117,11 +125,18 @@ internal sealed partial class SqlBinder{
             }catch(SqlFunctionException error){
                 throw new TranslationUnsupportedException("SQLT097",error.Message,part.StartLine,part.StartColumn);
             }
+            unit=parsed;
             datePart=$"{FunctionsNamespace}.SqlDatePart.{parsed}";
             start=1;
         }
         var arguments=parameters.Skip(start).Select(parameter=>this.BindScalar(parameter,scope,aggregateAllowed)).ToList();
-        var collation=this.CollationOf([..arguments.Where(static argument=>SqlTypeRules.IsString(argument.Type))]);
+        if(arguments.Count>0&&mathematical.Contains(name)&&(arguments[0].Type.Name=="bit"||SqlTypeRules.IsString(arguments[0].Type)||SqlTypeRules.IsNull(arguments[0].Type))){
+            // 数でない1つ目の引数は、float として計算する。
+            arguments[0]=this.Convert(arguments[0],SqlTypeRules.Float,at,0,true);
+        }
+        this.AlignDates(name,unit,arguments,at);
+        // CONCAT はつなぐだけなので、照合順序が決まらなくてもよい。
+        var collation=name is "CONCAT" or "CONCAT_WS"?this.ResultCollation(arguments):this.ArgumentCollation(at,arguments);
         if(name=="CHAR"){
             // CHAR はデータベースの既定の照合順序の文字コードを使う(本物で確かめた)。
             collation=this.catalog.DatabaseCollation;
@@ -139,7 +154,43 @@ internal sealed partial class SqlBinder{
             throw Unsupported(at,"SQLT098",$"{name}({string.Join(",",arguments.Select(static argument=>argument.Type.ToString()))}) に合う実装");
         }
         var result=this.FunctionResultType(name,chosen.Method,arguments,collation,at);
-        return new BoundCall($"{FunctionsNamespace}.{chosen.Method.DeclaringType!.Name}.{chosen.Method.Name}",chosen.Arguments,result);
+        var target=$"{FunctionsNamespace}.{chosen.Method.DeclaringType!.Name}.{chosen.Method.Name}";
+        if(name is "POWER" or "RADIANS" or "DEGREES"&&SqlTypeRules.IsDecimal(result)){
+            // 倍精度で計算した値を、結果の型の桁へ丸める。
+            return this.Convert(new BoundCall(target,chosen.Arguments,SqlTypeRules.Decimal(38,28)),result,at,0,true);
+        }
+        return new BoundCall(target,chosen.Arguments,result);
+    }
+    // 日付の関数の引数を、本物が計算に使う型へそろえる。単位が型に合わないものは断る。
+    private void AlignDates(string name,SqlDatePart? unit,List<BoundExpression> arguments,TSqlFragment at){
+        if(name is "YEAR" or "MONTH" or "DAY" or "EOMONTH" or "DATEPART" or "DATENAME" or "DATEDIFF" or "DATEDIFF_BIG"){
+            // 文字は datetime ではなく、範囲の広い datetime2 として読む(DATEADD だけは datetime)。
+            for(var index=0;index<arguments.Count&&!(name=="EOMONTH"&&index>0);index++){
+                if(SqlTypeRules.IsString(arguments[index].Type)){arguments[index]=this.Convert(arguments[index],SqlTypeRules.DateTime2,at,0,true);}
+            }
+        }
+        if(unit is not{} part){return;}
+        if(name is "DATEDIFF" or "DATEDIFF_BIG" or "DATEADD"&&part is SqlDatePart.IsoWeek or SqlDatePart.TzOffset){
+            throw Unsupported(at,"SQLT097",$"{name} の単位 {part}(本物ではエラー {(name=="DATEADD"?9810:9806)})");
+        }
+        var fraction=part is SqlDatePart.Millisecond or SqlDatePart.Microsecond or SqlDatePart.Nanosecond;
+        for(var index=0;index<arguments.Count;index++){
+            var type=arguments[index].Type;
+            if(name=="DATEADD"&&index==1&&SqlTypeRules.IsString(type)){type=SqlTypeRules.DateTime;}
+            if(!SqlTypeRules.IsTemporal(type)){continue;}
+            if(name is not("DATEDIFF" or "DATEDIFF_BIG")
+                &&(type.Name=="date"&&(fraction||part is SqlDatePart.Hour or SqlDatePart.Minute or SqlDatePart.Second)
+                    ||type.Name!="datetime2"&&part==SqlDatePart.TzOffset
+                    ||name=="DATEADD"&&type.Name is "datetime" or "smalldatetime"&&part is SqlDatePart.Microsecond or SqlDatePart.Nanosecond)){
+                throw Unsupported(at,"SQLT097",$"{type.Name} の値への {name} の単位 {part}(本物ではエラー 9810)");
+            }
+            if(type.Name!="datetime"||!fraction||name=="DATEADD"){continue;}
+            if(part==SqlDatePart.Nanosecond){
+                throw Unsupported(at,"SQLT097",$"datetime の値への {name} の単位 {part}。datetime の 1/300 秒の端数を、ナノ秒の桁まで持っていない");
+            }
+            // datetime は 1/300 秒刻みで、.997 は 996.666… ミリ秒として数える。
+            arguments[index]=this.Convert(arguments[index],SqlTypeRules.DateTime2,at);
+        }
     }
     private (List<BoundArgument> Arguments,int Cost)? Match(MethodInfo method,List<BoundExpression> arguments,string? datePart,string collation,TSqlFragment at){
         var bound=new List<BoundArgument>();
@@ -148,12 +199,16 @@ internal sealed partial class SqlBinder{
         foreach(var parameter in method.GetParameters()){
             var type=parameter.ParameterType;
             if(type==typeof(SqlSession)){
+                if(this.StatementSession is{} session&&method.DeclaringType==typeof(DateAndTimeFunctions)){
+                    bound.Add(new(null,session,null));
+                    continue;
+                }
                 if(!this.useDefaultSession&&!(this.useDefaultCalendarSettings&&datePart is not null)){return null;}
                 bound.Add(new(null,$"{FunctionsNamespace}.SqlSession.Default",null));
                 continue;
             }
             if(type==typeof(SqlCollation)){
-                bound.Add(new(null,$"{FunctionsNamespace}.SqlCollation.Get({CSharpNames.String(collation)})",null));
+                bound.Add(new(null,$"{FunctionsNamespace}.SqlCollation.Get({CSharpNames.String(Supported(collation,at))})",null));
                 continue;
             }
             if(type==typeof(SqlDatePart)){
@@ -180,6 +235,12 @@ internal sealed partial class SqlBinder{
                 continue;
             }
             if(index<arguments.Count){
+                if(type==typeof(byte[])&&SqlTypeRules.IsString(arguments[index].Type)&&method.Name==nameof(SystemFunctions.HashBytes)){
+                    // 文字は、その種類の文字コードのままのバイト列にして計算する。
+                    bound.Add(new(this.Convert(arguments[index],new("varbinary",Length:-1),at,0,true),null,null));
+                    index++;
+                    continue;
+                }
                 if(ParameterType(type,arguments[index].Type) is not{} target){
                     return null;
                 }
@@ -314,6 +375,7 @@ internal sealed partial class SqlBinder{
     // 関数の結果の SQL の型。文字列の長さと照合順序、日付の型は関数ごとの規則で決める。
     private SqlTypeDescriptor FunctionResultType(string name,MethodInfo method,List<BoundExpression> arguments,string collation,TSqlFragment at){
         var firstString=arguments.FirstOrDefault(static argument=>SqlTypeRules.IsString(argument.Type))?.Type;
+        if(firstString is not null&&firstString.Name!="xml"){firstString=firstString with{Collation=collation};}
         switch(name){
             case "CHAR":
                 return SqlTypeRules.VarChar(1,collation);
@@ -356,10 +418,16 @@ internal sealed partial class SqlBinder{
                 return SqlTypeRules.Date;
             case "ABS" or "CEILING" or "FLOOR" or "ROUND" or "SIGN" or "POWER" or "RADIANS" or "DEGREES":{
                 var type=arguments[0].Type;
-                if(SqlTypeRules.IsDecimal(type)&&method.ReturnType==typeof(decimal?)){
-                    return type;
-                }
-                break;
+                if(!SqlTypeRules.IsDecimal(type)||method.ReturnType!=typeof(decimal?)){break;}
+                if(SqlTypeRules.IsMoney(type)){return new("money",null,19,4);}
+                return name switch{
+                    "CEILING" or "FLOOR"=>SqlTypeRules.Decimal(type.Precision??18,0),
+                    "POWER"=>SqlTypeRules.Decimal(38,type.Scale??0),
+                    "RADIANS" or "DEGREES"=>SqlTypeRules.Decimal(38,Math.Max(18,(int)(type.Scale??0))),
+                    // -1 と 1 を持てるよう、整数部を1桁は残す。
+                    "SIGN"=>SqlTypeRules.Decimal(Math.Max(type.Precision??18,(type.Scale??0)+1),type.Scale??0),
+                    _=>type
+                };
             }
         }
         if(method.ReturnType==typeof(string)&&firstString is not null){
@@ -493,7 +561,9 @@ internal sealed partial class SqlBinder{
             if(call.Parameters.Count==1&&call.Parameters[0] is ColumnReferenceExpression{ColumnType:ColumnType.Wildcard}){
                 return new BoundAggregate("COUNT",null,false,null,countType);
             }
-            return new BoundAggregate("COUNT",this.BindScalar(call.Parameters[0],scope,false),distinct,null,countType);
+            var counted=this.BindScalar(call.Parameters[0],scope,false);
+            if(distinct){this.CollationOf(call,counted);}
+            return new BoundAggregate("COUNT",counted,distinct,null,countType);
         }
         if(name=="STRING_AGG"){
             if(distinct){
@@ -501,6 +571,7 @@ internal sealed partial class SqlBinder{
             }
             var value=this.BindScalar(call.Parameters[0],scope,false);
             var separator=this.BindScalar(call.Parameters[1],scope,false);
+            this.ArgumentCollation(call,[value]);
             var name2="varchar";
             if(SqlTypeRules.IsUnicode(value.Type)){
                 name2="nvarchar";
@@ -513,6 +584,7 @@ internal sealed partial class SqlBinder{
     /// <summary>SUM・AVG・MIN・MAX の結果の型を決めて、集約を作る。</summary>
     private BoundAggregate Aggregate(string name,BoundExpression argument,bool distinct,TSqlFragment call){
         var type=argument.Type;
+        if(distinct||name is "MIN" or "MAX"){this.CollationOf(call,argument);}
         if(name is "COUNT" or "COUNT_BIG"){
             var countType=SqlTypeRules.Int;
             if(name=="COUNT_BIG"){
@@ -574,7 +646,19 @@ internal sealed partial class SqlBinder{
         if(!SqlTypeRules.IsNull(source)&&!CanConvert(source,target)){
             throw Unsupported(at,"SQLT110",$"{source} から {target} への変換");
         }
-        if(!explicitConversion&&!SqlTypeRules.IsNull(source)&&SqlTypeRules.ClrType(source)==SqlTypeRules.ClrType(target)&&!SqlTypeRules.IsTemporal(target)&&target.Name is not("char" or "nchar")){
+        if(source.Name=="uniqueidentifier"&&SqlTypeRules.IsString(target)&&target.Length is >=0 and <36){
+            throw Unsupported(at,"SQLT110",$"36文字より短い {target} への uniqueidentifier の変換(本物ではエラー 8170・8115)");
+        }
+        if(style==0&&source.Name is "date" or "datetime2"&&SqlTypeRules.IsString(target)){
+            // 書式を書かないときの date と datetime2 は、yyyy-mm-dd の形になる(datetime は Jan  1 2020 の形)。
+            style=121;
+        }
+        if(source.Name=="datetime"&&target.Name=="datetime2"&&(target.Scale??7)>3){
+            // datetime の実際の値は 1/300 秒刻み。桁の多い型へ移すと .123 は .1233333 になる。
+            return new BoundCall($"{FunctionsNamespace}.SqlTemporal.ToDateTime2",[new(expression,null,null),
+                new(null,(target.Scale??7).ToString(global::System.Globalization.CultureInfo.InvariantCulture),null),new(null,$"{FunctionsNamespace}.SqlTemporalType.DateTime",null)],target);
+        }
+        if(!explicitConversion&&!SqlTypeRules.IsNull(source)&&SqlTypeRules.ClrType(source)==SqlTypeRules.ClrType(target)&&!SqlTypeRules.IsTemporal(target)&&target.Name is not("char" or "nchar")&&!Shortens(source,target)){
             // C# の型が同じで値が変わらない暗黙の変換(varchar→nvarchar、int の別名など)は、型だけを付け替える。
             if(!SqlTypeRules.IsDecimal(target)||SqlTypeRules.IsDecimal(source)&&source.Scale==target.Scale){
                 return new BoundConvert(expression,target,-1);
@@ -582,6 +666,9 @@ internal sealed partial class SqlBinder{
         }
         return new BoundConvert(expression,target,style);
     }
+    // ISNULL は、2つ目の値を1つ目の型の長さや桁へ合わせる。
+    private static bool Shortens(SqlTypeDescriptor source,SqlTypeDescriptor target)=>SqlTypeRules.IsString(target)||SqlTypeRules.IsBinary(target)
+        ?target.Length is >=0 and var length&&(source.Length is -1||source.Length>length):SqlTypeRules.IsDecimal(target)&&SqlTypeRules.Shape(source).Precision>SqlTypeRules.Shape(target).Precision;
     private static bool CanConvert(SqlTypeDescriptor source,SqlTypeDescriptor target){
         if(SqlTypeRules.IsString(target)){
             return SqlTypeRules.IsString(source)||SqlTypeRules.IsNumeric(source)||source.Name is "bit" or "uniqueidentifier"||SqlTypeRules.IsTemporal(source)||SqlTypeRules.IsBinary(source);

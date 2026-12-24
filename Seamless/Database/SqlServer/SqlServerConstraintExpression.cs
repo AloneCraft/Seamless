@@ -44,6 +44,8 @@ public sealed record SqlServerConstraintExpression(SqlConstraintOperation Operat
             ColumnReferenceExpression{MultiPartIdentifier.Identifiers:[var column]}=>new(SqlConstraintOperation.Column,Column:column.Value),
             FunctionCall{CallTarget:null,Parameters.Count:0} function when function.FunctionName.Value.Equals("GETDATE",StringComparison.OrdinalIgnoreCase)
                 =>new(SqlConstraintOperation.GetDate),
+            FunctionCall{CallTarget:null,Parameters.Count:0} function when function.FunctionName.Value.Equals("GETUTCDATE",StringComparison.OrdinalIgnoreCase)
+                =>new(SqlConstraintOperation.GetUtcDate),
             FunctionCall{CallTarget:null,Parameters.Count:0} function when function.FunctionName.Value.Equals("NEWID",StringComparison.OrdinalIgnoreCase)
                 =>new(SqlConstraintOperation.NewId),
             FunctionCall{CallTarget:null,Parameters.Count:0} function when function.FunctionName.Value.Equals("SYSDATETIME",StringComparison.OrdinalIgnoreCase)
@@ -167,6 +169,7 @@ public sealed record SqlServerConstraintExpression(SqlConstraintOperation Operat
         {Operation:SqlConstraintOperation.String,Literal:{} value}=>(this.Unicode?"N'":"'")+value.Replace("'","''",StringComparison.Ordinal)+"'",
         {Operation:SqlConstraintOperation.Null}=>"NULL",
         {Operation:SqlConstraintOperation.GetDate}=>"getdate()",
+        {Operation:SqlConstraintOperation.GetUtcDate}=>"getutcdate()",
         {Operation:SqlConstraintOperation.NewId}=>"newid()",
         {Operation:SqlConstraintOperation.SysDateTime}=>"sysdatetime()",
         {Operation:SqlConstraintOperation.SysUtcDateTime}=>"sysutcdatetime()",
@@ -234,7 +237,7 @@ public sealed record SqlServerConstraintExpression(SqlConstraintOperation Operat
         SqlConstraintOperation.Int32=>this.Integer is not null,
         SqlConstraintOperation.Number=>this.Literal is{} number&&IsNumericLiteral(number),
         SqlConstraintOperation.String=>this.Literal is not null,
-        SqlConstraintOperation.GetDate or SqlConstraintOperation.NewId or SqlConstraintOperation.SysDateTime or SqlConstraintOperation.SysUtcDateTime or SqlConstraintOperation.Null=>true,
+        SqlConstraintOperation.GetDate or SqlConstraintOperation.GetUtcDate or SqlConstraintOperation.NewId or SqlConstraintOperation.SysDateTime or SqlConstraintOperation.SysUtcDateTime or SqlConstraintOperation.Null=>true,
         SqlConstraintOperation.Upper=>this.Left?.IsOperand(columns,allowColumns)==true&&this.Right is null,
         SqlConstraintOperation.Replicate=>this.Left?.IsOperand(columns,allowColumns)==true&&this.Right?.IsOperand(columns,allowColumns)==true,
         SqlConstraintOperation.NextSequence=>!allowColumns&&this.Left is null&&this.Right is null&&this.SequenceSchema is{Length:>0}&&this.SequenceName is{Length:>0},
@@ -304,5 +307,5 @@ public sealed record SqlServerConstraintExpression(SqlConstraintOperation Operat
 public enum SqlConstraintOperation{
     Column,Int32,GetDate,Equal,NotEqual,Less,LessOrEqual,Greater,GreaterOrEqual,And,Or,
     String,Number,Null,IsNull,IsNotNull,Like,NotLike,Negate,Upper,NewId,SysDateTime,Replicate,NextSequence,IsJson,Add,Conditional,
-    Concat,JsonQuery,JsonValue,ConvertBit,TryConvertDateTime2,Subtract,Multiply,ReplaceNull,DateAddDay,DateAddYear,ConvertNVarChar,HierarchyLevel,ScalarFunction,SysUtcDateTime
+    Concat,JsonQuery,JsonValue,ConvertBit,TryConvertDateTime2,Subtract,Multiply,ReplaceNull,DateAddDay,DateAddYear,ConvertNVarChar,HierarchyLevel,ScalarFunction,SysUtcDateTime,GetUtcDate
 }

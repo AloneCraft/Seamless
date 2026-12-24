@@ -53,7 +53,7 @@ public sealed class ManagedDatabaseBuildMarker{
         var generated=CSharpDatabaseGenerator.Generate(catalog,new ViewImportOptions(new SqlServerViewTranslator()));
         var rule=Assert.Single(generated.Files,file=>file.RelativePath=="TableRules/dbo/Items.cs");
         Assert.Contains("global::System.DateTime ModifiedDate",rule.Content,StringComparison.Ordinal);
-        Assert.Contains("DateAndTimeFunctions.GetDate(global::Seamless.Database.SqlServer.Functions.SqlSession.ForCurrentStatement())",rule.Content,StringComparison.Ordinal);
+        Assert.Contains("ModifiedDate=>global::System.DateTime.Now;",rule.Content,StringComparison.Ordinal);
         var compilation=Compile(rule.Content);
         Assert.DoesNotContain(compilation.GetDiagnostics(),item=>item.Severity==DiagnosticSeverity.Error);
         var analyzer=new Seamless.Database.Generator.ManagedDatabaseCodePolicyAnalyzer();

@@ -10,6 +10,10 @@ public static class SystemFunctions{
     /// <summary>NEWID。</summary>
     [SqlFunction("NEWID")]
     public static Guid NewId()=>Guid.NewGuid();
+    /// <summary>INSERT・UPDATE・DELETE の中で読む @@TRANCOUNT。書き込みの文はそれ自身の取引を持つので、外で読む値より1つ多い(最低2)。</summary>
+    public static int TransactionCountInWrite(int transactionCount)=>Math.Max(transactionCount,1)+1;
+    /// <summary>INSERT・UPDATE・DELETE の中で読む XACT_STATE()。取引が無くても1になる。</summary>
+    public static short TransactionStateInWrite(short transactionState)=>transactionState==0?(short)1:transactionState;
     /// <summary>DECOMPRESS。GZIP で圧縮されたバイト列を戻す。GZIP でなければ 9826。</summary>
     [SqlFunction("DECOMPRESS")]
     public static byte[]? Decompress(byte[]? value){

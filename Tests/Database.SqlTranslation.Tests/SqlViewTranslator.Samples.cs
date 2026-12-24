@@ -29,7 +29,7 @@ public sealed partial class SqlViewTranslator(ITestOutputHelper output){
             if(translations.All(static translation=>!translation.Succeeded)){
                 continue;
             }
-            var views=translator.SourceFile(translations);
+            var views=translator.SourceFile(translations,textRules:true);
             var stubs=TranslationCompiler.StubSource(database.Catalog,database.Relations,translations);
             var result=TranslationCompiler.Compile(database.Name,stubs,views);
             if(result.Assembly is null){

@@ -135,7 +135,7 @@ public static class SqlArithmetic{
             digits++;
         }
         if(digits>precision-scale){
-            throw new SqlFunctionException("Arithmetic overflow error converting numeric to data type numeric.",8115);
+            throw new SqlFunctionException("Arithmetic overflow error converting numeric to data type numeric.",8115){State=8};
         }
         return rounded;
     }
@@ -158,7 +158,7 @@ public static class SqlArithmetic{
         }
         var result=operation(BigInteger.CreateChecked(a),BigInteger.CreateChecked(b));
         if(result<minimum||result>maximum){
-            throw new SqlFunctionException($"Arithmetic overflow error converting expression to data type {typeName}.",8115);
+            throw new SqlFunctionException($"Arithmetic overflow error converting expression to data type {typeName}.",8115){State=2};
         }
         return narrow(result);
     }
@@ -169,7 +169,7 @@ public static class SqlArithmetic{
         try{
             return operation(a,b);
         }catch(OverflowException){
-            throw new SqlFunctionException("Arithmetic overflow error converting expression to data type numeric.",8115);
+            throw new SqlFunctionException("Arithmetic overflow error converting expression to data type numeric.",8115){State=2};
         }
     }
     private static double? Floating(double? left,double? right,Func<double,double,double> operation){

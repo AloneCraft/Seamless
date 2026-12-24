@@ -13,6 +13,7 @@ public sealed class ConversionFunctions{
         foreach(var style in styles){
             cases.Add(Style(style,"2004-07-01T15:04:05.123",SqlTemporalType.DateTime,"datetime"));
             cases.Add(Style(style,"2004-07-01T00:00:00",SqlTemporalType.DateTime,"datetime"));
+            if(style!=24&&style!=8&&style!=108){cases.Add(Style(style,"2004-07-01",SqlTemporalType.Date,"date"));}
         }
         foreach(var style in new[]{0,100,9,109,13,113,20,21,23,120,121,126,127}){
             cases.Add(Style(style,"2004-07-01T15:04:05.1234567",SqlTemporalType.DateTime2,"datetime2(7)"));
@@ -56,6 +57,45 @@ public sealed class ConversionFunctions{
             ("CONVERT(bit,'5')",()=>F.StringToBit("5")),
             ("CONVERT(uniqueidentifier,'x')",()=>F.StringToGuid("x"))
         ]);
+        cases.AddRange([
+            ("CONVERT(varchar(30),CAST('2004-07-01' AS date),108)",()=>F.DateTimeToString(D("2004-07-01"),SqlTemporalType.Date,108)),
+            ("CONVERT(varchar(3),CAST(12345 AS bigint))",()=>F.IntegerToString(12345L,3)),
+            ("CONVERT(varchar(3),12345)",()=>F.IntegerToString(12345,3))
+        ]);
+        foreach(var text in new[]{""," ","-","+","+5","- 5"," -5 ","5-","1.5","\t5","99999999999999999999","-99999999999999999999","1 1"}){
+            cases.Add(($"CONVERT(int,'{text}')",()=>F.StringToInt32(text)));
+        }
+        foreach(var text in new[]{"9223372036854775807","9223372036854775808","-9223372036854775808","99999999999999999999","99999999999999999999999999999999999999999999","- 5",""}){
+            cases.Add(($"CONVERT(bigint,'{text}')",()=>F.StringToInt64(text)));
+        }
+        foreach(var text in new[]{""," ","-","+",".","-.","- 5","+5",".5","5."," 5 ","-1.235","1e3","1,000","$5","\t5","1..2","99999999999999999999999999999999999999999999"}){
+            cases.Add(($"CONVERT(decimal(20,2),'{text}')",()=>SqlArithmetic.Fit(F.StringToDecimal(text,2),20,2)));
+        }
+        foreach(var text in new[]{""," ","1e3","1d3","1D-3",".5","5.","+1","+.5E-2","  1.5  ","\t1","1e","e",".","-","- 1","1,000","Infinity","NaN","1e400","1e-400"}){
+            cases.Add(($"CONVERT(float,'{text}')",()=>F.StringToDouble(text)));
+        }
+        foreach(var text in new[]{""," ","-","+","00"," true ","2","-1","- 1","99999999999999999999","0.5","1.0","1e0","yes","1 1","\t1"}){
+            cases.Add(($"CONVERT(bit,'{text}')",()=>F.StringToBit(text)));
+        }
+        const string guid="6F9619FF-8B86-D011-B42D-00C04FC964FF";
+        foreach(var text in new[]{guid,guid+"xyz",guid+" ",guid+"}","{"+guid+"}","{"+guid+"}x"," "+guid,"{"+guid,guid.Replace("-","",StringComparison.Ordinal),""}){
+            cases.Add(($"CONVERT(uniqueidentifier,'{text}')",()=>F.StringToGuid(text)));
+        }
+        foreach(var text in new[]{"12:30","12:30:15.123","12:30 PM","1:30PM","1:30:05PM","1:30:05.5 PM","1 PM","2020","1230","200101","490101","500101","2020-1-5","2020/1/5","2020.1.5","2020-1-5 1:02:03","2020/1/5 13:02","1/5/2020","Jan 5 2020","5 Jan 2020","12","abc",""}){
+            cases.Add(($"CONVERT(datetime2(7),'{text}')",()=>SqlTemporal.ToDateTime2(F.StringToDateTime(Session,text),7)));
+        }
+        // datetime と smalldatetime は、存在しない日時と読めない文字とで、エラーの番号が違う。
+        foreach(var text in new[]{"2020-13-45","abc","","2020-02-30","1700-01-01","2020-01-01 25:00","12:61","2020-01-01T10:00:00.1234","20201345","99999999","2020-01-01 10:00:00.123",
+            "13/45/2020","2020-1-32","Jan 32 2020","0001-01-01","2080-01-01","1899-12-31","2020-00-10","20200230","2020-01-01x","10:30"}){
+            cases.Add(($"CONVERT(datetime,'{text}')",()=>SqlTemporal.ToDateTime(F.StringToDateTime(Session,text,0,SqlTemporalType.DateTime))));
+            cases.Add(($"CONVERT(smalldatetime,'{text}')",()=>SqlTemporal.ToSmallDateTime(F.StringToDateTime(Session,text,0,SqlTemporalType.SmallDateTime))));
+        }
+        foreach(var number in new[]{1.005,2.675,0.1,-1.00115,1.00015,123456789.12345,1e-10,0,-0.5,0.00005}){
+            var literal=number.ToString("E17",CultureInfo.InvariantCulture);
+            cases.Add(($"CONVERT(decimal(38,20),CAST({literal} AS float))",()=>SqlArithmetic.Fit(F.ToDecimal(number),38,20)));
+            cases.Add(($"CONVERT(decimal(20,2),CAST({literal} AS float))",()=>SqlArithmetic.Fit(F.ToDecimal(number),20,2)));
+            cases.Add(($"CONVERT(money,CAST({literal} AS float))",()=>F.ToMoney(F.ToDecimal(number),false)));
+        }
         Check([..cases]);
     }
 }

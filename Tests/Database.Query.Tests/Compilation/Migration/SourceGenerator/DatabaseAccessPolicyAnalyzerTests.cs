@@ -151,6 +151,28 @@ public sealed class DatabaseAccessPolicyAnalyzerTests{
     }
 
     [Fact,Trait("Category","Unit")]
+    public async Task ProcedureStatementsMayReadTheReaderBeforeTheyReturn(){
+        var diagnostics=await Analyze("""
+            public static int Allowed(Shop.IReader reader,IProcedureExecution sql){
+                var total=0;
+                sql.Assign(global::System.Linq.Enumerable.Select(reader.Items,item=>item.Key),key=>total=key);
+                if(reader.Items.Count==total){
+                    sql.Write(new ResultSet([],global::System.Linq.Enumerable.Select(reader.Items,item=>new object?[]{item.Key})).WithSqlTop(1));
+                }
+                sql.Insert("dbo","Other",["Key"],global::System.Linq.Enumerable.Select(reader.Items,item=>new object?[]{item.Key}));
+                sql.Write(new ResultSet([],global::System.Linq.Enumerable.Concat(
+                    global::System.Linq.Enumerable.Select(reader.Items,item=>new object?[]{item.Key}),
+                    global::System.Linq.Enumerable.Select(reader.Items,item=>new object?[]{reader.Other.Count}))));
+                sql.DeleteWhere<Item>("dbo","Items",item=>reader.Other.Count==item.Key);
+                return total;
+            }
+            public static int Rejected(Shop.IReader reader,IProcedureExecution sql)=>
+                sql.Execute("dbo","next",(null,reader.Items));
+            """);
+        Assert.Equal("SDB010",Assert.Single(diagnostics).Id);
+    }
+
+    [Fact,Trait("Category","Unit")]
     public async Task SqlSubqueriesMayReadTheReaderOnlyInsideOneQuery(){
         var diagnostics=await Analyze("""
             public static global::Seamless.Collections.ISet<int> Allowed(Shop.IReader reader)=>

@@ -1,5 +1,7 @@
 using System.Globalization;
+using System.Numerics;
 using System.Text;
+using System.Text.RegularExpressions;
 namespace Seamless.Database.SqlServer.Functions;
 /// <summary>日付と時刻を文字列へ変えるときの元の型。小数秒の桁と既定の書式が型で変わる。</summary>
 public enum SqlTemporalType{
@@ -9,7 +11,7 @@ public enum SqlTemporalType{
 /// CAST・CONVERT のうち、型の規則だけでは決まらない変換(書式の番号つきの日付と文字列、数値の文字列化、文字列の読み取り)。
 /// どの変換を使うかは翻訳器が元と先の型から選ぶ。
 /// </summary>
-public static class ConversionFunctions{
+public static partial class ConversionFunctions{
     private static readonly string[] shortMonths=["Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec"];
     /// <summary>SQL Server の money または smallmoney の精度と範囲へ変換する。</summary>
     public static decimal? ToMoney(decimal? value,bool small){
@@ -19,7 +21,7 @@ public static class ConversionFunctions{
         var maximum=small?214748.3647m:922337203685477.5807m;
         if(rounded<minimum||rounded>maximum){
             var typeName=small?"smallmoney":"money";
-            throw new SqlFunctionException($"Arithmetic overflow error converting expression to data type {typeName}.",8115);
+            throw new SqlFunctionException($"Arithmetic overflow error converting expression to data type {typeName}.",8115){State=2};
         }
         return rounded;
     }
@@ -39,8 +41,19 @@ public static class ConversionFunctions{
         var dd=date.Day.ToString("D2",CultureInfo.InvariantCulture);
         var mon=shortMonths[date.Month-1];
         var hms=date.ToString("HH:mm:ss",CultureInfo.InvariantCulture);
+        if(type==SqlTemporalType.Date){
+            // date は時刻を持たないので、時刻を付ける書式は日付だけになり、時刻だけの書式はエラーになる。
+            switch(style){
+                case 0 or 100 or 9 or 109:return mon+" "+date.Day.ToString(CultureInfo.InvariantCulture).PadLeft(2)+" "+y4;
+                case 13 or 113:return dd+" "+mon+" "+y4;
+                case 20 or 120 or 21 or 25 or 121 or 126 or 127:return y4+"-"+mm+"-"+dd;
+                case 22:return mm+"/"+dd+"/"+y2;
+                case 8 or 24 or 108:throw new SqlFunctionException("Error converting data type date to varchar.",8114);
+                case 14 or 114:throw new SqlFunctionException($"{style} is not a valid style number when converting from date to a character string.",281);
+            }
+        }
         if(style==0||style==100){
-            if(type is SqlTemporalType.Date or SqlTemporalType.Time or SqlTemporalType.DateTimeOffset){
+            if(type is SqlTemporalType.Time or SqlTemporalType.DateTimeOffset){
                 throw new NotSupportedException($"{type} の style {style} は本物との照合が済んでいないので扱わない。");
             }
             return mon+" "+date.Day.ToString(CultureInfo.InvariantCulture).PadLeft(2)+" "+y4+" "+Clock12(date,false,"",type);
@@ -74,8 +87,8 @@ public static class ConversionFunctions{
             21 or 25 or 121=>y4+"-"+mm+"-"+dd+" "+hms+Dot(fraction),
             22=>mm+"/"+dd+"/"+y2+" "+Clock12Seconds(date),
             23=>y4+"-"+mm+"-"+dd,
-            126=>y4+"-"+mm+"-"+dd+"T"+hms+Dot(TrimFraction(fraction,type)),
-            127=>y4+"-"+mm+"-"+dd+"T"+hms+Dot(TrimFraction(fraction,type)),
+            126=>y4+"-"+mm+"-"+dd+"T"+hms+Dot(TrimFraction(fraction)),
+            127=>y4+"-"+mm+"-"+dd+"T"+hms+Dot(TrimFraction(fraction)),
             _=>throw new SqlFunctionException($"{style} is not a valid style number when converting from datetime to a character string.",281)
         };
     }
@@ -97,14 +110,19 @@ public static class ConversionFunctions{
     /// <summary>
     /// CONVERT(日時型, 文字列, style)。style 112(yyyymmdd)・23/126/127(ISO)・120/121・101・103 などを読む。
     /// style 0 は区切りの無い yyyymmdd・ISO・月名つき・SET DATEFORMAT の順の数字を受け付ける。読めなければ 241。
+    /// datetime と smalldatetime では、日付の形でも存在しない日時は 242、秒の小数が4桁以上なら読めない。smalldatetime で読めないときは 295。
     /// </summary>
-    public static DateTime? StringToDateTime(SqlSession session,string? text,int style=0){
+    public static DateTime? StringToDateTime(SqlSession session,string? text,int style=0,SqlTemporalType target=SqlTemporalType.DateTime2){
         if(text is null){
             return null;
         }
         var trimmed=text.Trim();
         if(trimmed.Length==0){
             return new DateTime(1900,1,1);
+        }
+        var isOld=target is SqlTemporalType.DateTime or SqlTemporalType.SmallDateTime;
+        if(isOld&&LongFraction.IsMatch(trimmed)){
+            throw Unreadable();
         }
         string[] formats=style switch{
             112 or 12=>["yyyyMMdd","yyMMdd"],
@@ -118,13 +136,14 @@ public static class ConversionFunctions{
         if(formats.Length>0&&DateTime.TryParseExact(trimmed,formats,CultureInfo.InvariantCulture,DateTimeStyles.AllowWhiteSpaces,out var exact)){
             return exact;
         }
-        if(DateTime.TryParseExact(trimmed,["yyyyMMdd","yyyyMMdd HH:mm:ss","yyyyMMdd HH:mm:ss.FFFFFFF","yyyy-MM-ddTHH:mm:ss","yyyy-MM-ddTHH:mm:ss.FFFFFFF","yyyy-MM-ddTHH:mm:ss.FFFFFFFZ","yyyy-MM-dd","yyyy-MM-dd HH:mm:ss","yyyy-MM-dd HH:mm:ss.FFFFFFF","yyyy-MM-dd HH:mm"],CultureInfo.InvariantCulture,DateTimeStyles.AllowWhiteSpaces,out var iso)){
+        if(DateTime.TryParseExact(trimmed,["yyyy","yyMMdd","yyyyMMdd","yyyyMMdd HH:mm:ss","yyyyMMdd HH:mm:ss.FFFFFFF","yyyy-MM-ddTHH:mm:ss","yyyy-MM-ddTHH:mm:ss.FFFFFFF","yyyy-MM-ddTHH:mm:ss.FFFFFFFZ","yyyy-MM-dd","yyyy-MM-dd HH:mm:ss","yyyy-MM-dd HH:mm:ss.FFFFFFF","yyyy-MM-dd HH:mm"],CultureInfo.InvariantCulture,DateTimeStyles.AllowWhiteSpaces,out var iso)){
             return iso;
         }
         var order=session.DateFormat.ToLowerInvariant() switch{
             "dmy"=>new[]{"d/M/yyyy","d-M-yyyy","d.M.yyyy","d/M/yy","d/M/yyyy H:mm","d/M/yyyy H:mm:ss","d/M/yyyy H:mm:ss.FFF"},
             "ymd"=>["yyyy/M/d","yyyy-M-d","yyyy.M.d","yyyy/M/d H:mm:ss"],
-            _=>["M/d/yyyy","M-d-yyyy","M.d.yyyy","M/d/yy","M/d/yyyy H:mm","M/d/yyyy H:mm:ss","M/d/yyyy H:mm:ss.FFF","M/d/yyyy h:mm tt","M/d/yyyy h:mm:ss tt"]
+            _=>["yyyy-M-d","yyyy/M/d","yyyy.M.d","yyyy-M-d H:mm","yyyy/M/d H:mm","yyyy-M-d H:mm:ss","yyyy/M/d H:mm:ss","yyyy-M-d H:mm:ss.FFF","yyyy/M/d H:mm:ss.FFF",
+                "M/d/yyyy","M-d-yyyy","M.d.yyyy","M/d/yy","M/d/yyyy H:mm","M/d/yyyy H:mm:ss","M/d/yyyy H:mm:ss.FFF","M/d/yyyy h:mm tt","M/d/yyyy h:mm:ss tt"]
         };
         if(DateTime.TryParseExact(trimmed,order,CultureInfo.InvariantCulture,DateTimeStyles.AllowWhiteSpaces,out var numeric)){
             return numeric;
@@ -132,8 +151,23 @@ public static class ConversionFunctions{
         if(DateTime.TryParseExact(trimmed,["MMM d yyyy","MMM d yyyy h:mmtt","MMM d yyyy h:mm:ss:ffftt","d MMM yyyy","d MMM yyyy HH:mm:ss","MMMM d, yyyy","MMM d, yyyy","MMMM d yyyy"],CultureInfo.GetCultureInfo("en-US"),DateTimeStyles.AllowWhiteSpaces,out var named)){
             return named;
         }
-        throw new SqlFunctionException("Conversion failed when converting date and/or time from character string.",241);
+        // 時刻だけなら、日付は 1900-01-01 になる。
+        if(DateTime.TryParseExact(trimmed,["H:mm","H:mm:ss","H:mm:ss.FFFFFFF","h:mmtt","h:mm tt","h:mm:sstt","h:mm:ss tt","h:mm:ss.FFFFFFFtt","h:mm:ss.FFFFFFF tt","htt","h tt"],
+            CultureInfo.InvariantCulture,DateTimeStyles.AllowWhiteSpaces,out var time)){
+            return new DateTime(1900,1,1).Add(time.TimeOfDay);
+        }
+        throw isOld&&DateShape.IsMatch(trimmed)
+            ?new SqlFunctionException($"The conversion of a varchar data type to a {(target==SqlTemporalType.DateTime?"datetime":"smalldatetime")} data type resulted in an out-of-range value.",242){State=3}:Unreadable();
+
+        SqlFunctionException Unreadable()=>target==SqlTemporalType.SmallDateTime
+            ?new("Conversion failed when converting character string to smalldatetime data type.",295){State=3}
+            :new("Conversion failed when converting date and/or time from character string.",241);
     }
+    [GeneratedRegex("[0-9]:[0-9]{2}\\.[0-9]{4}",RegexOptions.CultureInvariant)]
+    private static partial Regex LongFraction{get;}
+    // 数字と区切り、または英語の月名だけでできた日時。
+    [GeneratedRegex("\\A(?:[0-9]{6}|[0-9]{8}|[0-9]{1,4}([-/.])[0-9]{1,2}\\1[0-9]{1,4}|(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]* [0-9]{1,2},? [0-9]{4})?(?:(?:\\A|[ T])[0-9]{1,2}(?::[0-9]{2}){1,2}(?:\\.[0-9]{1,3})?(?: ?[AP]M)?)?\\z",RegexOptions.CultureInvariant|RegexOptions.IgnoreCase)]
+    private static partial Regex DateShape{get;}
     // ---- 数値 → 文字列 ----
     /// <summary>整数を文字列へ。</summary>
     public static string? IntegerToString(long? value)=>value?.ToString(CultureInfo.InvariantCulture);
@@ -226,44 +260,62 @@ public static class ConversionFunctions{
         if(text is null){
             return null;
         }
-        if(!decimal.TryParse(text.Trim(),NumberStyles.Float,CultureInfo.InvariantCulture,out var number)){
+        var trimmed=text.Trim(' ');
+        if(trimmed is "+" or "-"){
+            throw new SqlFunctionException("Arithmetic overflow error converting varchar to data type numeric.",8115);
+        }
+        var digits=Unsigned(trimmed,out var negative);
+        // 指数や桁区切りは読めない。
+        if(!digits.ContainsAnyInRange('0','9')||digits.ContainsAnyExcept("0123456789.")||digits.Count('.')>1){
             throw new SqlFunctionException("Error converting data type varchar to numeric.",8114);
         }
-        return decimal.Round(number,scale,MidpointRounding.AwayFromZero);
+        if(!decimal.TryParse(digits,NumberStyles.AllowDecimalPoint,CultureInfo.InvariantCulture,out var number)){
+            throw new SqlFunctionException("Arithmetic overflow error converting varchar to data type numeric.",8115);
+        }
+        return decimal.Round(negative?-number:number,scale,MidpointRounding.AwayFromZero);
     }
     /// <summary>文字列を float へ。読めなければ 8114。</summary>
     public static double? StringToDouble(string? text){
         if(text is null){
             return null;
         }
-        if(!double.TryParse(text.Trim(),NumberStyles.Float,CultureInfo.InvariantCulture,out var number)){
+        var trimmed=text.AsSpan().Trim(" \t\r\n");
+        if(trimmed.Length==0){
+            return 0;
+        }
+        // 指数は d でも書ける。Infinity や NaN という文字は数ではない。
+        if(trimmed.ContainsAnyExcept("0123456789.+-eEdD")
+            ||!double.TryParse(trimmed.ToString().Replace('d','e').Replace('D','e'),NumberStyles.AllowLeadingSign|NumberStyles.AllowDecimalPoint|NumberStyles.AllowExponent,CultureInfo.InvariantCulture,out var number)){
             throw new SqlFunctionException("Error converting data type varchar to float.",8114);
         }
-        return number;
+        return double.IsFinite(number)?number:throw new SqlFunctionException("Arithmetic overflow error converting varchar to data type float.",8115);
     }
-    /// <summary>文字列を bit へ。'TRUE'・'FALSE' と数字を受け付ける。0以外の数は 1。</summary>
+    /// <summary>文字列を bit へ。'TRUE'・'FALSE' と整数を受け付ける。0以外の整数は 1。空の文字列は 0。</summary>
     public static bool? StringToBit(string? text){
         if(text is null){
             return null;
         }
-        var trimmed=text.Trim();
+        var trimmed=text.Trim(' ');
         if(trimmed.Equals("TRUE",StringComparison.OrdinalIgnoreCase)){
             return true;
         }
         if(trimmed.Equals("FALSE",StringComparison.OrdinalIgnoreCase)){
             return false;
         }
-        if(!decimal.TryParse(trimmed,NumberStyles.Float,CultureInfo.InvariantCulture,out var number)){
+        var digits=Unsigned(trimmed,out _);
+        if(digits.ContainsAnyExceptInRange('0','9')){
             throw new SqlFunctionException($"Conversion failed when converting the varchar value '{text}' to data type bit.",245);
         }
-        return number!=0;
+        return digits.ContainsAnyExcept('0');
     }
-    /// <summary>文字列を uniqueidentifier へ。読めなければ 8169。</summary>
+    /// <summary>文字列を uniqueidentifier へ。先頭の36文字(または {} で囲んだ36文字)だけを読む。読めなければ 8169。</summary>
     public static Guid? StringToGuid(string? text){
         if(text is null){
             return null;
         }
-        if(!Guid.TryParse(text.Trim().Trim('{','}'),out var guid)){
+        var braced=text.StartsWith('{');
+        var digits=text.AsSpan(braced?1:0);
+        if(digits.Length<36||braced&&(digits.Length<37||digits[36]!='}')||!Guid.TryParseExact(digits[..36],"D",out var guid)){
             throw new SqlFunctionException("Conversion failed when converting from a character string to uniqueidentifier.",8169);
         }
         return guid;
@@ -284,9 +336,16 @@ public static class ConversionFunctions{
         if(value is not{} number){return null;}
         var integer=decimal.Truncate(number);
         if(integer<minimum||integer>maximum){
-            throw new SqlFunctionException($"Arithmetic overflow error converting numeric to data type {typeName}.",8115);
+            throw new SqlFunctionException($"Arithmetic overflow error converting numeric to data type {typeName}.",8115){State=2};
         }
         return (long)integer;
+    }
+    /// <summary>int 以下の整数を、より小さい整数型へ。型に入らなければ 220。</summary>
+    public static long? ToInteger(int? value,long minimum,long maximum,string typeName){
+        if(value<minimum||value>maximum){
+            throw new SqlFunctionException($"Arithmetic overflow error for data type {typeName}, value = {value}.",220){State=typeName=="tinyint"?2:1};
+        }
+        return value;
     }
     /// <summary>money と smallmoney を整数型へ。中間値はゼロから遠ざかる方向へ丸める。</summary>
     public static long? MoneyToInteger(decimal? value,long minimum,long maximum,string typeName,bool small){
@@ -299,35 +358,53 @@ public static class ConversionFunctions{
         }
         return (long)integer;
     }
-    /// <summary>float を整数型へ。0の方へ切り捨てる。型に入らなければ 8115。</summary>
+    /// <summary>float を整数型へ。0の方へ切り捨てる。型に入らなければ 232(bigint は 8115)。</summary>
     public static long? ToInteger(double? value,long minimum,long maximum,string typeName){
         if(value is not{} number){
             return null;
         }
         var truncated=Math.Truncate(number);
         if(truncated<minimum||truncated>maximum){
-            throw new SqlFunctionException($"Arithmetic overflow error converting float to data type {typeName}.",8115);
+            throw new SqlFunctionException($"Arithmetic overflow error converting float to data type {typeName}.",typeName=="bigint"?8115:232){
+                State=typeName switch{"int"=>3,"tinyint"=>1,_=>2}
+            };
         }
         return (long)truncated;
     }
-    /// <summary>float を decimal へ。桁は呼び出し側が <see cref="SqlArithmetic.Fit"/> で合わせる。</summary>
+    /// <summary>
+    /// float を decimal へ。桁は呼び出し側が <see cref="SqlArithmetic.Fit"/> で合わせる。
+    /// C# の (decimal) は先に15桁へ丸めるので、1.005 が 1.01 になる。本物は float の正確な値(1.00499…)から丸めるので 1.00。
+    /// </summary>
     public static decimal? ToDecimal(double? value){
         if(value is not{} number){
             return null;
         }
-        try{
-            return (decimal)number;
-        }catch(OverflowException){
-            throw new SqlFunctionException("Arithmetic overflow error converting float to data type numeric.",8115);
+        if(!double.IsFinite(number)||Math.Abs(number)>=79228162514264337593543950336d){
+            throw new SqlFunctionException("Arithmetic overflow error converting float to data type numeric.",8115){State=6};
+        }
+        var bits=BitConverter.DoubleToInt64Bits(number);
+        var exponent=(int)(bits>>52&0x7FF);
+        // 値は mantissa×2^exponent。
+        var mantissa=bits&0xFFFFFFFFFFFFF|(exponent==0?0:1L<<52);
+        exponent=Math.Max(exponent,1)-1075;
+        for(var scale=28;;scale--){
+            var scaled=mantissa*BigInteger.Pow(10,scale);
+            scaled=exponent>=0?scaled<<exponent:scaled+(BigInteger.One<<-exponent-1)>>-exponent;
+            if(scaled.GetBitLength()>96){continue;}
+            var low=(ulong)(scaled&ulong.MaxValue);
+            return new decimal((int)low,(int)(low>>32),(int)(uint)(scaled>>64),number<0,(byte)scale);
         }
     }
-    /// <summary>整数を長さの決まった文字列型へ。入らなければ "*"(本物と同じ)。</summary>
+    /// <summary>int 以下の整数を長さの決まった文字列型へ。入らなければ "*"(本物と同じ)。</summary>
+    public static string? IntegerToString(int? value,int length){
+        var text=IntegerToString((long?)value);
+        return length>=0&&text?.Length>length?"*":text;
+    }
+    /// <summary>bigint を長さの決まった文字列型へ。入らなければ 8115。</summary>
     public static string? IntegerToString(long? value,int length){
-        if(IntegerToString(value) is not{} text){
-            return null;
-        }
-        if(length>=0&&text.Length>length){
-            return "*";
+        var text=IntegerToString(value);
+        if(length>=0&&text?.Length>length){
+            throw new SqlFunctionException("Arithmetic overflow error converting expression to data type varchar.",8115);
         }
         return text;
     }
@@ -401,14 +478,21 @@ public static class ConversionFunctions{
         if(text is null){
             return null;
         }
-        var trimmed=text.Trim();
-        if(trimmed.Length==0){
-            return 0;
-        }
-        if(!long.TryParse(trimmed,NumberStyles.AllowLeadingSign,CultureInfo.InvariantCulture,out var number)){
+        var digits=Unsigned(text.Trim(' '),out var negative);
+        if(digits.ContainsAnyExceptInRange('0','9')){
             throw new SqlFunctionException($"Conversion failed when converting the varchar value '{text}' to data type {typeName}.",245);
         }
-        return number;
+        // 数字が無ければ 0(空の文字列と、符号だけの文字列)。
+        if(!Int128.TryParse(digits.Length==0?"0":digits,NumberStyles.None,CultureInfo.InvariantCulture,out var number)||(negative?-number:number)<long.MinValue||(negative?-number:number)>long.MaxValue){
+            throw typeName=="int"?new SqlFunctionException($"The conversion of the varchar value '{text}' overflowed an int column.",248)
+                :new SqlFunctionException($"Arithmetic overflow error converting expression to data type {typeName}.",8115);
+        }
+        return (long)(negative?-number:number);
+    }
+    // 符号と、その後ろ。符号と数字の間には空白があってもよい。
+    private static ReadOnlySpan<char> Unsigned(string text,out bool negative){
+        negative=text.StartsWith('-');
+        return negative||text.StartsWith('+')?text.AsSpan(1).TrimStart(' '):text;
     }
     private static string Fraction(DateTime date,SqlTemporalType type,byte scale){
         var ticks=date.Ticks%TimeSpan.TicksPerSecond;
@@ -427,9 +511,9 @@ public static class ConversionFunctions{
             }
         }
     }
-    // style 126 の datetime は小数部が0のとき書かない。
-    private static string TrimFraction(string fraction,SqlTemporalType type){
-        if(type==SqlTemporalType.DateTime&&fraction.Trim('0').Length==0){
+    // style 126・127 は、小数部が0のとき書かない。
+    private static string TrimFraction(string fraction){
+        if(fraction.Trim('0').Length==0){
             return "";
         }
         return fraction;

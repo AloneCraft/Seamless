@@ -2,7 +2,9 @@ using System.Security.Cryptography;
 using System.Text.Json;
 using Microsoft.Data.SqlClient;
 using Seamless.Database;
+using Seamless.Database.Rdbms;
 using Seamless.Database.SqlServer;
+using Seamless.Database.SqlTranslation;
 using Seamless.Database.Transfer;
 
 namespace Seamless.Management.Server;
@@ -12,7 +14,10 @@ internal sealed record DatabaseExportRequest(string Database,string DefinitionId
     internal Guid OperationId{get;init;}
 }
 internal sealed record DatabaseExportNotice(string Object,string Reason,bool CanOmit);
-internal sealed record DatabaseExportPreview(string Token,string[] Tables,DatabaseExportNotice[] Notices,bool CanExport);
+internal sealed record DatabaseExportPreview(string Token,string[] Tables,DatabaseExportNotice[] Notices,bool CanExport){
+    /// <summary>書き出せるが、SQL Server では動きが変わる所。確認や除外は求めない。</summary>
+    public ExternalCompatibilityIssue[] Issues{get;init;}=[];
+}
 internal sealed record DatabaseExportResult(IReadOnlyDictionary<string,long> Rows,Stream? Script){
     internal OperationProgress? Timeline{get;init;}
 }
@@ -163,6 +168,7 @@ internal sealed partial class ExternalTransferService{
         var options=new SqlServerExportOptions(connection,destination){SchemaOnly=!request.IncludeRows,
             ExcludedTables=excludedTables,ExcludedViews=excludedQueries,RequireFullText=true};
         string[] tables=[];
+        ExternalCompatibilityIssue[] issues=[];
         var needsFullText=false;
         try{
             SqlServerDatabaseExporter.ExportPlan plan;
@@ -187,6 +193,11 @@ internal sealed partial class ExternalTransferService{
             }
             needsFullText=plan.Script.FullTextStatements.Count>0;
             tables=plan.Tables.Select(table=>table.Schema+"."+table.Name).ToArray();
+            // SQL Server で動く文そのものを読んで調べる。動きを合わせるための SET XACT_ABORT ON は足さず、知らせるだけにする。
+            issues=plan.Objects.Where(item=>item.Kind==CompatibilityObjectKind.StoredProcedure&&ProcedureTranslator.Differences(item.Definition.Definition).StopsOnError)
+                .OrderBy(item=>item.Definition.Schema+"."+item.Definition.Name,StringComparer.Ordinal)
+                .Select(item=>new ExternalCompatibilityIssue(item.Kind.ToString(),item.Definition.Schema,item.Definition.Name,null,"PROCEDURE_CONTINUES_AFTER_ERROR",
+                    "C# ではエラーの所で止まりますが、SQL Server では次の文へ進みます。",[])).ToArray();
             foreach(var issue in plan.Issues.Where(issue=>issue.Code=="EXCLUDED_FOREIGN_KEY")){
                 notices.Add(new(issue.Schema+"."+issue.Name,issue.Difference,true));
             }
@@ -219,6 +230,6 @@ internal sealed partial class ExternalTransferService{
         var token=Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(new{
             request.Database,request.DefinitionId,request.Version,request.ArtifactHash,request.IncludeRows,External=request.Connection is not null,Target=target,Destination=destination,Tables=tables,Notices=ordered
         })));
-        return new(catalog,options,new(token,tables,ordered,ordered.All(notice=>notice.CanOmit)));
+        return new(catalog,options,new(token,tables,ordered,ordered.All(notice=>notice.CanOmit)){Issues=issues});
     }
 }

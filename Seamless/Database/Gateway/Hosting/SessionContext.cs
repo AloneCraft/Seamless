@@ -93,6 +93,8 @@ public sealed class SessionContext:IDisposable{
     }
     internal int DynamicSqlDepth{get;set;}
     internal int ImportedProcedureDepth{get;set;}
+    // 文ごとに実行する手続きが終わったときの、@@ROWCOUNT と @@ERROR。
+    internal (int RowCount,int ErrorNumber) LastProcedureState{get;set;}
     private IDisposable? retainedResults;
     private IDisposable? currentTransaction;
     private ExecutionContext? transactionContext;
@@ -153,6 +155,11 @@ public sealed class SessionContext:IDisposable{
     internal IDisposable EnterProcedureCatch(SqlQueryException error,string? procedure,int statementLine,int state=1){
         var previous=this.CaughtProcedureError;
         this.CaughtProcedureError=new(error.Number,16,state,procedure,Math.Max(error.Line,statementLine),error.Message);
+        return new ProcedureCatchLease(this,previous);
+    }
+    internal IDisposable EnterProcedureCatch(SqlQueryException error){
+        var previous=this.CaughtProcedureError;
+        this.CaughtProcedureError=new(error.Number,error.ProcedureSeverity??16,error.ProcedureState??1,error.ProcedureName,error.Line,error.Message);
         return new ProcedureCatchLease(this,previous);
     }
     private sealed class ProcedureTryLease(SessionContext session):IDisposable{

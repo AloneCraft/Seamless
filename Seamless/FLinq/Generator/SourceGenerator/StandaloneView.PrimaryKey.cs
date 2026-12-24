@@ -252,16 +252,18 @@ public sealed partial class FLinqIncrementalGenerator{
     private static bool 単独クエリのキー候補を読み取る(IOperation? 述語,IParameterSymbol 行の型,CancellationToken 取消トークン,
         out List<Dictionary<string,(IPropertySymbol Column,long Value)>> 選択肢一覧){
         選択肢一覧=[];
-        if(値を保つ型変換を除く(述語) is not IBinaryOperation{OperatorKind:BinaryOperatorKind.Equals,OperatorMethod:null} test||
-            値を保つ型変換を除く(test.RightOperand)?.ConstantValue is not{HasValue:true,Value:true}||
-            値を保つ型変換を除く(test.LeftOperand) is not{} filter){
-            return false;
+        // 普通の C# の条件と、前に取り込んだビューの「(NULL を含む条件)==true」のどちらも読む。
+        var filter=値を保つ型変換を除く(述語);
+        if(filter is IBinaryOperation{OperatorKind:BinaryOperatorKind.Equals,OperatorMethod:null} test&&
+            値を保つ型変換を除く(test.RightOperand)?.ConstantValue is{HasValue:true,Value:true}){
+            filter=値を保つ型変換を除く(test.LeftOperand);
         }
-        // | gives alternatives, and & within one alternative must bind every key component.
-        foreach(var alternative in 単独クエリの述語を展開する(filter,BinaryOperatorKind.Or)){
+        if(filter is null){return false;}
+        // または(|、||)は候補を分け、かつ(&、&&)は1つの候補の中で主キーの列をすべて決める。
+        foreach(var alternative in 単独クエリの述語を展開する(filter,BinaryOperatorKind.Or,BinaryOperatorKind.ConditionalOr)){
             取消トークン.ThrowIfCancellationRequested();
             var bindings=new Dictionary<string,(IPropertySymbol Column,long Value)>(StringComparer.Ordinal);
-            foreach(var conjunct in 単独クエリの述語を展開する(alternative,BinaryOperatorKind.And)){
+            foreach(var conjunct in 単独クエリの述語を展開する(alternative,BinaryOperatorKind.And,BinaryOperatorKind.ConditionalAnd)){
                 if(!SQL整数の等値比較を読み取る(conjunct,行の型,out var column,out var literal)||
                     bindings.ContainsKey(column.Name)){
                     return false;
@@ -273,12 +275,12 @@ public sealed partial class FLinqIncrementalGenerator{
         return 選択肢一覧.Count>0;
     }
 
-    private static IEnumerable<IOperation> 単独クエリの述語を展開する(IOperation 式,BinaryOperatorKind 二項演算子){
+    private static IEnumerable<IOperation> 単独クエリの述語を展開する(IOperation 式,BinaryOperatorKind 二項演算子,BinaryOperatorKind 短絡する演算子){
         var pending=new Stack<IOperation>();
         pending.Push(式);
         while(pending.Count!=0){
             var next=pending.Pop();
-            if(値を保つ型変換を除く(next) is IBinaryOperation{OperatorMethod:null} binary&&binary.OperatorKind==二項演算子){
+            if(値を保つ型変換を除く(next) is IBinaryOperation{OperatorMethod:null} binary&&(binary.OperatorKind==二項演算子||binary.OperatorKind==短絡する演算子)){
                 pending.Push(binary.RightOperand);
                 pending.Push(binary.LeftOperand);
             }else{
@@ -406,16 +408,22 @@ public sealed partial class FLinqIncrementalGenerator{
     private static bool SQL整数の等値比較を読み取る(IOperation? 述語,IParameterSymbol 行の型,out IPropertySymbol 列,out long リテラル){
         列=null!;
         リテラル=0;
-        if(値を保つ型変換を除く(述語) is not IInvocationOperation equal||
-            equal.TargetMethod.Name!="Equal"||equal.TargetMethod.ContainingType.ToDisplayString()!=SQL比較器の型名||
-            equal.Arguments.Length!=1||値を保つ型変換を除く(equal.Arguments[0].Value) is not IInvocationOperation compare||
-            compare.TargetMethod.Name!="Compare"||compare.TargetMethod.ContainingType.ToDisplayString()!=SQL比較器の型名||
-            compare.TargetMethod.TypeArguments.Length!=1||整数型の幅を取得する(compare.TargetMethod.TypeArguments[0])==0||
-            compare.Arguments.Length!=2){
+        IOperation? left;
+        IOperation? right;
+        if(値を保つ型変換を除く(述語) is IBinaryOperation{OperatorKind:BinaryOperatorKind.Equals,OperatorMethod:null} plain){
+            left=値を保つ型変換を除く(plain.LeftOperand);
+            right=値を保つ型変換を除く(plain.RightOperand);
+        }else if(値を保つ型変換を除く(述語) is IInvocationOperation{TargetMethod.Name:"Equal",Arguments.Length:1} equal&&
+            equal.TargetMethod.ContainingType.ToDisplayString()==SQL比較器の型名&&
+            値を保つ型変換を除く(equal.Arguments[0].Value) is IInvocationOperation{
+                TargetMethod:{Name:"Compare",TypeArguments.Length:1},Arguments.Length:2} compare&&
+            compare.TargetMethod.ContainingType.ToDisplayString()==SQL比較器の型名&&
+            整数型の幅を取得する(compare.TargetMethod.TypeArguments[0])!=0){
+            left=値を保つ型変換を除く(compare.Arguments[0].Value);
+            right=値を保つ型変換を除く(compare.Arguments[1].Value);
+        }else{
             return false;
         }
-        var left=値を保つ型変換を除く(compare.Arguments[0].Value);
-        var right=値を保つ型変換を除く(compare.Arguments[1].Value);
         if(left?.ConstantValue.HasValue==true){(left,right)=(right,left);}
         if(left is not IPropertyReferenceOperation{Instance:IParameterReferenceOperation source} property||
             !SymbolEqualityComparer.Default.Equals(行の型,source.Parameter)||

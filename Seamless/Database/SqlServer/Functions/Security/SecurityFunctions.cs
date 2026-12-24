@@ -157,10 +157,6 @@ public static class SecurityFunctions{
     public static ResultSet RestoreColumnstoreMaintenance(string program)=>
         throw new Query.SqlQueryException("Columnstore maintenance must run in SQL Server.",40515);
 
-    /// <summary>キーによる更新、関連行の挿入、失敗時のログを SQL Server の手続きとして復元する。</summary>
-    public static ResultSet RestoreKeyedUpdate(string program,params object?[] arguments)=>
-        throw new Query.SqlQueryException("The keyed update procedure must run in SQL Server.",40515);
-
     /// <summary>認可された生成 SQL 関数が実行されている DB の利用者名。</summary>
     public static string GeneratedRoutineUserName()=>RequireRoutine().UserName();
 

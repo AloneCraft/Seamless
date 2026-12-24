@@ -240,6 +240,22 @@ public sealed class ExternalImport{
     [ExternalSqlServerFact,Trait("Category","LiveSqlServer")]
     public Task NorthwindManagerImportBuildsUnderSdkPolicies()=>ManagerImportBuildsUnderSdkPolicies("Northwind");
 
+    // 見本の DB を取り込んだ C# は、使用制限の付いた Manager の組み立てを通る。
+    [ExternalSqlServerFact,Trait("Category","LiveSqlServer")]
+    public async Task SampleDatabasesCompileInManager(){
+        var errors=await Task.WhenAll(new[]{"AdventureWorks2016","AdventureWorks2016_EXT","Northwind","pubs","TPC_C","WideWorldImporters","WideWorldImportersDW"}.Select(async database=>{
+            var connection=new SqlConnectionStringBuilder(Connection){InitialCatalog=database}.ConnectionString;
+            var catalog=await new Seamless.Database.SqlServer.SqlServerCatalogReader(connection).ReadForTransferAsync();
+            var output=CSharpDatabaseGenerator.GenerateManagedImport(catalog,
+                new ViewImportOptions(new Seamless.Database.SqlServer.SqlServerViewTranslator()){PreserveDuplicateRows=true});
+            using var build=new RuntimeCompiler().Compile(new("sample-"+database.ToLowerInvariant(),[..output.Files.Select(static file=>new SourceFile(file.RelativePath,file.Content))],[]));
+            return build.AssemblyBytes.Length>0?[]:build.Result.Diagnostics.Where(static item=>item.Severity=="Error").Select(item=>$"{database}: {item.Code} {item.Message} | {(item.Path is{} path?Near(output.Files.Single(file=>file.RelativePath==path).Content,item.Start):"")}").DefaultIfEmpty(database).ToArray();
+        }));
+        Assert.True(errors.All(static items=>items.Length==0),string.Join("\n",errors.SelectMany(static items=>items.Take(40))));
+
+        static string Near(string source,int start)=>source[Math.Max(0,start-80)..Math.Min(source.Length,start+120)].ReplaceLineEndings(" ");
+    }
+
     private static async Task ManagerImportBuildsUnderSdkPolicies(string database){
         var connection=new SqlConnectionStringBuilder(Connection){InitialCatalog=database}.ConnectionString;
         var catalog=await new Seamless.Database.SqlServer.SqlServerCatalogReader(connection).ReadForTransferAsync();
@@ -345,10 +361,11 @@ public sealed class ExternalImport{
                 Assert.Equal(new[]{new KeyColumnCatalog("DepartmentID",false)},department.PrimaryKey.Columns);
                 var modified=department.Columns.Single(column=>column.Name=="ModifiedDate");
                 Assert.Equal("datetime2(7)",SqlServerSchemaScript.TypeText(modified.Type));
-                Assert.Equal(SqlConstraintOperation.GetDate,modified.DefaultExpression?.Operation);
+                // datetime2 の列へ入れる DateTime.Now は、SYSDATETIME() へ戻る。
+                Assert.Equal(SqlConstraintOperation.SysDateTime,modified.DefaultExpression?.Operation);
                 var departmentDdl=Assert.Single(SqlServerSchemaScript.Create(new("DepartmentExport",[new("HumanResources",[department])])).Tables);
                 Assert.Contains("[ModifiedDate] datetime2(7)",departmentDdl);
-                Assert.Contains("GETDATE()",departmentDdl,StringComparison.OrdinalIgnoreCase);
+                Assert.Contains("SYSDATETIME()",departmentDdl,StringComparison.OrdinalIgnoreCase);
                 Assert.Contains("CONSTRAINT [PK_Department] PRIMARY KEY CLUSTERED ([DepartmentID] ASC)",departmentDdl);
                 var purchases=exportCatalog.Schemas.Single(schema=>schema.Name=="Purchasing").Tables.Single(table=>table.Name=="PurchaseOrderHeader");
                 var total=purchases.Columns.Single(column=>column.Name=="TotalDue");
@@ -1161,6 +1178,89 @@ public sealed class ExternalImport{
         }
     }
 
+    /// <summary>手続きの本体だけを変えた DB を、画面からの取り込みと同じ C# にする。</summary>
+    internal static GeneratedDatabase ImportProcedures(string database,params (string Name,string Body)[] procedures){
+        var integer=new DatabaseType(DatabaseTypeKind.Int32,false,SqlTypeName:"int");
+        var table=new TableCatalog("Items",[new(1,"Id",integer,false),new(2,"Value",integer,false)],new("PK_Items",[new("Id",false)]));
+        var routines=procedures.Select(item=>new RoutineCatalog("dbo",item.Name,RoutineKind.StoredProcedure,null,[new(1,"@id",integer,false)],[],
+            $"CREATE PROCEDURE dbo.{item.Name} @id int {(item.Body.StartsWith("WITH ",StringComparison.Ordinal)?"":"AS ")}{item.Body}",true,0,1){SourceObjectType="P"}).ToArray();
+        return CSharpDatabaseGenerator.GenerateManagedImport(new(database,[new("dbo",[table],routines:routines)],"Latin1_General_100_CI_AS"),
+            new(new SqlServerViewTranslator()){PreserveDuplicateRows=true});
+    }
+
+    private const string FirstUpdate="UPDATE dbo.Items SET Value=1 WHERE Id=@id;";
+    private const string SecondUpdate="UPDATE dbo.Items SET Value=2 WHERE Id=@id;";
+    private const string StopsOnError="元の手続きは、エラーの後も次の文へ進みます。変換後は、エラーが起きた所で止まります。";
+
+    [Theory]
+    [InlineData(FirstUpdate+SecondUpdate,true)]
+    [InlineData(FirstUpdate+"PRINT 'done';",true)]
+    [InlineData("SET NOCOUNT ON;"+FirstUpdate,false)]
+    [InlineData(FirstUpdate+"RETURN;",false)]
+    [InlineData(FirstUpdate+"DECLARE @later int;SET XACT_ABORT ON;",false)]
+    [InlineData("SET XACT_ABORT ON;"+FirstUpdate+SecondUpdate,false)]
+    [InlineData(FirstUpdate+"SET XACT_ABORT ON;"+SecondUpdate,true)]
+    [InlineData("BEGIN TRY "+FirstUpdate+SecondUpdate+"END TRY BEGIN CATCH THROW; END CATCH;",false)]
+    [InlineData("BEGIN TRY "+FirstUpdate+"END TRY BEGIN CATCH "+SecondUpdate+"THROW; END CATCH;",true)]
+    // 2つの枝の片方しか実行されないので、次の文は無い。
+    [InlineData("IF @id=1 BEGIN "+FirstUpdate+"END ELSE BEGIN "+SecondUpdate+"END;",false)]
+    [InlineData("IF @id=1 BEGIN "+FirstUpdate+"RETURN; END;"+SecondUpdate,false)]
+    [InlineData("IF @id=1 "+FirstUpdate+SecondUpdate,true)]
+    // IF の条件が失敗すると、中の文は実行されず、ELSE か次の文へ進む。WHILE の条件が失敗すると、繰り返しの次へ進む。
+    [InlineData("IF EXISTS(SELECT Id FROM dbo.Items WHERE Id=@id) "+FirstUpdate,false)]
+    [InlineData("IF EXISTS(SELECT Id FROM dbo.Items WHERE Id=@id) "+FirstUpdate+"ELSE "+SecondUpdate,true)]
+    [InlineData("IF EXISTS(SELECT Id FROM dbo.Items WHERE Id=@id) "+FirstUpdate+"PRINT 'done';",true)]
+    [InlineData("WHILE EXISTS(SELECT Id FROM dbo.Items WHERE Id=@id) BEGIN SET @id=0; END;",false)]
+    [InlineData("WHILE EXISTS(SELECT Id FROM dbo.Items WHERE Id=@id) BEGIN SET @id=0; END;PRINT 'done';",true)]
+    // 片方の枝だけで変えた設定は、後ろの文に効くとは限らない。
+    [InlineData("IF @id=1 SET XACT_ABORT ON;"+FirstUpdate+SecondUpdate,true)]
+    [InlineData("IF @id=1 SET XACT_ABORT ON; ELSE SET XACT_ABORT ON;"+FirstUpdate+SecondUpdate,false)]
+    [InlineData("SET XACT_ABORT ON;IF @id=1 SET XACT_ABORT OFF;"+FirstUpdate+SecondUpdate,true)]
+    // += は足し算なので、桁があふれうる。文字の連結は失敗しない。
+    [InlineData("DECLARE @next int=1;SET @next+=1;PRINT 'next';",true)]
+    [InlineData("DECLARE @next int=1;SELECT @next+=1;PRINT 'next';",true)]
+    [InlineData("DECLARE @text nvarchar(9)=N'a';SET @text+=N'b';PRINT @text;",false)]
+    // 取引が無いときの SAVE TRANSACTION は、次の文へ進まない。
+    [InlineData("BEGIN TRANSACTION;SAVE TRANSACTION before;PRINT 'saved';COMMIT;",false)]
+    // 繰り返しの中では、先頭の文が次の文になる。
+    [InlineData("WHILE @id<3 BEGIN SET @id+=1; "+FirstUpdate+"END;",true)]
+    // RAISERROR は XACT_ABORT が ON でも次へ進む。重さが 10 以下なら通知だけ。
+    [InlineData("SET XACT_ABORT ON;RAISERROR('bad',16,1);"+FirstUpdate,true)]
+    [InlineData("RAISERROR('note',10,1);"+FirstUpdate,false)]
+    // 失敗しない文だけが後に続くか、失敗しない文だけが前にあるときは知らせない。
+    [InlineData("DECLARE @text nvarchar(40)=N'id ';SET @text=@text+CONVERT(nvarchar(11),@id);PRINT @text;",false)]
+    [InlineData("DECLARE @text nvarchar(40)=N'id ';SET @text=@text+CONVERT(nvarchar(2),@id);PRINT @text;",true)]
+    [InlineData("DECLARE @next int;SET @next=@id+1;PRINT 'next';",true)]
+    [InlineData("BEGIN TRANSACTION;BEGIN TRY "+FirstUpdate+"END TRY BEGIN CATCH IF @@TRANCOUNT>0 ROLLBACK;PRINT 'failed'; END CATCH;IF @@TRANCOUNT>0 COMMIT;",false)]
+    [InlineData("BEGIN TRANSACTION;BEGIN TRY "+FirstUpdate+"END TRY BEGIN CATCH ROLLBACK;PRINT 'failed'; END CATCH;",true)]
+    public void ImportWarnsWhenAProcedureWouldContinueAfterAnError(string body,bool warned){
+        var generated=ImportProcedures("ContinuingProcedures",("Changed",body));
+        Assert.DoesNotContain(generated.Compatibility,issue=>issue.Code=="ROUTINE_SQL_SERVER_RESTORE");
+        var warnings=generated.Compatibility.Where(issue=>issue.Code=="PROCEDURE_STOPS_ON_ERROR").ToArray();
+        Assert.Equal(warned?[("dbo","Changed",StopsOnError)]:[],warnings.Select(issue=>(issue.Schema,issue.Name,issue.Difference)));
+    }
+
+    [Fact]
+    public void ImportWarnsOncePerProcedureForEachBehaviorChange(){
+        var generated=ImportProcedures("ProcedureNotices",
+            ("Plain",FirstUpdate),
+            ("Quiet","SET ANSI_WARNINGS OFF;"+FirstUpdate),
+            ("Locked","UPDATE dbo.Items WITH(ROWLOCK) SET Value=1 WHERE Id=@id;"),
+            ("Owned","WITH EXECUTE AS OWNER AS "+FirstUpdate),
+            ("Everything","SET ANSI_WARNINGS OFF;UPDATE dbo.Items WITH(ROWLOCK) SET Value=1 WHERE Id=@id;UPDATE dbo.Items WITH(ROWLOCK) SET Value=2 WHERE Id=@id;"));
+        Assert.Equal(new[]{
+            ("Everything","PROCEDURE_DROPPED_LOCK_HINTS","ロックの指定は、結果に影響しないため外しました。"),
+            ("Everything","PROCEDURE_FAILS_ON_COMPUTATION_ERROR","元の手続きは、失敗した計算を NULL にして続けます。変換後は、エラーになります。"),
+            ("Everything","PROCEDURE_STOPS_ON_ERROR",StopsOnError),
+            ("Locked","PROCEDURE_DROPPED_LOCK_HINTS","ロックの指定は、結果に影響しないため外しました。"),
+            ("Owned","ROUTINE_EXECUTE_AS_OWNER","変換できます。所有者の権限の機能が無いため、まだ実行できません。"),
+            ("Quiet","PROCEDURE_FAILS_ON_COMPUTATION_ERROR","元の手続きは、失敗した計算を NULL にして続けます。変換後は、エラーになります。")
+        },generated.Compatibility.Where(issue=>issue.Kind==CompatibilityObjectKind.StoredProcedure).Select(issue=>(issue.Name,issue.Code,issue.Difference))
+            .OrderBy(static issue=>issue.Name,StringComparer.Ordinal).ThenBy(static issue=>issue.Code,StringComparer.Ordinal));
+        // 知らせが出ても、取り込みは止めない。
+        Assert.Equal(5,generated.Routines.Count(static routine=>!routine.IsStub&&!routine.SqlServerRestoreOnly));
+    }
+
     [Fact]
     public void ImportWarningsDescribeDisabledAndEmptySecurityPolicies(){
         var source=new DatabaseCatalog("fixture",[new("dbo",[])],"Japanese_CI_AS"){
@@ -1250,6 +1350,10 @@ public sealed class ExternalImport{
                 Assert.Contains("SeamlessDB では適用されません",issue.Difference);
                 Assert.All(item.Predicates,predicate=>Assert.Contains(predicate.Schema+"."+predicate.Table,issue.Difference));
             }
+            // 手続きの動きの違いは、取り込めないものの後ろに、同じ文どうしで並ぶ。
+            var notices=policyPreview.Issues.Select(static issue=>issue.Code).SkipWhile(static code=>!code.StartsWith("PROCEDURE_",StringComparison.Ordinal)).ToArray();
+            Assert.NotEmpty(notices);
+            Assert.Equal(notices.Where(static code=>code.StartsWith("PROCEDURE_",StringComparison.Ordinal)).Order(StringComparer.Ordinal),notices);
             var translated=Assert.Single(policyPreview.Routines,routine=>routine.Schema==schema&&routine.Name==function);
             Assert.True(translated.HasExecutableCSharp,string.Join(Environment.NewLine,policyPreview.Issues
                 .Where(issue=>issue.Schema==schema&&issue.Name==function).Select(issue=>issue.Difference)));
@@ -2024,7 +2128,9 @@ public sealed class ExternalImport{
         await Run("DELETE FROM dbo.ErrorLog WHERE ErrorNumber=2627;");
         await Run("BEGIN TRANSACTION;");
         await Run("UPDATE HumanResources.Employee SET JobTitle=N'Outer change' WHERE BusinessEntityID=42;");
-        await Run("EXEC HumanResources.uspUpdateEmployeeHireInfo 42,N'Nested rollback','20140901','20140701',30,1,0;");
+        // SQL Server と同じく、呼び出しの前後で取引の数が違うことをエラー266で知らせる。
+        var mismatch=await Assert.ThrowsAsync<SqlException>(()=>Run("EXEC HumanResources.uspUpdateEmployeeHireInfo 42,N'Nested rollback','20140901','20140701',30,1,0;"));
+        Assert.Equal(266,mismatch.Number);
         Assert.Equal("Hired",await Scalar("SELECT JobTitle FROM HumanResources.Employee WHERE BusinessEntityID=42"));
         Assert.Equal(1,await Scalar("SELECT COUNT(*) FROM dbo.ErrorLog WHERE ErrorNumber=2627"));
         Assert.Equal(1,await Scalar("SELECT COUNT(*) FROM dbo.ErrorLog"));
@@ -2340,6 +2446,9 @@ public sealed class ExternalImport{
     }
 }
 
+internal sealed class ExternalSqlServerTheoryAttribute:TheoryAttribute{
+    public ExternalSqlServerTheoryAttribute()=>this.Skip=new ExternalSqlServerFactAttribute().Skip;
+}
 internal sealed class ExternalSqlServerFactAttribute:FactAttribute{
     public ExternalSqlServerFactAttribute(){
         if(string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("SEAMLESS_SQLSERVER_TEST_CONNECTION"))
