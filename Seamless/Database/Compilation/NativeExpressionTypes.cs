@@ -29,7 +29,7 @@ internal sealed class NativeTypeSource(DatabaseCatalog? catalog,NativeDatabaseDe
         var length=type.MaximumLength;
         if(length is null&&name is "varchar" or "nvarchar" or "varbinary" or "char" or "nchar" or "binary"){length=-1;}
         var result=SqlTypeDescriptor.Of(name,length,type.Precision,type.Scale,type.Collation);
-        return SqlTypeRules.IsString(result)&&result.Collation is null?result with{Collation=collation}:Plain(result);
+        return SqlTypeRules.IsString(result)?result with{Collation=result.Collation??collation}:Plain(result);
     }
     private static SqlTypeDescriptor? Describe(NativeColumn column)=>column.FixedDecimalPrecision is{} precision&&column.FixedDecimalScale is{} scale?SqlTypeRules.Decimal(precision,scale)
         :column.SourceSqlTypeName switch{
@@ -260,6 +260,14 @@ internal sealed class NativeExpressionTypes(NativeTypeSource source){
     private SqlTypeDescriptor? Operator(NativeSqlOperator operation){
         if(operation.Operator=="Function"){return this.Function(operation);}
         var operands=operation.Operands.Select(this.Of).ToArray();
+        // 整数の定数は、decimal と一緒に使うと、書いた桁数の decimal として数える(3 は decimal(1,0))。
+        if(operation.Operator is "Add" or "Subtract" or "Multiply" or "Divide" or "Modulo" or "Case" or "IntegerSwitch" or "Coalesce"&&operands.Any(static type=>type?.Name=="decimal")){
+            for(var index=0;index<operands.Length;index++){
+                if(operands[index]?.Name=="int"&&operation.Operands[index] is NativeConstantExpression{Value:not null and not bool and var value}){
+                    operands[index]=SqlTypeRules.Decimal(Convert.ToString(value,CultureInfo.InvariantCulture)!.TrimStart('-').Length,0);
+                }
+            }
+        }
         var first=operands.Length>0?operands[0]:null;
         switch(operation.Operator){
             case "Add" or "Subtract" or "Multiply" or "Divide" or "Modulo" when operands is [{} left,{} right]:
@@ -270,7 +278,8 @@ internal sealed class NativeExpressionTypes(NativeTypeSource source){
             case "Round":return first is{Name:"tinyint" or "smallint" or "bit"}?SqlTypeRules.Int:first?.Name=="real"?SqlTypeRules.Float:first;
             case "Substring" or "LTrim" or "RTrim" or "Left" or "Right":return first is null?null:Varying(first);
             case "Replicate" or "Replace":return first is null?null:Varying(first) with{Length=-1};
-            case "Len" or "DataLength":return first?.Length==-1?SqlTypeRules.BigInt:SqlTypeRules.Int;
+            // C# の文字の列は、長さを決めていないと max と区別できない。長さを数える関数は、C# と同じ int とする。
+            case "Len" or "DataLength":return SqlTypeRules.Int;
             case "Collate" or "GroupCollation" or "CollateUnicodeBinary":
                 return first is not null&&operation.Operands[1] is NativeConstantExpression{Value:string collation}?first with{Collation=collation=="DATABASE_DEFAULT"?source.DefaultCollation:collation}:null;
             case "IsNull" or "Exists" or "Like" or "AnsiLike" or "InQuery" or "VariantUnicodeEqual":return Condition;
@@ -328,7 +337,7 @@ internal sealed class NativeExpressionTypes(NativeTypeSource source){
             case "CONCAT" or "CONCAT_WS":return new(operands.Any(static type=>type is not null&&SqlTypeRules.IsUnicode(type))?"nvarchar":"varchar",-1,null,null,text?.Collation);
             case "DATENAME":return SqlTypeRules.NVarChar(30,null);
             case "USER_NAME" or "CURRENT_USER" or "SESSION_USER" or "USER" or "ORIGINAL_LOGIN" or "SUSER_SNAME" or "SYSTEM_USER" or "DB_NAME" or "HOST_NAME" or "APP_NAME":return SqlTypeRules.NVarChar(128,null);
-            case "LEN" or "DATALENGTH" or "CHARINDEX":return (name=="CHARINDEX"?operands[1]:first)?.Length==-1?SqlTypeRules.BigInt:SqlTypeRules.Int;
+            case "LEN" or "DATALENGTH" or "CHARINDEX":return SqlTypeRules.Int;
             case "ASCII" or "UNICODE" or "PATINDEX" or "DATEPART" or "DATEDIFF" or "YEAR" or "MONTH" or "DAY":return SqlTypeRules.Int;
             case "DATEDIFF_BIG":return SqlTypeRules.BigInt;
             case "DATEADD":return operands[^1] is{} date&&(SqlTypeRules.IsTemporal(date)||date.Name=="datetimeoffset")?date:SqlTypeRules.DateTime;

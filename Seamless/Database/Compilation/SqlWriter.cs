@@ -16,6 +16,7 @@ internal abstract class SqlWriter{
     internal static SqlWriter Create(SqlVendor vendor,NativeTypeSource? types=null)=>vendor switch{
         SqlVendor.SqlServer=>new SqlServer.SqlServerWriter(),
         SqlVendor.MySql=>new MySql.MySqlWriter(),
+        SqlVendor.PostgreSql=>new PostgreSql.PostgreSqlWriter(types??new(null,new("","",[],[]))),
         _=>throw new NotSupportedException($"{vendor} の SQL は、まだ書けません。")
     };
 

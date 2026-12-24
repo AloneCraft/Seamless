@@ -25,6 +25,7 @@ internal static partial class PostgreSqlSupport{
                 item text;
             BEGIN
                 IF length<0 THEN RAISE EXCEPTION '取り出す長さが負です。' USING ERRCODE='substring_error'; END IF;
+                IF length=0 THEN RETURN ''; END IF;
                 IF seamless.utf16_length(value)=char_length(value) THEN RETURN substring(value,start,length); END IF;
                 FOREACH item IN ARRAY string_to_array(value COLLATE "C",NULL) LOOP
                     size:=CASE WHEN ascii(item)>65535 THEN 2 ELSE 1 END;
@@ -36,6 +37,20 @@ internal static partial class PostgreSqlSupport{
                     place:=place+size;
                 END LOOP;
                 RETURN result;
+            END $$;
+            """),
+        ("utf16_right","CREATE FUNCTION seamless.utf16_right(value text,length integer) RETURNS text LANGUAGE sql IMMUTABLE STRICT PARALLEL SAFE\n"
+            +"RETURN seamless.utf16_substring(value,greatest(seamless.utf16_length(value)-length,0)+1,length);"),
+        // 大小を UTF-16 の順で比べるときの値。UTF-8 のバイトを1文字ずつに分け、補助文字(F0〜)より後に来るはずの U+E000〜U+FFFF(EE、EF)を後ろへ動かす。
+        ("utf16_order","CREATE FUNCTION seamless.utf16_order(value text) RETURNS text LANGUAGE sql IMMUTABLE STRICT PARALLEL SAFE\n"
+            +"RETURN translate(convert_from(convert_to(value,'UTF8'),'LATIN1') COLLATE \"C\",U&'\\00EE\\00EF',U&'\\00F5\\00F6');"),
+        // 補助文字(絵文字など)を、UTF-16 の2つ分の文字に分ける。LIKE の _ を、SQL Server と同じ数え方で合わせるときに使う。
+        ("utf16_units","CREATE FUNCTION seamless.utf16_units(value text) RETURNS text"+Immutable
+            +"""
+            BEGIN
+                IF seamless.utf16_length(value)=char_length(value) THEN RETURN value; END IF;
+                RETURN (SELECT string_agg(CASE WHEN ascii(item)>65535 THEN chr(983040+(ascii(item)-65536)/1024)||chr(1048576+(ascii(item)-65536)%1024) ELSE item END,'' ORDER BY place)
+                    FROM string_to_table(value COLLATE "C",NULL) WITH ORDINALITY AS part(item,place));
             END $$;
             """),
         ("charindex","CREATE FUNCTION seamless.charindex(pattern text,value text,start integer DEFAULT 1) RETURNS integer"+Immutable
@@ -69,18 +84,78 @@ internal static partial class PostgreSqlSupport{
         ("to_numeric","CREATE FUNCTION seamless.to_numeric(value text) RETURNS numeric"+Immutable
             +"""
             BEGIN
+                -- 符号だけのときは、SQL Server では範囲の外のエラーになる。
+                IF btrim(value,' ') COLLATE "C" IN ('+','-') THEN RAISE EXCEPTION '数に変換できません。' USING ERRCODE='numeric_value_out_of_range'; END IF;
                 IF btrim(value,' ') COLLATE "C" !~ '^[-+]?([0-9]+[.]?[0-9]*|[.][0-9]+)$' THEN RAISE EXCEPTION '数に変換できません。' USING ERRCODE='invalid_text_representation'; END IF;
                 RETURN btrim(value,' ')::numeric;
             END $$;
             """),
+        // 前後のタブと改行も読み飛ばし、指数は d でも書ける。
         ("to_double","CREATE FUNCTION seamless.to_double(value text) RETURNS double precision"+Immutable
             +"""
+            DECLARE
+                number text:=btrim(value,E' \t\r\n') COLLATE "C";
             BEGIN
-                IF btrim(value,' ') COLLATE "C"='' THEN RETURN 0; END IF;
-                IF btrim(value,' ') COLLATE "C" !~ '^[-+]?([0-9]+[.]?[0-9]*|[.][0-9]+)([eE][-+]?[0-9]+)?$' THEN RAISE EXCEPTION '数に変換できません。' USING ERRCODE='invalid_text_representation'; END IF;
-                RETURN btrim(value,' ')::double precision;
+                IF number='' THEN RETURN 0; END IF;
+                IF number !~ '^[-+]?([0-9]+[.]?[0-9]*|[.][0-9]+)([eEdD][-+]?[0-9]+)?$' THEN RAISE EXCEPTION '数に変換できません。' USING ERRCODE='invalid_text_representation'; END IF;
+                RETURN translate(number,'dD','ee')::double precision;
             END $$;
             """),
+        // money の範囲は numeric(19,4) より狭い。
+        ("to_money","CREATE FUNCTION seamless.to_money(value numeric) RETURNS numeric"+Immutable
+            +"""
+            BEGIN
+                IF round(value,4) NOT BETWEEN -922337203685477.5808 AND 922337203685477.5807 THEN RAISE EXCEPTION 'money の範囲の外です。' USING ERRCODE='numeric_value_out_of_range'; END IF;
+                RETURN round(value,4);
+            END $$;
+            """),
+        ("to_smallmoney","CREATE FUNCTION seamless.to_smallmoney(value numeric) RETURNS numeric"+Immutable
+            +"""
+            BEGIN
+                IF round(value,4) NOT BETWEEN -214748.3648 AND 214748.3647 THEN RAISE EXCEPTION 'smallmoney の範囲の外です。' USING ERRCODE='numeric_value_out_of_range'; END IF;
+                RETURN round(value,4);
+            END $$;
+            """),
+        // 2進の小数の正確な値。PostgreSQL の変換は先に15桁へ丸めるので、1.005 が 1.01 になる。SQL Server は正確な値から丸める。
+        ("to_exact","CREATE FUNCTION seamless.to_exact(value double precision) RETURNS numeric"+Immutable
+            +"""
+            DECLARE
+                bits bigint:=('x'||encode(float8send(value),'hex'))::bit(64)::bigint;
+                exponent integer:=(bits>>52)&2047;
+                result numeric:=bits&4503599627370495;
+            BEGIN
+                IF exponent>0 THEN result:=result+4503599627370496; ELSE exponent:=1; END IF;
+                FOR step IN 1..exponent-1075 LOOP result:=result*2; END LOOP;
+                FOR step IN 1..1075-exponent LOOP result:=result*0.5; END LOOP;
+                RETURN CASE WHEN value<0 THEN -result ELSE result END;
+            END $$;
+            """),
+        // 半分は0から遠い方へ。PostgreSQL の round は、近い偶数へ丸める。
+        ("round_double","CREATE FUNCTION seamless.round_double(value double precision,digits integer,truncates boolean) RETURNS double precision"+Immutable
+            +"""
+            DECLARE
+                factor double precision:=power(10::double precision,digits);
+                moved double precision:=value*factor;
+                result double precision:=trunc(moved);
+            BEGIN
+                IF NOT truncates AND abs(moved-result)>=0.5 THEN result:=result+sign(moved); END IF;
+                RETURN result/factor+0;
+            END $$;
+            """),
+        // 数を文字にして入りきらないとき。instead があればその文字、無ければエラー。
+        ("fit","CREATE FUNCTION seamless.fit(value text,size integer,instead text) RETURNS text LANGUAGE plpgsql IMMUTABLE PARALLEL SAFE AS $$\n"
+            +"""
+            BEGIN
+                IF char_length(value)>size THEN
+                    IF instead IS NULL THEN RAISE EXCEPTION '数が文字の長さに入りません。' USING ERRCODE='numeric_value_out_of_range'; END IF;
+                    RETURN instead;
+                END IF;
+                RETURN value;
+            END $$;
+            """),
+        // varchar に入らない文字は、SQL Server では ? などに変わる。黙って違う値にしないで、エラーにする。
+        ("to_windows1252","CREATE FUNCTION seamless.to_windows1252(value text) RETURNS text LANGUAGE sql IMMUTABLE STRICT PARALLEL SAFE\n"
+            +"RETURN convert_from(convert_to(value,'WIN1252'),'WIN1252');"),
         // 日付は、0001-01-01 から 9999-12-31 まで。PostgreSQL はその先も持てる。
         ("checked","CREATE FUNCTION seamless.checked(value timestamp) RETURNS timestamp"+Immutable
             +"""
