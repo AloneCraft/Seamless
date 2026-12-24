@@ -53,7 +53,7 @@ internal sealed record PublishedSqlObjects(NativeSourceFile[] Files,string[] Def
         }).ToArray()};
     }
 
-    private static NativeAnalysisResult? ReadAnalysis(Type database,CancellationToken cancellationToken){
+    internal static NativeAnalysisResult? ReadAnalysis(Type database,CancellationToken cancellationToken){
         var cache=Analyses.GetValue(database,static _=>new());
         lock(cache){
             cancellationToken.ThrowIfCancellationRequested();

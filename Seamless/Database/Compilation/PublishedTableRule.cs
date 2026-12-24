@@ -17,7 +17,7 @@ internal sealed record PublishedTableRule(string TablePath,string Schema,string 
 
     internal static IReadOnlyList<PublishedTableRule> Read(CSharpCompilation compilation,INamedTypeSymbol database,
         IReadOnlyDictionary<string,NativeTable> tables,CancellationToken cancellationToken){
-        var key="Seamless.TableRule."+database.ToDisplayString();
+        var key="Seamless.TableRule."+Shared.Database.Generation.DatabaseGenerationHelpers.PlainName(database);
         var result=new List<PublishedTableRule>();
         foreach(var attribute in compilation.Assembly.GetAttributes().Where(static attribute=>
             attribute.AttributeClass?.ToDisplayString()=="System.Reflection.AssemblyMetadataAttribute")){

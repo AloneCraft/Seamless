@@ -127,7 +127,7 @@ internal sealed partial class DatabaseContainerGeneration{
             ReportRelational(context,diagnostic,texts[diagnostic.Path!]);
         }
         if(output.MemberCount==0){return [];}
-        context.AddSource(database.ToDisplayString()+".Relational.g.cs",SourceText.From(files[0].ChecksumDirective+output.Source,Encoding.UTF8));
+        context.AddSource(database.HintName(".Relational.g.cs"),SourceText.From(files[0].ChecksumDirective+output.Source,Encoding.UTF8));
         return entries.ToImmutable();
     }
 
