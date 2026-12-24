@@ -109,8 +109,8 @@ public sealed class PostgreSqlCatalogs(ITestOutputHelper output){
         var refused=catalog.ImportIssues.Single(static issue=>issue.Name=="bad_types").Difference;
         foreach(var column in "abcdefg"){Assert.Contains($"列 {column}",refused,StringComparison.Ordinal);}
 
-        // 読んだ目録から、取り込みの C# を作れること。訳の部品はまだ無いので、元の製品の記録だけを外して確かめる。
-        var generated=CSharpDatabaseGenerator.GenerateManagedImport(catalog with{SqlOrigin=null},new ViewImportOptions(new SqlServerViewTranslator()));
+        // 読んだ目録から、取り込みの C# を作れること。
+        var generated=CSharpDatabaseGenerator.GenerateManagedImport(catalog,new ViewImportOptions(IViewTranslator.For(catalog)));
         Assert.NotEmpty(generated.Files);
         foreach(var issue in generated.Compatibility.Except(catalog.ImportIssues)){output.WriteLine($"C# {issue.Code} {issue.Name} {issue.Column} {issue.Difference}");}
     }
@@ -124,6 +124,24 @@ public sealed class PostgreSqlCatalogs(ITestOutputHelper output){
         var issue=Assert.Single(catalog.ImportIssues);
         Assert.Equal("POSTGRESQL_TEXT_ORDER",issue.Code);
         Assert.StartsWith("列 b は、",issue.Difference,StringComparison.Ordinal);
+    }
+
+    /// <summary>SQL を訳す部品の無い製品でも、表は取り込めること。ビュー、関数、手続きは、理由を付けて外すこと。</summary>
+    [Fact,Trait("Category","Unit")]
+    public void TablesAreImportedWithoutATranslator(){
+        var integer=new DatabaseType(DatabaseTypeKind.Int32,false,SqlTypeName:"int");
+        ColumnCatalog[] columns=[new(0,"Id",integer,false)];
+        var catalog=new DatabaseCatalog("Other",[new("app",[new("Items",columns,new("PK_Items",[new("Id",false)]))],[new("AllItems",columns,null,"SELECT ID FROM ITEMS")],[
+            new("app","One",RoutineKind.ScalarFunction,integer,[],[],"RETURN 1",false,0,1),
+            new("app","Rows",RoutineKind.TableFunction,null,[],columns,"RETURN QUERY",false,1,0),
+            new("app","Work",RoutineKind.StoredProcedure,null,[],[],"BEGIN NULL; END;",true,0,0)])],"Ordinal"){SqlOrigin=new("Other",SqlDialect.Oracle)};
+        var generated=CSharpDatabaseGenerator.GenerateManagedImport(catalog,new ViewImportOptions(IViewTranslator.For(catalog)));
+        foreach(var issue in generated.Compatibility){output.WriteLine($"{issue.Code} {issue.Name} {issue.Difference}");}
+        Assert.Equal("Items",Assert.Single(generated.Tables).SourceTable);
+        Assert.Empty(generated.Views);
+        foreach(var name in new[]{"AllItems","One","Rows","Work"}){
+            Assert.Contains(generated.Compatibility,issue=>issue.Name==name&&issue.Difference.Contains("Oracle の SQL を C# へ変換する部品がまだ無い",StringComparison.Ordinal));
+        }
     }
 
     /// <summary>対応する型の境目。PostgreSQL は要らない。</summary>
