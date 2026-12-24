@@ -1,0 +1,209 @@
+using System.Data.Common;
+using System.Diagnostics;
+using System.Globalization;
+using System.Text;
+using System.Text.RegularExpressions;
+using Seamless.Database.Compilation;
+using Seamless.Database.MySql;
+using Seamless.Database.SqlTranslation;
+using Writer=Seamless.Database.MySql.MySqlWriter;
+
+namespace Database.Verification.Tests.MySql;
+
+/// <summary>
+/// 試験用の表と定義を、使い捨ての MySQL の DB に作り、答えを読む。終わったら、自分で作った DB だけを消す。
+/// 接続の部品を足さずに済むように、MySQL に付いてくる mysql を使う。
+/// </summary>
+[global::Seamless.FLinq.LinqIntercept(false)]
+internal sealed partial class MySqlServer:IAsyncDisposable{
+    // 文の区切り。関数の中の ; では区切らない。
+    private const string delimiter="//seamless//";
+    private readonly string name="seamless_cross_product_"+Guid.NewGuid().ToString("N");
+    private readonly DbConnectionStringBuilder connection=new(){ConnectionString=Environment.GetEnvironmentVariable(MySqlFactAttribute.Variable)!};
+    // 引数の名前。宣言の順。
+    private readonly Dictionary<string,string[]> parameters=new(StringComparer.OrdinalIgnoreCase);
+    // ビューの列の名前と型。
+    private readonly Dictionary<string,(string Name,string Type)[]> columns=new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string,string> returns=new(StringComparer.OrdinalIgnoreCase);
+    // 手続きが書く表。呼ぶたびに初めの行へ戻す。参照される表が先。
+    private static readonly string[] written=["Work","Journal"];
+    private CrossTable[] tables=[];
+    /// <summary>MySQL の版。</summary>
+    internal string Version{get;private set;}="";
+    /// <summary>作れなかった定義と、その理由。</summary>
+    internal Dictionary<string,string> Failures{get;}=[];
+
+    internal static async Task<MySqlServer> CreateAsync(CrossTable[] tables,IReadOnlyList<(string Name,string[] Statements)> definitions,IReadOnlyList<string>? expressions=null,NativeTypeSource? types=null){
+        var result=new MySqlServer{tables=tables};
+        await result.Run([$"CREATE DATABASE `{result.name}`"],administrator:true);
+        try{
+            result.Version=(await result.Run(["SELECT VERSION()"])).Trim();
+            await result.Run([MySqlSupport.Session,..MySqlSupport.Statements([..definitions.SelectMany(static definition=>definition.Statements),..expressions??[]]),..tables.Select(table=>TableSql(table,types)),..tables.Select(FillSql).Where(static sql=>sql.Length!=0)]);
+            foreach(var (definition,statements) in definitions){
+                try{await result.Run([MySqlSupport.Session,..statements]);}catch(MySqlException error){result.Failures.Add(definition,error.Message);}
+            }
+            foreach(var group in Lines(await result.Run(["SELECT table_name,column_name,column_type FROM information_schema.columns WHERE table_schema=DATABASE() ORDER BY table_name,ordinal_position"])).GroupBy(static line=>line[0])){
+                result.columns.Add(group.Key,[..group.Select(static line=>(line[1],line[2]))]);
+            }
+            foreach(var group in Lines(await result.Run(["SELECT specific_name,parameter_name,dtd_identifier FROM information_schema.parameters WHERE specific_schema=DATABASE() ORDER BY specific_name,ordinal_position"])).GroupBy(static line=>line[0])){
+                // 戻り値は、名前の無い引数として最初に出る。
+                result.parameters.Add(group.Key,[..group.Where(static line=>line[1]!="NULL").Select(static line=>line[1])]);
+                if(group.FirstOrDefault(static line=>line[1]=="NULL") is{} type){result.returns.Add(group.Key,type[2]);}
+            }
+        }catch{
+            await result.DisposeAsync();
+            throw;
+        }
+        return result;
+    }
+
+    /// <summary>表の宣言を MySQL の文にする。C# の DB は、元が char(n) だったことなどを持たないので、文字の列の型は書き手が見る型にする。</summary>
+    private static string TableSql(CrossTable table,NativeTypeSource? types){
+        string[] keys=[..table.PrimaryKey,..(table.Unique??[]).SelectMany(static unique=>unique)];
+        // 長さの決まっていない文字は、キーにできない。
+        SqlTypeDescriptor TypeOf(CrossColumn column)=>column.Type=="string"&&types?.Column("dbo",table.Name,column.Name) is{} type&&(type.Length>0||!keys.Contains(column.Name))
+            ?type:NativeTypeSource.Parse(column.SqlServer,column.Collation??CrossProductServer.Collation);
+        var parts=table.Columns.Select(column=>Quote(column.Name)+" "+Writer.Type(TypeOf(column))+(column.Nullable?" NULL":" NOT NULL")).ToList();
+        parts.Add("PRIMARY KEY("+List(table.PrimaryKey)+")");
+        foreach(var unique in table.Unique??[]){parts.Add("UNIQUE("+List(unique)+")");}
+        foreach(var check in table.Checks??[]){
+            parts.Add("CHECK("+table.Columns.Aggregate(check,static (text,column)=>Regex.Replace(text,$@"\b{column.Name}\b",Quote(column.Name)))+")");
+        }
+        foreach(var key in table.ForeignKeys??[]){parts.Add("FOREIGN KEY("+List(key.Columns)+") REFERENCES "+Quote(key.Table)+"("+List(CrossProductFiles.Tables().Single(item=>item.Name==key.Table).PrimaryKey)+")");}
+        return "CREATE TABLE "+Quote(table.Name)+"("+string.Join(",",parts)+")";
+    }
+    private static string FillSql(CrossTable table)=>table.Rows.Length==0?"":"INSERT INTO "+Quote(table.Name)+"("+List(table.Columns.Select(static column=>column.Name))+") VALUES "
+        +string.Join(",",table.Rows.Select(row=>"("+string.Join(",",row.Select((value,index)=>Value(value,table.Columns[index].Type)))+")"));
+    private static string Value(string? value,string type)=>value is null?"NULL":type switch{
+        "string"=>TextValue(value),
+        "bytes"=>"X'"+value+"'",
+        "guid"=>"X'"+Convert.ToHexString(Guid.Parse(value).ToByteArray())+"'",
+        "bool"=>value=="true"?"1":"0",
+        // MySQL の日時は6桁まで。7桁目を丸めると 9999 年を超えるので、切り捨てて入れる。
+        "date" or "datetime"=>"'"+PostgreSqlServer.SixDigits(value)+"'",
+        // float のいちばん大きい数は、短い書き方だと範囲を超える。
+        "float"=>Value(((double)float.Parse(value,CultureInfo.InvariantCulture)).ToString("R",CultureInfo.InvariantCulture),"double"),
+        "double"=>value.Contains('E',StringComparison.Ordinal)?value:value+"E0",
+        _=>value
+    };
+    internal static string TextValue(string text)=>"_utf8mb4 X'"+Convert.ToHexString(Encoding.UTF8.GetBytes(text))+"'";
+    private static string Quote(string text)=>"`"+text.Replace("`","``",StringComparison.Ordinal)+"`";
+    private static string List(IEnumerable<string> names)=>string.Join(",",names.Select(Quote));
+
+    /// <summary>1つの定義を呼び、答えを読む。手続きは、後の表の行も読む。表を戻すので、手続きは同時に呼ばない。</summary>
+    /// <param name="mode">呼ぶ側の sql_mode。作ったときと違っても、答えは変わらない。</param>
+    internal async Task<CrossAnswer> AskAsync(CrossCase item,Dictionary<string,string?>? arguments,string mode,bool ordered=false){
+        if(item.Kind!="procedure"){return await this.Ask(item,arguments,mode,ordered);}
+        await this.Run([MySqlSupport.Session,..written.Reverse().Select(static table=>"DELETE FROM "+Quote(table)),..written.Select(table=>FillSql(this.Table(table)))]);
+        var answer=await this.Ask(item,arguments,mode,ordered);
+        var after=new Dictionary<string,string?[][]>();
+        foreach(var table in written.Select(this.Table)){
+            var columns=this.columns[table.Name];
+            after.Add(table.Name,[..Lines(await this.Run(["SELECT "+string.Join(",",columns.Select(static column=>Readable(Quote(column.Name),column.Type)))+" FROM "+Quote(table.Name)+" ORDER BY `Id`"]))
+                .Select(line=>line.Select((value,index)=>Read(value,columns[index].Type)).ToArray())]);
+        }
+        // 呼び出しのたびに接続し直すので、開いたままの取引は残らない。
+        return answer with{OpenTransactions="0",Tables=after};
+    }
+    private CrossTable Table(string name)=>this.tables.Single(table=>table.Name==name);
+    private async Task<CrossAnswer> Ask(CrossCase item,Dictionary<string,string?>? arguments,string mode,bool ordered){
+        var setting="SET NAMES utf8mb4,sql_mode='"+mode+"'";
+        var inputs=item.Kind=="view"?"":"("+string.Join(",",(this.parameters.GetValueOrDefault(item.Name)??[]).Select(name=>
+            (arguments??[]).Single(argument=>name.Equals("p_"+argument.Key,StringComparison.OrdinalIgnoreCase)).Value is{} value?TextValue(value):"NULL"))+")";
+        try{
+            if(item.Kind=="procedure"){string[] call=[setting,"CALL "+Quote(item.Name)+inputs];return Fields(await this.Run(call,describes:true),await this.Run(call),ordered);}
+            var fields=item.Kind=="view"?this.columns[item.Name]:[("Value",this.returns[item.Name])];
+            var from=item.Kind=="view"?Quote(item.Name):"(SELECT "+Quote(item.Name)+inputs+" AS `Value`) AS q";
+            var rows=Lines(await this.Run([setting,"SELECT "+string.Join(",",fields.Select(static field=>Readable(Quote(field.Name),field.Type)))+" FROM "+from]))
+                .Select(row=>row.Select((value,index)=>Read(value,fields[index].Type)).ToArray()).ToArray();
+            var described=fields.Select(static field=>new CrossResultColumn(field.Name,Neutral(field.Type),field.Type,true)).ToArray();
+            return item.Kind=="view"?new([new(described,false,rows)]):new(ValueType:described[0].Type,ValueSqlServer:described[0].SqlServer,Value:rows[0][0]);
+        }catch(MySqlException error){
+            return new(Error:new(ErrorKind(error.Number,error.State,error.Message),error.Number));
+        }
+    }
+    /// <summary>式を1つずつ計算し、値の文字を返す。失敗した式は、エラーの種類を返す。</summary>
+    internal async Task<string?[]> CalculateAsync(IReadOnlyList<string> expressions){
+        const string attempt="CREATE PROCEDURE attempt(expression longtext CHARACTER SET utf8mb4) BEGIN DECLARE state,number text; DECLARE EXIT HANDLER FOR SQLEXCEPTION BEGIN "
+            +"GET DIAGNOSTICS CONDITION 1 state=RETURNED_SQLSTATE,number=MYSQL_ERRNO; SELECT CONCAT('!',number,'!',state); END; "
+            +"SET @statement=CONCAT('SELECT HEX(CONVERT(CAST((',expression,') AS CHAR) USING utf8mb4))'); PREPARE item FROM @statement; EXECUTE item; DEALLOCATE PREPARE item; END";
+        return [..Lines(await this.Run([MySqlSupport.Session,"DROP PROCEDURE IF EXISTS attempt",attempt,..expressions.Select(static expression=>"CALL attempt("+TextValue(expression)+")")])).Select(static line=>{
+            var parts=line[0].Split('!');
+            return parts.Length==3?"エラー "+ErrorKind(int.Parse(parts[1],CultureInfo.InvariantCulture),parts[2],parts[2]):Read(line[0],"varchar");
+        })];
+    }
+    private static IEnumerable<string[]> Lines(string text)=>text.Split('\n').SkipLast(1).Select(static line=>line.Split('\t'));
+    // 文字は番号で、2進の小数は全部の桁で読む。
+    private static string Readable(string column,string type)=>Neutral(type) switch{
+        "string"=>"HEX(CONVERT("+column+" USING utf8mb4))","bytes" or "guid"=>"HEX("+column+")","float" or "double"=>column+"+0e0","bool"=>column+"+0",_=>column
+    };
+    private static string? Read(string text,string type)=>text=="NULL"?null:Neutral(type) switch{
+        "string"=>Encoding.UTF8.GetString(Convert.FromHexString(text)),
+        "bytes"=>text,
+        "guid"=>new Guid(Convert.FromHexString(text)).ToString("D"),
+        "bool"=>text=="1"?"true":"false",
+        "decimal"=>CrossValue.Text(global::System.Data.SqlTypes.SqlDecimal.Parse(text),"decimal"),
+        var neutral=>CrossValue.Text(CrossValue.Parse(text,neutral),neutral)
+    };
+    // 手続きの結果。output は列の説明、rows は値。文字の値に NULL という文字は使わない。
+    private static CrossAnswer Fields(string output,string rows,bool ordered){
+        var columns=FieldName().Matches(output).Select(static match=>(Name:match.Groups[1].Value,Type:(match.Groups[2].Value,match.Groups[3].Value) switch{
+            ("LONG",_)=>"int",("NEWDECIMAL",_)=>"decimal",("VAR_STRING" or "BLOB" or "STRING",not "63")=>"varchar",var other=>throw new NotSupportedException("種類を決めていない型: "+other)
+        })).ToArray();
+        return new([new([..columns.Select(static column=>new CrossResultColumn(column.Name,Neutral(column.Type),column.Type,true))],ordered,[..Lines(rows).Select(row=>
+            row.Select((value,index)=>value=="NULL"?null:columns[index].Type=="varchar"?Unescape(value):Read(value,columns[index].Type)).ToArray())])],Returned:"0");
+        static string Unescape(string text)=>Regex.Replace(text,@"\\(.)",static match=>match.Groups[1].Value switch{"n"=>"\n","t"=>"\t","0"=>"\0",var other=>other});
+    }
+    [GeneratedRegex(@"^Field +\d+: +`(.*)`\n(?:(?!^Field).*\n)*?Type: +(\w+)\nCollation: +\w+ \((\d+)\)",RegexOptions.Multiline)]private static partial Regex FieldName();
+    private static string Neutral(string type)=>type switch{
+        "tinyint unsigned"=>"byte","smallint"=>"short","int"=>"int","bigint"=>"long","bit(1)"=>"bool","float"=>"float","double"=>"double","date"=>"date","binary(16)"=>"guid",
+        _ when type.StartsWith("decimal",StringComparison.Ordinal)=>"decimal",
+        _ when type.StartsWith("datetime",StringComparison.Ordinal)=>"datetime",
+        _ when type.StartsWith("varchar",StringComparison.Ordinal)||type.StartsWith("char",StringComparison.Ordinal)||type is "longtext" or "mediumtext" or "text"=>"string",
+        _ when type.StartsWith("varbinary",StringComparison.Ordinal)||type=="longblob"=>"bytes",
+        _=>throw new NotSupportedException("種類を決めていない型: "+type)
+    };
+    /// <summary>エラーの番号を、製品に依らない種類にする。</summary>
+    private static string ErrorKind(int number,string state,string message)=>(number,state) switch{
+        (1062,_)=>"duplicate",(1451 or 1452,_)=>"foreignKey",(3819,_)=>"check",(1048,_)=>"notNull",(1406,_)=>"tooLong",
+        (_,"22012")=>"divideByZero",(_,"22003" or "22008")=>"overflow",(_,"22018")=>"conversion",(_,"21000")=>"manyRows",
+        // 種類の決まっていないエラーは、期待したエラーと同じにならないように、文のまま返す。
+        _=>message
+    };
+
+    /// <summary>文を続けて実行する。1つでも失敗したら、そこで止めて、その失敗を返す。</summary>
+    private async Task<string> Run(IEnumerable<string> statements,bool administrator=false,bool describes=false){
+        var start=new ProcessStartInfo("mysql"){RedirectStandardInput=true,RedirectStandardOutput=true,RedirectStandardError=true,UseShellExecute=false,
+            StandardInputEncoding=new UTF8Encoding(false),StandardOutputEncoding=Encoding.UTF8,StandardErrorEncoding=Encoding.UTF8};
+        foreach(var argument in new[]{"--no-defaults",describes?"--table":"--batch","--default-character-set=utf8mb4","--protocol=TCP",describes?"--column-type-info":"--skip-column-names"}){start.ArgumentList.Add(argument);}
+        foreach(var (keys,option) in new[]{(new[]{"Server","Host"},"--host="),(["Port"],"--port="),(["User ID","Uid","User","Username"],"--user=")}){
+            foreach(var key in keys){if(this.connection.TryGetValue(key,out var value)){start.ArgumentList.Add(option+Convert.ToString(value,CultureInfo.InvariantCulture));}}
+        }
+        // パスワードは、ほかの利用者にも見える引数には書かない。
+        foreach(var key in new[]{"Password","Pwd"}){if(this.connection.TryGetValue(key,out var value)){start.Environment["MYSQL_PWD"]=Convert.ToString(value,CultureInfo.InvariantCulture);}}
+        if(!administrator){start.ArgumentList.Add(this.name);}
+        using var process=Process.Start(start)!;
+        var output=process.StandardOutput.ReadToEndAsync();
+        var errors=process.StandardError.ReadToEndAsync();
+        try{
+            await process.StandardInput.WriteAsync("DELIMITER "+delimiter+"\n"+string.Concat(statements.Select(static statement=>statement+"\n"+delimiter+"\n")));
+            process.StandardInput.Close();
+        }catch(IOException){
+            // 途中の文が失敗すると、残りを読まずに終わる。理由は下で返す。
+        }
+        await process.WaitForExitAsync();
+        var message=await errors;
+        if(process.ExitCode!=0){
+            var match=ErrorName().Match(message);
+            throw new MySqlException(match.Success?int.Parse(match.Groups[1].Value,CultureInfo.InvariantCulture):0,match.Groups[2].Value,message);
+        }
+        return (await output).ReplaceLineEndings("\n");
+    }
+    [GeneratedRegex(@"ERROR (\d+) \(([0-9A-Z]{5})\)")]private static partial Regex ErrorName();
+    public async ValueTask DisposeAsync()=>await this.Run([$"DROP DATABASE `{this.name}`"],administrator:true);
+}
+internal sealed class MySqlException(int number,string state,string message):Exception(message){
+    /// <summary>MySQL のエラーの番号。つながらないときは0。</summary>
+    internal int Number=>number;
+    internal string State=>state;
+}
