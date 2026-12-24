@@ -60,6 +60,8 @@ CALL same('CAST(… AS SIGNED) は四捨五入','2 -2','CONCAT_WS('' '',CAST(1.9
 CALL same('CAST(文字 AS SIGNED) はエラーにならない','0 0 1','CONCAT_WS('' '',CAST(''abc'' AS SIGNED),CAST('''' AS SIGNED),CAST(''1.9'' AS SIGNED))');
 CALL note(@normal,'|| は「または」','1','SELECT 1=1||0=2 INTO @r');
 CALL note('ANSI','ANSI の || は文字の連結','ab','SELECT ''a''||''b'' INTO @r');
+CALL same('!! は空白の有無で変わる','0 1 1','CONCAT_WS('' '',!!2,! ! 2,!(!2))');
+CALL same('単項の - は ^ より先','1 0','CONCAT_WS('' '',(-1^1)=((-1)^1),(-1^1)=-(1^1))');
 CALL same('^ は * より先、AND は XOR より先','9 1','CONCAT_WS('' '',2^1*3,1 XOR 1 AND 0)');
 -- 2. 補助の関数 ---------------------------------------------------------
 CALL same('範囲の検査','-7','(SELECT seamless__int(-a) FROM n WHERE id=1)');
