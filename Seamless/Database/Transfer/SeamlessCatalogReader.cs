@@ -73,8 +73,8 @@ public static class SeamlessCatalogReader{
                 if(type is null){
                     blocked=true;
                     issues.Add(new(CompatibilityObjectKind.Column,schema,name,columnName,"UNSUPPORTED_TYPE",
-                        $"C# の型 {property.PropertyType.FullName} に対応する SQL Server の型が無い。",
-                        [new("ExcludeTable","この表を書き出しから外す。"),new("ChangeType","列の型を、SQL Server に対応する型(数値・文字列・日時・バイト列など)に変える。")]));
+                        $"C# の型 {property.PropertyType.FullName} に対応する SQL の型が無い。",
+                        [new("ExcludeTable","この表を書き出しから外す。"),new("ChangeType","列の型を、SQL に対応する型(数値・文字列・日時・バイト列など)に変える。")]));
                     continue;
                 }
                 if(type.Kind==DatabaseTypeKind.String&&property.GetCustomAttribute<CollationAttribute>() is{} columnCollation){
@@ -87,7 +87,7 @@ public static class SeamlessCatalogReader{
                 if(calculated&&computed is null){
                     blocked=true;
                     issues.Add(new(CompatibilityObjectKind.Column,schema,name,columnName,"UNSUPPORTED_COMPUTED_GETTER",
-                        $"計算プロパティ '{columnName}' の getter を SQL Server の式に変換できません。",
+                        $"計算プロパティ '{columnName}' の getter を SQL の式に変換できません。",
                         [new("ExcludeTable","この表を書き出しから外す。")]));
                 }
                 columns.Add(new(ordinal++,columnName,type,false,ComputedDefinition:computed?.ToSql()){

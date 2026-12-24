@@ -54,10 +54,10 @@ public interface IViewTranslator{
     string Version{get;}
     /// <summary>ビューを訳す。訳せないビューは例外にせず、結果の Issues に入れる。</summary>
     ViewTranslationResult Translate(ViewTranslationRequest request);
-    /// <summary>目録の元の製品に合う、訳の部品。元の製品の記録が無い目録は SQL Server のもの。</summary>
+    /// <summary>目録の元の製品に合う、訳の部品。元の製品の記録が無い目録は SQL Server のもの。部品の無い製品は、表だけを取り込める。</summary>
     internal static IViewTranslator For(DatabaseCatalog catalog)=>(catalog.SqlOrigin?.Dialect??Query.SqlDialect.SqlServer) switch{
         Query.SqlDialect.SqlServer=>new SqlServer.SqlServerViewTranslator(),
-        var dialect=>throw new NotSupportedException($"{dialect} のビュー、関数、手続きを C# へ訳す部品がありません。")
+        var dialect=>new MissingTranslator(dialect)
     };
     /// <summary>元の定義が書かれている SQL の製品。</summary>
     internal Query.SqlDialect Dialect{get;}
@@ -78,6 +78,30 @@ public interface IViewTranslator{
     internal HashSet<(string Schema,string Name)> ObservedProcedures(DatabaseCatalog catalog);
     /// <summary>訳せた手続きのうち、元の製品と動きが変わる所。取り込みは止めない。</summary>
     internal IEnumerable<(string Code,string Difference)> ProcedureDifferences(RoutineCatalog routine);
+}
+
+/// <summary>訳の部品がまだ無い製品のための、何も訳さない部品。ビュー、関数、手続きを、理由を付けて外す。</summary>
+internal sealed class MissingTranslator(Query.SqlDialect dialect):IViewTranslator{
+    private string Reason=>dialect switch{
+        Query.SqlDialect.PostgreSql=>"PostgreSQL",
+        Query.SqlDialect.MySql=>"MySQL",
+        _=>dialect.ToString()
+    }+" の SQL を C# へ変換する部品がまだ無いため、取り込みません。";
+    public string Version=>dialect+"-Missing";
+    public ViewTranslationResult Translate(ViewTranslationRequest request)=>new([],null,[..request.Views.Select(target=>
+        new CompatibilityIssue(CompatibilityObjectKind.View,target.Schema,target.View.Name,null,"TRANSLATOR_MISSING",this.Reason,[]))]);
+    public Query.SqlDialect Dialect=>dialect;
+    public TranslatedScalarFunction ScalarFunction(RoutineCatalog routine,SqlTranslation.TranslationCatalog catalog)=>new(null,this.Reason,false);
+    public TranslatedTableFunction TableFunction(RoutineCatalog routine,IReadOnlyList<ColumnCatalog> columns,SqlTranslation.TranslationCatalog catalog,
+        IReadOnlyDictionary<string,string> parameterNames,string rowType)=>new(null,this.Reason);
+    public SqlTranslation.TranslatedProcedure? Procedure(RoutineCatalog routine,SqlTranslation.TranslationCatalog catalog,IReadOnlyDictionary<string,string> parameterNames,
+        bool observed,out string reason){
+        reason=this.Reason;
+        return null;
+    }
+    public string OmittedProcedureReason(RoutineCatalog routine,string reason)=>reason;
+    public HashSet<(string Schema,string Name)> ObservedProcedures(DatabaseCatalog catalog)=>[];
+    public IEnumerable<(string Code,string Difference)> ProcedureDifferences(RoutineCatalog routine)=>[];
 }
 
 /// <summary>1つの値を返す関数の訳。Body は波括弧を除いた中身。</summary>
