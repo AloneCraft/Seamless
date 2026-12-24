@@ -1,0 +1,474 @@
+using System.Globalization;
+using System.Reflection;
+using System.Runtime.Loader;
+using System.Text.RegularExpressions;
+using Seamless.Database;
+using Seamless.Database.Compilation;
+using Seamless.Database.PostgreSql;
+using Seamless.Database.Rdbms;
+using Seamless.Database.SqlServer;
+using Seamless.Database.Transfer;
+using Xunit.Abstractions;
+
+namespace Database.Verification.Tests;
+
+/// <summary>公開した DB を、実物の PostgreSQL と SQL ファイルへ書き出して確かめる。</summary>
+[global::Seamless.FLinq.LinqIntercept(false)]
+public sealed class PostgreSqlExports(ITestOutputHelper output){
+    private const string order="SQL_Latin1_General_CP1_CI_AS";
+    private static readonly PostgreSqlExporter exporter=new();
+
+    // ---- 公開した DB を作る ----
+    private sealed class Published(DatabaseContainer database,AssemblyLoadContext context,GeneratedDatabase generated):IDisposable{
+        internal DatabaseContainer Database=>database;
+        internal Assembly Assembly=>database.GetType().Assembly;
+        internal GeneratedDatabase Generated=>generated;
+        internal SeamlessCatalog Catalog{get;}=SeamlessCatalogReader.Read(database.GetType());
+        public void Dispose(){
+            database.Dispose();
+            context.Unload();
+        }
+    }
+    private static Published Publish(DatabaseCatalog catalog,Func<IReadOnlyList<GeneratedTableBinding>,IDatabaseImportSource>? source,bool managed=false){
+        var options=new ViewImportOptions(IViewTranslator.For(catalog));
+        var generated=managed?CSharpDatabaseGenerator.GenerateManagedImport(catalog,options):CSharpDatabaseGenerator.Generate(catalog,options);
+        var context=new AssemblyLoadContext(nameof(PostgreSqlExports),isCollectible:true);
+        var type=TranslatedViewImport.Compile(context,generated).GetType(generated.TypeFullName,true)!;
+        var database=(DatabaseContainer)Activator.CreateInstance(type,[DatabaseContainerOptions.InMemory with{RecordSerialization=DatabaseRecordSerialization.CanonicalV1}])!;
+        if(source is not null){
+            var rows=source(generated.Tables);
+            try{GeneratedDatabaseLoader.Load(database,generated.Tables,rows);}finally{(rows as IDisposable)?.Dispose();}
+        }
+        return new(database,context,generated);
+    }
+    /// <summary>試験に書いた行を渡す口。鍵は表の名前。</summary>
+    private sealed class Rows(IReadOnlyList<GeneratedTableBinding> tables,IReadOnlyDictionary<string,object?[][]> values):IDatabaseImportSource{
+        public IEnumerable<TRecord> ReadTable<TRecord>(Seamless.Database.System.Keys.DatabaseObject key){
+            var table=tables.Single(table=>new Seamless.Database.System.Keys.DatabaseObject(table.ObjectName).Equals(key));
+            var shape=GeneratedRecordShape.TryCreate(typeof(TRecord))!;
+            var columns=table.Columns.Select(static column=>column.PropertyName).ToList();
+            foreach(var row in values.GetValueOrDefault(table.SourceTable)??[]){
+                yield return (TRecord)shape.Create(name=>Convert(row[columns.IndexOf(name)],typeof(TRecord).GetProperty(name)!.PropertyType));
+            }
+        }
+        private static object? Convert(object? value,Type property){
+            var type=Nullable.GetUnderlyingType(property)??property;
+            if(value is null||type.IsInstanceOfType(value)){return value;}
+            if(Seamless.Database.SqlServer.Types.FixedDecimal.IsType(type)){return Seamless.Database.SqlServer.Types.FixedDecimal.FromValue(type,value);}
+            if(type.IsPrimitive){return System.Convert.ChangeType(value,type,CultureInfo.InvariantCulture);}
+            if(value is bool flag){return flag?Seamless.Database.SqlServer.Types.Bit.One:Seamless.Database.SqlServer.Types.Bit.Zero;}
+            return Activator.CreateInstance(type,[value is decimal or string?value:System.Convert.ToDecimal(value,CultureInfo.InvariantCulture)]);
+        }
+    }
+    private static string NewName()=>"seamless_export_"+Guid.NewGuid().ToString("N");
+    private static DatabaseExportOptions To(string name)=>new(PostgreSqlServer.Administrator,name);
+    /// <summary>DB への書き出しと、SQL ファイルを psql で流した DB の両方を確かめる。</summary>
+    private static async Task Both(Published source,Func<PostgreSqlServer,Task> verify){
+        await using(var target=PostgreSqlServer.Open(NewName())){
+            var counts=await exporter.ExportAsync(source.Database,source.Catalog,To(target.Name),null,null,default);
+            Assert.Equal(source.Catalog.Tables.Count,counts.Count);
+            await verify(target);
+        }
+        var file=Path.Combine(Path.GetTempPath(),NewName()+".sql");
+        await using var restored=PostgreSqlServer.Open(NewName());
+        try{
+            await exporter.WriteScriptAsync(source.Database,source.Catalog,file,new("",restored.Name),null,null,default);
+            await restored.Run($"CREATE DATABASE \"{restored.Name}\" TEMPLATE template0 ENCODING 'UTF8' LOCALE 'C'",administrator:true);
+            await restored.Run(await File.ReadAllTextAsync(file));
+        }finally{File.Delete(file);}
+        await verify(restored);
+    }
+    private static List<ExportFailure> Refusals(Published source,bool schemaOnly=false){
+        var failures=new List<ExportFailure>();
+        exporter.Prepare(source.Catalog,new("","any"){SchemaOnly=schemaOnly},source.Database,failures,default);
+        return failures;
+    }
+    private static async Task<string> State(PostgreSqlServer server,string sql){
+        try{
+            await server.Run(sql);
+            return "";
+        }catch(PostgreSqlException error){return error.State;}
+    }
+
+    // ---- 往復 ----
+    [PostgreSqlFact]public async Task PostgreSqlComesBackUnchanged(){
+        await using var origin=await PostgreSqlServer.CreateAsync([],[("schema",[""""
+            CREATE SCHEMA app;CREATE SCHEMA "O'Brien ""x""";
+            CREATE SEQUENCE app.numbers AS integer INCREMENT BY 3 MINVALUE 1 MAXVALUE 100 START WITH 4 CYCLE;SELECT nextval('app.numbers'),nextval('app.numbers');
+            CREATE SEQUENCE app.fresh;
+            CREATE TABLE app.kinds(id integer PRIMARY KEY,b boolean,small seamless.tinyint,i2 smallint,i8 bigint,r real,d double precision,n numeric(28,10),u uuid,dt date,t time,ts timestamp,bin bytea,txt text,v varchar(4),c char(4));
+            INSERT INTO app.kinds VALUES
+                (1,true,255,-32768,-9223372036854775808,1.5,0.1,123456789012345678.0123456789,'00112233-4455-6677-8899-aabbccddeeff','0001-01-01','23:59:59.999999','0001-01-01','\x00ff',E'a\tb\r\n\\c ''日本\x01','😀ab','a'),
+                (2,false,0,32767,9223372036854775807,0,1.7976931348623157e308,-0.0000000001,'ffffffff-ffff-ffff-ffff-ffffffffffff','9999-12-31','00:00:00','9999-12-31 23:59:59.999999','','','a  ',''),
+                (3,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL),
+                (4,true,1,1,1,1.17549435e-38,5e-324,1,'00000000-0000-0000-0000-000000000000','2024-02-29','12:30:15','2024-02-29 12:30:15.123456','\x5c','\N','\N','日本  ');
+            CREATE TABLE app.up(id bigint GENERATED ALWAYS AS IDENTITY (START WITH 10 INCREMENT BY 5) PRIMARY KEY,code varchar(5) COLLATE "C" NOT NULL UNIQUE NULLS NOT DISTINCT);
+            INSERT INTO app.up(code) VALUES('a'),('a '),('A'),('gone');DELETE FROM app.up WHERE code='gone';
+            CREATE TABLE app.down(id integer GENERATED ALWAYS AS IDENTITY (START WITH -1 INCREMENT BY -2 MINVALUE -100 MAXVALUE -1) PRIMARY KEY,code varchar(5) COLLATE "C" REFERENCES app.up(code) ON DELETE CASCADE ON UPDATE SET NULL,
+                up bigint CONSTRAINT "to up" REFERENCES app.up ON DELETE SET NULL);
+            INSERT INTO app.down(code,up) VALUES('a ',20),(NULL,NULL);
+            CREATE TABLE app.tickets(id integer PRIMARY KEY,n integer NOT NULL DEFAULT nextval('app.numbers'));
+            CREATE TABLE app.unused(id smallint GENERATED ALWAYS AS IDENTITY (START WITH 7) PRIMARY KEY);
+            CREATE TABLE "O'Brien ""x"""."it's ""\ here"("a ""b"" 'c' \" integer PRIMARY KEY,"日本 語" text);
+            INSERT INTO "O'Brien ""x"""."it's ""\ here" VALUES(1,'x');
+            """"])]);
+        Assert.Empty(origin.Failures);
+        var before=await PostgreSqlCatalogReader.ReadAsync((sql,_)=>origin.ReadText(sql));
+        Assert.Empty(before.ImportIssues??[]);
+        using var source=Publish(before,tables=>new PostgreSqlImportSource(origin.Connect(),tables,false,default),managed:true);
+        Assert.Empty(Refusals(source));
+        await Both(source,async target=>{
+            var after=await PostgreSqlCatalogReader.ReadAsync((sql,_)=>target.ReadText(sql));
+            Assert.Equal(Shape(before),Shape(after));
+            foreach(var name in before.Schemas.SelectMany(static schema=>schema.Tables.Select(table=>$"\"{schema.Name.Replace("\"","\"\"")}\".\"{table.Name.Replace("\"","\"\"")}\""))){
+                var read=$"COPY (SELECT * FROM {name} ORDER BY 1) TO STDOUT;";
+                Assert.Equal(await origin.Run(read),await target.Run(read));
+            }
+            // 番号の続き。公開した DB の行だけから決めるので、消した行の番号は、もう1度使う。
+            const string next="""
+                INSERT INTO app.up(code) VALUES('n');INSERT INTO app.down DEFAULT VALUES;INSERT INTO app.unused DEFAULT VALUES;INSERT INTO app.tickets(id) VALUES(1);
+                COPY (SELECT (SELECT max(id) FROM app.up),(SELECT min(id) FROM app.down),(SELECT max(id) FROM app.unused),(SELECT n FROM app.tickets),nextval('app.numbers'),nextval('app.fresh')) TO STDOUT;
+                """;
+            Assert.Equal("25\t-5\t7\t10\t13\t1\n",await target.Run(next));
+        });
+        Assert.Equal("30\t-5\t7\t10\t1\n",await origin.Run("COPY (SELECT nextval(pg_get_serial_sequence('app.up','id')),nextval(pg_get_serial_sequence('app.down','id')),nextval(pg_get_serial_sequence('app.unused','id')),nextval('app.numbers'),nextval('app.fresh')) TO STDOUT;"));
+
+        static string Shape(DatabaseCatalog catalog)=>string.Join("\n",catalog.Schemas.OrderBy(static schema=>schema.Name,StringComparer.Ordinal).SelectMany(static schema=>schema.Tables.OrderBy(static table=>table.Name,StringComparer.Ordinal).SelectMany(table=>
+            table.Columns.Select(column=>$"{column.Ordinal} {column.Name} {Type(table,column)} {column.IsIdentity} {column.IdentitySeed} {column.IdentityIncrement} {column.DefaultDefinition} {column.ComputedDefinition}")
+            .Prepend(schema.Name+"."+table.Name).Append("PK "+table.PrimaryKey?.Name+" "+string.Join(",",table.PrimaryKey?.Columns??[]))
+            .Concat(table.UniqueKeys.Select(static key=>"UQ "+key.Name+" "+string.Join(",",key.Columns)).Order(StringComparer.Ordinal))
+            .Concat(table.ForeignKeys.Select(static key=>$"FK {key.Name} {key.ReferencedSchema}.{key.ReferencedTable} {string.Join(",",key.Columns)} {key.DeleteAction} {key.UpdateAction}").Order(StringComparer.Ordinal)))));
+        // 管理画面の取り込みでは、キーでない文字の列の長さと、char と varchar の違いを C# に残さない。どの製品への書き出しでも同じ。
+        static string Type(TableCatalog table,ColumnCatalog column)=>column.Type.Kind==DatabaseTypeKind.String&&table.UniqueKeys.All(key=>key.Columns.All(item=>item.Name!=column.Name))&&table.ForeignKeys.All(key=>key.Columns.All(item=>item.Column!=column.Name))
+            ?"text "+column.Type.IsNullable:column.Type.ToString();
+    }
+
+    // ---- SQL Server から来た形 ----
+    private static readonly DatabaseType integer=new(DatabaseTypeKind.Int32,false,SqlTypeName:"int");
+    private static DatabaseType Text(string type,int length,bool nullable=true)=>new(DatabaseTypeKind.String,nullable,length,SqlTypeName:type,Collation:order);
+    private static DatabaseType Kind(string type,bool nullable=true,short length=0,byte precision=0,byte scale=0)=>SqlServerTypeMapper.Map(type,nullable,length,precision,scale);
+    private static DatabaseCatalog Catalog(params TableCatalog[] tables)=>new("Exported",[new("dbo",tables)],order);
+    private static ColumnCatalog Id(int ordinal=0)=>new(ordinal,"Id",integer,false);
+
+    [PostgreSqlFact]public async Task SqlServerRulesKeepWorking(){
+        var items=new TableCatalog("Items",[
+            Id() with{IsIdentity=true,IdentitySeed=5,IdentityIncrement=5},
+            new(1,"Code",Text("nvarchar",10,false),false),
+            new(2,"Flag",Kind("bit",false),false,"((1))"),
+            new(3,"Price",Kind("money",false,8,19,4),false,"((0))"),
+            new(4,"Qty",new(DatabaseTypeKind.Int16,false,SqlTypeName:"smallint"),false,"((-3))"),
+            new(5,"Tiny",new(DatabaseTypeKind.Byte,true,SqlTypeName:"tinyint"),false),
+            new(6,"Made",new(DatabaseTypeKind.DateTime,false,SqlTypeName:"datetime"),false,"(getdate())"),
+            new(7,"Stamp",new(DatabaseTypeKind.DateTime,true,Scale:7,SqlTypeName:"datetime2"),false,"(sysutcdatetime())"),
+            new(8,"Mark",new(DatabaseTypeKind.Guid,false,SqlTypeName:"uniqueidentifier"),false,"(newid())"),
+            new(9,"Fixed",Text("char",4),false,"('ab')"),
+            new(10,"Note",Text("nvarchar",-1),false,"(N'日''本')"),
+            new(11,"Bytes",new(DatabaseTypeKind.Binary,true,3,SqlTypeName:"binary"),false),
+            new(12,"Total",Kind("money",true,8,19,4),false,ComputedDefinition:"([Qty]*[Price])"),
+            new(13,"Label",Text("nvarchar",-1),false,ComputedDefinition:"(concat([Code],N':',[Note]))")
+        ],new("PK_Items",[new("Id",false)]),[new("UQ_Items_Code",[new("Code",false)])],checkConstraints:[
+            new("CK_Items_Price","([Price]>=(0))",false),
+            new("CK_Items_Off","([Qty]>(1000))",true){IsNotTrusted=true},
+            new("CK_Items_Later","([Qty]<(100))",false){IsNotTrusted=true},
+            new("CK_Items_Like","([Fixed] like 'a%')",false)
+        ]){
+            SecondaryIndexes=[new("IX_Items_Qty","Qty")],
+            AdditionalIndexes=[new("UX_Items_Tiny",null,new(SqlAdditionalIndexKind.Nonclustered,true,[new("Tiny",true),new("Fixed",false)],["Note"],new(0,false,false,true,true)))]
+        };
+        var children=new TableCatalog("Children",[Id(),new(1,"Item",integer with{IsNullable=true},false),new(2,"Code",Text("nvarchar",10),false)],new("PK_Children",[new("Id",false)]),
+            foreignKeys:[new("FK_Children_Item","dbo","Items",[("Item","Id")],"CASCADE","NO_ACTION"),new("FK_Children_Off","dbo","Items",[("Item","Id")],"NO_ACTION","NO_ACTION"){IsDisabled=true,IsNotTrusted=true}]);
+        var made=new DateTime(2024,2,29,12,30,15,123);
+        using var source=Publish(Catalog(items,children),tables=>new Rows(tables,new Dictionary<string,object?[][]>{
+            ["Items"]=[
+                [5,"Abc",true,1.5m,(short)2,(byte)1,made,made.AddTicks(4560),Guid.Empty,"a   ",null,new byte[]{1,2,3},null,null],
+                [15,"x",false,922337203685477.5807m,(short)1,null,made,null,Guid.Empty,"A","é\t",null,null,null],
+                [10,"many",false,0m,(short)200,(byte)2,made,null,Guid.Empty,null,"",null,null,null]],
+            ["Children"]=[[1,5,"abc"],[2,null,null]]
+        }));
+        Assert.Empty(Refusals(source));
+        var plan=exporter.Prepare(source.Catalog,new("","any"),source.Database,[],default);
+        Assert.Equal(["POSTGRESQL_BINARY_LENGTH","POSTGRESQL_DEFAULT_TIME"],plan.Differences.Select(static item=>item.Code));
+        await Both(source,async target=>{
+            Assert.Equal("""
+                5	Abc	t	1.5000	2	1	2024-02-29 12:30:15.123	2024-02-29 12:30:15.123456	00000000-0000-0000-0000-000000000000	a   	\N	\\x010203	3.0000	Abc:
+                10	many	f	0.0000	200	2	2024-02-29 12:30:15.123	\N	00000000-0000-0000-0000-000000000000	\N		\N	0.0000	many:
+                15	x	f	922337203685477.5807	1	\N	2024-02-29 12:30:15.123	\N	00000000-0000-0000-0000-000000000000	A	é\t	\N	922337203685477.5807	x:é\t
+
+                """.ReplaceLineEndings("\n"),await target.Run("COPY (SELECT * FROM dbo.\"Items\" ORDER BY 1) TO STDOUT;"));
+            Assert.Equal("1\t5\tabc\n2\t\\N\t\\N\n",await target.Run("COPY (SELECT * FROM dbo.\"Children\" ORDER BY 1) TO STDOUT;"));
+            // 既定値と番号の続き。
+            Assert.Equal("20\tt\t0.0000\t-3\tab\t日'本\t0.0000\tnew:日'本\tt\tt\n",await target.Run("""
+                INSERT INTO dbo."Items"("Code") VALUES('new');
+                COPY (SELECT "Id","Flag","Price","Qty","Fixed","Note","Total","Label","Made" BETWEEN LOCALTIMESTAMP-interval '1 minute' AND LOCALTIMESTAMP+interval '1 minute' AND "Made"="Made"::timestamp(3),
+                    "Stamp" BETWEEN (now() AT TIME ZONE 'UTC')-interval '1 minute' AND (now() AT TIME ZONE 'UTC')+interval '1 minute' FROM dbo."Items" WHERE "Code"='new') TO STDOUT;
+                """));
+            // 守られる決まりと、止めてある決まり。
+            (string Sql,string State)[] writes=[
+                ("INSERT INTO dbo.\"Items\"(\"Code\") VALUES('ABC  ')","23505"),
+                ("INSERT INTO dbo.\"Items\"(\"Code\",\"Tiny\",\"Fixed\") VALUES('t',1,'A')","23505"),
+                ("INSERT INTO dbo.\"Items\"(\"Code\",\"Tiny\",\"Fixed\") VALUES('t',2,NULL)","23505"),
+                ("INSERT INTO dbo.\"Items\"(\"Code\",\"Tiny\") VALUES('t',256)","23514"),
+                ("INSERT INTO dbo.\"Items\"(\"Code\",\"Price\") VALUES('t',-0.0001)","23514"),
+                ("INSERT INTO dbo.\"Items\"(\"Code\",\"Qty\") VALUES('t',100)","23514"),
+                ("INSERT INTO dbo.\"Items\"(\"Code\",\"Fixed\") VALUES('t','b')","23514"),
+                ("INSERT INTO dbo.\"Items\"(\"Code\",\"Total\") VALUES('t',1)","428C9"),
+                ("INSERT INTO dbo.\"Items\"(\"Id\",\"Code\") VALUES(1,'t')","428C9"),
+                ("INSERT INTO dbo.\"Children\"(\"Id\",\"Item\") VALUES(3,999)","23503"),
+                ("INSERT INTO dbo.\"Items\"(\"Code\",\"Tiny\",\"Fixed\") VALUES('t',3,'AZ')","")];
+            foreach(var (sql,state) in writes){Assert.Equal((sql,state),(sql,await State(target,sql)));}
+            Assert.Equal("1\n",await target.Run("DELETE FROM dbo.\"Items\" WHERE \"Code\"='abc';COPY (SELECT count(*) FROM dbo.\"Children\") TO STDOUT;"));
+        });
+    }
+
+    // ---- 条件と計算の答え ----
+    [PostgreSqlFact]public async Task ConditionsAndCalculationsGiveTheSameAnswers(){
+        string[] conditions=[
+            "[A]>[B]","[A]=[B] OR [B] IS NULL","[A]<>1 AND [N]>=2.5","[M]<[N]","[M]>(-1.25)","[N] IS NOT NULL",
+            "[S]=N'abc'","[S]<>N'ABC '","[S]=[F]","upper([S])='ABC'","[S] LIKE N'a%'","[S] NOT LIKE N'_b%'","[F] LIKE 'a%'","[S] LIKE N'%\\%'","[S]='' OR [F]=' '",
+            "[D]>='20240229'","[W]>'2024-02-28T12:00:00'","[D]<=[W]","[W]<getdate()","[D]>dateadd(year,(-200),getdate())"];
+        // 保存時の検査の計算が無い条件は、答えをここに書く。
+        static bool? Same(object? left,object? right)=>left is string a&&right is string b?string.Equals(a.TrimEnd(' '),b.TrimEnd(' '),StringComparison.OrdinalIgnoreCase):null;
+        static bool? Either(bool? left,bool? right)=>left|right;
+        var written=new Dictionary<string,Func<object?[],bool?>>{
+            ["[S]=[F]"]=static row=>Same(row[5],row[6]),
+            ["[S]='' OR [F]=' '"]=static row=>Either(Same(row[5],""),Same(row[6],"")),
+            ["[F] LIKE 'a%'"]=static row=>((string?)row[6])?.StartsWith("a",StringComparison.OrdinalIgnoreCase),
+            ["[D]>='20240229'"]=static row=>(DateOnly?)row[7] is{} day?day>=new DateOnly(2024,2,29):null,
+            ["[W]>'2024-02-28T12:00:00'"]=static row=>(DateTime?)row[8] is{} moment?moment>new DateTime(2024,2,28,12,0,0):null,
+            ["[D]<=[W]"]=static row=>row is[_,_,_,_,_,_,_,DateOnly day,DateTime moment,..]?day.ToDateTime(TimeOnly.MinValue)<=moment:null
+        };
+        // C# の計算列にできる形だけ。
+        string[] calculations=["[A]+[B]","[A]*[N]","[N]-[M]","isnull([A],(0))","isnull(N'#'+CONVERT([nvarchar](12),[A]),N'none')","concat([S],N'/',[G])","CASE WHEN [A] IS NULL THEN CONVERT([bit],(0)) ELSE CONVERT([bit],(1)) END","isnull([N],(1.5))*(2)"];
+        ColumnCatalog[] columns=[Id(),new(1,"A",integer with{IsNullable=true},false),new(2,"B",integer with{IsNullable=true},false),new(3,"M",Kind("money",true,8,19,4),false),new(4,"N",Kind("decimal",true,9,12,2),false),
+            new(5,"S",Text("nvarchar",20),false),new(6,"F",Text("varchar",4),false),new(7,"D",Kind("date"),false),new(8,"W",Kind("datetime"),false),new(9,"G",Text("nvarchar",4),false)];
+        var results=new[]{integer,Kind("decimal",true,17,23,2),Kind("decimal",true,17,20,4),integer,Text("nvarchar",13),Text("nvarchar",25),Kind("bit"),Kind("decimal",true,17,23,2)};
+        var table=new TableCatalog("Items",[..columns,..calculations.Select((text,index)=>new ColumnCatalog(10+index,"C"+index,results[index] with{IsNullable=index is not(3 or 4 or 5 or 6 or 7)},false,ComputedDefinition:"("+text+")"))],new("PK_Items",[new("Id",false)]),
+            checkConstraints:[..conditions.Select(static (text,index)=>new CheckConstraintCatalog("CK_"+index,"("+text+")",false))]);
+        var generated=CSharpDatabaseGenerator.Generate(Catalog(table),new ViewImportOptions(new SqlServerViewTranslator()));
+        Assert.DoesNotContain(generated.Compatibility,static issue=>issue.Code=="COMPUTED_GETTER_NOT_TRANSLATED");
+        int?[] numbers=[null,0,1,-2,7];
+        decimal?[] amounts=[null,2.5m,-1.25m,100m];
+        string?[] texts=[null,"","abc","ABC  ","b\\c","Abd","é"];
+        string?[] shorts=[null," ","ab","ABC"];
+        DateTime?[] moments=[null,new(2024,2,29,12,0,0),new(1999,12,31,23,59,59,997),new(2024,2,29)];
+        var random=new Random(20261224);
+        T Any<T>(T[] values)=>values[random.Next(values.Length)];
+        var rows=Enumerable.Range(1,300).Select(id=>new object?[]{id,Any(numbers),Any(numbers),Any(amounts),Any(amounts),Any(texts),Any(shorts),Any(moments) is{} day?DateOnly.FromDateTime(day):null,Any(moments),Any(shorts)}.Concat(new object?[calculations.Length]).ToArray()).ToArray();
+        using var source=Publish(Catalog(table),tables=>new Rows(tables,new Dictionary<string,object?[][]>{["Items"]=rows}));
+        // 答えが偽になる行も入れたいので、CHECK を止めて書き出し、式だけを取り出して比べる。
+        var published=source.Catalog with{Catalog=source.Catalog.Catalog with{Schemas=[..source.Catalog.Catalog.Schemas.Select(static schema=>schema with{Tables=[..schema.Tables.Select(static item=>item with{CheckConstraints=[..item.CheckConstraints.Select(static check=>check with{IsDisabled=true})]})]})]}};
+        await using var target=PostgreSqlServer.Open(NewName());
+        await exporter.ExportAsync(source.Database,published,To(target.Name),null,null,default);
+        var checks=(await target.Run("COPY (SELECT conname,pg_get_expr(conbin,conrelid) FROM pg_constraint WHERE contype='c' AND conrelid='dbo.\"Items\"'::regclass ORDER BY substr(conname,4)::integer) TO STDOUT;")).TrimEnd('\n').Split('\n').Select(static line=>line.Split('\t')[1].Replace(@"\\",@"\",StringComparison.Ordinal)).ToArray();
+        Assert.Equal(conditions.Length,checks.Length);
+        var script=string.Join(",",checks.Select(static check=>"COALESCE("+check+",true)").Concat(calculations.Select(static (_,index)=>"\"C"+index+"\"")));
+        var answers=(await target.Run("COPY (SELECT "+script+" FROM dbo.\"Items\" ORDER BY \"Id\") TO STDOUT;")).TrimEnd('\n').Split('\n').Select(static line=>line.Split('\t')).ToArray();
+        // 元の答えは、公開した DB の C# の規則に聞く。規則にならない条件は、保存時の検査に使う計算に聞く。
+        var row=source.Assembly.GetType("Exported.Tables.dbo.Items",true)!;
+        var properties=row.GetProperties(BindingFlags.Public|BindingFlags.Instance).Where(static property=>property.GetIndexParameters().Length==0).ToDictionary(DatabaseNames.Of,StringComparer.Ordinal);
+        var bind=typeof(SqlServerImportedTableChecks).GetNestedType("For`1",BindingFlags.NonPublic)!.MakeGenericType(row).GetMethod("Bind",BindingFlags.NonPublic|BindingFlags.Static)!;
+        var rules=source.Assembly.GetType("Exported.TableRules.dbo.Items",true)!.GetNestedType("Check",BindingFlags.NonPublic|BindingFlags.Public)!;
+        var answer=conditions.Select((condition,index)=>rules.GetMethod("CK_"+index,BindingFlags.NonPublic|BindingFlags.Public|BindingFlags.Static) is{} rule?item=>(bool?)rule.Invoke(null,[item])
+            :new Func<object,bool?>(item=>(bool?)((Delegate)bind.Invoke(null,[SqlServerConstraintExpression.Parse(condition,check:true),properties])!).DynamicInvoke(item))).ToArray();
+        using var read=ExportRowReader.BeginRead(source.Database,default);
+        var items=ExportRowReader.Rows(read,source.Catalog.Tables.Single().ObjectName).Cast<object>().OrderBy(item=>(int)row.GetProperty("Id")!.GetValue(item)!).ToArray();
+        Assert.Equal(300,items.Length);
+        var wrong=new List<string>();
+        for(var index=0;index<items.Length;index++){
+            for(var check=0;check<conditions.Length;check++){
+                var expected=(written.TryGetValue(conditions[check],out var known)?known(rows[index]):answer[check](items[index]))??true;
+                if(answers[index][check]!=(expected?"t":"f")){wrong.Add($"{conditions[check]} → {checks[check]} [{string.Join("|",rows[index])}] C# {expected}");}
+            }
+            for(var item=0;item<calculations.Length;item++){
+                var text=new global::System.Text.StringBuilder();
+                var value=row.GetProperty("C"+item)!.GetValue(items[index]);
+                PostgreSqlExportRows.Append(text,value switch{null=>DBNull.Value,Seamless.Database.SqlServer.Types.IFixedDecimal number=>number.Value,Seamless.Database.SqlServer.Types.Bit bit=>(bool)bit,_=>value},NativeTypeSource.Describe(results[item],order)!);
+                var actual=answers[index][conditions.Length+item];
+                if(value is Seamless.Database.SqlServer.Types.IFixedDecimal or decimal?decimal.Parse(actual,CultureInfo.InvariantCulture)!=decimal.Parse(text.ToString(),CultureInfo.InvariantCulture):actual!=text.ToString()){
+                    wrong.Add($"{calculations[item]} [{string.Join("|",rows[index])}] C# {text} PostgreSQL {actual}");
+                }
+            }
+        }
+        foreach(var message in wrong.Take(20)){output.WriteLine(message);}
+        Assert.Empty(wrong);
+        // どの条件も、真と偽の両方の答えが出る材料であること。
+        for(var check=0;check<conditions.Length;check++){Assert.True(answers.Select(line=>line[check]).Distinct().Count()==2||conditions[check].Contains("getdate",StringComparison.Ordinal),conditions[check]);}
+    }
+
+    // ---- ビュー、関数、手続き ----
+    [PostgreSqlFact]public async Task ViewsAndRoutinesAreWrittenInAWorkingOrder(){
+        var amount=Kind("money",true,8,19,4);
+        var items=new TableCatalog("Items",[Id(),new(1,"Code",Text("nvarchar",10,false),false),new(2,"Price",amount,false)],new("PK_Items",[new("Id",false)]));
+        // 名前の順では、使う物が使われる物より先になる。
+        var catalog=new DatabaseCatalog("Exported",[new("dbo",[items],[
+            new("AFirst",[new(0,"Id",integer,false),new(1,"Doubled",amount,false)],null,"CREATE VIEW dbo.AFirst AS SELECT Id,Doubled FROM dbo.ZLast WHERE Doubled>10;"),
+            new("ZLast",[new(0,"Id",integer,false),new(1,"Doubled",amount,false)],null,"CREATE VIEW dbo.ZLast AS SELECT Id,Price+Price AS Doubled FROM dbo.Items;")
+            ],[new("dbo","AsRows",RoutineKind.TableFunction,null,[new(1,"@least",integer,false)],[new(0,"Id",integer,false),new(1,"Doubled",amount,false)],
+                "CREATE FUNCTION dbo.AsRows(@least int) RETURNS TABLE AS RETURN SELECT Id,Price+Price AS Doubled FROM dbo.Items WHERE Id>=@least;",false,1,0){SourceObjectType="IF"}])],order);
+        using var source=Publish(catalog,tables=>new Rows(tables,new Dictionary<string,object?[][]>{["Items"]=[[1,"a",1.5m],[2,"b",6m],[3,"c",7m],[4,"d",null]]}));
+        Assert.DoesNotContain(source.Generated.Compatibility,static issue=>issue.Name is "AFirst" or "ZLast" or "AsRows");
+        Assert.Empty(Refusals(source));
+        await Both(source,async target=>{
+            Assert.Equal("2\t12.0000\n3\t14.0000\n",await target.Run("COPY (SELECT * FROM dbo.\"AFirst\" ORDER BY 1) TO STDOUT;"));
+            Assert.Equal("3\t14.0000\n4\t\\N\n",await target.Run("COPY (SELECT * FROM dbo.\"AsRows\"(3) ORDER BY 1) TO STDOUT;"));
+        });
+        // 表を外すと、その表を読む物も書き出せない。
+        var failures=new List<ExportFailure>();
+        exporter.Prepare(source.Catalog,new("","any"){ExcludedTables=["dbo.Items"]},source.Database,failures,default);
+        output.WriteLine(string.Join("\n",failures));
+        Assert.Contains(failures,static failure=>failure.Object=="dbo.ZLast");
+    }
+    [Fact]public void DefinitionsUsedByOthersComeFirst(){
+        ExportSourceDefinition Of(string name,string sql)=>new("a.b",name,sql);
+        var sorted=PostgreSqlObjectOrder.Sort([Of("one","""SELECT '"a.b"."four"' FROM "a.b"."th""ree" """),Of("two","SELECT 1"),Of("th\"ree","""SELECT "a.b"."two".*,"x"."four" """),Of("four","""SELECT "a.b"."four"() """)]);
+        Assert.Equal(["two","th\"ree","one","four"],sorted.Select(static item=>item.Name));
+        Assert.Throws<InvalidDataException>(()=>PostgreSqlObjectOrder.Sort([Of("one","""SELECT "a.b"."two" """),Of("two","""SELECT "a.b"."one" """)]));
+    }
+
+    /// <summary>見本の DB の定義を、行の無い形で書き出す。作れない物は、理由を付けて外す。</summary>
+    [PostgreSqlFact]public async Task TheSampleDatabaseIsCreatedWithoutTheRefusedObjects(){
+        // 見本は古い形の C# で、外部キーの列が読めない。名前(FK_子_親_列)から補い、今の取り込みと同じ道で作り直す。
+        // 顧客の番号の計算列は、見本に入っていない関数を使うので、普通の列にする。
+        var sample=SeamlessCatalogReader.Read(typeof(AdventureWorks2017.DatabaseContainer)).Catalog;
+        sample=sample with{DefaultCollation=order,Schemas=[..sample.Schemas.Select(schema=>schema with{Tables=[..schema.Tables.Select(table=>table with{ForeignKeys=[..table.ForeignKeys.Select(key=>key with{Columns=Pairs(table,key)})],Columns=[..table.Columns.Select(column=>column.ComputedDefinition?.Contains("ufn",StringComparison.OrdinalIgnoreCase)==true?column with{ComputedDefinition=null}:column)]})]})]};
+        using var source=Publish(sample,null,managed:true);
+        var (database,catalog)=(source.Database,source.Catalog);
+        var (tables,others)=(new global::System.Collections.Generic.HashSet<string>(),new global::System.Collections.Generic.HashSet<string>());
+        await using var target=PostgreSqlServer.Open(NewName());
+        var options=To(target.Name) with{SchemaOnly=true,ExcludedTables=tables,ExcludedViews=others};
+        while(true){
+            var failures=new List<ExportFailure>();
+            var plan=(PostgreSqlExportPlan)exporter.Prepare(catalog,options,database,failures,default);
+            if(failures.Count==0){
+                output.WriteLine($"表 {plan.Tables.Count} 違い {string.Join(" ",plan.Differences.GroupBy(static item=>item.Code).Select(static group=>group.Key+"="+group.Count()))}");
+                break;
+            }
+            foreach(var failure in failures){
+                output.WriteLine(failure.Object+" — "+failure.Reason);
+                Assert.True((catalog.Tables.Any(table=>table.Schema+"."+table.Name==failure.Object)?tables:others).Add(failure.Object!),failure.ToString());
+            }
+        }
+        await exporter.ExportAsync(database,catalog,options,null,null,default);
+        // xml、hierarchyid、geography の列、トリガー、[ ] を使う LIKE のある表だけを外す。
+        Assert.Equal(["HumanResources.Employee","HumanResources.JobCandidate","Person.Address","Person.Person","Production.Document","Production.Illustration","Production.ProductDocument","Production.ProductInventory","Production.ProductModel",
+            "Production.WorkOrder","Purchasing.PurchaseOrderDetail","Purchasing.PurchaseOrderHeader","Purchasing.Vendor","Sales.SalesOrderDetail","Sales.SalesOrderHeader","Sales.Store","dbo.DatabaseLog"],tables.Order(StringComparer.Ordinal));
+        var kept=sample.Schemas.SelectMany(schema=>schema.Tables.Where(table=>!tables.Contains(schema.Name+"."+table.Name))).ToArray();
+        Assert.Equal(54,kept.Length);
+        const string counts="COPY (SELECT count(*) FILTER(WHERE contype='p'),count(*) FILTER(WHERE contype='f'),count(*) FILTER(WHERE contype='c'),(SELECT count(*) FROM pg_attribute WHERE attidentity<>'') FROM pg_constraint WHERE conrelid>=16384) TO STDOUT;";
+        Assert.Equal(string.Join("\t",kept.Length,kept.Sum(table=>table.ForeignKeys.Count(key=>!tables.Contains(key.ReferencedSchema+"."+key.ReferencedTable))),
+            kept.Sum(static table=>table.CheckConstraints.Count+table.Columns.Count(static column=>column.IsIdentity&&column.Type.Kind==DatabaseTypeKind.Byte)),kept.Sum(static table=>table.Columns.Count(static column=>column.IsIdentity)))+"\n",await target.Run(counts));
+
+        (string Column,string ReferencedColumn)[] Pairs(TableCatalog table,ForeignKeyCatalog key){
+            var parents=sample.Schemas.Single(schema=>schema.Name==key.ReferencedSchema).Tables.Single(item=>item.Name==key.ReferencedTable).PrimaryKey!.Columns;
+            var rest=key.Name[$"FK_{table.Name}_{key.ReferencedTable}_".Length..];
+            var children=new List<string>();
+            while(rest.Length>0){
+                children.Add(table.Columns.Select(static column=>column.Name).Where(name=>rest.StartsWith(name,StringComparison.Ordinal)).MaxBy(static name=>name.Length)??throw new InvalidDataException(key.Name));
+                rest=rest[children[^1].Length..];
+            }
+            return [..children.Zip(parents,static (child,parent)=>(child,parent.Name))];
+        }
+    }
+
+    // ---- 断る形 ----
+    [Fact]public void ShapesWithoutTheSameBehaviourAreRefused(){
+        static TableCatalog Table(string name,ColumnCatalog column)=>new(name,[Id(),column],new("PK_"+name,[new("Id",false)]));
+        (string Reason,TableCatalog Table)[] cases=[
+            ("datetimeoffset",Table("Zoned",new(1,"V",Kind("datetimeoffset",true,10,34,7),false))),
+            ("xml",Table("Markup",new(1,"V",new(DatabaseTypeKind.Xml,true,SqlTypeName:"xml"),false))),
+            ("hierarchyid",Table("Tree",new(1,"V",new(DatabaseTypeKind.Binary,true,892,SqlTypeName:"hierarchyid"),false))),
+            ("整数の型でない",Table("Wide",new(1,"V",Kind("decimal",false,17,38,0),true){IdentitySeed=1,IdentityIncrement=1})),
+            ("初めから持つ列",Table("Hidden",new(1,"ctid",integer,false))),
+            ("バイト列",new TableCatalog("Bytes",[Id(),new(1,"V",new(DatabaseTypeKind.Binary,false,8,SqlTypeName:"varbinary"),false)],new("PK_Bytes",[new("V",false)]))),
+            ("重なる行を黙って捨てる",Table("Ignored",new(1,"V",integer,false)) with{AdditionalIndexes=[new("UX",null,new(SqlAdditionalIndexKind.Nonclustered,true,[new("V",false)],[],new(0,false,true,true,true)))]}),
+            ("計算列にできません",Table("Clock",new(1,"V",Kind("datetime",false),false,ComputedDefinition:"(getdate())")))];
+        var catalog=Catalog([..cases.Select(static item=>item.Table),new("Fine",[Id()],new("PK_Fine",[new("Id",false)]))]);
+        var failures=new List<ExportFailure>();
+        // C# にせずに、表の文だけを書く。
+        var script=new PostgreSqlSchemaScript(Bound(catalog),[],failures);
+        foreach(var failure in failures){output.WriteLine(failure.ToString());}
+        foreach(var (reason,table) in cases){Assert.Contains(failures,failure=>failure.Object=="dbo."+table.Name&&failure.Reason.Contains(reason,StringComparison.Ordinal));}
+        Assert.Equal(cases.Length,failures.Count);
+        Assert.Equal(["dbo.Fine"],script.BeforeRows.Where(static item=>item.Sql.StartsWith("CREATE TABLE",StringComparison.Ordinal)).Select(static item=>item.Name));
+
+        failures.Clear();
+        _=new PostgreSqlSchemaScript(new("Names",[new("seamless",[]),new("pg_mine",[]),new("dbo",[])],order),[],failures);
+        Assert.Equal(2,failures.Count);
+
+        static DatabaseCatalog Bound(DatabaseCatalog catalog)=>catalog with{Schemas=[..catalog.Schemas.Select(static schema=>schema with{Tables=[..schema.Tables.Select(static table=>table with{
+            Columns=[..table.Columns.Select(static column=>column with{ComputedExpression=column.ComputedDefinition is{} text?SqlServerConstraintExpression.Parse(text,check:false):null})]})]})]};
+    }
+    [Fact]public void LongAndRepeatedNamesStayDistinct(){
+        var shared=new string('あ',30);
+        TableCatalog Table(string name)=>new(name,[Id(),new(1,"V",integer,false)],new("PK_"+shared,[new("Id",false)])){SecondaryIndexes=[new(shared+"1","V"),new(shared+"2","V"),new("B","V")]};
+        var failures=new List<ExportFailure>();
+        var script=new PostgreSqlSchemaScript(Catalog(Table("A"),Table("B")),[],failures);
+        Assert.Empty(failures);
+        var names=script.AfterRows(false).Select(static item=>Regex.Match(item.Sql,"(?:INDEX|CONSTRAINT) \"([^\"]+)\"").Groups[1].Value).ToArray();
+        Assert.Equal(8,names.Distinct().Count());
+        Assert.All(names,static name=>Assert.InRange(global::System.Text.Encoding.UTF8.GetByteCount(name),1,63));
+        // 表と同じ名前の索引も、作れない。
+        Assert.DoesNotContain("B",names);
+        Assert.Equal(8,script.Differences.Count(static item=>item.Code=="POSTGRESQL_NAME"));
+        output.WriteLine(string.Join("\n",names));
+    }
+    [Fact]public void ValuesWithoutTheSameValueAreRefused(){
+        (object Value,string Type,string? Reason,string Text)[] cases=[
+            (new DateTime(1),"datetime2(7)","7桁目",""),(new DateTime(10),"datetime2(7)",null,"0001-01-01 00:00:00.000001"),(new TimeSpan(1),"time(7)","7桁目",""),(DateTime.MaxValue,"datetime2(7)","7桁目",""),
+            (new DateTime(9999,12,31,23,59,59,997),"datetime",null,"9999-12-31 23:59:59.997"),(-0f,"real",null,"-0"),(0.1,"float",null,"0.1"),(double.MaxValue,"float",null,"1.7976931348623157E+308"),
+            (1.25m,"decimal(5,1)","1 桁",""),(12345.6m,"decimal(5,1)","4 桁",""),(-1234.5m,"decimal(5,1)",null,"-1234.5"),(decimal.MaxValue,"decimal(38,0)",null,"79228162514264337593543950335"),
+            ("a\0","nvarchar(5)","番号0",""),("\ud83d","nvarchar(5)","途中",""),("\ude00\ud83d","nvarchar(5)","途中",""),("😀\t\r\n\\.","nvarchar(max)",null,@"😀\t\r\n\\."),("abc ","nvarchar(3)","3 文字",""),
+            (new byte[]{1},"binary(3)",null,@"\\x010000"),(new byte[]{1,2},"varbinary(1)","1 バイト",""),(DBNull.Value,"int",null,@"\N")];
+        foreach(var (value,type,reason,expected) in cases){
+            var text=new global::System.Text.StringBuilder();
+            var actual=PostgreSqlExportRows.Append(text,value,NativeTypeSource.Parse(type));
+            if(reason is null){Assert.Equal((null,expected),(actual,text.ToString()));}
+            else{Assert.Contains(reason,actual);}
+        }
+    }
+
+    // ---- 止める値と後始末 ----
+    [PostgreSqlFact]public async Task AFailedExportLeavesNothingBehind(){
+        var table=new TableCatalog("Items",[Id(),new(1,"At",new(DatabaseTypeKind.DateTime,true,Scale:7,SqlTypeName:"datetime2"),false),new(2,"Note",Text("nvarchar",-1),false)],new("PK_Items",[new("Id",false)]));
+        Published Source(DateTime at,string note)=>Publish(Catalog(table),tables=>new Rows(tables,new Dictionary<string,object?[][]>{["Items"]=[[1,DateTime.MinValue,"ok"],[2,at,note],[3,at,"ok"]]}));
+        await using var target=PostgreSqlServer.Open(NewName());
+        async Task<bool> Exists()=>await target.Run($"COPY (SELECT count(*) FROM pg_database WHERE datname='{target.Name}') TO STDOUT",administrator:true)=="1\n";
+        // 7桁目は、下見で件数まで分かる。定義だけなら書き出せる。
+        using(var seventh=Source(new(2024,1,1,0,0,0,DateTimeKind.Unspecified),"ok")){Assert.Empty(Refusals(seventh));}
+        using(var seventh=Source(new DateTime(2024,1,1).AddTicks(1),"ok")){
+            var failure=Assert.Single(Refusals(seventh));
+            Assert.Equal("dbo.Items",failure.Object);
+            Assert.Contains("列 At",failure.Reason);
+            Assert.Contains("2 行",failure.Reason);
+            Assert.Empty(Refusals(seventh,schemaOnly:true));
+            await Assert.ThrowsAsync<InvalidDataException>(()=>exporter.ExportAsync(seventh.Database,seventh.Catalog,To(target.Name),null,null,default));
+            Assert.False(await Exists());
+        }
+        // 番号0の文字は、書いている途中で見つかる。作った DB も、書きかけのファイルも残らない。
+        using(var zero=Source(new(2024,1,1),"a\0b")){
+            Assert.Empty(Refusals(zero));
+            var error=await Assert.ThrowsAsync<InvalidDataException>(()=>exporter.ExportAsync(zero.Database,zero.Catalog,To(target.Name),null,null,default));
+            Assert.Contains("dbo.Items — 列 Note",error.Message);
+            Assert.False(await Exists());
+            var folder=Directory.CreateTempSubdirectory("seamless-export-");
+            try{
+                await Assert.ThrowsAsync<InvalidDataException>(()=>exporter.WriteScriptAsync(zero.Database,zero.Catalog,Path.Combine(folder.FullName,"out.sql"),new("","any"),null,null,default));
+                Assert.Empty(folder.GetFileSystemInfos());
+            }finally{folder.Delete(recursive:true);}
+        }
+        using var good=Source(new(2024,1,1),"ok");
+        // 途中で取り消した書き出し。
+        using(var stopped=new CancellationTokenSource()){
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(()=>exporter.ExportAsync(good.Database,good.Catalog,To(target.Name),null,stopped.Cancel,stopped.Token));
+            Assert.False(await Exists());
+        }
+        // 前からある DB には触らない。
+        await target.Run($"CREATE DATABASE \"{target.Name}\"",administrator:true);
+        await target.Run("CREATE TABLE public.kept(id integer);");
+        var refused=await Assert.ThrowsAsync<InvalidDataException>(()=>exporter.ExportAsync(good.Database,good.Catalog,To(target.Name),null,null,default));
+        Assert.Contains("既にあります",refused.Message);
+        Assert.Equal("0\n",await target.Run("COPY (SELECT count(*) FROM public.kept) TO STDOUT;"));
+        Assert.Throws<ArgumentException>(()=>exporter.ValidateName("postgres"));
+        Assert.Throws<ArgumentException>(()=>exporter.ValidateName(new string('あ',22)));
+    }
+}
