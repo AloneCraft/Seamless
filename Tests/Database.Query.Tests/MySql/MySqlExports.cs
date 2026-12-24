@@ -129,6 +129,16 @@ public sealed class MySqlExports(ITestOutputHelper output){
             Row(("Id",7),("Customer",null),("Quantity",(short)1),("Price",922337203685477.5807m),("Rate",float.MaxValue),("Open",false),("Made",noon),("Seen",DateTime.MinValue),("Mark",Guid.Empty),("Note",null),("Before",null))]
     };
     private static DatabaseExportOptions Options(string name)=>new("",name);
+    // SDB010 は、利用者のコードが DB を外部の処理へ渡すのを止める規則。書き出しの部品は、DB を受け取るのが仕事。
+#pragma warning disable SDB010
+    private static DatabaseExportPlan Prepare(SeamlessCatalog catalog,DatabaseExportOptions options,DatabaseContainer database,ICollection<ExportFailure> failures,CancellationToken token)=>
+        exporter.Prepare(catalog,options,database,failures,token);
+    private static Task<IReadOnlyDictionary<string,long>> Export(MySqlDatabaseExporter target,DatabaseContainer database,SeamlessCatalog catalog,DatabaseExportOptions options,
+        IProgress<GeneratedTableLoadProgress>? progress,Action? finalizing,CancellationToken token)=>target.ExportAsync(database,catalog,options,progress,finalizing,token);
+    private static Task WriteScript(DatabaseContainer database,SeamlessCatalog catalog,string file,DatabaseExportOptions options,IProgress<GeneratedTableLoadProgress>? progress,Action? finalizing,CancellationToken token)=>
+        exporter.WriteScriptAsync(database,catalog,file,options,progress,finalizing,token);
+#pragma warning restore SDB010
+    private static async Task<T> Fails<T>(Task work) where T:Exception=>await Assert.ThrowsAnyAsync<T>(()=>work);
     private static string NewName()=>"seamless_export_"+Guid.NewGuid().ToString("N");
     private static async Task<string[]> Databases(){
         await using var connection=MySqlServer.Administer();
@@ -151,10 +161,10 @@ public sealed class MySqlExports(ITestOutputHelper output){
         using var sample=new Sample(Shop(),static tables=>new Rows(tables,ShopRows()));
         var name=NewName();
         var failures=new List<ExportFailure>();
-        var plan=exporter.Prepare(sample.Catalog,Options(name),sample.Database,failures,default);
+        var plan=Prepare(sample.Catalog,Options(name),sample.Database,failures,default);
         Assert.Empty(failures);
         Assert.Contains(plan.Differences,static item=>item.Code=="SELF_REFERENCE");
-        var counts=await exporter.ExportAsync(sample.Database,sample.Catalog,Options(name),null,null,default);
+        var counts=await Export(exporter,sample.Database,sample.Catalog,Options(name),null,null,default);
         await using var server=new MySqlServer(name);
         Assert.Equal(new Dictionary<string,long>{["dbo.Customers"]=2,["dbo.Orders"]=2},counts);
         await using var connection=server.Connect();
@@ -227,14 +237,14 @@ public sealed class MySqlExports(ITestOutputHelper output){
         using var sample=new Sample(catalog,tables=>new MySqlImportSource(origin.Connect(),tables,false,default));
         var (first,second)=(NewName(),NewName());
         var reports=new List<GeneratedTableLoadProgress>();
-        var counts=await exporter.ExportAsync(sample.Database,sample.Catalog,Options(first),new Progress(reports.Add),null,default);
+        var counts=await Export(exporter,sample.Database,sample.Catalog,Options(first),new Progress(reports.Add),null,default);
         await using var exported=new MySqlServer(first);
         Assert.Equal([3,4,0,20000],[counts["dbo.child"],counts["dbo.parent"],counts["dbo.nothing"],counts["dbo.many"]]);
         Assert.Contains(new("dbo.many",10000,false),reports);
         Assert.Equal(4,reports.Count(static item=>item.Completed));
         var file=Path.Combine(Path.GetTempPath(),second+".sql");
         try{
-            await exporter.WriteScriptAsync(sample.Database,sample.Catalog,file,Options(second),null,null,default);
+            await WriteScript(sample.Database,sample.Catalog,file,Options(second),null,null,default);
             Assert.Equal([file],Directory.EnumerateFiles(Path.GetTempPath(),second+"*"));
             await MySqlServer.RunFile(file);
         }finally{File.Delete(file);}
@@ -275,10 +285,10 @@ public sealed class MySqlExports(ITestOutputHelper output){
         var before=await Databases();
         // 1つ目の表を入れ終わったところ、行を全部入れたところで止める。
         using(var stop=new CancellationTokenSource()){
-            await Assert.ThrowsAnyAsync<OperationCanceledException>(()=>exporter.ExportAsync(sample.Database,sample.Catalog,Options(NewName()),new Progress(_=>stop.Cancel()),null,stop.Token));
+            await Fails<OperationCanceledException>(Export(exporter,sample.Database,sample.Catalog,Options(NewName()),new Progress(_=>stop.Cancel()),null,stop.Token));
         }
         using(var stop=new CancellationTokenSource()){
-            await Assert.ThrowsAnyAsync<OperationCanceledException>(()=>exporter.ExportAsync(sample.Database,sample.Catalog,Options(NewName()),null,stop.Cancel,stop.Token));
+            await Fails<OperationCanceledException>(Export(exporter,sample.Database,sample.Catalog,Options(NewName()),null,stop.Cancel,stop.Token));
         }
         // 接続が切れた後は、つなぎ直して消す。
         DbConnection? current=null;
@@ -287,24 +297,24 @@ public sealed class MySqlExports(ITestOutputHelper output){
             await current.OpenAsync(token);
             return current;
         });
-        await Assert.ThrowsAnyAsync<Exception>(()=>breaking.ExportAsync(sample.Database,sample.Catalog,Options(NewName()),null,()=>current!.Dispose(),default));
+        await Fails<Exception>(Export(breaking,sample.Database,sample.Catalog,Options(NewName()),null,()=>current!.Dispose(),default));
         // 参照先の無い行は、外部キーを作るときに見つかる。
         var orphan=ShopRows();
         orphan["Orders"][0]["Customer"]="none ";
         var untrusted=Shop();
         untrusted=untrusted with{Schemas=[new("dbo",[..untrusted.Schemas[0].Tables.Select(static table=>table with{ForeignKeys=[..table.ForeignKeys.Select(static key=>key with{IsNotTrusted=true})]})])]};
         using(var broken=new Sample(untrusted,tables=>new Rows(tables,orphan))){
-            Assert.Contains("Cannot add or update a child row",(await Assert.ThrowsAnyAsync<DbException>(()=>exporter.ExportAsync(broken.Database,broken.Catalog,Options(NewName()),null,null,default))).Message);
+            Assert.Contains("Cannot add or update a child row",(await Fails<DbException>(Export(exporter,broken.Database,broken.Catalog,Options(NewName()),null,null,default))).Message);
         }
         Assert.Equal(before,await Databases());
 
         var name=NewName();
-        await exporter.ExportAsync(sample.Database,sample.Catalog,Options(name) with{SchemaOnly=true},null,null,default);
+        await Export(exporter,sample.Database,sample.Catalog,Options(name) with{SchemaOnly=true},null,null,default);
         await using var server=new MySqlServer(name);
         await using var connection=server.Connect();
         await connection.OpenAsync();
         Assert.Equal(["0"],await Texts(connection,"SELECT COUNT(*) AS n FROM Orders"));
-        Assert.Contains("既にあります",(await Assert.ThrowsAsync<InvalidOperationException>(()=>exporter.ExportAsync(sample.Database,sample.Catalog,Options(name),null,null,default))).Message);
+        Assert.Contains("既にあります",(await Fails<InvalidOperationException>(Export(exporter,sample.Database,sample.Catalog,Options(name),null,null,default))).Message);
         Assert.Equal(["0"],await Texts(connection,"SELECT COUNT(*) AS n FROM Orders"));
     }
 
@@ -317,16 +327,16 @@ public sealed class MySqlExports(ITestOutputHelper output){
             Row(("Id",3),("At",DateTime.MaxValue),("Time",TimeOnly.MinValue),("Text",""),("Real",double.PositiveInfinity))]};
         using var sample=new Sample(catalog,tables=>new Rows(tables,rows));
         var failures=new List<ExportFailure>();
-        _=exporter.Prepare(sample.Catalog,Options("x"),sample.Database,failures,default);
+        _=Prepare(sample.Catalog,Options("x"),sample.Database,failures,default);
         foreach(var failure in failures){output.WriteLine(failure.ToString());}
         Assert.All(failures,static failure=>Assert.Equal("dbo.Fine",failure.Object));
         Assert.Equal(["列 At — 2 行","列 Real — 1 行","列 Text — 1 行","列 Time — 1 行"],failures.Select(static failure=>failure.Reason[..failure.Reason.IndexOf(" — ",StringComparison.Ordinal)]+" — "+failure.Reason[(failure.Reason.LastIndexOf("。 ",StringComparison.Ordinal)+2)..]).Order(StringComparer.Ordinal));
         failures.Clear();
-        _=exporter.Prepare(sample.Catalog,Options("x") with{SchemaOnly=true},sample.Database,failures,default);
+        _=Prepare(sample.Catalog,Options("x") with{SchemaOnly=true},sample.Database,failures,default);
         Assert.Empty(failures);
         // 確かめないで書こうとしても、変わる値は書かない。
         var file=Path.Combine(Path.GetTempPath(),NewName()+".sql");
-        Assert.Contains("2 行目の列 At",(await Assert.ThrowsAsync<InvalidDataException>(()=>exporter.WriteScriptAsync(sample.Database,sample.Catalog,file,Options("x"),null,null,default))).Message);
+        Assert.Contains("2 行目の列 At",(await Fails<InvalidDataException>(WriteScript(sample.Database,sample.Catalog,file,Options("x"),null,null,default))).Message);
         Assert.False(File.Exists(file));
         Assert.Empty(Directory.EnumerateFiles(Path.GetTempPath(),Path.GetFileName(file)+"*"));
     }
@@ -338,7 +348,7 @@ public sealed class MySqlExports(ITestOutputHelper output){
         var catalog=SeamlessCatalogReader.Read(csharp.DatabaseType);
         var options=Options(NewName());
         var failures=new List<ExportFailure>();
-        _=exporter.Prepare(catalog,options,csharp.Database,failures,default);
+        _=Prepare(catalog,options,csharp.Database,failures,default);
         foreach(var failure in failures){output.WriteLine(failure.ToString());}
         Assert.All(failures,static failure=>Assert.NotNull(failure.Object));
         // 表で断られるのは、日時の7桁目に値がある1つだけ。
@@ -349,9 +359,9 @@ public sealed class MySqlExports(ITestOutputHelper output){
             Assert.NotEmpty(names);
             options=options with{ExcludedTables=[..options.ExcludedTables,..names.Where(name=>tables.Any(table=>name=="dbo."+table.Name))],ExcludedViews=[..options.ExcludedViews,..names.Where(name=>tables.All(table=>name!="dbo."+table.Name))]};
             failures.Clear();
-            _=exporter.Prepare(catalog,options,csharp.Database,failures,default);
+            _=Prepare(catalog,options,csharp.Database,failures,default);
         }
-        var counts=await exporter.ExportAsync(csharp.Database,catalog,options,null,null,default);
+        var counts=await Export(exporter,csharp.Database,catalog,options,null,null,default);
         await using var server=new MySqlServer(options.DatabaseName);
         Assert.Equal(tables.Where(table=>!options.ExcludedTables.Contains("dbo."+table.Name)).ToDictionary(static table=>"dbo."+table.Name,static table=>(long)table.Rows.Length),counts);
         await using var connection=server.Connect();
