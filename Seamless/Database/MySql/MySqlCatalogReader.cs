@@ -9,6 +9,8 @@ namespace Seamless.Database.MySql;
 /// 同じ値や同じ動きにできない物は、黙って落とさず、理由を <see cref="DatabaseCatalog.ImportIssues"/> に入れる。
 /// </summary>
 internal static class MySqlCatalogReader{
+    /// <summary>MySQL にスキーマは無いので、既定のスキーマに置く。書き手は、このスキーマの名前を付けずに書くので、書き戻すと元の名前になる。</summary>
+    internal const string Schema="dbo";
     /// <summary>接続したら、最初に流す設定。取引の中だけでなく、接続を閉じるまで効く。</summary>
     internal static readonly string[] Settings=[
         "SET NAMES utf8mb4",
@@ -97,12 +99,12 @@ internal static class MySqlCatalogReader{
             // 外部キーは、参照先に残った一意の決まりを見てから決める。
             var tables=built.Values.Select(table=>table with{ForeignKeys=this.ForeignKeys(table,built)}).ToArray();
             this.OtherIssues();
-            return new(database.Name!,tables.Length==0?[]:[new SchemaCatalog(database.Name!,tables)],MySqlTypes.Collation(database.Collation)??"Ordinal"){
+            return new(database.Name!,tables.Length==0?[]:[new SchemaCatalog(Schema,tables)],MySqlTypes.Collation(database.Collation)??"Ordinal"){
                 SqlOrigin=new(database.Name!,SqlDialect.MySql),
                 ImportIssues=this.issues
             };
         }
-        private void Issue(CompatibilityObjectKind kind,string name,string? column,string code,string text)=>this.issues.Add(new(kind,database.Name!,name,column,"MYSQL_"+code,text,[]));
+        private void Issue(CompatibilityObjectKind kind,string name,string? column,string code,string text)=>this.issues.Add(new(kind,Schema,name,column,"MYSQL_"+code,text,[]));
         private void Refuse(TableRow table,string reason)=>this.Issue(CompatibilityObjectKind.Table,table.Name,null,"TABLE","この表は取り込みません。"+reason);
         // 当てはまる列があれば、表ごとに1回だけ知らせる。
         private void Explain(TableRow table,IEnumerable<ColumnRow> columns,string code,string text){
@@ -112,6 +114,7 @@ internal static class MySqlCatalogReader{
 
         // ---- 列 ----
         private ColumnCatalog[]? Columns(TableRow table){
+            const string rare="等しいかどうかの判定は、Unicode 9 より後に足された文字など、ごくまれな文字を除いて同じです。";
             var source=rows.Columns[table.Name].ToArray();
             var reasons=new List<string>();
             var wide=new List<ColumnRow>();
@@ -130,7 +133,9 @@ internal static class MySqlCatalogReader{
             }
             this.Explain(table,wide,"WIDER","取り込んだ後は、元の DB が断る値も入ります(負の数、範囲の外の数、長い文字など)。今ある値は変わりません。");
             this.Explain(table,source.Where(static column=>column.Type=="char"),"CHAR_SPACES","書き込んだ文字の後ろの空白を、元の DB では消します。取り込んだ後は、そのまま残します。今ある値は変わりません。");
-            this.Explain(table,source.Where(static column=>column.Collation=="utf8mb4_0900_ai_ci"),"TEXT_EQUALITY","取り込んだ後は、形の違う引用符(\" と “ や、' と ’ など)を等しいと見なします。ほかの文字の比べ方は、元の DB と同じです。");
+            this.Explain(table,source.Where(static column=>column.Collation is "utf8mb4_0900_ai_ci" or "utf8mb4_0900_as_ci" or "utf8mb4_0900_as_cs"),"TEXT_ORDER",
+                "並べ替えると、一部の漢字の順が変わります。元の DB は文字の番号の順、取り込んだ後は部首と画数の順です。かなと英数字の順は同じです。"+rare);
+            this.Explain(table,source.Where(static column=>column.Collation=="utf8mb4_ja_0900_as_cs"),"TEXT_ORDER","並べ替えると、Shift_JIS に無い一部の漢字の順が変わります。"+rare);
             this.Explain(table,source.Where(static column=>column.Type!="binary"&&column.Collation?.EndsWith("_bin",StringComparison.Ordinal)==true&&!Unicode(column.CharacterSet!)),"TEXT_ORDER",
                 "元の DB では、文字コードの順に並びます。取り込んだ後は、Unicode の順に並びます。等しいかどうかの判定は同じです。");
             this.Explain(table,source.Where(static column=>column.Has("on update")),"ON_UPDATE","行を書き換えると、元の DB では今の時刻に変わります。取り込んだ後は、変わりません。");
@@ -197,7 +202,7 @@ internal static class MySqlCatalogReader{
                     this.Issue(CompatibilityObjectKind.Constraint,group.Key,null,"CONSTRAINT",$"{table.Name} から {first.ReferencedTable} への外部キーを取り込みません。{reason}");
                     continue;
                 }
-                foreign.Add(new(group.Key,first.ReferencedSchema,first.ReferencedTable,[..parts.Select(static part=>(part.Column,part.ReferencedColumn))],Action(first.Delete),Action(first.Update)));
+                foreign.Add(new(group.Key,Schema,first.ReferencedTable,[..parts.Select(static part=>(part.Column,part.ReferencedColumn))],Action(first.Delete),Action(first.Update)));
             }
             return [..foreign];
 

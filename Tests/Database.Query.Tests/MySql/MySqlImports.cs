@@ -78,7 +78,7 @@ public sealed class MySqlImports(ITestOutputHelper output){
                     _=source.ReadTable<RowOf<object>>(Key(table)).Count();
                 });
                 if(!capture){output.WriteLine(error.Message);}
-                Assert.Contains($".bad {index} の列 the value ",error.Message);
+                Assert.StartsWith($"bad {index} の列 the value ",error.Message);
                 Assert.Contains(cases[index].Reason,error.Message);
                 Assert.EndsWith("`id`='7'",error.Message);
             }

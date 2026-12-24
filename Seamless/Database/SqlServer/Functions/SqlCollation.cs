@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Buffers.Binary;
 using System.Collections.Concurrent;
 using System.Globalization;
@@ -12,6 +13,7 @@ namespace Seamless.Database.SqlServer.Functions;
 /// <remarks>
 /// SQL_ で始まる照合順序の varchar は、本物では SQL 独自の並び順を使う。ここでは Windows の照合順序と同じ比較で代用している。
 /// 記号(ハイフンなど)を含む文字列の大小が本物と違うことがある(等しいかどうかは変わらない)。
+/// 末尾の _NOPAD は MySQL の utf8mb4_0900_ で始まる照合順序に合わせた物で、形の違う引用符(" と “ など)を、アクセントの違いではなく別の文字とする。
 /// </remarks>
 public sealed class SqlCollation{
     private sealed class CollatedComparer(SqlCollation collation):StringComparer{
@@ -26,6 +28,11 @@ public sealed class SqlCollation{
     private static readonly ConcurrentDictionary<string,SqlCollation> cache=new(StringComparer.OrdinalIgnoreCase);
     private readonly CompareInfo compareInfo;
     private readonly CultureInfo culture;
+    // 形の違う引用符。.NET は ' や " のアクセント違いとして比べる。並びは MySQL と同じ。
+    private const string SingleQuotes="‘’‚‛׳";
+    private const string DoubleQuotes="“”„‟⹂〝〞〟״";
+    private static readonly SearchValues<char> otherQuotes=SearchValues.Create(SingleQuotes+DoubleQuotes);
+    private readonly bool separatesQuotes;
     private SqlCollation(string name){
         this.Name=name;
         this.Comparer=new CollatedComparer(this);
@@ -67,6 +74,7 @@ public sealed class SqlCollation{
         }
         this.Options=options;
         this.IgnoresTrailingSpaces=!keepsTrailingSpaces;
+        this.separatesQuotes=keepsTrailingSpaces;
     }
     internal string CultureName=>this.culture.Name;
     /// <summary>照合順序の名前。</summary>
@@ -106,7 +114,18 @@ public sealed class SqlCollation{
         if(this.IsBinary){
             return string.CompareOrdinal(left,right);
         }
-        return this.compareInfo.Compare(left,right,this.Options);
+        return this.compareInfo.Compare(this.WithQuotes(left),this.WithQuotes(right),this.Options);
+    }
+    // 形の違う引用符を、元の引用符のすぐ後ろに並ぶ別の文字として比べるための形。U+FFFF は、どの文字よりも後ろに並ぶ。
+    private string WithQuotes(string text){
+        if(!this.separatesQuotes||!text.AsSpan().ContainsAny(otherQuotes)){return text;}
+        var result=new StringBuilder(text.Length+8);
+        foreach(var letter in text){
+            if(SingleQuotes.IndexOf(letter) is>=0 and var single){result.Append('\'').Append('\uFFFF').Append((char)('1'+single));}
+            else if(DoubleQuotes.IndexOf(letter) is>=0 and var other){result.Append('"').Append('\uFFFF').Append((char)('1'+other));}
+            else{result.Append(letter);}
+        }
+        return result.ToString();
     }
     // 大小と等しさを決める部分。後ろの空白を無視する照合順序では、それを除く。
     internal string Significant(string text)=>this.IgnoresTrailingSpaces?text.TrimEnd(' '):text;
@@ -117,11 +136,19 @@ public sealed class SqlCollation{
             matchLength=value.Length;
             return index;
         }
-        var position=this.compareInfo.IndexOf(text.AsSpan(startIndex),value.AsSpan(),this.Options,out matchLength);
-        if(position<0){
-            return -1;
+        var checksQuotes=this.separatesQuotes&&(text.AsSpan().ContainsAny(otherQuotes)||value.AsSpan().ContainsAny(otherQuotes));
+        while(true){
+            var position=this.compareInfo.IndexOf(text.AsSpan(startIndex),value.AsSpan(),this.Options,out matchLength);
+            if(position<0){
+                return -1;
+            }
+            position+=startIndex;
+            // 形の違う引用符で一致した所は飛ばす。
+            if(!checksQuotes||this.Compare(text.Substring(position,matchLength),value)==0){
+                return position;
+            }
+            startIndex=position+1;
         }
-        return position+startIndex;
     }
     /// <summary>
     /// GROUP BY・DISTINCT・結合のキーに使う形。この照合順序で等しい文字列(大文字小文字の違い、末尾の空白など)は同じ値になる。
@@ -139,7 +166,7 @@ public sealed class SqlCollation{
     internal byte[] GetEqualitySortKey(string text){
         var trimmed=this.Significant(text);
         if(!this.IsBinary){
-            return this.compareInfo.GetSortKey(trimmed,this.Options).KeyData;
+            return this.compareInfo.GetSortKey(this.WithQuotes(trimmed),this.Options).KeyData;
         }
         // Ordinal は UTF-16 コード単位を比べる。Encoding の代替文字変換を通すと、異なる入力が同じキーになる。
         var bytes=new byte[checked(trimmed.Length*sizeof(char))];
@@ -149,7 +176,7 @@ public sealed class SqlCollation{
         return bytes;
     }
     internal string EqualitySortKeyVersion=>this.IsBinary?"utf16le-v1":
-        FormattableString.Invariant($"v1/{this.compareInfo.Version.FullVersion}/{this.compareInfo.Version.SortId:D}");
+        FormattableString.Invariant($"{(this.separatesQuotes?"v2":"v1")}/{this.compareInfo.Version.FullVersion}/{this.compareInfo.Version.SortId:D}");
     /// <summary>大文字へ変換する。言語はこの照合順序の言語。</summary>
     public string ToUpper(string text)=>this.culture.TextInfo.ToUpper(text);
     /// <summary>小文字へ変換する。言語はこの照合順序の言語。</summary>
