@@ -10,7 +10,7 @@ namespace Database.Verification.Tests;
 
 /// <summary>
 /// 試験用の表と定義を、使い捨ての PostgreSQL の DB に作り、答えを読む。終わったら、自分で作った DB だけを消す。
-/// 接続の部品を足さずに済むように、PostgreSQL に付いてくる psql を使う。
+/// 定義と答えは、PostgreSQL に付いてくる psql でやり取りする。書き出した SQL を、利用者が psql で流すのと同じ道で確かめられる。
 /// </summary>
 [global::Seamless.FLinq.LinqIntercept(false)]
 internal sealed partial class PostgreSqlServer:IAsyncDisposable{
@@ -170,11 +170,12 @@ internal sealed partial class PostgreSqlServer:IAsyncDisposable{
         _=>error.Message
     };
 
-    /// <summary>行の読み取りに渡す、開いたまま使う接続。</summary>
-    internal PsqlConnection Connect()=>new(()=>this.Start(administrator:false));
+    /// <summary>行の読み取りに渡す、まだ開いていない接続。</summary>
+    internal Npgsql.NpgsqlConnection Connect()=>new(new Npgsql.NpgsqlConnectionStringBuilder(this.connection.ConnectionString){Database=this.name,Pooling=false}.ConnectionString);
     /// <summary>SQL を実行し、1行1列の文字を返す。目録の読み取りに渡す。</summary>
     internal async Task<string> ReadText(string sql)=>(await this.Run("\\pset format unaligned\n\\pset tuples_only on\n"+string.Join(";\n",PostgreSqlCatalogReader.Begin)+";\n"+sql+";\nCOMMIT;")).TrimEnd('\n');
-    private Process Start(bool administrator){
+    /// <summary>文を続けて実行する。1つでも失敗したら、そこで止めて、その失敗を返す。</summary>
+    internal async Task<string> Run(string script,bool administrator=false){
         var start=new ProcessStartInfo("psql"){RedirectStandardInput=true,RedirectStandardOutput=true,RedirectStandardError=true,UseShellExecute=false,
             StandardInputEncoding=new UTF8Encoding(false),StandardOutputEncoding=Encoding.UTF8,StandardErrorEncoding=Encoding.UTF8};
         foreach(var argument in new[]{"-X","-q","-v","ON_ERROR_STOP=1","-v","VERBOSITY=verbose"}){start.ArgumentList.Add(argument);}
@@ -185,11 +186,7 @@ internal sealed partial class PostgreSqlServer:IAsyncDisposable{
         start.Environment["PGCLIENTENCODING"]="UTF8";
         // 値の書き方、エラーの文の言葉、名前に付くスキーマを、利用者の設定と名前に左右されないようにする。
         start.Environment["PGOPTIONS"]="-c client_min_messages=warning -c datestyle=ISO,YMD -c lc_messages=C -c search_path=pg_catalog";
-        return Process.Start(start)!;
-    }
-    /// <summary>文を続けて実行する。1つでも失敗したら、そこで止めて、その失敗を返す。</summary>
-    internal async Task<string> Run(string script,bool administrator=false){
-        using var process=this.Start(administrator);
+        using var process=Process.Start(start)!;
         var output=process.StandardOutput.ReadToEndAsync();
         var errors=process.StandardError.ReadToEndAsync();
         await process.StandardInput.WriteAsync(script+(administrator?";":"")+"\n");
