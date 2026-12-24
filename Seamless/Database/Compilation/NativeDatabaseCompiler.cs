@@ -93,8 +93,7 @@ public sealed partial class NativeDatabaseCompiler{
         foreach(var extension in extensions){
             if(extension.ExtensionParameter?.Type is not INamedTypeSymbol receiver||!readers.TryGetValue(receiver,out var owner)){continue;}
             foreach(var property in extension.GetMembers().OfType<IPropertySymbol>()){
-                if(property is not{IsStatic:false,DeclaredAccessibility:Accessibility.Public,Type:INamedTypeSymbol{Name:"ISet",Arity:1} result}
-                    ||result.ContainingNamespace.ToDisplayString()!="Seamless.Collections"){continue;}
+                if(property is not{IsStatic:false,DeclaredAccessibility:Accessibility.Public}||DatabaseRowCollections.Read(property.Type) is null){continue;}
                 // [名前] ビューの名前はプロパティ名(違うときは SqlName)、スキーマは受け手の読み取り口。
                 viewSymbols[property.OriginalDefinition]=(Schema(owner),DatabaseSqlNames.Of(property));
             }
@@ -224,8 +223,7 @@ public sealed partial class NativeDatabaseCompiler{
                         parameters=method.Parameters.Select(p=>new NativeParameter(p.Name,TypeName(p.Type),IsNullable(p.Type,p.NullableAnnotation))).ToImmutableArray();
                     }else{continue;}
                     var query=binding.Query(body);
-                    var view=member is IPropertySymbol{Type:INamedTypeSymbol{Name:"ISet",Arity:1} result}&&result.ContainingNamespace.ToDisplayString()=="Seamless.Collections";
-                    queries.Add(new(name,schema,parameters,query,Location(syntax.GetLocation())!){IsView=view});
+                    queries.Add(new(name,schema,parameters,query,Location(syntax.GetLocation())!){IsView=member is IPropertySymbol{Type:var rows}&&DatabaseRowCollections.Read(rows) is not null});
                 }catch(Unsupported error){binding.Report(schema+"."+name,error);}
             }
         }
@@ -505,6 +503,8 @@ public sealed partial class NativeDatabaseCompiler{
     }
     private static bool Derives(INamedTypeSymbol type,string name){for(var current=type;current is not null;current=current.BaseType){if(current.ToDisplayString()==name){return true;}}return false;}
     private static string TypeName(ITypeSymbol type){if(type is INamedTypeSymbol n&&n.OriginalDefinition.SpecialType==SpecialType.System_Nullable_T){type=n.TypeArguments[0];}return type.ToDisplayString(new SymbolDisplayFormat(typeQualificationStyle:SymbolDisplayTypeQualificationStyle.NameAndContainingTypesAndNamespaces));}
+    // 重ならない行の集まり(ISet)を返すか。それ以外の列挙(IEnumerable)には、重なる行がありうる。
+    private static bool ReturnsSet(IMethodSymbol method)=>DatabaseRowCollections.Read(method.ReturnType) is{AllowsDuplicates:false};
     private static bool IsNullable(ITypeSymbol type,NullableAnnotation annotation)=>annotation==NullableAnnotation.Annotated||(type is INamedTypeSymbol n&&n.OriginalDefinition.SpecialType==SpecialType.System_Nullable_T);
     // [名前] スキーマ型ならその名前(違うときは SqlName)、Container の直下は dbo。
     private static string Schema(INamedTypeSymbol type){
@@ -545,10 +545,7 @@ public sealed partial class NativeDatabaseCompiler{
         private ITypeSymbol? tableFunctionRow;
 
         internal SqlRoutineSignature? InferInlineFunction(IMethodSymbol method,string schema,string name){
-            if(this.TableFunctionRow(method.ReturnType,out _) is not INamedTypeSymbol row||
-                row.ContainingNamespace.ToDisplayString()!=databaseType.ContainingNamespace.ToDisplayString()+".Functions"){
-                return null;
-            }
+            if(DatabaseRowCollections.Read(method.ReturnType) is null){return null;}
             var types=method.Parameters.Select(parameter=>SqlRoutineSignatures.ScalarSqlType(TypeName(parameter.Type))).ToArray();
             if(types.Any(static type=>type is null)){return null;}
             return new(schema,name,types.Select(static type=>SqlRoutineType.Parse(type!)).ToArray(),
@@ -612,10 +609,7 @@ public sealed partial class NativeDatabaseCompiler{
                 try{return new NativeQuery(null,[new NativeSelect(this.ProjectionColumns(constructor,out _))]){Singleton=0};}
                 finally{this.tableFunctionRow=null;}
             }
-            if(projected){
-                body=this.ProjectedTableFunctionRows(body)??throw new Unsupported("NATIVE_SQL_FUNCTION",
-                    "インラインテーブル値関数の公開用射影を復元できません。",body);
-            }
+            body=this.ProjectedTableFunctionRows(body)??body;
             this.tableFunctionRow=row;
             try{return this.Query(body);}
             finally{this.tableFunctionRow=null;}
@@ -997,7 +991,10 @@ public sealed partial class NativeDatabaseCompiler{
                 if(owner.EndsWith(".XmlFunctions",StringComparison.Ordinal)&&!input.Stages.Any(static stage=>stage is NativeXmlApply)){
                     throw new Unsupported("NATIVE_XML_APPLY","XML 節の射影には XML APPLY が必要です。",invocation);
                 }
-                return input with{Stages=input.Stages.Add(new NativeSelect(this.Project(projection,null,out _)))};
+                var select=new NativeSelect(this.Project(projection,null,out _));
+                var rows=input with{Stages=input.Stages.Add(select)};
+                if(!ReturnsSet(method)&&!HasUniqueRows(rows)){this.repeatedRows.Add(select);}
+                return rows;
             }
             if(owner=="Seamless.Database.SqlServer.Functions.SqlTop"&&invocation.ArgumentList.Arguments is [var limitedRows,var limit,..]){
                 var input=this.Query(limitedRows.Expression);
@@ -1009,14 +1006,17 @@ public sealed partial class NativeDatabaseCompiler{
                     var value=this.Lambda(key);
                     return new NativeOrdering(this.CollationOf(collation.Expression) is{} name&&value is not NativeColumnExpression?Collated(value,name):value,descending);
                 }).ToImmutableArray();
-                return input with{Stages=input.Stages.Add(new NativeLimit(this.Expression(limit.Expression),method.Name=="TakePercent",order))};
+                var limited=input.Stages.Add(new NativeLimit(this.Expression(limit.Expression),method.Name=="TakePercent",order));
+                // 集合を返すなら、重なりうる行から取った後の重なりを除く。列挙を返すなら、重なりを残す。
+                return input with{Stages=ReturnsSet(method)&&this.MayRepeat(input)?limited.Add(this.Distinct(method.TypeArguments[0],invocation)):limited};
             }
             if(this.recursiveSource is not null&&owner=="Seamless.Database.SqlServer.Functions.SqlRecursiveCte"&&method.Name=="CrossJoin"
                 &&method.ReducedFrom is null&&invocation.ArgumentList.Arguments is [var leftRows,
                     {Expression:ParenthesizedLambdaExpressionSyntax{ParameterList.Parameters.Count:0,ExpressionBody:{} rightRows}}]){
                 var left=this.Query(leftRows.Expression);
-                var right=this.Query(rightRows);
-                return left with{Stages=left.Stages.Add(new NativeJoin(right,[],false))};
+                var crossed=new NativeJoin(this.Query(rightRows),[],false);
+                if(!ReturnsSet(method)){this.repeatedRows.Add(crossed);}
+                return left with{Stages=left.Stages.Add(crossed)};
             }
             if(owner=="Seamless.Database.SqlServer.Functions.SqlRollup"&&method.Name=="Group"
                 &&invocation.ArgumentList.Arguments is [var source,var rollupKeyCount,{Expression:LambdaExpressionSyntax{ExpressionBody:ArrayCreationExpressionSyntax{Initializer:{} keyValues}}}]
@@ -1041,8 +1041,18 @@ public sealed partial class NativeDatabaseCompiler{
             // Seamless.Linq.Set は集合の演算で、Select は結果の重複を除く(SELECT DISTINCT)。それ以外は System.Linq と同じ。
             var setOperation=owner=="Seamless.Linq.Set";
             var enumerableOperation=owner=="System.Linq.Enumerable";
-            if(enumerableOperation&&method.Name=="AsEnumerable"&&method.ReducedFrom is null&&invocation.ArgumentList.Arguments is [var sequence]){
-                return this.Query(sequence.Expression);
+            if(enumerableOperation&&method.Name=="AsEnumerable"){
+                return this.Query(method.ReducedFrom is null?invocation.ArgumentList.Arguments[0].Expression:((MemberAccessExpressionSyntax)invocation.Expression).Expression);
+            }
+            if(owner is "System.Linq.Enumerable" or "Seamless.Linq.Enumerable"&&method.Name=="Concat"&&(invocation switch{
+                    {ArgumentList.Arguments:[var leading,var trailing]}=>((ExpressionSyntax,ExpressionSyntax)?)(leading.Expression,trailing.Expression),
+                    {Expression:MemberAccessExpressionSyntax receiver,ArgumentList.Arguments:[var trailing]}=>(receiver.Expression,trailing.Expression),
+                    _=>null
+                }) is var (first,second)){
+                var left=SetBranch(this.Query(first),"Concat",right:false,invocation);
+                var concat=new NativeSetOperation(SetBranch(this.Query(second),"Concat",right:true,invocation),"Concat");
+                this.repeatedRows.Add(concat);
+                return left with{Stages=left.Stages.Add(concat)};
             }
             if(setOperation&&method.Name=="LeftJoinPairsWithPrimaryKey"&&method.ReducedFrom is null&&
                 invocation.ArgumentList.Arguments is [var leftInput,var rightInput,var outerKey,var innerKey,var keyFactory,var site]&&
@@ -1075,7 +1085,9 @@ public sealed partial class NativeDatabaseCompiler{
                 var rightKeys=this.JoinKeys(rightKey.Expression,unwrapRow:rightSource!=other.Expression);
                 if(leftKeys.Length!=rightKeys.Length){throw new Unsupported("NATIVE_JOIN","結合キーの列数が一致しません。",invocation);}
                 var keys=leftKeys.Zip(rightKeys,static(a,b)=>new NativeJoinKey(a,b)).ToImmutableArray();
-                return left with{Stages=left.Stages.Add(new NativeJoin(right,keys,method.Name is "LeftJoin" or "LeftJoinPairs"))};
+                var joined=new NativeJoin(right,keys,method.Name is "LeftJoin" or "LeftJoinPairs");
+                if(this.MayRepeat(left)||this.MayRepeat(right)){this.repeatedRows.Add(joined);}
+                return left with{Stages=left.Stages.Add(joined)};
             }
             // 表と関係代入用の表が公開する Where を SQL のフィルターへ変換する。
             var tableOperation=method is{IsStatic:false,ReducedFrom:null,Name:"Where"}&&
@@ -1100,15 +1112,19 @@ public sealed partial class NativeDatabaseCompiler{
                 }
                 if(method.Name is "Union" or "Except" or "Intersect"&&args is [var branch]){
                     var left=this.Query(operation.Expression);var right=this.Query(branch.Expression);
-                    var stage=new NativeSetOperation(right,method.Name);
+                    var setOperator=method.Name;
+                    ImmutableHashSet<int>? numbers=null;
                     // 左右の番号と元の行を組にした集合は、同じ値の行を1つにまとめない。SQL では UNION ALL になる。
                     if(this.RowBranches(left) is{} leftNumbers&&this.RowBranches(right) is{} rightNumbers){
                         if(method.Name!="Union"||leftNumbers.Overlaps(rightNumbers)){
                             throw new Unsupported("NATIVE_UNSUPPORTED_QUERY","重複を残す集合どうしは、左右で違う番号を付けた Union だけを書き出せます。",invocation);
                         }
-                        stage=stage with{Operator="Concat"};
-                        this.rowBranches.Add(stage,leftNumbers.Union(rightNumbers));
+                        setOperator="Concat";
+                        numbers=leftNumbers.Union(rightNumbers);
                     }
+                    left=SetBranch(left,setOperator,right:false,invocation);
+                    var stage=new NativeSetOperation(SetBranch(right,setOperator,right:true,invocation),setOperator);
+                    if(numbers is not null){this.rowBranches.Add(stage,numbers);}
                     return left with{Stages=left.Stages.Add(stage)};
                 }
                 if(method.Name=="GroupBy"&&args is [{Expression:LambdaExpressionSyntax{ExpressionBody:{} key}}]){
@@ -1144,8 +1160,14 @@ public sealed partial class NativeDatabaseCompiler{
                         _=>throw new Unsupported("NATIVE_UNSUPPORTED_LINQ","Unsupported LINQ operation or overload: "+method.ToDisplayString(),invocation)
                     };
                     if(preservesRows&&this.rowBranch is{} number){this.rowBranches.Add(stage,[number]);}
-                    if(setOperation&&method.Name=="Select"&&!preservesRows){return query with{Stages=query.Stages.Add(stage).Add(new NativeDistinct())};}
-                    return query with{Stages=query.Stages.Add(stage)};
+                    if(stage is NativeDistinct){
+                        return HasUniqueRows(query)?query:query with{Stages=query.Stages.Add(this.Distinct(method.TypeArguments[0],invocation))};
+                    }
+                    var output=query with{Stages=query.Stages.Add(stage)};
+                    if(stage is not NativeSelect||HasUniqueRows(output)){return output;}
+                    if(!ReturnsSet(method)){this.repeatedRows.Add(stage);return output;}
+                    if(preservesRows){return output;}
+                    return output with{Stages=output.Stages.Add(this.Distinct(method.TypeArguments[1],invocation))};
                 }finally{if(singletonRow is not null){this.singletonRows.Remove(singletonRow);}}
             }
             if(invocation.ArgumentList.Arguments.Count==0&&method.DeclaringSyntaxReferences.FirstOrDefault()?.GetSyntax(cancellationToken) is MethodDeclarationSyntax helper){
@@ -1718,6 +1740,70 @@ public sealed partial class NativeDatabaseCompiler{
             var previous=this.activeRow;
             this.activeRow=Parameters(lambda) is [var parameter]?this.Model(parameter).GetDeclaredSymbol(parameter,cancellationToken):null;
             try{return read();}finally{this.activeRow=previous;}
+        }
+
+        // 重なった行が残りうる射影・連結・結合(IEnumerable の Select・Concat・Join)。
+        private readonly HashSet<NativeQueryStage> repeatedRows=new(ReferenceEqualityComparer.Instance);
+        private bool MayRepeat(NativeQuery query)=>
+            query.Stages.LastOrDefault(static stage=>stage is not(NativeFilter or NativeOrder or NativeTake or NativeLimit)) is{} last&&this.repeatedRows.Contains(last);
+
+        // 同じ行が2つ出ないと証明できる問い合わせか。証明できるのは、1行だけのもの、DISTINCT・UNION・INTERSECT・EXCEPT の後、
+        // GROUP BY のキーを全部返す射影、主キーの列を全部返す1つの表の射影。
+        private static bool HasUniqueRows(NativeQuery query){
+            // 値が決まれば行が1つに決まる列。証明できない間は null。
+            string[]? key=query.Singleton.HasValue?[]:query is{SystemTimeAsOf:null,Table.PrimaryKey:{Length:>0} primary}?[..primary]:null;
+            var all=query.Table?.Columns.Select(static column=>column.Name).ToArray();
+            NativeGroup? group=null;
+            foreach(var stage in query.Stages){
+                switch(stage){
+                    case NativeFilter or NativeOrder or NativeTake or NativeLimit:break;
+                    // 和集合では、左右の行が同じ主キーを持ちうるので、列を全部そろえて初めて1つに決まる。
+                    case NativeSetOperation{Operator:"Union"}:key=all;break;
+                    case NativeDistinct or NativeSetOperation{Operator:"Intersect" or "Except"}:key??=all;break;
+                    case NativeGroup grouping:(key,all,group)=(null,null,grouping);break;
+                    case NativeSelect select:
+                        var names=group is null?key?.Select(name=>Returned(select,new NativeColumnExpression(name)))
+                            :group.Rollup?null:group.Keys.Select(value=>Returned(select,value is NativeSqlOperator{Operator:"GroupCollation",Operands:[var operand,_]}?operand:value));
+                        key=names?.ToArray() is{} returned&&!returned.Contains(null)?returned.OfType<string>().ToArray():null;
+                        all=select.Columns.Select(static column=>column.Name).ToArray();
+                        group=null;
+                        break;
+                    case NativeAggregate:(key,all)=([],["Value"]);break;
+                    default:(key,all)=(null,null);break;
+                }
+            }
+            return key is not null;
+
+            static string? Returned(NativeSelect select,NativeExpression value)=>select.Columns.FirstOrDefault(column=>column.Expression==value)?.Name;
+        }
+
+        // 集合演算の枝。ORDER BY で終わる枝と、かっこが無いと計算の順番が変わる右の枝は、列をそのまま返す射影を重ねて派生表にする。
+        private static NativeQuery SetBranch(NativeQuery query,string operation,bool right,SyntaxNode source){
+            while(true){
+                // 重なりを除く集合演算の枝では、最後の DISTINCT は書き出されない。
+                var stages=operation!="Concat"&&query.Stages.LastOrDefault() is NativeDistinct?query.Stages[..^1]:query.Stages;
+                var ordered=(stages.LastOrDefault() is NativeSelect?stages[..^1]:stages).LastOrDefault() is NativeLimit{Order.IsEmpty:false};
+                if(!ordered&&!(right&&stages.LastOrDefault() is NativeSetOperation inner&&(operation=="Except"||inner.Operator!=operation))){return query;}
+                var names=query.Stages.LastOrDefault(static stage=>stage is NativeSelect or NativeJoin or NativeXmlApply or NativeGroup or NativeAggregate) switch{
+                    NativeSelect select=>select.Columns.Select(static column=>column.Name),
+                    null when query.Table is{} table=>table.Columns.Select(static column=>column.Name),
+                    _=>throw new Unsupported("NATIVE_UNSUPPORTED_QUERY","集合演算の枝が返す列を解決できません。",source)
+                };
+                query=query with{Stages=query.Stages.Add(new NativeSelect([..names.Select(static name=>new NativeProjection(name,new NativeColumnExpression(name)))]))};
+            }
+        }
+
+        // 重なった行を除く。SQL が等しいかどうかを比べられない列があるときは断る。
+        private NativeDistinct Distinct(ITypeSymbol row,SyntaxNode source){
+            var column=row is INamedTypeSymbol{IsTupleType:true} tuple?tuple.TupleElements.FirstOrDefault(element=>Incomparable(element,element.Type))
+                :row.GetMembers().OfType<IPropertySymbol>().FirstOrDefault(property=>Incomparable(property,property.Type)) as ISymbol;
+            if(column is null){return new();}
+            throw new Unsupported("NATIVE_UNSUPPORTED_QUERY","列 "+column.Name+" は SQL で等しいかどうかを比べられない型なので、重なった行を除けません。"
+                +"重なりを残すなら、IEnumerable<行> を返して Enumerable.Select で書いてください。",source);
+
+            bool Incomparable(ISymbol member,ITypeSymbol type)=>UnwrapNullable(type).ToDisplayString()
+                    is "Seamless.Database.SqlXmlValue" or "Microsoft.SqlServer.Types.SqlGeography" or "Microsoft.SqlServer.Types.SqlGeometry"
+                ||SqlColumnDeclarations.Read(member,compilation)?.SqlTypeName is "xml" or "text" or "ntext" or "image" or "geography" or "geometry";
         }
 
         // 重複を残すための番号を付けた射影と、それをつないだ集合。
