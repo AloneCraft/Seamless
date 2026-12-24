@@ -218,7 +218,7 @@ ExternalTransferService(Server)
 
 - **触る既存ファイル**: `…\Database\Database.csproj`、`…\Seamless.nuspec`、`…\Database\Query\ThirdPartyNotices.txt`
 - **すること**
-  - Npgsql 10.0.4 を足す。手元の置き場 `%USERPROFILE%\.nuget\packages\npgsql\10.0.4` にある（事実）。取得は要らない。
+  - Npgsql 10.0.4 は足した（2026-12-24、利用者の許可）。
   - pgsqlparser 2.1.0 を足す。手元に無い（事実）。Google.Protobuf は 3.28.0 だけがあり、下調べの必要な版 3.36.2 は無い。**両方とも取得の許可が要る。**
   - Compile の追加は要らない。Database.csproj の最初の `**/*.cs` は `PostgreSql\` を除いていないので、新しいフォルダーは自動で入る（事実）。足すと二重になる。
 
@@ -247,12 +247,12 @@ ExternalTransferService(Server)
 - 今の時刻は `clock_timestamp() AT TIME ZONE '…'` を1文に1回。
 - 断る: `[a-c]` の形の LIKE、XML、階層、空間型、datetimeoffset（7章の判断しだい）、sql_variant、rowversion。
 
-#### B1 の作り（実装済み。PostgreSQL 18 での確かめは残っている）
+#### B1 の作り（実装済み。PostgreSQL 18 と 19 で確かめた）
 
 **確かめた範囲（PostgreSQL 16.16 の実物。2026-12-24）**
 
-- 共通の正解のうち、C# に変換でき、比べられる138回の呼び出しで同じ答えになった（手続きの23回を含む）。日時の7桁目が答えに出る2件（`AllDates`、`ExtremeDate`）は、6桁までが同じ。7桁目の扱いは7章の判断を待つ。
-- 版16に無い機能を使う9件（`CaseText`、`ReplaceText`、`FindText`、`LikeAnywhere`、`LikeOne`、`LikeUnicodeTail`、`LikeTail`、`LikeEscape`、`LikeNot`）は、ルートが PostgreSQL 19.0 で同じ答えになることを確かめた。18 の実物では、まだ確かめていない。
+- 共通の正解のうち、C# に変換でき、版18では比べられる147回、版16では138回の呼び出しで同じ答えになった（手続きの23回を含む）。日時の7桁目が答えに出る2件（`AllDates`、`ExtremeDate`）は、6桁までが同じ。7桁目の扱いは7章の判断を待つ。
+- 版16に無い機能を使う9件（`CaseText`、`ReplaceText`、`FindText`、`LikeAnywhere`、`LikeOne`、`LikeUnicodeTail`、`LikeTail`、`LikeEscape`、`LikeNot`）は、PostgreSQL 18.7 と 19.0 で同じ答えになることを確かめた。
 - 照合順序 `Latin1_General_100_CI_AS_NOPAD` と `Latin1_General_100_CI_AI_NOPAD` は、後ろの空白の違いを区別したまま、C# と同じ比べ方になる。
 - 断る物: `LikeSet` と `LikeNotSet`（`[ ]` の LIKE）、手続きの一部（B2）、変数や分岐のある関数、再帰の問い合わせ。
 - 試験は `Tests/Database.Query.Tests/PostgreSql/`。環境変数 `SEAMLESS_POSTGRESQL_TEST_CONNECTION` に接続を入れると、使い捨ての DB を作って流す。接続の部品が無いので `psql` を使う。
@@ -350,12 +350,12 @@ ExternalTransferService(Server)
 - datetime2(7) は6桁までしか入らない。7桁目が0でない行があれば止め、表、列、件数を出す。
 - 単一ファイルは psql で流せる形にする。行は `COPY … FROM stdin`。
 
-#### B4 の作り（目録と行の読み取りを実装済み。接続の部品へのつなぎは残っている）
+#### B4 の作り（目録と行の読み取りを実装済み）
 
 **確かめた範囲（PostgreSQL 16.16 の実物。2026-12-24）**
 
 - 型、番号、既定値、主キー、一意の制約と索引、外部キー、分割表、継承、名前の付いた型を持つ DB を作り、目録と、断った理由の全部を確かめた。読んだ目録から取り込みの C# も作れた。試験は `PostgreSqlCatalogs.cs`。
-- 目録は1つの JSON の文字で受け取る（`PostgreSqlCatalogReader.Query`）。接続の部品が無い今は psql で読み、Npgsql を入れた後も同じ SQL を使う。版15、17、18 以上では、まだ流していない。
+- 目録は1つの JSON の文字で受け取る（`PostgreSqlCatalogReader.Query`）。製品は Npgsql で、試験は psql で読む。版16、18、19 で確かめた。15 と 17 では、まだ流していない。
 
 **決めたこと**
 
@@ -369,7 +369,7 @@ ExternalTransferService(Server)
 
 **行の読み取り**（`PostgreSqlImportSource.cs`）と**行の数・大きさ**（`PostgreSqlImportSizer.cs`）
 
-- どちらも `DbConnection` だけを使い、Npgsql の型を書かない。Npgsql を入れた後は、`PostgreSqlVendor.cs` が開いていない接続を渡す。
+- どちらも `DbConnection` だけを使い、Npgsql の型を書かない。`PostgreSqlVendor.cs` が Npgsql の接続を渡す。
 - 1つの読むだけの取引の中で読む。始めに全部の表を `ACCESS SHARE` で押さえる。押さえないと、読む前に `TRUNCATE` された表が、空に見えてしまう。押さえている間、表の読み書きは止めない。表の作り直しや `TRUNCATE` は、読み終えるまで待たせる。
 - 途中で止められる取り込みは、一時表を取引の前に作り、保存されている場所（ctid）の順に2 MB ずつ写す。止めたときは、写し終えた所までが残る。
 - 同じ値にできない値があれば、表、列、理由、行の場所（ctid）を示して、取り込み全体を止める。値を変えたり、切ったり、行を飛ばしたりはしない。
@@ -384,16 +384,20 @@ ExternalTransferService(Server)
 - varchar(n) の長さは n のままにする。PostgreSQL は文字の数、取り込んだ後は UTF-16 の数で数えるので、絵文字などは2つになる。長さを 2n に広げると、元の DB が断る長い文字を、取り込んだ後は受け付けてしまう。書き出しても元の宣言に戻らない。長さいっぱいに絵文字の入った値は少ないと見て、その値があるときだけ止める方を選んだ。
 - char(n) の後ろの空白は、UTF-16 の長さで n にそろえ直す。後ろの空白は比べるときに無視するので、同じ値である。
 - 行の数の目安は `pg_class.reltuples`。分割表は、分けた先だけを足す。`ANALYZE` をしたことの無い表は、目安を出さない。
-- 確かめ方: 試験は psql を開いたまま使う小さな接続（`PsqlConnection.cs`）で、版16の実物に流す。**Npgsql を通した読み取りは、まだ確かめていない。** 値の型は Npgsql 10 の説明に合わせてあるが、入れた後に同じ試験を流し直す。UTF-8 でない DB では、長さを SQL ではなく読んだ後に確かめる。この道も、まだ試験していない。
+- 確かめ方: `PostgreSqlImports.cs` が、Npgsql で実物から読み、全部の型の端の値、止める値19通り、途中で止めた後の行、不足する参照の数を確かめる。UTF-8 でない DB では、長さを SQL ではなく読んだ後に確かめる。この道は、まだ試験していない。
 
-**試験の結果（2026-12-24、Linux、PostgreSQL 16.16、`Database.Query.Tests` の全体）**
+#### B7 の作り（接続と取り込みを実装済み。書き出しは残っている）
 
-- 合格 910件。このうち行の読み取りと大きさは6件。
-- 不合格 3件。2件は SQL Server の接続が無いため（`AdventureWorksSalesPersonViewsMatchSqlServer`）。1件は、版16に無い機能を使う9つの定義を含む答えの比較（`PostgreSqlGivesTheAnswersOfSqlServer`）。
-- 飛ばされた物 68件。
-- 未実行: 行の読み取りと外部キーの直しの、版18と19での確かめ。Npgsql を通した読み取り。UTF-8 でない DB。Manager の画面からの取り込み。
+`Seamless/SeamlessManager/Server/PostgreSqlVendor.cs`。書き出し（B3）ができるまで `ExternalVendor.All` に入れないので、画面には出ない。書き出しの口は「まだできません」と断る。
 
-**まだできないこと**: CHECK、計算列、式や条件の付いた索引、ビュー、関数、手続き。どれも SQL を読む部品（B5・B6）が要る。`IViewTranslator.For` に PostgreSQL が無いので、`SqlOrigin` を付けた目録からは、まだ C# を作れない。行の読み取り（`PostgreSqlImportSource.cs`）は、接続の部品（Npgsql）を入れてから作る。
+- 接続文字列に `SSL Mode` が無ければ `VerifyFull` にする（7章の案）。Npgsql の初期値は、証明書を確かめない。
+- パスワード（証明書の鍵のパスワードも）が接続文字列にあれば断る。サーバーを2つ以上並べた指定も断る。続けて開く接続が別のサーバーへ行くと、表の形と行が食い違うため。
+- 失敗の文: ログインできない、DB が無い、pg_hba.conf が断った、権限が足りない、相手がいない、証明書を確かめられない、暗号化を受け付けない、接続の数が上限、起動中、時間の上限。サーバーの文の言葉は設定で変わるので、番号で見分ける。
+- 確かめたこと（版18.7 の実物、使い捨ての試験）: 接続文字列の組、上の失敗のうち7つ、20000行の表2つと空の表の取り込み（途中で止められる形と普通の形）、行ごとの権限で見えない行がある利用者、NaN のある表。この試験は `Tests/Management.Tests` に置く必要があり、まだリポジトリに入れていない。
+
+**共通の部分に残ること**: スキーマの名前が C# の予約語（PostgreSQL の初めからある `public` など）だと、取り込みの最後の組み立てが失敗する。`Shared/Database.Generation/DatabaseSchemaGeneration.cs` が、`@public` の `@` を含む名前をファイル名に使うため（`The hintName … contains an invalid character '@'`）。`DatabaseContainerGenerator` の出力も組み立てられない。直るまで、`public` に表がある DB は取り込めない。
+
+**まだできないこと**: CHECK、計算列、式や条件の付いた索引、ビュー、関数、手続き。どれも SQL を読む部品（B5・B6）が要る。`IViewTranslator.For` に PostgreSQL が無いので、`SqlOrigin` を付けた目録からは、まだ C# を作れない。
 
 #### B4 の要点
 
@@ -401,7 +405,7 @@ ExternalTransferService(Server)
 - `row_security=off` で権限が足りなければ PostgreSQL が失敗を返す。行が黙って減ることはない。この失敗は `Explain` で日本語にする。
 - 型の対応は下調べ pg-import の表のとおり。対応の無い型の列を持つ表は、表ごと外して理由を出す。
 - 途中まで取り込む機能は、一時表を先に作ってから読み取りの取引を始める。一時表を作る権限が無い接続では、この機能だけ使えないと知らせる。
-- 無限大の日付は、Npgsql の既定では最小値や最大値に置き換わる（私の知識。未確認）。読む SQL の側で `isfinite` を調べて止める。NaN、紀元前、24:00:00 も同じ場所で止める。
+- 無限大の日付は、読む SQL の側で `isfinite` を調べて止める。NaN、紀元前、24:00:00 も同じ場所で止める。
 - 一意の制約に NULL を許す列があり、`NULLS NOT DISTINCT` でないもの。PostgreSQL は NULL を何個でも許す。SeamlessDB の一意索引は NULL も1つの値として数え、2個目を断る（`InProcessDatabaseAdapter.EqualityIndexes.cs:173`、`:252`）。行が入らなくなるので、この制約は取り込まずに知らせる。
 - 大文字と小文字だけが違う名前が同じスキーマにあれば断る。
 
@@ -494,6 +498,5 @@ ExternalTransferService(Server)
 
 - 4-6 の関数の訳の型。今の生成部の戻り値に合わせて A2 が固める。
 - 一意の**制約**の検査。今の生成部は、行の変更で重複を断る検査は未対応と知らせている（`CSharpDatabaseGenerator.cs:345`）。一意の**索引**とは扱いが違う。PostgreSQL の UNIQUE 制約をどちらへ入れるかは B4 が決める。
-- Npgsql の無限大の扱いと、読み取り専用の取引での一時表。実物があれば最初に確かめる。
 - 主キーの大小の比較や範囲検索が、文字のキーで何を使うか。等しいかどうかだけを読んだ。
 - 下調べの件数（手続き131本中37本、式130件）は数え直していない。
