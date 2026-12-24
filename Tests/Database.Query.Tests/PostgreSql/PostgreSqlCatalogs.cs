@@ -162,7 +162,7 @@ public sealed class PostgreSqlCatalogs(ITestOutputHelper output){
     [InlineData("timestamp","now()",null)]
     [InlineData("date","'2020-01-01'::date",null)]
     [InlineData("float8","0.1",null)]
-    [InlineData("text","NULL::text","(NULL)")]
+    [InlineData("text","NULL::text","NULL")]
     public void DefaultsWithTheSameValue(string type,string sql,string? expected)=>
         Assert.Equal(expected,PostgreSqlTypes.Default(sql,PostgreSqlTypes.Map(type,-1,true,out _)!)?.ToSql());
 
