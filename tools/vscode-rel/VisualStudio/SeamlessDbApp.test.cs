@@ -23,6 +23,8 @@ internal static class SeamlessDbAppTests{
         public void OpenDocument(string path,int start,int length)=>this.Opened=path+"|"+start+"|"+length;
         public void StartDevelopment(){}
         public void NewSolution(){}
+        internal string Created;
+        public void CreateHere(string name,bool sample,bool rename,JObject then)=>this.Created=name+"|"+sample+"|"+rename+"|"+then.Value<string>("view");
     }
     internal static void Run(){
         var root=Path.Combine(Path.GetTempPath(),"seamless-app-"+Guid.NewGuid().ToString("N"));
@@ -34,6 +36,12 @@ internal static class SeamlessDbAppTests{
             Check(!SeamlessDbAppBridge.IsSolutionFolder(root),"ソリューションのないフォルダーを受け入れました。");
             File.WriteAllText(Path.Combine(root,"Shop.slnx"),"");
             Check(SeamlessDbAppBridge.IsSolutionFolder(root),"4プロジェクト構成を見分けられません。");
+            var empty=Path.Combine(root,"empty","Import2");
+            Directory.CreateDirectory(empty);
+            File.WriteAllText(Path.Combine(empty,"Import2.slnx"),"<Solution />");
+            Check(SeamlessDbAppBridge.IsEmptyPlace(empty)&&!SeamlessDbAppBridge.IsEmptyPlace(root),"作れる空の場所を見分けられません。");
+            var renamed=SeamlessDbAppBridge.RenameSolution(empty,Path.Combine(root,"empty","AdventureWorks2016"));
+            Check(!Directory.Exists(empty)&&File.Exists(Path.Combine(renamed,"AdventureWorks2016.slnx")),"フォルダーと .slnx の名前を変えられません。");
             File.WriteAllText(Path.Combine(root,"Shop.Schema","Views.cs"),"");
             BridgeAsync(root).GetAwaiter().GetResult();
             Exception failure=null;
@@ -90,6 +98,8 @@ internal static class SeamlessDbAppTests{
         Check(!(await Host("{type:'host',id:6,action:'openSource',params:{file:'../Shop.slnx'}}")).Value<bool>("ok"),"Schema プロジェクトの外を開きました。");
         Check(!(await Host("{type:'host',id:8,action:'openSource',params:{file:'Program.cs',project:'Server'}}")).Value<bool>("ok"),"許していないプロジェクトを開きました。");
         Check(!(await Host("{type:'host',id:7,action:'openEverything'}")).Value<bool>("ok"),"知らない操作を受け入れました。");
+        var made=await Host("{type:'host',id:9,action:'createHere',params:{name:'A',sample:false,rename:true,then:{view:'取り込み'}}}");
+        Check(made.Value<string>("result")=="reopening"&&host.Created=="A|False|True|取り込み","作る操作を渡せません。");
         Console.WriteLine("PASS: page protocol, cancellation, registered connections and files");
     }
     // 実際の WebView2 に本物の画面を読ませ、最初の要求と返事を確かめる。窓は画面の外に置き、前に出さない。

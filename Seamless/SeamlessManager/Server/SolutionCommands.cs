@@ -4,7 +4,7 @@ namespace Seamless.Management.Server;
 /// <summary>両 IDE から使う、ソリューションのビルドと Server への指示。</summary>
 internal static class SolutionCommands{
     internal static Task BuildAsync(DevelopmentProjects projects,string configuration,CancellationToken cancellation)=>
-        DotnetAsync(["build",Path.Combine(projects.Root,projects.Name+".slnx"),"-c",configuration,"-nologo","-v","quiet","-p:NuGetAudit=false"],projects.Root,"ソリューションをビルドできませんでした。",cancellation);
+        DotnetAsync(["build",projects.Solution,"-c",configuration,"-nologo","-v","quiet","-p:NuGetAudit=false"],projects.Root,"ソリューションをビルドできませんでした。",cancellation);
     internal static async Task DotnetAsync(string[] arguments,string directory,string failure,CancellationToken cancellation){
         var start=new ProcessStartInfo("dotnet"){WorkingDirectory=directory,UseShellExecute=false,CreateNoWindow=true,RedirectStandardOutput=true,RedirectStandardError=true};
         foreach(var argument in arguments){start.ArgumentList.Add(argument);}

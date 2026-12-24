@@ -1,6 +1,22 @@
-import { 要素, ボタン, 入れ替え, 作業欄 } from '../dom.js';
+import { 要素, ボタン, 入れ替え, 作業欄, 確認 } from '../dom.js';
 import { IDE } from '../host.js';
 import { 次の一手 } from '../menu.js';
+
+/** 行の取り込みが途中で終わったときの案内。消す物を見せてから片付け、取り込み直せるようにする。 */
+export function 途中の取り込み(状態, 文脈, 作業, 済んだら) {
+    const 物 = 状態.interruptedImport ?? [];
+    if (物.length === 0) {
+        return null;
+    }
+    const 一覧 = () => 要素('ul', {}, 物.map(名 => 要素('li', {}, 名)));
+    return 要素('div', {}, 要素('p.注意', {}, '取り込みが途中で止まりました。残ったものを片付けると、もう一度取り込めます。'),
+        要素('div.道具', {}, ボタン('片付けてやり直す', async () => {
+            if (await 確認('取り込みの残りを消します', 要素('div', {}, 一覧(), 要素('p.薄い', {}, '取り込み元の DB は変わりません。')), [{ 文: '消す', 値: true, 組: '危険' }])
+                && await 作業.実行('片付けています。', () => 文脈.要求('discardInterruptedImport', { confirmed: true }))) {
+                済んだら();
+            }
+        })));
+}
 
 async function 描く(場所, 引数, 文脈) {
     const 作業 = 作業欄();
@@ -13,6 +29,11 @@ async function 描く(場所, 引数, 文脈) {
             return;
         }
         const { production: 運用 } = 状態;
+        const 途中 = 途中の取り込み(状態, 文脈, 作業, () => 文脈.開く('取り込み'));
+        if (途中) {
+            入れ替え(中, 途中);
+            return;
+        }
         const 手 = 次の一手(状態);
         const 内容 = {
             取り込みか記述: ['このソリューションには、まだ表がありません。', 'SQL Server にある DB を取り込むか、Schema.cs に表を書きます。',

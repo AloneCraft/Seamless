@@ -26,6 +26,9 @@ function fakeVscode(folders) {
         }
     };
 }
+function fakeContext(stored = {}) {
+    return { subscriptions: [], globalState: { get: key => stored[key], update: async (key, value) => { stored[key] = value; } } };
+}
 function create(folders, answers, calls = []) {
     return new SeamlessDbExplorerProvider(fakeVscode(folders), 'Server.dll', {
         isSolution: root => root === folder.uri.fsPath,
@@ -133,8 +136,11 @@ test('エディターからのクエリは、選択範囲を開発用で実行�
         createTreeView() { },
         activeTextEditor: { selection: { isEmpty: false }, document: { languageId: 'csharp', uri: folder.uri, getText: range => range ? 'q.Orders' : '全文' } }
     };
-    const provider = register(vscode, { subscriptions: [] }, 'Server.dll', (...values) => opened.push(values.slice(3, 5)));
+    const provider = register(vscode, fakeContext(), 'Server.dll', (...values) => opened.push(values.slice(3, 5)));
     provider.isSolution = () => true;
+    // 開いた直後に、SeamlessDB のソリューションの画面が出る。
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(opened.splice(0), [['G:\\Shop', undefined]]);
     await handlers.get('seamless.runSelectionQuery')();
     await handlers.get('seamless.showBackups')({ solutionRoot: 'G:\\Shop', target: 'production' });
     assert.deepEqual(opened[0], ['G:\\Shop', { view: 'クエリ', target: 'development', args: { code: 'q.Orders', relational: false, run: true } }]);
@@ -145,7 +151,7 @@ test('Server が起動または停止したら、続けて起きた分をまと�
     const vscode = fakeVscode([folder]);
     vscode.commands = { registerCommand() { } };
     vscode.window = { createTreeView() { } };
-    const context = { subscriptions: [] };
+    const context = fakeContext();
     const provider = register(vscode, context, 'Server.dll', () => { });
     let refreshed = 0;
     provider.refresh = () => refreshed++;
@@ -155,4 +161,120 @@ test('Server が起動または停止したら、続けて起きた分をまと�
     assert.equal(refreshed, 0);
     await new Promise(resolve => setTimeout(resolve, 500));
     assert.equal(refreshed, 1);
+});
+
+function temporary(context) {
+    const base = fs.mkdtempSync(path.join(os.tmpdir(), 'seamless-new-'));
+    context.after(() => fs.rmSync(base, { recursive: true, force: true }));
+    return base;
+}
+function write(root, file, text = '') {
+    fs.mkdirSync(path.dirname(path.join(root, file)), { recursive: true });
+    fs.writeFileSync(path.join(root, file), text);
+}
+function projects(root, name) {
+    for (const role of ['Schema', 'Server', 'Client', 'Migration']) {
+        write(root, path.join(name + '.' + role, name + '.' + role + '.csproj'));
+    }
+}
+
+test('ソリューション名が DB の名前と違っても、4プロジェクトを含んでいれば認識する', context => {
+    const root = temporary(context);
+    projects(root, 'AdventureWorks2016');
+    write(root, 'Import2.slnx', '<Solution/>');
+    assert.equal(isSeamlessSolutionFolder(root), false);
+    write(root, 'Import2.slnx', '<Solution><Project Path="AdventureWorks2016.Schema/AdventureWorks2016.Schema.csproj"/></Solution>');
+    assert.equal(isSeamlessSolutionFolder(root), true);
+});
+
+test('作れる空の場所は、空のフォルダーか、プロジェクトの無いソリューションだけ', context => {
+    const { isEmptyPlace } = require('./newSolution');
+    const base = temporary(context);
+    const place = (name, files) => {
+        const root = path.join(base, name);
+        fs.mkdirSync(root);
+        for (const [file, text] of Object.entries(files)) {
+            write(root, file, text);
+        }
+        return isEmptyPlace(root);
+    };
+    assert.equal(place('empty', {}), true);
+    assert.equal(place('git', { '.git/config': '' }), true);
+    assert.equal(place('solution', { 'A.slnx': '<Solution/>', 'README.md': '' }), true);
+    assert.equal(place('used', { 'A.slnx': '<Solution><Project Path="x/x.csproj"/></Solution>' }), false);
+    assert.equal(place('code', { 'src/app/app.csproj': '' }), false);
+    assert.equal(place('other', { 'index.html': '' }), false);
+});
+
+test('名前を変えて作るときは、フォルダーを閉じた後でフォルダーと .slnx を変え、開き直して続きを出す', async context => {
+    const { createHere, resume } = require('./newSolution');
+    const base = temporary(context);
+    const from = path.join(base, 'Import2');
+    write(from, 'Import2.slnx', '<Solution/>');
+    write(from, 'Import2.slnLaunch', '[]');
+    const executed = [];
+    const requests = [];
+    const stored = {};
+    const state = fakeContext(stored).globalState;
+    const vscode = {
+        Uri: { file: fsPath => ({ fsPath }) }, ProgressLocation: {}, workspace: { workspaceFolders: [{ uri: { fsPath: from } }] },
+        commands: { executeCommand: async (...values) => executed.push(values) },
+        window: { withProgress: (_, run) => run(), showErrorMessage: message => assert.fail(message) }
+    };
+    const connect = async (root, use) => use({ request: async (method, params) => requests.push([root, method, params]) });
+    const then = { view: '取り込み', args: { 元: { server: 'localhost', database: 'AdventureWorks2016', password: '秘密' } } };
+    assert.equal(await createHere(vscode, state, connect, from, { name: 'AdventureWorks2016', sample: false, rename: true, then }), 'reopening');
+    assert.deepEqual(executed, [['workbench.action.closeFolder']]);
+    assert.ok(!JSON.stringify(stored).includes('秘密'), 'パスワードを保存しました。');
+
+    // 閉じる前の窓では実行しない。
+    assert.equal(await resume(vscode, state, connect, () => assert.fail()), false);
+    vscode.workspace.workspaceFolders = undefined;
+    assert.equal(await resume(vscode, state, connect, () => assert.fail()), true);
+    const to = path.join(base, 'AdventureWorks2016');
+    assert.deepEqual(fs.readdirSync(to).sort(), ['AdventureWorks2016.slnLaunch', 'AdventureWorks2016.slnx']);
+    assert.ok(!fs.existsSync(from));
+    assert.deepEqual(requests, [[to, 'createSolution', { name: 'AdventureWorks2016', sample: false }]]);
+    assert.equal(executed.at(-1)[0], 'vscode.openFolder');
+
+    vscode.workspace.workspaceFolders = [{ uri: { fsPath: to } }];
+    const shown = [];
+    assert.equal(await resume(vscode, state, connect, (root, next) => shown.push([root, next.view, next.args.元.database])), true);
+    assert.deepEqual(shown, [[to, '取り込み', 'AdventureWorks2016']]);
+    assert.equal(await resume(vscode, state, connect, () => assert.fail()), false);
+});
+
+test('名前を変えないときは、その場で作る', async () => {
+    const { createHere } = require('./newSolution');
+    const requests = [];
+    const connect = async (root, use) => use({ request: async (method, params) => requests.push([root, method, params]) });
+    assert.equal(await createHere({}, {}, connect, 'G:\\Shop', { name: 'Shop', sample: true, rename: false }), 'created');
+    assert.deepEqual(requests, [['G:\\Shop', 'createSolution', { name: 'Shop', sample: true }]]);
+});
+
+test('開いた直後に、空の場所なら画面を1回出し、関係のない場所では出さない', async context => {
+    const base = temporary(context);
+    fs.mkdirSync(path.join(base, 'empty'));
+    write(path.join(base, 'web'), 'index.html');
+    const activate = async name => {
+        const root = path.join(base, name);
+        const vscode = fakeVscode([{ name, uri: { scheme: 'file', fsPath: root } }]);
+        vscode.commands = { registerCommand() { } };
+        vscode.window = { createTreeView() { } };
+        const opened = [];
+        register(vscode, fakeContext(), 'Server.dll', (...values) => opened.push(values[3]));
+        await new Promise(resolve => setImmediate(resolve));
+        return opened;
+    };
+    assert.deepEqual(await activate('empty'), [path.join(base, 'empty')]);
+    assert.deepEqual(await activate('web'), []);
+});
+
+test('DB の名前は、使えない文字だけを変えてプロジェクト名にする', async () => {
+    const { ソリューション名, 接続の要求 } = await import('./ui/connection.js');
+    const names = ['AdventureWorks2016', '販売 管理', '2024Sales', 'a.b-c.2'].map(ソリューション名);
+    assert.deepEqual(names, ['AdventureWorks2016', '販売_管理', '_2024Sales', 'a.b_c._2']);
+    const request = 接続の要求({ server: 'a"b', windows: false, user: 'sa', password: 'x', trust: false });
+    assert.equal(request.connectionString, 'Data Source="a""b";Encrypt=True;TrustServerCertificate=False;User ID="sa"');
+    assert.equal(request.password, 'x');
 });

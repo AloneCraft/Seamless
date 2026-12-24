@@ -34,7 +34,7 @@
   "sources": [
     {
       "modifiers": [
-        { "condition": "(!empty)", "exclude": ["SeamlessDbApp.Schema/EmptyDatabase.cs"] }
+        { "condition": "(sample)", "exclude": ["SeamlessDbApp.Schema/EmptyDatabase.cs"] }
       ],
       "exclude": [
         "**/[Bb]in/**",
@@ -47,12 +47,12 @@
     }
   ],
   "symbols": {
-    "empty": {
+    "sample": {
       "type": "parameter",
       "datatype": "bool",
       "defaultValue": "false",
-      "displayName": "外部 DB 取込用に空の構成を作成",
-      "description": "商品テーブルとサンプル操作を含めずに 4 プロジェクトを生成します。"
+      "displayName": "【見本】商品の表と操作の例を入れる",
+      "description": "まず試すときの見本です。入れなければ、表のない空の構成を作ります (SQL Server からの取り込みもできます)。"
     },
     "projectIdentifier": {
       "type": "derived",

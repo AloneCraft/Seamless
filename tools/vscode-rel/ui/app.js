@@ -2,6 +2,7 @@ import { 要素, ボタン, 入れ替え } from './dom.js';
 import { 要求, 管理, 知らせを受ける, 準備完了, VSCodeである } from './host.js';
 import { 主な画面, 組々 } from './menu.js';
 import * as ホーム from './views/home.js';
+import * as 作成 from './views/create.js';
 import * as データ from './views/data.js';
 import * as クエリ from './views/query.js';
 import * as 公開 from './views/release.js';
@@ -11,7 +12,7 @@ import * as 管理設定 from './views/admin.js';
 import * as 観測 from './views/observe.js';
 import * as 関係 from './views/design.js';
 
-const 画面表 = Object.assign({}, ...[ホーム, データ, クエリ, 公開, 転送, 保全, 管理設定, 観測, 関係].map(部品 => 部品.画面));
+const 画面表 = Object.assign({}, ...[ホーム, 作成, データ, クエリ, 公開, 転送, 保全, 管理設定, 観測, 関係].map(部品 => 部品.画面));
 const 案内 = document.getElementById('案内');
 const 見出し = document.getElementById('見出し');
 const 本体 = document.getElementById('本体');
@@ -22,6 +23,8 @@ let 状態 = null;
 let 選択中 = null;
 let 描いた回 = 0;
 let くわしい = false;
+// SeamlessDB をまだ作っていない場所では、作る画面だけを出す。
+let 未作成 = false;
 
 /** 画面へ渡す道具。対象は、画面を開いた時点のものに固定する。 */
 const 文脈 = 対象 => ({
@@ -39,6 +42,14 @@ const 文脈 = 対象 => ({
         return 候補[0];
     },
     開く: (画面, 引数, 先 = 対象) => 開く(画面, 引数, 先),
+    async 作成した(次) {
+        未作成 = false;
+        閉じる('作成||{}');
+        document.body.classList.toggle('一覧なし', VSCodeである);
+        案内.hidden = VSCodeである;
+        await 案内を更新();
+        開く(次.view, 次.args);
+    },
     更新: () => 案内を更新()
 });
 
@@ -88,6 +99,9 @@ function 選ぶ(鍵) {
 }
 function 閉じる(鍵) {
     const 項目 = 開いた.get(鍵);
+    if (!項目) {
+        return;
+    }
     if (項目.操作?.閉じてよいか && !項目.操作.閉じてよいか()) {
         選ぶ(鍵);
         return;
@@ -101,7 +115,7 @@ function 閉じる(鍵) {
         if (残り) {
             選ぶ(残り);
         } else {
-            開く('ホーム');
+            開く(未作成 ? '作成' : 'ホーム');
         }
     }
 }
@@ -113,6 +127,9 @@ function 状態の文(情報) {
     return 情報.running ? '稼働中' : '停止中';
 }
 async function 案内を更新() {
+    if (未作成) {
+        return;
+    }
     const 今 = ++描いた回;
     try {
         状態 = await 要求('applicationStatus');
@@ -184,6 +201,17 @@ if (VSCodeである) {
     document.body.classList.add('一覧なし');
     案内.hidden = true;
 }
-await 案内を更新();
-開く('ホーム');
+try {
+    未作成 = (await 要求('workspaceStatus')).database === null;
+} catch {
+    // 古い形のソリューションなどは、これまでどおりホームを出して、そこで理由を示す。
+}
+if (未作成) {
+    document.body.classList.add('一覧なし');
+    案内.hidden = true;
+    開く('作成');
+} else {
+    await 案内を更新();
+    開く('ホーム');
+}
 準備完了();

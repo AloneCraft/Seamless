@@ -37,6 +37,8 @@ public sealed class SeamlessDbToolWindow:ToolWindowPane,ISeamlessDbHost{
     private readonly System.Windows.Threading.DispatcherTimer changed=new System.Windows.Threading.DispatcherTimer{Interval=TimeSpan.FromMilliseconds(300)};
     private string root;
     private Tuple<string,object,string> requested;
+    // 作るために閉じて開き直す間は、ソリューションの出入りに反応しない。
+    private bool creating;
 
     public SeamlessDbToolWindow():base(null){
         this.Caption="SeamlessDB";
@@ -97,17 +99,24 @@ public sealed class SeamlessDbToolWindow:ToolWindowPane,ISeamlessDbHost{
         var folder=OpenedFolder();
         return folder!=null&&SeamlessDbAppBridge.IsSolutionFolder(folder)?folder:null;
     }
+    /// <summary>画面を出す場所。SeamlessDB のソリューションか、これから作れる空の場所。</summary>
+    internal static string CurrentPageRoot(){
+        ThreadHelper.ThrowIfNotOnUIThread();
+        var folder=OpenedFolder();
+        return folder!=null&&(SeamlessDbAppBridge.IsSolutionFolder(folder)||SeamlessDbAppBridge.IsEmptyPlace(folder))?folder:null;
+    }
     /// <summary>開いているソリューションまたはフォルダー。</summary>
     private static string OpenedFolder(){
         ThreadHelper.ThrowIfNotOnUIThread();
-        var solution=(ServiceProvider.GlobalProvider.GetService(typeof(EnvDTE.DTE)) as EnvDTE.DTE)?.Solution?.FullName;
-        if(string.IsNullOrEmpty(solution)){return null;}
-        return File.Exists(solution)?Path.GetDirectoryName(solution):solution;
+        // フォルダーを開いたときも、そのフォルダーが返る。
+        if(ServiceProvider.GlobalProvider.GetService(typeof(SVsSolution)) is not IVsSolution solution||
+            ErrorHandler.Failed(solution.GetSolutionInfo(out var folder,out _,out _))||string.IsNullOrEmpty(folder)){return null;}
+        return folder.TrimEnd(Path.DirectorySeparatorChar);
     }
     // 開いていないときは、作る・開くのボタンを出す。親のフォルダーを開いたときは、下のソリューションも並べる。
     private void ShowStart(){
         ThreadHelper.ThrowIfNotOnUIThread();
-        this.Show("SeamlessDB のソリューションを開くと、ここで DB を操作できます。");
+        this.Show("SeamlessDB のソリューションを開くと、ここで DB を操作できます。空のフォルダーか空のソリューションを開くと、そこに作れます。");
         var folder=OpenedFolder();
         if(folder!=null&&Directory.Exists(folder)){
             foreach(var child in Directory.GetDirectories(folder).Where(SeamlessDbAppBridge.IsSolutionFolder)){
@@ -146,7 +155,8 @@ public sealed class SeamlessDbToolWindow:ToolWindowPane,ISeamlessDbHost{
     }
     private void Reload(){
         ThreadHelper.ThrowIfNotOnUIThread();
-        var current=CurrentSolutionRoot();
+        if(this.creating){return;}
+        var current=CurrentPageRoot();
         if(current!=null&&current==this.root){return;}
         this.CloseView();
         this.root=current;
@@ -160,10 +170,8 @@ public sealed class SeamlessDbToolWindow:ToolWindowPane,ISeamlessDbHost{
     private async Task StartAsync(string solutionRoot){
         await ThreadHelper.JoinableTaskFactory.SwitchToMainThreadAsync();
         try{
-            var folder=Path.GetDirectoryName(typeof(SeamlessDbToolWindow).Assembly.Location);
-            var serverFile=Path.Combine(folder,"server-path.txt");
-            var server=File.Exists(serverFile)?File.ReadAllText(serverFile).Trim():"";
-            var ui=Path.Combine(folder,"ui");
+            var server=ServerPath();
+            var ui=Path.Combine(ExtensionFolder,"ui");
             if(!File.Exists(server)||!Directory.Exists(ui)){throw new FileNotFoundException("拡張機能のファイルが足りません。拡張機能を入れ直してください。");}
             var control=new WebView2();
             this.view=control;
@@ -279,6 +287,67 @@ public sealed class SeamlessDbToolWindow:ToolWindowPane,ISeamlessDbHost{
     void ISeamlessDbHost.NewSolution(){
         ThreadHelper.ThrowIfNotOnUIThread();
         (ServiceProvider.GlobalProvider.GetService(typeof(EnvDTE.DTE)) as EnvDTE.DTE)?.ExecuteCommand("File.NewProject");
+    }
+    private static string ExtensionFolder=>Path.GetDirectoryName(typeof(SeamlessDbToolWindow).Assembly.Location);
+    private static string ServerPath(){
+        var file=Path.Combine(ExtensionFolder,"server-path.txt");
+        return File.Exists(file)?File.ReadAllText(file).Trim():"";
+    }
+    void ISeamlessDbHost.CreateHere(string name,bool sample,bool rename,JObject then){
+        var folder=this.root;
+        ThreadHelper.JoinableTaskFactory.RunAsync(()=>this.CreateHereAsync(folder,name,sample,rename,then)).FileAndForget("seamlessdb/create");
+    }
+    // 開いたままでは名前もソリューションの中身も変えられないので、閉じてから作り、開き直す。
+    private async Task CreateHereAsync(string folder,string name,bool sample,bool rename,JObject then){
+        await ThreadHelper.JoinableTaskFactory.SwitchToMainThreadAsync();
+        // 画面への返事を送り終えてから、画面を片付ける。
+        await Task.Yield();
+        if(ServiceProvider.GlobalProvider.GetService(typeof(SVsSolution)) is not IVsSolution solution){return;}
+        var target=folder;
+        this.creating=true;
+        try{
+            this.CloseView();
+            this.root=null;
+            this.Show("「"+name+"」を作っています。");
+            ErrorHandler.ThrowOnFailure(solution.CloseSolutionElement((uint)__VSSLNSAVEOPTIONS.SLNSAVEOPT_SaveIfDirty,null,0));
+            if(rename){
+                var to=Path.Combine(Path.GetDirectoryName(folder),name);
+                // Visual Studio が今のフォルダーを掴んだままだと、名前を変えられない。
+                Directory.SetCurrentDirectory(Path.GetDirectoryName(folder));
+                for(var count=0;;count++){
+                    try{target=SeamlessDbAppBridge.RenameSolution(folder,to);break;}
+                    catch(Exception error)when(error is IOException or UnauthorizedAccessException){
+                        // 閉じた直後は、掴んでいたものが少し遅れて離れる。
+                        if(count<20&&!Directory.Exists(to)){await Task.Delay(250);await ThreadHelper.JoinableTaskFactory.SwitchToMainThreadAsync();continue;}
+                        if(!Ask("名前を変えられませんでした。今の名前のまま作りますか？\n"+error.Message)){return;}
+                        break;
+                    }
+                }
+            }
+            using(var client=new SeamlessDbBridgeClient(ServerPath(),target)){
+                await client.RequestAsync("createSolution",new{name,sample});
+            }
+            await ThreadHelper.JoinableTaskFactory.SwitchToMainThreadAsync();
+            this.requested=Tuple.Create(then.Value<string>("view")??"ホーム",(object)(then["args"] as JObject??new JObject()),(string)null);
+        }catch(Exception error){
+            await ThreadHelper.JoinableTaskFactory.SwitchToMainThreadAsync();
+            VsShellUtilities.ShowMessageBox(ServiceProvider.GlobalProvider,"作れませんでした。\n"+error.Message,"SeamlessDB",
+                OLEMSGICON.OLEMSGICON_CRITICAL,OLEMSGBUTTON.OLEMSGBUTTON_OK,OLEMSGDEFBUTTON.OLEMSGDEFBUTTON_FIRST);
+        }finally{
+            await ThreadHelper.JoinableTaskFactory.SwitchToMainThreadAsync();
+            var file=Directory.Exists(target)?Directory.GetFiles(target,"*.slnx").FirstOrDefault():null;
+            this.creating=false;
+            if(file!=null){ErrorHandler.ThrowOnFailure(solution.OpenSolutionFile(0,file));}
+            else if(solution is IVsSolution7 folders){folders.OpenFolder(target);}
+            this.Reload();
+            this.OpenRequested();
+        }
+    }
+    private static bool Ask(string text){
+        ThreadHelper.ThrowIfNotOnUIThread();
+        const int yes=6;
+        return VsShellUtilities.ShowMessageBox(ServiceProvider.GlobalProvider,text,"SeamlessDB",
+            OLEMSGICON.OLEMSGICON_QUERY,OLEMSGBUTTON.OLEMSGBUTTON_YESNO,OLEMSGDEFBUTTON.OLEMSGDEFBUTTON_SECOND)==yes;
     }
     void ISeamlessDbHost.OpenDocument(string path,int start,int length){
         ThreadHelper.ThrowIfNotOnUIThread();

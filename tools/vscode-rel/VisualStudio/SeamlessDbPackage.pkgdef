@@ -5,6 +5,12 @@
 "CodeBase"="$PackageFolder$\SeamlessDbPackage.dll"
 "AllowsBackgroundLoad"=dword:00000001
 
+[$RootKey$\AutoLoadPackages\{F1536EF8-92EC-443C-9ED7-FDADF150DA82}]
+"{8A6E4D12-5B3C-4E91-9A2F-7C1D3E5F8B01}"=dword:00000002
+
+[$RootKey$\AutoLoadPackages\{4646B819-1AE0-4E79-97F4-8A8176FDD664}]
+"{8A6E4D12-5B3C-4E91-9A2F-7C1D3E5F8B01}"=dword:00000002
+
 [$RootKey$\Menus]
 "{8A6E4D12-5B3C-4E91-9A2F-7C1D3E5F8B01}"=", Menus.ctmenu, 1"
 

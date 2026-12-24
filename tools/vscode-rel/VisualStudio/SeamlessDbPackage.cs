@@ -2,8 +2,10 @@ using System;
 using System.ComponentModel.Design;
 using System.Runtime.InteropServices;
 using System.Threading;
+using Microsoft.VisualStudio;
 using Microsoft.VisualStudio.Shell;
 using Microsoft.VisualStudio.Shell.Interop;
+using SolutionEvents=Microsoft.VisualStudio.Shell.Events.SolutionEvents;
 using Task=System.Threading.Tasks.Task;
 
 namespace Seamless.VisualStudio;
@@ -11,10 +13,13 @@ namespace Seamless.VisualStudio;
 /// <summary>
 /// SeamlessDB の Visual Studio パッケージ (D12)。
 /// 「表示」「表示 → その他のウィンドウ」「ツール」に SeamlessDB の画面を開く項目を、コードの右クリックメニューに選択範囲の実行を加える。
+/// SeamlessDB のソリューションか、これから作れる空の場所を開いたときは、画面を自動で出す。
 /// </summary>
 [PackageRegistration(UseManagedResourcesOnly=true,AllowsBackgroundLoading=true)]
 [ProvideMenuResource("Menus.ctmenu",1)]
 [ProvideToolWindow(typeof(SeamlessDbToolWindow),Style=VsDockStyle.MDI)]
+[ProvideAutoLoad(VSConstants.UICONTEXT.SolutionExists_string,PackageAutoLoadFlags.BackgroundLoad)]
+[ProvideAutoLoad(VSConstants.UICONTEXT.FolderOpened_string,PackageAutoLoadFlags.BackgroundLoad)]
 [Guid(PackageGuidString)]
 public sealed class SeamlessDbPackage:AsyncPackage{
     public const string PackageGuidString="8A6E4D12-5B3C-4E91-9A2F-7C1D3E5F8B01";
@@ -23,6 +28,7 @@ public sealed class SeamlessDbPackage:AsyncPackage{
     private const int OpenExplorerToolsCommandId=0x0101;
     private const int RunSelectionCommandId=0x0102;
     private const int OpenExplorerViewCommandId=0x0103;
+    private string shownRoot;
 
     protected override async Task InitializeAsync(CancellationToken cancellationToken,IProgress<ServiceProgressData> progress){
         await this.JoinableTaskFactory.SwitchToMainThreadAsync(cancellationToken);
@@ -34,6 +40,20 @@ public sealed class SeamlessDbPackage:AsyncPackage{
         var run=new OleMenuCommand((_,__)=>this.RunSelection(),new CommandID(CommandSetGuid,RunSelectionCommandId));
         run.BeforeQueryStatus+=(_,__)=>run.Visible=SeamlessDbToolWindow.CurrentSolutionRoot()!=null;
         commandService.AddCommand(run);
+        SolutionEvents.OnAfterOpenSolution+=(_,__)=>this.ShowForSolution();
+        SolutionEvents.OnAfterOpenFolder+=(_,__)=>this.ShowForSolution();
+        SolutionEvents.OnAfterCloseSolution+=(_,__)=>this.shownRoot=null;
+        SolutionEvents.OnAfterCloseFolder+=(_,__)=>this.shownRoot=null;
+        // パッケージは、最初のソリューションを開いた後に読み込まれる。その分はここで出す。
+        this.ShowForSolution();
+    }
+    // 1回開くごとに1度だけ出す。利用者が閉じた画面を、開いている間に出し直さない。
+    private void ShowForSolution(){
+        ThreadHelper.ThrowIfNotOnUIThread();
+        var root=SeamlessDbToolWindow.CurrentPageRoot();
+        if(root==null||root==this.shownRoot){return;}
+        this.shownRoot=root;
+        this.OpenToolWindow();
     }
 
     private SeamlessDbToolWindow OpenToolWindow(){

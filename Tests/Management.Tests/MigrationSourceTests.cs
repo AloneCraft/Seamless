@@ -8,7 +8,7 @@ public sealed class MigrationSourceTests{
     private static DevelopmentProjects Projects(){
         var root=Path.Combine(Environment.GetEnvironmentVariable("SEAMLESS_MANAGEMENT_TEST_ROOT")!,Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(Path.Combine(root,"Shop.Migration"));
-        return new(root,"Shop");
+        return new(root,"Shop",Path.Combine(root,"Shop.slnx"));
     }
     [Fact]public void DraftLeavesTheValuesToTheAuthor(){
         var code=MigrationSource.Write("Shop",Draft);

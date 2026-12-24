@@ -1,6 +1,6 @@
 using Seamless.Database;
 
-#if (!empty)
+#if (sample)
 namespace SeamlessDbApp.Schema.Tables{
     public partial struct Item{
         [Key] public partial int Id{get;}
@@ -14,7 +14,7 @@ namespace SeamlessDbApp.Schema{
         public const string NativePublicApi="SeamlessDbApp.Schema.Queries";
     }
 
-#if (!empty)
+#if (sample)
     public sealed partial class ApplicationDatabase(DatabaseContainerOptions options):DatabaseContainer(options){
         public partial Table<Keys.Item,Tables.Item> Items{get;}
     }
@@ -30,7 +30,7 @@ namespace SeamlessDbApp.Schema{
     [Seamless.FLinq.LinqIntercept(true)]
     public sealed class Queries(ApplicationDatabase database){
         internal readonly ApplicationDatabase db=database;
-#if (!empty)
+#if (sample)
         public int Count()=>db.Items.Count();
 
         public Tables.Item[] FindByPrice(decimal min,decimal max)=>

@@ -1,0 +1,71 @@
+import { 要素, ボタン, 入れ替え, 作業欄, 確認 } from '../dom.js';
+import { IDE } from '../host.js';
+import { ソリューション名 } from '../connection.js';
+import { 接続欄 } from './transfer.js';
+
+/** SeamlessDB がまだ無いソリューションやフォルダーで、その場所に作る。 */
+async function 描く(場所, 引数, 文脈) {
+    const 作業 = 作業欄();
+    const 中 = 要素('div');
+    const 下 = 要素('div');
+    入れ替え(場所, 中, 作業.場所, 下);
+    const 状態 = await 作業.実行('場所を確認しています。', () => 文脈.要求('workspaceStatus'));
+    if (!状態) {
+        return;
+    }
+    const フォルダー名 = 状態.folder.split(/[\\/]/).at(-1);
+    if (状態.database || 状態.reason) {
+        入れ替え(中, 要素('p.注意', {}, 状態.reason ?? 'ここには SeamlessDB を作成済みです。'),
+            要素('div.道具', {}, ボタン('別の場所に作る', () => IDE('newSolution'), '控えめ')));
+        return;
+    }
+
+    async function 作る(名, sample, 元) {
+        let rename = false;
+        if (名 !== 状態.solutionName || 名 !== フォルダー名) {
+            const 答え = await 確認('名前を DB に合わせますか', 要素('div', {},
+                要素('p', {}, `今はフォルダーが「${フォルダー名}」、ソリューションが「${状態.solutionName}」です。両方を DB と同じ「${名}」に変えますか？`),
+                要素('p.薄い', {}, '変えるときは、このソリューションを一度閉じて、開き直します。')),
+                [{ 文: '今の名前のまま', 値: false, 組: '控えめ' }, { 文: `「${名}」に変える`, 値: true }]);
+            if (答え === undefined) {
+                return;
+            }
+            rename = 答え;
+        }
+        const then = 元 ? { view: '取り込み', args: { 元 } } : { view: 'ホーム', args: {} };
+        const 結果 = await 作業.実行('作っています。', () => IDE('createHere', { name: 名, sample, rename, then }));
+        // 開き直すときは、IDE が続きの画面を出す。
+        if (結果 === 'created') {
+            文脈.作成した(then);
+        }
+    }
+
+    function 名前を聞く(sample) {
+        const 名 = 要素('input', { type: 'text', value: ソリューション名(状態.solutionName), 'aria-label': 'DB の名前' });
+        入れ替え(下, 要素('div.欄', {}, 要素('label', {}, 'DB の名前'), 名),
+            要素('div.道具', {}, ボタン(sample ? '見本を作る' : '作る', () => 名.value.trim() && 作る(ソリューション名(名.value.trim()), sample))));
+        名.focus();
+    }
+
+    async function 取り込んで作る() {
+        const 元 = 要素('select', { 'aria-label': '取り込み元の DB' });
+        const 進む = ボタン('この DB を取り込んで作る', () => 作る(ソリューション名(元.value), false, { ...接続.記録(), database: 元.value }));
+        進む.disabled = true;
+        const 接続 = await 接続欄(() => { 入れ替え(元); 進む.disabled = true; });
+        入れ替え(下, 接続.場所, 要素('div.道具', {}, ボタン('接続する', async () => {
+            const 情報 = await 作業.実行('接続しています。', 残り => 文脈.要求('externalConnect', 接続.読む(), { ...残り, 長い: true }), { 中止できる: true });
+            入れ替え(元, (情報?.databases ?? []).map(名 => 要素('option', {}, 名)));
+            進む.disabled = !元.value;
+        }), 元, 進む));
+    }
+
+    入れ替え(中, 要素('p', {}, 要素('strong', {}, 'この場所に SeamlessDB を作ります。'), ' ', 要素('span.薄い', {}, 状態.folder)),
+        要素('div.道具', {}, ボタン('SQL Server から取り込んで作る', 取り込んで作る), ボタン('空で作る', () => 名前を聞く(false), '控えめ')),
+        要素('div.見本', {}, 要素('div.区切り', {}, '見本'),
+            要素('p', {}, '商品の表と操作の例が入ります。動きを先に試すためのものです。'),
+            ボタン('【見本】を作って試す', () => 名前を聞く(true), '控えめ')));
+    // 見本は、下の区切りより後に置く。名前の入力や接続の欄は、その上に出す。
+    中.insertBefore(下, 中.lastChild);
+    中.insertBefore(作業.場所, 中.lastChild);
+}
+export const 画面 = { 作成: { 題: () => 'SeamlessDB を作る', 共通: true, 一つだけ: true, 描く } };

@@ -3,19 +3,25 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { ManagementBridgeClient } = require('./managementBridge');
 const { openApp, refreshApps } = require('./appPanel');
-const { createSolution } = require('./newSolution');
+const { chooseFolder, createHere, isEmptyPlace, resume } = require('./newSolution');
 
 const targets = [{ target: 'development', label: '開発用', icon: 'beaker' }, { target: 'production', label: '運用用', icon: 'server-environment' }];
 const objectIcons = { Table: 'table', View: 'eye' };
 
 /** ソリューション名.Schema / .Server / .Client / .Migration の4つがそろったフォルダーかを調べる。 */
 function isSeamlessSolutionFolder(folderPath) {
-    return fs.existsSync(folderPath) && fs.readdirSync(folderPath).some(file => {
-        const name = file.slice(0, -5);
-        return file.endsWith('.slnx') && name !== '' && ['Schema', 'Server', 'Client', 'Migration'].every(role => {
+    if (!fs.existsSync(folderPath)) {
+        return false;
+    }
+    // DB の名前は4つのプロジェクトの名前で決まる。ソリューション名とは違ってよい。
+    const files = fs.readdirSync(folderPath);
+    const solutions = files.filter(file => file.endsWith('.slnx'));
+    return solutions.length > 0 && files.filter(file => file.endsWith('.Schema')).some(schema => {
+        const name = schema.slice(0, -'.Schema'.length);
+        return name !== '' && ['Schema', 'Server', 'Client', 'Migration'].every(role => {
             const project = name + '.' + role;
             return fs.existsSync(path.join(folderPath, project, project + '.csproj'));
-        });
+        }) && solutions.some(file => file.slice(0, -5) === name || fs.readFileSync(path.join(folderPath, file), 'utf8').includes(name + '.Schema.csproj'));
     });
 }
 
@@ -216,7 +222,33 @@ function register(vscode, context, serverDll, open = openApp) {
         }
     });
     command('seamless.refreshExplorer', () => provider.refresh());
-    command('seamless.newSolution', () => createSolution(vscode));
+    const connect = async (root, use) => {
+        const client = new ManagementBridgeClient(serverDll, root);
+        try {
+            return await use(client);
+        } finally {
+            client.dispose();
+        }
+    };
+    command('seamless.newSolution', () => {
+        const opened = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
+        return opened && isEmptyPlace(opened) ? show(opened) : chooseFolder(vscode);
+    });
+    command('seamless.createHere', async (root, request) => {
+        const result = await createHere(vscode, context.globalState, connect, root, request);
+        if (result === 'created') {
+            await vscode.commands.executeCommand('setContext', 'seamless.hasDatabaseProject', true);
+        }
+        return result;
+    });
+    // 開いた直後に、SeamlessDB のソリューションか空の場所なら画面を出す。閉じた後は出し直さない。
+    resume(vscode, context.globalState, connect, show).then(resumed => {
+        const root = provider.getSolutionFolders()[0]?.uri.fsPath
+            ?? (vscode.workspace.workspaceFolders ?? []).map(folder => folder.uri).find(uri => uri.scheme === 'file' && isEmptyPlace(uri.fsPath))?.fsPath;
+        if (!resumed && root) {
+            show(root);
+        }
+    }).catch(error => vscode.window.showErrorMessage(error.message));
     command('seamless.openSolutionFolder', root => vscode.commands.executeCommand('vscode.openFolder', vscode.Uri.file(root)));
     command('seamless.browseSolution', () => vscode.commands.executeCommand('workbench.action.files.openFolder'));
     command('seamless.open', element => show(element.solutionRoot, element));

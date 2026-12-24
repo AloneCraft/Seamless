@@ -1,4 +1,4 @@
-#if (!empty)
+#if (sample)
 using Seamless.Database.Client;
 using SeamlessDbApp.Client;
 using SeamlessDbApp.Schema;

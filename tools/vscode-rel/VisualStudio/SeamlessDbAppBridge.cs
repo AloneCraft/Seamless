@@ -21,6 +21,8 @@ internal interface ISeamlessDbHost{
     void OpenDocument(string path,int start,int length);
     void StartDevelopment();
     void NewSolution();
+    /// <summary>開いている場所に作る。閉じて開き直すので、返事を待たない。then は開き直した後に出す画面。</summary>
+    void CreateHere(string name,bool sample,bool rename,JObject then);
 }
 
 /// <summary>画面1枚の受け渡し。長い処理は別の橋渡しで動かし、ほかの操作を待たせない。VS Code の appPanel.js と同じ約束に従う。</summary>
@@ -150,6 +152,9 @@ internal sealed class SeamlessDbAppBridge:IDisposable{
             case "newSolution":
                 this.host.NewSolution();
                 return true;
+            case "createHere":
+                this.host.CreateHere(Text("name"),parameters.Value<bool>("sample"),parameters.Value<bool>("rename"),parameters["then"] as JObject??new JObject());
+                return "reopening";
             case "openGeneration":
                 this.host.ShowInFolder(Path.Combine(this.solutionRoot,"generations",parameters.Value<int>("generation").ToString(System.Globalization.CultureInfo.InvariantCulture)));
                 return true;
@@ -172,15 +177,60 @@ internal sealed class SeamlessDbAppBridge:IDisposable{
         return full;
     }
     private static string FindProjectFolder(string root,string role){
+        return FindSolution(root) is{} found?Path.Combine(root,found.Item1+"."+role):null;
+    }
+    /// <summary>4プロジェクトの名前(DB の名前)と、それを含むソリューション。ソリューション名は違ってよい。</summary>
+    internal static Tuple<string,string> FindSolution(string root){
+        if(string.IsNullOrEmpty(root)||!Directory.Exists(root)){return null;}
         try{
-            return Directory.EnumerateFiles(root,"*.slnx").Select(solution=>Path.Combine(root,Path.GetFileNameWithoutExtension(solution)+"."+role))
-                .FirstOrDefault(folder=>File.Exists(Path.Combine(folder,Path.GetFileName(folder)+".csproj")));
-        }catch(IOException){return null;}
-        catch(UnauthorizedAccessException){return null;}
+            var solutions=Directory.GetFiles(root,"*.slnx").OrderBy(path=>path,StringComparer.OrdinalIgnoreCase).ToArray();
+            foreach(var schema in Directory.GetDirectories(root,"*.Schema")){
+                var name=Path.GetFileName(schema);
+                name=name.Substring(0,name.Length-".Schema".Length);
+                if(name.Length==0||!new[]{"Schema","Server","Client","Migration"}.All(role=>File.Exists(Path.Combine(root,name+"."+role,name+"."+role+".csproj")))){continue;}
+                var solution=solutions.FirstOrDefault(path=>string.Equals(Path.GetFileNameWithoutExtension(path),name,StringComparison.OrdinalIgnoreCase))
+                    ??solutions.FirstOrDefault(path=>File.ReadAllText(path).IndexOf(name+".Schema.csproj",StringComparison.OrdinalIgnoreCase)>=0);
+                if(solution!=null){return Tuple.Create(name,solution);}
+            }
+        }catch(IOException){}
+        catch(UnauthorizedAccessException){}
+        return null;
+    }
+    /// <summary>SeamlessDB を作れる空の場所か。プロジェクトの無いソリューションか、空のフォルダー。</summary>
+    internal static bool IsEmptyPlace(string folder){
+        if(string.IsNullOrEmpty(folder)||!Directory.Exists(folder)){return false;}
+        try{
+            var solutions=Directory.GetFiles(folder,"*.slnx");
+            if(solutions.Length>1||Directory.GetFiles(folder,"*.sln").Any(path=>path.EndsWith(".sln",StringComparison.OrdinalIgnoreCase))||HasProject(folder,2)){return false;}
+            return solutions.Length==1
+                ?!System.Text.RegularExpressions.Regex.IsMatch(File.ReadAllText(solutions[0]),@"<Project\s")
+                :Directory.GetFileSystemEntries(folder).All(path=>Path.GetFileName(path).StartsWith(".",StringComparison.Ordinal));
+        }catch(IOException){return false;}
+        catch(UnauthorizedAccessException){return false;}
+    }
+    private static bool HasProject(string folder,int depth)=>
+        Directory.GetFiles(folder,"*.*proj").Length>0||depth>0&&Directory.GetDirectories(folder)
+            .Where(path=>!Path.GetFileName(path).StartsWith(".",StringComparison.Ordinal)&&Path.GetFileName(path)!="node_modules")
+            .Any(path=>HasProject(path,depth-1));
+    /// <summary>フォルダーと .slnx を同じ名前に変え、新しい場所を返す。</summary>
+    internal static string RenameSolution(string from,string to){
+        var name=Path.GetFileName(to);
+        if(!string.Equals(from,to,StringComparison.OrdinalIgnoreCase)){
+            if(Directory.Exists(to)||File.Exists(to)){throw new IOException("同じ名前のフォルダーがあります: "+to);}
+            Directory.Move(from,to);
+        }else{to=from;}
+        var solutions=Directory.GetFiles(to,"*.slnx");
+        if(solutions.Length==1&&!string.Equals(Path.GetFileNameWithoutExtension(solutions[0]),name,StringComparison.Ordinal)){
+            var old=Path.GetFileNameWithoutExtension(solutions[0]);
+            foreach(var extension in new[]{".slnx",".slnLaunch"}){
+                var file=Path.Combine(to,old+extension);
+                if(File.Exists(file)){File.Move(file,Path.Combine(to,name+extension));}
+            }
+        }
+        return to;
     }
     /// <summary>4プロジェクト構成の SeamlessDB のソリューションか。</summary>
-    internal static bool IsSolutionFolder(string root)=>!string.IsNullOrEmpty(root)&&Directory.Exists(root)&&
-        new[]{"Schema","Server","Client","Migration"}.All(role=>FindProjectFolder(root,role)!=null);
+    internal static bool IsSolutionFolder(string root)=>FindSolution(root)!=null;
     private void Post(JObject message){
         if(!this.disposed){this.post(message.ToString(Newtonsoft.Json.Formatting.None));}
     }

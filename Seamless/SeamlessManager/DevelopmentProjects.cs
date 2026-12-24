@@ -1,6 +1,6 @@
 namespace Seamless.Management;
 /// <summary>Schema・Server・Client・Migration の 4 プロジェクトで作ったソリューションの場所。</summary>
-internal sealed record DevelopmentProjects(string Root,string Name){
+internal sealed record DevelopmentProjects(string Root,string Name,string Solution){
     internal string SchemaDirectory=>Path.Combine(this.Root,this.Name+".Schema");
     internal string SchemaProject=>this.Project("Schema");
     internal string ServerProject=>this.Project("Server");
@@ -14,10 +14,23 @@ internal sealed record DevelopmentProjects(string Root,string Name){
     internal static DevelopmentProjects? Read(string root){
         if(!Directory.Exists(root)){return null;}
         root=Path.TrimEndingDirectorySeparator(Path.GetFullPath(root));
-        var found=Directory.EnumerateFiles(root,"*.slnx").Select(path=>new DevelopmentProjects(root,Path.GetFileNameWithoutExtension(path)))
-            .Where(item=>item.Name.Length>0&&new[]{"Schema","Server","Client","Migration"}.All(role=>File.Exists(item.Project(role)))).ToArray();
+        var solutions=Directory.EnumerateFiles(root,"*.slnx").Order(StringComparer.OrdinalIgnoreCase).ToArray();
+        if(solutions.Length==0){return null;}
+        // DB の名前は4つのプロジェクトの名前で決まる。ソリューション名とは違ってよい。
+        var found=Directory.EnumerateDirectories(root,"*.Schema").Select(folder=>Path.GetFileName(folder)[..^".Schema".Length])
+            .Select(name=>new DevelopmentProjects(root,name,""))
+            .Where(item=>item.Name.Length>0&&new[]{"Schema","Server","Client","Migration"}.All(role=>File.Exists(item.Project(role))))
+            .Select(item=>item with{Solution=SolutionOf(item.Name,solutions)}).Where(item=>item.Solution.Length>0).ToArray();
         if(found.Length>1){throw new ManagementException("Conflict","SeamlessDB のソリューションが同じフォルダーに複数あります: "+root);}
         return found.SingleOrDefault();
+    }
+    // 同じ名前の .slnx を優先する。無ければ、Schema プロジェクトを含む .slnx を使う。
+    private static string SolutionOf(string name,string[] solutions){
+        var named=solutions.FirstOrDefault(path=>Path.GetFileNameWithoutExtension(path).Equals(name,StringComparison.OrdinalIgnoreCase));
+        if(named is not null){return named;}
+        var containing=solutions.Where(path=>File.ReadAllText(path).Contains(name+".Schema.csproj",StringComparison.OrdinalIgnoreCase)).ToArray();
+        if(containing.Length>1){throw new ManagementException("Conflict",name+" を含むソリューションが複数あります: "+Path.GetDirectoryName(containing[0]));}
+        return containing.SingleOrDefault()??"";
     }
     /// <summary>ビルド出力のフォルダーから親へたどり、所属するソリューションを探す。</summary>
     internal static DevelopmentProjects? Find(string directory){

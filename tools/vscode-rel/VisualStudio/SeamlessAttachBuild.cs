@@ -43,8 +43,8 @@ internal sealed class SeamlessAttachBuild:StaticGlobalPropertiesProviderBase{
     internal static IImmutableDictionary<string,string> BuildProperties(string command,uint flags,object[] startup,string solution,string project){
         const uint launch=(uint)(VSSOLNBUILDUPDATEFLAGS.SBF_OPERATION_LAUNCH|VSSOLNBUILDUPDATEFLAGS.SBF_OPERATION_LAUNCHDEBUG);
         // Client だけを起動する場合も依存する Server に直前のプロファイルが残り得る。
-        var isServerProject=!string.IsNullOrEmpty(solution)&&
-            string.Equals(Path.GetFileName(project),Path.GetFileNameWithoutExtension(solution)+".Server.csproj",StringComparison.OrdinalIgnoreCase);
+        // DB の名前はソリューション名と違ってよいので、プロジェクト名の末尾で Server を見分ける。
+        var isServerProject=!string.IsNullOrEmpty(solution)&&project.EndsWith(".Server.csproj",StringComparison.OrdinalIgnoreCase);
         if(command!="SeamlessAttach"||(flags&launch)==0||startup?.Length!=1||startup[0] is not string name||
             !isServerProject||
             !string.Equals(Path.GetFullPath(Path.Combine(Path.GetDirectoryName(solution),name)),project,StringComparison.OrdinalIgnoreCase)){

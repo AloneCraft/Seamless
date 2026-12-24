@@ -119,6 +119,13 @@ class AppBridge {
             case 'newSolution':
                 await commands.executeCommand('seamless.newSolution');
                 return true;
+            case 'createHere': {
+                const result = await commands.executeCommand('seamless.createHere', this.solutionRoot, params);
+                if (result === 'created') {
+                    this.onChanged();
+                }
+                return result;
+            }
             case 'openGeneration':
                 await commands.executeCommand('revealFileInOS', Uri.file(path.join(this.solutionRoot, 'generations', String(Number(params.generation)))));
                 return true;
