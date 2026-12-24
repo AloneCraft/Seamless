@@ -342,18 +342,16 @@ internal static class GroupByAggregateFusion {
         var bodyText = anonymousResult?funcFragment.InlineBody:services.RenderExpression(bodyExpr);
 
         // Replace g.Key (and keyParamName if present) with __key
-        bodyText=System.Text.RegularExpressions.Regex.Replace(
+        bodyText=GeneratedTextReferences.Replace(
             bodyText,
             $@"\b{groupParamName}\.Key\b",
-            "__key",
-            System.Text.RegularExpressions.RegexOptions.CultureInvariant);
+            "__key");
 
         if(!string.IsNullOrEmpty(keyParamName)){
-            bodyText=System.Text.RegularExpressions.Regex.Replace(
+            bodyText=GeneratedTextReferences.Replace(
                 bodyText,
                 $@"\b{keyParamName}\b",
-                "__key",
-                System.Text.RegularExpressions.RegexOptions.CultureInvariant);
+                "__key");
         }
 
         // Replace each aggregate invocation with acc expression
@@ -389,19 +387,17 @@ internal static class GroupByAggregateFusion {
             foreach(var hoisted in funcFragment.HoistedLocals){
                 aggPlan.ReceiverNames.Add(hoisted.Name);
                 bodyText=bodyText.Replace(hoisted.BindingExpressionText,$"this.{hoisted.ValueExpression}",StringComparison.Ordinal);
-                bodyText=System.Text.RegularExpressions.Regex.Replace(
+                bodyText=GeneratedTextReferences.Replace(
                     bodyText,
-                    $@"(?<![\w\.]){System.Text.RegularExpressions.Regex.Escape(hoisted.Name)}\b",
-                    $"this.{hoisted.Name}",
-                    System.Text.RegularExpressions.RegexOptions.CultureInvariant);
+                    $@"(?<!\w|(?<!\.)\.){System.Text.RegularExpressions.Regex.Escape(hoisted.Name)}\b",
+                    $"this.{hoisted.Name}");
             }
             foreach(var captured in funcFragment.CapturedLocals){
                 aggPlan.ReceiverNames.Add(captured.Name);
-                bodyText=System.Text.RegularExpressions.Regex.Replace(
+                bodyText=GeneratedTextReferences.Replace(
                     bodyText,
-                    $@"(?<![\w\.]){System.Text.RegularExpressions.Regex.Escape(captured.Name)}\b",
-                    $"this.{captured.Name}",
-                    System.Text.RegularExpressions.RegexOptions.CultureInvariant);
+                    $@"(?<!\w|(?<!\.)\.){System.Text.RegularExpressions.Regex.Escape(captured.Name)}\b",
+                    $"this.{captured.Name}");
             }
         }
 

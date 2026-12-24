@@ -82,8 +82,8 @@ internal class CountBy(int 番号,Enumerable source,FuncFragment keySelector):En
             }
             this.{{this.innerEnumerator}}=this.{{this.lookup}}.GetEnumerator();
         }
-        if(this.{{this.innerEnumerator}}.TryGetNext(out var __mn21)){
-            var __kv=__mn21;
+        if(this.{{this.innerEnumerator}}.MoveNext()){
+            var __kv=this.{{this.innerEnumerator}}.Current;
             current=this.{{this.currentValue}}=new global::System.Collections.Generic.KeyValuePair<{{FuncReturnTypeName(keySelector)}}, global::System.Int32>(__kv.Key,__kv.Value);
             return true;
         }

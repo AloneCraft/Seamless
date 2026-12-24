@@ -44,6 +44,12 @@ internal static class MemberBodyInlining{
                 break;
             }
             var key=candidate.Value.Member.ToDisplayString()+"|"+site;
+            if(UsesItself(candidate.Value)){
+                // 取り込んでも自分の呼び出しが残り、ラムダの入れ子が深くなるたびに型を付ける手間が増えて、コンパイルが終わらなくなる。
+                rejected.Add(key);
+                if(IsDatabaseQueryMember(candidate.Value.Member)){failures.Add(new(candidate.Value.Member.ToDisplayString(),site,"取り込みが続いて止まりません(定義が自分自身を使っていないか確かめてください)。"));}
+                continue;
+            }
             if(!TryBuildReplacement(candidate.Value,inlinedModel,inlined,out var replacement,out var reason,traceHoists)
                 ||!TryRebind(inlined,inlinedModel,candidate.Value.Node,replacement,candidate.Value.Body,candidate.Value.BodyModel,out var nextMethod,out var nextModel,out reason)){
                 rejected.Add(key);
@@ -61,7 +67,26 @@ internal static class MemberBodyInlining{
         if(body.AncestorsAndSelf().OfType<MethodDeclarationSyntax>().FirstOrDefault() is not {} method){return false;}
         foreach(var node in body.DescendantNodesAndSelf()){
             if(!TryGetCandidate(node,model,out var candidate)){continue;}
-            if(IsDatabaseQueryMember(candidate.Member)||TryBuildReplacement(candidate,model,method,out _,out _)){return true;}
+            if(IsDatabaseQueryMember(candidate.Member)||!UsesItself(candidate)&&TryBuildReplacement(candidate,model,method,out _,out _)){return true;}
+        }
+        return false;
+    }
+
+    /// <summary>本体が、直接に、または取り込みの対象になるほかのメンバーを通して、自分自身を使うか。</summary>
+    private static bool UsesItself(Candidate candidate){
+        static ISymbol Definition(ISymbol member)=>(member is IMethodSymbol{ReducedFrom:{} reduced}?reduced:member).OriginalDefinition;
+        var start=Definition(candidate.Member);
+        var visited=new HashSet<ISymbol>(SymbolEqualityComparer.Default);
+        var pending=new Stack<Candidate>();
+        pending.Push(candidate);
+        while(pending.Count>0){
+            var current=pending.Pop();
+            foreach(var node in current.Body.DescendantNodesAndSelf()){
+                if(!TryGetCandidate(node,current.BodyModel,out var used)){continue;}
+                var member=Definition(used.Member);
+                if(SymbolEqualityComparer.Default.Equals(member,start)){return true;}
+                if(visited.Add(member)){pending.Push(used);}
+            }
         }
         return false;
     }

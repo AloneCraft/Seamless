@@ -1204,10 +1204,9 @@ public sealed partial class FLinqIncrementalGenerator {
         if(getEnumerator is null) {
             return (null,false);
         }
-        // 戻り値が具象値型（インターフェースでも抽象型でもない）であれば使う。
-        if(getEnumerator.ReturnType is not INamedTypeSymbol returnType
-            ||returnType.IsAbstract
-            ||returnType.TypeKind==TypeKind.Interface) {
+        // 戻り値が値型であれば使う。string の CharEnumerator のようなクラスは struct 制約 (where TEnum : struct) に渡せないので、
+        // LINQ と同じく IEnumerable<T> として列挙する。
+        if(getEnumerator.ReturnType is not INamedTypeSymbol{IsValueType:true} returnType) {
             return (null,false);
         }
         var typeName = returnType.ToDisplayString(完全修飾形式);
@@ -1566,8 +1565,12 @@ public sealed partial class FLinqIncrementalGenerator {
         // [決まり 2026-11-14] 呼び出し時の中身が確定しているデリゲートは、直接渡したラムダと同じに扱う。
         // 代入が宣言時の1回だけの変数と、初期化式だけで決まる readonly のフィールドが当たる。キャストで包んだ直接のラムダも上で剥がしてある。
         // 再代入のある変数と readonly でないフィールドは、下の DelegateFuncFragment で呼び出し時の値を保持する。
-        if(semanticModel is not null&&TryGetFixedDelegateInitializer(expression,semanticModel,containingType,out var fixedInitializer,out var fixedModel)){
-            expression=fixedInitializer;semanticModel=fixedModel;
+        // 自分自身を渡すフィールド(All=n=>n.Children.SelectMany(All))は、取り込んでいる途中でもう一度取り込まず、フィールドのデリゲートを呼ぶ。
+        if(semanticModel is not null&&TryGetFixedDelegateInitializer(expression,semanticModel,containingType,out var fixedInitializer,out var fixedModel)
+            &&this.state.ExpandingBodies.Add(fixedInitializer)){
+            try{
+                return this.BuildFunctionCore(fixedInitializer,delegateType,ref uniqueNumber,out fragment,fixedModel,containingType);
+            }finally{this.state.ExpandingBodies.Remove(fixedInitializer);}
         }
         // 利用者が [LinqIntercept(false)] を付けたラムダは、展開せずデリゲートのまま呼ぶ。
         if(expression is LambdaExpressionSyntax disabledLambda&&semanticModel is not null&&IsExpansionDisabledLambda(disabledLambda,semanticModel)){
@@ -1812,15 +1815,19 @@ public sealed partial class FLinqIncrementalGenerator {
             return false;
         }
         var declarationModel=declaration.SyntaxTree==semanticModel.SyntaxTree?semanticModel:semanticModel.Compilation.GetSemanticModel(declaration.SyntaxTree);
-        // 自分自身を呼ぶ本体は取り込まない(取り込んでも呼び出しが残るだけで、利点が無い)。
-        if(bodyExpression.DescendantNodesAndSelf().OfType<InvocationExpressionSyntax>()
-            .Any(invocation=>SymbolEqualityComparer.Default.Equals(declarationModel.GetSymbolInfo(invocation).Symbol?.OriginalDefinition,method))){
+        // 自分自身を使う本体は、呼び出し(Nodes(x))でもメソッドグループ(SelectMany(Nodes))でも取り込まない(取り込んでも呼び出しが残るだけで、利点が無い)。
+        if(bodyExpression.DescendantNodesAndSelf().OfType<SimpleNameSyntax>()
+            .Any(name=>name.Identifier.ValueText==method.Name&&SymbolEqualityComparer.Default.Equals(declarationModel.GetSymbolInfo(name).Symbol?.OriginalDefinition,method))){
             return false;
         }
         var typeArguments=funcType.TypeArguments.Select(static typeArgument=>typeArgument.ToDisplayString(完全修飾形式)).ToArray();
         var spec=new LambdaSpec(typeArguments[typeArguments.Length-1],typeArguments.Take(typeArguments.Length-1).ToArray(),
             method.Parameters.Select(static parameter=>parameter.Name).ToArray(),NormalizeExpressionText(bodyExpression.ToString()));
-        fragment=this.BuildInlinedFunctionFromSpec(spec,bodyExpression,bodyExpression,false,bodyExpression,ref uniqueNumber,declarationModel,containingType);
+        // 互いに渡し合うメソッド(A の中に SelectMany(B)、B の中に SelectMany(A))は、取り込んでいる途中のものをもう一度取り込まない。
+        if(!this.state.ExpandingBodies.Add(bodyExpression)){return false;}
+        try{
+            fragment=this.BuildInlinedFunctionFromSpec(spec,bodyExpression,bodyExpression,false,bodyExpression,ref uniqueNumber,declarationModel,containingType);
+        }finally{this.state.ExpandingBodies.Remove(bodyExpression);}
         return true;
     }
 
@@ -1902,6 +1909,7 @@ public sealed partial class FLinqIncrementalGenerator {
             }
         }
 
+        var bodyLocalNames=lambdaBodyExpr is null?Array.Empty<(string Name,string BodyName)>():RenamedBodyLocals(lambdaBodyExpr);
         if(semanticModel is not null
             &&containingType is not null
             &&lambdaBodyExpr is not null
@@ -1943,6 +1951,10 @@ public sealed partial class FLinqIncrementalGenerator {
                     &&SystemLinqEnumerableメソッド判定(other)){
                     projectedAny=new(Origin(conditional.Condition),Origin(first),Origin(second));
                 }
+                foreach(var (name,bodyName) in bodyLocalNames) {
+                    renderedBodyExpression=GeneratedTextReferences.ReplaceName(renderedBodyExpression,name,bodyName);
+                    renderedScalarExpression=GeneratedTextReferences.ReplaceName(renderedScalarExpression,name,bodyName);
+                }
                 return new InlinedScalarFunc(scalarFragment) {
                     ReturnTypeName=spec.ReturnTypeName,
                     ParameterTypeNames=spec.ParameterTypeNames,
@@ -1951,6 +1963,7 @@ public sealed partial class FLinqIncrementalGenerator {
                     CanInlineAssign=true,
                     RequiresStatementInlining=true,
                     InlineBody=string.Empty,
+                    BodyLocals=BodyLocalsRead(lambdaBodyExpr,scalarInvocation,semanticModel,bodyLocalNames),
                     BodyExpression=renderedBodyExpression,
                     PipelineStageBody=(this.state.Configuration.EmitOptimizationStages||this.state.Target.StandaloneView is not null)
                         &&TryRenderOptimizationStageExpression(lambdaBodyExpr,semanticModel,containingType,out var stageBody)?stageBody:null,
@@ -1986,6 +1999,9 @@ public sealed partial class FLinqIncrementalGenerator {
             body=reuse is null?Render(lambdaBodyExpr):reuse.Render(lambdaBodyExpr,Render);
             bodyAccessorCodes=bodyAccessorCodes.Concat(nestedBodyCollector).Distinct(StringComparer.Ordinal).ToArray();
         }
+        foreach(var (name,bodyName) in bodyLocalNames) {
+            body=GeneratedTextReferences.ReplaceName(body,name,bodyName);
+        }
         if(lambdaBodyExpr is ThrowExpressionSyntax){
             // ラムダ本体では許される throw 式を、生成先の代入や引数でも有効な条件演算子の枝に置く。
             body=$"(true?{body}:default({spec.ReturnTypeName})!)";
@@ -2014,6 +2030,30 @@ public sealed partial class FLinqIncrementalGenerator {
                 &&wrappedBodyCandidate is {} wrappedBody
                 &&TransparentCalls.IsWrappedParameter(wrappedBody,spec.ParameterNames[0],semanticModel),
         };
+    }
+
+    // 本体の式の中で宣言する変数(パターンの変数・out var)に、このメソッドの生成コードの中で重ならない名前を割り当てる。
+    // ラムダの本体は同じブロックへ並べて展開するので、別々のラムダが同じ名前を使うと、宣言が重なる。
+    private static (string Name,string BodyName)[] RenamedBodyLocals(ExpressionSyntax body) {
+        if(GeneratedNames.Current is not { } names) {
+            return Array.Empty<(string Name,string BodyName)>();
+        }
+        return body.DescendantNodesAndSelf(static node => node is not AnonymousFunctionExpressionSyntax)
+            .OfType<SingleVariableDesignationSyntax>().Select(static designation => designation.Identifier.ValueText).Distinct()
+            .Select(name => (Name:name,BodyName:names.BodyLocal(name))).ToArray();
+    }
+
+    // body の中の、query の外で宣言した変数(パターンの変数・out var)のうち、query が読むもの。
+    private static (string Name,string TypeName,string BodyName)[] BodyLocalsRead(ExpressionSyntax body,ExpressionSyntax query,SemanticModel semanticModel,(string Name,string BodyName)[] bodyNames) {
+        var dataFlow=semanticModel.AnalyzeDataFlow(query);
+        if(dataFlow?.Succeeded!=true) {
+            return Array.Empty<(string Name,string TypeName,string BodyName)>();
+        }
+        string BodyName(string name) => bodyNames.FirstOrDefault(pair => pair.Name==name).BodyName??name;
+        return dataFlow.DataFlowsIn.OfType<ILocalSymbol>()
+            .Where(local => local.DeclaringSyntaxReferences.Any(reference => reference.SyntaxTree==body.SyntaxTree&&body.Span.Contains(reference.Span)))
+            .Select(local => (local.Name,local.Type.ToDisplayString(完全修飾形式),BodyName(local.Name)))
+            .ToArray();
     }
 
     // 本体が return 式; の1文だけの delegate 構文を、ラムダと同じ形(引数名・型・本体の式)として読む。
@@ -2343,6 +2383,35 @@ public sealed partial class FLinqIncrementalGenerator {
             return false;
         }
     }
+    /// <summary>
+    /// <c>text?.Where(…).ToArray()</c> のように、受け手をたどると <c>?.</c> の続きに着く呼び出しか。
+    /// 受け手だけを取り出すと式にならず、null のときは後ろの呼び出しも評価しないので、<c>text?.Any()</c> と同じく元の呼び出しのまま残す。
+    /// </summary>
+    internal static bool ContinuesConditionalAccess(InvocationExpressionSyntax invocation) {
+        ExpressionSyntax? receiver=invocation;
+        while(receiver is not null) {
+            switch(receiver) {
+                case MemberBindingExpressionSyntax or ElementBindingExpressionSyntax:
+                    return true;
+                case InvocationExpressionSyntax call:
+                    receiver=call.Expression;
+                    break;
+                case MemberAccessExpressionSyntax member:
+                    receiver=member.Expression;
+                    break;
+                case ElementAccessExpressionSyntax element:
+                    receiver=element.Expression;
+                    break;
+                case PostfixUnaryExpressionSyntax suppress:
+                    receiver=suppress.Operand;
+                    break;
+                default:
+                    receiver=null;
+                    break;
+            }
+        }
+        return false;
+    }
     private bool TryFindSystemLinqInvocation(
         SyntaxNode node,
         SemanticModel semanticModel,
@@ -2350,7 +2419,8 @@ public sealed partial class FLinqIncrementalGenerator {
         out IMethodSymbol method) {
         foreach(var candidate in node.DescendantNodesAndSelf().OfType<InvocationExpressionSyntax>()) {
             if(semanticModel.GetSymbolInfo(candidate).Symbol is IMethodSymbol candidateMethod
-                &&SystemLinqEnumerableメソッド判定(candidateMethod)) {
+                &&SystemLinqEnumerableメソッド判定(candidateMethod)
+                &&!ContinuesConditionalAccess(candidate)) {
                 invocation=candidate;
                 method=candidateMethod;
                 return true;
@@ -2710,10 +2780,9 @@ public sealed partial class FLinqIncrementalGenerator {
                 &&m.DeclaredAccessibility==Accessibility.Public
                 &&m.MethodKind!=MethodKind.ExplicitInterfaceImplementation
                 &&!m.IsStatic);
+        // クラスの列挙子は struct 制約に渡せないので使わない(具象エニュメレータ型名取得 と同じ決まり)。
         if(getEnumerator is null
-            ||getEnumerator.ReturnType is not INamedTypeSymbol returnType
-            ||returnType.IsAbstract
-            ||returnType.TypeKind==TypeKind.Interface) {
+            ||getEnumerator.ReturnType is not INamedTypeSymbol{IsValueType:true} returnType) {
             return (null,false);
         }
 

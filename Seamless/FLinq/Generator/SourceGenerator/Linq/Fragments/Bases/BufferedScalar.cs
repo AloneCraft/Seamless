@@ -1,4 +1,5 @@
 using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
 namespace Seamless.FLinq.Generator;
 /*
@@ -80,29 +81,44 @@ internal abstract class BufferedScalar(int 番号,string resultType):Scalar(番�
             return compute;
         }
         var number = 0;
+        // 選択子の中の LINQ も同じ形のローカル関数(引数の名前も source)になる。その中のループは別の列挙子なので変えない。
+        global::System.Text.RegularExpressions.MatchEvaluator Outer(string text,global::System.Text.RegularExpressions.MatchEvaluator replacement) {
+            var nested = NestedFunctionSpans(text);
+            return match => {
+                if(nested.Any(span => span.Contains(match.Index))) {
+                    return match.Value;
+                }
+                return replacement(match);
+            };
+        }
         // 波かっこの無い1文のループ(while(source.TryGetNext(out var x)) result=x; など)も同じ形にする。
         compute=global::System.Text.RegularExpressions.Regex.Replace(
             compute,
             @"while\(source\.TryGetNext\(out (?:var|[^()]+?) (?<item>\w+)\)\) (?<body>[^{\n][^\n]*;)",
-            match => {
+            Outer(compute,match => {
                 var rest = $"__rest_source{number++}";
                 return $"var {rest}=source.GetRemainingEnumerator();\nwhile({rest}.MoveNext()){{\nvar {match.Groups["item"].Value}={rest}.Current;\n{match.Groups["body"].Value}\n}}";
-            });
+            }));
         // 要素を使わないループ(while(source.TryGetNext(out _)) count++; など)は MoveNext だけを回す。
         compute=global::System.Text.RegularExpressions.Regex.Replace(
             compute,
             @"while\(source\.TryGetNext\(out _\)\) (?<body>[^{\n][^\n]*;)",
-            match => {
+            Outer(compute,match => {
                 var rest = $"__rest_source{number++}";
                 return $"var {rest}=source.GetRemainingEnumerator();\nwhile({rest}.MoveNext()){{\n{match.Groups["body"].Value}\n}}";
-            });
+            }));
         return global::System.Text.RegularExpressions.Regex.Replace(
             compute,
             @"while\(source\.TryGetNext\(out (?:var|[^()]+?) (?<item>\w+)\)\)\{",
-            match => {
+            Outer(compute,match => {
                 var rest = $"__rest_source{number++}";
                 return $"var {rest}=source.GetRemainingEnumerator();\nwhile({rest}.MoveNext()){{\nvar {match.Groups["item"].Value}={rest}.Current;";
-            });
+            }));
+    }
+
+    private static Microsoft.CodeAnalysis.Text.TextSpan[] NestedFunctionSpans(string compute) {
+        var functions = CSharpSyntaxTree.ParseText(compute,new CSharpParseOptions(LanguageVersion.Preview)).GetRoot().DescendantNodes().OfType<LocalFunctionStatementSyntax>().ToArray();
+        return functions.Where(static function => function.Ancestors().OfType<LocalFunctionStatementSyntax>().Any()).Select(static function => function.Span).ToArray();
     }
 
     private string LocalComputeName => $"__compute{番号}";

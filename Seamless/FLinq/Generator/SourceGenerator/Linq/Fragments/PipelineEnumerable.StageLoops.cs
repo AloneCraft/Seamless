@@ -737,7 +737,7 @@ internal sealed partial class PipelineEnumerable {
             builder.AppendLine($"    while({enumeratorName}.TryGetNext(out var {this.ItemName(0)})) {{");
             this.AppendCounterCall(builder,"        ","IncrementPhysicalMoveNext");
             var collectionExpression = this.AppendSelectManyHead(builder,selectManyStage,selectManyIndex,this.ItemName(0));
-            builder.AppendLine($"        this.{innerEnumeratorName}=((global::System.Collections.Generic.{innerType}<{selectManyStage.InnerElementType}>){collectionExpression}).GetEnumerator();");
+            builder.AppendLine($"        this.{innerEnumeratorName}=((global::System.Collections.Generic.{innerType}<{selectManyStage.InnerElementType}>){SelectManyBase.CastOperand(collectionExpression)}).GetEnumerator();");
             if(list){builder.AppendLine($"        this.{hasInnerName}=true;");}
             builder.AppendLine("        break;");
             builder.AppendLine("    }");

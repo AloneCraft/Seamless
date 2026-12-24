@@ -607,6 +607,12 @@ public sealed partial class FLinqIncrementalGenerator {
             if(!SystemLinqEnumerableメソッド判定(definition)) {
                 continue;
             }
+            // names?.Concat(other.Where(…)) の other.Where(…) も、?. の続きごと元のまま残る。
+            if(invocation.AncestorsAndSelf().TakeWhile(node => node!=methodSyntax).OfType<InvocationExpressionSyntax>()
+                .Any(call => GenerationPipeline.ContinuesConditionalAccess(call)
+                    &&semanticModel.GetSymbolInfo(call).Symbol is IMethodSymbol method&&SystemLinqEnumerableメソッド判定(method.ReducedFrom??method))) {
+                continue;
+            }
 
             // 静的呼び出し（SystemEnumerable.Method(source, ...)）は基本的に最適化対象外。
             // ただし Range/Repeat/Empty は「ソース生成 root」なので、Consume 直ループ等へ落とせる。

@@ -38,11 +38,7 @@ internal sealed class BlockFunc:FuncFragment {
                 replacement=tempName;
             }
 
-            body=Regex.Replace(
-                body,
-                $@"\b{Regex.Escape(this.ParameterNames[index])}\b",
-                replacement,
-                RegexOptions.CultureInvariant);
+            body=ReplaceParameterReference(body,this.ParameterNames[index],replacement);
         }
 
         body=body

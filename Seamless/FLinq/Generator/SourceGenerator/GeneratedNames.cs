@@ -40,6 +40,14 @@ internal sealed class GeneratedNames(HashSet<string> methodScope,HashSet<string>
         return generated;
     }
 
+    // ラムダの本体の式の中で宣言する変数の、機械的な名前。元の名前は、最終段階で重ならない範囲でそのまま戻す。
+    internal string BodyLocal(string name){
+        var generated=$"__bodyLocal{this.bodyLocalNumber++}";
+        this.PreferredLocals.Add(generated,name);
+        return generated;
+    }
+    private int bodyLocalNumber;
+
     /// <summary>いま生成しているメソッドの割り当て役。メソッドの生成の外では null(その場合、呼び出し側は従来の機械的な名前に戻る)。</summary>
     internal static GeneratedNames? Current => current;
 
