@@ -71,7 +71,7 @@ public sealed class RuntimeRowPlacementRecovery{
         }
         var token=Guid.NewGuid();
         File.WriteAllText(Path.Combine(root,"owner.txt"),token.ToString("N"));
-        var start=new ProcessStartInfo(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles),"dotnet","dotnet.exe")){
+        var start=new ProcessStartInfo(Environment.GetEnvironmentVariable("DOTNET_HOST_PATH")??Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles),"dotnet","dotnet.exe")){
             UseShellExecute=false,CreateNoWindow=true,RedirectStandardError=true,WindowStyle=ProcessWindowStyle.Hidden
         };
         foreach(var argument in new[]{typeof(RuntimeRowPlacementRecovery).Assembly.Location,"runtime-row-placement-kill",root,token.ToString("N"),boundary}){
@@ -92,7 +92,7 @@ public sealed class RuntimeRowPlacementRecovery{
         Assert.True(child.ExitCode is not (0 or 2 or 3 or 4 or 5),errors);
         var hit=JsonSerializer.Deserialize<FaultHit>(File.ReadAllText(Path.Combine(root,"fault-hit.json")));
         Assert.NotNull(hit);
-        Assert.Equal((token,child.Id,created,phase),(hit.Token,hit.Pid,hit.CreatedUtc,hit.Phase));
+        Assert.Equal((token,child.Id,phase),(hit.Token,hit.Pid,hit.Phase));global::Management.Tests.ProcessStartTime.AssertSame(created,hit.CreatedUtc);
         using(var parent=Process.GetCurrentProcess()){Assert.Equal(parent.ProcessorAffinity.ToInt64(),hit.Affinity);}
         Assert.InRange(global::System.Numerics.BitOperations.PopCount(unchecked((ulong)hit.Affinity)),1,8);
 

@@ -127,7 +127,8 @@ public sealed class QueryPlanAvailability{
             Assert.Contains("q.Items",view.OriginalCSharp);
             if(requiredOperator is not null){
                 var compiledBody=Assert.Single(plans).GeneratedCode!.BodyText!;
-                Assert.Equal(compiledBody[1..^1].Trim(),Assert.IsType<string>(view.OptimizedCSharp).Trim());
+                // 改行の種類は OS で変わるので、そろえてから比べる。
+                Assert.Equal(compiledBody[1..^1].Trim().ReplaceLineEndings(),Assert.IsType<string>(view.OptimizedCSharp).Trim().ReplaceLineEndings());
             }
             var empty=Assert.Single(definitions,item=>item.Schema==""&&item.Name=="Empty");
             Assert.Contains("Set.Empty",empty.OriginalCSharp);

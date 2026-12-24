@@ -119,6 +119,11 @@
       "parent": "main",
       "forkPoint": "2ae1e67e9b16ee742917df1a1e6e41f50cd54ae0",
       "purpose": "チャットの作業ブランチを分岐元へ戻してから完了とする規則を加える"
+    },
+    "claude/management-ci": {
+      "parent": "main",
+      "forkPoint": "f544a806014ecad557eae4bb5ce146bd94ee5eeb",
+      "purpose": "管理の自動の試験に足りない設定を足し、時間内に終わるように分ける。Linux でだけ落ちる試験も直す(2026-12-24)"
     }
   },
   "rule": "Merge each child into its immediate recorded fork parent; return deepest children first.",
