@@ -1,0 +1,365 @@
+using System.Data.Common;
+using System.Runtime.Loader;
+using Seamless.Database;
+using Seamless.Database.Compilation;
+using Seamless.Database.MySql;
+using Seamless.Database.Rdbms;
+using Seamless.Database.SqlServer;
+using Seamless.Database.Transfer;
+using Xunit.Abstractions;
+
+namespace Database.Verification.Tests.MySql;
+
+/// <summary>MySQL への書き出しを、実物の新しい DB で確かめる。作った DB は、試験の終わりに消す。</summary>
+[global::Seamless.FLinq.LinqIntercept(false)]
+public sealed class MySqlExports(ITestOutputHelper output){
+    private const string windows="Latin1_General_100_CI_AS";
+    private static readonly MySqlDatabaseExporter exporter=new(static async (_,token)=>{
+        var connection=MySqlServer.Administer();
+        await connection.OpenAsync(token);
+        return connection;
+    });
+
+    // ---- 表の文 ----
+    private static ColumnCatalog Column(string name,string type,short size=0,byte precision=0,byte scale=0,bool nullable=false,string? preset=null,string? computed=null,string collation=windows)=>
+        new(1,name,SqlServerTypeMapper.Map(type,nullable,size,precision,scale,collation:type.Contains("char",StringComparison.Ordinal)?collation:null),false,preset,computed){
+            DefaultExpression=preset is null?null:SqlServerConstraintExpression.Parse(preset,check:false),ComputedExpression=computed is null?null:SqlServerConstraintExpression.ParseComputed(computed)};
+    private static ColumnCatalog Number(string name,decimal seed=1,decimal step=1,decimal? last=null)=>Column(name,"int",4,10) with{IsIdentity=true,IdentitySeed=seed,IdentityIncrement=step,InitialIdentityValue=last};
+    private static CheckConstraintCatalog Check(string name,string text,bool disabled=false)=>new(name,text,disabled){Expression=SqlServerConstraintExpression.Parse(text,check:true)};
+    private static KeyColumnCatalog[] Keys(params string[] names)=>[..names.Select(static name=>new KeyColumnCatalog(name,false))];
+    private static DatabaseCatalog Catalog(params TableCatalog[] tables)=>new("ExportSample",[new("dbo",tables)],windows);
+    private static (MySqlSchemaScript Script,List<ExportFailure> Failures) Script(DatabaseCatalog catalog){
+        var failures=new List<ExportFailure>();
+        return (MySqlSchemaScript.Create(catalog,new(catalog,new("","",[],[])),failures),failures);
+    }
+
+    // SQL Server の決まりが付いた表。
+    private static DatabaseCatalog Shop()=>Catalog(
+        new TableCatalog("Customers",[Column("Id","nchar",10),Column("Name","nvarchar",80),Column("Mail","nvarchar",100,nullable:true),Column("Code","varchar",10,nullable:true)],new("PK_Customers",Keys("Id")),
+            [new("UQ_Name",Keys("Name")),new("UQ_Mail",Keys("Mail","Code"))]){SecondaryIndexes=[new("IX_Code","Code")]},
+        new TableCatalog("Orders",[Number("Id",last:41),Column("Customer","nchar",10,nullable:true),Column("Quantity","smallint",2,5,preset:"((1))"),Column("Price","money",8,19,4,preset:"((0))"),Column("Rate","real",4,24,preset:"(0.5)"),
+                Column("Open","bit",1,1,preset:"((1))"),Column("Made","datetime",8,23,3,preset:"(getdate())"),Column("Seen","datetime2",8,27,7,preset:"(sysdatetime())"),Column("Mark","uniqueidentifier",16,preset:"(newid())"),
+                Column("Note","nvarchar",40,nullable:true,preset:"(N'a\\b ''c''')"),Column("Before","int",4,10,nullable:true),Column("Doubled","smallint",2,5,nullable:true,computed:"([Quantity])")],
+            new("PK_Orders",Keys("Id")),null,
+            [new("FK_Customer","dbo","Customers",[("Customer","Id")],"SET_NULL","CASCADE"),new("FK_Before","dbo","Orders",[("Before","Id")],"NO_ACTION","NO_ACTION"),new("FK_Off","dbo","Orders",[("Quantity","Id")],"NO_ACTION","NO_ACTION"){IsDisabled=true}],
+            [Check("CK_Quantity","([Quantity]>(0) AND [Price]>=(0))"),Check("CK_Note","([Note] IS NULL OR [Note]<>N'NONE' AND NOT [Note] LIKE N'x%')".Replace("NOT [Note] LIKE","[Note] NOT LIKE",StringComparison.Ordinal)),Check("CK_Off","([Quantity]<(0))",disabled:true)]));
+
+    [Fact,Trait("Category","Unit")]public void TheScriptKeepsTheRulesOfSqlServer(){
+        var (script,failures)=Script(Shop());
+        output.WriteLine(string.Join("\n",[..script.Tables,..script.ForeignKeys,..script.Differences.Select(static item=>item.Code+" "+item.Difference),..failures.Select(static item=>item.ToString())]));
+        Assert.Empty(failures);
+        var customers=script.Tables[0];
+        Assert.Contains("UNIQUE KEY `UQ_Name` (`Name`)",customers);
+        Assert.Contains("UNIQUE KEY `seamless__unique_1` ((RTRIM(`Name`)))",customers);
+        Assert.Contains("UNIQUE KEY `seamless__unique_2` ((IFNULL(RTRIM(`Mail`),_utf8mb4'')),(`Mail` IS NULL),(IFNULL(RTRIM(`Code`),_utf8mb4'')),(`Code` IS NULL))",customers);
+        // char(n) は後ろの空白を持たないので、足さなくてよい。
+        Assert.DoesNotContain("RTRIM(`Id`)",customers);
+        Assert.EndsWith(" AUTO_INCREMENT=42",script.Tables[1]);
+        Assert.Contains("CHECK ((`Quantity` < 0)) NOT ENFORCED",script.Tables[1]);
+        Assert.Equal(["DISABLED_FOREIGN_KEY","SELF_REFERENCE"],script.Differences.Select(static item=>item.Code).Order(StringComparer.Ordinal));
+    }
+
+    public static TheoryData<string,string> Refusals(){
+        var result=new TheoryData<string,string>();
+        foreach(var key in refused.Keys){result.Add(key,refused[key].Reason);}
+        return result;
+    }
+    private static readonly Dictionary<string,(TableCatalog Table,string Reason)> refused=new(){
+        ["型"]=(new("T",[Column("a","datetimeoffset",10,34,7)],null),"同じ動きをする型"),
+        ["増える幅"]=(new("T",[Number("a",1,2)],new("PK",Keys("a"))),"1ずつ増えない"),
+        ["負の番号"]=(new("T",[Number("a",-5)],new("PK",Keys("a"))),"0 以下"),
+        ["番号の CHECK"]=(new("T",[Number("a")],new("PK",Keys("a")),null,null,[Check("CK","([a]>(0))")]),"番号の列を使う式"),
+        ["今の時刻の CHECK"]=(new("T",[Column("a","datetime",8,23,3)],null,null,null,[Check("CK","([a]<getdate())")]),"読むたびに変わる"),
+        ["関数の要る計算列"]=(new("T",[Column("a","int",4,10),Column("b","int",4,10,computed:"([a]+[a])")],null),"作った関数を呼べません"),
+        ["長いキー"]=(new("T",[Column("a","nvarchar",1600)],new("PK",Keys("a"))),"キーの長さ"),
+        ["長さの無いキー"]=(new("T",[Column("a","nvarchar",-1)],new("PK",Keys("a"))),"長さの決まっていない列"),
+        ["長い行"]=(new("T",[..Enumerable.Range(0,5).Select(static index=>Column("a"+index,"nvarchar",8000))],null),"1行の列の長さ"),
+        ["バイト列のキー"]=(new("T",[Column("a","varbinary",10)],new("PK",Keys("a"))),"後ろの 0"),
+        ["範囲の外の既定値"]=(new("T",[Column("a","tinyint",1,3,preset:"((300))")],null),"範囲に入りません"),
+        ["長い既定値"]=(new("T",[Column("a","nvarchar",4,preset:"(N'abc')")],null),"そのまま入りません"),
+        ["大文字だけの違い"]=(new("T",[Column("a","int",4,10),Column("A","int",4,10)],null),"大文字と小文字だけが違う"),
+        ["既定値へ戻す外部キー"]=(new("T",[Column("a","int",4,10),Column("b","int",4,10)],new("PK",Keys("a")),null,[new("FK","dbo","T",[("b","a")],"SET_DEFAULT","NO_ACTION")]),"SET DEFAULT"),
+        ["無い参照先"]=(new("T",[Column("a","int",4,10)],null,null,[new("FK","dbo","Gone",[("a","a")],"NO_ACTION","NO_ACTION")]),"参照先の表"),
+        ["書き換わる列の CHECK"]=(new("T",[Column("a","int",4,10),Column("b","int",4,10,nullable:true)],new("PK",Keys("a")),null,[new("FK","dbo","T",[("b","a")],"SET_NULL","NO_ACTION")],[Check("CK","([b]>(0))")]),"自動で書き換える列"),
+        ["長い名前"]=(new(new string('t',65),[Column("a","int",4,10)],null),"64文字"),
+        ["補助の名前"]=(new("seamless__t",[Column("a","int",4,10)],null),"補助の関数")
+    };
+    [Theory,Trait("Category","Unit"),MemberData(nameof(Refusals))]
+    public void WhatCannotBeTheSameIsRefusedWithAReason(string name,string reason){
+        var (script,failures)=Script(Catalog(refused[name].Table));
+        Assert.Contains(reason,Assert.Single(failures).Reason);
+        Assert.Empty(script.Tables);
+    }
+
+    // ---- 書き出しの全体 ----
+    /// <summary>目録から C# の DB を作り、行を入れて、書き出しに渡せる形にする。</summary>
+    private sealed class Sample:IDisposable{
+        private readonly AssemblyLoadContext context=new(nameof(MySqlExports),isCollectible:true);
+        internal DatabaseContainer Database{get;}
+        internal SeamlessCatalog Catalog{get;}
+        internal Sample(DatabaseCatalog catalog,Func<IReadOnlyList<GeneratedTableBinding>,IDatabaseImportSource> source){
+            var generated=CSharpDatabaseGenerator.GenerateManagedImport(catalog,new ViewImportOptions(IViewTranslator.For(catalog)));
+            var type=TranslatedViewImport.Compile(this.context,generated).GetType(generated.TypeFullName,true)!;
+            // 長い文字とバイト列の行が、1つのページに入る大きさにする。
+            this.Database=(DatabaseContainer)Activator.CreateInstance(type,[DatabaseContainerOptions.InMemory with{RecordSerialization=DatabaseRecordSerialization.CanonicalV1,PageSize=1<<20,SegmentSize=1<<22,MemorySize=1<<24}])!;
+            var rows=source(generated.Tables);
+            // 取り込み元の接続が開いたままだと、試験の後で DB を消せない。
+            try{_=GeneratedDatabaseLoader.Load(this.Database,generated.Tables,rows);}finally{(rows as IDisposable)?.Dispose();}
+            this.Catalog=SeamlessCatalogReader.Read(type);
+        }
+        public void Dispose(){
+            this.Database.Dispose();
+            this.context.Unload();
+        }
+    }
+    private sealed class Rows(IReadOnlyList<GeneratedTableBinding> tables,Dictionary<string,Dictionary<string,object?>[]> values):IDatabaseImportSource{
+        public IEnumerable<TRecord> ReadTable<TRecord>(global::Seamless.Database.System.Keys.DatabaseObject key){
+            var shape=GeneratedRecordShape.TryCreate(typeof(TRecord))!;
+            foreach(var row in values.GetValueOrDefault(tables.Single(table=>table.ObjectName==key.Name).SourceTable)??[]){
+                yield return (TRecord)shape.Create(name=>row.GetValueOrDefault(name) is{} value?SqlServerImportSource.ConvertValue(value,typeof(TRecord).GetProperty(name)!.PropertyType):null);
+            }
+        }
+    }
+    private static Dictionary<string,object?> Row(params (string Name,object? Value)[] values)=>values.ToDictionary(static pair=>pair.Name,static pair=>pair.Value);
+    private static readonly DateTime noon=new(2024,2,29,12,30,15);
+    private static Dictionary<string,Dictionary<string,object?>[]> ShopRows()=>new(){
+        ["Customers"]=[Row(("Id","A    "),("Name","日本 '\\"),("Mail",null),("Code","x")),Row(("Id","B    "),("Name","second"),("Mail","b"),("Code",null))],
+        ["Orders"]=[
+            Row(("Id",3),("Customer","A    "),("Quantity",(short)2),("Price",1.25m),("Rate",0.1f),("Open",true),("Made",noon.AddMilliseconds(3)),("Seen",noon.AddTicks(1234560)),("Mark",Guid.Parse("00112233-4455-6677-8899-aabbccddeeff")),("Note","😀"),("Before",7)),
+            Row(("Id",7),("Customer",null),("Quantity",(short)1),("Price",922337203685477.5807m),("Rate",float.MaxValue),("Open",false),("Made",noon),("Seen",DateTime.MinValue),("Mark",Guid.Empty),("Note",null),("Before",null))]
+    };
+    private static DatabaseExportOptions Options(string name)=>new("",name);
+    private static string NewName()=>"seamless_export_"+Guid.NewGuid().ToString("N");
+    private static async Task<string[]> Databases(){
+        await using var connection=MySqlServer.Administer();
+        await connection.OpenAsync();
+        return await Texts(connection,"SELECT schema_name AS n FROM information_schema.schemata WHERE schema_name LIKE 'seamless\\_export\\_%' ORDER BY schema_name");
+    }
+    private static async Task<string[]> Texts(DbConnection connection,string sql){
+        await using var command=connection.CreateCommand();
+        command.CommandText=sql;
+        await using var reader=await command.ExecuteReaderAsync();
+        var result=new List<string>();
+        while(await reader.ReadAsync()){
+            result.Add(string.Join("|",Enumerable.Range(0,reader.FieldCount).Select(index=>reader.GetValue(index) switch{DBNull=>"NULL",byte[] bytes=>Convert.ToHexString(bytes),IFormattable value=>value.ToString(null,global::System.Globalization.CultureInfo.InvariantCulture),var value=>value.ToString()})));
+        }
+        return [..result];
+    }
+
+    /// <summary>行が同じまま入り、入れた後も、SQL Server と同じ行を断ること。</summary>
+    [MySqlFact]public async Task TheExportedDatabaseBehavesLikeSqlServer(){
+        using var sample=new Sample(Shop(),static tables=>new Rows(tables,ShopRows()));
+        var name=NewName();
+        var failures=new List<ExportFailure>();
+        var plan=exporter.Prepare(sample.Catalog,Options(name),sample.Database,failures,default);
+        Assert.Empty(failures);
+        Assert.Contains(plan.Differences,static item=>item.Code=="SELF_REFERENCE");
+        var counts=await exporter.ExportAsync(sample.Database,sample.Catalog,Options(name),null,null,default);
+        await using var server=new MySqlServer(name);
+        Assert.Equal(new Dictionary<string,long>{["dbo.Customers"]=2,["dbo.Orders"]=2},counts);
+        await using var connection=server.Connect();
+        await connection.OpenAsync();
+        // C# の DB は、元が char(n) だったことを持たない。後ろの空白も値として届く。
+        Assert.Equal(["A    |日本 '\\|NULL|x","B    |second|b|NULL"],await Texts(connection,"SELECT * FROM Customers ORDER BY Id LIMIT 9"));
+        Assert.Equal(["3|A    |2|1.2500|0.10000000149011612|1|02/29/2024 12:30:15|3000|02/29/2024 12:30:15|123456|33221100554477668899AABBCCDDEEFF|😀|7|2","7|NULL|1|922337203685477.5807|3.4028234663852886E+38|0|02/29/2024 12:30:15|0|01/01/0001 00:00:00|0|00000000000000000000000000000000|NULL|NULL|1"],
+            await Texts(connection,"SELECT Id,Customer,Quantity,Price,Rate*1e0 AS r,Open+0 AS o,Made,MICROSECOND(Made) AS m,Seen,MICROSECOND(Seen) AS s,Mark,Note,`Before`,Doubled FROM Orders ORDER BY Id LIMIT 9"));
+
+        // どの文も、SQL Server では通るか、同じ種類の決まりで断られる。
+        await Accepts("INSERT INTO Customers VALUES('C','third','b','x')");
+        await Refuses("INSERT INTO Customers VALUES('D','second  ','d','d')","Duplicate entry");
+        await Refuses("INSERT INTO Customers VALUES('D','SECOND','d','d')","Duplicate entry");
+        await Refuses("INSERT INTO Customers VALUES('D','fourth',NULL,'x  ')","Duplicate entry");
+        await Refuses("INSERT INTO Customers VALUES('D','fourth','B',NULL)","Duplicate entry");
+        await Accepts("INSERT INTO Customers VALUES('D','fourth',NULL,NULL)");
+        await Refuses("INSERT INTO Customers VALUES('E','fifth',NULL,NULL)","Duplicate entry");
+        await Refuses("INSERT INTO Customers VALUES('a','fifth','e','e')","Duplicate entry");
+        // C# の DB は、番号がどこまで進んだかを書き出しに渡さない。入れた行の後ろから始まる。
+        await Accepts("INSERT INTO Orders(Customer) VALUES('C')");
+        Assert.Equal(["8|1|0.0000|0.5|1|a\\b 'c'|1|1|1|1"],await Texts(connection,
+            "SELECT Id,Quantity,Price,Rate,Open+0 AS o,Note,ABS(TIMESTAMPDIFF(SECOND,Made,NOW()))<60 AS near,MICROSECOND(Made) MOD 10000 IN(0,3000,7000) AS grid,ABS(TIMESTAMPDIFF(SECOND,Seen,NOW()))<60 AS seen,SUBSTR(HEX(Mark),15,1)='4' AND SUBSTR(HEX(Mark),17,1) IN('8','9','A','B') AS made FROM Orders WHERE Id=8"));
+        await Refuses("INSERT INTO Orders(Quantity) VALUES(0)","Check constraint");
+        await Refuses("INSERT INTO Orders(Note) VALUES('none')","Check constraint");
+        await Refuses("INSERT INTO Orders(Note) VALUES('Xyz')","Check constraint");
+        await Refuses("INSERT INTO Orders(Customer) VALUES('zz')","Cannot add or update a child row");
+        await Refuses("DELETE FROM Orders WHERE Id=7","Cannot delete or update a parent row");
+        await Accepts("UPDATE Customers SET Id='Z' WHERE Id='C'");
+        await Accepts("DELETE FROM Customers WHERE Id='A    '");
+        Assert.Equal(["3|NULL","7|NULL","8|Z"],await Texts(connection,"SELECT Id,Customer FROM Orders ORDER BY Id LIMIT 9"));
+
+        async Task Accepts(string sql){
+            await using var command=connection.CreateCommand();
+            command.CommandText=sql;
+            await command.ExecuteNonQueryAsync();
+        }
+        // 番号は、つなぐ部品によって文に入らないので、MySQL の理由の言葉で見分ける。
+        async Task Refuses(string sql,string reason)=>Assert.Contains(reason,(await Assert.ThrowsAnyAsync<DbException>(()=>Accepts(sql))).Message);
+    }
+
+    // MySQL から取り込める型の全部。timestamp は、書き戻せない。
+    private static readonly string[] types=[
+        """
+        CREATE TABLE parent(id int AUTO_INCREMENT PRIMARY KEY,b bit(1),t1 tinyint,tu tinyint unsigned,su smallint unsigned,iu int unsigned,l bigint,lu bigint unsigned,y year,f float,d double,n decimal(28,10),
+            dt date,tm time(6),tm0 time,at datetime(6),at3 datetime(3),at0 datetime,c char(5),v varchar(4),txt longtext,sj varchar(5) COLLATE cp932_bin,exact varchar(5) COLLATE utf8mb4_0900_bin DEFAULT 'é\\',
+            upper varchar(5) COLLATE utf8mb4_0900_as_cs,ja varchar(5) COLLATE utf8mb4_ja_0900_as_cs,bin binary(3),vb varbinary(5),blo longblob,id16 binary(16),KEY words(v,dt DESC),UNIQUE both_of(iu,l)) COLLATE utf8mb4_0900_ai_ci
+        """,
+        """
+        INSERT INTO parent VALUES
+            (1,b'1',-128,255,65535,4294967295,-9223372036854775808,18446744073709551615,2155,16777216,0.1,123456789012345678.0123456789,'0001-01-01','23:59:59.999999','23:59:59','0001-01-01','0001-01-01','0001-01-01','a  ','😀ab',
+                CONCAT('a\tb\n\\c ''日本 ',CHAR(0 USING utf8mb4),'NULL'),'①?','a ','A','は',X'00FF',X'00FF',X'00FF27',X'000102030405060708090A0B0C0D0E0F'),
+            (2,b'0',127,0,0,0,9223372036854775807,0,0,-0e0,1.7976931348623157e308,-0.0000000001,'9999-12-31','00:00:00','00:00:00','9999-12-31 23:59:59.999999','9999-12-31 23:59:59.999','9999-12-31 23:59:59','','a  ','','','','','',X'',X'',X'',X''),
+            (3,b'1',1,1,1,1,1,1,1901,1.17549435e-38,5e-324,1,'2024-02-29','12:30:15','12:30:15','2024-02-29 12:30:15.123456','2024-02-29 12:30:15.123','2024-02-29 12:30:15','日本','日本語字',REPEAT('長',3000),'日本','é','é','ば',X'010203',X'01',REPEAT(X'01',3000),X'FF'),
+            (4,NULL,NULL,NULL,NULL,2,2,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL)
+        """,
+        "ALTER TABLE parent MODIFY iu int unsigned NOT NULL,MODIFY l bigint NOT NULL",
+        "CREATE TABLE child(a bigint NOT NULL,b int unsigned NOT NULL,c varchar(5) COLLATE utf8mb4_0900_bin NOT NULL,PRIMARY KEY(c,b),CONSTRAINT child_both FOREIGN KEY(b,a) REFERENCES parent(iu,l) ON DELETE CASCADE)",
+        "INSERT INTO child VALUES(1,1,'x'),(1,1,'x '),(2,2,'X')",
+        "CREATE TABLE many(id int PRIMARY KEY,note varchar(200) COLLATE utf8mb4_0900_bin NOT NULL)",
+        "SET cte_max_recursion_depth=100000",
+        "INSERT INTO many WITH RECURSIVE n(i) AS(SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<20000) SELECT i,REPEAT('日',i MOD 60) FROM n",
+        "CREATE TABLE nothing(id int PRIMARY KEY)"
+    ];
+
+    /// <summary>取り込んだ DB を書き出すと、表の形も全部の値も、元の DB に戻ること。SQL ファイルを流しても同じになること。</summary>
+    [MySqlFact]public async Task TheDatabaseReturnsUnchanged(){
+        await using var origin=await MySqlServer.CreateAsync([],[("schema",types)]);
+        Assert.Empty(origin.Failures);
+        var catalog=await MySqlCatalogReader.ReadAsync((sql,_)=>origin.ReadText(sql));
+        using var sample=new Sample(catalog,tables=>new MySqlImportSource(origin.Connect(),tables,false,default));
+        var (first,second)=(NewName(),NewName());
+        var reports=new List<GeneratedTableLoadProgress>();
+        var counts=await exporter.ExportAsync(sample.Database,sample.Catalog,Options(first),new Progress(reports.Add),null,default);
+        await using var exported=new MySqlServer(first);
+        Assert.Equal([3,4,0,20000],[counts["dbo.child"],counts["dbo.parent"],counts["dbo.nothing"],counts["dbo.many"]]);
+        Assert.Contains(new("dbo.many",10000,false),reports);
+        Assert.Equal(4,reports.Count(static item=>item.Completed));
+        var file=Path.Combine(Path.GetTempPath(),second+".sql");
+        try{
+            await exporter.WriteScriptAsync(sample.Database,sample.Catalog,file,Options(second),null,null,default);
+            Assert.Equal([file],Directory.EnumerateFiles(Path.GetTempPath(),second+"*"));
+            await MySqlServer.RunFile(file);
+        }finally{File.Delete(file);}
+        await using var written=new MySqlServer(second);
+        var expected=await Shape(origin,catalog.Name);
+        foreach(var server in new[]{exported,written}){
+            var copy=await MySqlCatalogReader.ReadAsync((sql,_)=>server.ReadText(sql));
+            Assert.Equal(expected,await Shape(server,copy.Name));
+            foreach(var table in new[]{"child","parent","many","nothing"}){Assert.Equal(await Content(origin,table),await Content(server,table));}
+        }
+
+        // 数の型は、広い方へ変わる物がある。キーでない文字の列の長さは、C# の DB が持たない。既定値は、いつも式で書く。ほかは変わらない。
+        static async Task<string[]> Shape(MySqlServer server,string name){
+            await using var connection=server.Connect();
+            await connection.OpenAsync();
+            return [
+                ..await Texts(connection,"SELECT table_name AS t,column_name AS c,is_nullable AS n,REPLACE(extra,'DEFAULT_GENERATED','') AS e,datetime_precision AS p FROM information_schema.columns WHERE table_schema=DATABASE() ORDER BY table_name,ordinal_position LIMIT 999"),
+                ..await Texts(connection,"SELECT table_name AS t,index_name AS i,seq_in_index AS s,column_name AS c,collation AS d,non_unique AS u FROM information_schema.statistics WHERE table_schema=DATABASE() ORDER BY table_name,index_name,seq_in_index LIMIT 999"),
+                ..await Texts(connection,"SELECT constraint_name AS c,delete_rule AS d,update_rule AS u FROM information_schema.referential_constraints WHERE constraint_schema=DATABASE() ORDER BY constraint_name LIMIT 999")
+            ];
+        }
+        // 列ごとに、値の文字を比べる。float は、そのままだと6桁で表示される。C# の DB は、-0 を 0 にそろえて持つ。year は、書き戻すと smallint になる。
+        static async Task<string[]> Content(MySqlServer server,string table){
+            await using var connection=server.Connect();
+            await connection.OpenAsync();
+            var columns=await Texts(connection,"SELECT CONCAT('`',column_name,CASE WHEN data_type IN('float','double') THEN '`+0e0' WHEN data_type='year' THEN '`+0' ELSE '`' END) AS c FROM information_schema.columns WHERE table_schema=DATABASE() AND table_name='"+table+"' ORDER BY ordinal_position LIMIT 99");
+            var rows=await Texts(connection,"SELECT "+string.Join(",",columns.Select(static (column,index)=>"SHA2(CONCAT(IF("+column+" IS NULL,'-','+'),IFNULL(CONVERT("+column+",CHAR),'')),256) AS c"+index))+" FROM `"+table+"` ORDER BY "+string.Join(",",Enumerable.Range(1,columns.Length))+" LIMIT 99999");
+            return [..rows.SelectMany((row,number)=>row.Split('|').Select((value,index)=>number+" "+columns[index].Split('+')[0]+" "+value))];
+        }
+    }
+    private sealed class Progress(Action<GeneratedTableLoadProgress> report):IProgress<GeneratedTableLoadProgress>{
+        public void Report(GeneratedTableLoadProgress value)=>report(value);
+    }
+
+    /// <summary>途中のどこで止まっても、作りかけの DB が残らず、前からある DB は変わらないこと。</summary>
+    [MySqlFact]public async Task AnInterruptedExportLeavesNothing(){
+        using var sample=new Sample(Shop(),static tables=>new Rows(tables,ShopRows()));
+        var before=await Databases();
+        // 1つ目の表を入れ終わったところ、行を全部入れたところで止める。
+        using(var stop=new CancellationTokenSource()){
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(()=>exporter.ExportAsync(sample.Database,sample.Catalog,Options(NewName()),new Progress(_=>stop.Cancel()),null,stop.Token));
+        }
+        using(var stop=new CancellationTokenSource()){
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(()=>exporter.ExportAsync(sample.Database,sample.Catalog,Options(NewName()),null,stop.Cancel,stop.Token));
+        }
+        // 接続が切れた後は、つなぎ直して消す。
+        DbConnection? current=null;
+        var breaking=new MySqlDatabaseExporter(async (_,token)=>{
+            current=MySqlServer.Administer();
+            await current.OpenAsync(token);
+            return current;
+        });
+        await Assert.ThrowsAnyAsync<Exception>(()=>breaking.ExportAsync(sample.Database,sample.Catalog,Options(NewName()),null,()=>current!.Dispose(),default));
+        // 参照先の無い行は、外部キーを作るときに見つかる。
+        var orphan=ShopRows();
+        orphan["Orders"][0]["Customer"]="none ";
+        var untrusted=Shop();
+        untrusted=untrusted with{Schemas=[new("dbo",[..untrusted.Schemas[0].Tables.Select(static table=>table with{ForeignKeys=[..table.ForeignKeys.Select(static key=>key with{IsNotTrusted=true})]})])]};
+        using(var broken=new Sample(untrusted,tables=>new Rows(tables,orphan))){
+            Assert.Contains("Cannot add or update a child row",(await Assert.ThrowsAnyAsync<DbException>(()=>exporter.ExportAsync(broken.Database,broken.Catalog,Options(NewName()),null,null,default))).Message);
+        }
+        Assert.Equal(before,await Databases());
+
+        var name=NewName();
+        await exporter.ExportAsync(sample.Database,sample.Catalog,Options(name) with{SchemaOnly=true},null,null,default);
+        await using var server=new MySqlServer(name);
+        await using var connection=server.Connect();
+        await connection.OpenAsync();
+        Assert.Equal(["0"],await Texts(connection,"SELECT COUNT(*) AS n FROM Orders"));
+        Assert.Contains("既にあります",(await Assert.ThrowsAsync<InvalidOperationException>(()=>exporter.ExportAsync(sample.Database,sample.Catalog,Options(name),null,null,default))).Message);
+        Assert.Equal(["0"],await Texts(connection,"SELECT COUNT(*) AS n FROM Orders"));
+    }
+
+    /// <summary>MySQL に入れると変わる値は、書き始める前に、列と行数を示して断ること。</summary>
+    [Fact,Trait("Category","Unit")]public async Task ValuesThatWouldChangeAreFoundBeforeWriting(){
+        var catalog=Catalog(new TableCatalog("Fine",[Column("Id","int",4,10),Column("At","datetime2",8,27,7),Column("Time","time",5,16,7),Column("Text","nvarchar",20),Column("Real","float",8,53)],new("PK_Fine",Keys("Id"))));
+        var rows=new Dictionary<string,Dictionary<string,object?>[]>{["Fine"]=[
+            Row(("Id",1),("At",noon.AddTicks(10)),("Time",new TimeOnly(10)),("Text","a"),("Real",0d)),
+            Row(("Id",2),("At",noon.AddTicks(1)),("Time",new TimeOnly(1)),("Text","\ud800"),("Real",0d)),
+            Row(("Id",3),("At",DateTime.MaxValue),("Time",TimeOnly.MinValue),("Text",""),("Real",double.PositiveInfinity))]};
+        using var sample=new Sample(catalog,tables=>new Rows(tables,rows));
+        var failures=new List<ExportFailure>();
+        _=exporter.Prepare(sample.Catalog,Options("x"),sample.Database,failures,default);
+        foreach(var failure in failures){output.WriteLine(failure.ToString());}
+        Assert.All(failures,static failure=>Assert.Equal("dbo.Fine",failure.Object));
+        Assert.Equal(["列 At — 2 行","列 Real — 1 行","列 Text — 1 行","列 Time — 1 行"],failures.Select(static failure=>failure.Reason[..failure.Reason.IndexOf(" — ",StringComparison.Ordinal)]+" — "+failure.Reason[(failure.Reason.LastIndexOf("。 ",StringComparison.Ordinal)+2)..]).Order(StringComparer.Ordinal));
+        failures.Clear();
+        _=exporter.Prepare(sample.Catalog,Options("x") with{SchemaOnly=true},sample.Database,failures,default);
+        Assert.Empty(failures);
+        // 確かめないで書こうとしても、変わる値は書かない。
+        var file=Path.Combine(Path.GetTempPath(),NewName()+".sql");
+        Assert.Contains("2 行目の列 At",(await Assert.ThrowsAsync<InvalidDataException>(()=>exporter.WriteScriptAsync(sample.Database,sample.Catalog,file,Options("x"),null,null,default))).Message);
+        Assert.False(File.Exists(file));
+        Assert.Empty(Directory.EnumerateFiles(Path.GetTempPath(),Path.GetFileName(file)+"*"));
+    }
+
+    /// <summary>ビュー、関数、手続きも、表と一緒に書き出せること。書けない物は、名前と理由が出ること。</summary>
+    [MySqlFact]public async Task DefinitionsAreExportedWithTheTables(){
+        var tables=CrossProductFiles.Tables();
+        using var csharp=new CrossProductCSharp([..CrossProductFiles.CSharp().Select(static file=>new GeneratedSourceFile(file.Path,file.Content))],tables);
+        var catalog=SeamlessCatalogReader.Read(csharp.DatabaseType);
+        var options=Options(NewName());
+        var failures=new List<ExportFailure>();
+        _=exporter.Prepare(catalog,options,csharp.Database,failures,default);
+        foreach(var failure in failures){output.WriteLine(failure.ToString());}
+        Assert.All(failures,static failure=>Assert.NotNull(failure.Object));
+        // 表で断られるのは、日時の7桁目に値がある1つだけ。
+        Assert.Contains("日時の小数",Assert.Single(failures,failure=>tables.Any(table=>failure.Object=="dbo."+table.Name)).Reason);
+        // 断られた物を外すと、残りは書き出せる。外した物を使う定義も、次に断られる。
+        while(failures.Count>0){
+            var names=failures.Select(static failure=>failure.Object!).Distinct().Except(options.ExcludedTables).Except(options.ExcludedViews).ToArray();
+            Assert.NotEmpty(names);
+            options=options with{ExcludedTables=[..options.ExcludedTables,..names.Where(name=>tables.Any(table=>name=="dbo."+table.Name))],ExcludedViews=[..options.ExcludedViews,..names.Where(name=>tables.All(table=>name!="dbo."+table.Name))]};
+            failures.Clear();
+            _=exporter.Prepare(catalog,options,csharp.Database,failures,default);
+        }
+        var counts=await exporter.ExportAsync(csharp.Database,catalog,options,null,null,default);
+        await using var server=new MySqlServer(options.DatabaseName);
+        Assert.Equal(tables.Where(table=>!options.ExcludedTables.Contains("dbo."+table.Name)).ToDictionary(static table=>"dbo."+table.Name,static table=>(long)table.Rows.Length),counts);
+        await using var connection=server.Connect();
+        await connection.OpenAsync();
+        var made=await Texts(connection,"SELECT table_name AS n FROM information_schema.views WHERE table_schema=DATABASE() UNION SELECT routine_name FROM information_schema.routines WHERE routine_schema=DATABASE() AND routine_name NOT LIKE 'seamless%'");
+        var wanted=CrossProductFiles.Answers().Cases.Where(item=>item.Refused is null&&!options.ExcludedViews.Contains("dbo."+item.Name)&&!options.ExcludedViews.Contains(item.Name)).Select(static item=>item.Name).ToArray();
+        output.WriteLine($"作った定義 {made.Length} 断った定義 {options.ExcludedViews.Count}");
+        // サーバーの設定によっては、ビューの名前が小文字で残る。
+        Assert.Equal(wanted.Order(StringComparer.OrdinalIgnoreCase),made.Order(StringComparer.OrdinalIgnoreCase),StringComparer.OrdinalIgnoreCase);
+    }
+}
