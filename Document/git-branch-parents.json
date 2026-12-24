@@ -129,6 +129,11 @@
       "parent": "db/root",
       "forkPoint": "325b0d363e3f1fb78597449dcb882d62f8853828",
       "purpose": "Oracle 対応の下調べと設計(2026-12-25)。指示書の db/oracle に当たる。クラウドでは決まった名前の枝だけを使うため、この名前にした"
+    },
+    "claude/sleepy-pascal-3ym5dn": {
+      "parent": "db/root",
+      "forkPoint": "325b0d363e3f1fb78597449dcb882d62f8853828",
+      "purpose": "MySQL への対応。第1段の下調べと設計(2026-12-24)"
     }
   },
   "rule": "Merge each child into its immediate recorded fork parent; return deepest children first.",
