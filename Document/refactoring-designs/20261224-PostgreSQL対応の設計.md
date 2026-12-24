@@ -386,6 +386,13 @@ ExternalTransferService(Server)
 - 行の数の目安は `pg_class.reltuples`。分割表は、分けた先だけを足す。`ANALYZE` をしたことの無い表は、目安を出さない。
 - 確かめ方: 試験は psql を開いたまま使う小さな接続（`PsqlConnection.cs`）で、版16の実物に流す。**Npgsql を通した読み取りは、まだ確かめていない。** 値の型は Npgsql 10 の説明に合わせてあるが、入れた後に同じ試験を流し直す。UTF-8 でない DB では、長さを SQL ではなく読んだ後に確かめる。この道も、まだ試験していない。
 
+**試験の結果（2026-12-24、Linux、PostgreSQL 16.16、`Database.Query.Tests` の全体）**
+
+- 合格 910件。このうち行の読み取りと大きさは6件。
+- 不合格 3件。2件は SQL Server の接続が無いため（`AdventureWorksSalesPersonViewsMatchSqlServer`）。1件は、版16に無い機能を使う9つの定義を含む答えの比較（`PostgreSqlGivesTheAnswersOfSqlServer`）。
+- 飛ばされた物 68件。
+- 未実行: 行の読み取りと外部キーの直しの、版18と19での確かめ。Npgsql を通した読み取り。UTF-8 でない DB。Manager の画面からの取り込み。
+
 **まだできないこと**: CHECK、計算列、式や条件の付いた索引、ビュー、関数、手続き。どれも SQL を読む部品（B5・B6）が要る。`IViewTranslator.For` に PostgreSQL が無いので、`SqlOrigin` を付けた目録からは、まだ C# を作れない。行の読み取り（`PostgreSqlImportSource.cs`）は、接続の部品（Npgsql）を入れてから作る。
 
 #### B4 の要点
