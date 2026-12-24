@@ -19,6 +19,8 @@ internal static class CrossProductFiles{
     internal const string DatabaseName="CrossProduct";
     internal static string Folder([CallerFilePath]string path="")=>Path.GetDirectoryName(path)!;
     internal static CrossTable[] Tables()=>JsonSerializer.Deserialize<CrossTables>(File.ReadAllText(Path.Combine(Folder(),"tables.json")),json)!.Tables;
+    /// <summary>表の形の引数と変数に使う、表の型。行は持たない。</summary>
+    internal static CrossTable[] TableTypes()=>JsonSerializer.Deserialize<CrossTables>(File.ReadAllText(Path.Combine(Folder(),"tables.json")),json)!.TableTypes??[];
     internal static CrossAnswers Answers()=>JsonSerializer.Deserialize<CrossAnswers>(File.ReadAllText(AnswersPath),json)!;
     internal static string AnswersPath=>Path.Combine(Folder(),"answers.json");
     // 1行分の値の並びは、読みやすいように1行へまとめる。
@@ -87,7 +89,7 @@ internal static class CrossProductFiles{
         return [..result];
     }
 }
-internal sealed record CrossTables(CrossTable[] Tables);
+internal sealed record CrossTables(CrossTable[] Tables,CrossTable[]? TableTypes=null);
 internal sealed record CrossTable(string Name,string[] PrimaryKey,CrossColumn[] Columns,string?[][] Rows,string[][]? Unique=null,string[]? Checks=null,CrossForeignKey[]? ForeignKeys=null);
 /// <param name="Type">byte・short・int・long・bool・decimal・float・double・string・date・datetime・guid・bytes。</param>
 internal sealed record CrossColumn(string Name,string Type,string SqlServer,bool Nullable=false,string? Collation=null,string? Compare=null);

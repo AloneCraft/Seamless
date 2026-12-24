@@ -4,7 +4,7 @@
 
 | ファイル | 中身 | 作り方 |
 |---|---|---|
-| `tables.json` | 表の定義と行 | 手で書く |
+| `tables.json` | 表の定義と行。`tableTypes` は、表の形の引数に使う表の型（行は無い） | 手で書く |
 | `objects.sql` | 元の定義（SQL Server のビュー・関数・手続き）と、呼び方 | 手で書く |
 | `CSharp/*.cs.txt` | 元の定義を変換した、素直な C# の全文 | 自動 |
 | `answers.json` | 期待する答え。答えを作った SQL Server の版と照合順序は、先頭の `madeBy` | 自動 |
@@ -27,11 +27,13 @@
 ## 答えの読み方
 
 - `ordered` が `false` の結果は、行の順番を問わない（文字の順に並べて保存してある）。重なった行の数は問う。
-- `error.kind` がエラーの種類で、これを比べる。`error.number` は SQL Server の番号で、比べない。種類は `divideByZero`・`overflow`・`duplicate`・`check`・`foreignKey`・`notNull`・`tooLong`・`conversion`・`manyRows`・`user`。
+- `error.kind` がエラーの種類で、これを比べる。`error.number` は SQL Server の番号で、比べない。種類は `divideByZero`・`overflow`・`duplicate`・`check`・`foreignKey`・`notNull`・`tooLong`・`conversion`・`manyRows`・`mergeTwice`（`MERGE` が1つの行を2回直す）・`recursionLimit`（再帰が上限を超える）・`user`。
 - 失敗したときは、それまでに返した行を比べない。手続きが終わった後の表の行と、開いたままの取引の数は比べる。
 - 手続きの戻り値 `returned` の負の数（`-4`、`-6` など）は、手続きの中で失敗があったときに SQL Server が決める値なので、比べない。
 - 手続きの `stopped` は、最初のエラーで止めたときの答え。SQL Server はエラーの後も次の文へ進むが、C# はそこで止まる。C# と別の製品は `stopped` に合わせる。無ければ `answer` と同じ。
 - `differs` は、SQL Server と C# で答えが違うと分かっている理由。
+- `refused` は、C# へまだ変換できない理由。答えだけがあり、C# は無い。手続き変換の2段目で作る形（一時表、カーソル、`MERGE` など）の答えを、先に用意してある。
+- 表の形の引数は `calls` に書けない。渡さない呼び方（空の表になる）だけを使い、行を渡す形は、ほかの手続きから呼んで確かめる。
 
 ## 答えの作り直し
 

@@ -124,5 +124,11 @@
       {"name":"Note","type":"string","sqlServer":"nvarchar(20)","nullable":true}],
      "rows":[
       ["1","1","first"]]}
+  ],
+  "tableTypes":[
+    {"name":"StockItems","primaryKey":["Id"],"columns":[
+      {"name":"Id","type":"int","sqlServer":"int"},
+      {"name":"Stock","type":"int","sqlServer":"int"}],
+     "rows":[]}
   ]
 }
