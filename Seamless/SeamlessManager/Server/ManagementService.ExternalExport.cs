@@ -95,7 +95,7 @@ internal sealed partial class ExternalTransferService{
                 stages.Begin("外部 DB への出力",true);
                 if(connection.SavePassword){await this.ConnectAsync(connection,cancellationToken).ConfigureAwait(false);}
                 var options=plan.Options with{DataDirectory=serverDataDirectory};
-                var rows=await plan.Vendor.Exporter.ExportAsync(instance.Database,plan.Catalog,options,stages,stages.FinalizeOutput,cancellationToken).ConfigureAwait(false);
+                var rows=await plan.Vendor.AskAsync(()=>plan.Vendor.Exporter.ExportAsync(instance.Database,plan.Catalog,options,stages,stages.FinalizeOutput,cancellationToken),cancellationToken).ConfigureAwait(false);
                 return new DatabaseExportResult(rows,null);
             }
             var directory=Path.Combine(management.ManagementRoot,"temporary");
@@ -165,6 +165,9 @@ internal sealed partial class ExternalTransferService{
                     issue.Code=="UNSUPPORTED_COMPUTED_GETTER"?name+"."+issue.Column:name,
                     issue.Code=="UNSUPPORTED_COMPUTED_GETTER"?issue.Difference+" 確認後、この表を出力対象から外します。":issue.Difference,true)));
         }
+        var knownTables=catalog.Tables.Select(static table=>table.Schema+"."+table.Name).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        // 外すと決めた物の入れ物。表とビュー・関数・手続きのどちらでもなければ null。
+        HashSet<string>? Exclusions(string name)=>knownTables.Contains(name)?excludedTables:knownQueries.Contains(name)?excludedQueries:null;
         var options=new DatabaseExportOptions(endpoint?.ConnectionString??"",destination){SchemaOnly=!request.IncludeRows,ExcludedTables=excludedTables,ExcludedViews=excludedQueries};
         string[] tables=[];
         ExternalCompatibilityIssue[] issues=[];
@@ -176,11 +179,11 @@ internal sealed partial class ExternalTransferService{
                 if(failures.Count==0){break;}
                 var added=false;
                 foreach(var failure in failures){
-                    var canOmit=failure.Object is{} name&&knownQueries.Contains(name)&&!excludedQueries.Contains(name);
+                    var canOmit=failure.Object is{} name&&Exclusions(name)?.Contains(name)==false;
                     notices.Add(new(failure.Object??request.Database,failure.Reason,canOmit));
                 }
-                foreach(var notice in notices.Where(notice=>notice.CanOmit&&knownQueries.Contains(notice.Object))){
-                    added|=excludedQueries.Add(notice.Object);
+                foreach(var notice in notices.Where(static notice=>notice.CanOmit)){
+                    added|=Exclusions(notice.Object)?.Add(notice.Object)==true;
                 }
                 if(!added||notices.Any(notice=>!notice.CanOmit)){break;}
             }
@@ -195,7 +198,7 @@ internal sealed partial class ExternalTransferService{
                 .Select(message=>new DatabaseExportNotice(request.Database,message.TrimEnd('\r'),false)));
         }
         if(endpoint is not null){
-            notices.AddRange((await vendor.CheckDestinationAsync(endpoint,destination,plan,cancellationToken).ConfigureAwait(false))
+            notices.AddRange((await vendor.AskAsync(()=>vendor.CheckDestinationAsync(endpoint,destination,plan,cancellationToken),cancellationToken).ConfigureAwait(false))
                 .Select(problem=>new DatabaseExportNotice(destination,problem,false)));
         }
         var ordered=notices.Distinct().OrderBy(notice=>notice.Object,StringComparer.Ordinal).ThenBy(notice=>notice.Reason,StringComparer.Ordinal).ToArray();

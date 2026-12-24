@@ -22,6 +22,24 @@ internal abstract class ExternalVendor{
     internal abstract Task<string[]> DatabasesAsync(ExternalEndpoint endpoint,CancellationToken token);
     /// <summary>取消を要求した後に、この製品が取消の代わりに返す例外か。</summary>
     internal abstract bool IsCancellation(Exception error);
+    /// <summary>この製品が返した例外を、直し方の分かる文にする。この製品の例外でなければ null。</summary>
+    internal abstract string? Explain(Exception error);
+    /// <summary>例外の内側まで調べて <see cref="Explain"/> の文を返す。通信の失敗は、内側に OS の例外を持つことがある。</summary>
+    internal string? Reason(Exception error){
+        for(var cause=error;cause is not null;cause=cause.InnerException){
+            if(this.Explain(cause) is{} reason){return reason;}
+        }
+        return null;
+    }
+    /// <summary>製品へ聞く。製品が返した失敗は、文を直して <see cref="ManagementException"/> にする。</summary>
+    internal async Task<T> AskAsync<T>(Func<Task<T>> ask,CancellationToken token){
+        try{return await ask().ConfigureAwait(false);}
+        catch(Exception error)when(error is not(OperationCanceledException or ManagementException)){
+            if(token.IsCancellationRequested&&this.IsCancellation(error)){throw new OperationCanceledException(token);}
+            if(this.Reason(error) is{} reason){throw new ManagementException("ExternalDatabase",reason);}
+            throw;
+        }
+    }
 
     /// <summary>元の DB の目録。取り込めないと分かった所は <see cref="DatabaseCatalog.ImportIssues"/> に入れる。</summary>
     internal abstract Task<DatabaseCatalog> ReadCatalogAsync(ExternalEndpoint endpoint,string database,Action<string>? phase,CancellationToken token);

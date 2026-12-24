@@ -107,7 +107,7 @@ internal sealed partial class ExternalTransferService(ManagementService? service
 
     public async Task<ExternalConnectionInfo> ConnectAsync(ExternalConnectionRequest request,CancellationToken cancellationToken){
         var (vendor,endpoint)=this.Resolve(request);
-        var databases=await vendor.DatabasesAsync(endpoint,cancellationToken).ConfigureAwait(false);
+        var databases=await vendor.AskAsync(()=>vendor.DatabasesAsync(endpoint,cancellationToken),cancellationToken).ConfigureAwait(false);
         // 接続できてから保存する(打ち間違えたパスワードを残さない)。
         if(request.SavePassword&&endpoint.UserName is{} user&&request.Password is{} password){credentials.Write(endpoint.CredentialName,user,password);}
         var saved=endpoint.UserName is not null&&credentials.Read(endpoint.CredentialName) is not null;
@@ -347,7 +347,7 @@ internal sealed partial class ExternalTransferService(ManagementService? service
                     if(interruptible&&cancellation.EndCapture()){throw new OperationCanceledException("取り込みを中断しました。");}
                 },token,existing?.Version??0,phase=>Set(current=>current with{
                     Phase=BuildPhase(phase,interruptible),Table=null
-                }));
+                }),prepared.Vendor.Reason);
                 if(operation.State!=OperationState.Cancelled||!interruptible||!cancellation.EndCapture()||token.IsCancellationRequested){break;}
                 captured!.KeepReadPrefix(token);
                 (prepared,schemaOnly)=await ChoosePrefixAsync(prepared,captured,cancellation,Set,false,token,attemptStart).ConfigureAwait(false);
@@ -527,7 +527,7 @@ internal sealed partial class ExternalTransferService(ManagementService? service
         var cause=error.GetBaseException();
         // 取消を要求しても、製品によっては取消ではない例外で返る。
         if(token.IsCancellationRequested&&vendor.IsCancellation(cause)){return status with{State="Cancelled",Error=null};}
-        return status with{State=error is OperationCanceledException?"Cancelled":"Failed",Error=cause.Message};
+        return status with{State=error is OperationCanceledException?"Cancelled":"Failed",Error=vendor.Reason(error)??cause.Message};
     }
 
     private static long CountRows(Seamless.Database.DatabaseContainer database,string path){
@@ -635,7 +635,7 @@ internal sealed partial class ExternalTransferService(ManagementService? service
         if(string.IsNullOrWhiteSpace(request.SourceDatabase)){throw new ManagementException("InvalidRequest","取り込む元の DB を選んでください。");}
         if(string.IsNullOrWhiteSpace(request.TargetDatabase)||request.TargetDatabase.Length>128||request.TargetDatabase.Any(char.IsControl)){throw new ManagementException("InvalidRequest","取り込み先の DB の名前が不正です。");}
         var (vendor,endpoint)=this.Resolve(request.Connection);
-        var catalog=await vendor.ReadCatalogAsync(endpoint,request.SourceDatabase,previewPhase,cancellationToken).ConfigureAwait(false);
+        var catalog=await vendor.AskAsync(()=>vendor.ReadCatalogAsync(endpoint,request.SourceDatabase,previewPhase,cancellationToken),cancellationToken).ConfigureAwait(false);
         var target=gateway?GatewayCatalog(catalog,request.TargetDatabase):catalog;
         phase?.Invoke("Generating");
         previewPhase?.Invoke("取り込み用の C# を生成");
@@ -644,7 +644,7 @@ internal sealed partial class ExternalTransferService(ManagementService? service
         try{SourceEditor.Validate(new SourceSnapshot("preview",generated.Files.Select(static file=>new SourceFile(file.RelativePath,file.Content)).ToArray(),[]));}
         catch(ManagementException error){throw new ManagementException("Limit","生成した C# が DB 定義の上限(256ファイル・4MB)を超えます: "+generated.Files.Count+" ファイル。"+error.Message);}
         previewPhase?.Invoke("行数の目安を取得");
-        var rows=await vendor.EstimateRowsAsync(endpoint,request.SourceDatabase,cancellationToken).ConfigureAwait(false);
+        var rows=await vendor.AskAsync(()=>vendor.EstimateRowsAsync(endpoint,request.SourceDatabase,cancellationToken),cancellationToken).ConfigureAwait(false);
         previewPhase?.Invoke("取り込み内容をまとめる");
         var tables=generated.Tables.Select(table=>new ExternalTableSummary(table.SourceSchema,table.SourceTable,rows.GetValueOrDefault((table.SourceSchema,table.SourceTable)))).ToArray();
         var translated=generated.Views.Select(static view=>(view.SourceSchema,view.SourceName)).ToHashSet();
