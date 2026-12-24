@@ -9,7 +9,7 @@ namespace Database.Verification.Tests;
 [global::Seamless.FLinq.LinqIntercept(false)]
 public sealed class PostgreSqlAnswers(ITestOutputHelper output,PostgreSqlAnswers.Definitions definitions):IClassFixture<PostgreSqlAnswers.Definitions>{
     // 同じ答えになる書き方が無いか、まだ作っていないため、理由を出して断る定義。書けるようになったら、ここから外す。
-    private static readonly string[] refused=["AddAndReturn","AddJournal","AddWork","BytesOfText","CatchFailure","ChangeStock","FailBetweenUpdates","FailInMiddle",
+    private static readonly string[] refused=["AddAndReturn","AddJournal","AddWork","CatchFailure","ChangeStock","FailBetweenUpdates","FailInMiddle",
         "LikeNotSet","LikeSet","ShiftKeys","TextToDateFails","UndoAll"];
     // 日時の7桁目を持つ行が答えに出る定義。PostgreSQL の日時は6桁までなので、同じ答えにはできない。合格に数えない。
     private static readonly string[] sevenDigits=["AllDates","ExtremeDate"];

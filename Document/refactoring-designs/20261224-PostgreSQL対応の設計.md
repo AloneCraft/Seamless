@@ -251,14 +251,11 @@ ExternalTransferService(Server)
 
 **確かめた範囲（PostgreSQL 16.16 の実物。2026-12-24）**
 
-- 共通の正解のうち、C# に変換でき、比べられる137回の呼び出しで同じ答えになった（手続きの23回を含む）。日時の7桁目が答えに出る2件（`AllDates`、`ExtremeDate`）は、6桁までが同じ。7桁目の扱いは7章の判断を待つ。
-- 版16に無い機能のため、まだ確かめていない物が9件ある（`CaseText`、`ReplaceText`、`FindText`、`LikeAnywhere`、`LikeOne`、`LikeUnicodeTail`、`LikeTail`、`LikeEscape`、`LikeNot`）。18 以上で流す。
-- 断る物: `LikeSet` と `LikeNotSet`（`[ ]` の LIKE）、`BytesOfText`（下の「共通の部分に残ること」）、手続きの一部（B2）、変数や分岐のある関数、再帰の問い合わせ。
+- 共通の正解のうち、C# に変換でき、比べられる138回の呼び出しで同じ答えになった（手続きの23回を含む）。日時の7桁目が答えに出る2件（`AllDates`、`ExtremeDate`）は、6桁までが同じ。7桁目の扱いは7章の判断を待つ。
+- 版16に無い機能を使う9件（`CaseText`、`ReplaceText`、`FindText`、`LikeAnywhere`、`LikeOne`、`LikeUnicodeTail`、`LikeTail`、`LikeEscape`、`LikeNot`）は、ルートが PostgreSQL 19.0 で同じ答えになることを確かめた。18 の実物では、まだ確かめていない。
+- 照合順序 `Latin1_General_100_CI_AS_NOPAD` と `Latin1_General_100_CI_AI_NOPAD` は、後ろの空白の違いを区別したまま、C# と同じ比べ方になる。
+- 断る物: `LikeSet` と `LikeNotSet`（`[ ]` の LIKE）、手続きの一部（B2）、変数や分岐のある関数、再帰の問い合わせ。
 - 試験は `Tests/Database.Query.Tests/PostgreSql/`。環境変数 `SEAMLESS_POSTGRESQL_TEST_CONNECTION` に接続を入れると、使い捨ての DB を作って流す。接続の部品が無いので `psql` を使う。
-
-**共通の部分に残ること**
-
-- C# の表の文字の列は、元が varchar だったかと、長さを持たない。`DATALENGTH` は `DataLength(x,false,…)` の `false` で varchar と分かるが、`NativeDatabaseCompiler` が列のときに捨てている。
 
 **基本の約束**
 
