@@ -6,11 +6,11 @@ using Seamless.Database.Transfer;
 
 namespace Seamless.Management.Server;
 
-/// <summary>PostgreSQL との接続と取り込み。書き出しができるまで、画面で選べる製品には入れない。</summary>
+/// <summary>PostgreSQL との接続、取り込み、書き出し。</summary>
 internal sealed class PostgreSqlVendor:ExternalVendor{
     internal override string Id=>"PostgreSql";
     internal override string Name=>"PostgreSQL";
-    internal override DatabaseExporter Exporter=>throw new NotSupportedException("PostgreSQL への書き出しは、まだできません。");
+    internal override DatabaseExporter Exporter{get;}=new PostgreSqlExporter();
 
     internal override ExternalEndpoint Resolve(ExternalConnectionRequest request,IExternalCredentialStore credentials){
         NpgsqlConnectionStringBuilder builder;
@@ -61,6 +61,8 @@ internal sealed class PostgreSqlVendor:ExternalVendor{
     }
     internal override bool IsCancellation(Exception error)=>error is NpgsqlException;
     internal override string? Explain(Exception error)=>error switch{
+        // 書き出しの失敗には、どの表か、どの定義かが、もう書いてある。
+        InvalidDataException{InnerException:PostgresException}=>error.Message,
         PostgresException answer=>answer.SqlState switch{
             PostgresErrorCodes.InvalidPassword=>"PostgreSQL にログインできません。利用者の名前とパスワードを確かめてください。",
             PostgresErrorCodes.InvalidAuthorizationSpecification=>"PostgreSQL がこの接続を断りました。利用者の名前と、サーバーの pg_hba.conf がこの機械からの接続と暗号化の有無を許しているかを確かめてください: "+answer.MessageText,
@@ -72,10 +74,10 @@ internal sealed class PostgreSqlVendor:ExternalVendor{
             var number=>$"PostgreSQL が失敗を返しました(番号 {number}): {answer.MessageText}"
         },
         NpgsqlException{InnerException:System.Security.Authentication.AuthenticationException}=>
-            "PostgreSQL の証明書を確かめられません。サーバーの証明書を直すか、信頼できる相手なら、接続文字列に SSL Mode=Require を入れてください(暗号化だけを行い、相手は確かめません)。",
+            "PostgreSQL の証明書を確かめられません。サーバーの証明書を直すか、信頼できる相手なら、「通信の暗号化」で「暗号化し、証明書は確かめない」を選んでください。",
         // サーバーが暗号化を断ったときだけ、番号も内側の例外も無い。
         NpgsqlException{InnerException:null}when error.Message.Contains("SSL",StringComparison.Ordinal)=>
-            "PostgreSQL が暗号化した通信を受け付けていません。サーバーの設定を直すか、同じ機械の中など暗号化の要らない相手なら、接続文字列に SSL Mode=Disable を入れてください。",
+            "PostgreSQL が暗号化した通信を受け付けていません。サーバーの設定を直すか、同じ機械の中など暗号化の要らない相手なら、「通信の暗号化」で「暗号化しない」を選んでください。",
         NpgsqlException{InnerException:TimeoutException}=>"PostgreSQL の返事が時間内に来ませんでした。サーバーの名前と、ほかの処理で混んでいないかを確かめて、もう一度行ってください。",
         NpgsqlException{InnerException:System.Net.Sockets.SocketException or IOException}=>"PostgreSQL につながりません。サーバーの名前と番号(Port)、起動しているか、通信を受け付けているかを確かめてください。",
         NpgsqlException=>"PostgreSQL との通信に失敗しました: "+error.Message,
@@ -108,6 +110,15 @@ internal sealed class PostgreSqlVendor:ExternalVendor{
     internal override IExternalImportSource OpenRows(ExternalEndpoint endpoint,string database,IReadOnlyList<GeneratedTableBinding> tables,bool capture,CancellationToken token)=>
         new PostgreSqlImportSource(Connection(endpoint,database,pooling:!capture),tables,capture,token);
 
-    internal override Task<IReadOnlyList<string>> CheckDestinationAsync(ExternalEndpoint endpoint,string database,DatabaseExportPlan? plan,CancellationToken token)=>
-        throw new NotSupportedException("PostgreSQL への書き出しは、まだできません。");
+    internal override async Task<IReadOnlyList<string>> CheckDestinationAsync(ExternalEndpoint endpoint,string database,DatabaseExportPlan? plan,CancellationToken token){
+        await using var connection=await OpenAsync(endpoint,null,token).ConfigureAwait(false);
+        var problems=new List<string>();
+        if(connection.PostgreSqlVersion.Major<PostgreSqlExporter.MinimumVersion){problems.Add(PostgreSqlExporter.VersionProblem(connection.PostgreSqlVersion.Major));}
+        await using var command=new NpgsqlCommand("SELECT EXISTS(SELECT FROM pg_catalog.pg_database WHERE datname=$1),EXISTS(SELECT FROM pg_catalog.pg_roles WHERE rolname=current_user AND (rolsuper OR rolcreatedb))",connection){Parameters={new(){Value=database}}};
+        await using var reader=await command.ExecuteReaderAsync(token).ConfigureAwait(false);
+        await reader.ReadAsync(token).ConfigureAwait(false);
+        if(reader.GetBoolean(0)){problems.Add("出力先に同じ名前のDBがあります。別の名前を指定してください。");}
+        if(!reader.GetBoolean(1)){problems.Add("この利用者には、出力先に新しい DB を作る権限(CREATEDB)がありません。");}
+        return problems;
+    }
 }

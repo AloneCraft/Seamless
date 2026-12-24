@@ -18,7 +18,7 @@ internal sealed partial class PostgreSqlServer:IAsyncDisposable{
     private const string separator="----seamless----";
     // 手続きが書く表。呼ぶたびに初めの行へ戻す。参照される表が先。
     private static readonly string[] written=["Work","Journal"];
-    private readonly string name="seamless_cross_product_"+Guid.NewGuid().ToString("N");
+    private string name="seamless_cross_product_"+Guid.NewGuid().ToString("N");
     private readonly DbConnectionStringBuilder connection=new(){ConnectionString=Environment.GetEnvironmentVariable(PostgreSqlFactAttribute.Variable)!};
     // 引数の名前。定義の中の大文字と小文字のとおりに呼ぶ。
     private readonly Dictionary<string,string[]> parameters=[];
@@ -172,6 +172,11 @@ internal sealed partial class PostgreSqlServer:IAsyncDisposable{
         _=>error.Message
     };
 
+    /// <summary>書き出しに使う接続文字列。</summary>
+    internal static string Administrator=>Environment.GetEnvironmentVariable(PostgreSqlFactAttribute.Variable)!;
+    /// <summary>試験の中で作った、または、これから作る DB を開く。終わったら、その DB を消す。</summary>
+    internal static PostgreSqlServer Open(string name)=>new(){name=name};
+    internal string Name=>this.name;
     /// <summary>行の読み取りに渡す、まだ開いていない接続。</summary>
     internal Npgsql.NpgsqlConnection Connect()=>new(new Npgsql.NpgsqlConnectionStringBuilder(this.connection.ConnectionString){Database=this.name,Pooling=false}.ConnectionString);
     /// <summary>SQL を実行し、1行1列の文字を返す。目録の読み取りに渡す。</summary>
@@ -202,7 +207,7 @@ internal sealed partial class PostgreSqlServer:IAsyncDisposable{
         return (await output).Replace("\r\n","\n",StringComparison.Ordinal);
     }
     [GeneratedRegex(@"(?:ERROR|FATAL):  ([0-9A-Z]{5}): ")]private static partial Regex StateName();
-    public async ValueTask DisposeAsync()=>await this.Run($"DROP DATABASE \"{this.name}\" WITH (FORCE)",administrator:true);
+    public async ValueTask DisposeAsync()=>await this.Run($"DROP DATABASE IF EXISTS \"{this.name}\" WITH (FORCE)",administrator:true);
 }
 internal sealed class PostgreSqlException(string state,string message):Exception(message){
     /// <summary>PostgreSQL のエラーの番号。つながらないときは空。</summary>

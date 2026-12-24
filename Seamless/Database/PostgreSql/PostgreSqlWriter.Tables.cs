@@ -1,0 +1,121 @@
+using System.Globalization;
+using Seamless.Database.Compilation;
+using Seamless.Database.Rdbms;
+using Seamless.Database.SqlServer;
+using Seamless.Database.SqlTranslation;
+
+namespace Seamless.Database.PostgreSql;
+
+/// <summary>表の列、既定値、計算列、CHECK を書く。</summary>
+internal sealed partial class PostgreSqlWriter{
+    /// <summary>書いている表の決まり。表の決まりの中には、問い合わせを書けない。</summary>
+    private enum TableRule{None,Default,Check,Computed}
+    private TableRule rule;
+    // 今の時刻は、1つの文の中ではいつ読んでも同じ時刻になるように、問い合わせで包む。
+    private string Now(string text)=>this.rule==TableRule.None?"(SELECT "+text+")":text;
+
+    /// <summary>表の列の型。文字の列には、比べ方も付ける。</summary>
+    internal string ColumnType(SqlTypeDescriptor type)=>type.Name=="time"?"time("+TimeDigits(type).ToString(CultureInfo.InvariantCulture)+")"
+        :Type(type)+(SqlTypeRules.IsString(type)?" COLLATE "+PostgreSqlSupport.Collation(this.Collation(type)):"");
+    /// <summary>時刻の、秒より下の桁。PostgreSQL は6桁まで。</summary>
+    internal static int TimeDigits(SqlTypeDescriptor type)=>type.Name switch{"datetime"=>3,"smalldatetime" or "date"=>0,_=>Math.Min(type.Scale??7,(byte)6)};
+    /// <summary>一意の決まりと索引で比べる値。文字は、後ろの空白の違いを無視する。</summary>
+    internal string IndexKey(string column,SqlTypeDescriptor type)=>this.IgnoresTrailingSpaces(type)?"rtrim("+this.Quote(column)+")":this.Quote(column);
+    /// <summary>後ろの空白の違いを、PostgreSQL が区別してしまう文字の列か。char は PostgreSQL も無視する。</summary>
+    internal bool IgnoresTrailingSpaces(SqlTypeDescriptor type)=>SqlTypeRules.IsString(type)&&type.Name is not ("char" or "nchar")&&!this.IsOrdinal(type);
+
+    internal string Default(string schema,string table,SqlServerConstraintExpression value,SqlTypeDescriptor type)=>value switch{
+        {Operation:SqlConstraintOperation.Null}=>"NULL",
+        {Operation:SqlConstraintOperation.NextSequence,SequenceSchema:{} owner,SequenceName:{} name}=>"nextval("+this.Literal(this.Relation(owner,name))+"::regclass)",
+        // datetime の今の時刻を、桁の多い型の列へ入れる。
+        {Operation:SqlConstraintOperation.GetDate or SqlConstraintOperation.GetUtcDate} when type.Name=="datetime2"=>this.Rule(TableRule.Default,schema,table,[],value,(expression,text)=>text+"::"+Type(type)),
+        _ when type.Name=="time"=>throw new NotSupportedException("time の列の既定値は、まだ PostgreSQL の形で書けません。"),
+        _=>this.Rule(TableRule.Default,schema,table,[],value,(expression,text)=>this.Stored(expression,text,type))
+    };
+    internal string Check(string schema,string table,IEnumerable<string> columns,SqlServerConstraintExpression condition)=>
+        this.Rule(TableRule.Check,schema,table,columns,condition,static (_,text)=>text);
+    internal string Computed(string schema,string table,IEnumerable<string> columns,SqlServerConstraintExpression value,SqlTypeDescriptor type){
+        var text=this.Rule(TableRule.Computed,schema,table,columns,value,(expression,result)=>Exact(this.Stored(expression,result,type),type));
+        // 計算列には、設定で答えが変わりうる関数を書けない。
+        if(text.Contains("to_char(",StringComparison.Ordinal)||text.Contains("clock_timestamp(",StringComparison.Ordinal)||text.Contains("gen_random_uuid(",StringComparison.Ordinal)){
+            throw new NotSupportedException("日付を文字にする式や、読むたびに値の変わる式は、PostgreSQL の計算列にできません。");
+        }
+        return text;
+    }
+    private string Rule(TableRule kind,string schema,string table,IEnumerable<string> columns,SqlServerConstraintExpression rule,Func<NativeExpression,string,string> finish){
+        this.Begin([]);
+        this.rule=kind;
+        try{
+            var expression=this.Meaning(schema,table,rule);
+            this.types.Table(schema,table,columns,[expression]);
+            return finish(expression,this.Expression(expression));
+        }finally{this.rule=TableRule.None;}
+    }
+
+    // 制約の式を、問い合わせと同じ意味の並びへ直す。
+    private NativeExpression Meaning(string schema,string table,SqlServerConstraintExpression rule){
+        NativeExpression Of(SqlServerConstraintExpression? part)=>this.Meaning(schema,table,part??throw Unknown());
+        NativeSqlOperator Call(string name,params NativeExpression[] arguments)=>new("Function",[new NativeConstantExpression(name),..arguments]);
+        NativeBinaryExpression Both(string operation)=>new(operation,Of(rule.Left),Of(rule.Right)){UsesSqlNullSemantics=true};
+        switch(rule.Operation){
+            case SqlConstraintOperation.Column when rule.Column is{} name:return new NativeColumnExpression(name);
+            case SqlConstraintOperation.Int32 when rule.Integer is{} number:return new NativeConstantExpression(number);
+            case SqlConstraintOperation.Number or SqlConstraintOperation.Negate when rule.TryExactDecimal(out var number):
+                return new NativeConstantExpression(number);
+            case SqlConstraintOperation.String when rule.Literal is{} text:
+                return rule.Unicode||text.All(char.IsAscii)?new NativeConstantExpression(text)
+                    :throw new NotSupportedException("N の付いていない文字の定数に、英数字と記号のほかの文字があります。SQL Server では、文字コードによって値が変わります。");
+            case SqlConstraintOperation.Null:return new NativeConstantExpression(null);
+            case SqlConstraintOperation.GetDate:return Call("GETDATE");
+            case SqlConstraintOperation.GetUtcDate:return Call("GETUTCDATE");
+            case SqlConstraintOperation.SysDateTime:return Call("SYSDATETIME");
+            case SqlConstraintOperation.SysUtcDateTime:return Call("SYSUTCDATETIME");
+            case SqlConstraintOperation.NewId when this.rule==TableRule.Default:return Call("NEWID");
+            case SqlConstraintOperation.Upper:return Call("UPPER",Of(rule.Left));
+            case SqlConstraintOperation.Replicate:return new NativeSqlOperator("Replicate",[Of(rule.Left),Of(rule.Right)]);
+            case SqlConstraintOperation.Concat when rule.Arguments is{} parts:return Call("CONCAT",[..parts.Select(Of)]);
+            case SqlConstraintOperation.ReplaceNull:return new NativeSqlOperator("IsNullValue",[Of(rule.Left),Of(rule.Right)]);
+            case SqlConstraintOperation.DateAddDay or SqlConstraintOperation.DateAddYear:
+                return Call("DATEADD",new NativeSqlOperator("Keyword",[new NativeConstantExpression(rule.Operation==SqlConstraintOperation.DateAddDay?"day":"year")]),Of(rule.Left),Of(rule.Right));
+            case SqlConstraintOperation.Conditional:return new NativeSqlOperator("Case",[Of(rule.Left),Of(rule.Right),Of(rule.Alternative)]);
+            case SqlConstraintOperation.ConvertBit:return new NativeSqlConversion("bit",Of(rule.Left));
+            case SqlConstraintOperation.ConvertNVarChar when rule.Integer is{} length:return new NativeSqlConversion(FormattableString.Invariant($"nvarchar({length})"),Of(rule.Left));
+            case SqlConstraintOperation.Add:return new NativeSqlOperator(IsText(rule.Left)&&IsText(rule.Right)?"Concat":"Add",[Of(rule.Left),Of(rule.Right)]);
+            case SqlConstraintOperation.Subtract:return new NativeSqlOperator("Subtract",[Of(rule.Left),Of(rule.Right)]);
+            case SqlConstraintOperation.Multiply:return new NativeSqlOperator("Multiply",[Of(rule.Left),Of(rule.Right)]);
+            case SqlConstraintOperation.IsNull:return new NativeSqlOperator("IsNull",[Of(rule.Left)]);
+            case SqlConstraintOperation.IsNotNull:return new NativeUnaryExpression("!",new NativeSqlOperator("IsNull",[Of(rule.Left)]));
+            case SqlConstraintOperation.And:return Both("&&");
+            case SqlConstraintOperation.Or:return Both("||");
+            case SqlConstraintOperation.Equal:return Both("==");
+            case SqlConstraintOperation.NotEqual:return Both("!=");
+            case SqlConstraintOperation.Less:return Both("<");
+            case SqlConstraintOperation.LessOrEqual:return Both("<=");
+            case SqlConstraintOperation.Greater:return Both(">");
+            case SqlConstraintOperation.GreaterOrEqual:return Both(">=");
+            case SqlConstraintOperation.Like or SqlConstraintOperation.NotLike:{
+                // 両方が varchar のときだけ、値の後ろに余った空白を無視する。
+                var ansi=!IsUnicode(rule.Left)&&!IsUnicode(rule.Right);
+                var match=new NativeSqlOperator(ansi?"AnsiLike":"Like",[Of(rule.Left),Of(rule.Right),new NativeConstantExpression(null),new NativeConstantExpression(null)]);
+                return rule.Operation==SqlConstraintOperation.Like?match:new NativeUnaryExpression("!",match);
+            }
+            default:throw Unknown();
+        }
+        SqlTypeDescriptor? ColumnOf(SqlServerConstraintExpression part)=>part is{Operation:SqlConstraintOperation.Column,Column:{} name}?source.Column(schema,table,name):null;
+        bool IsText(SqlServerConstraintExpression? part)=>part?.Operation switch{
+            SqlConstraintOperation.Column=>ColumnOf(part) is{} type&&SqlTypeRules.IsString(type),
+            SqlConstraintOperation.String or SqlConstraintOperation.Concat or SqlConstraintOperation.Upper or SqlConstraintOperation.Replicate or SqlConstraintOperation.ConvertNVarChar=>true,
+            SqlConstraintOperation.ReplaceNull=>IsText(part.Left),
+            SqlConstraintOperation.Conditional=>IsText(part.Right),
+            SqlConstraintOperation.Add=>IsText(part.Left)&&IsText(part.Right),
+            _=>false
+        };
+        bool IsUnicode(SqlServerConstraintExpression? part)=>part switch{
+            {Operation:SqlConstraintOperation.String}=>part.Unicode,
+            {Operation:SqlConstraintOperation.Column}=>ColumnOf(part) is not{} type||SqlTypeRules.IsUnicode(type),
+            {Operation:SqlConstraintOperation.Upper}=>IsUnicode(part.Left),
+            _=>true
+        };
+        NotSupportedException Unknown()=>new("この式は、まだ PostgreSQL の形で書けません。 "+rule.Operation);
+    }
+}
