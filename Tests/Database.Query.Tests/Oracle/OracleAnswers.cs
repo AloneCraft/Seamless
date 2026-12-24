@@ -9,9 +9,9 @@ using Xunit.Abstractions;
 namespace Database.Verification.Tests;
 
 /// <summary>
-/// 共通の C# から Oracle の SQL を作り、答えが C# と同じことを確かめる。
-/// Oracle は空の文字列を NULL として扱うので、文字の列が NULL を許す DB(空の文字列の行を除く)と、許さない DB(NULL の行を除く)の2つで確かめる。
-/// 元の行をすべて持つ DB の C# の答えが SQL Server と同じことは、共通の試験が確かめている。
+/// 共通の C# から Oracle の SQL を作り、答えが、保存してある SQL Server の答えと同じことを確かめる。
+/// Oracle は空の文字列を NULL として扱うので、表を変えた2つの組(文字の列が NULL を許して空の文字列が無い組と、NULL を許さない組)で確かめる。
+/// 表 Others は、1つの列に空のバイト列と NULL の両方がある。片方の行を除き、この表を読む定義だけは C# の答えと比べる。
 /// </summary>
 [Collection(OracleCollection.Name),global::Seamless.FLinq.LinqIntercept(false)]
 public sealed class OracleAnswers(ITestOutputHelper output,OracleAnswers.Databases databases):IClassFixture<OracleAnswers.Databases>{
@@ -26,9 +26,9 @@ public sealed class OracleAnswers(ITestOutputHelper output,OracleAnswers.Databas
     // 書けない定義と、その理由。増えても減っても、ここを直す。
     private static readonly Dictionary<string,string> refused=new(StringComparer.Ordinal){
         ["BytesOfText"]="varchar か nvarchar かが分からない",["LikeSet"]="LIKE の [ ]",["LikeNotSet"]="LIKE の [ ]",
-        // 製品に依らない読み取りの側で断る形。
-        ["dbo.AddAndReturn"]="参照引数や既定引数",["dbo.AddJournal"]="読み取り口または書き込み口",["dbo.AddWork"]="読み取り口または書き込み口",["dbo.FailInMiddle"]="読み取り口または書き込み口",
-        ["dbo.SafeQuotient"]="末尾の戻り値",["dbo.SumTo"]="末尾の戻り値",["dbo.TextToDateFails"]="Unsupported call"
+        ["TextToDateFails"]="日付へ変換する書き方が、Oracle にありません",
+        // 製品に依らない読み取りの側で断る形。ItemTotal は、元の手続きが、まだ C# に変換できない。
+        ["dbo.SafeQuotient"]="末尾の戻り値",["dbo.SumTo"]="末尾の戻り値",["ItemTotal"]="The call cannot be translated"
     };
     [Theory,InlineData(false,"PartOfText"),InlineData(true,"ExtremeText"),Trait("Category","Unit")]
     public void OnlyKnownDefinitionsAreRefused(bool empties,string ambiguous){
@@ -69,12 +69,14 @@ public sealed class OracleAnswers(ITestOutputHelper output,OracleAnswers.Databas
         output.WriteLine(server.Version);
         var different=server.Failures.Select(static item=>$"{item.Key}\n  作れない {item.Value}").ToList();
         var (same,known)=(0,0);
+        var (stored,skipped)=(0,0);
         foreach(var definition in database.Written.Where(definition=>!server.Failures.ContainsKey(definition.Name))){
             var item=database.Cases.Single(item=>item.Name==definition.Name);
             foreach(var call in item.Calls){
                 // NULL を許す引数の空の文字列は、Oracle には渡せない。
-                if(definition.Parameters.Any(parameter=>parameter.IsNullable&&parameter.ClrType=="System.String")&&call.Arguments!.Values.Contains("")){continue;}
-                var expected=database.CSharp.Ask(item,call.Arguments)!;
+                if(definition.Parameters.Any(parameter=>parameter.IsNullable&&parameter.ClrType=="System.String")&&call.Arguments!.Values.Contains("")){skipped++;continue;}
+                var expected=call.Answer with{OpenTransactions=null,Tables=null};
+                if(database.Changed.Contains(item.Name)){expected=database.CSharp.Ask(item,call.Arguments)!;}else{stored++;}
                 var difference=CrossProductFiles.Difference(expected with{Results=expected.Results?.Select(static set=>set with{Ordered=false}).ToArray()},await server.AskAsync(item,definition,call.Arguments,expected));
                 if(item.Differs is not null){
                     known++;
@@ -83,25 +85,30 @@ public sealed class OracleAnswers(ITestOutputHelper output,OracleAnswers.Databas
                 else{different.Add($"{item.Name} {(call.Arguments is null?"":string.Join(",",call.Arguments))}\n  {difference}");}
             }
         }
-        output.WriteLine($"同じ {same}|違う {different.Count}|違うと分かっている {known}|作った定義 {database.Written.Count}/{database.Cases.Length}");
-        Assert.True(different.Count==0,$"{different.Count} 件が C# の答えと違います。\n"+string.Join("\n",different));
+        output.WriteLine($"同じ {same}|違う {different.Count}|違うと分かっている {known}|作った定義 {database.Written.Count}/{database.Cases.Length}|SQL Server の答えと比べた {stored}|空の文字列を渡せず比べない {skipped}");
+        Assert.True(different.Count==0,$"{different.Count} 件の答えが違います。\n"+string.Join("\n",different));
     }
 
     /// <summary>試験用の C# と、それから作った Oracle の文。</summary>
     internal sealed class Database:IDisposable{
-        internal CrossCase[] Cases{get;}=[..CrossProductFiles.Answers().Cases.Where(static item=>item.Refused is null)];
+        internal CrossCase[] Cases{get;}
+        /// <summary>行を除いた表 Others を読む定義。保存してある答えは使えない。</summary>
+        internal global::System.Collections.Generic.HashSet<string> Changed{get;}=[..CrossProductFiles.Sources().Where(static source=>Regex.IsMatch(source.Sql,@"\bdbo\.Others\b")).Select(static source=>source.Name)];
         internal CrossProductCSharp CSharp{get;}
         internal string[] TableStatements{get;}
         internal string[] RowStatements{get;}
         internal IReadOnlyList<OracleDefinition> Written{get;}
         internal List<string> Problems{get;}=[];
         internal Database(bool empties){
-            // 空の文字列と NULL を、1つの列に両方は持てない。
-            var tables=CrossProductFiles.Tables().Select(table=>table.Name is "Texts" or "Others"?table with{
-                Columns=[..table.Columns.Select(column=>column.Type is "string" or "bytes"?column with{Nullable=!empties}:column)],
-                Rows=[..table.Rows.Where(row=>!row.Where((value,index)=>table.Columns[index].Type is "string" or "bytes"&&(empties?value is null:value=="")).Any())]
+            var set=empties?"TextsRequired":"TextsWithoutEmpty";
+            var answers=CrossProductFiles.Answers(set).Cases.ToDictionary(static item=>item.Name);
+            this.Cases=[..CrossProductFiles.Answers().Cases.Where(static item=>item.Refused is null).Select(item=>answers.GetValueOrDefault(item.Name,item))];
+            // 空のバイト列と NULL を、1つの列に両方は持てない。
+            var tables=CrossProductFiles.Tables(set).Select(table=>table.Name=="Others"?table with{
+                Columns=[..table.Columns.Select(column=>column.Type=="bytes"?column with{Nullable=!empties}:column)],
+                Rows=[..table.Rows.Where(row=>!row.Where((value,index)=>table.Columns[index].Type=="bytes"&&(empties?value is null:value=="")).Any())]
             }:table).ToArray();
-            this.CSharp=new([..CrossProductFiles.CSharp().Select(file=>new GeneratedSourceFile(file.Path,empties?Required(file.Content):file.Content))],tables);
+            this.CSharp=new([..CrossProductFiles.CSharp(set).Select(file=>new GeneratedSourceFile(file.Path,empties?Required(file.Content):file.Content))],tables);
             var type=this.CSharp.DatabaseType;
             var catalog=PublishedSqlObjects.BindAuthoredTableRules(type,SeamlessCatalogReader.Read(type).Catalog,default);
             var analysis=(NativeAnalysisResult)typeof(PublishedSqlObjects).GetMethod("ReadAnalysis",BindingFlags.NonPublic|BindingFlags.Static)!.Invoke(null,[type,CancellationToken.None])!;
@@ -134,9 +141,9 @@ public sealed class OracleAnswers(ITestOutputHelper output,OracleAnswers.Databas
         private void Try(string name,Action write){
             try{write();}catch(NotSupportedException error){this.Problems.Add(name+" — "+error.Message);}
         }
-        // 表 Texts と Others の文字とバイト列の列を、NULL を許さない形にする。
-        private static string Required(string content)=>Regex.Replace(content,@"public partial struct (?:Texts|Others)\{.*?\n            \}",
-            static match=>match.Value.Replace("partial string? ","partial string ",StringComparison.Ordinal).Replace("partial byte[]? ","partial byte[] ",StringComparison.Ordinal),RegexOptions.Singleline);
+        // 表 Others のバイト列の列を、NULL を許さない形にする。
+        private static string Required(string content)=>Regex.Replace(content,@"public partial struct Others\{.*?\n            \}",
+            static match=>match.Value.Replace("partial byte[]? ","partial byte[] ",StringComparison.Ordinal),RegexOptions.Singleline);
         public void Dispose()=>this.CSharp.Dispose();
     }
 }
