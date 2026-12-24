@@ -475,8 +475,6 @@ internal sealed partial class PostgreSqlWriter{
             case "DATALENGTH" when operands.Length==1:{
                 var from=Of(0);
                 if(SqlTypeRules.IsBinary(from)){return "octet_length("+Value(0)+")";}
-                // 長さの決まっていない C# の文字の列は、元が varchar だったかを持たない。バイト数が2倍違うので、決めつけない。
-                if(SqlTypeRules.IsUnicode(from)&&from.Length is not>0){throw new NotSupportedException("元が varchar か nvarchar かが分からない文字は、バイト数を決められません。");}
                 if(!SqlTypeRules.IsUnicode(from)&&SqlCollation.Get(this.Collation(from)).CodePage!=1252){throw new NotSupportedException("varchar の長さをバイトで数える文字コードは、PostgreSQL にはありません。");}
                 var characters=Characters(0);
                 return SqlTypeRules.IsUnicode(from)?"("+Support+"utf16_length("+characters+")*2)":"char_length("+characters+")";
