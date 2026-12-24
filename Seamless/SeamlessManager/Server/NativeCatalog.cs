@@ -16,12 +16,13 @@ internal static class NativeCatalog{
             }
         }finally{ancestors.Remove(type);}
     }
-    internal static IEnumerable<Item> Read(Type type,DefinitionVersion? version){
+    /// <summary>procedures が真なら、管理画面の一覧に出す手続きも返す。手続きは画面のクエリからは呼べないので、呼べる物だけを探す側では偽のままにする。</summary>
+    internal static IEnumerable<Item> Read(Type type,DefinitionVersion? version,bool procedures=false){
         CSharpCompilation? source=null;
         if(version is not null){source=CSharpCompilation.Create("CatalogSource",version.Definition.Source.Files.Where(SourceEditor.IsCSharp).Select(file=>CSharpSyntaxTree.ParseText(file.Text,path:file.Path)),SourceEditor.PlatformReferences());}
         var tables=DatabaseTableDeclaration.ReadStoredCollections(type).GroupBy(static table=>table.Property.PropertyType.GetGenericArguments()[^1])
             .Where(static group=>group.Count()==1).ToDictionary(static group=>group.Key,static group=>group.Single());
-        var items=Walk(type,"","",new HashSet<Type>(),source?.GetTypeByMetadataName(type.FullName!),version,tables).Concat(Queries(type,source,version));
+        var items=Walk(type,"","",new HashSet<Type>(),source?.GetTypeByMetadataName(type.FullName!),version,tables).Concat(Queries(type,source,version,procedures));
         if(version is null){return items;}
         var files=version.Definition.Source.Files.Select((file,index)=>(file.Path,index)).ToDictionary(item=>item.Path,item=>item.index,StringComparer.Ordinal);
         return items.OrderBy(item=>item.Details.Source.Path is{} path?files.GetValueOrDefault(path,int.MaxValue):int.MaxValue)
@@ -30,10 +31,15 @@ internal static class NativeCatalog{
     // ビュー・関数は、生成されたルートまたはスキーマの IReader への拡張メンバー。
     // 拡張メンバーは、受け手を先頭の引数にとる静的メソッド(プロパティは get_名前)として静的クラスへコンパイルされるので、その形から読む(呼び出さない)。
     // 種類の決め方は DB生成器(Shared/Database.Generation の CollectQueries)と同じ。
-    private static IEnumerable<Item> Queries(Type container,CSharpCompilation? source,DefinitionVersion? version){
+    private static IEnumerable<Item> Queries(Type container,CSharpCompilation? source,DefinitionVersion? version,bool procedures){
         var prefixes=SchemaPaths(container,"",new HashSet<Type>()).Prepend("").ToArray();
         var interfaces=new Dictionary<Type,string>();
+        // 書き込む手続きの受け手。コンテナの入れ子の ITransaction と I<スキーマ>Transaction で、名前の決め方は DB生成器の TransactionInterface と同じ。
+        var transactions=new Dictionary<Type,string>();
         foreach(var prefix in prefixes){
+            if(procedures&&container.GetNestedType("I"+prefix.Replace(".","",StringComparison.Ordinal)+"Transaction",BindingFlags.Public) is{IsInterface:true} transaction){
+                transactions[transaction]=prefix.Length==0?"":prefix+".";
+            }
             Type? owner=container;
             if(prefix.Length>0){
                 owner=container.GetNestedType("Readers",BindingFlags.Public);
@@ -45,13 +51,16 @@ internal static class NativeCatalog{
             // コンテナ内の入口が継承している名前空間の入口を、同じスキーマに登録する。
             foreach(var sharedReader in reader.GetInterfaces().Where(item=>item.Name=="IReader")){interfaces[sharedReader]=path;}
         }
-        if(interfaces.Count==0){yield break;}
+        if(interfaces.Count==0&&transactions.Count==0){yield break;}
         var extensions=source?.SyntaxTrees.SelectMany(tree=>tree.GetRoot().DescendantNodes().OfType<Microsoft.CodeAnalysis.CSharp.Syntax.ClassDeclarationSyntax>().Select(declaration=>source.GetSemanticModel(tree).GetDeclaredSymbol(declaration)))
             .OfType<INamedTypeSymbol>().SelectMany(type=>type.GetTypeMembers().Where(member=>member.IsExtension)).ToArray()??[];
         foreach(var type in container.Assembly.GetTypes().Where(type=>type.IsAbstract&&type.IsSealed&&!type.IsNested).OrderBy(type=>type.FullName,StringComparer.Ordinal)){
             foreach(var method in type.GetMethods(BindingFlags.Public|BindingFlags.Static|BindingFlags.DeclaredOnly).OrderBy(method=>method.Name,StringComparer.Ordinal)){
-                if(method.IsDefined(typeof(ProcedureAttribute),false)){continue;}
                 var parameters=method.GetParameters();
+                if(method.IsDefined(typeof(ProcedureAttribute),false)){
+                    if(procedures&&ReadProcedure(type,method,parameters) is{} procedure){yield return procedure;}
+                    continue;
+                }
                 if(method.ContainsGenericParameters||method.ReturnType==typeof(void)||parameters.Length==0||!interfaces.TryGetValue(parameters[0].ParameterType,out var prefix)){continue;}
                 // 拡張プロパティの getter の実装は get_名前 という静的メソッドになる(特別な名前の印は付かない)。
                 // 同じ静的クラスの拡張ブロックの印の型(入れ子の型)にその名前のプロパティがあるかで、プロパティの実装だと判断する。
@@ -77,6 +86,24 @@ internal static class NativeCatalog{
                 var descriptor=new CatalogObject(id,memberName,schema,kind,Display(record),null){UsesRelation=relational};
                 yield return new(new(descriptor,kind=="ScalarFunction"?[]:Fields(record),[],parameters.Skip(1).Select(parameter=>new CatalogField(parameter.Name??"",Display(parameter.ParameterType))).ToArray(),kind=="View"?null:Display(record),catalogSource,[]),method);
             }
+        }
+        // 手続きは、受け手を先頭の引数にとる静的メソッド。取り込んだ手続きは this 引数、手で書いた手続きは拡張ブロックで宣言する。
+        Item? ReadProcedure(Type type,MethodInfo method,ParameterInfo[] parameters){
+            if(method.ContainsGenericParameters||parameters.Length==0){return null;}
+            if(!interfaces.TryGetValue(parameters[0].ParameterType,out var prefix)&&!transactions.TryGetValue(parameters[0].ParameterType,out prefix)){return null;}
+            var symbol=source?.GetTypeByMetadataName(type.FullName!);
+            var declaration=symbol?.GetTypeMembers().Where(static member=>member.IsExtension).Append(symbol).SelectMany(owner=>owner.GetMembers(method.Name)).OfType<IMethodSymbol>()
+                .FirstOrDefault(member=>member.Locations.Any(static item=>item.IsInSource)&&member.GetAttributes().Any(static attribute=>attribute.AttributeClass?.Name is "ProcedureAttribute" or "Procedure"));
+            var location=declaration?.Locations.FirstOrDefault(static item=>item.IsInSource);
+            var catalogSource=new CatalogSource(version?.Definition.Id??"",version?.Version??0,version?.ArtifactHash??"",location?.SourceTree?.FilePath,location?.SourceSpan.Start??0,location?.SourceSpan.Length??0,location is not null);
+            string? returned=null;
+            if(method.ReturnType!=typeof(void)){returned=Display(method.ReturnType);}
+            CatalogViewSource? text=null;
+            if(declaration?.DeclaringSyntaxReferences.FirstOrDefault()?.GetSyntax() is{} syntax){text=new(syntax.ToString(),null,null);}
+            // 結果や取引を受け渡すための引数は、呼び出す側が渡す値ではない。
+            var arguments=parameters.Skip(1).Where(static parameter=>!typeof(IProcedureOutput).IsAssignableFrom(parameter.ParameterType)&&!typeof(ISqlProcedureOutput).IsAssignableFrom(parameter.ParameterType))
+                .Select(static parameter=>new CatalogField(parameter.Name??"",Display(parameter.ParameterType))).ToArray();
+            return new(new(new CatalogObject(prefix+method.Name,DatabaseNames.Of(method),prefix.TrimEnd('.'),"StoredProcedure",""),[],[],arguments,returned,catalogSource,[]){ViewSource=text});
         }
     }
     private static IEnumerable<Item> Walk(Type type,string path,string schema,HashSet<Type> ancestors,INamedTypeSymbol? symbol,DefinitionVersion? version,IReadOnlyDictionary<Type,DatabaseTableDeclaration> tables){

@@ -46,6 +46,57 @@ public sealed class NativeCatalog{
         Assert.Equal(0,Assert.Single(service.Execute(user,new(registered.Id,null,ManagementJson.Element(new{})),CancellationToken.None)).Value.GetInt32());
     }
 
+    // 読み取りと書き込み、手で書いた形と取り込んだ形(this 引数)、スキーマの中と外の手続きを一覧に出す。中身は実行しない。
+    [Fact]public async Task ProceduresAreListedWithTheirDefinitionButStayOutOfQueries(){
+        using var store=ManagementStore.Initialize(Root(),"admin","TestPassword-123");
+        using var service=new Seamless.Management.Server.ManagementService(store);
+        var user=service.Authenticate(service.Login(new("admin","TestPassword-123")).Token);
+        const string text="""
+            using System.Linq;using Seamless.Database;using Seamless.Collections;
+            namespace Model{
+            internal static partial class DatabaseGenerator;
+            public sealed partial class Db(DatabaseContainerOptions options):DatabaseContainer(options);
+            namespace Tables{public partial struct Rows{[Key]public partial int Id{get;}public partial int Value{get;}}}
+            namespace Tables.Sales{public partial struct Orders{[Key]public partial int Id{get;}}}
+            namespace Views{public static class V{extension(Db.IReader r){public int Total()=>r.Rows.Sum(x=>x.Value);}}}
+            namespace Procedures{
+            public static class Written{
+            extension(Db.IReader r){[Procedure]public int CountRows(int minimum)=>r.Rows.Count(x=>x.Value>=minimum);}
+            extension(Db.ITransaction t){[Procedure]public void AddRow(int id,int value)=>t.Rows.Insert(new(new(id),value));}
+            }
+            public static partial class Sales{
+            [Procedure][SqlName("count orders")]public static int CountOrders(this Db.Readers.Sales.IReader q,IProcedureExecution sql,string? name)=>q.Orders.Count;
+            [Procedure]public static int AddOrder(this Db.ISalesTransaction t,int id)=>throw new System.InvalidOperationException();
+            }}}
+            """;
+        NativeWorkflow.Publish(service,user,new("db","Native",DefinitionKind.Database,"Model.Db","",new("1",[new("schema.cs",text)],[])));
+        var request=new CatalogRequest("db:db");
+        Assert.Equal([("","AddRow","AddRow"),("","CountRows","CountRows"),("Sales","AddOrder","Sales.AddOrder"),("Sales","count orders","Sales.CountOrders")],
+            service.Objects(user,request with{Kind="StoredProcedure"}).Items.Select(static item=>(item.Schema,item.Name,item.Id)).Order());
+        Assert.Equal(["Sales.AddOrder","Sales.CountOrders"],service.Objects(user,request with{Schema="Sales"}).Items.Where(static item=>item.Kind=="StoredProcedure").Select(static item=>item.Id).Order(StringComparer.Ordinal));
+        var read=service.ObjectDetails(user,request with{ObjectId="CountRows"});
+        Assert.Equal([("minimum","System.Int32")],read.Parameters.Select(static item=>(item.Name,item.Type)));
+        Assert.Equal("System.Int32",read.ReturnType);
+        Assert.Equal("[Procedure]public int CountRows(int minimum)=>r.Rows.Count(x=>x.Value>=minimum);",read.ViewSource!.OriginalCSharp);
+        Assert.Equal("CountRows",text.Substring(read.Source.Start,read.Source.Length));
+        Assert.Null(service.ObjectDetails(user,request with{ObjectId="AddRow"}).ReturnType);
+        // 結果や取引を受け渡す引数は、呼び出す側の引数として出さない。
+        var imported=service.ObjectDetails(user,request with{ObjectId="Sales.CountOrders"});
+        Assert.Equal(["name"],imported.Parameters.Select(static item=>item.Name));
+        Assert.Contains("q.Orders.Count",imported.ViewSource!.OriginalCSharp,StringComparison.Ordinal);
+        // 関数の一覧と、クエリから呼べる物には混ぜない。
+        Assert.Equal(["Total"],service.Functions(user,request).Items.Select(static item=>item.Name));
+        Assert.Equal("NotFound",(await Assert.ThrowsAsync<ManagementException>(async()=>await service.ExecuteObjectAsync(user,new("Native","CountRows",[ManagementJson.Element(5)],100,1)))).Code);
+        // 見るだけの利用者と、公開情報だけを読む入口には、本文を渡さない。
+        Assert.Null(service.PublishedObjectDetails(user,request with{ObjectId="CountRows"}).ViewSource);
+        service.ChangeUser(user,new("viewer","ViewerPassword-123",[new("Native",ManagementPermission.View)]));
+        var viewer=service.Authenticate(service.Login(new("viewer","ViewerPassword-123")).Token);
+        var hidden=service.ObjectDetails(viewer,request with{ObjectId="CountRows"});
+        Assert.Null(hidden.ViewSource);
+        Assert.False(hidden.Source.Available);
+        Assert.Equal("minimum",Assert.Single(hidden.Parameters).Name);
+    }
+
     [Fact]public async Task DatabaseSystemSchemaFiltersPrivilegedMetadata(){
         using var store=ManagementStore.Initialize(Root(),"admin","TestPassword-123");
         using var service=new Seamless.Management.Server.ManagementService(store);

@@ -91,7 +91,8 @@ public sealed class PublishedSqlObjectsTests{
     }
 
     private static string RepositoryRoot(){
-        for(var folder=new DirectoryInfo(AppContext.BaseDirectory);folder is not null;folder=folder.Parent){
+        // 出力先をリポジトリの外に置くビルドでも見つかるように、指定があればその場所から探す。
+        for(var folder=new DirectoryInfo(Environment.GetEnvironmentVariable("SEAMLESS_SOURCE_REPOSITORY")??AppContext.BaseDirectory);folder is not null;folder=folder.Parent){
             if(File.Exists(Path.Combine(folder.FullName,"tools","build","SingleFileCompilation.targets"))){return folder.FullName;}
         }
         throw new DirectoryNotFoundException("リポジトリの場所が分かりません。");
