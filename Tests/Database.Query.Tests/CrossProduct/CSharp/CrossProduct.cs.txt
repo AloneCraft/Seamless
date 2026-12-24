@@ -6,6 +6,9 @@ namespace CrossProduct{
         public DatabaseContainer(global::Seamless.Database.DatabaseContainerOptions? options=null):base(options){
             this.dbo=new(this);
         }
+        internal static readonly global::Seamless.Database.Rdbms.SqlAliasCatalog SqlAliases=new([],[]){
+            TableTypes=[new("dbo","StockItems",new(false,[new("Id","int",null,4,10,0,false,null),new("Stock","int",null,4,10,0,false,null)],[new(1,true,true,null,null,[new("Id",false)])]))]
+        };
         public global::CrossProduct.Schemas.dbo dbo{get;}
         internal static readonly global::Seamless.Database.SqlRoutineSignature[] RoutineRules=[new("dbo","FullName",[new(global::Seamless.Database.SqlColumnStorage.NVarChar){Length=5},new(global::Seamless.Database.SqlColumnStorage.NVarChar){Length=5}],["@first","@last"]){
             ReturnValue=new(global::Seamless.Database.SqlColumnStorage.NVarChar){
@@ -36,6 +39,7 @@ namespace CrossProduct{
             public partial global::Seamless.Database.Table<global::CrossProduct.Keys.dbo.Others,global::CrossProduct.Tables.dbo.Others> Others{get;}
             public partial global::Seamless.Database.Table<global::CrossProduct.Keys.dbo.Texts,global::CrossProduct.Tables.dbo.Texts> Texts{get;}
             public partial global::Seamless.Database.Table<global::CrossProduct.Keys.dbo.Work,global::CrossProduct.Tables.dbo.Work> Work{get;}
+            public global::Seamless.Database.StoredProcedure<object?> ItemTotal(object? items)=>this.StoredProcedure<object?>(()=>throw new global::System.NotSupportedException("Imported SQL Server stored procedure 'dbo.ItemTotal' requires relational-algebra execution."));
         }
     }
     namespace Extensions{
@@ -209,25 +213,30 @@ namespace CrossProduct{
         using global::CrossProduct.Extensions;
         public static partial class dbo{
             [global::Seamless.Database.Procedure]
-            public static int AddAndReturn(this global::CrossProduct.dbo.IReader q,global::Seamless.Database.ISqlProcedureControl sqlOutput,int? a,int? b,ref int? sum){
-                sqlOutput.SuppressRowCountNotification();
-                sum=checked(a+b);
-                if(sum>10){
+            public static int AddAndReturn(this global::CrossProduct.dbo.IReader q,global::Seamless.Database.IProcedureExecution sql,int? a,[global::System.ComponentModel.DefaultValue(5)]int? b,ref int? sum){
+                sql.SuppressRowCountNotification();
+                int? sumValue=sum;
+                sumValue=checked(a+b);
+                if(sumValue>10){
+                    sum=sumValue;
                     return(int?)1??0;
                 }
+                sum=sumValue;
                 return(int?)0??0;
             }
             [global::Seamless.Database.Procedure]
-            public static int AddJournal(this global::CrossProduct.DatabaseContainer.IdboTransaction q,global::Seamless.Database.ISqlProcedureWriteControl sqlOutput,int? id,int? work){
-                sqlOutput.SuppressRowCountNotification();
-                sqlOutput.Insert("dbo","Journal",["Id","WorkId","Note"],[id,work,"added"]);
-                return 0;
+            public static int AddJournal(this global::CrossProduct.dbo.IReader q,global::Seamless.Database.IProcedureExecution sql,int? id,int? work){
+                sql.SuppressRowCountNotification();
+                sql.Insert("dbo","Journal",["Id","WorkId","Note"],[[id,work,"added"]]);
+                return sql.ReturnStatus;
             }
             [global::Seamless.Database.Procedure]
-            public static int AddWork(this global::CrossProduct.DatabaseContainer.IdboTransaction q,global::Seamless.Database.ISqlProcedureWriteControl sqlOutput,int? id,string? code,decimal? amount,int? stock){
-                sqlOutput.SuppressRowCountNotification();
-                sqlOutput.Insert("dbo","Work",["Id","Code","Amount","Stock"],[id,code,amount,stock]);
-                return 0;
+            public static int AddWork(this global::CrossProduct.dbo.IReader q,global::Seamless.Database.IProcedureExecution sql,int? id,string? code,decimal? amount,int? stock){
+                sql.SuppressRowCountNotification();
+                code=global::Seamless.Database.SqlServer.Functions.SqlVariable.NVarChar(code,30);
+                amount=global::Seamless.Database.SqlServer.Functions.SqlVariable.Decimal(amount,9,2);
+                sql.Insert("dbo","Work",["Id","Code","Amount","Stock"],[[id,code,amount,stock]]);
+                return sql.ReturnStatus;
             }
             [global::Seamless.Database.Procedure]
             public static int AddWorkCounted(this global::CrossProduct.dbo.IReader q,global::Seamless.Database.IProcedureExecution sql,int? id,string? code,decimal? amount,int? stock){
@@ -289,12 +298,12 @@ namespace CrossProduct{
                 return sql.ReturnStatus;
             }
             [global::Seamless.Database.Procedure]
-            public static int FailInMiddle(this global::CrossProduct.DatabaseContainer.IdboTransaction q,global::Seamless.Database.ISqlProcedureWriteControl sqlOutput){
-                sqlOutput.SuppressRowCountNotification();
-                sqlOutput.Insert("dbo","Work",["Id","Code","Stock"],[(int?)4,"four",(int?)1]);
-                sqlOutput.Insert("dbo","Work",["Id","Code","Stock"],[(int?)1,"one more",(int?)1]);
-                sqlOutput.Insert("dbo","Work",["Id","Code","Stock"],[(int?)5,"five",(int?)1]);
-                return 0;
+            public static int FailInMiddle(this global::CrossProduct.dbo.IReader q,global::Seamless.Database.IProcedureExecution sql){
+                sql.SuppressRowCountNotification();
+                sql.Insert("dbo","Work",["Id","Code","Stock"],[[(int?)4,"four",(int?)1]]);
+                sql.Insert("dbo","Work",["Id","Code","Stock"],[[(int?)1,"one more",(int?)1]]);
+                sql.Insert("dbo","Work",["Id","Code","Stock"],[[(int?)5,"five",(int?)1]]);
+                return sql.ReturnStatus;
             }
             [global::Seamless.Database.Procedure]
             public static int MoveStock(this global::CrossProduct.dbo.IReader q,global::Seamless.Database.IProcedureExecution sql,int? from,int? to,int? count){

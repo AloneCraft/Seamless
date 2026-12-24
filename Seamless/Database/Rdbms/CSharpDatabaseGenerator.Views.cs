@@ -267,6 +267,8 @@ public static partial class CSharpDatabaseGenerator{
                     exportableSignature=true;
                 }else if(routine.Source.Parameters.All(static parameter=>parameter.Type.RuntimeType is null)
                     &&TryTranslateScalarProcedure(routine,translation,names,out body,out var printOnly,out outputDefault)){
+                    // この経路から T-SQL へ戻せるのは、PRINT だけの手続きと、既定値のある出力引数が1つの手続き。ほかは、戻せる共通の変換を先に試す。
+                    if(!printOnly&&outputDefault is null&&AddStatementProcedure(schema,routine,translation,className,source,result,out _)){continue;}
                     returnType="int";
                     var writes=mutation&&!printOnly;
                     if(!writes&&mutation){prefix[0]=$"this {readReceiver} q";}

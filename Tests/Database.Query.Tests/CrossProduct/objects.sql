@@ -948,3 +948,398 @@ BEGIN
     UPDATE dbo.Work SET Code=N'two' WHERE Id=3;
     UPDATE dbo.Work SET Stock=Stock+10 WHERE Id=2;
 END
+GO
+-- @TempRows 一時表
+-- 一時表へ入れて、直して、消して、読む。
+CREATE PROCEDURE dbo.TempRows AS
+BEGIN
+    SET NOCOUNT ON;
+    CREATE TABLE #picked(Id int NOT NULL PRIMARY KEY,City nvarchar(20) NULL,Total decimal(9,2) NULL);
+    INSERT #picked(Id,City,Total) SELECT Id,City,Total FROM dbo.Orders;
+    UPDATE #picked SET City=N'未定' WHERE City IS NULL;
+    DELETE FROM #picked WHERE Total<50;
+    SELECT p.Id,p.City,c.Name FROM #picked p LEFT JOIN dbo.Customers c ON c.City=p.City AND c.Id<3;
+    DROP TABLE #picked;
+END
+GO
+-- @TempUndone 一時表
+-- 取引と途中の場所の取り消しで、一時表の行も元へ戻る。
+CREATE PROCEDURE dbo.TempUndone AS
+BEGIN
+    SET NOCOUNT ON;
+    DECLARE @half int,@all int;
+    CREATE TABLE #t(Id int NOT NULL);
+    INSERT #t(Id) VALUES(1);
+    BEGIN TRANSACTION;
+    INSERT #t(Id) VALUES(2);
+    SAVE TRANSACTION Half;
+    INSERT #t(Id) VALUES(3);
+    ROLLBACK TRANSACTION Half;
+    SELECT @half=COUNT(*) FROM #t;
+    ROLLBACK TRANSACTION;
+    SELECT @all=COUNT(*) FROM #t;
+    SELECT @half AS Half,@all AS Outside;
+END
+GO
+-- @TempRules 一時表
+-- 一時表の主キー・一意・検査・必須・長さの違反。違反した文の行は1つも入らない。
+-- calls: [{"id": "4", "code": "four", "stock": "1"}, {"id": "1", "code": "new", "stock": "1"}, {"id": "4", "code": "two", "stock": "1"}, {"id": "4", "code": "four", "stock": "-1"}, {"id": "4", "code": null, "stock": "1"}, {"id": "4", "code": "abcdefghijk", "stock": "1"}]
+CREATE PROCEDURE dbo.TempRules @id int,@code nvarchar(30),@stock int AS
+BEGIN
+    SET NOCOUNT ON;
+    CREATE TABLE #t(Id int NOT NULL PRIMARY KEY,Code nvarchar(10) NOT NULL UNIQUE,Stock int NOT NULL CHECK(Stock>=0));
+    INSERT #t(Id,Code,Stock) SELECT Id,Code,Stock FROM dbo.Work;
+    BEGIN TRY
+        INSERT #t(Id,Code,Stock) VALUES(9,N'nine',1),(@id,@code,@stock);
+    END TRY
+    BEGIN CATCH
+        SELECT ERROR_NUMBER() AS Number;
+    END CATCH;
+    SELECT Id,Code,Stock FROM #t;
+END
+GO
+-- @TempNumbered 一時表
+-- 番号の列。並べた順に付き、取り消しても番号は戻らない。
+CREATE PROCEDURE dbo.TempNumbered AS
+BEGIN
+    SET NOCOUNT ON;
+    DECLARE @last int;
+    CREATE TABLE #t(No int IDENTITY(10,5),Id int NOT NULL);
+    INSERT #t(Id) SELECT Id FROM dbo.Orders WHERE Total>90 ORDER BY Total DESC,Id;
+    BEGIN TRANSACTION;
+    INSERT #t(Id) VALUES(100);
+    ROLLBACK TRANSACTION;
+    INSERT #t(Id) VALUES(200);
+    SET @last=SCOPE_IDENTITY();
+    SELECT No,Id FROM #t;
+    SELECT @last AS Last;
+END
+GO
+-- @TempInto 一時表
+-- SELECT … INTO で、行の形も作る。
+CREATE PROCEDURE dbo.TempInto AS
+BEGIN
+    SET NOCOUNT ON;
+    DECLARE @n int;
+    SELECT c.Id,c.Name,o.Total*2 AS Twice INTO #t FROM dbo.Customers c JOIN dbo.Orders o ON o.CustomerId=c.Id;
+    SET @n=@@ROWCOUNT;
+    SELECT Id,Name,Twice FROM #t;
+    SELECT @n AS N;
+END
+GO
+-- @VariableRowsKept 表変数
+-- 取引と途中の場所を取り消しても、表変数の行は残る。
+CREATE PROCEDURE dbo.VariableRowsKept AS
+BEGIN
+    SET NOCOUNT ON;
+    DECLARE @t TABLE(Id int NOT NULL);
+    INSERT @t(Id) VALUES(1);
+    BEGIN TRANSACTION;
+    INSERT @t(Id) VALUES(2);
+    INSERT dbo.Work(Id,Code,Stock) VALUES(4,N'four',1);
+    SAVE TRANSACTION Half;
+    INSERT @t(Id) VALUES(3);
+    ROLLBACK TRANSACTION Half;
+    ROLLBACK TRANSACTION;
+    SELECT Id FROM @t;
+END
+GO
+-- @VariableRowsInLoop 表変数
+-- 繰り返しの中で宣言しても、前の回の行が残る。
+CREATE PROCEDURE dbo.VariableRowsInLoop AS
+BEGIN
+    SET NOCOUNT ON;
+    DECLARE @i int=0,@n int;
+    WHILE @i<3
+    BEGIN
+        DECLARE @t TABLE(Id int NOT NULL);
+        INSERT @t(Id) VALUES(@i);
+        SET @i=@i+1;
+    END;
+    SELECT @n=COUNT(*) FROM @t;
+    SELECT @n AS N;
+END
+GO
+-- @VariableRowsFailed 表変数
+-- 途中で失敗した文の行は、1つも入らない。
+CREATE PROCEDURE dbo.VariableRowsFailed AS
+BEGIN
+    SET NOCOUNT ON;
+    DECLARE @t TABLE(Id int NOT NULL PRIMARY KEY);
+    INSERT @t(Id) VALUES(1);
+    BEGIN TRY
+        INSERT @t(Id) VALUES(2),(1);
+    END TRY
+    BEGIN CATCH
+        SELECT ERROR_NUMBER() AS Number;
+    END CATCH;
+    SELECT Id FROM @t;
+END
+GO
+-- @InsertTop 行を選んで追加
+-- 並べた先頭だけを入れる。列の名前を書かない。
+CREATE PROCEDURE dbo.InsertTop AS
+BEGIN
+    SET NOCOUNT ON;
+    DECLARE @t TABLE(No int IDENTITY,Id int NOT NULL,Total decimal(9,2) NULL);
+    INSERT @t SELECT TOP(3) Id,Total FROM dbo.Orders ORDER BY Total DESC,Id DESC;
+    SELECT No,Id,Total FROM @t;
+END
+GO
+-- @InsertSets 行を選んで追加
+-- 重なりを除いてから入れる。自分の行を読んで自分へ入れても、増えた行は読まない。
+CREATE PROCEDURE dbo.InsertSets AS
+BEGIN
+    SET NOCOUNT ON;
+    DECLARE @t TABLE(City nvarchar(20) NULL);
+    DECLARE @a int,@b int,@c int;
+    INSERT @t(City) SELECT DISTINCT City FROM dbo.Orders;
+    SET @a=@@ROWCOUNT;
+    INSERT @t(City) SELECT City FROM dbo.Customers UNION SELECT N'京都';
+    SET @b=@@ROWCOUNT;
+    INSERT @t(City) SELECT City FROM @t;
+    SET @c=@@ROWCOUNT;
+    SELECT @a AS A,@b AS B,@c AS C;
+    SELECT City FROM @t;
+END
+GO
+-- @InsertDefaults 行を選んで追加
+-- 列を1つも書かない追加。
+CREATE PROCEDURE dbo.InsertDefaults AS
+BEGIN
+    SET NOCOUNT ON;
+    DECLARE @t TABLE(No int IDENTITY,City nvarchar(20) NULL,Stock int NOT NULL DEFAULT 7);
+    INSERT @t DEFAULT VALUES;
+    INSERT @t DEFAULT VALUES;
+    SELECT No,City,Stock FROM @t;
+END
+GO
+-- @UpdateFromJoin 結合した更新
+-- 相手の行の値で直す。相手の無い行は変わらない。
+CREATE PROCEDURE dbo.UpdateFromJoin AS
+BEGIN
+    SET NOCOUNT ON;
+    DECLARE @n int;
+    UPDATE w SET Amount=o.Total,Stock=w.Stock+o.CustomerId FROM dbo.Work w JOIN dbo.Orders o ON o.Id=w.Id WHERE o.Id<3;
+    SET @n=@@ROWCOUNT;
+    SELECT @n AS Changed;
+END
+GO
+-- @UpdateFromLeft 結合した更新
+-- 左の行を全部残す結合なら、相手の無い行は NULL で直す。
+CREATE PROCEDURE dbo.UpdateFromLeft AS
+BEGIN
+    SET NOCOUNT ON;
+    UPDATE w SET Amount=j.Id FROM dbo.Work w LEFT JOIN dbo.Journal j ON j.WorkId=w.Id;
+END
+GO
+-- @UpdateFromSame 結合した更新
+-- 相手の行が2つ以上でも、値が同じなら1回だけ直す。
+CREATE PROCEDURE dbo.UpdateFromSame AS
+BEGIN
+    SET NOCOUNT ON;
+    DECLARE @n int;
+    UPDATE w SET Stock=o.CustomerId*10 FROM dbo.Work w JOIN dbo.Orders o ON o.CustomerId=w.Id;
+    SET @n=@@ROWCOUNT;
+    SELECT @n AS Changed;
+END
+GO
+-- @UpdateFromGrouped 結合した更新
+-- まとめた相手で直す。
+CREATE PROCEDURE dbo.UpdateFromGrouped AS
+BEGIN
+    SET NOCOUNT ON;
+    UPDATE w SET Amount=g.Total,Stock=g.N FROM dbo.Work w JOIN(SELECT CustomerId,SUM(Total) AS Total,COUNT(*) AS N FROM dbo.Orders GROUP BY CustomerId) g ON g.CustomerId=w.Id;
+END
+GO
+-- @UpdateFromSelf 結合した更新
+-- 同じ表どうし。値は、更新する前の行から求める。
+CREATE PROCEDURE dbo.UpdateFromSelf AS
+BEGIN
+    SET NOCOUNT ON;
+    UPDATE w SET Stock=x.Stock FROM dbo.Work w JOIN dbo.Work x ON x.Id=4-w.Id;
+END
+GO
+-- @MergeRows 照合して書く
+-- 合う行を直すか消し、無い行を足し、相手に無い行を消す。
+CREATE PROCEDURE dbo.MergeRows AS
+BEGIN
+    SET NOCOUNT ON;
+    DECLARE @n int;
+    DELETE FROM dbo.Journal;
+    MERGE dbo.Work AS t USING(VALUES(1,N'one',0),(2,N'two',20),(4,N'four',40)) AS s(Id,Code,Stock) ON t.Id=s.Id
+        WHEN MATCHED AND s.Stock=0 THEN DELETE
+        WHEN MATCHED THEN UPDATE SET Stock=s.Stock
+        WHEN NOT MATCHED THEN INSERT(Id,Code,Stock) VALUES(s.Id,s.Code,s.Stock)
+        WHEN NOT MATCHED BY SOURCE THEN DELETE;
+    SET @n=@@ROWCOUNT;
+    SELECT @n AS Changed;
+END
+GO
+-- @MergeTwice 照合して書く
+-- 1つの行を2回直すとエラーになり、何も変わらない。2回とも消すなら通る。
+-- calls: [{"remove": "false"}, {"remove": "true"}]
+CREATE PROCEDURE dbo.MergeTwice @remove bit AS
+BEGIN
+    SET NOCOUNT ON;
+    DECLARE @n int;
+    MERGE dbo.Work AS t USING(VALUES(2),(2)) AS s(Id) ON t.Id=s.Id
+        WHEN MATCHED AND @remove=1 THEN DELETE
+        WHEN MATCHED THEN UPDATE SET Stock=9;
+    SET @n=@@ROWCOUNT;
+    SELECT @n AS Changed;
+END
+GO
+-- @MergeSwap 照合して書く
+-- 照合は、始めた時の行で1回だけ行う。一意の値を入れ替えられる。
+CREATE PROCEDURE dbo.MergeSwap AS
+BEGIN
+    SET NOCOUNT ON;
+    MERGE dbo.Work AS t USING(VALUES(1,N'two'),(2,N'one')) AS s(Id,Code) ON t.Id=s.Id
+        WHEN MATCHED THEN UPDATE SET Code=s.Code;
+END
+GO
+-- @CursorWritesOther 行ごとの繰り返し
+-- 読む表と別の表へ書く。種類を書かないカーソル。
+CREATE PROCEDURE dbo.CursorWritesOther AS
+BEGIN
+    SET NOCOUNT ON;
+    DECLARE @id int,@total decimal(9,2);
+    DECLARE c CURSOR LOCAL FOR SELECT Id,Total FROM dbo.Orders WHERE Id<4 ORDER BY Id;
+    OPEN c;
+    FETCH NEXT FROM c INTO @id,@total;
+    WHILE @@FETCH_STATUS=0
+    BEGIN
+        UPDATE dbo.Work SET Amount=@total,Stock=Stock*2+@id;
+        FETCH NEXT FROM c INTO @id,@total;
+    END;
+    CLOSE c;
+    DEALLOCATE c;
+    SELECT @id AS Id,@total AS Total;
+END
+GO
+-- @CursorStaticRows 行ごとの繰り返し
+-- 始めた時の行を読む種類なら、読んでいる表へ書いてもよい。読み終わりを繰り返しの中で調べる書き方。
+CREATE PROCEDURE dbo.CursorStaticRows AS
+BEGIN
+    SET NOCOUNT ON;
+    DECLARE @id int,@stock int,@seen int=0;
+    DECLARE c CURSOR LOCAL STATIC FOR SELECT Id,Stock FROM dbo.Work ORDER BY Id;
+    OPEN c;
+    WHILE 1=1
+    BEGIN
+        FETCH NEXT FROM c INTO @id,@stock;
+        IF @@FETCH_STATUS<>0 BREAK;
+        SET @seen=@seen*100+@stock;
+        UPDATE dbo.Work SET Stock=Stock+10;
+        INSERT dbo.Work(Id,Code,Stock) VALUES(@id+10,N'n'+CONVERT(nvarchar(5),@id),@stock);
+    END;
+    CLOSE c;
+    DEALLOCATE c;
+    SELECT @seen AS Seen;
+END
+GO
+-- @CursorShortText 行ごとの繰り返し
+-- 読んだ値を入れる変数が短ければ、代入と同じく後ろが切れる。
+CREATE PROCEDURE dbo.CursorShortText AS
+BEGIN
+    SET NOCOUNT ON;
+    DECLARE @code nvarchar(2),@all nvarchar(50)=N'';
+    DECLARE c CURSOR LOCAL FAST_FORWARD FOR SELECT Code FROM dbo.Work ORDER BY Id;
+    OPEN c;
+    FETCH NEXT FROM c INTO @code;
+    WHILE @@FETCH_STATUS=0
+    BEGIN
+        SET @all=@all+@code+N';';
+        FETCH NEXT FROM c INTO @code;
+    END;
+    CLOSE c;
+    DEALLOCATE c;
+    SELECT @all AS Codes;
+END
+GO
+-- @WithRows 名前を付けた問い合わせ
+-- 後の名前から前の名前を使う。追加と読み取り。
+CREATE PROCEDURE dbo.WithRows AS
+BEGIN
+    SET NOCOUNT ON;
+    DECLARE @n int;
+    WITH a AS(SELECT CustomerId,SUM(Total) AS Total FROM dbo.Orders GROUP BY CustomerId),b AS(SELECT CustomerId+10 AS Id,Total FROM a WHERE Total>80)
+    INSERT dbo.Work(Id,Code,Amount,Stock) SELECT Id,N'c'+CONVERT(nvarchar(5),Id),Total,1 FROM b;
+    SET @n=@@ROWCOUNT;
+    WITH Work AS(SELECT Id FROM dbo.Orders WHERE Id<3) SELECT Id,@n AS N FROM Work;
+    SELECT Id FROM Work;
+END
+GO
+-- @WithUpdate 名前を付けた問い合わせ
+-- 名前を付けた問い合わせを直すと、元の表の行が変わる。
+CREATE PROCEDURE dbo.WithUpdate AS
+BEGIN
+    SET NOCOUNT ON;
+    DECLARE @n int;
+    WITH a AS(SELECT Stock,ROW_NUMBER() OVER(ORDER BY Stock DESC) AS R FROM dbo.Work WHERE Stock>0) UPDATE a SET Stock=R*100;
+    SET @n=@@ROWCOUNT;
+    SELECT @n AS Changed;
+END
+GO
+-- @WithRecursion 名前を付けた問い合わせ
+-- 自分自身を使う。回数の上限を超えるとエラーになり、1行も入らない。
+-- calls: [{"last": "5"}, {"last": "101"}, {"last": "102"}]
+CREATE PROCEDURE dbo.WithRecursion @last int AS
+BEGIN
+    SET NOCOUNT ON;
+    DECLARE @n int;
+    WITH a AS(SELECT 11 AS Id UNION ALL SELECT Id+1 FROM a WHERE Id<@last+10)
+    INSERT dbo.Work(Id,Code,Stock) SELECT Id,N'r'+CONVERT(nvarchar(5),Id),0 FROM a;
+    SET @n=@@ROWCOUNT;
+    SELECT @n AS Added;
+END
+GO
+-- @WithFamily 名前を付けた問い合わせ
+-- 親から子へ、決めた深さまでたどる。
+CREATE PROCEDURE dbo.WithFamily AS
+BEGIN
+    SET NOCOUNT ON;
+    DECLARE @deepest int;
+    SELECT @deepest=MIN(Id) FROM dbo.Customers;
+    WITH a AS(SELECT Id,Name,0 AS Depth FROM dbo.Customers WHERE ParentId IS NULL UNION ALL SELECT c.Id,c.Name,a.Depth+1 FROM dbo.Customers c JOIN a ON c.ParentId=a.Id WHERE a.Depth<@deepest)
+    SELECT Id,Name,Depth FROM a;
+END
+GO
+-- @ExplicitNumber 採番
+-- 番号を自分で書く。次の番号は、書いた番号の続きになる。
+CREATE PROCEDURE dbo.ExplicitNumber AS
+BEGIN
+    SET NOCOUNT ON;
+    DECLARE @a int,@b int;
+    CREATE TABLE #t(No int IDENTITY,V int NOT NULL);
+    INSERT #t(V) VALUES(1);
+    SET IDENTITY_INSERT #t ON;
+    INSERT #t(No,V) VALUES(50,2);
+    SET @a=SCOPE_IDENTITY();
+    SET IDENTITY_INSERT #t OFF;
+    INSERT #t(V) VALUES(3);
+    SET @b=SCOPE_IDENTITY();
+    SELECT @a AS A,@b AS B;
+    SELECT No,V FROM #t;
+END
+GO
+-- @ItemTotal 表の形の引数
+-- 表の形の引数を読む。渡さなければ空の表になる。
+CREATE PROCEDURE dbo.ItemTotal @items dbo.StockItems READONLY AS
+BEGIN
+    SET NOCOUNT ON;
+    SELECT COUNT(*) AS N,SUM(Stock) AS Total FROM @items;
+    UPDATE w SET Stock=i.Stock FROM dbo.Work w JOIN @items i ON i.Id=w.Id;
+END
+GO
+-- @ItemCaller 表の形の引数
+-- 表の形の引数へ、表の型の変数を渡す。型の主キーは、行を入れた時に調べる。
+-- calls: [{"id": "1"}, {"id": "9"}]
+CREATE PROCEDURE dbo.ItemCaller @id int AS
+BEGIN
+    SET NOCOUNT ON;
+    DECLARE @items dbo.StockItems;
+    INSERT @items(Id,Stock) VALUES(@id,8),(3,4),(9,9);
+    EXEC dbo.ItemTotal @items;
+END

@@ -2509,6 +2509,15 @@ public sealed partial class NativeDatabaseCompiler{
                         // date を C# の式の型に展開して戻すだけなら、SQL 列の型と NULL 許容性をそのまま保つ。
                         return this.Expression(originalDate.Expression);
                     }
+                    // 文字から date への変換。4番目の引数があるのは datetime と smalldatetime だけ。
+                    if(method.Name=="ToDate"&&dateTime.Expression is InvocationExpressionSyntax{ArgumentList.Arguments:[var textSession,var dateCharacters,var textStyle]} parsedDate
+                        &&this.Symbol(parsedDate) is IMethodSymbol{Name:"StringToDateTime"} parse
+                        &&parse.ContainingType.ToDisplayString()==Functions+"ConversionFunctions"
+                        &&this.Symbol(textSession.Expression) is IPropertySymbol{Name:"Default"} textSettings
+                        &&textSettings.ContainingType.ToDisplayString()==Functions+"SqlSession"
+                        &&Integer(textStyle.Expression) is{} textFormat&&textFormat is 0 or 101 or 112 or 126){
+                        return new NativeSqlConversion("date",this.Expression(dateCharacters.Expression),textFormat==0?null:textFormat);
+                    }
                     return new NativeSqlConversion("date",this.Expression(dateTime.Expression));
                 case Functions+"SqlTemporal" when method.Name=="ToDateTime"&&args is [var date]:
                     if(date.Expression is InvocationExpressionSyntax{ArgumentList.Arguments:[var session,var formatted,var style,..]} stringDate
