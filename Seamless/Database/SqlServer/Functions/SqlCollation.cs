@@ -7,7 +7,7 @@ namespace Seamless.Database.SqlServer.Functions;
 /// 照合順序。文字列の比較・検索・大文字小文字の変換と、varchar の文字コードを決める。
 /// 名前の末尾(_CI/_CS、_AI/_AS、_KS、_WS、_BIN/_BIN2、_UTF8)から比較の仕方を作る。
 /// 扱える言語は Latin1_General と SQL_Latin1_General_CP1(コードページ1252)、Japanese(932)だけで、ほかは 448 のエラーにする。
-/// ほかに、SQL Server には無い <see cref="Ordinal"/> がある。
+/// ほかに、SQL Server には無い <see cref="Ordinal"/> と、末尾の _NOPAD(後ろの空白の違いを区別する。varchar の文字コードは UTF-8)がある。
 /// </summary>
 /// <remarks>
 /// SQL_ で始まる照合順序の varchar は、本物では SQL 独自の並び順を使う。ここでは Windows の照合順序と同じ比較で代用している。
@@ -45,7 +45,8 @@ public sealed class SqlCollation{
         }else{
             throw new SqlFunctionException($"Invalid collation '{name}'.",448);
         }
-        if(upper.Contains("_UTF8",StringComparison.Ordinal)){
+        var keepsTrailingSpaces=upper.EndsWith("_NOPAD",StringComparison.Ordinal);
+        if(upper.Contains("_UTF8",StringComparison.Ordinal)||keepsTrailingSpaces){
             this.CodePage=65001;
         }
         this.culture=CultureInfo.GetCultureInfo(cultureName);
@@ -65,7 +66,7 @@ public sealed class SqlCollation{
             options|=CompareOptions.IgnoreWidth;
         }
         this.Options=options;
-        this.IgnoresTrailingSpaces=true;
+        this.IgnoresTrailingSpaces=!keepsTrailingSpaces;
     }
     internal string CultureName=>this.culture.Name;
     /// <summary>照合順序の名前。</summary>

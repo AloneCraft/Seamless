@@ -73,6 +73,9 @@ internal static class SqlServerTestStorage{
     }
 
     internal static async Task DropAsync(SqlConnection master,string database,string directory,string? dataFileStem=null){
+        // 時間切れなどの重い失敗の後は、State が Open でも接続が壊れている。つなぎ直さないと、DB が残り、元の失敗の理由も隠れる。
+        await master.CloseAsync();
+        await master.OpenAsync();
         await using var exists=new SqlCommand("SELECT DB_ID(@name);",master);
         exists.Parameters.AddWithValue("@name",database);
         var physicalPaths=new List<string>();

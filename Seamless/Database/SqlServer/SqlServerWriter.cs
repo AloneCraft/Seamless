@@ -414,9 +414,14 @@ internal sealed partial class SqlServerWriter(bool allowTemporalRestore=false):S
                 // nvarchar の LIKE は、値の後ろの空白も照合する。varchar の LIKE は、余った空白を無視する。
                 var likePattern=expression.Operator=="Like"?args[1]
                     :expression.Operands[1] is NativeConstantExpression{Value:string plainPattern}&&plainPattern.All(char.IsAscii)?args[1].TrimStart('N'):"CONVERT(varchar(max),"+args[1]+")";
+                // C# の列は nvarchar で書き出すので、varchar に直してから比べる。パターンの最後が % なら、後ろの空白で答えは変わらない。
+                var likeValue=expression.Operator=="AnsiLike"&&expression.Operands[0] is not NativeParameterExpression
+                    &&!(expression.Operands[0] is NativeSqlConversion{Type:var likeType}&&likeType.StartsWith("varchar(",StringComparison.Ordinal))
+                    &&!(expression.Operands[1] is NativeConstantExpression{Value:string openPattern}&&openPattern.EndsWith('%')&&escape.Value is null)
+                    ?"CONVERT(varchar(max),"+args[0]+")":args[0];
                 var likeEscape=escape.Value is char escapeCharacter?" ESCAPE "+(expression.Operator=="Like"?args[3]:args[3].TrimStart('N')):"";
                 var likeCollation=likeRule.Value is null?"":" COLLATE "+likeRule.Value;
-                return "("+args[0]+likeCollation+" LIKE "+likePattern+likeCollation+likeEscape+")";
+                return "("+likeValue+likeCollation+" LIKE "+likePattern+likeCollation+likeEscape+")";
             // 長さがちょうど合う ASCII の定数は、そのまま varchar の定数で書ける。
             case "NonNullLiteral" when expression.Operands is [NativeSqlConversion{Style:null,Type:var sized,Operand:NativeConstantExpression{Value:string literal}},_]
                 &&sized==FormattableString.Invariant($"varchar({literal.Length})")&&literal.All(char.IsAscii):

@@ -56,8 +56,9 @@ public sealed class CrossProductAnswers(ITestOutputHelper output){
     }
 
     /// <summary>保存してある C# だけから T-SQL へ戻し、別の DB で同じ答えになること。書く手続きも、ここで確かめる。</summary>
-    [SqlServerFact,Trait("Category","LiveSqlServer")]
-    public async Task ReturnedSqlGivesTheSameAnswers(){
+    /// <param name="exported">文字の列を、書き出したときと同じ nvarchar にするか。C# は、元が varchar だったかを列に持たない。</param>
+    [SqlServerTheory,Trait("Category","LiveSqlServer"),InlineData(false),InlineData(true)]
+    public async Task ReturnedSqlGivesTheSameAnswers(bool exported){
         var sources=CrossProductFiles.Sources().ToDictionary(static source=>source.Name);
         var cases=CrossProductFiles.Answers().Cases.Where(static item=>item.Refused is null).ToArray();
         var problems=new List<string>();
@@ -70,7 +71,12 @@ public sealed class CrossProductAnswers(ITestOutputHelper output){
         foreach(var problem in problems){output.WriteLine("戻せない|"+problem);}
         Assert.Equal(notReturned,cases.Select(static item=>item.Name).Except(restored.Select(static item=>item.Name)).Order(StringComparer.Ordinal));
         foreach(var item in restored){output.WriteLine($"---- {item.Name}\n{item.Sql}");}
-        await using var server=await CrossProductServer.CreateAsync(CrossProductFiles.Tables(),restored.Select(static item=>item.Sql));
+        var tables=CrossProductFiles.Tables();
+        if(exported){
+            tables=[..tables.Select(static table=>table with{Columns=[..table.Columns.Select(static column=>column.Type=="string"&&!column.SqlServer.StartsWith('n')
+                ?column with{SqlServer="nvarchar"+column.SqlServer[column.SqlServer.IndexOf('(',StringComparison.Ordinal)..]}:column)]})];
+        }
+        await using var server=await CrossProductServer.CreateAsync(tables,restored.Select(static item=>item.Sql));
         var different=new List<string>();
         var (same,known)=(0,0);
         foreach(var item in cases.Where(item=>restored.Any(definition=>definition.Name==item.Name))){

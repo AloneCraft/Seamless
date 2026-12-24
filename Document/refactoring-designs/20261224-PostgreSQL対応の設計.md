@@ -105,7 +105,7 @@ ExternalTransferService(Server)
 ### 4-2. 書き出し（実装済み）
 
 - 型は `Seamless/Database/Transfer/DatabaseExporter.cs`。`DatabaseExporter` が、名前の確認、下見（`Prepare`）、DB への書き出し（`ExportAsync`）、SQL ファイルへの書き出し（`WriteScriptAsync`）を持つ。
-- 下見では、書けない物を1件ずつ `ExportFailure` に入れて続ける。書けるが動きが変わる所は `DatabaseExportPlan.Differences` に入れる。
+- 下見では、書けない物を1件ずつ `ExportFailure` に入れて続ける。書けるが動きが変わる所は `DatabaseExportPlan.Differences` に入れる。値を見ないと書けるか決まらない製品（Oracle の空の文字列など）は、受け取った DB の行もここで調べる。
 - SQL Server の実装は `SqlServerExporter`。公開の `SqlServerDatabaseExporter` を呼ぶ。
 - 公開した表の行は `ExportRowReader` で読む。どの製品も、同じ時点の中身を1行ずつ受け取れる。
 
@@ -331,7 +331,7 @@ ExternalTransferService(Server)
 
 **断る形**
 
-- 取引の外で書き込んだ後に、失敗しうる文があるもの。失敗したとき、SQL Server では前の書き込みが残り、PostgreSQL では消える。どうするかは利用者の判断（7章）。
+- 取引の外で書き込んだ後に、失敗しうる文があるもの。失敗したとき、SQL Server では前の書き込みが残り、PostgreSQL では消える。断ることは利用者が決めた（7章）。
 - TRY の中で、CATCH に来たときに残る書き込みがありうるもの。始めた取引を CATCH の最初で取り消さないもの。
 - 行の集まりを2つ以上返すもの、場合によって返す列や回数が変わるもの、行と出力引数か 0 でない戻り値の両方を返すもの。
 - 一意の列を、行ごとに違う値へ変える UPDATE。PostgreSQL は1行ごとに確かめるので、途中でぶつかるとエラーになる。1行だけと分かる更新は書ける。
@@ -443,7 +443,7 @@ ExternalTransferService(Server)
 | 点 | 私の案 | ほかの選び方と影響 |
 |---|---|---|
 | 桁の決まっていない numeric の列 | 表ごと断る | decimal(28,10) などへ丸める。便利だが値が変わりうる |
-| 取引の無い手続きで書き込みが2文以上 | 書き出し、違いを知らせる（決まるまでは断る） | 断る。安全だが、書き出せる本数が減る。または1文ごとに COMMIT する。結果は同じになるが、取引の中から呼べず、行も返せない |
+| 取引の無い手続きで書き込みが2文以上 | **決定（2026-12-24、利用者）: 断る。** 理由を出し、書き込みを1つの取引に入れるよう伝える | 書き出して違いを知らせる案は採らない。失敗したときに残る行が変わるため |
 | datetime2 の7桁目 | 0でない行があれば止める | 切り捨てて件数を知らせる |
 | 対応する PostgreSQL の版 | 18 以上へ書き出す。取り込みは 15 以上 | 17 以下へも書き出すと、大文字と小文字を区別しない LIKE と文字の検索を断ることになる |
 | 文字の並び順 | 並び順だけの違いは知らせる。LIMIT などで行が変わるものは断る | すべて断る |

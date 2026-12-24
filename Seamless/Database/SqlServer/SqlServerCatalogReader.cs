@@ -76,6 +76,8 @@ public sealed class SqlServerCatalogReader(string connectionString,bool analyzeR
     private async Task<DatabaseCatalog> ReadCatalogAsync(bool forTransfer,CancellationToken cancellationToken,Action<string>? phase=null) {
         phase?.Invoke("表定義を確認");
         var settings=new SqlConnectionStringBuilder(connectionString){ColumnEncryptionSetting=SqlConnectionColumnEncryptionSetting.Disabled};
+        // 遅いディスクや混んだサーバーでは、定義を読むのに既定の30秒を超える。行の読み取りと同じく、止めるのは利用者の取り消しに任せる。
+        if(!settings.ShouldSerialize("Command Timeout")){settings.CommandTimeout=0;}
         await using var connection=new SqlConnection(settings.ConnectionString);
         await connection.OpenAsync(cancellationToken).ConfigureAwait(false);
         var databaseName=await ReadDatabaseNameAsync(connection,cancellationToken).ConfigureAwait(false);
