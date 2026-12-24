@@ -56,6 +56,9 @@ internal sealed class PostgreSqlSchemaScript{
         foreach(var schema in catalog.Schemas){
             foreach(var table in schema.Tables){this.Try(schema.Name+"."+table.Name,()=>this.Table(schema.Name,table));}
         }
+        if(numbers.Length>0){
+            this.Differs(CompatibilityObjectKind.Column,"",catalog.Name,null,"SEQUENCE_POSITION","独立した番号(シーケンス)は、取り込んだときの位置から続けます。公開した後に使った番号とは重なります。対象: "+string.Join("、",numbers.Take(5).Select(static item=>item.Schema+"."+item.Name))+(numbers.Length>5?$" など {numbers.Length} 個":""));
+        }
         if(this.timed.Count>0){
             this.Differs(CompatibilityObjectKind.Column,"",catalog.Name,null,"DEFAULT_TIME","既定値の今の時刻は、1つの INSERT で入れた行どうしでも、少しずつ違う時刻になります。SQL Server では同じ時刻です。対象の表: "+string.Join("、",this.timed.Take(5))+(this.timed.Count>5?$" など {this.timed.Count} 個":""));
         }

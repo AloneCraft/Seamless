@@ -117,6 +117,7 @@ public sealed class PostgreSqlExports(ITestOutputHelper output){
         Assert.Empty(before.ImportIssues??[]);
         using var source=Publish(before,tables=>new PostgreSqlImportSource(origin.Connect(),tables,false,default),managed:true);
         Assert.Empty(Refusals(source));
+        Assert.Contains(exporter.Prepare(source.Catalog,new("","any"),source.Database,[],default).Differences,static item=>item.Code=="POSTGRESQL_SEQUENCE_POSITION");
         await Both(source,async target=>{
             var after=await PostgreSqlCatalogReader.ReadAsync((sql,_)=>target.ReadText(sql));
             Assert.Equal(Shape(before),Shape(after));
