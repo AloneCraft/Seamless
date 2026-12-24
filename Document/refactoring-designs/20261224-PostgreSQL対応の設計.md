@@ -386,6 +386,14 @@ ExternalTransferService(Server)
 - 行の数の目安は `pg_class.reltuples`。分割表は、分けた先だけを足す。`ANALYZE` をしたことの無い表は、目安を出さない。
 - 確かめ方: `PostgreSqlImports.cs` が、Npgsql で実物から読み、全部の型の端の値、止める値19通り、途中で止めた後の行、不足する参照の数を確かめる。UTF-8 でない DB では、長さを SQL ではなく読んだ後に確かめる。この道は、まだ試験していない。
 
+**試験の結果（2026-12-24、Linux、PostgreSQL 18.7。試験用の DB の時間帯は `Asia/Tokyo`。`Database.Query.Tests` の全体）**
+
+- 合格 914件。このうち PostgreSQL の試験は46件で、全部合格。
+- 不合格 2件。SQL Server の接続が無いため（`AdventureWorksSalesPersonViewsMatchSqlServer`）。
+- 飛ばされた物 71件。
+- 別に、`Management.Tests` の `ExternalVendors` 7件が合格。
+- 未実行: Npgsql を通した読み取りの、版19と Windows での確かめ。UTF-8 でない DB。版15と17。Manager の画面からの取り込み。
+
 #### B7 の作り（接続と取り込みを実装済み。書き出しは残っている）
 
 `Seamless/SeamlessManager/Server/PostgreSqlVendor.cs`。書き出し（B3）ができるまで `ExternalVendor.All` に入れないので、画面には出ない。書き出しの口は「まだできません」と断る。
