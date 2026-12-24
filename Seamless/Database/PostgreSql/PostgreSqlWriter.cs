@@ -27,6 +27,7 @@ internal sealed partial class PostgreSqlWriter(NativeTypeSource source):SqlWrite
         return "\""+name.Replace("\"","\"\"",StringComparison.Ordinal)+"\"";
     }
     internal override string Relation(string schema,string name)=>this.Quote(schema)+"."+this.Quote(name);
+    internal override IReadOnlyList<string> Prerequisites(IEnumerable<string> statements)=>PostgreSqlSupport.Statements(statements);
     internal override IEnumerable<string> Schemas(IEnumerable<string> names)=>names.Select(name=>"CREATE SCHEMA IF NOT EXISTS "+this.Quote(name)+";");
     private protected override bool Supports(SqlFeature feature)=>true;
     private protected override string Parameter(string name)=>this.parameters.GetValueOrDefault(name)??throw new NotSupportedException("引数の型が決まらないため、PostgreSQL の SQL には書けません。 "+name);
@@ -82,10 +83,6 @@ internal sealed partial class PostgreSqlWriter(NativeTypeSource source):SqlWrite
     private string Collation(SqlTypeDescriptor type)=>type.Collation??source.DefaultCollation;
 
     // ---- 定義 ----
-    internal override IReadOnlyList<string> Object(NativeQueryDefinition definition,IEnumerable<NativeQueryDefinition> queries){
-        if(definition.IsProcedure){throw new NotSupportedException("手続きは、まだ PostgreSQL の形で書けません。");}
-        return base.Object(definition,queries);
-    }
     internal override string SelectOf(NativeQueryDefinition definition){
         this.Begin(definition.Parameters);
         this.returned=this.types.Query(definition.Query);
@@ -94,7 +91,9 @@ internal sealed partial class PostgreSqlWriter(NativeTypeSource source):SqlWrite
     // 結果の列の型。表を返す関数の宣言に使う。
     private Dictionary<string,SqlTypeDescriptor?> returned=[];
     // 1つの定義を書き始める。型と引数は、定義ごとに決まる。
-    private void Begin(IReadOnlyList<NativeParameter> inputs){
+    private void Begin(IReadOnlyList<NativeParameter> inputs)=>this.Begin(inputs,null);
+    // named があれば、引数はその名前の変数で読む。
+    private void Begin(IReadOnlyList<NativeParameter> inputs,Func<string,string>? named){
         this.types=new(source);
         this.groupKeys=null;
         this.parameters.Clear();
@@ -102,7 +101,7 @@ internal sealed partial class PostgreSqlWriter(NativeTypeSource source):SqlWrite
             var type=this.ParameterType(inputs[index]);
             this.types.Variables[inputs[index].Name]=type;
             // PostgreSQL は、引数の長さと桁を無視する。使う所で宣言の型へ直す。
-            this.parameters[inputs[index].Name]=Declared("$"+(index+1).ToString(CultureInfo.InvariantCulture),type,this.CountsUtf16(type));
+            this.parameters[inputs[index].Name]=named?.Invoke(inputs[index].Name)??Declared("$"+(index+1).ToString(CultureInfo.InvariantCulture),type,this.CountsUtf16(type));
         }
     }
     private static string Declared(string value,SqlTypeDescriptor type,bool utf16)=>type.Name switch{
@@ -113,7 +112,6 @@ internal sealed partial class PostgreSqlWriter(NativeTypeSource source):SqlWrite
         _=>value
     };
     private SqlTypeDescriptor ParameterType(NativeParameter parameter){
-        if(parameter.IsOutput||parameter.DefaultValue is not null){throw new NotSupportedException("出力引数と、既定値のある引数は、まだ PostgreSQL の形で書けません。 "+parameter.Name);}
         if((parameter.SqlServerType??SqlRoutineSignatures.ScalarSqlType(parameter.ClrType)) is{} declared){return NativeTypeSource.Parse(declared);}
         return parameter.ClrType switch{
             "System.String"=>SqlTypeRules.NVarChar(-1,null),
@@ -121,16 +119,34 @@ internal sealed partial class PostgreSqlWriter(NativeTypeSource source):SqlWrite
             _=>throw new NotSupportedException("引数の型を PostgreSQL の型に直せません。 "+parameter.Name)
         };
     }
-    private string ParameterList(IEnumerable<NativeParameter> inputs)=>string.Join(",",inputs.Select(parameter=>this.Quote(parameter.Name)+" "+Type(this.types.Variables[parameter.Name])));
+    // PostgreSQL では、結果の列と同じ名前の引数を作れない。そのときだけ、引数の名前に元と同じ @ を付ける。
+    private string ParameterList(IReadOnlyList<NativeParameter> inputs,IReadOnlyList<(string Name,string Type)> row){
+        var items=new List<string>();
+        for(var index=0;index<inputs.Count;index++){
+            var parameter=inputs[index];
+            var type=this.types.Variables[parameter.Name];
+            var text=(parameter.IsOutput?"INOUT ":"")+this.Quote((row.Any(column=>column.Name==parameter.Name)?"@":"")+parameter.Name)+" "+Type(type);
+            if(parameter.DefaultValue is{} value){
+                _=this.types.Of(value);
+                text+=" DEFAULT "+this.ConvertTo(value,null,type);
+            }else if(inputs.Take(index).Any(static earlier=>earlier.DefaultValue is not null)){
+                // PostgreSQL では、既定値のある引数の後ろの引数にも、既定値が要る。出力だけは、省略しても答えが変わらない。
+                if(!parameter.IsOutput){throw new NotSupportedException("既定値のある引数の後ろに、既定値の無い引数があるため、PostgreSQL の形で書けません。 "+parameter.Name);}
+                text+=" DEFAULT NULL";
+            }
+            items.Add(text);
+        }
+        return string.Join(",",items);
+    }
     internal override IReadOnlyList<string> Routine(NativeQueryDefinition definition,string select){
-        if(definition.IsProcedure||!definition.IsView&&!definition.IsInlineTableFunction){throw new NotSupportedException("手続きは、まだ PostgreSQL の形で書けません。");}
+        if(definition.IsProcedure){return this.Procedure(definition,select);}
+        if(!definition.IsView&&!definition.IsInlineTableFunction){throw new NotSupportedException("この定義は、PostgreSQL の形で書けません。");}
         if(definition.Query.RecursiveCte is not null){throw new NotSupportedException("再帰の問い合わせは、まだ PostgreSQL の形で書けません。");}
         var name=this.Relation(definition.Schema,definition.Name);
         if(definition.IsView){return [this.View(name,definition,select)];}
         if(definition.Query.Stages.Any(static stage=>stage is NativeOrder)){throw new NotSupportedException("表を返す関数の行順序を保証できません。");}
-        var columns=string.Join(",",this.returned.Select(column=>this.Quote(column.Key)+" "
-            +Type(column.Value??throw new NotSupportedException("結果の列の型が決まりません。 "+column.Key))));
-        return ["CREATE FUNCTION "+name+"("+this.ParameterList(definition.Parameters)+") RETURNS TABLE("+columns+") LANGUAGE sql STABLE BEGIN ATOMIC "+select+"; END;"];
+        var row=this.returned.Select(static column=>(column.Key,Type(column.Value??throw new NotSupportedException("結果の列の型が決まりません。 "+column.Key)))).ToArray();
+        return ["CREATE FUNCTION "+name+"("+this.ParameterList(definition.Parameters,row)+") RETURNS TABLE("+this.ColumnTypes(row)+") LANGUAGE sql STABLE BEGIN ATOMIC "+select+"; END;"];
     }
     internal override IReadOnlyList<string> Scalar(NativeScalarFunction function){
         if(function.DiagramFlags is not null||function.NativeSnapshotLanguage is not null||function.ExecuteAsOwner){throw new NotSupportedException("SQL Server にしか無い機能を使うため、ほかの製品の SQL には書けません。");}
@@ -138,7 +154,7 @@ internal sealed partial class PostgreSqlWriter(NativeTypeSource source):SqlWrite
         this.Begin(function.Parameters);
         _=this.types.Of(function.Result);
         var type=NativeTypeSource.Parse(function.ReturnSqlType);
-        return ["CREATE FUNCTION "+this.Relation(function.Schema,function.Name)+"("+this.ParameterList(function.Parameters)+") RETURNS "+Type(type)
+        return ["CREATE FUNCTION "+this.Relation(function.Schema,function.Name)+"("+this.ParameterList(function.Parameters,[])+") RETURNS "+Type(type)
             +" LANGUAGE sql STABLE RETURN "+Exact(this.ConvertTo(function.Result,null,type),type)+";"];
     }
 

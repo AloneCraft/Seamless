@@ -16,17 +16,22 @@ namespace Database.Verification.Tests;
 internal sealed partial class PostgreSqlServer:IAsyncDisposable{
     // 列の説明と値の間に出す行。
     private const string separator="----seamless----";
+    // 手続きが書く表。呼ぶたびに初めの行へ戻す。参照される表が先。
+    private static readonly string[] written=["Work","Journal"];
     private readonly string name="seamless_cross_product_"+Guid.NewGuid().ToString("N");
     private readonly DbConnectionStringBuilder connection=new(){ConnectionString=Environment.GetEnvironmentVariable(PostgreSqlFactAttribute.Variable)!};
     // 引数の名前。定義の中の大文字と小文字のとおりに呼ぶ。
     private readonly Dictionary<string,string[]> parameters=[];
+    // PROCEDURE として作った手続き。行を返す手続きは FUNCTION になる。
+    private string[] procedures=[];
+    private CrossTable[] tables=[];
     /// <summary>PostgreSQL の版。</summary>
     internal string Version{get;private set;}="";
     /// <summary>作れなかった定義と、その理由。</summary>
     internal Dictionary<string,string> Failures{get;}=[];
 
     internal static async Task<PostgreSqlServer> CreateAsync(CrossTable[] tables,IReadOnlyList<(string Name,string[] Statements)> definitions,IReadOnlyList<string>? expressions=null){
-        var result=new PostgreSqlServer();
+        var result=new PostgreSqlServer{tables=tables};
         // 既定の並べ方は使わない。文字の比べ方は、列と式に書いた照合順序で決まる。
         await result.Run($"CREATE DATABASE \"{result.name}\" TEMPLATE template0 ENCODING 'UTF8' LOCALE 'C'",administrator:true);
         try{
@@ -40,6 +45,7 @@ internal sealed partial class PostgreSqlServer:IAsyncDisposable{
                 .Select(static line=>line.Split('\t')).GroupBy(static line=>line[0])){
                 result.parameters.Add(line.Key,[..line.Select(static item=>item[1])]);
             }
+            result.procedures=[..Lines(await result.Run("COPY (SELECT proname FROM pg_proc WHERE pronamespace='dbo'::regnamespace AND prokind='p') TO STDOUT"))];
         }catch{
             await result.DisposeAsync();
             throw;
@@ -54,13 +60,14 @@ internal sealed partial class PostgreSqlServer:IAsyncDisposable{
             return Quote(column.Name)+" "+PostgreSqlWriter.Type(NativeTypeSource.Parse(column.SqlServer))+text+(column.Nullable?"":" NOT NULL");
         }).ToList();
         parts.Add("PRIMARY KEY("+List(table.PrimaryKey)+")");
-        // SQL Server の UNIQUE は、NULL も1つしか許さない。
-        foreach(var unique in table.Unique??[]){parts.Add("UNIQUE NULLS NOT DISTINCT("+List(unique)+")");}
         foreach(var check in table.Checks??[]){
             parts.Add("CHECK("+table.Columns.Aggregate(check,static (text,column)=>Regex.Replace(text,$@"\b{column.Name}\b",Quote(column.Name)))+")");
         }
         foreach(var key in table.ForeignKeys??[]){parts.Add("FOREIGN KEY("+List(key.Columns)+") REFERENCES dbo."+Quote(key.Table));}
-        return "CREATE TABLE dbo."+Quote(table.Name)+"("+string.Join(",",parts)+");";
+        // SQL Server の UNIQUE は、NULL も1つしか許さず、文字の後ろの空白の違いを無視する。
+        var text=table.Columns.Where(static column=>column.Type=="string").Select(static column=>column.Name).ToHashSet();
+        return "CREATE TABLE dbo."+Quote(table.Name)+"("+string.Join(",",parts)+");"
+            +string.Concat((table.Unique??[]).Select(unique=>"\nCREATE UNIQUE INDEX ON dbo."+Quote(table.Name)+"("+string.Join(",",unique.Select(name=>text.Contains(name)?"rtrim("+Quote(name)+")":Quote(name)))+") NULLS NOT DISTINCT;"));
     }
     private static string FillSql(CrossTable table)=>table.Rows.Length==0?"":"INSERT INTO dbo."+Quote(table.Name)+"("+List(table.Columns.Select(static column=>column.Name))+") VALUES "
         +string.Join(",",table.Rows.Select(row=>"("+string.Join(",",row.Select((value,index)=>Value(value,table.Columns[index].Type)))+")"))+";";
@@ -77,13 +84,37 @@ internal sealed partial class PostgreSqlServer:IAsyncDisposable{
     private static string List(IEnumerable<string> names)=>string.Join(",",names.Select(Quote));
 
     /// <summary>1つのビューか関数を呼び、答えを読む。</summary>
-    internal async Task<CrossAnswer> AskAsync(CrossCase item,Dictionary<string,string?>? arguments){
+    internal async Task<CrossAnswer> AskAsync(CrossCase item,Dictionary<string,string?>? arguments,bool ordered=false){
+        if(item.Kind!="procedure"){return await this.Ask(item,arguments,ordered);}
+        await this.Run(string.Join("\n",written.Reverse().Select(static table=>"DELETE FROM dbo."+Quote(table)+";").Concat(written.Select(table=>FillSql(this.Table(table))))));
+        var answer=await this.Ask(item,arguments,ordered);
+        var after=new Dictionary<string,string?[][]>();
+        foreach(var table in written.Select(this.Table)){
+            after.Add(table.Name,[..Lines(await this.Run("COPY (SELECT "+List(table.Columns.Select(static column=>column.Name))+" FROM dbo."+Quote(table.Name)+" ORDER BY \"Id\") TO STDOUT"))
+                .Select(line=>line.Split('\t').Select((value,index)=>Read(value,table.Columns[index].Type)).ToArray())]);
+        }
+        // 呼び出しのたびに接続し直すので、開いたままの取引は残らない。
+        return answer with{OpenTransactions="0",Tables=after};
+    }
+    private CrossTable Table(string name)=>this.tables.Single(table=>table.Name==name);
+    /// <summary>行を返さない手続きを呼び、戻り値と出力引数を読む。</summary>
+    private async Task<CrossAnswer> Call(string call){
+        string[] lines;
+        try{
+            lines=[..Lines(await this.Run("\\pset format unaligned\n\\pset fieldsep '\\t'\n\\pset null '\\\\N'\n\\pset footer off\nCALL "+call+";"))];
+        }catch(PostgreSqlException error){return new(Error:new(ErrorKind(error),0));}
+        var values=lines.Length==0?[]:lines[0].Split('\t').Zip(lines[1].Split('\t').Select(static value=>Read(value,"string"))).ToDictionary();
+        var returned=values.Remove("@@return",out var status)?status:"0";
+        return new([],Outputs:values.Count==0?null:values,Returned:returned);
+    }
+    private async Task<CrossAnswer> Ask(CrossCase item,Dictionary<string,string?>? arguments,bool ordered){
         var call="dbo."+Quote(item.Name);
         var scalar=item.Kind=="function"&&item.Calls[0].Answer.Results is null;
         if(item.Kind!="view"){
             var names=this.parameters.GetValueOrDefault(item.Name)??[];
-            call+="("+string.Join(",",(arguments??[]).Select(argument=>Quote(names.Single(name=>name.Equals(argument.Key,StringComparison.OrdinalIgnoreCase)))+"=>"+(argument.Value is null?"NULL":"'"+argument.Value.Replace("'","''",StringComparison.Ordinal)+"'")))+")";
+            call+="("+string.Join(",",(arguments??[]).Select(argument=>Quote(names.Single(name=>name.TrimStart('@').Equals(argument.Key,StringComparison.OrdinalIgnoreCase)))+"=>"+(argument.Value is null?"NULL":"'"+argument.Value.Replace("'","''",StringComparison.Ordinal)+"'")))+")";
         }
+        if(this.procedures.Contains(item.Name)){return await this.Call(call);}
         var select="SELECT "+(scalar?call+" AS \"Value\"":"* FROM "+call);
         string output;
         try{
@@ -95,7 +126,7 @@ internal sealed partial class PostgreSqlServer:IAsyncDisposable{
         var parts=output.Split(separator+"\n");
         var columns=Lines(parts[0]).Select(static line=>line.Split('\t')).Select(static line=>new CrossResultColumn(line[0],Neutral(line[1]),line[1],true)).ToArray();
         string?[][] rows=[..Lines(parts[1]).Select(line=>line.Split('\t').Select((value,index)=>Read(value,columns[index].Type)).ToArray())];
-        return scalar?new(ValueType:columns[0].Type,ValueSqlServer:columns[0].SqlServer,Value:rows[0][0]):new([new(columns,false,rows)]);
+        return scalar?new(ValueType:columns[0].Type,ValueSqlServer:columns[0].SqlServer,Value:rows[0][0]):new([new(columns,ordered,rows)],Returned:item.Kind=="procedure"?"0":null);
     }
     /// <summary>式を1つずつ計算し、値の文字を返す。失敗した式は、エラーの種類を返す。</summary>
     internal async Task<string?[]> CalculateAsync(IReadOnlyList<string> expressions){
@@ -133,6 +164,8 @@ internal sealed partial class PostgreSqlServer:IAsyncDisposable{
         "22001"=>"tooLong",
         "22P02" or "22007"=>"conversion",
         "21000"=>"manyRows",
+        // 手続きが自分で決めたエラー。
+        "P0001"=>"user",
         // 種類の決まっていないエラーは、期待したエラーと同じにならないように、文のまま返す。
         _=>error.Message
     };

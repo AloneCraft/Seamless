@@ -9,8 +9,8 @@ namespace Database.Verification.Tests;
 [global::Seamless.FLinq.LinqIntercept(false)]
 public sealed class PostgreSqlAnswers(ITestOutputHelper output,PostgreSqlAnswers.Definitions definitions):IClassFixture<PostgreSqlAnswers.Definitions>{
     // 同じ答えになる書き方が無いか、まだ作っていないため、理由を出して断る定義。書けるようになったら、ここから外す。
-    private static readonly string[] refused=["AddAndReturn","AddJournal","AddWork","AddWorkCounted","AssignFromRows","BytesOfText","CatchFailure","ChangeStock","FailBetweenUpdates","FailInMiddle",
-        "LikeNotSet","LikeSet","MoveStock","RemoveWork","ShiftKeys","SortExact","SortIgnoresCase","SortNumbers","SortNumbersDown","TextToDateFails","ThrowOwn","TopRows","UndoAll","UndoPart"];
+    private static readonly string[] refused=["AddAndReturn","AddJournal","AddWork","BytesOfText","CatchFailure","ChangeStock","FailBetweenUpdates","FailInMiddle",
+        "LikeNotSet","LikeSet","ShiftKeys","TextToDateFails","UndoAll"];
     // 日時の7桁目を持つ行が答えに出る定義。PostgreSQL の日時は6桁までなので、同じ答えにはできない。合格に数えない。
     private static readonly string[] sevenDigits=["AllDates","ExtremeDate"];
     /// <summary>保存してある C# から作った、PostgreSQL の定義。作るのに時間がかかるので、1回だけ作る。</summary>
@@ -46,8 +46,10 @@ public sealed class PostgreSqlAnswers(ITestOutputHelper output,PostgreSqlAnswers
         var (same,known,rounded)=(0,0,0);
         foreach(var item in definitions.Cases.Where(item=>definitions.Written.Any(definition=>definition.Name==item.Name)&&!server.Failures.ContainsKey(item.Name))){
             foreach(var call in item.Calls){
-                var actual=await server.AskAsync(item,call.Arguments);
-                var difference=CrossProductFiles.Difference(call.Answer,actual);
+                // エラーの後も次の文へ進む動きは、SQL Server だけの物。ほかの製品は、最初のエラーで止まる。
+                var expected=call.Stopped??call.Answer;
+                var actual=await server.AskAsync(item,call.Arguments,expected.Results?.FirstOrDefault()?.Ordered==true);
+                var difference=CrossProductFiles.Difference(expected,actual);
                 if(item.Differs is not null){
                     known++;
                     output.WriteLine($"違うと分かっている|{item.Name}|{item.Differs}|{difference??"今回は同じ"}");
