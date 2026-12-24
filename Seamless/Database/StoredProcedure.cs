@@ -187,7 +187,7 @@ public interface IProcedureExecution:IProcedureOutput{
     /// <summary>行数とエラー番号を、直前の文の結果として記録する。</summary>
     void Complete(int rowCount);
     /// <summary>行を順に読み、1行ごとに変数へ代入する。行が無ければ変数は変わらない。読んだ行の数を返す。</summary>
-    int Assign<TRow>(IEnumerable<TRow> rows,Action<TRow> assign);
+    int Assign<TRow>([global::Seamless.Linq.UnorderedEnumerable]IEnumerable<TRow> rows,Action<TRow> assign);
     /// <summary>並べ替えや行数の指定がある結果から、1行ごとに変数へ代入する。</summary>
     int Assign(ResultSet result,Action<object?[]> assign);
     /// <summary>TRY の範囲に入る。</summary>
