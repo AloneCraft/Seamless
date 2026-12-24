@@ -1,4 +1,3 @@
-using System.Reflection;
 using System.Text.RegularExpressions;
 using Seamless.Database.Compilation;
 using Seamless.Database.Oracle;
@@ -111,7 +110,7 @@ public sealed class OracleAnswers(ITestOutputHelper output,OracleAnswers.Databas
             this.CSharp=new([..CrossProductFiles.CSharp(set).Select(file=>new GeneratedSourceFile(file.Path,empties?Required(file.Content):file.Content))],tables);
             var type=this.CSharp.DatabaseType;
             var catalog=PublishedSqlObjects.BindAuthoredTableRules(type,SeamlessCatalogReader.Read(type).Catalog,default);
-            var analysis=(NativeAnalysisResult)typeof(PublishedSqlObjects).GetMethod("ReadAnalysis",BindingFlags.NonPublic|BindingFlags.Static)!.Invoke(null,[type,CancellationToken.None])!;
+            var analysis=PublishedSqlObjects.ReadAnalysis(type,CancellationToken.None)!;
             var types=new NativeTypeSource(catalog,analysis.Database);
             // 空の文字列を持たない列。左外部結合で相手が無いときの NULL と見分けられる。
             global::System.Collections.Generic.HashSet<(string,string,string)> filled=[("dbo","Customers","Name")];

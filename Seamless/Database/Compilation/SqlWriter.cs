@@ -17,7 +17,8 @@ internal abstract class SqlWriter{
         SqlVendor.SqlServer=>new SqlServer.SqlServerWriter(),
         SqlVendor.MySql=>new MySql.MySqlWriter(types),
         SqlVendor.PostgreSql=>new PostgreSql.PostgreSqlWriter(types??new(null,new("","",[],[]))),
-        _=>throw new NotSupportedException($"{vendor} の SQL は、まだ書けません。")
+        SqlVendor.Oracle=>new Oracle.OracleWriter(types??new(null,new("","",[],[]))),
+        _=>throw new ArgumentOutOfRangeException(nameof(vendor))
     };
 
     internal abstract string Quote(string name);
