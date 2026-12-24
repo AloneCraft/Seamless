@@ -1,6 +1,7 @@
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
+using Shared.Database.Generation;
 
 namespace Seamless.Management;
 
@@ -88,11 +89,9 @@ public sealed class CSharpCodeCompletion{
                     }
                     if(compileSchema is not null&&sourceClause.ExplicitType is null&&
                         model.GetTypeInfo(sourceClause.Expression,cancellationToken).Type is INamedTypeSymbol collection&&
-                        compilation.GetTypeByMetadataName("Seamless.Collections.ISet`1") is{} set&&
-                        collection.AllInterfaces.Prepend(collection).FirstOrDefault(type=>
-                            SymbolEqualityComparer.Default.Equals(type.OriginalDefinition,set)) is{} rows){
+                        CollectionRow(collection) is{} row){
                         // 未完成の select 式を束縛し直すと、Roslyn が行型の暗黙変換先を採用することがある。
-                        container=rows.TypeArguments[0];
+                        container=row;
                     }
                 }
             }
@@ -215,11 +214,14 @@ public sealed class CSharpCodeCompletion{
             syntax.Ancestors().OfType<LambdaExpressionSyntax>().FirstOrDefault() is not{} lambda||
             lambda.Parent?.Parent?.Parent is not InvocationExpressionSyntax{Expression:MemberAccessExpressionSyntax{Name.Identifier.ValueText:"Select"} access} call||
             model.GetSymbolInfo(call,cancellation).Symbol is not null||
-            model.GetTypeInfo(access.Expression,cancellation).Type is not INamedTypeSymbol collection||
-            model.Compilation.GetTypeByMetadataName("Seamless.Collections.ISet`1") is not{} set){return null;}
-        return collection.AllInterfaces.Prepend(collection)
-            .FirstOrDefault(type=>SymbolEqualityComparer.Default.Equals(type.OriginalDefinition,set))?.TypeArguments[0];
+            model.GetTypeInfo(access.Expression,cancellation).Type is not INamedTypeSymbol collection){return null;}
+        return CollectionRow(collection);
     }
+    // 表・ビューの行の型。重なる行を残すビューは IEnumerable<行> なので、その型そのもののときも行の集まりとして読む。
+    private static ITypeSymbol? CollectionRow(INamedTypeSymbol collection)=>collection.AllInterfaces.Prepend(collection)
+        .Select(type=>DatabaseRowCollections.Read(type))
+        .FirstOrDefault(rows=>rows is{AllowsDuplicates:false})?.Row
+        ??DatabaseRowCollections.Read(collection)?.Row;
 
     private static ITypeSymbol? RangeType(IRangeVariableSymbol range,SemanticModel model,CancellationToken cancellation){
         foreach(var reference in range.DeclaringSyntaxReferences){
@@ -424,16 +426,14 @@ public sealed class CSharpCodeCompletion{
     private static CodeQuickFix? UnionRepair(InvocationExpressionSyntax call,MemberAccessExpressionSyntax access,SemanticModel model,SyntaxTree original,int trailingDot){
         if(model.GetSymbolInfo(call).Symbol is not null||
             !model.GetDiagnostics(call.Span).Any(diagnostic=>diagnostic.Id is "CS1929" or "CS0411")||
-            model.Compilation.GetTypeByMetadataName("Seamless.Collections.ISet`1") is not{} set||
             call.Ancestors().OfType<PropertyDeclarationSyntax>().FirstOrDefault() is not{} property||
             model.GetDeclaredSymbol(property)?.Type is not INamedTypeSymbol result||
-            !SymbolEqualityComparer.Default.Equals(result.OriginalDefinition,set)||
-            result.TypeArguments[0] is not INamedTypeSymbol{IsRecord:true} row||
+            DatabaseRowCollections.Read(result)?.Row is not INamedTypeSymbol{IsRecord:true} row||
             row.DeclaringSyntaxReferences.Select(reference=>reference.GetSyntax()).OfType<RecordDeclarationSyntax>()
                 .FirstOrDefault(record=>record.ParameterList is{Parameters.Count:>0})?.ParameterList is not{} columns){return null;}
         var argument=call.ArgumentList.Arguments[0].Expression;
         ITypeSymbol? Element(ExpressionSyntax expression)=>model.GetTypeInfo(expression).Type is INamedTypeSymbol collection
-            ?collection.AllInterfaces.Prepend(collection).FirstOrDefault(type=>SymbolEqualityComparer.Default.Equals(type.OriginalDefinition,set))?.TypeArguments[0]:null;
+            ?CollectionRow(collection):null;
         var left=Element(access.Expression);
         var right=Element(argument);
         if(left is null||right is null||SymbolEqualityComparer.Default.Equals(left,right)){return null;}
@@ -552,11 +552,11 @@ public sealed class CSharpCodeCompletion{
             invocation.Expression is not MemberAccessExpressionSyntax{Name.Identifier.ValueText:"Select"} select||
             creation.Ancestors().OfType<PropertyDeclarationSyntax>().FirstOrDefault() is not{} property||
             model.GetDeclaredSymbol(property,cancellation)?.Type is not INamedTypeSymbol result||
-            model.Compilation.GetTypeByMetadataName("Seamless.Collections.ISet`1") is not{} set||
-            !SymbolEqualityComparer.Default.Equals(result.OriginalDefinition,set)||
+            DatabaseRowCollections.Read(result)?.Row is not INamedTypeSymbol row||
             model.GetTypeInfo(select.Expression,cancellation).Type is not{} receiver||
+            receiver.OriginalDefinition.SpecialType!=SpecialType.System_Collections_Generic_IEnumerable_T&&
             !receiver.AllInterfaces.Any(contract=>contract.OriginalDefinition.SpecialType==SpecialType.System_Collections_Generic_IEnumerable_T)){return null;}
-        return result.TypeArguments[0] as INamedTypeSymbol;
+        return row;
     }
 
     private static bool CanSuggest(ISymbol symbol,bool? staticOnly){

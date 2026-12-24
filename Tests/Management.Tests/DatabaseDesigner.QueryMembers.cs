@@ -6,7 +6,7 @@ namespace Management.Tests;
 
 /// <summary>
 /// 設計器が扱うビュー・関数の形: 生成される入口(IReader・I&lt;スキーマ&gt;Reader)への拡張メンバー。
-/// ビューは ISet&lt;行&gt; を返すプロパティ、テーブル関数は ISet&lt;行&gt; を返すメソッド、スカラー関数は値を返すメソッド。
+/// 行の集まり(ISet&lt;行&gt; か IEnumerable&lt;行&gt;)を返すプロパティはビュー、メソッドはテーブル関数。値を返すメソッドはスカラー関数。
 /// </summary>
 public sealed class DatabaseDesignerQueryMembers{
     [Fact]
@@ -397,6 +397,53 @@ public sealed class DatabaseDesignerQueryMembers{
             var updated=Designer.ApplyQuery(definition,amount with{ReturnType="double"});
             Assert.Contains("public double @Amount(",updated.Source.Files.Single(file=>file.Path=="Queries/Amount.cs").Text);
             Assert.Equal("double",Designer.ReadQuery(updated,"Amount").ReturnType);
+        }
+    }
+
+    [Fact]
+    public void EnumerableTableFunctionKeepsItsReturnTypeThroughStructureEdits(){
+        var definition=WithItems("");
+        definition=Designer.ApplyQuery(definition,new("Find","",DatabaseQueryKind.TableFunction,[new("Value","decimal",false)],[new("minimum","decimal")],"IEnumerable<FindRow>",
+            "return global::System.Linq.Enumerable.Select(global::System.Linq.Enumerable.Where(q.Items,row=>row.Value>=minimum),row=>new FindRow(row.Value));"));
+        string Text(Definition value)=>value.Source.Files.Single(file=>file.Path=="Queries/Find.cs").Text.Replace("@","",StringComparison.Ordinal);
+        Assert.Contains("IEnumerable<",Text(definition));
+        Assert.DoesNotContain("ISet<",Text(definition));
+        Assert.Equal("TableFunction",Assert.Single(Designer.Objects(definition),item=>item.Id=="Find").Kind);
+        {
+            //引数だけを変えても、戻り値は IEnumerable<行> のまま
+            var find=Designer.ReadQuery(definition,"Find");
+            Assert.Contains("IEnumerable<",find.ReturnType);
+            var updated=Designer.ApplyQuery(definition,find with{Parameters=[new("minimum","decimal"),new("extra","int")]});
+            Assert.Contains("IEnumerable<",Text(updated));
+            Assert.DoesNotContain("ISet<",Text(updated));
+            using var compiled=new RuntimeCompiler().Compile(updated.Source);
+            Assert.DoesNotContain(compiled.Result.Diagnostics,item=>item.Severity=="Error");
+        }
+        {
+            //結果列を差し替えても、戻り値は IEnumerable<行> のまま
+            var target=Assert.Single(Designer.Objects(definition),item=>item.Id=="Find");
+            var edited=Designer.ChangeFunctionResultShape(definition,Designer.ReadObjectDefinition(definition,target),[new("Total","decimal",false)]);
+            Assert.Contains("IEnumerable<",Text(edited.Definition!));
+            Assert.DoesNotContain("ISet<",Text(edited.Definition!));
+        }
+    }
+
+    [Fact]
+    public void EnumerableOfRowsIsRejectedWhereOneValueIsExpected(){
+        var definition=WithItems("");
+        definition=definition with{Source=definition.Source with{Files=[..definition.Source.Files,
+            new("Rows.cs","namespace Members.Views{public readonly record struct Shared(int Id);}")]}};
+        const string rows="global::System.Collections.Generic.IEnumerable<global::Members.Views.Shared>";
+        const string numbers="global::System.Collections.Generic.IEnumerable<int>";
+        foreach(var kind in new[]{DatabaseQueryKind.ScalarFunction,DatabaseQueryKind.Property}){
+            Assert.Equal("Validation",Assert.Throws<ManagementException>(()=>Designer.ApplyQuery(definition,new("Value","",kind,[],[],rows,"return [];"))).Code);
+            var created=Designer.ApplyQuery(definition,new("Value","",kind,[],[],numbers,"return [];"));
+            var target=Assert.Single(Designer.Objects(created),item=>item.Id=="Value");
+            Assert.Equal(kind.ToString(),target.Kind);
+            if(kind==DatabaseQueryKind.Property){
+                var baseline=Designer.ReadObjectDefinition(created,target);
+                Assert.Equal("Validation",Assert.Throws<ManagementException>(()=>Designer.ApplyObjectStructure(created,baseline,[],[],rows)).Code);
+            }
         }
     }
 
