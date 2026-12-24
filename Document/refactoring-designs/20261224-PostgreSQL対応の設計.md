@@ -1,6 +1,6 @@
 # PostgreSQL・MySQL・Oracle を足す実装の設計
 
-2026-12-24 に PostgreSQL 向けに書き、2026-12-25 に MySQL と Oracle も受け止められる形へ直した。段A は枝 `db/root` で実装した（画面の A4 は段C で行う）。段B の B1 は始めたところ。「案」は未決で、試して合わなければ変える。決まりの設計書は
+2026-12-24 に PostgreSQL 向けに書き、2026-12-25 に MySQL と Oracle も受け止められる形へ直した。段A は枝 `db/root` で実装した（画面の A4 は作りだけ済み）。段B の B1 は始めたところ。「案」は未決で、試して合わなければ変える。決まりの設計書は
 `G:\GitHub\Seamless\Document\refactoring-designs\20261224-素直なCSharpへの変換.md`。
 この文書はその「進め方」5 と 6 を、担当者に分けられる大きさまで割ったもの。
 
@@ -191,15 +191,14 @@ ExternalTransferService(Server)
 - 書けない表とビュー・関数・手続きは、`DatabaseExporter.Prepare` が `ExportFailure` に名前と理由を入れて返す。利用者が確かめると、その物だけを外して書き出す。
 - 見本の製品だけを登録した試験（`Tests/Management.Tests/ExternalVendors.cs`）で、取り込み、途中で止める取り込み、失敗の知らせ、書き出しを確かめる。
 
-#### A4 画面（段C で行う）
+#### A4 画面（作りは実装済み。実際の画面は未確認）
 
-製品が1つの間は見た目が変わらないので、取り込みと書き出しの両方が合格してから、まとめて直す。
-
-- **触る既存ファイル**（`tools/vscode-rel/` の下）: `ui/connection.js`、`ui/views/transfer.js`、`ui/views/create.js`、`ui/views/home.js`、`ui/menu.js`、`package.json`、`explorer.js`、`VisualStudio/SeamlessDbAppBridge.cs`、`VisualStudio/SeamlessDbToolWindow.cs`。ほかに `Template/SeamlessDB.md`。
-- 「SQL Server」の直書きを、選んだ製品の名前に替える。
-- Visual Studio の登録済み接続は、その製品に合うものだけ出す。
-- 前からの不具合も直す。登録済み接続にパスワードが入っていると必ず断られる。接続の文から抜き、`Password` へ移す。
-- **確かめ方**: `explorer.test.js` と `SeamlessDbApp.test.cs` に、製品ごとの接続の文を足す。両方の IDE の実際の画面で、接続から取り込みまで通す。
+- 選べる製品は Server が決める。画面は `externalVendors` で、`ExternalVendor.All` の製品の id と名前を受け取る。取り込みと書き出しの両方が合格した製品だけを、この一覧に足す。
+- 接続の入力と接続の文は、`tools/vscode-rel/ui/connection.js` の `接続の形` に製品ごとに1つ書く。製品を足すときは、ここと `ExternalVendor` の実装を足す。
+- 通信の暗号化は、証明書まで確かめるのを初期値にする。確かめない指定と、PostgreSQL の暗号化しない指定は、利用者が選ぶ。
+- SQL ファイルへ書き出すときも、製品を選ぶ。
+- Visual Studio の登録済み接続は、SQL Server の物だけを出す。
+- **残り**: PostgreSQL を一覧に足した後に、両方の IDE の実際の画面で、接続から取り込みと書き出しまで通す。
 
 #### A5 文字の比べ方と、公開後の実行（実装済み）
 
@@ -458,7 +457,7 @@ ExternalTransferService(Server)
      → A7(許可)┘
 ```
 
-- A4 は段C と一緒に行う。
+- A4 の作りは済み。実際の画面の確認は段C と一緒に行う。
 
 ---
 
