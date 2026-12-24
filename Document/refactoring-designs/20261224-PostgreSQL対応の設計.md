@@ -403,7 +403,7 @@ ExternalTransferService(Server)
 - 失敗の文: ログインできない、DB が無い、pg_hba.conf が断った、権限が足りない、相手がいない、証明書を確かめられない、暗号化を受け付けない、接続の数が上限、起動中、時間の上限。サーバーの文の言葉は設定で変わるので、番号で見分ける。
 - 確かめたこと（版18.7 の実物、使い捨ての試験）: 接続文字列の組、上の失敗のうち7つ、20000行の表2つと空の表の取り込み（途中で止められる形と普通の形）、行ごとの権限で見えない行がある利用者、NaN のある表。この試験は `Tests/Management.Tests` に置く必要があり、まだリポジトリに入れていない。
 
-**共通の部分に残ること**: スキーマの名前が C# の予約語（PostgreSQL の初めからある `public` など）だと、取り込みの最後の組み立てが失敗する。`Shared/Database.Generation/DatabaseSchemaGeneration.cs` が、`@public` の `@` を含む名前をファイル名に使うため（`The hintName … contains an invalid character '@'`）。`DatabaseContainerGenerator` の出力も組み立てられない。直るまで、`public` に表がある DB は取り込めない。
+- スキーマ `public` のように、C# の予約語と同じ名前の DB・スキーマ・表も取り込める。`ImportedTableRules.DatabasesNamedLikeKeywordsWork` が、取り込み、SQL、書き出す定義までを確かめる。PostgreSQL の実物からの `public` の取り込みは、まだ流していない。
 
 **まだできないこと**: CHECK、計算列、式や条件の付いた索引、ビュー、関数、手続き。どれも SQL を読む部品（B5・B6）が要る。それまで、ビュー、関数、手続きは、目録を読む所で理由を付けて外し、表だけを取り込む。
 
