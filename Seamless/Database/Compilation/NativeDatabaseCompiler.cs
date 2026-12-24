@@ -598,11 +598,11 @@ public sealed partial class NativeDatabaseCompiler{
         }
 
         internal NativeQuery InlineTableFunctionQuery(MethodDeclarationSyntax declaration,IMethodSymbol method){
-            if(this.TableFunctionRow(method.ReturnType,out var projected) is not{} row){
+            if(this.TableFunctionRow(method.ReturnType,out _) is not{} row){
                 throw new Unsupported("NATIVE_SQL_FUNCTION","インラインテーブル値関数は IEnumerable<T> または公開用の ISet<T> を返す必要があります。",declaration.ReturnType);
             }
             var body=this.Body(declaration);
-            if(projected&&body is InvocationExpressionSyntax{ArgumentList.Arguments:[{Expression:BaseObjectCreationExpressionSyntax constructor}]} single
+            if(body is InvocationExpressionSyntax{ArgumentList.Arguments:[{Expression:BaseObjectCreationExpressionSyntax constructor}]} single
                 &&this.Symbol(single) is IMethodSymbol{Name:"Of",ContainingType:{} owner,TypeArguments:[var element]}
                 &&owner.ToDisplayString()=="Seamless.Linq.Set"&&SymbolEqualityComparer.Default.Equals(element,row)){
                 this.tableFunctionRow=row;
@@ -1070,15 +1070,15 @@ public sealed partial class NativeDatabaseCompiler{
                 }
                 return left with{Stages=left.Stages.Add(new NativeJoin(right,[new(leftKey,rightKey)],true))};
             }
-            if((setOperation||enumerableOperation&&method.Name=="Join"&&IntegralJoinKey(method))&&method.ReducedFrom is not null
-                &&invocation.Expression is MemberAccessExpressionSyntax join
-                &&(method.Name is "JoinPairs" or "LeftJoinPairs"&&invocation.ArgumentList.Arguments.Count==3
-                    ||method.Name is "Join" or "LeftJoin"
-                        &&invocation.ArgumentList.Arguments is [_,_,_,{Expression:LambdaExpressionSyntax result}]&&TupleOfParameters(result))){
-                var other=invocation.ArgumentList.Arguments[0];
-                var leftKey=invocation.ArgumentList.Arguments[1];
-                var rightKey=invocation.ArgumentList.Arguments[2];
-                var left=this.Query(join.Expression);
+            // 拡張の書き方 左.Join(右,…) と、静的な書き方 Enumerable.Join(左,右,…) を、同じように読む。
+            if((setOperation||enumerableOperation&&method.Name is "Join" or "LeftJoin")&&this.RowCall(invocation,method) is var (joinSource,joinArguments)
+                &&(method.Name is "JoinPairs" or "LeftJoinPairs"&&joinArguments.Length==3
+                    ||method.Name is "Join" or "LeftJoin"&&joinArguments is [_,_,_,{Expression:LambdaExpressionSyntax result}]&&TupleOfParameters(result))
+                &&(setOperation||this.GroupsLikeSql(joinArguments[1].Expression)&&this.GroupsLikeSql(joinArguments[2].Expression))){
+                var other=joinArguments[0];
+                var leftKey=joinArguments[1];
+                var rightKey=joinArguments[2];
+                var left=this.Query(joinSource);
                 var rightSource=method.Name=="LeftJoin"?this.UnwrapNullableSource(other.Expression):other.Expression;
                 var right=this.Query(rightSource);
                 var leftKeys=this.JoinKeys(leftKey.Expression);
@@ -1093,23 +1093,34 @@ public sealed partial class NativeDatabaseCompiler{
             var tableOperation=method is{IsStatic:false,ReducedFrom:null,Name:"Where"}&&
                 (method.ContainingType.OriginalDefinition.Name is "Table" or "Relation")&&
                 method.ContainingType.OriginalDefinition.ContainingNamespace.ToDisplayString()=="Seamless.Database";
-            if(setOperation&&method.ReducedFrom is not null&&invocation.Expression is MemberAccessExpressionSyntax operation){
-                var args=invocation.ArgumentList.Arguments;
-                if(method.Name=="SelectMany"&&args is [{Expression:LambdaExpressionSyntax applyLambda}]&&this.TryXmlApply(applyLambda) is{} apply){
-                    var left=this.Query(operation.Expression);
+            if((setOperation||enumerableOperation)&&method.Name=="SelectMany"&&this.RowCall(invocation,method) is (var outerRows,[{Expression:LambdaExpressionSyntax perRow}])){
+                if(this.TryXmlApply(perRow) is{} apply){
+                    var left=this.Query(outerRows);
                     return left with{Stages=left.Stages.Add(apply)};
                 }
-                if(method.Name=="SelectMany"&&args is [{Expression:LambdaExpressionSyntax leftLambda}]
-                    &&leftLambda.Body is InvocationExpressionSyntax{Expression:MemberAccessExpressionSyntax inner,ArgumentList.Arguments:[{Expression:LambdaExpressionSyntax rightLambda}]}
-                    &&this.Symbol(inner) is IMethodSymbol select&&(select.ReducedFrom??select).ContainingType.ToDisplayString()=="Seamless.Linq.Set"
-                    &&select.Name=="Select"&&this.TupleMatches(leftLambda,rightLambda)){
-                    var left=this.Query(operation.Expression);var right=this.Query(inner.Expression);
-                    return left with{Stages=left.Stages.Add(new NativeJoin(right,[],false))};
+                if(perRow.ExpressionBody is{} pairs&&this.RowOperation(pairs,"Select") is var (innerRows,pair)&&this.TupleMatches(perRow,pair)){
+                    var left=this.Query(outerRows);
+                    var right=this.Query(innerRows);
+                    var crossed=new NativeJoin(right,[],false);
+                    if(this.MayRepeat(left)||this.MayRepeat(right)){this.repeatedRows.Add(crossed);}
+                    return left with{Stages=left.Stages.Add(crossed)};
                 }
-                if(method.Name=="SelectMany"&&args is [{Expression:LambdaExpressionSyntax outerLambda}]&&this.TryOuterJoin(outerLambda) is{} outer){
-                    var left=this.Query(operation.Expression);
-                    return left with{Stages=left.Stages.Add(outer())};
+                if(this.TryOuterJoin(perRow) is{} outer){
+                    var left=this.Query(outerRows);
+                    var joined=outer();
+                    if(this.MayRepeat(left)||this.MayRepeat(joined.Right)){this.repeatedRows.Add(joined);}
+                    return left with{Stages=left.Stages.Add(joined)};
                 }
+            }
+            if((setOperation||enumerableOperation)&&method.Name=="GroupBy"&&this.RowCall(invocation,method) is (var groupedRows,[{Expression:LambdaExpressionSyntax{ExpressionBody:{} key} keySelector}])
+                &&(setOperation||this.GroupsLikeSql(keySelector))){
+                var input=this.Query(groupedRows);
+                var keys=key is TupleExpressionSyntax tuple?tuple.Arguments.Select(a=>this.GroupKey(a.Expression)).ToImmutableArray()
+                    :ImmutableArray.Create(this.GroupKey(key));
+                return input with{Stages=input.Stages.Add(new NativeGroup(keys))};
+            }
+            if(setOperation&&method.ReducedFrom is not null&&invocation.Expression is MemberAccessExpressionSyntax operation){
+                var args=invocation.ArgumentList.Arguments;
                 if(method.Name is "Union" or "Except" or "Intersect"&&args is [var branch]){
                     var left=this.Query(operation.Expression);var right=this.Query(branch.Expression);
                     var setOperator=method.Name;
@@ -1126,12 +1137,6 @@ public sealed partial class NativeDatabaseCompiler{
                     var stage=new NativeSetOperation(SetBranch(right,setOperator,right:true,invocation),setOperator);
                     if(numbers is not null){this.rowBranches.Add(stage,numbers);}
                     return left with{Stages=left.Stages.Add(stage)};
-                }
-                if(method.Name=="GroupBy"&&args is [{Expression:LambdaExpressionSyntax{ExpressionBody:{} key}}]){
-                    var input=this.Query(operation.Expression);
-                    var keys=key is TupleExpressionSyntax tuple?tuple.Arguments.Select(a=>this.GroupKey(a.Expression)).ToImmutableArray()
-                        :ImmutableArray.Create(this.GroupKey(key));
-                    return input with{Stages=input.Stages.Add(new NativeGroup(keys))};
                 }
             }
             if(owner is "System.Linq.Enumerable" or "Seamless.Linq.Enumerable"||setOperation&&method.Name is "Where" or "Select" or "Distinct"||tableOperation){
@@ -1177,7 +1182,33 @@ public sealed partial class NativeDatabaseCompiler{
             throw new Unsupported("NATIVE_UNSUPPORTED_CALL","The call cannot be translated: "+method.ToDisplayString(),invocation);
         }
 
-        private static bool IntegralJoinKey(IMethodSymbol method)=>method.TypeArguments.Length>=3&&IsIntegralJoinKey(method.TypeArguments[2]);
+        // 行の演算の、元の行と残りの引数。拡張の書き方と静的な書き方の両方を読む。
+        private (ExpressionSyntax Rows,ArgumentSyntax[] Arguments)? RowCall(InvocationExpressionSyntax call,IMethodSymbol method){
+            var arguments=call.ArgumentList.Arguments;
+            if(arguments.Any(static argument=>argument.NameColon is not null)){return null;}
+            if(method.ReducedFrom is not null){return call.Expression is MemberAccessExpressionSyntax member?(member.Expression,[..arguments]):null;}
+            return arguments.Count>0?(arguments[0].Expression,[..arguments.Skip(1)]):null;
+        }
+        private (ExpressionSyntax Rows,LambdaExpressionSyntax Lambda)? RowOperation(ExpressionSyntax expression,string name)=>
+            this.Plain(expression) is InvocationExpressionSyntax call&&this.Symbol(call) is IMethodSymbol method&&method.Name==name
+                &&(method.ReducedFrom??method).ContainingType.ToDisplayString() is "Seamless.Linq.Set" or "System.Linq.Enumerable"
+                &&this.RowCall(call,method) is (var rows,[{Expression:LambdaExpressionSyntax lambda}])?(rows,lambda):null;
+
+        // .NET の等値で比べるキーが、SQL の = と同じ組を作るか。文字は、照合順序で揃えたキーだけ。
+        private bool GroupsLikeSql(ExpressionSyntax selector){
+            return selector is LambdaExpressionSyntax{ExpressionBody:{} body}&&Matches(body);
+
+            bool Matches(ExpressionSyntax key){
+                if(key is TupleExpressionSyntax tuple){return tuple.Arguments.All(item=>Matches(item.Expression));}
+                if(this.Symbol(key) is IMethodSymbol{ContainingType:{} type} method){
+                    if(type.ToDisplayString()=="Seamless.Database.SqlServer.Functions.SqlJoinKey"&&method.Name=="Of"){
+                        return ((InvocationExpressionSyntax)key).ArgumentList.Arguments.All(item=>Matches(item.Expression));
+                    }
+                    if(type.ToDisplayString()=="Seamless.Database.SqlServer.Functions.SqlCollation"&&method.Name=="GroupKey"){return true;}
+                }
+                return this.Model(key).GetTypeInfo(key,cancellationToken).Type is{IsValueType:true};
+            }
+        }
 
         private static bool IsIntegralJoinKey(ITypeSymbol type)=>
             UnwrapNullable(type).SpecialType is SpecialType.System_Byte or SpecialType.System_Int16 or SpecialType.System_Int32 or SpecialType.System_Int64;
@@ -1239,13 +1270,12 @@ public sealed partial class NativeDatabaseCompiler{
                 ||Bare(fallback) is not TupleExpressionSyntax{Arguments:[var row,var none]}||!this.IsNullLiteral(none.Expression)
                 ||!SymbolEqualityComparer.Default.Equals(this.Symbol(row.Expression),this.Model(left).GetDeclaredSymbol(left,cancellationToken))){return null;}
             var conditions=new List<LambdaExpressionSyntax>();
-            while(matched is InvocationExpressionSyntax{Expression:MemberAccessExpressionSyntax{Name.Identifier.ValueText:"Where"} where,ArgumentList.Arguments:[{Expression:LambdaExpressionSyntax condition}]}){
+            while(this.RowOperation(matched,"Where") is var (filtered,condition)){
                 conditions.Insert(0,condition);
-                matched=where.Expression;
+                matched=filtered;
             }
-            if(matched is not InvocationExpressionSyntax{Expression:MemberAccessExpressionSyntax{Name.Identifier.ValueText:"Select"} select,ArgumentList.Arguments:[{Expression:LambdaExpressionSyntax pair}]}
-                ||!this.TupleMatches(lambda,pair)||conditions.Count==0){return null;}
-            return()=>new(this.Query(select.Expression),[],true){On=conditions.Select(this.ConditionLambda).Aggregate(static(first,second)=>new NativeBinaryExpression("&&",first,second))};
+            if(this.RowOperation(matched,"Select") is not var (rows,pair)||!this.TupleMatches(lambda,pair)||conditions.Count==0){return null;}
+            return()=>new(this.Query(rows),[],true){On=conditions.Select(this.ConditionLambda).Aggregate(static(first,second)=>new NativeBinaryExpression("&&",first,second))};
 
             ExpressionSyntax Bare(ExpressionSyntax value){
                 while(this.Plain(value) is CastExpressionSyntax cast){value=cast.Expression;}
@@ -1298,14 +1328,12 @@ public sealed partial class NativeDatabaseCompiler{
         }
 
         private ExpressionSyntax UnwrapNullableSource(ExpressionSyntax expression){
-            if(expression is InvocationExpressionSyntax{Expression:MemberAccessExpressionSyntax select,ArgumentList.Arguments:[{Expression:LambdaExpressionSyntax lambda}]}
-                &&this.Symbol(expression) is IMethodSymbol method&&method.Name=="Select"
-                &&(method.ReducedFrom??method).ContainingType.ToDisplayString()=="Seamless.Linq.Set"
+            if(this.RowOperation(expression,"Select") is var (rows,lambda)
                 &&lambda.ExpressionBody is CastExpressionSyntax cast&&Parameters(lambda) is [var parameter]
                 &&SymbolEqualityComparer.Default.Equals(this.Symbol(cast.Expression),this.Model(parameter).GetDeclaredSymbol(parameter,cancellationToken))
                 &&this.Model(cast.Type).GetTypeInfo(cast.Type).Type is{} type
                 &&SymbolEqualityComparer.Default.Equals(UnwrapNullable(type),this.Model(cast.Expression).GetTypeInfo(cast.Expression).Type)){
-                return select.Expression;
+                return rows;
             }
             return expression;
         }
@@ -1651,6 +1679,7 @@ public sealed partial class NativeDatabaseCompiler{
             return (query with{Stages=stages,VisibleResultColumns=visibleColumns},rowCount);
 
             (NativeQuery Query,ImmutableArray<NativeProjection> Projection) ReadRows(ExpressionSyntax rows){
+                if(this.EnumerableCall(rows) is{Name:"AsEnumerable",Arguments:[var ordered]}){return ReadRows(ordered);}
                 if(rows is not InvocationExpressionSyntax{Expression:MemberAccessExpressionSyntax select} call
                     ||this.Symbol(call) is not IMethodSymbol method){
                     throw new Unsupported("NATIVE_SQL_PROCEDURE","結果の行の射影を読み取れません。",rows);

@@ -116,7 +116,15 @@ public sealed class NativeDatabaseCompiler{
         ("BagOfBag","IEnumerable<City>","Enumerable.Select(Enumerable.Where(q.Bag,x=>x.Value!=\"A\"),x=>new City(x.Value))",""),
         ("BagOfAll","IEnumerable<City>","q.All.Where(x=>x.Value!=\"A\").Select(x=>new City(x.Value))",""),
         ("BagOfSet","IEnumerable<City>","Enumerable.Select(q.Keyed,x=>new City(x.Name))",""),
-        ("BagOfTopNames","IEnumerable<City>","Enumerable.Select(q.TopNames,x=>new City(x.Value))","")
+        ("BagOfTopNames","IEnumerable<City>","Enumerable.Select(q.TopNames,x=>new City(x.Value))",""),
+        // 重なる行のビューの結合と GROUP BY は、System.Linq の静的な書き方になる。
+        ("Owners","IEnumerable<Number>","Enumerable.Select(q.Orders,x=>new Number(x.CustomerId))",$"SELECT [CustomerId] AS [Count] FROM {Orders}"),
+        ("OwnersJoined","IEnumerable<City>","Enumerable.Select(Enumerable.Join(q.Owners,q.Customers,l=>l.Count,r=>r.Id,(l,r)=>(l,r)),x=>new City(x.Item2.Name))",""),
+        ("OwnersLeftJoined","IEnumerable<City>","Enumerable.Select(Enumerable.LeftJoin(q.Customers,Enumerable.Select(q.Owners,x=>(Number?)x),l=>l.Id,r=>r!.Value.Count,(l,r)=>((Customer,Number?))(l,r)),x=>new City(x.Item1.Name))",""),
+        ("OwnersCrossed","IEnumerable<City>","Enumerable.Select(Enumerable.SelectMany(q.Owners,l=>Enumerable.Select(Enumerable.AsEnumerable(q.Lines),r=>(l,r))),x=>new City(x.Item2.Text))",""),
+        ("OwnersGrouped","IEnumerable<Number>","Enumerable.Select(Enumerable.GroupBy(q.Owners,x=>x.Count),g=>{var f=Enumerable.First(g);return new Number(Enumerable.Count(g));})",""),
+        ("OwnersCounted","ISet<Two>","Set.Distinct(Enumerable.Select(Enumerable.GroupBy(q.Owners,x=>x.Count),g=>{var f=Enumerable.First(g);return new Two(f.Count,Enumerable.Count(g));}))",
+            $"SELECT [Count] AS [First],COUNT(*) AS [Second] FROM (SELECT [CustomerId] AS [Count] FROM {Orders}) AS q GROUP BY [Count]")
     ];
     private static readonly string RowSource="""
         using System.Collections.Generic;
@@ -213,6 +221,16 @@ public sealed class NativeDatabaseCompiler{
             var refused=Assert.Single(result.Diagnostics);
             Assert.Equal(("dbo.Backwards","NATIVE_UNSUPPORTED_LINQ"),(refused.ObjectName,refused.Code));
             Assert.Contains("Reverse",refused.Message);
+        }
+        {
+            // .NET の等値で比べる文字のキーは、照合順序で比べる SQL とは違う組になる。
+            var source=WithRows(["""
+                public IEnumerable<City> Bag=>Enumerable.Select(q.Customers,x=>new City(x.Name));
+                public IEnumerable<Number> Grouped=>Enumerable.Select(Enumerable.GroupBy(q.Bag,x=>x.Value),g=>new Number(Enumerable.Count(g)));
+                public IEnumerable<City> Matched=>Enumerable.Select(Enumerable.Join(q.Bag,q.Orders,l=>l.Value,r=>r.Name,(l,r)=>(l,r)),x=>x.Item1);
+                """]);
+            var result=new global::Seamless.Database.Compilation.NativeDatabaseCompiler().Analyze(NativeCompilationSnapshot.Create("rows",[new("Rows.cs",source)]),"Shop.Catalog");
+            Assert.Equal([("dbo.Grouped","NATIVE_UNSUPPORTED_LINQ"),("dbo.Matched","NATIVE_UNSUPPORTED_LINQ")],result.Diagnostics.Select(static item=>(item.ObjectName!,item.Code)).Order());
         }
     }
 
