@@ -15,7 +15,7 @@ internal abstract class SqlWriter{
     /// <param name="types">列と関数の SQL の型。式の型が要る製品だけが使う。</param>
     internal static SqlWriter Create(SqlVendor vendor,NativeTypeSource? types=null)=>vendor switch{
         SqlVendor.SqlServer=>new SqlServer.SqlServerWriter(),
-        SqlVendor.MySql=>new MySql.MySqlWriter(),
+        SqlVendor.MySql=>new MySql.MySqlWriter(types),
         SqlVendor.PostgreSql=>new PostgreSql.PostgreSqlWriter(types??new(null,new("","",[],[]))),
         _=>throw new NotSupportedException($"{vendor} の SQL は、まだ書けません。")
     };
@@ -186,11 +186,17 @@ internal abstract class SqlWriter{
                     if(!this.Supports(SqlFeature.SetOperation)||orders.Count!=0||set.Right.Stages.Any(static stage=>stage is NativeOrder)){
                         throw new NotSupportedException("順序付きの集合演算は書き出せません。");
                     }
-                    var right=this.Query(set.Operator!="Concat"&&set.Right.Stages.LastOrDefault() is NativeDistinct?set.Right with{Stages=set.Right.Stages[..^1]}:set.Right,out var rhsColumns);
+                    var other=set.Operator!="Concat"&&set.Right.Stages.LastOrDefault() is NativeDistinct?set.Right with{Stages=set.Right.Stages[..^1]}:set.Right;
+                    var right=this.Query(other,out var rhsColumns);
                     if(!columns.SequenceEqual(rhsColumns,StringComparer.Ordinal)){
                         throw new NotSupportedException("集合演算の出力列が一致しません。");
                     }
+                    if(this.EndsWithLimit(query.Stages[..index])){sql=Alone(sql,columns);}
+                    // 集合演算は、括弧が無いと左から順に(INTERSECT は先に)計算される。
+                    if(this.EndsWithLimit(other.Stages)||other.Stages.LastOrDefault() is NativeSetOperation nested&&(nested.Operator!=set.Operator||set.Operator=="Except")){right=Alone(right,columns);}
                     sql=this.SetOperation(set,sql,right,columns);
+
+                    string Alone(string part,string[] names)=>"SELECT "+this.ColumnList(names)+" FROM ("+part+")"+this.As(row);
                     // 最後の演算なら、そのまま結果になる。
                     if(index<query.Stages.Length-1||query.VisibleResultColumns is not null){sql="SELECT "+this.ColumnList(columns)+" FROM ("+sql+")"+this.As(row);}
                     break;
@@ -236,6 +242,12 @@ internal abstract class SqlWriter{
             sql="SELECT "+this.ColumnList(columns)+" FROM ("+sql+")"+this.As(row);
         }
         return this.Ordered(sql,columns,orders);
+    }
+    // 先頭の行だけを取る指定が最後に書かれて、集合演算の相手や全体にも効いてしまうか。
+    private bool EndsWithLimit(ImmutableArray<NativeQueryStage> stages){
+        var end=stages.Length;
+        if(end>0&&stages[end-1] is NativeSelect){end--;}
+        return end>0&&stages[end-1] is NativeLimit limit&&(!limit.Order.IsEmpty||this.RowLimit("1",limit.Percent).After.Length!=0);
     }
     private protected string? Flat(NativeQuery query,out string[] columns){
         columns=[];
