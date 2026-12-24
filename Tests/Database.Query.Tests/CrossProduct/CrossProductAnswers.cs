@@ -10,7 +10,7 @@ namespace Database.Verification.Tests;
 [global::Seamless.FLinq.LinqIntercept(false)]
 public sealed class CrossProductAnswers(ITestOutputHelper output){
     // C# に変換できるが、C# から T-SQL へはまだ戻せない定義。戻せるようになったら、ここから外す。
-    private static readonly string[] notReturned=["AddAndReturn","AddJournal","AddWork","FailInMiddle","TextToDateFails"];
+    private static readonly string[] notReturned=[];
     /// <summary>答えと C# を、新しい DB で2回作る。2回が同じで、保存してあるファイルとも同じこと。</summary>
     [SqlServerFact,Trait("Category","LiveSqlServer")]
     public async Task SqlServerGivesTheSameAnswersAgain(){
