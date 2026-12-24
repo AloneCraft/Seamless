@@ -1406,7 +1406,8 @@ public sealed class SqlServerExportRoundTrip(ITestOutputHelper output){
             var previewErrors=new List<string>();
             var plan=SqlServerDatabaseExporter.Prepare(catalog,new("","test"),type,previewErrors:previewErrors);
             Assert.Contains(plan.Objects,item=>item.Definition.Name=="ItemIds");
-            Assert.Contains("dbo.Status",Assert.Single(previewErrors),StringComparison.Ordinal);
+            Assert.Empty(previewErrors);
+            Assert.Contains("RETURN 7",Assert.Single(plan.Objects,item=>item.Definition.Name=="Status").Definition.Definition,StringComparison.Ordinal);
             var restoredProcedure=Assert.Single(plan.Objects,item=>item.Definition.Name=="Notify");
             Assert.Contains("PROCEDURE [dbo].[Notify]",restoredProcedure.Definition.Definition,StringComparison.Ordinal);
             Assert.Contains("PRINT ",restoredProcedure.Definition.Definition,StringComparison.Ordinal);
