@@ -110,11 +110,8 @@ public sealed class NativeDatabaseCompiler{
             $"SELECT DISTINCT [Id] AS [Count] FROM (SELECT [Name],[Id] FROM {Customers} UNION SELECT [Name],[Id] FROM {Orders}) AS q"),
         ("UnitedLess","ISet<City>","q.Names.Except(q.Orders.Select(x=>new City(x.Name)).Union(q.Lines.Select(x=>new City(x.Text))))",
             $"SELECT [Name] AS [Value] FROM {Customers} EXCEPT SELECT [Value] FROM (SELECT [Name] AS [Value] FROM {Orders} UNION SELECT [Text] AS [Value] FROM [dbo].[Lines]) AS q"),
-        ("TopNames","ISet<City>","SqlTop.Take(q.Bag,4,(x=>x.Value,false,null))",
+        ("TopNames","IEnumerable<City>","Enumerable.Distinct(SqlTop.Take(q.Bag,4,(x=>x.Value,false,null)))",
             $"SELECT DISTINCT [Value] FROM (SELECT TOP (4) [Value] FROM (SELECT [Name] AS [Value] FROM {Customers}) AS q ORDER BY q.[Value]) AS q"),
-        ("TopUnited","ISet<City>","q.TopNames.Union(q.Orders.Select(x=>new City(x.Name)))",""),
-        ("UnitedTop","ISet<City>","q.Orders.Select(x=>new City(x.Name)).Union(q.TopNames)",""),
-        ("UnitedAll","ISet<City>","q.Keyed.Select(x=>new City(x.Name)).Union(SqlTop.Take(q.All,100))",""),
         // ビューがビューを読む。
         ("BagOfBag","IEnumerable<City>","Enumerable.Select(Enumerable.Where(q.Bag,x=>x.Value!=\"A\"),x=>new City(x.Value))",""),
         ("BagOfAll","IEnumerable<City>","q.All.Where(x=>x.Value!=\"A\").Select(x=>new City(x.Value))",""),
@@ -179,16 +176,17 @@ public sealed class NativeDatabaseCompiler{
             public IEnumerable<int> Numbers=>Enumerable.Select(q.Customers,x=>x.Id);
             public IEnumerable<(int Id,string? Name)> Tuples=>Enumerable.Select(q.Customers,x=>(x.Id,x.Name));
             public IEnumerable<int?> Optional=>Enumerable.Select(q.Customers,x=>(int?)x.Id);
+            public Seamless.Collections.ISet<int> Keys=>q.Customers.Select(x=>x.Id);
             public Seamless.Collections.ISet<City> Names=>q.Customers.Select(x=>new City(x.Name));
             public IEnumerable<City> RowsFrom(int minimum)=>Enumerable.Select(q.Customers.Where(x=>x.Id>=minimum),x=>new City(x.Name));
             public IEnumerable<int> NumbersFrom(int minimum)=>Enumerable.Select(q.Customers.Where(x=>x.Id>=minimum),x=>x.Id);
             """]);
         var result=new global::Seamless.Database.Compilation.NativeDatabaseCompiler().Analyze(NativeCompilationSnapshot.Create("rows",[new("Rows.cs",source)]),"Shop.Catalog");
         Assert.Empty(result.Diagnostics);
-        Assert.Equal(["Names","Rows"],result.Database.Queries.Where(static query=>query.IsView).Select(static query=>query.Name).Order(StringComparer.Ordinal));
+        Assert.Equal(["Keys","Names","Rows"],result.Database.Queries.Where(static query=>query.IsView).Select(static query=>query.Name).Order(StringComparer.Ordinal));
         Assert.Equal("RowsFrom",Assert.Single(result.Database.Queries,static query=>query.IsInlineTableFunction).Name);
         // 画面が使う依存の一覧にも、IEnumerable のビューが入る。
-        Assert.Equal(["Names","Rows"],result.ViewDependencies.Select(static view=>view.Name).Order(StringComparer.Ordinal));
+        Assert.Equal(["Keys","Names","Rows"],result.ViewDependencies.Select(static view=>view.Name).Order(StringComparer.Ordinal));
         Assert.All(result.ViewDependencies,static view=>Assert.Equal("Customers",Assert.Single(view.References).Name));
     }
 
@@ -253,6 +251,61 @@ public sealed class NativeDatabaseCompiler{
             Assert.Contains("順序付きの集合演算",refused["SortedBranch"]);
             Assert.Contains("集合演算",new VendorSqlGenerator().Generate(model.Database,SqlVendor.MySql).Diagnostics.Single(static item=>item.ObjectName=="Both").Message);
         }
+    }
+
+    /// <summary>重なりを除くかは、SQL 用の関数の名前ではなく、戻り値の型で決まること。</summary>
+    [Theory,InlineData("IEnumerable"),InlineData("Seamless.Collections.ISet")]
+    public void GenerateSqlFollowsTheReturnTypeOfRowFunctions(string rows){
+        // 関数の宣言だけを、試験のソースに置く。
+        var functions=$$"""
+            using System;
+            using System.Collections.Generic;
+            namespace Seamless.Database.SqlServer.Functions{
+                public static class SqlTop{
+                    public static {{rows}}<TRow> Take<TRow>(IEnumerable<TRow> rows,long? count,params (Func<TRow,object?> Key,bool Descending,SqlCollation? Collation)[] order)=>throw new NotSupportedException();
+                    public static {{rows}}<TRow> TakePercent<TRow>(IEnumerable<TRow> rows,double? percent,params (Func<TRow,object?> Key,bool Descending,SqlCollation? Collation)[] order)=>throw new NotSupportedException();
+                }
+                public static class SqlProjection{
+                    public static {{rows}}<TResult> ProjectRows<TSource,TResult>(IEnumerable<TSource> rows,Func<TSource,TResult> projection)=>throw new NotSupportedException();
+                }
+            }
+            namespace Seamless.Linq{
+                public static class Set{
+                    public static Seamless.Collections.ISet<T> Distinct<T>(IEnumerable<T> rows)=>throw new NotSupportedException();
+                }
+            }
+            """;
+        var top=$"SELECT TOP (4) [Value] FROM (SELECT [Name] AS [Value] FROM {Customers}) AS q ORDER BY q.[Value]";
+        var percent=$"SELECT TOP (50) PERCENT [Value] FROM (SELECT [Name] AS [Value] FROM {Customers}) AS q";
+        var once=rows!="IEnumerable";
+        (string Name,string Type,string Body,string Sql)[] views=[
+            ("Bag","IEnumerable<City>","Enumerable.Select(q.Customers,x=>new City(x.Name))",$"SELECT [Name] AS [Value] FROM {Customers}"),
+            ("Top",rows+"<City>","SqlTop.Take(q.Bag,4,(x=>x.Value,false,null))",once?$"SELECT DISTINCT [Value] FROM ({top}) AS q":top),
+            ("Half",rows+"<City>","SqlTop.TakePercent(q.Bag,50)",once?$"SELECT DISTINCT [Value] FROM ({percent}) AS q":percent),
+            // 主キーで重ならない行から取るなら、どちらの型でも DISTINCT は要らない。
+            ("Keyed",rows+"<Named>","SqlTop.Take(q.Customers.Select(x=>new Named(x.Name,x.Id)),4)",$"SELECT TOP (4) [Name],[Id] FROM (SELECT [Name],[Id] FROM {Customers}) AS q"),
+            ("Projected",rows+"<City>","SqlProjection.ProjectRows(q.Customers,x=>new City(x.Name))",$"SELECT [Name] AS [Value] FROM {Customers}"),
+            // Set.Distinct は、重なりうる列挙を集合にする。
+            ("Names","Seamless.Collections.ISet<City>","Set.Distinct(q.Bag)",$"SELECT DISTINCT [Name] AS [Value] FROM {Customers}"),
+            ("AllNames","Seamless.Collections.ISet<City>","Set.Distinct(Enumerable.Concat(q.Bag,q.Bag))",$"SELECT DISTINCT [Value] FROM (SELECT [Name] AS [Value] FROM {Customers} UNION ALL SELECT [Name] AS [Value] FROM {Customers}) AS q"),
+            ("TopNames","Seamless.Collections.ISet<City>","Set.Distinct(q.Top)",$"SELECT DISTINCT [Value] FROM ({top}) AS q"),
+            ("ProjectedNames","Seamless.Collections.ISet<City>","Set.Distinct(q.Projected)",$"SELECT DISTINCT [Name] AS [Value] FROM {Customers}"),
+            ("Keys","Seamless.Collections.ISet<Named>","Set.Distinct(Enumerable.Select(q.Customers,x=>new Named(x.Name,x.Id)))",$"SELECT [Name],[Id] FROM {Customers}"),
+            // ORDER BY の付いた枝は、UNION の左右どちらでも派生表にする。
+            ("TopUnited","Seamless.Collections.ISet<City>","q.TopNames.Union(q.Names)",
+                $"SELECT [Value] FROM (SELECT DISTINCT [Value] FROM ({top}) AS q) AS q UNION SELECT [Name] AS [Value] FROM {Customers}"),
+            ("UnitedTop","Seamless.Collections.ISet<City>","q.Names.Union(q.TopNames)",
+                $"SELECT [Name] AS [Value] FROM {Customers} UNION SELECT [Value] FROM (SELECT DISTINCT [Value] FROM ({top}) AS q) AS q")
+        ];
+        var source=WithRows([..views.Select(static view=>$"public {view.Type} {view.Name}=>{view.Body};"),
+            $"public {rows}<City> NamesFrom(int minimum)=>SqlProjection.ProjectRows(Enumerable.Select(q.Customers.Where(x=>x.Id>=minimum),x=>new City(x.Name)),row=>row);"]);
+        var result=new global::Seamless.Database.Compilation.NativeDatabaseCompiler().Analyze(NativeCompilationSnapshot.Create("rows",[new("Rows.cs",source),new("Functions.cs",functions)]),"Shop.Catalog");
+        Assert.Empty(result.Diagnostics);
+        var script=new VendorSqlGenerator().Generate(result.Database,SqlVendor.SqlServer);
+        Assert.Empty(script.Diagnostics);
+        var different=views.Select(view=>(view.Name,view.Sql,Actual:script.Queries.Single(query=>query.Name==view.Name).Sql)).Where(static item=>item.Sql!=item.Actual);
+        Assert.True(!different.Any(),string.Join("\n",different));
+        Assert.Contains($"CREATE FUNCTION [dbo].[NamesFrom] (@minimum int) RETURNS TABLE AS RETURN (SELECT [Name] AS [Value] FROM {Customers} WHERE ([Id] >= @minimum));",script.Statements);
     }
 
     /// <summary>重なる行のある表で、ビューと関数を C# で列挙した行と、書き出した SQL を SQL Server で読んだ行が、重なりの数まで同じこと。</summary>

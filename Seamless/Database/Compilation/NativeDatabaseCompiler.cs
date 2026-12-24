@@ -93,7 +93,7 @@ public sealed partial class NativeDatabaseCompiler{
         foreach(var extension in extensions){
             if(extension.ExtensionParameter?.Type is not INamedTypeSymbol receiver||!readers.TryGetValue(receiver,out var owner)){continue;}
             foreach(var property in extension.GetMembers().OfType<IPropertySymbol>()){
-                if(property is not{IsStatic:false,DeclaredAccessibility:Accessibility.Public}||RowOf(property.Type) is null){continue;}
+                if(property is not{IsStatic:false,DeclaredAccessibility:Accessibility.Public}||DatabaseRowCollections.Read(property.Type) is null){continue;}
                 // [名前] ビューの名前はプロパティ名(違うときは SqlName)、スキーマは受け手の読み取り口。
                 viewSymbols[property.OriginalDefinition]=(Schema(owner),DatabaseSqlNames.Of(property));
             }
@@ -223,7 +223,7 @@ public sealed partial class NativeDatabaseCompiler{
                         parameters=method.Parameters.Select(p=>new NativeParameter(p.Name,TypeName(p.Type),IsNullable(p.Type,p.NullableAnnotation))).ToImmutableArray();
                     }else{continue;}
                     var query=binding.Query(body);
-                    queries.Add(new(name,schema,parameters,query,Location(syntax.GetLocation())!){IsView=member is IPropertySymbol{Type:var rows}&&RowOf(rows) is not null});
+                    queries.Add(new(name,schema,parameters,query,Location(syntax.GetLocation())!){IsView=member is IPropertySymbol{Type:var rows}&&DatabaseRowCollections.Read(rows) is not null});
                 }catch(Unsupported error){binding.Report(schema+"."+name,error);}
             }
         }
@@ -503,18 +503,8 @@ public sealed partial class NativeDatabaseCompiler{
     }
     private static bool Derives(INamedTypeSymbol type,string name){for(var current=type;current is not null;current=current.BaseType){if(current.ToDisplayString()==name){return true;}}return false;}
     private static string TypeName(ITypeSymbol type){if(type is INamedTypeSymbol n&&n.OriginalDefinition.SpecialType==SpecialType.System_Nullable_T){type=n.TypeArguments[0];}return type.ToDisplayString(new SymbolDisplayFormat(typeQualificationStyle:SymbolDisplayTypeQualificationStyle.NameAndContainingTypesAndNamespaces));}
-    // 行の集まりを返す型なら、その行の型。ISet<T> は重ならない行、IEnumerable<T> は重なりうる行を表す。
-    // IEnumerable<T> は、T が名前付きの列を持つ型のときだけにする。IEnumerable<int> などは、ただの値として扱う。
-    private static ITypeSymbol? RowOf(ITypeSymbol type)=>type switch{
-        INamedTypeSymbol{Name:"ISet",TypeArguments:[var row]} set when set.ContainingNamespace.ToDisplayString()=="Seamless.Collections"=>row,
-        INamedTypeSymbol{OriginalDefinition.SpecialType:SpecialType.System_Collections_Generic_IEnumerable_T,TypeArguments:[var row]} when HasNamedColumns(row)=>row,
-        _=>null
-    };
-    private static bool HasNamedColumns(ITypeSymbol type)=>type is INamedTypeSymbol{TypeKind:TypeKind.Struct or TypeKind.Class,SpecialType:SpecialType.None}
-        &&type.ContainingNamespace.ToDisplayString() is var space&&space is not("Seamless.Collections" or "Seamless.Database.SqlServer.Types")
-        &&space!="System"&&!space.StartsWith("System.",StringComparison.Ordinal)&&!space.StartsWith("Microsoft.",StringComparison.Ordinal)
-        &&type.GetMembers().Any(static member=>member is{IsStatic:false,DeclaredAccessibility:Accessibility.Public}
-            and(IPropertySymbol{IsIndexer:false} or IFieldSymbol{IsImplicitlyDeclared:false}));
+    // 重ならない行の集まり(ISet)を返すか。それ以外の列挙(IEnumerable)には、重なる行がありうる。
+    private static bool ReturnsSet(IMethodSymbol method)=>DatabaseRowCollections.Read(method.ReturnType) is{AllowsDuplicates:false};
     private static bool IsNullable(ITypeSymbol type,NullableAnnotation annotation)=>annotation==NullableAnnotation.Annotated||(type is INamedTypeSymbol n&&n.OriginalDefinition.SpecialType==SpecialType.System_Nullable_T);
     // [名前] スキーマ型ならその名前(違うときは SqlName)、Container の直下は dbo。
     private static string Schema(INamedTypeSymbol type){
@@ -555,7 +545,7 @@ public sealed partial class NativeDatabaseCompiler{
         private ITypeSymbol? tableFunctionRow;
 
         internal SqlRoutineSignature? InferInlineFunction(IMethodSymbol method,string schema,string name){
-            if(this.TableFunctionRow(method.ReturnType,out _) is not{} row||!HasNamedColumns(row)){return null;}
+            if(DatabaseRowCollections.Read(method.ReturnType) is null){return null;}
             var types=method.Parameters.Select(parameter=>SqlRoutineSignatures.ScalarSqlType(TypeName(parameter.Type))).ToArray();
             if(types.Any(static type=>type is null)){return null;}
             return new(schema,name,types.Select(static type=>SqlRoutineType.Parse(type!)).ToArray(),
@@ -619,7 +609,7 @@ public sealed partial class NativeDatabaseCompiler{
                 try{return new NativeQuery(null,[new NativeSelect(this.ProjectionColumns(constructor,out _))]){Singleton=0};}
                 finally{this.tableFunctionRow=null;}
             }
-            if(projected){body=this.ProjectedTableFunctionRows(body)??body;}
+            body=this.ProjectedTableFunctionRows(body)??body;
             this.tableFunctionRow=row;
             try{return this.Query(body);}
             finally{this.tableFunctionRow=null;}
@@ -1001,7 +991,10 @@ public sealed partial class NativeDatabaseCompiler{
                 if(owner.EndsWith(".XmlFunctions",StringComparison.Ordinal)&&!input.Stages.Any(static stage=>stage is NativeXmlApply)){
                     throw new Unsupported("NATIVE_XML_APPLY","XML 節の射影には XML APPLY が必要です。",invocation);
                 }
-                return input with{Stages=input.Stages.Add(new NativeSelect(this.Project(projection,null,out _)))};
+                var select=new NativeSelect(this.Project(projection,null,out _));
+                var rows=input with{Stages=input.Stages.Add(select)};
+                if(!ReturnsSet(method)&&!HasUniqueRows(rows)){this.repeatedRows.Add(select);}
+                return rows;
             }
             if(owner=="Seamless.Database.SqlServer.Functions.SqlTop"&&invocation.ArgumentList.Arguments is [var limitedRows,var limit,..]){
                 var input=this.Query(limitedRows.Expression);
@@ -1014,15 +1007,16 @@ public sealed partial class NativeDatabaseCompiler{
                     return new NativeOrdering(this.CollationOf(collation.Expression) is{} name&&value is not NativeColumnExpression?Collated(value,name):value,descending);
                 }).ToImmutableArray();
                 var limited=input.Stages.Add(new NativeLimit(this.Expression(limit.Expression),method.Name=="TakePercent",order));
-                // 結果は集合なので、重なりうる行から取ったときは、取った後の重なりを除く。
-                return input with{Stages=this.MayRepeat(input)?limited.Add(this.Distinct(method.TypeArguments[0],invocation)):limited};
+                // 集合を返すなら、重なりうる行から取った後の重なりを除く。列挙を返すなら、重なりを残す。
+                return input with{Stages=ReturnsSet(method)&&this.MayRepeat(input)?limited.Add(this.Distinct(method.TypeArguments[0],invocation)):limited};
             }
             if(this.recursiveSource is not null&&owner=="Seamless.Database.SqlServer.Functions.SqlRecursiveCte"&&method.Name=="CrossJoin"
                 &&method.ReducedFrom is null&&invocation.ArgumentList.Arguments is [var leftRows,
                     {Expression:ParenthesizedLambdaExpressionSyntax{ParameterList.Parameters.Count:0,ExpressionBody:{} rightRows}}]){
                 var left=this.Query(leftRows.Expression);
-                var right=this.Query(rightRows);
-                return left with{Stages=left.Stages.Add(new NativeJoin(right,[],false))};
+                var crossed=new NativeJoin(this.Query(rightRows),[],false);
+                if(!ReturnsSet(method)){this.repeatedRows.Add(crossed);}
+                return left with{Stages=left.Stages.Add(crossed)};
             }
             if(owner=="Seamless.Database.SqlServer.Functions.SqlRollup"&&method.Name=="Group"
                 &&invocation.ArgumentList.Arguments is [var source,var rollupKeyCount,{Expression:LambdaExpressionSyntax{ExpressionBody:ArrayCreationExpressionSyntax{Initializer:{} keyValues}}}]
@@ -1170,8 +1164,9 @@ public sealed partial class NativeDatabaseCompiler{
                         return HasUniqueRows(query)?query:query with{Stages=query.Stages.Add(this.Distinct(method.TypeArguments[0],invocation))};
                     }
                     var output=query with{Stages=query.Stages.Add(stage)};
-                    if(stage is not NativeSelect||preservesRows||HasUniqueRows(output)){return output;}
-                    if(!setOperation){this.repeatedRows.Add(stage);return output;}
+                    if(stage is not NativeSelect||HasUniqueRows(output)){return output;}
+                    if(!ReturnsSet(method)){this.repeatedRows.Add(stage);return output;}
+                    if(preservesRows){return output;}
                     return output with{Stages=output.Stages.Add(this.Distinct(method.TypeArguments[1],invocation))};
                 }finally{if(singletonRow is not null){this.singletonRows.Remove(singletonRow);}}
             }
