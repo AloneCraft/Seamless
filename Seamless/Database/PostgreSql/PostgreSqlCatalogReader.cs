@@ -14,12 +14,13 @@ namespace Seamless.Database.PostgreSql;
 internal static class PostgreSqlCatalogReader{
     /// <summary>読み取りの取引を始める文。同じ取引の中で、目録と行を読む。</summary>
     internal static readonly string[] Begin=[
-        "BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY",
+        // 取引が終わった後も続くように、取引の外で決める。先に写した行は、取引の後で読む。
         // 式と定義の中の名前を、必ずスキーマ付きで返させる。
-        "SET LOCAL search_path=pg_catalog",
+        "SET search_path=pg_catalog",
         // 行単位の権限で行が隠れるとき、黙って減らさずにエラーにさせる。
-        "SET LOCAL row_security=off",
-        "SET LOCAL TimeZone='UTC'"
+        "SET row_security=off",
+        "SET TimeZone='UTC'",
+        "BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY"
     ];
     // 利用者が作ったスキーマの物。拡張が作った物と、一時的な物は除く。
     private const string Mine="n.nspname<>'information_schema' AND n.nspname !~ '^pg_'";

@@ -36,13 +36,19 @@ public sealed class PostgreSqlImports(ITestOutputHelper output){
         await using var server=await PostgreSqlServer.CreateAsync([],[("schema",[schema])]);
         Assert.Empty(server.Failures);
         var (_,tables)=await Tables(server);
+        // 接続の部品は、日時を時間帯に依らない形で受け取る。それに頼らずに、文字にしても UTC で読めることを確かめる。
         foreach(var capture in new[]{false,true}){
-            using var source=new PostgreSqlImportSource(server.Connect(),tables.Values,capture,default);
+            var connection=server.Connect();
+            using var source=new PostgreSqlImportSource(connection,tables.Values,capture,default);
             if(capture){source.StageForImport(new("",[],""),static ()=>false,static (_,_)=>{},default);}
             var rows=source.ReadTable<Everything>(Key(tables["Every \"thing\""])).OrderBy(static row=>row.Id).ToArray();
             Assert.Equal(expected.Select(Exact),rows.Select(Exact));
             Assert.Equal(4,source.RowsReadByTable.Values.Single());
             if(!capture){source.Complete();}
+            // 読み取りの取引が終わった後も、同じ設定のまま。
+            using var settings=connection.CreateCommand();
+            settings.CommandText="SELECT concat_ws('|',current_setting('TimeZone'),current_setting('search_path'),current_setting('row_security'),'0001-01-01 00:00:00+00'::timestamptz)";
+            Assert.Equal("UTC|pg_catalog|off|0001-01-01 00:00:00+00",settings.ExecuteScalar());
         }
         // 配列は中身で、0 は符号まで比べる。
         static (Everything,string?,bool) Exact(Everything row)=>(row with{Bin=null},row.Bin is null?null:Convert.ToHexString(row.Bin),row.R is{} real&&float.IsNegative(real));

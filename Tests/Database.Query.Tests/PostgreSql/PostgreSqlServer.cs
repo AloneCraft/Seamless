@@ -35,6 +35,8 @@ internal sealed partial class PostgreSqlServer:IAsyncDisposable{
         // 既定の並べ方は使わない。文字の比べ方は、列と式に書いた照合順序で決まる。
         await result.Run($"CREATE DATABASE \"{result.name}\" TEMPLATE template0 ENCODING 'UTF8' LOCALE 'C'",administrator:true);
         try{
+            // UTC に頼っている所を見つけるため、時間帯をずらしておく。
+            await result.Run($"ALTER DATABASE \"{result.name}\" SET TimeZone='Asia/Tokyo'",administrator:true);
             result.Version=(await result.Run("COPY (SELECT version()) TO STDOUT")).Trim();
             string[] create=[..tables.Select(TableSql)];
             await result.Run(string.Join("\n",PostgreSqlSupport.Statements([..create,..definitions.SelectMany(static definition=>definition.Statements),..expressions??[]]).Prepend("CREATE SCHEMA dbo;").Concat(create).Concat(tables.Select(FillSql))));

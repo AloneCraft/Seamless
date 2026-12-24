@@ -401,7 +401,7 @@ ExternalTransferService(Server)
 
 #### B4 の要点
 
-- 1つの `REPEATABLE READ READ ONLY` の取引で目録を読む。`SET LOCAL search_path=pg_catalog`、`row_security=off`、TimeZone は UTC。
+- 1つの `REPEATABLE READ READ ONLY` の取引で目録を読む。`search_path=pg_catalog`、`row_security=off`、TimeZone は UTC。この3つは `SET LOCAL` にせず、取引の前に決める。先に写した行は取引の後で読むので、`SET LOCAL` だと元の設定に戻り、日時が元の DB の時間帯の文字で返る。試験用の DB は、時間帯を `Asia/Tokyo` にしてある。
 - `row_security=off` で権限が足りなければ PostgreSQL が失敗を返す。行が黙って減ることはない。この失敗は `Explain` で日本語にする。
 - 型の対応は下調べ pg-import の表のとおり。対応の無い型の列を持つ表は、表ごと外して理由を出す。
 - 途中まで取り込む機能は、一時表を先に作ってから読み取りの取引を始める。一時表を作る権限が無い接続では、この機能だけ使えないと知らせる。
