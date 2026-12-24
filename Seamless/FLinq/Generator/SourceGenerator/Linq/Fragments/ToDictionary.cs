@@ -243,7 +243,7 @@ internal class ToDictionary_keySelector_elementSelector(int 番号,Enumerable so
     }
 
     public static bool IsApplicableVariant(IMethodSymbol method) => method.Parameters.Length==2&&method.Parameters[0].Type.TypeKind==TypeKind.Delegate&&method.Parameters[1].Type.TypeKind==TypeKind.Delegate;
-    public override string StructMethod => keySelector.SupportingMemberSources;
+    public override string StructMethod => JoinStaticMethods(keySelector.SupportingMemberSources,elementSelector.SupportingMemberSources);
     public override string GetEnumeratorExpression => RenderEnumeratorExpressionWithClosure(this.EnumeratorTypeName,new[] { keySelector,elementSelector },source.GetEnumeratorExpression);
     public override string GetEnumeratorPrimaryConstructorParameters => $"TEnum {this.e}{this.ClosureParameterSuffix(keySelector,elementSelector)}";
     protected override string ComputeExpression => $"Compute(ref {this.e}{this.ClosureArgsSuffix(keySelector,elementSelector)})";
@@ -405,7 +405,7 @@ internal class ToDictionary_keySelector_elementSelector_comparer(int 番号,Enum
     }
 
     public static bool IsApplicableVariant(IMethodSymbol method) => method.Parameters.Length==3&&method.Parameters[0].Type.TypeKind==TypeKind.Delegate&&method.Parameters[1].Type.TypeKind==TypeKind.Delegate&&method.Parameters[2].Name=="comparer";
-    public override string StructMethod => keySelector.SupportingMemberSources;
+    public override string StructMethod => JoinStaticMethods(keySelector.SupportingMemberSources,elementSelector.SupportingMemberSources);
     public override string GetEnumeratorExpression => RenderEnumeratorExpressionWithClosure(this.EnumeratorTypeName,new[] { keySelector,elementSelector },source.GetEnumeratorExpression,comparer);
     public override string GetEnumeratorPrimaryConstructorParameters => $"TEnum {this.e},global::System.Collections.Generic.IEqualityComparer<{FuncReturnTypeName(keySelector)}>? comparer{this.ClosureParameterSuffix(keySelector,elementSelector)}";
     protected override string ComputeExpression => $"Compute(ref {this.e}, comparer{this.ClosureArgsSuffix(keySelector,elementSelector)})";

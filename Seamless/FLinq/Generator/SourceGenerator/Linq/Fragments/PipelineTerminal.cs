@@ -255,17 +255,18 @@ internal sealed partial class PipelineTerminal(int 番号,PipelineEnumerable pip
         return aggPlan.ProjectedResultExpressionWithoutReceiver;
     }
 
-    // 終端の述語(All など)が巻き上げた変数と静的デリゲートの宣言。ループの外、述語を展開する文より前に出す。
-    // これを出さないと、述語の中の __hoistN が宣言されず CS0103 になる(2026-10-22)。
+    // 終端の関数(All の述語・MinBy のキー・Aggregate・ToDictionary のキーと値など)が巻き上げた変数と静的デリゲートの宣言。
+    // ループの外、関数を展開する文より前に出す。これを出さないと、関数の中の __hoistN が宣言されず CS0103 になる(2026-10-22)。
     private void AppendTerminalFuncDeclarations(StringBuilder builder) {
-        if(func1 is null) {
+        var functions = new[]{ func1,func2 }.OfType<FuncFragment>().ToArray();
+        if(functions.Length==0) {
             return;
         }
-        var hoisted = this.HoistedLocalDeclarations(func1);
+        var hoisted = this.HoistedLocalDeclarations(functions);
         if(!string.IsNullOrEmpty(hoisted)) {
             builder.AppendLine(hoisted);
         }
-        var staticDelegates = this.StaticDelegateLocalDeclarations(func1);
+        var staticDelegates = this.StaticDelegateLocalDeclarations(functions);
         if(!string.IsNullOrEmpty(staticDelegates)) {
             builder.AppendLine(staticDelegates);
         }
@@ -2976,6 +2977,7 @@ if({{arrayExprFod}}.Length==0) {
             compOp=">0";
         }
         var builder = new StringBuilder();
+        this.AppendTerminalFuncDeclarations(builder);
         builder.AppendLine($"{actualTypeName} {actualVariableName};");
         builder.AppendLine($"using(var {sourceName}={sourceExpression}) {{");
         builder.AppendLine($"    var {spanName}={directSpanExpression};");
@@ -3042,6 +3044,7 @@ if({{arrayExprFod}}.Length==0) {
         var accName = $"__acc{this.result}";
         var nextAccName = $"__nextAcc{this.result}";
         var builder = new StringBuilder();
+        this.AppendTerminalFuncDeclarations(builder);
         builder.AppendLine($"{actualTypeName} {actualVariableName};");
         builder.AppendLine($"using(var {sourceName}={sourceExpression}) {{");
         builder.AppendLine($"    var {spanName}={directSpanExpression};");
@@ -5101,6 +5104,8 @@ if({{arrayExprFod}}.Length==0) {
             }
         }
 
+        this.AppendTerminalFuncDeclarations(builder);
+
         var listBufferName = $"__consumeList{this.result}";
         var poolBufferName = $"__consumePoolBuffer{this.result}";
         var poolCountName = $"__consumePoolCount{this.result}";
@@ -5758,6 +5763,7 @@ if({{arrayExprFod}}.Length==0) {
             var itemName = $"__dItem{this.result}";
             var keyName = $"__dKey{this.result}";
             var valName = $"__dVal{this.result}";
+            this.AppendTerminalFuncDeclarations(builder);
             builder.AppendLine($"using var {eName}={pipeline.GetEnumeratorExpression};");
             builder.AppendLine($"{actualTypeName} {actualVariableName};");
             builder.AppendLine($"if({eName}.TryGetNonEnumeratedCount(out var __count{this.result})) {{");
@@ -5789,10 +5795,7 @@ if({{arrayExprFod}}.Length==0) {
     private string RenderFallbackScalarFromEnumerator(string actualVariableName, string actualTypeName) {
         var builder = new StringBuilder();
         // 終端の関数は FuncAssignStatic で呼ぶので、デリゲートのまま呼ぶもの(カウンタ版など)は局所変数で受ける。
-        var terminalDelegates = this.StaticDelegateLocalDeclarations(new[]{func1,func2}.OfType<FuncFragment>().ToArray());
-        if(!string.IsNullOrEmpty(terminalDelegates)) {
-            builder.AppendLine(terminalDelegates);
-        }
+        this.AppendTerminalFuncDeclarations(builder);
         var enumName = this.EnumeratorName();
         var itemVar = $"__item{this.result}";
         builder.AppendLine($"{actualTypeName} {actualVariableName}=default!;");

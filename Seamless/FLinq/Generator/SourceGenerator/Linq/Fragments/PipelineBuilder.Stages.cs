@@ -736,11 +736,10 @@ internal static partial class PipelineBuilder {
             if(stage.ThirdFunc is LambdaFunc selectFunc&&GroupBySupport.SelectIgnoresGroup(selectFunc)) {
                 var groupParam = selectFunc.ParameterNames[0];
                 var newParamName = "__k";
-                var replacedBody = System.Text.RegularExpressions.Regex.Replace(
+                var replacedBody = GeneratedTextReferences.Replace(
                     selectFunc.InlineBody,
                     $@"\b{System.Text.RegularExpressions.Regex.Escape(groupParam)}\.Key\b",
-                    newParamName,
-                    System.Text.RegularExpressions.RegexOptions.CultureInvariant);
+                    newParamName);
 
                 var resultFromKey = new LambdaFunc {
                     ReturnTypeName=selectFunc.ReturnTypeName,

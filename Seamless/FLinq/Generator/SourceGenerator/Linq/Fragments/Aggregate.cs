@@ -54,6 +54,7 @@ internal class Aggregate_func(int 番号,Enumerable source,FuncFragment func):Sc
             (indent,itemName) => this.FuncAssignInlineIndented(indent,func,nameof(func),funcVar,this.result,this.result,itemName));
         return $$"""
             {{destType}} {{destVar}};
+            {{this.HoistedLocalDeclarations(func)}}
             {{funcSetup}}
             using(var {{srcVar}}={{srcExpr}}){
                 {{fold}}
@@ -144,6 +145,7 @@ internal class Aggregate_seed_func(int 番号,Enumerable source,string seed,Func
             (indent,itemName) => this.FuncAssignInlineIndented(indent,func,nameof(func),funcVar,this.result,this.result,itemName));
         return $$"""
             {{destType}} {{destVar}};
+            {{this.HoistedLocalDeclarations(func)}}
             {{funcSetup}}
             using(var {{srcVar}}={{srcExpr}}){
                 var {{this.result}} = {{seed}};
@@ -226,6 +228,7 @@ internal class Aggregate_seed_func_resultSelector(int 番号,Enumerable source,s
         if(source is RangeRoot range&&resultSelectorSetup is not null&&RangeArithmeticOptimizer.IsAccumulatorPlusElement(func)) {
             return $$"""
                 {{destType}} {{destVar}};
+                {{this.HoistedLocalDeclarations(resultSelector)}}
                 {{resultSelectorSetup}}
                 {{RangeArithmeticOptimizer.RenderSeededSum(range,番号,this.result,func.ReturnTypeName,seed)}}
                 {{this.FuncAssignInlineIndented("",resultSelector,nameof(resultSelector),resultSelectorVar,destVar,this.result)}}
@@ -241,6 +244,7 @@ internal class Aggregate_seed_func_resultSelector(int 番号,Enumerable source,s
             (indent,itemName) => this.FuncAssignInlineIndented(indent,func,nameof(func),funcVar,this.result,this.result,itemName));
         return $$"""
             {{destType}} {{destVar}};
+            {{this.HoistedLocalDeclarations(func,resultSelector)}}
             {{funcSetup}}
             {{resultSelectorSetup}}
             using(var {{srcVar}}={{srcExpr}}){

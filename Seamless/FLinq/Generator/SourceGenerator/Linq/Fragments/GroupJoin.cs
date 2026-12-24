@@ -45,10 +45,10 @@ internal class GroupJoin(int 番号,Enumerable outer,Enumerable inner,FuncFragme
             var groupParam = this.resultSelector.ParameterNames[1];
             var outerParam = this.resultSelector.ParameterNames[0];
             var expr = inlineBody!;
-            var replaced = global::System.Text.RegularExpressions.Regex.Replace(expr, @"\b" + global::System.Text.RegularExpressions.Regex.Escape(groupParam) + @"\.Count\(\)", matches);
-            replaced = global::System.Text.RegularExpressions.Regex.Replace(replaced, @"global::System\.Linq\.Enumerable\.Count(?:<[^>]+>)?\(" + global::System.Text.RegularExpressions.Regex.Escape(groupParam) + @"\)", matches);
-            replaced = global::System.Text.RegularExpressions.Regex.Replace(replaced, @"\b" + global::System.Text.RegularExpressions.Regex.Escape(groupParam) + @"\.LongCount\(\)", $"((long){matches})");
-            replaced = global::System.Text.RegularExpressions.Regex.Replace(replaced, @"global::System\.Linq\.Enumerable\.LongCount(?:<[^>]+>)?\(" + global::System.Text.RegularExpressions.Regex.Escape(groupParam) + @"\)", $"((long){matches})");
+            var replaced = GeneratedTextReferences.Replace(expr, @"\b" + global::System.Text.RegularExpressions.Regex.Escape(groupParam) + @"\.Count\(\)", matches);
+            replaced = GeneratedTextReferences.Replace(replaced, @"global::System\.Linq\.Enumerable\.Count(?:<[^>]+>)?\(" + global::System.Text.RegularExpressions.Regex.Escape(groupParam) + @"\)", matches);
+            replaced = GeneratedTextReferences.Replace(replaced, @"\b" + global::System.Text.RegularExpressions.Regex.Escape(groupParam) + @"\.LongCount\(\)", $"((long){matches})");
+            replaced = GeneratedTextReferences.Replace(replaced, @"global::System\.Linq\.Enumerable\.LongCount(?:<[^>]+>)?\(" + global::System.Text.RegularExpressions.Regex.Escape(groupParam) + @"\)", $"((long){matches})");
             if (!replaced.Contains(groupParam)) {
                 expr = FuncFragment.ReplaceParameterReference(replaced, outerParam, outerItem);
                 selectResult = $"var {matches} = (uint)({outerKeyName} - ({range.Minimum})) < (uint){counts}.Length ? {counts}[{outerKeyName} - ({range.Minimum})] : 0;\n"
@@ -250,10 +250,10 @@ internal class GroupJoin(int 番号,Enumerable outer,Enumerable inner,FuncFragme
             var groupParam = this.resultSelector.ParameterNames[1];
             var outerParam = this.resultSelector.ParameterNames[0];
             var expr = inlineBody!;
-            var replaced = global::System.Text.RegularExpressions.Regex.Replace(expr, @"\b" + global::System.Text.RegularExpressions.Regex.Escape(groupParam) + @"\.Count\(\)", matchesName);
-            replaced = global::System.Text.RegularExpressions.Regex.Replace(replaced, @"global::System\.Linq\.Enumerable\.Count(?:<[^>]+>)?\(" + global::System.Text.RegularExpressions.Regex.Escape(groupParam) + @"\)", matchesName);
-            replaced = global::System.Text.RegularExpressions.Regex.Replace(replaced, @"\b" + global::System.Text.RegularExpressions.Regex.Escape(groupParam) + @"\.LongCount\(\)", $"((long){matchesName})");
-            replaced = global::System.Text.RegularExpressions.Regex.Replace(replaced, @"global::System\.Linq\.Enumerable\.LongCount(?:<[^>]+>)?\(" + global::System.Text.RegularExpressions.Regex.Escape(groupParam) + @"\)", $"((long){matchesName})");
+            var replaced = GeneratedTextReferences.Replace(expr, @"\b" + global::System.Text.RegularExpressions.Regex.Escape(groupParam) + @"\.Count\(\)", matchesName);
+            replaced = GeneratedTextReferences.Replace(replaced, @"global::System\.Linq\.Enumerable\.Count(?:<[^>]+>)?\(" + global::System.Text.RegularExpressions.Regex.Escape(groupParam) + @"\)", matchesName);
+            replaced = GeneratedTextReferences.Replace(replaced, @"\b" + global::System.Text.RegularExpressions.Regex.Escape(groupParam) + @"\.LongCount\(\)", $"((long){matchesName})");
+            replaced = GeneratedTextReferences.Replace(replaced, @"global::System\.Linq\.Enumerable\.LongCount(?:<[^>]+>)?\(" + global::System.Text.RegularExpressions.Regex.Escape(groupParam) + @"\)", $"((long){matchesName})");
             if (!replaced.Contains(groupParam)) {
                 expr = FuncFragment.ReplaceParameterReference(replaced, outerParam, outerItemName);
                 selectAssign = $"{resultItemName} = {expr};";

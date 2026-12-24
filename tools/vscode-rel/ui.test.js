@@ -25,3 +25,43 @@ test('時刻までの件数・中央値・時間の文を正しく読む', async
     assert.deepEqual([中央値([]), 中央値([3]), 中央値([4, 1, 3]), 中央値([4, 1])], [null, 3, 3, 2.5]);
     assert.deepEqual(['00:00:00.1410005', '1.00:00:01', '-00:00:01', '不明', null].map(文 => ミリ秒(文)?.toFixed(4)), ['141.0005', '86401000.0000', '-1000.0000', undefined, undefined]);
 });
+
+/** 画面の部品が使う範囲だけの、とても小さい DOM。 */
+class 仮の要素 {
+    constructor(種類) {
+        this.種類 = 種類;
+        this.子 = [];
+        this.classList = { add() {} };
+        this.style = {};
+    }
+    addEventListener() {}
+    setAttribute() {}
+    append(...子) { this.子.push(...子); }
+    replaceChildren(...子) { this.子 = 子; }
+    get 全部() { return this.子.flatMap(子 => 子 instanceof 仮の要素 ? [子, ...子.全部] : []); }
+    get 文() { return [this.textContent, ...this.子.map(子 => 子 instanceof 仮の要素 ? 子.文 : String(子))].filter(Boolean).join(' '); }
+}
+
+test('手続きは引数・戻り値・本文を出し、実行ボタンを出さない。関数には実行ボタンを出す', async () => {
+    const 前 = [globalThis.document, globalThis.chrome];
+    globalThis.document = { createElement: 種類 => new 仮の要素(種類) };
+    globalThis.chrome = { webview: { addEventListener() {}, postMessage() {} } };
+    try {
+        const { 画面 } = await import('./ui/views/data.js');
+        const 描く = async (種類, 詳細) => {
+            const 場所 = new 仮の要素('div');
+            await 画面.対象.描く(場所, { 名: 'dbo.物', id: '物', 種類 }, {
+                DB: async () => ({ id: 'db:1', name: 'Shop', version: 1 }),
+                要求: async () => ({ columns: [], keyMembers: [], parameters: [{ name: 'minimum', type: 'System.Int32' }], ...詳細 })
+            });
+            return { 文: 場所.文, ボタン: 場所.全部.filter(({ 種類: 名 }) => 名 === 'button').map(({ 文 }) => 文) };
+        };
+        const 手続き = await 描く('StoredProcedure', { returnType: 'System.Int64', viewSource: { originalCSharp: 'public long CountRows(int minimum)=>0;' } });
+        assert.deepEqual(手続き.ボタン, []);
+        assert.match(手続き.文, /実行できません.*引数.*minimum.*System\.Int32.*戻り値.*System\.Int64.*元の C#.*CountRows/s);
+        assert.match((await 描く('StoredProcedure', { returnType: undefined, parameters: [] })).文, /引数 ありません。 戻り値 なし/);
+        assert.deepEqual((await 描く('ScalarFunction', { returnType: 'System.Int32' })).ボタン, ['実行']);
+    } finally {
+        [globalThis.document, globalThis.chrome] = 前;
+    }
+});
