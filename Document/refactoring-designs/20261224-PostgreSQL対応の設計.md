@@ -1,10 +1,10 @@
-# PostgreSQL を足す実装の設計（下書き）
+# PostgreSQL・MySQL・Oracle を足す実装の設計
 
-2026-12-24。まだ実装していない。「案」は未決で、試して合わなければ変える。決まりの設計書は
+2026-12-24 に PostgreSQL 向けに書き、2026-12-25 に MySQL と Oracle も受け止められる形へ直した。段A は枝 `db/root` で実装した（画面の A4 は段C で行う）。段B の B1 は始めたところ。「案」は未決で、試して合わなければ変える。決まりの設計書は
 `G:\GitHub\Seamless\Document\refactoring-designs\20261224-素直なCSharpへの変換.md`。
 この文書はその「進め方」5 と 6 を、担当者に分けられる大きさまで割ったもの。
 
-- **事実**: 2026-12-24 の作業ツリーのソースを読んで確かめたこと。行番号はその時点のもの。別の担当が編集中なのでずれる。
+- **事実**: 2026-12-24 の作業ツリーのソースを読んで確かめたこと。行番号はその時点のもの。その後の変更でずれる。
 - **下調べ**: 5つの下調べの報告にあり、私は実行して確かめていないこと。
 - **案**: 私の設計判断。試していない。
 - この設計のための組み立て、試験、SQL の実行、DB への接続は行っていない。
@@ -15,10 +15,10 @@
 
 ## 1. 結論
 
-1. 作業は3段に分ける。**段A** は今の動きを変えずに差し込み口を作る。**段B** は PostgreSQL の新しいファイルだけを書く。**段C** で登録し、画面に出す。
+1. 作業は3段に分ける。**段A** は今の動きを変えずに差し込み口を作る（ルートの担当だけが行う）。**段B** は製品ごとの新しいファイルだけを書く（製品ごとの担当が、枝 `db/postgresql`、`db/mysql`、`db/oracle` で行う）。**段C** で登録し、画面に出す。
 2. 段A が終わるまで段B の組み立ては通らない。ただし段B は、4章の型の署名が決まれば書き始められる。
-3. **段A は今すぐ始められない。** 触るファイルの多くが、いま別の担当の未コミットの変更を持つ。先にその変更を1つのコミットにまとめる必要がある。
-4. PostgreSQL は、取り込みと書き出しの両方が合格するまで登録の配列に入れない。途中の状態は画面に出ない。
+3. 段A は、1つ分けるごとに7つの見本の DB の出力（SQL 全文、断った理由、取り込んだ C#）を前と比べ、1文字も変わらないことを確かめる。動きを変える直し（失敗の理由の文、登録済み接続のパスワードなど）は混ぜず、後で別のコミットにする。
+4. どの製品も、取り込みと書き出しの両方が合格するまで登録の配列に入れない。途中の状態は画面に出ない。
 5. 始める前に要る許可が2つある。部品 pgsqlparser の取得と、試験用 PostgreSQL の用意（8章）。
 
 ---
@@ -28,13 +28,13 @@
 | # | 食い違い | コードで確かめた事実 | 解決（案） |
 |---|---|---|---|
 | 1 | 製品1つを表す型の名前が3通り（ExternalDatabaseProduct、ExternalVendor、小さな一覧） | 画面の契約 `…\SeamlessManager\ExternalTransferContracts.cs` は Client に入り、Database からは見えない。`…\Database\Server\Server.csproj:28` は `…\SeamlessManager\Server\**` を Server に入れ、Database の内部の型は Server に公開済み（`…\Database\Database.csproj:15`） | 登録は Server 側の **`ExternalVendor`** 1つだけ。目録の読み取り、行の読み取り、方言、書き出しは Database 側に置き、`ExternalVendor` が束ねる |
-| 2 | 製品の列挙が2つ | `SqlVendor{SqlServer,MySql}`（`…\Database\Rdbms\NativeDatabaseDefinition.cs:225`）と `SqlDialect{SqlServer,MySql,PostgreSql}`（`…\Database\Query\SqlSyntax.cs:3`） | `SqlVendor` に PostgreSql を足す。書く側は SqlVendor、読む側は SqlDialect。`SqlVendor` は多くの試験が使い、その一部は編集中なので、1つにまとめるのは後の片付けにする |
+| 2 | 製品の列挙が2つ | `SqlVendor{SqlServer,MySql}`（`…\Database\Rdbms\NativeDatabaseDefinition.cs:225`）と `SqlDialect{SqlServer,MySql,PostgreSql}`（`…\Database\Query\SqlSyntax.cs:3`） | `SqlVendor` に PostgreSql と Oracle、`SqlDialect` に Oracle を足す（済み）。まだ書けない製品は理由を出して断り、ほかの製品の形で代用しない。書く側は SqlVendor、読む側は SqlDialect。`SqlVendor` は多くの試験が使うので、1つにまとめるのは後の片付けにする |
 | 3 | 照合順序の扱い（名前を足す／列に付けない） | 下の 2-1 | 列には必ず名前を付ける。後ろの空白も区別する **`Ordinal`** を SqlCollation に1つ足す |
-| 4 | timestamptz は取り込めるが、書き出しは datetimeoffset を断る | 書き出しは DB の C# の型から目録を作り直す（`…\Database\Transfer\SeamlessCatalogReader.cs:517-572`）。元の製品 `SqlOrigin` を入れるのは SqlServerCatalogReader.cs:137 だけで、SeamlessCatalogReader は入れない。つまり今は元の型が分からない | 戻せない型にだけ列の属性 `[SourceType("timestamptz")]` を付ける。属性がある列は元の型へ戻す。無い datetimeoffset は断る |
+| 4 | timestamptz は取り込めるが、書き出しは datetimeoffset を断る | 書き出しは DB の C# の型から目録を作り直す（`…\Database\Transfer\SeamlessCatalogReader.cs:517-572`）。元の製品 `SqlOrigin` を入れるのは SqlServerCatalogReader.cs:137 だけで、SeamlessCatalogReader は入れない。つまり今は元の型が分からない | 列に元の製品の型名を付けない。真ん中の C# は製品を知らないままにする。元の型の名前は取り込みの記録と下見のお知らせにだけ残す。`DateTimeOffset` の列を時差の無い型へ書くと時差が消えるので、書けるかどうかは製品ごとの書き手が決め、消えるなら断る（利用者の判断が要る。7章） |
 | 5 | 同じ意味の並びを各製品へ書けばよい、という前提 | `…\Database\Compilation\NativeDatabaseCompiler.PlainExpressions.cs` は、SQL Server が自分で切り捨てる桁と同じなら C# の `Math.Round` を消して `Divide` だけにする | 意味の並びは **SQL Server の型規則で定義されたもの**と明記する。PostgreSQL の書き手は式の型を求め直し、切り捨てを足す。だから `NativeExpressionTypes` は必須 |
 | 6 | 小数の割り算の書き方が2通り | 下調べ pg-semantics の計算 | `a の全桁 + b の小数桁 + 結果の桁 ≦ 16` なら `trunc(a/b,桁)`。それ以外は `div(a*10^桁,b)*10^-桁` |
 | 7 | TRY/CATCH の扱い（2形だけ／文ごとに分ける） | PostgreSQL の EXCEPTION は、その区間の書き込みを全部取り消す（下調べ） | 最初は2形だけ。(a) 書き込みが最大1文で、それが TRY の最後。(b) TRY の中で始めた取引を、CATCH の最初で全部取り消す。文ごとに分ける形は後で足す |
-| 8 | 手続きの訳の差し込み口 | `…\Database\Rdbms\CSharpDatabaseGenerator.cs:108-131` と `.Views.cs:50,67,107-111` が `Translator is SqlServerViewTranslator` で分かれ、`.Views.cs:502` 付近が `ProcedureTranslator.Translate` を直に呼ぶ | 内部の口 `IImportTranslator` を1つ作り、型の名前での分岐をなくす |
+| 8 | 手続きの訳の差し込み口 | `…\Database\Rdbms\CSharpDatabaseGenerator.cs:108-131` と `.Views.cs:50,67,107-111` が `Translator is SqlServerViewTranslator` で分かれ、`.Views.cs:502` 付近が `ProcedureTranslator.Translate` を直に呼ぶ | `IViewTranslator` に内部の口を足し、型の名前での分岐をなくした（4-6） |
 | 9 | 途中まで取り込む一時表を、読み取り専用の取引の中に作る | 今の SqlServerImportSource は1つの取引の中で `SELECT … INTO #表` をする | PostgreSQL の読み取り専用の取引では表を作れない（一時表への追加と削除はできる）。**一時表は取引を始める前に作る**。私の知識なので、実物で最初に確かめる |
 | 10 | SqlParserCS で SQL を読む／pgsqlparser で読む | 下調べの実測で SqlParserCS は22例中19例。PL/pgSQL は読めない | SQL は pgsqlparser、PL/pgSQL は字句だけ pgsqlparser に任せて自作の読み取り器で読む。取得の許可が出なければ、ビューも手続きも止まる |
 
@@ -65,13 +65,13 @@
 
 ```
 画面(VS Code / Visual Studio)
-   │ externalProducts / externalConnect / previewSchema / importSchema / previewExport / export
+   │ externalConnect / previewSchema / importSchema / previewExport / export
 ExternalTransferService(Server)
    │ ExternalVendor.Get(provider)          ← 製品の分岐はここだけ
    ├─ SqlServerVendor
    └─ PostgreSqlVendor                     ← 段C で配列に入れる
         ├─ 取り込み: PostgreSqlCatalogReader → DatabaseCatalog → CSharpDatabaseGenerator
-        │            PostgreSqlTranslator(IImportTranslator) → Bound の木 → CSharpEmitter
+        │            PostgreSqlViewTranslator(IViewTranslator) → Bound の木 → CSharpEmitter
         │            PostgreSqlImportSource(IExternalImportSource)
         └─ 書き出し: PostgreSqlDatabaseExporter(DatabaseExporter)
                      PublishedSqlObjects → NativeDatabaseCompiler → SqlWriter(PostgreSqlWriter)
@@ -88,289 +88,125 @@ ExternalTransferService(Server)
 
 ### 4-1. 書く側（持ち主 A1）
 
-```csharp
-namespace Seamless.Database.Compilation;
+実装したもの（`…\Database\Compilation\SqlWriter.cs`）。
 
-/// 意味の並びを1つの製品の SQL に書く。1つのオブジェクトごとに新しく作る(途中の状態を持つため)。
-internal abstract class SqlWriter{
-    internal static SqlWriter For(SqlVendor vendor,NativeExpressionTypes types);
-    internal abstract SqlVendor Vendor{get;}
-    internal abstract string Quote(string name);
-    internal abstract string Relation(string schema,string name);
-    internal abstract string ColumnType(NativeColumn column);
-    internal abstract string Select(NativeQuery query);                       // 今の SelectSql
-    internal abstract string Scalar(NativeScalarFunction definition);         // 今の ScalarSql
-    internal abstract IReadOnlyList<string> Object(NativeQueryDefinition definition,
-        IReadOnlyList<NativeQueryDefinition> queries);                        // 今の ObjectSql。1つの定義が複数の文になってよい
-    // 書けないものは NotSupportedException(平易な日本語の理由)。今と同じ。
-}
+- `SqlWriter` には、どの製品でも同じ組み立て方だけを置く。`SqlServerWriter`（`…\Database\SqlServer\`）、`MySqlWriter`（`…\Database\MySql\`）が、違う所だけを書く。書けない形は `NotSupportedException` で断る。
+- 書き方の違いは、上書きするメソッドにする。`Quote`、`Relation`、`Type`、`Literal`、`Parameter`、`Conversion`、`Operator`、`Compare`（文字の比べ方）、`SameText`、`RowLimit`（先頭の行。前に書く文と後ろに書く文の組）、`As`（Oracle は表の別名に AS を付けられない）、`NullOrder`（NULL の並ぶ位置）、`CountFunction`、`AggregateFunction`。
+- 書けるかどうかの違いは `Supports(SqlFeature)` で答える（結合、集合演算、ROLLUP、先頭の行の指定など）。
+- `Routine` と `Scalar` は**文の並び**を返す。1つの定義が複数の文になる製品がある（PostgreSQL の制約の後付け、Oracle のパッケージと本体、MySQL の決まりの指定など）。
+- SQL Server 専用の手続き26種（`VendorSqlGenerator.ObjectSql` の前半）は、ほかの製品では「SQL Server 専用」と断る。
 
-/// 式の結果の型を、SQL Server の型規則(SqlTypeRules)で求める。
-internal sealed class NativeExpressionTypes(DatabaseCatalog catalog,
-    IReadOnlyCollection<NativeQueryDefinition> queries,IReadOnlyCollection<NativeScalarFunction> functions){
-    internal SqlTypeDescriptor Of(NativeExpression expression,NativeTypeScope scope); // 決められなければ NotSupportedException
-    internal NativeTypeScope ScopeOf(NativeQuery query,NativeTypeScope? outer=null);
-}
-internal sealed record NativeTypeScope(IReadOnlyDictionary<string,SqlTypeDescriptor> Columns,
-    IReadOnlyDictionary<string,SqlTypeDescriptor> Variables,NativeTypeScope? Outer);
-```
+`…\Database\Compilation\NativeExpressionTypes.cs` は、意味の並びの式ごとに「SQL Server で計算したときの型」を求める。PostgreSQL・MySQL・Oracle の書き手が共通に使う。2026-12-25 の時点では書いただけで、組み立ては通るが、試験はまだ無く、どこからも使っていない。
 
-A1 は `NativeExpressionTypes` の**署名と空の中身**だけを作る。SQL Server の書き手は使わない。中身は B1 が書く。
+- `NativeTypeSource`: 列の本当の型を目録から引く。`NativeColumn` だけでは、money、文字の長さ、日時の桁が足りない。目録の無い `VendorSqlGenerator.Generate` では、分かる分だけを使う。
+- `NativeExpressionTypes`: 先に `Variables`（引数と変数の型）を入れ、`Query`・`Rows`・`Of` で定義を1回たどる。書くときは `Find` か `Get` で引く。`Get` は、型が決まらなければ理由を付けて断る。
+- 文字の照合順序は、列から決まるものだけに付ける。定数、引数、関数で作った文字には付けない。
 
-### 4-2. 書き出し（持ち主 A3）
+### 4-2. 書き出し（実装済み）
 
-```csharp
-namespace Seamless.Database.Transfer;
+- 型は `Seamless/Database/Transfer/DatabaseExporter.cs`。`DatabaseExporter` が、名前の確認、下見（`Prepare`）、DB への書き出し（`ExportAsync`）、SQL ファイルへの書き出し（`WriteScriptAsync`）を持つ。
+- 下見では、書けない物を1件ずつ `ExportFailure` に入れて続ける。書けるが動きが変わる所は `DatabaseExportPlan.Differences` に入れる。
+- SQL Server の実装は `SqlServerExporter`。公開の `SqlServerDatabaseExporter` を呼ぶ。
+- 公開した表の行は `ExportRowReader` で読む。どの製品も、同じ時点の中身を1行ずつ受け取れる。
 
-internal sealed record DatabaseExportOptions(string ConnectionString,string DatabaseName){
-    internal bool SchemaOnly{get;init;}
-    internal IReadOnlyCollection<string> ExcludedTables{get;init;}=[];
-    internal IReadOnlyCollection<string> ExcludedViews{get;init;}=[];
-    internal string? DataDirectory{get;init;}   // SQL Server だけが使う
-}
-internal abstract record DatabaseExportPlan(IReadOnlyList<ExportTable> Tables,IReadOnlyList<CompatibilityIssue> Issues);
-internal abstract class DatabaseExporter{
-    internal abstract void ValidateName(string database);
-    /// failures が null でなければ、書けないオブジェクトを1件ずつ集めて続ける。
-    internal abstract DatabaseExportPlan Prepare(SeamlessCatalog catalog,DatabaseExportOptions options,Type database,
-        CancellationToken token,ICollection<ExportFailure>? failures=null);
-    internal abstract Task<IReadOnlyDictionary<string,long>> ExportAsync(DatabaseContainer database,DatabaseExportPlan plan,
-        DatabaseExportOptions options,IProgress<GeneratedTableLoadProgress>? progress,Action? finalizing,CancellationToken token);
-    internal abstract Task WriteScriptAsync(DatabaseContainer database,DatabaseExportPlan plan,string destination,
-        DatabaseExportOptions options,IProgress<GeneratedTableLoadProgress>? progress,Action? finalizing,CancellationToken token);
-}
-internal sealed record ExportFailure(string? Object,string Reason);  // 今の「名前 — 理由」の文字列を分けたもの
-```
+### 4-3. 行の取り込み（実装済み）
 
-`SqlServerDatabaseExporter` は公開の静的クラスのまま残す。新しい `SqlServerExporter:DatabaseExporter` から呼ぶ。
-行を読む `RowReader`（今は `…\Database\SqlServer\SqlServerDatabaseExporter.cs` の中の private）は `…\Database\Transfer\ExportRowReader.cs` へ出して共有する。
+- 型は `Seamless/Database/Transfer/IExternalImportSource.cs`。途中で止めたときに、そこまでの行だけを取り込むための操作を含む。
+- 行を先に写す場所は、その接続だけが使い、接続を閉じれば消える所にする（SQL Server では一時表）。
 
-### 4-3. 行の取り込み（持ち主 A3）
+### 4-4. 製品の登録（実装済み）
 
-```csharp
-namespace Seamless.Database.Transfer;
+- 型は `Seamless/SeamlessManager/Server/ExternalVendor.cs`。接続の確認、DB の一覧、目録、行数の目安、大きさの見積もり、行の読み取り、書き出し、書き出し先の確認を、製品ごとに実装する。
+- 画面で選べる製品は `ExternalVendor.All` に入れた物だけ。取り込みと書き出しの両方が合格するまで入れない。試験では、`ExternalTransferService` に製品の一覧を渡して使う。
+- `ExternalEndpoint.ConnectionString` だけがパスワードを含む。下見のしるしには `PublicText` を使う。
+- 目録を読んだときに取り込めないと分かった所は、`DatabaseCatalog.ImportIssues` に理由を入れる。黙って落とさない。
+- 1行の大きさの見積もりは、`SqlServerImportSizer.Calculate` に、符号化した行の上限と行数を渡して作る。
 
-internal interface IExternalImportSource:IDatabaseImportSource,IDisposable{
-    long RowsRead{get;}
-    long CapturedRows{get;}
-    IReadOnlyDictionary<string,long> RowsReadByTable{get;}
-    void StageForImport(DatabaseCatalog catalog,Func<bool> stop,Action<string,long> progress,CancellationToken token,Action<string>? completed=null);
-    void InterruptCapturedReadWhen(Func<bool> interrupt);
-    void KeepReadPrefix(CancellationToken token);
-    long MissingReferences(string schema,string table,ForeignKeyCatalog key,CancellationToken token);
-    void Complete();
-}
-```
+### 4-5. 画面との契約
 
-中身は今の `…\Database\SqlServer\SqlServerImportSource.cs` にあるものと同じ。同クラスは公開で、メソッドは internal なので、明示的な実装にする。
+- 要求の形は変えない。`ExternalConnectionRequest` の `Provider` で製品を選び、`ConnectionString` にパスワードを除いた接続の文、`Password` にパスワードを入れる。
+- 製品ごとの入力欄と、接続の文の組み立ては、`tools/vscode-rel/ui/connection.js` に1か所で持つ。今も SQL Server の接続の文はここで作っている。
+- Server は、受け取った接続の文を `ExternalVendor.Resolve` で必ず調べる。パスワードが入っていれば断る。
+- 公開済みの古い Server は、知らない製品を「対応している製品は … だけです。」と断る。画面はその文をそのまま出す。
 
-### 4-4. 製品の登録（持ち主 A3）
+### 4-6. 取り込みの訳（実装済み）
 
-```csharp
-namespace Seamless.Management.Server;
+- 型は `Seamless/Database/Rdbms/ViewTranslation.cs` の `IViewTranslator`。ビュー、値を返す関数、行の集まりを返す関数、手続きを、それぞれ C# の本体へ訳す。訳せなければ理由を返す。
+- 部品は、目録の `SqlOrigin` の製品で選ぶ（`IViewTranslator.For`）。Gateway が目録から C# を作り直すときも同じ部品になる。製品を足したら、ここへ1行足す。
+- **既定値、CHECK、計算列は、訳の部品では扱わない。** 製品ごとの目録の読み取り部が、自分の SQL を `SqlServerConstraintExpression`（式の木）へ直し、`DefaultExpression`・`Expression`・`ComputedExpression` に入れる。対応する `…Definition` の文字には、式の木の `ToSql()` を入れる。式の木で書けない物は `ImportIssues` に入れて外す。こうすると、C# を作る側と、公開後の検査は、どの製品でも同じになる。
+- SQL Server だけの専用の読み取り（手続きのひな形など）は、`Dialect` が SQL Server のときだけ動く。
 
-internal abstract class ExternalVendor{
-    internal static ExternalVendor[] All{get;}=[new SqlServerVendor()];       // 段C で PostgreSqlVendor を足す
-    internal static ExternalVendor Get(string provider);                      // 無ければ ManagementException("Unsupported")
-    internal abstract ExternalProduct Product{get;}                           // 画面へ渡す情報
-    internal abstract SqlDialect Dialect{get;}
+### 4-7. 目録
 
-    internal abstract ExternalEndpoint Resolve(ExternalConnectionRequest request,IExternalCredentialStore credentials);
-    internal abstract Task<string[]> DatabasesAsync(ExternalEndpoint endpoint,CancellationToken token);
-    internal abstract string? Explain(Exception error);                       // 失敗を平易な日本語へ。分からなければ null
-    internal abstract bool IsCancellation(Exception error);
+- `SqlTypeName` には、今までどおり SeamlessDB の中での型名（SQL Server の型名）を入れる。元の製品の型名は目録にも C# にも持たせない。
+- 目録は `SqlOrigin=new(DB名,その製品の SqlDialect)` を必ず入れる。PostgreSQL の目録は `DefaultCollation="Ordinal"`。MySQL と Oracle の比べ方は、それぞれの担当が実物で確かめて決める。
 
-    internal abstract IImportTranslator Translator{get;}
-    internal abstract Task<DatabaseCatalog> ReadCatalogAsync(ExternalEndpoint endpoint,string database,Action<string>? phase,CancellationToken token);
-    internal abstract Task<IReadOnlyDictionary<(string Schema,string Table),long>> EstimateRowsAsync(ExternalEndpoint endpoint,string database,CancellationToken token);
-    internal abstract IExternalImportSource OpenRows(ExternalEndpoint endpoint,string database,IReadOnlyList<GeneratedTableBinding> tables,bool pooling,CancellationToken token);
+### 4-8. 文字の比べ方（実装済み）
 
-    internal abstract DatabaseExporter Exporter{get;}
-    internal abstract Task<DatabaseExportNotice[]> CheckDestinationAsync(ExternalEndpoint endpoint,string database,DatabaseExportPlan plan,CancellationToken token);
-}
-/// PublicText はパスワードを含まない。下見のしるしと資格情報の名前にはこれを使う。
-internal sealed record ExternalEndpoint(string ConnectionString,string PublicText,string Server,string? UserName,bool IntegratedSecurity);
-```
+- `SqlCollation` に、SQL Server には無い `Ordinal` を足した。文字の符号単位の順に比べ、後ろの空白も区別する。
+- 後ろの空白を無視するかは `IgnoresTrailingSpaces` で決まる。SQL Server の照合順序はすべて `true`、`Ordinal` だけ `false`。
 
-`IExternalCredentialStore` は今ある型（`…\SeamlessManager\Server\ExternalCredentialStore.cs:7`）。
+### 4-9. 製品ごとに違う性質
 
-### 4-5. 画面との契約（持ち主 A3。使うのは A4）
+書き出しの共通の流れは、製品の名前を見ない。次の性質を `DatabaseExporter` に答えさせ、流れがそれに合わせる。
 
-`…\SeamlessManager\ExternalTransferContracts.cs` に足す。
+| 性質 | SQL Server | PostgreSQL | MySQL | Oracle | 共通の流れの合わせ方 |
+|---|---|---|---|---|---|
+| 1つの定義が複数の文になる | 無い | ある | ある | ある | 定義は常に文の並びで持つ。単一ファイルの区切り（`GO`、`;`、`DELIMITER`、`/`）は製品が書く |
+| 表を作る文が取引を確定する | しない | しない | する | する | 「全部を1つの取引で取り消す」を前提にしない。失敗したら、この処理が作った入れ物だけを消す |
+| 作る単位（書き出し先の入れ物） | DB | DB | DB（スキーマと同じ） | 利用者（スキーマ） | 「新しい入れ物を作る」「作った物だけ消す」を製品が行う。前からある物は消さない |
+| 空の文字列が NULL になる | ならない | ならない | ならない | なる | 行を書く前に、空の文字列を持つ列を製品が見つけて知らせる。止めるか変えるかは利用者の判断（7章） |
+| 行の集まりを返す関数 | ある | ある | 無い | ある（型の定義が先に要る） | 無い製品は、その関数と、それを読む定義を理由を出して断る |
+| スキーマの分け方 | DB の中 | DB の中 | 無い | 利用者ごと | 名前の作り方は `Relation` が決める。名前がぶつかる、長すぎるときは書く前に断る |
 
-```csharp
-public sealed record ExternalProduct(string Id,string Name,bool CanImport,bool CanExport,string[] VisualStudioProviders,ExternalField[] Fields);
-public sealed record ExternalField(string Id,string Label,string Kind,string? Value=null,string? Help=null,string? HiddenWhen=null,ExternalChoice[]? Choices=null);
-public sealed record ExternalChoice(string Value,string Label);
-// Kind は "text" "number" "password" "select" "check"。HiddenWhen は「欄=値」。
-
-public sealed record ExternalConnectionRequest(string Provider,string ConnectionString,string? Password=null,bool SavePassword=false){
-    /// 欄ごとの値。これがあるときは ConnectionString を空にする。接続文字列の組み立ては Server が行う。
-    public IReadOnlyDictionary<string,string>? Values{get;init;}
-}
-```
-
-- 新しい要求 `externalProducts` は引数なしで `ExternalProduct[]` を返す。ソリューションを開いていなくても使える（`externalConnect` と同じ場所）。
-- 要求は知らない項目を断る。公開済みの古い Server に新しい項目を送ると失敗する。`ConnectionString` で足りる製品には `Values` を送らない。PostgreSQL が使えない古い Server には「DB アプリを作り直してください」と出す。
-
-### 4-6. 取り込みの訳（持ち主 A2）
-
-```csharp
-namespace Seamless.Database.Rdbms;
-
-internal interface IImportTranslator:IViewTranslator{
-    SqlDialect Dialect{get;}
-    bool UseNamespaceReaders{get;}                                            // 今は型の名前で決めている
-    TranslatedRoutine Translate(RoutineCatalog routine,RoutineTranslationRequest request); // 訳せなければ Reason を入れる
-    string? DefaultValue(ColumnCatalog column);                               // 既定値の式を C# に。null は「訳せない」
-    string? Check(TableCatalog table,CheckConstraintCatalog constraint);      // CHECK を C# の条件に。null は「訳せない」
-}
-internal sealed record RoutineTranslationRequest(ViewTranslationRequest Views,IReadOnlyList<RoutineCatalog> Routines);
-internal sealed record TranslatedRoutine(string? Source,string? Reason,TranslatedProcedure? Procedure=null);
-```
-
-- `TranslatedRoutine.Source` は関数の宣言全体。手続きは今ある `TranslatedProcedure` をそのまま使う。
-- 関数の分は、今の TranslateStaticScalars と TranslateTableFunction（`…\Database\Rdbms\CSharpDatabaseGenerator.Views.cs:148`、`:200` 付近）の戻り値を持ち上げる。A2 が中身を見て、足りない項目をこの記録に足してから固定する。**この型だけは確定度が低い。**
-
-### 4-7. 目録と型の印（持ち主 A2）
-
-```csharp
-// DatabaseType に足す
-public string? SourceTypeName{get;init;}   // 元の製品の型名。"timestamptz"、"bpchar" など
-// 新しい属性。戻せない型の列だけに付く
-[AttributeUsage(AttributeTargets.Property)] public sealed class SourceTypeAttribute(string name):Attribute{public string Name{get;}=name;}
-```
-
-- `SqlTypeName` には、今までどおり SeamlessDB の中での型名（SQL Server の型名）を入れる。
-- PostgreSQL の目録は `SqlOrigin=new(DB名,SqlDialect.PostgreSql)`、`DefaultCollation="Ordinal"`。
-
-### 4-8. 文字の比べ方（持ち主 A5）
-
-```csharp
-// SqlCollation に足す
-public bool IgnoresTrailingSpaces{get;}            // "Ordinal" だけ false
-public static SqlCollation Ordinal{get;}=Get("Ordinal");
-```
+確かめていない製品の欄は、4つの担当の実物での確認で直す。
 
 ---
 
 ## 5. 作業の分け方
 
 **段A の A1〜A6 は、触る既存ファイルが重ならない。** 段B は新しいファイルだけを作る。
-「編集中」は、2026-12-24 時点で未コミットの変更があるファイル。
+行番号は 2026-12-24 時点のもの。
 
 ### 段0: 始める前（1人）
 
-1. 別の担当の変更をコミットしてもらう。
-2. 7つの DB（AdventureWorks2016、AdventureWorks2016_EXT、Northwind、pubs、TPC_C、WideWorldImporters、WideWorldImportersDW）について、今の SQL Server 向けの出力（表、ビュー、関数、手続きの SQL 全文と、断った理由の一覧）を D: のファイルに保存する。
+1. 別の担当の変更はコミット済み（`e4b3ded28`）。
+2. 7つの DB（AdventureWorks2016、AdventureWorks2016_EXT、Northwind、pubs、TPC_C、WideWorldImporters、WideWorldImportersDW）について、今の SQL Server 向けの出力（表、ビュー、関数、手続きの SQL 全文と、断った理由の一覧）を リポジトリの外（`F:\Seamless\baseline\`）に保存する。
 3. 同じ7つについて、取り込みで作る C# の全文も保存する。
 4. 段A の各作業は、終わるたびに 2 と 3 が**1文字も変わらない**ことを確かめる。これが段A の合格条件。
 
 ### 段A: 動きを変えずに分ける（並行できる）
 
-#### A1 SQL の書き手を製品ごとに分ける
+#### A1・A2・A3（実装済み）
 
-- **新しいファイル**
-  - `…\Database\Compilation\SqlWriter.cs`、`SqlServerWriter.cs`、`MySqlWriter.cs`、`NativeExpressionTypes.cs`（署名だけ）
-- **触る既存ファイル**
-  - `…\Database\Compilation\VendorSqlGenerator.cs`（編集中）
-  - `…\Database\Compilation\VendorSqlGenerator.StatementProcedures.cs`（未追跡）
-  - `…\Database\Compilation\PublishedSqlObjects.cs`（編集中）
-  - `…\Database\Rdbms\NativeDatabaseDefinition.cs`（編集中。SqlVendor に1つ足す）
-  - `…\Database\Tool\NativeDefinitionCommand.cs`
-- **すること**
-  - `Dialect` の中の `this.Server` の分岐46か所（`VendorSqlGenerator.cs` で数えた。編集中なので増減する）を、書き手ごとの上書きにする。
-  - `PublishedSqlObjects.ReadObjects` に `SqlVendor` を渡せるようにする。SQL を作る呼び出しは :160、:369、:514。引数の既定は SqlServer にし、呼ぶ側（A3 の SqlServerDatabaseExporter.cs）を触らずに済ませる。`:337` 付近は `SqlServerSchemaScript.Quote` を直に使うので、書き手の `Quote` に替える。
-  - 専用手続き26種（`ObjectSql` の前半）は SQL Server の書き手だけに置く。ほかの製品は「この手続きは SQL Server 専用」と断る。
-  - `RecursiveCteName="[__seamless_cte]"`、`"q.["` の検索、`\[Value\]` の正規表現は、囲み文字に頼っている。木を見る判定に直してから分ける。
-- **確かめ方**
-  - 実物なし: 段0 の比較。加えて `Tests\Database.Query.Tests\Compilation\NativeDatabaseCompiler.cs` の MySQL の出力も変わらないこと。
-  - 実物あり: SQL Server への往復の試験（`Tests\Database.Query.Tests\Verification\SqlServerExportRoundTrip.cs`、`ProcedureReturnTrip.cs`）。
+- A1: SQL の書き手を `SqlWriter` と製品ごとの実装に分けた（4-1）。
+- A2: 取り込んだ C# を作る側の製品の違いを `IViewTranslator` にまとめた（4-6）。
+- A3: 取り込みと書き出しのサービスを `ExternalVendor` に分けた（4-2〜4-4）。
+- 7つの DB で、取り込みの C#、目録、書き出しの SQL、断りの理由を分ける前と比べ、1文字も変わらないことを確かめた。
+- 残り: `RunExternalAsync`（`Program.IdeBridge.cs`）は、失敗の理由を利用者に見せていない。画面（A4）と一緒に直す。
 
-#### A2 C# を作る側の差し込み口
+#### A4 画面（段C で行う）
 
-- **新しいファイル**
-  - `…\Database\Rdbms\ImportTranslation.cs`（4-6 の型）、`…\Database\SourceTypeAttribute.cs`
-- **触る既存ファイル**
-  - `…\Database\Rdbms\ViewTranslation.cs`、`DatabaseType.cs`、`DatabaseCatalog.cs`
-  - `…\Database\Rdbms\CSharpDatabaseGenerator.cs`、`CSharpDatabaseGenerator.Views.cs`（編集中）、`CSharpDatabaseGenerator.Native.cs`
-  - `…\Database\SqlServer\SqlServerViewTranslator.cs`
-  - `…\Database\Transfer\SeamlessCatalogReader.cs`（属性を読む。:178-181 の既定の照合順序）
-- **すること**
-  - `Translator is SqlServerViewTranslator` の分岐を `IImportTranslator` の性質と呼び出しに替える。
-  - :37-39 の「訳の部品が無ければ SQL Server を使う」は、`SqlOrigin` が無いか SqlServer のときだけにする。ほかは例外。
-  - 既定値と CHECK を T-SQL として読む所（:357、:369、:706、:858、:1035、Native の :249、:256、:263。下調べの行番号）を、訳の部品へ移す。
-  - 指紋に `SourceTypeName` を混ぜる。**null のときは何も足さない**。足すと、今ある SQL Server の取り込みの指紋がすべて変わる。
-- **確かめ方**
-  - 実物なし: 段0 の C# の全文の比較。指紋が同じこと。
-  - 実物あり: SQL Server からの取り込みの試験（`Tests\Management.Tests\ExternalImport.cs`）。
+製品が1つの間は見た目が変わらないので、取り込みと書き出しの両方が合格してから、まとめて直す。
 
-#### A3 製品の登録と、取り込み・書き出しのサービス
+- **触る既存ファイル**（`tools/vscode-rel/` の下）: `ui/connection.js`、`ui/views/transfer.js`、`ui/views/create.js`、`ui/views/home.js`、`ui/menu.js`、`package.json`、`explorer.js`、`VisualStudio/SeamlessDbAppBridge.cs`、`VisualStudio/SeamlessDbToolWindow.cs`。ほかに `Template/SeamlessDB.md`。
+- 「SQL Server」の直書きを、選んだ製品の名前に替える。
+- Visual Studio の登録済み接続は、その製品に合うものだけ出す。
+- 前からの不具合も直す。登録済み接続にパスワードが入っていると必ず断られる。接続の文から抜き、`Password` へ移す。
+- **確かめ方**: `explorer.test.js` と `SeamlessDbApp.test.cs` に、製品ごとの接続の文を足す。両方の IDE の実際の画面で、接続から取り込みまで通す。
 
-- **新しいファイル**
-  - `…\SeamlessManager\Server\ExternalVendor.cs`、`SqlServerVendor.cs`
-  - `…\Database\Transfer\IExternalImportSource.cs`、`DatabaseExporter.cs`、`ExportRowReader.cs`
-  - `…\Database\SqlServer\SqlServerExporter.cs`
-- **触る既存ファイル**
-  - `…\SeamlessManager\ExternalTransferContracts.cs`
-  - `…\SeamlessManager\Server\ExternalTransferService.cs`（編集中）、`ManagementService.ExternalExport.cs`、`Program.IdeBridge.cs`（編集中）
-  - `…\Database\SqlServer\SqlServerImportSource.cs`、`SqlServerDatabaseExporter.cs`、`SqlServerDatabaseExporter.Script.cs`
-- **すること**
-  - 製品を直に使う所を `ExternalVendor` へ移す。ExternalTransferService.cs の :112-122、:200-251、:335、:468、:539、:640-752 と、ManagementService.ExternalExport.cs の PrepareExportAsync、ExportAsync。
-  - `GenerateImportedSource` に製品の訳の部品を渡す。
-  - `GatewayCatalog` の bit の置き換えは SQL Server だけのもの。PostgreSQL の boolean は最初から `DatabaseTypeKind.Boolean` にするので通っても変わらない。
-  - `RunExternalAsync`（Program.IdeBridge.cs:324-332 付近）は失敗の理由を捨てている。`ExternalVendor.Explain` の文を返す。今の文は `SQL Server への…` で固定。
-  - 書き出しの要求の製品は `Connection.Provider` を使う。ファイルへの書き出しには接続が無いので、`DatabaseExportRequest` に `Provider` を足す（無ければ SqlServer）。
-  - 下見のしるしの材料に製品を足すのは、SQL Server 以外のときだけにする。
-- **確かめ方**
-  - 実物なし: 偽の `ExternalVendor` を1つ作り、接続、下見、取り込み、途中で止める、書き出しの流れが製品の名前を見ずに動くこと。パスワードが `PublicText`、しるし、失敗の文に出ないこと。
-  - 実物あり: SQL Server の取り込みと書き出しの試験が今と同じ結果になること。
+#### A5 文字の比べ方と、公開後の実行（実装済み）
 
-#### A4 画面
+- 4-8 の比べ方を足し、後ろの空白を落とす所を `SqlCollation` に通した。
+- 公開後にビューの定義を T-SQL として調べるのは、元の製品が SQL Server のときだけにした。
+- TDS で返す照合順序は、`Ordinal` を `Latin1_General_100_BIN2_UTF8` に当たる値にする。
 
-- **新しいファイル**: `G:\GitHub\Seamless\tools\vscode-rel\ui\products.js`（製品の一覧を取り、欄を組み立てる）
-- **触る既存ファイル**（`G:\GitHub\Seamless\tools\vscode-rel\` の下）
-  - `ui\connection.js`（未追跡）、`ui\views\transfer.js`、`ui\views\create.js`、`ui\views\home.js`、`ui\menu.js`、`package.json`、`explorer.js`
-  - `VisualStudio\SeamlessDbAppBridge.cs`、`VisualStudio\SeamlessDbToolWindow.cs`
-  - `G:\GitHub\Seamless\Template\SeamlessDB.md`
-- **すること**
-  - 「SQL Server」の直書きを、選んだ製品の `Name` に替える。欄は `Fields` から作る。
-  - 製品が1つのときは選ぶ欄を出さない。段C までは見た目が変わらない。
-  - Visual Studio の登録済み接続は `VisualStudioProviders` に合うものだけ出す。
-  - 前からの不具合（下調べ）も直す。登録済み接続にパスワードが入っていると必ず断られる。接続文字列から抜き、`Password` へ移す。
-- **確かめ方**
-  - 実物なし: `explorer.test.js` と `SeamlessDbApp.test.cs` に、製品が1つと2つの場合を足す。
-  - 実物あり: 両方の IDE で接続から取り込みまで通す。画面操作の許可が要る。
+#### A6 SQL を読む側の共通部分の切り出し（実装済み）
 
-#### A5 文字の比べ方と、公開後の実行
-
-- **新しいファイル**: なし
-- **触る既存ファイル**
-  - `…\Database\SqlServer\Functions\SqlCollation.cs`（編集中）
-  - `…\Database\Gateway\Tds\TdsValueWriter.cs`
-  - `…\Database\Gateway\Hosting\GatewayTransactionManager.Generations.cs`（編集中。:181）
-- **すること**
-  - 4-8 を足す。空白を落とす3か所を直す。
-  - Generations.cs は `SqlOrigin` があるだけで、ビューの定義を T-SQL として調べる。`Dialect` が SqlServer のときだけにする。
-  - :157 の `ResolveImportedSqlNames` は、もう SqlServer のときだけ動く（`SqlExecutionEngine.Exec.cs:328`）。直す所は :181 の1か所。
-  - `…\Database\Gateway\Sql\SqlExecutionEngine.Exec.cs:26` は**変えない**。元の製品の構文で読むのは、呼ぶ側が製品を渡さないときだけ。Manager は SqlServer を渡しており（`…\SeamlessManager\Server\NativeRuntime.Sql.cs:26`）、Gateway の中にほかの呼び出しは無い。製品ごとの構文は試験で決めた動きでもある（`Tests\Management.Tests\Gateway\RuntimeSqlCatalogTests.cs:264-287`）。下調べ pg-import の心配はここでは起きない。
-- **確かめ方**
-  - 実物なし: `'a'` と `'a '` が `Ordinal` では別、今ある照合順序では同じ。一意索引に両方入る。値の無い列でも動く。TDS で返る照合順序が正しい形になる。
-  - 実物あり: 不要（SQL Server との比較の試験が変わらないことだけ）。
-
-#### A6 SQL を読む側の共通部分の切り出し
-
-- **新しいファイル**
-  - `…\Database\SqlTranslation\Binding\BoundTree.cs`、`…\Database\SqlTranslation\Emit\ViewWriter.cs`
-- **触る既存ファイル**
-  - `…\Database\SqlTranslation\Binding\SqlBinder.cs`、`Bound.cs`、`…\SqlTranslation\SqlViewTranslator.cs`、`…\SqlTranslation\Catalog\TranslationCatalog.cs`、`…\SqlTranslation\Emit\CSharpEmitter.cs`、`CSharpEmitter.Plain.cs`、`TextRuleSource.cs`（すべて編集中か未追跡）
-- **すること**
-  - ScriptDom に頼らない所を BoundTree へ出す。CheckGrouped、IsGroupedExpression、ContainsAggregate、PushDownJoinConditions、Conjuncts、RowsOf、RowsUnder、Place、Visit、AssignPaths、IsSetLike。
-  - SqlViewTranslator の後半（行の型、列の宣言、拡張プロパティ）を ViewWriter へ出す。
-  - CompareText は `IgnoresTrailingSpaces` を見て `TrimEnd` を付けるか決める。A5 の性質が先に要る。
-  - TranslationCatalog の名前の検索に、大小を区別する指定を足す。今は区別しない。
-  - `TextRuleSource.For` は、SqlOrigin が PostgreSQL なら名前が無いことを許さない。
-- **確かめ方**: 段0 の C# の比較と `Tests\Database.SqlTranslation.Tests`。
+- `SqlTranslation/Binding/BoundTree.cs`: 束縛済みの木を調べて整える所。どの製品の SQL から作った木でも同じ。
+- `SqlTranslation/Emit/ViewWriter.cs`: ビューの行の型と、読み取りの入口の C# を書く所。
+- 名前の検索は、大小を区別しないままにした。元の DB が検査済みの定義だけを読むので、区別しなくても違う物を指さない。例外は、大小だけが違う名前が2つある DB。これは目録を読むときに見つけ、理由を `ImportIssues` に入れて外す。
+- 既定の比べ方が分からない目録は、SQL Server の既定で代用しない。製品ごとの目録の読み取り部が、必ず `DefaultCollation` を入れる。
 
 #### A7 部品の追加（小さいが、許可が要る）
 
@@ -403,7 +239,51 @@ public static SqlCollation Ordinal{get;}=Get("Ordinal");
 - 並べ替えは昇順に `NULLS FIRST`、降順に `NULLS LAST`。NULL を等しいとみなす比較は `IS NOT DISTINCT FROM`。
 - 文字の比較は `TextRules` の決まりごとに ICU の照合順序を1つ作って使う。`_BIN2` は後ろの空白を落として `COLLATE "C"`。`IgnoresTrailingSpaces=false` は落とさない。
 - 今の時刻は `clock_timestamp() AT TIME ZONE '…'` を1文に1回。
-- 断る: `[a-c]` の形の LIKE、XML、階層、空間型、datetimeoffset（`SourceTypeName` が timestamptz のものを除く）、sql_variant、rowversion。
+- 断る: `[a-c]` の形の LIKE、XML、階層、空間型、datetimeoffset（7章の判断しだい）、sql_variant、rowversion。
+
+#### B1 の作り（2026-12-25 に決めた考え。動く実装はまだ無い）
+
+**基本の約束**
+
+- 意味の並びは「`SqlServerWriter` が書く T-SQL の意味」である。PostgreSQL の書き手は、型の付いた T-SQL の式を PostgreSQL の式へ直す。
+- 型 T の式を書いた文は、いつも PostgreSQL の対応する型で、値も T の桁に合っている。足りない所で型の変換を付ける。
+- 型の対応: bit→boolean、tinyint→`seamless.tinyint`（smallint の領域型。0〜255）、int→integer、decimal(p,s)→numeric(p,s)、money→numeric(19,4)、smallmoney→numeric(10,4)、real→real、float→double precision、varchar(n)・nvarchar(n)→varchar(n)、max→text、char(n)→character(n)、varbinary→bytea、uniqueidentifier→uuid、datetime→timestamp(3)、datetime2(n)→timestamp(6まで)、smalldatetime→timestamp(0)。
+- char(n) を文字の値として使うときは `rpad(x,n)`、比べるときは `rtrim(x)` にする。
+
+**補助の物（`…\Database\PostgreSql\PostgreSqlSupport.cs`。書いただけで、実物ではまだ流していない）**
+
+- 書き出し先の DB にスキーマ `seamless` を作り、使う物だけを置く。書いた文の中の `seamless.` の名前を探して選ぶ。
+- 照合順序は、SQL Server と同じ名前で作る。`_CI_AS` は ICU の `ks-level2`、`_CI_AI` は `ks-level1`、`_CS_AS` は `ks-level2-kc-true`、`_BIN2` と `Ordinal` は `C`。列には必ず COLLATE を付ける。
+- 文字数は UTF-16 の数え方にする（絵文字は2）。1文字の途中で切れるときは、PostgreSQL の文字にできないのでエラーにする。
+
+**式**
+
+| 形 | 書き方 |
+|---|---|
+| 文字の比較 | 両側の後ろの空白を落とす（定数は書く前に落とす）。片方が望む照合順序の列で、もう片方が定数か引数なら COLLATE を省く |
+| 小数の割り算 | `div(a*10^桁,b)*10^-桁`。いつもこの形でよい |
+| 足し算・引き算・掛け算 | そのまま。結果の精度が38で切れるときだけ `numeric(38,桁)` にする |
+| real の入る計算 | もう片方を real にする |
+| 整数への変換 | 小数は `trunc` してから。money は `round` してから |
+| 文字から数へ | 補助の関数。PostgreSQL の変換は `0x1F` や `1_000` も受け取るので、そのまま使わない |
+| `ROUND` | 結果を元の桁へ戻す。戻さないと、文字にしたときの桁が変わる |
+| `SUM`・`COUNT`・`AVG` | 結果を SQL Server の型へ戻す。整数の平均は `sum/count`、小数の平均は `div` の形 |
+| 日付の足し算 | 9999年を超えないかを補助の関数で確かめる |
+| 大文字・小文字への変換 | `COLLATE "pg_c_utf8"` を使う。ICU は `ß` を `SS` にするので、SQL Server と違う |
+| `LIKE` | `ESCAPE ''` を付ける。`[ ]` を含む形は断る。varchar の値は、後ろの空白を無視する |
+| 今の時刻 | `(SELECT clock_timestamp() AT TIME ZONE '…')` |
+
+**問い合わせ**
+
+- 文字の列があるとき、DISTINCT は `SELECT DISTINCT ON (rtrim(列),…)`、UNION は UNION ALL の外側に同じ形を付ける。INTERSECT と EXCEPT は、EXISTS と `IS NOT DISTINCT FROM` で書く。
+- 文字のキーの GROUP BY は `rtrim(キー)` でまとめ、値は `any_value(キー)` で取る。
+- 文字の列で並べるときは、外側に SELECT を1つ足す。PostgreSQL の ORDER BY は、結果の列の名前を式の中で使えない。
+- 選ぶ列は、列そのものと型変換のほかは、結果の型へ変換して書く。集約などを通ると、桁と長さの情報が消えるため。文字の列には COLLATE も付ける。
+- SQL の関数の引数は `$1::型` と書く。PostgreSQL は、引数の長さと桁を無視するため。
+
+**共通の部分に要る差し込み口（`SqlWriter`）**: 選ぶ列の仕上げ、結合のキーの等しさ、DISTINCT、集合演算、GROUP BY のキーと値、ORDER BY、集約。どれも初期の動きを今と同じにし、SQL Server と MySQL の出力を変えない。
+
+**版**: 大文字と小文字を区別しない照合順序での LIKE と文字の検索は、PostgreSQL 18 から使える（公式の文書で読んだこと）。`any_value` は 16 から、`pg_c_utf8` は 17 から。どこまでの版に対応するかは利用者が決める（7章）。
 
 #### B2 の要点
 
@@ -471,19 +351,17 @@ public static SqlCollation Ordinal{get;}=Get("Ordinal");
      → A1 ─────┼→ B1 → B2
      → A2 ─────┤   B3 ─┐
      → A3 ─────┤   B4 ─┼→ B7 → 段C
-     → A4      │   B5 → B6
+               │   B5 → B6
      → A7(許可)┘
 ```
 
-- A6 は A5 の `IgnoresTrailingSpaces` を使う。ほかの段A は互いに待たない。
-- A4 は 4-5 の契約だけあれば進む。
-- A2 と A3 は、`ViewImportOptions` に渡す型でつながる。先に A2 が `ImportTranslation.cs` の署名を入れる。
+- A4 は段C と一緒に行う。
 
 ---
 
 ## 6. 危ない点
 
-1. **編集中のファイルとの衝突。** 段A が触る既存ファイルのうち、26個に未コミットの変更がある。今の作業ツリーで始めると、互いの変更を壊す。
+1. **共通の部分を2人で直さない。** 共通の部分はルートだけが直す。製品ごとの担当は、足りない所をルートへ頼む。
 2. **「SQL Server の出力が変わらない」だけでは足りない。** 段A の比較は7つの DB に出てくる形しか見ない。分岐46か所のうち、7つの DB が通らない所は比較で見つからない。通らなかった分岐を数え、足りない所に小さな例を足す。
 3. **数値が黙って違う。** 書く側は型を求め直して補う。型が1つでも違えば、値だけが違う SQL になる。型を決められない式は必ず断る。推測で書かない。
 4. **文字の比べ方が黙って違う。** 2-1 の `Ordinal` を付け忘れた列が1つでもあると、大小を区別しない比較になる。PostgreSQL 由来で照合順序の無い文字の列は、C# を作る前に例外にする。
@@ -501,12 +379,15 @@ public static SqlCollation Ordinal{get;}=Get("Ordinal");
 | 桁の決まっていない numeric の列 | 表ごと断る | decimal(28,10) などへ丸める。便利だが値が変わりうる |
 | 取引の無い手続きで書き込みが2文以上 | 書き出し、違いを知らせる | 断る。安全だが、書き出せる本数が減る |
 | datetime2 の7桁目 | 0でない行があれば止める | 切り捨てて件数を知らせる |
-| 対応する PostgreSQL の版 | 15 以上 | 14 以下も扱うと、NULL の一意の制約を別の形で作る必要がある |
+| 対応する PostgreSQL の版 | 18 以上へ書き出す。取り込みは 15 以上 | 17 以下へも書き出すと、大文字と小文字を区別しない LIKE と文字の検索を断ることになる |
 | 文字の並び順 | 並び順だけの違いは知らせる。LIMIT などで行が変わるものは断る | すべて断る |
 | json、配列、enum などの型 | 今回は断る | enum だけ文字として取り込む |
 | 複数の結果を返す手続き、TPC_C の5本 | 今回は断る | refcursor で返す。呼ぶ側のプログラムを変える必要がある |
 | パスワードの保存 | 保存しない | 2026-11-17 の設計は「毎回選ぶ」で、今の仕組みもある。IDE の画面は保存を断っている |
 | 暗号化の初期値 | 証明書まで確かめる（VerifyFull） | localhost の PostgreSQL は証明書が無いことが多く、初期値のままでは失敗する。失敗の文で選び直し方を示す |
+| Oracle の空の文字列 | 空の文字列がある列を行の書き出しの前に見つけ、表と列を示して止める | NULL に変えて件数を知らせる。便利だが、`= ''` などの答えが変わりうる |
+| 時差の付いた日時（datetimeoffset） | 時差が残らない型へは断る | UTC に直して書く。時刻は同じだが、元の時差は消える |
+| 行の集まりを返す関数が無い MySQL | その関数と、それを読む定義を断る | 手続きへ変える。呼び方が変わる |
 | THROW の番号 | 5文字の SQLSTATE に入らないので、番号は補足の欄に入れる | メッセージの先頭に付ける。文が変わる |
 
 ## 8. 許可が要る点
@@ -514,7 +395,7 @@ public static SqlCollation Ordinal{get;}=Get("Ordinal");
 1. **pgsqlparser 2.1.0 と、それが要る版の Google.Protobuf の取得。** 無ければ A7、B5、B6 が止まる。B1〜B4 は進む。
 2. **試験用の PostgreSQL。** どちらかが要る。
    - 利用者が環境変数 `SEAMLESS_POSTGRESQL_TEST_CONNECTION` に、捨ててよい DB への接続を入れる。
-   - D: に使い捨ての PostgreSQL を作る。`C:\Program Files\PostgreSQL\19\bin\initdb.exe` は手元にある（事実）。別のポート、localhost だけ、パスワードなし。終わったら自分が起動した分だけ止めて消す。今の指示は「接続しない」なので、許可が出るまで行わない。
+   - 手元の `C:\Program Files\PostgreSQL\19\bin\` の部品で、`F:\Seamless\` の下に使い捨ての PostgreSQL を作る。別のポート、localhost だけ。終わったら自分が起動した分だけ止めて消す。
 
 実物が無い間に「合格」と言えるのは、段A と、段B の構文と型の試験まで。**「結果が同じ」は言えない。**
 
