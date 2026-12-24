@@ -59,6 +59,21 @@ public static class TsavoriteStorageDevices {
         }
     }
 
+    /// <summary>
+    /// Windows の既定のデバイスは、番号を足して 260 文字を超えうる名前を断る。長い名前だけ、上限の無い書き方(\\?\)にする。
+    /// </summary>
+    internal static string DevicePath(string path) {
+        const int limit = 260-11;
+        if(!OperatingSystem.IsWindows()) {
+            return path;
+        }
+        path=Path.GetFullPath(path);
+        if(path.Length<=limit||path.StartsWith(@"\\?\",StringComparison.Ordinal)) {
+            return path;
+        }
+        return path.StartsWith(@"\\",StringComparison.Ordinal) ? @"\\?\UNC\"+path[2..] : @"\\?\"+path;
+    }
+
     public static IDevice Create(
         string path,
         StorageTuning tuning,
@@ -79,7 +94,7 @@ public static class TsavoriteStorageDevices {
         }
 
         return global::Tsavorite.core.Devices.CreateLogDevice(
-            path,
+            DevicePath(path),
             deviceType: deviceType,
             preallocateFile: preallocateFile,
             deleteOnClose: deleteOnClose,

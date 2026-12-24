@@ -52,6 +52,39 @@ public class StoreExtensions{
             }
         }finally{Directory.Delete(root,true);}
     }
+    [Fact,Trait("Category","Unit")]public void CreateTsavoriteInLongPath(){
+        // Windows の 260 文字の上限の手前・境目・超えたところで、保存・全削除・開き直しができる。
+        foreach(var length in new[]{240,249,250,262,320}){
+            var root=NewRoot();
+            try{
+                var directory=root;
+                var target=length-Path.Combine("data","long","hlog").Length-1;
+                while(target-directory.Length>1){
+                    directory=Path.Combine(directory,new string('d',Math.Min(100,target-directory.Length-1)));
+                }
+                using(var store=CommonStore.Open(directory)){
+                    using var data=store.CreateTsavorite<int,string>("long");
+                    using var dictionary=data.Create();
+                    dictionary.Add(1,"消える");
+                    store.Save();
+                    dictionary.Clear();
+                    for(var i=0;i<1000;i++){
+                        dictionary.Add(i,"v"+i);
+                    }
+                    store.Save();
+                }
+                using(var store=CommonStore.Open(directory)){
+                    using var data=store.CreateTsavorite<int,string>("long");
+                    using var dictionary=data.Create();
+                    Assert.Equal(1000,dictionary.GetLongCount());
+                    Assert.Equal("v1",dictionary[1]);
+                    Assert.Single(Directory.GetFiles(store.GetComponentDirectory("long"),"*hlog.0"));
+                }
+            }finally{
+                Directory.Delete(root,true);
+            }
+        }
+    }
     [Fact,Trait("Category","Unit")]public void CreateTsavoriteHashSet(){
         var root=NewRoot();
         try{

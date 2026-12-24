@@ -149,9 +149,9 @@ internal sealed class TsavoriteLayout:IDisposable{
                     logDevice=deferredLogDevice;
                     objectLogDevice=TsavoriteStorageDevices.Create(Path.Combine(directory,"obj"),storage);
                 }else{
-                    deferredLogDevice=new(g=>global::Tsavorite.core.Devices.CreateLogDevice(Path.Combine(directory,LogName(g))),generation);
+                    deferredLogDevice=new(g=>global::Tsavorite.core.Devices.CreateLogDevice(TsavoriteStorageDevices.DevicePath(Path.Combine(directory,LogName(g)))),generation);
                     logDevice=deferredLogDevice;
-                    objectLogDevice=global::Tsavorite.core.Devices.CreateLogDevice(Path.Combine(directory,"obj"));
+                    objectLogDevice=global::Tsavorite.core.Devices.CreateLogDevice(TsavoriteStorageDevices.DevicePath(Path.Combine(directory,"obj")));
                 }
             }
             var nativeLimit=TsavoriteMemoryAccounting.NativeCapacity(store,indexSize,tuning.PageSize,logDevice.SectorSize,logMemorySize,store.Kind==StoreKind.Memory&&(tuning.Growth??store.GetGrowth(name)).Descriptor.ID!="fixed",memory.Bytes);
