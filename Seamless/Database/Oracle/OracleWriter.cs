@@ -59,7 +59,7 @@ internal sealed partial class OracleWriter(NativeTypeSource source,IReadOnlySet<
 
     // ---- 型 ----
     internal override string Type(string type,int? capacity=null)=>type switch{
-        "System.String" or "Seamless.Collections.FixedText"=>Type(SqlTypeRules.NVarChar(capacity??-1,null)),
+        "System.String"=>Type(SqlTypeRules.NVarChar(capacity??-1,null)),
         "System.Boolean" or "Seamless.Database.SqlServer.Types.Bit"=>"BOOLEAN",
         "System.Byte"=>"NUMBER(3)",
         "System.SByte" or "System.Int16"=>"NUMBER(5)",

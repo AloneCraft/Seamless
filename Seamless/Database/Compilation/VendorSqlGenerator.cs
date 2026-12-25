@@ -27,7 +27,7 @@ public sealed class VendorSqlGenerator{
                 var columns=table.Columns.Select(c=>{
                     var nullable=" NOT NULL";if(c.IsNullable){nullable=" NULL";}
                     var storage=c is{FixedDecimalPrecision:{} precision,FixedDecimalScale:{} scale}
-                        ?FormattableString.Invariant($"decimal({precision},{scale})"):writer.Type(c.ClrType,c.LogicalMaximumLength??c.TextCapacity);
+                        ?FormattableString.Invariant($"decimal({precision},{scale})"):writer.Type(c.ClrType,c.LogicalMaximumLength);
                     return "    "+writer.Quote(c.Name)+" "+storage+nullable;
                 }).ToList();
                 if(primaryKey is not null){columns.Add(primaryKey);}

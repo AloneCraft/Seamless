@@ -262,6 +262,8 @@ internal sealed partial class NativeRuntime{
             if(additions.Count>0){table.InsertRange(ObserveCancellation(additions));}
         }catch(PrimaryKeyViolationException){
             throw new ManagementException("Constraint","主キーが重複しています。");
+        }catch(Seamless.Database.Query.SqlQueryException error) when(error.Number==8152){
+            throw new ManagementException("Validation",error.Message);
         }
 
         TKey RequireCurrent(TableRowChange change){

@@ -37,7 +37,6 @@ public sealed record CatalogColumn(string Name,string CSharpName,SqlTypeDescript
     /// <summary>ほかの列から計算する列か。列を書かない INSERT は、この列を飛ばす。</summary>
     internal bool IsComputed{get;init;}
     internal bool IsTypedSqlServerValue{get;init;}
-    internal bool IsFixedText{get;init;}
     internal bool IsXmlValue{get;init;}
 }
 /// <summary>FROM に書ける表またはビュー。</summary>

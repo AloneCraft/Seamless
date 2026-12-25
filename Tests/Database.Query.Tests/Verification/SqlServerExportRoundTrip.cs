@@ -207,9 +207,8 @@ public sealed class SqlServerExportRoundTrip(ITestOutputHelper output){
             var assembly=TranslatedViewImport.Compile(context,generated);
             var row=assembly.GetType("GetterImport.Tables.dbo.Person",true)!;
             var shape=GeneratedRecordShape.TryCreate(row)!;
-            var lastType=Nullable.GetUnderlyingType(row.GetProperty("Last")!.PropertyType)!;
             object CreateRow(string? last,string? details=null)=>shape.Create(name=>name switch{
-                "Id"=>(object)1,"First"=>"Ada","Last"=>last is null?null:Activator.CreateInstance(lastType,[last]),
+                "Id"=>(object)1,"First"=>"Ada","Last"=>last,
                 "Details"=>details,_=>throw new InvalidOperationException(name)
             });
             var missing=CreateRow(null);
@@ -651,7 +650,7 @@ public sealed class SqlServerExportRoundTrip(ITestOutputHelper output){
     }
 
     [Fact]
-    public void RollupOverFixedTextKeysCanBeImportedAndExportedAgain(){
+    public void RollupOverSizedTextKeysCanBeImportedAndExportedAgain(){
         const string collation="SQL_Latin1_General_CP1_CI_AS";
         var publisher=new ColumnCatalog(1,"Publisher",new(DatabaseTypeKind.String,true,4,SqlTypeName:"char",Collation:collation),false);
         var category=new ColumnCatalog(2,"Category",new(DatabaseTypeKind.String,false,12,SqlTypeName:"varchar",Collation:collation),false);
@@ -668,8 +667,8 @@ public sealed class SqlServerExportRoundTrip(ITestOutputHelper output){
             new ViewImportOptions(new SqlServerViewTranslator()){PreserveDuplicateRows=true}));
         var binding=Assert.Single(generated.Routines);
         Assert.False(binding.IsStub,binding.CompilationDiagnostic);
-        Assert.Contains("FixedText",Assert.Single(generated.Files).Content,StringComparison.Ordinal);
-        var context=new AssemblyLoadContext(nameof(RollupOverFixedTextKeysCanBeImportedAndExportedAgain),isCollectible:true);
+        Assert.Contains("DataAnnotations.MaxLength(",Assert.Single(generated.Files).Content,StringComparison.Ordinal);
+        var context=new AssemblyLoadContext(nameof(RollupOverSizedTextKeysCanBeImportedAndExportedAgain),isCollectible:true);
         try{
             var type=TranslatedViewImport.Compile(context,generated).GetType(generated.TypeFullName,true)!;
             var plan=SqlServerDatabaseExporter.Prepare(SeamlessCatalogReader.Read(type),new("","test"),type);
@@ -1056,7 +1055,7 @@ public sealed class SqlServerExportRoundTrip(ITestOutputHelper output){
     }
 
     [Fact]
-    public void ChecksOverFixedTextColumnsCompileRunAndExport(){
+    public void ChecksOverSizedTextColumnsCompileRunAndExport(){
         const string collation="SQL_Latin1_General_CP1_CI_AS";
         var table=new TableCatalog("Items",[
             new(0,"Id",new(DatabaseTypeKind.Int32,false,SqlTypeName:"int"),false),
@@ -1071,14 +1070,14 @@ public sealed class SqlServerExportRoundTrip(ITestOutputHelper output){
                 new("CK Items Code","([Code]<>N'X')",false)]){
             SecondaryIndexes=[new("IX_Items_Class","Class"),new("IX_Items_Code","Code")]
         };
-        var generated=CSharpDatabaseGenerator.Generate(new("FixedTextChecks",[new("dbo",[table])],collation),new ViewImportOptions(new SqlServerViewTranslator()));
+        var generated=CSharpDatabaseGenerator.Generate(new("SizedTextChecks",[new("dbo",[table])],collation),new ViewImportOptions(new SqlServerViewTranslator()));
         var row=Assert.Single(generated.Files,static source=>source.RelativePath=="Tables/dbo/Items.cs").Content;
-        Assert.Contains("FixedText<global::FixedTextChecks.TextWidths.TextBuffer2>? Class",row,StringComparison.Ordinal);
-        Assert.Contains("FixedText<global::FixedTextChecks.TextWidths.TextBuffer8> Code",row,StringComparison.Ordinal);
+        Assert.Contains("[global::System.ComponentModel.DataAnnotations.MaxLength(2)]\n    public partial string? Class{get;}",row.ReplaceLineEndings("\n"),StringComparison.Ordinal);
+        Assert.Contains("[global::System.ComponentModel.DataAnnotations.MaxLength(8)]\n    public partial string Code{get;}",row.ReplaceLineEndings("\n"),StringComparison.Ordinal);
         const string probe="""
             public static class Probe{
                 public static string Run(string? type,string code){
-                    using var db=new FixedTextChecks.DatabaseContainer(global::Seamless.Database.DatabaseContainerOptions.InMemory);
+                    using var db=new SizedTextChecks.DatabaseContainer(global::Seamless.Database.DatabaseContainerOptions.InMemory);
                     try{
                         if(type is null){db.dbo.Items.Insert(new(new(1),null,code));}
                         else{db.dbo.Items.Insert(new(new(1),type,code));}
@@ -1087,7 +1086,7 @@ public sealed class SqlServerExportRoundTrip(ITestOutputHelper output){
                 }
             }
             """;
-        var context=new AssemblyLoadContext(nameof(ChecksOverFixedTextColumnsCompileRunAndExport),isCollectible:true);
+        var context=new AssemblyLoadContext(nameof(ChecksOverSizedTextColumnsCompileRunAndExport),isCollectible:true);
         try{
             var assembly=TranslatedViewImport.Compile(context,generated with{Files=[..generated.Files,new("Probe.cs",probe)]});
             var run=assembly.GetType("Probe",true)!.GetMethod("Run")!;
@@ -1095,8 +1094,8 @@ public sealed class SqlServerExportRoundTrip(ITestOutputHelper output){
                 ("X","ok","CK Items Class"),("H","ng","CK_Items_Code"),("H","x","CK Items Code")}){
                 Assert.Equal(expected,(string)run.Invoke(null,[group,code])!);
             }
-            var type=assembly.GetType("FixedTextChecks.DatabaseContainer",true)!;
-            var plan=SqlServerDatabaseExporter.Prepare(SeamlessCatalogReader.Read(type),new("","FixedTextChecks"),type);
+            var type=assembly.GetType("SizedTextChecks.DatabaseContainer",true)!;
+            var plan=SqlServerDatabaseExporter.Prepare(SeamlessCatalogReader.Read(type),new("","SizedTextChecks"),type);
             var checks=Assert.Single(Assert.Single(plan.Target.Schemas).Tables).CheckConstraints.ToDictionary(static check=>check.Name,StringComparer.Ordinal);
             foreach(var check in table.CheckConstraints){
                 Assert.True(ImportedTableRules.SameCheck(table,check.Definition,checks[check.Name].Definition),checks[check.Name].Definition);
@@ -1383,7 +1382,7 @@ public sealed class SqlServerExportRoundTrip(ITestOutputHelper output){
         Assert.DoesNotContain("ReferencedTable=",file.Content,StringComparison.Ordinal);
         Assert.Contains("TableKeyLayout.NonClustered",file.Content,StringComparison.Ordinal);
         Assert.Contains("SqlXmlValue? XmlEvent",file.Content,StringComparison.Ordinal);
-        Assert.Contains("TextBuffer128> Code",file.Content,StringComparison.Ordinal);
+        Assert.Contains("DataAnnotations.MaxLength(128)]",file.Content,StringComparison.Ordinal);
         Assert.Contains("UniqueKeyRules=[",file.Content,StringComparison.Ordinal);
         Assert.DoesNotContain("Kind=\"UniqueKey\"",file.Content,StringComparison.Ordinal);
         var compiler=new global::Seamless.Database.Compilation.NativeDatabaseCompiler();
@@ -1688,7 +1687,7 @@ public sealed class SqlServerExportRoundTrip(ITestOutputHelper output){
         try{
             var generated=CSharpDatabaseGenerator.Generate(fixture,new ViewImportOptions(new SqlServerViewTranslator()));
             Assert.All(generated.Files,file=>Assert.DoesNotContain("RoutineRules=",file.Content,StringComparison.Ordinal));
-            Assert.Contains(generated.Files,file=>file.Content.Contains("TextWidths.TextBuffer50>? FirstName",StringComparison.Ordinal));
+            Assert.Contains(generated.Files,file=>file.Content.Contains("[property:global::System.ComponentModel.DataAnnotations.MaxLength(50)]string? FirstName",StringComparison.Ordinal));
             var assembly=TranslatedViewImport.Compile(context,generated);
             var type=assembly.GetType(generated.TypeFullName,true)!;
             using var database=(DatabaseContainer)Activator.CreateInstance(type,[DatabaseContainerOptions.InMemory])!;
