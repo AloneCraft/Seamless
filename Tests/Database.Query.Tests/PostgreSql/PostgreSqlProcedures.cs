@@ -108,7 +108,9 @@ public sealed class PostgreSqlProcedures(ITestOutputHelper output){
             (Procedure("Transacted",[],Call("InTransaction")),"戻り値 0|Work 4"),
             // 呼び出した先の失敗を受け取ると、書き込みは残らない。
             (Procedure("Failed",[],declareN,Set("n",Constant(1)),new NativeProcedureCatch([Call("AddJournal",Constant(9),Constant(999))],[Set("n",Constant(2))]),Result(n)),"行 '2'"),
-            (Procedure("Passed",[],Call("Returns")),"行 '1'|'x'")
+            (Procedure("Passed",[],Call("Returns")),"行 '1'|'x'"),
+            // 列を書かない INSERT。既定値の無い必須の列があるので、NULL を入れられないエラーになる。
+            (Procedure("Blank",[],new NativeProcedureInsertRows("dbo","Work",[],[],null)),"エラー notNull")
         ];
         await using var server=await this.Create([..called,..items.Select(static item=>item.Definition)]);
         Assert.Empty(server.Failures);
@@ -125,6 +127,8 @@ public sealed class PostgreSqlProcedures(ITestOutputHelper output){
         var change=Update("Stock",Constant(2));
         var thrown=new NativeProcedureThrow(Constant(50001),Constant("a"),Constant(1));
         var undo=new NativeScalarIf(Compare("==",n,Constant(1)),[rollback],[]);
+        NativeProcedureWorkTable work(string name)=>new(name,[new("Id","int",false,null)],[],[]);
+        NativeProcedureLocal fill(string name)=>new(new NativeProcedureInsertRows("",name,["Id"],[new([Constant(1)])],null));
         (string Reason,NativeScalarStatement[] Statements)[] items=[
             ("前の書き込みが",[insert,change]),
             ("前の書き込みが",[insert,thrown]),
@@ -134,6 +138,11 @@ public sealed class PostgreSqlProcedures(ITestOutputHelper output){
             ("前の書き込みが",[new NativeProcedureCatch([insert,change],[])]),
             ("前の書き込みが",[insert,new NativeProcedureCatch([change],[new NativeProcedureThrow(null,null,null)])]),
             ("CATCH の最初で取り消さない",[new NativeProcedureCatch([begin,insert,commit],[])]),
+            ("表変数へ書く",[work("@t"),begin,fill("@t"),rollback]),
+            ("表変数へ書く",[work("@t"),new NativeProcedureCatch([begin,fill("@t"),commit],[rollback])]),
+            ("前の書き込みが",[work("#t"),new NativeProcedureCatch([fill("#t"),change],[])]),
+            ("TRY の中で作る一時表",[new NativeProcedureCatch([work("#t")],[])]),
+            ("TRY の中で作る一時表",[declareN,Set("n",Constant(0)),new NativeProcedureWhile(Compare("<",n,Constant(3)),[work("#t"),Set("n",Constant(3))])]),
             ("取引が始まっていないとき",[new NativeProcedureCatch([declareN,Set("n",Divide(Constant(1),Constant(0))),begin,insert,commit],[rollback])]),
             ("もう一度取引を始める",[begin,begin,insert,commit,commit]),
             ("開いたまま終わる",[begin,insert]),

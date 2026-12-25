@@ -198,6 +198,7 @@ public sealed class PostgreSqlSupportFunctions(ITestOutputHelper output){
         foreach(var collation in collations){
             var rules=SqlCollation.Get(collation);
             var utf16=rules.KeepsSurrogatePairs?"false":"true";
+            var cased=rules.SplitsLastCharacter?",'"+PostgreSqlSupport.CasedCollation(collation)+"'":"";
             var name=PostgreSqlSupport.Collation(collation);
             foreach(var pool in pools){
                 string[] chosen=pool;
@@ -207,7 +208,10 @@ public sealed class PostgreSqlSupportFunctions(ITestOutputHelper output){
                     var text=Word(5);
                     var part=Word(3);
                     var like=string.Concat(Enumerable.Range(0,this.random.Next(1,4)).Select(_=>this.random.Next(3)==0?sets[this.random.Next(sets.Length)]:Word(2)));
-                    this.Add($"seamless.like_text({Text(text)} COLLATE {name},{Text(like)},'',{utf16})",()=>SqlLike.IsUnicodeMatch(text,like,rules)==true?"true":"false");
+                    this.Add($"seamless.like_text({Text(text)} COLLATE {name},{Text(like)},'',{utf16}{cased})",()=>SqlLike.IsUnicodeMatch(text,like,rules)==true?"true":"false");
+                    // 文字と最後の % だけの型。
+                    var head=string.Concat(text.EnumerateRunes().Take(1))+Word(1)+"%";
+                    this.Add($"seamless.like_text({Text(text)} COLLATE {name},{Text(head)},'',{utf16}{cased})",()=>SqlLike.IsUnicodeMatch(text,head,rules)==true?"true":"false");
                     var escaped=like.Replace("a","aa",StringComparison.Ordinal);
                     this.Add($"seamless.like_text({Text(text)} COLLATE {name},{Text(escaped)},'a',{utf16})",()=>SqlLike.IsUnicodeMatch(text,escaped,rules,'a')==true?"true":"false");
                     if(rules.IsBinary){continue;}
