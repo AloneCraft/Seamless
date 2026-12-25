@@ -165,7 +165,9 @@ public sealed class PostgreSqlProcedures(ITestOutputHelper output){
         ];
         NativeQueryDefinition[] others=[Procedure("Waits",[],Merge(same,Change("Stock",Add(Column("Stock"),Constant(1)),Compare("==",Column("Id"),Constant(3))))),
             Procedure("WaitsAndMoves",[],Merge(same,Change("Id",Constant(4),Compare("==",Column("Id"),Constant(3)))))];
-        await using var server=await this.Create([..items.Select(static item=>item.Definition),..others],catalog);
+        // 番号の列のある本物の表。書いた行の番号を、書いた後に読む。
+        var numbered=Procedure("ScopedTable",[],declareN,new NativeProcedureInsertRows("dbo","OnlyNumbers",[],[],null),Set("n",scopeIdentity),Result(n));
+        await using var server=await this.Create([..items.Select(static item=>item.Definition),..others,numbered],catalog);
         Assert.Empty(server.Failures);
         foreach(var (definition,expected) in items){
             Assert.Equal(definition.Name+" "+expected,definition.Name+" "+await Read(server,definition.Name,null));
@@ -189,6 +191,10 @@ public sealed class PostgreSqlProcedures(ITestOutputHelper output){
             await using var command=new Npgsql.NpgsqlCommand(sql,connection);
             return await command.ExecuteScalarAsync();
         }
+        Assert.Equal("5\n7\n",await server.Run("""
+            CREATE TABLE dbo."OnlyNumbers"("Id" integer GENERATED ALWAYS AS IDENTITY(START WITH 5 INCREMENT BY 2) PRIMARY KEY);
+            COPY (SELECT * FROM dbo."ScopedTable"()) TO STDOUT;COPY (SELECT * FROM dbo."ScopedTable"()) TO STDOUT;
+            """));
         // 同じ接続で2回呼んでも、番号は初めから付く。
         Assert.Equal("10\t10\n10\t10\n",await server.Run("COPY (SELECT * FROM dbo.\"Scoped\"()) TO STDOUT;COPY (SELECT * FROM dbo.\"Scoped\"()) TO STDOUT;"));
     }
@@ -273,6 +279,9 @@ public sealed class PostgreSqlProcedures(ITestOutputHelper output){
         var moves=Procedure("Refused",[],Merge(Compare("==",Column("Id"),Item("Id")),Change("Id",Item("Stock"))));
         Assert.NotEmpty(Write(moves,catalog));
         Assert.Contains("一緒に消えるか",Assert.Throws<NotSupportedException>(()=>Write(moves,Described("CASCADE"))).Message,StringComparison.Ordinal);
+        // トリガーも番号を付けることがあると、最後に付けた番号が分からない。
+        var scoped=Procedure("Refused",[],declareN,new NativeProcedureInsertRows("dbo","OnlyNumbers",[],[],null),Set("n",scopeIdentity));
+        Assert.Contains("トリガーも番号を",Assert.Throws<NotSupportedException>(()=>new PostgreSqlWriter(new(catalog,database)){Triggered=new global::System.Collections.Generic.HashSet<(string Schema,string Table)>{("dbo","OnlyNumbers")}}.Object(scoped,[])).Message,StringComparison.Ordinal);
         Assert.Contains("トリガーのある表への MERGE",Assert.Throws<NotSupportedException>(()=>new PostgreSqlWriter(new(catalog,database)){Triggered=new global::System.Collections.Generic.HashSet<(string Schema,string Table)>{("dbo","Work")}}.Object(moves,[])).Message,StringComparison.Ordinal);
         Assert.Contains("既定値の無い引数",Assert.Throws<NotSupportedException>(()=>Write(Procedure("Refused",[Input("a","int") with{DefaultValue=Constant(1)},Input("b","int")],insert))).Message,StringComparison.Ordinal);
         Assert.Contains("出力引数",Assert.Throws<NotSupportedException>(()=>Write(Procedure("Refused",[Input("a","int") with{IsOutput=true}],Result(Constant(1))))).Message,StringComparison.Ordinal);
@@ -306,7 +315,8 @@ public sealed class PostgreSqlProcedures(ITestOutputHelper output){
         static ColumnCatalog Letters(int ordinal,string name,int length)=>new(ordinal,name,new DatabaseType(DatabaseTypeKind.String,name=="Note",length,SqlTypeName:"nvarchar"),false);
         return new("CrossProduct",[new("dbo",[
             new("Work",[Number(0,"Id"),Letters(1,"Code",10),new(2,"Amount",new DatabaseType(DatabaseTypeKind.Decimal,true,null,9,2){SqlTypeName="decimal"},false),Number(3,"Stock")],new("PK_Work",[new("Id",false)])),
-            new("Journal",[Number(0,"Id"),Number(1,"WorkId"),Letters(2,"Note",20)],new("PK_Journal",[new("Id",false)]),foreignKeys:[new("FK_Journal","dbo","Work",[("WorkId","Id")],deleteAction,"NO_ACTION")])])],CrossProductServer.Collation);
+            new("Journal",[Number(0,"Id"),Number(1,"WorkId"),Letters(2,"Note",20)],new("PK_Journal",[new("Id",false)]),foreignKeys:[new("FK_Journal","dbo","Work",[("WorkId","Id")],deleteAction,"NO_ACTION")]),
+            new("OnlyNumbers",[Number(0,"Id") with{IsIdentity=true,IdentitySeed=5,IdentityIncrement=2}],new("PK_OnlyNumbers",[new("Id",false)]))])],CrossProductServer.Collation);
     }
     private static string[] Write(NativeQueryDefinition definition)=>Write(definition,null);
     private static string[] Write(NativeQueryDefinition definition,DatabaseCatalog? catalog)=>[..SqlWriter.Create(SqlVendor.PostgreSql,new(catalog,database)).Object(definition,[])];
