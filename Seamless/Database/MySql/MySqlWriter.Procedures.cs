@@ -53,7 +53,8 @@ internal sealed partial class MySqlWriter{
         this.BeginWorkTables(definition.Name);
         this.BeginBody(definition.Parameters,statements);
         this.BeginNumbers(statements);
-        MySqlProcedureFlow.Check(statements,call=>this.Callee(call).Transacts);
+        MySqlProcedureFlow.Check(statements,call=>this.Callee(call).Transacts,statement=>statement is NativeProcedureCall call?this.Callee(call).Fires:this.Fires(statement));
+        this.fires=MySqlProcedureFlow.All(statements).Any(statement=>statement is NativeProcedureCall call?this.Callee(call).Fires:this.Fires(statement));
         var returns=MySqlProcedureFlow.ReturnsStatus(statements);
         if(returns){this.Line("SET "+status+"=0;");}
         this.indent=0;
@@ -170,7 +171,9 @@ internal sealed partial class MySqlWriter{
         foreach(var statement in statements){
             // WITH は、すぐ後の、行を読む文が書く。Reads は、次の文が読む表を示すだけの印。
             if(statement is NativeProcedurePosition or NativeProcedureWith or NativeScalarIf{Condition:NativeSqlOperator{Operator:NativeProcedureLocal.Reads}}){continue;}
+            var start=this.body.Count;
             this.Statement(statement,out var next);
+            this.RefuseUsedTables(statement,start);
             this.countRows=next;
         }
         this.countRows=null;
@@ -372,25 +375,47 @@ internal sealed partial class MySqlWriter{
     // ---- 手続きの呼び出し ----
     /// <summary>書き出さない手続き。</summary>
     internal IReadOnlySet<string> Excluded{get;init;}=new HashSet<string>();
+    /// <summary>書き込むとトリガーが動く表と、そのトリガーが書き込む表。</summary>
+    internal IReadOnlyDictionary<(string Schema,string Table),IReadOnlySet<(string Schema,string Table)>> Fired{get;init;}=new Dictionary<(string Schema,string Table),IReadOnlySet<(string Schema,string Table)>>();
+    // トリガーの動く表へ書き込むか。呼び出した先の分も入る。
+    private bool fires;
+    private static (string Schema,string Table)? WrittenTable(NativeScalarStatement statement)=>statement switch{
+        NativeProcedureInsertRows{Schema.Length:>0} insert=>(insert.Schema,insert.Table),
+        NativeProcedureUpdate{Schema.Length:>0} update=>(update.Schema,update.Table),
+        NativeProcedureDelete{Schema.Length:>0} delete=>(delete.Schema,delete.Table),
+        NativeProcedureMerge{Schema.Length:>0} merge=>(merge.Schema,merge.Table),
+        _=>null
+    };
+    private bool Fires(NativeScalarStatement statement)=>WrittenTable(statement) is{} table&&this.Fired.ContainsKey(table);
+    // MySQL は、文が読んでいる表へトリガーが書き込むと、エラーにする。
+    private void RefuseUsedTables(NativeScalarStatement statement,int start){
+        if(WrittenTable(statement) is not{} written||!this.Fired.TryGetValue(written,out var targets)||targets.Count==0){return;}
+        var text=string.Concat(this.body.Skip(start));
+        foreach(var (schema,table) in targets){
+            if(text.Contains(this.Relation(schema,table),StringComparison.Ordinal)||this.Views().Any(view=>text.Contains(view,StringComparison.Ordinal))||this.CallsReader(schema,table)){
+                throw new NotSupportedException($"表 {written.Schema}.{written.Table} へ書く文の中で、そのトリガーが書き込む表 {schema}.{table} を読むか、読むかもしれないビューを使っています。MySQL ではエラー 1442 になります。先に別の文で読んでください。");
+            }
+        }
+    }
     // この手続きを呼んでいる途中の手続き。
     private ImmutableArray<NativeQueryDefinition> callers=[];
-    private readonly Dictionary<NativeQueryDefinition,(bool ReturnsStatus,bool Transacts)> callees=[];
+    private readonly Dictionary<NativeQueryDefinition,(bool ReturnsStatus,bool Transacts,bool Fires)> callees=[];
     // 出力引数を受け取る変数の数。
     private int passed;
     // 取引を使うか、開いている取引の数を読むか。開いている取引の中からは呼べない。
     private bool transacts;
     private NativeQueryDefinition Target(NativeProcedureCall call)=>this.source.Procedure(call.Schema,call.Name)??throw new NotSupportedException("呼び出す手続きの宣言が見つかりません。 "+call.Schema+"."+call.Name);
-    private (bool ReturnsStatus,bool Transacts) Callee(NativeProcedureCall call){
+    private (bool ReturnsStatus,bool Transacts,bool Fires) Callee(NativeProcedureCall call){
         var target=this.Target(call);
         if(this.callees.TryGetValue(target,out var known)){return known;}
         var name=target.Schema+"."+target.Name;
         if(this.Excluded.Contains(name)){throw new NotSupportedException("呼び出す手続き "+name+" を、書き出しません。");}
         // MySQL は、初めの設定では、自分を呼ぶ手続きをエラーにする。手続きの中だけの表も、呼び出しごとに分けられない。
         if(this.callers.Contains(target)){throw new NotSupportedException("自分か、互いを呼び合う手続きは、MySQL の形で書けません。 "+name);}
-        var writer=new MySqlWriter(this.source){Excluded=this.Excluded,callers=this.callers.Add(target)};
+        var writer=new MySqlWriter(this.source){Excluded=this.Excluded,Fired=this.Fired,callers=this.callers.Add(target)};
         try{_=writer.Routine(target,writer.SelectOf(target));}
         catch(NotSupportedException error){throw new NotSupportedException("呼び出す手続き "+name+" を書き出せません。 "+error.Message);}
-        return this.callees[target]=(!target.ProcedureStatements.IsDefault&&MySqlProcedureFlow.ReturnsStatus(target.ProcedureStatements),writer.transacts);
+        return this.callees[target]=(!target.ProcedureStatements.IsDefault&&MySqlProcedureFlow.ReturnsStatus(target.ProcedureStatements),writer.transacts,writer.fires);
     }
     private void Execute(NativeProcedureCall call){
         var target=this.Target(call);
