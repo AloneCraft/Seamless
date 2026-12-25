@@ -2518,8 +2518,8 @@ public sealed partial class NativeDatabaseCompiler{
                     if(method.Name=="IntegerToString"&&args is [var integerInput,var integerLength]&&Integer(integerLength.Expression) is >=1 and <=8000 and var width){
                         return new NativeSqlConversion($"varchar({width})",this.Expression(integerInput.Expression));
                     }
-                    if(method.Name=="Fixed"&&args is [var fixedValue,var fixedLength]&&Integer(fixedLength.Expression) is >=1 and <=8000 and var fixedWidth){
-                        return new NativeSqlConversion($"char({fixedWidth})",this.Expression(fixedValue.Expression));
+                    if(method.Name is "FixedAnsi" or "FixedUnicode"&&args is [var fixedValue,var fixedLength]&&Integer(fixedLength.Expression) is >=1 and <=8000 and var fixedWidth){
+                        return new NativeSqlConversion($"{(method.Name=="FixedUnicode"?"nchar":"char")}({fixedWidth})",this.Expression(fixedValue.Expression));
                     }
                     if(method.Name=="StringToInt64"&&args is [var integerText]){
                         return new NativeSqlConversion("bigint",this.Expression(integerText.Expression));

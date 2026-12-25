@@ -96,3 +96,21 @@ Manager の最初の実行では隔離データ領域を未指定のまま起動
 特殊索引・テンポラル表などのオプションと、対応する C# 本体を生成できていない表の規則では、匿名の `__SqlTableRules` が残る。
 
 列と外部キーの変更後に Manager をビルドし、表の定義表示、元の SQL 名を含む関連表示、SQL Server への直接出力と復元用 SQL を含む15件が合格した。[Manager 試験ログ](../../bin/typed-remaining-rules-20261211/manager/stdout.log)
+
+## 数を短い文字の型へ変換するとき
+
+`CONVERT(varchar(3),12.34)` のように、数の文字が型の長さに入りきらないとき、SQL Server は切らない。型ごとに次のように決まっていて、C# も同じ番号で止める。`TRY_CONVERT` は変換の対象に入っていない。
+
+| 元の型 | `varchar`・`char` | `nvarchar`・`nchar` |
+|---|---|---|
+| `decimal`・`numeric` | 8115 | 8115 |
+| `money` | 234 | 234 |
+| `smallmoney` | 292 | 292 |
+| `float`・`real` | 232 | 8115 |
+| `tinyint`・`smallint`・`int` | `*` になる | 8115 |
+| `bigint` | 8115 | 8115 |
+
+- 小数・金額・浮動小数は、`ConversionFunctions.DecimalToString(値,2,"varchar",3)` のように、文字にする関数へ SQL の型の名前と長さを渡す。`char` と `nchar` の空白もここで埋める。金額だけは右に寄せ、前を空白で埋める（SQL Server の実物で確認）。
+- 長さの無い `DecimalToString(値,2)` を `TruncateAnsi` や `FixedAnsi` で包んだ C# は、文字にしてから切る。T-SQL でも、`nvarchar(max)` にしてから短い型へ変換する2つの `CONVERT` に戻す。
+- 文字を `char(n)` にする関数は `FixedAnsi`、`nchar(n)` は `FixedUnicode` に分ける。1つの `Fixed` だったときは、`nchar` のビューや関数が T-SQL で `char` になり、文字コードに無い文字が `?` に変わった。
+- PostgreSQL・MySQL・Oracle の「長ければ切る」変換は、足りる長さの文字にしてから `LEFT` などで切るので、この決まりでエラーになることはない。書き出したときの「入らなければエラー」は、取り込み直しても同じくエラーになる。

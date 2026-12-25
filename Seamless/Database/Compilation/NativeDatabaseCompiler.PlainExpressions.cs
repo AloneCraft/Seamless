@@ -88,7 +88,7 @@ public sealed partial class NativeDatabaseCompiler{
             var info=this.Model(value).GetTypeInfo(value,cancellationToken);
             if(info.Type is null){return true;}
             // 文字を決まった長さにするだけの関数。値があれば、結果にも値がある。
-            if(this.Function(value,"ConversionFunctions") is{Name:"Fixed" or "Truncate" or "TruncateUnicode" or "TruncateAnsi",Arguments:[var whole,..]}){return this.MayBeNull(whole);}
+            if(this.Function(value,"ConversionFunctions") is{Name:"FixedAnsi" or "FixedUnicode" or "Truncate" or "TruncateUnicode" or "TruncateAnsi",Arguments:[var whole,..]}){return this.MayBeNull(whole);}
             if(info.Type.IsValueType&&SymbolEqualityComparer.Default.Equals(info.Type,UnwrapNullable(info.Type))){return false;}
             return info.Nullability.FlowState!=NullableFlowState.NotNull;
         }

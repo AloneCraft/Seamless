@@ -173,6 +173,14 @@ public static partial class ConversionFunctions{
     // ---- 数値 → 文字列 ----
     /// <summary>整数を文字列へ。</summary>
     public static string? IntegerToString(long? value)=>value?.ToString(CultureInfo.InvariantCulture);
+    /// <summary>decimal・numeric を、長さの決まった文字の型 type へ。入らなければ 8115。</summary>
+    public static string? DecimalToString(decimal? value,byte scale,string type,int length){
+        var text=DecimalToString(value,scale);
+        if(FitNumber(ref text,type,length)){
+            return text;
+        }
+        throw NumberTooLong(type,"Arithmetic overflow error converting numeric to data type varchar.",8115);
+    }
     /// <summary>decimal・numeric を文字列へ。小数部は型の scale の桁まで0で埋める。</summary>
     public static string? DecimalToString(decimal? value,byte scale){
         if(value is not{} number){
@@ -187,6 +195,24 @@ public static partial class ConversionFunctions{
         }
         return text;
     }
+    /// <summary>
+    /// money・smallmoney(source に書く)を、長さの決まった文字の型 type へ。入らなければ、money は 234、smallmoney は 292。
+    /// ほかの数と違い、char と nchar では右に寄せ、前を空白で埋める。
+    /// </summary>
+    public static string? MoneyToString(decimal? value,int style,string source,string type,int length){
+        var text=MoneyToString(value,style);
+        if(type is "char" or "nchar"){
+            text=text?.PadLeft(length);
+        }
+        if(FitNumber(ref text,type,length)){
+            return text;
+        }
+        var number=234;
+        if(source=="smallmoney"){
+            number=292;
+        }
+        throw new SqlFunctionException($"There is insufficient result space to convert a {source} value to {VariableName(type)}.",number);
+    }
     /// <summary>money・smallmoney を文字列へ。style 0 は小数2桁、1 は3桁ごとのカンマと小数2桁、2 は小数4桁。</summary>
     public static string? MoneyToString(decimal? value,int style=0){
         if(value is not{} number){
@@ -199,6 +225,32 @@ public static partial class ConversionFunctions{
             126=>number.ToString("0.0000",CultureInfo.InvariantCulture),
             _=>throw new SqlFunctionException($"{style} is not a valid style number when converting from money to a character string.",281)
         };
+    }
+    /// <summary>float・real を、長さの決まった文字の型 type へ。入らなければ、varchar と char は 232、nvarchar と nchar は 8115。</summary>
+    public static string? FloatToString(double? value,int style,string type,int length){
+        var text=FloatToString(value,style);
+        if(FitNumber(ref text,type,length)){
+            return text;
+        }
+        throw NumberTooLong(type,FormattableString.Invariant($"Arithmetic overflow error for type varchar, value = {value:F6}."),232);
+    }
+    // 数を書いた文字が、列の長さに入るか。char と nchar は、短ければ後ろを空白で埋める。
+    private static bool FitNumber(ref string? text,string type,int length){
+        if(text?.Length>length){
+            return false;
+        }
+        if(type is "char" or "nchar"){
+            text=text?.PadRight(length);
+        }
+        return true;
+    }
+    // エラーの文は、char を varchar、nchar を nvarchar と書く。
+    private static string VariableName(string type)=>type switch{"char"=>"varchar","nchar"=>"nvarchar",_=>type};
+    private static SqlFunctionException NumberTooLong(string type,string message,int number){
+        if(VariableName(type)=="nvarchar"){
+            return new("Arithmetic overflow error converting expression to data type nvarchar.",8115);
+        }
+        return new(message,number);
     }
     /// <summary>
     /// float・real を文字列へ。style 0 は有効6桁(指数が -5 以下か 6 以上なら 1.23457e+006 の形)、1 は有効8桁の指数形、2 は有効16桁の指数形、3 は元に戻せる17桁。
@@ -460,8 +512,11 @@ public static partial class ConversionFunctions{
         if(type is "char" or "nchar"){text=text.PadRight(length);}
         return true;
     }
-    /// <summary>char(n)・nchar(n) へ。長すぎれば切り、短ければ空白で埋める。</summary>
-    public static string? Fixed(string? text,int length){
+    /// <summary>char(n) へ。長すぎれば切り、短ければ空白で埋める。</summary>
+    public static string? FixedAnsi(string? text,int length)=>Fixed(text,length);
+    /// <summary>nchar(n) へ。長すぎれば切り、短ければ空白で埋める。</summary>
+    public static string? FixedUnicode(string? text,int length)=>Fixed(text,length);
+    private static string? Fixed(string? text,int length){
         if(text is null){
             return null;
         }

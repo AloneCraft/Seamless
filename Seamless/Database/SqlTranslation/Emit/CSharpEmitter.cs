@@ -988,21 +988,26 @@ internal sealed partial class CSharpEmitter(bool tableRoutine=false,bool offerIm
         }
         var style=convert.Style;
         if(SqlTypeRules.IsString(target)){
+            // 数は、入りきらなければエラーになるので、文字にするときに型と長さを渡す。
+            var sized="";
+            if(target.Length is >0 and var limit){
+                sized=FormattableString.Invariant($",\"{target.Name}\",{limit}");
+            }
             string text;
             if(SqlTypeRules.IsString(source)){
                 text=value;
             }else if(SqlTypeRules.IsInteger(source)){
-                var converter=target.Name=="nvarchar"&&target.Length is >0?"IntegerToUnicodeString":"IntegerToString";
+                var converter=target.Name is "nvarchar" or "nchar"&&target.Length is >0?"IntegerToUnicodeString":"IntegerToString";
                 // 暗黙の CLR 変換に任せ、書き戻しで元の SQL 整数型を識別できるようにする。
                 return Fit($"{F}.ConversionFunctions.{converter}(({value}),{target.Length??-1})",target,false);
             }else if(source.Name=="bit"){
                 text=$"{F}.ConversionFunctions.BitToString({value})";
             }else if(source.Name is "money" or "smallmoney"){
-                text=$"{F}.ConversionFunctions.MoneyToString({value},{style})";
+                return $"{F}.ConversionFunctions.MoneyToString({value},{style}{(sized.Length==0?"":$",\"{source.Name}\"{sized}")})";
             }else if(source.Name=="decimal"){
-                text=$"{F}.ConversionFunctions.DecimalToString({value},{source.Scale??0})";
+                return $"{F}.ConversionFunctions.DecimalToString({value},{source.Scale??0}{sized})";
             }else if(source.Name is "float" or "real"){
-                text=$"{F}.ConversionFunctions.FloatToString({value},{style})";
+                return $"{F}.ConversionFunctions.FloatToString({value},{style}{sized})";
             }else if(source.Name=="uniqueidentifier"){
                 text=$"{F}.ConversionFunctions.GuidToString({value})";
             }else if(SqlTypeRules.IsBinary(source)){
@@ -1128,9 +1133,11 @@ internal sealed partial class CSharpEmitter(bool tableRoutine=false,bool offerIm
         throw new TranslationUnsupportedException("SQLT110",$"{source} から {target} への変換",0,0);
     }
     // 文字列の型の長さへ。char・nchar は空白で埋める。
+    // 空白で埋める関数。char と nchar で分け、書き戻しで元の型が分かるようにする。
+    private static string FixedName(SqlTypeDescriptor target)=>target.Name=="nchar"?"FixedUnicode":"FixedAnsi";
     private static string Fit(string text,SqlTypeDescriptor target,bool truncate){
         if(target.Name is "char" or "nchar"&&target.Length is{} fixedLength&&fixedLength>0){
-            return $"{F}.ConversionFunctions.Fixed({text},{fixedLength})";
+            return $"{F}.ConversionFunctions.{FixedName(target)}({text},{fixedLength})";
         }
         if(truncate&&target.Length is{} length&&length>=0){
             if(target.Name=="varchar"&&length>0){return $"{F}.ConversionFunctions.TruncateAnsi({text},{length})";}

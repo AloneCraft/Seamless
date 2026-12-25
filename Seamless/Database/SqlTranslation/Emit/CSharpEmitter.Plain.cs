@@ -504,7 +504,7 @@ internal sealed partial class CSharpEmitter{
         }
         if(target.Name is "char" or "nchar"&&convert.Style is 0&&target.Length is{} fixedWidth&&SqlTypeRules.IsInteger(source)
             &&this.PlainConvert(new BoundConvert(convert.Operand,new(target.Name=="char"?"varchar":"nvarchar",fixedWidth),0),type,context) is{} characters){
-            return new(FormattableString.Invariant($"{F}.ConversionFunctions.Fixed({characters.Code},{fixedWidth})"),Primary,type,true);
+            return new(FormattableString.Invariant($"{F}.ConversionFunctions.{FixedName(target)}({characters.Code},{fixedWidth})"),Primary,type,true);
         }
         if(target.Name is "varchar" or "nvarchar"&&convert.Style is 0){
             var width=target.Length is null or -1?int.MaxValue:target.Length.Value;
