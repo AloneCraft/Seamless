@@ -485,7 +485,8 @@ public sealed partial class InProcessDatabaseAdapter:IDatabaseAdapter{
                 columns.Add(new(columnName,clr,mapped??"",nullable,primary,columns.Count,length,precision,scale,collation,bound?.Type.SourceMaximumLength,bound?.Type.SourcePrecision,bound?.Type.SourceScale,sourceSqlTypeName:bound?.Type.SqlTypeName){IsSqlUnsupported=mapped is null});
                 var definition=sourceTable?.Columns.SingleOrDefault(column=>column.Name==columnName);columns[^1].DefaultDefinition=definition?.DefaultDefinition;columns[^1].IsIdentity=definition?.IsIdentity??false;columns[^1].ComputedDefinition=definition?.ComputedDefinition;columns[^1].IsComputedPersisted=definition?.IsComputedPersisted??false;columns[^1].IdentitySeed=definition?.IdentitySeed??1;columns[^1].IdentityIncrement=definition?.IdentityIncrement??1;
                 columns[^1].PublishedDefault=defaults.GetValueOrDefault((path,rp.Name));
-                if(formula){columns[^1].IsAuthorFormula=true;}
+                // 取り込み元の目録にある計算列は、getter で計算していても、利用者が書いた式ではない。
+                if(formula&&(source is null||definition is null)){columns[^1].IsAuthorFormula=true;}
                 propertyNames.Add(rp.Name);
             }
             var declaration=new DatabaseTableDeclaration(path,member.Path);

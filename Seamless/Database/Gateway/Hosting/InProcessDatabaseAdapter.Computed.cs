@@ -11,7 +11,6 @@ public sealed partial class InProcessDatabaseAdapter{
     private readonly Dictionary<TableBinding,(string Name,Func<object,object?> Get)[]> persistedComputed=[];
     [ThreadStatic]private static int computedDepth;
     internal void ConfigureComputed(DatabaseCatalog catalog,ISqlCatalog registry){
-        var expressions=new GatewayExpressionCatalog(catalog,registry,this);
         foreach(var owner in catalog.Schemas){
             foreach(var table in owner.Tables){
                 if(!table.Columns.Any(static column=>column.ComputedDefinition is not null)){continue;}
@@ -19,22 +18,23 @@ public sealed partial class InProcessDatabaseAdapter{
                 // SQL の列番号には欠番があり得る。レコードの getter は公開した列名で対応付ける。
                 var getters=binding.Metadata.Columns.Select((column,index)=>(column.Name,Get:binding.ColumnGetters[index]))
                     .ToDictionary(static item=>item.Name,static item=>item.Get,StringComparer.OrdinalIgnoreCase);
-                var queries=new SqlQueryEngine(expressions,0);
                 var bound=table.Columns.Where(static column=>column.ComputedDefinition is not null).Select(column=>{
                     var expression=GatewayComputedExpressions.Rewrite(column.ComputedDefinition!,table);
-                    return new ComputedBinding(column,expression.Sql,expression.Inputs,
+                    // DB の表や関数を使う列があっても、使わない列の計算が、DB の読み取りを始めないように、列ごとに分ける。
+                    var queries=new SqlQueryEngine(new GatewayExpressionCatalog(catalog,registry,this),0);
+                    return new ComputedBinding(column,queries,expression.Sql,expression.Inputs,
                         expression.Inputs.Select(input=>getters[input.Name]).ToArray(),
                         queries.Prepare(expression.Sql,catalog.Name,GatewayComputedExpressions.Parameters(expression.Inputs)));
                 }).ToArray();
                 typeof(InProcessDatabaseAdapter).GetMethod(nameof(RegisterComputed),BindingFlags.Static|BindingFlags.NonPublic)!
-                    .MakeGenericMethod(binding.RecordType).Invoke(null,[this,bound,queries,catalog.Name]);
+                    .MakeGenericMethod(binding.RecordType).Invoke(null,[this,bound,catalog.Name]);
                 this.persistedComputed[binding]=table.Columns.Where(static column=>column.IsComputedPersisted)
                     .Select(column=>(column.Name,getters[column.Name])).ToArray();
             }
         }
     }
-    private sealed record ComputedBinding(ColumnCatalog Column,string Sql,ColumnCatalog[] Inputs,Func<object,object?>[] GetInputs,SqlQueryPlan Plan){internal SqlQueryPlan Current{get;set;}=Plan;}
-    private static void RegisterComputed<TRow>(InProcessDatabaseAdapter adapter,ComputedBinding[] expressions,SqlQueryEngine queries,string database) where TRow:struct{
+    private sealed record ComputedBinding(ColumnCatalog Column,SqlQueryEngine Queries,string Sql,ColumnCatalog[] Inputs,Func<object,object?>[] GetInputs,SqlQueryPlan Plan){internal SqlQueryPlan Current{get;set;}=Plan;}
+    private static void RegisterComputed<TRow>(InProcessDatabaseAdapter adapter,ComputedBinding[] expressions,string database) where TRow:struct{
         GeneratedRowExpression<TRow>.Evaluate=(row,ordinal)=>{
             if(computedDepth>=32){throw new SqlQueryException("Computed column evaluation exceeded nesting limit 32.",217);}
             computedDepth++;
@@ -50,7 +50,7 @@ public sealed partial class InProcessDatabaseAdapter{
                 object? value;
                 try{value=expression.Current.Execute(values,options).Rows.Single()[0];}
                 catch(SqlQueryException error)when(error.Number==3961){
-                    lock(expression){expression.Current=queries.Prepare(expression.Sql,database,GatewayComputedExpressions.Parameters(expression.Inputs));}
+                    lock(expression){expression.Current=expression.Queries.Prepare(expression.Sql,database,GatewayComputedExpressions.Parameters(expression.Inputs));}
                     value=expression.Current.Execute(values,options).Rows.Single()[0];
                 }
                 if(value is null&&!expression.Column.Type.IsNullable){throw new SqlQueryException("Cannot insert NULL into a non-nullable computed column.",515);}
