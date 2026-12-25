@@ -167,7 +167,8 @@ public sealed class PostgreSqlSupportFunctions(ITestOutputHelper output){
         Assert.DoesNotContain(stopped,text=>valid.Contains(text[..text.IndexOf("\n  C# ",StringComparison.Ordinal)]));
         // 材料が空でないこと。
         Assert.True(valid.Count>3000);
-        Assert.DoesNotContain(stopped,static text=>Regex.IsMatch(text,"timestamp\\('\\d{4}-\\d\\d-\\d\\d(T\\d\\d:\\d\\d:\\d\\d(\\.\\d{1,6})?Z?)?' "));
+        // 9999年の最後を少ない桁へ丸めると範囲の外になる。C# は切り捨て、PostgreSQL は止まる。
+        Assert.DoesNotContain(stopped,static text=>Regex.IsMatch(text,"timestamp\\('(?!9999)\\d{4}-\\d\\d-\\d\\d(T\\d\\d:\\d\\d:\\d\\d(\\.\\d{1,6})?Z?)?' "));
     }
 
     /// <summary>LIKE、CHARINDEX、REPLACE が、どの照合順序でも C# と同じ答えになる。同じにできない文字では、違う答えを返さずエラーで止まる。</summary>

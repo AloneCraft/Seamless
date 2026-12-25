@@ -385,7 +385,7 @@ ExternalTransferService(Server)
 - `ISJSON`、`JSON_VALUE`、`JSON_QUERY`、`TRY_CONVERT(datetime2(n),…,126)` は、補助の関数で書く。読む場所は `$.名前` の形だけ。
 - 答えは C# の `JsonFunctions` と同じ。同じ名前が2つあれば最初の物を読む。取り出したオブジェクトと配列は、元の文字のまま返す。
 - PostgreSQL は、計算列を行の書き込みのときに計算する。JSON の形が正しくない値は、書き込みがエラーになる（SQL Server では、読むときにエラーになる）。違い `POSTGRESQL_JSON_COLUMN` として知らせる。
-- エラーで止まる値: 1文字の半分だけを書いた `\ud83d` など（PostgreSQL の文字にできない）、`\u0000`、日時の7桁目が 0 でない値、ISO でない日時の書き方。日時にならない文字は NULL。
+- エラーで止まる値: 1文字の半分だけを書いた `\ud83d` など（PostgreSQL の文字にできない）、`\u0000`、日時の7桁目が 0 でない値、9999年の最後で丸めると範囲の外になる値、ISO でない日時の書き方。日時にならない文字は NULL。
 - 乱数で作った JSON と日時の約1万5千件で、違う答えが無いことを確かめた（`PostgreSqlSupportFunctions.JsonGivesTheAnswersOfCSharp`）。
 
 **計算列から呼ぶ関数**（見本の `Sales.Customer` の `ufnLeadingZeros`）
