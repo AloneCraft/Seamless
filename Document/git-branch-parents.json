@@ -149,6 +149,11 @@
       "parent": "db/root",
       "forkPoint": "d9841fc036b12f1bd782d3f998359831a3569d0a",
       "purpose": "SQL Server への対応。手続き変換の2段目を、前の担当の claude/friendly-lovelace-5iawax から引き継ぐ(2026-12-24)。クラウドでは決まった名前の枝だけを使うため、この名前にした"
+    },
+    "claude/jolly-tesla-8myp58": {
+      "parent": "db/root",
+      "forkPoint": "3f8363dbc9d760602f6ea380724dc12d08a312f8",
+      "purpose": "LIKE で、前の文字に付く文字(別の文字として書いたアクセントや濁点)の数え方を4つの DB の実物で確かめ、製品をまたぐ正解に足す(2026-12-25)。クラウドでは決まった名前の枝だけを使うため、この名前にした"
     }
   },
   "rule": "Merge each child into its immediate recorded fork parent; return deepest children first.",

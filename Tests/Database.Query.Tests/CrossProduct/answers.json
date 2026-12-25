@@ -3915,6 +3915,218 @@
       ]
     },
     {
+      "name": "LikeMark",
+      "group": "LIKE",
+      "kind": "view",
+      "note": "別の文字として書いたアクセント(U+0301。下の定数の中身)は、前の文字と合わせて1文字と数える。a% にも合わない。",
+      "calls": [
+        {
+          "answer": {
+            "results": [
+              {
+                "columns": [
+                  {
+                    "name": "Id",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": false
+                  },
+                  {
+                    "name": "One",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": false
+                  },
+                  {
+                    "name": "Two",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": false
+                  },
+                  {
+                    "name": "Starts",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": false
+                  },
+                  {
+                    "name": "Inside",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": false
+                  }
+                ],
+                "ordered": false,
+                "rows": [
+                  ["1","1","0","0","0"],
+                  ["2","1","0","0","0"]
+                ]
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "LikeMarkKana",
+      "group": "LIKE",
+      "kind": "view",
+      "note": "別の文字として書いた濁点(U+3099。下の定数の中身)も、前のかなと合わせて1文字と数え、1文字の「が」と同じとみなす。",
+      "calls": [
+        {
+          "answer": {
+            "results": [
+              {
+                "columns": [
+                  {
+                    "name": "Id",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": false
+                  },
+                  {
+                    "name": "One",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": false
+                  },
+                  {
+                    "name": "Two",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": false
+                  },
+                  {
+                    "name": "Starts",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": false
+                  },
+                  {
+                    "name": "Whole",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": false
+                  }
+                ],
+                "ordered": false,
+                "rows": [
+                  ["10","1","0","0","1"],
+                  ["11","1","0","0","1"]
+                ]
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "LikeMarkExact",
+      "group": "LIKE",
+      "kind": "view",
+      "note": "文字の番号で比べる照合順序では、付く文字も別の1文字と数える。",
+      "calls": [
+        {
+          "answer": {
+            "results": [
+              {
+                "columns": [
+                  {
+                    "name": "Id",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": false
+                  },
+                  {
+                    "name": "One",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": false
+                  },
+                  {
+                    "name": "Two",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": false
+                  },
+                  {
+                    "name": "Starts",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": false
+                  },
+                  {
+                    "name": "Inside",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": false
+                  }
+                ],
+                "ordered": false,
+                "rows": [
+                  ["1","0","1","1","1"],
+                  ["2","0","1","0","0"]
+                ]
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "LikeMarkNewer",
+      "group": "LIKE",
+      "kind": "view",
+      "note": "版100からの照合順序でも1文字と数えるが、a% の形だけは合う。大文字と小文字が違えば合わない。",
+      "calls": [
+        {
+          "answer": {
+            "results": [
+              {
+                "columns": [
+                  {
+                    "name": "Id",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": false
+                  },
+                  {
+                    "name": "One",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": false
+                  },
+                  {
+                    "name": "Two",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": false
+                  },
+                  {
+                    "name": "Starts",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": false
+                  },
+                  {
+                    "name": "Inside",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": false
+                  }
+                ],
+                "ordered": false,
+                "rows": [
+                  ["1","1","0","1","0"],
+                  ["2","1","0","0","0"]
+                ]
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
       "name": "DateParts",
       "group": "日付",
       "kind": "view",

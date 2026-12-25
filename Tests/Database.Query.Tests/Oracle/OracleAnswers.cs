@@ -32,6 +32,8 @@ public sealed class OracleAnswers(ITestOutputHelper output,OracleAnswers.Databas
         // 製品に依らない読み取りの側で断る形。ItemTotal は、元の手続きが、まだ C# に変換できない。
         ["dbo.SafeQuotient"]="末尾の戻り値",["dbo.SumTo"]="末尾の戻り値",["ItemTotal"]="The call cannot be translated"
     };
+    // LIKE で、別の文字として書いたアクセントと濁点を、Oracle は別の1文字と数える定義と、その答え(行を ; で、列を , で区切る)。値の中身で決まるので、書く前には断れない。合格に数えない。
+    private static readonly Dictionary<string,string> separateMarks=new(StringComparer.Ordinal){["LikeMark"]="1,0,1,1,1;2,0,1,1,1",["LikeMarkKana"]="10,0,1,1,1;11,0,1,1,1",["LikeMarkNewer"]="1,0,1,1,1;2,0,1,1,1"};
     [Theory,InlineData(false,"PartOfText"),InlineData(true,"ExtremeText"),Trait("Category","Unit")]
     public void OnlyKnownDefinitionsAreRefused(bool empties,string ambiguous){
         var problems=databases.Of(empties).Problems.Select(static item=>item.Split(" — ",2)).ToDictionary(static item=>item[0],static item=>item[1]);
@@ -69,6 +71,7 @@ public sealed class OracleAnswers(ITestOutputHelper output,OracleAnswers.Databas
         output.WriteLine(server.Version);
         var different=server.Failures.Select(static item=>$"{item.Key}\n  作れない {item.Value}").ToList();
         var (same,known)=(0,0);
+        var apart=new global::System.Collections.Generic.HashSet<string>(StringComparer.Ordinal);
         var (stored,skipped)=(0,0);
         foreach(var definition in database.Written.Where(definition=>!server.Failures.ContainsKey(definition.Name))){
             var item=database.Cases.Single(item=>item.Name==definition.Name);
@@ -79,18 +82,24 @@ public sealed class OracleAnswers(ITestOutputHelper output,OracleAnswers.Databas
                 // エラーの後も次の文へ進む動きは、SQL Server だけの物。ほかの製品は、最初のエラーで止まる。
                 var expected=procedure?call.Stopped??call.Answer:call.Answer with{OpenTransactions=null,Tables=null};
                 if(database.Changed.Contains(item.Name)){expected=database.CSharp.Ask(item,call.Arguments)!;}else{stored++;}
-                var difference=procedure?CrossProductFiles.Difference(expected,await server.CallAsync(item,definition,call.Arguments,expected,database.Tables))
-                    :CrossProductFiles.Difference(expected with{Results=expected.Results?.Select(static set=>set with{Ordered=false}).ToArray()},await server.AskAsync(item,definition,call.Arguments,expected));
+                var actual=procedure?await server.CallAsync(item,definition,call.Arguments,expected,database.Tables):await server.AskAsync(item,definition,call.Arguments,expected);
+                var difference=CrossProductFiles.Difference(procedure?expected:expected with{Results=expected.Results?.Select(static set=>set with{Ordered=false}).ToArray()},actual);
                 if(item.Differs is not null){
                     known++;
                     output.WriteLine($"違うと分かっている|{item.Name}|{item.Differs}|{difference??"今回は同じ"}");
                 }else if(difference is null){same++;}
-                else{different.Add($"{item.Name} {(call.Arguments is null?"":string.Join(",",call.Arguments))}\n  {difference}");}
+                else if(separateMarks.TryGetValue(item.Name,out var separate)&&Rows(actual)==separate){
+                    apart.Add(item.Name);
+                    output.WriteLine($"前の文字に付く文字の数え方が違う|{item.Name}|{difference}");
+                }else{different.Add($"{item.Name} {(call.Arguments is null?"":string.Join(",",call.Arguments))}\n  {difference}");}
             }
         }
-        output.WriteLine($"同じ {same}|違う {different.Count}|違うと分かっている {known}|作った定義 {database.Written.Count}/{database.Cases.Length}|SQL Server の答えと比べた {stored}|空の文字列を渡せず比べない {skipped}");
+        output.WriteLine($"同じ {same}|違う {different.Count}|違うと分かっている {known}|付く文字の数え方が違う定義 {apart.Count}|作った定義 {database.Written.Count}/{database.Cases.Length}|SQL Server の答えと比べた {stored}|空の文字列を渡せず比べない {skipped}");
         Assert.True(different.Count==0,$"{different.Count} 件の答えが違います。\n"+string.Join("\n",different));
+        // 同じ答えになったら、separateMarks から外す。
+        Assert.Equal(separateMarks.Keys.Order(StringComparer.Ordinal),apart.Order(StringComparer.Ordinal));
     }
+    private static string Rows(CrossAnswer answer)=>string.Join(";",(answer.Results??[]).SelectMany(static set=>set.Rows).Select(static row=>string.Join(",",row)).Order(StringComparer.Ordinal));
 
     /// <summary>試験用の C# と、それから作った Oracle の文。</summary>
     internal sealed class Database:IDisposable{

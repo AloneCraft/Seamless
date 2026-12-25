@@ -60,6 +60,9 @@ public sealed class SqlCollation{
         this.compareInfo=this.culture.CompareInfo;
         this.IsBinary=upper.Contains("_BIN",StringComparison.Ordinal);
         this.KeepsSurrogatePairs=keepsTrailingSpaces||upper.Contains("_SC",StringComparison.Ordinal)||upper.Contains("_140_",StringComparison.Ordinal);
+        var fromVersion100=upper.Contains("_100_",StringComparison.Ordinal)||upper.Contains("_140_",StringComparison.Ordinal);
+        this.SplitsMarksAfterPrefix=!this.IsBinary&&!keepsTrailingSpaces&&fromVersion100;
+        this.CountsVariationSelectors=!this.IsBinary&&!this.KeepsSurrogatePairs&&(fromVersion100||upper.Contains("_90_",StringComparison.Ordinal));
         var options=CompareOptions.None;
         if(upper.Contains("_CI",StringComparison.Ordinal)){
             options|=CompareOptions.IgnoreCase;
@@ -88,6 +91,10 @@ public sealed class SqlCollation{
     public bool IsBinary{get;}
     /// <summary>LIKE で、絵文字など符号の単位を2つ使う文字を1文字と数えるか。</summary>
     internal bool KeepsSurrogatePairs{get;}
+    /// <summary>「e%」のような LIKE が、e の後ろに別の文字として付いたアクセントや濁点を、余りとみなして合うか。SQL Server の版100からの動き。</summary>
+    internal bool SplitsMarksAfterPrefix{get;}
+    /// <summary>LIKE で、漢字の形を選ぶ印を、前の文字に付けずに1文字と数えるか。</summary>
+    internal bool CountsVariationSelectors{get;}
     /// <summary>等しいか、どちらが大きいかを決めるときに、後ろの空白の違いを無視するか。SQL Server の照合順序はすべて無視する。</summary>
     public bool IgnoresTrailingSpaces{get;}
     /// <summary>文字の比較の仕方。<see cref="IsBinary"/> のときは使わない。</summary>

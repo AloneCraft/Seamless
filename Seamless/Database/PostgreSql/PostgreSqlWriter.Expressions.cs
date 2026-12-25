@@ -417,6 +417,8 @@ internal sealed partial class PostgreSqlWriter{
         var type=this.types.Get(value);
         var text=this.Text(value,this.Expression(value,qualifier));
         var wanted=collation is null or "DATABASE_DEFAULT"?collation is null?this.Collation(type):source.DefaultCollation:collation;
+        // _ は、絵文字を1文字と数える照合順序では1文字に、ほかでは UTF-16 の1つ分に合う。
+        var unitwise=SqlTypeRules.IsUnicode(type)&&!SqlCollation.Get(wanted).KeepsSurrogatePairs;
         string match;
         if(pattern is NativeConstantExpression{Value:string constant}){
             var last=' ';
@@ -436,15 +438,14 @@ internal sealed partial class PostgreSqlWriter{
                 if(last is ' ' or '_'&&constant.Length>0){throw new NotSupportedException("空白か _ で終わる varchar の LIKE は、後ろの空白の扱いが違うため書けません。");}
                 text="rtrim("+text+")";
             }
-            // _ は UTF-16 の1つ分に合う。
-            if(this.CountsUtf16(type)&&constant.Contains('_',StringComparison.Ordinal)){
+            if(unitwise&&constant.Contains('_',StringComparison.Ordinal)){
                 if(constant.Any(char.IsSurrogate)){match=Support+"utf16_units("+match+")";}
                 text=Support+"utf16_units("+text+")";
             }
         }else{
             if(ansi||escape is not null){throw new NotSupportedException("定数でない形の varchar の LIKE は、後ろの空白の扱いが違うため書けません。");}
             match=Support+"like_pattern("+this.Text(pattern,this.Expression(pattern,qualifier))+")";
-            if(this.CountsUtf16(type)){(text,match)=(Support+"utf16_units("+text+")",Support+"utf16_units("+match+")");}
+            if(unitwise){(text,match)=(Support+"utf16_units("+text+")",Support+"utf16_units("+match+")");}
         }
         var rule=source.Catalog is not null&&value is NativeColumnExpression&&type.Collation==wanted?"":" COLLATE "+PostgreSqlSupport.Collation(wanted);
         return "("+text+rule+" LIKE "+match+" ESCAPE "+(escape is null?"''":TextLiteral(escape.Value.ToString()))+")";

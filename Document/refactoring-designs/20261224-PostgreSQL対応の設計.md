@@ -285,7 +285,7 @@ ExternalTransferService(Server)
 | `SUM`・`COUNT`・`AVG` | 結果を SQL Server の型へ戻す。整数の平均は `sum/count`、小数の平均は `div` の形 |
 | 日付の足し算 | 9999年を超えないかを補助の関数で確かめる |
 | 大文字・小文字への変換 | `COLLATE "pg_c_utf8"` を使う。ICU は `ß` を `SS` にするので、SQL Server と違う |
-| `LIKE` | `ESCAPE ''` を付ける。`[ ]` を含む形は断る。varchar の値は、後ろの空白を無視する |
+| `LIKE` | `ESCAPE ''` を付ける。`[ ]` を含む形は断る。varchar の値は、後ろの空白を無視する。`_` は、使う照合順序に `_SC` が付くか版140のとき絵文字1つに合わせ、ほかでは `seamless.utf16_units` で半分に合わせる。別の文字として書いたアクセントや濁点は、SQL Server では前の文字と合わせて1文字、PostgreSQL では別の1文字と数え、違うまま残る（[Oracle対応の設計](20261225-Oracle対応の設計.md) の 12-5） |
 | 今の時刻 | `(SELECT clock_timestamp() AT TIME ZONE '…')` |
 
 **問い合わせ**

@@ -482,6 +482,26 @@ GO
 CREATE VIEW dbo.LikeEmojiWhole AS
 SELECT Id,CASE WHEN Name COLLATE Latin1_General_100_CI_AS_SC LIKE N'_' THEN 1 ELSE 0 END AS One,CASE WHEN Name COLLATE Latin1_General_100_CI_AS_SC LIKE N'__' THEN 1 ELSE 0 END AS Two FROM dbo.Texts WHERE Id IN(1,13,14)
 GO
+-- @LikeMark LIKE
+-- 別の文字として書いたアクセント(U+0301。下の定数の中身)は、前の文字と合わせて1文字と数える。a% にも合わない。
+CREATE VIEW dbo.LikeMark AS
+SELECT Id,CASE WHEN LEFT(Name,1)+N'́' LIKE N'_' THEN 1 ELSE 0 END AS One,CASE WHEN LEFT(Name,1)+N'́' LIKE N'__' THEN 1 ELSE 0 END AS Two,CASE WHEN LEFT(Name,1)+N'́' LIKE N'a%' THEN 1 ELSE 0 END AS Starts,CASE WHEN LEFT(Name,1)+N'́' LIKE N'%a%' THEN 1 ELSE 0 END AS Inside FROM dbo.Texts WHERE Id IN(1,2)
+GO
+-- @LikeMarkKana LIKE
+-- 別の文字として書いた濁点(U+3099。下の定数の中身)も、前のかなと合わせて1文字と数え、1文字の「が」と同じとみなす。
+CREATE VIEW dbo.LikeMarkKana AS
+SELECT Id,CASE WHEN LEFT(Name,1)+N'゙' LIKE N'_' THEN 1 ELSE 0 END AS One,CASE WHEN LEFT(Name,1)+N'゙' LIKE N'__' THEN 1 ELSE 0 END AS Two,CASE WHEN LEFT(Name,1)+N'゙' LIKE N'か%' THEN 1 ELSE 0 END AS Starts,CASE WHEN LEFT(Name,1)+N'゙' LIKE N'が' THEN 1 ELSE 0 END AS Whole FROM dbo.Texts WHERE Id IN(10,11)
+GO
+-- @LikeMarkExact LIKE
+-- 文字の番号で比べる照合順序では、付く文字も別の1文字と数える。
+CREATE VIEW dbo.LikeMarkExact AS
+SELECT Id,CASE WHEN LEFT(Exact,1)+N'́' LIKE N'_' THEN 1 ELSE 0 END AS One,CASE WHEN LEFT(Exact,1)+N'́' LIKE N'__' THEN 1 ELSE 0 END AS Two,CASE WHEN LEFT(Exact,1)+N'́' LIKE N'a%' THEN 1 ELSE 0 END AS Starts,CASE WHEN LEFT(Exact,1)+N'́' LIKE N'%a%' THEN 1 ELSE 0 END AS Inside FROM dbo.Texts WHERE Id IN(1,2)
+GO
+-- @LikeMarkNewer LIKE
+-- 版100からの照合順序でも1文字と数えるが、a% の形だけは合う。大文字と小文字が違えば合わない。
+CREATE VIEW dbo.LikeMarkNewer AS
+SELECT Id,CASE WHEN (LEFT(Name,1)+N'́') COLLATE Latin1_General_100_CI_AS LIKE N'_' THEN 1 ELSE 0 END AS One,CASE WHEN (LEFT(Name,1)+N'́') COLLATE Latin1_General_100_CI_AS LIKE N'__' THEN 1 ELSE 0 END AS Two,CASE WHEN (LEFT(Name,1)+N'́') COLLATE Latin1_General_100_CI_AS LIKE N'a%' THEN 1 ELSE 0 END AS Starts,CASE WHEN (LEFT(Name,1)+N'́') COLLATE Latin1_General_100_CI_AS LIKE N'%a%' THEN 1 ELSE 0 END AS Inside FROM dbo.Texts WHERE Id IN(1,2)
+GO
 -- @DateParts 日付
 -- 年・月・日・時・分・秒。
 CREATE VIEW dbo.DateParts AS
