@@ -504,6 +504,72 @@ public sealed class ExternalMySqlDefinitions(ITestOutputHelper output){
         }
         Assert.True(problems.Count==0,string.Join("\n",problems));
     });
+    // 計算列。取り込んだ後は、C# の計算が同じ値を返す。
+    private const string operands="id int PRIMARY KEY,a int,b int NOT NULL,s smallint,t tinyint unsigned,m mediumint,u int unsigned,big bigint,wide bigint unsigned,n decimal(8,2),p decimal(6,4) NOT NULL,q decimal(12,2) unsigned,v varchar(6),w varchar(6) NOT NULL,c char(4) NOT NULL,d date";
+    private static readonly (string Type,string Formula)[] computed=[
+        ("int","a+b"),("int","b*2"),("int","s*t-m"),("bigint","u*b+m"),("bigint","u-t"),("int unsigned","t*2+1"),("bigint unsigned","wide-1"),("bigint","big+a"),("int","-s"),("int","IFNULL(a,0)+1"),("int","COALESCE(s*t,7)"),("int","a+3"),
+        ("decimal(12,2)","n*b"),("decimal(12,2)","n-(m- -1)"),("decimal(9,2)","n+n"),("decimal(14,6)","n*p"),("decimal(20,6)","n*(1-p)*b"),("decimal(20,4)","n+1"),("decimal(22,0)","wide*10"),("decimal(12,2)","IFNULL(n,0)*2"),("decimal(12,3)","n*1.5"),("decimal(14,2)","CAST(n AS decimal(14,2))+CAST(a AS signed)"),
+        ("decimal(12,2)","-n"),("decimal(16,2)","q-n"),
+        ("varchar(20)","CONCAT(w,'-',w)"),("varchar(40)","CONCAT(IFNULL(v,''),'です😀''\\\\x',w,'  ')"),("text","CONCAT(w,c)")
+    ];
+    private static readonly (string Columns,string Reason)[] refusedComputed=[
+        ("a int,g decimal(9,1) AS(a*1.55)","丸め"),("a int,b int,g bigint AS(a DIV b)","足し算"),("a int,b int,g decimal(20,4) AS(a/b)","足し算"),("a double,g double AS(a*2)","double の計算列"),("a double,g int AS(a*2)","列 a (double)"),
+        ("a int,b int,g int AS(a*b-b)","int に入らない"),("a int,b int,g bigint AS(a*b)","64ビット"),("a bigint,g int AS(a+1)","列を bigint"),("a int,g int AS(IFNULL(a,-1))","0 以上"),("a decimal(20,4),b decimal(20,4),g decimal(28,8) AS(a*b-1)","途中の答え"),("a int,g smallint AS(a+1)","smallint の列"),("v varchar(5),g varchar(9) AS(CONCAT(v,'x'))","NULL になりうる"),
+        ("v varchar(5) NOT NULL,g varchar(7) AS(CONCAT(v,'xyz'))","列の長さ 7"),("v varchar(5) NOT NULL,g char(9) AS(CONCAT(v,'x'))","char の列"),("v varchar(5) NOT NULL,g varchar(9) AS(UPPER(v))","CONCAT"),("a int,g varchar(20) AS(CONCAT('x',a))","文字の列と決まった文字"),
+        ("a int,g int AS(a+1),h int AS(g+1)","別の計算列 g"),("a int,g int AS(a)","そのまま写す"),("a int,g tinyint(1) AS(a IS NOT NULL)","元の列を int"),("a int,g bit(1) AS(a IS NOT NULL)","bit(1) の計算列"),("d date,g int AS(YEAR(d))","足し算"),
+        ("n decimal(8,2),g decimal(9,2) AS(CAST(n AS decimal(5,2)))","型の変換"),("n decimal(8,2),g decimal(12,3) AS(IFNULL(n,0.125))","NULL の代わり")
+    ];
+    /// <summary>取り込んだ行と、取り込んだ後に書いた行の計算列が、元の DB と同じ値になること。</summary>
+    [ExternalMySqlFact]public Task ImportedComputedColumnsGiveTheAnswersOfMySql()=>ManagementTransport.WithServerCertificate(async certificate=>{
+        var random=new Random(20261226);
+        string Any(params string[] values)=>values[random.Next(values.Length)];
+        string Row(int id)=>$"({id},{Any("NULL","0","1","-1","7","40000")},{Any("0","1","-5","30000")},{Any("NULL","0","-32768","32767")},{Any("NULL","0","255")},{Any("NULL","-8388608","8388607")},{Any("NULL","255","4294967295")},{Any("NULL","-5000000001","5000000001")},"
+            +$"{Any("NULL","1","9999999999999999999")},{Any("NULL","0","1.50","-0.05","999999.99","-999999.99")},{Any("0","0.0001","-99.9999","99.9999","0.125")},{Any("NULL","0","9999999999.99")},{Any("NULL","''","'abc'","'日本 '","'Aé'")},{Any("''","'x'","'あ い'","'abcdef'")},{Any("''","'ab'","'あ'")},{Any("NULL","'2024-02-29'")})";
+        await using var server=await Create([$"CREATE TABLE g({operands},{string.Join(",",computed.Select(static (item,index)=>$"g{index} {item.Type} AS({item.Formula}) {(index%2==0?"STORED":"VIRTUAL")}"))},KEY by_sum(g0),KEY by_total(g12),CONSTRAINT not_big CHECK(g0<1000000),CONSTRAINT named CHECK(g24<>'z-z'))",
+            "CREATE VIEW seen AS SELECT id,g12*2 a,g24 b,g0+1 c FROM g WHERE g12>0",
+            ..refusedComputed.Select(static (item,index)=>$"CREATE TABLE r{index}(id int PRIMARY KEY,{item.Columns})"),"CREATE TABLE keyed(a int,g int AS(a+1) STORED PRIMARY KEY)","CREATE TABLE filled(id int PRIMARY KEY,a int,g int AS(a+3) NOT NULL)"]);
+        const string written="(id,a,b,s,t,m,u,big,wide,n,p,q,v,w,c,d)";
+        // 答えが列に入らない行は、元の DB が断る。
+        var kept=0;
+        await using(var connection=server.Connect()){
+            await connection.OpenAsync();
+            for(var id=1;id<=300;id++){
+                await using var command=new MySqlCommand($"INSERT INTO g{written} VALUES{Row(id)}",connection);
+                try{kept+=await command.ExecuteNonQueryAsync();}catch(MySqlException error) when(error.Number is 1264 or 1690 or 1048 or 3819){}
+            }
+        }
+        output.WriteLine($"入った行 {kept}");
+        Assert.InRange(kept,50,299);
+        var problems=new List<string>();
+        using(var imported=await Imported.CreateAsync(server)){
+            foreach(var issue in imported.Issues){output.WriteLine($"{issue.Code}|{issue.Name}|{issue.Column}|{issue.Difference}");}
+            foreach(var sql in new[]{"SELECT * FROM {0}g","SELECT * FROM {0}seen"}){
+                var (expected,actual)=(await Imported.RunAsync(server,string.Format(CultureInfo.InvariantCulture,sql,"")),imported.Run(string.Format(CultureInfo.InvariantCulture,sql,"dbo.")));
+                if(Sorted(expected)!=Sorted(actual)){problems.Add(sql+"\n"+Difference(expected,actual));}
+            }
+            foreach(var (index,(columns,reason)) in refusedComputed.Index()){
+                var issue=imported.Issues.FirstOrDefault(issue=>issue.Name=="r"+index&&issue.Code=="MYSQL_TABLE");
+                if(issue?.Difference.Contains(reason,StringComparison.Ordinal)!=true){problems.Add($"{columns} を断る理由が違います: {issue?.Difference}");}
+            }
+            Assert.Equal(["filled"],imported.Issues.Where(static issue=>issue.Code=="MYSQL_COMPUTED_NULL").Select(static issue=>issue.Name));
+            Assert.Contains(imported.Issues,static issue=>issue.Name=="keyed"&&issue.Difference.Contains("主キー",StringComparison.Ordinal));
+        }
+        await using var published=await Published.CreateAsync(server,certificate);
+        foreach(var sql in new[]{
+            $"INSERT INTO g{written} VALUES(1001,5,6,7,8,9,10,11,12,13.25,1.5,14,N'v',N'日本',N'c','2024-01-02')",
+            $"INSERT INTO g{written} VALUES(1002,NULL,6,NULL,NULL,NULL,NULL,NULL,NULL,NULL,1.5,NULL,NULL,N'',N'',NULL)",
+            $"INSERT INTO g{written} VALUES(1003,2,6,NULL,NULL,NULL,NULL,NULL,NULL,NULL,1.5,NULL,NULL,N'',N'',NULL)",
+            "UPDATE g SET a=a+100,n=n-0.5,w=N'new' WHERE id>=1001","UPDATE g SET n=NULL,a=3 WHERE id=1001",
+            "UPDATE g SET a=1000000 WHERE id=1001","UPDATE g SET w=N'z' WHERE id=1001","UPDATE g SET a=2147483647 WHERE id=1001","UPDATE g SET n=999999.99,b=2000000000 WHERE id=1001","DELETE FROM g WHERE g0=9"}){
+            var (expected,actual)=(await Imported.RunAsync(server,sql.Replace("N'","'",StringComparison.Ordinal)),await published.RunAsync(sql.Replace(" g"," dbo.g",StringComparison.Ordinal).Replace(" dbo.g0"," g0",StringComparison.Ordinal)));
+            var (before,after)=(await Imported.RunAsync(server,"SELECT * FROM g WHERE id>1000"),await published.RunAsync("SELECT * FROM dbo.g WHERE id>1000"));
+            output.WriteLine($"{sql}\n  MySQL {expected}\n  C#    {actual}");
+            // 答えが列に入らない行は、どちらも断る。エラーの文は違う。
+            if(expected!=actual&&!(expected=="エラー 範囲の外"&&actual.StartsWith("エラー ",StringComparison.Ordinal))||Sorted(before)!=Sorted(after)){problems.Add($"{sql}\n  MySQL {expected}\n  C#    {actual}\n{Difference(before,after)}");}
+        }
+        Assert.True(problems.Count==0,string.Join("\n",problems));
+    });
+
     // 行の順は決まっていない。
     private static string Sorted(string text)=>string.Join("\n",text.Split('\n').Take(1).Concat(text.Split('\n').Skip(1).Order(StringComparer.Ordinal)));
     private static string Difference(string expected,string actual){
