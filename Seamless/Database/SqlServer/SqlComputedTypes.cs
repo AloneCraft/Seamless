@@ -32,6 +32,14 @@ internal static class SqlComputedTypes{
         }
     }
 
+    /// <summary>
+    /// この計算1つの答えの、C# の型の名前(byte か short)。SQL の tinyint や smallint どうしの計算は、答えも同じ型で、範囲を超えると止まる。
+    /// C# の計算は int になるので、この型へ直さないと、止まらずに違う値を返す。直さなくてよい計算は null。
+    /// </summary>
+    internal static string? Narrow(SqlServerConstraintExpression expression,Func<string,SqlTypeDescriptor?> columnType)=>
+        expression.Operation is SqlConstraintOperation.Add or SqlConstraintOperation.Subtract or SqlConstraintOperation.Multiply
+            ?Of(expression,columnType)?.Name switch{"tinyint"=>"byte","smallint"=>"short",_=>null}:null;
+
     /// <summary>この計算1つで、答えの小数の桁が削られるか。38桁を超える答えと、money どうしの掛け算が当たる。</summary>
     internal static bool Rounds(SqlServerConstraintExpression expression,Func<string,SqlTypeDescriptor?> columnType){
         if(Of(expression,columnType) is not{Name:"decimal" or "money" or "smallmoney"} type){return false;}

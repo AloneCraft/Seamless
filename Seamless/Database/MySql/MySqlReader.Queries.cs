@@ -2,8 +2,6 @@ namespace Seamless.Database.MySql;
 
 /// <summary>訳した問い合わせと、結果の列。</summary>
 internal sealed record MySqlOutput(string Sql,IReadOnlyList<(string Name,MySqlValue Value)> Columns){
-    /// <summary>結果を求めるのに、表を読む関数を呼び出すか。</summary>
-    internal bool LooksUp{get;init;}
     /// <summary>Sql が、文の初めの WITH で付けた名前か。</summary>
     internal bool IsNamed{get;init;}
 }
@@ -55,8 +53,6 @@ internal sealed partial class MySqlReader{
     private MySqlOutput Query(MySqlQuery query,Func<int,MySqlValue,MySqlValue>? shape,string[]? names=null,bool ordered=false){
         if(query.Into.Length!=0){throw Refuse("INTO は、手続きの文の外側の SELECT にだけ書けます。");}
         if(query.Tables.Length!=0){
-            var combined=this.combined;
-            this.combined=false;
             var outer=this.scope;
             this.scope=new(outer);
             try{
@@ -67,7 +63,6 @@ internal sealed partial class MySqlReader{
                     }
                     if(!this.scope.Tables.TryAdd(table.Name,this.Derived(table.Query,table.Columns))){throw Refuse($"WITH の名前 {table.Name} が重なっています。");}
                 }
-                this.combined=combined;
                 return this.Query(query with{Tables=[]},shape,names,ordered);
             }finally{this.scope=outer;}
         }
@@ -114,28 +109,20 @@ internal sealed partial class MySqlReader{
         return new(sql,left.Columns);
 
         MySqlOutput Side(MySqlQuery part,Func<int,MySqlValue,MySqlValue>? shape,string[]? names){
-            this.combined=true;
             return this.Query(part,shape,names);
         }
         static string Grouped(MySqlQuery part,string sql)=>part is MySqlSetQuery?"("+sql+")":sql;
     }
-    // 作った C# は、取り出した行をまとめるときに DB を読めない。
-    private static NotSupportedException Looked(string place)=>Refuse($"{place}で、表を読む関数を呼び出しています。関数の値を求めるビューを別に作り、それを読んでください。");
     private MySqlOutput Select(MySqlSelect select,Func<int,MySqlValue,MySqlValue>? shape,string[]? names,bool ordered,Func<MySqlValue[],string>? assign=null){
         var outer=this.scope;
         var scope=this.scope=new(outer);
-        var combined=this.combined;
-        this.combined=false;
         try{
             var from=select.From is null?"":" FROM "+this.Source(select.From);
-            if(scope.Lookups!=0||scope.LooksUp&&scope.Rows.Count>1){throw Looked("結合");}
             var where="";
             if(select.Where is not null){
                 where=" WHERE "+this.Condition(select.Where);
                 this.Follow(select.Where,null);
             }
-            // FROM の中の問い合わせは、外側と1つにまとめられる。
-            scope.Lookups=scope.LooksUp?1:0;
             foreach(var item in select.Items){
                 if(item is{Expression:{} expression,Name:{} alias}){scope.Aliases.TryAdd(alias,expression);}
             }
@@ -163,7 +150,6 @@ internal sealed partial class MySqlReader{
             var order=select.Order.Length!=0&&(ordered||select.Count is not null)?" ORDER BY "+string.Join(",",select.Order.Select(item=>this.Order(item,assign is null?items:[])+(item.Descending?" DESC":""))):"";
             scope.SeesAliases=false;
             if(scope.Keys is not null){this.Depend(scope,keys);}
-            if(scope.Lookups!=0&&(combined||select.Distinct||keys.Count!=0||scope.Aggregated)){throw Looked(combined?"UNION などでつないだ SELECT":select.Distinct?"DISTINCT の列":"集計のある SELECT");}
             if(select.Distinct){
                 foreach(var (_,value,_) in items){
                     if(value.Shown is not null||value.OnlyShown){throw Refuse("DISTINCT の列に、割り算の結果があります。先に ROUND か CAST で桁を決めてください。");}
@@ -183,7 +169,7 @@ internal sealed partial class MySqlReader{
             var list=assign is null?string.Join(",",items.Select(item=>bare?Quote(item.Name):$"{item.Value.Sql} AS {Quote(item.Name)}")):assign([..items.Select(static item=>item.Value)]);
             // 選ぶ列などに同じ RTRIM(列) が無ければ、まとめるキーも、後ろの空白を区別しない比べ方にする。
             keys=[..keys.Select(key=>scope.Padded.TryGetValue(key,out var padded)&&!(list+having+order).Contains(key,StringComparison.Ordinal)?padded:key)];
-            return new($"SELECT {(select.Distinct?"DISTINCT ":"")}{top}{list}{from}{where}{(keys.Count==0?"":" GROUP BY "+string.Join(",",keys))}{having}{order}",columns){LooksUp=scope.Lookups!=0};
+            return new($"SELECT {(select.Distinct?"DISTINCT ":"")}{top}{list}{from}{where}{(keys.Count==0?"":" GROUP BY "+string.Join(",",keys))}{having}{order}",columns);
 
             void Add(string name,MySqlValue value){
                 var shaped=shape is null?AsNumber(value):shape(items.Count,value);
@@ -307,7 +293,6 @@ internal sealed partial class MySqlReader{
             scope.Rows.Add(row);
         }
         string Placed(MySqlOutput output,string alias){
-            scope.LooksUp|=output.LooksUp;
             var row=new Row(alias,null);
             foreach(var (name,value) in output.Columns){
                 if(row.Columns.Any(column=>column.Name.Equals(name,StringComparison.OrdinalIgnoreCase))){throw Refuse($"{alias} の列の名前 {name} が重なっています。");}

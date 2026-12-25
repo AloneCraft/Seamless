@@ -182,6 +182,12 @@ public sealed class ExternalPostgreSql{
             var expected=await server.Read("SELECT string_agg(v::text,E'\\n') FROM ("+sql+") v");
             Assert.Equal(expected!.Split('\n').Select(static row=>row.Trim('(',')').Replace(',','|')).Order(StringComparer.Ordinal),actual.Order(StringComparer.Ordinal));
         }
+        // クエリの画面からも、表と同じ書き方で呼べる。
+        foreach(var (code,expected) in new[]{("q.@public.dear.Count()","4"),("q.@public.doubled(21)","42"),("q.@public.cheap(2).Count()","7"),("q.@public.items.Count()","20")}){
+            var result=await service.ExecuteAdHocQueryAsync(owner,new("Routines",1,code));
+            Assert.True(result.Diagnostics.All(static item=>item.Severity!="Error"),string.Join("\n",result.Diagnostics.Select(static item=>$"{item.Code} {item.Path}:{item.Start} {item.Message}")));
+            Assert.Equal(expected,result.Result!.Value!.Value.ToString());
+        }
     }
 
     [ExternalPostgreSqlFact]public async Task ServerFailuresAreExplained(){

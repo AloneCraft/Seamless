@@ -565,7 +565,7 @@ public sealed partial class FLinqIncrementalGenerator {
                     var typeArguments=method.TypeArguments.Length==0
                         ?string.Empty
                         :"<"+string.Join(",",method.TypeArguments.Select(static type=>type.ToDisplayString(完全修飾形式)))+">";
-                    var routeCall=extensionDefinition.ContainingType.ToDisplayString(完全修飾形式)+"."+extensionDefinition.Name+typeArguments+"("+string.Join(",",routeArguments)+")";
+                    var routeCall=extensionDefinition.ContainingType.ToDisplayString(完全修飾形式)+"."+EscapeIdentifier(extensionDefinition.Name)+typeArguments+"("+string.Join(",",routeArguments)+")";
                     text=ReplaceExpressionFragment(text,invocationText,routeCall);
                 } else if(TryRenderExtensionMethodInvocationExpression(method,invocation,extensionMemberAccess,semanticModel,containingType,unsafeAccessorCollector,replacementMap,out var inlineExtensionText)) {
                     text=ReplaceExpressionFragment(text,invocationText,inlineExtensionText);
@@ -600,7 +600,7 @@ public sealed partial class FLinqIncrementalGenerator {
                     SyntaxFactory.ThisExpression(),
                     SyntaxFactory.IdentifierName(instanceField.Name));
                 var instanceFieldExpression = CanAccessFromGeneratedCode(instanceField)
-                    ? $"@this.{instanceField.Name}"
+                    ? $"@this.{EscapeIdentifier(instanceField.Name)}"
                     : RenderFieldForwardExpression(instanceField,instanceMemberAccess,semanticModel,unsafeAccessorCollector);
                 text=ReplaceIdentifierReference(text,identifierText,instanceFieldExpression);
                 continue;
@@ -611,7 +611,7 @@ public sealed partial class FLinqIncrementalGenerator {
                 &&instanceProperty.GetMethod is not null
                 &&IsSameOrBaseType(containingType,instanceProperty.ContainingType)) {
                 var propertyExpression = CanAccessFromGeneratedCode(instanceProperty)
-                    ? $"@this.{instanceProperty.Name}"
+                    ? $"@this.{EscapeIdentifier(instanceProperty.Name)}"
                     : RenderPropertyForwardExpression(instanceProperty,"@this",unsafeAccessorCollector);
                 text=ReplaceIdentifierReference(text,identifierText,propertyExpression);
                 continue;
@@ -632,9 +632,9 @@ public sealed partial class FLinqIncrementalGenerator {
                         methodGroup.IsStatic ? null : "@this",
                         unsafeAccessorCollector);
                 } else {
-                    replacement=$"@this.{methodGroup.Name}";
+                    replacement=$"@this.{EscapeIdentifier(methodGroup.Name)}";
                     if(methodGroup.IsStatic) {
-                        replacement=$"{methodGroup.ContainingType.ToDisplayString(完全修飾形式)}.{methodGroup.Name}";
+                        replacement=$"{methodGroup.ContainingType.ToDisplayString(完全修飾形式)}.{EscapeIdentifier(methodGroup.Name)}";
                     }
                 }
                 text=ReplaceIdentifierReference(text,methodGroupText,replacement);
@@ -645,7 +645,7 @@ public sealed partial class FLinqIncrementalGenerator {
                 &&staticProperty.IsStatic
                 &&staticProperty.GetMethod is not null) {
                 var staticPropertyExpression = CanAccessFromGeneratedCode(staticProperty)
-                    ? $"{staticProperty.ContainingType.ToDisplayString(完全修飾形式)}.{staticProperty.Name}"
+                    ? $"{staticProperty.ContainingType.ToDisplayString(完全修飾形式)}.{EscapeIdentifier(staticProperty.Name)}"
                     : RenderStaticPropertyForwardExpression(staticProperty,unsafeAccessorCollector);
                 text=ReplaceIdentifierReference(text,identifierText,staticPropertyExpression);
                 continue;
@@ -657,7 +657,7 @@ public sealed partial class FLinqIncrementalGenerator {
             }
 
             if(CanAccessFromGeneratedCode(field)) {
-                var qualifiedField = $"{field.ContainingType.ToDisplayString(完全修飾形式)}.{field.Name}";
+                var qualifiedField = $"{field.ContainingType.ToDisplayString(完全修飾形式)}.{EscapeIdentifier(field.Name)}";
                 text=ReplaceIdentifierReference(text,identifierText,qualifiedField);
                 continue;
             }
@@ -831,7 +831,7 @@ public sealed partial class FLinqIncrementalGenerator {
             // 名前付き引数の評価と検証の順序を維持する。
             var originalOrder=invocation.ArgumentList.Arguments.Select(argument =>
                 argument.NameColon?.ToString()+RenderArgumentForGeneratedMethod(argument,semanticModel,containingType,unsafeAccessorCollector,replacementMap));
-            expressionText=$"{declaringType}.{method.Name}{explicitTypeArgs}({string.Join(", ",originalOrder)})";
+            expressionText=$"{declaringType}.{EscapeIdentifier(method.Name)}{explicitTypeArgs}({string.Join(", ",originalOrder)})";
             return true;
         }
         if(!TryCreateOrdinaryActualArgumentList(method,invocation,semanticModel,containingType,unsafeAccessorCollector,replacementMap,out var actualArguments)) {
@@ -842,7 +842,7 @@ public sealed partial class FLinqIncrementalGenerator {
         if(method.IsStatic) {
             if(canCallDirectly) {
                 // 生成 namespace は元 namespace と異なるため、静的メソッド呼び出しは型名を完全修飾する。
-                expressionText=$"{declaringType}.{method.Name}{explicitTypeArgs}({argumentList})";
+                expressionText=$"{declaringType}.{EscapeIdentifier(method.Name)}{explicitTypeArgs}({argumentList})";
                 return true;
             }
             var accessorName = $"__StaticMethod_{SanitizeIdentifier(method.ContainingType.Name)}_{SanitizeIdentifier(method.Name)}";
@@ -869,7 +869,7 @@ public sealed partial class FLinqIncrementalGenerator {
         }
         if(invocation.Expression is MemberBindingExpressionSyntax) {
             if(canCallDirectly) {
-                expressionText=$".{method.Name}{explicitTypeArgs}({argumentList})";
+                expressionText=$".{EscapeIdentifier(method.Name)}{explicitTypeArgs}({argumentList})";
                 return true;
             }
         }
@@ -877,7 +877,7 @@ public sealed partial class FLinqIncrementalGenerator {
             return false;
         }
         if(canCallDirectly) {
-            expressionText=$"{receiverText}.{method.Name}{explicitTypeArgs}({argumentList})";
+            expressionText=$"{receiverText}.{EscapeIdentifier(method.Name)}{explicitTypeArgs}({argumentList})";
             return true;
         }
         var instanceAccessorName = $"__Method_{SanitizeIdentifier(method.ContainingType.Name)}_{SanitizeIdentifier(method.Name)}";
@@ -1297,7 +1297,7 @@ public sealed partial class FLinqIncrementalGenerator {
             argument.NameColon?.ToString()+RenderArgumentForGeneratedMethod(argument,semanticModel,containingType,unsafeAccessorCollector,replacementMap));
         var explicitTypeArguments=InvocationHasExplicitTypeArguments(invocation)?RenderTypeArgumentList(method):string.Empty;
         var declaringType=extensionDefinition.ContainingType.ToDisplayString(完全修飾形式);
-        return $"{declaringType}.{extensionDefinition.Name}{explicitTypeArguments}({receiver}, {string.Join(", ",arguments)})";
+        return $"{declaringType}.{EscapeIdentifier(extensionDefinition.Name)}{explicitTypeArguments}({receiver}, {string.Join(", ",arguments)})";
     }
 
     private static string RenderInlineFailureInvocationExpression(IMethodSymbol method,InvocationExpressionSyntax invocation) {

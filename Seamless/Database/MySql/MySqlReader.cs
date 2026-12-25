@@ -92,8 +92,6 @@ internal sealed partial class MySqlReader(MySqlContext context,string connection
     private bool viewing;
     /// <summary>表かビューを読んだか。</summary>
     internal bool Reads{get;private set;}
-    // 次に読む SELECT が、UNION などの片側か。
-    private bool combined;
     private Scope? scope;
     // UPDATE の、もう代入した列。
     private HashSet<string>? changed;
@@ -156,10 +154,6 @@ internal sealed partial class MySqlReader(MySqlContext context,string connection
         internal int Aggregates{get;set;}
         /// <summary>集計があるか。</summary>
         internal bool Aggregated{get;set;}
-        /// <summary>表を読む関数を呼び出した数。</summary>
-        internal int Lookups{get;set;}
-        /// <summary>FROM の中の問い合わせが、表を読む関数を呼び出すか。</summary>
-        internal bool LooksUp{get;set;}
     }
     /// <summary>手続きや関数の変数。名前は大文字と小文字を区別しない。</summary>
     private Dictionary<string,MySqlValue> variables=new(StringComparer.OrdinalIgnoreCase);

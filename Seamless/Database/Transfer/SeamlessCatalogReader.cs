@@ -94,11 +94,20 @@ public static class SeamlessCatalogReader{
                 }
                 var calculated=stored is not null&&!stored.Contains(property.Name)&&property.SetMethod is null;
                 var rounded=new List<SqlServerConstraintExpression>();
+                var narrowed=new List<SqlServerConstraintExpression>();
                 var computed=calculated&&(formulas??=ReadFormulas(PublishedSqlObjects.ReadSource(containerType)))
                     .Properties.TryGetValue((rowType.FullName!,property.Name),out var formula)
-                    ?TranslateFormula(formula,properties,stored!,containerType,formulas.AnsiWidths,rounded):null;
+                    ?TranslateFormula(formula,properties,stored!,containerType,formulas.AnsiWidths,rounded,narrowed):null;
                 SqlTypeDescriptor? TypeOf(string column)=>ColumnType(column,properties);
-                if(computed is not null&&rounded.Count>0){
+                if(computed is not null&&narrowed.Count>0){
+                    // SQL の計算は狭い型のままで、範囲を超えると止まる。この getter は int で計算して答えを返すので、書き出さない。
+                    blocked=true;
+                    var narrow=SqlComputedTypes.Narrow(narrowed[0],TypeOf)!;
+                    issues.Add(new(CompatibilityObjectKind.Column,schema,name,columnName,"UNSUPPORTED_COMPUTED_GETTER",
+                        $"計算プロパティ '{columnName}' の計算 {narrowed[0].ToSql()} は、SQL では {SqlComputedTypes.Of(narrowed[0],TypeOf)!.Name} の範囲を超えると止まりますが、C# では int で計算され、答えを返します。",
+                        [new("ExcludeTable","この表を書き出しから外す。"),new("CastInGetter",$"範囲を超えたら止めてよければ、getter のその計算を checked(({narrow})(…)) の形にする。NULL になる計算は ({narrow}?) と書く。")]));
+                    computed=null;
+                }else if(computed is not null&&rounded.Count>0){
                     // SQL は途中の答えの小数の桁を削るが、この getter は削らない。同じ値にならないので、書き出さない。
                     blocked=true;
                     var scale=SqlTypeRules.Shape(SqlComputedTypes.Of(rounded[0],TypeOf)!).Scale;
@@ -283,7 +292,7 @@ public static class SeamlessCatalogReader{
     }
 
     private static SqlServerConstraintExpression? TranslateFormula(ExpressionSyntax syntax,PropertyInfo[] properties,IReadOnlySet<string> stored,Type containerType,
-        IReadOnlyDictionary<(string Type,string Method),int?> ansiWidths,List<SqlServerConstraintExpression> rounded){
+        IReadOnlyDictionary<(string Type,string Method),int?> ansiWidths,List<SqlServerConstraintExpression> rounded,List<SqlServerConstraintExpression> narrowed){
         switch(syntax){
             case ParenthesizedExpressionSyntax parentheses:
                 return Translate(parentheses.Expression);
@@ -299,6 +308,8 @@ public static class SeamlessCatalogReader{
                 return new(SqlConstraintOperation.Number,Literal:number.ToString(global::System.Globalization.CultureInfo.InvariantCulture));
             case MemberAccessExpressionSyntax{Name.Identifier.ValueText:"Value",Expression:PostfixUnaryExpressionSyntax{Operand:InvocationExpressionSyntax fitted} present}
                 when present.IsKind(SyntaxKind.SuppressNullableWarningExpression)&&Rounding(fitted) is{} value:
+                return value;
+            case CastExpressionSyntax cast when Narrowing(cast) is{} value:
                 return value;
             case InvocationExpressionSyntax call when Rounding(call) is{} value:
                 return value;
@@ -351,11 +362,19 @@ public static class SeamlessCatalogReader{
                 return HierarchyLevel(syntax);
         }
 
-        SqlServerConstraintExpression? Translate(ExpressionSyntax expression)=>TranslateFormula(expression,properties,stored,containerType,ansiWidths,rounded);
+        SqlServerConstraintExpression? Translate(ExpressionSyntax expression)=>TranslateFormula(expression,properties,stored,containerType,ansiWidths,rounded,narrowed);
         SqlTypeDescriptor? TypeOf(string column)=>ColumnType(column,properties);
         // SQL が小数の桁を削る計算を覚えておく。C# の側でも同じ桁に丸めていれば、Rounding が外す。
         SqlServerConstraintExpression Calculated(SqlServerConstraintExpression value){
             if(SqlComputedTypes.Rounds(value,TypeOf)){rounded.Add(value);}
+            if(SqlComputedTypes.Narrow(value,TypeOf) is not null){narrowed.Add(value);}
+            return value;
+        }
+        // SQL の答えの型と同じ、狭い整数への変換。SQL の式には書かない。
+        SqlServerConstraintExpression? Narrowing(CastExpressionSyntax cast){
+            var keyword=((cast.Type as NullableTypeSyntax)?.ElementType??cast.Type) as PredefinedTypeSyntax;
+            if(keyword is null||Translate(cast.Expression) is not{} value||SqlComputedTypes.Narrow(value,TypeOf)!=keyword.Keyword.ValueText){return null;}
+            narrowed.RemoveAll(item=>ReferenceEquals(item,value));
             return value;
         }
         // SQL が自分で行う丸めと同じ丸め。SQL の式には書かない。

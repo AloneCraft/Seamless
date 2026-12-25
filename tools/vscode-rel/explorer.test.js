@@ -85,7 +85,7 @@ test('止まっている運用用は開かず、開発用だけを読む', async
         databases: { items: [{ id: 'system', isSystem: true, definitionId: '' }, { id: 'db:1', name: 'Shop', definitionId: 'db-1' }] },
         schemas: { items: [{ name: 'dbo' }] },
         objects: { items: [{ id: 'dbo.Orders', name: 'Orders', schema: 'dbo', kind: 'Table' }, { id: 'dbo.Big', name: 'Big', schema: 'dbo', kind: 'View' }] },
-        functions: { items: [{ name: 'Total', target: { databaseId: 'db:1', token: 7 } }] }
+        functions: { items: [{ name: 'Doubled', target: { origin: 0, databaseId: 'db:1' } }, { name: 'Total', target: { origin: 1, databaseId: 'db:1', token: 7 } }] }
     }, calls);
     const [solution] = await provider.getChildren();
     const [home, development, production, diagram, publish, more] = await provider.getChildren(solution);
@@ -94,10 +94,12 @@ test('止まっている運用用は開かず、開発用だけを読む', async
     assert.equal(production.children, undefined);
     const [query, schema] = await provider.getChildren(development);
     assert.equal(query.view, 'クエリ');
-    const [table, view, method] = await provider.getChildren(schema);
+    // DB の中の関数は物の一覧にも出るので、2つ並べない。
+    const [table, view, method, ...rest] = await provider.getChildren(schema);
+    assert.deepEqual(rest, []);
     assert.deepEqual(table.args, { 名: 'dbo.Orders', id: 'dbo.Orders', 種類: 'Table' });
     assert.deepEqual([table.view, view.view, method.view], ['表', '対象', '関数']);
-    assert.deepEqual(method.args.target, { databaseId: 'db:1', token: 7 });
+    assert.deepEqual(method.args.target, { origin: 1, databaseId: 'db:1', token: 7 });
     assert.ok(calls.slice(1).every(([, target]) => target === 'development'));
     assert.equal(provider.getTreeItem(table).command.arguments[0], table);
 });

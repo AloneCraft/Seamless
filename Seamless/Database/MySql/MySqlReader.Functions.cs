@@ -355,10 +355,7 @@ internal sealed partial class MySqlReader{
         if(call.Schema is not null&&!call.Schema.Equals(context.Database,StringComparison.OrdinalIgnoreCase)||context.Routine(call.Name) is not{IsFunction:true,Returns:{} returns} routine){throw Refuse($"関数 {call.Schema}{(call.Schema is null?"":".")}{call.Name} が見つかりません。");}
         if(routine.Parameters.Length!=call.Arguments.Length){throw Refuse($"関数 {routine.Name} の引数の数が違います。");}
         if(this.viewing&&routine.Parameters.Any(static parameter=>parameter.Type.Name is "date" or "bit")){throw Refuse($"関数 {routine.Name} に date か bit の引数があります。ビューからの呼び出しは、まだ変換できません。");}
-        if(routine.Reads){
-            this.Reads=true;
-            if(this.scope is not null){this.scope.Lookups++;}
-        }
+        if(routine.Reads){this.Reads=true;}
         var arguments=call.Arguments.Select((argument,index)=>this.Stored(this.Translate(argument),routine.Parameters[index].Type,strict:true,$"関数 {routine.Name} の引数 {routine.Parameters[index].Name}",out var check)
             is var sql&&!check?sql:throw Refuse($"関数 {routine.Name} の引数 {routine.Parameters[index].Name} へ、長さを超えうる文字を渡しています。"));
         return Shape(returns) with{Sql=$"[dbo].{Quote(routine.Name)}({string.Join(",",arguments)})"};
