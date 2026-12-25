@@ -70,7 +70,7 @@ public sealed class MySqlExports(ITestOutputHelper output){
         ["負の番号"]=(new("T",[Number("a",-5)],new("PK",Keys("a"))),"0 以下"),
         ["番号の CHECK"]=(new("T",[Number("a")],new("PK",Keys("a")),null,null,[Check("CK","([a]>(0))")]),"番号の列を使う式"),
         ["今の時刻の CHECK"]=(new("T",[Column("a","datetime",8,23,3)],null,null,null,[Check("CK","([a]<getdate())")]),"読むたびに変わる"),
-        ["関数の要る計算列"]=(new("T",[Column("a","int",4,10),Column("b","int",4,10,computed:"([a]+[a])")],null),"作った関数を呼べません"),
+        ["長い式の計算列"]=(new("T",[Column("a","decimal",17,38,10),Column("b","decimal",17,38,6,computed:"("+string.Join("*",Enumerable.Repeat("[a]",12))+")")],null),"長くなりすぎます"),
         ["長いキー"]=(new("T",[Column("a","nvarchar",1600)],new("PK",Keys("a"))),"キーの長さ"),
         ["長さの無いキー"]=(new("T",[Column("a","nvarchar",-1)],new("PK",Keys("a"))),"長さの決まっていない列"),
         ["長い行"]=(new("T",[..Enumerable.Range(0,5).Select(static index=>Column("a"+index,"nvarchar",8000))],null),"1行の列の長さ"),
@@ -404,13 +404,17 @@ public sealed class MySqlExports(ITestOutputHelper output){
     [MySqlFact]public async Task ComputedDecimalsKeepTheirDigits(){
         // 型は、同じ計算列を SQL Server 2025 で作り、sys.columns を読んだ値。SqlServerExportRoundTrip と同じ。
         (string Formula,byte Precision,byte Scale,string[] Answers)[] items=[("isnull([A]-[B],(0.00))",9,2,["1000000.98","-1000000.98"]),("[A]*[I]",19,2,["2147483625525163.53","2147483625525163.53"]),("[A]+(1)",9,2,["1000000.99","-999998.99"]),
-            ("[A]-(100)",9,2,["999899.99","-1000099.99"]),("[A]*(1.5)",11,3,["1499999.985","-1499999.985"]),("[I]*(2.50)",14,2,["5368709117.50","-5368709117.50"]),("isnull(([A]*(1.0))*[S],(0.0))",17,3,["32766999672.330","32766999672.330"])];
-        var table=new TableCatalog("Line",[Column("Id","int",4,10),Column("A","decimal",9,8,2),Column("B","decimal",9,8,2),Column("I","int",4,10),Column("S","smallint",2,5),
+            ("[A]-(100)",9,2,["999899.99","-1000099.99"]),("[A]*(1.5)",11,3,["1499999.985","-1499999.985"]),("[I]*(2.50)",14,2,["5368709117.50","-5368709117.50"]),("isnull(([A]*(1.0))*[S],(0.0))",17,3,["32766999672.330","32766999672.330"]),
+            ("[P]*[P]",38,6,["1.524158","1.524158"]),("isnull(([M]*((1.0)-[M]))*[S],(0.0))",38,6,["-9485.718830","90387.441830"])];
+        var table=new TableCatalog("Line",[Column("Id","int",4,10),Column("A","decimal",9,8,2),Column("B","decimal",9,8,2),Column("I","int",4,10),Column("S","smallint",2,5),Column("P","decimal",17,30,10),Column("M","money",8,19,4),
             ..items.Select(static (item,index)=>Column("C"+index,"decimal",9,item.Precision,item.Scale,computed:"("+item.Formula+")"))],new("PK_Line",Keys("Id")));
-        Dictionary<string,Dictionary<string,object?>[]> rows=new(){["Line"]=[Row(("Id",1),("A",999999.99m),("B",-0.99m),("I",int.MaxValue),("S",(short)32767)),Row(("Id",2),("A",-999999.99m),("B",0.99m),("I",-int.MaxValue),("S",(short)-32767))]};
+        Dictionary<string,Dictionary<string,object?>[]> rows=new(){["Line"]=[Row(("Id",1),("A",999999.99m),("B",-0.99m),("I",int.MaxValue),("S",(short)32767),("P",1.2345678901m),("M",1.2345m)),Row(("Id",2),("A",-999999.99m),("B",0.99m),("I",-int.MaxValue),("S",(short)-32767),("P",1.2345678901m),("M",-1.2345m))]};
         const string shape="SELECT column_type AS t FROM information_schema.columns WHERE table_schema=DATABASE() AND generation_expression<>'' ORDER BY table_name,ordinal_position LIMIT 999";
         using var sample=new Sample(Catalog(table),tables=>new Rows(tables,rows));
         var name=NewName();
+        var failures=new List<ExportFailure>();
+        _=Prepare(sample.Catalog,Options(name),sample.Database,failures,default);
+        Assert.True(failures.Count==0,string.Join("\n",failures.Select(static failure=>failure.Object+": "+failure.Reason)));
         await using var target=new MySqlServer(name);
         await Export(exporter,sample.Database,sample.Catalog,Options(name),null,null,default);
         await using var connection=target.Connect();
@@ -418,6 +422,48 @@ public sealed class MySqlExports(ITestOutputHelper output){
         Assert.Equal(items.Select(static item=>$"decimal({item.Precision},{item.Scale})"),await Texts(connection,shape));
         var answers=await Texts(connection,"SELECT "+string.Join(",",items.Select(static (_,index)=>"`C"+index+"`"))+" FROM `Line` ORDER BY `Id` LIMIT 99");
         Assert.Equal(Enumerable.Range(0,2).Select(row=>string.Join("|",items.Select(item=>item.Answers[row]))),answers);
+    }
+    /// <summary>計算列と CHECK の中の計算が、型の範囲を出る答えの行を、設定に関わらず断ること。</summary>
+    [MySqlFact]public async Task RangesAreCheckedInsideTheTable(){
+        (string Name,string Type,string Formula)[] items=[("Sum","int","[A]+[B]"),("Part","int","([A]+[B])-[B]"),("Product","int","[A]*(1)"),("Cash","money","[M]+[M]"),("Fine","decimal","[P]*[P]")];
+        // C# の計算列に書けない計算は、CHECK の中で確かめる。
+        (string Name,string Formula)[] checks=[("Whole","[A]+[B]<>(-7)"),("Small","[S]+[S]<>(7)"),("Tiny","[T]-[U]<>(7)")];
+        var table=new TableCatalog("Line",[Column("Id","int",4,10),Column("A","int",4,10,nullable:true),Column("B","int",4,10),Column("S","smallint",2,5),Column("T","tinyint",1,3),Column("U","tinyint",1,3),Column("M","money",8,19,4),Column("P","decimal",17,30,10),
+            ..items.Select(static item=>Column(item.Name,item.Type,item.Type switch{"int"=>4,"money"=>8,_=>17},item.Type switch{"int"=>10,"money"=>19,_=>38},item.Type switch{"int"=>0,"money"=>4,_=>6},nullable:true,computed:"("+item.Formula+")"))],
+            new("PK_Line",Keys("Id")),checkConstraints:[..checks.Select(static item=>Check(item.Name,item.Formula))]);
+        using var sample=new Sample(Catalog(table),static tables=>new Rows(tables,[]));
+        var name=NewName();
+        var failures=new List<ExportFailure>();
+        _=Prepare(sample.Catalog,Options(name),sample.Database,failures,default);
+        Assert.True(failures.Count==0,string.Join("\n",failures.Select(static failure=>failure.Object+": "+failure.Reason)));
+        await using var target=new MySqlServer(name);
+        await Export(exporter,sample.Database,sample.Catalog,Options(name),null,null,default);
+        await using var connection=target.Connect();
+        await connection.OpenAsync();
+        const string into="INTO `Line`(`Id`,`A`,`B`,`S`,`T`,`U`,`M`,`P`) VALUES";
+        foreach(var mode in new[]{"","TRADITIONAL"}){
+            await Run($"SET sql_mode='{mode}'");
+            await Run("DELETE FROM `Line`");
+            await Run("INSERT "+into+"(1,2147483640,7,16383,255,0,461168601842738.7903,1.2345678901),(2,-2147483647,-1,-16384,5,5,-461168601842738.7904,-9999999999999.5),(3,NULL,3,0,0,0,0,0)");
+            // C# の decimal は28桁までなので、長い数は、後ろの 0 を落として読む。
+            Assert.Equal(string.Join("\n",["2147483647|2147483640|2147483640|922337203685477.5806|1.524158","-2147483648|-2147483647|-2147483647|-922337203685477.5808|99999999999990000000000000.25","NULL|NULL|NULL|0.0000|0.000000"]),
+                string.Join("\n",await Texts(connection,"SELECT "+string.Join(",",items.Select(static item=>"`"+item.Name+"`"))+" FROM `Line` ORDER BY `Id` LIMIT 99")));
+            foreach(var (row,errors) in new[]{("(9,2147483647,1,0,0,0,0,0)","1690"),("(9,1,1,16384,0,0,0,0)","Small"),("(9,1,1,-16385,0,0,0,0)","Small"),("(9,1,1,0,0,1,0,0)","Tiny"),("(9,-2147483648,-1,0,0,0,0,0)","1690"),
+                ("(9,1,1,0,0,0,461168601842738.7904,0)","1690"),("(9,1,1,0,0,0,0,99999999999999999999.5)","1690"),("(9,-8,1,0,0,0,0,0)","Whole"),("(9,1,1,0,9,2,0,0)","Tiny")}){
+                var error=await Record.ExceptionAsync(()=>Run("INSERT "+into+row));
+                Assert.True(error is global::System.Data.Common.DbException,mode+" "+row+" が入りました。");
+                Assert.True(error!.Message.Contains(errors=="1690"?"out of range":"'"+errors+"'",StringComparison.Ordinal),mode+" "+row+": "+error.Message);
+                // CHECK の中のエラーは、CHECK に合わないことになる。IGNORE は、それを警告にして、その行を入れない。計算列のエラーは、そのまま出る。
+                try{await Run("INSERT IGNORE "+into+row);}catch(global::System.Data.Common.DbException){}
+                Assert.Equal(["3"],await Texts(connection,"SELECT COUNT(*) FROM `Line`"));
+            }
+        }
+
+        async Task Run(string sql){
+            await using var command=connection.CreateCommand();
+            command.CommandText=sql;
+            await command.ExecuteNonQueryAsync();
+        }
     }
     private sealed class Progress(Action<GeneratedTableLoadProgress> report):IProgress<GeneratedTableLoadProgress>{
         public void Report(GeneratedTableLoadProgress value)=>report(value);
