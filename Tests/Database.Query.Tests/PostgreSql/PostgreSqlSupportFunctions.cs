@@ -243,6 +243,35 @@ public sealed class PostgreSqlSupportFunctions(ITestOutputHelper output){
         Assert.DoesNotContain(refused,pair=>pair.First.Expression.All(static letter=>letter is>=' ' and<='~'));
     }
 
+    /// <summary>取り込んだ LIKE を、共通の部品で比べた答えが、元の PostgreSQL の LIKE と同じになる。</summary>
+    [PostgreSqlFact,Trait("Category","LivePostgreSql")]
+    public async Task ImportedLikesGiveTheAnswersOfPostgreSql(){
+        string[] letters=["a","b","か","が","か\u3099","\u3099","é","e\u0301","😀","👩\u200D👩","\r\n","]","^","-","[","\\"," "];
+        string[] marks=["%","_","\\%","\\_","\\\\","\\[","\\a","\\😀","[","[a-b]","[^a]","[]","\\\\["];
+        var brackets=0;
+        for(var count=0;count<60000;count++){
+            string Word(int longest)=>string.Concat(Enumerable.Range(0,this.random.Next(longest+1)).Select(_=>letters[this.random.Next(letters.Length)]));
+            // \ で終わる型は、どちらもエラーになる。文の作り方が違うので、下で別に確かめる。
+            string Form(string text)=>string.Concat(text.EnumerateRunes().Select(rune=>this.random.Next(5) switch{0=>"%",1=>"_",_ when rune.Value is '\\' or '%' or '_'=>"\\"+rune,_=>rune.ToString()}));
+            var text=Word(5);
+            var pattern=count%2==0?Form(text):string.Concat(Enumerable.Range(0,this.random.Next(1,5)).Select(_=>this.random.Next(2)==0?marks[this.random.Next(marks.Length)]:Word(1).Replace("\\","",StringComparison.Ordinal)));
+            this.Add($"({Text(text)} COLLATE \"C\" LIKE {Text(pattern)})",()=>SqlLike.IsUnicodeMatch(text,PostgreSqlFunctions.LikePattern(pattern),SqlCollation.Ordinal,'\\')==true?"true":"false");
+            if(SqlLike.IsUnicodeMatch(text,pattern,SqlCollation.Ordinal,'\\')!=SqlLike.IsUnicodeMatch(text,PostgreSqlFunctions.LikePattern(pattern),SqlCollation.Ordinal,'\\')){brackets++;}
+        }
+        // [ を直さないと答えが変わる型も、十分に入っている。
+        Assert.True(brackets>100,brackets.ToString(CultureInfo.InvariantCulture));
+        string[] expressions=[..this.items.Select(static item=>item.Expression)];
+        await using var server=await PostgreSqlServer.CreateAsync([],[],expressions);
+        var actual=(await server.CalculateAsync(expressions)).Select(static text=>text switch{"t"=>"true","f"=>"false",_=>text});
+        var pairs=this.items.Zip(actual).ToArray();
+        var different=pairs.Where(static pair=>pair.First.Expected!=pair.Second).Select(static pair=>$"{pair.First.Expression}\n  C# {pair.First.Expected??"NULL"}\n  PostgreSQL {pair.Second??"NULL"}").ToArray();
+        output.WriteLine($"{server.Version}\n同じ {pairs.Length-different.Length}|合う {pairs.Count(static pair=>pair.Second=="true")}|違う {different.Length}");
+        Assert.True(different.Length==0,$"{different.Length} 件が PostgreSQL と違います。\n"+string.Join("\n",different.Take(40)));
+        // 型の終わりの \ は、合うかどうかを決められないので、どちらも止まる。
+        Assert.Throws<SqlFunctionException>(()=>SqlLike.IsUnicodeMatch("a",PostgreSqlFunctions.LikePattern("a\\"),SqlCollation.Ordinal,'\\'));
+        Assert.Null(PostgreSqlFunctions.LikePattern(null));
+    }
+
     private void Dates(){
         DateTime[] moments=[new(1753,1,1),new(2024,2,29,12,30,15,123),new(2023,12,31,23,59,59,997),new(2024,1,1),new(2000,1,2),new(1999,12,31,23,59,59),
             ..Enumerable.Range(0,60).Select(_=>new DateTime(this.random.NextInt64(new DateTime(1753,1,2).Ticks,new DateTime(9999,12,30).Ticks)/10*10))];
