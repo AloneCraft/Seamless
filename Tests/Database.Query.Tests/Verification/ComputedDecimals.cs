@@ -16,7 +16,7 @@ public sealed class ComputedDecimals(ITestOutputHelper output){
     private static readonly DatabaseType integer=new(DatabaseTypeKind.Int32,false,SqlTypeName:"int");
     private static DatabaseType Decimal(int precision,int scale)=>new(DatabaseTypeKind.Decimal,false,Precision:(byte)precision,Scale:(byte)scale,SqlTypeName:"decimal");
     private static readonly DatabaseType money=new(DatabaseTypeKind.Decimal,false,8,Precision:19,Scale:4,SqlTypeName:"money");
-    private static readonly Dictionary<string,object> values=new(StringComparer.Ordinal){["Id"]=1,["A"]=1.2345678901m,["B"]=1.2345678901m,["M"]=1.2345m,["N"]=1.2345m,["Many"]=(short)7};
+    private static readonly Dictionary<string,object> values=new(StringComparer.Ordinal){["Id"]=1,["A"]=1.2345678901m,["B"]=1.2345678901m,["M"]=1.2345m,["N"]=1.2345m};
 
     private static DatabaseCatalog Catalog(string formula,DatabaseType type)=>new("Amounts",[new("dbo",[new("Line",[
         new(0,"Id",integer,false),new(1,"A",Decimal(30,10),false),new(2,"B",Decimal(30,10),false),new(3,"M",money,false),new(4,"N",money,false),
@@ -29,14 +29,14 @@ public sealed class ComputedDecimals(ITestOutputHelper output){
         yield return CSharpDatabaseGenerator.Generate(catalog,options);
     }
 
-    private static void Open(GeneratedDatabase generated,Action<SeamlessCatalog,object?> verify){
+    private static void Open(GeneratedDatabase generated,Action<SeamlessCatalog,object?> verify,short many=7){
         var context=new AssemblyLoadContext(nameof(ComputedDecimals),isCollectible:true);
         try{
             var assembly=TranslatedViewImport.Compile(context,generated);
             var row=assembly.GetType(generated.TypeNamespace+".Tables.dbo.Line",true)!;
             var item=GeneratedRecordShape.TryCreate(row)!.Create(name=>{
                 var target=row.GetProperty(name)!.PropertyType;
-                var value=values[name];
+                var value=name=="Many"?many:values[name];
                 return target.IsInstanceOfType(value)?value:Activator.CreateInstance(target,value)!;
             });
             verify(SeamlessCatalogReader.Read(assembly.GetType(generated.TypeFullName,true)!),row.GetProperty("Total")!.GetValue(item));
@@ -133,5 +133,40 @@ public sealed class ComputedDecimals(ITestOutputHelper output){
         var mysql=string.Concat(MySqlSchemaScript.Create(catalog,Types(),failures).Tables);
         output.WriteLine(mysql+string.Join("\n",failures));
         Assert.Contains("作った関数を呼べません",Assert.Single(failures).Reason,StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// smallint どうしの計算は、SQL では答えも smallint で、範囲を超えると止まる(SQL Server 2025 で 8115)。C# も同じ所で止まること。
+    /// 止めずに int の答えを返す C# は、理由を出して断ること。
+    /// </summary>
+    [Theory]
+    [InlineData("([Many]*[Many])","smallint",(short)7,(short)49)]
+    [InlineData("([Many]*[Many])","smallint",(short)300,null)]
+    [InlineData("(([Many]*[Many])*[Id])","int",(short)7,49)]
+    [InlineData("(([Many]*[Many])*[Id])","int",(short)300,null)]
+    [InlineData("([Many]*(2))","int",(short)30000,60000)]
+    [InlineData("(isnull([Many]+[Many],(0)))","smallint",(short)5,(short)10)]
+    public void SmallIntegersStopWhereSqlServerStops(string formula,string type,short many,object? expected){
+        foreach(var generated in Import(Catalog(formula,new(type=="int"?DatabaseTypeKind.Int32:DatabaseTypeKind.Int16,false,SqlTypeName:type)))){
+            if(expected is null){
+                var stopped=Assert.Throws<System.Reflection.TargetInvocationException>(()=>Open(generated,static(_,_)=>{},many));
+                Assert.IsType<OverflowException>(stopped.InnerException);
+                continue;
+            }
+            Open(generated,(restored,value)=>{
+                Assert.Equal(expected,value);
+                Assert.Empty(restored.Issues);
+                Assert.Equal((type,SqlServerConstraintExpression.ParseComputed(formula)!.ToSql()),(Total(restored).Type.SqlTypeName,Total(restored).ComputedDefinition));
+            },many);
+        }
+        const string narrowed="(short)(this.Many*this.Many)";
+        if(formula!="(([Many]*[Many])*[Id])"||expected is null){return;}
+        foreach(var generated in Import(Catalog(formula,integer))){
+            Assert.Contains(generated.Files,static file=>file.Content.Contains(narrowed,StringComparison.Ordinal));
+            Open(generated with{Files=[..generated.Files.Select(static file=>file with{Content=file.Content.Replace(narrowed,"(this.Many*this.Many)",StringComparison.Ordinal)})]},(restored,value)=>{
+                Assert.Equal(49,value);
+                Assert.Contains("smallint の範囲を超えると止まります",Assert.Single(restored.Issues).Difference,StringComparison.Ordinal);
+            });
+        }
     }
 }
