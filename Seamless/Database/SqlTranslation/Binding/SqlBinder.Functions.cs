@@ -646,6 +646,10 @@ internal sealed partial class SqlBinder{
         if(!SqlTypeRules.IsNull(source)&&!CanConvert(source,target)){
             throw Unsupported(at,"SQLT110",$"{source} から {target} への変換");
         }
+        if(target.Name=="time"&&SqlTypeRules.IsString(source)&&style is not(0 or -1)){
+            // 日付の付いた文字は、番号によって答えとエラーが変わる。
+            throw Unsupported(at,"SQLT110",$"書式の番号 {style} を付けた、文字から {target} への変換。番号を外すか、先に datetime2 へ変換してください");
+        }
         if(source.Name=="uniqueidentifier"&&SqlTypeRules.IsString(target)&&target.Length is >=0 and <36){
             throw Unsupported(at,"SQLT110",$"36文字より短い {target} への uniqueidentifier の変換(本物ではエラー 8170・8115)");
         }
@@ -668,7 +672,7 @@ internal sealed partial class SqlBinder{
     }
     // ISNULL は、2つ目の値を1つ目の型の長さや桁へ合わせる。
     private static bool Shortens(SqlTypeDescriptor source,SqlTypeDescriptor target)=>SqlTypeRules.IsString(target)||SqlTypeRules.IsBinary(target)
-        ?target.Length is >=0 and var length&&(source.Length is -1||source.Length>length):SqlTypeRules.IsDecimal(target)&&SqlTypeRules.Shape(source).Precision>SqlTypeRules.Shape(target).Precision;
+        ?target.Length is >=0 and var length&&(source.Length is -1||source.Length>length):target.Name=="time"?(source.Scale??7)>(target.Scale??7):SqlTypeRules.IsDecimal(target)&&SqlTypeRules.Shape(source).Precision>SqlTypeRules.Shape(target).Precision;
     private static bool CanConvert(SqlTypeDescriptor source,SqlTypeDescriptor target){
         if(SqlTypeRules.IsString(target)){
             return SqlTypeRules.IsString(source)||SqlTypeRules.IsNumeric(source)||source.Name is "bit" or "uniqueidentifier"||SqlTypeRules.IsTemporal(source)||SqlTypeRules.IsBinary(source);
@@ -679,8 +683,8 @@ internal sealed partial class SqlBinder{
         if(SqlTypeRules.IsTemporal(target)){
             return SqlTypeRules.IsTemporal(source)||SqlTypeRules.IsString(source);
         }
-        if(target.Name=="uniqueidentifier"){
-            return source.Name=="uniqueidentifier"||SqlTypeRules.IsString(source);
+        if(target.Name is "uniqueidentifier" or "time"){
+            return source.Name==target.Name||SqlTypeRules.IsString(source);
         }
         if(SqlTypeRules.IsBinary(target)){
             return SqlTypeRules.IsBinary(source)||SqlTypeRules.IsString(source);

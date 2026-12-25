@@ -250,12 +250,12 @@ internal sealed class CrossProductServer:IAsyncDisposable{
     };
     private static string Neutral(string type)=>type switch{
         "tinyint"=>"byte","smallint"=>"short","int"=>"int","bigint"=>"long","bit"=>"bool","decimal" or "numeric" or "money" or "smallmoney"=>"decimal","real"=>"float","float"=>"double",
-        "char" or "varchar" or "nchar" or "nvarchar"=>"string","date"=>"date","datetime" or "datetime2" or "smalldatetime"=>"datetime","uniqueidentifier"=>"guid","varbinary" or "binary"=>"bytes",
+        "char" or "varchar" or "nchar" or "nvarchar"=>"string","date"=>"date","time"=>"time","datetime" or "datetime2" or "smalldatetime"=>"datetime","uniqueidentifier"=>"guid","varbinary" or "binary"=>"bytes",
         _=>throw new NotSupportedException("種類を決めていない型: "+type)
     };
     private static string Declare(string type,int length,byte precision,byte scale)=>type switch{
         "decimal" or "numeric"=>$"decimal({precision.ToString(CultureInfo.InvariantCulture)},{scale.ToString(CultureInfo.InvariantCulture)})",
-        "datetime2"=>$"datetime2({scale.ToString(CultureInfo.InvariantCulture)})",
+        "datetime2" or "time"=>$"{type}({scale.ToString(CultureInfo.InvariantCulture)})",
         "char" or "varchar" or "nchar" or "nvarchar" or "varbinary" or "binary"=>$"{type}({(length is -1 or int.MaxValue?"max":length.ToString(CultureInfo.InvariantCulture))})",
         _=>type
     };
