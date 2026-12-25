@@ -271,22 +271,24 @@ public sealed class OracleExports(ITestOutputHelper output){
     // ---- ビュー、関数、手続き ----
     [OracleFact]public async Task ViewsAndRoutinesAreWrittenInAWorkingOrder(){
         var amount=Kind("money",true,8,19,4);
-        var items=new TableCatalog("Items",[Id(),new(1,"Code",Text("nvarchar",10,false),false),new(2,"Price",amount,false)],new("PK_Items",[new("Id",false)]));
+        var items=new TableCatalog("Items",[Id(),new(1,"Code",Text("nvarchar",10,false),false),new(2,"Price",amount,false),new(3,"Long",Text("nvarchar",30),false)],new("PK_Items",[new("Id",false)]));
         var links=new TableCatalog("Links",[Id(),new(1,"Item",integer,false)],new("PK_Links",[new("Id",false)]),foreignKeys:[new("FK_Links","dbo","Items",[("Item","Id")],"NO_ACTION","NO_ACTION"){IsDisabled=true,IsNotTrusted=true}]);
         // 名前の順では、使う物が使われる物より先になる。別のスキーマの物も使う。
         var catalog=new DatabaseCatalog("Exported",[new("dbo",[items],[
             new("AFirst",[new(0,"Id",integer,false),new(1,"Doubled",amount,false)],null,"CREATE VIEW dbo.AFirst AS SELECT Id,Doubled FROM dbo.ZLast WHERE Doubled>10;"),
-            new("ZLast",[new(0,"Id",integer,false),new(1,"Doubled",amount,false)],null,"CREATE VIEW dbo.ZLast AS SELECT Id,Price+Price AS Doubled FROM dbo.Items;")
+            new("ZLast",[new(0,"Id",integer,false),new(1,"Doubled",amount,false)],null,"CREATE VIEW dbo.ZLast AS SELECT Id,Price+Price AS Doubled FROM dbo.Items;"),
+            // 長さの違う文字の列をつなぐ。
+            new("Names",[new(0,"Name",Text("nvarchar",30),false)],null,"CREATE VIEW dbo.Names AS SELECT Code AS Name FROM dbo.Items UNION SELECT Long FROM dbo.Items;")
             ],[new("dbo","AsRows",RoutineKind.TableFunction,null,[new(1,"@least",integer,false)],[new(0,"Id",integer,false),new(1,"Doubled",amount,false)],
                 "CREATE FUNCTION dbo.AsRows(@least int) RETURNS TABLE AS RETURN SELECT Id,Price+Price AS Doubled FROM dbo.Items WHERE Id>=@least;",false,1,0){SourceObjectType="IF"},
                 new("dbo","Matching",RoutineKind.TableFunction,null,[new(1,"@form",Text("nvarchar",10,false),false)],[new(0,"Id",integer,false)],
                 "CREATE FUNCTION dbo.Matching(@form nvarchar(10)) RETURNS TABLE AS RETURN SELECT Id FROM dbo.Items WHERE Code LIKE @form;",false,1,0){SourceObjectType="IF"}]),
             new("Other",[links],[new("Named",[new(0,"Id",integer,false),new(1,"Code",Text("nvarchar",10),false)],null,"CREATE VIEW Other.Named AS SELECT l.Id,i.Code FROM Other.Links AS l LEFT JOIN dbo.Items AS i ON i.Id=l.Item;"),
                 new("Twice",[new(0,"Id",integer,false),new(1,"Doubled",amount,false)],null,"CREATE VIEW Other.Twice AS SELECT Id,Doubled FROM dbo.AFirst;")])],order);
-        Published With(string code)=>Publish(catalog,new(){["Items"]=[[1,code,1.5m],[2,"b",6m],[3,"c",7m],[4,"d",null]],["Links"]=[[1,1],[2,9]]});
+        Published With(string code)=>Publish(catalog,new(){["Items"]=[[1,code,1.5m,"abcdefghijklmnopqrstuvwxyz"],[2,"b",6m,"b"],[3,"c",7m,null],[4,"d",null,"品😀"]],["Links"]=[[1,1],[2,9]]});
         using var source=With("a");
         foreach(var issue in source.Generated.Compatibility){output.WriteLine(issue.ToString());}
-        Assert.DoesNotContain(source.Generated.Compatibility,static issue=>issue.Name is "AFirst" or "ZLast" or "AsRows" or "Matching" or "Named" or "Twice");
+        Assert.DoesNotContain(source.Generated.Compatibility,static issue=>issue.Name is "AFirst" or "ZLast" or "AsRows" or "Matching" or "Named" or "Twice" or "Names");
         Assert.Empty(Refusals(source));
         // 相手の行が無いときの NULL と見分けるために、コードの列には空の文字列を入れられなくする。
         Assert.Equal([("Items","Code")],Prepare(source,new("","any"),[]).Differences.Where(static item=>item.Code=="ORACLE_FILLED_TEXT").Select(static item=>(item.Name,item.Column!)));
@@ -294,6 +296,7 @@ public sealed class OracleExports(ITestOutputHelper output){
         await Both(source,target=>{
             Assert.Equal(["2|12","3|14"],target.Lines("SELECT \"Id\"||'|'||\"Doubled\" AS text FROM @dbo.\"AFirst\" ORDER BY \"Id\""));
             Assert.Equal(["2|12","3|14"],target.Lines("SELECT \"Id\"||'|'||\"Doubled\" AS text FROM @Other.\"Twice\" ORDER BY \"Id\""));
+            Assert.Equal(["a","abcdefghijklmnopqrstuvwxyz","b","c","d","品😀","NULL"],target.Lines("SELECT \"Name\" AS text FROM @dbo.\"Names\" ORDER BY NLSSORT(\"Name\",'NLS_SORT=BINARY')"));
             Assert.Equal(["1|a","2|"],target.Lines("SELECT \"Id\"||'|'||\"Code\" AS text FROM @Other.\"Named\" ORDER BY \"Id\""));
             // 表を返す関数は、呼んだ人の権限で動く。強い権限を持つ管理者からは呼べないので、作った利用者にパスワードを付けて呼ぶ。
             Assert.Equal(["3|14","4|"],target.LinesAs("dbo","SELECT \"Id\"||'|'||\"Doubled\" AS text FROM @dbo.\"AsRows\"(3) ORDER BY \"Id\""));
@@ -304,7 +307,8 @@ public sealed class OracleExports(ITestOutputHelper output){
         });
         // 空の文字列のある表では、見分けられないので断る。
         using var empty=With("");
-        Assert.Equal(["Other.Named"],Refusals(empty).Select(static failure=>failure.Object));
+        Assert.Equal(["dbo.Names","Other.Named"],Refusals(empty).Select(static failure=>failure.Object));
+        foreach(var failure in Refusals(empty)){output.WriteLine(failure.ToString());}
         // 表を外すと、その表を読む物も書き出せない。
         var failures=new List<ExportFailure>();
         Prepare(source,new("","any"){ExcludedTables=["dbo.Items"]},failures);

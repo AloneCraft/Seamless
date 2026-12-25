@@ -2,7 +2,6 @@ using System.Data.Common;
 using System.Globalization;
 using System.Text;
 using Seamless.Database.Compilation;
-using Seamless.Database.PostgreSql;
 using Seamless.Database.Rdbms;
 using Seamless.Database.SqlServer;
 using Seamless.Database.SqlTranslation;
@@ -48,16 +47,17 @@ internal sealed class OracleExporter(Func<string,CancellationToken,Task<DbConnec
         var issues=new List<CompatibilityIssue>();
         var bound=PublishedSqlObjects.BindAuthoredTableRules(database.GetType(),SqlServerDatabaseExporter.WithoutSourceAccessRestrictions(catalog.Catalog),token);
         var target=bound with{Schemas=[..bound.Schemas.Select(schema=>schema with{Tables=[..schema.Tables.Where(table=>!excluded.Contains(schema.Name+"."+table.Name)).Select(table=>Kept(schema.Name,table))]})]};
-        var wanted=catalog.Views.Select(static view=>(view.Schema,view.Name)).Concat(catalog.Routines.Select(static routine=>(routine.Schema,routine.Name))).Where(item=>!excludedViews.Contains(item.Schema+"."+item.Name)).ToArray();
+        var views=catalog.Views.Select(static view=>(view.Schema,view.Name)).Where(item=>!excludedViews.Contains(item.Schema+"."+item.Name)).ToArray();
+        var routines=catalog.Routines.Select(static routine=>(routine.Schema,routine.Name)).Where(item=>!excludedViews.Contains(item.Schema+"."+item.Name)).ToArray();
         // 表の無いスキーマにも、ビューや関数を作れるようにする。
-        target=target with{Schemas=[..target.Schemas,..wanted.Select(static item=>item.Schema).Concat((target.ImportedSqlSequences??[]).Select(static item=>item.Schema))
+        target=target with{Schemas=[..target.Schemas,..views.Concat(routines).Select(static item=>item.Schema).Concat((target.ImportedSqlSequences??[]).Select(static item=>item.Schema))
             .Except(target.Schemas.Select(static schema=>schema.Name),StringComparer.Ordinal).Select(static name=>new SchemaCatalog(name,[]))]};
         var owners=target.Schemas.ToDictionary(static schema=>schema.Name,schema=>Owner(options.DatabaseName,schema.Name),StringComparer.Ordinal);
         foreach(var owner in owners.Where(static owner=>owner.Value.Contains('"')||Encoding.UTF8.GetByteCount(owner.Value)>128)){failures.Add(new(null,"スキーマ "+owner.Key+" の利用者の名前が、Oracle で使えません。128バイトまで、二重引用符は使えません。 "+owner.Value));}
 
         // 空の文字列を持たない列は、行を読むまで分からない。形の問題を先に全部出すために、まず、どの列にも無いことにして書く。
         var candidates=options.SchemaOnly?[]:Texts(target,tables);
-        var written=new OracleExportObjects(database.GetType(),target,owners,excludedViews,wanted,token);
+        var written=new OracleExportObjects(database.GetType(),target,owners,excludedViews,views,routines,token);
         var objects=written.Write(candidates,out var problems);
         var script=new OracleSchemaScript(target,candidates,owners,problems);
         if(!options.SchemaOnly&&problems.Count==0&&failures.Count==0){
@@ -73,7 +73,7 @@ internal sealed class OracleExporter(Func<string,CancellationToken,Task<DbConnec
             }
             if(wide.Count>0){
                 target=Widened(target,wide);
-                written=new(database.GetType(),target,owners,excludedViews,wanted,token);
+                written=new(database.GetType(),target,owners,excludedViews,views,routines,token);
             }
             // 空の文字列を入れられなくするのは、それで書けるようになる定義が読む表だけにする。
             var needed=written.Needed(candidates);
@@ -112,8 +112,8 @@ internal sealed class OracleExporter(Func<string,CancellationToken,Task<DbConnec
         // 書いた文の中の名前は、利用者の名前になっている。
         var names=owners.ToDictionary(static owner=>owner.Value,static owner=>owner.Key,StringComparer.Ordinal);
         var kinds=objects.ToDictionary(item=>(Owner:owners[item.Definition.Schema],item.Definition.Name),static item=>item.Kind);
-        var sorted=PostgreSqlObjectOrder.Sort([..objects.Select(item=>item.Definition with{Schema=owners[item.Definition.Schema]})]);
-        var uses=sorted.ToDictionary(static item=>(Owner:item.Schema,item.Name),static item=>Statements(item).SelectMany(PostgreSqlObjectOrder.References).Distinct().ToArray());
+        var sorted=SqlObjectOrder.Sort([..objects.Select(item=>item.Definition with{Schema=owners[item.Definition.Schema]})]);
+        var uses=sorted.ToDictionary(static item=>(Owner:item.Schema,item.Name),static item=>Statements(item).SelectMany(SqlObjectOrder.References).Distinct().ToArray());
         var support=OracleSupport.Statements(sorted.SelectMany(Statements));
         // ほかの利用者の物は、持ち主の許可が無ければ使えない。
         var needed=sorted.SelectMany(item=>uses[(item.Schema,item.Name)].Where(use=>use.Schema!=item.Schema&&names.ContainsKey(use.Schema)).Select(use=>(Owner:use.Schema,use.Name,User:item.Schema))).ToHashSet();

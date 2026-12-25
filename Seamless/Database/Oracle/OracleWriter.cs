@@ -334,7 +334,7 @@ internal sealed partial class OracleWriter(NativeTypeSource source,IReadOnlySet<
             if(actual.Zip(common).All(static pair=>Type(pair.First.Type)==Type(pair.Second.Type))){return sql;}
             var list=columns.Select((name,index)=>{
                 var text=this.Quote(name);
-                return Type(actual[index].Type)==Type(common[index].Type)?text:this.Typed(this.ConvertValue(new NativeColumnExpression(name),text,actual[index].Type,common[index].Type,actual[index].State),common[index].Type)+" AS "+text;
+                return Type(actual[index].Type)==Type(common[index].Type)?text:this.Typed(this.ConvertValue(this.types.Add(new NativeColumnExpression(name),actual[index].Type),text,actual[index].Type,common[index].Type,actual[index].State),common[index].Type)+" AS "+text;
             });
             return "SELECT "+string.Join(",",list)+" FROM ("+sql+")"+this.As(this.RowAlias("s"));
         }

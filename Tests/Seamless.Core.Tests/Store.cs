@@ -107,10 +107,34 @@ public sealed class Store{
                 Assert.NotEqual(a,store.GetComponentDirectory("items"));
             }
             {
-                //パスとして危険な名前は拒否する
-                Assert.Throws<ArgumentException>(()=>store.GetComponentDirectory(".."));
-                Assert.Throws<ArgumentException>(()=>store.GetComponentDirectory("a/b"));
+                //空の名前は拒否する
                 Assert.Throws<ArgumentException>(()=>store.GetComponentDirectory(""));
+            }
+        }finally{Directory.Delete(root,true);}
+    }
+    /// <summary>フォルダーの名前に使えない文字や、大文字と小文字だけの違いがあっても、名前ごとに別の場所になり、開き直しても変わらない。</summary>
+    [Fact]public void ComponentDirectoriesAreSeparateForEveryName(){
+        var root=NewRoot();
+        try{
+            string[] names=["dbo.Items","dbo.items","DBO.ITEMS","O'Brien \"x\".表","a/b","a\\b","a:b","a%3Ab","..",".","a","a.","a ","CON.t","con.t","nul","改行\n","x~1","<*?|>",
+                new('長',200),new string('長',199)+"い","😀.t"];
+            var directory=Path.Combine(root,"names");
+            var first=new Dictionary<string,string>();
+            using(var store=StoreType.Open(directory)){
+                foreach(var name in names){
+                    var path=store.GetComponentDirectory(name);
+                    Assert.Equal(Path.Combine(directory,"data"),Path.GetDirectoryName(path));
+                    File.WriteAllText(Path.Combine(path,"owner"),name);
+                    first.Add(name,path);
+                }
+            }
+            Assert.Equal(Path.Combine(directory,"data","dbo.Items"),first["dbo.Items"]);
+            using(var store=StoreType.Open(directory)){
+                //開く順番が違っても同じ
+                foreach(var name in names.Reverse()){
+                    Assert.Equal(first[name],store.GetComponentDirectory(name));
+                    Assert.Equal(name,File.ReadAllText(Path.Combine(first[name],"owner")));
+                }
             }
         }finally{Directory.Delete(root,true);}
     }
@@ -278,7 +302,7 @@ public sealed class Store{
                 Assert.True(store.TryGetSavedState("b",out var kept));
                 Assert.Equal("b1",kept);
                 Assert.False(store.TryGetSavedState("dropped",out _));
-                Assert.Throws<ArgumentException>(()=>store.KeepUnopened(["bad/name"]));
+                Assert.Throws<ArgumentException>(()=>store.KeepUnopened([""]));
             }
             using(var store=StoreType.Open(directory)){
                 // 後で b を開くと、引き継いだ状態が読み込まれる。

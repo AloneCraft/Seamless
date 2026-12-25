@@ -245,7 +245,7 @@ internal sealed partial class PostgreSqlWriter(NativeTypeSource source):SqlWrite
             if(actual.Select(static (type,_)=>type).Zip(common).All(static pair=>Type(pair.First)==Type(pair.Second))){return sql;}
             var list=columns.Select((name,index)=>{
                 var text=this.Quote(name);
-                return Type(actual[index])==Type(common[index])?text:Exact(this.ConvertValue(new NativeColumnExpression(name),text,actual[index],common[index]),common[index])+" AS "+text;
+                return Type(actual[index])==Type(common[index])?text:Exact(this.ConvertValue(this.types.Add(new NativeColumnExpression(name),actual[index]),text,actual[index],common[index]),common[index])+" AS "+text;
             });
             return "SELECT "+string.Join(",",list)+" FROM ("+sql+")"+this.As(this.RowAlias("s"));
         }
