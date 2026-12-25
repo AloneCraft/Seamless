@@ -134,6 +134,21 @@ internal static partial class PostgreSqlSupport{
                 RETURN value;
             END $$;
             """),
+        // 長さの決まった変数へ入れる文字。長さは、PostgreSQL の数え方。
+        ("to_characters","CREATE FUNCTION seamless.to_characters(value text,size integer) RETURNS text"+Immutable
+            +"""
+            BEGIN
+                IF rtrim(substring(value,size+1),' ')<>'' THEN RAISE EXCEPTION 'value too long for type character varying(%)',size USING ERRCODE='string_data_right_truncation'; END IF;
+                RETURN left(value,size);
+            END $$;
+            """),
+        // まだ行を入れていない変数を読んだときのエラー。先に計算されないように、IMMUTABLE にはしない。
+        ("unassigned","CREATE FUNCTION seamless.unassigned(name text) RETURNS boolean LANGUAGE plpgsql AS $$\n"
+            +"""
+            BEGIN
+                RAISE EXCEPTION 'record "%" is not assigned yet',name USING ERRCODE='object_not_in_prerequisite_state';
+            END $$;
+            """),
         // 列へ入れる文字。長すぎれば PostgreSQL と同じエラーにし、はみ出すのが後ろの空白だけなら切る。長さは UTF-16 の数え方。
         ("to_length","CREATE FUNCTION seamless.to_length(value text,size integer) RETURNS text"+Immutable
             +"""

@@ -39,6 +39,7 @@ public sealed class VendorSqlGenerator{
         foreach(var query in database.Queries){
             if(query.Query.Table is{} table&&!available.Contains(table)){diagnostics.Add(new("SQL_DEPENDENCY_UNAVAILABLE","The source table could not be exported.",NativeDiagnosticSeverity.Unsupported,query.Name,query.Source));continue;}
             try{
+                writer.RequireForm(query.Plpgsql);
                 if(query.TransactionalProcedure is not null||query.TableFunction is not null||query.RoleMaintenance is not null||query.PolicyRemoval is not null||query.PolicyApplication is not null||query.AuditMaintenance is not null||
                     query.TemporalReactivation is not null||query.TemporalDeactivation is not null||query.SimulationCleanup is not null||query.ColumnstoreMaintenance is not null
                     ||query.TransactionPartitionMaintenance is not null||query.FullTextConfiguration is not null||query.SimulationInstallation is not null

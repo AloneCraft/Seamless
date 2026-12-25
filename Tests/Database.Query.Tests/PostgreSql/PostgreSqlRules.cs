@@ -13,7 +13,7 @@ namespace Database.Verification.Tests;
 /// <summary>実物の PostgreSQL の CHECK と計算列を取り込み、行ごとの答えを元の DB と比べる。</summary>
 [global::Seamless.FLinq.LinqIntercept(false)]
 public sealed class PostgreSqlRules{
-    private const string columns="id integer PRIMARY KEY,a integer,b integer NOT NULL,big bigint,n numeric(8,2),t varchar(20),u text NOT NULL,p character(4),d date,w timestamp,f double precision,x boolean,v varchar(20) NOT NULL";
+    private const string columns="id integer PRIMARY KEY,a integer,b integer NOT NULL,big bigint,n numeric(8,2),t varchar(20),u text NOT NULL,p character(4),d date,w timestamp,f double precision,x boolean,v varchar(20) NOT NULL,s smallint";
     private static readonly string[] conditions=[
         "a>0","a>=-1 AND a<=5","a BETWEEN 0 AND 5","NOT(a<b OR n IS NULL)","a IN(1,2,NULL)","a NOT IN(1,2)","n>1.5","n<=-0.5 OR a=b","big>5000000000","a<>big","n=a",
         "t='abc'","t<>'abc '","t IN('abc','あ')","t=u","p='ab'","p<>'ab  '","u<>''","t IS NOT NULL AND d IS NULL","f IS NOT NULL OR x IS NULL","d>='2024-02-29'","d<'2024-02-29' OR d>'2024-12-31'","w>=w","d<=CURRENT_DATE","NOT(d<=CURRENT_DATE)",
@@ -21,7 +21,7 @@ public sealed class PostgreSqlRules{
     // 答えが変わるので断る条件と、理由に入っている言葉。
     private static readonly (string Rule,string Reason)[] refused=[("f>0","型 float8"),("x","ほかの条件"),("t>'a'","照合順序"),("length(t)>2","列と定数のほか"),("a+b>0","列と定数のほか"),("t ~ '^a'","演算子 ~"),("t LIKE '_b'","数え方"),
         ("d<CURRENT_DATE","比べ方"),("w>'2024-01-01'","型 timestamp"),("a%2=0","列と定数のほか"),("p='ab' COLLATE \"C\" OR p::text='ab '","ほかの値"),("n::integer=1","型 int4")];
-    private static readonly (string Type,string Formula)[] computed=[("integer","a+b"),("integer","a*2-b"),("bigint","big+a"),("numeric(12,2)","n*b"),("numeric(12,2)","n-(a-1)"),("numeric(9,2)","n+n"),("text","COALESCE(t,'')||'/'||u"),("varchar(60)","v||'です'||'。'"),("boolean","a IS NOT NULL")];
+    private static readonly (string Type,string Formula)[] computed=[("integer","a+b"),("integer","a*2-b"),("bigint","big+a"),("numeric(12,2)","n*b"),("numeric(12,2)","n-(a-1)"),("numeric(9,2)","n+n"),("text","COALESCE(t,'')||'/'||u"),("varchar(60)","v||'です'||'。'"),("boolean","a IS NOT NULL"),("smallint","s*s-s"),("integer","s*s*a")];
 
     [PostgreSqlFact]public async Task ChecksAndComputedColumnsReturnTheSameAnswers(){
         await using var origin=await PostgreSqlServer.CreateAsync([],[("table",[$"""
@@ -37,7 +37,7 @@ public sealed class PostgreSqlRules{
         string Any(params string[] values)=>values[random.Next(values.Length)];
         await origin.Run("CREATE TABLE app.plain(LIKE app.items INCLUDING GENERATED);INSERT INTO app.plain VALUES"+string.Join(",",Enumerable.Range(1,400).Select(id=>
             $"({id},{Any("NULL","0","1","2","-1","7")},{Any("0","1","5")},{Any("NULL","1","5000000001")},{Any("NULL","1.50","-0.5","2","7","999999.99")},{Any("NULL","''","'abc'","'abc '","'あ'","'ABC'","'axc'")},{Any("''","'abc'","'あ'","'a[b'","'5%'","'x\\y'")},"+
-            $"{Any("NULL","''","'ab'","'abc'","' ab'")},{Any("NULL","'2024-02-29'","'2024-02-28'","'2025-01-01'","'9000-01-01'","CURRENT_DATE")},{Any("NULL","'2024-02-29 12:00:00'")},{Any("NULL","1.5")},{Any("NULL","true","false")},{Any("''","'あ い'")})"))+";");
+            $"{Any("NULL","''","'ab'","'abc'","' ab'")},{Any("NULL","'2024-02-29'","'2024-02-28'","'2025-01-01'","'9000-01-01'","CURRENT_DATE")},{Any("NULL","'2024-02-29 12:00:00'")},{Any("NULL","1.5")},{Any("NULL","true","false")},{Any("''","'あ い'")},{Any("NULL","0","3","-4","180")})"))+";");
         var catalog=await PostgreSqlCatalogReader.ReadAsync((sql,_)=>origin.ReadText(sql));
         AssertNone(string.Join("\n",catalog.ImportIssues!.Where(static issue=>issue.Code=="POSTGRESQL_TABLE").Select(static issue=>issue.Difference)));
         Assert.Equal(["COMPUTED_RANGE g3","COMPUTED_RANGE g4","COMPUTED_RANGE g3","COMPUTED_RANGE g4"],catalog.ImportIssues!.Where(static issue=>issue.Code!="POSTGRESQL_TEXT_ORDER").Select(static issue=>issue.Code["POSTGRESQL_".Length..]+" "+issue.Column));
@@ -108,7 +108,7 @@ public sealed class PostgreSqlRules{
         Assert.Empty(table.CheckConstraints);
         var issues=catalog.ImportIssues!.ToLookup(static issue=>issue.Name,static issue=>issue.Difference);
         AssertNone(string.Join("\n",refused.Select(static (item,index)=>(item.Rule,item.Reason,Name:"c"+index)).Where(item=>!issues[item.Name].Any(text=>text.Contains(item.Reason,StringComparison.Ordinal))).Select(item=>item.Rule+": "+string.Join("/",issues[item.Name]))));
-        foreach(var (name,reason) in new[]{("g0","足し算"),("g1","NULL になる"),("g2","丸め"),("g3","型の計算列"),("g4","主キー"),("g5","長さを超える")}){Assert.Contains(issues[name],text=>text.Contains(reason,StringComparison.Ordinal));}
+        foreach(var (name,reason) in new[]{("g0","足し算"),("g1","NULL になる"),("g2","丸め"),("g3","範囲の確かめ"),("g4","主キー"),("g5","長さを超える")}){Assert.Contains(issues[name],text=>text.Contains(reason,StringComparison.Ordinal));}
     }
     private static object Copy(object source,Type target){
         var constructor=target.GetConstructors().OrderByDescending(static item=>item.GetParameters().Length).First();

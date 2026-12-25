@@ -134,6 +134,7 @@ internal sealed partial class SqlServerWriter{
             case NativeProcedureOption option:
                 return "SET "+(option.Setting switch{NativeProcedureSetting.SuppressRowCount=>"NOCOUNT",_=>"XACT_ABORT"})+(option.On?" ON":" OFF");
             case NativeProcedureLoopExit exit:return exit.Continues?"CONTINUE":"BREAK";
+            case NativeScalarReturn exit:return "RETURN "+this.Expression(exit.Value);
             case NativeProcedureExit exit:return exit.Value is{} value?"RETURN "+this.Expression(value):"RETURN";
             case NativeProcedurePrint print:return "PRINT "+this.Expression(print.Value);
             case NativeProcedureTransaction transaction:
@@ -198,6 +199,7 @@ internal sealed partial class SqlServerWriter{
                     if(rule.Test is{} test){text.Append(" AND "+this.Expression(test,"q"));}
                     text.Append(rule.Action switch{
                         "Update"=>" THEN UPDATE SET "+string.Join(",",rule.Columns.Select((column,index)=>this.Quote(column)+"="+values[index])),
+                        "Insert" when rule.Columns.IsEmpty=>" THEN INSERT DEFAULT VALUES",
                         "Insert"=>$" THEN INSERT ({this.ColumnList(rule.Columns)}) VALUES ({string.Join(",",values)})",
                         _=>" THEN DELETE"
                     });

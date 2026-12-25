@@ -127,7 +127,7 @@ public sealed class CrossProductAnswers(ITestOutputHelper output){
         var tables=CrossProductFiles.Tables();
         await using var original=await CrossProductServer.CreateAsync(tables,[source.Sql]);
         Assert.Null(Assert.Single(await original.AskAsync(source)).Answer.Error);
-        await using var server=await CrossProductServer.CreateAsync(tables,(await ReturnAsync(original,tables,[source])).Select(static item=>item.Sql));
+        await using var server=await CrossProductServer.CreateAsync(tables,(await ReturnAsync(original,tables,[source])).Restored.Select(static item=>item.Sql));
         var answer=Assert.Single(await server.AskAsync(source)).Answer;
         Assert.Equal("manyRows",answer.Error?.Kind);
         // 4番目の列が Stock。
@@ -177,6 +177,254 @@ public sealed class CrossProductAnswers(ITestOutputHelper output){
             new("AllowTwoTables","","procedure","",
                 "CREATE PROCEDURE dbo.AllowTwoTables AS BEGIN SET NOCOUNT ON; SET IDENTITY_INSERT dbo.First ON; SET IDENTITY_INSERT dbo.Second ON; END",false,null,[[]])];
         await this.CompareReturned(tables,[],sources);
+    }
+
+    /// <summary>列を1つも書かない INSERT DEFAULT VALUES を、C# を通して T-SQL へ戻しても、入る行とエラーが同じになること。</summary>
+    /// <remarks>既定値の列を持つ表は、ほかの製品の試験も使う共通の表に無い。</remarks>
+    [SqlServerFact,Trait("Category","LiveSqlServer")]
+    public async Task DefaultRowsAreTheSameAfterReturning(){
+        CrossTable[] tables=[..CrossProductFiles.Tables(),..new[]{"Plain","Listed","Merged"}.Select(static name=>
+            new CrossTable(name,["Id"],[new("Id","int","int IDENTITY(10,5)"),new("Stock","int","int DEFAULT 7"),new("Note","string","nvarchar(5)",true)],[]))];
+        CrossSource[] sources=[
+            new("AddDefaults","","procedure","",
+                """
+                CREATE PROCEDURE dbo.AddDefaults AS
+                BEGIN
+                    SET NOCOUNT ON;
+                    DECLARE @n int,@id int;
+                    INSERT dbo.Plain DEFAULT VALUES;
+                    SELECT @n=@@ROWCOUNT,@id=SCOPE_IDENTITY();
+                    INSERT INTO dbo.Plain DEFAULT VALUES;
+                    SELECT @n AS N,@id AS First,Id,Stock,Note FROM dbo.Plain;
+                END
+                """,false,null,[[]]),
+            new("AddListedDefaults","","procedure","",
+                """
+                CREATE PROCEDURE dbo.AddListedDefaults AS
+                BEGIN
+                    SET NOCOUNT ON;
+                    INSERT dbo.Listed(Note,Stock) VALUES(DEFAULT,DEFAULT);
+                    SELECT Id,Stock,Note FROM dbo.Listed;
+                END
+                """,false,null,[[]]),
+            new("MergeDefaults","","procedure","",
+                """
+                CREATE PROCEDURE dbo.MergeDefaults AS
+                BEGIN
+                    SET NOCOUNT ON;
+                    MERGE dbo.Merged AS m USING dbo.Customers AS c ON m.Id=c.Id
+                    WHEN NOT MATCHED AND c.Id<3 THEN INSERT DEFAULT VALUES;
+                    SELECT @@ROWCOUNT AS N;
+                    SELECT Id,Stock,Note FROM dbo.Merged;
+                END
+                """,false,null,[[]]),
+            new("MissDefaults","","procedure","","CREATE PROCEDURE dbo.MissDefaults AS BEGIN SET NOCOUNT ON; INSERT dbo.Work DEFAULT VALUES; END",false,null,[[]])];
+        await this.CompareReturned(tables,[],sources);
+    }
+
+    /// <summary>文字から time への変換と、桁の違う time どうしの変換を、C# を通して T-SQL へ戻しても、丸め方とエラーが同じになること。</summary>
+    /// <remarks>time の列を持つ表は、ほかの製品の試験も使う共通の表に無い。</remarks>
+    [SqlServerFact,Trait("Category","LiveSqlServer")]
+    public async Task TimesAreTheSameAfterReturning(){
+        string?[] texts=["09:30","1PM","12AM"," 9:05:07.1234567 pm ","23:59:59.9999999","12:34:56.12345674","12:34:56:789","2024-02-29T12:34:56.7895","Feb 29 2024 1:02PM","2024-02-29","2024 February 29 1:02",
+            "1:02:03 +09:00","",null];
+        CrossTable[] tables=[..CrossProductFiles.Tables(),new("Clocks",["Id"],[new("Id","int","int"),new("Said","string","nvarchar(40)",true)],
+            [..texts.Select(static (text,index)=>new[]{index.ToString(System.Globalization.CultureInfo.InvariantCulture),text})])];
+        await this.CompareReturned(tables,[],[
+            new("ReadClocks","","procedure","",
+                """
+                CREATE PROCEDURE dbo.ReadClocks AS
+                BEGIN
+                    SET NOCOUNT ON;
+                    SELECT Id,CAST(Said AS time) AS Full7,CONVERT(time(3),Said) AS Milli,CAST(Said AS time(0)) AS Whole,CAST(CAST(Said AS time(4)) AS time(1)) AS Twice FROM dbo.Clocks;
+                    SELECT Id FROM dbo.Clocks WHERE CAST(Said AS time(2))>='12:00' AND CAST(Said AS time)<CAST('23:59:59.9999' AS time(4));
+                    SELECT Id,CASE WHEN Id<3 THEN CAST(Said AS time(0)) ELSE CAST(Said AS time(5)) END AS Longer,ISNULL(CAST(Said AS time(1)),'8:07:06.55') AS Filled FROM dbo.Clocks;
+                END
+                """,false,null,[[]]),
+            new("KeepClocks","","procedure","",
+                """
+                CREATE PROCEDURE dbo.KeepClocks AS
+                BEGIN
+                    SET NOCOUNT ON;
+                    DECLARE @a time='1:02:03.4567891',@b time(0),@c time(2)='23:59:59.999',@s nvarchar(20)=N'10:20:30.55',@n int=0;
+                    SET @b=@a;
+                    IF @b>@a SET @n+=1;
+                    SELECT @b AS B,@c AS C,@n AS N;
+                    SET @b=@s;
+                    SET @c=@b;
+                    SELECT @a AS A,@b AS B,@c AS C;
+                END
+                """,false,null,[[]]),
+            ..new[]{"25:00","0PM","1:02:03.1234567891","2024-02-30 1:02","noon"}.Select(static (text,index)=>new CrossSource("MissClock"+index.ToString(System.Globalization.CultureInfo.InvariantCulture),"","procedure","",
+                $"CREATE PROCEDURE dbo.MissClock{index.ToString(System.Globalization.CultureInfo.InvariantCulture)} AS BEGIN SET NOCOUNT ON; DECLARE @s nvarchar(40)=N'{text}'; SELECT CAST(@s AS time(3)) AS T; END",false,null,[[]]))]);
+        // 書式の番号によって、日付の付いた文字の答えとエラーが変わる。
+        await using var server=await CrossProductServer.CreateAsync(tables,["CREATE PROCEDURE dbo.StyledClock AS BEGIN SET NOCOUNT ON; SELECT CONVERT(time(0),Said,108) AS T FROM dbo.Clocks; END"]);
+        Assert.Contains("書式の番号 108 を付けた、文字から time",Assert.Single((await GenerateAsync(server)).Compatibility,static issue=>issue.Name=="StyledClock").Difference,StringComparison.Ordinal);
+    }
+
+    /// <summary>ほかの表と結び付けて消す DELETE … FROM と、WITH の名前から消す DELETE を、C# を通して T-SQL へ戻しても、同じ行が1回だけ消えること。</summary>
+    [SqlServerFact,Trait("Category","LiveSqlServer")]
+    public Task DeletesFromJoinsAreTheSameAfterReturning()=>this.CompareReturned([..CrossProductFiles.Tables(),
+        new("Facts",["[Fact Key]","[Day Key]"],[new("Fact Key","long","bigint IDENTITY(1,1)"),new("Day Key","date","date"),new("Source ID","int","int")],[]),
+        new("Staged",["[Staging Key]"],[new("Staging Key","long","bigint"),new("Source ID","int","int",true)],[["1","20"],["2","20"],["3","40"],["4",null]])],
+        ["INSERT dbo.Facts([Day Key],[Source ID]) VALUES('2024-01-01',10),('2024-01-01',20),('2024-01-02',20),('2024-01-03',30)"],[
+            new("DeleteTwiceFrom","","procedure","",
+                """
+                CREATE PROCEDURE dbo.DeleteTwiceFrom AS
+                BEGIN
+                    SET NOCOUNT ON;
+                    DELETE dbo.Journal;
+                    DELETE FROM dbo.Work FROM dbo.Work AS w INNER JOIN dbo.Orders AS o ON o.CustomerId=w.Id WHERE o.Total>0;
+                    SELECT @@ROWCOUNT AS N;
+                    SELECT Id FROM dbo.Work;
+                END
+                """,false,null,[[]]),
+            new("DeleteOther","","procedure","",
+                """
+                CREATE PROCEDURE dbo.DeleteOther AS
+                BEGIN
+                    SET NOCOUNT ON;
+                    DELETE dbo.Work FROM dbo.Orders o WHERE o.Id=Work.Id AND o.Total<100;
+                    SELECT @@ROWCOUNT AS N;
+                    SELECT Id FROM dbo.Work;
+                END
+                """,false,null,[[]]),
+            new("DeleteMissing","","procedure","",
+                """
+                CREATE PROCEDURE dbo.DeleteMissing AS
+                BEGIN
+                    SET NOCOUNT ON;
+                    DELETE w FROM dbo.Work w LEFT JOIN dbo.Orders o ON o.CustomerId=w.Id WHERE o.Id IS NULL;
+                    SELECT @@ROWCOUNT AS N;
+                    SELECT Id FROM dbo.Work;
+                END
+                """,false,null,[[]]),
+            new("DeleteOptional","","procedure","",
+                """
+                CREATE PROCEDURE dbo.DeleteOptional AS
+                BEGIN
+                    SET NOCOUNT ON;
+                    DELETE w FROM dbo.Work w LEFT JOIN dbo.Orders o ON o.CustomerId=w.Id WHERE w.Id>1;
+                    SELECT @@ROWCOUNT AS N;
+                    SELECT Id FROM dbo.Work;
+                END
+                """,false,null,[[]]),
+            new("DeleteJoinedRows","","procedure","",
+                """
+                CREATE PROCEDURE dbo.DeleteJoinedRows AS
+                BEGIN
+                    SET NOCOUNT ON;
+                    DECLARE @t AS TABLE(Id int PRIMARY KEY,Least int);
+                    INSERT @t VALUES(1,0),(3,1);
+                    DELETE dbo.Journal;
+                    DELETE w FROM dbo.Work w JOIN @t t ON t.Id=w.Id AND w.Stock>=t.Least;
+                    SELECT @@ROWCOUNT AS N;
+                    SELECT Id FROM dbo.Work;
+                END
+                """,false,null,[[]]),
+            new("DeleteRanked","","procedure","",
+                """
+                CREATE PROCEDURE dbo.DeleteRanked AS
+                BEGIN
+                    SET NOCOUNT ON;
+                    WITH r(Item,Rest) AS(SELECT TOP(1) Id,Stock FROM dbo.Work ORDER BY Id DESC) DELETE FROM r WHERE Item>0;
+                    SELECT @@ROWCOUNT AS N;
+                    WITH s AS(SELECT * FROM dbo.Work WHERE Id>1) DELETE s FROM s JOIN dbo.Customers c ON c.Id=s.Id;
+                    SELECT @@ROWCOUNT AS N;
+                    SELECT Id FROM dbo.Work;
+                END
+                """,false,null,[[]]),
+            new("DeleteSelf","","procedure","",
+                """
+                CREATE PROCEDURE dbo.DeleteSelf AS
+                BEGIN
+                    SET NOCOUNT ON;
+                    DELETE dbo.Journal;
+                    DELETE a FROM dbo.Work a JOIN dbo.Work b ON b.Id=a.Id+1;
+                    SELECT @@ROWCOUNT AS N;
+                    SELECT Id FROM dbo.Work;
+                END
+                """,false,null,[[]]),
+            new("DeleteDated","","procedure","",
+                """
+                CREATE PROCEDURE dbo.DeleteDated AS
+                BEGIN
+                    SET NOCOUNT ON;
+                    DELETE FROM dbo.Facts FROM dbo.Facts AS f INNER JOIN dbo.Staged AS s ON f.[Source ID]=s.[Source ID];
+                    SELECT @@ROWCOUNT AS N;
+                    SELECT [Fact Key],[Source ID] FROM dbo.Facts;
+                END
+                """,false,null,[[]]),
+            new("DeleteNothing","","procedure","",
+                """
+                CREATE PROCEDURE dbo.DeleteNothing AS
+                BEGIN
+                    SET NOCOUNT ON;
+                    DELETE w FROM dbo.Work w JOIN dbo.Orders o ON o.Id=w.Id WHERE 1=0;
+                    SELECT @@ROWCOUNT AS N;
+                    SELECT Id FROM dbo.Work;
+                END
+                """,false,null,[[]])
+        ]);
+
+    /// <summary>C# の名前にできない列の名前を持つ一時表と表変数を、C# を通して T-SQL へ戻しても、同じ名前の列と同じ行になること。</summary>
+    [SqlServerFact,Trait("Category","LiveSqlServer")]
+    public async Task NamedWorkColumnsAreTheSameAfterReturning(){
+        var code=await this.CompareReturned(CrossProductFiles.Tables(),[],[
+            new("NamedColumns","","procedure","",
+                """
+                CREATE PROCEDURE dbo.NamedColumns AS
+                BEGIN
+                    SET NOCOUNT ON;
+                    CREATE TABLE #c([Source City ID] int PRIMARY KEY,[Source_City_ID] int,[City Name] nvarchar(9) COLLATE DATABASE_DEFAULT,[2nd] int DEFAULT 5,[class] int,[ToString] int,[a]]b] int IDENTITY(3,2));
+                    INSERT #c([Source City ID],[Source_City_ID],[City Name],[class]) SELECT Id,Id*2,City,Id*3 FROM dbo.Customers;
+                    UPDATE #c SET [Source_City_ID]=[Source City ID]+100,[City Name]=[City Name]+N'!' WHERE [Source City ID]<3;
+                    UPDATE #c SET [class]=[2nd]*[Source_City_ID] WHERE [ToString] IS NULL AND [a]]b]>3;
+                    DELETE #c WHERE [Source City ID]=2;
+                    SELECT [Source City ID],c.[Source_City_ID],[City Name] AS [Name of City],[2nd],[class],[ToString],[a]]b] FROM #c AS c;
+                END
+                """,false,null,[[]]),
+            new("NamedInto","","procedure","",
+                """
+                CREATE PROCEDURE dbo.NamedInto AS
+                BEGIN
+                    SET NOCOUNT ON;
+                    SELECT Id AS [Order ID],Total*2 AS [Twice The Total],City AS [City Name] INTO #o FROM dbo.Orders WHERE Id<4;
+                    DECLARE @t AS TABLE([Order ID] int NOT NULL PRIMARY KEY,[Row] int,CHECK([Order ID]<100));
+                    INSERT @t([Order ID],[Row]) SELECT [Order ID],10-[Order ID] FROM #o;
+                    SELECT o.[Order ID],t.[Row],o.[Twice The Total] FROM #o o JOIN @t t ON t.[Order ID]=o.[Order ID];
+                    SELECT [City Name],COUNT(*) AS [Number of Rows] FROM #o GROUP BY [City Name];
+                    INSERT @t VALUES(1,1);
+                END
+                """,false,null,[[]]),
+            new("NamedMissing","","procedure","",
+                """
+                CREATE PROCEDURE dbo.NamedMissing AS
+                BEGIN
+                    SET NOCOUNT ON;
+                    DECLARE @t TABLE([No Null] int NOT NULL);
+                    INSERT @t SELECT CustomerId FROM dbo.Orders;
+                END
+                """,false,null,[[]]),
+            new("NamedMerge","","procedure","",
+                """
+                CREATE PROCEDURE dbo.NamedMerge AS
+                BEGIN
+                    SET NOCOUNT ON;
+                    CREATE TABLE #m([Item No] int PRIMARY KEY,[In Stock] int);
+                    INSERT #m VALUES(1,10),(99,1);
+                    MERGE dbo.Work AS w USING #m AS m ON m.[Item No]=w.Id
+                    WHEN MATCHED THEN UPDATE SET Stock=m.[In Stock]+w.Stock
+                    WHEN NOT MATCHED THEN INSERT(Id,Stock) VALUES(m.[Item No],m.[In Stock])
+                    WHEN NOT MATCHED BY SOURCE THEN DELETE;
+                    SELECT Id,Stock FROM dbo.Work;
+                END
+                """,false,null,[[]])
+        ]);
+        // 使える名前は、そのまま。使えない名前と重なる名前だけを変える。
+        string[] parts=["int? Order_ID,int? Row)","[property:global::Seamless.Database.SqlName(\"Source City ID\")]int? Source_City_ID_,int? Source_City_ID,","[property:global::Seamless.Database.SqlName(\"2nd\")]int? _nd,int? @class,",
+            "[property:global::Seamless.Database.SqlName(\"ToString\")]int? ToString_,"];
+        Assert.All(parts,part=>Assert.Contains(part,code,StringComparison.Ordinal));
     }
 
     /// <summary>順序から番号を出す NEXT VALUE FOR を、C# を通して T-SQL へ戻しても、番号とエラーが同じになること。</summary>
@@ -414,9 +662,9 @@ public sealed class CrossProductAnswers(ITestOutputHelper output){
         }
     }
 
-    private async Task CompareReturned(CrossTable[] tables,string[] before,CrossSource[] sources,string collation=CrossProductServer.Collation){
+    private async Task<string> CompareReturned(CrossTable[] tables,string[] before,CrossSource[] sources,string collation=CrossProductServer.Collation){
         await using var original=await CrossProductServer.CreateAsync(tables,[..before,..sources.Select(static source=>source.Sql)],collation);
-        var restored=await ReturnAsync(original,tables,sources);
+        var (code,restored)=await ReturnAsync(original,tables,sources);
         foreach(var item in restored){output.WriteLine($"---- {item.Name}\n{item.Sql}");}
         await using var server=await CrossProductServer.CreateAsync(tables,[..before,..restored.Select(static item=>item.Sql)],collation);
         // 表の形の引数を持つ手続きは、外から直に呼べないので、ほかの手続きから呼ぶ。
@@ -425,17 +673,20 @@ public sealed class CrossProductAnswers(ITestOutputHelper output){
             output.WriteLine($"{source.Name}|{expected.Error?.Kind}|{string.Join(" ",expected.Results?.SelectMany(static result=>result.Rows).Select(static row=>string.Join(",",row))??[])}");
             Assert.Null(CrossProductFiles.Difference(expected,Assert.Single(await server.AskAsync(source)).Answer));
         }
+        return code;
     }
 
     private static async Task<GeneratedDatabase> GenerateAsync(CrossProductServer server)=>
         CSharpDatabaseGenerator.GenerateManagedImport(await new SqlServerCatalogReader(server.ConnectionString).ReadForTransferAsync() with{Name=CrossProductFiles.DatabaseName},
             new ViewImportOptions(new SqlServerViewTranslator()){PreserveDuplicateRows=true});
-    private static async Task<(string Name,string Sql)[]> ReturnAsync(CrossProductServer original,CrossTable[] tables,CrossSource[] procedures){
+    private static async Task<(string Code,(string Name,string Sql)[] Restored)> ReturnAsync(CrossProductServer original,CrossTable[] tables,CrossSource[] procedures){
         var generated=await GenerateAsync(original);
         var problems=new List<string>();
         var restored=Restore(generated.Files.Select(static file=>(Path.GetFileName(file.RelativePath),file.Content)),tables,[],procedures.Select(static source=>source.Name),problems);
-        Assert.Empty(problems);
-        return restored;
+        // C# にできなかった定義は、C# にできない理由も出す。
+        var untranslated=generated.Compatibility.Where(issue=>problems.Any(problem=>problem.StartsWith("dbo."+issue.Name+" ",StringComparison.Ordinal))).Select(static issue=>$"{issue.Name} — {issue.Code} {issue.Difference}");
+        Assert.True(problems.Count==0,string.Join('\n',[..problems,..untranslated]));
+        return (string.Join('\n',generated.Files.Select(static file=>file.Content)),restored);
     }
 
     private static (string Name,string Sql)[] Restore(IEnumerable<(string Path,string Content)> files,CrossTable[] tables,IEnumerable<string> views,IEnumerable<string> routines,List<string> problems){

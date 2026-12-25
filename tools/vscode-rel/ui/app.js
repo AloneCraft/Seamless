@@ -73,8 +73,9 @@ export function 開く(名前, 引数 = {}, 先 = 対象) {
         本体.append(場所);
         場所.append(要素('h1', {}, !共通 && 要素('span.札', {}, 対象名[先]), 題));
         const 組 = 組々.find(候補 => Object.hasOwn(候補.画面, 名前));
+        // 対象を持たない画面からは、今選んでいる DB の画面へ移る。
         const 切替 = [
-            組 && Object.entries(組.画面).map(([別, 別の題]) => 要素('button.控えめ', { type: 'button', 'aria-pressed': String(別 === 名前), onclick: () => 開く(別, {}, 先) }, 別の題)),
+            組 && Object.entries(組.画面).map(([別, 別の題]) => 要素('button.控えめ', { type: 'button', 'aria-pressed': String(別 === 名前), onclick: () => 開く(別, {}, 共通 ? 対象 : 先) }, 別の題)),
             // VS Code は画面の中にメニューがないので、対象の切り替えを画面の上に置く。
             VSCodeである && !共通 && !引数.名 && ['development', 'production'].map(値 => 要素('button.控えめ.' + 対象名[値], { type: 'button', 'aria-pressed': String(値 === 先), onclick: () => 開く(名前, 引数, 値) }, 対象名[値]))
         ];

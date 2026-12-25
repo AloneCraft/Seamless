@@ -123,7 +123,15 @@ public sealed partial class NativeQueryServer:IDisposable{
             var pipe=this.NewPipe(true);this.stop=new();this.pipeAccept=this.AcceptPipesAsync(pipe);return;
         }
         this.stop=new();var host=new KestrelTcpHost(new(this.listenAddress,this.port),this.AcceptAsync,certificate:this.certificate,quota:this.connectionQuota){TlsHandshakeQuota=this.handshakeQuota,SharedConnectionQuota=this.sharedConnections,SharedTlsHandshakeQuota=this.sharedHandshakes};
-        try{host.StartAsync().GetAwaiter().GetResult();this.listener=host;}catch{host.DisposeAsync().AsTask().GetAwaiter().GetResult();this.stop.Dispose();this.stop=null;throw;}
+        try{host.StartAsync().GetAwaiter().GetResult();this.listener=host;}
+        catch(Exception error){
+            host.DisposeAsync().AsTask().GetAwaiter().GetResult();this.stop.Dispose();this.stop=null;
+            if(error is global::System.Net.Sockets.SocketException{SocketErrorCode:global::System.Net.Sockets.SocketError.AddressAlreadyInUse}||
+                error.InnerException is global::System.Net.Sockets.SocketException{SocketErrorCode:global::System.Net.Sockets.SocketError.AddressAlreadyInUse}){
+                throw new IOException($"待ち受けの番号 {this.port} は、別のプログラムが使っています。ほかの SeamlessDB の Server が動いていれば止めてください。同時に動かすときは、起動の引数に別の番号を渡してください。",error);
+            }
+            throw;
+        }
     }
     public async Task StopAsync(){
         if(this.pipeAccept is not null){

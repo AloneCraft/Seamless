@@ -42,6 +42,9 @@ internal sealed record NativeScalarFunction(string Schema,string Name,ImmutableA
     [JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)]public string? NativeSnapshotLanguage{get;init;}
     [JsonInclude,JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)]
     internal SqlServer.SqlServerDiagramObjectFlags? DiagramFlags{get;init;}
+    /// <summary>PostgreSQL から取り込んだ関数の、文の流れ。</summary>
+    [JsonInclude,JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)]
+    internal NativePlpgsql? Plpgsql{get;init;}
 }
 [JsonPolymorphic(TypeDiscriminatorPropertyName="Kind")]
 [JsonDerivedType(typeof(NativeScalarDeclare),"Declare")]
@@ -70,7 +73,26 @@ internal sealed record NativeScalarFunction(string Schema,string Name,ImmutableA
 [JsonDerivedType(typeof(NativeProcedureUpdate),"ProcedureUpdate")]
 [JsonDerivedType(typeof(NativeProcedureDelete),"ProcedureDelete")]
 [JsonDerivedType(typeof(NativeProcedureCall),"ProcedureCall")]
-internal abstract record NativeScalarStatement;
+[JsonDerivedType(typeof(NativePlpgsqlRead),"PlpgsqlRead")]
+[JsonDerivedType(typeof(NativePlpgsqlPerform),"PlpgsqlPerform")]
+[JsonDerivedType(typeof(NativePlpgsqlReturnRows),"PlpgsqlReturnRows")]
+[JsonDerivedType(typeof(NativePlpgsqlCount),"PlpgsqlCount")]
+[JsonDerivedType(typeof(NativePlpgsqlForRows),"PlpgsqlForRows")]
+[JsonDerivedType(typeof(NativePlpgsqlForRange),"PlpgsqlForRange")]
+[JsonDerivedType(typeof(NativePlpgsqlLabel),"PlpgsqlLabel")]
+[JsonDerivedType(typeof(NativePlpgsqlLeave),"PlpgsqlLeave")]
+[JsonDerivedType(typeof(NativePlpgsqlReturn),"PlpgsqlReturn")]
+[JsonDerivedType(typeof(NativePlpgsqlTry),"PlpgsqlTry")]
+[JsonDerivedType(typeof(NativePlpgsqlRaise),"PlpgsqlRaise")]
+[JsonDerivedType(typeof(NativePlpgsqlNotice),"PlpgsqlNotice")]
+[JsonDerivedType(typeof(NativePlpgsqlEndTransaction),"PlpgsqlEndTransaction")]
+internal abstract record NativeScalarStatement{
+    /// <summary>この文の中にある文。</summary>
+    internal virtual IEnumerable<NativeScalarStatement> InnerStatements()=>[];
+    /// <summary>この文がじかに持つ式。</summary>
+    internal virtual IEnumerable<NativeExpression> OwnExpressions()=>[];
+    private protected static IEnumerable<NativeExpression> Expressions(NativeProcedureRows rows)=>rows.Items.Prepend(new NativeScalarQuery(rows.Source));
+}
 internal sealed record NativeTableFunctionInsert(NativeQuery Query):NativeScalarStatement;
 internal sealed record NativeTableFunctionColumn(string Name,string ClrType,string SqlType,bool IsNullable);
 internal sealed record NativeTableFunction(ImmutableArray<NativeTableFunctionColumn> Columns,ImmutableArray<NativeScalarStatement> Statements);
@@ -102,6 +124,8 @@ public sealed record NativeQueryDefinition(string Name,string Schema,ImmutableAr
     [JsonInclude,JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingDefault)]internal bool IsInlineTableFunction{get;init;}
     [JsonInclude,JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingDefault)]internal bool IsNativeTableFunction{get;init;}
     [JsonInclude,JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)]internal NativeTableFunction? TableFunction{get;init;}
+    /// <summary>PostgreSQL から取り込んだ関数か手続きの、文の流れ。</summary>
+    [JsonInclude,JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)]internal NativePlpgsql? Plpgsql{get;init;}
     [JsonInclude,JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingDefault)]internal bool IsSchemaBound{get;init;}
     [JsonInclude]internal int? SqlRowCount{get;init;}
     [JsonInclude]internal NativeConditionalAssignment? Assignment{get;init;}
@@ -185,7 +209,10 @@ public sealed record NativeBinaryExpression(string Operator,NativeExpression Lef
 internal sealed record NativeTextComparison(string? Collation,bool IgnoresTrailingSpaces);
 public sealed record NativeUnaryExpression(string Operator,NativeExpression Operand):NativeExpression;
 internal sealed record NativeGroupedAggregate(string Function,NativeExpression? Operand,bool IsDistinct):NativeExpression;
-internal sealed record NativeSqlOperator(string Operator,ImmutableArray<NativeExpression> Operands):NativeExpression;
+internal sealed record NativeSqlOperator(string Operator,ImmutableArray<NativeExpression> Operands):NativeExpression{
+    /// <summary>PostgreSQL の関数か演算の、名前の頭。後ろは、取り込んだ C# が呼ぶ関数の名前。</summary>
+    internal const string PostgreSql="PostgreSql.";
+}
 internal sealed record NativeSqlConversion(string Type,NativeExpression Operand,int? Style=null):NativeExpression;
 internal sealed record NativeScalarQuery(NativeQuery Query):NativeExpression;
 internal sealed record NativeScalarCall(string Schema,string Name,ImmutableArray<NativeExpression> Arguments):NativeExpression;
