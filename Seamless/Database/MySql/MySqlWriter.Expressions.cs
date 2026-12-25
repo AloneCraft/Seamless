@@ -302,7 +302,7 @@ internal sealed partial class MySqlWriter{
         var type=this.types.Get(unary);
         var text="(-"+this.Number(unary.Operand,qualifier)+")";
         // bigint のいちばん小さい数は、MySQL もエラーにする。
-        return type.Name is "smallint" or "int" or "money" or "smallmoney"?Checked(type,text):text;
+        return type.Name is "smallint" or "int" or "money" or "smallmoney"?this.CheckedWhole(type,text):text;
     }
     private string Number(NativeExpression expression,string? qualifier){
         var type=this.types.Get(expression);
@@ -339,7 +339,7 @@ internal sealed partial class MySqlWriter{
             // 38桁に入らない分は、SQL Server が小数の桁を減らす。
             return type.Precision==38?Checked(type,text):text;
         }
-        return Checked(type,text);
+        return this.CheckedWhole(type,text);
 
         string Rounded(string value)=>type.Name=="real"?Checked(type,value):value;
         (int Precision,int Scale) Shape(NativeExpression operand)=>this.types.Get(operand) is var from&&SqlTypeRules.IsNull(from)?(1,0):SqlTypeRules.Shape(from);

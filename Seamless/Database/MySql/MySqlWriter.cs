@@ -188,8 +188,8 @@ internal sealed partial class MySqlWriter(NativeTypeSource? given=null):SqlWrite
             var value=this.Text(expression,text);
             return expression is NativeColumnExpression&&value==text||MySqlSupport.Collation(type.Collation??given?.DefaultCollation??"") is not{} rule?value:value+" COLLATE "+rule;
         }
-        // 表や内側の問い合わせの列と、書き出した関数の結果は、もう型が付いている。
-        return expression is NativeColumnExpression or NativeScalarCall?text:Typed(type,text);
+        // 表や内側の問い合わせの列と、書き出した関数の結果は、もう型が付いている。ANY_VALUE は、関数の結果の int を bigint にするので、型を書く。
+        return expression is NativeColumnExpression||expression is NativeScalarCall&&text.StartsWith('`')?text:Typed(type,text);
     }
     /// <summary>文字のほかの値を、その型の列になる形にする。</summary>
     private static string Typed(SqlTypeDescriptor type,string text){
