@@ -236,7 +236,7 @@ internal sealed partial class MySqlServer(string? existing=null):IAsyncDisposabl
             await command.ExecuteNonQueryAsync();
         }
         command.CommandText=sql;
-        return (string)(await command.ExecuteScalarAsync())!;
+        return await MySqlCatalogReader.ReadTextAsync(command);
     }
     private ProcessStartInfo Tool(bool administrator,params string[] options){
         var start=new ProcessStartInfo("mysql"){RedirectStandardInput=true,RedirectStandardOutput=true,RedirectStandardError=true,UseShellExecute=false,

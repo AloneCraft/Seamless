@@ -94,12 +94,16 @@ internal sealed class MySqlVendor:ExternalVendor{
         await using var connection=await OpenAsync(endpoint.ConnectionString,database,token).ConfigureAwait(false);
         phase?.Invoke("表定義を確認");
         foreach(var statement in MySqlCatalogReader.Settings){await Run(statement,token).ConfigureAwait(false);}
-        try{return await MySqlCatalogReader.ReadAsync(async (sql,cancel)=>(string)(await Run(sql,cancel).ConfigureAwait(false))!,token).ConfigureAwait(false);}
+        try{return await MySqlCatalogReader.ReadAsync(async (sql,cancel)=>await Read(sql,cancel).ConfigureAwait(false),token).ConfigureAwait(false);}
         catch(Exception error)when(error is NotSupportedException or InvalidDataException){throw new ManagementException("Unsupported",error.Message);}
 
-        async Task<object?> Run(string sql,CancellationToken cancel){
+        async Task Run(string sql,CancellationToken cancel){
             await using var command=new MySqlCommand(sql,connection){CommandTimeout=0};
-            return await command.ExecuteScalarAsync(cancel).ConfigureAwait(false);
+            await command.ExecuteNonQueryAsync(cancel).ConfigureAwait(false);
+        }
+        async Task<string> Read(string sql,CancellationToken cancel){
+            await using var command=new MySqlCommand(sql,connection){CommandTimeout=0};
+            return await MySqlCatalogReader.ReadTextAsync(command,cancel).ConfigureAwait(false);
         }
     }
     internal override async Task<IReadOnlyDictionary<(string Schema,string Table),long>> EstimateRowsAsync(ExternalEndpoint endpoint,string database,CancellationToken token){
