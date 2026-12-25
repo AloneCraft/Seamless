@@ -9,6 +9,7 @@ namespace Database.Verification.Tests.MySql;
 /// 読み取り器が、式を MySQL と同じ順に読むこと。読み違えは、エラーにならずに答えだけが変わる。
 /// 式をたくさん作り、読んだとおりに括弧を付けた式と、元の式を、MySQL がビューとして覚える形で比べる。
 /// </summary>
+[global::Seamless.FLinq.LinqIntercept(false)]
 public sealed class MySqlPrecedence(ITestOutputHelper output){
     private static readonly string[] operators=["+","-","*","/","DIV","%","MOD","^","&","|","<<",">>","||","&&","AND","OR","XOR","=","<=>","<>","!=","<",">=","AND","OR","=","+","-"];
     private static readonly string[] endings=[" IS NULL"," IS NOT NULL"," IS TRUE"," IS NOT FALSE"," IS UNKNOWN"," IN(1,b)"," NOT IN(2,3)"," LIKE 'a'"," NOT LIKE '1%' ESCAPE '|'"," BETWEEN a AND 3"," NOT BETWEEN 1 AND b+1"," BETWEEN 1 AND 2 AND c"," BETWEEN 1 AND 2 IS NULL",
