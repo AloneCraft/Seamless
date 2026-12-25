@@ -22,6 +22,7 @@ internal sealed class MySqlDefinitionReader(string database,string collation,int
     internal const string Support="seamless__";
     private readonly Dictionary<string,MySqlViewRow> views=views.ToDictionary(static view=>view.Name,StringComparer.OrdinalIgnoreCase);
     private readonly MySqlRoutineRow[] routines=[..routines.Where(static routine=>!routine.Name.StartsWith(Support,StringComparison.OrdinalIgnoreCase))];
+    private readonly MySqlRoutineRow[] helpers=[..routines.Where(static routine=>routine.Name.StartsWith(Support,StringComparison.OrdinalIgnoreCase))];
     // 値が null の物は、取り込めない。作っている途中の物は、まだ無い。
     private readonly Dictionary<string,(MySqlRelation Relation,ViewCatalog Catalog)?> doneViews=new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string,(MySqlSignature Signature,RoutineCatalog? Catalog,HashSet<string> Calls)?> doneRoutines=new(StringComparer.OrdinalIgnoreCase);
@@ -31,7 +32,21 @@ internal sealed class MySqlDefinitionReader(string database,string collation,int
         var signature=this.Routine(name)?.Signature;
         if(signature is not null){calls?.Add(signature.Name);}
         return signature;
-    });
+    }){Support=this.IsSupport};
+    private readonly Dictionary<string,bool> supports=new(StringComparer.Ordinal);
+    // 補助の関数の、引数、戻り値、設定、本文が、書き出すときの物と同じか。
+    private bool IsSupport(string name){
+        if(this.supports.TryGetValue(name,out var same)){return same;}
+        var row=this.helpers.FirstOrDefault(helper=>helper.Name.Equals(Support+name,StringComparison.OrdinalIgnoreCase)&&helper.Kind=="FUNCTION");
+        const string middle=" DETERMINISTIC NO SQL SQL SECURITY INVOKER ";
+        if(row is{Definition:{} body}&&MySqlSupport.Definition(name)?.Split(middle,2) is [var head,var expected]){
+            var all=parameters[(row.Name,row.Kind)].OrderBy(static parameter=>parameter.Position).ToArray();
+            var written=$"CREATE FUNCTION {Support}{name}({string.Join(",",all.Skip(1).Select(static parameter=>parameter.Name+" "+parameter.Declared))}) RETURNS {all.FirstOrDefault()?.Declared}";
+            same=expected==body&&written==head.Replace(" CHARACTER SET utf8mb4","",StringComparison.Ordinal).Replace(" COLLATE utf8mb4_0900_bin","",StringComparison.Ordinal)
+                &&row.Mode.Split(',').ToHashSet(StringComparer.Ordinal).SetEquals(MySqlSupport.Session.Split('\'')[1].Split(','));
+        }
+        return this.supports[name]=same;
+    }
     private void Note(CompatibilityObjectKind kind,string name,MySqlReader reader){
         foreach(var (code,text) in reader.Notes){issue(kind,name,code,text);}
     }

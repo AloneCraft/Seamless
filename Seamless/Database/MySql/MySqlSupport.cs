@@ -19,7 +19,7 @@ internal static partial class MySqlSupport{
     private const string text="longtext CHARACTER SET utf8mb4";
     private static string Integer(int value)=>value.ToString(CultureInfo.InvariantCulture);
     /// <summary>名前から、関数の定義を作る。名前の後ろに桁や単位が付く物もある。</summary>
-    private static string? Definition(string name){
+    internal static string? Definition(string name){
         // 戻り値の型に入らない値は、strict の設定で作った関数ではエラーになる。
         if(name is "int" or "smallint" or "bigint"){return Simple(whole,name);}
         switch(name){

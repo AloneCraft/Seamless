@@ -61,7 +61,10 @@ internal sealed record MySqlSignature(string Name,bool IsFunction,MySqlParameter
     internal bool Reads{get;init;}
 }
 /// <summary>訳すときに見る、DB の全体。</summary>
-internal sealed record MySqlContext(string Database,string Collation,int DivisionDigits,Func<string,MySqlRelation?> Relation,Func<string,MySqlSignature?> Routine);
+internal sealed record MySqlContext(string Database,string Collation,int DivisionDigits,Func<string,MySqlRelation?> Relation,Func<string,MySqlSignature?> Routine){
+    /// <summary>補助の関数が、Seamless の書いた物と同じか。</summary>
+    internal Func<string,bool> Support{get;init;}=static _=>false;
+}
 
 /// <summary>
 /// MySQL の式と問い合わせを、同じ値になる T-SQL へ直す。直した T-SQL は、SQL Server から取り込むときと同じ部品が C# へ訳す。
@@ -209,20 +212,22 @@ internal sealed partial class MySqlReader(MySqlContext context,string connection
         MySqlUnary{Operator:"-"} minus=>Negative(this.Number(minus.Operand)),
         MySqlUnary=>throw Refuse("ビットの反転(~)は、符号の無い64ビットの数になるため、変換できません。"),
         MySqlBinary{Operator:"AND" or "OR" or "XOR"} logical=>this.Logical(logical),
+        // 真偽の式が 0 でないこと。目録のビューでは、条件にした CASE がこの形になる。
+        MySqlBinary{Operator:"<>",Left:MySqlLiteral{Kind:MySqlLiteralKind.Integer,Text:"0"},Right:var tested} when this.Translate(tested) is{IsCondition:true} condition=>condition,
         MySqlBinary{Operator:"=" or "<=>" or "<>" or "<" or "<=" or ">" or ">="} comparison=>this.Compare(comparison.Operator,this.Translate(comparison.Left),this.Translate(comparison.Right)),
-        MySqlBinary binary=>this.Arithmetic(binary.Operator,this.Number(binary.Left),this.Number(binary.Right)),
+        MySqlBinary binary=>this.Fraction(binary)??this.Arithmetic(binary.Operator,this.Number(binary.Left),this.Number(binary.Right)),
         MySqlIs test=>this.Test(test),
         MySqlBetween between=>this.Between(between),
         MySqlInList list=>this.InList(list),
         MySqlInQuery query=>this.InQuery(query),
-        MySqlLike like=>this.Like(like),
+        MySqlLike like=>this.Split(like)??this.Like(like),
         MySqlExists exists=>new("EXISTS("+this.Query(exists.Query,null).Sql+")",MySqlKind.Integer,""){IsCondition=true,IsKnown=true},
         MySqlScalarQuery query=>this.Scalar(query),
-        MySqlCase choice=>this.Case(choice),
-        MySqlCast cast=>this.Cast(this.Translate(cast.Operand),cast.Type),
+        MySqlCase choice=>this.Divided(choice)??this.Case(choice),
+        MySqlCast cast=>this.Utf16(cast)??this.Cast(this.Translate(cast.Operand),cast.Type),
         MySqlCollate collate=>this.Collate(this.AsText(this.Translate(collate.Operand)),collate.Collation),
         MySqlDateMove move=>this.Move(move),
-        MySqlCall call=>this.Call(call),
+        MySqlCall call=>this.Utf16(call)??this.Call(call),
         _=>throw Refuse("この式は読めません。")
     };
     private MySqlValue LiteralOf(MySqlLiteral literal){
