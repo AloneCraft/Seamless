@@ -87,6 +87,7 @@ dotnet build Benchmark/Experiments/Experiments.csproj -c Release -p:ExperimentMo
 - **メモリ**: キーと索引は常にメモリに置くので、現行より多く使う。製品の共通のメモリ上限とは完全には連動していない。
 - **行の取り決め**: 手書き。FLinq にはつないでいない。
 - **圧縮**: していない。
+- **キーの二重保存**: ファイルのまとまりに、キーの部分と値の列の両方でキーを書いている。1回で足りる。
 - **長く開いたままの読み手**: 変更が多いと、古い版を残しきれずに取引を中止する。
 - **測定環境**: Linux の1台だけ。Windows と電源断では確かめていない。
 
@@ -96,4 +97,4 @@ dotnet build Benchmark/Experiments/Experiments.csproj -c Release -p:ExperimentMo
 
 その後、一覧を1回だけ見て片づけるように直した。同じ測り方で、2万件37 ms（初回の準備を含む）、4万件13 ms、8万件26 ms、16万件34 ms。上の速さの表は、直す前の製品で測った値のまま。
 
-データ構造と手順は、[図で分かる 表の保存先](../../../Document/table-store-guide.html)で説明する。
+データ構造と手順は、[図で分かる 表の保存先](../../../Document/table-store-guide.html)と、動かない図の教科書[表のデータ構造](../../../Document/table-store-textbook.html)で説明する。

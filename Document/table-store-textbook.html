@@ -1,0 +1,769 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8" />
+<title>表のデータ構造</title>
+<meta name="claude:search" content="Seamless の表のデータ構造を、動かない図で順に説明する教科書。レコード型から決まるバイトの並び、行の前半をキーにする集合、キーの二重保存、記録と索引、列ごとの並び、区画、行の版、保存と詰め直しを、同じ6行の例で扱う。" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<style>
+:root{color-scheme:light;--bg:#fff;--ink:#1c2329;--mute:#5a6570;--line:#c9d0d6;--soft:#f3f5f6;--key:#f6c667;--key-l:#a86c00;--fix:#bcdcf2;--fix-l:#2f76a6;--var:#c5e5c3;--var-l:#3f8447;--head:#dfe3e7;--head-l:#808b95;--on:#1c2329;--link:#1b6593}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){color-scheme:dark;--bg:#11161a;--ink:#e6eaed;--mute:#a4afb8;--line:#3a454e;--soft:#1a2127;--key:#7a5410;--key-l:#e2ac45;--fix:#1d4a69;--fix-l:#6fb4e0;--var:#2a5230;--var-l:#7cc486;--head:#36414a;--head-l:#8b97a1;--on:#f4f6f7;--link:#7fc0ea}}
+:root[data-theme="dark"]{color-scheme:dark;--bg:#11161a;--ink:#e6eaed;--mute:#a4afb8;--line:#3a454e;--soft:#1a2127;--key:#7a5410;--key-l:#e2ac45;--fix:#1d4a69;--fix-l:#6fb4e0;--var:#2a5230;--var-l:#7cc486;--head:#36414a;--head-l:#8b97a1;--on:#f4f6f7;--link:#7fc0ea}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:1.03rem/1.95 "Hiragino Sans","Noto Sans JP","Yu Gothic UI",system-ui,sans-serif;overflow-wrap:anywhere}
+.book{width:min(46rem,100% - 2rem);margin:0 auto;padding-bottom:5rem}
+h1,h2,h3{line-height:1.45;text-wrap:balance}
+h1{font-size:clamp(1.8rem,6vw,2.5rem);margin:3.5rem 0 .4rem}
+.sub{color:var(--mute);margin:0 0 2rem}
+h2{font-size:1.6rem;margin:5rem 0 1.2rem;padding-top:1.2rem;border-top:3px solid var(--ink)}
+h2 small{display:block;font-size:.95rem;font-weight:600;color:var(--mute)}
+h3{font-size:1.18rem;margin:2.8rem 0 .7rem}
+p{margin:.9rem 0}
+a{color:var(--link)}
+code{font:.92em/1.6 ui-monospace,"Cascadia Code",Consolas,monospace}
+pre{margin:1.2rem 0;padding:.9rem 1.1rem;background:var(--soft);overflow-x:auto;line-height:1.7}
+.toc{columns:2;column-gap:2.5rem;padding:0;margin:1rem 0 0;list-style:none}
+.toc li{break-inside:avoid;padding:.2rem 0;margin:0!important}td.cv{white-space:nowrap}
+figure{margin:2rem 0 2.2rem}
+.draw{overflow-x:auto}
+.draw svg{display:block;width:100%;min-width:40rem;height:auto}
+figcaption{margin-top:.8rem;font-size:.94rem;line-height:1.8;color:var(--mute)}
+figcaption b,caption b{color:var(--ink);margin-right:.5em}
+svg text{fill:var(--ink);font-size:14.5px}
+svg .sm{font-size:12.5px;fill:var(--mute)}svg .xs{font-size:11.5px;fill:var(--on)}svg .b{font-weight:700}
+svg rect{stroke-width:1.3}
+.k{fill:var(--key);stroke:var(--key-l)}.f{fill:var(--fix);stroke:var(--fix-l)}.v{fill:var(--var);stroke:var(--var-l)}.h{fill:var(--head);stroke:var(--head-l)}.n{fill:var(--bg);stroke:var(--head-l)}
+.hit{fill:var(--soft);stroke:var(--ink);stroke-width:2.4!important}
+.old{opacity:.5;stroke-dasharray:4 3}.dash{stroke-dasharray:5 4}.off{opacity:.6}.on{stroke:var(--ink);stroke-width:2.6!important}.dup{stroke-dasharray:4 3;stroke-width:2.2!important}
+.ln{fill:none;stroke:var(--head-l);stroke-width:1.2}.ar{fill:none;stroke:var(--ink);stroke-width:1.5}.hd{fill:var(--ink)}.gr{stroke:var(--line);stroke-width:1}.rd{stroke:var(--ink);stroke-width:2.2;stroke-dasharray:6 4}
+.def{margin:1.4rem 0;padding:.2rem 0 .2rem 1.1rem;border-left:4px solid var(--key-l)}
+.def dt{font-weight:700}.def dd{margin:0 0 .5rem}
+.t{overflow-x:auto;margin:1.8rem 0}
+table{border-collapse:collapse;width:100%;font-size:.95rem;line-height:1.7}
+caption{text-align:left;color:var(--mute);padding-bottom:.5rem}
+th,td{text-align:left;vertical-align:top;padding:.5rem .7rem;border-bottom:1px solid var(--line)}
+thead th{border-bottom:2px solid var(--ink)}
+.r{text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}
+.wide{min-width:36rem}
+.ck,.cf,.cv{font-variant-numeric:tabular-nums}.ck{background:color-mix(in srgb,var(--key) 45%,var(--bg))}.cf{background:color-mix(in srgb,var(--fix) 45%,var(--bg))}.cv{background:color-mix(in srgb,var(--var) 45%,var(--bg))}
+.sw{display:inline-block;width:1em;height:1em;vertical-align:-.12em;margin-right:.35em;border:1.3px solid}
+.sk{background:var(--key);border-color:var(--key-l)}.sf{background:var(--fix);border-color:var(--fix-l)}.sv{background:var(--var);border-color:var(--var-l)}.sh{background:var(--head);border-color:var(--head-l)}
+.legend{display:flex;flex-wrap:wrap;gap:.2rem 1.6rem;padding:0;list-style:none}
+.st{display:inline-block;padding:0 .55em;border:1px solid var(--head-l);font-size:.82rem;font-weight:600;white-space:nowrap}
+ol li,ul li{margin:.35rem 0}
+@media(max-width:34rem){.toc{columns:1}}
+@media print{h2{break-before:page}figure,table{break-inside:avoid}}
+</style>
+</head>
+<body>
+<svg width="0" height="0" style="position:absolute" aria-hidden="true"><defs><marker id="head" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L8 4L0 8z" class="hd"/></marker></defs></svg>
+<main class="book">
+<h1>表のデータ構造</h1>
+<p class="sub">1行のデータは、メモリとディスクにどう並ぶか</p>
+<p>この本は、Seamless の表が行をどう並べ、どう探し、どう保存するかを、図で順に説明します。例には、最後まで同じ6行の表を使います。</p>
+<h3>この本が答える2つの問い</h3>
+<dl class="def">
+<dt>保存の形は、レコード型に合わせて決まるのか</dt><dd>決まります。キーの幅、列の数、列の幅、文字列の有無は、すべて型から分かります。ただし、いまの製品が使っているのは一部だけです。第1章で説明します。</dd>
+<dt>行の前半をキーとして使う集合は作れるか</dt><dd>作れます。その形の集合は製品にもうありますが、キーを2回保存しています。1回にすると、測った4つの型で保存量が9〜29%減りました。第2章で説明します。</dd>
+</dl>
+<h3>図の色</h3>
+<ul class="legend"><li><i class="sw sk"></i>キー</li><li><i class="sw sf"></i>幅の決まった値</li><li><i class="sw sv"></i>文字列</li><li><i class="sw sh"></i>管理のための情報</li></ul>
+<h3>どこまで本物か</h3>
+<p><span class="st">製品</span> はいま動いているもの、<span class="st">試作</span> は実験として作ったもの、<span class="st">案</span> はまだ作っていないものです。章の題と表に付けます。</p>
+<h3>目次</h3>
+<ol class="toc"><li><a href="#c1">第1章 レコード型とバイトの並び</a></li><li><a href="#c2">第2章 キーと残り</a></li><li><a href="#c3">第3章 記録と索引</a></li><li><a href="#c4">第4章 列ごとの並び</a></li><li><a href="#c5">第5章 区画と索引の枠</a></li><li><a href="#c6">第6章 行の版</a></li><li><a href="#c7">第7章 保存と詰め直し</a></li><li><a href="#c8">第8章 まとめ</a></li><li><a href="#q">確認問題</a></li></ol>
+
+<h2 id="c1"><small>第1章</small>レコード型とバイトの並び</h2>
+<h3>1.1 例題の表</h3>
+<p>注文の明細を6行だけ用意します。注文番号と行番号の2つで、1行が決まります。</p>
+<div class="t"><table><caption><b>表1.1</b>注文の明細</caption><thead><tr><th>注文番号</th><th>行番号</th><th>商品番号</th><th>数量</th><th>メモ</th></tr></thead><tbody><tr><td class="ck">1001</td><td class="ck">1</td><td class="cf">11</td><td class="cf">2</td><td class="cv">至急</td></tr><tr><td class="ck">1001</td><td class="ck">2</td><td class="cf">12</td><td class="cf">1</td><td class="cv">（空）</td></tr><tr><td class="ck">1002</td><td class="ck">1</td><td class="cf">11</td><td class="cf">5</td><td class="cv">箱入り</td></tr><tr><td class="ck">1003</td><td class="ck">1</td><td class="cf">13</td><td class="cf">1</td><td class="cv">（空）</td></tr><tr><td class="ck">1003</td><td class="ck">2</td><td class="cf">11</td><td class="cf">3</td><td class="cv">（空）</td></tr><tr><td class="ck">1003</td><td class="ck">3</td><td class="cf">14</td><td class="cf">2</td><td class="cv">青</td></tr></tbody></table></div>
+<p>以後、注文番号1002の1行目を「1002-1」と書きます。</p>
+<dl class="def"><dt>キー</dt><dd>行を1つに決める値。ここでは注文番号と行番号の組です。</dd><dt>残り</dt><dd>行のうち、キー以外の値。ここでは商品番号、数量、メモです。</dd></dl>
+<p>C# では、キーを1つの型にまとめ、行の型の先頭に置きます。</p>
+<pre><code>public readonly record struct 明細キー(int 注文番号,int 行番号);
+public readonly record struct 明細(明細キー Key,int 商品番号,int 数量,string メモ)
+    : IRecord&lt;明細キー&gt;;</code></pre>
+<h3>1.2 1行をバイトに並べる</h3>
+<p>整数は1つ4バイトです。キーを先に置き、幅の決まった値を続け、文字列を最後に置きます。</p>
+<figure id="fig1-1"><div class="draw"><svg viewBox="0 0 720 140" role="img" aria-label="1行をバイトに並べた図。キー、幅の決まった値、文字列の順に続く。">
+<rect x="40" y="50" width="136" height="48" class="k"/>
+<text x="108.0" y="72.0" text-anchor="middle">1002</text>
+<text x="108.0" y="89.0" class="sm" text-anchor="middle">注文番号</text>
+<rect x="176" y="50" width="136" height="48" class="k"/>
+<text x="244.0" y="72.0" text-anchor="middle">1</text>
+<text x="244.0" y="89.0" class="sm" text-anchor="middle">行番号</text>
+<rect x="312" y="50" width="136" height="48" class="f"/>
+<text x="380.0" y="72.0" text-anchor="middle">11</text>
+<text x="380.0" y="89.0" class="sm" text-anchor="middle">商品番号</text>
+<rect x="448" y="50" width="136" height="48" class="f"/>
+<text x="516.0" y="72.0" text-anchor="middle">5</text>
+<text x="516.0" y="89.0" class="sm" text-anchor="middle">数量</text>
+<rect x="584" y="50" width="96" height="48" class="v"/>
+<text x="632.0" y="72.0" text-anchor="middle">箱入り</text>
+<text x="632.0" y="89.0" class="sm" text-anchor="middle">メモ</text><line x1="40" y1="40" x2="40" y2="50" class="ln"/>
+<text x="40" y="34" class="sm" text-anchor="middle">0</text><line x1="176" y1="40" x2="176" y2="50" class="ln"/>
+<text x="176" y="34" class="sm" text-anchor="middle">4</text><line x1="312" y1="40" x2="312" y2="50" class="ln"/>
+<text x="312" y="34" class="sm" text-anchor="middle">8</text><line x1="448" y1="40" x2="448" y2="50" class="ln"/>
+<text x="448" y="34" class="sm" text-anchor="middle">12</text><line x1="584" y1="40" x2="584" y2="50" class="ln"/>
+<text x="584" y="34" class="sm" text-anchor="middle">16</text><line x1="680" y1="40" x2="680" y2="50" class="ln"/>
+<text x="680" y="34" class="sm" text-anchor="middle">25</text>
+<text x="40" y="14" class="sm">先頭から何バイト目か</text><path d="M40 106v6H309v-6" class="ln"/>
+<text x="174.5" y="128" text-anchor="middle">キー 8バイト</text><path d="M315 106v6H581v-6" class="ln"/>
+<text x="448.0" y="128" text-anchor="middle">幅の決まった値 8バイト</text><path d="M587 106v6H680v-6" class="ln"/>
+<text x="633.5" y="128" text-anchor="middle">文字列</text></svg></div><figcaption><b>図1.1</b> 1002-1 の1行。先頭の8バイトを見れば、どの行かが分かる。文字列より前にある値の位置は、どの行でも同じになる。</figcaption></figure>
+<p>この並べ方には、2つの利点があります。</p>
+<ul><li>先頭の8バイトだけで、行を探せます。</li><li>数量はいつも12バイト目から始まるので、行ごとに位置を調べずに済みます。</li></ul>
+<h3>1.3 型から決まること</h3>
+<p>並べ方を決めるのに、データの中身は要りません。型を見れば決まります。</p>
+<div class="t"><table class="wide"><caption><b>表1.2</b>型のどこを見て、何を決めるか</caption><thead><tr><th>型から分かること</th><th>決まる並べ方</th><th>いまの状態</th></tr></thead><tbody>
+<tr><td>どの列がキーか</td><td>キーを先頭に集める</td><td><span class="st">製品</span> 宣言から作る行の型は、キーが最初の欄になる</td></tr>
+<tr><td>幅の決まった列だけか</td><td>位置を足し算で求める</td><td><span class="st">製品</span> 文字列のない型は、メモリの並びをそのまま保存する</td></tr>
+<tr><td>文字列があるか</td><td>文字列だけを後ろへ分ける</td><td><span class="st">試作</span> 製品は、文字列が1つでもあれば行全体を別の形式へ変換する</td></tr>
+<tr><td>列の数と幅</td><td>列ごとに分けて並べる</td><td><span class="st">試作</span> 並べ方は手で書いている。型からの自動生成は<span class="st">案</span></td></tr>
+</tbody></table></div>
+
+<h2 id="c2"><small>第2章</small>キーと残り</h2>
+<h3>2.1 違いは、キーとみなす長さだけ</h3>
+<p>集合には3つの種類があります。名前は違いますが、並べたバイトで見ると、先頭から何バイトをキーとみなすかが違うだけです。</p>
+<figure id="fig2-1"><div class="draw"><svg viewBox="0 0 720 330" role="img" aria-label="3つの集合の比較。HashSet は行全体、Set は前半、Dictionary は別の型をキーにする。">
+<text x="0" y="48" class="b">HashSet</text>
+<text x="0" y="68" class="sm">行全体がキー</text>
+<rect x="170" y="26" width="104" height="48" class="k"/>
+<text x="222.0" y="48.0" text-anchor="middle">1002</text>
+<text x="222.0" y="65.0" class="sm" text-anchor="middle">注文番号</text>
+<rect x="274" y="26" width="104" height="48" class="k"/>
+<text x="326.0" y="48.0" text-anchor="middle">1</text>
+<text x="326.0" y="65.0" class="sm" text-anchor="middle">行番号</text>
+<rect x="378" y="26" width="104" height="48" class="k"/>
+<text x="430.0" y="48.0" text-anchor="middle">11</text>
+<text x="430.0" y="65.0" class="sm" text-anchor="middle">商品番号</text>
+<rect x="482" y="26" width="104" height="48" class="k"/>
+<text x="534.0" y="48.0" text-anchor="middle">5</text>
+<text x="534.0" y="65.0" class="sm" text-anchor="middle">数量</text><path d="M172 80v6H584v-6" class="ln"/>
+<text x="378.0" y="102" text-anchor="middle">ここだけを計算し、比べる</text>
+<text x="594" y="54" class="sm">残りはない</text>
+<text x="0" y="160" class="b">Set</text>
+<text x="0" y="180" class="sm">行の前半がキー</text>
+<rect x="170" y="138" width="104" height="48" class="k"/>
+<text x="222.0" y="160.0" text-anchor="middle">1002</text>
+<text x="222.0" y="177.0" class="sm" text-anchor="middle">注文番号</text>
+<rect x="274" y="138" width="104" height="48" class="k"/>
+<text x="326.0" y="160.0" text-anchor="middle">1</text>
+<text x="326.0" y="177.0" class="sm" text-anchor="middle">行番号</text>
+<rect x="378" y="138" width="104" height="48" class="f"/>
+<text x="430.0" y="160.0" text-anchor="middle">11</text>
+<text x="430.0" y="177.0" class="sm" text-anchor="middle">商品番号</text>
+<rect x="482" y="138" width="104" height="48" class="f"/>
+<text x="534.0" y="160.0" text-anchor="middle">5</text>
+<text x="534.0" y="177.0" class="sm" text-anchor="middle">数量</text><path d="M172 192v6H376v-6" class="ln"/>
+<text x="274.0" y="214" text-anchor="middle">ここだけを計算し、比べる</text><path d="M171 134v-6H585v6" class="ln"/>
+<text x="594" y="138" class="sm">取り出すのは</text>
+<text x="594" y="156" class="sm">行の全体</text>
+<text x="0" y="272" class="b">Dictionary</text>
+<text x="0" y="292" class="sm">キーと値が別の型</text>
+<rect x="170" y="250" width="104" height="48" class="k"/>
+<text x="222.0" y="272.0" text-anchor="middle">1002</text>
+<text x="222.0" y="289.0" class="sm" text-anchor="middle">注文番号</text>
+<rect x="274" y="250" width="104" height="48" class="k"/>
+<text x="326.0" y="272.0" text-anchor="middle">1</text>
+<text x="326.0" y="289.0" class="sm" text-anchor="middle">行番号</text>
+<rect x="392" y="250" width="104" height="48" class="f"/>
+<text x="444.0" y="272.0" text-anchor="middle">11</text>
+<text x="444.0" y="289.0" class="sm" text-anchor="middle">商品番号</text>
+<rect x="496" y="250" width="104" height="48" class="f"/>
+<text x="548.0" y="272.0" text-anchor="middle">5</text>
+<text x="548.0" y="289.0" class="sm" text-anchor="middle">数量</text><path d="M172 304v6H376v-6" class="ln"/>
+<text x="274.0" y="326" text-anchor="middle">ここだけを計算し、比べる</text>
+<text x="610" y="278" class="sm">値は別に渡す</text></svg></div><figcaption><b>図2.1</b> 下線の部分だけを使って行を探す。HashSet は行の全体がキーなので、残りがない。Set は前半だけがキーで、取り出すと行の全体が返る。</figcaption></figure>
+<p>つまり、行の全体をキーにするものが HashSet で、行の一部をキーにするものが Set です。HashSet は、Set の残りが空になった場合だと考えられます。</p>
+<div class="t"><table class="wide"><caption><b>表2.1</b>同じキーで、残りの違う行を追加したとき（いまの製品の動き）</caption><thead><tr><th>集合</th><th>キー</th><th>結果</th></tr></thead><tbody>
+<tr><td><code>HashSet&lt;明細&gt;</code></td><td>行の全体</td><td>別の行とみなし、両方を残す</td></tr>
+<tr><td><code>Set&lt;明細キー,明細&gt;</code></td><td>行の前半</td><td>キーの重複として誤りにする。まったく同じ行なら、何もせず「追加しなかった」と返す</td></tr>
+<tr><td><code>Dictionary&lt;明細キー,値&gt;</code></td><td>別に渡すキー</td><td>追加なら誤りにする。置き換えの操作なら、値を入れ替える</td></tr>
+</tbody></table></div>
+<h3>2.2 いまはキーを2回保存している</h3>
+<p>Tsavorite は、キーと値を別々のバイト列として受け取ります。Seamless はいま、値として行の全体を渡しています。行の全体にはキーも入っているので、キーが2回並びます。</p>
+<figure id="fig2-2"><div class="draw"><svg viewBox="0 0 720 286" role="img" aria-label="いまの保存ではキーが2回入る。案ではキーが1回になり、続けて読むと元の行になる。">
+<text x="0" y="18" class="b">いま: 40バイト</text>
+<rect x="0" y="30" width="248.0" height="48" class="h"/>
+<text x="124.0" y="52.0" text-anchor="middle">見出し</text>
+<text x="124.0" y="69.0" class="sm" text-anchor="middle">16バイト</text>
+<rect x="248.0" y="30" width="62.0" height="48" class="k"/>
+<text x="279.0" y="52.0" text-anchor="middle">1002</text>
+<text x="279.0" y="69.0" class="sm" text-anchor="middle">注文番号</text>
+<rect x="310.0" y="30" width="62.0" height="48" class="k"/>
+<text x="341.0" y="52.0" text-anchor="middle">1</text>
+<text x="341.0" y="69.0" class="sm" text-anchor="middle">行番号</text>
+<rect x="372.0" y="30" width="62.0" height="48" class="k dup"/>
+<text x="403.0" y="52.0" text-anchor="middle">1002</text>
+<text x="403.0" y="69.0" class="sm" text-anchor="middle">注文番号</text>
+<rect x="434.0" y="30" width="62.0" height="48" class="k dup"/>
+<text x="465.0" y="52.0" text-anchor="middle">1</text>
+<text x="465.0" y="69.0" class="sm" text-anchor="middle">行番号</text>
+<rect x="496.0" y="30" width="62.0" height="48" class="f"/>
+<text x="527.0" y="52.0" text-anchor="middle">11</text>
+<text x="527.0" y="69.0" class="sm" text-anchor="middle">商品番号</text>
+<rect x="558.0" y="30" width="62.0" height="48" class="f"/>
+<text x="589.0" y="52.0" text-anchor="middle">5</text>
+<text x="589.0" y="69.0" class="sm" text-anchor="middle">数量</text><path d="M250.0 84v6H370.0v-6" class="ln"/>
+<text x="310.0" y="106" text-anchor="middle">キーとして</text><path d="M374.0 84v6H618.0v-6" class="ln"/>
+<text x="496.0" y="106" text-anchor="middle">値として。行の全体が入る</text>
+<text x="0" y="146" class="b">案: 32バイト</text>
+<rect x="0" y="158" width="248.0" height="48" class="h"/>
+<text x="124.0" y="180.0" text-anchor="middle">見出し</text>
+<text x="124.0" y="197.0" class="sm" text-anchor="middle">16バイト</text>
+<rect x="248.0" y="158" width="62.0" height="48" class="k"/>
+<text x="279.0" y="180.0" text-anchor="middle">1002</text>
+<text x="279.0" y="197.0" class="sm" text-anchor="middle">注文番号</text>
+<rect x="310.0" y="158" width="62.0" height="48" class="k"/>
+<text x="341.0" y="180.0" text-anchor="middle">1</text>
+<text x="341.0" y="197.0" class="sm" text-anchor="middle">行番号</text>
+<rect x="372.0" y="158" width="62.0" height="48" class="f"/>
+<text x="403.0" y="180.0" text-anchor="middle">11</text>
+<text x="403.0" y="197.0" class="sm" text-anchor="middle">商品番号</text>
+<rect x="434.0" y="158" width="62.0" height="48" class="f"/>
+<text x="465.0" y="180.0" text-anchor="middle">5</text>
+<text x="465.0" y="197.0" class="sm" text-anchor="middle">数量</text><path d="M250.0 212v6H370.0v-6" class="ln"/>
+<text x="310.0" y="234" text-anchor="middle">キー</text><path d="M374.0 212v6H494.0v-6" class="ln"/>
+<text x="434.0" y="234" text-anchor="middle">値は残りだけ</text><path d="M249.0 252v6H495.0v-6" class="ln"/>
+<text x="372.0" y="276" class="b" text-anchor="middle">続けて読むと、元の行になる</text></svg></div><figcaption><b>図2.2</b> メモを除いた1行の場合。いまは40バイト、キーを1回にすると32バイトになる。点線の枠が、2回目のキー。</figcaption></figure>
+<p>Tsavorite の中では、キーのすぐ後ろに値が並びます。値として残りだけを渡せば、キーから続けて読んだものが、そのまま元の行になります。新しい並べ方を作らなくても、渡し方を変えるだけで図1.1の形になります。</p>
+<p>Set だけでなく、辞書を使う表、取引つきの表、取引の変更記録も、同じようにキーを2回書いています。製品のソースにも、いつか直すという覚え書きがあります。</p>
+<h3>2.3 測った結果</h3>
+<p>いまの Set と、キーと残りを分けて渡す形を比べました。残りだけを渡す Set はまだないので、辞書を使って同じバイトの並びを作りました。</p>
+<div class="t"><table class="wide"><caption><b>表2.2</b>50万行をメモリに置いて測った値。読む時間は5回の中央値</caption><thead><tr><th>行の型</th><th class="r">いま</th><th class="r">キー1回</th><th class="r">減った量</th><th class="r">1件読み</th><th class="r">全行読み</th></tr></thead><tbody>
+<tr><td>番号1つのキー、行は64バイト</td><td class="r">88バイト</td><td class="r">80バイト</td><td class="r">9%</td><td class="r">507 → 510</td><td class="r">320 → 352</td></tr>
+<tr><td>4列のキー、行は64バイト</td><td class="r">112バイト</td><td class="r">80バイト</td><td class="r">29%</td><td class="r">484 → 425</td><td class="r">329 → 315</td></tr>
+<tr><td>2列のキー、残りは4バイト</td><td class="r">56バイト</td><td class="r">40バイト</td><td class="r">29%</td><td class="r">379 → 347</td><td class="r">249 → 238</td></tr>
+<tr><td>文字列のキーと、文字列のある行</td><td class="r">102バイト</td><td class="r">78バイト</td><td class="r">23%</td><td class="r">543 → 496</td><td class="r">334 → 303</td></tr>
+</tbody></table></div>
+<p>保存量は1行あたりの平均で、読む時間は1行あたりのナノ秒です。4コアの Linux、1人で測りました。</p>
+<p>確かな効果は、保存量が減ることです。読む時間の差は1割ほどで、速くなった型も遅くなった型もあります。メモリに載りきらない表では読むページが減るので差が広がる見込みですが、まだ測っていません。</p>
+<h3>2.4 守る条件</h3>
+<p>先頭のバイトを比べるだけで行を探すには、次の条件が要ります。</p>
+<ol>
+<li><strong>同じキーは、必ず同じバイトになること。</strong>小数の 1.0 と 1.00 のように、同じ値に2つの書き方があると、別のキーになってしまいます。宣言から作る型は、キーを作るときに値の書き方をそろえます。元の書き方も残したいときは、残りの側に入れます。</li>
+<li><strong>キーの列を先頭に集めること。</strong>宣言の途中にあるキーの列も、保存するときは前へ移します。読むときに元の順へ戻します。</li>
+<li><strong>キーの長さが分かること。</strong>文字列のキーは行ごとに長さが違います。Tsavorite の見出しはキーの長さを持つので、残りの始まりが分かります。</li>
+<li><strong>キーを書き換えないこと。</strong>キーを変える操作は、古い行の削除と、新しい行の追加にします。</li>
+</ol>
+<p>バイトが先頭にあっても、行がキーの大小順に並ぶわけではありません。「1000番から2000番まで」のように範囲で探すには、別の索引が要ります。</p>
+<h3>2.5 向いている表</h3>
+<p>行に占めるキーの割合が大きいほど、得をします。注文の明細や、2つの表を結ぶ対応表が当てはまります。逆に、番号1つのキーに長い本文が付く表では、ほとんど変わりません。</p>
+
+<h2 id="c3"><small>第3章　製品</small>記録と索引</h2>
+<h3>3.1 後ろへ書き足す記録</h3>
+<p>Tsavorite は、行を1本の長い記録に書き足します。先頭からの距離を、番地と呼びます。</p>
+<figure id="fig3-1"><div class="draw"><svg viewBox="0 0 720 132" role="img" aria-label="記録の図。行を後ろへ足し、更新した行も後ろへ足す。">
+<text x="0" y="16" class="sm">番地</text>
+<text x="44" y="16" class="sm" text-anchor="middle">0</text><line x1="44" y1="22" x2="44" y2="30" class="ln"/>
+<rect x="44" y="30" width="24" height="48" class="h"/>
+<rect x="68" y="30" width="56" height="48" class="k"/>
+<text x="96.0" y="59.0" text-anchor="middle">1001-1</text>
+<rect x="124" y="30" width="42" height="48" class="f"/>
+<text x="145.0" y="59.0" text-anchor="middle">2</text>
+<text x="166" y="16" class="sm" text-anchor="middle">40</text><line x1="166" y1="22" x2="166" y2="30" class="ln"/>
+<rect x="166" y="30" width="24" height="48" class="h"/>
+<rect x="190" y="30" width="56" height="48" class="k"/>
+<text x="218.0" y="59.0" text-anchor="middle">1001-2</text>
+<rect x="246" y="30" width="42" height="48" class="f"/>
+<text x="267.0" y="59.0" text-anchor="middle">1</text>
+<text x="288" y="16" class="sm" text-anchor="middle">80</text><line x1="288" y1="22" x2="288" y2="30" class="ln"/>
+<rect x="288" y="30" width="24" height="48" class="h old"/>
+<rect x="312" y="30" width="56" height="48" class="k old"/>
+<text x="340.0" y="59.0" text-anchor="middle">1002-1</text>
+<rect x="368" y="30" width="42" height="48" class="f old"/>
+<text x="389.0" y="59.0" text-anchor="middle">5</text>
+<text x="410" y="16" class="sm" text-anchor="middle">120</text><line x1="410" y1="22" x2="410" y2="30" class="ln"/>
+<rect x="410" y="30" width="24" height="48" class="h"/>
+<rect x="434" y="30" width="56" height="48" class="k"/>
+<text x="462.0" y="59.0" text-anchor="middle">1003-1</text>
+<rect x="490" y="30" width="42" height="48" class="f"/>
+<text x="511.0" y="59.0" text-anchor="middle">1</text>
+<text x="532" y="16" class="sm" text-anchor="middle">160</text><line x1="532" y1="22" x2="532" y2="30" class="ln"/>
+<rect x="532" y="30" width="24" height="48" class="h"/>
+<rect x="556" y="30" width="56" height="48" class="k"/>
+<text x="584.0" y="59.0" text-anchor="middle">1002-1</text>
+<rect x="612" y="30" width="42" height="48" class="f"/>
+<text x="633.0" y="59.0" text-anchor="middle">6</text>
+<text x="654" y="16" class="sm" text-anchor="middle">200</text><line x1="654" y1="22" x2="654" y2="30" class="ln"/>
+<text x="349.0" y="100" class="sm" text-anchor="middle">古い行。場所は残る</text>
+<text x="593.0" y="100" class="sm" text-anchor="middle">更新後の行</text>
+<text x="654" y="122" class="b" text-anchor="end">末尾。次はここへ書く</text><line x1="650" y1="108" x2="653" y2="82" class="ar" marker-end="url(#head)"/></svg></div><figcaption><b>図3.1</b> 5回書いた後の記録。1行は、図2.2のいまの形で40バイト。1002-1 の数量を5から6へ変えると、新しい行が末尾に付く。番地は進むだけで、戻らない。</figcaption></figure>
+<p>末尾に近い行は、その場で書き換えることもあります。図は、書き換えられない場所にある行を更新した場合です。</p>
+<h3>3.2 キーから番地を引く索引</h3>
+<p>記録を先頭から読めば行は見つかりますが、時間がかかります。そこで、キーから番地を引く索引を別に持ちます。</p>
+<figure id="fig3-2"><div class="draw"><svg viewBox="0 0 720 238" role="img" aria-label="キーから数を作り、索引の枠で番地を得て、記録の中の行へ進む図。">
+<text x="0" y="16" class="sm">キー</text>
+<rect x="0" y="24" width="84" height="40" class="k"/>
+<text x="42.0" y="49.0" text-anchor="middle">1003-1</text><line x1="84" y1="44" x2="126" y2="44" class="ar" marker-end="url(#head)"/>
+<text x="105" y="34" class="sm"></text>
+<rect x="128" y="24" width="96" height="40" class="n"/>
+<text x="176.0" y="49.0" text-anchor="middle">かき混ぜた数</text><line x1="224" y1="44" x2="262" y2="44" class="ar" marker-end="url(#head)"/>
+<text x="266" y="16" class="sm">索引の1区切り（8枠）</text>
+<rect x="266" y="24" width="110" height="26" class="h"/>
+<text x="321.0" y="42.0" class="sm" text-anchor="middle">印と番地</text>
+<rect x="266" y="50" width="110" height="26" class="h"/>
+<text x="321.0" y="68.0" class="sm" text-anchor="middle">印と番地</text>
+<rect x="266" y="76" width="110" height="26" class="hit"/>
+<text x="321.0" y="94.0" class="sm" text-anchor="middle">印と番地</text>
+<rect x="266" y="102" width="110" height="26" class="n"/>
+<rect x="266" y="128" width="110" height="26" class="h"/>
+<text x="321.0" y="146.0" class="sm" text-anchor="middle">印と番地</text>
+<rect x="266" y="154" width="110" height="26" class="n"/>
+<rect x="266" y="180" width="110" height="26" class="n"/>
+<rect x="266" y="206" width="110" height="26" class="n"/>
+<text x="321.0" y="224.0" class="sm" text-anchor="middle">続き</text><path d="M376 89H430V60H470" class="ar" marker-end="url(#head)"/>
+<text x="400" y="110" class="sm">印が合う枠</text>
+<text x="474" y="16" class="sm">記録の中の行</text>
+<rect x="472" y="36" width="28" height="48" class="h"/>
+<rect x="500" y="36" width="76" height="48" class="k"/>
+<text x="538.0" y="65.0" text-anchor="middle">別のキー</text>
+<rect x="576" y="36" width="64" height="48" class="f"/>
+<text x="608.0" y="65.0" text-anchor="middle">…</text><path d="M486 84V128H486V146" class="ar" marker-end="url(#head)"/>
+<text x="496" y="122" class="sm">前の番地へ進む</text>
+<rect x="472" y="148" width="28" height="48" class="h"/>
+<rect x="500" y="148" width="76" height="48" class="k on"/>
+<text x="538.0" y="177.0" text-anchor="middle">1003-1</text>
+<rect x="576" y="148" width="64" height="48" class="f on"/>
+<text x="608.0" y="177.0" text-anchor="middle">1</text>
+<text x="650" y="64" class="b">違う</text>
+<text x="650" y="176" class="b">同じ</text></svg></div><figcaption><b>図3.2</b> 1003-1 を探す道のり。索引の枠は番地を持ち、キーそのものは持たない。印が同じでもキーは違うことがあるので、記録の中のキーと比べて確かめる。</figcaption></figure>
+<ol><li>キーのバイトをかき混ぜて、64ビットの数を1つ作ります。</li><li>その数で、索引のどの区切りを見るかを決めます。</li><li>7つの枠のうち、印が合う枠から番地を取り出します。</li><li>番地にある行のキーを比べます。違えば、前の番地へ進みます。</li></ol>
+<p>探すときに使うのは、キーのバイトだけです。だから、値の側にもう一度キーを入れておく必要はありません。</p>
+
+<h2 id="c4"><small>第4章　試作</small>列ごとの並び</h2>
+<h3>4.1 行のまま並べるか、列ごとに並べるか</h3>
+<p>第3章までは、行を1つずつ続けて置きました。試作では、最大4,096行をひとまとまりにして、同じ列の値を続けて置きます。</p>
+<figure id="fig4-1"><div class="draw"><svg viewBox="0 0 710 200" role="img" aria-label="同じ6行を、行のまま並べた図と、列ごとに並べた図。">
+<text x="0" y="16" class="b">行のまま並べる</text>
+<rect x="0.0" y="26" width="29.5" height="34" class="k off"/>
+<text x="14.75" y="48.0" class="xs" text-anchor="middle">1001</text>
+<rect x="29.5" y="26" width="29.5" height="34" class="k off"/>
+<text x="44.25" y="48.0" class="xs" text-anchor="middle">1</text>
+<rect x="59.0" y="26" width="29.5" height="34" class="f off"/>
+<text x="73.75" y="48.0" class="xs" text-anchor="middle">11</text>
+<rect x="88.5" y="26" width="29.5" height="34" class="f on"/>
+<text x="103.25" y="48.0" class="xs" text-anchor="middle">2</text>
+<rect x="118.0" y="26" width="29.5" height="34" class="k off"/>
+<text x="132.75" y="48.0" class="xs" text-anchor="middle">1001</text>
+<rect x="147.5" y="26" width="29.5" height="34" class="k off"/>
+<text x="162.25" y="48.0" class="xs" text-anchor="middle">2</text>
+<rect x="177.0" y="26" width="29.5" height="34" class="f off"/>
+<text x="191.75" y="48.0" class="xs" text-anchor="middle">12</text>
+<rect x="206.5" y="26" width="29.5" height="34" class="f on"/>
+<text x="221.25" y="48.0" class="xs" text-anchor="middle">1</text>
+<rect x="236.0" y="26" width="29.5" height="34" class="k off"/>
+<text x="250.75" y="48.0" class="xs" text-anchor="middle">1002</text>
+<rect x="265.5" y="26" width="29.5" height="34" class="k off"/>
+<text x="280.25" y="48.0" class="xs" text-anchor="middle">1</text>
+<rect x="295.0" y="26" width="29.5" height="34" class="f off"/>
+<text x="309.75" y="48.0" class="xs" text-anchor="middle">11</text>
+<rect x="324.5" y="26" width="29.5" height="34" class="f on"/>
+<text x="339.25" y="48.0" class="xs" text-anchor="middle">5</text>
+<rect x="354.0" y="26" width="29.5" height="34" class="k off"/>
+<text x="368.75" y="48.0" class="xs" text-anchor="middle">1003</text>
+<rect x="383.5" y="26" width="29.5" height="34" class="k off"/>
+<text x="398.25" y="48.0" class="xs" text-anchor="middle">1</text>
+<rect x="413.0" y="26" width="29.5" height="34" class="f off"/>
+<text x="427.75" y="48.0" class="xs" text-anchor="middle">13</text>
+<rect x="442.5" y="26" width="29.5" height="34" class="f on"/>
+<text x="457.25" y="48.0" class="xs" text-anchor="middle">1</text>
+<rect x="472.0" y="26" width="29.5" height="34" class="k off"/>
+<text x="486.75" y="48.0" class="xs" text-anchor="middle">1003</text>
+<rect x="501.5" y="26" width="29.5" height="34" class="k off"/>
+<text x="516.25" y="48.0" class="xs" text-anchor="middle">2</text>
+<rect x="531.0" y="26" width="29.5" height="34" class="f off"/>
+<text x="545.75" y="48.0" class="xs" text-anchor="middle">11</text>
+<rect x="560.5" y="26" width="29.5" height="34" class="f on"/>
+<text x="575.25" y="48.0" class="xs" text-anchor="middle">3</text>
+<rect x="590.0" y="26" width="29.5" height="34" class="k off"/>
+<text x="604.75" y="48.0" class="xs" text-anchor="middle">1003</text>
+<rect x="619.5" y="26" width="29.5" height="34" class="k off"/>
+<text x="634.25" y="48.0" class="xs" text-anchor="middle">3</text>
+<rect x="649.0" y="26" width="29.5" height="34" class="f off"/>
+<text x="663.75" y="48.0" class="xs" text-anchor="middle">14</text>
+<rect x="678.5" y="26" width="29.5" height="34" class="f on"/>
+<text x="693.25" y="48.0" class="xs" text-anchor="middle">2</text><path d="M3.0 64v6H115.0v-6" class="ln"/>
+<text x="59.0" y="86" text-anchor="middle">1行目</text><path d="M121.0 64v6H233.0v-6" class="ln"/>
+<text x="177.0" y="86" text-anchor="middle">2行目</text><path d="M239.0 64v6H351.0v-6" class="ln"/>
+<text x="295.0" y="86" text-anchor="middle">3行目</text><path d="M357.0 64v6H469.0v-6" class="ln"/>
+<text x="413.0" y="86" text-anchor="middle">4行目</text><path d="M475.0 64v6H587.0v-6" class="ln"/>
+<text x="531.0" y="86" text-anchor="middle">5行目</text><path d="M593.0 64v6H705.0v-6" class="ln"/>
+<text x="649.0" y="86" text-anchor="middle">6行目</text>
+<text x="0" y="124" class="b">列ごとに並べる</text>
+<rect x="0.0" y="134" width="29.5" height="34" class="k off"/>
+<text x="14.75" y="156.0" class="xs" text-anchor="middle">1001</text>
+<rect x="29.5" y="134" width="29.5" height="34" class="k off"/>
+<text x="44.25" y="156.0" class="xs" text-anchor="middle">1001</text>
+<rect x="59.0" y="134" width="29.5" height="34" class="k off"/>
+<text x="73.75" y="156.0" class="xs" text-anchor="middle">1002</text>
+<rect x="88.5" y="134" width="29.5" height="34" class="k off"/>
+<text x="103.25" y="156.0" class="xs" text-anchor="middle">1003</text>
+<rect x="118.0" y="134" width="29.5" height="34" class="k off"/>
+<text x="132.75" y="156.0" class="xs" text-anchor="middle">1003</text>
+<rect x="147.5" y="134" width="29.5" height="34" class="k off"/>
+<text x="162.25" y="156.0" class="xs" text-anchor="middle">1003</text>
+<rect x="177.0" y="134" width="29.5" height="34" class="k off"/>
+<text x="191.75" y="156.0" class="xs" text-anchor="middle">1</text>
+<rect x="206.5" y="134" width="29.5" height="34" class="k off"/>
+<text x="221.25" y="156.0" class="xs" text-anchor="middle">2</text>
+<rect x="236.0" y="134" width="29.5" height="34" class="k off"/>
+<text x="250.75" y="156.0" class="xs" text-anchor="middle">1</text>
+<rect x="265.5" y="134" width="29.5" height="34" class="k off"/>
+<text x="280.25" y="156.0" class="xs" text-anchor="middle">1</text>
+<rect x="295.0" y="134" width="29.5" height="34" class="k off"/>
+<text x="309.75" y="156.0" class="xs" text-anchor="middle">2</text>
+<rect x="324.5" y="134" width="29.5" height="34" class="k off"/>
+<text x="339.25" y="156.0" class="xs" text-anchor="middle">3</text>
+<rect x="354.0" y="134" width="29.5" height="34" class="f off"/>
+<text x="368.75" y="156.0" class="xs" text-anchor="middle">11</text>
+<rect x="383.5" y="134" width="29.5" height="34" class="f off"/>
+<text x="398.25" y="156.0" class="xs" text-anchor="middle">12</text>
+<rect x="413.0" y="134" width="29.5" height="34" class="f off"/>
+<text x="427.75" y="156.0" class="xs" text-anchor="middle">11</text>
+<rect x="442.5" y="134" width="29.5" height="34" class="f off"/>
+<text x="457.25" y="156.0" class="xs" text-anchor="middle">13</text>
+<rect x="472.0" y="134" width="29.5" height="34" class="f off"/>
+<text x="486.75" y="156.0" class="xs" text-anchor="middle">11</text>
+<rect x="501.5" y="134" width="29.5" height="34" class="f off"/>
+<text x="516.25" y="156.0" class="xs" text-anchor="middle">14</text>
+<rect x="531.0" y="134" width="29.5" height="34" class="f on"/>
+<text x="545.75" y="156.0" class="xs" text-anchor="middle">2</text>
+<rect x="560.5" y="134" width="29.5" height="34" class="f on"/>
+<text x="575.25" y="156.0" class="xs" text-anchor="middle">1</text>
+<rect x="590.0" y="134" width="29.5" height="34" class="f on"/>
+<text x="604.75" y="156.0" class="xs" text-anchor="middle">5</text>
+<rect x="619.5" y="134" width="29.5" height="34" class="f on"/>
+<text x="634.25" y="156.0" class="xs" text-anchor="middle">1</text>
+<rect x="649.0" y="134" width="29.5" height="34" class="f on"/>
+<text x="663.75" y="156.0" class="xs" text-anchor="middle">3</text>
+<rect x="678.5" y="134" width="29.5" height="34" class="f on"/>
+<text x="693.25" y="156.0" class="xs" text-anchor="middle">2</text><path d="M3.0 172v6H174.0v-6" class="ln"/>
+<text x="88.5" y="194" text-anchor="middle">注文番号</text><path d="M180.0 172v6H351.0v-6" class="ln"/>
+<text x="265.5" y="194" text-anchor="middle">行番号</text><path d="M357.0 172v6H528.0v-6" class="ln"/>
+<text x="442.5" y="194" text-anchor="middle">商品番号</text><path d="M534.0 172v6H705.0v-6" class="ln"/>
+<text x="619.5" y="194" text-anchor="middle">数量</text></svg></div><figcaption><b>図4.1</b> 同じ6行の2つの並べ方。太い枠が数量。行のまま並べると飛び飛びになり、列ごとに並べると1か所にまとまる。</figcaption></figure>
+<p>数量の合計を求めるとき、行のまま並べると、幅の決まった部分だけで96バイトを読みます。列ごとに並べると、24バイトで足ります。</p>
+<p>反対に、1行をまるごと取り出すときは、列の数だけ別の場所を見ます。1行ずつ使う仕事と、列を集計する仕事では、向く並べ方が違います。</p>
+<h3>4.2 長さの違う文字列</h3>
+<p>文字列は行ごとに長さが違います。中身をすき間なく並べ、行ごとの終わりの位置を別に持ちます。</p>
+<figure id="fig4-2"><div class="draw"><svg viewBox="0 0 720 224" role="img" aria-label="文字列の列。終わりの位置と、続けて並べた中身からなる。">
+<text x="0" y="16" class="b">終わりの位置</text>
+<rect x="0" y="46" width="92" height="34" class="v"/>
+<text x="46.0" y="68.0" text-anchor="middle">6</text>
+<text x="46" y="38" class="sm" text-anchor="middle">1001-1</text>
+<rect x="92" y="46" width="92" height="34" class="v"/>
+<text x="138.0" y="68.0" text-anchor="middle">6</text>
+<text x="138" y="38" class="sm" text-anchor="middle">1001-2</text>
+<rect x="184" y="46" width="92" height="34" class="v"/>
+<text x="230.0" y="68.0" text-anchor="middle">15</text>
+<text x="230" y="38" class="sm" text-anchor="middle">1002-1</text>
+<rect x="276" y="46" width="92" height="34" class="v"/>
+<text x="322.0" y="68.0" text-anchor="middle">15</text>
+<text x="322" y="38" class="sm" text-anchor="middle">1003-1</text>
+<rect x="368" y="46" width="92" height="34" class="v"/>
+<text x="414.0" y="68.0" text-anchor="middle">15</text>
+<text x="414" y="38" class="sm" text-anchor="middle">1003-2</text>
+<rect x="460" y="46" width="92" height="34" class="v"/>
+<text x="506.0" y="68.0" text-anchor="middle">18</text>
+<text x="506" y="38" class="sm" text-anchor="middle">1003-3</text>
+<text x="0" y="122" class="b">文字列の中身</text>
+<rect x="0" y="152" width="180" height="40" class="v"/>
+<text x="90.0" y="177.0" text-anchor="middle">至急</text>
+<rect x="180" y="152" width="270" height="40" class="v"/>
+<text x="315.0" y="177.0" text-anchor="middle">箱入り</text>
+<rect x="450" y="152" width="90" height="40" class="v"/>
+<text x="495.0" y="177.0" text-anchor="middle">青</text><line x1="0" y1="144" x2="0" y2="152" class="ln"/>
+<text x="2" y="140" class="sm">0</text><line x1="180" y1="144" x2="180" y2="152" class="ln"/>
+<text x="180" y="140" class="sm" text-anchor="middle">6</text><line x1="450" y1="144" x2="450" y2="152" class="ln"/>
+<text x="450" y="140" class="sm" text-anchor="middle">15</text><line x1="540" y1="144" x2="540" y2="152" class="ln"/>
+<text x="540" y="140" class="sm" text-anchor="middle">18</text><line x1="204" y1="80" x2="446" y2="126" class="ar" marker-end="url(#head)"/><line x1="138" y1="80" x2="178" y2="126" class="ar" marker-end="url(#head)"/>
+<text x="315.0" y="214" text-anchor="middle">6から15の手前までが、1002-1 のメモ</text></svg></div><figcaption><b>図4.2</b> メモの列。1002-1 の終わりは15、1つ前の行の終わりは6なので、6から15の手前までの9バイトがその行のメモになる。</figcaption></figure>
+<p>終わりの位置が1つ前と同じ行は、空の文字列です。ここでは 1001-2、1003-1、1003-2 が空です。</p>
+<h3>4.3 ファイルの中のまとまり</h3>
+<p>1つのまとまりは、見出しの後にキー、値の列、文字列の順に並びます。</p>
+<figure id="fig4-3"><div class="draw"><svg viewBox="0 0 720 232" role="img" aria-label="ファイルの中の1つのまとまり。見出しの後に、キー、値の列、文字列が続く。">
+<rect x="0" y="8" width="230" height="46" class="h"/>
+<text x="115.0" y="36.0" text-anchor="middle">見出し</text>
+<text x="262" y="36.0">行数と、列ごとの位置・長さ・検査値</text><line x1="230" y1="31.0" x2="254" y2="31.0" class="ln"/>
+<rect x="0" y="54" width="230" height="34" class="k"/>
+<text x="115.0" y="76.0" text-anchor="middle">キー</text>
+<text x="262" y="76.0">8バイト × 6行 = 48バイト</text><line x1="230" y1="71.0" x2="254" y2="71.0" class="ln"/>
+<rect x="0" y="88" width="230" height="34" class="f"/>
+<text x="115.0" y="110.0" text-anchor="middle">商品番号</text>
+<text x="262" y="110.0">4バイト × 6行 = 24バイト</text><line x1="230" y1="105.0" x2="254" y2="105.0" class="ln"/>
+<rect x="0" y="122" width="230" height="34" class="f"/>
+<text x="115.0" y="144.0" text-anchor="middle">数量</text>
+<text x="262" y="144.0">4バイト × 6行 = 24バイト</text><line x1="230" y1="139.0" x2="254" y2="139.0" class="ln"/>
+<rect x="0" y="156" width="230" height="34" class="v"/>
+<text x="115.0" y="178.0" text-anchor="middle">終わりの位置</text>
+<text x="262" y="178.0">4バイト × 6行 = 24バイト</text><line x1="230" y1="173.0" x2="254" y2="173.0" class="ln"/>
+<rect x="0" y="190" width="230" height="34" class="v"/>
+<text x="115.0" y="212.0" text-anchor="middle">文字列の中身</text>
+<text x="262" y="212.0">18バイト</text><line x1="230" y1="207.0" x2="254" y2="207.0" class="ln"/></svg></div><figcaption><b>図4.3</b> 6行のまとまりをファイルに書いた形。見出しに各部分の位置があるので、必要な部分だけを読める。検査値は、壊れたときに気づくために使う。</figcaption></figure>
+<p>列ごとに分けても、キーが先頭に来ることは変わりません。1行の先頭にあったキーが、まとまりの先頭の部分になります。</p>
+<p>図は、キーを1回だけ書く<span class="st">案</span>の形です。いまの試作は、キーの部分のほかに、値の列としてもう一度キーを書いています。第2章と同じ無駄が、ここにもあります。</p>
+
+<h2 id="c5"><small>第5章　試作</small>区画と索引の枠</h2>
+<h3>5.1 キーで区画に分ける</h3>
+<p>1つの入れ物に大勢が書くと、順番待ちになります。試作は、かき混ぜた数の上のほうを見て、行を区画に分けます。</p>
+<figure id="fig5-1"><div class="draw"><svg viewBox="0 0 720 284" role="img" aria-label="6つのキーを、かき混ぜた数で4つの区画に分ける図。">
+<text x="0" y="16" class="sm">キー</text>
+<text x="230" y="16" class="sm">かき混ぜた数の、上のほう</text>
+<text x="470" y="16" class="sm">区画</text>
+<rect x="470" y="28" width="250" height="50" class="n"/>
+<text x="482" y="58" class="b">0番</text>
+<rect x="540" y="37" width="78" height="32" class="k"/>
+<text x="579.0" y="58.0" text-anchor="middle">1001-2</text>
+<rect x="626" y="37" width="78" height="32" class="k"/>
+<text x="665.0" y="58.0" text-anchor="middle">1002-1</text>
+<rect x="470" y="90" width="250" height="50" class="n"/>
+<text x="482" y="120" class="b">1番</text>
+<rect x="540" y="99" width="78" height="32" class="k"/>
+<text x="579.0" y="120.0" text-anchor="middle">1001-1</text>
+<rect x="470" y="152" width="250" height="50" class="n"/>
+<text x="482" y="182" class="b">2番</text>
+<rect x="540" y="161" width="78" height="32" class="k"/>
+<text x="579.0" y="182.0" text-anchor="middle">1003-2</text>
+<rect x="626" y="161" width="78" height="32" class="k"/>
+<text x="665.0" y="182.0" text-anchor="middle">1003-3</text>
+<rect x="470" y="214" width="250" height="50" class="n"/>
+<text x="482" y="244" class="b">3番</text>
+<rect x="540" y="223" width="78" height="32" class="k"/>
+<text x="579.0" y="244.0" text-anchor="middle">1003-1</text>
+<rect x="0" y="28" width="84" height="30" class="k"/>
+<text x="42.0" y="48.0" text-anchor="middle">1001-1</text><line x1="84" y1="43" x2="236" y2="43" class="ar" marker-end="url(#head)"/>
+<rect x="240" y="28" width="84" height="30" class="n"/>
+<text x="282.0" y="48.0" text-anchor="middle">01…</text><line x1="324" y1="43" x2="466" y2="115" class="ar" marker-end="url(#head)"/>
+<rect x="0" y="69" width="84" height="30" class="k"/>
+<text x="42.0" y="89.0" text-anchor="middle">1001-2</text><line x1="84" y1="84" x2="236" y2="84" class="ar" marker-end="url(#head)"/>
+<rect x="240" y="69" width="84" height="30" class="n"/>
+<text x="282.0" y="89.0" text-anchor="middle">00…</text><line x1="324" y1="84" x2="466" y2="53" class="ar" marker-end="url(#head)"/>
+<rect x="0" y="110" width="84" height="30" class="k"/>
+<text x="42.0" y="130.0" text-anchor="middle">1002-1</text><line x1="84" y1="125" x2="236" y2="125" class="ar" marker-end="url(#head)"/>
+<rect x="240" y="110" width="84" height="30" class="n"/>
+<text x="282.0" y="130.0" text-anchor="middle">00…</text><line x1="324" y1="125" x2="466" y2="53" class="ar" marker-end="url(#head)"/>
+<rect x="0" y="151" width="84" height="30" class="k"/>
+<text x="42.0" y="171.0" text-anchor="middle">1003-1</text><line x1="84" y1="166" x2="236" y2="166" class="ar" marker-end="url(#head)"/>
+<rect x="240" y="151" width="84" height="30" class="n"/>
+<text x="282.0" y="171.0" text-anchor="middle">11…</text><line x1="324" y1="166" x2="466" y2="239" class="ar" marker-end="url(#head)"/>
+<rect x="0" y="192" width="84" height="30" class="k"/>
+<text x="42.0" y="212.0" text-anchor="middle">1003-2</text><line x1="84" y1="207" x2="236" y2="207" class="ar" marker-end="url(#head)"/>
+<rect x="240" y="192" width="84" height="30" class="n"/>
+<text x="282.0" y="212.0" text-anchor="middle">10…</text><line x1="324" y1="207" x2="466" y2="177" class="ar" marker-end="url(#head)"/>
+<rect x="0" y="233" width="84" height="30" class="k"/>
+<text x="42.0" y="253.0" text-anchor="middle">1003-3</text><line x1="84" y1="248" x2="236" y2="248" class="ar" marker-end="url(#head)"/>
+<rect x="240" y="233" width="84" height="30" class="n"/>
+<text x="282.0" y="253.0" text-anchor="middle">10…</text><line x1="324" y1="248" x2="466" y2="177" class="ar" marker-end="url(#head)"/></svg></div><figcaption><b>図5.1</b> 6行を4つの区画に分けた例。行き先は、試作と同じ式で計算した。実際の区画は64個ある。</figcaption></figure>
+<p>違う区画に書く人どうしは、互いに待ちません。同じキーはいつも同じ区画に入るので、探すときも1つの区画だけを見れば済みます。</p>
+<h3>5.2 空いた枠を隣に探す</h3>
+<p>区画ごとに、枠の並んだ索引を持ちます。かき混ぜた数の下のほうで、最初に見る枠を決めます。</p>
+<figure id="fig5-2"><div class="draw"><svg viewBox="0 0 714 134" role="img" aria-label="8枠の索引。6行のキーが入り、1003-1 は5番が埋まっていたので6番に入っている。">
+<text x="0" y="16" class="sm">枠の番号</text>
+<text x="80" y="16" class="sm" text-anchor="middle">0</text>
+<rect x="4" y="24" width="82" height="42" class="k"/>
+<text x="45.0" y="50.0" text-anchor="middle">1003-2</text>
+<text x="132" y="16" class="sm" text-anchor="middle">1</text>
+<rect x="92" y="24" width="82" height="42" class="n"/>
+<text x="133.0" y="50.0" text-anchor="middle">空き</text>
+<text x="220" y="16" class="sm" text-anchor="middle">2</text>
+<rect x="180" y="24" width="82" height="42" class="k"/>
+<text x="221.0" y="50.0" text-anchor="middle">1001-1</text>
+<text x="308" y="16" class="sm" text-anchor="middle">3</text>
+<rect x="268" y="24" width="82" height="42" class="k"/>
+<text x="309.0" y="50.0" text-anchor="middle">1002-1</text>
+<text x="396" y="16" class="sm" text-anchor="middle">4</text>
+<rect x="356" y="24" width="82" height="42" class="n"/>
+<text x="397.0" y="50.0" text-anchor="middle">空き</text>
+<text x="484" y="16" class="sm" text-anchor="middle">5</text>
+<rect x="444" y="24" width="82" height="42" class="k"/>
+<text x="485.0" y="50.0" text-anchor="middle">1001-2</text>
+<text x="572" y="16" class="sm" text-anchor="middle">6</text>
+<rect x="532" y="24" width="82" height="42" class="k on"/>
+<text x="573.0" y="50.0" text-anchor="middle">1003-1</text>
+<text x="660" y="16" class="sm" text-anchor="middle">7</text>
+<rect x="620" y="24" width="82" height="42" class="k"/>
+<text x="661.0" y="50.0" text-anchor="middle">1003-3</text><path d="M484 106V72" class="ar" marker-end="url(#head)"/>
+<text x="484" y="122" class="sm" text-anchor="middle">1003-1 が最初に見る枠</text><path d="M496 90H572V72" class="ar" marker-end="url(#head)"/>
+<text x="584" y="95" class="sm">埋まっていたので隣へ</text></svg></div><figcaption><b>図5.2</b> 6行すべてを1つの区画に入れたとした場合の索引。1001-2 と 1003-1 は、どちらも5番の枠から探し始める。先に入った 1001-2 が5番を使い、1003-1 は隣の6番に入った。</figcaption></figure>
+<ol><li>最初の枠を見ます。</li><li>空きなら、そのキーはありません。</li><li>印が合えば、行のキーと比べます。同じなら見つかりました。</li><li>違えば、隣の枠へ進みます。端まで行ったら、0番へ戻ります。</li></ol>
+<p>枠が4分の3まで埋まると、大きい索引を作り直します。混みすぎると、隣へ進む回数が増えるためです。</p>
+<h3>5.3 1つの枠の中身</h3>
+<figure id="fig5-3"><div class="draw"><svg viewBox="0 0 720 78" role="img" aria-label="索引の1枠の中身。">
+<rect x="0" y="24" width="212.8" height="48" class="h"/>
+<text x="106.4" y="46.0" text-anchor="middle">キーの印</text>
+<text x="106.4" y="63.0" class="sm" text-anchor="middle">19ビット</text>
+<rect x="212.8" y="24" width="358.4" height="48" class="hit"/>
+<text x="392.0" y="46.0" text-anchor="middle">まとまりの番号</text>
+<text x="392.0" y="63.0" class="sm" text-anchor="middle">32ビット</text>
+<rect x="571.2" y="24" width="145.6" height="48" class="n"/>
+<text x="644.0" y="46.0" text-anchor="middle">行の番号</text>
+<text x="644.0" y="63.0" class="sm" text-anchor="middle">13ビット</text>
+<text x="0" y="16" class="sm">1枠は64ビット（8バイト）</text></svg></div><figcaption><b>図5.3</b> 索引の1枠。まとまりの番号と行の番号で、行の場所が決まる。キーの印は、違う行を見に行く無駄を減らす。</figcaption></figure>
+<p>ここでも、枠にキーそのものは入りません。まとまりの番号は進むだけで、いまの試作は使い回しません。</p>
+
+<h2 id="c6"><small>第6章　試作</small>行の版</h2>
+<h3>6.1 上書きせず、有効な範囲を書く</h3>
+<p>確定した取引には、1から順に番号が付きます。これを版と呼びます。行には、いつから有効か、いつまで有効かを、版の番号で書きます。</p>
+<p>例題の表で、次の2つの取引が確定したとします。</p>
+<ul><li>版7で、1002-1 の数量を5から6に変えた。</li><li>版9で、1003-2 を削除した。</li></ul>
+<div class="t"><table class="wide"><caption><b>表6.1</b>2つの取引が終わった後の行（一部）</caption><thead><tr><th>キー</th><th>数量</th><th>いつから</th><th>いつまで</th><th>前の版</th></tr></thead><tbody>
+<tr><td class="ck">1001-1</td><td class="cf">2</td><td>版1</td><td>いまも有効</td><td>なし</td></tr>
+<tr><td class="ck">1002-1</td><td class="cf">5</td><td>版1</td><td>版7の手前</td><td>なし</td></tr>
+<tr><td class="ck">1003-2</td><td class="cf">3</td><td>版1</td><td>版9の手前</td><td>なし</td></tr>
+<tr><td class="ck">1002-1</td><td class="cf">6</td><td>版7</td><td>いまも有効</td><td>1つ前の 1002-1</td></tr>
+</tbody></table></div>
+<h3>6.2 読む人ごとに、見る行が決まる</h3>
+<figure id="fig6-1"><div class="draw"><svg viewBox="0 0 720 250" role="img" aria-label="行が有効な版の範囲を帯で示し、版5と版8の読み手がどの行を見るかを示す図。"><line x1="150" y1="30" x2="150" y2="226" class="gr"/>
+<text x="150" y="20" class="sm" text-anchor="middle">1</text><line x1="206" y1="30" x2="206" y2="226" class="gr"/>
+<text x="206" y="20" class="sm" text-anchor="middle">2</text><line x1="262" y1="30" x2="262" y2="226" class="gr"/>
+<text x="262" y="20" class="sm" text-anchor="middle">3</text><line x1="318" y1="30" x2="318" y2="226" class="gr"/>
+<text x="318" y="20" class="sm" text-anchor="middle">4</text><line x1="374" y1="30" x2="374" y2="226" class="gr"/>
+<text x="374" y="20" class="sm" text-anchor="middle">5</text><line x1="430" y1="30" x2="430" y2="226" class="gr"/>
+<text x="430" y="20" class="sm" text-anchor="middle">6</text><line x1="486" y1="30" x2="486" y2="226" class="gr"/>
+<text x="486" y="20" class="sm" text-anchor="middle">7</text><line x1="542" y1="30" x2="542" y2="226" class="gr"/>
+<text x="542" y="20" class="sm" text-anchor="middle">8</text><line x1="598" y1="30" x2="598" y2="226" class="gr"/>
+<text x="598" y="20" class="sm" text-anchor="middle">9</text><line x1="654" y1="30" x2="654" y2="226" class="gr"/>
+<text x="654" y="20" class="sm" text-anchor="middle">10</text>
+<text x="0" y="20" class="sm">版</text>
+<text x="0" y="62">1002-1</text>
+<rect x="150" y="40" width="336" height="32" class="f"/>
+<text x="160" y="61">数量 5</text>
+<text x="0" y="104">1002-1</text>
+<rect x="486" y="82" width="198" height="32" class="f"/>
+<text x="496" y="103">数量 6</text><line x1="670" y1="98" x2="694" y2="98" class="ar" marker-end="url(#head)"/>
+<text x="0" y="146">1003-2</text>
+<rect x="150" y="124" width="448" height="32" class="f"/>
+<text x="160" y="145">数量 3</text>
+<text x="0" y="188">1001-1</text>
+<rect x="150" y="166" width="534" height="32" class="f"/>
+<text x="160" y="187">数量 2</text><line x1="670" y1="182" x2="694" y2="182" class="ar" marker-end="url(#head)"/><line x1="374" y1="30" x2="374" y2="214" class="rd"/>
+<text x="374" y="240" class="b" text-anchor="middle">版5で読む人</text><line x1="542" y1="30" x2="542" y2="214" class="rd"/>
+<text x="542" y="240" class="b" text-anchor="middle">版8で読む人</text></svg></div><figcaption><b>図6.1</b> 縦の点線が、読む人の見ている版。帯が点線と交わる行だけが見える。版5で読む人には数量5、版8で読む人には数量6が見える。</figcaption></figure>
+<p>読んでいる途中で誰かが更新しても、読む人の版は変わりません。だから、最後まで同じ時点の表を見られます。</p>
+<p>索引はいちばん新しい行を指します。古い版を読む人は、そこから「前の版」をたどります。</p>
+
+<h2 id="c7"><small>第7章　試作</small>保存と詰め直し</h2>
+<h3>7.1 一覧を差し替えて保存する</h3>
+<p>どのファイルを使うかは、一覧という小さなファイルに書きます。データのファイルは、一度書いたら変えません。</p>
+<figure id="fig7-1"><div class="draw"><svg viewBox="0 0 724 238" role="img" aria-label="保存の3つの場面。一覧を差し替えるまで、新しいファイルは使われない。">
+<text x="0" y="16" class="b">1. 保存する前</text>
+<rect x="0" y="30" width="200" height="40" class="hit"/>
+<text x="100.0" y="55.0" text-anchor="middle">一覧</text>
+<rect x="0" y="120" width="96" height="44" class="f"/>
+<text x="48.0" y="147.0" text-anchor="middle">ファイル1</text><line x1="100" y1="70" x2="48" y2="116" class="ar" marker-end="url(#head)"/>
+<rect x="0" y="196" width="200" height="34" class="h"/>
+<text x="100.0" y="218.0" text-anchor="middle">変更記録 101〜180</text>
+<text x="260" y="16" class="b">2. 書いている途中</text>
+<rect x="260" y="30" width="200" height="40" class="hit"/>
+<text x="360.0" y="55.0" text-anchor="middle">一覧</text>
+<rect x="260" y="120" width="96" height="44" class="f"/>
+<text x="308.0" y="147.0" text-anchor="middle">ファイル1</text><line x1="360" y1="70" x2="308" y2="116" class="ar" marker-end="url(#head)"/>
+<rect x="364" y="120" width="96" height="44" class="n dash"/>
+<text x="412.0" y="147.0" text-anchor="middle">ファイル2</text>
+<rect x="260" y="196" width="200" height="34" class="h"/>
+<text x="360.0" y="218.0" text-anchor="middle">変更記録 101〜180</text>
+<text x="520" y="16" class="b">3. 差し替えた後</text>
+<rect x="520" y="30" width="200" height="40" class="hit"/>
+<text x="620.0" y="55.0" text-anchor="middle">一覧</text>
+<rect x="520" y="120" width="96" height="44" class="f"/>
+<text x="568.0" y="147.0" text-anchor="middle">ファイル1</text><line x1="620" y1="70" x2="568" y2="116" class="ar" marker-end="url(#head)"/>
+<rect x="624" y="120" width="96" height="44" class="f"/>
+<text x="672.0" y="147.0" text-anchor="middle">ファイル2</text><line x1="620" y1="70" x2="672" y2="116" class="ar" marker-end="url(#head)"/>
+<rect x="520" y="196" width="200" height="34" class="h"/>
+<text x="620.0" y="218.0" text-anchor="middle">変更記録 181〜</text></svg></div><figcaption><b>図7.1</b> 版180まで確定した表を保存する流れ。2の途中で止まっても、一覧はファイル1を指したままなので、変更記録から101〜180を反映し直せば元に戻る。</figcaption></figure>
+<p>3の差し替えは、終わっているか、始まっていないかのどちらかです。中途半端な一覧は残りません。</p>
+<p>索引は保存しません。開くときにキーの部分だけを読み、作り直します。</p>
+<h3>7.2 無効な行を詰める</h3>
+<p>更新を続けると、終わった行がたまります。半分以上が無効になったまとまりは、有効な行だけを新しいまとまりへ写します。</p>
+<figure id="fig7-2"><div class="draw"><svg viewBox="0 0 728 124" role="img" aria-label="半分以上が無効になった2つのまとまりから、有効な行だけを新しいまとまりへ写す図。">
+<text x="0" y="16" class="b">詰める前</text>
+<text x="440" y="16" class="b">詰めた後</text>
+<text x="0" y="52" class="sm">番号 0</text>
+<rect x="56" y="30" width="72" height="34" class="k"/>
+<text x="92.0" y="52.0" text-anchor="middle">1001-1</text>
+<rect x="132" y="30" width="72" height="34" class="k old"/>
+<text x="168.0" y="52.0" text-anchor="middle">1002-1</text>
+<rect x="208" y="30" width="72" height="34" class="k old"/>
+<text x="244.0" y="52.0" text-anchor="middle">1003-1</text>
+<rect x="284" y="30" width="72" height="34" class="k old"/>
+<text x="320.0" y="52.0" text-anchor="middle">1003-2</text>
+<text x="0" y="100" class="sm">番号 1</text>
+<rect x="56" y="78" width="72" height="34" class="k old"/>
+<text x="92.0" y="100.0" text-anchor="middle">1001-2</text>
+<rect x="132" y="78" width="72" height="34" class="k"/>
+<text x="168.0" y="100.0" text-anchor="middle">1002-1</text>
+<rect x="208" y="78" width="72" height="34" class="k old"/>
+<text x="244.0" y="100.0" text-anchor="middle">1003-3</text>
+<rect x="284" y="78" width="72" height="34" class="k"/>
+<text x="320.0" y="100.0" text-anchor="middle">1003-3</text><line x1="370" y1="71" x2="430" y2="71" class="ar" marker-end="url(#head)"/>
+<text x="440" y="76" class="sm">番号 2</text>
+<rect x="496" y="54" width="72" height="34" class="k"/>
+<text x="532.0" y="76.0" text-anchor="middle">1001-1</text>
+<rect x="572" y="54" width="72" height="34" class="k"/>
+<text x="608.0" y="76.0" text-anchor="middle">1002-1</text>
+<rect x="648" y="54" width="72" height="34" class="k"/>
+<text x="684.0" y="76.0" text-anchor="middle">1003-3</text></svg></div><figcaption><b>図7.2</b> 点線は、更新や削除で終わり、もう誰も見ない行。有効な3行を番号2へ写し、番号0と番号1を外す。索引は新しい場所へ向け直す。</figcaption></figure>
+<p>古い版を読んでいる人が無効な行をまだ必要とするなら、その人が読み終わるまで待ちます。</p>
+
+<h2 id="c8"><small>第8章</small>まとめ</h2>
+<h3>8.1 全体の形</h3>
+<figure id="fig8-1"><div class="draw"><svg viewBox="0 0 710 200" role="img" aria-label="キーから、区画、索引、まとまり、列へ進む全体の図。">
+<rect x="0" y="34" width="120" height="54" class="k"/>
+<text x="60.0" y="59.0" text-anchor="middle">キー</text>
+<text x="60.0" y="76.0" class="sm" text-anchor="middle">1002-1</text><line x1="120" y1="61" x2="145" y2="61" class="ar" marker-end="url(#head)"/>
+<rect x="147" y="34" width="120" height="54" class="n"/>
+<text x="207.0" y="59.0" text-anchor="middle">区画</text>
+<text x="207.0" y="76.0" class="sm" text-anchor="middle">0番</text><line x1="267" y1="61" x2="292" y2="61" class="ar" marker-end="url(#head)"/>
+<rect x="294" y="34" width="120" height="54" class="h"/>
+<text x="354.0" y="59.0" text-anchor="middle">索引の枠</text>
+<text x="354.0" y="76.0" class="sm" text-anchor="middle">印と場所</text><line x1="414" y1="61" x2="439" y2="61" class="ar" marker-end="url(#head)"/>
+<rect x="441" y="34" width="120" height="54" class="hit"/>
+<text x="501.0" y="59.0" text-anchor="middle">まとまり</text>
+<text x="501.0" y="76.0" class="sm" text-anchor="middle">何番の何行目</text><line x1="561" y1="61" x2="586" y2="61" class="ar" marker-end="url(#head)"/>
+<rect x="588" y="34" width="120" height="54" class="f"/>
+<text x="648.0" y="59.0" text-anchor="middle">列</text>
+<text x="648.0" y="76.0" class="sm" text-anchor="middle">商品・数量・メモ</text>
+<text x="133" y="22" class="sm" text-anchor="middle">かき混ぜる</text>
+<text x="280" y="22" class="sm" text-anchor="middle">枠を選ぶ</text>
+<text x="427" y="22" class="sm" text-anchor="middle">印を比べる</text>
+<text x="574" y="22" class="sm" text-anchor="middle">版を確かめる</text><path d="M513 88V130H470" class="ar" marker-end="url(#head)"/><path d="M648 88V170H470" class="ar" marker-end="url(#head)"/>
+<rect x="250" y="112" width="216" height="36" class="k"/>
+<text x="358.0" y="135.0" text-anchor="middle">ファイルのキーの部分</text>
+<rect x="250" y="152" width="216" height="36" class="f"/>
+<text x="358.0" y="175.0" text-anchor="middle">ファイルの列の部分</text>
+<text x="0" y="135" class="sm">開き直すとき、キーから</text>
+<text x="0" y="153" class="sm">索引を作り直す</text><path d="M250 130H190V130H175" class="ar" marker-end="url(#head)"/></svg></div><figcaption><b>図8.1</b> 試作の全体。上の段が、1件を探すときに通る道。下の段が、ファイルに残る部分。</figcaption></figure>
+<h3>8.2 2つの形の比べ方</h3>
+<div class="t"><table class="wide"><caption><b>表8.1</b>どの仕事に、どちらの形が向くか</caption><thead><tr><th>仕事</th><th>行のまま並べる（第2・3章）</th><th>列ごとに並べる（第4〜7章）</th></tr></thead><tbody>
+<tr><td>1行をまるごと取り出す</td><td>1か所を読めば済む</td><td>保存した後の行は、列の数だけ読む</td></tr>
+<tr><td>1列を集計する</td><td>使わない列も一緒に読む</td><td>その列だけを読める</td></tr>
+<tr><td>行を足す</td><td>末尾に書く</td><td>まとまりの最後に行のまま書き、保存するときに列へ直す</td></tr>
+<tr><td>古い時点を読む</td><td>そのままではできない。別の仕組みを重ねる</td><td>行の有効な範囲で決まる</td></tr>
+<tr><td>メモリ</td><td>あふれた行をディスクへ出せる</td><td>キーと索引は、いつもメモリに置く</td></tr>
+</tbody></table></div>
+<h3>8.3 次に作るなら</h3>
+<p>最初に直すのは、第2章のキーの二重保存がよいと考えます。変える場所が少なく、どの表にも効くからです。</p>
+<ol><li>Set の保存を、キーと残りに分ける。HashSet と辞書の使い方は変わらない。</li><li>同じ分け方を、表と変更記録にも使う。</li><li>行の型から、並べ方のコードを自動で作る。これができると、列ごとの並びも手で書かずに済む。</li></ol>
+<p>保存の形が変わるので、いまのファイルはそのままでは開けなくなります。3つとも、まだ<span class="st">案</span>です。</p>
+
+<h2 id="q"><small>復習</small>確認問題</h2>
+<ol>
+<li>例題の表で、商品番号は先頭から何バイト目に始まりますか。</li>
+<li>行の全体をキーにした HashSet に、同じ注文番号と行番号で数量だけが違う行を入れると、どうなりますか。</li>
+<li>キーが16バイト、残りが8バイトの行があります。見出しを16バイトとすると、いまの保存と、キーを1回にした保存は、それぞれ何バイトですか。</li>
+<li>図4.2で、1003-3 のメモは何バイトですか。</li>
+<li>図6.1で、版8で読む人に 1003-2 は見えますか。</li>
+</ol>
+<h3>答え</h3>
+<ol>
+<li>8バイト目です。キーの8バイトのすぐ後ろです（図1.1）。</li>
+<li>別の行とみなされ、両方が残ります（表2.1）。</li>
+<li>いまは 16＋16＋24 で56バイト、キーを1回にすると 16＋16＋8 で40バイトです（図2.2と同じ数え方）。</li>
+<li>3バイトです。終わりの18から、1つ前の終わりの15を引きます。</li>
+<li>見えます。版9の手前まで有効だからです。</li>
+</ol>
+</main>
+</body>
+</html>
