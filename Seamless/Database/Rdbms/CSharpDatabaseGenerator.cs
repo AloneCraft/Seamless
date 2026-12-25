@@ -475,7 +475,7 @@ public static partial class CSharpDatabaseGenerator {
                 var typeName=typeScope.Get(view.Name,$"{schema.Name}.{view.Name}");
                 var columnScope=new CSharpIdentifierScope();
                 columnScope.Reserve(viewName);
-                ReserveDeclaredMembers(columnScope);
+                foreach(var member in SqlTranslation.ViewWriter.RowMembers){columnScope.Reserve(member);}
                 var columns=view.Columns
                     .OrderBy(static value=>value.Ordinal)
                     .Select(column=>new ColumnName(column,columnScope.Get(column.Name)))

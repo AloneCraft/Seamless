@@ -69,9 +69,6 @@ internal sealed record OracleContext(string Owner,Func<string,OracleRelation?> R
 internal sealed partial class OracleReader(OracleContext context){
     // C# の decimal が、どの値も丸めずに持てる桁。
     private const int digits=28;
-    // 共通の部品は、ビューのこの名前の列を、行の型と読む側で違う名前にする。
-    private static readonly global::System.Collections.Frozen.FrozenSet<string> misnamed=global::System.Collections.Frozen.FrozenSet.Create(StringComparer.OrdinalIgnoreCase,
-        "Key","_Key","_C","_S","C","S","Create","Strategy","Equals","GetHashCode","IdentityColumns","ForeignKeyRules","PrimaryKeyRule","UniqueKeyRules","IndexRules","DefaultRules","CheckRules","AfterTriggerRules","TriggerRules");
     /// <summary>訳せても、元の DB と違う所。</summary>
     internal SortedDictionary<string,string> Notes{get;}=new(StringComparer.Ordinal);
     private Scope? scope;
@@ -153,7 +150,6 @@ internal sealed partial class OracleReader(OracleContext context){
             var found=rows.SelectMany(row=>row.Columns.Where(item=>item.Name==column).Select(item=>(row,item))).Take(2).ToArray();
             if(found.Length>1){throw Refuse($"列 {name} が、どの表の物か決まりません。");}
             if(found is [var only]){
-                if(only.row.Table is{IsView:true}&&misnamed.Contains(column)){throw Refuse($"ビュー {only.row.Table.Name} の列 {column} は、作る C# の部品と名前が重なるため、ほかのビューから読めません。");}
                 if(at.Keys is not null&&at.Aggregates==0){at.Uses.Add((column,only.item.Value.Sql));}
                 return only.item.Value;
             }

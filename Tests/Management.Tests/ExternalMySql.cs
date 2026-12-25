@@ -270,6 +270,7 @@ public sealed class ExternalMySqlDefinitions(ITestOutputHelper output){
         ("queries","SELECT c.id,(SELECT COUNT(*) FROM orders o WHERE o.customer=c.id) n,(SELECT MAX(total) FROM orders o WHERE o.customer=c.id) m,EXISTS(SELECT 1 FROM orders o WHERE o.customer=c.id AND o.qty>2) e,c.id IN(SELECT customer FROM orders WHERE customer IS NOT NULL) i FROM customers c WHERE NOT EXISTS(SELECT 1 FROM orders o WHERE o.customer=c.id AND o.qty=1)"),
         ("distincts","SELECT DISTINCT city,parent IS NULL p FROM customers"),
         ("constants","SELECT 1 a,'x''y\\\\z' b,1.50 c,1e2 d,NULL e,TRUE f,DATE'2024-01-02' g,TIMESTAMP'2024-01-02 03:04:05' h,'' i,-(-1) j,1+1 k,'日本😀' l,X'4D' m,CEIL(PI()*100) n"),
+        ("member_names","SELECT s FROM grouped"),
         ("on_views","SELECT n.customer,n.k+1 s,g.city FROM grouped n LEFT JOIN having_groups g ON g.n=n.n"),
         ("star","SELECT * FROM customers"),
         ("calls","SELECT id,add_tax(total) a,kind(qty) b,orders_of(customer) c,name_of(customer) d,divide(id,qty) e,total_of(customer) f,quoted() g,add_tax(add_tax(qty)) h,divide(NULL,qty) i FROM orders WHERE qty<>0 AND id<>4"),
@@ -328,7 +329,6 @@ public sealed class ExternalMySqlDefinitions(ITestOutputHelper output){
         ("bad_call_having","SELECT city FROM customers GROUP BY city HAVING orders_of(MIN(id))>0","表を読む関数"),
         ("bad_call_outer","SELECT c.id,o.id o FROM customers c LEFT JOIN orders o ON o.customer=c.id AND orders_of(c.id)>1","表を読む関数"),
         ("bad_call_right","SELECT c.id,o.id o FROM customers c RIGHT JOIN orders o ON o.customer=c.id AND orders_of(o.id)>1","表を読む関数"),
-        ("bad_misnamed","SELECT s FROM grouped","名前が重なる"),
     ];
     private static readonly string[] functions=[
         "CREATE FUNCTION add_tax(price decimal(9,2)) RETURNS decimal(9,2) DETERMINISTIC RETURN ROUND(price*1.1,2)",

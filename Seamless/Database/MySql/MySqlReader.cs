@@ -69,9 +69,6 @@ internal sealed record MySqlContext(string Database,string Collation,int Divisio
 /// </summary>
 internal sealed partial class MySqlReader(MySqlContext context,string connectionCollation){
     private const string binary="Latin1_General_BIN2";
-    // 共通の部品は、ビューのこの名前の列を、行の型と読む側で違う名前にする。
-    private static readonly global::System.Collections.Frozen.FrozenSet<string> misnamed=global::System.Collections.Frozen.FrozenSet.Create(StringComparer.OrdinalIgnoreCase,
-        "Key","_Key","_C","_S","C","S","Create","Strategy","Equals","GetHashCode","IdentityColumns","ForeignKeyRules","PrimaryKeyRule","UniqueKeyRules","IndexRules","DefaultRules","CheckRules","AfterTriggerRules","TriggerRules");
     /// <summary>訳せても、元の DB と違う所。</summary>
     internal SortedDictionary<string,string> Notes{get;}=new(StringComparer.Ordinal);
     // エラーになる計算が、NULL ではなくエラーになる文の中か。
@@ -170,7 +167,6 @@ internal sealed partial class MySqlReader(MySqlContext context,string connection
             var found=rows.SelectMany(row=>row.Columns.Where(item=>item.Name.Equals(column,StringComparison.OrdinalIgnoreCase)).Select(item=>(row,item))).Take(2).ToArray();
             if(found.Length>1){throw Refuse($"列 {column} が、どの表の物か決まりません。");}
             if(found is [var only]){
-                if(only.row.Table is{IsView:true}&&misnamed.Contains(only.item.Name)){throw Refuse($"ビュー {only.row.Table.Name} の列 {only.item.Name} は、作る C# の部品と名前が重なるため、ほかの定義から読めません。");}
                 if(this.changed?.Contains(only.item.Name)==true&&only.row.Table is null&&at.Outer is null){throw Refuse($"UPDATE の後ろの代入が、前の代入で変わった列 {only.item.Name} を読みます。元の DB は変わった後の値を、SQL Server は変わる前の値を読みます。");}
                 if(at.Keys is not null&&at.Aggregates==0){at.Uses.Add((only.row,only.item.Name,only.item.Value.Sql));}
                 return only.item.Value;
