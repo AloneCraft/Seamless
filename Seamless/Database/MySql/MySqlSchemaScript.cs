@@ -56,6 +56,18 @@ internal sealed record MySqlSchemaScript(IReadOnlyList<string> Tables,IReadOnlyL
         return new(tables,keys,differences);
     }
 
+    /// <summary>手続きの中だけの表を作る文。キーの決まりは、普通の表と同じにする。</summary>
+    /// <param name="names">MySQL での名前。2つ目からは、同じ文でもう一度読むための写しで、列だけを持つ。</param>
+    /// <param name="checks">行の検査の条件。</param>
+    internal static IEnumerable<string> WorkTable(MySqlWriter writer,NativeTypeSource types,NativeProcedureWorkTable table,IReadOnlyList<string> names,IReadOnlyList<string> checks){
+        ColumnCatalog[] columns=[..table.Columns.Select(static (column,index)=>new ColumnCatalog(index,column.Name,new DatabaseType(DatabaseTypeKind.Int32,column.IsNullable),false))];
+        var primary=table.Keys.FirstOrDefault(key=>key.Columns.All(name=>!columns.Single(column=>column.Name==name).Type.IsNullable));
+        var builder=new Table(writer,types,new("",[]),"",new(table.Name,columns,primary is null?null:new("",[..primary.Columns.Select(static name=>new KeyColumnCatalog(name,false))]),
+            uniqueKeys:[..table.Keys.Where(key=>key!=primary).Select(static key=>new UniqueKeyCatalog("",[..key.Columns.Select(static name=>new KeyColumnCatalog(name,false))]){IsSystemNamed=true})]),[],[]);
+        builder.Write(static action=>action());
+        return names.Select((name,index)=>builder.Temporary(name,index==0?checks:null));
+    }
+
     /// <summary>列の型。時刻だけの型は、式には使えないが、列には置ける。</summary>
     internal static string ColumnType(SqlTypeDescriptor type)=>type.Name=="time"?string.Create(CultureInfo.InvariantCulture,$"time({Math.Min(type.Scale??7,(byte)6)})"):MySqlWriter.Type(type);
 
@@ -69,6 +81,10 @@ internal sealed record MySqlSchemaScript(IReadOnlyList<string> Tables,IReadOnlyL
         private int strict;
         internal List<string> ForeignKeys{get;}=[];
         internal string Sql()=>"CREATE TABLE "+writer.Relation(schema,table.Name)+" (\n    "+string.Join(",\n    ",this.parts)+"\n) ENGINE=InnoDB ROW_FORMAT=DYNAMIC DEFAULT CHARACTER SET utf8mb4"+this.options;
+
+        /// <summary>手続きの中だけの表にする。checks が null なら、列だけを作る。</summary>
+        internal string Temporary(string name,IReadOnlyList<string>? checks)=>"CREATE TEMPORARY TABLE "+name+" ("+string.Join(",",checks is null?this.parts.Take(this.columns.Length):this.parts.Concat(checks.Select(static check=>"CHECK ("+check+")")))
+            +") ENGINE=InnoDB DEFAULT CHARACTER SET utf8mb4;";
 
         internal void Write(Action<Action> attempt){
             attempt(()=>{
@@ -226,7 +242,8 @@ internal sealed record MySqlSchemaScript(IReadOnlyList<string> Tables,IReadOnlyL
                 if(table.ForeignKeys.Where(static key=>key.DeleteAction=="SET_NULL"||key.UpdateAction is "SET_NULL" or "CASCADE").SelectMany(static key=>key.Columns).FirstOrDefault(pair=>Mentions(expression,pair.Column)) is{Column:{} moved}){
                     throw new NotSupportedException("外部キーが自動で書き換える列 "+moved+" は、MySQL では CHECK に使えません。");
                 }
-                this.parts.Add(this.Constraint(check.Name,check.IsSystemNamed)+"CHECK ("+writer.Check(schema,table.Name,this.columns,expression)+")"+(check.IsDisabled?" NOT ENFORCED":""));
+                this.parts.Add(this.Constraint(check.Name,check.IsSystemNamed)+"CHECK ("+writer.Check(schema,table.Name,this.columns,expression,out var guarded)+")"+(check.IsDisabled?" NOT ENFORCED":""));
+                if(guarded&&!check.IsDisabled){this.Differ("CHECK_LIKE",$"CHECK {check.Name} は、LIKE で探す文字のすぐ後ろに、濁点などを別の文字で付けた値も断ります。");}
             }catch(NotSupportedException error){throw Refused("CHECK "+check.Name,error.Message);}
         }
         private void ForeignKey(ForeignKeyCatalog key){

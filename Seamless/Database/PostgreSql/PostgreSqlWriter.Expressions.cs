@@ -3,6 +3,7 @@ using System.Globalization;
 using Seamless.Database.Compilation;
 using Seamless.Database.Rdbms;
 using Seamless.Database.SqlServer.Functions;
+using Seamless.Database.SqlServer;
 using Seamless.Database.SqlTranslation;
 
 namespace Seamless.Database.PostgreSql;
@@ -14,7 +15,10 @@ internal sealed partial class PostgreSqlWriter{
     private const int maximumUnicode=4000;
     private protected override string Expression(NativeExpression expression,string? qualifier=null){
         var text=expression switch{
+            NativeLocalExpression local=>this.Expression(local.Expression,qualifier),
             NativeConstantExpression constant=>this.Constant(constant.Value),
+            // 小数点より下の無い decimal。そのまま書くと整数になる。
+            NativeSqlOperator{Operator:"DecimalLiteral",Operands:[NativeConstantExpression{Value:decimal number}]}=>"("+this.Constant(number)+"::numeric)",
             NativeUnaryExpression{Operator:"-"} unary=>"(-"+this.Number(unary.Operand,qualifier)+")",
             NativeUnaryExpression{Operator:not "!"} unary=>throw new NotSupportedException("この演算子は PostgreSQL の形で書けません。 "+unary.Operator),
             NativeBinaryExpression binary=>this.BinaryText(binary,qualifier),
@@ -28,6 +32,7 @@ internal sealed partial class PostgreSqlWriter{
     private string Call(NativeScalarCall call,string? qualifier){
         var function=source.Function(call.Schema,call.Name)??throw new NotSupportedException("呼び出す関数の宣言が見つかりません。 "+call.Schema+"."+call.Name);
         if(function.Parameters.Length!=call.Arguments.Length){throw new NotSupportedException("引数の数が宣言と違います。 "+call.Schema+"."+call.Name);}
+        if(this.rule!=TableRule.None){this.RuleFunction(function);}
         return this.Relation(call.Schema,call.Name)+"("+string.Join(",",call.Arguments.Select((argument,index)=>this.ConvertTo(argument,qualifier,this.ParameterType(function.Parameters[index]))))+")";
     }
 
@@ -81,22 +86,19 @@ internal sealed partial class PostgreSqlWriter{
     private string Comparison(string operation,NativeExpression left,string leftText,NativeExpression right,string rightText,string? collation,bool? ignoresTrailingSpaces){
         var (first,second)=(this.types.Get(left),this.types.Get(right));
         if(SqlTypeRules.IsNull(first)||SqlTypeRules.IsNull(second)){return leftText+" "+operation+" "+rightText;}
-        if(SqlTypeRules.IsString(first)&&SqlTypeRules.IsString(second)){return this.TextComparison(operation,left,leftText,right,rightText,collation,ignoresTrailingSpaces);}
+        if(IsCharacters(first)&&IsCharacters(second)){return this.TextComparison(operation,left,leftText,right,rightText,collation,ignoresTrailingSpaces);}
         // bit と 0・1 の比較は、boolean どうしの比較にする。
         if(first.Name=="bit"&&Flag(right) is{} flag){return leftText+" "+operation+" "+flag;}
         if(second.Name=="bit"&&Flag(left) is{} other){return other+" "+operation+" "+rightText;}
         var common=SqlTypeRules.Common(first,second);
         if(SqlTypeRules.IsBinary(common)||common.Name is "sql_variant" or "xml"){throw new NotSupportedException("比べ方が製品で違うため、比べられません。 "+common);}
         if(common.Name=="uniqueidentifier"&&operation is not ("=" or "<>")){throw new NotSupportedException("uniqueidentifier の大小は、製品で違います。");}
-        // datetime の時刻は 1/300 秒ごとで、datetime2 と比べるときだけ、見えない桁が現れる。
-        if(first.Name=="datetime"&&second.Name=="datetime2"&&right is not NativeSqlConversion{Operand:NativeConstantExpression}||first.Name=="datetime2"&&second.Name=="datetime"&&left is not NativeSqlConversion{Operand:NativeConstantExpression}){
-            throw new NotSupportedException("datetime と datetime2 の比較は、桁の扱いが違うため書けません。");
-        }
+        RequireSameDigits(left,first,right,second);
         // 同じ種類の値は PostgreSQL もそのまま比べる。real だけは、もう片方を real にする。
         var plain=SqlTypeRules.IsNumeric(first)&&SqlTypeRules.IsNumeric(second)&&common.Name!="real"||SqlTypeRules.IsTemporal(first)&&SqlTypeRules.IsTemporal(second)||first.Name==second.Name;
         if(plain){return leftText+" "+operation+" "+rightText;}
-        if(SqlTypeRules.IsString(first)!=SqlTypeRules.IsString(second)&&!SqlTypeRules.IsInteger(common)&&common.Name!="float"
-            &&(SqlTypeRules.IsString(first)?left:right) is not NativeConstantExpression{Value:string}){
+        if(IsCharacters(first)!=IsCharacters(second)&&!SqlTypeRules.IsInteger(common)&&common.Name!="float"
+            &&(IsCharacters(first)?left:right) is not NativeConstantExpression{Value:string}){
             throw new NotSupportedException("文字と "+common+" の比較は、文字の読み方が製品で違うため書けません。");
         }
         return this.ConvertValue(left,leftText,first,common)+" "+operation+" "+this.ConvertValue(right,rightText,second,common);
@@ -136,7 +138,7 @@ internal sealed partial class PostgreSqlWriter{
         return type.Name switch{
             "char"=>expression is NativeConstantExpression?text:FormattableString.Invariant($"rpad({text},{type.Length??1})"),
             "nchar"=>expression is NativeConstantExpression?text:FormattableString.Invariant($"(rtrim({text})||repeat(' ',{type.Length??1}-{Support}utf16_length(rtrim({text}))))"),
-            _=>SqlTypeRules.IsString(type)||SqlTypeRules.IsNull(type)?text:throw new NotSupportedException("文字ではない値を、文字として使っています。 "+type)
+            _=>IsCharacters(type)||SqlTypeRules.IsNull(type)?text:throw new NotSupportedException("文字ではない値を、文字として使っています。 "+type)
         };
     }
     /// <summary>文字数を UTF-16 で数えるか。補助文字(絵文字など)を1文字と数える照合順序(_SC、_140_)と、補助文字を持てない varchar では数えない。</summary>
@@ -146,11 +148,11 @@ internal sealed partial class PostgreSqlWriter{
     // 補助文字も、varchar に入らない文字も現れないと分かる値。
     private bool IsAscii(NativeExpression expression)=>expression switch{
         NativeConstantExpression{Value:var value}=>value is not (string or char)||value.ToString()!.All(char.IsAscii),
-        NativeSqlConversion conversion=>!SqlTypeRules.IsString(this.types.Get(conversion.Operand))||this.IsAscii(conversion.Operand),
+        NativeSqlConversion conversion=>!IsCharacters(this.types.Get(conversion.Operand))||this.IsAscii(conversion.Operand),
         NativeSqlOperator{Operator:"Case",Operands:[_,var first,var second]}=>this.IsAscii(first)&&this.IsAscii(second),
         NativeSqlOperator{Operator:"IntegerSwitch"} choice=>choice.Operands.Where((_,index)=>index%2==1||index==choice.Operands.Length-1).All(this.IsAscii),
         NativeSqlOperator{Operator:"Concat" or "ConcatStrings" or "Coalesce" or "IsNullValue" or "NonNullLiteral"} joined=>joined.Operands.All(this.IsAscii),
-        _=>!SqlTypeRules.IsString(this.types.Get(expression))
+        _=>!IsCharacters(this.types.Get(expression))
     };
 
     // ---- 型の変換 ----
@@ -162,7 +164,8 @@ internal sealed partial class PostgreSqlWriter{
     private string ConvertValue(NativeExpression expression,string text,SqlTypeDescriptor from,SqlTypeDescriptor to,int? style=null){
         if(SqlTypeRules.IsNull(from)){return "NULL::"+Type(to);}
         if(SqlTypeRules.IsNull(to)){return text;}
-        if(SqlTypeRules.IsString(to)){return SqlTypeRules.IsString(from)?this.TextToText(expression,text,from,to):this.ToText(text,from,to,style);}
+        if(from.Name=="xml"||to.Name=="xml"){return from.Name==to.Name?text:throw new NotSupportedException("xml とほかの型の変換は、文字の書き方が製品で違うため書けません。");}
+        if(IsCharacters(to)){return IsCharacters(from)?this.TextToText(expression,text,from,to):this.ToText(text,from,to,style);}
         if(SqlTypeRules.IsTemporal(to)){return ToTemporal(expression,text,from,to,style);}
         if(style is not (null or 0)){throw Unknown();}
         var name=Type(to);
@@ -265,7 +268,7 @@ internal sealed partial class PostgreSqlWriter{
         return digits==7&&format.Contains(".FF",StringComparison.Ordinal)?"("+value+"||'0')":value;
     }
     private static string ToTemporal(NativeExpression expression,string text,SqlTypeDescriptor from,SqlTypeDescriptor to,int? style){
-        if(SqlTypeRules.IsString(from)&&expression is NativeConstantExpression{Value:string constant}){return DateLiteral(constant,to,style);}
+        if(IsCharacters(from)&&expression is NativeConstantExpression{Value:string constant}){return DateLiteral(constant,to,style);}
         if(!SqlTypeRules.IsTemporal(from)||style is not (null or 0)){throw new NotSupportedException("この値を日付へ変換する書き方が、PostgreSQL にありません。 "+from+" → "+to);}
         if(from.Name==to.Name&&(from.Scale??7)<=(to.Scale??7)){return text;}
         return to.Name switch{
@@ -322,7 +325,7 @@ internal sealed partial class PostgreSqlWriter{
             var from=this.types.Get(operand);
             var value=this.Expression(operand,qualifier);
             if(SqlTypeRules.IsNull(from)){return "NULL::"+Type(type);}
-            if(SqlTypeRules.IsString(from)&&!SqlTypeRules.IsInteger(type)&&!approximate){throw new NotSupportedException("文字と "+type+" の計算は、文字の読み方が製品で違うため書けません。");}
+            if(IsCharacters(from)&&!SqlTypeRules.IsInteger(type)&&!approximate){throw new NotSupportedException("文字と "+type+" の計算は、文字の読み方が製品で違うため書けません。");}
             if(SqlTypeRules.IsInteger(type)||approximate){return this.ConvertValue(operand,value,from,type);}
             return SqlTypeRules.IsInteger(from)?value.EndsWith("::numeric",StringComparison.Ordinal)?value:value+"::numeric":from.Name=="bit"?value+"::integer::numeric":value;
         }
@@ -341,10 +344,10 @@ internal sealed partial class PostgreSqlWriter{
         var type=this.types.Get(operand!);
         var result=NativeExpressionTypes.Aggregate(function,type)??throw new NotSupportedException("この型は集約できません。 "+type);
         if(function is "MIN" or "MAX"){
-            if(type.Name is "bit" or "uniqueidentifier"||SqlTypeRules.IsBinary(type)){throw new NotSupportedException("この型の最小と最大は、PostgreSQL の形で書けません。 "+type);}
+            if(type.Name is "bit" or "uniqueidentifier" or "xml"||SqlTypeRules.IsBinary(type)){throw new NotSupportedException("この型の最小と最大は、PostgreSQL の形で書けません。 "+type);}
             // 値は、いちばん前か後ろに並ぶ行から取る。
             if(this.IsUtf16Order(type)){return "(array_agg("+text+" ORDER BY "+Utf16Order(this.RowKey(type,text,"比べる"))+(function=="MIN"?"":" DESC")+") FILTER (WHERE "+text+" IS NOT NULL))[1]";}
-            var extreme=function.ToLowerInvariant()+"("+text+(SqlTypeRules.IsString(type)&&(operand is not NativeColumnExpression||source.Catalog is null)?" COLLATE "+PostgreSqlSupport.Collation(this.Collation(type)):"")+")";
+            var extreme=function.ToLowerInvariant()+"("+text+(IsCharacters(type)&&(operand is not NativeColumnExpression||source.Catalog is null)?" COLLATE "+PostgreSqlSupport.Collation(this.Collation(type)):"")+")";
             return type.Name=="tinyint"?extreme+"::"+TinyInt:extreme;
         }
         if(type.Name=="real"){text+="::double precision";}
@@ -417,38 +420,53 @@ internal sealed partial class PostgreSqlWriter{
         var type=this.types.Get(value);
         var text=this.Text(value,this.Expression(value,qualifier));
         var wanted=collation is null or "DATABASE_DEFAULT"?collation is null?this.Collation(type):source.DefaultCollation:collation;
-        // _ は、絵文字を1文字と数える照合順序では1文字に、ほかでは UTF-16 の1つ分に合う。
-        var unitwise=SqlTypeRules.IsUnicode(type)&&!SqlCollation.Get(wanted).KeepsSurrogatePairs;
+        var rules=SqlCollation.Get(wanted);
+        // 文字の数え方は、比べるときの照合順序で決まる。
+        var utf16=SqlTypeRules.IsUnicode(type)&&!CountsCharacters(wanted);
+        if(escape is{} mark&&char.IsSurrogate(mark)){throw new NotSupportedException("LIKE の打ち消しの印に、絵文字などの半分は使えません。");}
+        // 比べ方が文字の番号だけのときは、PostgreSQL の LIKE と同じ答えになる。ほかは、文字によって答えが変わるので、補助の関数で比べる。
+        var native=rules.IsBinary;
         string match;
         if(pattern is NativeConstantExpression{Value:string constant}){
             var last=' ';
+            var start=0;
             for(var index=0;index<constant.Length;index++){
+                start=index;
                 if(constant[index]==escape){
                     if(++index==constant.Length){throw new NotSupportedException("LIKE の最後の文字が、打ち消しの印です。");}
                     last='x';
                     if(constant[index]==' '){last=' ';}
                     continue;
                 }
-                if(constant[index]=='['){throw new NotSupportedException("LIKE の [ ] の指定は、PostgreSQL にはありません。");}
                 last=constant[index];
+                // [ ] の中では、打ち消しの印も普通の文字になる。閉じていない [ は、ただの文字。
+                if(last!='['||index+2>=constant.Length||constant.IndexOf(']',index+2) is not(>=0 and var close)){continue;}
+                native=false;
+                if(rules.IsBinary&&constant.AsSpan(index,close-index).ContainsAnyInRange('\uD800','\uFFFF')){throw new NotSupportedException("LIKE の [ ] の中の文字の順が、PostgreSQL と違います。");}
+                index=close;
             }
             match=TextLiteral(constant);
             if(ansi&&last!='%'){
                 // varchar の LIKE は、値の後ろに余った空白を無視する。空白にも合う終わり方では、どこまで余りかが決まらない。
-                if(last is ' ' or '_'&&constant.Length>0){throw new NotSupportedException("空白か _ で終わる varchar の LIKE は、後ろの空白の扱いが違うため書けません。");}
+                if(constant.Length>0&&(last is ' ' or '_'||last==']'&&constant[start]=='['&&SqlLike.IsUnicodeMatch(" ",constant[start..],rules)==true)){
+                    throw new NotSupportedException("空白か _ で終わる varchar の LIKE は、後ろの空白の扱いが違うため書けません。");
+                }
                 text="rtrim("+text+")";
             }
-            if(unitwise&&constant.Contains('_',StringComparison.Ordinal)){
+            // _ は UTF-16 の1つ分に合う。
+            if(native&&utf16&&constant.Contains('_',StringComparison.Ordinal)){
                 if(constant.Any(char.IsSurrogate)){match=Support+"utf16_units("+match+")";}
                 text=Support+"utf16_units("+text+")";
             }
         }else{
             if(ansi||escape is not null){throw new NotSupportedException("定数でない形の varchar の LIKE は、後ろの空白の扱いが違うため書けません。");}
-            match=Support+"like_pattern("+this.Text(pattern,this.Expression(pattern,qualifier))+")";
-            if(unitwise){(text,match)=(Support+"utf16_units("+text+")",Support+"utf16_units("+match+")");}
+            native=false;
+            match=this.Text(pattern,this.Expression(pattern,qualifier));
         }
         var rule=source.Catalog is not null&&value is NativeColumnExpression&&type.Collation==wanted?"":" COLLATE "+PostgreSqlSupport.Collation(wanted);
-        return "("+text+rule+" LIKE "+match+" ESCAPE "+(escape is null?"''":TextLiteral(escape.Value.ToString()))+")";
+        var symbol=escape is null?"''":TextLiteral(escape.Value.ToString());
+        return native?"("+text+rule+" LIKE "+match+" ESCAPE "+symbol+")":Support+"like_text("+text+rule+","+match+","+symbol+","+(utf16?"true":"false")
+            +(!ansi&&escape is null&&rules.SplitsLastCharacter?","+TextLiteral(PostgreSqlSupport.CasedCollation(wanted)):"")+")";
     }
     private static string DatePart(string part)=>part.ToLowerInvariant() switch{
         "yy" or "yyyy" or "year"=>"year","qq" or "q" or "quarter"=>"quarter","mm" or "m" or "month"=>"month","dy" or "y" or "dayofyear"=>"dayofyear","dd" or "d" or "day"=>"day",
@@ -468,6 +486,12 @@ internal sealed partial class PostgreSqlWriter{
         switch(name){
             case "LTRIM" or "RTRIM" when operands.Length==1:return name.ToLowerInvariant()+"("+Characters(0)+")";
             case "TRIM" when operands.Length==1:return "btrim("+Characters(0)+")";
+            case "ISJSON" when operands.Length==1:return Support+"is_json("+Characters(0)+")";
+            case "JSON_VALUE" or "JSON_QUERY" when operands is [_,NativeConstantExpression{Value:string path}]:
+                return SqlServerConstraintExpression.TryJsonPropertyPath(path,out var property)?Support+"json_property("+Characters(0)+","+this.Literal(property)+","+(name=="JSON_QUERY"?"true":"false")+")"
+                    :throw new NotSupportedException("JSON から値を読む場所の書き方は、$.名前 の形だけです。 "+path);
+            // TRY_CONVERT(datetime2,文字,126)
+            case "TRY_ISO_DATETIME2" when operands.Length==1:return Support+"try_iso_timestamp("+Characters(0)+")";
             case "UPPER" or "LOWER" when operands.Length==1:return name.ToLowerInvariant()+"("+Characters(0)+" COLLATE \"pg_c_utf8\")";
             case "LEN" when operands.Length==1:{
                 var trimmed="rtrim("+(Of(0).Name is "char" or "nchar"?Value(0):Characters(0))+")";
@@ -480,7 +504,7 @@ internal sealed partial class PostgreSqlWriter{
                 var characters=Characters(0);
                 return SqlTypeRules.IsUnicode(from)?"("+Support+"utf16_length("+characters+")*2)":"char_length("+characters+")";
             }
-            case "SUBSTRING" when operands.Length==3&&SqlTypeRules.IsString(Of(0)):
+            case "SUBSTRING" when operands.Length==3&&IsCharacters(Of(0)):
                 return (Utf16(0)?Support+"utf16_substring(":"substring(")+Characters(0)+","+Whole(1)+","+Whole(2)+")";
             case "LEFT" when operands.Length==2:
                 return !Utf16(0)&&Size(1) is not null?"left("+Characters(0)+","+Whole(1)+")":Support+"utf16_substring("+Characters(0)+",1,"+Whole(1)+")";
@@ -493,14 +517,14 @@ internal sealed partial class PostgreSqlWriter{
                 return length<0?repeated:this.Limited(repeated,Of(0),length);
             }
             case "SPACE" when operands.Length==1&&Size(0) is{} spaces:return this.Limited("repeat(' ',"+Whole(0)+")",SqlTypeRules.VarChar(1,null),spaces);
-            case "REPLACE" when operands.Length==3:return "replace("+Searched(0)+","+Characters(1)+","+Characters(2)+")";
+            case "REPLACE" when operands.Length==3:return (SqlCollation.Get(this.Collation(this.types.Get(expression))).IsBinary?"replace(":Support+"replace_text(")+Searched(0)+","+Characters(1)+","+Characters(2)+")";
             case "CHARINDEX" when operands.Length is 2 or 3:
                 return Support+"charindex("+Characters(0)+","+this.Searched(operands[1],Characters(1),this.Joined(operands[0],operands[1]))+(operands.Length==3?","+Whole(2):"")+")";
             case "CONCAT" when operands.Length>=2:{
-                var parts=operands.Select((operand,index)=>SqlTypeRules.IsString(Of(index))||SqlTypeRules.IsNull(Of(index))?Characters(index):this.ToText(Value(index),Of(index),SqlTypeRules.NVarChar(-1,null),null));
+                var parts=operands.Select((operand,index)=>IsCharacters(Of(index))||SqlTypeRules.IsNull(Of(index))?Characters(index):this.ToText(Value(index),Of(index),SqlTypeRules.NVarChar(-1,null),null));
                 // PostgreSQL は、計算列の中に concat を書かせない。
-                var text=this.rule==TableRule.Computed?"("+string.Join("||",parts.Select(static part=>"COALESCE("+part+",'')"))+")":"concat("+string.Join(",",parts)+")";
-                var lengths=operands.Select((_,index)=>SqlTypeRules.IsNull(Of(index))?0:SqlTypeRules.IsString(Of(index))?Of(index).Length??-1:maximumDigits).ToArray();
+                var text=this.rule is TableRule.Computed or TableRule.Function?"("+string.Join("||",parts.Select(static part=>"COALESCE("+part+",'')"))+")":"concat("+string.Join(",",parts)+")";
+                var lengths=operands.Select((_,index)=>SqlTypeRules.IsNull(Of(index))?0:IsCharacters(Of(index))?Of(index).Length??-1:maximumDigits).ToArray();
                 return this.Limited(text,operands.Any((operand)=>SqlTypeRules.IsUnicode(this.types.Get(operand)))?SqlTypeRules.NVarChar(-1,type.Collation):SqlTypeRules.VarChar(-1,type.Collation),lengths.Contains(-1)?-1:lengths.Sum());
             }
             case "ABS" when operands.Length==1:return this.Magnitude("abs",operands[0],type,qualifier);

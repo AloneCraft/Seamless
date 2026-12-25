@@ -26,7 +26,7 @@ public static partial class CSharpDatabaseGenerator{
         var relations=new List<ViewTranslationRelation>();
         foreach(var schema in schemas){
             foreach(var table in schema.Tables){
-                var relation=Relation(schema,table.Source.Name,table.Name,$"global::{typeNamespace}.Tables.{schema.Name}.{table.Name}",table.Columns,false);
+                var relation=Relation(schema,table.Source.Name,table.Name,$"global::{typeNamespace}.Tables.{schema.Name}.{table.Name}",table.Columns,false) with{PrimaryKey=PrimaryKey(table)};
                 if(table.Source.PrimaryKey?.Columns is [var primary]
                     &&table.Columns.FirstOrDefault(column=>column.Source.Name==primary.Name) is
                         {Source:{ComputedDefinition:null,IsSynthetic:false,Type:{IsNullable:false,SqlTypeName:"tinyint" or "smallint" or "int" or "bigint"}}}){
@@ -84,12 +84,22 @@ public static partial class CSharpDatabaseGenerator{
             columns.Where(static column=>!column.Source.IsSynthetic).Select(column=>new ViewTranslationColumn(column.Source.Name,column.Name,
                 isView&&managedImport&&column.Source.Type.SqlTypeName=="xml"?column.Source.Type with{RuntimeType=typeof(SqlXmlValue)}:column.Source.Type)).ToArray(),isView);
 
+    private static string[] PrimaryKey(TableName table)=>[..table.Source.PrimaryKey?.Columns.Select(static column=>column.Name)??[]];
+
     private static CatalogRelation[] RoutineTableRelations(IReadOnlyList<SchemaName> schemas,string typeNamespace)=>
         schemas.SelectMany(schema=>schema.Tables.Where(static table=>table.Columns.All(static column=>column.Source.IsSynthetic||column.Source.Type.SqlTypeName is not null)).Select(table=>
             SqlServerViewTranslator.Relation(Relation(schema,table.Source.Name,table.Name,
-                $"global::{typeNamespace}.Tables.{schema.Name}.{table.Name}",table.Columns,false)) with{
+                $"global::{typeNamespace}.Tables.{schema.Name}.{table.Name}",table.Columns,false) with{PrimaryKey=PrimaryKey(table)}) with{
                     HasSystemVersioning=table.Source.TemporalPeriod is{HistoryTable:not null},HasTriggers=table.Source.Triggers.Any()
                 })).ToArray();
+
+    // 関数と手続きが読めるのは、C# に変換できたビューだけ。
+    private static CatalogRelation[] RoutineViewRelations(IReadOnlyList<SchemaName> schemas,string typeNamespace,IReadOnlyList<GeneratedViewBinding> translated,bool managedImport){
+        var emitted=translated.Select(static view=>(view.SourceSchema,view.SourceName)).ToHashSet();
+        return schemas.SelectMany(schema=>schema.Views.Where(view=>emitted.Contains((schema.Source.Name,view.Source.Name)))
+            .Select(view=>SqlServerViewTranslator.Relation(Relation(schema,view.Source.Name,view.Name,
+                $"global::{typeNamespace}.Views.{FileName(schema.Name)}.{FileName(view.Name)}",view.Columns,true,managedImport)))).ToArray();
+    }
 
     private static CatalogScalarRoutine[] ScalarRelations(IReadOnlyList<SchemaName> schemas,string typeNamespace,string collation, bool staticOnly=false)=>
         schemas.SelectMany(schema=>schema.Routines.Where(static routine=>routine.Source.Kind==RoutineKind.ScalarFunction
@@ -104,9 +114,9 @@ public static partial class CSharpDatabaseGenerator{
                     .Select(parameter=>SqlServerRoutineCompiler.ExpressionType(parameter.Type,collation)).ToArray(),
                 SqlServerRoutineCompiler.ExpressionType(routine.Source.ReturnType!,collation)))).ToArray();
 
-    private static void TranslateReaderRoutines(IViewTranslator translator,DatabaseCatalog catalog,IReadOnlyList<SchemaName> schemas,string typeNamespace,string databaseName){
+    private static void TranslateReaderRoutines(IViewTranslator translator,DatabaseCatalog catalog,IReadOnlyList<SchemaName> schemas,string typeNamespace,string databaseName,IReadOnlyList<CatalogRelation>? views=null){
         if(catalog.DefaultCollation is not{} collation){return;}
-        var relations=RoutineTableRelations(schemas,typeNamespace);
+        CatalogRelation[] relations=[..RoutineTableRelations(schemas,typeNamespace),..views??[]];
         int previous;
         do{
             previous=ScalarRelations(schemas,typeNamespace,collation).Length;
@@ -130,6 +140,7 @@ public static partial class CSharpDatabaseGenerator{
                             if(table.ColumnTypes is{} types){
                                 routine.Columns=routine.Columns.Select((column,index)=>column with{Source=column.Source with{Type=types[index]}}).ToArray();
                             }
+                            routine.ReturnsUniqueRows=table.ReturnsUniqueRows;
                             routine.HasMultiStatementTableBody=table.HasStatements;
                             routine.InlineTableFunctionSchemaBinding=table.SchemaBinding;
                             routine.NativeTableFunction=table.IsNative;
@@ -138,7 +149,7 @@ public static partial class CSharpDatabaseGenerator{
                             continue;
                     }
                     routine.ReaderBody=body;
-                    if(body is null){routine.ReaderDiagnostic=diagnostic;}
+                    routine.ReaderDiagnostic=body is null?diagnostic:null;
                 }
             }
         }while(ScalarRelations(schemas,typeNamespace,collation).Length>previous);
@@ -215,11 +226,7 @@ public static partial class CSharpDatabaseGenerator{
         if(catalog.DefaultCollation is not{} collation||!schemas.Any(static schema=>schema.Routines.Any(static routine=>
             routine.Source is{Kind:RoutineKind.StoredProcedure,Definition:not null,CreatedBySchemaPublisher:false}))){return result;}
         const string path="Procedures/Procedures.cs";
-        var emitted=translatedViews.Select(view=>(view.SourceSchema,view.SourceName)).ToHashSet();
-        var relations=RoutineTableRelations(schemas,typeNamespace).Concat(schemas.SelectMany(schema=>schema.Views
-            .Where(view=>emitted.Contains((schema.Source.Name,view.Source.Name)))
-            .Select(view=>SqlServerViewTranslator.Relation(Relation(schema,view.Source.Name,view.Name,
-                $"global::{typeNamespace}.Views.{FileName(schema.Name)}.{FileName(view.Name)}",view.Columns,true,managedImport))))).ToArray();
+        CatalogRelation[] relations=[..RoutineTableRelations(schemas,typeNamespace),..RoutineViewRelations(schemas,typeNamespace,translatedViews,managedImport)];
         var source=Header().AppendLine("using global::Seamless.Linq;");
         var viewNamespaces=translatedViews.Select(static view=>view.DeclaringTypeName[..view.DeclaringTypeName.LastIndexOf('.')])
             .Distinct(StringComparer.Ordinal);

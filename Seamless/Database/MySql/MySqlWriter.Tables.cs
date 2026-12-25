@@ -13,9 +13,15 @@ internal sealed partial class MySqlWriter{
     // 版4の UUID。.NET の並びでは、版は8番目、種類は9番目のバイトに入る。
     private const string newIdentifier="UNHEX(CONCAT(HEX(RANDOM_BYTES(7)),'4',LEFT(HEX(RANDOM_BYTES(1)),1),ELT(1+FLOOR(RAND()*4),'8','9','A','B'),RIGHT(HEX(RANDOM_BYTES(8)),15)))";
 
-    /// <summary>CHECK の条件。</summary>
-    internal string Check(string schema,string table,IReadOnlyList<string> columns,SqlServerConstraintExpression expression)=>
-        this.InTable(schema,table,columns,expression,native=>this.Expression(native));
+    /// <summary>CHECK の条件。guarded は、SQL Server より多くの行を断る条件を足したか。</summary>
+    internal string Check(string schema,string table,IReadOnlyList<string> columns,SqlServerConstraintExpression expression,out bool guarded){
+        var added=this.guards=[];
+        try{
+            var text=this.InTable(schema,table,columns,expression,native=>this.Expression(native));
+            guarded=added.Count!=0;
+            return guarded?"("+text+") AND "+string.Join(" AND ",added.Distinct(StringComparer.Ordinal)):text;
+        }finally{this.guards=null;}
+    }
     /// <summary>計算列の式。</summary>
     internal string Computed(string schema,string table,IReadOnlyList<string> columns,SqlServerConstraintExpression expression,SqlTypeDescriptor type)=>
         this.InTable(schema,table,columns,expression,native=>this.ConvertTo(native,null,type));

@@ -22,6 +22,8 @@ internal sealed partial class OracleWriter(NativeTypeSource source,IReadOnlySet<
     private const int maximumNational=2000;
     private const int maximumText=4000;
     private const int maximumRaw=2000;
+    /// <summary>書き込むとトリガーが動く表。</summary>
+    internal IReadOnlySet<(string Schema,string Table)> Triggered{private get;init;}=new HashSet<(string,string)>();
     private NativeExpressionTypes types=new(source);
     private OracleTextStates states=null!;
     // 引数の書き方。
@@ -34,6 +36,8 @@ internal sealed partial class OracleWriter(NativeTypeSource source,IReadOnlySet<
     private bool exact;
     // 表の制約と既定値の中か。補助の関数を呼べない。
     private bool constraint;
+    // 制約と計算列の LIKE が、同じ答えに決まるための条件。表の制約として足す。
+    private readonly List<string> unsettled=[];
     internal override string Quote(string name){
         ArgumentException.ThrowIfNullOrWhiteSpace(name);
         if(name.Contains('\0',StringComparison.Ordinal)||name.Contains('"',StringComparison.Ordinal)){throw new NotSupportedException("Oracle の名前には、二重引用符を使えません。 "+name);}
@@ -47,9 +51,9 @@ internal sealed partial class OracleWriter(NativeTypeSource source,IReadOnlySet<
     private protected override bool Supports(SqlFeature feature)=>true;
     private protected override string As(string alias)=>" "+alias;
     private protected override string Parameter(string name)=>this.parameters.GetValueOrDefault(name)??throw new NotSupportedException("引数の型が決まらないため、Oracle の SQL には書けません。 "+name);
-    // 数が NULL や負のとき、Oracle は0行を返す。SQL Server と同じくエラーにする。
+    // 数が NULL や負のとき、Oracle は0行を返す。SQL Server と同じくエラーにする。手続きの中の文では、作った関数をじかに書くと ORA-62550 になる。
     private protected override (string Before,string After) RowLimit(string count,bool percent)=>
-        (""," FETCH FIRST "+(count.All(static character=>char.IsAsciiDigit(character)||character=='.')?count:this.Support("row_count",count))+(percent?" PERCENT":"")+" ROWS ONLY");
+        (""," FETCH FIRST "+(count.All(static character=>char.IsAsciiDigit(character)||character=='.')?count:"(SELECT "+this.Support("row_count",count)+" FROM dual)")+(percent?" PERCENT":"")+" ROWS ONLY");
     private protected override string NullOrder(bool descending)=>descending?" NULLS LAST":" NULLS FIRST";
     private string Support(string name,params string[] arguments)=>this.Owner(this.schema)+"."+OracleSupport.Package+"."+name+"("+string.Join(",",arguments)+")";
 
@@ -151,6 +155,7 @@ internal sealed partial class OracleWriter(NativeTypeSource source,IReadOnlySet<
         this.types=new(source);
         this.states=new(source,this.types,filled);
         (this.schema,this.exact,this.constraint,this.groupKeys)=(schema,false,false,null);
+        this.unsettled.Clear();
         this.parameters.Clear();
         foreach(var input in inputs){
             this.types.Variables[input.Name]=ParameterType(input);
@@ -334,7 +339,7 @@ internal sealed partial class OracleWriter(NativeTypeSource source,IReadOnlySet<
             if(actual.Zip(common).All(static pair=>Type(pair.First.Type)==Type(pair.Second.Type))){return sql;}
             var list=columns.Select((name,index)=>{
                 var text=this.Quote(name);
-                return Type(actual[index].Type)==Type(common[index].Type)?text:this.Typed(this.ConvertValue(new NativeColumnExpression(name),text,actual[index].Type,common[index].Type,actual[index].State),common[index].Type)+" AS "+text;
+                return Type(actual[index].Type)==Type(common[index].Type)?text:this.Typed(this.ConvertValue(this.types.Add(new NativeColumnExpression(name),actual[index].Type),text,actual[index].Type,common[index].Type,actual[index].State),common[index].Type)+" AS "+text;
             });
             return "SELECT "+string.Join(",",list)+" FROM ("+sql+")"+this.As(this.RowAlias("s"));
         }

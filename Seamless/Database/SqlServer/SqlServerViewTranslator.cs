@@ -14,7 +14,7 @@ public sealed class SqlServerViewTranslator:IViewTranslator{
     // 訳の規則を変えたら上げる(生成物の指紋に入る)。
     public string Version{
         get{
-            var version="SqlViewTranslator-20";
+            var version="SqlViewTranslator-21";
             if(Enabled(SqlViewTranslator.ExpandViewPredicateSwitch)){version+="|ExpandedViewPredicate";}
             if(Enabled(SqlViewTranslator.EarlyIntegerJoinPredicateSwitch)){version+="|EarlyIntegerJoinPredicate";}
             if(Enabled(SqlViewTranslator.ImportedLeftPrimaryKeySwitch)){version+="|ImportedLeftPrimaryKey";}
@@ -82,13 +82,19 @@ public sealed class SqlServerViewTranslator:IViewTranslator{
     TranslatedTableFunction IViewTranslator.TableFunction(RoutineCatalog routine,IReadOnlyList<ColumnCatalog> columns,TranslationCatalog catalog,
         IReadOnlyDictionary<string,string> parameterNames,string rowType)=>SqlServerTableFunctionTranslator.Translate(routine,columns,catalog,parameterNames,rowType);
     TranslatedProcedure? IViewTranslator.Procedure(RoutineCatalog routine,TranslationCatalog catalog,IReadOnlyDictionary<string,string> parameterNames,
-        bool observed,out string reason)=>ProcedureTranslator.Translate(routine,catalog,parameterNames,observed,out reason);
-    HashSet<(string Schema,string Name)> IViewTranslator.ObservedProcedures(DatabaseCatalog catalog)=>ProcedureTranslator.ObservedProcedures(catalog);
+        bool observed,out string reason)=>ProcedureTranslator.Translate(routine,catalog,this.source,parameterNames,observed,out reason);
+    // 手続きの変換が、主キーと、文が読む表・書く表を調べる目録。生成器は、手続きを訳す前に必ず ObservedProcedures を呼ぶ。
+    private SourceDatabase? source;
+    HashSet<(string Schema,string Name)> IViewTranslator.ObservedProcedures(DatabaseCatalog catalog){
+        this.source=new(catalog);
+        return ProcedureTranslator.ObservedProcedures(catalog);
+    }
     IEnumerable<(string Code,string Difference)> IViewTranslator.ProcedureDifferences(RoutineCatalog routine){
         var differences=ProcedureTranslator.Differences(routine.Definition!);
         if(differences.StopsOnError){yield return ("PROCEDURE_STOPS_ON_ERROR","元の手続きは、エラーの後も次の文へ進みます。変換後は、エラーが起きた所で止まります。");}
         if(differences.FailsOnComputationError){yield return ("PROCEDURE_FAILS_ON_COMPUTATION_ERROR","元の手続きは、失敗した計算を NULL にして続けます。変換後は、エラーになります。");}
         if(differences.DroppedLockHints){yield return ("PROCEDURE_DROPPED_LOCK_HINTS","ロックの指定は、結果に影響しないため外しました。");}
+        if(differences.UnorderedCursor){yield return ("PROCEDURE_UNORDERED_CURSOR","並べ替えの無いカーソルがあります。行を読む順番は、元の手続きでも変換後でも決まっていません。");}
     }
     // 対象外の手続きに何が含まれているかを、利用者が読める言葉で並べる。
     string IViewTranslator.OmittedProcedureReason(RoutineCatalog routine,string reason){
@@ -124,7 +130,7 @@ public sealed class SqlServerViewTranslator:IViewTranslator{
                 IsFixedText=column.Type.TextBufferType is not null,
                 IsXmlValue=column.Type.RuntimeType==typeof(SqlXmlValue)
             }).ToArray(),relation.IsView){
-                IntegralPrimaryKey=relation.IntegralPrimaryKey
+                IntegralPrimaryKey=relation.IntegralPrimaryKey,PrimaryKey=relation.PrimaryKey
             };
 
     // 取込の目録の型(SQL Server の型名は SqlTypeName、文字列の長さは文字数、max は長さ無し)を翻訳器の型にする。
@@ -155,7 +161,7 @@ public sealed class SqlServerViewTranslator:IViewTranslator{
         };
         if(rewrite is not null){list.Add(new("Rewrite",rewrite));}
         list.Add(new("ManualCSharp","C# のビューを手で書く。下書きの中身を、元の定義と同じ結果になるように書く。",
-            $"// 元の定義(T-SQL)\n// {definition.Replace("\r\n","\n").Replace("\n","\n// ")}\npublic static partial class {schemaIdentifier}ManualViews{{\n    extension({readerType} q){{\n        public global::Seamless.Collections.ISet<行の型> {target.View.Name}=>throw new global::System.NotImplementedException();\n    }}\n}}"));
+            $"// 元の定義(T-SQL)\n// {definition.Replace("\r\n","\n").Replace("\n","\n// ")}\npublic static partial class {schemaIdentifier}ManualViews{{\n    extension({readerType} q){{\n        public global::System.Collections.Generic.IEnumerable<行の型> {target.View.Name}=>throw new global::System.NotImplementedException();\n    }}\n}}"));
         return list;
     }
 }

@@ -15,6 +15,10 @@ internal sealed partial class PostgreSqlWriter(NativeTypeSource source):SqlWrite
     // 名前の長さの上限(バイト数)。PostgreSQL は、超えた分を黙って切る。
     private const int maximumNameBytes=63;
     private NativeExpressionTypes types=new(source);
+    /// <summary>書き込むとトリガーが動く表。</summary>
+    internal IReadOnlySet<(string Schema,string Table)> Triggered{get;init;}=new HashSet<(string Schema,string Table)>();
+    /// <summary>利用者が書き出しから外した、ビューや手続きの名前。</summary>
+    internal IReadOnlySet<string> Excluded{get;init;}=new HashSet<string>();
     // 引数の書き方。
     private readonly Dictionary<string,string> parameters=new(StringComparer.OrdinalIgnoreCase);
     // まとめた結果の中で、文字のキーを書き換える先。
@@ -26,7 +30,8 @@ internal sealed partial class PostgreSqlWriter(NativeTypeSource source):SqlWrite
         }
         return "\""+name.Replace("\"","\"\"",StringComparison.Ordinal)+"\"";
     }
-    internal override string Relation(string schema,string name)=>this.Quote(schema)+"."+this.Quote(name);
+    // スキーマの名前が空なら、手続きの中だけの表。
+    internal override string Relation(string schema,string name)=>schema.Length==0?this.WorkRelation(name):this.Quote(schema)+"."+this.Quote(name);
     internal override IReadOnlyList<string> Prerequisites(IEnumerable<string> statements)=>PostgreSqlSupport.Statements(statements);
     internal override IEnumerable<string> Schemas(IEnumerable<string> names)=>names.Select(name=>"CREATE SCHEMA IF NOT EXISTS "+this.Quote(name)+";");
     private protected override bool Supports(SqlFeature feature)=>true;
@@ -56,6 +61,8 @@ internal sealed partial class PostgreSqlWriter(NativeTypeSource source):SqlWrite
         };
     }
     private const string TinyInt=PostgreSqlSupport.Schema+".tinyint";
+    /// <summary>文字として比べ、変換できる型か。xml は、そのまま渡すことだけができる。</summary>
+    private static bool IsCharacters(SqlTypeDescriptor type)=>type.Name!="xml"&&SqlTypeRules.IsString(type);
     /// <summary>SQL Server の型に対応する PostgreSQL の型。</summary>
     internal static string Type(SqlTypeDescriptor type)=>type.Name switch{
         "bit"=>"boolean",
@@ -73,6 +80,7 @@ internal sealed partial class PostgreSqlWriter(NativeTypeSource source):SqlWrite
         "char" or "nchar"=>FormattableString.Invariant($"character({type.Length??1})"),
         "binary" or "varbinary" or "image"=>"bytea",
         "uniqueidentifier"=>"uuid",
+        "xml"=>"xml",
         "date"=>"date",
         "datetime"=>"timestamp(3)",
         "smalldatetime"=>"timestamp(0)",
@@ -85,8 +93,12 @@ internal sealed partial class PostgreSqlWriter(NativeTypeSource source):SqlWrite
     // ---- 定義 ----
     internal override string SelectOf(NativeQueryDefinition definition){
         this.Begin(definition.Parameters);
+        return this.Select(definition);
+    }
+    private string Select(NativeQueryDefinition definition){
+        var recursion=definition.Query.RecursiveCte is{} cte?this.Recursion(cte):"";
         this.returned=this.types.Query(definition.Query);
-        return base.SelectOf(definition);
+        return recursion+base.SelectOf(definition);
     }
     // 結果の列の型。表を返す関数の宣言に使う。
     private Dictionary<string,SqlTypeDescriptor?> returned=[];
@@ -120,12 +132,13 @@ internal sealed partial class PostgreSqlWriter(NativeTypeSource source):SqlWrite
         };
     }
     // PostgreSQL では、結果の列と同じ名前の引数を作れない。そのときだけ、引数の名前に元と同じ @ を付ける。
+    private string ParameterName(string name,IEnumerable<string> columns)=>this.Quote((columns.Contains(name)?"@":"")+name);
     private string ParameterList(IReadOnlyList<NativeParameter> inputs,IReadOnlyList<(string Name,string Type)> row){
         var items=new List<string>();
         for(var index=0;index<inputs.Count;index++){
             var parameter=inputs[index];
             var type=this.types.Variables[parameter.Name];
-            var text=(parameter.IsOutput?"INOUT ":"")+this.Quote((row.Any(column=>column.Name==parameter.Name)?"@":"")+parameter.Name)+" "+Type(type);
+            var text=(parameter.IsOutput?"INOUT ":"")+this.ParameterName(parameter.Name,row.Select(static column=>column.Name))+" "+Type(type);
             if(parameter.DefaultValue is{} value){
                 _=this.types.Of(value);
                 text+=" DEFAULT "+this.ConvertTo(value,null,type);
@@ -139,9 +152,13 @@ internal sealed partial class PostgreSqlWriter(NativeTypeSource source):SqlWrite
         return string.Join(",",items);
     }
     internal override IReadOnlyList<string> Routine(NativeQueryDefinition definition,string select){
-        if(definition.IsProcedure){return this.Procedure(definition,select);}
+        if(definition.IsProcedure){
+            // 呼び出す手続きを途中で書くことがある。書き終えたら、元の手続きの表へ戻す。
+            var enclosing=source.WorkTables;
+            source.WorkTables=definition.ProcedureStatements.IsDefault?[]:[..WorkTables(definition.ProcedureStatements)];
+            try{return this.Procedure(definition,select);}finally{source.WorkTables=enclosing;}
+        }
         if(!definition.IsView&&!definition.IsInlineTableFunction){throw new NotSupportedException("この定義は、PostgreSQL の形で書けません。");}
-        if(definition.Query.RecursiveCte is not null){throw new NotSupportedException("再帰の問い合わせは、まだ PostgreSQL の形で書けません。");}
         var name=this.Relation(definition.Schema,definition.Name);
         if(definition.IsView){return [this.View(name,definition,select)];}
         if(definition.Query.Stages.Any(static stage=>stage is NativeOrder)){throw new NotSupportedException("表を返す関数の行順序を保証できません。");}
@@ -149,13 +166,33 @@ internal sealed partial class PostgreSqlWriter(NativeTypeSource source):SqlWrite
         return ["CREATE FUNCTION "+name+"("+this.ParameterList(definition.Parameters,row)+") RETURNS TABLE("+this.ColumnTypes(row)+") LANGUAGE sql STABLE BEGIN ATOMIC "+select+"; END;"];
     }
     internal override IReadOnlyList<string> Scalar(NativeScalarFunction function){
-        if(function.DiagramFlags is not null||function.NativeSnapshotLanguage is not null||function.ExecuteAsOwner){throw new NotSupportedException("SQL Server にしか無い機能を使うため、ほかの製品の SQL には書けません。");}
-        if(!function.Statements.IsEmpty){throw new NotSupportedException("変数や分岐を使う関数は、まだ PostgreSQL の形で書けません。");}
+        if(function.DiagramFlags is not null){throw new NotSupportedException("SQL Server の図の機能があるかを数で返す関数です。PostgreSQL には、図の機能がありません。");}
+        if(function.NativeSnapshotLanguage is not null||function.ExecuteAsOwner){throw new NotSupportedException("SQL Server にしか無い機能を使うため、ほかの製品の SQL には書けません。");}
+        var type=NativeTypeSource.Parse(function.ReturnSqlType);
+        var stability=this.rule==TableRule.Function?" IMMUTABLE":" STABLE";
+        if(!function.Statements.IsEmpty){
+            this.BeginBody(function.Parameters);
+            this.indent=0;
+            this.Statements([..function.Statements.SelectMany(Steps)]);
+            this.indent=1;
+            _=this.types.Of(function.Result);
+            this.Line("RETURN "+Exact(this.ConvertTo(function.Result,null,type),type)+";");
+            return [Head()+" LANGUAGE plpgsql"+stability+" AS "+this.Body()];
+        }
         this.Begin(function.Parameters);
         _=this.types.Of(function.Result);
-        var type=NativeTypeSource.Parse(function.ReturnSqlType);
-        return ["CREATE FUNCTION "+this.Relation(function.Schema,function.Name)+"("+this.ParameterList(function.Parameters,[])+") RETURNS "+Type(type)
-            +" LANGUAGE sql STABLE RETURN "+Exact(this.ConvertTo(function.Result,null,type),type)+";"];
+        var result=Exact(this.ConvertTo(function.Result,null,type),type);
+        return [Head()+" LANGUAGE sql"+stability+" RETURN "+result+";"];
+
+        string Head()=>"CREATE FUNCTION "+this.Relation(function.Schema,function.Name)+"("+this.ParameterList(function.Parameters,[])+") RETURNS "+Type(type);
+        // 関数の文を、手続きの文と同じ並びに直す。
+        static IEnumerable<NativeScalarStatement> Steps(NativeScalarStatement statement)=>statement switch{
+            NativeScalarDeclare declaration=>[new NativeProcedureDeclare(declaration.Name,declaration.SqlType),new NativeScalarSet(declaration.Name,declaration.Initial)],
+            NativeScalarSelectAssignment{Query.Stages:[..,NativeSelect select]} assignment=>[new NativeProcedureAssignment(
+                new(assignment.Query,[..select.Columns.Select(static column=>new NativeColumnExpression(column.Name))]),assignment.Targets)],
+            NativeScalarIf branch=>[branch with{WhenTrue=[..branch.WhenTrue.SelectMany(Steps)],WhenFalse=[..branch.WhenFalse.SelectMany(Steps)]}],
+            _=>[statement]
+        };
     }
 
     // ---- 選ぶ列 ----
@@ -169,12 +206,12 @@ internal sealed partial class PostgreSqlWriter(NativeTypeSource source):SqlWrite
         var type=this.types.Get(expression);
         if(type==NativeExpressionTypes.Condition){throw new NotSupportedException("条件は、そのままでは結果の列にできません。");}
         text=Exact(text,type);
-        return SqlTypeRules.IsString(type)?text+" COLLATE "+PostgreSqlSupport.Collation(this.Collation(type)):text;
+        return IsCharacters(type)?text+" COLLATE "+PostgreSqlSupport.Collation(this.Collation(type)):text;
     }
     // 桁や長さを持つ型と、型の決まらない定数にだけ、型を書く。
     private static string Exact(string text,SqlTypeDescriptor type){
         var name=Type(type);
-        return type.Name is "decimal" or "money" or "smallmoney" or "datetime" or "datetime2" or "smalldatetime" or "null"||SqlTypeRules.IsString(type)?Cast(text,name):text;
+        return type.Name is "decimal" or "money" or "smallmoney" or "datetime" or "datetime2" or "smalldatetime" or "null"||IsCharacters(type)?Cast(text,name):text;
     }
     private static string Cast(string text,string type)=>text.EndsWith("::"+type,StringComparison.Ordinal)?text:text+"::"+type;
 
@@ -184,7 +221,7 @@ internal sealed partial class PostgreSqlWriter(NativeTypeSource source):SqlWrite
     private protected override string GroupValue(NativeExpression expression,NativeGroup? group){
         if(group is null){return base.GroupValue(expression,group);}
         var keys=new Dictionary<string,string>(StringComparer.Ordinal);
-        foreach(var key in group.Keys.Where(key=>SqlTypeRules.IsString(this.types.Get(key)))){
+        foreach(var key in group.Keys.Where(key=>IsCharacters(this.types.Get(key)))){
             var text=this.Expression(key);
             var value="any_value("+text+")";
             keys[text]=group.Rollup?"(CASE WHEN GROUPING("+this.GroupKey(key)+")=0 THEN "+value+" END)":value;
@@ -203,11 +240,12 @@ internal sealed partial class PostgreSqlWriter(NativeTypeSource source):SqlWrite
         var type=this.types.Get(expression);
         var key=this.RowKey(type,text,purpose);
         // 列の照合順序は、列に付いている。ほかの式は、ここで付ける。
-        return SqlTypeRules.IsString(type)&&(expression is not NativeColumnExpression||source.Catalog is null)?"("+key+" COLLATE "+PostgreSqlSupport.Collation(this.Collation(type))+")":key;
+        return IsCharacters(type)&&(expression is not NativeColumnExpression||source.Catalog is null)?"("+key+" COLLATE "+PostgreSqlSupport.Collation(this.Collation(type))+")":key;
     }
     private string RowKey(SqlTypeDescriptor type,string text,string purpose){
+        if(type.Name=="xml"){throw new NotSupportedException("xml は、値を比べられないため、"+purpose+"ことができません。");}
         if(SqlTypeRules.IsBinary(type)){throw new NotSupportedException("バイト列は、比べ方が製品で違うため、"+purpose+"ことができません。");}
-        return SqlTypeRules.IsString(type)&&!this.IsOrdinal(type)?"rtrim("+text+")":text;
+        return IsCharacters(type)&&!this.IsOrdinal(type)?"rtrim("+text+")":text;
     }
     /// <summary>大小を、文字の番号でなく UTF-16 の順で決める型か。補助文字の並ぶ位置が違う。</summary>
     private bool IsUtf16Order(SqlTypeDescriptor type)=>SqlTypeRules.IsUnicode(type)&&SqlCollation.Get(this.Collation(type)).IsBinary;
@@ -245,7 +283,7 @@ internal sealed partial class PostgreSqlWriter(NativeTypeSource source):SqlWrite
             if(actual.Select(static (type,_)=>type).Zip(common).All(static pair=>Type(pair.First)==Type(pair.Second))){return sql;}
             var list=columns.Select((name,index)=>{
                 var text=this.Quote(name);
-                return Type(actual[index])==Type(common[index])?text:Exact(this.ConvertValue(new NativeColumnExpression(name),text,actual[index],common[index]),common[index])+" AS "+text;
+                return Type(actual[index])==Type(common[index])?text:Exact(this.ConvertValue(this.types.Add(new NativeColumnExpression(name),actual[index]),text,actual[index],common[index]),common[index])+" AS "+text;
             });
             return "SELECT "+string.Join(",",list)+" FROM ("+sql+")"+this.As(this.RowAlias("s"));
         }
@@ -258,5 +296,5 @@ internal sealed partial class PostgreSqlWriter(NativeTypeSource source):SqlWrite
     }
     // PostgreSQL の ORDER BY では、結果の列の名前を式の中で使えない。文字の列で並べるときは、外側で並べる。
     private protected override string Ordered(string sql,string[] columns,IReadOnlyList<NativeOrdering> orders)=>
-        orders.Any(order=>SqlTypeRules.IsString(this.types.Get(order.Expression)))?"SELECT "+this.ColumnList(columns)+" FROM ("+sql+")"+this.As(this.RowAlias("o"))+this.Order(orders):base.Ordered(sql,columns,orders);
+        orders.Any(order=>IsCharacters(this.types.Get(order.Expression)))?"SELECT "+this.ColumnList(columns)+" FROM ("+sql+")"+this.As(this.RowAlias("o"))+this.Order(orders):base.Ordered(sql,columns,orders);
 }

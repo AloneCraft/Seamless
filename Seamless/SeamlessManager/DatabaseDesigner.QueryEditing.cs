@@ -30,7 +30,7 @@ public static partial class DatabaseDesigner{
             var row="public readonly record struct @"+rowName+"("+string.Join(", ",columns.Select(column=>column.Type+" @"+column.Name))+");";
             definition=WriteNewFile(definition,folder+rowName+".cs",[],ns,"public static partial class @"+rowClass+"{\n"+row+"\n}");
             var fullName="global::"+ns+".@"+rowClass+".@"+rowName;
-            returnType=SetTypePrefix+fullName+">";
+            returnType=RowCollectionPrefix(query.AllowsDuplicates)+fullName+">";
             if(expression?.IsKind(SyntaxKind.DefaultLiteralExpression)==true){replacement=SyntaxFactory.ParseExpression(EmptyResult(fullName));}
         }else if(previousResult is not null&&expression is not null){
             var fullName=previousResult.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat);

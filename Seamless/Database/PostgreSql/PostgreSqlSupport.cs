@@ -1,5 +1,6 @@
 using System.Collections.Immutable;
 using System.Text.RegularExpressions;
+using Seamless.Database.SqlServer.Functions;
 
 namespace Seamless.Database.PostgreSql;
 
@@ -9,8 +10,9 @@ namespace Seamless.Database.PostgreSql;
 /// </summary>
 internal static partial class PostgreSqlSupport{
     internal const string Schema="seamless";
+    internal const string UpdatedColumns="seamless_trigger.updated";
     private const string Immutable=" LANGUAGE plpgsql IMMUTABLE STRICT PARALLEL SAFE AS $$\n";
-    // 並びの順に作れば、使う物が先にできる。
+    // 並びの順に作れば、使う物が先にできる。文字の検索の関数は、この後に作る。
     private static readonly ImmutableArray<(string Name,string Definition)> objects=[
         ("tinyint","CREATE DOMAIN seamless.tinyint AS smallint CONSTRAINT tinyint_range CHECK (VALUE BETWEEN 0 AND 255);"),
         // 文字数は UTF-16 の数え方。絵文字などは2と数える。
@@ -51,27 +53,6 @@ internal static partial class PostgreSqlSupport{
                 IF seamless.utf16_length(value)=char_length(value) THEN RETURN value; END IF;
                 RETURN (SELECT string_agg(CASE WHEN ascii(item)>65535 THEN chr(983040+(ascii(item)-65536)/1024)||chr(1048576+(ascii(item)-65536)%1024) ELSE item END,'' ORDER BY place)
                     FROM string_to_table(value COLLATE "C",NULL) WITH ORDINALITY AS part(item,place));
-            END $$;
-            """),
-        ("charindex","CREATE FUNCTION seamless.charindex(pattern text,value text,start integer DEFAULT 1) RETURNS integer"+Immutable
-            +"""
-            DECLARE
-                skipped integer:=greatest(start,1)-1;
-                rest text;
-                place integer;
-            BEGIN
-                IF pattern='' THEN RETURN 0; END IF;
-                rest:=CASE WHEN skipped=0 THEN value ELSE seamless.utf16_substring(value,skipped+1,2147483647-skipped) END;
-                place:=strpos(rest,pattern);
-                IF place=0 THEN RETURN 0; END IF;
-                RETURN skipped+seamless.utf16_length(left(rest,place-1))+1;
-            END $$;
-            """),
-        ("like_pattern","CREATE FUNCTION seamless.like_pattern(value text) RETURNS text"+Immutable
-            +"""
-            BEGIN
-                IF strpos(value COLLATE "C",'[')>0 THEN RAISE EXCEPTION 'LIKE の [ ] の指定は、PostgreSQL にはありません。' USING ERRCODE='feature_not_supported'; END IF;
-                RETURN value;
             END $$;
             """),
         ("to_bigint","CREATE FUNCTION seamless.to_bigint(value text) RETURNS bigint"+Immutable
@@ -193,23 +174,102 @@ internal static partial class PostgreSqlSupport{
                 ELSE extract(epoch FROM date_trunc(part,last)-date_trunc(part,first))/CASE part WHEN 'hour' THEN 3600 WHEN 'minute' THEN 60 WHEN 'second' THEN 1 WHEN 'milliseconds' THEN 0.001 END
             END;
             """),
+        // 再帰の問い合わせの、次の段の番号。上限を超えた段に行があれば、SQL Server と同じ文で止める。
+        ("next_depth","CREATE FUNCTION seamless.next_depth(value integer,longest integer) RETURNS integer"+Immutable
+            +"""
+            BEGIN
+                IF value>=longest THEN
+                    RAISE EXCEPTION USING MESSAGE=format('The maximum recursion %s has been exhausted before statement completion.',longest),DETAIL='Number 530, State 1';
+                END IF;
+                RETURN value+1;
+            END $$;
+            """),
+        // JSON の読み方は、C# の JsonFunctions と同じ。根はオブジェクトか配列だけで、深さは128まで。
+        ("check_json","CREATE FUNCTION seamless.check_json(value text) RETURNS boolean"+Immutable
+            +"""
+            DECLARE
+                -- 比べ方の付いた値を正規表現で読むため、文字の番号で比べる決まりに直す。
+                shape text COLLATE "C":=value;
+            BEGIN
+                IF value IS NOT JSON OBJECT AND value IS NOT JSON ARRAY THEN RETURN false; END IF;
+                -- 1回ごとに、いちばん内側の組が1段だけ消える。
+                shape:=translate(regexp_replace(regexp_replace(shape,'"(\\.|[^"\\])*"','','g'),'[^][{}]','','g'),'{}','[]');
+                FOR depth IN 1..128 LOOP
+                    EXIT WHEN shape='';
+                    shape:=replace(shape,'[]','');
+                END LOOP;
+                IF shape<>'' THEN RAISE EXCEPTION 'JSON の入れ子が、128段を超えています。' USING ERRCODE='invalid_json_text'; END IF;
+                RETURN true;
+            END $$;
+            """),
+        ("is_json","CREATE FUNCTION seamless.is_json(value text) RETURNS integer LANGUAGE sql IMMUTABLE STRICT PARALLEL SAFE\nRETURN seamless.check_json(value)::integer;"),
+        // 同じ名前が2つ以上あれば、最初の物を読む。値と、オブジェクトか配列とは、読む関数が違う。
+        ("json_property","CREATE FUNCTION seamless.json_property(value text,property text,fragment boolean) RETURNS text"+Immutable
+            +"""
+            DECLARE
+                found json;
+                result text;
+            BEGIN
+                IF NOT seamless.check_json(value) THEN RAISE EXCEPTION 'JSON の形が正しくありません。' USING ERRCODE='invalid_json_text'; END IF;
+                IF value IS JSON ARRAY THEN RETURN NULL; END IF;
+                SELECT item.value INTO found FROM json_each(value::json) WITH ORDINALITY AS item(key,value,place) WHERE item.key COLLATE "C"=property ORDER BY item.place LIMIT 1;
+                IF found IS NULL OR fragment<>(json_typeof(found) IN('object','array')) THEN RETURN NULL; END IF;
+                IF fragment THEN RETURN found::text; END IF;
+                result:=found#>>'{}';
+                RETURN CASE WHEN seamless.utf16_length(result)<=4000 THEN result END;
+            END $$;
+            """),
+        // TRY_CONVERT(datetime2,…,126)。日時にならない文字は NULL。日時かもしれないが読み方を確かめていない形は、違う答えを返さず止まる。
+        ("try_iso_timestamp","CREATE FUNCTION seamless.try_iso_timestamp(value text) RETURNS timestamp"+Immutable
+            +"""
+            DECLARE
+                input text COLLATE "C":=value;
+                part text[];
+                word text COLLATE "C";
+            BEGIN
+                IF input ~ '^ *$' THEN RETURN timestamp '1900-01-01'; END IF;
+                part:=regexp_match(input,'^ *(\d{4})-(\d\d)-(\d\d)(?:T(\d\d):(\d\d):(\d\d)(?:\.(\d{1,7}))?(Z|[+-]\d\d:\d\d)?)? *$');
+                IF part IS NOT NULL THEN
+                    IF part[1]='0000' OR part[4]::integer>23 OR part[5]::integer>59 OR part[6]::integer>59 THEN RETURN NULL; END IF;
+                    IF length(part[8])=6 THEN
+                        IF substr(part[8],5)::integer>59 OR substr(part[8],2,2)::integer*60+substr(part[8],5)::integer>840 THEN RETURN NULL; END IF;
+                        IF part[1] IN('0001','9999') THEN RAISE EXCEPTION '日時の範囲の端で、時差の付いた日時は読めません。' USING ERRCODE='feature_not_supported'; END IF;
+                    END IF;
+                    IF substr(part[7],7) NOT IN('','0') THEN RAISE EXCEPTION '日時の7桁目が 0 ではありません。PostgreSQL の日時は6桁までです。' USING ERRCODE='feature_not_supported'; END IF;
+                    BEGIN
+                        RETURN make_timestamp(part[1]::integer,part[2]::integer,part[3]::integer,coalesce(part[4]::integer,0),coalesce(part[5]::integer,0),coalesce(part[6]::integer,0))
+                            +coalesce(rpad(substr(part[7],1,6),6,'0')::integer,0)*interval '1 microsecond';
+                    EXCEPTION WHEN datetime_field_overflow THEN RETURN NULL; END;
+                END IF;
+                IF input !~ '[0-9]' AND input ~ '[!-~]' OR input ~ '[^0-9A-Za-z/.:,+\u0009-\u000D \u0085\u00A0\u1680\u2000-\u200A\u2028\u2029\u202F\u205F\u3000-]' THEN RETURN NULL; END IF;
+                FOR word IN SELECT upper(item.found[1]) FROM regexp_matches(input,'[A-Za-z]+','g') AS item(found) LOOP
+                    IF word !~ '^(T|Z|GMT|[AP]M?|JAN(UARY)?|FEB(RUARY)?|MAR(CH)?|APR(IL)?|MAY|JUNE?|JULY?|AUG(UST)?|SEP(TEMBER)?|OCT(OBER)?|NOV(EMBER)?|DEC(EMBER)?)$' THEN RETURN NULL; END IF;
+                END LOOP;
+                RAISE EXCEPTION '日時のこの書き方は、PostgreSQL で同じ読み方にできません。 %',value USING ERRCODE='feature_not_supported';
+            END $$;
+            """),
+        // トリガーの UPDATE(列) のための印。更新する文に書かれた列の番号を、すぐ後に動くトリガーへ渡す。
+        ("mark_updated","CREATE FUNCTION seamless.mark_updated() RETURNS trigger LANGUAGE plpgsql AS $$\nBEGIN\n"
+            +"    PERFORM pg_catalog.set_config('"+UpdatedColumns+"',concat(coalesce(nullif(pg_catalog.current_setting('"+UpdatedColumns+"',true),''),','),TG_ARGV[0],','),true);\n    RETURN NULL;\nEND $$;"),
     ];
     private static readonly Regex Reference=References();
     private static readonly Regex Collations=CollationReferences();
     internal static string Collation(string name)=>Schema+".\""+name+"\"";
+    /// <summary>同じ言葉の、大文字と小文字、アクセントを区別する照合順序。</summary>
+    internal static string CasedCollation(string name)=>Collation(name.IndexOf("_CI_A",StringComparison.OrdinalIgnoreCase) is>=0 and var place?name[..place]+"_CS_AS"+name[(place+6)..]:name);
     /// <summary>文の中で使う補助の物を作る文。使う物が無ければ空。</summary>
     internal static IReadOnlyList<string> Statements(IEnumerable<string> statements){
         var used=new HashSet<string>(StringComparer.Ordinal);
         var collations=new SortedSet<string>(StringComparer.Ordinal);
         foreach(var statement in statements){Read(statement);}
         if(used.Count==0&&collations.Count==0){return [];}
-        return ["CREATE SCHEMA seamless;",..collations.Select(CreateCollation),..objects.Where(item=>used.Contains(item.Name)).Select(static item=>item.Definition)];
+        return ["CREATE SCHEMA seamless;",..collations.Select(CreateCollation),..objects.Where(item=>used.Contains(item.Name)).Select(static item=>item.Definition),..texts.Where(item=>used.Contains(item.Name)).Select(static item=>item.Definition())];
 
         void Read(string text){
             foreach(Match match in Collations.Matches(text)){collations.Add(match.Groups[1].Value);}
             foreach(Match match in Reference.Matches(text)){
                 var name=match.Groups[1].Value;
-                if(objects.FirstOrDefault(item=>item.Name==name) is{Definition:{} definition}&&used.Add(name)){Read(definition);}
+                if((objects.FirstOrDefault(item=>item.Name==name).Definition??texts.FirstOrDefault(item=>item.Name==name).Definition?.Invoke()) is{} definition&&used.Add(name)){Read(definition);}
             }
         }
     }
@@ -219,16 +279,19 @@ internal static partial class PostgreSqlSupport{
         if(upper=="ORDINAL"||upper.Contains("_BIN",StringComparison.Ordinal)){return "CREATE COLLATION "+Collation(name)+" (provider=libc,locale='C');";}
         var language=upper.StartsWith("JAPANESE",StringComparison.Ordinal)?"ja-JP"
             :upper.StartsWith("LATIN1_GENERAL",StringComparison.Ordinal)||upper.StartsWith("SQL_LATIN1_GENERAL_CP1_",StringComparison.Ordinal)?"en-US":null;
-        var level=(upper.Contains("_CI_AS",StringComparison.Ordinal),upper.Contains("_CI_AI",StringComparison.Ordinal),upper.Contains("_CS_AS",StringComparison.Ordinal),
-            upper.Contains("_KS",StringComparison.Ordinal)||upper.Contains("_WS",StringComparison.Ordinal)) switch{
-                (true,_,_,false)=>"ks-level2",
-                (_,true,_,false)=>"ks-level1",
-                (_,_,true,false)=>"ks-level2-kc-true",
-                (_,_,true,true) when upper.Contains("_KS_WS",StringComparison.Ordinal)=>"ks-level3",
-                _=>null
-            };
+        var (kana,width)=(upper.Contains("_KS",StringComparison.Ordinal),upper.Contains("_WS",StringComparison.Ordinal));
+        var level=upper.Contains("_CS_AS",StringComparison.Ordinal)?"ks-level3":kana||width?null
+            :upper.Contains("_CI_AS",StringComparison.Ordinal)?"ks-level2":upper.Contains("_CI_AI",StringComparison.Ordinal)?"ks-level1":null;
         if(language is null||level is null){throw new NotSupportedException("同じ比べ方の照合順序を PostgreSQL に作れません。 "+name);}
-        return "CREATE COLLATION "+Collation(name)+" (provider=icu,locale='"+language+"-u-"+level+"',deterministic=false);";
+        var rules=level=="ks-level3"?CollationRules(kana,width):"";
+        if(upper.EndsWith("_NOPAD",StringComparison.Ordinal)){
+            // 形の違う引用符を、元の引用符のすぐ後ろに並ぶ別の文字とする(SqlCollation と同じ)。rules を付けると locale の強さの設定は使われないので、rules の中に書く。
+            rules="[strength "+level[^1]+"]"+rules+"&\\'"+string.Concat(SqlCollation.SingleQuotes.Select(static quote=>"<"+quote))+"&\\\""+string.Concat(SqlCollation.DoubleQuotes.Select(static quote=>"<"+quote));
+        }
+        var create="CREATE COLLATION "+Collation(name)+" (provider=icu,locale='"+language+"-u-"+level+"',"+(rules.Length==0?"":"rules='"+rules.Replace("'","''",StringComparison.Ordinal)+"',")+"deterministic=false);";
+        if(rules.Length==0||level=="ks-level3"){return create;}
+        // PostgreSQL 18 は、rules のある照合順序で強さの設定を使わず、a と A が違う文字になる。違う答えを返さないように、作った物を確かめて止める。
+        return "DO $$ BEGIN\n    "+create+"\n    IF 'a'<>'A' COLLATE "+Collation(name)+" THEN RAISE EXCEPTION '照合順序 "+name+" と同じ比べ方を、この版の PostgreSQL に作れません。PostgreSQL 19 以上へ書き出してください。' USING ERRCODE='feature_not_supported'; END IF;\nEND $$;";
     }
     [GeneratedRegex(@"\bseamless\.([a-z_0-9]+)",RegexOptions.CultureInvariant)]private static partial Regex References();
     [GeneratedRegex("\\bseamless\\.\"([A-Za-z0-9_]+)\"",RegexOptions.CultureInvariant)]private static partial Regex CollationReferences();

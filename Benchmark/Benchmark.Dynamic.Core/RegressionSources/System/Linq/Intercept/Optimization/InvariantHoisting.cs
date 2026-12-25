@@ -128,9 +128,15 @@ public sealed class InvariantHoisting:OptimizationTestBase {
     }
 
     [Fact, Trait("Category","Unit")]
-    public static void PartialExpressionKeepsMethodAndMutableCaptureEvaluationAtLambdaUse() {
+    public static void PartialExpressionHoistsUnmarkedCallAndKeepsNoHoistCallAndMutableCapture() {
+        // 印の無い呼び出しは副作用が無いとみなし、最初に値が要る時に1回だけ評価する。
         mutatingCallCount=0;
         AssertSequenceEqual([8,9,10,11,12],MutatingPartialInvariantOptimized());
+        Assert.Equal(1,mutatingCallCount);
+
+        // .NoHoist を付けた呼び出しは、要素ごとに評価する。
+        mutatingCallCount=0;
+        AssertSequenceEqual([8,9,10,11,12],MutatingPartialInvariantNoHoistOptimized());
         Assert.Equal(Outer().Length,mutatingCallCount);
 
         mutatingCallCount=0;
@@ -259,6 +265,10 @@ public sealed class InvariantHoisting:OptimizationTestBase {
     [global::Seamless.FLinq.LinqIntercept(true,global::Seamless.FLinq.LinqInstrumentation.Counter)]
     private static List<int> MutatingPartialInvariantOptimized() =>
         Outer().Select(p => p+MutatingValue()).ToList();
+
+    [global::Seamless.FLinq.LinqIntercept(true,global::Seamless.FLinq.LinqInstrumentation.Counter)]
+    private static List<int> MutatingPartialInvariantNoHoistOptimized() =>
+        Outer().Select(p => p+MutatingValue().NoHoist).ToList();
 
     [global::Seamless.FLinq.LinqIntercept(false,global::Seamless.FLinq.LinqInstrumentation.Counter)]
     private static List<int> MutatingPartialInvariantNoOptimized() =>

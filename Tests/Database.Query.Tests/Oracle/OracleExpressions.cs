@@ -67,10 +67,11 @@ public sealed class OracleExpressions(ITestOutputHelper output){
         // 断る理由が式そのものにあることを確かめるため、元の値は書けることを先に見る。
         Assert.Contains("N'abc'",Write(text),StringComparison.Ordinal);
         Assert.Contains("TIMESTAMP",Write(moment),StringComparison.Ordinal);
-        // 絵文字を1文字と数える照合順序との違いは、_ だけに出る。変数の形は、_ があるかが分からない。
+        // 見た目の1文字が2つ以上の文字になる値は、補助の関数で比べる。
         NativeExpression Emoji(NativeExpression form)=>new NativeSqlOperator("Case",[new NativeSqlOperator("Like",[Function("LTRIM",text),form,Constant("Latin1_General_100_CI_AS_SC"),Constant(null)]),Constant(1),Constant(0)]);
         Assert.Contains(" LIKE N'a%'",Write(Emoji(Constant("a%"))),StringComparison.Ordinal);
-        foreach(var expression in refused.Concat([Emoji(Constant("a_")),Emoji(Function("RTRIM",text))])){
+        foreach(var form in new NativeExpression[]{Constant("a_"),Function("RTRIM",text)}){Assert.Contains(".like_text(",Write(Emoji(form)),StringComparison.Ordinal);}
+        foreach(var expression in refused){
             var error=Assert.Throws<NotSupportedException>(()=>Write(expression));
             Assert.NotEmpty(error.Message);
             output.WriteLine(error.Message);
@@ -155,6 +156,14 @@ public sealed class OracleExpressions(ITestOutputHelper output){
         this.Add("datetime2(7)→varchar 121",Convert("varchar(40)",Convert("datetime2(7)",value),121),()=>ConversionFunctions.DateTimeToString(moment,SqlTemporalType.DateTime2,121,7));
         this.Add("datetime2→date",Convert("date",value),()=>DateOnly.FromDateTime(moment));
         this.Add("datetime2→datetime",Convert("datetime",value),()=>SqlTemporal.ToDateTime(moment));
+        // datetime の時刻は 1/300 秒ごと。見える 3 桁より先も、SQL Server は 1/300 秒の値で移す。
+        foreach(var scale in new byte[]{0,3,4,5,6,7}){
+            foreach(var visible in new[]{"000","003","007","120","123","127","997"}){
+                var source=DateTime.Parse("2024-12-31T23:59:59."+visible,CultureInfo.InvariantCulture);
+                this.Add(FormattableString.Invariant($"datetime .{visible}→datetime2({scale})"),Convert(FormattableString.Invariant($"datetime2({scale})"),Convert("datetime",Constant("2024-12-31T23:59:59."+visible))),
+                    ()=>SqlTemporal.ToDateTime2(source,scale,SqlTemporalType.DateTime));
+            }
+        }
         this.Add("datetime2(3)→datetime2(0)",Convert("datetime2(0)",Convert("datetime2(3)",Constant("2024-02-29T12:30:15.500"))),static ()=>new DateTime(2024,2,29,12,30,16));
         foreach(var (name,part) in new[]{("year",SqlDatePart.Year),("quarter",SqlDatePart.Quarter),("month",SqlDatePart.Month),("dayofyear",SqlDatePart.DayOfYear),("day",SqlDatePart.Day),("hour",SqlDatePart.Hour),("minute",SqlDatePart.Minute),("second",SqlDatePart.Second),("millisecond",SqlDatePart.Millisecond),("iso_week",SqlDatePart.IsoWeek)}){
             this.Add("DATEPART "+name,Dated("DATEPART",name,value),()=>DateAndTimeFunctions.DatePart(null!,part,moment));

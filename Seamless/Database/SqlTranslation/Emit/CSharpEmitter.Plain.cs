@@ -64,7 +64,7 @@ internal sealed partial class CSharpEmitter{
                 var any=inSubquery.Negated!=truth;
                 var match=any?this.Compare("Equal",inSubquery.Value,item,inSubquery.Collation,context,inner).Code
                     :this.EqualOrUnknown(inSubquery.Value,item,inSubquery.Collation,context,inner).Code;
-                return Bool($"{(any?"":"!")}{Enumerable}.Any({source}.Where({y}=>{match}))",any?Primary:Unary);
+                return Bool($"{(any?"":"!")}{Enumerable}.Any({Step(source,this.Repeats(inSubquery.Query),"Where",$"{y}=>{match}")})",any?Primary:Unary);
             }
             case BoundExists exists:{
                 var source=this.Filtered(exists.Query,context,out _);
@@ -188,9 +188,7 @@ internal sealed partial class CSharpEmitter{
         var name=collation??this.TextRules.DatabaseCollation;
         var order=SqlCollation.Get(name);
         var (a,b)=order.IgnoresTrailingSpaces?(TrimEnd(left),TrimEnd(right)):(left.Code,right.Code);
-        var rules=order.IsBinary?null:this.TextRules.Of(name);
-        var code=rules is null?$"string.CompareOrdinal({a},{b})":$"string.Compare({a},{b},{rules}.Culture,{rules}.Options)";
-        return Bool($"{code}{Operator(operation)}0",OperatorLevel(operation));
+        return Bool($"{this.TextRules.Compare(a,b,order)}{Operator(operation)}0",OperatorLevel(operation));
 
         static string TrimEnd(Term text){
             if(text.Code is ['"',..,not ' ','"'] or "\"\""){return text.Code;}

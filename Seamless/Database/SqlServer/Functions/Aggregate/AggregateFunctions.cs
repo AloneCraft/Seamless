@@ -147,23 +147,23 @@ public static class AggregateFunctions{
     }
     /// <summary>MIN の値型版。</summary>
     [SqlFunction("MIN")]
-    public static T? Min<T>(IEnumerable<T?> values)where T:struct,IComparable<T>{
+    public static T? Min<T>([UnorderedEnumerable]IEnumerable<T?> values)where T:struct,IComparable<T>{
         return Extreme(values,-1);
     }
     /// <summary>MAX の値型版。</summary>
     [SqlFunction("MAX")]
-    public static T? Max<T>(IEnumerable<T?> values)where T:struct,IComparable<T>{
+    public static T? Max<T>([UnorderedEnumerable]IEnumerable<T?> values)where T:struct,IComparable<T>{
         return Extreme(values,1);
     }
     /// <summary>MIN の文字列版。照合順序で比べる。</summary>
     [SqlFunction("MIN")]
-    public static string? Min(IEnumerable<string?> values,SqlCollation collation)=>Extreme(values,collation,-1);
+    public static string? Min([UnorderedEnumerable]IEnumerable<string?> values,SqlCollation collation)=>Extreme(values,collation,-1);
     /// <summary>MAX の文字列版。照合順序で比べる。</summary>
     [SqlFunction("MAX")]
-    public static string? Max(IEnumerable<string?> values,SqlCollation collation)=>Extreme(values,collation,1);
+    public static string? Max([UnorderedEnumerable]IEnumerable<string?> values,SqlCollation collation)=>Extreme(values,collation,1);
     /// <summary>COUNT(式)。NULL でない値の数。int に収まらなければ 8115。</summary>
     [SqlFunction("COUNT")]
-    public static int Count<T>(IEnumerable<T> values){
+    public static int Count<T>([UnorderedEnumerable]IEnumerable<T> values){
         long count=0;
         foreach(var value in values){
             if(value is not null){
@@ -175,7 +175,7 @@ public static class AggregateFunctions{
         }
         return (int)count;
     }
-    private static T? Extreme<T>(IEnumerable<T?> values,int direction)where T:struct,IComparable<T>{
+    private static T? Extreme<T>([UnorderedEnumerable]IEnumerable<T?> values,int direction)where T:struct,IComparable<T>{
         T? best=null;
         foreach(var value in values){
             if(value is{} number&&(best is not{} current||Compare(number,current)*direction>0)){
@@ -187,7 +187,7 @@ public static class AggregateFunctions{
         // uniqueidentifier の大小は、.NET の Guid と並びが違う。
         static int Compare(T left,T right)=>left is Guid a&&right is Guid b?new global::System.Data.SqlTypes.SqlGuid(a).CompareTo(new global::System.Data.SqlTypes.SqlGuid(b)):left.CompareTo(right);
     }
-    private static string? Extreme(IEnumerable<string?> values,SqlCollation collation,int direction){
+    private static string? Extreme([UnorderedEnumerable]IEnumerable<string?> values,SqlCollation collation,int direction){
         string? best=null;
         foreach(var value in values){
             if(value is not null&&(best is null||collation.Compare(collation.Significant(value),collation.Significant(best))*direction>0)){
@@ -198,7 +198,7 @@ public static class AggregateFunctions{
     }
     /// <summary>STRING_AGG。NULL を飛ばして区切りでつなぐ。値が無ければ NULL。並び順は呼び出し側(WITHIN GROUP)が決める。</summary>
     [SqlFunction("STRING_AGG")]
-    public static string? StringAgg(IEnumerable<string?> values,string? separator){
+    public static string? StringAgg([UnorderedEnumerable]IEnumerable<string?> values,string? separator){
         StringBuilder? builder=null;
         foreach(var value in values){
             if(value is null){

@@ -1,16 +1,20 @@
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
+using Shared.Database.Generation;
 
 namespace Seamless.Management;
 
 /// <remarks>
 /// ビュー・関数は、DB生成器が作る入口のインターフェース(ルートの IReader、スキーマは &lt;スキーマ&gt;.IReader)への拡張メンバーとして書く。
-/// ビューは ISet&lt;行&gt; を返すプロパティ、テーブル関数は ISet&lt;行&gt; を返すメソッド、スカラー関数はそれ以外の値を返すメソッド。
+/// 行の集まり(ISet&lt;行&gt; か IEnumerable&lt;行&gt;)を返すプロパティはビュー、メソッドはテーブル関数。それ以外の値を返すプロパティはプロパティ、メソッドはスカラー関数。
+/// 行の集まりかは、DB生成器と同じ DatabaseRowCollections が決める。
 /// 設計器のコンパイルは生成器を動かさないので、受け手の型は解決できない。受け手の修飾名からコンテナまたは所属スキーマを決める。
 /// </remarks>
 public static partial class DatabaseDesigner{
     private sealed record QueryMember(ISymbol Member,string Schema,string Kind,ITypeSymbol Result,MemberDeclarationSyntax Syntax,string Receiver){
+        /// <summary>重なる行をそのまま返すビュー・テーブル関数(戻り値が IEnumerable&lt;行&gt;)。</summary>
+        public bool AllowsDuplicates{get;init;}
         public string Path=>string.Join(".",new[]{this.Schema,this.Member.Name}.Where(value=>value.Length>0));
     }
 
@@ -40,12 +44,15 @@ public static partial class DatabaseDesigner{
                     foreach(var member in extension.GetMembers().Where(static member=>!member.IsStatic&&member.DeclaredAccessibility==Accessibility.Public)){
                         if(member.DeclaringSyntaxReferences.Where(reference=>reference.SyntaxTree==tree).Select(reference=>reference.GetSyntax()).FirstOrDefault() is not MemberDeclarationSyntax syntax){continue;}
                         if(member is IPropertySymbol{IsIndexer:false,GetMethod:not null,SetMethod:null} property){
-                            var element=SetElement(property.Type);
-                            members.Add(new(member,schema,element is null?"Property":"View",element??property.Type,syntax,parameter.Identifier.ValueText));
+                            Add(member,property.Type,"View","Property");
                         }
                         else if(member is IMethodSymbol{MethodKind:MethodKind.Ordinary,IsGenericMethod:false,ReturnsVoid:false} method){
-                            if(SetElement(method.ReturnType) is{} element){members.Add(new(member,schema,"TableFunction",element,syntax,parameter.Identifier.ValueText));}
-                            else{members.Add(new(member,schema,"ScalarFunction",method.ReturnType,syntax,parameter.Identifier.ValueText));}
+                            Add(member,method.ReturnType,"TableFunction","ScalarFunction");
+                        }
+                        void Add(ISymbol member,ITypeSymbol type,string rowsKind,string valueKind){
+                            var rows=DatabaseRowCollections.Read(type);
+                            var kind=rows is null?valueKind:rowsKind;
+                            members.Add(new(member,schema,kind,rows?.Row??type,syntax,parameter.Identifier.ValueText){AllowsDuplicates=rows?.AllowsDuplicates==true});
                         }
                     }
                 }
@@ -55,7 +62,6 @@ public static partial class DatabaseDesigner{
     }
     private static bool IsQueryReceiverOwner(ISymbol? owner,INamedTypeSymbol container)=>
         SymbolEqualityComparer.Default.Equals(owner,container)||SymbolEqualityComparer.Default.Equals(owner,container.ContainingNamespace);
-    private static ITypeSymbol? SetElement(ITypeSymbol type)=>type is INamedTypeSymbol{Name:"ISet",TypeArguments.Length:1} set&&set.ContainingNamespace.ToDisplayString()=="Seamless.Collections"?set.TypeArguments[0]:null;
 
     private static QueryMember[] QueryMembers(CSharpCompilation compilation,Definition definition){
         var container=Container(compilation,definition);

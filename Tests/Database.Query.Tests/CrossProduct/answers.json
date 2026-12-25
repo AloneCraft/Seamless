@@ -3915,10 +3915,150 @@
       ]
     },
     {
-      "name": "LikeMark",
+      "name": "LikeMarked",
       "group": "LIKE",
       "kind": "view",
-      "note": "別の文字として書いたアクセント(U+0301。下の定数の中身)は、前の文字と合わせて1文字と数える。a% にも合わない。",
+      "note": "濁点の付いた字(1字で書いた字)で探す。_SC の付かない列。Id が 2・5・7 の行は、結合文字で書いてある。",
+      "calls": [
+        {
+          "answer": {
+            "results": [
+              {
+                "columns": [
+                  {
+                    "name": "Id",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": false
+                  },
+                  {
+                    "name": "Same",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": false
+                  },
+                  {
+                    "name": "Head",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": false
+                  },
+                  {
+                    "name": "Base",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": false
+                  },
+                  {
+                    "name": "BaseHead",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": false
+                  },
+                  {
+                    "name": "One",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": false
+                  },
+                  {
+                    "name": "Two",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": false
+                  },
+                  {
+                    "name": "Accent",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": false
+                  }
+                ],
+                "ordered": false,
+                "rows": [
+                  ["1","1","1","0","0","1","0","0"],
+                  ["11","0","0","0","0","0","1","0"],
+                  ["12","0","0","0","0","0","0","0"],
+                  ["2","1","1","0","1","1","0","0"],
+                  ["3","0","0","1","1","1","0","0"],
+                  ["4","0","1","0","0","0","1","0"],
+                  ["5","0","1","0","1","0","1","0"],
+                  ["6","0","0","0","0","1","0","1"],
+                  ["7","0","0","0","0","1","0","1"],
+                  ["8","0","0","0","0","1","0","0"]
+                ]
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "LikeCombining",
+      "group": "LIKE",
+      "kind": "view",
+      "note": "結合文字で書いた濁点の付いた字で探す。_SC の付かない列。",
+      "calls": [
+        {
+          "answer": {
+            "results": [
+              {
+                "columns": [
+                  {
+                    "name": "Id",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": false
+                  },
+                  {
+                    "name": "Same",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": false
+                  },
+                  {
+                    "name": "Head",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": false
+                  },
+                  {
+                    "name": "Accent",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": false
+                  },
+                  {
+                    "name": "AccentHead",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": false
+                  }
+                ],
+                "ordered": false,
+                "rows": [
+                  ["1","1","1","0","0"],
+                  ["11","0","0","0","0"],
+                  ["12","0","0","0","0"],
+                  ["2","1","1","0","0"],
+                  ["3","0","0","0","0"],
+                  ["4","0","1","0","0"],
+                  ["5","0","1","0","0"],
+                  ["6","0","0","1","0"],
+                  ["7","0","0","1","1"],
+                  ["8","0","0","0","1"]
+                ]
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "LikeEmojiColumn",
+      "group": "LIKE",
+      "kind": "view",
+      "note": "絵文字を _ で数える。_SC の付かない列。",
       "calls": [
         {
           "answer": {
@@ -3939,12 +4079,6 @@
                   },
                   {
                     "name": "Two",
-                    "type": "int",
-                    "sqlServer": "int",
-                    "nullable": false
-                  },
-                  {
-                    "name": "Starts",
                     "type": "int",
                     "sqlServer": "int",
                     "nullable": false
@@ -3954,12 +4088,26 @@
                     "type": "int",
                     "sqlServer": "int",
                     "nullable": false
+                  },
+                  {
+                    "name": "InsideTwo",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": false
+                  },
+                  {
+                    "name": "Same",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": false
                   }
                 ],
                 "ordered": false,
                 "rows": [
-                  ["1","1","0","0","0"],
-                  ["2","1","0","0","0"]
+                  ["10","0","0","0","1","0"],
+                  ["11","0","1","0","0","0"],
+                  ["12","0","0","0","0","0"],
+                  ["9","0","1","0","0","1"]
                 ]
               }
             ]
@@ -3968,10 +4116,150 @@
       ]
     },
     {
-      "name": "LikeMarkKana",
+      "name": "LikeMarkedSc",
       "group": "LIKE",
       "kind": "view",
-      "note": "別の文字として書いた濁点(U+3099。下の定数の中身)も、前のかなと合わせて1文字と数え、1文字の「が」と同じとみなす。",
+      "note": "濁点の付いた字(1字で書いた字)で探す。_SC の付く列。Id が 2・5・7 の行は、結合文字で書いてある。",
+      "calls": [
+        {
+          "answer": {
+            "results": [
+              {
+                "columns": [
+                  {
+                    "name": "Id",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": false
+                  },
+                  {
+                    "name": "Same",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": false
+                  },
+                  {
+                    "name": "Head",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": false
+                  },
+                  {
+                    "name": "Base",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": false
+                  },
+                  {
+                    "name": "BaseHead",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": false
+                  },
+                  {
+                    "name": "One",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": false
+                  },
+                  {
+                    "name": "Two",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": false
+                  },
+                  {
+                    "name": "Accent",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": false
+                  }
+                ],
+                "ordered": false,
+                "rows": [
+                  ["1","1","1","0","0","1","0","0"],
+                  ["11","0","0","0","0","0","1","0"],
+                  ["12","0","0","0","0","0","0","0"],
+                  ["2","1","1","0","1","1","0","0"],
+                  ["3","0","0","1","1","1","0","0"],
+                  ["4","0","1","0","0","0","1","0"],
+                  ["5","0","1","0","1","0","1","0"],
+                  ["6","0","0","0","0","1","0","1"],
+                  ["7","0","0","0","0","1","0","1"],
+                  ["8","0","0","0","0","1","0","0"]
+                ]
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "LikeCombiningSc",
+      "group": "LIKE",
+      "kind": "view",
+      "note": "結合文字で書いた濁点の付いた字で探す。_SC の付く列。",
+      "calls": [
+        {
+          "answer": {
+            "results": [
+              {
+                "columns": [
+                  {
+                    "name": "Id",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": false
+                  },
+                  {
+                    "name": "Same",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": false
+                  },
+                  {
+                    "name": "Head",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": false
+                  },
+                  {
+                    "name": "Accent",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": false
+                  },
+                  {
+                    "name": "AccentHead",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": false
+                  }
+                ],
+                "ordered": false,
+                "rows": [
+                  ["1","1","1","0","0"],
+                  ["11","0","0","0","0"],
+                  ["12","0","0","0","0"],
+                  ["2","1","1","0","0"],
+                  ["3","0","0","0","0"],
+                  ["4","0","1","0","0"],
+                  ["5","0","1","0","0"],
+                  ["6","0","0","1","0"],
+                  ["7","0","0","1","1"],
+                  ["8","0","0","0","1"]
+                ]
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "LikeEmojiColumnSc",
+      "group": "LIKE",
+      "kind": "view",
+      "note": "絵文字を _ で数える。_SC の付く列。",
       "calls": [
         {
           "answer": {
@@ -3992,65 +4280,6 @@
                   },
                   {
                     "name": "Two",
-                    "type": "int",
-                    "sqlServer": "int",
-                    "nullable": false
-                  },
-                  {
-                    "name": "Starts",
-                    "type": "int",
-                    "sqlServer": "int",
-                    "nullable": false
-                  },
-                  {
-                    "name": "Whole",
-                    "type": "int",
-                    "sqlServer": "int",
-                    "nullable": false
-                  }
-                ],
-                "ordered": false,
-                "rows": [
-                  ["10","1","0","0","1"],
-                  ["11","1","0","0","1"]
-                ]
-              }
-            ]
-          }
-        }
-      ]
-    },
-    {
-      "name": "LikeMarkExact",
-      "group": "LIKE",
-      "kind": "view",
-      "note": "文字の番号で比べる照合順序では、付く文字も別の1文字と数える。",
-      "calls": [
-        {
-          "answer": {
-            "results": [
-              {
-                "columns": [
-                  {
-                    "name": "Id",
-                    "type": "int",
-                    "sqlServer": "int",
-                    "nullable": false
-                  },
-                  {
-                    "name": "One",
-                    "type": "int",
-                    "sqlServer": "int",
-                    "nullable": false
-                  },
-                  {
-                    "name": "Two",
-                    "type": "int",
-                    "sqlServer": "int",
-                    "nullable": false
-                  },
-                  {
-                    "name": "Starts",
                     "type": "int",
                     "sqlServer": "int",
                     "nullable": false
@@ -4060,12 +4289,26 @@
                     "type": "int",
                     "sqlServer": "int",
                     "nullable": false
+                  },
+                  {
+                    "name": "InsideTwo",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": false
+                  },
+                  {
+                    "name": "Same",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": false
                   }
                 ],
                 "ordered": false,
                 "rows": [
-                  ["1","0","1","1","1"],
-                  ["2","0","1","0","0"]
+                  ["10","0","0","1","0","0"],
+                  ["11","0","1","0","0","0"],
+                  ["12","0","0","0","0","0"],
+                  ["9","1","0","0","0","1"]
                 ]
               }
             ]
@@ -4074,10 +4317,10 @@
       ]
     },
     {
-      "name": "LikeMarkNewer",
+      "name": "LikePrefixSplits",
       "group": "LIKE",
       "kind": "view",
-      "note": "版100からの照合順序でも1文字と数えるが、a% の形だけは合う。大文字と小文字が違えば合わない。",
+      "note": "文字と最後の % だけの型は、値の文字と結合文字の間で切れても合う。ほかの形の型は合わない。切れる所だけは、大文字と小文字も同じでなければ合わない。",
       "calls": [
         {
           "answer": {
@@ -4091,19 +4334,25 @@
                     "nullable": false
                   },
                   {
-                    "name": "One",
+                    "name": "Lower",
                     "type": "int",
                     "sqlServer": "int",
                     "nullable": false
                   },
                   {
-                    "name": "Two",
+                    "name": "Upper",
                     "type": "int",
                     "sqlServer": "int",
                     "nullable": false
                   },
                   {
-                    "name": "Starts",
+                    "name": "Twice",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": false
+                  },
+                  {
+                    "name": "Escaped",
                     "type": "int",
                     "sqlServer": "int",
                     "nullable": false
@@ -4113,12 +4362,221 @@
                     "type": "int",
                     "sqlServer": "int",
                     "nullable": false
+                  },
+                  {
+                    "name": "Older",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": false
+                  },
+                  {
+                    "name": "Kana",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": false
                   }
                 ],
                 "ordered": false,
                 "rows": [
-                  ["1","1","0","1","0"],
-                  ["2","1","0","0","0"]
+                  ["1","0","0","0","0","0","0","0"],
+                  ["11","0","0","0","0","0","0","0"],
+                  ["12","0","0","0","0","0","0","0"],
+                  ["2","0","0","0","0","0","0","1"],
+                  ["3","0","0","0","0","0","0","1"],
+                  ["4","0","0","0","0","0","0","0"],
+                  ["5","0","0","0","0","0","0","1"],
+                  ["6","0","0","0","0","0","0","0"],
+                  ["7","1","0","0","0","0","0","0"],
+                  ["8","1","1","1","1","1","1","0"]
+                ]
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "LikeCombiningEnd",
+      "group": "LIKE",
+      "kind": "view",
+      "note": "結合文字だけで終わる型。",
+      "calls": [
+        {
+          "answer": {
+            "results": [
+              {
+                "columns": [
+                  {
+                    "name": "Id",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": false
+                  }
+                ],
+                "ordered": false,
+                "rows": [
+                  ["1"],
+                  ["10"],
+                  ["11"],
+                  ["2"],
+                  ["3"],
+                  ["4"],
+                  ["5"],
+                  ["6"],
+                  ["7"],
+                  ["8"],
+                  ["9"]
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "differs": "SQL Server は、% の後ろの結合文字だけの型を無い文字とみなし、どの値にも合う。C# は文字として比べる"
+    },
+    {
+      "name": "LikeSignSet",
+      "group": "LIKE",
+      "kind": "view",
+      "note": "濁点の付いた字と絵文字を、[ ] で探す。_SC の付かない列。Id が 2・5・7 の行は、結合文字で書いてある。",
+      "calls": [
+        {
+          "answer": {
+            "results": [
+              {
+                "columns": [
+                  {
+                    "name": "Id",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": false
+                  },
+                  {
+                    "name": "Marked",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": false
+                  },
+                  {
+                    "name": "NotBase",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": false
+                  },
+                  {
+                    "name": "Head",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": false
+                  },
+                  {
+                    "name": "Emoji",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": false
+                  },
+                  {
+                    "name": "Inside",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": false
+                  },
+                  {
+                    "name": "Excluded",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": false
+                  }
+                ],
+                "ordered": false,
+                "rows": [
+                  ["1","1","1","0","0","0","1"],
+                  ["10","0","0","0","0","0","0"],
+                  ["11","0","0","0","0","0","0"],
+                  ["12","0","0","0","0","0","0"],
+                  ["2","1","1","0","0","0","1"],
+                  ["3","0","0","0","0","0","1"],
+                  ["4","0","0","0","0","0","0"],
+                  ["5","0","0","0","0","0","0"],
+                  ["6","0","1","0","0","0","1"],
+                  ["7","0","1","0","0","0","1"],
+                  ["8","0","1","1","0","0","1"],
+                  ["9","0","0","0","0","0","0"]
+                ]
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "LikeSignSetSc",
+      "group": "LIKE",
+      "kind": "view",
+      "note": "濁点の付いた字と絵文字を、[ ] で探す。_SC の付く列。Id が 2・5・7 の行は、結合文字で書いてある。",
+      "calls": [
+        {
+          "answer": {
+            "results": [
+              {
+                "columns": [
+                  {
+                    "name": "Id",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": false
+                  },
+                  {
+                    "name": "Marked",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": false
+                  },
+                  {
+                    "name": "NotBase",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": false
+                  },
+                  {
+                    "name": "Head",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": false
+                  },
+                  {
+                    "name": "Emoji",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": false
+                  },
+                  {
+                    "name": "Inside",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": false
+                  },
+                  {
+                    "name": "Excluded",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": false
+                  }
+                ],
+                "ordered": false,
+                "rows": [
+                  ["1","1","1","0","0","0","1"],
+                  ["10","0","0","0","0","1","0"],
+                  ["11","0","0","0","0","0","0"],
+                  ["12","0","0","0","0","0","0"],
+                  ["2","1","1","0","0","0","1"],
+                  ["3","0","0","0","0","0","1"],
+                  ["4","0","0","0","0","0","0"],
+                  ["5","0","0","0","0","0","0"],
+                  ["6","0","1","0","0","0","1"],
+                  ["7","0","1","0","0","0","1"],
+                  ["8","0","1","1","0","0","1"],
+                  ["9","0","1","0","1","0","1"]
                 ]
               }
             ]
@@ -5510,8 +5968,7 @@
             ]
           }
         }
-      ],
-      "differs": "ビューの一番外側の UNION ALL は、C# では重なった行を1行にする。設計書の「行の重複と戻り値の型」で直すと決めた。実装はまだ"
+      ]
     },
     {
       "name": "IntersectRows",
@@ -5942,6 +6399,216 @@
                   ["4","2"],
                   ["9","1"],
                   [null,"1"]
+                ]
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "UnionLengths",
+      "group": "集合",
+      "kind": "view",
+      "note": "長さの違う文字の列をつなぐ。後ろの空白だけが違う行は1つになる。どちらの書き方が残るかは決まらないので、空白を除いて出す。",
+      "calls": [
+        {
+          "answer": {
+            "results": [
+              {
+                "columns": [
+                  {
+                    "name": "Value",
+                    "type": "string",
+                    "sqlServer": "varchar(10)",
+                    "nullable": true
+                  }
+                ],
+                "ordered": false,
+                "rows": [
+                  [" abc"],
+                  [""],
+                  ["-7"],
+                  ["1.50"],
+                  ["12"],
+                  ["[x]"],
+                  ["a%c"],
+                  ["a_c"],
+                  ["abc"],
+                  ["abd"],
+                  ["zzz"],
+                  [null]
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "differs": "大文字と小文字だけが違う行や、後ろの空白だけが違う行を、SQL Server は1行にまとめ、C# は別の行にする。DistinctIgnoresCase と同じ理由"
+    },
+    {
+      "name": "UnionLengthsCounted",
+      "group": "集合",
+      "kind": "view",
+      "note": "長さの違う文字の列をつないだ行の数。大文字と小文字、後ろの空白の違いは、同じとみなす。",
+      "calls": [
+        {
+          "answer": {
+            "results": [
+              {
+                "columns": [
+                  {
+                    "name": "N",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": true
+                  },
+                  {
+                    "name": "Filled",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": true
+                  }
+                ],
+                "ordered": false,
+                "rows": [
+                  ["16","15"]
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "differs": "大文字と小文字だけが違う行や、後ろの空白だけが違う行を、SQL Server は1行にまとめ、C# は別の行にする。DistinctIgnoresCase と同じ理由"
+    },
+    {
+      "name": "UnionAllLengths",
+      "group": "集合",
+      "kind": "view",
+      "note": "長さの違う文字の列を、そのままつなぐ。長さの決まった列の、後ろの空白は残る。",
+      "calls": [
+        {
+          "answer": {
+            "results": [
+              {
+                "columns": [
+                  {
+                    "name": "Id",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": true
+                  },
+                  {
+                    "name": "Shown",
+                    "type": "string",
+                    "sqlServer": "nvarchar(12)",
+                    "nullable": true
+                  },
+                  {
+                    "name": "Bytes",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": true
+                  }
+                ],
+                "ordered": false,
+                "rows": [
+                  ["1","[abc]","3"],
+                  ["10","[a_c]","3"],
+                  ["101","[abc  ]","5"],
+                  ["102","[ABC  ]","5"],
+                  ["103","[abc  ]","5"],
+                  ["104","[     ]","5"],
+                  ["105","[     ]","5"],
+                  ["106",null,null],
+                  ["107","[ abc ]","5"],
+                  ["108","[abd  ]","5"],
+                  ["109","[a%c  ]","5"],
+                  ["11","[12]","2"],
+                  ["110","[a_c  ]","5"],
+                  ["111","[12   ]","5"],
+                  ["112","[-7   ]","5"],
+                  ["113","[1.50 ]","5"],
+                  ["114","[[x]  ]","5"],
+                  ["115","[zzz  ]","5"],
+                  ["116","[aAa  ]","5"],
+                  ["12","[-7]","2"],
+                  ["13","[1.50]","4"],
+                  ["14","[[x]]","3"],
+                  ["15","[zzz]","3"],
+                  ["16","[aAa]","3"],
+                  ["2","[ABC]","3"],
+                  ["3","[abc ]","4"],
+                  ["4","[]","0"],
+                  ["5","[ ]","1"],
+                  ["6",null,null],
+                  ["7","[ abc]","4"],
+                  ["8","[abd]","3"],
+                  ["9","[a%c]","3"]
+                ]
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "UnionAllLongest",
+      "group": "集合",
+      "kind": "view",
+      "note": "短い列が先でも、つないだ列は長い方の長さになる。切れない。",
+      "calls": [
+        {
+          "answer": {
+            "results": [
+              {
+                "columns": [
+                  {
+                    "name": "Id",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": true
+                  },
+                  {
+                    "name": "Value",
+                    "type": "string",
+                    "sqlServer": "nvarchar(35)",
+                    "nullable": true
+                  }
+                ],
+                "ordered": false,
+                "rows": [
+                  ["1","ab"],
+                  ["10","かな"],
+                  ["101","abcabcabc  "],
+                  ["102","ABCABCABC  "],
+                  ["103","abc abc abc  "],
+                  ["104","     "],
+                  ["105","       "],
+                  ["106",""],
+                  ["107"," abc abc abc "],
+                  ["108","abdabdabd  "],
+                  ["109","日本語a%ca%c  "],
+                  ["11","カナ"],
+                  ["110","かなa_ca_c  "],
+                  ["111","カナ1212   "],
+                  ["112","ｶﾅ-7-7   "],
+                  ["113","\uD83D\uDE001.501.50 "],
+                  ["114","a\uD83D\uDE00b[x][x]  "],
+                  ["115","Ａｂｃzzzzzz  "],
+                  ["116","aAaaAaaAa  "],
+                  ["12","ｶﾅ"],
+                  ["13","\uD83D\uDE00"],
+                  ["15","Ａｂ"],
+                  ["16","aA"],
+                  ["2","AB"],
+                  ["3","ab"],
+                  ["4",""],
+                  ["5"," "],
+                  ["6",null],
+                  ["7"," a"],
+                  ["8","ab"],
+                  ["9","日本"]
                 ]
               }
             ]
@@ -8011,8 +8678,7 @@
             }
           }
         }
-      ],
-      "refused": "ROUTINE_SQL_SERVER_RESTORE C# に変換できない処理があるため、取り込みません。理由: 手続きの結果セットに DISTINCT または未対応の集合演算があります。"
+      ]
     },
     {
       "name": "AddWorkCounted",
@@ -8522,8 +9188,7 @@
             }
           }
         }
-      ],
-      "refused": "ROUTINE_SQL_SERVER_RESTORE C# に変換できない処理があるため、取り込みません。理由: 4 行目: 一時表の作成と削除は、まだ変換できません。 含まれる処理: 行の変更。"
+      ]
     },
     {
       "name": "TempUndone",
@@ -8570,7 +9235,7 @@
           }
         }
       ],
-      "refused": "ROUTINE_SQL_SERVER_RESTORE C# に変換できない処理があるため、取り込みません。理由: 5 行目: 一時表の作成と削除は、まだ変換できません。 含まれる処理: 行の変更、取引の開始と確定。"
+      "refused": "ROUTINE_SQL_SERVER_RESTORE C# に変換できない処理があるため、取り込みません。理由: 5 行目: 一時表 #t は変換できません。手続きの中に取引の文があるためです。取引を取り消すと一時表の行も戻る動きを、まだ表せません。 含まれる処理: 行の変更、取引の開始と確定。"
     },
     {
       "name": "TempRules",
@@ -8956,8 +9621,7 @@
             }
           }
         }
-      ],
-      "refused": "ROUTINE_SQL_SERVER_RESTORE C# に変換できない処理があるため、取り込みません。理由: 4 行目: 一時表の作成と削除は、まだ変換できません。 含まれる処理: 行の変更、失敗したときの処理 (TRY…CATCH)。"
+      ]
     },
     {
       "name": "TempNumbered",
@@ -9021,7 +9685,7 @@
           }
         }
       ],
-      "refused": "ROUTINE_SQL_SERVER_RESTORE C# に変換できない処理があるため、取り込みません。理由: 5 行目: 一時表の作成と削除は、まだ変換できません。 含まれる処理: 行の変更、取引の開始と確定。"
+      "refused": "ROUTINE_SQL_SERVER_RESTORE C# に変換できない処理があるため、取り込みません。理由: 5 行目: 一時表 #t は変換できません。手続きの中に取引の文があるためです。取引を取り消すと一時表の行も戻る動きを、まだ表せません。 含まれる処理: 行の変更、取引の開始と確定。"
     },
     {
       "name": "TempInto",
@@ -9090,8 +9754,7 @@
             }
           }
         }
-      ],
-      "refused": "ROUTINE_SQL_SERVER_RESTORE C# に変換できない処理があるため、取り込みません。理由: 5 行目: SELECT … INTO は、まだ変換できません。"
+      ]
     },
     {
       "name": "VariableRowsKept",
@@ -9133,8 +9796,7 @@
             }
           }
         }
-      ],
-      "refused": "ROUTINE_SQL_SERVER_RESTORE C# に変換できない処理があるため、取り込みません。理由: 4 行目: 表の変数は、まだ変換できません。 含まれる処理: 行の変更、取引の開始と確定。"
+      ]
     },
     {
       "name": "VariableRowsInLoop",
@@ -9174,8 +9836,7 @@
             }
           }
         }
-      ],
-      "refused": "ROUTINE_SQL_SERVER_RESTORE C# に変換できない処理があるため、取り込みません。理由: 7 行目: 表の変数は、まだ変換できません。 含まれる処理: 行の変更。"
+      ]
     },
     {
       "name": "VariableRowsFailed",
@@ -9229,8 +9890,871 @@
             }
           }
         }
+      ]
+    },
+    {
+      "name": "TempTwo",
+      "group": "一時表",
+      "kind": "procedure",
+      "note": "並べた先頭だけを、列の名前を書かずに入れる。まとめた行を、もう1つの一時表へ入れる。",
+      "calls": [
+        {
+          "answer": {
+            "results": [
+              {
+                "columns": [
+                  {
+                    "name": "Id",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": false
+                  },
+                  {
+                    "name": "Total",
+                    "type": "decimal",
+                    "sqlServer": "decimal(9,2)",
+                    "nullable": true
+                  }
+                ],
+                "ordered": false,
+                "rows": [
+                  ["1","100"],
+                  ["2","250.5"],
+                  ["3","100"]
+                ]
+              },
+              {
+                "columns": [
+                  {
+                    "name": "N",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": false
+                  },
+                  {
+                    "name": "City",
+                    "type": "string",
+                    "sqlServer": "nvarchar(20)",
+                    "nullable": true
+                  }
+                ],
+                "ordered": false,
+                "rows": [
+                  ["2","東京"],
+                  ["3","大阪"]
+                ]
+              }
+            ],
+            "returned": "0",
+            "openTransactions": "0",
+            "tables": {
+              "Work": [
+                ["1","one","10.5","5"],
+                ["2","two",null,"3"],
+                ["3","three","0.01","0"]
+              ],
+              "Journal": [
+                ["1","1","first"]
+              ]
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "TempInBranch",
+      "group": "一時表",
+      "kind": "procedure",
+      "note": "IF の中で作った一時表を、同じ並びの中で使う。空の表を読む。",
+      "calls": [
+        {
+          "arguments": {
+            "id": "1"
+          },
+          "answer": {
+            "results": [
+              {
+                "columns": [
+                  {
+                    "name": "Id",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": false
+                  },
+                  {
+                    "name": "City",
+                    "type": "string",
+                    "sqlServer": "nvarchar(20)",
+                    "nullable": true
+                  }
+                ],
+                "ordered": false,
+                "rows": [
+                  ["1","東京"],
+                  ["2","大阪"]
+                ]
+              },
+              {
+                "columns": [
+                  {
+                    "name": "Id",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": true
+                  }
+                ],
+                "ordered": false,
+                "rows": [
+                  ["1"]
+                ]
+              }
+            ],
+            "returned": "0",
+            "openTransactions": "0",
+            "tables": {
+              "Work": [
+                ["1","one","10.5","5"],
+                ["2","two",null,"3"],
+                ["3","three","0.01","0"]
+              ],
+              "Journal": [
+                ["1","1","first"]
+              ]
+            }
+          }
+        },
+        {
+          "arguments": {
+            "id": "9"
+          },
+          "answer": {
+            "results": [
+              {
+                "columns": [
+                  {
+                    "name": "Id",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": true
+                  }
+                ],
+                "ordered": false,
+                "rows": [
+                  ["9"]
+                ]
+              }
+            ],
+            "returned": "0",
+            "openTransactions": "0",
+            "tables": {
+              "Work": [
+                ["1","one","10.5","5"],
+                ["2","two",null,"3"],
+                ["3","three","0.01","0"]
+              ],
+              "Journal": [
+                ["1","1","first"]
+              ]
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "VariableRowsJoined",
+      "group": "表変数",
+      "kind": "procedure",
+      "note": "表変数へ集めた値で、ほかの表を直す。行ごとの値は、ほかの表を副問い合わせして決める。",
+      "calls": [
+        {
+          "answer": {
+            "results": [
+              {
+                "columns": [
+                  {
+                    "name": "N",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": true
+                  },
+                  {
+                    "name": "Best",
+                    "type": "decimal",
+                    "sqlServer": "decimal(9,2)",
+                    "nullable": true
+                  }
+                ],
+                "ordered": false,
+                "rows": [
+                  ["2","350.5"]
+                ]
+              },
+              {
+                "columns": [
+                  {
+                    "name": "CustomerId",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": false
+                  },
+                  {
+                    "name": "Total",
+                    "type": "decimal",
+                    "sqlServer": "decimal(9,2)",
+                    "nullable": true
+                  },
+                  {
+                    "name": "Name",
+                    "type": "string",
+                    "sqlServer": "nvarchar(20)",
+                    "nullable": true
+                  }
+                ],
+                "ordered": false,
+                "rows": [
+                  ["1","350.5","青木"],
+                  ["2","100","井上"]
+                ]
+              }
+            ],
+            "returned": "0",
+            "openTransactions": "0",
+            "tables": {
+              "Work": [
+                ["1","one","350.5","5"],
+                ["2","two","100","3"]
+              ],
+              "Journal": [
+                ["1","1","first"]
+              ]
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "VariableRowsRules",
+      "group": "表変数",
+      "kind": "procedure",
+      "note": "既定値、検査、2つの列の主キー、書かない列、DEFAULT VALUES、自分の値での直しと消し。",
+      "calls": [
+        {
+          "arguments": {
+            "id": "1",
+            "kind": "a"
+          },
+          "answer": {
+            "results": [
+              {
+                "columns": [
+                  {
+                    "name": "Number",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": true
+                  }
+                ],
+                "ordered": false,
+                "rows": [
+                  ["547"]
+                ]
+              },
+              {
+                "columns": [
+                  {
+                    "name": "N",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": true
+                  },
+                  {
+                    "name": "M",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": false
+                  }
+                ],
+                "ordered": false,
+                "rows": [
+                  ["3","1"]
+                ]
+              },
+              {
+                "columns": [
+                  {
+                    "name": "Id",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": false
+                  },
+                  {
+                    "name": "Kind",
+                    "type": "string",
+                    "sqlServer": "nvarchar(3)",
+                    "nullable": false
+                  },
+                  {
+                    "name": "Price",
+                    "type": "decimal",
+                    "sqlServer": "money",
+                    "nullable": true
+                  },
+                  {
+                    "name": "At",
+                    "type": "date",
+                    "sqlServer": "date",
+                    "nullable": true
+                  },
+                  {
+                    "name": "Note",
+                    "type": "string",
+                    "sqlServer": "varchar(5)",
+                    "nullable": true
+                  }
+                ],
+                "ordered": false,
+                "rows": [
+                  ["11","a","4","2024-02-29","a"],
+                  ["11","b","3",null,"b"],
+                  ["12","a","3",null,"a"],
+                  ["7","z","1.5",null,null]
+                ]
+              }
+            ],
+            "returned": "-6",
+            "openTransactions": "0",
+            "tables": {
+              "Work": [
+                ["1","one","10.5","5"],
+                ["2","two",null,"3"],
+                ["3","three","0.01","0"]
+              ],
+              "Journal": [
+                ["1","1","first"]
+              ]
+            }
+          }
+        },
+        {
+          "arguments": {
+            "id": "2",
+            "kind": "A "
+          },
+          "answer": {
+            "results": [
+              {
+                "columns": [
+                  {
+                    "name": "Number",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": true
+                  }
+                ],
+                "ordered": false,
+                "rows": [
+                  ["2627"]
+                ]
+              },
+              {
+                "columns": [
+                  {
+                    "name": "N",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": true
+                  },
+                  {
+                    "name": "M",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": false
+                  }
+                ],
+                "ordered": false,
+                "rows": [
+                  ["2","1"]
+                ]
+              },
+              {
+                "columns": [
+                  {
+                    "name": "Id",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": false
+                  },
+                  {
+                    "name": "Kind",
+                    "type": "string",
+                    "sqlServer": "nvarchar(3)",
+                    "nullable": false
+                  },
+                  {
+                    "name": "Price",
+                    "type": "decimal",
+                    "sqlServer": "money",
+                    "nullable": true
+                  },
+                  {
+                    "name": "At",
+                    "type": "date",
+                    "sqlServer": "date",
+                    "nullable": true
+                  },
+                  {
+                    "name": "Note",
+                    "type": "string",
+                    "sqlServer": "varchar(5)",
+                    "nullable": true
+                  }
+                ],
+                "ordered": false,
+                "rows": [
+                  ["11","b","90",null,"b"],
+                  ["12","a","90",null,"a"],
+                  ["7","z","45",null,null]
+                ]
+              }
+            ],
+            "returned": "-4",
+            "openTransactions": "0",
+            "tables": {
+              "Work": [
+                ["1","one","10.5","5"],
+                ["2","two",null,"3"],
+                ["3","three","0.01","0"]
+              ],
+              "Journal": [
+                ["1","1","first"]
+              ]
+            }
+          }
+        },
+        {
+          "arguments": {
+            "id": "9",
+            "kind": "abcd"
+          },
+          "answer": {
+            "results": [
+              {
+                "columns": [
+                  {
+                    "name": "Number",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": true
+                  }
+                ],
+                "ordered": false,
+                "rows": [
+                  ["2628"]
+                ]
+              },
+              {
+                "columns": [
+                  {
+                    "name": "N",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": true
+                  },
+                  {
+                    "name": "M",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": false
+                  }
+                ],
+                "ordered": false,
+                "rows": [
+                  ["2","1"]
+                ]
+              },
+              {
+                "columns": [
+                  {
+                    "name": "Id",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": false
+                  },
+                  {
+                    "name": "Kind",
+                    "type": "string",
+                    "sqlServer": "nvarchar(3)",
+                    "nullable": false
+                  },
+                  {
+                    "name": "Price",
+                    "type": "decimal",
+                    "sqlServer": "money",
+                    "nullable": true
+                  },
+                  {
+                    "name": "At",
+                    "type": "date",
+                    "sqlServer": "date",
+                    "nullable": true
+                  },
+                  {
+                    "name": "Note",
+                    "type": "string",
+                    "sqlServer": "varchar(5)",
+                    "nullable": true
+                  }
+                ],
+                "ordered": false,
+                "rows": [
+                  ["11","b","90",null,"b"],
+                  ["12","a","90",null,"a"],
+                  ["7","z","45",null,null]
+                ]
+              }
+            ],
+            "returned": "-6",
+            "openTransactions": "0",
+            "tables": {
+              "Work": [
+                ["1","one","10.5","5"],
+                ["2","two",null,"3"],
+                ["3","three","0.01","0"]
+              ],
+              "Journal": [
+                ["1","1","first"]
+              ]
+            }
+          }
+        },
+        {
+          "arguments": {
+            "id": "-1",
+            "kind": "b"
+          },
+          "answer": {
+            "results": [
+              {
+                "columns": [
+                  {
+                    "name": "Number",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": true
+                  }
+                ],
+                "ordered": false,
+                "rows": [
+                  ["547"]
+                ]
+              },
+              {
+                "columns": [
+                  {
+                    "name": "N",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": true
+                  },
+                  {
+                    "name": "M",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": false
+                  }
+                ],
+                "ordered": false,
+                "rows": [
+                  ["2","1"]
+                ]
+              },
+              {
+                "columns": [
+                  {
+                    "name": "Id",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": false
+                  },
+                  {
+                    "name": "Kind",
+                    "type": "string",
+                    "sqlServer": "nvarchar(3)",
+                    "nullable": false
+                  },
+                  {
+                    "name": "Price",
+                    "type": "decimal",
+                    "sqlServer": "money",
+                    "nullable": true
+                  },
+                  {
+                    "name": "At",
+                    "type": "date",
+                    "sqlServer": "date",
+                    "nullable": true
+                  },
+                  {
+                    "name": "Note",
+                    "type": "string",
+                    "sqlServer": "varchar(5)",
+                    "nullable": true
+                  }
+                ],
+                "ordered": false,
+                "rows": [
+                  ["11","b","90",null,"b"],
+                  ["12","a","90",null,"a"],
+                  ["7","z","45",null,null]
+                ]
+              }
+            ],
+            "returned": "-6",
+            "openTransactions": "0",
+            "tables": {
+              "Work": [
+                ["1","one","10.5","5"],
+                ["2","two",null,"3"],
+                ["3","three","0.01","0"]
+              ],
+              "Journal": [
+                ["1","1","first"]
+              ]
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "VariableRowsSame",
+      "group": "表変数",
+      "kind": "procedure",
+      "note": "同じ値の行も別の行として残る。重なりを除く、足し合わせる、並べて先頭を取る。",
+      "calls": [
+        {
+          "answer": {
+            "results": [
+              {
+                "columns": [
+                  {
+                    "name": "City",
+                    "type": "string",
+                    "sqlServer": "nvarchar(20)",
+                    "nullable": true
+                  },
+                  {
+                    "name": "N",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": true
+                  },
+                  {
+                    "name": "Total",
+                    "type": "decimal",
+                    "sqlServer": "decimal(38,2)",
+                    "nullable": true
+                  }
+                ],
+                "ordered": false,
+                "rows": [
+                  ["大阪","6","701"],
+                  ["東京","4","350.5"],
+                  [null,"2","20"]
+                ]
+              },
+              {
+                "columns": [
+                  {
+                    "name": "City",
+                    "type": "string",
+                    "sqlServer": "nvarchar(20)",
+                    "nullable": true
+                  }
+                ],
+                "ordered": false,
+                "rows": [
+                  ["大阪"],
+                  ["東京"],
+                  [null]
+                ]
+              },
+              {
+                "columns": [
+                  {
+                    "name": "City",
+                    "type": "string",
+                    "sqlServer": "nvarchar(20)",
+                    "nullable": true
+                  },
+                  {
+                    "name": "Total",
+                    "type": "decimal",
+                    "sqlServer": "decimal(9,2)",
+                    "nullable": true
+                  }
+                ],
+                "ordered": false,
+                "rows": [
+                  ["大阪","100"],
+                  ["大阪","250.5"],
+                  ["大阪","250.5"]
+                ]
+              },
+              {
+                "columns": [
+                  {
+                    "name": "City",
+                    "type": "string",
+                    "sqlServer": "nvarchar(20)",
+                    "nullable": true
+                  },
+                  {
+                    "name": "Total",
+                    "type": "decimal",
+                    "sqlServer": "decimal(9,2)",
+                    "nullable": true
+                  }
+                ],
+                "ordered": false,
+                "rows": [
+                  ["大阪","250.5"],
+                  ["大阪","250.5"],
+                  ["大阪","250.5"],
+                  ["大阪","250.5"],
+                  ["東京","100"],
+                  ["東京","100"],
+                  ["東京","100"],
+                  ["東京","100"]
+                ]
+              },
+              {
+                "columns": [
+                  {
+                    "name": "Name",
+                    "type": "string",
+                    "sqlServer": "nvarchar(20)",
+                    "nullable": false
+                  },
+                  {
+                    "name": "Best",
+                    "type": "decimal",
+                    "sqlServer": "decimal(9,2)",
+                    "nullable": true
+                  }
+                ],
+                "ordered": false,
+                "rows": [
+                  ["上田",null],
+                  ["井上","250.5"],
+                  ["江口","100"],
+                  ["青木","100"]
+                ]
+              }
+            ],
+            "returned": "0",
+            "openTransactions": "0",
+            "tables": {
+              "Work": [
+                ["1","one","10.5","5"],
+                ["2","two",null,"3"],
+                ["3","three","0.01","0"]
+              ],
+              "Journal": [
+                ["1","1","first"]
+              ]
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "VariableRowsCursor",
+      "group": "表変数",
+      "kind": "procedure",
+      "note": "表変数の行を1行ずつ読む。読んでいる間に、同じ表変数へは書かない。",
+      "calls": [
+        {
+          "answer": {
+            "results": [
+              {
+                "columns": [
+                  {
+                    "name": "S",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": true
+                  }
+                ],
+                "ordered": false,
+                "rows": [
+                  ["6"]
+                ]
+              }
+            ],
+            "returned": "0",
+            "openTransactions": "0",
+            "tables": {
+              "Work": [
+                ["1","青木","10.5","5"],
+                ["2","井上",null,"3"],
+                ["3","上田","0.01","0"]
+              ],
+              "Journal": [
+                ["1","1","first"]
+              ]
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "VariableRowsRead",
+      "group": "表変数",
+      "kind": "procedure",
+      "note": "表変数の行を、ほかの表の値で直す。",
+      "calls": [
+        {
+          "answer": {
+            "results": [
+              {
+                "columns": [
+                  {
+                    "name": "Id",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": false
+                  },
+                  {
+                    "name": "Name",
+                    "type": "string",
+                    "sqlServer": "nvarchar(20)",
+                    "nullable": true
+                  }
+                ],
+                "ordered": false,
+                "rows": [
+                  ["1","青木"],
+                  ["2","井上"],
+                  ["3","上田"]
+                ]
+              }
+            ],
+            "returned": "0",
+            "openTransactions": "0",
+            "tables": {
+              "Work": [
+                ["1","one","10.5","5"],
+                ["2","two",null,"3"],
+                ["3","three","0.01","0"]
+              ],
+              "Journal": [
+                ["1","1","first"]
+              ]
+            }
+          }
+        }
       ],
-      "refused": "ROUTINE_SQL_SERVER_RESTORE C# に変換できない処理があるため、取り込みません。理由: 4 行目: 表の変数は、まだ変換できません。 含まれる処理: 行の変更、失敗したときの処理 (TRY…CATCH)。"
+      "refused": "ROUTINE_SQL_SERVER_RESTORE C# に変換できない処理があるため、取り込みません。理由: 6 行目: 表の変数や一時表の行を、FROM でほかの表と結び付けて UPDATE する形は、まだ変換できません。 含まれる処理: 行の変更。"
     },
     {
       "name": "InsertTop",
@@ -9285,7 +10809,7 @@
           }
         }
       ],
-      "refused": "ROUTINE_SQL_SERVER_RESTORE C# に変換できない処理があるため、取り込みません。理由: 4 行目: 表の変数は、まだ変換できません。 含まれる処理: 行の変更。"
+      "refused": "ROUTINE_SQL_SERVER_RESTORE C# に変換できない処理があるため、取り込みません。理由: 4 行目: 番号を自動で付ける列 @t.No は、まだ変換できません。付けた番号が @@IDENTITY に出る動きを、窓口がまだ表せません。 含まれる処理: 行の変更。"
     },
     {
       "name": "InsertSets",
@@ -9364,8 +10888,7 @@
             }
           }
         }
-      ],
-      "refused": "ROUTINE_SQL_SERVER_RESTORE C# に変換できない処理があるため、取り込みません。理由: 4 行目: 表の変数は、まだ変換できません。 含まれる処理: 行の変更。"
+      ]
     },
     {
       "name": "InsertDefaults",
@@ -9419,7 +10942,659 @@
           }
         }
       ],
-      "refused": "ROUTINE_SQL_SERVER_RESTORE C# に変換できない処理があるため、取り込みません。理由: 4 行目: 表の変数は、まだ変換できません。 含まれる処理: 行の変更。"
+      "refused": "ROUTINE_SQL_SERVER_RESTORE C# に変換できない処理があるため、取り込みません。理由: 4 行目: 番号を自動で付ける列 @t.No は、まだ変換できません。付けた番号が @@IDENTITY に出る動きを、窓口がまだ表せません。 含まれる処理: 行の変更。"
+    },
+    {
+      "name": "InsertDefaultRow",
+      "group": "行を選んで追加",
+      "kind": "procedure",
+      "note": "列を1つも書かない追加。既定値の無い、NULL を許さない列があるので入らない。",
+      "calls": [
+        {
+          "answer": {
+            "results": [],
+            "returned": "-6",
+            "error": {
+              "kind": "notNull",
+              "number": 515
+            },
+            "openTransactions": "0",
+            "tables": {
+              "Work": [
+                ["1","one","10.5","5"],
+                ["2","two",null,"3"],
+                ["3","three","0.01","0"]
+              ],
+              "Journal": [
+                ["1","1","first"]
+              ]
+            }
+          },
+          "stopped": {
+            "results": [],
+            "error": {
+              "kind": "notNull",
+              "number": 515
+            },
+            "openTransactions": "0",
+            "tables": {
+              "Work": [
+                ["1","one","10.5","5"],
+                ["2","two",null,"3"],
+                ["3","three","0.01","0"]
+              ],
+              "Journal": [
+                ["1","1","first"]
+              ]
+            }
+          }
+        }
+      ],
+      "refused": "ROUTINE_SQL_SERVER_RESTORE C# に変換できない処理があるため、取り込みません。理由: 4 行目: DEFAULT VALUES の INSERT は、まだ変換できません。 含まれる処理: 行の変更。"
+    },
+    {
+      "name": "InsertSetsHere",
+      "group": "行を選んで追加",
+      "kind": "procedure",
+      "note": "重なりを除いた行を、普通の表へ入れる。列の名前を書かない追加と、自分の行を読む追加を含む。",
+      "calls": [
+        {
+          "answer": {
+            "results": [
+              {
+                "columns": [
+                  {
+                    "name": "A",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": true
+                  },
+                  {
+                    "name": "B",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": true
+                  },
+                  {
+                    "name": "C",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": true
+                  },
+                  {
+                    "name": "D",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": true
+                  },
+                  {
+                    "name": "E",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": true
+                  }
+                ],
+                "ordered": false,
+                "rows": [
+                  ["3","1","2","2","11"]
+                ]
+              }
+            ],
+            "returned": "0",
+            "openTransactions": "0",
+            "tables": {
+              "Work": [
+                ["1","one","10.5","5"],
+                ["2","two",null,"3"],
+                ["3","three","0.01","0"],
+                ["21","d1",null,"0"],
+                ["22","d2",null,"0"],
+                ["29","d9",null,"0"],
+                ["31","u","100","1"],
+                ["41","i1",null,"2"],
+                ["42","i2",null,"2"],
+                ["53","e3",null,"3"],
+                ["54","e4",null,"3"],
+                ["101","onex","10.5","6"],
+                ["102","twox",null,"4"],
+                ["103","threex","0.01","1"],
+                ["121","d1x",null,"1"],
+                ["122","d2x",null,"1"],
+                ["129","d9x",null,"1"],
+                ["131","ux","100","2"],
+                ["141","i1x",null,"3"],
+                ["142","i2x",null,"3"],
+                ["153","e3x",null,"4"],
+                ["154","e4x",null,"4"]
+              ],
+              "Journal": [
+                ["1","1","first"]
+              ]
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "InsertSorted",
+      "group": "行を選んで追加",
+      "kind": "procedure",
+      "note": "並べた先頭だけを入れる。件数は定数と変数。選んでいない列と式でも並べる。",
+      "calls": [
+        {
+          "arguments": {
+            "count": "2"
+          },
+          "answer": {
+            "results": [
+              {
+                "columns": [
+                  {
+                    "name": "A",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": true
+                  },
+                  {
+                    "name": "B",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": true
+                  }
+                ],
+                "ordered": false,
+                "rows": [
+                  ["3","2"]
+                ]
+              }
+            ],
+            "returned": "0",
+            "openTransactions": "0",
+            "tables": {
+              "Work": [
+                ["1","one","10.5","5"],
+                ["2","two",null,"3"],
+                ["3","three","0.01","0"],
+                ["11","a1","100","1"],
+                ["12","a2","250.5","1"],
+                ["13","a3","100","2"],
+                ["22","b2",null,"1"],
+                ["25","b5",null,"1"],
+                ["31","c1",null,"300"],
+                ["32","c2",null,"751"],
+                ["33","c3",null,"300"],
+                ["34","c4",null,"225"],
+                ["35","c5",null,"30"]
+              ],
+              "Journal": [
+                ["1","1","first"]
+              ]
+            }
+          }
+        },
+        {
+          "arguments": {
+            "count": "0"
+          },
+          "answer": {
+            "results": [
+              {
+                "columns": [
+                  {
+                    "name": "A",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": true
+                  },
+                  {
+                    "name": "B",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": true
+                  }
+                ],
+                "ordered": false,
+                "rows": [
+                  ["3","0"]
+                ]
+              }
+            ],
+            "returned": "0",
+            "openTransactions": "0",
+            "tables": {
+              "Work": [
+                ["1","one","10.5","5"],
+                ["2","two",null,"3"],
+                ["3","three","0.01","0"],
+                ["11","a1","100","1"],
+                ["12","a2","250.5","1"],
+                ["13","a3","100","2"],
+                ["31","c1",null,"300"],
+                ["32","c2",null,"751"],
+                ["33","c3",null,"300"],
+                ["34","c4",null,"225"],
+                ["35","c5",null,"30"]
+              ],
+              "Journal": [
+                ["1","1","first"]
+              ]
+            }
+          }
+        },
+        {
+          "arguments": {
+            "count": "100"
+          },
+          "answer": {
+            "results": [
+              {
+                "columns": [
+                  {
+                    "name": "A",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": true
+                  },
+                  {
+                    "name": "B",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": true
+                  }
+                ],
+                "ordered": false,
+                "rows": [
+                  ["3","6"]
+                ]
+              }
+            ],
+            "returned": "0",
+            "openTransactions": "0",
+            "tables": {
+              "Work": [
+                ["1","one","10.5","5"],
+                ["2","two",null,"3"],
+                ["3","three","0.01","0"],
+                ["11","a1","100","1"],
+                ["12","a2","250.5","1"],
+                ["13","a3","100","2"],
+                ["21","b1",null,"1"],
+                ["22","b2",null,"1"],
+                ["23","b3",null,"1"],
+                ["24","b4",null,"1"],
+                ["25","b5",null,"1"],
+                ["26","b6",null,"1"],
+                ["31","c1",null,"300"],
+                ["32","c2",null,"751"],
+                ["33","c3",null,"300"],
+                ["34","c4",null,"225"],
+                ["35","c5",null,"30"]
+              ],
+              "Journal": [
+                ["1","1","first"]
+              ]
+            }
+          }
+        },
+        {
+          "arguments": {
+            "count": null
+          },
+          "answer": {
+            "results": [],
+            "error": {
+              "kind": "rowLimit",
+              "number": 1014
+            },
+            "openTransactions": "0",
+            "tables": {
+              "Work": [
+                ["1","one","10.5","5"],
+                ["2","two",null,"3"],
+                ["3","three","0.01","0"]
+              ],
+              "Journal": [
+                ["1","1","first"]
+              ]
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "InsertMixedTypes",
+      "group": "行を選んで追加",
+      "kind": "procedure",
+      "note": "型の違う行をつないで入れる。先に共通の型へそろえ、その後で列の型へ変換する。",
+      "calls": [
+        {
+          "arguments": {
+            "text": "4"
+          },
+          "answer": {
+            "results": [],
+            "returned": "0",
+            "openTransactions": "0",
+            "tables": {
+              "Work": [
+                ["1","one","10.5","5"],
+                ["2","two",null,"3"],
+                ["3","three","0.01","0"],
+                ["10","a",null,"4"],
+                ["11","b",null,"7"],
+                ["20","c",null,"1"],
+                ["21","d",null,"1"]
+              ],
+              "Journal": [
+                ["1","1","first"]
+              ]
+            }
+          }
+        },
+        {
+          "arguments": {
+            "text": "4.9"
+          },
+          "answer": {
+            "results": [],
+            "returned": "0",
+            "openTransactions": "0",
+            "tables": {
+              "Work": [
+                ["1","one","10.5","5"],
+                ["2","two",null,"3"],
+                ["3","three","0.01","0"],
+                ["10","a",null,"4"],
+                ["11","b",null,"7"],
+                ["20","c",null,"1"],
+                ["21","d",null,"1"]
+              ],
+              "Journal": [
+                ["1","1","first"]
+              ]
+            }
+          }
+        },
+        {
+          "arguments": {
+            "text": "x"
+          },
+          "answer": {
+            "results": [],
+            "error": {
+              "kind": "conversion",
+              "number": 8114
+            },
+            "openTransactions": "0",
+            "tables": {
+              "Work": [
+                ["1","one","10.5","5"],
+                ["2","two",null,"3"],
+                ["3","three","0.01","0"]
+              ],
+              "Journal": [
+                ["1","1","first"]
+              ]
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "InsertAfterDistinct",
+      "group": "行を選んで追加",
+      "kind": "procedure",
+      "note": "重なりを除くのは、列の型へ変換する前。変換した後で同じ番号になる行は、主キーの重なりになる。",
+      "calls": [
+        {
+          "answer": {
+            "results": [],
+            "returned": "-4",
+            "error": {
+              "kind": "duplicate",
+              "number": 2627
+            },
+            "openTransactions": "0",
+            "tables": {
+              "Work": [
+                ["1","one","10.5","5"],
+                ["2","two",null,"3"],
+                ["3","three","0.01","0"]
+              ],
+              "Journal": [
+                ["1","1","first"]
+              ]
+            }
+          },
+          "stopped": {
+            "results": [],
+            "error": {
+              "kind": "duplicate",
+              "number": 2627
+            },
+            "openTransactions": "0",
+            "tables": {
+              "Work": [
+                ["1","one","10.5","5"],
+                ["2","two",null,"3"],
+                ["3","three","0.01","0"]
+              ],
+              "Journal": [
+                ["1","1","first"]
+              ]
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "ReturnDistinct",
+      "group": "手続き",
+      "kind": "procedure",
+      "note": "重なりを除いた行を、並べて返す。",
+      "calls": [
+        {
+          "answer": {
+            "results": [
+              {
+                "columns": [
+                  {
+                    "name": "City",
+                    "type": "string",
+                    "sqlServer": "nvarchar(20)",
+                    "nullable": true
+                  },
+                  {
+                    "name": "CustomerId",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": true
+                  }
+                ],
+                "ordered": true,
+                "rows": [
+                  ["東京","9"],
+                  ["大阪","2"],
+                  ["大阪","1"],
+                  ["東京","1"],
+                  [null,null]
+                ]
+              }
+            ],
+            "returned": "0",
+            "openTransactions": "0",
+            "tables": {
+              "Work": [
+                ["1","one","10.5","5"],
+                ["2","two",null,"3"],
+                ["3","three","0.01","0"]
+              ],
+              "Journal": [
+                ["1","1","first"]
+              ]
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "ReturnUnion",
+      "group": "手続き",
+      "kind": "procedure",
+      "note": "2つの問い合わせの行を、重なりを除いてつなぎ、並べて返す。変数の値を含む。",
+      "calls": [
+        {
+          "answer": {
+            "results": [
+              {
+                "columns": [
+                  {
+                    "name": "Id",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": false
+                  },
+                  {
+                    "name": "Name",
+                    "type": "string",
+                    "sqlServer": "nvarchar(20)",
+                    "nullable": true
+                  },
+                  {
+                    "name": "N",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": true
+                  }
+                ],
+                "ordered": true,
+                "rows": [
+                  ["6","大阪","6"],
+                  ["5",null,"6"],
+                  ["4","東京","6"],
+                  ["4","江口","6"],
+                  ["3","上田","6"],
+                  ["3","大阪","6"],
+                  ["2","井上","6"],
+                  ["2","大阪","6"],
+                  ["1","東京","6"],
+                  ["1","青木","6"]
+                ]
+              }
+            ],
+            "returned": "0",
+            "openTransactions": "0",
+            "tables": {
+              "Work": [
+                ["1","one","10.5","5"],
+                ["2","two",null,"3"],
+                ["3","three","0.01","0"]
+              ],
+              "Journal": [
+                ["1","1","first"]
+              ]
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "ReturnExcept",
+      "group": "手続き",
+      "kind": "procedure",
+      "note": "片方にだけある行を、並べて返す。",
+      "calls": [
+        {
+          "answer": {
+            "results": [
+              {
+                "columns": [
+                  {
+                    "name": "Id",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": false
+                  }
+                ],
+                "ordered": true,
+                "rows": [
+                  ["4"],
+                  ["3"]
+                ]
+              }
+            ],
+            "returned": "0",
+            "openTransactions": "0",
+            "tables": {
+              "Work": [
+                ["1","one","10.5","5"],
+                ["2","two",null,"3"],
+                ["3","three","0.01","0"]
+              ],
+              "Journal": [
+                ["1","1","first"]
+              ]
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "ReturnSorted",
+      "group": "手続き",
+      "kind": "procedure",
+      "note": "結果の列に無い式で並べる。並べた最後の値を変数へ入れる。",
+      "calls": [
+        {
+          "answer": {
+            "results": [
+              {
+                "columns": [
+                  {
+                    "name": "Id",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": false
+                  },
+                  {
+                    "name": "City",
+                    "type": "string",
+                    "sqlServer": "nvarchar(20)",
+                    "nullable": true
+                  },
+                  {
+                    "name": "Last",
+                    "type": "string",
+                    "sqlServer": "nvarchar(20)",
+                    "nullable": true
+                  }
+                ],
+                "ordered": true,
+                "rows": [
+                  ["4","東京","大阪"],
+                  ["5",null,"大阪"],
+                  ["3","大阪","大阪"],
+                  ["6","大阪","大阪"],
+                  ["1","東京","大阪"],
+                  ["2","大阪","大阪"]
+                ]
+              }
+            ],
+            "returned": "0",
+            "openTransactions": "0",
+            "tables": {
+              "Work": [
+                ["1","one","10.5","5"],
+                ["2","two",null,"3"],
+                ["3","three","0.01","0"]
+              ],
+              "Journal": [
+                ["1","1","first"]
+              ]
+            }
+          }
+        }
+      ]
     },
     {
       "name": "UpdateFromJoin",
@@ -9459,8 +11634,170 @@
             }
           }
         }
+      ]
+    },
+    {
+      "name": "UpdateFromAlone",
+      "group": "結合した更新",
+      "kind": "procedure",
+      "note": "相手の表が無く、別の名前を付けただけの形。",
+      "calls": [
+        {
+          "answer": {
+            "results": [],
+            "returned": "0",
+            "openTransactions": "0",
+            "tables": {
+              "Work": [
+                ["1","one","10.5","5"],
+                ["2","two!",null,"13"],
+                ["3","three!","0.01","10"]
+              ],
+              "Journal": [
+                ["1","1","first"]
+              ]
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "UpdateFromComma",
+      "group": "結合した更新",
+      "kind": "procedure",
+      "note": "直す表を FROM に書かない形。直す表だけを見る条件を含む。",
+      "calls": [
+        {
+          "answer": {
+            "results": [
+              {
+                "columns": [
+                  {
+                    "name": "Changed",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": true
+                  }
+                ],
+                "ordered": false,
+                "rows": [
+                  ["2"]
+                ]
+              }
+            ],
+            "returned": "0",
+            "openTransactions": "0",
+            "tables": {
+              "Work": [
+                ["1","one","10.5","6"],
+                ["2","two",null,"4"],
+                ["3","three","0.01","0"]
+              ],
+              "Journal": [
+                ["1","1","first"]
+              ]
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "UpdateFromThree",
+      "group": "結合した更新",
+      "kind": "procedure",
+      "note": "3つの表。相手どうしの結合と、相手を見ない値を含む。",
+      "calls": [
+        {
+          "answer": {
+            "results": [],
+            "returned": "0",
+            "openTransactions": "0",
+            "tables": {
+              "Work": [
+                ["1","one","101","0"],
+                ["2","two","251.5","0"],
+                ["3","three","102","0"]
+              ],
+              "Journal": [
+                ["1","1","first"]
+              ]
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "UpdateFromBroken",
+      "group": "結合した更新",
+      "kind": "procedure",
+      "note": "途中の行で検査に合わなければ、1行も変わらない。",
+      "calls": [
+        {
+          "answer": {
+            "results": [],
+            "returned": "-6",
+            "error": {
+              "kind": "check",
+              "number": 547
+            },
+            "openTransactions": "0",
+            "tables": {
+              "Work": [
+                ["1","one","10.5","5"],
+                ["2","two",null,"3"],
+                ["3","three","0.01","0"]
+              ],
+              "Journal": [
+                ["1","1","first"]
+              ]
+            }
+          },
+          "stopped": {
+            "results": [],
+            "error": {
+              "kind": "check",
+              "number": 547
+            },
+            "openTransactions": "0",
+            "tables": {
+              "Work": [
+                ["1","one","10.5","5"],
+                ["2","two",null,"3"],
+                ["3","three","0.01","0"]
+              ],
+              "Journal": [
+                ["1","1","first"]
+              ]
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "UpdateFromText",
+      "group": "結合した更新",
+      "kind": "procedure",
+      "note": "相手が1行に決まるか分からないときは、文字の値を入れられない。",
+      "calls": [
+        {
+          "answer": {
+            "results": [],
+            "returned": "0",
+            "openTransactions": "0",
+            "tables": {
+              "Work": [
+                ["1","大阪1","10.5","5"],
+                ["2","大阪2",null,"3"],
+                ["3","three","0.01","0"]
+              ],
+              "Journal": [
+                ["1","1","first"]
+              ]
+            }
+          }
+        }
       ],
-      "refused": "ROUTINE_SQL_SERVER_RESTORE C# に変換できない処理があるため、取り込みません。理由: 5 行目: FROM の付いた UPDATE は、まだ変換できません。 含まれる処理: 行の変更。"
+      "refused": "ROUTINE_SQL_SERVER_RESTORE C# に変換できない処理があるため、取り込みません。理由: 4 行目: UPDATE の相手の行が1つに決まるか分からないときは、文字や2進の列へ値を入れられません。相手の主キーか、GROUP BY の列の全部を、結合の条件に書いてください。 含まれる処理: 行の変更。"
     },
     {
       "name": "UpdateFromLeft",
@@ -9485,8 +11822,7 @@
             }
           }
         }
-      ],
-      "refused": "ROUTINE_SQL_SERVER_RESTORE C# に変換できない処理があるため、取り込みません。理由: 4 行目: FROM の付いた UPDATE は、まだ変換できません。 含まれる処理: 行の変更。"
+      ]
     },
     {
       "name": "UpdateFromSame",
@@ -9526,8 +11862,7 @@
             }
           }
         }
-      ],
-      "refused": "ROUTINE_SQL_SERVER_RESTORE C# に変換できない処理があるため、取り込みません。理由: 5 行目: FROM の付いた UPDATE は、まだ変換できません。 含まれる処理: 行の変更。"
+      ]
     },
     {
       "name": "UpdateFromGrouped",
@@ -9552,8 +11887,7 @@
             }
           }
         }
-      ],
-      "refused": "ROUTINE_SQL_SERVER_RESTORE C# に変換できない処理があるため、取り込みません。理由: 4 行目: FROM の付いた UPDATE は、まだ変換できません。 含まれる処理: 行の変更。"
+      ]
     },
     {
       "name": "UpdateFromSelf",
@@ -9578,8 +11912,7 @@
             }
           }
         }
-      ],
-      "refused": "ROUTINE_SQL_SERVER_RESTORE C# に変換できない処理があるため、取り込みません。理由: 4 行目: FROM の付いた UPDATE は、まだ変換できません。 含まれる処理: 行の変更。"
+      ]
     },
     {
       "name": "MergeRows",
@@ -9712,6 +12045,606 @@
       "refused": "ROUTINE_SQL_SERVER_RESTORE C# に変換できない処理があるため、取り込みません。理由: 4 行目: MERGE は、まだ変換できません。 含まれる処理: 行の変更。"
     },
     {
+      "name": "MergeNarrowed",
+      "group": "照合して書く",
+      "kind": "procedure",
+      "note": "相手が2つあっても、WHEN の条件を通るのが1つなら、エラーにならない。",
+      "calls": [
+        {
+          "answer": {
+            "results": [
+              {
+                "columns": [
+                  {
+                    "name": "Changed",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": true
+                  }
+                ],
+                "ordered": false,
+                "rows": [
+                  ["1"]
+                ]
+              }
+            ],
+            "returned": "0",
+            "openTransactions": "0",
+            "tables": {
+              "Work": [
+                ["1","one","10.5","5"],
+                ["2","two",null,"8"],
+                ["3","three","0.01","0"]
+              ],
+              "Journal": [
+                ["1","1","first"]
+              ]
+            }
+          }
+        }
+      ],
+      "refused": "ROUTINE_SQL_SERVER_RESTORE C# に変換できない処理があるため、取り込みません。理由: 5 行目: MERGE は、まだ変換できません。 含まれる処理: 行の変更。"
+    },
+    {
+      "name": "MergeMovesKeys",
+      "group": "照合して書く",
+      "kind": "procedure",
+      "note": "主キーを入れ替える。ほかの表から参照されている行も動かせる。",
+      "calls": [
+        {
+          "answer": {
+            "results": [
+              {
+                "columns": [
+                  {
+                    "name": "Changed",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": true
+                  }
+                ],
+                "ordered": false,
+                "rows": [
+                  ["2"]
+                ]
+              }
+            ],
+            "returned": "0",
+            "openTransactions": "0",
+            "tables": {
+              "Work": [
+                ["1","two",null,"3"],
+                ["2","one","10.5","5"],
+                ["3","three","0.01","0"]
+              ],
+              "Journal": [
+                ["1","1","first"]
+              ]
+            }
+          }
+        }
+      ],
+      "refused": "ROUTINE_SQL_SERVER_RESTORE C# に変換できない処理があるため、取り込みません。理由: 5 行目: MERGE は、まだ変換できません。 含まれる処理: 行の変更。"
+    },
+    {
+      "name": "MergeBreaks",
+      "group": "照合して書く",
+      "kind": "procedure",
+      "note": "制約に違反すると、同じ文のほかの書き込みも残らない。1 は同じ行を2つ足す、2 は一意、3 は検査、4 は外部キー。",
+      "calls": [
+        {
+          "arguments": {
+            "kind": "1"
+          },
+          "answer": {
+            "results": [
+              {
+                "columns": [
+                  {
+                    "name": "Changed",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": true
+                  }
+                ],
+                "ordered": false,
+                "rows": [
+                  ["0"]
+                ]
+              }
+            ],
+            "returned": "-4",
+            "error": {
+              "kind": "duplicate",
+              "number": 2627
+            },
+            "openTransactions": "0",
+            "tables": {
+              "Work": [
+                ["1","one","10.5","5"],
+                ["2","two",null,"3"],
+                ["3","three","0.01","0"]
+              ],
+              "Journal": [
+                ["1","1","first"]
+              ]
+            }
+          },
+          "stopped": {
+            "results": [],
+            "error": {
+              "kind": "duplicate",
+              "number": 2627
+            },
+            "openTransactions": "0",
+            "tables": {
+              "Work": [
+                ["1","one","10.5","5"],
+                ["2","two",null,"3"],
+                ["3","three","0.01","0"]
+              ],
+              "Journal": [
+                ["1","1","first"]
+              ]
+            }
+          }
+        },
+        {
+          "arguments": {
+            "kind": "2"
+          },
+          "answer": {
+            "results": [
+              {
+                "columns": [
+                  {
+                    "name": "Changed",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": true
+                  }
+                ],
+                "ordered": false,
+                "rows": [
+                  ["0"]
+                ]
+              }
+            ],
+            "returned": "-4",
+            "error": {
+              "kind": "duplicate",
+              "number": 2627
+            },
+            "openTransactions": "0",
+            "tables": {
+              "Work": [
+                ["1","one","10.5","5"],
+                ["2","two",null,"3"],
+                ["3","three","0.01","0"]
+              ],
+              "Journal": [
+                ["1","1","first"]
+              ]
+            }
+          },
+          "stopped": {
+            "results": [],
+            "error": {
+              "kind": "duplicate",
+              "number": 2627
+            },
+            "openTransactions": "0",
+            "tables": {
+              "Work": [
+                ["1","one","10.5","5"],
+                ["2","two",null,"3"],
+                ["3","three","0.01","0"]
+              ],
+              "Journal": [
+                ["1","1","first"]
+              ]
+            }
+          }
+        },
+        {
+          "arguments": {
+            "kind": "3"
+          },
+          "answer": {
+            "results": [
+              {
+                "columns": [
+                  {
+                    "name": "Changed",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": true
+                  }
+                ],
+                "ordered": false,
+                "rows": [
+                  ["0"]
+                ]
+              }
+            ],
+            "returned": "-6",
+            "error": {
+              "kind": "check",
+              "number": 547
+            },
+            "openTransactions": "0",
+            "tables": {
+              "Work": [
+                ["1","one","10.5","5"],
+                ["2","two",null,"3"],
+                ["3","three","0.01","0"]
+              ],
+              "Journal": [
+                ["1","1","first"]
+              ]
+            }
+          },
+          "stopped": {
+            "results": [],
+            "error": {
+              "kind": "check",
+              "number": 547
+            },
+            "openTransactions": "0",
+            "tables": {
+              "Work": [
+                ["1","one","10.5","5"],
+                ["2","two",null,"3"],
+                ["3","three","0.01","0"]
+              ],
+              "Journal": [
+                ["1","1","first"]
+              ]
+            }
+          }
+        },
+        {
+          "arguments": {
+            "kind": "4"
+          },
+          "answer": {
+            "results": [
+              {
+                "columns": [
+                  {
+                    "name": "Changed",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": true
+                  }
+                ],
+                "ordered": false,
+                "rows": [
+                  ["0"]
+                ]
+              }
+            ],
+            "returned": "-6",
+            "error": {
+              "kind": "foreignKey",
+              "number": 547
+            },
+            "openTransactions": "0",
+            "tables": {
+              "Work": [
+                ["1","one","10.5","5"],
+                ["2","two",null,"3"],
+                ["3","three","0.01","0"]
+              ],
+              "Journal": [
+                ["1","1","first"]
+              ]
+            }
+          },
+          "stopped": {
+            "results": [],
+            "error": {
+              "kind": "foreignKey",
+              "number": 547
+            },
+            "openTransactions": "0",
+            "tables": {
+              "Work": [
+                ["1","one","10.5","5"],
+                ["2","two",null,"3"],
+                ["3","three","0.01","0"]
+              ],
+              "Journal": [
+                ["1","1","first"]
+              ]
+            }
+          }
+        }
+      ],
+      "refused": "ROUTINE_SQL_SERVER_RESTORE C# に変換できない処理があるため、取り込みません。理由: 5 行目: MERGE は、まだ変換できません。 含まれる処理: 行の変更。"
+    },
+    {
+      "name": "MergeNulls",
+      "group": "照合して書く",
+      "kind": "procedure",
+      "note": "NULL どうしは合わないので、行を足す。",
+      "calls": [
+        {
+          "answer": {
+            "results": [
+              {
+                "columns": [
+                  {
+                    "name": "Changed",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": true
+                  }
+                ],
+                "ordered": false,
+                "rows": [
+                  ["2"]
+                ]
+              }
+            ],
+            "returned": "0",
+            "openTransactions": "0",
+            "tables": {
+              "Work": [
+                ["1","one","10.5","50"],
+                ["2","two",null,"3"],
+                ["3","three","0.01","0"],
+                ["4","n4",null,"1"]
+              ],
+              "Journal": [
+                ["1","1","first"]
+              ]
+            }
+          }
+        }
+      ],
+      "refused": "ROUTINE_SQL_SERVER_RESTORE C# に変換できない処理があるため、取り込みません。理由: 5 行目: MERGE は、まだ変換できません。 含まれる処理: 行の変更。"
+    },
+    {
+      "name": "MergeGrouped",
+      "group": "照合して書く",
+      "kind": "procedure",
+      "note": "相手をほかの表からまとめて作る。値は、直す行の今の値と相手の値の両方から求める。",
+      "calls": [
+        {
+          "answer": {
+            "results": [
+              {
+                "columns": [
+                  {
+                    "name": "Changed",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": true
+                  }
+                ],
+                "ordered": false,
+                "rows": [
+                  ["3"]
+                ]
+              }
+            ],
+            "returned": "0",
+            "openTransactions": "0",
+            "tables": {
+              "Work": [
+                ["1","one","350.5","7"],
+                ["2","two","100","5"],
+                ["3","three","0.01","0"],
+                ["9","new","75.25","1"]
+              ],
+              "Journal": [
+                ["1","1","first"]
+              ]
+            }
+          }
+        }
+      ],
+      "refused": "ROUTINE_SQL_SERVER_RESTORE C# に変換できない処理があるため、取り込みません。理由: 5 行目: MERGE は、まだ変換できません。 含まれる処理: 行の変更。"
+    },
+    {
+      "name": "MergeSameTable",
+      "group": "照合して書く",
+      "kind": "procedure",
+      "note": "書く表を相手にも読む。相手の行は、書く前の行のままになる。",
+      "calls": [
+        {
+          "answer": {
+            "results": [
+              {
+                "columns": [
+                  {
+                    "name": "Changed",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": true
+                  }
+                ],
+                "ordered": false,
+                "rows": [
+                  ["3"]
+                ]
+              }
+            ],
+            "returned": "0",
+            "openTransactions": "0",
+            "tables": {
+              "Work": [
+                ["1","one","10.5","5"],
+                ["2","two",null,"35"],
+                ["3","three","0.01","3"],
+                ["4","last",null,"0"]
+              ],
+              "Journal": [
+                ["1","1","first"]
+              ]
+            }
+          }
+        }
+      ],
+      "refused": "ROUTINE_SQL_SERVER_RESTORE C# に変換できない処理があるため、取り込みません。理由: 5 行目: MERGE は、まだ変換できません。 含まれる処理: 行の変更。"
+    },
+    {
+      "name": "MergeLeftOver",
+      "group": "照合して書く",
+      "kind": "procedure",
+      "note": "相手に無い行だけを、条件を付けて直す。相手が0行のときも動く。どれにも合わない行は変わらない。",
+      "calls": [
+        {
+          "arguments": {
+            "id": "2"
+          },
+          "answer": {
+            "results": [
+              {
+                "columns": [
+                  {
+                    "name": "Changed",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": true
+                  }
+                ],
+                "ordered": false,
+                "rows": [
+                  ["1"]
+                ]
+              }
+            ],
+            "returned": "0",
+            "openTransactions": "0",
+            "tables": {
+              "Work": [
+                ["1","one","10.5","5"],
+                ["2","two",null,"3"],
+                ["3","three","0.01","100"]
+              ],
+              "Journal": [
+                ["1","1","first"]
+              ]
+            }
+          }
+        },
+        {
+          "arguments": {
+            "id": "0"
+          },
+          "answer": {
+            "results": [
+              {
+                "columns": [
+                  {
+                    "name": "Changed",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": true
+                  }
+                ],
+                "ordered": false,
+                "rows": [
+                  ["2"]
+                ]
+              }
+            ],
+            "returned": "0",
+            "openTransactions": "0",
+            "tables": {
+              "Work": [
+                ["1","one","10.5","5"],
+                ["2","two",null,"103"],
+                ["3","three","0.01","100"]
+              ],
+              "Journal": [
+                ["1","1","first"]
+              ]
+            }
+          }
+        },
+        {
+          "arguments": {
+            "id": null
+          },
+          "answer": {
+            "results": [
+              {
+                "columns": [
+                  {
+                    "name": "Changed",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": true
+                  }
+                ],
+                "ordered": false,
+                "rows": [
+                  ["2"]
+                ]
+              }
+            ],
+            "returned": "0",
+            "openTransactions": "0",
+            "tables": {
+              "Work": [
+                ["1","one","10.5","5"],
+                ["2","two",null,"103"],
+                ["3","three","0.01","100"]
+              ],
+              "Journal": [
+                ["1","1","first"]
+              ]
+            }
+          }
+        }
+      ],
+      "refused": "ROUTINE_SQL_SERVER_RESTORE C# に変換できない処理があるため、取り込みません。理由: 5 行目: MERGE は、まだ変換できません。 含まれる処理: 行の変更。"
+    },
+    {
+      "name": "MergeNothing",
+      "group": "照合して書く",
+      "kind": "procedure",
+      "note": "書く行が無ければ、行数は0になる。",
+      "calls": [
+        {
+          "answer": {
+            "results": [
+              {
+                "columns": [
+                  {
+                    "name": "Changed",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": true
+                  }
+                ],
+                "ordered": false,
+                "rows": [
+                  ["0"]
+                ]
+              }
+            ],
+            "returned": "0",
+            "openTransactions": "0",
+            "tables": {
+              "Work": [
+                ["1","one","10.5","5"],
+                ["2","two",null,"3"],
+                ["3","three","0.01","0"]
+              ],
+              "Journal": [
+                ["1","1","first"]
+              ]
+            }
+          }
+        }
+      ],
+      "refused": "ROUTINE_SQL_SERVER_RESTORE C# に変換できない処理があるため、取り込みません。理由: 5 行目: MERGE は、まだ変換できません。 含まれる処理: 行の変更。"
+    },
+    {
       "name": "CursorWritesOther",
       "group": "行ごとの繰り返し",
       "kind": "procedure",
@@ -9755,8 +12688,7 @@
             }
           }
         }
-      ],
-      "refused": "ROUTINE_SQL_SERVER_RESTORE C# に変換できない処理があるため、取り込みません。理由: 5 行目: カーソルは、まだ変換できません。 含まれる処理: カーソル、行の変更。"
+      ]
     },
     {
       "name": "CursorStaticRows",
@@ -9799,8 +12731,7 @@
             }
           }
         }
-      ],
-      "refused": "ROUTINE_SQL_SERVER_RESTORE C# に変換できない処理があるため、取り込みません。理由: 5 行目: カーソルは、まだ変換できません。 含まれる処理: カーソル、行の変更。"
+      ]
     },
     {
       "name": "CursorShortText",
@@ -9840,8 +12771,312 @@
             }
           }
         }
+      ]
+    },
+    {
+      "name": "CursorHiddenOrder",
+      "group": "行ごとの繰り返し",
+      "kind": "procedure",
+      "note": "列に無い値で並べ、件数を決める。CONTINUE と BREAK で飛ばす。",
+      "calls": [
+        {
+          "answer": {
+            "results": [
+              {
+                "columns": [
+                  {
+                    "name": "List",
+                    "type": "string",
+                    "sqlServer": "nvarchar(50)",
+                    "nullable": true
+                  }
+                ],
+                "ordered": false,
+                "rows": [
+                  ["2,1,3,4,"]
+                ]
+              }
+            ],
+            "returned": "0",
+            "openTransactions": "0",
+            "tables": {
+              "Work": [
+                ["1","one","10.5","5"],
+                ["2","two",null,"3"],
+                ["3","three","0.01","0"]
+              ],
+              "Journal": [
+                ["1","1","first"]
+              ]
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "CursorNested",
+      "group": "行ごとの繰り返し",
+      "kind": "procedure",
+      "note": "繰り返しの中の繰り返し。変数は、宣言の時の値で決まる。",
+      "calls": [
+        {
+          "answer": {
+            "results": [
+              {
+                "columns": [
+                  {
+                    "name": "S",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": true
+                  },
+                  {
+                    "name": "R",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": true
+                  }
+                ],
+                "ordered": false,
+                "rows": [
+                  ["117","0"]
+                ]
+              }
+            ],
+            "returned": "0",
+            "openTransactions": "0",
+            "tables": {
+              "Work": [
+                ["1","one","10.5","5"],
+                ["2","two",null,"3"],
+                ["3","three","0.01","0"]
+              ],
+              "Journal": [
+                ["1","1","first"]
+              ]
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "CursorConverted",
+      "group": "行ごとの繰り返し",
+      "kind": "procedure",
+      "note": "読んだ値を、変数の型へ変える。読む順に失敗し、前の行の書き込みは残る。",
+      "calls": [
+        {
+          "answer": {
+            "results": [],
+            "returned": "-6",
+            "error": {
+              "kind": "overflow",
+              "number": 220
+            },
+            "openTransactions": "0",
+            "tables": {
+              "Work": [
+                ["1","one","10.5","305"],
+                ["2","two",null,"3"],
+                ["3","three","0.01","0"]
+              ],
+              "Journal": [
+                ["1","1","first"]
+              ]
+            }
+          },
+          "stopped": {
+            "results": [],
+            "error": {
+              "kind": "overflow",
+              "number": 220
+            },
+            "openTransactions": "0",
+            "tables": {
+              "Work": [
+                ["1","one","10.5","305"],
+                ["2","two",null,"3"],
+                ["3","three","0.01","0"]
+              ],
+              "Journal": [
+                ["1","1","first"]
+              ]
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "CursorInTry",
+      "group": "行ごとの繰り返し",
+      "kind": "procedure",
+      "note": "失敗すると、消す文まで進まずにカーソルが残り、次の宣言がエラーになるので断る。",
+      "calls": [
+        {
+          "answer": {
+            "results": [
+              {
+                "columns": [
+                  {
+                    "name": "Log",
+                    "type": "string",
+                    "sqlServer": "nvarchar(100)",
+                    "nullable": true
+                  }
+                ],
+                "ordered": false,
+                "rows": [
+                  ["e;e;"]
+                ]
+              }
+            ],
+            "returned": "-6",
+            "openTransactions": "0",
+            "tables": {
+              "Work": [
+                ["1","one","10.5","5"],
+                ["2","two",null,"3"],
+                ["3","three","0.01","0"]
+              ],
+              "Journal": [
+                ["1","1","first"]
+              ]
+            }
+          }
+        }
       ],
-      "refused": "ROUTINE_SQL_SERVER_RESTORE C# に変換できない処理があるため、取り込みません。理由: 5 行目: カーソルは、まだ変換できません。 含まれる処理: カーソル。"
+      "refused": "ROUTINE_SQL_SERVER_RESTORE C# に変換できない処理があるため、取り込みません。理由: 10 行目: 繰り返しの中の TRY でカーソル c を使う形は変換できません。失敗するとカーソルが残り、次の宣言がエラーになります。TRY の外で宣言してください。 含まれる処理: 失敗したときの処理 (TRY…CATCH)、カーソル。"
+    },
+    {
+      "name": "CursorTryInside",
+      "group": "行ごとの繰り返し",
+      "kind": "procedure",
+      "note": "1行ごとに TRY で囲む。失敗した行の書き込みだけを取り消し、次の行へ進む。",
+      "calls": [
+        {
+          "answer": {
+            "results": [
+              {
+                "columns": [
+                  {
+                    "name": "Log",
+                    "type": "string",
+                    "sqlServer": "nvarchar(100)",
+                    "nullable": true
+                  }
+                ],
+                "ordered": false,
+                "rows": [
+                  ["547;o;o;"]
+                ]
+              }
+            ],
+            "returned": "-6",
+            "openTransactions": "0",
+            "tables": {
+              "Work": [
+                ["1","one","1","2"],
+                ["2","two","2","0"],
+                ["3","three","0.01","0"]
+              ],
+              "Journal": [
+                ["1","1","first"]
+              ]
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "CursorWritesSame",
+      "group": "行ごとの繰り返し",
+      "kind": "procedure",
+      "note": "読む表へ書くので断る。STATIC を付ければ変換できる。",
+      "calls": [
+        {
+          "answer": {
+            "results": [],
+            "returned": "0",
+            "openTransactions": "0",
+            "tables": {
+              "Work": [
+                ["1","one","10.5","6"],
+                ["2","two",null,"4"],
+                ["3","three","0.01","1"]
+              ],
+              "Journal": [
+                ["1","1","first"]
+              ]
+            }
+          }
+        }
+      ],
+      "refused": "ROUTINE_SQL_SERVER_RESTORE C# に変換できない処理があるため、取り込みません。理由: 6 行目: カーソル c は、繰り返しの中で書く表 dbo.Work を読みます。書いた行をまた読むことがあるため変換できません。始めた時の行だけを読んでよければ、STATIC を付けてください。 含まれる処理: カーソル、行の変更。"
+    },
+    {
+      "name": "CursorCalls",
+      "group": "行ごとの繰り返し",
+      "kind": "procedure",
+      "note": "呼んだ手続きが、読む表へ書くかを調べる。名前を付けた問い合わせを読む。",
+      "calls": [
+        {
+          "answer": {
+            "results": [
+              {
+                "columns": [
+                  {
+                    "name": "A",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": true
+                  }
+                ],
+                "ordered": false,
+                "rows": [
+                  ["12"]
+                ]
+              }
+            ],
+            "returned": "0",
+            "openTransactions": "0",
+            "tables": {
+              "Work": [
+                ["1","one","10.5","5"],
+                ["2","two!!",null,"23"],
+                ["3","three!!","0.01","20"]
+              ],
+              "Journal": [
+                ["1","1","first"]
+              ]
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "CursorSubquery",
+      "group": "行ごとの繰り返し",
+      "kind": "procedure",
+      "note": "1行の値を、ほかの表の副問い合わせで決める。",
+      "calls": [
+        {
+          "answer": {
+            "results": [],
+            "returned": "0",
+            "openTransactions": "0",
+            "tables": {
+              "Work": [
+                ["1","one","10.5","2"],
+                ["2","two",null,"2"],
+                ["3","three","0.01","0"]
+              ],
+              "Journal": [
+                ["1","1","first"]
+              ]
+            }
+          }
+        }
+      ]
     },
     {
       "name": "WithRows",
@@ -9908,8 +13143,47 @@
             }
           }
         }
-      ],
-      "refused": "ROUTINE_SQL_SERVER_RESTORE C# に変換できない処理があるため、取り込みません。理由: 5 行目: WITH で始まる文は、まだ変換できません。 含まれる処理: 行の変更。"
+      ]
+    },
+    {
+      "name": "WithUpdateTop",
+      "group": "名前を付けた問い合わせ",
+      "kind": "procedure",
+      "note": "名前を付けた問い合わせの行を直す。並べ替えて選んだ行だけを直し、付け直した列の名前で書く。",
+      "calls": [
+        {
+          "answer": {
+            "results": [
+              {
+                "columns": [
+                  {
+                    "name": "Changed",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": true
+                  }
+                ],
+                "ordered": false,
+                "rows": [
+                  ["2"]
+                ]
+              }
+            ],
+            "returned": "0",
+            "openTransactions": "0",
+            "tables": {
+              "Work": [
+                ["1","one","10.5","5"],
+                ["2","two",null,"203"],
+                ["3","three","0.01","300"]
+              ],
+              "Journal": [
+                ["1","1","first"]
+              ]
+            }
+          }
+        }
+      ]
     },
     {
       "name": "WithUpdate",
@@ -9950,7 +13224,7 @@
           }
         }
       ],
-      "refused": "ROUTINE_SQL_SERVER_RESTORE C# に変換できない処理があるため、取り込みません。理由: 5 行目: WITH で始まる文は、まだ変換できません。 含まれる処理: 行の変更。"
+      "refused": "ROUTINE_SQL_SERVER_RESTORE C# に変換できない処理があるため、取り込みません。理由: 5 行目: 未対応: ウィンドウ関数(段階3) 含まれる処理: 行の変更。"
     },
     {
       "name": "WithRecursion",
@@ -10157,8 +13431,7 @@
             }
           }
         }
-      ],
-      "refused": "ROUTINE_SQL_SERVER_RESTORE C# に変換できない処理があるため、取り込みません。理由: 5 行目: WITH で始まる文は、まだ変換できません。 含まれる処理: 行の変更。"
+      ]
     },
     {
       "name": "WithFamily",
@@ -10212,8 +13485,437 @@
             }
           }
         }
+      ]
+    },
+    {
+      "name": "WithNamesTwice",
+      "group": "名前を付けた問い合わせ",
+      "kind": "procedure",
+      "note": "同じ名前を2回使う。列の名前を付け直す。",
+      "calls": [
+        {
+          "answer": {
+            "results": [
+              {
+                "columns": [
+                  {
+                    "name": "Customer",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": true
+                  },
+                  {
+                    "name": "Total",
+                    "type": "decimal",
+                    "sqlServer": "decimal(38,2)",
+                    "nullable": true
+                  },
+                  {
+                    "name": "Other",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": true
+                  }
+                ],
+                "ordered": false,
+                "rows": [
+                  ["1","350.5","2"],
+                  ["1","350.5","9"],
+                  ["2","100","9"],
+                  ["9","75.25",null]
+                ]
+              }
+            ],
+            "returned": "0",
+            "openTransactions": "0",
+            "tables": {
+              "Work": [
+                ["1","one","10.5","5"],
+                ["2","two",null,"3"],
+                ["3","three","0.01","0"]
+              ],
+              "Journal": [
+                ["1","1","first"]
+              ]
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "WithNames",
+      "group": "名前を付けた問い合わせ",
+      "kind": "procedure",
+      "note": "副問い合わせと、更新・削除の条件で使う。後に書いた名前は見えず、普通の表になる。",
+      "calls": [
+        {
+          "answer": {
+            "results": [
+              {
+                "columns": [
+                  {
+                    "name": "A",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": true
+                  },
+                  {
+                    "name": "B",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": true
+                  },
+                  {
+                    "name": "N",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": true
+                  },
+                  {
+                    "name": "M",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": true
+                  }
+                ],
+                "ordered": false,
+                "rows": [
+                  ["4","1","4","6"]
+                ]
+              }
+            ],
+            "returned": "0",
+            "openTransactions": "0",
+            "tables": {
+              "Work": [
+                ["1","one","10.5","8"],
+                ["2","two",null,"6"]
+              ],
+              "Journal": [
+                ["1","1","first"]
+              ]
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "WithRecursionNames",
+      "group": "名前を付けた問い合わせ",
+      "kind": "procedure",
+      "note": "自分自身を使う名前と、ほかの名前を並べる。変数に入れる。上限を決める。",
+      "calls": [
+        {
+          "arguments": {
+            "last": "3"
+          },
+          "answer": {
+            "results": [
+              {
+                "columns": [
+                  {
+                    "name": "Id",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": true
+                  },
+                  {
+                    "name": "Other",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": true
+                  }
+                ],
+                "ordered": true,
+                "rows": [
+                  ["40","4"],
+                  ["30","3"],
+                  ["20","2"],
+                  ["10","1"]
+                ]
+              },
+              {
+                "columns": [
+                  {
+                    "name": "S",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": true
+                  },
+                  {
+                    "name": "N",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": true
+                  }
+                ],
+                "ordered": true,
+                "rows": [
+                  ["15","3"]
+                ]
+              },
+              {
+                "columns": [
+                  {
+                    "name": "Id",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": true
+                  }
+                ],
+                "ordered": true,
+                "rows": [
+                  ["1"],
+                  ["2"],
+                  ["3"]
+                ]
+              }
+            ],
+            "returned": "0",
+            "openTransactions": "0",
+            "tables": {
+              "Work": [
+                ["1","one","10.5","5"],
+                ["2","two",null,"3"],
+                ["3","three","0.01","0"]
+              ],
+              "Journal": [
+                ["1","1","first"]
+              ]
+            }
+          }
+        },
+        {
+          "arguments": {
+            "last": "4"
+          },
+          "answer": {
+            "results": [
+              {
+                "columns": [
+                  {
+                    "name": "Id",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": true
+                  },
+                  {
+                    "name": "Other",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": true
+                  }
+                ],
+                "ordered": true,
+                "rows": [
+                  ["40","4"],
+                  ["30","3"],
+                  ["20","2"],
+                  ["10","1"]
+                ]
+              },
+              {
+                "columns": [
+                  {
+                    "name": "S",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": true
+                  },
+                  {
+                    "name": "N",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": true
+                  }
+                ],
+                "ordered": true,
+                "rows": [
+                  ["15","3"]
+                ]
+              },
+              {
+                "columns": [
+                  {
+                    "name": "Id",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": true
+                  }
+                ],
+                "ordered": true,
+                "rows": []
+              }
+            ],
+            "error": {
+              "kind": "recursionLimit",
+              "number": 530
+            },
+            "openTransactions": "0",
+            "tables": {
+              "Work": [
+                ["1","one","10.5","5"],
+                ["2","two",null,"3"],
+                ["3","three","0.01","0"]
+              ],
+              "Journal": [
+                ["1","1","first"]
+              ]
+            }
+          },
+          "stopped": {
+            "results": [
+              {
+                "columns": [
+                  {
+                    "name": "Id",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": true
+                  },
+                  {
+                    "name": "Other",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": true
+                  }
+                ],
+                "ordered": true,
+                "rows": [
+                  ["40","4"],
+                  ["30","3"],
+                  ["20","2"],
+                  ["10","1"]
+                ]
+              },
+              {
+                "columns": [
+                  {
+                    "name": "S",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": true
+                  },
+                  {
+                    "name": "N",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": true
+                  }
+                ],
+                "ordered": true,
+                "rows": [
+                  ["15","3"]
+                ]
+              },
+              {
+                "columns": [
+                  {
+                    "name": "Id",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": true
+                  }
+                ],
+                "ordered": true,
+                "rows": [
+                  ["1"],
+                  ["2"],
+                  ["3"]
+                ]
+              }
+            ],
+            "error": {
+              "kind": "recursionLimit",
+              "number": 530
+            },
+            "openTransactions": "0",
+            "tables": {
+              "Work": [
+                ["1","one","10.5","5"],
+                ["2","two",null,"3"],
+                ["3","three","0.01","0"]
+              ],
+              "Journal": [
+                ["1","1","first"]
+              ]
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "WithRecursionInWhere",
+      "group": "名前を付けた問い合わせ",
+      "kind": "procedure",
+      "note": "自分自身を使う名前を、削除の条件で使う。",
+      "calls": [
+        {
+          "answer": {
+            "results": [],
+            "returned": "0",
+            "openTransactions": "0",
+            "tables": {
+              "Work": [
+                ["1","one","10.5","5"]
+              ],
+              "Journal": [
+                ["1","1","first"]
+              ]
+            }
+          }
+        }
       ],
-      "refused": "ROUTINE_SQL_SERVER_RESTORE C# に変換できない処理があるため、取り込みません。理由: 6 行目: WITH で始まる文は、まだ変換できません。"
+      "refused": "ROUTINE_SQL_SERVER_RESTORE C# に変換できない処理があるため、取り込みません。理由: 4 行目: 自分自身を使う WITH を、行の条件や書き込む値の中で使う形は、まだ変換できません。 含まれる処理: 行の変更。"
+    },
+    {
+      "name": "WithTwoRecursions",
+      "group": "名前を付けた問い合わせ",
+      "kind": "procedure",
+      "note": "自分自身を使う名前が2つある。2つ目は、1つ目の行から始める。",
+      "calls": [
+        {
+          "answer": {
+            "results": [
+              {
+                "columns": [
+                  {
+                    "name": "Id",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": true
+                  }
+                ],
+                "ordered": false,
+                "rows": [
+                  ["1"],
+                  ["11"],
+                  ["12"],
+                  ["13"],
+                  ["2"],
+                  ["21"],
+                  ["22"],
+                  ["23"],
+                  ["3"]
+                ]
+              }
+            ],
+            "returned": "0",
+            "openTransactions": "0",
+            "tables": {
+              "Work": [
+                ["1","one","10.5","5"],
+                ["2","two",null,"3"],
+                ["3","three","0.01","0"]
+              ],
+              "Journal": [
+                ["1","1","first"]
+              ]
+            }
+          }
+        }
+      ],
+      "refused": "ROUTINE_SQL_SERVER_RESTORE C# に変換できない処理があるため、取り込みません。理由: 4 行目: 未対応: 1つの WITH に再帰が2つ以上ある形"
     },
     {
       "name": "ExplicitNumber",
@@ -10282,7 +13984,7 @@
           }
         }
       ],
-      "refused": "ROUTINE_SQL_SERVER_RESTORE C# に変換できない処理があるため、取り込みません。理由: 5 行目: 一時表の作成と削除は、まだ変換できません。 含まれる処理: 行の変更。"
+      "refused": "ROUTINE_SQL_SERVER_RESTORE C# に変換できない処理があるため、取り込みません。理由: 5 行目: 番号を自動で付ける列 #t.No は、まだ変換できません。付けた番号が @@IDENTITY に出る動きを、窓口がまだ表せません。 含まれる処理: 行の変更。"
     },
     {
       "name": "ItemTotal",

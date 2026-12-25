@@ -77,7 +77,11 @@ public sealed class TdsStrictLoginTests{
                 Assert.True(rejected.Number==18456,rejected.Message);
             }
             var acceptedLogin=await received.Task.WaitAsync(timeout.Token);
-            Assert.Equal(1,Volatile.Read(ref applicationConnections));
+            // Linux の SqlClient は、TLS の握手を終えてから証明書を断るので、断った接続も受け口に届く。
+            // どちらの OS でも、断った接続から LOGIN7 が来ないことは上で確かめている。
+            var expectedConnections=1;
+            if(OperatingSystem.IsLinux()){expectedConnections=2;}
+            Assert.Equal(expectedConnections,Volatile.Read(ref applicationConnections));
             Assert.Equal(0x10,acceptedLogin.PacketType);
             Assert.Equal(token,TdsFedAuthLogin.ReadToken(acceptedLogin.Payload));
             Assert.Equal(18456,Assert.Throws<SqlQueryException>(()=>TdsFedAuthLogin.ReadToken(acceptedLogin.Payload.AsSpan(0,acceptedLogin.Payload.Length-1))).Number);

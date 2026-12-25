@@ -200,6 +200,8 @@ internal sealed class OracleServer:IAsyncDisposable{
         -2291 or -2292=>"foreignKey",
         -1400 or -1407=>"notNull",
         -12899=>"tooLong",
+        // 取り出す行の数だけは、SQL Server にも同じエラーがある。
+        -20999 when error.Message.Contains("取り出す行の数",StringComparison.Ordinal)=>"rowLimit",
         // 補助の関数が、同じ答えにできない値を断った。
         -20999=>"refused",
         // 種類の決まっていないエラーは、期待したエラーと同じにならないように、文のまま返す。
@@ -208,14 +210,23 @@ internal sealed class OracleServer:IAsyncDisposable{
 
     // ---- sqlplus とのやり取り ----
     // 長い文は、1行に入る長さに切って渡す。
-    private static string Assign(string statement)=>string.Concat(statement.Chunk(300).Select(static part=>"text:=text||TO_NCLOB(UTL_I18N.RAW_TO_NCHAR(HEXTORAW('"+Convert.ToHexString(Encoding.BigEndianUnicode.GetBytes(part))+"'),'AL16UTF16'));\n"));
+    private static string Assign(string statement)=>string.Concat(Pieces(statement).Select(static part=>"text:=text||TO_NCLOB(UTL_I18N.RAW_TO_NCHAR(HEXTORAW('"+Convert.ToHexString(Encoding.BigEndianUnicode.GetBytes(part))+"'),'AL16UTF16'));\n"));
+    // 2つの符号で書く文字(絵文字など)の間では切らない。片方だけを足すと、Oracle は別の文字(U+FFFD)に変える。
+    private static IEnumerable<string> Pieces(string statement){
+        for(var start=0;start<statement.Length;){
+            var length=Math.Min(300,statement.Length-start);
+            if(start+length<statement.Length&&char.IsHighSurrogate(statement[start+length-1])&&char.IsLowSurrogate(statement[start+length])){length--;}
+            yield return statement.Substring(start,length);
+            start+=length;
+        }
+    }
     private const string caught="EXCEPTION WHEN OTHERS THEN DBMS_OUTPUT.PUT_LINE('E|'||SQLCODE||'|'||RAWTOHEX(UTL_I18N.STRING_TO_RAW(TO_NCHAR(SQLERRM),'AL16UTF16')));\nEND;\n/";
     internal async Task Execute(string statement){
         try{_=await this.Block("DECLARE text NCLOB; BEGIN\n"+Assign(statement)+"EXECUTE IMMEDIATE TO_CLOB(text);\n"+caught);}
         catch(OracleException error) when(error.Code==-24344){
             // 作れたが、中身に誤りがある。
-            var lines=await this.Read("SELECT line||':'||position||' '||text AS text FROM all_errors WHERE owner='"+owner+"' ORDER BY name,type,sequence");
-            throw new OracleException(error.Code,string.Join("\n",lines.Skip(1).Select(static line=>Value(line.Split('|')[1],"string")))+"\n"+statement);
+            var lines=await this.Run("BEGIN FOR item IN (SELECT line||':'||position||' '||REPLACE(text,CHR(10),' ') AS text FROM all_errors WHERE owner='"+owner+"' ORDER BY name,type,sequence) LOOP DBMS_OUTPUT.PUT_LINE(item.text); END LOOP; END;\n/");
+            throw new OracleException(error.Code,string.Join("\n",lines)+"\n"+statement);
         }catch(OracleException error){throw new OracleException(error.Code,error.Message+"\n"+statement);}
     }
     // 読み取りの手続きは1回だけ作る。文ごとに組み立て直すと、それだけで時間のほとんどを使う。

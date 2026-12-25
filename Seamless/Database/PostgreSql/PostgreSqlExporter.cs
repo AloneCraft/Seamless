@@ -39,15 +39,23 @@ internal sealed class PostgreSqlExporter:DatabaseExporter{
         var bound=PublishedSqlObjects.BindAuthoredTableRules(database.GetType(),SqlServerDatabaseExporter.WithoutSourceAccessRestrictions(catalog.Catalog),token);
         var target=bound with{Schemas=[..bound.Schemas.Select(schema=>schema with{Tables=[..schema.Tables.Where(table=>!excluded.Contains(schema.Name+"."+table.Name)).Select(table=>Kept(schema.Name,table))]})]};
         var errors=new List<string>();
-        var objects=PublishedSqlObjects.ReadObjects(database.GetType(),target,[],catalog.Routines.Select(static item=>(item.Schema,item.Name)),token,excludedViews,errors,SqlVendor.PostgreSql).ToArray();
+        NativeTypeSource? source=null;
+        // トリガーが呼ぶ手続きと関数は、トリガーを書く所で確かめる。PostgreSQL では、失敗を記録する手続きを呼ばない。
+        var withoutTriggers=target with{Schemas=[..target.Schemas.Select(static schema=>schema with{Tables=[..schema.Tables.Select(static table=>table with{Triggers=[]})]})]};
+        var triggered=PostgreSqlSchemaScript.Triggered(target);
+        var objects=PublishedSqlObjects.ReadObjects(database.GetType(),withoutTriggers,[],catalog.Routines.Select(static item=>(item.Schema,item.Name)),token,excludedViews,errors,SqlVendor.PostgreSql,types=>{
+            source=types;
+            return new PostgreSqlWriter(types){Triggered=triggered,Excluded=excludedViews};
+        }).ToArray();
         foreach(var message in errors){
             var separator=message.IndexOf(" — ",StringComparison.Ordinal);
             failures.Add(separator>0?new(message[..separator],message[(separator+3)..]):new(null,message));
         }
         // 表の無いスキーマにも、ビューや関数を作れるようにする。
         target=target with{Schemas=[..target.Schemas,..objects.Select(static item=>item.Definition.Schema).Except(target.Schemas.Select(static schema=>schema.Name),StringComparer.Ordinal).Select(static name=>new SchemaCatalog(name,[]))]};
-        var script=new PostgreSqlSchemaScript(target,objects.Select(static item=>(item.Definition.Schema,item.Definition.Name)),failures);
-        var definitions=PostgreSqlObjectOrder.Sort([..objects.Select(static item=>item.Definition)])
+        var script=new PostgreSqlSchemaScript(target,objects.Select(static item=>(item.Definition.Schema,item.Definition.Name)),failures,
+            objects.Where(static item=>item.Kind==CompatibilityObjectKind.ScalarFunction).Select(item=>source!.Function(item.Definition.Schema,item.Definition.Name)!),catalog.FullRowTables);
+        var definitions=SqlObjectOrder.Sort([..objects.Select(static item=>item.Definition).Where(item=>!script.Functions.Contains((item.Schema,item.Name)))])
             .SelectMany(static item=>new[]{item.Definition}.Concat(item.Following).Select(sql=>new PostgreSqlStatement(item.Schema+"."+item.Name,sql))).ToArray();
         var differences=script.Differences.Concat(objects.Where(static item=>item.Kind==CompatibilityObjectKind.StoredProcedure&&item.Definition.Definition.StartsWith("CREATE FUNCTION",StringComparison.Ordinal))
             .Select(static item=>new CompatibilityIssue(item.Kind,item.Definition.Schema,item.Definition.Name,null,"POSTGRESQL_PROCEDURE_CALL","行を返す手続きなので、PostgreSQL では関数になります。CALL ではなく SELECT * FROM で呼びます。",[])));
@@ -60,7 +68,7 @@ internal sealed class PostgreSqlExporter:DatabaseExporter{
             using(global::Seamless.Collections.Tsavorite.Scans.Lookup.RequestSequential())
             using(var read=ExportRowReader.BeginRead(database,token)){
                 foreach(var table in tables){
-                    foreach(var problem in new PostgreSqlExportRows(target,table).Problems(read,token)){failures.Add(new(table.Schema+"."+table.Name,problem));}
+                    foreach(var problem in new PostgreSqlExportRows(target,table).Problems(read,[..script.WideKeys.Where(key=>key.Table==table.Schema+"."+table.Name).Select(static key=>(key.Name,key.Columns))],token)){failures.Add(new(table.Schema+"."+table.Name,problem));}
                 }
             }
         }

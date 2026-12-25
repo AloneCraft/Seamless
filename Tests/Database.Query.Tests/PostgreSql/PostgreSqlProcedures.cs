@@ -1,4 +1,5 @@
 using Seamless.Database.Compilation;
+using Seamless.Database.PostgreSql;
 using Seamless.Database.Rdbms;
 using Xunit.Abstractions;
 
@@ -12,6 +13,8 @@ public sealed class PostgreSqlProcedures(ITestOutputHelper output){
     private static readonly NativeSqlOperator rowCount=new("GlobalVariable",[Constant("ROWCOUNT")]);
     private static readonly NativeProcedureTransaction begin=new(NativeTransactionAction.Begin),commit=new(NativeTransactionAction.Commit),rollback=new(NativeTransactionAction.Rollback);
 
+    private static NativeProcedureCall Call(string name,params NativeExpression[] values)=>new("dbo",name,[..values.Select(static value=>new NativeProcedureArgument(null,value,false))],null);
+
     // ---- 共通の正解がある手続き ----
     private static readonly NativeQueryDefinition[] common=[
         Procedure("AddWork",[Input("id","int"),Input("code","nvarchar(30)"),Input("amount","decimal(9,2)"),Input("stock","int")],
@@ -22,6 +25,10 @@ public sealed class PostgreSqlProcedures(ITestOutputHelper output){
             new NativeScalarIf(new NativeBinaryExpression(">",new NativeParameterExpression("sum"),Constant(10)){UsesSqlNullSemantics=true},[new NativeProcedureExit(Constant(1))],[]),
             new NativeProcedureExit(Constant(0)))
     ];
+    // ほかの手続きから呼ぶ手続き。
+    private static readonly NativeQueryDefinition[] called=[..common,
+        Procedure("InTransaction",[],begin,Insert("Work",["Id","Code","Stock"],Constant(4),Constant("four"),Constant(1)),commit),
+        Procedure("Returns",[],Result([new("A","int"),new("B","nvarchar(5)")],Constant(1),Constant("x")))];
     [PostgreSqlFact,Trait("Category","LivePostgreSql")]
     public async Task ProceduresGiveTheAnswersOfSqlServer(){
         await using var server=await this.Create(common);
@@ -70,14 +77,53 @@ public sealed class PostgreSqlProcedures(ITestOutputHelper output){
         await using var server=await this.Create([..items.Select(static item=>item.Definition)]);
         Assert.Empty(server.Failures);
         foreach(var (definition,arguments,expected) in items){
-            var answer=await server.AskAsync(new(definition.Name,"","procedure","",[]),arguments,true);
-            var parts=new List<string>();
-            if(answer.Error is{} error){parts.Add("エラー "+error.Kind);}
-            else if(answer.Results is [var set]){parts.AddRange(set.Rows.Select(static row=>"行 "+CrossValue.Row(row)));}
-            else{parts.Add("戻り値 "+answer.Returned);}
-            foreach(var (table,count) in new[]{("Work",3),("Journal",1)}){if(answer.Tables![table].Length!=count){parts.Add($"{table} {answer.Tables[table].Length}");}}
-            Assert.Equal(definition.Name+" "+expected,definition.Name+" "+string.Join("|",parts));
+            Assert.Equal(definition.Name+" "+expected,definition.Name+" "+await Read(server,definition.Name,arguments));
         }
+    }
+    // 返した行か戻り値と、行の数の変わった表。
+    private static async Task<string> Read(PostgreSqlServer server,string name,Dictionary<string,string?>? arguments){
+        var answer=await server.AskAsync(new(name,"","procedure","",[]),arguments,true);
+        var parts=new List<string>();
+        if(answer.Error is{} error){parts.Add("エラー "+error.Kind);}
+        else if(answer.Results is [var set]){parts.AddRange(set.Rows.Select(static row=>"行 "+CrossValue.Row(row)));}
+        else{parts.Add("戻り値 "+answer.Returned);}
+        foreach(var (table,count) in new[]{("Work",3),("Journal",1)}){if(answer.Tables![table].Length!=count){parts.Add($"{table} {answer.Tables[table].Length}");}}
+        return string.Join("|",parts);
+    }
+
+    // ---- 手続きから呼ぶ手続き ----
+    /// <summary>引数の省略、出力引数、戻り値、返す行、失敗を、呼び出した先から受け取ること。</summary>
+    [PostgreSqlFact,Trait("Category","LivePostgreSql")]
+    public async Task CalledProceduresPassTheirValues(){
+        var (sum,answer)=(new NativeParameterExpression("sum"),new NativeParameterExpression("answer"));
+        NativeProcedureArgument One(string name,NativeExpression value,bool output=false)=>new("@"+name,value,output);
+        (NativeQueryDefinition Definition,string Expected)[] items=[
+            // 省いた b は、既定の 5 になる。10 を超えたときだけ 1 を返す。
+            (Procedure("Omitted",[],Declare("sum"),Declare("answer"),new NativeProcedureCall("dbo","AddAndReturn",[One("a",Constant(3)),One("sum",sum,true)],"answer"),Result(sum,answer)),"行 '8'|'0'"),
+            (Procedure("Given",[],Declare("sum"),Declare("answer"),new NativeProcedureCall("dbo","AddAndReturn",[new(null,Constant(6),false),new(null,Constant(7),false),new(null,sum,true)],"answer"),Result(sum,answer)),"行 '13'|'1'"),
+            // OUTPUT を付けずに渡した変数は、変わらない。
+            (Procedure("Ignored",[],Declare("sum"),Set("sum",Constant(4)),new NativeProcedureCall("dbo","AddAndReturn",[One("a",Constant(3)),One("sum",sum)],null),Result(sum)),"行 '4'"),
+            (Procedure("Written",[],Call("AddJournal",Constant(9),Constant(1))),"戻り値 0|Journal 2"),
+            (Procedure("Together",[],begin,Insert("Work",["Id","Code","Stock"],Constant(4),Constant("four"),Constant(1)),Call("AddJournal",Constant(9),Constant(4)),commit),"戻り値 0|Work 4|Journal 2"),
+            (Procedure("Transacted",[],Call("InTransaction")),"戻り値 0|Work 4"),
+            // 呼び出した先の失敗を受け取ると、書き込みは残らない。
+            (Procedure("Failed",[],declareN,Set("n",Constant(1)),new NativeProcedureCatch([Call("AddJournal",Constant(9),Constant(999))],[Set("n",Constant(2))]),Result(n)),"行 '2'"),
+            (Procedure("Passed",[],Call("Returns")),"行 '1'|'x'"),
+            // 列を書かない INSERT。既定値の無い必須の列があるので、NULL を入れられないエラーになる。
+            (Procedure("Blank",[],new NativeProcedureInsertRows("dbo","Work",[],[],null)),"エラー notNull")
+        ];
+        var numbered=Procedure("Numbered",[],new NativeProcedureInsertRows("dbo","OnlyNumbers",[],[],null));
+        await using var server=await this.Create([..called,..items.Select(static item=>item.Definition),numbered]);
+        Assert.Empty(server.Failures);
+        foreach(var (definition,expected) in items){
+            Assert.Equal(definition.Name+" "+expected,definition.Name+" "+await Read(server,definition.Name,null));
+        }
+        // 番号の列だけの表。列を書かない INSERT は、呼ぶたびに次の番号を付ける。
+        Assert.Equal("5\n7\n",await server.Run("""
+            CREATE TABLE dbo."OnlyNumbers"("Id" integer GENERATED BY DEFAULT AS IDENTITY(START WITH 5 INCREMENT BY 2) PRIMARY KEY);
+            CALL dbo."Numbered"();CALL dbo."Numbered"();
+            COPY (SELECT "Id" FROM dbo."OnlyNumbers" ORDER BY 1) TO STDOUT;
+            """));
     }
 
     // ---- 断る形 ----
@@ -88,6 +134,8 @@ public sealed class PostgreSqlProcedures(ITestOutputHelper output){
         var change=Update("Stock",Constant(2));
         var thrown=new NativeProcedureThrow(Constant(50001),Constant("a"),Constant(1));
         var undo=new NativeScalarIf(Compare("==",n,Constant(1)),[rollback],[]);
+        NativeProcedureWorkTable work(string name)=>new(name,[new("Id","int",false,null)],[],[]);
+        NativeProcedureLocal fill(string name)=>new(new NativeProcedureInsertRows("",name,["Id"],[new([Constant(1)])],null));
         (string Reason,NativeScalarStatement[] Statements)[] items=[
             ("前の書き込みが",[insert,change]),
             ("前の書き込みが",[insert,thrown]),
@@ -97,6 +145,11 @@ public sealed class PostgreSqlProcedures(ITestOutputHelper output){
             ("前の書き込みが",[new NativeProcedureCatch([insert,change],[])]),
             ("前の書き込みが",[insert,new NativeProcedureCatch([change],[new NativeProcedureThrow(null,null,null)])]),
             ("CATCH の最初で取り消さない",[new NativeProcedureCatch([begin,insert,commit],[])]),
+            ("表変数へ書く",[work("@t"),begin,fill("@t"),rollback]),
+            ("表変数へ書く",[work("@t"),new NativeProcedureCatch([begin,fill("@t"),commit],[rollback])]),
+            ("前の書き込みが",[work("#t"),new NativeProcedureCatch([fill("#t"),change],[])]),
+            ("TRY の中で作る一時表",[new NativeProcedureCatch([work("#t")],[])]),
+            ("TRY の中で作る一時表",[declareN,Set("n",Constant(0)),new NativeProcedureWhile(Compare("<",n,Constant(3)),[work("#t"),Set("n",Constant(3))])]),
             ("取引が始まっていないとき",[new NativeProcedureCatch([declareN,Set("n",Divide(Constant(1),Constant(0))),begin,insert,commit],[rollback])]),
             ("もう一度取引を始める",[begin,begin,insert,commit,commit]),
             ("開いたまま終わる",[begin,insert]),
@@ -119,12 +172,26 @@ public sealed class PostgreSqlProcedures(ITestOutputHelper output){
             ("同じ文の中で読む",[Declare("x"),Assign("x",Add(x,Column("Stock")),"Id",false)]),
             ("ErrorNumber",[declareN,new NativeProcedureCatch([insert],[Set("n",new NativeSqlOperator("ErrorNumber",[]))])]),
             ("この文は",[new NativeProcedureRaise(Constant("a"),Constant(16),Constant(1),[])]),
-            ("この文は",[new NativeProcedureCall("dbo","AddWork",[],null)])
+            ("呼び出す手続きの宣言",[new NativeProcedureCall("dbo","Nowhere",[],null)]),
+            ("省けない引数",[new NativeProcedureCall("dbo","AddWork",[],null)]),
+            ("引数と合いません",[new NativeProcedureCall("dbo","AddJournal",[new("@other",Constant(1),false)],null)]),
+            ("前の書き込みが",[insert,Call("AddJournal",Constant(9),Constant(1))]),
+            ("前の書き込みが",[Call("AddJournal",Constant(9),Constant(1)),insert]),
+            ("もう一度取引を始める",[begin,Call("InTransaction"),commit]),
+            ("CATCH の最初で取り消さない",[new NativeProcedureCatch([Call("InTransaction")],[])]),
+            ("互いを呼び合う",[Call("Itself")]),
+            ("2つ以上返す",[Result(Constant(1)),Call("Returns")]),
+            ("を書き出せません",[Call("Unknown")])
         ];
         foreach(var (reason,statements) in items){
             var error=Assert.Throws<NotSupportedException>(()=>Write(Procedure("Refused",[],statements)));
             output.WriteLine(error.Message);
             Assert.Contains(reason,error.Message,StringComparison.Ordinal);
+        }
+        // トリガーの失敗は、SQL Server では取引の全体を取り消す。CATCH の最初で取り消していれば、どちらの製品でも同じになる。
+        foreach(var (handler,refused) in new[]{(new NativeScalarStatement[]{},true),([new NativeScalarIf(Compare(">",new NativeSqlOperator("GlobalVariable",[Constant("TRANCOUNT")]),Constant(0)),[rollback],[])],false)}){
+            string[] Written()=>[..new PostgreSqlWriter(new(null,database)){Triggered=new global::System.Collections.Generic.HashSet<(string Schema,string Table)>{("dbo","Work")}}.Object(Procedure("Guarded",[],new NativeProcedureCatch([insert],[..handler])),[])];
+            if(refused){Assert.Contains("トリガーのある表",Assert.Throws<NotSupportedException>(Written).Message);}else{Assert.NotEmpty(Written());}
         }
         Assert.Contains("既定値の無い引数",Assert.Throws<NotSupportedException>(()=>Write(Procedure("Refused",[Input("a","int") with{DefaultValue=Constant(1)},Input("b","int")],insert))).Message,StringComparison.Ordinal);
         Assert.Contains("出力引数",Assert.Throws<NotSupportedException>(()=>Write(Procedure("Refused",[Input("a","int") with{IsOutput=true}],Result(Constant(1))))).Message,StringComparison.Ordinal);
@@ -149,7 +216,7 @@ public sealed class PostgreSqlProcedures(ITestOutputHelper output){
     private static readonly NativeDatabaseDefinition database=new("CrossProduct","",[
         new("dbo","Work","Work",[Whole("Id"),new("Code","System.String",false){TextCapacity=10},new("Amount","System.Decimal",true){FixedDecimalPrecision=9,FixedDecimalScale=2},Whole("Stock")],["Id"]){SourceFeatures="[]"},
         new("dbo","Journal","Journal",[Whole("Id"),Whole("WorkId"),new("Note","System.String",true){TextCapacity=20}],["Id"])
-    ],[]);
+    ],[..called,Procedure("Itself",[],Call("Itself")),Procedure("Unknown",[],new NativeProcedureRaise(Constant("a"),Constant(16),Constant(1),[]))]);
     private static NativeColumn Whole(string name)=>new(name,"System.Int32",false);
     private static string[] Write(NativeQueryDefinition definition)=>[..SqlWriter.Create(SqlVendor.PostgreSql,new(null,database)).Object(definition,[])];
     private async Task<PostgreSqlServer> Create(NativeQueryDefinition[] definitions){

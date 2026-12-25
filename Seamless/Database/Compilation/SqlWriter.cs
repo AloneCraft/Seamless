@@ -1,6 +1,7 @@
 using System.Collections.Immutable;
 using System.Globalization;
 using Seamless.Database.Rdbms;
+using Seamless.Database.SqlTranslation;
 
 namespace Seamless.Database.Compilation;
 
@@ -48,6 +49,24 @@ internal abstract class SqlWriter{
     private protected abstract string Operator(NativeSqlOperator expression,string? qualifier);
     /// <summary>文字の比べ方の決まりを、比べる両側へ付ける。書けない決まりは断る。</summary>
     private protected abstract void Compare(NativeBinaryExpression binary,ref string left,ref string right);
+    /// <summary>
+    /// datetime と datetime2 の比較を、値をそのまま比べる製品で書いてよいことを確かめる。
+    /// SQL Server の datetime は 1/300 秒ごとで、.003 と見える値は .00333… として datetime2 と比べる。ほかの製品には、見えたとおりの値しか無い。
+    /// </summary>
+    private protected static void RequireSameDigits(NativeExpression left,SqlTypeDescriptor first,NativeExpression right,SqlTypeDescriptor second){
+        if((first.Name,second.Name) is ("datetime","datetime2") or ("datetime2","datetime")&&!Steady(left)&&!Steady(right)){
+            throw new NotSupportedException("datetime と datetime2 の比較は、桁の扱いが違うため書けません。");
+        }
+
+        // 1/100 秒の倍数との前後は、見えない桁があっても変わらない。現在の日時は、読むたびに変わるので、見えない桁に意味が無い。
+        static bool Steady(NativeExpression expression)=>expression switch{
+            NativeSqlConversion{Operand:NativeConstantExpression{Value:string text}}=>DateTime.TryParseExact(text,["yyyyMMdd","yyyy-MM-dd","yyyy-MM-ddTHH:mm:ss.FFFFFFF"],CultureInfo.InvariantCulture,DateTimeStyles.None,out var moment)
+                &&moment.Ticks%(TimeSpan.TicksPerMillisecond*10)==0,
+            NativeSqlOperator{Operator:"GetDate"}=>true,
+            NativeSqlOperator{Operator:"Function",Operands:[NativeConstantExpression{Value:string name},..]}=>name is "GETDATE" or "GETUTCDATE" or "CURRENT_TIMESTAMP" or "SYSDATETIME" or "SYSUTCDATETIME",
+            _=>false
+        };
+    }
     /// <summary>空白や大文字・小文字も含めて、同じ文字かどうか。どちらも NULL ではない。</summary>
     private protected abstract string SameText(string left,string right);
     /// <summary>並べ替えと射影を、入れ子にしない1つの SELECT に書くか。</summary>
@@ -260,7 +279,9 @@ internal abstract class SqlWriter{
         if(distinct){end--;}
         var select=end>0?stages[end-1] as NativeSelect:null;
         if(select is not null){end--;}
-        var limit=end>0&&!distinct?stages[end-1] as NativeLimit:null;
+        // 集約は、先頭だけを取った後の行を数える。1つの SELECT に書くと、集約した後の行から先頭を取ってしまう。
+        var aggregates=select is not null&&select.Columns.Any(static column=>PublishedSqlObjects.HasAggregate(column.Expression));
+        var limit=end>0&&!distinct&&!aggregates?stages[end-1] as NativeLimit:null;
         if(limit is not null){end--;}
         var last=end;
         while(last>0&&stages[last-1] is NativeFilter){last--;}

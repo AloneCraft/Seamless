@@ -55,6 +55,11 @@ internal static partial class MySqlSupport{
             case "fit":return Function("value "+text+",size int,instead "+text,text,"IF CHAR_LENGTH(value)>size THEN\n        IF instead IS NULL THEN "+Signal("22003","数が文字の長さに入りません。")+" END IF;\n        RETURN instead;\n    END IF;\n    RETURN value;");
             // varchar に入らない文字は、SQL Server では ? などに変わる。黙って違う値にしないで、エラーにする。
             case "windows1252":return Function("value "+text,text,"IF CONVERT(CONVERT(value USING latin1) USING utf8mb4) COLLATE utf8mb4_0900_bin<>value THEN "+Signal("22018","varchar に入らない文字があります。")+" END IF;\n    RETURN value;");
+            // 列へ入れる文字。絵文字などを2と数えて長すぎれば、列の長さを超えたときと同じエラーにする。後ろの余った空白は切る。
+            case "utf16_fit":return Function("value "+text+",size int",text,"DECLARE kept longtext CHARACTER SET utf8mb4 DEFAULT RTRIM(value);"
+                +"\n    IF value IS NULL OR LENGTH(CONVERT(value USING utf16)) DIV 2<=size THEN RETURN value; END IF;"
+                +"\n    IF LENGTH(CONVERT(kept USING utf16)) DIV 2>size THEN "+Signal("22001","文字が列の長さに入りません。").Replace(" SET "," SET MYSQL_ERRNO=1406,",StringComparison.Ordinal)+" END IF;"
+                +"\n    RETURN CONCAT(kept,REPEAT(' ',size-LENGTH(CONVERT(kept USING utf16)) DIV 2));");
             // 位置と長さは UTF-16 の数え方。絵文字などは2と数える。
             case "utf16_substring":return Part("start bigint,size bigint","start","GREATEST(start,1)");
             case "utf16_right":return Part("size bigint","first","GREATEST(LENGTH(units) DIV 2-size,0)+1");
@@ -76,14 +81,13 @@ internal static partial class MySqlSupport{
                     END WHILE;
                     RETURN result;
                 """);
-            // 打ち消しの印は | に決める。
-            case "like_pattern":return Function("value "+text,text,"IF LOCATE('[',value)>0 THEN "+Signal("0A000","LIKE の [ ] の指定は、MySQL にはありません。")+" END IF;\n    RETURN REPLACE(value,'|','||');");
             // datetime は 1753年から。時刻は 1/300 秒ごと。
             case "datetime":return Function("value datetime(6)","datetime(3)","""
                 DECLARE fraction bigint DEFAULT MICROSECOND(value);
                     DECLARE result datetime(6) DEFAULT DATE_ADD(DATE_SUB(value,INTERVAL fraction MICROSECOND),INTERVAL (((fraction*3+5000) DIV 10000)*20+3) DIV 6*1000 MICROSECOND);
                 """+"\n    IF value IS NOT NULL AND (result IS NULL OR result<'1753-01-01') THEN "+Signal("22008","日付が範囲の外です。")+" END IF;\n    RETURN result;");
         }
+        if(name.StartsWith("like_",StringComparison.Ordinal)){return Like(name);}
         var match=Shaped().Match(name);
         if(!match.Success){return null;}
         if(match.Groups[1].Success){

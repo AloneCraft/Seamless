@@ -24,21 +24,23 @@ public sealed class OracleAnswers(ITestOutputHelper output,OracleAnswers.Databas
     }
     // 書けない定義と、その理由。増えても減っても、ここを直す。
     private static readonly Dictionary<string,string> refused=new(StringComparer.Ordinal){
-        ["BytesOfText"]="varchar か nvarchar かが分からない",["LikeSet"]="LIKE の [ ]",["LikeNotSet"]="LIKE の [ ]",["LikeEmojiWhole"]="絵文字を1文字と数える照合順序",
+        ["BytesOfText"]="varchar か nvarchar かが分からない",["LikeSet"]="LIKE の [ ]",["LikeNotSet"]="LIKE の [ ]",["LikeSignSet"]="LIKE の [ ]",["LikeSignSetSc"]="LIKE の [ ]",
         ["TextToDateFails"]="日付へ変換する書き方が、Oracle にありません",
         ["CatchFailure"]="ErrorNumber",["UndoAll"]="返す行の計算が失敗しうる",
         // 外へエラーが出ると、前の書き込みが SQL Server では残り、Oracle では消える手続き。
         ["FailBetweenUpdates"]="前の書き込みが SQL Server では残り",["FailInMiddle"]="前の書き込みが SQL Server では残り",["ShiftKeys"]="前の書き込みが SQL Server では残り",
+        // まだ作っていない手続きの形。1行ずつの繰り返し、手続きの中だけの表、再帰。
+        ["CursorCalls"]="ProcedureCursorOpen",["CursorConverted"]="ProcedureCursorOpen",["CursorHiddenOrder"]="ProcedureCursorOpen",["CursorNested"]="ProcedureCursorOpen",["CursorShortText"]="ProcedureCursorOpen",["CursorStaticRows"]="ProcedureCursorOpen",["CursorSubquery"]="ProcedureCursorOpen",["CursorTryInside"]="ProcedureCursorOpen",["CursorWritesOther"]="ProcedureCursorOpen",
+        ["InsertSets"]="ProcedureWorkTable",["TempInBranch"]="ProcedureWorkTable",["TempInto"]="ProcedureWorkTable",["TempRows"]="ProcedureWorkTable",["TempRules"]="ProcedureWorkTable",["TempTwo"]="ProcedureWorkTable",["VariableRowsCursor"]="ProcedureWorkTable",["VariableRowsFailed"]="ProcedureWorkTable",["VariableRowsInLoop"]="ProcedureWorkTable",["VariableRowsJoined"]="ProcedureWorkTable",["VariableRowsKept"]="ProcedureWorkTable",["VariableRowsRules"]="ProcedureWorkTable",["VariableRowsSame"]="ProcedureWorkTable",
+        ["WithFamily"]="ProcedureWith",["WithRecursion"]="ProcedureWith",["WithRecursionNames"]="ProcedureWith",
         // 製品に依らない読み取りの側で断る形。ItemTotal は、元の手続きが、まだ C# に変換できない。
-        ["dbo.SafeQuotient"]="末尾の戻り値",["dbo.SumTo"]="末尾の戻り値",["ItemTotal"]="The call cannot be translated"
+        ["dbo.SafeQuotient"]="末尾の戻り値",["dbo.SumTo"]="末尾の戻り値",["dbo.ItemTotal"]="The call cannot be translated"
     };
-    // LIKE で、別の文字として書いたアクセントと濁点を、Oracle は別の1文字と数える定義と、その答え(行を ; で、列を , で区切る)。値の中身で決まるので、書く前には断れない。合格に数えない。
-    private static readonly Dictionary<string,string> separateMarks=new(StringComparer.Ordinal){["LikeMark"]="1,0,1,1,1;2,0,1,1,1",["LikeMarkKana"]="10,0,1,1,1;11,0,1,1,1",["LikeMarkNewer"]="1,0,1,1,1;2,0,1,1,1"};
-    [Theory,InlineData(false,"PartOfText"),InlineData(true,"ExtremeText"),Trait("Category","Unit")]
-    public void OnlyKnownDefinitionsAreRefused(bool empties,string ambiguous){
+    [Theory,InlineData(false,"PartOfText","UnionAllLongest","UnionLengths"),InlineData(true,"ExtremeText"),Trait("Category","Unit")]
+    public void OnlyKnownDefinitionsAreRefused(bool empties,params string[] ambiguous){
         var problems=databases.Of(empties).Problems.Select(static item=>item.Split(" — ",2)).ToDictionary(static item=>item[0],static item=>item[1]);
         foreach(var (name,reason) in problems){output.WriteLine(name+" — "+reason);}
-        var expected=new Dictionary<string,string>(refused,StringComparer.Ordinal){[ambiguous]="空の文字列にも NULL にもなる値"};
+        var expected=refused.Concat(ambiguous.Select(static name=>KeyValuePair.Create(name,"空の文字列にも NULL にもなる値"))).ToDictionary(StringComparer.Ordinal);
         Assert.Equal(expected.Keys.Order(StringComparer.Ordinal),problems.Keys.Order(StringComparer.Ordinal));
         Assert.All(expected,item=>Assert.Contains(item.Value,problems[item.Key],StringComparison.Ordinal));
     }
@@ -71,7 +73,6 @@ public sealed class OracleAnswers(ITestOutputHelper output,OracleAnswers.Databas
         output.WriteLine(server.Version);
         var different=server.Failures.Select(static item=>$"{item.Key}\n  作れない {item.Value}").ToList();
         var (same,known)=(0,0);
-        var apart=new global::System.Collections.Generic.HashSet<string>(StringComparer.Ordinal);
         var (stored,skipped)=(0,0);
         foreach(var definition in database.Written.Where(definition=>!server.Failures.ContainsKey(definition.Name))){
             var item=database.Cases.Single(item=>item.Name==definition.Name);
@@ -82,24 +83,18 @@ public sealed class OracleAnswers(ITestOutputHelper output,OracleAnswers.Databas
                 // エラーの後も次の文へ進む動きは、SQL Server だけの物。ほかの製品は、最初のエラーで止まる。
                 var expected=procedure?call.Stopped??call.Answer:call.Answer with{OpenTransactions=null,Tables=null};
                 if(database.Changed.Contains(item.Name)){expected=database.CSharp.Ask(item,call.Arguments)!;}else{stored++;}
-                var actual=procedure?await server.CallAsync(item,definition,call.Arguments,expected,database.Tables):await server.AskAsync(item,definition,call.Arguments,expected);
-                var difference=CrossProductFiles.Difference(procedure?expected:expected with{Results=expected.Results?.Select(static set=>set with{Ordered=false}).ToArray()},actual);
+                var difference=procedure?CrossProductFiles.Difference(expected,await server.CallAsync(item,definition,call.Arguments,expected,database.Tables))
+                    :CrossProductFiles.Difference(expected with{Results=expected.Results?.Select(static set=>set with{Ordered=false}).ToArray()},await server.AskAsync(item,definition,call.Arguments,expected));
                 if(item.Differs is not null){
                     known++;
                     output.WriteLine($"違うと分かっている|{item.Name}|{item.Differs}|{difference??"今回は同じ"}");
                 }else if(difference is null){same++;}
-                else if(separateMarks.TryGetValue(item.Name,out var separate)&&Rows(actual)==separate){
-                    apart.Add(item.Name);
-                    output.WriteLine($"前の文字に付く文字の数え方が違う|{item.Name}|{difference}");
-                }else{different.Add($"{item.Name} {(call.Arguments is null?"":string.Join(",",call.Arguments))}\n  {difference}");}
+                else{different.Add($"{item.Name} {(call.Arguments is null?"":string.Join(",",call.Arguments))}\n  {difference}");}
             }
         }
-        output.WriteLine($"同じ {same}|違う {different.Count}|違うと分かっている {known}|付く文字の数え方が違う定義 {apart.Count}|作った定義 {database.Written.Count}/{database.Cases.Length}|SQL Server の答えと比べた {stored}|空の文字列を渡せず比べない {skipped}");
+        output.WriteLine($"同じ {same}|違う {different.Count}|違うと分かっている {known}|作った定義 {database.Written.Count}/{database.Cases.Length}|SQL Server の答えと比べた {stored}|空の文字列を渡せず比べない {skipped}");
         Assert.True(different.Count==0,$"{different.Count} 件の答えが違います。\n"+string.Join("\n",different));
-        // 同じ答えになったら、separateMarks から外す。
-        Assert.Equal(separateMarks.Keys.Order(StringComparer.Ordinal),apart.Order(StringComparer.Ordinal));
     }
-    private static string Rows(CrossAnswer answer)=>string.Join(";",(answer.Results??[]).SelectMany(static set=>set.Rows).Select(static row=>string.Join(",",row)).Order(StringComparer.Ordinal));
 
     /// <summary>試験用の C# と、それから作った Oracle の文。</summary>
     internal sealed class Database:IDisposable{

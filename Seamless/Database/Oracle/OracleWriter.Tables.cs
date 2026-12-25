@@ -20,23 +20,24 @@ internal sealed partial class OracleWriter{
     /// NULL を許さない文字の列でも、空の文字列が NULL になるので、キーの列のほかは NOT NULL を付けない。
     /// </summary>
     internal IReadOnlyList<string> Table(string schema,TableCatalog table){
-        if(table.Triggers.Count>0){throw new NotSupportedException("トリガーは、まだ Oracle の形で書けません。 "+table.Name);}
         if(table.TemporalPeriod is not null||table.MemoryOptimized is not null){throw new NotSupportedException("SQL Server にしか無い機能を使う表は、Oracle の形で書けません。 "+table.Name);}
         this.Begin(schema,[]);
         this.constraint=true;
-        var row=new NativeTable(schema,table.Name,table.Name,[..table.Columns.Select(static column=>new NativeColumn(column.Name,column.Type.RuntimeType?.FullName??"",column.Type.IsNullable))],
-            [..(table.PrimaryKey?.Columns??[]).Select(static key=>key.Name)]);
+        var row=Row(schema,table);
         var name=this.Relation(schema,table.Name);
+        var computed=this.Formulas(schema,table,row);
         // 制約の式も、表の行を読む式として型を決める。
-        var constraints=table.CheckConstraints.Select(check=>(check.Name,Condition:Native(check.Expression??throw new NotSupportedException("CHECK の式を読めません。 "+check.Name)))).ToArray();
+        var constraints=table.CheckConstraints.Select(check=>(check.Name,Condition:this.Native(schema,table,check.Expression??throw new NotSupportedException("CHECK の式を読めません。 "+check.Name)))).ToArray();
         var query=new NativeQuery(row,[..constraints.Select(static check=>new NativeFilter(check.Condition))]);
         var described=this.types.Query(query);
         var empties=this.states.Query(query);
         var texts=new HashSet<string>(StringComparer.Ordinal);
         var (parts,limits)=(new List<string>(),new List<string>());
+        // 式の索引には、計算列の名前を書けない。計算列の式をそのまま書く。
+        var expressions=new Dictionary<string,string>(StringComparer.Ordinal);
+        string Indexed(string column)=>expressions.GetValueOrDefault(column)??this.Quote(column);
         foreach(var column in table.Columns){
             var type=described.GetValueOrDefault(column.Name)??throw new NotSupportedException("列の型が決まりません。 "+table.Name+"."+column.Name);
-            if(column.ComputedDefinition is not null){throw new NotSupportedException("計算で決まる列は、まだ Oracle の形で書けません。 "+table.Name+"."+column.Name);}
             if(type.Name=="decimal"&&type.Precision is null){throw new NotSupportedException("桁の決まっていない小数は、Oracle の表に作れません。 "+table.Name+"."+column.Name);}
             if(SqlTypeRules.IsString(type)&&type.Name!="xml"){
                 texts.Add(column.Name);
@@ -48,22 +49,29 @@ internal sealed partial class OracleWriter{
             }
             var text=this.Quote(column.Name)+" "+Type(type);
             if(column.IsIdentity){text+=Identity(column,type);}
-            else if(column.DefaultDefinition is not null){text+=" DEFAULT "+this.Default(table,column,type);}
+            else if(computed.TryGetValue(column.Name,out var formula)){text+=" GENERATED ALWAYS AS ("+(expressions[column.Name]=this.Computed(schema,table,column,formula,type))+") VIRTUAL";}
+            else if(column.DefaultDefinition is not null){text+=" DEFAULT "+this.Default(schema,table,column,type);}
             parts.Add(text+(column.Type.IsNullable||empties[column.Name].Empty?"":" NOT NULL"));
         }
         if(table.PrimaryKey is{} primary){parts.Add("CONSTRAINT "+this.Quote(primary.Name)+" PRIMARY KEY ("+string.Join(",",primary.Columns.Select(key=>this.Quote(key.Name)))+")");}
         foreach(var (check,condition) in constraints){
             // CHECK は「偽」のときだけ断る。空の文字列を NULL のままにすると、偽が不明になって通ってしまう。
             this.exact=true;
+            var before=this.unsettled.Count;
             string text;
             try{text=this.Expression(condition);}finally{this.exact=false;}
             if(text.Contains("NLS_UPPER",StringComparison.Ordinal)&&text.AsSpan().ContainsAny('ı','İ')){throw new NotSupportedException("大文字に直してから比べる制約に、点の無い i があります。 "+check);}
             // 今の行を確かめていない制約は、行を入れた後に働かせる。
             var state=table.CheckConstraints.First(item=>item.Name==check);
             parts.Add("CONSTRAINT "+this.Quote(check)+" CHECK "+(text.StartsWith('(')?text:"("+text+")")+(state.IsDisabled||state.IsNotTrusted?" DISABLE":""));
+            if(state.IsDisabled||state.IsNotTrusted){this.unsettled.RemoveRange(before,this.unsettled.Count-before);}
             Allowed(text,"CHECK "+check);
         }
+        limits.AddRange(this.unsettled.Distinct().Select(static condition=>"CHECK ("+condition+")"));
         List<string> result=["CREATE TABLE "+name+"("+string.Join(",",parts.Concat(limits))+")"];
+        // 取り込み直すときに、NULL を空の文字列へ戻せるようにする。
+        result.AddRange(table.Columns.Where(column=>!column.Type.IsNullable&&empties[column.Name].Empty&&!computed.ContainsKey(column.Name))
+            .Select(column=>"COMMENT ON COLUMN "+name+"."+this.Quote(column.Name)+" IS '"+OracleCatalogReader.EmptyMark+"'"));
         // Oracle の主キーは、大文字と小文字や後ろの空白を区別する。同じとみなす文字の重なりは、別の索引で防ぐ。
         if(table.PrimaryKey is{} key&&key.Columns.Any(column=>texts.Contains(column.Name))){result.Add(Unique(key.Name+TextIndex,key.Columns));}
         result.AddRange(table.UniqueKeys.Select(unique=>Unique(unique.Name,unique.Columns)));
@@ -80,17 +88,18 @@ internal sealed partial class OracleWriter{
 
         string Unique(string index,IReadOnlyList<KeyColumnCatalog> columns){
             // 空白だけの文字も、1つの値として重なりを防ぐ。後ろの空白を落として NULL にすると、索引に入らない。
-            var keys=columns.Select(column=>this.RowKey(described[column.Name]!,new(table.Columns.First(item=>item.Name==column.Name).Type.IsNullable,false,empties[column.Name].Large),this.Quote(column.Name),null,"重複を防ぐ")).ToList();
+            var keys=columns.Select(column=>this.RowKey(described[column.Name]!,new(table.Columns.First(item=>item.Name==column.Name).Type.IsNullable,false,empties[column.Name].Large),Indexed(column.Name),null,"重複を防ぐ")).ToList();
             // SQL Server の一意は、NULL も1つしか許さない。Oracle は、全部が NULL の行を索引に入れない。
-            if(columns.All(column=>table.Columns.First(item=>item.Name==column.Name).Type.IsNullable)){keys.Add("CASE WHEN "+string.Join(" AND ",columns.Select(column=>this.Quote(column.Name)+" IS NULL"))+" THEN 1 END");}
+            if(columns.All(column=>table.Columns.First(item=>item.Name==column.Name).Type.IsNullable)){keys.Add("CASE WHEN "+string.Join(" AND ",columns.Select(column=>Indexed(column.Name)+" IS NULL"))+" THEN 1 END");}
             return "CREATE UNIQUE INDEX "+this.Relation(schema,index)+" ON "+name+"("+string.Join(",",keys)+")";
         }
         string Index(string index,IReadOnlyList<KeyColumnCatalog> columns)=>
-            "CREATE INDEX "+this.Relation(schema,index)+" ON "+name+"("+string.Join(",",columns.Select(column=>Key(column.Name)+(column.IsDescending?" DESC":"")))+")";
+            "CREATE INDEX "+this.Relation(schema,index)+" ON "+name+"("+string.Join(",",columns.Select(column=>Key(column)+(column.IsDescending?" DESC":"")))+")";
         // 問い合わせの条件に書く形と同じ式にする。違う式では、索引が使われない。
-        string Key(string column){
-            var type=described[column]!;
-            return !texts.Contains(column)?this.Quote(column):(this.Trims(type)?"RTRIM("+this.Quote(column)+")":this.Quote(column))+" COLLATE "+OracleCollation.Name(this.Collation(type));
+        string Key(KeyColumnCatalog column){
+            var type=described[column.Name]!;
+            if(!texts.Contains(column.Name)){return column.IsDescending?Indexed(column.Name):this.Quote(column.Name);}
+            return (this.Trims(type)?"RTRIM("+Indexed(column.Name)+")":Indexed(column.Name))+" COLLATE "+OracleCollation.Name(this.Collation(type));
         }
     }
     // 番号の始まりが範囲の外にならないように、範囲をいつも書く。行を入れるまでは、元の番号を書き込めるようにする。
@@ -125,7 +134,7 @@ internal sealed partial class OracleWriter{
             +this.Relation(key.ReferencedSchema,key.ReferencedTable)+"("+string.Join(",",key.Columns.Select(column=>this.Quote(column.ReferencedColumn)))+")"+action
             +(key.IsDisabled?" DISABLE":key.IsNotTrusted?" ENABLE NOVALIDATE":"");
     })];
-    private string Default(TableCatalog table,ColumnCatalog column,SqlTypeDescriptor type){
+    private string Default(string schema,TableCatalog table,ColumnCatalog column,SqlTypeDescriptor type){
         var expression=column.DefaultExpression??throw new NotSupportedException("既定値の式を読めません。 "+table.Name+"."+column.Name);
         switch(expression.Operation){
             // 既定値の中では補助の関数を呼べないので、300分の1秒に丸める計算をそのまま書く。SYSTIMESTAMP は、1つの文の中では同じ時刻。
@@ -133,11 +142,57 @@ internal sealed partial class OracleWriter{
             case SqlConstraintOperation.GetUtcDate when type.Name is "datetime" or "datetime2":return Clock("SYS_EXTRACT_UTC(SYSTIMESTAMP)",type);
             case SqlConstraintOperation.NewId when type.Name=="uniqueidentifier":return "SYS_GUID()";
         }
-        var value=Native(expression);
+        var value=this.Native(schema,table,expression);
         if(Constant(value) is{} number&&SqlTypeRules.IsNumeric(type)&&type.Name is not("real" or "float")){return this.Literal(Rounded(number,type));}
         _=this.types.Of(value);
         var text=this.ConvertTo(value,null,type);
         Allowed(text,table.Name+"."+column.Name+" の既定値");
+        return text;
+    }
+    internal static NativeTable Row(string schema,TableCatalog table)=>new(schema,table.Name,table.Name,
+        [..table.Columns.Select(static column=>new NativeColumn(column.Name,column.Type.RuntimeType?.FullName??"",column.Type.IsNullable))],[..(table.PrimaryKey?.Columns??[]).Select(static key=>key.Name)]);
+    // 計算列の式は、表の行から選ぶ列として型を決める。
+    private Dictionary<string,NativeExpression> Formulas(string schema,TableCatalog table,NativeTable row){
+        var formulas=table.Columns.Where(static column=>column.ComputedDefinition is not null).ToDictionary(static column=>column.Name,
+            column=>this.Native(schema,table,column.ComputedExpression??throw new NotSupportedException("計算列の式を読めません。 "+table.Name+"."+column.Name)),StringComparer.Ordinal);
+        if(formulas.Count>0){
+            var query=new NativeQuery(row,[new NativeSelect([..formulas.Select(static item=>new NativeProjection(item.Key,item.Value))])]);
+            _=this.types.Query(query);
+            _=this.states.Query(query);
+        }
+        return formulas;
+    }
+    /// <summary>
+    /// 計算列の型を、SQL Server と同じく計算式から決めた表。公開した C# の decimal と string は、桁と長さを持たないことがある。
+    /// 書けない式の表は、そのまま返す。理由は、表を書くときに出る。
+    /// </summary>
+    internal TableCatalog WithComputedTypes(string schema,TableCatalog table){
+        if(table.Columns.All(static column=>column.ComputedDefinition is null)){return table;}
+        this.Begin(schema,[]);
+        this.constraint=true;
+        try{
+            var formulas=this.Formulas(schema,table,Row(schema,table));
+            return table with{Columns=[..table.Columns.Select(column=>{
+                if(!formulas.TryGetValue(column.Name,out var formula)||source.Column(schema,table.Name,column.Name) is not{} known){return column;}
+                var type=this.types.Get(formula);
+                var sameKind=IsExact(known)&&IsExact(type)||SqlTypeRules.IsString(known)&&SqlTypeRules.IsString(type);
+                return sameKind?column with{Type=column.Type with{SqlTypeName=type.Name,Precision=type.Precision,Scale=type.Scale,MaximumLength=type.Length is>0?type.Length:null,Collation=type.Collation??column.Type.Collation}}:column;
+            })]};
+        }catch(NotSupportedException){return table;}
+
+        static bool IsExact(SqlTypeDescriptor type)=>type.Name is "decimal" or "money" or "smallmoney";
+    }
+    private string Computed(string schema,TableCatalog table,ColumnCatalog column,NativeExpression formula,SqlTypeDescriptor type){
+        var owner=table.Name+"."+column.Name+" の計算式";
+        // 計算列の値は、行を書き出す前に調べない。空の文字列になりうる式は、ここで見分ける。
+        if(SqlTypeRules.IsString(type)&&this.states.Get(formula).Empty){
+            if(column.Type.IsNullable){throw Ambiguous(owner);}
+            if(source.IsUnique(schema,table.Name,column.Name)){throw new NotSupportedException("一意の決まりのある計算列が、空の文字列になりえます。Oracle では NULL になるため、書けません。 "+owner);}
+        }
+        // 計算した文字の長さは、Oracle が大きめに見積もる。列の型に直してから入れる。
+        var text=this.Typed(this.ConvertTo(formula,null,type),type);
+        Allowed(text,owner);
+        if(text.Contains("SYSTIMESTAMP",StringComparison.Ordinal)||text.Contains("SYS_GUID",StringComparison.Ordinal)){throw new NotSupportedException("読むたびに値の変わる式は、Oracle の計算列にできません。 "+owner);}
         return text;
     }
     private static string Clock(string now,SqlTypeDescriptor type){
@@ -163,10 +218,10 @@ internal sealed partial class OracleWriter{
     }
     // CHECK と既定値の中では、パッケージの関数を呼べない。
     private static void Allowed(string text,string owner){
-        if(text.Contains("."+OracleSupport.Package+".",StringComparison.Ordinal)){throw new NotSupportedException("補助の関数が要る式は、Oracle では制約と既定値に書けません。 "+owner);}
+        if(text.Contains("."+OracleSupport.Package+".",StringComparison.Ordinal)){throw new NotSupportedException("補助の関数が要る式は、Oracle では制約と既定値と計算列に書けません。 "+owner);}
     }
     /// <summary>目録の制約の式を、書き手の式にする。</summary>
-    private static NativeExpression Native(SqlServerConstraintExpression expression){
+    private NativeExpression Native(string schema,TableCatalog table,SqlServerConstraintExpression expression){
         return expression switch{
             {Operation:SqlConstraintOperation.Column,Column:{} name}=>new NativeColumnExpression(name),
             {Operation:SqlConstraintOperation.Int32,Integer:{} number}=>new NativeConstantExpression(number),
@@ -177,17 +232,47 @@ internal sealed partial class OracleWriter{
             {Operation:SqlConstraintOperation.Equal}=>Both("=="),{Operation:SqlConstraintOperation.NotEqual}=>Both("!="),
             {Operation:SqlConstraintOperation.Less}=>Both("<"),{Operation:SqlConstraintOperation.LessOrEqual}=>Both("<="),
             {Operation:SqlConstraintOperation.Greater}=>Both(">"),{Operation:SqlConstraintOperation.GreaterOrEqual}=>Both(">="),
-            {Operation:SqlConstraintOperation.IsNull,Left:{} operand}=>new NativeSqlOperator("IsNull",[Native(operand)]),
-            {Operation:SqlConstraintOperation.IsNotNull,Left:{} operand}=>new NativeUnaryExpression("!",new NativeSqlOperator("IsNull",[Native(operand)])),
-            {Operation:SqlConstraintOperation.Negate,Left:{} operand}=>new NativeUnaryExpression("-",Native(operand)),
-            {Operation:SqlConstraintOperation.Upper,Left:{} operand}=>new NativeSqlOperator("Function",[new NativeConstantExpression("UPPER"),Native(operand)]),
-            {Operation:SqlConstraintOperation.Add}=>Calculated("Add"),{Operation:SqlConstraintOperation.Subtract}=>Calculated("Subtract"),{Operation:SqlConstraintOperation.Multiply}=>Calculated("Multiply"),
-            {Operation:SqlConstraintOperation.GetDate}=>Now("GETDATE"),{Operation:SqlConstraintOperation.GetUtcDate}=>Now("GETUTCDATE"),
-            {Operation:SqlConstraintOperation.SysDateTime}=>Now("SYSDATETIME"),{Operation:SqlConstraintOperation.SysUtcDateTime}=>Now("SYSUTCDATETIME"),
-            _=>throw new NotSupportedException("制約か既定値のこの式は、まだ Oracle の形で書けません。 "+expression.Operation)
+            {Operation:SqlConstraintOperation.IsNull}=>new NativeSqlOperator("IsNull",[Of(expression.Left)]),
+            {Operation:SqlConstraintOperation.IsNotNull}=>new NativeUnaryExpression("!",new NativeSqlOperator("IsNull",[Of(expression.Left)])),
+            {Operation:SqlConstraintOperation.Negate}=>new NativeUnaryExpression("-",Of(expression.Left)),
+            {Operation:SqlConstraintOperation.Upper}=>Call("UPPER",Of(expression.Left)),
+            {Operation:SqlConstraintOperation.Add}=>new NativeSqlOperator(IsText(expression.Left)&&IsText(expression.Right)?"Concat":"Add",[Of(expression.Left),Of(expression.Right)]),
+            {Operation:SqlConstraintOperation.Subtract}=>new NativeSqlOperator("Subtract",[Of(expression.Left),Of(expression.Right)]),
+            {Operation:SqlConstraintOperation.Multiply}=>new NativeSqlOperator("Multiply",[Of(expression.Left),Of(expression.Right)]),
+            {Operation:SqlConstraintOperation.Replicate}=>new NativeSqlOperator("Replicate",[Of(expression.Left),Of(expression.Right)]),
+            {Operation:SqlConstraintOperation.ReplaceNull}=>new NativeSqlOperator("IsNullValue",[Of(expression.Left),Of(expression.Right)]),
+            {Operation:SqlConstraintOperation.Concat,Arguments:{} parts}=>Call("CONCAT",[..parts.Select(Of)]),
+            {Operation:SqlConstraintOperation.Conditional}=>new NativeSqlOperator("Case",[Of(expression.Left),Of(expression.Right),Of(expression.Alternative)]),
+            {Operation:SqlConstraintOperation.ConvertBit}=>new NativeSqlConversion("bit",Of(expression.Left)),
+            {Operation:SqlConstraintOperation.ConvertNVarChar,Integer:{} length}=>new NativeSqlConversion(FormattableString.Invariant($"nvarchar({length})"),Of(expression.Left)),
+            {Operation:SqlConstraintOperation.DateAddDay or SqlConstraintOperation.DateAddYear}=>Call("DATEADD",
+                new NativeSqlOperator("Keyword",[new NativeConstantExpression(expression.Operation==SqlConstraintOperation.DateAddDay?"day":"year")]),Of(expression.Left),Of(expression.Right)),
+            {Operation:SqlConstraintOperation.Like}=>Match(),
+            // 逆の条件では、[ ] の書き方の外れる向きが、断るべき行を入れる側になる。
+            {Operation:SqlConstraintOperation.NotLike}=>expression.Right?.Literal?.Contains('[',StringComparison.Ordinal)==true?throw new NotSupportedException("NOT LIKE の [ ] の指定は、Oracle の形で書けません。 "+table.Name):new NativeUnaryExpression("!",Match()),
+            {Operation:SqlConstraintOperation.GetDate}=>Call("GETDATE"),{Operation:SqlConstraintOperation.GetUtcDate}=>Call("GETUTCDATE"),
+            {Operation:SqlConstraintOperation.SysDateTime}=>Call("SYSDATETIME"),{Operation:SqlConstraintOperation.SysUtcDateTime}=>Call("SYSUTCDATETIME"),
+            _=>throw new NotSupportedException("制約か既定値か計算列のこの式は、まだ Oracle の形で書けません。 "+expression.Operation)
         };
-        NativeBinaryExpression Both(string operation)=>new(operation,Native(expression.Left!),Native(expression.Right!)){UsesSqlNullSemantics=true};
-        NativeSqlOperator Calculated(string operation)=>new(operation,[Native(expression.Left!),Native(expression.Right!)]);
-        static NativeSqlOperator Now(string name)=>new("Function",[new NativeConstantExpression(name)]);
+        NativeExpression Of(SqlServerConstraintExpression? part)=>this.Native(schema,table,part??throw new NotSupportedException("制約か計算列の式を読めません。 "+table.Name));
+        NativeBinaryExpression Both(string operation)=>new(operation,Of(expression.Left),Of(expression.Right)){UsesSqlNullSemantics=true};
+        static NativeSqlOperator Call(string name,params NativeExpression[] arguments)=>new("Function",[new NativeConstantExpression(name),..arguments]);
+        // 両方が varchar のときだけ、値の後ろに余った空白を無視する。
+        NativeSqlOperator Match()=>new(IsUnicode(expression.Left)||IsUnicode(expression.Right)?"Like":"AnsiLike",[Of(expression.Left),expression.Right is{Operation:SqlConstraintOperation.String,Literal:{} form} right&&(right.Unicode||form.All(char.IsAscii))?new NativeConstantExpression(form):Of(expression.Right),new NativeConstantExpression(null),new NativeConstantExpression(null)]);
+        bool IsUnicode(SqlServerConstraintExpression? part)=>part switch{
+            {Operation:SqlConstraintOperation.String}=>part.Unicode,
+            {Operation:SqlConstraintOperation.Column,Column:{} name}=>source.Column(schema,table.Name,name) is{} type&&SqlTypeRules.IsUnicode(type),
+            {Operation:SqlConstraintOperation.Upper or SqlConstraintOperation.Replicate}=>IsUnicode(part.Left),
+            _=>throw new NotSupportedException("LIKE で比べる式が varchar か nvarchar かが分からないため、書けません。 "+table.Name)
+        };
+        // 「+」は、両側が文字のときだけ、つなぐ。
+        bool IsText(SqlServerConstraintExpression? part)=>part?.Operation switch{
+            SqlConstraintOperation.Column=>source.Column(schema,table.Name,part.Column!) is{} type&&SqlTypeRules.IsString(type),
+            SqlConstraintOperation.String or SqlConstraintOperation.Concat or SqlConstraintOperation.Upper or SqlConstraintOperation.Replicate or SqlConstraintOperation.ConvertNVarChar=>true,
+            SqlConstraintOperation.ReplaceNull=>IsText(part.Left),
+            SqlConstraintOperation.Conditional=>IsText(part.Right),
+            SqlConstraintOperation.Add=>IsText(part.Left)&&IsText(part.Right),
+            _=>false
+        };
     }
 }

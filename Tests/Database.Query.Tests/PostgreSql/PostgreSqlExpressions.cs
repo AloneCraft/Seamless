@@ -1,5 +1,7 @@
 using System.Globalization;
+using System.Text.RegularExpressions;
 using Seamless.Database.Compilation;
+using Seamless.Database.PostgreSql;
 using Seamless.Database.Rdbms;
 using Seamless.Database.SqlServer.Functions;
 using Xunit.Abstractions;
@@ -15,13 +17,21 @@ public sealed class PostgreSqlExpressions(ITestOutputHelper output){
         this.Conversions();
         this.Dates();
         this.Functions();
-        this.Collations();
+        this.Collations("Latin1_General_100_CI_AS","Ordinal");
+        this.Moments();
         string[] expressions=[..this.items.Select(static item=>item.Expression)];
         await using var server=await PostgreSqlServer.CreateAsync([],[],expressions);
         var different=this.items.Zip(await server.CalculateAsync(expressions)).Where(static pair=>pair.First.Expected!=pair.Second)
             .Select(static pair=>$"{pair.First.Name}\n  {pair.First.Expression}\n  C# {pair.First.Expected??"NULL"}\n  PostgreSQL {pair.Second??"NULL"}").ToArray();
         output.WriteLine($"{server.Version}\n同じ {expressions.Length-different.Length}|違う {different.Length}");
         Assert.True(different.Length==0,$"{different.Length} 件が C# と違います。\n"+string.Join("\n",different));
+        // 計算列から呼ぶ関数には、いつも同じ値になる印を付ける。PostgreSQL は印を確かめないので、式の見分け方が PostgreSQL の判断と合うことを、ここで見る。
+        string[] plain=[..expressions.Select(static text=>Regex.Match(text,"\\A\\(SELECT (.*) AS \"Value\"\\)\\z",RegexOptions.Singleline)).Where(static match=>match.Success&&!match.Groups[1].Value.Contains("SELECT ",StringComparison.Ordinal))
+            .Select(static match=>match.Groups[1].Value).Distinct()];
+        var varies=await server.VariesAsync(plain);
+        var wrong=plain.Zip(varies).Where(static pair=>pair.Second is{} known&&PostgreSqlWriter.Varies(pair.First)!=known).Select(static pair=>pair.First+" "+pair.Second).ToArray();
+        output.WriteLine($"いつも同じ値か {plain.Length} 件(変わりうる {varies.Count(static item=>item==true)}、調べられない {varies.Count(static item=>item is null)})|違う {wrong.Length}");
+        Assert.True(plain.Length>expressions.Length/2&&wrong.Length==0,string.Join("\n",wrong));
     }
     /// <summary>同じ答えにできない形を、黙って書かずに断ること。PostgreSQL は要らない。</summary>
     [Fact,Trait("Category","Unit")]
@@ -38,10 +48,13 @@ public sealed class PostgreSqlExpressions(ITestOutputHelper output){
             Convert("datetime2(3)",Constant("2024-02-29T12:30:15.1234")),
             Function("SIN",Constant(1)),
             Function("DATEPART",new NativeSqlOperator("Keyword",[Constant("week")]),moment),
-            new NativeSqlOperator("Like",[text,Constant("[a-c]%"),Constant(null),Constant(null)]),
+            // 後ろの空白にも合う終わり方は、どこまでが余った空白かが決まらない。
+            new NativeSqlOperator("AnsiLike",[Convert("varchar(20)",Constant("abc")),Constant("ab[^c]"),Constant(null),Constant(null)]),
             new NativeSqlOperator("AnsiLike",[Convert("varchar(20)",Constant("abc")),Constant("ab_"),Constant(null),Constant(null)]),
             new NativeBinaryExpression("<",Convert("uniqueidentifier",Constant("00000000-0000-0000-0000-000000000001")),Convert("uniqueidentifier",Constant("00000000-0000-0000-0000-000000000002"))),
             new NativeSqlOperator("Modulo",[Convert("float",Constant("5")),Convert("float",Constant("3"))]),
+            // SQL Server では、datetime の .003 は .00333… なので、datetime2 の .003 より後ろになる。
+            new NativeBinaryExpression("<=",Convert("datetime",Constant("2024-02-29T12:30:15.003")),Convert("datetime2(7)",Constant("2024-02-29T12:30:15.003"))),
             Constant("a\0b"),Constant("\uD83D")
         ];
         // 断る理由が式そのものにあることを確かめるため、元の値は書けることを先に見る。
@@ -51,6 +64,15 @@ public sealed class PostgreSqlExpressions(ITestOutputHelper output){
             var error=Assert.Throws<NotSupportedException>(()=>Write(expression));
             Assert.NotEmpty(error.Message);
             output.WriteLine(error.Message);
+        }
+        // 再帰の問い合わせ。前の段の行を結合する形は書け、まとめる形と、列の型が変わる形は断る。
+        var again=new NativeQuery(null,[]){RecursiveSourceColumns=["Value"]};
+        var start=new NativeQuery(null,[new NativeSelect([new("Value",Constant(1))])]){Singleton=0};
+        var add=new NativeSelect([new("Value",new NativeSqlOperator("Add",[new NativeColumnExpression("Value"),Constant(1)]))]);
+        string Recursive(params NativeQueryStage[] stages)=>SqlWriter.Create(SqlVendor.PostgreSql,new(null,new("","",[],[]))).SelectOf(new("Test","dbo",[],again with{RecursiveCte=new(start,again with{Stages=[..stages]},["Value"],10)},new("",0,0,0,0)));
+        Assert.Contains("next_depth(",Recursive(add),StringComparison.Ordinal);
+        foreach(var stages in new NativeQueryStage[][]{[new NativeDistinct(),add],[new NativeTake(1),add],[new NativeSelect([new("Value",Convert("decimal(9,2)",new NativeColumnExpression("Value")))])]}){
+            output.WriteLine(Assert.Throws<NotSupportedException>(()=>Recursive(stages)).Message);
         }
         Assert.Throws<NotSupportedException>(()=>SqlWriter.Create(SqlVendor.PostgreSql).Quote(new string('あ',22)));
         Assert.Equal("\"a\"\"b\"",SqlWriter.Create(SqlVendor.PostgreSql).Quote("a\"b"));
@@ -81,9 +103,29 @@ public sealed class PostgreSqlExpressions(ITestOutputHelper output){
         this.items.Add((name,Write(expression),text));
     }
 
-    // 末尾が _NOPAD の照合順序は、後ろの空白の違いを区別する。
-    private void Collations(){
-        foreach(var name in new[]{"Latin1_General_100_CI_AS_NOPAD","Latin1_General_100_CI_AI_NOPAD","Latin1_General_100_CI_AS","Ordinal"}){
+    // 1/100 秒の倍数は datetime でも正確に表せるので、datetime2 との前後が SQL Server と同じになる。
+    private void Moments(){
+        foreach(var (left,right,order) in new[]{("20240229","2024-02-29T00:00:00",0),("2024-02-29T12:30:15.120","2024-02-29T12:30:15.12",0),("2024-02-29T12:30:15.120","2024-02-29T12:30:15.120001",-1),("2024-02-29T12:30:15.123","2024-02-29T12:30:15.12",1)}){
+            this.Add($"datetime と datetime2 {left}|{right}",new NativeSqlOperator("Case",[new NativeBinaryExpression("<",Convert("datetime",Constant(left)),Convert("datetime2(7)",Constant(right))){UsesSqlNullSemantics=true},Constant(-1),
+                new NativeSqlOperator("Case",[new NativeBinaryExpression("==",Convert("datetime",Constant(left)),Convert("datetime2(7)",Constant(right))){UsesSqlNullSemantics=true},Constant(0),Constant(1)])]),()=>order);
+        }
+    }
+
+    /// <summary>末尾が _NOPAD の照合順序は、後ろの空白の違いを区別する。同じ比べ方を作れない PostgreSQL 18 では、理由を出して止まる。</summary>
+    [PostgreSqlFact,Trait("Category","LivePostgreSql")]
+    public async Task CollationsThatKeepSpacesGiveTheAnswersOfCSharp(){
+        this.Collations("Latin1_General_100_CI_AS_NOPAD","Latin1_General_100_CI_AI_NOPAD");
+        string[] expressions=[..this.items.Select(static item=>item.Expression)];
+        if(await PostgreSqlServer.MajorVersionAsync()<19){
+            var error=await Assert.ThrowsAsync<PostgreSqlException>(()=>PostgreSqlServer.CreateAsync([],[],expressions));
+            Assert.Contains("PostgreSQL 19 以上へ書き出してください",error.Message,StringComparison.Ordinal);
+            return;
+        }
+        await using var server=await PostgreSqlServer.CreateAsync([],[],expressions);
+        Assert.Equal(this.items.Select(static item=>item.Expected),await server.CalculateAsync(expressions));
+    }
+    private void Collations(params string[] names){
+        foreach(var name in names){
             var rule=SqlCollation.Get(name);
             foreach(var (left,right) in new[]{("a","A"),("a","a "),("a ","A "),("e","\u00e9"),("\uff71","\u30a2"),(""," ")}){
                 this.Add($"{name} {left}|{right}",

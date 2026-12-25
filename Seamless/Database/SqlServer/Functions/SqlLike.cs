@@ -4,12 +4,10 @@ namespace Seamless.Database.SqlServer.Functions;
 /// LIKE の型合わせ。% は任意の長さ、_ は1文字、[abc] [a-c] [^abc] は文字の集まり、ESCAPE の文字の直後は普通の文字。
 /// 文字の一致は照合順序に従う。LIKE 演算子と PATINDEX が使う。
 /// 絵文字など、符号の単位を2つ使う文字は、_SC の付く照合順序と版140の照合順序では1文字、ほかでは2文字と数える(SQL Server 2025 で確かめた)。
-/// 別の文字として書いた濁点やアクセントは、番号で比べる照合順序のほかでは、前の文字と合わせて1文字と数える。
-/// そのため e とアクセントの2文字は、_ に合い、e_ と %e% に合わない。e% には、版100からの照合順序でだけ合う(SQL Server 2025 で確かめた)。
 /// </summary>
 /// <remarks>
 /// 本物は、版ごとの表に無い文字を、無い文字と同じに扱う。SQL_ で始まる物など、番号の付かない版では絵文字も無い文字になる。ここでは、どの文字も無い文字にはしない。
-/// タイ語、アラビア語、インドの文字に付く記号は、本物では別の1文字と数える物が多い。ここでは前の文字に付ける。
+/// 本物は、型の % _ [ ] の直後にある、濁点などの結合文字を、無い文字とみなす。ここでは、文字として比べる。
 /// PATINDEX の位置は、本物の _SC では絵文字を1と数える。ここでは LEN や SUBSTRING と同じく、いつも2と数える。
 /// </remarks>
 public static class SqlLike{
@@ -20,15 +18,25 @@ public static class SqlLike{
             return null;
         }
         var tokens=Parse(pattern,escape,collation);
-        var elements=TextElements(value,collation);
-        return Matches(elements,0,tokens,collation,allowsTrailingSpaces:true)||escape is null&&MatchesPrefixBeforeMarks(elements,tokens,collation);
+        return Matches(TextElements(value,collation),0,tokens,collation,allowsTrailingSpaces:true);
     }
     /// <summary>Unicode の LIKE。値の末尾空白も照合し、値やパターンが NULL なら NULL を返す。</summary>
     public static bool? IsUnicodeMatch(string? value,string? pattern,SqlCollation collation,char? escape=null){
         if(value is null||pattern is null){return null;}
-        var tokens=Parse(pattern,escape,collation);
         var elements=TextElements(value,collation);
-        return Matches(elements,0,tokens,collation)||escape is null&&MatchesPrefixBeforeMarks(elements,tokens,collation);
+        var tokens=Parse(pattern,escape,collation);
+        return Matches(elements,0,tokens,collation)||escape is null&&collation.SplitsLastCharacter&&StartsWithinCharacter(elements,tokens,collation);
+    }
+    // 'か%' は、か と結合文字の濁点で書いた が にも合う。'か%%' '[か]%' と、ESCAPE のある型は合わない。切れる所の文字だけは、大文字と小文字も同じでなければ合わない(SQL Server 2025 で確かめた)。
+    private static bool StartsWithinCharacter(List<string> elements,List<Token> tokens,SqlCollation collation){
+        var last=tokens.Count-2;
+        if(last<0||elements.Count<=last||tokens[^1].Kind!='%'){return false;}
+        for(var i=0;i<last;i++){
+            if(tokens[i].Kind!='L'||!Same(elements[i],tokens[i].Value,collation)){return false;}
+        }
+        var element=elements[last];
+        var length=char.IsHighSurrogate(element[0])&&element.Length>1?2:1;
+        return tokens[last].Kind=='L'&&element.Length>length&&collation.SameLetter(element[..length],tokens[last].Value);
     }
     /// <summary>pattern が value の中で最初に合う位置(1始まり)。合わなければ 0。PATINDEX の本体。</summary>
     internal static int FirstMatch(string value,string pattern,SqlCollation collation){
@@ -40,7 +48,7 @@ public static class SqlLike{
             leading++;
         }
         if(leading==0){
-            if(Matches(elements,0,tokens,collation)||MatchesPrefixBeforeMarks(elements,tokens,collation)){
+            if(Matches(elements,0,tokens,collation)||collation.SplitsLastCharacter&&StartsWithinCharacter(elements,tokens,collation)){
                 return 1;
             }
             return 0;
@@ -60,7 +68,7 @@ public static class SqlLike{
     }
     private static List<Token> Parse(string pattern,char? escape,SqlCollation collation){
         var tokens=new List<Token>();
-        for(var i=LeadingMarks(pattern,collation);i<pattern.Length;i++){
+        for(var i=0;i<pattern.Length;i++){
             var c=pattern[i];
             if(escape is char escaped&&c==escaped){
                 if(i+1>=pattern.Length){
@@ -73,12 +81,10 @@ public static class SqlLike{
             }
             if(c=='%'){
                 tokens.Add(new('%',"",false));
-                i+=MarksLength(pattern,i+1,collation);
                 continue;
             }
             if(c=='_'){
                 tokens.Add(new('_',"",false));
-                i+=MarksLength(pattern,i+1,collation);
                 continue;
             }
             if(c=='['){
@@ -97,7 +103,7 @@ public static class SqlLike{
                     body=body[1..];
                 }
                 tokens.Add(new('S',body,negated));
-                i=close+MarksLength(pattern,close+1,collation);
+                i=close;
                 continue;
             }
             var length=ElementLength(pattern,i,collation);
@@ -108,48 +114,18 @@ public static class SqlLike{
     }
     private static List<string> TextElements(string text,SqlCollation collation){
         var list=new List<string>();
-        for(var i=LeadingMarks(text,collation);i<text.Length;i+=list[^1].Length){
+        for(var i=0;i<text.Length;i+=list[^1].Length){
             list.Add(text.Substring(i,ElementLength(text,i,collation)));
         }
         return list;
     }
     // index から始まる1文字の長さ。濁点のように前の文字に付く文字は、番号で比べる照合順序でなければ前の文字に含める。
     private static int ElementLength(string text,int index,SqlCollation collation){
-        var length=BaseLength(text,index,collation);
-        return length+MarksLength(text,index+length,collation);
-    }
-    private static int BaseLength(string text,int index,SqlCollation collation)=>
-        collation.KeepsSurrogatePairs&&index+1<text.Length&&char.IsSurrogatePair(text[index],text[index+1])||collation.CountsVariationSelectors&&IsVariationSelector(text,index)?2:1;
-    // index から続く、前の文字に付く文字(濁点、アクセント、半角の濁点など)の長さ。型の % _ [ ] の直後にある物も、前に付くだけで、何も探さない。
-    private static int MarksLength(string text,int index,SqlCollation collation){
-        if(collation.IsBinary){return 0;}
-        var end=index;
-        while(end<text.Length){
-            if(IsVariationSelector(text,end)){
-                if(collation.CountsVariationSelectors){break;}
-                end+=2;
-            }else if(text[end] is '\u200C' or '\u200D' or '\u302E' or '\u302F' or '\uFF9E' or '\uFF9F'
-                ||char.GetUnicodeCategory(text[end]) is UnicodeCategory.NonSpacingMark or UnicodeCategory.EnclosingMark){
-                end++;
-            }else{break;}
-        }
-        return end-index;
-    }
-    // 漢字の形を選ぶ印(U+E0100〜U+E01EF)。符号の単位を2つ使う。
-    private static bool IsVariationSelector(string text,int index)=>index+1<text.Length&&text[index]=='\uDB40'&&text[index+1] is>='\uDD00' and<='\uDDEF';
-    // アクセントを区別しない照合順序では、先頭にあって付く相手の無い物は、無い文字と同じ。
-    private static int LeadingMarks(string text,SqlCollation collation)=>collation.Options.HasFlag(CompareOptions.IgnoreNonSpace)?MarksLength(text,0,collation):0;
-    // 版100からの照合順序は、普通の文字の後ろに % を1つだけ書いた形(e% など)のとき、最後の文字に付く文字を余りとみなす。ESCAPE を書いた形は除く。
-    private static bool MatchesPrefixBeforeMarks(List<string> elements,List<Token> tokens,SqlCollation collation){
-        var last=tokens.Count-2;
-        if(!collation.SplitsMarksAfterPrefix||last<0||elements.Count<=last||tokens[^1].Kind!='%'){return false;}
-        for(var i=0;i<=last;i++){
-            if(tokens[i].Kind!='L'||i<last&&!Same(elements[i],tokens[i].Value,collation)){return false;}
-        }
-        // 最後の文字は、照合順序が区別しない大文字と小文字、全角と半角の違いも許さない。かなの種類と幅の違いは許す。
-        var letter=elements[last][..BaseLength(elements[last],0,collation)];
-        var expected=tokens[last].Value;
-        return letter==expected||letter[0] is>='\u3041' and<='\u30FF' or>='\uFF66' and<='\uFF9D'&&Same(letter,expected,collation);
+        var paired=index+1<text.Length&&char.IsSurrogatePair(text[index],text[index+1]);
+        if(paired&&!collation.KeepsSurrogatePairs){return 1;}
+        if(collation.IsBinary){return paired?2:1;}
+        // 改行の2文字は、.NET では1つにまとまるが、SQL Server では2文字。
+        return text[index]=='\r'?1:StringInfo.GetNextTextElementLength(text,index);
     }
     private static bool InSet(Token token,string character,SqlCollation collation){
         var body=token.Value;

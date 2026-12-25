@@ -1,3 +1,4 @@
+using System.Data.Common;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.Diagnostics;
@@ -34,6 +35,30 @@ public sealed class ManagedDatabaseBuildMarker{
         var analyzers=compilation.WithAnalyzers([new Seamless.Database.Generator.ManagedDatabaseCodePolicyAnalyzer()],new AnalyzerOptions([],new Options(managed)));
         var diagnostics=await analyzers.GetAnalyzerDiagnosticsAsync();
         Assert.Equal(managed,diagnostics.Any(item=>item.Id==Seamless.Database.Generator.ManagedDatabaseCodePolicyAnalyzer.DiagnosticId&&item.Severity==DiagnosticSeverity.Error));
+    }
+
+    // 管理サーバーが使う接続の部品は、利用者のコードからは使えない。
+    [Theory]
+    [InlineData("new Npgsql.NpgsqlConnection(\"Host=x\").Open();")]
+    [InlineData("new MySqlConnector.MySqlConnection(\"Server=x\").Open();")]
+    [InlineData("new Microsoft.Data.SqlClient.SqlConnection(\"Server=x\").Open();")]
+    [InlineData("var source=Npgsql.NpgsqlDataSource.Create(\"Host=x\");source.OpenConnection();")]
+    [InlineData("new Seamless.Database.SqlServer.SqlServerCatalogReader(\"Server=x\").ToString();")]
+    public void OutsideConnectionsAreRefused(string statement){
+        var compilation=Compile("namespace UserCode{public static class Q{public static void Read(){"+statement+"}}}")
+            .AddReferences(new[]{typeof(Npgsql.NpgsqlConnection),typeof(MySqlConnector.MySqlConnection),typeof(Microsoft.Data.SqlClient.SqlConnection),typeof(DbConnection)}
+                .Select(static type=>MetadataReference.CreateFromFile(type.Assembly.Location)));
+        Assert.DoesNotContain(compilation.GetDiagnostics(),static item=>item.Severity==DiagnosticSeverity.Error);
+        Assert.NotEmpty(Seamless.Database.Generator.ManagedDatabaseCodePolicyAnalyzer.Check(compilation.GetSemanticModel(compilation.SyntaxTrees[0]),CancellationToken.None));
+    }
+
+    // 取り込んだ C# が呼ぶ部品は、断らない。
+    [Theory,InlineData("PostgreSql.PostgreSqlFunctions"),InlineData("PostgreSql.PlpgsqlFunctions"),InlineData("SqlServer.Functions.StringFunctions")]
+    public void FunctionsOfImportedDatabasesAreAllowed(string type){
+        var compilation=Compile("using static Seamless.Database."+type+";namespace UserCode{public static class Q{public static string Read()=>nameof(Seamless.Database."+type+");}}")
+            .AddReferences(MetadataReference.CreateFromFile(typeof(Seamless.Database.DatabaseContainer).Assembly.Location));
+        Assert.DoesNotContain(compilation.GetDiagnostics(),static item=>item.Severity==DiagnosticSeverity.Error);
+        Assert.Empty(Seamless.Database.Generator.ManagedDatabaseCodePolicyAnalyzer.Check(compilation.GetSemanticModel(compilation.SyntaxTrees[0]),CancellationToken.None));
     }
 
     [Fact]

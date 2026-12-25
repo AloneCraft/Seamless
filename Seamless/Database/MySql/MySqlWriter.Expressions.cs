@@ -22,6 +22,9 @@ internal sealed partial class MySqlWriter{
             NativeGroupedAggregate=>this.Ungrouped(()=>base.Expression(expression,qualifier),keepsRow:true),
             NativeScalarQuery=>this.Ungrouped(()=>base.Expression(expression,qualifier),keepsRow:false),
             NativeScalarCall call=>this.Call(call,qualifier),
+            NativeLocalExpression local=>this.Expression(local.Expression,qualifier),
+            NativeSqlOperator{Operator:"GlobalVariable",Operands:[NativeConstantExpression{Value:"ROWCOUNT"}]}=>this.ReadRowCount(),
+            NativeSqlOperator{Operator:"GlobalVariable",Operands:[NativeConstantExpression{Value:"TRANCOUNT"}]}=>this.ReadTransactionCount(),
             _=>base.Expression(expression,qualifier)
         };
         return this.groupKeys?.GetValueOrDefault(text)??text;
@@ -90,10 +93,7 @@ internal sealed partial class MySqlWriter{
         var common=SqlTypeRules.Common(first,second);
         if(SqlTypeRules.IsBinary(common)||common.Name is "sql_variant" or "xml"){throw new NotSupportedException("比べ方が製品で違うため、比べられません。 "+common);}
         if(common.Name=="uniqueidentifier"&&operation is not ("=" or "<>")){throw new NotSupportedException("uniqueidentifier の大小は、製品で違います。");}
-        // datetime の時刻は 1/300 秒ごとで、datetime2 と比べるときだけ、見えない桁が現れる。
-        if(first.Name=="datetime"&&second.Name=="datetime2"&&right is not NativeSqlConversion{Operand:NativeConstantExpression}||first.Name=="datetime2"&&second.Name=="datetime"&&left is not NativeSqlConversion{Operand:NativeConstantExpression}){
-            throw new NotSupportedException("datetime と datetime2 の比較は、桁の扱いが違うため書けません。");
-        }
+        RequireSameDigits(left,first,right,second);
         // 数どうし、日時どうしは、MySQL もそのまま比べる。real だけは、もう片方を real にする。
         var plain=IsNumber(first)&&IsNumber(second)&&common.Name!="real"||SqlTypeRules.IsTemporal(first)&&SqlTypeRules.IsTemporal(second)||first.Name==second.Name;
         if(plain){return leftText+" "+operation+" "+rightText;}
@@ -441,32 +441,50 @@ internal sealed partial class MySqlWriter{
         if(length<=limit){return text;}
         return this.CountsUtf16(type)?Head(text,limit):FormattableString.Invariant($"LEFT({text},{limit})");
     }
+    // 表の CHECK を書いているときの、LIKE に添える条件。ほかの所では null。
+    private List<string>? guards;
     private string Like(NativeExpression value,NativeExpression pattern,string? collation,char? escape,bool ansi,string? qualifier){
         var type=this.types.Get(value);
         var text=this.Text(value,this.Expression(value,qualifier));
         var wanted=collation is null?this.Collation(type):collation=="DATABASE_DEFAULT"?this.DefaultCollation:collation;
-        // _ は、絵文字を1文字と数える照合順序では1文字に、ほかでは UTF-16 の1つ分に合う。
-        var unitwise=SqlTypeRules.IsUnicode(type)&&!SqlCollation.Get(wanted).KeepsSurrogatePairs;
+        var rule=Rule(wanted);
+        var rules=SqlCollation.Get(wanted);
+        // _ が絵文字の半分に合うかは、比べる照合順序で決まる。
+        var halves=SqlTypeRules.IsUnicode(type)&&!rules.KeepsSurrogatePairs;
+        // 濁点などを別の文字で付けた形があると、MySQL の LIKE は答えが変わる。
+        var marked=SqlTypeRules.IsUnicode(type)&&!rules.IsBinary&&!this.IsAscii(value);
+        if(escape is{} mark&&char.IsSurrogate(mark)){throw new NotSupportedException("LIKE の打ち消しの印に、絵文字などの半分は使えません。");}
         string match;
         if(pattern is NativeConstantExpression{Value:string constant}){
-            // 絵文字などを探す形は、SQL Server の答えを確かめていない。
-            if(constant.Any(char.IsSurrogate)){throw new NotSupportedException("LIKE で補助文字(絵文字など)を探す形は、同じ答えになることを確かめていないため書けません。");}
             // 打ち消しの印は | に決める。\ の読み方は sql_mode で変わるので使わない。
             var written=new StringBuilder();
             var last=' ';
-            var single=false;
+            var start=0;
+            var (single,sets)=(false,false);
             for(var index=0;index<constant.Length;index++){
+                start=index;
                 var letter=constant[index];
                 if(letter==escape){
                     if(++index==constant.Length){throw new NotSupportedException("LIKE の最後の文字が、打ち消しの印です。");}
                     letter=constant[index];
-                    if(letter is '%' or '_' or '|'){written.Append('|');}
+                    if(letter is '%' or '_' or '|' or '['){written.Append('|');}
+                    // 印の付いた [ は、補助の関数でなければ読めない。
+                    sets|=letter=='[';
                     written.Append(letter);
                     last=letter==' '?' ':'x';
                     continue;
                 }
-                if(letter=='['){throw new NotSupportedException("LIKE の [ ] の指定は、MySQL にはありません。");}
+                // [ ] の中では、打ち消しの印も普通の文字になる。閉じていない [ は、ただの文字。
+                if(letter=='['&&index+2<constant.Length&&constant.IndexOf(']',index+2) is >=0 and var close){
+                    RequireOrder(constant[(index+1)..close]);
+                    written.Append(constant,index,close-index+1);
+                    sets=true;
+                    index=close;
+                    last=']';
+                    continue;
+                }
                 if(letter=='|'){written.Append('|');}
+                sets|=letter=='[';
                 written.Append(letter);
                 single|=letter=='_';
                 last=letter;
@@ -474,16 +492,49 @@ internal sealed partial class MySqlWriter{
             match=TextLiteral(written.ToString());
             if(ansi&&last!='%'){
                 // varchar の LIKE は、値の後ろに余った空白を無視する。空白にも合う終わり方では、どこまで余りかが決まらない。
-                if(last is ' ' or '_'&&constant.Length>0){throw new NotSupportedException("空白か _ で終わる varchar の LIKE は、後ろの空白の扱いが違うため書けません。");}
+                if(constant.Length>0&&(last is ' ' or '_'||last==']'&&constant[start]=='['&&SqlLike.IsUnicodeMatch(" ",constant[start..],rules)==true)){
+                    throw new NotSupportedException("空白か _ で終わる varchar の LIKE は、後ろの空白の扱いが違うため書けません。");
+                }
                 text="RTRIM("+text+")";
             }
-            if(unitwise&&single){text=Support("utf16_units",text);}
+            var native=!sets&&!marked;
+            if(!sets&&marked&&this.guards is not null&&!single&&constant.All(char.IsAscii)){
+                // 表の式では補助の関数を呼べない。探す文字のすぐ後ろに濁点などが付いた行だけは、答えが変わるので断る。
+                var letters=string.Concat(constant.Where(char.IsAsciiLetterOrDigit).SelectMany(static letter=>new[]{char.ToLowerInvariant(letter),char.ToUpperInvariant(letter)}).Concat(constant.Where(static letter=>!char.IsAsciiLetterOrDigit(letter)&&letter!='%'))
+                    .SelectMany(static letter=>letter is >'!' and <='~'?new[]{letter,(char)(letter+0xFEE0)}:[letter]).Distinct().OrderBy(static letter=>letter=='-').ThenBy(static letter=>letter));
+                if(letters.IndexOfAny(['[',']','\\','^','&','$','{','}','\''])>=0||letters.Any(char.IsControl)){throw new NotSupportedException("LIKE の記号に、濁点などが付いた値を見分けられません。");}
+                if(letters.Length!=0){this.guards.Add("NOT REGEXP_LIKE("+text+",_utf8mb4'["+letters+"]["+MySqlSupport.Following+"]|[[:Grapheme_Cluster_Break=Prepend:]]["+letters+"]',_utf8mb4'c')");}
+                native=true;
+            }
+            if(native){return Native();}
+            // 付く文字のある値だけを、補助の関数で比べる。式の中に書いた正規表現は1回だけ作られるので、列なら速い。値を2度書くので、列だけにする。
+            if(!sets&&value is NativeColumnExpression&&constant.All(static letter=>!char.IsSurrogate(letter)&&StringInfo.GetNextTextElementLength("a"+letter)==1&&StringInfo.GetNextTextElementLength(letter+"a")==1)){
+                return "(CASE WHEN REGEXP_LIKE("+text+",_utf8mb4'"+MySqlSupport.Joining+"',_utf8mb4'c') THEN "+Helper()+" ELSE "+Native()+" END)";
+            }
+
+            string Native(){
+                var utf16=halves&&(single||constant.Any(char.IsSurrogate));
+                return "("+(utf16?Support("utf16_units",text):text)+" COLLATE "+rule+" LIKE "+(utf16&&constant.Any(char.IsSurrogate)?Support("utf16_units",match):match)+" ESCAPE '|')";
+            }
         }else{
             if(ansi||escape is not null){throw new NotSupportedException("定数でない形の varchar の LIKE は、後ろの空白の扱いが違うため書けません。");}
-            match=Support("like_pattern",this.Text(pattern,this.Expression(pattern,qualifier)));
-            if(unitwise){(text,match)=(Support("utf16_units",text),Support("utf16_units",match));}
+            match="REPLACE("+this.Text(pattern,this.Expression(pattern,qualifier))+",'|','||')";
         }
-        return "("+text+" COLLATE "+Rule(wanted)+" LIKE "+match+" ESCAPE '|')";
+        return Helper();
+
+        string Helper()=>Support(MySqlSupport.LikeName(rule),text,match,halves?"1":"0",escape is null&&rules.SplitsLastCharacter?"1":"0");
+        // 範囲の順は、C# と同じと確かめた文字だけで書く。
+        void RequireOrder(string body){
+            if(rules.IsBinary){
+                if(body.Any(static letter=>letter>='\uD800')){throw new NotSupportedException("LIKE の [ ] の中の文字の順が、MySQL と違います。");}
+                return;
+            }
+            for(var index=body.StartsWith('^')?2:1;index+1<body.Length;index++){
+                if(body[index]!='-'){continue;}
+                if(!MySqlSupport.rangeEnds.Contains(body[index-1],StringComparison.Ordinal)||!MySqlSupport.rangeEnds.Contains(body[index+1],StringComparison.Ordinal)){throw new NotSupportedException("LIKE の [ ] の中の文字の順が、MySQL と違うことがあります。");}
+                index+=2;
+            }
+        }
     }
     private static string DatePart(string part)=>part.ToLowerInvariant() switch{
         "yy" or "yyyy" or "year"=>"year","qq" or "q" or "quarter"=>"quarter","mm" or "m" or "month"=>"month","dy" or "y" or "dayofyear"=>"dayofyear","dd" or "d" or "day"=>"day",

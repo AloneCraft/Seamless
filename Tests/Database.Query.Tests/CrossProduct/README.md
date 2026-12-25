@@ -41,7 +41,7 @@
 ## 答えの読み方
 
 - `ordered` が `false` の結果は、行の順番を問わない（文字の順に並べて保存してある）。重なった行の数は問う。
-- `error.kind` がエラーの種類で、これを比べる。`error.number` は SQL Server の番号で、比べない。種類は `divideByZero`・`overflow`・`duplicate`・`check`・`foreignKey`・`notNull`・`tooLong`・`conversion`・`manyRows`・`mergeTwice`（`MERGE` が1つの行を2回直す）・`recursionLimit`（再帰が上限を超える）・`user`。
+- `error.kind` がエラーの種類で、これを比べる。`error.number` は SQL Server の番号で、比べない。種類は `divideByZero`・`overflow`・`duplicate`・`check`・`foreignKey`・`notNull`・`tooLong`・`conversion`・`manyRows`・`mergeTwice`（`MERGE` が1つの行を2回直す）・`recursionLimit`（再帰が上限を超える）・`rowLimit`（`TOP` の件数が NULL）・`user`。
 - 失敗したときは、それまでに返した行を比べない。手続きが終わった後の表の行と、開いたままの取引の数は比べる。
 - 手続きの戻り値 `returned` の負の数（`-4`、`-6` など）は、手続きの中で失敗があったときに SQL Server が決める値なので、比べない。
 - 手続きの `stopped` は、最初のエラーで止めたときの答え。SQL Server はエラーの後も次の文へ進むが、C# はそこで止まる。C# と別の製品は `stopped` に合わせる。無ければ `answer` と同じ。
@@ -64,6 +64,9 @@ SQL Server を使う試験は、使った版と本体の照合順序を結果に
 | 試験 | SQL Server | 確かめること |
 |---|---|---|
 | `FilesDescribeTheSameCases` | 不要 | ファイルがそろっている |
+| `CSharpPassesTheAnalyzersUsedWhenPublishing` | 不要 | C# に、公開するときの解析器の指摘が無い |
 | `CSharpGivesTheAnswersOfSqlServer` | 不要 | C# のビュー・関数・読むだけの手続きが、答えと同じ |
 | `SqlServerGivesTheSameAnswersAgain` | 要る | 答えと C# を作り直しても同じ |
+| `CSharpPassesTheAccessCheck` | 不要 | 保存した C# が、公開前の DB アクセスの検査を通る |
 | `ReturnedSqlGivesTheSameAnswers` | 要る | C# から戻した T-SQL が、書く手続きも含めて答えと同じ |
+| `UpdateWithTwoValuesStops` | 要る | 入れる値が2つに食い違う `UPDATE … FROM` が、戻した T-SQL ではエラーで止まる |

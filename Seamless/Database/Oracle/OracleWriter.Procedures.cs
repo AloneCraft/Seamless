@@ -65,7 +65,7 @@ internal sealed partial class OracleWriter{
             else{foreach(var output in this.outputs){this.Line(output);}}
             if(this.body.Count==0){this.Line("NULL;");}
             // 式の型は、書くときに決まる。失敗しうる文は、書いた後で調べる。
-            new OracleProcedureFlow(this.types,this.states).Check(definition.ProcedureStatements);
+            new OracleProcedureFlow(this.types,this.states,this.Triggered).Check(definition.ProcedureStatements);
             foreach(var output in definition.Parameters.Where(static parameter=>parameter.IsOutput)){this.Result("@"+output.Name.TrimStart('@'),this.states.Parameters[output.Name]);}
             this.Results=new Dictionary<string,OracleTextState>(this.procedureResults);
         }

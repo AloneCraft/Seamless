@@ -29,10 +29,11 @@ public sealed class SqlCollation{
     private readonly CompareInfo compareInfo;
     private readonly CultureInfo culture;
     // 形の違う引用符。.NET は ' や " のアクセント違いとして比べる。並びは MySQL と同じ。
-    private const string SingleQuotes="‘’‚‛׳";
-    private const string DoubleQuotes="“”„‟⹂〝〞〟״";
+    internal const string SingleQuotes="‘’‚‛׳";
+    internal const string DoubleQuotes="“”„‟⹂〝〞〟״";
     private static readonly SearchValues<char> otherQuotes=SearchValues.Create(SingleQuotes+DoubleQuotes);
-    private readonly bool separatesQuotes;
+    /// <summary>形の違う引用符を別の文字とするか。.NET の比べ方と違うので、CultureInfo と CompareOptions だけでは同じ答えにならない。</summary>
+    internal bool SeparatesQuotes{get;}
     private SqlCollation(string name){
         this.Name=name;
         this.Comparer=new CollatedComparer(this);
@@ -60,9 +61,7 @@ public sealed class SqlCollation{
         this.compareInfo=this.culture.CompareInfo;
         this.IsBinary=upper.Contains("_BIN",StringComparison.Ordinal);
         this.KeepsSurrogatePairs=keepsTrailingSpaces||upper.Contains("_SC",StringComparison.Ordinal)||upper.Contains("_140_",StringComparison.Ordinal);
-        var fromVersion100=upper.Contains("_100_",StringComparison.Ordinal)||upper.Contains("_140_",StringComparison.Ordinal);
-        this.SplitsMarksAfterPrefix=!this.IsBinary&&!keepsTrailingSpaces&&fromVersion100;
-        this.CountsVariationSelectors=!this.IsBinary&&!this.KeepsSurrogatePairs&&(fromVersion100||upper.Contains("_90_",StringComparison.Ordinal));
+        this.SplitsLastCharacter=!this.IsBinary&&(upper.Contains("_100_",StringComparison.Ordinal)||upper.Contains("_140_",StringComparison.Ordinal));
         var options=CompareOptions.None;
         if(upper.Contains("_CI",StringComparison.Ordinal)){
             options|=CompareOptions.IgnoreCase;
@@ -78,7 +77,7 @@ public sealed class SqlCollation{
         }
         this.Options=options;
         this.IgnoresTrailingSpaces=!keepsTrailingSpaces;
-        this.separatesQuotes=keepsTrailingSpaces;
+        this.SeparatesQuotes=keepsTrailingSpaces;
     }
     internal string CultureName=>this.culture.Name;
     /// <summary>照合順序の名前。</summary>
@@ -91,10 +90,10 @@ public sealed class SqlCollation{
     public bool IsBinary{get;}
     /// <summary>LIKE で、絵文字など符号の単位を2つ使う文字を1文字と数えるか。</summary>
     internal bool KeepsSurrogatePairs{get;}
-    /// <summary>「e%」のような LIKE が、e の後ろに別の文字として付いたアクセントや濁点を、余りとみなして合うか。SQL Server の版100からの動き。</summary>
-    internal bool SplitsMarksAfterPrefix{get;}
-    /// <summary>LIKE で、漢字の形を選ぶ印を、前の文字に付けずに1文字と数えるか。</summary>
-    internal bool CountsVariationSelectors{get;}
+    /// <summary>LIKE の「文字と最後の %」だけの型が、値の文字と、それに付く濁点などの間で切れても合うか。</summary>
+    internal bool SplitsLastCharacter{get;}
+    /// <summary>大文字と小文字を区別して、同じ文字か。</summary>
+    internal bool SameLetter(string left,string right)=>this.compareInfo.Compare(left,right,this.Options&~CompareOptions.IgnoreCase)==0;
     /// <summary>等しいか、どちらが大きいかを決めるときに、後ろの空白の違いを無視するか。SQL Server の照合順序はすべて無視する。</summary>
     public bool IgnoresTrailingSpaces{get;}
     /// <summary>文字の比較の仕方。<see cref="IsBinary"/> のときは使わない。</summary>
@@ -128,7 +127,7 @@ public sealed class SqlCollation{
     }
     // 形の違う引用符を、元の引用符のすぐ後ろに並ぶ別の文字として比べるための形。U+FFFF は、どの文字よりも後ろに並ぶ。
     private string WithQuotes(string text){
-        if(!this.separatesQuotes||!text.AsSpan().ContainsAny(otherQuotes)){return text;}
+        if(!this.SeparatesQuotes||!text.AsSpan().ContainsAny(otherQuotes)){return text;}
         var result=new StringBuilder(text.Length+8);
         foreach(var letter in text){
             if(SingleQuotes.IndexOf(letter) is>=0 and var single){result.Append('\'').Append('\uFFFF').Append((char)('1'+single));}
@@ -146,7 +145,7 @@ public sealed class SqlCollation{
             matchLength=value.Length;
             return index;
         }
-        var checksQuotes=this.separatesQuotes&&(text.AsSpan().ContainsAny(otherQuotes)||value.AsSpan().ContainsAny(otherQuotes));
+        var checksQuotes=this.SeparatesQuotes&&(text.AsSpan().ContainsAny(otherQuotes)||value.AsSpan().ContainsAny(otherQuotes));
         while(true){
             var position=this.compareInfo.IndexOf(text.AsSpan(startIndex),value.AsSpan(),this.Options,out matchLength);
             if(position<0){
@@ -186,7 +185,7 @@ public sealed class SqlCollation{
         return bytes;
     }
     internal string EqualitySortKeyVersion=>this.IsBinary?"utf16le-v1":
-        FormattableString.Invariant($"{(this.separatesQuotes?"v2":"v1")}/{this.compareInfo.Version.FullVersion}/{this.compareInfo.Version.SortId:D}");
+        FormattableString.Invariant($"{(this.SeparatesQuotes?"v2":"v1")}/{this.compareInfo.Version.FullVersion}/{this.compareInfo.Version.SortId:D}");
     /// <summary>大文字へ変換する。言語はこの照合順序の言語。</summary>
     public string ToUpper(string text)=>this.culture.TextInfo.ToUpper(text);
     /// <summary>小文字へ変換する。言語はこの照合順序の言語。</summary>

@@ -142,11 +142,196 @@ internal static partial class OracleSupport{
             END;
             """),
         ("like_pattern","(value NVARCHAR2) RETURN NVARCHAR2","""
+                result NVARCHAR2(32767):=value;
             BEGIN
                 IF INSTR(value,'[')>0 THEN
             """+" "+refuse+"""
             'LIKE の [ ] の指定は、Oracle にはありません。'); END IF;
-                RETURN value;
+                -- Oracle の LIKE は、% の直後の _ を、合うはずの値にも合わないとすることがある。同じ意味の _% の順にする。
+                WHILE INSTR(result,'%_')>0 LOOP
+                    result:=REPLACE(result,'%_','_%');
+                END LOOP;
+                RETURN result;
+            END;
+            """),
+        // C# の SqlLike と同じ決まりの LIKE。合えば1、合わなければ0。Oracle の LIKE と答えが変わりうる値にだけ使う。
+        // pairs は、絵文字を1文字と数えるか。splits は、「文字と最後の %」だけの型が、文字と、それに付く濁点などの間で切れても合うか。
+        ("like_text","(value NVARCHAR2,pattern NVARCHAR2,mark NVARCHAR2,collation VARCHAR2,pairs NUMBER,splits NUMBER) RETURN NUMBER","""
+                TYPE texts IS TABLE OF NVARCHAR2(32767) INDEX BY PLS_INTEGER;
+                TYPE codes IS TABLE OF PLS_INTEGER INDEX BY PLS_INTEGER;
+                TYPE keys IS TABLE OF RAW(32767) INDEX BY PLS_INTEGER;
+                letters CONSTANT VARCHAR2(32767):=@letters@;
+                elements texts;
+                tokens texts;
+                kinds texts;
+                element_keys keys;
+                token_keys keys;
+                i PLS_INTEGER:=1;
+                j PLS_INTEGER:=1;
+                star PLS_INTEGER;
+                place PLS_INTEGER;
+                size_ PLS_INTEGER;
+                same BOOLEAN;
+                PROCEDURE read(text NVARCHAR2,units OUT codes) IS
+                    data RAW(32767):=UTL_I18N.STRING_TO_RAW(text,'AL16UTF16');
+                BEGIN
+                    FOR n IN 1..UTL_RAW.LENGTH(data)/2 LOOP units(n):=TO_NUMBER(RAWTOHEX(UTL_RAW.SUBSTR(data,2*n-1,2)),'XXXX'); END LOOP;
+                END;
+                FUNCTION paired(units codes,n PLS_INTEGER) RETURN BOOLEAN IS
+                BEGIN
+                    RETURN n<units.COUNT AND units(n) BETWEEN 55296 AND 56319 AND units(n+1) BETWEEN 56320 AND 57343;
+                END;
+                FUNCTION kind(units codes,n PLS_INTEGER) RETURN VARCHAR2 IS
+                    low PLS_INTEGER:=0;
+                    high PLS_INTEGER:=LENGTH(letters)/13-1;
+                    middle PLS_INTEGER;
+                    point PLS_INTEGER;
+                BEGIN
+                    IF n>units.COUNT THEN RETURN '.'; END IF;
+                    point:=units(n);
+                    -- よく使う範囲は、表を引かない。英字と記号、漢字。
+                    IF point BETWEEN 32 AND 126 OR point BETWEEN 19968 AND 40959 THEN RETURN '-'; END IF;
+                    IF point BETWEEN 44032 AND 55203 THEN RETURN CASE MOD(point-44032,28) WHEN 0 THEN 'H' ELSE 'I' END; END IF;
+                    IF paired(units,n) THEN point:=(point-55296)*1024+units(n+1)+9216;
+                    ELSIF point BETWEEN 55296 AND 57343 THEN RETURN '-'; END IF;
+                    WHILE low<=high LOOP
+                        middle:=TRUNC((low+high)/2);
+                        IF point<TO_NUMBER(SUBSTR(letters,middle*13+1,6),'XXXXXX') THEN high:=middle-1;
+                        ELSIF point>TO_NUMBER(SUBSTR(letters,middle*13+7,6),'XXXXXX') THEN low:=middle+1;
+                        ELSE RETURN SUBSTR(letters,middle*13+13,1); END IF;
+                    END LOOP;
+                    RETURN '-';
+                END;
+                -- n から始まる、見た目の1文字の長さ。
+                FUNCTION size_at(units codes,n PLS_INTEGER) RETURN PLS_INTEGER IS
+                    spot PLS_INTEGER:=n;
+                    now_ VARCHAR2(1);
+                    first_ VARCHAR2(1);
+                    PROCEDURE step IS
+                    BEGIN
+                        spot:=spot+CASE WHEN paired(units,spot) THEN 2 ELSE 1 END;
+                        now_:=kind(units,spot);
+                    END;
+                BEGIN
+                    IF units(n)=13 OR pairs=0 AND paired(units,n) THEN RETURN 1; END IF;
+                    now_:=kind(units,spot);
+                    WHILE now_='P' LOOP step; END LOOP;
+                    IF now_='.' OR now_='C' AND spot>n THEN RETURN spot-n; END IF;
+                    first_:=now_;
+                    step;
+                    IF first_='C' THEN RETURN spot-n; END IF;
+                    IF first_='L' THEN
+                        WHILE now_='L' LOOP step; END LOOP;
+                        IF now_ IN('V','H','I') THEN
+                            first_:=now_;
+                            step;
+                        END IF;
+                    END IF;
+                    IF first_ IN('H','V') THEN
+                        WHILE now_='V' LOOP step; END LOOP;
+                    END IF;
+                    IF first_ IN('H','V','I','T') THEN
+                        WHILE now_='T' LOOP step; END LOOP;
+                    ELSIF first_='X' THEN
+                        LOOP
+                            WHILE now_='E' LOOP step; END LOOP;
+                            EXIT WHEN now_<>'Z';
+                            step;
+                            EXIT WHEN now_<>'X';
+                            step;
+                        END LOOP;
+                    ELSIF first_='R' AND now_='R' THEN step;
+                    END IF;
+                    WHILE now_ IN('E','S','Z') LOOP step; END LOOP;
+                    RETURN spot-n;
+                END;
+                -- 絵文字を2つに分けた片方は、比べ方の表に無いので、番号で比べる。
+                FUNCTION key_of(text NVARCHAR2,unit PLS_INTEGER) RETURN RAW IS
+                BEGIN
+                    IF LENGTH2(text)=1 AND unit BETWEEN 55296 AND 57343 THEN RETURN UTL_RAW.CONCAT(HEXTORAW('FFFFFFFF'),UTL_RAW.CAST_FROM_BINARY_INTEGER(unit)); END IF;
+                    RETURN NLSSORT(text,'NLS_SORT='||collation);
+                END;
+                FUNCTION exact(a NVARCHAR2,b NVARCHAR2) RETURN BOOLEAN IS
+                BEGIN
+                    RETURN NLSSORT(a,'NLS_SORT=BINARY')=NLSSORT(b,'NLS_SORT=BINARY');
+                END;
+                PROCEDURE split(text NVARCHAR2,form BOOLEAN,result IN OUT texts,result_keys IN OUT keys) IS
+                    units codes;
+                    n PLS_INTEGER:=1;
+                    length_ PLS_INTEGER;
+                    letter NVARCHAR2(32767);
+                BEGIN
+                    read(text,units);
+                    WHILE n<=units.COUNT LOOP
+                        letter:=SUBSTR2(text,n,1);
+                        length_:=1;
+                        IF form AND mark IS NOT NULL AND exact(letter,mark) THEN
+                            n:=n+1;
+                            kinds(result.COUNT+1):='L';
+                        ELSIF form THEN kinds(result.COUNT+1):=CASE WHEN units(n) IN(37,95) THEN letter ELSE 'L' END;
+                        END IF;
+                        IF NOT form OR kinds(result.COUNT+1)='L' THEN
+                            length_:=size_at(units,n);
+                            letter:=SUBSTR2(text,n,length_);
+                            result_keys(result.COUNT+1):=key_of(letter,units(n));
+                        END IF;
+                        result(result.COUNT+1):=letter;
+                        n:=n+length_;
+                    END LOOP;
+                END;
+            BEGIN
+                IF value IS NULL OR pattern IS NULL THEN RETURN NULL; END IF;
+                split(value,FALSE,elements,element_keys);
+                split(pattern,TRUE,tokens,token_keys);
+                WHILE i<=elements.COUNT LOOP
+                    IF j<=tokens.COUNT AND kinds(j)='%' THEN
+                        star:=j;
+                        place:=i;
+                        j:=j+1;
+                    ELSE
+                        same:=FALSE;
+                        IF j<=tokens.COUNT THEN
+                            same:=kinds(j)='_';
+                            IF NOT same THEN same:=element_keys(i)=token_keys(j); END IF;
+                        END IF;
+                        IF same THEN
+                            i:=i+1;
+                            j:=j+1;
+                        ELSIF star IS NOT NULL THEN
+                            j:=star+1;
+                            place:=place+1;
+                            i:=place;
+                        ELSE EXIT;
+                        END IF;
+                    END IF;
+                END LOOP;
+                IF i>elements.COUNT THEN
+                    WHILE j<=tokens.COUNT AND kinds(j)='%' LOOP j:=j+1; END LOOP;
+                    IF j>tokens.COUNT THEN RETURN 1; END IF;
+                END IF;
+                size_:=tokens.COUNT-1;
+                IF splits=0 OR size_<1 OR size_>elements.COUNT OR kinds(size_+1)<>'%' THEN RETURN 0; END IF;
+                FOR n IN 1..size_-1 LOOP
+                    IF kinds(n)<>'L' THEN RETURN 0; END IF;
+                    IF element_keys(n)<>token_keys(n) THEN RETURN 0; END IF;
+                END LOOP;
+                -- 切れる所の文字だけは、大文字と小文字も同じでなければ合わない。
+                DECLARE
+                    units codes;
+                    marks codes;
+                    whole NVARCHAR2(32767):=elements(size_);
+                    head NVARCHAR2(2);
+                BEGIN
+                    read(whole,units);
+                    head:=SUBSTR2(whole,1,CASE WHEN paired(units,1) THEN 2 ELSE 1 END);
+                    IF kinds(size_)<>'L' THEN RETURN 0; END IF;
+                    -- 半角の濁点と半濁点は、ここでは全角の物と同じとみなさない。
+                    read(tokens(size_),marks);
+                    IF (units(1) BETWEEN 65438 AND 65439 OR marks(1) BETWEEN 65438 AND 65439) AND NOT exact(head,tokens(size_)) THEN RETURN 0; END IF;
+                    IF LENGTH2(whole)>LENGTH2(head) AND key_of(head,units(1))=token_keys(size_)
+                        AND exact(head,NLS_LOWER(head,'NLS_SORT=BINARY'))=exact(tokens(size_),NLS_LOWER(tokens(size_),'NLS_SORT=BINARY')) THEN RETURN 1; END IF;
+                END;
+                RETURN 0;
             END;
             """),
         // Oracle だけが別の文字に直す文字は、C# と同じく元のまま残す。点の無い i と点のある I、新しい版の Unicode で足された文字。
@@ -335,6 +520,13 @@ internal static partial class OracleSupport{
                 RETURN value+NUMTODSINTERVAL(ROUND(ROUND(fraction*300)*10/3)/1000-fraction,'SECOND');
             END;
             """),
+        // datetime の .003 と .007 は、本当は 1/300 秒と 2/300 秒。桁の多い型には、その値で入れる。
+        ("full_datetime","(value TIMESTAMP_UNCONSTRAINED) RETURN TIMESTAMP_UNCONSTRAINED","""
+                fraction NUMBER:=MOD(EXTRACT(SECOND FROM value),1);
+            BEGIN
+                RETURN value+NUMTODSINTERVAL(ROUND(ROUND(fraction*300)/300,7)-fraction,'SECOND');
+            END;
+            """),
     ];
     private static (string,string,string) Range(string name,string low,string high)=>(name,"(value NUMBER) RETURN NUMBER","BEGIN\n    IF value<"+low+" OR value>"+high+" THEN RAISE overflow; END IF;\n    RETURN value;\nEND;");
     private static (string,string,string) Money(string name,string low,string high)=>(name,"(value NUMBER) RETURN NUMBER","BEGIN\n    IF ROUND(value,4)<"+low+" OR ROUND(value,4)>"+high+" THEN RAISE overflow; END IF;\n    RETURN ROUND(value,4);\nEND;");
@@ -380,7 +572,7 @@ internal static partial class OracleSupport{
         var (declarations,bodies)=(new StringBuilder(),new StringBuilder());
         foreach(var item in used){
             declarations.Append("    FUNCTION "+item.Name+item.Signature+" DETERMINISTIC;\n");
-            bodies.Append("    FUNCTION "+item.Name+item.Signature+" DETERMINISTIC IS\n    "+item.Body.Replace("\n","\n    ",StringComparison.Ordinal)+"\n");
+            bodies.Append("    FUNCTION "+item.Name+item.Signature+" DETERMINISTIC IS\n    "+item.Body.Replace("@letters@",item.Name=="like_text"?OracleLetters.Table():"",StringComparison.Ordinal).Replace("\n","\n    ",StringComparison.Ordinal)+"\n");
         }
         return ["CREATE PACKAGE "+name+" AS\n"+declarations+"END;","CREATE PACKAGE BODY "+name+" AS\n    overflow EXCEPTION;\n    PRAGMA EXCEPTION_INIT(overflow,-1426);\n"+bodies+"END;"];
     }

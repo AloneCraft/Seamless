@@ -1732,10 +1732,84 @@
       ]
     },
     {
-      "name": "LikeMark",
-      "group": "LIKE",
+      "name": "UnionLengths",
+      "group": "集合",
       "kind": "view",
-      "note": "別の文字として書いたアクセント(U+0301。下の定数の中身)は、前の文字と合わせて1文字と数える。a% にも合わない。",
+      "note": "長さの違う文字の列をつなぐ。後ろの空白だけが違う行は1つになる。どちらの書き方が残るかは決まらないので、空白を除いて出す。",
+      "calls": [
+        {
+          "answer": {
+            "results": [
+              {
+                "columns": [
+                  {
+                    "name": "Value",
+                    "type": "string",
+                    "sqlServer": "varchar(10)",
+                    "nullable": true
+                  }
+                ],
+                "ordered": false,
+                "rows": [
+                  [" abc"],
+                  [""],
+                  ["-7"],
+                  ["1.50"],
+                  ["12"],
+                  ["[x]"],
+                  ["a%c"],
+                  ["a_c"],
+                  ["abc"],
+                  ["abd"],
+                  ["zzz"]
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "differs": "大文字と小文字だけが違う行や、後ろの空白だけが違う行を、SQL Server は1行にまとめ、C# は別の行にする。DistinctIgnoresCase と同じ理由"
+    },
+    {
+      "name": "UnionLengthsCounted",
+      "group": "集合",
+      "kind": "view",
+      "note": "長さの違う文字の列をつないだ行の数。大文字と小文字、後ろの空白の違いは、同じとみなす。",
+      "calls": [
+        {
+          "answer": {
+            "results": [
+              {
+                "columns": [
+                  {
+                    "name": "N",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": true
+                  },
+                  {
+                    "name": "Filled",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": true
+                  }
+                ],
+                "ordered": false,
+                "rows": [
+                  ["15","15"]
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "differs": "大文字と小文字だけが違う行や、後ろの空白だけが違う行を、SQL Server は1行にまとめ、C# は別の行にする。DistinctIgnoresCase と同じ理由"
+    },
+    {
+      "name": "UnionAllLengths",
+      "group": "集合",
+      "kind": "view",
+      "note": "長さの違う文字の列を、そのままつなぐ。長さの決まった列の、後ろの空白は残る。",
       "calls": [
         {
           "answer": {
@@ -1746,37 +1820,53 @@
                     "name": "Id",
                     "type": "int",
                     "sqlServer": "int",
+                    "nullable": true
+                  },
+                  {
+                    "name": "Shown",
+                    "type": "string",
+                    "sqlServer": "nvarchar(12)",
                     "nullable": false
                   },
                   {
-                    "name": "One",
+                    "name": "Bytes",
                     "type": "int",
                     "sqlServer": "int",
-                    "nullable": false
-                  },
-                  {
-                    "name": "Two",
-                    "type": "int",
-                    "sqlServer": "int",
-                    "nullable": false
-                  },
-                  {
-                    "name": "Starts",
-                    "type": "int",
-                    "sqlServer": "int",
-                    "nullable": false
-                  },
-                  {
-                    "name": "Inside",
-                    "type": "int",
-                    "sqlServer": "int",
-                    "nullable": false
+                    "nullable": true
                   }
                 ],
                 "ordered": false,
                 "rows": [
-                  ["1","1","0","0","0"],
-                  ["2","1","0","0","0"]
+                  ["1","[abc]","3"],
+                  ["10","[a_c]","3"],
+                  ["101","[abc  ]","5"],
+                  ["102","[ABC  ]","5"],
+                  ["103","[abc  ]","5"],
+                  ["104","[     ]","5"],
+                  ["105","[     ]","5"],
+                  ["107","[ abc ]","5"],
+                  ["108","[abd  ]","5"],
+                  ["109","[a%c  ]","5"],
+                  ["11","[12]","2"],
+                  ["110","[a_c  ]","5"],
+                  ["111","[12   ]","5"],
+                  ["112","[-7   ]","5"],
+                  ["113","[1.50 ]","5"],
+                  ["114","[[x]  ]","5"],
+                  ["115","[zzz  ]","5"],
+                  ["116","[aAa  ]","5"],
+                  ["12","[-7]","2"],
+                  ["13","[1.50]","4"],
+                  ["14","[[x]]","3"],
+                  ["15","[zzz]","3"],
+                  ["16","[aAa]","3"],
+                  ["2","[ABC]","3"],
+                  ["3","[abc ]","4"],
+                  ["4","[]","0"],
+                  ["5","[ ]","1"],
+                  ["7","[ abc]","4"],
+                  ["8","[abd]","3"],
+                  ["9","[a%c]","3"]
                 ]
               }
             ]
@@ -1785,10 +1875,10 @@
       ]
     },
     {
-      "name": "LikeMarkKana",
-      "group": "LIKE",
+      "name": "UnionAllLongest",
+      "group": "集合",
       "kind": "view",
-      "note": "別の文字として書いた濁点(U+3099。下の定数の中身)も、前のかなと合わせて1文字と数え、1文字の「が」と同じとみなす。",
+      "note": "短い列が先でも、つないだ列は長い方の長さになる。切れない。",
       "calls": [
         {
           "answer": {
@@ -1799,143 +1889,46 @@
                     "name": "Id",
                     "type": "int",
                     "sqlServer": "int",
-                    "nullable": false
+                    "nullable": true
                   },
                   {
-                    "name": "One",
-                    "type": "int",
-                    "sqlServer": "int",
-                    "nullable": false
-                  },
-                  {
-                    "name": "Two",
-                    "type": "int",
-                    "sqlServer": "int",
-                    "nullable": false
-                  },
-                  {
-                    "name": "Starts",
-                    "type": "int",
-                    "sqlServer": "int",
-                    "nullable": false
-                  },
-                  {
-                    "name": "Whole",
-                    "type": "int",
-                    "sqlServer": "int",
-                    "nullable": false
+                    "name": "Value",
+                    "type": "string",
+                    "sqlServer": "nvarchar(35)",
+                    "nullable": true
                   }
                 ],
                 "ordered": false,
                 "rows": [
-                  ["10","1","0","0","1"],
-                  ["11","1","0","0","1"]
-                ]
-              }
-            ]
-          }
-        }
-      ]
-    },
-    {
-      "name": "LikeMarkExact",
-      "group": "LIKE",
-      "kind": "view",
-      "note": "文字の番号で比べる照合順序では、付く文字も別の1文字と数える。",
-      "calls": [
-        {
-          "answer": {
-            "results": [
-              {
-                "columns": [
-                  {
-                    "name": "Id",
-                    "type": "int",
-                    "sqlServer": "int",
-                    "nullable": false
-                  },
-                  {
-                    "name": "One",
-                    "type": "int",
-                    "sqlServer": "int",
-                    "nullable": false
-                  },
-                  {
-                    "name": "Two",
-                    "type": "int",
-                    "sqlServer": "int",
-                    "nullable": false
-                  },
-                  {
-                    "name": "Starts",
-                    "type": "int",
-                    "sqlServer": "int",
-                    "nullable": false
-                  },
-                  {
-                    "name": "Inside",
-                    "type": "int",
-                    "sqlServer": "int",
-                    "nullable": false
-                  }
-                ],
-                "ordered": false,
-                "rows": [
-                  ["1","0","1","1","1"],
-                  ["2","0","1","0","0"]
-                ]
-              }
-            ]
-          }
-        }
-      ]
-    },
-    {
-      "name": "LikeMarkNewer",
-      "group": "LIKE",
-      "kind": "view",
-      "note": "版100からの照合順序でも1文字と数えるが、a% の形だけは合う。大文字と小文字が違えば合わない。",
-      "calls": [
-        {
-          "answer": {
-            "results": [
-              {
-                "columns": [
-                  {
-                    "name": "Id",
-                    "type": "int",
-                    "sqlServer": "int",
-                    "nullable": false
-                  },
-                  {
-                    "name": "One",
-                    "type": "int",
-                    "sqlServer": "int",
-                    "nullable": false
-                  },
-                  {
-                    "name": "Two",
-                    "type": "int",
-                    "sqlServer": "int",
-                    "nullable": false
-                  },
-                  {
-                    "name": "Starts",
-                    "type": "int",
-                    "sqlServer": "int",
-                    "nullable": false
-                  },
-                  {
-                    "name": "Inside",
-                    "type": "int",
-                    "sqlServer": "int",
-                    "nullable": false
-                  }
-                ],
-                "ordered": false,
-                "rows": [
-                  ["1","1","0","1","0"],
-                  ["2","1","0","0","0"]
+                  ["1","ab"],
+                  ["10","かな"],
+                  ["101","abcabcabc  "],
+                  ["102","ABCABCABC  "],
+                  ["103","abc abc abc  "],
+                  ["104","     "],
+                  ["105","       "],
+                  ["107"," abc abc abc "],
+                  ["108","abdabdabd  "],
+                  ["109","日本語a%ca%c  "],
+                  ["11","カナ"],
+                  ["110","かなa_ca_c  "],
+                  ["111","カナ1212   "],
+                  ["112","ｶﾅ-7-7   "],
+                  ["113","\uD83D\uDE001.501.50 "],
+                  ["114","a\uD83D\uDE00b[x][x]  "],
+                  ["115","Ａｂｃzzzzzz  "],
+                  ["116","aAaaAaaAa  "],
+                  ["12","ｶﾅ"],
+                  ["13","\uD83D\uDE00"],
+                  ["15","Ａｂ"],
+                  ["16","aA"],
+                  ["2","AB"],
+                  ["3","ab"],
+                  ["4",""],
+                  ["5"," "],
+                  ["7"," a"],
+                  ["8","ab"],
+                  ["9","日本"]
                 ]
               }
             ]

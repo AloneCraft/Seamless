@@ -125,6 +125,10 @@ public sealed class OracleProcedures(ITestOutputHelper output){
             if(error is not NotSupportedException||!error.Message.Contains(reason,StringComparison.Ordinal)){unexpected.Add(reason+"\n  "+(error?.Message??"断らない"));}
         }
         Assert.True(unexpected.Count==0,string.Join("\n",unexpected));
+        // 書き込みは成り立つが、トリガーのある表へ書くと、失敗したときに取り消す範囲が変わる。
+        var continued=Procedure("Refused",[],new NativeProcedureCatch([insert],[]));
+        _=Written(continued);
+        Assert.Contains("トリガーのある表へ",Assert.Throws<NotSupportedException>(()=>Written(continued,("dbo","Work"))).Message,StringComparison.Ordinal);
         Assert.Contains("出力引数",Assert.Throws<NotSupportedException>(()=>Written(Procedure("Refused",[Input("a","int") with{IsOutput=true,DefaultValue=Constant(1)}],insert))).Message,StringComparison.Ordinal);
         Assert.Contains("所有者",Assert.Throws<NotSupportedException>(()=>Written(Procedure("Refused",[],insert) with{ExecuteAsOwner=true})).Message,StringComparison.Ordinal);
     }
@@ -143,13 +147,13 @@ public sealed class OracleProcedures(ITestOutputHelper output){
         new("Journal",["Id"],[new("Id","int","",false),new("WorkId","int","",false),new("Note","string","",true),new("Memo","string","",true)],[["1","1","first","m"]])
     ];
     private static NativeColumn Whole(string name)=>new(name,"System.Int32",false);
-    private static OracleDefinition Written(NativeQueryDefinition definition){
-        var writer=new OracleWriter(new(null,database),new global::System.Collections.Generic.HashSet<(string,string,string)>{("dbo","Work","Code")});
+    private static OracleDefinition Written(NativeQueryDefinition definition,params (string Schema,string Table)[] triggered){
+        var writer=new OracleWriter(new(null,database),new global::System.Collections.Generic.HashSet<(string,string,string)>{("dbo","Work","Code")}){Triggered=new global::System.Collections.Generic.HashSet<(string,string)>(triggered)};
         string[] statements=[..writer.Object(definition,[])];
         return new(definition.Name,statements,writer.Results,[..definition.Parameters]);
     }
     private async Task<OracleServer> Create(NativeQueryDefinition[] procedures){
-        OracleDefinition[] written=[..procedures.Select(Written)];
+        OracleDefinition[] written=[..procedures.Select(static procedure=>Written(procedure))];
         foreach(var item in written){output.WriteLine(string.Join("\n",item.Statements));}
         var server=await OracleServer.CreateAsync(definitions,[],written);
         foreach(var (name,message) in server.Failures){output.WriteLine(name+" "+message);}

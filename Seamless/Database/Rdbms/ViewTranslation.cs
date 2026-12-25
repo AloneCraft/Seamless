@@ -9,6 +9,7 @@ public sealed record ViewTranslationColumn(string Name,string CSharpName,Databas
 /// </summary>
 public sealed record ViewTranslationRelation(string Schema,string Name,string Access,string RowType,IReadOnlyList<ViewTranslationColumn> Columns,bool IsView){
     internal (string Column,string KeyType)? IntegralPrimaryKey{get;init;}
+    internal IReadOnlyList<string> PrimaryKey{get;init;}=[];
 }
 
 /// <summary>訳すビュー1つ。</summary>
@@ -57,6 +58,8 @@ public interface IViewTranslator{
     /// <summary>目録の元の製品に合う、訳の部品。元の製品の記録が無い目録は SQL Server のもの。部品の無い製品は、表だけを取り込める。</summary>
     internal static IViewTranslator For(DatabaseCatalog catalog)=>(catalog.SqlOrigin?.Dialect??Query.SqlDialect.SqlServer) switch{
         Query.SqlDialect.SqlServer=>new SqlServer.SqlServerViewTranslator(),
+        Query.SqlDialect.MySql=>new MySql.MySqlViewTranslator(),
+        Query.SqlDialect.PostgreSql=>new PostgreSql.PostgreSqlViewTranslator(),
         var dialect=>new MissingTranslator(dialect)
     };
     /// <summary>元の定義が書かれている SQL の製品。</summary>
@@ -110,6 +113,8 @@ internal sealed record TranslatedScalarFunction(string? Body,string? Diagnostic,
 internal sealed record TranslatedTableFunction(string? Body,string? Diagnostic){
     /// <summary>訳した後に列の型が変わったときの、新しい型。</summary>
     internal IReadOnlyList<DatabaseType>? ColumnTypes{get;init;}
+    /// <summary>行が重ならないと証明できて、ISet を返す形。</summary>
+    internal bool ReturnsUniqueRows{get;init;}
     /// <summary>1つの SELECT ではなく、文を順に実行して行を作る形。</summary>
     internal bool HasStatements{get;init;}
     /// <summary>SQL Server の指定。1つの SELECT の関数だけが持つ。</summary>
