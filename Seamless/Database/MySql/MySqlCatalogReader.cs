@@ -175,7 +175,9 @@ internal static partial class MySqlCatalogReader{
             return new(table.Name,[..source.Select(static column=>(column.Name,column.ColumnType))],[..(table.PrimaryKey?.Columns??[]).Select(static column=>column.Name)],new HashSet<string>()){
                 Identity=table.Columns.FirstOrDefault(static column=>column.IsIdentity)?.Name,
                 Unfilled=table.Columns.Zip(source).Where(static pair=>pair.Second.Has("DEFAULT_GENERATED")||pair.Second.Default is not null&&pair.First.DefaultDefinition is null).Select(static pair=>pair.First.Name).ToHashSet(StringComparer.OrdinalIgnoreCase),
-                Touched=source.Where(static column=>column.Has("on update")).Select(static column=>column.Name).ToHashSet(StringComparer.OrdinalIgnoreCase)
+                Touched=source.Where(static column=>column.Has("on update")).Select(static column=>column.Name).ToHashSet(StringComparer.OrdinalIgnoreCase),
+                Computed=table.Columns.Where(static column=>column.ComputedDefinition is not null).Select(static column=>column.Name).ToHashSet(StringComparer.OrdinalIgnoreCase),
+                Incoming=[..rows.Tables.SelectMany(child=>rows.ForeignKeys[child.Name].Where(key=>key.ReferencedTable==table.Name).GroupBy(static key=>key.Name).Select(group=>(child.Name,group.Select(static key=>key.ReferencedColumn).ToArray())))]
             };
         }
         private void Issue(CompatibilityObjectKind kind,string name,string? column,string code,string text,CompatibilityWorkaround? workaround=null)=>

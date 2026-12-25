@@ -11,7 +11,7 @@ internal sealed class MySqlViewTranslator:IViewTranslator{
     private readonly SqlServerViewTranslator translator=new();
     private IViewTranslator Translator=>this.translator;
     // 直し方を変えたら上げる。
-    public string Version=>"MySqlReader-1|"+this.translator.Version;
+    public string Version=>"MySqlReader-2|"+this.translator.Version;
     public ViewTranslationResult Translate(ViewTranslationRequest request)=>this.translator.Translate(request);
     public Query.SqlDialect Dialect=>Query.SqlDialect.MySql;
     public TranslatedScalarFunction ScalarFunction(RoutineCatalog routine,TranslationCatalog catalog)=>this.Translator.ScalarFunction(routine,catalog);

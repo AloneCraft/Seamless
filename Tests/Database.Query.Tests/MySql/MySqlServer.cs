@@ -193,6 +193,9 @@ internal sealed partial class MySqlServer(string? existing=null):IAsyncDisposabl
         var returned=values.Remove("@@return",out var status)?status:"0";
         return new([..results],Outputs:values.Count==0?null:values,Returned:returned);
     }
+    /// <summary>書き出した定義の引数の名前で、省いた引数の既定値も入れた、呼び出しの引数。もう一度取り込んだ後は、この名前になる。</summary>
+    internal Dictionary<string,string?>? Written(string routine,Dictionary<string,string?>? arguments)=>this.parameters.GetValueOrDefault(routine) is not{Length:>0} names?null:names.Where(static name=>name!="@@return").ToDictionary(static name=>name,
+        name=>(arguments??[]).Where(argument=>name.Equals("p_"+argument.Key,StringComparison.OrdinalIgnoreCase)).Select(static argument=>argument.Value).DefaultIfEmpty(this.defaults.GetValueOrDefault((routine,name))).First());
     private static string Neutral(string type)=>type switch{
         "tinyint unsigned"=>"byte","smallint"=>"short","int"=>"int","bigint"=>"long","bit(1)"=>"bool","float"=>"float","double"=>"double","date"=>"date","binary(16)"=>"guid",
         _ when type.StartsWith("decimal",StringComparison.Ordinal)=>"decimal",
@@ -203,7 +206,7 @@ internal sealed partial class MySqlServer(string? existing=null):IAsyncDisposabl
     };
     /// <summary>エラーの番号を、製品に依らない種類にする。</summary>
     private static string ErrorKind(int number,string state,string message)=>(number,state) switch{
-        (8672,_)=>"mergeTwice",(1062,_)=>"duplicate",(1451 or 1452,_)=>"foreignKey",(3819,_)=>"check",(1048,_)=>"notNull",(1406,_)=>"tooLong",(3636,_)=>"recursionLimit",
+        (8672,_)=>"mergeTwice",(1062,_)=>"duplicate",(1451 or 1452,_)=>"foreignKey",(3819,_)=>"check",(1048,_)=>"notNull",(1406,_)=>"tooLong",(3636,_)=>"recursionLimit",(544,_)=>"numberGiven",(545,_)=>"numberMissing",
         (_,"22012")=>"divideByZero",(_,"22003" or "22008")=>"overflow",(_,"22018")=>"conversion",(_,"21000")=>"manyRows",(_,"45000")=>"user",(_,"2201W")=>"rowLimit",
         // 種類の決まっていないエラーは、期待したエラーと同じにならないように、文のまま返す。
         _=>message
