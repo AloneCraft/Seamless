@@ -29,6 +29,13 @@ public static partial class StoreExtensions{
         var place=PreparePlace(store,name,memoryBacking);
         return Attach(store,name,place,()=>Store.CreateRandomAccessList<T>(Path.Combine(place.Directory,"items.dat"),profile.Settings.InitialCapacity!.Value,profile.Settings.InitialDataBytes!.Value,tuning),static list=>list,static (list,action)=>list.SetDisposeAction(action),static (list,action)=>{});
     }
+    /// <summary>要素の書き方を選んで、番号で読める並びを作る。</summary>
+    public static RandomAccessList<T> CreatePersistedRandomAccessList<T,TSerializer>(this global::Seamless.Execution.Store store,string name,long? initialCapacity=null,long? initialDataCapacity=null,StorageTuning? tuning=null,PersistedMemoryBacking memoryBacking=PersistedMemoryBacking.InMemory,long expectedCount=0)
+        where TSerializer:global::Seamless.Collections.Serializers.IStrategy<T>{
+        var profile=store.ResolveProfile(name,"Persisted",typeof(T).FullName??typeof(T).Name,expectedCount,explicitSettings:new(){InitialCapacity=initialCapacity,InitialDataBytes=initialDataCapacity},io:ProfileIO.Describe(tuning));
+        var place=PreparePlace(store,name,memoryBacking);
+        return Attach(store,name,place,()=>(RandomAccessList<T>)new SerializedList<T,TSerializer>(Path.Combine(place.Directory,"items.dat"),profile.Settings.InitialCapacity!.Value,profile.Settings.InitialDataBytes!.Value,tuning),static list=>list,static (list,action)=>list.SetDisposeAction(action),static (list,action)=>{});
+    }
     public static HashDictionary<TKey,TValue> CreatePersistedDictionary<TKey,TValue>(this global::Seamless.Execution.Store store,string name,long? initialCapacity=null,long? initialDataCapacity=null,StorageTuning? tuning=null,PersistedMemoryBacking memoryBacking=PersistedMemoryBacking.InMemory,long expectedCount=0)
         where TKey:notnull{
         var profile=store.ResolveProfile(name,"Persisted",$"{typeof(TKey).FullName}|{typeof(TValue).FullName}",expectedCount,explicitSettings:new(){InitialCapacity=initialCapacity,InitialDataBytes=initialDataCapacity},io:ProfileIO.Describe(tuning));

@@ -653,7 +653,7 @@ public abstract partial class DatabaseContainer{
                 if(this.sharedCheckpoint.Loaded&&this.sharedCheckpoint.WalId!=walId){throw new InvalidDataException("Store and WAL belong to different datasets.");}
                 if(this.sharedStore.CurrentCheckpoint is not null&&!this.sharedCheckpoint.Loaded){throw new InvalidDataException("SharedV2 checkpoint component is missing.");}
                 this.sharedCheckpoint.WalId=walId;
-            }else{this.sharedStore=ExecutionStore.CreateMemory(options:this.Options.SharedStoreOptions,parentBudget:this.executionResources.Budget);}
+            }else{this.sharedStore=ExecutionStore.CreateMemory(this.SharedStoreLimits,this.Options.SharedStoreOptions,parentBudget:this.executionResources.Budget);}
             if(this.Options.GatewayVersionedBinding is{} binding){this.sharedCoordinator=binding.Coordinator;}
             else{this.sharedCoordinator=new(this.sharedJournal,failure,this.preparedSharedJournal,new TransactionCoordinatorOptions{
                 Concurrency=this.Options.TransactionConcurrency,History=this.Options.TransactionHistory,ParentBudget=this.executionResources.Budget,

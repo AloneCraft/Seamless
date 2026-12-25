@@ -169,7 +169,7 @@ public sealed class DatabaseAccessPolicyAnalyzer:DiagnosticAnalyzer{
                 ("Seamless.Database.MergeTarget`1","Using","source" or "on" or "rowKey" or "sourceKey") or
                 ("Seamless.Database.MergeStatement`2","WhenMatched" or "WhenNotMatched" or "WhenNotMatchedBySource","condition") or
                 ("Seamless.Database.MergeMatched`2" or "Seamless.Database.MergeNotMatched`2" or "Seamless.Database.MergeNotMatchedBySource`2","Update" or "Insert","values") or
-                ("Seamless.Database.SqlServer.Functions.WorkTable`1","Insert" or "UpdateWhere" or "DeleteWhere","rows" or "predicate" or "each" or "values") or
+                ("Seamless.Database.SqlServer.Functions.TableVariable`1" or "Seamless.Database.SqlServer.Functions.TemporaryTable`1","Insert" or "UpdateWhere" or "DeleteWhere","rows" or "predicate" or "change") or
                 ("Seamless.Linq.SetMergeWithExtensions","MergeRange","outer");
         }
         if(type.ContainingAssembly.Name=="Server"){

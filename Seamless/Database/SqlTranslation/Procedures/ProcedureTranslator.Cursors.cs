@@ -198,4 +198,22 @@ internal sealed partial class ProcedureTranslator{
         public override void Visit(BreakStatement node){if(this.inner==0){this.Break??=node;}}
         public override void Visit(ReturnStatement node)=>this.Return??=node;
     }
+    // 行の値や条件の中で、ほかの表を読むか。その行を ToArray で読むと、公開前の DB アクセスの検査が断るので、結果の列の形で書く。
+    private bool ReadsInside(TSqlFragment query){
+        HashSet<CommonTableExpression> seen=[];
+        return Inside(query);
+
+        bool Inside(TSqlFragment part){
+            var visitor=new Subqueries();
+            part.Accept(visitor);
+            return visitor.Found||visitor.Tables.Select(table=>this.binder.NamedDefinition(table)).Any(written=>written is not null&&seen.Add(written)&&Inside(written.QueryExpression));
+        }
+    }
+    private sealed class Subqueries:TSqlFragmentVisitor{
+        internal bool Found{get;private set;}
+        internal List<SchemaObjectName> Tables{get;}=[];
+        public override void Visit(ScalarSubquery node)=>this.Found=true;
+        public override void Visit(FunctionCall node)=>this.Found|=node.CallTarget is not null;
+        public override void Visit(NamedTableReference node)=>this.Tables.Add(node.SchemaObject);
+    }
 }
