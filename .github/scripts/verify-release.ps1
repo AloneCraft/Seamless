@@ -37,16 +37,16 @@ foreach ($id in $packages) {
         }
         if ($names -notcontains 'README.md') { $errors.Add("no README.md in $id") }
         foreach ($required in @(
-            'lib/net10.0/Runtime.dll','lib/net10.0/Database.dll','lib/net10.0/Client.dll','lib/net10.0/Server.dll',
+            'lib/net10.0/Runtime.dll','lib/net10.0/Database.dll','lib/net10.0/OracleSyntax.dll','lib/net10.0/Client.dll','lib/net10.0/Server.dll',
             'lib/net10.0/Tsavorite.core.dll','lib/net10.0/Garnet.common.dll',
             'lib/net10.0/Tsavorite.devices.AzureStorageDevice.dll','lib/net10.0/Sample.NetShop.Core.dll',
             'analyzers/dotnet/cs/Seamless.FLinq.Generator.dll','analyzers/dotnet/cs/Seamless.Database.Generator.dll',
             'buildTransitive/Seamless.props','buildTransitive/Seamless.targets','buildTransitive/Seamless.Tsavorite.Core.targets',
-            'licenses/UPSTREAM-PROVENANCE.json','licenses/recovery-head-pages.patch','licenses/Tsavorite')) {
+            'licenses/UPSTREAM-PROVENANCE.json','licenses/recovery-head-pages.patch','licenses/Tsavorite','licenses/OracleSyntax.txt')) {
             if ($names -notcontains $required) { $errors.Add("missing SDK entry: $required") }
         }
         $managed = @($names | Where-Object { $_ -match '^lib/net10\.0/[^/]+\.dll$' })
-        if ($managed.Count -ne 8) { $errors.Add('Seamless SDK must contain exactly 8 root runtime DLLs') }
+        if ($managed.Count -ne 11) { $errors.Add('Seamless SDK must contain exactly 11 root runtime DLLs') }
         $native = @($names | Where-Object { $_ -like 'runtimes/*/native/*native_device*' })
         if ($native.Count -ne 10) { $errors.Add('Seamless SDK must retain exactly 10 native device files') }
         if ($meta.dependencies.group.dependency.id -contains 'Microsoft.Garnet') { $errors.Add('Seamless SDK must not depend on original Microsoft.Garnet') }

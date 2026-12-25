@@ -1,5 +1,6 @@
 using Seamless.Database.Compilation;
 using Seamless.Database.Rdbms;
+using Seamless.Database.SqlServer.Functions;
 using Seamless.Database.SqlTranslation;
 
 namespace Seamless.Database.Oracle;
@@ -204,8 +205,8 @@ internal sealed class OracleTextStates(NativeTypeSource source,NativeExpressionT
             case "CONCAT" or "CONCATSTRINGS":return new(false,operands.All(static state=>state.Null||state.Empty),operands.Any(static state=>state.Large),Long:true);
             case "CASE":{
                 var result=Either(operands[1],operands[2]);
-                // 「式 != "" ? 式 : null」の式は、空を返さない。
-                return operands[1].Empty&&!operands[2].Empty&&this.ExcludesEmpty(operation.Operands[0],operation.Operands[1])?result with{Empty=false}:result;
+                // 「式 != "" ? 式 : null」と「式 == "" ? null : 式」の式は、空を返さない。
+                return result with{Empty=operands[1].Empty&&!this.ExcludesEmpty(operation.Operands[0],operation.Operands[1],true)||operands[2].Empty&&!this.ExcludesEmpty(operation.Operands[0],operation.Operands[2],false)};
             }
             case "INTEGERSWITCH":return operands.Where((_,index)=>index%2==1||index==operands.Length-1).Aggregate(Either);
             case "COALESCE" or "ISNULLVALUE" or "NONNULLLITERAL":return Either(first,operands[1]) with{Null=first.Null&&operands[1].Null};
@@ -217,13 +218,23 @@ internal sealed class OracleTextStates(NativeTypeSource source,NativeExpressionT
     /// <summary>整数の定数の値。定数でなければ null。</summary>
     internal static long? Whole(NativeExpression expression)=>expression is NativeConstantExpression{Value:(byte or short or int or long) and var value}?Convert.ToInt64(value,global::System.Globalization.CultureInfo.InvariantCulture)
         :expression is NativeUnaryExpression{Operator:"-",Operand:NativeConstantExpression operand}?-Whole(operand):null;
-    /// <summary>条件が真なら、値が空の文字列でないと分かるか。</summary>
-    private bool ExcludesEmpty(NativeExpression condition,NativeExpression value)=>condition switch{
-        NativeBinaryExpression{Operator:"&&"} both=>this.ExcludesEmpty(both.Left,value)||this.ExcludesEmpty(both.Right,value),
-        NativeBinaryExpression{Operator:"!=",Right:NativeConstantExpression{Value:""}} different=>Same(different.Left,value),
-        NativeBinaryExpression{Operator:"!=",Left:NativeConstantExpression{Value:""}} different=>Same(different.Right,value),
+    /// <summary>条件が holds のとき、値が空の文字列でないと分かるか。</summary>
+    private bool ExcludesEmpty(NativeExpression condition,NativeExpression value,bool holds)=>condition switch{
+        NativeUnaryExpression{Operator:"!"} not=>this.ExcludesEmpty(not.Operand,value,!holds),
+        NativeBinaryExpression{Operator:"&&" or "||"} both=>both.Operator=="&&"==holds?this.ExcludesEmpty(both.Left,value,holds)||this.ExcludesEmpty(both.Right,value,holds)
+            :this.ExcludesEmpty(both.Left,value,holds)&&this.ExcludesEmpty(both.Right,value,holds),
+        NativeBinaryExpression{Operator:"!=",Right:NativeConstantExpression{Value:""}} different=>holds&&(Same(different.Left,value)||Ends(different,value)),
+        NativeBinaryExpression{Operator:"!=",Left:NativeConstantExpression{Value:""}} different=>holds&&Same(different.Right,value),
+        NativeBinaryExpression{Operator:"==",Right:NativeConstantExpression{Value:""}} equal=>!holds&&(Same(equal.Left,value)||Ends(equal,value)),
         _=>false
     };
+    /// <summary>「式 == "" ? null : 式」の式。Oracle では、空の文字列は NULL なので、式だけで同じ意味になる。空白だけの文字なども "" と等しくなる比べ方は、当てはまらない。</summary>
+    internal NativeExpression? NullIfEmpty(NativeSqlOperator operation)=>operation is{Operator:"Case",Operands:[NativeBinaryExpression{Operator:"==",Right:NativeConstantExpression{Value:""}} equal,NativeConstantExpression{Value:null},var value]}
+        &&(equal.OrdinalText||equal.Text is{} text&&(!text.IgnoresTrailingSpaces||Ends(equal,value))&&types.Find(value) is{} type&&SqlTypeRules.IsString(type)&&type.Name is not("char" or "nchar")&&SqlCollation.Get(text.Collation??type.Collation??source.DefaultCollation).IsBinary)
+        &&!this.Get(value).Large&&(Same(equal.Left,value)||Ends(equal,value))?value:null;
+    // 後ろの空白を無視する比べ方で比べた式の、後ろの空白を取った値か。
+    private static bool Ends(NativeBinaryExpression compared,NativeExpression value)=>compared.Text is{IgnoresTrailingSpaces:true}
+        &&value is NativeSqlOperator{Operator:"RTrim",Operands.Length:1} or NativeSqlOperator{Operator:"Function",Operands:[NativeConstantExpression{Value:"RTRIM"},_]}&&Same(compared.Left,((NativeSqlOperator)value).Operands[^1]);
     // 同じ形の式か。並びの入れ物は中身で比べないので、文字にして比べる。
     private static bool Same(NativeExpression left,NativeExpression right)=>ReferenceEquals(left,right)||Text(left)==Text(right);
     private static string Text(NativeExpression expression)=>expression switch{
@@ -231,6 +242,8 @@ internal sealed class OracleTextStates(NativeTypeSource source,NativeExpressionT
         NativeParameterExpression parameter=>"引数 "+parameter.Name,
         NativeConstantExpression constant=>FormattableString.Invariant($"定数 {constant.Value?.GetType()} {(constant.Value as string)?.Length} {constant.Value}"),
         NativeSqlConversion conversion=>"変換 "+conversion.Type+" "+conversion.Style+"("+Text(conversion.Operand)+")",
+        NativeUnaryExpression unary=>unary.Operator+"("+Text(unary.Operand)+")",
+        NativeBinaryExpression{Text:null,SqlCollation:null} binary=>"("+Text(binary.Left)+")"+binary.Operator+" "+binary.OrdinalText+"("+Text(binary.Right)+")",
         NativeSqlOperator operation=>operation.Operator+"("+string.Join("|",operation.Operands.Select(Text))+")",
         _=>Guid.NewGuid().ToString()
     };

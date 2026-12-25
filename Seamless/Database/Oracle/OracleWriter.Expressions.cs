@@ -111,6 +111,11 @@ internal sealed partial class OracleWriter{
     private void Sources(NativeExpression expression,string? qualifier,List<string> sources){
         var state=this.states.Get(expression);
         if(!state.Null){return;}
+        // つないだ値は、どれかが NULL のときだけ NULL になる。つないだ形のまま調べると、つなぐたびに SQL が2倍になる。
+        if(expression is NativeSqlOperator{Operator:"Concat"} joined){
+            foreach(var operand in joined.Operands){this.Sources(operand,qualifier,sources);}
+            return;
+        }
         // 空の文字列にならない値の NULL は、元の NULL。
         if(!state.Empty){
             sources.Add(this.Expression(expression,qualifier));
@@ -205,7 +210,7 @@ internal sealed partial class OracleWriter{
         var common=SqlTypeRules.Common(first,second);
         if(SqlTypeRules.IsBinary(common)||common.Name is "sql_variant" or "xml"){throw new NotSupportedException("比べ方が製品で違うため、比べられません。 "+common);}
         if(common.Name=="uniqueidentifier"&&operation is not ("=" or "<>")){throw new NotSupportedException("uniqueidentifier の大小は、製品で違います。");}
-        RequireSameDigits(left,first,right,second);
+        if(!WholeSeconds(left)&&!WholeSeconds(right)){RequireSameDigits(left,first,right,second);}
         // 同じ種類の値は Oracle もそのまま比べる。浮動小数だけは、もう片方を同じ型にする。
         var plain=SqlTypeRules.IsExactNumeric(first)&&SqlTypeRules.IsExactNumeric(second)||SqlTypeRules.IsTemporal(first)&&SqlTypeRules.IsTemporal(second)||first.Name==second.Name;
         if(plain){return "("+leftText+operation+rightText+")";}
@@ -464,7 +469,13 @@ internal sealed partial class OracleWriter{
         switch(expression.Operator){
             case "Add" or "Subtract" or "Multiply" or "Divide" or "Modulo" when operands.Length==2:return this.Arithmetic(expression.Operator,expression,qualifier);
             // Oracle の || は、片方が NULL でももう片方を返す。
-            case "Concat" when operands.Length==2:return this.Guarded(operands,"("+string.Join("||",operands.Select(operand=>this.Joinable(operand,qualifier,this.types.Get(expression))))+")",qualifier);
+            case "Concat" when operands.Length==2:{
+                // 3つ以上をつなぐ形は、1つの並びにする。
+                var parts=Parts(expression).ToArray();
+                return this.Guarded(parts,"("+string.Join("||",parts.Select(operand=>this.Joinable(operand,qualifier,this.types.Get(expression))))+")",qualifier);
+
+                static IEnumerable<NativeExpression> Parts(NativeExpression value)=>value is NativeSqlOperator{Operator:"Concat",Operands.Length:2} both?both.Operands.SelectMany(Parts):[value];
+            }
             case "ConcatStrings" when operands.Length>=2:return this.Function("CONCAT",null,operands,expression,qualifier);
             case "Round" or "Substring" or "Len" or "Replicate" or "LTrim" or "RTrim" or "Replace" or "DataLength" or "Left" or "Right" or "Year" or "Month" or "Day" or "GetDate":
                 return this.Function(expression.Operator.ToUpperInvariant(),null,operands,expression,qualifier);
@@ -483,6 +494,8 @@ internal sealed partial class OracleWriter{
             case "IsNull" when operands.Length==1:return this.IsNull(operands[0],qualifier);
             case "Exists" when operands is [NativeScalarQuery]:return "EXISTS "+this.Expression(operands[0],qualifier);
             case "BooleanValue" when operands.Length==1:return "(CASE WHEN "+this.Condition(()=>this.Expression(operands[0],qualifier))+" THEN TRUE ELSE FALSE END)";
+            case "DecimalLiteral" when operands is [NativeConstantExpression{Value:decimal number}]:return this.Literal(number);
+            case "Case" when this.states.NullIfEmpty(expression) is{} value:return this.ConvertTo(value,qualifier,this.types.Get(expression));
             case "Case" when operands.Length==3:return this.Choice(operands,expression,qualifier);
             case "IntegerSwitch" when operands.Length>=3&&operands.Length%2==1:return this.Choice(operands,expression,qualifier);
             case "Coalesce" or "IsNullValue" or "NonNullLiteral" when operands.Length==2:{
@@ -535,6 +548,8 @@ internal sealed partial class OracleWriter{
             // 打ち消しの印は、Oracle では % と _ と印そのものの前にだけ書ける。ほかの文字の前の印は外す。
             var written=new global::System.Text.StringBuilder();
             var (escaped,blank)=(false,constant.Length!=0);
+            // [%] と [_] は、書いた文字に無い印で打ち消す。
+            var mark=escape??"\\!#~|".FirstOrDefault(character=>!constant.Contains(character,StringComparison.Ordinal));
             // 書いた文字の最後に続く、打ち消していない % の始まり。
             var wild=0;
             var last=' ';
@@ -553,6 +568,20 @@ internal sealed partial class OracleWriter{
                     }
                     written.Append(constant[index]);
                     wild=written.Length;
+                    continue;
+                }
+                // 1文字だけの [ ] は、その文字に合う。
+                if(character=='['&&escape is null&&index+2<constant.Length&&constant[index+2]==']'&&constant[index+1] is not('^' or ']') and var only){
+                    if(only is '%' or '_'){
+                        if(mark=='\0'){throw new NotSupportedException("LIKE の [%] と [_] を打ち消す印に使える文字が、残っていません。");}
+                        written.Append(mark);
+                        escaped=true;
+                    }
+                    written.Append(only);
+                    (last,blank,wild)=(only==' '?' ':'x',false,written.Length);
+                    // 文字の途中で切れても合うのは、[ ] を使わない形だけ。
+                    splits=false;
+                    index+=2;
                     continue;
                 }
                 if(character=='['){throw new NotSupportedException("LIKE の [ ] の指定は、Oracle にはありません。");}
@@ -578,7 +607,7 @@ internal sealed partial class OracleWriter{
             var match=classes?Classes(constant,text,rule,national):text+rule+" LIKE "+Form(written.ToString())+Mark();
             if(letters&&!classes&&!blank){
                 if(this.constraint){match=Settled();}
-                else{match=this.Exactly(text,match,Form(written.ToString()),escaped?TextLiteral(escape.ToString()!,true):"NULL",wanted,splits,OracleLetters.Joins(constant));}
+                else{match=this.Exactly(text,match,Form(written.ToString()),escaped?TextLiteral(mark.ToString(),true):"NULL",wanted,splits,OracleLetters.Joins(constant));}
             }
             if(!state.Empty){return "("+match+")";}
             // 空の文字列は NULL になっている。% だけの形は空にも合い、ほかの形は合わない。
@@ -587,7 +616,7 @@ internal sealed partial class OracleWriter{
             return this.exact?"("+match+" AND ("+text+" IS NOT NULL"+(present is null?"":" OR NOT ("+present+")")+"))":"("+match+")";
 
             string Form(string characters)=>TextLiteral(characters,national||!constant.All(char.IsAscii));
-            string Mark()=>escaped?" ESCAPE "+TextLiteral(escape.ToString()!,national):"";
+            string Mark()=>escaped?" ESCAPE "+TextLiteral(mark.ToString(),national):"";
             // 表の決まりの中では、補助の関数を呼べない。2つに分けて書いた文字を、1文字の形にまとめてから比べる。まとめられずに決まらない値は、行を断る。
             string Settled(){
                 var composed=written.ToString().Normalize(global::System.Text.NormalizationForm.FormC);
@@ -604,10 +633,13 @@ internal sealed partial class OracleWriter{
         }
         if(this.constraint){throw new NotSupportedException("定数でない形の LIKE は、制約と計算列では、Oracle の形で書けません。");}
         if(ansi||escape is not null){throw new NotSupportedException("定数でない形の varchar の LIKE は、後ろの空白の扱いが違うため書けません。");}
+        // [ を文字として探すための置き換え。Oracle の [ は、初めから文字である。
+        var literal=!letters&&pattern is NativeSqlOperator{Operator:"Replace" or "Function",Operands:[..,_,NativeConstantExpression{Value:"["},NativeConstantExpression{Value:"[[]"}]};
+        if(literal){pattern=((NativeSqlOperator)pattern).Operands[^3];}
         var form=this.states.Get(pattern);
         if(form.Large){throw new NotSupportedException("長い文字(CLOB)は、LIKE の形に使えません。");}
         var given=this.Text(pattern,this.Expression(pattern,qualifier));
-        var simple=text+rule+" LIKE "+this.Support("like_pattern",given);
+        var simple=text+rule+" LIKE "+(literal?this.Support("like_pattern",given,"1"):this.Support("like_pattern",given));
         var variable="("+(letters?this.Exactly(text,simple,this.Support("like_pattern",given),"NULL",wanted,splits,false,this.IsAscii(pattern)?null:given):simple);
         if(!state.Empty&&!form.Empty){return variable+")";}
         if(this.exact||state.IsAmbiguous||form.IsAmbiguous){throw new NotSupportedException("空の文字列になりうる値の、定数でない LIKE の否定は書けません。");}
@@ -764,6 +796,12 @@ internal sealed partial class OracleWriter{
         if(function=="ABS"&&SqlTypeRules.IsInteger(type)&&this.Range(operand).Low<=Limits(type).Low){return this.Checked(text,type);}
         return SqlTypeRules.IsMoney(type)&&function!="SIGN"?this.Money(text,type):text;
     }
+    // 秒の小数が無い日時。
+    private static bool WholeSeconds(NativeExpression expression)=>expression switch{
+        NativeSqlConversion{Operand:NativeConstantExpression{Value:string text}}=>DateTime.TryParseExact(text,["yyyyMMdd","yyyy-MM-dd","yyyy-MM-ddTHH:mm:ss.FFFFFFF"],CultureInfo.InvariantCulture,DateTimeStyles.None,out var moment)&&moment.Ticks%TimeSpan.TicksPerSecond==0,
+        NativeSqlOperator{Operator:"Function",Operands:[NativeConstantExpression{Value:"DATEADD"},NativeSqlOperator{Operator:"Keyword",Operands:[NativeConstantExpression{Value:string part}]},_,var date]}=>DatePart(part) is not "millisecond"&&WholeSeconds(date),
+        _=>false
+    };
     private string Round(ImmutableArray<NativeExpression> operands,SqlTypeDescriptor type,string? qualifier){
         var digits=(int)OracleTextStates.Whole(operands[1])!.Value;
         var truncates=operands.Length==3&&OracleTextStates.Whole(operands[2])!=0;
@@ -773,7 +811,8 @@ internal sealed partial class OracleWriter{
         var rounded=(truncates?"TRUNC(":"ROUND(")+text+","+place+")";
         return type.Name switch{
             "float"=>this.Support("round_double",text,place,truncates?"1":"0"),
-            "decimal"=>"CAST("+rounded+" AS "+Type(type)+")",
+            // C# の丸めは、桁が1つ増えても入る。丸めた値を、もう一度丸めることもある。
+            "decimal"=>"CAST("+rounded+" AS "+Type(type with{Precision=(byte)Math.Min((type.Precision??18)+1,38)})+")",
             "money" or "smallmoney"=>this.Money(rounded,type),
             _=>digits>=0?text:truncates?rounded:this.Checked(rounded,type)
         };
