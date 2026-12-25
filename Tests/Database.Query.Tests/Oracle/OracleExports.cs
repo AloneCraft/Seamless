@@ -62,12 +62,17 @@ public sealed class OracleExports(ITestOutputHelper output){
             context.Unload();
         }
     }
+    /// <summary>試験で作ったフォルダーを、終わりに消す。</summary>
+    private sealed class Cleanup(string directory):IDisposable{
+        public void Dispose(){if(Directory.Exists(directory)){Directory.Delete(directory,true);}}
+    }
     private static Published Publish(DatabaseCatalog catalog,Dictionary<string,object?[][]>? rows=null,bool managed=false,string? storage=null){
         var options=new ViewImportOptions(IViewTranslator.For(catalog));
         var generated=managed?CSharpDatabaseGenerator.GenerateManagedImport(catalog,options):CSharpDatabaseGenerator.Generate(catalog,options);
         var context=new AssemblyLoadContext(nameof(OracleExports),isCollectible:true);
         var type=TranslatedViewImport.Compile(context,generated).GetType(generated.TypeFullName,true)!;
-        var database=(DatabaseContainer)Activator.CreateInstance(type,[(storage is null?DatabaseContainerOptions.InMemory:DatabaseContainerOptions.OnStorage(storage)) with{RecordSerialization=DatabaseRecordSerialization.CanonicalV1,PageSize=1<<20,SegmentSize=1<<20,MemorySize=8<<20}])!;
+        // 目録を読むと、番号の付く表が全部開き、1つで約 8 MB を予約する。表の多い見本も開ける上限にする。上限は、ディスクに作る DB だけに効く。
+        var database=(DatabaseContainer)Activator.CreateInstance(type,[(storage is null?DatabaseContainerOptions.InMemory:DatabaseContainerOptions.OnStorage(storage)) with{RecordSerialization=DatabaseRecordSerialization.CanonicalV1,PageSize=1<<20,SegmentSize=1<<20,MemorySize=8<<20,ManagedMemoryLimitBytes=2L<<30}])!;
         if(rows is not null){GeneratedDatabaseLoader.Load(database,generated.Tables,new Rows(generated.Tables,rows));}
         return new(database,context,generated);
     }
@@ -359,7 +364,9 @@ public sealed class OracleExports(ITestOutputHelper output){
             let definition=rule!.GetType().GetProperty("Definition")?.GetValue(rule) where rule.GetType().GetProperty("Kind")!.GetValue(rule) is "Trigger"
             select ((string)definition.GetType().GetProperty("Name")!.GetValue(definition)!,(string)definition.GetType().GetProperty("Definition")!.GetValue(definition)!)).Distinct().ToDictionary();
         sample=sample with{Schemas=[..sample.Schemas.Select(schema=>schema with{Tables=[..schema.Tables.Select(table=>table with{Triggers=[..table.Triggers.Select(trigger=>trigger with{Program=SqlServerTriggerProgram.Parse(schema.Name,table.Name,trigger.Name,trigger.IsInsteadOf,definitions[trigger.Name])})]})]})]};
-        using var source=Publish(sample,null,managed:true);
+        var storage=Path.Combine(Path.GetTempPath(),"seamless-oracle-sample-"+Guid.NewGuid().ToString("N"));
+        using var cleanup=new Cleanup(storage);
+        using var source=Publish(sample,null,managed:true,storage:storage);
         var catalog=source.Catalog;
         var (tables,others)=(new global::System.Collections.Generic.HashSet<string>(),new global::System.Collections.Generic.HashSet<string>());
         await using var target=new Target();

@@ -49,9 +49,9 @@ internal sealed partial class OracleWriter(NativeTypeSource source,IReadOnlySet<
     private protected override bool Supports(SqlFeature feature)=>true;
     private protected override string As(string alias)=>" "+alias;
     private protected override string Parameter(string name)=>this.parameters.GetValueOrDefault(name)??throw new NotSupportedException("引数の型が決まらないため、Oracle の SQL には書けません。 "+name);
-    // 数が NULL や負のとき、Oracle は0行を返す。SQL Server と同じくエラーにする。
+    // 数が NULL や負のとき、Oracle は0行を返す。SQL Server と同じくエラーにする。手続きの中の文では、作った関数をじかに書くと ORA-62550 になる。
     private protected override (string Before,string After) RowLimit(string count,bool percent)=>
-        (""," FETCH FIRST "+(count.All(static character=>char.IsAsciiDigit(character)||character=='.')?count:this.Support("row_count",count))+(percent?" PERCENT":"")+" ROWS ONLY");
+        (""," FETCH FIRST "+(count.All(static character=>char.IsAsciiDigit(character)||character=='.')?count:"(SELECT "+this.Support("row_count",count)+" FROM dual)")+(percent?" PERCENT":"")+" ROWS ONLY");
     private protected override string NullOrder(bool descending)=>descending?" NULLS LAST":" NULLS FIRST";
     private string Support(string name,params string[] arguments)=>this.Owner(this.schema)+"."+OracleSupport.Package+"."+name+"("+string.Join(",",arguments)+")";
 
