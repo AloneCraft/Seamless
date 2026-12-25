@@ -48,9 +48,9 @@ public sealed class PublishedViewExport{
                             global::System.Linq.Enumerable.Where(q.Items,row=>row.Id>=minimum),row=>new Views.AllIds(row.Id)),
                         row=>row.Id));
                 [SqlName("Imported Items")]
-                public static ResultSet ImportedItems(this Catalog.IReader q,int minimum=8)=>
-                    new ResultSet([ResultColumn.FromSql<int>("Id",false,"int",null,null,null,null)],
-                        q.Items.Where(row=>row.Id>=minimum).Select(row=>new object?[]{row.Id}))
+                public static ResultSet<int> ImportedItems(this Catalog.IReader q,int minimum=8)=>
+                    ResultSet.Of([ResultColumn.FromSql<int>("Id",false,"int",null,null,null,null)],
+                        q.Items.Where(row=>row.Id>=minimum).Select(row=>row.Id))
                         .WithSqlOrder((0,true)).WithSqlRowCount(1);
             }
         }

@@ -248,18 +248,20 @@ public sealed class OracleExports(ITestOutputHelper output){
         var money=Kind("money",false,8,19,4);
         ColumnCatalog Computed(int ordinal,string name,DatabaseType type,string formula)=>new(ordinal,name,type,false,ComputedDefinition:formula){ComputedExpression=SqlServerConstraintExpression.ParseComputed(formula)};
         var lines=new TableCatalog("Lines",[Id(),new(1,"Price",money,false),new(2,"Rate",money,false),new(3,"Count",new(DatabaseTypeKind.Int16,false,SqlTypeName:"smallint"),false),
-            Computed(4,"Total",Kind("numeric",false,17,38,6),"(isnull(([Price]*((1.0)-[Rate]))*[Count],(0.0)))"),
-            Computed(5,"Number",Text("nvarchar",25,false),"(isnull(N'SO'+CONVERT([nvarchar](23),[Id]),N'*** ERROR ***'))")
+            new(4,"Code",Text("nvarchar",10,false),false),
+            Computed(5,"Total",Kind("numeric",false,17,38,6),"(isnull(([Price]*((1.0)-[Rate]))*[Count],(0.0)))"),
+            Computed(6,"Number",Text("nvarchar",25,false),"(isnull(N'SO'+CONVERT([nvarchar](23),[Id]),N'*** ERROR ***'))"),
+            Computed(7,"Joined",Text("nvarchar",21,false),"(concat([Code],N'-',[Code]))")
             ],new("PK_Lines",[new("Id",false)]),[new("UQ_Lines_Number",[new("Number",false)])]);
-        using var source=Publish(Catalog(lines),new(){["Lines"]=[[1,2.0001m,0.1234m,(short)3],[2,10m,0m,(short)-2]]});
+        using var source=Publish(Catalog(lines),new(){["Lines"]=[[1,2.0001m,0.1234m,(short)3,"a"],[2,10m,0m,(short)-2,"b "]]});
         Assert.Empty(Refusals(source));
         await Both(source,static target=>{
-            Assert.Equal(["1|5.259864|SO1","2|-20.000000|SO2"],target.Lines("SELECT \"Id\"||'|'||TO_CHAR(\"Total\",'FM990.000000')||'|'||\"Number\" AS text FROM @dbo.\"Lines\" ORDER BY \"Id\""));
-            Assert.Equal(["NUMBER(38,6)","NVARCHAR2(25)"],target.Lines("SELECT data_type||CASE data_type WHEN 'NUMBER' THEN '('||data_precision||','||data_scale||')' ELSE '('||char_length||')' END AS text FROM all_tab_cols WHERE owner='"
-                +OracleExporter.Owner(target.Name,"dbo")+"' AND table_name='Lines' AND column_name IN('Total','Number') ORDER BY column_id"));
+            Assert.Equal(["1|5.259864|SO1|a-a","2|-20.000000|SO2|b -b "],target.Lines("SELECT \"Id\"||'|'||TO_CHAR(\"Total\",'FM990.000000')||'|'||\"Number\"||'|'||\"Joined\" AS text FROM @dbo.\"Lines\" ORDER BY \"Id\""));
+            Assert.Equal(["NUMBER(38,6)","NVARCHAR2(25)","NVARCHAR2(2000)"],target.Lines("SELECT data_type||CASE data_type WHEN 'NUMBER' THEN '('||data_precision||','||data_scale||')' ELSE '('||char_length||')' END AS text FROM all_tab_cols WHERE owner='"
+                +OracleExporter.Owner(target.Name,"dbo")+"' AND table_name='Lines' AND column_name IN('Total','Number','Joined') ORDER BY column_id"));
             Assert.Equal("",target.Try("UPDATE @dbo.\"Lines\" SET \"Count\"=1 WHERE \"Id\"=2"));
             Assert.Equal(["10"],target.Lines("SELECT \"Total\" AS text FROM @dbo.\"Lines\" WHERE \"Id\"=2"));
-            Assert.Equal("ORA-54013",target.Try("INSERT INTO @dbo.\"Lines\"(\"Id\",\"Price\",\"Rate\",\"Count\",\"Total\") VALUES(3,1,0,1,1)"));
+            Assert.Equal("ORA-54013",target.Try("INSERT INTO @dbo.\"Lines\"(\"Id\",\"Price\",\"Rate\",\"Count\",\"Code\",\"Total\") VALUES(3,1,0,1,N'c',1)"));
         });
     }
 
@@ -384,11 +386,11 @@ public sealed class OracleExports(ITestOutputHelper output){
             }
         }
         await ExportAsync(source,options);
-        // xml、hierarchyid、geography、time の列、階層の計算列のある表だけを外す。PurchaseOrderDetail は、桁の決まった小数の計算列を、公開した C# から読み戻せない。
+        // xml、hierarchyid、geography、time の列、階層の計算列のある表だけを外す。
         Assert.Equal(["HumanResources.Employee","HumanResources.JobCandidate","HumanResources.Shift","Person.Address","Person.Person","Production.Document","Production.Illustration","Production.ProductDocument","Production.ProductModel",
-            "Purchasing.PurchaseOrderDetail","Sales.SalesOrderDetail","Sales.Store","dbo.DatabaseLog"],tables.Order(StringComparer.Ordinal));
+            "Sales.SalesOrderDetail","Sales.Store","dbo.DatabaseLog"],tables.Order(StringComparer.Ordinal));
         var kept=sample.Schemas.SelectMany(schema=>schema.Tables.Where(table=>!tables.Contains(schema.Name+"."+table.Name))).ToArray();
-        Assert.Equal(58,kept.Length);
+        Assert.Equal(59,kept.Length);
         string Count(string from,string condition="1=1")=>Assert.Single(target.Lines("SELECT COUNT(*) AS text FROM "+from+" WHERE owner LIKE '"+target.Name.Replace("_","!_",StringComparison.Ordinal)+"!_%' ESCAPE '!' AND "+condition));
         Assert.Equal([kept.Length,kept.Length,kept.Sum(table=>table.ForeignKeys.Count(key=>!tables.Contains(key.ReferencedSchema+"."+key.ReferencedTable))),kept.Sum(static table=>table.CheckConstraints.Count),kept.Sum(static table=>table.Columns.Count(static column=>column.IsIdentity)),kept.Sum(static table=>table.Triggers.Count(static trigger=>!trigger.IsDisabled))],
             new[]{Count("all_tables","temporary='N'"),Count("all_constraints","constraint_type='P'"),Count("all_constraints","constraint_type='R'"),Count("all_constraints","constraint_type='C' AND generated='USER NAME'"),Count("all_tab_identity_cols"),Count("all_triggers","status='ENABLED'")}.Select(static text=>int.Parse(text,CultureInfo.InvariantCulture)));

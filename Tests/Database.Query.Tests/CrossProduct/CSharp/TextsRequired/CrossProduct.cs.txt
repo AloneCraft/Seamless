@@ -200,7 +200,7 @@ namespace CrossProduct{
                 public global::Seamless.Collections.ISet<global::CrossProduct.Views.dbo.RoundDecimal> RoundDecimal=>q.Database.dbo.Numbers.Where(x1=>x1.Id>2).Select(x1=>new global::CrossProduct.Views.dbo.RoundDecimal((int?)x1.Id,(x1.Price is{}v2?global::System.Math.Round(v2,1,global::System.MidpointRounding.AwayFromZero):(decimal?)null),(x1.Price is{}v3?global::System.Math.Round(v3,0,global::System.MidpointRounding.AwayFromZero):(decimal?)null),(decimal?)(global::Seamless.Database.SqlServer.Functions.MathematicalFunctions.Round((decimal?)x1.Price,(int?)-1))));
                 public global::Seamless.Collections.ISet<global::CrossProduct.Views.dbo.RoundDouble> RoundDouble=>q.Database.dbo.Numbers.Where(x1=>x1.Id>5).Select(x1=>new global::CrossProduct.Views.dbo.RoundDouble((int?)x1.Id,(double?)(global::Seamless.Database.SqlServer.Functions.MathematicalFunctions.Round(x1.FloatLarge,(int?)0))));
                 public global::Seamless.Collections.ISet<global::CrossProduct.Views.dbo.RoundMoney> RoundMoney=>q.Database.dbo.Numbers.Where(x1=>x1.Id>2).Select(x1=>new global::CrossProduct.Views.dbo.RoundMoney((int?)x1.Id,(global::Seamless.Database.SqlServer.Types.Money?)((x1.Cash is{}v2?global::System.Math.Round(v2,2,global::System.MidpointRounding.AwayFromZero):(decimal?)null))));
-                public global::System.Collections.Generic.IEnumerable<global::CrossProduct.Views.dbo.RoundPastPrecision> RoundPastPrecision=>global::System.Linq.Enumerable.Select(q.Database.dbo.Operands.Where(x1=>x1.Id==1).Select(x1=>((int?,decimal?,object))((int?)x1.Id,(decimal?)99.9m,(object)(0,x1))), x2=>new global::CrossProduct.Views.dbo.RoundPastPrecision(x2.Item1,(global::Seamless.Database.SqlServer.Functions.SqlArithmetic.Fit((decimal?)(x2.Item2),3,1)is{}v3?global::System.Math.Round(v3,0,global::System.MidpointRounding.AwayFromZero):(decimal?)null)));
+                public global::System.Collections.Generic.IEnumerable<global::CrossProduct.Views.dbo.RoundPastPrecision> RoundPastPrecision=>global::System.Linq.Enumerable.Select(global::System.Linq.Enumerable.Select(q.Database.dbo.Operands.Where(x1=>x1.Id==1), x1=>((int?,decimal?))((int?)x1.Id,(decimal?)99.9m)), x2=>new global::CrossProduct.Views.dbo.RoundPastPrecision(x2.Item1,(global::Seamless.Database.SqlServer.Functions.SqlArithmetic.Fit((decimal?)(x2.Item2),3,1)is{}v3?global::System.Math.Round(v3,0,global::System.MidpointRounding.AwayFromZero):(decimal?)null)));
                 public global::Seamless.Collections.ISet<global::CrossProduct.Views.dbo.RoundTruncate> RoundTruncate=>q.Database.dbo.Numbers.Where(x1=>x1.Id>2).Select(x1=>new global::CrossProduct.Views.dbo.RoundTruncate((int?)x1.Id,(decimal?)(global::Seamless.Database.SqlServer.Functions.MathematicalFunctions.Round((decimal?)x1.Price,(int?)1,(int?)1)),(decimal?)(global::Seamless.Database.SqlServer.Functions.MathematicalFunctions.Round((decimal?)x1.Price,(int?)0,(int?)1))));
                 public global::Seamless.Collections.ISet<global::CrossProduct.Views.dbo.ScalarSubquery> ScalarSubquery=>q.Database.dbo.Customers.Select(x1=>new global::CrossProduct.Views.dbo.ScalarSubquery((int?)x1.Id,((global::System.Linq.Enumerable.Max(global::System.Linq.Enumerable.Select(q.Database.dbo.Orders.Where(x2=>x2.CustomerId==x1.Id), y3=>(decimal?)y3.Total))))));
                 public global::Seamless.Collections.ISet<global::CrossProduct.Views.dbo.ScalarSubqueryMany> ScalarSubqueryMany=>q.Database.dbo.Customers.Select(x1=>new global::CrossProduct.Views.dbo.ScalarSubqueryMany((int?)x1.Id,(global::Seamless.Database.SqlServer.Functions.SqlSubquery.Scalar<int?>(global::System.Linq.Enumerable.Select(q.Database.dbo.Orders.Where(x2=>x2.CustomerId==x1.Id), x2=>(int?)x2.Id)))));
@@ -219,10 +219,10 @@ namespace CrossProduct{
                     var f5=global::System.Linq.Enumerable.First(g4);
                     return new global::CrossProduct.Views.dbo.UnionAllDistinctCounted(f5.Item1,((int?)global::System.Linq.Enumerable.Count(g4)));
                 }));
-                public global::Seamless.Collections.ISet<global::CrossProduct.Views.dbo.UnionAllInside> UnionAllInside=>q.Database.dbo.Customers.Select(x1=>((string?,object))(x1.City,(object)(1,x1))).Union(q.Database.dbo.Orders.Select(x2=>((string?,object))(x2.City,(object)(2,x2)))).GroupBy(x3=>global::Seamless.Database.SqlServer.Functions.SqlCollation.Get("SQL_Latin1_General_CP1_CI_AS").GroupKey(x3.Item1)).Select(g4=>{
+                public global::Seamless.Collections.ISet<global::CrossProduct.Views.dbo.UnionAllInside> UnionAllInside=>global::Seamless.Linq.Set.Distinct(global::System.Linq.Enumerable.Select(global::System.Linq.Enumerable.GroupBy(global::System.Linq.Enumerable.Concat(global::System.Linq.Enumerable.AsEnumerable(global::System.Linq.Enumerable.Select(q.Database.dbo.Customers, x1=>new global::System.ValueTuple<string?>(x1.City))),global::System.Linq.Enumerable.AsEnumerable(global::System.Linq.Enumerable.Select(q.Database.dbo.Orders, x2=>new global::System.ValueTuple<string?>(x2.City)))), x3=>global::Seamless.Database.SqlServer.Functions.SqlCollation.Get("SQL_Latin1_General_CP1_CI_AS").GroupKey(x3.Item1)), g4=>{
                     var f5=global::System.Linq.Enumerable.First(g4);
                     return new global::CrossProduct.Views.dbo.UnionAllInside(f5.Item1,((int?)global::System.Linq.Enumerable.Count(g4)));
-                });
+                }));
                 public global::Seamless.Collections.ISet<global::CrossProduct.Views.dbo.UnionAllInsideUnion> UnionAllInsideUnion=>global::Seamless.Linq.Set.Distinct(global::System.Linq.Enumerable.Select(global::System.Linq.Enumerable.GroupBy(global::System.Linq.Enumerable.Concat(global::System.Linq.Enumerable.AsEnumerable(global::System.Linq.Enumerable.Select(q.Database.dbo.Customers, x1=>new global::System.ValueTuple<int?>((int?)x1.Id))),global::System.Linq.Enumerable.AsEnumerable(q.Database.dbo.Customers.Select(x2=>new global::System.ValueTuple<int?>((int?)x2.Id)).Union(global::Seamless.Linq.Set.Distinct(global::System.Linq.Enumerable.Concat(global::System.Linq.Enumerable.AsEnumerable(global::System.Linq.Enumerable.Select(q.Database.dbo.Orders, x3=>new global::System.ValueTuple<int?>(x3.CustomerId))),global::System.Linq.Enumerable.AsEnumerable(global::System.Linq.Enumerable.Select(q.Database.dbo.Orders, x4=>new global::System.ValueTuple<int?>(x4.CustomerId)))))))), x5=>x5.Item1), g6=>{
                     var f7=global::System.Linq.Enumerable.First(g6);
                     return new global::CrossProduct.Views.dbo.UnionAllInsideUnion(f7.Item1,((int?)global::System.Linq.Enumerable.Count(g6)));
@@ -232,8 +232,8 @@ namespace CrossProduct{
                     var f6=global::System.Linq.Enumerable.First(g5);
                     return new global::CrossProduct.Views.dbo.UnionAllIntersectCounted(f6.Item1,((int?)global::System.Linq.Enumerable.Count(g5)));
                 }));
-                public global::System.Collections.Generic.IEnumerable<global::CrossProduct.Views.dbo.UnionAllLengths> UnionAllLengths=>global::System.Linq.Enumerable.Select(q.Database.dbo.Texts.Select(x1=>((int?,string?,object))((int?)x1.Id,x1.Code,(object)(1,x1))).Union(q.Database.dbo.Texts.Select(x2=>((int?,string?,object))((int?)checked(x2.Id+100),x2.Fixed,(object)(2,x2)))), x3=>new global::CrossProduct.Views.dbo.UnionAllLengths(x3.Item1,(x3.Item2!=null?"["+x3.Item2+"]":null),(int?)(global::Seamless.Database.SqlServer.Functions.StringFunctions.DataLength(x3.Item2,false,global::Seamless.Database.SqlServer.Functions.SqlCollation.Get("SQL_Latin1_General_CP1_CI_AS")))));
-                public global::System.Collections.Generic.IEnumerable<global::CrossProduct.Views.dbo.UnionAllLongest> UnionAllLongest=>global::System.Linq.Enumerable.Select(q.Database.dbo.Texts.Where(x1=>x1.Id!=14).Select(x1=>((int?,string?,object))((int?)x1.Id,(string?)(global::Seamless.Database.SqlServer.Functions.StringFunctions.Left(x1.Name,(long?)(long)2)),(object)(1,x1))).Union(q.Database.dbo.Texts.Select(x2=>((int?,string?,object))((int?)checked(x2.Id+100),(string?)(global::Seamless.Database.SqlServer.Functions.StringFunctions.Concat(x2.Name,x2.Code,x2.Fixed)),(object)(2,x2)))), x3=>new global::CrossProduct.Views.dbo.UnionAllLongest(x3.Item1,x3.Item2));
+                public global::System.Collections.Generic.IEnumerable<global::CrossProduct.Views.dbo.UnionAllLengths> UnionAllLengths=>global::System.Linq.Enumerable.Select(global::System.Linq.Enumerable.Concat(global::System.Linq.Enumerable.Select(q.Database.dbo.Texts, x1=>((int?,string?))((int?)x1.Id,x1.Code)),global::System.Linq.Enumerable.Select(q.Database.dbo.Texts, x2=>((int?,string?))((int?)checked(x2.Id+100),x2.Fixed))), x3=>new global::CrossProduct.Views.dbo.UnionAllLengths(x3.Item1,(x3.Item2!=null?"["+x3.Item2+"]":null),(int?)(global::Seamless.Database.SqlServer.Functions.StringFunctions.DataLength(x3.Item2,false,global::Seamless.Database.SqlServer.Functions.SqlCollation.Get("SQL_Latin1_General_CP1_CI_AS")))));
+                public global::System.Collections.Generic.IEnumerable<global::CrossProduct.Views.dbo.UnionAllLongest> UnionAllLongest=>global::System.Linq.Enumerable.Select(global::System.Linq.Enumerable.Concat(global::System.Linq.Enumerable.Select(q.Database.dbo.Texts.Where(x1=>x1.Id!=14), x1=>((int?,string?))((int?)x1.Id,(string?)(global::Seamless.Database.SqlServer.Functions.StringFunctions.Left(x1.Name,(long?)(long)2)))),global::System.Linq.Enumerable.Select(q.Database.dbo.Texts, x2=>((int?,string?))((int?)checked(x2.Id+100),(string?)(global::Seamless.Database.SqlServer.Functions.StringFunctions.Concat(x2.Name,x2.Code,x2.Fixed))))), x3=>new global::CrossProduct.Views.dbo.UnionAllLongest(x3.Item1,x3.Item2));
                 public global::Seamless.Collections.ISet<global::CrossProduct.Views.dbo.UnionAllNestedCounted> UnionAllNestedCounted=>global::Seamless.Linq.Set.Distinct(global::System.Linq.Enumerable.Select(global::System.Linq.Enumerable.GroupBy(global::System.Linq.Enumerable.Concat(global::System.Linq.Enumerable.AsEnumerable(global::System.Linq.Enumerable.Select(q.Database.dbo.Customers, x1=>new global::System.ValueTuple<int?>((int?)x1.Id))),global::System.Linq.Enumerable.AsEnumerable(q.Database.dbo.Orders.Select(x2=>new global::System.ValueTuple<int?>(x2.CustomerId)).Union(q.Database.dbo.Orders.Select(x3=>new global::System.ValueTuple<int?>((int?)x3.Id))))), x4=>x4.Item1), g5=>{
                     var f6=global::System.Linq.Enumerable.First(g5);
                     return new global::CrossProduct.Views.dbo.UnionAllNestedCounted(f6.Item1,((int?)global::System.Linq.Enumerable.Count(g5)));
@@ -270,7 +270,7 @@ namespace CrossProduct{
             [global::Seamless.Database.Procedure]
             public static int AddJournal(this global::CrossProduct.dbo.IReader q,global::Seamless.Database.IProcedureExecution sql,int? id,int? work){
                 sql.SuppressRowCountNotification();
-                sql.Insert("dbo","Journal",["Id","WorkId","Note"],[[id,work,"added"]]);
+                sql.Insert("dbo","Journal",["Id","WorkId","Note"],[((int?)(id),(int?)(work),"added")]);
                 return sql.ReturnStatus;
             }
             [global::Seamless.Database.Procedure]
@@ -278,7 +278,7 @@ namespace CrossProduct{
                 sql.SuppressRowCountNotification();
                 code=global::Seamless.Database.SqlServer.Functions.SqlVariable.NVarChar(code,30);
                 amount=global::Seamless.Database.SqlServer.Functions.SqlVariable.Decimal(amount,9,2);
-                sql.Insert("dbo","Work",["Id","Code","Amount","Stock"],[[id,code,amount,stock]]);
+                sql.Insert("dbo","Work",["Id","Code","Amount","Stock"],[((int?)(id),code,(decimal?)(amount),(int?)(stock))]);
                 return sql.ReturnStatus;
             }
             [global::Seamless.Database.Procedure]
@@ -287,9 +287,9 @@ namespace CrossProduct{
                 code=global::Seamless.Database.SqlServer.Functions.SqlVariable.NVarChar(code,20);
                 amount=global::Seamless.Database.SqlServer.Functions.SqlVariable.Decimal(amount,9,2);
                 int? n=null;
-                sql.Insert("dbo","Work",["Id","Code","Amount","Stock"],[[id,code,amount,stock]]);
+                sql.Insert("dbo","Work",["Id","Code","Amount","Stock"],[((int?)(id),code,(decimal?)(amount),(int?)(stock))]);
                 n=sql.LastRowCount;
-                sql.Write(new global::Seamless.Database.ResultSet([global::Seamless.Database.ResultColumn.FromSql<int>("Added",true,"int",null,null,null,null)],global::Seamless.Linq.Set.Of(0).Select(x1=>new object?[]{n})));
+                sql.Write(global::Seamless.Database.ResultSet.Of([global::Seamless.Database.ResultColumn.FromSql<int>("Added",true,"int",null,null,null,null)],global::System.Linq.Enumerable.Select(global::Seamless.Linq.Set.Of(0), x1=>(int?)(n))));
                 return sql.ReturnStatus;
             }
             [global::Seamless.Database.Procedure]
@@ -303,7 +303,7 @@ namespace CrossProduct{
                     x=global::Seamless.Database.SqlServer.Functions.SqlVariable.NVarChar(row1,20);
                 });
                 y=global::Seamless.Database.SqlServer.Functions.SqlVariable.NVarChar((global::Seamless.Database.SqlServer.Functions.SqlSubquery.Scalar<string?>(global::System.Linq.Enumerable.Select(q.Database.dbo.Work.Where(x3=>x3.Id==id), x3=>x3.Code.ToString()))),20);
-                sql.Write(new global::Seamless.Database.ResultSet([global::Seamless.Database.ResultColumn.FromSql<string>("X",true,"nvarchar",20,null,null,"SQL_Latin1_General_CP1_CI_AS"),global::Seamless.Database.ResultColumn.FromSql<string>("Y",true,"nvarchar",20,null,null,"SQL_Latin1_General_CP1_CI_AS")],global::Seamless.Linq.Set.Of(0).Select(x4=>new object?[]{x,y})));
+                sql.Write(global::Seamless.Database.ResultSet.Of([global::Seamless.Database.ResultColumn.FromSql<string>("X",true,"nvarchar",20,null,null,"SQL_Latin1_General_CP1_CI_AS"),global::Seamless.Database.ResultColumn.FromSql<string>("Y",true,"nvarchar",20,null,null,"SQL_Latin1_General_CP1_CI_AS")],global::System.Linq.Enumerable.Select(global::Seamless.Linq.Set.Of(0), x4=>(x,y))));
                 return sql.ReturnStatus;
             }
             [global::Seamless.Database.Procedure]
@@ -312,13 +312,13 @@ namespace CrossProduct{
                 int? x=null;
                 try{
                     using(sql.EnterTry()){
-                        sql.Insert("dbo","Work",["Id","Code","Stock"],[[(int?)4,"four",(int?)1]]);
+                        sql.Insert("dbo","Work",["Id","Code","Stock"],[((int?)4,"four",(int?)1)]);
                         x=(1/divisor);
-                        sql.Insert("dbo","Work",["Id","Code","Stock"],[[(int?)5,"five",(int?)1]]);
+                        sql.Insert("dbo","Work",["Id","Code","Stock"],[((int?)5,"five",(int?)1)]);
                     }
                 }catch(global::System.Exception error1)when(sql.CanCatch(error1)){
                     using(sql.EnterCatch(error1)){
-                        sql.Write(new global::Seamless.Database.ResultSet([global::Seamless.Database.ResultColumn.FromSql<int>("Number",true,"int",null,null,null,null),global::Seamless.Database.ResultColumn.FromSql<int>("X",true,"int",null,null,null,null)],global::Seamless.Linq.Set.Of(0).Select(x2=>new object?[]{sql.Error?.Number,x})));
+                        sql.Write(global::Seamless.Database.ResultSet.Of([global::Seamless.Database.ResultColumn.FromSql<int>("Number",true,"int",null,null,null,null),global::Seamless.Database.ResultColumn.FromSql<int>("X",true,"int",null,null,null,null)],global::System.Linq.Enumerable.Select(global::Seamless.Linq.Set.Of(0), x2=>((int?)(sql.Error?.Number),(int?)(x)))));
                     }
                 }
                 return sql.ReturnStatus;
@@ -329,7 +329,7 @@ namespace CrossProduct{
                 int? n=null;
                 sql.UpdateWhere("dbo","Work",(global::CrossProduct.Tables.dbo.Work row1)=>row1.Stock<=limit,(nameof(global::CrossProduct.Tables.dbo.Work.Stock), row1=>checked(row1.Stock+change)),(nameof(global::CrossProduct.Tables.dbo.Work.Amount), row1=>global::Seamless.Database.SqlServer.Functions.SqlArithmetic.Fit((decimal?)((int?)row1.Stock),9,2)));
                 n=sql.LastRowCount;
-                sql.Write(new global::Seamless.Database.ResultSet([global::Seamless.Database.ResultColumn.FromSql<int>("Changed",true,"int",null,null,null,null)],global::Seamless.Linq.Set.Of(0).Select(x2=>new object?[]{n})));
+                sql.Write(global::Seamless.Database.ResultSet.Of([global::Seamless.Database.ResultColumn.FromSql<int>("Changed",true,"int",null,null,null,null)],global::System.Linq.Enumerable.Select(global::Seamless.Linq.Set.Of(0), x2=>(int?)(n))));
                 return n??0;
             }
             [global::Seamless.Database.Procedure]
@@ -338,15 +338,15 @@ namespace CrossProduct{
                 int? n=null;
                 int? all=null;
                 all=(int?)0;
-                foreach(var row1 in global::System.Linq.Enumerable.ToArray(new global::Seamless.Database.ResultSet([global::Seamless.Database.ResultColumn.FromSql<int>("N",true,"int",null,null,null,null)],global::System.Linq.Enumerable.Select(q.Database.dbo.Orders.GroupBy(x2=>x2.CustomerId).Select(g3=>{
+                foreach(var row1 in global::System.Linq.Enumerable.ToArray(global::Seamless.Database.ResultSet.Of([global::Seamless.Database.ResultColumn.FromSql<int>("N",true,"int",null,null,null,null)],global::System.Linq.Enumerable.Select(q.Database.dbo.Orders.GroupBy(x2=>x2.CustomerId).Select(g3=>{
                     var f4=global::System.Linq.Enumerable.First(g3);
                     return((int?,int?))(f4.CustomerId,((int?)global::System.Linq.Enumerable.Count(g3)));
-                }).Select(x5=>new global::System.ValueTuple<int?>(x5.Item2)), row6=>new object?[]{row6.Item1})).WithSqlOrder((0,false)).Rows)){
-                    n=(int?)row1[0];
+                }).Select(x5=>new global::System.ValueTuple<int?>(x5.Item2)), row6=>(int?)(row6.Item1))).WithSqlOrder((0,false)).Rows)){
+                    n=row1;
                     sql.Execute("dbo","UpdateFromAlone");
                     all=checked(all*10+n);
                 }
-                sql.Write(new global::Seamless.Database.ResultSet([global::Seamless.Database.ResultColumn.FromSql<int>("A",true,"int",null,null,null,null)],global::Seamless.Linq.Set.Of(0).Select(x7=>new object?[]{all})));
+                sql.Write(global::Seamless.Database.ResultSet.Of([global::Seamless.Database.ResultColumn.FromSql<int>("A",true,"int",null,null,null,null)],global::System.Linq.Enumerable.Select(global::Seamless.Linq.Set.Of(0), x7=>(int?)(all))));
                 return sql.ReturnStatus;
             }
             [global::Seamless.Database.Procedure]
@@ -355,9 +355,9 @@ namespace CrossProduct{
                 byte? small=null;
                 int? seen=null;
                 seen=(int?)0;
-                foreach(var row1 in global::System.Linq.Enumerable.ToArray(new global::Seamless.Database.ResultSet([global::Seamless.Database.ResultColumn.FromSql<int>("",true,"int",4,null,null,null),global::Seamless.Database.ResultColumn.FromSql<int>("__seamless_order_1",true,"int",4,null,null,null)],q.Database.dbo.Orders.Where(x2=>x2.Id<4).Select(x2=>new object?[]{(int?)checked(x2.Id*100),(int?)x2.Id})).WithSqlOrder(1,(1,false)).Rows)){
-                    small=checked((byte?)(int?)row1[0]);
-                    sql.UpdateWhere("dbo","Work",(global::CrossProduct.Tables.dbo.Work row3)=>row3.Id==1,(nameof(global::CrossProduct.Tables.dbo.Work.Stock), row3=>checked(row3.Stock+(int?)small)));
+                foreach(var row1 in global::System.Linq.Enumerable.ToArray(global::Seamless.Database.ResultSet.Of([global::Seamless.Database.ResultColumn.FromSql<int>("",true,"int",4,null,null,null),global::Seamless.Database.ResultColumn.FromSql<int>("__seamless_order_1",true,"int",4,null,null,null)],global::System.Linq.Enumerable.Select(q.Database.dbo.Orders.Where(x2=>x2.Id<4), x2=>((int?)((int?)checked(x2.Id*100)),(int?)x2.Id))).WithSqlOrder(row3=>row3.Item1,(1,false)).Rows)){
+                    small=checked((byte?)row1);
+                    sql.UpdateWhere("dbo","Work",(global::CrossProduct.Tables.dbo.Work row4)=>row4.Id==1,(nameof(global::CrossProduct.Tables.dbo.Work.Stock), row4=>checked(row4.Stock+(int?)small)));
                 }
                 return sql.ReturnStatus;
             }
@@ -368,18 +368,18 @@ namespace CrossProduct{
                 string? city=global::Seamless.Database.SqlServer.Functions.SqlVariable.NVarChar(null,20);
                 string? list=global::Seamless.Database.SqlServer.Functions.SqlVariable.NVarChar(null,50);
                 list=global::Seamless.Database.SqlServer.Functions.SqlVariable.NVarChar("",50);
-                foreach(var row1 in global::System.Linq.Enumerable.ToArray(new global::Seamless.Database.ResultSet([global::Seamless.Database.ResultColumn.FromSql<int>("Id",true,"int",4,null,null,null),global::Seamless.Database.ResultColumn.FromSql<string>("City",true,"nvarchar",20,null,null,"SQL_Latin1_General_CP1_CI_AS"),global::Seamless.Database.ResultColumn.FromSql<decimal>("__seamless_order_2",true,"decimal",5,9,2,null)],q.Database.dbo.Orders.Select(x2=>new object?[]{(int?)x2.Id,x2.City,(decimal?)x2.Total})).WithSqlOrder(2,(2,true),(0,false)).WithSqlTop(5).Rows)){
-                    id=(int?)row1[0];
-                    city=(string?)row1[1];
+                foreach(var row1 in global::System.Linq.Enumerable.ToArray(global::Seamless.Database.ResultSet.Of([global::Seamless.Database.ResultColumn.FromSql<int>("Id",true,"int",4,null,null,null),global::Seamless.Database.ResultColumn.FromSql<string>("City",true,"nvarchar",20,null,null,"SQL_Latin1_General_CP1_CI_AS"),global::Seamless.Database.ResultColumn.FromSql<decimal>("__seamless_order_2",true,"decimal",5,9,2,null)],global::System.Linq.Enumerable.Select(q.Database.dbo.Orders, x2=>((int?)x2.Id,x2.City,(decimal?)x2.Total))).WithSqlOrder(row3=>(row3.Item1,row3.Item2),(2,true),(0,false)).WithSqlTop(5).Rows)){
+                    id=row1.Item1;
+                    city=row1.Item2;
                     if(city==null){
                         continue;
                     }
-                    list=global::Seamless.Database.SqlServer.Functions.SqlVariable.NVarChar((list!=null&&global::Seamless.Database.SqlServer.Functions.ConversionFunctions.IntegerToUnicodeString((id),5)is{}v3?list+v3+",":null),50);
+                    list=global::Seamless.Database.SqlServer.Functions.SqlVariable.NVarChar((list!=null&&global::Seamless.Database.SqlServer.Functions.ConversionFunctions.IntegerToUnicodeString((id),5)is{}v4?list+v4+",":null),50);
                     if((list)?.TrimEnd(' ').Length>7){
                         break;
                     }
                 }
-                sql.Write(new global::Seamless.Database.ResultSet([global::Seamless.Database.ResultColumn.FromSql<string>("List",true,"nvarchar",50,null,null,"SQL_Latin1_General_CP1_CI_AS")],global::Seamless.Linq.Set.Of(0).Select(x4=>new object?[]{list})));
+                sql.Write(global::Seamless.Database.ResultSet.Of([global::Seamless.Database.ResultColumn.FromSql<string>("List",true,"nvarchar",50,null,null,"SQL_Latin1_General_CP1_CI_AS")],global::System.Linq.Enumerable.Select(global::Seamless.Linq.Set.Of(0), x5=>list)));
                 return sql.ReturnStatus;
             }
             [global::Seamless.Database.Procedure]
@@ -390,17 +390,17 @@ namespace CrossProduct{
                 int? sum=null;
                 sum=(int?)0;
                 int? rows=null;
-                foreach(var row1 in global::System.Linq.Enumerable.ToArray(new global::Seamless.Database.ResultSet([global::Seamless.Database.ResultColumn.FromSql<int>("Id",true,"int",4,null,null,null)],q.Database.dbo.Customers.Select(x2=>new object?[]{(int?)x2.Id})).WithSqlOrder((0,false)).Rows)){
-                    customer=(int?)row1[0];
-                    foreach(var row3 in global::System.Linq.Enumerable.ToArray(new global::Seamless.Database.ResultSet([global::Seamless.Database.ResultColumn.FromSql<int>("Id",true,"int",4,null,null,null)],q.Database.dbo.Orders.Where(x4=>x4.CustomerId!=null&&x4.CustomerId==customer).Select(x4=>new object?[]{(int?)x4.Id})).WithSqlOrder((0,true)).Rows)){
-                        order=(int?)row3[0];
+                foreach(var row1 in global::System.Linq.Enumerable.ToArray(global::Seamless.Database.ResultSet.Of([global::Seamless.Database.ResultColumn.FromSql<int>("Id",true,"int",4,null,null,null)],global::System.Linq.Enumerable.Select(q.Database.dbo.Customers, x2=>(int?)x2.Id)).WithSqlOrder((0,false)).Rows)){
+                    customer=row1;
+                    foreach(var row3 in global::System.Linq.Enumerable.ToArray(global::Seamless.Database.ResultSet.Of([global::Seamless.Database.ResultColumn.FromSql<int>("Id",true,"int",4,null,null,null)],global::System.Linq.Enumerable.Select(q.Database.dbo.Orders.Where(x4=>x4.CustomerId!=null&&x4.CustomerId==customer), x4=>(int?)x4.Id)).WithSqlOrder((0,true)).Rows)){
+                        order=row3;
                         sum=checked((sum*3+order*customer)%10007);
                         customer=checked(customer+1);
                     }
                     sql.Complete(0);
                     rows=sql.LastRowCount;
                 }
-                sql.Write(new global::Seamless.Database.ResultSet([global::Seamless.Database.ResultColumn.FromSql<int>("S",true,"int",null,null,null,null),global::Seamless.Database.ResultColumn.FromSql<int>("R",true,"int",null,null,null,null)],global::Seamless.Linq.Set.Of(0).Select(x5=>new object?[]{sum,rows})));
+                sql.Write(global::Seamless.Database.ResultSet.Of([global::Seamless.Database.ResultColumn.FromSql<int>("S",true,"int",null,null,null,null),global::Seamless.Database.ResultColumn.FromSql<int>("R",true,"int",null,null,null,null)],global::System.Linq.Enumerable.Select(global::Seamless.Linq.Set.Of(0), x5=>((int?)(sum),(int?)(rows)))));
                 return sql.ReturnStatus;
             }
             [global::Seamless.Database.Procedure]
@@ -409,11 +409,11 @@ namespace CrossProduct{
                 string? code=global::Seamless.Database.SqlServer.Functions.SqlVariable.NVarChar(null,2);
                 string? all=global::Seamless.Database.SqlServer.Functions.SqlVariable.NVarChar(null,50);
                 all=global::Seamless.Database.SqlServer.Functions.SqlVariable.NVarChar("",50);
-                foreach(var row1 in global::System.Linq.Enumerable.ToArray(new global::Seamless.Database.ResultSet([global::Seamless.Database.ResultColumn.FromSql<string>("Code",true,"nvarchar",10,null,null,"SQL_Latin1_General_CP1_CI_AS"),global::Seamless.Database.ResultColumn.FromSql<int>("__seamless_order_1",true,"int",4,null,null,null)],q.Database.dbo.Work.Select(x2=>new object?[]{x2.Code.ToString(),(int?)x2.Id})).WithSqlOrder(1,(1,false)).Rows)){
-                    code=global::Seamless.Database.SqlServer.Functions.SqlVariable.NVarChar((string?)row1[0],2);
+                foreach(var row1 in global::System.Linq.Enumerable.ToArray(global::Seamless.Database.ResultSet.Of([global::Seamless.Database.ResultColumn.FromSql<string>("Code",true,"nvarchar",10,null,null,"SQL_Latin1_General_CP1_CI_AS"),global::Seamless.Database.ResultColumn.FromSql<int>("__seamless_order_1",true,"int",4,null,null,null)],global::System.Linq.Enumerable.Select(q.Database.dbo.Work, x2=>(x2.Code.ToString(),(int?)x2.Id))).WithSqlOrder(row3=>row3.Item1,(1,false)).Rows)){
+                    code=global::Seamless.Database.SqlServer.Functions.SqlVariable.NVarChar(row1,2);
                     all=global::Seamless.Database.SqlServer.Functions.SqlVariable.NVarChar((all!=null&&code!=null?all+code+";":null),50);
                 }
-                sql.Write(new global::Seamless.Database.ResultSet([global::Seamless.Database.ResultColumn.FromSql<string>("Codes",true,"nvarchar",50,null,null,"SQL_Latin1_General_CP1_CI_AS")],global::Seamless.Linq.Set.Of(0).Select(x3=>new object?[]{all})));
+                sql.Write(global::Seamless.Database.ResultSet.Of([global::Seamless.Database.ResultColumn.FromSql<string>("Codes",true,"nvarchar",50,null,null,"SQL_Latin1_General_CP1_CI_AS")],global::System.Linq.Enumerable.Select(global::Seamless.Linq.Set.Of(0), x4=>all)));
                 return sql.ReturnStatus;
             }
             [global::Seamless.Database.Procedure]
@@ -423,14 +423,14 @@ namespace CrossProduct{
                 int? stock=null;
                 int? seen=null;
                 seen=(int?)0;
-                foreach(var row1 in global::System.Linq.Enumerable.ToArray(new global::Seamless.Database.ResultSet([global::Seamless.Database.ResultColumn.FromSql<int>("Id",true,"int",4,null,null,null),global::Seamless.Database.ResultColumn.FromSql<int>("Stock",true,"int",4,null,null,null)],q.Database.dbo.Work.Select(x2=>new object?[]{(int?)x2.Id,(int?)x2.Stock})).WithSqlOrder((0,false)).Rows)){
-                    id=(int?)row1[0];
-                    stock=(int?)row1[1];
+                foreach(var row1 in global::System.Linq.Enumerable.ToArray(global::Seamless.Database.ResultSet.Of([global::Seamless.Database.ResultColumn.FromSql<int>("Id",true,"int",4,null,null,null),global::Seamless.Database.ResultColumn.FromSql<int>("Stock",true,"int",4,null,null,null)],global::System.Linq.Enumerable.Select(q.Database.dbo.Work, x2=>((int?)x2.Id,(int?)x2.Stock))).WithSqlOrder((0,false)).Rows)){
+                    id=row1.Item1;
+                    stock=row1.Item2;
                     seen=checked(seen*100+stock);
                     sql.UpdateWhere("dbo","Work",(global::CrossProduct.Tables.dbo.Work row3)=>true,(nameof(global::CrossProduct.Tables.dbo.Work.Stock), row3=>(int?)checked(row3.Stock+10)));
-                    sql.Insert("dbo","Work",["Id","Code","Stock"],[[checked(id+10),(global::Seamless.Database.SqlServer.Functions.ConversionFunctions.IntegerToUnicodeString((id),5)is{}v4?"n"+v4:null),stock]]);
+                    sql.Insert("dbo","Work",["Id","Code","Stock"],[((int?)(checked(id+10)),(global::Seamless.Database.SqlServer.Functions.ConversionFunctions.IntegerToUnicodeString((id),5)is{}v4?"n"+v4:null),(int?)(stock))]);
                 }
-                sql.Write(new global::Seamless.Database.ResultSet([global::Seamless.Database.ResultColumn.FromSql<int>("Seen",true,"int",null,null,null,null)],global::Seamless.Linq.Set.Of(0).Select(x5=>new object?[]{seen})));
+                sql.Write(global::Seamless.Database.ResultSet.Of([global::Seamless.Database.ResultColumn.FromSql<int>("Seen",true,"int",null,null,null,null)],global::System.Linq.Enumerable.Select(global::Seamless.Linq.Set.Of(0), x5=>(int?)(seen))));
                 return sql.ReturnStatus;
             }
             [global::Seamless.Database.Procedure]
@@ -438,9 +438,9 @@ namespace CrossProduct{
                 sql.SuppressRowCountNotification();
                 int? id=null;
                 int? n=null;
-                foreach(var row1 in global::System.Linq.Enumerable.ToArray(new global::Seamless.Database.ResultSet([global::Seamless.Database.ResultColumn.FromSql<int>("Id",true,"int",4,null,null,null),global::Seamless.Database.ResultColumn.FromSql<int>("",true,"int",null,null,null,null)],q.Database.dbo.Customers.Where(x2=>x2.Id<4).Select(x2=>new object?[]{(int?)x2.Id,(((int?)global::System.Linq.Enumerable.Count(q.Database.dbo.Orders.Where(x3=>x3.CustomerId==x2.Id))))})).Rows)){
-                    id=(int?)row1[0];
-                    n=(int?)row1[1];
+                foreach(var row1 in global::System.Linq.Enumerable.ToArray(global::Seamless.Database.ResultSet.Of([global::Seamless.Database.ResultColumn.FromSql<int>("Id",true,"int",4,null,null,null),global::Seamless.Database.ResultColumn.FromSql<int>("",true,"int",null,null,null,null)],global::System.Linq.Enumerable.Select(q.Database.dbo.Customers.Where(x2=>x2.Id<4), x2=>((int?)x2.Id,(int?)((((int?)global::System.Linq.Enumerable.Count(q.Database.dbo.Orders.Where(x3=>x3.CustomerId==x2.Id)))))))).Rows)){
+                    id=row1.Item1;
+                    n=row1.Item2;
                     sql.UpdateWhere("dbo","Work",(global::CrossProduct.Tables.dbo.Work row4)=>row4.Id==id,(nameof(global::CrossProduct.Tables.dbo.Work.Stock), row4=>n));
                 }
                 return sql.ReturnStatus;
@@ -451,8 +451,8 @@ namespace CrossProduct{
                 int? id=null;
                 string? log=global::Seamless.Database.SqlServer.Functions.SqlVariable.NVarChar(null,100);
                 log=global::Seamless.Database.SqlServer.Functions.SqlVariable.NVarChar("",100);
-                foreach(var row1 in global::System.Linq.Enumerable.ToArray(new global::Seamless.Database.ResultSet([global::Seamless.Database.ResultColumn.FromSql<int>("Id",true,"int",4,null,null,null)],q.Database.dbo.Work.Select(x2=>new object?[]{(int?)x2.Id})).WithSqlOrder((0,true)).Rows)){
-                    id=(int?)row1[0];
+                foreach(var row1 in global::System.Linq.Enumerable.ToArray(global::Seamless.Database.ResultSet.Of([global::Seamless.Database.ResultColumn.FromSql<int>("Id",true,"int",4,null,null,null)],global::System.Linq.Enumerable.Select(q.Database.dbo.Work, x2=>(int?)x2.Id)).WithSqlOrder((0,true)).Rows)){
+                    id=row1;
                     try{
                         using(sql.EnterTry()){
                             sql.BeginTransaction();
@@ -470,7 +470,7 @@ namespace CrossProduct{
                         }
                     }
                 }
-                sql.Write(new global::Seamless.Database.ResultSet([global::Seamless.Database.ResultColumn.FromSql<string>("Log",true,"nvarchar",100,null,null,"SQL_Latin1_General_CP1_CI_AS")],global::Seamless.Linq.Set.Of(0).Select(x7=>new object?[]{log})));
+                sql.Write(global::Seamless.Database.ResultSet.Of([global::Seamless.Database.ResultColumn.FromSql<string>("Log",true,"nvarchar",100,null,null,"SQL_Latin1_General_CP1_CI_AS")],global::System.Linq.Enumerable.Select(global::Seamless.Linq.Set.Of(0), x7=>log)));
                 return sql.ReturnStatus;
             }
             [global::Seamless.Database.Procedure]
@@ -478,12 +478,12 @@ namespace CrossProduct{
                 sql.SuppressRowCountNotification();
                 int? id=null;
                 decimal? total=global::Seamless.Database.SqlServer.Functions.SqlVariable.Decimal(null,9,2);
-                foreach(var row1 in global::System.Linq.Enumerable.ToArray(new global::Seamless.Database.ResultSet([global::Seamless.Database.ResultColumn.FromSql<int>("Id",true,"int",4,null,null,null),global::Seamless.Database.ResultColumn.FromSql<decimal>("Total",true,"decimal",5,9,2,null)],q.Database.dbo.Orders.Where(x2=>x2.Id<4).Select(x2=>new object?[]{(int?)x2.Id,(decimal?)x2.Total})).WithSqlOrder((0,false)).Rows)){
-                    id=(int?)row1[0];
-                    total=(decimal?)row1[1];
+                foreach(var row1 in global::System.Linq.Enumerable.ToArray(global::Seamless.Database.ResultSet.Of([global::Seamless.Database.ResultColumn.FromSql<int>("Id",true,"int",4,null,null,null),global::Seamless.Database.ResultColumn.FromSql<decimal>("Total",true,"decimal",5,9,2,null)],global::System.Linq.Enumerable.Select(q.Database.dbo.Orders.Where(x2=>x2.Id<4), x2=>((int?)x2.Id,(decimal?)x2.Total))).WithSqlOrder((0,false)).Rows)){
+                    id=row1.Item1;
+                    total=row1.Item2;
                     sql.UpdateWhere("dbo","Work",(global::CrossProduct.Tables.dbo.Work row3)=>true,(nameof(global::CrossProduct.Tables.dbo.Work.Amount), row3=>total),(nameof(global::CrossProduct.Tables.dbo.Work.Stock), row3=>checked(row3.Stock*2+id)));
                 }
-                sql.Write(new global::Seamless.Database.ResultSet([global::Seamless.Database.ResultColumn.FromSql<int>("Id",true,"int",null,null,null,null),global::Seamless.Database.ResultColumn.FromSql<decimal>("Total",true,"decimal",null,9,2,null)],global::Seamless.Linq.Set.Of(0).Select(x4=>new object?[]{id,total})));
+                sql.Write(global::Seamless.Database.ResultSet.Of([global::Seamless.Database.ResultColumn.FromSql<int>("Id",true,"int",null,null,null,null),global::Seamless.Database.ResultColumn.FromSql<decimal>("Total",true,"decimal",null,9,2,null)],global::System.Linq.Enumerable.Select(global::Seamless.Linq.Set.Of(0), x4=>((int?)(id),(decimal?)(total)))));
                 return sql.ReturnStatus;
             }
             public readonly record struct ExplicitNumberTRow(int? No,int? V);
@@ -500,8 +500,8 @@ namespace CrossProduct{
                 t.AllowExplicitIdentity(false);
                 sql.CompleteWrite(t.Insert(["V"],[new(null,(int?)3)]));
                 b=(int?)sql.ScopeIdentity;
-                sql.Write(new global::Seamless.Database.ResultSet([global::Seamless.Database.ResultColumn.FromSql<int>("A",true,"int",null,null,null,null),global::Seamless.Database.ResultColumn.FromSql<int>("B",true,"int",null,null,null,null)],global::Seamless.Linq.Set.Of(0).Select(x1=>new object?[]{a,b})));
-                sql.Write(new global::Seamless.Database.ResultSet([global::Seamless.Database.ResultColumn.FromSql<int>("No",true,"int",null,null,null,null),global::Seamless.Database.ResultColumn.FromSql<int>("V",true,"int",null,null,null,null)],global::System.Linq.Enumerable.Select(t.Rows, x2=>new object?[]{x2.No,x2.V})));
+                sql.Write(global::Seamless.Database.ResultSet.Of([global::Seamless.Database.ResultColumn.FromSql<int>("A",true,"int",null,null,null,null),global::Seamless.Database.ResultColumn.FromSql<int>("B",true,"int",null,null,null,null)],global::System.Linq.Enumerable.Select(global::Seamless.Linq.Set.Of(0), x1=>((int?)(a),(int?)(b)))));
+                sql.Write(global::Seamless.Database.ResultSet.Of([global::Seamless.Database.ResultColumn.FromSql<int>("No",true,"int",null,null,null,null),global::Seamless.Database.ResultColumn.FromSql<int>("V",true,"int",null,null,null,null)],global::System.Linq.Enumerable.Select(t.Rows, x2=>((int?)(x2.No),(int?)(x2.V)))));
                 return sql.ReturnStatus;
             }
             [global::Seamless.Database.Procedure]
@@ -515,15 +515,15 @@ namespace CrossProduct{
             [global::Seamless.Database.Procedure]
             public static int FailInMiddle(this global::CrossProduct.dbo.IReader q,global::Seamless.Database.IProcedureExecution sql){
                 sql.SuppressRowCountNotification();
-                sql.Insert("dbo","Work",["Id","Code","Stock"],[[(int?)4,"four",(int?)1]]);
-                sql.Insert("dbo","Work",["Id","Code","Stock"],[[(int?)1,"one more",(int?)1]]);
-                sql.Insert("dbo","Work",["Id","Code","Stock"],[[(int?)5,"five",(int?)1]]);
+                sql.Insert("dbo","Work",["Id","Code","Stock"],[((int?)4,"four",(int?)1)]);
+                sql.Insert("dbo","Work",["Id","Code","Stock"],[((int?)1,"one more",(int?)1)]);
+                sql.Insert("dbo","Work",["Id","Code","Stock"],[((int?)5,"five",(int?)1)]);
                 return sql.ReturnStatus;
             }
             [global::Seamless.Database.Procedure]
             public static int InsertAfterDistinct(this global::CrossProduct.dbo.IReader q,global::Seamless.Database.IProcedureExecution sql){
                 sql.SuppressRowCountNotification();
-                sql.Insert("dbo","Work",["Id","Code","Stock"],global::System.Linq.Enumerable.Select(global::Seamless.Linq.Set.Of(0).Select(x1=>((decimal?,string?,int?))((decimal?)10.2m,"a",(int?)0)).Union(global::Seamless.Linq.Set.Of(0).Select(x2=>((decimal?,string?,int?))((decimal?)10.4m,"b",(int?)0))), row3=>new object?[]{(int?)row3.Item1,row3.Item2,row3.Item3}));
+                sql.Insert("dbo","Work",["Id","Code","Stock"],global::System.Linq.Enumerable.Select(global::Seamless.Linq.Set.Of(0).Select(x1=>((decimal?,string?,int?))((decimal?)10.2m,"a",(int?)0)).Union(global::Seamless.Linq.Set.Of(0).Select(x2=>((decimal?,string?,int?))((decimal?)10.4m,"b",(int?)0))), row3=>((int?)row3.Item1,row3.Item2,(int?)(row3.Item3))));
                 return sql.ReturnStatus;
             }
             public readonly record struct InsertDefaultsTRow(int? No,string? City,int? Stock);
@@ -533,7 +533,7 @@ namespace CrossProduct{
                 var t=new global::Seamless.Database.SqlServer.Functions.TableVariable<InsertDefaultsTRow>(sql,"@t",[global::Seamless.Database.ResultColumn.FromSql<int>("No",false,"int",null,null,null,null),global::Seamless.Database.ResultColumn.FromSql<string>("City",true,"nvarchar",20,null,null,"SQL_Latin1_General_CP1_CI_AS"),global::Seamless.Database.ResultColumn.FromSql<int>("Stock",false,"int",null,null,null,null)],[],[],("No",1,1));
                 sql.CompleteWrite(t.Insert(["Stock"],[new(null,null,(int?)7)]));
                 sql.CompleteWrite(t.Insert(["Stock"],[new(null,null,(int?)7)]));
-                sql.Write(new global::Seamless.Database.ResultSet([global::Seamless.Database.ResultColumn.FromSql<int>("No",true,"int",null,null,null,null),global::Seamless.Database.ResultColumn.FromSql<string>("City",true,"nvarchar",20,null,null,"SQL_Latin1_General_CP1_CI_AS"),global::Seamless.Database.ResultColumn.FromSql<int>("Stock",true,"int",null,null,null,null)],global::System.Linq.Enumerable.Select(t.Rows, x1=>new object?[]{x1.No,x1.City,x1.Stock})));
+                sql.Write(global::Seamless.Database.ResultSet.Of([global::Seamless.Database.ResultColumn.FromSql<int>("No",true,"int",null,null,null,null),global::Seamless.Database.ResultColumn.FromSql<string>("City",true,"nvarchar",20,null,null,"SQL_Latin1_General_CP1_CI_AS"),global::Seamless.Database.ResultColumn.FromSql<int>("Stock",true,"int",null,null,null,null)],global::System.Linq.Enumerable.Select(t.Rows, x1=>((int?)(x1.No),x1.City,(int?)(x1.Stock)))));
                 return sql.ReturnStatus;
             }
             [global::Seamless.Database.Procedure]
@@ -542,8 +542,8 @@ namespace CrossProduct{
                 text=global::Seamless.Database.SqlServer.Functions.SqlVariable.NVarChar(text,10);
                 sql.StopOnError=true;
                 sql.BeginTransaction();
-                sql.Insert("dbo","Work",["Id","Code","Stock"],global::System.Linq.Enumerable.Concat(global::System.Linq.Enumerable.AsEnumerable(global::Seamless.Linq.Set.Of(0).Select(x1=>new object?[]{(int?)10,"a",(int?)global::Seamless.Database.SqlServer.Functions.SqlArithmetic.Fit(global::Seamless.Database.SqlServer.Functions.ConversionFunctions.StringToDecimal(text,1),2,1)})),global::System.Linq.Enumerable.AsEnumerable(global::Seamless.Linq.Set.Of(0).Select(x2=>new object?[]{(int?)11,"b",(int?)7}))));
-                sql.Insert("dbo","Work",["Id","Code","Stock"],global::System.Linq.Enumerable.Select(global::Seamless.Linq.Set.Of(0).Select(x3=>((int?,string?,decimal?))((int?)20,"c",(decimal?)1.2m)).Union(global::Seamless.Linq.Set.Of(0).Select(x4=>((int?,string?,decimal?))((int?)21,"d",(decimal?)1.9m))), row5=>new object?[]{row5.Item1,row5.Item2,(int?)row5.Item3}));
+                sql.Insert("dbo","Work",["Id","Code","Stock"],global::System.Linq.Enumerable.Concat(global::System.Linq.Enumerable.AsEnumerable(global::System.Linq.Enumerable.Select(global::Seamless.Linq.Set.Of(0), x1=>((int?)10,"a",(int?)((int?)global::Seamless.Database.SqlServer.Functions.SqlArithmetic.Fit(global::Seamless.Database.SqlServer.Functions.ConversionFunctions.StringToDecimal(text,1),2,1))))),global::System.Linq.Enumerable.AsEnumerable(global::System.Linq.Enumerable.Select(global::Seamless.Linq.Set.Of(0), x2=>((int?)11,"b",(int?)7)))));
+                sql.Insert("dbo","Work",["Id","Code","Stock"],global::System.Linq.Enumerable.Select(global::Seamless.Linq.Set.Of(0).Select(x3=>((int?,string?,decimal?))((int?)20,"c",(decimal?)1.2m)).Union(global::Seamless.Linq.Set.Of(0).Select(x4=>((int?,string?,decimal?))((int?)21,"d",(decimal?)1.9m))), row5=>((int?)(row5.Item1),row5.Item2,(int?)row5.Item3)));
                 sql.CommitTransaction();
                 return sql.ReturnStatus;
             }
@@ -561,8 +561,8 @@ namespace CrossProduct{
                 b=sql.LastRowCount;
                 sql.CompleteWrite(t.Insert(["City"],global::System.Linq.Enumerable.Select(t.Rows, x6=>new InsertSetsTRow(x6.City))));
                 c=sql.LastRowCount;
-                sql.Write(new global::Seamless.Database.ResultSet([global::Seamless.Database.ResultColumn.FromSql<int>("A",true,"int",null,null,null,null),global::Seamless.Database.ResultColumn.FromSql<int>("B",true,"int",null,null,null,null),global::Seamless.Database.ResultColumn.FromSql<int>("C",true,"int",null,null,null,null)],global::Seamless.Linq.Set.Of(0).Select(x7=>new object?[]{a,b,c})));
-                sql.Write(new global::Seamless.Database.ResultSet([global::Seamless.Database.ResultColumn.FromSql<string>("City",true,"nvarchar",20,null,null,"SQL_Latin1_General_CP1_CI_AS")],global::System.Linq.Enumerable.Select(t.Rows, x8=>new object?[]{x8.City})));
+                sql.Write(global::Seamless.Database.ResultSet.Of([global::Seamless.Database.ResultColumn.FromSql<int>("A",true,"int",null,null,null,null),global::Seamless.Database.ResultColumn.FromSql<int>("B",true,"int",null,null,null,null),global::Seamless.Database.ResultColumn.FromSql<int>("C",true,"int",null,null,null,null)],global::System.Linq.Enumerable.Select(global::Seamless.Linq.Set.Of(0), x7=>((int?)(a),(int?)(b),(int?)(c)))));
+                sql.Write(global::Seamless.Database.ResultSet.Of([global::Seamless.Database.ResultColumn.FromSql<string>("City",true,"nvarchar",20,null,null,"SQL_Latin1_General_CP1_CI_AS")],global::System.Linq.Enumerable.Select(t.Rows, x8=>x8.City)));
                 return sql.ReturnStatus;
             }
             [global::Seamless.Database.Procedure]
@@ -575,18 +575,18 @@ namespace CrossProduct{
                 int? d=null;
                 int? e=null;
                 sql.BeginTransaction();
-                sql.Insert("dbo","Work",["Id","Code","Stock"],global::System.Linq.Enumerable.Select(q.Database.dbo.Orders.Where(x1=>x1.CustomerId!=null).Select(x1=>((int?,string?,int?))(checked(x1.CustomerId+20),(global::Seamless.Database.SqlServer.Functions.ConversionFunctions.IntegerToUnicodeString((x1.CustomerId),5)is{}v2?"d"+v2:null),(int?)0)), row3=>new object?[]{row3.Item1,row3.Item2,row3.Item3}));
+                sql.Insert("dbo","Work",["Id","Code","Stock"],global::System.Linq.Enumerable.Select(q.Database.dbo.Orders.Where(x1=>x1.CustomerId!=null).Select(x1=>((int?,string?,int?))(checked(x1.CustomerId+20),(global::Seamless.Database.SqlServer.Functions.ConversionFunctions.IntegerToUnicodeString((x1.CustomerId),5)is{}v2?"d"+v2:null),(int?)0)), row3=>((int?)(row3.Item1),row3.Item2,(int?)(row3.Item3))));
                 a=sql.LastRowCount;
-                sql.Insert("dbo","Work",["Id","Code","Amount","Stock"],global::System.Linq.Enumerable.Select(q.Database.dbo.Orders.Where(x4=>x4.Id==1).Select(x4=>((int?,string?,decimal?,int?))((int?)checked(x4.Id+30),"u",(decimal?)x4.Total,(int?)1)).Union(q.Database.dbo.Orders.Where(x5=>x5.Id==1).Select(x5=>((int?,string?,decimal?,int?))(checked(x5.CustomerId+30),"u",(decimal?)x5.Total,(int?)1))), row6=>new object?[]{row6.Item1,row6.Item2,row6.Item3,row6.Item4}));
+                sql.Insert("dbo","Work",["Id","Code","Amount","Stock"],global::System.Linq.Enumerable.Select(q.Database.dbo.Orders.Where(x4=>x4.Id==1).Select(x4=>((int?,string?,decimal?,int?))((int?)checked(x4.Id+30),"u",(decimal?)x4.Total,(int?)1)).Union(q.Database.dbo.Orders.Where(x5=>x5.Id==1).Select(x5=>((int?,string?,decimal?,int?))(checked(x5.CustomerId+30),"u",(decimal?)x5.Total,(int?)1))), row6=>((int?)(row6.Item1),row6.Item2,(decimal?)(row6.Item3),(int?)(row6.Item4))));
                 b=sql.LastRowCount;
-                sql.Insert("dbo","Work",["Id","Code","Stock"],q.Database.dbo.Customers.Select(x7=>new global::System.ValueTuple<int?>((int?)x7.Id)).Intersect(q.Database.dbo.Orders.Select(x8=>new global::System.ValueTuple<int?>(x8.CustomerId))).Select(x9=>new object?[]{checked(x9.Item1+40),(global::Seamless.Database.SqlServer.Functions.ConversionFunctions.IntegerToUnicodeString((x9.Item1),5)is{}v10?"i"+v10:null),(int?)2}));
+                sql.Insert("dbo","Work",["Id","Code","Stock"],global::System.Linq.Enumerable.Select(q.Database.dbo.Customers.Select(x7=>new global::System.ValueTuple<int?>((int?)x7.Id)).Intersect(q.Database.dbo.Orders.Select(x8=>new global::System.ValueTuple<int?>(x8.CustomerId))), x9=>((int?)(checked(x9.Item1+40)),(global::Seamless.Database.SqlServer.Functions.ConversionFunctions.IntegerToUnicodeString((x9.Item1),5)is{}v10?"i"+v10:null),(int?)2)));
                 c=sql.LastRowCount;
-                sql.Insert("dbo","Work",["Id","Code","Stock"],global::System.Linq.Enumerable.Select(q.Database.dbo.Customers.Select(x11=>((int?,string?,int?))((int?)checked(x11.Id+50),("e"+global::Seamless.Database.SqlServer.Functions.ConversionFunctions.IntegerToUnicodeString(((int?)x11.Id),5)),(int?)3)).Except(q.Database.dbo.Orders.Select(x12=>((int?,string?,int?))(checked(x12.CustomerId+50),(global::Seamless.Database.SqlServer.Functions.ConversionFunctions.IntegerToUnicodeString((x12.CustomerId),5)is{}v13?"e"+v13:null),(int?)3))), row14=>new object?[]{row14.Item1,row14.Item2,row14.Item3}));
+                sql.Insert("dbo","Work",["Id","Code","Stock"],global::System.Linq.Enumerable.Select(q.Database.dbo.Customers.Select(x11=>((int?,string?,int?))((int?)checked(x11.Id+50),("e"+global::Seamless.Database.SqlServer.Functions.ConversionFunctions.IntegerToUnicodeString(((int?)x11.Id),5)),(int?)3)).Except(q.Database.dbo.Orders.Select(x12=>((int?,string?,int?))(checked(x12.CustomerId+50),(global::Seamless.Database.SqlServer.Functions.ConversionFunctions.IntegerToUnicodeString((x12.CustomerId),5)is{}v13?"e"+v13:null),(int?)3))), row14=>((int?)(row14.Item1),row14.Item2,(int?)(row14.Item3))));
                 d=sql.LastRowCount;
-                sql.Insert("dbo","Work",["Id","Code","Amount","Stock"],q.Database.dbo.Work.Select(x15=>new object?[]{(int?)checked(x15.Id+100),(x15.Code.ToString()+"x"),(decimal?)x15.Amount,(int?)checked(x15.Stock+1)}));
+                sql.Insert("dbo","Work",["Id","Code","Amount","Stock"],global::System.Linq.Enumerable.Select(q.Database.dbo.Work, x15=>((int?)((int?)checked(x15.Id+100)),(x15.Code.ToString()+"x"),(decimal?)x15.Amount,(int?)((int?)checked(x15.Stock+1)))));
                 e=sql.LastRowCount;
                 sql.CommitTransaction();
-                sql.Write(new global::Seamless.Database.ResultSet([global::Seamless.Database.ResultColumn.FromSql<int>("A",true,"int",null,null,null,null),global::Seamless.Database.ResultColumn.FromSql<int>("B",true,"int",null,null,null,null),global::Seamless.Database.ResultColumn.FromSql<int>("C",true,"int",null,null,null,null),global::Seamless.Database.ResultColumn.FromSql<int>("D",true,"int",null,null,null,null),global::Seamless.Database.ResultColumn.FromSql<int>("E",true,"int",null,null,null,null)],global::Seamless.Linq.Set.Of(0).Select(x16=>new object?[]{a,b,c,d,e})));
+                sql.Write(global::Seamless.Database.ResultSet.Of([global::Seamless.Database.ResultColumn.FromSql<int>("A",true,"int",null,null,null,null),global::Seamless.Database.ResultColumn.FromSql<int>("B",true,"int",null,null,null,null),global::Seamless.Database.ResultColumn.FromSql<int>("C",true,"int",null,null,null,null),global::Seamless.Database.ResultColumn.FromSql<int>("D",true,"int",null,null,null,null),global::Seamless.Database.ResultColumn.FromSql<int>("E",true,"int",null,null,null,null)],global::System.Linq.Enumerable.Select(global::Seamless.Linq.Set.Of(0), x16=>((int?)(a),(int?)(b),(int?)(c),(int?)(d),(int?)(e)))));
                 return sql.ReturnStatus;
             }
             [global::Seamless.Database.Procedure]
@@ -596,13 +596,13 @@ namespace CrossProduct{
                 int? a=null;
                 int? b=null;
                 sql.BeginTransaction();
-                sql.Insert("dbo","Work",["Id","Code","Amount","Stock"],new global::Seamless.Database.ResultSet([global::Seamless.Database.ResultColumn.FromSql<int>("",true,"int",4,null,null,null),global::Seamless.Database.ResultColumn.FromSql<string>("",true,"nvarchar",-1,null,null,"SQL_Latin1_General_CP1_CI_AS"),global::Seamless.Database.ResultColumn.FromSql<decimal>("",true,"decimal",5,9,2,null),global::Seamless.Database.ResultColumn.FromSql<int>("",true,"int",4,null,null,null),global::Seamless.Database.ResultColumn.FromSql<int>("",true,"int",4,null,null,null)],q.Database.dbo.Orders.Where(x1=>x1.CustomerId!=null).Select(x1=>new object?[]{(int?)checked(x1.Id+10),("a"+global::Seamless.Database.SqlServer.Functions.ConversionFunctions.IntegerToUnicodeString(((int?)x1.Id),5)),(decimal?)x1.Total,x1.CustomerId,(int?)x1.Id})).WithSqlOrder(4,(2,true),(4,true)).WithSqlTop(3).Rows);
+                sql.Insert("dbo","Work",["Id","Code","Amount","Stock"],global::Seamless.Database.ResultSet.Of([global::Seamless.Database.ResultColumn.FromSql<int>("",true,"int",4,null,null,null),global::Seamless.Database.ResultColumn.FromSql<string>("",true,"nvarchar",-1,null,null,"SQL_Latin1_General_CP1_CI_AS"),global::Seamless.Database.ResultColumn.FromSql<decimal>("",true,"decimal",5,9,2,null),global::Seamless.Database.ResultColumn.FromSql<int>("",true,"int",4,null,null,null),global::Seamless.Database.ResultColumn.FromSql<int>("",true,"int",4,null,null,null)],global::System.Linq.Enumerable.Select(q.Database.dbo.Orders.Where(x1=>x1.CustomerId!=null), x1=>((int?)((int?)checked(x1.Id+10)),("a"+global::Seamless.Database.SqlServer.Functions.ConversionFunctions.IntegerToUnicodeString(((int?)x1.Id),5)),(decimal?)x1.Total,(int?)(x1.CustomerId),(int?)x1.Id))).WithSqlOrder(row2=>(row2.Item1,row2.Item2,row2.Item3,row2.Item4),(2,true),(4,true)).WithSqlTop(3).Rows);
                 a=sql.LastRowCount;
-                sql.Insert("dbo","Work",["Id","Code","Stock"],new global::Seamless.Database.ResultSet([global::Seamless.Database.ResultColumn.FromSql<int>("",true,"int",4,null,null,null),global::Seamless.Database.ResultColumn.FromSql<string>("",true,"nvarchar",-1,null,null,"SQL_Latin1_General_CP1_CI_AS"),global::Seamless.Database.ResultColumn.FromSql<int>("",true,"int",null,null,null,null),global::Seamless.Database.ResultColumn.FromSql<int>("",true,"int",null,null,null,null),global::Seamless.Database.ResultColumn.FromSql<int>("",true,"int",4,null,null,null)],global::System.Linq.Enumerable.Select(global::Seamless.Database.SqlServer.Functions.SqlTop.Take(global::System.Linq.Enumerable.AsEnumerable(q.Database.dbo.Orders),(long?)count,(x2=>checked(x2.City?.TrimEnd(' ').Length+(x2.CustomerId??5)),false,null),(x2=>(int?)x2.Id,true,null)), x2=>new object?[]{(int?)checked(x2.Id+20),("b"+global::Seamless.Database.SqlServer.Functions.ConversionFunctions.IntegerToUnicodeString(((int?)x2.Id),5)),(int?)1,checked(x2.City?.TrimEnd(' ').Length+(x2.CustomerId??5)),(int?)x2.Id})).WithSqlOrder(3,(3,false),(4,true)).Rows);
+                sql.Insert("dbo","Work",["Id","Code","Stock"],global::Seamless.Database.ResultSet.Of([global::Seamless.Database.ResultColumn.FromSql<int>("",true,"int",4,null,null,null),global::Seamless.Database.ResultColumn.FromSql<string>("",true,"nvarchar",-1,null,null,"SQL_Latin1_General_CP1_CI_AS"),global::Seamless.Database.ResultColumn.FromSql<int>("",true,"int",null,null,null,null),global::Seamless.Database.ResultColumn.FromSql<int>("",true,"int",null,null,null,null),global::Seamless.Database.ResultColumn.FromSql<int>("",true,"int",4,null,null,null)],global::System.Linq.Enumerable.Select(global::Seamless.Database.SqlServer.Functions.SqlTop.Take(global::System.Linq.Enumerable.AsEnumerable(q.Database.dbo.Orders),(long?)count,(x3=>checked(x3.City?.TrimEnd(' ').Length+(x3.CustomerId??5)),false,null),(x3=>(int?)x3.Id,true,null)), x3=>((int?)((int?)checked(x3.Id+20)),("b"+global::Seamless.Database.SqlServer.Functions.ConversionFunctions.IntegerToUnicodeString(((int?)x3.Id),5)),(int?)1,(int?)(checked(x3.City?.TrimEnd(' ').Length+(x3.CustomerId??5))),(int?)x3.Id))).WithSqlOrder(row4=>(row4.Item1,row4.Item2,row4.Item3),(3,false),(4,true)).Rows);
                 b=sql.LastRowCount;
-                sql.Insert("dbo","Work",["Id","Code","Stock"],new global::Seamless.Database.ResultSet([global::Seamless.Database.ResultColumn.FromSql<int>("",true,"int",4,null,null,null),global::Seamless.Database.ResultColumn.FromSql<string>("",true,"nvarchar",-1,null,null,"SQL_Latin1_General_CP1_CI_AS"),global::Seamless.Database.ResultColumn.FromSql<int>("",true,"int",4,null,null,null),global::Seamless.Database.ResultColumn.FromSql<decimal>("",true,"decimal",null,11,2,null)],q.Database.dbo.Orders.Where(x3=>x3.Total!=null).Select(x3=>new object?[]{(int?)checked(x3.Id+30),("c"+global::Seamless.Database.SqlServer.Functions.ConversionFunctions.IntegerToUnicodeString(((int?)x3.Id),5)),(int?)(x3.Total*3),(x3.Total*3)})).WithSqlOrder(3,(3,true)).Rows);
+                sql.Insert("dbo","Work",["Id","Code","Stock"],global::Seamless.Database.ResultSet.Of([global::Seamless.Database.ResultColumn.FromSql<int>("",true,"int",4,null,null,null),global::Seamless.Database.ResultColumn.FromSql<string>("",true,"nvarchar",-1,null,null,"SQL_Latin1_General_CP1_CI_AS"),global::Seamless.Database.ResultColumn.FromSql<int>("",true,"int",4,null,null,null),global::Seamless.Database.ResultColumn.FromSql<decimal>("",true,"decimal",null,11,2,null)],global::System.Linq.Enumerable.Select(q.Database.dbo.Orders.Where(x5=>x5.Total!=null), x5=>((int?)((int?)checked(x5.Id+30)),("c"+global::Seamless.Database.SqlServer.Functions.ConversionFunctions.IntegerToUnicodeString(((int?)x5.Id),5)),(int?)(x5.Total*3),(decimal?)((x5.Total*3))))).WithSqlOrder(row6=>(row6.Item1,row6.Item2,row6.Item3),(3,true)).Rows);
                 sql.CommitTransaction();
-                sql.Write(new global::Seamless.Database.ResultSet([global::Seamless.Database.ResultColumn.FromSql<int>("A",true,"int",null,null,null,null),global::Seamless.Database.ResultColumn.FromSql<int>("B",true,"int",null,null,null,null)],global::Seamless.Linq.Set.Of(0).Select(x4=>new object?[]{a,b})));
+                sql.Write(global::Seamless.Database.ResultSet.Of([global::Seamless.Database.ResultColumn.FromSql<int>("A",true,"int",null,null,null,null),global::Seamless.Database.ResultColumn.FromSql<int>("B",true,"int",null,null,null,null)],global::System.Linq.Enumerable.Select(global::Seamless.Linq.Set.Of(0), x7=>((int?)(a),(int?)(b)))));
                 return sql.ReturnStatus;
             }
             public readonly record struct InsertTopTRow(int? No,int? Id,decimal? Total);
@@ -610,8 +610,8 @@ namespace CrossProduct{
             public static int InsertTop(this global::CrossProduct.dbo.IReader q,global::Seamless.Database.IProcedureExecution sql){
                 sql.SuppressRowCountNotification();
                 var t=new global::Seamless.Database.SqlServer.Functions.TableVariable<InsertTopTRow>(sql,"@t",[global::Seamless.Database.ResultColumn.FromSql<int>("No",false,"int",null,null,null,null),global::Seamless.Database.ResultColumn.FromSql<int>("Id",false,"int",null,null,null,null),global::Seamless.Database.ResultColumn.FromSql<decimal>("Total",true,"decimal",null,9,2,null)],[],[],("No",1,1));
-                sql.CompleteWrite(t.Insert(["Id","Total"],global::System.Linq.Enumerable.Select(new global::Seamless.Database.ResultSet([global::Seamless.Database.ResultColumn.FromSql<int>("",true,"int",null,null,null,null),global::Seamless.Database.ResultColumn.FromSql<decimal>("",true,"decimal",null,9,2,null),global::Seamless.Database.ResultColumn.FromSql<decimal>("",true,"decimal",5,9,2,null),global::Seamless.Database.ResultColumn.FromSql<int>("",true,"int",4,null,null,null)],q.Database.dbo.Orders.Select(x1=>new object?[]{(int?)x1.Id,(decimal?)x1.Total,(decimal?)x1.Total,(int?)x1.Id})).WithSqlOrder(2,(2,true),(3,true)).WithSqlTop(3).Rows, row2=>new InsertTopTRow(null,(int?)row2[0],(decimal?)row2[1]))));
-                sql.Write(new global::Seamless.Database.ResultSet([global::Seamless.Database.ResultColumn.FromSql<int>("No",true,"int",null,null,null,null),global::Seamless.Database.ResultColumn.FromSql<int>("Id",true,"int",null,null,null,null),global::Seamless.Database.ResultColumn.FromSql<decimal>("Total",true,"decimal",null,9,2,null)],global::System.Linq.Enumerable.Select(t.Rows, x3=>new object?[]{x3.No,x3.Id,x3.Total})));
+                sql.CompleteWrite(t.Insert(["Id","Total"],global::System.Linq.Enumerable.Select(global::Seamless.Database.ResultSet.Of([global::Seamless.Database.ResultColumn.FromSql<int>("",true,"int",null,null,null,null),global::Seamless.Database.ResultColumn.FromSql<decimal>("",true,"decimal",null,9,2,null),global::Seamless.Database.ResultColumn.FromSql<decimal>("",true,"decimal",5,9,2,null),global::Seamless.Database.ResultColumn.FromSql<int>("",true,"int",4,null,null,null)],global::System.Linq.Enumerable.Select(q.Database.dbo.Orders, x1=>((int?)x1.Id,(decimal?)x1.Total,(decimal?)x1.Total,(int?)x1.Id))).WithSqlOrder(row2=>(row2.Item1,row2.Item2),(2,true),(3,true)).WithSqlTop(3).Rows, row3=>new InsertTopTRow(null,row3.Item1,row3.Item2))));
+                sql.Write(global::Seamless.Database.ResultSet.Of([global::Seamless.Database.ResultColumn.FromSql<int>("No",true,"int",null,null,null,null),global::Seamless.Database.ResultColumn.FromSql<int>("Id",true,"int",null,null,null,null),global::Seamless.Database.ResultColumn.FromSql<decimal>("Total",true,"decimal",null,9,2,null)],global::System.Linq.Enumerable.Select(t.Rows, x4=>((int?)(x4.No),(int?)(x4.Id),(decimal?)(x4.Total)))));
                 return sql.ReturnStatus;
             }
             [global::Seamless.Database.SqlName("StockItems")]
@@ -638,9 +638,9 @@ namespace CrossProduct{
             public static int MergeBreaks(this global::CrossProduct.dbo.IReader q,global::Seamless.Database.IProcedureExecution sql,int? kind){
                 sql.SuppressRowCountNotification();
                 int? n=null;
-                sql.Merge<global::CrossProduct.Tables.dbo.Work>("dbo","Work").Using(global::Seamless.Linq.Set.Of(0).Select(x3=>((int?,int?,string?,int?,object))((int?)1,(int?)2,"two",(int?)30,(object)(127,x3))).Union(global::Seamless.Linq.Set.Of(0).Select(x4=>((int?,int?,string?,int?,object))((int?)1,(int?)8,"x",(int?)1,(object)(128,x4)))).Union(global::Seamless.Linq.Set.Of(0).Select(x5=>((int?,int?,string?,int?,object))((int?)1,(int?)8,"x",(int?)1,(object)(64,x5)))).Union(global::Seamless.Linq.Set.Of(0).Select(x6=>((int?,int?,string?,int?,object))((int?)2,(int?)2,"two",(int?)30,(object)(32,x6)))).Union(global::Seamless.Linq.Set.Of(0).Select(x7=>((int?,int?,string?,int?,object))((int?)2,(int?)9,"one",(int?)1,(object)(16,x7)))).Union(global::Seamless.Linq.Set.Of(0).Select(x8=>((int?,int?,string?,int?,object))((int?)3,(int?)2,"two",(int?)30,(object)(8,x8)))).Union(global::Seamless.Linq.Set.Of(0).Select(x9=>((int?,int?,string?,int?,object))((int?)3,(int?)9,"y",(int?)-1,(object)(4,x9)))).Union(global::Seamless.Linq.Set.Of(0).Select(x10=>((int?,int?,string?,int?,object))((int?)4,(int?)2,"two",(int?)30,(object)(2,x10)))).Where(x11=>x11.Item1!=null&&x11.Item1==kind).Select(x11=>((int?,string?,int?,object))(x11.Item2,x11.Item3,x11.Item4,(object)(0,x11))), row1=>(int?)row1.Id, item2=>item2.Item1,(row1, item2)=>row1.Id==item2.Item1).WhenMatched().Update((nameof(global::CrossProduct.Tables.dbo.Work.Stock),(row1, item2)=>item2.Item3)).WhenNotMatched().Insert(["Id","Code","Stock"], item2=>[item2.Item1,item2.Item2,item2.Item3]).WhenNotMatchedBySource(row1=>kind==4).Delete().Execute();
+                sql.Merge<global::CrossProduct.Tables.dbo.Work>("dbo","Work").Using(global::System.Linq.Enumerable.Select(global::System.Linq.Enumerable.Where(global::System.Linq.Enumerable.Concat(global::System.Linq.Enumerable.Concat(global::System.Linq.Enumerable.Concat(global::System.Linq.Enumerable.Concat(global::System.Linq.Enumerable.Concat(global::System.Linq.Enumerable.Concat(global::System.Linq.Enumerable.Concat(global::System.Linq.Enumerable.AsEnumerable(global::System.Linq.Enumerable.Select(global::Seamless.Linq.Set.Of(0), x3=>((int?,int?,string?,int?))((int?)1,(int?)2,"two",(int?)30))),global::System.Linq.Enumerable.AsEnumerable(global::System.Linq.Enumerable.Select(global::Seamless.Linq.Set.Of(0), x4=>((int?,int?,string?,int?))((int?)1,(int?)8,"x",(int?)1)))),global::System.Linq.Enumerable.AsEnumerable(global::System.Linq.Enumerable.Select(global::Seamless.Linq.Set.Of(0), x5=>((int?,int?,string?,int?))((int?)1,(int?)8,"x",(int?)1)))),global::System.Linq.Enumerable.AsEnumerable(global::System.Linq.Enumerable.Select(global::Seamless.Linq.Set.Of(0), x6=>((int?,int?,string?,int?))((int?)2,(int?)2,"two",(int?)30)))),global::System.Linq.Enumerable.AsEnumerable(global::System.Linq.Enumerable.Select(global::Seamless.Linq.Set.Of(0), x7=>((int?,int?,string?,int?))((int?)2,(int?)9,"one",(int?)1)))),global::System.Linq.Enumerable.AsEnumerable(global::System.Linq.Enumerable.Select(global::Seamless.Linq.Set.Of(0), x8=>((int?,int?,string?,int?))((int?)3,(int?)2,"two",(int?)30)))),global::System.Linq.Enumerable.AsEnumerable(global::System.Linq.Enumerable.Select(global::Seamless.Linq.Set.Of(0), x9=>((int?,int?,string?,int?))((int?)3,(int?)9,"y",(int?)-1)))),global::System.Linq.Enumerable.AsEnumerable(global::System.Linq.Enumerable.Select(global::Seamless.Linq.Set.Of(0), x10=>((int?,int?,string?,int?))((int?)4,(int?)2,"two",(int?)30)))), x11=>x11.Item1!=null&&x11.Item1==kind), x11=>((int?,string?,int?))(x11.Item2,x11.Item3,x11.Item4)), row1=>(int?)row1.Id, item2=>item2.Item1,(row1, item2)=>row1.Id==item2.Item1).WhenMatched().Update((nameof(global::CrossProduct.Tables.dbo.Work.Stock),(row1, item2)=>item2.Item3)).WhenNotMatched().Insert(["Id","Code","Stock"], item2=>((int?)(item2.Item1),item2.Item2,(int?)(item2.Item3))).WhenNotMatchedBySource(row1=>kind==4).Delete().Execute();
                 n=sql.LastRowCount;
-                sql.Write(new global::Seamless.Database.ResultSet([global::Seamless.Database.ResultColumn.FromSql<int>("Changed",true,"int",null,null,null,null)],global::Seamless.Linq.Set.Of(0).Select(x12=>new object?[]{n})));
+                sql.Write(global::Seamless.Database.ResultSet.Of([global::Seamless.Database.ResultColumn.FromSql<int>("Changed",true,"int",null,null,null,null)],global::System.Linq.Enumerable.Select(global::Seamless.Linq.Set.Of(0), x12=>(int?)(n))));
                 return sql.ReturnStatus;
             }
             [global::Seamless.Database.Procedure]
@@ -650,54 +650,54 @@ namespace CrossProduct{
                 sql.Merge<global::CrossProduct.Tables.dbo.Work>("dbo","Work").Using(q.Database.dbo.Orders.Where(x3=>x3.CustomerId!=null).GroupBy(x3=>x3.CustomerId).Select(g4=>{
                     var f5=global::System.Linq.Enumerable.First(g4);
                     return((int?,decimal?,int?))(f5.CustomerId,(global::Seamless.Database.SqlServer.Functions.AggregateFunctions.Sum(global::System.Linq.Enumerable.Select(g4, y6=>(decimal?)y6.Total))),((int?)global::System.Linq.Enumerable.Count(g4)));
-                }), row1=>(int?)row1.Id, item2=>item2.Item1,(row1, item2)=>row1.Id==item2.Item1).WhenMatched().Update((nameof(global::CrossProduct.Tables.dbo.Work.Amount),(row1, item2)=>global::Seamless.Database.SqlServer.Functions.SqlArithmetic.Fit((decimal?)(item2.Item2),9,2)),(nameof(global::CrossProduct.Tables.dbo.Work.Stock),(row1, item2)=>checked(row1.Stock+item2.Item3))).WhenNotMatched().Insert(["Id","Code","Amount","Stock"], item2=>[item2.Item1,"new",global::Seamless.Database.SqlServer.Functions.SqlArithmetic.Fit((decimal?)(item2.Item2),9,2),item2.Item3]).Execute();
+                }), row1=>(int?)row1.Id, item2=>item2.Item1,(row1, item2)=>row1.Id==item2.Item1).WhenMatched().Update((nameof(global::CrossProduct.Tables.dbo.Work.Amount),(row1, item2)=>global::Seamless.Database.SqlServer.Functions.SqlArithmetic.Fit((decimal?)(item2.Item2),9,2)),(nameof(global::CrossProduct.Tables.dbo.Work.Stock),(row1, item2)=>checked(row1.Stock+item2.Item3))).WhenNotMatched().Insert(["Id","Code","Amount","Stock"], item2=>((int?)(item2.Item1),"new",(decimal?)(global::Seamless.Database.SqlServer.Functions.SqlArithmetic.Fit((decimal?)(item2.Item2),9,2)),(int?)(item2.Item3))).Execute();
                 n=sql.LastRowCount;
-                sql.Write(new global::Seamless.Database.ResultSet([global::Seamless.Database.ResultColumn.FromSql<int>("Changed",true,"int",null,null,null,null)],global::Seamless.Linq.Set.Of(0).Select(x7=>new object?[]{n})));
+                sql.Write(global::Seamless.Database.ResultSet.Of([global::Seamless.Database.ResultColumn.FromSql<int>("Changed",true,"int",null,null,null,null)],global::System.Linq.Enumerable.Select(global::Seamless.Linq.Set.Of(0), x7=>(int?)(n))));
                 return sql.ReturnStatus;
             }
             [global::Seamless.Database.Procedure]
             public static int MergeLeftOver(this global::CrossProduct.dbo.IReader q,global::Seamless.Database.IProcedureExecution sql,int? id){
                 sql.SuppressRowCountNotification();
                 int? n=null;
-                sql.Merge<global::CrossProduct.Tables.dbo.Work>("dbo","Work").Using(q.Database.dbo.Orders.Where(x3=>x3.Id==id).Select(x3=>((int?,object))((int?)x3.Id,(object)(0,x3))), row1=>(int?)row1.Id, item2=>item2.Item1,(row1, item2)=>row1.Id==item2.Item1).WhenNotMatchedBySource(row1=>row1.Stock<5).Update((nameof(global::CrossProduct.Tables.dbo.Work.Stock), row1=>(int?)checked(row1.Stock+100))).Execute();
+                sql.Merge<global::CrossProduct.Tables.dbo.Work>("dbo","Work").Using(global::System.Linq.Enumerable.Select(q.Database.dbo.Orders.Where(x3=>x3.Id==id), x3=>new global::System.ValueTuple<int?>((int?)x3.Id)), row1=>(int?)row1.Id, item2=>item2.Item1,(row1, item2)=>row1.Id==item2.Item1).WhenNotMatchedBySource(row1=>row1.Stock<5).Update((nameof(global::CrossProduct.Tables.dbo.Work.Stock), row1=>(int?)checked(row1.Stock+100))).Execute();
                 n=sql.LastRowCount;
-                sql.Write(new global::Seamless.Database.ResultSet([global::Seamless.Database.ResultColumn.FromSql<int>("Changed",true,"int",null,null,null,null)],global::Seamless.Linq.Set.Of(0).Select(x4=>new object?[]{n})));
+                sql.Write(global::Seamless.Database.ResultSet.Of([global::Seamless.Database.ResultColumn.FromSql<int>("Changed",true,"int",null,null,null,null)],global::System.Linq.Enumerable.Select(global::Seamless.Linq.Set.Of(0), x4=>(int?)(n))));
                 return sql.ReturnStatus;
             }
             [global::Seamless.Database.Procedure]
             public static int MergeMovesKeys(this global::CrossProduct.dbo.IReader q,global::Seamless.Database.IProcedureExecution sql){
                 sql.SuppressRowCountNotification();
                 int? n=null;
-                sql.Merge<global::CrossProduct.Tables.dbo.Work>("dbo","Work").Using(global::Seamless.Linq.Set.Of(0).Select(x3=>((int?,int?,object))((int?)1,(int?)2,(object)(1,x3))).Union(global::Seamless.Linq.Set.Of(0).Select(x4=>((int?,int?,object))((int?)2,(int?)1,(object)(2,x4)))), row1=>(int?)row1.Id, item2=>item2.Item1,(row1, item2)=>row1.Id==item2.Item1).WhenMatched().Update((nameof(global::CrossProduct.Tables.dbo.Work.Id),(row1, item2)=>item2.Item2)).Execute();
+                sql.Merge<global::CrossProduct.Tables.dbo.Work>("dbo","Work").Using(global::System.Linq.Enumerable.Concat(global::System.Linq.Enumerable.AsEnumerable(global::System.Linq.Enumerable.Select(global::Seamless.Linq.Set.Of(0), x3=>((int?,int?))((int?)1,(int?)2))),global::System.Linq.Enumerable.AsEnumerable(global::System.Linq.Enumerable.Select(global::Seamless.Linq.Set.Of(0), x4=>((int?,int?))((int?)2,(int?)1)))), row1=>(int?)row1.Id, item2=>item2.Item1,(row1, item2)=>row1.Id==item2.Item1).WhenMatched().Update((nameof(global::CrossProduct.Tables.dbo.Work.Id),(row1, item2)=>item2.Item2)).Execute();
                 n=sql.LastRowCount;
-                sql.Write(new global::Seamless.Database.ResultSet([global::Seamless.Database.ResultColumn.FromSql<int>("Changed",true,"int",null,null,null,null)],global::Seamless.Linq.Set.Of(0).Select(x5=>new object?[]{n})));
+                sql.Write(global::Seamless.Database.ResultSet.Of([global::Seamless.Database.ResultColumn.FromSql<int>("Changed",true,"int",null,null,null,null)],global::System.Linq.Enumerable.Select(global::Seamless.Linq.Set.Of(0), x5=>(int?)(n))));
                 return sql.ReturnStatus;
             }
             [global::Seamless.Database.Procedure]
             public static int MergeNarrowed(this global::CrossProduct.dbo.IReader q,global::Seamless.Database.IProcedureExecution sql){
                 sql.SuppressRowCountNotification();
                 int? n=null;
-                sql.Merge<global::CrossProduct.Tables.dbo.Work>("dbo","Work").Using(global::Seamless.Linq.Set.Of(0).Select(x3=>((int?,int?,object))((int?)2,(int?)7,(object)(3,x3))).Union(global::Seamless.Linq.Set.Of(0).Select(x4=>((int?,int?,object))((int?)2,(int?)8,(object)(4,x4)))).Union(global::Seamless.Linq.Set.Of(0).Select(x5=>((int?,int?,object))((int?)3,(int?)1,(object)(2,x5)))), row1=>(int?)row1.Id, item2=>item2.Item1,(row1, item2)=>row1.Id==item2.Item1).WhenMatched((row1, item2)=>item2.Item2>7).Update((nameof(global::CrossProduct.Tables.dbo.Work.Stock),(row1, item2)=>item2.Item2)).Execute();
+                sql.Merge<global::CrossProduct.Tables.dbo.Work>("dbo","Work").Using(global::System.Linq.Enumerable.Concat(global::System.Linq.Enumerable.Concat(global::System.Linq.Enumerable.AsEnumerable(global::System.Linq.Enumerable.Select(global::Seamless.Linq.Set.Of(0), x3=>((int?,int?))((int?)2,(int?)7))),global::System.Linq.Enumerable.AsEnumerable(global::System.Linq.Enumerable.Select(global::Seamless.Linq.Set.Of(0), x4=>((int?,int?))((int?)2,(int?)8)))),global::System.Linq.Enumerable.AsEnumerable(global::System.Linq.Enumerable.Select(global::Seamless.Linq.Set.Of(0), x5=>((int?,int?))((int?)3,(int?)1)))), row1=>(int?)row1.Id, item2=>item2.Item1,(row1, item2)=>row1.Id==item2.Item1).WhenMatched((row1, item2)=>item2.Item2>7).Update((nameof(global::CrossProduct.Tables.dbo.Work.Stock),(row1, item2)=>item2.Item2)).Execute();
                 n=sql.LastRowCount;
-                sql.Write(new global::Seamless.Database.ResultSet([global::Seamless.Database.ResultColumn.FromSql<int>("Changed",true,"int",null,null,null,null)],global::Seamless.Linq.Set.Of(0).Select(x6=>new object?[]{n})));
+                sql.Write(global::Seamless.Database.ResultSet.Of([global::Seamless.Database.ResultColumn.FromSql<int>("Changed",true,"int",null,null,null,null)],global::System.Linq.Enumerable.Select(global::Seamless.Linq.Set.Of(0), x6=>(int?)(n))));
                 return sql.ReturnStatus;
             }
             [global::Seamless.Database.Procedure]
             public static int MergeNothing(this global::CrossProduct.dbo.IReader q,global::Seamless.Database.IProcedureExecution sql){
                 sql.SuppressRowCountNotification();
                 int? n=null;
-                sql.Merge<global::CrossProduct.Tables.dbo.Work>("dbo","Work").Using(q.Database.dbo.Orders.Where(x3=>x3.Id>3).Select(x3=>((int?,object))((int?)x3.Id,(object)(0,x3))), row1=>(int?)row1.Id, item2=>item2.Item1,(row1, item2)=>row1.Id==item2.Item1).WhenMatched().Delete().Execute();
+                sql.Merge<global::CrossProduct.Tables.dbo.Work>("dbo","Work").Using(global::System.Linq.Enumerable.Select(q.Database.dbo.Orders.Where(x3=>x3.Id>3), x3=>new global::System.ValueTuple<int?>((int?)x3.Id)), row1=>(int?)row1.Id, item2=>item2.Item1,(row1, item2)=>row1.Id==item2.Item1).WhenMatched().Delete().Execute();
                 n=sql.LastRowCount;
-                sql.Write(new global::Seamless.Database.ResultSet([global::Seamless.Database.ResultColumn.FromSql<int>("Changed",true,"int",null,null,null,null)],global::Seamless.Linq.Set.Of(0).Select(x4=>new object?[]{n})));
+                sql.Write(global::Seamless.Database.ResultSet.Of([global::Seamless.Database.ResultColumn.FromSql<int>("Changed",true,"int",null,null,null,null)],global::System.Linq.Enumerable.Select(global::Seamless.Linq.Set.Of(0), x4=>(int?)(n))));
                 return sql.ReturnStatus;
             }
             [global::Seamless.Database.Procedure]
             public static int MergeNulls(this global::CrossProduct.dbo.IReader q,global::Seamless.Database.IProcedureExecution sql){
                 sql.SuppressRowCountNotification();
                 int? n=null;
-                sql.Merge<global::CrossProduct.Tables.dbo.Work>("dbo","Work").Using(global::Seamless.Linq.Set.Of(0).Select(x3=>((int?,decimal?,object))((int?)4,(decimal?)null,(object)(1,x3))).Union(global::Seamless.Linq.Set.Of(0).Select(x4=>((int?,decimal?,object))((int?)5,(decimal?)10.50m,(object)(2,x4)))), row1=>(decimal?)row1.Amount, item2=>item2.Item2,(row1, item2)=>row1.Amount!=null&&row1.Amount==item2.Item2).WhenMatched().Update((nameof(global::CrossProduct.Tables.dbo.Work.Stock),(row1, item2)=>(int?)50)).WhenNotMatched().Insert(["Id","Code","Amount","Stock"], item2=>[item2.Item1,(string?)(global::Seamless.Database.SqlServer.Functions.StringFunctions.Concat("n",item2.Item1?.ToString(global::System.Globalization.CultureInfo.InvariantCulture))),item2.Item2,(int?)1]).Execute();
+                sql.Merge<global::CrossProduct.Tables.dbo.Work>("dbo","Work").Using(global::System.Linq.Enumerable.Concat(global::System.Linq.Enumerable.AsEnumerable(global::System.Linq.Enumerable.Select(global::Seamless.Linq.Set.Of(0), x3=>((int?,decimal?))((int?)4,(decimal?)null))),global::System.Linq.Enumerable.AsEnumerable(global::System.Linq.Enumerable.Select(global::Seamless.Linq.Set.Of(0), x4=>((int?,decimal?))((int?)5,(decimal?)10.50m)))), row1=>(decimal?)row1.Amount, item2=>item2.Item2,(row1, item2)=>row1.Amount!=null&&row1.Amount==item2.Item2).WhenMatched().Update((nameof(global::CrossProduct.Tables.dbo.Work.Stock),(row1, item2)=>(int?)50)).WhenNotMatched().Insert(["Id","Code","Amount","Stock"], item2=>((int?)(item2.Item1),(string?)(global::Seamless.Database.SqlServer.Functions.StringFunctions.Concat("n",item2.Item1?.ToString(global::System.Globalization.CultureInfo.InvariantCulture))),(decimal?)(item2.Item2),(int?)1)).Execute();
                 n=sql.LastRowCount;
-                sql.Write(new global::Seamless.Database.ResultSet([global::Seamless.Database.ResultColumn.FromSql<int>("Changed",true,"int",null,null,null,null)],global::Seamless.Linq.Set.Of(0).Select(x5=>new object?[]{n})));
+                sql.Write(global::Seamless.Database.ResultSet.Of([global::Seamless.Database.ResultColumn.FromSql<int>("Changed",true,"int",null,null,null,null)],global::System.Linq.Enumerable.Select(global::Seamless.Linq.Set.Of(0), x5=>(int?)(n))));
                 return sql.ReturnStatus;
             }
             [global::Seamless.Database.Procedure]
@@ -705,24 +705,24 @@ namespace CrossProduct{
                 sql.SuppressRowCountNotification();
                 int? n=null;
                 sql.DeleteWhere("dbo","Journal",(global::CrossProduct.Tables.dbo.Journal row1)=>true);
-                sql.Merge<global::CrossProduct.Tables.dbo.Work>("dbo","Work").Using(global::Seamless.Linq.Set.Of(0).Select(x4=>((int?,string?,int?,object))((int?)1,"one",(int?)0,(object)(3,x4))).Union(global::Seamless.Linq.Set.Of(0).Select(x5=>((int?,string?,int?,object))((int?)2,"two",(int?)20,(object)(4,x5)))).Union(global::Seamless.Linq.Set.Of(0).Select(x6=>((int?,string?,int?,object))((int?)4,"four",(int?)40,(object)(2,x6)))), row2=>(int?)row2.Id, item3=>item3.Item1,(row2, item3)=>row2.Id==item3.Item1).WhenMatched((row2, item3)=>item3.Item3==0).Delete().WhenMatched().Update((nameof(global::CrossProduct.Tables.dbo.Work.Stock),(row2, item3)=>item3.Item3)).WhenNotMatched().Insert(["Id","Code","Stock"], item3=>[item3.Item1,item3.Item2,item3.Item3]).WhenNotMatchedBySource().Delete().Execute();
+                sql.Merge<global::CrossProduct.Tables.dbo.Work>("dbo","Work").Using(global::System.Linq.Enumerable.Concat(global::System.Linq.Enumerable.Concat(global::System.Linq.Enumerable.AsEnumerable(global::System.Linq.Enumerable.Select(global::Seamless.Linq.Set.Of(0), x4=>((int?,string?,int?))((int?)1,"one",(int?)0))),global::System.Linq.Enumerable.AsEnumerable(global::System.Linq.Enumerable.Select(global::Seamless.Linq.Set.Of(0), x5=>((int?,string?,int?))((int?)2,"two",(int?)20)))),global::System.Linq.Enumerable.AsEnumerable(global::System.Linq.Enumerable.Select(global::Seamless.Linq.Set.Of(0), x6=>((int?,string?,int?))((int?)4,"four",(int?)40)))), row2=>(int?)row2.Id, item3=>item3.Item1,(row2, item3)=>row2.Id==item3.Item1).WhenMatched((row2, item3)=>item3.Item3==0).Delete().WhenMatched().Update((nameof(global::CrossProduct.Tables.dbo.Work.Stock),(row2, item3)=>item3.Item3)).WhenNotMatched().Insert(["Id","Code","Stock"], item3=>((int?)(item3.Item1),item3.Item2,(int?)(item3.Item3))).WhenNotMatchedBySource().Delete().Execute();
                 n=sql.LastRowCount;
-                sql.Write(new global::Seamless.Database.ResultSet([global::Seamless.Database.ResultColumn.FromSql<int>("Changed",true,"int",null,null,null,null)],global::Seamless.Linq.Set.Of(0).Select(x7=>new object?[]{n})));
+                sql.Write(global::Seamless.Database.ResultSet.Of([global::Seamless.Database.ResultColumn.FromSql<int>("Changed",true,"int",null,null,null,null)],global::System.Linq.Enumerable.Select(global::Seamless.Linq.Set.Of(0), x7=>(int?)(n))));
                 return sql.ReturnStatus;
             }
             [global::Seamless.Database.Procedure]
             public static int MergeSameTable(this global::CrossProduct.dbo.IReader q,global::Seamless.Database.IProcedureExecution sql){
                 sql.SuppressRowCountNotification();
                 int? n=null;
-                sql.Merge<global::CrossProduct.Tables.dbo.Work>("dbo","Work").Using(q.Database.dbo.Work.Select(x3=>((int?,int?,object))((int?)checked(x3.Id+1),(int?)x3.Stock,(object)(0,x3))), row1=>(int?)row1.Id, item2=>item2.Item1,(row1, item2)=>row1.Id==item2.Item1).WhenMatched().Update((nameof(global::CrossProduct.Tables.dbo.Work.Stock),(row1, item2)=>checked(row1.Stock*10+item2.Item2))).WhenNotMatched().Insert(["Id","Code","Stock"], item2=>[item2.Item1,"last",item2.Item2]).Execute();
+                sql.Merge<global::CrossProduct.Tables.dbo.Work>("dbo","Work").Using(global::System.Linq.Enumerable.Select(q.Database.dbo.Work, x3=>((int?,int?))((int?)checked(x3.Id+1),(int?)x3.Stock)), row1=>(int?)row1.Id, item2=>item2.Item1,(row1, item2)=>row1.Id==item2.Item1).WhenMatched().Update((nameof(global::CrossProduct.Tables.dbo.Work.Stock),(row1, item2)=>checked(row1.Stock*10+item2.Item2))).WhenNotMatched().Insert(["Id","Code","Stock"], item2=>((int?)(item2.Item1),"last",(int?)(item2.Item2))).Execute();
                 n=sql.LastRowCount;
-                sql.Write(new global::Seamless.Database.ResultSet([global::Seamless.Database.ResultColumn.FromSql<int>("Changed",true,"int",null,null,null,null)],global::Seamless.Linq.Set.Of(0).Select(x4=>new object?[]{n})));
+                sql.Write(global::Seamless.Database.ResultSet.Of([global::Seamless.Database.ResultColumn.FromSql<int>("Changed",true,"int",null,null,null,null)],global::System.Linq.Enumerable.Select(global::Seamless.Linq.Set.Of(0), x4=>(int?)(n))));
                 return sql.ReturnStatus;
             }
             [global::Seamless.Database.Procedure]
             public static int MergeSwap(this global::CrossProduct.dbo.IReader q,global::Seamless.Database.IProcedureExecution sql){
                 sql.SuppressRowCountNotification();
-                sql.Merge<global::CrossProduct.Tables.dbo.Work>("dbo","Work").Using(global::Seamless.Linq.Set.Of(0).Select(x3=>((int?,string?,object))((int?)1,"two",(object)(1,x3))).Union(global::Seamless.Linq.Set.Of(0).Select(x4=>((int?,string?,object))((int?)2,"one",(object)(2,x4)))), row1=>(int?)row1.Id, item2=>item2.Item1,(row1, item2)=>row1.Id==item2.Item1).WhenMatched().Update((nameof(global::CrossProduct.Tables.dbo.Work.Code),(row1, item2)=>item2.Item2)).Execute();
+                sql.Merge<global::CrossProduct.Tables.dbo.Work>("dbo","Work").Using(global::System.Linq.Enumerable.Concat(global::System.Linq.Enumerable.AsEnumerable(global::System.Linq.Enumerable.Select(global::Seamless.Linq.Set.Of(0), x3=>((int?,string?))((int?)1,"two"))),global::System.Linq.Enumerable.AsEnumerable(global::System.Linq.Enumerable.Select(global::Seamless.Linq.Set.Of(0), x4=>((int?,string?))((int?)2,"one")))), row1=>(int?)row1.Id, item2=>item2.Item1,(row1, item2)=>row1.Id==item2.Item1).WhenMatched().Update((nameof(global::CrossProduct.Tables.dbo.Work.Code),(row1, item2)=>item2.Item2)).Execute();
                 return sql.ReturnStatus;
             }
             [global::Seamless.Database.Procedure]
@@ -730,9 +730,9 @@ namespace CrossProduct{
                 sql.SuppressRowCountNotification();
                 city=global::Seamless.Database.SqlServer.Functions.SqlVariable.NVarChar(city,20);
                 int? n=null;
-                sql.Merge<global::CrossProduct.Tables.dbo.Work>("dbo","Work").Using(q.Database.dbo.Orders, row1=>(int?)row1.Id, item2=>(int?)item2.Id,(row1, item2)=>item2.Id==row1.Id&&item2.CustomerId==1).WhenMatched((row1, item2)=>global::System.Linq.Enumerable.Any(q.Database.dbo.Journal.Where(x3=>x3.WorkId==row1.Id&&x3.Id==item2.Id))).Update((nameof(global::CrossProduct.Tables.dbo.Work.Amount),(row1, item2)=>global::Seamless.Database.SqlServer.Functions.SqlArithmetic.Fit((decimal?)((row1.Amount+item2.Total)),9,2)),(nameof(global::CrossProduct.Tables.dbo.Work.Code),(row1, item2)=>item2.City)).WhenMatched((row1, item2)=>item2.City!=null&&string.Compare(item2.City.TrimEnd(' '),(city)?.TrimEnd(' '),global::CrossProduct.TextRules.Culture,global::CrossProduct.TextRules.Options)==0).Delete().WhenNotMatched(item2=>item2.City!=null&&string.Compare(item2.City.TrimEnd(' '),(city)?.TrimEnd(' '),global::CrossProduct.TextRules.Culture,global::CrossProduct.TextRules.Options)==0).Insert(["Id","Code","Stock"], item2=>[(int?)checked(item2.Id+100),(string?)(global::Seamless.Database.SqlServer.Functions.StringFunctions.Concat(item2.City,item2.Id.ToString(global::System.Globalization.CultureInfo.InvariantCulture))),(((int?)global::System.Linq.Enumerable.Count(q.Database.dbo.Orders.Where(x4=>x4.CustomerId!=null&&x4.CustomerId==item2.CustomerId))))]).WhenNotMatchedBySource(row1=>row1.Stock==((global::System.Linq.Enumerable.Min(global::System.Linq.Enumerable.Select(q.Database.dbo.Work, y6=>(int?)y6.Stock))))).Update((nameof(global::CrossProduct.Tables.dbo.Work.Code), row1=>"least")).Execute();
+                sql.Merge<global::CrossProduct.Tables.dbo.Work>("dbo","Work").Using(q.Database.dbo.Orders, row1=>(int?)row1.Id, item2=>(int?)item2.Id,(row1, item2)=>item2.Id==row1.Id&&item2.CustomerId==1).WhenMatched((row1, item2)=>global::System.Linq.Enumerable.Any(q.Database.dbo.Journal.Where(x3=>x3.WorkId==row1.Id&&x3.Id==item2.Id))).Update((nameof(global::CrossProduct.Tables.dbo.Work.Amount),(row1, item2)=>global::Seamless.Database.SqlServer.Functions.SqlArithmetic.Fit((decimal?)((row1.Amount+item2.Total)),9,2)),(nameof(global::CrossProduct.Tables.dbo.Work.Code),(row1, item2)=>item2.City)).WhenMatched((row1, item2)=>item2.City!=null&&string.Compare(item2.City.TrimEnd(' '),(city)?.TrimEnd(' '),global::CrossProduct.TextRules.Culture,global::CrossProduct.TextRules.Options)==0).Delete().WhenNotMatched(item2=>item2.City!=null&&string.Compare(item2.City.TrimEnd(' '),(city)?.TrimEnd(' '),global::CrossProduct.TextRules.Culture,global::CrossProduct.TextRules.Options)==0).Insert(["Id","Code","Stock"], item2=>((int?)((int?)checked(item2.Id+100)),(string?)(global::Seamless.Database.SqlServer.Functions.StringFunctions.Concat(item2.City,item2.Id.ToString(global::System.Globalization.CultureInfo.InvariantCulture))),(int?)((((int?)global::System.Linq.Enumerable.Count(q.Database.dbo.Orders.Where(x4=>x4.CustomerId!=null&&x4.CustomerId==item2.CustomerId))))))).WhenNotMatchedBySource(row1=>row1.Stock==((global::System.Linq.Enumerable.Min(global::System.Linq.Enumerable.Select(q.Database.dbo.Work, y6=>(int?)y6.Stock))))).Update((nameof(global::CrossProduct.Tables.dbo.Work.Code), row1=>"least")).Execute();
                 n=sql.LastRowCount;
-                sql.Write(new global::Seamless.Database.ResultSet([global::Seamless.Database.ResultColumn.FromSql<int>("Changed",true,"int",null,null,null,null)],global::Seamless.Linq.Set.Of(0).Select(x7=>new object?[]{n})));
+                sql.Write(global::Seamless.Database.ResultSet.Of([global::Seamless.Database.ResultColumn.FromSql<int>("Changed",true,"int",null,null,null,null)],global::System.Linq.Enumerable.Select(global::Seamless.Linq.Set.Of(0), x7=>(int?)(n))));
                 return sql.ReturnStatus;
             }
             public readonly record struct MergeTempAddRow(int? Id,int? Extra);
@@ -745,18 +745,18 @@ namespace CrossProduct{
                 sql.Merge<global::CrossProduct.Tables.dbo.Work>("dbo","Work").Using(global::System.Linq.Enumerable.Select(global::System.Linq.Enumerable.Join(add.Rows,q.Database.dbo.Orders.GroupBy(x6=>x6.CustomerId).Select(g7=>{
                     var f8=global::System.Linq.Enumerable.First(g7);
                     return((int?,int?))(f8.CustomerId,((int?)global::System.Linq.Enumerable.Count(g7)));
-                }), l3=>l3.Id, r4=>r4.Item1,(l9, r10)=>(l9,r10)), x11=>((int?,int?))(x11.Item1.Id,checked(x11.Item1.Extra+x11.Item2.Item2))), row1=>(int?)row1.Id, item2=>item2.Item1,(row1, item2)=>row1.Id==item2.Item1).WhenMatched().Update((nameof(global::CrossProduct.Tables.dbo.Work.Stock),(row1, item2)=>checked(row1.Stock+item2.Item2))).WhenNotMatched().Insert(["Id","Code","Stock"], item2=>[item2.Item1,"new",item2.Item2]).Execute();
+                }), l3=>l3.Id, r4=>r4.Item1,(l9, r10)=>(l9,r10)), x11=>((int?,int?))(x11.Item1.Id,checked(x11.Item1.Extra+x11.Item2.Item2))), row1=>(int?)row1.Id, item2=>item2.Item1,(row1, item2)=>row1.Id==item2.Item1).WhenMatched().Update((nameof(global::CrossProduct.Tables.dbo.Work.Stock),(row1, item2)=>checked(row1.Stock+item2.Item2))).WhenNotMatched().Insert(["Id","Code","Stock"], item2=>((int?)(item2.Item1),"new",(int?)(item2.Item2))).Execute();
                 n=sql.LastRowCount;
-                sql.Write(new global::Seamless.Database.ResultSet([global::Seamless.Database.ResultColumn.FromSql<int>("Changed",true,"int",null,null,null,null)],global::Seamless.Linq.Set.Of(0).Select(x12=>new object?[]{n})));
+                sql.Write(global::Seamless.Database.ResultSet.Of([global::Seamless.Database.ResultColumn.FromSql<int>("Changed",true,"int",null,null,null,null)],global::System.Linq.Enumerable.Select(global::Seamless.Linq.Set.Of(0), x12=>(int?)(n))));
                 return sql.ReturnStatus;
             }
             [global::Seamless.Database.Procedure]
             public static int MergeTwice(this global::CrossProduct.dbo.IReader q,global::Seamless.Database.IProcedureExecution sql,bool? remove){
                 sql.SuppressRowCountNotification();
                 int? n=null;
-                sql.Merge<global::CrossProduct.Tables.dbo.Work>("dbo","Work").Using(global::Seamless.Linq.Set.Of(0).Select(x3=>((int?,object))((int?)2,(object)(1,x3))).Union(global::Seamless.Linq.Set.Of(0).Select(x4=>((int?,object))((int?)2,(object)(2,x4)))), row1=>(int?)row1.Id, item2=>item2.Item1,(row1, item2)=>row1.Id==item2.Item1).WhenMatched((row1, item2)=>remove==true).Delete().WhenMatched().Update((nameof(global::CrossProduct.Tables.dbo.Work.Stock),(row1, item2)=>(int?)9)).Execute();
+                sql.Merge<global::CrossProduct.Tables.dbo.Work>("dbo","Work").Using(global::System.Linq.Enumerable.Concat(global::System.Linq.Enumerable.AsEnumerable(global::System.Linq.Enumerable.Select(global::Seamless.Linq.Set.Of(0), x3=>new global::System.ValueTuple<int?>((int?)2))),global::System.Linq.Enumerable.AsEnumerable(global::System.Linq.Enumerable.Select(global::Seamless.Linq.Set.Of(0), x4=>new global::System.ValueTuple<int?>((int?)2)))), row1=>(int?)row1.Id, item2=>item2.Item1,(row1, item2)=>row1.Id==item2.Item1).WhenMatched((row1, item2)=>remove==true).Delete().WhenMatched().Update((nameof(global::CrossProduct.Tables.dbo.Work.Stock),(row1, item2)=>(int?)9)).Execute();
                 n=sql.LastRowCount;
-                sql.Write(new global::Seamless.Database.ResultSet([global::Seamless.Database.ResultColumn.FromSql<int>("Changed",true,"int",null,null,null,null)],global::Seamless.Linq.Set.Of(0).Select(x5=>new object?[]{n})));
+                sql.Write(global::Seamless.Database.ResultSet.Of([global::Seamless.Database.ResultColumn.FromSql<int>("Changed",true,"int",null,null,null,null)],global::System.Linq.Enumerable.Select(global::Seamless.Linq.Set.Of(0), x5=>(int?)(n))));
                 return sql.ReturnStatus;
             }
             [global::Seamless.Database.Procedure]
@@ -805,9 +805,9 @@ namespace CrossProduct{
                 c=(int?)sql.ScopeIdentity;
                 sql.CompleteWrite(t.Insert(["V"],[new(null,(int?)3)]));
                 d=(int?)sql.ScopeIdentity;
-                sql.Insert("dbo","Journal",["Id","WorkId","Note"],[[(int?)90,(int?)1,"x"]]);
+                sql.Insert("dbo","Journal",["Id","WorkId","Note"],[((int?)90,(int?)1,"x")]);
                 e=(int?)sql.ScopeIdentity;
-                sql.Write(new global::Seamless.Database.ResultSet([global::Seamless.Database.ResultColumn.FromSql<int>("A",true,"int",null,null,null,null),global::Seamless.Database.ResultColumn.FromSql<int>("B",true,"int",null,null,null,null),global::Seamless.Database.ResultColumn.FromSql<int>("C",true,"int",null,null,null,null),global::Seamless.Database.ResultColumn.FromSql<int>("D",true,"int",null,null,null,null),global::Seamless.Database.ResultColumn.FromSql<int>("E",true,"int",null,null,null,null)],global::Seamless.Linq.Set.Of(0).Select(x5=>new object?[]{a,b,c,d,e})));
+                sql.Write(global::Seamless.Database.ResultSet.Of([global::Seamless.Database.ResultColumn.FromSql<int>("A",true,"int",null,null,null,null),global::Seamless.Database.ResultColumn.FromSql<int>("B",true,"int",null,null,null,null),global::Seamless.Database.ResultColumn.FromSql<int>("C",true,"int",null,null,null,null),global::Seamless.Database.ResultColumn.FromSql<int>("D",true,"int",null,null,null,null),global::Seamless.Database.ResultColumn.FromSql<int>("E",true,"int",null,null,null,null)],global::System.Linq.Enumerable.Select(global::Seamless.Linq.Set.Of(0), x5=>((int?)(a),(int?)(b),(int?)(c),(int?)(d),(int?)(e)))));
                 return sql.ReturnStatus;
             }
             public readonly record struct NumberOrderUpRow(int? No,int? V);
@@ -826,7 +826,7 @@ namespace CrossProduct{
                 up.AllowExplicitIdentity(false);
                 sql.CompleteWrite(up.Insert(["V"],[new(null,(int?)5),new(null,(int?)6)]));
                 sql.CompleteWrite(down.Insert(["V"],[new(null,(int?)1),new(null,(int?)2)]));
-                sql.Write(new global::Seamless.Database.ResultSet([global::Seamless.Database.ResultColumn.FromSql<string>("Way",true,"varchar",4,null,null,"SQL_Latin1_General_CP1_CI_AS"),global::Seamless.Database.ResultColumn.FromSql<decimal>("No",true,"decimal",null,9,0,null),global::Seamless.Database.ResultColumn.FromSql<int>("V",true,"int",null,null,null,null)],global::System.Linq.Enumerable.Concat(global::System.Linq.Enumerable.AsEnumerable(global::System.Linq.Enumerable.Select(up.Rows, x1=>new object?[]{"up",global::Seamless.Database.SqlServer.Functions.SqlArithmetic.Fit((decimal?)(x1.No),9,0),x1.V})),global::System.Linq.Enumerable.AsEnumerable(global::System.Linq.Enumerable.Select(down.Rows, x2=>new object?[]{"down",x2.No,x2.V})))));
+                sql.Write(global::Seamless.Database.ResultSet.Of([global::Seamless.Database.ResultColumn.FromSql<string>("Way",true,"varchar",4,null,null,"SQL_Latin1_General_CP1_CI_AS"),global::Seamless.Database.ResultColumn.FromSql<decimal>("No",true,"decimal",null,9,0,null),global::Seamless.Database.ResultColumn.FromSql<int>("V",true,"int",null,null,null,null)],global::System.Linq.Enumerable.Concat(global::System.Linq.Enumerable.AsEnumerable(global::System.Linq.Enumerable.Select(up.Rows, x1=>("up",(decimal?)(global::Seamless.Database.SqlServer.Functions.SqlArithmetic.Fit((decimal?)(x1.No),9,0)),(int?)(x1.V)))),global::System.Linq.Enumerable.AsEnumerable(global::System.Linq.Enumerable.Select(down.Rows, x2=>("down",(decimal?)(x2.No),(int?)(x2.V)))))));
                 return sql.ReturnStatus;
             }
             public readonly record struct NumberWrongTRow(byte? No,int? V);
@@ -844,7 +844,7 @@ namespace CrossProduct{
                 if(kind==3){
                     sql.CompleteWrite(t.Insert(["V"],[new(null,(int?)1),new(null,(int?)2),new(null,(int?)3)]));
                 }
-                sql.Write(new global::Seamless.Database.ResultSet([global::Seamless.Database.ResultColumn.FromSql<byte>("No",true,"tinyint",null,null,null,null),global::Seamless.Database.ResultColumn.FromSql<int>("V",true,"int",null,null,null,null)],global::System.Linq.Enumerable.Select(t.Rows, x1=>new object?[]{x1.No,x1.V})));
+                sql.Write(global::Seamless.Database.ResultSet.Of([global::Seamless.Database.ResultColumn.FromSql<byte>("No",true,"tinyint",null,null,null,null),global::Seamless.Database.ResultColumn.FromSql<int>("V",true,"int",null,null,null,null)],global::System.Linq.Enumerable.Select(t.Rows, x1=>((byte?)(x1.No),(int?)(x1.V)))));
                 return sql.ReturnStatus;
             }
             [global::Seamless.Database.Procedure]
@@ -856,37 +856,37 @@ namespace CrossProduct{
             [global::Seamless.Database.Procedure]
             public static int ReturnDistinct(this global::CrossProduct.dbo.IReader q,global::Seamless.Database.IProcedureExecution sql){
                 sql.SuppressRowCountNotification();
-                sql.Write(new global::Seamless.Database.ResultSet([global::Seamless.Database.ResultColumn.FromSql<string>("City",true,"nvarchar",20,null,null,"SQL_Latin1_General_CP1_CI_AS"),global::Seamless.Database.ResultColumn.FromSql<int>("CustomerId",true,"int",4,null,null,null)],global::System.Linq.Enumerable.Select(q.Database.dbo.Orders.Select(x1=>((string?,int?))(x1.City,x1.CustomerId)), row2=>new object?[]{row2.Item1,row2.Item2})).WithSqlOrder((1,true),(0,false)));
+                sql.Write(global::Seamless.Database.ResultSet.Of([global::Seamless.Database.ResultColumn.FromSql<string>("City",true,"nvarchar",20,null,null,"SQL_Latin1_General_CP1_CI_AS"),global::Seamless.Database.ResultColumn.FromSql<int>("CustomerId",true,"int",4,null,null,null)],global::System.Linq.Enumerable.Select(q.Database.dbo.Orders.Select(x1=>((string?,int?))(x1.City,x1.CustomerId)), row2=>(row2.Item1,(int?)(row2.Item2)))).WithSqlOrder((1,true),(0,false)));
                 return sql.ReturnStatus;
             }
             [global::Seamless.Database.Procedure]
             public static int ReturnExcept(this global::CrossProduct.dbo.IReader q,global::Seamless.Database.IProcedureExecution sql){
                 sql.SuppressRowCountNotification();
-                sql.Write(new global::Seamless.Database.ResultSet([global::Seamless.Database.ResultColumn.FromSql<int>("Id",true,"int",4,null,null,null)],global::System.Linq.Enumerable.Select(q.Database.dbo.Customers.Select(x1=>new global::System.ValueTuple<int?>((int?)x1.Id)).Except(q.Database.dbo.Orders.Select(x2=>new global::System.ValueTuple<int?>(x2.CustomerId))), row3=>new object?[]{row3.Item1})).WithSqlOrder((0,true)));
+                sql.Write(global::Seamless.Database.ResultSet.Of([global::Seamless.Database.ResultColumn.FromSql<int>("Id",true,"int",4,null,null,null)],global::System.Linq.Enumerable.Select(q.Database.dbo.Customers.Select(x1=>new global::System.ValueTuple<int?>((int?)x1.Id)).Except(q.Database.dbo.Orders.Select(x2=>new global::System.ValueTuple<int?>(x2.CustomerId))), row3=>(int?)(row3.Item1))).WithSqlOrder((0,true)));
                 return sql.ReturnStatus;
             }
             [global::Seamless.Database.Procedure]
             public static int ReturnSorted(this global::CrossProduct.dbo.IReader q,global::Seamless.Database.IProcedureExecution sql){
                 sql.SuppressRowCountNotification();
                 string? last=global::Seamless.Database.SqlServer.Functions.SqlVariable.NVarChar(null,20);
-                sql.Assign(new global::Seamless.Database.ResultSet([global::Seamless.Database.ResultColumn.FromSql<string>("City",true,"nvarchar",20,null,null,"SQL_Latin1_General_CP1_CI_AS"),global::Seamless.Database.ResultColumn.FromSql<decimal>("__seamless_order_1",true,"decimal",null,20,2,null)],q.Database.dbo.Orders.Where(x2=>x2.City!=null).Select(x2=>new object?[]{x2.City,(x2.Total*x2.Id)})).WithSqlOrder(1,(1,false)), row1=>{
-                    last=(string?)row1[0];
+                sql.Assign(global::Seamless.Database.ResultSet.Of([global::Seamless.Database.ResultColumn.FromSql<string>("City",true,"nvarchar",20,null,null,"SQL_Latin1_General_CP1_CI_AS"),global::Seamless.Database.ResultColumn.FromSql<decimal>("__seamless_order_1",true,"decimal",null,20,2,null)],global::System.Linq.Enumerable.Select(q.Database.dbo.Orders.Where(x2=>x2.City!=null), x2=>(x2.City,(decimal?)((x2.Total*x2.Id))))).WithSqlOrder(row3=>row3.Item1,(1,false)), row1=>{
+                    last=row1;
                 });
-                sql.Write(new global::Seamless.Database.ResultSet([global::Seamless.Database.ResultColumn.FromSql<int>("Id",true,"int",4,null,null,null),global::Seamless.Database.ResultColumn.FromSql<string>("City",true,"nvarchar",20,null,null,"SQL_Latin1_General_CP1_CI_AS"),global::Seamless.Database.ResultColumn.FromSql<string>("Last",true,"nvarchar",20,null,null,"SQL_Latin1_General_CP1_CI_AS"),global::Seamless.Database.ResultColumn.FromSql<int>("__seamless_order_3",true,"int",4,null,null,null)],q.Database.dbo.Orders.Select(x3=>new object?[]{(int?)x3.Id,x3.City,last,(int?)checked((x3.CustomerId??3)*10-x3.Id)})).WithSqlOrder(3,(3,true)));
+                sql.Write(global::Seamless.Database.ResultSet.Of([global::Seamless.Database.ResultColumn.FromSql<int>("Id",true,"int",4,null,null,null),global::Seamless.Database.ResultColumn.FromSql<string>("City",true,"nvarchar",20,null,null,"SQL_Latin1_General_CP1_CI_AS"),global::Seamless.Database.ResultColumn.FromSql<string>("Last",true,"nvarchar",20,null,null,"SQL_Latin1_General_CP1_CI_AS"),global::Seamless.Database.ResultColumn.FromSql<int>("__seamless_order_3",true,"int",4,null,null,null)],global::System.Linq.Enumerable.Select(q.Database.dbo.Orders, x4=>((int?)x4.Id,x4.City,last,(int?)((int?)checked((x4.CustomerId??3)*10-x4.Id))))).WithSqlOrder(row5=>(row5.Item1,row5.Item2,row5.Item3),(3,true)));
                 return sql.ReturnStatus;
             }
             [global::Seamless.Database.Procedure]
             public static int ReturnUnion(this global::CrossProduct.dbo.IReader q,global::Seamless.Database.IProcedureExecution sql){
                 sql.SuppressRowCountNotification();
                 int? n=null;
-                sql.Assign(global::System.Linq.Enumerable.Select(global::Seamless.Linq.Set.Of(0), u3=>((int?)global::System.Linq.Enumerable.Count(q.Database.dbo.Orders))), row1=>{
+                sql.Assign(global::System.Linq.Enumerable.Select(global::Seamless.Linq.Set.Of(0), u3=>(int?)(((int?)global::System.Linq.Enumerable.Count(q.Database.dbo.Orders)))), row1=>{
                     n=row1;
                 });
-                sql.Write(new global::Seamless.Database.ResultSet([global::Seamless.Database.ResultColumn.FromSql<int>("Id",true,"int",4,null,null,null),global::Seamless.Database.ResultColumn.FromSql<string>("Name",true,"nvarchar",20,null,null,"SQL_Latin1_General_CP1_CI_AS"),global::Seamless.Database.ResultColumn.FromSql<int>("N",true,"int",null,null,null,null)],global::System.Linq.Enumerable.Select(q.Database.dbo.Customers.Select(x4=>((int?,string?,int?))((int?)x4.Id,x4.Name,n)).Union(q.Database.dbo.Orders.Select(x5=>((int?,string?,int?))((int?)x5.Id,x5.City,n))), row6=>new object?[]{row6.Item1,row6.Item2,row6.Item3})).WithSqlOrder((0,true),(1,false)));
+                sql.Write(global::Seamless.Database.ResultSet.Of([global::Seamless.Database.ResultColumn.FromSql<int>("Id",true,"int",4,null,null,null),global::Seamless.Database.ResultColumn.FromSql<string>("Name",true,"nvarchar",20,null,null,"SQL_Latin1_General_CP1_CI_AS"),global::Seamless.Database.ResultColumn.FromSql<int>("N",true,"int",null,null,null,null)],global::System.Linq.Enumerable.Select(q.Database.dbo.Customers.Select(x4=>((int?,string?,int?))((int?)x4.Id,x4.Name,n)).Union(q.Database.dbo.Orders.Select(x5=>((int?,string?,int?))((int?)x5.Id,x5.City,n))), row6=>((int?)(row6.Item1),row6.Item2,(int?)(row6.Item3)))).WithSqlOrder((0,true),(1,false)));
                 return sql.ReturnStatus;
             }
             [global::Seamless.Database.Procedure]
-            public static global::Seamless.Database.ResultSet RowsOfNestedSets(this global::CrossProduct.dbo.IReader q,int? last)=>new global::Seamless.Database.ResultSet([global::Seamless.Database.ResultColumn.FromSql<int>("Id",true,"int",4,null,null,null)],global::System.Linq.Enumerable.Concat(global::System.Linq.Enumerable.AsEnumerable(q.Database.dbo.Customers.Where(x1=>x1.Id<last).Select(x1=>new object?[]{(int?)x1.Id})),global::System.Linq.Enumerable.AsEnumerable(global::System.Linq.Enumerable.Select(q.Database.dbo.Orders.Select(x2=>new global::System.ValueTuple<int?>(x2.CustomerId)).Intersect(q.Database.dbo.Orders.Select(x3=>new global::System.ValueTuple<int?>((int?)x3.Id))), row4=>new object?[]{row4.Item1})))).WithoutRowCountNotification();
+            public static global::Seamless.Database.ResultSet<int?> RowsOfNestedSets(this global::CrossProduct.dbo.IReader q,int? last)=>global::Seamless.Database.ResultSet.Of([global::Seamless.Database.ResultColumn.FromSql<int>("Id",true,"int",4,null,null,null)],global::System.Linq.Enumerable.Concat(global::System.Linq.Enumerable.AsEnumerable(global::System.Linq.Enumerable.Select(q.Database.dbo.Customers.Where(x1=>x1.Id<last), x1=>(int?)x1.Id)),global::System.Linq.Enumerable.AsEnumerable(global::System.Linq.Enumerable.Select(q.Database.dbo.Orders.Select(x2=>new global::System.ValueTuple<int?>(x2.CustomerId)).Intersect(q.Database.dbo.Orders.Select(x3=>new global::System.ValueTuple<int?>((int?)x3.Id))), row4=>(int?)(row4.Item1))))).WithoutRowCountNotification();
             [global::Seamless.Database.Procedure]
             public static int ShiftKeys(this global::CrossProduct.dbo.IReader q,global::Seamless.Database.IProcedureExecution sql){
                 sql.SuppressRowCountNotification();
@@ -895,13 +895,13 @@ namespace CrossProduct{
                 return sql.ReturnStatus;
             }
             [global::Seamless.Database.Procedure]
-            public static global::Seamless.Database.ResultSet SortExact(this global::CrossProduct.dbo.IReader q)=>new global::Seamless.Database.ResultSet([global::Seamless.Database.ResultColumn.FromSql<int>("Id",true,"int",4,null,null,null),global::Seamless.Database.ResultColumn.FromSql<string>("Exact",true,"nvarchar",20,null,null,"Latin1_General_BIN2")],q.Database.dbo.Texts.Select(x1=>new object?[]{(int?)x1.Id,x1.Exact})).WithSqlOrder((1,false),(0,false)).WithoutRowCountNotification();
+            public static global::Seamless.Database.ResultSet<(int?,string?)> SortExact(this global::CrossProduct.dbo.IReader q)=>global::Seamless.Database.ResultSet.Of([global::Seamless.Database.ResultColumn.FromSql<int>("Id",true,"int",4,null,null,null),global::Seamless.Database.ResultColumn.FromSql<string>("Exact",true,"nvarchar",20,null,null,"Latin1_General_BIN2")],global::System.Linq.Enumerable.Select(q.Database.dbo.Texts, x1=>((int?)x1.Id,x1.Exact))).WithSqlOrder((1,false),(0,false)).WithoutRowCountNotification();
             [global::Seamless.Database.Procedure]
-            public static global::Seamless.Database.ResultSet SortIgnoresCase(this global::CrossProduct.dbo.IReader q)=>new global::Seamless.Database.ResultSet([global::Seamless.Database.ResultColumn.FromSql<int>("Id",true,"int",4,null,null,null),global::Seamless.Database.ResultColumn.FromSql<string>("Code",true,"varchar",10,null,null,"SQL_Latin1_General_CP1_CI_AS")],q.Database.dbo.Texts.Where(x1=>x1.Id==1||x1.Id==2||x1.Id==3||x1.Id==4||x1.Id==6||x1.Id==8||x1.Id==16).Select(x1=>new object?[]{(int?)x1.Id,x1.Code})).WithSqlOrder((1,false),(0,false)).WithoutRowCountNotification();
+            public static global::Seamless.Database.ResultSet<(int?,string?)> SortIgnoresCase(this global::CrossProduct.dbo.IReader q)=>global::Seamless.Database.ResultSet.Of([global::Seamless.Database.ResultColumn.FromSql<int>("Id",true,"int",4,null,null,null),global::Seamless.Database.ResultColumn.FromSql<string>("Code",true,"varchar",10,null,null,"SQL_Latin1_General_CP1_CI_AS")],global::System.Linq.Enumerable.Select(q.Database.dbo.Texts.Where(x1=>x1.Id==1||x1.Id==2||x1.Id==3||x1.Id==4||x1.Id==6||x1.Id==8||x1.Id==16), x1=>((int?)x1.Id,x1.Code))).WithSqlOrder((1,false),(0,false)).WithoutRowCountNotification();
             [global::Seamless.Database.Procedure]
-            public static global::Seamless.Database.ResultSet SortNumbers(this global::CrossProduct.dbo.IReader q)=>new global::Seamless.Database.ResultSet([global::Seamless.Database.ResultColumn.FromSql<int>("Id",true,"int",4,null,null,null),global::Seamless.Database.ResultColumn.FromSql<decimal>("Price",true,"decimal",5,9,2,null)],q.Database.dbo.Numbers.Select(x1=>new object?[]{(int?)x1.Id,(decimal?)x1.Price})).WithSqlOrder((1,false),(0,false)).WithoutRowCountNotification();
+            public static global::Seamless.Database.ResultSet<(int?,decimal?)> SortNumbers(this global::CrossProduct.dbo.IReader q)=>global::Seamless.Database.ResultSet.Of([global::Seamless.Database.ResultColumn.FromSql<int>("Id",true,"int",4,null,null,null),global::Seamless.Database.ResultColumn.FromSql<decimal>("Price",true,"decimal",5,9,2,null)],global::System.Linq.Enumerable.Select(q.Database.dbo.Numbers, x1=>((int?)x1.Id,(decimal?)x1.Price))).WithSqlOrder((1,false),(0,false)).WithoutRowCountNotification();
             [global::Seamless.Database.Procedure]
-            public static global::Seamless.Database.ResultSet SortNumbersDown(this global::CrossProduct.dbo.IReader q)=>new global::Seamless.Database.ResultSet([global::Seamless.Database.ResultColumn.FromSql<int>("Id",true,"int",4,null,null,null),global::Seamless.Database.ResultColumn.FromSql<decimal>("Price",true,"decimal",5,9,2,null)],q.Database.dbo.Numbers.Select(x1=>new object?[]{(int?)x1.Id,(decimal?)x1.Price})).WithSqlOrder((1,true),(0,true)).WithoutRowCountNotification();
+            public static global::Seamless.Database.ResultSet<(int?,decimal?)> SortNumbersDown(this global::CrossProduct.dbo.IReader q)=>global::Seamless.Database.ResultSet.Of([global::Seamless.Database.ResultColumn.FromSql<int>("Id",true,"int",4,null,null,null),global::Seamless.Database.ResultColumn.FromSql<decimal>("Price",true,"decimal",5,9,2,null)],global::System.Linq.Enumerable.Select(q.Database.dbo.Numbers, x1=>((int?)x1.Id,(decimal?)x1.Price))).WithSqlOrder((1,true),(0,true)).WithoutRowCountNotification();
             public readonly record struct TempCountedTRow(int? Id);
             public readonly record struct TempCountedURow(int? Id);
             [global::Seamless.Database.Procedure]
@@ -917,7 +917,7 @@ namespace CrossProduct{
                 var u=new global::Seamless.Database.SqlServer.Functions.TemporaryTable<TempCountedURow>(sql,"#u",[global::Seamless.Database.ResultColumn.FromSql<int>("Id",false,"int",null,null,null,null)],[],[]);
                 sql.CompleteWrite(u.Insert(["Id"],global::System.Linq.Enumerable.Select(t.Rows, x4=>new TempCountedURow(x4.Id))));
                 n=checked(n*10+sql.LastRowCount);
-                sql.Write(new global::Seamless.Database.ResultSet([global::Seamless.Database.ResultColumn.FromSql<int>("N",true,"int",null,null,null,null)],global::Seamless.Linq.Set.Of(0).Select(x5=>new object?[]{n})));
+                sql.Write(global::Seamless.Database.ResultSet.Of([global::Seamless.Database.ResultColumn.FromSql<int>("N",true,"int",null,null,null,null)],global::System.Linq.Enumerable.Select(global::Seamless.Linq.Set.Of(0), x5=>(int?)(n))));
                 return sql.ReturnStatus;
             }
             public readonly record struct TempInBranchTRow(int? Id);
@@ -929,9 +929,9 @@ namespace CrossProduct{
                     if(!global::System.Linq.Enumerable.Any(t.Rows)){
                         sql.CompleteWrite(t.Insert(["Id"],[new(id)]));
                     }
-                    sql.Write(new global::Seamless.Database.ResultSet([global::Seamless.Database.ResultColumn.FromSql<int>("Id",true,"int",4,null,null,null),global::Seamless.Database.ResultColumn.FromSql<string>("City",true,"nvarchar",20,null,null,"SQL_Latin1_General_CP1_CI_AS")],q.Database.dbo.Orders.Where(x2=>global::System.Linq.Enumerable.Any(global::System.Linq.Enumerable.Where(t.Rows, x3=>x2.CustomerId!=null&&x2.CustomerId==x3.Id))).Select(x2=>new object?[]{(int?)x2.Id,x2.City})));
+                    sql.Write(global::Seamless.Database.ResultSet.Of([global::Seamless.Database.ResultColumn.FromSql<int>("Id",true,"int",4,null,null,null),global::Seamless.Database.ResultColumn.FromSql<string>("City",true,"nvarchar",20,null,null,"SQL_Latin1_General_CP1_CI_AS")],global::System.Linq.Enumerable.Select(q.Database.dbo.Orders.Where(x2=>global::System.Linq.Enumerable.Any(global::System.Linq.Enumerable.Where(t.Rows, x3=>x2.CustomerId!=null&&x2.CustomerId==x3.Id))), x2=>((int?)x2.Id,x2.City))));
                 }
-                sql.Write(new global::Seamless.Database.ResultSet([global::Seamless.Database.ResultColumn.FromSql<int>("Id",true,"int",4,null,null,null)],global::Seamless.Linq.Set.Of(0).Select(x4=>new object?[]{id})));
+                sql.Write(global::Seamless.Database.ResultSet.Of([global::Seamless.Database.ResultColumn.FromSql<int>("Id",true,"int",4,null,null,null)],global::System.Linq.Enumerable.Select(global::Seamless.Linq.Set.Of(0), x4=>(int?)(id))));
                 return sql.ReturnStatus;
             }
             public readonly record struct TempIntoTRow(int? Id,string? Name,decimal? Twice);
@@ -942,8 +942,8 @@ namespace CrossProduct{
                 var t=new global::Seamless.Database.SqlServer.Functions.TemporaryTable<TempIntoTRow>(sql,"#t",[global::Seamless.Database.ResultColumn.FromSql<int>("Id",false,"int",4,null,null,null),global::Seamless.Database.ResultColumn.FromSql<string>("Name",false,"nvarchar",20,null,null,"SQL_Latin1_General_CP1_CI_AS"),global::Seamless.Database.ResultColumn.FromSql<decimal>("Twice",true,"decimal",null,11,2,null)],[],[]);
                 sql.CompleteWrite(t.Insert(["Id","Name","Twice"],global::System.Linq.Enumerable.Select(q.Database.dbo.Customers.JoinPairs(q.Database.dbo.Orders, l1=>(int?)l1.Id, r2=>r2.CustomerId), x4=>new TempIntoTRow((int?)x4.Item1.Id,x4.Item1.Name,(x4.Item2.Total*2)))));
                 n=sql.LastRowCount;
-                sql.Write(new global::Seamless.Database.ResultSet([global::Seamless.Database.ResultColumn.FromSql<int>("Id",true,"int",4,null,null,null),global::Seamless.Database.ResultColumn.FromSql<string>("Name",true,"nvarchar",20,null,null,"SQL_Latin1_General_CP1_CI_AS"),global::Seamless.Database.ResultColumn.FromSql<decimal>("Twice",true,"decimal",null,11,2,null)],global::System.Linq.Enumerable.Select(t.Rows, x5=>new object?[]{x5.Id,x5.Name,x5.Twice})));
-                sql.Write(new global::Seamless.Database.ResultSet([global::Seamless.Database.ResultColumn.FromSql<int>("N",true,"int",null,null,null,null)],global::Seamless.Linq.Set.Of(0).Select(x6=>new object?[]{n})));
+                sql.Write(global::Seamless.Database.ResultSet.Of([global::Seamless.Database.ResultColumn.FromSql<int>("Id",true,"int",4,null,null,null),global::Seamless.Database.ResultColumn.FromSql<string>("Name",true,"nvarchar",20,null,null,"SQL_Latin1_General_CP1_CI_AS"),global::Seamless.Database.ResultColumn.FromSql<decimal>("Twice",true,"decimal",null,11,2,null)],global::System.Linq.Enumerable.Select(t.Rows, x5=>((int?)(x5.Id),x5.Name,(decimal?)(x5.Twice)))));
+                sql.Write(global::Seamless.Database.ResultSet.Of([global::Seamless.Database.ResultColumn.FromSql<int>("N",true,"int",null,null,null,null)],global::System.Linq.Enumerable.Select(global::Seamless.Linq.Set.Of(0), x6=>(int?)(n))));
                 return sql.ReturnStatus;
             }
             public readonly record struct TempNumberedTRow(int? No,int? Id);
@@ -952,14 +952,14 @@ namespace CrossProduct{
                 sql.SuppressRowCountNotification();
                 int? last=null;
                 var t=new global::Seamless.Database.SqlServer.Functions.TemporaryTable<TempNumberedTRow>(sql,"#t",[global::Seamless.Database.ResultColumn.FromSql<int>("No",false,"int",null,null,null,null),global::Seamless.Database.ResultColumn.FromSql<int>("Id",false,"int",null,null,null,null)],[],[],("No",10,5));
-                sql.CompleteWrite(t.Insert(["Id"],global::System.Linq.Enumerable.Select(new global::Seamless.Database.ResultSet([global::Seamless.Database.ResultColumn.FromSql<int>("",true,"int",null,null,null,null),global::Seamless.Database.ResultColumn.FromSql<decimal>("",true,"decimal",5,9,2,null),global::Seamless.Database.ResultColumn.FromSql<int>("",true,"int",4,null,null,null)],q.Database.dbo.Orders.Where(x1=>x1.Total>90).Select(x1=>new object?[]{(int?)x1.Id,(decimal?)x1.Total,(int?)x1.Id})).WithSqlOrder(1,(1,true),(2,false)).Rows, row2=>new TempNumberedTRow(null,(int?)row2[0]))));
+                sql.CompleteWrite(t.Insert(["Id"],global::System.Linq.Enumerable.Select(global::Seamless.Database.ResultSet.Of([global::Seamless.Database.ResultColumn.FromSql<int>("",true,"int",null,null,null,null),global::Seamless.Database.ResultColumn.FromSql<decimal>("",true,"decimal",5,9,2,null),global::Seamless.Database.ResultColumn.FromSql<int>("",true,"int",4,null,null,null)],global::System.Linq.Enumerable.Select(q.Database.dbo.Orders.Where(x1=>x1.Total>90), x1=>((int?)x1.Id,(decimal?)x1.Total,(int?)x1.Id))).WithSqlOrder(row2=>row2.Item1,(1,true),(2,false)).Rows, row3=>new TempNumberedTRow(null,row3))));
                 sql.BeginTransaction();
                 sql.CompleteWrite(t.Insert(["Id"],[new(null,(int?)100)]));
                 sql.RollbackTransaction();
                 sql.CompleteWrite(t.Insert(["Id"],[new(null,(int?)200)]));
                 last=(int?)sql.ScopeIdentity;
-                sql.Write(new global::Seamless.Database.ResultSet([global::Seamless.Database.ResultColumn.FromSql<int>("No",true,"int",null,null,null,null),global::Seamless.Database.ResultColumn.FromSql<int>("Id",true,"int",null,null,null,null)],global::System.Linq.Enumerable.Select(t.Rows, x3=>new object?[]{x3.No,x3.Id})));
-                sql.Write(new global::Seamless.Database.ResultSet([global::Seamless.Database.ResultColumn.FromSql<int>("Last",true,"int",null,null,null,null)],global::Seamless.Linq.Set.Of(0).Select(x4=>new object?[]{last})));
+                sql.Write(global::Seamless.Database.ResultSet.Of([global::Seamless.Database.ResultColumn.FromSql<int>("No",true,"int",null,null,null,null),global::Seamless.Database.ResultColumn.FromSql<int>("Id",true,"int",null,null,null,null)],global::System.Linq.Enumerable.Select(t.Rows, x4=>((int?)(x4.No),(int?)(x4.Id)))));
+                sql.Write(global::Seamless.Database.ResultSet.Of([global::Seamless.Database.ResultColumn.FromSql<int>("Last",true,"int",null,null,null,null)],global::System.Linq.Enumerable.Select(global::Seamless.Linq.Set.Of(0), x5=>(int?)(last))));
                 return sql.ReturnStatus;
             }
             public readonly record struct TempRowsPickedRow(int? Id,string? City,decimal? Total);
@@ -970,7 +970,7 @@ namespace CrossProduct{
                 sql.CompleteWrite(picked.Insert(["Id","City","Total"],global::System.Linq.Enumerable.Select(q.Database.dbo.Orders, x1=>new TempRowsPickedRow((int?)x1.Id,x1.City,(decimal?)x1.Total))));
                 sql.CompleteWrite(picked.UpdateWhere(row2=>row2.City==null, row2=>row2 with{City="未定"}));
                 sql.CompleteWrite(picked.DeleteWhere(row3=>row3.Total<50));
-                sql.Write(new global::Seamless.Database.ResultSet([global::Seamless.Database.ResultColumn.FromSql<int>("Id",true,"int",null,null,null,null),global::Seamless.Database.ResultColumn.FromSql<string>("City",true,"nvarchar",20,null,null,"SQL_Latin1_General_CP1_CI_AS"),global::Seamless.Database.ResultColumn.FromSql<string>("Name",true,"nvarchar",20,null,null,"SQL_Latin1_General_CP1_CI_AS")],global::System.Linq.Enumerable.Select(global::System.Linq.Enumerable.LeftJoin(picked.Rows,q.Database.dbo.Customers.Where(r7=>r7.Id<3).Select(r8=>(global::CrossProduct.Tables.dbo.Customers?)r8), l4=>global::Seamless.Database.SqlServer.Functions.SqlCollation.Get("SQL_Latin1_General_CP1_CI_AS").GroupKey(l4.City), r5=>global::Seamless.Database.SqlServer.Functions.SqlCollation.Get("SQL_Latin1_General_CP1_CI_AS").GroupKey(r5.Value.City),(l9, r10)=>((TempRowsPickedRow,global::CrossProduct.Tables.dbo.Customers?))(l9,r10)), x11=>new object?[]{x11.Item1.Id,x11.Item1.City,x11.Item2?.Name})));
+                sql.Write(global::Seamless.Database.ResultSet.Of([global::Seamless.Database.ResultColumn.FromSql<int>("Id",true,"int",null,null,null,null),global::Seamless.Database.ResultColumn.FromSql<string>("City",true,"nvarchar",20,null,null,"SQL_Latin1_General_CP1_CI_AS"),global::Seamless.Database.ResultColumn.FromSql<string>("Name",true,"nvarchar",20,null,null,"SQL_Latin1_General_CP1_CI_AS")],global::System.Linq.Enumerable.Select(global::System.Linq.Enumerable.LeftJoin(picked.Rows,q.Database.dbo.Customers.Where(r7=>r7.Id<3).Select(r8=>(global::CrossProduct.Tables.dbo.Customers?)r8), l4=>global::Seamless.Database.SqlServer.Functions.SqlCollation.Get("SQL_Latin1_General_CP1_CI_AS").GroupKey(l4.City), r5=>global::Seamless.Database.SqlServer.Functions.SqlCollation.Get("SQL_Latin1_General_CP1_CI_AS").GroupKey(r5.Value.City),(l9, r10)=>((TempRowsPickedRow,global::CrossProduct.Tables.dbo.Customers?))(l9,r10)), x11=>((int?)(x11.Item1.Id),x11.Item1.City,x11.Item2?.Name))));
                 return sql.ReturnStatus;
             }
             public readonly record struct TempRulesTRow(int? Id,string? Code,int? Stock);
@@ -986,10 +986,10 @@ namespace CrossProduct{
                     }
                 }catch(global::System.Exception error3)when(sql.CanCatch(error3)){
                     using(sql.EnterCatch(error3)){
-                        sql.Write(new global::Seamless.Database.ResultSet([global::Seamless.Database.ResultColumn.FromSql<int>("Number",true,"int",null,null,null,null)],global::Seamless.Linq.Set.Of(0).Select(x4=>new object?[]{sql.Error?.Number})));
+                        sql.Write(global::Seamless.Database.ResultSet.Of([global::Seamless.Database.ResultColumn.FromSql<int>("Number",true,"int",null,null,null,null)],global::System.Linq.Enumerable.Select(global::Seamless.Linq.Set.Of(0), x4=>(int?)(sql.Error?.Number))));
                     }
                 }
-                sql.Write(new global::Seamless.Database.ResultSet([global::Seamless.Database.ResultColumn.FromSql<int>("Id",true,"int",null,null,null,null),global::Seamless.Database.ResultColumn.FromSql<string>("Code",true,"nvarchar",10,null,null,"SQL_Latin1_General_CP1_CI_AS"),global::Seamless.Database.ResultColumn.FromSql<int>("Stock",true,"int",null,null,null,null)],global::System.Linq.Enumerable.Select(t.Rows, x5=>new object?[]{x5.Id,x5.Code,x5.Stock})));
+                sql.Write(global::Seamless.Database.ResultSet.Of([global::Seamless.Database.ResultColumn.FromSql<int>("Id",true,"int",null,null,null,null),global::Seamless.Database.ResultColumn.FromSql<string>("Code",true,"nvarchar",10,null,null,"SQL_Latin1_General_CP1_CI_AS"),global::Seamless.Database.ResultColumn.FromSql<int>("Stock",true,"int",null,null,null,null)],global::System.Linq.Enumerable.Select(t.Rows, x5=>((int?)(x5.Id),x5.Code,(int?)(x5.Stock)))));
                 return sql.ReturnStatus;
             }
             public readonly record struct TempTwoTRow(int? Id,decimal? Total);
@@ -998,14 +998,14 @@ namespace CrossProduct{
             public static int TempTwo(this global::CrossProduct.dbo.IReader q,global::Seamless.Database.IProcedureExecution sql){
                 sql.SuppressRowCountNotification();
                 var t=new global::Seamless.Database.SqlServer.Functions.TemporaryTable<TempTwoTRow>(sql,"#t",[global::Seamless.Database.ResultColumn.FromSql<int>("Id",false,"int",null,null,null,null),global::Seamless.Database.ResultColumn.FromSql<decimal>("Total",true,"decimal",null,9,2,null)],[],[]);
-                sql.CompleteWrite(t.Insert(["Id","Total"],global::System.Linq.Enumerable.Select(new global::Seamless.Database.ResultSet([global::Seamless.Database.ResultColumn.FromSql<int>("",true,"int",null,null,null,null),global::Seamless.Database.ResultColumn.FromSql<decimal>("",true,"decimal",null,9,2,null),global::Seamless.Database.ResultColumn.FromSql<decimal>("",true,"decimal",5,9,2,null),global::Seamless.Database.ResultColumn.FromSql<int>("",true,"int",4,null,null,null)],q.Database.dbo.Orders.Select(x1=>new object?[]{(int?)x1.Id,(decimal?)x1.Total,(decimal?)x1.Total,(int?)x1.Id})).WithSqlOrder(2,(2,true),(3,true)).WithSqlTop(3).Rows, row2=>new TempTwoTRow((int?)row2[0],(decimal?)row2[1]))));
-                sql.Write(new global::Seamless.Database.ResultSet([global::Seamless.Database.ResultColumn.FromSql<int>("Id",true,"int",null,null,null,null),global::Seamless.Database.ResultColumn.FromSql<decimal>("Total",true,"decimal",null,9,2,null)],global::System.Linq.Enumerable.Select(t.Rows, x3=>new object?[]{x3.Id,x3.Total})));
+                sql.CompleteWrite(t.Insert(["Id","Total"],global::System.Linq.Enumerable.Select(global::Seamless.Database.ResultSet.Of([global::Seamless.Database.ResultColumn.FromSql<int>("",true,"int",null,null,null,null),global::Seamless.Database.ResultColumn.FromSql<decimal>("",true,"decimal",null,9,2,null),global::Seamless.Database.ResultColumn.FromSql<decimal>("",true,"decimal",5,9,2,null),global::Seamless.Database.ResultColumn.FromSql<int>("",true,"int",4,null,null,null)],global::System.Linq.Enumerable.Select(q.Database.dbo.Orders, x1=>((int?)x1.Id,(decimal?)x1.Total,(decimal?)x1.Total,(int?)x1.Id))).WithSqlOrder(row2=>(row2.Item1,row2.Item2),(2,true),(3,true)).WithSqlTop(3).Rows, row3=>new TempTwoTRow(row3.Item1,row3.Item2))));
+                sql.Write(global::Seamless.Database.ResultSet.Of([global::Seamless.Database.ResultColumn.FromSql<int>("Id",true,"int",null,null,null,null),global::Seamless.Database.ResultColumn.FromSql<decimal>("Total",true,"decimal",null,9,2,null)],global::System.Linq.Enumerable.Select(t.Rows, x4=>((int?)(x4.Id),(decimal?)(x4.Total)))));
                 var city=new global::Seamless.Database.SqlServer.Functions.TemporaryTable<TempTwoCityRow>(sql,"#city",[global::Seamless.Database.ResultColumn.FromSql<string>("City",true,"nvarchar",20,null,null,"SQL_Latin1_General_CP1_CI_AS"),global::Seamless.Database.ResultColumn.FromSql<int>("N",false,"int",null,null,null,null)],[],[]);
-                sql.CompleteWrite(city.Insert(["City","N"],global::System.Linq.Enumerable.Select(q.Database.dbo.Orders.GroupBy(x4=>global::Seamless.Database.SqlServer.Functions.SqlCollation.Get("SQL_Latin1_General_CP1_CI_AS").GroupKey(x4.City)), g5=>{
-                    var f6=global::System.Linq.Enumerable.First(g5);
-                    return new TempTwoCityRow(f6.City,((int?)global::System.Linq.Enumerable.Count(g5)));
+                sql.CompleteWrite(city.Insert(["City","N"],global::System.Linq.Enumerable.Select(q.Database.dbo.Orders.GroupBy(x5=>global::Seamless.Database.SqlServer.Functions.SqlCollation.Get("SQL_Latin1_General_CP1_CI_AS").GroupKey(x5.City)), g6=>{
+                    var f7=global::System.Linq.Enumerable.First(g6);
+                    return new TempTwoCityRow(f7.City,((int?)global::System.Linq.Enumerable.Count(g6)));
                 })));
-                sql.Write(new global::Seamless.Database.ResultSet([global::Seamless.Database.ResultColumn.FromSql<int>("N",true,"int",null,null,null,null),global::Seamless.Database.ResultColumn.FromSql<string>("City",true,"nvarchar",20,null,null,"SQL_Latin1_General_CP1_CI_AS")],global::System.Linq.Enumerable.Select(global::System.Linq.Enumerable.Where(city.Rows, x7=>x7.N>1), x7=>new object?[]{x7.N,x7.City})));
+                sql.Write(global::Seamless.Database.ResultSet.Of([global::Seamless.Database.ResultColumn.FromSql<int>("N",true,"int",null,null,null,null),global::Seamless.Database.ResultColumn.FromSql<string>("City",true,"nvarchar",20,null,null,"SQL_Latin1_General_CP1_CI_AS")],global::System.Linq.Enumerable.Select(global::System.Linq.Enumerable.Where(city.Rows, x8=>x8.N>1), x8=>((int?)(x8.N),x8.City))));
                 return sql.ReturnStatus;
             }
             public readonly record struct TempUndoneTRow(int? Id);
@@ -1021,14 +1021,14 @@ namespace CrossProduct{
                 sql.SaveTransaction("Half");
                 sql.CompleteWrite(t.Insert(["Id"],[new((int?)3)]));
                 sql.RollbackTransaction("Half");
-                sql.Assign(global::System.Linq.Enumerable.Select(global::Seamless.Linq.Set.Of(0), u3=>((int?)global::System.Linq.Enumerable.Count(t.Rows))), row1=>{
+                sql.Assign(global::System.Linq.Enumerable.Select(global::Seamless.Linq.Set.Of(0), u3=>(int?)(((int?)global::System.Linq.Enumerable.Count(t.Rows)))), row1=>{
                     half=row1;
                 });
                 sql.RollbackTransaction();
-                sql.Assign(global::System.Linq.Enumerable.Select(global::Seamless.Linq.Set.Of(0), u6=>((int?)global::System.Linq.Enumerable.Count(t.Rows))), row4=>{
+                sql.Assign(global::System.Linq.Enumerable.Select(global::Seamless.Linq.Set.Of(0), u6=>(int?)(((int?)global::System.Linq.Enumerable.Count(t.Rows)))), row4=>{
                     all=row4;
                 });
-                sql.Write(new global::Seamless.Database.ResultSet([global::Seamless.Database.ResultColumn.FromSql<int>("Half",true,"int",null,null,null,null),global::Seamless.Database.ResultColumn.FromSql<int>("Outside",true,"int",null,null,null,null)],global::Seamless.Linq.Set.Of(0).Select(x7=>new object?[]{half,all})));
+                sql.Write(global::Seamless.Database.ResultSet.Of([global::Seamless.Database.ResultColumn.FromSql<int>("Half",true,"int",null,null,null,null),global::Seamless.Database.ResultColumn.FromSql<int>("Outside",true,"int",null,null,null,null)],global::System.Linq.Enumerable.Select(global::Seamless.Linq.Set.Of(0), x7=>((int?)(half),(int?)(all)))));
                 return sql.ReturnStatus;
             }
             public readonly record struct TempUndoneByErrorTRow(int? Id);
@@ -1058,7 +1058,7 @@ namespace CrossProduct{
                         }
                     }
                 }
-                sql.Write(new global::Seamless.Database.ResultSet([global::Seamless.Database.ResultColumn.FromSql<int>("State",true,"int",null,null,null,null),global::Seamless.Database.ResultColumn.FromSql<int>("Kept",true,"int",null,null,null,null),global::Seamless.Database.ResultColumn.FromSql<int>("Outside",true,"int",null,null,null,null)],global::System.Linq.Enumerable.Select(global::Seamless.Linq.Set.Of(0), u6=>new object?[]{state,kept,((int?)global::System.Linq.Enumerable.Count(t.Rows))})));
+                sql.Write(global::Seamless.Database.ResultSet.Of([global::Seamless.Database.ResultColumn.FromSql<int>("State",true,"int",null,null,null,null),global::Seamless.Database.ResultColumn.FromSql<int>("Kept",true,"int",null,null,null,null),global::Seamless.Database.ResultColumn.FromSql<int>("Outside",true,"int",null,null,null,null)],global::System.Linq.Enumerable.Select(global::Seamless.Linq.Set.Of(0), u6=>((int?)(state),(int?)(kept),(int?)(((int?)global::System.Linq.Enumerable.Count(t.Rows)))))));
                 return sql.ReturnStatus;
             }
             public readonly record struct TempUndonePartsTRow(int? Id,int? V);
@@ -1083,7 +1083,7 @@ namespace CrossProduct{
                 sql.CompleteWrite(t.UpdateWhere(row12=>row12.Id==2, row12=>row12 with{V=(int?)0}));
                 sql.CommitTransaction();
                 sql.CompleteWrite(log.Insert(["Step","Total"],global::System.Linq.Enumerable.Select(global::Seamless.Linq.Set.Of(0), u14=>new TempUndonePartsLogRow((int?)4,(global::Seamless.Database.SqlServer.Functions.AggregateFunctions.Sum(global::System.Linq.Enumerable.Select(t.Rows, y15=>y15.V)))))));
-                sql.Write(new global::Seamless.Database.ResultSet([global::Seamless.Database.ResultColumn.FromSql<int>("Step",true,"int",null,null,null,null),global::Seamless.Database.ResultColumn.FromSql<int>("Total",true,"int",null,null,null,null)],global::System.Linq.Enumerable.Select(log.Rows, x16=>new object?[]{x16.Step,x16.Total})));
+                sql.Write(global::Seamless.Database.ResultSet.Of([global::Seamless.Database.ResultColumn.FromSql<int>("Step",true,"int",null,null,null,null),global::Seamless.Database.ResultColumn.FromSql<int>("Total",true,"int",null,null,null,null)],global::System.Linq.Enumerable.Select(log.Rows, x16=>((int?)(x16.Step),(int?)(x16.Total)))));
                 return sql.ReturnStatus;
             }
             [global::Seamless.Database.Procedure]
@@ -1092,28 +1092,28 @@ namespace CrossProduct{
                 if(go==true){
                     sql.Throw((int?)50010??0,global::Seamless.Database.SqlServer.Functions.SqlVariable.NVarChar("在庫がありません",2048)??"",(int?)4??0);
                 }
-                sql.Write(new global::Seamless.Database.ResultSet([global::Seamless.Database.ResultColumn.FromSql<int>("Passed",true,"int",null,null,null,null)],global::Seamless.Linq.Set.Of(0).Select(x1=>new object?[]{(int?)1})));
+                sql.Write(global::Seamless.Database.ResultSet.Of([global::Seamless.Database.ResultColumn.FromSql<int>("Passed",true,"int",null,null,null,null)],global::System.Linq.Enumerable.Select(global::Seamless.Linq.Set.Of(0), x1=>(int?)1)));
                 return sql.ReturnStatus;
             }
             [global::Seamless.Database.Procedure]
-            public static global::Seamless.Database.ResultSet TopRows(this global::CrossProduct.dbo.IReader q)=>new global::Seamless.Database.ResultSet([global::Seamless.Database.ResultColumn.FromSql<int>("Id",true,"int",4,null,null,null),global::Seamless.Database.ResultColumn.FromSql<decimal>("P",true,"decimal",5,9,2,null)],q.Database.dbo.Operands.Select(x1=>new object?[]{(int?)x1.Id,(decimal?)x1.P})).WithSqlOrder((1,false),(0,false)).WithSqlTop(3).WithoutRowCountNotification();
+            public static global::Seamless.Database.ResultSet<(int?,decimal?)> TopRows(this global::CrossProduct.dbo.IReader q)=>global::Seamless.Database.ResultSet.Of([global::Seamless.Database.ResultColumn.FromSql<int>("Id",true,"int",4,null,null,null),global::Seamless.Database.ResultColumn.FromSql<decimal>("P",true,"decimal",5,9,2,null)],global::System.Linq.Enumerable.Select(q.Database.dbo.Operands, x1=>((int?)x1.Id,(decimal?)x1.P))).WithSqlOrder((1,false),(0,false)).WithSqlTop(3).WithoutRowCountNotification();
             [global::Seamless.Database.Procedure]
             public static int UndoAll(this global::CrossProduct.dbo.IReader q,global::Seamless.Database.IProcedureExecution sql){
                 sql.SuppressRowCountNotification();
                 sql.BeginTransaction();
-                sql.Insert("dbo","Work",["Id","Code","Stock"],[[(int?)4,"four",(int?)1]]);
-                sql.Write(new global::Seamless.Database.ResultSet([global::Seamless.Database.ResultColumn.FromSql<int>("Inside",true,"int",null,null,null,null)],global::System.Linq.Enumerable.Select(global::Seamless.Linq.Set.Of(0), u2=>new object?[]{((int?)global::System.Linq.Enumerable.Count(q.Database.dbo.Work))})));
+                sql.Insert("dbo","Work",["Id","Code","Stock"],[((int?)4,"four",(int?)1)]);
+                sql.Write(global::Seamless.Database.ResultSet.Of([global::Seamless.Database.ResultColumn.FromSql<int>("Inside",true,"int",null,null,null,null)],global::System.Linq.Enumerable.Select(global::Seamless.Linq.Set.Of(0), u2=>(int?)(((int?)global::System.Linq.Enumerable.Count(q.Database.dbo.Work))))));
                 sql.RollbackTransaction();
-                sql.Write(new global::Seamless.Database.ResultSet([global::Seamless.Database.ResultColumn.FromSql<int>("Outside",true,"int",null,null,null,null)],global::System.Linq.Enumerable.Select(global::Seamless.Linq.Set.Of(0), u4=>new object?[]{((int?)global::System.Linq.Enumerable.Count(q.Database.dbo.Work))})));
+                sql.Write(global::Seamless.Database.ResultSet.Of([global::Seamless.Database.ResultColumn.FromSql<int>("Outside",true,"int",null,null,null,null)],global::System.Linq.Enumerable.Select(global::Seamless.Linq.Set.Of(0), u4=>(int?)(((int?)global::System.Linq.Enumerable.Count(q.Database.dbo.Work))))));
                 return sql.ReturnStatus;
             }
             [global::Seamless.Database.Procedure]
             public static int UndoPart(this global::CrossProduct.dbo.IReader q,global::Seamless.Database.IProcedureExecution sql){
                 sql.SuppressRowCountNotification();
                 sql.BeginTransaction();
-                sql.Insert("dbo","Work",["Id","Code","Stock"],[[(int?)4,"four",(int?)1]]);
+                sql.Insert("dbo","Work",["Id","Code","Stock"],[((int?)4,"four",(int?)1)]);
                 sql.SaveTransaction("Half");
-                sql.Insert("dbo","Work",["Id","Code","Stock"],[[(int?)5,"five",(int?)1]]);
+                sql.Insert("dbo","Work",["Id","Code","Stock"],[((int?)5,"five",(int?)1)]);
                 sql.RollbackTransaction("Half");
                 sql.CommitTransaction();
                 return sql.ReturnStatus;
@@ -1136,7 +1136,7 @@ namespace CrossProduct{
                 int? n=null;
                 sql.UpdateWhere("dbo","Work",(global::CrossProduct.Tables.dbo.Work row1)=>row1.Stock>0&&global::System.Linq.Enumerable.Any(q.Database.dbo.Orders.Where(x2=>x2.Id==row1.Id)),(nameof(global::CrossProduct.Tables.dbo.Work.Stock), row1=>(global::Seamless.Database.SqlServer.Functions.SqlSubquery.Scalar<int?>(global::System.Linq.Enumerable.Select(q.Database.dbo.Orders.Where(x3=>x3.Id==row1.Id), x3=>checked(row1.Stock+x3.CustomerId))))));
                 n=sql.LastRowCount;
-                sql.Write(new global::Seamless.Database.ResultSet([global::Seamless.Database.ResultColumn.FromSql<int>("Changed",true,"int",null,null,null,null)],global::Seamless.Linq.Set.Of(0).Select(x4=>new object?[]{n})));
+                sql.Write(global::Seamless.Database.ResultSet.Of([global::Seamless.Database.ResultColumn.FromSql<int>("Changed",true,"int",null,null,null,null)],global::System.Linq.Enumerable.Select(global::Seamless.Linq.Set.Of(0), x4=>(int?)(n))));
                 return sql.ReturnStatus;
             }
             [global::Seamless.Database.Procedure]
@@ -1160,7 +1160,7 @@ namespace CrossProduct{
                 int? n=null;
                 sql.UpdateWhere("dbo","Work",(global::CrossProduct.Tables.dbo.Work row1)=>global::System.Linq.Enumerable.Any(q.Database.dbo.Orders.Where(x2=>x2.Id<3&&x2.Id==row1.Id)),(nameof(global::CrossProduct.Tables.dbo.Work.Amount), row1=>(global::Seamless.Database.SqlServer.Functions.SqlSubquery.Scalar<decimal?>(global::System.Linq.Enumerable.Select(q.Database.dbo.Orders.Where(x3=>x3.Id<3&&x3.Id==row1.Id), x3=>(decimal?)x3.Total)))),(nameof(global::CrossProduct.Tables.dbo.Work.Stock), row1=>(global::Seamless.Database.SqlServer.Functions.SqlSubquery.Scalar<int?>(global::System.Linq.Enumerable.Select(q.Database.dbo.Orders.Where(x4=>x4.Id<3&&x4.Id==row1.Id), x4=>checked(row1.Stock+x4.CustomerId))))));
                 n=sql.LastRowCount;
-                sql.Write(new global::Seamless.Database.ResultSet([global::Seamless.Database.ResultColumn.FromSql<int>("Changed",true,"int",null,null,null,null)],global::Seamless.Linq.Set.Of(0).Select(x5=>new object?[]{n})));
+                sql.Write(global::Seamless.Database.ResultSet.Of([global::Seamless.Database.ResultColumn.FromSql<int>("Changed",true,"int",null,null,null,null)],global::System.Linq.Enumerable.Select(global::Seamless.Linq.Set.Of(0), x5=>(int?)(n))));
                 return sql.ReturnStatus;
             }
             [global::Seamless.Database.Procedure]
@@ -1175,7 +1175,7 @@ namespace CrossProduct{
                 int? n=null;
                 sql.UpdateWhere("dbo","Work",(global::CrossProduct.Tables.dbo.Work row1)=>global::System.Linq.Enumerable.Any(q.Database.dbo.Orders.Where(x2=>x2.CustomerId==row1.Id)),(nameof(global::CrossProduct.Tables.dbo.Work.Stock), row1=>(global::Seamless.Database.SqlServer.Functions.SqlSubquery.Scalar<int?>(global::System.Linq.Enumerable.Distinct(global::System.Linq.Enumerable.Select(q.Database.dbo.Orders.Where(x3=>x3.CustomerId==row1.Id), x3=>checked(x3.CustomerId*10)))))));
                 n=sql.LastRowCount;
-                sql.Write(new global::Seamless.Database.ResultSet([global::Seamless.Database.ResultColumn.FromSql<int>("Changed",true,"int",null,null,null,null)],global::Seamless.Linq.Set.Of(0).Select(x4=>new object?[]{n})));
+                sql.Write(global::Seamless.Database.ResultSet.Of([global::Seamless.Database.ResultColumn.FromSql<int>("Changed",true,"int",null,null,null,null)],global::System.Linq.Enumerable.Select(global::Seamless.Linq.Set.Of(0), x4=>(int?)(n))));
                 return sql.ReturnStatus;
             }
             [global::Seamless.Database.Procedure]
@@ -1200,13 +1200,13 @@ namespace CrossProduct{
                 sum=(int?)0;
                 var t=new global::Seamless.Database.SqlServer.Functions.TableVariable<VariableRowsCursorTRow>(sql,"@t",[global::Seamless.Database.ResultColumn.FromSql<int>("Id",false,"int",null,null,null,null)],[["Id"]],[]);
                 sql.CompleteWrite(t.Insert(["Id"],global::System.Linq.Enumerable.Select(q.Database.dbo.Work, x1=>new VariableRowsCursorTRow((int?)x1.Id))));
-                foreach(var row2 in global::System.Linq.Enumerable.ToArray(new global::Seamless.Database.ResultSet([global::Seamless.Database.ResultColumn.FromSql<int>("Id",true,"int",null,null,null,null),global::Seamless.Database.ResultColumn.FromSql<string>("",true,"nvarchar",20,null,null,"SQL_Latin1_General_CP1_CI_AS")],global::System.Linq.Enumerable.Select(t.Rows, x3=>new object?[]{x3.Id,(global::Seamless.Database.SqlServer.Functions.SqlSubquery.Scalar<string?>(global::System.Linq.Enumerable.Select(q.Database.dbo.Customers.Where(x4=>x4.Id==x3.Id), x4=>x4.Name)))})).Rows)){
-                    id=(int?)row2[0];
-                    name=(string?)row2[1];
+                foreach(var row2 in global::System.Linq.Enumerable.ToArray(global::Seamless.Database.ResultSet.Of([global::Seamless.Database.ResultColumn.FromSql<int>("Id",true,"int",null,null,null,null),global::Seamless.Database.ResultColumn.FromSql<string>("",true,"nvarchar",20,null,null,"SQL_Latin1_General_CP1_CI_AS")],global::System.Linq.Enumerable.Select(t.Rows, x3=>((int?)(x3.Id),(global::Seamless.Database.SqlServer.Functions.SqlSubquery.Scalar<string?>(global::System.Linq.Enumerable.Select(q.Database.dbo.Customers.Where(x4=>x4.Id==x3.Id), x4=>x4.Name)))))).Rows)){
+                    id=row2.Item1;
+                    name=row2.Item2;
                     sql.UpdateWhere("dbo","Work",(global::CrossProduct.Tables.dbo.Work row5)=>row5.Id==id,(nameof(global::CrossProduct.Tables.dbo.Work.Code), row5=>name));
                     sum=checked(sum+id);
                 }
-                sql.Write(new global::Seamless.Database.ResultSet([global::Seamless.Database.ResultColumn.FromSql<int>("S",true,"int",null,null,null,null)],global::Seamless.Linq.Set.Of(0).Select(x6=>new object?[]{sum})));
+                sql.Write(global::Seamless.Database.ResultSet.Of([global::Seamless.Database.ResultColumn.FromSql<int>("S",true,"int",null,null,null,null)],global::System.Linq.Enumerable.Select(global::Seamless.Linq.Set.Of(0), x6=>(int?)(sum))));
                 return sql.ReturnStatus;
             }
             public readonly record struct VariableRowsFailedTRow(int? Id);
@@ -1221,10 +1221,10 @@ namespace CrossProduct{
                     }
                 }catch(global::System.Exception error1)when(sql.CanCatch(error1)){
                     using(sql.EnterCatch(error1)){
-                        sql.Write(new global::Seamless.Database.ResultSet([global::Seamless.Database.ResultColumn.FromSql<int>("Number",true,"int",null,null,null,null)],global::Seamless.Linq.Set.Of(0).Select(x2=>new object?[]{sql.Error?.Number})));
+                        sql.Write(global::Seamless.Database.ResultSet.Of([global::Seamless.Database.ResultColumn.FromSql<int>("Number",true,"int",null,null,null,null)],global::System.Linq.Enumerable.Select(global::Seamless.Linq.Set.Of(0), x2=>(int?)(sql.Error?.Number))));
                     }
                 }
-                sql.Write(new global::Seamless.Database.ResultSet([global::Seamless.Database.ResultColumn.FromSql<int>("Id",true,"int",null,null,null,null)],global::System.Linq.Enumerable.Select(t.Rows, x3=>new object?[]{x3.Id})));
+                sql.Write(global::Seamless.Database.ResultSet.Of([global::Seamless.Database.ResultColumn.FromSql<int>("Id",true,"int",null,null,null,null)],global::System.Linq.Enumerable.Select(t.Rows, x3=>(int?)(x3.Id))));
                 return sql.ReturnStatus;
             }
             public readonly record struct VariableRowsInLoopTRow(int? Id);
@@ -1239,10 +1239,10 @@ namespace CrossProduct{
                     sql.CompleteWrite(t.Insert(["Id"],[new(i)]));
                     i=checked(i+1);
                 }
-                sql.Assign(global::System.Linq.Enumerable.Select(global::Seamless.Linq.Set.Of(0), u3=>((int?)global::System.Linq.Enumerable.Count(t.Rows))), row1=>{
+                sql.Assign(global::System.Linq.Enumerable.Select(global::Seamless.Linq.Set.Of(0), u3=>(int?)(((int?)global::System.Linq.Enumerable.Count(t.Rows)))), row1=>{
                     n=row1;
                 });
-                sql.Write(new global::Seamless.Database.ResultSet([global::Seamless.Database.ResultColumn.FromSql<int>("N",true,"int",null,null,null,null)],global::Seamless.Linq.Set.Of(0).Select(x4=>new object?[]{n})));
+                sql.Write(global::Seamless.Database.ResultSet.Of([global::Seamless.Database.ResultColumn.FromSql<int>("N",true,"int",null,null,null,null)],global::System.Linq.Enumerable.Select(global::Seamless.Linq.Set.Of(0), x4=>(int?)(n))));
                 return sql.ReturnStatus;
             }
             public readonly record struct VariableRowsJoinedSumRow(int? CustomerId,decimal? Total,string? Name);
@@ -1255,11 +1255,11 @@ namespace CrossProduct{
                 sql.CompleteWrite(sum.Insert(["CustomerId","Total","Name"],global::System.Linq.Enumerable.Select(q.Database.dbo.Work, x1=>new VariableRowsJoinedSumRow((int?)x1.Id,global::Seamless.Database.SqlServer.Functions.SqlArithmetic.Fit((decimal?)(((global::Seamless.Database.SqlServer.Functions.AggregateFunctions.Sum(global::System.Linq.Enumerable.Select(q.Database.dbo.Orders.Where(x4=>x4.CustomerId==x1.Id), y5=>(decimal?)y5.Total))))),9,2),(global::Seamless.Database.SqlServer.Functions.SqlSubquery.Scalar<string?>(global::System.Linq.Enumerable.Select(q.Database.dbo.Customers.Where(x6=>x6.Id==x1.Id), x6=>x6.Name)))))));
                 sql.UpdateWhere("dbo","Work",(global::CrossProduct.Tables.dbo.Work row7)=>global::System.Linq.Enumerable.Any(global::System.Linq.Enumerable.Where(sum.Rows, x8=>x8.Total!=null&&x8.CustomerId==row7.Id)),(nameof(global::CrossProduct.Tables.dbo.Work.Amount), row7=>(global::Seamless.Database.SqlServer.Functions.SqlSubquery.Scalar<decimal?>(global::System.Linq.Enumerable.Select(global::System.Linq.Enumerable.Where(sum.Rows, x9=>x9.Total!=null&&x9.CustomerId==row7.Id), x9=>x9.Total)))));
                 n=sql.LastRowCount;
-                sql.Assign(global::System.Linq.Enumerable.Select(global::Seamless.Linq.Set.Of(0), u12=>(global::System.Linq.Enumerable.Max(global::System.Linq.Enumerable.Select(sum.Rows, y13=>y13.Total)))), row10=>{
+                sql.Assign(global::System.Linq.Enumerable.Select(global::Seamless.Linq.Set.Of(0), u12=>(decimal?)((global::System.Linq.Enumerable.Max(global::System.Linq.Enumerable.Select(sum.Rows, y13=>y13.Total))))), row10=>{
                     best=row10;
                 });
-                sql.Write(new global::Seamless.Database.ResultSet([global::Seamless.Database.ResultColumn.FromSql<int>("N",true,"int",null,null,null,null),global::Seamless.Database.ResultColumn.FromSql<decimal>("Best",true,"decimal",null,9,2,null)],global::Seamless.Linq.Set.Of(0).Select(x14=>new object?[]{n,best})));
-                sql.Write(new global::Seamless.Database.ResultSet([global::Seamless.Database.ResultColumn.FromSql<int>("CustomerId",true,"int",null,null,null,null),global::Seamless.Database.ResultColumn.FromSql<decimal>("Total",true,"decimal",null,9,2,null),global::Seamless.Database.ResultColumn.FromSql<string>("Name",true,"nvarchar",20,null,null,"SQL_Latin1_General_CP1_CI_AS")],global::System.Linq.Enumerable.Select(global::System.Linq.Enumerable.Where(sum.Rows, x15=>global::System.Linq.Enumerable.Any(q.Database.dbo.Orders.Where(x16=>x16.CustomerId!=null&&x16.CustomerId==x15.CustomerId))), x15=>new object?[]{x15.CustomerId,x15.Total,x15.Name})));
+                sql.Write(global::Seamless.Database.ResultSet.Of([global::Seamless.Database.ResultColumn.FromSql<int>("N",true,"int",null,null,null,null),global::Seamless.Database.ResultColumn.FromSql<decimal>("Best",true,"decimal",null,9,2,null)],global::System.Linq.Enumerable.Select(global::Seamless.Linq.Set.Of(0), x14=>((int?)(n),(decimal?)(best)))));
+                sql.Write(global::Seamless.Database.ResultSet.Of([global::Seamless.Database.ResultColumn.FromSql<int>("CustomerId",true,"int",null,null,null,null),global::Seamless.Database.ResultColumn.FromSql<decimal>("Total",true,"decimal",null,9,2,null),global::Seamless.Database.ResultColumn.FromSql<string>("Name",true,"nvarchar",20,null,null,"SQL_Latin1_General_CP1_CI_AS")],global::System.Linq.Enumerable.Select(global::System.Linq.Enumerable.Where(sum.Rows, x15=>global::System.Linq.Enumerable.Any(q.Database.dbo.Orders.Where(x16=>x16.CustomerId!=null&&x16.CustomerId==x15.CustomerId))), x15=>((int?)(x15.CustomerId),(decimal?)(x15.Total),x15.Name))));
                 sql.DeleteWhere("dbo","Work",(global::CrossProduct.Tables.dbo.Work row17)=>global::System.Linq.Enumerable.Any(global::System.Linq.Enumerable.Where(global::System.Linq.Enumerable.Where(sum.Rows, x18=>x18.Total==null), x18=>row17.Id==x18.CustomerId)));
                 return sql.ReturnStatus;
             }
@@ -1271,12 +1271,12 @@ namespace CrossProduct{
                 sql.CompleteWrite(t.Insert(["Id"],[new((int?)1)]));
                 sql.BeginTransaction();
                 sql.CompleteWrite(t.Insert(["Id"],[new((int?)2)]));
-                sql.Insert("dbo","Work",["Id","Code","Stock"],[[(int?)4,"four",(int?)1]]);
+                sql.Insert("dbo","Work",["Id","Code","Stock"],[((int?)4,"four",(int?)1)]);
                 sql.SaveTransaction("Half");
                 sql.CompleteWrite(t.Insert(["Id"],[new((int?)3)]));
                 sql.RollbackTransaction("Half");
                 sql.RollbackTransaction();
-                sql.Write(new global::Seamless.Database.ResultSet([global::Seamless.Database.ResultColumn.FromSql<int>("Id",true,"int",null,null,null,null)],global::System.Linq.Enumerable.Select(t.Rows, x1=>new object?[]{x1.Id})));
+                sql.Write(global::Seamless.Database.ResultSet.Of([global::Seamless.Database.ResultColumn.FromSql<int>("Id",true,"int",null,null,null,null)],global::System.Linq.Enumerable.Select(t.Rows, x1=>(int?)(x1.Id))));
                 return sql.ReturnStatus;
             }
             public readonly record struct VariableRowsRulesTRow(int? Id,string? Kind,decimal? Price,global::System.DateTime? At,string? Note);
@@ -1294,7 +1294,7 @@ namespace CrossProduct{
                     }
                 }catch(global::System.Exception error2)when(sql.CanCatch(error2)){
                     using(sql.EnterCatch(error2)){
-                        sql.Write(new global::Seamless.Database.ResultSet([global::Seamless.Database.ResultColumn.FromSql<int>("Number",true,"int",null,null,null,null)],global::Seamless.Linq.Set.Of(0).Select(x3=>new object?[]{sql.Error?.Number})));
+                        sql.Write(global::Seamless.Database.ResultSet.Of([global::Seamless.Database.ResultColumn.FromSql<int>("Number",true,"int",null,null,null,null)],global::System.Linq.Enumerable.Select(global::Seamless.Linq.Set.Of(0), x3=>(int?)(sql.Error?.Number))));
                     }
                 }
                 sql.CompleteWrite(t.UpdateWhere(row4=>row4.Id<3, row4=>row4 with{Price=(row4.Price*2),Id=checked(row4.Id+10),Note=row4.Kind}));
@@ -1305,12 +1305,12 @@ namespace CrossProduct{
                     }
                 }catch(global::System.Exception error5)when(sql.CanCatch(error5)){
                     using(sql.EnterCatch(error5)){
-                        sql.Write(new global::Seamless.Database.ResultSet([global::Seamless.Database.ResultColumn.FromSql<int>("Number",true,"int",null,null,null,null)],global::Seamless.Linq.Set.Of(0).Select(x7=>new object?[]{sql.Error?.Number})));
+                        sql.Write(global::Seamless.Database.ResultSet.Of([global::Seamless.Database.ResultColumn.FromSql<int>("Number",true,"int",null,null,null,null)],global::System.Linq.Enumerable.Select(global::Seamless.Linq.Set.Of(0), x7=>(int?)(sql.Error?.Number))));
                     }
                 }
                 sql.CompleteWrite(t.DeleteWhere(row8=>string.Compare(row8.Kind?.TrimEnd(' '),"Z",global::CrossProduct.TextRules.Culture,global::CrossProduct.TextRules.Options)==0&&row8.Id==3));
-                sql.Write(new global::Seamless.Database.ResultSet([global::Seamless.Database.ResultColumn.FromSql<int>("N",true,"int",null,null,null,null),global::Seamless.Database.ResultColumn.FromSql<int>("M",true,"int",null,null,null,null)],global::Seamless.Linq.Set.Of(0).Select(x9=>new object?[]{n,sql.LastRowCount})));
-                sql.Write(new global::Seamless.Database.ResultSet([global::Seamless.Database.ResultColumn.FromSql<int>("Id",true,"int",null,null,null,null),global::Seamless.Database.ResultColumn.FromSql<string>("Kind",true,"nvarchar",3,null,null,"SQL_Latin1_General_CP1_CI_AS"),global::Seamless.Database.ResultColumn.FromSql<decimal>("Price",true,"money",null,null,null,null),global::Seamless.Database.ResultColumn.FromSql<global::System.DateOnly>("At",true,"date",null,null,null,null),global::Seamless.Database.ResultColumn.FromSql<string>("Note",true,"varchar",5,null,null,"SQL_Latin1_General_CP1_CI_AS")],global::System.Linq.Enumerable.Select(t.Rows, x10=>new object?[]{x10.Id,x10.Kind,x10.Price,global::Seamless.Database.SqlServer.Functions.SqlTemporal.ToDateOnly(x10.At),x10.Note})));
+                sql.Write(global::Seamless.Database.ResultSet.Of([global::Seamless.Database.ResultColumn.FromSql<int>("N",true,"int",null,null,null,null),global::Seamless.Database.ResultColumn.FromSql<int>("M",true,"int",null,null,null,null)],global::System.Linq.Enumerable.Select(global::Seamless.Linq.Set.Of(0), x9=>((int?)(n),(int?)(sql.LastRowCount)))));
+                sql.Write(global::Seamless.Database.ResultSet.Of([global::Seamless.Database.ResultColumn.FromSql<int>("Id",true,"int",null,null,null,null),global::Seamless.Database.ResultColumn.FromSql<string>("Kind",true,"nvarchar",3,null,null,"SQL_Latin1_General_CP1_CI_AS"),global::Seamless.Database.ResultColumn.FromSql<decimal>("Price",true,"money",null,null,null,null),global::Seamless.Database.ResultColumn.FromSql<global::System.DateOnly>("At",true,"date",null,null,null,null),global::Seamless.Database.ResultColumn.FromSql<string>("Note",true,"varchar",5,null,null,"SQL_Latin1_General_CP1_CI_AS")],global::System.Linq.Enumerable.Select(t.Rows, x10=>((int?)(x10.Id),x10.Kind,(decimal?)(x10.Price),(global::System.DateOnly?)(global::Seamless.Database.SqlServer.Functions.SqlTemporal.ToDateOnly(x10.At)),x10.Note))));
                 return sql.ReturnStatus;
             }
             public readonly record struct VariableRowsSameTRow(string? City,decimal? Total);
@@ -1320,28 +1320,24 @@ namespace CrossProduct{
                 var t=new global::Seamless.Database.SqlServer.Functions.TableVariable<VariableRowsSameTRow>(sql,"@t",[global::Seamless.Database.ResultColumn.FromSql<string>("City",true,"nvarchar",20,null,null,"SQL_Latin1_General_CP1_CI_AS"),global::Seamless.Database.ResultColumn.FromSql<decimal>("Total",true,"decimal",null,9,2,null)],[],[]);
                 sql.CompleteWrite(t.Insert(["City","Total"],global::System.Linq.Enumerable.Select(q.Database.dbo.Orders, x1=>new VariableRowsSameTRow(x1.City,(decimal?)x1.Total))));
                 sql.CompleteWrite(t.Insert(["City","Total"],global::System.Linq.Enumerable.Select(t.Rows, x2=>new VariableRowsSameTRow(x2.City,x2.Total))));
-                sql.Write(new global::Seamless.Database.ResultSet([global::Seamless.Database.ResultColumn.FromSql<string>("City",true,"nvarchar",20,null,null,"SQL_Latin1_General_CP1_CI_AS"),global::Seamless.Database.ResultColumn.FromSql<int>("N",true,"int",null,null,null,null),global::Seamless.Database.ResultColumn.FromSql<decimal>("Total",true,"decimal",null,38,2,null)],global::System.Linq.Enumerable.Select(global::System.Linq.Enumerable.GroupBy(t.Rows, x3=>global::Seamless.Database.SqlServer.Functions.SqlCollation.Get("SQL_Latin1_General_CP1_CI_AS").GroupKey(x3.City)), g4=>{
+                sql.Write(global::Seamless.Database.ResultSet.Of([global::Seamless.Database.ResultColumn.FromSql<string>("City",true,"nvarchar",20,null,null,"SQL_Latin1_General_CP1_CI_AS"),global::Seamless.Database.ResultColumn.FromSql<int>("N",true,"int",null,null,null,null),global::Seamless.Database.ResultColumn.FromSql<decimal>("Total",true,"decimal",null,38,2,null)],global::System.Linq.Enumerable.Select(global::System.Linq.Enumerable.GroupBy(t.Rows, x3=>global::Seamless.Database.SqlServer.Functions.SqlCollation.Get("SQL_Latin1_General_CP1_CI_AS").GroupKey(x3.City)), g4=>{
                     var f5=global::System.Linq.Enumerable.First(g4);
-                    return new object?[]{
-                        f5.City,
-                        ((int?)global::System.Linq.Enumerable.Count(g4)),
-                        (global::Seamless.Database.SqlServer.Functions.AggregateFunctions.Sum(global::System.Linq.Enumerable.Select(g4, y6=>y6.Total)))
-                    };
+                    return(f5.City,(int?)(((int?)global::System.Linq.Enumerable.Count(g4))),(decimal?)((global::Seamless.Database.SqlServer.Functions.AggregateFunctions.Sum(global::System.Linq.Enumerable.Select(g4, y6=>y6.Total)))));
                 })));
-                sql.Write(new global::Seamless.Database.ResultSet([global::Seamless.Database.ResultColumn.FromSql<string>("City",true,"nvarchar",20,null,null,"SQL_Latin1_General_CP1_CI_AS")],global::System.Linq.Enumerable.Select(global::Seamless.Linq.Set.Distinct(global::System.Linq.Enumerable.Select(t.Rows, x7=>new global::System.ValueTuple<string?>(x7.City))), row8=>new object?[]{row8.Item1})));
-                sql.Write(new global::Seamless.Database.ResultSet([global::Seamless.Database.ResultColumn.FromSql<string>("City",true,"nvarchar",20,null,null,"SQL_Latin1_General_CP1_CI_AS"),global::Seamless.Database.ResultColumn.FromSql<decimal>("Total",true,"decimal",null,9,2,null)],global::System.Linq.Enumerable.Select(t.Rows, x9=>new object?[]{x9.City,x9.Total})).WithSqlOrder((1,true),(0,false)).WithSqlTop(3));
-                sql.Write(new global::Seamless.Database.ResultSet([global::Seamless.Database.ResultColumn.FromSql<string>("City",true,"nvarchar",20,null,null,"SQL_Latin1_General_CP1_CI_AS"),global::Seamless.Database.ResultColumn.FromSql<decimal>("Total",true,"decimal",null,9,2,null)],global::System.Linq.Enumerable.Select(global::System.Linq.Enumerable.Where(global::System.Linq.Enumerable.Join(t.Rows,t.Rows, l10=>global::Seamless.Database.SqlServer.Functions.SqlCollation.Get("SQL_Latin1_General_CP1_CI_AS").GroupKey(l10.City), r11=>global::Seamless.Database.SqlServer.Functions.SqlCollation.Get("SQL_Latin1_General_CP1_CI_AS").GroupKey(r11.City),(l13, r14)=>(l13,r14)), j12=>j12.Item1.Total<j12.Item2.Total), x15=>new object?[]{x15.Item1.City,x15.Item2.Total})));
-                sql.Write(new global::Seamless.Database.ResultSet([global::Seamless.Database.ResultColumn.FromSql<string>("Name",true,"nvarchar",20,null,null,"SQL_Latin1_General_CP1_CI_AS"),global::Seamless.Database.ResultColumn.FromSql<decimal>("Best",true,"decimal",null,9,2,null)],q.Database.dbo.Customers.Select(x16=>new object?[]{x16.Name,((global::System.Linq.Enumerable.Max(global::System.Linq.Enumerable.Select(global::System.Linq.Enumerable.Where(t.Rows, x17=>x17.City!=null&&string.Compare(x17.City.TrimEnd(' '),x16.City?.TrimEnd(' '),global::CrossProduct.TextRules.Culture,global::CrossProduct.TextRules.Options)==0), y18=>y18.Total))))})));
+                sql.Write(global::Seamless.Database.ResultSet.Of([global::Seamless.Database.ResultColumn.FromSql<string>("City",true,"nvarchar",20,null,null,"SQL_Latin1_General_CP1_CI_AS")],global::System.Linq.Enumerable.Select(global::Seamless.Linq.Set.Distinct(global::System.Linq.Enumerable.Select(t.Rows, x7=>new global::System.ValueTuple<string?>(x7.City))), row8=>row8.Item1)));
+                sql.Write(global::Seamless.Database.ResultSet.Of([global::Seamless.Database.ResultColumn.FromSql<string>("City",true,"nvarchar",20,null,null,"SQL_Latin1_General_CP1_CI_AS"),global::Seamless.Database.ResultColumn.FromSql<decimal>("Total",true,"decimal",null,9,2,null)],global::System.Linq.Enumerable.Select(t.Rows, x9=>(x9.City,(decimal?)(x9.Total)))).WithSqlOrder((1,true),(0,false)).WithSqlTop(3));
+                sql.Write(global::Seamless.Database.ResultSet.Of([global::Seamless.Database.ResultColumn.FromSql<string>("City",true,"nvarchar",20,null,null,"SQL_Latin1_General_CP1_CI_AS"),global::Seamless.Database.ResultColumn.FromSql<decimal>("Total",true,"decimal",null,9,2,null)],global::System.Linq.Enumerable.Select(global::System.Linq.Enumerable.Where(global::System.Linq.Enumerable.Join(t.Rows,t.Rows, l10=>global::Seamless.Database.SqlServer.Functions.SqlCollation.Get("SQL_Latin1_General_CP1_CI_AS").GroupKey(l10.City), r11=>global::Seamless.Database.SqlServer.Functions.SqlCollation.Get("SQL_Latin1_General_CP1_CI_AS").GroupKey(r11.City),(l13, r14)=>(l13,r14)), j12=>j12.Item1.Total<j12.Item2.Total), x15=>(x15.Item1.City,(decimal?)(x15.Item2.Total)))));
+                sql.Write(global::Seamless.Database.ResultSet.Of([global::Seamless.Database.ResultColumn.FromSql<string>("Name",true,"nvarchar",20,null,null,"SQL_Latin1_General_CP1_CI_AS"),global::Seamless.Database.ResultColumn.FromSql<decimal>("Best",true,"decimal",null,9,2,null)],global::System.Linq.Enumerable.Select(q.Database.dbo.Customers, x16=>(x16.Name,(decimal?)(((global::System.Linq.Enumerable.Max(global::System.Linq.Enumerable.Select(global::System.Linq.Enumerable.Where(t.Rows, x17=>x17.City!=null&&string.Compare(x17.City.TrimEnd(' '),x16.City?.TrimEnd(' '),global::CrossProduct.TextRules.Culture,global::CrossProduct.TextRules.Options)==0), y18=>y18.Total)))))))));
                 return sql.ReturnStatus;
             }
             [global::Seamless.Database.Procedure]
             public static int WithFamily(this global::CrossProduct.dbo.IReader q,global::Seamless.Database.IProcedureExecution sql){
                 sql.SuppressRowCountNotification();
                 int? deepest=null;
-                sql.Assign(global::System.Linq.Enumerable.Select(global::Seamless.Linq.Set.Of(0), u3=>(global::System.Linq.Enumerable.Min(global::System.Linq.Enumerable.Select(q.Database.dbo.Customers, y4=>(int?)y4.Id)))), row1=>{
+                sql.Assign(global::System.Linq.Enumerable.Select(global::Seamless.Linq.Set.Of(0), u3=>(int?)((global::System.Linq.Enumerable.Min(global::System.Linq.Enumerable.Select(q.Database.dbo.Customers, y4=>(int?)y4.Id))))), row1=>{
                     deepest=row1;
                 });
-                sql.Write(new global::Seamless.Database.ResultSet([global::Seamless.Database.ResultColumn.FromSql<int>("Id",true,"int",4,null,null,null),global::Seamless.Database.ResultColumn.FromSql<string>("Name",true,"nvarchar",20,null,null,"SQL_Latin1_General_CP1_CI_AS"),global::Seamless.Database.ResultColumn.FromSql<int>("Depth",true,"int",null,null,null,null)],global::Seamless.Database.SqlServer.Functions.SqlRecursiveCte.Project(q.Database.dbo.Customers.Where(x8=>x8.ParentId==null).Select(x8=>((int?,string?,int?,object))((int?)x8.Id,x8.Name,(int?)0,new object())), frontier5=>q.Database.dbo.Customers.Join(frontier5, l9=>l9.ParentId, r10=>r10.Item1,(l12, r13)=>(l12,r13)).Where(x14=>x14.Item2.Item3<deepest).Select(x14=>((int?,string?,int?,object))((int?)x14.Item1.Id,x14.Item1.Name,checked(x14.Item2.Item3+1),new object())), rows6=>rows6.Select(x7=>new object?[]{x7.Item1,x7.Item2,x7.Item3}),100)));
+                sql.Write(global::Seamless.Database.ResultSet.Of([global::Seamless.Database.ResultColumn.FromSql<int>("Id",true,"int",4,null,null,null),global::Seamless.Database.ResultColumn.FromSql<string>("Name",true,"nvarchar",20,null,null,"SQL_Latin1_General_CP1_CI_AS"),global::Seamless.Database.ResultColumn.FromSql<int>("Depth",true,"int",null,null,null,null)],global::Seamless.Database.SqlServer.Functions.SqlRecursiveCte.Project(global::System.Linq.Enumerable.Select(q.Database.dbo.Customers.Where(x8=>x8.ParentId==null), x8=>((int?,string?,int?))((int?)x8.Id,x8.Name,(int?)0)), frontier5=>global::System.Linq.Enumerable.Select(global::System.Linq.Enumerable.Where(global::System.Linq.Enumerable.Join(q.Database.dbo.Customers,frontier5, l9=>l9.ParentId, r10=>r10.Item1,(l12, r13)=>(l12,r13)), x14=>x14.Item2.Item3<deepest), x14=>((int?,string?,int?))((int?)x14.Item1.Id,x14.Item1.Name,checked(x14.Item2.Item3+1))), rows6=>global::System.Linq.Enumerable.Select(rows6, x7=>((int?)(x7.Item1),x7.Item2,(int?)(x7.Item3))),100)));
                 return sql.ReturnStatus;
             }
             [global::Seamless.Database.Procedure]
@@ -1353,7 +1349,7 @@ namespace CrossProduct{
                 int? n=null;
                 int? m=null;
                 sql.BeginTransaction();
-                sql.Assign(global::System.Linq.Enumerable.Select(global::Seamless.Linq.Set.Of(0).Select(x2=>((int?,object))((int?)1,(object)(0,x2))), x3=>((int?)((((int?)global::System.Linq.Enumerable.Count(q.Database.dbo.Customers.Select(x4=>((int?,object))((int?)x4.Id,(object)(0,x4))))))),(int?)(x3.Item1))), row1=>{
+                sql.Assign(global::System.Linq.Enumerable.Select(global::System.Linq.Enumerable.Select(global::Seamless.Linq.Set.Of(0), x2=>new global::System.ValueTuple<int?>((int?)1)), x3=>((int?)((((int?)global::System.Linq.Enumerable.Count(global::System.Linq.Enumerable.Select(q.Database.dbo.Customers, x4=>new global::System.ValueTuple<int?>((int?)x4.Id)))))),(int?)(x3.Item1))), row1=>{
                     a=row1.Item1;
                     b=row1.Item2;
                 });
@@ -1361,31 +1357,31 @@ namespace CrossProduct{
                     n=row6.Item1;
                     m=row6.Item2;
                 });
-                sql.UpdateWhere("dbo","Work",(global::CrossProduct.Tables.dbo.Work row14)=>global::System.Linq.Enumerable.Any(q.Database.dbo.Orders.Where(x15=>x15.Total>=100).Select(x15=>((int?,object))(x15.CustomerId,(object)(0,x15))).Where(x16=>row14.Id==x16.Item1)),(nameof(global::CrossProduct.Tables.dbo.Work.Stock), row14=>checked(row14.Stock+(((int?)global::System.Linq.Enumerable.Count(q.Database.dbo.Orders.Where(x17=>x17.Total>=100).Select(x17=>((int?,object))(x17.CustomerId,(object)(0,x17)))))))));
-                sql.DeleteWhere("dbo","Work",(global::CrossProduct.Tables.dbo.Work row19)=>global::System.Linq.Enumerable.Any(global::Seamless.Linq.Set.Of(0).Select(x20=>((int?,object))((int?)3,(object)(0,x20))).Where(x21=>row19.Id==x21.Item1)));
+                sql.UpdateWhere("dbo","Work",(global::CrossProduct.Tables.dbo.Work row14)=>global::System.Linq.Enumerable.Any(global::System.Linq.Enumerable.Where(global::System.Linq.Enumerable.Select(q.Database.dbo.Orders.Where(x15=>x15.Total>=100), x15=>new global::System.ValueTuple<int?>(x15.CustomerId)), x16=>row14.Id==x16.Item1)),(nameof(global::CrossProduct.Tables.dbo.Work.Stock), row14=>checked(row14.Stock+(((int?)global::System.Linq.Enumerable.Count(global::System.Linq.Enumerable.Select(q.Database.dbo.Orders.Where(x17=>x17.Total>=100), x17=>new global::System.ValueTuple<int?>(x17.CustomerId))))))));
+                sql.DeleteWhere("dbo","Work",(global::CrossProduct.Tables.dbo.Work row19)=>global::System.Linq.Enumerable.Any(global::System.Linq.Enumerable.Where(global::System.Linq.Enumerable.Select(global::Seamless.Linq.Set.Of(0), x20=>new global::System.ValueTuple<int?>((int?)3)), x21=>row19.Id==x21.Item1)));
                 sql.CommitTransaction();
-                sql.Write(new global::Seamless.Database.ResultSet([global::Seamless.Database.ResultColumn.FromSql<int>("A",true,"int",null,null,null,null),global::Seamless.Database.ResultColumn.FromSql<int>("B",true,"int",null,null,null,null),global::Seamless.Database.ResultColumn.FromSql<int>("N",true,"int",null,null,null,null),global::Seamless.Database.ResultColumn.FromSql<int>("M",true,"int",null,null,null,null)],global::Seamless.Linq.Set.Of(0).Select(x22=>new object?[]{a,b,n,m})));
+                sql.Write(global::Seamless.Database.ResultSet.Of([global::Seamless.Database.ResultColumn.FromSql<int>("A",true,"int",null,null,null,null),global::Seamless.Database.ResultColumn.FromSql<int>("B",true,"int",null,null,null,null),global::Seamless.Database.ResultColumn.FromSql<int>("N",true,"int",null,null,null,null),global::Seamless.Database.ResultColumn.FromSql<int>("M",true,"int",null,null,null,null)],global::System.Linq.Enumerable.Select(global::Seamless.Linq.Set.Of(0), x22=>((int?)(a),(int?)(b),(int?)(n),(int?)(m)))));
                 return sql.ReturnStatus;
             }
             [global::Seamless.Database.Procedure]
             public static int WithNamesTwice(this global::CrossProduct.dbo.IReader q,global::Seamless.Database.IProcedureExecution sql){
                 sql.SuppressRowCountNotification();
-                sql.Write(new global::Seamless.Database.ResultSet([global::Seamless.Database.ResultColumn.FromSql<int>("Customer",true,"int",4,null,null,null),global::Seamless.Database.ResultColumn.FromSql<decimal>("Total",true,"decimal",null,38,2,null),global::Seamless.Database.ResultColumn.FromSql<int>("Other",true,"int",4,null,null,null)],q.Database.dbo.Orders.Where(x1=>x1.CustomerId!=null).GroupBy(x1=>x1.CustomerId).Select(g2=>{
+                sql.Write(global::Seamless.Database.ResultSet.Of([global::Seamless.Database.ResultColumn.FromSql<int>("Customer",true,"int",4,null,null,null),global::Seamless.Database.ResultColumn.FromSql<decimal>("Total",true,"decimal",null,38,2,null),global::Seamless.Database.ResultColumn.FromSql<int>("Other",true,"int",4,null,null,null)],global::System.Linq.Enumerable.Select(q.Database.dbo.Orders.Where(x1=>x1.CustomerId!=null).GroupBy(x1=>x1.CustomerId).Select(g2=>{
                     var f3=global::System.Linq.Enumerable.First(g2);
                     return((int?,decimal?))(f3.CustomerId,(global::Seamless.Database.SqlServer.Functions.AggregateFunctions.Sum(global::System.Linq.Enumerable.Select(g2, y4=>(decimal?)y4.Total))));
                 }).SelectMany(l5=>global::System.Linq.Enumerable.DefaultIfEmpty(q.Database.dbo.Orders.Where(x8=>x8.CustomerId!=null).GroupBy(x8=>x8.CustomerId).Select(g9=>{
                     var f10=global::System.Linq.Enumerable.First(g9);
                     return((int?,decimal?))(f10.CustomerId,(global::Seamless.Database.SqlServer.Functions.AggregateFunctions.Sum(global::System.Linq.Enumerable.Select(g9, y11=>(decimal?)y11.Total))));
-                }).Select(r6=>(((int?,decimal?),(int?,decimal?)?))(l5,r6)).Where(j7=>j7.Item2?.Item2<j7.Item1.Item2),(((int?,decimal?),(int?,decimal?)?))(l5,null))).Select(x12=>new object?[]{x12.Item1.Item1,x12.Item1.Item2,x12.Item2?.Item1})));
+                }).Select(r6=>(((int?,decimal?),(int?,decimal?)?))(l5,r6)).Where(j7=>j7.Item2?.Item2<j7.Item1.Item2),(((int?,decimal?),(int?,decimal?)?))(l5,null))), x12=>((int?)(x12.Item1.Item1),(decimal?)(x12.Item1.Item2),(int?)(x12.Item2?.Item1)))));
                 return sql.ReturnStatus;
             }
             [global::Seamless.Database.Procedure]
             public static int WithRecursion(this global::CrossProduct.dbo.IReader q,global::Seamless.Database.IProcedureExecution sql,int? last){
                 sql.SuppressRowCountNotification();
                 int? n=null;
-                sql.Insert("dbo","Work",["Id","Code","Stock"],global::Seamless.Database.SqlServer.Functions.SqlRecursiveCte.Project(global::Seamless.Linq.Set.Of(0).Select(x5=>((int?,object))((int?)11,new object())), frontier1=>frontier1.Where(x6=>x6.Item1<checked(last+10)).Select(x6=>((int?,object))(checked(x6.Item1+1),new object())), rows2=>rows2.Select(x3=>new object?[]{x3.Item1,(global::Seamless.Database.SqlServer.Functions.ConversionFunctions.IntegerToUnicodeString((x3.Item1),5)is{}v4?"r"+v4:null),(int?)0}),100));
+                sql.Insert("dbo","Work",["Id","Code","Stock"],global::Seamless.Database.SqlServer.Functions.SqlRecursiveCte.Project(global::System.Linq.Enumerable.Select(global::Seamless.Linq.Set.Of(0), x5=>new global::System.ValueTuple<int?>((int?)11)), frontier1=>global::System.Linq.Enumerable.Select(global::System.Linq.Enumerable.Where(frontier1, x6=>x6.Item1<checked(last+10)), x6=>new global::System.ValueTuple<int?>(checked(x6.Item1+1))), rows2=>global::System.Linq.Enumerable.Select(rows2, x3=>((int?)(x3.Item1),(global::Seamless.Database.SqlServer.Functions.ConversionFunctions.IntegerToUnicodeString((x3.Item1),5)is{}v4?"r"+v4:null),(int?)0)),100));
                 n=sql.LastRowCount;
-                sql.Write(new global::Seamless.Database.ResultSet([global::Seamless.Database.ResultColumn.FromSql<int>("Added",true,"int",null,null,null,null)],global::Seamless.Linq.Set.Of(0).Select(x7=>new object?[]{n})));
+                sql.Write(global::Seamless.Database.ResultSet.Of([global::Seamless.Database.ResultColumn.FromSql<int>("Added",true,"int",null,null,null,null)],global::System.Linq.Enumerable.Select(global::Seamless.Linq.Set.Of(0), x7=>(int?)(n))));
                 return sql.ReturnStatus;
             }
             [global::Seamless.Database.Procedure]
@@ -1394,28 +1390,28 @@ namespace CrossProduct{
                 int? sum=null;
                 sum=(int?)0;
                 int? n=null;
-                sql.Write(new global::Seamless.Database.ResultSet([global::Seamless.Database.ResultColumn.FromSql<int>("Id",true,"int",null,null,null,null),global::Seamless.Database.ResultColumn.FromSql<int>("Other",true,"int",null,null,null,null)],global::Seamless.Database.SqlServer.Functions.SqlRecursiveCte.Project(global::Seamless.Linq.Set.Of(0).Select(x10=>((int?,object))((int?)1,(object)(0,x10))).Select(x11=>((int?,object))(x11.Item1,new object())), frontier1=>frontier1.SelectMany(l12=>global::Seamless.Linq.Set.Of(0).Select(x15=>((int?,object))((int?)1,(object)(0,x15))).Select(r13=>(l12,r13))).Where(x16=>x16.Item1.Item1<4).Select(x16=>((int?,object))(checked(x16.Item1.Item1+x16.Item2.Item1),new object())), rows2=>rows2.Select(x3=>((int?,object))(checked(x3.Item1*10),(object)(0,x3))).Join(rows2, l4=>l4.Item1, r5=>checked(r5.Item1*10),(l7, r8)=>(l7,r8)).Select(x9=>new object?[]{x9.Item1.Item1,x9.Item2.Item1}),100)).WithSqlOrder((0,true)));
-                sql.Assign(new global::Seamless.Database.ResultSet([global::Seamless.Database.ResultColumn.FromSql<int>("",true,"int",null,null,null,null)],global::Seamless.Database.SqlServer.Functions.SqlRecursiveCte.Project(global::Seamless.Linq.Set.Of(0).Select(x21=>((int?,object))((int?)1,new object())), frontier17=>frontier17.Where(x22=>x22.Item1<5).Select(x22=>((int?,object))(checked(x22.Item1+1),new object())), rows18=>rows18.Select(x20=>new object?[]{checked(sum+x20.Item1)}),100)), row19=>{
-                    sum=(int?)row19[0];
+                sql.Write(global::Seamless.Database.ResultSet.Of([global::Seamless.Database.ResultColumn.FromSql<int>("Id",true,"int",null,null,null,null),global::Seamless.Database.ResultColumn.FromSql<int>("Other",true,"int",null,null,null,null)],global::Seamless.Database.SqlServer.Functions.SqlRecursiveCte.Project(global::System.Linq.Enumerable.Select(global::System.Linq.Enumerable.Select(global::Seamless.Linq.Set.Of(0), x10=>new global::System.ValueTuple<int?>((int?)1)), x11=>new global::System.ValueTuple<int?>(x11.Item1)), frontier1=>global::System.Linq.Enumerable.Select(global::System.Linq.Enumerable.Where(global::System.Linq.Enumerable.SelectMany(frontier1, l12=>global::System.Linq.Enumerable.Select(global::System.Linq.Enumerable.AsEnumerable(global::System.Linq.Enumerable.Select(global::Seamless.Linq.Set.Of(0), x15=>new global::System.ValueTuple<int?>((int?)1))), r13=>(l12,r13))), x16=>x16.Item1.Item1<4), x16=>new global::System.ValueTuple<int?>(checked(x16.Item1.Item1+x16.Item2.Item1))), rows2=>global::System.Linq.Enumerable.Select(global::System.Linq.Enumerable.Join(global::System.Linq.Enumerable.Select(rows2, x3=>new global::System.ValueTuple<int?>(checked(x3.Item1*10))),rows2, l4=>l4.Item1, r5=>checked(r5.Item1*10),(l7, r8)=>(l7,r8)), x9=>((int?)(x9.Item1.Item1),(int?)(x9.Item2.Item1))),100)).WithSqlOrder((0,true)));
+                sql.Assign(global::Seamless.Database.ResultSet.Of([global::Seamless.Database.ResultColumn.FromSql<int>("",true,"int",null,null,null,null)],global::Seamless.Database.SqlServer.Functions.SqlRecursiveCte.Project(global::System.Linq.Enumerable.Select(global::Seamless.Linq.Set.Of(0), x21=>new global::System.ValueTuple<int?>((int?)1)), frontier17=>global::System.Linq.Enumerable.Select(global::System.Linq.Enumerable.Where(frontier17, x22=>x22.Item1<5), x22=>new global::System.ValueTuple<int?>(checked(x22.Item1+1))), rows18=>global::System.Linq.Enumerable.Select(rows18, x20=>(int?)(checked(sum+x20.Item1))),100)), row19=>{
+                    sum=row19;
                 });
-                sql.Assign(new global::Seamless.Database.ResultSet([global::Seamless.Database.ResultColumn.FromSql<int>("",true,"int",null,null,null,null)],global::Seamless.Database.SqlServer.Functions.SqlRecursiveCte.Project(q.Database.dbo.Customers.Where(x28=>x28.Id==4).Select(x28=>((int?,int?,object))((int?)x28.Id,x28.ParentId,new object())), frontier23=>q.Database.dbo.Customers.Join(frontier23, l29=>(int?)l29.Id, r30=>r30.Item2,(l32, r33)=>(l32,r33)).Select(x34=>((int?,int?,object))((int?)x34.Item1.Id,x34.Item1.ParentId,new object())), rows24=>global::System.Linq.Enumerable.Select(global::Seamless.Linq.Set.Of(0), u27=>new object?[]{((int?)global::System.Linq.Enumerable.Count(rows24))}),100)), row25=>{
-                    n=(int?)row25[0];
+                sql.Assign(global::Seamless.Database.ResultSet.Of([global::Seamless.Database.ResultColumn.FromSql<int>("",true,"int",null,null,null,null)],global::Seamless.Database.SqlServer.Functions.SqlRecursiveCte.Project(global::System.Linq.Enumerable.Select(q.Database.dbo.Customers.Where(x28=>x28.Id==4), x28=>((int?,int?))((int?)x28.Id,x28.ParentId)), frontier23=>global::System.Linq.Enumerable.Select(global::System.Linq.Enumerable.Join(q.Database.dbo.Customers,frontier23, l29=>(int?)l29.Id, r30=>r30.Item2,(l32, r33)=>(l32,r33)), x34=>((int?,int?))((int?)x34.Item1.Id,x34.Item1.ParentId)), rows24=>global::System.Linq.Enumerable.Select(global::Seamless.Linq.Set.Of(0), u27=>(int?)(((int?)global::System.Linq.Enumerable.Count(rows24)))),100)), row25=>{
+                    n=row25;
                 });
-                sql.Write(new global::Seamless.Database.ResultSet([global::Seamless.Database.ResultColumn.FromSql<int>("S",true,"int",null,null,null,null),global::Seamless.Database.ResultColumn.FromSql<int>("N",true,"int",null,null,null,null)],global::Seamless.Linq.Set.Of(0).Select(x35=>new object?[]{sum,n})));
-                sql.Write(new global::Seamless.Database.ResultSet([global::Seamless.Database.ResultColumn.FromSql<int>("Id",true,"int",null,null,null,null)],global::Seamless.Database.SqlServer.Functions.SqlRecursiveCte.Project(global::Seamless.Linq.Set.Of(0).Select(x39=>((int?,object))((int?)1,new object())), frontier36=>frontier36.Where(x40=>x40.Item1<last).Select(x40=>((int?,object))(checked(x40.Item1+1),new object())), rows37=>rows37.Select(x38=>new object?[]{x38.Item1}),2)));
+                sql.Write(global::Seamless.Database.ResultSet.Of([global::Seamless.Database.ResultColumn.FromSql<int>("S",true,"int",null,null,null,null),global::Seamless.Database.ResultColumn.FromSql<int>("N",true,"int",null,null,null,null)],global::System.Linq.Enumerable.Select(global::Seamless.Linq.Set.Of(0), x35=>((int?)(sum),(int?)(n)))));
+                sql.Write(global::Seamless.Database.ResultSet.Of([global::Seamless.Database.ResultColumn.FromSql<int>("Id",true,"int",null,null,null,null)],global::Seamless.Database.SqlServer.Functions.SqlRecursiveCte.Project(global::System.Linq.Enumerable.Select(global::Seamless.Linq.Set.Of(0), x39=>new global::System.ValueTuple<int?>((int?)1)), frontier36=>global::System.Linq.Enumerable.Select(global::System.Linq.Enumerable.Where(frontier36, x40=>x40.Item1<last), x40=>new global::System.ValueTuple<int?>(checked(x40.Item1+1))), rows37=>global::System.Linq.Enumerable.Select(rows37, x38=>(int?)(x38.Item1)),2)));
                 return sql.ReturnStatus;
             }
             [global::Seamless.Database.Procedure]
             public static int WithRows(this global::CrossProduct.dbo.IReader q,global::Seamless.Database.IProcedureExecution sql){
                 sql.SuppressRowCountNotification();
                 int? n=null;
-                sql.Insert("dbo","Work",["Id","Code","Amount","Stock"],q.Database.dbo.Orders.GroupBy(x1=>x1.CustomerId).Select(g2=>{
+                sql.Insert("dbo","Work",["Id","Code","Amount","Stock"],global::System.Linq.Enumerable.Select(global::System.Linq.Enumerable.Select(q.Database.dbo.Orders.GroupBy(x1=>x1.CustomerId).Select(g2=>{
                     var f3=global::System.Linq.Enumerable.First(g2);
                     return((int?,decimal?))(f3.CustomerId,(global::Seamless.Database.SqlServer.Functions.AggregateFunctions.Sum(global::System.Linq.Enumerable.Select(g2, y4=>(decimal?)y4.Total))));
-                }).Where(x5=>x5.Item2>80).Select(x5=>((int?,decimal?,object))(checked(x5.Item1+10),x5.Item2,(object)(0,x5))).Select(x6=>new object?[]{x6.Item1,(global::Seamless.Database.SqlServer.Functions.ConversionFunctions.IntegerToUnicodeString((x6.Item1),5)is{}v7?"c"+v7:null),global::Seamless.Database.SqlServer.Functions.SqlArithmetic.Fit((decimal?)(x6.Item2),9,2),(int?)1}));
+                }).Where(x5=>x5.Item2>80), x5=>((int?,decimal?))(checked(x5.Item1+10),x5.Item2)), x6=>((int?)(x6.Item1),(global::Seamless.Database.SqlServer.Functions.ConversionFunctions.IntegerToUnicodeString((x6.Item1),5)is{}v7?"c"+v7:null),(decimal?)(global::Seamless.Database.SqlServer.Functions.SqlArithmetic.Fit((decimal?)(x6.Item2),9,2)),(int?)1)));
                 n=sql.LastRowCount;
-                sql.Write(new global::Seamless.Database.ResultSet([global::Seamless.Database.ResultColumn.FromSql<int>("Id",true,"int",4,null,null,null),global::Seamless.Database.ResultColumn.FromSql<int>("N",true,"int",null,null,null,null)],q.Database.dbo.Orders.Where(x8=>x8.Id<3).Select(x8=>((int?,object))((int?)x8.Id,(object)(0,x8))).Select(x9=>new object?[]{x9.Item1,n})));
-                sql.Write(new global::Seamless.Database.ResultSet([global::Seamless.Database.ResultColumn.FromSql<int>("Id",true,"int",4,null,null,null)],q.Database.dbo.Work.Select(x10=>new object?[]{(int?)x10.Id})));
+                sql.Write(global::Seamless.Database.ResultSet.Of([global::Seamless.Database.ResultColumn.FromSql<int>("Id",true,"int",4,null,null,null),global::Seamless.Database.ResultColumn.FromSql<int>("N",true,"int",null,null,null,null)],global::System.Linq.Enumerable.Select(global::System.Linq.Enumerable.Select(q.Database.dbo.Orders.Where(x8=>x8.Id<3), x8=>new global::System.ValueTuple<int?>((int?)x8.Id)), x9=>((int?)(x9.Item1),(int?)(n)))));
+                sql.Write(global::Seamless.Database.ResultSet.Of([global::Seamless.Database.ResultColumn.FromSql<int>("Id",true,"int",4,null,null,null)],global::System.Linq.Enumerable.Select(q.Database.dbo.Work, x10=>(int?)x10.Id)));
                 return sql.ReturnStatus;
             }
             [global::Seamless.Database.Procedure]
@@ -1424,7 +1420,7 @@ namespace CrossProduct{
                 int? n=null;
                 sql.UpdateWhere("dbo","Work",(global::CrossProduct.Tables.dbo.Work row1)=>global::System.Linq.Enumerable.Any(global::System.Linq.Enumerable.Where(global::System.Linq.Enumerable.Select(global::Seamless.Database.SqlServer.Functions.SqlTop.Take(global::System.Linq.Enumerable.AsEnumerable(q.Database.dbo.Work.Where(x2=>x2.Stock<9)),(long?)(long)2,(x2=>(int?)x2.Stock,false,null),(x2=>(int?)x2.Id,false,null)), x2=>((int?,int?,int?))((int?)x2.Id,(int?)x2.Stock,(int?)x2.Id)), x3=>x3.Item3==row1.Id)),(nameof(global::CrossProduct.Tables.dbo.Work.Stock), row1=>(global::Seamless.Database.SqlServer.Functions.SqlSubquery.Scalar<int?>(global::System.Linq.Enumerable.Select(global::System.Linq.Enumerable.Where(global::System.Linq.Enumerable.Select(global::Seamless.Database.SqlServer.Functions.SqlTop.Take(global::System.Linq.Enumerable.AsEnumerable(q.Database.dbo.Work.Where(x4=>x4.Stock<9)),(long?)(long)2,(x4=>(int?)x4.Stock,false,null),(x4=>(int?)x4.Id,false,null)), x4=>((int?,int?,int?))((int?)x4.Id,(int?)x4.Stock,(int?)x4.Id)), x5=>x5.Item3==row1.Id), x5=>checked(x5.Item2+x5.Item1*100))))));
                 n=sql.LastRowCount;
-                sql.Write(new global::Seamless.Database.ResultSet([global::Seamless.Database.ResultColumn.FromSql<int>("Changed",true,"int",null,null,null,null)],global::Seamless.Linq.Set.Of(0).Select(x6=>new object?[]{n})));
+                sql.Write(global::Seamless.Database.ResultSet.Of([global::Seamless.Database.ResultColumn.FromSql<int>("Changed",true,"int",null,null,null,null)],global::System.Linq.Enumerable.Select(global::Seamless.Linq.Set.Of(0), x6=>(int?)(n))));
                 return sql.ReturnStatus;
             }
         }

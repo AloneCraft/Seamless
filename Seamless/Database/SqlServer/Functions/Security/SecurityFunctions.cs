@@ -22,7 +22,7 @@ public static class SecurityFunctions{
         throw new Query.SqlQueryException("SQL Server sequence maintenance must run in SQL Server.",40515);
 
     /// <summary>所有者実行の手続きで、直前の結果が0行のときに通知と THROW を復元する。</summary>
-    public static ResultSet RestoreEmptyResultCheck(ResultSet result,string notice,int number,string message,int state)=>
+    public static ResultSet<TRow> RestoreEmptyResultCheck<TRow>(ResultSet<TRow> result,string notice,int number,string message,int state)=>
         throw new Query.SqlQueryException("The SQL Server result check must run in SQL Server.",40515);
 
     /// <summary>暦年の不足分を補う日付ディメンションの取引を SQL Server に復元する。</summary>

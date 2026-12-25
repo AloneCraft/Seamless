@@ -269,7 +269,7 @@ internal sealed partial class ProcedureTranslator{
             +(number is not{Column:var numbered,Number:var (start,step)}?"":string.Create(CultureInfo.InvariantCulture,$",({CSharpNames.String(numbered.Name)},{start},{step})"))+");";
     }
     private static string ColumnTexts(IReadOnlyList<WorkColumn> columns)=>
-        $"[{string.Join(",",columns.Select(static column=>ColumnText(column.Column.Name,column.Column.Type,column.Column.IsNullable)))}]";
+        $"[{string.Join(",",columns.Select(static column=>CSharpEmitter.ColumnText(column.Column.Name,column.Column.Type,column.Column.IsNullable)))}]";
     private static string KeyTexts(IReadOnlyList<IReadOnlyList<string>> keys)=>$"[{string.Join(",",keys.Select(static key=>$"[{string.Join(",",key.Select(CSharpNames.String))}]"))}]";
     // 1行を作る式の引数。values は、書く列の順に並んだ値。書かない列は null にする。
     private static string RowArguments(WorkTable work,IReadOnlyList<CatalogColumn> written,IReadOnlyList<string> values)=>
@@ -431,10 +431,10 @@ internal sealed partial class ProcedureTranslator{
         var keys=order.Select(static key=>key.Column).Distinct().ToArray();
         IEnumerable<BoundExpression> Sorted(IReadOnlyList<BoundExpression> items)=>Values(items).Concat(keys.Select(key=>items[key]));
         var shown=written.Count;
-        var rows=this.ResultSetOf([..Sorted([..bound.Items.Select(static item=>item.Expression)]).Select(static item=>("",item.Type))],this.Rows(bound,Sorted),
-            [..order.Select(key=>(shown+Array.IndexOf(keys,key.Column),key.Descending))],shown,top);
+        (string,SqlTypeDescriptor Type)[] sorted=[..Sorted([..bound.Items.Select(static item=>item.Expression)]).Select(static item=>("",item.Type))];
+        var rows=this.ResultSetOf(sorted,this.Rows(bound,Sorted),[..order.Select(key=>(shown+Array.IndexOf(keys,key.Column),key.Descending))],shown,top);
         var row=this.emitter.Variable("row");
-        return $"global::System.Linq.Enumerable.Select({rows}.Rows,{row}=>{Row([..written.Select((column,index)=>Read($"({CSharpEmitter.OutputType(column.Type)}){row}[{index.ToString(CultureInfo.InvariantCulture)}]",column.Type))])})";
+        return $"global::System.Linq.Enumerable.Select({rows}.Rows,{row}=>{Row([..Enumerable.Range(0,shown).Select(index=>ResultValue(row,index,shown,sorted[index].Type))])})";
     }
     // 表の変数と一時表のほかの表か、関数を読むか。
     private sealed class ReadsTables:TSqlFragmentVisitor{
