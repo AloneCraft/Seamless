@@ -38,6 +38,8 @@ internal sealed class PostgreSqlExporter:DatabaseExporter{
         var issues=new List<CompatibilityIssue>();
         var bound=PublishedSqlObjects.BindAuthoredTableRules(database.GetType(),SqlServerDatabaseExporter.WithoutSourceAccessRestrictions(catalog.Catalog),token);
         var target=bound with{Schemas=[..bound.Schemas.Select(schema=>schema with{Tables=[..schema.Tables.Where(table=>!excluded.Contains(schema.Name+"."+table.Name)).Select(table=>Kept(schema.Name,table))]})]};
+        // character(n) の列だけ比べ方が違うので、DB の既定の比べ方が1つに決まらないことがある。
+        if(target.DefaultCollation is null&&PostgreSqlTypes.UsesOwnText(target)==true){target=target with{DefaultCollation=PostgreSqlTypes.TextCollation};}
         var errors=new List<string>();
         NativeTypeSource? source=null;
         // トリガーが呼ぶ手続きと関数は、トリガーを書く所で確かめる。PostgreSQL では、失敗を記録する手続きを呼ばない。

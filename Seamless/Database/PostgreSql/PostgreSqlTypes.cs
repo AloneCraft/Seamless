@@ -9,6 +9,11 @@ namespace Seamless.Database.PostgreSql;
 internal static partial class PostgreSqlTypes{
     // 文字の列の比べ方。text と varchar は後ろの空白も区別し、character(n) は無視する。
     internal const string TextCollation="Ordinal";
+    /// <summary>文字の列が、どれも PostgreSQL から取り込んだ時の比べ方か。文字の列が無ければ、分からないので null。</summary>
+    internal static bool? UsesOwnText(DatabaseCatalog catalog){
+        var used=catalog.Schemas.SelectMany(static schema=>schema.Tables).SelectMany(static table=>table.Columns).Select(static column=>column.Type.Collation).OfType<string>().ToHashSet(StringComparer.OrdinalIgnoreCase);
+        return used.Count==0?null:used.Contains(TextCollation)&&used.All(static name=>name.Equals(TextCollation,StringComparison.OrdinalIgnoreCase)||name.Equals(PgType.PaddedCollation,StringComparison.OrdinalIgnoreCase));
+    }
     private const string PaddedCollation="Latin1_General_BIN2";
 
     /// <summary>pg_catalog の型を、SeamlessDB の型へ直す。同じにできない型は null を返し、reason に理由を入れる。</summary>
