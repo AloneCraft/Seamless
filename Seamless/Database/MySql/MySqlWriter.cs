@@ -51,7 +51,8 @@ internal sealed partial class MySqlWriter(NativeTypeSource? given=null):SqlWrite
     private protected override (string Before,string After) RowLimit(string count,bool percent)=>
         percent?throw new NotSupportedException("割合で先頭の行を取る指定は、MySQL では書けません。")
         // 式は書けない。引数は、負の数だと全部の行、NULL だと0行になり、SQL Server のようにエラーにならない。
-        :count.Length!=0&&count.All(char.IsAsciiDigit)?(""," LIMIT "+count):throw new NotSupportedException("先頭の行の数は、MySQL では定数でしか書けません。");
+        // 手続きの文の先頭の行の数だけは、文の前で調べて変数に入れてある。
+        :count.Length!=0&&count.All(char.IsAsciiDigit)||this.limits.ContainsValue(count)?(""," LIMIT "+count):throw new NotSupportedException("副問い合わせとビューの中の先頭の行の数は、MySQL では定数でしか書けません。");
 
     // ---- 型 ----
     internal override string Type(string type,int? capacity=null)=>capacity is not null?Text(capacity.Value,byNumber):type switch{
