@@ -360,8 +360,10 @@ internal sealed partial class OracleWriter{
         var limits=Limits(type);
         return this.Calculated(expression) is{} range&&range.Low>=limits.Low&&range.High<=limits.High?text:this.Checked(text,type);
     }
-    private string Checked(string text,SqlTypeDescriptor type)=>this.Support(type.Name switch{"tinyint"=>"to_tinyint","smallint"=>"to_smallint","int"=>"to_int",_=>"to_bigint"},text);
-    private string Money(string text,SqlTypeDescriptor type)=>this.Support(type.Name=="money"?"to_money":"to_smallmoney",text);
+    // 表の決まりの中では、パッケージの関数を呼べない。範囲を超えたら、0で割って止める。
+    private static string Limited(string text,decimal low,decimal high)=>FormattableString.Invariant($"(CASE WHEN {text} NOT BETWEEN {low} AND {high} THEN {text}/0 ELSE {text} END)");
+    private string Checked(string text,SqlTypeDescriptor type)=>this.constraint?Limited(text,(decimal)Limits(type).Low,(decimal)Limits(type).High):this.Support(type.Name switch{"tinyint"=>"to_tinyint","smallint"=>"to_smallint","int"=>"to_int",_=>"to_bigint"},text);
+    private string Money(string text,SqlTypeDescriptor type)=>this.constraint?type.Name=="money"?Limited("ROUND("+text+",4)",-922337203685477.5808m,922337203685477.5807m):Limited("ROUND("+text+",4)",-214748.3648m,214748.3647m):this.Support(type.Name=="money"?"to_money":"to_smallmoney",text);
     private static bool IsNonZero(NativeExpression expression)=>expression switch{
         NativeConstantExpression{Value:not null and not string and not bool and var value}=>Convert.ToDouble(value,CultureInfo.InvariantCulture)!=0,
         NativeSqlConversion{Operand:NativeConstantExpression{Value:int or long or short or byte} constant}=>Convert.ToInt64(constant.Value,CultureInfo.InvariantCulture)!=0,
@@ -389,7 +391,12 @@ internal sealed partial class OracleWriter{
         }
         var text="("+a+symbol+b+")";
         if(SqlTypeRules.IsInteger(type)){return this.Within(expression,text);}
-        if(operation=="Multiply"&&Digits(left,first).Precision+Digits(right,second).Precision>38){throw new NotSupportedException("掛け算の答えが38桁を超えるため、Oracle では同じ桁で計算できません。 "+first+"×"+second);}
+        if(operation=="Multiply"){
+            var (x,y)=(Digits(left,first),Digits(right,second));
+            var scale=(int)(type.Scale??0);
+            // Oracle の数は、小数点から2桁ずつ、20組まで持つ。答えの型に入る値が必ず20組に収まれば、丸める前の値は正確である。
+            if(x.Precision+y.Precision>38&&(38-scale+1)/2+(x.Scale+y.Scale+1)/2>20){throw new NotSupportedException("掛け算の途中の桁が多すぎるため、Oracle では同じ答えになりません。 "+first+"×"+second);}
+        }
         if(SqlTypeRules.IsMoney(type)){return this.Money(text,type);}
         // 38桁に入らない分は、SQL Server が小数の桁を減らす。
         return type.Precision==38?"CAST("+text+" AS "+Type(type)+")":text;
@@ -524,7 +531,10 @@ internal sealed partial class OracleWriter{
             var written=new global::System.Text.StringBuilder();
             var (escaped,blank)=(false,constant.Length!=0);
             var last=' ';
-            for(var index=0;index<constant.Length;index++){
+            // 表の決まりだけは、合わない行を断るので、長さの決まった形なら1文字ずつ比べて書ける。
+            var classes=this.constraint&&escape is null&&!state.Large&&constant.Contains('[',StringComparison.Ordinal);
+            if(classes){(last,blank)=('x',false);}
+            for(var index=classes?constant.Length:0;index<constant.Length;index++){
                 var character=constant[index];
                 if(character==escape){
                     if(++index==constant.Length){throw new NotSupportedException("LIKE の最後の文字が、打ち消しの印です。");}
@@ -554,7 +564,7 @@ internal sealed partial class OracleWriter{
                 if(state.Large){throw new NotSupportedException("長い文字(CLOB)と空の LIKE は書けません。");}
                 return this.EmptyComparison("=",value,text,state with{Empty=true},qualifier);
             }
-            var match=text+rule+" LIKE "+TextLiteral(written.ToString(),national||!constant.All(char.IsAscii))+(escaped?" ESCAPE "+TextLiteral(escape.ToString()!,national):"");
+            var match=classes?Classes(constant,text,rule,national):text+rule+" LIKE "+TextLiteral(written.ToString(),national||!constant.All(char.IsAscii))+(escaped?" ESCAPE "+TextLiteral(escape.ToString()!,national):"");
             if(!state.Empty){return "("+match+")";}
             // 空の文字列は NULL になっている。% だけの形は空にも合い、ほかの形は合わない。
             var present=state.Null?this.Present(value,qualifier):null;
@@ -571,6 +581,39 @@ internal sealed partial class OracleWriter{
         if(this.exact||state.IsAmbiguous||form.IsAmbiguous){throw new NotSupportedException("空の文字列になりうる値の、定数でない LIKE の否定は書けません。");}
         // 空の値に合うのは、空の形か、% だけの形。
         return variable+(state.Empty?" OR "+text+" IS NULL AND RTRIM("+given+",N'%') IS NULL"+(form.Null?" AND "+given+" IS NOT NULL":""):"")+")";
+    }
+    // [ ] のある、長さの決まった LIKE。1文字ずつ、同じ比べ方で確かめる。
+    // SQL Server は、後ろに付く濁点やアクセントを前の文字と合わせて1文字と数える。そういう値は長さが合わず、行を断る側に外れる。
+    // 1文字に何でも合う _ と [^ ] は、濁点だけの文字にも合ってしまい、断るべき行を入れるので書かない。
+    private static string Classes(string pattern,string text,string rule,bool national){
+        var parts=new List<string>();
+        for(var index=0;index<pattern.Length;index++){
+            var one="SUBSTR("+text+FormattableString.Invariant($",{parts.Count+1},1)")+rule;
+            if(pattern[index]!='['){
+                if(pattern[index] is '%' or '_'||!char.IsAscii(pattern[index])){throw Unwritable();}
+                parts.Add(one+"="+TextLiteral(pattern[index].ToString(),national));
+                continue;
+            }
+            var close=pattern.IndexOf(']',Math.Min(index+2,pattern.Length));
+            if(close<0){throw Unwritable();}
+            var body=pattern[(index+1)..close];
+            var choices=new List<string>();
+            for(var position=0;position<body.Length;position++){
+                var first=body[position];
+                // 並びの順がどちらの製品でも同じなのは、英字と数字。
+                if(!char.IsAsciiLetterOrDigit(first)){throw Unwritable();}
+                if(position+2<body.Length&&body[position+1]=='-'){
+                    var end=body[position+=2];
+                    if(!char.IsAsciiLetterOrDigit(end)||char.IsAsciiDigit(first)!=char.IsAsciiDigit(end)){throw Unwritable();}
+                    choices.Add(one+" BETWEEN "+TextLiteral(first.ToString(),national)+" AND "+TextLiteral(end.ToString(),national));
+                }else{choices.Add(one+"="+TextLiteral(first.ToString(),national));}
+            }
+            parts.Add(choices.Count==1?choices[0]:"("+string.Join(" OR ",choices)+")");
+            index=close;
+        }
+        return FormattableString.Invariant($"LENGTH({text})={parts.Count} AND ")+string.Join(" AND ",parts);
+
+        static NotSupportedException Unwritable()=>new("LIKE の [ ] の指定は、表の決まりの、英字と数字だけの長さの決まった形のほかは、Oracle の形で書けません。");
     }
     private static string DatePart(string part)=>part.ToLowerInvariant() switch{
         "yy" or "yyyy" or "year"=>"year","qq" or "q" or "quarter"=>"quarter","mm" or "m" or "month"=>"month","dy" or "y" or "dayofyear"=>"dayofyear","dd" or "d" or "day"=>"day",

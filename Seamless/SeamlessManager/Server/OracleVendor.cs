@@ -16,7 +16,8 @@ internal sealed partial class OracleVendor:ExternalVendor{
 
     internal override ExternalEndpoint Resolve(ExternalConnectionRequest request,IExternalCredentialStore credentials){
         OracleConnectionStringBuilder builder;
-        try{builder=new(request.ConnectionString);}catch(Exception error)when(error is OracleException or ArgumentException or FormatException or InvalidCastException or OverflowException){
+        bool encrypted;
+        try{(builder,encrypted)=Read(request.ConnectionString);}catch(Exception error)when(error is OracleException or ArgumentException or FormatException or InvalidCastException or OverflowException){
             throw new ManagementException("InvalidRequest","接続文字列を読めません: "+error.Message);
         }
         if(!string.IsNullOrEmpty(builder.Password)||!string.IsNullOrEmpty(builder.ProxyPassword)||!string.IsNullOrEmpty(builder.WalletPassword)){
@@ -27,16 +28,29 @@ internal sealed partial class OracleVendor:ExternalVendor{
         if(builder.UserID is null or "" or "/"){throw new ManagementException("InvalidRequest","接続文字列に利用者(User Id)がありません。");}
         var credential="Seamless.Manager/Oracle/"+builder.DataSource+"/"+builder.UserID;
         var password=request.Password??credentials.Read(credential)??throw new ManagementException("Credential","パスワードを入れてください(資格情報マネージャーに保存がありません)。");
-        return new(new OracleConnectionStringBuilder(builder.ConnectionString){Password=password}.ConnectionString,builder.ConnectionString,credential,builder.DataSource,builder.UserID);
+        var choice=encrypted?"":";"+encryption+"=False";
+        return new(new OracleConnectionStringBuilder(builder.ConnectionString){Password=password}.ConnectionString+choice,builder.ConnectionString+choice,credential,builder.DataSource,builder.UserID);
+    }
+    // 接続の部品の接続文字列には、暗号化の指定が無い。SQL Server と同じ名前の指定を足し、部品へ渡す前に外す。
+    private const string encryption="Encrypt";
+    private static (OracleConnectionStringBuilder Builder,bool Encrypted) Read(string text){
+        var parts=new System.Data.Common.DbConnectionStringBuilder{ConnectionString=text};
+        var encrypted=true;
+        if(parts.TryGetValue(encryption,out var choice)){
+            if(!bool.TryParse((string)choice,out encrypted)){throw new FormatException("暗号化の指定(Encrypt)は、True か False です。");}
+            parts.Remove(encryption);
+        }
+        return (new(parts.ConnectionString),encrypted);
     }
     /// <summary>
-    /// 接続を作る。Oracle の接続の部品は、初めの設定では通信を暗号化しない。暗号化できない相手には、黙ってそのままつながず、エラーにする。
-    /// サーバーの証明書を使う通信(TCPS)は、それだけで暗号化される。
+    /// 接続を作る。Oracle の接続の部品は、初めの設定では通信を暗号化しない。何も書いてなければ暗号化を必ず求め、できない相手にはエラーにする。
+    /// 接続文字列に Encrypt=False とあれば、暗号化しない。サーバーの証明書を使う通信(TCPS)は、それだけで暗号化される。
     /// </summary>
     internal static OracleConnection Connection(string text){
-        var builder=new OracleConnectionStringBuilder(text){Pooling=false};
+        var (builder,encrypted)=Read(text);
+        builder.Pooling=false;
         var connection=new OracleConnection(builder.ConnectionString);
-        if(!Certified().IsMatch(builder.DataSource)){connection.SqlNetEncryptionClient="REQUIRED";}
+        if(!Certified().IsMatch(builder.DataSource)){connection.SqlNetEncryptionClient=encrypted?"REQUIRED":"REJECTED";}
         return connection;
     }
     // どのサーバーへも TCPS でつなぐと書いてある物だけ。サーバーの名前の中の「tcps」や、TCP の混ざった一覧は当たらない。
@@ -74,7 +88,7 @@ internal sealed partial class OracleVendor:ExternalVendor{
             12154=>"Data Source のサーバーが見つかりません。「サーバー:番号/サービス」の形と、サーバーの名前を確かめてください。",
             50232 or 12541 or 12545=>"Oracle につながりません。サーバーの名前と番号、起動しているか、通信を受け付けているかを確かめてください。",
             50000=>"Oracle の返事が時間内に来ませんでした。サーバーの名前と番号、ほかの処理で混んでいないかを確かめて、もう一度行ってください。",
-            12660=>"Oracle が暗号化した通信を受け付けていません。サーバーの設定(SQLNET.ENCRYPTION_SERVER)を直すか、証明書を使う通信(tcps://)でつないでください。",
+            12660=>"通信の暗号化の指定が、Oracle のサーバーの設定(SQLNET.ENCRYPTION_SERVER)と合いません。「暗号化する」と「暗号化しない」の、もう一方を選ぶか、サーバーの設定を直してください。",
             var number=>FormattableString.Invariant($"Oracle が失敗を返しました(番号 {number}): {answer.Message}")
         },
         _=>null

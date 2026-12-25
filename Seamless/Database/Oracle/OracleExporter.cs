@@ -49,6 +49,8 @@ internal sealed class OracleExporter(Func<string,CancellationToken,Task<DbConnec
         var target=bound with{Schemas=[..bound.Schemas.Select(schema=>schema with{Tables=[..schema.Tables.Where(table=>!excluded.Contains(schema.Name+"."+table.Name)).Select(table=>Kept(schema.Name,table))]})]};
         var views=catalog.Views.Select(static view=>(view.Schema,view.Name)).Where(item=>!excludedViews.Contains(item.Schema+"."+item.Name)).ToArray();
         var routines=catalog.Routines.Select(static routine=>(routine.Schema,routine.Name)).Where(item=>!excludedViews.Contains(item.Schema+"."+item.Name)).ToArray();
+        var formulas=new OracleWriter(new NativeTypeSource(target,new(target.Name,"",[],[])));
+        target=target with{Schemas=[..target.Schemas.Select(schema=>schema with{Tables=[..schema.Tables.Select(table=>formulas.WithComputedTypes(schema.Name,table))]})]};
         // 表の無いスキーマにも、ビューや関数を作れるようにする。
         target=target with{Schemas=[..target.Schemas,..views.Concat(routines).Select(static item=>item.Schema).Concat((target.ImportedSqlSequences??[]).Select(static item=>item.Schema))
             .Except(target.Schemas.Select(static schema=>schema.Name),StringComparer.Ordinal).Select(static name=>new SchemaCatalog(name,[]))]};
@@ -101,7 +103,7 @@ internal sealed class OracleExporter(Func<string,CancellationToken,Task<DbConnec
         var types=new NativeTypeSource(catalog,new(catalog.Name,"",[],[]));
         var written=tables.Select(static table=>(table.Schema,table.Name)).ToHashSet();
         return [..from schema in catalog.Schemas from table in schema.Tables where written.Contains((schema.Name,table.Name)) from column in table.Columns
-            where !column.Type.IsNullable&&types.Column(schema.Name,table.Name,column.Name)?.Name is "nvarchar" or "varchar" or "varbinary" select (schema.Name,table.Name,column.Name)];
+            where !column.Type.IsNullable&&column.ComputedDefinition is null&&types.Column(schema.Name,table.Name,column.Name)?.Name is "nvarchar" or "varchar" or "varbinary" select (schema.Name,table.Name,column.Name)];
     }
     // 長さの決まっていない列のうち、短い文字の型に入らない値のある列を、長い値の入る型にする。
     private static DatabaseCatalog Widened(DatabaseCatalog catalog,List<(string Schema,string Table,string Column,int Length)> wide)=>catalog with{Schemas=[..catalog.Schemas.Select(schema=>schema with{Tables=[..schema.Tables.Select(table=>table with{
