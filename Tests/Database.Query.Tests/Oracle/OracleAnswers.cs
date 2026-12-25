@@ -41,8 +41,6 @@ public sealed class OracleAnswers(ITestOutputHelper output,OracleAnswers.Databas
         // 表の形の引数。
         ["ItemTotal"]="表の形の引数は",["ItemCaller"]="ProcedureTypedWorkTable",
         ["WithFamily"]="ProcedureWith",["WithRecursion"]="ProcedureWith",["WithRecursionNames"]="ProcedureWith",
-        // まだ作っていない関数の形。
-        ["OrderCount"]="変数や分岐を使う関数",["StockOf"]="変数や分岐を使う関数",
         // 製品に依らない読み取りの側で断る形。
         ["dbo.SafeQuotient"]="末尾の戻り値",["dbo.SumTo"]="末尾の戻り値"
     };
