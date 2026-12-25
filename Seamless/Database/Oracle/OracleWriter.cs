@@ -14,7 +14,8 @@ namespace Seamless.Database.Oracle;
 /// </summary>
 /// <param name="source">列と関数の型。</param>
 /// <param name="filled">今ある行のどれにも空の文字列が無く、これからも入れないと決めた、NULL を許さない文字の列。Oracle でも NOT NULL の列になるので、結合で相手の行が無いときの NULL と見分けられる。</param>
-internal sealed partial class OracleWriter(NativeTypeSource source,IReadOnlySet<(string Schema,string Table,string Column)>? filled=null):SqlWriter{
+/// <param name="owners">スキーマの名前から、Oracle の利用者の名前を引く表。無い名前は、そのまま使う。</param>
+internal sealed partial class OracleWriter(NativeTypeSource source,IReadOnlySet<(string Schema,string Table,string Column)>? filled=null,IReadOnlyDictionary<string,string>? owners=null):SqlWriter{
     // 名前の長さの上限(バイト数)。
     private const int maximumNameBytes=128;
     // 標準の設定(MAX_STRING_SIZE=STANDARD)で持てる、いちばん長い文字の数とバイト数。NVARCHAR2 は1文字2バイト。
@@ -39,7 +40,9 @@ internal sealed partial class OracleWriter(NativeTypeSource source,IReadOnlySet<
         if(Encoding.UTF8.GetByteCount(name)>maximumNameBytes){throw new NotSupportedException("Oracle の名前は128バイトまでです。 "+name);}
         return "\""+name+"\"";
     }
-    internal override string Relation(string schema,string name)=>this.Quote(schema)+"."+this.Quote(name);
+    internal override string Relation(string schema,string name)=>this.Owner(schema)+"."+this.Quote(name);
+    /// <summary>スキーマの中身を持つ、Oracle の利用者の名前。</summary>
+    internal string Owner(string schema)=>this.Quote(owners?.GetValueOrDefault(schema)??schema);
     internal override IReadOnlyList<string> Prerequisites(IEnumerable<string> statements)=>OracleSupport.Statements(statements);
     private protected override bool Supports(SqlFeature feature)=>true;
     private protected override string As(string alias)=>" "+alias;
@@ -48,7 +51,7 @@ internal sealed partial class OracleWriter(NativeTypeSource source,IReadOnlySet<
     private protected override (string Before,string After) RowLimit(string count,bool percent)=>
         (""," FETCH FIRST "+(count.All(static character=>char.IsAsciiDigit(character)||character=='.')?count:this.Support("row_count",count))+(percent?" PERCENT":"")+" ROWS ONLY");
     private protected override string NullOrder(bool descending)=>descending?" NULLS LAST":" NULLS FIRST";
-    private string Support(string name,params string[] arguments)=>this.Quote(this.schema)+"."+OracleSupport.Package+"."+name+"("+string.Join(",",arguments)+")";
+    private string Support(string name,params string[] arguments)=>this.Owner(this.schema)+"."+OracleSupport.Package+"."+name+"("+string.Join(",",arguments)+")";
 
     // ---- 型 ----
     internal override string Type(string type,int? capacity=null)=>type switch{
@@ -78,7 +81,7 @@ internal sealed partial class OracleWriter(NativeTypeSource source,IReadOnlySet<
         _=>false
     };
     private static int Longest(SqlTypeDescriptor type)=>type.Name switch{"varchar"=>maximumText,"varbinary"=>maximumRaw,_=>maximumNational};
-    private static int Capacity(SqlTypeDescriptor type)=>type.Length is>0 and var length?length:Longest(type);
+    internal static int Capacity(SqlTypeDescriptor type)=>type.Length is>0 and var length?length:Longest(type);
     /// <summary>SQL Server の型に対応する Oracle の型。</summary>
     internal static string Type(SqlTypeDescriptor type)=>type.Name switch{
         "bit"=>"BOOLEAN",
@@ -126,10 +129,13 @@ internal sealed partial class OracleWriter(NativeTypeSource source,IReadOnlySet<
     internal IReadOnlyDictionary<string,OracleTextState> Results{get;private set;}=new Dictionary<string,OracleTextState>();
     internal override string SelectOf(NativeQueryDefinition definition){
         this.Begin(definition.Schema,definition.Parameters);
-        if(!definition.ProcedurePrints.IsDefault||!definition.ProcedureStatements.IsDefault||definition.IsProcedure){return "";}
-        foreach(var parameter in definition.Parameters){
-            // 表を返す関数は、呼んだ所に式を埋め込む形で書く。宣言の長さと桁は、使う所で直す。
-            this.parameters[parameter.Name]=this.Argument(this.Quote(definition.Name)+"."+this.Quote(parameter.Name),this.types.Variables[parameter.Name]);
+        if(!definition.ProcedurePrints.IsDefault||!definition.ProcedureStatements.IsDefault){return "";}
+        if(definition.IsProcedure){this.Bind(definition.Parameters);}
+        else{
+            foreach(var parameter in definition.Parameters){
+                // 表を返す関数は、呼んだ所に式を埋め込む形で書く。宣言の長さと桁は、使う所で直す。
+                this.parameters[parameter.Name]=this.Argument(this.Quote(definition.Name)+"."+this.Quote(parameter.Name),this.types.Variables[parameter.Name]);
+            }
         }
         this.returned=this.types.Query(definition.Query);
         this.Results=this.states.Query(definition.Query);
@@ -179,7 +185,7 @@ internal sealed partial class OracleWriter(NativeTypeSource source,IReadOnlySet<
         return text;
     }));
     internal override IReadOnlyList<string> Routine(NativeQueryDefinition definition,string select){
-        if(definition.IsProcedure){throw new NotSupportedException("手続きは、まだ Oracle の形で書けません。");}
+        if(definition.IsProcedure){return this.Procedure(definition,select);}
         if(!definition.IsView&&!definition.IsInlineTableFunction){throw new NotSupportedException("この定義は、Oracle の形で書けません。");}
         if(definition.Query.RecursiveCte is not null){throw new NotSupportedException("再帰の問い合わせは、まだ Oracle の形で書けません。");}
         if(definition.Query.Stages.Any(static stage=>stage is NativeOrder)){throw new NotSupportedException(definition.IsView?"ビューの行順序を保証できません。":"表を返す関数の行順序を保証できません。");}
@@ -204,7 +210,7 @@ internal sealed partial class OracleWriter(NativeTypeSource source,IReadOnlySet<
             else{
                 var local=FormattableString.Invariant($"p{index}");
                 var stored=IsLarge(type)?throw new NotSupportedException("長い文字(CLOB)の引数は書けません。 "+input):Type(type);
-                declarations.Append("    "+local+" "+stored+":="+(SqlTypeRules.IsString(type)&&type.Length>0?FormattableString.Invariant($"SUBSTR({this.Quote(input)},1,{type.Length})"):type.Name=="datetime"?this.Support("to_datetime",this.Quote(input)):type.Name=="date"?"TRUNC("+this.Quote(input)+")":this.Quote(input))+";\n");
+                declarations.Append("    "+local+" "+stored+":="+this.Held(this.Quote(input),type)+";\n");
                 this.parameters[input]=name+"."+local;
             }
         }

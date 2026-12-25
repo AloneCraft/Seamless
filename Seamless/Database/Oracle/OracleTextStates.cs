@@ -54,11 +54,21 @@ internal sealed class OracleTextStates(NativeTypeSource source,NativeExpressionT
         try{
             this.grouped=false;
             this.row=query.Singleton is not null?new(StringComparer.Ordinal){["Value"]=default}
-                :query.Table is{} table?table.Columns.ToDictionary(static column=>column.Name,column=>this.Column(table,column),StringComparer.Ordinal):[];
+                :query.Table is{} table?this.Columns(table):[];
             foreach(var stage in query.Stages){this.Stage(stage);}
             return this.rows[query]=query.VisibleResultColumns is{} count&&count<this.row.Count?this.row.Take(count).ToDictionary(StringComparer.Ordinal):this.row;
         }finally{(this.row,this.grouped)=enclosing;}
     }
+    /// <summary>問い合わせの行を1行ずつ使う式。</summary>
+    internal void Rows(NativeQuery query,IEnumerable<NativeExpression> items)=>this.Row(this.Query(query),items);
+    /// <summary>1行を使う式。</summary>
+    internal void Row(Dictionary<string,OracleTextState> values,IEnumerable<NativeExpression> items){
+        var enclosing=(this.row,this.grouped);
+        (this.row,this.grouped)=(values,false);
+        try{foreach(var item in items){_=this.Of(item);}}finally{(this.row,this.grouped)=enclosing;}
+    }
+    /// <summary>表の列。</summary>
+    internal Dictionary<string,OracleTextState> Columns(NativeTable table)=>table.Columns.ToDictionary(static column=>column.Name,column=>this.Column(table,column),StringComparer.Ordinal);
     private void Stage(NativeQueryStage stage){
         // 同じ段の実体が2か所にあり、行が違えば、どちらの意味もありうる。
         this.rows[stage]=this.rows.TryGetValue(stage,out var known)
