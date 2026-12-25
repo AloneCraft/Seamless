@@ -14,7 +14,8 @@ namespace Seamless.Database.Oracle;
 /// </summary>
 /// <param name="source">列と関数の型。</param>
 /// <param name="filled">今ある行のどれにも空の文字列が無く、これからも入れないと決めた、NULL を許さない文字の列。Oracle でも NOT NULL の列になるので、結合で相手の行が無いときの NULL と見分けられる。</param>
-internal sealed partial class OracleWriter(NativeTypeSource source,IReadOnlySet<(string Schema,string Table,string Column)>? filled=null):SqlWriter{
+/// <param name="owners">スキーマの名前から、Oracle の利用者の名前を引く表。無い名前は、そのまま使う。</param>
+internal sealed partial class OracleWriter(NativeTypeSource source,IReadOnlySet<(string Schema,string Table,string Column)>? filled=null,IReadOnlyDictionary<string,string>? owners=null):SqlWriter{
     // 名前の長さの上限(バイト数)。
     private const int maximumNameBytes=128;
     // 標準の設定(MAX_STRING_SIZE=STANDARD)で持てる、いちばん長い文字の数とバイト数。NVARCHAR2 は1文字2バイト。
@@ -39,7 +40,9 @@ internal sealed partial class OracleWriter(NativeTypeSource source,IReadOnlySet<
         if(Encoding.UTF8.GetByteCount(name)>maximumNameBytes){throw new NotSupportedException("Oracle の名前は128バイトまでです。 "+name);}
         return "\""+name+"\"";
     }
-    internal override string Relation(string schema,string name)=>this.Quote(schema)+"."+this.Quote(name);
+    internal override string Relation(string schema,string name)=>this.Owner(schema)+"."+this.Quote(name);
+    /// <summary>スキーマの中身を持つ、Oracle の利用者の名前。</summary>
+    internal string Owner(string schema)=>this.Quote(owners?.GetValueOrDefault(schema)??schema);
     internal override IReadOnlyList<string> Prerequisites(IEnumerable<string> statements)=>OracleSupport.Statements(statements);
     private protected override bool Supports(SqlFeature feature)=>true;
     private protected override string As(string alias)=>" "+alias;
@@ -48,7 +51,7 @@ internal sealed partial class OracleWriter(NativeTypeSource source,IReadOnlySet<
     private protected override (string Before,string After) RowLimit(string count,bool percent)=>
         (""," FETCH FIRST "+(count.All(static character=>char.IsAsciiDigit(character)||character=='.')?count:this.Support("row_count",count))+(percent?" PERCENT":"")+" ROWS ONLY");
     private protected override string NullOrder(bool descending)=>descending?" NULLS LAST":" NULLS FIRST";
-    private string Support(string name,params string[] arguments)=>this.Quote(this.schema)+"."+OracleSupport.Package+"."+name+"("+string.Join(",",arguments)+")";
+    private string Support(string name,params string[] arguments)=>this.Owner(this.schema)+"."+OracleSupport.Package+"."+name+"("+string.Join(",",arguments)+")";
 
     // ---- 型 ----
     internal override string Type(string type,int? capacity=null)=>type switch{

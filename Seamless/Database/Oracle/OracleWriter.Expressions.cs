@@ -75,6 +75,25 @@ internal sealed partial class OracleWriter{
         return (national?"N'":"'")+text.Replace("'","''",StringComparison.Ordinal)+"'";
     }
 
+    /// <summary>
+    /// 行の文字の値を、短い定数に分ける。全部をつなぐと、元の値になる。
+    /// 改行のような文字は、流す道具が読み違えないように、番号で書く。
+    /// </summary>
+    internal static IEnumerable<string> Pieces(string text,bool national){
+        var start=0;
+        while(start<text.Length){
+            var end=start;
+            var control=char.IsControl(text[start]);
+            while(end<text.Length&&end-start<pieceLength&&char.IsControl(text[end])==control){end+=char.IsHighSurrogate(text[end])?2:1;}
+            yield return !control?(national?"N'":"'")+text[start..end].Replace("'","''",StringComparison.Ordinal)+"'"
+                :national?"UNISTR('"+string.Concat(text[start..end].Select(static character=>"\\"+((int)character).ToString("X4",CultureInfo.InvariantCulture)))+"')"
+                :string.Join("||",text[start..end].Select(static character=>"CHR("+((int)character).ToString(CultureInfo.InvariantCulture)+")"));
+            start=end;
+        }
+    }
+    // 1つの定数に書く長さ。sqlplus が受け取れる1行の長さ(4999)を、日本語でも超えないようにする。
+    private const int pieceLength=500;
+
     // ---- NULL と空の文字列 ----
     /// <summary>元の値が NULL でない、という条件。必ず値があれば null。</summary>
     private string? Present(NativeExpression expression,string? qualifier=null){
