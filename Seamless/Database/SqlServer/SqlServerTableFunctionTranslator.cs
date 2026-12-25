@@ -103,8 +103,8 @@ internal static class SqlServerTableFunctionTranslator{
                         return $"return global::Seamless.Linq.Set.Of(new {rowType}({string.Join(",",values)}));";
                     }
                 }
+                if(!inline){return emitter.ReadTableRoutineRows(select,rowType,columns);}
                 var rows=emitter.TableRoutineRows(select,rowType,columns);
-                if(!inline){return rows;}
                 if(unique){return $"return global::Seamless.Linq.Set.Distinct({rows});";}
                 return $"return {rows};";
             }

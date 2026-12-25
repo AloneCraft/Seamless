@@ -189,23 +189,36 @@ internal sealed partial class CSharpEmitter(bool tableRoutine=false,bool offerIm
     internal string RecursiveCteRows(BoundSelect select,IReadOnlyList<SqlTypeDescriptor> types)=>this.Select(select,new Context(),(_,inner)=>
         TupleValue(types,[..select.Items.Select(item=>this.Expression(item.Expression,inner))]));
     internal string TableRoutineRows(BoundSelect select,string rowType,IReadOnlyList<DatabaseType> columns){
-        return this.Select(select,new Context(),(_,inner)=>{
-            var values=select.Items.Select((item,index)=>{
-                var value=Output(this.Expression(item.Expression,inner),item.Expression.Type);
-                var column=columns[index];
-                if(column.TextBufferType is{} buffer){
-                    value=$"global::Seamless.Collections.FixedText<{buffer}>.FromNullable({value})";
-                }
-                if(!column.IsNullable){
-                    value=$"({value}??throw new global::Seamless.Database.Query.SqlQueryException(\"Cannot insert NULL into a non-nullable function result column.\",515))";
-                }
-                if(column.RuntimeType!=typeof(SqlServer.Types.Bit)){return value;}
-                const string bit="global::Seamless.Database.SqlServer.Types.Bit";
-                if(column.IsNullable){return $"({value} switch{{true=>{bit}.One,false=>{bit}.Zero,_=>({bit}?)null}})";}
-                return $"({value}?{bit}.One:{bit}.Zero)";
-            });
-            return $"new {rowType}({string.Join(",",values)})";
+        return this.Select(select,new Context(),(_,inner)=>TableRoutineRow(select,rowType,columns,[..select.Items.Select(item=>this.Expression(item.Expression,inner))]));
+    }
+    /// <summary>その場で読み終える、関数の結果の行。<see cref="ReadRows"/> と同じ理由で、要るときだけ結果セットを通し、読んだ値の組から行を作る。</summary>
+    internal string ReadTableRoutineRows(BoundSelect select,string rowType,IReadOnlyList<DatabaseType> columns){
+        var rows=this.TableRoutineRows(select,rowType,columns);
+        if(ReadsInside(rows)){
+            var row=this.Variable("row");
+            var count=global::System.Linq.Enumerable.Count(select.Items);
+            string[] values=count==1?[row]:[..global::System.Linq.Enumerable.Range(1,count).Select(index=>string.Create(CultureInfo.InvariantCulture,$"{row}.Item{index}"))];
+            return $"{Enumerable}.Select({this.ReadAssignmentRows(select)},{row}=>{TableRoutineRow(select,rowType,columns,values)})";
+        }else{
+            return rows;
+        }
+    }
+    private string TableRoutineRow(BoundSelect select,string rowType,IReadOnlyList<DatabaseType> columns,string[] codes){
+        var values=select.Items.Select((item,index)=>{
+            var value=Output(codes[index],item.Expression.Type);
+            var column=columns[index];
+            if(column.TextBufferType is{} buffer){
+                value=$"global::Seamless.Collections.FixedText<{buffer}>.FromNullable({value})";
+            }
+            if(!column.IsNullable){
+                value=$"({value}??throw new global::Seamless.Database.Query.SqlQueryException(\"Cannot insert NULL into a non-nullable function result column.\",515))";
+            }
+            if(column.RuntimeType!=typeof(SqlServer.Types.Bit)){return value;}
+            const string bit="global::Seamless.Database.SqlServer.Types.Bit";
+            if(column.IsNullable){return $"({value} switch{{true=>{bit}.One,false=>{bit}.Zero,_=>({bit}?)null}})";}
+            return $"({value}?{bit}.One:{bit}.Zero)";
         });
+        return $"new {rowType}({string.Join(",",values)})";
     }
     /// <summary>その場で読んで、変数へ入れる行。<see cref="ReadRows"/> と同じ理由で、要るときだけ結果セットを通す。</summary>
     internal string ReadAssignmentRows(BoundSelect select){

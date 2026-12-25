@@ -972,6 +972,8 @@ public sealed partial class NativeDatabaseCompiler{
             }
             if(this.TrySingleton(expression) is{} value){return new(null,[]){Singleton=value};}
             if(this.WorkRows(expression) is{} work){return new(work,[]);}
+            // 結果セットは、行を読み終えるために通しているだけ。中の行をそのまま問い合わせとして読む。
+            if(expression is MemberAccessExpressionSyntax{Name.Identifier.ValueText:"Rows",Expression:{} described}&&this.ResultParts(described) is var (_,inside)){return this.Query(inside);}
             if(this.Symbol(expression) is IPropertySymbol property){
                 if(this.tables.TryGetValue(property,out var table)){return new(this.Read(table),[]);}
                 // ビュー・関数の本体の q.X(生成される入口の表)は、同じ名前の表。
@@ -2108,7 +2110,7 @@ public sealed partial class NativeDatabaseCompiler{
 
             NativeScalarSelectAssignment BindSelect(ForEachStatementSyntax loop){
                 // 行ごとの式の中でほかの表を読む行は、結果の列の形で書かれている。
-                var query=this.Query(loop.Expression is MemberAccessExpressionSyntax{Name.Identifier.ValueText:"Rows",Expression:{} described}&&this.ResultParts(described) is var (_,rows)?rows:loop.Expression);
+                var query=this.Query(loop.Expression);
                 if(query.Stages.LastOrDefault() is not NativeSelect projection||query.Stages.Any(static stage=>stage is NativeOrder or NativeTake)
                     ||this.Model(loop).GetDeclaredSymbol(loop,cancellationToken) is not ILocalSymbol item
                     ||loop.Statement is not BlockSyntax block||block.Statements.Count!=projection.Columns.Length||block.Statements.Count==0){
