@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Text;
+using System.Text.Json;
 using System.Text.RegularExpressions;
 using Seamless.Database.PostgreSql;
 using Seamless.Database.SqlServer.Functions;
@@ -37,7 +38,7 @@ public sealed class PostgreSqlSupportFunctions(ITestOutputHelper output){
                 var other=>Convert.ToString(other,CultureInfo.InvariantCulture)
             };
         }catch(Exception error) when(error is SqlFunctionException or OverflowException or ArgumentOutOfRangeException){
-            text="エラー "+(error is SqlFunctionException function?CrossProductServer.ErrorKind(function.Number,function.Message):"overflow");
+            text="エラー "+(error is SqlFunctionException{Number:13609}?"JSON":error is SqlFunctionException function?CrossProductServer.ErrorKind(function.Number,function.Message):"overflow");
         }
         this.items.Add((expression,text));
     }
@@ -102,6 +103,71 @@ public sealed class PostgreSqlSupportFunctions(ITestOutputHelper output){
         static string? Whole(string? text){
             try{_=new UTF8Encoding(false,true).GetBytes(text??"");return text;}catch(EncoderFallbackException){return "エラー エラー 22021";}
         }
+    }
+
+    /// <summary>JSON と、JSON の中の日時の読み方が、C# と同じ答えになる。C# がエラーにする形は、エラーになる。</summary>
+    [PostgreSqlFact,Trait("Category","LivePostgreSql")]
+    public async Task JsonGivesTheAnswersOfCSharp(){
+        // 列の比べ方が付いた値でも、同じように読めること。
+        var order=PostgreSqlSupport.Collation("Latin1_General_100_CI_AS");
+        string Pick(params string[] choices)=>choices[this.random.Next(choices.Length)];
+        string Space()=>this.random.Next(4)==0?Pick(" ","\n","\t"," \r\n "):"";
+        string Word()=>Pick("\"\"","\"a\"","\"あ😀\"","\"x\\ny\\\"[{\"","\"\\u3042\\ud83d\\ude00\"","\"]}\\\\\"","\"a\\/b\"","\" \"");
+        string Value(int depth)=>this.random.Next(depth>3?5:8) switch{
+            0=>Pick("true","false","null"),1=>Pick("0","-0","1.50","1E+2","-12.5e-3","123456789012345678901234567890"),2 or 3 or 4=>Word(),
+            5=>"["+Space()+string.Join(",",Enumerable.Range(0,this.random.Next(3)).Select(_=>Space()+Value(depth+1)+Space()))+"]",
+            _=>Object(depth+1)
+        };
+        string Object(int depth)=>"{"+Space()+string.Join(",",Enumerable.Range(0,this.random.Next(4)).Select(_=>Space()+Pick("\"a\"","\"A\"","\"b\"","\"\\u0061\"","\"a \"",Word())+Space()+":"+Space()+Value(depth)+Space()))+"}";
+        string[] texts=[
+            "","  ","1","\"a\"","null","{}","[]","[1,2]","{a:1}","{'a':1}","{\"a\":1","{\"a\":1}}","{\"a\":01}","{\"a\":1,}","[1,]","{\"a\":+1}","{\"a\":.5}","{\"a\":1.}","{\"a\":\"\t\"}","{\"a\":\"\\x\"}","\uFEFF{}","{\"a\":True}","{\"a\"}","{\"a\":1 /*x*/}",
+            "{\"a\":\""+new string('x',4000)+"\"}","{\"a\":\""+new string('x',4001)+"\"}","{\"a\":\""+string.Concat(Enumerable.Repeat("😀",2001))+"\"}",
+            ..new[]{127,128,129}.SelectMany(static depth=>new[]{new string('[',depth)+new string(']',depth),string.Concat(Enumerable.Repeat("{\"a\":",depth))+"1"+new string('}',depth)}),
+            ..Enumerable.Range(0,3000).Select(_=>{
+                var text=Space()+(this.random.Next(8)==0?Value(0):Object(0))+Space();
+                // ときどき1文字を消して、壊れた形も作る。
+                return this.random.Next(5)==0&&text.Length>0?text.Remove(this.random.Next(text.Length),1):text;
+            })
+        ];
+        var valid=new global::System.Collections.Generic.HashSet<string>(StringComparer.Ordinal);
+        foreach(var text in texts.Distinct().Where(static text=>!text.Any(char.IsSurrogate)||text.EnumerateRunes().All(static rune=>rune!=Rune.ReplacementChar))){
+            this.Add($"seamless.json_property({Text(text)} COLLATE {order},'a',false)",()=>JsonFunctions.ValueProperty(text,"a"));
+            this.Add($"seamless.json_property({Text(text)} COLLATE {order},'a',true)",()=>JsonFunctions.QueryProperty(text,"a"));
+            try{
+                using var _=JsonDocument.Parse(text,new(){MaxDepth=128});
+                // 1文字の半分だけを書いた \ud83d などは、PostgreSQL の文字にできないので、どこにあっても止まる。
+                if(Regex.IsMatch(text,@"(?<!\\ud83d)\\ude00|\\ud83d(?!\\ude00)")){continue;}
+                valid.UnionWith(this.items.TakeLast(2).Select(static item=>item.Expression));
+            }catch(JsonException){}
+        }
+        var moments=new List<string>{"","   ","\u3000","2016-01-01T12:34:56","2016-01-01T12:34:56.1234560","2016-01-01T12:34:56.12345678","2016-02-30T00:00:00","2016-02-29T23:59:59.999999Z","2016-01-01","2016-13-01","2016-01-01T24:00:00","2016-01-01T10:60:00","2016-01-01T10:00:60",
+            "2016-01-01T10:00:00+09:00","2016-01-01T10:00:00-14:00","2016-01-01T10:00:00+14:01","2016-01-01T10:00:00+09:60","0000-01-01T00:00:00","0001-01-01T00:00:00","9999-12-31T23:59:59.999999"," 2016-01-01T10:00:00 ","abc","あ","not a date 5","2016-01-01X","May","1/x/2016","5#"};
+        for(var count=0;count<4000;count++){
+            moments.Add(this.random.Next(3) switch{
+                0=>string.Concat(Enumerable.Range(0,this.random.Next(1,6)).Select(_=>Pick("1","12","2016","01","-","/",":","T","Z"," ","am","May",".","x","+","5"))),
+                _=>Pick("2016","1999","0000","2015")+"-"+Pick("01","02","12","13","00")+"-"+Pick("01","28","29","31","32","00")+"T"+Pick("00","23","24","12")+":"+Pick("00","59","60")+":"+Pick("00","59","60")
+                    +Pick("","",".1",".123",".1234567",".1234560",".12345678",".")+Pick("","","Z","z","+09:00","-05:30","+14:00","+15:00","+0900","+09")
+            });
+        }
+        foreach(var text in moments.Distinct()){
+            foreach(var scale in new byte[]{0,3,6}){this.Add($"seamless.checked(seamless.try_iso_timestamp({Text(text)} COLLATE {order})::timestamp({scale.ToString(CultureInfo.InvariantCulture)}))",()=>ConversionFunctions.TryIsoDateTime2(text,scale));}
+        }
+        string[] expressions=[..this.items.Select(static item=>item.Expression)];
+        await using var server=await PostgreSqlServer.CreateAsync([],[],expressions);
+        var pairs=this.items.Zip(await server.CalculateAsync(expressions)).ToArray();
+        var (same,stopped,different)=(0,new List<string>(),new List<string>());
+        foreach(var (item,actual) in pairs){
+            var refused=actual?.StartsWith("エラー ",StringComparison.Ordinal)==true;
+            if(item.Expected==actual||refused&&item.Expected?.StartsWith("エラー ",StringComparison.Ordinal)==true){same++;}
+            else{(refused?stopped:different).Add($"{item.Expression}\n  C# {item.Expected??"NULL"}\n  PostgreSQL {actual??"NULL"}");}
+        }
+        output.WriteLine($"{server.Version}\n同じ {same}|止まる {stopped.Count}|違う {different.Count}\n"+string.Join("\n",stopped.Take(10)));
+        Assert.True(different.Count==0,$"{different.Count} 件が C# と違います。\n"+string.Join("\n",different.Take(30)));
+        // 正しい JSON と、ふつうの日時の書き方では、止まらない。
+        Assert.DoesNotContain(stopped,text=>valid.Contains(text[..text.IndexOf("\n  C# ",StringComparison.Ordinal)]));
+        // 材料が空でないこと。
+        Assert.True(valid.Count>3000);
+        Assert.DoesNotContain(stopped,static text=>Regex.IsMatch(text,"timestamp\\('\\d{4}-\\d\\d-\\d\\d(T\\d\\d:\\d\\d:\\d\\d(\\.\\d{1,6})?Z?)?' "));
     }
 
     /// <summary>LIKE、CHARINDEX、REPLACE が、どの照合順序でも C# と同じ答えになる。同じにできない文字では、違う答えを返さずエラーで止まる。</summary>

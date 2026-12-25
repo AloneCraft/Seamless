@@ -180,6 +180,9 @@ internal sealed class PostgreSqlSchemaScript{
         }
         if(column.ComputedDefinition is not null){
             var value=this.writer.Computed(schema,table.Name,stored,column.ComputedExpression??throw new NotSupportedException("計算式を表す C# の定義がありません。"),type);
+            if(value.Contains(PostgreSqlSupport.Schema+".json_property(",StringComparison.Ordinal)){
+                this.Differs(CompatibilityObjectKind.Column,schema,table.Name,column.Name,"JSON_COLUMN","PostgreSQL は、計算列の値を行の書き込みのときに計算します。JSON の形が正しくない値と、JSON の中の日時の7桁目が 0 でない値は、書き込みがエラーになります。");
+            }
             return text+" GENERATED ALWAYS AS ("+value+") STORED"+required;
         }
         if(column.DefaultDefinition is not null){

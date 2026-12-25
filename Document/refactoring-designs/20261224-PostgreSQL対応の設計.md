@@ -380,6 +380,14 @@ ExternalTransferService(Server)
 - 「ー」「ゝ」は、日本語の照合順序では前の文字で値が変わる。検索と置き換えでは、前の文字と合わせた値で比べる。
 - 照合順序10種類と文字14組の乱数で、約9万3千件の答えが C# と同じことを確かめた（`PostgreSqlSupportFunctions.SearchesGiveTheAnswersOfCSharp`）。同じにできない文字では、エラーで止まる。
 
+**JSON の計算列と CHECK**（見本の `Sales.Invoices`、`Warehouse.StockItems` の形）
+
+- `ISJSON`、`JSON_VALUE`、`JSON_QUERY`、`TRY_CONVERT(datetime2(n),…,126)` は、補助の関数で書く。読む場所は `$.名前` の形だけ。
+- 答えは C# の `JsonFunctions` と同じ。同じ名前が2つあれば最初の物を読む。取り出したオブジェクトと配列は、元の文字のまま返す。
+- PostgreSQL は、計算列を行の書き込みのときに計算する。JSON の形が正しくない値は、書き込みがエラーになる（SQL Server では、読むときにエラーになる）。違い `POSTGRESQL_JSON_COLUMN` として知らせる。
+- エラーで止まる値: 1文字の半分だけを書いた `\ud83d` など（PostgreSQL の文字にできない）、`\u0000`、日時の7桁目が 0 でない値、ISO でない日時の書き方。日時にならない文字は NULL。
+- 乱数で作った JSON と日時の約1万5千件で、違う答えが無いことを確かめた（`PostgreSqlSupportFunctions.JsonGivesTheAnswersOfCSharp`）。
+
 **計算列から呼ぶ関数**（見本の `Sales.Customer` の `ufnLeadingZeros`）
 
 - 計算列から呼ぶ関数は、表より先に作る。PostgreSQL の計算列は、いつも同じ値になる印（`IMMUTABLE`）の付いた関数だけを呼べる。

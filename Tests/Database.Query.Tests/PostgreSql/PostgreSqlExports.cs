@@ -456,6 +456,32 @@ public sealed class PostgreSqlExports(ITestOutputHelper output){
             Assert.Equal("b\t\\N\n",await target.Run("COPY (SELECT * FROM dbo.\"ByYear\"('b',NULL)) TO STDOUT;"));
         });
     }
+    /// <summary>JSON から値を取り出す計算列と、JSON の形を確かめる CHECK(見本の Sales.Invoices の形)。</summary>
+    [PostgreSqlFact]public async Task JsonColumnsKeepTheirAnswers(){
+        var text=Text("nvarchar",20) with{MaximumLength=null};
+        var table=new TableCatalog("Invoices",[Id(),new(1,"Data",text,false),
+            new(2,"By",Text("nvarchar",4000),false,ComputedDefinition:"(json_value([Data],N'$.ReceivedBy'))"),
+            new(3,"At",Kind("datetime2",true,8,27,7),false,ComputedDefinition:"(TRY_CONVERT([datetime2](7),json_value([Data],N'$.DeliveredWhen'),(126)))"),
+            new(4,"Events",text,false,ComputedDefinition:"(json_query([Data],N'$.Events'))")],
+            new("PK_Invoices",[new("Id",false)]),checkConstraints:[new("CK_Json","([Data] IS NULL OR isjson([Data])<>(0))",false)]);
+        using var source=Publish(Catalog(table),tables=>new Rows(tables,new Dictionary<string,object?[][]>{["Invoices"]=[
+            [1,null],[2,"{}"],[3,"[1]"],
+            [4,"""{"Events": [{"Event":"Ready", "EventTime":"2013-01-01T12:00:00"} ],"DeliveredWhen":"2013-01-02T07:05:00","ReceivedBy":"Aakriti \u0042"}"""],
+            [5,"""{"DeliveredWhen":"いつか","ReceivedBy":[],"Events":1,"Events":[2]}"""],
+            [6,"""{"DeliveredWhen":"2013-01-02T07:05:00.123456","ReceivedBy":12.50,"Events":{ }}"""]]}));
+        output.WriteLine(string.Join("\n",source.Generated.Compatibility));
+        output.WriteLine(string.Join("\n",Refusals(source)));
+        Assert.Empty(Refusals(source));
+        await Both(source,async target=>{
+            Assert.Equal("1\t\\N\t\\N\t\\N\n2\t\\N\t\\N\t\\N\n3\t\\N\t\\N\t\\N\n4\tAakriti B\t2013-01-02 07:05:00\t[{\"Event\":\"Ready\", \"EventTime\":\"2013-01-01T12:00:00\"} ]\n"
+                +"5\t\\N\t\\N\t\\N\n6\t12.50\t2013-01-02 07:05:00.123456\t{ }\n",await target.Run("COPY (SELECT \"Id\",\"By\",\"At\",\"Events\" FROM dbo.\"Invoices\" ORDER BY 1) TO STDOUT;"));
+            // 計算列が CHECK より先に計算されるので、エラーは JSON の形のエラーになる。
+            foreach(var broken in new[]{"{","1","","{\"a\":1}}"}){
+                Assert.Equal("22032",await State(target,"INSERT INTO dbo.\"Invoices\"(\"Id\",\"Data\") VALUES(9,'"+broken+"')"));
+            }
+            Assert.Equal("4\n",await target.Run("COPY (SELECT sum(seamless.is_json(value)) FROM (VALUES('{}'),(' [1] '),('1'),('{'),(NULL),('{\"a\":{}}'),('[[]]')) AS item(value)) TO STDOUT;"));
+        });
+    }
     [Fact]public void DefinitionsUsedByOthersComeFirst(){
         ExportSourceDefinition Of(string name,string sql)=>new("a.b",name,sql);
         var sorted=SqlObjectOrder.Sort([Of("one","""SELECT '"a.b"."four"' FROM "a.b"."th""ree" """),Of("two","SELECT 1"),Of("th\"ree","""SELECT "a.b"."two".*,"x"."four" """),Of("four","""SELECT "a.b"."four"() """)]);

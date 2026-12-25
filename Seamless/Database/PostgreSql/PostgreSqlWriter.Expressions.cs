@@ -3,6 +3,7 @@ using System.Globalization;
 using Seamless.Database.Compilation;
 using Seamless.Database.Rdbms;
 using Seamless.Database.SqlServer.Functions;
+using Seamless.Database.SqlServer;
 using Seamless.Database.SqlTranslation;
 
 namespace Seamless.Database.PostgreSql;
@@ -481,6 +482,12 @@ internal sealed partial class PostgreSqlWriter{
         switch(name){
             case "LTRIM" or "RTRIM" when operands.Length==1:return name.ToLowerInvariant()+"("+Characters(0)+")";
             case "TRIM" when operands.Length==1:return "btrim("+Characters(0)+")";
+            case "ISJSON" when operands.Length==1:return Support+"is_json("+Characters(0)+")";
+            case "JSON_VALUE" or "JSON_QUERY" when operands is [_,NativeConstantExpression{Value:string path}]:
+                return SqlServerConstraintExpression.TryJsonPropertyPath(path,out var property)?Support+"json_property("+Characters(0)+","+this.Literal(property)+","+(name=="JSON_QUERY"?"true":"false")+")"
+                    :throw new NotSupportedException("JSON から値を読む場所の書き方は、$.名前 の形だけです。 "+path);
+            // TRY_CONVERT(datetime2,文字,126)
+            case "TRY_ISO_DATETIME2" when operands.Length==1:return Support+"try_iso_timestamp("+Characters(0)+")";
             case "UPPER" or "LOWER" when operands.Length==1:return name.ToLowerInvariant()+"("+Characters(0)+" COLLATE \"pg_c_utf8\")";
             case "LEN" when operands.Length==1:{
                 var trimmed="rtrim("+(Of(0).Name is "char" or "nchar"?Value(0):Characters(0))+")";

@@ -93,6 +93,11 @@ internal sealed partial class PostgreSqlWriter{
             case SqlConstraintOperation.Upper:return Call("UPPER",Of(rule.Left));
             case SqlConstraintOperation.Replicate:return new NativeSqlOperator("Replicate",[Of(rule.Left),Of(rule.Right)]);
             case SqlConstraintOperation.Concat when rule.Arguments is{} parts:return Call("CONCAT",[..parts.Select(Of)]);
+            case SqlConstraintOperation.IsJson:return Call("ISJSON",Of(rule.Left));
+            case SqlConstraintOperation.JsonValue or SqlConstraintOperation.JsonQuery when rule.Arguments is{} parts:
+                return Call(rule.Operation==SqlConstraintOperation.JsonValue?"JSON_VALUE":"JSON_QUERY",[..parts.Select(Of)]);
+            case SqlConstraintOperation.TryConvertDateTime2 when rule is{Integer:{} scale,Right:{Operation:SqlConstraintOperation.Int32,Integer:126}}:
+                return new NativeSqlConversion(FormattableString.Invariant($"datetime2({scale})"),Call("TRY_ISO_DATETIME2",Of(rule.Left)));
             case SqlConstraintOperation.ReplaceNull:return new NativeSqlOperator("IsNullValue",[Of(rule.Left),Of(rule.Right)]);
             case SqlConstraintOperation.DateAddDay or SqlConstraintOperation.DateAddYear:
                 return Call("DATEADD",new NativeSqlOperator("Keyword",[new NativeConstantExpression(rule.Operation==SqlConstraintOperation.DateAddDay?"day":"year")]),Of(rule.Left),Of(rule.Right));
@@ -128,7 +133,8 @@ internal sealed partial class PostgreSqlWriter{
         SqlTypeDescriptor? Returned(SqlServerConstraintExpression part)=>source.Function(part.FunctionSchema??"",part.FunctionName??"") is{} function?NativeTypeSource.Parse(function.ReturnSqlType):null;
         bool IsText(SqlServerConstraintExpression? part)=>part?.Operation switch{
             SqlConstraintOperation.Column=>ColumnOf(part) is{} type&&IsCharacters(type),
-            SqlConstraintOperation.String or SqlConstraintOperation.Concat or SqlConstraintOperation.Upper or SqlConstraintOperation.Replicate or SqlConstraintOperation.ConvertNVarChar=>true,
+            SqlConstraintOperation.String or SqlConstraintOperation.Concat or SqlConstraintOperation.Upper or SqlConstraintOperation.Replicate or SqlConstraintOperation.ConvertNVarChar
+                or SqlConstraintOperation.JsonValue or SqlConstraintOperation.JsonQuery=>true,
             SqlConstraintOperation.ScalarFunction=>Returned(part) is{} type&&IsCharacters(type),
             SqlConstraintOperation.ReplaceNull=>IsText(part.Left),
             SqlConstraintOperation.Conditional=>IsText(part.Right),
