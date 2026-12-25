@@ -147,7 +147,7 @@ internal static class SqlValues{
     }
     internal static bool IsSupportedCollation(string name)=>name.ToUpperInvariant() is
         "SQL_LATIN1_GENERAL_CP1_CI_AS" or "JAPANESE_CI_AS" or "LATIN1_GENERAL_100_CI_AS" or "LATIN1_GENERAL_BIN2" or "LATIN1_GENERAL_100_BIN2" or "LATIN1_GENERAL_100_BIN2_UTF8" or "ORDINAL"
-        or "LATIN1_GENERAL_100_CI_AI_NOPAD" or "LATIN1_GENERAL_100_CI_AS_NOPAD";
+        or "LATIN1_GENERAL_100_CI_AI_NOPAD" or "LATIN1_GENERAL_100_CI_AS_NOPAD" or "LATIN1_GENERAL_100_CS_AS_KS_WS_NOPAD" or "JAPANESE_CS_AS_WS_NOPAD";
     private static string SupportedCollation(string collation){if(IsSupportedCollation(collation)){return collation.ToUpperInvariant();}throw new SqlQueryException("Unsupported collation: "+collation,40515);}
     private static global::System.Text.Encoding?StringEncoding(SqlType type){
         if(type.Name is not("varchar" or "char" or "text")||type.Collation is null){return null;}

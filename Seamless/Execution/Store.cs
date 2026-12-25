@@ -26,6 +26,8 @@ public sealed class Store:IDisposable{
     private readonly List<IStoreComponent> components=[];
     // まだ開いていない(登録していない)子資源の名前。保存のとき、前の保存の状態をそのまま引き継ぐ(使う表だけを開くため、2026-11-16)。
     private readonly HashSet<string> unopened=new(StringComparer.Ordinal);
+    // 子資源の名前と、データのフォルダーの名前。
+    private readonly Dictionary<string,string> folders=new(StringComparer.Ordinal);
     private readonly List<Checkpoint> checkpoints;
     private readonly FileStream? lockStream;
     private FileStream? manifestReadLease;
@@ -131,7 +133,7 @@ public sealed class Store:IDisposable{
     public IReadOnlyList<Growth.Event> GrowthEvents=>this.growthEvents.ToArray();
     public IReadOnlyDictionary<string,Growth.Event> GrowthDecisions=>new Dictionary<string,Growth.Event>(this.growthDecisions,StringComparer.Ordinal);
     public ProfileResolution ResolveProfile(string component,string backend,string elementType,long expectedCount=0,ProfileSettings? explicitSettings=null,Growth.Policy? explicitGrowth=null,string io="BackendDefault"){
-        ValidateName(component);
+        ArgumentException.ThrowIfNullOrWhiteSpace(component);
         var resolution=ProfileResolver.Resolve(this.Options.Profile,
             new(backend,this.Kind,elementType,expectedCount,this.Options.Workload,this.Options.Environment,io,StorageKey:ProfileEnvironment.Storage(this.directoryPath)),
             this.Limits,explicitSettings,this.Options.Profiles,explicitGrowth??this.Options.ExplicitGrowth);
@@ -181,7 +183,7 @@ public sealed class Store:IDisposable{
     }
     /// <summary>子資源が使うフォルダを返す(無ければ作る)。メモリストアでは <see cref="InvalidOperationException"/>。</summary>
     public string GetComponentDirectory(string name){
-        ValidateName(name);
+        ArgumentException.ThrowIfNullOrWhiteSpace(name);
         lock(this.gate){
             ObjectDisposedException.ThrowIf(this.disposed,this);
             if(this.directoryPath is null){
@@ -198,7 +200,9 @@ public sealed class Store:IDisposable{
                 if(external is null||!Directory.Exists(external)){throw new DirectoryNotFoundException($"The storage directory for table '{name}' is missing: {external}");}
                 return external;
             }
-            var path=Path.Combine(this.directoryPath,DataDirectoryName,name);
+            var parent=Path.Combine(this.directoryPath,DataDirectoryName);
+            if(!this.folders.TryGetValue(name,out var folder)){this.folders.Add(name,folder=ComponentDirectory.Resolve(parent,name));}
+            var path=Path.Combine(parent,folder);
             Directory.CreateDirectory(path);
             return path;
         }
@@ -209,7 +213,7 @@ public sealed class Store:IDisposable{
     /// </summary>
     public T Register<T>(T component) where T:IStoreComponent{
         ArgumentNullException.ThrowIfNull(component);
-        ValidateName(component.Name);
+        ArgumentException.ThrowIfNullOrWhiteSpace(component.Name);
         lock(this.gate){
             ObjectDisposedException.ThrowIf(this.disposed,this);
             foreach(var registered in this.components){
@@ -248,7 +252,7 @@ public sealed class Store:IDisposable{
         ArgumentNullException.ThrowIfNull(names);
         lock(this.gate){
             ObjectDisposedException.ThrowIf(this.disposed,this);
-            foreach(var name in names){ValidateName(name);this.unopened.Add(name);}
+            foreach(var name in names){ArgumentException.ThrowIfNullOrWhiteSpace(name);this.unopened.Add(name);}
         }
     }
     /// <summary>
@@ -259,7 +263,7 @@ public sealed class Store:IDisposable{
         this.TryGetSavedState(name,out state,out _);
 
     internal bool TryGetSavedState(string name,[System.Diagnostics.CodeAnalysis.NotNullWhen(true)]out string? state,out Guid checkpoint){
-        ValidateName(name);
+        ArgumentException.ThrowIfNullOrWhiteSpace(name);
         lock(this.gate){
             ObjectDisposedException.ThrowIf(this.disposed,this);
             if(this.current is not null&&this.current.Components.TryGetValue(name,out var saved)){
@@ -275,8 +279,8 @@ public sealed class Store:IDisposable{
     // 配置と保存状態が別々に公開されると、再起動時に別のストアの保存番号を開いてしまう。
     internal PreparedPlacement? PrepareComponentPlacement(Guid expectedCheckpoint,string name,string directory,string componentState,
         string metadataName,string metadataState){
-        ValidateName(name);
-        ValidateName(metadataName);
+        ArgumentException.ThrowIfNullOrWhiteSpace(name);
+        ArgumentException.ThrowIfNullOrWhiteSpace(metadataName);
         ArgumentException.ThrowIfNullOrWhiteSpace(componentState);
         ArgumentException.ThrowIfNullOrWhiteSpace(metadataState);
         if(name==metadataName||!Path.IsPathFullyQualified(directory)||!Directory.Exists(directory)){
@@ -512,12 +516,6 @@ public sealed class Store:IDisposable{
         }finally{
             // 親は子のDisposeを呼ぶため、Storeのロックを解放してから所有参照を外す。
             Interlocked.Exchange(ref this.parentOwner,null)?.Release(this);
-        }
-    }
-    private static void ValidateName(string name){
-        ArgumentException.ThrowIfNullOrWhiteSpace(name);
-        if(name is "." or ".."||name.IndexOfAny(Path.GetInvalidFileNameChars())>=0||name.Contains('/')||name.Contains('\\')){
-            throw new ArgumentException($"'{name}' cannot be used as a component name.",nameof(name));
         }
     }
     private static List<Checkpoint> ReadManifest(string directory){
