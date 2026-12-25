@@ -1,6 +1,7 @@
 using System.Collections.Immutable;
 using System.Globalization;
 using System.Text;
+using System.Text.RegularExpressions;
 using Seamless.Database.Compilation;
 using Seamless.Database.Rdbms;
 using Seamless.Database.SqlTranslation;
@@ -15,6 +16,8 @@ internal sealed partial class MySqlWriter{
     private string procedure="";
     // 表ごとに、1つの文で同時に読む数。
     private readonly Dictionary<string,int> reads=new(StringComparer.Ordinal);
+    // 書く文のために足す一時表。書き換える文が読む表とビューの写しと、先に求めた値。名前ごとに、作る文を持つ。
+    private readonly Dictionary<string,string> mirrors=new(StringComparer.Ordinal);
     // 開いているカーソルの、番号と、読む値の型。
     private readonly Dictionary<string,(int Number,SqlTypeDescriptor[] Types)> cursors=new(StringComparer.Ordinal);
     // 直前の繰り返しが、行を最後まで読んだときにだけ終わるか。
@@ -24,14 +27,15 @@ internal sealed partial class MySqlWriter{
     private void BeginWorkTables(string name){
         this.procedure=name;
         this.reads.Clear();
+        this.mirrors.Clear();
+        this.staged=0;
         this.cursors.Clear();
     }
     // copy が2からの物は、同じ文でもう一度読むための写し。
     private string WorkRelation(string name,int copy=1){
-        var full=this.procedure+name;
+        var full=this.procedure+name+(copy==1?"":" "+copy.ToString(CultureInfo.InvariantCulture));
         // 同じ名前の一時表があると、本物の表が見えなくなる。
         if(this.source.Table("dbo",full) is not null){throw new NotSupportedException("手続きの中だけの表と同じ名前の表があるため、MySQL では区別できません。 "+full);}
-        if(copy!=1){full+=" "+copy.ToString(CultureInfo.InvariantCulture);}
         return full.Length>64?throw new NotSupportedException("手続きの名前と、手続きの中だけの表の名前を合わせると、MySQL の名前の上限の 64 文字を超えます。 "+full):this.Quote(full);
     }
     /// <summary>
@@ -43,14 +47,8 @@ internal sealed partial class MySqlWriter{
         var tables=this.source.WorkTables.ToDictionary(table=>this.WorkRelation(table.Name),static table=>table.Name,StringComparer.Ordinal);
         var used=new Dictionary<string,int>(StringComparer.Ordinal);
         var (result,copies)=(new StringBuilder(),new List<(string,int)>());
-        for(var index=0;index<text.Length;){
-            var start=index++;
-            if(text[start] is '\'' or '`'){
-                // 2つ続けた囲み文字は、中の1文字。
-                while(text[index]!=text[start]||index+1<text.Length&&text[index+1]==text[start]){index+=text[index]==text[start]?2:1;}
-                index++;
-            }
-            var part=text[start..index];
+        foreach(var (_,piece) in Pieces(text)){
+            var part=piece;
             if(tables.TryGetValue(part,out var name)){
                 var count=used[name]=used.GetValueOrDefault(name)+1;
                 if(count>1){
@@ -63,11 +61,63 @@ internal sealed partial class MySqlWriter{
         }
         return(result.ToString(),copies);
     }
+    // 囲んだ名前と文字を1つにまとめ、ほかは1文字ずつ返す。
+    private static IEnumerable<(int Start,string Text)> Pieces(string text){
+        for(var index=0;index<text.Length;){
+            var start=index++;
+            if(text[start] is '\'' or '`'){
+                // 2つ続けた囲み文字は、中の1文字。
+                while(text[index]!=text[start]||index+1<text.Length&&text[index+1]==text[start]){index+=text[index]==text[start]?2:1;}
+                index++;
+            }
+            yield return(start,text[start..index]);
+        }
+    }
     private void Refresh(IReadOnlyList<(string Name,int Copy)> copies){
-        foreach(var (name,copy) in copies){
-            var target=this.WorkRelation(name,copy);
-            this.body.Add(new string(' ',this.indent*4)+"DELETE FROM "+target+";");
-            this.body.Add(new string(' ',this.indent*4)+"INSERT INTO "+target+" SELECT * FROM "+this.WorkRelation(name)+";");
+        foreach(var (name,copy) in copies){this.Refill(this.WorkRelation(name,copy),this.WorkRelation(name));}
+    }
+    private void Refill(string copy,string relation){
+        this.body.Add(new string(' ',this.indent*4)+"DELETE FROM "+copy+";");
+        this.body.Add(new string(' ',this.indent*4)+"INSERT INTO "+copy+" SELECT * FROM "+relation+";");
+    }
+
+    // ---- 書き換える表の写し ----
+    private IEnumerable<string> Views()=>(this.source.Catalog?.Schemas??[]).SelectMany(schema=>schema.Views.Select(view=>this.Relation(schema.Name,view.Name)));
+    /// <summary>
+    /// MySQL は、UPDATE と DELETE が書き換える表と、その表を読むビューを、同じ文の副問い合わせで読めない。文の前に作った写しを読む形にする。
+    /// 副問い合わせの中で写す形(派生表)は使えない。初めて読む時に写すので、前の行を書き換えた後の値が混ざる。
+    /// ビューは、読む表が目録では分からないので、いつも写す。
+    /// </summary>
+    private string Mirror(string schema,string table,string text,List<(string Copy,string Relation)> copies){
+        // 手続きの中だけの表は、Separate が写しに置き換える。
+        if(schema.Length==0){return text;}
+        var target=this.Relation(schema,table);
+        HashSet<string> relations=[target,..this.Views()];
+        var result=new StringBuilder();
+        foreach(var (start,part) in Pieces(text)){
+            if(relations.Contains(part)&&Regex.IsMatch(text[..start],@"\b(?:FROM|JOIN)[ (]+\z",RegexOptions.CultureInvariant|RegexOptions.RightToLeft)){
+                var copy=this.WorkRelation(" "+part[1..^1].Replace("``","`",StringComparison.Ordinal),copies.Count(item=>item.Relation==part)+2);
+                copies.Add((copy,part));
+                string[] key=part==target?[..this.Table(schema,table).PrimaryKey]:[];
+                this.mirrors[copy]="CREATE TEMPORARY TABLE "+copy+(key.Length==0?"":" (PRIMARY KEY ("+this.ColumnList(key)+"))")+" AS SELECT * FROM "+part+" LIMIT 0;";
+                result.Append(copy);
+            }else{result.Append(part);}
+        }
+        return result.ToString();
+    }
+    private void Refill(List<(string Copy,string Relation)> copies){foreach(var (copy,relation) in copies){this.Refill(copy,relation);}}
+    // 関数は1行ごとに動き、もう書き換えた行を読む。SQL Server は、書き換える前の行を読む。
+    private bool CallsReader(string schema,string table){
+        if(schema.Length==0){return false;}
+        string[] relations=[this.Relation(schema,table),..this.Views()];
+        var visited=new HashSet<(string,string)>();
+        return this.called.Any(Check);
+
+        bool Check((string Schema,string Name) name){
+            if(!visited.Add(name)){return false;}
+            var writer=new MySqlWriter(this.source);
+            var text=string.Concat(writer.Scalar(this.source.Function(name.Schema,name.Name)!));
+            return relations.Any(relation=>Reads(relation,text))||writer.called.Any(Check);
         }
     }
     // SQL Server では1回の呼び出しの中だけの表。初めに全部作り、終わる所で消す。
@@ -86,6 +136,10 @@ internal sealed partial class MySqlWriter{
             }finally{this.guards=null;}
             names.AddRange(relations);
         }
+        foreach(var (copy,text) in this.mirrors){
+            create.Add(text);
+            names.Add(copy);
+        }
         return(create,"DROP TEMPORARY TABLE IF EXISTS "+string.Join(",",names)+";");
     }
 
@@ -94,6 +148,7 @@ internal sealed partial class MySqlWriter{
     private static string CursorEnd(int number)=>FormattableString.Invariant($"`@@end{number}`");
     private static string CursorValue(int number,int index)=>FormattableString.Invariant($"`@@cursor{number}_{index+1}`");
     private void OpenCursor(NativeProcedureCursorOpen open){
+        open=open with{Rows=this.Limited(open.Rows)};
         this.types.Rows(open.Rows.Source,open.Rows.Items);
         SqlTypeDescriptor[] types=[..open.Rows.Items.Take(open.Columns).Select(this.types.Get)];
         var (select,copies)=this.Separate(this.RowsSql(open.Rows,types,[..types.Select(static _=>"")],(expression,text,_)=>this.Item(expression,text)));

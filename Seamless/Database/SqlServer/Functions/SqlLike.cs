@@ -7,7 +7,7 @@ namespace Seamless.Database.SqlServer.Functions;
 /// </summary>
 /// <remarks>
 /// 本物は、版ごとの表に無い文字を、無い文字と同じに扱う。SQL_ で始まる物など、番号の付かない版では絵文字も無い文字になる。ここでは、どの文字も無い文字にはしない。
-/// 本物は、番号の付く版で、% の後ろの、濁点などの結合文字だけの型を、無い文字とみなす。ここでは、文字として比べる。
+/// 本物は、型の % _ [ ] の直後にある、濁点などの結合文字を、無い文字とみなす。ここでは、文字として比べる。
 /// PATINDEX の位置は、本物の _SC では絵文字を1と数える。ここでは LEN や SUBSTRING と同じく、いつも2と数える。
 /// </remarks>
 public static class SqlLike{
@@ -48,7 +48,7 @@ public static class SqlLike{
             leading++;
         }
         if(leading==0){
-            if(Matches(elements,0,tokens,collation)){
+            if(Matches(elements,0,tokens,collation)||collation.SplitsLastCharacter&&StartsWithinCharacter(elements,tokens,collation)){
                 return 1;
             }
             return 0;

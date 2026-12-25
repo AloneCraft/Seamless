@@ -770,9 +770,9 @@ public abstract partial class DatabaseContainer{
         (this.gatewayChangeValidatedChecks??=new(StringComparer.Ordinal)).Add(tableName);
 
     private Action<TRow>? TableChecks<TRow>(string tableName)=>
-        SqlServer.SqlServerImportedXmlChecks.For<TRow>.Connect(tableName,
+        TextLengthChecks.For<TRow>.Connect(tableName,SqlServer.SqlServerImportedXmlChecks.For<TRow>.Connect(tableName,
             SqlServer.SqlServerImportedTableChecks.For<TRow>.Connect(tableName,this.GetTableCheck<TRow>(tableName),
-                this.gatewayChangeValidatedChecks?.Contains(tableName)==true));
+                this.gatewayChangeValidatedChecks?.Contains(tableName)==true)));
     internal Action<RowChanges<TRow>>? TableAfterInsert<TRow>(string tableName)=>
         SqlServer.SqlServerImportedInsertTriggers.For<TRow>.Connect(this,
             this.AuthoredAfterRowOperation<TRow>(tableName,StatementType.Insert));
