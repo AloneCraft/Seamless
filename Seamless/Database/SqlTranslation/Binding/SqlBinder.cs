@@ -435,7 +435,7 @@ internal sealed partial class SqlBinder(TranslationCatalog catalog,string xmlNam
                         bound=new BoundJoinFrom(right,left,JoinKind.Left);
                         break;
                     default:
-                        throw Unsupported(join,"SQLT052",join.QualifiedJoinType.ToString());
+                        throw Unsupported(join,"SQLT052","FULL JOIN");
                 }
                 // 結合ヒント(LOOP・HASH など)は結果を変えないので読み飛ばす。
                 joins.Add((bound,join.SearchCondition));

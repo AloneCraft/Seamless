@@ -1016,7 +1016,8 @@ internal sealed partial class CSharpEmitter(bool tableRoutine=false,bool offerIm
                 cast="(float?)";
             }
             if(SqlTypeRules.IsNumeric(source)){
-                return $"{cast}({value})";
+                // 桁の決まった小数の列(FixedDecimal)は、decimal を通さないと double にできない。
+                return $"{cast}{(SqlTypeRules.IsDecimal(source)?"(decimal?)":"")}({value})";
             }
             if(source.Name=="bit"){
                 return $"{cast}{F}.ConversionFunctions.BitToInteger({value})";

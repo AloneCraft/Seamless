@@ -220,6 +220,11 @@ public sealed class DatabaseAccessPolicyAnalyzerTests{
                     pair=>pair.left);
                 public global::System.Collections.Generic.IEnumerable<Item> Joined=>global::System.Linq.Enumerable.Join(reader.Counted,
                     global::System.Linq.Enumerable.Where(reader.Counted,item=>reader.Other.Count>0),left=>left.Key,right=>right.Key,(left,right)=>right);
+                public global::System.Collections.Generic.IEnumerable<Item> Matched=>global::System.Linq.Enumerable.Select(
+                    global::Seamless.Linq.Set.JoinPairs(reader.Items,reader.Other,left=>left.Key+reader.Other.Count,right=>right.Key+reader.Items.Count),pair=>pair.Item1);
+                public global::Seamless.Collections.ISet<Item> Grouped=>global::Seamless.Linq.Set.Select(
+                    global::Seamless.Linq.Set.GroupBy(reader.Items,item=>reader.Other.Count),group=>new Item(
+                        global::System.Linq.Enumerable.Max(global::System.Linq.Enumerable.Select(group,item=>reader.Items.Count))));
                 public global::Seamless.Collections.ISet<Item> Unique=>global::Seamless.Linq.Set.Distinct(
                     global::System.Linq.Enumerable.Select(reader.Counted,item=>new Item(reader.Other.Count)));
                 public global::Seamless.Collections.ISet<Item> Merged=>global::Seamless.Linq.Set.Union(
@@ -254,11 +259,17 @@ public sealed class DatabaseAccessPolicyAnalyzerTests{
                         global::System.Linq.Enumerable.Select(new[]{1},item=>new Item(reader.Items.Count+5));
                     return read();
                 }}
+                public global::System.Collections.Generic.IEnumerable<Item> Grouped{get{
+                    var groups=global::System.Linq.Enumerable.GroupBy(reader.Items,item=>reader.Items.Count+6);
+                    return global::System.Linq.Enumerable.Select(groups,group=>new Item(group.Key));
+                }}
+                public global::System.Collections.Generic.IEnumerable<Item> Largest=>global::System.Linq.Enumerable.Max(
+                    global::System.Linq.Enumerable.Select(new[]{1},item=>global::System.Linq.Enumerable.Take(reader.Items,reader.Items.Count+7)))!;
             }
             """);
         Assert.All(diagnostics,item=>Assert.Equal("SDB010",item.Id));
         var rejected=diagnostics.Select(item=>item.Location.SourceTree!.GetText().ToString(item.Location.SourceSpan)).ToArray();
-        foreach(var number in Enumerable.Range(1,5)){
+        foreach(var number in Enumerable.Range(1,7)){
             Assert.Contains(rejected,text=>text.StartsWith("item=>",StringComparison.Ordinal)&&text.Contains("Count+"+number,StringComparison.Ordinal));
         }
     }

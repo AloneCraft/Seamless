@@ -5,43 +5,44 @@ internal static class BoundTree{
     /// <summary>集約の外にあるのに、GROUP BY の式でない列。無ければ null。</summary>
     internal static BoundSelectItem? Ungrouped(BoundSelect select)=>select.SelectItems.FirstOrDefault(item=>!IsGroupedExpression(item.Expression,select));
     private static bool IsGroupedExpression(BoundExpression expression,BoundSelect select){
-        if(select.GroupBy.Contains(expression)){
-            return true;
+        if(expression is BoundAggregate or BoundGrouping||select.GroupBy.Contains(expression)){return true;}
+        if(expression is BoundColumn column){return column.Row.Scope!=select.Scope;}
+        if(!Children(expression).All(child=>IsGroupedExpression(child,select))){return false;}
+        // 副問い合わせは、中で使う外側の列が GROUP BY にあればよい。
+        var grouped=true;
+        if(QueryOf(expression) is{} query){
+            VisitQuery(query,node=>grouped&=node is not BoundColumn outer||outer.Row.Scope!=select.Scope||select.GroupBy.Contains(outer));
         }
-        return expression switch{
-            BoundAggregate or BoundGrouping=>true,
-            BoundColumn column=>column.Row.Scope!=select.Scope,
-            BoundLiteral=>true,
-            BoundConvert convert=>IsGroupedExpression(convert.Operand,select),
-            BoundArithmetic arithmetic=>IsGroupedExpression(arithmetic.Left,select)&&IsGroupedExpression(arithmetic.Right,select),
-            BoundConcat concat=>IsGroupedExpression(concat.Left,select)&&IsGroupedExpression(concat.Right,select),
-            BoundNegate negate=>IsGroupedExpression(negate.Operand,select),
-            BoundCall call=>call.Arguments.All(argument=>argument.Expression is null||IsGroupedExpression(argument.Expression,select)),
-            BoundCoalesce coalesce=>coalesce.Items.All(item=>IsGroupedExpression(item,select)),
-            BoundCase @case=>@case.Branches.All(branch=>IsGroupedExpression(branch.When,select)&&IsGroupedExpression(branch.Then,select))&&(@case.Else is null||IsGroupedExpression(@case.Else,select)),
-            BoundComparison comparison=>IsGroupedExpression(comparison.Left,select)&&IsGroupedExpression(comparison.Right,select),
-            BoundLogical logical=>IsGroupedExpression(logical.Left,select)&&IsGroupedExpression(logical.Right,select),
-            BoundNot not=>IsGroupedExpression(not.Operand,select),
-            BoundIsNull isNull=>IsGroupedExpression(isNull.Operand,select),
-            BoundNullIf nullIf=>IsGroupedExpression(nullIf.Left,select)&&IsGroupedExpression(nullIf.Right,select),
-            _=>false
-        };
+        return grouped;
     }
-    internal static bool ContainsAggregate(BoundExpression expression)=>expression switch{
-        BoundAggregate=>true,
-        BoundConvert convert=>ContainsAggregate(convert.Operand),
-        BoundArithmetic arithmetic=>ContainsAggregate(arithmetic.Left)||ContainsAggregate(arithmetic.Right),
-        BoundConcat concat=>ContainsAggregate(concat.Left)||ContainsAggregate(concat.Right),
-        BoundNegate negate=>ContainsAggregate(negate.Operand),
-        BoundCall call=>call.Arguments.Any(static argument=>argument.Expression is not null&&ContainsAggregate(argument.Expression)),
-        BoundCoalesce coalesce=>coalesce.Items.Any(ContainsAggregate),
-        BoundCase @case=>@case.Branches.Any(static branch=>ContainsAggregate(branch.When)||ContainsAggregate(branch.Then))||@case.Else is not null&&ContainsAggregate(@case.Else),
-        BoundComparison comparison=>ContainsAggregate(comparison.Left)||ContainsAggregate(comparison.Right),
-        BoundLogical logical=>ContainsAggregate(logical.Left)||ContainsAggregate(logical.Right),
-        BoundNot not=>ContainsAggregate(not.Operand),
-        BoundIsNull isNull=>ContainsAggregate(isNull.Operand),
-        BoundNullIf nullIf=>ContainsAggregate(nullIf.Left)||ContainsAggregate(nullIf.Right),
-        _=>false
+    // 副問い合わせの中の集約は、副問い合わせの物。
+    internal static bool ContainsAggregate(BoundExpression expression)=>expression is BoundAggregate||Children(expression).Any(ContainsAggregate);
+    // 式のすぐ下の式。副問い合わせの中は含まない。
+    private static IEnumerable<BoundExpression> Children(BoundExpression expression)=>expression switch{
+        BoundConvert convert=>[convert.Operand],
+        BoundArithmetic arithmetic=>[arithmetic.Left,arithmetic.Right],
+        BoundConcat concat=>[concat.Left,concat.Right],
+        BoundNegate negate=>[negate.Operand],
+        BoundComparison comparison=>[comparison.Left,comparison.Right],
+        BoundLogical logical=>[logical.Left,logical.Right],
+        BoundNot not=>[not.Operand],
+        BoundIsNull isNull=>[isNull.Operand],
+        BoundLike like=>[like.Value,like.Pattern],
+        BoundIn @in=>[@in.Value,..@in.Items],
+        BoundInSubquery inSubquery=>[inSubquery.Value],
+        BoundCase @case=>[..@case.Branches.SelectMany(static branch=>new[]{branch.When,branch.Then}),..@case.Else is{} other?[other]:Array.Empty<BoundExpression>()],
+        BoundCoalesce coalesce=>coalesce.Items,
+        BoundNullIf nullIf=>[nullIf.Left,nullIf.Right],
+        BoundCall call=>call.Arguments.Where(static argument=>argument.Expression is not null).Select(static argument=>argument.Expression!),
+        BoundAggregate aggregate=>new[]{aggregate.Argument,aggregate.Separator}.OfType<BoundExpression>(),
+        BoundColumn or BoundLiteral or BoundGrouping or BoundExists or BoundScalarSubquery=>[],
+        _=>throw new InvalidOperationException(expression.GetType().Name)
+    };
+    private static BoundSelect? QueryOf(BoundExpression expression)=>expression switch{
+        BoundInSubquery inSubquery=>inSubquery.Query,
+        BoundExists exists=>exists.Query,
+        BoundScalarSubquery scalar=>scalar.Query,
+        _=>null
     };
     // ---- 条件の移動 ----
     /// <summary>
@@ -130,89 +131,8 @@ internal static class BoundTree{
     // 副問い合わせの中までたどる。
     internal static void Visit(BoundExpression expression,Action<BoundExpression> action){
         action(expression);
-        switch(expression){
-            case BoundConvert convert:
-                Visit(convert.Operand,action);
-                break;
-            case BoundArithmetic arithmetic:
-                Visit(arithmetic.Left,action);
-                Visit(arithmetic.Right,action);
-                break;
-            case BoundConcat concat:
-                Visit(concat.Left,action);
-                Visit(concat.Right,action);
-                break;
-            case BoundNegate negate:
-                Visit(negate.Operand,action);
-                break;
-            case BoundComparison comparison:
-                Visit(comparison.Left,action);
-                Visit(comparison.Right,action);
-                break;
-            case BoundLogical logical:
-                Visit(logical.Left,action);
-                Visit(logical.Right,action);
-                break;
-            case BoundNot not:
-                Visit(not.Operand,action);
-                break;
-            case BoundIsNull isNull:
-                Visit(isNull.Operand,action);
-                break;
-            case BoundLike like:
-                Visit(like.Value,action);
-                Visit(like.Pattern,action);
-                break;
-            case BoundIn @in:
-                Visit(@in.Value,action);
-                foreach(var item in @in.Items){
-                    Visit(item,action);
-                }
-                break;
-            case BoundInSubquery inSubquery:
-                Visit(inSubquery.Value,action);
-                VisitQuery(inSubquery.Query,action);
-                break;
-            case BoundExists exists:
-                VisitQuery(exists.Query,action);
-                break;
-            case BoundScalarSubquery scalar:
-                VisitQuery(scalar.Query,action);
-                break;
-            case BoundCase @case:
-                foreach(var (when,then) in @case.Branches){
-                    Visit(when,action);
-                    Visit(then,action);
-                }
-                if(@case.Else is not null){
-                    Visit(@case.Else,action);
-                }
-                break;
-            case BoundCoalesce coalesce:
-                foreach(var item in coalesce.Items){
-                    Visit(item,action);
-                }
-                break;
-            case BoundNullIf nullIf:
-                Visit(nullIf.Left,action);
-                Visit(nullIf.Right,action);
-                break;
-            case BoundCall call:
-                foreach(var argument in call.Arguments){
-                    if(argument.Expression is not null){
-                        Visit(argument.Expression,action);
-                    }
-                }
-                break;
-            case BoundAggregate aggregate:
-                if(aggregate.Argument is not null){
-                    Visit(aggregate.Argument,action);
-                }
-                if(aggregate.Separator is not null){
-                    Visit(aggregate.Separator,action);
-                }
-                break;
-        }
+        foreach(var child in Children(expression)){Visit(child,action);}
+        if(QueryOf(expression) is{} query){VisitQuery(query,action);}
     }
     private static void VisitQuery(BoundSelect query,Action<BoundExpression> action){
         if(query.Where is not null){
@@ -221,6 +141,9 @@ internal static class BoundTree{
         foreach(var item in query.SelectItems){
             Visit(item.Expression,action);
         }
+        foreach(var key in query.GroupBy){Visit(key,action);}
+        if(query.Having is not null){Visit(query.Having,action);}
+        foreach(var (key,_) in query.Top?.Order??[]){Visit(key,action);}
         void Walk(BoundFrom node){
             if(node is BoundJoinFrom join){
                 if(join.Condition is not null){

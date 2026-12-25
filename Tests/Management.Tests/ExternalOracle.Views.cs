@@ -269,7 +269,7 @@ public sealed partial class ExternalOracle{
         ("bad_minus_all","SELECT id FROM orders MINUS ALL SELECT id FROM customers","MINUS ALL"),
         ("bad_cast_number","SELECT CAST(id AS VARCHAR2(5)) a FROM orders","エラー"),
         ("bad_cast_bytes","SELECT CAST(name AS VARCHAR2(5)) a FROM customers","バイト"),
-        ("bad_full_join","SELECT c.id,o.id o FROM customers c FULL OUTER JOIN orders o ON o.customer=c.id","FullOuter"),
+        ("bad_full_join","SELECT c.id,o.id o FROM customers c FULL OUTER JOIN orders o ON o.customer=c.id","FULL JOIN"),
         ("bad_set_in_query","SELECT id FROM customers WHERE name IN(SELECT city FROM customers UNION SELECT 'bob' FROM dual)","集合演算"),
         ("bad_moment_cast","SELECT CAST(taken AS TIMESTAMP(0)) a FROM orders","TIMESTAMP への CAST"),
         ("bad_hours","SELECT TRUNC((taken-TRUNC(taken))*1440) a FROM orders","計算の誤差"),

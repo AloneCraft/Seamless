@@ -161,6 +161,11 @@ GO
 CREATE VIEW dbo.CastDecimalToInteger AS
 SELECT Id,CAST(Price AS int) AS Whole,CAST(FloatLarge AS int) AS FromDouble FROM dbo.Numbers WHERE Id>2
 GO
+-- @DecimalToFloat 型の変換
+-- 桁の決まった小数と金額を、浮動小数にする。
+CREATE VIEW dbo.DecimalToFloat AS
+SELECT Id,CAST(Price AS float) AS FromDecimal,CAST(Cash AS float) AS FromMoney FROM dbo.Numbers WHERE Id>2
+GO
 -- @CastDecimalScale 丸め
 -- 小数の桁を減らすと四捨五入。
 CREATE VIEW dbo.CastDecimalScale AS
@@ -904,6 +909,64 @@ GO
 -- calls: [{"customer": "1"}, {"customer": "3"}, {"customer": null}]
 CREATE FUNCTION dbo.OrdersOf(@customer int) RETURNS TABLE AS
 RETURN SELECT Id,City,Total FROM dbo.Orders WHERE CustomerId=@customer
+GO
+-- @OrderCount 関数
+-- 表を読む関数。
+-- calls: [{"customer": "1"}, {"customer": "3"}, {"customer": null}]
+CREATE FUNCTION dbo.OrderCount(@customer int) RETURNS int AS
+BEGIN
+    DECLARE @count int=0;
+    SELECT @count=COUNT(*) FROM dbo.Orders WHERE CustomerId=@customer;
+    RETURN @count;
+END
+GO
+-- @CountPerCustomer 関数の呼び出し
+-- 選ぶ列と条件で、表を読む関数を呼ぶ。
+CREATE VIEW dbo.CountPerCustomer AS
+SELECT Id,dbo.OrderCount(Id) AS Orders FROM dbo.Customers WHERE dbo.OrderCount(Id)>0
+GO
+-- @CountPerCity 関数の呼び出し
+-- 集約の中で、表を読む関数を呼ぶ。
+CREATE VIEW dbo.CountPerCity AS
+SELECT City,SUM(dbo.OrderCount(Id)) AS Orders,MAX(dbo.OrderCount(Id)) AS Most FROM dbo.Customers GROUP BY City
+GO
+-- @CustomersPerCount 関数の呼び出し
+-- 表を読む関数の答えで、行をまとめる。
+CREATE VIEW dbo.CustomersPerCount AS
+SELECT dbo.OrderCount(Id) AS Orders,COUNT(*) AS Customers FROM dbo.Customers GROUP BY dbo.OrderCount(Id)
+GO
+-- @MostOrders 関数の呼び出し
+-- 表の全部の集約の中で、表を読む関数を呼ぶ。
+CREATE VIEW dbo.MostOrders AS
+SELECT MAX(dbo.OrderCount(Id)) AS Most,MIN(dbo.OrderCount(Id)) AS Least FROM dbo.Customers
+GO
+-- @CountMatchesOrder 関数の呼び出し
+-- 表を読む関数の答えで、表をつなぐ。
+CREATE VIEW dbo.CountMatchesOrder AS
+SELECT c.Id,o.Id AS OrderId FROM dbo.Customers c JOIN dbo.Orders o ON dbo.OrderCount(c.Id)=o.Id
+GO
+-- @BusyCustomerOrders 関数の呼び出し
+-- 外部結合の条件で、表を読む関数を呼ぶ。
+CREATE VIEW dbo.BusyCustomerOrders AS
+SELECT c.Id,o.Id AS OrderId FROM dbo.Customers c LEFT JOIN dbo.Orders o ON o.CustomerId=c.Id AND dbo.OrderCount(c.Id)>1
+GO
+-- @DistinctCounts 関数の呼び出し
+-- 重ならない答えだけを返す。
+CREATE VIEW dbo.DistinctCounts AS
+SELECT DISTINCT dbo.OrderCount(Id) AS Orders FROM dbo.Customers UNION SELECT dbo.OrderCount(CustomerId) FROM dbo.Orders
+GO
+-- @GroupedSubqueries 集約
+-- まとめた行ごとに、ほかの表を副問い合わせで読む。
+CREATE VIEW dbo.GroupedSubqueries AS
+SELECT c.City,COUNT(*) AS Customers,(SELECT COUNT(*) FROM dbo.Orders o WHERE o.City=c.City) AS Orders,(SELECT MAX(Total) FROM dbo.Orders) AS Largest
+FROM dbo.Customers c GROUP BY c.City
+GO
+-- @GroupedConditions 集約
+-- まとめた列を、LIKE・IN・EXISTS の条件で使う。
+CREATE VIEW dbo.GroupedConditions AS
+SELECT c.City,CASE WHEN c.City LIKE N'東%' THEN 1 ELSE 0 END AS East,CASE WHEN c.City IN(N'大阪',N'京都') THEN 1 ELSE 0 END AS West,
+    CASE WHEN EXISTS(SELECT * FROM dbo.Orders o WHERE o.City=c.City AND o.Total>200) THEN 1 ELSE 0 END AS Large,COUNT(*) AS Customers
+FROM dbo.Customers c GROUP BY c.City
 GO
 -- @SortNumbers 手続き
 -- 昇順。NULL が先頭。
