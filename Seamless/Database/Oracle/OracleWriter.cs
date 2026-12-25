@@ -22,6 +22,8 @@ internal sealed partial class OracleWriter(NativeTypeSource source,IReadOnlySet<
     private const int maximumNational=2000;
     private const int maximumText=4000;
     private const int maximumRaw=2000;
+    /// <summary>書き込むとトリガーが動く表。</summary>
+    internal IReadOnlySet<(string Schema,string Table)> Triggered{private get;init;}=new HashSet<(string,string)>();
     private NativeExpressionTypes types=new(source);
     private OracleTextStates states=null!;
     // 引数の書き方。
