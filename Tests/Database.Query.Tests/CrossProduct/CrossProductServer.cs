@@ -20,12 +20,12 @@ internal sealed class CrossProductServer:IAsyncDisposable{
     internal CrossProductServer(string master,CrossTable[] tables,bool nameOnly=false){this.master=master;this.tables=tables;this.nameOnly=nameOnly;}
     internal string ConnectionString=>new SqlConnectionStringBuilder(this.master){InitialCatalog=this.name,Pooling=false}.ConnectionString;
 
-    internal static async Task<CrossProductServer> CreateAsync(CrossTable[] tables,IEnumerable<string> definitions){
+    internal static async Task<CrossProductServer> CreateAsync(CrossTable[] tables,IEnumerable<string> definitions,string collation=Collation){
         var master=new SqlConnectionStringBuilder(Environment.GetEnvironmentVariable("SEAMLESS_SQLSERVER_TEST_CONNECTION")){InitialCatalog="master",Pooling=false}.ConnectionString;
         var result=new CrossProductServer(master,tables);
         await using(var connection=new SqlConnection(master)){
             await connection.OpenAsync();
-            await Run(connection,$"CREATE DATABASE [{result.name}] COLLATE {Collation}");
+            await Run(connection,$"CREATE DATABASE [{result.name}] COLLATE {collation}");
         }
         try{
             await using var connection=new SqlConnection(result.ConnectionString);
