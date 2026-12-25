@@ -548,7 +548,7 @@ public sealed class ProcedureComparison(ITestOutputHelper output){
                 var call=sample.Calls[index];
                 var expected=await Observe(reference,fixture,sample.Name,call);
                 string actual;
-                try{actual=await Observe(imported,fixture,sample.Name,call);}catch(SqlException error){
+                try{actual=await Observe(imported,fixture,sample.Name,call);}catch(Exception error) when(error is SqlException or InvalidOperationException){
                     // 手続きの外まで届いた失敗も違いとして数え、つなぎ直して次へ進む。
                     actual="exception "+error;
                     await imported.DisposeAsync();
