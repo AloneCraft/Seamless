@@ -144,7 +144,7 @@ internal sealed partial class ExternalTransferService{
         }
 
         var type=instance.Database.GetType();
-        var catalog=SeamlessCatalogReader.Read(type);
+        var catalog=SeamlessCatalogReader.Read(instance.Database);
         var excludedTables=new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var excludedQueries=new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var notices=new List<DatabaseExportNotice>();

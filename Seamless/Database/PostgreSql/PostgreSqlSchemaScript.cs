@@ -36,9 +36,11 @@ internal sealed class PostgreSqlSchemaScript{
     // 今の時刻を既定値にする列のある表。
     private readonly List<string> timed=[];
 
-    internal IReadOnlyList<PostgreSqlStatement> BeforeRows=>[..this.schemas,..this.sequences,..this.tables];
+    internal IReadOnlyList<PostgreSqlStatement> BeforeRows=>[..this.schemas,..this.sequences,..this.writer.RuleFunctions.Select(static item=>new PostgreSqlStatement(item.Function.Schema+"."+item.Function.Name,item.Sql)),..this.tables];
     /// <summary>行を入れた後の文。identity は、行を入れたときだけ流す。</summary>
     internal IReadOnlyList<PostgreSqlStatement> AfterRows(bool withRows)=>[..this.indexes,..this.checks,..this.foreignKeys,..withRows?this.identities:[],..this.positions,..this.triggers];
+    /// <summary>表の決まりから呼ぶ関数。表より先に作るので、BeforeRows に入っている。</summary>
+    internal IEnumerable<(string Schema,string Name)> Functions=>this.writer.RuleFunctions.Select(static item=>(item.Function.Schema,item.Function.Name));
     internal IReadOnlyList<CompatibilityIssue> Differences=>this.differences;
 
     /// <param name="objects">表のほかに作る、ビューや関数の名前。</param>
@@ -178,6 +180,9 @@ internal sealed class PostgreSqlSchemaScript{
         }
         if(column.ComputedDefinition is not null){
             var value=this.writer.Computed(schema,table.Name,stored,column.ComputedExpression??throw new NotSupportedException("計算式を表す C# の定義がありません。"),type);
+            if(value.Contains(PostgreSqlSupport.Schema+".json_property(",StringComparison.Ordinal)){
+                this.Differs(CompatibilityObjectKind.Column,schema,table.Name,column.Name,"JSON_COLUMN","PostgreSQL は、計算列の値を行の書き込みのときに計算します。JSON の形が正しくない値と、JSON の中の日時の7桁目が 0 でない値は、書き込みがエラーになります。");
+            }
             return text+" GENERATED ALWAYS AS ("+value+") STORED"+required;
         }
         if(column.DefaultDefinition is not null){

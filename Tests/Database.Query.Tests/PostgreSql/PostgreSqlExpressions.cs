@@ -1,5 +1,7 @@
 using System.Globalization;
+using System.Text.RegularExpressions;
 using Seamless.Database.Compilation;
+using Seamless.Database.PostgreSql;
 using Seamless.Database.Rdbms;
 using Seamless.Database.SqlServer.Functions;
 using Xunit.Abstractions;
@@ -23,6 +25,13 @@ public sealed class PostgreSqlExpressions(ITestOutputHelper output){
             .Select(static pair=>$"{pair.First.Name}\n  {pair.First.Expression}\n  C# {pair.First.Expected??"NULL"}\n  PostgreSQL {pair.Second??"NULL"}").ToArray();
         output.WriteLine($"{server.Version}\n同じ {expressions.Length-different.Length}|違う {different.Length}");
         Assert.True(different.Length==0,$"{different.Length} 件が C# と違います。\n"+string.Join("\n",different));
+        // 計算列から呼ぶ関数には、いつも同じ値になる印を付ける。PostgreSQL は印を確かめないので、式の見分け方が PostgreSQL の判断と合うことを、ここで見る。
+        string[] plain=[..expressions.Select(static text=>Regex.Match(text,"\\A\\(SELECT (.*) AS \"Value\"\\)\\z",RegexOptions.Singleline)).Where(static match=>match.Success&&!match.Groups[1].Value.Contains("SELECT ",StringComparison.Ordinal))
+            .Select(static match=>match.Groups[1].Value).Distinct()];
+        var varies=await server.VariesAsync(plain);
+        var wrong=plain.Zip(varies).Where(static pair=>pair.Second is{} known&&PostgreSqlWriter.Varies(pair.First)!=known).Select(static pair=>pair.First+" "+pair.Second).ToArray();
+        output.WriteLine($"いつも同じ値か {plain.Length} 件(変わりうる {varies.Count(static item=>item==true)}、調べられない {varies.Count(static item=>item is null)})|違う {wrong.Length}");
+        Assert.True(plain.Length>expressions.Length/2&&wrong.Length==0,string.Join("\n",wrong));
     }
     /// <summary>同じ答えにできない形を、黙って書かずに断ること。PostgreSQL は要らない。</summary>
     [Fact,Trait("Category","Unit")]
@@ -55,6 +64,15 @@ public sealed class PostgreSqlExpressions(ITestOutputHelper output){
             var error=Assert.Throws<NotSupportedException>(()=>Write(expression));
             Assert.NotEmpty(error.Message);
             output.WriteLine(error.Message);
+        }
+        // 再帰の問い合わせ。前の段の行を結合する形は書け、まとめる形と、列の型が変わる形は断る。
+        var again=new NativeQuery(null,[]){RecursiveSourceColumns=["Value"]};
+        var start=new NativeQuery(null,[new NativeSelect([new("Value",Constant(1))])]){Singleton=0};
+        var add=new NativeSelect([new("Value",new NativeSqlOperator("Add",[new NativeColumnExpression("Value"),Constant(1)]))]);
+        string Recursive(params NativeQueryStage[] stages)=>SqlWriter.Create(SqlVendor.PostgreSql,new(null,new("","",[],[]))).SelectOf(new("Test","dbo",[],again with{RecursiveCte=new(start,again with{Stages=[..stages]},["Value"],10)},new("",0,0,0,0)));
+        Assert.Contains("next_depth(",Recursive(add),StringComparison.Ordinal);
+        foreach(var stages in new NativeQueryStage[][]{[new NativeDistinct(),add],[new NativeTake(1),add],[new NativeSelect([new("Value",Convert("decimal(9,2)",new NativeColumnExpression("Value")))])]}){
+            output.WriteLine(Assert.Throws<NotSupportedException>(()=>Recursive(stages)).Message);
         }
         Assert.Throws<NotSupportedException>(()=>SqlWriter.Create(SqlVendor.PostgreSql).Quote(new string('あ',22)));
         Assert.Equal("\"a\"\"b\"",SqlWriter.Create(SqlVendor.PostgreSql).Quote("a\"b"));
