@@ -29,6 +29,13 @@ internal sealed class MySqlDatabaseExporter(Func<string,CancellationToken,Task<D
         }
     }
 
+    /// <summary>書き出せない版なら、その理由。</summary>
+    internal static string? VersionProblem(string version)=>version.Contains("MariaDB",StringComparison.OrdinalIgnoreCase)||!Version.TryParse(version.Split('-')[0],out var number)||number<minimum
+        ?"MySQL 8.4 以上へ書き出せます。書き出し先の版: "+version:null;
+    /// <summary>同じ名前の DB があるか。</summary>
+    internal static async Task<bool> ExistsAsync(DbConnection connection,string database,CancellationToken token)=>
+        await Read(connection,"SELECT COUNT(*) FROM information_schema.schemata WHERE schema_name="+new MySqlWriter().Literal(database),token).ConfigureAwait(false) is not 0L;
+
     /// <summary>書き出す物。</summary>
     /// <param name="Definitions">関数、ビュー、手続き。作れる順に並ぶ。</param>
     private sealed record Plan(IReadOnlyList<ExportTable> Tables,IReadOnlyList<CompatibilityIssue> Issues,IReadOnlyList<CompatibilityIssue> Differences,
@@ -128,10 +135,8 @@ internal sealed class MySqlDatabaseExporter(Func<string,CancellationToken,Task<D
         var connection=await connect(options.ConnectionString,token).ConfigureAwait(false);
         try{
             var version=(string)(await Read(connection,"SELECT VERSION()",token).ConfigureAwait(false))!;
-            if(version.Contains("MariaDB",StringComparison.OrdinalIgnoreCase)||!Version.TryParse(version.Split('-')[0],out var number)||number<minimum){
-                throw new NotSupportedException("MySQL 8.4 以上へ書き出せます。書き出し先の版: "+version);
-            }
-            if(await Read(connection,"SELECT COUNT(*) FROM information_schema.schemata WHERE schema_name="+new MySqlWriter().Literal(options.DatabaseName),token).ConfigureAwait(false) is not 0L){throw Exists();}
+            if(VersionProblem(version) is{} old){throw new NotSupportedException(old);}
+            if(await ExistsAsync(connection,options.DatabaseName,token).ConfigureAwait(false)){throw new InvalidOperationException($"MySQL に DB '{options.DatabaseName}' が既にあります。別の名前を指定してください。");}
             await Run(connection,MySqlSupport.Session,token).ConfigureAwait(false);
             await Run(connection,"SET autocommit=1,foreign_key_checks=1,unique_checks=1",token).ConfigureAwait(false);
             token.ThrowIfCancellationRequested();
@@ -144,13 +149,11 @@ internal sealed class MySqlDatabaseExporter(Func<string,CancellationToken,Task<D
                 throw;
             }
         }finally{await connection.DisposeAsync().ConfigureAwait(false);}
-
-        InvalidOperationException Exists()=>new($"MySQL に DB '{options.DatabaseName}' が既にあります。別の名前を指定してください。");
     }
     private async Task<IReadOnlyDictionary<string,long>> Fill(DbConnection connection,string name,DatabaseContainer database,DatabaseExportOptions options,Plan plan,
         IProgress<GeneratedTableLoadProgress>? progress,Action? finalizing,CancellationToken token){
         await Run(connection,"USE "+name,token).ConfigureAwait(false);
-        foreach(var statement in plan.Schema.Tables.Concat(plan.Definitions)){await Run(connection,statement,token).ConfigureAwait(false);}
+        foreach(var statement in plan.Schema.Tables.Concat(plan.Definitions)){await Write(connection,statement,token).ConfigureAwait(false);}
         var counts=new Dictionary<string,long>(StringComparer.Ordinal);
         if(!options.SchemaOnly){
             var limit=Convert.ToInt64(await Read(connection,"SELECT @@max_allowed_packet",token).ConfigureAwait(false),CultureInfo.InvariantCulture)-1024;
@@ -158,7 +161,7 @@ internal sealed class MySqlDatabaseExporter(Func<string,CancellationToken,Task<D
             foreach(var table in plan.Tables){
                 var full=table.Schema+"."+table.Name;
                 using var rows=Rows(reader,table,plan,progress);
-                foreach(var statement in plan.Writers[table].Statements(rows,limit)){await Run(connection,statement,token).ConfigureAwait(false);}
+                foreach(var statement in plan.Writers[table].Statements(rows,limit)){await Write(connection,statement,token).ConfigureAwait(false);}
                 counts.Add(full,rows.Count);
                 progress?.Report(new(full,rows.Count,true));
             }
@@ -170,7 +173,7 @@ internal sealed class MySqlDatabaseExporter(Func<string,CancellationToken,Task<D
             if(actual!=expected){throw new InvalidDataException($"表 {table.Schema}.{table.Name} の件数が合いません。書いた {expected} 件、MySQL {actual} 件。");}
         }
         // 外部キーは、行がそろってから、全部の行を確かめて作る。
-        foreach(var statement in plan.Schema.ForeignKeys){await Run(connection,statement,token).ConfigureAwait(false);}
+        foreach(var statement in plan.Schema.ForeignKeys){await Write(connection,statement,token).ConfigureAwait(false);}
         return counts;
     }
     // この処理が作った DB を消す。元の接続は切れていることがあるので、つなぎ直す。
@@ -179,8 +182,13 @@ internal sealed class MySqlDatabaseExporter(Func<string,CancellationToken,Task<D
             await using var connection=await connect(options.ConnectionString,CancellationToken.None).ConfigureAwait(false);
             await Run(connection,"DROP DATABASE "+name,CancellationToken.None).ConfigureAwait(false);
         }catch(Exception error){
-            throw new InvalidOperationException($"書き出しを途中で止めましたが、作りかけの DB '{options.DatabaseName}' を消せませんでした。手で消してください。 {error.Message}\n止めた理由: {reason.Message}",reason);
+            throw new InvalidDataException($"書き出しを途中で止めましたが、作りかけの DB '{options.DatabaseName}' を消せませんでした。手で消してください。消せない理由: {error.Message}\n止めた理由:",reason);
         }
+    }
+    // MySQL の失敗の文だけでは、どの表か、どの定義かが分からない。
+    private static async Task Write(DbConnection connection,string statement,CancellationToken token){
+        try{await Run(connection,statement,token).ConfigureAwait(false);}
+        catch(DbException error)when(!token.IsCancellationRequested){throw new InvalidDataException(Regex.Match(statement,"`(?:[^`]|``)+`").Value+" を書き出せません。",error);}
     }
     private static async Task Run(DbConnection connection,string sql,CancellationToken token){
         await using var command=connection.CreateCommand();

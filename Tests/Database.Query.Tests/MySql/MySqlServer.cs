@@ -12,7 +12,7 @@ namespace Database.Verification.Tests.MySql;
 
 /// <summary>
 /// 試験用の表と定義を、使い捨ての MySQL の DB に作り、答えを読む。終わったら、自分で作った DB だけを消す。
-/// 接続の部品を足さずに済むように、MySQL に付いてくる mysql を使う。
+/// 答えは、値を文字のまま返す mysql で読む。製品と同じ接続の部品を使うのは <see cref="Connect(string)"/>。
 /// </summary>
 [global::Seamless.FLinq.LinqIntercept(false)]
 internal sealed partial class MySqlServer(string? existing=null):IAsyncDisposable{
@@ -176,7 +176,18 @@ internal sealed partial class MySqlServer(string? existing=null):IAsyncDisposabl
     internal DbConnection Connect(string initial="SELECT 1")=>this.Connect(administrator:false,initial);
     /// <summary>どの DB も選んでいない、まだ開いていない接続。</summary>
     internal static DbConnection Administer()=>new MySqlServer().Connect(administrator:true,"SELECT 1");
-    private MySqlToolConnection Connect(bool administrator,string initial)=>new(()=>Process.Start(this.Tool(administrator,describes:true,"--force","--unbuffered"))!,initial);
+    private MySqlConnector.MySqlConnection Connect(bool administrator,string initial){
+        var builder=new MySqlConnector.MySqlConnectionStringBuilder(this.connection.ConnectionString){Pooling=false};
+        if(!administrator){builder.Database=this.name;}
+        var opened=new MySqlConnector.MySqlConnection(builder.ConnectionString);
+        opened.StateChange+=(_,change)=>{
+            if(change.CurrentState!=System.Data.ConnectionState.Open){return;}
+            using var command=opened.CreateCommand();
+            command.CommandText=initial;
+            command.ExecuteNonQuery();
+        };
+        return opened;
+    }
     /// <summary>目録の読み取りと同じ設定で SQL を実行し、1行1列の文字を返す。</summary>
     internal async Task<string> ReadText(string sql){
         await using var connection=this.Connect();

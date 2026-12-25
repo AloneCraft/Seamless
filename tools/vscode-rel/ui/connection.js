@@ -4,6 +4,12 @@ const 包む = 値 => '"' + 値.replaceAll('"', '""') + '"';
 // 暗号化は、安全な順に並べる。初めの値が、画面の初期値になる。
 const 証明書まで = ['verify', '暗号化し、証明書を確かめる'];
 const 証明書なし = ['trust', '暗号化し、証明書は確かめない'];
+const 暗号化なし = ['none', '暗号化しない（同じ PC の中など）'];
+// 「名前」「名前:番号」「[IPv6]:番号」を、住所と番号に分ける。
+const 分ける = server => {
+    const [, 住所, 名, 番号] = /^(?:\[(.+)\]|([^:]+))(?::(\d+))?$/.exec(server) ?? [, server];
+    return [住所 ?? 名, 番号];
+};
 /** 製品ごとの、接続の入力と文の作り方。鍵は、Server が返す製品の id。 */
 export const 接続の形 = {
     SqlServer: {
@@ -12,10 +18,17 @@ export const 接続の形 = {
             windows ? 'Integrated Security=True' : 'User ID=' + 包む(user)]
     },
     PostgreSql: {
-        Windows認証: false, 暗号化: [証明書まで, 証明書なし, ['none', '暗号化しない（同じ PC の中など）']],
+        Windows認証: false, 暗号化: [証明書まで, 証明書なし, 暗号化なし],
         文({ server, user, encryption }) {
-            const [, 住所, 名, 番号] = /^(?:\[(.+)\]|([^:]+))(?::(\d+))?$/.exec(server) ?? [, server];
-            return ['Host=' + 包む(住所 ?? 名), ...(番号 ? ['Port=' + 番号] : []), 'Username=' + 包む(user), 'SSL Mode=' + { verify: 'VerifyFull', trust: 'Require', none: 'Disable' }[encryption]];
+            const [名, 番号] = 分ける(server);
+            return ['Host=' + 包む(名), ...(番号 ? ['Port=' + 番号] : []), 'Username=' + 包む(user), 'SSL Mode=' + { verify: 'VerifyFull', trust: 'Require', none: 'Disable' }[encryption]];
+        }
+    },
+    MySql: {
+        Windows認証: false, 暗号化: [証明書まで, 証明書なし, 暗号化なし],
+        文({ server, user, encryption }) {
+            const [名, 番号] = 分ける(server);
+            return ['Server=' + 包む(名), ...(番号 ? ['Port=' + 番号] : []), 'User ID=' + 包む(user), 'SSL Mode=' + { verify: 'VerifyFull', trust: 'Required', none: 'None' }[encryption]];
         }
     }
 };

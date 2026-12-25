@@ -304,7 +304,25 @@ public sealed class MySqlExports(ITestOutputHelper output){
         var untrusted=Shop();
         untrusted=untrusted with{Schemas=[new("dbo",[..untrusted.Schemas[0].Tables.Select(static table=>table with{ForeignKeys=[..table.ForeignKeys.Select(static key=>key with{IsNotTrusted=true})]})])]};
         using(var broken=new Sample(untrusted,tables=>new Rows(tables,orphan))){
-            Assert.Contains("Cannot add or update a child row",(await Fails<DbException>(Export(exporter,broken.Database,broken.Catalog,Options(NewName()),null,null,default))).Message);
+            var refused=await Fails<InvalidDataException>(Export(exporter,broken.Database,broken.Catalog,Options(NewName()),null,null,default));
+            Assert.Equal("`Orders` を書き出せません。",refused.Message);
+            Assert.Contains("Cannot add or update a child row",refused.InnerException!.Message);
+        }
+        Assert.Equal(before,await Databases());
+        // 消すための接続もできないときは、残った DB の名前を知らせる。
+        var opened=0;
+        var vanishing=new MySqlDatabaseExporter(async (_,token)=>{
+            if(++opened>1){throw new InvalidDataException("つながりません");}
+            var connection=MySqlServer.Administer();
+            await connection.OpenAsync(token);
+            return connection;
+        });
+        var remaining=NewName();
+        await using(new MySqlServer(remaining)){
+            using var stop=new CancellationTokenSource();
+            var left=await Fails<InvalidDataException>(Export(vanishing,sample.Database,sample.Catalog,Options(remaining),null,stop.Cancel,stop.Token));
+            Assert.Contains($"作りかけの DB '{remaining}' を消せませんでした。手で消してください。",left.Message);
+            Assert.IsAssignableFrom<OperationCanceledException>(left.InnerException);
         }
         Assert.Equal(before,await Databases());
 
