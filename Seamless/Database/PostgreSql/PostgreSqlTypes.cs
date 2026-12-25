@@ -24,6 +24,7 @@ internal static partial class PostgreSqlTypes{
             case "float8":return Fixed("float",8,53);
             case "uuid":return Fixed("uniqueidentifier",16,0);
             case "date":return Fixed("date",3,10);
+            case "xml":return Fixed("xml",-1,0);
             case "bytea":return Fixed("varbinary",-1,0);
             case "text":return Fixed("nvarchar",-1,0,0,TextCollation);
             case "varchar":{
@@ -72,6 +73,13 @@ internal static partial class PostgreSqlTypes{
 
     [GeneratedRegex(@"\A\(?(?:'(?<text>(?:[^']|'')*)'|(?<number>-?[0-9]+(?:\.[0-9]+)?)|(?<word>true|false|NULL))\)?(?:::[a-z0-9 (),]+)?\z",RegexOptions.CultureInvariant)]
     private static partial Regex Constant();
+    /// <summary>今の日時の既定値。元の DB は取引の始まりの時刻、取り込んだ後は文の始まりの時刻になる。読めなければ null。</summary>
+    internal static SqlServerConstraintExpression? Clock(string sql,DatabaseType type)=>(type.SqlTypeName,sql) switch{
+        ("datetime2","now()" or "CURRENT_TIMESTAMP" or "LOCALTIMESTAMP")=>new(SqlConstraintOperation.SysDateTime),
+        ("datetime2","(now() AT TIME ZONE 'utc'::text)" or "(now() AT TIME ZONE 'UTC'::text)" or "(CURRENT_TIMESTAMP AT TIME ZONE 'utc'::text)" or "(CURRENT_TIMESTAMP AT TIME ZONE 'UTC'::text)")=>new(SqlConstraintOperation.SysUtcDateTime),
+        ("date","CURRENT_DATE" or "now()")=>new(SqlConstraintOperation.GetDate),
+        _=>null
+    };
     /// <summary>pg_get_expr が返した既定値のうち、どの製品でも同じ値になる物だけを式の木にする。読めなければ null。</summary>
     internal static SqlServerConstraintExpression? Default(string sql,DatabaseType type){
         if(sql is "gen_random_uuid()"&&type.Kind==DatabaseTypeKind.Guid){return new(SqlConstraintOperation.NewId);}
@@ -87,9 +95,6 @@ internal static partial class PostgreSqlTypes{
             // PostgreSQL は小数を四捨五入してから整数の列へ入れる。整数だけを通す。
             if(!long.TryParse(number,NumberStyles.AllowLeadingSign,CultureInfo.InvariantCulture,out _)){return null;}
         }else if(type.Kind!=DatabaseTypeKind.Decimal||!decimal.TryParse(number,NumberStyles.AllowLeadingSign|NumberStyles.AllowDecimalPoint,CultureInfo.InvariantCulture,out _)){return null;}
-        var digits=number.TrimStart('-','+');
-        var value=int.TryParse(digits,NumberStyles.None,CultureInfo.InvariantCulture,out var small)
-            ?new SqlServerConstraintExpression(SqlConstraintOperation.Int32,Integer:small):new(SqlConstraintOperation.Number,Literal:digits);
-        return number.StartsWith('-')?new(SqlConstraintOperation.Negate,Left:value):value;
+        return PgRules.Numeric(number);
     }
 }

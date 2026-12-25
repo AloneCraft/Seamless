@@ -58,6 +58,7 @@ public interface IViewTranslator{
     internal static IViewTranslator For(DatabaseCatalog catalog)=>(catalog.SqlOrigin?.Dialect??Query.SqlDialect.SqlServer) switch{
         Query.SqlDialect.SqlServer=>new SqlServer.SqlServerViewTranslator(),
         Query.SqlDialect.MySql=>new MySql.MySqlViewTranslator(),
+        Query.SqlDialect.PostgreSql=>new PostgreSql.PostgreSqlViewTranslator(),
         var dialect=>new MissingTranslator(dialect)
     };
     /// <summary>元の定義が書かれている SQL の製品。</summary>

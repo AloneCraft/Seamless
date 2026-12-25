@@ -9,8 +9,9 @@ namespace Seamless.Database.PostgreSql;
 /// </summary>
 internal static partial class PostgreSqlSupport{
     internal const string Schema="seamless";
+    internal const string UpdatedColumns="seamless_trigger.updated";
     private const string Immutable=" LANGUAGE plpgsql IMMUTABLE STRICT PARALLEL SAFE AS $$\n";
-    // 並びの順に作れば、使う物が先にできる。
+    // 並びの順に作れば、使う物が先にできる。文字の検索の関数は、この後に作る。
     private static readonly ImmutableArray<(string Name,string Definition)> objects=[
         ("tinyint","CREATE DOMAIN seamless.tinyint AS smallint CONSTRAINT tinyint_range CHECK (VALUE BETWEEN 0 AND 255);"),
         // 文字数は UTF-16 の数え方。絵文字などは2と数える。
@@ -51,27 +52,6 @@ internal static partial class PostgreSqlSupport{
                 IF seamless.utf16_length(value)=char_length(value) THEN RETURN value; END IF;
                 RETURN (SELECT string_agg(CASE WHEN ascii(item)>65535 THEN chr(983040+(ascii(item)-65536)/1024)||chr(1048576+(ascii(item)-65536)%1024) ELSE item END,'' ORDER BY place)
                     FROM string_to_table(value COLLATE "C",NULL) WITH ORDINALITY AS part(item,place));
-            END $$;
-            """),
-        ("charindex","CREATE FUNCTION seamless.charindex(pattern text,value text,start integer DEFAULT 1) RETURNS integer"+Immutable
-            +"""
-            DECLARE
-                skipped integer:=greatest(start,1)-1;
-                rest text;
-                place integer;
-            BEGIN
-                IF pattern='' THEN RETURN 0; END IF;
-                rest:=CASE WHEN skipped=0 THEN value ELSE seamless.utf16_substring(value,skipped+1,2147483647-skipped) END;
-                place:=strpos(rest,pattern);
-                IF place=0 THEN RETURN 0; END IF;
-                RETURN skipped+seamless.utf16_length(left(rest,place-1))+1;
-            END $$;
-            """),
-        ("like_pattern","CREATE FUNCTION seamless.like_pattern(value text) RETURNS text"+Immutable
-            +"""
-            BEGIN
-                IF strpos(value COLLATE "C",'[')>0 THEN RAISE EXCEPTION 'LIKE の [ ] の指定は、PostgreSQL にはありません。' USING ERRCODE='feature_not_supported'; END IF;
-                RETURN value;
             END $$;
             """),
         ("to_bigint","CREATE FUNCTION seamless.to_bigint(value text) RETURNS bigint"+Immutable
@@ -193,6 +173,9 @@ internal static partial class PostgreSqlSupport{
                 ELSE extract(epoch FROM date_trunc(part,last)-date_trunc(part,first))/CASE part WHEN 'hour' THEN 3600 WHEN 'minute' THEN 60 WHEN 'second' THEN 1 WHEN 'milliseconds' THEN 0.001 END
             END;
             """),
+        // トリガーの UPDATE(列) のための印。更新する文に書かれた列の番号を、すぐ後に動くトリガーへ渡す。
+        ("mark_updated","CREATE FUNCTION seamless.mark_updated() RETURNS trigger LANGUAGE plpgsql AS $$\nBEGIN\n"
+            +"    PERFORM pg_catalog.set_config('"+UpdatedColumns+"',concat(coalesce(nullif(pg_catalog.current_setting('"+UpdatedColumns+"',true),''),','),TG_ARGV[0],','),true);\n    RETURN NULL;\nEND $$;"),
     ];
     private static readonly Regex Reference=References();
     private static readonly Regex Collations=CollationReferences();
@@ -203,13 +186,13 @@ internal static partial class PostgreSqlSupport{
         var collations=new SortedSet<string>(StringComparer.Ordinal);
         foreach(var statement in statements){Read(statement);}
         if(used.Count==0&&collations.Count==0){return [];}
-        return ["CREATE SCHEMA seamless;",..collations.Select(CreateCollation),..objects.Where(item=>used.Contains(item.Name)).Select(static item=>item.Definition)];
+        return ["CREATE SCHEMA seamless;",..collations.Select(CreateCollation),..objects.Where(item=>used.Contains(item.Name)).Select(static item=>item.Definition),..texts.Where(item=>used.Contains(item.Name)).Select(static item=>item.Definition())];
 
         void Read(string text){
             foreach(Match match in Collations.Matches(text)){collations.Add(match.Groups[1].Value);}
             foreach(Match match in Reference.Matches(text)){
                 var name=match.Groups[1].Value;
-                if(objects.FirstOrDefault(item=>item.Name==name) is{Definition:{} definition}&&used.Add(name)){Read(definition);}
+                if((objects.FirstOrDefault(item=>item.Name==name).Definition??texts.FirstOrDefault(item=>item.Name==name).Definition?.Invoke()) is{} definition&&used.Add(name)){Read(definition);}
             }
         }
     }
@@ -219,16 +202,12 @@ internal static partial class PostgreSqlSupport{
         if(upper=="ORDINAL"||upper.Contains("_BIN",StringComparison.Ordinal)){return "CREATE COLLATION "+Collation(name)+" (provider=libc,locale='C');";}
         var language=upper.StartsWith("JAPANESE",StringComparison.Ordinal)?"ja-JP"
             :upper.StartsWith("LATIN1_GENERAL",StringComparison.Ordinal)||upper.StartsWith("SQL_LATIN1_GENERAL_CP1_",StringComparison.Ordinal)?"en-US":null;
-        var level=(upper.Contains("_CI_AS",StringComparison.Ordinal),upper.Contains("_CI_AI",StringComparison.Ordinal),upper.Contains("_CS_AS",StringComparison.Ordinal),
-            upper.Contains("_KS",StringComparison.Ordinal)||upper.Contains("_WS",StringComparison.Ordinal)) switch{
-                (true,_,_,false)=>"ks-level2",
-                (_,true,_,false)=>"ks-level1",
-                (_,_,true,false)=>"ks-level2-kc-true",
-                (_,_,true,true) when upper.Contains("_KS_WS",StringComparison.Ordinal)=>"ks-level3",
-                _=>null
-            };
+        var (kana,width)=(upper.Contains("_KS",StringComparison.Ordinal),upper.Contains("_WS",StringComparison.Ordinal));
+        var level=upper.Contains("_CS_AS",StringComparison.Ordinal)?"ks-level3":kana||width?null
+            :upper.Contains("_CI_AS",StringComparison.Ordinal)?"ks-level2":upper.Contains("_CI_AI",StringComparison.Ordinal)?"ks-level1":null;
         if(language is null||level is null){throw new NotSupportedException("同じ比べ方の照合順序を PostgreSQL に作れません。 "+name);}
-        return "CREATE COLLATION "+Collation(name)+" (provider=icu,locale='"+language+"-u-"+level+"',deterministic=false);";
+        var rules=level=="ks-level3"?CollationRules(kana,width):"";
+        return "CREATE COLLATION "+Collation(name)+" (provider=icu,locale='"+language+"-u-"+level+"',"+(rules.Length==0?"":"rules='"+rules.Replace("'","''",StringComparison.Ordinal)+"',")+"deterministic=false);";
     }
     [GeneratedRegex(@"\bseamless\.([a-z_0-9]+)",RegexOptions.CultureInvariant)]private static partial Regex References();
     [GeneratedRegex("\\bseamless\\.\"([A-Za-z0-9_]+)\"",RegexOptions.CultureInvariant)]private static partial Regex CollationReferences();

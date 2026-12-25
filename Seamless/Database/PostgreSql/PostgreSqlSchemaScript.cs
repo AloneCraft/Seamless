@@ -3,6 +3,7 @@ using System.Globalization;
 using System.Numerics;
 using System.Security.Cryptography;
 using System.Text;
+using Microsoft.SqlServer.TransactSql.ScriptDom;
 using Seamless.Database.Compilation;
 using Seamless.Database.Rdbms;
 using Seamless.Database.SqlServer;
@@ -24,26 +25,30 @@ internal sealed class PostgreSqlSchemaScript{
     private static readonly HashSet<string> systemColumns=new(StringComparer.Ordinal){"tableoid","xmin","cmin","xmax","cmax","ctid"};
     private readonly DatabaseCatalog catalog;
     private readonly PostgreSqlWriter writer;
+    private readonly IReadOnlySet<(string Schema,string Table)> fullRowTables;
     private readonly NativeTypeSource source;
     private readonly ICollection<ExportFailure> failures;
     // スキーマごとに、もう使った名前。PostgreSQL では、表、ビュー、索引、番号が、1つのスキーマの中で同じ名前を持てない。
     private readonly Dictionary<string,HashSet<string>> names=new(StringComparer.Ordinal);
     private readonly HashSet<(string Schema,string Table,string Column)> referenced;
-    private readonly List<PostgreSqlStatement> schemas=[],sequences=[],tables=[],indexes=[],checks=[],foreignKeys=[],identities=[],positions=[];
+    private readonly List<PostgreSqlStatement> schemas=[],sequences=[],tables=[],indexes=[],checks=[],foreignKeys=[],identities=[],positions=[],triggers=[];
     private readonly List<CompatibilityIssue> differences=[];
     // 今の時刻を既定値にする列のある表。
     private readonly List<string> timed=[];
 
     internal IReadOnlyList<PostgreSqlStatement> BeforeRows=>[..this.schemas,..this.sequences,..this.tables];
     /// <summary>行を入れた後の文。identity は、行を入れたときだけ流す。</summary>
-    internal IReadOnlyList<PostgreSqlStatement> AfterRows(bool withRows)=>[..this.indexes,..this.checks,..this.foreignKeys,..withRows?this.identities:[],..this.positions];
+    internal IReadOnlyList<PostgreSqlStatement> AfterRows(bool withRows)=>[..this.indexes,..this.checks,..this.foreignKeys,..withRows?this.identities:[],..this.positions,..this.triggers];
     internal IReadOnlyList<CompatibilityIssue> Differences=>this.differences;
 
     /// <param name="objects">表のほかに作る、ビューや関数の名前。</param>
-    internal PostgreSqlSchemaScript(DatabaseCatalog catalog,IEnumerable<(string Schema,string Name)> objects,ICollection<ExportFailure> failures){
+    /// <param name="functions">表の決まりから呼べる、値を返す関数。</param>
+    /// <param name="fullRowTables">主キーが無く、行の全部の値で行を見分ける表。</param>
+    internal PostgreSqlSchemaScript(DatabaseCatalog catalog,IEnumerable<(string Schema,string Name)> objects,ICollection<ExportFailure> failures,IEnumerable<NativeScalarFunction>? functions=null,IReadOnlySet<(string Schema,string Table)>? fullRowTables=null){
+        this.fullRowTables=fullRowTables??new HashSet<(string Schema,string Table)>();
         this.catalog=catalog;
         this.failures=failures;
-        this.source=new(catalog,new(catalog.Name,"",[],[]));
+        this.source=new(catalog,new(catalog.Name,"",[],[]){ScalarFunctions=[..functions??[]]});
         this.writer=new(this.source);
         this.referenced=(from schema in catalog.Schemas from table in schema.Tables from key in table.ForeignKeys from pair in key.Columns
             select (key.ReferencedSchema,key.ReferencedTable,pair.ReferencedColumn)).ToHashSet();
@@ -80,7 +85,7 @@ internal sealed class PostgreSqlSchemaScript{
         return used;
     }
     // 索引と制約の名前。長すぎるか、もう使われていれば、短くして印を足す。
-    private string FreeName(string schema,TableCatalog table,string name,HashSet<string> used){
+    private string FreeName(string schema,TableCatalog table,string name,HashSet<string> used,string kind="索引か制約"){
         var free=name;
         for(var attempt=0;Encoding.UTF8.GetByteCount(free)>63||used.Contains(free);attempt++){
             var mark="_"+Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(FormattableString.Invariant($"{schema}.{table.Name}.{name}.{attempt}"))))[..8].ToLowerInvariant();
@@ -89,7 +94,7 @@ internal sealed class PostgreSqlSchemaScript{
             free=kept+mark;
         }
         used.Add(free);
-        if(free!=name){this.Differs(CompatibilityObjectKind.Constraint,schema,table.Name,null,"NAME",$"索引か制約の名前 {name} は、長すぎるか、同じスキーマの別の物と重なるため、{free} にします。");}
+        if(free!=name){this.Differs(CompatibilityObjectKind.Constraint,schema,table.Name,null,"NAME",$"{kind}の名前 {name} は、長すぎるか、同じスキーマの別の物と重なるため、{free} にします。");}
         return free;
     }
     private void Schema(string name){
@@ -147,13 +152,12 @@ internal sealed class PostgreSqlSchemaScript{
         if(table.TemporalPeriod is not null){reasons.Add("変更の履歴を自動で残す表(時制の表)は、PostgreSQL にありません。");}
         if(this.catalog.ImportedSqlColumnEncryption?.Columns.Any(column=>column.Schema==schema&&column.Table==table.Name)==true){reasons.Add("暗号化した列は、PostgreSQL へそのまま移せません。");}
         if(table.MemoryOptimized is{Durability:not "SCHEMA_AND_DATA"}){reasons.Add("止めると行が消えるメモリ上の表は、同じ動きにできません。");}
-        foreach(var trigger in table.Triggers){
-            if(trigger.IsDisabled){this.Differs(CompatibilityObjectKind.Trigger,schema,table.Name,null,"DISABLED_TRIGGER",$"止めてあるトリガー {trigger.Name} は、作りません。");}
-            else{reasons.Add($"トリガー {trigger.Name} は、まだ PostgreSQL の形で書けません。");}
-        }
         // 補助の物が作れるか(照合順序など)も、ここで確かめる。
         if(reasons.Count==0){_=Read("",()=>PostgreSqlSupport.Statements(lines));}
-        if(reasons.Count==0){this.Rules(schema,table,relation,types,stored,Read);}
+        if(reasons.Count==0){
+            this.Rules(schema,table,relation,types,stored,Read);
+            this.Triggers(schema,table,relation,Read);
+        }
         if(reasons.Count>0){throw new NotSupportedException(string.Join(" ",reasons.Distinct()));}
         this.tables.Add(new(schema+"."+table.Name,"CREATE TABLE "+relation+" (\n    "+string.Join(",\n    ",lines)+"\n);"));
         if(times){this.timed.Add(schema+"."+table.Name);}
@@ -166,6 +170,11 @@ internal sealed class PostgreSqlSchemaScript{
         var text=name+" "+this.writer.ColumnType(type);
         if(type is{Name:"binary" or "varbinary",Length:>0}){
             this.Differs(CompatibilityObjectKind.Column,schema,table.Name,column.Name,"BINARY_LENGTH",FormattableString.Invariant($"PostgreSQL のバイト列には長さの上限を付けられないため、{type.Length} バイトを超える値も入れられます。"));
+        }
+        if(type.Name=="xml"&&column.Type.RuntimeType is{} runtime&&SchemaXml.Binding(runtime) is{} binding){
+            // 根が1つの xml だけを入れる決まりは同じにできる。中身の形の決まりは、確かめる物が PostgreSQL に無い。
+            if(binding.IsDocument){required+=" CHECK ("+name+" IS DOCUMENT)";}
+            this.Differs(CompatibilityObjectKind.Column,schema,table.Name,column.Name,"XML_SCHEMA",$"xml の中身の形の決まり({SchemaXml.SchemaName(binding.Schema)})は、PostgreSQL では確かめません。形に合わない xml も入れられます。");
         }
         if(column.ComputedDefinition is not null){
             var value=this.writer.Computed(schema,table.Name,stored,column.ComputedExpression??throw new NotSupportedException("計算式を表す C# の定義がありません。"),type);
@@ -216,6 +225,7 @@ internal sealed class PostgreSqlSchemaScript{
             read($"主キー {primaryKey.Name}: ",()=>{
                 this.Comparable(primaryKey.Columns,types);
                 var key=this.writer.Quote(this.FreeName(schema,table,primaryKey.Name,used));
+                this.Measure(name,"主キー "+primaryKey.Name,primaryKey.Columns,types);
                 this.indexes.Add(new(name,$"ALTER TABLE {relation} ADD CONSTRAINT {key} PRIMARY KEY ({this.Plain(primaryKey.Columns)});"));
                 // 外部キーは、列そのものの主キーにしか付けられない。空白の違いだけのキーは、もう1つの索引で断る。
                 if(primaryKey.Columns.Any(column=>this.writer.IgnoresTrailingSpaces(types[column.Name]))){this.UniqueIndex(schema,table,relation,types,primaryKey.Name+"_trimmed",primaryKey.Columns,[]);}
@@ -242,7 +252,9 @@ internal sealed class PostgreSqlSchemaScript{
                         if(definition.IsUnique){this.Unique(schema,table,relation,types,index.Name,definition.Keys,definition.IncludedColumns,constraint:false);}
                         else{this.Index(schema,table,relation,types,index.Name,definition.Keys,definition.IncludedColumns);}
                         break;
-                    default:throw new NotSupportedException("XML の索引は、PostgreSQL にありません。");
+                    default:
+                        this.Differs(CompatibilityObjectKind.Table,schema,table.Name,null,"XML_INDEX",$"xml の中身の索引 {index.Name} は、作りません。答えは変わりませんが、xml の中を探すと遅くなることがあります。");
+                        break;
                 }
                 return "";
             });
@@ -278,6 +290,60 @@ internal sealed class PostgreSqlSchemaScript{
         static string State(bool disabled,bool untrusted)=>disabled?" NOT ENFORCED":untrusted?" NOT VALID":"";
         static string Action(string action)=>action.Replace('_',' ') is ("NO ACTION" or "CASCADE" or "SET NULL" or "SET DEFAULT") and var known?known:throw new NotSupportedException("消したときか直したときの動きが分かりません。 "+action);
     }
+    // ---- トリガー ----
+    /// <summary>書き込むとトリガーが動く表。外部キーの連鎖で、子の表のトリガーが動く表も入る。</summary>
+    internal static IReadOnlySet<(string Schema,string Table)> Triggered(DatabaseCatalog catalog){
+        var tables=(from schema in catalog.Schemas from table in schema.Tables select (Name:(schema.Name,table.Name),Table:table)).ToArray();
+        var result=tables.Where(static item=>item.Table.Triggers.Any(static trigger=>!trigger.IsDisabled)).Select(static item=>item.Name).ToHashSet();
+        while(tables.Where(item=>result.Contains(item.Name)).SelectMany(static item=>item.Table.ForeignKeys).Where(static key=>!key.IsDisabled&&(key.DeleteAction!="NO_ACTION"||key.UpdateAction!="NO_ACTION")).Count(key=>result.Add((key.ReferencedSchema,key.ReferencedTable)))>0){}
+        return result;
+    }
+    private void Triggers(string schema,TableCatalog table,string relation,Reader read){
+        var name=schema+"."+table.Name;
+        var written=new List<(TriggerCatalog Trigger,string Function,PostgreSqlWriter.TriggerFunction Text)>();
+        foreach(var trigger in table.Triggers){
+            if(trigger.IsDisabled){
+                this.Differs(CompatibilityObjectKind.Trigger,schema,table.Name,null,"DISABLED_TRIGGER",$"止めてあるトリガー {trigger.Name} は、作りません。");
+                continue;
+            }
+            read($"トリガー {trigger.Name}: ",()=>{
+                if(SqlServerImportedDeleteTriggers.Bind(trigger) is{} rejection){
+                    var free=this.FreeName(schema,table,trigger.Name,this.Names(schema),"トリガーの関数");
+                    var function=this.writer.Relation(schema,free);
+                    this.triggers.Add(new(name,this.writer.RejectingTrigger(function,rejection)));
+                    this.triggers.Add(new(name,$"CREATE TRIGGER {this.writer.Quote(free)} BEFORE DELETE ON {relation} FOR EACH ROW EXECUTE FUNCTION {function}();"));
+                    return "";
+                }
+                if(trigger.Program is not{} program){throw new NotSupportedException("トリガーを表す C# の定義がありません。");}
+                if(trigger.IsInsteadOf){throw new NotSupportedException("書き込みの代わりに動くトリガー(INSTEAD OF)は、必ず取り消す形だけを書けます。");}
+                if(!SqlServerImportedAfterTriggers.CanBind(this.catalog,trigger,this.fullRowTables)){throw new NotSupportedException("SeamlessDB の中で動かせない形のトリガーです。");}
+                foreach(var action in program.Events){
+                    var function=this.FreeName(schema,table,trigger.Name+(program.Events.Length==1?"":"_"+PostgreSqlWriter.EventName(action).ToLowerInvariant()),this.Names(schema),"トリガーの関数");
+                    written.Add((trigger,function,this.writer.Trigger(schema,table.Name,program,action,this.writer.Relation(schema,function),name+"."+trigger.Name)));
+                }
+                var handlers=program.CalledProcedures().Select(static item=>item.Schema+"."+item.Name).Distinct().ToArray();
+                if(handlers.Length>0){
+                    this.Differs(CompatibilityObjectKind.Trigger,schema,table.Name,null,"TRIGGER_ERROR_LOG",$"トリガー {trigger.Name} が失敗したとき、書き込みはどちらの製品でも全部取り消されます。ただし、SQL Server で失敗を記録する手続き {string.Join("、",handlers)} は、PostgreSQL では動きません。取り消した後に記録だけを残せないためです。");
+                }
+                return "";
+            });
+        }
+        // PostgreSQL は、名前の順にトリガーを動かす。元の順と、列の印をすぐ前に置く形が崩れるときは、番号を付ける。
+        var steps=written.SelectMany(item=>item.Text.Columns.Select((_,index)=>(Item:item,Name:FormattableString.Invariant($"{item.Function}_1_{index+1:00}"),Column:index))
+            .Append((Item:item,Name:item.Text.Columns.Count==0?item.Function:item.Function+"_2",Column:-1))).ToArray();
+        if(!steps.Zip(steps.Skip(1)).All(static pair=>Encoding.UTF8.GetBytes(pair.First.Name).AsSpan().SequenceCompareTo(Encoding.UTF8.GetBytes(pair.Second.Name))<0)||steps.Any(static step=>Encoding.UTF8.GetByteCount(step.Name)>63)){
+            steps=[..steps.Select(static (step,index)=>step with{Name=FormattableString.Invariant($"trigger_{index+1:0000}")})];
+        }
+        foreach(var (_,function,text) in written){this.triggers.Add(new(name,text.Sql));}
+        foreach(var ((trigger,function,text),step,column) in steps){
+            var condition=PostgreSqlWriter.NotNested(name+"."+trigger.Name);
+            this.triggers.Add(new(name,column>=0
+                ?FormattableString.Invariant($"CREATE TRIGGER {this.writer.Quote(step)} AFTER UPDATE OF {this.writer.Quote(text.Columns[column])} ON {relation} FOR EACH STATEMENT {condition} EXECUTE FUNCTION {PostgreSqlSupport.Schema}.mark_updated('{column+1}');")
+                :$"CREATE TRIGGER {this.writer.Quote(step)} AFTER {PostgreSqlWriter.EventName(text.Event)} ON {relation} REFERENCING"
+                    +(text.Event==TriggerActionType.Insert?"":" OLD TABLE AS deleted")+(text.Event==TriggerActionType.Delete?"":" NEW TABLE AS inserted")
+                    +$" FOR EACH STATEMENT {condition} EXECUTE FUNCTION {this.writer.Relation(schema,function)}();"));
+        }
+    }
     private string Plain(IEnumerable<KeyColumnCatalog> columns)=>string.Join(",",columns.Select(column=>this.writer.Quote(column.Name)));
     // 長さの変わるバイト列は、SQL Server では後ろの0の違いを無視して比べる。
     private void Comparable(IEnumerable<KeyColumnCatalog> columns,Dictionary<string,SqlTypeDescriptor> types){
@@ -292,6 +358,7 @@ internal sealed class PostgreSqlSchemaScript{
         var target=columns.All(column=>this.referenced.Contains((schema,table.Name,column.Name)));
         if(constraint&&(!trims||target)){
             var key=this.writer.Quote(this.FreeName(schema,table,name,this.Names(schema)));
+            this.Measure(schema+"."+table.Name,"一意の制約 "+name,columns,types);
             this.indexes.Add(new(schema+"."+table.Name,$"ALTER TABLE {relation} ADD CONSTRAINT {key} UNIQUE NULLS NOT DISTINCT ({this.Plain(columns)});"));
             if(trims){this.UniqueIndex(schema,table,relation,types,name+"_trimmed",columns,[]);}
             return;
@@ -303,6 +370,26 @@ internal sealed class PostgreSqlSchemaScript{
             this.indexes.Add(new(schema+"."+table.Name,$"CREATE UNIQUE INDEX {key} ON {relation} ({this.Plain(columns)}) NULLS NOT DISTINCT;"));
         }
     }
+    /// <summary>索引の1件の大きさの上限。1ページの約3分の1で、見出しも含む。</summary>
+    internal const int EntryLimit=2704;
+    /// <summary>索引の1件の見出し。NULL の印がある分も含む。</summary>
+    internal const int EntryHeader=16;
+    /// <summary>型の上で入りきらないことがあり、行を調べる必要のあるキー。</summary>
+    internal IReadOnlyList<(string Table,string Name,string[] Columns)> WideKeys=>this.wideKeys;
+    private readonly List<(string Table,string Name,string[] Columns)> wideKeys=[];
+    private void Measure(string table,string name,IReadOnlyList<KeyColumnCatalog> columns,Dictionary<string,SqlTypeDescriptor> types){
+        if(columns.Any(column=>LargestEntry(types[column.Name]) is null)||EntryHeader+columns.Sum(column=>(long)LargestEntry(types[column.Name])!.Value)>EntryLimit){
+            this.wideKeys.Add((table,name,[..columns.Select(static column=>column.Name)]));
+        }
+    }
+    // 索引の中で、この型の値がいちばん長いときの大きさ。長さの決まらない型は null。
+    private static int? LargestEntry(SqlTypeDescriptor type){
+        if(SqlTypeRules.IsString(type)){return type.Length is>0 and var length?EntrySize(length*4L):null;}
+        if(SqlTypeRules.IsBinary(type)){return type.Length is>0 and var bytes?EntrySize(bytes):null;}
+        return type.Name is "bit" or "tinyint" or "smallint" or "int" or "bigint" or "decimal" or "money" or "smallmoney" or "real" or "float" or "uniqueidentifier" or "date" or "time" or "smalldatetime" or "datetime" or "datetime2" or "datetimeoffset"?32:null;
+    }
+    /// <summary>長さの変わる値の、索引の中での大きさ。長さの印と、8バイトごとの切り上げを含む。</summary>
+    internal static int EntrySize(long bytes)=>(int)Math.Min(int.MaxValue,(bytes+4+7)/8*8);
     private void UniqueIndex(string schema,TableCatalog table,string relation,Dictionary<string,SqlTypeDescriptor> types,string name,IReadOnlyList<KeyColumnCatalog> columns,string[] included)=>
         this.Index(schema,table,relation,types,name,columns,included,"UNIQUE "," NULLS NOT DISTINCT");
     private void Index(string schema,TableCatalog table,string relation,Dictionary<string,SqlTypeDescriptor> types,string name,IReadOnlyList<KeyColumnCatalog> columns,string[] included,string kind="",string nulls=""){
@@ -310,6 +397,20 @@ internal sealed class PostgreSqlSchemaScript{
         // SQL Server は、NULL をいちばん小さい値として並べる。
         var keys=string.Join(",",columns.Select(column=>this.writer.IndexKey(column.Name,types[column.Name])+(column.IsDescending?" DESC NULLS LAST":" NULLS FIRST")));
         var index=this.writer.Quote(this.FreeName(schema,table,name,this.Names(schema)));
+        this.Measure(schema+"."+table.Name,"索引 "+name,columns,types);
+        // 入りきらない長さになりうる INCLUDE の列は、入れない。今ある行が入っても、後で長い行を足すと、PostgreSQL だけが失敗する。
+        var size=EntryHeader+columns.Sum(column=>(long)(LargestEntry(types[column.Name])??EntryLimit));
+        var kept=new List<string>();
+        foreach(var column in included){
+            if(LargestEntry(types[column]) is{} largest&&size+largest<=EntryLimit){
+                size+=largest;
+                kept.Add(column);
+            }
+        }
+        if(kept.Count<included.Length){
+            this.Differs(CompatibilityObjectKind.Table,schema,table.Name,null,"INDEX_INCLUDE",$"索引 {name} の INCLUDE から、列 {string.Join("、",included.Except(kept,StringComparer.Ordinal))} を外します。PostgreSQL の索引の1件は {EntryLimit} バイトまでで、長い値が入ると行を書けなくなるためです。答えは変わりませんが、この列を読む問い合わせは遅くなることがあります。");
+            included=[..kept];
+        }
         this.indexes.Add(new(schema+"."+table.Name,$"CREATE {kind}INDEX {index} ON {relation} ({keys}){(included.Length==0?"":" INCLUDE ("+string.Join(",",included.Select(this.writer.Quote))+")")}{nulls};"));
     }
 }

@@ -15,6 +15,8 @@ internal sealed partial class PostgreSqlWriter(NativeTypeSource source):SqlWrite
     // 名前の長さの上限(バイト数)。PostgreSQL は、超えた分を黙って切る。
     private const int maximumNameBytes=63;
     private NativeExpressionTypes types=new(source);
+    /// <summary>書き込むとトリガーが動く表。</summary>
+    internal IReadOnlySet<(string Schema,string Table)> Triggered{get;init;}=new HashSet<(string Schema,string Table)>();
     // 引数の書き方。
     private readonly Dictionary<string,string> parameters=new(StringComparer.OrdinalIgnoreCase);
     // まとめた結果の中で、文字のキーを書き換える先。
@@ -56,6 +58,8 @@ internal sealed partial class PostgreSqlWriter(NativeTypeSource source):SqlWrite
         };
     }
     private const string TinyInt=PostgreSqlSupport.Schema+".tinyint";
+    /// <summary>文字として比べ、変換できる型か。xml は、そのまま渡すことだけができる。</summary>
+    private static bool IsCharacters(SqlTypeDescriptor type)=>type.Name!="xml"&&SqlTypeRules.IsString(type);
     /// <summary>SQL Server の型に対応する PostgreSQL の型。</summary>
     internal static string Type(SqlTypeDescriptor type)=>type.Name switch{
         "bit"=>"boolean",
@@ -73,6 +77,7 @@ internal sealed partial class PostgreSqlWriter(NativeTypeSource source):SqlWrite
         "char" or "nchar"=>FormattableString.Invariant($"character({type.Length??1})"),
         "binary" or "varbinary" or "image"=>"bytea",
         "uniqueidentifier"=>"uuid",
+        "xml"=>"xml",
         "date"=>"date",
         "datetime"=>"timestamp(3)",
         "smalldatetime"=>"timestamp(0)",
@@ -169,12 +174,12 @@ internal sealed partial class PostgreSqlWriter(NativeTypeSource source):SqlWrite
         var type=this.types.Get(expression);
         if(type==NativeExpressionTypes.Condition){throw new NotSupportedException("条件は、そのままでは結果の列にできません。");}
         text=Exact(text,type);
-        return SqlTypeRules.IsString(type)?text+" COLLATE "+PostgreSqlSupport.Collation(this.Collation(type)):text;
+        return IsCharacters(type)?text+" COLLATE "+PostgreSqlSupport.Collation(this.Collation(type)):text;
     }
     // 桁や長さを持つ型と、型の決まらない定数にだけ、型を書く。
     private static string Exact(string text,SqlTypeDescriptor type){
         var name=Type(type);
-        return type.Name is "decimal" or "money" or "smallmoney" or "datetime" or "datetime2" or "smalldatetime" or "null"||SqlTypeRules.IsString(type)?Cast(text,name):text;
+        return type.Name is "decimal" or "money" or "smallmoney" or "datetime" or "datetime2" or "smalldatetime" or "null"||IsCharacters(type)?Cast(text,name):text;
     }
     private static string Cast(string text,string type)=>text.EndsWith("::"+type,StringComparison.Ordinal)?text:text+"::"+type;
 
@@ -184,7 +189,7 @@ internal sealed partial class PostgreSqlWriter(NativeTypeSource source):SqlWrite
     private protected override string GroupValue(NativeExpression expression,NativeGroup? group){
         if(group is null){return base.GroupValue(expression,group);}
         var keys=new Dictionary<string,string>(StringComparer.Ordinal);
-        foreach(var key in group.Keys.Where(key=>SqlTypeRules.IsString(this.types.Get(key)))){
+        foreach(var key in group.Keys.Where(key=>IsCharacters(this.types.Get(key)))){
             var text=this.Expression(key);
             var value="any_value("+text+")";
             keys[text]=group.Rollup?"(CASE WHEN GROUPING("+this.GroupKey(key)+")=0 THEN "+value+" END)":value;
@@ -203,11 +208,12 @@ internal sealed partial class PostgreSqlWriter(NativeTypeSource source):SqlWrite
         var type=this.types.Get(expression);
         var key=this.RowKey(type,text,purpose);
         // 列の照合順序は、列に付いている。ほかの式は、ここで付ける。
-        return SqlTypeRules.IsString(type)&&(expression is not NativeColumnExpression||source.Catalog is null)?"("+key+" COLLATE "+PostgreSqlSupport.Collation(this.Collation(type))+")":key;
+        return IsCharacters(type)&&(expression is not NativeColumnExpression||source.Catalog is null)?"("+key+" COLLATE "+PostgreSqlSupport.Collation(this.Collation(type))+")":key;
     }
     private string RowKey(SqlTypeDescriptor type,string text,string purpose){
+        if(type.Name=="xml"){throw new NotSupportedException("xml は、値を比べられないため、"+purpose+"ことができません。");}
         if(SqlTypeRules.IsBinary(type)){throw new NotSupportedException("バイト列は、比べ方が製品で違うため、"+purpose+"ことができません。");}
-        return SqlTypeRules.IsString(type)&&!this.IsOrdinal(type)?"rtrim("+text+")":text;
+        return IsCharacters(type)&&!this.IsOrdinal(type)?"rtrim("+text+")":text;
     }
     /// <summary>大小を、文字の番号でなく UTF-16 の順で決める型か。補助文字の並ぶ位置が違う。</summary>
     private bool IsUtf16Order(SqlTypeDescriptor type)=>SqlTypeRules.IsUnicode(type)&&SqlCollation.Get(this.Collation(type)).IsBinary;
@@ -258,5 +264,5 @@ internal sealed partial class PostgreSqlWriter(NativeTypeSource source):SqlWrite
     }
     // PostgreSQL の ORDER BY では、結果の列の名前を式の中で使えない。文字の列で並べるときは、外側で並べる。
     private protected override string Ordered(string sql,string[] columns,IReadOnlyList<NativeOrdering> orders)=>
-        orders.Any(order=>SqlTypeRules.IsString(this.types.Get(order.Expression)))?"SELECT "+this.ColumnList(columns)+" FROM ("+sql+")"+this.As(this.RowAlias("o"))+this.Order(orders):base.Ordered(sql,columns,orders);
+        orders.Any(order=>IsCharacters(this.types.Get(order.Expression)))?"SELECT "+this.ColumnList(columns)+" FROM ("+sql+")"+this.As(this.RowAlias("o"))+this.Order(orders):base.Ordered(sql,columns,orders);
 }
