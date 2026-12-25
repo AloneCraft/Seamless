@@ -850,6 +850,7 @@ public static partial class CSharpDatabaseGenerator {
             };
             if(strength==0||expression.Left is not{} left||expression.Right is not{} right
                 ||Render(left,resultType,strength,fits) is not{} a||Render(right,resultType,strength+1,fits) is not{} b){return null;}
+            if(SqlComputedTypes.Narrow(expression,ColumnType) is{} narrow){return $"({narrow}{(MayBeNull(expression)?"?":"")})({a}{symbol}{b})";}
             if(!fits||!SqlComputedTypes.Rounds(expression,ColumnType)){return Enclose($"{a}{symbol}{b}",strength);}
             var (precision,scale)=SqlTypeRules.Shape(SqlComputedTypes.Of(expression,ColumnType)!);
             return $"{functions}SqlArithmetic.Fit({a}{symbol}{b},{precision},{scale}){(MayBeNull(expression)?"":"!.Value")}";
