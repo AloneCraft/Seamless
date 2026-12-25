@@ -59,6 +59,7 @@ public interface IViewTranslator{
     internal static IViewTranslator For(DatabaseCatalog catalog)=>(catalog.SqlOrigin?.Dialect??Query.SqlDialect.SqlServer) switch{
         Query.SqlDialect.SqlServer=>new SqlServer.SqlServerViewTranslator(),
         Query.SqlDialect.MySql=>new MySql.MySqlViewTranslator(),
+        Query.SqlDialect.Oracle=>new Oracle.OracleViewTranslator(),
         Query.SqlDialect.PostgreSql=>new PostgreSql.PostgreSqlViewTranslator(),
         var dialect=>new MissingTranslator(dialect)
     };

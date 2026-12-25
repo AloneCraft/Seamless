@@ -2,6 +2,7 @@
   <Folder Name="/Main/">
     <Project Path="Seamless/Runtime.csproj" />
     <Project Path="Seamless/Database/Database.csproj" />
+    <Project Path="Seamless/Database/OracleSyntax/OracleSyntax.csproj" />
     <Project Path="Seamless/Tsavorite/Core/Tsavorite.Core.csproj" />
   </Folder>
   <Folder Name="/Main/SourceGenerator/">
