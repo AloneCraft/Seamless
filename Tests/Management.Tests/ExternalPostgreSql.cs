@@ -497,8 +497,19 @@ public sealed class ExternalPostgreSqlTriggers(ITestOutputHelper output){
         var staff=With(new("Staff",[new(0,"Id",Text("char",4,false),false),new(1,"Job",small,false),new(2,"Level",tiny,false)],Key("Staff","Id")),
             ("staff_insupd","FOR INSERT, UPDATE AS DECLARE @low tinyint,@high tinyint,@level tinyint,@job smallint SELECT @low=j.[Low],@high=j.[High],@level=i.[Level],@job=i.[Job] FROM [dbo].[Staff] e,[dbo].[Jobs] j,inserted i WHERE e.[Id]=i.[Id] AND i.[Job]=j.[Id] "
                 +"IF (@job=1) AND (@level<>10) BEGIN RAISERROR('Job id 1 expects the default level of 10.',16,1) ROLLBACK TRANSACTION END ELSE IF NOT (@level BETWEEN @low AND @high) BEGIN RAISERROR('The level for job_id:%d should be between %d and %d.',16,1,@job,@low,@high) ROLLBACK TRANSACTION END"));
+        // 引数の無い関数で期間を決め、別の表の合計を直す。
+        var sales=With(new("Sales",[new(0,"Id",integer,false),new(1,"Status",tiny,false),new(2,"Amount",money,false),new(3,"Day",time with{IsNullable=false},false),new(4,"Seller",integer with{IsNullable=true},false),new(5,"Revision",tiny,false,"((0))")],Key("Sales","Id")),
+            ("uSales","AFTER UPDATE NOT FOR REPLICATION AS "+guarded+"IF NOT UPDATE([Status]) BEGIN UPDATE [dbo].[Sales] SET [dbo].[Sales].[Revision]=[dbo].[Sales].[Revision]+1 WHERE [dbo].[Sales].[Id] IN (SELECT inserted.[Id] FROM inserted); END; "
+                +"IF UPDATE([Amount]) BEGIN DECLARE @From datetime,@To datetime; SET @From=[dbo].[StartDay](); SET @To=[dbo].[EndDay](); UPDATE [dbo].[Sellers] SET [dbo].[Sellers].[Total]=(SELECT SUM([dbo].[Sales].[Amount]) FROM [dbo].[Sales] WHERE [dbo].[Sellers].[Id]=[dbo].[Sales].[Seller] AND ([dbo].[Sales].[Status]=5) AND [dbo].[Sales].[Day] BETWEEN @From AND @To) "
+                +"WHERE [dbo].[Sellers].[Id] IN (SELECT DISTINCT inserted.[Seller] FROM inserted WHERE inserted.[Day] BETWEEN @From AND @To); END;"+handler));
+        var sellers=new TableCatalog("Sellers",[new(0,"Id",integer,false),new(1,"Total",money with{IsNullable=true},false)],Key("Sellers","Id"));
+        RoutineCatalog Day(string name,string day){
+            var routine=new RoutineCatalog("dbo",name,RoutineKind.ScalarFunction,time,[],[],"CREATE FUNCTION [dbo].["+name+"]() RETURNS [datetime] AS BEGIN RETURN CONVERT(datetime,'"+day+"',112); END",false,0,1);
+            Assert.True(SqlServerRoutineCompiler.TryCompile(routine,order,out var body,out var reason),reason);
+            return routine with{Implementation=body};
+        }
         RoutineCatalog Routine(string name)=>new("dbo",name,RoutineKind.StoredProcedure,null,[],[],"CREATE PROCEDURE [dbo].["+name+"] AS BEGIN SET NOCOUNT ON; PRINT '"+name+"'; END",false,0,0);
-        return new("Copy",[new("dbo",[history,orders,lines,works,Pair("Left","Right"),Pair("Right","Left"),vendors,jobs,staff],[],[Routine("uspPrintError"),Routine("uspLogError")])],order);
+        return new("Copy",[new("dbo",[history,orders,lines,works,Pair("Left","Right"),Pair("Right","Left"),vendors,jobs,staff,sales,sellers],[],[Routine("uspPrintError"),Routine("uspLogError"),Day("StartDay","20240101"),Day("EndDay","20241231")])],order);
     }
     // 書いた順に動かす。[ ] は、PostgreSQL では " に直す。N'…' は末尾の空白が落ちる固定長の文字になるので、N を外す。
     private static readonly string[] scenario=[
@@ -508,6 +519,8 @@ public sealed class ExternalPostgreSqlTriggers(ITestOutputHelper output){
         "UPDATE [dbo].[Orders] SET [Revision]=254 WHERE [Id]=2","UPDATE [dbo].[Lines] SET [Quantity]=6 WHERE [OrderId]=2",
         "INSERT INTO [dbo].[Works]([Id],[Product],[Quantity],[Note]) VALUES(1,1,2,N'old'),(2,1,6,NULL),(3,2,3,N'new')","UPDATE [dbo].[Works] SET [Note]=N'OLD ' WHERE [Id]=3","UPDATE [dbo].[Works] SET [Quantity]=[Quantity]+1","UPDATE [dbo].[Works] SET [Product]=2 WHERE [Id]=77","DELETE FROM [dbo].[Works] WHERE [Id]<3","DELETE FROM [dbo].[Works] WHERE [Id]=77","DELETE FROM [dbo].[Works]",
         "INSERT INTO [dbo].[Left]([Id],[N]) VALUES(1,0),(2,0)","INSERT INTO [dbo].[Right]([Id],[N]) VALUES(1,0),(2,0)","UPDATE [dbo].[Left] SET [N]=1 WHERE [Id]=1","UPDATE [dbo].[Right] SET [N]=0","UPDATE [dbo].[Left] SET [N]=5",
+        "INSERT INTO [dbo].[Sellers]([Id]) VALUES(1),(2),(3)","INSERT INTO [dbo].[Sales]([Id],[Status],[Amount],[Day],[Seller]) VALUES(1,5,10.5,'2024-01-01T00:00:00',1),(2,5,4,'2024-12-31T00:00:00',1),(3,1,7,'2024-06-01T00:00:00',2),(4,5,9,'2023-12-31T23:59:59',3),(5,5,1,'2024-02-02T00:00:00',NULL)",
+        "UPDATE [dbo].[Sales] SET [Status]=5 WHERE [Id]=3","UPDATE [dbo].[Sales] SET [Amount]=[Amount]*2","UPDATE [dbo].[Sales] SET [Amount]=0,[Status]=1 WHERE [Seller]=2","UPDATE [dbo].[Sales] SET [Seller]=3 WHERE [Id]=2","UPDATE [dbo].[Sales] SET [Amount]=1 WHERE [Id]=2",
         "INSERT INTO [dbo].[Vendors]([Id],[Name]) VALUES(1,N'a'),(2,N'b')","DELETE FROM [dbo].[Vendors] WHERE [Id]=9","DELETE FROM [dbo].[Vendors] WHERE [Id]=1","UPDATE [dbo].[Vendors] SET [Name]=N'c' WHERE [Id]=1",
         "INSERT INTO [dbo].[Jobs]([Id],[Low],[High]) VALUES(1,10,10),(2,20,30)","INSERT INTO [dbo].[Staff]([Id],[Job],[Level]) VALUES('A1',1,10)","INSERT INTO [dbo].[Staff]([Id],[Job],[Level]) VALUES('A2',1,11)","INSERT INTO [dbo].[Staff]([Id],[Job],[Level]) VALUES('A3',2,25)","UPDATE [dbo].[Staff] SET [Level]=31 WHERE [Id]='A3'","UPDATE [dbo].[Staff] SET [Level]=30 WHERE [Id]='A3'","UPDATE [dbo].[Staff] SET [Job]=1 WHERE [Id]='nobody'"];
 
@@ -533,7 +546,7 @@ public sealed class ExternalPostgreSqlTriggers(ITestOutputHelper output){
             await new PostgreSqlExporter().WriteScriptAsync(database,exported,file,request,null,null,default);
             await new PostgreSqlExporter().ExportAsync(database,exported,request,null,null,default);
 #pragma warning restore SDB010
-            Assert.Equal(3,plan.Differences.Count(static difference=>difference.Code=="POSTGRESQL_TRIGGER_ERROR_LOG"));
+            Assert.Equal(4,plan.Differences.Count(static difference=>difference.Code=="POSTGRESQL_TRIGGER_ERROR_LOG"));
             var engine=new SqlExecutionEngine(host.Databases);
             using var session=new SessionContext(1,"Copy");
             var different=new List<string>();

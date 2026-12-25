@@ -76,7 +76,7 @@ public sealed class PostgreSqlCatalogs(ITestOutputHelper output){
         var tables=catalog.Schemas.Single(static item=>item.Name=="app").Tables.ToDictionary(static table=>table.Name);
         var other=catalog.Schemas.Single(static item=>item.Name=="other");
         Assert.Equal("v",Assert.Single(other.Views).Name);
-        Assert.Equal(["f","g"],other.Routines.Select(static routine=>routine.Name));
+        Assert.Equal(["f","g","p"],other.Routines.Select(static routine=>routine.Name));
         Assert.Equal(["All Types","child","defaults","derived","guarded","orphan","parent","parted","refers","serials","toward"],tables.Keys.Order(StringComparer.Ordinal));
 
         // 型
@@ -106,7 +106,7 @@ public sealed class PostgreSqlCatalogs(ITestOutputHelper output){
 
         // 取り込まない物には、必ず理由がある。
         Assert.Equal(["CONSTRAINT orphan_computed","CONSTRAINT parent_note","CONSTRAINT refers_note","DEFAULT defaults","DEFAULT_TIME defaults","DEFERRABLE child_up_fkey",
-            "INDEX parent_expression","INDEX parent_hash","INDEX parent_part","OBJECT fire","OBJECT fires","OBJECT ignore","OBJECT m","OBJECT p","PARTITIONS parted","ROW_SECURITY guarded",
+            "FUNCTION fire","INDEX parent_expression","INDEX parent_hash","INDEX parent_part","OBJECT fires","OBJECT ignore","OBJECT m","PARTITIONS parted","ROW_SECURITY guarded",
             "TABLE Same","TABLE bad_types","TABLE base","TABLE computed","TABLE empty","TABLE names","TABLE same"],
             catalog.ImportIssues.Select(static issue=>issue.Code["POSTGRESQL_".Length..]+" "+issue.Name).Order(StringComparer.Ordinal));
         var refused=catalog.ImportIssues.Single(static issue=>issue.Name=="bad_types").Difference;

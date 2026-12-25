@@ -270,7 +270,8 @@ public sealed class PostgreSqlExports(ITestOutputHelper output){
         }));
         Assert.Empty(Refusals(source));
         var plan=Prepare(source.Catalog,new("","any"),source.Database,[],default);
-        Assert.Equal(["POSTGRESQL_BINARY_LENGTH","POSTGRESQL_DEFAULT_TIME"],plan.Differences.Select(static item=>item.Code));
+        // 長さの上限の無い Note は、索引の1件に入りきらないおそれがあるので、INCLUDE から外す。
+        Assert.Equal(["POSTGRESQL_BINARY_LENGTH","POSTGRESQL_INDEX_INCLUDE","POSTGRESQL_DEFAULT_TIME"],plan.Differences.Select(static item=>item.Code));
         await Both(source,async target=>{
             Assert.Equal("""
                 5	Abc	t	1.5000	2	1	2024-02-29 12:30:15.123	2024-02-29 12:30:15.123456	00000000-0000-0000-0000-000000000000	a   	\N	\\x010203	3.0000	Abc:
