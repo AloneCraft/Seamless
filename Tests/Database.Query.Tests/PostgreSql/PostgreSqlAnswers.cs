@@ -11,12 +11,10 @@ public sealed class PostgreSqlAnswers(ITestOutputHelper output,PostgreSqlAnswers
     // 同じ答えになる書き方が無いか、まだ作っていないため、理由を出して断る定義。書けるようになったら、ここから外す。
     private static readonly string[] refused=[
         "CatchFailure","ChangeStock","CursorCalls","CursorConverted","CursorStaticRows","CursorSubquery","CursorTryInside",
-        "CursorWritesOther","ExplicitNumber","FailBetweenUpdates","FailInMiddle","InsertDefaults","InsertSets","InsertTop","MergeBreaks",
-        "MergeGrouped","MergeLeftOver","MergeMovesKeys","MergeNarrowed","MergeNothing","MergeNulls","MergeRows","MergeSameTable",
-        "MergeSwap","MergeTable","MergeTemp","MergeTwice","NumberLost","NumberOrder","NumberWrong","ShiftKeys","TempInBranch","TempInto",
-        "TempNumbered","TempRules","TempTwo","TempUndoneByError","TempUndoneParts","TextToDateFails","UndoAll","UpdateFromAlone",
-        "VariableRowsCursor","VariableRowsFailed","VariableRowsJoined","VariableRowsKept","VariableRowsRules","VariableRowsSame",
-        "WithRecursionNames","WithRows"];
+        "CursorWritesOther","ExplicitNumber","FailBetweenUpdates","FailInMiddle","InsertSets","MergeRows","ShiftKeys","TempInBranch",
+        "TempInto","TempNumbered","TempRules","TempTwo","TempUndoneByError","TempUndoneParts","TextToDateFails","UndoAll",
+        "UpdateFromAlone","VariableRowsCursor","VariableRowsFailed","VariableRowsJoined","VariableRowsKept","VariableRowsRules",
+        "VariableRowsSame","WithRecursionNames","WithRows"];
     // 日時の7桁目を持つ行が答えに出る定義。PostgreSQL の日時は6桁までなので、同じ答えにはできない。合格に数えない。
     private static readonly string[] sevenDigits=["AllDates","ExtremeDate"];
     /// <summary>保存してある C# から作った、PostgreSQL の定義。作るのに時間がかかるので、1回だけ作る。</summary>

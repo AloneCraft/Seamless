@@ -126,6 +126,73 @@ public sealed class PostgreSqlProcedures(ITestOutputHelper output){
             """));
     }
 
+    // ---- 照合して書く文と、番号の列 ----
+    private static NativeSqlOperator Item(string name)=>new(NativeProcedureMerge.Item,[new NativeConstantExpression(name)]);
+    private static NativeProcedureMerge Merge(NativeExpression on,params NativeMergeRule[] rules)=>new("dbo","Work",new(database.Tables[0],[]),on,[..rules]);
+    private static NativeMergeRule Change(string column,NativeExpression value,NativeExpression? test=null)=>new(true,true,test,"Update",[column],[value]);
+    private static NativeProcedureNumberedWorkTable Counted(string name,string type,decimal start,decimal step)=>new(new(name,[new("No",type,false,null),new("V","int",false,null)],[],[]),"No",start,step);
+    private static NativeProcedureLocal Fill(string name,params NativeExpression[] values)=>new(new NativeProcedureInsertRows("",name,["V"],[..values.Select(static value=>new NativeProcedureValues([value]))],null));
+    private static readonly NativeSqlOperator scopeIdentity=new("Function",[Constant("SCOPE_IDENTITY")]),lastIdentity=new("GlobalVariable",[Constant("IDENTITY")]);
+    /// <summary>MERGE の当たらない決まりの値は計算せず、失敗すれば、その MERGE の書き込みが全部残らないこと。番号は、取り消しても、続けて呼んでも決まりどおりに付くこと。</summary>
+    [PostgreSqlFact,Trait("Category","LivePostgreSql")]
+    public async Task MergesAndNumbersFollowTheRulesOfSqlServer(){
+        var same=Compare("==",Column("Id"),Item("Id"));
+        var row=new NativeProcedureResult(new(new(new("","#t","#t",[Whole("No"),Whole("V")],[]),[]),[Column("No"),Column("V")]){Order=[new(0,false)]},[new("No","int"),new("V","int")]);
+        (NativeQueryDefinition Definition,string Expected)[] items=[
+            // 0 で割る値は、当たらない決まりにだけある。
+            (Procedure("Unused",[],declareN,Merge(same,Change("Stock",Divide(Constant(1),Subtract(Column("Id"),Item("Id"))),Compare("==",Column("Id"),Constant(99))),Change("Stock",Item("Id"))),Set("n",rowCount),Result(n)),"行 '3'"),
+            (Procedure("Divided",[],Merge(same,Change("Stock",Divide(Constant(1),Subtract(Column("Id"),Constant(2)))))),"エラー divideByZero"),
+            // 3行とも消した後に、同じキーで足す。1つの文なので、参照している行があってもよい。
+            (Procedure("Replaced",[],declareN,Merge(Compare("==",Column("Id"),Add(Item("Id"),Constant(100))),new(true,false,null,"Delete",[],[]),new(false,true,null,"Insert",["Id","Code","Stock"],[Item("Id"),Item("Code"),Constant(7)])),
+                Set("n",rowCount),Result(n)),"行 '6'"),
+            // 参照されている行だけが無くなると、文の終わりにエラーになる。
+            (Procedure("Lost",[],Merge(Compare("==",Column("Id"),Add(Item("Id"),Constant(100))),new NativeMergeRule(true,false,null,"Delete",[],[]))),"エラー foreignKey"),
+            // 主キーをずらす。参照されている行のキーが残れば通り、残らなければエラーになる。
+            (Procedure("Shifted",[],declareN,Merge(same,Change("Id",Subtract(Constant(4),Column("Id")))),Set("n",rowCount),Result(n)),"行 '3'"),
+            (Procedure("Moved",[],Merge(same,Change("Id",Add(Column("Id"),Constant(10))))),"エラー foreignKey"),
+            (Procedure("Collided",[],Merge(same,Change("Id",Constant(8)))),"エラー duplicate"),
+            // 番号を読んで、変数へ入れる。行を足さなければ、前の番号のまま残る。
+            (Procedure("Scoped",[],declareN,Declare("x"),Counted("#t","int",7,3),Fill("#t",Constant(1),Constant(2)),Set("n",scopeIdentity),
+                new NativeProcedureLocal(new NativeProcedureInsertRows("","#t",["V"],[],Rows([Column("Id")],0,false,Compare(">",Column("Id"),Constant(99))))),Set("x",lastIdentity),Result(n,x)),"行 '10'|'10'"),
+            (Procedure("Unscoped",[],declareN,Set("n",scopeIdentity),Result(n)),"行 NULL"),
+            (Procedure("AfterMerge",[],declareN,Counted("#t","int",1,1),Fill("#t",Constant(1)),Merge(same,Change("Stock",Constant(1)),new(false,true,null,"Insert",["Id","Code","Stock"],[Item("Id"),Item("Code"),Constant(7)])),Set("n",scopeIdentity),Result(n)),"行 NULL"),
+            // TRY の中の失敗で行が消えても、番号は戻らない。
+            (Procedure("Kept",[],Counted("#t","int",1,1),new NativeProcedureCatch([begin,Fill("#t",Constant(1),Constant(2)),new NativeProcedureThrow(Constant(50001),Constant("a"),Constant(1))],[new NativeScalarIf(Compare(">",new NativeSqlOperator("GlobalVariable",[Constant("TRANCOUNT")]),Constant(0)),[rollback],[])]),
+                Fill("#t",Constant(3)),new NativeProcedureLocal(row)),"行 '3'|'3'"),
+            // いちばん大きい番号まで付けられ、次はエラーになる。
+            (Procedure("Last",[],Counted("#t","tinyint",254,1),Fill("#t",Constant(1),Constant(2)),new NativeProcedureLocal(row with{Columns=[new("No","tinyint"),new("V","int")]})),"行 '254'|'1'|行 '255'|'2'"),
+            (Procedure("Beyond",[],Counted("#t","decimal(2,0)",-98,-1),Fill("#t",Constant(1),Constant(2),Constant(3))),"エラー overflow")
+        ];
+        NativeQueryDefinition[] others=[Procedure("Waits",[],Merge(same,Change("Stock",Add(Column("Stock"),Constant(1)),Compare("==",Column("Id"),Constant(3))))),
+            Procedure("WaitsAndMoves",[],Merge(same,Change("Id",Constant(4),Compare("==",Column("Id"),Constant(3)))))];
+        await using var server=await this.Create([..items.Select(static item=>item.Definition),..others],catalog);
+        Assert.Empty(server.Failures);
+        foreach(var (definition,expected) in items){
+            Assert.Equal(definition.Name+" "+expected,definition.Name+" "+await Read(server,definition.Name,null));
+        }
+        // ほかの接続が書き換えている行は、確定を待ってから、新しい値で直す。
+        foreach(var (name,start,expected) in new[]{("Waits",50,"51"),("WaitsAndMoves",60,"60")}){
+            await using var first=server.Connect();
+            await using var second=server.Connect();
+            await first.OpenAsync();
+            await second.OpenAsync();
+            await Execute(first,"BEGIN");
+            await Execute(first,"UPDATE dbo.\"Work\" SET \"Stock\"="+start+" WHERE \"Id\"=3");
+            var waiting=Execute(second,"CALL dbo.\""+name+"\"()");
+            // 待ち始めたことを、サーバーの一覧で確かめる。
+            while(await Execute(first,"SELECT count(*) FROM pg_stat_activity WHERE datname=current_database() AND wait_event_type='Lock'") is 0L){Assert.False(waiting.IsCompleted);}
+            await Execute(first,"COMMIT");
+            await waiting;
+            Assert.Equal(expected,Convert.ToString(await Execute(first,"SELECT \"Stock\" FROM dbo.\"Work\" WHERE \"Id\">=3"),global::System.Globalization.CultureInfo.InvariantCulture));
+        }
+        static async Task<object?> Execute(Npgsql.NpgsqlConnection connection,string sql){
+            await using var command=new Npgsql.NpgsqlCommand(sql,connection);
+            return await command.ExecuteScalarAsync();
+        }
+        // 同じ接続で2回呼んでも、番号は初めから付く。
+        Assert.Equal("10\t10\n10\t10\n",await server.Run("COPY (SELECT * FROM dbo.\"Scoped\"()) TO STDOUT;COPY (SELECT * FROM dbo.\"Scoped\"()) TO STDOUT;"));
+    }
+
     // ---- 断る形 ----
     /// <summary>失敗したときに残る行や、返す結果が違ってしまう形を、理由を付けて断ること。PostgreSQL は要らない。</summary>
     [Fact,Trait("Category","Unit")]
@@ -181,7 +248,16 @@ public sealed class PostgreSqlProcedures(ITestOutputHelper output){
             ("CATCH の最初で取り消さない",[new NativeProcedureCatch([Call("InTransaction")],[])]),
             ("互いを呼び合う",[Call("Itself")]),
             ("2つ以上返す",[Result(Constant(1)),Call("Returns")]),
-            ("を書き出せません",[Call("Unknown")])
+            ("を書き出せません",[Call("Unknown")]),
+            ("表の決まりが分からない",[Merge(Compare("==",Column("Id"),Item("Id")),Change("Id",Item("Stock")))]),
+            ("手続きの中だけの表への MERGE",[work("#t"),Merge(Compare("==",Column("Id"),Item("Id")),new NativeMergeRule(true,true,null,"Delete",[],[])) with{Schema="",Table="#t"}]),
+            ("列を書かずに",[Merge(Compare("==",Column("Id"),Item("Id")),new NativeMergeRule(false,true,null,"Insert",[],[]))]),
+            ("前の書き込みが",[insert,Merge(Compare("==",Column("Id"),Item("Id")),new NativeMergeRule(true,true,null,"Delete",[],[]))]),
+            ("SCOPE_IDENTITY() を使って",[declareN,Set("n",lastIdentity)]),
+            ("SCOPE_IDENTITY() を使って",[declareN,new NativeScalarIf(Compare("==",n,Constant(1)),[insert],[]),Set("n",lastIdentity)]),
+            ("最後に付けた番号",[declareN,insert,Set("n",scopeIdentity)]),
+            ("SET IDENTITY_INSERT",[new NativeProcedureExplicitNumbers("dbo","Work",true)]),
+            ("番号の始まり",[Counted("#t","tinyint",256,1)])
         ];
         foreach(var (reason,statements) in items){
             var error=Assert.Throws<NotSupportedException>(()=>Write(Procedure("Refused",[],statements)));
@@ -193,6 +269,11 @@ public sealed class PostgreSqlProcedures(ITestOutputHelper output){
             string[] Written()=>[..new PostgreSqlWriter(new(null,database)){Triggered=new global::System.Collections.Generic.HashSet<(string Schema,string Table)>{("dbo","Work")}}.Object(Procedure("Guarded",[],new NativeProcedureCatch([insert],[..handler])),[])];
             if(refused){Assert.Contains("トリガーのある表",Assert.Throws<NotSupportedException>(Written).Message);}else{Assert.NotEmpty(Written());}
         }
+        // 主キーを変える MERGE は、行を消して入れ直すので、参照する側の行も一緒に消える決まりがあれば断る。
+        var moves=Procedure("Refused",[],Merge(Compare("==",Column("Id"),Item("Id")),Change("Id",Item("Stock"))));
+        Assert.NotEmpty(Write(moves,catalog));
+        Assert.Contains("一緒に消えるか",Assert.Throws<NotSupportedException>(()=>Write(moves,Described("CASCADE"))).Message,StringComparison.Ordinal);
+        Assert.Contains("トリガーのある表への MERGE",Assert.Throws<NotSupportedException>(()=>new PostgreSqlWriter(new(catalog,database)){Triggered=new global::System.Collections.Generic.HashSet<(string Schema,string Table)>{("dbo","Work")}}.Object(moves,[])).Message,StringComparison.Ordinal);
         Assert.Contains("既定値の無い引数",Assert.Throws<NotSupportedException>(()=>Write(Procedure("Refused",[Input("a","int") with{DefaultValue=Constant(1)},Input("b","int")],insert))).Message,StringComparison.Ordinal);
         Assert.Contains("出力引数",Assert.Throws<NotSupportedException>(()=>Write(Procedure("Refused",[Input("a","int") with{IsOutput=true}],Result(Constant(1))))).Message,StringComparison.Ordinal);
         Assert.Contains("所有者",Assert.Throws<NotSupportedException>(()=>Write(Procedure("Refused",[],insert) with{ExecuteAsOwner=true})).Message,StringComparison.Ordinal);
@@ -218,9 +299,19 @@ public sealed class PostgreSqlProcedures(ITestOutputHelper output){
         new("dbo","Journal","Journal",[Whole("Id"),Whole("WorkId"),new("Note","System.String",true){TextCapacity=20}],["Id"])
     ],[..called,Procedure("Itself",[],Call("Itself")),Procedure("Unknown",[],new NativeProcedureRaise(Constant("a"),Constant(16),Constant(1),[]))]);
     private static NativeColumn Whole(string name)=>new(name,"System.Int32",false);
-    private static string[] Write(NativeQueryDefinition definition)=>[..SqlWriter.Create(SqlVendor.PostgreSql,new(null,database)).Object(definition,[])];
-    private async Task<PostgreSqlServer> Create(NativeQueryDefinition[] definitions){
-        (string Name,string[] Statements)[] written=[..definitions.Select(static definition=>(definition.Name,Write(definition)))];
+    // 表の決まりを読む目録。
+    private static readonly DatabaseCatalog catalog=Described("NO_ACTION");
+    private static DatabaseCatalog Described(string deleteAction){
+        static ColumnCatalog Number(int ordinal,string name)=>new(ordinal,name,new DatabaseType(DatabaseTypeKind.Int32,false){SqlTypeName="int"},false);
+        static ColumnCatalog Letters(int ordinal,string name,int length)=>new(ordinal,name,new DatabaseType(DatabaseTypeKind.String,name=="Note",length,SqlTypeName:"nvarchar"),false);
+        return new("CrossProduct",[new("dbo",[
+            new("Work",[Number(0,"Id"),Letters(1,"Code",10),new(2,"Amount",new DatabaseType(DatabaseTypeKind.Decimal,true,null,9,2){SqlTypeName="decimal"},false),Number(3,"Stock")],new("PK_Work",[new("Id",false)])),
+            new("Journal",[Number(0,"Id"),Number(1,"WorkId"),Letters(2,"Note",20)],new("PK_Journal",[new("Id",false)]),foreignKeys:[new("FK_Journal","dbo","Work",[("WorkId","Id")],deleteAction,"NO_ACTION")])])],CrossProductServer.Collation);
+    }
+    private static string[] Write(NativeQueryDefinition definition)=>Write(definition,null);
+    private static string[] Write(NativeQueryDefinition definition,DatabaseCatalog? catalog)=>[..SqlWriter.Create(SqlVendor.PostgreSql,new(catalog,database)).Object(definition,[])];
+    private async Task<PostgreSqlServer> Create(NativeQueryDefinition[] definitions,DatabaseCatalog? catalog=null){
+        (string Name,string[] Statements)[] written=[..definitions.Select(definition=>(definition.Name,Write(definition,catalog)))];
         foreach(var (_,statements) in written){output.WriteLine(string.Join("\n",statements));}
         var server=await PostgreSqlServer.CreateAsync(CrossProductFiles.Tables(),written);
         foreach(var (name,message) in server.Failures){output.WriteLine(name+" "+message);}
@@ -232,6 +323,7 @@ public sealed class PostgreSqlProcedures(ITestOutputHelper output){
     private static NativeConstantExpression Constant(object? value)=>new(value);
     private static NativeColumnExpression Column(string name)=>new(name);
     private static NativeSqlOperator Add(NativeExpression left,NativeExpression right)=>new("Add",[left,right]);
+    private static NativeSqlOperator Subtract(NativeExpression left,NativeExpression right)=>new("Subtract",[left,right]);
     private static NativeSqlOperator Divide(NativeExpression left,NativeExpression right)=>new("Divide",[left,right]);
     private static NativeBinaryExpression Compare(string operation,NativeExpression left,NativeExpression right)=>new(operation,left,right){UsesSqlNullSemantics=true};
     private static NativeProcedureDeclare Declare(string name)=>new(name,"int");

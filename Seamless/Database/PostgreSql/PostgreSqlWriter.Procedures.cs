@@ -58,6 +58,7 @@ internal sealed partial class PostgreSqlWriter{
         }
         this.procedure=definition.Schema+"."+definition.Name;
         this.BeginBody(definition.Parameters);
+        this.BeginNumbers(definition.ProcedureStatements);
         this.CreateWorkTables();
         var flow=new PostgreSqlProcedureFlow(definition.ProcedureStatements);
         if(flow.ReturnsStatus){this.Line(status+":=0;");}
@@ -66,6 +67,7 @@ internal sealed partial class PostgreSqlWriter{
         this.indent=1;
         // 最後の文が RETURN なら、その前で片付けている。
         if(definition.ProcedureStatements.LastOrDefault() is not NativeProcedureExit){this.LeaveProcedure();}
+        this.EndNumbers();
         // 式の型は、書くときに決まる。失敗しうる文は、書いた後で調べる。
         flow.Check(this.types,source,this.Triggered,this.Callee);
         this.Shape=new(flow.Columns,flow.ReturnsStatus,flow.Writes,flow.Transacts,flow.FiresTriggers);
@@ -182,10 +184,13 @@ internal sealed partial class PostgreSqlWriter{
             case NativeScalarIf branch:{
                 _=this.types.Of(branch.Condition);
                 this.Line("IF "+this.Expression(branch.Condition)+" THEN");
+                var known=this.knowsIdentity;
                 this.Statements(branch.WhenTrue);
+                this.knowsIdentity=known;
                 if(!branch.WhenFalse.IsEmpty){
                     this.Line("ELSE");
                     this.Statements(branch.WhenFalse);
+                    this.knowsIdentity=known;
                 }
                 this.Line("END IF;");
                 return;
@@ -194,7 +199,9 @@ internal sealed partial class PostgreSqlWriter{
                 this.countRows=null;
                 _=this.types.Of(loop.Condition);
                 this.Line("WHILE "+this.Expression(loop.Condition)+" LOOP");
+                var known=this.knowsIdentity;
                 this.Statements(loop.Body);
+                this.knowsIdentity=known;
                 this.Line("END LOOP;");
                 this.readsAll=loop.Body.FirstOrDefault() is NativeProcedureCursorFetch&&!Breaks(loop.Body);
                 return;
@@ -215,10 +222,13 @@ internal sealed partial class PostgreSqlWriter{
             case NativeProcedureTransaction:throw new NotSupportedException("取引の取り消しは、始めた所と同じ並びの中にある形だけ、PostgreSQL の形で書けます。");
             case NativeProcedureCatch guarded:{
                 this.Line("BEGIN");
+                var known=this.knowsIdentity;
                 this.Statements(guarded.Body);
+                this.knowsIdentity=known;
                 this.Line("EXCEPTION WHEN OTHERS THEN");
                 // TRY の中の書き込みは、CATCH に来た時に PostgreSQL が全部取り消している。
                 this.Statements(PostgreSqlProcedureFlow.WithoutRollback(guarded.Handler));
+                this.knowsIdentity=known;
                 this.Line("END;");
                 return;
             }
@@ -239,11 +249,12 @@ internal sealed partial class PostgreSqlWriter{
             }
             case NativeProcedureAssignment assignment:counts=this.Assign(assignment);return;
             case NativeProcedureInsertRows{Columns.IsEmpty:true} insert:
-                this.Line("INSERT INTO "+this.Relation(insert.Schema,insert.Table)+" DEFAULT VALUES;");
-                counts=this.AfterWrite();
+                counts=this.InsertRows(insert,"INSERT INTO "+this.Relation(insert.Schema,insert.Table)+" DEFAULT VALUES");
                 return;
             // 手続きの初めに作ってある。
-            case NativeProcedureWorkTable:return;
+            case NativeProcedureWorkTable or NativeProcedureNumberedWorkTable:return;
+            case NativeProcedureExplicitNumbers numbers:this.AllowNumbers(numbers);return;
+            case NativeProcedureMerge merge:counts=this.Merge(merge);return;
             case NativeProcedureLocal local:this.Statement(local.Statement,out counts);return;
             case NativeProcedureCursorOpen open:this.OpenCursor(open);return;
             case NativeProcedureCursorFetch fetch:this.FetchCursor(fetch);return;
@@ -258,8 +269,7 @@ internal sealed partial class PostgreSqlWriter{
                         return this.Stored(value,this.Expression(value),types[index]);
                     }))+")"));
                 }
-                this.Line(target+";");
-                counts=this.AfterWrite();
+                counts=this.InsertRows(insert,target);
                 return;
             }
             case NativeProcedureUpdate update:{
