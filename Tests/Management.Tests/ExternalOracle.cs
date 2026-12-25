@@ -21,7 +21,7 @@ public sealed class ExternalOracle{
         Assert.Contains(password,endpoint.ConnectionString,StringComparison.Ordinal);
         Assert.DoesNotContain(password,endpoint.PublicText+endpoint.CredentialName+endpoint.Server,StringComparison.Ordinal);
         foreach(var text in new[]{"Password="+password,"Proxy Password="+password,"Wallet Password="+password}.Select(static secret=>"Data Source=db1/shop;User Id=writer;"+secret)
-            .Concat(["User Id=writer","Data Source=db1/shop","Data Source=db1/shop;User Id=/","Data Source=db1/shop;User Id=writer;Foo=1","Data Source=db1/shop;User Id=writer;Pooling=abc","読めない文字"])){
+            .Concat(["User Id=writer","Data Source=db1/shop","Data Source=db1/shop;User Id=/","Data Source=db1/shop;User Id=writer;Foo=1","Data Source=db1/shop;User Id=writer;Pooling=abc","Data Source=db1/shop;User Id=writer;Encrypt=たぶん","読めない文字"])){
             var error=Assert.Throws<ManagementException>(()=>vendor.Resolve(new("Oracle",text,"p"),new Credentials()));
             Assert.Equal("InvalidRequest",error.Code);
             Assert.DoesNotContain(password,error.Message,StringComparison.Ordinal);
@@ -42,6 +42,21 @@ public sealed class ExternalOracle{
         var settings=new OracleConnectionStringBuilder{DataSource=source,UserID="writer",Password="p"};
         using var connection=OracleVendor.Connection(settings.ConnectionString);
         Assert.Equal(required,connection.SqlNetEncryptionClient=="REQUIRED");
+    }
+
+    /// <summary>暗号化しないことも選べる。選んだことは、保存する文にも残る。</summary>
+    [Theory]
+    [InlineData("",true)]
+    [InlineData(";Encrypt=True",true)]
+    [InlineData(";encrypt=false",false)]
+    public void EncryptionCanBeTurnedOff(string choice,bool required){
+        var endpoint=vendor.Resolve(new("Oracle","Data Source=db1:1521/shop;User Id=writer"+choice,password),new Credentials());
+        Assert.Equal(!required,endpoint.PublicText.Contains("Encrypt=False",StringComparison.Ordinal));
+        Assert.DoesNotContain(password,endpoint.PublicText,StringComparison.Ordinal);
+        using var connection=OracleVendor.Connection(endpoint.ConnectionString);
+        Assert.Equal(required?"REQUIRED":"REJECTED",connection.SqlNetEncryptionClient);
+        // 保存した文から、もう一度つないでも、同じ指定になる。
+        Assert.Equal(endpoint,vendor.Resolve(new("Oracle",endpoint.PublicText,password),new Credentials()));
     }
 
     [Fact]public async Task AnUnreachableServerIsExplained(){
@@ -67,6 +82,9 @@ public sealed class ExternalOracle{
         await using var connection=OracleVendor.Connection(vendor.Resolve(Server.Request,new Credentials()).ConnectionString);
         await connection.OpenAsync();
         Assert.True(connection.IsNNEEncrypted);
+        await using var plain=OracleVendor.Connection(vendor.Resolve(Server.Request with{ConnectionString=Server.Request.ConnectionString+";Encrypt=False"},new Credentials()).ConnectionString);
+        await plain.OpenAsync();
+        Assert.False(plain.IsNNEEncrypted);
     }
 
     [ExternalOracleFact]public async Task TablesGoOut(){

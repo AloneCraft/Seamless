@@ -2,6 +2,7 @@ using Seamless.Database.Compilation;
 using Seamless.Database.Oracle;
 using Seamless.Database.Rdbms;
 using Seamless.Database.SqlServer;
+using Seamless.Database.SqlServer.Functions;
 using Xunit.Abstractions;
 
 namespace Database.Verification.Tests;
@@ -36,17 +37,106 @@ public sealed class OracleTables(ITestOutputHelper output){
         }
         var id=Column(0,"Id",typeof(int));
         PrimaryKeyCatalog key=new("PK",[new("Id",false)]);
-        Refused(new("T",[id,Column(1,"Sum",typeof(int)) with{ComputedDefinition="([Id]+(1))"}],key),"計算で決まる列");
+        Refused(new("T",[id,Computed(1,"Now",new(DatabaseTypeKind.DateTime,false,Scale:7,SqlTypeName:"datetime2"),"(sysdatetime())")],key),"読むたびに値の変わる式");
+        Refused(new("T",[id,Column(1,"Name",typeof(string),length:5),Computed(2,"Named",new(DatabaseTypeKind.String,true,5,SqlTypeName:"nvarchar",Collation:ignoresCase),"(case when [Id]>(0) then [Name] else NULL end)")],key),"空の文字列にも NULL にもなる値");
+        Refused(new("T",[id,Column(1,"Name",typeof(string),length:5),Computed(2,"Upper",new(DatabaseTypeKind.String,false,5,SqlTypeName:"nvarchar",Collation:ignoresCase),"(upper([Name]))")],key,[new("UQ",[new("Upper",false)])]),"一意の決まりのある計算列");
+        Refused(new("T",[id,Column(1,"Made",typeof(DateTime)),Computed(2,"Next",new(DatabaseTypeKind.DateTime,false,Scale:7,SqlTypeName:"datetime2"),"([dbo].[NextOf]([Made]))")],key),"計算列のこの式");
         Refused(new("T",[id,Column(1,"Free",typeof(decimal)) with{Type=new(DatabaseTypeKind.Decimal,false,RuntimeType:typeof(decimal),SqlTypeName:"decimal")}],key),"桁の決まっていない小数");
         Refused(new("T",[id,Column(1,"Name",typeof(string))],key,null,[new("FK","dbo","Words",[("Name","Word")],"NO_ACTION","NO_ACTION")]),"文字の列の外部キー");
         Refused(new("T",[id],key,null,[new("FK","dbo","Parent",[("Id","Id")],"NO_ACTION","CASCADE")]),"親のキーを書き換えたとき");
         Refused(new("T",[id],key,null,[new("FK","dbo","Parent",[("Id","Id")],"SET_DEFAULT","NO_ACTION")]),"親の行を消したとき");
+        foreach(var pattern in new[]{"like N'[0-9]%'","like N'_[0-9]'","like N'[^0-9]'","like N'[a-9]'","like N'[0-9'"}){Refused(new("T",[id,Column(1,"Name",typeof(string),length:5)],key,null,null,[Check("CK","([Name] "+pattern+")")]),"LIKE の [ ] の指定は");}
+        Refused(new("T",[id,Column(1,"Name",typeof(string),length:5)],key,null,null,[Check("CK","([Name] not like N'[0-9]')")]),"NOT LIKE の [ ]");
         Refused(new("T",[id],key){AdditionalIndexes=[new("IX","条件の付いた索引")]},"この索引は");
         Refused(new("T",[id],key){AdditionalIndexes=[new("IX",null,new(SqlAdditionalIndexKind.Nonclustered,true,[new("Id",false)],[],options with{IgnoreDuplicateKeys=true}))]},"黙って捨てる索引");
         Refused(new("T",[id,Column(1,"Name",typeof(string)) with{Type=Column(1,"Name",typeof(string)).Type with{Collation="Turkish_CI_AS"}}],key),"同じ比べ方の照合順序");
         Refused(new("T",[id,Column(1,"Name",typeof(string),length:5)],key,null,null,[Check("CK","(upper([Name])=N'ı')")]),"点の無い i");
         Refused(new("T",[id,Column(1,"Name",typeof(string),length:4000)],key,[new("UQ",[new("Name",false)])]),"長い文字");
     }
+    private static ColumnCatalog Computed(int ordinal,string name,DatabaseType type,string formula)=>new(ordinal,name,type,false){ComputedDefinition=formula,ComputedExpression=SqlServerConstraintExpression.ParseComputed(formula)};
+    /// <summary>計算列は、行を入れるときも変えるときも、SQL Server と同じ値になる。範囲を超える行は断る。</summary>
+    [OracleFact,Trait("Category","LiveOracle")]
+    public async Task ComputedColumnsFollowTheRow(){
+        DatabaseType number=new(DatabaseTypeKind.Int32,false,SqlTypeName:"int"),money=new(DatabaseTypeKind.Decimal,false,SqlTypeName:"money");
+        var orders=new TableCatalog("Orders",[Column(0,"Id",typeof(int)),new(1,"Price",money,false),new(2,"Rate",money,false),new(3,"Fee",money with{IsNullable=true},false),
+            Column(4,"Quantity",typeof(int)),Column(5,"Name",typeof(string),length:10),new(6,"Count",new(DatabaseTypeKind.Int16,false,SqlTypeName:"smallint"),false),
+            // 上の3つと番号は、AdventureWorks の計算列と同じ形。
+            Computed(7,"Total",new(DatabaseTypeKind.Decimal,false,Precision:38,Scale:6,SqlTypeName:"decimal"),"(isnull(([Price]*((1.0)-[Rate]))*[Count],(0.0)))"),
+            Computed(8,"Due",money,"(isnull([Price]+[Fee],(0)))"),Computed(9,"Rest",number,"(isnull([Id]-[Quantity],(0)))"),
+            Computed(10,"Number",new(DatabaseTypeKind.String,false,25,SqlTypeName:"nvarchar",Collation:ignoresCase),"(isnull(N'SO'+CONVERT([nvarchar](23),[Id]),N'*** ERROR ***'))"),
+            Computed(11,"Label",new(DatabaseTypeKind.String,false,20,SqlTypeName:"nvarchar",Collation:ignoresCase),"(case when [Fee] IS NULL then N'#'+upper([Name]) else concat([Name],N'-',[Fee]) end)")
+            ],new("PK_Orders",[new("Id",false)]),[new("UQ_Orders_Label",[new("Label",false)])],null,[Check("CK_Due","([Due]<>(7))")]){
+            AdditionalIndexes=[new("IX_Orders_Due",null,new(SqlAdditionalIndexKind.Nonclustered,false,[new("Due",true),new("Number",false)],[],options)),new("UQ_Orders_Rest",null,new(SqlAdditionalIndexKind.Nonclustered,true,[new("Rest",false),new("Id",false)],[],options))]
+        };
+        var statements=Writer(orders).Table("dbo",orders);
+        foreach(var statement in statements){output.WriteLine(statement);}
+        await using var server=await OracleServer.CreateAsync(statements,[],[],[]);
+        var different=new List<string>();
+        const string insert="INSERT INTO \"dbo\".\"Orders\"(\"Id\",\"Price\",\"Rate\",\"Fee\",\"Quantity\",\"Name\",\"Count\") VALUES(";
+        foreach(var (statement,expected) in new[]{
+            (insert+"3,2.0001,0.1234,NULL,1,N'abc',3)",null),(insert+"4,0,0,1.5,1,N'abc',3)",null),(insert+"5,0,0,NULL,1,N'ABC ',3)","duplicate"),
+            (insert+"5,3,0,4,1,N'x',3)","check"),(insert+"-2147483648,0,0,0,1,N'x',3)","divideByZero"),(insert+"-2147483648,0,0,0,0,N'x',3)",null),
+            (insert+"6,922337203685477.5807,0,0.0001,1,N'y',3)","divideByZero"),("UPDATE \"dbo\".\"Orders\" SET \"Quantity\"=10 WHERE \"Id\"=4",null)
+        }){
+            var actual=await server.TryAsync(statement);
+            if(actual!=expected){different.Add($"{statement}\n  SQL Server {expected??"入る"}\n  Oracle {actual??"入る"}");}
+        }
+        var rows=await server.ColumnAsync("SELECT \"Id\"||'|'||TO_CHAR(\"Total\",'FM990.000000')||'|'||\"Due\"||'|'||\"Rest\"||'|'||\"Number\"||'|'||\"Label\" AS text FROM \"dbo\".\"Orders\" WHERE \"Id\">0 ORDER BY \"Id\"");
+        Assert.Equal((string?[])["3|5.259864|0|2|SO3|#ABC","4|0.000000|1.5|-6|SO4|abc-1.50"],rows);
+        Assert.True(different.Count==0,string.Join("\n",different));
+    }
+
+    /// <summary>[ ] のある LIKE の決まりは、pubs と同じ形で、同じ行を受け入れ、同じ行を断る。</summary>
+    [OracleFact,Trait("Category","LiveOracle")]
+    public async Task CharacterClassesInChecksAcceptTheSameRows(){
+        DatabaseType Ansi(int length)=>new(DatabaseTypeKind.String,false,length,SqlTypeName:"varchar",Collation:ignoresCase);
+        var codes=new TableCatalog("Codes",[Column(0,"Id",typeof(int)),new(1,"Author",Ansi(11),false,"('172-32-1176')"),new(2,"Zip",Ansi(5) with{IsNullable=true},false),
+            new(3,"Employee",Ansi(9),false,"('PMA42628M')"),Column(4,"Wide",typeof(string),length:3,defaults:"(N'a1')"),Column(5,"Exact",typeof(string),length:3,defaults:"(N'b')")],new("PK_Codes",[new("Id",false)]),null,null,[
+            Check("CK_Author","([Author] like '[0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9][0-9][0-9]')"),Check("CK_Zip","([Zip] like '[0-9][0-9][0-9][0-9][0-9]')"),
+            Check("CK_Employee","([Employee] like '[A-Z][A-Z][A-Z][1-9][0-9][0-9][0-9][0-9][FM]' OR [Employee] like '[A-Z]-[A-Z][1-9][0-9][0-9][0-9][0-9][FM]')"),
+            Check("CK_Wide","([Wide] like N'[a-c][0-9]')"),Check("CK_Exact","([Exact] like N'[a-c]')")]);
+        codes=codes with{Columns=[..codes.Columns.Select(static column=>column.DefaultDefinition is{} text?column with{DefaultExpression=SqlServerConstraintExpression.Parse(text,check:false)}:column)]};
+        // 1文字の全部を、2つの比べ方で確かめる。
+        (string Column,string Pattern)[] patterns=[("Name","[0-9]"),("Name","[a-c]"),("Name","[A-Z]"),("Name","[FM]"),("Name","-"),("Exact","[0-9]"),("Exact","[a-c]"),("Exact","[A-Z]")];
+        var letters=new TableCatalog("Letters",[Column(0,"Id",typeof(int)),Column(1,"Name",typeof(string),nullable:true,length:1),Column(2,"Exact",typeof(string),nullable:true,length:1)],new("PK_Letters",[new("Id",false)]));
+        string[] conditions=[..patterns.Select(item=>{
+            var text=Writer(letters).Table("dbo",letters with{CheckConstraints=[Check("CK",$"([{item.Column}] like N'[x]' OR [{item.Column}] like N'{item.Pattern}')")]})[0];
+            return text[(text.IndexOf("CONSTRAINT \"CK\" CHECK ",StringComparison.Ordinal)+22)..^1];
+        })];
+        string[] statements=[..Writer(codes).Table("dbo",codes),..Writer(letters).Table("dbo",letters)];
+        output.WriteLine(statements[0]);
+        await using var server=await OracleServer.CreateAsync(statements,["INSERT INTO \"dbo\".\"Letters\" SELECT n,UNISTR('\\'||TO_CHAR(n,'FM0XXX')),UNISTR('\\'||TO_CHAR(n,'FM0XXX')) FROM (SELECT LEVEL AS n FROM dual CONNECT BY LEVEL<=65535) WHERE n NOT BETWEEN 55296 AND 57343"],[],[]);
+        var different=new List<string>();
+        const string insert="INSERT INTO \"dbo\".\"Codes\"";
+        foreach(var (statement,expected) in new[]{
+            (insert+"(\"Id\",\"Zip\") VALUES(1,'12345')",null),(insert+"(\"Id\",\"Zip\") VALUES(2,NULL)",null),(insert+"(\"Id\",\"Zip\") VALUES(3,'1234')","check"),(insert+"(\"Id\",\"Zip\") VALUES(3,'1234 ')","check"),
+            (insert+"(\"Id\",\"Zip\") VALUES(3,'1234a')","check"),(insert+"(\"Id\",\"Author\") VALUES(3,'172-32-117')","check"),(insert+"(\"Id\",\"Author\") VALUES(3,'172_32-1176')","check"),
+            (insert+"(\"Id\",\"Employee\") VALUES(3,'a-b12345f')",null),(insert+"(\"Id\",\"Employee\") VALUES(4,'A-B02345F')","check"),(insert+"(\"Id\",\"Employee\") VALUES(4,'AB112345F')","check"),
+            (insert+"(\"Id\",\"Wide\") VALUES(4,N'C9')",null),(insert+"(\"Id\",\"Wide\") VALUES(5,N'c9 ')","check"),(insert+"(\"Id\",\"Wide\") VALUES(5,NULL)","check"),(insert+"(\"Id\",\"Exact\") VALUES(5,N'B')","check"),(insert+"(\"Id\",\"Exact\") VALUES(5,N'c')",null)
+        }){
+            var actual=await server.TryAsync(statement);
+            if(actual!=expected){different.Add($"{statement}\n  SQL Server {expected??"入る"}\n  Oracle {actual??"入る"}");}
+        }
+        for(var index=0;index<patterns.Length;index++){
+            var (column,pattern)=patterns[index];
+            var collation=SqlCollation.Get(column=="Exact"?exact:ignoresCase);
+            var expected=Enumerable.Range(1,65535).Where(static n=>n is <55296 or >57343).Where(n=>SqlLike.IsUnicodeMatch(((char)n).ToString(),pattern,collation)==true||SqlLike.IsUnicodeMatch(((char)n).ToString(),"[x]",collation)==true).ToHashSet();
+            var actual=(await server.ColumnAsync("SELECT TO_CHAR(\"Id\") AS text FROM \"dbo\".\"Letters\" WHERE "+conditions[index])).Select(static text=>int.Parse(text!,global::System.Globalization.CultureInfo.InvariantCulture)).ToHashSet();
+            output.WriteLine($"{column} {pattern}: 合う文字 {expected.Count}、Oracle だけ {Shown(actual.Except(expected))}、SQL Server だけ {Shown(expected.Except(actual))}");
+            // 通貨の記号の2つは、並びの表の決め方が .NET と違う。残りは、Oracle の並びの表(12.1)より後に決まった文字。どちらも [ ] ではなく、比べ方の表の違い。
+            int[] known=[0x20A7,0x20A8,0x1ABF,0x1AC0,0x1ACC,0x1ACD,0x1ACE,0xAB68,0xAB69,..Enumerable.Range(0xA7C0,0xA7F7-0xA7C0)];
+            actual.ExceptWith(known);
+            expected.ExceptWith(known);
+            if(!actual.SetEquals(expected)){different.Add(column+" "+pattern+" の合う文字が違います。");}
+        }
+        Assert.True(different.Count==0,string.Join("\n",different));
+
+        static string Shown(IEnumerable<int> values){
+            int[] all=[..values.Order()];
+            return all.Length+"件 "+string.Join(" ",all.Take(60).Select(static value=>value.ToString("X4",global::System.Globalization.CultureInfo.InvariantCulture)));
+        }
+    }
+
     [OracleFact,Trait("Category","LiveOracle")]
     public async Task WrittenTablesKeepTheSameRows(){
         TableCatalog[] tables=[parent,child,words,texts];
