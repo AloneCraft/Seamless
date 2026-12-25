@@ -4,21 +4,22 @@ using Seamless.Database.SqlServer;
 namespace Seamless.Database.SqlTranslation;
 
 // 手続きの中だけの表。表の変数(@t)と一時表(#t)を、WorkTable の変数にする。
-// 取引と一緒に戻るはずの一時表や、番号の列のように、本物と同じにできない形は断る。
+// 本物と同じにできない形は断る。
 internal sealed partial class ProcedureTranslator{
     private const string WorkTableType="global::Seamless.Database.SqlServer.Functions.WorkTable";
 
     /// <param name="Default">列を書かない INSERT で入る値。</param>
     /// <param name="Problem">SELECT … INTO で作った列に、後から書けない理由。</param>
-    private sealed record WorkColumn(CatalogColumn Column,ScalarExpression? Default=null,string? Problem=null);
+    /// <param name="Number">番号を自動で付ける列なら、最初の番号と、増やす数。</param>
+    private sealed record WorkColumn(CatalogColumn Column,ScalarExpression? Default=null,string? Problem=null,(decimal Start,decimal Step)? Number=null);
     /// <param name="Owner">一時表を作った文の並び。その並びの外では使えない。表の変数なら null。</param>
     private sealed record WorkTable(string Local,CatalogRelation Relation,IReadOnlyList<WorkColumn> Columns,IReadOnlyList<IReadOnlyList<string>> Keys,IList<TSqlStatement>? Owner);
 
     private readonly Dictionary<string,WorkTable> works=new(StringComparer.OrdinalIgnoreCase);
+    // いま中にいる TRY。CATCH の中では外側の物だけになる。
+    private readonly Stack<TryCatchStatement> tries=[];
     // いま訳している文の並び。
     private IList<TSqlStatement> current=[];
-    // 書いた行数の知らせを、先頭で止めているか。
-    private bool quiet;
 
     private static string? WorkName(TableReference reference)=>reference switch{
         VariableTableReference variable=>variable.Variable.Name,
@@ -71,17 +72,17 @@ internal sealed partial class ProcedureTranslator{
     private void LeaveWorkTables(IList<TSqlStatement> statements){
         foreach(var name in this.works.Where(item=>ReferenceEquals(item.Value.Owner,statements)).Select(static item=>item.Key).ToArray()){this.works.Remove(name);}
     }
-    // 一時表の行は取引と一緒に戻る。戻ることの無い手続きだけを訳す。
     private void CheckTemporary(string name,TSqlStatement at){
         if(name.StartsWith("##",StringComparison.Ordinal)){throw Unsupported(at,$"ほかの接続からも見える一時表 {name} は変換できません。");}
         if(this.works.ContainsKey(name)){throw Unsupported(at,$"一時表 {name} を2度作っています。");}
         if(this.loops>0){throw Unsupported(at,$"繰り返しの中で一時表 {name} を作る形は変換できません。2回目に、もうあるというエラーになることがあります。");}
         if(this.database is null){throw Unsupported(at,"呼ぶ手続きを調べられないため、一時表は変換できません。");}
+        // 取引の中で作ると、取り消したときに表ごと無くなる。その後で使ったエラーは、同じ手続きの TRY では受け取れない。
+        if(Before<TransactionStatement>.In(this.procedure,at)){throw Unsupported(at,$"取引の文の後で一時表 {name} を作る形は変換できません。取り消すと表ごと無くなることがあります。取引の前で作ってください。");}
         if(this.database.Disturbs(this.procedure.StatementList,this.catalog.DefaultSchema,name) is{} reason){throw Unsupported(at,$"一時表 {name} は変換できません。{reason}");}
     }
 
     private string DeclareWork(string name,TableDefinition definition,IList<TSqlStatement>? owner,TSqlStatement at){
-        this.CheckQuiet(at);
         if(definition.Indexes.Count!=0||definition.SystemTimePeriod is not null){throw Unsupported(at,$"索引や期間を付けた {name} は変換できません。");}
         var columns=new List<WorkColumn>();
         var keys=new List<IReadOnlyList<string>>();
@@ -119,7 +120,6 @@ internal sealed partial class ProcedureTranslator{
     }
     private WorkColumn ReadColumn(string table,ColumnDefinition column,List<IReadOnlyList<string>> keys,List<BooleanExpression> checks,bool temporary){
         var name=column.ColumnIdentifier.Value;
-        if(column.IdentityOptions is not null){throw Unsupported(column,$"番号を自動で付ける列 {table}.{name} は、まだ変換できません。付けた番号が @@IDENTITY に出る動きを、窓口がまだ表せません。");}
         if(column.ComputedColumnExpression is not null){throw Unsupported(column,$"計算列 {table}.{name} は、まだ変換できません。");}
         if(column.IsRowGuidCol||column.Encryption is not null||column.GeneratedAlways is not null||column.IsMasked||column.IsHidden||column.StorageOptions is not null||column.Index is not null||column.DataType is null){
             throw Unsupported(column,$"列 {table}.{name} のこの指定は変換できません。");
@@ -133,7 +133,14 @@ internal sealed partial class ProcedureTranslator{
                 throw Unsupported(column,$"一時表の文字の列 {table}.{name} に COLLATE がありません。サーバーの照合順序で変わるため、COLLATE DATABASE_DEFAULT などを書いてください。");
             }
         }
-        var nullable=true;
+        (decimal,decimal)? number=null;
+        if(column.IdentityOptions is{} identity){
+            if(identity.IsIdentityNotForReplication||!(SqlTypeRules.IsInteger(type)&&type.Name!="bit"||SqlTypeRules.IsDecimal(type)&&type.Name is "decimal" or "numeric"&&type.Scale is null or 0&&type.Precision is null or<=28)){
+                throw Unsupported(column,$"番号を自動で付ける列 {table}.{name} のこの形は変換できません。");
+            }
+            number=(Whole(identity.IdentitySeed),Whole(identity.IdentityIncrement));
+        }
+        var nullable=number is null;
         var fallback=column.DefaultConstraint?.Expression;
         foreach(var constraint in column.Constraints){
             switch(constraint){
@@ -148,8 +155,16 @@ internal sealed partial class ProcedureTranslator{
             }
         }
         if(fallback is not null&&!IsConstant(fallback)){throw Unsupported(fallback,$"列 {table}.{name} の既定値は、定数だけを変換できます。");}
-        return new(new(name,this.ColumnMember(table,name,column),type,nullable),fallback);
+        return new(new(name,this.ColumnMember(table,name,column),type,nullable),fallback,null,number);
 
+        static decimal Whole(ScalarExpression? value)=>value switch{
+            null=>1,
+            ParenthesisExpression inner=>Whole(inner.Expression),
+            UnaryExpression{UnaryExpressionType:UnaryExpressionType.Negative} sign=>-Whole(sign.Expression),
+            UnaryExpression{UnaryExpressionType:UnaryExpressionType.Positive} sign=>Whole(sign.Expression),
+            Literal{Value:var text} when decimal.TryParse(text,NumberStyles.None,CultureInfo.InvariantCulture,out var parsed)=>parsed,
+            _=>throw Unsupported(value,"番号を自動で付ける列の、最初の番号と増やす数は、整数だけを変換できます。")
+        };
         static bool IsConstant(ScalarExpression value)=>value switch{
             ParenthesisExpression inner=>IsConstant(inner.Expression),
             UnaryExpression sign=>IsConstant(sign.Expression),
@@ -185,14 +200,10 @@ internal sealed partial class ProcedureTranslator{
         var row=this.emitter.Variable("row");
         var values=string.Concat(work.Columns.Select((column,index)=>$"({SqlTypeRules.ClrType(column.Column.Type)}){row}[{index.ToString(CultureInfo.InvariantCulture)}],"));
         var keys=string.Join(",",work.Keys.Select(static key=>$"[{string.Join(",",key.Select(CSharpNames.String))}]"));
-        return $"var {work.Local}=new {WorkTableType}<{work.Relation.RowType}>({CSharpNames.String(name)},[{columns}],{row}=>({values}{row}),[{keys}],[{string.Join(",",broken)}]"
-            +(work.Owner is null?"":$",()=>{Window}.TransactionState")+");";
+        var number=work.Columns.FirstOrDefault(static column=>column.Number is not null);
+        return $"var {work.Local}=new {WorkTableType}<{work.Relation.RowType}>({Window},{CSharpNames.String(name)},[{columns}],{row}=>({values}{row}),[{keys}],[{string.Join(",",broken)}]"
+            +(number is not{Column:var numbered,Number:var (start,step)}?"":string.Create(CultureInfo.InvariantCulture,$",({CSharpNames.String(numbered.Name)},{start},{step})"))+");";
     }
-    // 書いた行数を知らせる口が無いので、知らせを止めた手続きだけを訳す。
-    private void CheckQuiet(TSqlFragment at){
-        if(!this.quiet){throw Unsupported(at,"表の変数や一時表を使う手続きは、先頭に SET NOCOUNT ON があるときだけ変換できます。書いた行数の知らせを出す口が、まだ無いためです。");}
-    }
-
     // ---- 書く ----
     // 直す表が FROM の別名で書いてあれば、その表。
     private static TableReference UpdatedTable(TableReference target,FromClause? from){
@@ -221,8 +232,59 @@ internal sealed partial class ProcedureTranslator{
         // 表の変数への書き込みは取引を作らないので、@@TRANCOUNT は変わらない。
         if(WorkName(written)!.StartsWith('#')){this.state["@@TRANCOUNT"]=new BoundLiteral($"(int?){functions}.TransactionCountInWrite({Window}.TransactionCount)",count.Type);}
         this.state["XACT_STATE"]=new BoundLiteral($"(short?){functions}.TransactionStateInWrite({Window}.TransactionState)",transaction.Type);
-        try{this.Line($"{Window}.Complete({translate()});");}
+        try{this.Line($"{Window}.CompleteWrite({translate()});");}
         finally{(this.state["@@TRANCOUNT"],this.state["XACT_STATE"])=(count,transaction);}
+    }
+    /// <summary>番号の列へ、値を自分で書くかを切り替える。</summary>
+    private void ExplicitNumbers(SetIdentityInsertStatement setting,Position position){
+        if(position.Reads){throw Unsupported(setting,"SET IDENTITY_INSERT のすぐ後で、前の文の @@ROWCOUNT か @@ERROR を読む形は変換できません。");}
+        var allow=setting.IsOn?"true":"false";
+        var name=setting.Table.BaseIdentifier.Value;
+        if(!name.StartsWith('#')){
+            var (relation,target)=this.WriteTarget(new NamedTableReference{SchemaObject=setting.Table});
+            if(this.database?.HasNumber(relation)!=true){throw Unsupported(setting,$"表 {relation.Schema}.{relation.Name} に、番号を自動で付ける列が見つかりません。");}
+            this.Line($"{Window}.AllowExplicitIdentity({target},{allow});");
+            return;
+        }
+        var work=this.FindWork(name,setting);
+        if(work.Columns.All(static column=>column.Number is null)){throw Unsupported(setting,$"一時表 {name} に、番号を自動で付ける列がありません。");}
+        // ON にできる表は1つだけ。ほかの表と重なるとエラーになる動きを、一時表では表せない。
+        if(this.database!.AllowsNumbersElsewhere(this.procedure.StatementList,this.catalog.DefaultSchema,name)){throw Unsupported(setting,$"一時表 {name} のほかの表にも SET IDENTITY_INSERT を使う手続きと、そのような手続きを呼ぶ形は変換できません。");}
+        this.Line($"{work.Local}.AllowExplicitIdentity({allow});");
+    }
+    // 値の計算に失敗した INSERT は、そこまでの番号を使う。いくつ使ったかを表せないので、その後の番号が見える形を断る。
+    private void CheckNumbersAfterFailure(TryCatchStatement block,string name,TSqlFragment at){
+        var writes=new NumberedWrites(name);
+        this.procedure.Accept(writes);
+        if(writes.Found.Any(offset=>offset>=End(block.TryStatements))||this.retried){
+            throw Unsupported(at,$"TRY の中で、番号を自動で付ける列のある {name} へ入れ、失敗した後でまた入れることのある形は変換できません。失敗したときに使った番号の数を表せないためです。");
+        }
+
+        static int End(TSqlFragment part)=>part.StartOffset+part.FragmentLength;
+    }
+    // 最後に採番した値を読むか。
+    private sealed class LastNumbers:TSqlFragmentVisitor{
+        private bool found;
+        internal static bool In(TSqlFragment fragment){
+            var visitor=new LastNumbers();
+            fragment.Accept(visitor);
+            return visitor.found;
+        }
+        public override void Visit(FunctionCall node)=>this.found|=Same(node.FunctionName.Value,"SCOPE_IDENTITY");
+        public override void Visit(GlobalVariableExpression node)=>this.found|=Same(node.Name,"@@IDENTITY");
+    }
+    private sealed class NumberedWrites(string name):TSqlFragmentVisitor{
+        internal List<int> Found{get;}=[];
+        public override void Visit(InsertSpecification node){if(Same(WorkName(node.Target),name)){this.Found.Add(node.StartOffset);}}
+    }
+    private sealed class Before<T>(int offset):TSqlFragmentVisitor where T:TSqlFragment{
+        private bool found;
+        internal static bool In(TSqlFragment whole,TSqlFragment at){
+            var visitor=new Before<T>(at.StartOffset);
+            whole.Accept(visitor);
+            return visitor.found;
+        }
+        public override void Visit(TSqlFragment node)=>this.found|=node is T&&node.StartOffset<offset;
     }
     private static void CheckWritable(WorkColumn column,TSqlFragment at){
         if(column.Problem is{} problem){throw Unsupported(at,problem);}
@@ -238,13 +300,17 @@ internal sealed partial class ProcedureTranslator{
     private string InsertWork(InsertSpecification insert){
         var work=this.FindWork(WorkName(insert.Target)!,insert);
         foreach(var column in work.Columns){CheckWritable(column,insert);}
+        if(work.Columns.Any(static column=>column.Number is not null)){
+            foreach(var block in this.tries){this.CheckNumbersAfterFailure(block,WorkName(insert.Target)!,insert);}
+        }
         var written=insert.Columns.Select(column=>Column(work.Relation,column,column)).ToArray();
         if(written.Distinct().Count()!=written.Length){throw Unsupported(insert,"同じ列へ2回書く INSERT です。");}
         if(insert.InsertSource is ValuesInsertSource{IsDefaultValues:true}){
             var defaults=work.Columns.Where(static column=>column.Default is not null).ToArray();
             return Text(defaults.Select(static column=>column.Column),$"[[{string.Join(",",defaults.Select(column=>this.ColumnValue(this.Constant(column,insert))))}]]");
         }
-        var columns=insert.Columns.Count==0?[..work.Relation.Columns]:written;
+        // 列を書かなければ、番号の列を除いた全部の列へ、順に入れる。
+        var columns=insert.Columns.Count==0?[..work.Columns.Where(static column=>column.Number is null).Select(static column=>column.Column)]:written;
         // 書かない列のうち、既定値のある列。
         var missing=work.Columns.Where(column=>column.Default is not null&&!columns.Contains(column.Column)).ToArray();
         var fallback=missing.Select(column=>this.Constant(column,insert)).ToArray();
@@ -342,6 +408,7 @@ internal sealed partial class ProcedureTranslator{
             CheckOwnRows(assignment.NewValue,"UPDATE");
             var written=work.Columns.First(item=>item.Column==Column(work.Relation,column,clause));
             CheckWritable(written,clause);
+            if(written.Number is not null){throw Unsupported(clause,$"番号を自動で付ける列 {written.Column.Name} は UPDATE で変えられません (本物ではエラー 8102)。");}
             if(columns.Contains(written.Column)){throw Unsupported(clause,"同じ列へ2回代入する UPDATE です。");}
             columns.Add(written.Column);
             values.Add(assignment.NewValue is DefaultLiteral?written.Default??new NullLiteral():Compound(column,assignment.AssignmentKind,assignment.NewValue,clause));
@@ -367,11 +434,11 @@ internal sealed partial class ProcedureTranslator{
         if(!name.StartsWith('#')){throw Unsupported(select,"SELECT … INTO で、一時表ではない表を作る形は変換できません。必要なら、スキーマの変更として別に行ってください。");}
         if(select.ComputeClauses.Count!=0||select.On is not null){throw Unsupported(select,"この SELECT は変換できません。");}
         this.CheckTemporary(name,select);
-        this.CheckQuiet(select);
         this.CheckRecursion(select);
         this.WriteWorkTable(new NamedTableReference{SchemaObject=into},()=>{
             var (rows,items)=this.WorkRows(select.QueryExpression,null,[]);
             var single=select.QueryExpression is QuerySpecification{FromClause.TableReferences:[NamedTableReference],UniqueRowFilter:not UniqueRowFilter.Distinct,GroupByClause:null};
+            var inherits=false;
             var columns=items.Select((item,index)=>{
                 if(item.Name.Length==0){throw Unsupported(select,$"SELECT … INTO の {index+1} 番目の列に名前がありません。");}
                 var type=SqlTypeRules.IsNull(item.Expression.Type)?SqlTypeRules.Int:item.Expression.Type;
@@ -381,12 +448,19 @@ internal sealed partial class ProcedureTranslator{
                 var column=item.Expression as BoundColumn;
                 var plain=column is not null&&!column.Row.Nullable&&select.QueryExpression is QuerySpecification;
                 var nullable=!plain||column!.Column.IsNullable;
+                var numbered=plain&&single&&(column!.Row.Relation.IsWorkTable
+                    ?this.works.TryGetValue(column.Row.Relation.Name,out var source)&&source.Columns.Any(known=>known.Column==column.Column&&known.Number is not null)
+                    :this.database!.IsNumbered(column.Row.Relation,column.Column.Name));
+                inherits|=numbered;
                 var problem=!plain?$"SELECT … INTO で作った {name} の列 {item.Name} が NULL を許すかを決められないため、後から書く形は変換できません。先に CREATE TABLE で作ってください。"
-                    :single&&!column!.Row.Relation.IsWorkTable&&this.database!.IsNumbered(column.Row.Relation,column.Column.Name)
+                    :numbered
                         ?$"SELECT … INTO で作った {name} の列 {item.Name} は、番号を自動で付ける列になるため、後から書く形は変換できません。":null;
                 return new WorkColumn(new(item.Name,this.ColumnMember(name,item.Name,select),type,nullable),null,problem);
             }).ToArray();
             var work=this.AddWork(name,columns,[],this.current,select);
+            if(inherits&&LastNumbers.In(this.procedure)){
+                throw Unsupported(select,$"SELECT … INTO で番号の列を受け継ぐ {name} を作り、SCOPE_IDENTITY() か @@IDENTITY を読む形は変換できません。");
+            }
             this.Line(this.WorkDeclaration(name,work,[]));
             return InsertText(work,work.Relation.Columns,rows);
         });
