@@ -127,10 +127,33 @@ internal sealed class MySqlDefinitionReader(string database,string collation,int
                 text.Append(definition[index]);
             }
             var sql=new MySqlReader(this.Context(),collation).Check(MySqlSyntax.Expression(text.ToString(),default),columns(tableName));
-            if(SqlServerConstraintExpression.Parse(sql,check:true) is{} expression){return new(name,sql,!enforced){Expression=expression};}
+            if(SqlServerConstraintExpression.Parse(sql,check:true) is{} expression){
+                var words=columns(tableName).Where(static column=>column.Type.Collation is{} text&&MySqlTypes.Collation(text)!="Latin1_General_BIN2").Select(static column=>column.Name).ToHashSet(StringComparer.OrdinalIgnoreCase);
+                if(!Judges(expression,words)){throw new NotSupportedException("取り込んだ後の制約は、日本語などを含む文字を比べられません。残すと、元の DB に入る行が入らなくなります。");}
+                return new(name,sql,!enforced){Expression=expression};
+            }
             reason="取り込んだ後の制約に書けない計算が含まれています。";
         }catch(NotSupportedException error){reason=error.Message;}
         return null;
+    }
+    // 制約の部品は、英数字と記号だけの文字を比べ、ほかの文字があるとエラーにする。決まった文字のどれかと等しいことだけを求める条件なら、
+    // ほかの文字は元の DB でも断られるので、残せる。
+    private static bool Judges(SqlServerConstraintExpression condition,HashSet<string> words){
+        if(condition.Operation==SqlConstraintOperation.And){return Judges(condition.Left!,words)&&Judges(condition.Right!,words);}
+        var choices=Choices(condition).ToArray();
+        var texts=choices.Where(static choice=>choice.Operation is not(SqlConstraintOperation.IsNull or SqlConstraintOperation.IsNotNull)).SelectMany(Columns).Where(words.Contains).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+        return texts.Length==0||texts is [var text]&&choices.All(choice=>choice switch{
+            {Operation:SqlConstraintOperation.Equal,Left:{} left,Right:{} right}=>(left.Operation,right.Operation) is (SqlConstraintOperation.Column,SqlConstraintOperation.String) or (SqlConstraintOperation.String,SqlConstraintOperation.Column)
+                &&Columns(choice).Contains(text,StringComparer.OrdinalIgnoreCase),
+            {Operation:SqlConstraintOperation.IsNull,Left.Column:{} column}=>column.Equals(text,StringComparison.OrdinalIgnoreCase),
+            _=>false
+        });
+
+        static IEnumerable<SqlServerConstraintExpression> Choices(SqlServerConstraintExpression item)=>item.Operation==SqlConstraintOperation.Or?[..Choices(item.Left!),..Choices(item.Right!)]:[item];
+        static IEnumerable<string> Columns(SqlServerConstraintExpression item){
+            if(item.Column is{} column){yield return column;}
+            foreach(var part in new[]{item.Left,item.Right,item.Alternative}.Concat(item.Arguments??[]).OfType<SqlServerConstraintExpression>().SelectMany(Columns)){yield return part;}
+        }
     }
     /// <summary>目録の条件は、UTF-8 の1バイトを1文字として書いてある。元の文字に戻す。</summary>
     internal static string Decoded(string definition){

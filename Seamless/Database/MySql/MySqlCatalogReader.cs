@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using Seamless.Database.Query;
 using Seamless.Database.Rdbms;
 
@@ -8,7 +9,7 @@ namespace Seamless.Database.MySql;
 /// MySQL の目録を読む。目録は JSON の文字として受け取るので、接続の部品を選ばない。
 /// 同じ値や同じ動きにできない物は、黙って落とさず、理由を <see cref="DatabaseCatalog.ImportIssues"/> に入れる。
 /// </summary>
-internal static class MySqlCatalogReader{
+internal static partial class MySqlCatalogReader{
     /// <summary>MySQL にスキーマは無いので、既定のスキーマに置く。書き手は、このスキーマの名前を付けずに書くので、書き戻すと元の名前になる。</summary>
     internal const string Schema="dbo";
     /// <summary>1つの値を読む。SHOW CREATE は、名前の後ろにある定義を返す。</summary>
@@ -76,6 +77,14 @@ internal static class MySqlCatalogReader{
     private sealed record CatalogRows(TableRow[] Tables,ILookup<string,ColumnRow> Columns,ILookup<string,IndexRow> Indexes,ILookup<string,ForeignKeyRow> ForeignKeys,ILookup<string,CheckRow> Checks,
         MySqlViewRow[] Views,MySqlRoutineRow[] Routines,ILookup<(string,string),MySqlParameterRow> Parameters,OtherRow[] Others);
 
+    // サーバーが作り直す前書き(作った人、名前、引数、返す型、性質)。この後ろが、書かれたままの本文になる。
+    [GeneratedRegex("""
+        \ACREATE\ (?:DEFINER=`(?:[^`]|``)*`@`(?:[^`]|``)*`\ )?(?:PROCEDURE|FUNCTION)\ `(?:[^`]|``)*`
+        \((?:[^()'"`#/-]|'(?:[^'\\]|\\.|'')*'|"(?:[^"\\]|\\.|"")*"|`(?:[^`]|``)*`|\#[^\n]*|--\s[^\n]*|/\*.*?\*/|[/-]|\((?:[^()'"]|'(?:[^'\\]|\\.|'')*'|"(?:[^"\\]|\\.|"")*")*\))*\)
+        (?:\ RETURNS\ [^\n]*)?\n
+        (?:[ ]{4}(?:NO\ SQL|CONTAINS\ SQL|READS\ SQL\ DATA|MODIFIES\ SQL\ DATA|DETERMINISTIC|SQL\ SECURITY\ INVOKER|COMMENT\ '(?:[^'\\]|\\.|'')*')\n)*
+        """,RegexOptions.IgnorePatternWhitespace|RegexOptions.Singleline|RegexOptions.CultureInvariant)]private static partial Regex Head();
+
     /// <summary>接続先の DB の目録を読む。query は、<see cref="Settings"/> を流した接続で SQL を実行し、1行1列の文字を返す。</summary>
     internal static async Task<DatabaseCatalog> ReadAsync(Func<string,CancellationToken,Task<string>> query,CancellationToken cancellationToken=default){
         var database=JsonSerializer.Deserialize<DatabaseRow>(await query(DatabaseQuery,cancellationToken).ConfigureAwait(false))!;
@@ -97,7 +106,11 @@ internal static class MySqlCatalogReader{
             if(views[index].Definition is{} text&&text.Contains('?',StringComparison.Ordinal)){views[index]=views[index] with{Definition=await Restored(text,"VIEW",views[index].Name).ConfigureAwait(false)};}
         }
         for(var index=0;index<routines.Length;index++){
-            if(routines[index].Definition is{} text&&text.Contains('?',StringComparison.Ordinal)){routines[index]=routines[index] with{Definition=await Restored(text,routines[index].Kind,routines[index].Name).ConfigureAwait(false)};}
+            // 手続きと関数の目録は、文字の中の '' や \\ をほどいて返すので、別の文字に読めてしまう。書かれたままの本文は SHOW CREATE だけにある。
+            if(routines[index].Definition is not null){
+                var created=await Show(routines[index].Kind,routines[index].Name).ConfigureAwait(false);
+                routines[index]=routines[index] with{Definition=Head().Match(created) is{Success:true} head?created[head.Length..]:created};
+            }
         }
         for(var index=0;index<columns.Length;index++){
             if(columns[index].Default is{} text&&text.Contains('?',StringComparison.Ordinal)&&tables.Any(table=>table.Name==columns[index].Table)){columns[index]=columns[index] with{Default=await Given(columns[index]).ConfigureAwait(false)};}

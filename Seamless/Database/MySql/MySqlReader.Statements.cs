@@ -36,10 +36,14 @@ internal sealed partial class MySqlReader{
             return Variable(parameter.Name!)+" "+Shape(parameter.Type).TypeText+(parameter.Mode=="IN"?"":" OUTPUT");
         }).ToArray();
         var statement=MySqlSyntax.Statement(source.Body,source.Mode);
+        // char の引数は、受け取ったときに後ろの空白が消える。
+        foreach(var parameter in signature.Parameters.Where(static parameter=>parameter.Mode!="OUT"&&parameter.Type.Name=="char")){
+            this.Line($"SET {Variable(parameter.Name!)}=RTRIM({Variable(parameter.Name!)});");
+        }
         var head=$"CREATE {(signature.IsFunction?"FUNCTION":"PROCEDURE")} [dbo].{Quote(signature.Name)}{(signature.IsFunction||parameters.Length!=0?"("+string.Join(",",parameters)+")":"")} ";
         if(signature.IsFunction){
             var type=Shape(signature.Returns!.Value).TypeText;
-            if(statement is MySqlReturn{Value:var only}){return head+$"RETURNS {type} AS BEGIN RETURN {this.Returned(only)} END";}
+            if(this.lines.Length==0&&statement is MySqlReturn{Value:var only}){return head+$"RETURNS {type} AS BEGIN RETURN {this.Returned(only)} END";}
             this.Flow([statement]);
             return head+$"RETURNS {type} AS BEGIN\nDECLARE {result} {type};\n{this.declarations}{this.lines}RETURN {result}\nEND";
         }
@@ -126,7 +130,8 @@ internal sealed partial class MySqlReader{
         if(this.routine.Signature.IsFunction){throw Refuse($"関数の変数 {name} へ、長さを超えうる文字を入れています。元の DB ではエラーになりますが、同じエラーを出せません。");}
         var temporary=this.Temporary("nvarchar(max)");
         this.Line($"SET {temporary}={text.Sql};");
-        this.Line($"IF DATALENGTH(RTRIM({temporary}))/2>{Text(target.Length!.Value)} THROW 50000,{Literal($"Data too long for column '{name}'")},1;");
+        // varchar の変数では、はみ出した分が空白だけでもエラーになる。char は、後ろの空白を先に消してある。
+        this.Line($"IF DATALENGTH({temporary})/2>{Text(target.Length!.Value)} THROW 50000,{Literal($"Data too long for column '{name}'")},1;");
         this.Line($"SET {target.Sql}={temporary};");
     }
     private readonly Dictionary<string,MySqlColumnType> types=new(StringComparer.OrdinalIgnoreCase);
