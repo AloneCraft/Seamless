@@ -134,11 +134,14 @@ internal sealed partial class CSharpEmitter(bool tableRoutine=false,bool offerIm
                 if(shape==RowShape.Natural){operand=RowShape.Natural;}
                 else if(set.All){operand=RowShape.Rows;}
                 var left=this.Query(set.Left,build,context,branch*2+1,operand,returned);
-                var right=this.Query(set.Right,build,context,branch*2+2,operand,returned);
+                // 重なりを除く演算の右側は、そのまま返す並びではない。
+                var right=this.Query(set.Right,build,context,branch*2+2,operand,returned&&operand==RowShape.Rows);
                 if(operand!=RowShape.Rows){return $"{left}.{set.Operation}({right})";}
                 return this.Shaped($"{Enumerable}.Concat({this.ConcatInput(set.Left,left,returned)},{this.ConcatInput(set.Right,right,returned)})",shape);
             }
             case BoundSelect select:
+                // DISTINCT は、重なりを残す並びの中でも、自分の行の重なりを除く。
+                if(select.Distinct){shape=RowShape.Set;}
                 if(!select.Distinct&&shape!=RowShape.Natural&&AppContext.TryGetSwitch(SqlViewTranslator.CorrelatedIntegerCountSwitch,out var compareCount)
                     &&compareCount&&this.TryProjectCorrelatedIntegerCount(select,context,branch,build) is{} counted){
                     return this.Shaped(counted,shape);
