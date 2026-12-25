@@ -70,4 +70,5 @@ SQL Server を使う試験は、使った版と本体の照合順序を結果に
 | `CSharpPassesTheAccessCheck` | 不要 | 保存した C# が、公開前の DB アクセスの検査を通る |
 | `ReturnedSqlGivesTheSameAnswers` | 要る | C# から戻した T-SQL が、書く手続きも含めて答えと同じ |
 | `TableNumbersAreTheSameAfterReturning` | 要る | 本物の表への `SET IDENTITY_INSERT` が、T-SQL へ戻しても同じ番号とエラーになる |
+| `SequencesAreTheSameAfterReturning` | 要る | `NEXT VALUE FOR` が、T-SQL へ戻しても同じ番号とエラーになる。変換しない形は、理由を出して断る |
 | `UpdateWithTwoValuesStops` | 要る | 入れる値が2つに食い違う `UPDATE … FROM` が、戻した T-SQL ではエラーで止まる |

@@ -230,6 +230,8 @@ internal sealed partial class SqlServerWriter{
                 // 取り除く文字を指定した TRIM だけは、書き方が違う。
                 return name=="TRIM"&&args.Length==3?"TRIM("+args[2]+" FROM "+args[1]+")":name+"("+string.Join(",",args.Skip(1))+")";
             case "Keyword" when expression.Operands is [NativeConstantExpression{Value:string word}]&&Regex.IsMatch(word,@"\A[a-z_]+\z",RegexOptions.CultureInvariant):return word;
+            case "NextValue" when expression.Operands is [NativeConstantExpression{Value:string schema},NativeConstantExpression{Value:string sequence}]:
+                return "NEXT VALUE FOR "+this.Relation(schema,sequence);
             case "GlobalVariable" when expression.Operands is [NativeConstantExpression{Value:"TRANCOUNT" or "ROWCOUNT" or "ERROR" or "IDENTITY"} variable]:return "@@"+variable.Value;
             case "DecimalLiteral" when expression.Operands is [NativeConstantExpression{Value:decimal}]:return args[0]+".";
             case "BinaryLiteral" when expression.Operands is [NativeConstantExpression{Value:string bytes}]&&Regex.IsMatch(bytes,@"\A([0-9A-Fa-f]{2})*\z",RegexOptions.CultureInvariant):return "0x"+bytes;

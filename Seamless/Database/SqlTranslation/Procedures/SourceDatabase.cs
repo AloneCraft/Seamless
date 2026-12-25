@@ -28,6 +28,10 @@ internal sealed class SourceDatabase(DatabaseCatalog catalog){
                 &&column is{ComputedDefinition:null,IsSynthetic:false,Type:{IsNullable:false,SqlTypeName:"tinyint" or "smallint" or "int" or "bigint"}}))
             ?[..columns.Select(static column=>column.Name)]:null;
 
+    /// <summary>番号を出す順序。無ければ null。</summary>
+    internal SqlSequenceDefinition? Sequence(string schema,string name)=>
+        catalog.ImportedSqlSequences?.FirstOrDefault(item=>comparer.Equals(item.Schema,schema)&&comparer.Equals(item.Name,name));
+
     /// <summary>番号を自動で付ける列か。</summary>
     internal bool IsNumbered(CatalogRelation relation,string column)=>
         !this.tables.TryGetValue(Key(relation.Schema,relation.Name),out var table)||table.Columns.Any(item=>comparer.Equals(item.Name,column)&&item.IsIdentity);

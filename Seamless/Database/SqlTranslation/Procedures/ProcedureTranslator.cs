@@ -80,7 +80,7 @@ internal sealed partial class ProcedureTranslator{
             ["@@ROWCOUNT"]=new BoundLiteral($"(int?){Window}.LastRowCount",SqlTypeRules.Int),
             ["@@ERROR"]=new BoundLiteral($"(int?){Window}.LastErrorNumber",SqlTypeRules.Int)
         };
-        this.binder=new(catalog,variables:this.variables,useDefaultSession:false,procedureFunctions:this.state){AllowTop=true,StatementSession=Clock,WorkTable=this.FindWorkTable};
+        this.binder=new(catalog,variables:this.variables,useDefaultSession:false,procedureFunctions:this.state){AllowTop=true,StatementSession=Clock,WorkTable=this.FindWorkTable,Sequence=this.NextNumber};
         this.emitter=new(){ReservedNames=this.identifiers,TextRules=catalog.TextRules};
 
         static BoundLiteral State(string member,SqlTypeDescriptor type)=>new(Window+"."+member,type);
@@ -367,6 +367,7 @@ internal sealed partial class ProcedureTranslator{
         this.Block(statement is BeginEndBlockStatement{StatementList:{} block} and not BeginEndAtomicBlockStatement?block.Statements:[statement],position.Inner);
 
     private bool Statement(TSqlStatement statement,Position position){
+        this.CheckSequences(statement);
         this.ReadClock(statement);
         if(position.Lines&&statement is not(BeginEndBlockStatement or TryCatchStatement or DeclareVariableStatement or PrintStatement)){
             this.Line($"{Window}.Line={statement.StartLine.ToString(CultureInfo.InvariantCulture)};");

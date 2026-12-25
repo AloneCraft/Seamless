@@ -858,6 +858,8 @@ public sealed partial class NativeDatabaseCompiler{
                 case ConditionalAccessExpressionSyntax{Expression:var error,WhenNotNull:MemberBindingExpressionSyntax field} when this.IsWindowMember(error,"Error"):
                     return field.Name.Identifier.ValueText is "Number" or "Severity" or "State" or "Procedure" or "Line" or "Message"
                         ?new NativeSqlOperator("Error"+field.Name.Identifier.ValueText,[]):throw Unexpected(field);
+                case InvocationExpressionSyntax number when this.WindowCall(number) is{Name:"NextValue",Arguments:[var schema,var sequence]}:
+                    return new NativeSqlOperator("NextValue",[new NativeConstantExpression(this.TextOf(schema.Expression)),new NativeConstantExpression(this.TextOf(sequence.Expression))]);
                 case InvocationExpressionSyntax call when this.Symbol(call) is IMethodSymbol method:return this.StatementCall(call,method);
                 default:return null;
             }
@@ -876,7 +878,7 @@ public sealed partial class NativeDatabaseCompiler{
             if(inner.IsKind(SyntaxKind.NullLiteralExpression)){return new NativeConstantExpression(null);}
             if(this.Model(cast.Expression).GetTypeInfo(cast.Expression,cancellationToken).Type is not{} source||this.Model(cast.Type).GetTypeInfo(cast.Type,cancellationToken).Type is not{} target){return null;}
             // 結果の行から取り出した値は object で届く。
-            if(source.SpecialType==SpecialType.System_Object&&inner is ElementAccessExpressionSyntax){return this.Expression(cast.Expression);}
+            if(source.SpecialType==SpecialType.System_Object&&(inner is ElementAccessExpressionSyntax||inner is InvocationExpressionSyntax number&&this.WindowCall(number) is{Name:"NextValue"})){return this.Expression(cast.Expression);}
             var (from,to)=(UnwrapNullable(source).SpecialType,UnwrapNullable(target).SpecialType);
             if(from==to||Numeric(from) is null||Numeric(to) is not{} type){return null;}
             if(to==SpecialType.System_Decimal){return from is SpecialType.System_Single or SpecialType.System_Double?throw Unexpected(cast):null;}

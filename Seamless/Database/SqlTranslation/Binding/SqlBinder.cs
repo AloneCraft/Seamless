@@ -20,6 +20,8 @@ internal sealed partial class SqlBinder(TranslationCatalog catalog,string xmlNam
     internal string? StatementSession{get;init;}
     /// <summary>手続きの中だけの表を、@ か # の付いた名前から探す。使えない名前なら例外にする。</summary>
     internal Func<string,TableReference,(CatalogRelation Relation,string Source)>? WorkTable{get;init;}
+    /// <summary>手続きの NEXT VALUE FOR を式にする。null なら使えない。</summary>
+    internal Func<NextValueForExpression,BoundExpression>? Sequence{get;init;}
     private CatalogRelation? recursiveRelation;
     private string? recursiveSource;
     // WITH で付けた名前と、いま見える数。再帰の名前は、自分より前の名前からは見えない。
