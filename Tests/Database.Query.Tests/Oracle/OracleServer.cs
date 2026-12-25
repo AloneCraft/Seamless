@@ -210,7 +210,16 @@ internal sealed class OracleServer:IAsyncDisposable{
 
     // ---- sqlplus とのやり取り ----
     // 長い文は、1行に入る長さに切って渡す。
-    private static string Assign(string statement)=>string.Concat(statement.Chunk(300).Select(static part=>"text:=text||TO_NCLOB(UTL_I18N.RAW_TO_NCHAR(HEXTORAW('"+Convert.ToHexString(Encoding.BigEndianUnicode.GetBytes(part))+"'),'AL16UTF16'));\n"));
+    private static string Assign(string statement)=>string.Concat(Pieces(statement).Select(static part=>"text:=text||TO_NCLOB(UTL_I18N.RAW_TO_NCHAR(HEXTORAW('"+Convert.ToHexString(Encoding.BigEndianUnicode.GetBytes(part))+"'),'AL16UTF16'));\n"));
+    // 2つの符号で書く文字(絵文字など)の間では切らない。片方だけを足すと、Oracle は別の文字(U+FFFD)に変える。
+    private static IEnumerable<string> Pieces(string statement){
+        for(var start=0;start<statement.Length;){
+            var length=Math.Min(300,statement.Length-start);
+            if(start+length<statement.Length&&char.IsHighSurrogate(statement[start+length-1])&&char.IsLowSurrogate(statement[start+length])){length--;}
+            yield return statement.Substring(start,length);
+            start+=length;
+        }
+    }
     private const string caught="EXCEPTION WHEN OTHERS THEN DBMS_OUTPUT.PUT_LINE('E|'||SQLCODE||'|'||RAWTOHEX(UTL_I18N.STRING_TO_RAW(TO_NCHAR(SQLERRM),'AL16UTF16')));\nEND;\n/";
     internal async Task Execute(string statement){
         try{_=await this.Block("DECLARE text NCLOB; BEGIN\n"+Assign(statement)+"EXECUTE IMMEDIATE TO_CLOB(text);\n"+caught);}

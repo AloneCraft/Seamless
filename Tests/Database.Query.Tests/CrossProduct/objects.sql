@@ -757,7 +757,6 @@ SELECT City FROM dbo.Customers UNION SELECT City FROM dbo.Orders
 GO
 -- @UnionAllRows 集合
 -- 重なりを残す。
--- differs: ビューの一番外側の UNION ALL は、C# では重なった行を1行にする。設計書の「行の重複と戻り値の型」で直すと決めた。実装はまだ
 CREATE VIEW dbo.UnionAllRows AS
 SELECT City FROM dbo.Customers UNION ALL SELECT City FROM dbo.Orders
 GO
@@ -1678,6 +1677,109 @@ BEGIN
     SET NOCOUNT ON;
     MERGE dbo.Work AS t USING(VALUES(1,N'two'),(2,N'one')) AS s(Id,Code) ON t.Id=s.Id
         WHEN MATCHED THEN UPDATE SET Code=s.Code;
+END
+GO
+-- @MergeNarrowed 照合して書く
+-- 相手が2つあっても、WHEN の条件を通るのが1つなら、エラーにならない。
+CREATE PROCEDURE dbo.MergeNarrowed AS
+BEGIN
+    SET NOCOUNT ON;
+    DECLARE @n int;
+    MERGE dbo.Work AS t USING(VALUES(2,7),(2,8),(3,1)) AS s(Id,Stock) ON t.Id=s.Id
+        WHEN MATCHED AND s.Stock>7 THEN UPDATE SET Stock=s.Stock;
+    SET @n=@@ROWCOUNT;
+    SELECT @n AS Changed;
+END
+GO
+-- @MergeMovesKeys 照合して書く
+-- 主キーを入れ替える。ほかの表から参照されている行も動かせる。
+CREATE PROCEDURE dbo.MergeMovesKeys AS
+BEGIN
+    SET NOCOUNT ON;
+    DECLARE @n int;
+    MERGE dbo.Work AS t USING(VALUES(1,2),(2,1)) AS s(Id,NewId) ON t.Id=s.Id
+        WHEN MATCHED THEN UPDATE SET Id=s.NewId;
+    SET @n=@@ROWCOUNT;
+    SELECT @n AS Changed;
+END
+GO
+-- @MergeBreaks 照合して書く
+-- 制約に違反すると、同じ文のほかの書き込みも残らない。1 は同じ行を2つ足す、2 は一意、3 は検査、4 は外部キー。
+-- calls: [{"kind": "1"}, {"kind": "2"}, {"kind": "3"}, {"kind": "4"}]
+CREATE PROCEDURE dbo.MergeBreaks @kind int AS
+BEGIN
+    SET NOCOUNT ON;
+    DECLARE @n int;
+    MERGE dbo.Work AS t USING(SELECT Id,Code,Stock FROM (VALUES(1,2,N'two',30),(1,8,N'x',1),(1,8,N'x',1),(2,2,N'two',30),(2,9,N'one',1),(3,2,N'two',30),(3,9,N'y',-1),(4,2,N'two',30)) AS a(Kind,Id,Code,Stock) WHERE Kind=@kind) AS s ON t.Id=s.Id
+        WHEN MATCHED THEN UPDATE SET Stock=s.Stock
+        WHEN NOT MATCHED THEN INSERT(Id,Code,Stock) VALUES(s.Id,s.Code,s.Stock)
+        WHEN NOT MATCHED BY SOURCE AND @kind=4 THEN DELETE;
+    SET @n=@@ROWCOUNT;
+    SELECT @n AS Changed;
+END
+GO
+-- @MergeNulls 照合して書く
+-- NULL どうしは合わないので、行を足す。
+CREATE PROCEDURE dbo.MergeNulls AS
+BEGIN
+    SET NOCOUNT ON;
+    DECLARE @n int;
+    MERGE dbo.Work AS t USING(VALUES(4,CAST(NULL AS decimal(9,2))),(5,10.50)) AS s(Id,Amount) ON t.Amount=s.Amount
+        WHEN MATCHED THEN UPDATE SET Stock=50
+        WHEN NOT MATCHED THEN INSERT(Id,Code,Amount,Stock) VALUES(s.Id,CONCAT(N'n',s.Id),s.Amount,1);
+    SET @n=@@ROWCOUNT;
+    SELECT @n AS Changed;
+END
+GO
+-- @MergeGrouped 照合して書く
+-- 相手をほかの表からまとめて作る。値は、直す行の今の値と相手の値の両方から求める。
+CREATE PROCEDURE dbo.MergeGrouped AS
+BEGIN
+    SET NOCOUNT ON;
+    DECLARE @n int;
+    MERGE dbo.Work AS t USING(SELECT CustomerId,SUM(Total) AS Total,COUNT(*) AS N FROM dbo.Orders WHERE CustomerId IS NOT NULL GROUP BY CustomerId) AS s ON t.Id=s.CustomerId
+        WHEN MATCHED THEN UPDATE SET Amount=s.Total,Stock=t.Stock+s.N
+        WHEN NOT MATCHED THEN INSERT(Id,Code,Amount,Stock) VALUES(s.CustomerId,N'new',s.Total,s.N);
+    SET @n=@@ROWCOUNT;
+    SELECT @n AS Changed;
+END
+GO
+-- @MergeSameTable 照合して書く
+-- 書く表を相手にも読む。相手の行は、書く前の行のままになる。
+CREATE PROCEDURE dbo.MergeSameTable AS
+BEGIN
+    SET NOCOUNT ON;
+    DECLARE @n int;
+    MERGE dbo.Work AS t USING(SELECT Id+1 AS Id,Stock FROM dbo.Work) AS s ON t.Id=s.Id
+        WHEN MATCHED THEN UPDATE SET Stock=t.Stock*10+s.Stock
+        WHEN NOT MATCHED THEN INSERT(Id,Code,Stock) VALUES(s.Id,N'last',s.Stock);
+    SET @n=@@ROWCOUNT;
+    SELECT @n AS Changed;
+END
+GO
+-- @MergeLeftOver 照合して書く
+-- 相手に無い行だけを、条件を付けて直す。相手が0行のときも動く。どれにも合わない行は変わらない。
+-- calls: [{"id": "2"}, {"id": "0"}, {"id": null}]
+CREATE PROCEDURE dbo.MergeLeftOver @id int AS
+BEGIN
+    SET NOCOUNT ON;
+    DECLARE @n int;
+    MERGE dbo.Work AS t USING(SELECT Id FROM dbo.Orders WHERE Id=@id) AS s ON t.Id=s.Id
+        WHEN NOT MATCHED BY SOURCE AND t.Stock<5 THEN UPDATE SET Stock=t.Stock+100;
+    SET @n=@@ROWCOUNT;
+    SELECT @n AS Changed;
+END
+GO
+-- @MergeNothing 照合して書く
+-- 書く行が無ければ、行数は0になる。
+CREATE PROCEDURE dbo.MergeNothing AS
+BEGIN
+    SET NOCOUNT ON;
+    DECLARE @n int;
+    MERGE dbo.Work AS t USING(SELECT Id FROM dbo.Orders WHERE Id>3) AS s ON t.Id=s.Id
+        WHEN MATCHED THEN DELETE;
+    SET @n=@@ROWCOUNT;
+    SELECT @n AS Changed;
 END
 GO
 -- @CursorWritesOther 行ごとの繰り返し

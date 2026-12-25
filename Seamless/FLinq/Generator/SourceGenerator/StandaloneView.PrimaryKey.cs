@@ -154,7 +154,7 @@ public sealed partial class FLinqIncrementalGenerator{
         型 is INamedTypeSymbol{OriginalDefinition.SpecialType:SpecialType.System_Nullable_T} nullable?nullable.TypeArguments[0]:型;
 
     private static bool 単独クエリの主キー探索を書き出す(IMethodSymbol 対象クエリ,IParameterSymbol 読取元,Compilation コンパイル,
-        string 本文,CancellationToken 取消トークン,out string 書き換えた本文){
+        string 本文,string? 論理段階の式,CancellationToken 取消トークン,out string 書き換えた本文){
         書き換えた本文=本文;
         if(対象クエリ.AssociatedSymbol?.DeclaringSyntaxReferences.FirstOrDefault()?.GetSyntax(取消トークン)
                 is not PropertyDeclarationSyntax{ExpressionBody.Expression:InvocationExpressionSyntax projection}||
@@ -167,7 +167,8 @@ public sealed partial class FLinqIncrementalGenerator{
             return false;
         }
         var model=コンパイル.GetSemanticModel(projection.SyntaxTree);
-        if(model.GetSymbolInfo(projection,取消トークン).Symbol is not IMethodSymbol projectMethod||!SetCallLowering.IsSqlProjection(projectMethod)||
+        if(model.GetSymbolInfo(projection,取消トークン).Symbol is not IMethodSymbol projectMethod||
+            !SetCallLowering.IsSqlProjection(projectMethod)&&!行を残す射影か(projectMethod)||
             model.GetSymbolInfo(where,取消トークン).Symbol is not IMethodSymbol{Name:"Where"} whereMethod||
             whereMethod.ContainingType.ToDisplayString()!="Seamless.Linq.Set"||
             model.GetSymbolInfo(table,取消トークン).Symbol is not IPropertySymbol{
@@ -197,12 +198,32 @@ public sealed partial class FLinqIncrementalGenerator{
         if(SyntaxFactory.ParseStatement("{\n"+本文+"\n}",options:projection.SyntaxTree.Options as CSharpParseOptions)
                 is not BlockSyntax{Statements.Count:2} generated||
             generated.Statements[0] is not LocalDeclarationStatementSyntax{Declaration.Variables.Count:1} rows||
-            generated.Statements[1] is not ReturnStatementSyntax{Expression:{} output}||
-            WithoutParentheses(output) is not InvocationExpressionSyntax{ArgumentList.Arguments.Count:2} call||
-            call.Expression.ToString()!="global::"+SQL投影の型名+".ProjectRows"||
-            call.ArgumentList.Arguments[0].Expression is not IdentifierNameSyntax input||
-            input.Identifier.ValueText!=rows.Declaration.Variables[0].Identifier.ValueText){
+            generated.Statements[1] is not ReturnStatementSyntax{Expression:{} output}){
             return false;
+        }
+        InvocationExpressionSyntax? call;
+        ExpressionSyntax input;
+        if(行を残す射影か(projectMethod)){
+            // Enumerable.Select の射影は展開した列挙子の中へ溶けるので、型を完全な名前で書いた論理段階の式から射影を取り出す。
+            if(WithoutParentheses(output) is not IdentifierNameSyntax result||result.Identifier.ValueText!=rows.Declaration.Variables[0].Identifier.ValueText||
+                論理段階の式 is null||
+                WithoutParentheses(SyntaxFactory.ParseExpression(論理段階の式,options:projection.SyntaxTree.Options)) is not InvocationExpressionSyntax{
+                    Expression:MemberAccessExpressionSyntax{Name.Identifier.ValueText:"Select",Expression:var filteredRows},ArgumentList.Arguments:{Count:1} selector}||
+                WithoutParentheses(filteredRows) is not InvocationExpressionSyntax{
+                    Expression:MemberAccessExpressionSyntax{Name.Identifier.ValueText:"Where"},ArgumentList.Arguments.Count:1}){
+                return false;
+            }
+            var types=string.Join(",",projectMethod.TypeArguments.Select(static type=>type.ToDisplayString(完全修飾形式)));
+            call=(InvocationExpressionSyntax)SyntaxFactory.ParseExpression($"global::System.Linq.Enumerable.Select<{types}>(rows,{selector[0]})",options:projection.SyntaxTree.Options);
+            input=call.ArgumentList.Arguments[0].Expression;
+        }else{
+            call=WithoutParentheses(output) as InvocationExpressionSyntax;
+            if(call is not{ArgumentList.Arguments.Count:2}||call.Expression.ToString()!="global::"+SQL投影の型名+".ProjectRows"||
+                call.ArgumentList.Arguments[0].Expression is not IdentifierNameSyntax projected||
+                projected.Identifier.ValueText!=rows.Declaration.Variables[0].Identifier.ValueText){
+                return false;
+            }
+            input=projected;
         }
         var sourceTokens=source.DescendantTokens().Select(static token=>token.ValueText).ToArray();
         var tableReads=rows.DescendantNodes().OfType<MemberAccessExpressionSyntax>()
@@ -243,6 +264,12 @@ public sealed partial class FLinqIncrementalGenerator{
             """;
         return true;
     }
+
+    // System.Linq.Enumerable.Select のうち、行だけを受け取る形(行番号を受け取る形は主キーで引くと番号が変わる)。
+    private static bool 行を残す射影か(IMethodSymbol 射影)=>
+        (射影.ReducedFrom??射影) is{Name:"Select",TypeParameters.Length:2,Parameters:{Length:2} parameters} definition&&
+        definition.ContainingType.ToDisplayString()=="System.Linq.Enumerable"&&
+        parameters[1].Type is INamedTypeSymbol{TypeArguments.Length:2};
 
     private static ExpressionSyntax WithoutParentheses(ExpressionSyntax expression){
         while(expression is ParenthesizedExpressionSyntax parentheses){expression=parentheses.Expression;}

@@ -5968,8 +5968,7 @@
             ]
           }
         }
-      ],
-      "differs": "ビューの一番外側の UNION ALL は、C# では重なった行を1行にする。設計書の「行の重複と戻り値の型」で直すと決めた。実装はまだ"
+      ]
     },
     {
       "name": "IntersectRows",
@@ -12044,6 +12043,606 @@
         }
       ],
       "refused": "ROUTINE_SQL_SERVER_RESTORE C# に変換できない処理があるため、取り込みません。理由: 4 行目: MERGE は、まだ変換できません。 含まれる処理: 行の変更。"
+    },
+    {
+      "name": "MergeNarrowed",
+      "group": "照合して書く",
+      "kind": "procedure",
+      "note": "相手が2つあっても、WHEN の条件を通るのが1つなら、エラーにならない。",
+      "calls": [
+        {
+          "answer": {
+            "results": [
+              {
+                "columns": [
+                  {
+                    "name": "Changed",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": true
+                  }
+                ],
+                "ordered": false,
+                "rows": [
+                  ["1"]
+                ]
+              }
+            ],
+            "returned": "0",
+            "openTransactions": "0",
+            "tables": {
+              "Work": [
+                ["1","one","10.5","5"],
+                ["2","two",null,"8"],
+                ["3","three","0.01","0"]
+              ],
+              "Journal": [
+                ["1","1","first"]
+              ]
+            }
+          }
+        }
+      ],
+      "refused": "ROUTINE_SQL_SERVER_RESTORE C# に変換できない処理があるため、取り込みません。理由: 5 行目: MERGE は、まだ変換できません。 含まれる処理: 行の変更。"
+    },
+    {
+      "name": "MergeMovesKeys",
+      "group": "照合して書く",
+      "kind": "procedure",
+      "note": "主キーを入れ替える。ほかの表から参照されている行も動かせる。",
+      "calls": [
+        {
+          "answer": {
+            "results": [
+              {
+                "columns": [
+                  {
+                    "name": "Changed",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": true
+                  }
+                ],
+                "ordered": false,
+                "rows": [
+                  ["2"]
+                ]
+              }
+            ],
+            "returned": "0",
+            "openTransactions": "0",
+            "tables": {
+              "Work": [
+                ["1","two",null,"3"],
+                ["2","one","10.5","5"],
+                ["3","three","0.01","0"]
+              ],
+              "Journal": [
+                ["1","1","first"]
+              ]
+            }
+          }
+        }
+      ],
+      "refused": "ROUTINE_SQL_SERVER_RESTORE C# に変換できない処理があるため、取り込みません。理由: 5 行目: MERGE は、まだ変換できません。 含まれる処理: 行の変更。"
+    },
+    {
+      "name": "MergeBreaks",
+      "group": "照合して書く",
+      "kind": "procedure",
+      "note": "制約に違反すると、同じ文のほかの書き込みも残らない。1 は同じ行を2つ足す、2 は一意、3 は検査、4 は外部キー。",
+      "calls": [
+        {
+          "arguments": {
+            "kind": "1"
+          },
+          "answer": {
+            "results": [
+              {
+                "columns": [
+                  {
+                    "name": "Changed",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": true
+                  }
+                ],
+                "ordered": false,
+                "rows": [
+                  ["0"]
+                ]
+              }
+            ],
+            "returned": "-4",
+            "error": {
+              "kind": "duplicate",
+              "number": 2627
+            },
+            "openTransactions": "0",
+            "tables": {
+              "Work": [
+                ["1","one","10.5","5"],
+                ["2","two",null,"3"],
+                ["3","three","0.01","0"]
+              ],
+              "Journal": [
+                ["1","1","first"]
+              ]
+            }
+          },
+          "stopped": {
+            "results": [],
+            "error": {
+              "kind": "duplicate",
+              "number": 2627
+            },
+            "openTransactions": "0",
+            "tables": {
+              "Work": [
+                ["1","one","10.5","5"],
+                ["2","two",null,"3"],
+                ["3","three","0.01","0"]
+              ],
+              "Journal": [
+                ["1","1","first"]
+              ]
+            }
+          }
+        },
+        {
+          "arguments": {
+            "kind": "2"
+          },
+          "answer": {
+            "results": [
+              {
+                "columns": [
+                  {
+                    "name": "Changed",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": true
+                  }
+                ],
+                "ordered": false,
+                "rows": [
+                  ["0"]
+                ]
+              }
+            ],
+            "returned": "-4",
+            "error": {
+              "kind": "duplicate",
+              "number": 2627
+            },
+            "openTransactions": "0",
+            "tables": {
+              "Work": [
+                ["1","one","10.5","5"],
+                ["2","two",null,"3"],
+                ["3","three","0.01","0"]
+              ],
+              "Journal": [
+                ["1","1","first"]
+              ]
+            }
+          },
+          "stopped": {
+            "results": [],
+            "error": {
+              "kind": "duplicate",
+              "number": 2627
+            },
+            "openTransactions": "0",
+            "tables": {
+              "Work": [
+                ["1","one","10.5","5"],
+                ["2","two",null,"3"],
+                ["3","three","0.01","0"]
+              ],
+              "Journal": [
+                ["1","1","first"]
+              ]
+            }
+          }
+        },
+        {
+          "arguments": {
+            "kind": "3"
+          },
+          "answer": {
+            "results": [
+              {
+                "columns": [
+                  {
+                    "name": "Changed",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": true
+                  }
+                ],
+                "ordered": false,
+                "rows": [
+                  ["0"]
+                ]
+              }
+            ],
+            "returned": "-6",
+            "error": {
+              "kind": "check",
+              "number": 547
+            },
+            "openTransactions": "0",
+            "tables": {
+              "Work": [
+                ["1","one","10.5","5"],
+                ["2","two",null,"3"],
+                ["3","three","0.01","0"]
+              ],
+              "Journal": [
+                ["1","1","first"]
+              ]
+            }
+          },
+          "stopped": {
+            "results": [],
+            "error": {
+              "kind": "check",
+              "number": 547
+            },
+            "openTransactions": "0",
+            "tables": {
+              "Work": [
+                ["1","one","10.5","5"],
+                ["2","two",null,"3"],
+                ["3","three","0.01","0"]
+              ],
+              "Journal": [
+                ["1","1","first"]
+              ]
+            }
+          }
+        },
+        {
+          "arguments": {
+            "kind": "4"
+          },
+          "answer": {
+            "results": [
+              {
+                "columns": [
+                  {
+                    "name": "Changed",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": true
+                  }
+                ],
+                "ordered": false,
+                "rows": [
+                  ["0"]
+                ]
+              }
+            ],
+            "returned": "-6",
+            "error": {
+              "kind": "foreignKey",
+              "number": 547
+            },
+            "openTransactions": "0",
+            "tables": {
+              "Work": [
+                ["1","one","10.5","5"],
+                ["2","two",null,"3"],
+                ["3","three","0.01","0"]
+              ],
+              "Journal": [
+                ["1","1","first"]
+              ]
+            }
+          },
+          "stopped": {
+            "results": [],
+            "error": {
+              "kind": "foreignKey",
+              "number": 547
+            },
+            "openTransactions": "0",
+            "tables": {
+              "Work": [
+                ["1","one","10.5","5"],
+                ["2","two",null,"3"],
+                ["3","three","0.01","0"]
+              ],
+              "Journal": [
+                ["1","1","first"]
+              ]
+            }
+          }
+        }
+      ],
+      "refused": "ROUTINE_SQL_SERVER_RESTORE C# に変換できない処理があるため、取り込みません。理由: 5 行目: MERGE は、まだ変換できません。 含まれる処理: 行の変更。"
+    },
+    {
+      "name": "MergeNulls",
+      "group": "照合して書く",
+      "kind": "procedure",
+      "note": "NULL どうしは合わないので、行を足す。",
+      "calls": [
+        {
+          "answer": {
+            "results": [
+              {
+                "columns": [
+                  {
+                    "name": "Changed",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": true
+                  }
+                ],
+                "ordered": false,
+                "rows": [
+                  ["2"]
+                ]
+              }
+            ],
+            "returned": "0",
+            "openTransactions": "0",
+            "tables": {
+              "Work": [
+                ["1","one","10.5","50"],
+                ["2","two",null,"3"],
+                ["3","three","0.01","0"],
+                ["4","n4",null,"1"]
+              ],
+              "Journal": [
+                ["1","1","first"]
+              ]
+            }
+          }
+        }
+      ],
+      "refused": "ROUTINE_SQL_SERVER_RESTORE C# に変換できない処理があるため、取り込みません。理由: 5 行目: MERGE は、まだ変換できません。 含まれる処理: 行の変更。"
+    },
+    {
+      "name": "MergeGrouped",
+      "group": "照合して書く",
+      "kind": "procedure",
+      "note": "相手をほかの表からまとめて作る。値は、直す行の今の値と相手の値の両方から求める。",
+      "calls": [
+        {
+          "answer": {
+            "results": [
+              {
+                "columns": [
+                  {
+                    "name": "Changed",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": true
+                  }
+                ],
+                "ordered": false,
+                "rows": [
+                  ["3"]
+                ]
+              }
+            ],
+            "returned": "0",
+            "openTransactions": "0",
+            "tables": {
+              "Work": [
+                ["1","one","350.5","7"],
+                ["2","two","100","5"],
+                ["3","three","0.01","0"],
+                ["9","new","75.25","1"]
+              ],
+              "Journal": [
+                ["1","1","first"]
+              ]
+            }
+          }
+        }
+      ],
+      "refused": "ROUTINE_SQL_SERVER_RESTORE C# に変換できない処理があるため、取り込みません。理由: 5 行目: MERGE は、まだ変換できません。 含まれる処理: 行の変更。"
+    },
+    {
+      "name": "MergeSameTable",
+      "group": "照合して書く",
+      "kind": "procedure",
+      "note": "書く表を相手にも読む。相手の行は、書く前の行のままになる。",
+      "calls": [
+        {
+          "answer": {
+            "results": [
+              {
+                "columns": [
+                  {
+                    "name": "Changed",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": true
+                  }
+                ],
+                "ordered": false,
+                "rows": [
+                  ["3"]
+                ]
+              }
+            ],
+            "returned": "0",
+            "openTransactions": "0",
+            "tables": {
+              "Work": [
+                ["1","one","10.5","5"],
+                ["2","two",null,"35"],
+                ["3","three","0.01","3"],
+                ["4","last",null,"0"]
+              ],
+              "Journal": [
+                ["1","1","first"]
+              ]
+            }
+          }
+        }
+      ],
+      "refused": "ROUTINE_SQL_SERVER_RESTORE C# に変換できない処理があるため、取り込みません。理由: 5 行目: MERGE は、まだ変換できません。 含まれる処理: 行の変更。"
+    },
+    {
+      "name": "MergeLeftOver",
+      "group": "照合して書く",
+      "kind": "procedure",
+      "note": "相手に無い行だけを、条件を付けて直す。相手が0行のときも動く。どれにも合わない行は変わらない。",
+      "calls": [
+        {
+          "arguments": {
+            "id": "2"
+          },
+          "answer": {
+            "results": [
+              {
+                "columns": [
+                  {
+                    "name": "Changed",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": true
+                  }
+                ],
+                "ordered": false,
+                "rows": [
+                  ["1"]
+                ]
+              }
+            ],
+            "returned": "0",
+            "openTransactions": "0",
+            "tables": {
+              "Work": [
+                ["1","one","10.5","5"],
+                ["2","two",null,"3"],
+                ["3","three","0.01","100"]
+              ],
+              "Journal": [
+                ["1","1","first"]
+              ]
+            }
+          }
+        },
+        {
+          "arguments": {
+            "id": "0"
+          },
+          "answer": {
+            "results": [
+              {
+                "columns": [
+                  {
+                    "name": "Changed",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": true
+                  }
+                ],
+                "ordered": false,
+                "rows": [
+                  ["2"]
+                ]
+              }
+            ],
+            "returned": "0",
+            "openTransactions": "0",
+            "tables": {
+              "Work": [
+                ["1","one","10.5","5"],
+                ["2","two",null,"103"],
+                ["3","three","0.01","100"]
+              ],
+              "Journal": [
+                ["1","1","first"]
+              ]
+            }
+          }
+        },
+        {
+          "arguments": {
+            "id": null
+          },
+          "answer": {
+            "results": [
+              {
+                "columns": [
+                  {
+                    "name": "Changed",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": true
+                  }
+                ],
+                "ordered": false,
+                "rows": [
+                  ["2"]
+                ]
+              }
+            ],
+            "returned": "0",
+            "openTransactions": "0",
+            "tables": {
+              "Work": [
+                ["1","one","10.5","5"],
+                ["2","two",null,"103"],
+                ["3","three","0.01","100"]
+              ],
+              "Journal": [
+                ["1","1","first"]
+              ]
+            }
+          }
+        }
+      ],
+      "refused": "ROUTINE_SQL_SERVER_RESTORE C# に変換できない処理があるため、取り込みません。理由: 5 行目: MERGE は、まだ変換できません。 含まれる処理: 行の変更。"
+    },
+    {
+      "name": "MergeNothing",
+      "group": "照合して書く",
+      "kind": "procedure",
+      "note": "書く行が無ければ、行数は0になる。",
+      "calls": [
+        {
+          "answer": {
+            "results": [
+              {
+                "columns": [
+                  {
+                    "name": "Changed",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": true
+                  }
+                ],
+                "ordered": false,
+                "rows": [
+                  ["0"]
+                ]
+              }
+            ],
+            "returned": "0",
+            "openTransactions": "0",
+            "tables": {
+              "Work": [
+                ["1","one","10.5","5"],
+                ["2","two",null,"3"],
+                ["3","three","0.01","0"]
+              ],
+              "Journal": [
+                ["1","1","first"]
+              ]
+            }
+          }
+        }
+      ],
+      "refused": "ROUTINE_SQL_SERVER_RESTORE C# に変換できない処理があるため、取り込みません。理由: 5 行目: MERGE は、まだ変換できません。 含まれる処理: 行の変更。"
     },
     {
       "name": "CursorWritesOther",

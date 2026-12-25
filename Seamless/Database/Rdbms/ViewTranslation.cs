@@ -14,6 +14,7 @@ public sealed record ViewTranslationColumn(string Name,string CSharpName,Databas
 /// </summary>
 public sealed record ViewTranslationRelation(string Schema,string Name,string Access,string RowType,IReadOnlyList<ViewTranslationColumn> Columns,bool IsView){
     internal (string Column,string KeyType)? IntegralPrimaryKey{get;init;}
+    internal IReadOnlyList<string> PrimaryKey{get;init;}=[];
 }
 
 /// <summary>訳すビュー1つ。</summary>
@@ -117,6 +118,8 @@ internal sealed record TranslatedScalarFunction(string? Body,string? Diagnostic,
 internal sealed record TranslatedTableFunction(string? Body,string? Diagnostic){
     /// <summary>訳した後に列の型が変わったときの、新しい型。</summary>
     internal IReadOnlyList<DatabaseType>? ColumnTypes{get;init;}
+    /// <summary>行が重ならないと証明できて、ISet を返す形。</summary>
+    internal bool ReturnsUniqueRows{get;init;}
     /// <summary>1つの SELECT ではなく、文を順に実行して行を作る形。</summary>
     internal bool HasStatements{get;init;}
     /// <summary>SQL Server の指定。1つの SELECT の関数だけが持つ。</summary>

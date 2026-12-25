@@ -52,8 +52,7 @@ internal sealed partial class PgBinder(TranslationCatalog catalog,PgSyntax synta
 
     // ---- 問い合わせ ----
     /// <summary>一番外側の問い合わせを読み、結果の列をその型にする。</summary>
-    /// <param name="keepDuplicates">SQL で読むときに、同じ値の行を元と同じ数だけ返すか。</param>
-    internal BoundQuery Query(Pg.SelectStmt select,IReadOnlyList<PgType> columns,bool keepDuplicates){
+    internal BoundQuery Query(Pg.SelectStmt select,IReadOnlyList<PgType> columns){
         var query=this.Bind(select,null,outermost:true);
         var actual=this.types[query];
         if(actual.Length!=columns.Count){throw this.Unsupported(-1,"結果の列の数が、目録の列の数と違います。");}
@@ -63,8 +62,7 @@ internal sealed partial class PgBinder(TranslationCatalog catalog,PgSyntax synta
                 throw this.Unsupported(-1,$"{index+1}番目の列の型を、元の DB と同じに決められません。元は {columns[index]}、読み取った式は {actual[index]} です。");
             }
         }
-        // C# を書く部品は、一番外側の UNION ALL と GROUP BY の同じ値の行を1つにまとめる。派生表の行は、1つずつ別の行のまま残る。
-        return keepDuplicates&&(query is BoundSetQuery{All:true}||query is BoundSelect{Distinct:false} grouped&&HiddenKeys(grouped).Any())?this.Wrap(query):query;
+        return query;
     }
     /// <summary>行を返す関数の中身。結果の列を、宣言した型へ直す。</summary>
     internal BoundSelect Rows(Pg.SelectStmt select,IReadOnlyList<PgType> columns){
@@ -107,7 +105,6 @@ internal sealed partial class PgBinder(TranslationCatalog catalog,PgSyntax synta
         var node=value??Only(select)??Subquery(select);
         return this.Plain(this.Cast(this.Value(node,new BoundScope(null)),target,-1).Expression);
     }
-    private static IEnumerable<BoundExpression> HiddenKeys(BoundSelect select)=>select.GroupBy.Where(key=>!select.SelectItems.Any(item=>item.Expression==key));
     // 問い合わせの全部の列を、派生表から読む形にする。
     private BoundSelect Wrap(BoundQuery query){
         var scope=new BoundScope(null);
@@ -389,14 +386,9 @@ internal sealed partial class PgBinder(TranslationCatalog catalog,PgSyntax synta
     }
     private BoundDerivedFrom Derived(BoundQuery query,string alias,string[] names,BoundScope scope){
         var types=this.types[query].ToList();
-        // GROUP BY の組は、選んだ列が同じでも別々の行になる。組の鍵も持たせて、1つにまとまらないようにする。
-        if(query is BoundSelect{Distinct:false} grouped){
-            foreach(var key in HiddenKeys(grouped).ToArray()){grouped.SelectItems.Add(new("",key));}
-        }
-        SqlTypeDescriptor[] descriptors=[..query.Items.Select((item,index)=>index<types.Count?types[index].Descriptor:item.Expression.Type)];
-        var identity=!BoundTree.IsSetLike(query);
+        SqlTypeDescriptor[] descriptors=[..types.Select(static type=>type.Descriptor)];
+        var identity=RowRepetition.CanMark(query);
         var relation=new CatalogRelation("",alias,"",CSharpEmitter.TupleType(descriptors,identity),
-            // 隠した列は、名前では選べない。
             [..types.Select((type,index)=>new CatalogColumn(index<names.Length?names[index]:query.Items[index].Name,$"Item{index+1}",type.Descriptor,true))]){InternalValues=true};
         var row=new RowBinding(scope,alias,relation);
         this.derived[row]=types;

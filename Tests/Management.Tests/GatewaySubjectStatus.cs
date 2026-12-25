@@ -272,7 +272,7 @@ public sealed class GatewaySubjectStatus{
                 using var document=JsonDocument.Parse(await File.ReadAllTextAsync(ready,token));
                 var record=document.RootElement;
                 Assert.Equal(process.Id,record.GetProperty("Pid").GetInt32());
-                Assert.Equal(created,record.GetProperty("CreatedUtc").GetDateTime());
+                ProcessStartTime.AssertSame(created,record.GetProperty("CreatedUtc").GetDateTime());
                 Assert.True(record.GetProperty("NativeAuthenticated").GetBoolean());
                 Assert.Equal(JsonValueKind.Null,record.GetProperty("TdsPort").ValueKind);
                 await verify(record,token);

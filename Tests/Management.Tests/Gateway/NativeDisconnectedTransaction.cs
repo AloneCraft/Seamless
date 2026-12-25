@@ -11,7 +11,7 @@ public sealed class NativeDisconnectedTransaction{
     private const string Fingerprint="disconnected-transaction-v1";
     [Fact,Trait("Category","Integration")]
     public async Task AbruptDisconnectRollsBackAndReleasesTheKey(){
-        var root=Environment.GetEnvironmentVariable("SEAMLESS_TEST_DATA_ROOT");if(string.IsNullOrWhiteSpace(root)||!Path.IsPathFullyQualified(root)||!(root.StartsWith("D:\\",StringComparison.OrdinalIgnoreCase)||root.StartsWith("F:\\",StringComparison.OrdinalIgnoreCase))){throw new InvalidOperationException("An absolute D: or F: test root is required.");}
+        var root=Environment.GetEnvironmentVariable("SEAMLESS_TEST_DATA_ROOT");if(string.IsNullOrWhiteSpace(root)||!Path.IsPathFullyQualified(root)||(OperatingSystem.IsWindows()&&!(root.StartsWith("D:\\",StringComparison.OrdinalIgnoreCase)||root.StartsWith("F:\\",StringComparison.OrdinalIgnoreCase)))){throw new InvalidOperationException("An absolute D: or F: test root is required.");}
         var path=Path.Combine(root,"native-disconnect-"+Guid.NewGuid().ToString("N"));
         var options=DatabaseContainerOptions.OnStorage(path) with{IndexSize=128,PageSize=4096,SegmentSize=1<<20,MemorySize=1<<20,TemporaryDirectory=Path.Combine(path,"scratch")};
         using var database=new RuntimeSqlGeneratedRoot(options);var registry=new DatabaseRegistry();registry.Register("fixture",new InProcessDatabaseAdapter(database),schemaFingerprint:Fingerprint);var module=new Module();

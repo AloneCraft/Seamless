@@ -73,13 +73,19 @@ namespace MultiProjectTemplate.Server {
             var registry = new DatabaseRegistry(transactions: null);
             registry.Register(databaseName, new InProcessDatabaseAdapter(database), schemaFingerprint: schemaFingerprint);
 
+            // SDB010 は、DB を握った処理を外部の API へ渡すのを止める規則。
+            // 手続きの登録と受け口への登録は DB を受け取る製品の入口なので、この2か所だけ止める。
+#pragma warning disable SDB010
             var module = new ItemQueriesModule(context => new ItemQueriesImplementation(database));
+#pragma warning restore SDB010
             var definitions = module.Describe(schemaFingerprint).ToArray();
             var assemblyVersion = typeof(INativeQueryModule).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion.Split('+')[0] ?? "0.0.0";
             var manifest = new NativeModuleManifest("ItemQueries", "", "", "", assemblyVersion, definitions);
 
             using var server = new NativeQueryServer(registry, port);
+#pragma warning disable SDB010
             server.Register(manifest, module, assemblyVersion);
+#pragma warning restore SDB010
             server.Start();
 
             Console.WriteLine($"Seamless Native RPC Server listening on 127.0.0.1:{server.Port} (Database: {databaseName})");
