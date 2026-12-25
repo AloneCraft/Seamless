@@ -711,9 +711,8 @@ public sealed class ExternalMySqlDefinitions(ITestOutputHelper output){
         private static string Kind(MySqlException error)=>(error.Number,error.SqlState) switch{
             (1062,_)=>"同じ値",(1451 or 1452 or 3819,_)=>"制約",(1048,_)=>"NULL",(1406 or 1265,_)=>"長すぎる",(1365,_)=>"0で割る",(1264 or 1690 or 1441 or 3020,_)=>"範囲の外",(1172 or 1339,_) or (_,"45000")=>"利用者",_=>error.Number+" "+error.Message
         };
-        // 関数の中のエラーは、番号が 50000 になり、文に理由が付く。
-        internal static string Failure(int number,string message)=>number==50000&&message.StartsWith("Generated routine execution failed: ",StringComparison.Ordinal)&&(
-            message.Contains("overflow",StringComparison.Ordinal)||message.Contains("un-representable DateTime",StringComparison.Ordinal)?"範囲の外":message.Contains("divide by zero",StringComparison.Ordinal)?"0で割る":null) is{} reason||number==50000&&message.StartsWith("Data too long",StringComparison.Ordinal)&&(reason="長すぎる") is not null?"エラー "+reason:Kind(number) is var kind&&int.TryParse(kind,out _)||number>=50000?$"エラー {kind} {message}":"エラー "+kind;
+        internal static string Failure(int number,string message)=>number==50000&&message.StartsWith("Data too long",StringComparison.Ordinal)?"エラー 長すぎる"
+            :Kind(number) is var kind&&int.TryParse(kind,out _)||number>=50000?$"エラー {kind} {message}":"エラー "+kind;
         /// <summary>T-SQL を流し、結果の表を順に返す。失敗したら、エラーの種類と文を返す。</summary>
         internal string Run(string sql){
             try{

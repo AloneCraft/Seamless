@@ -130,14 +130,8 @@ public sealed partial class SqlExecutionEngine{
                     var trigger=query.Data[SqlServer.SqlServerTriggerProgram.TriggerFailureName] as string;
                     var triggerLine=query.Data[SqlServer.SqlServerTriggerProgram.TriggerFailureLine] as int?;
                     return Create(query.Message,query.Number,query.ProcedureState,query.ProcedureSeverity,query.StopsBatch,query.TriggerInformation,trigger,triggerLine);
-                case SqlFunctionException function:return Create(function.Message,function.Number,function.State,function.Severity);
-                case DivideByZeroException:return Create("Divide by zero error encountered.",8134);
-                case OverflowException:return Create("Arithmetic overflow error.",8115);
-                case ArgumentOutOfRangeException range when SqlScalarConversion.IsDateOverflow(range):
-                    return Create("Adding a value to a 'datetime' column caused an overflow.",517);
-                case FormatException:return Create("Conversion failed.",245);
                 case TableCheckException:return Create(error.Message,547);
-                default:return null;
+                default:return SqlQueryException.FromCalculation(error) is{} known?Create(known.Message,known.Number,known.ProcedureState,known.ProcedureSeverity):null;
             }
 
             SqlQueryException Create(string message,int number,int? state=null,int? severity=null,bool stops=false,IReadOnlyList<string>? notices=null,
