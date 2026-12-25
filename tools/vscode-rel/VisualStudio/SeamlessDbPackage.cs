@@ -51,7 +51,12 @@ public sealed class SeamlessDbPackage:AsyncPackage{
         SolutionEvents.OnAfterOpenFolder+=(_,__)=>this.ShowForSolution();
         SolutionEvents.OnAfterCloseSolution+=(_,__)=>this.shownRoot=null;
         SolutionEvents.OnAfterCloseFolder+=(_,__)=>this.shownRoot=null;
-        // パッケージは、最初のソリューションを開いた後に読み込まれる。その分はここで出す。
+    }
+    // パッケージは、最初のソリューションを開いた後に読み込まれる。その分はここで出す。
+    // 画面を作る処理は InitializeAsync の終わりを待つので、InitializeAsync の中で出すと待ち合って止まる。
+    protected override async Task OnAfterPackageLoadedAsync(CancellationToken cancellationToken){
+        await base.OnAfterPackageLoadedAsync(cancellationToken);
+        await this.JoinableTaskFactory.SwitchToMainThreadAsync(cancellationToken);
         this.WaitForProjects();
         this.ShowForSolution();
     }
