@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Data.Common;
 using System.IO;
 using System.Linq;
 using System.Text;
@@ -119,7 +120,19 @@ internal sealed class SeamlessDbAppBridge:IDisposable{
         }
         return parameters;
     }
-    private JObject Registered(JObject connection)=>new JObject{["provider"]="SqlServer",["connectionString"]=this.host.ConnectionString(connection.Value<int>("registered"))};
+    private JObject Registered(JObject connection){
+        // Server は、パスワードの入った接続文字列を断る。保存されているパスワードは、別の項目に分けて渡す。
+        var text=new DbConnectionStringBuilder{ConnectionString=this.host.ConnectionString(connection.Value<int>("registered"))};
+        var result=new JObject{["provider"]="SqlServer"};
+        foreach(var name in new[]{"Password","Pwd"}){
+            if(text.TryGetValue(name,out var password)){
+                result["password"]=(string)password;
+                text.Remove(name);
+            }
+        }
+        result["connectionString"]=text.ConnectionString;
+        return result;
+    }
     private JToken Host(string action,JObject parameters){
         string Text(string name)=>parameters.Value<string>(name)??"";
         switch(action){

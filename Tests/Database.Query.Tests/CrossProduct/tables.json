@@ -123,6 +123,33 @@
       {"name":"WorkId","type":"int","sqlServer":"int"},
       {"name":"Note","type":"string","sqlServer":"nvarchar(20)","nullable":true}],
      "rows":[
-      ["1","1","first"]]}
+      ["1","1","first"]]},
+    {"name":"Signs","primaryKey":["Id"],"columns":[
+      {"name":"Id","type":"int","sqlServer":"int"},
+      {"name":"Plain","type":"string","sqlServer":"nvarchar(10)","nullable":true,"collation":"Latin1_General_100_CI_AS"},
+      {"name":"Whole","type":"string","sqlServer":"nvarchar(10)","nullable":true,"collation":"Latin1_General_100_CI_AS_SC"}],
+     "rows":[
+      ["1","\u304C","\u304C"],
+      ["2","\u304B\u3099","\u304B\u3099"],
+      ["3","\u304B","\u304B"],
+      ["4","\u304C\u304D","\u304C\u304D"],
+      ["5","\u304B\u3099\u304D","\u304B\u3099\u304D"],
+      ["6","\u00E9","\u00E9"],
+      ["7","e\u0301","e\u0301"],
+      ["8","e","e"],
+      ["9","😀","😀"],
+      ["10","a😀b","a😀b"],
+      ["11","ab","ab"],
+      ["12",null,null]]}
+  ],
+  "tableTypes":[
+    {"name":"StockItems","primaryKey":["Id"],"columns":[
+      {"name":"Id","type":"int","sqlServer":"int"},
+      {"name":"Stock","type":"int","sqlServer":"int"}],
+     "rows":[]}
+  ],
+  "sets":[
+    {"name":"TextsWithoutEmpty","note":"文字の表から、空の文字列の行を除く。NULL の行は残す","table":"Texts","without":["4"]},
+    {"name":"TextsRequired","note":"文字の列が NULL を許さず、空の文字列の行がある。NULL の行は無い","table":"Texts","without":["6"],"required":["Name","Code","Fixed","Exact"]}
   ]
 }

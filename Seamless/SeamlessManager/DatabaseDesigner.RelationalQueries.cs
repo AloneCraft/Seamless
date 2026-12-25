@@ -82,7 +82,7 @@ public static partial class DatabaseDesigner{
         if(calls.Count(call=>IsCall(model,call,"Seamless.Linq.Set","JoinPairs"))>1){
             reasons.Add("3表以上の等値結合の変換が未対応です。");
         }
-        if(expression.DescendantNodesAndSelf().OfType<ConstantPatternSyntax>().Any(pattern=>pattern.Expression.IsKind(SyntaxKind.NullLiteralExpression))){
+        if(expression.DescendantNodesAndSelf().OfType<ExpressionSyntax>().Any(test=>NullTestedValue(test) is not null)){
             reasons.Add("NULL 判定を補助リレーションの行の有無に置き換える変換が未対応です。");
         }
         if(reasons.Count>0){return string.Join(" ",reasons);}
@@ -93,13 +93,23 @@ public static partial class DatabaseDesigner{
         if(query.Member is not IMethodSymbol{Parameters.Length:0}||ValueType(query.Result)?.SpecialType!=SpecialType.System_DateTime){return null;}
         while(Unparenthesize(expression) is InvocationExpressionSyntax wrapper&&IsCall(model,wrapper,SqlFunctions+"SqlTemporal","ToDateTime")&&
             wrapper.ArgumentList.Arguments is [var inner]){expression=inner.Expression;}
+        if(ProjectionColumn(model,expression) is ObjectCreationExpressionSyntax{Initializer:null,ArgumentList.Arguments:[var yearPart,var monthPart,var dayPart]} created&&
+            model.GetTypeInfo(created).Type?.SpecialType==SpecialType.System_DateTime&&
+            model.GetConstantValue(yearPart.Expression) is{HasValue:true,Value:int year and >=1753 and <=9999}&&
+            model.GetConstantValue(monthPart.Expression) is{HasValue:true,Value:int month and >=1 and <=12}&&
+            model.GetConstantValue(dayPart.Expression) is{HasValue:true,Value:int day and >=1}&&day<=DateTime.DaysInMonth(year,month)){
+            return FixedDate(new(year,month,day));
+        }
         if(Unparenthesize(expression) is not InvocationExpressionSyntax conversion||!IsCall(model,conversion,SqlFunctions+"ConversionFunctions","StringToDateTime")||
             conversion.ArgumentList.Arguments is not [var session,var value,var style]||
             model.GetSymbolInfo(session.Expression).Symbol is not{} member||member.Name!="Default"||member.ContainingType.ToDisplayString()!=SqlFunctions+"SqlSession"||
             model.GetConstantValue(style.Expression) is not{HasValue:true,Value:112}||
             model.GetConstantValue(value.Expression) is not{HasValue:true,Value:string date}||
             !DateTime.TryParseExact(date,"yyyyMMdd",CultureInfo.InvariantCulture,DateTimeStyles.None,out var parsed)||parsed<new DateTime(1753,1,1)){return null;}
-        return new([FormattableString.Invariant($"System.DateTime {RelName(query.Member.Name)}() = System.DateTime({parsed.Year}, {parsed.Month}, {parsed.Day})")],
+        return FixedDate(parsed);
+
+        ConvertedQuery FixedDate(DateTime value)=>new(
+            [FormattableString.Invariant($"System.DateTime {RelName(query.Member.Name)}() = System.DateTime({value.Year}, {value.Month}, {value.Day})")],
             ["固定の日付を NULL なしのスカラー値として返す"]);
     }
 
@@ -157,7 +167,7 @@ public static partial class DatabaseDesigner{
             collated.Expression is MemberAccessExpressionSyntax{Expression:InvocationExpressionSyntax get}&&IsCall(model,get,SqlFunctions+"SqlCollation","Get")&&
             get.ArgumentList.Arguments is [var sqlName]&&model.GetConstantValue(sqlName.Expression) is{HasValue:true,Value:string value}&&
             collated.ArgumentList.Arguments is [var inner]){collation=value;key=inner.Expression;}
-        if(AccessParts(Unparenthesize(key)) is not [var keyVariable,var column]||keyVariable!=lambda.Parameter.Identifier.ValueText){return null;}
+        if(AccessParts(WithoutTextConversion(model,key)) is not [var keyVariable,var column]||keyVariable!=lambda.Parameter.Identifier.ValueText){return null;}
         var columns=table.RetainedColumns.ToHashSet(StringComparer.Ordinal);
         if(!columns.Contains(column)){return null;}
         return new(name,columns,column,collation,table.KeyColumns);
@@ -186,9 +196,8 @@ public static partial class DatabaseDesigner{
             model.GetConstantValue(equal.Right) is{HasValue:true,Value:true}){
             test=Unparenthesize(equal.Left);
         }
-        if(test is not IsPatternExpressionSyntax{Pattern:ConstantPatternSyntax pattern} check||
-            !pattern.Expression.IsKind(SyntaxKind.NullLiteralExpression)){return null;}
-        var checkedValue=Unparenthesize(check.Expression);
+        if(NullTestedValue(test) is not{} checkedValue){return null;}
+        checkedValue=Unparenthesize(checkedValue);
         if(checkedValue is InvocationExpressionSyntax from&&IsCall(model,from,SqlFunctions+"SqlTemporal","FromDateOnly")&&
             from.ArgumentList.Arguments is [var date]){
             checkedValue=date.Expression;
@@ -293,6 +302,12 @@ public static partial class DatabaseDesigner{
         return (input,column);
     }
 
+    private static ExpressionSyntax? NullTestedValue(ExpressionSyntax test)=>test switch{
+        IsPatternExpressionSyntax{Pattern:ConstantPatternSyntax pattern} check when pattern.Expression.IsKind(SyntaxKind.NullLiteralExpression)=>check.Expression,
+        BinaryExpressionSyntax equal when equal.IsKind(SyntaxKind.EqualsExpression)&&equal.Right.IsKind(SyntaxKind.NullLiteralExpression)=>equal.Left,
+        _=>null
+    };
+
     private static ExpressionSyntax WithoutDateOnlyRoundTrip(SemanticModel model,ExpressionSyntax expression){
         if(Unparenthesize(expression) is InvocationExpressionSyntax to&&IsCall(model,to,SqlFunctions+"SqlTemporal","ToDateOnly")&&
             to.ArgumentList.Arguments is [var inner]&&Unparenthesize(inner.Expression) is InvocationExpressionSyntax from&&
@@ -308,10 +323,23 @@ public static partial class DatabaseDesigner{
             var before=ValueType(model.GetTypeInfo(cast.Expression).Type);
             var after=ValueType(model.GetTypeInfo(cast).Type);
             if(before is null||after is null||(!SymbolEqualityComparer.Default.Equals(before,after)&&
-                !(before.ToDisplayString()=="Seamless.Database.SqlServer.Types.Bit"&&after.SpecialType==SpecialType.System_Boolean))){return null;}
+                !(before.ToDisplayString()=="Seamless.Database.SqlServer.Types.Bit"&&after.SpecialType==SpecialType.System_Boolean)&&
+                !(IsFixedDecimal(before)&&after.SpecialType==SpecialType.System_Decimal))){return null;}
             expression=Unparenthesize(cast.Expression);
         }
-        return expression;
+        return WithoutTextConversion(model,expression);
+    }
+
+    // 変換先の列は文字列なので、長さを決めた文字から文字列への変換は要らない。
+    private static ExpressionSyntax WithoutTextConversion(SemanticModel model,ExpressionSyntax expression){
+        expression=Unparenthesize(expression);
+        var source=expression switch{
+            InvocationExpressionSyntax{ArgumentList.Arguments.Count:0,Expression:MemberAccessExpressionSyntax{Name.Identifier.ValueText:"ToString"} member}=>member.Expression,
+            ConditionalAccessExpressionSyntax{WhenNotNull:InvocationExpressionSyntax{ArgumentList.Arguments.Count:0,
+                Expression:MemberBindingExpressionSyntax{Name.Identifier.ValueText:"ToString"}}} access=>access.Expression,
+            _=>null
+        };
+        return source is not null&&IsFixedText(ValueType(model.GetTypeInfo(source).Type))?Unparenthesize(source):expression;
     }
 
     private static ITypeSymbol? ValueType(ITypeSymbol? type)=>type is INamedTypeSymbol named&&named.OriginalDefinition.SpecialType==SpecialType.System_Nullable_T

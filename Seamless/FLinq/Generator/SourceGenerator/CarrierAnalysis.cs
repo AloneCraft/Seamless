@@ -83,9 +83,18 @@ internal static class CarrierAnalysis {
         if(!SatisfiesLiftPolicy(shape,rewriter.ResolvedCounts,policy)) {
             return false;
         }
+        // 1つの式にまとめると、両方のラムダが宣言する同じ名前の変数(パターンの変数・out var)が重なる。
+        if(DeclaresSameLocalTwice(lifted)) {
+            return false;
+        }
         referencedProducerParameters=CollectParameterReferences(lifted,GetLambdaParameterNames(producer));
         liftedBody=lifted;
         return true;
+    }
+    private static bool DeclaresSameLocalTwice(ExpressionSyntax expression) {
+        var names=new HashSet<string>(StringComparer.Ordinal);
+        return expression.DescendantNodesAndSelf(static node => node is not AnonymousFunctionExpressionSyntax)
+            .OfType<SingleVariableDesignationSyntax>().Any(designation => !names.Add(designation.Identifier.ValueText));
     }
     // carrier メンバごとの引き戻し回数を Tier 規則に照らす。
     private static bool SatisfiesLiftPolicy(CarrierShape shape,IReadOnlyDictionary<LeafCarrierShape,int> counts,LiftPolicy policy) {
@@ -433,7 +442,12 @@ internal static class CarrierAnalysis {
         public override SyntaxNode? VisitIdentifierName(IdentifierNameSyntax node) {
             // タプルの要素名 (x:x,t:-x) の x: や匿名型のメンバー名 new{x=…} は参照ではない。引数名と同じでも置き換えない
             // (置き換えると、後段の CarrierAccessRewriter が要素名を式に置き換えて型が合わず、生成器が例外で止まった)。
-            if(node.Parent is NameColonSyntax or NameEqualsSyntax) {
+            // メンバーアクセスの右側 Name.Name と、初期化子の左辺 new Row{Name=…} も同じ。
+            if(node.Parent is NameColonSyntax or NameEqualsSyntax
+                ||node.Parent is MemberAccessExpressionSyntax member&&member.Name==node
+                ||node.Parent is MemberBindingExpressionSyntax
+                ||node.Parent is AssignmentExpressionSyntax{Parent:InitializerExpressionSyntax initializer} assignment&&assignment.Left==node
+                    &&initializer.Kind() is SyntaxKind.ObjectInitializerExpression or SyntaxKind.WithInitializerExpression) {
                 return node;
             }
             if(string.Equals(node.Identifier.ValueText,from,StringComparison.Ordinal)) {
@@ -527,7 +541,9 @@ internal static class CarrierAnalysis {
         expression=Strip(expression);
         if(expression is IdentifierNameSyntax or GenericNameSyntax or QualifiedNameSyntax or AliasQualifiedNameSyntax
             or LiteralExpressionSyntax or ThisExpressionSyntax or BaseExpressionSyntax
-            or MemberAccessExpressionSyntax or InvocationExpressionSyntax or ElementAccessExpressionSyntax) {
+            or MemberAccessExpressionSyntax or InvocationExpressionSyntax or ElementAccessExpressionSyntax
+            // ?. の続き(.Name や [0])は、かっこで囲むと式にならない。
+            or MemberBindingExpressionSyntax or ElementBindingExpressionSyntax) {
             return expression;
         }
         return SyntaxFactory.ParenthesizedExpression(expression);

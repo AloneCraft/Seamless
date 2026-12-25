@@ -4,10 +4,11 @@
 
 | ファイル | 中身 | 作り方 |
 |---|---|---|
-| `tables.json` | 表の定義と行 | 手で書く |
+| `tables.json` | 表の定義と行。`tableTypes` は、表の形の引数に使う表の型（行は無い） | 手で書く |
 | `objects.sql` | 元の定義（SQL Server のビュー・関数・手続き）と、呼び方 | 手で書く |
 | `CSharp/*.cs.txt` | 元の定義を変換した、素直な C# の全文 | 自動 |
 | `answers.json` | 期待する答え。答えを作った SQL Server の版と照合順序は、先頭の `madeBy` | 自動 |
+| `answers.組の名前.json`、`CSharp/組の名前/` | 表を変えた組の答えと C#（下の「表を変えた組」） | 自動 |
 
 ## 別の製品で使う手順
 
@@ -18,6 +19,19 @@
 
 作れない形は、理由を出して断った物として別に数える。合格に入れない。
 
+## 表を変えた組
+
+空の文字列と NULL を分けられない製品（Oracle）のために、文字の表 `Texts` だけを変えた組を2つ足してある。`tables.json` の `sets` に、元の組との違いだけを書く。元の組と答えは変わらない。
+
+| 組 | 違い | C# |
+|---|---|---|
+| `TextsWithoutEmpty` | 空の文字列の行（Id 4）が無い。空白1つの行（Id 5）と NULL の行（Id 6）はある | 表の形が同じなので、元の組と同じ |
+| `TextsRequired` | 文字の4列が NULL を許さない（C# では `string`）。NULL の行（Id 6）が無く、空の文字列の行はある | `CSharp/TextsRequired/` |
+
+- 使うときは、`Tables`・`CSharp`・`Answers` に組の名前を渡す。渡さなければ元の組。
+- 答えがあるのは、`Texts` を直接か、別の定義を通して読む定義だけ。C# には、ほかの定義も入っている。
+- 決まった空の文字（`N''`）や、結果が空になる計算（`LEFT(Name,0)`、空白だけの文字の `TRIM` など）は、どちらの組にも残る。
+
 ## 値の書き方
 
 - 値はすべて文字。`null` は NULL で、空の文字 `""` とは別。形は列の `type` で決まる（`CrossValue` が読み書きする）。
@@ -27,22 +41,32 @@
 ## 答えの読み方
 
 - `ordered` が `false` の結果は、行の順番を問わない（文字の順に並べて保存してある）。重なった行の数は問う。
-- `error.kind` がエラーの種類で、これを比べる。`error.number` は SQL Server の番号で、比べない。種類は `divideByZero`・`overflow`・`duplicate`・`check`・`foreignKey`・`notNull`・`tooLong`・`conversion`・`manyRows`・`user`。
+- `error.kind` がエラーの種類で、これを比べる。`error.number` は SQL Server の番号で、比べない。種類は `divideByZero`・`overflow`・`duplicate`・`check`・`foreignKey`・`notNull`・`tooLong`・`conversion`・`manyRows`・`mergeTwice`（`MERGE` が1つの行を2回直す）・`recursionLimit`（再帰が上限を超える）・`rowLimit`（`TOP` の件数が NULL）・`user`。
 - 失敗したときは、それまでに返した行を比べない。手続きが終わった後の表の行と、開いたままの取引の数は比べる。
 - 手続きの戻り値 `returned` の負の数（`-4`、`-6` など）は、手続きの中で失敗があったときに SQL Server が決める値なので、比べない。
 - 手続きの `stopped` は、最初のエラーで止めたときの答え。SQL Server はエラーの後も次の文へ進むが、C# はそこで止まる。C# と別の製品は `stopped` に合わせる。無ければ `answer` と同じ。
 - `differs` は、SQL Server と C# で答えが違うと分かっている理由。
+- `refused` は、C# へまだ変換できない理由。答えだけがあり、C# は無い。手続き変換の2段目で作る形（一時表、カーソル、`MERGE` など）の答えを、先に用意してある。
+- 表の形の引数は `calls` に書けない。渡さない呼び方（空の表になる）だけを使い、行を渡す形は、ほかの手続きから呼んで確かめる。
 
 ## 答えの作り直し
 
-`tables.json` か `objects.sql` を変えたら作り直す。環境変数 `SEAMLESS_SQLSERVER_TEST_CONNECTION` に接続を入れ、`SEAMLESS_CROSS_PRODUCT_WRITE=1` を付けて `SqlServerGivesTheSameAnswersAgain` を流す。使い捨ての DB を2つ作り、2回の答えが同じときだけ書く。付けなければ、保存した答えと同じかを確かめるだけで、書かない。
+`tables.json` か `objects.sql` を変えたら作り直す。環境変数 `SEAMLESS_SQLSERVER_TEST_CONNECTION` に接続を入れ、`SEAMLESS_CROSS_PRODUCT_WRITE=1` を付けて `SqlServerGivesTheSameAnswersAgain` を流す。表の組も、すべて作り直す。使い捨ての DB を2つ作り、2回の答えが同じときだけ書く。付けなければ、保存した答えと同じかを確かめるだけで、書かない。
+
+見本の一時表の文字の列には、`COLLATE DATABASE_DEFAULT` を付ける。付けないと SQL Server 本体の照合順序になり、答えが環境で変わる。表変数と `SELECT … INTO` の列は DB の照合順序なので、付けなくてよい。
 
 ## 試験（`CrossProductAnswers`）
 
+SQL Server を使う試験は、使った版と本体の照合順序を結果に書く。正解を作ったときと違えば、それも書く。
+
+どの試験も、元の組と、表を変えた組のそれぞれで流す。
+
 | 試験 | SQL Server | 確かめること |
 |---|---|---|
-| `FilesDescribeTheSameCases` | 不要 | 4つのファイルがそろっている |
+| `FilesDescribeTheSameCases` | 不要 | ファイルがそろっている |
 | `CSharpPassesTheAnalyzersUsedWhenPublishing` | 不要 | C# に、公開するときの解析器の指摘が無い |
 | `CSharpGivesTheAnswersOfSqlServer` | 不要 | C# のビュー・関数・読むだけの手続きが、答えと同じ |
 | `SqlServerGivesTheSameAnswersAgain` | 要る | 答えと C# を作り直しても同じ |
+| `CSharpPassesTheAccessCheck` | 不要 | 保存した C# が、公開前の DB アクセスの検査を通る |
 | `ReturnedSqlGivesTheSameAnswers` | 要る | C# から戻した T-SQL が、書く手続きも含めて答えと同じ |
+| `UpdateWithTwoValuesStops` | 要る | 入れる値が2つに食い違う `UPDATE … FROM` が、戻した T-SQL ではエラーで止まる |

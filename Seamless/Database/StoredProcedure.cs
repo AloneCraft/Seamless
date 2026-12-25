@@ -215,7 +215,7 @@ public interface IProcedureExecution:IProcedureOutput{
     /// <summary>重さを指定してエラーを起こす。10 以下は通知だけを出す。</summary>
     void RaiseError(string? message,int severity,int state);
     /// <summary>行を1つの文で挿入する。</summary>
-    int Insert(string schema,string table,string[] columns,IEnumerable<object?[]> rows);
+    int Insert(string schema,string table,string[] columns,[global::Seamless.Linq.UnorderedEnumerable]IEnumerable<object?[]> rows);
     /// <summary>条件に一致する行の列を1つの文で更新する。列名には C# のプロパティ名を指定する。値は更新前の行から求める。</summary>
     int UpdateWhere<TRow>(string schema,string table,Func<TRow,bool> predicate,params (string Property,Func<TRow,object?> Value)[] values);
     /// <summary>行を更新しながら、更新前の行を1行ずつ <paramref name="read"/> へ渡す。変数へ値を取り出すのに使う。</summary>

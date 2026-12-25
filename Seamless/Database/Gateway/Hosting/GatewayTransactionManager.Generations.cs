@@ -164,7 +164,7 @@ public sealed partial class GatewayTransactionManager{
             var binding=methods.GetValueOrDefault((item.Name,routine.Name));
             var entry=new DatabaseRoutineDefinition(item.Name,routine.Name,routine.Definition,routine,routine.Definition is null?binding:null);
             if(routine.Kind==RoutineKind.StoredProcedure&&binding is{IsStub:false}){
-                entry=entry with{Author=AuthorProcedure.BindImported(adapter.Database.GetType(),binding,routine)};
+                entry=entry with{Author=AuthorProcedure.BindImported(adapter.Database.GetType(),binding,routine,definition.SqlOrigin?.Dialect??Query.SqlDialect.SqlServer)};
             }
             if(routine.Kind==RoutineKind.ScalarFunction&&binding is{IsStub:false}){
                 if(binding.RequiresReader){entry=entry with{ScalarReader=ComparisonHost.BindImportedReaderScalar(adapter.Database.GetType(),binding,routine)};}
@@ -178,7 +178,7 @@ public sealed partial class GatewayTransactionManager{
         var viewIds=(schema.ViewIdentities??[]).ToDictionary(view=>(view.Schema.ToUpperInvariant(),view.Name.ToUpperInvariant()));
         var registeredViews=adapter.IncludeNativeViews(name,views,schema.ViewSelects,schema.ViewDependencies)
             .Select(view=>view with{StableObjectId=viewIds.GetValueOrDefault((view.Schema.ToUpperInvariant(),view.Name.ToUpperInvariant()))?.Id}).ToArray();
-        if(definition.SqlOrigin is not null){
+        if(definition.SqlOrigin is{Dialect:Query.SqlDialect.SqlServer}){
             registeredViews=Sql.SystemCatalogEmulator.ValidateImportedViewDefinitions(name,definition.DefaultCollation,
                 this.generationRegistry!.SchemaResolution,adapter.GenerationTableMetadata,registeredViews);
         }

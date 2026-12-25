@@ -15,8 +15,14 @@ internal sealed partial record TextRuleSource(string TypeName,string DatabaseCol
     /// <summary>その照合順序の比べ方を持つ型。</summary>
     public string Of(string collation)=>string.Equals(collation,this.DatabaseCollation,StringComparison.OrdinalIgnoreCase)
         ?this.TypeName:this.TypeName+"."+SqlCollation.Get(collation).Name;
+    /// <summary>2つの文字の大小。結果は 0 と比べる。</summary>
+    public string Compare(string left,string right,SqlCollation collation)=>collation switch{
+        {IsBinary:true}=>$"string.CompareOrdinal({left},{right})",
+        {SeparatesQuotes:true}=>$"{this.Of(collation.Name)}.Compare({left},{right})",
+        _=>$"string.Compare({left},{right},{this.Of(collation.Name)}.Culture,{this.Of(collation.Name)}.Options)"
+    };
 
-    [GeneratedRegex(@"\bTextRules\.(?<name>[A-Za-z0-9]+_\w+)\.Culture\b",RegexOptions.CultureInvariant)]
+    [GeneratedRegex(@"\bTextRules\.(?<name>[A-Za-z0-9]+_\w+)\.(Culture|Compare)\b",RegexOptions.CultureInvariant)]
     private static partial Regex Used{get;}
     /// <summary>生成したコードが使う比べ方の型を作る。使っていなければ null。</summary>
     public static string? Create(string rootNamespace,string? databaseCollation,IEnumerable<string> sources){
@@ -37,10 +43,15 @@ internal sealed partial record TextRuleSource(string TypeName,string DatabaseCol
         void Members(string collation,string indent){
             var rules=SqlCollation.Get(collation);
             if(rules.IsBinary){return;}
+            code.Append($"{indent}public static readonly global::System.Globalization.CultureInfo Culture=global::System.Globalization.CultureInfo.GetCultureInfo(\"{rules.CultureName}\");\n");
+            // 形の違う引用符を区別する比べ方は、CompareOptions では書けない。
+            if(rules.SeparatesQuotes){
+                code.Append($"{indent}public static int Compare(string? left,string? right)=>global::Seamless.Database.SqlServer.Functions.SqlCollation.Get(\"{rules.Name}\").Comparer.Compare(left,right);\n");
+                return;
+            }
             var options=rules.Options==CompareOptions.None?"global::System.Globalization.CompareOptions.None"
                 :string.Join("|",Enum.GetValues<CompareOptions>().Where(value=>value!=CompareOptions.None&&rules.Options.HasFlag(value))
                     .Select(static value=>"global::System.Globalization.CompareOptions."+value));
-            code.Append($"{indent}public static readonly global::System.Globalization.CultureInfo Culture=global::System.Globalization.CultureInfo.GetCultureInfo(\"{rules.CultureName}\");\n");
             code.Append($"{indent}public const global::System.Globalization.CompareOptions Options={options};\n");
         }
     }

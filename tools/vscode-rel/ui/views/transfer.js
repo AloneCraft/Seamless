@@ -1,27 +1,45 @@
 import { 要素, ボタン, 入れ替え, 作業欄, 確認, 数 } from '../dom.js';
 import { 一覧 } from '../grid.js';
 import { IDE } from '../host.js';
-import { 接続の要求 } from '../connection.js';
+import { 接続の形, 接続の要求 } from '../connection.js';
 import { 途中の取り込み } from './home.js';
 
-/** SQL Server への接続の入力。Visual Studio では、登録済みの接続も選べる。元は、前の画面から引き継いだ接続。 */
-export async function 接続欄(変わった, 元) {
-    const 登録 = await IDE('connections');
-    const 選択 = 要素('select', { 'aria-label': '接続', onchange: () => { 手入力.hidden = 選択.value !== ''; 変わった(); } }, 登録.map(({ name }, 位置) => 要素('option', { value: String(位置) }, name)), 要素('option', { value: '' }, '接続先を入力する'));
+/** 相手の DB への接続の入力。Visual Studio では、登録済みの SQL Server の接続も選べる。元は、前の画面から引き継いだ接続。 */
+export async function 接続欄(文脈, 変わった, 元) {
+    const [登録, 製品々] = [await IDE('connections'), await 文脈.要求('externalVendors')];
     const 入力 = (種類, 値 = '') => 要素('input', { type: 種類, value: 値, autocomplete: 'off', oninput: 変わった });
+    const 選択 = 要素('select', { 'aria-label': '接続', onchange: 選び直す }, 登録.map(({ name }, 位置) => 要素('option', { value: String(位置) }, name)), 要素('option', { value: '' }, '接続先を入力する'));
+    const 製品 = 要素('select', { 'aria-label': 'DB の製品', onchange: 選び直す }, 製品々.map(({ id, name }) => 要素('option', { value: id }, name)));
     const サーバー = 入力('text', 元?.server ?? 'localhost');
     const 利用者 = 入力('text', 元?.user);
     const パスワード = 入力('password', 元?.password);
-    const Windows認証 = 要素('input', { type: 'checkbox', checked: 元?.windows ?? true, onchange: () => { SQL認証.hidden = Windows認証.checked; 変わった(); } });
-    const 信頼 = 要素('input', { type: 'checkbox', checked: 元?.trust === true, onchange: 変わった });
-    const SQL認証 = 要素('div.欄', { hidden: Windows認証.checked }, 要素('label', {}, '利用者名'), 利用者, 要素('label', {}, 'パスワード'), パスワード);
-    const 手入力 = 要素('div', { hidden: 登録.length > 0 }, 要素('div.欄', {}, 要素('label', {}, 'SQL Server'), サーバー, 要素('label.全幅', {}, Windows認証, ' Windows 認証'), 要素('label.全幅', {}, 信頼, ' サーバー証明書を信頼する')), SQL認証);
-    const 記録 = () => ({ server: サーバー.value, windows: Windows認証.checked, user: 利用者.value, trust: 信頼.checked });
-    if (元) {
-        選択.value = 元.registered === undefined ? '' : String(元.registered);
+    const Windows認証 = 要素('input', { type: 'checkbox', checked: 元?.windows ?? true, onchange: 選び直す });
+    const Windows認証の欄 = 要素('label.全幅', {}, Windows認証, ' Windows 認証');
+    const 暗号化 = 要素('select', { 'aria-label': '通信の暗号化', onchange: 変わった });
+    const 名前の欄 = 要素('div.欄', {}, 要素('label', {}, '利用者名'), 利用者, 要素('label', {}, 'パスワード'), パスワード);
+    const 手入力 = 要素('div', {}, 要素('div.欄', {}, 要素('label', {}, 'DB の製品'), 製品, 要素('label', {}, 'サーバー'), サーバー, Windows認証の欄, 要素('label', {}, '通信の暗号化'), 暗号化), 名前の欄);
+    const OSで = () => 接続の形[製品.value].Windows認証 && Windows認証.checked;
+    function 映す() {
         手入力.hidden = 選択.value !== '';
+        const { Windows認証: 使える, 暗号化: 選べる } = 接続の形[製品.value];
+        Windows認証の欄.hidden = !使える;
+        名前の欄.hidden = OSで();
+        const 今 = 暗号化.value || 元?.encryption;
+        入れ替え(暗号化, 選べる.map(([値, 文]) => 要素('option', { value: 値 }, 文)));
+        暗号化.value = 選べる.some(([値]) => 値 === 今) ? 今 : 選べる[0][0];
     }
+    function 選び直す() {
+        映す();
+        変わった();
+    }
+    const 記録 = () => ({ provider: 製品.value, server: サーバー.value, windows: OSで(), user: 利用者.value, encryption: 暗号化.value });
+    選択.value = 登録.length > 0 && !(元 && 元.registered === undefined) ? String(元?.registered ?? 0) : '';
+    if (製品々.some(({ id }) => id === 元?.provider)) {
+        製品.value = 元.provider;
+    }
+    映す();
     return {
+        製品々,
         場所: 要素('div', {}, 登録.length > 0 && 要素('div.欄', {}, 要素('label', {}, '接続'), 選択), 手入力),
         読む() {
             if (選択.value !== '') {
@@ -30,7 +48,8 @@ export async function 接続欄(変わった, 元) {
             return 接続の要求({ ...記録(), password: パスワード.value });
         },
         // 次の画面へ引き継ぐ内容。パスワードは、保存する側が落とす。
-        記録: () => 選択.value === '' ? { ...記録(), password: パスワード.value } : { registered: Number(選択.value) }
+        記録: () => 選択.value === '' ? { ...記録(), password: パスワード.value } : { registered: Number(選択.value) },
+        製品の名: () => 選択.value === '' ? 製品.selectedOptions[0].textContent : 'SQL Server'
     };
 }
 const 違いの表 = 項目々 => 一覧([{ 名: '対象', 値: 行 => [行.schema, 行.name, 行.column].filter(Boolean).join('.') }, { 名: '違い', 値: 行 => 行.difference, 組: '折り返し' }, { 名: '対応', 組: '折り返し', 値: 行 => 行.workarounds.map(案 => 案.description).join(' / ') }], 項目々);
@@ -39,7 +58,7 @@ async function 取り込みを描く(場所, 引数, 文脈) {
     const 作業 = 作業欄();
     const 下 = 要素('div');
     const 元 = 要素('select', { 'aria-label': '取り込み元の DB', onchange: () => 入れ替え(下) });
-    const 接続 = await 接続欄(() => { 入れ替え(元); 確かめる.disabled = true; 入れ替え(下); }, 引数.元);
+    const 接続 = await 接続欄(文脈, () => { 入れ替え(元); 確かめる.disabled = true; 入れ替え(下); }, 引数.元);
     const 確かめる = ボタン('内容を確認', 下見);
     確かめる.disabled = true;
     const 案内 = 要素('div');
@@ -70,7 +89,7 @@ async function 取り込みを描く(場所, 引数, 文脈) {
         確かめる.disabled = !元.value;
     }
     入れ替え(入力欄, 接続.場所, 要素('div.道具', {}, ボタン('接続する', 接続する), 元, 確かめる));
-    入れ替え(場所, 要素('p', {}, 'SQL Server の DB を1つ、このソリューションへ取り込みます。'), 案内, 入力欄, 作業.場所, 下);
+    入れ替え(場所, 要素('p', {}, 'ほかの DB を1つ、このソリューションへ取り込みます。'), 案内, 入力欄, 作業.場所, 下);
     async function 下見() {
         const 内容 = { connection: 接続.読む(), sourceDatabase: 元.value };
         const 受けた = await 作業.実行('表とビューを確認しています。', 残り => 文脈.要求('previewSchema', 内容, { ...残り, 長い: true }), { 中止できる: true });
@@ -124,14 +143,16 @@ async function 書き出しを描く(場所, 引数, 文脈) {
     const 作業 = 作業欄();
     const 下 = 要素('div');
     const 消す = () => 入れ替え(下);
-    const 接続 = await 接続欄(消す);
+    const 接続 = await 接続欄(文脈, 消す);
     const 宛先 = 要素('input', { value: DB.name, maxLength: 128, oninput: 消す, 'aria-label': '新しい DB の名前' });
     const 外部 = 要素('div', {}, 接続.場所, 要素('div.欄', {}, 要素('label', {}, '新しい DB の名前'), 宛先));
-    const 方法 = 要素('select', { 'aria-label': '出力方法', onchange: () => { 外部.hidden = 方法.value !== 'db'; 消す(); } }, 要素('option', { value: 'db' }, 'SQL Server の新しい DB へ'), 要素('option', { value: 'file' }, 'SQL ファイルへ'));
+    // SQL の形は製品ごとに違うので、ファイルへ書くときも製品を選ぶ。
+    const 方法 = 要素('select', { 'aria-label': '出力方法', onchange: () => { 外部.hidden = 方法.value !== 'db'; 消す(); } }, 要素('option', { value: 'db' }, '新しい DB へ'),
+        接続.製品々.map(({ id, name }) => 要素('option', { value: id }, `${name} 用の SQL ファイルへ`)));
     const 行も = 要素('input', { type: 'checkbox', checked: true, onchange: 消す });
     入れ替え(場所, 要素('div.欄', {}, 要素('label', {}, '出力方法'), 方法), 外部, 要素('label', {}, 行も, ' 行データも書き出す'), 要素('div.道具', {}, ボタン('内容を確認', 下見)), 作業.場所, 下);
     async function 下見() {
-        const 内容 = { database: DB.name, definitionId: DB.definitionId, version: DB.version, artifactHash: DB.artifactHash, includeRows: 行も.checked, ...(方法.value === 'db' ? { connection: 接続.読む(), destination: 宛先.value.trim() } : {}) };
+        const 内容 = { database: DB.name, definitionId: DB.definitionId, version: DB.version, artifactHash: DB.artifactHash, includeRows: 行も.checked, ...(方法.value === 'db' ? { connection: 接続.読む(), destination: 宛先.value.trim() } : { provider: 方法.value }) };
         const 受けた = await 作業.実行('書き出す内容を確認しています。', 残り => 文脈.要求('previewExport', 内容, { ...残り, 長い: true }), { 中止できる: true });
         if (!受けた) {
             return;
@@ -139,7 +160,7 @@ async function 書き出しを描く(場所, 引数, 文脈) {
         const 了解 = 要素('input', { type: 'checkbox', onchange: () => { 実行.disabled = !了解.checked; } });
         const 実行 = ボタン('書き出す', async () => {
             let outputPath;
-            if (方法.value === 'file') {
+            if (方法.value !== 'db') {
                 outputPath = await IDE('saveFile', { name: DB.name + '.sql', filter: 'SQL', extension: 'sql' });
                 if (!outputPath) {
                     return;
@@ -147,7 +168,7 @@ async function 書き出しを描く(場所, 引数, 文脈) {
             }
             const 済み = await 作業.実行('書き出しています。', 残り => 文脈.要求('export', { request: 内容, previewToken: 受けた.token, confirmOmissions: 受けた.notices.length > 0, outputPath }, { ...残り, 長い: true }), { 中止できる: true });
             if (済み) {
-                入れ替え(下, 要素('p.良好', {}, 済み.scriptPath ? '書き出しました：' + 済み.scriptPath : `SQL Server の ${内容.destination} へ書き出しました。`), !済み.scriptPath && 一覧([{ 名: '表', 値: ([名]) => 名 }, { 名: '行', 値: ([, 値]) => 値 }], Object.entries(済み.rows ?? {})));
+                入れ替え(下, 要素('p.良好', {}, 済み.scriptPath ? '書き出しました：' + 済み.scriptPath : `${接続.製品の名()} の ${内容.destination} へ書き出しました。`), !済み.scriptPath && 一覧([{ 名: '表', 値: ([名]) => 名 }, { 名: '行', 値: ([, 値]) => 値 }], Object.entries(済み.rows ?? {})));
             }
         });
         実行.disabled = !受けた.canExport || 受けた.notices.length > 0;
@@ -159,6 +180,6 @@ async function 書き出しを描く(場所, 引数, 文脈) {
     }
 }
 export const 画面 = {
-    取り込み: { 題: () => 'SQL Server から取り込む', 共通: true, 一つだけ: true, 描く: 取り込みを描く },
+    取り込み: { 題: () => 'ほかの DB から取り込む', 共通: true, 一つだけ: true, 描く: 取り込みを描く },
     書き出し: { 題: () => '書き出し', 描く: 書き出しを描く }
 };

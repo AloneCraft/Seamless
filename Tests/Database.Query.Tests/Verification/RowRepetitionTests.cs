@@ -108,6 +108,13 @@ public sealed class RowRepetitionTests(ITestOutputHelper output){
         ("ReadUnionAll",null,"PROCEDURE AS BEGIN SET NOCOUNT ON; SELECT City FROM dbo.AllCities UNION ALL SELECT City FROM dbo.Orders UNION ALL SELECT City FROM dbo.Customers; END"),
         ("ReadUnionAllByVariable",null,"PROCEDURE AS BEGIN SET NOCOUNT ON; DECLARE @city nvarchar(20); SET @city=N'none'; SELECT City FROM dbo.Orders WHERE City<>@city UNION ALL SELECT City FROM dbo.Customers WHERE City<>@city; END"),
         ("ReadView",null,"PROCEDURE AS BEGIN SET NOCOUNT ON; SELECT City FROM dbo.AllCities WHERE City IS NOT NULL ORDER BY City; END"),
+        // 手続きの中で、その場で全部読む行。GROUP BY の無い集約も、公開前の検査に通ること。
+        ("InsertRepeated",null,"PROCEDURE AS BEGIN SET NOCOUNT ON; DECLARE @t TABLE(City nvarchar(20) NULL); INSERT @t SELECT City FROM dbo.AllCities; INSERT @t SELECT DISTINCT City FROM dbo.AllCities; SELECT City FROM @t; END"),
+        ("InsertCounts",null,"PROCEDURE AS BEGIN SET NOCOUNT ON; DECLARE @t TABLE(N int NULL); INSERT @t SELECT COUNT(*) FROM dbo.AllCities; INSERT @t SELECT COUNT(*) FROM dbo.Orders UNION ALL SELECT COUNT(*) FROM dbo.Orders; INSERT @t SELECT COUNT(*) FROM dbo.Orders UNION SELECT COUNT(*) FROM dbo.Orders; SELECT N FROM @t; END"),
+        ("ReadCountInside",null,"PROCEDURE AS BEGIN SET NOCOUNT ON; SELECT o.City,d.N FROM dbo.OrderCities o CROSS JOIN (SELECT COUNT(*) AS N FROM dbo.AllCities) d; END"),
+        ("InsertCountInside",null,"PROCEDURE AS BEGIN SET NOCOUNT ON; DECLARE @t TABLE(N int NULL); INSERT @t SELECT d.N+1 FROM (SELECT COUNT(*) AS N FROM dbo.AllCities) d; SELECT N FROM @t; END"),
+        ("CursorCount",null,"PROCEDURE AS BEGIN SET NOCOUNT ON; DECLARE @v int,@n int=0; DECLARE c CURSOR LOCAL STATIC FOR SELECT COUNT(*) FROM dbo.AllCities; OPEN c; FETCH NEXT FROM c INTO @v; WHILE @@FETCH_STATUS=0 BEGIN SET @n=@n+@v; FETCH NEXT FROM c INTO @v; END; CLOSE c; DEALLOCATE c; SELECT @n AS N; END"),
+        ("CursorRepeated",null,"PROCEDURE AS BEGIN SET NOCOUNT ON; DECLARE @v int,@n int=0; DECLARE c CURSOR LOCAL STATIC FOR SELECT LEN(City) FROM dbo.AllCities WHERE City IS NOT NULL; OPEN c; FETCH NEXT FROM c INTO @v; WHILE @@FETCH_STATUS=0 BEGIN SET @n=@n+@v; FETCH NEXT FROM c INTO @v; END; CLOSE c; DEALLOCATE c; SELECT @n AS N; END"),
     ];
     private static readonly string[] functionsOfId=["CountAllDistinctOver","RowsOfOrder","GroupsOver","CitiesOf","GroupCounts","CountOver","DistinctInside","Collected"];
 
@@ -130,8 +137,11 @@ public sealed class RowRepetitionTests(ITestOutputHelper output){
         var text=string.Join("\n",generated.Files.Select(static file=>file.Content));
         output.WriteLine(text);
         // 変換を断った定義が混ざっていれば、ここで分かる。
-        Assert.Empty(generated.Compatibility.Where(static issue=>issue.Code!="PROCEDURE_STOPS_ON_ERROR"&&definitions.Any(item=>item.Name==issue.Name)).Select(static issue=>$"{issue.Name} {issue.Code} {issue.Difference}"));
-        Assert.DoesNotContain("ProjectRows",text);
+        var refused=generated.Compatibility.Where(static issue=>issue.Code is not("PROCEDURE_STOPS_ON_ERROR" or "PROCEDURE_UNORDERED_CURSOR")&&definitions.Any(item=>item.Name==issue.Name)).Select(static issue=>$"{issue.Name} {issue.Code} {issue.Difference}").ToArray();
+        output.WriteLine(string.Join("\n",refused));
+        Assert.Empty(refused);
+        // ProjectRows は、GROUP BY の無い集約の1行を、その場で読むときだけ使う。
+        Assert.DoesNotContain("ProjectRows",text.Replace("SqlProjection.ProjectRows(global::Seamless.Linq.Set.Of(0)",""));
         using var csharp=new CrossProductCSharp(generated.Files,Tables());
         var problems=new List<string>();
         problems.AddRange(await AnalyzerProblems(generated.Files));

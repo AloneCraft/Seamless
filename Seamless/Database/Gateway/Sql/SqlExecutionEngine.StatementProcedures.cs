@@ -277,7 +277,7 @@ public sealed partial class SqlExecutionEngine{
         }
 
         // ---- 表の書き込み。制約・トリガー・権限の確認は、SQL の文と同じ道を通す。 ----
-        public int Insert(string schema,string table,string[] columns,IEnumerable<object?[]> rows){
+        public int Insert(string schema,string table,string[] columns,[global::Seamless.Linq.UnorderedEnumerable]IEnumerable<object?[]> rows){
             this.EnsureActive();
             // 行を先に読み終えてから書く。挿入元と挿入先が同じ表でも、足した行を読まない。
             var values=rows.ToArray();
@@ -334,7 +334,7 @@ public sealed partial class SqlExecutionEngine{
             return this.Written(engine.ExecuteProcedureMutation(registration,session,mutation,catalog,()=>{
                 this.ReleaseReads();
                 written?.Invoke();
-            }));
+            },this.ReleaseReads));
         }
         private int Written(int count){
             this.Complete(count);

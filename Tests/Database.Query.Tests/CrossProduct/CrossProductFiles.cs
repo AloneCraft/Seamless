@@ -18,9 +18,25 @@ internal static class CrossProductFiles{
     };
     internal const string DatabaseName="CrossProduct";
     internal static string Folder([CallerFilePath]string path="")=>Path.GetDirectoryName(path)!;
-    internal static CrossTable[] Tables()=>JsonSerializer.Deserialize<CrossTables>(File.ReadAllText(Path.Combine(Folder(),"tables.json")),json)!.Tables;
-    internal static CrossAnswers Answers()=>JsonSerializer.Deserialize<CrossAnswers>(File.ReadAllText(AnswersPath),json)!;
-    internal static string AnswersPath=>Path.Combine(Folder(),"answers.json");
+    private static CrossTables Declared()=>JsonSerializer.Deserialize<CrossTables>(File.ReadAllText(Path.Combine(Folder(),"tables.json")),json)!;
+    /// <summary>試験用の表と行。</summary>
+    /// <param name="set">表の組の名前。無ければ、元の組。</param>
+    internal static CrossTable[] Tables(string? set=null){
+        var declared=Declared();
+        if(set is null){return declared.Tables;}
+        var change=declared.Sets.Single(item=>item.Name==set);
+        return [..declared.Tables.Select(table=>table.Name!=change.Table?table:table with{
+            Columns=[..table.Columns.Select(column=>change.Required?.Contains(column.Name)==true?column with{Nullable=false}:column)],
+            Rows=[..table.Rows.Where(row=>!change.Without.Contains(row[0]))]
+        })];
+    }
+    /// <summary>元の組のほかに用意した、表の組。</summary>
+    internal static CrossSet[] Sets()=>Declared().Sets;
+    /// <summary>表の形の引数と変数に使う、表の型。行は持たない。</summary>
+    internal static CrossTable[] TableTypes()=>Declared().TableTypes??[];
+    /// <summary>期待する答え。元の組でない組には、変えた表を読む定義の答えだけがある。</summary>
+    internal static CrossAnswers Answers(string? set=null)=>JsonSerializer.Deserialize<CrossAnswers>(File.ReadAllText(AnswersPath(set)),json)!;
+    private static string AnswersPath(string? set)=>Path.Combine(Folder(),set is null?"answers.json":$"answers.{set}.json");
     // 1行分の値の並びは、読みやすいように1行へまとめる。
     internal static string Serialize(object answers)=>Regex.Replace(JsonSerializer.Serialize(answers,json),@"\[\s*((?:null|""(?:[^""\\]|\\.)*"")(?:,\s*(?:null|""(?:[^""\\]|\\.)*""))*)\s*\]",
         static match=>"["+Regex.Replace(match.Groups[1].Value,@"(null|""(?:[^""\\]|\\.)*"")(,?)\s*","$1$2")+"]")+"\n";
@@ -33,6 +49,10 @@ internal static class CrossProductFiles{
     internal static string? Difference(CrossAnswer expected,CrossAnswer actual){
         // 手続きの中で失敗があったときの戻り値(-4、-6 など)は、SQL Server が決める番号なので問わない。
         if(expected.Error is not null||expected.Returned?[0]=='-'){(expected,actual)=(expected with{Returned=null},actual with{Returned=null});}
+        // 行の順番を問うかは、答えの側の印で決める。
+        if(expected.Results is{} sets&&actual.Results is{} read){
+            actual=actual with{Results=[..read.Select((set,index)=>index<sets.Length&&!sets[index].Ordered?set with{Ordered=false}:set)]};
+        }
         var (left,right)=(Lines(expected),Lines(actual));
         if(left.SequenceEqual(right)){return null;}
         return "答え   "+string.Join("\n         ",left.Except(right).DefaultIfEmpty("(行の順番か数だけが違う)").Take(5))+"\n  C#・別の製品 "+string.Join("\n         ",right.Except(left).DefaultIfEmpty("(行の順番か数だけが違う)").Take(5));
@@ -59,13 +79,30 @@ internal static class CrossProductFiles{
         return result;
     }
     /// <summary>生成した C# の全文。表・ビュー・関数・手続きを持つ、1つの DB になる。</summary>
-    internal static (string Path,string Content)[] CSharp()=>[..Directory.EnumerateFiles(Path.Combine(Folder(),"CSharp"),"*.cs.txt").Order(StringComparer.Ordinal)
+    internal static (string Path,string Content)[] CSharp(string? set=null)=>[..Directory.EnumerateFiles(CSharpFolder(set),"*.cs.txt").Order(StringComparer.Ordinal)
         .Select(static path=>(Path.GetFileName(path)[..^4],File.ReadAllText(path).ReplaceLineEndings("\n")))];
-    internal static void Write(string answers,(string Path,string Content)[] files){
-        File.WriteAllText(AnswersPath,answers);
-        var folder=Directory.CreateDirectory(Path.Combine(Folder(),"CSharp"));
+    // 行だけを変えた組は、表の形が元と同じなので、C# も元と同じ。
+    private static string CSharpFolder(string? set)=>Path.Combine(Folder(),"CSharp",HasOwnCSharp(set)?set!:"");
+    internal static bool HasOwnCSharp(string? set)=>set is not null&&Sets().Single(item=>item.Name==set).Required is not null;
+    internal static void Write(string? set,string answers,(string Path,string Content)[] files){
+        File.WriteAllText(AnswersPath(set),answers);
+        if(set is not null&&!HasOwnCSharp(set)){return;}
+        var folder=Directory.CreateDirectory(CSharpFolder(set));
         foreach(var old in folder.EnumerateFiles("*.cs.txt")){old.Delete();}
         foreach(var (path,content) in files){File.WriteAllText(Path.Combine(folder.FullName,path+".txt"),content);}
+    }
+    /// <summary>その組で答えを作る定義。元の組は全部。ほかの組は、変えた表を直接か、別の定義を通して読む物だけ。</summary>
+    internal static CrossSource[] Sources(string? set){
+        var sources=Sources();
+        if(set is null){return sources;}
+        var names=new System.Collections.Generic.HashSet<string>{Sets().Single(item=>item.Name==set).Table};
+        // 別の定義を通して読む物が増えなくなるまで繰り返す。
+        int before;
+        do{
+            before=names.Count;
+            names.UnionWith(sources.Where(source=>Regex.Matches(source.Sql,@"\bdbo\.(\w+)").Any(match=>names.Contains(match.Groups[1].Value))).Select(static source=>source.Name).ToArray());
+        }while(names.Count>before);
+        return [..sources.Where(source=>names.Contains(source.Name))];
     }
     /// <summary>元の定義(SQL Server)を、名前・説明・呼び方に分けて読む。</summary>
     internal static CrossSource[] Sources(){
@@ -87,7 +124,10 @@ internal static class CrossProductFiles{
         return [..result];
     }
 }
-internal sealed record CrossTables(CrossTable[] Tables);
+internal sealed record CrossTables(CrossTable[] Tables,CrossSet[] Sets,CrossTable[]? TableTypes=null);
+/// <summary>元の表のうち1つだけを変えた組。</summary>
+/// <param name="Without">除く行の Id。</param><param name="Required">NULL を許さない列へ変える列。</param>
+internal sealed record CrossSet(string Name,string Note,string Table,string[] Without,string[]? Required=null);
 internal sealed record CrossTable(string Name,string[] PrimaryKey,CrossColumn[] Columns,string?[][] Rows,string[][]? Unique=null,string[]? Checks=null,CrossForeignKey[]? ForeignKeys=null);
 /// <param name="Type">byte・short・int・long・bool・decimal・float・double・string・date・datetime・guid・bytes。</param>
 internal sealed record CrossColumn(string Name,string Type,string SqlServer,bool Nullable=false,string? Collation=null,string? Compare=null);

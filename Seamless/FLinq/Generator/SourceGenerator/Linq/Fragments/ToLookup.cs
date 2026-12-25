@@ -202,7 +202,7 @@ internal class ToLookup_keySelector_elementSelector(int 番号,Enumerable source
         method.Parameters.Length==2
         &&method.Parameters[0].Type.TypeKind==TypeKind.Delegate
         &&method.Parameters[1].Type.TypeKind==TypeKind.Delegate;
-    public override string StructMethod => keySelector.SupportingMemberSources;
+    public override string StructMethod => JoinStaticMethods(keySelector.SupportingMemberSources,elementSelector.SupportingMemberSources);
     public override string GetEnumeratorExpression =>
         RenderEnumeratorExpressionWithClosure(this.EnumeratorTypeName,new[] { keySelector,elementSelector },source.GetEnumeratorExpression);
     public override string GetEnumeratorPrimaryConstructorParameters =>
@@ -319,7 +319,7 @@ internal class ToLookup_keySelector_elementSelector_comparer(int 番号,Enumerab
         &&method.Parameters[0].Type.TypeKind==TypeKind.Delegate
         &&method.Parameters[1].Type.TypeKind==TypeKind.Delegate
         &&method.Parameters[2].Name=="comparer";
-    public override string StructMethod => keySelector.SupportingMemberSources;
+    public override string StructMethod => JoinStaticMethods(keySelector.SupportingMemberSources,elementSelector.SupportingMemberSources);
     public override string GetEnumeratorExpression =>
         RenderEnumeratorExpressionWithClosure(this.EnumeratorTypeName,new[] { keySelector,elementSelector },source.GetEnumeratorExpression,comparer);
     public override string GetEnumeratorPrimaryConstructorParameters =>

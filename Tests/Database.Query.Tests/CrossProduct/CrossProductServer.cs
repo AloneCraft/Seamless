@@ -15,7 +15,9 @@ internal sealed class CrossProductServer:IAsyncDisposable{
     private readonly string name="SeamlessCrossProduct_"+Guid.NewGuid().ToString("N");
     private readonly string master;
     private readonly CrossTable[] tables;
-    private CrossProductServer(string master,CrossTable[] tables){this.master=master;this.tables=tables;}
+    // ゲートウェイは、変数の宣言と呼び出しを並べた文を受けない。そのときは、手続きの名前と引数だけを送る。
+    private readonly bool nameOnly;
+    internal CrossProductServer(string master,CrossTable[] tables,bool nameOnly=false){this.master=master;this.tables=tables;this.nameOnly=nameOnly;}
     internal string ConnectionString=>new SqlConnectionStringBuilder(this.master){InitialCatalog=this.name,Pooling=false}.ConnectionString;
 
     internal static async Task<CrossProductServer> CreateAsync(CrossTable[] tables,IEnumerable<string> definitions){
@@ -32,6 +34,7 @@ internal sealed class CrossProductServer:IAsyncDisposable{
             await Run(connection,"ALTER DATABASE CURRENT SET ALLOW_SNAPSHOT_ISOLATION ON");
             foreach(var table in tables){await Run(connection,TableSql(table));}
             foreach(var table in tables){await result.Fill(connection,table);}
+            foreach(var type in CrossProductFiles.TableTypes()){await Run(connection,TableTypeSql(type));}
             var failures=new List<string>();
             foreach(var definition in definitions){
                 try{await Run(connection,definition);}catch(SqlException error){failures.Add($"{error.Number} {error.Message}\n{definition}");}
@@ -44,9 +47,12 @@ internal sealed class CrossProductServer:IAsyncDisposable{
         return result;
     }
 
+    private static string ColumnSql(CrossColumn column)=>$"[{column.Name}] {column.SqlServer}{(column.Collation is null?"":" COLLATE "+column.Collation)} {(column.Nullable?"NULL":"NOT NULL")}";
+    /// <summary>表の型の宣言を SQL Server の文にする。表の型の制約には名前を付けられない。</summary>
+    private static string TableTypeSql(CrossTable type)=>$"CREATE TYPE dbo.{type.Name} AS TABLE({string.Join(",",[..type.Columns.Select(ColumnSql),$"PRIMARY KEY({string.Join(",",type.PrimaryKey)})",..(type.Checks??[]).Select(static check=>$"CHECK({check})")])})";
     /// <summary>表の宣言を SQL Server の文にする。</summary>
     internal static string TableSql(CrossTable table){
-        var parts=table.Columns.Select(static column=>$"[{column.Name}] {column.SqlServer}{(column.Collation is null?"":" COLLATE "+column.Collation)} {(column.Nullable?"NULL":"NOT NULL")}").ToList();
+        var parts=table.Columns.Select(ColumnSql).ToList();
         parts.Add($"CONSTRAINT PK_{table.Name} PRIMARY KEY({string.Join(",",table.PrimaryKey)})");
         foreach(var unique in table.Unique??[]){parts.Add($"CONSTRAINT UQ_{table.Name}_{string.Join("_",unique)} UNIQUE({string.Join(",",unique)})");}
         var number=0;
@@ -55,7 +61,7 @@ internal sealed class CrossProductServer:IAsyncDisposable{
         return $"CREATE TABLE dbo.{table.Name}({string.Join(",",parts)})";
     }
 
-    private async Task Fill(SqlConnection connection,CrossTable table){
+    internal async Task Fill(SqlConnection connection,CrossTable table){
         foreach(var row in table.Rows){
             await using var command=new SqlCommand($"INSERT dbo.{table.Name}({string.Join(",",table.Columns.Select(static column=>$"[{column.Name}]"))}) VALUES({string.Join(",",table.Columns.Select(static (_,index)=>"@p"+index.ToString(CultureInfo.InvariantCulture)))})",connection);
             for(var index=0;index<row.Length;index++){
@@ -106,9 +112,9 @@ internal sealed class CrossProductServer:IAsyncDisposable{
         return [..calls];
     }
 
-    private sealed record Declared(string Name,string Type,string SqlServer,bool Output);
-    private static async Task<Declared[]> Parameters(SqlConnection connection,string name){
-        await using var command=new SqlCommand("SELECT p.name,t.name,p.max_length,p.precision,p.scale,p.is_output FROM sys.parameters p JOIN sys.types t ON t.user_type_id=p.user_type_id WHERE p.object_id=OBJECT_ID('dbo.'+@name) ORDER BY p.parameter_id",connection);
+    internal sealed record Declared(string Name,string Type,string SqlServer,bool Output);
+    internal static async Task<Declared[]> Parameters(SqlConnection connection,string name){
+        await using var command=new SqlCommand("SELECT p.name,t.name,p.max_length,p.precision,p.scale,p.is_output,t.is_table_type FROM sys.parameters p JOIN sys.types t ON t.user_type_id=p.user_type_id WHERE p.object_id=OBJECT_ID('dbo.'+@name) ORDER BY p.parameter_id",connection);
         command.Parameters.AddWithValue("@name",name);
         await using var reader=await command.ExecuteReaderAsync();
         var result=new List<Declared>();
@@ -116,12 +122,14 @@ internal sealed class CrossProductServer:IAsyncDisposable{
             var type=reader.GetString(1);
             var length=reader.GetInt16(2);
             if(type is "nchar" or "nvarchar"){length/=2;}
+            // 表の形の引数は、この試験からは渡さない。渡さなければ空の表になる。
+            if(reader.GetBoolean(6)){continue;}
             result.Add(new(reader.GetString(0),Neutral(type),Declare(type,length,reader.GetByte(3),reader.GetByte(4)),reader.GetBoolean(5)));
         }
         return [..result];
     }
 
-    private async Task<CrossAnswer> Ask(SqlConnection connection,CrossSource source,Declared[] parameters,Dictionary<string,string?> arguments,bool stopsOnError){
+    internal async Task<CrossAnswer> Ask(SqlConnection connection,CrossSource source,Declared[] parameters,Dictionary<string,string?> arguments,bool stopsOnError){
         await Run(connection,"IF @@TRANCOUNT>0 ROLLBACK");
         if(source.Kind=="procedure"){
             foreach(var table in written.Reverse()){await Run(connection,"DELETE FROM dbo."+table);}
@@ -149,9 +157,18 @@ internal sealed class CrossProductServer:IAsyncDisposable{
                 command.CommandText=$"DECLARE @return int;{declare}{call}SELECT @return AS [return]{string.Concat(outputs.Select(static parameter=>","+parameter.Name+" AS ["+parameter.Name.TrimStart('@')+"]"))};";
                 break;
         }
+        SqlParameter? returnedValue=null;
+        if(this.nameOnly&&source.Kind=="procedure"){
+            command.CommandType=System.Data.CommandType.StoredProcedure;
+            command.CommandText="dbo."+source.Name;
+            foreach(SqlParameter parameter in command.Parameters){parameter.ParameterName="@"+parameter.ParameterName["@in_".Length..];}
+            foreach(var output in outputs){command.Parameters[output.Name].Direction=System.Data.ParameterDirection.InputOutput;}
+            returnedValue=command.Parameters.Add(new SqlParameter{ParameterName="@__status",SqlDbType=System.Data.SqlDbType.Int,Direction=System.Data.ParameterDirection.ReturnValue});
+        }
         var results=new List<CrossResult>();
-        CrossError? failure=null;
-        void Fail(SqlError error){if(error.Class>10){failure??=new(ErrorKind(error.Number,error.Message),error.Number);}}
+        // 通知の中で投げた例外は SqlClient が捨てる。種類の決まっていないエラーを見落とさないように、種類は読み終わってから決める。
+        SqlError? failed=null;
+        void Fail(SqlError error){if(error.Class>10){failed??=error;}}
         void Receive(object sender,SqlInfoMessageEventArgs message){foreach(SqlError error in message.Errors){Fail(error);}}
         // 重さ16までのエラーを通知として受け取り、SQL Server が次の文へ進んだ後の答えも読む。
         connection.FireInfoMessageEventOnUserErrors=true;
@@ -160,7 +177,7 @@ internal sealed class CrossProductServer:IAsyncDisposable{
             await using var reader=await command.ExecuteReaderAsync();
             do{
                 if(reader.FieldCount==0){continue;}
-                var failed=failure;
+                var before=failed;
                 var columns=(await reader.GetColumnSchemaAsync()).Select(static column=>{
                     var type=column.DataTypeName!;
                     return new CrossResultColumn(column.ColumnName,Neutral(type),Declare(type,column.ColumnSize??0,(byte)(column.NumericPrecision??0),(byte)(column.NumericScale??0)),column.AllowDBNull??true);
@@ -170,7 +187,7 @@ internal sealed class CrossProductServer:IAsyncDisposable{
                     rows.Add([..columns.Select((column,index)=>reader.IsDBNull(index)?null:CrossValue.Text(column.Type=="decimal"&&column.SqlServer!="money"?reader.GetSqlDecimal(index):reader.GetValue(index),column.Type))]);
                 }
                 // 途中の行で失敗した結果は、行が決まっていないので書かない。
-                if(!ReferenceEquals(failed,failure)){rows.Clear();}
+                if(!ReferenceEquals(before,failed)){rows.Clear();}
                 if(!source.Ordered){rows=[..rows.OrderBy(static row=>CrossValue.Row(row),StringComparer.Ordinal)];}
                 results.Add(new(columns,source.Ordered,[..rows]));
             }while(await reader.NextResultAsync());
@@ -180,10 +197,15 @@ internal sealed class CrossProductServer:IAsyncDisposable{
             connection.InfoMessage-=Receive;
             connection.FireInfoMessageEventOnUserErrors=false;
         }
+        var failure=failed is null?null:new CrossError(ErrorKind(failed.Number,failed.Message),failed.Number);
         if(source.Kind=="view"||source.Kind=="function"&&returned is null){return new([..results],Error:failure);}
         if(source.Kind=="function"){return failure is null?new(ValueType:returned!.Type,ValueSqlServer:returned.SqlServer,Value:results[0].Rows[0][0]):new(ValueType:returned!.Type,ValueSqlServer:returned.SqlServer,Error:failure);}
         string? status=null;
         Dictionary<string,string?>? values=null;
+        if(failure is null&&returnedValue is not null){
+            status=returnedValue.Value is DBNull or null?null:Convert.ToString(returnedValue.Value,CultureInfo.InvariantCulture);
+            if(outputs.Length>0){values=outputs.ToDictionary(static parameter=>parameter.Name.TrimStart('@'),parameter=>command.Parameters[parameter.Name].Value is var value&&value is null or DBNull?null:CrossValue.Text(value,parameter.Type));}
+        }
         // 最後の1行は、この試験が足した戻り値と出力引数。止まったときは無い。
         if(results.Count>0&&results[^1].Columns[0].Name=="return"){
             var last=results[^1];
@@ -215,6 +237,9 @@ internal sealed class CrossProductServer:IAsyncDisposable{
         2628 or 8152=>"tooLong",
         241 or 242 or 245 or 8114=>"conversion",
         512=>"manyRows",
+        530=>"recursionLimit",
+        8672=>"mergeTwice",
+        1014=>"rowLimit",
         >=50000=>"user",
         _=>throw new NotSupportedException($"種類を決めていないエラー {number}: {message}")
     };

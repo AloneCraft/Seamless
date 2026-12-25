@@ -2,7 +2,7 @@ using System.Data.SqlTypes;
 namespace Seamless.Database.SqlServer.Functions;
 /// <summary>
 /// 比較演算子(= &lt;&gt; &lt; &lt;= &gt; &gt;=)と IN。どちらかが NULL なら NULL(不明)を返す SQL の三値論理。
-/// 文字列は照合順序で比べ、末尾の空白は無視する(SQL Server と同じ)。
+/// 文字列は照合順序で比べる。SQL Server の照合順序では、末尾の空白を無視する。
 /// 型をそろえる変換は翻訳器が先に済ませ、ここには同じ型の2つの値が来る。
 /// </summary>
 public static class SqlCompare{
@@ -13,12 +13,12 @@ public static class SqlCompare{
         }
         return a.CompareTo(b);
     }
-    /// <summary>文字列の大小(NULL なら NULL)。末尾の空白を除いて照合順序で比べる。</summary>
+    /// <summary>文字列の大小(NULL なら NULL)。照合順序で比べる。</summary>
     public static int? Compare(string? left,string? right,SqlCollation collation){
         if(left is null||right is null){
             return null;
         }
-        return collation.Compare(left.TrimEnd(' '),right.TrimEnd(' '));
+        return collation.Compare(collation.Significant(left),collation.Significant(right));
     }
     /// <summary>取り込んだ CHECK の文字列を比較する。照合を再現できない文字は診断する。</summary>
     public static int? CompareCheckText(string? left,string? right,SqlCollation collation,bool upperLeft,bool upperRight){

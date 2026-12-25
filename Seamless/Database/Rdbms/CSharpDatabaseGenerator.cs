@@ -38,8 +38,9 @@ public static partial class CSharpDatabaseGenerator {
         var originalCatalog=catalog;
         if(executableViews&&viewImport is null&&catalog.DefaultCollation is not null&&
             catalog.Schemas.Any(schema=>schema.Views.Count>0)){
-            viewImport=new(new SqlServerViewTranslator()){PreserveDuplicateRows=preserveSqlRows};
+            viewImport=new(IViewTranslator.For(catalog)){PreserveDuplicateRows=preserveSqlRows};
         }
+        var translator=viewImport?.Translator??(collectible&&executableViews?IViewTranslator.For(catalog):null);
         if(preserveSqlRows||viewImport?.PreserveDuplicateRows==true){catalog=CreateImportCatalog(catalog,fullRowTables);}
         Validate(catalog);
         var databaseName = CSharpIdentifier.Normalize(catalog.Name);
@@ -107,29 +108,42 @@ public static partial class CSharpDatabaseGenerator {
                     .Select(table=>new[]{schema.Name,table.Name})).ToArray());
         }
         fingerprint=Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(fingerprint+declarationVersion)));
-        if(viewImport?.Translator is SqlServerViewTranslator||collectible&&executableViews){
-            TranslateReaderRoutines(catalog,schemas,typeNamespace,GeneratedDatabase.ContainerClassName);
-            if(viewImport?.Translator is SqlServerViewTranslator&&catalog.DefaultCollation is{} collation){
-                TranslateStaticScalars(schemas,typeNamespace,GeneratedDatabase.ContainerClassName,collation);
+        if(translator is not null){
+            TranslateReaderRoutines(translator,catalog,schemas,typeNamespace,GeneratedDatabase.ContainerClassName);
+            if(viewImport is not null&&catalog.DefaultCollation is{} collation){
+                TranslateStaticScalars(translator,schemas,typeNamespace,GeneratedDatabase.ContainerClassName,collation);
                 var staticBodies=schemas.SelectMany(schema=>schema.Routines.Select(routine=>routine.StaticScalar is{} scalar
                     ?$"{schema.Name}.{scalar.Name}|{scalar.Body}":null)).OfType<string>().ToArray();
                 if(staticBodies.Length>0){fingerprint=Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(fingerprint+"|StaticScalarsV1|"+string.Join("\n",staticBodies))));}
             }
-            var bodies=schemas.SelectMany(schema=>schema.Routines).Where(routine=>routine.ReaderBody is not null)
-                .Select(routine=>routine.Source.SchemaName+"."+routine.Source.Name+"|"+routine.ReaderBody).ToArray();
+            var bodies=Bodies();
             if(bodies.Length>0){fingerprint=Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(fingerprint+"|ReaderScalarV1|"+string.Join("\n",bodies))));}
         }
+        string[] Bodies()=>schemas.SelectMany(static schema=>schema.Routines).Where(static routine=>routine.ReaderBody is not null)
+            .Select(static routine=>routine.Source.SchemaName+"."+routine.Source.Name+"|"+routine.ReaderBody).ToArray();
         var views=viewImport is null?null:TranslateViews(catalog,schemas,typeNamespace,$"global::{typeNamespace}.{GeneratedDatabase.ContainerClassName}",viewImport,managedImport);
+        if(views is not null&&translator is not null){
+            // ビューを読む関数は、ビューの後に変換する。その関数を使うビューがあるので、増えなくなるまでくり返す。
+            var known=Bodies();
+            while(true){
+                TranslateReaderRoutines(translator,catalog,schemas,typeNamespace,GeneratedDatabase.ContainerClassName,RoutineViewRelations(schemas,typeNamespace,views.Views,managedImport));
+                var added=Bodies().Except(known).ToArray();
+                if(added.Length==0){break;}
+                known=[..known,..added];
+                fingerprint=Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(fingerprint+"|ViewReaderRoutinesV1|"+string.Join("\n",added))));
+                views=TranslateViews(catalog,schemas,typeNamespace,$"global::{typeNamespace}.{GeneratedDatabase.ContainerClassName}",viewImport!,managedImport);
+            }
+        }
         if(views is not null){
             fingerprint=Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(fingerprint+"|ViewTranslation:"+viewImport!.Translator.Version)));
         }
         GeneratedSourceFile? procedureFile=null;
         var sqlSignatures=new List<string>();
-        var compatibility=new List<CompatibilityIssue>();
+        var compatibility=new List<CompatibilityIssue>(originalCatalog.ImportIssues);
         var omittedProcedures=new HashSet<(string Schema,string Name)>();
         Dictionary<(string Schema,string Name),GeneratedRoutineBinding> procedures=[];
-        if(viewImport?.Translator is SqlServerViewTranslator||collectible&&executableViews){
-            procedures=TranslateProcedures(catalog,schemas,typeNamespace,GeneratedDatabase.ContainerClassName,
+        if(translator is not null){
+            procedures=TranslateProcedures(translator,catalog,schemas,typeNamespace,GeneratedDatabase.ContainerClassName,
                 views?.Views??[],sqlSignatures,omittedProcedures,compatibility,managedImport,out procedureFile);
             if(omittedProcedures.Count>0){
                 fingerprint=Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(fingerprint+"|OmitRestoreOnlyProceduresV1")));
@@ -1035,12 +1049,11 @@ public static partial class CSharpDatabaseGenerator {
             var guards=new List<string>();
             var type=rules.Of(collation.Name);
             if(Text(left,right) is not{} first||Text(right,left) is not{} second){return null;}
-            var compare=collation.IsBinary?$"string.CompareOrdinal({first},{second})":$"string.Compare({first},{second},{type}.Culture,{type}.Options)";
-            return (guards.Distinct(StringComparer.Ordinal).ToArray(),compare+symbol+"0",valueLevel);
+            return (guards.Distinct(StringComparer.Ordinal).ToArray(),rules.Compare(first,second,collation)+symbol+"0",valueLevel);
 
             string? Text(SqlServerConstraintExpression value,SqlServerConstraintExpression other){
-                // SQL の比較は後ろの空白の違いを無視する。定数は、書くときに取っておく。
-                if(value is{Operation:SqlConstraintOperation.String,Literal:{} literal}){return Literal(literal.TrimEnd(' '));}
+                // 後ろの空白の違いを無視する比較では、定数の空白は書くときに取っておく。
+                if(value is{Operation:SqlConstraintOperation.String,Literal:{} literal}){return Literal(collation.Significant(literal));}
                 var upper=value.Operation==SqlConstraintOperation.Upper;
                 if(TextColumn(upper?value.Left!:value) is not{} column){return null;}
                 if(column.Nullable is{} guard){guards.Add(guard);}
@@ -1048,7 +1061,7 @@ public static partial class CSharpDatabaseGenerator {
                 if(upper&&!UpperMakesNoDifference(collation,other)){
                     code+=".ToUpper("+(collation.IsBinary?$"global::System.Globalization.CultureInfo.GetCultureInfo({Literal(collation.CultureName)})":type+".Culture")+")";
                 }
-                return code+".TrimEnd(' ')";
+                return collation.IgnoresTrailingSpaces?code+".TrimEnd(' ')":code;
             }
         }
 

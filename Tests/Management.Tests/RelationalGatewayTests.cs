@@ -43,7 +43,7 @@ public sealed class RelationalGatewayTests{
             using var database=(DatabaseContainer)Activator.CreateInstance(databaseType,options)!;
             var adapter=new InProcessDatabaseAdapter(database);
             var published=SeamlessCatalogReader.Read(databaseType);
-            var schema=GatewaySchemaCatalog.Create(published.Catalog with{Name=databaseName});
+            var schema=GatewaySchemaCatalog.Create(PersistentCatalog(published.Catalog,databaseName));
             adapter.ApplyPersistentIdentities(schema);
             var registry=new DatabaseRegistry(transactions:transactions);
             registry.Register(databaseName,adapter);
@@ -53,6 +53,15 @@ public sealed class RelationalGatewayTests{
             await ManagementTransport.WithServerCertificate(certificate=>VerifySqlAsync(root,databaseName,adapter,registry,certificate,countryRows));
         }finally{load.Unload();}
     }
+
+    // 保存する目録は C# の型を持てない。公開した C# から読んだ目録では、その型を外す。
+    private static DatabaseCatalog PersistentCatalog(DatabaseCatalog source,string name)=>source with{Name=name,Schemas=source.Schemas.Select(schema=>
+        new SchemaCatalog(schema.Name,
+            schema.Tables.Select(table=>table with{Columns=PersistentColumns(table.Columns)}).ToArray(),
+            schema.Views.Select(view=>view with{Columns=PersistentColumns(view.Columns)}).ToArray(),
+            schema.Routines)).ToArray()};
+    private static ColumnCatalog[] PersistentColumns(IEnumerable<ColumnCatalog> columns)=>
+        columns.Select(column=>column with{Type=column.Type with{RuntimeType=null}}).ToArray();
 
     private static async Task<int> RoundTripCountryRegionAsync(string connection,string root,string databaseName,DatabaseContainer database,
         InProcessDatabaseAdapter adapter,SeamlessCatalog published){

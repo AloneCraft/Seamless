@@ -50,7 +50,7 @@
       },
       {
         "command": "seamless.importSchema",
-        "title": "SeamlessDB: SQL Server から取り込む"
+        "title": "SeamlessDB: ほかの DB から取り込む"
       },
       {
         "command": "seamless.attachServer",

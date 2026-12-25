@@ -21,8 +21,11 @@ public sealed class SqlDefinitionConverter{
         var diagnostics=ImmutableArray.CreateBuilder<NativeDiagnostic>();
         var tables=new List<(string Schema,TableCatalog Table)>();
         try{
-            SqlParser.Dialects.Dialect dialect;
-            if(vendor==SqlVendor.SqlServer){dialect=new MsSqlDialect();}else{dialect=new MySqlDialect();}
+            SqlParser.Dialects.Dialect dialect=vendor switch{
+                SqlVendor.SqlServer=>new MsSqlDialect(),
+                SqlVendor.MySql=>new MySqlDialect(),
+                _=>throw new NotSupportedException($"{vendor} の定義の文は、この変換では読めません。")
+            };
             foreach(var statement in new SqlQueryParser().Parse(sql.AsSpan(),dialect)){
                 if(statement is not Statement.CreateTable create){diagnostics.Add(new("SQL_DEFINITION_UNSUPPORTED","The definition is retained but its C# conversion is not implemented: "+statement.GetType().Name,NativeDiagnosticSeverity.Unsupported,null,null));continue;}
                 try{tables.Add(Table(create.Element));}

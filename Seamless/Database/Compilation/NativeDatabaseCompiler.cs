@@ -39,10 +39,10 @@ public sealed partial class NativeDatabaseCompiler{
         foreach(var type in types){
             foreach(var property in type.GetMembers().OfType<IPropertySymbol>()){
                 if(property.Type is INamedTypeSymbol objectType&&objectType.ContainingNamespace.ToDisplayString()=="Seamless.Database"&&objectType.Name=="StoredProcedure"){
-                    diagnostics.Add(new("NATIVE_UNSUPPORTED_OBJECT","SQL conversion is not implemented for "+objectType.Name+".",NativeDiagnosticSeverity.Unsupported,property.Name,Location(property.Locations.First())));continue;
+                    diagnostics.Add(new("NATIVE_UNSUPPORTED_OBJECT","SQL conversion is not implemented for "+objectType.Name+".",NativeDiagnosticSeverity.Unsupported,Schema(type)+"."+property.Name,Location(property.Locations.First())));continue;
                 }
                 if(property.Type is not INamedTypeSymbol tableType||tableType.ContainingNamespace.ToDisplayString()!="Seamless.Database"||tableType.Name!="Table"){continue;}
-                try{binding.AddTable(property,tableType,prefixes[type]+property.Name);}catch(Unsupported error){binding.Report(property.Name,error);}
+                try{binding.AddTable(property,tableType,prefixes[type]+property.Name);}catch(Unsupported error){binding.Report(Schema(type)+"."+property.Name,error);}
             }
         }
         var queries=ImmutableArray.CreateBuilder<NativeQueryDefinition>();
@@ -56,7 +56,7 @@ public sealed partial class NativeDatabaseCompiler{
                     var query=binding.Query(binding.Body(declaration));
                     var parameters=method.Parameters.Select(p=>new NativeParameter(p.Name,TypeName(p.Type),IsNullable(p.Type,p.NullableAnnotation))).ToImmutableArray();
                     queries.Add(new(method.Name,Schema(type),parameters,query,Location(declaration.GetLocation())!));
-                }catch(Unsupported error){binding.Report(method.Name,error);}
+                }catch(Unsupported error){binding.Report(Schema(type)+"."+method.Name,error);}
             }
         }
         // ビュー・関数は、生成される入口の共通インターフェース(IReader、スキーマは <スキーマ>.IReader)への拡張メンバーとして書く。
@@ -972,10 +972,11 @@ public sealed partial class NativeDatabaseCompiler{
                 return new(null,[]){RecursiveSourceColumns=recursive.Columns};
             }
             if(this.TrySingleton(expression) is{} value){return new(null,[]){Singleton=value};}
+            if(this.WorkRows(expression) is{} work){return new(work,[]);}
             if(this.Symbol(expression) is IPropertySymbol property){
-                if(this.tables.TryGetValue(property,out var table)){return new(table,[]);}
+                if(this.tables.TryGetValue(property,out var table)){return new(this.Read(table),[]);}
                 // ビュー・関数の本体の q.X(生成される入口の表)は、同じ名前の表。
-                if(this.ReaderPrefixes.TryGetValue(property.ContainingType,out var prefix)&&this.tablesByPath.TryGetValue(prefix+property.Name,out var readerTable)){return new(readerTable,[]);}
+                if(this.ReaderPrefixes.TryGetValue(property.ContainingType,out var prefix)&&this.tablesByPath.TryGetValue(prefix+property.Name,out var readerTable)){return new(this.Read(readerTable),[]);}
                 // 別のビュー(拡張プロパティ)の参照は、その本体を展開する。
                 if(property.ContainingType.IsExtension&&property.GetMethod is{} getter&&property.DeclaringSyntaxReferences.FirstOrDefault()?.GetSyntax(cancellationToken) is PropertyDeclarationSyntax view){
                     if(!this.queryExpansions.Add(getter)){throw new Unsupported("NATIVE_RECURSIVE_QUERY","Recursive source expansion is unsupported.",expression);}
@@ -1126,6 +1127,9 @@ public sealed partial class NativeDatabaseCompiler{
                     var setOperator=method.Name;
                     ImmutableHashSet<int>? numbers=null;
                     // 左右の番号と元の行を組にした集合は、同じ値の行を1つにまとめない。SQL では UNION ALL になる。
+                    if(this.RowBranches(left) is null!=this.RowBranches(right) is null){
+                        throw new Unsupported("NATIVE_UNSUPPORTED_QUERY","重複を残す集合と、重複を除く集合を直接つなぐ形は書き出せません。",invocation);
+                    }
                     if(this.RowBranches(left) is{} leftNumbers&&this.RowBranches(right) is{} rightNumbers){
                         if(method.Name!="Union"||leftNumbers.Overlaps(rightNumbers)){
                             throw new Unsupported("NATIVE_UNSUPPORTED_QUERY","重複を残す集合どうしは、左右で違う番号を付けた Union だけを書き出せます。",invocation);
@@ -1685,34 +1689,8 @@ public sealed partial class NativeDatabaseCompiler{
                     throw new Unsupported("NATIVE_SQL_PROCEDURE","結果の行の射影を読み取れません。",rows);
                 }
                 var owner=(method.ReducedFrom??method).ContainingType.ToDisplayString();
-                if(owner=="Seamless.Database.SqlServer.Functions.SqlRecursiveCte"&&method.Name=="Project"&&method.ReducedFrom is null
-                    &&call.ArgumentList.Arguments is [var anchor,{Expression:LambdaExpressionSyntax step},{Expression:LambdaExpressionSyntax result},var limit]
-                    &&step.ExpressionBody is{} stepBody&&result.ExpressionBody is{} resultRows
-                    &&Parameters(step) is [var frontier]&&Parameters(result) is [var accumulated]
-                    &&this.Model(frontier).GetDeclaredSymbol(frontier,cancellationToken) is IParameterSymbol frontierSymbol
-                    &&this.Model(accumulated).GetDeclaredSymbol(accumulated,cancellationToken) is IParameterSymbol accumulatedSymbol
-                    &&this.Model(limit.Expression).GetConstantValue(limit.Expression,cancellationToken).Value is int maximum&&maximum is >=0 and <=32767){
-                    if(this.recursiveSource is not null){throw new Unsupported("NATIVE_SQL_PROCEDURE","再帰 CTE の入れ子は復元できません。",call);}
-                    try{
-                        this.recursiveMember=true;
-                        var initial=this.Query(anchor.Expression);
-                        if(initial.Stages.LastOrDefault() is not NativeSelect selection||selection.Columns.IsEmpty){
-                            throw new Unsupported("NATIVE_SQL_PROCEDURE","再帰 CTE の初期列を読み取れません。",anchor);
-                        }
-                        var names=selection.Columns.Select(static column=>column.Name).ToImmutableArray();
-                        this.recursiveSource=(frontierSymbol,names);
-                        var next=this.Query(stepBody);
-                        if(next.Stages.LastOrDefault() is not NativeSelect nextSelection||!nextSelection.Columns.Select(static column=>column.Name).SequenceEqual(names,StringComparer.Ordinal)){
-                            throw new Unsupported("NATIVE_SQL_PROCEDURE","再帰 CTE の初期項と再帰項の列が一致しません。",step);
-                        }
-                        this.recursiveMember=false;
-                        this.recursiveSource=(accumulatedSymbol,names);
-                        var (final,output)=ReadRows(resultRows);
-                        return (final with{RecursiveCte=new(initial,next,names,maximum)},output);
-                    }finally{
-                        this.recursiveSource=null;
-                        this.recursiveMember=false;
-                    }
+                if(this.RecursiveRows(call,method,ReadRows) is{} recursive){
+                    return (recursive.Rows.Query with{RecursiveCte=recursive.Definition},recursive.Rows.Projection);
                 }
                 if(owner=="System.Linq.Enumerable"&&method.Name=="Concat"&&method.ReducedFrom is null
                     &&call.ArgumentList.Arguments is [var first,var second]){
@@ -2374,6 +2352,8 @@ public sealed partial class NativeDatabaseCompiler{
                 foreach(var name in source.DescendantNodesAndSelf().OfType<IdentifierNameSyntax>()){
                     if(this.Symbol(name) is IParameterSymbol{ContainingSymbol:IMethodSymbol{MethodKind:MethodKind.AnonymousFunction}} parameter
                         &&parameter.DeclaringSyntaxReferences.Any(reference=>!source.Span.Contains(reference.Span))
+                        // 再帰の行の集まりは、外側の行ではなく、名前の付いた問い合わせとして読む。
+                        &&!(this.recursiveSource is{} recursive&&SymbolEqualityComparer.Default.Equals(recursive.Parameter,parameter))
                         &&!this.subqueryRows.Any(row=>SymbolEqualityComparer.Default.Equals(row,parameter))){
                         throw new Unsupported("NATIVE_SQL_SUBQUERY","副問い合わせの外側の行を SQL の参照先へ対応付けられません。",name);
                     }
@@ -2623,6 +2603,15 @@ public sealed partial class NativeDatabaseCompiler{
                         &&SymbolEqualityComparer.Default.Equals(unwrap.ContainingType,method.ContainingType)){
                         // date を C# の式の型に展開して戻すだけなら、SQL 列の型と NULL 許容性をそのまま保つ。
                         return this.Expression(originalDate.Expression);
+                    }
+                    // 文字から date への変換。4番目の引数があるのは datetime と smalldatetime だけ。
+                    if(method.Name=="ToDate"&&dateTime.Expression is InvocationExpressionSyntax{ArgumentList.Arguments:[var textSession,var dateCharacters,var textStyle]} parsedDate
+                        &&this.Symbol(parsedDate) is IMethodSymbol{Name:"StringToDateTime"} parse
+                        &&parse.ContainingType.ToDisplayString()==Functions+"ConversionFunctions"
+                        &&this.Symbol(textSession.Expression) is IPropertySymbol{Name:"Default"} textSettings
+                        &&textSettings.ContainingType.ToDisplayString()==Functions+"SqlSession"
+                        &&Integer(textStyle.Expression) is{} textFormat&&textFormat is 0 or 101 or 112 or 126){
+                        return new NativeSqlConversion("date",this.Expression(dateCharacters.Expression),textFormat==0?null:textFormat);
                     }
                     return new NativeSqlConversion("date",this.Expression(dateTime.Expression));
                 case Functions+"SqlTemporal" when method.Name=="ToDateTime"&&args is [var date]:

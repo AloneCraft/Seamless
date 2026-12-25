@@ -32,7 +32,7 @@ public sealed class NativeDatabaseCompiler{
         Assert.Equal("Id",Assert.Single(table.PrimaryKey));
         Assert.Equal(3,table.Columns.Length);
         Assert.Contains(result.Database.Queries,q=>q.Name=="Find");
-        Assert.Contains(result.Diagnostics,d=>d.ObjectName=="Unsupported"&&d.Code=="NATIVE_UNSUPPORTED_CALL");
+        Assert.Contains(result.Diagnostics,d=>d.ObjectName=="dbo.Unsupported"&&d.Code=="NATIVE_UNSUPPORTED_CALL");
         Assert.DoesNotContain(result.Database.Queries,q=>q.Name=="Unsupported");
         var changed=NativeCompilationSnapshot.Create("fixture-v1",[new("Shop.cs",Source.Replace("Take(5)","Take(3)"))]);
         Assert.NotEqual(snapshot.Fingerprint,changed.Fingerprint);
@@ -254,7 +254,7 @@ public sealed class NativeDatabaseCompiler{
             Assert.Contains($"CREATE FUNCTION [dbo].[NamesFrom] (@minimum int) RETURNS TABLE AS RETURN (SELECT DISTINCT [Name] AS [Value] FROM {Customers} WHERE ([Id] >= @minimum));",server.Statements);
         }
         {
-            // 順番のある行はビューにも UNION ALL の枝にもできない。MySQL の集合演算は未対応。どれも書き出さずに断る。
+            // 順番のある行は、ビューにも UNION ALL の枝にもできないので断る。
             var source=WithRows(["""
                 public IEnumerable<City> Sorted=>Enumerable.Select(q.Customers,x=>new City(x.Name)).OrderBy(x=>x.Value);
                 public IEnumerable<City> SortedBranch=>Enumerable.Concat(Enumerable.Select(q.Customers,x=>new City(x.Name)).OrderBy(x=>x.Value),q.Plain);
@@ -267,7 +267,9 @@ public sealed class NativeDatabaseCompiler{
             Assert.Equal(["Sorted","SortedBranch"],refused.Keys.Order(StringComparer.Ordinal));
             Assert.Contains("行順序",refused["Sorted"]);
             Assert.Contains("順序付きの集合演算",refused["SortedBranch"]);
-            Assert.Contains("集合演算",new VendorSqlGenerator().Generate(model.Database,SqlVendor.MySql).Diagnostics.Single(static item=>item.ObjectName=="Both").Message);
+            var both=new VendorSqlGenerator().Generate(model.Database,SqlVendor.MySql).Queries.Single(static query=>query.Name=="Both").Sql;
+            Assert.Contains(" UNION ALL ",both);
+            Assert.DoesNotContain("DISTINCT",both);
         }
     }
 

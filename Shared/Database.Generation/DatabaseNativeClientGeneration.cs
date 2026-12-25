@@ -85,7 +85,7 @@ internal sealed class DatabaseNativeClientGeneration:IIncrementalGenerator{
                 source.AppendLine("}");
             }
             if(schemaApi&&serverFactory is null){
-                context.AddSource(namespaceName+".NativeClient.g.cs",SourceText.From(source.ToString(),Encoding.UTF8));
+                context.AddSource(namespaceName.Replace("@","")+".NativeClient.g.cs",SourceText.From(source.ToString(),Encoding.UTF8));
                 continue;
             }
             var moduleName=className.Substring(0,className.Length-"Client".Length)+"Module";
@@ -133,7 +133,7 @@ internal sealed class DatabaseNativeClientGeneration:IIncrementalGenerator{
             }
             source.AppendLine("            default:throw new global::System.InvalidOperationException(\"Unknown generated native query.\");");
             source.AppendLine("        }");source.AppendLine("    }");source.AppendLine("}");
-            context.AddSource(namespaceName+".NativeClient.g.cs",SourceText.From(source.ToString(),Encoding.UTF8));
+            context.AddSource(namespaceName.Replace("@","")+".NativeClient.g.cs",SourceText.From(source.ToString(),Encoding.UTF8));
         }
     }
 

@@ -495,6 +495,10 @@ public sealed class RelationalConversionTests(Xunit.Abstractions.ITestOutputHelp
         Assert.Equal(71,conversion.Tables.Tables.Length);
         Assert.Null(Assert.Single(conversion.Tables.Tables,item=>item.Source=="Person.CountryRegion").UnsupportedReason);
         Assert.Null(Assert.Single(conversion.Tables.Tables,item=>item.Source=="Person.StateProvince").UnsupportedReason);
+        var person=Assert.Single(conversion.Tables.Tables,item=>item.Source=="Person.Person_6007DB63");
+        Assert.Null(person.UnsupportedReason);
+        Assert.Contains("XML を文字列で持ち、XML の検査を外す列: AdditionalContactInfo、Demographics",person.Notes);
+        Assert.Contains("長さと桁の上限を外す列: FirstName、MiddleName、LastName",person.Notes);
         var view=Assert.Single(conversion.Queries,item=>item.Source=="Person.vStateProvinceCountryRegion");
         var scalar=Assert.Single(conversion.Queries,item=>item.Source=="dbo.ufnGetAccountingStartDate");
         Assert.Null(view.UnsupportedReason);

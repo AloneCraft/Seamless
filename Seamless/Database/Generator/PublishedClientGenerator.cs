@@ -26,7 +26,7 @@ namespace Shared.Database.Generation{
                 .AppendLine("internal sealed class PublishedQueryAttribute:global::System.Attribute{")
                 .AppendLine("    public PublishedQueryAttribute(string name,string kind,global::System.Type result,string[] parameters,global::System.Type[] types,string path,int line,int column){}")
                 .AppendLine("}");
-            context.AddSource(container.ToDisplayString()+".PublishedQueries.g.cs",SourceText.From(source.ToString(),Encoding.UTF8));
+            context.AddSource(container.HintName(".PublishedQueries.g.cs"),SourceText.From(source.ToString(),Encoding.UTF8));
         }
     }
 }

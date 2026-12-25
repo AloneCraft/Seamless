@@ -36,10 +36,8 @@ public static partial class SqlServerDatabaseExporter{
                     await Batch(statement).ConfigureAwait(false);
                 }
                 if(!options.SchemaOnly){
-                    var begin=database.GetType().GetMethod("BeginRead",[typeof(CancellationToken)])
-                        ??throw new InvalidOperationException("DB に読み取りの入口(BeginRead)がありません。");
                     using(global::Seamless.Collections.Tsavorite.Scans.Lookup.RequestSequential())
-                    using(var read=(IDisposable)begin.Invoke(database,[cancellationToken])!){
+                    using(var read=ExportRowReader.BeginRead(database,cancellationToken)){
                         foreach(var table in plan.Tables){
                             var relation=SqlServerSchemaScript.Quote(table.Schema)+"."+SqlServerSchemaScript.Quote(table.Name);
                             var tableDefinition=plan.Target.Schemas.Single(schema=>schema.Name==table.Schema).Tables.Single(item=>item.Name==table.Name);
@@ -48,7 +46,7 @@ public static partial class SqlServerDatabaseExporter{
                                 &&item.Type.SqlTypeName is not ("rowversion" or "timestamp")).ToArray();
                             var identity=insertColumns.Any(column=>definitions[column.Name].IsIdentity);
                             if(identity){await Batch("SET IDENTITY_INSERT "+relation+" ON;").ConfigureAwait(false);}
-                            using var rows=new RowReader((IEnumerable)Path(read,table.ObjectName),insertColumns,progress,relation);
+                            using var rows=new ExportRowReader(ExportRowReader.Rows(read,table.ObjectName),insertColumns,progress,relation);
                             if(insertColumns.Length==0){
                                 while(rows.Read()){await Batch("INSERT INTO "+relation+" DEFAULT VALUES;").ConfigureAwait(false);}
                             }else{
@@ -82,7 +80,7 @@ public static partial class SqlServerDatabaseExporter{
                     }
                 }
                 finalizing?.Invoke();
-                foreach(var statement in script.Constraints.Concat(script.TemporalStatements).Concat(script.FullTextStatements)
+                foreach(var statement in (options.SchemaOnly?[]:IdentityPositions(plan.Target)).Concat(script.Constraints).Concat(script.TemporalStatements).Concat(script.FullTextStatements)
                     .Concat(ordered.Where(static item=>!item.BeforeData).SelectMany(static item=>item.Statements()))
                     .Concat(script.Triggers).Concat(script.SequenceStates)
                     .Concat(script.DatabaseTriggers).Concat(ExportAccessStatements(plan.Target,plan.Objects))){
