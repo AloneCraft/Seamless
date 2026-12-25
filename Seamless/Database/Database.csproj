@@ -17,7 +17,7 @@
     <InternalsVisibleTo Include="Management.Tests" />
   </ItemGroup>
   <ItemGroup>
-    <Compile Include="**/*.cs" Exclude="**/bin/**;**/obj/**;**/Artifacts/**;**/Work/**;Rdbms/**;Query/**;Compilation/**;Transfer/**;SqlServer/**;SqlTranslation/**;SqlServer/Functions/**;Client/**;Client/Results/**;Server/**;Gateway/**;Tool/**;Generator/**" />
+    <Compile Include="**/*.cs" Exclude="**/bin/**;**/obj/**;**/Artifacts/**;**/Work/**;Rdbms/**;Query/**;Compilation/**;Transfer/**;SqlServer/**;SqlTranslation/**;SqlServer/Functions/**;Client/**;Client/Results/**;Server/**;Gateway/**;Tool/**;Generator/**;OracleSyntax/**" />
     <Compile Include="Rdbms/**/*.cs" Exclude="**/bin/**;**/obj/**;**/Artifacts/**;**/Work/**" />
     <Compile Include="Query/**/*.cs" Exclude="**/bin/**;**/obj/**;**/Artifacts/**;**/Work/**" />
     <Compile Include="Compilation/**/*.cs" Exclude="**/bin/**;**/obj/**;**/Artifacts/**;**/Work/**" />
@@ -29,6 +29,8 @@
   <ItemGroup>
     <ProjectReference Include="../Runtime.csproj" />
     <ProjectReference Include="../FLinq/Generator/Compiler.csproj" />
+    <!-- Oracle の SQL を読む部品。Antlr4.Runtime.Standard が一緒に入る。 -->
+    <ProjectReference Include="OracleSyntax/OracleSyntax.csproj" />
   </ItemGroup>
   <ItemGroup>
     <PackageReference Include="Microsoft.SqlServer.TransactSql.ScriptDom" Version="180.102.0" />

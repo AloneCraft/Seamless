@@ -24,17 +24,18 @@ internal static partial class OracleCatalogReader{
     private sealed record ConstraintRow(string Table,string Name,string Kind,bool Generated,bool Enabled,bool Validated,bool Deferrable,string? Index,string? Column,
         string? ReferencedOwner,string? ReferencedTable,string? ReferencedColumn,string? DeleteRule,string? Condition);
     private sealed record OtherRow(string Kind,string Name);
-    private sealed record CatalogRows(TableRow[] Tables,ILookup<string,ColumnRow> Columns,IdentityRow[] Identities,ILookup<string,IndexRow> Indexes,ILookup<string,ConstraintRow> Constraints,OtherRow[] Others,bool SeesAll);
+    private sealed record CatalogRows(TableRow[] Tables,ILookup<string,ColumnRow> Columns,IdentityRow[] Identities,ILookup<string,IndexRow> Indexes,ILookup<string,ConstraintRow> Constraints,OracleViewRow[] Views,OtherRow[] Others,bool SeesAll);
 
     private const string TablesQuery="""
         SELECT t.table_name,t.temporary,t.partitioned,t.external,t.nested,(SELECT COUNT(*) FROM all_object_tables o WHERE o.owner=t.owner AND o.table_name=t.table_name),
-            (SELECT COUNT(*) FROM all_mviews m WHERE m.owner=t.owner AND m.container_name=t.table_name),(SELECT COUNT(*) FROM all_policies p WHERE p.object_owner=t.owner AND p.object_name=t.table_name AND p.enable='YES')
+            (SELECT COUNT(*) FROM all_mviews m WHERE m.owner=t.owner AND m.container_name=t.table_name),(SELECT COUNT(*) FROM dual WHERE t.table_name IN(SELECT p.object_name FROM all_policies p WHERE p.object_owner=:owner AND p.enable='YES'))
         FROM all_all_tables t WHERE t.owner=:owner AND t.dropped='NO' AND t.secondary='N' AND (t.iot_type IS NULL OR t.iot_type='IOT') ORDER BY t.table_name
         """;
+    // 注釈を列ごとに探す形は、1列に 0.1 秒かかる。
     private const string ColumnsQuery="""
-        SELECT c.table_name,c.column_name,c.data_type,c.data_length,c.data_precision,c.data_scale,c.char_length,c.char_used,c.collation,c.data_type_owner,c.nullable,c.virtual_column,c.hidden_column,c.identity_column,
-            (SELECT m.comments FROM all_col_comments m WHERE m.owner=c.owner AND m.table_name=c.table_name AND m.column_name=c.column_name),c.data_default
-        FROM all_tab_cols c WHERE c.owner=:owner AND c.user_generated='YES' ORDER BY c.table_name,c.column_id,c.internal_column_id
+        SELECT c.table_name,c.column_name,c.data_type,c.data_length,c.data_precision,c.data_scale,c.char_length,c.char_used,c.collation,c.data_type_owner,c.nullable,c.virtual_column,c.hidden_column,c.identity_column,m.comments,c.data_default
+        FROM all_tab_cols c LEFT JOIN all_col_comments m ON m.owner=c.owner AND m.table_name=c.table_name AND m.column_name=c.column_name AND m.comments IS NOT NULL
+        WHERE c.owner=:owner AND c.user_generated='YES' ORDER BY c.table_name,c.column_id,c.internal_column_id
         """;
     private const string IdentitiesQuery="""
         SELECT i.table_name,i.column_name,i.identity_options,s.last_number,s.increment_by,s.cycle_flag
@@ -53,9 +54,12 @@ internal static partial class OracleCatalogReader{
             LEFT JOIN all_cons_columns q ON q.owner=p.owner AND q.constraint_name=p.constraint_name AND q.position=k.position
         WHERE c.owner=:owner ORDER BY c.table_name,c.constraint_name,k.position
         """;
+    private const string ViewsQuery="""
+        SELECT v.view_name,v.view_type_owner,CASE WHEN v.view_name IN(SELECT p.object_name FROM all_policies p WHERE p.object_owner=:owner AND p.enable='YES') THEN 1 ELSE 0 END,v.text FROM all_views v WHERE v.owner=:owner ORDER BY v.view_name
+        """;
     private const string OthersQuery="""
         SELECT o.object_type,o.object_name FROM all_objects o WHERE o.owner=:owner AND o.generated='N' AND o.secondary='N'
-            AND o.object_type IN('VIEW','MATERIALIZED VIEW','PROCEDURE','FUNCTION','PACKAGE','TRIGGER','SEQUENCE','SYNONYM','TYPE') ORDER BY o.object_type,o.object_name
+            AND o.object_type IN('MATERIALIZED VIEW','PROCEDURE','FUNCTION','PACKAGE','TRIGGER','SEQUENCE','SYNONYM','TYPE') ORDER BY o.object_type,o.object_name
         """;
     // ほかの利用者の物は、権限のある物だけが目録に見える。
     private const string SeesAllQuery="SELECT CASE WHEN USER=:owner THEN 1 ELSE (SELECT COUNT(*) FROM session_privs WHERE privilege IN('SELECT ANY TABLE','READ ANY TABLE')) END FROM dual";
@@ -83,9 +87,10 @@ internal static partial class OracleCatalogReader{
         var indexes=await Rows(IndexesQuery,static row=>new IndexRow(row.GetString(0),row.GetString(1),row.GetString(2),row.GetString(3)=="UNIQUE",row.GetString(4),row.GetString(5)=="DESC",Text(row,6))).ConfigureAwait(false);
         var constraints=await Rows(ConstraintsQuery,static row=>new ConstraintRow(row.GetString(0),row.GetString(1),row.GetString(2),row.GetString(3)=="GENERATED NAME",row.GetString(4)=="ENABLED",Text(row,5)=="VALIDATED",Text(row,6)=="DEFERRABLE",
             Text(row,7),Text(row,8),Text(row,9),Text(row,10),Text(row,11),Text(row,12),Text(row,13))).ConfigureAwait(false);
+        var views=await Rows(ViewsQuery,static row=>new OracleViewRow(row.GetString(0),Text(row,3),!row.IsDBNull(1),row.GetDecimal(2)>0)).ConfigureAwait(false);
         var others=await Rows(OthersQuery,static row=>new OtherRow(row.GetString(0),row.GetString(1))).ConfigureAwait(false);
         var seesAll=(await Rows(SeesAllQuery,static row=>row.GetDecimal(0)>0).ConfigureAwait(false))[0];
-        return new Builder(owner,new(tables,columns.ToLookup(static column=>column.Table),identities,indexes.ToLookup(static index=>index.Table),constraints.ToLookup(static constraint=>constraint.Table),others,seesAll)).Build();
+        return new Builder(owner,new(tables,columns.ToLookup(static column=>column.Table),identities,indexes.ToLookup(static index=>index.Table),constraints.ToLookup(static constraint=>constraint.Table),views,others,seesAll)).Build();
 
         async Task<T[]> Rows<T>(string sql,Func<DbDataReader,T> read){
             await using var command=create(connection);
@@ -134,9 +139,14 @@ internal static partial class OracleCatalogReader{
             }
             // 外部キーは、参照先に残った一意の決まりを見てから決める。
             var tables=this.built.Values.Select(table=>table with{ForeignKeys=this.ForeignKeys(table)}).ToArray();
+            var views=new OracleDefinitionReader(owner,this.Relation,this.ViewColumns,rows.Views,rows.Tables.Where(static table=>!table.Nested).Select(static table=>table.Name).Concat(rows.Views.Select(static view=>view.Name)),
+                (kind,name,code,text)=>this.Issue(kind,name,null,code,text)).Views();
             this.OtherIssues();
-            return new(owner,tables.Length==0?[]:[new SchemaCatalog(Schema,tables,[],[])],"Ordinal"){SqlOrigin=new(owner,SqlDialect.Oracle),ImportIssues=this.issues};
+            return new(owner,tables.Length+views.Length==0?[]:[new SchemaCatalog(Schema,tables,views,[])],"Ordinal"){SqlOrigin=new(owner,SqlDialect.Oracle),ImportIssues=this.issues};
         }
+        // ビューが読む表。
+        private OracleRelation? Relation(string name)=>this.built.ContainsKey(name)?new(name,[..rows.Columns[name].Select(static column=>new OracleColumn(column.Name,column.Type,column.Nullable,column.Marked))],false):null;
+        private (string Name,OracleColumnType Type)[]? ViewColumns(string name)=>rows.Columns[name].Any(static column=>column.OwnType)?null:[..rows.Columns[name].Select(static column=>(column.Name,column.Type))];
         private void Issue(CompatibilityObjectKind kind,string name,string? column,string code,string text)=>this.issues.Add(new(kind,Schema,name,column,"ORACLE_"+code,text,[]));
         private void Refuse(string table,string reason)=>this.Issue(CompatibilityObjectKind.Table,table,null,"TABLE","この表は取り込みません。"+reason);
         // 当てはまる列があれば、表ごとに1回だけ知らせる。
@@ -273,7 +283,7 @@ internal static partial class OracleCatalogReader{
         private void OtherIssues(){
             foreach(var item in rows.Others){
                 var (kind,text)=item.Kind switch{
-                    "VIEW" or "MATERIALIZED VIEW"=>(CompatibilityObjectKind.View,"ビューは、まだ取り込みません。"),
+                    "MATERIALIZED VIEW"=>(CompatibilityObjectKind.View,"問い合わせの結果をためておく表(マテリアライズドビュー)は、取り込みません。"),
                     "TRIGGER"=>(CompatibilityObjectKind.Trigger,"トリガーは、まだ取り込みません。"),
                     "FUNCTION"=>(CompatibilityObjectKind.ScalarFunction,"関数は、まだ取り込みません。"),
                     "SEQUENCE"=>(CompatibilityObjectKind.StoredProcedure,"表とは別に作った番号(SEQUENCE)は、まだ取り込みません。"),

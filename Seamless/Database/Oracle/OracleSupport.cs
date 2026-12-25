@@ -141,10 +141,10 @@ internal static partial class OracleSupport{
                 RETURN TO_CHAR(value);
             END;
             """),
-        ("like_pattern","(value NVARCHAR2) RETURN NVARCHAR2","""
+        ("like_pattern","(value NVARCHAR2,literal NUMBER:=0) RETURN NVARCHAR2","""
                 result NVARCHAR2(32767):=value;
             BEGIN
-                IF INSTR(value,'[')>0 THEN
+                IF literal=0 AND INSTR(value,'[')>0 THEN
             """+" "+refuse+"""
             'LIKE の [ ] の指定は、Oracle にはありません。'); END IF;
                 -- Oracle の LIKE は、% の直後の _ を、合うはずの値にも合わないとすることがある。同じ意味の _% の順にする。
