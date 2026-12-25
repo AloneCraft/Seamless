@@ -50,7 +50,7 @@ internal sealed class OracleServer:IAsyncDisposable{
             await result.Execute("CREATE USER \""+owner+"\" IDENTIFIED BY \""+result.password+"\"");
             result.created=true;
             await result.Execute("GRANT CREATE SESSION,UNLIMITED TABLESPACE TO \""+owner+"\"");
-            await result.Execute(readerText);
+            foreach(var text in readerTexts){await result.Execute(text);}
             foreach(var statement in OracleSupport.Statements([..tables,..definitions.SelectMany(static definition=>definition.Statements),..expressions??[]]).Concat(tables).Concat(rows)){await result.Execute(statement);}
             foreach(var definition in definitions){
                 try{
@@ -87,6 +87,53 @@ internal sealed class OracleServer:IAsyncDisposable{
         }).ToArray())];
         return scalar?new(ValueType:columns[0].Type,Value:rows[0][0]):new([new([..columns.Select(static column=>new CrossResultColumn(column.Name,column.Type,"",true))],false,rows)]);
     }
+    // 手続きが書く表。呼ぶたびに初めの行へ戻す。参照される表が先。
+    private static readonly string[] written=["Work","Journal"];
+    /// <summary>1つの手続きを、行を初めに戻してから呼び、答えと、書き込んだ後の表を読む。</summary>
+    internal async Task<CrossAnswer> CallAsync(CrossCase item,OracleDefinition definition,Dictionary<string,string?>? arguments,CrossAnswer expected,CrossTable[] tables){
+        CrossTable[] targets=[..written.Select(name=>tables.Single(table=>table.Name==name))];
+        await this.Execute("BEGIN\n"+string.Concat(targets.Reverse().Select(static table=>"DELETE FROM "+Relation(table)+";\n").Concat(targets.SelectMany(static table=>table.Rows.Select(row=>InsertSql(table,row)+";\n"))))+"COMMIT;\nEND;");
+        // 出力引数と戻り値は、最後の結果の行として受け取る。
+        var outputs=definition.Parameters.Where(static parameter=>parameter.IsOutput).Select(static parameter=>(parameter.Name,parameter.ClrType)).ToList();
+        if(definition.Statements[^1].Contains("\"@@return\" OUT NUMBER",StringComparison.Ordinal)){outputs.Add(("@@return","System.Int32"));}
+        var values=(arguments??[]).ToDictionary(argument=>definition.Parameters.Single(parameter=>parameter.Name.TrimStart('@').Equals(argument.Key.TrimStart('@'),StringComparison.OrdinalIgnoreCase)).Name,static argument=>argument.Value);
+        var passed=definition.Parameters.Where(parameter=>!parameter.IsOutput&&values.ContainsKey(parameter.Name)).Select(parameter=>"\""+parameter.Name+"\"=>"+Literal(values[parameter.Name],parameter.ClrType))
+            .Concat(outputs.Select(static (output,index)=>FormattableString.Invariant($"\"{output.Name}\"=>o{index}")));
+        var call="DECLARE\n"+string.Concat(outputs.Select((output,index)=>FormattableString.Invariant($"o{index} {OutputType(output.ClrType)}:={Literal(values.GetValueOrDefault(output.Name),output.ClrType)};\n")))+"answer SYS_REFCURSOR;\nBEGIN\n"
+            +"\""+owner+"\".\""+item.Name+"\""+(passed.Any()?"("+string.Join(",",passed)+")":"")+";\n"
+            +(outputs.Count==0?"":"OPEN answer FOR SELECT "+string.Join(",",outputs.Select(static (output,index)=>FormattableString.Invariant($"CAST(o{index} AS {OutputType(output.ClrType)}) AS \"{output.Name}\"")))+" FROM dual;\nDBMS_SQL.RETURN_RESULT(answer);\n")+"END;";
+        CrossAnswer result;
+        try{
+            var lines=await this.Block("DECLARE text NCLOB; BEGIN\n"+Assign(call)+"\""+owner+"\"."+caller+"(text);\n"+caught);
+            // 結果の始まりは「S」の行。
+            var starts=lines.Select(static (line,index)=>(line,index)).Where(static pair=>pair.line=="S|").Select(static pair=>pair.index).Append(lines.Length).ToArray();
+            var sets=starts.Zip(starts.Skip(1),(start,end)=>this.Set(lines[(start+1)..end],definition)).ToList();
+            var last=outputs.Count==0?null:sets[^1];
+            if(last is not null){sets.RemoveAt(sets.Count-1);}
+            var returned=last?.Columns.Zip(last.Rows[0]).ToDictionary(static pair=>pair.First.Name,static pair=>pair.Second)??[];
+            var status=returned.Remove("@@return",out var value)?value:"0";
+            result=new([..sets.Select((set,index)=>set with{Ordered=expected.Results?.ElementAtOrDefault(index)?.Ordered==true})],Outputs:returned.Count==0?null:returned,Returned:status);
+        }catch(OracleException error){result=new(Error:new(ErrorKind(error),0));}
+        // 呼んだ側が確定する。
+        await this.Execute("BEGIN COMMIT; END;");
+        var after=new Dictionary<string,string?[][]>();
+        foreach(var table in targets){
+            var rows=await this.Read("SELECT "+string.Join(",",table.Columns.Select(static column=>"\""+column.Name+"\""))+" FROM "+Relation(table)+" ORDER BY \"Id\"");
+            after.Add(table.Name,this.Set(rows,null).Rows);
+        }
+        // 呼んだ側の取引は、上で必ず終わる。
+        return result with{OpenTransactions="0",Tables=after};
+    }
+    private static string OutputType(string type)=>type switch{"System.Int32"=>"NUMBER(10)","System.String"=>"NVARCHAR2(2000)",_=>throw new NotSupportedException("種類を決めていない出力引数: "+type)};
+    private static string Relation(CrossTable table)=>"\""+owner+"\".\""+table.Name+"\"";
+    /// <summary>1行を入れる文。</summary>
+    internal static string InsertSql(CrossTable table,string?[] row)=>"INSERT INTO "+Relation(table)+"("+string.Join(",",table.Columns.Select(static column=>"\""+column.Name+"\""))+") VALUES ("
+        +string.Join(",",row.Select((value,index)=>Literal(value,table.Columns[index].Type)))+")";
+    private CrossResult Set(string[] lines,OracleDefinition? definition){
+        var columns=lines.TakeWhile(static line=>line.StartsWith("C|",StringComparison.Ordinal)).Select(static line=>line.Split('|')).Select(static line=>new CrossResultColumn(FromHex(line[1]),Neutral(line),"",true)).ToArray();
+        return new(columns,false,[..lines.Skip(columns.Length).Select(line=>line.Split('|').Skip(1).Select((value,index)=>Value(value,columns[index].Type)
+            ??(definition?.Results.GetValueOrDefault(columns[index].Name).Empty==true?"":null)).ToArray())]);
+    }
     /// <summary>式を1つずつ計算し、値の文字を返す。失敗した式は、エラーの種類を返す。</summary>
     internal async Task<(string Type,string? Value)[]> CalculateAsync(IReadOnlyList<string> expressions){
         var result=new List<(string,string?)>();
@@ -116,6 +163,7 @@ internal sealed class OracleServer:IAsyncDisposable{
         "string" or "System.String" or "System.Decimal" or "decimal" or "bool" or "byte" or "short" or "int" or "long" or "float" or "double" or "bytes"=>
             new OracleWriter(new(null,new("","",[],[]))).Literal(CrossValue.Parse(value,type switch{"System.String"=>"string","System.Decimal"=>"decimal",_=>type})),
         "System.Int32"=>value,
+        "System.Boolean"=>value,
         "guid"=>"HEXTORAW('"+Guid.Parse(value).ToString("N")+"')",
         "date"=>"DATE '"+value+"'",
         "datetime"=>"TIMESTAMP '"+value.Replace('T',' ')+"'",
@@ -147,6 +195,7 @@ internal sealed class OracleServer:IAsyncDisposable{
         -1722=>"conversion",
         -1427=>"manyRows",
         -1=>"duplicate",
+        OracleWriter.Thrown=>"user",
         -2290=>"check",
         -2291 or -2292=>"foreignKey",
         -1400 or -1407=>"notNull",
@@ -172,12 +221,49 @@ internal sealed class OracleServer:IAsyncDisposable{
     // 読み取りの手続きは1回だけ作る。文ごとに組み立て直すと、それだけで時間のほとんどを使う。
     private const string reader="seamless_test_read";
     private Task<string[]> Read(string select)=>this.Block("DECLARE text NCLOB; BEGIN\n"+Assign(select)+"\""+owner+"\"."+reader+"(text);\n"+caught);
-    private const string readerText="CREATE PROCEDURE \""+owner+"\"."+reader+"(text IN NCLOB) AUTHID CURRENT_USER IS c INTEGER; ignored INTEGER; n INTEGER; d DBMS_SQL.DESC_TAB3; line VARCHAR2(32767);\n"
-        +"num NUMBER; nch NVARCHAR2(4000); chr_ VARCHAR2(4000); dat DATE; tim TIMESTAMP_UNCONSTRAINED; bin RAW(2000); flo BINARY_FLOAT; dou BINARY_DOUBLE; boo BOOLEAN; big NCLOB;\n"
-        +"FUNCTION hex(v NVARCHAR2) RETURN VARCHAR2 IS BEGIN RETURN NVL(RAWTOHEX(UTL_I18N.STRING_TO_RAW(v,'AL16UTF16')),'N'); END;\nBEGIN\n"
+    private const string printer="seamless_test_print";
+    private const string caller="seamless_test_call";
+    private static readonly string[] readerTexts=[printerText,
+        "CREATE PROCEDURE \""+owner+"\"."+reader+"(text IN NCLOB) AUTHID CURRENT_USER IS c INTEGER; ignored INTEGER;\nBEGIN\n"
         +"""
         c:=DBMS_SQL.OPEN_CURSOR;
         DBMS_SQL.PARSE(c,TO_CLOB(text),DBMS_SQL.NATIVE);
+        ignored:=DBMS_SQL.EXECUTE(c);
+        """+"\n"+printer+"""
+        (c);
+        DBMS_SQL.CLOSE_CURSOR(c);
+        EXCEPTION WHEN OTHERS THEN
+            IF DBMS_SQL.IS_OPEN(c) THEN DBMS_SQL.CLOSE_CURSOR(c); END IF;
+            RAISE;
+        END;
+        """,
+        // 手続きを、外から1つの文として呼び、返した結果を順に読む。
+        "CREATE PROCEDURE \""+owner+"\"."+caller+"(text IN NCLOB) AUTHID CURRENT_USER IS c INTEGER; ignored INTEGER; opened INTEGER; answer SYS_REFCURSOR;\nBEGIN\n"
+        +"""
+        c:=DBMS_SQL.OPEN_CURSOR(treat_as_client_for_results=>TRUE);
+        DBMS_SQL.PARSE(c,TO_CLOB(text),DBMS_SQL.NATIVE);
+        ignored:=DBMS_SQL.EXECUTE(c);
+        LOOP
+            BEGIN DBMS_SQL.GET_NEXT_RESULT(c,answer); EXCEPTION WHEN NO_DATA_FOUND THEN EXIT; END;
+            DBMS_OUTPUT.PUT_LINE('S|');
+            opened:=DBMS_SQL.TO_CURSOR_NUMBER(answer);
+        """+"\n"+printer+"""
+        (opened);
+            DBMS_SQL.CLOSE_CURSOR(opened);
+            opened:=NULL;
+        END LOOP;
+        DBMS_SQL.CLOSE_CURSOR(c);
+        EXCEPTION WHEN OTHERS THEN
+            IF opened IS NOT NULL THEN DBMS_SQL.CLOSE_CURSOR(opened); END IF;
+            IF DBMS_SQL.IS_OPEN(c) THEN DBMS_SQL.CLOSE_CURSOR(c); END IF;
+            RAISE;
+        END;
+        """];
+    // 問い合わせの列と行を、決めた形で書き出す。閉じるのは開いた側。閉じたカーソルに IS_OPEN を使うと、以後の DBMS_SQL が全部止まる。
+    private const string printerText="CREATE PROCEDURE \""+owner+"\"."+printer+"(c IN INTEGER) IS n INTEGER; d DBMS_SQL.DESC_TAB3; line VARCHAR2(32767);\n"
+        +"num NUMBER; nch NVARCHAR2(4000); chr_ VARCHAR2(4000); dat DATE; tim TIMESTAMP_UNCONSTRAINED; bin RAW(2000); flo BINARY_FLOAT; dou BINARY_DOUBLE; boo BOOLEAN; big NCLOB;\n"
+        +"FUNCTION hex(v NVARCHAR2) RETURN VARCHAR2 IS BEGIN RETURN NVL(RAWTOHEX(UTL_I18N.STRING_TO_RAW(v,'AL16UTF16')),'N'); END;\nBEGIN\n"
+        +"""
         DBMS_SQL.DESCRIBE_COLUMNS3(c,n,d);
         FOR i IN 1..n LOOP
             DBMS_OUTPUT.PUT_LINE('C|'||hex(TO_NCHAR(d(i).col_name))||'|'||d(i).col_type||'|'||d(i).col_charsetform||'|'||d(i).col_max_len||'|'||d(i).col_precision||'|'||d(i).col_scale);
@@ -193,7 +279,6 @@ internal sealed class OracleServer:IAsyncDisposable{
                 WHEN d(i).col_type=112 THEN DBMS_SQL.DEFINE_COLUMN(c,i,big);
             END CASE;
         END LOOP;
-        ignored:=DBMS_SQL.EXECUTE(c);
         WHILE DBMS_SQL.FETCH_ROWS(c)>0 LOOP
             line:='R';
             FOR i IN 1..n LOOP
@@ -211,17 +296,13 @@ internal sealed class OracleServer:IAsyncDisposable{
             END LOOP;
             DBMS_OUTPUT.PUT_LINE(line);
         END LOOP;
-        DBMS_SQL.CLOSE_CURSOR(c);
-        EXCEPTION WHEN OTHERS THEN
-            IF DBMS_SQL.IS_OPEN(c) THEN DBMS_SQL.CLOSE_CURSOR(c); END IF;
-            RAISE;
         END;
         """;
     private async Task<string[]> Block(string block){
         var lines=await this.Run(block);
         if(lines.FirstOrDefault(static line=>line.StartsWith("E|",StringComparison.Ordinal))?.Split('|') is{} error){throw new OracleException(int.Parse(error[1],CultureInfo.InvariantCulture),FromHex(error[2]));}
         // 決めた形でない行は、試験の側の誤り。
-        return lines.All(static line=>line.StartsWith("C|",StringComparison.Ordinal)||line.StartsWith("R|",StringComparison.Ordinal))?lines:throw new InvalidOperationException(string.Join("\n",lines)+"\n"+block);
+        return lines.All(static line=>line.StartsWith("C|",StringComparison.Ordinal)||line.StartsWith("R|",StringComparison.Ordinal)||line=="S|")?lines:throw new InvalidOperationException(string.Join("\n",lines)+"\n"+block);
     }
     private async Task<string[]> Run(string script){
         await this.process.StandardInput.WriteAsync(script+"\nPROMPT "+done+"\n");

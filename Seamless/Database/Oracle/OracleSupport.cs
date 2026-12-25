@@ -160,6 +160,21 @@ internal static partial class OracleSupport{
                 RETURN value;
             END;
             """),
+        // 列へ入れる文字。長すぎても、はみ出した所が空白だけなら切ってよい。そうでなければ、列の長さのエラーになる。
+        ("to_length","(value NVARCHAR2,capacity NUMBER) RETURN NVARCHAR2","""
+            BEGIN
+                RETURN CASE WHEN LENGTH(value)>capacity AND RTRIM(SUBSTR(value,capacity+1)) IS NULL THEN SUBSTR(value,1,capacity) ELSE value END;
+            END;
+            """),
+        // NULL を許さない列へ入れる値。空の文字列を持てる列は、Oracle の側では NULL を断れない。
+        ("required","(value NVARCHAR2) RETURN NVARCHAR2","""
+                missing EXCEPTION;
+                PRAGMA EXCEPTION_INIT(missing,-1400);
+            BEGIN
+                IF value IS NULL THEN RAISE missing; END IF;
+                RETURN value;
+            END;
+            """),
         ("row_count","(value NUMBER) RETURN NUMBER","""
             BEGIN
                 IF value IS NULL OR value<0 THEN
