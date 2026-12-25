@@ -225,6 +225,7 @@ public sealed partial class ExternalOracle{
         // ビューを読むビュー
         ("over_views","SELECT g.customer,g.st+1 a,p.req FROM grouped g LEFT JOIN plain p ON p.id=g.customer"),
         ("over_left","SELECT c.id,g.n,NVL(g.n,0) a,u.a b,u.s FROM customers c LEFT JOIN grouped g ON g.customer=c.id LEFT JOIN (SELECT id,a,'k' s FROM used_blank WHERE id>3) u ON u.id=c.id"),
+        ("member_names","SELECT c FROM rounded"),
         ("over_rounded","SELECT d+1 a,h*2 b FROM rounded WHERE b IS NOT NULL"),
     ];
     // 同じにならないので、理由を付けて断るビュー。
@@ -270,8 +271,7 @@ public sealed partial class ExternalOracle{
         ("bad_minus_all","SELECT id FROM orders MINUS ALL SELECT id FROM customers","MINUS ALL"),
         ("bad_cast_number","SELECT CAST(id AS VARCHAR2(5)) a FROM orders","エラー"),
         ("bad_cast_bytes","SELECT CAST(name AS VARCHAR2(5)) a FROM customers","バイト"),
-        ("bad_misnamed","SELECT c FROM rounded","名前が重なる"),
-        ("bad_full_join","SELECT c.id,o.id o FROM customers c FULL OUTER JOIN orders o ON o.customer=c.id","FullOuter"),
+        ("bad_full_join","SELECT c.id,o.id o FROM customers c FULL OUTER JOIN orders o ON o.customer=c.id","FULL JOIN"),
         ("bad_set_in_query","SELECT id FROM customers WHERE name IN(SELECT city FROM customers UNION SELECT 'bob' FROM dual)","集合演算"),
         ("bad_moment_cast","SELECT CAST(taken AS TIMESTAMP(0)) a FROM orders","TIMESTAMP への CAST"),
         ("bad_hours","SELECT TRUNC((taken-TRUNC(taken))*1440) a FROM orders","計算の誤差"),

@@ -47,9 +47,9 @@ internal sealed class NativeTypeSource(DatabaseCatalog? catalog,NativeDatabaseDe
     private static SqlTypeDescriptor? Describe(NativeColumn column)=>column.FixedDecimalPrecision is{} precision&&column.FixedDecimalScale is{} scale?SqlTypeRules.Decimal(precision,scale)
         :column.SourceSqlTypeName switch{
             "money" or "smallmoney" or "bit" or "datetime" or "smalldatetime" or "date" or "uniqueidentifier"=>Parse(column.SourceSqlTypeName),
-            "varchar"=>SqlTypeRules.VarChar(column.LogicalMaximumLength??column.TextCapacity??-1,column.SourceCollation??BaseCollation),
+            "varchar"=>SqlTypeRules.VarChar(column.LogicalMaximumLength??-1,column.SourceCollation??BaseCollation),
             null or "nvarchar"=>column.ClrType switch{
-                "System.String" or "Seamless.Collections.FixedText"=>SqlTypeRules.NVarChar(column.LogicalMaximumLength??column.TextCapacity??-1,column.SourceCollation??BaseCollation),
+                "System.String"=>SqlTypeRules.NVarChar(column.LogicalMaximumLength??-1,column.SourceCollation??BaseCollation),
                 "System.Boolean" or "Seamless.Database.SqlServer.Types.Bit"=>SqlTypeRules.Bit,
                 "System.Byte"=>new("tinyint"),"System.Int16"=>new("smallint"),"System.Int32"=>SqlTypeRules.Int,"System.Int64"=>SqlTypeRules.BigInt,
                 "System.Double"=>SqlTypeRules.Float,"System.Single"=>new("real"),"System.DateOnly"=>SqlTypeRules.Date,"System.Guid"=>SqlTypeRules.UniqueIdentifier,
@@ -58,6 +58,11 @@ internal sealed class NativeTypeSource(DatabaseCatalog? catalog,NativeDatabaseDe
             },
             _=>null
         };
+    /// <summary>引数に書いてある SQL の型。書いてなければ null。表の形の引数は断る。</summary>
+    internal static SqlTypeDescriptor? Declared(NativeParameter parameter){
+        if(parameter.TableType is{} table){throw new NotSupportedException($"表の形の引数は、この製品の形で書けません。 {parameter.Name} {table.SqlName}");}
+        return (parameter.SqlServerType??SqlRoutineSignatures.ScalarSqlType(parameter.ClrType)) is{} type?Parse(type):null;
+    }
     /// <summary>「decimal(9,2)」のような型の書き方を読む。</summary>
     internal static SqlTypeDescriptor Parse(string text,string? collation=null){
         var match=Regex.Match(text,@"\A(\w+)(?:\((max|\d+)(?:,(\d+))?\))?\z",RegexOptions.CultureInvariant);

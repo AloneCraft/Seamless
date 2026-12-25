@@ -37,7 +37,7 @@ internal sealed partial class SqlBinder{
             return node;
         }
         if(call.CallTarget is not null){
-            throw Unsupported(call,"SQLT090",$"{name} の呼び出し先つきの呼び出し(XML のメソッド・ユーザー定義関数は段階3)");
+            throw Unsupported(call,"SQLT090",$"{call.FunctionName.Value} の呼び出し(C# に変換できていない関数か、まだ扱えないメソッドです)");
         }
         if(call.OverClause is not null){
             throw Unsupported(call,"SQLT091","ウィンドウ関数(段階3)");

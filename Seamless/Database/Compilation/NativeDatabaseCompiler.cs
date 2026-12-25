@@ -542,6 +542,8 @@ public sealed partial class NativeDatabaseCompiler{
         public IEnumerable<NativeTable>Tables=>this.tables.Values;
 
         private ITypeSymbol? tableFunctionRow;
+        // 戻り表を持つ関数の、列の SQL の型。
+        private string[]? tableFunctionTypes;
 
         internal SqlRoutineSignature? InferInlineFunction(IMethodSymbol method,string schema,string name){
             if(DatabaseRowCollections.Read(method.ReturnType) is null){return null;}
@@ -561,7 +563,7 @@ public sealed partial class NativeDatabaseCompiler{
             }
             var parameters=method.Parameters.Select(parameter=>SqlRoutineSignatures.ScalarSqlType(TypeName(parameter.Type))).ToArray();
             var columns=constructor.Parameters.Select(parameter=>{
-                if(TextCapacity(parameter.Type) is >=1 and <=4000 and var width){return FormattableString.Invariant($"nvarchar({width})");}
+                if(FunctionColumnLength(row,parameter) is{} width){return FormattableString.Invariant($"nvarchar({width})");}
                 return SqlRoutineSignatures.ScalarSqlType(TypeName(parameter.Type));
             }).ToArray();
             if(parameters.Any(static type=>type is null)||columns.Any(static type=>type is null)){return null;}
@@ -644,12 +646,15 @@ public sealed partial class NativeDatabaseCompiler{
                 var property=row.GetMembers(parameter.Name).OfType<IPropertySymbol>().SingleOrDefault();
                 if(property is null||sqlTypes[index] is not string type){throw Unexpected(declaration.ReturnType);}
                 var clrType=TypeName(parameter.Type);
-                if(TextCapacity(parameter.Type) is not null){clrType="System.String";}
                 return new NativeTableFunctionColumn(this.ColumnName(property),clrType,type,IsNullable(parameter.Type,parameter.NullableAnnotation));
             }).ToImmutableArray();
             this.tableFunctionRow=row;
+            this.tableFunctionTypes=sqlTypes;
             try{return new(columns,body.SelectMany(Read).ToImmutableArray());}
-            finally{this.tableFunctionRow=null;}
+            finally{
+                this.tableFunctionRow=null;
+                this.tableFunctionTypes=null;
+            }
 
             IEnumerable<NativeScalarStatement> Read(StatementSyntax statement){
                 if(statement is BlockSyntax block){return block.Statements.SelectMany(Read);}
@@ -848,18 +853,17 @@ public sealed partial class NativeDatabaseCompiler{
             var columns=record.GetMembers().Where(m=>!m.IsStatic&&!SymbolEqualityComparer.Default.Equals(m,recordKey)&&((m is IPropertySymbol p&&!p.IsIndexer&&p.DeclaredAccessibility==Accessibility.Public)||(m is IFieldSymbol f&&!f.IsImplicitlyDeclared&&f.DeclaredAccessibility==Accessibility.Public))).Select(m=>{
                 ITypeSymbol type;NullableAnnotation nullable;
                 if(m is IPropertySymbol p){type=p.Type;nullable=p.NullableAnnotation;}else{var f=(IFieldSymbol)m;type=f.Type;nullable=f.NullableAnnotation;}
-                var capacity=TextCapacity(type);
                 var imported=SqlColumnDeclarations.Read(m,compilation);
                 if(imported?.IsSynthetic==true){return null;}
                 var name=DatabaseSqlNames.Of(m);
                 this.columns[m]=name;
                 int?logicalLength=null;
-                if((capacity is not null||type.SpecialType==SpecialType.System_String)&&imported is { MaximumLength:>0 }){logicalLength=imported.MaximumLength;}
+                if(type.SpecialType==SpecialType.System_String&&imported is { MaximumLength:>0 }){logicalLength=imported.MaximumLength;}
                 var collation=m.GetAttributes().FirstOrDefault(attribute=>attribute.AttributeClass?.ToDisplayString()=="Seamless.Database.CollationAttribute");
                 var actual=type is INamedTypeSymbol nullableType&&nullableType.OriginalDefinition.SpecialType==SpecialType.System_Nullable_T
                     ?nullableType.TypeArguments[0]:type;
                 var fixedDecimal=SqlServer.Types.FixedDecimal.ReadFormat(actual,compilation);
-                return new NativeColumn(name,TypeName(type),IsNullable(type,nullable),capacity){
+                return new NativeColumn(name,TypeName(type),IsNullable(type,nullable)){
                     MemberName=m.Name,LogicalMaximumLength=logicalLength,
                     FixedDecimalPrecision=fixedDecimal?.Precision,FixedDecimalScale=fixedDecimal?.Scale,
                     SourceSqlTypeName=SqlServer.Types.FixedDecimal.IsType(actual)?"decimal":actual.ToDisplayString() switch{
@@ -920,12 +924,31 @@ public sealed partial class NativeDatabaseCompiler{
         internal IReadOnlyDictionary<string,NativeTable> TablePaths=>this.tablesByPath;
         internal bool TryReadColumnName(ISymbol member,out string column)=>this.columns.TryGetValue(member,out column!);
 
-        private static int?TextCapacity(ITypeSymbol type){
-            if(type is INamedTypeSymbol nullable&&nullable.OriginalDefinition.SpecialType==SpecialType.System_Nullable_T){type=nullable.TypeArguments[0];}
-            if(type is not INamedTypeSymbol named||named.Name!="FixedText"||named.ContainingNamespace.ToDisplayString()!="Seamless.Collections"){return null;}
-            var attribute=named.TypeArguments[0].GetAttributes().FirstOrDefault(a=>a.AttributeClass?.ToDisplayString()=="System.Runtime.CompilerServices.InlineArrayAttribute");
-            if(attribute?.ConstructorArguments[0].Value is int capacity){return capacity;}
-            return null;
+        // 関数の戻りの行の、[MaxLength(n)] を付けた列の n。
+        private static int? FunctionColumnLength(ITypeSymbol row,IParameterSymbol parameter)=>
+            row.GetMembers(parameter.Name).OfType<IPropertySymbol>().FirstOrDefault() is{} column?DatabaseSqlNames.DeclaredTextLength(column):null;
+
+        // 長さの決まった文字の列へ入れる値から、長さを確かめる呼び出しを外す。SQL は列の型で止まるので、C# も同じ型と長さで止まることを先に確かめる。
+        private ExpressionSyntax WithoutLengthCheck(ExpressionSyntax source,string? declared,string column,SyntaxNode at){
+            if(declared is null){return source;}
+            var parsed=SqlRoutineType.Parse(declared);
+            var (type,width)=parsed.Storage switch{
+                SqlColumnStorage.VarChar or SqlColumnStorage.Char or SqlColumnStorage.NVarChar or SqlColumnStorage.NChar=>(parsed.Storage.ToString().ToLowerInvariant(),parsed.Length??1),
+                SqlColumnStorage.SysName=>("nvarchar",128),
+                _=>("",-1)
+            };
+            if(width<0){return source;}
+            while(source is ParenthesizedExpressionSyntax parentheses){source=parentheses.Expression;}
+            if(this.Function(source,"ConversionFunctions") is{Name:"FitString",Arguments:var arguments}){
+                if(type=="nvarchar"&&arguments is [var text,var limit]&&this.ConstantOf(limit) is int length&&length==width){return text;}
+                if(type!="nvarchar"&&arguments is [var sized,var name,var size,var collation]&&this.ConstantOf(name) is string named&&named==type
+                    &&this.ConstantOf(size) is int fitted&&fitted==width&&this.CollationOf(collation) is not null){return sized;}
+            }else if(this.Model(source).GetConstantValue(source,cancellationToken) is{HasValue:true,Value:var known}&&(known is null||known is string{Length:var size}&&size<=width
+                &&(type=="nvarchar"||type=="varchar"&&known is string plain&&!plain.AsSpan().ContainsAnyExceptInRange('\0','\x7F')))){
+                return source;
+            }
+            var check=type=="nvarchar"?FormattableString.Invariant($"FitString(値,{width})"):FormattableString.Invariant($"FitString(値,\"{type}\",{width},SqlCollation.Get(照合順序))");
+            throw new Unsupported("NATIVE_UNSUPPORTED_PROJECTION",$"{type}({width.ToString(global::System.Globalization.CultureInfo.InvariantCulture)}) の列 {column} へ入れる値は、ConversionFunctions.{check} で長さを確かめてください。",at);
         }
 
         public ExpressionSyntax Body(MethodDeclarationSyntax method){
@@ -972,6 +995,8 @@ public sealed partial class NativeDatabaseCompiler{
             }
             if(this.TrySingleton(expression) is{} value){return new(null,[]){Singleton=value};}
             if(this.WorkRows(expression) is{} work){return new(work,[]);}
+            // 結果セットは、行を読み終えるために通しているだけ。中の行をそのまま問い合わせとして読む。
+            if(expression is MemberAccessExpressionSyntax{Name.Identifier.ValueText:"Rows",Expression:{} described}&&this.ResultParts(described) is var (_,inside)){return this.Query(inside);}
             if(this.Symbol(expression) is IPropertySymbol property){
                 if(this.tables.TryGetValue(property,out var table)){return new(this.Read(table),[]);}
                 // ビュー・関数の本体の q.X(生成される入口の表)は、同じ名前の表。
@@ -1135,7 +1160,7 @@ public sealed partial class NativeDatabaseCompiler{
                 if((method.ReducedFrom is not null||tableOperation)&&invocation.Expression is MemberAccessExpressionSyntax member){input=member.Expression;}
                 else{if(arguments.Length==0){throw new Unsupported("NATIVE_UNSUPPORTED_QUERY","LINQ input is missing.",invocation);}input=arguments[0];arguments=arguments[1..];}
                 var query=this.Query(input);
-                var singletonRow=query.Singleton.HasValue&&!query.Stages.Any(static stage=>stage is NativeSelect or NativeAggregate or NativeJoin or NativeGroup or NativeSetOperation)
+                var singletonRow=IsSingleValue(query)
                     &&arguments.FirstOrDefault() is LambdaExpressionSyntax lambda&&Parameters(lambda) is [var parameter]
                     ?this.Model(parameter).GetDeclaredSymbol(parameter,cancellationToken):null;
                 if(singletonRow is not null){this.singletonRows.Add(singletonRow);}
@@ -1156,9 +1181,9 @@ public sealed partial class NativeDatabaseCompiler{
                     if(stage is NativeDistinct){
                         return HasUniqueRows(query)?query:query with{Stages=query.Stages.Add(this.Distinct(method.TypeArguments[0],invocation))};
                     }
-                    var output=query with{Stages=query.Stages.Add(stage)};
+                    var output=stage is NativeSelect select?NativeExpressionMap.SelectGroups(query,select.Columns):query with{Stages=query.Stages.Add(stage)};
                     if(stage is not NativeSelect||HasUniqueRows(output)){return output;}
-                    if(!ReturnsSet(method)){this.repeatedRows.Add(stage);return output;}
+                    if(!ReturnsSet(method)){this.repeatedRows.Add(output.Stages[^1]);return output;}
                     return output with{Stages=output.Stages.Add(this.Distinct(method.TypeArguments[1],invocation))};
                 }finally{if(singletonRow is not null){this.singletonRows.Remove(singletonRow);}}
             }
@@ -1361,7 +1386,7 @@ public sealed partial class NativeDatabaseCompiler{
             bool UsesOnlyColumnCollation(ExpressionSyntax input,string name){
                 var textMembers=input.DescendantNodesAndSelf().OfType<MemberAccessExpressionSyntax>()
                     .Select(member=>this.Symbol(member)).OfType<IPropertySymbol>()
-                    .Where(static property=>property.Type.SpecialType==SpecialType.System_String||TextCapacity(property.Type) is not null).ToArray();
+                    .Where(static property=>property.Type.SpecialType==SpecialType.System_String).ToArray();
                 return textMembers.Length!=0&&textMembers.All(property=>SqlColumnDeclarations.Read(property,compilation)?.Collation==name);
             }
         }
@@ -1708,7 +1733,7 @@ public sealed partial class NativeDatabaseCompiler{
                 };
                 var inputQuery=this.Query(projectionSource);
                 var projected=this.ReadProjection(projection,Grouping(inputQuery),ReadResultColumns);
-                return (inputQuery with{Stages=inputQuery.Stages.Add(new NativeSelect(projected))},projected);
+                return (NativeExpressionMap.SelectGroups(inputQuery,projected),projected);
             }
 
             ImmutableArray<NativeProjection> ReadResultColumns(ExpressionSyntax value){
@@ -1813,6 +1838,13 @@ public sealed partial class NativeDatabaseCompiler{
         private ImmutableArray<NativeProjection>Project(ExpressionSyntax expression,NativeGroup? grouped)=>expression is LambdaExpressionSyntax lambda
             ?this.ReadProjection(lambda,grouped,this.ProjectionColumns):throw new Unsupported("NATIVE_UNSUPPORTED_PROJECTION","Expected a projection lambda.",expression);
 
+        // 行が値1つだけの問い合わせか。FROM の無い値と、列を1つだけ選んだ結果がそうで、行の変数はその列 Value を表す。
+        private static bool IsSingleValue(NativeQuery query)=>
+            query.Stages.LastOrDefault(static stage=>stage is NativeSelect or NativeAggregate or NativeJoin or NativeGroup or NativeSetOperation) switch{
+                null=>query.Singleton.HasValue,
+                NativeSelect{Columns:[{Name:"Value"}]}=>true,
+                _=>false
+            };
         // GROUP BY の組を読む問い合わせなら、そのまとめ方。HAVING の後も、読むのは組のまま。
         private static NativeGroup? Grouping(NativeQuery query){
             var end=query.Stages.Length;
@@ -1830,7 +1862,13 @@ public sealed partial class NativeDatabaseCompiler{
                 &&this.Model(local).GetDeclaredSymbol(local,cancellationToken) is{} row){
                 this.groupRows.Add(group,row);
                 if(grouped.Rollup){this.rollupGroups.Add(group,grouped);}
-                try{return reader(body);}finally{this.groupRows.Remove(group);this.rollupGroups.Remove(group);}
+                var enclosing=this.activeRow;
+                this.activeRow=row;
+                try{return reader(body);}finally{
+                    this.activeRow=enclosing;
+                    this.groupRows.Remove(group);
+                    this.rollupGroups.Remove(group);
+                }
             }
             throw new Unsupported("NATIVE_UNSUPPORTED_PROJECTION","射影の本体を SQL へ変換できません。",lambda);
         }
@@ -1877,17 +1915,9 @@ public sealed partial class NativeDatabaseCompiler{
                             source=guard.Left;
                         }
                     }
-                    if(isTableFunctionResult&&TextCapacity(parameter.Type) is not null){
-                        while(source is ParenthesizedExpressionSyntax parentheses){source=parentheses.Expression;}
-                        var fixedText=parameter.Type;
-                        if(fixedText is INamedTypeSymbol nullable&&nullable.OriginalDefinition.SpecialType==SpecialType.System_Nullable_T){
-                            fixedText=nullable.TypeArguments[0];
-                        }
-                        if(source is InvocationExpressionSyntax{ArgumentList.Arguments:[var text]} conversion&&
-                            this.Symbol(conversion) is IMethodSymbol{IsStatic:true,Name:"FromNullable"} factory&&
-                            SymbolEqualityComparer.Default.Equals(fixedText,factory.ContainingType)){
-                            source=text.Expression;
-                        }
+                    if(isTableFunctionResult){
+                        var declared=FunctionColumnLength(constructor.ContainingType,parameter) is{} width?FormattableString.Invariant($"nvarchar({width})"):this.tableFunctionTypes?[index];
+                        source=this.WithoutLengthCheck(source,declared,parameter.Name,argument);
                     }
                     var value=ResultType(this.Expression(source),sqlType,sqlLength,sqlPrecision,sqlScale);
                     if(!isTableFunctionResult){value=this.Declared(value,source,parameter.Type,sqlType,sqlLength,sqlPrecision,sqlScale);}
@@ -2108,7 +2138,7 @@ public sealed partial class NativeDatabaseCompiler{
 
             NativeScalarSelectAssignment BindSelect(ForEachStatementSyntax loop){
                 // 行ごとの式の中でほかの表を読む行は、結果の列の形で書かれている。
-                var query=this.Query(loop.Expression is MemberAccessExpressionSyntax{Name.Identifier.ValueText:"Rows",Expression:{} described}&&this.ResultParts(described) is var (_,rows)?rows:loop.Expression);
+                var query=this.Query(loop.Expression);
                 if(query.Stages.LastOrDefault() is not NativeSelect projection||query.Stages.Any(static stage=>stage is NativeOrder or NativeTake)
                     ||this.Model(loop).GetDeclaredSymbol(loop,cancellationToken) is not ILocalSymbol item
                     ||loop.Statement is not BlockSyntax block||block.Statements.Count!=projection.Columns.Length||block.Statements.Count==0){
@@ -2173,10 +2203,6 @@ public sealed partial class NativeDatabaseCompiler{
             if(constant.Value is long and(<int.MinValue or >int.MaxValue)){return new NativeSqlConversion("bigint",new NativeConstantExpression(constant.Value));}
             if(constant.HasValue){return new NativeConstantExpression(constant.Value);}
             if(expression is ParenthesizedExpressionSyntax p){return this.Expression(p.Expression);}
-            if(expression is ConditionalAccessExpressionSyntax{Expression:{} text,WhenNotNull:InvocationExpressionSyntax invocation}
-                &&this.Symbol(invocation) is IMethodSymbol{Name:"ToString",Parameters.Length:0} textMethod&&TextCapacity(textMethod.ContainingType) is not null){
-                return this.Expression(text);
-            }
             if(this.procedurePrintOutput is{} output&&expression is ConditionalAccessExpressionSyntax{
                     Expression:MemberAccessExpressionSyntax receiver,WhenNotNull:MemberBindingExpressionSyntax member}
                 &&SymbolEqualityComparer.Default.Equals(this.Symbol(receiver.Expression),output)
@@ -2268,7 +2294,7 @@ public sealed partial class NativeDatabaseCompiler{
             }
             if(expression is BinaryExpressionSyntax binary&&binary.Kind() is SyntaxKind.EqualsExpression or SyntaxKind.NotEqualsExpression or SyntaxKind.GreaterThanExpression or SyntaxKind.GreaterThanOrEqualExpression or SyntaxKind.LessThanExpression or SyntaxKind.LessThanOrEqualExpression or SyntaxKind.AddExpression or SyntaxKind.SubtractExpression or SyntaxKind.MultiplyExpression or SyntaxKind.DivideExpression or SyntaxKind.LogicalAndExpression or SyntaxKind.LogicalOrExpression or SyntaxKind.BitwiseAndExpression or SyntaxKind.BitwiseOrExpression){
                 var type=this.Model(binary.Left).GetTypeInfo(binary.Left).Type;
-                var isText=type?.SpecialType==SpecialType.System_String||(type is INamedTypeSymbol n&&n.Name=="FixedText"&&n.ContainingNamespace.ToDisplayString()=="Seamless.Collections");
+                var isText=type?.SpecialType==SpecialType.System_String;
                 if(isText&&binary.Kind() is not(SyntaxKind.EqualsExpression or SyntaxKind.NotEqualsExpression)){throw new Unsupported("NATIVE_UNSUPPORTED_TEXT_OPERATOR","Only ordinal text equality is supported at this stage.",binary);}
                 var op=binary.OperatorToken.Text;
                 if(binary.Kind() is SyntaxKind.BitwiseAndExpression or SyntaxKind.BitwiseOrExpression){
@@ -2332,6 +2358,9 @@ public sealed partial class NativeDatabaseCompiler{
                         return new(column){OuterDepth=this.subqueryRows.Count-index};
                     }
                 }
+                if(this.groupRows.ContainsValue(row)&&!SymbolEqualityComparer.Default.Equals(this.activeRow,row)){
+                    throw new Unsupported("NATIVE_SQL_SUBQUERY","まとめた行の列 "+column+" を、ここからは SQL で参照できません。",row.DeclaringSyntaxReferences[0].GetSyntax(cancellationToken));
+                }
             }
             return new(column);
         }
@@ -2352,10 +2381,6 @@ public sealed partial class NativeDatabaseCompiler{
             var owner=method.ContainingType.ToDisplayString();
             if(this.scalarHelperTargets.TryGetValue(method,out var scalarTarget)){
                 return new NativeScalarCall(scalarTarget.Schema,scalarTarget.Name,args.Select(argument=>this.Expression(argument.Expression)).ToImmutableArray());
-            }
-            if(method.Name=="ToString"&&TextCapacity(method.ContainingType) is not null&&args.Count==0&&
-                call.Expression is MemberAccessExpressionSyntax textAccess){
-                return this.Expression(textAccess.Expression);
             }
             if(method.ContainingType.IsExtension
                 &&method.ContainingType.ExtensionParameter?.Type is{} receiver&&DatabaseSqlNames.ReceiverSchema(receiver) is string schema
@@ -2502,8 +2527,8 @@ public sealed partial class NativeDatabaseCompiler{
                     if(method.Name=="IntegerToString"&&args is [var integerInput,var integerLength]&&Integer(integerLength.Expression) is >=1 and <=8000 and var width){
                         return new NativeSqlConversion($"varchar({width})",this.Expression(integerInput.Expression));
                     }
-                    if(method.Name=="Fixed"&&args is [var fixedValue,var fixedLength]&&Integer(fixedLength.Expression) is >=1 and <=8000 and var fixedWidth){
-                        return new NativeSqlConversion($"char({fixedWidth})",this.Expression(fixedValue.Expression));
+                    if(method.Name is "FixedAnsi" or "FixedUnicode"&&args is [var fixedValue,var fixedLength]&&Integer(fixedLength.Expression) is >=1 and <=8000 and var fixedWidth){
+                        return new NativeSqlConversion($"{(method.Name=="FixedUnicode"?"nchar":"char")}({fixedWidth})",this.Expression(fixedValue.Expression));
                     }
                     if(method.Name=="StringToInt64"&&args is [var integerText]){
                         return new NativeSqlConversion("bigint",this.Expression(integerText.Expression));
@@ -2673,7 +2698,7 @@ public sealed partial class NativeDatabaseCompiler{
             var arguments=call.ArgumentList.Arguments;
             var owner=method.ContainingType.ToDisplayString();
             if(owner=="System.Linq.Enumerable"&&method.Name is "Count" or "LongCount"&&arguments is [var rows]
-                &&this.Symbol(rows.Expression) is{} group&&this.groupRows.ContainsKey(group)){
+                &&this.IsGroup(rows.Expression)){
                 return new NativeGroupedAggregate(method.Name=="LongCount"?"COUNT_BIG":"COUNT",null,false);
             }
             if(owner!="Seamless.Database.SqlServer.Functions.AggregateFunctions"||method.Name is not ("Count" or "Sum" or "Avg" or "Min" or "Max")
@@ -2689,7 +2714,7 @@ public sealed partial class NativeDatabaseCompiler{
                 ||selected.ContainingType.ToDisplayString()!="System.Linq.Enumerable"){
                 return null;
             }
-            if(this.Symbol(data.Expression) is{} rowsGroup&&this.groupRows.ContainsKey(rowsGroup)){
+            if(this.IsGroup(data.Expression)){
                 return new NativeGroupedAggregate(method.Name.ToUpperInvariant(),values.ExpressionBody is{} body?this.WithRow(values,()=>this.AggregateOperand(body)):this.Lambda(values),distinct);
             }
             var returnType=UnwrapNullable(method.ReturnType).SpecialType;

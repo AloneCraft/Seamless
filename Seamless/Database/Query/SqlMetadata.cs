@@ -96,6 +96,15 @@ public sealed record SqlParameter(string Name,SqlType Type,bool IsNullable=true)
 }
 internal sealed record SqlVariantText(string Value,string BaseType,string? Collation,int Length);
 public sealed class SqlQueryException(string message,int number=50000,int line=0):InvalidOperationException(message){
+    /// <summary>計算や変換で起きたエラーを、SQL Server と同じ番号のエラーにする。番号の決まらないものは null。</summary>
+    internal static SqlQueryException? FromCalculation(Exception error)=>error switch{
+        SqlServer.Functions.SqlFunctionException function=>new(function.Message,function.Number){ProcedureState=function.State,ProcedureSeverity=function.Severity},
+        DivideByZeroException=>new("Divide by zero error encountered.",8134),
+        OverflowException=>new("Arithmetic overflow error.",8115),
+        ArgumentOutOfRangeException range when SqlScalarConversion.IsDateOverflow(range)=>new("Adding a value to a 'datetime' column caused an overflow.",517),
+        FormatException=>new("Conversion failed.",245),
+        _=>null
+    };
     internal static SqlQueryException UnsupportedColumnType(string name)=>new($"Column '{name}' has no SQL type mapping.",40515);
     public int Number{get;}=number;
     public int Line{get;}=line;

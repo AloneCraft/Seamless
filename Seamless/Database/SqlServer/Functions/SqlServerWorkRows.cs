@@ -30,15 +30,15 @@ public abstract class SqlServerWorkRows<TRow>:WorkRows<TRow> where TRow:struct{
                 "smallint"=>(short.MinValue,short.MaxValue),
                 "int"=>(int.MinValue,int.MaxValue),
                 "bigint"=>(long.MinValue,long.MaxValue),
-                _ when Limit(type.Precision??18) is var limit=>(-limit,limit)
+                _=>Range(type.Precision??18)
             };
             this.number=(counted.Start,counted.Step,least,most);
         }
 
-        static decimal Limit(int precision){
+        static (decimal Least,decimal Most) Range(int precision){
             var limit=0m;
             for(var digit=0;digit<Math.Min(precision,28);digit++){limit=limit*10+9;}
-            return limit;
+            return (-limit,limit);
         }
     }
     private protected IProcedureExecution Sql{get;}
@@ -229,22 +229,8 @@ internal sealed class WorkRules<TRow> where TRow:struct{
         if(text is null){return null;}
         var type=this.TypeOf(index);
         var length=type.Length is>=0 and var limit?limit:int.MaxValue;
-        if(type.Name is "varchar" or "char"&&text.Any(static letter=>letter>'\x7F')){
-            // 文字コードに無い文字は ? になる。
-            var encoding=SqlCollation.Get(type.Collation!).Encoding;
-            var bytes=encoding.GetBytes(text);
-            if(bytes.Length>length&&bytes.AsSpan(length).ContainsAnyExcept((byte)' ')){return strict?throw this.Truncated(index,text):text;}
-            text=encoding.GetString(bytes);
-            if(type.Name=="char"&&bytes.Length<length){text+=new string(' ',length-bytes.Length);}
-            else if(bytes.Length>length){text=text.TrimEnd(' ')+new string(' ',length-encoding.GetByteCount(text.TrimEnd(' ')));}
-            return text;
-        }
-        if(text.Length>length){
-            // 後ろの空白だけが入らないときは、切って入れる。
-            if(text.AsSpan(length).ContainsAnyExcept(' ')){return strict?throw this.Truncated(index,text):text;}
-            text=text[..length];
-        }
-        return type.Name is "char" or "nchar"?text.PadRight(length):text;
+        if(!ConversionFunctions.TryFit(ref text,type.Name,length,type.Collation)&&strict){throw this.Truncated(index,text);}
+        return text;
     }
     private byte[]? FitBinary(byte[]? bytes,int index,bool strict){
         if(bytes is null){return null;}

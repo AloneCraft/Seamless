@@ -578,7 +578,6 @@ public sealed class DatabaseContainerGeneratorTests {
         ("Decimals","IEnumerable<decimal>",false),
         ("Amounts","IEnumerable<global::Seamless.Database.SqlServer.Types.Money>",false),
         ("Documents","IEnumerable<global::Seamless.Database.SqlXmlValue>",false),
-        ("FixedTexts","IEnumerable<global::Seamless.Collections.FixedText<global::Seamless.Collections.TextBuffer32>>",false),
         ("Objects","IEnumerable<object>",false),
         ("ListRows","List<Views.Row>",false),
         ("ReadOnlyRows","IReadOnlyList<Views.Row>",false),
