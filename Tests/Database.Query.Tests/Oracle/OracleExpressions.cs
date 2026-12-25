@@ -155,6 +155,14 @@ public sealed class OracleExpressions(ITestOutputHelper output){
         this.Add("datetime2(7)→varchar 121",Convert("varchar(40)",Convert("datetime2(7)",value),121),()=>ConversionFunctions.DateTimeToString(moment,SqlTemporalType.DateTime2,121,7));
         this.Add("datetime2→date",Convert("date",value),()=>DateOnly.FromDateTime(moment));
         this.Add("datetime2→datetime",Convert("datetime",value),()=>SqlTemporal.ToDateTime(moment));
+        // datetime の時刻は 1/300 秒ごと。見える 3 桁より先も、SQL Server は 1/300 秒の値で移す。
+        foreach(var scale in new byte[]{0,3,4,5,6,7}){
+            foreach(var visible in new[]{"000","003","007","120","123","127","997"}){
+                var source=DateTime.Parse("2024-12-31T23:59:59."+visible,CultureInfo.InvariantCulture);
+                this.Add(FormattableString.Invariant($"datetime .{visible}→datetime2({scale})"),Convert(FormattableString.Invariant($"datetime2({scale})"),Convert("datetime",Constant("2024-12-31T23:59:59."+visible))),
+                    ()=>SqlTemporal.ToDateTime2(source,scale,SqlTemporalType.DateTime));
+            }
+        }
         this.Add("datetime2(3)→datetime2(0)",Convert("datetime2(0)",Convert("datetime2(3)",Constant("2024-02-29T12:30:15.500"))),static ()=>new DateTime(2024,2,29,12,30,16));
         foreach(var (name,part) in new[]{("year",SqlDatePart.Year),("quarter",SqlDatePart.Quarter),("month",SqlDatePart.Month),("dayofyear",SqlDatePart.DayOfYear),("day",SqlDatePart.Day),("hour",SqlDatePart.Hour),("minute",SqlDatePart.Minute),("second",SqlDatePart.Second),("millisecond",SqlDatePart.Millisecond),("iso_week",SqlDatePart.IsoWeek)}){
             this.Add("DATEPART "+name,Dated("DATEPART",name,value),()=>DateAndTimeFunctions.DatePart(null!,part,moment));

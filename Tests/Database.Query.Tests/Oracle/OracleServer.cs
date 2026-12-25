@@ -200,6 +200,8 @@ internal sealed class OracleServer:IAsyncDisposable{
         -2291 or -2292=>"foreignKey",
         -1400 or -1407=>"notNull",
         -12899=>"tooLong",
+        // 取り出す行の数だけは、SQL Server にも同じエラーがある。
+        -20999 when error.Message.Contains("取り出す行の数",StringComparison.Ordinal)=>"rowLimit",
         // 補助の関数が、同じ答えにできない値を断った。
         -20999=>"refused",
         // 種類の決まっていないエラーは、期待したエラーと同じにならないように、文のまま返す。
@@ -214,8 +216,8 @@ internal sealed class OracleServer:IAsyncDisposable{
         try{_=await this.Block("DECLARE text NCLOB; BEGIN\n"+Assign(statement)+"EXECUTE IMMEDIATE TO_CLOB(text);\n"+caught);}
         catch(OracleException error) when(error.Code==-24344){
             // 作れたが、中身に誤りがある。
-            var lines=await this.Read("SELECT line||':'||position||' '||text AS text FROM all_errors WHERE owner='"+owner+"' ORDER BY name,type,sequence");
-            throw new OracleException(error.Code,string.Join("\n",lines.Skip(1).Select(static line=>Value(line.Split('|')[1],"string")))+"\n"+statement);
+            var lines=await this.Run("BEGIN FOR item IN (SELECT line||':'||position||' '||REPLACE(text,CHR(10),' ') AS text FROM all_errors WHERE owner='"+owner+"' ORDER BY name,type,sequence) LOOP DBMS_OUTPUT.PUT_LINE(item.text); END LOOP; END;\n/");
+            throw new OracleException(error.Code,string.Join("\n",lines)+"\n"+statement);
         }catch(OracleException error){throw new OracleException(error.Code,error.Message+"\n"+statement);}
     }
     // 読み取りの手続きは1回だけ作る。文ごとに組み立て直すと、それだけで時間のほとんどを使う。
