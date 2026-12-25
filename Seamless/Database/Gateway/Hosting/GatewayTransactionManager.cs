@@ -166,7 +166,7 @@ public sealed partial class GatewayTransactionManager:IDisposable{
         try{
             transaction.Memory!.Resize(checked(transaction.Memory.Bytes+128+transaction.Participants.Count*8L+transaction.LegacyIdentityChanges.Count*256L));
             foreach(var id in writers){transaction.Participants[id].Transaction!.CreateSavepoint(physical);}
-            transaction.Savepoints.Add(new(name,physical,transaction.Participants.Keys.ToArray(),writers,new Dictionary<int,GatewayParticipant>(transaction.Participants),new Dictionary<string,GatewayNativeQueryVersion>(transaction.NativeChanges,StringComparer.Ordinal),new Dictionary<ValueKey,ValueReservation>(transaction.LegacyIdentityChanges)));
+            transaction.Savepoints.Add(new(name,physical,transaction.Participants.Keys.ToArray(),writers,new Dictionary<int,GatewayParticipant>(transaction.Participants),new Dictionary<string,GatewayNativeQueryVersion>(transaction.NativeChanges,StringComparer.Ordinal),new Dictionary<ValueKey,ValueReservation>(transaction.LegacyIdentityChanges)){RestoreCount=transaction.RestoreCount});
         }catch{transaction.Doomed=true;throw;}
     }
     internal void RollbackToSavepoint(SessionContext session,string name){
@@ -183,6 +183,7 @@ public sealed partial class GatewayTransactionManager:IDisposable{
             }
             transaction.Savepoints.RemoveRange(index+1,transaction.Savepoints.Count-index-1);this.RestoreNativeSavepoint(transaction,point);
             transaction.LegacyIdentityChanges=new Dictionary<ValueKey,ValueReservation>(point.IdentityChanges!);
+            transaction.RestoreTo(point.RestoreCount);
             this.Resize(transaction);session.RefreshTransactionContext();this.generationRegistry?.ReleaseObsoletePlans();
         }catch{transaction.Doomed=true;throw;}
     }
@@ -193,6 +194,7 @@ public sealed partial class GatewayTransactionManager:IDisposable{
         try{
             foreach(var id in point.Writers){point.Versions[id].Transaction!.ReleaseSavepoint(point.PhysicalName);}
             transaction.Savepoints.RemoveAt(index);
+            transaction.MergeRestores();
             this.PruneNativeVersions(transaction);
             this.PruneRetiredCandidates(transaction);
             this.Resize(transaction);
@@ -211,7 +213,7 @@ public sealed partial class GatewayTransactionManager:IDisposable{
             this.failureInjection?.Invoke(GatewayCommitPhase.BeforeWal,0);
             this.CommitLegacyIdentityChanges(transaction,applyIdentity=>{
                 using var changes=new CommonCommitChanges(Entries,lsn=>{
-                    durable=true;this.failureInjection?.Invoke(GatewayCommitPhase.WalDurable,0);
+                    durable=true;transaction.ForgetRestores();this.failureInjection?.Invoke(GatewayCommitPhase.WalDurable,0);
                     foreach(var item in prepared){item.Participant.Transaction!.ApplyGatewayCommit(owner,lsn);this.failureInjection?.Invoke(GatewayCommitPhase.DatabaseApplied,item.Participant.Adapter.Database.Options.GatewayProfile!.DatabaseId);}
                     lock(this.gate){this.PublishGenerations(transaction,lsn,retired);this.PublishNativeVersions(transaction);}
                     applyIdentity();
@@ -234,6 +236,7 @@ public sealed partial class GatewayTransactionManager:IDisposable{
         foreach(var participant in transaction.Participants.Values){try{CloseParticipant(participant,commit);}catch(Exception error){participant.Adapter.Database.FaultGateway();errors.Add(error);}}
         foreach(var participant in transaction.RetiredParticipants){try{CloseParticipant(participant,false);}catch(Exception error){participant.Adapter.Database.FaultGateway();errors.Add(error);}}
         this.CloseNativeVersions(transaction,errors);
+        if(commit){transaction.ForgetRestores();}else{transaction.RestoreTo(0);}
         transaction.Closed=true;
         if(transaction.Statement){session.EndStatementTransaction(transaction);}
         else{session.DetachTransaction();}

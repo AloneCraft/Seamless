@@ -25,7 +25,7 @@ public sealed partial class GatewayTransactionManager{
         lock(this.valueGate){this.ApplyOwnedValues(changes,reserveMemory);}
     }
     private void ApplyOwnedValues(IEnumerable<ValueReservation> changes,bool reserveMemory){
-        foreach(var change in changes){if(change.Key.DatabaseId<=0||change.Key.Kind is not ("identity" or "table-id" or "column-id" or "rowversion")||change.Increment==0){throw new InvalidDataException("Invalid durable value reservation.");}if(reserveMemory&&!this.values.ContainsKey(change.Key)){this.valueMemory.Add(this.budget.ReserveMemory(256));}this.values[change.Key]=change;}
+        foreach(var change in changes){if(change.Key.DatabaseId<=0||change.Key.Kind is not ("identity" or "table-id" or "column-id" or "rowversion" or "sequence")||change.Increment==0){throw new InvalidDataException("Invalid durable value reservation.");}if(reserveMemory&&!this.values.ContainsKey(change.Key)){this.valueMemory.Add(this.budget.ReserveMemory(256));}this.values[change.Key]=change;}
     }
     private void PersistValues(ValueReservation[] changes,CancellationToken cancellationToken){
         if(!Monitor.IsEntered(this.valueGate)){throw new InvalidOperationException("Persisted value allocation requires the exclusive value owner.");}

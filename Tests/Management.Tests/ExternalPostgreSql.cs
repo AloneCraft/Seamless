@@ -399,13 +399,13 @@ public sealed class ExternalPostgreSqlProcedures{
     }
     private static string Origin(DatabaseType type)=>type.SqlTypeName switch{"decimal"=>"numeric","bit"=>"boolean","nvarchar" or "varchar"=>"text",var other=>other??throw new InvalidDataException("列の型が決まっていません。")};
     // 手続きの中から手続きを呼ぶときと同じ入口。SQL の EXEC は、この入口の前で利用者の権限を確かめるだけが違う。
-    private static IReadOnlyList<QueryResult> Call(SqlExecutionEngine engine,DatabaseRoutineDefinition routine,SessionContext session,object?[] values,List<string> outputs){
+    internal static IReadOnlyList<QueryResult> Call(SqlExecutionEngine engine,DatabaseRoutineDefinition routine,SessionContext session,object?[] values,List<string> outputs){
         Func<IReadOnlyList<SqlParameter>,IReadOnlySet<string>?,IReadOnlyDictionary<string,object?>> bind=(parameters,_)=>parameters.Select((parameter,index)=>(parameter.Name,Value:values[index])).ToDictionary(static item=>item.Name,static item=>item.Value);
         Action<IReadOnlyList<SqlParameter>,IReadOnlyDictionary<string,object?>> publish=(parameters,result)=>outputs.AddRange(parameters.Where(parameter=>result.ContainsKey(parameter.Name)).Select(parameter=>Text(result[parameter.Name])));
         return session.Run(()=>{
             using var context=DatabaseRegistry.EnterSqlSession(session);
             return (IReadOnlyList<QueryResult>)typeof(SqlExecutionEngine).GetMethod("ExecuteAuthorProcedure",BindingFlags.NonPublic|BindingFlags.Instance)!
-                .Invoke(engine,BindingFlags.DoNotWrapExceptions,null,[new SqlObjectName("Copy",routine.Schema,routine.Name),routine.Author,routine,session,null,bind,publish,null],null)!;
+                .Invoke(engine,BindingFlags.DoNotWrapExceptions,null,[new SqlObjectName(session.DatabaseName,routine.Schema,routine.Name),routine.Author,routine,session,null,bind,publish,null],null)!;
         });
     }
     internal static string Text(object? value)=>value switch{
