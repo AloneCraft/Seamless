@@ -296,31 +296,39 @@ internal sealed partial class OracleReader(OracleContext context){
     private OracleValue Like(OracleLike like){
         var (value,pattern)=(this.AsText(this.Value(like.Operand)),this.AsText(this.Value(like.Pattern)));
         if(value.Kind==OracleKind.Null||pattern.Kind==OracleKind.Null){return Truth("1=NULL");}
-        char? escape=null;
-        if(like.Escape is not null){escape=like.Escape is OracleLiteral{Kind:OracleLiteralKind.Text,Text:[var mark]}?mark:throw Refuse("LIKE の ESCAPE は、決まった1文字だけを変換できます。");}
         string sql;
-        if(pattern.Word is{} word){
-            var text=new global::System.Text.StringBuilder();
-            for(var index=0;index<word.Length;index++){
-                var character=word[index];
-                if(character==escape){
-                    if(index+1==word.Length||word[index+1] is not('%' or '_')&&word[index+1]!=escape){throw Refuse("LIKE の ESCAPE の文字の後ろに、% と _ と ESCAPE の文字のほかの文字があります。元の DB ではエラーになります。");}
-                    character=word[++index];
-                    text.Append(character is '%' or '_' or '['?"["+character+"]":character);
-                    continue;
-                }
-                if(character=='_'){this.NoteWide(value);}
-                text.Append(character=='['?"[[]":character);
-            }
-            sql=Literal(text.ToString());
-        }else{
-            if(escape is not null){throw Refuse("LIKE の ESCAPE は、決まった文字の並びと一緒のときだけ変換できます。");}
+        if(pattern.Word is{} word){sql=Literal(Pattern(word,like.Escape,()=>this.NoteHalves(value)));}
+        else{
+            if(like.Escape is not null){throw Refuse("LIKE の ESCAPE は、決まった文字の並びと一緒のときだけ変換できます。");}
             // T-SQL では [ に特別な意味がある。文字の [ にする。
             sql=$"REPLACE({pattern.Sql},N'[',N'[[]')";
-            this.NoteWide(value);
+            this.NoteHalves(value);
         }
         var result=Truth($"{value.Sql} LIKE {sql}");
         return like.Not?Negated(result):result;
+    }
+
+    // NVARCHAR2 と CLOB の _ は、絵文字の半分に合う。VARCHAR2 の _ は、取り込んだ後と同じで、全体に合う。
+    private void NoteHalves(OracleValue value){
+        if(value.National||!value.IsWide||value.Length is null){this.Notes["LIKE_LETTER"]="NVARCHAR2 と CLOB の LIKE の _ を、元の DB は絵文字の半分に、取り込んだ後は絵文字の全体に合わせます。ほかの文字だけなら同じです。";}
+    }
+    /// <summary>LIKE の決まった型を、T-SQL の書き方にする。T-SQL では [ に特別な意味がある。</summary>
+    /// <param name="counted">どれか1文字に合う _ があったときに呼ぶ。</param>
+    internal static string Pattern(string word,OracleExpression? mark,Action counted){
+        char? escape=mark is null?null:mark is OracleLiteral{Kind:OracleLiteralKind.Text,Text:[var written]}?written:throw Refuse("LIKE の ESCAPE は、決まった1文字だけを変換できます。");
+        var text=new global::System.Text.StringBuilder();
+        for(var index=0;index<word.Length;index++){
+            var character=word[index];
+            if(character==escape){
+                if(index+1==word.Length||word[index+1] is not('%' or '_')&&word[index+1]!=escape){throw Refuse("LIKE の ESCAPE の文字の後ろに、% と _ と ESCAPE の文字のほかの文字があります。元の DB ではエラーになります。");}
+                character=word[++index];
+                text.Append(character is '%' or '_' or '['?"["+character+"]":character);
+                continue;
+            }
+            if(character=='_'){counted();}
+            text.Append(character=='['?"[[]":character);
+        }
+        return text.ToString();
     }
 
     // ---- 計算 ----

@@ -145,7 +145,8 @@ internal static partial class OracleCatalogReader{
             return new(owner,tables.Length+views.Length==0?[]:[new SchemaCatalog(Schema,tables,views,[])],"Ordinal"){SqlOrigin=new(owner,SqlDialect.Oracle),ImportIssues=this.issues};
         }
         // ビューが読む表。
-        private OracleRelation? Relation(string name)=>this.built.ContainsKey(name)?new(name,[..rows.Columns[name].Select(static column=>new OracleColumn(column.Name,column.Type,column.Nullable,column.Marked))],false):null;
+        private OracleRelation? Relation(string name)=>this.built.ContainsKey(name)?new(name,this.Source(name),false):null;
+        private OracleColumn[] Source(string table)=>[..rows.Columns[table].Select(static column=>new OracleColumn(column.Name,column.Type,column.Nullable,column.Marked))];
         private (string Name,OracleColumnType Type)[]? ViewColumns(string name)=>rows.Columns[name].Any(static column=>column.OwnType)?null:[..rows.Columns[name].Select(static column=>(column.Name,column.Type))];
         private void Issue(CompatibilityObjectKind kind,string name,string? column,string code,string text)=>this.issues.Add(new(kind,Schema,name,column,"ORACLE_"+code,text,[]));
         private void Refuse(string table,string reason)=>this.Issue(CompatibilityObjectKind.Table,table,null,"TABLE","この表は取り込みません。"+reason);
@@ -207,6 +208,7 @@ internal static partial class OracleCatalogReader{
             var secondary=new List<SecondaryIndexCatalog>();
             var additional=new List<SqlAdditionalIndex>();
             if(table.Partitioned){this.Issue(CompatibilityObjectKind.Table,table.Name,null,"PARTITIONS","分割した表は、1つの表として取り込みます。行は全部入ります。");}
+            var checks=new List<CheckConstraintCatalog>();
             var used=new HashSet<string>(StringComparer.Ordinal);
             foreach(var group in rows.Constraints[table.Name].Where(static constraint=>constraint.Kind is "P" or "U").GroupBy(static constraint=>constraint.Name)){
                 var parts=group.ToArray();
@@ -246,9 +248,16 @@ internal static partial class OracleCatalogReader{
                     if(column.Type.IsNullable){this.Issue(CompatibilityObjectKind.Constraint,constraint.Name,null,"CONSTRAINT",$"{table.Name} の、列 {column.Name} に NULL を許さない決まりを取り込みません。元の DB で止めてあるか、今ある行を確かめていないためです。");}
                     continue;
                 }
-                this.Issue(CompatibilityObjectKind.Constraint,constraint.Name,null,"CONSTRAINT",$"{table.Name} の検査の制約は、まだ取り込みません。取り込んだ後は、この決まりに合わない行も入ります。元の条件: {constraint.Condition}");
+                try{
+                    if(constraint is not{Kind:"C",Condition:{} condition}){throw new NotSupportedException("条件の分からない決まりです。");}
+                    if(new OracleRules(columns,this.Source(table.Name)).Check(condition) is not{} rule){continue;}
+                    this.Deferred(table.Name,constraint);
+                    checks.Add(new(constraint.Name,rule.ToSql(),!constraint.Enabled){IsSystemNamed=constraint.Generated,IsNotTrusted=!constraint.Validated,Expression=rule});
+                }catch(NotSupportedException error){
+                    this.Issue(CompatibilityObjectKind.Constraint,constraint.Name,null,"CONSTRAINT",$"{table.Name} の検査の制約を取り込みません。{error.Message} 取り込んだ後は、この決まりに合わない行も入ります。元の条件: {constraint.Condition}");
+                }
             }
-            return new(table.Name,columns,primary){SecondaryIndexes=secondary,AdditionalIndexes=additional.Count==0?null:[..additional]};
+            return new(table.Name,columns,primary,checkConstraints:checks){SecondaryIndexes=secondary,AdditionalIndexes=additional.Count==0?null:[..additional]};
 
             static SqlAdditionalIndex Unique(string name,bool unique,KeyColumnCatalog[] keys)=>new(name,null,new(SqlAdditionalIndexKind.Nonclustered,unique,keys,[],new(0,false,false,true,true)));
             // 全部の列が NULL の行は、Oracle では何行でも入る。1つでも NULL でない列があれば、NULL も同じ値として重なりを調べる。

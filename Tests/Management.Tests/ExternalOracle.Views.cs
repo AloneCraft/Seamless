@@ -72,6 +72,8 @@ public sealed partial class ExternalOracle{
         ("shown_moments","SELECT id,TO_CHAR(made,'YYYYMMDDHH24MISS') a,TO_CHAR(id) b,TO_CHAR(name) c FROM customers"),
         // 比較
         ("like_words","SELECT id FROM customers WHERE name LIKE '%a%' OR req LIKE 'a%' OR name LIKE '%[1]' OR req LIKE '%\\_%' ESCAPE '\\'"),
+        ("like_whole","SELECT id,CASE WHEN '😀'||req LIKE '__' THEN 1 ELSE 0 END a,CASE WHEN '😀'||name LIKE '%\\__\\_%' ESCAPE '\\' THEN 1 ELSE 0 END b,CASE WHEN '😀'||req LIKE '%___' THEN 1 ELSE 0 END c,CASE WHEN req||'😀' LIKE city||'__' THEN 1 ELSE 0 END d FROM customers"),
+        ("like_halves","SELECT id FROM customers WHERE nat LIKE '_b'"),
         ("like_marks","SELECT id,CASE WHEN req LIKE '%[x]' THEN 1 ELSE 0 END a,CASE WHEN req LIKE '!%!_%' ESCAPE '!' THEN 1 END b,CASE WHEN req NOT LIKE '_' THEN 1 END c,CASE WHEN name LIKE '' THEN 1 ELSE 2 END d FROM customers"),
         ("like_variable","SELECT a.id,b.id b FROM customers a,customers b WHERE a.name LIKE b.name||'%'"),
         ("char_compared","SELECT id,CASE code WHEN 'ab' THEN 'one' WHEN 'z' THEN 'two' ELSE 'other' END a FROM customers WHERE code='ab' OR code IN('z','AB') OR code<>'ab'"),
@@ -281,7 +283,7 @@ public sealed partial class ExternalOracle{
     ];
 
     // 答えが変わりうることを知らせるビュー。
-    private static readonly (string Name,string Code)[] noted=[("CASES","ORACLE_TEXT_CASE"),("PLACES","ORACLE_TEXT_LENGTH"),("ORDERED","ORACLE_VIEW_ORDER")];
+    private static readonly (string Name,string Code)[] noted=[("CASES","ORACLE_TEXT_CASE"),("PLACES","ORACLE_TEXT_LENGTH"),("LIKE_HALVES","ORACLE_LIKE_LETTER"),("ORDERED","ORACLE_VIEW_ORDER")];
     /// <summary>実物のビューと、取り込んで C# にしたビューと、それをもう一度 Oracle へ書き出したビューが、同じ行を返す。</summary>
     [ExternalOracleFact]public Task ImportedTextViewsGiveTheAnswersOfOracle()=>this.CompareViews(textViews,refusedViews[..(refusedViews.Length/2)]);
     [ExternalOracleFact]public Task ImportedNumberViewsGiveTheAnswersOfOracle()=>this.CompareViews(numberViews,refusedViews[(refusedViews.Length/2)..]);
@@ -413,7 +415,7 @@ public sealed partial class ExternalOracle{
             }catch(Exception error) when(error is SqlQueryException or SqlFunctionException){return "エラー "+error.Message;}
         }
         /// <summary>取り込んだ C# を、実物の Oracle へもう一度書き出す。書いたビューの答えを、元のビューの答えと比べる。</summary>
-        internal async Task<(int Compared,string[] Problems)> GoesOutAgain(){
+        internal async Task<(int Compared,string[] Problems)> GoesOutAgain(Func<string,Task>? compare=null){
             await using var target=new Server();
             var exported=SeamlessCatalogReader.Read(this.database.GetType());
             var request=new DatabaseExportOptions(vendor.Resolve(Server.Request,new Credentials()).ConnectionString,target.Name);
@@ -430,6 +432,7 @@ public sealed partial class ExternalOracle{
                 var (expected,actual)=(await this.origin.RunAsync($"SELECT * FROM \"{view}\""),await this.origin.RunAsync($"SELECT * FROM \"{target.Name}_dbo\".\"{view}\""));
                 if(expected!=actual){problems.Add($"もう一度書き出した {view}\n  元   {expected.Replace("\n"," / ",StringComparison.Ordinal)}\n  結果 {actual.Replace("\n"," / ",StringComparison.Ordinal)}\n");}
             }
+            if(compare is not null){await compare(target.Name+"_dbo");}
             return(written.Length,[..problems]);
         }
         internal static string Table(IEnumerable<string> names,IEnumerable<string> rows)=>string.Join(",",names)+"\n"+string.Join("\n",rows.Order(StringComparer.Ordinal));

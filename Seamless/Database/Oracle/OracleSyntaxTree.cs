@@ -73,6 +73,9 @@ internal static class OracleSyntaxTree{
         return query;
     },Query);
 
+    /// <summary>検査の制約の条件を読む。</summary>
+    internal static OracleExpression Condition(string text)=>Read(text,static parser=>parser.condition(),static (_,condition)=>condition,Condition);
+
     private sealed class Listener:IAntlrErrorListener<int>,IAntlrErrorListener<IToken>{
         public void SyntaxError(TextWriter output,IRecognizer recognizer,int symbol,int line,int column,string message,RecognitionException error)=>throw Bad(line,column);
         public void SyntaxError(TextWriter output,IRecognizer recognizer,IToken symbol,int line,int column,string message,RecognitionException error)=>throw Bad(line,column);
@@ -270,7 +273,10 @@ internal static class OracleSyntaxTree{
             var value=Core(unary.unary_expression_core());
             return single.MINUS_SIGN() is null?value:new OracleMinus(value);
         }
-        if(context.COLLATE() is not null){throw Refuse("COLLATE は、まだ変換できません。",context);}
+        if(context.COLLATE() is not null){
+            // 文字の番号で比べる指定は、書かないときと同じ。CHAR の後ろの空白の扱いも変わらない。
+            return context.column_collation_name().GetText().Trim('"').Equals("BINARY",StringComparison.OrdinalIgnoreCase)?Concatenation(context.concatenation(0)):throw Refuse("COLLATE は、BINARY だけを変換できます。",context);
+        }
         var operation=context.BAR().Length!=0?"||":context.op.Text;
         if(operation is not("||" or "+" or "-" or "*" or "/")){throw Refuse($"計算 {operation} は、SQL では使えません。",context);}
         return new OracleBinary(operation,Concatenation(context.concatenation(0)),Concatenation(context.concatenation(1)));
