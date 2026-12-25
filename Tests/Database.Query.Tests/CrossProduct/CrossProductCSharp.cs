@@ -108,7 +108,7 @@ internal sealed class CrossProductCSharp:IDisposable{
         type=SqlServerImportSource.SqlValueType(type)??type;
         return type==typeof(byte)?"byte":type==typeof(short)?"short":type==typeof(int)?"int":type==typeof(long)?"long":type==typeof(bool)?"bool":type==typeof(decimal)?"decimal"
             :type==typeof(float)?"float":type==typeof(double)?"double":type==typeof(string)?"string":type==typeof(DateOnly)?"date":type==typeof(DateTime)?"datetime"
-            :type==typeof(Guid)?"guid":type==typeof(byte[])?"bytes":throw new NotSupportedException("種類を決めていない型: "+type);
+            :type==typeof(Guid)?"guid":type==typeof(byte[])?"bytes":type==typeof(TimeOnly)||type==typeof(TimeSpan)?"time":throw new NotSupportedException("種類を決めていない型: "+type);
     }
     // 普通の C# の計算は .NET の例外で失敗する。ゲートウェイは、これを SQL Server の番号にして返す。
     private static int? Number(Exception error)=>error switch{

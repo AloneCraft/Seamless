@@ -160,6 +160,7 @@ internal static class CrossValue{
         byte[] bytes=>Convert.ToHexString(bytes),
         DateOnly day=>type=="date"?day.ToString("yyyy-MM-dd",CultureInfo.InvariantCulture):Text(day.ToDateTime(TimeOnly.MinValue),type),
         DateTime moment=>moment.ToString(type=="date"&&moment.TimeOfDay==TimeSpan.Zero?"yyyy-MM-dd":"yyyy-MM-ddTHH:mm:ss.fffffff",CultureInfo.InvariantCulture),
+        TimeOnly clock=>Text(clock.ToTimeSpan(),type),
         TimeSpan clock=>clock.ToString("hh\\:mm\\:ss\\.fffffff",CultureInfo.InvariantCulture),
         float number=>number.ToString("R",CultureInfo.InvariantCulture),
         double number=>number.ToString("R",CultureInfo.InvariantCulture),

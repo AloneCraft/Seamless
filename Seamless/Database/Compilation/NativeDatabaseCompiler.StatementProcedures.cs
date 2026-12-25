@@ -79,6 +79,65 @@ public sealed partial class NativeDatabaseCompiler{
             }
         }
 
+        // ---- スカラー関数の文 ----
+        // 文の並びのまま読むスカラー関数の本体を読んでいるか。
+        private bool readsScalar;
+        /// <summary>途中で値を返すか、くり返しのあるスカラー関数か。1つの式にはまとめられないので、文の並びのまま読む。</summary>
+        internal static bool IsScalarProgram(MethodDeclarationSyntax method)=>method.Body is{Statements:var statements}&&statements.SkipLast(1).Any(static statement=>
+            statement.DescendantNodesAndSelf(static node=>node is not LambdaExpressionSyntax).Any(static node=>node is ReturnStatementSyntax or WhileStatementSyntax));
+        /// <summary>途中で値を返すか、くり返しのあるスカラー関数の本体を読む。最後の RETURN の値を返し、その前の文を program へ入れる。</summary>
+        internal NativeExpression ScalarProgram(MethodDeclarationSyntax method,ImmutableArray<NativeParameter> parameters,out ImmutableArray<NativeScalarStatement> program,out bool executeAsOwner){
+            var statements=method.Body!.Statements;
+            executeAsOwner=this.IsOwnerGuard(statements[0]);
+            // 手続きの式と文の読み方を使う。窓口は無いので、本体に出てくることのない引数を、窓口の代わりに置く。
+            this.procedureWindow=compilation.GetSpecialType(SpecialType.System_Object).GetMembers(nameof(ReferenceEquals)).OfType<IMethodSymbol>().First().Parameters[0];
+            this.readsScalar=true;
+            try{
+                foreach(var parameter in parameters){this.variableTypes.Add(parameter.Name,parameter.SqlServerType??throw Unexpected(method.ParameterList));}
+                var read=this.Statements(executeAsOwner?statements.Skip(1):statements,top:true);
+                if(read.LastOrDefault() is not NativeScalarReturn{Value:var result}){throw new Unsupported("NATIVE_SQL_FUNCTION","スカラー関数には末尾の戻り値が必要です。",method);}
+                program=read.RemoveAt(read.Length-1);
+                if(program.Any(static statement=>ReadsElsewhere(statement,nested:false))){
+                    throw new Unsupported("NATIVE_SQL_FUNCTION","くり返しの中か途中の戻り値で、表かほかの関数を読むスカラー関数は、SQL に戻せません。先に作る物の順番を調べられないためです。",method);
+                }
+                return result;
+            }finally{
+                this.procedureWindow=null;
+                this.readsScalar=false;
+                this.variableTypes.Clear();
+                this.scalarLocals.Clear();
+                this.workTables.Clear();
+            }
+        }
+        // bit を返す式。0と1の値か、真偽の値を0と1と NULL に置き換える switch。
+        private NativeExpression? BitValue(ExpressionSyntax value)=>value switch{
+            MemberAccessExpressionSyntax when this.BitName(value) is{} name=>new NativeSqlConversion("bit",new NativeConstantExpression(name=="One"?1:0)),
+            SwitchExpressionSyntax{Arms:[{WhenClause:null,Pattern:ConstantPatternSyntax{Expression.RawKind:(int)SyntaxKind.TrueLiteralExpression}} one,
+                {WhenClause:null,Pattern:ConstantPatternSyntax{Expression.RawKind:(int)SyntaxKind.FalseLiteralExpression}} zero,
+                {WhenClause:null,Pattern:ConstantPatternSyntax{Expression.RawKind:(int)SyntaxKind.NullLiteralExpression},Expression.RawKind:(int)SyntaxKind.NullLiteralExpression}]} choice
+                when this.BitName(one.Expression)=="One"&&this.BitName(zero.Expression)=="Zero"=>this.Expression(choice.GoverningExpression),
+            _=>null
+        };
+        private string? BitName(ExpressionSyntax value)=>this.Symbol(value) is IPropertySymbol{IsStatic:true,Name:"One" or "Zero"} member
+            &&member.ContainingType.ToDisplayString()=="Seamless.Database.SqlServer.Types.Bit"?member.Name:null;
+        // 必要な表と関数を調べる側は、くり返しの中と、途中の戻り値を見ない。
+        private static bool ReadsElsewhere(NativeScalarStatement statement,bool nested)=>statement switch{
+            NativeProcedureWhile loop=>ReadsElsewhere(loop.Condition)||loop.Body.Any(static child=>ReadsElsewhere(child,nested:true)),
+            NativeScalarIf branch=>nested&&ReadsElsewhere(branch.Condition)||branch.WhenTrue.Concat(branch.WhenFalse).Any(child=>ReadsElsewhere(child,nested)),
+            NativeScalarReturn exit=>ReadsElsewhere(exit.Value),
+            NativeScalarSet assignment=>nested&&ReadsElsewhere(assignment.Value),
+            NativeProcedureDeclare or NativeProcedureLoopExit=>false,
+            _=>true
+        };
+        private static bool ReadsElsewhere(NativeExpression expression)=>expression switch{
+            NativeParameterExpression or NativeConstantExpression=>false,
+            NativeSqlOperator operation=>operation.Operands.Any(ReadsElsewhere),
+            NativeSqlConversion conversion=>ReadsElsewhere(conversion.Operand),
+            NativeBinaryExpression both=>ReadsElsewhere(both.Left)||ReadsElsewhere(both.Right),
+            NativeUnaryExpression sign=>ReadsElsewhere(sign.Operand),
+            _=>true
+        };
+
         private static Unsupported Unexpected(SyntaxNode node)=>new("NATIVE_SQL_PROCEDURE","手続きのこの文または式は、SQL に戻せません。",node);
         private object? ConstantOf(ExpressionSyntax value)=>this.Model(value).GetConstantValue(value,cancellationToken).Value;
         private string TextOf(ExpressionSyntax value)=>this.ConstantOf(value) as string??throw Unexpected(value);
@@ -200,6 +259,9 @@ public sealed partial class NativeDatabaseCompiler{
                     return;
                 case BreakStatementSyntax:result.Add(new NativeProcedureLoopExit(false));return;
                 case ContinueStatementSyntax:result.Add(new NativeProcedureLoopExit(true));return;
+                case ReturnStatementSyntax{Expression:{} returned} when this.readsScalar:
+                    result.Add(new NativeScalarReturn(this.BitValue(returned)??this.Expression(returned)));
+                    return;
                 case ReturnStatementSyntax{Expression:{} value}:
                     result.Add(this.Reading(()=>new NativeProcedureExit(this.IsWindowMember(value,"ReturnStatus")?null:this.WithoutFallback(value)),result));
                     return;
@@ -417,7 +479,7 @@ public sealed partial class NativeDatabaseCompiler{
 
         private string TargetName(ExpressionSyntax target)=>this.Symbol(target) switch{
             ILocalSymbol local when this.scalarLocals.GetValueOrDefault(local) is NativeParameterExpression variable=>variable.Name,
-            IParameterSymbol{Ordinal:>=2,RefKind:RefKind.None} parameter=>parameter.Name,
+            IParameterSymbol{RefKind:RefKind.None} parameter when parameter.Ordinal>=2||this.readsScalar=>parameter.Name,
             _=>throw Unexpected(target)
         };
         // 代入先の型へ文字を切り詰めるだけの呼び出しは、SQL の代入が自動で行う。
@@ -1052,6 +1114,7 @@ public sealed partial class NativeDatabaseCompiler{
                 case "StringToInt32" or "BitToInteger":return To("int",this.Expression(value));
                 case "StringToInt64":return To("bigint",this.Expression(value));
                 case "StringToDouble":return To("float",this.Expression(value));
+                case "StringToTime":return To(FormattableString.Invariant($"time({this.NumberOf(arguments[1])})"),this.Expression(value));
                 case "StringToGuid":return To("uniqueidentifier",this.Expression(value));
                 case "StringToBit":return To("bit",this.Expression(value));
                 case "ToBit":return To("bit",this.Expression(this.Unwiden(value,SpecialType.System_Decimal)));
@@ -1103,7 +1166,6 @@ public sealed partial class NativeDatabaseCompiler{
                     }
                     return To(type,date,this.StyleOf(arguments[2]));
                 }
-                case "StringToTime":return To(FormattableString.Invariant($"time({this.NumberOf(arguments[1])})"),this.Expression(value));
                 case "BinaryToString":{
                     // 文字の種類で、バイト列の読み方が変わる。
                     var text=this.ConstantOf(arguments[1]) is true?type:type.TrimStart('n');
@@ -1229,6 +1291,8 @@ public sealed partial class NativeDatabaseCompiler{
         }
     }
 }
+/// <summary>スカラー関数を、途中で値を返して終える。手続きの RETURN と違い、値は関数の戻り値の型になる。</summary>
+internal sealed record NativeScalarReturn(NativeExpression Value):NativeScalarStatement;
 /// <summary>次の文の前に付ける、自分自身を使う WITH。文の行の元(<see cref="NativeQuery.RecursiveCte"/>)にも同じ物がある。書けない製品は、この文で断れる。</summary>
 internal sealed record NativeProcedureWith(NativeRecursiveCte Definition):NativeScalarStatement;
 /// <summary>始めた時の行を読むカーソルを開く。行は <see cref="NativeProcedureCursorFetch"/> で1行ずつ読む。</summary>
