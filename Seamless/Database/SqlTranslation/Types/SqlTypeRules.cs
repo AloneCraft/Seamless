@@ -141,7 +141,7 @@ internal static class SqlTypeRules{
             }
             return Decimal(integral+scale,scale);
         }
-        if(left.Name=="datetime2"&&right.Name=="datetime2"){
+        if(left.Name is "datetime2" or "time"&&right.Name==left.Name){
             return (right.Scale??7)>(left.Scale??7)?right:left;
         }
         if(Precedence(right)>Precedence(left)){

@@ -277,6 +277,7 @@ internal sealed partial class ProcedureTranslator{
             "datetime"=>$"{Variables}.DateTime({value})",
             "smalldatetime"=>$"{Variables}.SmallDateTime({value})",
             "datetime2"=>$"{Variables}.DateTime2({value},{type.Scale??7})",
+            "time" when type.Scale is <7 and var digits=>$"{Variables}.Time({value},{digits})",
             _=>null
         };
     }
@@ -865,13 +866,16 @@ internal sealed partial class ProcedureTranslator{
         string rows;
         switch(insert.InsertSource){
             case ValuesInsertSource{IsDefaultValues:true}:
-                throw Unsupported(insert,"DEFAULT VALUES の INSERT は、まだ変換できません。");
+                rows=$"[{CSharpEmitter.RowValue([])}]";
+                break;
             case ValuesInsertSource values:{
                 this.CheckRecursion(values);
                 Unnamed(values.RowValues[0].ColumnValues.Count);
                 // DEFAULT と書いた列は、列を書かないのと同じ。
                 var omitted=Enumerable.Range(0,columns.Length).Where(index=>values.RowValues.All(row=>row.ColumnValues[index] is DefaultLiteral)).ToHashSet();
                 var kept=Enumerable.Range(0,columns.Length).Where(index=>!omitted.Contains(index)).ToArray();
+                // 列を1つも書かない INSERT は、T-SQL では1行ずつしか書けない。
+                if(kept.Length==0&&values.RowValues.Count>1){throw Unsupported(values,"全部の列が DEFAULT の行を、1つの INSERT で2行以上入れる形は変換できません。");}
                 var bound=values.RowValues.Select(row=>{
                     if(row.ColumnValues.Count!=columns.Length){throw Unsupported(row,"INSERT の列と値の数が違います。");}
                     return kept.Select(index=>row.ColumnValues[index] is DefaultLiteral literal?throw Unsupported(literal,"一部の行だけの DEFAULT は変換できません。")
@@ -941,13 +945,16 @@ internal sealed partial class ProcedureTranslator{
     private string RowValue(BoundExpression value,CatalogColumn column)=>CSharpEmitter.Typed(this.ColumnValue(value),CSharpEmitter.OutputType(SqlTypeRules.IsNull(value.Type)?column.Type:value.Type));
     private string ColumnValue(BoundExpression value)=>SqlTypeRules.IsNull(value.Type)?"null":this.emitter.VariableResult(value);
 
+    // 書く表だけの文に書き直すか。FROM があるか、WITH の名前へ書くとき。
+    private bool NeedsRewrite(UpdateDeleteSpecificationBase specification)=>specification.FromClause is not null
+        ||specification.Target is NamedTableReference{SchemaObject:{} name}&&this.binder.NamedQuery(name)>=0;
     private string Update(UpdateStatement statement){
         var update=statement.UpdateSpecification;
         CheckWrite(update);
         if(IsWorkTable(UpdatedTable(update.Target,update.FromClause))){return this.UpdateWork(update);}
         // 相手の行を読む値は、副問い合わせの中で列の型へ変換する。変換した後の値が同じなら、相手の行が2つ以上でもよい。
         var joined=new Dictionary<ScalarExpression,ScalarExpression>(ReferenceEqualityComparer.Instance);
-        if(update.FromClause is not null||update.Target is NamedTableReference{SchemaObject:{} named}&&this.binder.NamedQuery(named)>=0){
+        if(this.NeedsRewrite(update)){
             if(update.OutputIntoClause is{} into){throw Unsupported(into,"FROM や WITH を使う UPDATE の OUTPUT は、まだ変換できません。");}
             var (table,items,where)=new UpdateFromRewriter(this.catalog,this.database,this.binder.NamedDefinition,this.WorkKey).Rewrite(update);
             update=new(){Target=table,WhereClause=where};
@@ -1071,10 +1078,14 @@ internal sealed partial class ProcedureTranslator{
         var delete=statement.DeleteSpecification;
         CheckWrite(delete);
         if(IsWorkTable(UpdatedTable(delete.Target,delete.FromClause))){return this.DeleteWork(delete);}
-        if(delete.FromClause is{} from){throw Unsupported(from,"FROM を2つ書いた DELETE は、まだ変換できません。");}
-        var (relation,target)=this.WriteTarget(delete.Target);
+        var (written,where)=(delete.Target,delete.WhereClause);
+        if(this.NeedsRewrite(delete)){
+            var rewritten=new UpdateFromRewriter(this.catalog,this.database,this.binder.NamedDefinition,this.WorkKey).Rewrite(delete);
+            (written,where)=(rewritten.Target,rewritten.Where);
+        }
+        var (relation,target)=this.WriteTarget(written);
         this.CheckRecursion(delete);
-        var (row,predicate,_)=this.emitter.TargetRow(this.BindTarget(delete.Target,delete.WhereClause,[]));
+        var (row,predicate,_)=this.emitter.TargetRow(this.BindTarget(written,where,[]));
         return $"{Window}.DeleteWhere({target},({relation.RowType} {row})=>{predicate})";
     }
     private BoundSelect BindTarget(TableReference target,WhereClause? where,IEnumerable<ScalarExpression> values){

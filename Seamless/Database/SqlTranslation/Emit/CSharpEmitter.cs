@@ -1115,6 +1115,14 @@ internal sealed partial class CSharpEmitter(bool tableRoutine=false,bool offerIm
                 return Normalize(value,target);
             }
         }
+        if(target.Name=="time"){
+            if(SqlTypeRules.IsString(source)){
+                return $"{F}.ConversionFunctions.StringToTime({value},{target.Scale??7})";
+            }
+            if(source.Name=="time"){
+                return (source.Scale??7)<=(target.Scale??7)?value:$"{F}.SqlTemporal.ToTime({value},{target.Scale??7})";
+            }
+        }
         if(target.Name=="uniqueidentifier"){
             if(source.Name=="uniqueidentifier"){
                 return value;
