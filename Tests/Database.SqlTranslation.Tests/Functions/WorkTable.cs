@@ -1,14 +1,39 @@
+using System.Reflection;
 using Seamless.Database;
 using Seamless.Database.SqlServer.Functions;
 namespace Database.SqlServer.Functions.Tests;
 public sealed class WorkTable{
     private const string Collation="SQL_Latin1_General_CP1_CI_AS";
+    /// <summary>作業表が使う分だけの、手続きの窓口。取引の状態を決め、知らせを覚える。</summary>
+    public class Window:DispatchProxy{
+        internal short State;
+        internal decimal? Identity;
+        private readonly List<Action> undo=[];
+        internal static (IProcedureExecution Sql,Window Window) Create(){
+            var sql=Create<IProcedureExecution,Window>();
+            return(sql,(Window)(object)sql);
+        }
+        internal void Rollback(){
+            for(var index=this.undo.Count-1;index>=0;index--){this.undo[index]();}
+            this.undo.Clear();
+            this.State=0;
+        }
+        protected override object? Invoke(MethodInfo? method,object?[]? arguments){
+            switch(method!.Name){
+                case "get_TransactionState":return this.State;
+                case "get_TransactionCount":return this.State==0?0:1;
+                case "RecordIdentity":this.Identity=(decimal?)arguments![0];return null;
+                case "RestoreOnRollback":this.undo.Add((Action)arguments![1]!);return null;
+                default:throw new NotSupportedException(method.Name);
+            }
+        }
+    }
     // DECLARE @t TABLE(Id int NOT NULL PRIMARY KEY,Code varchar(3) NOT NULL UNIQUE,Amount decimal(9,2) NULL,CHECK(Id>=0))
-    private static WorkTable<(int? Id,string? Code,decimal? Amount,object Row)> Create(Func<short>? state=null)=>new("@t",[
+    private static WorkTable<(int? Id,string? Code,decimal? Amount,object Row)> Create(string name="@t",IProcedureExecution? sql=null)=>new(sql??Window.Create().Sql,name,[
         ResultColumn.FromSql<int>("Id",false,"int",null,null,null,null),
         ResultColumn.FromSql<string>("Code",false,"varchar",3,null,null,Collation),
         ResultColumn.FromSql<decimal>("Amount",true,"decimal",null,9,2,null)],
-        static row=>((int?)row[0],(string?)row[1],(decimal?)row[2],row),[["Id"],["Code"]],[static row=>row.Id<0],state);
+        static row=>((int?)row[0],(string?)row[1],(decimal?)row[2],row),[["Id"],["Code"]],[static row=>row.Id<0]);
     private static readonly string[] All=["Id","Code","Amount"];
     private static int Number(Action action)=>Assert.Throws<SqlFunctionException>(action).Number;
     private static string Text(WorkTable<(int? Id,string? Code,decimal? Amount,object Row)> table)=>
@@ -87,14 +112,125 @@ public sealed class WorkTable{
         Assert.Equal(1,table.Insert(All,[[1,"a",null]]));
     }
     [Fact,Trait("Category","Unit")]public void TransactionState(){
-        //取り消ししかできない取引の中では、一時表に書けない
-        short state=1;
-        var table=Create(()=>state);
-        table.Insert(All,[[1,"a",null]]);
-        state=-1;
-        Assert.Equal(3930,Number(()=>table.Insert(All,[[2,"b",null]])));
-        Assert.Equal(3930,Number(()=>table.UpdateWhere(static _=>true,("Amount",static _=>1m))));
-        Assert.Equal(3930,Number(()=>table.DeleteWhere(static _=>true)));
-        Assert.Equal("1,a,",Text(table));
+        {
+            //取り消ししかできない取引の中では、一時表に書けない
+            var (sql,window)=Window.Create();
+            var table=Create("#t",sql);
+            table.Insert(All,[[1,"a",null]]);
+            window.State=-1;
+            Assert.Equal(3930,Number(()=>table.Insert(All,[[2,"b",null]])));
+            Assert.Equal(3930,Number(()=>table.UpdateWhere(static _=>true,("Amount",static _=>1m))));
+            Assert.Equal(3930,Number(()=>table.DeleteWhere(static _=>true)));
+            Assert.Equal("1,a,",Text(table));
+        }
+        {
+            //表変数は取引に入らないので書ける
+            var (sql,window)=Window.Create();
+            window.State=-1;
+            var table=Create("@t",sql);
+            Assert.Equal(1,table.Insert(All,[[1,"a",null]]));
+        }
+    }
+    [Fact,Trait("Category","Unit")]public void Rollback(){
+        {
+            //取り消すと、一時表の追加・変更・削除は元へ戻り、表変数の行は残る
+            var (sql,window)=Window.Create();
+            var temporary=Create("#t",sql);
+            var variable=Create("@t",sql);
+            temporary.Insert(All,[[1,"a",1m],[2,"b",2m]]);
+            window.State=1;
+            temporary.Insert(All,[[3,"c",3m]]);
+            temporary.UpdateWhere(static row=>row.Id==1,("Amount",static _=>9m));
+            temporary.DeleteWhere(static row=>row.Id==2);
+            variable.Insert(All,[[7,"g",null]]);
+            Assert.Equal("1,a,9|3,c,3",Text(temporary));
+            window.Rollback();
+            Assert.Equal("1,a,1|2,b,2",Text(temporary));
+            Assert.Equal("7,g,",Text(variable));
+        }
+        {
+            //取引の中で作った一時表は、取り消すと無くなる
+            var (sql,window)=Window.Create();
+            window.State=1;
+            var table=Create("#t",sql);
+            window.Rollback();
+            Assert.Equal(208,Number(()=>table.Insert(All,[[1,"a",null]])));
+            Assert.Equal(208,Number(()=>_=table.Rows));
+        }
+    }
+    // CREATE TABLE #n(No 型 IDENTITY(最初の番号,増やす数),V int NOT NULL)
+    private static WorkTable<(int? No,int? V,object Row)> Numbered(IProcedureExecution sql,decimal start,decimal step,string type="int")=>new(sql,"#n",[
+        ResultColumn.FromSql<int>("No",false,type,null,null,null,null),
+        ResultColumn.FromSql<int>("V",false,"int",null,null,null,null)],
+        static row=>(Convert.ToInt32(row[0]),(int?)row[1],row),[],[],("No",start,step));
+    private static string Numbers(WorkTable<(int? No,int? V,object Row)> table)=>string.Join(" ",table.Rows.OrderBy(static row=>row.V).Select(static row=>row.No));
+    [Fact,Trait("Category","Unit")]public void RecordIdentity(){
+        {
+            //並べた順に番号が付く。0行では、最後に採番した値は変わらない
+            var (sql,window)=Window.Create();
+            var table=Numbered(sql,10,5);
+            table.Insert(["V"],[[1],[2]]);
+            table.Insert(["V"],[]);
+            Assert.Equal("10 15",Numbers(table));
+            Assert.Equal(15,window.Identity);
+            //番号の列が無い表へ入れると、0行でも無くなる
+            Create("@t",sql).Insert(All,[]);
+            Assert.Null(window.Identity);
+        }
+        {
+            //取り消しても、失敗しても、使った番号は戻らない
+            var (sql,window)=Window.Create();
+            var table=Numbered(sql,1,1);
+            window.State=1;
+            table.Insert(["V"],[[1]]);
+            window.Rollback();
+            Assert.Equal(515,Number(()=>table.Insert(["V"],[[2],[null],[3]])));
+            Assert.Equal(1,window.Identity);
+            table.Insert(["V"],[[4]]);
+            Assert.Equal("4",Numbers(table));
+        }
+        {
+            //型に入らない番号はエラーになる
+            var table=Numbered(Window.Create().Sql,254,1,"tinyint");
+            table.Insert(["V"],[[1],[2]]);
+            Assert.Equal(8115,Number(()=>table.Insert(["V"],[[3]])));
+        }
+    }
+    [Fact,Trait("Category","Unit")]public void AllowExplicitIdentity(){
+        {
+            //いちばん先の番号より先を書いたときだけ、続きが変わる
+            var (sql,window)=Window.Create();
+            var table=Numbered(sql,10,5);
+            table.AllowExplicitIdentity(true);
+            table.Insert(["No","V"],[[3,1]]);
+            Assert.Equal(3,window.Identity);
+            table.AllowExplicitIdentity(false);
+            table.Insert(["V"],[[2]]);
+            table.AllowExplicitIdentity(true);
+            table.Insert(["No","V"],[[12,3],[7,4]]);
+            Assert.Equal(7,window.Identity);
+            table.AllowExplicitIdentity(false);
+            table.Insert(["V"],[[5]]);
+            Assert.Equal("3 10 12 7 17",Numbers(table));
+        }
+        {
+            //減っていく番号では、小さい方が先になる
+            var table=Numbered(Window.Create().Sql,10,-5);
+            table.Insert(["V"],[[1]]);
+            table.AllowExplicitIdentity(true);
+            table.Insert(["No","V"],[[20,2],[-20,3]]);
+            table.AllowExplicitIdentity(false);
+            table.Insert(["V"],[[4]]);
+            Assert.Equal("10 20 -20 -25",Numbers(table));
+        }
+        {
+            //書けないときに書くと 544、書くときに書かないと 545、番号の列が無いと 8106
+            var table=Numbered(Window.Create().Sql,1,1);
+            Assert.Equal(544,Number(()=>table.Insert(["No","V"],[[1,1]])));
+            table.AllowExplicitIdentity(true);
+            Assert.Equal(545,Number(()=>table.Insert(["V"],[[1]])));
+            Assert.Equal(515,Number(()=>table.Insert(["No","V"],[[null,1]])));
+            Assert.Equal(8106,Number(()=>Create().AllowExplicitIdentity(true)));
+        }
     }
 }

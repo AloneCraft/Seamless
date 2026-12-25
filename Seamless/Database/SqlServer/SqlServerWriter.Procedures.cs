@@ -115,14 +115,17 @@ internal sealed partial class SqlServerWriter{
             default:text.Add(this.StatementText(statement)+";");return;
         }
     }
+    private string WorkTableText(NativeProcedureWorkTable table,NativeProcedureNumberedWorkTable? numbered){
+        var parts=table.Columns.Select(column=>$"{this.Quote(column.Name)} {column.SqlType}{(numbered?.Column==column.Name?string.Create(CultureInfo.InvariantCulture,$" IDENTITY({numbered.Start},{numbered.Step})"):"")}{(column.Collation is null?"":" COLLATE "+(Regex.IsMatch(column.Collation,@"\A[A-Za-z0-9_]+\z",RegexOptions.CultureInvariant)?column.Collation:throw new NotSupportedException("照合順序の名前を書けません。 "+column.Collation)))}{(column.IsNullable?" NULL":" NOT NULL")}")
+            .Concat(table.Keys.Select(key=>$"UNIQUE ({this.ColumnList(key.Columns)})")).Concat(table.Broken.Select(broken=>$"CHECK (NOT ({this.Expression(broken)}))"));
+        return (table.Name.StartsWith('@')?$"DECLARE {this.Relation("",table.Name)} TABLE":$"CREATE TABLE {this.Relation("",table.Name)}")+$" ({string.Join(",",parts)})";
+    }
     private string StatementText(NativeScalarStatement statement){
         switch(statement){
             case NativeProcedureLocal local:return this.StatementText(local.Statement);
-            case NativeProcedureWorkTable table:{
-                var parts=table.Columns.Select(column=>$"{this.Quote(column.Name)} {column.SqlType}{(column.Collation is null?"":" COLLATE "+(Regex.IsMatch(column.Collation,@"\A[A-Za-z0-9_]+\z",RegexOptions.CultureInvariant)?column.Collation:throw new NotSupportedException("照合順序の名前を書けません。 "+column.Collation)))}{(column.IsNullable?" NULL":" NOT NULL")}")
-                    .Concat(table.Keys.Select(key=>$"UNIQUE ({this.ColumnList(key.Columns)})")).Concat(table.Broken.Select(broken=>$"CHECK (NOT ({this.Expression(broken)}))"));
-                return (table.Name.StartsWith('@')?$"DECLARE {this.Relation("",table.Name)} TABLE":$"CREATE TABLE {this.Relation("",table.Name)}")+$" ({string.Join(",",parts)})";
-            }
+            case NativeProcedureWorkTable table:return this.WorkTableText(table,null);
+            case NativeProcedureNumberedWorkTable numbered:return this.WorkTableText(numbered.Table,numbered);
+            case NativeProcedureExplicitNumbers numbers:return $"SET IDENTITY_INSERT {this.Relation(numbers.Schema,numbers.Table)} {(numbers.Allow?"ON":"OFF")}";
             case NativeProcedureDeclare declaration:return $"DECLARE @{declaration.Name} {declaration.SqlType}";
             case NativeScalarSet assignment:return $"SET @{assignment.Name}={this.Expression(assignment.Value)}";
             case NativeProcedureOption option:
@@ -182,6 +185,22 @@ internal sealed partial class SqlServerWriter{
                 var table=this.Relation(delete.Schema,delete.Table);
                 return this.ReadsRow(where,"q")?$"DELETE FROM q FROM {table} AS q{where}":$"DELETE FROM {table}{where}";
             }
+            case NativeProcedureMerge merge:{
+                // 書く表は q、相手は s。副問い合わせの中の表の名前とは重ならない。
+                var source=merge.Source is{Table:{} table,Stages.IsEmpty:true}?this.Relation(table.Schema,table.Name):$"({this.Query(merge.Source)})";
+                var text=new StringBuilder($"MERGE {this.Relation(merge.Schema,merge.Table)} AS q USING {source} AS s ON {this.Expression(merge.On,"q")}");
+                foreach(var rule in merge.Rules){
+                    var values=rule.Values.Select(value=>this.Expression(value,"q")).ToArray();
+                    text.Append(rule switch{{Row:false}=>" WHEN NOT MATCHED",{Item:false}=>" WHEN NOT MATCHED BY SOURCE",_=>" WHEN MATCHED"});
+                    if(rule.Test is{} test){text.Append(" AND "+this.Expression(test,"q"));}
+                    text.Append(rule.Action switch{
+                        "Update"=>" THEN UPDATE SET "+string.Join(",",rule.Columns.Select((column,index)=>this.Quote(column)+"="+values[index])),
+                        "Insert"=>$" THEN INSERT ({this.ColumnList(rule.Columns)}) VALUES ({string.Join(",",values)})",
+                        _=>" THEN DELETE"
+                    });
+                }
+                return text.ToString();
+            }
             case NativeProcedureCall call:{
                 var arguments=string.Join(",",call.Arguments.Select(argument=>(argument.Name is null?"":argument.Name+"=")+this.Expression(argument.Value)+(argument.IsOutput?" OUTPUT":"")));
                 return "EXECUTE "+(call.Status is null?"":"@"+call.Status+"=")+this.Relation(call.Schema,call.Name)+(arguments.Length==0?"":" "+arguments);
@@ -211,10 +230,13 @@ internal sealed partial class SqlServerWriter{
                 // 取り除く文字を指定した TRIM だけは、書き方が違う。
                 return name=="TRIM"&&args.Length==3?"TRIM("+args[2]+" FROM "+args[1]+")":name+"("+string.Join(",",args.Skip(1))+")";
             case "Keyword" when expression.Operands is [NativeConstantExpression{Value:string word}]&&Regex.IsMatch(word,@"\A[a-z_]+\z",RegexOptions.CultureInvariant):return word;
+            case "NextValue" when expression.Operands is [NativeConstantExpression{Value:string schema},NativeConstantExpression{Value:string sequence}]:
+                return "NEXT VALUE FOR "+this.Relation(schema,sequence);
             case "GlobalVariable" when expression.Operands is [NativeConstantExpression{Value:"TRANCOUNT" or "ROWCOUNT" or "ERROR" or "IDENTITY"} variable]:return "@@"+variable.Value;
             case "DecimalLiteral" when expression.Operands is [NativeConstantExpression{Value:decimal}]:return args[0]+".";
             case "BinaryLiteral" when expression.Operands is [NativeConstantExpression{Value:string bytes}]&&Regex.IsMatch(bytes,@"\A([0-9A-Fa-f]{2})*\z",RegexOptions.CultureInvariant):return "0x"+bytes;
             case "Modulo" when args.Length==2:return "("+Signed(args[0])+"%"+args[1]+")";
+            case NativeProcedureMerge.Item when expression.Operands is [NativeConstantExpression{Value:string column}]:return "s."+this.Quote(column);
             case "InQuery" when expression.Operands is [_,NativeScalarQuery]:return "("+args[0]+" IN "+args[1]+")";
             default:throw new NotSupportedException("SQL Server の演算を復元できません。 "+expression.Operator);
         }

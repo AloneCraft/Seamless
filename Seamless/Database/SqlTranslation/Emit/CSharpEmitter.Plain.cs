@@ -214,7 +214,7 @@ internal sealed partial class CSharpEmitter{
     };
     [GeneratedRegex(@"\A(\([a-z]+\??\))?-?[0-9.]+[md]?\z",RegexOptions.CultureInvariant)]
     private static partial Regex NumberLiteral{get;}
-    [GeneratedRegex(@"\.(TransactionCount|TransactionState|LastRowCount|LastErrorNumber)\)?\z",RegexOptions.CultureInvariant)]
+    [GeneratedRegex(@"\.(TransactionCount|TransactionState|LastRowCount|LastErrorNumber|NextValue\(""[^""]*"",""[^""]*""\))\)?\z",RegexOptions.CultureInvariant)]
     private static partial Regex NeverNullState{get;}
     [GeneratedRegex(@"\.(GetDate|GetUtcDate|SysDateTime|SysUtcDateTime|SysDateTimeOffset|NewId|Rand|Pi|Year|Month|Day|DatePart|DateName|DateAdd|DateDiff|Len|Upper|Lower|LTrim|RTrim|Round|Abs)\z",RegexOptions.CultureInvariant)]
     private static partial Regex NeverNullCall{get;}

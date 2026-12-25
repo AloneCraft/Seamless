@@ -20,6 +20,8 @@ internal sealed partial class SqlBinder(TranslationCatalog catalog,string xmlNam
     internal string? StatementSession{get;init;}
     /// <summary>手続きの中だけの表を、@ か # の付いた名前から探す。使えない名前なら例外にする。</summary>
     internal Func<string,TableReference,(CatalogRelation Relation,string Source)>? WorkTable{get;init;}
+    /// <summary>手続きの NEXT VALUE FOR を式にする。null なら使えない。</summary>
+    internal Func<NextValueForExpression,BoundExpression>? Sequence{get;init;}
     private CatalogRelation? recursiveRelation;
     private string? recursiveSource;
     // WITH で付けた名前と、いま見える数。再帰の名前は、自分より前の名前からは見えない。
@@ -458,6 +460,15 @@ internal sealed partial class SqlBinder(TranslationCatalog catalog,string xmlNam
                     names=derived.Columns.Select(static column=>column.Value).ToList();
                 }
                 return this.Derived(query,derived.Alias?.Value??"",names,scope,derived);
+            }
+            case InlineDerivedTable values:{
+                // VALUES の行は、1行ずつの SELECT を UNION ALL でつないだ物と同じ。列の型のそろえ方も同じ。
+                var rows=values.RowValues.Select(static row=>{
+                    var query=new QuerySpecification();
+                    foreach(var value in row.ColumnValues){query.SelectElements.Add(new SelectScalarExpression{Expression=value});}
+                    return (QueryExpression)query;
+                }).Aggregate(static (first,second)=>new BinaryQueryExpression{BinaryQueryExpressionType=BinaryQueryExpressionType.Union,All=true,FirstQueryExpression=first,SecondQueryExpression=second});
+                return this.Derived(this.Unify(this.BindQuery(rows,scope.Outer),false),values.Alias?.Value??"",[..values.Columns.Select(static column=>column.Value)],scope,values);
             }
             case PivotedTableReference pivot:
                 return this.BindPivot(pivot,scope);

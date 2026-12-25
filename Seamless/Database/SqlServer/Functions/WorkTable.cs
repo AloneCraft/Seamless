@@ -4,42 +4,88 @@ namespace Seamless.Database.SqlServer.Functions;
 
 /// <summary>
 /// 手続きの中だけで使う、行を入れておく表。SQL Server の表変数(@ で始まる名前)と一時表(# で始まる名前)に当たる。
-/// 書き込みは1回ごとに全部か無しかで、違反はエラーの番号も本物と同じになる。取引を取り消しても、行は戻らない。
+/// 書き込みは1回ごとに全部か無しかで、違反はエラーの番号も本物と同じになる。
+/// 取引を取り消すと、一時表の行は元へ戻り、表変数の行は残る。番号の列が付けた番号は、どちらも戻らない。
 /// </summary>
 /// <typeparam name="TRow">1行。列の値の組で、最後に、その行を区別する物を持つ。同じ値の行が2つあっても、別の行として残る。</typeparam>
 public sealed class WorkTable<TRow>{
+    private readonly IProcedureExecution sql;
     private readonly string name;
     private readonly ResultColumn[] columns;
     private readonly Func<object?[],TRow> read;
     private readonly int[][] keys;
     private readonly Func<TRow,bool>[] broken;
-    private readonly Func<short>? transactionState;
+    private readonly int numbered=-1;
+    private readonly (decimal Start,decimal Step,decimal Least,decimal Most) number;
     private List<object?[]> rows=[];
+    private decimal? lastNumber;
+    private bool explicitNumber;
+    private bool removed;
 
+    /// <param name="sql">手続きの窓口。取引の状態を読み、付けた番号を知らせる。</param>
     /// <param name="name">エラーに出す名前。@ か # を付けて書く。</param>
     /// <param name="columns">列の名前と型。</param>
     /// <param name="read">列の値の並びから、1行を作る。</param>
     /// <param name="keys">重なってはいけない列。主キーと一意の決まりごとに、列の名前を並べる。</param>
     /// <param name="broken">検査に反する行なら true を返す条件。</param>
-    /// <param name="transactionState">いまの取引の状態。負なら書き込めない。表変数は取引に入らないので渡さない。</param>
-    public WorkTable(string name,ResultColumn[] columns,Func<object?[],TRow> read,string[][] keys,Func<TRow,bool>[] broken,Func<short>? transactionState=null){
+    /// <param name="number">番号を自動で付ける列と、最初の番号と、増やす数。</param>
+    public WorkTable(IProcedureExecution sql,string name,ResultColumn[] columns,Func<object?[],TRow> read,string[][] keys,Func<TRow,bool>[] broken,(string Column,decimal Start,decimal Step)? number=null){
+        ArgumentNullException.ThrowIfNull(sql);
         ArgumentNullException.ThrowIfNull(name);
         ArgumentNullException.ThrowIfNull(columns);
         ArgumentNullException.ThrowIfNull(read);
         ArgumentNullException.ThrowIfNull(keys);
         ArgumentNullException.ThrowIfNull(broken);
         if(columns.Any(static column=>column.SqlType is null)){throw new ArgumentException("列には SQL の型が必要です。",nameof(columns));}
-        (this.name,this.columns,this.read,this.broken,this.transactionState)=(name,columns,read,broken,transactionState);
+        (this.sql,this.name,this.columns,this.read,this.broken)=(sql,name,columns,read,broken);
         this.keys=Array.ConvertAll(keys,this.Positions);
+        if(number is{} counted){
+            this.numbered=this.Positions([counted.Column])[0];
+            var type=columns[this.numbered].SqlType!;
+            var (least,most)=type.Name switch{
+                "tinyint"=>(0m,255m),
+                "smallint"=>(short.MinValue,short.MaxValue),
+                "int"=>(int.MinValue,int.MaxValue),
+                "bigint"=>(long.MinValue,long.MaxValue),
+                _ when Limit(type.Precision??18) is var limit=>(-limit,limit)
+            };
+            this.number=(counted.Start,counted.Step,least,most);
+        }
+        // 取引の中で作った一時表は、取り消すと表ごと無くなる。
+        if(this.IsTemporary&&sql.TransactionCount>0){sql.RestoreOnRollback(this,()=>this.removed=true);}
+
+        static decimal Limit(int precision){
+            var limit=0m;
+            for(var digit=0;digit<Math.Min(precision,28);digit++){limit=limit*10+9;}
+            return limit;
+        }
     }
 
-    /// <summary>いまの行。</summary>
-    public global::Seamless.Collections.ISet<TRow> Rows=>SqlProjection.ProjectRows(this.rows,this.read);
+    private bool IsTemporary=>this.name.StartsWith('#');
 
-    /// <summary>行を追加し、その数を返す。書かない列は NULL になる。</summary>
+    /// <summary>いまの行。</summary>
+    public global::Seamless.Collections.ISet<TRow> Rows{
+        get{
+            this.EnsureExists();
+            return SqlProjection.ProjectRows(this.rows,this.read);
+        }
+    }
+
+    /// <summary>番号の列へ、値を自分で書くか。書く間は番号を自動で付けない。</summary>
+    public void AllowExplicitIdentity(bool allow){
+        this.EnsureExists();
+        if(this.numbered<0){throw new SqlFunctionException($"Table '{this.name}' does not have the identity property. Cannot perform SET operation.",8106);}
+        this.explicitNumber=allow;
+    }
+
+    /// <summary>行を追加し、その数を返す。書かない列は NULL になる。番号の列は、書かなければ次の番号になる。</summary>
     public int Insert(string[] columns,[global::Seamless.Linq.UnorderedEnumerable]IEnumerable<object?[]> rows){
         this.EnsureWritable();
         var positions=this.Positions(columns);
+        if(this.numbered>=0&&positions.Contains(this.numbered)!=this.explicitNumber){
+            throw this.explicitNumber?new SqlFunctionException($"Explicit value must be specified for identity column in table '{this.name}' either when IDENTITY_INSERT is set to ON or when a replication user is inserting into a NOT FOR REPLICATION identity column.",545)
+                :new SqlFunctionException($"Cannot insert explicit value for identity column in table '{this.name}' when IDENTITY_INSERT is set to OFF.",544);
+        }
         // 自分の行を読んで入れることもあるので、全部読み終えてから足す。
         var added=rows.ToArray();
         var seen=this.Seen(this.rows);
@@ -49,13 +95,32 @@ public sealed class WorkTable<TRow>{
             if(values.Length!=positions.Length){throw new ArgumentException("列と値の数が違います。",nameof(rows));}
             var row=new object?[this.columns.Length];
             for(var index=0;index<positions.Length;index++){row[positions[index]]=values[index];}
+            // 途中の行で失敗しても、そこまでに使った番号は戻らない。
+            if(this.numbered>=0){this.Number(row);}
             this.Store(row,"INSERT",Enumerable.Range(0,row.Length));
             this.AddKeys(seen,row);
             this.Check(row,"INSERT");
             result.Add(row);
         }
-        this.rows=result;
+        this.Replace(result);
+        // 番号の列が無い表へ入れると、0行でも、最後に採番した値は無くなる。
+        if(this.numbered<0){this.sql.RecordIdentity(null);}
+        else if(added.Length!=0){this.sql.RecordIdentity(Convert.ToDecimal(result[^1][this.numbered],global::System.Globalization.CultureInfo.InvariantCulture));}
         return added.Length;
+    }
+    private void Number(object?[] row){
+        var (start,step,least,most)=this.number;
+        if(this.explicitNumber){
+            // 今までより先の番号を書いたときだけ、続きがその次からになる。
+            if(row[this.numbered] is{} written&&Convert.ToDecimal(written,global::System.Globalization.CultureInfo.InvariantCulture) is var value
+                &&(this.lastNumber is{} last?(value-last)*step>0:(value-start)*step>=0)){this.lastNumber=value;}
+            return;
+        }
+        var next=this.lastNumber is{} used?used+step:start;
+        var type=this.columns[this.numbered].SqlType!.Name;
+        if(next<least||next>most){throw new SqlFunctionException($"Arithmetic overflow error converting IDENTITY to data type {type}.",8115);}
+        this.lastNumber=next;
+        row[this.numbered]=type switch{"tinyint"=>(byte)next,"smallint"=>(short)next,"int"=>(int)next,"bigint"=>(long)next,_=>(object)next};
     }
 
     /// <summary>条件に合う行の列を変え、その数を返す。値は、どれも変える前の行から決まる。</summary>
@@ -86,7 +151,7 @@ public sealed class WorkTable<TRow>{
             this.Store(result[index],"UPDATE",positions);
             this.Check(result[index],"UPDATE");
         }
-        this.rows=[..result];
+        this.Replace([..result]);
         return changed.Count;
     }
 
@@ -95,12 +160,25 @@ public sealed class WorkTable<TRow>{
         this.EnsureWritable();
         var kept=this.rows.Where(row=>!predicate(this.read(row))).ToList();
         var count=this.rows.Count-kept.Count;
-        this.rows=kept;
+        this.Replace(kept);
         return count;
     }
 
+    // 行の並びは書き換えずに取り替えるので、前の並びを覚えておくだけで元へ戻せる。
+    private void Replace(List<object?[]> next){
+        if(this.IsTemporary&&this.sql.TransactionCount>0){
+            var before=this.rows;
+            this.sql.RestoreOnRollback(this,()=>this.rows=before);
+        }
+        this.rows=next;
+    }
+    private void EnsureExists(){
+        if(this.removed){throw new SqlFunctionException($"Invalid object name '{this.name}'.",208);}
+    }
+    // 表変数は取引に入らないので、取り消ししかできない取引の中でも書ける。
     private void EnsureWritable(){
-        if(this.transactionState?.Invoke()<0){
+        this.EnsureExists();
+        if(this.IsTemporary&&this.sql.TransactionState<0){
             throw new SqlFunctionException("The current transaction cannot be committed and cannot support operations that write to the log file. Roll back the transaction.",3930);
         }
     }
