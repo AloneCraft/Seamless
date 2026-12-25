@@ -1353,7 +1353,7 @@ public sealed partial class NativeDatabaseCompiler{
                     &&this.Model(collation.Expression).GetConstantValue(collation.Expression,cancellationToken).Value is string name){
                     var value=this.Expression(argument.Expression);
                     if(column?.Collation==name||UsesOnlyColumnCollation(argument.Expression,name)){return value;}
-                    if(value is NativeColumnExpression){return new NativeSqlOperator("GroupCollation",[value,new NativeConstantExpression(name)]);}
+                    return new NativeSqlOperator("GroupCollation",[value,new NativeConstantExpression(name)]);
                 }
                 throw new Unsupported("NATIVE_GROUP","列の照合順序と文字列キーの照合順序を照合できません。",expression);
             }
