@@ -362,7 +362,7 @@ public sealed class CrossProductAnswers(ITestOutputHelper output){
                 DECLARE @error int,@codes [in put].Codes,@label [in put].Label=N'七文字を切る形';
                 DECLARE @work TABLE(Label [in put].Label);
                 INSERT @work VALUES(@label);
-                INSERT @codes(Code,Name,Label,Rate,At,Clock,Rough,Half,Data,Price,Flag) VALUES('a',N'x',N'一',1.25,'2024-02-29 12:34:56.1234567','01:02:03.004',1.5,2.5,0x0102,3.25,1);
+                INSERT @codes(Code,Name,Label,Rate,At,Rough,Half,Data,Price,Flag) VALUES('a',N'x',N'一',1.25,'2024-02-29 12:34:56.1234567',1.5,2.5,0x0102,3.25,1);
                 INSERT @codes(Code,Name,Label,Flag) VALUES('A',N'x',N'二',0);
                 BEGIN TRY INSERT @codes(Code,Name,Label,Flag) VALUES('b',N'y',N'二',0); END TRY BEGIN CATCH SET @error=ERROR_NUMBER(); END CATCH
                 SELECT @error AS Error,@label AS Label;
