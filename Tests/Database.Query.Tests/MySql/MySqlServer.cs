@@ -12,7 +12,7 @@ namespace Database.Verification.Tests.MySql;
 
 /// <summary>
 /// 試験用の表と定義を、使い捨ての MySQL の DB に作り、答えを読む。終わったら、自分で作った DB だけを消す。
-/// 答えは、値を文字のまま返す mysql で読む。製品と同じ接続の部品を使うのは <see cref="Connect(string)"/>。
+/// 答えは、値を文字のまま返す mysql で読む。手続きと <see cref="Connect(string)"/> は、製品と同じ接続の部品を使う。
 /// </summary>
 [global::Seamless.FLinq.LinqIntercept(false)]
 internal sealed partial class MySqlServer(string? existing=null):IAsyncDisposable{
@@ -25,6 +25,9 @@ internal sealed partial class MySqlServer(string? existing=null):IAsyncDisposabl
     // ビューの列の名前と型。
     private readonly Dictionary<string,(string Name,string Type)[]> columns=new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string,string> returns=new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<(string Routine,string Name),(string Type,bool IsOutput)> types=[];
+    // 省いた引数の値。MySQL の引数は省けないので、定義の説明に書いた元の既定値を渡す。
+    private readonly Dictionary<(string Routine,string Name),string> defaults=[];
     // 手続きが書く表。呼ぶたびに初めの行へ戻す。参照される表が先。
     private static readonly string[] written=["Work","Journal"];
     private CrossTable[] tables=[];
@@ -45,10 +48,14 @@ internal sealed partial class MySqlServer(string? existing=null):IAsyncDisposabl
             foreach(var group in Lines(await result.Run(["SELECT table_name,column_name,column_type FROM information_schema.columns WHERE table_schema=DATABASE() ORDER BY table_name,ordinal_position"])).GroupBy(static line=>line[0])){
                 result.columns.Add(group.Key,[..group.Select(static line=>(line[1],line[2]))]);
             }
-            foreach(var group in Lines(await result.Run(["SELECT specific_name,parameter_name,dtd_identifier FROM information_schema.parameters WHERE specific_schema=DATABASE() ORDER BY specific_name,ordinal_position"])).GroupBy(static line=>line[0])){
+            foreach(var group in Lines(await result.Run(["SELECT specific_name,parameter_name,dtd_identifier,parameter_mode FROM information_schema.parameters WHERE specific_schema=DATABASE() ORDER BY specific_name,ordinal_position"])).GroupBy(static line=>line[0])){
                 // 戻り値は、名前の無い引数として最初に出る。
                 result.parameters.Add(group.Key,[..group.Where(static line=>line[1]!="NULL").Select(static line=>line[1])]);
                 if(group.FirstOrDefault(static line=>line[1]=="NULL") is{} type){result.returns.Add(group.Key,type[2]);}
+                foreach(var line in group.Where(static line=>line[1]!="NULL")){result.types.Add((group.Key,line[1]),(line[2],line[3]!="IN"));}
+            }
+            foreach(var line in Lines(await result.Run(["SELECT routine_name,routine_comment FROM information_schema.routines WHERE routine_schema=DATABASE() AND routine_comment<>''"]))){
+                foreach(var item in line[1].Split(": ",2)[1].Split(", ").Select(static item=>item.Split('=',2))){result.defaults.Add((line[0],"p_"+item[0].ToLowerInvariant()),item[1].Trim('\''));}
             }
         }catch{
             await result.DisposeAsync();
@@ -65,7 +72,11 @@ internal sealed partial class MySqlServer(string? existing=null):IAsyncDisposabl
             ?type:NativeTypeSource.Parse(column.SqlServer,column.Collation??CrossProductServer.Collation);
         var parts=table.Columns.Select(column=>Quote(column.Name)+" "+Writer.Type(TypeOf(column))+(column.Nullable?" NULL":" NOT NULL")).ToList();
         parts.Add("PRIMARY KEY("+List(table.PrimaryKey)+")");
-        foreach(var unique in table.Unique??[]){parts.Add("UNIQUE("+List(unique)+")");}
+        foreach(var unique in table.Unique??[]){
+            parts.Add("UNIQUE("+List(unique)+")");
+            // 後ろの空白だけが違う文字も断る。書き出しが足す索引と同じ。
+            if(unique.Any(name=>table.Columns.Single(column=>column.Name==name).Type=="string")){parts.Add("UNIQUE("+string.Join(",",unique.Select(name=>table.Columns.Single(column=>column.Name==name).Type=="string"?"(RTRIM("+Quote(name)+"))":Quote(name)))+")");}
+        }
         foreach(var check in table.Checks??[]){
             parts.Add("CHECK("+table.Columns.Aggregate(check,static (text,column)=>Regex.Replace(text,$@"\b{column.Name}\b",Quote(column.Name)))+")");
         }
@@ -108,10 +119,9 @@ internal sealed partial class MySqlServer(string? existing=null):IAsyncDisposabl
     private CrossTable Table(string name)=>this.tables.Single(table=>table.Name==name);
     private async Task<CrossAnswer> Ask(CrossCase item,Dictionary<string,string?>? arguments,string mode,bool ordered){
         var setting="SET NAMES utf8mb4,sql_mode='"+mode+"'";
-        var inputs=item.Kind=="view"?"":"("+string.Join(",",(this.parameters.GetValueOrDefault(item.Name)??[]).Select(name=>
-            (arguments??[]).Single(argument=>name.Equals("p_"+argument.Key,StringComparison.OrdinalIgnoreCase)).Value is{} value?TextValue(value):"NULL"))+")";
+        if(item.Kind=="procedure"){return await this.Call(item,arguments,setting,ordered);}
+        var inputs=item.Kind=="view"?"":"("+string.Join(",",(this.parameters.GetValueOrDefault(item.Name)??[]).Select(name=>this.Input(item.Name,name,arguments)))+")";
         try{
-            if(item.Kind=="procedure"){string[] call=[setting,"CALL "+Quote(item.Name)+inputs];return Fields(await this.Run(call,describes:true),await this.Run(call),ordered);}
             var fields=item.Kind=="view"?this.columns[item.Name]:[("Value",this.returns[item.Name])];
             var from=item.Kind=="view"?Quote(item.Name):"(SELECT "+Quote(item.Name)+inputs+" AS `Value`) AS q";
             var rows=Lines(await this.Run([setting,"SELECT "+string.Join(",",fields.Select(static field=>Readable(Quote(field.Name),field.Type)))+" FROM "+from]))
@@ -145,16 +155,44 @@ internal sealed partial class MySqlServer(string? existing=null):IAsyncDisposabl
         "decimal"=>CrossValue.Text(global::System.Data.SqlTypes.SqlDecimal.Parse(text),"decimal"),
         var neutral=>CrossValue.Text(CrossValue.Parse(text,neutral),neutral)
     };
-    // 手続きの結果。output は列の説明、rows は値。文字の値に NULL という文字は使わない。
-    private static CrossAnswer Fields(string output,string rows,bool ordered){
-        var columns=FieldName().Matches(output).Select(static match=>(Name:match.Groups[1].Value,Type:(match.Groups[2].Value,match.Groups[3].Value) switch{
-            ("LONG",_)=>"int",("NEWDECIMAL",_)=>"decimal",("VAR_STRING" or "BLOB" or "STRING",not "63")=>"varchar",var other=>throw new NotSupportedException("種類を決めていない型: "+other)
-        })).ToArray();
-        return new([new([..columns.Select(static column=>new CrossResultColumn(column.Name,Neutral(column.Type),column.Type,true))],ordered,[..Lines(rows).Select(row=>
-            row.Select((value,index)=>value=="NULL"?null:columns[index].Type=="varchar"?Unescape(value):Read(value,columns[index].Type)).ToArray())])],Returned:"0");
-        static string Unescape(string text)=>Regex.Replace(text,@"\\(.)",static match=>match.Groups[1].Value switch{"n"=>"\n","t"=>"\t","0"=>"\0",var other=>other});
+    private string Input(string routine,string name,Dictionary<string,string?>? arguments){
+        var given=(arguments??[]).Where(argument=>name.Equals("p_"+argument.Key,StringComparison.OrdinalIgnoreCase)).ToArray();
+        return (given.Length==1?given[0].Value:this.defaults[(routine,name)]) is not{} value?"NULL":this.types[(routine,name)].Type=="bit(1)"?Value(value,"bool"):TextValue(value);
     }
-    [GeneratedRegex(@"^Field +\d+: +`(.*)`\n(?:(?!^Field).*\n)*?Type: +(\w+)\nCollation: +\w+ \((\d+)\)",RegexOptions.Multiline)]private static partial Regex FieldName();
+    /// <summary>手続きを、製品と同じ接続の部品で呼び、すべての結果と、出力引数と戻り値を読む。</summary>
+    private async Task<CrossAnswer> Call(CrossCase item,Dictionary<string,string?>? arguments,string setting,bool ordered){
+        await using var connection=this.Connect(administrator:false,setting);
+        await connection.OpenAsync();
+        await using var command=connection.CreateCommand();
+        var names=this.parameters.GetValueOrDefault(item.Name)??[];
+        string[] outputs=[..names.Where(name=>this.types[(item.Name,name)].IsOutput)];
+        foreach(var name in outputs.Where(static name=>name!="@@return")){
+            command.CommandText="SET @"+Quote(name)+"="+this.Input(item.Name,name,arguments);
+            await command.ExecuteNonQueryAsync();
+        }
+        command.CommandText="CALL "+Quote(item.Name)+"("+string.Join(",",names.Select(name=>outputs.Contains(name)?"@"+Quote(name):this.Input(item.Name,name,arguments)))+")";
+        var results=new List<CrossResult>();
+        try{
+            await using var reader=await command.ExecuteReaderAsync();
+            do{
+                if(reader.FieldCount==0){continue;}
+                var columns=Enumerable.Range(0,reader.FieldCount).Select(index=>(Name:reader.GetName(index),Type:reader.GetDataTypeName(index).ToLowerInvariant())).ToArray();
+                var rows=new List<string?[]>();
+                while(await reader.ReadAsync()){
+                    rows.Add([..columns.Select((column,index)=>reader.IsDBNull(index)?null:Neutral(column.Type)=="decimal"?Read(reader.GetMySqlDecimal(index).ToString(),column.Type):CrossValue.Text(reader.GetValue(index),Neutral(column.Type)))]);
+                }
+                results.Add(new([..columns.Select(static column=>new CrossResultColumn(column.Name,Neutral(column.Type),column.Type,true))],ordered,[..rows]));
+            }while(await reader.NextResultAsync());
+        }catch(MySqlConnector.MySqlException error){return new(Error:new(ErrorKind(error.Number,error.SqlState??"",error.Message),error.Number));}
+        var values=new Dictionary<string,string?>();
+        foreach(var name in outputs){
+            var type=this.types[(item.Name,name)].Type;
+            command.CommandText="SELECT CAST("+Readable("@"+Quote(name),type)+" AS CHAR)";
+            values.Add(name=="@@return"?name:name[2..],await command.ExecuteScalarAsync() is string text?Read(text,type):null);
+        }
+        var returned=values.Remove("@@return",out var status)?status:"0";
+        return new([..results],Outputs:values.Count==0?null:values,Returned:returned);
+    }
     private static string Neutral(string type)=>type switch{
         "tinyint unsigned"=>"byte","smallint"=>"short","int"=>"int","bigint"=>"long","bit(1)"=>"bool","float"=>"float","double"=>"double","date"=>"date","binary(16)"=>"guid",
         _ when type.StartsWith("decimal",StringComparison.Ordinal)=>"decimal",
@@ -166,7 +204,7 @@ internal sealed partial class MySqlServer(string? existing=null):IAsyncDisposabl
     /// <summary>エラーの番号を、製品に依らない種類にする。</summary>
     private static string ErrorKind(int number,string state,string message)=>(number,state) switch{
         (1062,_)=>"duplicate",(1451 or 1452,_)=>"foreignKey",(3819,_)=>"check",(1048,_)=>"notNull",(1406,_)=>"tooLong",
-        (_,"22012")=>"divideByZero",(_,"22003" or "22008")=>"overflow",(_,"22018")=>"conversion",(_,"21000")=>"manyRows",
+        (_,"22012")=>"divideByZero",(_,"22003" or "22008")=>"overflow",(_,"22018")=>"conversion",(_,"21000")=>"manyRows",(_,"45000")=>"user",
         // 種類の決まっていないエラーは、期待したエラーと同じにならないように、文のまま返す。
         _=>message
     };
@@ -177,7 +215,7 @@ internal sealed partial class MySqlServer(string? existing=null):IAsyncDisposabl
     /// <summary>どの DB も選んでいない、まだ開いていない接続。</summary>
     internal static DbConnection Administer()=>new MySqlServer().Connect(administrator:true,"SELECT 1");
     private MySqlConnector.MySqlConnection Connect(bool administrator,string initial){
-        var builder=new MySqlConnector.MySqlConnectionStringBuilder(this.connection.ConnectionString){Pooling=false};
+        var builder=new MySqlConnector.MySqlConnectionStringBuilder(this.connection.ConnectionString){Pooling=false,AllowUserVariables=true};
         if(!administrator){builder.Database=this.name;}
         var opened=new MySqlConnector.MySqlConnection(builder.ConnectionString);
         opened.StateChange+=(_,change)=>{
@@ -200,10 +238,10 @@ internal sealed partial class MySqlServer(string? existing=null):IAsyncDisposabl
         command.CommandText=sql;
         return (string)(await command.ExecuteScalarAsync())!;
     }
-    private ProcessStartInfo Tool(bool administrator,bool describes,params string[] options){
+    private ProcessStartInfo Tool(bool administrator,params string[] options){
         var start=new ProcessStartInfo("mysql"){RedirectStandardInput=true,RedirectStandardOutput=true,RedirectStandardError=true,UseShellExecute=false,
             StandardInputEncoding=new UTF8Encoding(false),StandardOutputEncoding=Encoding.UTF8,StandardErrorEncoding=Encoding.UTF8};
-        foreach(var argument in (string[])["--no-defaults",describes?"--table":"--batch","--default-character-set=utf8mb4","--protocol=TCP",describes?"--column-type-info":"--skip-column-names",..options]){start.ArgumentList.Add(argument);}
+        foreach(var argument in (string[])["--no-defaults","--batch","--default-character-set=utf8mb4","--protocol=TCP","--skip-column-names",..options]){start.ArgumentList.Add(argument);}
         foreach(var (keys,option) in new[]{(new[]{"Server","Host"},"--host="),(["Port"],"--port="),(["User ID","Uid","User","Username"],"--user=")}){
             foreach(var key in keys){if(this.connection.TryGetValue(key,out var value)){start.ArgumentList.Add(option+Convert.ToString(value,CultureInfo.InvariantCulture));}}
         }
@@ -214,7 +252,7 @@ internal sealed partial class MySqlServer(string? existing=null):IAsyncDisposabl
     }
     /// <summary>SQL ファイルを、利用者がするのと同じように mysql に読ませる。</summary>
     internal static async Task RunFile(string path){
-        using var process=Process.Start(new MySqlServer().Tool(administrator:true,describes:false))!;
+        using var process=Process.Start(new MySqlServer().Tool(administrator:true))!;
         var output=process.StandardOutput.ReadToEndAsync();
         var errors=process.StandardError.ReadToEndAsync();
         try{
@@ -229,8 +267,8 @@ internal sealed partial class MySqlServer(string? existing=null):IAsyncDisposabl
         if(process.ExitCode!=0){throw new MySqlException(0,"",await errors);}
     }
     /// <summary>文を続けて実行する。1つでも失敗したら、そこで止めて、その失敗を返す。</summary>
-    internal async Task<string> Run(IEnumerable<string> statements,bool administrator=false,bool describes=false){
-        using var process=Process.Start(this.Tool(administrator,describes))!;
+    internal async Task<string> Run(IEnumerable<string> statements,bool administrator=false){
+        using var process=Process.Start(this.Tool(administrator))!;
         var output=process.StandardOutput.ReadToEndAsync();
         var errors=process.StandardError.ReadToEndAsync();
         try{

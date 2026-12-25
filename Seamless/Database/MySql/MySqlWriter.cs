@@ -32,7 +32,7 @@ internal sealed partial class MySqlWriter(NativeTypeSource? given=null):SqlWrite
     internal override string Quote(string name){
         var text=Raw(name);
         // 手続きと関数の中では、同じ名前の列より引数の方が読まれる。
-        return this.names.ContainsValue(text.ToLowerInvariant())?throw new NotSupportedException("引数の書き方と同じ名前の列や表があるため、MySQL では区別できません。 "+name):text;
+        return this.names.ContainsValue(text.ToLowerInvariant())||name.StartsWith("@@",StringComparison.Ordinal)?throw new NotSupportedException("引数の書き方と同じ名前の列や表があるため、MySQL では区別できません。 "+name):text;
     }
     private static string Raw(string name){
         ArgumentException.ThrowIfNullOrWhiteSpace(name);
@@ -109,12 +109,14 @@ internal sealed partial class MySqlWriter(NativeTypeSource? given=null):SqlWrite
 
     // ---- 定義 ----
     internal override string SelectOf(NativeQueryDefinition definition){
+        if(!definition.ProcedureStatements.IsDefault){return "";}
         this.Begin(definition.Parameters);
         _=this.types.Query(definition.Query);
         return base.SelectOf(definition);
     }
     // 1つの定義を書き始める。型と引数は、定義ごとに決まる。
-    private void Begin(IReadOnlyList<NativeParameter> inputs){
+    /// <param name="assigns">引数を、初めに宣言の長さと桁へ直して使うか。値を入れられる引数は、この形にする。</param>
+    private void Begin(IReadOnlyList<NativeParameter> inputs,bool assigns=false){
         this.types=new(this.source);
         this.groupKeys=null;
         this.groupRow=null;
@@ -124,7 +126,8 @@ internal sealed partial class MySqlWriter(NativeTypeSource? given=null):SqlWrite
             var type=this.ParameterType(input);
             this.types.Variables[input.Name]=type;
             this.names[input.Name]=Raw("p_"+input.Name).ToLowerInvariant();
-            this.parameters[input.Name]=this.Declared(this.names[input.Name],type);
+            if(input.IsOutput&&!assigns){throw new NotSupportedException("行を1回だけ返す手続きの出力引数は、まだ MySQL の形で書けません。 "+input.Name);}
+            this.parameters[input.Name]=assigns?this.names[input.Name]:this.Declared(this.names[input.Name],type);
         }
     }
     // SQL Server は、引数の宣言より長い文字を切り、datetime を 1/300 秒へ丸める。MySQL はエラーにしたり、別の丸め方をしたりするので、広い型で受けて中で直す。
@@ -136,7 +139,6 @@ internal sealed partial class MySqlWriter(NativeTypeSource? given=null):SqlWrite
     };
     private static string Wide(SqlTypeDescriptor type)=>type.Name is "varchar" or "nvarchar"?Text(-1,type.Collation):type.Name=="datetime"?"datetime(6)":Type(type);
     private SqlTypeDescriptor ParameterType(NativeParameter parameter){
-        if(parameter.IsOutput||parameter.DefaultValue is not null){throw new NotSupportedException("出力引数と、既定値のある引数は、まだ MySQL の形で書けません。 "+parameter.Name);}
         if((parameter.SqlServerType??SqlRoutineSignatures.ScalarSqlType(parameter.ClrType)) is{} declared){return NativeTypeSource.Parse(declared);}
         return parameter.ClrType switch{
             "System.String"=>SqlTypeRules.NVarChar(-1,null),
@@ -147,7 +149,7 @@ internal sealed partial class MySqlWriter(NativeTypeSource? given=null):SqlWrite
     private string ParameterList(IEnumerable<NativeParameter> inputs,string direction="")=>string.Join(",",inputs.Select(parameter=>direction+this.names[parameter.Name]+" "+Wide(this.types.Variables[parameter.Name])));
     internal override IReadOnlyList<string> Routine(NativeQueryDefinition definition,string select){
         if(!definition.ProcedureStatements.IsDefault){
-            throw new NotSupportedException(definition.ProcedureOptions==SqlServerProcedureOptions.None?"文を1つずつ実行する手続きは、まだ SQL Server の形でしか書けません。":"書き込み手続きの SQL 方言または設定を復元できません。");
+            return definition.ProcedureOptions==SqlServerProcedureOptions.None?this.Procedure(definition):throw new NotSupportedException("書き込み手続きの SQL 方言または設定を復元できません。");
         }
         if(definition.Query.RecursiveCte is not null){throw new NotSupportedException("この再帰 CTE 手続きの SQL 方言または実行設定を復元できません。");}
         if(!definition.ProcedurePrints.IsDefault){throw new NotSupportedException("PRINT 手続きは SQL Server でのみ復元できます。");}
@@ -155,16 +157,19 @@ internal sealed partial class MySqlWriter(NativeTypeSource? given=null):SqlWrite
         var name=this.Relation(definition.Schema,definition.Name);
         if(definition.IsView){return [this.View(name,definition,select)];}
         if(definition.EmptyResultCheck is not null){throw new NotSupportedException("0行時の通知と THROW は SQL Server でのみ復元できます。");}
-        return ["CREATE PROCEDURE "+name+"("+this.ParameterList(definition.Parameters,"IN ")+") READS SQL DATA BEGIN "+select+"; END"];
+        return ["CREATE PROCEDURE "+name+"("+this.ParameterList(definition.Parameters,"IN ")+") READS SQL DATA"+Defaults(definition.Parameters,this)+" BEGIN "+select+"; END"];
     }
     internal override IReadOnlyList<string> Scalar(NativeScalarFunction function){
         if(function.DiagramFlags is not null||function.NativeSnapshotLanguage is not null||function.ExecuteAsOwner){throw new NotSupportedException("SQL Server にしか無い機能を使うため、ほかの製品の SQL には書けません。");}
-        if(!function.Statements.IsEmpty){throw new NotSupportedException("変数や分岐を使う関数は、まだ MySQL の形で書けません。");}
-        this.Begin(function.Parameters);
-        _=this.types.Of(function.Result);
+        if(function.Parameters.FirstOrDefault(static parameter=>parameter.IsOutput||parameter.DefaultValue is not null) is{} special){throw new NotSupportedException("関数の出力引数と、既定値のある引数は、MySQL の形で書けません。 "+special.Name);}
         var type=NativeTypeSource.Parse(function.ReturnSqlType);
-        return ["CREATE FUNCTION "+this.Relation(function.Schema,function.Name)+"("+this.ParameterList(function.Parameters)+") RETURNS "+Type(type)
-            +" READS SQL DATA RETURN "+this.ConvertTo(function.Result,null,type)];
+        string text;
+        if(function.Statements.IsEmpty){
+            this.Begin(function.Parameters);
+            _=this.types.Of(function.Result);
+            text="RETURN "+this.ConvertTo(function.Result,null,type);
+        }else{text=this.FunctionBody(function);}
+        return ["CREATE FUNCTION "+this.Relation(function.Schema,function.Name)+"("+this.ParameterList(function.Parameters)+") RETURNS "+Type(type)+" READS SQL DATA "+text];
     }
 
     // ---- 選ぶ列 ----

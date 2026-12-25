@@ -36,8 +36,8 @@ internal sealed class MySqlVendor:ExternalVendor{
         return new(new MySqlConnectionStringBuilder(builder.ConnectionString){Password=password}.ConnectionString,shown.ConnectionString,credential,server,builder.UserID);
     }
     private static MySqlConnection Connection(string text,string? database){
-        // binary(16) を GUID にしない。前の仕事の設定が残った接続を使わない。
-        var builder=new MySqlConnectionStringBuilder(text){GuidFormat=MySqlGuidFormat.None,Pooling=false};
+        // binary(16) を GUID にしない。前の仕事の設定が残った接続を使わない。書き出す手続きの中の @名前 を、渡し忘れた値と見なさない。
+        var builder=new MySqlConnectionStringBuilder(text){GuidFormat=MySqlGuidFormat.None,Pooling=false,AllowUserVariables=true};
         if(database is not null){builder.Database=database;}
         return new(builder.ConnectionString);
     }

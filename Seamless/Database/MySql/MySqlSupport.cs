@@ -55,6 +55,11 @@ internal static partial class MySqlSupport{
             case "fit":return Function("value "+text+",size int,instead "+text,text,"IF CHAR_LENGTH(value)>size THEN\n        IF instead IS NULL THEN "+Signal("22003","数が文字の長さに入りません。")+" END IF;\n        RETURN instead;\n    END IF;\n    RETURN value;");
             // varchar に入らない文字は、SQL Server では ? などに変わる。黙って違う値にしないで、エラーにする。
             case "windows1252":return Function("value "+text,text,"IF CONVERT(CONVERT(value USING latin1) USING utf8mb4) COLLATE utf8mb4_0900_bin<>value THEN "+Signal("22018","varchar に入らない文字があります。")+" END IF;\n    RETURN value;");
+            // 列へ入れる文字。絵文字などを2と数えて長すぎれば、列の長さを超えたときと同じエラーにする。後ろの余った空白は切る。
+            case "utf16_fit":return Function("value "+text+",size int",text,"DECLARE kept longtext CHARACTER SET utf8mb4 DEFAULT RTRIM(value);"
+                +"\n    IF value IS NULL OR LENGTH(CONVERT(value USING utf16)) DIV 2<=size THEN RETURN value; END IF;"
+                +"\n    IF LENGTH(CONVERT(kept USING utf16)) DIV 2>size THEN "+Signal("22001","文字が列の長さに入りません。").Replace(" SET "," SET MYSQL_ERRNO=1406,",StringComparison.Ordinal)+" END IF;"
+                +"\n    RETURN CONCAT(kept,REPEAT(' ',size-LENGTH(CONVERT(kept USING utf16)) DIV 2));");
             // 位置と長さは UTF-16 の数え方。絵文字などは2と数える。
             case "utf16_substring":return Part("start bigint,size bigint","start","GREATEST(start,1)");
             case "utf16_right":return Part("size bigint","first","GREATEST(LENGTH(units) DIV 2-size,0)+1");
