@@ -1,0 +1,359 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8" />
+  <title>図で分かる 表の保存先</title>
+  <meta name="claude:search" content="Seamless の表の保存先を試作した仕組みの説明書。索引、行の版、列ごとの並び、保存、片づけ、件数、場所の番号を、動かせる図で順に説明する。Tsavorite との違い、更新が重なるときの動き、Persisted への使い道も扱う。" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <link rel="stylesheet" href="guide.css" />
+  <link rel="stylesheet" href="table-store-guide.css" />
+</head>
+<body>
+  <header class="guide-head">
+    <div class="wrap">
+      <p class="crumb">Seamless の試作 › データ構造とアルゴリズム</p>
+      <h1>図で分かる 表の保存先</h1>
+      <p class="lead">Tsavorite の代わりに作った、表専用の保存先の試作です。どんな形でデータを持ち、どんな手順で読み書きするかを、動かせる図で説明します。</p>
+      <p>製品にはまだ入っていません。採用するかどうかも決まっていません。</p>
+      <div class="answers">
+        <a href="#why"><b>速いのは並列化のおかげ？</b><span>主な理由は違います。1人で動かしても速く、必要な列だけを読むのがいちばん効きます。</span></a>
+        <a href="#know"><b>型・確定順・クエリの形は何に使う？</b><span>並べ方、見える行の判定、読む列の選び方に使います。クエリの形はまだつないでいません。</span></a>
+        <a href="#busy"><b>更新が重なると遅いのはなぜ？</b><span>同じ行ならやり直し、違う行でも反映は順番待ちになるためです。</span></a>
+        <a href="#place"><b>場所の番号は進むだけ？</b><span>進むだけです。48 ビットより先へ伸ばす余地は、試作のほうが大きいです。</span></a>
+        <a href="#count"><b>並列にしても件数は保てる？</b><span>保てます。ただし、古い時点の件数を返すには版ごとの記録が要ります。</span></a>
+        <a href="#persisted"><b>Persisted も速くできる？</b><span>列ごとに分ける方法は効きました。版や区画は、いまの使い方では要りません。</span></a>
+      </div>
+    </div>
+  </header>
+
+  <main class="wrap">
+    <section class="chapter" id="words">
+      <h2>1. 先に覚える言葉</h2>
+      <dl class="terms">
+        <div><dt>区画</dt><dd>表をキーで分けた入れ物です。試作では 64 個あります。書く人は、区画ごとに順番を守ります。</dd></div>
+        <div><dt>まとまり</dt><dd>最大 4,096 行の束です。区画の中に並びます。保存や片づけは、この束を単位にします。</dd></div>
+        <div><dt>版</dt><dd>確定した取引に付く通し番号です。大きいほど新しい時点を表します。</dd></div>
+        <div><dt>索引</dt><dd>キーから行の場所を引く表です。いつもメモリに置きます。</dd></div>
+        <div><dt>変更記録</dt><dd>確定した変更を先に書いておくファイルです。止まった後の復旧に使います。製品と同じ物です。</dd></div>
+        <div><dt>一覧</dt><dd>どのデータファイルを使うかを書いた、小さなファイルです。これを差し替えた時点で保存が確定します。</dd></div>
+      </dl>
+    </section>
+
+    <section class="chapter" id="why">
+      <h2>2. なぜ速いのか</h2>
+      <p>並列化が主な理由なら、1人で動かしたときの差は小さいはずです。実際には、1人でも差が出ています。</p>
+      <figure class="fig" id="fig-why">
+        <figcaption><strong>1人で動かした速さと、4人で動かした速さ</strong><span>仕事と人数を切り替えてください。棒が短いほど速いです。</span></figcaption>
+        <div data-role="bars"></div>
+        <p class="detail" data-role="detail" aria-live="polite"></p>
+        <p class="note">4コアの Linux、30万行を一方式ずつ1回測った値です。小さい差は測定の揺れと区別できません。</p>
+        <div class="dock" role="group" aria-label="操作">
+          <div class="seg-buttons" role="group" aria-label="仕事" data-role="jobs"></div>
+          <div class="seg-buttons" role="group" aria-label="人数" data-role="workers"></div>
+        </div>
+      </figure>
+      <h3>行のまま並べるか、列ごとに並べるか</h3>
+      <p>残高の合計に要るのは、残高だけです。行のまま並べると、使わない値も一緒にメモリへ運ばれます。列ごとに並べると、残高だけを続けて読めます。</p>
+      <figure class="fig" id="fig-columns">
+        <figcaption><strong>1つの仕事で運ぶデータの量</strong><span>並べ方と仕事を変えて、塗られるマスを比べてください。</span></figcaption>
+        <div class="scroll"><table class="grid wide" data-role="grid"></table></div>
+        <div class="result-grid">
+          <div class="result"><span>100万行で運ぶ量</span><b data-role="bytes"></b></div>
+          <div class="result"><span>そのうち使わない量</span><b data-role="waste"></b></div>
+        </div>
+        <p class="detail" data-role="detail" aria-live="polite"></p>
+        <p class="note"><i class="key" style="background:var(--value)"></i>使う値　<i class="key" style="background:var(--mark)"></i>運ぶだけで使わない値。メモは平均20バイトとして数えています。</p>
+        <div class="dock" role="group" aria-label="操作">
+          <div class="seg-buttons" role="group" aria-label="並べ方" data-role="layouts"></div>
+          <div class="seg-buttons" role="group" aria-label="仕事" data-role="jobs"></div>
+        </div>
+      </figure>
+      <p>全行の集計で差が縮むのは、行ごとに文字列を作る時間が大半を占めるからです。文字列を作らずに測ると、1行あたり265ナノ秒が51ナノ秒になりました。</p>
+      <p>1件読みも速くなりましたが、内訳は測っていません。どの工夫がどれだけ効いたかは、まだ言えません。</p>
+    </section>
+
+    <section class="chapter" id="shape">
+      <h2>3. 全体の形</h2>
+      <p>キーから行へたどる道は、いつも同じです。キーをかき混ぜて数を作り、その数で区画と索引の位置を決めます。</p>
+      <figure class="fig" id="fig-find">
+        <figcaption><strong>番号から行までの道のり</strong><span>番号を変えて「次へ」で進んでください。計算は試作と同じです。</span></figcaption>
+        <p class="detail" data-role="title" aria-live="polite"></p>
+        <p data-role="explain"></p>
+        <h4>区画</h4>
+        <div class="parts" data-role="parts"></div>
+        <h4 style="margin-top:0.8rem">その区画の索引（探し始める所から16枠）</h4>
+        <div class="parts" data-role="slots"></div>
+        <h4 style="margin-top:0.8rem">行の場所</h4>
+        <div class="chips" data-role="place"></div>
+        <p class="note">0番から19,999番まで順に入れた表の例です。</p>
+        <div class="dock" role="group" aria-label="操作">
+          <div class="seg-buttons">
+            <label>番号 <input class="numfield" type="number" min="0" max="29999" value="1234" id="find-key" data-role="key" /></label>
+            <button type="button" data-role="prev">戻る</button>
+            <button type="button" data-role="next">次へ</button>
+            <span class="step-count" data-role="count"></span>
+          </div>
+          <div class="seg-buttons" role="group" aria-label="区画の数" data-role="sizes"></div>
+        </div>
+      </figure>
+      <div class="scroll">
+        <table class="facts wide">
+          <caption>どこに何を持つか</caption>
+          <thead><tr><th>入れ物</th><th>中身</th><th>置き場</th></tr></thead>
+          <tbody>
+            <tr><td>索引</td><td>1枠8バイトの配列。行の場所と、キーの印を持つ。4分の3まで埋まると作り直す</td><td>いつもメモリ。保存しない</td></tr>
+            <tr><td>キー</td><td>まとまりごとの配列</td><td>いつもメモリ。保存もする</td></tr>
+            <tr><td>版の範囲</td><td>行ごとに「いつから」「いつまで」「前の版の場所」の3つ</td><td>メモリだけ。全員に見える行では、共用の配列1つで済ませる</td></tr>
+            <tr><td>値</td><td>追記中は行のまま並べ、保存するときに列ごとの並びへ変える</td><td>保存した後は、上限を超えた分をメモリから外す</td></tr>
+            <tr><td>文字列</td><td>続けて並べた中身と、行ごとの終わりの位置</td><td>値と同じ</td></tr>
+            <tr><td>データファイル</td><td>まとまりを続けて書いた物。見出しと列ごとに検査値を付ける</td><td>ディスク。書いた後は変えない</td></tr>
+            <tr><td>一覧</td><td>使うファイル、まとまりの位置、保存した時点</td><td>ディスク。保存のたびに差し替える</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p>索引を保存しないので、開くときに作り直します。その代わり、索引の形を変えてもファイルの形式は変わりません。場所の番号を伸ばすときに、これが効きます。</p>
+    </section>
+
+    <section class="chapter" id="rows">
+      <h2>4. 行を書く・読む・消す</h2>
+      <p>行は上書きしません。新しい行を後ろに足し、古い行に「ここまで有効」と書きます。古い時点を読んでいる人は、そのまま古い行を読めます。</p>
+      <figure class="fig" id="fig-rows">
+        <figcaption><strong>同じ行を、違う時点から見る</strong><span>キーを選んで更新や削除をしてから、見る時点を戻してください。</span></figcaption>
+        <div class="scroll"><table class="grid" style="min-width:32rem" data-role="grid"></table></div>
+        <div class="chips" data-role="index"></div>
+        <p class="detail" data-role="detail" aria-live="polite"></p>
+        <p class="note"><i class="key" style="background:var(--value)"></i>その時点で見つかった行　<i class="key" style="background:var(--mark)"></i>探す途中で通った行</p>
+        <div class="dock" role="group" aria-label="操作">
+          <div class="seg-buttons" role="group" aria-label="キー" data-role="keys"></div>
+          <div class="seg-buttons">
+            <button type="button" data-role="set">更新する（なければ入れる）</button>
+            <button type="button" data-role="del">削除する</button>
+            <button type="button" data-role="reset">最初に戻す</button>
+          </div>
+          <label class="knob"><span>見る時点</span><input type="range" min="1" max="1" value="1" id="rows-version" data-role="version" /><output data-role="value"></output></label>
+        </div>
+      </figure>
+      <h3>読む手順</h3>
+      <ol class="steps">
+        <li>キーから区画と索引の枠を決め、いちばん新しい行の場所を取ります。</li>
+        <li>その行が見たい時点より後に始まっていれば、前の版へ移ります。これを繰り返します。</li>
+        <li>たどり着いた行が、見たい時点までに終わっていれば「ない」と答えます。</li>
+      </ol>
+      <h3>書く手順</h3>
+      <ol class="steps">
+        <li>区画の順番を取ります。ほかの区画を書く人は待ちません。</li>
+        <li>新しい行を、追記中のまとまりの最後に足します。</li>
+        <li>前の行に「この版で終わり」と書き、索引を新しい行へ向けます。</li>
+      </ol>
+      <p>読む人は順番を取りません。行の中身を書き終えてから件数を増やすので、書きかけの行は見えません。</p>
+    </section>
+
+    <section class="chapter" id="place">
+      <h2>5. 場所の番号</h2>
+      <p>Tsavorite の末尾の番地は、書くたびに進むだけです。古い所を捨てても、番号は戻りません。試作も同じで、まとまりの番号は進むだけです。</p>
+      <figure class="fig" id="fig-tape">
+        <figcaption><strong>捨てても番号は戻らない</strong><span>「書く」と「片づける」を何度か押してください。</span></figcaption>
+        <h4>Tsavorite: 1本の長い記録</h4>
+        <div class="tape" data-role="log"></div>
+        <h4>試作: 1つの区画のまとまり</h4>
+        <div class="tape" data-role="chunks"></div>
+        <p class="detail" data-role="detail" aria-live="polite"></p>
+        <p class="note"><i class="key" style="background:var(--mark)"></i>片づけのために、後ろへ写した行。点線は捨てた所です。</p>
+        <div class="dock" role="group" aria-label="操作">
+          <div class="seg-buttons">
+            <button type="button" data-role="write">書く</button>
+            <button type="button" data-role="clean">片づける</button>
+            <button type="button" data-role="reset">最初に戻す</button>
+          </div>
+        </div>
+      </figure>
+      <h3>1枠64ビットの分け方</h3>
+      <p>索引の1枠は、一度に書き換えられる8バイトに収めます。場所に使うビットを増やすと、ほかの用途が減ります。</p>
+      <figure class="fig" id="fig-bits">
+        <figcaption><strong>64ビットを何に使っているか</strong><span>入れ物を選び、帯を押すと説明が出ます。</span></figcaption>
+        <div class="bitbar" data-role="bar"></div>
+        <p class="detail" data-role="detail" aria-live="polite"></p>
+        <div class="dock" role="group" aria-label="操作">
+          <div class="seg-buttons" role="group" aria-label="入れ物" data-role="kinds"></div>
+        </div>
+      </figure>
+      <p>Tsavorite の番地は48ビットですが、いちばん上の1ビットは別の用途です。番地として使えるのは47ビットで、書いた量の合計が128テビバイトになるまでです。いまのデータの大きさではなく、書いた量の合計で数えます。</p>
+      <figure class="fig" id="fig-limit">
+        <figcaption><strong>どれだけ書くと番号を使い切るか</strong><span>書く速さと行の大きさを動かしてください。</span></figcaption>
+        <div data-role="bars"></div>
+        <p class="detail" data-role="detail" aria-live="polite"></p>
+        <p class="note">休まず書き続けた場合の計算です。片づけのために写す分は数えていません。棒の長さは桁数に合わせてあり、少し長いだけでも実際の差は大きいです。</p>
+        <div class="dock" role="group" aria-label="操作">
+          <label class="knob"><span>書く速さ</span><input type="range" min="0" max="33" value="20" id="limit-speed" data-role="speed" /><output data-role="speedText"></output></label>
+          <label class="knob"><span>1行の大きさ</span><input type="range" min="70" max="2000" step="10" value="100" id="limit-size" data-role="size" /><output data-role="sizeText"></output></label>
+          <label class="knob"><span>保存の間隔</span><input type="range" min="1" max="600" value="60" id="limit-save" data-role="save" /><output data-role="saveText"></output></label>
+        </div>
+      </figure>
+      <h3>もっと先まで進めるには</h3>
+      <div class="scroll">
+        <table class="facts wide">
+          <thead><tr><th>方法</th><th>Tsavorite の場合</th><th>試作の場合</th></tr></thead>
+          <tbody>
+            <tr><td>8バイトを1と数える</td><td>行は8バイト単位で並ぶので、同じビット数で8倍まで伸びる。番地を使う所をすべて直す</td><td>もともと行番号で数えているので、関係しない</td></tr>
+            <tr><td>印のビットを減らす</td><td>索引に15ビットの印がある。減らすと、違うキーを見に行く無駄が増える</td><td>19ビットの印がある。事情は同じ</td></tr>
+            <tr><td>1枠を16バイトにする</td><td>行の見出しも広げるので、ファイルの形式が変わる</td><td>索引と版は保存しないので、ファイルの形式は変わらない。索引のメモリは2倍になる</td></tr>
+            <tr><td>空いた番号を使い回す</td><td>番地がそのまま並び順なので、途中の番号は使い回せない</td><td>読んでいる人がいなくなった番号から使い回せる。まだ作っていない</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p>試作には、いま直すべき点もあります。番号からまとまりを引く表が、捨てた番号の分も場所を取り続けます。長く動かすなら、番号の使い回しを先に入れる必要があります。</p>
+    </section>
+
+    <section class="chapter" id="busy">
+      <h2>6. 更新が重なるとき</h2>
+      <p>取引は、準備、変更記録、反映の順に進みます。同時に進められるのは途中までです。</p>
+      <ul>
+        <li><strong>同じ行の更新:</strong> 先に確定した人が勝ち、後の人は最初からやり直します。</li>
+        <li><strong>違う行の更新:</strong> やり直しはありません。変更記録のディスクへの書き込みは、まとめて1回で済みます。</li>
+        <li><strong>反映:</strong> 製品の調整役が、版の順に1取引ずつ行います。区画が違っても待ちます。</li>
+      </ul>
+      <figure class="fig" id="fig-busy">
+        <figcaption><strong>取引の進み方</strong><span>同じ行に当たる割合と、反映の重さを動かしてください。</span></figcaption>
+        <div class="scroll"><svg class="draw gantt" style="min-width:36rem" data-role="chart" role="img" aria-label="人ごとの取引の進み方"></svg></div>
+        <div class="result-grid">
+          <div class="result"><span>終わった取引</span><b data-role="done"></b></div>
+          <div class="result"><span>やり直し</span><b data-role="lost"></b></div>
+          <div class="result"><span>順番待ちの割合</span><b data-role="wait"></b></div>
+        </div>
+        <p class="detail" data-role="detail" aria-live="polite"></p>
+        <p class="note"><i class="key" style="background:var(--name)"></i>準備　<i class="key" style="background:var(--value)"></i>ディスク　<i class="key" style="border-style:dashed"></i>順番待ち　<i class="key" style="background:var(--good)"></i>反映　<i class="key" style="background:var(--mark)"></i>やり直し。時間は説明用の模型で、測定値ではありません。</p>
+        <div class="dock" role="group" aria-label="操作">
+          <div class="seg-buttons" role="group" aria-label="反映のしかた" data-role="modes"></div>
+          <label class="knob"><span>同時の人数</span><input type="range" min="1" max="12" value="6" id="busy-workers" data-role="workers" /><output data-role="workersText"></output></label>
+          <label class="knob"><span>同じ行に当たる</span><input type="range" min="0" max="100" step="5" value="20" id="busy-hot" data-role="hot" /><output data-role="hotText"></output></label>
+          <label class="knob"><span>反映の重さ</span><input type="range" min="1" max="16" value="4" id="busy-install" data-role="install" /><output data-role="installText"></output></label>
+        </div>
+      </figure>
+      <p>実際の測定では、ばらばらの1行を更新する場合、16人までは人数を増やすほど全体の確定が増えました。1人で毎秒約2,600件、16人で約26,000件です。ディスクへの書き込みをまとめられるためです。</p>
+      <p>100行ずつの更新を4人で行うと、毎秒約1,500件の確定に対して、測定中に633回のやり直しがありました。30万行から選ぶだけでも、100行ずつなら同じ行に当たりやすくなります。</p>
+      <p>「区画ごとに並べて反映」は、まだ作っていません。同じキーに別の版が重なることはないので、順序が前後しても壊れない見込みです。実現するには、製品の調整役を変える必要があります。</p>
+    </section>
+
+    <section class="chapter" id="save">
+      <h2>7. 片づけと保存</h2>
+      <h3>無効な行を詰める</h3>
+      <p>更新を続けると、終わった行がたまります。半分以上が無効になったまとまりは、残りの行を新しいまとまりへ写し、元を外します。</p>
+      <figure class="fig" id="fig-compact">
+        <figcaption><strong>詰め直し</strong><span>行を押して無効にしてから、「詰め直す」を押してください。</span></figcaption>
+        <div class="chunks" data-role="chunks"></div>
+        <p class="detail" data-role="detail" aria-live="polite"></p>
+        <p class="note">実際のまとまりは最大4,096行です。ここでは16行にしています。</p>
+        <div class="dock" role="group" aria-label="操作">
+          <label class="tick"><input type="checkbox" id="compact-reader" data-role="reader" />無効になる前の時点を、まだ読んでいる人がいる</label>
+          <div class="seg-buttons">
+            <button type="button" data-role="random">でたらめに6行を無効にする</button>
+            <button type="button" data-role="run">詰め直す</button>
+            <button type="button" data-role="reset">最初に戻す</button>
+          </div>
+        </div>
+      </figure>
+      <h3>止まっても失わない保存</h3>
+      <p>データファイルは上書きしません。新しいファイルを書き終えてから、一覧を差し替えます。どこで止まっても、古い一覧か新しい一覧のどちらかがそろっています。</p>
+      <figure class="fig" id="fig-save">
+        <figcaption><strong>保存の途中で止まったら</strong><span>「次へ」で進み、好きな所で強制終了してください。</span></figcaption>
+        <p class="detail" data-role="title" aria-live="polite"></p>
+        <p data-role="explain"></p>
+        <div class="result-grid">
+          <div class="result" data-role="listBox"><span>一覧が指す保存</span><b data-role="list"></b></div>
+          <div class="result"><span>データファイル</span><b data-role="files"></b></div>
+          <div class="result"><span>変更記録</span><b data-role="log"></b></div>
+        </div>
+        <div class="verdict" data-role="verdict"></div>
+        <div class="dock" role="group" aria-label="操作">
+          <div class="seg-buttons">
+            <button type="button" data-role="prev">戻る</button>
+            <button type="button" data-role="next">次へ</button>
+            <span class="step-count" data-role="count"></span>
+            <button type="button" data-role="crash">ここで強制終了する</button>
+          </div>
+        </div>
+      </figure>
+      <p>別のプログラムを強制終了する試験を168回行い、応答済みの50,689件がすべて残りました。電源を切る試験はしていません。</p>
+    </section>
+
+    <section class="chapter" id="count">
+      <h2>8. 件数</h2>
+      <p>件数は、区画ごとに数えて足すだけです。64個の数を足すので、行の数が増えても手間は変わりません。</p>
+      <p>注意が要るのは、いつの件数かです。1つの取引が3つの区画に行を足すとき、途中で足し算をすると、半端な数になります。</p>
+      <figure class="fig" id="fig-count">
+        <figcaption><strong>途中で数えるとどうなるか</strong><span>取引を1区画ずつ反映し、途中の数を見比べてください。</span></figcaption>
+        <div class="parts" style="grid-template-columns:repeat(8,minmax(0,1fr))" data-role="parts"></div>
+        <div class="result-grid" style="margin-top:0.9rem">
+          <div class="result" data-role="rawBox"><span>区画の数をいま足した件数</span><b data-role="raw"></b></div>
+          <div class="result is-good"><span>最新の版の件数</span><b data-role="latest"></b></div>
+          <div class="result is-good"><span>古い時点を読む人への件数</span><b data-role="held"></b></div>
+        </div>
+        <h4 style="margin-top:0.8rem">版ごとの件数の記録</h4>
+        <div class="chips" data-role="history"></div>
+        <p class="detail" data-role="detail" aria-live="polite"></p>
+        <div class="dock" role="group" aria-label="操作">
+          <div class="seg-buttons">
+            <button type="button" data-role="step">次の1歩</button>
+            <button type="button" data-role="hold">いまの時点を読み続ける</button>
+            <button type="button" data-role="reset">最初に戻す</button>
+          </div>
+        </div>
+      </figure>
+      <p>確定には順番があるので、公開するときに「この版で何件になったか」を1つ書けば足ります。区画を並べて反映するようにしても、公開を版の順に行えば同じ方法が使えます。</p>
+      <p>試作にあるのは、区画ごとの件数だけです。版ごとの記録はまだ作っていません。</p>
+    </section>
+
+    <section class="chapter" id="know">
+      <h2>9. 先に知っていることの使い道</h2>
+      <p>Tsavorite が受け取るのは、キーと値のバイト列です。どこからどこまでが残高か、次にどの列を読むかは知りません。Seamless は知っているので、省ける仕事があります。</p>
+      <figure class="fig" id="fig-know">
+        <figcaption><strong>知っていることから、省ける仕事へ</strong><span>3つを切り替えてください。</span></figcaption>
+        <p class="detail" data-role="title" aria-live="polite"></p>
+        <ul class="know" data-role="items"></ul>
+        <h4 style="margin-top:0.9rem">例</h4>
+        <pre class="code"><code data-role="code"></code></pre>
+        <div class="dock" role="group" aria-label="操作">
+          <div class="seg-buttons" role="group" aria-label="知っていること" data-role="kinds"></div>
+        </div>
+      </figure>
+      <p>同じことを Tsavorite の上に作る道もあります。値の中に、列ごとに並べた束を入れる方法です。その場合も、並べ方と読み方は Seamless 側で作ります。</p>
+    </section>
+
+    <section class="chapter" id="persisted">
+      <h2>10. Persisted にも使えるか</h2>
+      <p>Persisted は、1人が書く前提の、取引のないファイルの集まりです。表とは困りごとが違うので、効く工夫も違います。</p>
+      <figure class="fig" id="fig-persisted">
+        <figcaption><strong>コレクションごとに、どの工夫が効くか</strong><span>種類を選んでください。</span></figcaption>
+        <ul class="know" data-role="items"></ul>
+        <div class="dock" role="group" aria-label="操作">
+          <div class="seg-buttons" role="group" aria-label="種類" data-role="kinds"></div>
+        </div>
+      </figure>
+      <figure class="fig" id="fig-pbench">
+        <figcaption><strong>100万行の残高を合計する時間</strong><span>いまの Persisted の部品だけで、並べ方を変えて測りました。</span></figcaption>
+        <div data-role="bars"></div>
+        <p class="note">4コアの Linux、1人、ファイルがメモリに載った状態です。2組測ったうちの後の組で、7回の中央値です。細い線は最小と最大です。</p>
+      </figure>
+      <p>列だけを別に並べると、文字列つきの行の約6.5倍、固定長の行の約2.8倍の速さでした。列だけにしても1件20ナノ秒ほどかかり、値を1件ずつ取り出す手間が残っている可能性があります。原因は調べていません。</p>
+      <p>製品の Persisted には何も入れていません。</p>
+    </section>
+
+    <section class="chapter" id="limit">
+      <h2>11. 限界とこれから</h2>
+      <figure class="fig" id="fig-map">
+        <figcaption><strong>できていること、まだのこと</strong><span>状態で絞り込めます。</span></figcaption>
+        <ul class="map" data-role="items"></ul>
+        <div class="dock" role="group" aria-label="操作">
+          <div class="seg-buttons" role="group" aria-label="状態で絞り込む" data-role="filters"></div>
+        </div>
+      </figure>
+    </section>
+  </main>
+
+  <footer class="guide-foot">
+    <div class="wrap">ページの更新日: <time datetime="2026-12-25">2026-12-25</time> · 元の試作と測定の記録は、リポジトリの Benchmark/Experiments/PartitionedTable にあります。</div>
+  </footer>
+  <script src="guide-kit.js"></script>
+  <script src="table-store-guide.js"></script>
+</body>
+</html>
