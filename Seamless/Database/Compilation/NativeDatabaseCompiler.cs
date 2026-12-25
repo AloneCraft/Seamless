@@ -39,10 +39,10 @@ public sealed partial class NativeDatabaseCompiler{
         foreach(var type in types){
             foreach(var property in type.GetMembers().OfType<IPropertySymbol>()){
                 if(property.Type is INamedTypeSymbol objectType&&objectType.ContainingNamespace.ToDisplayString()=="Seamless.Database"&&objectType.Name=="StoredProcedure"){
-                    diagnostics.Add(new("NATIVE_UNSUPPORTED_OBJECT","SQL conversion is not implemented for "+objectType.Name+".",NativeDiagnosticSeverity.Unsupported,property.Name,Location(property.Locations.First())));continue;
+                    diagnostics.Add(new("NATIVE_UNSUPPORTED_OBJECT","SQL conversion is not implemented for "+objectType.Name+".",NativeDiagnosticSeverity.Unsupported,Schema(type)+"."+property.Name,Location(property.Locations.First())));continue;
                 }
                 if(property.Type is not INamedTypeSymbol tableType||tableType.ContainingNamespace.ToDisplayString()!="Seamless.Database"||tableType.Name!="Table"){continue;}
-                try{binding.AddTable(property,tableType,prefixes[type]+property.Name);}catch(Unsupported error){binding.Report(property.Name,error);}
+                try{binding.AddTable(property,tableType,prefixes[type]+property.Name);}catch(Unsupported error){binding.Report(Schema(type)+"."+property.Name,error);}
             }
         }
         var queries=ImmutableArray.CreateBuilder<NativeQueryDefinition>();
@@ -56,7 +56,7 @@ public sealed partial class NativeDatabaseCompiler{
                     var query=binding.Query(binding.Body(declaration));
                     var parameters=method.Parameters.Select(p=>new NativeParameter(p.Name,TypeName(p.Type),IsNullable(p.Type,p.NullableAnnotation))).ToImmutableArray();
                     queries.Add(new(method.Name,Schema(type),parameters,query,Location(declaration.GetLocation())!));
-                }catch(Unsupported error){binding.Report(method.Name,error);}
+                }catch(Unsupported error){binding.Report(Schema(type)+"."+method.Name,error);}
             }
         }
         // ビュー・関数は、生成される入口の共通インターフェース(IReader、スキーマは <スキーマ>.IReader)への拡張メンバーとして書く。

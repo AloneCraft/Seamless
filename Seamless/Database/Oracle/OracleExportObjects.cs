@@ -62,7 +62,7 @@ internal sealed class OracleExportObjects{
         var tables=new HashSet<(string,string)>();
         foreach(var source in this.Sources().Where(source=>!this.excluded.Contains(source.Schema+"."+source.Name))){
             if(Refusal(source.Write,new(this.types!)) is null||Refusal(source.Write,new(this.types!,candidates)) is not null){continue;}
-            foreach(var statement in source.Write(new(this.types!,candidates))){tables.UnionWith(PostgreSql.PostgreSqlObjectOrder.References(statement));}
+            foreach(var statement in source.Write(new(this.types!,candidates))){tables.UnionWith(SqlObjectOrder.References(statement));}
         }
         return [..candidates.Where(item=>tables.Contains((item.Schema,item.Table)))];
     }

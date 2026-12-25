@@ -45,7 +45,7 @@ public sealed class ExpandedViewPredicateCalibration{
             var スナップショット=NativeCompilationSnapshot.Create("predicate-calibration",入力元);
             var コンパイラー=new NativeDatabaseCompiler();
             var SQL解析=コンパイラー.Analyze(スナップショット,生成結果.TypeFullName);
-            Assert.DoesNotContain(SQL解析.Diagnostics,診断=>診断.ObjectName=="dbo.Consumer"||診断.ObjectName=="Consumer");
+            Assert.DoesNotContain(SQL解析.Diagnostics,診断=>診断.ObjectName=="dbo.Consumer");
             Assert.Contains(SQL解析.Database.Queries,クエリ=>クエリ.Schema=="dbo"&&クエリ.Name=="Consumer");
             var 公開成果物=コンパイラー.Emit(スナップショット);
             Assert.True(!公開成果物.AssemblyBytes.IsEmpty,string.Join(Environment.NewLine,公開成果物.Diagnostics));

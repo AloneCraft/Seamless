@@ -27,7 +27,7 @@ public sealed class NativeDatabaseCompiler{
         Assert.Equal("Id",Assert.Single(table.PrimaryKey));
         Assert.Equal(3,table.Columns.Length);
         Assert.Contains(result.Database.Queries,q=>q.Name=="Find");
-        Assert.Contains(result.Diagnostics,d=>d.ObjectName=="Unsupported"&&d.Code=="NATIVE_UNSUPPORTED_CALL");
+        Assert.Contains(result.Diagnostics,d=>d.ObjectName=="dbo.Unsupported"&&d.Code=="NATIVE_UNSUPPORTED_CALL");
         Assert.DoesNotContain(result.Database.Queries,q=>q.Name=="Unsupported");
         var changed=NativeCompilationSnapshot.Create("fixture-v1",[new("Shop.cs",Source.Replace("Take(5)","Take(3)"))]);
         Assert.NotEqual(snapshot.Fingerprint,changed.Fingerprint);
