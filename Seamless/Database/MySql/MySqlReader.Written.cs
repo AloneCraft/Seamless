@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Text.RegularExpressions;
 
 namespace Seamless.Database.MySql;
@@ -18,6 +19,10 @@ internal sealed partial class MySqlReader{
     private readonly Dictionary<string,MySqlRelation> works=new(StringComparer.Ordinal);
     private readonly Dictionary<string,string> copies=new(StringComparer.Ordinal);
     private readonly Dictionary<string,MySqlTemporaryTable> stages=new(StringComparer.Ordinal);
+    // 番号の列のある表ごとの、番号の列と、始まりと、増え方。
+    private readonly Dictionary<string,string> counters=new(StringComparer.Ordinal);
+    private readonly Dictionary<string,MySqlDeclaredType> counterTypes=new(StringComparer.Ordinal);
+    private readonly Dictionary<string,(MySqlDeclaredType Type,MySqlExpression? Default)> numbers=new(StringComparer.Ordinal);
     // すぐ前の文で作り直した写し。元の表と同じ行を持つ。
     private readonly HashSet<string> fresh=new(StringComparer.Ordinal);
     // 文の初めに書く WITH と、終わりに書く上限。
@@ -56,6 +61,9 @@ internal sealed partial class MySqlReader{
     // ---- 手続きの外側 ----
     // 書き出しが足した、手続きの中だけの表の後始末と、受け止めないエラーで取引を取り消す決まりを外す。
     private MySqlBlock Unwrapped(MySqlBlock block){
+        foreach(var numbered in Inside([block]).OfType<MySqlNumbered>()){
+            if(!this.counters.TryAdd(numbered.Table,numbered.Column)&&this.counters[numbered.Table]!=numbered.Column){throw UnknownNumbers(numbered.Table);}
+        }
         var statements=block.Statements.ToList();
         if(statements is [..,MySqlDropTemporary last]&&this.Owns(last)){statements.RemoveAt(statements.Count-1);}
         var first=statements.FindIndex(static statement=>statement is MySqlDropTemporary);
@@ -140,17 +148,43 @@ internal sealed partial class MySqlReader{
         }
         if(kind[0]==' '||kind.Length==1||kind[0]=='@'&&!Names().IsMatch(kind[1..])||!this.used.Add(kind)){throw Refuse($"手続きの中だけの表の名前 {table.Name} は、そのまま使えません。");}
         (string Name,MySqlColumnType Type)[] columns=[..table.Columns.Select(column=>(column.Name,Declared(column.Type,this.routine.DatabaseCollation)))];
-        var relation=new MySqlRelation(kind,columns,table.PrimaryKey,new HashSet<string>()){Work=kind[0]=='@'?kind:Quote(kind)};
+        var counter=this.numbers.ContainsKey("@@last"+kind)?this.counters.GetValueOrDefault(kind)??throw Refuse($"番号の列のある一時表 {table.Name} へ行を足す文が無いため、どの列に番号が付くのか分かりません。"):null;
+        var counting="";
+        if(counter is not null){
+            if(!table.Columns.Any(column=>column.Name==counter&&column.Required)||this.NumberOf("@@start"+kind) is not{} from||this.NumberOf("@@step"+kind) is not{} by||by==0||!this.IsCounter("@@last"+kind,null)){throw UnknownNumbers(kind);}
+            this.counterTypes[kind]=table.Columns.First(column=>column.Name==counter).Type;
+            counting=string.Create(CultureInfo.InvariantCulture,$" IDENTITY({from:0},{by:0})");
+        }
+        var relation=new MySqlRelation(kind,columns,table.PrimaryKey,new HashSet<string>()){Identity=counter,Work=kind[0]=='@'?kind:Quote(kind)};
         this.scope=new(null);
         var row=new Row(kind,null);
         foreach(var (name,type) in columns){row.Columns.Add((name,Shape(type) with{Sql=Quote(name)}));}
         this.scope.Rows.Add(row);
         string Keys(string[] names)=>"("+string.Join(",",names.Select(name=>columns.Any(column=>column.Name==name)?Quote(name):throw Refuse($"キーの列 {name} が {table.Name} にありません。")))+")";
-        string[] parts=[..columns.Zip(table.Columns,static (column,written)=>Quote(column.Name)+" "+Shape(column.Type).TypeText+(Shape(column.Type) is{Kind:MySqlKind.Text,Label:var collation}?" COLLATE "+collation:"")+(written.Required?" NOT NULL":" NULL")),
+        string[] parts=[..columns.Zip(table.Columns,(column,written)=>Quote(column.Name)+" "+Shape(column.Type).TypeText+(Shape(column.Type) is{Kind:MySqlKind.Text,Label:var collation}?" COLLATE "+collation:"")+(column.Name==counter?counting:"")+(written.Required?" NOT NULL":" NULL")),
             ..table.PrimaryKey.Length==0?Array.Empty<string>():["PRIMARY KEY "+Keys(table.PrimaryKey)],..table.UniqueKeys.Select(key=>"UNIQUE "+Keys(key)),..table.Checks.Select(check=>"CHECK ("+this.Condition(check)+")")];
         this.scope=null;
         this.Line((kind[0]=='@'?$"DECLARE {kind} TABLE":$"CREATE TABLE {Quote(kind)}")+"("+string.Join(",",parts)+");");
         this.works.Add(table.Name,relation);
+    }
+    // 番号を数える変数の宣言が、決まった型か。
+    private bool IsCounter(string name,string? value)=>this.numbers.TryGetValue(name,out var declared)&&(value is null?declared is{Type:{Name:"decimal",Length:38,Scale:0,Unsigned:false},Default:null}:declared.Type is{Name:"int",Unsigned:false}&&IsNumber(declared.Default,value));
+    private decimal? NumberOf(string name)=>this.numbers.TryGetValue(name,out var declared)&&declared.Type is{Name:"decimal",Length:38,Scale:0,Unsigned:false}
+        &&(declared.Default is MySqlUnary{Operator:"-",Operand:var positive}?(positive,-1):(declared.Default,1)) is (MySqlLiteral{Kind:MySqlLiteralKind.Integer,Text:var text},var sign)&&decimal.TryParse(text,NumberStyles.None,CultureInfo.InvariantCulture,out var number)?number*sign:null;
+    private static NotSupportedException UnknownNumbers(string table)=>Refuse($"番号の列のある一時表 {table} の、番号の数え方が、Seamless の書いた形と違うため、意味が分かりません。");
+    private static NotSupportedException UnknownCounter(string variable)=>Refuse($"番号を数える変数 {variable} の使い方が、Seamless の書いた形と違うため、意味が分かりません。");
+    /// <summary>番号の列のある一時表へ、行を足す。番号は T-SQL が付ける。</summary>
+    private void Numbered(MySqlNumbered numbered){
+        var insert=numbered.Insert;
+        if(!insert.Table.Equals(this.routine.Signature.Name+numbered.Table,StringComparison.Ordinal)||!this.works.TryGetValue(insert.Table,out var relation)||relation.Identity!=numbered.Column
+            ||numbered.Descends is{} down&&down!=this.NumberOf("@@step"+numbered.Table)<0||insert.Columns.Contains(numbered.Column)!=numbered.Given
+            ||numbered.Variables.Any(variable=>!this.numbers.TryGetValue(variable,out var declared)||declared!=(this.counterTypes[numbered.Table],null))){throw UnknownNumbers(numbered.Table);}
+        if(insert.Columns.Length!=0){
+            this.Insert(insert,true);
+            return;
+        }
+        if(insert.Rows.Length!=1){throw UnknownNumbers(numbered.Table);}
+        this.Line($"INSERT INTO {relation.Text} DEFAULT VALUES;");
     }
     private void Refresh(MySqlRefresh refresh){
         if(!this.copies.TryGetValue(refresh.Copy,out var source)||source!=refresh.Source){throw Refuse($"表 {refresh.Source} の行を {refresh.Copy} へ写す文は、Seamless の書いた形と違うため、変換できません。");}

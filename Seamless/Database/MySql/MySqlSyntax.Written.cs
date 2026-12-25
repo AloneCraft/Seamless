@@ -14,6 +14,18 @@ internal sealed record MySqlTemporaryTable(string Name,(string Name,MySqlDeclare
 internal sealed record MySqlDropTemporary(string[] Names):MySqlStatement;
 /// <summary>同じ文で2度読むためと、書き換える前の行を読むための、写しを作り直す。</summary>
 internal sealed record MySqlRefresh(string Copy,string Source):MySqlStatement;
+/// <summary>番号の列のある、手続きの中だけの表へ、行を足す。</summary>
+/// <param name="Table">変数の名前に付ける、表の名前。</param>
+/// <param name="Column">番号の列。</param>
+/// <param name="Insert">足す文。番号の列は、番号を自分で書くときだけある。</param>
+/// <param name="Given">番号を自分で書くか。</param>
+/// <param name="Descends">番号が減っていく形で書いてあるか。どちらでも同じ形なら null。</param>
+internal sealed record MySqlNumbered(string Table,string Column,MySqlInsert Insert,bool Given,bool? Descends):MySqlStatement{
+    /// <summary>自分で書く番号を、先に求めて入れた変数。</summary>
+    internal string[] Variables{get;init;}=[];
+}
+/// <summary>番号を自分で書くかを切り替える。</summary>
+internal sealed record MySqlNumbersGiven(string Table,bool Allow):MySqlStatement;
 internal sealed record MySqlCursor(string Name,MySqlQuery Query):MySqlStatement;
 internal sealed record MySqlOpen(string Name):MySqlStatement;
 internal sealed record MySqlFetch(string Name,string[] Into):MySqlStatement;
@@ -81,6 +93,12 @@ internal sealed partial class MySqlSyntax{
                     return new MySqlTransaction("PROBE");
                 case "COMMIT" when this.TakeWritten("COMMIT; SET `@@trancount`=0"):return new MySqlTransaction("COMMIT");
                 case "ROLLBACK" when this.TakeWritten("ROLLBACK; SET `@@trancount`=0"):return new MySqlTransaction("ROLLBACK");
+                case "INSERT" when this.Numbers():return this.NumberedInsert();
+                case "INSERT" when this.Remembers:return this.RememberedInsert();
+                case "IF" or "SIGNAL" when this.GivenInsert() is{} given:return given;
+                case "IF" when this.Ahead() is{Kind:TokenKind.Quoted,Text:var switched}&&switched.StartsWith("@@given",StringComparison.Ordinal):
+                    this.NeedWritten("IF `"+switched+"`=1 THEN "+MySqlWriter.RequiresGivenNumbers+" END IF;");
+                    return this.NumberedInsert(switched["@@given".Length..]);
                 case "DELETE" or "IF":
                     if(this.TakeWritten("IF `@@leave`=1 THEN LEAVE `@@main`; END IF")){return new MySqlGroup([]);}
                     return this.Refresh();
@@ -103,6 +121,11 @@ internal sealed partial class MySqlSyntax{
                     if(this.TakeWritten("SET @seamless__rows=0;")){return this.Counted();}
                     if(this.TakeWritten("SET `@@number`=")){return this.Thrown();}
                     if(this.Ahead() is{Kind:TokenKind.Quoted,Text:"@@checks" or "@@alone"}){return this.Staged();}
+                    if(this.Ahead() is{Kind:TokenKind.Quoted,Text:var setting}&&setting.StartsWith("@@given",StringComparison.Ordinal)){
+                        var allows=this.TakeWritten("SET `"+setting+"`=1");
+                        if(!allows){this.NeedWritten("SET `"+setting+"`=0");}
+                        return new MySqlNumbersGiven(setting["@@given".Length..],allows);
+                    }
                     if(this.Ahead() is{Kind:TokenKind.Quoted,Text:var name}&&name.StartsWith("@@limit",StringComparison.Ordinal)){return this.RowLimit();}
                     return null;
             }
@@ -153,6 +176,105 @@ internal sealed partial class MySqlSyntax{
         var value=this.Value();
         this.NeedWritten("END)");
         return value;
+    }
+
+    // ---- 番号の列 ----
+    // 最後に付けた番号を読む手続きか。足す文ごとに、番号を覚え直している。
+    private bool Remembers=>this.tokens.Any(static token=>token is{Kind:TokenKind.Quoted,Text:"@@identity"});
+    // 今の文が、番号を数える変数を使うか。
+    private bool Numbers(){
+        for(var index=this.position;index<this.tokens.Count&&!IsSymbol(this.tokens[index],";");index++){
+            if(this.tokens[index] is{Kind:TokenKind.Quoted,Text:var name}&&name.StartsWith("@@last",StringComparison.Ordinal)){return true;}
+        }
+        return false;
+    }
+    private static string Next(string table)=>"COALESCE(`@@last"+table+"`+`@@step"+table+"`,`@@start"+table+"`)";
+    // 番号を付ける順。番号を付ける SELECT を読んだときだけある。
+    private (string Table,MySqlOrder[] Order)? numbering;
+    /// <summary>行の順に番号を付ける、SELECT の最初の列なら読む。</summary>
+    private void Numbering(){
+        var names=new Dictionary<string,string>(StringComparer.Ordinal);
+        if(!this.TakeWritten("COALESCE(`?last`+`?step`,`?start`)+`?step`*(ROW_NUMBER() OVER (",names)){return;}
+        var table=names["?last"].StartsWith("@@last",StringComparison.Ordinal)?names["?last"]["@@last".Length..]:throw this.Unread();
+        if(names["?step"]!="@@step"+table||names["?start"]!="@@start"+table||this.numbering is not null){throw this.Unread();}
+        this.numbering=(table,this.At("ORDER","BY")?this.Tail(new MySqlSelect(false,[],null,null,[],null)).Order:[]);
+        this.NeedWritten(")-1) AS `@@n`,");
+    }
+    /// <summary>番号を自動で付けて足す文と、最後の番号を覚える文。</summary>
+    private MySqlGroup NumberedInsert(string? switched=null){
+        this.Need("INSERT");
+        this.numbering=null;
+        var insert=this.Insert();
+        if(insert is not{Schema:null,Columns:[var column,..var columns]}){throw this.Unread();}
+        string table;
+        bool? descends=null;
+        var counted=false;
+        if(insert.Query is{} query){
+            if(this.numbering is not{} order||query is not{Order:[{Expression:MySqlName{Parts:["@@n"]},Descending:var down}]}){throw this.Unread();}
+            this.numbering=null;
+            (table,descends,counted)=(order.Table,down,true);
+            insert=insert with{Columns=columns,Query=query with{Order=order.Order}};
+            this.NeedWritten("; SET `@@rowcount`=ROW_COUNT(); IF `@@rowcount`>0 THEN SET `@@last"+table+"`="+Next(table)+"+`@@step"+table+"`*(`@@rowcount`-1);");
+            if(this.Remembers){this.NeedWritten("SET `@@identity`=`@@last"+table+"`;");}
+            this.Need("END");
+            this.Need("IF");
+        }else{
+            table=insert.Rows is [[MySqlCall{Name:"COALESCE",Arguments:[MySqlBinary{Left:MySqlName{Parts:[var last]}},..]},..],..]&&last.StartsWith("@@last",StringComparison.Ordinal)?last["@@last".Length..]:throw this.Unread();
+            for(var index=0;index<insert.Rows.Length;index++){if(!IsNext(insert.Rows[index][0],table,index)){throw this.Unread();}}
+            insert=insert with{Columns=columns,Rows=[..insert.Rows.Select(static row=>row[1..])]};
+            counted=this.TakeWritten("; SET `@@rowcount`=ROW_COUNT()");
+            this.NeedWritten("; SET `@@last"+table+"`="+Next(table)+(insert.Rows.Length==1?"":FormattableString.Invariant($"+`@@step{table}`*{insert.Rows.Length-1}")));
+            if(this.Remembers){this.NeedWritten("; SET `@@identity`=`@@last"+table+"`");}
+        }
+        var numbered=new MySqlNumbered(table,column,insert,false,descends);
+        return switched is not null&&switched!=table?throw this.Unread():new(counted?[numbered,Count()]:[numbered]);
+
+        static bool IsNext(MySqlExpression? value,string table,int index)=>index==0
+            ?value is MySqlCall{Name:"COALESCE",Schema:null,Distinct:false,Arguments:[MySqlBinary{Operator:"+",Left:var last,Right:var step},var start]}&&Is(last,"@@last"+table)&&Is(step,"@@step"+table)&&Is(start,"@@start"+table)
+            :value is MySqlBinary{Operator:"+",Left:var first,Right:MySqlBinary{Operator:"*",Left:var each,Right:MySqlLiteral{Kind:MySqlLiteralKind.Integer,Text:var times}}}&&times==index.ToString(CultureInfo.InvariantCulture)&&Is(each,"@@step"+table)&&IsNext(first,table,0);
+        static bool Is(MySqlExpression expression,string name)=>expression is MySqlName{Parts:[var only]}&&only==name;
+    }
+    /// <summary>番号を自分で書いて足す文と、次の番号を合わせる文。</summary>
+    private MySqlGroup? GivenInsert(){
+        var names=new Dictionary<string,string>(StringComparer.Ordinal);
+        if(!this.TakeWritten(MySqlWriter.RefusesGivenNumbers,names)&&!this.TakeWritten("IF `?given`=0 THEN "+MySqlWriter.RefusesGivenNumbers+" END IF;",names)){return null;}
+        var given=new List<(string Name,MySqlExpression Value)>();
+        while(this.At("SET")){
+            this.position++;
+            var name=this.Name();
+            if(!name.StartsWith("@@number",StringComparison.Ordinal)){throw this.Unread();}
+            this.NeedSymbol("=");
+            given.Add((name,this.Value()));
+            this.NeedSymbol(";");
+        }
+        this.Need("INSERT");
+        var insert=this.Insert();
+        if(given.Count==0||insert is not{Schema:null,Query:null}||insert.Rows.Length!=given.Count){throw this.Unread();}
+        var place=Array.FindIndex(insert.Rows[0],value=>IsGiven(value,given[0].Name));
+        if(place<0||place>=insert.Columns.Length||insert.Rows.Zip(given).Any(pair=>pair.First.Length!=insert.Columns.Length||!IsGiven(pair.First[place],pair.Second.Name))){throw this.Unread();}
+        var counted=this.TakeWritten("; SET `@@rowcount`=ROW_COUNT()");
+        string Ahead(string call)=>given is [var only]?"`"+only.Name+"`":call+"("+string.Join(",",given.Select(static item=>"`"+item.Name+"`"))+")";
+        string Moves(bool up)=>"; IF "+Ahead(up?"GREATEST":"LEAST")+(up?">":"<")+"COALESCE(`?last`,`?start`"+(up?"-":"+")+"1) THEN SET `?last`="+Ahead(up?"GREATEST":"LEAST")+"; END IF";
+        var rises=this.TakeWritten(Moves(true),names);
+        if(!rises){this.NeedWritten(Moves(false),names);}
+        if(this.Remembers){this.NeedWritten("; SET `@@identity`=`"+given[^1].Name+"`");}
+        var table=names["?last"].StartsWith("@@last",StringComparison.Ordinal)?names["?last"]["@@last".Length..]:throw this.Unread();
+        if(names["?start"]!="@@start"+table||names.TryGetValue("?given",out var allowed)&&allowed!="@@given"+table){throw this.Unread();}
+        insert=insert with{Rows=[..insert.Rows.Zip(given,(row,item)=>row.Select((value,index)=>index==place?item.Value:value).ToArray())]};
+        var numbered=new MySqlNumbered(table,insert.Columns[place],insert,true,!rises){Variables=[..given.Select(static item=>item.Name)]};
+        return new(counted?[numbered,Count()]:[numbered]);
+
+        static bool IsGiven(MySqlExpression? value,string name)=>value is MySqlName{Parts:[var only]}&&only==name;
+    }
+    /// <summary>最後に付けた番号を読む手続きの、番号の列の無い表か、本物の表へ足す文。</summary>
+    private MySqlGroup RememberedInsert(){
+        this.Need("INSERT");
+        var insert=this.Insert();
+        var counted=this.TakeWritten("; SET `@@rowcount`=ROW_COUNT()");
+        var forgets=this.TakeWritten("; SET `@@identity`=NULL");
+        if(!forgets){this.NeedWritten("; SET `@@identity`=LAST_INSERT_ID()"+(insert.Rows.Length>1?FormattableString.Invariant($"+@@auto_increment_increment*{insert.Rows.Length-1}"):""));}
+        insert=insert with{Numbers=!forgets};
+        return new(counted?[insert,Count()]:[insert]);
     }
 
     // ---- 手続きの中だけの表 ----

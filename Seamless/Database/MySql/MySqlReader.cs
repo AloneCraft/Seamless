@@ -169,6 +169,7 @@ internal sealed partial class MySqlReader(MySqlContext context,string connection
     private MySqlValue Resolve(MySqlName name){
         var column=name.Parts[^1];
         if(name.Parts.Length==1&&this.variables.TryGetValue(column,out var variable)){return variable;}
+        if(name.Parts.Length==1&&this.numbers.ContainsKey(column)){throw UnknownCounter(column);}
         if(name.Parts.Length==3&&!name.Parts[0].Equals(context.Database,StringComparison.OrdinalIgnoreCase)){throw Refuse($"別の DB の {string.Join(".",name.Parts)} を読みます。");}
         for(var at=this.scope;at is not null;at=at.Outer){
             var rows=name.Parts.Length==1?at.Rows:at.Rows.Where(row=>row.Alias.Equals(name.Parts[^2],StringComparison.OrdinalIgnoreCase)).ToList();

@@ -68,7 +68,10 @@ internal sealed record MySqlLoop(string Kind,string? Label,MySqlExpression? Cond
 internal sealed record MySqlJump(bool Again,string Label):MySqlStatement;
 internal sealed record MySqlReturn(MySqlExpression Value):MySqlStatement;
 internal sealed record MySqlQueryStatement(MySqlQuery Query):MySqlStatement;
-internal sealed record MySqlInsert(string? Schema,string Table,string[] Columns,MySqlExpression?[][] Rows,MySqlQuery? Query):MySqlStatement;
+internal sealed record MySqlInsert(string? Schema,string Table,string[] Columns,MySqlExpression?[][] Rows,MySqlQuery? Query):MySqlStatement{
+    /// <summary>足した後に、最後の番号を覚えているか。番号の列が無いので無くしているなら false、どちらも書いていなければ null。</summary>
+    internal bool? Numbers{get;init;}
+}
 internal sealed record MySqlUpdate(string? Schema,string Table,string Alias,(string Column,MySqlExpression Value)[] Assignments,MySqlExpression? Where):MySqlStatement{
     /// <summary>次の ROW_COUNT() が、値の変わらない行も数えるか。</summary>
     internal bool CountsMatched{get;init;}
@@ -658,6 +661,7 @@ internal sealed partial class MySqlSyntax{
         while(this.Current.Kind==TokenKind.Word&&this.Current.Text.ToUpperInvariant() is "ALL" or "DISTINCT" or "DISTINCTROW" or "STRAIGHT_JOIN" or "SQL_NO_CACHE" or "SQL_SMALL_RESULT" or "SQL_BIG_RESULT" or "SQL_BUFFER_RESULT" or "HIGH_PRIORITY"){
             distinct|=this.Name().StartsWith("DISTINCT",StringComparison.OrdinalIgnoreCase);
         }
+        this.Numbering();
         var items=this.List(this.Item);
         var into=this.At("INTO")?this.Into():[];
         var from=this.Take("FROM")?this.Take("DUAL")?null:this.Sources():null;

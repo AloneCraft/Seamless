@@ -89,15 +89,16 @@ internal sealed partial class MySqlReader{
         var types=left.Columns.Zip(right.Columns,(first,second)=>(MySqlValue[])[first.Value,second.Value]).Select(pair=>{
             if(pair.Any(static value=>value.Shown is not null||value.OnlyShown)){throw Refuse($"{set.Operator} の列に、割り算の結果があります。先に ROUND か CAST で桁を決めてください。");}
             if(!set.All&&pair.Any(static value=>value.Kind==MySqlKind.Bytes)){throw Refuse("バイト列の同じ値をまとめる形は、SQL Server では後ろの 0 を区別しないため、変換できません。");}
-            return pair[0].Kind==MySqlKind.Bytes&&pair[1].Kind==MySqlKind.Bytes?pair[0]:this.Unified(pair,out _);
+            return pair[0].Kind==MySqlKind.Bytes&&pair[1].Kind==MySqlKind.Bytes?pair[0] with{Length=pair[0].Length is{} one&&pair[1].Length is{} other?Math.Max(one,other):null}:this.Unified(pair,out _);
         }).ToArray();
         MySqlValue Same(int index,MySqlValue value){
             var type=types[index];
             value=AsNumber(value);
-            if(type.Kind is MySqlKind.Null or MySqlKind.Bytes){return Typed(value);}
+            if(type.Kind is MySqlKind.Null or MySqlKind.Bytes){return Typed(value) with{Length=type.Length};}
             value=value.Kind==MySqlKind.Null?type with{Sql="CAST(NULL AS "+type.TypeText+")"}:type.Kind==MySqlKind.Text?Collated(this.AsText(value),Known(type.Collation)) with{Collation=type.Collation}
                 :value.TypeText==type.TypeText?value:type with{Sql="CAST("+value.Sql+" AS "+type.TypeText+")"};
-            return value;
+            // 列の長さは、長いほうに合わせる。
+            return value with{Length=type.Length};
         }
         MySqlValue Shaped(int index,MySqlValue value)=>shape is null?Same(index,value):shape(index,Same(index,value));
         // 照合順序の違う列は、混ぜた後の照合順序で、同じ値をまとめる。
