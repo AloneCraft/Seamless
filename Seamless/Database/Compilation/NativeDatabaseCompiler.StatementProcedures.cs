@@ -1055,13 +1055,19 @@ public sealed partial class NativeDatabaseCompiler{
                 case "IntegerToUnicodeString":return To(Sized("nvarchar",this.NumberOf(arguments[1])),this.Expression(value));
                 case "TruncateAnsi":return this.ToText(Sized("varchar",this.NumberOf(arguments[1])),value);
                 case "TruncateUnicode" or "Truncate":return this.ToText(Sized("nvarchar",this.NumberOf(arguments[1])),value);
-                case "Fixed":return this.ToText(Sized("nchar",this.NumberOf(arguments[1])),value);
+                case "FixedAnsi":return this.ToText(Sized("char",this.NumberOf(arguments[1])),value);
+                case "FixedUnicode":return this.ToText(Sized("nchar",this.NumberOf(arguments[1])),value);
+                case "DecimalToString" when arguments is [_,_,var type,var length]:return To(Sized(this.TextOf(type),this.NumberOf(length)),this.Expression(value));
+                case "MoneyToString" when arguments is [_,var style,var source,var type,var length]:
+                    return To(Sized(this.TextOf(type),this.NumberOf(length)),this.Typed(this.TextOf(source),this.Expression(value)),this.StyleOf(style));
+                case "FloatToString" when arguments is [_,var style,var type,var length]:return To(Sized(this.TextOf(type),this.NumberOf(length)),this.Expression(value),this.StyleOf(style));
                 case "BitToString" or "MoneyToString" or "DecimalToString" or "FloatToString" or "GuidToString" or "BinaryToString" or "DateTimeToString":return this.ToText("nvarchar(max)",call);
                 default:return null;
             }
         }
         // 型が分かっている値はそのまま、分からない値は変換してから使う。
         private NativeExpression Typed(string type,NativeExpression value)=>value is NativeColumnExpression||this.NaturalType(value)==type?value:To(type,value);
+        private int? StyleOf(ExpressionSyntax style)=>this.NumberOf(style) is var number&&number!=0?number:null;
         // 数や日付を文字にする関数を長さの関数が包んでいれば、合わせて1つの変換にする。
         private NativeExpression ToText(string type,ExpressionSyntax value){
             if(this.Function(value,"ConversionFunctions") is not{} source){
@@ -1069,16 +1075,18 @@ public sealed partial class NativeDatabaseCompiler{
                 var whole=this.Widened(text,type);
                 return ReferenceEquals(whole,text)?To(type,text):whole;
             }
+            // 数を短い型へ変換すると SQL はエラーになるので、文字にしてから切る C# は、2つの変換のまま書く。型と長さを渡した数は、それだけで1つの変換になる。
             var arguments=source.Arguments;
+            if(source.Name is "DecimalToString" or "MoneyToString" or "FloatToString"&&(type!="nvarchar(max)"||arguments.Length>2)){return To(type,this.Expression(value));}
             switch(source.Name){
                 case "BitToString" or "GuidToString":return To(type,this.Expression(arguments[0]));
                 case "DecimalToString":return To(type,this.Expression(arguments[0]));
                 case "MoneyToString":{
                     var money=this.Expression(arguments[0]);
                     if(this.NaturalType(money) is not("money" or "smallmoney")){money=this.Typed("money",money);}
-                    return To(type,money,Style(arguments[1]));
+                    return To(type,money,this.StyleOf(arguments[1]));
                 }
-                case "FloatToString":return To(type,this.Expression(arguments[0]),Style(arguments[1]));
+                case "FloatToString":return To(type,this.Expression(arguments[0]),this.StyleOf(arguments[1]));
                 case "DateTimeToString":{
                     var date=this.Expression(arguments[0]);
                     if(this.IsDayStart(arguments[0])&&date is NativeSqlConversion{Operand:var day}){
@@ -1088,7 +1096,7 @@ public sealed partial class NativeDatabaseCompiler{
                             _=>To(FormattableString.Invariant($"datetime2({(arguments.Length>3?this.NumberOf(arguments[3]):7)})"),day)
                         };
                     }
-                    return To(type,date,Style(arguments[2]));
+                    return To(type,date,this.StyleOf(arguments[2]));
                 }
                 case "BinaryToString":{
                     // 文字の種類で、バイト列の読み方が変わる。
@@ -1097,7 +1105,6 @@ public sealed partial class NativeDatabaseCompiler{
                 }
                 default:return To(type,this.Expression(value));
             }
-            int? Style(ExpressionSyntax style)=>this.NumberOf(style) is var number&&number!=0?number:null;
         }
 
         private NativeExpression? Temporal(IMethodSymbol method,ExpressionSyntax[] arguments){

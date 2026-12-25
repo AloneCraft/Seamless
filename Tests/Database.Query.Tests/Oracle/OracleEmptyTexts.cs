@@ -50,7 +50,7 @@ public sealed class OracleEmptyTexts(ITestOutputHelper output){
         string?[] values=[nullable?null:"",..shared];
         return [..values.SelectMany(a=>values.Select(b=>(a,b))).Select(static (pair,index)=>new Row(index,pair.a,pair.b))];
     }
-    private static NativeTable Table(bool nullable,string collation)=>new("dbo",nullable?"N":"R","",[new("Id","System.Int32",false),..new[]{"A","B"}.Select(name=>new NativeColumn(name,"System.String",nullable,20){SourceCollation=collation})],["Id"]);
+    private static NativeTable Table(bool nullable,string collation)=>new("dbo",nullable?"N":"R","",[new("Id","System.Int32",false),..new[]{"A","B"}.Select(name=>new NativeColumn(name,"System.String",nullable){LogicalMaximumLength=20,SourceCollation=collation})],["Id"]);
     private static NativeTypeSource Source()=>new(null,new("","",[],[]));
     private static NativeConstantExpression Constant(object? value)=>new(value);
     private static NativeColumnExpression Column(string name)=>new(name);

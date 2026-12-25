@@ -16,15 +16,6 @@ public sealed class StringFunctions{
             Assert.Equal("xbcABC",F.Replace("abcABC","a","x",Binary));
         }
     }
-    [Fact,Trait("Category","Unit")]public void FitLength(){
-        Assert.Null(F.FitLength(null,3));
-        Assert.Equal("abc",F.FitLength("abc",3));
-        Assert.Equal("ab",F.FitLength("ab",3));
-        //はみ出すのが後ろの空白だけなら切る
-        Assert.Equal("abc",F.FitLength("abc   ",3));
-        //ほかの文字がはみ出すと、戻り表への INSERT と同じ 2628
-        Assert.Equal(2628,Assert.Throws<SqlFunctionException>(()=>F.FitLength("abcd",3)).Number);
-    }
     [Fact,Trait("Category","Unit")]public void Soundex(){
         {
             //SQL Server では H と W も前の子音の番号を切る

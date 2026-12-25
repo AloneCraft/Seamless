@@ -141,12 +141,15 @@ internal static partial class OracleSupport{
                 RETURN TO_CHAR(value);
             END;
             """),
-        ("like_pattern","(value NVARCHAR2,literal NUMBER:=0) RETURN NVARCHAR2","""
+        ("like_pattern","(value NVARCHAR2,literal NUMBER:=0,whole NUMBER:=0) RETURN NVARCHAR2","""
                 result NVARCHAR2(32767):=value;
             BEGIN
                 IF literal=0 AND INSTR(value,'[')>0 THEN
             """+" "+refuse+"""
             'LIKE の [ ] の指定は、Oracle にはありません。'); END IF;
+                IF whole=1 AND INSTR(value,'_')>0 THEN
+            """+" "+refuse+"""
+            '長い文字の LIKE の _ は、絵文字の数え方が違います。'); END IF;
                 -- Oracle の LIKE は、% の直後の _ を、合うはずの値にも合わないとすることがある。同じ意味の _% の順にする。
                 WHILE INSTR(result,'%_')>0 LOOP
                     result:=REPLACE(result,'%_','_%');

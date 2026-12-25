@@ -291,6 +291,7 @@ internal sealed partial class PostgreSqlWriter{
                 return;
             }
             case NativeProcedureCall call:this.Execute(call);return;
+            case NativeProcedureTypedWorkTable table:throw new NotSupportedException("表の型 "+table.Type+" の変数は、まだ PostgreSQL の形で書けません。 "+table.Name);
             default:throw new NotSupportedException("この文は、まだ PostgreSQL の形で書けません。 "+statement.GetType().Name["NativeProcedure".Length..]);
         }
     }

@@ -47,12 +47,6 @@ public static class StringFunctions{
         return text[0];
     }
     // ---- 長さ ----
-    /// <summary>関数の戻り表の列の長さに合わせる。後ろの空白だけがはみ出すときは切り、ほかの文字がはみ出すときは SQL Server と同じ番号のエラーにする。</summary>
-    public static string? FitLength(string? text,int maximumLength){
-        if(text is null||text.Length<=maximumLength){return text;}
-        if(text.AsSpan(maximumLength).ContainsAnyExcept(' ')){throw new SqlFunctionException($"String or binary data would be truncated. Truncated value: '{text[..maximumLength]}'.",2628);}
-        return text[..maximumLength];
-    }
     /// <summary>LEN。末尾の空白を除いた文字数。</summary>
     [SqlFunction("LEN")]
     public static int? Len(string? text)=>text?.TrimEnd(' ').Length;

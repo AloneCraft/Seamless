@@ -314,46 +314,10 @@ public static partial class CSharpDatabaseGenerator{
         bool Matches(string? candidate)=>string.Equals(name,candidate,StringComparison.OrdinalIgnoreCase);
     }
 
-    /// <summary>新世代向けのネイティブ保存型を選択する。既存世代の保存形式は変更しない。</summary>
-    public static GeneratedDatabase GenerateNative(DatabaseCatalog catalog,NativeGenerationOptions?options=null){
-        ArgumentNullException.ThrowIfNull(catalog);options??=new();
-        if(options.InlineTextByteLimit<0||options.InlineTextByteLimit>512||options.InlineRecordByteLimit<0){throw new ArgumentOutOfRangeException(nameof(options));}
-        var schemas=catalog.Schemas.Select(schema=>new SchemaCatalog(schema.Name,schema.Tables.Select(table=>{
-            long bytes=table.Columns.Sum(c=>NativeSize(c.Type));
-            var columns=table.Columns.Select(column=>{
-                var type=column.Type;
-                if(type.Kind!=DatabaseTypeKind.String||type.RuntimeType is not null||type.MaximumLength is not >0){return column;}
-                var capacity=Buffer(type.MaximumLength.Value);
-                if(capacity is null){return column;}
-                var bufferLength=capacity.Value.Length;
-                var size=bufferLength*2+4;
-                if(type.IsNullable){size+=4;}
-                var next=bytes-IntPtr.Size+size;
-                if(bufferLength*2>options.InlineTextByteLimit||next>options.InlineRecordByteLimit){return column;}
-                bytes=next;
-                return column with{Type=type with{RuntimeType=capacity.Value.Type}};
-            }).ToArray();
-            return new TableCatalog(table.Name,columns,table.PrimaryKey,table.UniqueKeys,table.ForeignKeys,table.CheckConstraints,table.Triggers){
-                CreateDate=table.CreateDate,SecondaryIndexes=table.SecondaryIndexes,TemporalPeriod=table.TemporalPeriod,
-                AdditionalIndexes=table.AdditionalIndexes,MemoryOptimized=table.MemoryOptimized
-            };
-        }).ToArray(),schema.Views,schema.Routines)).ToArray();
-        var native=new DatabaseCatalog(catalog.Name,schemas,catalog.DefaultCollation);
-        return Generate(native,preserveSqlRows:true,executableViews:false,runtimeSql:false,collectible:false);
-    }
-
-    private static (int Length,Type Type)?Buffer(int length){
-        if(length<=16){return(16,typeof(FixedText<TextBuffer16>));}
-        if(length<=32){return(32,typeof(FixedText<TextBuffer32>));}
-        if(length<=64){return(64,typeof(FixedText<TextBuffer64>));}
-        if(length<=128){return(128,typeof(FixedText<TextBuffer128>));}
-        if(length<=256){return(256,typeof(FixedText<TextBuffer256>));}
-        return null;
-    }
-
-    private static long NativeSize(DatabaseType type){
-        if(type.Kind is DatabaseTypeKind.String or DatabaseTypeKind.Xml or DatabaseTypeKind.Binary or DatabaseTypeKind.Object){return IntPtr.Size;}
-        return 16;
+    /// <summary>表の定義だけから、C# の行型と保存用のコードを作る。</summary>
+    public static GeneratedDatabase GenerateNative(DatabaseCatalog catalog){
+        ArgumentNullException.ThrowIfNull(catalog);
+        return Generate(new DatabaseCatalog(catalog.Name,catalog.Schemas,catalog.DefaultCollation),preserveSqlRows:true,executableViews:false,runtimeSql:false,collectible:false);
     }
 
     private static string RuntimeTypeName(Type type){

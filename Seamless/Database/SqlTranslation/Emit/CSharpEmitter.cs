@@ -188,24 +188,40 @@ internal sealed partial class CSharpEmitter(bool tableRoutine=false,bool offerIm
         ?ViewOutput(code,type,false):Output(code,type);
     internal string RecursiveCteRows(BoundSelect select,IReadOnlyList<SqlTypeDescriptor> types)=>this.Select(select,new Context(),(_,inner)=>
         TupleValue(types,[..select.Items.Select(item=>this.Expression(item.Expression,inner))]));
-    internal string TableRoutineRows(BoundSelect select,string rowType,IReadOnlyList<DatabaseType> columns){
-        return this.Select(select,new Context(),(_,inner)=>{
-            var values=select.Items.Select((item,index)=>{
-                var value=Output(this.Expression(item.Expression,inner),item.Expression.Type);
-                var column=columns[index];
-                if(column is{HasDeclaredLength:true,MaximumLength:{} length}){
-                    value=FormattableString.Invariant($"{F}.StringFunctions.FitLength({value},{length})");
-                }
-                if(!column.IsNullable){
-                    value=$"({value}??throw new global::Seamless.Database.Query.SqlQueryException(\"Cannot insert NULL into a non-nullable function result column.\",515))";
-                }
-                if(column.RuntimeType!=typeof(SqlServer.Types.Bit)){return value;}
-                const string bit="global::Seamless.Database.SqlServer.Types.Bit";
-                if(column.IsNullable){return $"({value} switch{{true=>{bit}.One,false=>{bit}.Zero,_=>({bit}?)null}})";}
-                return $"({value}?{bit}.One:{bit}.Zero)";
-            });
-            return $"new {rowType}({string.Join(",",values)})";
+    /// <param name="sized">長さの決まった文字の列の型。長すぎる値は、行を作るときに止める。</param>
+    internal string TableRoutineRows(BoundSelect select,string rowType,IReadOnlyList<DatabaseType> columns,IReadOnlyList<SqlTypeDescriptor?>? sized=null){
+        return this.Select(select,new Context(),(_,inner)=>TableRoutineRow(select,rowType,columns,sized,[..select.Items.Select(item=>this.Expression(item.Expression,inner))]));
+    }
+    /// <summary>その場で読み終える、関数の結果の行。<see cref="ReadRows"/> と同じ理由で、要るときだけ結果セットを通し、読んだ値の組から行を作る。</summary>
+    internal string ReadTableRoutineRows(BoundSelect select,string rowType,IReadOnlyList<DatabaseType> columns,IReadOnlyList<SqlTypeDescriptor?>? sized=null){
+        var rows=this.TableRoutineRows(select,rowType,columns,sized);
+        if(ReadsInside(rows)){
+            var row=this.Variable("row");
+            var count=global::System.Linq.Enumerable.Count(select.Items);
+            string[] values=count==1?[row]:[..global::System.Linq.Enumerable.Range(1,count).Select(index=>string.Create(CultureInfo.InvariantCulture,$"{row}.Item{index}"))];
+            return $"{Enumerable}.Select({this.ReadAssignmentRows(select)},{row}=>{TableRoutineRow(select,rowType,columns,sized,values)})";
+        }else{
+            return rows;
+        }
+    }
+    private string TableRoutineRow(BoundSelect select,string rowType,IReadOnlyList<DatabaseType> columns,IReadOnlyList<SqlTypeDescriptor?>? sized,string[] codes){
+        var values=select.Items.Select((item,index)=>{
+            var value=Output(codes[index],item.Expression.Type);
+            var column=columns[index];
+            if(sized?[index] is{Length:{} length} type){
+                var width=length.ToString(CultureInfo.InvariantCulture);
+                if(type.Name=="nvarchar"){value=$"{F}.ConversionFunctions.FitString({value},{width})";}
+                else{value=$"{F}.ConversionFunctions.FitString({value},{CSharpNames.String(type.Name)},{width},{Collation(type.Collation)})";}
+            }
+            if(!column.IsNullable){
+                value=$"({value}??throw new global::Seamless.Database.Query.SqlQueryException(\"Cannot insert NULL into a non-nullable function result column.\",515))";
+            }
+            if(column.RuntimeType!=typeof(SqlServer.Types.Bit)){return value;}
+            const string bit="global::Seamless.Database.SqlServer.Types.Bit";
+            if(column.IsNullable){return $"({value} switch{{true=>{bit}.One,false=>{bit}.Zero,_=>({bit}?)null}})";}
+            return $"({value}?{bit}.One:{bit}.Zero)";
         });
+        return $"new {rowType}({string.Join(",",values)})";
     }
     /// <summary>その場で読んで、変数へ入れる行。<see cref="ReadRows"/> と同じ理由で、要るときだけ結果セットを通す。</summary>
     internal string ReadAssignmentRows(BoundSelect select){
@@ -972,21 +988,26 @@ internal sealed partial class CSharpEmitter(bool tableRoutine=false,bool offerIm
         }
         var style=convert.Style;
         if(SqlTypeRules.IsString(target)){
+            // 数は、入りきらなければエラーになるので、文字にするときに型と長さを渡す。
+            var sized="";
+            if(target.Length is >0 and var limit){
+                sized=FormattableString.Invariant($",\"{target.Name}\",{limit}");
+            }
             string text;
             if(SqlTypeRules.IsString(source)){
                 text=value;
             }else if(SqlTypeRules.IsInteger(source)){
-                var converter=target.Name=="nvarchar"&&target.Length is >0?"IntegerToUnicodeString":"IntegerToString";
+                var converter=target.Name is "nvarchar" or "nchar"&&target.Length is >0?"IntegerToUnicodeString":"IntegerToString";
                 // 暗黙の CLR 変換に任せ、書き戻しで元の SQL 整数型を識別できるようにする。
                 return Fit($"{F}.ConversionFunctions.{converter}(({value}),{target.Length??-1})",target,false);
             }else if(source.Name=="bit"){
                 text=$"{F}.ConversionFunctions.BitToString({value})";
             }else if(source.Name is "money" or "smallmoney"){
-                text=$"{F}.ConversionFunctions.MoneyToString({value},{style})";
+                return $"{F}.ConversionFunctions.MoneyToString({value},{style}{(sized.Length==0?"":$",\"{source.Name}\"{sized}")})";
             }else if(source.Name=="decimal"){
-                text=$"{F}.ConversionFunctions.DecimalToString({value},{source.Scale??0})";
+                return $"{F}.ConversionFunctions.DecimalToString({value},{source.Scale??0}{sized})";
             }else if(source.Name is "float" or "real"){
-                text=$"{F}.ConversionFunctions.FloatToString({value},{style})";
+                return $"{F}.ConversionFunctions.FloatToString({value},{style}{sized})";
             }else if(source.Name=="uniqueidentifier"){
                 text=$"{F}.ConversionFunctions.GuidToString({value})";
             }else if(SqlTypeRules.IsBinary(source)){
@@ -1113,9 +1134,11 @@ internal sealed partial class CSharpEmitter(bool tableRoutine=false,bool offerIm
         throw new TranslationUnsupportedException("SQLT110",$"{source} から {target} への変換",0,0);
     }
     // 文字列の型の長さへ。char・nchar は空白で埋める。
+    // 空白で埋める関数。char と nchar で分け、書き戻しで元の型が分かるようにする。
+    private static string FixedName(SqlTypeDescriptor target)=>target.Name=="nchar"?"FixedUnicode":"FixedAnsi";
     private static string Fit(string text,SqlTypeDescriptor target,bool truncate){
         if(target.Name is "char" or "nchar"&&target.Length is{} fixedLength&&fixedLength>0){
-            return $"{F}.ConversionFunctions.Fixed({text},{fixedLength})";
+            return $"{F}.ConversionFunctions.{FixedName(target)}({text},{fixedLength})";
         }
         if(truncate&&target.Length is{} length&&length>=0){
             if(target.Name=="varchar"&&length>0){return $"{F}.ConversionFunctions.TruncateAnsi({text},{length})";}

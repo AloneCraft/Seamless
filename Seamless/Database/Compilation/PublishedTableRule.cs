@@ -447,12 +447,12 @@ internal sealed record PublishedTableRule(string TablePath,string Schema,string 
             }
             keepsSpaces|=!trimmed;
             trimsSpaces|=trimmed;
-            if(RowColumn(value,table) is not{} column||value.Type?.SpecialType!=SpecialType.System_String&&!IsFixedText(value.Type)
+            if(RowColumn(value,table) is not{} column||value.Type?.SpecialType!=SpecialType.System_String
                 ||!optional&&column.IsNullable&&!checkedColumns.Contains(column.Name)){return null;}
             var reference=new SqlServerConstraintExpression(SqlConstraintOperation.Column,Column:column.Name);
             return upper?new(SqlConstraintOperation.Upper,reference):reference;
 
-            // 列に続けて呼んだ TrimEnd(' ')、ToUpper(比べ方.Culture)、固定幅の列の ToString() をたどる。
+            // 列に続けて呼んだ TrimEnd(' ')、ToUpper(比べ方.Culture) をたどる。
             bool Calls(IOperation call,out IOperation end){
                 end=WithoutConversion(call);
                 while(end is IInvocationOperation{Instance:{} instance,TargetMethod:var target} step){
@@ -460,7 +460,7 @@ internal sealed record PublishedTableRule(string TablePath,string Schema,string 
                     else if(target.ContainingType.SpecialType==SpecialType.System_String&&target.Name=="ToUpper"&&step.Arguments is [{Value:var by}]&&CultureName(WithoutConversion(by)) is{} name){
                         upperCultures.Add(name);
                         upper=true;
-                    }else if(target.Name!="ToString"||!target.Parameters.IsEmpty||!IsFixedText(instance.Type)){return false;}
+                    }else{return false;}
                     end=WithoutConversion(instance);
                 }
                 return true;
@@ -621,7 +621,7 @@ internal sealed record PublishedTableRule(string TablePath,string Schema,string 
         var expression=new SqlServerConstraintExpression(kind,left,right);
         var collation=SqlServerImportedTableChecks.ComparisonCollation(expression,columnName=>{
             var column=table.Columns.First(item=>item.Name==columnName);
-            // TextOperand は行の string と固定幅の文字列だけを受け付ける。標準の SQL 型は C# の型から nvarchar として復元する。
+            // TextOperand は行の string だけを受け付ける。標準の SQL 型は C# の型から nvarchar として復元する。
             return SqlServerImportedTableChecks.ReadTextCollation(column.SourceSqlTypeName??"nvarchar",column.SourceCollation);
         });
         if(!string.Equals(collation?.Name,name,StringComparison.OrdinalIgnoreCase)){return null;}
@@ -629,9 +629,9 @@ internal sealed record PublishedTableRule(string TablePath,string Schema,string 
     }
 
     private static SqlServerConstraintExpression? TextOperand(IOperation operation,bool upper,NativeTable table){
-        operation=FixedTextValue(WithoutConversion(operation));
+        operation=WithoutConversion(operation);
         if(operation is IPropertyReferenceOperation{Instance:IParameterReferenceOperation} property&&
-            (property.Property.Type.SpecialType==SpecialType.System_String||IsFixedText(property.Property.Type))&&
+            property.Property.Type.SpecialType==SpecialType.System_String&&
             table.Columns.FirstOrDefault(column=>column.MemberName==property.Property.Name) is{} column){
             var reference=new SqlServerConstraintExpression(SqlConstraintOperation.Column,Column:column.Name);
             if(upper){return new(SqlConstraintOperation.Upper,reference);}
@@ -646,19 +646,6 @@ internal sealed record PublishedTableRule(string TablePath,string Schema,string 
         }
         return null;
     }
-
-    // 固定幅の列は ToString() で文字列にして渡す。列の参照まで戻し、string の列と同じ式として読む。
-    private static IOperation FixedTextValue(IOperation operation)=>operation switch{
-        // NULL を許す列の ToString() は NULL を空文字に変えるため、?. を付けない形は読まない。
-        IInvocationOperation{TargetMethod:{Name:"ToString",Parameters.IsEmpty:true},Instance:{Type.OriginalDefinition.SpecialType:not SpecialType.System_Nullable_T} value}
-            when IsFixedText(value.Type)=>WithoutConversion(value),
-        IConditionalAccessOperation{Operation:{} value,WhenNotNull:IInvocationOperation{
-            TargetMethod:{Name:"ToString",Parameters.IsEmpty:true},Instance:IConditionalAccessInstanceOperation}} when IsFixedText(value.Type)=>WithoutConversion(value),
-        _=>operation
-    };
-
-    private static bool IsFixedText(ITypeSymbol? type)=>
-        UnderlyingValueType(type) is INamedTypeSymbol{Name:"FixedText"} named&&named.ContainingNamespace.ToDisplayString()=="Seamless.Collections";
 
     private static (SqlServerConstraintExpression Expression,Type? ColumnType,bool CastDate)? DateOperand(IOperation operation,NativeTable table){
         const string temporal="Seamless.Database.SqlServer.Functions.SqlTemporal";

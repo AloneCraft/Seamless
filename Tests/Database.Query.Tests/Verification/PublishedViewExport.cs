@@ -65,17 +65,11 @@ public sealed class PublishedViewExport{
     }
 
     [Fact]
-    public void TextColumnWidthComesFromItsBufferCapacity(){
-        var context=new AssemblyLoadContext(nameof(TextColumnWidthComesFromItsBufferCapacity),true);
+    public void TextColumnWidthComesFromMaxLength(){
+        var context=new AssemblyLoadContext(nameof(TextColumnWidthComesFromMaxLength),true);
         try{
-            var source=Source.Replace("public readonly record struct Item(int Id);","""
-                [global::System.Runtime.CompilerServices.InlineArray(7)]
-                public struct CodeBuffer:global::Seamless.Collections.IFixedTextBuffer{
-                    private char element;
-                    public static int Capacity=>7;
-                }
-                public readonly record struct Item(int Id,global::Seamless.Collections.FixedText<CodeBuffer> Code=default);
-                """,StringComparison.Ordinal);
+            var source=Source.Replace("public readonly record struct Item(int Id);",
+                "public readonly record struct Item(int Id,[property:global::System.ComponentModel.DataAnnotations.MaxLength(7)] string Code=\"\");",StringComparison.Ordinal);
             var database=Compile(context,source);
             var plan=SqlServerDatabaseExporter.Prepare(SeamlessCatalogReader.Read(database),new("","test"),database);
             Assert.Contains("[Code] nvarchar(7)",Assert.Single(plan.Script.Tables));

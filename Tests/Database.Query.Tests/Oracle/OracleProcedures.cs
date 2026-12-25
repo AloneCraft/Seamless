@@ -135,8 +135,8 @@ public sealed class OracleProcedures(ITestOutputHelper output){
 
     // ---- 意味の並び ----
     private static readonly NativeDatabaseDefinition database=new("CrossProduct","",[
-        new("dbo","Work","Work",[Whole("Id"),new("Code","System.String",false){TextCapacity=10},Whole("Stock")],["Id"]),
-        new("dbo","Journal","Journal",[Whole("Id"),Whole("WorkId"),new("Note","System.String",true){TextCapacity=20},new("Memo","System.String",false){TextCapacity=20}],["Id"])
+        new("dbo","Work","Work",[Whole("Id"),new("Code","System.String",false){LogicalMaximumLength=10},Whole("Stock")],["Id"]),
+        new("dbo","Journal","Journal",[Whole("Id"),Whole("WorkId"),new("Note","System.String",true){LogicalMaximumLength=20},new("Memo","System.String",false){LogicalMaximumLength=20}],["Id"])
     ],[]);
     private static readonly string[] definitions=[
         "CREATE TABLE \"dbo\".\"Work\"(\"Id\" NUMBER(10) PRIMARY KEY,\"Code\" NVARCHAR2(10) NOT NULL,\"Stock\" NUMBER(10) NOT NULL)",
