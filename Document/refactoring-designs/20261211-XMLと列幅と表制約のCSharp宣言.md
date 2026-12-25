@@ -15,8 +15,8 @@
 ## 提案設計
 
 - 検証先を指定しない XML は `SqlXmlValue` で宣言する。Manager はスキーマ付きの保存列を `SqlXmlDocument<TSchema>` または `SqlXmlContent<TSchema>` で宣言する。文書は根の要素が1つであり、内容は断片を許す。スキーマ型は `IXmlSchema.Definition` で XSD を提供し、取り込みでは `XmlSchemas` 名前空間の下にスキーマごとにまとめる。書き込み検証と公開版の SQL 書き出しは同じ型宣言を読む。
-- 2026-12-25 の利用者決定で、文字列の幅は .NET 標準の `[MaxLength(n)]` で宣言し、キーも含めて列の型は `string` のままにする。根拠は、キーの上限が SQL Server の制約であって速さのためではないこと、公開した DB の保存形式では `FixedText<TBuffer>` のほうが読み書きが遅いこと、普通の文字列の操作が使えないこと。`n` は 1〜4000 の文字数。生成器は、文字列以外への指定、範囲外の値、`ColumnRules` の `Length` との二重の指定を SDB003 で止める。C# と SQL のどちらから書いても、長すぎる値はエラー 8152 にする。長すぎる値で探したときは、見つからないだけで例外にしない。`FixedText<TBuffer>` は、組み込みで使う DB の速さのために利用者が自分で選ぶ型として残す。**取り込みの生成（`Rdbms/`）は未変更**で、キーと索引の列は次の行のとおり `FixedText<TBuffer>` のまま。
-- 索引に必要な文字列の幅を `FixedText<TBuffer>` の容量で表す。構築時の上限と同じ `Capacity` を SQL エクスポートで参照する。既存バッファにない幅では、その幅を表すバッファを生成する。変換時は UTF-16 コード単位の長さ、照合順序、NULL、既存の外部 SQL Server 入出力を確認する。
+- 2026-12-25 の利用者決定で、文字列の幅は .NET 標準の `[MaxLength(n)]` で宣言し、キーも含めて列の型は `string` のままにする。根拠は、キーの上限が SQL Server の制約であって速さのためではないこと、公開した DB の保存形式では `FixedText<TBuffer>` のほうが読み書きが遅いこと、普通の文字列の操作が使えないこと。`n` は 1〜4000 の文字数。生成器は、文字列以外への指定、範囲外の値、`ColumnRules` の `Length` との二重の指定を SDB003 で止める。C# と SQL のどちらから書いても、長すぎる値はエラー 8152 にする。長すぎる値で探したときは、見つからないだけで例外にしない。`FixedText<TBuffer>` は、組み込みで使う DB の速さのために利用者が自分で選ぶ型として残す。取り込みで作る C# も同じ形で、幅が要る列（キー・索引・外部キーの列と、複文テーブル値関数の戻り列）だけに `[MaxLength(n)]` を付ける。戻り列に入れる値は `StringFunctions.FitLength` で長さを合わせ、SQL Server の戻り表と同じく、後ろの空白だけがはみ出すときは切り、ほかの文字がはみ出すとエラー 2628 にする。
+- 利用者が `FixedText<TBuffer>` を選んだ列では、構築時の上限と同じ `Capacity` を SQL エクスポートで参照する。変換時は UTF-16 コード単位の長さ、照合順序、NULL、既存の外部 SQL Server 入出力を確認する。
 - 2026-12-12 の見直しで、通常の文字列列に元の SQL 宣言を再現するための幅・固定幅の区別・別名型を生成することをやめる。`nchar(10)` は索引などが幅を必要としない場合、NULL を許す列なら `string?` として取り込む。書き出しでは文字列を `nvarchar` に対応付け、幅は C# の型が容量を表すときだけ使う。照合順序、キーと外部キー、採番など、Seamless の比較・制約・実行に使う情報は C# 宣言に残す。
 - Manager の通常の保存列で `datetime` と `smalldatetime` は `DateTime` または `DateTime?` に対応付ける。元の格納型・バイト幅・精度を列ルールへ追加せず、書き出し時は C# の型から `datetime2(7)` を選ぶ。`GETDATE()` のように変換できる既定値は C# の既定値宣言で表現する。
 - Unicode 文字列列の定数パターンを使う対応済みの `LIKE` / `NOT LIKE` 制約は、C# の CHECK メソッドに置く。公開メソッド `SqlLike.IsUnicodeMatch` は SQL Server の Unicode の比較で必要になる末尾空白を保持し、既存の照合処理と3値の真偽値を使う。公開 C# から SQL の CHECK 式を導出する。
@@ -41,8 +41,7 @@
 | `SqlXmlValue` | XML の列を C# の型で区別する利用者指示 | XML の文書・断片を行の値として保持する |
 | `SqlXmlDocument<TSchema>`、`SqlXmlContent<TSchema>`、`IXmlSchema` | XML の種類と制約を手書き可能な C# の型で表す利用者指示 | XML の文書・内容とスキーマを列の型で指定し、XSD を実際の書き込み検証と SQL 復元に使う |
 | .NET 標準の `MaxLengthAttribute`（独自の属性は足さない） | 文字列の幅を `string` のまま宣言する利用者決定（2026-12-25） | 文字数の上限を書き込み時に確かめ、SQL の `nvarchar(n)` に使う |
-| `FixedText<TBuffer>` と生成される `TextBufferN` | 索引付き文字列の幅を C# で表す利用者指示 | 文字数の上限を型から読む |
-| `FixedText<TBuffer>.FromNullable` | 複文テーブル値関数の戻り列の幅と NULL を C# の型で表す | 変換後の値に既存の容量検査を適用し、NULL を保持する |
+| `StringFunctions.FitLength` | 複文テーブル値関数の戻り表へ入れる値を、SQL Server と同じに扱う | 後ろの空白だけなら切り、ほかの文字がはみ出すとエラーにする。NULL は NULL のまま |
 | `TableIdentity` | 採番を SQL 情報の写しから C# 宣言へ移す利用者指示 | 列と採番の開始値・増分を定義する |
 | `TablePrimaryKey`、`TableKeyColumn`、`TableKeyLayout`、`TableKeyCompression` | 既存の `[Key]` で表せない動作も C# に明示する利用者決定 | 複合順序・索引・圧縮を持つ主キーを定義する |
 | `TableForeignKey`、`TableForeignKeyColumn`、`ForeignKeyAction` | `CASCADE` などを C# に明示して維持する利用者決定 | 参照列・連鎖動作・検証状態を定義する |
@@ -90,7 +89,7 @@ Manager の最初の実行では隔離データ領域を未指定のまま起動
 
 ## 列・ルーチンと対応済みの表ルール
 
-複文テーブル値関数の戻り列で幅が指定された `nvarchar(n)` は `FixedText<TBuffer>` として生成する。C# 実行で容量を検査し、SQL 向けの結果では文字列を返す。SQL エクスポートは戻り行型のコンストラクターとプロパティから列名・順序・幅・NULL 許容を取得し、列挙本体から分岐と戻り行を復元する。引数と戻り列の指定を C# から導出できる場合、別の署名を生成しない。
+複文テーブル値関数の戻り列で幅が指定された `nvarchar(n)` は `string` と `[MaxLength(n)]` として生成する。戻り行を作るときに `StringFunctions.FitLength` で長さを確かめる。SQL エクスポートは戻り行型のコンストラクターとプロパティから列名・順序・幅・NULL 許容を取得し、列挙本体から分岐と戻り行を復元する。引数と戻り列の指定を C# から導出できる場合、別の署名を生成しない。
 
 対応する DEFAULT・CHECK・挿入後トリガーは C# の本体と型付き指定に移した。特殊な外部キーは行型と列の C# 名で参照し、列の `SqlName` が C# の識別子と異なるケースを確認した。列宣言は `ColumnRules` に移し、AdventureWorks の試験用ソース71ファイルも同じ書き方に更新した。ルーチン署名は `RoutineRules` で幅・精度・テーブル値引数を型付きで表す。型付き XML の検証で XSD の改行を文字列リテラルへ変換する処理と、XML 値を MemoryPack の行として保存する処理を修正した。ローカル SQL Server を含む DB の対象14件が合格した。[試験ログ](../../bin/typed-remaining-rules-20261211/r7/stdout.log)
 

@@ -125,8 +125,8 @@ public static partial class DatabaseDesigner{
 
     // 標準の型で持つと外れる検査を、変更点として出す。
     private static void AddPlainTypeNotes(INamedTypeSymbol row,List<string> notes){
-        var columns=Columns(row).Select(column=>(Name:DatabaseSqlNames.Of(column),Type:ValueType(column.Type))).ToArray();
-        var sized=columns.Where(column=>IsFixedText(column.Type)||IsFixedDecimal(column.Type)).Select(column=>column.Name).ToArray();
+        var columns=Columns(row).Select(column=>(Name:DatabaseSqlNames.Of(column),Type:ValueType(column.Type),Length:DatabaseSqlNames.DeclaredTextLength(column))).ToArray();
+        var sized=columns.Where(column=>column.Length is not null||IsFixedText(column.Type)||IsFixedDecimal(column.Type)).Select(column=>column.Name).ToArray();
         if(sized.Length>0){notes.Add("長さと桁の上限を外す列: "+string.Join("、",sized));}
         var xml=columns.Where(column=>IsSchemaXml(column.Type)).Select(column=>column.Name).ToArray();
         if(xml.Length>0){notes.Add("XML を文字列で持ち、XML の検査を外す列: "+string.Join("、",xml));}

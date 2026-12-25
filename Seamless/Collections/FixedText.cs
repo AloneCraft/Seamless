@@ -29,9 +29,6 @@ public struct FixedText<TBuffer>:IEquatable<FixedText<TBuffer>>,IFixedText
 
     public FixedText(string value):this(Required(value)){}
 
-    /// <summary>NULL を保持し、値があれば固定容量の文字列にする。</summary>
-    public static FixedText<TBuffer>? FromNullable(string? value)=>value is null?null:new(value);
-
     public FixedText(ReadOnlySpan<char>value){
         if(value.Length>TBuffer.Capacity){throw new ArgumentException("Text exceeds the fixed buffer capacity.",nameof(value));}
         this.buffer=default;

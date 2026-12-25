@@ -562,7 +562,7 @@ public sealed partial class NativeDatabaseCompiler{
             }
             var parameters=method.Parameters.Select(parameter=>SqlRoutineSignatures.ScalarSqlType(TypeName(parameter.Type))).ToArray();
             var columns=constructor.Parameters.Select(parameter=>{
-                if(TextCapacity(parameter.Type) is >=1 and <=4000 and var width){return FormattableString.Invariant($"nvarchar({width})");}
+                if(DeclaredLength(parameter) is{} width){return FormattableString.Invariant($"nvarchar({width})");}
                 return SqlRoutineSignatures.ScalarSqlType(TypeName(parameter.Type));
             }).ToArray();
             if(parameters.Any(static type=>type is null)||columns.Any(static type=>type is null)){return null;}
@@ -644,9 +644,7 @@ public sealed partial class NativeDatabaseCompiler{
             var columns=constructor.Parameters.Select((parameter,index)=>{
                 var property=row.GetMembers(parameter.Name).OfType<IPropertySymbol>().SingleOrDefault();
                 if(property is null||sqlTypes[index] is not string type){throw Unexpected(declaration.ReturnType);}
-                var clrType=TypeName(parameter.Type);
-                if(TextCapacity(parameter.Type) is not null){clrType="System.String";}
-                return new NativeTableFunctionColumn(this.ColumnName(property),clrType,type,IsNullable(parameter.Type,parameter.NullableAnnotation));
+                return new NativeTableFunctionColumn(this.ColumnName(property),TypeName(parameter.Type),type,IsNullable(parameter.Type,parameter.NullableAnnotation));
             }).ToImmutableArray();
             this.tableFunctionRow=row;
             try{return new(columns,body.SelectMany(Read).ToImmutableArray());}
@@ -921,6 +919,9 @@ public sealed partial class NativeDatabaseCompiler{
         internal IReadOnlyDictionary<string,NativeTable> TablePaths=>this.tablesByPath;
         internal bool TryReadColumnName(ISymbol member,out string column)=>this.columns.TryGetValue(member,out column!);
 
+        // 行の列に付けた [MaxLength(n)] の n。
+        private static int?DeclaredLength(IParameterSymbol parameter)=>
+            parameter.ContainingType.GetMembers(parameter.Name).OfType<IPropertySymbol>().SingleOrDefault() is{} property?DatabaseSqlNames.DeclaredTextLength(property):null;
         private static int?TextCapacity(ITypeSymbol type){
             if(type is INamedTypeSymbol nullable&&nullable.OriginalDefinition.SpecialType==SpecialType.System_Nullable_T){type=nullable.TypeArguments[0];}
             if(type is not INamedTypeSymbol named||named.Name!="FixedText"||named.ContainingNamespace.ToDisplayString()!="Seamless.Collections"){return null;}
@@ -1914,15 +1915,13 @@ public sealed partial class NativeDatabaseCompiler{
                             source=guard.Left;
                         }
                     }
-                    if(isTableFunctionResult&&TextCapacity(parameter.Type) is not null){
+                    if(isTableFunctionResult&&DeclaredLength(parameter) is{} declaredLength){
                         while(source is ParenthesizedExpressionSyntax parentheses){source=parentheses.Expression;}
-                        var fixedText=parameter.Type;
-                        if(fixedText is INamedTypeSymbol nullable&&nullable.OriginalDefinition.SpecialType==SpecialType.System_Nullable_T){
-                            fixedText=nullable.TypeArguments[0];
-                        }
-                        if(source is InvocationExpressionSyntax{ArgumentList.Arguments:[var text]} conversion&&
-                            this.Symbol(conversion) is IMethodSymbol{IsStatic:true,Name:"FromNullable"} factory&&
-                            SymbolEqualityComparer.Default.Equals(fixedText,factory.ContainingType)){
+                        // 戻り表の列が同じ長さなので、SQL では列へ入れるだけで同じ検査になる。
+                        if(source is InvocationExpressionSyntax{ArgumentList.Arguments:[var text,var limit]} conversion&&
+                            this.Symbol(conversion) is IMethodSymbol{IsStatic:true,Name:"FitLength"} fit&&
+                            fit.ContainingType.ToDisplayString()=="Seamless.Database.SqlServer.Functions.StringFunctions"&&
+                            this.Model(limit.Expression).GetConstantValue(limit.Expression,cancellationToken).Value is int fitted&&fitted==declaredLength){
                             source=text.Expression;
                         }
                     }

@@ -65,8 +65,8 @@ internal static class SqlServerTableFunctionTranslator{
                 }
             }
             for(var index=0;index<columns.Length;index++){
-                if(columns[index] is{Kind:DatabaseTypeKind.String,RuntimeType:null,SqlTypeName:"nvarchar",MaximumLength:>0 and <=4000 and var width} text){
-                    columns[index]=text with{TextBufferType=$"global::{catalog.RootNamespace}.TextWidths.TextBuffer{width}"};
+                if(columns[index] is{Kind:DatabaseTypeKind.String,RuntimeType:null,SqlTypeName:"nvarchar",MaximumLength:>0 and <=4000} text){
+                    columns[index]=text with{HasDeclaredLength=true};
                 }
             }
             var body=new StringBuilder();
