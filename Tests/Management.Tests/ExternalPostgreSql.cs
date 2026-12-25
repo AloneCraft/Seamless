@@ -310,17 +310,12 @@ public sealed class ExternalPostgreSqlProcedures{
         Assert.DoesNotContain(catalog.ImportIssues!,static issue=>issue.Kind==CompatibilityObjectKind.StoredProcedure);
         var root=Path.Combine(Environment.GetEnvironmentVariable("SEAMLESS_MANAGEMENT_TEST_ROOT")??Path.GetTempPath(),"seamless-pg-procedures-"+Guid.NewGuid().ToString("N"));
         var (builder,options)=Host(root,versioned);
-        var references=GeneratedAssemblyBuilder.RuntimeReferences();
-        // 手続きを断った形で、DB の全体が公開できることも、ここで確かめている。
         using var host=await GatewayDatabaseHost.OpenAsync(Path.Combine(root,"data"),builder,options,[catalog],
             initialDataSource:(_,tables)=>new PostgreSqlImportSource(origin.Connect(),tables.Tables,false,default));
         var registration=host.Databases.Resolve("Copy");
-        // 公開した DB の名前空間には、名前から作った印が付く。同じ名前で訳す。
-        var published=((InProcessDatabaseAdapter)registration.Adapter).Database.GetType();
-        var generated=CSharpDatabaseGenerator.GenerateManagedImport(catalog with{Name=published.Namespace!},new ViewImportOptions(new PostgreSqlViewTranslator{TranslatesProcedures=true}));
+        var generated=CSharpDatabaseGenerator.GenerateManagedImport(catalog,new ViewImportOptions(new PostgreSqlViewTranslator()));
         AssertNone(string.Join("\n",generated.Routines.Where(static routine=>routine.IsStub).Select(static routine=>routine.SourceName+": "+routine.CompilationDiagnostic)));
         AssertNone(string.Join("\n",generated.Compatibility.Where(static issue=>issue.Kind==CompatibilityObjectKind.StoredProcedure&&issue.Code!="POSTGRESQL_PROCEDURE_CLOCK").Select(static issue=>issue.Name+": "+issue.Difference)));
-        Bind(published.Assembly,generated,references,(DatabaseRoutineDefinition[])registration.Routines);
         var engine=new SqlExecutionEngine(host.Databases);
         using var session=new SessionContext(1,"Copy");
         await using var connection=origin.Connect();
@@ -412,33 +407,6 @@ public sealed class ExternalPostgreSqlProcedures{
             return (IReadOnlyList<QueryResult>)typeof(SqlExecutionEngine).GetMethod("ExecuteAuthorProcedure",BindingFlags.NonPublic|BindingFlags.Instance)!
                 .Invoke(engine,BindingFlags.DoNotWrapExceptions,null,[new SqlObjectName("Copy",routine.Schema,routine.Name),routine.Author,routine,session,null,bind,publish,null],null)!;
         });
-    }
-    // 公開の部分は、まだ SQL Server の手続きしか読めない。公開した DB に合わせて手続きだけを組み立て、目録の引数から同じ物を作って差し替える。
-    private static void Bind(Assembly published,GeneratedDatabase generated,string[] references,DatabaseRoutineDefinition[] routines){
-        var root=CSharpSyntaxTree.ParseText(Assert.Single(generated.Files).Content).GetCompilationUnitRoot();
-        var outer=(NamespaceDeclarationSyntax)Assert.Single(root.Members);
-        var source=root.WithMembers([outer.WithMembers([outer.Members.OfType<NamespaceDeclarationSyntax>().Single(static space=>space.Name.ToString()=="Procedures")])]);
-        var platform=((string)AppContext.GetData("TRUSTED_PLATFORM_ASSEMBLIES")!).Split(Path.PathSeparator).Where(static path=>Path.GetFileName(path).StartsWith("System.",StringComparison.Ordinal));
-        var usings=CSharpSyntaxTree.ParseText("global using System;global using System.Collections.Generic;global using System.Linq;");
-        var compilation=CSharpCompilation.Create("ImportedProcedures",[usings,CSharpSyntaxTree.Create(source)],
-            platform.Concat(references).Append(published.Location).Distinct().Select(static path=>MetadataReference.CreateFromFile(path)),
-            new(OutputKind.DynamicallyLinkedLibrary,nullableContextOptions:NullableContextOptions.Enable));
-        // 公開の時と同じ検査。DB を読む手段を外の部品へ渡さない。
-        var policy=compilation.WithAnalyzers([new Seamless.Database.Generator.DatabaseAccessPolicyAnalyzer()]).GetAnalyzerDiagnosticsAsync().GetAwaiter().GetResult();
-        AssertNone(string.Join("\n",policy.Select(static item=>item.Id+" "+item.Location.SourceTree!.GetText().Lines[item.Location.GetLineSpan().StartLinePosition.Line].ToString().Trim()+"\n    "+item.Location.SourceTree!.GetText().ToString(item.Location.SourceSpan)).Distinct()));
-        using var image=new MemoryStream();
-        var emitted=compilation.Emit(image);
-        Assert.True(emitted.Success,string.Join("\n",emitted.Diagnostics.Where(static item=>item.Severity==DiagnosticSeverity.Error)));
-        image.Position=0;
-        var assembly=AssemblyLoadContext.GetLoadContext(published)!.LoadFromStream(image);
-        for(var index=0;index<routines.Length;index++){
-            var routine=routines[index].Catalog!;
-            var binding=generated.Routines.Single(item=>item.SourceName==routine.Name);
-            var method=assembly.GetType(binding.DeclaringTypeName,true)!.GetMethod(binding.MethodName,BindingFlags.Public|BindingFlags.Static|BindingFlags.DeclaredOnly)!;
-            var arguments=method.GetParameters();
-            SqlParameter[] parameters=[..routine.Parameters.OrderBy(static parameter=>parameter.Ordinal).Select(static parameter=>new SqlParameter(parameter.Name,ComparisonHost.ToSqlType(parameter.Type with{RuntimeType=null}),true))];
-            routines[index]=routines[index] with{Author=new(method,arguments[0].ParameterType,arguments[2..],1,binding.CSharpSource,parameters)};
-        }
     }
     internal static string Text(object? value)=>value switch{
         null=>"NULL",

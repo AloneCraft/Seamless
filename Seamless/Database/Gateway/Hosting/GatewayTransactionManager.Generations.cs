@@ -164,7 +164,7 @@ public sealed partial class GatewayTransactionManager{
             var binding=methods.GetValueOrDefault((item.Name,routine.Name));
             var entry=new DatabaseRoutineDefinition(item.Name,routine.Name,routine.Definition,routine,routine.Definition is null?binding:null);
             if(routine.Kind==RoutineKind.StoredProcedure&&binding is{IsStub:false}){
-                entry=entry with{Author=AuthorProcedure.BindImported(adapter.Database.GetType(),binding,routine)};
+                entry=entry with{Author=AuthorProcedure.BindImported(adapter.Database.GetType(),binding,routine,definition.SqlOrigin?.Dialect??Query.SqlDialect.SqlServer)};
             }
             if(routine.Kind==RoutineKind.ScalarFunction&&binding is{IsStub:false}){
                 if(binding.RequiresReader){entry=entry with{ScalarReader=ComparisonHost.BindImportedReaderScalar(adapter.Database.GetType(),binding,routine)};}
