@@ -24,7 +24,7 @@ public sealed class OracleAnswers(ITestOutputHelper output,OracleAnswers.Databas
     }
     // 書けない定義と、その理由。増えても減っても、ここを直す。
     private static readonly Dictionary<string,string> refused=new(StringComparer.Ordinal){
-        ["BytesOfText"]="varchar か nvarchar かが分からない",["LikeSet"]="LIKE の [ ]",["LikeNotSet"]="LIKE の [ ]",
+        ["BytesOfText"]="varchar か nvarchar かが分からない",["LikeSet"]="LIKE の [ ]",["LikeNotSet"]="LIKE の [ ]",["LikeEmojiWhole"]="絵文字を1文字と数える照合順序",
         ["TextToDateFails"]="日付へ変換する書き方が、Oracle にありません",
         ["CatchFailure"]="ErrorNumber",["UndoAll"]="返す行の計算が失敗しうる",
         // 外へエラーが出ると、前の書き込みが SQL Server では残り、Oracle では消える手続き。

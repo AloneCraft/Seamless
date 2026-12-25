@@ -262,22 +262,28 @@ public sealed class OracleExports(ITestOutputHelper output){
             new("AFirst",[new(0,"Id",integer,false),new(1,"Doubled",amount,false)],null,"CREATE VIEW dbo.AFirst AS SELECT Id,Doubled FROM dbo.ZLast WHERE Doubled>10;"),
             new("ZLast",[new(0,"Id",integer,false),new(1,"Doubled",amount,false)],null,"CREATE VIEW dbo.ZLast AS SELECT Id,Price+Price AS Doubled FROM dbo.Items;")
             ],[new("dbo","AsRows",RoutineKind.TableFunction,null,[new(1,"@least",integer,false)],[new(0,"Id",integer,false),new(1,"Doubled",amount,false)],
-                "CREATE FUNCTION dbo.AsRows(@least int) RETURNS TABLE AS RETURN SELECT Id,Price+Price AS Doubled FROM dbo.Items WHERE Id>=@least;",false,1,0){SourceObjectType="IF"}]),
+                "CREATE FUNCTION dbo.AsRows(@least int) RETURNS TABLE AS RETURN SELECT Id,Price+Price AS Doubled FROM dbo.Items WHERE Id>=@least;",false,1,0){SourceObjectType="IF"},
+                new("dbo","Matching",RoutineKind.TableFunction,null,[new(1,"@form",Text("nvarchar",10,false),false)],[new(0,"Id",integer,false)],
+                "CREATE FUNCTION dbo.Matching(@form nvarchar(10)) RETURNS TABLE AS RETURN SELECT Id FROM dbo.Items WHERE Code LIKE @form;",false,1,0){SourceObjectType="IF"}]),
             new("Other",[links],[new("Named",[new(0,"Id",integer,false),new(1,"Code",Text("nvarchar",10),false)],null,"CREATE VIEW Other.Named AS SELECT l.Id,i.Code FROM Other.Links AS l LEFT JOIN dbo.Items AS i ON i.Id=l.Item;"),
                 new("Twice",[new(0,"Id",integer,false),new(1,"Doubled",amount,false)],null,"CREATE VIEW Other.Twice AS SELECT Id,Doubled FROM dbo.AFirst;")])],order);
         Published With(string code)=>Publish(catalog,new(){["Items"]=[[1,code,1.5m],[2,"b",6m],[3,"c",7m],[4,"d",null]],["Links"]=[[1,1],[2,9]]});
         using var source=With("a");
         foreach(var issue in source.Generated.Compatibility){output.WriteLine(issue.ToString());}
-        Assert.DoesNotContain(source.Generated.Compatibility,static issue=>issue.Name is "AFirst" or "ZLast" or "AsRows" or "Named" or "Twice");
+        Assert.DoesNotContain(source.Generated.Compatibility,static issue=>issue.Name is "AFirst" or "ZLast" or "AsRows" or "Matching" or "Named" or "Twice");
         Assert.Empty(Refusals(source));
         // 相手の行が無いときの NULL と見分けるために、コードの列には空の文字列を入れられなくする。
         Assert.Equal([("Items","Code")],Prepare(source,new("","any"),[]).Differences.Where(static item=>item.Code=="ORACLE_FILLED_TEXT").Select(static item=>(item.Name,item.Column!)));
+        Assert.Equal(["Matching"],Prepare(source,new("","any"),[]).Differences.Where(static item=>item.Code=="ORACLE_VARIABLE_LIKE").Select(static item=>item.Name));
         await Both(source,target=>{
             Assert.Equal(["2|12","3|14"],target.Lines("SELECT \"Id\"||'|'||\"Doubled\" AS text FROM @dbo.\"AFirst\" ORDER BY \"Id\""));
             Assert.Equal(["2|12","3|14"],target.Lines("SELECT \"Id\"||'|'||\"Doubled\" AS text FROM @Other.\"Twice\" ORDER BY \"Id\""));
             Assert.Equal(["1|a","2|"],target.Lines("SELECT \"Id\"||'|'||\"Code\" AS text FROM @Other.\"Named\" ORDER BY \"Id\""));
             // 表を返す関数は、呼んだ人の権限で動く。強い権限を持つ管理者からは呼べないので、作った利用者にパスワードを付けて呼ぶ。
             Assert.Equal(["3|14","4|"],target.LinesAs("dbo","SELECT \"Id\"||'|'||\"Doubled\" AS text FROM @dbo.\"AsRows\"(3) ORDER BY \"Id\""));
+            // 変数の形は書き出す。中に [ があれば、実行したときに止める。
+            Assert.Equal(["2"],target.LinesAs("dbo","SELECT TO_CHAR(\"Id\") AS text FROM @dbo.\"Matching\"('B%')"));
+            Assert.Contains("ORA-20999",Assert.ThrowsAny<DbException>(()=>target.LinesAs("dbo","SELECT TO_CHAR(\"Id\") AS text FROM @dbo.\"Matching\"('[b]%')")).Message,StringComparison.Ordinal);
             Assert.Equal("ORA-01400",target.Try("INSERT INTO @dbo.\"Items\"(\"Id\",\"Code\") VALUES(5,'')"));
         });
         // 空の文字列のある表では、見分けられないので断る。

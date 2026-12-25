@@ -83,7 +83,9 @@ internal sealed class OracleExporter(Func<string,CancellationToken,Task<DbConnec
         foreach(var problem in problems){failures.Add(problem);}
         IReadOnlyList<OracleStatement> definitions=[];
         try{definitions=Ordered(objects,target,owners);}catch(Exception error)when(error is InvalidDataException or NotSupportedException){failures.Add(new(null,error.Message));}
-        return new(tables,issues,script.Differences,target,owners,script,definitions);
+        IEnumerable<CompatibilityIssue> patterns=objects.Where(static item=>item.Definition.Following.Prepend(item.Definition.Definition).Any(static sql=>sql.Contains("."+OracleSupport.Package+".like_pattern(",StringComparison.Ordinal)))
+            .Select(static item=>new CompatibilityIssue(item.Kind,item.Definition.Schema,item.Definition.Name,null,"ORACLE_VARIABLE_LIKE","LIKE の形が変数か列です。Oracle の LIKE には [ ] の指定が無いため、形の中に [ があれば、実行したときにエラーで止めます。",[]));
+        return new(tables,issues,[..script.Differences,..patterns],target,owners,script,definitions);
 
         // 参照先を外した外部キーは作れない。
         TableCatalog Kept(string schema,TableCatalog table){

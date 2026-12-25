@@ -67,7 +67,10 @@ public sealed class OracleExpressions(ITestOutputHelper output){
         // 断る理由が式そのものにあることを確かめるため、元の値は書けることを先に見る。
         Assert.Contains("N'abc'",Write(text),StringComparison.Ordinal);
         Assert.Contains("TIMESTAMP",Write(moment),StringComparison.Ordinal);
-        foreach(var expression in refused){
+        // 絵文字を1文字と数える照合順序との違いは、_ だけに出る。変数の形は、_ があるかが分からない。
+        NativeExpression Emoji(NativeExpression form)=>new NativeSqlOperator("Case",[new NativeSqlOperator("Like",[Function("LTRIM",text),form,Constant("Latin1_General_100_CI_AS_SC"),Constant(null)]),Constant(1),Constant(0)]);
+        Assert.Contains(" LIKE N'a%'",Write(Emoji(Constant("a%"))),StringComparison.Ordinal);
+        foreach(var expression in refused.Concat([Emoji(Constant("a_")),Emoji(Function("RTRIM",text))])){
             var error=Assert.Throws<NotSupportedException>(()=>Write(expression));
             Assert.NotEmpty(error.Message);
             output.WriteLine(error.Message);
