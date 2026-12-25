@@ -9,7 +9,7 @@ namespace Seamless.Database.PostgreSql;
 public sealed class PostgreSqlViewTranslator:IViewTranslator{
     /// <inheritdoc/>
     // 訳の規則を変えたら上げる(生成物の指紋に入る)。
-    public string Version=>"PostgreSqlViewTranslator-4";
+    public string Version=>"PostgreSqlViewTranslator-5";
     SqlDialect IViewTranslator.Dialect=>SqlDialect.PostgreSql;
 
     /// <inheritdoc/>

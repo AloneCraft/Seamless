@@ -138,7 +138,7 @@ public sealed class DatabaseAccessPolicyAnalyzerTests{
                 var pairs=global::Seamless.Database.SqlServer.Functions.SqlRecursiveCte.CrossJoin(reader.Items,()=>reader.Other);
                 GC.KeepAlive(projected);
                 GC.KeepAlive(pairs);
-                var result=new ResultSet([],global::System.Linq.Enumerable.Select(reader.Items,item=>new object?[]{item.Key})).WithSqlTop(1);
+                var result=ResultSet.Of([],global::System.Linq.Enumerable.Select(reader.Items,item=>item.Key)).WithSqlTop(1);
                 GC.KeepAlive(result);
             }
 
@@ -157,12 +157,12 @@ public sealed class DatabaseAccessPolicyAnalyzerTests{
                 var total=0;
                 sql.Assign(global::System.Linq.Enumerable.Select(reader.Items,item=>item.Key),key=>total=key);
                 if(reader.Items.Count==total){
-                    sql.Write(new ResultSet([],global::System.Linq.Enumerable.Select(reader.Items,item=>new object?[]{item.Key})).WithSqlTop(1));
+                    sql.Write(ResultSet.Of([],global::System.Linq.Enumerable.Select(reader.Items,item=>item.Key)).WithSqlTop(1));
                 }
-                sql.Insert("dbo","Other",["Key"],global::System.Linq.Enumerable.Select(reader.Items,item=>new object?[]{item.Key}));
-                sql.Write(new ResultSet([],global::System.Linq.Enumerable.Concat(
-                    global::System.Linq.Enumerable.Select(reader.Items,item=>new object?[]{item.Key}),
-                    global::System.Linq.Enumerable.Select(reader.Items,item=>new object?[]{reader.Other.Count}))));
+                sql.Insert("dbo","Other",["Key"],global::System.Linq.Enumerable.Select(reader.Items,item=>item.Key));
+                sql.Write(ResultSet.Of([],global::System.Linq.Enumerable.Concat(
+                    global::System.Linq.Enumerable.Select(reader.Items,item=>item.Key),
+                    global::System.Linq.Enumerable.Select(reader.Items,item=>reader.Other.Count))));
                 sql.DeleteWhere<Item>("dbo","Items",item=>reader.Other.Count==item.Key);
                 return total;
             }

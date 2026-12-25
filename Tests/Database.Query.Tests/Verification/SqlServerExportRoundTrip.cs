@@ -1307,12 +1307,12 @@ public sealed class SqlServerExportRoundTrip(ITestOutputHelper output){
     [Fact]
     public void RollupKeepsNullKeySeparateFromSubtotalAndReturnsEmptyGrandTotal(){
         var details=new (string? Category,int Amount)[]{(null,2),(null,3),("A",7)};
-        var groups=SqlRollup.Group(details,1,row=>[row.Category]).ToArray();
+        var groups=SqlRollup.Group(details,1,row=>row.Category).ToArray();
         Assert.Collection(groups,
             detail=>{Assert.Equal((byte?)0,SqlRollup.Grouping(detail,0));Assert.Equal(5,detail.Sum(row=>row.Amount));},
             detail=>{Assert.Equal((byte?)0,SqlRollup.Grouping(detail,0));Assert.Equal(7,detail.Sum(row=>row.Amount));},
             total=>{Assert.Equal((byte?)1,SqlRollup.Grouping(total,0));Assert.Equal(12,total.Sum(row=>row.Amount));});
-        var empty=Assert.Single(SqlRollup.Group(Array.Empty<int>(),1,row=>[row]));
+        var empty=Assert.Single(SqlRollup.Group(Array.Empty<int>(),1,row=>row));
         Assert.Equal((byte?)1,SqlRollup.Grouping(empty,0));
         Assert.Empty(empty);
     }

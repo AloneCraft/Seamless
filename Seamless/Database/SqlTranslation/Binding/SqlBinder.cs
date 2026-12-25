@@ -172,7 +172,7 @@ internal sealed partial class SqlBinder(TranslationCatalog catalog,string xmlNam
         }
         SqlTypeDescriptor[] types=[..items.Select(item=>SqlTypeRules.IsNull(item.Expression.Type)?SqlTypeRules.Int:item.Expression.Type)];
         this.Retype(start,[..types]);
-        this.recursiveRelation=new("",cte.ExpressionName.Value,"",CSharpEmitter.TupleType(types,true),[..names.Select((name,index)=>new CatalogColumn(name,$"Item{index+1}",types[index],true))]){InternalValues=true};
+        this.recursiveRelation=new("",cte.ExpressionName.Value,"",CSharpEmitter.TupleType(types),[..names.Select((name,index)=>new CatalogColumn(name,$"Item{index+1}",types[index],true))]){InternalValues=true};
         foreach(var (column,index) in this.recursiveRelation.Columns.Select(static (column,index)=>(column,index))){
             if(SqlTypeRules.IsString(column.Type)){this.derivedLabels[column]=this.Label(start,index);}
         }
@@ -543,11 +543,10 @@ internal sealed partial class SqlBinder(TranslationCatalog catalog,string xmlNam
             if(SqlTypeRules.IsString(type)){this.derivedLabels[column]=this.Label(query,index);}
             columns.Add(column);
         }
-        var identity=RowRepetition.CanMark(query);
-        var relation=new CatalogRelation("",alias,"",CSharpEmitter.TupleType(types,identity),columns){InternalValues=true};
+        var relation=new CatalogRelation("",alias,"",CSharpEmitter.TupleType(types),columns){InternalValues=true};
         var row=new RowBinding(scope,alias,relation);
         scope.Rows.Add(row);
-        return new BoundDerivedFrom(row,query,types,identity);
+        return new BoundDerivedFrom(row,query,types);
     }
     /// <summary>集合演算の左右の列の型を、共通の型へそろえる。一番外側の問い合わせなら、結果の列の照合順序も確かめる。</summary>
     internal BoundQuery Unify(BoundQuery query,bool outermost=true){

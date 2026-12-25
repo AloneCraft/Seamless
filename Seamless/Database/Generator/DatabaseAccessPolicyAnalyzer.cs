@@ -161,7 +161,8 @@ public sealed class DatabaseAccessPolicyAnalyzer:DiagnosticAnalyzer{
                 ("Seamless.Database.SqlServer.Functions.SqlProjection" or "Seamless.Database.SqlServer.Functions.XmlFunctions","ProjectRows","rows" or "projection") or
                 ("Seamless.Database.SqlServer.Functions.SqlRecursiveCte","Project","anchor" or "step" or "project") or
                 ("Seamless.Database.SqlServer.Functions.SqlRecursiveCte","CrossJoin","left" or "right") or
-                ("Seamless.Database.ResultSet",".ctor","Rows") or
+                ("Seamless.Database.ResultSet" or "Seamless.Database.ResultSet`1",".ctor","Rows") or
+                ("Seamless.Database.ResultSet","Of","rows") or
                 // 手続きの窓口は、同じ取引の中でその場で読み終える。読む手段を後へ残さない。
                 ("Seamless.Database.IProcedureOutput","Write","result") or
                 ("Seamless.Database.IProcedureExecution","Assign","rows" or "result" or "assign") or

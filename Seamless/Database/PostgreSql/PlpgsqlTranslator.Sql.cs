@@ -39,7 +39,7 @@ internal sealed partial class PlpgsqlTranslator{
         }
         var binder=this.Binder(text,keepsOrder:true);
         var source=this.Bound(binder,sql.Text,()=>binder.Source(query));
-        var rows=this.emitter.ScalarAssignmentRows(source,inPlace:true);
+        var rows=this.emitter.ReadAssignmentRows(source);
         rows=sql.IsStrict?$"{Support}Single({Taken(rows,2)})":isSorted?Taken(rows,1):$"{Support}First({Fetched(rows)})";
         var row=this.emitter.Variable("row");
         var (store,clear,record,shape)=this.Store(sql.Targets!,sql.Start,row,binder,source);
@@ -51,7 +51,7 @@ internal sealed partial class PlpgsqlTranslator{
     private void Perform(PgSyntax text,PlPiece piece){
         var binder=this.Binder(text,keepsOrder:true);
         var source=this.Bound(binder,piece,()=>binder.Source(text.Query()));
-        this.Counted($"{Support}Count({Fetched(this.emitter.ScalarAssignmentRows(source,inPlace:true))})");
+        this.Counted($"{Support}Count({Fetched(this.emitter.ReadAssignmentRows(source))})");
     }
 
     // ---- 書き込み ----
@@ -79,7 +79,7 @@ internal sealed partial class PlpgsqlTranslator{
         return(column,this.ColumnType(column,sql.Start));
     }
     // 列に入れる値。目録の型と違うときだけ、その型にする。
-    private string Stored(BoundExpression value,CatalogColumn column)=>this.emitter.VariableResult(ForColumn(value,column));
+    private string Stored(BoundExpression value,CatalogColumn column)=>CSharpEmitter.Typed(this.emitter.VariableResult(ForColumn(value,column)),CSharpEmitter.OutputType(column.Type));
     private static BoundExpression ForColumn(BoundExpression value,CatalogColumn column)=>value.Type==column.Type?value:new BoundConvert(value,column.Type,-1);
 
     private void Insert(PlSql sql,PgSyntax text,Pg.InsertStmt insert){
@@ -95,7 +95,7 @@ internal sealed partial class PlpgsqlTranslator{
         if(insert.SelectStmt is null){
             // DEFAULT VALUES。
             written=[];
-            rows="[[]]";
+            rows=$"[{CSharpEmitter.RowValue([])}]";
         }else if(values.Length>0){
             if(values.Any(row=>row.Count>names.Length||row.Count!=values[0].Count)||insert.Cols.Count>0&&values[0].Count!=names.Length){throw this.Unsupported(sql.Start,"INSERT の列と値の数が違います。");}
             names=names[..values[0].Count];
@@ -105,8 +105,8 @@ internal sealed partial class PlpgsqlTranslator{
             written=[..kept.Select(index=>names[index])];
             var columns=kept.Select(index=>this.WriteColumn(sql,relation,table,names[index])).ToArray();
             var binder=this.Binder(text);
-            rows="["+string.Join(",",values.Select(row=>"["+string.Join(",",kept.Select((index,position)=>
-                this.Stored(this.Bound(binder,sql.Text,()=>binder.Routine(null,row[index],columns[position].Type)),columns[position].Column)))+"]"))+"]";
+            rows="["+string.Join(",",values.Select(row=>CSharpEmitter.RowValue([..kept.Select((index,position)=>
+                this.Stored(this.Bound(binder,sql.Text,()=>binder.Routine(null,row[index],columns[position].Type)),columns[position].Column))])))+"]";
         }else{
             var binder=this.Binder(text,keepsOrder:true);
             var source=this.Bound(binder,sql.Text,()=>binder.Source(insert.SelectStmt.SelectStmt));
@@ -119,7 +119,7 @@ internal sealed partial class PlpgsqlTranslator{
                 var code=types.Count==1?row:string.Create(CultureInfo.InvariantCulture,$"{row}.Item{index+1}");
                 return this.Stored(binder.Cast(new(new BoundLiteral(code,types[index].Descriptor),types[index]),type,-1).Expression,column);
             }).ToArray();
-            rows=$"global::System.Linq.Enumerable.Select({this.emitter.ScalarAssignmentRows(source)},{row}=>new object?[]{{{string.Join(",",items)}}})";
+            rows=$"global::System.Linq.Enumerable.Select({this.emitter.ScalarAssignmentRows(source)},{row}=>{CSharpEmitter.RowValue(items)})";
         }
         if(written.Distinct(StringComparer.Ordinal).Count()!=written.Count){throw this.Unsupported(sql.Start,"同じ列に、2回書き込んでいます。");}
         foreach(var issue in this.database!.ImportIssues.Where(issue=>issue.Code=="POSTGRESQL_DEFAULT"&&issue.Schema==relation.Schema&&issue.Name==relation.Name&&!written.Contains(issue.Column!))){

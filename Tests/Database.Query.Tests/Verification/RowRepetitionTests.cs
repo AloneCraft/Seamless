@@ -115,8 +115,26 @@ public sealed class RowRepetitionTests(ITestOutputHelper output){
         ("InsertCountInside",null,"PROCEDURE AS BEGIN SET NOCOUNT ON; DECLARE @t TABLE(N int NULL); INSERT @t SELECT d.N+1 FROM (SELECT COUNT(*) AS N FROM dbo.AllCities) d; SELECT N FROM @t; END"),
         ("CursorCount",null,"PROCEDURE AS BEGIN SET NOCOUNT ON; DECLARE @v int,@n int=0; DECLARE c CURSOR LOCAL STATIC FOR SELECT COUNT(*) FROM dbo.AllCities; OPEN c; FETCH NEXT FROM c INTO @v; WHILE @@FETCH_STATUS=0 BEGIN SET @n=@n+@v; FETCH NEXT FROM c INTO @v; END; CLOSE c; DEALLOCATE c; SELECT @n AS N; END"),
         ("CursorRepeated",null,"PROCEDURE AS BEGIN SET NOCOUNT ON; DECLARE @v int,@n int=0; DECLARE c CURSOR LOCAL STATIC FOR SELECT LEN(City) FROM dbo.AllCities WHERE City IS NOT NULL; OPEN c; FETCH NEXT FROM c INTO @v; WHILE @@FETCH_STATUS=0 BEGIN SET @n=@n+@v; FETCH NEXT FROM c INTO @v; END; CLOSE c; DEALLOCATE c; SELECT @n AS N; END"),
+        // 行ごとの式の中でほかの表を読む結合。その場で読む行も、公開前の検査に通ること。
+        ("InsertCross",null,"PROCEDURE AS BEGIN SET NOCOUNT ON; DECLARE @t TABLE(A int NULL,City nvarchar(20) NULL); INSERT @t SELECT p.A,a.City FROM dbo.Pairs p CROSS JOIN dbo.AllCities a; SELECT City,A FROM @t; END"),
+        ("InsertCrossOne",null,"PROCEDURE AS BEGIN SET NOCOUNT ON; DECLARE @t TABLE(A int NULL); INSERT @t SELECT p.A FROM dbo.Pairs p CROSS JOIN dbo.Orders o; SELECT A FROM @t; END"),
+        ("InsertCrossTemporary",null,"PROCEDURE AS BEGIN SET NOCOUNT ON; CREATE TABLE #t(A int NULL,B int NULL); INSERT #t SELECT p.A,o.Id FROM dbo.Pairs p CROSS JOIN dbo.Orders o; SELECT A,B FROM #t; DROP TABLE #t; END"),
+        ("InsertUnequal",null,"PROCEDURE AS BEGIN SET NOCOUNT ON; DECLARE @t TABLE(A int NULL,B int NULL); INSERT @t SELECT p.A,o.Id FROM dbo.Pairs p JOIN dbo.Orders o ON o.CustomerId>p.A; SELECT A,B FROM @t; END"),
+        ("InsertCrossAll",null,"PROCEDURE AS BEGIN SET NOCOUNT ON; DECLARE @t TABLE(A int NULL,B int NULL); INSERT @t SELECT p.A,o.Id FROM dbo.Pairs p CROSS JOIN dbo.Orders o UNION ALL SELECT p.B,p.A FROM dbo.Pairs p; SELECT A,B FROM @t; END"),
+        ("InsertCrossTop",null,"PROCEDURE AS BEGIN SET NOCOUNT ON; DECLARE @t TABLE(A int NULL); INSERT @t SELECT TOP(4) p.A FROM dbo.Pairs p CROSS JOIN dbo.Orders o ORDER BY p.A DESC,o.Id; SELECT A FROM @t; END"),
+        ("InsertCrossNine",null,"PROCEDURE AS BEGIN SET NOCOUNT ON; DECLARE @t TABLE(A int NULL,B int NULL,C int NULL,D int NULL,E int NULL,F int NULL,G int NULL,H int NULL,I nvarchar(20) NULL); INSERT @t SELECT p.A,p.B,p.N,p.A+1,p.B+1,p.N+1,o.Id,o.CustomerId,o.City FROM dbo.Pairs p CROSS JOIN dbo.Orders o; SELECT I,H,G,F,E,D,C,B,A FROM @t; END"),
+        ("JoinOneColumn",null,"PROCEDURE AS BEGIN SET NOCOUNT ON; DECLARE @t TABLE(A int NULL); INSERT @t SELECT A FROM dbo.Pairs; SELECT o.City,t.A FROM dbo.Orders o JOIN @t t ON t.A=o.CustomerId; SELECT t.A,u.A AS B FROM @t t CROSS JOIN @t u; SELECT t.A,COUNT(*) AS N FROM @t t WHERE t.A>0 GROUP BY t.A; END"),
+        ("CursorCross",null,"PROCEDURE AS BEGIN SET NOCOUNT ON; DECLARE @v int,@w int,@n int=0; DECLARE c CURSOR LOCAL STATIC FOR SELECT p.A,o.Id FROM dbo.Pairs p CROSS JOIN dbo.Orders o; OPEN c; FETCH NEXT FROM c INTO @v,@w; WHILE @@FETCH_STATUS=0 BEGIN SET @n=@n+@v*@w; FETCH NEXT FROM c INTO @v,@w; END; CLOSE c; DEALLOCATE c; SELECT @n AS N; END"),
+        ("CursorCrossOne",null,"PROCEDURE AS BEGIN SET NOCOUNT ON; DECLARE @v int,@n int=0; DECLARE c CURSOR LOCAL STATIC FOR SELECT p.A FROM dbo.Pairs p CROSS JOIN dbo.Orders o; OPEN c; FETCH NEXT FROM c INTO @v; WHILE @@FETCH_STATUS=0 BEGIN SET @n=@n+@v; FETCH NEXT FROM c INTO @v; END; CLOSE c; DEALLOCATE c; SELECT @n AS N; END"),
+        ("CursorUnequal",null,"PROCEDURE AS BEGIN SET NOCOUNT ON; DECLARE @v int,@w int,@n int=0; DECLARE c CURSOR LOCAL STATIC FOR SELECT p.A,o.Id FROM dbo.Pairs p JOIN dbo.Orders o ON o.CustomerId>p.A; OPEN c; FETCH NEXT FROM c INTO @v,@w; WHILE @@FETCH_STATUS=0 BEGIN SET @n=@n+@v*@w; FETCH NEXT FROM c INTO @v,@w; END; CLOSE c; DEALLOCATE c; SELECT @n AS N; END"),
+        ("CursorCrossSorted",null,"PROCEDURE AS BEGIN SET NOCOUNT ON; DECLARE @v int,@w int,@n int=0; DECLARE c CURSOR LOCAL STATIC FOR SELECT TOP(4) p.A,o.Id FROM dbo.Pairs p CROSS JOIN dbo.Orders o ORDER BY p.N,p.B DESC,o.Id DESC; OPEN c; FETCH NEXT FROM c INTO @v,@w; WHILE @@FETCH_STATUS=0 BEGIN SET @n=@n+@v*@w; FETCH NEXT FROM c INTO @v,@w; END; CLOSE c; DEALLOCATE c; SELECT @n AS N; END"),
+        ("AssignCross",null,"PROCEDURE AS BEGIN SET NOCOUNT ON; DECLARE @n int=0,@m int=0; SELECT @n=MAX(o.Id),@m=SUM(p.A*o.Id) FROM dbo.Pairs p CROSS JOIN dbo.Orders o; SELECT @n AS N,@m AS M; END"),
+        ("CountCross",null,"PROCEDURE AS BEGIN SET NOCOUNT ON; DECLARE @n int=0,@m int=0; SELECT @n=COUNT(*),@m=MIN(o.Id) FROM dbo.Pairs p CROSS JOIN dbo.Orders o; SELECT @n AS N,@m AS M; END"),
+        ("CountUnequal",null,"VIEW AS SELECT COUNT(*) AS N,COUNT_BIG(*) AS B,MAX(o.Id) AS M FROM dbo.Pairs p JOIN dbo.Orders o ON o.CustomerId>p.A"),
+        ("SumCross",null,"FUNCTION (@id int) RETURNS int AS BEGIN DECLARE @n int; SELECT @n=SUM(p.A*o.Id) FROM dbo.Pairs p CROSS JOIN dbo.Orders o WHERE o.Id>@id; RETURN @n; END"),
+        ("LastCross",null,"FUNCTION (@id int) RETURNS int AS BEGIN DECLARE @n int; SELECT @n=p.A-p.A+7 FROM dbo.Pairs p CROSS JOIN dbo.Orders o WHERE o.Id>@id; RETURN @n; END"),
     ];
-    private static readonly string[] functionsOfId=["CountAllDistinctOver","RowsOfOrder","GroupsOver","CitiesOf","GroupCounts","CountOver","DistinctInside","Collected"];
+    private static readonly string[] functionsOfId=["SumCross","LastCross","CountAllDistinctOver","RowsOfOrder","GroupsOver","CitiesOf","GroupCounts","CountOver","DistinctInside","Collected"];
 
     private static CrossTable[] Tables()=>[..CrossProductFiles.Tables().Where(static table=>table.Name is "Customers" or "Orders" or "Work" or "Journal"),
         new("Pairs",["A","B"],[new("A","int","int"),new("B","int","int"),new("N","int","int",Nullable:true)],[["1","1","7"],["1","2","7"],["2","1",null]])];
@@ -140,8 +158,9 @@ public sealed class RowRepetitionTests(ITestOutputHelper output){
         var refused=generated.Compatibility.Where(static issue=>issue.Code is not("PROCEDURE_STOPS_ON_ERROR" or "PROCEDURE_UNORDERED_CURSOR")&&definitions.Any(item=>item.Name==issue.Name)).Select(static issue=>$"{issue.Name} {issue.Code} {issue.Difference}").ToArray();
         output.WriteLine(string.Join("\n",refused));
         Assert.Empty(refused);
-        // ProjectRows は、GROUP BY の無い集約の1行を、その場で読むときだけ使う。
-        Assert.DoesNotContain("ProjectRows",text.Replace("SqlProjection.ProjectRows(global::Seamless.Linq.Set.Of(0)",""));
+        Assert.DoesNotContain("ProjectRows",text);
+        // 行の型は、どこでも列の型で書く。
+        Assert.DoesNotMatch(@"\bobject\b",text);
         using var csharp=new CrossProductCSharp(generated.Files,Tables());
         var problems=new List<string>();
         problems.AddRange(await AnalyzerProblems(generated.Files));
@@ -192,7 +211,7 @@ public sealed class RowRepetitionTests(ITestOutputHelper output){
     }
     // 行の順番は問わず、重なりの数を比べる。
     private static CrossAnswer AnyOrder(CrossAnswer answer)=>answer with{
-        OpenTransactions=null,Tables=null,Returned=null,Results=[..answer.Results!.Select(static set=>set with{Ordered=false})]
+        OpenTransactions=null,Tables=null,Returned=null,Results=answer.Results is null?null:[..answer.Results.Select(static set=>set with{Ordered=false})]
     };
 
     /// <summary>SQL Server なしで、証明できる4つの形とできない形の、戻り値の型と行を確かめる。</summary>

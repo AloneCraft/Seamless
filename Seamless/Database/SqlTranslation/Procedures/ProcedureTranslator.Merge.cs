@@ -56,12 +56,14 @@ internal sealed partial class ProcedureTranslator{
             var parameters=second is null?first:$"({first},{second})";
             var values=rule.Values.Select((value,index)=>{
                 var stored=this.ForColumn(bound.Items[rule.Start+index].Expression,rule.Columns[index],value);
-                return SqlTypeRules.IsNull(stored.Type)?"null":this.emitter.MergeValue(stored,bound,first,second);
+                var code=SqlTypeRules.IsNull(stored.Type)?"null":this.emitter.MergeValue(stored,bound,first,second);
+                // 足す行は値の組なので、値の型も書く。
+                return rule.Action is InsertMergeAction?CSharpEmitter.Typed(code,SqlTypeRules.IsNull(stored.Type)?"int?":CSharpEmitter.OutputType(stored.Type)):code;
             }).ToArray();
             code.Append($".{rule.Method}({(rule.Test<0?"":$"{parameters}=>{this.emitter.MergeTest(Test(bound,rule.Test),bound,first,second)}")})");
             code.Append(rule.Action switch{
                 UpdateMergeAction=>$".Update({string.Join(",",rule.Columns.Select((column,index)=>$"(nameof({relation.RowType}.{column.CSharpName}),{parameters}=>{values[index]})"))})",
-                InsertMergeAction=>$".Insert([{string.Join(",",rule.Columns.Select(static column=>CSharpNames.String(column.Name)))}],{parameters}=>[{string.Join(",",values)}])",
+                InsertMergeAction=>$".Insert([{string.Join(",",rule.Columns.Select(static column=>CSharpNames.String(column.Name)))}],{parameters}=>{CSharpEmitter.RowValue(values)})",
                 _=>".Delete()"
             });
         }
