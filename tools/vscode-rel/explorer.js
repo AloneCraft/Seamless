@@ -181,7 +181,8 @@ class SeamlessDbExplorerProvider {
                     view: item.kind === 'Table' ? '表' : '対象', args: { 名: name, id: item.id, 種類: item.kind }
                 };
             }),
-            ...functions.items.map(item => ({
+            // DB の中の関数(origin が 0)は、上の物の一覧にもう出ている。別に登録した関数だけを足す。
+            ...functions.items.filter(item => item.target.origin !== 0).map(item => ({
                 ...node, label: item.name + '()', icon: 'symbol-method', contextValue: 'seamlessFunction', view: '関数', args: { 名: item.name, target: item.target }
             }))
         ];

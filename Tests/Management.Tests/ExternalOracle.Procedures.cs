@@ -103,6 +103,13 @@ public sealed partial class ExternalOracle{
         ("averaged","(p_customer NUMBER,p_average OUT NUMBER,p_highest OUT NUMBER) IS BEGIN SELECT ROUND(AVG(total),2),MAX(total) INTO p_average,p_highest FROM orders WHERE customer=p_customer AND id<100; END;",["1,@,@","77,@,@"]),
         ("graded","(p_total orders.total%TYPE,p_grade OUT VARCHAR2) IS BEGIN p_grade:=CASE WHEN p_total>=100 THEN 'A' WHEN p_total>=10 THEN 'B' ELSE 'C' END; END;",["100,@","10,@","NULL,@"]),
         ("dated","(p_from DATE,p_days NUMBER,p_count OUT NUMBER) IS v_to DATE; BEGIN v_to:=p_from+ROUND(p_days); SELECT COUNT(*) INTO p_count FROM orders WHERE at>=p_from AND at<v_to; UPDATE orders SET at=v_to WHERE id=5; END;",["DATE'2024-02-01',29,@"]),
+        ("deposited","(p_id NUMBER,p_amount NUMBER,p_balance OUT NUMBER) IS BEGIN IF p_amount<=0 THEN RAISE_APPLICATION_ERROR(-20005,'not positive'); END IF; UPDATE customers SET balance=balance+p_amount WHERE id=p_id; IF SQL%ROWCOUNT=0 THEN RAISE NO_DATA_FOUND; END IF; SELECT balance-p_amount INTO p_balance FROM customers WHERE id=p_id; INSERT INTO logs(what,amount) VALUES('deposit',p_amount-0.0005); END;",["1,12.345,@","1,0,@","77,1,@","2,99999999.99,@","3,NULL,@"]),
+        ("withdrawn","(p_id NUMBER,p_amount NUMBER) IS v_left NUMBER; BEGIN SELECT balance-p_amount INTO v_left FROM customers WHERE id=p_id; IF v_left<0 THEN RAISE_APPLICATION_ERROR(-20006,'too little'); END IF; UPDATE customers SET balance=v_left WHERE id=p_id; END;",["1,0.5","1,100000"]),
+        ("fine_digits","(p_one NUMBER,p_two NUMBER,p_sum OUT NUMBER,p_rest OUT NUMBER) IS BEGIN p_sum:=p_one+p_two; p_rest:=MOD(p_sum,0.7)-p_one; END;",["0.1234567890123456789,2,@,@","1234567890.123456789,-0.000000001,@,@"]),
+        ("summed_up","(p_step NUMBER,p_total OUT NUMBER) IS v NUMBER:=0; BEGIN FOR r IN (SELECT total FROM orders WHERE id<100 ORDER BY id) LOOP v:=v+NVL(r.total,0)-p_step; END LOOP; p_total:=v; END;",["0.125,@","-3,@"]),
+        ("totals_moved","(p_add NUMBER,p_total OUT NUMBER,p_average OUT NUMBER) IS BEGIN SELECT SUM(total+p_add),ROUND(AVG(total-p_add),2) INTO p_total,p_average FROM orders WHERE id<100; END;",["0.001,@,@","NULL,@,@"]),
+        ("shared_out","(p_amount NUMBER,p_parts NUMBER) IS v_each NUMBER(10,2); v_done NUMBER:=0; BEGIN v_each:=TRUNC(p_amount/p_parts,2); FOR i IN 1..p_parts LOOP IF i=p_parts THEN v_each:=p_amount-v_done; END IF; INSERT INTO logs(what,amount) VALUES('part '||i,v_each); v_done:=v_done+v_each; END LOOP; END;",["100,3","0.05,4","1,0"]),
+        ("moved_both","(p IN OUT NUMBER,p_by NUMBER) IS BEGIN p:=p-p_by; p:=p/8; END;",["@10.5,0.1","@NULL,1"]),
     ];
     private static readonly (string Name,string Sql,string Reason)[] refusedProcedures=[
         ("bad_dynamic","IS BEGIN EXECUTE IMMEDIATE 'DELETE FROM logs'; END;","EXECUTE IMMEDIATE"),
@@ -119,7 +126,7 @@ public sealed partial class ExternalOracle{
         ("bad_caught_call","IS BEGIN BEGIN add_log('x'); EXCEPTION WHEN OTHERS THEN NULL; END; END;","ADD_LOG"),
         ("bad_commit_call","IS BEGIN DELETE FROM logs; kept_work(1); END;","確定"),
         ("bad_value_error","IS v NUMBER(2); BEGIN v:=1; EXCEPTION WHEN VALUE_ERROR THEN NULL; END;","VALUE_ERROR"),
-        ("bad_unsized","(p NUMBER) IS BEGIN UPDATE customers SET balance=balance+p; END;","桁"),
+        ("bad_unsized","(p NUMBER) IS BEGIN UPDATE customers SET balance=balance*p; END;","掛けて"),
         ("bad_bulk","IS TYPE t IS TABLE OF NUMBER; v t; BEGIN SELECT id BULK COLLECT INTO v FROM customers; END;","宣言"),
         ("bad_update_of","IS CURSOR c IS SELECT id FROM customers FOR UPDATE; BEGIN FOR r IN c LOOP UPDATE customers SET balance=0 WHERE CURRENT OF c; END LOOP; END;","FOR UPDATE"),
         ("bad_two_opens","(p OUT SYS_REFCURSOR) IS BEGIN OPEN p FOR SELECT 1 n FROM dual; OPEN p FOR SELECT 2 n FROM dual; END;","2回"),

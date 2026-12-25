@@ -170,6 +170,8 @@ public sealed partial class ExternalOracle{
         ("grouped_join_both","SELECT c.city||'-'||RTRIM(c.code) k,COUNT(*) n FROM customers c LEFT JOIN orders o ON o.customer=c.id GROUP BY c.city||'-'||RTRIM(c.code)"),
         ("grouped_case","SELECT CASE WHEN qty>0 THEN 'p' ELSE 'm' END k,COUNT(*) n FROM orders GROUP BY CASE WHEN qty>0 THEN 'p' ELSE 'm' END"),
         ("grouped_shares","SELECT t.customer,ROUND(t.st/a.st*100,2) p,ROUND(100*t.st/a.st,1) q FROM (SELECT customer,SUM(total) st FROM orders GROUP BY customer) t CROSS JOIN (SELECT SUM(total) st FROM orders) a"),
+        ("grouped_scalar","SELECT customer,(SELECT COUNT(*) FROM customers) p FROM orders GROUP BY customer"),
+        ("grouped_related","SELECT o.customer,COUNT(*) n,(SELECT c.city FROM customers c WHERE c.id=o.customer) w,SUM(o.total) t FROM orders o GROUP BY o.customer"),
         ("grouped_char","SELECT code,COUNT(*) n FROM customers GROUP BY code"),
         ("conditional_sums","SELECT SUM(CASE WHEN qty>0 THEN total ELSE 0 END) a,SUM(DECODE(customer,1,1,0)) b,COUNT(CASE WHEN qty>0 THEN 1 END) c FROM orders"),
         ("distinct_rows","SELECT DISTINCT city,parent FROM customers"),
@@ -276,7 +278,6 @@ public sealed partial class ExternalOracle{
         ("bad_moment_cast","SELECT CAST(taken AS TIMESTAMP(0)) a FROM orders","TIMESTAMP への CAST"),
         ("bad_hours","SELECT TRUNC((taken-TRUNC(taken))*1440) a FROM orders","計算の誤差"),
         ("bad_char_joined","SELECT t.k||'!' a FROM customers c LEFT JOIN (SELECT customer,'has' k FROM orders) t ON t.customer=c.id","空白を埋めた値"),
-        ("bad_grouped_scalar","SELECT customer,(SELECT COUNT(*) FROM customers) p FROM orders GROUP BY customer","GROUP BY"),
         ("bad_concat_plus","SELECT id||'-'||qty+1 a FROM orders","文字を数"),
         ("bad_divided_twice","SELECT ROUND(total/(qty/3),2) a FROM orders","ROUND"),
         ("bad_on_bad","SELECT * FROM bad_average","BAD_AVERAGE"),
@@ -289,6 +290,27 @@ public sealed partial class ExternalOracle{
     [ExternalOracleFact]public Task ImportedNumberViewsGiveTheAnswersOfOracle()=>this.CompareViews(numberViews,refusedViews[(refusedViews.Length/2)..]);
     [ExternalOracleFact]public Task ImportedJoinedViewsGiveTheAnswersOfOracle()=>this.CompareViews(joinedViews,[]);
     [ExternalOracleFact]public Task ImportedUsualViewsGiveTheAnswersOfOracle()=>this.CompareViews(usualViews,[]);
+    /// <summary>今の時刻を読むビューは、読むたびに、その時の時刻を返す。</summary>
+    [ExternalOracleFact]public async Task ImportedClocksKeepMoving(){
+        await using var server=await Origin.CreateAsync("CREATE TABLE marks(id NUMBER(4) PRIMARY KEY)","INSERT INTO marks VALUES(1)","CREATE VIEW moments AS SELECT id,SYSDATE seen FROM marks",
+            "CREATE VIEW later AS SELECT id,seen+1 seen FROM moments");
+        using var imported=await Imported.CreateAsync(server);
+        Assert.DoesNotContain(imported.Issues,Imported.IsRefusal);
+        foreach(var view in new[]{"MOMENTS","LATER"}){
+            var last=DateTime.MinValue;
+            for(var turn=0;turn<3;turn++){
+                // Oracle の SYSDATE は、秒より下を持たない。
+                var before=DateTime.Now.AddSeconds(-1);
+                var row=imported.Run("SELECT SEEN FROM dbo."+view).Split('\n')[1];
+                output.WriteLine($"{view} C# {row}  Oracle {(await server.RunAsync("SELECT seen FROM "+view)).Split('\n')[1]}");
+                var seen=DateTime.Parse(row,CultureInfo.InvariantCulture).AddDays(view=="LATER"?-1:0);
+                Assert.InRange(seen,before,DateTime.Now);
+                Assert.True(seen>last,$"{view} の時刻が進みません。{last:O} {seen:O}");
+                last=seen;
+                await Task.Delay(1100);
+            }
+        }
+    }
     private async Task CompareViews((string Name,string Sql)[] chosen,(string Name,string Sql,string Reason)[] refused){
         // ビューが読むビューを、先に作る。
         var all=new List<(string Name,string Sql)>();

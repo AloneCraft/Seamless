@@ -117,17 +117,19 @@ internal sealed class PgRules(string text,IReadOnlyList<ColumnCatalog> columns){
             throw this.Unsupported(-1,"真偽値の計算列は、NULL になれる列の IS NOT NULL だけを変換できます。");
         }
         if(type is{Kind:DatabaseTypeKind.String,RuntimeType:null}){return this.Joined(node,type);}
-        if(type is not{RuntimeType:null,Kind:DatabaseTypeKind.Int32 or DatabaseTypeKind.Int64 or DatabaseTypeKind.Decimal}){throw this.Unsupported(-1,"この型の計算列は、まだ変換できません。");}
+        if(type is not{RuntimeType:null,Kind:DatabaseTypeKind.Int16 or DatabaseTypeKind.Int32 or DatabaseTypeKind.Int64 or DatabaseTypeKind.Decimal}){throw this.Unsupported(-1,"この型の計算列は、まだ変換できません。");}
         var (value,kind,scale,digits)=this.Arithmetic(node);
         if(type.Kind==DatabaseTypeKind.Decimal){
             if(kind==Kind.Number&&scale>type.Scale){throw this.Unsupported(-1,$"式の小数の桁({scale})が列の桁({type.Scale})より多く、丸めが要ります。");}
             mayOverflow=digits>type.Precision-type.Scale;
-        }else if(kind!=Kind.Integer||type.Kind==DatabaseTypeKind.Int32&&digits>10){throw this.Unsupported(-1,"式の型と列の型が違い、丸めや範囲の確かめが要ります。");}
+        }else if(kind!=Kind.Integer||digits>Digits(type)){throw this.Unsupported(-1,"式の型と列の型が違い、丸めや範囲の確かめが要ります。");}
         if(value.Operation==SqlConstraintOperation.Column||!value.CanApplyComputed(this.names)){throw this.Unsupported(-1,"変換できない式です。");}
         return value;
 
         static SqlServerConstraintExpression Bit(int value)=>new(SqlConstraintOperation.ConvertBit,Left:new(SqlConstraintOperation.Int32,Integer:value));
     }
+    // 整数の型の桁。大きいほど広い型。
+    private static int Digits(DatabaseType type)=>type.Kind==DatabaseTypeKind.Int64?19:type.Kind==DatabaseTypeKind.Int32?10:5;
     // 足し算、引き算、掛け算。小数の桁と、整数の部分がとりうる桁も返す。
     private (SqlServerConstraintExpression Value,Kind Kind,int Scale,int Digits) Arithmetic(Pg.Node node){
         if(node.AExpr is{Kind:Pg.A_Expr_Kind.AexprOp,Lexpr:{} first,Rexpr:{} second,Name:[{String.Sval:"+" or "-" or "*"}]} expression){
@@ -146,7 +148,7 @@ internal sealed class PgRules(string text,IReadOnlyList<ColumnCatalog> columns){
         if(node.TypeCast is{TypeName:{} name,Arg:{AConst:null} inner}&&TypeName(name) is("numeric",false)){return this.Arithmetic(inner) with{Kind=Kind.Number};}
         var operand=node.AExpr is{Lexpr:not null}?default:this.Operand(node);
         if(operand.Column is{Type:var type}){
-            if(operand.Kind==Kind.Integer&&type.Kind is DatabaseTypeKind.Int32 or DatabaseTypeKind.Int64){return(operand.Value,Kind.Integer,0,Digits(type));}
+            if(operand.Kind==Kind.Integer&&type.Kind is DatabaseTypeKind.Int16 or DatabaseTypeKind.Int32 or DatabaseTypeKind.Int64){return(operand.Value,Kind.Integer,0,Digits(type));}
             if(operand.Kind==Kind.Number){return(operand.Value,Kind.Number,type.Scale??0,(type.Precision??0)-(type.Scale??0));}
         }else if(operand.Kind is Kind.Integer or Kind.Number&&operand.Value.TryExactDecimal(out var number)){
             var literal=operand.Value.Operation==SqlConstraintOperation.Negate?operand.Value.Left!:operand.Value;
@@ -154,8 +156,6 @@ internal sealed class PgRules(string text,IReadOnlyList<ColumnCatalog> columns){
             return(operand.Value,operand.Kind,scale,operand.Kind==Kind.Integer?number is>=int.MinValue and<=int.MaxValue?10:19:decimal.Truncate(Math.Abs(number)).ToString(CultureInfo.InvariantCulture).Length);
         }
         throw this.Unsupported(-1,"整数と numeric の列と定数の、足し算、引き算、掛け算のほかの計算です。");
-
-        static int Digits(DatabaseType type)=>type.Kind==DatabaseTypeKind.Int64?19:type.Kind==DatabaseTypeKind.Int32?10:5;
     }
     // 文字をつなぐ式。C# の側は NULL を空の文字と見なすので、NULL にならない部品だけを通す。
     private SqlServerConstraintExpression Joined(Pg.Node node,DatabaseType type){

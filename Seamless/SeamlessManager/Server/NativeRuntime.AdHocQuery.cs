@@ -90,7 +90,7 @@ internal sealed partial class NativeRuntime{
         var (expressionOnly,expressionStatement,syntaxDiagnostics)=ParseAdHocSyntax(inputCode);
         if(syntaxDiagnostics.Length!=0){return new(syntaxDiagnostics,null);}
         var prefix="using System;using System.Linq;using System.Collections.Generic;";
-        if(!request.IsRelational&&entry.Namespace is{} ns){prefix="global using "+EscapeQualifiedName(ns)+";"+prefix;}
+        if(!request.IsRelational){prefix=string.Concat(QueryNamespaces(entry).Select(static name=>"global using "+EscapeQualifiedName(name)+";"))+prefix;}
         var parameters=SourceTypeName(reader)+" q,global::System.Threading.CancellationToken cancellation";
         prefix+="namespace SeamlessAdHoc {";
         string suffix;
@@ -390,6 +390,11 @@ internal sealed partial class NativeRuntime{
         }
     }
 
+    // DB の名前空間と、読み取り口を受け取るビューや関数が置かれた名前空間。取り込んだ DB は、ビューと関数を別の名前空間に持つ。
+    private static IEnumerable<string> QueryNamespaces(Type entry)=>entry.Assembly.GetTypes().Where(type=>type is{IsPublic:true,IsAbstract:true,IsSealed:true}
+        &&type.GetMethods(BindingFlags.Public|BindingFlags.Static|BindingFlags.DeclaredOnly).Any(method=>method.GetParameters() is [var first,..]
+            &&first.ParameterType is{IsInterface:true,Name:"IReader"} reader&&reader.Assembly==entry.Assembly))
+        .Select(static type=>type.Namespace).Prepend(entry.Namespace).OfType<string>().Distinct(StringComparer.Ordinal);
     private static string EscapeQualifiedName(string name)=>string.Join(".",name.Split('.').Select(part=>"@"+part));
     private static string SourceTypeName(Type type)=>"global::"+EscapeQualifiedName(type.FullName!.Replace('+','.'));
 
