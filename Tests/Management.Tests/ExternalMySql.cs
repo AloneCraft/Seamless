@@ -500,7 +500,7 @@ public sealed class ExternalMySqlDefinitions(ITestOutputHelper output){
             this.routines=[..catalog.Schemas.SelectMany(static schema=>schema.Routines)];
             var configuration=new DirectoryInfo(AppContext.BaseDirectory).Name;
             var generator=Environment.GetEnvironmentVariable("SEAMLESS_TEST_GENERATOR_ASSEMBLY")??Path.GetFullPath(Path.Combine(AppContext.BaseDirectory,"..","..","Generator",configuration,"Seamless.Database.Generator.dll"));
-            var compiler=new GeneratedAssemblyBuilder(new(Path.Combine(this.root,"generated"),Path.Combine(this.root,"cache"),Environment.GetEnvironmentVariable("DOTNET_HOST_PATH")??"dotnet",generator,[..GeneratedAssemblyBuilder.RuntimeReferences()]));
+            var compiler=new GeneratedAssemblyBuilder(new(Path.Combine(this.root,"generated"),Path.Combine(this.root,"cache"),Environment.GetEnvironmentVariable("DOTNET_HOST_PATH")??Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles),"dotnet","dotnet.exe"),generator,[..GeneratedAssemblyBuilder.RuntimeReferences()]));
             var gateway=this.Own(await GatewayDatabaseHost.OpenAsync(Path.Combine(this.root,"data"),compiler,Seamless.Database.Gateway.Tests.GatewayVersionedTransactions.Options() with{ManagedMemoryLimitBytes=256L<<20},[]));
             this.issuer=await OidcDevelopmentIssuer.StartAsync();
             var tokens=this.Own(new OidcTokenVerifier(this.issuer.Settings));
