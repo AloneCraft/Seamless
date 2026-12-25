@@ -290,12 +290,17 @@ internal sealed partial class MySqlWriter{
                 return;
             case NativeProcedureInsertRows insert:counts=this.Insert(insert);return;
             case NativeProcedureUpdate update:counts=this.Update(update);return;
+            case NativeProcedureMerge merge:counts=this.Merge(merge);return;
             case NativeProcedureDelete delete:{
                 this.TableRow(delete.Schema,delete.Table,delete.Predicate is{} predicate?[predicate]:[]);
                 if(!this.IsOneRow(delete.Schema,delete.Table,delete.Predicate)){this.RefuseSelfReference(delete.Schema,delete.Table);}
                 var copies=new List<(string Copy,string Relation)>();
-                var where=this.Mirror(delete.Schema,delete.Table,this.Where(delete.Predicate),copies);
-                if(!this.IsOneRow(delete.Schema,delete.Table,delete.Predicate)){this.RefuseFunctionRead(delete.Schema,delete.Table);}
+                var where=this.Where(delete.Predicate);
+                if(!this.IsOneRow(delete.Schema,delete.Table,delete.Predicate)&&this.CallsReader(delete.Schema,delete.Table)){
+                    counts=this.Staged(delete.Schema,delete.Table,[new("Delete",[],[]," FROM "+this.Relation(delete.Schema,delete.Table)+" AS q"+where)]);
+                    return;
+                }
+                where=this.Mirror(delete.Schema,delete.Table,where,copies);
                 this.Refill(copies);
                 this.Line("DELETE FROM "+this.Relation(delete.Schema,delete.Table)+(this.ReadsRow(where,"q")?" AS q":"")+where+";");
                 counts=this.AfterWrite();
@@ -531,10 +536,7 @@ internal sealed partial class MySqlWriter{
             return this.AfterWrite();
         }
         if(insert.Rows is not null||insert.Values.Length>1){this.RefuseSelfReference(insert.Schema,insert.Table);}
-        if(this.TableDefinition(insert.Schema,insert.Table)?.Columns.Any(column=>column.IsIdentity&&insert.Columns.Contains(column.Name))==true){
-            // NULL を入れると、MySQL はエラーにしないで、新しい番号を付ける。
-            throw new NotSupportedException("番号を自動で付ける列へ値を書く手続きは、MySQL の形で書けません。 "+insert.Schema+"."+insert.Table);
-        }
+        this.RefuseIdentity(insert.Schema,insert.Table,insert.Columns);
         // 関数は1行ごとに動き、この文がもう足した行を読む。全部の行を作り終えてから足すと、SQL Server と同じく、足す前の行を読む。
         const string buffer="SQL_BUFFER_RESULT ";
         if(insert.Rows is{} rows){
@@ -558,20 +560,23 @@ internal sealed partial class MySqlWriter{
     private Action Update(NativeProcedureUpdate update){
         if(!update.Reads.IsEmpty||update.Output is not null){throw new NotSupportedException("更新前の値を変数や別の表へ入れる UPDATE は、まだ MySQL の形で書けません。");}
         this.TableRow(update.Schema,update.Table,[..update.Values,..update.Predicate is{} predicate?[predicate]:Array.Empty<NativeExpression>()]);
-        if(!this.IsOneRow(update.Schema,update.Table,update.Predicate)){this.RefuseCollidingKeys(update);}
+        var whole=this.IsOneRow(update.Schema,update.Table,update.Predicate);
+        var collides=!whole&&this.CollidesKeys(update);
         var values=update.Columns.Select((column,index)=>(Column:this.Quote(column),Value:this.Stored(update.Values[index],this.Expression(update.Values[index]),this.ColumnType(update.Schema,update.Table,column)))).ToList();
+        var where=this.Where(update.Predicate);
+        // 1行ごとに書くと答えが変わる文は、全部の行の値を先に求める。
+        if(collides||!whole&&this.CallsReader(update.Schema,update.Table)){return Staged();}
         // MySQL は左から順に書き換え、右の式は書き換えた後の値を読む。ほかの式が読む列は、後で書き換える。
         var ordered=new List<(string Column,string Value)>();
         while(values.Count>0){
             var next=values.FindIndex(item=>values.All(other=>other==item||!other.Value.Contains(item.Column,StringComparison.Ordinal)));
-            if(next<0){throw new NotSupportedException("互いに相手の列を読む UPDATE は、MySQL では書き換えた後の値を読んでしまうため書けません。 "+update.Schema+"."+update.Table);}
+            if(next<0){return update.Schema.Length!=0?Staged():throw new NotSupportedException("互いに相手の列を読む UPDATE は、MySQL では書き換えた後の値を読んでしまうため書けません。 "+update.Table);}
             ordered.Add(values[next]);
             values.RemoveAt(next);
         }
         var copies=new List<(string Copy,string Relation)>();
         ordered=[..ordered.Select(item=>(item.Column,this.Mirror(update.Schema,update.Table,item.Value,copies)))];
-        var where=this.Mirror(update.Schema,update.Table,this.Where(update.Predicate),copies);
-        if(!this.IsOneRow(update.Schema,update.Table,update.Predicate)){this.RefuseFunctionRead(update.Schema,update.Table);}
+        where=this.Mirror(update.Schema,update.Table,where,copies);
         this.Refill(copies);
         this.Line(Text(ordered));
         var start=this.body.Count-1;
@@ -583,23 +588,27 @@ internal sealed partial class MySqlWriter{
             this.body.Insert(start,spaces+"SET "+matchedRows+"=0;");
         });
 
+        Action Staged()=>this.Staged(update.Schema,update.Table,[new("Update",update.Columns,[..update.Values.Select((value,index)=>this.Stored(value,this.Expression(value),this.ColumnType(update.Schema,update.Table,update.Columns[index])))],
+            " FROM "+this.Relation(update.Schema,update.Table)+" AS q"+where)]);
         string Text(List<(string Column,string Value)> assignments){
             var list=" SET "+string.Join(",",assignments.Select(static item=>item.Column+"="+item.Value));
             return "UPDATE "+this.Relation(update.Schema,update.Table)+(this.ReadsRow(list+where,"q")?" AS q":"")+list+where+";";
         }
     }
     // MySQL は、一意の制約と外部キーを1行ごとに確かめる。途中だけぶつかる更新は、SQL Server では通るのに、エラーになる。
-    private void RefuseCollidingKeys(NativeProcedureUpdate update){
+    private bool CollidesKeys(NativeProcedureUpdate update){
+        var result=false;
         var table=this.TableDefinition(update.Schema,update.Table);
         for(var index=0;index<update.Columns.Length;index++){
             var column=update.Columns[index];
             if(update.Values[index] is not (NativeConstantExpression or NativeParameterExpression)&&this.source.IsUnique(update.Schema,update.Table,column)){
-                throw new NotSupportedException("一意の列を行ごとに違う値へ変える UPDATE は、途中でぶつかると MySQL ではエラーになるため書けません。 "+update.Table+"."+column);
+                result=update.Schema.Length!=0?true:throw new NotSupportedException("一意の列を行ごとに違う値へ変える UPDATE は、途中でぶつかると MySQL ではエラーになるため書けません。 "+update.Table+"."+column);
             }
             if(table?.ForeignKeys.Any(key=>key.ReferencedSchema==update.Schema&&key.ReferencedTable==update.Table&&key.Columns.Any(pair=>pair.Column==column||pair.ReferencedColumn==column))==true){
                 this.RefuseSelfReference(update.Schema,update.Table);
             }
         }
+        return result;
     }
     /// <summary>列へ入れる値。型の変換と違い、長すぎる文字は切らずに、実行したときのエラーにする。後ろの空白だけは切れる。</summary>
     private string Stored(NativeExpression expression,string text,SqlTypeDescriptor type){
