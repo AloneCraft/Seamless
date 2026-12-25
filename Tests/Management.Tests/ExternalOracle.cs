@@ -30,11 +30,18 @@ public sealed class ExternalOracle{
     }
 
     /// <summary>接続の部品の初めの設定では、通信が暗号化されない。証明書を使う通信のほかは、暗号化を必ず求める。</summary>
-    [Fact]public void EncryptionIsAlwaysRequired(){
-        using var plain=OracleVendor.Connection("Data Source=db1:1521/shop;User Id=writer;Password=p");
-        Assert.Equal("REQUIRED",plain.SqlNetEncryptionClient);
-        using var certified=OracleVendor.Connection("Data Source=tcps://db1:2484/shop;User Id=writer;Password=p");
-        Assert.True(string.IsNullOrEmpty(certified.SqlNetEncryptionClient));
+    [Theory]
+    [InlineData("db1:1521/shop",true)]
+    [InlineData("tcpserver:1521/shop",true)]
+    [InlineData("tcp://db1:1521/tcps",true)]
+    [InlineData("(DESCRIPTION=(ADDRESS=(PROTOCOL=TCP)(HOST=tcps)(PORT=1521))(CONNECT_DATA=(SERVICE_NAME=shop)))",true)]
+    [InlineData("(DESCRIPTION=(ADDRESS=(PROTOCOL=TCPS)(HOST=db1)(PORT=2484))(ADDRESS=(PROTOCOL = tcp)(HOST=db2)(PORT=1521))(CONNECT_DATA=(SERVICE_NAME=shop)))",true)]
+    [InlineData("(DESCRIPTION=(ADDRESS=(PROTOCOL = tcps)(HOST=db1)(PORT=2484))(CONNECT_DATA=(SERVICE_NAME=shop)))",false)]
+    [InlineData("tcps://db1:2484/shop",false)]
+    public void EncryptionIsRequiredWithoutCertificates(string source,bool required){
+        var settings=new OracleConnectionStringBuilder{DataSource=source,UserID="writer",Password="p"};
+        using var connection=OracleVendor.Connection(settings.ConnectionString);
+        Assert.Equal(required,connection.SqlNetEncryptionClient=="REQUIRED");
     }
 
     [Fact]public async Task AnUnreachableServerIsExplained(){

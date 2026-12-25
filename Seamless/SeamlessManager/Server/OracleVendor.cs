@@ -36,9 +36,11 @@ internal sealed partial class OracleVendor:ExternalVendor{
     internal static OracleConnection Connection(string text){
         var builder=new OracleConnectionStringBuilder(text){Pooling=false};
         var connection=new OracleConnection(builder.ConnectionString);
-        if(!builder.DataSource.Contains("TCPS",StringComparison.OrdinalIgnoreCase)){connection.SqlNetEncryptionClient="REQUIRED";}
+        if(!Certified().IsMatch(builder.DataSource)){connection.SqlNetEncryptionClient="REQUIRED";}
         return connection;
     }
+    // どのサーバーへも TCPS でつなぐと書いてある物だけ。サーバーの名前の中の「tcps」や、TCP の混ざった一覧は当たらない。
+    [GeneratedRegex(@"^\s*tcps://|^(?!.*PROTOCOL\s*=\s*TCP\s*\)).*PROTOCOL\s*=\s*TCPS\s*\)",RegexOptions.IgnoreCase|RegexOptions.CultureInvariant|RegexOptions.Singleline)]private static partial Regex Certified();
     private static async Task<OracleConnection> OpenAsync(string text,CancellationToken token){
         var connection=Connection(text);
         try{await connection.OpenAsync(token).ConfigureAwait(false);}

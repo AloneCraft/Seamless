@@ -445,6 +445,9 @@ internal sealed partial class MySqlWriter{
         var type=this.types.Get(value);
         var text=this.Text(value,this.Expression(value,qualifier));
         var wanted=collation is null?this.Collation(type):collation=="DATABASE_DEFAULT"?this.DefaultCollation:collation;
+        var rule=Rule(wanted);
+        // _ が絵文字の半分に合うかは、比べる照合順序で決まる。
+        var halves=SqlTypeRules.IsUnicode(type)&&!SqlCollation.Get(wanted).KeepsSurrogatePairs;
         string match;
         if(pattern is NativeConstantExpression{Value:string constant}){
             // 絵文字などを探す形は、SQL Server の答えを確かめていない。
@@ -475,16 +478,13 @@ internal sealed partial class MySqlWriter{
                 if(last is ' ' or '_'&&constant.Length>0){throw new NotSupportedException("空白か _ で終わる varchar の LIKE は、後ろの空白の扱いが違うため書けません。");}
                 text="RTRIM("+text+")";
             }
-            // _ は UTF-16 の1つ分に合う。
-            if(this.CountsUtf16(type)&&single){
-                text=Support("utf16_units",text);
-            }
+            if(halves&&single){text=Support("utf16_units",text);}
         }else{
             if(ansi||escape is not null){throw new NotSupportedException("定数でない形の varchar の LIKE は、後ろの空白の扱いが違うため書けません。");}
             match=Support("like_pattern",this.Text(pattern,this.Expression(pattern,qualifier)));
-            if(this.CountsUtf16(type)){(text,match)=(Support("utf16_units",text),Support("utf16_units",match));}
+            if(halves){(text,match)=(Support("utf16_units",text),Support("utf16_units",match));}
         }
-        return "("+text+" COLLATE "+Rule(wanted)+" LIKE "+match+" ESCAPE '|')";
+        return "("+text+" COLLATE "+rule+" LIKE "+match+" ESCAPE '|')";
     }
     private static string DatePart(string part)=>part.ToLowerInvariant() switch{
         "yy" or "yyyy" or "year"=>"year","qq" or "q" or "quarter"=>"quarter","mm" or "m" or "month"=>"month","dy" or "y" or "dayofyear"=>"dayofyear","dd" or "d" or "day"=>"day",
