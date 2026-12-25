@@ -122,7 +122,7 @@ internal sealed class PostgreSqlProcedureFlow{
     private static NotSupportedException Nested()=>new("取引の中で、もう一度取引を始める手続きは、PostgreSQL の形で書けません。");
     private bool Run(NativeScalarStatement statement,ref State state){
         switch(statement){
-            case NativeProcedurePosition or NativeProcedureOption or NativeProcedureDeclare:return true;
+            case NativeProcedurePosition or NativeProcedureOption or NativeProcedureDeclare or NativeProcedureWith:return true;
             case NativeScalarSet assignment:
                 this.Use(state,assignment.Value);
                 if(!this.Fits(this.types.Get(assignment.Value),this.types.Variables[assignment.Name])){this.Fail(state);}

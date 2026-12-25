@@ -108,7 +108,9 @@ public sealed class PostgreSqlProcedures(ITestOutputHelper output){
             (Procedure("Transacted",[],Call("InTransaction")),"戻り値 0|Work 4"),
             // 呼び出した先の失敗を受け取ると、書き込みは残らない。
             (Procedure("Failed",[],declareN,Set("n",Constant(1)),new NativeProcedureCatch([Call("AddJournal",Constant(9),Constant(999))],[Set("n",Constant(2))]),Result(n)),"行 '2'"),
-            (Procedure("Passed",[],Call("Returns")),"行 '1'|'x'")
+            (Procedure("Passed",[],Call("Returns")),"行 '1'|'x'"),
+            // 列を書かない INSERT。既定値の無い必須の列があるので、NULL を入れられないエラーになる。
+            (Procedure("Blank",[],new NativeProcedureInsertRows("dbo","Work",[],[],null)),"エラー notNull")
         ];
         await using var server=await this.Create([..called,..items.Select(static item=>item.Definition)]);
         Assert.Empty(server.Failures);

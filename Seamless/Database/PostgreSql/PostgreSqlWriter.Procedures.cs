@@ -228,6 +228,16 @@ internal sealed partial class PostgreSqlWriter{
                 return;
             }
             case NativeProcedureAssignment assignment:counts=this.Assign(assignment);return;
+            case NativeProcedureInsertRows{Columns.IsEmpty:true} insert:
+                this.Line("INSERT INTO "+this.Relation(insert.Schema,insert.Table)+" DEFAULT VALUES;");
+                counts=this.AfterWrite();
+                return;
+            // WITH は、すぐ後の、行を読む文が書く。
+            case NativeProcedureWith:return;
+            case NativeProcedureCursorOpen or NativeProcedureCursorFetch or NativeProcedureCursorClose or NativeProcedureLocal{Statement:NativeProcedureCursorOpen}:
+                throw new NotSupportedException("カーソルを使う手続きは、まだ PostgreSQL の形で書けません。");
+            case NativeProcedureWorkTable or NativeProcedureLocal{Statement:NativeProcedureWorkTable}:
+                throw new NotSupportedException("一時表か表変数を使う手続きは、まだ PostgreSQL の形で書けません。");
             case NativeProcedureInsertRows insert:{
                 var target="INSERT INTO "+this.Relation(insert.Schema,insert.Table)+" ("+this.ColumnList(insert.Columns)+")";
                 var types=insert.Columns.Select(name=>this.ColumnType(insert.Schema,insert.Table,name)).ToArray();
@@ -339,14 +349,15 @@ internal sealed partial class PostgreSqlWriter{
     private string Returned(NativeExpression expression,string text,SqlTypeDescriptor type)=>Exact(this.ConvertValue(expression,text,this.types.Get(expression),type),type);
     /// <summary>行を読む SELECT。types より後ろの値は、並べ替えだけに使う。</summary>
     private string Lines(NativeProcedureRows rows,IReadOnlyList<SqlTypeDescriptor> types,ValueWriter convert){
+        var recursion=rows.Source.RecursiveCte is{} cte?this.Recursion(cte):"";
         this.types.Rows(rows.Source,rows.Items);
-        var (items,from)=this.Rows(rows with{Order=[],Top=null},[]);
+        var (items,from)=this.Rows(rows with{Source=rows.Source with{RecursiveCte=null},Order=[],Top=null},[]);
         var values=types.Select((type,index)=>convert(rows.Items[index],items[index],type)).ToArray();
         var limit=rows.Top is{} top?" LIMIT "+top.ToString(CultureInfo.InvariantCulture):"";
-        if(rows.Order.IsEmpty){return "SELECT "+string.Join(",",values)+from+limit;}
+        if(rows.Order.IsEmpty){return recursion+"SELECT "+string.Join(",",values)+from+limit;}
         var row=this.RowAlias("o");
         var keys=rows.Order.Select(key=>this.SortKey(rows.Items[key.Column],items[key.Column]));
-        return "SELECT "+string.Join(",",values.Select((_,index)=>Name("v",index)))
+        return recursion+"SELECT "+string.Join(",",values.Select((_,index)=>Name("v",index)))
             +" FROM (SELECT "+string.Join(",",values.Select(static (value,index)=>value+" AS "+Name("v",index)).Concat(keys.Select(static (key,index)=>key+" AS "+Name("k",index))))+from+")"+this.As(row)
             +" ORDER BY "+string.Join(",",rows.Order.Select((key,index)=>Name("k",index)+(key.Descending?" DESC":"")+this.NullOrder(key.Descending)))+limit;
 

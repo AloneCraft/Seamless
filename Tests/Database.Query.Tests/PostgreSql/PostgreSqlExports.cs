@@ -110,16 +110,16 @@ public sealed class PostgreSqlExports(ITestOutputHelper output){
     private static string NewName()=>"seamless_export_"+Guid.NewGuid().ToString("N");
     private static DatabaseExportOptions To(string name)=>new(PostgreSqlServer.Administrator,name);
     /// <summary>DB への書き出しと、SQL ファイルを psql で流した DB の両方を確かめる。</summary>
-    private static async Task Both(Published source,Func<PostgreSqlServer,Task> verify){
+    private static async Task Both(Published source,Func<PostgreSqlServer,Task> verify,params string[] excluded){
         await using(var target=PostgreSqlServer.Open(NewName())){
-            var counts=await ExportAsync(source.Database,source.Catalog,To(target.Name),null,null,default);
+            var counts=await ExportAsync(source.Database,source.Catalog,To(target.Name) with{ExcludedViews=excluded},null,null,default);
             Assert.Equal(source.Catalog.Tables.Count,counts.Count);
             await verify(target);
         }
         var file=Path.Combine(Path.GetTempPath(),NewName()+".sql");
         await using var restored=PostgreSqlServer.Open(NewName());
         try{
-            await WriteScriptAsync(source.Database,source.Catalog,file,new("",restored.Name),null,null,default);
+            await WriteScriptAsync(source.Database,source.Catalog,file,new("",restored.Name){ExcludedViews=excluded},null,null,default);
             await restored.Run($"CREATE DATABASE \"{restored.Name}\" TEMPLATE template0 ENCODING 'UTF8' LOCALE 'C'",administrator:true);
             await restored.Run(await File.ReadAllTextAsync(file));
         }finally{File.Delete(file);}
@@ -537,6 +537,44 @@ public sealed class PostgreSqlExports(ITestOutputHelper output){
                 Assert.Contains("Number 530",error.Message,StringComparison.Ordinal);
             }
         });
+    }
+    /// <summary>文を続けて書く手続きの中の再帰。カーソルと一時表は、理由を出して断る。</summary>
+    [PostgreSqlFact]public async Task StatementsWithRecursionKeepTheirAnswers(){
+        ColumnCatalog Number(int ordinal,string name)=>new(ordinal,name,integer,false);
+        TableCatalog Of(string name,params ColumnCatalog[] columns)=>new(name,columns,new("PK_"+name,[new(columns[0].Name,false)]));
+        var tables=new[]{Of("Parts",Number(0,"Id"),Number(1,"Assembly"),Number(2,"Component")),Of("Found",Number(0,"Component"),Number(1,"Level")),
+            Of("Marks",Id())};
+        RoutineCatalog Procedure(string name,ParameterCatalog[] parameters,ColumnCatalog[] columns,string body,bool writes)=>
+            new("dbo",name,RoutineKind.StoredProcedure,null,parameters,columns,"CREATE PROCEDURE [dbo].["+name+"] "+string.Join(",",parameters.Select(static parameter=>parameter.Name+" int"))+" AS BEGIN SET NOCOUNT ON; "+body+" END",writes,columns.Length==0?0:1,0){SourceObjectType="P "};
+        ParameterCatalog[] start=[new(1,"@Start",integer,false)];
+        const string cte="""
+            WITH [Cte]([Component],[Level]) AS (
+                SELECT b.[Component],0 FROM [dbo].[Parts] b WHERE b.[Assembly]=@Start
+                UNION ALL SELECT b.[Component],[Level]+1 FROM [Cte] c INNER JOIN [dbo].[Parts] b ON b.[Assembly]=c.[Component])
+            """;
+        var catalog=new DatabaseCatalog("Exported",[new("dbo",tables,routines:[
+            Procedure("Collect",start,[],cte+" INSERT INTO [dbo].[Found]([Component],[Level]) SELECT [Component],[Level] FROM [Cte] OPTION (MAXRECURSION 3);",true),
+            Procedure("Deepest",start,[Number(0,"Deepest")],"DECLARE @n int; SET @n=-1; "+cte+" SELECT @n=MAX([Level]) FROM [Cte] OPTION (MAXRECURSION 3); SELECT @n AS [Deepest];",false),
+            Procedure("Walk",[],[],"DECLARE @id int; DECLARE c CURSOR LOCAL STATIC FOR SELECT [Id] FROM [dbo].[Parts]; OPEN c; FETCH NEXT FROM c INTO @id; WHILE @@FETCH_STATUS=0 BEGIN DELETE FROM [dbo].[Marks] WHERE [Id]=@id; FETCH NEXT FROM c INTO @id; END; CLOSE c; DEALLOCATE c;",true),
+            Procedure("Keep",[],[Number(0,"Id")],"DECLARE @t TABLE([Id] int NOT NULL); INSERT INTO @t([Id]) SELECT [Id] FROM [dbo].[Parts]; SELECT [Id] FROM @t;",false)])],order);
+        using var source=Publish(catalog,made=>new Rows(made,new Dictionary<string,object?[][]>{["Parts"]=[[1,1,2],[2,2,3],[3,3,4],[4,10,11],[5,11,12],[6,12,13],[7,13,14],[8,14,15]],["Found"]=[],["Marks"]=[]}));
+        foreach(var routine in source.Generated.Routines){output.WriteLine(routine.SourceName+" "+(routine.IsStub?routine.CompilationDiagnostic:"ある"));}
+        var refusals=Refusals(source);
+        output.WriteLine(string.Join("\n",refusals));
+        Assert.All(source.Generated.Routines,static routine=>Assert.False(routine.IsStub));
+        Assert.Equal(["dbo.Keep","dbo.Walk"],refusals.Select(static item=>item.Object).Order());
+        Assert.Contains("カーソル",refusals.Single(static item=>item.Object=="dbo.Walk").Reason,StringComparison.Ordinal);
+        Assert.Contains("表変数",refusals.Single(static item=>item.Object=="dbo.Keep").Reason,StringComparison.Ordinal);
+        await Both(source,async target=>{
+            await target.Run("CALL dbo.\"Collect\"(1);");
+            Assert.Equal("2\t0\n3\t1\n4\t2\n",await target.Run("COPY (SELECT * FROM dbo.\"Found\" ORDER BY 1) TO STDOUT;"));
+            Assert.Equal("2\n",await target.Run("COPY (SELECT * FROM dbo.\"Deepest\"(1)) TO STDOUT;"));
+            // 行が無くても、MAX は NULL の1行を返す。
+            Assert.Equal("\\N\n",await target.Run("COPY (SELECT * FROM dbo.\"Deepest\"(99)) TO STDOUT;"));
+            // 10 からは5段。上限を超えたら、途中の行も残らない。
+            Assert.Contains("maximum recursion 3",(await Assert.ThrowsAsync<PostgreSqlException>(()=>target.Run("CALL dbo.\"Collect\"(10);"))).Message,StringComparison.Ordinal);
+            Assert.Equal("3\n",await target.Run("COPY (SELECT count(*) FROM dbo.\"Found\") TO STDOUT;"));
+        },"dbo.Keep","dbo.Walk");
     }
     /// <summary>JSON から値を取り出す計算列と、JSON の形を確かめる CHECK(見本の Sales.Invoices の形)。</summary>
     [PostgreSqlFact]public async Task JsonColumnsKeepTheirAnswers(){
