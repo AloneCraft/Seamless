@@ -25,7 +25,7 @@ internal sealed class OracleExporter(Func<string,CancellationToken,Task<DbConnec
     /// <summary>書き出せる、いちばん古い版。真偽の型と、複数の行の VALUES が、23 から使える。</summary>
     internal const int MinimumVersion=23;
     // ほかの利用者の中に物を作るのに要る権限。
-    private static readonly string[] privileges=["CREATE USER","DROP USER","GRANT ANY PRIVILEGE","GRANT ANY OBJECT PRIVILEGE","CREATE ANY TABLE","ALTER ANY TABLE","INSERT ANY TABLE","SELECT ANY TABLE",
+    private static readonly string[] privileges=["CREATE USER","DROP USER","GRANT ANY PRIVILEGE","GRANT ANY OBJECT PRIVILEGE","CREATE ANY TABLE","ALTER ANY TABLE","INSERT ANY TABLE","SELECT ANY TABLE","COMMENT ANY TABLE",
         "CREATE ANY INDEX","CREATE ANY VIEW","CREATE ANY PROCEDURE","CREATE ANY SEQUENCE","CREATE ANY TRIGGER"];
     /// <summary>スキーマの中身を持たせる利用者の名前。</summary>
     internal static string Owner(string database,string schema)=>database+"_"+schema;

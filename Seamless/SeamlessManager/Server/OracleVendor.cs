@@ -1,3 +1,4 @@
+using System.Data.Common;
 using System.Globalization;
 using System.Text.RegularExpressions;
 using Oracle.ManagedDataAccess.Client;
@@ -8,7 +9,7 @@ using Seamless.Database.Transfer;
 
 namespace Seamless.Management.Server;
 
-/// <summary>Oracle との接続と書き出し。取り込みは、まだ作っていない。</summary>
+/// <summary>Oracle との接続、取り込み、書き出し。</summary>
 internal sealed partial class OracleVendor:ExternalVendor{
     internal override string Id=>"Oracle";
     internal override string Name=>"Oracle";
@@ -89,6 +90,9 @@ internal sealed partial class OracleVendor:ExternalVendor{
             50232 or 12541 or 12545=>"Oracle につながりません。サーバーの名前と番号、起動しているか、通信を受け付けているかを確かめてください。",
             50000=>"Oracle の返事が時間内に来ませんでした。サーバーの名前と番号、ほかの処理で混んでいないかを確かめて、もう一度行ってください。",
             12660=>"通信の暗号化の指定が、Oracle のサーバーの設定(SQLNET.ENCRYPTION_SERVER)と合いません。「暗号化する」と「暗号化しない」の、もう一方を選ぶか、サーバーの設定を直してください。",
+            1466=>"読んでいる途中か、読み始める直前に、元の DB で表の形が変わりました。少し待ってから、もう一度行ってください。",
+            1555=>"読み終わる前に、元の DB が古い行の控えを捨てました。元の DB の更新が少ないときに行うか、管理者に控えを残す時間(UNDO_RETENTION)を延ばしてもらってください。",
+            942=>"表が見つからないか、読む権限がありません: "+answer.Message,
             var number=>FormattableString.Invariant($"Oracle が失敗を返しました(番号 {number}): {answer.Message}")
         },
         _=>null
@@ -101,12 +105,25 @@ internal sealed partial class OracleVendor:ExternalVendor{
     }
     [GeneratedRegex("^ORA-(\\d+)",RegexOptions.CultureInvariant)]private static partial Regex Code();
 
-    private static ManagementException NoImport()=>new("Unsupported","Oracle からの取り込みは、まだできません。");
-    internal override Task<DatabaseCatalog> ReadCatalogAsync(ExternalEndpoint endpoint,string database,Action<string>? phase,CancellationToken token)=>throw NoImport();
-    internal override Task<IReadOnlyDictionary<(string Schema,string Table),long>> EstimateRowsAsync(ExternalEndpoint endpoint,string database,CancellationToken token)=>throw NoImport();
-    internal override Task<IReadOnlyDictionary<string,SqlServerImportSizing>> MeasureTablesAsync(ExternalEndpoint endpoint,string database,IReadOnlyList<GeneratedTableBinding> tables,
-        Action<string>? measured,CancellationToken token)=>throw NoImport();
-    internal override IExternalImportSource OpenRows(ExternalEndpoint endpoint,string database,IReadOnlyList<GeneratedTableBinding> tables,bool capture,CancellationToken token)=>throw NoImport();
+    // 取り込みの命令。引数は名前で渡し、LONG、CLOB、BLOB は、行と一緒に最後まで受け取る。
+    internal static DbCommand Command(DbConnection connection)=>new OracleCommand(null,(OracleConnection)connection){BindByName=true,InitialLONGFetchSize=-1,InitialLOBFetchSize=-1};
+    internal override async Task<DatabaseCatalog> ReadCatalogAsync(ExternalEndpoint endpoint,string database,Action<string>? phase,CancellationToken token){
+        await using var connection=await OpenAsync(endpoint.ConnectionString,token).ConfigureAwait(false);
+        phase?.Invoke("表定義を確認");
+        try{return await OracleCatalogReader.ReadAsync(connection,Command,database,token).ConfigureAwait(false);}
+        catch(Exception error)when(error is NotSupportedException or InvalidDataException){throw new ManagementException("Unsupported",error.Message);}
+    }
+    internal override async Task<IReadOnlyDictionary<(string Schema,string Table),long>> EstimateRowsAsync(ExternalEndpoint endpoint,string database,CancellationToken token){
+        await using var connection=await OpenAsync(endpoint.ConnectionString,token).ConfigureAwait(false);
+        return await OracleImportSizer.EstimateRowsAsync(connection,database,token).ConfigureAwait(false);
+    }
+    internal override async Task<IReadOnlyDictionary<string,SqlServerImportSizing>> MeasureTablesAsync(ExternalEndpoint endpoint,string database,IReadOnlyList<GeneratedTableBinding> tables,
+        Action<string>? measured,CancellationToken token){
+        await using var connection=await OpenAsync(endpoint.ConnectionString,token).ConfigureAwait(false);
+        return await OracleImportSizer.MeasureTablesAsync(connection,database,tables,measured,token).ConfigureAwait(false);
+    }
+    internal override IExternalImportSource OpenRows(ExternalEndpoint endpoint,string database,IReadOnlyList<GeneratedTableBinding> tables,bool capture,CancellationToken token)=>
+        new OracleImportSource(Connection(endpoint.ConnectionString),Command,database,tables,capture,token);
 
     internal override async Task<IReadOnlyList<string>> CheckDestinationAsync(ExternalEndpoint endpoint,string database,DatabaseExportPlan? plan,CancellationToken token){
         await using var connection=await OpenAsync(endpoint.ConnectionString,token).ConfigureAwait(false);
