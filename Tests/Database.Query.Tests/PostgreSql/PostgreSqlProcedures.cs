@@ -304,8 +304,8 @@ public sealed class PostgreSqlProcedures(ITestOutputHelper output){
 
     // ---- 意味の並び ----
     private static readonly NativeDatabaseDefinition database=new("CrossProduct","",[
-        new("dbo","Work","Work",[Whole("Id"),new("Code","System.String",false){TextCapacity=10},new("Amount","System.Decimal",true){FixedDecimalPrecision=9,FixedDecimalScale=2},Whole("Stock")],["Id"]){SourceFeatures="[]"},
-        new("dbo","Journal","Journal",[Whole("Id"),Whole("WorkId"),new("Note","System.String",true){TextCapacity=20}],["Id"])
+        new("dbo","Work","Work",[Whole("Id"),new("Code","System.String",false){LogicalMaximumLength=10},new("Amount","System.Decimal",true){FixedDecimalPrecision=9,FixedDecimalScale=2},Whole("Stock")],["Id"]){SourceFeatures="[]"},
+        new("dbo","Journal","Journal",[Whole("Id"),Whole("WorkId"),new("Note","System.String",true){LogicalMaximumLength=20}],["Id"])
     ],[..called,Procedure("Itself",[],Call("Itself")),Procedure("Unknown",[],new NativeProcedureRaise(Constant("a"),Constant(16),Constant(1),[]))]);
     private static NativeColumn Whole(string name)=>new(name,"System.Int32",false);
     // 表の決まりを読む目録。

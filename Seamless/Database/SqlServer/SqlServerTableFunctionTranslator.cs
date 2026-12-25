@@ -37,6 +37,8 @@ internal static class SqlServerTableFunctionTranslator{
             var emitter=new CSharpEmitter(tableRoutine:true){TextRules=catalog.TextRules};
             var columns=resultColumns.Select(column=>column.Type).ToArray();
             var types=columns.Select(column=>SqlServerRoutineCompiler.ExpressionType(column,catalog.DatabaseCollation)).ToArray();
+            // 長さの決まった文字の列。
+            var sized=types.Select(static type=>type is{Name:"varchar" or "char" or "nchar" or "nvarchar",Length:>0}?type:null).ToArray();
             var unique=false;
             if(function.ReturnType is SelectFunctionReturnType{SelectStatement:{
                 WithCtesAndXmlNamespaces:null,Into:null,OptimizerHints.Count:0,QueryExpression:var inlineQuery}}){
@@ -65,8 +67,8 @@ internal static class SqlServerTableFunctionTranslator{
                 }
             }
             for(var index=0;index<columns.Length;index++){
-                if(columns[index] is{Kind:DatabaseTypeKind.String,RuntimeType:null,SqlTypeName:"nvarchar",MaximumLength:>0 and <=4000 and var width} text){
-                    columns[index]=text with{TextBufferType=$"global::{catalog.RootNamespace}.TextWidths.TextBuffer{width}"};
+                if(columns[index] is{Kind:DatabaseTypeKind.String,RuntimeType:null,SqlTypeName:"nvarchar",MaximumLength:>0 and <=4000} text){
+                    columns[index]=text with{DeclaresLength=true};
                 }
             }
             var body=new StringBuilder();
@@ -94,7 +96,14 @@ internal static class SqlServerTableFunctionTranslator{
                     }
                     // 目録と違う型の列は、値を変えて返すので、重ならないことの証明に使えない。
                     unique&=SqlViewTranslator.SameType(item.Expression.Type,types[index]);
-                    select.SelectItems[index]=item with{Expression=binder.Convert(item.Expression,types[index],query,explicitConversion:true)};
+                    BoundExpression converted;
+                    if(!inline&&sized[index] is{} target&&SqlTypeRules.IsString(item.Expression.Type)){
+                        // 長さの決まった列へ入れる文字は、ここで切らず、空白でも埋めない。どちらも、行を作るときに FitString が行う。
+                        converted=binder.Convert(item.Expression,target with{Name=SqlTypeRules.IsUnicode(target)?"nvarchar":"varchar",Length=-1},query);
+                    }else{
+                        converted=binder.Convert(item.Expression,types[index],query,explicitConversion:true);
+                    }
+                    select.SelectItems[index]=item with{Expression=converted};
                 }
                 if(inline&&select is {From:BoundUnitFrom,Where:null,GroupBy.Count:0,Having:null,HasAggregates:false}
                     &&columns.All(static column=>column is {Kind:DatabaseTypeKind.Int32,IsNullable:false,RuntimeType:null})){
@@ -103,8 +112,8 @@ internal static class SqlServerTableFunctionTranslator{
                         return $"return global::Seamless.Linq.Set.Of(new {rowType}({string.Join(",",values)}));";
                     }
                 }
+                if(!inline){return emitter.ReadTableRoutineRows(select,rowType,columns,sized);}
                 var rows=emitter.TableRoutineRows(select,rowType,columns);
-                if(!inline){return rows;}
                 if(unique){return $"return global::Seamless.Linq.Set.Distinct({rows});";}
                 return $"return {rows};";
             }

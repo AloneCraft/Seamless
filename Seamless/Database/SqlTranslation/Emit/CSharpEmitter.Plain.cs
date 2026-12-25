@@ -416,7 +416,6 @@ internal sealed partial class CSharpEmitter{
         var nullable=pathNullable||column.Column.IsNullable||column.Row.Relation.InternalValues;
         if(column.Row.Relation.InternalValues){return new(path,Primary,Clr(column.Type),true);}
         var chained=pathNullable&&!column.Column.IsNullable;
-        if(column.Column.IsFixedText){return new($"{path}{Access(column.Column.IsNullable)}ToString()",Primary,"string",nullable,Chained:nullable);}
         return column.Type.Name switch{
             // bit の列は Bit 型で持つことがあり、C# の bool へは明示の変換が要る。
             "bit"=>new($"(bool{(nullable?"?":"")}){path}",Unary,"bool",nullable),
@@ -505,7 +504,7 @@ internal sealed partial class CSharpEmitter{
         }
         if(target.Name is "char" or "nchar"&&convert.Style is 0&&target.Length is{} fixedWidth&&SqlTypeRules.IsInteger(source)
             &&this.PlainConvert(new BoundConvert(convert.Operand,new(target.Name=="char"?"varchar":"nvarchar",fixedWidth),0),type,context) is{} characters){
-            return new(FormattableString.Invariant($"{F}.ConversionFunctions.Fixed({characters.Code},{fixedWidth})"),Primary,type,true);
+            return new(FormattableString.Invariant($"{F}.ConversionFunctions.{FixedName(target)}({characters.Code},{fixedWidth})"),Primary,type,true);
         }
         if(target.Name is "varchar" or "nvarchar"&&convert.Style is 0){
             var width=target.Length is null or -1?int.MaxValue:target.Length.Value;

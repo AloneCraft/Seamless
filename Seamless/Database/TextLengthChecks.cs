@@ -17,13 +17,16 @@ internal static class TextLengthChecks{
         internal static Action<TRow>? Connect(string tableName,Action<TRow>? checks){
             if(Columns.Length==0){return checks;}
             return row=>{
-                foreach(var (name,maximumLength,read) in Columns){
-                    if(read(row) is{} text&&text.Length>maximumLength){
-                        throw new SqlQueryException($"{tableName}.{name}: 文字列の長さ {text.Length} が、列の上限 {maximumLength} を超えています。",8152);
-                    }
-                }
+                Check(tableName,row);
                 checks?.Invoke(row);
             };
+        }
+        internal static void Check(string tableName,TRow row){
+            foreach(var (name,maximumLength,read) in Columns){
+                if(read(row) is{} text&&text.Length>maximumLength){
+                    throw new SqlQueryException($"{tableName}.{name}: 文字列の長さ {text.Length} が、列の上限 {maximumLength} を超えています。",8152);
+                }
+            }
         }
 
         private static Func<TRow,string?> Getter(PropertyInfo property){

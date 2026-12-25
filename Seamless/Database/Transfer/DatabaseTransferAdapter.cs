@@ -48,7 +48,6 @@ public sealed class DatabaseTransferAdapter{
             for(var index=0;index<row.Length;index++){
                 var value=row[index];var column=table.Columns[index];
                 if(value is null&&!column.IsNullable){throw new InvalidDataException("NULL for nonnullable column: "+column.Name);}
-                if(value is global::Seamless.Collections.IFixedText fixedText){var characters=new char[fixedText.Length];fixedText.CopyTo(characters);value=new string(characters);}
                 if(value is global::Seamless.Database.SqlServer.Types.IFixedDecimal fixedDecimal){value=fixedDecimal.Value;}
                 if(value is string text&&vendor==SqlVendor.MySql){_ = new UTF8Encoding(false,true).GetByteCount(text);}
                 if(value is Guid guid&&vendor==SqlVendor.MySql){value=guid.ToByteArray();}
@@ -110,7 +109,6 @@ public sealed class DatabaseTransferAdapter{
     }
 
     private static DbType DbTypeFor(NativeColumn column,SqlVendor vendor){
-        if(column.TextCapacity is not null){return DbType.String;}
         if(column.FixedDecimalPrecision is not null){return DbType.Decimal;}
         if(column.ClrType=="System.Guid"&&vendor==SqlVendor.MySql){return DbType.Binary;}
         return column.ClrType switch{

@@ -99,9 +99,6 @@ public sealed class RecordGraphSerializerTests{
         result[2]=8;
         Assert.False(RecordValueStrategy<InlineDoubles>.Equals(input,result));
         Assert.NotEqual(RecordValueStrategy<InlineDoubles>.GetHashCode(input),RecordValueStrategy<InlineDoubles>.GetHashCode(result));
-        var text=new global::Seamless.Collections.FixedText<global::Seamless.Collections.TextBuffer16>("abcdef");
-        Assert.Equal(text,RecordGraphSerializer<global::Seamless.Collections.FixedText<global::Seamless.Collections.TextBuffer16>>.Deserialize(
-            RecordGraphSerializer<global::Seamless.Collections.FixedText<global::Seamless.Collections.TextBuffer16>>.Serialize(text)));
     }
 
     [Fact,Trait("Category","Unit")]

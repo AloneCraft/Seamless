@@ -69,13 +69,11 @@ internal static class SqlServerImportedTableChecks{
         }
 
         private static SqlCollation? TextCollation(PropertyInfo? property){
-            if(property is null||property.PropertyType!=typeof(string)&&!IsFixedText(property.PropertyType)){return null;}
+            if(property is null||property.PropertyType!=typeof(string)){return null;}
             var column=SqlColumnDeclarations.Read(property);
             var collation=property.GetCustomAttribute<CollationAttribute>()?.Name??column?.Collation;
             return ReadTextCollation(column?.SqlTypeName??"nvarchar",collation);
         }
-
-        private static bool IsFixedText(Type type)=>typeof(Seamless.Collections.IFixedText).IsAssignableFrom(Nullable.GetUnderlyingType(type)??type);
 
         internal static Func<TRow,bool?> Bind(SqlServerConstraintExpression expression,IReadOnlyDictionary<string,PropertyInfo> properties){
             var row=Expression.Parameter(typeof(TRow));
@@ -113,14 +111,8 @@ internal static class SqlServerImportedTableChecks{
                 }
                 throw new InvalidOperationException();
             }
-            static Expression TextColumn(Expression column){
-                if(!IsFixedText(column.Type)){return column;}
-                if(Nullable.GetUnderlyingType(column.Type) is null){return Expression.Call(column,nameof(ToString),Type.EmptyTypes);}
-                return Expression.Condition(Expression.Property(column,"HasValue"),
-                    Expression.Call(Expression.Property(column,"Value"),nameof(ToString),Type.EmptyTypes),Expression.Constant(null,typeof(string)));
-            }
             Expression Text(SqlServerConstraintExpression value)=>value.Operation switch{
-                SqlConstraintOperation.Column=>TextColumn(Column(value)),
+                SqlConstraintOperation.Column=>Column(value),
                 SqlConstraintOperation.String=>Expression.Constant(value.Literal,typeof(string)),
                 SqlConstraintOperation.Null=>Expression.Constant(null,typeof(string)),
                 SqlConstraintOperation.Upper=>Text(value.Left!),

@@ -563,7 +563,7 @@ public sealed class NativeRowEditingTests{
                 }
                 namespace Tables{
                     public partial struct Row{
-                        [Key]public partial FixedText<TextBuffer16> Code{get;}
+                        [Key][System.ComponentModel.DataAnnotations.MaxLength(16)]public partial string Code{get;}
                         public partial Money Amount{get;}
                         public partial SmallMoney? Fee{get;}
                         public partial SqlXmlValue? Note{get;}
