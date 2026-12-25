@@ -9,6 +9,7 @@ public sealed record ViewTranslationColumn(string Name,string CSharpName,Databas
 /// </summary>
 public sealed record ViewTranslationRelation(string Schema,string Name,string Access,string RowType,IReadOnlyList<ViewTranslationColumn> Columns,bool IsView){
     internal (string Column,string KeyType)? IntegralPrimaryKey{get;init;}
+    internal IReadOnlyList<string> PrimaryKey{get;init;}=[];
 }
 
 /// <summary>訳すビュー1つ。</summary>

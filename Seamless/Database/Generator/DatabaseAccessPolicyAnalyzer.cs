@@ -1,5 +1,6 @@
 using Microsoft.CodeAnalysis.Diagnostics;
 using Microsoft.CodeAnalysis.Operations;
+using Shared.Database.Generation;
 using System.Threading;
 
 namespace Seamless.Database.Generator;
@@ -54,7 +55,7 @@ public sealed class DatabaseAccessPolicyAnalyzer:DiagnosticAnalyzer{
             if(IsBuiltInDatabaseInput(context.Compilation,method,argument.Parameter)){continue;}
             if(argument.Parameter?.Name=="predicate"&&operation is IInvocationOperation filter
                 &&IsDatabaseSetFilter(context.Compilation,filter,inspection)){continue;}
-            if(operation is IInvocationOperation step&&IsSqlQueryStep(context.Compilation,step,argument)){continue;}
+            if(operation is IInvocationOperation step&&IsSqlQueryStep(context.Compilation,step,argument,context.ContainingSymbol)){continue;}
             if(inspection.ExportsHandle(argument.Value)){
                 context.ReportDiagnostic(Diagnostic.Create(ExternalAccess,argument.Syntax.GetLocation()));
             }
@@ -72,25 +73,53 @@ public sealed class DatabaseAccessPolicyAnalyzer:DiagnosticAnalyzer{
     }
 
     // FROM の無い問い合わせや結合した行の条件・射影でも、副問い合わせで同じ取引の表を読む。
-    // 製品の行処理へ直接つながる列挙だけを許し、途中の列挙を変数や別の API へ渡す場合は通常どおり検査する。
-    private static bool IsSqlQueryStep(Microsoft.CodeAnalysis.Compilation compilation,IInvocationOperation call,IArgumentOperation argument){
+    // 製品の行処理へ直接つながる列挙と、ビュー・表を返す関数の本体がそのまま返す列挙だけを許す。
+    // 途中の列挙を変数や別の API へ渡す場合は通常どおり検査する。
+    private static bool IsSqlQueryStep(Microsoft.CodeAnalysis.Compilation compilation,IInvocationOperation call,IArgumentOperation argument,ISymbol container){
         if(argument.Parameter?.Type.TypeKind!=TypeKind.Delegate||call.TargetMethod.Name is not ("Where" or "Select" or "SelectMany")){return false;}
         while(IsQueryOperator(compilation,call)){
             IOperation value=call;
-            while(value.Parent is IConversionOperation or IParenthesizedOperation){value=value.Parent;}
+            while(value.Parent is IConversionOperation or IParenthesizedOperation||
+                value.Parent is IConditionalOperation choice&&(value==choice.WhenTrue||value==choice.WhenFalse)){value=value.Parent;}
+            if(value.Parent is IReturnOperation returned){
+                if(IsQueryResult(returned,container)){return true;}
+                if(FlatteningCall(returned) is not{} flattening){return false;}
+                call=flattening;
+                continue;
+            }
             if(value.Parent is not IArgumentOperation{Parameter:{} parameter} input){return false;}
             if(input.Parent is IObjectCreationOperation{Constructor:{} constructor}){
                 return constructor.ContainingAssembly.Name=="Database"&&IsBuiltInDatabaseInput(compilation,constructor,parameter);
             }
             if(input.Parent is not IInvocationOperation consumer){return false;}
             if(consumer.TargetMethod.ContainingAssembly.Name=="Database"){return IsBuiltInDatabaseInput(compilation,consumer.TargetMethod,parameter);}
-            // つないだ行は、1つ目も2つ目も同じ場所で読む。
-            if(parameter.Ordinal!=0&&consumer.TargetMethod.Name!="Concat"||!IsQueryOperator(compilation,consumer)){return false;}
+            // つないだ行と結合した行は、1つ目も2つ目も同じ場所で読む。
+            if(parameter.Ordinal!=0&&parameter.Name is not ("second" or "inner")||!IsQueryOperator(compilation,consumer)){return false;}
             // EXISTS はその場で読み終え、列挙を外へ渡さない。
             if(consumer.TargetMethod.Name=="Any"){return true;}
             call=consumer;
         }
         return false;
+    }
+
+    // ビュー・表を返す関数の本体が返す行か。読み取りの入口への拡張メンバーで、行の集まりを返すものだけ。ラムダやローカル関数が返す行は含めない。
+    private static bool IsQueryResult(IReturnOperation returned,ISymbol container){
+        for(IOperation? parent=returned.Parent;parent is not null;parent=parent.Parent){
+            if(parent is IAnonymousFunctionOperation or ILocalFunctionOperation){return false;}
+        }
+        if(container is not IMethodSymbol{ContainingType:{IsExtension:true,ExtensionParameter.Type:{Name:"IReader"} reader}} member||!IsDbHandle(reader)){return false;}
+        var type=member.ReturnType;
+        if(member.AssociatedSymbol is IPropertySymbol property){type=property.Type;}
+        return DatabaseRowCollections.Read(type) is not null;
+    }
+
+    // SelectMany の、行ごとに列を作るラムダが返す行。外側の問い合わせが、その場で読んでつなぐ。
+    private static IInvocationOperation? FlatteningCall(IReturnOperation returned){
+        if(returned.Parent is not IBlockOperation{Parent:IAnonymousFunctionOperation function}){return null;}
+        IOperation value=function;
+        while(value.Parent is IDelegateCreationOperation or IConversionOperation or IParenthesizedOperation){value=value.Parent;}
+        if(value.Parent is IArgumentOperation{Parameter.Name:"selector" or "collectionSelector",Parent:IInvocationOperation{TargetMethod.Name:"SelectMany"} call}){return call;}
+        return null;
     }
 
     private static bool IsQueryOperator(Microsoft.CodeAnalysis.Compilation compilation,IInvocationOperation call){
@@ -174,9 +203,10 @@ public sealed class DatabaseAccessPolicyAnalyzer:DiagnosticAnalyzer{
             &&parameter.Ordinal==0&&parameter.Name is "source" or "first" or "outer"
             &&parameter.Type is INamedTypeSymbol input&&input.Name is "IEnumerable" or "IOrderedEnumerable"){return true;}
         return (metadataName,definition.Name,parameter.Name) is
-            ("System.Linq.Enumerable" or "Seamless.Linq.Enumerable","Join" or "GroupJoin","inner") or
+            ("System.Linq.Enumerable" or "Seamless.Linq.Enumerable","Join" or "LeftJoin" or "GroupJoin","inner") or
             ("System.Linq.Enumerable" or "Seamless.Linq.Enumerable","Union" or "Intersect" or "Except" or "Concat","second") or
             ("Seamless.Linq.Set","Union" or "Intersect" or "Except","first" or "second") or
+            ("Seamless.Linq.Set","Distinct","rows") or
             ("Seamless.Linq.Set","Join" or "JoinPairs" or "LeftJoinPairs" or "LeftJoinPairsWithPrimaryKey" or "GroupJoin","outer" or "inner") or
             ("Seamless.Linq.Set","Where" or "Select" or "SelectMany" or "GroupBy","source") or
             // 再帰は基底・変わらない入力・1回分の式を、同じ問い合わせの中で繰り返し読む(読み取りの範囲の外へは渡さない)。

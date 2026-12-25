@@ -638,7 +638,6 @@ SELECT City FROM dbo.Customers UNION SELECT City FROM dbo.Orders
 GO
 -- @UnionAllRows 集合
 -- 重なりを残す。
--- differs: ビューの一番外側の UNION ALL は、C# では重なった行を1行にする。設計書の「行の重複と戻り値の型」で直すと決めた。実装はまだ
 CREATE VIEW dbo.UnionAllRows AS
 SELECT City FROM dbo.Customers UNION ALL SELECT City FROM dbo.Orders
 GO

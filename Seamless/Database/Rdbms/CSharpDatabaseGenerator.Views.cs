@@ -26,7 +26,7 @@ public static partial class CSharpDatabaseGenerator{
         var relations=new List<ViewTranslationRelation>();
         foreach(var schema in schemas){
             foreach(var table in schema.Tables){
-                var relation=Relation(schema,table.Source.Name,table.Name,$"global::{typeNamespace}.Tables.{schema.Name}.{table.Name}",table.Columns,false);
+                var relation=Relation(schema,table.Source.Name,table.Name,$"global::{typeNamespace}.Tables.{schema.Name}.{table.Name}",table.Columns,false) with{PrimaryKey=PrimaryKey(table)};
                 if(table.Source.PrimaryKey?.Columns is [var primary]
                     &&table.Columns.FirstOrDefault(column=>column.Source.Name==primary.Name) is
                         {Source:{ComputedDefinition:null,IsSynthetic:false,Type:{IsNullable:false,SqlTypeName:"tinyint" or "smallint" or "int" or "bigint"}}}){
@@ -87,10 +87,12 @@ public static partial class CSharpDatabaseGenerator{
             columns.Where(static column=>!column.Source.IsSynthetic).Select(column=>new ViewTranslationColumn(column.Source.Name,column.Name,
                 isView&&managedImport&&column.Source.Type.SqlTypeName=="xml"?column.Source.Type with{RuntimeType=typeof(SqlXmlValue)}:column.Source.Type)).ToArray(),isView);
 
+    private static string[] PrimaryKey(TableName table)=>[..table.Source.PrimaryKey?.Columns.Select(static column=>column.Name)??[]];
+
     private static CatalogRelation[] RoutineTableRelations(IReadOnlyList<SchemaName> schemas,string typeNamespace)=>
         schemas.SelectMany(schema=>schema.Tables.Where(static table=>table.Columns.All(static column=>column.Source.IsSynthetic||column.Source.Type.SqlTypeName is not null)).Select(table=>
             SqlServerViewTranslator.Relation(Relation(schema,table.Source.Name,table.Name,
-                $"global::{typeNamespace}.Tables.{schema.Name}.{table.Name}",table.Columns,false)) with{
+                $"global::{typeNamespace}.Tables.{schema.Name}.{table.Name}",table.Columns,false) with{PrimaryKey=PrimaryKey(table)}) with{
                     HasSystemVersioning=table.Source.TemporalPeriod is{HistoryTable:not null},HasTriggers=table.Source.Triggers.Any()
                 })).ToArray();
 
@@ -218,15 +220,6 @@ public static partial class CSharpDatabaseGenerator{
         var names=RoutineParameterNames(definition,hasReceiver:true);
         const string outputRow="__seamlessFunctionRow";
         if(names.Values.Contains(outputRow,StringComparer.Ordinal)){return(null,"引数名が結果表の変数名と重なっています。");}
-        var generatedNames=new HashSet<string>(names.Values.Select(FileName),StringComparer.Ordinal);
-        string Allocate(string prefix){
-            var name=prefix;
-            for(var suffix=2;!generatedNames.Add(name);suffix++){name=prefix+suffix;}
-            return name;
-        }
-        var sequence=Allocate("__seamlessFunctionRows");
-        var projectedRow=Allocate("__seamlessProjectedRow");
-        string AsSet(string rows)=>$"return global::Seamless.Database.SqlServer.Functions.SqlProjection.ProjectRows({rows},static {projectedRow}=>{projectedRow});";
         var variables=new Dictionary<string,BoundExpression>(StringComparer.Ordinal);
         try{
             for(var index=0;index<parameters.Length;index++){
@@ -251,7 +244,7 @@ public static partial class CSharpDatabaseGenerator{
                 var schemaBinding=function.Options.Any(static option=>option.OptionKind==FunctionOptionKind.SchemaBinding);
                 var native=function.Options.Any(static option=>option.OptionKind==FunctionOptionKind.NativeCompilation);
                 if(native&&!schemaBinding){return(null,"ネイティブ関数には SCHEMABINDING が必要です。");}
-                var inlineBody=ResultRows(inlineQuery,requireColumnNames:true,asSet:true);
+                var inlineBody=ResultRows(inlineQuery,requireColumnNames:true,inline:true);
                 if(binder.Warnings.Count==0&&function.Parameters.All(static parameter=>parameter.Value is null)){
                     routine.InlineTableFunctionSchemaBinding=schemaBinding;
                     routine.NativeTableFunction=native;
@@ -286,21 +279,24 @@ public static partial class CSharpDatabaseGenerator{
             if(binder.Warnings.Count>0){return(null,binder.Warnings[0].Message);}
             routine.Columns=routine.Columns.Select((column,index)=>column with{Source=column.Source with{Type=columns[index]}}).ToArray();
             routine.HasMultiStatementTableBody=function.Parameters.All(static parameter=>parameter.Value is null);
-            return($"{AsSet(sequence+"()")}global::System.Collections.Generic.IEnumerable<{rowType}> {sequence}(){{{body}yield break;}}",null);
+            return($"{body}yield break;",null);
 
-            string ResultRows(QueryExpression query,bool requireColumnNames,bool asSet=false){
+            string ResultRows(QueryExpression query,bool requireColumnNames,bool inline=false){
                 if(binder.BindQuery(query,null) is not BoundSelect{Distinct:false} select){
                     throw SqlBinder.Unsupported(query,"SQLT116","テーブル値関数の集合演算または DISTINCT");
                 }
+                var unique=inline&&RowRepetition.ReturnsSet(select);
                 if(select.Items.Count!=types.Length){throw SqlBinder.Unsupported(query,"SQLT116","テーブル値関数の結果列数");}
                 for(var index=0;index<types.Length;index++){
                     var item=select.SelectItems[index];
                     if(requireColumnNames&&item.Name!=routine.Columns[index].Source.Name){
                         throw SqlBinder.Unsupported(query,"SQLT116","テーブル値関数の結果列名と目録が一致しません");
                     }
+                    // 目録と違う型の列は、値を変えて返すので、重ならないことの証明に使えない。
+                    unique&=SqlViewTranslator.SameType(item.Expression.Type,types[index]);
                     select.SelectItems[index]=item with{Expression=binder.Convert(item.Expression,types[index],query,explicitConversion:true)};
                 }
-                if(asSet&&select is {From:BoundUnitFrom,Where:null,GroupBy.Count:0,Having:null,HasAggregates:false}
+                if(inline&&select is {From:BoundUnitFrom,Where:null,GroupBy.Count:0,Having:null,HasAggregates:false}
                     &&columns.All(static column=>column is {Kind:DatabaseTypeKind.Int32,IsNullable:false,RuntimeType:null})){
                     var values=select.Items.Select(static item=>IntegerConstant(item.Expression)).ToArray();
                     if(values.All(static value=>value is not null)){
@@ -308,7 +304,10 @@ public static partial class CSharpDatabaseGenerator{
                     }
                 }
                 var rows=emitter.TableRoutineRows(select,rowType,columns);
-                return asSet?AsSet(rows):rows;
+                if(!inline){return rows;}
+                routine.ReturnsUniqueRows=unique;
+                if(unique){return $"return global::Seamless.Linq.Set.Distinct({rows});";}
+                return $"return {rows};";
             }
 
             static string? IntegerConstant(BoundExpression value){

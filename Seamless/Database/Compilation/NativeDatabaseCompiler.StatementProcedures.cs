@@ -497,6 +497,8 @@ public sealed partial class NativeDatabaseCompiler{
             var owner=(method.ReducedFrom??method).ContainingType.ToDisplayString();
             var operands=arguments.Select(static argument=>argument.Expression).ToList();
             if(method.ReducedFrom is not null){operands.Insert(0,((MemberAccessExpressionSyntax)call.Expression).Expression);}
+            // Concat の左右に付く、読んだ順に並んだ列として扱う印。SQL では要らない。
+            if(owner==EnumerableType&&method.Name=="AsEnumerable"&&operands is [var ordered]){return this.Rows(ordered);}
             if(owner==EnumerableType&&method.Name=="Concat"&&operands is [var first,var second]){
                 var (left,right)=(Projected(this.Rows(first)),Projected(this.Rows(second)));
                 return Named(left with{Stages=left.Stages.Add(new NativeSetOperation(right,"Concat"))});

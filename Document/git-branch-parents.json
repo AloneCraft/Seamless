@@ -124,6 +124,11 @@
       "parent": "main",
       "forkPoint": "f544a806014ecad557eae4bb5ce146bd94ee5eeb",
       "purpose": "管理の自動の試験に足りない設定を足し、時間内に終わるように分ける。Linux でだけ落ちる試験も直す(2026-12-24)"
+    },
+    "claude/nice-cray-2go5iu": {
+      "parent": "main",
+      "forkPoint": "f544a806014ecad557eae4bb5ce146bd94ee5eeb",
+      "purpose": "重複の有無で、ビューと表を返す関数の戻り値を ISet と IEnumerable に書き分ける(設計書 20261224-素直なCSharpへの変換)"
     }
   },
   "rule": "Merge each child into its immediate recorded fork parent; return deepest children first.",

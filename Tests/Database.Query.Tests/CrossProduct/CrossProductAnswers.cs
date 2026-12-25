@@ -33,6 +33,12 @@ public sealed class CrossProductAnswers(ITestOutputHelper output){
         Assert.All(CrossProductFiles.Tables(),static table=>Assert.All(table.Rows,row=>Assert.Equal(table.Columns.Length,row.Length)));
     }
 
+    /// <summary>保存してある C# に、公開するときの検査の指摘が無いこと。</summary>
+    [Fact,Trait("Category","Unit")]
+    public async Task CSharpPassesTheAnalyzersUsedWhenPublishing(){
+        Assert.Empty(await RowRepetitionTests.AnalyzerProblems([..CrossProductFiles.CSharp().Select(static file=>new GeneratedSourceFile(file.Path,file.Content))]));
+    }
+
     /// <summary>保存してある C# を SQL Server なしで動かし、答えと比べる。違うと分かっている物は、比べた結果を出すだけにする。</summary>
     [Fact,Trait("Category","Unit")]
     public void CSharpGivesTheAnswersOfSqlServer(){

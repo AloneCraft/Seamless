@@ -15,41 +15,37 @@ public static class SqlProjection{
         global::System.Collections.Generic.IEnumerable<TSource> rows,Func<TSource,TResult> projection)=>
         new Projection<TSource,TResult>(rows,projection);
 
-    /// <summary>生成SQLの相関COUNT(*)の整数等値条件を、一度準備したキーから計算する。</summary>
+    /// <summary>生成SQLの相関COUNT(*)の整数等値条件を、一度準備したキーから計算する。外側の1行から1行を返し、重なりは除かない。</summary>
     [global::System.ComponentModel.EditorBrowsable(global::System.ComponentModel.EditorBrowsableState.Never)]
-    public static global::Seamless.Collections.ISet<TResult> ProjectCorrelatedIntegerCount<TOuter,TInner,TResult>(
+    public static IEnumerable<TResult> ProjectCorrelatedIntegerCount<TOuter,TInner,TResult>(
         global::Seamless.Collections.ISet<TOuter> outer,global::Seamless.Collections.ISet<TInner> inner,
         Func<TOuter,int?> outerKey,Func<TInner,int?> innerKey,Func<TOuter,int,TResult> project,
         Func<TOuter,TResult> scalarProject){
-        return ProjectRows(Read(),static row=>row);
-
-        IEnumerable<TResult> Read(){
-            using var rows=outer.GetEnumerator();
-            if(!rows.MoveNext()){yield break;}
-            using var reservation=ReserveKeys(outer,inner,out var capacity,out var reason);
-            if(reservation is null){
-                QueryProfiler.Current?.RecordDecision(new("CorrelatedIntegerCount","28","Scalar",reason,[
-                    new("Scalar","Selected",reason),new("SortedKeys","Excluded",reason)]));
-                do{yield return scalarProject(rows.Current);}while(rows.MoveNext());
-                yield break;
-            }
-            var keys=new int[capacity];
-            var count=0;
-            foreach(var row in inner){
-                if(innerKey(row) is{} key){keys[count++]=key;}
-            }
-            Array.Sort(keys,0,count);
-            QueryProfiler.Current?.RecordDecision(new("CorrelatedIntegerCount","28","SortedKeys","KnownRowsAndReserved",[
-                new("Scalar","Available","SameIntegerEquality"),new("SortedKeys","Selected","KnownRowsAndReserved")]){
-                Calibration=[new("InnerRows",capacity,"rows","SameReadSnapshot"),new("ReservedBytes",reservation.Bytes,"bytes","ActualReservation")]
-            });
-            do{
-                var row=rows.Current;
-                var matches=0;
-                if(outerKey(row) is{} key){matches=Bound(keys,count,key,true)-Bound(keys,count,key,false);}
-                yield return project(row,matches);
-            }while(rows.MoveNext());
+        using var rows=outer.GetEnumerator();
+        if(!rows.MoveNext()){yield break;}
+        using var reservation=ReserveKeys(outer,inner,out var capacity,out var reason);
+        if(reservation is null){
+            QueryProfiler.Current?.RecordDecision(new("CorrelatedIntegerCount","28","Scalar",reason,[
+                new("Scalar","Selected",reason),new("SortedKeys","Excluded",reason)]));
+            do{yield return scalarProject(rows.Current);}while(rows.MoveNext());
+            yield break;
         }
+        var keys=new int[capacity];
+        var count=0;
+        foreach(var row in inner){
+            if(innerKey(row) is{} key){keys[count++]=key;}
+        }
+        Array.Sort(keys,0,count);
+        QueryProfiler.Current?.RecordDecision(new("CorrelatedIntegerCount","28","SortedKeys","KnownRowsAndReserved",[
+            new("Scalar","Available","SameIntegerEquality"),new("SortedKeys","Selected","KnownRowsAndReserved")]){
+            Calibration=[new("InnerRows",capacity,"rows","SameReadSnapshot"),new("ReservedBytes",reservation.Bytes,"bytes","ActualReservation")]
+        });
+        do{
+            var row=rows.Current;
+            var matches=0;
+            if(outerKey(row) is{} key){matches=Bound(keys,count,key,true)-Bound(keys,count,key,false);}
+            yield return project(row,matches);
+        }while(rows.MoveNext());
     }
 
     private static ResourceReservation? ReserveKeys(object outer,object inner,out int count,out string reason){
