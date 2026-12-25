@@ -58,6 +58,11 @@ internal sealed class NativeTypeSource(DatabaseCatalog? catalog,NativeDatabaseDe
             },
             _=>null
         };
+    /// <summary>引数に書いてある SQL の型。書いてなければ null。表の形の引数は断る。</summary>
+    internal static SqlTypeDescriptor? Declared(NativeParameter parameter){
+        if(parameter.TableType is{} table){throw new NotSupportedException($"表の形の引数は、この製品の形で書けません。 {parameter.Name} {table.SqlName}");}
+        return (parameter.SqlServerType??SqlRoutineSignatures.ScalarSqlType(parameter.ClrType)) is{} type?Parse(type):null;
+    }
     /// <summary>「decimal(9,2)」のような型の書き方を読む。</summary>
     internal static SqlTypeDescriptor Parse(string text,string? collation=null){
         var match=Regex.Match(text,@"\A(\w+)(?:\((max|\d+)(?:,(\d+))?\))?\z",RegexOptions.CultureInvariant);

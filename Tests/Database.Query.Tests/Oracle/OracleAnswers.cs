@@ -38,6 +38,8 @@ public sealed class OracleAnswers(ITestOutputHelper output,OracleAnswers.Databas
         // 番号の付く一時表と、MERGE。
         ["ExplicitNumber"]="ProcedureNumberedWorkTable",["InsertDefaults"]="ProcedureNumberedWorkTable",["InsertTop"]="ProcedureNumberedWorkTable",["NumberLost"]="ProcedureNumberedWorkTable",["NumberOrder"]="ProcedureNumberedWorkTable",["NumberWrong"]="ProcedureNumberedWorkTable",["TempNumbered"]="ProcedureNumberedWorkTable",
         ["MergeBreaks"]="ProcedureMerge",["MergeGrouped"]="ProcedureMerge",["MergeLeftOver"]="ProcedureMerge",["MergeMovesKeys"]="ProcedureMerge",["MergeNarrowed"]="ProcedureMerge",["MergeNothing"]="ProcedureMerge",["MergeNulls"]="ProcedureMerge",["MergeRows"]="ProcedureMerge",["MergeSameTable"]="ProcedureMerge",["MergeSwap"]="ProcedureMerge",["MergeTable"]="ProcedureMerge",["MergeTwice"]="ProcedureMerge",
+        // 表の形の引数。
+        ["ItemTotal"]="表の形の引数は",["ItemCaller"]="ProcedureTypedWorkTable",
         ["WithFamily"]="ProcedureWith",["WithRecursion"]="ProcedureWith",["WithRecursionNames"]="ProcedureWith",
         // まだ作っていない関数の形。
         ["OrderCount"]="変数や分岐を使う関数",["StockOf"]="変数や分岐を使う関数",

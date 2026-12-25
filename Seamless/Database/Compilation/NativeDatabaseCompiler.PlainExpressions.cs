@@ -787,10 +787,12 @@ public sealed partial class NativeDatabaseCompiler{
             var selector=value??second;
             if(selector?.ExpressionBody is not{} operand||value is not null&&second is not null){return null;}
             if(this.IsText(operand)){throw Unwritable("文字の最小・最大は、比べ方を渡す関数で書いてください。渡さないと、実行する PC の設定で結果が変わります。",call);}
+            // まとめた行を読むかは、まとめた行の中へ移る前に決める。
+            var grouped=this.IsGroup(rows);
             return this.Aggregated(rows,()=>this.WithRow(selector,()=>{
                 var aggregate=new NativeGroupedAggregate(name.ToUpperInvariant(),this.AggregateOperand(operand),distinct);
                 // .NET の Sum は、足す値が無いと 0 になる。SQL の SUM は NULL になる。
-                return name!="Sum"||this.IsGroup(rows)&&!this.MayBeNull(operand)?(NativeExpression)aggregate:new NativeSqlOperator("Coalesce",[aggregate,new NativeConstantExpression(0)]);
+                return name!="Sum"||grouped&&!this.MayBeNull(operand)?(NativeExpression)aggregate:new NativeSqlOperator("Coalesce",[aggregate,new NativeConstantExpression(0)]);
             }));
         }
         // SQL の集約は、型の分からない NULL を受け取れない。重複を除いて数える文字は、比べ方で同じ物をまとめるキーにしてある。

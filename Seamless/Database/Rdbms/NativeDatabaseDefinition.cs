@@ -1,5 +1,6 @@
 using System.Collections.Immutable;
 using System.Text.Json.Serialization;
+using Seamless.Database.Compilation;
 
 namespace Seamless.Database.Rdbms;
 
@@ -22,6 +23,13 @@ public sealed record NativeParameter(string Name,string ClrType,bool IsNullable)
     [JsonInclude]internal string? SqlServerName{get;init;}
     [JsonInclude]internal NativeConstantExpression? DefaultValue{get;init;}
     [JsonInclude,JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingDefault)]internal bool IsOutput{get;init;}
+    /// <summary>表の形の引数なら、その表の型。</summary>
+    [JsonInclude,JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)]internal NativeTableType? TableType{get;init;}
+}
+/// <summary>手続きが使う表の型。列とキーは、C# の行の型に書いてある物。</summary>
+internal sealed record NativeTableType(string Schema,string Name,ImmutableArray<NativeProcedureWorkColumn> Columns,ImmutableArray<NativeProcedureWorkKey> Keys){
+    /// <summary>角かっこで囲んだ名前。</summary>
+    [JsonIgnore]internal string SqlName=>$"[{this.Schema.Replace("]","]]",StringComparison.Ordinal)}].[{this.Name.Replace("]","]]",StringComparison.Ordinal)}]";
 }
 public sealed record NativeDatabaseDefinition(string Name,string SourceFingerprint,ImmutableArray<NativeTable>Tables,ImmutableArray<NativeQueryDefinition>Queries){
     [JsonInclude]internal ImmutableArray<NativeScalarFunction> ScalarFunctions{get;init;}=[];

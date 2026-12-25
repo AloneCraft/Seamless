@@ -141,7 +141,7 @@ internal sealed partial class MySqlWriter(NativeTypeSource? given=null):SqlWrite
     };
     private static string Wide(SqlTypeDescriptor type)=>type.Name is "varchar" or "nvarchar"?Text(-1,type.Collation):type.Name=="datetime"?"datetime(6)":Type(type);
     private SqlTypeDescriptor ParameterType(NativeParameter parameter){
-        if((parameter.SqlServerType??SqlRoutineSignatures.ScalarSqlType(parameter.ClrType)) is{} declared){return NativeTypeSource.Parse(declared);}
+        if(NativeTypeSource.Declared(parameter) is{} declared){return declared;}
         return parameter.ClrType switch{
             "System.String"=>SqlTypeRules.NVarChar(-1,null),
             "System.Decimal"=>throw new NotSupportedException("引数の桁が分かりません。 "+parameter.Name),

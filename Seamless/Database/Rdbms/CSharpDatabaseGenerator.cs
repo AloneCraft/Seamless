@@ -113,7 +113,7 @@ public static partial class CSharpDatabaseGenerator {
         if(translator is not null){
             TranslateReaderRoutines(translator,catalog,schemas,typeNamespace,GeneratedDatabase.ContainerClassName);
             if(viewImport is not null&&catalog.DefaultCollation is{} collation){
-                TranslateStaticScalars(translator,schemas,typeNamespace,GeneratedDatabase.ContainerClassName,collation);
+                TranslateStaticScalars(translator,catalog,schemas,typeNamespace,GeneratedDatabase.ContainerClassName,collation);
                 var staticBodies=schemas.SelectMany(schema=>schema.Routines.Select(routine=>routine.StaticScalar is{} scalar
                     ?$"{schema.Name}.{scalar.Name}|{scalar.Body}":null)).OfType<string>().ToArray();
                 if(staticBodies.Length>0){fingerprint=Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(fingerprint+"|StaticScalarsV1|"+string.Join("\n",staticBodies))));}

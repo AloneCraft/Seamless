@@ -43,8 +43,8 @@ public sealed partial class NativeDatabaseCompiler{
                 if(owner){statements.RemoveAt(0);}
                 var inputs=method.Parameters.Skip(2).ToArray();
                 if(inputs.Any(static parameter=>parameter.RefKind is not(RefKind.None or RefKind.Ref)||parameter.IsParams)){throw Unexpected(declaration.ParameterList);}
-                foreach(var input in inputs){this.TableParameter(input,declaration);}
-                var types=inputs.ToDictionary(static parameter=>parameter,parameter=>this.workTables.ContainsKey(parameter)?TableTypeName(parameter,RowOf(parameter)!)+" READONLY":this.DefaultType(parameter),(IEqualityComparer<IParameterSymbol>)SymbolEqualityComparer.Default);
+                var tables=inputs.ToDictionary(static parameter=>parameter,parameter=>this.TableParameter(parameter,declaration),(IEqualityComparer<IParameterSymbol>)SymbolEqualityComparer.Default);
+                var types=inputs.ToDictionary(static parameter=>parameter,parameter=>tables[parameter] is{} table?table.SqlName+" READONLY":this.DefaultType(parameter),(IEqualityComparer<IParameterSymbol>)SymbolEqualityComparer.Default);
                 // 引数を長さや桁へ合わせる文と、OUTPUT 引数を写す文から、引数の SQL の型を決める。
                 var remaining=new List<StatementSyntax>();
                 foreach(var statement in statements){
@@ -60,10 +60,10 @@ public sealed partial class NativeDatabaseCompiler{
                 }
                 var parameters=inputs.Select(parameter=>{
                     var type=types[parameter]??throw Unexpected(declaration.ParameterList);
-                    if(!this.workTables.ContainsKey(parameter)&&!this.variableTypes.TryAdd(parameter.Name,type)){throw Unexpected(declaration.ParameterList);}
+                    if(tables[parameter] is null&&!this.variableTypes.TryAdd(parameter.Name,type)){throw Unexpected(declaration.ParameterList);}
                     if(parameter.RefKind==RefKind.Ref&&!this.outputCopies.ContainsValue(parameter)){throw Unexpected(declaration.ParameterList);}
                     return new NativeParameter(parameter.Name,TypeName(parameter.Type),IsNullable(parameter.Type,parameter.NullableAnnotation)){
-                        SqlServerType=type,SqlServerName="@"+parameter.Name,IsOutput=parameter.RefKind==RefKind.Ref,DefaultValue=DefaultOf(parameter)
+                        SqlServerType=type,SqlServerName="@"+parameter.Name,IsOutput=parameter.RefKind==RefKind.Ref,DefaultValue=DefaultOf(parameter),TableType=tables[parameter]
                     };
                 }).ToImmutableArray();
                 var read=this.Statements(remaining,top:true);
@@ -281,22 +281,24 @@ public sealed partial class NativeDatabaseCompiler{
             :value is IdentifierNameSyntax&&this.Symbol(value) is IParameterSymbol parameter?this.workTables.GetValueOrDefault(parameter):null;
 
         // ---- 表の型 ----
-        // 表の型から作った行の型には [SqlName("型の名前")] が付き、列とキーを TableColumns と TableKeys に持つ。スキーマは、手続きと同じ。
+        // 表の型から作った行の型には [SqlName("型の名前")] が付き、列とキーを TableColumns と TableKeys に持つ。スキーマは、行の型を置いたクラスの名前か、そのクラスの [SqlName]。
         private static string? TypeOf(INamedTypeSymbol row)=>row.GetAttributes().FirstOrDefault(static attribute=>attribute.AttributeClass?.ToDisplayString()==DatabaseSqlNames.SqlNameAttribute)
             ?.ConstructorArguments is [{Value:string name}]?name:null;
         private static INamedTypeSymbol? RowOf(IParameterSymbol parameter)=>parameter.Type is INamedTypeSymbol{Name:"IUnorderedEnumerable",TypeArguments:[INamedTypeSymbol{IsRecord:true,IsValueType:true} row]} rows
             &&rows.ContainingNamespace.ToDisplayString()=="Seamless.Collections"?row:null;
-        private static string TableTypeName(ISymbol user,INamedTypeSymbol row){
-            var method=(IMethodSymbol)user.ContainingSymbol;
-            return "["+DatabaseSqlNames.ReceiverSchema(method.Parameters[0].Type)!.Replace("]","]]",StringComparison.Ordinal)+"].["+TypeOf(row)!.Replace("]","]]",StringComparison.Ordinal)+"]";
+        private NativeTableType TableType(INamedTypeSymbol row,ISymbol user,SyntaxNode at){
+            // 行の型は、手続きのクラスと同じ名前空間にある、表の型のスキーマのクラスに置いてある。
+            if(TypeOf(row) is not{} name||row.ContainingType is not{ContainingType:null} schema||!SymbolEqualityComparer.Default.Equals(schema.ContainingNamespace,user.ContainingNamespace)){throw Unexpected(at);}
+            return new(DatabaseSqlNames.Of(schema),name,this.WorkColumns(this.TypeMember(row,TypeColumns,at)),this.WorkKeys(this.TypeMember(row,TypeKeys,at)));
         }
         private ExpressionSyntax TypeMember(INamedTypeSymbol row,string name,SyntaxNode user)=>row.GetMembers(name) is [IFieldSymbol{IsStatic:true,IsReadOnly:true,DeclaringSyntaxReferences:[var declared]}]
             &&declared.GetSyntax(cancellationToken) is VariableDeclaratorSyntax{Initializer.Value:{} value}?value:throw Unexpected(user);
-        private void TableParameter(IParameterSymbol parameter,MethodDeclarationSyntax declaration){
-            if(RowOf(parameter) is not{} row||TypeOf(row) is null){return;}
-            if(parameter.RefKind!=RefKind.None||parameter.HasExplicitDefaultValue||!SymbolEqualityComparer.Default.Equals(row.ContainingType,parameter.ContainingType)
-                ||DatabaseSqlNames.ReceiverSchema(((IMethodSymbol)parameter.ContainingSymbol).Parameters[0].Type) is null){throw Unexpected(declaration.ParameterList);}
-            this.AddWork(parameter,"@"+parameter.Name,row,this.WorkColumns(this.TypeMember(row,TypeColumns,declaration)),this.WorkKeys(this.TypeMember(row,TypeKeys,declaration)),declaration.ParameterList);
+        private NativeTableType? TableParameter(IParameterSymbol parameter,MethodDeclarationSyntax declaration){
+            if(RowOf(parameter) is not{} row||TypeOf(row) is null){return null;}
+            if(parameter.RefKind!=RefKind.None||parameter.HasExplicitDefaultValue){throw Unexpected(declaration.ParameterList);}
+            var type=this.TableType(row,parameter,declaration);
+            this.AddWork(parameter,"@"+parameter.Name,row,type.Columns,type.Keys,declaration.ParameterList);
+            return type;
         }
         private const string TypeColumns="TableColumns";
         private const string TypeKeys="TableKeys";
@@ -342,22 +344,18 @@ public sealed partial class NativeDatabaseCompiler{
             var name=this.TextOf(arguments[1].Expression);
             if(name.StartsWith('#')!=(type.Name=="TemporaryTable")){throw Unexpected(variable);}
             var symbol=this.Model(variable).GetDeclaredSymbol(variable,cancellationToken)!;
-            var typed=TypeOf(row) is not null;
-            var (described,unique)=(arguments[2].Expression,arguments[3].Expression);
-            if(typed){
-                // 列とキーは、表の型の物をそのまま使う。検査は表の型に無い。
-                if(!SymbolEqualityComparer.Default.Equals(row.ContainingType,symbol.ContainingType)||!this.IsTypeMember(described,row,TypeColumns)||!this.IsTypeMember(unique,row,TypeKeys)
-                    ||name.StartsWith('#')||Elements(arguments[4].Expression).Any()){throw Unexpected(variable);}
-                (described,unique)=(this.TypeMember(row,TypeColumns,variable),this.TypeMember(row,TypeKeys,variable));
-            }
-            var (columns,keys)=(this.WorkColumns(described),this.WorkKeys(unique));
+            var tableType=TypeOf(row) is null?null:this.TableType(row,symbol,variable);
+            // 列とキーは、表の型の物をそのまま使う。検査は表の型に無い。
+            if(tableType is not null&&(!this.IsTypeMember(arguments[2].Expression,row,TypeColumns)||!this.IsTypeMember(arguments[3].Expression,row,TypeKeys)
+                ||name.StartsWith('#')||Elements(arguments[4].Expression).Any())){throw Unexpected(variable);}
+            var (columns,keys)=tableType is null?(this.WorkColumns(arguments[2].Expression),this.WorkKeys(arguments[3].Expression)):(tableType.Columns,tableType.Keys);
             this.AddWork(symbol,name,row,columns,keys,variable);
             NativeScalarStatement table=new NativeProcedureWorkTable(name,columns,keys,Elements(arguments[4].Expression).Select(this.ConditionLambda).ToImmutableArray());
             if(arguments.Count==6){
                 if(arguments[5].Expression is not TupleExpressionSyntax{Arguments:[var column,var start,var step]}){throw Unexpected(arguments[5]);}
                 table=new NativeProcedureNumberedWorkTable((NativeProcedureWorkTable)table,this.TextOf(column.Expression),Whole(start),Whole(step));
             }
-            return typed?new NativeProcedureTypedWorkTable(table,name,TableTypeName(symbol,row)):table;
+            return tableType is null?table:new NativeProcedureTypedWorkTable(table,name,tableType);
 
             decimal Whole(ArgumentSyntax value)=>this.ConstantOf(value.Expression) is IConvertible number and not string?number.ToDecimal(CultureInfo.InvariantCulture):throw Unexpected(value);
         }
@@ -1243,8 +1241,7 @@ internal sealed record NativeProcedureWorkTable(string Name,ImmutableArray<Nativ
 internal sealed record NativeProcedureNumberedWorkTable(NativeProcedureWorkTable Table,string Column,decimal Start,decimal Step):NativeScalarStatement;
 /// <summary>表の型から作る表の変数。手続きへ渡せるように、型の名前で宣言する。</summary>
 /// <param name="Table">列とキーを書き下した、同じ形の表。</param>
-/// <param name="Type">角かっこで囲んだ、表の型の名前。</param>
-internal sealed record NativeProcedureTypedWorkTable(NativeScalarStatement Table,string Name,string Type):NativeScalarStatement;
+internal sealed record NativeProcedureTypedWorkTable(NativeScalarStatement Table,string Name,NativeTableType Type):NativeScalarStatement;
 /// <summary>番号を自動で付ける列へ、値を自分で書くかを切り替える。</summary>
 internal sealed record NativeProcedureExplicitNumbers(string Schema,string Table,bool Allow):NativeScalarStatement;
 internal sealed record NativeProcedureWorkColumn(string Name,string SqlType,bool IsNullable,string? Collation);
