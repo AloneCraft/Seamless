@@ -14,7 +14,7 @@ public sealed class SqlServerViewTranslator:IViewTranslator{
     // 訳の規則を変えたら上げる(生成物の指紋に入る)。
     public string Version{
         get{
-            var version="SqlViewTranslator-21";
+            var version="SqlViewTranslator-22";
             if(Enabled(SqlViewTranslator.ExpandViewPredicateSwitch)){version+="|ExpandedViewPredicate";}
             if(Enabled(SqlViewTranslator.EarlyIntegerJoinPredicateSwitch)){version+="|EarlyIntegerJoinPredicate";}
             if(Enabled(SqlViewTranslator.ImportedLeftPrimaryKeySwitch)){version+="|ImportedLeftPrimaryKey";}

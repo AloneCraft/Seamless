@@ -41,11 +41,10 @@ internal sealed record BoundExpandedViewFrom(RowBinding Row,BoundSelect Query):B
 }
 /// <summary>派生表(FROM の中の SELECT)と PIVOT。行は値のタプルで、列は Item1・Item2…。</summary>
 /// <remarks>
-/// 重複を除かない派生表のうち、元の行が重ならないもの(<see cref="RowRepetition.CanMark"/>)は、最後の要素に元の行(<see cref="Identity"/>)を持つ。
-/// 同じ値の行が1つにまとまると、外側の集約(SUM・COUNT)が本物と変わるため。元の行が重なりうるものは、目印を持たず、IEnumerable のまま読む。
+/// 重なりうる派生表は、IEnumerable のまま読む。同じ値の行が1つにまとまると、外側の集約(SUM・COUNT)が本物と変わるため。
 /// </remarks>
-internal sealed record BoundDerivedFrom(RowBinding Row,BoundQuery Query,IReadOnlyList<SqlTypeDescriptor> Types,bool Identity):BoundFrom{
-    public override string ElementType=>CSharpEmitter.TupleType(this.Types,this.Identity);
+internal sealed record BoundDerivedFrom(RowBinding Row,BoundQuery Query,IReadOnlyList<SqlTypeDescriptor> Types):BoundFrom{
+    public override string ElementType=>CSharpEmitter.TupleType(this.Types);
 }
 /// <summary>CROSS APPLY・OUTER APPLY の右側の xml.nodes()。左の行ごとに、選んだ節の並びになる。行は ValueTuple&lt;SqlXmlNode?&gt;。</summary>
 internal sealed record BoundNodesFrom(RowBinding Row,BoundExpression Source,string Query):BoundFrom{

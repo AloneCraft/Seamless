@@ -282,12 +282,12 @@ public static partial class CSharpDatabaseGenerator{
                     var interfaceName=writes?"ISqlProcedureWriteControl":"ISqlProcedureControl";
                     prefix.Add("global::Seamless.Database."+interfaceName+" sqlOutput");
                 }else if((salesOrder||!routine.Source.Parameters.Any(static parameter=>parameter.IsOutput))
-                    &&TryTranslateProcedure(routine,translation,schema.Source.Routines,out body,out var defaults,out options,out var sqlServerRestoreOnly)){
+                    &&TryTranslateProcedure(routine,translation,schema.Source.Routines,out body,out var defaults,out options,out var sqlServerRestoreOnly,out var rowType)){
                     if(sqlServerRestoreOnly){
                         ConvertStatements();
                         continue;
                     }
-                    returnType="global::Seamless.Database.ResultSet";
+                    returnType=$"global::Seamless.Database.ResultSet<{rowType}>";
                     suppressResultRowCount=options==SqlServerProcedureOptions.NoCount;
                     if(suppressResultRowCount){options=SqlServerProcedureOptions.None;}
                     if(mutation){prefix[0]=$"this {readReceiver} q";}
@@ -601,8 +601,9 @@ public static partial class CSharpDatabaseGenerator{
     }
 
     private static bool TryTranslateProcedure(RoutineName routine,TranslationCatalog catalog,IReadOnlyList<RoutineCatalog> schemaRoutines,out string body,out string?[] defaults,
-        out SqlServerProcedureOptions options,out bool sqlServerRestoreOnly){
+        out SqlServerProcedureOptions options,out bool sqlServerRestoreOnly,out string rowType){
         body="";
+        rowType="";
         defaults=[];
         var ownerRestore=false;
         sqlServerRestoreOnly=false;
@@ -870,27 +871,23 @@ public static partial class CSharpDatabaseGenerator{
             var declaredColumns=routine.Source.ResultColumns;
             var useDeclaredColumns=(recursion is not null||bound is BoundSetQuery)&&declaredColumns.Count==bound.Items.Count
                 &&declaredColumns.Select(column=>column.Name).SequenceEqual(bound.Items.Select(item=>item.Name),StringComparer.Ordinal);
-            var columns=bound.Items.Select((item,index)=>{
-                var type=SqlTypeRules.IsNull(item.Expression.Type)?SqlTypeRules.Int:item.Expression.Type;
-                var clr=CSharpEmitter.OutputType(type).TrimEnd('?');
-                var nullable=!useDeclaredColumns||declaredColumns[index].Type.IsNullable;
-                return $"global::Seamless.Database.ResultColumn.FromSql<{clr}>({CSharpNames.String(item.Name)},{(nullable?"true":"false")},{CSharpNames.String(type.Name)},{Number(type.Length)},{Number(type.Precision)},{Number(type.Scale)},{Literal(type.Collation)})";
-            });
+            var columns=bound.Items.Select((item,index)=>CSharpEmitter.ColumnText(item.Name,item.Expression.Type,!useDeclaredColumns||declaredColumns[index].Type.IsNullable));
             var resultRows=emitter.ProcedureRows(bound);
             if(recursion is{} parts){
                 var anchor=emitter.RecursiveCteRows(parts.Anchor,parts.Types);
                 var step=emitter.RecursiveCteRows(parts.Step,parts.Types);
                 resultRows=$"global::Seamless.Database.SqlServer.Functions.SqlRecursiveCte.Project({anchor},{frontier}=>{step},{rows}=>{resultRows},{Number(maxRecursion)})";
             }
-            var resultExpression=$"new global::Seamless.Database.ResultSet([{string.Join(",",columns)}],{resultRows})";
+            var resultExpression=$"global::Seamless.Database.ResultSet.Of([{string.Join(",",columns)}],{resultRows})";
             if(order.Length>0){
                 var keys=order.Select(key=>$"({Number(key.Column)},{(key.Descending?"true":"false")})");
-                var projection=resultColumns==bound.Items.Count?"":Number(resultColumns)+",";
+                var projection=resultColumns==bound.Items.Count?"":CSharpEmitter.ShownColumns("row",resultColumns)+",";
                 resultExpression+=$".WithSqlOrder({projection}{string.Join(",",keys)})";
             }
             if(top.HasValue){resultExpression+=$".WithSqlTop({Number(top)})";}
             if(rowCount>0){resultExpression+=$".WithSqlRowCount({Number(rowCount)})";}
             if(options==SqlServerProcedureOptions.NoCount){resultExpression+=".WithoutRowCountNotification()";}
+            rowType=CSharpEmitter.RowTypeOf(bound.Items.Take(resultColumns).Select(static item=>item.Expression.Type));
             body=prefix.Length==0?$"=>{resultExpression};":$"{{{prefix}return {resultExpression};}}";
             return true;
         }catch(Exception error) when(error is TranslationUnsupportedException or FormatException or OverflowException or InvalidOperationException or ArgumentException){

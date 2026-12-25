@@ -22,8 +22,82 @@ public readonly record struct ProcedureResult<TResult>(TResult Results,int Retur
 [AttributeUsage(AttributeTargets.Method,Inherited=false)]
 public sealed class ProcedureAttribute:Attribute;
 
-/// <summary>名前付きの列を持つ型で結果行を返す。</summary>
-public sealed record ResultSet<TRow>(IEnumerable<TRow> Rows);
+/// <summary>
+/// 結果の行を、その型のまま返す。列の名前は、行の型のプロパティか、<see cref="ResultSet.Of"/> に渡した列で決まる。
+/// </summary>
+public sealed record ResultSet<TRow>(IEnumerable<TRow> Rows){
+    /// <summary>行が値の組か1つの値のときの、列の名前と型。名前付きのプロパティを持つ行では null。</summary>
+    public IReadOnlyList<ResultColumn>? Columns{get;internal init;}
+    internal bool SuppressRowCountNotification{get;init;}
+
+    /// <summary>結果の行を返し、クライアントへの行数通知を抑える。</summary>
+    public ResultSet<TRow> WithoutRowCountNotification()=>this with{SuppressRowCountNotification=true};
+
+    /// <summary>取り込んだ SQL の ORDER BY を、列の位置と並び順で保持する。</summary>
+    public ResultSet<TRow> WithSqlOrder(params (int Column,bool Descending)[] order){
+        var columns=this.Described;
+        var types=new SqlType[order.Length];
+        for(var index=0;index<order.Length;index++){
+            types[index]=columns[order[index].Column].SqlType??throw new ArgumentException("ORDER BY の結果列には SQL 型が必要です。",nameof(order));
+        }
+        return this with{Rows=new OrderedRows(this.Rows,Array.ConvertAll(order,static key=>key.Column),new(Array.ConvertAll(order,static key=>key.Descending),types))};
+    }
+
+    /// <summary>並べ替えてから、先頭の列だけを結果に残す。後ろの列は、並べ替えだけに使う。</summary>
+    /// <param name="shown">1行から、結果に残す先頭の列を、同じ順に取り出す。</param>
+    public ResultSet<TResult> WithSqlOrder<TResult>(Func<TRow,TResult> shown,params (int Column,bool Descending)[] order){
+        ArgumentNullException.ThrowIfNull(shown);
+        ArgumentOutOfRangeException.ThrowIfGreaterThan(RowValues<TResult>.Count,this.Described.Count,nameof(shown));
+        var ordered=this.WithSqlOrder(order);
+        return new(new ShownRows<TResult>((ISqlScopedRows<TRow>)ordered.Rows,shown)){
+            Columns=[..this.Described.Take(RowValues<TResult>.Count)],SuppressRowCountNotification=this.SuppressRowCountNotification
+        };
+    }
+
+    /// <summary>取り込んだ手続きの SET ROWCOUNT を、この結果セットの行数に適用する。0 は無制限。</summary>
+    public ResultSet<TRow> WithSqlRowCount(int count){
+        ArgumentOutOfRangeException.ThrowIfNegative(count);
+        if(count==0){return this;}
+        return this with{Rows=this.Rows is ISqlScopedRows<TRow> scoped?new LimitedRows(scoped,count):this.Rows.Take(count)};
+    }
+
+    /// <summary>取り込んだ SELECT TOP の行数制限を適用する。TOP (0) は空の結果を返す。</summary>
+    public ResultSet<TRow> WithSqlTop(int count)=>count==0?this with{Rows=[]}:this.WithSqlRowCount(count);
+
+    private IReadOnlyList<ResultColumn> Described=>this.Columns??throw new InvalidOperationException("並べ替えには、ResultSet.Of で列を付けた結果が必要です。");
+
+    /// <summary>行を、呼び出し側の作業領域で読む。</summary>
+    internal IEnumerable<TRow> ReadRows(ExecutionScope scope)=>this.Rows is ISqlScopedRows<TRow> scoped?scoped.Read(scope):this.Rows;
+    /// <summary>行を、列の順の値にして読む。</summary>
+    internal IEnumerable<object?[]> ReadValues(ExecutionScope scope)=>ReadValues(this.Rows,scope);
+    private static IEnumerable<object?[]> ReadValues(IEnumerable<TRow> rows,ExecutionScope scope)=>rows is ISqlScopedRows<TRow> scoped?scoped.ReadValues(scope):rows.Select(RowValues<TRow>.Read);
+
+    private sealed class OrderedRows(IEnumerable<TRow> source,int[] columns,SqlRowComparer comparer):ISqlScopedRows<TRow>{
+        public IEnumerator<TRow> GetEnumerator()=>this.Values(null).Select(RowValues<TRow>.Create).GetEnumerator();
+        global::System.Collections.IEnumerator global::System.Collections.IEnumerable.GetEnumerator()=>this.GetEnumerator();
+        public IEnumerable<TRow> Read(ExecutionScope scope)=>this.Values(scope).Select(RowValues<TRow>.Create);
+        public IEnumerable<object?[]> ReadValues(ExecutionScope scope)=>this.Values(scope);
+
+        // 作業領域に入りきらない行は、SQL の値の並びとしてディスクへ書き出す。どの列の型でも書き出せる。
+        private IEnumerable<object?[]> Values(ExecutionScope? parent){
+            using var scope=parent?.CreateChild()??new ExecutionScope();
+            foreach(var row in SqlBoundedOperators.SortInScope(scope,ResultSet<TRow>.ReadValues(source,scope),row=>Array.ConvertAll(columns,column=>row[column]),comparer)){yield return row;}
+        }
+    }
+
+    private sealed class ShownRows<TResult>(ISqlScopedRows<TRow> source,Func<TRow,TResult> shown):ISqlScopedRows<TResult>{
+        public IEnumerable<TResult> Read(ExecutionScope scope)=>source.Read(scope).Select(shown);
+        public IEnumerator<TResult> GetEnumerator()=>source.Select(shown).GetEnumerator();
+        global::System.Collections.IEnumerator global::System.Collections.IEnumerable.GetEnumerator()=>this.GetEnumerator();
+    }
+
+    private sealed class LimitedRows(ISqlScopedRows<TRow> source,int count):ISqlScopedRows<TRow>{
+        public IEnumerable<TRow> Read(ExecutionScope scope)=>source.Read(scope).Take(count);
+        public IEnumerable<object?[]> ReadValues(ExecutionScope scope)=>source.ReadValues(scope).Take(count);
+        public IEnumerator<TRow> GetEnumerator()=>source.Take(count).GetEnumerator();
+        global::System.Collections.IEnumerator global::System.Collections.IEnumerable.GetEnumerator()=>this.GetEnumerator();
+    }
+}
 
 /// <summary>実行時に見出しと型を決める結果セットの列。</summary>
 public sealed record ResultColumn(string Name,Type Type,bool IsNullable=false){
@@ -35,73 +109,21 @@ public sealed record ResultColumn(string Name,Type Type,bool IsNullable=false){
         new(name,typeof(T),nullable){SqlType=new(sqlType,typeof(T),length,precision,scale,collation)};
 }
 
-/// <summary>実行時に列が決まる結果セット。</summary>
+/// <summary>実行時に列が決まる結果セット。列の数と型を書いた時に決められないので、行は値の並びで持つ。決められるなら <see cref="Of"/> を使う。</summary>
 public sealed record ResultSet(IReadOnlyList<ResultColumn> Columns,IEnumerable<object?[]> Rows){
-    internal bool SuppressRowCountNotification{get;private init;}
-
-    /// <summary>結果の行を返し、クライアントへの行数通知を抑える。</summary>
-    public ResultSet WithoutRowCountNotification()=>this with{SuppressRowCountNotification=true};
-
-    /// <summary>取り込んだ SQL の ORDER BY を、結果列の位置と並び順で保持する。</summary>
-    public ResultSet WithSqlOrder(params (int Column,bool Descending)[] order)=>this.WithSqlOrder(this.Columns.Count,order);
-
-    /// <summary>末尾の並べ替え専用列を除き、SQL の結果を元の列数で返す。</summary>
-    public ResultSet WithSqlOrder(int resultColumns,params (int Column,bool Descending)[] order){
-        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(resultColumns);
-        ArgumentOutOfRangeException.ThrowIfGreaterThan(resultColumns,this.Columns.Count);
-        var types=new SqlType[order.Length];
-        for(var index=0;index<order.Length;index++){
-            var column=this.Columns[order[index].Column];
-            types[index]=column.SqlType??throw new ArgumentException("ORDER BY の結果列には SQL 型が必要です。",nameof(order));
-        }
-        var visible=resultColumns==this.Columns.Count?this.Columns:this.Columns.Take(resultColumns).ToArray();
-        return this with{
-            Columns=visible,
-            Rows=new OrderedRows(this.Rows,order.Select(key=>key.Column).ToArray(),new(order.Select(key=>key.Descending).ToArray(),types),resultColumns)
-        };
-    }
-
-    /// <summary>取り込んだ手続きの SET ROWCOUNT を、この結果セットの行数に適用する。0 は無制限。</summary>
-    public ResultSet WithSqlRowCount(int count){
-        ArgumentOutOfRangeException.ThrowIfNegative(count);
-        if(count==0){return this;}
-        if(this.Rows is OrderedRows ordered){return this with{Rows=ordered.WithLimit(count)};}
-        if(this.Rows is ISqlScopedResultRows scoped){return this with{Rows=new LimitedRows(scoped,count)};}
-        return this with{Rows=this.Rows.Take(count)};
-    }
-
-    /// <summary>取り込んだ SELECT TOP の行数制限を適用する。TOP (0) は空の結果を返す。</summary>
-    public ResultSet WithSqlTop(int count)=>count==0?this with{Rows=Array.Empty<object?[]>()}:this.WithSqlRowCount(count);
-
-    internal IEnumerable<object?[]> ReadRows(ExecutionScope scope)=>ReadInScope(this.Rows,scope);
-    private static IEnumerable<object?[]> ReadInScope(IEnumerable<object?[]> rows,ExecutionScope scope)=>
-        rows is ISqlScopedResultRows scoped?scoped.Read(scope):rows;
-
-    private sealed class OrderedRows(IEnumerable<object?[]> source,int[] columns,SqlRowComparer comparer,int resultColumns,int limit=0):ISqlScopedResultRows{
-        public IEnumerator<object?[]> GetEnumerator()=>this.Read(null).GetEnumerator();
-        global::System.Collections.IEnumerator global::System.Collections.IEnumerable.GetEnumerator()=>this.GetEnumerator();
-
-        internal OrderedRows WithLimit(int count)=>new(source,columns,comparer,resultColumns,limit==0?count:Math.Min(limit,count));
-
-        public IEnumerable<object?[]> Read(ExecutionScope? parent){
-            using var scope=parent?.CreateChild()??new ExecutionScope();
-            var rows=SqlBoundedOperators.SortInScope(scope,ReadInScope(source,scope),row=>columns.Select(column=>row[column]).ToArray(),comparer);
-            if(limit>0){rows=rows.Take(limit);}
-            foreach(var row in rows){
-                yield return row.Length==resultColumns?row:row[..resultColumns];
-            }
-        }
-    }
-
-    private sealed class LimitedRows(ISqlScopedResultRows source,int count):ISqlScopedResultRows{
-        public IEnumerable<object?[]> Read(ExecutionScope scope)=>source.Read(scope).Take(count);
-        public IEnumerator<object?[]> GetEnumerator()=>source.Take(count).GetEnumerator();
-        global::System.Collections.IEnumerator global::System.Collections.IEnumerable.GetEnumerator()=>this.GetEnumerator();
+    /// <summary>行の型を残したまま、列の名前と型を付ける。行は、列が2つ以上なら値の組、1つならその値そのもの。</summary>
+    public static ResultSet<TRow> Of<TRow>(IReadOnlyList<ResultColumn> columns,[global::Seamless.Linq.UnorderedEnumerable]IEnumerable<TRow> rows){
+        ArgumentNullException.ThrowIfNull(columns);
+        ArgumentNullException.ThrowIfNull(rows);
+        if(columns.Count!=RowValues<TRow>.Count){throw new ArgumentException($"列が {columns.Count} 個、行の値が {RowValues<TRow>.Count} 個です。",nameof(columns));}
+        return new(rows){Columns=columns};
     }
 }
 
-internal interface ISqlScopedResultRows:IEnumerable<object?[]>{
-    IEnumerable<object?[]> Read(ExecutionScope scope);
+/// <summary>読むときに作業領域が要る行。</summary>
+internal interface ISqlScopedRows<TRow>:IEnumerable<TRow>{
+    IEnumerable<TRow> Read(ExecutionScope scope);
+    IEnumerable<object?[]> ReadValues(ExecutionScope scope)=>this.Read(scope).Select(RowValues<TRow>.Read);
 }
 
 /// <summary>一回の呼び出しで生成した結果セットを実行順に返す。</summary>
@@ -189,7 +211,7 @@ public interface IProcedureExecution:IProcedureOutput{
     /// <summary>行を順に読み、1行ごとに変数へ代入する。行が無ければ変数は変わらない。読んだ行の数を返す。</summary>
     int Assign<TRow>([global::Seamless.Linq.UnorderedEnumerable]IEnumerable<TRow> rows,Action<TRow> assign);
     /// <summary>並べ替えや行数の指定がある結果から、1行ごとに変数へ代入する。</summary>
-    int Assign(ResultSet result,Action<object?[]> assign);
+    int Assign<TRow>(ResultSet<TRow> result,Action<TRow> assign);
     /// <summary>TRY の範囲に入る。</summary>
     IDisposable EnterTry();
     /// <summary>CATCH で扱えるエラーか。中止や権限の拒否は扱えない。</summary>
@@ -214,14 +236,14 @@ public interface IProcedureExecution:IProcedureOutput{
     void Throw();
     /// <summary>重さを指定してエラーを起こす。10 以下は通知だけを出す。</summary>
     void RaiseError(string? message,int severity,int state);
-    /// <summary>行を1つの文で挿入する。</summary>
-    int Insert(string schema,string table,string[] columns,[global::Seamless.Linq.UnorderedEnumerable]IEnumerable<object?[]> rows);
+    /// <summary>行を1つの文で挿入する。行は、列が2つ以上なら値の組、1つならその値そのもの、既定値だけの行なら <see cref="ValueTuple"/>。</summary>
+    int Insert<TValues>(string schema,string table,string[] columns,[global::Seamless.Linq.UnorderedEnumerable]IEnumerable<TValues> rows);
     /// <summary>条件に一致する行の列を1つの文で更新する。列名には C# のプロパティ名を指定する。値は更新前の行から求める。</summary>
     int UpdateWhere<TRow>(string schema,string table,Func<TRow,bool> predicate,params (string Property,Func<TRow,object?> Value)[] values);
     /// <summary>行を更新しながら、更新前の行を1行ずつ <paramref name="read"/> へ渡す。変数へ値を取り出すのに使う。</summary>
     int UpdateWhere<TRow>(string schema,string table,Func<TRow,bool> predicate,Action<TRow> read,params (string Property,Func<TRow,object?> Value)[] values);
     /// <summary>行を更新しながら、更新した行ごとに1行を <paramref name="output"/> の表へ足す。更新と追加は、両方が成功するか、両方とも行われない。</summary>
-    int UpdateWhere<TRow>(string schema,string table,Func<TRow,bool> predicate,Action<TRow>? read,(string Schema,string Table,string[] Columns,Func<TRow,object?[]> Row) output,
+    int UpdateWhere<TRow,TValues>(string schema,string table,Func<TRow,bool> predicate,Action<TRow>? read,(string Schema,string Table,string[] Columns,Func<TRow,TValues> Row) output,
         params (string Property,Func<TRow,object?> Value)[] values);
     /// <summary>条件に一致する行を1つの文で削除する。</summary>
     int DeleteWhere<TRow>(string schema,string table,Func<TRow,bool> predicate);

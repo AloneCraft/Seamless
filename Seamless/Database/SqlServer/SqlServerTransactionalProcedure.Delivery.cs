@@ -116,22 +116,22 @@ internal sealed partial record SqlServerTransactionalProcedure{
                     var orderText=global::Seamless.Database.SqlServer.Functions.ConversionFunctions.IntegerToString(orderId);
                     sqlOutput.Print({{SymbolDisplay.FormatLiteral(settings.DistrictText,true)}}+districtText+{{SymbolDisplay.FormatLiteral(settings.OrderText,true)}}+orderText+{{SymbolDisplay.FormatLiteral(settings.TimeText,true)}}+text);
                 }
-                sqlOutput.Write(new global::Seamless.Database.ResultSet([
+                sqlOutput.Write(global::Seamless.Database.ResultSet.Of([
                     global::Seamless.Database.ResultColumn.FromSql<int>("@d_w_id",true,"int",null,null,null,null),
                     global::Seamless.Database.ResultColumn.FromSql<int>("@d_o_carrier_id",true,"int",null,null,null,null),
                     global::Seamless.Database.ResultColumn.FromSql<global::System.DateTime>("@TIMESTAMP",true,"datetime2",null,null,0,null)
-                ],[[d_w_id,d_o_carrier_id,timestamp]]));
+                ],[(d_w_id,d_o_carrier_id,timestamp)]));
             }catch(global::Seamless.Database.Query.SqlQueryException error){
                 using var catchScope=sqlOutput.EnterCatch(error,statementLine);
                 var info=sqlOutput.Error!;
-                sqlOutput.Write(new global::Seamless.Database.ResultSet([
+                sqlOutput.Write(global::Seamless.Database.ResultSet.Of([
                     global::Seamless.Database.ResultColumn.FromSql<int>("ErrorNumber",true,"int",null,null,null,null),
                     global::Seamless.Database.ResultColumn.FromSql<int>("ErrorSeverity",true,"int",null,null,null,null),
                     global::Seamless.Database.ResultColumn.FromSql<int>("ErrorState",true,"int",null,null,null,null),
                     global::Seamless.Database.ResultColumn.FromSql<string>("ErrorProcedure",true,"nvarchar",128,null,null,null),
                     global::Seamless.Database.ResultColumn.FromSql<int>("ErrorLine",true,"int",null,null,null,null),
                     global::Seamless.Database.ResultColumn.FromSql<string>("ErrorMessage",true,"nvarchar",4000,null,null,null)
-                ],[[info.Number,info.Severity,info.State,info.Procedure,info.Line,info.Message]]));
+                ],[(info.Number,info.Severity,info.State,info.Procedure,info.Line,info.Message)]));
                 sqlOutput.RollbackTransaction();
             }
             return 0;

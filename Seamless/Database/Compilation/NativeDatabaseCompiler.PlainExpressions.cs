@@ -471,7 +471,7 @@ public sealed partial class NativeDatabaseCompiler{
             var nodes=Segments(access.WhenNotNull);
             for(var index=0;index<nodes.Count;index++){
                 if(nodes[index] is not(MemberBindingExpressionSyntax or MemberAccessExpressionSyntax)||this.Symbol(nodes[index]) is not{} symbol||symbol is not(IPropertySymbol or IFieldSymbol)){return null;}
-                path+="."+this.ColumnName(symbol);
+                path+="."+this.LeafName(symbol,receiver,nodes.Take(index));
                 if(symbol is not IFieldSymbol{ContainingType.IsTupleType:true,Type:INamedTypeSymbol{} item}||UnwrapNullable(item).SpecialType!=SpecialType.None){return(this.RowColumn(path,row),[..nodes.Skip(index+1)]);}
             }
             return null;

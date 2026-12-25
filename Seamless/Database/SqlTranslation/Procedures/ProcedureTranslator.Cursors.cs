@@ -150,15 +150,12 @@ internal sealed partial class ProcedureTranslator{
     private (string Rows,IReadOnlyList<(SqlTypeDescriptor Type,string Code)> Values) CursorRows(SelectStatement select,string row){
         var query=select.QueryExpression;
         if(select.Into is not null||query is QuerySpecification assigned&&assigned.SelectElements.Any(static element=>element is SelectSetVariable)){throw Unsupported(select,"カーソルのこの SELECT は変換できません。");}
-        if(query is QuerySpecification{OrderByClause:null,OffsetClause:null,TopRowFilter:null,UniqueRowFilter:not UniqueRowFilter.Distinct}&&this.recursion is null&&!this.ReadsInside(query)
+        if(query is QuerySpecification{OrderByClause:null,OffsetClause:null,TopRowFilter:null,UniqueRowFilter:not UniqueRowFilter.Distinct}&&this.recursion is null
             &&this.binder.BindQuery(query,null) is BoundSelect bound){
-            return(this.emitter.ScalarAssignmentRows(bound,inPlace:true),[..bound.Items.Select((item,index)=>
+            return(this.emitter.ReadAssignmentRows(bound),[..bound.Items.Select((item,index)=>
                 (item.Expression.Type,bound.Items.Count==1?row:$"{row}.Item{(index+1).ToString(CultureInfo.InvariantCulture)}"))]);
         }
-        var result=this.Results(query)+".Rows";
-        var shape=this.binder.BindProcedureResult(query);
-        return(result,[..shape.Query.Items.Take(shape.ResultColumns).Select((item,index)=>
-            (item.Expression.Type,Read($"({CSharpEmitter.OutputType(item.Expression.Type)}){row}[{index.ToString(CultureInfo.InvariantCulture)}]",item.Expression.Type)))]);
+        return(this.Results(query)+".Rows",ResultValues(this.binder.BindProcedureResult(query),row));
     }
     // STATIC でないカーソルは、繰り返しの中で書いた行も読む。読む表へ書かないことを確かめる。
     private void CheckCursorTables(string name,SelectStatement select,IReadOnlyList<TSqlStatement> body,TSqlStatement at){

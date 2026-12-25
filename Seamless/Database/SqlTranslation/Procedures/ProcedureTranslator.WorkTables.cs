@@ -171,21 +171,19 @@ internal sealed partial class ProcedureTranslator{
 
     private WorkTable AddWork(string name,IReadOnlyList<WorkColumn> columns,IReadOnlyList<IReadOnlyList<string>> keys,IList<TSqlStatement>? owner,TSqlFragment at){
         if(columns.Select(static column=>column.Column.Name).Distinct(StringComparer.OrdinalIgnoreCase).Count()!=columns.Count){throw Unsupported(at,$"{name} に同じ名前の列が2つあります。");}
-        // 同じ値の行が2つあっても別の行として扱えるように、行を区別する物を最後に持つ。
-        var identity="Row";
-        while(columns.Any(column=>Same(column.Column.CSharpName,identity))){identity+="_";}
-        var row="("+string.Concat(columns.Select(static column=>$"{SqlTypeRules.ClrType(column.Column.Type)} {column.Column.CSharpName},"))+$"object {identity})";
+        // C# の1つの値の組には、名前を付けられない。
+        if(columns is [var single]){columns=[single with{Column=single.Column with{CSharpName="Item1"}}];}
+        var row=columns.Count==1?CSharpEmitter.TupleType([columns[0].Column.Type])
+            :"("+string.Join(",",columns.Select(static column=>$"{SqlTypeRules.ClrType(column.Column.Type)} {column.Column.CSharpName}"))+")";
         var work=new WorkTable(this.Identifier(name.TrimStart('#')),
             new("",name,"",row,[..columns.Select(static column=>column.Column)]){InternalValues=true,IsWorkTable=true},columns,keys,owner);
         this.works.Add(name,work);
         return work;
     }
     private string WorkDeclaration(string name,WorkTable work,IReadOnlyList<string> broken){
-        var columns=string.Join(",",work.Columns.Select(static column=>ColumnText(column.Column.Name,column.Column.Type,column.Column.IsNullable)));
-        var row=this.emitter.Variable("row");
-        var values=string.Concat(work.Columns.Select((column,index)=>$"({SqlTypeRules.ClrType(column.Column.Type)}){row}[{index.ToString(CultureInfo.InvariantCulture)}],"));
+        var columns=string.Join(",",work.Columns.Select(static column=>CSharpEmitter.ColumnText(column.Column.Name,column.Column.Type,column.Column.IsNullable)));
         var keys=string.Join(",",work.Keys.Select(static key=>$"[{string.Join(",",key.Select(CSharpNames.String))}]"));
-        return $"var {work.Local}=new {WorkTableType}<{work.Relation.RowType}>({CSharpNames.String(name)},[{columns}],{row}=>({values}{row}),[{keys}],[{string.Join(",",broken)}]"
+        return $"var {work.Local}=new {WorkTableType}<{work.Relation.RowType}>({CSharpNames.String(name)},[{columns}],[{keys}],[{string.Join(",",broken)}]"
             +(work.Owner is null?"":$",()=>{Window}.TransactionState")+");";
     }
     // 書いた行数を知らせる口が無いので、知らせを止めた手続きだけを訳す。
@@ -242,13 +240,13 @@ internal sealed partial class ProcedureTranslator{
         if(written.Distinct().Count()!=written.Length){throw Unsupported(insert,"同じ列へ2回書く INSERT です。");}
         if(insert.InsertSource is ValuesInsertSource{IsDefaultValues:true}){
             var defaults=work.Columns.Where(static column=>column.Default is not null).ToArray();
-            return Text(defaults.Select(static column=>column.Column),$"[[{string.Join(",",defaults.Select(column=>this.ColumnValue(this.Constant(column,insert))))}]]");
+            return Text(defaults.Select(static column=>column.Column),$"[{CSharpEmitter.RowValue([..defaults.Select(column=>this.RowValue(this.Constant(column,insert),column.Column))])}]");
         }
         var columns=insert.Columns.Count==0?[..work.Relation.Columns]:written;
         // 書かない列のうち、既定値のある列。
         var missing=work.Columns.Where(column=>column.Default is not null&&!columns.Contains(column.Column)).ToArray();
         var fallback=missing.Select(column=>this.Constant(column,insert)).ToArray();
-        var all=columns.Concat(missing.Select(static column=>column.Column));
+        CatalogColumn[] all=[..columns,..missing.Select(static column=>column.Column)];
         switch(insert.InsertSource){
             case ValuesInsertSource values:{
                 this.CheckRecursion(values);
@@ -263,8 +261,8 @@ internal sealed partial class ProcedureTranslator{
                         foreach(var row in bound){row[item]=this.binder.Convert(row[item],type,values);}
                     }
                 }
-                return Text(all,"["+string.Join(",",bound.Select((row,line)=>"["+string.Join(",",
-                    row.Select((value,item)=>this.Stored(value,columns[item],values.RowValues[line].ColumnValues[item])).Concat(fallback).Select(this.ColumnValue))+"]"))+"]");
+                return Text(all,"["+string.Join(",",bound.Select((row,line)=>CSharpEmitter.RowValue([..
+                    row.Select((value,item)=>this.Stored(value,columns[item],values.RowValues[line].ColumnValues[item])).Concat(fallback).Select((value,item)=>this.RowValue(value,all[item]))])))+"]");
             }
             case SelectInsertSource{Select:{} query}:
                 return Text(all,this.WorkRows(query,count=>count==columns.Length?columns:throw Unsupported(query,"INSERT の列と値の数が違います。"),fallback).Rows);
@@ -284,33 +282,11 @@ internal sealed partial class ProcedureTranslator{
         var keys=order.Select(static key=>key.Column).Distinct().ToArray();
         IEnumerable<BoundExpression> Values(IReadOnlyList<BoundExpression> items)=>
             items.Take(count).Select((item,index)=>columns is null?item:this.Stored(item,columns[index],query)).Concat(fallback).Concat(keys.Select(key=>items[key]));
-        string rows;
-        if(!ordered&&!this.ReadsInside(query)){
-            rows=this.Rows(bound,Values,inPlace:true);
-        }else{
-            var shown=count+fallback.Count;
-            rows=this.ResultSetOf([..Values([..bound.Items.Select(static item=>item.Expression)]).Select(static item=>("",item.Type))],this.Rows(bound,Values),
-                [..order.Select(key=>(shown+Array.IndexOf(keys,key.Column),key.Descending))],shown,top)+".Rows";
-        }
+        var shown=count+fallback.Count;
+        (string,SqlTypeDescriptor)[] written=[..Values([..bound.Items.Select(static item=>item.Expression)]).Select(static item=>("",item.Type))];
+        var rows=ordered?this.ResultSetOf(written,this.Rows(bound,Values),[..order.Select(key=>(shown+Array.IndexOf(keys,key.Column),key.Descending))],shown,top)+".Rows"
+            :CSharpEmitter.ReadRows(written,this.Rows(bound,Values));
         return($"global::System.Linq.Enumerable.ToArray({rows})",[..bound.Items.Take(count)]);
-    }
-    // 行の値や条件の中で、ほかの表を読むか。その行を ToArray で読むと、公開前の DB アクセスの検査が断るので、結果の列の形で書く。
-    private bool ReadsInside(TSqlFragment query){
-        HashSet<CommonTableExpression> seen=[];
-        return Inside(query);
-
-        bool Inside(TSqlFragment part){
-            var visitor=new Subqueries();
-            part.Accept(visitor);
-            return visitor.Found||visitor.Tables.Select(table=>this.binder.NamedDefinition(table)).Any(written=>written is not null&&seen.Add(written)&&Inside(written.QueryExpression));
-        }
-    }
-    private sealed class Subqueries:TSqlFragmentVisitor{
-        internal bool Found{get;private set;}
-        internal List<SchemaObjectName> Tables{get;}=[];
-        public override void Visit(ScalarSubquery node)=>this.Found=true;
-        public override void Visit(FunctionCall node)=>this.Found|=node.CallTarget is not null;
-        public override void Visit(NamedTableReference node)=>this.Tables.Add(node.SchemaObject);
     }
     // 表の変数と一時表のほかの表か、関数を読むか。
     private sealed class ReadsTables:TSqlFragmentVisitor{

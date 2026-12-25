@@ -24,7 +24,7 @@ public sealed class TdsLoopbackTests{
         using var collector=new AuthorProcedureOutput(storage,CancellationToken.None,session,"dbo.Find",false,null,null,null,null);
         if(suppressProcedure){collector.SuppressRowCountNotification();}
         if(returnRows){
-            var result=new ResultSet([new("Value",typeof(int))],[[1],[2]]);
+            var result=ResultSet.Of([ResultColumn.FromSql<int>("Value",false,"int",null,null,null,null)],new[]{1,2});
             if(suppressResult){result=result.WithoutRowCountNotification();}
             collector.Write(result);
         }

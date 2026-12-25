@@ -38,7 +38,7 @@ internal sealed class AuthorProcedure(MethodInfo method,Type receiver,IReadOnlyL
         var firstInput=1;
         if(hasOutput){firstInput=2;}
         if(catalog.HasMutation&&!hasOutput
-            ||(hasOutput?method.ReturnType!=typeof(void)&&method.ReturnType!=typeof(int):method.ReturnType!=typeof(ResultSet))
+            ||(hasOutput?method.ReturnType!=typeof(void)&&method.ReturnType!=typeof(int):!(method.ReturnType.IsGenericType&&method.ReturnType.GetGenericTypeDefinition()==typeof(ResultSet<>)))
             ||arguments.Length!=catalog.Parameters.Count+firstInput
             ||!IsReceiver(database,arguments[0].ParameterType,catalog.HasMutation&&!byStatement)){
             throw Invalid(method,"The generated reader or parameter signature is invalid.");
@@ -203,9 +203,14 @@ internal sealed class AuthorProcedure(MethodInfo method,Type receiver,IReadOnlyL
         foreach(var column in columns){_=SqlTypeOf(column.Type,column.IsNullable);}
         return columns;
     }
+    internal static bool IsValueRow(Type row)=>row.Namespace=="System"||row.IsArray||SqlServerUdtBinary.IsUdt(row);
     private static int ValidateShape(Type type,MethodInfo method){
         if(type==typeof(ResultSet)){return 1;}
-        if(type.IsGenericType&&type.GetGenericTypeDefinition()==typeof(ResultSet<>)){_=Shape(type.GetGenericArguments()[0]);return 1;}
+        if(type.IsGenericType&&type.GetGenericTypeDefinition()==typeof(ResultSet<>)){
+            // 値の組と1つの値は、返す時に ResultSet.Of の列で名前と型が決まる。
+            if(type.GetGenericArguments()[0] is var row&&!IsValueRow(row)){_=Shape(row);}
+            return 1;
+        }
         if(type.IsValueType&&type.FullName?.StartsWith("System.ValueTuple`",StringComparison.Ordinal)==true){return type.GetGenericArguments().Sum(item=>ValidateShape(item,method));}
         throw Invalid(method,"Use void, int, a result set, a tuple of result sets or ProcedureResult.");
     }
@@ -330,25 +335,33 @@ internal sealed class AuthorProcedureOutput(ExecutionScope storage,CancellationT
     }
     public void Write<TRow>(ResultSet<TRow> result){
         ArgumentNullException.ThrowIfNull(result);
+        if(result.Columns is{} described){
+            this.Write(described,result.ReadValues(storage),result.SuppressRowCountNotification);
+            return;
+        }
+        if(AuthorProcedure.IsValueRow(typeof(TRow))){throw new InvalidDataException("A procedure result of plain values needs its columns. Use ResultSet.Of.");}
         var columns=AuthorProcedure.Shape(typeof(TRow));
         var properties=columns.Select(column=>typeof(TRow).GetProperty(column.Name)!).ToArray();
-        this.Write(new ResultSet(columns,result.Rows.Select(row=>properties.Select(property=>property.GetValue(row)).ToArray())));
+        this.Write(columns,result.ReadRows(storage).Select(row=>properties.Select(property=>property.GetValue(row)).ToArray()),result.SuppressRowCountNotification);
     }
     public void Write(ResultSet result){
-        ObjectDisposedException.ThrowIf(this.disposed,this);
         ArgumentNullException.ThrowIfNull(result);
-        if(this.results.Count>=resultLimit||result.Columns.Count is <1 or >1024){throw new SqlQueryException("Procedure result limit exceeded.",40515);}
-        var types=result.Columns.Select(column=>column.SqlType??ComparisonHost.ToSqlType(AuthorProcedure.SqlTypeOf(column.Type,column.IsNullable))).ToArray();
-        var columns=result.Columns.Select((column,index)=>new ColumnMetadata(column.Name,types[index].ClrType,types[index].Name,
+        this.Write(result.Columns,result.Rows,false);
+    }
+    private void Write(IReadOnlyList<ResultColumn> described,IEnumerable<object?[]> source,bool quiet){
+        ObjectDisposedException.ThrowIf(this.disposed,this);
+        if(this.results.Count>=resultLimit||described.Count is <1 or >1024){throw new SqlQueryException("Procedure result limit exceeded.",40515);}
+        var types=described.Select(column=>column.SqlType??ComparisonHost.ToSqlType(AuthorProcedure.SqlTypeOf(column.Type,column.IsNullable))).ToArray();
+        var columns=described.Select((column,index)=>new ColumnMetadata(column.Name,types[index].ClrType,types[index].Name,
             column.IsNullable,false,index,types[index].Length,types[index].Precision,types[index].Scale,types[index].Collation)).ToArray();
         TdsPacketWriter.ValidateMetadata(columns);
         this.RowsWritten=0;
         this.results.Add(new(columns,SqlQueryResult.StoreRows(storage,Rows()),-1){
             StatementKind=SqlCommandKind.Select,
-            SuppressRowCountNotification=this.suppressRowCountNotification||result.SuppressRowCountNotification
+            SuppressRowCountNotification=this.suppressRowCountNotification||quiet
         });
         IEnumerable<object?[]> Rows(){
-            foreach(var row in result.ReadRows(storage)){
+            foreach(var row in source){
                 cancellation.ThrowIfCancellationRequested();
                 TdsPacketWriter.ValidateRow(row,columns.Length);
                 var converted=new object?[row.Length];

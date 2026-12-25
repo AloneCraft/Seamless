@@ -1,4 +1,5 @@
 using System.Text;
+using Seamless.Database.Query;
 
 namespace Seamless.Database.SqlServer.Functions;
 
@@ -6,47 +7,47 @@ namespace Seamless.Database.SqlServer.Functions;
 /// 手続きの中だけで使う、行を入れておく表。SQL Server の表変数(@ で始まる名前)と一時表(# で始まる名前)に当たる。
 /// 書き込みは1回ごとに全部か無しかで、違反はエラーの番号も本物と同じになる。取引を取り消しても、行は戻らない。
 /// </summary>
-/// <typeparam name="TRow">1行。列の値の組で、最後に、その行を区別する物を持つ。同じ値の行が2つあっても、別の行として残る。</typeparam>
+/// <typeparam name="TRow">1行。列の値の組。列が1つだけなら <see cref="ValueTuple{T}"/>。</typeparam>
 public sealed class WorkTable<TRow>{
     private readonly string name;
     private readonly ResultColumn[] columns;
-    private readonly Func<object?[],TRow> read;
     private readonly int[][] keys;
     private readonly Func<TRow,bool>[] broken;
     private readonly Func<short>? transactionState;
+    // 値は、列の SQL の型(長さ、照合順序、空白の扱い)に合わせてから入れる。どの型かは実行時の列の指定で決まるので、列の順の値の並びで持つ。
     private List<object?[]> rows=[];
 
     /// <param name="name">エラーに出す名前。@ か # を付けて書く。</param>
     /// <param name="columns">列の名前と型。</param>
-    /// <param name="read">列の値の並びから、1行を作る。</param>
     /// <param name="keys">重なってはいけない列。主キーと一意の決まりごとに、列の名前を並べる。</param>
     /// <param name="broken">検査に反する行なら true を返す条件。</param>
     /// <param name="transactionState">いまの取引の状態。負なら書き込めない。表変数は取引に入らないので渡さない。</param>
-    public WorkTable(string name,ResultColumn[] columns,Func<object?[],TRow> read,string[][] keys,Func<TRow,bool>[] broken,Func<short>? transactionState=null){
+    public WorkTable(string name,ResultColumn[] columns,string[][] keys,Func<TRow,bool>[] broken,Func<short>? transactionState=null){
         ArgumentNullException.ThrowIfNull(name);
         ArgumentNullException.ThrowIfNull(columns);
-        ArgumentNullException.ThrowIfNull(read);
         ArgumentNullException.ThrowIfNull(keys);
         ArgumentNullException.ThrowIfNull(broken);
         if(columns.Any(static column=>column.SqlType is null)){throw new ArgumentException("列には SQL の型が必要です。",nameof(columns));}
-        (this.name,this.columns,this.read,this.broken,this.transactionState)=(name,columns,read,broken,transactionState);
+        if(columns.Length!=RowValues<TRow>.Count){throw new ArgumentException($"列が {columns.Length} 個、行の値が {RowValues<TRow>.Count} 個です。",nameof(columns));}
+        (this.name,this.columns,this.broken,this.transactionState)=(name,columns,broken,transactionState);
         this.keys=Array.ConvertAll(keys,this.Positions);
     }
 
-    /// <summary>いまの行。</summary>
-    public global::Seamless.Collections.ISet<TRow> Rows=>SqlProjection.ProjectRows(this.rows,this.read);
+    /// <summary>いまの行。値が同じ行も、別の行として残る。</summary>
+    [global::Seamless.Linq.UnorderedEnumerable]
+    public IEnumerable<TRow> Rows=>this.rows.Select(RowValues<TRow>.Create);
 
-    /// <summary>行を追加し、その数を返す。書かない列は NULL になる。</summary>
-    public int Insert(string[] columns,[global::Seamless.Linq.UnorderedEnumerable]IEnumerable<object?[]> rows){
+    /// <summary>行を追加し、その数を返す。書かない列は NULL になる。行は、書く列が2つ以上なら値の組、1つならその値そのもの、無ければ <see cref="ValueTuple"/>。</summary>
+    public int Insert<TValues>(string[] columns,[global::Seamless.Linq.UnorderedEnumerable]IEnumerable<TValues> rows){
         this.EnsureWritable();
         var positions=this.Positions(columns);
+        if(positions.Length!=RowValues<TValues>.Count){throw new ArgumentException("列と値の数が違います。",nameof(rows));}
         // 自分の行を読んで入れることもあるので、全部読み終えてから足す。
-        var added=rows.ToArray();
+        var added=rows.Select(RowValues<TValues>.Read).ToArray();
         var seen=this.Seen(this.rows);
         var result=new List<object?[]>(this.rows.Count+added.Length);
         result.AddRange(this.rows);
         foreach(var values in added){
-            if(values.Length!=positions.Length){throw new ArgumentException("列と値の数が違います。",nameof(rows));}
             var row=new object?[this.columns.Length];
             for(var index=0;index<positions.Length;index++){row[positions[index]]=values[index];}
             this.Store(row,"INSERT",Enumerable.Range(0,row.Length));
@@ -68,7 +69,7 @@ public sealed class WorkTable<TRow>{
         var result=this.rows.ToArray();
         var changed=new List<int>();
         for(var index=0;index<result.Length;index++){
-            var before=this.read(result[index]);
+            var before=RowValues<TRow>.Create(result[index]);
             if(!predicate(before)){continue;}
             each?.Invoke(before);
             var row=(object?[])result[index].Clone();
@@ -93,7 +94,7 @@ public sealed class WorkTable<TRow>{
     /// <summary>条件に合う行を消し、その数を返す。</summary>
     public int DeleteWhere(Func<TRow,bool> predicate){
         this.EnsureWritable();
-        var kept=this.rows.Where(row=>!predicate(this.read(row))).ToList();
+        var kept=this.rows.Where(row=>!predicate(RowValues<TRow>.Create(row))).ToList();
         var count=this.rows.Count-kept.Count;
         this.rows=kept;
         return count;
@@ -192,7 +193,7 @@ public sealed class WorkTable<TRow>{
     };
     private void Check(object?[] row,string operation){
         if(this.broken.Length==0){return;}
-        var value=this.read(row);
+        var value=RowValues<TRow>.Create(row);
         if(this.broken.Any(test=>test(value))){
             throw new SqlFunctionException($"The {operation} statement conflicted with the CHECK constraint of table '{this.name}'.",547);
         }
