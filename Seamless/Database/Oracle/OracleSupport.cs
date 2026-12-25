@@ -335,6 +335,13 @@ internal static partial class OracleSupport{
                 RETURN value+NUMTODSINTERVAL(ROUND(ROUND(fraction*300)*10/3)/1000-fraction,'SECOND');
             END;
             """),
+        // datetime の .003 と .007 は、本当は 1/300 秒と 2/300 秒。桁の多い型には、その値で入れる。
+        ("full_datetime","(value TIMESTAMP_UNCONSTRAINED) RETURN TIMESTAMP_UNCONSTRAINED","""
+                fraction NUMBER:=MOD(EXTRACT(SECOND FROM value),1);
+            BEGIN
+                RETURN value+NUMTODSINTERVAL(ROUND(ROUND(fraction*300)/300,7)-fraction,'SECOND');
+            END;
+            """),
     ];
     private static (string,string,string) Range(string name,string low,string high)=>(name,"(value NUMBER) RETURN NUMBER","BEGIN\n    IF value<"+low+" OR value>"+high+" THEN RAISE overflow; END IF;\n    RETURN value;\nEND;");
     private static (string,string,string) Money(string name,string low,string high)=>(name,"(value NUMBER) RETURN NUMBER","BEGIN\n    IF ROUND(value,4)<"+low+" OR ROUND(value,4)>"+high+" THEN RAISE overflow; END IF;\n    RETURN ROUND(value,4);\nEND;");

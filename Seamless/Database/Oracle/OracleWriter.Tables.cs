@@ -20,7 +20,6 @@ internal sealed partial class OracleWriter{
     /// NULL を許さない文字の列でも、空の文字列が NULL になるので、キーの列のほかは NOT NULL を付けない。
     /// </summary>
     internal IReadOnlyList<string> Table(string schema,TableCatalog table){
-        if(table.Triggers.FirstOrDefault(static trigger=>!trigger.IsDisabled) is{} trigger){throw new NotSupportedException("トリガーは、まだ Oracle の形で書けません。 "+table.Name+"."+trigger.Name);}
         if(table.TemporalPeriod is not null||table.MemoryOptimized is not null){throw new NotSupportedException("SQL Server にしか無い機能を使う表は、Oracle の形で書けません。 "+table.Name);}
         this.Begin(schema,[]);
         this.constraint=true;
@@ -67,6 +66,9 @@ internal sealed partial class OracleWriter{
             Allowed(text,"CHECK "+check);
         }
         List<string> result=["CREATE TABLE "+name+"("+string.Join(",",parts.Concat(limits))+")"];
+        // 取り込み直すときに、NULL を空の文字列へ戻せるようにする。
+        result.AddRange(table.Columns.Where(column=>!column.Type.IsNullable&&empties[column.Name].Empty&&!computed.ContainsKey(column.Name))
+            .Select(column=>"COMMENT ON COLUMN "+name+"."+this.Quote(column.Name)+" IS '"+OracleCatalogReader.EmptyMark+"'"));
         // Oracle の主キーは、大文字と小文字や後ろの空白を区別する。同じとみなす文字の重なりは、別の索引で防ぐ。
         if(table.PrimaryKey is{} key&&key.Columns.Any(column=>texts.Contains(column.Name))){result.Add(Unique(key.Name+TextIndex,key.Columns));}
         result.AddRange(table.UniqueKeys.Select(unique=>Unique(unique.Name,unique.Columns)));
@@ -144,7 +146,7 @@ internal sealed partial class OracleWriter{
         Allowed(text,table.Name+"."+column.Name+" の既定値");
         return text;
     }
-    private static NativeTable Row(string schema,TableCatalog table)=>new(schema,table.Name,table.Name,
+    internal static NativeTable Row(string schema,TableCatalog table)=>new(schema,table.Name,table.Name,
         [..table.Columns.Select(static column=>new NativeColumn(column.Name,column.Type.RuntimeType?.FullName??"",column.Type.IsNullable))],[..(table.PrimaryKey?.Columns??[]).Select(static key=>key.Name)]);
     // 計算列の式は、表の行から選ぶ列として型を決める。
     private Dictionary<string,NativeExpression> Formulas(string schema,TableCatalog table,NativeTable row){
