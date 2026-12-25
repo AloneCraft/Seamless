@@ -187,6 +187,11 @@ public sealed class PostgreSqlExports(ITestOutputHelper output){
             using var other=Publish(Catalog(table),tables=>new Rows(tables,new Dictionary<string,object?[][]>{["Reduced"]=[..same,[7,9999999999.99999999m,1m,0m,(short)1,null,null]]}),managed);
             Assert.Contains("列 C0: "+ComputedDecimalCheck.Reason+"(1 行)",Assert.Single(Refusals(other)).Reason,StringComparison.Ordinal);
             Assert.Empty(Refusals(other,schemaOnly:true));
+            // 下見の後に足された行も、書くときに見つける。
+            using(var read=BeginRead(other.Database)){
+                var error=await Assert.ThrowsAsync<InvalidDataException>(()=>new PostgreSqlExportRows(other.Catalog.Catalog,other.Catalog.Tables.Single()).WriteAsync(read,static _=>Task.CompletedTask,null,default));
+                Assert.Contains("列 C0: "+ComputedDecimalCheck.Reason,error.Message,StringComparison.Ordinal);
+            }
         }
     }
     private static DatabaseExportOptions To(string name)=>new(PostgreSqlServer.Administrator,name);

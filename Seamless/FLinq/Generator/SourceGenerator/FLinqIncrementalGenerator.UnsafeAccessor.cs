@@ -105,7 +105,7 @@ public sealed partial class FLinqIncrementalGenerator {
         var declaringType = method.ContainingType.ToDisplayString(完全修飾形式);
         // public インスタンスメソッド: @this.Method として直接バインド（リフレクション不要）
         if(!method.IsStatic&&CanAccessFromGeneratedCode(method)) {
-            return $"(({delegateTypeName}){receiver}.{method.Name})";
+            return $"(({delegateTypeName}){receiver}.{EscapeIdentifier(method.Name)})";
         }
         // 非 public インスタンスメソッド: UnsafeAccessor 経由のラムダでデリゲート生成（リフレクション不要）
         if(!method.IsStatic) {
@@ -125,7 +125,7 @@ public sealed partial class FLinqIncrementalGenerator {
         }
         // public static メソッド: 完全修飾名で直接参照（リフレクション不要）
         if(CanAccessFromGeneratedCode(method)) {
-            return $"(({delegateTypeName}){declaringType}.{method.Name})";
+            return $"(({delegateTypeName}){declaringType}.{EscapeIdentifier(method.Name)})";
         }
         // 非 public static メソッド: UnsafeAccessor + lambda（リフレクション不要）
         {

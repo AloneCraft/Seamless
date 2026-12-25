@@ -25,8 +25,9 @@ export async function ツリー(文脈, システム = false) {
                 const 条件 = { databaseId: DB.id, schema: スキーマ.name };
                 const 物々 = await 文脈.要求('objects', 条件);
                 const 関数 = await 文脈.要求('functions', 条件);
+                // DB の中の関数(origin が 0)は、物の一覧にもう出ている。別に登録した関数だけを足す。
                 入れ替え(中, 物々.items.map(物 => 要素('button', { type: 'button', title: (種類名[物.kind] ?? 物.kind) + ' ' + 完全名(物), onclick: () => 文脈.開く(物.kind === 'Table' ? '表' : '対象', { 名: 完全名(物), id: 物.id, 種類: 物.kind }) }, 物.name)),
-                    関数.items.map(物 => 要素('button', { type: 'button', title: '関数 ' + 物.name, onclick: () => 文脈.開く('関数', { 名: 物.name, target: 物.target }) }, 物.name + '()')));
+                    関数.items.filter(物 => 物.target.origin !== 0).map(物 => 要素('button', { type: 'button', title: '関数 ' + 物.name, onclick: () => 文脈.開く('関数', { 名: 物.name, target: 物.target }) }, 物.name + '()')));
             } catch (誤り) {
                 読んだ = false;
                 入れ替え(中, 要素('p.誤り', {}, 誤り.message));
