@@ -140,7 +140,7 @@ public sealed class PostgreSqlCatalogs(ITestOutputHelper output){
             new("app","One",RoutineKind.ScalarFunction,integer,[],[],"RETURN 1",false,0,1),
             new("app","Rows",RoutineKind.TableFunction,null,[],columns,"RETURN QUERY",false,1,0),
             new("app","Work",RoutineKind.StoredProcedure,null,[],[],"BEGIN NULL; END;",true,0,0)])],"Ordinal"){SqlOrigin=new("Other",SqlDialect.Oracle)};
-        var generated=CSharpDatabaseGenerator.GenerateManagedImport(catalog,new ViewImportOptions(IViewTranslator.For(catalog)));
+        var generated=CSharpDatabaseGenerator.GenerateManagedImport(catalog,new ViewImportOptions(new MissingTranslator(SqlDialect.Oracle)));
         foreach(var issue in generated.Compatibility){output.WriteLine($"{issue.Code} {issue.Name} {issue.Difference}");}
         Assert.Equal("Items",Assert.Single(generated.Tables).SourceTable);
         Assert.Empty(generated.Views);

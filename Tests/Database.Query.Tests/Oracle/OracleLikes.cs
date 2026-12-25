@@ -16,7 +16,7 @@ public sealed class OracleLikes(ITestOutputHelper output){
     private static readonly string[] collations=[plain,split,pairs,"Latin1_General_100_CI_AI","Latin1_General_100_CS_AS_KS_WS","Japanese_CI_AS"];
     // 1文字に数える並びの決まりを、1つずつ通る文字。
     private static readonly string[] letters=["か","\u3099","\u309A","が","e","E","\u0301","é","a","A"," ","ｶ","\uFF9E","😀","👍","🏽","❤","\uFE0F","\u200D","\u1100","\u1161","\u11A8","가","각","क","\u093E","\u0600","\r","\n","葛","\U000E0100","🇯","🇵","本"];
-    private static readonly string[] forms=["_","__","か","か%","が","が%","%か","%か%","%が%","e%","E%","e%%","%e%","%E%","é%","_e%","e_%","%_","%e_","か\u3099","か\u3099%","%か\u3099%","\u3099","%\u3099","%\u3099%","\u3099%","\uFF9E%","ｶ%","_本","%本","😀","%😀%","本%","ae%","AE%","aE%"];
+    private static readonly string[] forms=["_","__","か","か%","が","が%","%か","%か%","%が%","e%","E%","e%%","%e%","%E%","é%","_e%","e_%","%_","%e_","か\u3099","か\u3099%","%か\u3099%","\u3099","%\u3099","%\u3099%","\u3099%","\uFF9E%","ｶ%","_本","%本","😀","%😀%","本%","ae%","AE%","aE%","[%]%","%[_]%","か[%]","[e]%","%[か]%","[\\]%[%]"];
 
     private static string[] Values(){
         var random=new Random(20261225);

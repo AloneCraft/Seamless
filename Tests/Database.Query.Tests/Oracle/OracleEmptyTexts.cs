@@ -121,6 +121,12 @@ public sealed class OracleEmptyTexts(ITestOutputHelper output){
         var joined=new NativeSqlOperator("Concat",[Function("RTRIM",a),Function("RTRIM",b)]);
         // 取り込みで作る、普通の C# の形。a+b!="" ? a+b : null
         this.Value("空なら NULL",new NativeSqlOperator("Case",[new NativeBinaryExpression("!=",joined,Constant("")){OrdinalText=true},joined,Constant(null)]),static row=>row.A is null||row.B is null||row.A.TrimEnd(' ')+row.B.TrimEnd(' ')==""?null:row.A.TrimEnd(' ')+row.B.TrimEnd(' '));
+        this.Value("空なら NULL(==)",new NativeSqlOperator("Case",[new NativeBinaryExpression("==",joined,Constant("")){OrdinalText=true},Constant(null),joined]),static row=>row.A is null||row.B is null||row.A.TrimEnd(' ')+row.B.TrimEnd(' ')==""?null:row.A.TrimEnd(' ')+row.B.TrimEnd(' '));
+        // 空白だけの値も '' と等しくなる比べ方。式だけにはできない。
+        this.Value("NULLIF(A,'')",new NativeSqlOperator("Case",[Binary("==",a,Constant("")),Constant(null),a]),static row=>row.A?.TrimEnd(' ')==""?null:row.A);
+        var three=new NativeSqlOperator("Concat",[new NativeSqlOperator("Concat",[a,Function("LTRIM",b)]),Function("RTRIM",a)]);
+        this.Value("3つをつなぐ",three,static row=>row.A is null||row.B is null?null:row.A+row.B.TrimStart(' ')+row.A.TrimEnd(' '));
+        this.Where("3つをつないだ値が NULL",new NativeSqlOperator("IsNull",[three]),static (row,_)=>row.A is null||row.B is null);
         this.Value("char(3)",new NativeSqlConversion("nchar(6)",a),static row=>row.A?.PadRight(6));
         foreach(var nullable in new[]{true,false}){
             var rows=Rows(nullable);
