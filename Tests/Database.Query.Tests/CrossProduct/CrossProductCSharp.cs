@@ -131,8 +131,9 @@ internal sealed class CrossProductCSharp:IDisposable{
             var shape=GeneratedRecordShape.TryCreate(typeof(TRecord))!;
             foreach(var row in table.Rows){
                 yield return (TRecord)shape.Create(name=>{
-                    var index=Array.FindIndex(table.Columns,column=>column.Name==name);
-                    var type=typeof(TRecord).GetProperty(name)!.PropertyType;
+                    var property=typeof(TRecord).GetProperty(name)!;
+                    var index=Array.FindIndex(table.Columns,column=>column.Name==DatabaseNames.Of(property));
+                    var type=property.PropertyType;
                     return row[index] is null?null:SqlServerImportSource.ConvertValue(CrossValue.Parse(row[index],table.Columns[index].Type)!,type);
                 });
             }

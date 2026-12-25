@@ -945,13 +945,16 @@ internal sealed partial class ProcedureTranslator{
     private string RowValue(BoundExpression value,CatalogColumn column)=>CSharpEmitter.Typed(this.ColumnValue(value),CSharpEmitter.OutputType(SqlTypeRules.IsNull(value.Type)?column.Type:value.Type));
     private string ColumnValue(BoundExpression value)=>SqlTypeRules.IsNull(value.Type)?"null":this.emitter.VariableResult(value);
 
+    // 書く表だけの文に書き直すか。FROM があるか、WITH の名前へ書くとき。
+    private bool NeedsRewrite(UpdateDeleteSpecificationBase specification)=>specification.FromClause is not null
+        ||specification.Target is NamedTableReference{SchemaObject:{} name}&&this.binder.NamedQuery(name)>=0;
     private string Update(UpdateStatement statement){
         var update=statement.UpdateSpecification;
         CheckWrite(update);
         if(IsWorkTable(UpdatedTable(update.Target,update.FromClause))){return this.UpdateWork(update);}
         // 相手の行を読む値は、副問い合わせの中で列の型へ変換する。変換した後の値が同じなら、相手の行が2つ以上でもよい。
         var joined=new Dictionary<ScalarExpression,ScalarExpression>(ReferenceEqualityComparer.Instance);
-        if(update.FromClause is not null||update.Target is NamedTableReference{SchemaObject:{} named}&&this.binder.NamedQuery(named)>=0){
+        if(this.NeedsRewrite(update)){
             if(update.OutputIntoClause is{} into){throw Unsupported(into,"FROM や WITH を使う UPDATE の OUTPUT は、まだ変換できません。");}
             var (table,items,where)=new UpdateFromRewriter(this.catalog,this.database,this.binder.NamedDefinition,this.WorkKey).Rewrite(update);
             update=new(){Target=table,WhereClause=where};
@@ -1075,10 +1078,14 @@ internal sealed partial class ProcedureTranslator{
         var delete=statement.DeleteSpecification;
         CheckWrite(delete);
         if(IsWorkTable(UpdatedTable(delete.Target,delete.FromClause))){return this.DeleteWork(delete);}
-        if(delete.FromClause is{} from){throw Unsupported(from,"FROM を2つ書いた DELETE は、まだ変換できません。");}
-        var (relation,target)=this.WriteTarget(delete.Target);
+        var (written,where)=(delete.Target,delete.WhereClause);
+        if(this.NeedsRewrite(delete)){
+            var rewritten=new UpdateFromRewriter(this.catalog,this.database,this.binder.NamedDefinition,this.WorkKey).Rewrite(delete);
+            (written,where)=(rewritten.Target,rewritten.Where);
+        }
+        var (relation,target)=this.WriteTarget(written);
         this.CheckRecursion(delete);
-        var (row,predicate,_)=this.emitter.TargetRow(this.BindTarget(delete.Target,delete.WhereClause,[]));
+        var (row,predicate,_)=this.emitter.TargetRow(this.BindTarget(written,where,[]));
         return $"{Window}.DeleteWhere({target},({relation.RowType} {row})=>{predicate})";
     }
     private BoundSelect BindTarget(TableReference target,WhereClause? where,IEnumerable<ScalarExpression> values){

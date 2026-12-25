@@ -377,7 +377,7 @@ public sealed partial class NativeDatabaseCompiler{
             if(name.StartsWith('@')&&!this.variableTypes.TryAdd(name[1..],"table")){throw Unexpected(at);}
             // 行の型は、列を順に受け取って作る。
             var fields=row.InstanceConstructors.FirstOrDefault(static constructor=>constructor.Parameters.Length!=0)?.Parameters??[];
-            if(!fields.Select(static field=>field.Name).SequenceEqual(columns.Select(static column=>column.Name),StringComparer.Ordinal)){throw Unexpected(at);}
+            if(!fields.Select(field=>row.GetMembers(field.Name) is [IPropertySymbol property]?DatabaseSqlNames.Of(property):null).SequenceEqual(columns.Select(static column=>column.Name),StringComparer.Ordinal)){throw Unexpected(at);}
             var primary=keys.FirstOrDefault(key=>key.Columns.All(column=>columns.Any(item=>item.Name==column&&!item.IsNullable)))?.Columns??[];
             this.workTables.Add(symbol,new("",name,name,
                 columns.Select((column,index)=>new NativeColumn(column.Name,TypeName(fields[index].Type),column.IsNullable){SourceSqlTypeName=column.SqlType,SourceCollation=column.Collation}).ToImmutableArray(),primary));
@@ -433,7 +433,7 @@ public sealed partial class NativeDatabaseCompiler{
                     var columns=ImmutableArray.CreateBuilder<string>();
                     var values=this.WithRow(lambda,()=>changes.Select(change=>{
                         if(change is not AssignmentExpressionSyntax{Left:IdentifierNameSyntax{Identifier.ValueText:var column},Right:var value}){throw Unexpected(change);}
-                        columns.Add(column);
+                        columns.Add(this.Symbol(((AssignmentExpressionSyntax)change).Left) is IPropertySymbol property?DatabaseSqlNames.Of(property):column);
                         return this.Expression(value);
                     }).ToImmutableArray());
                     return new NativeProcedureUpdate(table.Schema,table.Name,columns.ToImmutable(),values,this.RowPredicate(arguments[0].Expression));
