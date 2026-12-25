@@ -198,6 +198,8 @@ internal sealed partial class Program{
         var method=typeof(NativeQueryClient).GetMethod("QueryProjectedAsync",BindingFlags.Instance|BindingFlags.NonPublic)!
             .MakeGenericMethod(typeof(int),typeof(ClientResultRow),typeof(bool));
         var query=method.CreateDelegate<Func<string,string,string,string,int,NativeTransaction?,Func<ReadOnlySpan<byte>,bool>,CancellationToken,IAsyncEnumerable<bool>>>(client);
+        // SDB010 は、DB を握った処理を外部の API へ渡すのを止める規則。渡す先は製品の受信経路そのものなので、ここだけ止める。
+#pragma warning disable SDB010
         var response=query("fixture","rows","fixture","v1",0,transaction,payload=>{
             validator.Validate(payload);
             result.Append(payload);
@@ -205,6 +207,7 @@ internal sealed partial class Program{
             accepted?.Invoke();
             return true;
         },cancellationToken);
+#pragma warning restore SDB010
         await foreach(var _ in response){}
         result.Complete();
     }

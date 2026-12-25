@@ -27,7 +27,7 @@ internal sealed partial class Program{
         try{
             for(var start=0;start<rows;start+=1024){
                 await using var tx=await db.BeginTransactionAsync();
-                for(var id=start;id<Math.Min(rows,start+1024);id++){tx.Accounts.Add(new(id,InitialBalance(id)));}
+                tx.Accounts.InsertRange(Enumerable.Range(start,Math.Min(1024,rows-start)).Select(static id=>new Row(id,InitialBalance(id))));
                 await tx.CommitAsync();
             }
             await db.CheckpointTransactionsAsync();return db;
@@ -152,22 +152,27 @@ internal sealed partial class Program{
     private static async Task<MixedMeasurement> MixedSample(Database db,int[] model,int rows,int operations,int concurrency,int readPercent,bool hot,int repeat){
         var latency=new double[concurrency*operations];var success=new bool[latency.Length];var committed=0;var updates=0;var conflicts=0;var active=0;var peak=0;
         var ready=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);var before=GC.GetTotalAllocatedBytes(true);var started=Stopwatch.GetTimestamp();
-        var tasks=Enumerable.Range(0,concurrency).Select(worker=>Task.Run(async()=>{
-            var hotSeed=0;if(hot){hotSeed=19;}var random=new Random(unchecked(1703+worker*53+(repeat+1)*1009+readPercent*7+hotSeed));await ready.Task;
-            for(var operation=0;operation<operations;operation++){
-                var offset=worker*operations+operation;var start=Stopwatch.GetTimestamp();var range=rows;if(hot){range=Math.Max(1,rows/100);}var key=random.Next(range);var write=random.Next(100)>=readPercent;
-                try{
-                    await using(var tx=await db.BeginTransactionAsync()){
-                        var current=Interlocked.Increment(ref active);int observed;
-                        do{observed=Volatile.Read(ref peak);if(current<=observed){break;}}while(Interlocked.CompareExchange(ref peak,current,observed)!=observed);
-                        try{var row=tx.Accounts[key];if(write){tx.Accounts[key]=row with{Balance=checked(row.Balance+1)};}}finally{Interlocked.Decrement(ref active);}
-                        await tx.CommitAsync();
-                    }
-                    Interlocked.Increment(ref committed);success[offset]=true;if(write){Interlocked.Increment(ref updates);Interlocked.Increment(ref model[key]);}
-                }catch(TransactionAbortedException error)when(error.Reason==TransactionAbortReason.Conflict){Interlocked.Increment(ref conflicts);}
-                latency[offset]=Stopwatch.GetElapsedTime(start).TotalMilliseconds;
-            }
-        })).ToArray();ready.TrySetResult();await Task.WhenAll(tasks);var elapsed=Stopwatch.GetElapsedTime(started).TotalMilliseconds;var allocated=GC.GetTotalAllocatedBytes(true)-before;
+        var tasks=new Task[concurrency];
+        for(var index=0;index<concurrency;index++){
+            var worker=index;
+            tasks[index]=Task.Run(async()=>{
+                var hotSeed=0;if(hot){hotSeed=19;}var random=new Random(unchecked(1703+worker*53+(repeat+1)*1009+readPercent*7+hotSeed));await ready.Task;
+                for(var operation=0;operation<operations;operation++){
+                    var offset=worker*operations+operation;var start=Stopwatch.GetTimestamp();var range=rows;if(hot){range=Math.Max(1,rows/100);}var key=random.Next(range);var write=random.Next(100)>=readPercent;
+                    try{
+                        await using(var tx=await db.BeginTransactionAsync()){
+                            var current=Interlocked.Increment(ref active);int observed;
+                            do{observed=Volatile.Read(ref peak);if(current<=observed){break;}}while(Interlocked.CompareExchange(ref peak,current,observed)!=observed);
+                            try{var row=tx.Accounts[key];if(write){tx.Accounts[key]=row with{Balance=checked(row.Balance+1)};}}finally{Interlocked.Decrement(ref active);}
+                            await tx.CommitAsync();
+                        }
+                        Interlocked.Increment(ref committed);success[offset]=true;if(write){Interlocked.Increment(ref updates);Interlocked.Increment(ref model[key]);}
+                    }catch(TransactionAbortedException error)when(error.Reason==TransactionAbortReason.Conflict){Interlocked.Increment(ref conflicts);}
+                    latency[offset]=Stopwatch.GetElapsedTime(start).TotalMilliseconds;
+                }
+            });
+        }
+        ready.TrySetResult();await Task.WhenAll(tasks);var elapsed=Stopwatch.GetElapsedTime(started).TotalMilliseconds;var allocated=GC.GetTotalAllocatedBytes(true)-before;
         var successful=latency.Where((_,index)=>success[index]).Order().ToArray();Array.Sort(latency);
         if(committed+conflicts!=latency.Length||active!=0||CpuScheduler.Shared.Usage.Active!=0||CpuScheduler.Shared.Usage.Outstanding!=0){throw new InvalidDataException("An attempted transaction or CPU lease has no terminal outcome.");}
         return new(latency.Length,committed,updates,conflicts,elapsed,committed/(elapsed/1000),Percentile(latency,.5),Percentile(latency,.95),Percentile(latency,.99),Percentile(successful,.95),allocated,peak);

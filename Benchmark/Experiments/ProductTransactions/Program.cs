@@ -49,7 +49,7 @@ internal sealed partial class Program{
                     TransactionHistory=new(){MaxRetainedMemoryBytes=32L<<20,MaxRetainedStorageBytes=32L<<20,MaxMetadataBytes=64L<<20,MaintenanceReserveMemoryBytes=2L<<20,MaintenanceReserveStorageBytes=2L<<20,MaintenanceWaitTimeout=TimeSpan.FromSeconds(15)}};
                 if(storage==DatabaseStorageMode.Memory){options=options with{IndexSize=16384,PageSize=65536,SegmentSize=1<<26,TransactionHistory=options.TransactionHistory! with{MaxRetainedStorageBytes=0,MaintenanceReserveStorageBytes=0}};}
                 using var db=new Database(options);
-                for(var start=0;start<count;start+=4096){await using var seed=await db.BeginTransactionAsync();for(var id=start;id<Math.Min(count,start+4096);id++){seed.Accounts.Add(new(id,100));}await seed.CommitAsync();}
+                for(var start=0;start<count;start+=4096){await using var seed=await db.BeginTransactionAsync();seed.Accounts.InsertRange(Enumerable.Range(start,Math.Min(4096,count-start)).Select(static id=>new Row(id,100)));await seed.CommitAsync();}
                 await db.CheckpointTransactionsAsync();
                 long expectedBalance=(long)count*100;
                 for(var repeat=0;repeat<3;repeat++){
@@ -70,16 +70,20 @@ internal sealed partial class Program{
                         foreach(var hot in new[]{false,true}){
                             for(var repeat=0;repeat<3;repeat++){
                                 var before=GC.GetTotalAllocatedBytes(false);var watch=Stopwatch.StartNew();var committed=0;var updates=0;var conflicts=0;var latency=new List<double>[concurrency];
-                                var tasks=Enumerable.Range(0,concurrency).Select(worker=>Task.Run(async()=>{
-                                    var times=latency[worker]=new();var random=new Random(173+worker);
-                                    for(var operation=0;operation<operations;operation++){
-                                        var start=Stopwatch.GetTimestamp();
-                                        try{
-                                            await using var tx=await db.BeginTransactionAsync();var range=count;if(hot){range=Math.Max(1,count/100);}var key=random.Next(range);var row=tx.Accounts[key];var write=random.Next(100)>=readPercent;
-                                            if(write){tx.Accounts[key]=row with{Balance=row.Balance+1};}await tx.CommitAsync();Interlocked.Increment(ref committed);if(write){Interlocked.Increment(ref updates);}times.Add(Stopwatch.GetElapsedTime(start).TotalMilliseconds);
-                                        }catch(TransactionAbortedException error)when(error.Reason==TransactionAbortReason.Conflict){Interlocked.Increment(ref conflicts);}
-                                    }
-                                })).ToArray();
+                                var tasks=new Task[concurrency];
+                                for(var index=0;index<concurrency;index++){
+                                    var worker=index;
+                                    tasks[index]=Task.Run(async()=>{
+                                        var times=latency[worker]=new();var random=new Random(173+worker);
+                                        for(var operation=0;operation<operations;operation++){
+                                            var start=Stopwatch.GetTimestamp();
+                                            try{
+                                                await using var tx=await db.BeginTransactionAsync();var range=count;if(hot){range=Math.Max(1,count/100);}var key=random.Next(range);var row=tx.Accounts[key];var write=random.Next(100)>=readPercent;
+                                                if(write){tx.Accounts[key]=row with{Balance=row.Balance+1};}await tx.CommitAsync();Interlocked.Increment(ref committed);if(write){Interlocked.Increment(ref updates);}times.Add(Stopwatch.GetElapsedTime(start).TotalMilliseconds);
+                                            }catch(TransactionAbortedException error)when(error.Reason==TransactionAbortReason.Conflict){Interlocked.Increment(ref conflicts);}
+                                        }
+                                    });
+                                }
                                 await Task.WhenAll(tasks);watch.Stop();var allocated=GC.GetTotalAllocatedBytes(false)-before;var samples=latency.SelectMany(static times=>times).Order().ToArray();expectedBalance=checked(expectedBalance+updates);
                                 await using(var verify=await db.BeginReadOnlyTransactionAsync()){if(verify.Accounts.Sum(static row=>row.Balance)!=expectedBalance){throw new InvalidDataException("Successful updates and committed values disagree.");}await verify.CommitAsync();}
                                 double Percentile(double fraction){if(samples.Length==0){return 0;}return samples[Math.Min(samples.Length-1,(int)Math.Ceiling(samples.Length*fraction)-1)];}
@@ -111,7 +115,7 @@ internal sealed partial class Program{
             TransactionHistory=new(){MaxRetainedMemoryBytes=1L<<20,MaxRetainedStorageBytes=1L<<20,MaxMetadataBytes=1L<<20,MaintenanceReserveMemoryBytes=65536,MaintenanceReserveStorageBytes=65536,MaintenanceWaitTimeout=TimeSpan.FromSeconds(5)}};
         using var db=new Database(options);
         if(write){
-            await using var tx=await db.BeginTransactionAsync();for(var id=0;id<64;id++){tx.Accounts.Add(new(id,100));}var outcome=await tx.CommitAsync();
+            await using var tx=await db.BeginTransactionAsync();tx.Accounts.InsertRange(Enumerable.Range(0,64).Select(static id=>new Row(id,100)));var outcome=await tx.CommitAsync();
             await File.WriteAllTextAsync(evidence,JsonSerializer.Serialize(new{Phase="commit-returned",outcome.Id,outcome.Lsn}));
             // finally/Dispose/checkpointを通さずプロセスを終了。WALからの復元を次の独立プロセスで確認する。
             Environment.Exit(73);
