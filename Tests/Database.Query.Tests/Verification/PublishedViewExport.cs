@@ -147,6 +147,37 @@ public sealed class PublishedViewExport{
         }finally{context.Unload();await SqlServerTestStorage.DropAsync(master,name,directory);}
     }
 
+    /// <summary>C# の == は、varchar の列でも、大文字と小文字、後ろの空白、日本語の文字を区別する。</summary>
+    [SqlServerFact]public async Task OrdinalTextComparisonsKeepTheirAnswersOnVarchar(){
+        var context=new AssemblyLoadContext(nameof(OrdinalTextComparisonsKeepTheirAnswersOnVarchar),true);
+        var settings=new SqlConnectionStringBuilder(Environment.GetEnvironmentVariable("SEAMLESS_SQLSERVER_TEST_CONNECTION")){InitialCatalog="master",Pooling=false};
+        await using var master=new SqlConnection(settings.ConnectionString);
+        await master.OpenAsync();
+        var directory=await SqlServerTestStorage.ResolveAsync(master);
+        var name="Seamless_PublishedViews_"+Guid.NewGuid().ToString("N");
+        try{
+            var type=Compile(context,Source.Replace("public readonly record struct Item(int Id);","""
+                public readonly record struct Item(int Id,[property:Collation("Japanese_CI_AS")] string Code="",string Wide=""){
+                    internal static readonly TableColumnRule[] ColumnRules=[new(nameof(Code)){Storage=SqlColumnStorage.VarChar,Length=10}];
+                }
+                """,StringComparison.Ordinal)
+                .Replace("q.Items.Where(row=>row.Id>10)","q.Items.Where(row=>row.Code==\"あいa\"||row.Code==row.Wide)",StringComparison.Ordinal));
+            using var database=(DatabaseContainer)Activator.CreateInstance(type,[DatabaseContainerOptions.InMemory])!;
+            var script=Path.Combine(Environment.GetEnvironmentVariable("SEAMLESS_TEST_DATA_ROOT")??Path.GetTempPath(),name+".sql");
+            await SqlServerDatabaseExporter.WriteRestoreScriptAsync(database,SeamlessCatalogReader.Read(type),script);
+            await SqlServerTestStorage.RestoreFileAsync(master,settings.ConnectionString,name,directory,script);
+            settings.InitialCatalog=name;
+            await using var target=new SqlConnection(settings.ConnectionString);
+            await target.OpenAsync();
+            await using var command=target.CreateCommand();
+            command.CommandText="INSERT dbo.Items(Id,Code,Wide) VALUES(1,N'あいa',N'x'),(2,N'あいA',N'x'),(3,N'あいa ',N'x'),(4,N'うえa',N'x'),(5,N'漢',N'漢'),(6,N'漢 ',N'漢'),(7,N'b',N'B'),(8,N'',N'');SELECT Id FROM dbo.Filtered ORDER BY Id;";
+            await using var result=await command.ExecuteReaderAsync();
+            var found=new List<int>();
+            while(await result.ReadAsync()){found.Add(result.GetInt32(0));}
+            Assert.Equal([1,5,8],found);
+        }finally{context.Unload();await SqlServerTestStorage.DropAsync(master,name,directory);}
+    }
+
     [SqlServerFact]public async Task ImportedGeographyAndXmlProjectionsRestoreWithoutDistinct(){
         var settings=new SqlConnectionStringBuilder(Environment.GetEnvironmentVariable("SEAMLESS_SQLSERVER_TEST_CONNECTION")){InitialCatalog="master",Pooling=false};
         await using var master=new SqlConnection(settings.ConnectionString);

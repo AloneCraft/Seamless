@@ -25,8 +25,14 @@ internal sealed partial class SqlServerWriter(bool allowTemporalRestore=false):S
     private protected override (string Before,string After) RowLimit(string count,bool percent)=>("TOP ("+count+") "+(percent?"PERCENT ":""),"");
     private protected override string CountFunction(bool big)=>big?"COUNT_BIG":"COUNT";
     private protected override string SystemTime(NativeExpression time)=>allowTemporalRestore?" FOR SYSTEM_TIME AS OF "+this.Expression(time):base.SystemTime(time);
-    private protected override string SameText(string left,string right)=>
-        "("+left+" COLLATE Latin1_General_100_BIN2 = "+right+" COLLATE Latin1_General_100_BIN2 AND DATALENGTH("+left+")=DATALENGTH("+right+"))";
+    // varchar のままでは、COLLATE で文字コードが変わって文字が失われ、長さも nvarchar の半分になる。先に nvarchar へそろえる。
+    private protected override string SameText(string left,string right){
+        left=Unicode(left);
+        right=Unicode(right);
+        return "("+left+" COLLATE Latin1_General_100_BIN2 = "+right+" COLLATE Latin1_General_100_BIN2 AND DATALENGTH("+left+")=DATALENGTH("+right+"))";
+
+        static string Unicode(string text)=>text.StartsWith("N'",StringComparison.Ordinal)?text:"CONVERT(nvarchar(max),"+text+")";
+    }
     internal override string Type(string type,int? capacity=null){
         if(capacity is not null){return "nvarchar("+capacity.Value.ToString(CultureInfo.InvariantCulture)+")";}
         switch(type){
