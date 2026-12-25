@@ -289,6 +289,27 @@ public sealed partial class ExternalOracle{
     [ExternalOracleFact]public Task ImportedNumberViewsGiveTheAnswersOfOracle()=>this.CompareViews(numberViews,refusedViews[(refusedViews.Length/2)..]);
     [ExternalOracleFact]public Task ImportedJoinedViewsGiveTheAnswersOfOracle()=>this.CompareViews(joinedViews,[]);
     [ExternalOracleFact]public Task ImportedUsualViewsGiveTheAnswersOfOracle()=>this.CompareViews(usualViews,[]);
+    /// <summary>今の時刻を読むビューは、読むたびに、その時の時刻を返す。</summary>
+    [ExternalOracleFact]public async Task ImportedClocksKeepMoving(){
+        await using var server=await Origin.CreateAsync("CREATE TABLE marks(id NUMBER(4) PRIMARY KEY)","INSERT INTO marks VALUES(1)","CREATE VIEW moments AS SELECT id,SYSDATE seen FROM marks",
+            "CREATE VIEW later AS SELECT id,seen+1 seen FROM moments");
+        using var imported=await Imported.CreateAsync(server);
+        Assert.DoesNotContain(imported.Issues,Imported.IsRefusal);
+        foreach(var view in new[]{"MOMENTS","LATER"}){
+            var last=DateTime.MinValue;
+            for(var turn=0;turn<3;turn++){
+                // Oracle の SYSDATE は、秒より下を持たない。
+                var before=DateTime.Now.AddSeconds(-1);
+                var row=imported.Run("SELECT SEEN FROM dbo."+view).Split('\n')[1];
+                output.WriteLine($"{view} C# {row}  Oracle {(await server.RunAsync("SELECT seen FROM "+view)).Split('\n')[1]}");
+                var seen=DateTime.Parse(row,CultureInfo.InvariantCulture).AddDays(view=="LATER"?-1:0);
+                Assert.InRange(seen,before,DateTime.Now);
+                Assert.True(seen>last,$"{view} の時刻が進みません。{last:O} {seen:O}");
+                last=seen;
+                await Task.Delay(1100);
+            }
+        }
+    }
     private async Task CompareViews((string Name,string Sql)[] chosen,(string Name,string Sql,string Reason)[] refused){
         // ビューが読むビューを、先に作る。
         var all=new List<(string Name,string Sql)>();

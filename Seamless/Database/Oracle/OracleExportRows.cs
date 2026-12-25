@@ -21,6 +21,7 @@ internal sealed class OracleExportRows{
     private readonly ColumnCatalog[] definitions;
     private readonly SqlTypeDescriptor[] types;
     private readonly bool[] keys;
+    private readonly ComputedDecimalCheck computed;
     private readonly OracleWriter writer;
     private readonly string start;
     private string Name=>this.table.Schema+"."+this.table.Name;
@@ -33,8 +34,10 @@ internal sealed class OracleExportRows{
 
     internal OracleExportRows(DatabaseCatalog catalog,ExportTable table,IReadOnlyDictionary<string,string>? owners=null){
         this.table=table;
-        var source=catalog.Schemas.Single(schema=>schema.Name==table.Schema).Tables.Single(item=>item.Name==table.Name).Columns.ToDictionary(static column=>column.Name,StringComparer.Ordinal);
+        var definition=catalog.Schemas.Single(schema=>schema.Name==table.Schema).Tables.Single(item=>item.Name==table.Name);
+        var source=definition.Columns.ToDictionary(static column=>column.Name,StringComparer.Ordinal);
         var known=new Compilation.NativeTypeSource(catalog,new(catalog.Name,"",[],[]));
+        this.computed=new(definition,known.DefaultCollation);
         this.columns=[..table.Columns.Where(column=>source[column.Name].ComputedDefinition is null)];
         this.definitions=[..this.columns.Select(column=>source[column.Name])];
         this.types=[..this.definitions.Select(column=>Compilation.NativeTypeSource.Describe(column.Type,known.DefaultCollation)??throw new NotSupportedException($"{this.Name} — 列 {column.Name}: 型が決まりません。"))];
@@ -47,18 +50,22 @@ internal sealed class OracleExportRows{
     /// <summary>値を見ないと書けるか決まらない列を全部読み、書けない値の列と理由と行の数を返す。</summary>
     internal IEnumerable<string> Problems(IDisposable read,CancellationToken token){
         var checks=Enumerable.Range(0,this.columns.Length).Where(index=>!(this.types[index].Name is "bit" or "tinyint" or "smallint" or "int" or "bigint" or "real" or "float" or "uniqueidentifier")).ToArray();
-        if(checks.Length==0){yield break;}
+        if(checks.Length==0&&this.computed.Inputs.Length==0){yield break;}
         var found=new Dictionary<(int Column,string Reason),long>();
-        using(var rows=new ExportRowReader(ExportRowReader.Rows(read,this.table.ObjectName),[..checks.Select(index=>this.columns[index])],null,this.Name)){
+        var changed=new Dictionary<string,long>(StringComparer.Ordinal);
+        var inputs=this.computed.Inputs.Select(name=>this.table.Columns.Single(column=>column.Name==name));
+        using(var rows=new ExportRowReader(ExportRowReader.Rows(read,this.table.ObjectName),[..checks.Select(index=>this.columns[index]),..inputs],null,this.Name)){
             while(rows.Read()){
                 token.ThrowIfCancellationRequested();
                 for(var index=0;index<checks.Length;index++){
                     if(this.Inspect(checks[index],rows.GetValue(index)) is{} reason){found[(checks[index],reason)]=found.GetValueOrDefault((checks[index],reason))+1;}
                 }
+                foreach(var name in this.computed.Problems(rows)){changed[name]=changed.GetValueOrDefault(name)+1;}
             }
         }
         // 長い値のある列は CLOB か BLOB にするので、空の値も入る。
         foreach(var ((column,reason),count) in found.Where(item=>item.Key.Reason!=empty||!this.Longest.ContainsKey(this.columns[item.Key.Column].Name)).OrderBy(static item=>item.Key.Column)){yield return $"列 {this.columns[column].Name}: {reason}({count} 行)";}
+        foreach(var (name,count) in changed){yield return $"列 {name}: {ComputedDecimalCheck.Reason}({count} 行)";}
     }
     private const string empty="空の値があります。Oracle では NULL と見分けられません。元の値を直すか、この表を外してください。";
     private string? Inspect(int index,object value){
