@@ -2,7 +2,6 @@ using System.Data.Common;
 using System.Globalization;
 using System.Text;
 using Seamless.Database.Compilation;
-using Seamless.Database.PostgreSql;
 using Seamless.Database.Rdbms;
 using Seamless.Database.SqlServer;
 using Seamless.Database.SqlTranslation;
@@ -112,8 +111,8 @@ internal sealed class OracleExporter(Func<string,CancellationToken,Task<DbConnec
         // 書いた文の中の名前は、利用者の名前になっている。
         var names=owners.ToDictionary(static owner=>owner.Value,static owner=>owner.Key,StringComparer.Ordinal);
         var kinds=objects.ToDictionary(item=>(Owner:owners[item.Definition.Schema],item.Definition.Name),static item=>item.Kind);
-        var sorted=PostgreSqlObjectOrder.Sort([..objects.Select(item=>item.Definition with{Schema=owners[item.Definition.Schema]})]);
-        var uses=sorted.ToDictionary(static item=>(Owner:item.Schema,item.Name),static item=>Statements(item).SelectMany(PostgreSqlObjectOrder.References).Distinct().ToArray());
+        var sorted=SqlObjectOrder.Sort([..objects.Select(item=>item.Definition with{Schema=owners[item.Definition.Schema]})]);
+        var uses=sorted.ToDictionary(static item=>(Owner:item.Schema,item.Name),static item=>Statements(item).SelectMany(SqlObjectOrder.References).Distinct().ToArray());
         var support=OracleSupport.Statements(sorted.SelectMany(Statements));
         // ほかの利用者の物は、持ち主の許可が無ければ使えない。
         var needed=sorted.SelectMany(item=>uses[(item.Schema,item.Name)].Where(use=>use.Schema!=item.Schema&&names.ContainsKey(use.Schema)).Select(use=>(Owner:use.Schema,use.Name,User:item.Schema))).ToHashSet();

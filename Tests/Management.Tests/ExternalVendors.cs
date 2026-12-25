@@ -131,6 +131,8 @@ public sealed class ExternalVendors{
     [InlineData("Ordinal",false)]
     [InlineData("Latin1_General_100_CI_AI_NOPAD",true)]
     [InlineData("Latin1_General_100_CI_AS_NOPAD",true)]
+    [InlineData("Latin1_General_100_CS_AS_KS_WS_NOPAD",false)]
+    [InlineData("Japanese_CS_AS_WS_NOPAD",false)]
     public void QueriesDistinguishTrailingSpaces(string collation,bool ignoresCase){
         var table=new TableCatalog("Items",[new(1,"Id",new(DatabaseTypeKind.Int32,false,SqlTypeName:"int"),false),
             new(2,"Code",new(DatabaseTypeKind.String,true,SqlTypeName:"nvarchar",Collation:collation),false)],new("PK_Items",[new("Id",false)]));

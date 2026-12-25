@@ -2,12 +2,12 @@ using System.Text;
 using Seamless.Database.Rdbms;
 using Seamless.Database.Transfer;
 
-namespace Seamless.Database.PostgreSql;
+namespace Seamless.Database.Compilation;
 
 /// <summary>ビュー、関数、手続きを、使われる物が先になる順に並べる。</summary>
-internal static class PostgreSqlObjectOrder{
+internal static class SqlObjectOrder{
     /// <remarks>
-    /// PostgreSqlWriter は、名前をいつも「"スキーマ"."名前"」と書く。書いた文から、その形だけを拾う。
+    /// 名前を引用符で囲む製品（PostgreSQL と Oracle）の書き手は、いつも「"スキーマ"."名前"」と書く。書いた文から、その形だけを拾う。
     /// 同じ順番に決まるように、もとの並びをできるだけ保つ。
     /// </remarks>
     internal static IReadOnlyList<ExportSourceDefinition> Sort(IReadOnlyList<ExportSourceDefinition> definitions){
