@@ -126,10 +126,9 @@ public sealed partial class TransactionJournal:IAsyncDisposable{
     }
     private void Refresh(long durable){
         // LSN=0はまだwriter受付前。receiptを返す前にLSNを登録し、durable以前はCommittedにしない。
-        while(true){
-            Guid id=default;long lsn=0;
-            foreach(var pending in this.pendingOutcomes){if(pending.Value>0&&pending.Value<=durable){id=pending.Key;lsn=pending.Value;break;}}
-            if(lsn==0){return;}
+        // 列挙中のRemoveは列挙を無効にしない。1回の列挙で片づけ、先頭から探し直さない。
+        foreach(var(id,lsn) in this.pendingOutcomes){
+            if(lsn<=0||lsn>durable){continue;}
             this.Add(id,lsn);
             // ForgetThroughと受付が重なった場合も、忘却済みreceiptを残さない。
             if(this.pendingOutcomes.Remove(id)){this.ResizeMemory();}
