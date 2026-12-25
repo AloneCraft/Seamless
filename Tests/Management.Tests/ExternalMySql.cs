@@ -802,7 +802,7 @@ public sealed class ExternalMySqlTriggers(ITestOutputHelper output){
     private const string guarded=start+"BEGIN TRY ";
     private const string handler=" END TRY BEGIN CATCH EXECUTE [dbo].[uspPrintError]; IF @@TRANCOUNT>0 BEGIN ROLLBACK TRANSACTION; END EXECUTE [dbo].[uspLogError]; END CATCH; END";
     private static ColumnCatalog Column(string name,string type,bool nullable=false,short length=4,byte precision=10,byte scale=0,string? preset=null)=>
-        new(0,name,type.Contains("char",StringComparison.Ordinal)?new(DatabaseTypeKind.String,nullable,length,SqlTypeName:type,Collation:order):SqlServerTypeMapper.Map(type,nullable,length,precision,scale),false,preset);
+        new(0,name,type.Contains("char",StringComparison.Ordinal)?new(DatabaseTypeKind.String,nullable,length,SqlTypeName:type,Collation:order):SqlServerTypeMapper.Map(type,nullable,length,precision,scale) with{RuntimeType=null},false,preset);
     private static ColumnCatalog Money(string name,bool nullable=false,string? preset=null)=>Column(name,"money",nullable,8,19,4,preset);
     private static ColumnCatalog Time(string name,bool nullable=false)=>Column(name,"datetime",nullable,8,23,3);
     private static ColumnCatalog Tiny(string name)=>Column(name,"tinyint",false,1,3,preset:"((0))");
@@ -839,6 +839,11 @@ public sealed class ExternalMySqlTriggers(ITestOutputHelper output){
             Table("Stamped",1,[Column("Id","int") with{IsIdentity=true},Column("N","int",preset:"((5))"),Column("Copy","int",true),Column("Order","int")],
                 ("iStamped","AFTER INSERT, UPDATE AS "+start+"UPDATE [dbo].[Stamped] SET [Copy]=[dbo].[Stamped].[N]+1 FROM inserted WHERE [dbo].[Stamped].[Id]=inserted.[Id] AND inserted.[N]>3; "
                     +"UPDATE [dbo].[Mirror] SET [N]=inserted.[N]+o.[Id],[Name]=N'日本' FROM inserted INNER JOIN [dbo].[Orders] o ON o.[Id]=inserted.[Order] WHERE [dbo].[Mirror].[Id]=inserted.[Id]; END")),
+            // 型ごとの、写し方と比べ方。固定長の文字は、後ろの空白も値に入る。
+            Table("Kinds",1,[Column("Id","int"),Column("Flag","bit",true,1,1),Column("Code","char",true,4),Time("At",true),Money("Price",true),Column("Mark","uniqueidentifier",true,16),Column("Small","tinyint",true,1,3),Column("Text","nvarchar",true,10)],
+                ("iKinds","AFTER INSERT AS "+start+"INSERT INTO [dbo].[Copies]([Id],[Flag],[Code],[At],[Price],[Mark],[Text],[Number]) SELECT inserted.[Id],inserted.[Flag],inserted.[Code]+N'|',inserted.[At],inserted.[Price]+inserted.[Price],inserted.[Mark],inserted.[Text]+inserted.[Code]+N'|',inserted.[Small]+inserted.[Small] FROM inserted "
+                    +"WHERE inserted.[Flag]=1 OR inserted.[Flag] IS NULL OR inserted.[Code]=N'AB' OR inserted.[Text]<>N'x'; END")),
+            Table("Copies",1,[Column("Id","int"),Column("Flag","bit",true,1,1),Column("Code","nvarchar",true,10),Time("At",true),Money("Price",true),Column("Mark","uniqueidentifier",true,16),Column("Text","nvarchar",true,20),Column("Number","int",true)]),
             Table("Mirror",1,[Column("Id","int"),Column("N","int",true),Column("Name","nvarchar",true,20)]),
             Table("Vendors",1,[Column("Id","int"),Column("Name","nvarchar",false,20)],
                 ("dVendors","INSTEAD OF DELETE NOT FOR REPLICATION AS "+guarded+"DECLARE @DeleteCount int; SELECT @DeleteCount=COUNT(*) FROM deleted; IF @DeleteCount>0 BEGIN RAISERROR(N'消せません。''印''だけを付けてください。',10,1); IF @@TRANCOUNT>0 BEGIN ROLLBACK TRANSACTION; END END;"+handler)),
@@ -869,6 +874,7 @@ public sealed class ExternalMySqlTriggers(ITestOutputHelper output){
         "INSERT INTO [dbo].[Parts]([Id],[Stock]) VALUES(1,10),(2,20),(3,30)","INSERT INTO [dbo].[Shelves]([Id],[Stock]) VALUES(1,10),(2,20)","UPDATE [dbo].[Parts] SET [Stock]=[Stock]+1","UPDATE [dbo].[Parts] SET [Stock]=[Stock]*5","UPDATE [dbo].[Parts] SET [Stock]=[Stock] WHERE [Id]=1","UPDATE [dbo].[Shelves] SET [Moves]=0",
         "INSERT INTO [dbo].[Sellers]([Id]) VALUES(1),(2),(3)","INSERT INTO [dbo].[Sales]([Id],[Status],[Amount],[Day],[Seller]) VALUES(1,5,10.5,'2024-01-01T00:00:00',1),(2,5,4,'2024-12-31T00:00:00',1),(3,1,7,'2024-06-01T00:00:00',2),(4,5,9,'2023-12-31T23:59:59',3),(5,5,1,'2024-02-02T00:00:00',NULL)",
         "UPDATE [dbo].[Sales] SET [Status]=5 WHERE [Id]=3","UPDATE [dbo].[Sales] SET [Amount]=[Amount]*2","UPDATE [dbo].[Sales] SET [Amount]=0,[Status]=1 WHERE [Seller]=2","UPDATE [dbo].[Sales] SET [Amount]=1 WHERE [Id]=2",
+        "INSERT INTO [dbo].[Kinds]([Id],[Flag],[Code],[At],[Price],[Mark],[Small],[Text]) VALUES(1,1,'ab','2024-02-29T12:30:15',1.2345,'00112233-4455-6677-8899-AABBCCDDEEFF',100,N'x'),(2,0,'AB',NULL,-0.0001,NULL,0,N'x'),(3,NULL,'c',NULL,NULL,NULL,NULL,NULL),(4,0,'c','9999-12-31T23:59:59',0,NULL,1,N'X '),(5,0,NULL,NULL,1,NULL,1,N'日本 ')",
         "INSERT INTO [dbo].[Mirror]([Id]) VALUES(1),(2),(3),(4)","INSERT INTO [dbo].[Stamped]([Order]) VALUES(1),(2),(99)","INSERT INTO [dbo].[Stamped]([Order],[N]) VALUES(3,3)","UPDATE [dbo].[Stamped] SET [N]=[N]*2","UPDATE [dbo].[Stamped] SET [N]=1,[Copy]=NULL WHERE [Id]<3",
         "INSERT INTO [dbo].[Vendors]([Id],[Name]) VALUES(1,N'a'),(2,N'b')","DELETE FROM [dbo].[Vendors] WHERE [Id]=9","DELETE FROM [dbo].[Vendors] WHERE [Id]=1","DELETE FROM [dbo].[Vendors]","UPDATE [dbo].[Vendors] SET [Name]=N'c' WHERE [Id]=1",
         "INSERT INTO [dbo].[Jobs]([Id],[Low],[High]) VALUES(1,10,10),(2,20,30)","INSERT INTO [dbo].[Staff]([Id],[Job],[Level]) VALUES('A1',1,10)","INSERT INTO [dbo].[Staff]([Id],[Job],[Level]) VALUES('A2',1,11)","INSERT INTO [dbo].[Staff]([Id],[Job],[Level]) VALUES('A3',2,25),('A4',2,20)","UPDATE [dbo].[Staff] SET [Level]=31 WHERE [Id]='A3'","UPDATE [dbo].[Staff] SET [Level]=30 WHERE [Job]=2","INSERT INTO [dbo].[Staff]([Id],[Job],[Level]) VALUES('A5',9,1)"];
@@ -946,8 +952,8 @@ public sealed class ExternalMySqlTriggers(ITestOutputHelper output){
             }
         }
         // 固定長の文字の後ろの空白は、MySQL では読むときに落ちる。
-        static string Text(object? value)=>ExternalPostgreSqlProcedures.Text(value is string text?text.TrimEnd(' '):value);
-        static string Named(string sql)=>sql.Replace("[dbo].","",StringComparison.Ordinal).Replace('[','`').Replace(']','`').Replace("N'","'",StringComparison.Ordinal);
+        static string Text(object? value)=>ExternalPostgreSqlProcedures.Text(value switch{string text=>text.TrimEnd(' '),byte[]{Length:16} mark=>new Guid(mark),_=>value});
+        static string Named(string sql)=>global::System.Text.RegularExpressions.Regex.Replace(sql,"'([0-9A-F]{8}(?:-[0-9A-F]{4}){3}-[0-9A-F]{12})'",static match=>"X'"+Convert.ToHexString(Guid.Parse(match.Groups[1].Value).ToByteArray())+"'").Replace("[dbo].","",StringComparison.Ordinal).Replace('[','`').Replace(']','`').Replace("N'","'",StringComparison.Ordinal);
         static string Failure(SqlQueryException error)=>(error.TriggerReportedError?.Message??error.TriggerRollbackNotice?.Message) is{} text?"="+text:error.Number+" "+error.Message;
     }
 }
