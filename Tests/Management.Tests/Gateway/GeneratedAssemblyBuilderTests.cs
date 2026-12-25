@@ -84,7 +84,7 @@ public sealed class GeneratedAssemblyBuilderTests{
         var analyzers=new List<string>();
         if(nativeSerialization){analyzers.Add(Environment.GetEnvironmentVariable("SEAMLESS_TEST_MEMORYPACK_GENERATOR_ASSEMBLY")??MemoryPackGenerator());}
         if(nativeFLinq){analyzers.Add(Environment.GetEnvironmentVariable("SEAMLESS_TEST_FLINQ_GENERATOR_ASSEMBLY")??Path.GetFullPath(Path.Combine(AppContext.BaseDirectory,"..","..","Compiler",configuration,"Seamless.FLinq.Generator.dll")));}
-        return new(new(Path.Combine(data,"generated"),Path.Combine(cache,"generated"),Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles),"dotnet","dotnet.exe"),generator,references){NativeAnalyzerPaths=analyzers});
+        return new(new(Path.Combine(data,"generated"),Path.Combine(cache,"generated"),Environment.GetEnvironmentVariable("DOTNET_HOST_PATH")??Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles),"dotnet","dotnet.exe"),generator,references){NativeAnalyzerPaths=analyzers});
     }
 
     [Fact,Trait("Category","Integration")]

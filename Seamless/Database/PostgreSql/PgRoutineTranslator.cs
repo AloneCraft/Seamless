@@ -7,7 +7,6 @@ namespace Seamless.Database.PostgreSql;
 
 /// <summary>関数と手続きを C# の本体へ訳す。中身が1つの SELECT か式の LANGUAGE sql の関数は、ここで訳す。ほかは <see cref="PlpgsqlTranslator"/> が文ごとに訳す。</summary>
 internal static class PgRoutineTranslator{
-    private const string Projection="global::Seamless.Database.SqlServer.Functions.SqlProjection.ProjectRows";
     private sealed record Source(PgSyntax Syntax,Pg.SelectStmt? Query,Pg.Node? Value,string[] SearchPath,bool IsStrict);
 
     internal static TranslatedScalarFunction Scalar(RoutineCatalog routine,TranslationCatalog catalog)=>
@@ -45,14 +44,17 @@ internal static class PgRoutineTranslator{
             SqlTypeDescriptor[] targets=[..types.Select(type=>SqlServerRoutineCompiler.ExpressionType(type,catalog.DatabaseCollation))];
             var select=binder.Rows(source.Query??throw new TranslationUnsupportedException("PGF001","行を返す関数の中身が、SELECT ではありません。",1,1),[..targets.Select(static type=>PgType.Of(type)!)]);
             if(binder.Warnings.Count>0){return new(null,binder.Warnings[0].Message);}
+            var unique=RowRepetition.ReturnsSet(select);
             for(var index=0;index<targets.Length;index++){
                 var item=select.SelectItems[index];
+                // 目録と違う型の列は、値を変えて返すので、重ならないことの証明に使えない。
+                unique&=SqlViewTranslator.SameType(item.Expression.Type,targets[index]);
                 if(item.Expression.Type!=targets[index]){select.SelectItems[index]=item with{Expression=new BoundConvert(item.Expression,targets[index],-1)};}
             }
             var rows=new CSharpEmitter(tableRoutine:true){TextRules=catalog.TextRules}.TableRoutineRows(select,rowType,types);
-            const string row="__seamlessProjectedRow";
-            return new(Guard(routine,source,names,$"return {Projection}(global::System.Linq.Enumerable.Empty<{rowType}>(),static {row}=>{row});")
-                +$"return {Projection}({rows},static {row}=>{row});",null);
+            var empty=$"global::System.Linq.Enumerable.Empty<{rowType}>()";
+            if(unique){(rows,empty)=($"global::Seamless.Linq.Set.Distinct({rows})",$"global::Seamless.Linq.Set.Distinct({empty})");}
+            return new(Guard(routine,source,names,$"return {empty};")+$"return {rows};",null){ReturnsUniqueRows=unique};
         },static reason=>new(null,reason));
 
     // STRICT の関数は、引数が1つでも NULL なら、中身を実行しない。

@@ -107,7 +107,7 @@ public sealed class PublicationCrash(Xunit.Abstractions.ITestOutputHelper output
         using var process=Process.Start(start)!;JsonElement ready;long waitReturned;int nativeSignal;
         try{
             using var timeout=new CancellationTokenSource(TimeSpan.FromSeconds(60));var elapsed=Stopwatch.StartNew();while(!File.Exists(marker)){Assert.False(process.HasExited,"公開試験プロセスが準備前に終了しました。");await Task.Delay(50,timeout.Token);}ready=JsonSerializer.Deserialize<JsonElement>(File.ReadAllText(marker));
-            Assert.Equal(process.Id,ready.GetProperty("Pid").GetInt32());Assert.Equal(process.StartTime.ToUniversalTime(),ready.GetProperty("Created").GetDateTime());
+            Assert.Equal(process.Id,ready.GetProperty("Pid").GetInt32());ProcessStartTime.AssertSame(process.StartTime.ToUniversalTime(),ready.GetProperty("Created").GetDateTime());
             Assert.Equal(phase=="Committed",ready.GetProperty("HasCalibrationReservation").GetBoolean());
             if(OperatingSystem.IsWindows()){Assert.Equal(0,ready.GetProperty("OwnerHandleFlags").GetInt32()&1);}
             process.Kill(entireProcessTree:true);

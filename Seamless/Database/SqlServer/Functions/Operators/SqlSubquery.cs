@@ -4,7 +4,7 @@ public static class SqlSubquery{
     /// <summary>
     /// 値を1つ返す副問い合わせ。行が無ければ NULL、2行以上なら 512(本物と同じ)。
     /// </summary>
-    public static T? Scalar<T>(IEnumerable<T?> values){
+    public static T? Scalar<T>([global::Seamless.Linq.UnorderedEnumerable]IEnumerable<T?> values){
         using var enumerator=values.GetEnumerator();
         if(!enumerator.MoveNext()){
             return default;

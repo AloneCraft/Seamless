@@ -1,9 +1,11 @@
+extern alias DatabaseModel;
 using System.Collections;
 using System.Reflection;
 using Seamless.Database.Gateway.Sql;
 using Seamless.Database.Query;
 using Seamless.Database.Rdbms;
 using Seamless.Database.System;
+using DatabaseRowCollections=DatabaseModel::Shared.Database.Generation.DatabaseRowCollections;
 
 namespace Seamless.Database.Gateway.Hosting;
 
@@ -39,12 +41,12 @@ public sealed partial class InProcessDatabaseAdapter{
     }
 
     private static MethodInfo? FindRelationalMethod(IEnumerable<MethodInfo> methods,DatabaseQuery query,Type receiver){
-        var returnType=query.ResultType;
-        if(query.Kind==DatabaseObjectKind.TableFunction){returnType=typeof(global::Seamless.Collections.ISet<>).MakeGenericType(returnType);}
         var arguments=query.Parameters.Select(parameter=>parameter.Type).ToArray();
         return methods.SingleOrDefault(method=>{
             var parameters=method.GetParameters();
-            return method.ReturnType==returnType&&parameters.Length>0&&parameters[0].ParameterType.IsAssignableFrom(receiver)&&
+            var result=method.ReturnType;
+            if(query.Kind==DatabaseObjectKind.TableFunction){result=DatabaseRowCollections.Read(result)?.Row;}
+            return result==query.ResultType&&parameters.Length>0&&parameters[0].ParameterType.IsAssignableFrom(receiver)&&
                 parameters.Skip(1).Select(parameter=>parameter.ParameterType).SequenceEqual(arguments);
         });
     }

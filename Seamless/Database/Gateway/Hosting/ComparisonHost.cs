@@ -1,3 +1,4 @@
+extern alias DatabaseModel;
 using System.Reflection;
 using System.Linq.Expressions;
 using global::System.Runtime.Loader;
@@ -6,6 +7,7 @@ using Seamless.Database.Query;
 using Seamless.Database.Rdbms;
 using Seamless.Database.SqlServer;
 using NativeBit=Seamless.Database.SqlServer.Types.Bit;
+using DatabaseRowCollections=DatabaseModel::Shared.Database.Generation.DatabaseRowCollections;
 
 namespace Seamless.Database.Gateway.Hosting;
 
@@ -122,9 +124,7 @@ public sealed class ComparisonHost:IDisposable{
         }
         var returnMatches=routine.Kind switch{
             RoutineKind.ScalarFunction=>method.ReturnType==(routine.ReturnType is null?typeof(object):RoutineRuntimeType(routine.ReturnType)),
-            RoutineKind.TableFunction=>method.ReturnType.IsGenericType&&
-                (method.ReturnType.GetGenericTypeDefinition()==typeof(global::Seamless.Collections.ISet<>)||
-                    binding.RequiresReader&&method.ReturnType.GetGenericTypeDefinition()==typeof(IEnumerable<>)),
+            RoutineKind.TableFunction=>DatabaseRowCollections.Read(method.ReturnType) is not null,
             RoutineKind.StoredProcedure=>method.ReturnType.IsGenericType&&method.ReturnType.GetGenericTypeDefinition()==typeof(StoredProcedure<>),
             _=>throw new InvalidDataException("Unknown routine kind.")};
         if(!returnMatches){throw new InvalidDataException("Generated routine return type mismatch: "+binding.MethodName);}

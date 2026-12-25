@@ -14,14 +14,28 @@ public sealed record QueryDesign(string Name,string Schema,DatabaseQueryKind Kin
 public static partial class DatabaseDesigner{
     private const string QueryReceiver="q";
     private const string SetTypePrefix="global::Seamless.Collections.ISet<";
+    private const string RowsTypePrefix="global::System.Collections.Generic.IEnumerable<";
+    private static string RowCollectionPrefix(bool allowsDuplicates){
+        if(allowsDuplicates){return RowsTypePrefix;}else{return SetTypePrefix;}
+    }
 
-    /// <summary>テーブル関数の戻り型(ISet&lt;行&gt;)の行の型。テーブル関数の戻り型でなければ null。</summary>
-    public static string? FunctionElementType(string type){
+    // テーブル関数の戻り型(ISet<行> か IEnumerable<行>)の行の型。どちらの形でもなければ null。書いた名前だけを見る。
+    // IEnumerable<T> の T が行の型かは宣言を見ないと分からないので、RequireSingleValue で確かめる。
+    private static (string Element,bool AllowsDuplicates)? RowCollectionType(string type){
         var syntax=SyntaxFactory.ParseTypeName(type);
         if(syntax is QualifiedNameSyntax qualified){syntax=qualified.Right;}
         if(syntax is AliasQualifiedNameSyntax alias){syntax=alias.Name;}
-        if(syntax is GenericNameSyntax{Identifier.ValueText:"ISet",TypeArgumentList.Arguments.Count:1} set){return set.TypeArgumentList.Arguments[0].ToString();}
+        if(syntax is GenericNameSyntax{Identifier.ValueText:"ISet" or "IEnumerable",TypeArgumentList.Arguments.Count:1} rows){
+            return (rows.TypeArgumentList.Arguments[0].ToString(),rows.Identifier.ValueText=="IEnumerable");
+        }
         return null;
+    }
+    // 1つの値を返すはずのプロパティ・スカラー関数が、IEnumerable<行> のためにビュー・テーブル関数へ変わっていないかを、書き換えた後の分類で確かめる。
+    private static Definition RequireSingleValue(Definition definition,string path,string returnType){
+        if(RowCollectionType(returnType) is{AllowsDuplicates:true}&&FindQueryMember(Compilation(definition),definition,path) is{Kind:"View" or "TableFunction"}){
+            throw new ManagementException("Validation","行の集まりではなく、1件の値の型を戻り型に指定してください。");
+        }
+        return definition;
     }
     public static CatalogObject[] Objects(Definition definition)=>ReadDatabaseStructure(definition).Objects;
     internal static (CatalogObject[] Objects,string[] Schemas) ReadDatabaseStructure(Definition definition,CSharpCompilation? input=null){
@@ -118,7 +132,7 @@ public static partial class DatabaseDesigner{
         var columns=Array.Empty<ColumnDesign>();
         if(kind!=DatabaseQueryKind.ScalarFunction){columns=ReadEditableColumns(compilation,query.Result as INamedTypeSymbol,null,false);}
         var parameters=(query.Member as IMethodSymbol)?.Parameters.Select(parameter=>new ParameterDesign(parameter.Name,TypeName(parameter.Type))).ToArray()??[];
-        var returnType=kind switch{DatabaseQueryKind.View=>"",DatabaseQueryKind.TableFunction=>SetTypePrefix+TypeName(query.Result)+">",_=>TypeName(query.Result)};
+        var returnType=kind switch{DatabaseQueryKind.View=>"",DatabaseQueryKind.TableFunction=>RowCollectionPrefix(query.AllowsDuplicates)+TypeName(query.Result)+">",_=>TypeName(query.Result)};
         return new(query.Member.Name,query.Schema,kind,columns,parameters,returnType,body,path);
     }
     // 本体の文。式の本体は return 文として見せる。
@@ -205,7 +219,7 @@ public static partial class DatabaseDesigner{
         if(design.Kind is DatabaseQueryKind.View or DatabaseQueryKind.TableFunction||design.Kind==DatabaseQueryKind.Property&&design.Columns.Length>0){
             if(design.Columns.Length==0||design.Columns.Select(column=>column.Name).Distinct(StringComparer.Ordinal).Count()!=design.Columns.Length){throw new ManagementException("Validation","重複しない結果列を指定してください。");}
             foreach(var column in design.Columns){Identifier(column.Name);if(SyntaxFactory.ParseTypeName(column.Type).ContainsDiagnostics){throw new ManagementException("Validation","結果列の名前または型を確認してください。");}}
-        }else if(SyntaxFactory.ParseTypeName(design.ReturnType).ContainsDiagnostics||FunctionElementType(design.ReturnType) is not null){throw new ManagementException("Validation","戻り型を確認してください。");}
+        }else if(SyntaxFactory.ParseTypeName(design.ReturnType).ContainsDiagnostics||RowCollectionType(design.ReturnType) is{AllowsDuplicates:false}){throw new ManagementException("Validation","戻り型を確認してください。");}
         if(design.OriginalPath is not null){
             var previous=ReadQuery(definition,design.OriginalPath);
             if((previous.Kind==DatabaseQueryKind.View)!=(design.Kind==DatabaseQueryKind.View)){throw new ManagementException("Conflict","ビューと関数の種類は変更できません。");}
@@ -236,6 +250,7 @@ public static partial class DatabaseDesigner{
             if(cleaned!=definition){definition=cleaned;compilation=Compilation(definition);}
         }
         var resultType=design.ReturnType;
+        var allowsDuplicates=false;
         var queryBody=design.Body;
         string[] usings=["global::System.Linq","global::Seamless.Linq"];
         if(design.Kind is DatabaseQueryKind.View or DatabaseQueryKind.TableFunction||design.Kind==DatabaseQueryKind.Property&&design.Columns.Length>0){
@@ -246,8 +261,9 @@ public static partial class DatabaseDesigner{
                 rowName=AvailableQueryResultName(definition,compilation,rowNamespace,folder,rowName);
             }
             if(design.Kind==DatabaseQueryKind.TableFunction){
-                var element=FunctionElementType(design.ReturnType)??throw new ManagementException("Validation","テーブル関数の戻り型は ISet<行> にしてください。");
-                rowName=SyntaxFactory.ParseTypeName(element).GetLastToken().ValueText;Identifier(rowName);
+                var collection=RowCollectionType(design.ReturnType)??throw new ManagementException("Validation","テーブル関数の戻り型は ISet<行> または IEnumerable<行> にしてください。");
+                allowsDuplicates=collection.AllowsDuplicates;
+                rowName=SyntaxFactory.ParseTypeName(collection.Element).GetLastToken().ValueText;Identifier(rowName);
                 if(rowName!=design.Name){usings=[..usings,"static global::"+rowNamespace+".@"+rowClass];}
             }
             var row="public readonly record struct @"+rowName+"("+string.Join(",",design.Columns.Select(column=>column.Type+" @"+column.Name))+");";
@@ -260,7 +276,7 @@ public static partial class DatabaseDesigner{
             }else{
                 definition=WriteNewFile(definition,folder+rowName+".cs",["System.Linq"],rowNamespace,row);
             }
-            resultType=design.Kind==DatabaseQueryKind.Property?qualified:SetTypePrefix+qualified+">";
+            resultType=design.Kind==DatabaseQueryKind.Property?qualified:RowCollectionPrefix(allowsDuplicates)+qualified+">";
         }
         var standaloneProperty=design.Kind==DatabaseQueryKind.Property;
         var receiver=design.Schema.Length>0?"global::"+ns+"."+ScopedReaderName(design.Schema)
@@ -274,9 +290,14 @@ public static partial class DatabaseDesigner{
         var queriesClass=standaloneProperty?container.Name+(design.Schema.Length==0?"":"_"+design.Schema.Replace('.','_'))+"Queries"
             :QuerySchemaClass(design.Schema,design.Name);
         var queries="public static partial class @"+queriesClass+"{"+newLine+"extension("+receiver+" "+QueryReceiver+"){"+newLine+member+newLine+"}"+newLine+"}";
-        if(standaloneProperty){return WriteNewFile(definition,queryFile,usings,ns,queries,formatBody?null:(bodyMarker,queryBody));}
+        if(standaloneProperty){return Checked(WriteNewFile(definition,queryFile,usings,ns,queries,formatBody?null:(bodyMarker,queryBody)));}
         var extensions="namespace @Extensions{"+newLine+string.Concat(usings.Select(item=>"using "+item+";"+newLine))+queries+newLine+"}";
-        return WriteNewFile(definition,queryFile,[],ns,extensions,formatBody?null:(bodyMarker,queryBody));
+        return Checked(WriteNewFile(definition,queryFile,[],ns,extensions,formatBody?null:(bodyMarker,queryBody)));
+
+        Definition Checked(Definition created){
+            if(design.Kind is DatabaseQueryKind.ScalarFunction or DatabaseQueryKind.Property){return RequireSingleValue(created,design.Path,resultType);}
+            return created;
+        }
     }
     private static Definition WithoutSourceFile(Definition definition,string path)=>
         definition with{Source=definition.Source with{Files=definition.Source.Files.Where(file=>file.Path!=path).ToArray()}};

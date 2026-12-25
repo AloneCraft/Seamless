@@ -63,10 +63,13 @@ internal sealed class ViewWriter(TranslationCatalog catalog){
             (declarations.Length==0?";":$"{{\ninternal static readonly global::Seamless.Database.TableColumnRule[] {SqlColumnDeclarations.Field}=[\n{declarations}];\n}}");
         return new(schema,name,typeName,rowType,rowSource,columns);
     }
-    internal ViewTranslation Write(ViewShape shape,string expression,IReadOnlyList<TranslationDiagnostic> diagnostics){
+    /// <param name="asSet">行が重ならないと証明できて、ISet を返すか。重なりうるときは IEnumerable を返す。</param>
+    internal ViewTranslation Write(ViewShape shape,string expression,bool asSet,IReadOnlyList<TranslationDiagnostic> diagnostics){
         // [名前] ビューの名前はプロパティ名、スキーマは受け手(<スキーマ>.IReader)。SQL の名前が違うときだけ SqlName で持つ。
         var sqlName=shape.TypeName.TrimStart('@')==shape.Name?"":$"[global::Seamless.Database.SqlName({CSharpNames.String(shape.Name)})]";
-        var member=$"{sqlName}public global::Seamless.Collections.ISet<{shape.RowType}> {shape.TypeName}=>{expression};";
+        var rows="global::System.Collections.Generic.IEnumerable";
+        if(asSet){rows="global::Seamless.Collections.ISet";}
+        var member=$"{sqlName}public {rows}<{shape.RowType}> {shape.TypeName}=>{expression};";
         return new(shape.Schema,shape.Name,shape.RowType,shape.RowTypeSource,member,shape.Columns,diagnostics);
     }
     private static bool UsesClrResultType(SqlTypeDescriptor type)=>type.Name switch{
