@@ -179,9 +179,10 @@ internal sealed class PostgreSqlSchemaScript{
             this.Differs(CompatibilityObjectKind.Column,schema,table.Name,column.Name,"XML_SCHEMA",$"xml の中身の形の決まり({SchemaXml.SchemaName(binding.Schema)})は、PostgreSQL では確かめません。形に合わない xml も入れられます。");
         }
         if(column.ComputedDefinition is not null){
-            // SQL Server の決まりは、38 桁を超える答えの小数の桁を削る。C# の decimal はその桁も返すので、削ると答えが変わる。
-            if(column.Type is{Kind:DatabaseTypeKind.Decimal,RuntimeType:null}&&type is{Name:"decimal",Precision:38}&&column.ComputedExpression is{} formula&&Digits(formula,table)>type.Scale){
-                throw new NotSupportedException($"計算列の答えの小数は {Digits(formula,table)} 桁になりえますが、書き出す列の型 {type} には入りません。");
+            if(Reduced(column,table,type) is{} digits){
+                // 値が変わる行があるかは、行を読むときに PostgreSqlExportRows が確かめる。
+                if(!PostgreSqlExportRows.CanCalculate(column.ComputedExpression!)){throw new NotSupportedException($"計算列の答えの小数は {digits} 桁になりえますが、書き出す列の型 {type} には入りません。");}
+                this.Differs(CompatibilityObjectKind.Column,schema,table.Name,column.Name,"COMPUTED_SCALE",$"計算列の答えの小数は {digits} 桁になりえますが、列の型は {type} です。後から書き込む行の答えは、PostgreSQL が小数 {type.Scale} 桁に丸めます。C# は丸めません。");
             }
             var value=this.writer.Computed(schema,table.Name,stored,column.ComputedExpression??throw new NotSupportedException("計算式を表す C# の定義がありません。"),type);
             if(value.Contains(PostgreSqlSupport.Schema+".json_property(",StringComparison.Ordinal)){
@@ -194,12 +195,15 @@ internal sealed class PostgreSqlSchemaScript{
         }
         return text+required;
     }
+    /// <summary>列の型に入りきらない小数の桁を持ちうる計算列なら、その桁の数。SQL Server の決まりは、38 桁を超える答えの小数の桁を削るが、C# の decimal はその桁も返す。</summary>
+    internal static int? Reduced(ColumnCatalog column,TableCatalog table,SqlTypeDescriptor type)=>
+        column.Type is{Kind:DatabaseTypeKind.Decimal,RuntimeType:null}&&type is{Name:"decimal",Precision:38}&&column.ComputedExpression is{} formula&&Digits(formula,table) is var digits&&digits>type.Scale?digits:null;
     // 式の答えが持ちうる、小数の桁の数。
     private static int Digits(SqlServerConstraintExpression value,TableCatalog table)=>value.Operation switch{
         SqlConstraintOperation.Column=>table.Columns.Single(column=>column.Name==value.Column).Type.Scale??0,
         SqlConstraintOperation.Multiply=>Digits(value.Left!,table)+Digits(value.Right!,table),
         SqlConstraintOperation.Add or SqlConstraintOperation.Subtract=>Math.Max(Digits(value.Left!,table),Digits(value.Right!,table)),
-        SqlConstraintOperation.ReplaceNull=>Digits(value.Left!,table),
+        SqlConstraintOperation.ReplaceNull=>Math.Max(Digits(value.Left!,table),Digits(value.Right!,table)),
         _=>value.TryExactDecimal(out var number)?number.Scale:0
     };
     private string Identity(string schema,TableCatalog table,ColumnCatalog column,SqlTypeDescriptor type){
