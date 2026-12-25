@@ -61,6 +61,7 @@ public sealed class SqlCollation{
         this.compareInfo=this.culture.CompareInfo;
         this.IsBinary=upper.Contains("_BIN",StringComparison.Ordinal);
         this.KeepsSurrogatePairs=keepsTrailingSpaces||upper.Contains("_SC",StringComparison.Ordinal)||upper.Contains("_140_",StringComparison.Ordinal);
+        this.SplitsLastCharacter=!this.IsBinary&&(upper.Contains("_100_",StringComparison.Ordinal)||upper.Contains("_140_",StringComparison.Ordinal));
         var options=CompareOptions.None;
         if(upper.Contains("_CI",StringComparison.Ordinal)){
             options|=CompareOptions.IgnoreCase;
@@ -89,6 +90,10 @@ public sealed class SqlCollation{
     public bool IsBinary{get;}
     /// <summary>LIKE で、絵文字など符号の単位を2つ使う文字を1文字と数えるか。</summary>
     internal bool KeepsSurrogatePairs{get;}
+    /// <summary>LIKE の「文字と最後の %」だけの型が、値の文字と、それに付く濁点などの間で切れても合うか。</summary>
+    internal bool SplitsLastCharacter{get;}
+    /// <summary>大文字と小文字を区別して、同じ文字か。</summary>
+    internal bool SameLetter(string left,string right)=>this.compareInfo.Compare(left,right,this.Options&~CompareOptions.IgnoreCase)==0;
     /// <summary>等しいか、どちらが大きいかを決めるときに、後ろの空白の違いを無視するか。SQL Server の照合順序はすべて無視する。</summary>
     public bool IgnoresTrailingSpaces{get;}
     /// <summary>文字の比較の仕方。<see cref="IsBinary"/> のときは使わない。</summary>
