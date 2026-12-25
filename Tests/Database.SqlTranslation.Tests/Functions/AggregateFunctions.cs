@@ -17,9 +17,9 @@ public sealed class AggregateFunctions{
             using Sets=Seamless.Collections;
             class C{
                 int? Sum(Sets.ISet<int?> source)=>AggregateFunctions.Sum(source.Select(value=>value));
-                IEnumerable<object?[]> Cte(Sets.ISet<int?> source)=>SqlRecursiveCte.Project(source,
-                    frontier=>Seamless.Linq.Set.SelectMany(source,left=>frontier,(left,right)=>left??right),
-                    rows=>Seamless.Linq.Set.SelectMany(rows,left=>source.Select(right=>new object?[]{left,right})),0);
+                IEnumerable<(int?,int?)> Cte(Sets.ISet<int?> source)=>SqlRecursiveCte.Project(source,
+                    frontier=>Enumerable.Select(SqlRecursiveCte.CrossJoin(source,()=>frontier),pair=>pair.Item1??pair.Item2),
+                    rows=>SqlRecursiveCte.CrossJoin(rows,()=>source),0);
                 int Other(Func<Sets.ISet<int?>,IEnumerable<int?>> callback)=>0;
                 int Escapes()=>Other(rows=>rows);
                 int? First(Sets.ISet<int?> source)=>source.First();

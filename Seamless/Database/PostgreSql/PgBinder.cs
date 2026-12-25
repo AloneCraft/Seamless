@@ -387,13 +387,12 @@ internal sealed partial class PgBinder(TranslationCatalog catalog,PgSyntax synta
     private BoundDerivedFrom Derived(BoundQuery query,string alias,string[] names,BoundScope scope){
         var types=this.types[query].ToList();
         SqlTypeDescriptor[] descriptors=[..types.Select(static type=>type.Descriptor)];
-        var identity=RowRepetition.CanMark(query);
-        var relation=new CatalogRelation("",alias,"",CSharpEmitter.TupleType(descriptors,identity),
+        var relation=new CatalogRelation("",alias,"",CSharpEmitter.TupleType(descriptors),
             [..types.Select((type,index)=>new CatalogColumn(index<names.Length?names[index]:query.Items[index].Name,$"Item{index+1}",type.Descriptor,true))]){InternalValues=true};
         var row=new RowBinding(scope,alias,relation);
         this.derived[row]=types;
         scope.Rows.Add(row);
-        return new(row,query,descriptors,identity);
+        return new(row,query,descriptors);
     }
     // 派生表の列は、目録の型に直すと消えてしまう桁の情報を、別に覚えておく。
     private readonly Dictionary<RowBinding,List<PgType>> derived=[];
