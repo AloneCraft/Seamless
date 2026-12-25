@@ -409,11 +409,14 @@ internal sealed partial class PgBinder{
         if(left.Type.Name=="bpchar"){throw this.Unsupported(location,"character の LIKE は、後ろの空白の扱いが変わるため、変換できません。");}
         var value=this.Cast(left,PgType.Text,location);
         var pattern=this.Cast(right,PgType.Text,location);
-        // _ は、元の DB では1文字、C# の LIKE では UTF-16 の1つ分に当たる。無ければ、よく使う形のまま書ける。
-        if(pattern.Literal is{} text&&!text.Contains('_')&&!text.Contains('\\')){
-            return new BoundLike(value.Expression,new BoundLiteral(CSharpNames.String(text.Replace("[","[[]",StringComparison.Ordinal)),PgType.Text.Descriptor),null,PostgreSqlTypes.TextCollation,name=="!~~");
-        }
-        return new BoundComparison(name=="~~"?"Equal":"NotEqual",Call("Like",PgType.Bool,value.Expression,pattern.Expression),True,null);
+        // 比べるのは、どの製品も同じ部品。[ だけは、元の DB ではただの文字なので、文字の集まりの始まりにならないように直す。
+        BoundExpression form=pattern.Expression;
+        var escape="\\";
+        if(pattern.Literal is{} text){
+            if(!text.Contains('\\')){escape=null;}
+            form=new BoundLiteral(CSharpNames.String(escape is null?text.Replace("[","[[]",StringComparison.Ordinal):PostgreSqlFunctions.LikePattern(text)!),PgType.Text.Descriptor);
+        }else if(!SqlTypeRules.IsNull(pattern.Expression.Type)){form=Call("LikePattern",PgType.Text,form);}
+        return new BoundLike(value.Expression,form,escape,PostgreSqlTypes.TextCollation,name=="!~~");
     }
     private BoundExpression Compare(string name,PgValue left,PgValue right,int location){
         var operation=name switch{"="=>"Equal","<>" or "!="=>"NotEqual","<"=>"Less","<="=>"LessOrEqual",">"=>"Greater",">="=>"GreaterOrEqual",
