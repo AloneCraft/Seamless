@@ -473,7 +473,7 @@ AdventureWorks2016 は流し直しが要る。違いの2件は、日付だけと
 - 一意の**制約**は `UniqueKeys`、一意の**索引**は `AdditionalIndexes` に入れる。
 - IDENTITY と serial は、番号の列にする。1つの表の2つ目からと、範囲や折り返しを変えた物は、独立した番号（`ImportedSqlSequences`）と `NEXT VALUE FOR` の既定値にする。`RESTART WITH` の後でまだ使っていない番号も、次の番号として正しく引き継ぐ。
 - 既定値は、数、文字、真偽、日時の定数、NULL、`gen_random_uuid()`、`nextval` だけを読む。日時の定数は、年月日の順の書き方へ直して残す。`infinity`、紀元前、`24:00:00`、列より細かい桁の定数は外して知らせる。ほかは外して知らせる。`now()` は取引の始めの時刻なので、SQL Server の今の時刻とは違う。
-- 名前の付いた型（domain）は、元の型へ直す。CHECK の付いた物は断る。`seamless.tinyint` だけは、書き出しで自分が作った物なので tinyint に戻す。
+- 名前の付いた型（domain）は、元の型へ直す。型に付いた CHECK は、その型の列ごとの CHECK（名前は `表_列_元の名前`、63バイトまで）にする。書き戻すと、型は無くなり、列の CHECK が残る。断る行は同じ。読めない条件は、ふつうの CHECK と同じく、理由を付けて外す。関数の引数と答えには確かめる所が無いので、CHECK の付いた型を使う関数は断る。`seamless.tinyint` だけは、書き出しで自分が作った物なので tinyint に戻す。
 
 - 外部キーは、参照先の列に、残した主キーか一意の決まりがあるときだけ残す。一意の決まりの方を外したときは（NULL を許す列の UNIQUE、条件の付いた索引など）、外部キーも理由を付けて外す。
 
@@ -516,7 +516,7 @@ AdventureWorks2016 は流し直しが要る。違いの2件は、日付だけと
 
 - スキーマ `public` のように、C# の予約語と同じ名前の DB・スキーマ・表も取り込める。`ImportedTableRules.DatabasesNamedLikeKeywordsWork` が、取り込み、SQL、書き出す定義までを確かめる。PostgreSQL 18.7 の実物でも、`public.class`（列 `namespace`、外部キー付き）を取り込み、新しい DB へ書き出して、行と外部キーが同じことを確かめた（`ExternalPostgreSql.TablesComeInAndGoOutAgain`）。
 
-**まだできないこと**: 手続きの公開（下の B6 の「残ること」）。式の索引と、一部の行だけの索引は、受け皿が無いので取り込まない。
+**まだできないこと**: 手続きの公開（下の B6 の「残ること」）。式の索引と、一部の行だけの索引は、受け皿が無いので取り込まない（10章）。
 
 #### B4 の要点
 
@@ -531,15 +531,27 @@ AdventureWorks2016 は流し直しが要る。違いの2件は、日付だけと
 #### B5 でできたこと（2026-12-25）
 
 - **方針**: 答えが同じになる所は、普通の C# の式にする。違う所だけ、`PostgreSqlFunctions` の小さな関数を呼ぶ（割り算の桁、四捨五入、浮動小数の丸め、文字の数え方、日付の切り捨てなど）。
-- **ビュー**: 結合（FULL と LATERAL を除く）、WHERE、GROUP BY、HAVING、DISTINCT、UNION、INTERSECT、EXCEPT、副問い合わせ、WITH、ORDER BY と LIMIT、CASE、COALESCE、3値の論理、集約（count、sum、avg、min、max、bool_and、bool_or、FILTER、DISTINCT）を訳す。
+- **ビュー**: 結合（FULL、NATURAL、USING、結合の別名も）、WHERE、GROUP BY、HAVING、DISTINCT、UNION、INTERSECT、EXCEPT、副問い合わせ、WITH、ORDER BY と LIMIT、CASE、COALESCE、3値の論理、集約（count、sum、avg、min、max、bool_and、bool_or、FILTER、DISTINCT）を訳す。
 - **関数**: LANGUAGE sql で、中身が1つの SELECT か式の物。1つの値を返す物と、行を返す物の両方。スキーマの付いていない名前は、関数の `SET search_path` か、元の DB の設定の順で探す。取り込まない物と同じ名前があって取り違えるおそれがあれば断る。
-- **CHECK**: 列と定数の比較、AND、OR、NOT、IS NULL、IN、BETWEEN、LIKE。C# が行を書くときに確かめられる形だけを取り込む。
+- **CHECK**: 列と定数の比較、AND、OR、NOT、IS NULL、IN、BETWEEN、LIKE、IS DISTINCT FROM、空の文字かどうかを見る `length(列)>0` の形。C# が行を書くときに確かめられる形だけを取り込む。
 - **計算列**: 整数と numeric の足し算・引き算・掛け算、NULL にならない文字の連結、`IS NOT NULL`。読めない式があれば、表ごと外す。
   - PostgreSQL の計算列には、式の答えと違う桁を宣言できる。違うときだけ、その桁を C# の `ColumnRules` に `Precision` と `Scale` で書く。書き戻すと元の桁に戻る（`numeric(20,4)` の `a+1` は `numeric(20,4)` のまま）。SQL Server へ書き出すときだけは、計算列に型を書けないので、式から決まる桁の列になる（値は同じ）。
   - **断る。値の誤りではなく、断りすぎ**: 途中の答えが 38 桁を超える計算に、丸めない桁を宣言した計算列。例は `numeric(20,10)` どうしの掛け算を `numeric(28,20)` と宣言した列。取り込みはできるが、PostgreSQL へ書き戻すときも表ごと断る。PostgreSQL どうしなら値は変わらない。通すには、丸めない印を、計算列を読む全部の場所（画面のクエリ、SQL Server・MySQL・Oracle の書き出し、トリガー）に渡す必要があり、1か所でも漏れると値が黙って変わる。
 - **今の日時の既定値**: `now()` などを取り込む。元は取引の始まり、取り込んだ後は文の始まりの時刻なので、違いを知らせる。
-- **断る形**: FULL JOIN、LATERAL、窓関数、DISTINCT ON、再帰の WITH、FROM の中の関数、VALUES、配列、interval、string_agg、今の日時、upper と lower、ILIKE、正規表現、to_char、文字の大小（COLLATE "C" が無いもの）、OFFSET、並べ替えの無い LIMIT、GROUPING SETS、桁の決まらない numeric の割り算、日時から文字への変換。どれも理由を出す。
+- **形を変えて訳す物**（`PgBinder.From.cs` と `PgBinder.Grouping.cs`。共通の部分は変えていない）:
+
+| 元の形 | 訳した形 | 限り |
+|---|---|---|
+| FULL JOIN | 左外部結合の行と、相手の無い右の行を UNION ALL でつなぐ。左の行には印の列を付け、値が全部 NULL の行と、相手の無い行を見分ける | — |
+| GROUPING SETS、ROLLUP、CUBE、GROUPING(…) | 組ごとの集計を UNION ALL でつなぐ | 組は64個まで |
+| VALUES、定数の `generate_series` と `unnest(ARRAY[…])`、WITH ORDINALITY | 1行ずつの SELECT を UNION ALL でつなぐ | `generate_series` は整数の定数だけで、1000行まで |
+| LATERAL | 左を使わない物は、ふつうの派生表。使う物は、1つの SELECT なら中身を外へ出し、集約だけの物と主キーまで並べた `LIMIT 1` は、列ごとの副問い合わせ | GROUP BY、UNION、2行以上の LIMIT は断る |
+| 定数でない LIMIT、LIMIT NULL | `PostgreSqlFunctions.LimitCount`。負の数は、元の DB と同じくエラー | — |
+| 組の比べ方 `(a,b)<(c,d)`、`(a,b) IN(…)`、`(a,b) IS NULL` | 列ごとの条件 | — |
+
+- **断る形**: 窓関数、DISTINCT ON、再帰の WITH、OFFSET、WITH TIES、INTERSECT ALL、EXCEPT ALL、string_agg（ここまでの受け皿は10章）、上の表の限りを超える物、配列、interval、今の日時、upper と lower、ILIKE、正規表現、to_char、文字の大小（COLLATE "C" が無いもの）、並べ替えの無い LIMIT、桁の決まらない numeric の割り算、日時から文字への変換。どれも理由を出す。
 - **確かめたこと**: 版18.7 の実物で、ビュー52個、乱数で作った1500行の計算、CHECK 31種と計算列9種の400行、関数の呼び出し31通りの答えを比べて、すべて同じ。取り込んだ物を PostgreSQL へ書き戻す往復も確かめた。
+- **広げた後に確かめたこと（2026-12-25、版18.7 の実物）**: ビューの見本を90個、CHECK の条件を50種、手続きを29個と77回の呼び出しに増やした。元の DB、取り込んだ C#、書き戻した DB の3つの答えが同じ（書き戻せない物は下の表）。名前の付いた型の CHECK は、150行を1行ずつ入れて、元の DB が断る行だけを断ることを確かめた。
 - **LIKE**: 共通の `SqlLike` で書く。変数や列の型だけは、`[` を直す `PostgreSqlFunctions.LikePattern` を通す。`\` で終わる型は、比べる前に止まる（番号は 8179）。元の DB は、型の終わりまで比べたときだけ止まる。
 - **書き戻し**: `PostgreSqlFunctions` の呼び出しは、`PostgreSql.<名前>` という製品の名前の付いた演算として読み、`PostgreSqlWriter.Own.cs` が元の PostgreSQL の式で書く。割り算は、両方を元の桁の numeric にそろえて `/` で書くので、答えの桁も同じになる。C# の側は変えていない。
   - **ほかの製品**: SQL Server、MySQL、Oracle へは、`PostgreSql.<名前>` の名前と理由を日本語で出して断る。小数の四捨五入と剰余も断る。答えの桁や、桁があふれたときの動きまで同じとは言い切れないため。
@@ -552,13 +564,23 @@ AdventureWorks2016 は流し直しが要る。違いの2件は、日付だけと
 | `order_kinds` | ビュー | 同じ |
 | `orders` の `moment` のような列を持つ表 | 表 | 同じ。その表を読むビューと関数も書けない |
 | `clocked` | 手続き | `timestamptz` の変数に `now()` を入れて使う。同じ |
+| `value_rows`、`value_top`、`unnest_list`、`grouping_top` | ビュー | 2列以上の行の中に NULL と書いた物（NULL のある VALUES、並べ替えた ROLLUP など）を、共通の読み取りがまだ読めない（10章の1）。取り込みはできる |
 
 #### B6 の作り（PL/pgSQL の関数を実装済み。手続きは訳せるが、公開は共通の部分を待つ。2026-12-25）
 
 - **部品**: `PlpgsqlSyntax`（本体の読み取り。中の SQL は `pgsqlparser` で読む）、`PlpgsqlTranslator`（文を C# の文にする）、`PlpgsqlFunctions`（C# の文だけでは同じ動きにならない所）。
 - **関数**: 宣言、代入、IF、CASE、LOOP、WHILE、FOR（整数と問い合わせ）、EXIT、CONTINUE、RETURN、RETURN NEXT、RETURN QUERY、PERFORM、SELECT INTO（STRICT も）、record と行の型、RAISE EXCEPTION、FOUND、GET DIAGNOSTICS の ROW_COUNT。
 - **手続き**: 上に加えて INSERT、UPDATE、DELETE、番号の列の RETURNING、CALL、OUT と INOUT、RAISE NOTICE、EXCEPTION、COMMIT、ROLLBACK。LANGUAGE sql の手続きも訳す。全体を1つの取引にし、エラーなら何も残さない。EXCEPTION の区間は、書き込みがあるときだけ保存点を使う。
-- **断る形**: EXECUTE、カーソル、配列、ASSERT、FOREACH、SQLERRM と SQLSTATE、RAISE の USING と条件名、関数の中の書き込みと NOTICE、トリガー関数、SECURITY DEFINER の手続き、繰り返しの中の書き込みのある EXCEPTION、EXCEPTION の区間の中の CALL・COMMIT・ROLLBACK、ON CONFLICT、UPDATE の FROM と RETURNING、DELETE の USING と RETURNING、一意のキーを行の値から変える UPDATE、番号の列・計算列・ビューへの書き込み、取り込めなかったトリガー・規則・既定値のある表への書き込み、CALL の引数の省略と名前付き、COMMIT か今の日時を含む手続きの CALL。どれも理由と場所（行と文字目）を出す。
+- **断る形**: EXECUTE、カーソル、配列、ASSERT、FOREACH、SQLERRM と SQLSTATE、RAISE の USING と条件名、関数の中の書き込みと NOTICE、トリガー関数、SECURITY DEFINER の手続き、繰り返しの中の書き込みのある EXCEPTION、EXCEPTION の区間の中の CALL・COMMIT・ROLLBACK、下の表の限りを超える ON CONFLICT と UPDATE の FROM、UPDATE と DELETE の RETURNING、一意のキーを行の値から変える UPDATE、番号の列・計算列・ビューへの書き込み、取り込めなかったトリガー・規則・既定値のある表への書き込み、CALL の引数の省略と名前付き、COMMIT か今の日時を含む手続きの CALL。どれも理由と場所（行と文字目）を出す。
+- **形を変えて訳す書き込み**（`PlpgsqlTranslator.Rewrites.cs`）:
+
+| 元の形 | 訳した形 | 限り |
+|---|---|---|
+| DELETE の USING | `WHERE EXISTS(…)`。何行に当たっても、消えるのは1回 | — |
+| UPDATE の FROM | `WHERE EXISTS(…)` と、値を読む副問い合わせ | FROM は表1つだけ。その主キーの全部の列を `=` で結ぶこと。結ばないと、どの行の値が入るかが元の DB でも決まらない |
+| INSERT の ON CONFLICT | 重なる行があるかを先に調べ、足すか、直すか、何もしない | 1行の VALUES で、値は変数か定数。番号の列を省いた表と CHECK のある表は断る。重なって足されない行でも、元の DB は番号を1つ進め、CHECK と列の型を確かめるため |
+
+  - ON CONFLICT は、ほかの利用者が同時に同じキーを足したときの動きが違う。元の DB は待ってから直す。取り込んだ後は、エラーになる見込み（同時に動かす試験は、まだしていない）。1人で使うときの答えは同じ。
 - **小数の桁**: 桁の違う numeric を CASE や COALESCE で混ぜると、PostgreSQL は値ごとに桁を残す。`coalesce(price,0)` は `0` と `1.50` になりうる。文字にする所と、答えの桁が変わりうる割り算で断る。
 - **公開の時の検査（SDB010）**: DB を読む途中の行は、許された部品にしか渡せない。`PlpgsqlFunctions` へは、`ToArray` で読み終えた行を渡す。ビュー、関数、手続きの比較の試験は、公開の時と同じ検査も通す。
 - **確かめたこと**: 版18.7 の実物で、関数31個の約70通りの呼び出しと、手続き21個の約50回の呼び出しの答えが同じ。手続きは、OUT の値、通知、エラー、呼び出しごとの4つの表の中身を、取引の2つの方式の両方で比べた。ビューと関数のある DB を管理画面と同じ口から公開し、動かした答えも比べた。
@@ -664,3 +686,23 @@ AdventureWorks2016 は流し直しが要る。違いの2件は、日付だけと
 - 一意の**制約**の検査。今の生成部は、行の変更で重複を断る検査は未対応と知らせている（`CSharpDatabaseGenerator.cs:345`）。一意の**索引**とは扱いが違う。PostgreSQL の UNIQUE 制約をどちらへ入れるかは B4 が決める。
 - 主キーの大小の比較や範囲検索が、文字のキーで何を使うか。等しいかどうかだけを読んだ。
 - 下調べの件数（手続き131本中37本、式130件）は数え直していない。
+
+## 10. ルートへの頼み（PostgreSQL の担当から。2026-12-25）
+
+取り込みで今も断る物を見直した結果。PostgreSQL の側だけで直せる物は直した（5章の B4〜B6）。残りは、共通の部分に受け皿が要る。上から大事な順。**どれも、無いときは理由を出して断るか、外したことを知らせる。黙って答えが変わる物は無い。**
+
+| # | 場所 | 困ること | 要る形 | 無いと断る例 |
+|---:|---|---|---|---|
+| 1 | `NativeDatabaseCompiler.cs` の `ProjectionColumns` | 書き戻しで、行の組の中に `null` とだけ書いた C#（`((int?,string?))(null,"a")`）を読めない。元の組に型が無く、型が一致しないと見なすため。`NATIVE_UNSUPPORTED_EXPRESSION … CastExpression` になる | 組の要素が `null` の定数のときは、型を直した先の型の NULL として読む。今は断っている形なので、SQL Server の出力は変わらない | `VALUES(1,'a'),(2,NULL)`、`GROUP BY ROLLUP(a,b) ORDER BY …` のビューの書き戻し |
+| 2 | `SqlTranslation` の Bound の木と `CSharpEmitter` | 窓関数の受け皿が無い | 区切り（PARTITION BY）、並び、`row_number`・`rank`・`dense_rank`・`lag`・`lead`・集約を持つ式。DISTINCT ON も、`row_number` があれば書ける。相関副問い合わせで代わりに書くと、行の数の2乗の時間がかかるので採らない | `row_number() OVER(PARTITION BY a ORDER BY b)`、`sum(x) OVER(ORDER BY d)`、`DISTINCT ON(a)` |
+| 3 | `BoundTop` と `SqlTop.Take` | 先頭から取るだけで、飛ばす行の数と、同じ順位の行を持てない | 飛ばす行の数（式）と WITH TIES の印 | `ORDER BY id LIMIT 10 OFFSET 20`、`FETCH FIRST 3 ROWS WITH TIES` |
+| 4 | `SqlBinder.UseNames` と `NamedRecursion` | 再帰の WITH は手続きの訳でしか使えない | ビューと関数の訳でも使える再帰の問い合わせ | `WITH RECURSIVE t AS(… UNION ALL …)` のビュー |
+| 5 | `SqlAdditionalIndexDefinition` と、一意の決まりを確かめる所 | 一部の行だけの一意の索引を持てない。NULL を何個でも許す一意の制約も、同じ受け皿が要る（`WHERE 列 IS NOT NULL` の一意の索引と同じ意味） | 索引に入れる行の条件。NULL を許す UNIQUE を外すと、その列を指す外部キーも外れるので、影響が広い | `email text UNIQUE`（NULL を許す列）、`CREATE UNIQUE INDEX … WHERE deleted IS NULL` |
+| 6 | `TriggerCatalog.Program` | 本体が SQL Server 専用の形（`SqlServerTriggerProgram`）だけ | 行ごとのトリガー（変わる前の行と後の行、BEFORE で行を書き換える、書き込みをやめる）を持てる形。MySQL も同じ所で断っている | `BEFORE UPDATE … FOR EACH ROW` で更新日時を入れるトリガー。そのトリガーのある表へ書く手続きも断る |
+| 7 | `SqlServerImportedTableChecks.Supported` | CHECK で比べられるのが、整数、小数、日付、文字の等しさだけ | 真偽の列だけの条件、浮動小数と定数、日時（timestamp）と定数、列どうしの足し算と引き算 | `CHECK(rate>=0)`（double precision）、`CHECK(is_open OR closed_at IS NOT NULL)`、`CHECK(made>'2000-01-01')` |
+| 8 | `BoundAggregate` | 集約の中の並び順を持てない | 集約に並び順を付ける | `string_agg(name,',' ORDER BY id)` |
+| 9 | `BoundNodesFrom` | 左の行を使う FROM が xml だけ | 左の行を使える派生表 | `CROSS JOIN LATERAL(SELECT … ORDER BY … LIMIT 3)` |
+| 10 | 集合演算 | 重なりを数える形が無い | INTERSECT と EXCEPT に、ALL の印 | `EXCEPT ALL` |
+| 11 | 索引 | 式の索引を持てない | 計算列のように式を持てる索引。一意でない物は、外しても答えは変わらない（速さだけ） | `CREATE UNIQUE INDEX … (lower(email))`。`lower` は言語の設定で変わるので、別に決めが要る |
+
+PostgreSQL の決まりで、受け皿があっても断る物: 言語の設定で変わる `upper`・`lower`・ILIKE・文字の大小、正規表現、書式を渡す `to_char`、interval、配列、timestamptz の書き戻し（7章の決定）。

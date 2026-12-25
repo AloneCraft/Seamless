@@ -9,6 +9,8 @@ internal static class PostgreSqlProcedureSample{
         CREATE TABLE app.log(no integer GENERATED ALWAYS AS IDENTITY PRIMARY KEY,note text,amount bigint,code varchar(3));
         CREATE TABLE app.pairs(a integer NOT NULL,b integer NOT NULL,t text,PRIMARY KEY(a,b));
         CREATE TABLE app.empty(id integer PRIMARY KEY,v text,word text DEFAULT 'it''s',day date DEFAULT '2024-02-29',at timestamp DEFAULT '2026-01-02 03:04:05.123456',late time DEFAULT '23:59:59.5');
+        CREATE DOMAIN app.year AS integer CHECK(VALUE BETWEEN 1901 AND 2155);
+        CREATE TABLE app.films(id integer PRIMARY KEY,made app.year,title text CHECK(length(title)>0));
         """;
     private static string Body(string head,string body)=>head+" LANGUAGE plpgsql AS $body$\n"+body+"\n$body$";
     internal static readonly string[] Procedures=[
@@ -69,10 +71,28 @@ internal static class PostgreSqlProcedureSample{
         "CREATE PROCEDURE app.atomic_sql(a integer) LANGUAGE sql BEGIN ATOMIC INSERT INTO app.empty(id, v) VALUES (a, 'atomic'); INSERT INTO app.empty(id, v) VALUES (a + 1, 'more'); END",
         "CREATE PROCEDURE app.by_path() LANGUAGE plpgsql SET search_path=app AS $$ BEGIN UPDATE pairs SET t = 'path' WHERE a = 50; CALL add_log('path', 0); END $$",
         Body("CREATE PROCEDURE app.clocked()","DECLARE t timestamptz := now(); BEGIN IF t <> now() OR t <> CURRENT_TIMESTAMP OR now()::date <> CURRENT_DATE THEN RAISE EXCEPTION 'moved'; END IF; INSERT INTO app.log(note) VALUES ('clock'); END"),
-        Body("CREATE PROCEDURE app.only_reads(INOUT n bigint)","BEGIN SELECT count(*) + n INTO n FROM app.log; END")];
+        Body("CREATE PROCEDURE app.only_reads(INOUT n bigint)","BEGIN SELECT count(*) + n INTO n FROM app.log; END"),
+        Body("CREATE PROCEDURE app.put_pair(p_a integer,p_b integer,p_t text,OUT n integer,OUT hit boolean)","""
+            BEGIN
+              INSERT INTO app.pairs(a, b, t) VALUES (p_a, p_b, p_t) ON CONFLICT (a, b) DO UPDATE SET t = EXCLUDED.t || coalesce(pairs.t, '-') WHERE pairs.t IS DISTINCT FROM 'keep';
+              GET DIAGNOSTICS n = ROW_COUNT;
+              hit := FOUND;
+            END
+            """),
+        Body("CREATE PROCEDURE app.set_pair(p_a integer,p_t text)","BEGIN INSERT INTO app.pairs AS x VALUES (p_a, 1, p_t) ON CONFLICT ON CONSTRAINT pairs_pkey DO UPDATE SET t = EXCLUDED.t; END"),
+        Body("CREATE PROCEDURE app.keep_pair(p_a integer,p_t text,OUT n integer)","BEGIN INSERT INTO app.pairs(b, t, a) VALUES (1, p_t, p_a) ON CONFLICT DO NOTHING; GET DIAGNOSTICS n = ROW_COUNT; END"),
+        Body("CREATE PROCEDURE app.keep_day(p_id integer)","BEGIN INSERT INTO app.empty(id, v, day) VALUES (p_id, NULL, '2024-03-01') ON CONFLICT (id) DO NOTHING; IF NOT FOUND THEN INSERT INTO app.log(note) VALUES ('same'); END IF; END"),
+        Body("CREATE PROCEDURE app.joined_update(p_b integer)","BEGIN UPDATE app.items i SET price = i.price + p.a, name = left(p.t, 10), active = true FROM app.pairs p WHERE p.a = i.id AND p.b = p_b AND p.t IS NOT NULL; IF FOUND THEN INSERT INTO app.log(note) VALUES ('joined'); END IF; END"),
+        Body("CREATE PROCEDURE app.joined_delete(OUT n integer)","BEGIN DELETE FROM app.items i USING app.pairs p, app.log l WHERE p.a = i.id AND l.amount > p.b; GET DIAGNOSTICS n = ROW_COUNT; END"),
+        Body("CREATE PROCEDURE app.add_film(p_id integer,p_made integer,p_title text)","BEGIN INSERT INTO app.films VALUES (p_id, p_made, p_title); END"),
+        Body("CREATE PROCEDURE app.move_film(p_made integer)","BEGIN BEGIN UPDATE app.films SET made = p_made + id; EXCEPTION WHEN OTHERS THEN INSERT INTO app.log(note) VALUES ('year'); END; END")];
     // 呼ぶ順に、表の中身が変わっていく。
     internal static readonly string[] Calls=["add_log('one',1)","add_log(NULL,NULL)","add_code('A',5)","add_code('A',6)","add_code('ABCD',6)","add_code('AB   ',6)","raise_prices(1.155,NULL,NULL)","raise_prices(1000000,NULL,NULL)","keeps_going(1)","keeps_going(2)","keeps_going(2)","keeps_going(NULL)",
         "remove(4,'n')","remove(4,'n')","fails_late(3)","fails_late(3)","fails_late(6)","fails_late(0)","inner_block(1)","inner_block(2)","inner_block(9)","inner_block(0)","returns_early(1)","returns_early(2)","returns_early(0)",
         "calls_twice(1,NULL)","calls_twice(7,NULL)","calls_twice(1,NULL)","copies()","per_row()","commits(1)","commits(0)","many_values()","many_values()","defaults(30)","defaults(30)","too_long('0123456789   ')","too_long('01234567890')",
-        "notices(true,1.50,'2024-01-02')","notices(NULL,NULL,NULL)","plain_sql(5,'sql')","plain_sql(1000,'sql')","atomic_sql(70)","atomic_sql(69)","by_path()","clocked()","only_reads(5)","only_reads(NULL)"];
+        "notices(true,1.50,'2024-01-02')","notices(NULL,NULL,NULL)","plain_sql(5,'sql')","plain_sql(1000,'sql')","atomic_sql(70)","atomic_sql(69)","by_path()","clocked()","only_reads(5)","only_reads(NULL)",
+        "put_pair(3,1,'x',NULL,NULL)","put_pair(3,1,'y',NULL,NULL)","put_pair(3,2,'keep',NULL,NULL)","put_pair(3,2,'z',NULL,NULL)","put_pair(NULL,2,'z',NULL,NULL)","put_pair(5,1,NULL,NULL,NULL)","put_pair(5,1,'v',NULL,NULL)",
+        "set_pair(3,'set')","set_pair(4,'new')","set_pair(4,NULL)","set_pair(NULL,'n')","keep_pair(3,'no',NULL)","keep_pair(2,'yes',NULL)","keep_pair(NULL,'yes',NULL)","keep_day(70)","keep_day(71)","keep_day(71)",
+        "joined_update(1)","joined_update(9)","joined_delete(NULL)","joined_delete(NULL)",
+        "add_film(1,2000,'a')","add_film(2,1900,'a')","add_film(3,NULL,'')","add_film(4,NULL,NULL)","add_film(5,2155,'b')","move_film(2150)","move_film(1901)","move_film(NULL)"];
 }
