@@ -263,8 +263,8 @@ internal sealed class SqlBatchInterpreter(SqlExecutionEngine engine,string sql,S
         }
         var run=select??this.Run;
         var rows=insert.InsertSource switch{
-            SelectInsertSource source=>run(this.Text(source.Select)).Rows,
-            ValuesInsertSource source=>source.RowValues.SelectMany(value=>run("SELECT "+string.Join(",",value.ColumnValues.Select(this.Text))).Rows),
+            SelectInsertSource source=>Rounded(run(this.Text(source.Select))),
+            ValuesInsertSource source=>source.RowValues.SelectMany(value=>Rounded(run("SELECT "+string.Join(",",value.ColumnValues.Select(this.Text))))),
             _=>throw new SqlQueryException("Unsupported INSERT source for a temporary table.",40515)
         };
         var count=table.Append(ConvertRows());
@@ -272,6 +272,8 @@ internal sealed class SqlBatchInterpreter(SqlExecutionEngine engine,string sql,S
         session.CurrentIdentityScope.Value=null;
         return count;
 
+        IEnumerable<object?[]> Rounded(QueryResult result)=>result.Rows.Select(row=>row.Length!=targets.Count?row
+            :[..row.Select((value,index)=>SqlValues.RoundMoney(value,new(result.Columns[index].SqlTypeName,result.Columns[index].ClrType),table.Columns[targets[index]].Type))]);
         IEnumerable<object?[]> ConvertRows(){
             foreach(var row in rows){
                 session.CancellationToken.ThrowIfCancellationRequested();

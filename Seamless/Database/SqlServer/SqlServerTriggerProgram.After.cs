@@ -36,7 +36,11 @@ public sealed partial record SqlServerTriggerProgram{
         Action<Mutation,IEnumerable<(object?[] Key,object?[] Values)>> Apply,Action Rollback,ExecutionOptions? Options){
         internal int SourceLine{get;set;}
         internal SqlQueryPlan Prepare(string sql)=>this.Engine.Prepare(sql,this.Database,this.Parameters);
-        internal object? Scalar(string sql)=>this.Prepare(sql).Execute(this.Variables,this.Options).Rows.Single()[0];
+        internal object? Scalar(string sql,SqlType? type=null){
+            var plan=this.Prepare(sql);
+            var value=plan.Execute(this.Variables,this.Options).Rows.Single()[0];
+            return type is null?value:SqlValues.ConvertTo(value,plan.Columns[0].Type,type);
+        }
     }
 
     internal AfterPlan BindAfter(Func<Relation,IReadOnlyList<string>> keys){
@@ -132,7 +136,7 @@ public sealed partial record SqlServerTriggerProgram{
                     };
                 case{Kind:StatementKind.SetVariable,Assignments:[var assignment]} when parameters.TryGetValue(assignment.Name,out var parameter):
                     var query="SELECT "+Sql(assignment.Value);
-                    return execution=>execution.Variables[assignment.Name]=SqlValues.ConvertTo(execution.Scalar(query),parameter.Type);
+                    return execution=>execution.Variables[assignment.Name]=execution.Scalar(query,parameter.Type);
                 case{Kind:StatementKind.SelectIntoVariables,Assignments:{Length:>0} assignments,Relations:{Length:>0} relations}:
                     var targets=assignments.Select(assignment=>parameters.TryGetValue(assignment.Name,out var destination)
                         ?destination:throw Unsupported()).ToArray();
@@ -142,9 +146,10 @@ public sealed partial record SqlServerTriggerProgram{
                         (statement.Predicate is{} filter?" WHERE "+Sql(filter):"");
                     return execution=>{
                         // ORDER BY のない SELECT 代入は列挙順で上書きされる。
-                        foreach(var row in execution.Prepare(select).Execute(execution.Variables,execution.Options).Rows){
+                        var plan=execution.Prepare(select);
+                        foreach(var row in plan.Execute(execution.Variables,execution.Options).Rows){
                             for(var index=0;index<targets.Length;index++){
-                                execution.Variables[targets[index].Name]=SqlValues.ConvertTo(row[index],targets[index].Type);
+                                execution.Variables[targets[index].Name]=SqlValues.ConvertTo(row[index],plan.Columns[index].Type,targets[index].Type);
                             }
                         }
                     };
