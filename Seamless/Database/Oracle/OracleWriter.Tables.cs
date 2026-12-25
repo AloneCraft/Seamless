@@ -162,26 +162,6 @@ internal sealed partial class OracleWriter{
         }
         return formulas;
     }
-    /// <summary>
-    /// 計算列の型を、SQL Server と同じく計算式から決めた表。公開した C# の decimal と string は、桁と長さを持たないことがある。
-    /// 書けない式の表は、そのまま返す。理由は、表を書くときに出る。
-    /// </summary>
-    internal TableCatalog WithComputedTypes(string schema,TableCatalog table){
-        if(table.Columns.All(static column=>column.ComputedDefinition is null)){return table;}
-        this.Begin(schema,[]);
-        this.constraint=true;
-        try{
-            var formulas=this.Formulas(schema,table,Row(schema,table));
-            return table with{Columns=[..table.Columns.Select(column=>{
-                if(!formulas.TryGetValue(column.Name,out var formula)||source.Column(schema,table.Name,column.Name) is not{} known){return column;}
-                var type=this.types.Get(formula);
-                var sameKind=IsExact(known)&&IsExact(type)||SqlTypeRules.IsString(known)&&SqlTypeRules.IsString(type);
-                return sameKind?column with{Type=column.Type with{SqlTypeName=type.Name,Precision=type.Precision,Scale=type.Scale,MaximumLength=type.Length is>0?type.Length:null,Collation=type.Collation??column.Type.Collation}}:column;
-            })]};
-        }catch(NotSupportedException){return table;}
-
-        static bool IsExact(SqlTypeDescriptor type)=>type.Name is "decimal" or "money" or "smallmoney";
-    }
     private string Computed(string schema,TableCatalog table,ColumnCatalog column,NativeExpression formula,SqlTypeDescriptor type){
         var owner=table.Name+"."+column.Name+" の計算式";
         // 計算列の値は、行を書き出す前に調べない。空の文字列になりうる式は、ここで見分ける。

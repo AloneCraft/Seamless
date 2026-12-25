@@ -49,8 +49,6 @@ internal sealed class OracleExporter(Func<string,CancellationToken,Task<DbConnec
         var target=bound with{Schemas=[..bound.Schemas.Select(schema=>schema with{Tables=[..schema.Tables.Where(table=>!excluded.Contains(schema.Name+"."+table.Name)).Select(table=>Kept(schema.Name,table))]})]};
         var views=catalog.Views.Select(static view=>(view.Schema,view.Name)).Where(item=>!excludedViews.Contains(item.Schema+"."+item.Name)).ToArray();
         var routines=catalog.Routines.Select(static routine=>(routine.Schema,routine.Name)).Where(item=>!excludedViews.Contains(item.Schema+"."+item.Name)).ToArray();
-        var formulas=new OracleWriter(new NativeTypeSource(target,new(target.Name,"",[],[])));
-        target=target with{Schemas=[..target.Schemas.Select(schema=>schema with{Tables=[..schema.Tables.Select(table=>formulas.WithComputedTypes(schema.Name,table))]})]};
         // 表の無いスキーマにも、ビューや関数を作れるようにする。
         target=target with{Schemas=[..target.Schemas,..views.Concat(routines).Select(static item=>item.Schema).Concat((target.ImportedSqlSequences??[]).Select(static item=>item.Schema))
             .Except(target.Schemas.Select(static schema=>schema.Name),StringComparer.Ordinal).Select(static name=>new SchemaCatalog(name,[]))]};
