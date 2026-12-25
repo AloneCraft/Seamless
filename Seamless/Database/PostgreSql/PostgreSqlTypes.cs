@@ -90,11 +90,32 @@ internal static partial class PostgreSqlTypes{
         }
         var quoted=match.Groups["text"];
         if(type.Kind==DatabaseTypeKind.String){return quoted.Success?new(SqlConstraintOperation.String,Literal:quoted.Value.Replace("''","'",StringComparison.Ordinal),Unicode:true):null;}
+        if(type.SqlTypeName is "date" or "time" or "datetime2" or "datetimeoffset"){return quoted.Success&&Moment(quoted.Value,type) is{} moment?new(SqlConstraintOperation.String,Literal:moment):null;}
         var number=quoted.Success?quoted.Value:match.Groups["number"].Value;
         if(type.Kind is DatabaseTypeKind.Int16 or DatabaseTypeKind.Int32 or DatabaseTypeKind.Int64){
             // PostgreSQL は小数を四捨五入してから整数の列へ入れる。整数だけを通す。
             if(!long.TryParse(number,NumberStyles.AllowLeadingSign,CultureInfo.InvariantCulture,out _)){return null;}
         }else if(type.Kind!=DatabaseTypeKind.Decimal||!decimal.TryParse(number,NumberStyles.AllowLeadingSign|NumberStyles.AllowDecimalPoint,CultureInfo.InvariantCulture,out _)){return null;}
         return PgRules.Numeric(number);
+    }
+    /// <summary>日時の定数を、どの製品も同じ値に読む書き方へ直す。infinity、紀元前、24:00:00、列に入りきらない細かい桁は null。</summary>
+    /// <remarks>接続の DateStyle は ISO、TimeZone は UTC に決めてあるので、時差付きの値は必ず +00 で返る。</remarks>
+    internal static string? Moment(string text,DatabaseType type){
+        var zoned=type.SqlTypeName=="datetimeoffset";
+        if(zoned){
+            if(!text.EndsWith("+00",StringComparison.Ordinal)){return null;}
+            text=text[..^3];
+        }
+        var point=text.IndexOf('.',StringComparison.Ordinal);
+        if(point>=0&&text.Length-point-1>(type.Scale??7)){return null;}
+        string[] forms=type.SqlTypeName switch{
+            "date"=>["yyyy-MM-dd"],
+            "time"=>["HH:mm:ss","HH:mm:ss.FFFFFFF"],
+            // 日付の定数を日時の列へ書くと、その日の0時になる。
+            "datetime2"=>["yyyy-MM-dd","yyyy-MM-dd HH:mm:ss","yyyy-MM-dd HH:mm:ss.FFFFFFF"],
+            _=>["yyyy-MM-dd HH:mm:ss","yyyy-MM-dd HH:mm:ss.FFFFFFF"]
+        };
+        if(!DateTime.TryParseExact(text,forms,CultureInfo.InvariantCulture,DateTimeStyles.NoCurrentDateDefault,out var value)){return null;}
+        return value.ToString(type.SqlTypeName switch{"date"=>"yyyy-MM-dd","time"=>"HH:mm:ss.FFFFFFF",_=>"yyyy-MM-dd HH:mm:ss.FFFFFFF"},CultureInfo.InvariantCulture)+(zoned?" +00:00":"");
     }
 }
