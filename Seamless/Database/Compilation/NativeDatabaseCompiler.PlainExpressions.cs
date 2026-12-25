@@ -335,20 +335,26 @@ public sealed partial class NativeDatabaseCompiler{
                 &&IsTextRules(rules)){
                 rule=new(rules.Name==TextRuleSource.Name?null:rules.Name);
             }else{throw Unwritable("文字の比較には、DB の比べ方(TextRules.Culture と TextRules.Options)を渡してください。渡さないと、実行する PC の設定で結果が変わります。",invocation);}
-            var (left,trimmedLeft)=Trimmed(arguments[0].Expression);
-            var (right,trimmedRight)=Trimmed(arguments[1].Expression);
-            return(operation,left,right,rule,trimmedLeft&&trimmedRight);
+            var left=Trimmed(arguments[0].Expression);
+            var right=Trimmed(arguments[1].Expression);
+            // 片方だけの TrimEnd は、比べた答えに効くので残す。
+            if(!left.IsTrimmed||!right.IsTrimmed){return(operation,this.Plain(arguments[0].Expression),this.Plain(arguments[1].Expression),rule,false);}
+            foreach(var chained in new[]{left.Chained,right.Chained}.OfType<ExpressionSyntax>()){this.comparedTexts.Add(chained);}
+            return(operation,left.Value,right.Value,rule,true);
 
-            (ExpressionSyntax,bool) Trimmed(ExpressionSyntax value){
+            (ExpressionSyntax Value,bool IsTrimmed,ExpressionSyntax? Chained) Trimmed(ExpressionSyntax value){
                 value=this.Plain(value);
-                if(this.ConstantOf(value) is string constant){return(value,!constant.EndsWith(' '));}
+                if(this.ConstantOf(value) is string constant){return(value,!constant.EndsWith(' '),null);}
+                // 名前を付けた値は、付けた元の式が TrimEnd なら、後ろに空白が無い。
+                if(value is IdentifierNameSyntax&&this.Symbol(value) is ILocalSymbol local&&this.namedValues.TryGetValue(local,out var named)){return(value,Trimmed(named).IsTrimmed,null);}
                 var trim=value switch{
                     InvocationExpressionSyntax{Expression:MemberAccessExpressionSyntax access} direct=>(direct,access.Expression),
                     ConditionalAccessExpressionSyntax{WhenNotNull:InvocationExpressionSyntax{Expression:MemberBindingExpressionSyntax} optional} access=>(optional,access.Expression),
                     _=>((InvocationExpressionSyntax?)null,value)
                 };
-                return trim.Item1 is{ArgumentList.Arguments:[var space]} invoked&&this.Symbol(invoked) is IMethodSymbol{Name:"TrimEnd",ContainingType.SpecialType:SpecialType.System_String}
-                    &&this.ConstantOf(space.Expression) is ' '?(trim.Item2,true):this.ChainedTrim(value) is{} chained&&this.comparedTexts.Add(chained)|true&&this.ChainedTrim(value) is not null?(value,true):(value,false);
+                if(trim.Item1 is{ArgumentList.Arguments:[var space]} invoked&&this.Symbol(invoked) is IMethodSymbol{Name:"TrimEnd",ContainingType.SpecialType:SpecialType.System_String}
+                    &&this.ConstantOf(space.Expression) is ' '){return(trim.Item2,true,null);}
+                return this.ChainedTrim(value) is{} chained?(value,true,chained):(value,false,null);
             }
         }
         // x.Item2?.Name.TrimEnd(' ') は、?. の後ろに続けて書いてある。TrimEnd を除いた部分だけを読めるように、式を作り直さずに場所を返す。
