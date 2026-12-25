@@ -510,7 +510,7 @@ internal sealed partial class MySqlWriter{
         this.Refresh(this.Separate(select).Copies);
         var start=this.body.Count;
         // 行が無ければ変数は変わらない。
-        if(rows.Top==1||rows.Source is{Table:{} table}&&rows.Source.Stages.All(static stage=>stage is NativeFilter)&&rows.Source.Stages.OfType<NativeFilter>().Any(filter=>this.IsOneRow(table.Schema,table.Name,filter.Predicate))){
+        if(this.IsOneRow(rows)){
             this.body.Add(new string(' ',this.indent*4)+this.Separate(Select(" INTO "+string.Join(",",targets))+";").Text);
             return this.After(()=>{
                 // 行の数も、1 という値で一緒に入れる。
@@ -546,6 +546,9 @@ internal sealed partial class MySqlWriter{
         this.types.Table(schema,table,schema.Length==0?this.source.WorkTables.Single(item=>item.Name==table).Columns.Select(static column=>column.Name):this.Table(schema,table).Columns.Select(static column=>column.Name),expressions);
     private SqlTypeDescriptor ColumnType(string schema,string table,string column)=>
         this.source.Column(schema,table,column)??throw new NotSupportedException("書き込む列の型が決まりません。 "+table+"."+column);
+    // 多くても1行。元の表が無い SELECT か、キーの列を全部決めた SELECT。
+    private bool IsOneRow(NativeProcedureRows rows)=>rows.Top==1||rows.Source.RecursiveCte is null&&rows.Source.Stages.All(static stage=>stage is NativeFilter or NativeSelect)
+        &&(rows.Source.Singleton is not null||rows.Source.Table is{} table&&rows.Source.Stages.TakeWhile(static stage=>stage is NativeFilter).OfType<NativeFilter>().Any(filter=>this.IsOneRow(table.Schema,table.Name,filter.Predicate)));
     // 主キーの列が、どれも決まった1つの値と等しいという条件か。文字のキーは、比べ方が列と違うことがあるので数えない。
     private bool IsOneRow(string schema,string name,NativeExpression? predicate){
         ImmutableArray<string>[] keys=schema.Length==0?[..this.source.WorkTables.Single(item=>item.Name==name).Keys.Select(static key=>key.Columns)]:this.source.Table(schema,name) is{} table?[table.PrimaryKey]:[];

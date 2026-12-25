@@ -460,6 +460,7 @@ internal sealed partial class MySqlReader{
     private bool IsSingle(MySqlSelect select){
         if(select.Count is MySqlLiteral{Kind:MySqlLiteralKind.Integer,Text:"0" or "1"}||select.From is null){return true;}
         if(select.GroupBy.Length==0&&select.Items.All(static item=>item.Expression is{} expression&&Totals(expression))){return true;}
+        if(select.From is MySqlDerivedSource{Query:MySqlSelect inner}&&this.IsSingle(inner)){return true;}
         if(select.From is not MySqlTableSource{Schema:null} table||this.Relation(table.Name) is not{PrimaryKey:{Length:>0} primary}||select.Where is null){return false;}
         var fixedColumns=new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         Collect(select.Where);

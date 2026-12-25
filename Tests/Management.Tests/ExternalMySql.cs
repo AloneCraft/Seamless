@@ -297,6 +297,21 @@ public sealed class ExternalMySqlDefinitions(ITestOutputHelper output){
         ("calls_grouped_from","SELECT city,COUNT(*) n FROM (SELECT city FROM customers WHERE orders_of(id)>0) t GROUP BY city"),
         ("calls_union_where","SELECT id FROM customers WHERE orders_of(id)>0 UNION SELECT id FROM orders WHERE name_of(customer)='bob'"),
         ("calls_distinct_where","SELECT DISTINCT city FROM customers WHERE orders_of(id)>0"),
+        ("calls_aggregate","SELECT MAX(orders_of(id)) m FROM customers"),
+        ("calls_sum","SELECT city,SUM(orders_of(id)) m FROM customers GROUP BY city"),
+        ("calls_group","SELECT id,orders_of(id) m FROM customers GROUP BY id"),
+        ("calls_distinct","SELECT DISTINCT orders_of(id) n FROM customers"),
+        ("calls_join","SELECT c.id,o.id o FROM customers c JOIN orders o ON orders_of(c.id)=o.qty"),
+        ("calls_union","SELECT orders_of(id) n FROM customers UNION SELECT orders_of(customer) FROM orders"),
+        ("calls_correlated","SELECT id,(SELECT MAX(orders_of(o.customer)) FROM orders o WHERE o.customer=c.id) n FROM customers c"),
+        ("calls_nested","SELECT kind(orders_of(id)) k,add_tax(SUM(1)) n FROM customers GROUP BY id"),
+        ("calls_from_group","SELECT u.n,COUNT(*) c FROM (SELECT orders_of(id) n FROM customers) u GROUP BY u.n"),
+        ("calls_from_join","SELECT u.id,o.id o FROM (SELECT id,orders_of(id) n FROM customers) u JOIN orders o ON o.qty=u.n"),
+        ("calls_from_outer","SELECT o.id,u.n FROM orders o LEFT JOIN (SELECT id,orders_of(id) n FROM customers) u ON o.customer=u.id"),
+        ("calls_with","WITH x AS(SELECT id,orders_of(id) n FROM customers) SELECT a.id,b.n FROM x a JOIN x b ON a.n=b.id"),
+        ("calls_having_only","SELECT city FROM customers GROUP BY city HAVING orders_of(MIN(id))>0"),
+        ("calls_outer","SELECT c.id,o.id o FROM customers c LEFT JOIN orders o ON o.customer=c.id AND orders_of(c.id)>1"),
+        ("calls_right","SELECT c.id,o.id o FROM customers c RIGHT JOIN orders o ON o.customer=c.id AND orders_of(o.id)>1"),
         ("on_calls","SELECT id,a+1 a,viewed_total(id) v FROM calls"),
         ("inner_first","SELECT t.id,o.id o,(SELECT MAX(id) FROM orders)+1 m,((SELECT MIN(id) FROM orders)-1)*2 k FROM (SELECT id FROM customers) t JOIN orders o ON o.customer=t.id LEFT JOIN (SELECT id FROM orders) u ON u.id=o.qty WHERE (SELECT COUNT(*) FROM orders)>t.id"),
     ];
@@ -317,22 +332,7 @@ public sealed class ExternalMySqlDefinitions(ITestOutputHelper output){
         ("bad_user","SELECT CURRENT_USER() u",""),
         ("bad_pi","SELECT PI() p","桁"),
         ("bad_reverse","SELECT REVERSE(name) r FROM customers","REVERSE"),
-        ("bad_call_aggregate","SELECT MAX(orders_of(id)) m FROM customers","表を読む関数"),
-        ("bad_call_sum","SELECT city,SUM(orders_of(id)) m FROM customers GROUP BY city","表を読む関数"),
-        ("bad_call_group","SELECT id,orders_of(id) m FROM customers GROUP BY id","表を読む関数"),
-        ("bad_call_distinct","SELECT DISTINCT orders_of(id) n FROM customers","表を読む関数"),
-        ("bad_call_join","SELECT c.id,o.id o FROM customers c JOIN orders o ON orders_of(c.id)=o.qty","表を読む関数"),
-        ("bad_call_union","SELECT orders_of(id) n FROM customers UNION SELECT orders_of(customer) FROM orders","表を読む関数"),
-        ("bad_call_correlated","SELECT id,(SELECT MAX(orders_of(o.customer)) FROM orders o WHERE o.customer=c.id) n FROM customers c","表を読む関数"),
-        ("bad_call_nested","SELECT kind(orders_of(id)) k,add_tax(SUM(1)) n FROM customers GROUP BY id","表を読む関数"),
         ("bad_date_call","SELECT months(born,1) m FROM customers","date"),
-        ("bad_call_from_group","SELECT u.n,COUNT(*) c FROM (SELECT orders_of(id) n FROM customers) u GROUP BY u.n","表を読む関数"),
-        ("bad_call_from_join","SELECT u.id,o.id o FROM (SELECT id,orders_of(id) n FROM customers) u JOIN orders o ON o.qty=u.n","表を読む関数"),
-        ("bad_call_from_outer","SELECT o.id,u.n FROM orders o LEFT JOIN (SELECT id,orders_of(id) n FROM customers) u ON o.customer=u.id","表を読む関数"),
-        ("bad_call_with","WITH x AS(SELECT id,orders_of(id) n FROM customers) SELECT a.id,b.n FROM x a JOIN x b ON a.n=b.id","表を読む関数"),
-        ("bad_call_having","SELECT city FROM customers GROUP BY city HAVING orders_of(MIN(id))>0","表を読む関数"),
-        ("bad_call_outer","SELECT c.id,o.id o FROM customers c LEFT JOIN orders o ON o.customer=c.id AND orders_of(c.id)>1","表を読む関数"),
-        ("bad_call_right","SELECT c.id,o.id o FROM customers c RIGHT JOIN orders o ON o.customer=c.id AND orders_of(o.id)>1","表を読む関数"),
     ];
     private static readonly string[] functions=[
         "CREATE FUNCTION add_tax(price decimal(9,2)) RETURNS decimal(9,2) DETERMINISTIC RETURN ROUND(price*1.1,2)",
@@ -402,6 +402,7 @@ public sealed class ExternalMySqlDefinitions(ITestOutputHelper output){
         ("union_narrow","(n int) BEGIN DECLARE v varchar(3); SET v=(SELECT w FROM (SELECT 1 AS k,'up' AS w UNION ALL SELECT 2,'down') q WHERE k=n); SELECT v AS v; END",["1","2"]),
         ("counted_up","(n int) SELECT /*+ SET_VAR(cte_max_recursion_depth=5) */ i,s FROM (WITH RECURSIVE t(i,s) AS(SELECT 1,CAST(1 AS SIGNED) UNION ALL SELECT i+1,s+i FROM t WHERE i<n) SELECT i,s FROM t) q ORDER BY i",["1","5","6"]),
         ("emoji","() SELECT '?😀日本?' e,'''' q",[""]),
+        ("calls_function","(who int) BEGIN DECLARE t varchar(30); SET t=name_of(who); SELECT t,name_of(who) n,orders_of(who) c; END",["1","99","NULL"]),
         // 目録の表は、文字の中の '' や \\ をほどいて返す。
         ("written","(/* ') */ n int) COMMENT 'a\\'b\n    NO SQL' READS SQL DATA SQL SECURITY INVOKER SELECT 'a''b\\\\n' a,\"it's\" b,'%\\_' c,n",["1"]),
     ];
@@ -425,8 +426,7 @@ public sealed class ExternalMySqlDefinitions(ITestOutputHelper output){
         ("bad_modes","() CALL bad_cursor()","bad_cursor"),
     ];
     [ExternalMySqlFact]public Task ImportedRoutinesGiveTheAnswersOfMySql()=>ManagementTransport.WithServerCertificate(async certificate=>{
-        await using var server=await Create([..tables,logs,..functions,..procedures.Select(static item=>$"CREATE PROCEDURE {item.Name}{item.Sql}"),..refusedProcedures.Select(static item=>$"CREATE PROCEDURE {item.Name}{item.Sql}"),
-            "CREATE PROCEDURE calls_function(who int) SELECT name_of(who) n"]);
+        await using var server=await Create([..tables,logs,..functions,..procedures.Select(static item=>$"CREATE PROCEDURE {item.Name}{item.Sql}"),..refusedProcedures.Select(static item=>$"CREATE PROCEDURE {item.Name}{item.Sql}")]);
         await using var imported=await Published.CreateAsync(server,certificate);
         var problems=new List<string>();
         foreach(var call in functionCalls){
@@ -450,8 +450,6 @@ public sealed class ExternalMySqlDefinitions(ITestOutputHelper output){
             var issue=imported.Issues.FirstOrDefault(issue=>issue.Name==name&&issue.Code=="MYSQL_ROUTINE");
             if(issue?.Difference.Contains(reason,StringComparison.Ordinal)!=true){problems.Add($"{name} を断る理由が違います: {issue?.Difference}");}
         }
-        // 手続きの中からの関数の呼び出しは、共通の変換が理由を付けて断る。
-        if(!imported.Issues.Any(static issue=>issue.Name=="calls_function"&&issue.Difference.Contains("取り込みません",StringComparison.Ordinal))){problems.Add("calls_function を断る理由がありません。");}
         Assert.True(problems.Count==0,string.Join("\n",problems));
 
         void Compare(string title,string expected,string actual,bool ordered=false){
@@ -476,12 +474,14 @@ public sealed class ExternalMySqlDefinitions(ITestOutputHelper output){
         ("varchar(20) COLLATE utf8mb4_0900_bin","v='new' OR v IS NULL",["'new'","'New'","'new '","'済み'","NULL"]),
         ("varchar(20) COLLATE utf8mb4_bin","v IN('済み😀','未','it''s \\\\')",["'済み😀'","'済み?'","'未'","'it''s \\\\'","NULL"]),
         ("varchar(20) COLLATE utf8mb4_bin","v<>''",["'a'","''","' '","'日本😀'","NULL"]),
-        ("char(5)","v IN('x','y')",["'x'","'X'","'z'","'済み'","NULL"])
+        ("char(5)","v IN('x','y')",["'x'","'X'","'z'","'済み'","NULL"]),
+        ("varchar(20)","v<>''",["'a'","''","' '","'日本😀'","'é'","NULL"]),
+        ("varchar(20)","v IN('済み','未','カード','É')",["'済み'","'未'","'かーど'","'ｶｰﾄﾞ'","'カート'","'e'","'済み '","'済'","NULL"]),
+        ("varchar(20) COLLATE utf8mb4_0900_as_cs","v<>'済み' AND v>='あ'",["'済み'","'済み!'","'ア'","'a'","'ん'","NULL"]),
+        ("varchar(20)","v LIKE 'a%'",["'abc'","'Ábc'","'日本'","'a日本'","''","NULL"]),
+        ("varchar(20)","v LIKE '%み_'",["'済みだ'","'済ミだ'","'済み'","'み'","NULL"])
     ];
     private static readonly (string Column,string Check,string Reason)[] refusedChecks=[
-        ("varchar(20)","v<>''","日本語"),
-        ("varchar(20)","v IN('済み😀','未')","済み😀"),
-        ("varchar(20)","v LIKE 'a%'","日本語"),
         ("varchar(20)","v REGEXP '^a'",""),
         ("varchar(20)","CHAR_LENGTH(v)>2",""),
         ("int","v%2=0","")
@@ -595,11 +595,13 @@ public sealed class ExternalMySqlDefinitions(ITestOutputHelper output){
         }
         // 元の番号のまま入れる。続きの番号は、目録が持つ元の DB の続きになる。
         private async Task Fill(ExternalMySql.Server server,TableCatalog table){
-            var columns=string.Join(",",table.Columns.Select(static column=>"["+column.Name+"]"));
+            // 計算列には書けない。
+            var filled=table.Columns.Where(static column=>column.ComputedDefinition is null).Select(static column=>column.Name).ToArray();
+            var columns=string.Join(",",filled.Select(static name=>"["+name+"]"));
             var identity=table.Columns.Any(static column=>column.IsIdentity);
             await using var source=Imported.Prepared(server);
             await source.OpenAsync();
-            await using var command=new MySqlCommand($"SELECT {string.Join(",",table.Columns.Select(static column=>"`"+column.Name+"`"))} FROM {table.Name} ORDER BY id",source);
+            await using var command=new MySqlCommand($"SELECT {string.Join(",",filled.Select(static name=>"`"+name+"`"))} FROM {table.Name} ORDER BY id",source);
             await using var reader=await command.ExecuteReaderAsync();
             if(identity){await this.Execute($"SET IDENTITY_INSERT dbo.{table.Name} ON");}
             while(await reader.ReadAsync()){
@@ -916,8 +918,6 @@ public sealed class ExternalMySqlTriggers(ITestOutputHelper output){
                     if(result.StatementError is{} error){expected=Failure(error);}
                 }
             }catch(SqlQueryException error){expected=Failure(error);}
-            // C# の DB は、TRY の無いトリガーの中の桁あふれを、SQL のエラーに直さずに出す。
-            catch(OverflowException error){expected=error.Message;}
             var actual=await Run(sql);
             output.WriteLine(sql+" → "+expected+" | "+actual);
             // トリガーが出す文は、同じ文がエラーに入る。ほかのエラーは、起きることだけを比べる。
