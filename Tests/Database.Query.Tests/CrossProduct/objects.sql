@@ -2201,6 +2201,170 @@ BEGIN
     SELECT No,V FROM #t;
 END
 GO
+-- @NumberOrder 採番
+-- 番号を自分で書く。いちばん先の番号より前なら続きは変わらず、間の番号ならその次からになる。減っていく番号も同じ。
+CREATE PROCEDURE dbo.NumberOrder AS
+BEGIN
+    SET NOCOUNT ON;
+    CREATE TABLE #up(No int IDENTITY(10,5),V int NOT NULL);
+    CREATE TABLE #down(No decimal(5,0) IDENTITY(-1,-3),V int NOT NULL);
+    SET IDENTITY_INSERT #up ON;
+    INSERT #up(No,V) VALUES(3,1);
+    SET IDENTITY_INSERT #up OFF;
+    INSERT #up(V) VALUES(2);
+    SET IDENTITY_INSERT #up ON;
+    INSERT #up(No,V) VALUES(12,3),(7,4);
+    SET IDENTITY_INSERT #up OFF;
+    INSERT #up(V) VALUES(5),(6);
+    INSERT #down VALUES(1),(2);
+    SELECT 'up' AS Way,CAST(No AS decimal(9,0)) AS No,V FROM #up UNION ALL SELECT 'down',No,V FROM #down;
+END
+GO
+-- @NumberLost 採番
+-- 番号の列が無い表へ入れると、0行でも、最後に採番した値は NULL に戻る。変更と削除では戻らない。
+CREATE PROCEDURE dbo.NumberLost AS
+BEGIN
+    SET NOCOUNT ON;
+    DECLARE @a int,@b int,@c int,@d int,@e int;
+    DECLARE @t TABLE(No int IDENTITY,V int NOT NULL);
+    DECLARE @p TABLE(V int NOT NULL);
+    INSERT @t(V) VALUES(1),(2);
+    SET @a=SCOPE_IDENTITY();
+    INSERT @t(V) SELECT Id FROM dbo.Orders WHERE Id<0;
+    UPDATE @t SET V=V+1;
+    DELETE @t WHERE V=2;
+    SET @b=@@IDENTITY;
+    INSERT @p SELECT Id FROM dbo.Orders WHERE Id<0;
+    SET @c=SCOPE_IDENTITY();
+    INSERT @t(V) VALUES(3);
+    SET @d=SCOPE_IDENTITY();
+    INSERT dbo.Journal(Id,WorkId,Note) VALUES(90,1,N'x');
+    SET @e=SCOPE_IDENTITY();
+    SELECT @a AS A,@b AS B,@c AS C,@d AS D,@e AS E;
+END
+GO
+-- @NumberWrong 採番
+-- 番号を書けないときに書くとエラー 544、書くときに書かないとエラー 545、型に入らないとエラー 8115。
+-- calls: [{"kind": "1"}, {"kind": "2"}, {"kind": "3"}]
+CREATE PROCEDURE dbo.NumberWrong @kind int AS
+BEGIN
+    SET NOCOUNT ON;
+    CREATE TABLE #t(No tinyint IDENTITY(254,1),V int NOT NULL);
+    IF @kind=1 INSERT #t(No,V) VALUES(1,1);
+    IF @kind=2
+    BEGIN
+        SET IDENTITY_INSERT #t ON;
+        INSERT #t(V) VALUES(1);
+    END
+    IF @kind=3 INSERT #t(V) VALUES(1),(2),(3);
+    SELECT No,V FROM #t;
+END
+GO
+-- @NumberAfterFailure 採番
+-- 失敗した追加も番号を使う。いくつ使うかを表せないので断る。
+CREATE PROCEDURE dbo.NumberAfterFailure AS
+BEGIN
+    SET NOCOUNT ON;
+    DECLARE @t TABLE(No int IDENTITY,V int NOT NULL);
+    INSERT @t(V) VALUES(1);
+    BEGIN TRY
+        INSERT @t(V) SELECT 10/(Id-2) FROM dbo.Orders WHERE Id<4;
+    END TRY
+    BEGIN CATCH
+        INSERT @t(V) VALUES(ERROR_NUMBER());
+    END CATCH
+    SELECT No,V FROM @t;
+END
+GO
+-- @NumberTwoTables 採番
+-- 番号を書ける表は1つだけ。2つ目を ON にするとエラー 8107。断る。
+CREATE PROCEDURE dbo.NumberTwoTables AS
+BEGIN
+    SET NOCOUNT ON;
+    CREATE TABLE #a(No int IDENTITY,V int NOT NULL);
+    CREATE TABLE #b(No int IDENTITY,V int NOT NULL);
+    SET IDENTITY_INSERT #a ON;
+    SET IDENTITY_INSERT #b ON;
+    INSERT #b(No,V) VALUES(1,1);
+    SELECT No,V FROM #b;
+END
+GO
+-- @TempUndoneParts 一時表
+-- 途中の場所と全体の取り消しで、変更と削除も元へ戻る。表変数は戻らない。
+CREATE PROCEDURE dbo.TempUndoneParts AS
+BEGIN
+    SET NOCOUNT ON;
+    CREATE TABLE #t(Id int NOT NULL PRIMARY KEY,V int NOT NULL);
+    DECLARE @log TABLE(Step int NOT NULL,Total int NULL);
+    INSERT #t VALUES(1,10),(2,20);
+    BEGIN TRANSACTION;
+    UPDATE #t SET V=V+1;
+    SAVE TRANSACTION Half;
+    DELETE #t WHERE Id=1;
+    INSERT @log SELECT 1,SUM(V) FROM #t;
+    ROLLBACK TRANSACTION Half;
+    INSERT @log SELECT 2,SUM(V) FROM #t;
+    INSERT #t VALUES(3,30);
+    ROLLBACK TRANSACTION;
+    INSERT @log SELECT 3,SUM(V) FROM #t;
+    BEGIN TRANSACTION;
+    UPDATE #t SET V=0 WHERE Id=2;
+    COMMIT TRANSACTION;
+    INSERT @log SELECT 4,SUM(V) FROM #t;
+    SELECT Step,Total FROM @log;
+END
+GO
+-- @TempUndoneByError 一時表
+-- エラーで取引が取り消されるときも、一時表の行は元へ戻る。
+CREATE PROCEDURE dbo.TempUndoneByError AS
+BEGIN
+    SET NOCOUNT ON;
+    SET XACT_ABORT ON;
+    DECLARE @kept int,@state int;
+    CREATE TABLE #t(Id int NOT NULL PRIMARY KEY);
+    INSERT #t VALUES(1);
+    BEGIN TRY
+        BEGIN TRANSACTION;
+        INSERT #t VALUES(2);
+        INSERT #t VALUES(2);
+        COMMIT TRANSACTION;
+    END TRY
+    BEGIN CATCH
+        SELECT @state=XACT_STATE(),@kept=COUNT(*) FROM #t;
+        IF @@TRANCOUNT>0 ROLLBACK TRANSACTION;
+    END CATCH
+    SELECT @state AS State,@kept AS Kept,COUNT(*) AS Outside FROM #t;
+END
+GO
+-- @TempInTransaction 一時表
+-- 取引の中で作った一時表は、取り消すと表ごと無くなる。断る。
+CREATE PROCEDURE dbo.TempInTransaction AS
+BEGIN
+    SET NOCOUNT ON;
+    BEGIN TRANSACTION;
+    CREATE TABLE #t(Id int NOT NULL);
+    INSERT #t VALUES(1);
+    ROLLBACK TRANSACTION;
+    SELECT Id FROM #t;
+END
+GO
+-- @TempCounted 一時表
+-- 行数の知らせを止めていない手続き。
+CREATE PROCEDURE dbo.TempCounted AS
+BEGIN
+    DECLARE @n int;
+    CREATE TABLE #t(Id int NOT NULL);
+    INSERT #t SELECT Id FROM dbo.Orders WHERE Id<4;
+    SET @n=@@ROWCOUNT;
+    UPDATE #t SET Id=Id+1 WHERE Id>1;
+    SET @n=@n*10+@@ROWCOUNT;
+    DELETE #t WHERE Id=3;
+    SET @n=@n*10+@@ROWCOUNT;
+    SELECT Id INTO #u FROM #t;
+    SET @n=@n*10+@@ROWCOUNT;
+    SELECT @n AS N;
+END
+GO
 -- @ItemTotal 表の形の引数
 -- 表の形の引数を読む。渡さなければ空の表になる。
 CREATE PROCEDURE dbo.ItemTotal @items dbo.StockItems READONLY AS

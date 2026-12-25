@@ -165,7 +165,6 @@ internal sealed partial class ProcedureTranslator{
         while(statements is [BeginEndBlockStatement{StatementList:{} nested} block]&&block is not BeginEndAtomicBlockStatement){statements=nested.Statements;}
         if(statements.FirstOrDefault() is PredicateSetStatement{Options:SetOptions.NoCount,IsOn:true}){
             this.Line($"{Window}.SuppressRowCountNotification();");
-            this.quiet=true;
             statements=[..statements.Skip(1)];
         }
         foreach(var assignment in parameters.Assignments){this.Line(assignment);}
@@ -429,6 +428,9 @@ internal sealed partial class ProcedureTranslator{
             case PredicateSetStatement setting:
                 this.Setting(setting);
                 return false;
+            case SetIdentityInsertStatement setting:
+                this.ExplicitNumbers(setting,position);
+                return false;
             case SelectStatement select:
                 this.Named(select,()=>this.Select(select,position));
                 return false;
@@ -632,7 +634,9 @@ internal sealed partial class ProcedureTranslator{
         this.Open($"using({Window}.EnterTry())");
         var outside=this.retried;
         this.retried|=this.loops>0;
+        this.tries.Push(block);
         var ends=this.Block(block.TryStatements?.Statements??[],position.Inner with{Protected=true,Lines=lines});
+        this.tries.Pop();
         this.retried=outside;
         this.Close();
         this.Close($"catch(global::System.Exception {error}) when({Window}.CanCatch({error})){{");
@@ -681,7 +685,6 @@ internal sealed partial class ProcedureTranslator{
         switch(setting.Options){
             case SetOptions.NoCount when setting.IsOn:
                 this.Line($"{Window}.SuppressRowCountNotification();");
-                this.quiet|=this.indent==1;
                 break;
             case SetOptions.XactAbort:
                 this.Line($"{Window}.StopOnError={(setting.IsOn?"true":"false")};");

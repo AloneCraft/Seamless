@@ -115,14 +115,17 @@ internal sealed partial class SqlServerWriter{
             default:text.Add(this.StatementText(statement)+";");return;
         }
     }
+    private string WorkTableText(NativeProcedureWorkTable table,NativeProcedureNumberedWorkTable? numbered){
+        var parts=table.Columns.Select(column=>$"{this.Quote(column.Name)} {column.SqlType}{(numbered?.Column==column.Name?string.Create(CultureInfo.InvariantCulture,$" IDENTITY({numbered.Start},{numbered.Step})"):"")}{(column.Collation is null?"":" COLLATE "+(Regex.IsMatch(column.Collation,@"\A[A-Za-z0-9_]+\z",RegexOptions.CultureInvariant)?column.Collation:throw new NotSupportedException("照合順序の名前を書けません。 "+column.Collation)))}{(column.IsNullable?" NULL":" NOT NULL")}")
+            .Concat(table.Keys.Select(key=>$"UNIQUE ({this.ColumnList(key.Columns)})")).Concat(table.Broken.Select(broken=>$"CHECK (NOT ({this.Expression(broken)}))"));
+        return (table.Name.StartsWith('@')?$"DECLARE {this.Relation("",table.Name)} TABLE":$"CREATE TABLE {this.Relation("",table.Name)}")+$" ({string.Join(",",parts)})";
+    }
     private string StatementText(NativeScalarStatement statement){
         switch(statement){
             case NativeProcedureLocal local:return this.StatementText(local.Statement);
-            case NativeProcedureWorkTable table:{
-                var parts=table.Columns.Select(column=>$"{this.Quote(column.Name)} {column.SqlType}{(column.Collation is null?"":" COLLATE "+(Regex.IsMatch(column.Collation,@"\A[A-Za-z0-9_]+\z",RegexOptions.CultureInvariant)?column.Collation:throw new NotSupportedException("照合順序の名前を書けません。 "+column.Collation)))}{(column.IsNullable?" NULL":" NOT NULL")}")
-                    .Concat(table.Keys.Select(key=>$"UNIQUE ({this.ColumnList(key.Columns)})")).Concat(table.Broken.Select(broken=>$"CHECK (NOT ({this.Expression(broken)}))"));
-                return (table.Name.StartsWith('@')?$"DECLARE {this.Relation("",table.Name)} TABLE":$"CREATE TABLE {this.Relation("",table.Name)}")+$" ({string.Join(",",parts)})";
-            }
+            case NativeProcedureWorkTable table:return this.WorkTableText(table,null);
+            case NativeProcedureNumberedWorkTable numbered:return this.WorkTableText(numbered.Table,numbered);
+            case NativeProcedureExplicitNumbers numbers:return $"SET IDENTITY_INSERT {this.Relation(numbers.Schema,numbers.Table)} {(numbers.Allow?"ON":"OFF")}";
             case NativeProcedureDeclare declaration:return $"DECLARE @{declaration.Name} {declaration.SqlType}";
             case NativeScalarSet assignment:return $"SET @{assignment.Name}={this.Expression(assignment.Value)}";
             case NativeProcedureOption option:

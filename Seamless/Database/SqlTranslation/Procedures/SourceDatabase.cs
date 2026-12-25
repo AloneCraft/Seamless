@@ -32,23 +32,49 @@ internal sealed class SourceDatabase(DatabaseCatalog catalog){
     internal bool IsNumbered(CatalogRelation relation,string column)=>
         !this.tables.TryGetValue(Key(relation.Schema,relation.Name),out var table)||table.Columns.Any(item=>comparer.Equals(item.Name,column)&&item.IsIdentity);
 
-    /// <summary>一時表の行が取引と一緒に戻るか、呼んだ手続きが同じ一時表を使うことがあれば、その理由。</summary>
+    /// <summary>番号を自動で付ける列がある表か。</summary>
+    internal bool HasNumber(CatalogRelation relation)=>
+        this.tables.TryGetValue(Key(relation.Schema,relation.Name),out var table)&&table.Columns.Any(static column=>column.IsIdentity);
+
+    /// <summary>この表のほかの表に、SET IDENTITY_INSERT を使うことがあるか。呼んだ手続きの中も見る。</summary>
+    internal bool AllowsNumbersElsewhere(TSqlFragment body,string schema,string table){
+        var visited=new HashSet<string>(comparer);
+        return Elsewhere(body,schema,true);
+
+        bool Elsewhere(TSqlFragment part,string schema,bool own){
+            var used=new Uses();
+            part.Accept(used);
+            if(used.UnknownCall||used.Numbered.Any(name=>!own||!comparer.Equals(name.BaseIdentifier.Value,table))){return true;}
+            foreach(var name in used.Called){
+                var (inner,owner,key)=this.Body(name,schema);
+                if(inner is null||visited.Add(key)&&Elsewhere(inner,owner,false)){return true;}
+            }
+            return false;
+        }
+    }
+
+    /// <summary>呼んだ手続きが同じ一時表を使うことがあれば、その理由。</summary>
     internal string? Disturbs(TSqlFragment body,string schema,string table)=>this.Disturbs(body,schema,table,null,new(comparer));
     private string? Disturbs(TSqlFragment body,string schema,string table,string? procedure,HashSet<string> visited){
         var used=new Uses();
         body.Accept(used);
         var place=procedure is null?"手続きの中":"呼んだ手続き "+procedure;
-        if(used.Transaction){return $"{place}に取引の文があるためです。取引を取り消すと一時表の行も戻る動きを、まだ表せません。";}
         if(procedure is not null&&used.Tables.Concat(used.Written.Select(static item=>item.Target)).Any(name=>comparer.Equals(name.BaseIdentifier.Value,table))){return $"{place}が、同じ名前の一時表を使うためです。";}
         if(used.UnknownCall){return $"{place}に、文字列で組み立てた SQL の実行か、調べられない呼び出しがあるためです。";}
         foreach(var name in used.Called){
-            var owner=name.SchemaIdentifier?.Value??schema;
-            var key=Key(owner,name.BaseIdentifier.Value);
-            if(name.ServerIdentifier is not null||name.DatabaseIdentifier is not null||!this.procedures.TryGetValue(key,out var routine)||routine.Definition is null
-                ||Parse(routine.Definition) is not TSqlScript{Batches:[{Statements:[ProcedureStatementBody{StatementList:{} inner}]}]}){return $"呼んだ手続き {name.BaseIdentifier.Value} の中を調べられないためです。";}
+            var (inner,owner,key)=this.Body(name,schema);
+            if(inner is null){return $"呼んだ手続き {name.BaseIdentifier.Value} の中を調べられないためです。";}
             if(visited.Add(key)&&this.Disturbs(inner,owner,table,Describe(key),visited) is{} reason){return reason;}
         }
         return null;
+    }
+
+    // 呼んだ手続きの本体。調べられなければ null。
+    private (StatementList? Body,string Schema,string Key) Body(SchemaObjectName name,string schema){
+        var owner=name.SchemaIdentifier?.Value??schema;
+        var key=Key(owner,name.BaseIdentifier.Value);
+        return(name.ServerIdentifier is null&&name.DatabaseIdentifier is null&&this.procedures.TryGetValue(key,out var routine)&&routine.Definition is{} definition
+            &&Parse(definition) is TSqlScript{Batches:[{Statements:[ProcedureStatementBody{StatementList:{} body}]}]}?body:null,owner,key);
     }
 
     /// <summary>問い合わせが読む表。調べきれない物があれば null。</summary>
@@ -110,13 +136,8 @@ internal sealed class SourceDatabase(DatabaseCatalog catalog){
             if(!adds){changed.Add(key);}
         }
         foreach(var name in used.Called){
-            var owner=name.SchemaIdentifier?.Value??schema;
-            var key=Key(owner,name.BaseIdentifier.Value);
-            if(name.ServerIdentifier is not null||name.DatabaseIdentifier is not null
-                ||!this.procedures.TryGetValue(key,out var routine)||routine.Definition is null){return false;}
-            if(!visited.Add(key)){continue;}
-            if(Parse(routine.Definition) is not TSqlScript{Batches:[{Statements:[ProcedureStatementBody{StatementList:{} body}]}]}
-                ||!this.Collect(body.Statements,owner,all,changed,visited)){return false;}
+            var (body,owner,key)=this.Body(name,schema);
+            if(body is null||visited.Add(key)&&!this.Collect(body.Statements,owner,all,changed,visited)){return false;}
         }
         return true;
     }
@@ -133,14 +154,14 @@ internal sealed class SourceDatabase(DatabaseCatalog catalog){
         internal List<SchemaObjectName> Called{get;}=[];
         internal List<string> Locals{get;}=[];
         internal List<string> WrittenLocals{get;}=[];
-        internal bool Transaction{get;private set;}
+        internal List<SchemaObjectName> Numbered{get;}=[];
         internal bool UnknownCall{get;private set;}
         internal bool UnknownRead{get;private set;}
         internal bool UnknownWrite{get;private set;}
 
         public override void Visit(NamedTableReference node)=>this.Tables.Add(node.SchemaObject);
         public override void Visit(VariableTableReference node)=>this.Locals.Add(node.Variable.Name);
-        public override void Visit(TransactionStatement node)=>this.Transaction=true;
+        public override void Visit(SetIdentityInsertStatement node)=>this.Numbered.Add(node.Table);
         public override void Visit(CommonTableExpression node)=>this.Named[node.ExpressionName.Value]=node;
         public override void Visit(FunctionCall node)=>this.UnknownRead|=node.CallTarget is not null;
         public override void Visit(SchemaObjectFunctionTableReference node)=>this.UnknownRead=true;

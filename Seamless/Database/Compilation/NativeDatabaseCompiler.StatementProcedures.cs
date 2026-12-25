@@ -214,8 +214,11 @@ public sealed partial class NativeDatabaseCompiler{
                     result.Insert(written,this.Reading(()=>this.Merge(merge),result));
                     return;
                 }
+                case ExpressionStatementSyntax{Expression:InvocationExpressionSyntax{Expression:MemberAccessExpressionSyntax{Name.Identifier.ValueText:"AllowExplicitIdentity",Expression:var numbered},ArgumentList.Arguments:[var allowed]}} when this.WorkOf(numbered) is{} work:
+                    result.Add(new NativeProcedureExplicitNumbers(work.Schema,work.Name,this.ConstantOf(allowed.Expression) is bool on?on:throw Unexpected(allowed)));
+                    return;
                 case ExpressionStatementSyntax{Expression:InvocationExpressionSyntax call} when this.WindowCall(call) is{} window:
-                    if(window.Name=="Complete"){
+                    if(window.Name is "Complete" or "CompleteWrite"){
                         if(window.Arguments is [{Expression:InvocationExpressionSyntax{Expression:MemberAccessExpressionSyntax{Expression:var receiver}} written}]&&this.WorkOf(receiver) is{} work){
                             NativeProcedureInsertRows? rows=null;
                             var operation=this.Reading(()=>{
@@ -287,26 +290,31 @@ public sealed partial class NativeDatabaseCompiler{
                 return local?new NativeProcedureLocal(statement):statement;
             }finally{this.readTables=outer;}
         }
-        // var t=new WorkTable<行>("@t",[列…],row=>(…),[[キー]…],[row=>検査に反する条件…]);
-        private NativeProcedureWorkTable? WorkTable(VariableDeclaratorSyntax variable){
-            if(variable.Initializer?.Value is not ObjectCreationExpressionSyntax{ArgumentList.Arguments:{Count:5 or 6} arguments} creation
+        // var t=new WorkTable<行>(sql,"@t",[列…],row=>(…),[[キー]…],[row=>検査に反する条件…],(番号の列,最初の番号,増やす数));
+        private NativeScalarStatement? WorkTable(VariableDeclaratorSyntax variable){
+            if(variable.Initializer?.Value is not ObjectCreationExpressionSyntax{ArgumentList.Arguments:{Count:6 or 7} arguments} creation
                 ||this.Model(creation).GetTypeInfo(creation,cancellationToken).Type is not INamedTypeSymbol{Name:"WorkTable",TypeArguments:[INamedTypeSymbol{IsTupleType:true} row]} type
                 ||type.ContainingNamespace.ToDisplayString()+"."!=FunctionSpace){return null;}
-            var name=this.TextOf(arguments[0].Expression);
+            var name=this.TextOf(arguments[1].Expression);
             // SQL Server は、消した後でも、同じ名前の一時表を1つの手続きで2度作れない。
             if(this.workTables.Values.Any(table=>table.Name.Equals(name,StringComparison.OrdinalIgnoreCase))){throw Unexpected(variable);}
             if(name.StartsWith('@')&&!this.variableTypes.TryAdd(name[1..],"table")){throw Unexpected(variable);}
-            var columns=Elements(arguments[1].Expression).Select(column=>{
+            var columns=Elements(arguments[2].Expression).Select(column=>{
                 var described=this.ResultColumn(column);
                 var fields=((InvocationExpressionSyntax)column).ArgumentList.Arguments;
                 return new NativeProcedureWorkColumn(described.Name,described.SqlType,this.ConstantOf(fields[1].Expression) is true,this.ConstantOf(fields[6].Expression) as string);
             }).ToImmutableArray();
             if(row.TupleElements.Length!=columns.Length+1){throw Unexpected(variable);}
-            var keys=Elements(arguments[3].Expression).Select(key=>new NativeProcedureWorkKey(Elements(key).Select(this.TextOf).ToImmutableArray())).ToImmutableArray();
+            var keys=Elements(arguments[4].Expression).Select(key=>new NativeProcedureWorkKey(Elements(key).Select(this.TextOf).ToImmutableArray())).ToImmutableArray();
             var primary=keys.FirstOrDefault(key=>key.Columns.All(column=>columns.Any(item=>item.Name==column&&!item.IsNullable)))?.Columns??[];
             this.workTables.Add(this.Model(variable).GetDeclaredSymbol(variable,cancellationToken)!,new("",name,name,
                 columns.Select((column,index)=>new NativeColumn(column.Name,TypeName(row.TupleElements[index].Type),column.IsNullable){SourceSqlTypeName=column.SqlType,SourceCollation=column.Collation}).ToImmutableArray(),primary));
-            return new(name,columns,keys,Elements(arguments[4].Expression).Select(this.ConditionLambda).ToImmutableArray());
+            var table=new NativeProcedureWorkTable(name,columns,keys,Elements(arguments[5].Expression).Select(this.ConditionLambda).ToImmutableArray());
+            if(arguments.Count==6){return table;}
+            if(arguments[6].Expression is not TupleExpressionSyntax{Arguments:[var column,var start,var step]}){throw Unexpected(arguments[6]);}
+            return new NativeProcedureNumberedWorkTable(table,this.TextOf(column.Expression),Whole(start),Whole(step));
+
+            decimal Whole(ArgumentSyntax value)=>this.ConstantOf(value.Expression) is IConvertible number and not string?number.ToDecimal(CultureInfo.InvariantCulture):throw Unexpected(value);
         }
         private NativeScalarStatement WorkOperation(NativeTable table,InvocationExpressionSyntax call){
             this.Read(table);
@@ -583,7 +591,12 @@ public sealed partial class NativeDatabaseCompiler{
             var (outerRow,outerItem)=(this.activeRow,this.mergeItem);
             this.activeRow=row?Symbol(0):null;
             this.mergeItem=item?Symbol(parameters.Length-1):null;
-            try{return read(body);}finally{(this.activeRow,this.mergeItem)=(outerRow,outerItem);}
+            // 相手の行も、副問い合わせの外側の行として読める。
+            this.subqueryRows.Add(this.mergeItem);
+            try{return read(body);}finally{
+                this.subqueryRows.RemoveAt(this.subqueryRows.Count-1);
+                (this.activeRow,this.mergeItem)=(outerRow,outerItem);
+            }
         }
 
         // ---- 問い合わせ ----
@@ -1149,6 +1162,10 @@ internal sealed record NativeMergeRule(bool Row,bool Item,NativeExpression? Test
 /// <summary>手続きの中だけの表を作る。名前が @ で始まれば表の変数、# で始まれば一時表。</summary>
 /// <param name="Broken">行がこの条件に合うと、検査に反する。</param>
 internal sealed record NativeProcedureWorkTable(string Name,ImmutableArray<NativeProcedureWorkColumn> Columns,ImmutableArray<NativeProcedureWorkKey> Keys,ImmutableArray<NativeExpression> Broken):NativeScalarStatement;
+/// <summary>番号を自動で付ける列がある、手続きの中だけの表。知らない製品が番号の列を見落とさないように、別の文にする。</summary>
+internal sealed record NativeProcedureNumberedWorkTable(NativeProcedureWorkTable Table,string Column,decimal Start,decimal Step):NativeScalarStatement;
+/// <summary>番号を自動で付ける列へ、値を自分で書くかを切り替える。</summary>
+internal sealed record NativeProcedureExplicitNumbers(string Schema,string Table,bool Allow):NativeScalarStatement;
 internal sealed record NativeProcedureWorkColumn(string Name,string SqlType,bool IsNullable,string? Collation);
 internal sealed record NativeProcedureWorkKey(ImmutableArray<string> Columns);
 /// <summary>手続きの中だけの表を読むか書く文。その表は、DB の表の一覧には無い。</summary>

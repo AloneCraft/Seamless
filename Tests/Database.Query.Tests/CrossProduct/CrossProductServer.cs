@@ -239,6 +239,10 @@ internal sealed class CrossProductServer:IAsyncDisposable{
         512=>"manyRows",
         530=>"recursionLimit",
         8672=>"mergeTwice",
+        544=>"numberGiven",
+        545=>"numberMissing",
+        8107=>"numberTwoTables",
+        208=>"missingTable",
         1014=>"rowLimit",
         >=50000=>"user",
         _=>throw new NotSupportedException($"種類を決めていないエラー {number}: {message}")
