@@ -178,7 +178,7 @@ public sealed class ExternalPostgreSql{
             var result=await service.ExecuteObjectAsync(owner,new("Routines",id,[..arguments.Select(static value=>System.Text.Json.JsonSerializer.SerializeToElement(value))]));
             string[] actual=result.IsSequence?[..result.Rows.Select(static row=>string.Join("|",row.EnumerateObject().Select(static column=>column.Value.ToString())))]:[result.Value!.Value.ToString()];
             var expected=await server.Read("SELECT string_agg(v::text,E'\\n') FROM ("+sql+") v");
-            Assert.Equal(expected.Split('\n').Select(static row=>row.Trim('(',')').Replace(',','|')).Order(StringComparer.Ordinal),actual.Order(StringComparer.Ordinal));
+            Assert.Equal(expected!.Split('\n').Select(static row=>row.Trim('(',')').Replace(',','|')).Order(StringComparer.Ordinal),actual.Order(StringComparer.Ordinal));
         }
     }
 
@@ -397,7 +397,7 @@ public sealed class ExternalPostgreSqlProcedures{
             }
         }finally{Directory.Delete(root,true);}
     }
-    private static string Origin(DatabaseType type)=>type.SqlTypeName switch{"decimal"=>"numeric","bit"=>"boolean","nvarchar" or "varchar"=>"text",var other=>other};
+    private static string Origin(DatabaseType type)=>type.SqlTypeName switch{"decimal"=>"numeric","bit"=>"boolean","nvarchar" or "varchar"=>"text",var other=>other??throw new InvalidDataException("列の型が決まっていません。")};
     // 手続きの中から手続きを呼ぶときと同じ入口。SQL の EXEC は、この入口の前で利用者の権限を確かめるだけが違う。
     private static IReadOnlyList<QueryResult> Call(SqlExecutionEngine engine,DatabaseRoutineDefinition routine,SessionContext session,object?[] values,List<string> outputs){
         Func<IReadOnlyList<SqlParameter>,IReadOnlySet<string>?,IReadOnlyDictionary<string,object?>> bind=(parameters,_)=>parameters.Select((parameter,index)=>(parameter.Name,Value:values[index])).ToDictionary(static item=>item.Name,static item=>item.Value);
