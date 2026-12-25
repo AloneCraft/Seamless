@@ -24,19 +24,26 @@ public sealed class OracleAnswers(ITestOutputHelper output,OracleAnswers.Databas
     }
     // 書けない定義と、その理由。増えても減っても、ここを直す。
     private static readonly Dictionary<string,string> refused=new(StringComparer.Ordinal){
-        ["BytesOfText"]="varchar か nvarchar かが分からない",["LikeSet"]="LIKE の [ ]",["LikeNotSet"]="LIKE の [ ]",["LikeEmojiWhole"]="絵文字を1文字と数える照合順序",
+        ["BytesOfText"]="varchar か nvarchar かが分からない",["LikeSet"]="LIKE の [ ]",["LikeNotSet"]="LIKE の [ ]",["LikeSignSet"]="LIKE の [ ]",["LikeSignSetSc"]="LIKE の [ ]",
+        ["LikeEmojiWhole"]="絵文字を1文字と数える照合順序",["LikeEmojiColumnSc"]="絵文字を1文字と数える照合順序",["LikeMarkedSc"]="絵文字を1文字と数える照合順序",
         ["TextToDateFails"]="日付へ変換する書き方が、Oracle にありません",
         ["CatchFailure"]="ErrorNumber",["UndoAll"]="返す行の計算が失敗しうる",
         // 外へエラーが出ると、前の書き込みが SQL Server では残り、Oracle では消える手続き。
         ["FailBetweenUpdates"]="前の書き込みが SQL Server では残り",["FailInMiddle"]="前の書き込みが SQL Server では残り",["ShiftKeys"]="前の書き込みが SQL Server では残り",
+        // まだ作っていない手続きの形。1行ずつの繰り返し、手続きの中だけの表、再帰。
+        ["CursorCalls"]="ProcedureCursorOpen",["CursorConverted"]="ProcedureCursorOpen",["CursorHiddenOrder"]="ProcedureCursorOpen",["CursorNested"]="ProcedureCursorOpen",["CursorShortText"]="ProcedureCursorOpen",["CursorStaticRows"]="ProcedureCursorOpen",["CursorSubquery"]="ProcedureCursorOpen",["CursorTryInside"]="ProcedureCursorOpen",["CursorWritesOther"]="ProcedureCursorOpen",
+        ["InsertSets"]="ProcedureWorkTable",["TempInBranch"]="ProcedureWorkTable",["TempInto"]="ProcedureWorkTable",["TempRows"]="ProcedureWorkTable",["TempRules"]="ProcedureWorkTable",["TempTwo"]="ProcedureWorkTable",["VariableRowsCursor"]="ProcedureWorkTable",["VariableRowsFailed"]="ProcedureWorkTable",["VariableRowsInLoop"]="ProcedureWorkTable",["VariableRowsJoined"]="ProcedureWorkTable",["VariableRowsKept"]="ProcedureWorkTable",["VariableRowsRules"]="ProcedureWorkTable",["VariableRowsSame"]="ProcedureWorkTable",
+        ["WithFamily"]="ProcedureWith",["WithRecursion"]="ProcedureWith",["WithRecursionNames"]="ProcedureWith",
         // 製品に依らない読み取りの側で断る形。ItemTotal は、元の手続きが、まだ C# に変換できない。
         ["dbo.SafeQuotient"]="末尾の戻り値",["dbo.SumTo"]="末尾の戻り値",["dbo.ItemTotal"]="The call cannot be translated"
     };
-    [Theory,InlineData(false,"PartOfText"),InlineData(true,"ExtremeText"),Trait("Category","Unit")]
-    public void OnlyKnownDefinitionsAreRefused(bool empties,string ambiguous){
+    // 答えが違うと分かっている定義。値の中の、2字で書いた濁点の付いた文字(か+結合文字)を、Oracle の LIKE は2文字と数え、間で切れても合う。違わなくなったら、ここから外す。
+    private static readonly global::System.Collections.Generic.HashSet<string> marked=["LikeMarked","LikePrefixSplits"];
+    [Theory,InlineData(false,"PartOfText","UnionAllLongest","UnionLengths"),InlineData(true,"ExtremeText"),Trait("Category","Unit")]
+    public void OnlyKnownDefinitionsAreRefused(bool empties,params string[] ambiguous){
         var problems=databases.Of(empties).Problems.Select(static item=>item.Split(" — ",2)).ToDictionary(static item=>item[0],static item=>item[1]);
         foreach(var (name,reason) in problems){output.WriteLine(name+" — "+reason);}
-        var expected=new Dictionary<string,string>(refused,StringComparer.Ordinal){[ambiguous]="空の文字列にも NULL にもなる値"};
+        var expected=refused.Concat(ambiguous.Select(static name=>KeyValuePair.Create(name,"空の文字列にも NULL にもなる値"))).ToDictionary(StringComparer.Ordinal);
         Assert.Equal(expected.Keys.Order(StringComparer.Ordinal),problems.Keys.Order(StringComparer.Ordinal));
         Assert.All(expected,item=>Assert.Contains(item.Value,problems[item.Key],StringComparison.Ordinal));
     }
@@ -84,6 +91,10 @@ public sealed class OracleAnswers(ITestOutputHelper output,OracleAnswers.Databas
                 if(item.Differs is not null){
                     known++;
                     output.WriteLine($"違うと分かっている|{item.Name}|{item.Differs}|{difference??"今回は同じ"}");
+                }else if(marked.Contains(item.Name)){
+                    known++;
+                    output.WriteLine($"違うと分かっている|{item.Name}|結合文字のある値の LIKE|{difference}");
+                    if(difference is null){different.Add(item.Name+"\n  答えが同じになりました。違うと分かっている定義の一覧から外してください。");}
                 }else if(difference is null){same++;}
                 else{different.Add($"{item.Name} {(call.Arguments is null?"":string.Join(",",call.Arguments))}\n  {difference}");}
             }

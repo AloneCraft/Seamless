@@ -107,7 +107,7 @@ internal sealed class MySqlDefinitionReader(string database,string collation,int
                 [..signature.Parameters.Select(static (parameter,index)=>new ParameterCatalog(index+1,MySqlReader.Variable(parameter.Name!),Type(parameter.Type),parameter.Mode!="IN"))],[],definition,false,0,0){SourceObjectType=isFunction?"FN":"P"},
                 analyzeRoutines:true,retainUnsupportedRoutines:true,MySqlTypes.Collation(collation)??"Ordinal");
             this.Note(kind,row.Name,reader);
-            return this.doneRoutines[row.Name]=(signature,catalog,calls);
+            return this.doneRoutines[row.Name]=(signature with{Reads=reader.Reads},catalog,calls);
         }catch(NotSupportedException error){
             issue(kind,row.Name,"ROUTINE",$"この{(isFunction?"関数":"手続き")}は取り込みません。"+error.Message);
             return this.doneRoutines[row.Name]=null;
@@ -129,7 +129,8 @@ internal sealed class MySqlDefinitionReader(string database,string collation,int
             var sql=new MySqlReader(this.Context(),collation).Check(MySqlSyntax.Expression(text.ToString(),default),columns(tableName));
             if(SqlServerConstraintExpression.Parse(sql,check:true) is{} expression){
                 var words=columns(tableName).Where(static column=>column.Type.Collation is{} text&&MySqlTypes.Collation(text)!="Latin1_General_BIN2").Select(static column=>column.Name).ToHashSet(StringComparer.OrdinalIgnoreCase);
-                if(Columns(expression).Any(words.Contains)){reason="英数字と記号のほかの文字を含む値を、いつもエラーにします。元の DB では、アクセント記号や全角だけが違う文字を同じとみなして、入れることがあります。";}
+                if(Columns(expression).Any(words.Contains)){reason="英数字と記号のほかの文字を含む値を、いつもエラーにします。元の DB では、アクセント記号や全角だけが違う文字を同じとみなして、入れることがあります。"
+                    +(columns(tableName).Any(column=>column.Type.Name=="char"&&words.Contains(column.Name)&&Columns(expression).Contains(column.Name,StringComparer.OrdinalIgnoreCase))?" char の列では、後ろに空白を付けた値もエラーにします。元の DB では、後ろの空白を消してから調べます。":"");}
                 if(!Judges(expression,words)){throw new NotSupportedException("取り込んだ後の制約は、日本語などを含む文字を比べられません。残すと、元の DB に入る行が入らなくなります。");}
                 return new(name,sql,!enforced){Expression=expression};
             }

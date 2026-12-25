@@ -152,7 +152,7 @@ internal sealed partial class OracleWriter{
             "datetime"=>from.Name=="smalldatetime"?"CAST("+text+" AS "+Type(to)+")":this.Support("to_datetime",text),
             // 桁を減らすと四捨五入し、9999年を超えるとエラーになる。
             "datetime2" when from.Name!="datetime"||(to.Scale??7)<=3=>"CAST("+text+" AS "+Type(to)+")",
-            "datetime2"=>throw new NotSupportedException("datetime の時刻は 1/300 秒ごとなので、桁の多い datetime2 へは同じ値にできません。"),
+            "datetime2"=>"CAST("+this.Support("full_datetime",text)+" AS "+Type(to)+")",
             _=>throw new NotSupportedException("この値を日付へ変換する書き方が、Oracle にありません。 "+from+" → "+to)
         };
     }

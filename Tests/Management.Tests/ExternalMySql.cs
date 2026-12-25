@@ -105,6 +105,13 @@ public sealed class ExternalMySql{
         await server.Run("CREATE TABLE zoned(id int PRIMARY KEY,at timestamp)");
         await server.Run("INSERT INTO zoned VALUES(1,'2024-02-29 12:30:15')");
         await server.Run("CREATE TABLE odd(id int PRIMARY KEY,j json)");
+        // 使った番号は、行を消しても、もう1度は使わない。TRUNCATE では、始めに戻る。
+        string[] numbered=["unused","emptied","behind","truncated","ahead"];
+        foreach(var table in numbered){
+            await server.Run($"CREATE TABLE {table}(id int AUTO_INCREMENT PRIMARY KEY,v int)");
+            if(table!="unused"){await server.Run($"INSERT INTO {table}(v) VALUES(1),(2),(3),(4),(5)");}
+        }
+        await server.Run("DELETE FROM emptied;DELETE FROM behind WHERE id>3;TRUNCATE TABLE truncated;ALTER TABLE ahead AUTO_INCREMENT=1000");
         await server.Run("CREATE TABLE days(id int PRIMARY KEY,d date)");
         await server.Run("INSERT INTO days VALUES(1,'0000-00-00')");
         var root=Path.Combine(Environment.GetEnvironmentVariable("SEAMLESS_MANAGEMENT_TEST_ROOT")??Path.GetTempPath(),"mysql-"+Guid.NewGuid().ToString("N"));
@@ -123,7 +130,7 @@ public sealed class ExternalMySql{
         await server.Run("DROP TABLE days");
         var status=await Import("Shop");
         Assert.True(status.State=="Succeeded",status.Error);
-        Assert.Equal([("class",3L),("items",900L),("lines",900L),("zoned",1L)],status.Report!.Tables.Select(static table=>(table.Name,table.Rows)).Order());
+        Assert.Equal([("ahead",5L),("behind",3L),("class",3L),("emptied",0L),("items",900L),("lines",900L),("truncated",0L),("unused",0L),("zoned",1L)],status.Report!.Tables.Select(static table=>(table.Name,table.Rows)).Order());
 
         await using var copy=new Server();
         var published=service.GetDefinition(owner,status.Report.DefinitionId);
@@ -131,14 +138,17 @@ public sealed class ExternalMySql{
         var preview=await transfer.PreviewExportAsync(service,owner,request,default);
         Assert.True(preview.CanExport,string.Join("\n",preview.Notices.Select(static notice=>notice.ToString())));
         Assert.Equal(("dbo.zoned",true),(Assert.Single(preview.Notices,static notice=>notice.CanOmit).Object,preview.Notices.Single(static notice=>notice.CanOmit).CanOmit));
-        Assert.Equal(["dbo.class","dbo.items","dbo.lines"],preview.Tables.Order());
+        Assert.Equal(["dbo.ahead","dbo.behind","dbo.class","dbo.emptied","dbo.items","dbo.lines","dbo.truncated","dbo.unused"],preview.Tables.Order());
         var written=await transfer.ExportAsync(service,owner,request,preview.Token,true,default);
-        Assert.Equal([("dbo.class",3L),("dbo.items",900L),("dbo.lines",900L)],written.Rows.Select(static table=>(table.Key,table.Value)).Order());
+        Assert.Equal([("dbo.ahead",5L),("dbo.behind",3L),("dbo.class",3L),("dbo.emptied",0L),("dbo.items",900L),("dbo.lines",900L),("dbo.truncated",0L),("dbo.unused",0L)],written.Rows.Select(static table=>(table.Key,table.Value)).Order());
         foreach(var (table,columns) in new[]{("items","id,note,price,made,HEX(bin),flag+0,code"),("`lines`","id,item,ratio"),("class","id,namespace,note")}){
             var all=$"SELECT CONCAT(COUNT(*),' ',SUM(CRC32(CONCAT_WS('|',{string.Join(",",columns.Split(',').Select(static column=>$"IFNULL({column},'なし')"))})))) FROM {table}";
             Assert.Equal(await server.Read(all),await copy.Read(all));
         }
         Assert.Equal(MySqlErrorCode.NoReferencedRow2,(await Assert.ThrowsAsync<MySqlException>(()=>copy.Run("INSERT INTO `lines`(item) VALUES(0)"))).ErrorCode);
+        foreach(var (table,next) in numbered.Zip(["1","6","6","1","1000"])){
+            foreach(var target in new[]{server,copy}){Assert.Equal((table,next),(table,await target.Read($"INSERT INTO {table}(v) VALUES(9);SELECT MAX(id) FROM {table}")));}
+        }
         // 同じ名前の DB があれば、下見で断る。
         var blocked=await transfer.PreviewExportAsync(service,owner,request,default);
         Assert.False(blocked.CanExport);
@@ -262,6 +272,28 @@ public sealed class ExternalMySqlDefinitions(ITestOutputHelper output){
         ("constants","SELECT 1 a,'x''y\\\\z' b,1.50 c,1e2 d,NULL e,TRUE f,DATE'2024-01-02' g,TIMESTAMP'2024-01-02 03:04:05' h,'' i,-(-1) j,1+1 k,'日本😀' l,X'4D' m,CEIL(PI()*100) n"),
         ("on_views","SELECT n.customer,n.k+1 s,g.city FROM grouped n LEFT JOIN having_groups g ON g.n=n.n"),
         ("star","SELECT * FROM customers"),
+        ("calls","SELECT id,add_tax(total) a,kind(qty) b,orders_of(customer) c,name_of(customer) d,divide(id,qty) e,total_of(customer) f,quoted() g,add_tax(add_tax(qty)) h,divide(NULL,qty) i FROM orders WHERE qty<>0 AND id<>4"),
+        ("calls_texts","SELECT id,shout(name) s,CONCAT(shout(city),'?') c FROM customers"),
+        ("calls_grouped","SELECT kind(qty) k,COUNT(*) n FROM orders GROUP BY kind(qty)"),
+        ("calls_having","SELECT city,MAX(add_tax(id)) n FROM customers GROUP BY city HAVING add_tax(MIN(id))>1"),
+        ("calls_exists","SELECT id FROM customers c WHERE EXISTS(SELECT 1 FROM orders o WHERE o.customer=c.id AND orders_of(c.id)>1)"),
+        ("calls_derived","SELECT t.n FROM (SELECT orders_of(id) n FROM customers) t WHERE t.n>1"),
+        ("calls_where","SELECT city,COUNT(*) n FROM customers WHERE orders_of(id)>0 GROUP BY city"),
+        ("calls_in","SELECT c.id FROM customers c WHERE c.id IN(SELECT orders_of(o.id) FROM orders o)"),
+        ("calls_joined","SELECT c.id,o.id o FROM customers c LEFT JOIN orders o ON o.customer=c.id AND kind(o.qty)='ONE'"),
+        ("looked","SELECT id,orders_of(id) n,name_of(id) t FROM customers WHERE name_of(id)<>'x'"),
+        ("looked_grouped","SELECT n+1 n,COUNT(*) c FROM looked WHERE n>0 GROUP BY n"),
+        ("looked_distinct","SELECT DISTINCT n FROM looked"),
+        ("looked_union","SELECT n FROM looked UNION SELECT qty FROM orders"),
+        ("looked_joined","SELECT looked.id,o.id o FROM looked JOIN orders o ON o.qty=looked.n"),
+        ("looked_outer","SELECT o.id,looked.n FROM orders o LEFT JOIN looked ON o.customer=looked.id AND looked.n>1"),
+        ("looked_sum","SELECT MAX(n) m,SUM(n) s FROM looked"),
+        ("calls_in_from","SELECT t.id,o.id o FROM (SELECT id FROM customers WHERE orders_of(id)>0) t JOIN orders o ON o.qty=t.id"),
+        ("calls_grouped_from","SELECT city,COUNT(*) n FROM (SELECT city FROM customers WHERE orders_of(id)>0) t GROUP BY city"),
+        ("calls_union_where","SELECT id FROM customers WHERE orders_of(id)>0 UNION SELECT id FROM orders WHERE name_of(customer)='bob'"),
+        ("calls_distinct_where","SELECT DISTINCT city FROM customers WHERE orders_of(id)>0"),
+        ("on_calls","SELECT id,a+1 a,viewed_total(id) v FROM calls"),
+        ("inner_first","SELECT t.id,o.id o,(SELECT MAX(id) FROM orders)+1 m,((SELECT MIN(id) FROM orders)-1)*2 k FROM (SELECT id FROM customers) t JOIN orders o ON o.customer=t.id LEFT JOIN (SELECT id FROM orders) u ON u.id=o.qty WHERE (SELECT COUNT(*) FROM orders)>t.id"),
     ];
     // 同じにならないので、理由を付けて断るビュー。
     private static readonly (string Name,string Sql,string Reason)[] refusedViews=[
@@ -280,7 +312,22 @@ public sealed class ExternalMySqlDefinitions(ITestOutputHelper output){
         ("bad_user","SELECT CURRENT_USER() u",""),
         ("bad_pi","SELECT PI() p","桁"),
         ("bad_reverse","SELECT REVERSE(name) r FROM customers","REVERSE"),
-        ("bad_call","SELECT id,add_tax(total) t FROM orders","add_tax"),
+        ("bad_call_aggregate","SELECT MAX(orders_of(id)) m FROM customers","表を読む関数"),
+        ("bad_call_sum","SELECT city,SUM(orders_of(id)) m FROM customers GROUP BY city","表を読む関数"),
+        ("bad_call_group","SELECT id,orders_of(id) m FROM customers GROUP BY id","表を読む関数"),
+        ("bad_call_distinct","SELECT DISTINCT orders_of(id) n FROM customers","表を読む関数"),
+        ("bad_call_join","SELECT c.id,o.id o FROM customers c JOIN orders o ON orders_of(c.id)=o.qty","表を読む関数"),
+        ("bad_call_union","SELECT orders_of(id) n FROM customers UNION SELECT orders_of(customer) FROM orders","表を読む関数"),
+        ("bad_call_correlated","SELECT id,(SELECT MAX(orders_of(o.customer)) FROM orders o WHERE o.customer=c.id) n FROM customers c","表を読む関数"),
+        ("bad_call_nested","SELECT kind(orders_of(id)) k,add_tax(SUM(1)) n FROM customers GROUP BY id","表を読む関数"),
+        ("bad_date_call","SELECT months(born,1) m FROM customers","date"),
+        ("bad_call_from_group","SELECT u.n,COUNT(*) c FROM (SELECT orders_of(id) n FROM customers) u GROUP BY u.n","表を読む関数"),
+        ("bad_call_from_join","SELECT u.id,o.id o FROM (SELECT id,orders_of(id) n FROM customers) u JOIN orders o ON o.qty=u.n","表を読む関数"),
+        ("bad_call_from_outer","SELECT o.id,u.n FROM orders o LEFT JOIN (SELECT id,orders_of(id) n FROM customers) u ON o.customer=u.id","表を読む関数"),
+        ("bad_call_with","WITH x AS(SELECT id,orders_of(id) n FROM customers) SELECT a.id,b.n FROM x a JOIN x b ON a.n=b.id","表を読む関数"),
+        ("bad_call_having","SELECT city FROM customers GROUP BY city HAVING orders_of(MIN(id))>0","表を読む関数"),
+        ("bad_call_outer","SELECT c.id,o.id o FROM customers c LEFT JOIN orders o ON o.customer=c.id AND orders_of(c.id)>1","表を読む関数"),
+        ("bad_call_right","SELECT c.id,o.id o FROM customers c RIGHT JOIN orders o ON o.customer=c.id AND orders_of(o.id)>1","表を読む関数"),
         ("bad_misnamed","SELECT s FROM grouped","名前が重なる"),
     ];
     private static readonly string[] functions=[
@@ -294,6 +341,7 @@ public sealed class ExternalMySqlDefinitions(ITestOutputHelper output){
         "CREATE FUNCTION total_of(who int) RETURNS decimal(12,2) READS SQL DATA RETURN (SELECT SUM(total) FROM orders WHERE customer=who AND id<8)",
         "CREATE FUNCTION padded(c char(5)) RETURNS int DETERMINISTIC RETURN CHAR_LENGTH(c)",
         "CREATE FUNCTION quoted() RETURNS varchar(20) DETERMINISTIC RETURN 'a''\\\\n😀'",
+        "CREATE FUNCTION viewed_total(which int) RETURNS decimal(12,2) READS SQL DATA RETURN (SELECT SUM(st) FROM grouped WHERE customer=which)",
         "CREATE FUNCTION bad_loop(n int) RETURNS int DETERMINISTIC BEGIN DECLARE i int DEFAULT 0; WHILE i<n DO SET i=i+1; END WHILE; RETURN i; END",
         "CREATE FUNCTION bad_long(t varchar(30)) RETURNS varchar(5) DETERMINISTIC RETURN t"
     ];
@@ -411,7 +459,8 @@ public sealed class ExternalMySqlDefinitions(ITestOutputHelper output){
         ("varchar(20) COLLATE utf8mb4_bin","v IN('new','done')",["'new'","'NEW'","'other'","'済み'","NULL"]),
         ("varchar(20) COLLATE utf8mb4_0900_bin","v='new' OR v IS NULL",["'new'","'New'","'new '","'済み'","NULL"]),
         ("varchar(20) COLLATE utf8mb4_bin","v IN('済み😀','未','it''s \\\\')",["'済み😀'","'済み?'","'未'","'it''s \\\\'","NULL"]),
-        ("varchar(20) COLLATE utf8mb4_bin","v<>''",["'a'","''","' '","'日本😀'","NULL"])
+        ("varchar(20) COLLATE utf8mb4_bin","v<>''",["'a'","''","' '","'日本😀'","NULL"]),
+        ("char(5)","v IN('x','y')",["'x'","'X'","'z'","'済み'","NULL"])
     ];
     private static readonly (string Column,string Check,string Reason)[] refusedChecks=[
         ("varchar(20)","v<>''","日本語"),
@@ -473,7 +522,8 @@ public sealed class ExternalMySqlDefinitions(ITestOutputHelper output){
     /// <summary>実物の MySQL から取り込んで公開した DB。製品と同じ、SQL Server の通信の口(TDS)から動かす。</summary>
     private sealed class Published:IAsyncDisposable{
         private const string name="imported";
-        private readonly string root=Path.Combine(Environment.GetEnvironmentVariable("SEAMLESS_TEST_DATA_ROOT")??Path.GetTempPath(),"mysql-published-"+Guid.NewGuid().ToString("N"));
+        // 作った DLL は、使っている間は Windows では消せないので、置き場は残す。
+        private readonly string root=Path.Combine(Environment.GetEnvironmentVariable("SEAMLESS_MANAGEMENT_TEST_ROOT")??Path.GetTempPath(),"mysql-published-"+Guid.NewGuid().ToString("N"));
         private readonly Stack<IDisposable> owned=new();
         private OidcDevelopmentIssuer? issuer;
         private SqlConnection? connection;
@@ -596,7 +646,6 @@ public sealed class ExternalMySqlDefinitions(ITestOutputHelper output){
             if(this.connection is not null){await this.connection.DisposeAsync();}
             while(this.owned.TryPop(out var item)){item.Dispose();}
             if(this.issuer is not null){await this.issuer.DisposeAsync();}
-            if(Directory.Exists(this.root)){Directory.Delete(this.root,true);}
         }
     }
     /// <summary>実物の MySQL から、製品と同じ道で取り込んだメモリ上の DB。ビュー・関数・手続きを SQL で動かし、実物と同じ形の文字で答えを返す。</summary>
