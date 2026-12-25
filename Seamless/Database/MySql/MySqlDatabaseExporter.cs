@@ -80,7 +80,7 @@ internal sealed class MySqlDatabaseExporter(Func<string,CancellationToken,Task<D
             writers.Add(table,new(writer.Relation(table.Schema,table.Name),[..table.Columns.Where(column=>known.Columns.Single(item=>item.Name==column.Name).ComputedDefinition is null)
                 .Select(column=>new MySqlRowColumn(column.Name,writer.Quote(column.Name),types.Column(table.Schema,table.Name,column.Name)!))]));
         }
-        return new(tables,issues,script.Differences,script,definitions,writers,MySqlSupport.Collation(types.DefaultCollation));
+        return new(tables,issues,[..script.Differences,..CallDifferences(objects)],script,definitions,writers,MySqlSupport.Collation(types.DefaultCollation));
 
         // 外した表を参照する外部キーは作れないので、それも外す。
         TableCatalog Filter(string schema,TableCatalog table){
@@ -88,6 +88,15 @@ internal sealed class MySqlDatabaseExporter(Func<string,CancellationToken,Task<D
                 issues.Add(new(CompatibilityObjectKind.Constraint,schema,table.Name,null,"EXCLUDED_FOREIGN_KEY",$"参照先 {key.ReferencedSchema}.{key.ReferencedTable} を外したため、外部キー {key.Name} を作れません。",[]));
             }
             return table with{ForeignKeys=[..table.ForeignKeys.Where(key=>!excluded.Contains(key.ReferencedSchema+"."+key.ReferencedTable))]};
+        }
+    }
+    // 呼び方が、元の手続きと変わる所。
+    private static IEnumerable<CompatibilityIssue> CallDifferences(IReadOnlyList<(ExportSourceDefinition Definition,CompatibilityObjectKind Kind)> objects){
+        foreach(var (definition,kind) in objects.Where(static item=>item.Kind==CompatibilityObjectKind.StoredProcedure)){
+            CompatibilityIssue Issue(string code,string text)=>new(kind,definition.Schema,definition.Name,null,code,text,[]);
+            if(definition.Definition.Contains(MySqlWriter.OmittedDefaults,StringComparison.Ordinal)){yield return Issue("MYSQL_PARAMETER_DEFAULT","MySQL の手続きは引数を省けません。元の既定値は、手続きの説明(COMMENT)に書きました。呼ぶ側が渡してください。");}
+            if(definition.Definition.Contains(MySqlWriter.StatusParameter,StringComparison.Ordinal)){yield return Issue("MYSQL_RETURN_VALUE","MySQL の手続きには戻り値がありません。最後に足した出力引数 @@return で受け取ってください。");}
+            if(definition.Definition.Contains(MySqlWriter.RefusesOpenTransaction,StringComparison.Ordinal)){yield return Issue("MYSQL_OPEN_TRANSACTION","取引を使う手続きなので、開いている取引の中から呼ぶとエラーになります。MySQL では、取引の中で新しい取引を始めると、外側の取引が確定してしまうためです。");}
         }
     }
     // 関数、ビュー、手続きの順に並べる。ビューは、読むビューを先に作る。関数と手続きは、中で使う物が後からできてもよい。

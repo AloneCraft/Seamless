@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using Seamless.Database.Query;
 using Seamless.Database.Rdbms;
 
@@ -8,9 +9,16 @@ namespace Seamless.Database.MySql;
 /// MySQL の目録を読む。目録は JSON の文字として受け取るので、接続の部品を選ばない。
 /// 同じ値や同じ動きにできない物は、黙って落とさず、理由を <see cref="DatabaseCatalog.ImportIssues"/> に入れる。
 /// </summary>
-internal static class MySqlCatalogReader{
+internal static partial class MySqlCatalogReader{
     /// <summary>MySQL にスキーマは無いので、既定のスキーマに置く。書き手は、このスキーマの名前を付けずに書くので、書き戻すと元の名前になる。</summary>
     internal const string Schema="dbo";
+    /// <summary>1つの値を読む。SHOW CREATE は、名前の後ろにある定義を返す。</summary>
+    internal static async Task<string> ReadTextAsync(global::System.Data.Common.DbCommand command,CancellationToken cancellationToken=default){
+        await using var reader=await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+        var column=0;
+        while(column<reader.FieldCount&&!reader.GetName(column).StartsWith("Create ",StringComparison.Ordinal)){column++;}
+        return await reader.ReadAsync(cancellationToken).ConfigureAwait(false)?reader.GetString(column<reader.FieldCount?column:0):throw new InvalidDataException("目録の行がありません。");
+    }
     /// <summary>接続したら、最初に流す設定。取引の中だけでなく、接続を閉じるまで効く。</summary>
     internal static readonly string[] Settings=[
         "SET NAMES utf8mb4",
@@ -26,7 +34,7 @@ internal static class MySqlCatalogReader{
         return "SELECT COALESCE(CAST(JSON_OBJECT('Count',COUNT(*),'Rows',JSON_ARRAYAGG(JSON_OBJECT("+string.Join(",",fields)+"))) AS CHAR),'{\"Count\":-1}') FROM "+from;
     }
     private const string DatabaseQuery="SELECT CAST(JSON_OBJECT('Name',DATABASE(),'Version',VERSION(),'Collation',@@collation_database,"
-        +"'Increment',@@GLOBAL.auto_increment_increment,'Offset',@@GLOBAL.auto_increment_offset) AS CHAR)";
+        +"'Increment',@@GLOBAL.auto_increment_increment,'Offset',@@GLOBAL.auto_increment_offset,'DivisionDigits',@@GLOBAL.div_precision_increment,'Case',@@lower_case_table_names) AS CHAR)";
     private static readonly string TablesQuery=List("t.TABLE_NAME Name,t.ENGINE Engine,t.AUTO_INCREMENT Next,t.CREATE_OPTIONS Options",
         "information_schema.TABLES t WHERE t.TABLE_SCHEMA=DATABASE() AND t.TABLE_TYPE='BASE TABLE'");
     private static readonly string ColumnsQuery=List("c.TABLE_NAME Table,c.ORDINAL_POSITION Number,c.COLUMN_NAME Name,c.DATA_TYPE Type,c.COLUMN_TYPE Declared,c.IS_NULLABLE Nullable,c.COLUMN_DEFAULT Default,"
@@ -38,28 +46,44 @@ internal static class MySqlCatalogReader{
         +"k.REFERENCED_TABLE_NAME ReferencedTable,k.REFERENCED_COLUMN_NAME ReferencedColumn,r.DELETE_RULE Delete,r.UPDATE_RULE Update",
         "information_schema.KEY_COLUMN_USAGE k JOIN information_schema.REFERENTIAL_CONSTRAINTS r ON r.CONSTRAINT_SCHEMA=k.CONSTRAINT_SCHEMA AND r.CONSTRAINT_NAME=k.CONSTRAINT_NAME AND r.TABLE_NAME=k.TABLE_NAME "
         +"WHERE k.TABLE_SCHEMA=DATABASE() AND k.REFERENCED_TABLE_NAME IS NOT NULL");
-    private static readonly string ChecksQuery=List("t.TABLE_NAME Table,t.CONSTRAINT_NAME Name,c.CHECK_CLAUSE Definition",
+    private static readonly string ChecksQuery=List("t.TABLE_NAME Table,t.CONSTRAINT_NAME Name,c.CHECK_CLAUSE Definition,t.ENFORCED Enforced",
         "information_schema.TABLE_CONSTRAINTS t JOIN information_schema.CHECK_CONSTRAINTS c ON c.CONSTRAINT_SCHEMA=t.CONSTRAINT_SCHEMA AND c.CONSTRAINT_NAME=t.CONSTRAINT_NAME "
         +"WHERE t.TABLE_SCHEMA=DATABASE() AND t.CONSTRAINT_TYPE='CHECK'");
+    private static readonly string ViewsQuery=List("v.TABLE_NAME Name,v.VIEW_DEFINITION Definition,v.COLLATION_CONNECTION Connection","information_schema.VIEWS v WHERE v.TABLE_SCHEMA=DATABASE()");
+    private static readonly string RoutinesQuery=List("r.ROUTINE_NAME Name,r.ROUTINE_TYPE Kind,r.ROUTINE_DEFINITION Definition,r.SQL_MODE Mode,r.COLLATION_CONNECTION Connection,r.DATABASE_COLLATION Database,r.EXTERNAL_LANGUAGE Language",
+        "information_schema.ROUTINES r WHERE r.ROUTINE_SCHEMA=DATABASE()");
+    private static readonly string ParametersQuery=List("p.SPECIFIC_NAME Routine,p.ROUTINE_TYPE Kind,p.ORDINAL_POSITION Position,p.PARAMETER_MODE Mode,p.PARAMETER_NAME Name,p.DATA_TYPE Type,p.DTD_IDENTIFIER Declared,"
+        +"p.CHARACTER_MAXIMUM_LENGTH Length,p.NUMERIC_PRECISION Precision,p.NUMERIC_SCALE Scale,p.DATETIME_PRECISION Digits,p.COLLATION_NAME Collation",
+        "information_schema.PARAMETERS p WHERE p.SPECIFIC_SCHEMA=DATABASE()");
     private static readonly string OthersQuery=List("o.k Kind,o.n Name,o.t Table","""
-        (SELECT 'VIEW' AS k,TABLE_NAME AS n,NULL AS t FROM information_schema.VIEWS WHERE TABLE_SCHEMA=DATABASE()
-        UNION ALL SELECT ROUTINE_TYPE,ROUTINE_NAME,NULL FROM information_schema.ROUTINES WHERE ROUTINE_SCHEMA=DATABASE()
-        UNION ALL SELECT 'TRIGGER',TRIGGER_NAME,EVENT_OBJECT_TABLE FROM information_schema.TRIGGERS WHERE TRIGGER_SCHEMA=DATABASE()
+        (SELECT 'TRIGGER' AS k,TRIGGER_NAME AS n,EVENT_OBJECT_TABLE AS t FROM information_schema.TRIGGERS WHERE TRIGGER_SCHEMA=DATABASE()
         UNION ALL SELECT 'EVENT',EVENT_NAME,NULL FROM information_schema.EVENTS WHERE EVENT_SCHEMA=DATABASE()) o
         """);
 
     // ---- 読んだ行 ----
-    private sealed record DatabaseRow(string? Name,string Version,string Collation,decimal Increment,decimal Offset);
+    private sealed record DatabaseRow(string? Name,string Version,string Collation,decimal Increment,decimal Offset,int DivisionDigits,int Case){
+        internal bool IgnoresCase=>this.Case!=0;
+    }
     private sealed record Listed<T>(int Count,T[]? Rows);
     private sealed record TableRow(string Name,string? Engine,decimal? Next,string? Options);
     private sealed record ColumnRow(string Table,int Number,string Name,string Type,string Declared,string Nullable,string? Default,long? Length,int? Precision,int? Scale,int? Digits,string? CharacterSet,string? Collation,string Extra){
+        internal MySqlColumnType ColumnType=>new(this.Type,this.Declared,this.Length,this.Precision,this.Scale,this.Digits,this.Collation);
         internal bool Has(string word)=>this.Extra.Contains(word,StringComparison.OrdinalIgnoreCase);
     }
     private sealed record IndexRow(string Table,string Name,int NonUnique,int Position,string? Column,string? Direction,long? Prefix,string Method);
     private sealed record ForeignKeyRow(string Table,string Name,int Position,string Column,string ReferencedSchema,string ReferencedTable,string ReferencedColumn,string Delete,string Update);
-    private sealed record CheckRow(string Table,string Name,string Definition);
+    private sealed record CheckRow(string Table,string Name,string Definition,string Enforced);
     private sealed record OtherRow(string Kind,string Name,string? Table);
-    private sealed record CatalogRows(TableRow[] Tables,ILookup<string,ColumnRow> Columns,ILookup<string,IndexRow> Indexes,ILookup<string,ForeignKeyRow> ForeignKeys,ILookup<string,CheckRow> Checks,OtherRow[] Others);
+    private sealed record CatalogRows(TableRow[] Tables,ILookup<string,ColumnRow> Columns,ILookup<string,IndexRow> Indexes,ILookup<string,ForeignKeyRow> ForeignKeys,ILookup<string,CheckRow> Checks,
+        MySqlViewRow[] Views,MySqlRoutineRow[] Routines,ILookup<(string,string),MySqlParameterRow> Parameters,OtherRow[] Others);
+
+    // サーバーが作り直す前書き(作った人、名前、引数、返す型、性質)。この後ろが、書かれたままの本文になる。
+    [GeneratedRegex("""
+        \ACREATE\ (?:DEFINER=`(?:[^`]|``)*`@`(?:[^`]|``)*`\ )?(?:PROCEDURE|FUNCTION)\ `(?:[^`]|``)*`
+        \((?:[^()'"`#/-]|'(?:[^'\\]|\\.|'')*'|"(?:[^"\\]|\\.|"")*"|`(?:[^`]|``)*`|\#[^\n]*|--\s[^\n]*|/\*.*?\*/|[/-]|\((?:[^()'"]|'(?:[^'\\]|\\.|'')*'|"(?:[^"\\]|\\.|"")*")*\))*\)
+        (?:\ RETURNS\ [^\n]*)?\n
+        (?:[ ]{4}(?:NO\ SQL|CONTAINS\ SQL|READS\ SQL\ DATA|MODIFIES\ SQL\ DATA|DETERMINISTIC|SQL\ SECURITY\ INVOKER|COMMENT\ '(?:[^'\\]|\\.|'')*')\n)*
+        """,RegexOptions.IgnorePatternWhitespace|RegexOptions.Singleline|RegexOptions.CultureInvariant)]private static partial Regex Head();
 
     /// <summary>接続先の DB の目録を読む。query は、<see cref="Settings"/> を流した接続で SQL を実行し、1行1列の文字を返す。</summary>
     internal static async Task<DatabaseCatalog> ReadAsync(Func<string,CancellationToken,Task<string>> query,CancellationToken cancellationToken=default){
@@ -73,12 +97,45 @@ internal static class MySqlCatalogReader{
         var indexes=await Rows<IndexRow>(IndexesQuery).ConfigureAwait(false);
         var foreignKeys=await Rows<ForeignKeyRow>(ForeignKeysQuery).ConfigureAwait(false);
         var checks=await Rows<CheckRow>(ChecksQuery).ConfigureAwait(false);
+        var views=await Rows<MySqlViewRow>(ViewsQuery).ConfigureAwait(false);
+        var routines=await Rows<MySqlRoutineRow>(RoutinesQuery).ConfigureAwait(false);
+        var parameters=await Rows<MySqlParameterRow>(ParametersQuery).ConfigureAwait(false);
         var others=await Rows<OtherRow>(OthersQuery).ConfigureAwait(false);
+        // 目録の表は、絵文字などの4バイトの文字を ? に変えて返す。元の文字は SHOW CREATE から読む。
+        for(var index=0;index<views.Length;index++){
+            if(views[index].Definition is{} text&&text.Contains('?',StringComparison.Ordinal)){views[index]=views[index] with{Definition=await Restored(text,"VIEW",views[index].Name).ConfigureAwait(false)};}
+        }
+        for(var index=0;index<routines.Length;index++){
+            // 手続きと関数の目録は、文字の中の '' や \\ をほどいて返すので、別の文字に読めてしまう。書かれたままの本文は SHOW CREATE だけにある。
+            if(routines[index].Definition is not null){
+                var created=await Show(routines[index].Kind,routines[index].Name).ConfigureAwait(false);
+                routines[index]=routines[index] with{Definition=Head().Match(created) is{Success:true} head?created[head.Length..]:created};
+            }
+        }
+        for(var index=0;index<columns.Length;index++){
+            if(columns[index].Default is{} text&&text.Contains('?',StringComparison.Ordinal)&&tables.Any(table=>table.Name==columns[index].Table)){columns[index]=columns[index] with{Default=await Given(columns[index]).ConfigureAwait(false)};}
+        }
         return new Builder(database,new([..tables.OrderBy(static table=>table.Name,StringComparer.Ordinal)],columns.OrderBy(static column=>column.Number).ToLookup(static column=>column.Table),
             indexes.OrderBy(static index=>index.Name,StringComparer.Ordinal).ThenBy(static index=>index.Position).ToLookup(static index=>index.Table),
-            foreignKeys.OrderBy(static key=>key.Name,StringComparer.Ordinal).ThenBy(static key=>key.Position).ToLookup(static key=>key.Table),checks.ToLookup(static check=>check.Table),
+            foreignKeys.OrderBy(static key=>key.Name,StringComparer.Ordinal).ThenBy(static key=>key.Position).ToLookup(static key=>key.Table),checks.OrderBy(static check=>check.Name,StringComparer.Ordinal).ToLookup(static check=>check.Table),
+            [..views.OrderBy(static view=>view.Name,StringComparer.Ordinal)],[..routines.OrderBy(static routine=>routine.Name,StringComparer.Ordinal)],parameters.ToLookup(static parameter=>(parameter.Routine,parameter.Kind)),
             [..others.OrderBy(static item=>item.Kind,StringComparer.Ordinal).ThenBy(static item=>item.Name,StringComparer.Ordinal)])).Build();
 
+        Task<string> Show(string kind,string name)=>query($"SHOW CREATE {kind} `{name.Replace("`","``",StringComparison.Ordinal)}`",cancellationToken);
+        // 定義は SHOW CREATE の後ろにあり、? か4バイトの文字が、同じ順に同じ数だけ並ぶ。
+        async Task<string> Restored(string text,string kind,string name){
+            var source=(await Show(kind,name).ConfigureAwait(false)).EnumerateRunes().Where(static rune=>rune.Value is '?' or >0xFFFF).ToArray();
+            var next=source.Length-text.Count(static character=>character=='?');
+            return string.Concat(text.Select(character=>character=='?'?source[next++].ToString():character.ToString()));
+        }
+        // 4バイトの文字を含む既定値は、SHOW CREATE では16進で書かれる。
+        async Task<string> Given(ColumnRow column){
+            var start="  `"+column.Name.Replace("`","``",StringComparison.Ordinal)+"` ";
+            var line=(await Show("TABLE",column.Table).ConfigureAwait(false)).Split('\n').FirstOrDefault(line=>line.StartsWith(start,StringComparison.Ordinal))??"";
+            const string mark=" DEFAULT 0x";
+            var at=line.IndexOf(mark,StringComparison.Ordinal);
+            return at<0?column.Default!:global::System.Text.Encoding.UTF8.GetString(Convert.FromHexString(line[(at+mark.Length)..].Split(' ',',')[0]));
+        }
         async Task<T[]> Rows<T>(string sql){
             var list=JsonSerializer.Deserialize<Listed<T>>(await query(sql,cancellationToken).ConfigureAwait(false))!;
             return (list.Rows?.Length??0)==list.Count?list.Rows??[]:throw new InvalidDataException("目録の全部を読めませんでした。サーバーの max_allowed_packet を大きくしてください。");
@@ -87,21 +144,38 @@ internal static class MySqlCatalogReader{
 
     private sealed class Builder(DatabaseRow database,CatalogRows rows){
         private readonly List<CompatibilityIssue> issues=[];
+        private readonly Dictionary<string,TableCatalog> built=new(StringComparer.Ordinal);
 
         internal DatabaseCatalog Build(){
             var names=rows.Tables.ToLookup(static table=>table.Name,StringComparer.OrdinalIgnoreCase);
-            var built=new Dictionary<string,TableCatalog>(StringComparer.Ordinal);
+            var definitions=new MySqlDefinitionReader(database.Name!,database.Collation,database.DivisionDigits,this.Relation,name=>[..rows.Columns[name].Select(static column=>(column.Name,column.ColumnType))],
+                rows.Views,rows.Routines,rows.Parameters,rows.Tables.Select(static table=>table.Name),(kind,name,code,text)=>this.Issue(kind,name,null,code,text));
             foreach(var table in rows.Tables){
                 if(names[table.Name].Count()>1){this.Refuse(table,"大文字と小文字だけが違う名前の表が、ほかにあります。");}
                 else if(table.Engine!="InnoDB"){this.Refuse(table,$"保存の種類 {table.Engine??"(不明)"} は、ほかの表と同じ時点の行を読めません。");}
-                else if(this.Columns(table) is{} columns){built.Add(table.Name,this.Table(table,columns));}
+                else if(this.Columns(table) is{} columns){this.built.Add(table.Name,this.Table(table,columns,definitions));}
             }
             // 外部キーは、参照先に残った一意の決まりを見てから決める。
-            var tables=built.Values.Select(table=>table with{ForeignKeys=this.ForeignKeys(table,built)}).ToArray();
+            var tables=this.built.Values.Select(table=>table with{ForeignKeys=this.ForeignKeys(table,this.built)}).ToArray();
+            var views=definitions.Views();
+            var routines=definitions.Routines();
             this.OtherIssues();
-            return new(database.Name!,tables.Length==0?[]:[new SchemaCatalog(Schema,tables)],MySqlTypes.Collation(database.Collation)??"Ordinal"){
+            return new(database.Name!,tables.Length+views.Length+routines.Length==0?[]:[new SchemaCatalog(Schema,tables,views,routines)],MySqlTypes.Collation(database.Collation)??"Ordinal"){
                 SqlOrigin=new(database.Name!,SqlDialect.MySql),
                 ImportIssues=this.issues
+            };
+        }
+        // 表の名前の大文字と小文字は、サーバーの設定によって区別される。定義の中の名前は、保存された形のまま書かれている。
+        private MySqlRelation? Relation(string name){
+            if(!this.built.TryGetValue(name,out var table)){
+                if(!database.IgnoresCase||this.built.Values.FirstOrDefault(item=>item.Name.Equals(name,StringComparison.OrdinalIgnoreCase)) is not{} found){return null;}
+                table=found;
+            }
+            var source=rows.Columns[table.Name].ToArray();
+            return new(table.Name,[..source.Select(static column=>(column.Name,column.ColumnType))],[..(table.PrimaryKey?.Columns??[]).Select(static column=>column.Name)],new HashSet<string>()){
+                Identity=table.Columns.FirstOrDefault(static column=>column.IsIdentity)?.Name,
+                Unfilled=table.Columns.Zip(source).Where(static pair=>pair.Second.Has("DEFAULT_GENERATED")||pair.Second.Default is not null&&pair.First.DefaultDefinition is null).Select(static pair=>pair.First.Name).ToHashSet(StringComparer.OrdinalIgnoreCase),
+                Touched=source.Where(static column=>column.Has("on update")).Select(static column=>column.Name).ToHashSet(StringComparer.OrdinalIgnoreCase)
             };
         }
         private void Issue(CompatibilityObjectKind kind,string name,string? column,string code,string text)=>this.issues.Add(new(kind,Schema,name,column,"MYSQL_"+code,text,[]));
@@ -121,10 +195,10 @@ internal static class MySqlCatalogReader{
             var types=new DatabaseType[source.Length];
             for(var index=0;index<source.Length;index++){
                 var column=source[index];
-                if(MySqlTypes.Map(new(column.Type,column.Declared,column.Length,column.Precision,column.Scale,column.Digits,column.Collation),column.Nullable=="YES",out var reason,out var wider) is{} type){types[index]=type;}
+                if(MySqlTypes.Map(column.ColumnType,column.Nullable=="YES",out var reason,out var wider) is{} type){types[index]=type;}
                 else{reasons.Add($"列 {column.Name} ({column.Declared}): {reason}");}
                 if(wider){wide.Add(column);}
-                if(column.Has("VIRTUAL GENERATED")||column.Has("STORED GENERATED")){reasons.Add($"列 {column.Name}: 計算列です。式の読み取りがまだできません。");}
+                if(column.Has("VIRTUAL GENERATED")||column.Has("STORED GENERATED")){reasons.Add($"列 {column.Name}: 計算列です。元の DB と同じ型で計算する決まりを、まだ作れません。");}
             }
             // 1つでも読めない列があれば、列だけを落とさず、表ごと外す。
             if(reasons.Count>0){
@@ -163,7 +237,7 @@ internal static class MySqlCatalogReader{
         }
 
         // ---- 制約と索引 ----
-        private TableCatalog Table(TableRow table,ColumnCatalog[] columns){
+        private TableCatalog Table(TableRow table,ColumnCatalog[] columns,MySqlDefinitionReader definitions){
             PrimaryKeyCatalog? primary=null;
             var secondary=new List<SecondaryIndexCatalog>();
             var additional=new List<SqlAdditionalIndex>();
@@ -172,7 +246,7 @@ internal static class MySqlCatalogReader{
                 var parts=group.ToArray();
                 var unique=parts[0].NonUnique==0;
                 var reason=parts[0].Method!="BTREE"?$"索引の種類 {parts[0].Method} は、対応する物がありません。"
-                    :parts.Any(static part=>part.Column is null)?"式の索引は、式の読み取りがまだできません。"
+                    :parts.Any(static part=>part.Column is null)?"式の索引は、対応する物がありません。"
                     :parts.Any(static part=>part.Prefix is not null)?"文字やバイト列の先頭だけの索引は、対応する物がありません。"
                     :unique&&parts.Any(part=>columns.Single(column=>column.Name==part.Column).Type.IsNullable)?"NULL を何個でも許す一意の索引です。取り込んだ後は NULL も1つしか入らず、行が入らなくなるためです。":null;
                 if(reason is not null){
@@ -185,10 +259,15 @@ internal static class MySqlCatalogReader{
                 else if(!unique&&keys is [{IsDescending:false} single]){secondary.Add(new(group.Key,single.Name));}
                 else{additional.Add(new(group.Key,null,new(SqlAdditionalIndexKind.Nonclustered,unique,keys,[],new(0,false,false,true,true))));}
             }
+            var checks=new List<CheckConstraintCatalog>();
             foreach(var check in rows.Checks[table.Name]){
-                this.Issue(CompatibilityObjectKind.Constraint,check.Name,null,"CONSTRAINT",$"{table.Name} の制約を取り込みません。条件の読み取りがまだできません。元の条件: {check.Definition}");
+                if(definitions.Check(table.Name,check.Name,check.Definition,check.Enforced=="YES",out var reason) is{} constraint){
+                    checks.Add(constraint);
+                    if(reason is not null){this.Issue(CompatibilityObjectKind.Constraint,check.Name,null,"CHECK_TEXT",$"{table.Name} の制約は、{reason}");}
+                }
+                else{this.Issue(CompatibilityObjectKind.Constraint,check.Name,null,"CONSTRAINT",$"{table.Name} の制約を取り込みません。{reason} 元の条件: {MySqlDefinitionReader.Shown(check.Definition)}");}
             }
-            return new(table.Name,columns,primary){SecondaryIndexes=secondary,AdditionalIndexes=additional.Count==0?null:[..additional]};
+            return new(table.Name,columns,primary,checkConstraints:checks){SecondaryIndexes=secondary,AdditionalIndexes=additional.Count==0?null:[..additional]};
         }
         private ForeignKeyCatalog[] ForeignKeys(TableCatalog table,Dictionary<string,TableCatalog> tables){
             var foreign=new List<ForeignKeyCatalog>();
@@ -214,9 +293,6 @@ internal static class MySqlCatalogReader{
         private void OtherIssues(){
             foreach(var item in rows.Others){
                 var (kind,text)=item.Kind switch{
-                    "VIEW"=>(CompatibilityObjectKind.View,"ビューの訳は、まだできません。"),
-                    "PROCEDURE"=>(CompatibilityObjectKind.StoredProcedure,"手続きの訳は、まだできません。"),
-                    "FUNCTION"=>(CompatibilityObjectKind.ScalarFunction,"関数の訳は、まだできません。"),
                     "TRIGGER"=>(CompatibilityObjectKind.Trigger,$"{item.Table} のトリガーは、取り込みません。"),
                     _=>(CompatibilityObjectKind.Trigger,"決まった時刻に動く処理(EVENT)は、取り込みません。")
                 };

@@ -9,9 +9,8 @@ namespace Database.Verification.Tests.MySql;
 /// <summary>共通の C# から MySQL の SQL を作り、答えが共通の正解と同じことを確かめる。</summary>
 [global::Seamless.FLinq.LinqIntercept(false)]
 public sealed class MySqlAnswers(ITestOutputHelper output,MySqlAnswers.Definitions definitions):IClassFixture<MySqlAnswers.Definitions>{
-    // 同じ答えになる書き方が無いか、まだ作っていないため、理由を出して断る定義。書けるようになったら、ここから外す。
-    private static readonly string[] refused=["AddAndReturn","AddJournal","AddWork","AddWorkCounted","AssignFromRows","CatchFailure","ChangeStock","FailBetweenUpdates","FailInMiddle","FindText",
-        "LikeNotSet","LikeSet","MoveStock","OrdersOf","RemoveWork","ReplaceText","ShiftKeys","TextToDateFails","ThrowOwn","UndoAll","UndoPart"];
+    // 同じ答えになる書き方が無いため、理由を出して断る定義。書けるようになったら、ここから外す。
+    private static readonly string[] refused=["CatchFailure","FindText","LikeNotSet","LikeSet","OrdersOf","ReplaceText","ShiftKeys","TextToDateFails"];
     // 日時の7桁目を持つ行が答えに出る定義。MySQL の日時は6桁までなので、同じ答えにはできない。合格に数えない。
     private static readonly string[] sevenDigits=["AllDates","ExtremeDate"];
     // 呼ぶ側の設定。先頭は MySQL 8.4 の初期の設定。
@@ -29,7 +28,6 @@ public sealed class MySqlAnswers(ITestOutputHelper output,MySqlAnswers.Definitio
             var analysis=new NativeDatabaseCompiler().Analyze(NativeCompilationSnapshot.Create("cross-product",files.Select(static file=>new NativeSourceFile(file.Path,file.Content)),[typeof(DatabaseCatalog).Assembly.Location]),
                 CrossProductFiles.DatabaseName+"."+GeneratedDatabase.ContainerClassName);
             var problems=analysis.Diagnostics.Where(static item=>item.Severity!=NativeDiagnosticSeverity.Warning).Select(static item=>item.ObjectName+" — "+item.Message).ToList();
-            // 共通の入口(SqlWriter.Create)は、まだ MySQL の書き手へ型の情報を渡さない。渡すようになったら PublishedSqlObjects から作る。
             var types=new NativeTypeSource(catalog,analysis.Database);
             var written=new List<(string,string[])>();
             foreach(var function in analysis.Database.ScalarFunctions){Write(function.Name,()=>new Writer(types).Scalar(function));}

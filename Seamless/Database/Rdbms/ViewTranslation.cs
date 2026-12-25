@@ -57,6 +57,8 @@ public interface IViewTranslator{
     /// <summary>目録の元の製品に合う、訳の部品。元の製品の記録が無い目録は SQL Server のもの。部品の無い製品は、表だけを取り込める。</summary>
     internal static IViewTranslator For(DatabaseCatalog catalog)=>(catalog.SqlOrigin?.Dialect??Query.SqlDialect.SqlServer) switch{
         Query.SqlDialect.SqlServer=>new SqlServer.SqlServerViewTranslator(),
+        Query.SqlDialect.MySql=>new MySql.MySqlViewTranslator(),
+        Query.SqlDialect.PostgreSql=>new PostgreSql.PostgreSqlViewTranslator(),
         var dialect=>new MissingTranslator(dialect)
     };
     /// <summary>元の定義が書かれている SQL の製品。</summary>

@@ -48,7 +48,7 @@ public sealed class PostgreSqlCatalogs(ITestOutputHelper output){
         CREATE TABLE app.guarded(id integer PRIMARY KEY);ALTER TABLE app.guarded ENABLE ROW LEVEL SECURITY;
 
         CREATE TABLE app.bad_types(a numeric,b json,c integer[],d app.color,e app.checked,f interval,g text COLLATE app.anycase);
-        CREATE TABLE app.computed(a integer,b integer GENERATED ALWAYS AS(a+1) STORED);
+        CREATE TABLE app.computed(a integer,b integer GENERATED ALWAYS AS(a/2) STORED);
         CREATE TABLE app.names(a integer,"A" integer);
         CREATE TABLE app.same(a integer);CREATE TABLE app."Same"(a integer);
         CREATE TABLE app.base(a integer);CREATE TABLE app.derived(b integer) INHERITS(app.base);
@@ -73,7 +73,10 @@ public sealed class PostgreSqlCatalogs(ITestOutputHelper output){
         foreach(var issue in catalog.ImportIssues){output.WriteLine($"{issue.Code} {issue.Schema}.{issue.Name} {issue.Column} {issue.Difference}");}
         Assert.Equal("Ordinal",catalog.DefaultCollation);
         Assert.Equal(SqlDialect.PostgreSql,catalog.SqlOrigin!.Dialect);
-        var tables=Assert.Single(catalog.Schemas).Tables.ToDictionary(static table=>table.Name);
+        var tables=catalog.Schemas.Single(static item=>item.Name=="app").Tables.ToDictionary(static table=>table.Name);
+        var other=catalog.Schemas.Single(static item=>item.Name=="other");
+        Assert.Equal("v",Assert.Single(other.Views).Name);
+        Assert.Equal(["f","g","p"],other.Routines.Select(static routine=>routine.Name));
         Assert.Equal(["All Types","child","defaults","derived","guarded","orphan","parent","parted","refers","serials","toward"],tables.Keys.Order(StringComparer.Ordinal));
 
         // 型
@@ -85,7 +88,7 @@ public sealed class PostgreSqlCatalogs(ITestOutputHelper output){
         var defaults=tables["defaults"].Columns.ToDictionary(static column=>column.Name);
         Assert.Equal((true,10m,2m,(decimal?)12m),Identity(defaults["id"]));
         Assert.Equal((true,50m,1m,(decimal?)null),Identity(tables["serials"].Columns[0]));
-        Assert.Equal(["serial_no=NEXT VALUE FOR [app].[defaults_serial_no_seq]","i=(3)","minus=(-(4))","n=(1.5)","yes=(1)",@"txt=N'it''s a \ b'","u=newid()","shared=NEXT VALUE FOR [app].[shared]","code=N'none'"],
+        Assert.Equal(["serial_no=NEXT VALUE FOR [app].[defaults_serial_no_seq]","i=(3)","minus=(-(4))","n=(1.5)","yes=(1)",@"txt=N'it''s a \ b'","u=newid()","made=sysdatetime()","shared=NEXT VALUE FOR [app].[shared]","code=N'none'"],
             defaults.Values.Where(static column=>column.DefaultDefinition is not null).Select(static column=>column.Name+"="+column.DefaultDefinition));
         Assert.Equal(["defaults_serial_no_seq int 1 1 now 2 last 2","shared bigint 5 5 now 25 last 25","unused smallint 1 1 now 1 last  cycle cache 10"],catalog.ImportedSqlSequences!.Select(static item=>
             $"{item.Name} {item.Options!.TypeName} {item.Options.Start} {item.Options.Increment} now {item.Position!.Current} last {item.Position.Last}{(item.Options.Cycle?" cycle":"")}{(item.Options.CacheSize is{} size?" cache "+size:"")}"));
@@ -102,8 +105,8 @@ public sealed class PostgreSqlCatalogs(ITestOutputHelper output){
             $"{key.Name} {key.ReferencedTable} {string.Join(",",key.Columns.Select(static pair=>pair.Column+">"+pair.ReferencedColumn))} {key.DeleteAction} {key.UpdateAction} {key.IsNotTrusted}"));
 
         // 取り込まない物には、必ず理由がある。
-        Assert.Equal(["CONSTRAINT child_positive","CONSTRAINT orphan_computed","CONSTRAINT parent_note","CONSTRAINT refers_note","DEFAULT defaults","DEFAULT defaults","DEFERRABLE child_up_fkey",
-            "INDEX parent_expression","INDEX parent_hash","INDEX parent_part","OBJECT f","OBJECT fire","OBJECT fires","OBJECT g","OBJECT ignore","OBJECT m","OBJECT p","OBJECT v","PARTITIONS parted","ROW_SECURITY guarded",
+        Assert.Equal(["CONSTRAINT orphan_computed","CONSTRAINT parent_note","CONSTRAINT refers_note","DEFAULT defaults","DEFAULT_TIME defaults","DEFERRABLE child_up_fkey",
+            "FUNCTION fire","INDEX parent_expression","INDEX parent_hash","INDEX parent_part","OBJECT fires","OBJECT ignore","OBJECT m","PARTITIONS parted","ROW_SECURITY guarded",
             "TABLE Same","TABLE bad_types","TABLE base","TABLE computed","TABLE empty","TABLE names","TABLE same"],
             catalog.ImportIssues.Select(static issue=>issue.Code["POSTGRESQL_".Length..]+" "+issue.Name).Order(StringComparer.Ordinal));
         var refused=catalog.ImportIssues.Single(static issue=>issue.Name=="bad_types").Difference;

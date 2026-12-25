@@ -218,7 +218,7 @@ ExternalTransferService(Server)
 - **触る既存ファイル**: `…\Database\Database.csproj`、`…\Seamless.nuspec`、`…\Database\Query\ThirdPartyNotices.txt`
 - **すること**
   - Npgsql 10.0.4 は足した（2026-12-24、利用者の許可）。
-  - pgsqlparser 2.1.0 を足す。手元に無い（事実）。Google.Protobuf は 3.28.0 だけがあり、下調べの必要な版 3.36.2 は無い。**両方とも取得の許可が要る。**
+  - pgsqlparser 2.1.0 を足した（2026-12-25、利用者の許可）。Google.Protobuf 3.36.2 は、その部品が連れてくる。
   - Compile の追加は要らない。Database.csproj の最初の `**/*.cs` は `PostgreSql\` を除いていないので、新しいフォルダーは自動で入る（事実）。足すと二重になる。
 
 ### 段B: PostgreSQL の中身（新しいファイルだけ。並行できる）
@@ -231,11 +231,11 @@ ExternalTransferService(Server)
 | B2 手続きを書く | `PostgreSqlWriter.Procedures.cs`（B1 と partial で分ける） | A1、B1 の Expression |
 | B3 表と行を書き出す | `PostgreSqlSchemaScript.cs`、`PostgreSqlExporter.cs` | A1、A3 |
 | B4 目録と行を読む | `PostgreSqlCatalogReader.cs`、`PostgreSqlTypes.cs`、`PostgreSqlImportSource.cs` | A2、A3、A5 |
-| B5 SQL を読む | `PgSyntax.cs`、`PgTypeRules.cs`、`PgBinder.cs`、`PgBinder.Expressions.cs`、`PgBinder.Functions.cs`、`PostgreSqlTranslator.cs` | A2、A6、A7 |
+| B5 SQL を読む | `PgSyntax.cs`、`PgType.cs`、`PgBinder.cs`、`PgBinder.Expressions.cs`、`PgBinder.Functions.cs`、`PgRoutineTranslator.cs`、`PgRules.cs`、`PostgreSqlFunctions.cs`、`PostgreSqlViewTranslator.cs` | A2、A6、A7 |
 | B6 PL/pgSQL を読む | `PlpgsqlSyntax.cs`、`PlpgsqlTranslator.cs` | B5 の PgBinder |
 | B7 接続と登録の中身 | `…\SeamlessManager\Server\PostgreSqlVendor.cs`（配列にはまだ入れない） | A3、B3、B4、B5 |
 
-`PostgreSqlTranslator.cs` は B5 が持つ。手続きの呼び出しは、B6 の `PlpgsqlTranslator.Translate(RoutineCatalog,RoutineTranslationRequest)` を1回呼ぶだけにする。
+`PostgreSqlViewTranslator.cs` は B5 が持つ。手続きの呼び出しは、B6 の `PlpgsqlTranslator.Translate(RoutineCatalog,RoutineTranslationRequest)` を1回呼ぶだけにする。
 
 #### B1 の要点
 
@@ -253,7 +253,7 @@ ExternalTransferService(Server)
 - 共通の正解のうち、C# に変換でき、版18では比べられる147回、版16では138回の呼び出しで同じ答えになった（手続きの23回を含む）。日時の7桁目が答えに出る2件（`AllDates`、`ExtremeDate`）は、6桁までが同じ。7桁目の扱いは7章の判断を待つ。
 - 版16に無い機能を使う9件（`CaseText`、`ReplaceText`、`FindText`、`LikeAnywhere`、`LikeOne`、`LikeUnicodeTail`、`LikeTail`、`LikeEscape`、`LikeNot`）は、PostgreSQL 18.7 と 19.0 で同じ答えになることを確かめた。
 - 照合順序 `Latin1_General_100_CI_AS_NOPAD` と `Latin1_General_100_CI_AI_NOPAD` は、後ろの空白の違いを区別したまま、C# と同じ比べ方になる。
-- 断る物: `LikeSet` と `LikeNotSet`（`[ ]` の LIKE）、手続きの一部（B2）、変数や分岐のある関数、再帰の問い合わせ。
+- 断る物: 手続きの一部（B2）、変数や分岐のある関数、再帰の問い合わせ。
 - 試験は `Tests/Database.Query.Tests/PostgreSql/`。環境変数 `SEAMLESS_POSTGRESQL_TEST_CONNECTION` に接続を入れると、使い捨ての DB を作って流す。接続の部品が無いので `psql` を使う。
 
 **基本の約束**
@@ -266,7 +266,7 @@ ExternalTransferService(Server)
 **補助の物（`…\Database\PostgreSql\PostgreSqlSupport.cs`。C# の関数と同じ答えになることを、実物で確かめた）**
 
 - 書き出し先の DB にスキーマ `seamless` を作り、使う物だけを置く。書いた文の中の `seamless.` の名前を探して選ぶ。
-- 照合順序は、SQL Server と同じ名前で作る。`_CI_AS` は ICU の `ks-level2`、`_CI_AI` は `ks-level1`、`_CS_AS` は `ks-level2-kc-true`、`_BIN2` と `Ordinal` は `C`。列には必ず COLLATE を付ける。
+- 照合順序は、SQL Server と同じ名前で作る。`_CI_AS` は ICU の `ks-level2`、`_CI_AI` は `ks-level1`、`_CS_AS` は `ks-level3` に、.NET がかなの種類と幅を区別しないために足している決まりを加える（`ks-level2-kc-true` では、①と1、²と2が同じになってしまう）、`_BIN2` と `Ordinal` は `C`。列には必ず COLLATE を付ける。
 - 文字数は UTF-16 の数え方にする（絵文字は2）。1文字の途中で切れるときは、PostgreSQL の文字にできないのでエラーにする。
 
 **式**
@@ -285,7 +285,8 @@ ExternalTransferService(Server)
 | `SUM`・`COUNT`・`AVG` | 結果を SQL Server の型へ戻す。整数の平均は `sum/count`、小数の平均は `div` の形 |
 | 日付の足し算 | 9999年を超えないかを補助の関数で確かめる |
 | 大文字・小文字への変換 | `COLLATE "pg_c_utf8"` を使う。ICU は `ß` を `SS` にするので、SQL Server と違う |
-| `LIKE` | `ESCAPE ''` を付ける。`[ ]` を含む形は断る。varchar の値は、後ろの空白を無視する |
+| `LIKE` | 文字の番号で比べる照合順序では、PostgreSQL の LIKE に `ESCAPE ''` を付ける。ほかは補助の関数 `seamless.like_text`。`[ ]` も書ける。varchar の値は、後ろの空白を無視する |
+| `CHARINDEX`、`REPLACE` | 補助の関数。同じ探し方のできない文字（別の文字で付けた濁点、制御文字、ß や ㈱ のように2文字と等しい文字など）が値にあれば、違う答えを返さずエラーで止まる |
 | 今の時刻 | `(SELECT clock_timestamp() AT TIME ZONE '…')` |
 
 **問い合わせ**
@@ -360,11 +361,39 @@ ExternalTransferService(Server)
 - 計算列は `STORED`。今の時刻、日付を文字にする式のように、答えの変わりうる式は PostgreSQL が断るので、表ごと断る。
 - SQL ファイルは `psql -f` で流す。空の DB、版18以上、UTF8 を初めに確かめ、`BEGIN` から `COMMIT` まで1つの取引で行う。1つでも失敗したら何も残らない。
 
-**表ごと断る形**: xml、hierarchyid、geography、geometry、sql_variant、rowversion、datetimeoffset の列。暗号化した列。時制の表。止めると消えるメモリ上の表。動いているトリガー。整数でない番号の列。長さの変わるバイト列の主キーと一意。重なる行を黙って捨てる索引。書けない式の CHECK、既定値、計算列。名前が `pg_` で始まるスキーマ、`information_schema`、`seamless`。
+**表ごと断る形**: hierarchyid、geography、geometry、sql_variant、rowversion、datetimeoffset の列。暗号化した列。時制の表。止めると消えるメモリ上の表。書けない形のトリガー（下の節）。整数でない番号の列。長さの変わるバイト列の主キーと一意。重なる行を黙って捨てる索引。書けない式の CHECK、既定値、計算列。名前が `pg_` で始まるスキーマ、`information_schema`、`seamless`。
 
-**行があると断る値**: 日時の7桁目が0でない（下見で件数まで出す）、番号0の文字、対になっていないサロゲート、列の桁や長さに入らない値。文字の2つは、書いている途中で見つけて止める。
+**行があると断る値**: 宣言（`<?xml …?>`）か改行で始まる xml（PostgreSQL が読むときに先頭を落とす。下見で件数まで出す）、日時の7桁目が0でない（下見で件数まで出す）、番号0の文字、対になっていないサロゲート、列の桁や長さに入らない値、キーの長さが索引の1件の上限（2704バイト）を超える行。文字の2つは、書いている途中で見つけて止める。
 
-**書き出すが、違いを知らせる所**: 独立した番号は、取り込んだときの位置から続ける。今の時刻の既定値は1つの INSERT の中でも行ごとに少しずつ違う。文字の外部キーは後ろの空白の違いも区別する。バイト列には長さの上限が付かない。長すぎるか重なる索引と制約の名前は短くする。列ごとにまとめる索引、全文検索の索引、DB のトリガー、止めてあるトリガーは作らない。行を返す手続きは関数になる。
+**書き出すが、違いを知らせる所**: 独立した番号は、取り込んだときの位置から続ける。今の時刻の既定値は1つの INSERT の中でも行ごとに少しずつ違う。文字の外部キーは後ろの空白の違いも区別する。バイト列には長さの上限が付かない。長すぎるか重なる索引と制約の名前は短くする。索引の1件に入りきらないおそれのある INCLUDE の列は、索引から外す（値と答えは変わらない）。列ごとにまとめる索引、全文検索の索引、DB のトリガー、止めてあるトリガーは作らない。行を返す手続きは関数になる。
+
+**LIKE と文字の検索**（`PostgreSqlSupport.Texts.cs`）
+
+- C# は1文字ずつ比べ、PostgreSQL は文字の並びどうしを比べる。英数字、かな、漢字、絵文字などのふつうの文字では答えが同じなので、PostgreSQL の LIKE をそのまま使う。
+- ほかの文字があれば、`like_text` が C# と同じ手順で1文字ずつ比べる。前の文字に付く濁点などの範囲は、C# の数え方（`StringInfo`）から作る。
+- 「ー」「ゝ」は、日本語の照合順序では前の文字で値が変わる。検索と置き換えでは、前の文字と合わせた値で比べる。
+- 照合順序10種類と文字14組の乱数で、約9万3千件の答えが C# と同じことを確かめた（`PostgreSqlSupportFunctions.SearchesGiveTheAnswersOfCSharp`）。同じにできない文字では、エラーで止まる。
+
+**xml の列**
+
+- PostgreSQL の xml は、入れた文字を1文字も変えずに返す。変わるのは、先頭の宣言と先頭の改行だけなので、その行だけを断る。
+- 根が1つの決まり（DOCUMENT）は `CHECK (列 IS DOCUMENT)` にする。中身の形の決まり（XML スキーマ）は、確かめる物が PostgreSQL に無いので、違いとして知らせる。
+- xml の索引は作らず、違いとして知らせる。答えは変わらない。
+- ビューでは、列をそのまま返す形だけを書ける。比べる、重複を除く、ほかの型から変える、中の値を取り出す形は断る。
+- 取り込みでは、DTD のある値を断る。
+
+**トリガー**（`PostgreSqlWriter.Triggers.cs`）
+
+- 公開した C# の宣言（`SqlServerTriggerProgram`）から、PL/pgSQL の関数と、文ごとに1回動くトリガーを書く。書いた行は `REFERENCING` の `inserted` と `deleted` で読む。これは操作が1つのトリガーでしか使えないので、操作ごとに分ける。
+- 0行の書き込みでも動く。複数のトリガーは、PostgreSQL では名前の順に動く。元の順と違うときは、`trigger_0001` のような名前にして順を守る。
+- 自分が直接起こしたトリガーだけは動かさない（SQL Server の既定と同じ）。関数に付けた設定 `seamless_trigger.running` を `WHEN` で見る。
+- `UPDATE(列)` は、値が変わったかではなく、文に書かれた列かを答える。`AFTER UPDATE OF 列` のトリガーを直前に動かし、印を渡す。
+- 失敗と、RAISERROR の後の ROLLBACK は、`RAISE EXCEPTION` にする。書き込みは全部取り消される。
+- 必ず取り消す `INSTEAD OF DELETE` は、行ごとの `BEFORE DELETE` にする。
+- 知らせる違い `POSTGRESQL_TRIGGER_ERROR_LOG`: 失敗を記録する手続き（uspLogError など）を呼ぶトリガー。PostgreSQL は、取り消した後に記録の行だけを残せない。
+- 断る形: xml を書き換える文、どの行の値になるかが決まらない UPDATE、一意の列を行ごとに変える UPDATE、番号や計算列への書き込み、書き出さない表を使う文、計算列の `UPDATE()`、ほかの `INSTEAD OF`、SeamlessDB の中でも動かせない形。
+- トリガーのある表へ TRY の中で書き込み、CATCH の最初で取り消さない手続きは断る。SQL Server は取引の全体を取り消し、PostgreSQL は TRY の中だけを取り消すため。
+- 確かめ方: 同じ書き込みを、公開した DB と実物の PostgreSQL 18.7 の両方で順に流し、1つごとに全部の表の中身とエラーの文を比べた（`Tests/Management.Tests/ExternalPostgreSql.cs`）。AdventureWorks の本物のトリガーは、本文がクラウドに無いため、似た形を自作して確かめた。
 
 **確かめたこと**（`PostgreSqlExports.cs` と `Tests/Management.Tests/ExternalPostgreSql.cs`）
 
@@ -438,7 +467,7 @@ ExternalTransferService(Server)
 
 - スキーマ `public` のように、C# の予約語と同じ名前の DB・スキーマ・表も取り込める。`ImportedTableRules.DatabasesNamedLikeKeywordsWork` が、取り込み、SQL、書き出す定義までを確かめる。PostgreSQL 18.7 の実物でも、`public.class`（列 `namespace`、外部キー付き）を取り込み、新しい DB へ書き出して、行と外部キーが同じことを確かめた（`ExternalPostgreSql.TablesComeInAndGoOutAgain`）。
 
-**まだできないこと**: CHECK、計算列、式や条件の付いた索引、ビュー、関数、手続き。どれも SQL を読む部品（B5・B6）が要る。それまで、ビュー、関数、手続きは、目録を読む所で理由を付けて外し、表だけを取り込む。
+**まだできないこと**: 手続きの公開（下の B6 の「残ること」）。式の索引と、一部の行だけの索引は、受け皿が無いので取り込まない。
 
 #### B4 の要点
 
@@ -449,6 +478,29 @@ ExternalTransferService(Server)
 - 無限大の日付は、読む SQL の側で `isfinite` を調べて止める。NaN、紀元前、24:00:00 も同じ場所で止める。
 - 一意の制約に NULL を許す列があり、`NULLS NOT DISTINCT` でないもの。PostgreSQL は NULL を何個でも許す。SeamlessDB の一意索引は NULL も1つの値として数え、2個目を断る（`InProcessDatabaseAdapter.EqualityIndexes.cs:173`、`:252`）。行が入らなくなるので、この制約は取り込まずに知らせる。
 - 大文字と小文字だけが違う名前が同じスキーマにあれば断る。
+
+#### B5 でできたこと（2026-12-25）
+
+- **方針**: 答えが同じになる所は、普通の C# の式にする。違う所だけ、`PostgreSqlFunctions` の小さな関数を呼ぶ（割り算の桁、四捨五入、浮動小数の丸め、文字の数え方、日付の切り捨てなど）。
+- **ビュー**: 結合（FULL と LATERAL を除く）、WHERE、GROUP BY、HAVING、DISTINCT、UNION、INTERSECT、EXCEPT、副問い合わせ、WITH、ORDER BY と LIMIT、CASE、COALESCE、3値の論理、集約（count、sum、avg、min、max、bool_and、bool_or、FILTER、DISTINCT）を訳す。
+- **関数**: LANGUAGE sql で、中身が1つの SELECT か式の物。1つの値を返す物と、行を返す物の両方。スキーマの付いていない名前は、関数の `SET search_path` か、元の DB の設定の順で探す。取り込まない物と同じ名前があって取り違えるおそれがあれば断る。
+- **CHECK**: 列と定数の比較、AND、OR、NOT、IS NULL、IN、BETWEEN、LIKE。C# が行を書くときに確かめられる形だけを取り込む。
+- **計算列**: 整数と numeric の足し算・引き算・掛け算、NULL にならない文字の連結、`IS NOT NULL`。読めない式があれば、表ごと外す。
+- **今の日時の既定値**: `now()` などを取り込む。元は取引の始まり、取り込んだ後は文の始まりの時刻なので、違いを知らせる。
+- **断る形**: FULL JOIN、LATERAL、窓関数、DISTINCT ON、再帰の WITH、FROM の中の関数、VALUES、配列、interval、string_agg、今の日時、upper と lower、ILIKE、正規表現、to_char、文字の大小（COLLATE "C" が無いもの）、OFFSET、並べ替えの無い LIMIT、GROUPING SETS、桁の決まらない numeric の割り算、日時から文字への変換。どれも理由を出す。
+- **確かめたこと**: 版18.7 の実物で、ビュー52個、乱数で作った1500行の計算、CHECK 31種と計算列9種の400行、関数の呼び出し31通りの答えを比べて、すべて同じ。取り込んだ物を PostgreSQL へ書き戻す往復も確かめた。
+- **残ること**: `PostgreSqlFunctions` を使うビューと関数は、SQL へ書き戻せない（C# から SQL の演算への対応が、共通の `NativeDatabaseCompiler.StatementProcedures.cs` にあるため）。書き出しの下見が、名前と理由を出して断る。
+
+#### B6 の作り（PL/pgSQL の関数を実装済み。手続きは訳せるが、公開は共通の部分を待つ。2026-12-25）
+
+- **部品**: `PlpgsqlSyntax`（本体の読み取り。中の SQL は `pgsqlparser` で読む）、`PlpgsqlTranslator`（文を C# の文にする）、`PlpgsqlFunctions`（C# の文だけでは同じ動きにならない所）。
+- **関数**: 宣言、代入、IF、CASE、LOOP、WHILE、FOR（整数と問い合わせ）、EXIT、CONTINUE、RETURN、RETURN NEXT、RETURN QUERY、PERFORM、SELECT INTO（STRICT も）、record と行の型、RAISE EXCEPTION、FOUND、GET DIAGNOSTICS の ROW_COUNT。
+- **手続き**: 上に加えて INSERT、UPDATE、DELETE、番号の列の RETURNING、CALL、OUT と INOUT、RAISE NOTICE、EXCEPTION、COMMIT、ROLLBACK。LANGUAGE sql の手続きも訳す。全体を1つの取引にし、エラーなら何も残さない。EXCEPTION の区間は、書き込みがあるときだけ保存点を使う。
+- **断る形**: EXECUTE、カーソル、配列、ASSERT、FOREACH、SQLERRM と SQLSTATE、RAISE の USING と条件名、関数の中の書き込みと NOTICE、トリガー関数、SECURITY DEFINER の手続き、繰り返しの中の書き込みのある EXCEPTION、EXCEPTION の区間の中の CALL・COMMIT・ROLLBACK、ON CONFLICT、UPDATE の FROM と RETURNING、DELETE の USING と RETURNING、一意のキーを行の値から変える UPDATE、番号の列・計算列・ビューへの書き込み、取り込めなかったトリガー・規則・既定値のある表への書き込み、CALL の引数の省略と名前付き、COMMIT か今の日時を含む手続きの CALL。どれも理由と場所（行と文字目）を出す。
+- **小数の桁**: 桁の違う numeric を CASE や COALESCE で混ぜると、PostgreSQL は値ごとに桁を残す。`coalesce(price,0)` は `0` と `1.50` になりうる。文字にする所と、答えの桁が変わりうる割り算で断る。
+- **公開の時の検査（SDB010）**: DB を読む途中の行は、許された部品にしか渡せない。`PlpgsqlFunctions` へは、`ToArray` で読み終えた行を渡す。ビュー、関数、手続きの比較の試験は、公開の時と同じ検査も通す。
+- **確かめたこと**: 版18.7 の実物で、関数31個の約70通りの呼び出しと、手続き21個の約50回の呼び出しの答えが同じ。手続きは、OUT の値、通知、エラー、呼び出しごとの4つの表の中身を、取引の2つの方式の両方で比べた。ビューと関数のある DB を管理画面と同じ口から公開し、動かした答えも比べた。
+- **残ること**: 手続きの公開。`AuthorProcedure.BindImported` が、手続きの定義の文を SQL Server の構文としてだけ読むため、PostgreSQL の手続きが1つでもあると DB の全体の公開が失敗する。そのため今は、`PostgreSqlViewTranslator.TranslatesProcedures` を偽にして、手続きだけを理由付きで外す。共通の部分が、SQL Server のほかの製品の手続きを目録の引数で確かめるようになれば、この切り替えを消す。手続きの中から取り込んだ関数を呼ぶ形も、手続き用の目録に関数が入っていないので断る。
 
 #### B5・B6 の要点
 
@@ -528,7 +580,7 @@ ExternalTransferService(Server)
 
 ## 8. 許可が要る点
 
-1. **pgsqlparser 2.1.0 と、それが要る版の Google.Protobuf の取得。** 無ければ A7、B5、B6 が止まる。B1〜B4 は進む。どちらも nuget.org にある。pgsqlparser 2.1.0 は約9.5MB、MIT。Google.Protobuf は 3.36.2 が要り、約0.7MB、BSD-3-Clause（2026-12-24 に公開の説明で確かめた。まだ取得していない）。
+1. **pgsqlparser 2.1.0 と、それが要る版の Google.Protobuf の取得。** 2026-12-25 に許可が出て、取得した。どちらも nuget.org にある。pgsqlparser 2.1.0 は約9.5MB、MIT。Google.Protobuf は 3.36.2 が要り、約0.7MB、BSD-3-Clause（2026-12-24 に公開の説明で確かめた）。
 2. **試験用の PostgreSQL。** どちらかが要る。
    - 利用者が環境変数 `SEAMLESS_POSTGRESQL_TEST_CONNECTION` に、捨ててよい DB への接続を入れる。
    - 手元の `C:\Program Files\PostgreSQL\19\bin\` の部品で、`F:\Seamless\` の下に使い捨ての PostgreSQL を作る。別のポート、localhost だけ。終わったら自分が起動した分だけ止めて消す。
