@@ -1,3 +1,4 @@
+using System.Collections.Immutable;
 using Seamless.Database.Compilation;
 using Seamless.Database.Rdbms;
 using Xunit.Abstractions;
@@ -64,7 +65,29 @@ public sealed class MySqlProcedures(ITestOutputHelper output){
             (Procedure("Copied",[],new NativeProcedureInsertRows("dbo","Journal",["Id","WorkId","Memo"],[],
                 new(new(database.Tables[0],[]),[Add(Column("Id"),Constant(10)),Column("Id"),Column("Code"),Column("Stock")]){Order=[new(3,true)],Top=2})),null,"戻り値 0|Journal 3"),
             (Procedure("SelfCopied",[],new NativeProcedureInsertRows("dbo","Work",["Id","Code","Stock"],[],new(new(database.Tables[0],[]),[Add(Column("Id"),Constant(10)),Constant("a"),Column("Stock")]))),null,"戻り値 0|Work 6"),
-            (Procedure("Missing",[Input("code","nvarchar(30)")],Write(code)),new(){["code"]=null},"エラー notNull")
+            (Procedure("Missing",[Input("code","nvarchar(30)")],Write(code)),new(){["code"]=null},"エラー notNull"),
+            // 手続きの中だけの表の NULL は、一意の列でも1つの値。後ろの空白だけが違う文字も同じ。
+            (Procedure("NullTwice",[],Work("#t","Id"),Fill("#t",Constant(null)),Fill("#t",Constant(null))),null,"エラー duplicate"),
+            (Procedure("SpaceTwice",[],new NativeProcedureWorkTable("#t",[new("Code","nvarchar(5)",true,CrossProductServer.Collation)],[new(["Code"])],[]),FillText("a"),FillText("A  ")),null,"エラー duplicate"),
+            // 自分を読みながら自分へ足す。足す前の行だけを読む。
+            (Procedure("SelfFilled",[],Work("#t"),Fill("#t",Constant(1),Constant(2)),
+                new NativeProcedureLocal(new NativeProcedureInsertRows("","#t",["Id"],[],WorkRows("#t",Add(Column("Id"),Constant(5))))),ReturnWork("#t")),null,"行 '1'|行 '2'|行 '6'|行 '7'"),
+            // 取り消すと、一時表の行も戻る。
+            (Procedure("WorkUndone",[],Work("#t"),Fill("#t",Constant(1)),begin,Fill("#t",Constant(2)),rollback,ReturnWork("#t")),null,"行 '1'"),
+            (Procedure("WorkCaught",[],Work("@t","Id"),new NativeProcedureCatch([Fill("@t",Constant(1)),Fill("@t",Constant(1))],[]),ReturnWork("@t")),null,"行 '1'"),
+            // カーソルは、終わった後も最後の行の値が残る。行が無ければ、変数は変わらない。
+            (Procedure("Fetched",[],[declareN,Declare("x"),Set("n",Constant(0)),..Cursor("c",Rows([Column("Id")]),"x",[Set("n",Add(n,x))]),Set("n",Add(n,Constant(0))),Result(n,x)]),null,"行 '6'|'3'"),
+            (Procedure("FetchedNone",[],[Declare("x"),Set("x",Constant(8)),..Cursor("c",Rows([Column("Id")]) with{Source=new(database.Tables[0],[new NativeFilter(Compare(">",Column("Id"),Constant(90)))])},"x",[]),Result(x)]),null,"行 '8'"),
+            // 自分自身を使う WITH。上限の数だけ段を重ねた行までは返し、超えたら失敗する。0 は上限が無いこと。
+            (Procedure("Counted",[],Counted(6,5)),null,"行 '6'"),
+            (Procedure("CountedOver",[],Counted(7,5)),null,"エラー recursionLimit"),
+            (Procedure("CountedLong",[],Counted(5000,0)),null,"行 '5000'"),
+            (Procedure("CountedInto",[],new NativeProcedureInsertRows("dbo","Work",["Id","Code","Stock"],[],new(Counting(8,8,Step(8)),[Add(Column("N"),Constant(10)),Constant("a"),Column("N")]))),null,"戻り値 0|Work 11"),
+            (Procedure("CountedOverInto",[],new NativeProcedureInsertRows("dbo","Work",["Id","Code","Stock"],[],new(Counting(8,6,Step(8)),[Add(Column("N"),Constant(10)),Constant("a"),Column("N")]))),null,"エラー recursionLimit"),
+            // 始まりの値が整数でも、次の段の小数は丸めない。
+            (Procedure("CountedHalf",[],new NativeProcedureResult(new(Halves(),[Column("N")]){Order=[new(0,false)],Top=2},[new("N","decimal(9,2)")])),null,"行 '1'|行 '1.5'"),
+            // 一時表を、同じ条件や、同じ文の副問い合わせで何度も読む。
+            (Procedure("ReadTwice",[],Work("#t"),Fill("#t",Constant(1),Constant(4)),new NativeScalarIf(Compare(">",Largest("#t"),Add(Largest("#t"),Constant(-1))),[new NativeProcedureLocal(new NativeProcedureDelete("","#t",Compare("==",Column("Id"),Largest("#t"))))],[]),ReturnWork("#t")),null,"行 '1'")
         ];
         await using var server=await this.Create([..items.Select(static item=>item.Definition)]);
         Assert.Empty(server.Failures);
@@ -107,6 +130,33 @@ public sealed class MySqlProcedures(ITestOutputHelper output){
         }
     }
 
+    /// <summary>手続きの中だけの表は、途中で終わっても、失敗しても、接続に残らないこと。前に残った物があっても、空の表から始まること。</summary>
+    [MySqlFact,Trait("Category","LiveMySql")]
+    public async Task WorkTablesAreRemovedFromTheConnection(){
+        var leave=new NativeScalarIf(Compare("==",id,Constant(1)),[new NativeProcedureExit(Constant(4))],[]);
+        var fail=new NativeScalarIf(Compare("==",id,Constant(2)),[Throw("a")],[]);
+        await using var server=await this.Create([Procedure("Leaves",[Input("id","int")],Work("#t"),begin,Fill("#t",Constant(1)),fail,commit,leave,ReturnWork("#t"))]);
+        Assert.Empty(server.Failures);
+        await using var connection=server.Connect();
+        await connection.OpenAsync();
+        // 呼び出しを途中で止められて、表が残っていた形。
+        await Execute("CREATE TEMPORARY TABLE `Leaves#t`(Id int)");
+        await Execute("INSERT INTO `Leaves#t` VALUES(9),(9)");
+        foreach(var (argument,error) in new[]{(1,null),(2,"45000"),(0,null),(0,(string?)null)}){
+            var failure=await Record.ExceptionAsync(()=>Execute("CALL Leaves("+argument+",@status)"));
+            Assert.Equal(error,(failure as MySqlConnector.MySqlException)?.SqlState);
+            Assert.Equal("42S02",(await Assert.ThrowsAsync<MySqlConnector.MySqlException>(()=>Execute("SELECT * FROM `Leaves#t`"))).SqlState);
+            Assert.Equal(0L,await Execute("SELECT COUNT(*) FROM performance_schema.events_transactions_current WHERE THREAD_ID=PS_CURRENT_THREAD_ID() AND STATE='ACTIVE' AND AUTOCOMMIT='NO'"));
+        }
+        Assert.Equal(1,await Execute("CALL Leaves(0,@status)"));
+
+        async Task<object?> Execute(string sql){
+            await using var command=connection.CreateCommand();
+            command.CommandText=sql;
+            return await command.ExecuteScalarAsync();
+        }
+    }
+
     // ---- 断る形 ----
     /// <summary>失敗したときに残る行や、返す結果が違ってしまう形を、理由を付けて断ること。MySQL は要らない。</summary>
     [Fact,Trait("Category","Unit")]
@@ -134,6 +184,13 @@ public sealed class MySqlProcedures(ITestOutputHelper output){
             ("一意の列",[Update("Id",Add(Column("Id"),Constant(1)))]),
             ("互いに相手の列",[new NativeProcedureUpdate("dbo","Work",["Stock","Other"],[Column("Other"),Column("Stock")],null)]),
             ("同じ文の副問い合わせ",[new NativeProcedureDelete("dbo","Work",Compare("==",Column("Id"),new NativeScalarQuery(new(database.Tables[0],[new NativeSelect([new("Id",Column("Id"))]),new NativeLimit(Constant(1),false,[])]))))]),
+            ("表変数へ書く",[Work("@t"),begin,Fill("@t",Constant(1)),rollback]),
+            ("表変数へ書く",[Work("@t"),new NativeProcedureCatch([begin,Fill("@t",Constant(1)),commit],[rollback])]),
+            ("2回以上読む",[Work("#t"),new NativeProcedureWhile(new NativeLocalExpression(Compare(">",Largest("#t"),Largest("#t"))),[Fill("#t",Constant(1))])]),
+            ("64 文字を超えます",[Work("#"+new string('t',60))]),
+            ("型が、始まりの行と次の段の行とで違います",[new NativeProcedureResult(new(Counting(3,5,new(null,[new NativeSelect([new("N",new NativeSqlConversion("bigint",Column("N")))])]){RecursiveSourceColumns=["N"]}),[Column("N")]),[new("N","int")])]),
+            ("前の段の行をまとめたり",[new NativeProcedureResult(new(Counting(3,5,new(null,[new NativeLimit(Constant(1),false,[])]){RecursiveSourceColumns=["N"]}),[Column("N")]),[new("N","int")])]),
+            ("繰り返しの中の取引で作る",[declareN,begin,new NativeProcedureWhile(Compare("==",n,Constant(1)),[Work("#t")]),commit]),
             ("この文は",[new NativeProcedureRaise(Constant("a"),Constant(16),Constant(1),[])]),
             ("この文は",[new NativeProcedureCall("dbo","AddWork",[],null)])
         ];
@@ -161,6 +218,23 @@ public sealed class MySqlProcedures(ITestOutputHelper output){
         new("Work",["Id"],[new("Id","int","int",false),new("Code","string","nvarchar(10)",false),new("Stock","int","int",false),new("Other","int","int",true)],[["1","one","10",null],["2","two","5",null],["3","three","0",null]]),
         new("Journal",["Id"],[new("Id","int","int",false),new("WorkId","int","int",false),new("Memo","string","nvarchar(20)",false)],[["1","1","m"]])
     ];
+    private static NativeProcedureWorkTable Work(string name,params string[] unique)=>new(name,[new("Id","int",true,null)],[..unique.Select(static column=>new NativeProcedureWorkKey([column]))],[]);
+    private static NativeProcedureLocal Fill(string name,params NativeExpression[] values)=>new(new NativeProcedureInsertRows("",name,["Id"],[..values.Select(static value=>new NativeProcedureValues([value]))],null));
+    private static NativeProcedureLocal FillText(string value)=>new(new NativeProcedureInsertRows("","#t",["Code"],[new([Constant(value)])],null));
+    private static NativeProcedureRows WorkRows(string name,NativeExpression value)=>new(new(new("",name,name,[new("Id","System.Int32",true)],[]),[]),[value]);
+    private static NativeProcedureLocal ReturnWork(string name)=>new(new NativeProcedureResult(WorkRows(name,Column("Id")) with{Order=[new(0,false)]},[new("Id","int")]));
+    private static NativeScalarQuery Largest(string name)=>new(new(new("",name,name,[new("Id","System.Int32",true)],[]),[new NativeAggregate("SqlMax",Column("Id"))]));
+    // 1からの番号を、自分自身を使う WITH で作る。
+    private static NativeQuery Step(int last)=>new(null,[new NativeFilter(Compare("<",Column("N"),Constant(last))),new NativeSelect([new("N",Add(Column("N"),Constant(1)))])]){RecursiveSourceColumns=["N"]};
+    private static NativeQuery Counting(int last,int limit,NativeQuery step)=>new(null,[]){RecursiveSourceColumns=["N"],RecursiveCte=new(new(null,[new NativeSelect([new("N",Constant(1))])]){Singleton=0},step,["N"],limit)};
+    private static NativeQuery Halves(){
+        static NativeExpression number(NativeExpression value)=>new NativeSqlConversion("decimal(9,2)",value);
+        return new(null,[]){RecursiveSourceColumns=["N"],RecursiveCte=new(new(null,[new NativeSelect([new("N",number(Constant(1)))])]){Singleton=0},
+            new(null,[new NativeFilter(Compare("<",Column("N"),Constant(3))),new NativeSelect([new("N",number(Add(Column("N"),Constant(0.5m))))])]){RecursiveSourceColumns=["N"]},["N"],100)};
+    }
+    private static NativeProcedureResult Counted(int last,int limit)=>new(new(Counting(last,limit,Step(last)),[Column("N")]){Order=[new(0,true)],Top=1},[new("N","int")]);
+    private static NativeScalarStatement[] Cursor(string name,NativeProcedureRows rows,string target,ImmutableArray<NativeScalarStatement> body)=>
+        [new NativeProcedureCursorOpen(name,rows,1,false),new NativeProcedureWhile(Compare("==",Constant(1),Constant(1)),[new NativeProcedureCursorFetch(name,[target]),..body]),new NativeProcedureCursorClose(name)];
     private async Task<MySqlServer> Create(NativeQueryDefinition[] procedures){
         (string Name,string[] Statements)[] written=[..procedures.Select(static procedure=>(procedure.Name,Written(procedure)))];
         foreach(var item in written){output.WriteLine(string.Join("\n",item.Statements));}

@@ -30,6 +30,10 @@ public sealed class QueryResult{
     internal QueryResult WithGroupBy((int Offset,int Length)[] nodes){this.GroupByNodes=nodes;return this;}
     internal SqlCommandKind? StatementKind{get;init;}
     internal Query.SqlQueryException? StatementError{get;init;}
+    /// <summary>行数の知らせを抑えた結果。</summary>
+    internal QueryResult WithoutRowCount()=>this.SuppressRowCountNotification||this.Information is not null||this.StatementError is not null?this:new(this.Columns,this.Rows,this.RowsAffected){
+        StatementKind=this.StatementKind,GroupByNodes=this.GroupByNodes,SuppressRowCountNotification=true
+    };
     internal QueryResult WithRows(IEnumerable<object?[]> rows,int? rowsAffected=null,SqlCommandKind? statementKind=null)=>
         this.Information is not null||this.StatementError is not null?this:new(this.Columns,rows,rowsAffected??this.RowsAffected){
             StatementKind=statementKind??this.StatementKind,

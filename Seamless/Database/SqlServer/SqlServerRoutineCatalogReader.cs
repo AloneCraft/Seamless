@@ -18,7 +18,7 @@ internal static class SqlServerRoutineCatalogReader {
         SELECT parameter_definition.object_id,parameter_definition.parameter_id,parameter_definition.name,
             COALESCE(system_type.name,declared_type.name),parameter_definition.max_length,
             parameter_definition.precision,parameter_definition.scale,parameter_definition.is_output,
-            parameter_definition.is_nullable,declared_type.is_table_type
+            parameter_definition.is_nullable,declared_type.is_table_type,SCHEMA_NAME(declared_type.schema_id)
         FROM sys.parameters AS parameter_definition
         INNER JOIN sys.objects AS routine_definition ON routine_definition.object_id=parameter_definition.object_id
         INNER JOIN sys.types AS declared_type ON declared_type.user_type_id=parameter_definition.user_type_id
@@ -78,7 +78,7 @@ internal static class SqlServerRoutineCatalogReader {
                     routine.ReturnType=type;
                 } else {
                     routine.Parameters.Add(new(parameterId,reader.IsDBNull(2)?$"parameter{parameterId}":reader.GetString(2),
-                        type,reader.GetBoolean(7),isTableValued));
+                        type,reader.GetBoolean(7),isTableValued){TableType=isTableValued?new(reader.GetString(10),reader.GetString(3)):null});
                 }
             }
         }

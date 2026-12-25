@@ -127,16 +127,152 @@ public sealed class CrossProductAnswers(ITestOutputHelper output){
         var tables=CrossProductFiles.Tables();
         await using var original=await CrossProductServer.CreateAsync(tables,[source.Sql]);
         Assert.Null(Assert.Single(await original.AskAsync(source)).Answer.Error);
-        var catalog=await new SqlServerCatalogReader(original.ConnectionString).ReadForTransferAsync();
-        var generated=CSharpDatabaseGenerator.GenerateManagedImport(catalog with{Name=CrossProductFiles.DatabaseName},new ViewImportOptions(new SqlServerViewTranslator()){PreserveDuplicateRows=true});
-        var problems=new List<string>();
-        var restored=Restore(generated.Files.Select(static file=>(Path.GetFileName(file.RelativePath),file.Content)),tables,[],[source.Name],problems);
-        Assert.Empty(problems);
-        await using var server=await CrossProductServer.CreateAsync(tables,restored.Select(static item=>item.Sql));
+        await using var server=await CrossProductServer.CreateAsync(tables,(await ReturnAsync(original,tables,[source])).Select(static item=>item.Sql));
         var answer=Assert.Single(await server.AskAsync(source)).Answer;
         Assert.Equal("manyRows",answer.Error?.Kind);
         // 4番目の列が Stock。
         Assert.Equal(tables.Single(static table=>table.Name=="Work").Rows.Select(static row=>row[3]),answer.Tables!["Work"].Select(static row=>row[3]));
+    }
+
+    /// <summary>本物の表への SET IDENTITY_INSERT を、C# を通して T-SQL へ戻しても、番号とエラーが同じになること。</summary>
+    /// <remarks>番号の列を持つ表は、ほかの製品の試験も使う共通の表に無い。番号の続きは DB に残るので、手続きごとに別の表を使う。</remarks>
+    [SqlServerFact,Trait("Category","LiveSqlServer")]
+    public async Task TableNumbersAreTheSameAfterReturning(){
+        CrossTable[] tables=[..CrossProductFiles.Tables(),..new[]{"Numbered","Wrong","First","Second"}.Select(static name=>
+            new CrossTable(name,["Id"],[new("Id","int","int IDENTITY(10,5)"),new("V","int","int")],[]))];
+        CrossSource[] sources=[
+            new("WriteNumbers","","procedure","",
+                """
+                CREATE PROCEDURE dbo.WriteNumbers AS
+                BEGIN
+                    SET NOCOUNT ON;
+                    DECLARE @a int,@b int,@c int;
+                    SET IDENTITY_INSERT dbo.Numbered ON;
+                    INSERT dbo.Numbered(Id,V) VALUES(3,1);
+                    SET @a=SCOPE_IDENTITY();
+                    SET IDENTITY_INSERT dbo.Numbered OFF;
+                    INSERT dbo.Numbered(V) VALUES(2);
+                    SET @b=SCOPE_IDENTITY();
+                    SET IDENTITY_INSERT Numbered ON;
+                    INSERT dbo.Numbered(Id,V) SELECT Id+100,Id FROM dbo.Orders WHERE Id<3;
+                    SET @c=@@IDENTITY;
+                    SET IDENTITY_INSERT dbo.Numbered OFF;
+                    INSERT dbo.Numbered(V) VALUES(5);
+                    SELECT @a AS A,@b AS B,@c AS C,Id,V FROM dbo.Numbered;
+                END
+                """,false,null,[[]]),
+            new("WriteWrongNumbers","","procedure","",
+                """
+                CREATE PROCEDURE dbo.WriteWrongNumbers AS
+                BEGIN
+                    SET NOCOUNT ON;
+                    DECLARE @a int,@b int;
+                    BEGIN TRY INSERT dbo.Wrong(Id,V) VALUES(3,1); END TRY BEGIN CATCH SET @a=ERROR_NUMBER(); END CATCH
+                    SET IDENTITY_INSERT dbo.Wrong ON;
+                    BEGIN TRY INSERT dbo.Wrong(V) VALUES(1); END TRY BEGIN CATCH SET @b=ERROR_NUMBER(); END CATCH
+                    SET IDENTITY_INSERT dbo.Wrong OFF;
+                    SELECT @a AS A,@b AS B,(SELECT COUNT(*) FROM dbo.Wrong) AS N;
+                END
+                """,false,null,[[]]),
+            new("AllowTwoTables","","procedure","",
+                "CREATE PROCEDURE dbo.AllowTwoTables AS BEGIN SET NOCOUNT ON; SET IDENTITY_INSERT dbo.First ON; SET IDENTITY_INSERT dbo.Second ON; END",false,null,[[]])];
+        await this.CompareReturned(tables,[],sources);
+    }
+
+    /// <summary>順序から番号を出す NEXT VALUE FOR を、C# を通して T-SQL へ戻しても、番号とエラーが同じになること。</summary>
+    [SqlServerFact,Trait("Category","LiveSqlServer")]
+    public async Task SequencesAreTheSameAfterReturning(){
+        string[] sequences=["CREATE SEQUENCE dbo.Fives AS int START WITH 10 INCREMENT BY 5","CREATE SEQUENCE dbo.Plain START WITH 1",
+            "CREATE SEQUENCE dbo.Exact AS decimal(5,0) START WITH 7","CREATE SEQUENCE dbo.Short AS tinyint START WITH 254 NO CACHE"];
+        await this.CompareReturned(CrossProductFiles.Tables(),sequences,[
+            new("NumbersInVariables","","procedure","",
+                """
+                CREATE PROCEDURE dbo.NumbersInVariables AS
+                BEGIN
+                    SET NOCOUNT ON;
+                    DECLARE @a int=NEXT VALUE FOR dbo.Fives,@b varchar(9),@c int,@d bigint,@e datetime2(0);
+                    SET @b=NEXT VALUE FOR Fives;
+                    SELECT @c=NEXT VALUE FOR dbo.Fives,@d=1+NEXT VALUE FOR dbo.Plain;
+                    SET @a+=NEXT VALUE FOR dbo.Fives;
+                    BEGIN TRANSACTION;
+                    SET @e=DATEADD(day,NEXT VALUE FOR dbo.Fives,'2000-01-01');
+                    ROLLBACK;
+                    SELECT @a AS A,@b AS B,@c AS C,@d AS D,@e AS E;
+                END
+                """,false,null,[[]]),
+            new("NumbersInResults","","procedure","",
+                """
+                CREATE PROCEDURE dbo.NumbersInResults AS
+                BEGIN
+                    SET NOCOUNT ON;
+                    SELECT NEXT VALUE FOR dbo.Fives AS N,NEXT VALUE FOR dbo.Plain AS P,1+NEXT VALUE FOR dbo.Exact AS E;
+                    SELECT NEXT VALUE FOR dbo.Plain AS N FROM dbo.Orders WHERE Id<4;
+                    SELECT CONCAT('N',NEXT VALUE FOR dbo.Fives) AS N,COUNT(*) AS C FROM dbo.Orders;
+                END
+                """,false,null,[[]]),
+            new("NumbersInRows","","procedure","",
+                """
+                CREATE PROCEDURE dbo.NumbersInRows AS
+                BEGIN
+                    SET NOCOUNT ON;
+                    DECLARE @t TABLE(N int NOT NULL,V int NULL);
+                    INSERT dbo.Journal(Id,WorkId,Note) VALUES(NEXT VALUE FOR dbo.Fives,1,CONCAT('A',NEXT VALUE FOR dbo.Plain)),(NEXT VALUE FOR dbo.Fives,2,NULL);
+                    INSERT @t(N,V) SELECT NEXT VALUE FOR dbo.Fives,NEXT VALUE FOR dbo.Plain FROM dbo.Orders WHERE Id<4;
+                    SELECT NEXT VALUE FOR dbo.Fives AS N INTO #x FROM dbo.Orders WHERE Id<3;
+                    INSERT dbo.Journal(Id,WorkId) SELECT N,1 FROM #x;
+                    UPDATE dbo.Work SET Stock=NEXT VALUE FOR dbo.Fives WHERE Id=2;
+                    UPDATE @t SET V=V+NEXT VALUE FOR dbo.Exact WHERE N>(SELECT MIN(N) FROM @t);
+                    SELECT N,V FROM @t;
+                END
+                """,false,null,[[]]),
+            new("NumbersRunOut","","procedure","",
+                """
+                CREATE PROCEDURE dbo.NumbersRunOut AS
+                BEGIN
+                    SET NOCOUNT ON;
+                    DECLARE @a int,@b int,@c int,@error int;
+                    SET @a=NEXT VALUE FOR dbo.Short;
+                    SET @b=NEXT VALUE FOR dbo.Short;
+                    BEGIN TRY SET @c=NEXT VALUE FOR dbo.Short; END TRY BEGIN CATCH SET @error=ERROR_NUMBER(); END CATCH
+                    SELECT @a AS A,@b AS B,@c AS C,@error AS E;
+                END
+                """,false,null,[[]])]);
+        // 出す番号の数か順番が元と変わりうる形は、理由を出して断る。
+        (string Body,string Reason)[] refused=[
+            ("IF NEXT VALUE FOR dbo.Fives>1 PRINT 'x';","条件の中の NEXT VALUE FOR"),
+            ("SELECT NEXT VALUE FOR dbo.Fives OVER(ORDER BY Id) AS N FROM dbo.Orders;","順番を OVER で決める"),
+            ("DECLARE @a int; SELECT @a=NEXT VALUE FOR dbo.Fives FROM dbo.Orders;","表を読む SELECT で、NEXT VALUE FOR を変数へ入れる"),
+            ("SELECT NEXT VALUE FOR dbo.Fives AS A,NEXT VALUE FOR fives AS B;","同じ順序 dbo.Fives の番号を2回使う")];
+        await using var server=await CrossProductServer.CreateAsync(CrossProductFiles.Tables(),[..sequences,..refused.Select(static (item,index)=>
+            $"CREATE PROCEDURE dbo.Refused{index.ToString(System.Globalization.CultureInfo.InvariantCulture)} AS BEGIN SET NOCOUNT ON; {item.Body} END")]);
+        var issues=(await GenerateAsync(server)).Compatibility;
+        for(var index=0;index<refused.Length;index++){
+            var name="Refused"+index.ToString(System.Globalization.CultureInfo.InvariantCulture);
+            Assert.Contains(refused[index].Reason,string.Join("\n",issues.Where(issue=>issue.Name==name).Select(static issue=>issue.Difference)),StringComparison.Ordinal);
+        }
+    }
+
+    private async Task CompareReturned(CrossTable[] tables,string[] before,CrossSource[] sources){
+        await using var original=await CrossProductServer.CreateAsync(tables,[..before,..sources.Select(static source=>source.Sql)]);
+        var restored=await ReturnAsync(original,tables,sources);
+        foreach(var item in restored){output.WriteLine($"---- {item.Name}\n{item.Sql}");}
+        await using var server=await CrossProductServer.CreateAsync(tables,[..before,..restored.Select(static item=>item.Sql)]);
+        foreach(var source in sources){
+            var expected=Assert.Single(await original.AskAsync(source)).Answer;
+            output.WriteLine($"{source.Name}|{expected.Error?.Kind}|{string.Join(" ",expected.Results?.SelectMany(static result=>result.Rows).Select(static row=>string.Join(",",row))??[])}");
+            Assert.Null(CrossProductFiles.Difference(expected,Assert.Single(await server.AskAsync(source)).Answer));
+        }
+    }
+
+    private static async Task<GeneratedDatabase> GenerateAsync(CrossProductServer server)=>
+        CSharpDatabaseGenerator.GenerateManagedImport(await new SqlServerCatalogReader(server.ConnectionString).ReadForTransferAsync() with{Name=CrossProductFiles.DatabaseName},
+            new ViewImportOptions(new SqlServerViewTranslator()){PreserveDuplicateRows=true});
+    private static async Task<(string Name,string Sql)[]> ReturnAsync(CrossProductServer original,CrossTable[] tables,CrossSource[] procedures){
+        var generated=await GenerateAsync(original);
+        var problems=new List<string>();
+        var restored=Restore(generated.Files.Select(static file=>(Path.GetFileName(file.RelativePath),file.Content)),tables,[],procedures.Select(static source=>source.Name),problems);
+        Assert.Empty(problems);
+        return restored;
     }
 
     private static (string Name,string Sql)[] Restore(IEnumerable<(string Path,string Content)> files,CrossTable[] tables,IEnumerable<string> views,IEnumerable<string> routines,List<string> problems){

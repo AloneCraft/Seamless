@@ -40,6 +40,7 @@ internal sealed partial class MySqlWriter(NativeTypeSource? given=null):SqlWrite
         return "`"+name.Replace("`","``",StringComparison.Ordinal)+"`";
     }
     internal override string Relation(string schema,string name){
+        if(schema.Length==0){return name==recursion?this.RecursiveCteName:this.WorkRelation(name);}
         var full=schema=="dbo"?name:schema+"__"+name;
         return full.StartsWith(MySqlSupport.Prefix,StringComparison.OrdinalIgnoreCase)?throw new NotSupportedException("seamless__ で始まる名前は、補助の関数に使います。 "+full):this.Quote(full);
     }
@@ -183,8 +184,12 @@ internal sealed partial class MySqlWriter(NativeTypeSource? given=null):SqlWrite
             return expression is NativeColumnExpression&&value==text||MySqlSupport.Collation(type.Collation??given?.DefaultCollation??"") is not{} rule?value:value+" COLLATE "+rule;
         }
         // 表や内側の問い合わせの列と、書き出した関数の結果は、もう型が付いている。
+        return expression is NativeColumnExpression or NativeScalarCall?text:Typed(type,text);
+    }
+    /// <summary>文字のほかの値を、その型の列になる形にする。</summary>
+    private static string Typed(SqlTypeDescriptor type,string text){
         var name=Type(type);
-        return expression is NativeColumnExpression or NativeScalarCall?text:type.Name switch{
+        return type.Name switch{
             "bit" or "tinyint" or "smallint" or "int" or "bigint" or "null"=>Checked(type,text),
             "binary" or "varbinary" or "image" or "uniqueidentifier"=>text,
             // 値はもう型の範囲に入っている。
