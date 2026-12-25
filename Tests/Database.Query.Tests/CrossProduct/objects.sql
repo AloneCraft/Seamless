@@ -1199,6 +1199,115 @@ BEGIN
     SELECT No,City,Stock FROM @t;
 END
 GO
+-- @InsertDefaultRow 行を選んで追加
+-- 列を1つも書かない追加。既定値の無い、NULL を許さない列があるので入らない。
+CREATE PROCEDURE dbo.InsertDefaultRow AS
+BEGIN
+    SET NOCOUNT ON;
+    INSERT dbo.Work DEFAULT VALUES;
+END
+GO
+-- @InsertSetsHere 行を選んで追加
+-- 重なりを除いた行を、普通の表へ入れる。列の名前を書かない追加と、自分の行を読む追加を含む。
+CREATE PROCEDURE dbo.InsertSetsHere AS
+BEGIN
+    SET NOCOUNT ON;
+    SET XACT_ABORT ON;
+    DECLARE @a int,@b int,@c int,@d int,@e int;
+    BEGIN TRANSACTION;
+    INSERT INTO dbo.Work(Id,Code,Stock) SELECT DISTINCT CustomerId+20,N'd'+CONVERT(nvarchar(5),CustomerId),0 FROM dbo.Orders WHERE CustomerId IS NOT NULL;
+    SET @a=@@ROWCOUNT;
+    INSERT dbo.Work(Id,Code,Amount,Stock) SELECT Id+30,N'u',Total,1 FROM dbo.Orders WHERE Id=1 UNION SELECT CustomerId+30,N'u',Total,1 FROM dbo.Orders WHERE Id=1;
+    SET @b=@@ROWCOUNT;
+    INSERT dbo.Work(Id,Code,Stock) SELECT q.Id+40,N'i'+CONVERT(nvarchar(5),q.Id),2 FROM (SELECT Id FROM dbo.Customers INTERSECT SELECT CustomerId FROM dbo.Orders) q;
+    SET @c=@@ROWCOUNT;
+    INSERT dbo.Work(Id,Code,Stock) SELECT Id+50,N'e'+CONVERT(nvarchar(5),Id),3 FROM dbo.Customers EXCEPT SELECT CustomerId+50,N'e'+CONVERT(nvarchar(5),CustomerId),3 FROM dbo.Orders;
+    SET @d=@@ROWCOUNT;
+    INSERT dbo.Work SELECT Id+100,Code+N'x',Amount,Stock+1 FROM dbo.Work;
+    SET @e=@@ROWCOUNT;
+    COMMIT;
+    SELECT @a AS A,@b AS B,@c AS C,@d AS D,@e AS E;
+END
+GO
+-- @InsertSorted 行を選んで追加
+-- 並べた先頭だけを入れる。件数は定数と変数。選んでいない列と式でも並べる。
+-- calls: [{"count": "2"}, {"count": "0"}, {"count": "100"}, {"count": null}]
+CREATE PROCEDURE dbo.InsertSorted @count int AS
+BEGIN
+    SET NOCOUNT ON;
+    SET XACT_ABORT ON;
+    DECLARE @a int,@b int;
+    BEGIN TRANSACTION;
+    INSERT dbo.Work SELECT TOP(3) Id+10,N'a'+CONVERT(nvarchar(5),Id),Total,CustomerId FROM dbo.Orders WHERE CustomerId IS NOT NULL ORDER BY Total DESC,Id DESC;
+    SET @a=@@ROWCOUNT;
+    INSERT dbo.Work(Id,Code,Stock) SELECT TOP(@count) Id+20,N'b'+CONVERT(nvarchar(5),Id),1 FROM dbo.Orders ORDER BY LEN(City)+ISNULL(CustomerId,5),Id DESC;
+    SET @b=@@ROWCOUNT;
+    INSERT dbo.Work(Id,Code,Stock) SELECT Id+30,N'c'+CONVERT(nvarchar(5),Id),Total*3 FROM dbo.Orders WHERE Total IS NOT NULL ORDER BY Total*3 DESC;
+    COMMIT;
+    SELECT @a AS A,@b AS B;
+END
+GO
+-- @InsertMixedTypes 行を選んで追加
+-- 型の違う行をつないで入れる。先に共通の型へそろえ、その後で列の型へ変換する。
+-- calls: [{"text": "4"}, {"text": "4.9"}, {"text": "x"}]
+CREATE PROCEDURE dbo.InsertMixedTypes @text nvarchar(10) AS
+BEGIN
+    SET NOCOUNT ON;
+    SET XACT_ABORT ON;
+    BEGIN TRANSACTION;
+    INSERT dbo.Work(Id,Code,Stock) SELECT 10,N'a',@text UNION ALL SELECT 11,N'b',7.8;
+    INSERT dbo.Work(Id,Code,Stock) SELECT 20,N'c',CONVERT(decimal(9,2),1.2) UNION SELECT 21,N'd',CONVERT(decimal(9,2),1.9);
+    COMMIT;
+END
+GO
+-- @InsertAfterDistinct 行を選んで追加
+-- 重なりを除くのは、列の型へ変換する前。変換した後で同じ番号になる行は、主キーの重なりになる。
+CREATE PROCEDURE dbo.InsertAfterDistinct AS
+BEGIN
+    SET NOCOUNT ON;
+    INSERT dbo.Work(Id,Code,Stock) SELECT 10.2,N'a',0 UNION SELECT 10.4,N'b',0;
+END
+GO
+-- @ReturnDistinct 手続き
+-- 重なりを除いた行を、並べて返す。
+-- ordered
+CREATE PROCEDURE dbo.ReturnDistinct AS
+BEGIN
+    SET NOCOUNT ON;
+    SELECT DISTINCT City,CustomerId FROM dbo.Orders ORDER BY CustomerId DESC,City;
+END
+GO
+-- @ReturnUnion 手続き
+-- 2つの問い合わせの行を、重なりを除いてつなぎ、並べて返す。変数の値を含む。
+-- ordered
+CREATE PROCEDURE dbo.ReturnUnion AS
+BEGIN
+    SET NOCOUNT ON;
+    DECLARE @n int;
+    SELECT @n=COUNT(*) FROM dbo.Orders;
+    SELECT Id,Name,@n AS N FROM dbo.Customers UNION SELECT Id,City,@n FROM dbo.Orders ORDER BY Id DESC,Name;
+END
+GO
+-- @ReturnExcept 手続き
+-- 片方にだけある行を、並べて返す。
+-- ordered
+CREATE PROCEDURE dbo.ReturnExcept AS
+BEGIN
+    SET NOCOUNT ON;
+    SELECT Id FROM dbo.Customers EXCEPT SELECT CustomerId FROM dbo.Orders ORDER BY Id DESC;
+END
+GO
+-- @ReturnSorted 手続き
+-- 結果の列に無い式で並べる。並べた最後の値を変数へ入れる。
+-- ordered
+CREATE PROCEDURE dbo.ReturnSorted AS
+BEGIN
+    SET NOCOUNT ON;
+    DECLARE @last nvarchar(20);
+    SELECT @last=City FROM dbo.Orders WHERE City IS NOT NULL ORDER BY Total*Id;
+    SELECT Id,City,@last AS Last FROM dbo.Orders ORDER BY ISNULL(CustomerId,3)*10-Id DESC;
+END
+GO
 -- @UpdateFromJoin 結合した更新
 -- 相手の行の値で直す。相手の無い行は変わらない。
 CREATE PROCEDURE dbo.UpdateFromJoin AS
@@ -1389,6 +1498,64 @@ BEGIN
     SELECT @deepest=MIN(Id) FROM dbo.Customers;
     WITH a AS(SELECT Id,Name,0 AS Depth FROM dbo.Customers WHERE ParentId IS NULL UNION ALL SELECT c.Id,c.Name,a.Depth+1 FROM dbo.Customers c JOIN a ON c.ParentId=a.Id WHERE a.Depth<@deepest)
     SELECT Id,Name,Depth FROM a;
+END
+GO
+-- @WithNamesTwice 名前を付けた問い合わせ
+-- 同じ名前を2回使う。列の名前を付け直す。
+CREATE PROCEDURE dbo.WithNamesTwice AS
+BEGIN
+    SET NOCOUNT ON;
+    WITH c(Customer,Total) AS(SELECT CustomerId,SUM(Total) FROM dbo.Orders WHERE CustomerId IS NOT NULL GROUP BY CustomerId)
+    SELECT a.Customer,a.Total,b.Customer AS Other FROM c a LEFT JOIN c AS b ON b.Total<a.Total;
+END
+GO
+-- @WithNames 名前を付けた問い合わせ
+-- 副問い合わせと、更新・削除の条件で使う。後に書いた名前は見えず、普通の表になる。
+CREATE PROCEDURE dbo.WithNames AS
+BEGIN
+    SET NOCOUNT ON;
+    SET XACT_ABORT ON;
+    DECLARE @a int,@b int,@n int,@m int;
+    BEGIN TRANSACTION;
+    WITH a AS(SELECT Id FROM Customers),Customers AS(SELECT 1 AS Id) SELECT @a=(SELECT COUNT(*) FROM a),@b=Id FROM Customers;
+    WITH t AS(SELECT TOP(2) Id,Total FROM dbo.Orders ORDER BY Total DESC,Id),s AS(SELECT Id FROM t UNION ALL SELECT Id FROM t)
+    SELECT @n=COUNT(*),@m=SUM(Id) FROM s;
+    WITH big AS(SELECT CustomerId FROM dbo.Orders WHERE Total>=100) UPDATE dbo.Work SET Stock=Stock+(SELECT COUNT(*) FROM big) WHERE Id IN(SELECT CustomerId FROM big);
+    WITH Work AS(SELECT 3 AS Id) DELETE dbo.Work WHERE Id IN(SELECT Id FROM Work);
+    COMMIT;
+    SELECT @a AS A,@b AS B,@n AS N,@m AS M;
+END
+GO
+-- @WithRecursionNames 名前を付けた問い合わせ
+-- 自分自身を使う名前と、ほかの名前を並べる。変数に入れる。上限を決める。
+-- ordered
+-- calls: [{"last": "3"}, {"last": "4"}]
+CREATE PROCEDURE dbo.WithRecursionNames @last int AS
+BEGIN
+    SET NOCOUNT ON;
+    DECLARE @sum int=0,@n int;
+    WITH s AS(SELECT 1 AS One),r AS(SELECT One AS Id FROM s UNION ALL SELECT r.Id+s.One FROM r CROSS JOIN s WHERE r.Id<4),t AS(SELECT Id*10 AS Id FROM r)
+    SELECT t.Id,r.Id AS Other FROM t JOIN r ON r.Id*10=t.Id ORDER BY t.Id DESC;
+    WITH r AS(SELECT 1 AS Id UNION ALL SELECT Id+1 FROM r WHERE Id<5) SELECT @sum=@sum+Id FROM r;
+    WITH r AS(SELECT Id,ParentId FROM dbo.Customers WHERE Id=4 UNION ALL SELECT c.Id,c.ParentId FROM dbo.Customers c JOIN r ON c.Id=r.ParentId) SELECT @n=COUNT(*) FROM r;
+    SELECT @sum AS S,@n AS N;
+    WITH r AS(SELECT 1 AS Id UNION ALL SELECT Id+1 FROM r WHERE Id<@last) SELECT Id FROM r OPTION(MAXRECURSION 2);
+END
+GO
+-- @WithRecursionInWhere 名前を付けた問い合わせ
+-- 自分自身を使う名前を、削除の条件で使う。
+CREATE PROCEDURE dbo.WithRecursionInWhere AS
+BEGIN
+    SET NOCOUNT ON;
+    WITH r AS(SELECT 2 AS Id UNION ALL SELECT Id+1 FROM r WHERE Id<9) DELETE dbo.Work WHERE Id IN(SELECT Id FROM r);
+END
+GO
+-- @WithTwoRecursions 名前を付けた問い合わせ
+-- 自分自身を使う名前が2つある。2つ目は、1つ目の行から始める。
+CREATE PROCEDURE dbo.WithTwoRecursions AS
+BEGIN
+    SET NOCOUNT ON;
+    WITH r AS(SELECT 1 AS Id UNION ALL SELECT Id+1 FROM r WHERE Id<3),s AS(SELECT Id FROM r UNION ALL SELECT Id+10 FROM s WHERE Id<20) SELECT Id FROM s;
 END
 GO
 -- @ExplicitNumber 採番

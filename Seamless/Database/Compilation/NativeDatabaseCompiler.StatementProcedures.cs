@@ -204,7 +204,13 @@ public sealed partial class NativeDatabaseCompiler{
                     result.Add(this.Assignment(assignment));
                     return;
                 case ExpressionStatementSyntax{Expression:InvocationExpressionSyntax call} when this.WindowCall(call) is{} window:
-                    if(window.Name!="Complete"){result.Add(this.Operation(call));}
+                    if(window.Name!="Complete"){
+                        var operation=this.Operation(call);
+                        if(operation is NativeProcedureResult{Rows.Source.RecursiveCte:{} written}){result.Add(new NativeProcedureWith(written));}
+                        else if(operation is NativeProcedureAssignment{Rows.Source.RecursiveCte:{} assigned}){result.Add(new NativeProcedureWith(assigned));}
+                        else if(operation is NativeProcedureInsertRows{Rows.Source.RecursiveCte:{} inserted}){result.Add(new NativeProcedureWith(inserted));}
+                        result.Add(operation);
+                    }
                     return;
             }
             throw Unexpected(statement);
@@ -387,6 +393,11 @@ public sealed partial class NativeDatabaseCompiler{
             var columns=Elements(arguments[2].Expression).Select(this.TextOf).ToImmutableArray();
             if(columns.IsEmpty||columns.Any(column=>!table.Columns.Any(item=>item.Name==column))){throw Unexpected(arguments[2]);}
             var source=arguments[3].Expression;
+            // 並べ替えや件数の指定がある行は、結果の列の形で書かれている。
+            if(source is MemberAccessExpressionSyntax{Name.Identifier.ValueText:"Rows",Expression:{} described}&&this.Model(described).GetTypeInfo(described,cancellationToken).Type?.ToDisplayString()=="Seamless.Database.ResultSet"){
+                var (sorted,shown)=this.ResultRows(described);
+                return shown.Length==columns.Length?new(table.Schema,table.Name,columns,[],sorted):throw Unexpected(source);
+            }
             if(source is not CollectionExpressionSyntax){
                 var rows=this.Rows(source);
                 return rows.Items.Length==columns.Length?new(table.Schema,table.Name,columns,[],rows):throw Unexpected(source);
@@ -497,6 +508,7 @@ public sealed partial class NativeDatabaseCompiler{
             var owner=(method.ReducedFrom??method).ContainingType.ToDisplayString();
             var operands=arguments.Select(static argument=>argument.Expression).ToList();
             if(method.ReducedFrom is not null){operands.Insert(0,((MemberAccessExpressionSyntax)call.Expression).Expression);}
+            if(this.RecursiveRows(call,method,this.Rows) is{} recursive){return recursive.Rows with{Source=recursive.Rows.Source with{RecursiveCte=recursive.Definition}};}
             if(owner==EnumerableType&&method.Name=="Concat"&&operands is [var first,var second]){
                 var (left,right)=(Projected(this.Rows(first)),Projected(this.Rows(second)));
                 return Named(left with{Stages=left.Stages.Add(new NativeSetOperation(right,"Concat"))});
@@ -529,6 +541,36 @@ public sealed partial class NativeDatabaseCompiler{
             };
             static NativeProcedureRows Named(NativeQuery query)=>new(query,query.Stages.OfType<NativeSelect>().Last().Columns
                 .Select(static column=>(NativeExpression)new NativeColumnExpression(column.Name)).ToImmutableArray());
+        }
+
+        /// <summary>自分自身を使う WITH(再帰)を読む。その形でなければ null。結果の行は、全部の段の行を見る式として read で読む。</summary>
+        private (T Rows,NativeRecursiveCte Definition)? RecursiveRows<T>(InvocationExpressionSyntax call,IMethodSymbol method,Func<ExpressionSyntax,T> read){
+            if(method.ReducedFrom is not null||method.Name!="Project"||method.ContainingType.ToDisplayString()!=FunctionSpace+"SqlRecursiveCte"
+                ||call.ArgumentList.Arguments is not [var anchor,{Expression:LambdaExpressionSyntax{ExpressionBody:{} stepBody} step},{Expression:LambdaExpressionSyntax{ExpressionBody:{} rows} result},var limit]
+                ||Parameters(step) is not [var frontier]||Parameters(result) is not [var accumulated]
+                ||this.Model(frontier).GetDeclaredSymbol(frontier,cancellationToken) is not IParameterSymbol frontierSymbol
+                ||this.Model(accumulated).GetDeclaredSymbol(accumulated,cancellationToken) is not IParameterSymbol accumulatedSymbol
+                ||this.Model(limit.Expression).GetConstantValue(limit.Expression,cancellationToken).Value is not(int maximum and >=0 and <=32767)){return null;}
+            if(this.recursiveSource is not null){throw new Unsupported("NATIVE_SQL_PROCEDURE","再帰 CTE の入れ子は復元できません。",call);}
+            try{
+                this.recursiveMember=true;
+                var initial=this.Query(anchor.Expression);
+                if(initial.Stages.LastOrDefault() is not NativeSelect selection||selection.Columns.IsEmpty){
+                    throw new Unsupported("NATIVE_SQL_PROCEDURE","再帰 CTE の初期列を読み取れません。",anchor);
+                }
+                var names=selection.Columns.Select(static column=>column.Name).ToImmutableArray();
+                this.recursiveSource=(frontierSymbol,names);
+                var next=this.Query(stepBody);
+                if(next.Stages.LastOrDefault() is not NativeSelect nextSelection||!nextSelection.Columns.Select(static column=>column.Name).SequenceEqual(names,StringComparer.Ordinal)){
+                    throw new Unsupported("NATIVE_SQL_PROCEDURE","再帰 CTE の初期項と再帰項の列が一致しません。",step);
+                }
+                this.recursiveMember=false;
+                this.recursiveSource=(accumulatedSymbol,names);
+                return (read(rows),new(initial,next,names,maximum));
+            }finally{
+                this.recursiveSource=null;
+                this.recursiveMember=false;
+            }
         }
 
         private NativeProcedureAssignment RowAssignment(ExpressionSyntax source,ExpressionSyntax assign){
@@ -879,3 +921,5 @@ public sealed partial class NativeDatabaseCompiler{
         }
     }
 }
+/// <summary>次の文の前に付ける、自分自身を使う WITH。文の行の元(<see cref="NativeQuery.RecursiveCte"/>)にも同じ物がある。書けない製品は、この文で断れる。</summary>
+internal sealed record NativeProcedureWith(NativeRecursiveCte Definition):NativeScalarStatement;

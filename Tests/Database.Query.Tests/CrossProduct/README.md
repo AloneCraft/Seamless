@@ -41,7 +41,7 @@
 ## 答えの読み方
 
 - `ordered` が `false` の結果は、行の順番を問わない（文字の順に並べて保存してある）。重なった行の数は問う。
-- `error.kind` がエラーの種類で、これを比べる。`error.number` は SQL Server の番号で、比べない。種類は `divideByZero`・`overflow`・`duplicate`・`check`・`foreignKey`・`notNull`・`tooLong`・`conversion`・`manyRows`・`mergeTwice`（`MERGE` が1つの行を2回直す）・`recursionLimit`（再帰が上限を超える）・`user`。
+- `error.kind` がエラーの種類で、これを比べる。`error.number` は SQL Server の番号で、比べない。種類は `divideByZero`・`overflow`・`duplicate`・`check`・`foreignKey`・`notNull`・`tooLong`・`conversion`・`manyRows`・`mergeTwice`（`MERGE` が1つの行を2回直す）・`recursionLimit`（再帰が上限を超える）・`rowLimit`（`TOP` の件数が NULL）・`user`。
 - 失敗したときは、それまでに返した行を比べない。手続きが終わった後の表の行と、開いたままの取引の数は比べる。
 - 手続きの戻り値 `returned` の負の数（`-4`、`-6` など）は、手続きの中で失敗があったときに SQL Server が決める値なので、比べない。
 - 手続きの `stopped` は、最初のエラーで止めたときの答え。SQL Server はエラーの後も次の文へ進むが、C# はそこで止まる。C# と別の製品は `stopped` に合わせる。無ければ `answer` と同じ。

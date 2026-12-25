@@ -156,8 +156,9 @@ internal sealed class CrossProductServer:IAsyncDisposable{
                 break;
         }
         var results=new List<CrossResult>();
-        CrossError? failure=null;
-        void Fail(SqlError error){if(error.Class>10){failure??=new(ErrorKind(error.Number,error.Message),error.Number);}}
+        // 通知の中で投げた例外は SqlClient が捨てる。種類の決まっていないエラーを見落とさないように、種類は読み終わってから決める。
+        SqlError? failed=null;
+        void Fail(SqlError error){if(error.Class>10){failed??=error;}}
         void Receive(object sender,SqlInfoMessageEventArgs message){foreach(SqlError error in message.Errors){Fail(error);}}
         // 重さ16までのエラーを通知として受け取り、SQL Server が次の文へ進んだ後の答えも読む。
         connection.FireInfoMessageEventOnUserErrors=true;
@@ -166,7 +167,7 @@ internal sealed class CrossProductServer:IAsyncDisposable{
             await using var reader=await command.ExecuteReaderAsync();
             do{
                 if(reader.FieldCount==0){continue;}
-                var failed=failure;
+                var before=failed;
                 var columns=(await reader.GetColumnSchemaAsync()).Select(static column=>{
                     var type=column.DataTypeName!;
                     return new CrossResultColumn(column.ColumnName,Neutral(type),Declare(type,column.ColumnSize??0,(byte)(column.NumericPrecision??0),(byte)(column.NumericScale??0)),column.AllowDBNull??true);
@@ -176,7 +177,7 @@ internal sealed class CrossProductServer:IAsyncDisposable{
                     rows.Add([..columns.Select((column,index)=>reader.IsDBNull(index)?null:CrossValue.Text(column.Type=="decimal"&&column.SqlServer!="money"?reader.GetSqlDecimal(index):reader.GetValue(index),column.Type))]);
                 }
                 // 途中の行で失敗した結果は、行が決まっていないので書かない。
-                if(!ReferenceEquals(failed,failure)){rows.Clear();}
+                if(!ReferenceEquals(before,failed)){rows.Clear();}
                 if(!source.Ordered){rows=[..rows.OrderBy(static row=>CrossValue.Row(row),StringComparer.Ordinal)];}
                 results.Add(new(columns,source.Ordered,[..rows]));
             }while(await reader.NextResultAsync());
@@ -186,6 +187,7 @@ internal sealed class CrossProductServer:IAsyncDisposable{
             connection.InfoMessage-=Receive;
             connection.FireInfoMessageEventOnUserErrors=false;
         }
+        var failure=failed is null?null:new CrossError(ErrorKind(failed.Number,failed.Message),failed.Number);
         if(source.Kind=="view"||source.Kind=="function"&&returned is null){return new([..results],Error:failure);}
         if(source.Kind=="function"){return failure is null?new(ValueType:returned!.Type,ValueSqlServer:returned.SqlServer,Value:results[0].Rows[0][0]):new(ValueType:returned!.Type,ValueSqlServer:returned.SqlServer,Error:failure);}
         string? status=null;
@@ -223,6 +225,7 @@ internal sealed class CrossProductServer:IAsyncDisposable{
         512=>"manyRows",
         530=>"recursionLimit",
         8672=>"mergeTwice",
+        1014=>"rowLimit",
         >=50000=>"user",
         _=>throw new NotSupportedException($"種類を決めていないエラー {number}: {message}")
     };

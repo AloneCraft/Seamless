@@ -170,10 +170,7 @@ internal sealed partial class SqlServerWriter(bool allowTemporalRestore=false):S
                 ||definition.Assignment is not null||definition.EmptyResultCheck is not null){
                 throw new NotSupportedException("この再帰 CTE 手続きの SQL 方言または実行設定を復元できません。");
             }
-            var anchor=this.RecursiveMember(recursive.Anchor,recursive.Columns,expectSelfReference:false);
-            var step=this.RecursiveMember(recursive.Step,recursive.Columns,expectSelfReference:true);
-            return "CREATE PROCEDURE "+name+(parameters.Length==0?"":" "+parameters)+" AS BEGIN "+noCount+";WITH "+this.RecursiveCteName
-                +" ("+this.ColumnList(recursive.Columns)+") AS ("+anchor+" UNION ALL "+step+") "+sql
+            return "CREATE PROCEDURE "+name+(parameters.Length==0?"":" "+parameters)+" AS BEGIN "+noCount+";"+this.RecursiveDefinition(recursive)+" "+sql
                 +" OPTION (MAXRECURSION "+recursive.MaxRecursion.ToString(CultureInfo.InvariantCulture)+"); END;";
         }
         if(!definition.ProcedurePrints.IsDefault){
@@ -200,25 +197,24 @@ internal sealed partial class SqlServerWriter(bool allowTemporalRestore=false):S
                 +this.Literal(check.Message)+","+this.Literal(check.State)+"; RETURN -1; END;":"";
         return "CREATE PROCEDURE "+name+execution+" AS BEGIN "+noCount+abort+settings+assignment+sql+";"+empty+status+" END;";
     }
+    private string RecursiveDefinition(NativeRecursiveCte recursive)=>"WITH "+this.RecursiveCteName+" ("+this.ColumnList(recursive.Columns)+") AS ("
+        +this.RecursiveMember(recursive.Anchor,recursive.Columns,expectSelfReference:false)+" UNION ALL "
+        +this.RecursiveMember(recursive.Step,recursive.Columns,expectSelfReference:true)+")";
     private string RecursiveMember(NativeQuery query,ImmutableArray<string> expectedColumns,bool expectSelfReference){
         if(query.Stages.LastOrDefault() is not NativeSelect projection
             ||!projection.Columns.Select(static column=>column.Name).SequenceEqual(expectedColumns,StringComparer.Ordinal)
-            ||References(query,omitProjection:true)!=(expectSelfReference?1:0)){
+            ||expectSelfReference&&References(query)!=1){
             throw new NotSupportedException("再帰 CTE の射影列または自己参照を復元できません。");
         }
         return this.Query(query);
 
-        static int References(NativeQuery query,bool omitProjection=false){
-            var references=query.RecursiveSourceColumns.IsDefault?0:1;
-            foreach(var stage in query.Stages.Take(query.Stages.Length-(omitProjection?1:0))){
-                switch(stage){
-                    case NativeFilter:break;
-                    case NativeJoin{IsLeft:false} join:references+=References(join.Right);break;
-                    default:throw new NotSupportedException("再帰 CTE の初期項または再帰項に未対応の演算があります。");
-                }
-            }
-            return references;
-        }
+        // 再帰項では、派生表の中でも、GROUP BY・DISTINCT・TOP・外部結合を SQL Server が断る。開始項には、この決まりは無い。
+        static int References(NativeQuery query)=>(query.RecursiveSourceColumns.IsDefault?0:1)+query.Stages.Sum(static stage=>stage switch{
+            NativeFilter or NativeSelect=>0,
+            NativeJoin{IsLeft:false} join=>References(join.Right),
+            NativeSetOperation{Operator:"Concat"} set=>References(set.Right),
+            _=>throw new NotSupportedException("再帰 CTE の再帰項に、SQL Server が断る演算があります。")
+        });
     }
     private string ProcedureParameter(NativeParameter parameter){
         var name="@"+parameter.Name;

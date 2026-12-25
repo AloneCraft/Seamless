@@ -7799,8 +7799,7 @@
             }
           }
         }
-      ],
-      "refused": "ROUTINE_SQL_SERVER_RESTORE C# に変換できない処理があるため、取り込みません。理由: 手続きの結果セットに DISTINCT または未対応の集合演算があります。"
+      ]
     },
     {
       "name": "AddWorkCounted",
@@ -9210,6 +9209,654 @@
       "refused": "ROUTINE_SQL_SERVER_RESTORE C# に変換できない処理があるため、取り込みません。理由: 4 行目: 表の変数は、まだ変換できません。 含まれる処理: 行の変更。"
     },
     {
+      "name": "InsertDefaultRow",
+      "group": "行を選んで追加",
+      "kind": "procedure",
+      "note": "列を1つも書かない追加。既定値の無い、NULL を許さない列があるので入らない。",
+      "calls": [
+        {
+          "answer": {
+            "results": [],
+            "returned": "-6",
+            "error": {
+              "kind": "notNull",
+              "number": 515
+            },
+            "openTransactions": "0",
+            "tables": {
+              "Work": [
+                ["1","one","10.5","5"],
+                ["2","two",null,"3"],
+                ["3","three","0.01","0"]
+              ],
+              "Journal": [
+                ["1","1","first"]
+              ]
+            }
+          },
+          "stopped": {
+            "results": [],
+            "error": {
+              "kind": "notNull",
+              "number": 515
+            },
+            "openTransactions": "0",
+            "tables": {
+              "Work": [
+                ["1","one","10.5","5"],
+                ["2","two",null,"3"],
+                ["3","three","0.01","0"]
+              ],
+              "Journal": [
+                ["1","1","first"]
+              ]
+            }
+          }
+        }
+      ],
+      "refused": "ROUTINE_SQL_SERVER_RESTORE C# に変換できない処理があるため、取り込みません。理由: 4 行目: DEFAULT VALUES の INSERT は、まだ変換できません。 含まれる処理: 行の変更。"
+    },
+    {
+      "name": "InsertSetsHere",
+      "group": "行を選んで追加",
+      "kind": "procedure",
+      "note": "重なりを除いた行を、普通の表へ入れる。列の名前を書かない追加と、自分の行を読む追加を含む。",
+      "calls": [
+        {
+          "answer": {
+            "results": [
+              {
+                "columns": [
+                  {
+                    "name": "A",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": true
+                  },
+                  {
+                    "name": "B",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": true
+                  },
+                  {
+                    "name": "C",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": true
+                  },
+                  {
+                    "name": "D",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": true
+                  },
+                  {
+                    "name": "E",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": true
+                  }
+                ],
+                "ordered": false,
+                "rows": [
+                  ["3","1","2","2","11"]
+                ]
+              }
+            ],
+            "returned": "0",
+            "openTransactions": "0",
+            "tables": {
+              "Work": [
+                ["1","one","10.5","5"],
+                ["2","two",null,"3"],
+                ["3","three","0.01","0"],
+                ["21","d1",null,"0"],
+                ["22","d2",null,"0"],
+                ["29","d9",null,"0"],
+                ["31","u","100","1"],
+                ["41","i1",null,"2"],
+                ["42","i2",null,"2"],
+                ["53","e3",null,"3"],
+                ["54","e4",null,"3"],
+                ["101","onex","10.5","6"],
+                ["102","twox",null,"4"],
+                ["103","threex","0.01","1"],
+                ["121","d1x",null,"1"],
+                ["122","d2x",null,"1"],
+                ["129","d9x",null,"1"],
+                ["131","ux","100","2"],
+                ["141","i1x",null,"3"],
+                ["142","i2x",null,"3"],
+                ["153","e3x",null,"4"],
+                ["154","e4x",null,"4"]
+              ],
+              "Journal": [
+                ["1","1","first"]
+              ]
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "InsertSorted",
+      "group": "行を選んで追加",
+      "kind": "procedure",
+      "note": "並べた先頭だけを入れる。件数は定数と変数。選んでいない列と式でも並べる。",
+      "calls": [
+        {
+          "arguments": {
+            "count": "2"
+          },
+          "answer": {
+            "results": [
+              {
+                "columns": [
+                  {
+                    "name": "A",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": true
+                  },
+                  {
+                    "name": "B",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": true
+                  }
+                ],
+                "ordered": false,
+                "rows": [
+                  ["3","2"]
+                ]
+              }
+            ],
+            "returned": "0",
+            "openTransactions": "0",
+            "tables": {
+              "Work": [
+                ["1","one","10.5","5"],
+                ["2","two",null,"3"],
+                ["3","three","0.01","0"],
+                ["11","a1","100","1"],
+                ["12","a2","250.5","1"],
+                ["13","a3","100","2"],
+                ["22","b2",null,"1"],
+                ["25","b5",null,"1"],
+                ["31","c1",null,"300"],
+                ["32","c2",null,"751"],
+                ["33","c3",null,"300"],
+                ["34","c4",null,"225"],
+                ["35","c5",null,"30"]
+              ],
+              "Journal": [
+                ["1","1","first"]
+              ]
+            }
+          }
+        },
+        {
+          "arguments": {
+            "count": "0"
+          },
+          "answer": {
+            "results": [
+              {
+                "columns": [
+                  {
+                    "name": "A",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": true
+                  },
+                  {
+                    "name": "B",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": true
+                  }
+                ],
+                "ordered": false,
+                "rows": [
+                  ["3","0"]
+                ]
+              }
+            ],
+            "returned": "0",
+            "openTransactions": "0",
+            "tables": {
+              "Work": [
+                ["1","one","10.5","5"],
+                ["2","two",null,"3"],
+                ["3","three","0.01","0"],
+                ["11","a1","100","1"],
+                ["12","a2","250.5","1"],
+                ["13","a3","100","2"],
+                ["31","c1",null,"300"],
+                ["32","c2",null,"751"],
+                ["33","c3",null,"300"],
+                ["34","c4",null,"225"],
+                ["35","c5",null,"30"]
+              ],
+              "Journal": [
+                ["1","1","first"]
+              ]
+            }
+          }
+        },
+        {
+          "arguments": {
+            "count": "100"
+          },
+          "answer": {
+            "results": [
+              {
+                "columns": [
+                  {
+                    "name": "A",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": true
+                  },
+                  {
+                    "name": "B",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": true
+                  }
+                ],
+                "ordered": false,
+                "rows": [
+                  ["3","6"]
+                ]
+              }
+            ],
+            "returned": "0",
+            "openTransactions": "0",
+            "tables": {
+              "Work": [
+                ["1","one","10.5","5"],
+                ["2","two",null,"3"],
+                ["3","three","0.01","0"],
+                ["11","a1","100","1"],
+                ["12","a2","250.5","1"],
+                ["13","a3","100","2"],
+                ["21","b1",null,"1"],
+                ["22","b2",null,"1"],
+                ["23","b3",null,"1"],
+                ["24","b4",null,"1"],
+                ["25","b5",null,"1"],
+                ["26","b6",null,"1"],
+                ["31","c1",null,"300"],
+                ["32","c2",null,"751"],
+                ["33","c3",null,"300"],
+                ["34","c4",null,"225"],
+                ["35","c5",null,"30"]
+              ],
+              "Journal": [
+                ["1","1","first"]
+              ]
+            }
+          }
+        },
+        {
+          "arguments": {
+            "count": null
+          },
+          "answer": {
+            "results": [],
+            "openTransactions": "0",
+            "tables": {
+              "Work": [
+                ["1","one","10.5","5"],
+                ["2","two",null,"3"],
+                ["3","three","0.01","0"]
+              ],
+              "Journal": [
+                ["1","1","first"]
+              ]
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "InsertMixedTypes",
+      "group": "行を選んで追加",
+      "kind": "procedure",
+      "note": "型の違う行をつないで入れる。先に共通の型へそろえ、その後で列の型へ変換する。",
+      "calls": [
+        {
+          "arguments": {
+            "text": "4"
+          },
+          "answer": {
+            "results": [],
+            "returned": "0",
+            "openTransactions": "0",
+            "tables": {
+              "Work": [
+                ["1","one","10.5","5"],
+                ["2","two",null,"3"],
+                ["3","three","0.01","0"],
+                ["10","a",null,"4"],
+                ["11","b",null,"7"],
+                ["20","c",null,"1"],
+                ["21","d",null,"1"]
+              ],
+              "Journal": [
+                ["1","1","first"]
+              ]
+            }
+          }
+        },
+        {
+          "arguments": {
+            "text": "4.9"
+          },
+          "answer": {
+            "results": [],
+            "returned": "0",
+            "openTransactions": "0",
+            "tables": {
+              "Work": [
+                ["1","one","10.5","5"],
+                ["2","two",null,"3"],
+                ["3","three","0.01","0"],
+                ["10","a",null,"4"],
+                ["11","b",null,"7"],
+                ["20","c",null,"1"],
+                ["21","d",null,"1"]
+              ],
+              "Journal": [
+                ["1","1","first"]
+              ]
+            }
+          }
+        },
+        {
+          "arguments": {
+            "text": "x"
+          },
+          "answer": {
+            "results": [],
+            "error": {
+              "kind": "conversion",
+              "number": 8114
+            },
+            "openTransactions": "0",
+            "tables": {
+              "Work": [
+                ["1","one","10.5","5"],
+                ["2","two",null,"3"],
+                ["3","three","0.01","0"]
+              ],
+              "Journal": [
+                ["1","1","first"]
+              ]
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "InsertAfterDistinct",
+      "group": "行を選んで追加",
+      "kind": "procedure",
+      "note": "重なりを除くのは、列の型へ変換する前。変換した後で同じ番号になる行は、主キーの重なりになる。",
+      "calls": [
+        {
+          "answer": {
+            "results": [],
+            "returned": "-4",
+            "error": {
+              "kind": "duplicate",
+              "number": 2627
+            },
+            "openTransactions": "0",
+            "tables": {
+              "Work": [
+                ["1","one","10.5","5"],
+                ["2","two",null,"3"],
+                ["3","three","0.01","0"]
+              ],
+              "Journal": [
+                ["1","1","first"]
+              ]
+            }
+          },
+          "stopped": {
+            "results": [],
+            "error": {
+              "kind": "duplicate",
+              "number": 2627
+            },
+            "openTransactions": "0",
+            "tables": {
+              "Work": [
+                ["1","one","10.5","5"],
+                ["2","two",null,"3"],
+                ["3","three","0.01","0"]
+              ],
+              "Journal": [
+                ["1","1","first"]
+              ]
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "ReturnDistinct",
+      "group": "手続き",
+      "kind": "procedure",
+      "note": "重なりを除いた行を、並べて返す。",
+      "calls": [
+        {
+          "answer": {
+            "results": [
+              {
+                "columns": [
+                  {
+                    "name": "City",
+                    "type": "string",
+                    "sqlServer": "nvarchar(20)",
+                    "nullable": true
+                  },
+                  {
+                    "name": "CustomerId",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": true
+                  }
+                ],
+                "ordered": true,
+                "rows": [
+                  ["東京","9"],
+                  ["大阪","2"],
+                  ["大阪","1"],
+                  ["東京","1"],
+                  [null,null]
+                ]
+              }
+            ],
+            "returned": "0",
+            "openTransactions": "0",
+            "tables": {
+              "Work": [
+                ["1","one","10.5","5"],
+                ["2","two",null,"3"],
+                ["3","three","0.01","0"]
+              ],
+              "Journal": [
+                ["1","1","first"]
+              ]
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "ReturnUnion",
+      "group": "手続き",
+      "kind": "procedure",
+      "note": "2つの問い合わせの行を、重なりを除いてつなぎ、並べて返す。変数の値を含む。",
+      "calls": [
+        {
+          "answer": {
+            "results": [
+              {
+                "columns": [
+                  {
+                    "name": "Id",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": false
+                  },
+                  {
+                    "name": "Name",
+                    "type": "string",
+                    "sqlServer": "nvarchar(20)",
+                    "nullable": true
+                  },
+                  {
+                    "name": "N",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": true
+                  }
+                ],
+                "ordered": true,
+                "rows": [
+                  ["6","大阪","6"],
+                  ["5",null,"6"],
+                  ["4","東京","6"],
+                  ["4","江口","6"],
+                  ["3","上田","6"],
+                  ["3","大阪","6"],
+                  ["2","井上","6"],
+                  ["2","大阪","6"],
+                  ["1","東京","6"],
+                  ["1","青木","6"]
+                ]
+              }
+            ],
+            "returned": "0",
+            "openTransactions": "0",
+            "tables": {
+              "Work": [
+                ["1","one","10.5","5"],
+                ["2","two",null,"3"],
+                ["3","three","0.01","0"]
+              ],
+              "Journal": [
+                ["1","1","first"]
+              ]
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "ReturnExcept",
+      "group": "手続き",
+      "kind": "procedure",
+      "note": "片方にだけある行を、並べて返す。",
+      "calls": [
+        {
+          "answer": {
+            "results": [
+              {
+                "columns": [
+                  {
+                    "name": "Id",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": false
+                  }
+                ],
+                "ordered": true,
+                "rows": [
+                  ["4"],
+                  ["3"]
+                ]
+              }
+            ],
+            "returned": "0",
+            "openTransactions": "0",
+            "tables": {
+              "Work": [
+                ["1","one","10.5","5"],
+                ["2","two",null,"3"],
+                ["3","three","0.01","0"]
+              ],
+              "Journal": [
+                ["1","1","first"]
+              ]
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "ReturnSorted",
+      "group": "手続き",
+      "kind": "procedure",
+      "note": "結果の列に無い式で並べる。並べた最後の値を変数へ入れる。",
+      "calls": [
+        {
+          "answer": {
+            "results": [
+              {
+                "columns": [
+                  {
+                    "name": "Id",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": false
+                  },
+                  {
+                    "name": "City",
+                    "type": "string",
+                    "sqlServer": "nvarchar(20)",
+                    "nullable": true
+                  },
+                  {
+                    "name": "Last",
+                    "type": "string",
+                    "sqlServer": "nvarchar(20)",
+                    "nullable": true
+                  }
+                ],
+                "ordered": true,
+                "rows": [
+                  ["4","東京","大阪"],
+                  ["5",null,"大阪"],
+                  ["3","大阪","大阪"],
+                  ["6","大阪","大阪"],
+                  ["1","東京","大阪"],
+                  ["2","大阪","大阪"]
+                ]
+              }
+            ],
+            "returned": "0",
+            "openTransactions": "0",
+            "tables": {
+              "Work": [
+                ["1","one","10.5","5"],
+                ["2","two",null,"3"],
+                ["3","three","0.01","0"]
+              ],
+              "Journal": [
+                ["1","1","first"]
+              ]
+            }
+          }
+        }
+      ]
+    },
+    {
       "name": "UpdateFromJoin",
       "group": "結合した更新",
       "kind": "procedure",
@@ -9696,8 +10343,7 @@
             }
           }
         }
-      ],
-      "refused": "ROUTINE_SQL_SERVER_RESTORE C# に変換できない処理があるため、取り込みません。理由: 5 行目: WITH で始まる文は、まだ変換できません。 含まれる処理: 行の変更。"
+      ]
     },
     {
       "name": "WithUpdate",
@@ -9738,7 +10384,7 @@
           }
         }
       ],
-      "refused": "ROUTINE_SQL_SERVER_RESTORE C# に変換できない処理があるため、取り込みません。理由: 5 行目: WITH で始まる文は、まだ変換できません。 含まれる処理: 行の変更。"
+      "refused": "ROUTINE_SQL_SERVER_RESTORE C# に変換できない処理があるため、取り込みません。理由: 5 行目: WITH で名前を付けた問い合わせへの書き込みは、まだ変換できません。 含まれる処理: 行の変更。"
     },
     {
       "name": "WithRecursion",
@@ -9945,8 +10591,7 @@
             }
           }
         }
-      ],
-      "refused": "ROUTINE_SQL_SERVER_RESTORE C# に変換できない処理があるため、取り込みません。理由: 5 行目: WITH で始まる文は、まだ変換できません。 含まれる処理: 行の変更。"
+      ]
     },
     {
       "name": "WithFamily",
@@ -10000,8 +10645,437 @@
             }
           }
         }
+      ]
+    },
+    {
+      "name": "WithNamesTwice",
+      "group": "名前を付けた問い合わせ",
+      "kind": "procedure",
+      "note": "同じ名前を2回使う。列の名前を付け直す。",
+      "calls": [
+        {
+          "answer": {
+            "results": [
+              {
+                "columns": [
+                  {
+                    "name": "Customer",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": true
+                  },
+                  {
+                    "name": "Total",
+                    "type": "decimal",
+                    "sqlServer": "decimal(38,2)",
+                    "nullable": true
+                  },
+                  {
+                    "name": "Other",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": true
+                  }
+                ],
+                "ordered": false,
+                "rows": [
+                  ["1","350.5","2"],
+                  ["1","350.5","9"],
+                  ["2","100","9"],
+                  ["9","75.25",null]
+                ]
+              }
+            ],
+            "returned": "0",
+            "openTransactions": "0",
+            "tables": {
+              "Work": [
+                ["1","one","10.5","5"],
+                ["2","two",null,"3"],
+                ["3","three","0.01","0"]
+              ],
+              "Journal": [
+                ["1","1","first"]
+              ]
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "WithNames",
+      "group": "名前を付けた問い合わせ",
+      "kind": "procedure",
+      "note": "副問い合わせと、更新・削除の条件で使う。後に書いた名前は見えず、普通の表になる。",
+      "calls": [
+        {
+          "answer": {
+            "results": [
+              {
+                "columns": [
+                  {
+                    "name": "A",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": true
+                  },
+                  {
+                    "name": "B",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": true
+                  },
+                  {
+                    "name": "N",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": true
+                  },
+                  {
+                    "name": "M",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": true
+                  }
+                ],
+                "ordered": false,
+                "rows": [
+                  ["4","1","4","6"]
+                ]
+              }
+            ],
+            "returned": "0",
+            "openTransactions": "0",
+            "tables": {
+              "Work": [
+                ["1","one","10.5","8"],
+                ["2","two",null,"6"]
+              ],
+              "Journal": [
+                ["1","1","first"]
+              ]
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "WithRecursionNames",
+      "group": "名前を付けた問い合わせ",
+      "kind": "procedure",
+      "note": "自分自身を使う名前と、ほかの名前を並べる。変数に入れる。上限を決める。",
+      "calls": [
+        {
+          "arguments": {
+            "last": "3"
+          },
+          "answer": {
+            "results": [
+              {
+                "columns": [
+                  {
+                    "name": "Id",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": true
+                  },
+                  {
+                    "name": "Other",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": true
+                  }
+                ],
+                "ordered": true,
+                "rows": [
+                  ["40","4"],
+                  ["30","3"],
+                  ["20","2"],
+                  ["10","1"]
+                ]
+              },
+              {
+                "columns": [
+                  {
+                    "name": "S",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": true
+                  },
+                  {
+                    "name": "N",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": true
+                  }
+                ],
+                "ordered": true,
+                "rows": [
+                  ["15","3"]
+                ]
+              },
+              {
+                "columns": [
+                  {
+                    "name": "Id",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": true
+                  }
+                ],
+                "ordered": true,
+                "rows": [
+                  ["1"],
+                  ["2"],
+                  ["3"]
+                ]
+              }
+            ],
+            "returned": "0",
+            "openTransactions": "0",
+            "tables": {
+              "Work": [
+                ["1","one","10.5","5"],
+                ["2","two",null,"3"],
+                ["3","three","0.01","0"]
+              ],
+              "Journal": [
+                ["1","1","first"]
+              ]
+            }
+          }
+        },
+        {
+          "arguments": {
+            "last": "4"
+          },
+          "answer": {
+            "results": [
+              {
+                "columns": [
+                  {
+                    "name": "Id",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": true
+                  },
+                  {
+                    "name": "Other",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": true
+                  }
+                ],
+                "ordered": true,
+                "rows": [
+                  ["40","4"],
+                  ["30","3"],
+                  ["20","2"],
+                  ["10","1"]
+                ]
+              },
+              {
+                "columns": [
+                  {
+                    "name": "S",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": true
+                  },
+                  {
+                    "name": "N",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": true
+                  }
+                ],
+                "ordered": true,
+                "rows": [
+                  ["15","3"]
+                ]
+              },
+              {
+                "columns": [
+                  {
+                    "name": "Id",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": true
+                  }
+                ],
+                "ordered": true,
+                "rows": []
+              }
+            ],
+            "error": {
+              "kind": "recursionLimit",
+              "number": 530
+            },
+            "openTransactions": "0",
+            "tables": {
+              "Work": [
+                ["1","one","10.5","5"],
+                ["2","two",null,"3"],
+                ["3","three","0.01","0"]
+              ],
+              "Journal": [
+                ["1","1","first"]
+              ]
+            }
+          },
+          "stopped": {
+            "results": [
+              {
+                "columns": [
+                  {
+                    "name": "Id",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": true
+                  },
+                  {
+                    "name": "Other",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": true
+                  }
+                ],
+                "ordered": true,
+                "rows": [
+                  ["40","4"],
+                  ["30","3"],
+                  ["20","2"],
+                  ["10","1"]
+                ]
+              },
+              {
+                "columns": [
+                  {
+                    "name": "S",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": true
+                  },
+                  {
+                    "name": "N",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": true
+                  }
+                ],
+                "ordered": true,
+                "rows": [
+                  ["15","3"]
+                ]
+              },
+              {
+                "columns": [
+                  {
+                    "name": "Id",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": true
+                  }
+                ],
+                "ordered": true,
+                "rows": [
+                  ["1"],
+                  ["2"],
+                  ["3"]
+                ]
+              }
+            ],
+            "error": {
+              "kind": "recursionLimit",
+              "number": 530
+            },
+            "openTransactions": "0",
+            "tables": {
+              "Work": [
+                ["1","one","10.5","5"],
+                ["2","two",null,"3"],
+                ["3","three","0.01","0"]
+              ],
+              "Journal": [
+                ["1","1","first"]
+              ]
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "WithRecursionInWhere",
+      "group": "名前を付けた問い合わせ",
+      "kind": "procedure",
+      "note": "自分自身を使う名前を、削除の条件で使う。",
+      "calls": [
+        {
+          "answer": {
+            "results": [],
+            "returned": "0",
+            "openTransactions": "0",
+            "tables": {
+              "Work": [
+                ["1","one","10.5","5"]
+              ],
+              "Journal": [
+                ["1","1","first"]
+              ]
+            }
+          }
+        }
       ],
-      "refused": "ROUTINE_SQL_SERVER_RESTORE C# に変換できない処理があるため、取り込みません。理由: 6 行目: WITH で始まる文は、まだ変換できません。"
+      "refused": "ROUTINE_SQL_SERVER_RESTORE C# に変換できない処理があるため、取り込みません。理由: 4 行目: 自分自身を使う WITH を、行の条件や書き込む値の中で使う形は、まだ変換できません。 含まれる処理: 行の変更。"
+    },
+    {
+      "name": "WithTwoRecursions",
+      "group": "名前を付けた問い合わせ",
+      "kind": "procedure",
+      "note": "自分自身を使う名前が2つある。2つ目は、1つ目の行から始める。",
+      "calls": [
+        {
+          "answer": {
+            "results": [
+              {
+                "columns": [
+                  {
+                    "name": "Id",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": true
+                  }
+                ],
+                "ordered": false,
+                "rows": [
+                  ["1"],
+                  ["11"],
+                  ["12"],
+                  ["13"],
+                  ["2"],
+                  ["21"],
+                  ["22"],
+                  ["23"],
+                  ["3"]
+                ]
+              }
+            ],
+            "returned": "0",
+            "openTransactions": "0",
+            "tables": {
+              "Work": [
+                ["1","one","10.5","5"],
+                ["2","two",null,"3"],
+                ["3","three","0.01","0"]
+              ],
+              "Journal": [
+                ["1","1","first"]
+              ]
+            }
+          }
+        }
+      ],
+      "refused": "ROUTINE_SQL_SERVER_RESTORE C# に変換できない処理があるため、取り込みません。理由: 4 行目: 未対応: 1つの WITH に再帰が2つ以上ある形"
     },
     {
       "name": "ExplicitNumber",

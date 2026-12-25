@@ -20,6 +20,10 @@ internal sealed partial class SqlBinder(TranslationCatalog catalog,string xmlNam
     internal string? StatementSession{get;init;}
     private CatalogRelation? recursiveRelation;
     private string? recursiveSource;
+    // WITH で付けた名前と、いま見える数。再帰の名前は、自分より前の名前からは見えない。
+    private IList<CommonTableExpression> named=[];
+    private int visible;
+    private int recursiveIndex=-1;
     /// <summary>WITH XMLNAMESPACES を XQuery の先頭の宣言にしたもの。xml のメソッドの XQuery の前に足す。</summary>
     private readonly string xmlNamespaces=xmlNamespaces;
     public List<TranslationDiagnostic> Warnings{get;}=[];
@@ -127,12 +131,13 @@ internal sealed partial class SqlBinder(TranslationCatalog catalog,string xmlNam
                     if(orderedExpression==projectedExpression){return index;}
                 }
             }
-            if(column is not null&&!select.Distinct&&!select.HasAggregates&&select.GroupBy.Count==0){
+            if(!select.Distinct&&!select.HasAggregates&&select.GroupBy.Count==0){
+                var key=column??this.BindScalar(expression,select.Scope,false);
                 var suffix=select.Items.Count;
                 string name;
                 do{name="__seamless_order_"+(suffix++).ToString(global::System.Globalization.CultureInfo.InvariantCulture);}
                 while(select.Items.Any(item=>string.Equals(item.Name,name,StringComparison.OrdinalIgnoreCase)));
-                select.SelectItems.Add(new(name,column));
+                select.SelectItems.Add(new(name,key));
                 return select.Items.Count-1;
             }
             throw Unsupported(expression,"SQLT030","結果列にない ORDER BY");
@@ -168,6 +173,7 @@ internal sealed partial class SqlBinder(TranslationCatalog catalog,string xmlNam
             if(SqlTypeRules.IsString(column.Type)){this.derivedLabels[column]=this.Label(start,index);}
         }
         this.recursiveSource=input;
+        this.visible=this.recursiveIndex+1;
         var recursive=this.BindSpecification(step,null);
         if(recursive.Distinct||recursive.HasAggregates||recursive.GroupBy.Count!=0||recursive.Having is not null
             ||!BoundTree.RowsUnder(recursive.From).Any(row=>row.LocalSource==input&&!row.Nullable)
@@ -176,6 +182,56 @@ internal sealed partial class SqlBinder(TranslationCatalog catalog,string xmlNam
         }
         this.recursiveSource=output;
         return(start,recursive,types);
+    }
+    // ---- WITH で付けた名前 ----
+    /// <summary>
+    /// 1つの文の間だけ、WITH の名前を使えるようにする。再帰でない名前は、使う場所ごとに派生表として読む。
+    /// 自分自身を使う名前があれば、その開始項と再帰項を返す。
+    /// </summary>
+    internal NamedRecursion? UseNames(WithCtesAndXmlNamespaces with,Func<string,string> variable){
+        this.ForgetNames();
+        if(with.XmlNamespaces is not null||with.ChangeTrackingContext is not null){throw Unsupported(with,"SQLT004","WITH XMLNAMESPACES・CHANGE_TRACKING_CONTEXT");}
+        this.named=with.CommonTableExpressions;
+        NamedRecursion? recursion=null;
+        for(var index=0;index<this.named.Count;index++){
+            var references=new CteReferenceCounter(this.named[index].ExpressionName.Value);
+            this.named[index].QueryExpression.Accept(references);
+            if(references.Count==0){continue;}
+            if(recursion is not null){throw Unsupported(this.named[index],"SQLT004","1つの WITH に再帰が2つ以上ある形");}
+            var (input,output)=(variable("frontier"),variable("rows"));
+            (this.recursiveIndex,this.visible)=(index,index);
+            var (anchor,step,types)=this.BindRecursiveCte(this.named[index],input,output);
+            recursion=new(anchor,step,types,input,output);
+        }
+        this.visible=this.named.Count;
+        return recursion;
+    }
+    internal void ForgetNames(){
+        this.named=[];
+        this.visible=0;
+        this.recursiveIndex=-1;
+        this.recursiveRelation=null;
+        this.recursiveSource=null;
+    }
+    /// <summary>いま見える WITH の名前の番号。無ければ -1。</summary>
+    internal int NamedQuery(SchemaObjectName name){
+        if(name.Identifiers.Count!=1){return -1;}
+        for(var index=this.visible-1;index>=0;index--){
+            if(string.Equals(this.named[index].ExpressionName.Value,name.BaseIdentifier.Value,StringComparison.OrdinalIgnoreCase)){return index;}
+        }
+        return -1;
+    }
+    private BoundFrom BindNamedQuery(NamedTableReference reference,int index,BoundScope scope){
+        if(reference.TemporalClause is not null||reference.TableSampleClause is not null){throw Unsupported(reference,"SQLT004","WITH の名前に付けた FOR SYSTEM_TIME・TABLESAMPLE");}
+        var definition=this.named[index];
+        var before=this.visible;
+        // 中の問い合わせからは、前に書いた名前だけが見える。
+        this.visible=index;
+        try{
+            var query=this.Unify(this.BindQuery(definition.QueryExpression,null),false);
+            var names=definition.Columns.Count==0?null:definition.Columns.Select(static column=>column.Value).ToList();
+            return this.Derived(query,reference.Alias?.Value??definition.ExpressionName.Value,names,scope,reference);
+        }finally{this.visible=before;}
     }
     private sealed class CteReferenceCounter(string name):TSqlFragmentVisitor{
         public int Count{get;private set;}
@@ -328,9 +384,11 @@ internal sealed partial class SqlBinder(TranslationCatalog catalog,string xmlNam
                 if(name.ServerIdentifier is not null||name.DatabaseIdentifier is not null){
                     throw Unsupported(named,"SQLT050","別のデータベース・サーバーの表(再現不可。模擬は段階3)");
                 }
+                var written=this.NamedQuery(name);
+                if(written>=0&&written!=this.recursiveIndex){return this.BindNamedQuery(named,written,scope);}
                 // NOLOCK などの表のヒントは結果を変えないので読み飛ばす。
                 var schema=name.SchemaIdentifier?.Value??this.catalog.DefaultSchema;
-                var local=name.Identifiers.Count==1&&this.recursiveRelation is{} cte&&string.Equals(cte.Name,name.BaseIdentifier.Value,StringComparison.OrdinalIgnoreCase)?cte:null;
+                var local=name.Identifiers.Count==1&&this.visible>this.recursiveIndex&&this.recursiveRelation is{} cte&&string.Equals(cte.Name,name.BaseIdentifier.Value,StringComparison.OrdinalIgnoreCase)?cte:null;
                 var relation=local??this.catalog.Find(schema,name.BaseIdentifier.Value)
                     ??throw new TranslationUnsupportedException("SQLT051",$"表かビュー {schema}.{name.BaseIdentifier.Value} が目録に無い(本物ではエラー 208)。",named.StartLine,named.StartColumn);
                 BoundExpression? asOf=null;
@@ -559,3 +617,5 @@ internal sealed partial class SqlBinder(TranslationCatalog catalog,string xmlNam
     }
     internal static TranslationUnsupportedException Unsupported(TSqlFragment fragment,string code,string what)=>new(code,$"未対応: {what}",fragment.StartLine,fragment.StartColumn);
 }
+/// <summary>WITH の中の、自分自身を使う名前。Input は直前の段の行、Output は全部の行を表す変数。</summary>
+internal sealed record NamedRecursion(BoundSelect Anchor,BoundSelect Step,SqlTypeDescriptor[] Types,string Input,string Output);
