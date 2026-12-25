@@ -56,7 +56,7 @@ public sealed class MySqlExports(ITestOutputHelper output){
         Assert.DoesNotContain("RTRIM(`Id`)",customers);
         Assert.EndsWith(" AUTO_INCREMENT=42",script.Tables[1]);
         Assert.Contains("CHECK ((`Quantity` < 0)) NOT ENFORCED",script.Tables[1]);
-        Assert.Equal(["DISABLED_FOREIGN_KEY","SELF_REFERENCE"],script.Differences.Select(static item=>item.Code).Order(StringComparer.Ordinal));
+        Assert.Equal(["CHECK_LIKE","DISABLED_FOREIGN_KEY","SELF_REFERENCE"],script.Differences.Select(static item=>item.Code).Order(StringComparer.Ordinal));
     }
 
     public static TheoryData<string,string> Refusals(){
@@ -97,15 +97,20 @@ public sealed class MySqlExports(ITestOutputHelper output){
         private readonly AssemblyLoadContext context=new(nameof(MySqlExports),isCollectible:true);
         internal DatabaseContainer Database{get;}
         internal SeamlessCatalog Catalog{get;}
-        internal Sample(DatabaseCatalog catalog,Func<IReadOnlyList<GeneratedTableBinding>,IDatabaseImportSource> source){
+        internal Sample(DatabaseCatalog catalog,Func<IReadOnlyList<GeneratedTableBinding>,IDatabaseImportSource>? source){
             var generated=CSharpDatabaseGenerator.GenerateManagedImport(catalog,new ViewImportOptions(IViewTranslator.For(catalog)));
             var type=TranslatedViewImport.Compile(this.context,generated).GetType(generated.TypeFullName,true)!;
             // 長い文字とバイト列の行が、1つのページに入る大きさにする。
             this.Database=(DatabaseContainer)Activator.CreateInstance(type,[DatabaseContainerOptions.InMemory with{RecordSerialization=DatabaseRecordSerialization.CanonicalV1,PageSize=1<<20,SegmentSize=1<<22,MemorySize=1<<24}])!;
+            // 定義だけを書き出すときは、行を入れない。
+            if(source is null){
+                this.Catalog=SeamlessCatalogReader.Read(type);
+                return;
+            }
             var rows=source(generated.Tables);
             // 取り込み元の接続が開いたままだと、試験の後で DB を消せない。
             try{_=GeneratedDatabaseLoader.Load(this.Database,generated.Tables,rows);}finally{(rows as IDisposable)?.Dispose();}
-            this.Catalog=SeamlessCatalogReader.Read(type);
+            this.Catalog=SeamlessCatalogReader.Read(this.Database);
         }
         public void Dispose(){
             this.Database.Dispose();
@@ -190,6 +195,9 @@ public sealed class MySqlExports(ITestOutputHelper output){
         await Refuses("INSERT INTO Orders(Quantity) VALUES(0)","Check constraint");
         await Refuses("INSERT INTO Orders(Note) VALUES('none')","Check constraint");
         await Refuses("INSERT INTO Orders(Note) VALUES('Xyz')","Check constraint");
+        // 探す文字のすぐ後ろに、別の文字で付けた記号がある値だけは、多めに断る。
+        await Refuses("INSERT INTO Orders(Note) VALUES('ax\u0301')","Check constraint");
+        await Accepts("UPDATE Orders SET Note='e\u0301x か\u3099' WHERE Id=3");
         await Refuses("INSERT INTO Orders(Customer) VALUES('zz')","Cannot add or update a child row");
         await Refuses("DELETE FROM Orders WHERE Id=7","Cannot delete or update a parent row");
         await Accepts("UPDATE Customers SET Id='Z' WHERE Id='C'");
@@ -277,6 +285,58 @@ public sealed class MySqlExports(ITestOutputHelper output){
     }
     private sealed class Progress(Action<GeneratedTableLoadProgress> report):IProgress<GeneratedTableLoadProgress>{
         public void Report(GeneratedTableLoadProgress value)=>report(value);
+    }
+
+    /// <summary>見本の DB の定義を、行の無い形で書き出す。作れない物は、理由を付けて外す。</summary>
+    [MySqlFact]public async Task TheSampleDatabaseIsCreatedWithoutTheRefusedObjects(){
+        // 見本は古い形の C# で、外部キーの列が読めない。名前(FK_子_親_列)から補う。顧客の番号の計算列は、見本に入っていない関数を使うので、普通の列にする。
+        var source=SeamlessCatalogReader.Read(typeof(AdventureWorks2017.DatabaseContainer)).Catalog;
+        source=source with{DefaultCollation="SQL_Latin1_General_CP1_CI_AS",Schemas=[..source.Schemas.Select(schema=>schema with{Tables=[..schema.Tables.Select(table=>table with{
+            ForeignKeys=[..table.ForeignKeys.Select(key=>key with{Columns=Pairs(table,key)})],
+            Columns=[..table.Columns.Select(static column=>column.ComputedDefinition?.Contains("ufn",StringComparison.OrdinalIgnoreCase)==true?column with{ComputedDefinition=null}:column)]
+        })]})]};
+        using var sample=new Sample(source,null);
+        var name=NewName();
+        var (tables,others)=(new global::System.Collections.Generic.HashSet<string>(),new global::System.Collections.Generic.HashSet<string>());
+        var options=Options(name) with{SchemaOnly=true,ExcludedTables=tables,ExcludedViews=others};
+        while(true){
+            var failures=new List<ExportFailure>();
+            var plan=Prepare(sample.Catalog,options,sample.Database,failures,default);
+            if(failures.Count==0){
+                output.WriteLine($"表 {plan.Tables.Count} 違い {string.Join(" ",plan.Differences.GroupBy(static item=>item.Code).Select(static group=>group.Key+"="+group.Count()))}");
+                break;
+            }
+            foreach(var failure in failures){output.WriteLine("外した|"+failure.Object+"|"+failure.Reason);}
+            foreach(var refused in failures.Select(static failure=>failure.Object!).Distinct()){
+                Assert.True((sample.Catalog.Tables.Any(table=>table.Schema+"."+table.Name==refused)?tables:others).Add(refused),"外しても断られる: "+refused);
+            }
+        }
+        await Export(exporter,sample.Database,sample.Catalog,options,null,null,default);
+        await using var target=new MySqlServer(name);
+        // xml、hierarchyid、geography の列、トリガー、桁のあふれを確かめる計算列、訳せない CHECK のある表だけを外す。
+        Assert.Equal(["HumanResources.Employee","HumanResources.JobCandidate","Person.Address","Person.Person","Production.Document","Production.Illustration","Production.ProductDocument","Production.ProductInventory",
+            "Production.ProductModel","Production.WorkOrder","Purchasing.PurchaseOrderDetail","Purchasing.PurchaseOrderHeader","Purchasing.Vendor","Sales.SalesOrderDetail","Sales.SalesOrderHeader","Sales.Store","dbo.DatabaseLog"],
+            tables.Order(StringComparer.Ordinal));
+        var kept=source.Schemas.SelectMany(schema=>schema.Tables.Where(table=>!tables.Contains(schema.Name+"."+table.Name))).ToArray();
+        string[] expected=[kept.Length.ToString(),kept.Sum(table=>table.ForeignKeys.Count(key=>!tables.Contains(key.ReferencedSchema+"."+key.ReferencedTable))).ToString(),kept.Sum(static table=>table.CheckConstraints.Count).ToString(),kept.Sum(static table=>table.Columns.Count(static column=>column.IsIdentity)).ToString()];
+        output.WriteLine("表・外部キー・CHECK・番号の列 "+string.Join(" ",expected));
+        string[] actual=[
+            await target.ReadText("SELECT CAST(COUNT(*) AS char) FROM information_schema.TABLES WHERE TABLE_SCHEMA=DATABASE() AND TABLE_TYPE='BASE TABLE'"),
+            await target.ReadText("SELECT CAST(COUNT(*) AS char) FROM information_schema.TABLE_CONSTRAINTS WHERE TABLE_SCHEMA=DATABASE() AND CONSTRAINT_TYPE='FOREIGN KEY'"),
+            await target.ReadText("SELECT CAST(COUNT(*) AS char) FROM information_schema.TABLE_CONSTRAINTS WHERE TABLE_SCHEMA=DATABASE() AND CONSTRAINT_TYPE='CHECK'"),
+            await target.ReadText("SELECT CAST(COUNT(*) AS char) FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=DATABASE() AND EXTRA LIKE '%auto_increment%'")];
+        Assert.Equal(expected,actual);
+
+        (string Column,string ReferencedColumn)[] Pairs(TableCatalog table,ForeignKeyCatalog key){
+            var parents=source.Schemas.Single(schema=>schema.Name==key.ReferencedSchema).Tables.Single(item=>item.Name==key.ReferencedTable).PrimaryKey!.Columns;
+            var rest=key.Name[$"FK_{table.Name}_{key.ReferencedTable}_".Length..];
+            var children=new List<string>();
+            while(rest.Length>0){
+                children.Add(table.Columns.Select(static column=>column.Name).Where(name=>rest.StartsWith(name,StringComparison.Ordinal)).MaxBy(static name=>name.Length)??throw new InvalidDataException(key.Name));
+                rest=rest[children[^1].Length..];
+            }
+            return [..children.Zip(parents,static (child,parent)=>(child,parent.Name))];
+        }
     }
 
     /// <summary>途中のどこで止まっても、作りかけの DB が残らず、前からある DB は変わらないこと。</summary>
