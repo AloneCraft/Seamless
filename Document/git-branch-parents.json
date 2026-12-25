@@ -129,6 +129,11 @@
       "parent": "main",
       "forkPoint": "f544a806014ecad557eae4bb5ce146bd94ee5eeb",
       "purpose": "重複の有無で、ビューと表を返す関数の戻り値を ISet と IEnumerable に書き分ける(設計書 20261224-素直なCSharpへの変換)"
+    },
+    "claude/flinq-hoist-test": {
+      "parent": "main",
+      "forkPoint": "11a89a7e2677a7c845540731a69c91c27600ff74",
+      "purpose": "FLinq の回帰試験の期待を、印の無い呼び出しを1回にまとめる今の仕様に合わせる(2026-12-25)"
     }
   },
   "rule": "Merge each child into its immediate recorded fork parent; return deepest children first.",
