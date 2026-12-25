@@ -216,6 +216,7 @@ internal sealed class PostgreSqlSchemaScript{
             read($"主キー {primaryKey.Name}: ",()=>{
                 this.Comparable(primaryKey.Columns,types);
                 var key=this.writer.Quote(this.FreeName(schema,table,primaryKey.Name,used));
+                this.Measure(name,"主キー "+primaryKey.Name,primaryKey.Columns,types);
                 this.indexes.Add(new(name,$"ALTER TABLE {relation} ADD CONSTRAINT {key} PRIMARY KEY ({this.Plain(primaryKey.Columns)});"));
                 // 外部キーは、列そのものの主キーにしか付けられない。空白の違いだけのキーは、もう1つの索引で断る。
                 if(primaryKey.Columns.Any(column=>this.writer.IgnoresTrailingSpaces(types[column.Name]))){this.UniqueIndex(schema,table,relation,types,primaryKey.Name+"_trimmed",primaryKey.Columns,[]);}
@@ -292,6 +293,7 @@ internal sealed class PostgreSqlSchemaScript{
         var target=columns.All(column=>this.referenced.Contains((schema,table.Name,column.Name)));
         if(constraint&&(!trims||target)){
             var key=this.writer.Quote(this.FreeName(schema,table,name,this.Names(schema)));
+            this.Measure(schema+"."+table.Name,"一意の制約 "+name,columns,types);
             this.indexes.Add(new(schema+"."+table.Name,$"ALTER TABLE {relation} ADD CONSTRAINT {key} UNIQUE NULLS NOT DISTINCT ({this.Plain(columns)});"));
             if(trims){this.UniqueIndex(schema,table,relation,types,name+"_trimmed",columns,[]);}
             return;
@@ -303,6 +305,26 @@ internal sealed class PostgreSqlSchemaScript{
             this.indexes.Add(new(schema+"."+table.Name,$"CREATE UNIQUE INDEX {key} ON {relation} ({this.Plain(columns)}) NULLS NOT DISTINCT;"));
         }
     }
+    /// <summary>索引の1件の大きさの上限。1ページの約3分の1で、見出しも含む。</summary>
+    internal const int EntryLimit=2704;
+    /// <summary>索引の1件の見出し。NULL の印がある分も含む。</summary>
+    internal const int EntryHeader=16;
+    /// <summary>型の上で入りきらないことがあり、行を調べる必要のあるキー。</summary>
+    internal IReadOnlyList<(string Table,string Name,string[] Columns)> WideKeys=>this.wideKeys;
+    private readonly List<(string Table,string Name,string[] Columns)> wideKeys=[];
+    private void Measure(string table,string name,IReadOnlyList<KeyColumnCatalog> columns,Dictionary<string,SqlTypeDescriptor> types){
+        if(columns.Any(column=>LargestEntry(types[column.Name]) is null)||EntryHeader+columns.Sum(column=>(long)LargestEntry(types[column.Name])!.Value)>EntryLimit){
+            this.wideKeys.Add((table,name,[..columns.Select(static column=>column.Name)]));
+        }
+    }
+    // 索引の中で、この型の値がいちばん長いときの大きさ。長さの決まらない型は null。
+    private static int? LargestEntry(SqlTypeDescriptor type){
+        if(SqlTypeRules.IsString(type)){return type.Length is>0 and var length?EntrySize(length*4L):null;}
+        if(SqlTypeRules.IsBinary(type)){return type.Length is>0 and var bytes?EntrySize(bytes):null;}
+        return type.Name is "bit" or "tinyint" or "smallint" or "int" or "bigint" or "decimal" or "money" or "smallmoney" or "real" or "float" or "uniqueidentifier" or "date" or "time" or "smalldatetime" or "datetime" or "datetime2" or "datetimeoffset"?32:null;
+    }
+    /// <summary>長さの変わる値の、索引の中での大きさ。長さの印と、8バイトごとの切り上げを含む。</summary>
+    internal static int EntrySize(long bytes)=>(int)Math.Min(int.MaxValue,(bytes+4+7)/8*8);
     private void UniqueIndex(string schema,TableCatalog table,string relation,Dictionary<string,SqlTypeDescriptor> types,string name,IReadOnlyList<KeyColumnCatalog> columns,string[] included)=>
         this.Index(schema,table,relation,types,name,columns,included,"UNIQUE "," NULLS NOT DISTINCT");
     private void Index(string schema,TableCatalog table,string relation,Dictionary<string,SqlTypeDescriptor> types,string name,IReadOnlyList<KeyColumnCatalog> columns,string[] included,string kind="",string nulls=""){
@@ -310,6 +332,20 @@ internal sealed class PostgreSqlSchemaScript{
         // SQL Server は、NULL をいちばん小さい値として並べる。
         var keys=string.Join(",",columns.Select(column=>this.writer.IndexKey(column.Name,types[column.Name])+(column.IsDescending?" DESC NULLS LAST":" NULLS FIRST")));
         var index=this.writer.Quote(this.FreeName(schema,table,name,this.Names(schema)));
+        this.Measure(schema+"."+table.Name,"索引 "+name,columns,types);
+        // 入りきらない長さになりうる INCLUDE の列は、入れない。今ある行が入っても、後で長い行を足すと、PostgreSQL だけが失敗する。
+        var size=EntryHeader+columns.Sum(column=>(long)(LargestEntry(types[column.Name])??EntryLimit));
+        var kept=new List<string>();
+        foreach(var column in included){
+            if(LargestEntry(types[column]) is{} largest&&size+largest<=EntryLimit){
+                size+=largest;
+                kept.Add(column);
+            }
+        }
+        if(kept.Count<included.Length){
+            this.Differs(CompatibilityObjectKind.Table,schema,table.Name,null,"INDEX_INCLUDE",$"索引 {name} の INCLUDE から、列 {string.Join("、",included.Except(kept,StringComparer.Ordinal))} を外します。PostgreSQL の索引の1件は {EntryLimit} バイトまでで、長い値が入ると行を書けなくなるためです。答えは変わりませんが、この列を読む問い合わせは遅くなることがあります。");
+            included=[..kept];
+        }
         this.indexes.Add(new(schema+"."+table.Name,$"CREATE {kind}INDEX {index} ON {relation} ({keys}){(included.Length==0?"":" INCLUDE ("+string.Join(",",included.Select(this.writer.Quote))+")")}{nulls};"));
     }
 }

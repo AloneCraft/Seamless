@@ -57,11 +57,15 @@ internal sealed class PostgreSqlExportRows{
         }
     }
     /// <summary>型だけでは決まらない列を全部読み、入れられない値の列と行の数を返す。</summary>
-    internal IEnumerable<string> Problems(IDisposable read,CancellationToken token){
+    /// <param name="keys">型の上で、索引に入りきらないことのあるキー。</param>
+    internal IEnumerable<string> Problems(IDisposable read,IReadOnlyList<(string Name,string[] Columns)> keys,CancellationToken token){
         var checks=Enumerable.Range(0,this.columns.Length).Where(index=>this.uncertain[index]).ToArray();
-        if(checks.Length==0){yield break;}
+        if(checks.Length==0&&keys.Count==0){yield break;}
         var found=new Dictionary<(int Column,string Reason),long>();
-        using(var rows=new ExportRowReader(ExportRowReader.Rows(read,this.table.ObjectName),[..checks.Select(index=>this.columns[index])],null,this.Name)){
+        var measured=keys.SelectMany(static key=>key.Columns).Distinct(StringComparer.Ordinal).Select(name=>this.table.Columns.Single(column=>column.Name==name)).ToArray();
+        var places=keys.Select(key=>key.Columns.Select(name=>checks.Length+Array.FindIndex(measured,column=>column.Name==name)).ToArray()).ToArray();
+        var large=new long[keys.Count];
+        using(var rows=new ExportRowReader(ExportRowReader.Rows(read,this.table.ObjectName),[..checks.Select(index=>this.columns[index]),..measured],null,this.Name)){
             var text=new StringBuilder();
             while(rows.Read()){
                 token.ThrowIfCancellationRequested();
@@ -69,10 +73,22 @@ internal sealed class PostgreSqlExportRows{
                     text.Clear();
                     if(Append(text,rows.GetValue(index),this.types[checks[index]]) is{} reason){found[(checks[index],reason)]=found.GetValueOrDefault((checks[index],reason))+1;}
                 }
+                for(var index=0;index<places.Length;index++){
+                    if(PostgreSqlSchemaScript.EntryHeader+places[index].Sum(place=>(long)EntrySize(rows.GetValue(place)))>PostgreSqlSchemaScript.EntryLimit){large[index]++;}
+                }
             }
         }
         foreach(var ((column,reason),count) in found.OrderBy(static item=>item.Key.Column)){yield return $"列 {this.columns[column].Name}: {reason}({count} 行)";}
+        for(var index=0;index<large.Length;index++){
+            if(large[index]>0){yield return $"{keys[index].Name}: 値が長すぎて、PostgreSQL の索引に入らないことがあります。索引の1件は {PostgreSqlSchemaScript.EntryLimit} バイトまでです({large[index]} 行)。";}
+        }
     }
+    private static int EntrySize(object value)=>value switch{
+        string text=>PostgreSqlSchemaScript.EntrySize(Encoding.UTF8.GetByteCount(text)),
+        byte[] bytes=>PostgreSqlSchemaScript.EntrySize(bytes.Length),
+        DBNull=>0,
+        _=>32
+    };
 
     /// <summary>1つの値を COPY の文字にする。同じ値で入れられなければ、理由を返す。</summary>
     internal static string? Append(StringBuilder text,object value,SqlTypeDescriptor type){

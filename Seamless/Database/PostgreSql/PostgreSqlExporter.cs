@@ -60,7 +60,7 @@ internal sealed class PostgreSqlExporter:DatabaseExporter{
             using(global::Seamless.Collections.Tsavorite.Scans.Lookup.RequestSequential())
             using(var read=ExportRowReader.BeginRead(database,token)){
                 foreach(var table in tables){
-                    foreach(var problem in new PostgreSqlExportRows(target,table).Problems(read,token)){failures.Add(new(table.Schema+"."+table.Name,problem));}
+                    foreach(var problem in new PostgreSqlExportRows(target,table).Problems(read,[..script.WideKeys.Where(key=>key.Table==table.Schema+"."+table.Name).Select(static key=>(key.Name,key.Columns))],token)){failures.Add(new(table.Schema+"."+table.Name,problem));}
                 }
             }
         }

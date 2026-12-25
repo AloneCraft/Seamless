@@ -135,6 +135,43 @@ public sealed class PostgreSqlExports(ITestOutputHelper output){
         }catch(PostgreSqlException error){return error.State;}
     }
 
+    /// <summary>索引の1件に入りきらない長さは、書き始める前に、列を外すか、断る。</summary>
+    [PostgreSqlFact]public async Task IndexEntriesThatDoNotFitAreFoundFirst(){
+        await using var origin=await PostgreSqlServer.CreateAsync([],[("all",["""
+            CREATE SCHEMA app;
+            CREATE TABLE app.notes(id integer PRIMARY KEY,kind varchar(20),short varchar(50),note text,middle varchar(400),wide varchar(600));
+            CREATE INDEX by_kind ON app.notes(kind) INCLUDE(short,note,middle,wide);
+            CREATE INDEX by_short ON app.notes(short) INCLUDE(kind,middle);
+            """])]);
+        Assert.Empty(origin.Failures);
+        var catalog=await PostgreSqlCatalogReader.ReadAsync((sql,_)=>origin.ReadText(sql));
+        var length=0;
+        using(var source=Publish(catalog,tables=>new Rows(tables,new Dictionary<string,object?[][]>{["notes"]=[[1,"a","b",Noise(100),Noise(100),Noise(100)]]}))){
+            var plan=Prepare(source.Catalog,To("any"),source.Database,[],default);
+            var difference=Assert.Single(plan.Differences,static item=>item.Code=="POSTGRESQL_INDEX_INCLUDE");
+            Assert.Contains("索引 by_kind の INCLUDE から、列 note、wide を外します。",difference.Difference);
+            await Both(source,async target=>{
+                Assert.Equal("by_kind|kind,short,middle\nby_short|short,kind,middle\n",(await target.Run("COPY (SELECT i.indexrelid::regclass::text||'|'||string_agg(a.attname,',' ORDER BY a.attnum) FROM pg_index i JOIN pg_attribute a ON a.attrelid=i.indexrelid WHERE NOT i.indisprimary AND i.indrelid='app.notes'::regclass GROUP BY i.indexrelid ORDER BY 1) TO STDOUT;")).Replace("app.","",StringComparison.Ordinal).Replace("\r","",StringComparison.Ordinal));
+                // 残した列は、いちばん長い値でも書ける。
+                await target.Run($"INSERT INTO app.notes VALUES(2,'{Noise(20)}','{Noise(50)}','{Noise(3000)}','{Noise(400)}','{Noise(600)}');");
+            });
+        }
+        // 上限ちょうどまでは書ける。その上は、キーなので外せず、断る。
+        catalog=catalog with{Schemas=[..catalog.Schemas.Select(static schema=>schema.Name!="app"?schema:new SchemaCatalog("app",[..schema.Tables.Select(static table=>new TableCatalog(table.Name,table.Columns,table.PrimaryKey,[new("by_note",[new("note",false)])]))]))]};
+        foreach(var (bytes,fits) in new[]{(2676,true),(2688,false),(3000,false)}){
+            using var source=Publish(catalog,tables=>new Rows(tables,new Dictionary<string,object?[][]>{["notes"]=[[1,"a","b",Noise(bytes/3),null,null],[2,null,null,null,null,null]]}));
+            if(fits){await Both(source,static _=>Task.CompletedTask);}
+            else{Assert.Equal(("app.notes","一意の制約 by_note: 値が長すぎて、PostgreSQL の索引に入らないことがあります。索引の1件は 2704 バイトまでです(1 行)。"),(Assert.Single(Refusals(source)).Object,Refusals(source)[0].Reason));}
+            Assert.Empty(Refusals(source,schemaOnly:true));
+        }
+
+        // 縮まない文字の並び。1文字が3バイト。
+        string Noise(int count){
+            var random=new Random(count+length++);
+            return string.Create(count,random,static (span,random)=>{foreach(ref var character in span){character=(char)random.Next(0x4E00,0x9000);}});
+        }
+    }
+
     // ---- 往復 ----
     [PostgreSqlFact]public async Task PostgreSqlComesBackUnchanged(){
         await using var origin=await PostgreSqlServer.CreateAsync([],[("schema",[""""
