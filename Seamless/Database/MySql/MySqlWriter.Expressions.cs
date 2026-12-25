@@ -90,10 +90,7 @@ internal sealed partial class MySqlWriter{
         var common=SqlTypeRules.Common(first,second);
         if(SqlTypeRules.IsBinary(common)||common.Name is "sql_variant" or "xml"){throw new NotSupportedException("比べ方が製品で違うため、比べられません。 "+common);}
         if(common.Name=="uniqueidentifier"&&operation is not ("=" or "<>")){throw new NotSupportedException("uniqueidentifier の大小は、製品で違います。");}
-        // datetime の時刻は 1/300 秒ごとで、datetime2 と比べるときだけ、見えない桁が現れる。
-        if(first.Name=="datetime"&&second.Name=="datetime2"&&right is not NativeSqlConversion{Operand:NativeConstantExpression}||first.Name=="datetime2"&&second.Name=="datetime"&&left is not NativeSqlConversion{Operand:NativeConstantExpression}){
-            throw new NotSupportedException("datetime と datetime2 の比較は、桁の扱いが違うため書けません。");
-        }
+        RequireSameDigits(left,first,right,second);
         // 数どうし、日時どうしは、MySQL もそのまま比べる。real だけは、もう片方を real にする。
         var plain=IsNumber(first)&&IsNumber(second)&&common.Name!="real"||SqlTypeRules.IsTemporal(first)&&SqlTypeRules.IsTemporal(second)||first.Name==second.Name;
         if(plain){return leftText+" "+operation+" "+rightText;}

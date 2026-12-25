@@ -16,6 +16,7 @@ public sealed class PostgreSqlExpressions(ITestOutputHelper output){
         this.Dates();
         this.Functions();
         this.Collations();
+        this.Moments();
         string[] expressions=[..this.items.Select(static item=>item.Expression)];
         await using var server=await PostgreSqlServer.CreateAsync([],[],expressions);
         var different=this.items.Zip(await server.CalculateAsync(expressions)).Where(static pair=>pair.First.Expected!=pair.Second)
@@ -42,6 +43,8 @@ public sealed class PostgreSqlExpressions(ITestOutputHelper output){
             new NativeSqlOperator("AnsiLike",[Convert("varchar(20)",Constant("abc")),Constant("ab_"),Constant(null),Constant(null)]),
             new NativeBinaryExpression("<",Convert("uniqueidentifier",Constant("00000000-0000-0000-0000-000000000001")),Convert("uniqueidentifier",Constant("00000000-0000-0000-0000-000000000002"))),
             new NativeSqlOperator("Modulo",[Convert("float",Constant("5")),Convert("float",Constant("3"))]),
+            // SQL Server では、datetime の .003 は .00333… なので、datetime2 の .003 より後ろになる。
+            new NativeBinaryExpression("<=",Convert("datetime",Constant("2024-02-29T12:30:15.003")),Convert("datetime2(7)",Constant("2024-02-29T12:30:15.003"))),
             Constant("a\0b"),Constant("\uD83D")
         ];
         // 断る理由が式そのものにあることを確かめるため、元の値は書けることを先に見る。
@@ -79,6 +82,14 @@ public sealed class PostgreSqlExpressions(ITestOutputHelper output){
             text="エラー "+(error is SqlFunctionException function?CrossProductServer.ErrorKind(function.Number,function.Message):"overflow");
         }
         this.items.Add((name,Write(expression),text));
+    }
+
+    // 1/100 秒の倍数は datetime でも正確に表せるので、datetime2 との前後が SQL Server と同じになる。
+    private void Moments(){
+        foreach(var (left,right,order) in new[]{("20240229","2024-02-29T00:00:00",0),("2024-02-29T12:30:15.120","2024-02-29T12:30:15.12",0),("2024-02-29T12:30:15.120","2024-02-29T12:30:15.120001",-1),("2024-02-29T12:30:15.123","2024-02-29T12:30:15.12",1)}){
+            this.Add($"datetime と datetime2 {left}|{right}",new NativeSqlOperator("Case",[new NativeBinaryExpression("<",Convert("datetime",Constant(left)),Convert("datetime2(7)",Constant(right))){UsesSqlNullSemantics=true},Constant(-1),
+                new NativeSqlOperator("Case",[new NativeBinaryExpression("==",Convert("datetime",Constant(left)),Convert("datetime2(7)",Constant(right))){UsesSqlNullSemantics=true},Constant(0),Constant(1)])]),()=>order);
+        }
     }
 
     // 末尾が _NOPAD の照合順序は、後ろの空白の違いを区別する。
