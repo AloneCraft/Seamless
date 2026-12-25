@@ -183,6 +183,8 @@ internal sealed partial class PostgreSqlServer:IAsyncDisposable{
         "22001"=>"tooLong",
         "22P02" or "22007"=>"conversion",
         "21000"=>"manyRows",
+        "2201W"=>"rowLimit",
+        "P0001" when error.Message.Contains("The maximum recursion ",StringComparison.Ordinal)=>"recursionLimit",
         // 手続きが自分で決めたエラー。
         "P0001"=>"user",
         // 種類の決まっていないエラーは、期待したエラーと同じにならないように、文のまま返す。

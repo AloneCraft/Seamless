@@ -255,6 +255,8 @@ internal static partial class PostgreSqlSupport{
     private static readonly Regex Reference=References();
     private static readonly Regex Collations=CollationReferences();
     internal static string Collation(string name)=>Schema+".\""+name+"\"";
+    /// <summary>同じ言葉の、大文字と小文字、アクセントを区別する照合順序。</summary>
+    internal static string CasedCollation(string name)=>Collation(name.IndexOf("_CI_A",StringComparison.OrdinalIgnoreCase) is>=0 and var place?name[..place]+"_CS_AS"+name[(place+6)..]:name);
     /// <summary>文の中で使う補助の物を作る文。使う物が無ければ空。</summary>
     internal static IReadOnlyList<string> Statements(IEnumerable<string> statements){
         var used=new HashSet<string>(StringComparer.Ordinal);

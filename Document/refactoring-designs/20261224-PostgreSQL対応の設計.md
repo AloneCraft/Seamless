@@ -288,7 +288,7 @@ ExternalTransferService(Server)
 | `SUM`・`COUNT`・`AVG` | 結果を SQL Server の型へ戻す。整数の平均は `sum/count`、小数の平均は `div` の形 |
 | 日付の足し算 | 9999年を超えないかを補助の関数で確かめる |
 | 大文字・小文字への変換 | `COLLATE "pg_c_utf8"` を使う。ICU は `ß` を `SS` にするので、SQL Server と違う |
-| `LIKE` | 文字の番号で比べる照合順序では、PostgreSQL の LIKE に `ESCAPE ''` を付ける。ほかは補助の関数 `seamless.like_text`。`[ ]` も書ける。varchar の値は、後ろの空白を無視する |
+| `LIKE` | 文字の番号で比べる照合順序では、PostgreSQL の LIKE に `ESCAPE ''` を付ける。ほかは補助の関数 `seamless.like_text`。`[ ]` も書ける。番号の付く照合順序（`_100_`、`_140_`）では、`か%` が、か と結合文字の濁点で書いた値にも合う。varchar の値は、後ろの空白を無視する |
 | `CHARINDEX`、`REPLACE` | 補助の関数。同じ探し方のできない文字（別の文字で付けた濁点、制御文字、ß や ㈱ のように2文字と等しい文字など）が値にあれば、違う答えを返さずエラーで止まる |
 | 今の時刻 | `(SELECT clock_timestamp() AT TIME ZONE '…')` |
 
@@ -329,6 +329,8 @@ ExternalTransferService(Server)
 | `TRY…CATCH` | `BEGIN … EXCEPTION WHEN OTHERS`。CATCH の最初の ROLLBACK は書かない |
 | `SET ROWCOUNT n` の後の SELECT | 問い合わせの最後に `LIMIT n`。TOP と両方ある物は断る |
 | 再帰の問い合わせ（`OPTION (MAXRECURSION n)`） | `WITH RECURSIVE`。PostgreSQL には段の数の上限が無いので、行に段の番号を持たせ、上限を超えた段に行があれば、SQL Server と同じ文のエラーにする。前の段の行をまとめる形と、列の型が段で変わる形は断る。INSERT と変数への代入の中の再帰も同じ |
+| カーソル | PL/pgSQL のカーソル。開いた時の行を読むので、`STATIC` と同じになる。行が無ければ変数を変えずに、繰り返しを抜ける。作りは `PostgreSqlWriter.WorkTables.cs` |
+| 一時表と表変数 | 呼び出しの初めに一時表を作り、終わる所で消す。名前に手続きの名前を付け、ほかの手続きの物とぶつからないようにする。主キーと一意は `NULLS NOT DISTINCT` の一意の索引 |
 | 引数を直してから読む手続き | PL/pgSQL の `IF` で変数を直してから、`RETURN QUERY` |
 | 行が無ければ知らせて止める手続き | `IF NOT FOUND THEN RAISE NOTICE …; RAISE EXCEPTION …` |
 | ほかの手続きの呼び出し | 行を返さない先は `CALL`、行を返す先は `RETURN QUERY SELECT * FROM`。引数は `名前 => 値` で渡し、省いた引数は書かない。出力引数と戻り値は、別の変数で受け取ってから元の変数へ入れる |
@@ -341,7 +343,9 @@ ExternalTransferService(Server)
 - TRY の中で、CATCH に来たときに残る書き込みがありうるもの。始めた取引を CATCH の最初で取り消さないもの。
 - 行の集まりを2つ以上返すもの、場合によって返す列や回数が変わるもの、行と出力引数か 0 でない戻り値の両方を返すもの。
 - 一意の列を、行ごとに違う値へ変える UPDATE。PostgreSQL は1行ごとに確かめるので、途中でぶつかるとエラーになる。1行だけと分かる更新は書ける。
-- 取引の入れ子、取引や TRY の中の TRY、`ERROR_NUMBER()` など、`RAISERROR`、`PRINT`、`OUTPUT` の付いた UPDATE、カーソル、一時表と表変数、`EXECUTE AS OWNER`。
+- 取引の入れ子、取引や TRY の中の TRY、`ERROR_NUMBER()` など、`RAISERROR`、`PRINT`、`OUTPUT` の付いた UPDATE、`EXECUTE AS OWNER`。
+- 取り消す取引の中で表変数へ書くもの（SQL Server では行が残る）。繰り返しか TRY の中で一時表を作るもの。
+- カーソルの繰り返しの中で書き込み、全体を1つの取引にしていないもの。2周目が失敗したときに、1周目の書き込みが残るかどうかが違う。
 - 手続きの呼び出しのうち、次の形: 先を書き出せない、自分か互いを呼び合う、取引の中で取引を使う手続きを呼ぶ、取引を使う手続きを TRY の中で呼んで CATCH の最初で取り消さない。呼び出しは、先が書き込むなら書き込む文として、いつも失敗しうる文として、残る行を調べる。
 
 **残る違い**

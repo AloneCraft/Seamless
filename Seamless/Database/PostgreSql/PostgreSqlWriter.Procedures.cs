@@ -56,11 +56,16 @@ internal sealed partial class PostgreSqlWriter{
             return ["CREATE FUNCTION "+name+"("+this.ParameterList(definition.Parameters,row)+") RETURNS TABLE("+this.ColumnTypes(row)+") LANGUAGE "
                 +(steps?"plpgsql AS "+this.Body():"sql BEGIN ATOMIC "+select+limit+"; END;")];
         }
+        this.procedure=definition.Schema+"."+definition.Name;
         this.BeginBody(definition.Parameters);
+        this.CreateWorkTables();
         var flow=new PostgreSqlProcedureFlow(definition.ProcedureStatements);
         if(flow.ReturnsStatus){this.Line(status+":=0;");}
         this.indent=0;
         this.Statements(definition.ProcedureStatements);
+        this.indent=1;
+        // 最後の文が RETURN なら、その前で片付けている。
+        if(definition.ProcedureStatements.LastOrDefault() is not NativeProcedureExit){this.LeaveProcedure();}
         // 式の型は、書くときに決まる。失敗しうる文は、書いた後で調べる。
         flow.Check(this.types,source,this.Triggered,this.Callee);
         this.Shape=new(flow.Columns,flow.ReturnsStatus,flow.Writes,flow.Transacts,flow.FiresTriggers);
@@ -80,6 +85,8 @@ internal sealed partial class PostgreSqlWriter{
         this.declarations.Clear();
         this.body.Clear();
         this.passed=0;
+        this.openCursors.Clear();
+        this.cursors.Clear();
         this.indent=1;
         for(var index=0;index<inputs.Length;index++){
             var variable=Variable(inputs[index].Name);
@@ -125,7 +132,8 @@ internal sealed partial class PostgreSqlWriter{
                 index=last;
                 continue;
             }
-            if(statement is NativeProcedurePosition){continue;}
+            // WITH は、すぐ後の、行を読む文が書く。Reads は、次の文が読む表を示すだけの印。
+            if(statement is NativeProcedurePosition or NativeProcedureWith or NativeScalarIf{Condition:NativeSqlOperator{Operator:NativeProcedureLocal.Reads}}){continue;}
             this.Statement(statement,out var next);
             this.countRows=next;
         }
@@ -188,6 +196,7 @@ internal sealed partial class PostgreSqlWriter{
                 this.Line("WHILE "+this.Expression(loop.Condition)+" LOOP");
                 this.Statements(loop.Body);
                 this.Line("END LOOP;");
+                this.readsAll=loop.Body.FirstOrDefault() is NativeProcedureCursorFetch&&!Breaks(loop.Body);
                 return;
             }
             case NativeProcedureLoopExit exit:this.Line(exit.Continues?"CONTINUE;":"EXIT;");return;
@@ -197,6 +206,7 @@ internal sealed partial class PostgreSqlWriter{
                     // SQL Server は、NULL を返そうとすると 0 を返す。
                     this.Line(status+":=COALESCE("+this.ConvertTo(value,null,SqlTypeRules.Int)+",0);");
                 }
+                this.LeaveProcedure();
                 this.Line("RETURN;");
                 return;
             }
@@ -232,12 +242,12 @@ internal sealed partial class PostgreSqlWriter{
                 this.Line("INSERT INTO "+this.Relation(insert.Schema,insert.Table)+" DEFAULT VALUES;");
                 counts=this.AfterWrite();
                 return;
-            // WITH は、すぐ後の、行を読む文が書く。
-            case NativeProcedureWith:return;
-            case NativeProcedureCursorOpen or NativeProcedureCursorFetch or NativeProcedureCursorClose or NativeProcedureLocal{Statement:NativeProcedureCursorOpen}:
-                throw new NotSupportedException("カーソルを使う手続きは、まだ PostgreSQL の形で書けません。");
-            case NativeProcedureWorkTable or NativeProcedureLocal{Statement:NativeProcedureWorkTable}:
-                throw new NotSupportedException("一時表か表変数を使う手続きは、まだ PostgreSQL の形で書けません。");
+            // 手続きの初めに作ってある。
+            case NativeProcedureWorkTable:return;
+            case NativeProcedureLocal local:this.Statement(local.Statement,out counts);return;
+            case NativeProcedureCursorOpen open:this.OpenCursor(open);return;
+            case NativeProcedureCursorFetch fetch:this.FetchCursor(fetch);return;
+            case NativeProcedureCursorClose close:counts=this.CloseCursor(close.Name);return;
             case NativeProcedureInsertRows insert:{
                 var target="INSERT INTO "+this.Relation(insert.Schema,insert.Table)+" ("+this.ColumnList(insert.Columns)+")";
                 var types=insert.Columns.Select(name=>this.ColumnType(insert.Schema,insert.Table,name)).ToArray();
@@ -291,7 +301,7 @@ internal sealed partial class PostgreSqlWriter{
         if(this.Excluded.Contains(name)){throw new NotSupportedException("呼び出す手続き "+name+" を、書き出しません。");}
         if(this.callers.Contains(target)){throw new NotSupportedException("自分か、互いを呼び合う手続きは、まだ PostgreSQL の形で書けません。 "+name);}
         var writer=new PostgreSqlWriter(source){Triggered=this.Triggered,Excluded=this.Excluded,callers=this.callers.Add(target)};
-        try{_=writer.Procedure(target,writer.SelectOf(target));}
+        try{_=writer.Routine(target,writer.SelectOf(target));}
         catch(NotSupportedException error){throw new NotSupportedException("呼び出す手続き "+name+" を書き出せません。 "+error.Message);}
         var shape=writer.Shape! with{Parameters=[..target.Parameters.Select(parameter=>(parameter.Name,this.ParameterType(parameter)))]};
         this.callees.Add(target,shape);
@@ -372,13 +382,11 @@ internal sealed partial class PostgreSqlWriter{
         // 行が無ければ変数は変わらず、行が多ければ最後の行の値になる。
         this.Declare(currentRow+" record;");
         var start=this.body.Count;
-        this.Line("FOR "+currentRow+" IN "+(assignment.Rows.Order.IsEmpty?Named(select):select)+" LOOP");
+        this.Line("FOR "+currentRow+" IN "+(assignment.Rows.Order.IsEmpty?Named(select,targets.Length):select)+" LOOP");
         for(var index=0;index<targets.Length;index++){this.Line("    "+targets[index]+":="+currentRow+FormattableString.Invariant($".v{index+1};"));}
         var end=this.body.Count;
         this.Line("END LOOP;");
         return this.After((start,this.Spaces()+rowCount+":=0;"),(end,this.Spaces(1)+rowCount+":="+rowCount+"+1;"));
-
-        string Named(string sql)=>"SELECT * FROM ("+sql+") AS a("+string.Join(",",targets.Select(static (_,index)=>FormattableString.Invariant($"v{index+1}")))+")";
     }
     private string SortKey(NativeExpression expression,string text){
         var type=this.types.Get(expression);
@@ -388,7 +396,8 @@ internal sealed partial class PostgreSqlWriter{
 
     // ---- 書き込み ----
     private void TableRow(string schema,string table,NativeExpression[] expressions)=>
-        this.types.Table(schema,table,this.Table(schema,table).Columns.Select(static column=>column.Name),expressions);
+        this.types.Table(schema,table,schema.Length==0?source.WorkTables.Single(item=>item.Name==table).Columns.Select(static column=>column.Name)
+            :this.Table(schema,table).Columns.Select(static column=>column.Name),expressions);
     private NativeTable Table(string schema,string table)=>source.Table(schema,table)??throw new NotSupportedException("書き込む表の宣言が見つかりません。 "+schema+"."+table);
     private SqlTypeDescriptor ColumnType(string schema,string table,string column)=>
         source.Column(schema,table,column)??throw new NotSupportedException("書き込む列の型が決まりません。 "+table+"."+column);
@@ -406,8 +415,8 @@ internal sealed partial class PostgreSqlWriter{
     }
     // PostgreSQL は、一意の制約を1行ごとに確かめる。途中だけぶつかる更新は、SQL Server では通るのに、エラーになる。
     private void RefuseCollidingKeys(NativeProcedureUpdate update){
-        var table=this.Table(update.Schema,update.Table);
-        if(table.PrimaryKey.Length>0&&table.PrimaryKey.All(key=>Fixes(update.Predicate,key))){return;}
+        ImmutableArray<string>[] keys=update.Schema.Length==0?[..source.WorkTables.Single(item=>item.Name==update.Table).Keys.Select(static key=>key.Columns)]:[this.Table(update.Schema,update.Table).PrimaryKey];
+        if(keys.Any(columns=>columns.Length>0&&columns.All(key=>Fixes(update.Predicate,key)))){return;}
         for(var index=0;index<update.Columns.Length;index++){
             if(update.Values[index] is not (NativeConstantExpression or NativeParameterExpression)&&source.IsUnique(update.Schema,update.Table,update.Columns[index])){
                 throw new NotSupportedException("一意の列を行ごとに違う値へ変える UPDATE は、途中でぶつかると PostgreSQL ではエラーになるため書けません。 "+update.Table+"."+update.Columns[index]);
