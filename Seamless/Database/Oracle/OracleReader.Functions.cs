@@ -73,7 +73,9 @@ internal sealed partial class OracleReader{
                     return this.Choose([$"({exact.Sql}{up}0 AND {ratio.Right.Sql}>0 OR {exact.Sql}{(up=="<"?">":"<")}0 AND {ratio.Right.Sql}<0)"],[this.Arithmetic(name=="FLOOR"?"-":"+",low,Fixed(1)),low]) with{NotNull=number.NotNull};
                 }
                 var whole=Math.Max(number.Whole+1,1);
-                return Integral(Number($"{function}({number.Sql})",whole,0) with{SqlType="decimal",Written=whole,NotNull=number.NotNull});
+                // T-SQL の結果の型は、元の数の全部の桁を持つ。
+                return number.IsUnsized?Number($"CAST({function}({number.Sql}) AS decimal(19,0))",half,0) with{SqlType="decimal",Written=half,NotNull=number.NotNull,FromUnsized=true}
+                    :Integral(Number($"{function}({number.Sql})",whole,0) with{SqlType="decimal",Written=Math.Max(whole,number.Written),NotNull=number.NotNull,FromUnsized=number.FromUnsized});
             });
             case "ABS" when Has(1):return Strict(()=>{
                 var value=Whole(Numeric(0));
@@ -87,12 +89,15 @@ internal sealed partial class OracleReader{
             });
             case "MOD" when Has(2):return Strict(()=>{
                 var (left,right)=(Whole(Numeric(0)),Whole(Numeric(1)));
-                if(left.IsUnsized||right.IsUnsized){return this.Arithmetic("%",left,right);}
                 if(right.Constant==0){return left;}
+                if(left.IsUnsized||right.IsUnsized){
+                    var rest=this.Rough("%",left,right);
+                    return right.Constant is not null?rest:this.Choose([$"{right.Sql}=0"],[left,rest]) with{NotNull=rest.NotNull};
+                }
                 var scale=Math.Max(left.Scale,right.Scale);
                 var result=Number("",Math.Min(left.Whole,right.Whole)+scale,scale);
                 var type=left.SqlType=="decimal"||right.SqlType=="decimal"?"decimal":left.SqlType=="bigint"||right.SqlType=="bigint"?"bigint":"int";
-                result=result with{Sql=$"({(type!="decimal"&&Rank(left.SqlType)<Rank(type)&&Rank(right.SqlType)<Rank(type)?Typed(left,type):left).Sql}%{right.Sql})",SqlType=type,Written=type=="decimal"?Math.Min(38,Math.Max(left.Written-left.Scale,right.Written-right.Scale)+scale):type=="bigint"?19:10,NotNull=left.NotNull&&right.NotNull,Least=left.Least>=0?0:null};
+                result=result with{Sql=$"({(type!="decimal"&&Rank(left.SqlType)<Rank(type)&&Rank(right.SqlType)<Rank(type)?Typed(left,type):left).Sql}%{right.Sql})",SqlType=type,Written=type=="decimal"?Math.Min(38,Math.Max(left.Written-left.Scale,right.Written-right.Scale)+scale):type=="bigint"?19:10,NotNull=left.NotNull&&right.NotNull,FromUnsized=left.FromUnsized||right.FromUnsized,Least=left.Least>=0?0:null};
                 // 0 で割った余りは、エラーではなく元の数になる。
                 return right.Constant is not null?result:this.Choose([$"{right.Sql}=0"],[left,result]) with{NotNull=result.NotNull};
             });
@@ -346,7 +351,10 @@ internal sealed partial class OracleReader{
             return value.Kind is OracleKind.Number or OracleKind.Date or OracleKind.Timestamp or OracleKind.Text?value with{Sql=$"{call.Name}({value.Sql})",NotNull=false,Open=null,Word=null,Constant=null}:throw Refuse($"この種類の値の {call.Name} は、まだ変換できません。");
         }
         if(value.Kind!=OracleKind.Number){throw Mixed(value);}
-        if(value.IsUnsized){return this.Arithmetic("+",value,value);}
+        if(value.IsUnsized){
+            var sum=value with{Sql=$"SUM({distinct}{value.Sql})",NotNull=false};
+            return call.Name=="SUM"?sum:new("",OracleKind.Number,"decimal"){Ratio=new(sum,Number($"NULLIF(COUNT({distinct}{value.Sql}),0)",9,0),half,$"AVG({distinct}{Widened(value,false).Sql})",half)};
+        }
         // 10億行までの合計が入る桁。入らなければ、黙って変わらずにエラーになる。
         var precision=Math.Min(digits,value.Precision+9);
         var total=Number("",precision,value.Scale);

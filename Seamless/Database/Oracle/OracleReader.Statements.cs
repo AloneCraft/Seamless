@@ -64,8 +64,8 @@ internal sealed partial class OracleReader{
         "VARCHAR2" or "NVARCHAR2"=>type is{Bytes:0,Characters:0},
         _=>false
     };
-    /// <summary>桁を書かない数の引数。入る値の桁が分からないので、比べるか、桁を決める計算にだけ使える。</summary>
-    private static OracleValue Unsized(bool whole)=>new("",OracleKind.Number,"decimal"){Precision=38,Scale=whole?0:20,Written=38,IsUnsized=true};
+    /// <summary>桁を書かない数。整数の数(INTEGER)でなければ、整数19桁と小数19桁を持つ。</summary>
+    private static OracleValue Unsized(bool whole)=>new("",OracleKind.Number,"decimal"){Precision=38,Scale=whole?0:half,Written=38,IsUnsized=true};
     private static readonly OracleValue binary=new("",OracleKind.Number,"int"){Precision=10,Written=10,IsBinary=true};
     /// <summary>変数の型の、値の形。</summary>
     private static OracleValue Declared(OracleColumnType type)=>type.Name switch{
@@ -143,7 +143,7 @@ internal sealed partial class OracleReader{
         return (slot,shape.Kind==OracleKind.Text?shape with{Sql=$"NULLIF({slot.Sql},N'')",Open=$"COALESCE({slot.Sql},N'')"}:shape);
     }
     private void Digits(OracleArgument parameter,OracleValue shape){
-        if(shape.IsUnsized){this.Notes["NUMBER_DIGITS"]=shape.Scale==0?"INTEGER の引数は、整数だけを渡してください。元の DB は、小数も丸めずに受け取ります。":"桁を書かない NUMBER の引数は、整数18桁、小数20桁までの数として扱います。";}
+        if(shape.IsUnsized){this.Notes["NUMBER_DIGITS"]=shape.Scale==0?"INTEGER の引数は、整数だけを渡してください。元の DB は、小数も丸めずに受け取ります。":"桁を書かない NUMBER の引数は、整数19桁、小数19桁までの数として扱います。";}
         else if(parameter.Type.Name=="NUMBER"){this.Notes["PARAMETER_DIGITS"]="引数の桁は、元の列(%TYPE)と同じとみなします。元の DB は、列に入らない桁の数も、丸めずに受け取ります。";}
     }
     private Slot? output;
