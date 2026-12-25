@@ -31,6 +31,13 @@ SelectManyBase は外側 source と、各外側要素から作る内側 sequence
 internal abstract class SelectManyBase(int 番号,Enumerable source):Enumerable(番号) {
     protected readonly Enumerable source = source;
     internal EnumeratedSourcePlan? InnerWhere { get; set; }
+
+    // キャストは二項演算子や条件演算子より先に結び付くので、式全体をキャストするときはかっこで囲む。
+    internal static string CastOperand(string expression) =>
+        Microsoft.CodeAnalysis.CSharp.SyntaxFactory.ParseExpression(expression) is BinaryExpressionSyntax or ConditionalExpressionSyntax
+            or IsPatternExpressionSyntax or SwitchExpressionSyntax or WithExpressionSyntax or RangeExpressionSyntax or AssignmentExpressionSyntax
+            ?$"({expression})"
+            :expression;
     // Explicit Fragment child visitor
     protected override IEnumerable<Fragment> GetChildFragments() {
         foreach(var child in base.GetChildFragments()) {
@@ -254,7 +261,7 @@ internal class SelectMany_selector(int 番号,Enumerable source,FuncFragment sel
     protected override string CreateInnerSequenceExpression =>
         selector.CanInvokeAsDelegate
             ? $"{selector.DelegateFieldName}.Invoke({this.outerValue})"
-            : $"((global::System.Collections.Generic.IEnumerable<{this.CollectionElementType}>){selector.RenderInlineExpressionWithHoistedReceiver("this.",this.OuterValueLocal)})";
+            : $"((global::System.Collections.Generic.IEnumerable<{this.CollectionElementType}>){CastOperand(selector.RenderInlineExpressionWithHoistedReceiver("this.",this.OuterValueLocal))})";
     protected override string InnerSequenceLocalCopies =>
         selector.CanInvokeAsDelegate ? string.Empty : CopyCapturedToLocals(selector);
     protected override string CurrentValueAssignmentFromInner => $"current = this.{this.currentValue} = {this.item};";
@@ -341,7 +348,7 @@ internal class SelectMany_indexSelector(int 番号,Enumerable source,FuncFragmen
         """;
     protected override string MoveNextOuterPrologue => $"this.{this.a}++;";
     protected override string CreateInnerSequenceExpression =>
-        $"((global::System.Collections.Generic.IEnumerable<{this.CollectionElementType}>){selector.RenderInlineExpressionWithHoistedReceiver("this.",this.OuterValueLocal,$"{this.a}Local")})";
+        $"((global::System.Collections.Generic.IEnumerable<{this.CollectionElementType}>){CastOperand(selector.RenderInlineExpressionWithHoistedReceiver("this.",this.OuterValueLocal,$"{this.a}Local"))})";
     protected override string InnerSequenceLocalCopies => $"var {this.a}Local = this.{this.a};{"\n"}        "+CopyCapturedToLocals(selector);
     protected override string CurrentValueAssignmentFromInner => $"current = this.{this.currentValue} = {this.item};";
     protected override string CollectionElementType => SequenceElementTypeName(FuncReturnTypeName(selector));
@@ -380,7 +387,7 @@ internal class SelectMany_selector_resultSelector(int 番号,Enumerable source,F
         """;
     protected override string CollectionSelectorPrimaryConstructorParameter => string.Empty;
     protected override string CreateInnerSequenceExpression =>
-        $"((global::System.Collections.Generic.IEnumerable<{this.CollectionElementType}>){collectionSelector.RenderInlineExpressionWithHoistedReceiver("this.",this.OuterValueLocal)})";
+        $"((global::System.Collections.Generic.IEnumerable<{this.CollectionElementType}>){CastOperand(collectionSelector.RenderInlineExpressionWithHoistedReceiver("this.",this.OuterValueLocal))})";
     protected override string CurrentValueAssignmentFromInner =>
         this.FuncAssignCurrent(resultSelector,nameof(resultSelector),$"this.{this.currentValue}",this.outerValue,this.item);
     protected override string CollectionElementType => SequenceElementTypeName(FuncReturnTypeName(collectionSelector));
@@ -532,7 +539,7 @@ internal class SelectMany_WithInlinedInner(int 番号,Enumerable source,Enumerab
 
     // Instantiate the inner struct, substituting outer param name with the outerValue field.
     protected override string CreateInnerSequenceExpression =>
-        System.Text.RegularExpressions.Regex.Replace(
+        GeneratedTextReferences.Replace(
             innerFragment.GetEnumeratorExpression,
             $@"(?<![a-zA-Z0-9_]){System.Text.RegularExpressions.Regex.Escape(outerParamName)}(?![a-zA-Z0-9_])",
             this.outerValue);
@@ -620,7 +627,7 @@ internal class SelectMany_indexSelector_resultSelector(int 番号,Enumerable sou
     protected override string CollectionSelectorPrimaryConstructorParameter => string.Empty;
     protected override string MoveNextOuterPrologue => $"this.{this.a}++;";
     protected override string CreateInnerSequenceExpression =>
-        $"((global::System.Collections.Generic.IEnumerable<{this.CollectionElementType}>){collectionSelector.RenderInlineExpressionWithHoistedReceiver("this.",this.OuterValueLocal,$"{this.a}Local")})";
+        $"((global::System.Collections.Generic.IEnumerable<{this.CollectionElementType}>){CastOperand(collectionSelector.RenderInlineExpressionWithHoistedReceiver("this.",this.OuterValueLocal,$"{this.a}Local"))})";
     protected override string InnerSequenceLocalCopies => $"var {this.a}Local = this.{this.a};";
     protected override string CurrentValueAssignmentFromInner =>
         this.FuncAssignCurrent(resultSelector,nameof(resultSelector),$"this.{this.currentValue}",this.outerValue,this.item);

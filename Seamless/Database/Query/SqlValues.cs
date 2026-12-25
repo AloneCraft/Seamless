@@ -146,15 +146,17 @@ internal static class SqlValues{
         while(enumerator.MoveNext()){yield return (string)enumerator.Current;}
     }
     internal static bool IsSupportedCollation(string name)=>name.ToUpperInvariant() is
-        "SQL_LATIN1_GENERAL_CP1_CI_AS" or "JAPANESE_CI_AS" or "LATIN1_GENERAL_100_CI_AS" or "LATIN1_GENERAL_BIN2" or "LATIN1_GENERAL_100_BIN2" or "LATIN1_GENERAL_100_BIN2_UTF8";
+        "SQL_LATIN1_GENERAL_CP1_CI_AS" or "JAPANESE_CI_AS" or "LATIN1_GENERAL_100_CI_AS" or "LATIN1_GENERAL_BIN2" or "LATIN1_GENERAL_100_BIN2" or "LATIN1_GENERAL_100_BIN2_UTF8" or "ORDINAL"
+        or "LATIN1_GENERAL_100_CI_AI_NOPAD" or "LATIN1_GENERAL_100_CI_AS_NOPAD" or "LATIN1_GENERAL_100_CS_AS_KS_WS_NOPAD" or "JAPANESE_CS_AS_WS_NOPAD";
     private static string SupportedCollation(string collation){if(IsSupportedCollation(collation)){return collation.ToUpperInvariant();}throw new SqlQueryException("Unsupported collation: "+collation,40515);}
     private static global::System.Text.Encoding?StringEncoding(SqlType type){
         if(type.Name is not("varchar" or "char" or "text")||type.Collation is null){return null;}
         var name=SupportedCollation(type.Collation);int codePage;
         if(name.StartsWith("JAPANESE",StringComparison.Ordinal)){codePage=932;}
         else if(name.StartsWith("LATIN1_GENERAL",StringComparison.Ordinal)||name.StartsWith("SQL_LATIN1_GENERAL_CP1_",StringComparison.Ordinal)){codePage=1252;}
+        else if(name=="ORDINAL"){codePage=65001;}
         else{throw new SqlQueryException("Unsupported collation encoding: "+type.Collation,40515);}
-        if(name.EndsWith("_UTF8",StringComparison.Ordinal)){codePage=65001;}
+        if(name.EndsWith("_UTF8",StringComparison.Ordinal)||name.EndsWith("_NOPAD",StringComparison.Ordinal)){codePage=65001;}
         global::System.Text.Encoding.RegisterProvider(global::System.Text.CodePagesEncodingProvider.Instance);
         return global::System.Text.Encoding.GetEncoding(codePage);
     }
@@ -278,7 +280,7 @@ internal static class SqlValues{
         if(left is DateOnly leftDate){left=leftDate.ToDateTime(TimeOnly.MinValue);}if(right is DateOnly rightDate){right=rightDate.ToDateTime(TimeOnly.MinValue);}
         if(left is TimeOnly leftTime){left=leftTime.ToTimeSpan();}if(right is TimeOnly rightTime){right=rightTime.ToTimeSpan();}
         if(ReferenceEquals(left,right)){return 0;}if(left is null){return -1;}if(right is null){return 1;}
-        if(left is string a&&right is string b){return CompareText(a.TrimEnd(' '),b.TrimEnd(' '),type?.Collation);}
+        if(left is string a&&right is string b){return CompareText(Significant(a,type?.Collation),Significant(b,type?.Collation),type?.Collation);}
         if(left is byte[]first&&right is byte[]second){return new global::System.Data.SqlTypes.SqlBinary(first).CompareTo(new global::System.Data.SqlTypes.SqlBinary(second));}
         if(left is Guid firstGuid&&right is Guid secondGuid){return new global::System.Data.SqlTypes.SqlGuid(firstGuid).CompareTo(new global::System.Data.SqlTypes.SqlGuid(secondGuid));}
         if(IsNumber(left)&&IsNumber(right)){if(left is double or float||right is double or float){return Convert.ToDouble(left,CultureInfo.InvariantCulture).CompareTo(Convert.ToDouble(right,CultureInfo.InvariantCulture));}return Convert.ToDecimal(left,CultureInfo.InvariantCulture).CompareTo(Convert.ToDecimal(right,CultureInfo.InvariantCulture));}
@@ -288,6 +290,11 @@ internal static class SqlValues{
     private static int CompareText(string left,string right,string?collation){
         if(string.IsNullOrEmpty(collation)){return string.Compare(left,right,StringComparison.Ordinal);}
         return global::Seamless.Database.SqlServer.Functions.SqlCollation.Get(SupportedCollation(collation)).Compare(left,right);
+    }
+    // 比べるときに意味のある部分。照合順序が無いときは SQL Server と同じく後ろの空白を無視する。
+    private static string Significant(string text,string?collation){
+        if(string.IsNullOrEmpty(collation)){return text.TrimEnd(' ');}
+        return global::Seamless.Database.SqlServer.Functions.SqlCollation.Get(SupportedCollation(collation)).Significant(text);
     }
     internal static object?ConvertDate(object?value,SqlType type,int style){
         if(value is null){return null;}if(value is not string text){return ConvertTo(value,type,true);}DateTime date;if(style==112){if(!DateTime.TryParseExact(text,"yyyyMMdd",CultureInfo.InvariantCulture,DateTimeStyles.AllowWhiteSpaces,out date)){if(!text.Contains('-',StringComparison.Ordinal)){throw new SqlQueryException("Conversion failed for date style 112.",241);}date=ParseDateTime(text);}}else{date=ParseDateTime(text);}if(type.ClrType==typeof(DateOnly)){return DateOnly.FromDateTime(date);}return date;

@@ -32,6 +32,10 @@ public sealed record SqlTypeDescriptor(string Name,int? Length=null,byte? Precis
 /// <param name="Type">SQL の型。</param>
 /// <param name="IsNullable">NULL を許すか。生成された行のプロパティの型(int か int? か)を決める。</param>
 public sealed record CatalogColumn(string Name,string CSharpName,SqlTypeDescriptor Type,bool IsNullable){
+    /// <summary>番号が自動で付く列か。列を書かない INSERT は、この列を飛ばす。</summary>
+    internal bool IsIdentity{get;init;}
+    /// <summary>ほかの列から計算する列か。列を書かない INSERT は、この列を飛ばす。</summary>
+    internal bool IsComputed{get;init;}
     internal bool IsTypedSqlServerValue{get;init;}
     internal bool IsFixedText{get;init;}
     internal bool IsXmlValue{get;init;}
@@ -46,6 +50,8 @@ public sealed record CatalogColumn(string Name,string CSharpName,SqlTypeDescript
 public sealed record CatalogRelation(string Schema,string Name,string Access,string RowType,IReadOnlyList<CatalogColumn> Columns,bool IsView=false){
     /// <summary>列の値が式の中の C# の型のままか(派生表・PIVOT の行のタプル)。false なら生成された行の型(int・DateOnly など)から変換して読む。</summary>
     public bool InternalValues{get;init;}
+    /// <summary>手続きの中だけの表(表変数か一時表)か。</summary>
+    internal bool IsWorkTable{get;init;}
     internal bool HasSystemVersioning{get;init;}
     internal bool HasTriggers{get;init;}
     internal (string Column,string KeyType)? IntegralPrimaryKey{get;init;}
@@ -77,6 +83,12 @@ public sealed class TranslationCatalog{
     public string ContainerType{get;}
     /// <summary>データベースの既定の照合順序。</summary>
     public string DatabaseCollation{get;}
+    /// <summary>一時表の文字の列が、COLLATE を書かないときに使う照合順序。分からなければ null。</summary>
+    internal string? TemporaryCollation{get;init;}
+    /// <summary>表の形の引数と表変数に使う、表の型。</summary>
+    internal IReadOnlyList<Rdbms.SqlTableTypeDefinition> TableTypes{get;init;}=[];
+    /// <summary>手続きを置くクラスの中で、もう使っている名前。行の型の名前は、これを避けて付ける。</summary>
+    internal HashSet<string> ProcedureMembers{get;init;}=[];
     /// <summary>スキーマを書かない名前を探すときのスキーマ。</summary>
     public string DefaultSchema{get;init;}="dbo";
     internal IReadOnlyList<CatalogScalarRoutine> ScalarRoutines{get;init;}=[];

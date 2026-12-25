@@ -186,9 +186,9 @@ public sealed partial class FLinqIncrementalGenerator:IIncrementalGenerator {
                 var 校正ソース一覧=new List<単独クエリ校正ソース>();
                 foreach(var 構文木 in 解析結果.SyntaxTrees.Except(元の入力.SyntaxTrees)){
                     if(!構文木.FilePath.EndsWith(".Queries.g.cs",StringComparison.Ordinal)){continue;}
-                    var モデル=解析結果.GetSemanticModel(構文木);
                     foreach(var 宣言 in 構文木.GetRoot(生成コンテキスト.CancellationToken).DescendantNodes().OfType<MethodDeclarationSyntax>()){
-                        var 入力元=BuildStandaloneView(宣言,モデル,生成コンテキスト.CancellationToken,out var 校正ソース,入力.Right.Right);
+                        var (対象の宣言,モデル)=KeepOneQuery(宣言,解析結果,生成コンテキスト.CancellationToken);
+                        var 入力元=BuildStandaloneView(対象の宣言,モデル,生成コンテキスト.CancellationToken,out var 校正ソース,入力.Right.Right);
                         if(入力元 is not null){生成コンテキスト.AddSource("StandaloneView"+位置+++".g.cs",SourceText.From(入力元,Encoding.UTF8));}
                         if(校正ソース is not null){校正ソース一覧.Add(校正ソース);}
                     }

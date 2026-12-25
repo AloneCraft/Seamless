@@ -93,6 +93,7 @@ public sealed class SourceWatcher : IDisposable{
         lock(this.gate){
             // 待機完了後に新しい保存が届いた場合も、古い処理による早い通知を防ぐ。
             if(this.disposed || token.IsCancellationRequested || this.pendingChangedFiles.Count == 0){return;}
+            List<string> busyFiles=[];
             foreach(var full in this.pendingChangedFiles){
                 if(this.selfWrittenHashes.TryGetValue(full, out var recordedHash)){
                     string currentHash;
@@ -101,8 +102,9 @@ public sealed class SourceWatcher : IDisposable{
                     }else{
                         try{
                             currentHash = ComputeSha256(File.ReadAllText(full));
-                        }catch{
-                            // 読取競合時は次回イベントに委ねる
+                        }catch(IOException){
+                            // 書き込み中で読めない。閉じても次の通知が来るとは限らないので、自分で読み直す。
+                            busyFiles.Add(full);
                             continue;
                         }
                     }
@@ -117,6 +119,7 @@ public sealed class SourceWatcher : IDisposable{
                 externalFiles.Add(full);
             }
             this.pendingChangedFiles.Clear();
+            foreach(var full in busyFiles){_=this.ScheduleDebounce(full);}
         }
 
         if(externalFiles.Count > 0){

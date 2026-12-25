@@ -316,6 +316,7 @@ public sealed partial class NativeDatabaseCompiler{
         // ---- 文字の比較 ----
         /// <summary>文字の比べ方。Name は DB の既定なら null、列ごとの決まりなら照合順序の名前、文字コードの順なら空。</summary>
         private sealed record TextRule(string? Name);
+        private static bool IsTextRules(INamedTypeSymbol type)=>type.Name==TextRuleSource.Name||type.ContainingType?.Name==TextRuleSource.Name;
         private (string Operation,ExpressionSyntax Left,ExpressionSyntax Right,TextRule Rule,bool IgnoresTrailingSpaces)? TextCompare(BinaryExpressionSyntax comparison){
             var operation=Comparison(comparison)!;
             var (call,zero)=(this.Plain(comparison.Left),comparison.Right);
@@ -323,14 +324,15 @@ public sealed partial class NativeDatabaseCompiler{
                 (call,zero)=(this.Plain(comparison.Right),comparison.Left);
                 operation=operation switch{"<"=>">","<="=>">=",">"=>"<",">="=>"<=",_=>operation};
             }
-            if(call is not InvocationExpressionSyntax{ArgumentList.Arguments:var arguments} invocation||this.Symbol(invocation) is not IMethodSymbol{IsStatic:true,ContainingType.SpecialType:SpecialType.System_String,Name:"Compare" or "CompareOrdinal"} method
-                ){return null;}
+            if(call is not InvocationExpressionSyntax{ArgumentList.Arguments:var arguments} invocation||this.Symbol(invocation) is not IMethodSymbol{IsStatic:true,Name:"Compare" or "CompareOrdinal"} method
+                ||method.ContainingType.SpecialType!=SpecialType.System_String&&!IsTextRules(method.ContainingType)){return null;}
             if(this.ConstantOf(zero) is not 0){throw Unwritable("文字の比較の結果は、0 と比べてください。",comparison);}
             TextRule rule;
             if(method.Name=="CompareOrdinal"&&arguments.Count==2){rule=new("");}
+            else if(IsTextRules(method.ContainingType)){rule=new(method.ContainingType.Name==TextRuleSource.Name?null:method.ContainingType.Name);}
             else if(method.Name=="Compare"&&arguments is [_,_,{Expression:MemberAccessExpressionSyntax{Name.Identifier.ValueText:"Culture"} culture},{Expression:MemberAccessExpressionSyntax{Name.Identifier.ValueText:"Options"} options}]
                 &&this.Symbol(culture.Expression) is INamedTypeSymbol{IsStatic:true} rules&&SymbolEqualityComparer.Default.Equals(rules,this.Symbol(options.Expression))
-                &&(rules.Name==TextRuleSource.Name||rules.ContainingType?.Name==TextRuleSource.Name)){
+                &&IsTextRules(rules)){
                 rule=new(rules.Name==TextRuleSource.Name?null:rules.Name);
             }else{throw Unwritable("文字の比較には、DB の比べ方(TextRules.Culture と TextRules.Options)を渡してください。渡さないと、実行する PC の設定で結果が変わります。",invocation);}
             var (left,trimmedLeft)=Trimmed(arguments[0].Expression);
@@ -357,16 +359,21 @@ public sealed partial class NativeDatabaseCompiler{
         // 式の中の列に決まっている照合順序と違うときだけ、比べ方を書く。
         private string? ComparisonCollation(TextRule rule,ExpressionSyntax left,ExpressionSyntax right){
             var natural=new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            foreach(var name in new[]{left,right}.SelectMany(static side=>side.DescendantNodesAndSelf().OfType<SimpleNameSyntax>())){
-                if(this.Symbol(name) is not(IPropertySymbol or IFieldSymbol) and not ILocalSymbol||this.Symbol(name) is not{} symbol){continue;}
-                if(symbol is ILocalSymbol local){
-                    if(this.namedValues.TryGetValue(local,out var named)){return this.ComparisonCollation(rule,named,this.SameValue(left,name)?right:left);}
-                    continue;
+            // 途中で付けた名前が指す式も読む。同じ名前は1回だけ読む。
+            var names=new HashSet<ISymbol>(SymbolEqualityComparer.Default);
+            var sides=new Queue<ExpressionSyntax>([left,right]);
+            while(sides.TryDequeue(out var side)){
+                foreach(var name in side.DescendantNodesAndSelf().OfType<SimpleNameSyntax>()){
+                    if(this.Symbol(name) is not(IPropertySymbol or IFieldSymbol) and not ILocalSymbol||this.Symbol(name) is not{} symbol){continue;}
+                    if(symbol is ILocalSymbol local){
+                        if(this.namedValues.TryGetValue(local,out var named)&&names.Add(local)){sides.Enqueue(named);}
+                        continue;
+                    }
+                    var type=symbol switch{IPropertySymbol property=>property.Type,IFieldSymbol field=>field.Type,_=>null};
+                    if(type is null||type.SpecialType!=SpecialType.System_String&&TextCapacity(type) is null){continue;}
+                    // 途中の行の値は、元の列の照合順序をここから調べられない。
+                    natural.Add(symbol is IFieldSymbol{ContainingType.IsTupleType:true}&&this.HasColumnCollations?"?":SqlColumnDeclarations.Read(symbol,compilation)?.Collation??"");
                 }
-                var type=symbol switch{IPropertySymbol property=>property.Type,IFieldSymbol field=>field.Type,_=>null};
-                if(type is null||type.SpecialType!=SpecialType.System_String&&TextCapacity(type) is null){continue;}
-                // 途中の行の値は、元の列の照合順序をここから調べられない。
-                natural.Add(symbol is IFieldSymbol{ContainingType.IsTupleType:true}&&this.HasColumnCollations?"?":SqlColumnDeclarations.Read(symbol,compilation)?.Collation??"");
             }
             if(rule.Name==""){return natural.Count!=0&&natural.All(static name=>name.EndsWith("_BIN2",StringComparison.OrdinalIgnoreCase)||name.EndsWith("_BIN",StringComparison.OrdinalIgnoreCase))?null:"Latin1_General_100_BIN2";}
             var wanted=rule.Name??"";
@@ -539,7 +546,7 @@ public sealed partial class NativeDatabaseCompiler{
             }
             // 大文字と小文字の対応は言語で決まるので、DB の比べ方の言語を渡した形だけを読む。
             if(name is "ToUpper" or "ToLower"&&arguments is [{Expression:MemberAccessExpressionSyntax{Name.Identifier.ValueText:"Culture"} language}]
-                &&this.Symbol(language.Expression) is INamedTypeSymbol{IsStatic:true} rules&&(rules.Name==TextRuleSource.Name||rules.ContainingType?.Name==TextRuleSource.Name)){
+                &&this.Symbol(language.Expression) is INamedTypeSymbol{IsStatic:true} rules&&IsTextRules(rules)){
                 return Call(name[2..].ToUpperInvariant(),value);
             }
             return null;
@@ -780,8 +787,8 @@ public sealed partial class NativeDatabaseCompiler{
                 return name!="Sum"||this.IsGroup(rows)&&!this.MayBeNull(operand)?(NativeExpression)aggregate:new NativeSqlOperator("Coalesce",[aggregate,new NativeConstantExpression(0)]);
             }));
         }
-        // SQL の集約は、型の分からない NULL を受け取れない。
-        private NativeExpression AggregateOperand(ExpressionSyntax value)=>this.Expression(value) is var operand&&operand is NativeConstantExpression{Value:null}&&this.ClrType(value) is{} type
+        // SQL の集約は、型の分からない NULL を受け取れない。重複を除いて数える文字は、比べ方で同じ物をまとめるキーにしてある。
+        private NativeExpression AggregateOperand(ExpressionSyntax value)=>this.GroupKey(value) is var operand&&operand is NativeConstantExpression{Value:null}&&this.ClrType(value) is{} type
             ?To(this.DefaultType(UnwrapNullable(type))??(TypeName(UnwrapNullable(type))=="System.DateTime"?"datetime2(7)":"decimal(28,0)"),operand):operand;
         private NativeExpression Aggregated(ExpressionSyntax rows,Func<NativeExpression> read)=>this.IsGroup(rows)?read():this.Aggregated(rows,this.InSubquery(read));
         // (int?)Enumerable.Average(整数の並び)。SQL の整数の平均は、小数を切り捨てた整数になる。

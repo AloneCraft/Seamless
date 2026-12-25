@@ -70,6 +70,7 @@ public sealed partial class FLinqIncrementalGenerator{
             trialState.UsedIdentifiers.UnionWith(usedNames);
             trialState.BlockScopeIdentifiers.UnionWith(this.state.BlockScopeIdentifiers);
             trialState.UserIdentifiers.UnionWith(this.state.UserIdentifiers);
+            trialState.ExpandingBodies.UnionWith(this.state.ExpandingBodies);
             var trial=new GenerationPipeline(trialState);
             var trialNumber=uniqueNumber;
             var trialCount=0;

@@ -149,11 +149,10 @@ public sealed partial class FLinqIncrementalGenerator {
         }
 
         if(!対象.Method.IsStatic) {
-            本体=System.Text.RegularExpressions.Regex.Replace(
+            本体=GeneratedTextReferences.Replace(
                 本体,
                 @"(?<!@)\bthis\.",
-                "@this.",
-                System.Text.RegularExpressions.RegexOptions.CultureInvariant);
+                "@this.");
         }
 
         補助メンバーをメソッド専用クラスへ退避(対象.MethodName,ref this.state.StaticMethods,ref 本体);
@@ -784,6 +783,9 @@ public sealed partial class FLinqIncrementalGenerator {
                 return Do文生成(doStatement,semanticModel,containingType,ref uniqueNumber,methodIsStatic,ref staticMethods,unsafeAccessorCollector,generatedFragments,builder,ref linqInvocationCount,usedNames);
             case IfStatementSyntax ifStatement:
                 return If文生成(ifStatement,semanticModel,containingType,ref uniqueNumber,methodIsStatic,ref staticMethods,unsafeAccessorCollector,generatedFragments,builder,ref linqInvocationCount,usedNames);
+            case LocalFunctionStatementSyntax localFunction when this.TryRenderLocalFunctionWithExpandedBody(localFunction,semanticModel,containingType,ref uniqueNumber,unsafeAccessorCollector) is {} function:
+                builder.AppendLine(function);
+                return true;
             case SwitchStatementSyntax switchStatement:
                 return Switch文生成(switchStatement,semanticModel,containingType,ref uniqueNumber,methodIsStatic,ref staticMethods,unsafeAccessorCollector,generatedFragments,builder,ref linqInvocationCount,usedNames);
             default:
@@ -866,6 +868,48 @@ public sealed partial class FLinqIncrementalGenerator {
         if(body is null||!body.DescendantNodesAndSelf().OfType<InvocationExpressionSyntax>().Any(invocation=>IsSupportedLinqInvocation(invocation,semanticModel))){
             return null;
         }
+        if(this.TryRenderFunctionBody(function.Block,function.ExpressionBody,symbol.ReturnsVoid,semanticModel,containingType,ref uniqueNumber,unsafeAccessorCollector) is not {} rendered){return null;}
+        // 型を名指しできる引数は型を書く(型推論に頼る呼び出しへ渡すことがある)。匿名型を含むときは名前だけにする。
+        var typed=!symbol.Parameters.Any(static parameter=>ContainsAnonymousType(parameter.Type));
+        var parameters=string.Join(",",symbol.Parameters.Select(parameter=>typed?parameter.Type.ToDisplayString(完全修飾形式)+" @"+parameter.Name:"@"+parameter.Name));
+        return prefix+"(("+parameters+")=>{\n"+rendered+"\n})";
+    }
+
+    /// <summary>
+    /// メソッドの中で宣言した関数を、本体の LINQ を関数の中で展開して書き出す。
+    /// 関数の外へ出すと、関数の引数を参照できず、呼ばれる前の値で計算してしまう。
+    /// 本体に対象の LINQ が無い、または展開できない形なら null を返す(呼び出し側は元の本文のまま使う)。
+    /// </summary>
+    private string? TryRenderLocalFunctionWithExpandedBody(
+        LocalFunctionStatementSyntax function,
+        SemanticModel semanticModel,
+        INamedTypeSymbol containingType,
+        ref int uniqueNumber,
+        List<string> unsafeAccessorCollector){
+        // 型引数は補助の構造体から名前を参照できない。
+        if(semanticModel.GetDeclaredSymbol(function) is not IMethodSymbol symbol||symbol.IsAsync||symbol.IsGenericMethod||symbol.RefKind!=RefKind.None
+            ||TryGetLinqRewriteOverride(symbol.GetAttributes(),out var expand)&&!expand
+            ||this.TryRenderFunctionBody(function.Body,function.ExpressionBody?.Expression,symbol.ReturnsVoid,semanticModel,containingType,ref uniqueNumber,unsafeAccessorCollector) is not {} body){
+            return null;
+        }
+        var parameters=function.ParameterList.Parameters.Select((parameter,index)=>
+            string.Concat(parameter.Modifiers.Select(static modifier=>modifier.ValueText+" "))+symbol.Parameters[index].Type.ToDisplayString(完全修飾形式)+" "+parameter.Identifier.Text+parameter.Default);
+        return string.Concat(function.Modifiers.Select(static modifier=>modifier.ValueText+" "))+symbol.ReturnType.ToDisplayString(完全修飾形式)+" "+function.Identifier.Text
+            +"("+string.Join(",",parameters)+"){\n"+body+"\n}";
+    }
+
+    /// <summary>
+    /// ラムダやメソッドの中で宣言した関数の本体を、差し替えメソッドの本体と同じ手順で組み立てる。
+    /// 対象の LINQ が無い、または展開できない形なら、途中まで組み立てた部品を捨てて null を返す。
+    /// </summary>
+    private string? TryRenderFunctionBody(
+        BlockSyntax? block,
+        ExpressionSyntax? expressionBody,
+        bool returnsVoid,
+        SemanticModel semanticModel,
+        INamedTypeSymbol containingType,
+        ref int uniqueNumber,
+        List<string> unsafeAccessorCollector){
         var numberSnapshot=uniqueNumber;
         var staticsSnapshot=this.state.StaticMethods;
         // 再帰のステップ等、ラムダ固有の引数を参照する式を外側の公開入口に持ち出さない。
@@ -878,13 +922,13 @@ public sealed partial class FLinqIncrementalGenerator {
         var builder=new StringBuilder();
         var built=true;
         try{
-            if(function.Block is {} block){
+            if(block is not null){
                 foreach(var statement in block.Statements){
                     if(!文を生成コードへ変換(statement,semanticModel,containingType,ref uniqueNumber,this.state.Target.Method.IsStatic,ref this.state.StaticMethods,
                         unsafeAccessorCollector,this.state.GeneratedFragments,builder,ref this.state.LinqInvocationCount,this.state.UsedIdentifiers)){built=false;break;}
                 }
             }else{
-                built=LINQ呼び出し差し替え式本体生成(function.ExpressionBody!,semanticModel,containingType,ref uniqueNumber,this.state.Target.Method.IsStatic,symbol.ReturnsVoid,
+                built=LINQ呼び出し差し替え式本体生成(expressionBody!,semanticModel,containingType,ref uniqueNumber,this.state.Target.Method.IsStatic,returnsVoid,
                     ref this.state.StaticMethods,unsafeAccessorCollector,this.state.GeneratedFragments,builder,ref this.state.LinqInvocationCount,this.state.UsedIdentifiers);
             }
         }catch(Exception exception) when(exception is NotSupportedException or InvalidOperationException){
@@ -903,10 +947,7 @@ public sealed partial class FLinqIncrementalGenerator {
             unsafeAccessorCollector.RemoveRange(accessorsSnapshot,unsafeAccessorCollector.Count-accessorsSnapshot);
             return null;
         }
-        // 型を名指しできる引数は型を書く(型推論に頼る呼び出しへ渡すことがある)。匿名型を含むときは名前だけにする。
-        var typed=!symbol.Parameters.Any(static parameter=>ContainsAnonymousType(parameter.Type));
-        var parameters=string.Join(",",symbol.Parameters.Select(parameter=>typed?parameter.Type.ToDisplayString(完全修飾形式)+" @"+parameter.Name:"@"+parameter.Name));
-        return prefix+"(("+parameters+")=>{\n"+builder.ToString().TrimEnd()+"\n})";
+        return builder.ToString().TrimEnd();
     }
 
     /// <summary>
@@ -2303,6 +2344,7 @@ public sealed partial class FLinqIncrementalGenerator {
     /// <br/>除外条件:
     /// <list type="bullet">
     ///   <item><description>ラムダ式の内部にある呼び出し（ラムダ内の LINQ は別の Fragment 生成パスで処理される）。</description></item>
+    ///   <item><description>メソッドの中で宣言した関数の内部にある呼び出し（<see cref="TryRenderLocalFunctionWithExpandedBody"/> が関数の中で展開する）。</description></item>
     ///   <item><description>別の LINQ 呼び出しの内側にある呼び出し（メソッドチェーンの途中ノードは最外ノードとして扱う）。</description></item>
     ///   <item><description>静的呼び出し（<c>ReducedFrom == null</c>）および out/ref パラメータを持つメソッド。</description></item>
     /// </list>
@@ -2312,6 +2354,7 @@ public sealed partial class FLinqIncrementalGenerator {
             .OfType<InvocationExpressionSyntax>()
             // 拡張メソッド呼び出し、または Range/Repeat/Empty root を対象とし、out/ref パラメータ持ちは除外する
             .Where(invocation => SystemLinqEnumerable呼び出し判定(invocation,semanticModel)
+                &&!ContinuesConditionalAccess(invocation)
                 &&semanticModel.GetSymbolInfo(invocation).Symbol is IMethodSymbol method
                 &&(method.ReducedFrom is not null||IsKnownEnumerableRootMethod(method)||IsStaticSystemEnumerableLowerable(method)
                     ||PipelineBuilder.IsStaticRangeUnionCount(semanticModel,invocation,method)
@@ -2320,6 +2363,10 @@ public sealed partial class FLinqIncrementalGenerator {
             .Where(invocation => !invocation.Ancestors()
                 .TakeWhile(ancestor => ancestor!=statement)
                 .OfType<LambdaExpressionSyntax>()
+                .Any())
+            .Where(invocation => !invocation.Ancestors()
+                .TakeWhile(ancestor => ancestor!=statement.Parent)
+                .OfType<LocalFunctionStatementSyntax>()
                 .Any())
             .Where(invocation => !invocation.Ancestors()
                 .TakeWhile(ancestor => ancestor!=statement)
@@ -2359,6 +2406,7 @@ public sealed partial class FLinqIncrementalGenerator {
         return expression.DescendantNodesAndSelf()
             .OfType<InvocationExpressionSyntax>()
             .Where(invocation => SystemLinqEnumerable呼び出し判定(invocation,semanticModel)
+                &&!ContinuesConditionalAccess(invocation)
                 &&semanticModel.GetSymbolInfo(invocation).Symbol is IMethodSymbol method
                 &&(method.ReducedFrom is not null||IsKnownEnumerableRootMethod(method)||IsStaticSystemEnumerableLowerable(method)
                     ||PipelineBuilder.IsStaticRangeUnionCount(semanticModel,invocation,method)

@@ -121,7 +121,8 @@ public static partial class ConversionFunctions{
             return new DateTime(1900,1,1);
         }
         var isOld=target is SqlTemporalType.DateTime or SqlTemporalType.SmallDateTime;
-        if(isOld&&LongFraction.IsMatch(trimmed)){
+        // datetime と smalldatetime の 126 は、末尾の Z を読まない。どの読み方でも、Z の時刻を、動かすコンピューターの時差で動かさない。
+        if(isOld&&(style==126&&trimmed.EndsWith('Z')||LongFraction.IsMatch(trimmed))){
             throw Unreadable();
         }
         string[] formats=style switch{
@@ -136,8 +137,8 @@ public static partial class ConversionFunctions{
         if(formats.Length>0&&DateTime.TryParseExact(trimmed,formats,CultureInfo.InvariantCulture,DateTimeStyles.AllowWhiteSpaces,out var exact)){
             return exact;
         }
-        if(DateTime.TryParseExact(trimmed,["yyyy","yyMMdd","yyyyMMdd","yyyyMMdd HH:mm:ss","yyyyMMdd HH:mm:ss.FFFFFFF","yyyy-MM-ddTHH:mm:ss","yyyy-MM-ddTHH:mm:ss.FFFFFFF","yyyy-MM-ddTHH:mm:ss.FFFFFFFZ","yyyy-MM-dd","yyyy-MM-dd HH:mm:ss","yyyy-MM-dd HH:mm:ss.FFFFFFF","yyyy-MM-dd HH:mm"],CultureInfo.InvariantCulture,DateTimeStyles.AllowWhiteSpaces,out var iso)){
-            return iso;
+        if(DateTime.TryParseExact(trimmed,["yyyy","yyMMdd","yyyyMMdd","yyyyMMdd HH:mm:ss","yyyyMMdd HH:mm:ss.FFFFFFF","yyyy-MM-ddTHH:mm:ss","yyyy-MM-ddTHH:mm:ss.FFFFFFF","yyyy-MM-ddTHH:mm:ss.FFFFFFFZ","yyyy-MM-dd","yyyy-MM-dd HH:mm:ss","yyyy-MM-dd HH:mm:ss.FFFFFFF","yyyy-MM-dd HH:mm"],CultureInfo.InvariantCulture,DateTimeStyles.AllowWhiteSpaces|DateTimeStyles.AdjustToUniversal,out var iso)){
+            return DateTime.SpecifyKind(iso,DateTimeKind.Unspecified);
         }
         var order=session.DateFormat.ToLowerInvariant() switch{
             "dmy"=>new[]{"d/M/yyyy","d-M-yyyy","d.M.yyyy","d/M/yy","d/M/yyyy H:mm","d/M/yyyy H:mm:ss","d/M/yyyy H:mm:ss.FFF"},

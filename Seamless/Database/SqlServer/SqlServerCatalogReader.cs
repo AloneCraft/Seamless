@@ -76,6 +76,8 @@ public sealed class SqlServerCatalogReader(string connectionString,bool analyzeR
     private async Task<DatabaseCatalog> ReadCatalogAsync(bool forTransfer,CancellationToken cancellationToken,Action<string>? phase=null) {
         phase?.Invoke("表定義を確認");
         var settings=new SqlConnectionStringBuilder(connectionString){ColumnEncryptionSetting=SqlConnectionColumnEncryptionSetting.Disabled};
+        // 遅いディスクや混んだサーバーでは、定義を読むのに既定の30秒を超える。行の読み取りと同じく、止めるのは利用者の取り消しに任せる。
+        if(!settings.ShouldSerialize("Command Timeout")){settings.CommandTimeout=0;}
         await using var connection=new SqlConnection(settings.ConnectionString);
         await connection.OpenAsync(cancellationToken).ConfigureAwait(false);
         var databaseName=await ReadDatabaseNameAsync(connection,cancellationToken).ConfigureAwait(false);
@@ -120,7 +122,11 @@ public sealed class SqlServerCatalogReader(string connectionString,bool analyzeR
         SqlDatabaseTrigger[]? databaseTriggers=null;
         SqlColumnEncryptionCatalog? columnEncryption=null;
         SqlFullTextCatalog? fullText=null;
+        string? temporaryCollation=null;
         if(forTransfer){
+            // 一時表の文字の列は tempdb の照合順序になる。部分包含の DB だけは、その DB の照合順序になる。
+            await using var temporaryCommand=new SqlCommand("SELECT CONVERT(nvarchar(128),DATABASEPROPERTYEX(CASE containment WHEN 1 THEN name ELSE N'tempdb' END,'Collation')) FROM sys.databases WHERE database_id=DB_ID();",connection);
+            temporaryCollation=await temporaryCommand.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false) as string;
             var tableTypes=await SqlServerTableTypeCatalogReader.ReadAsync(connection,cancellationToken).ConfigureAwait(false);
             if(tableTypes.Length!=0){aliases=(aliases??new([],[])) with{TableTypes=tableTypes};}
             var sourceSequences=await SqlServerSequenceCatalogReader.ReadAsync(connection,cancellationToken).ConfigureAwait(false);
@@ -137,7 +143,7 @@ public sealed class SqlServerCatalogReader(string connectionString,bool analyzeR
             SqlOrigin=new(databaseName,Query.SqlDialect.SqlServer),
             XmlSchemaCollections=collections,ImportedSqlAliases=aliases,ImportedSqlSequences=sequences,
             ImportedSqlSecurityPolicies=policies,ImportedSqlDatabaseSecurity=security,ImportedSqlMemoryOptions=memoryOptions,ImportedSqlDatabaseTriggers=databaseTriggers,
-            ImportedSqlColumnEncryption=columnEncryption,ImportedSqlFullText=fullText
+            ImportedSqlColumnEncryption=columnEncryption,ImportedSqlFullText=fullText,ImportedSqlTemporaryCollation=temporaryCollation
         };
     }
 

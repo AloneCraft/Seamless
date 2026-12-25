@@ -152,16 +152,10 @@ public sealed partial class FLinqIncrementalGenerator {
         staticMethods=重複メンバー宣言を除去(staticMethods);
         var prefix = $"{SanitizeIdentifier(methodName)}_補助0_";
         const string pattern = @"\bStruct(?<番号>\d+)(?<接尾辞>_[A-Za-z_][A-Za-z0-9_]*)?\b";
-        staticMethods=System.Text.RegularExpressions.Regex.Replace(
-            staticMethods,
-            pattern,
-            $"{prefix}Struct${{番号}}${{接尾辞}}",
-            System.Text.RegularExpressions.RegexOptions.CultureInvariant);
-        body=System.Text.RegularExpressions.Regex.Replace(
-            body,
-            pattern,
-            $"{prefix}Struct${{番号}}${{接尾辞}}",
-            System.Text.RegularExpressions.RegexOptions.CultureInvariant);
+        var structName = new System.Text.RegularExpressions.Regex(pattern,System.Text.RegularExpressions.RegexOptions.CultureInvariant);
+        string Qualify(System.Text.RegularExpressions.Match match) => prefix+match.Value;
+        staticMethods=GeneratedTextReferences.Replace(staticMethods,structName,Qualify);
+        body=GeneratedTextReferences.Replace(body,structName,Qualify);
         staticMethods=補助Struct関数へAggressiveInlining付与(staticMethods);
         staticMethods=重複メンバー宣言を除去(staticMethods);
     }
@@ -1021,16 +1015,15 @@ public sealed partial class FLinqIncrementalGenerator {
         if(originalName==qualifiedName||originalName.StartsWith("global::",StringComparison.Ordinal)) {
             return text;
         }
-        var pattern=$@"(?<![\w\.:]){System.Text.RegularExpressions.Regex.Escape(originalName)}(?![\w])";
+        var pattern=$@"(?<![\w:]|(?<!\.)\.){System.Text.RegularExpressions.Regex.Escape(originalName)}(?![\w])";
         return ReplaceValueReferences(text,pattern,qualifiedName,preserveLiterals:true);
     }
 
     private static string ReplaceExpressionFragment(string text,string oldText,string newText) =>
-        System.Text.RegularExpressions.Regex.Replace(
+        GeneratedTextReferences.Replace(
             text,
-            $@"(?<![\w\.]){System.Text.RegularExpressions.Regex.Escape(oldText)}",
-            newText,
-            System.Text.RegularExpressions.RegexOptions.CultureInvariant);
+            $@"(?<!\w|(?<!\.)\.){System.Text.RegularExpressions.Regex.Escape(oldText)}",
+            newText);
 
     private static bool CanAccessFromGeneratedCode(ISymbol symbol) {
         for(var current = symbol;current is not null&&current is not INamespaceSymbol;current=current.ContainingSymbol) {
@@ -1068,7 +1061,7 @@ public sealed partial class FLinqIncrementalGenerator {
     }
 
     private static string ReplaceIdentifierReference(string text,string identifierText,string replacement) {
-        var pattern=$@"(?<![\w\.:])\b{System.Text.RegularExpressions.Regex.Escape(identifierText)}\b";
+        var pattern=$@"(?<![\w:]|(?<!\.)\.)\b{System.Text.RegularExpressions.Regex.Escape(identifierText)}\b";
         text=ReplaceValueReferences(text,pattern,replacement,preserveLiterals:true);
         if(!text.Contains(":"+identifierText,StringComparison.Ordinal)){return text;}
 

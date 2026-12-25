@@ -217,11 +217,10 @@ internal abstract class FuncFragment {
 
         var rewritten = text;
         foreach(var hoistedLocal in this.HoistedLocals) {
-            rewritten=Regex.Replace(
+            rewritten=GeneratedTextReferences.Replace(
                 rewritten,
-                $@"(?<![\w\.]){Regex.Escape(hoistedLocal.Name)}\b",
-                $"{this.hoistedLocalReceiver}{hoistedLocal.Name}",
-                RegexOptions.CultureInvariant);
+                $@"(?<!\w|(?<!\.)\.){Regex.Escape(hoistedLocal.Name)}\b",
+                $"{this.hoistedLocalReceiver}{hoistedLocal.Name}");
         }
 
         return rewritten;
@@ -253,26 +252,8 @@ internal abstract class FuncFragment {
             and not QueryExpressionSyntax;
     }
 
-    internal static string ReplaceParameterReference(string text,string parameterName,string replacement){
-        HashSet<int>? colonReferences=null;
-        return Regex.Replace(text,$@"\b{Regex.Escape(parameterName)}\b",match=>{
-            var next=match.Index+match.Length;while(next<text.Length&&char.IsWhiteSpace(text[next])){next++;}
-            if(next<text.Length&&text[next]==':'){
-                // value:というnamed argument/tuple名と、condition?(int?)value:nullの値はregexだけでは区別できない。
-                // 従来置換しなかったcolon直前だけを構文で照合し、文字列・ラベル・メンバー名には拡張しない。
-                if(colonReferences is null){
-                    global::Microsoft.CodeAnalysis.SyntaxNode root=SyntaxFactory.ParseExpression(text);
-                    if(root.ContainsDiagnostics){root=SyntaxFactory.ParseSyntaxTree(text).GetRoot();}
-                    colonReferences=new(root.DescendantNodesAndSelf().OfType<IdentifierNameSyntax>()
-                        .Where(node=>node.Identifier.ValueText==parameterName&&node.Parent is not NameColonSyntax
-                            &&!(node.Parent is MemberAccessExpressionSyntax member&&member.Name==node)
-                            &&!(node.Parent is MemberBindingExpressionSyntax binding&&binding.Name==node)).Select(static node=>node.SpanStart));
-                }
-                if(!colonReferences.Contains(match.Index)){return match.Value;}
-            }
-            return replacement;
-        },RegexOptions.CultureInvariant);
-    }
+    internal static string ReplaceParameterReference(string text,string parameterName,string replacement) =>
+        GeneratedTextReferences.ReplaceName(text,parameterName,replacement);
 
     protected static string SanitizeLocalName(string value) {
         var builder = new StringBuilder(value.Length);

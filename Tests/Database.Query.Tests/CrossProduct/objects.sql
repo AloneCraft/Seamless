@@ -461,6 +461,125 @@ GO
 CREATE VIEW dbo.LikeNot AS
 SELECT Id FROM dbo.Texts WHERE Name NOT LIKE N'%b%'
 GO
+-- @LikeEmoji LIKE
+-- 古い版の照合順序では、絵文字は無い文字と同じに扱われ、_ にも __ にも合わない。
+-- differs: 古い照合順序(SQL_Latin1_General_CP1_CI_AS)は絵文字に重みを持たず、無い文字とみなす。C# は2文字と数える。EmojiEqualsEmpty と同じ理由
+CREATE VIEW dbo.LikeEmoji AS
+SELECT Id,CASE WHEN Name LIKE N'_' THEN 1 ELSE 0 END AS One,CASE WHEN Name LIKE N'__' THEN 1 ELSE 0 END AS Two,CASE WHEN Name LIKE N'a_b' THEN 1 ELSE 0 END AS Inside FROM dbo.Texts WHERE Id IN(1,13,14)
+GO
+-- @LikeEmojiExact LIKE
+-- 文字の番号で比べる照合順序では、絵文字は2文字と数える。
+CREATE VIEW dbo.LikeEmojiExact AS
+SELECT Id,CASE WHEN Exact LIKE N'_' THEN 1 ELSE 0 END AS One,CASE WHEN Exact LIKE N'__' THEN 1 ELSE 0 END AS Two,CASE WHEN Exact LIKE N'a__b' THEN 1 ELSE 0 END AS Inside FROM dbo.Texts WHERE Id IN(1,13,14)
+GO
+-- @LikeEmojiNewer LIKE
+-- 新しい版で _SC の付かない照合順序でも、絵文字は2文字と数える。
+CREATE VIEW dbo.LikeEmojiNewer AS
+SELECT Id,CASE WHEN Name COLLATE Latin1_General_100_CI_AS LIKE N'_' THEN 1 ELSE 0 END AS One,CASE WHEN Name COLLATE Latin1_General_100_CI_AS LIKE N'__' THEN 1 ELSE 0 END AS Two FROM dbo.Texts WHERE Id IN(1,13,14)
+GO
+-- @LikeEmojiWhole LIKE
+-- _SC の付く照合順序では、絵文字は1文字と数える。
+CREATE VIEW dbo.LikeEmojiWhole AS
+SELECT Id,CASE WHEN Name COLLATE Latin1_General_100_CI_AS_SC LIKE N'_' THEN 1 ELSE 0 END AS One,CASE WHEN Name COLLATE Latin1_General_100_CI_AS_SC LIKE N'__' THEN 1 ELSE 0 END AS Two FROM dbo.Texts WHERE Id IN(1,13,14)
+GO
+-- @LikeMarked LIKE
+-- 濁点の付いた字(1字で書いた字)で探す。_SC の付かない列。Id が 2・5・7 の行は、結合文字で書いてある。
+CREATE VIEW dbo.LikeMarked AS
+SELECT Id,CASE WHEN Plain LIKE N'が' THEN 1 ELSE 0 END AS Same,
+    CASE WHEN Plain LIKE N'が%' THEN 1 ELSE 0 END AS Head,
+    CASE WHEN Plain LIKE N'か' THEN 1 ELSE 0 END AS Base,
+    CASE WHEN Plain LIKE N'か%' THEN 1 ELSE 0 END AS BaseHead,
+    CASE WHEN Plain LIKE N'_' THEN 1 ELSE 0 END AS One,
+    CASE WHEN Plain LIKE N'__' THEN 1 ELSE 0 END AS Two,
+    CASE WHEN Plain LIKE N'é' THEN 1 ELSE 0 END AS Accent
+FROM dbo.Signs WHERE Id NOT IN(9,10)
+GO
+-- @LikeCombining LIKE
+-- 結合文字で書いた濁点の付いた字で探す。_SC の付かない列。
+CREATE VIEW dbo.LikeCombining AS
+SELECT Id,CASE WHEN Plain LIKE N'が' THEN 1 ELSE 0 END AS Same,
+    CASE WHEN Plain LIKE N'が%' THEN 1 ELSE 0 END AS Head,
+    CASE WHEN Plain LIKE N'é' THEN 1 ELSE 0 END AS Accent,
+    CASE WHEN Plain LIKE N'e%' THEN 1 ELSE 0 END AS AccentHead
+FROM dbo.Signs WHERE Id NOT IN(9,10)
+GO
+-- @LikeEmojiColumn LIKE
+-- 絵文字を _ で数える。_SC の付かない列。
+CREATE VIEW dbo.LikeEmojiColumn AS
+SELECT Id,CASE WHEN Plain LIKE N'_' THEN 1 ELSE 0 END AS One,
+    CASE WHEN Plain LIKE N'__' THEN 1 ELSE 0 END AS Two,
+    CASE WHEN Plain LIKE N'a_b' THEN 1 ELSE 0 END AS Inside,
+    CASE WHEN Plain LIKE N'a__b' THEN 1 ELSE 0 END AS InsideTwo,
+    CASE WHEN Plain LIKE N'😀' THEN 1 ELSE 0 END AS Same
+FROM dbo.Signs WHERE Id IN(9,10,11,12)
+GO
+-- @LikeMarkedSc LIKE
+-- 濁点の付いた字(1字で書いた字)で探す。_SC の付く列。Id が 2・5・7 の行は、結合文字で書いてある。
+CREATE VIEW dbo.LikeMarkedSc AS
+SELECT Id,CASE WHEN Whole LIKE N'が' THEN 1 ELSE 0 END AS Same,
+    CASE WHEN Whole LIKE N'が%' THEN 1 ELSE 0 END AS Head,
+    CASE WHEN Whole LIKE N'か' THEN 1 ELSE 0 END AS Base,
+    CASE WHEN Whole LIKE N'か%' THEN 1 ELSE 0 END AS BaseHead,
+    CASE WHEN Whole LIKE N'_' THEN 1 ELSE 0 END AS One,
+    CASE WHEN Whole LIKE N'__' THEN 1 ELSE 0 END AS Two,
+    CASE WHEN Whole LIKE N'é' THEN 1 ELSE 0 END AS Accent
+FROM dbo.Signs WHERE Id NOT IN(9,10)
+GO
+-- @LikeCombiningSc LIKE
+-- 結合文字で書いた濁点の付いた字で探す。_SC の付く列。
+CREATE VIEW dbo.LikeCombiningSc AS
+SELECT Id,CASE WHEN Whole LIKE N'が' THEN 1 ELSE 0 END AS Same,
+    CASE WHEN Whole LIKE N'が%' THEN 1 ELSE 0 END AS Head,
+    CASE WHEN Whole LIKE N'é' THEN 1 ELSE 0 END AS Accent,
+    CASE WHEN Whole LIKE N'e%' THEN 1 ELSE 0 END AS AccentHead
+FROM dbo.Signs WHERE Id NOT IN(9,10)
+GO
+-- @LikeEmojiColumnSc LIKE
+-- 絵文字を _ で数える。_SC の付く列。
+CREATE VIEW dbo.LikeEmojiColumnSc AS
+SELECT Id,CASE WHEN Whole LIKE N'_' THEN 1 ELSE 0 END AS One,
+    CASE WHEN Whole LIKE N'__' THEN 1 ELSE 0 END AS Two,
+    CASE WHEN Whole LIKE N'a_b' THEN 1 ELSE 0 END AS Inside,
+    CASE WHEN Whole LIKE N'a__b' THEN 1 ELSE 0 END AS InsideTwo,
+    CASE WHEN Whole LIKE N'😀' THEN 1 ELSE 0 END AS Same
+FROM dbo.Signs WHERE Id IN(9,10,11,12)
+GO
+-- @LikePrefixSplits LIKE
+-- 文字と最後の % だけの型は、値の文字と結合文字の間で切れても合う。ほかの形の型は合わない。切れる所だけは、大文字と小文字も同じでなければ合わない。
+CREATE VIEW dbo.LikePrefixSplits AS
+SELECT Id,CASE WHEN Plain LIKE N'e%' THEN 1 ELSE 0 END AS Lower,CASE WHEN Plain LIKE N'E%' THEN 1 ELSE 0 END AS Upper,CASE WHEN Plain LIKE N'e%%' THEN 1 ELSE 0 END AS Twice,
+    CASE WHEN Plain LIKE N'e%' ESCAPE N'!' THEN 1 ELSE 0 END AS Escaped,CASE WHEN Plain LIKE N'%e%' THEN 1 ELSE 0 END AS Inside,
+    CASE WHEN Plain COLLATE Japanese_CI_AS LIKE N'e%' THEN 1 ELSE 0 END AS Older,CASE WHEN Plain LIKE N'カ%' THEN 1 ELSE 0 END AS Kana
+FROM dbo.Signs WHERE Id NOT IN(9,10)
+GO
+-- @LikeCombiningEnd LIKE
+-- 結合文字だけで終わる型。
+-- differs: SQL Server は、% の後ろの結合文字だけの型を無い文字とみなし、どの値にも合う。C# は文字として比べる
+CREATE VIEW dbo.LikeCombiningEnd AS
+SELECT Id FROM dbo.Signs WHERE Plain LIKE N'%゙'
+GO
+-- @LikeSignSet LIKE
+-- 濁点の付いた字と絵文字を、[ ] で探す。_SC の付かない列。Id が 2・5・7 の行は、結合文字で書いてある。
+CREATE VIEW dbo.LikeSignSet AS
+SELECT Id,CASE WHEN Plain LIKE N'[が]' THEN 1 ELSE 0 END AS Marked,
+    CASE WHEN Plain LIKE N'[^か]' THEN 1 ELSE 0 END AS NotBase,
+    CASE WHEN Plain LIKE N'[e]%' THEN 1 ELSE 0 END AS Head,
+    CASE WHEN Plain LIKE N'[😀]' THEN 1 ELSE 0 END AS Emoji,
+    CASE WHEN Plain LIKE N'a[😀]b' THEN 1 ELSE 0 END AS Inside,
+    CASE WHEN Plain LIKE N'[^a]' THEN 1 ELSE 0 END AS Excluded
+FROM dbo.Signs
+GO
+-- @LikeSignSetSc LIKE
+-- 濁点の付いた字と絵文字を、[ ] で探す。_SC の付く列。Id が 2・5・7 の行は、結合文字で書いてある。
+CREATE VIEW dbo.LikeSignSetSc AS
+SELECT Id,CASE WHEN Whole LIKE N'[が]' THEN 1 ELSE 0 END AS Marked,
+    CASE WHEN Whole LIKE N'[^か]' THEN 1 ELSE 0 END AS NotBase,
+    CASE WHEN Whole LIKE N'[e]%' THEN 1 ELSE 0 END AS Head,
+    CASE WHEN Whole LIKE N'[😀]' THEN 1 ELSE 0 END AS Emoji,
+    CASE WHEN Whole LIKE N'a[😀]b' THEN 1 ELSE 0 END AS Inside,
+    CASE WHEN Whole LIKE N'[^a]' THEN 1 ELSE 0 END AS Excluded
+FROM dbo.Signs
+GO
 -- @DateParts 日付
 -- 年・月・日・時・分・秒。
 CREATE VIEW dbo.DateParts AS
@@ -650,6 +769,83 @@ GO
 -- 左だけにある行。
 CREATE VIEW dbo.ExceptRows AS
 SELECT Id FROM dbo.Customers EXCEPT SELECT CustomerId FROM dbo.Orders
+GO
+-- @ExceptUnionAll 集合
+-- 引く側が UNION ALL のかたまり。左から順に計算すると、足した行が残ってしまう。
+CREATE VIEW dbo.ExceptUnionAll AS
+SELECT Id FROM dbo.Customers EXCEPT (SELECT CustomerId FROM dbo.Orders UNION ALL SELECT Id FROM dbo.Orders WHERE Id<=3)
+GO
+-- @ExceptExcept 集合
+-- 引く側が EXCEPT のかたまり。引かれた行は、元の側に残る。
+CREATE VIEW dbo.ExceptExcept AS
+SELECT Id FROM dbo.Customers EXCEPT (SELECT CustomerId FROM dbo.Orders EXCEPT SELECT Id FROM dbo.Orders WHERE Id=1)
+GO
+-- @UnionUnionAll 集合
+-- 右のかたまりの中に重なりがあっても、外側の UNION が除く。
+CREATE VIEW dbo.UnionUnionAll AS
+SELECT Id FROM dbo.Customers UNION (SELECT CustomerId FROM dbo.Orders UNION ALL SELECT CustomerId FROM dbo.Orders)
+GO
+-- @UnionAllIntersect 集合
+-- 右だけを INTERSECT してから足す。
+CREATE VIEW dbo.UnionAllIntersect AS
+SELECT Id FROM dbo.Customers WHERE Id>=3 UNION ALL (SELECT CustomerId FROM dbo.Orders INTERSECT SELECT Id FROM dbo.Orders WHERE Id<=2)
+GO
+-- @UnionAllFirst 集合
+-- 右だけを並べて先頭の1行を取り、それを足す。
+CREATE VIEW dbo.UnionAllFirst AS
+SELECT Id FROM dbo.Customers UNION ALL SELECT Id FROM (SELECT TOP(1) Id FROM dbo.Orders ORDER BY Id DESC) AS s
+GO
+-- @UnionIntersect 集合
+-- 左を UNION してから INTERSECT する。括弧が無いと、INTERSECT が先になる。
+CREATE VIEW dbo.UnionIntersect AS
+(SELECT Id FROM dbo.Customers UNION SELECT CustomerId FROM dbo.Orders) INTERSECT SELECT Id FROM dbo.Orders WHERE Id<=2
+GO
+-- @UnionAllNestedCounted 集合
+-- 外側の UNION ALL は重なりを残し、右のかたまりの UNION は重なりを除く。
+CREATE VIEW dbo.UnionAllNestedCounted AS
+SELECT Id,COUNT(*) AS N FROM (SELECT Id FROM dbo.Customers UNION ALL (SELECT CustomerId FROM dbo.Orders UNION SELECT Id FROM dbo.Orders)) AS s GROUP BY Id
+GO
+-- @UnionAllIntersectCounted 集合
+-- 外側の UNION ALL は重なりを残し、右のかたまりの INTERSECT は重なりを除く。
+CREATE VIEW dbo.UnionAllIntersectCounted AS
+SELECT Id,COUNT(*) AS N FROM (SELECT Id FROM dbo.Customers UNION ALL (SELECT CustomerId FROM dbo.Orders INTERSECT SELECT Id FROM dbo.Orders)) AS s GROUP BY Id
+GO
+-- @UnionAllDistinctCounted 集合
+-- 右のかたまりは DISTINCT で重なりを除いてから足す。
+CREATE VIEW dbo.UnionAllDistinctCounted AS
+SELECT Id,COUNT(*) AS N FROM (SELECT Id FROM dbo.Customers UNION ALL SELECT DISTINCT CustomerId FROM dbo.Orders) AS s GROUP BY Id
+GO
+-- @UnionAllTotalCounted 集合
+-- 足す側が、表全体の行の数の1行。同じ値の行があっても残る。
+CREATE VIEW dbo.UnionAllTotalCounted AS
+SELECT Id,COUNT(*) AS N FROM (SELECT Id FROM dbo.Customers UNION ALL SELECT COUNT(*) FROM dbo.Customers) AS s GROUP BY Id
+GO
+-- @UnionAllInsideUnion 集合
+-- 右のかたまりの中の UNION ALL は、その外の UNION がまとめるので、重なりを残さない。
+CREATE VIEW dbo.UnionAllInsideUnion AS
+SELECT Id,COUNT(*) AS N FROM (SELECT Id FROM dbo.Customers UNION ALL (SELECT Id FROM dbo.Customers UNION (SELECT CustomerId FROM dbo.Orders UNION ALL SELECT CustomerId FROM dbo.Orders))) AS s GROUP BY Id
+GO
+-- @UnionLengths 集合
+-- 長さの違う文字の列をつなぐ。後ろの空白だけが違う行は1つになる。どちらの書き方が残るかは決まらないので、空白を除いて出す。
+-- differs: 大文字と小文字だけが違う行や、後ろの空白だけが違う行を、SQL Server は1行にまとめ、C# は別の行にする。DistinctIgnoresCase と同じ理由
+CREATE VIEW dbo.UnionLengths AS
+SELECT RTRIM(u.Value) AS Value FROM (SELECT Code AS Value FROM dbo.Texts WHERE Id NOT IN(2,16) UNION SELECT Fixed FROM dbo.Texts WHERE Id NOT IN(2,16)) u
+GO
+-- @UnionLengthsCounted 集合
+-- 長さの違う文字の列をつないだ行の数。大文字と小文字、後ろの空白の違いは、同じとみなす。
+-- differs: 大文字と小文字だけが違う行や、後ろの空白だけが違う行を、SQL Server は1行にまとめ、C# は別の行にする。DistinctIgnoresCase と同じ理由
+CREATE VIEW dbo.UnionLengthsCounted AS
+SELECT COUNT(*) AS N,COUNT(u.Value) AS Filled FROM (SELECT Name AS Value FROM dbo.Texts WHERE Id<>13 UNION SELECT Code FROM dbo.Texts UNION SELECT Fixed FROM dbo.Texts) u
+GO
+-- @UnionAllLengths 集合
+-- 長さの違う文字の列を、そのままつなぐ。長さの決まった列の、後ろの空白は残る。
+CREATE VIEW dbo.UnionAllLengths AS
+SELECT u.Id,N'['+u.Value+N']' AS Shown,DATALENGTH(u.Value) AS Bytes FROM (SELECT Id,Code AS Value FROM dbo.Texts UNION ALL SELECT Id+100,Fixed FROM dbo.Texts) u
+GO
+-- @UnionAllLongest 集合
+-- 短い列が先でも、つないだ列は長い方の長さになる。切れない。
+CREATE VIEW dbo.UnionAllLongest AS
+SELECT u.Id,u.Value FROM (SELECT Id,LEFT(Name,2) AS Value FROM dbo.Texts WHERE Id<>14 UNION ALL SELECT Id+100,CONCAT(Name,Code,Fixed) FROM dbo.Texts) u
 GO
 -- @DistinctRows 集合
 -- 重なりを除く。
@@ -926,6 +1122,15 @@ GO
 CREATE VIEW dbo.CallFunction AS
 SELECT Id,dbo.FullName(Name+N'12345',N'x') AS Joined FROM dbo.Texts WHERE Id<9
 GO
+-- @RowsOfNestedSets 手続き
+-- 手続きが返す行。外側の UNION ALL は重なりを残し、右のかたまりの INTERSECT は重なりを除く。
+-- calls: [{"last": "9"}]
+CREATE PROCEDURE dbo.RowsOfNestedSets @last int AS
+BEGIN
+    SET NOCOUNT ON;
+    SELECT Id FROM dbo.Customers WHERE Id<@last UNION ALL (SELECT CustomerId FROM dbo.Orders INTERSECT SELECT Id FROM dbo.Orders);
+END
+GO
 -- @AddWorkCounted 手続き
 -- 1行を足し、足した行の数を返す。主キー・一意・検査・NULL・長さの違反を含む。
 -- calls: [{"id": "4", "code": "four", "amount": "1.25", "stock": "1"}, {"id": "1", "code": "new", "amount": null, "stock": "1"}, {"id": "4", "code": "two", "amount": null, "stock": "1"}, {"id": "4", "code": "TWO ", "amount": null, "stock": "1"}, {"id": "4", "code": "four", "amount": null, "stock": "-1"}, {"id": "4", "code": null, "amount": null, "stock": "1"}, {"id": "4", "code": "abcdefghijk", "amount": null, "stock": "1"}]
@@ -946,4 +1151,1235 @@ BEGIN
     UPDATE dbo.Work SET Stock=Stock+1 WHERE Id=1;
     UPDATE dbo.Work SET Code=N'two' WHERE Id=3;
     UPDATE dbo.Work SET Stock=Stock+10 WHERE Id=2;
+END
+GO
+-- @TempRows 一時表
+-- 一時表へ入れて、直して、消して、読む。
+CREATE PROCEDURE dbo.TempRows AS
+BEGIN
+    SET NOCOUNT ON;
+    CREATE TABLE #picked(Id int NOT NULL PRIMARY KEY,City nvarchar(20) COLLATE DATABASE_DEFAULT NULL,Total decimal(9,2) NULL);
+    INSERT #picked(Id,City,Total) SELECT Id,City,Total FROM dbo.Orders;
+    UPDATE #picked SET City=N'未定' WHERE City IS NULL;
+    DELETE FROM #picked WHERE Total<50;
+    SELECT p.Id,p.City,c.Name FROM #picked p LEFT JOIN dbo.Customers c ON c.City=p.City AND c.Id<3;
+    DROP TABLE #picked;
+END
+GO
+-- @TempUndone 一時表
+-- 取引と途中の場所の取り消しで、一時表の行も元へ戻る。
+CREATE PROCEDURE dbo.TempUndone AS
+BEGIN
+    SET NOCOUNT ON;
+    DECLARE @half int,@all int;
+    CREATE TABLE #t(Id int NOT NULL);
+    INSERT #t(Id) VALUES(1);
+    BEGIN TRANSACTION;
+    INSERT #t(Id) VALUES(2);
+    SAVE TRANSACTION Half;
+    INSERT #t(Id) VALUES(3);
+    ROLLBACK TRANSACTION Half;
+    SELECT @half=COUNT(*) FROM #t;
+    ROLLBACK TRANSACTION;
+    SELECT @all=COUNT(*) FROM #t;
+    SELECT @half AS Half,@all AS Outside;
+END
+GO
+-- @TempRules 一時表
+-- 一時表の主キー・一意・検査・必須・長さの違反。違反した文の行は1つも入らない。
+-- calls: [{"id": "4", "code": "four", "stock": "1"}, {"id": "1", "code": "new", "stock": "1"}, {"id": "4", "code": "two", "stock": "1"}, {"id": "4", "code": "four", "stock": "-1"}, {"id": "4", "code": null, "stock": "1"}, {"id": "4", "code": "abcdefghijk", "stock": "1"}]
+CREATE PROCEDURE dbo.TempRules @id int,@code nvarchar(30),@stock int AS
+BEGIN
+    SET NOCOUNT ON;
+    CREATE TABLE #t(Id int NOT NULL PRIMARY KEY,Code nvarchar(10) COLLATE DATABASE_DEFAULT NOT NULL UNIQUE,Stock int NOT NULL CHECK(Stock>=0));
+    INSERT #t(Id,Code,Stock) SELECT Id,Code,Stock FROM dbo.Work;
+    BEGIN TRY
+        INSERT #t(Id,Code,Stock) VALUES(9,N'nine',1),(@id,@code,@stock);
+    END TRY
+    BEGIN CATCH
+        SELECT ERROR_NUMBER() AS Number;
+    END CATCH;
+    SELECT Id,Code,Stock FROM #t;
+END
+GO
+-- @TempNumbered 一時表
+-- 番号の列。並べた順に付き、取り消しても番号は戻らない。
+CREATE PROCEDURE dbo.TempNumbered AS
+BEGIN
+    SET NOCOUNT ON;
+    DECLARE @last int;
+    CREATE TABLE #t(No int IDENTITY(10,5),Id int NOT NULL);
+    INSERT #t(Id) SELECT Id FROM dbo.Orders WHERE Total>90 ORDER BY Total DESC,Id;
+    BEGIN TRANSACTION;
+    INSERT #t(Id) VALUES(100);
+    ROLLBACK TRANSACTION;
+    INSERT #t(Id) VALUES(200);
+    SET @last=SCOPE_IDENTITY();
+    SELECT No,Id FROM #t;
+    SELECT @last AS Last;
+END
+GO
+-- @TempInto 一時表
+-- SELECT … INTO で、行の形も作る。
+CREATE PROCEDURE dbo.TempInto AS
+BEGIN
+    SET NOCOUNT ON;
+    DECLARE @n int;
+    SELECT c.Id,c.Name,o.Total*2 AS Twice INTO #t FROM dbo.Customers c JOIN dbo.Orders o ON o.CustomerId=c.Id;
+    SET @n=@@ROWCOUNT;
+    SELECT Id,Name,Twice FROM #t;
+    SELECT @n AS N;
+END
+GO
+-- @VariableRowsKept 表変数
+-- 取引と途中の場所を取り消しても、表変数の行は残る。
+CREATE PROCEDURE dbo.VariableRowsKept AS
+BEGIN
+    SET NOCOUNT ON;
+    DECLARE @t TABLE(Id int NOT NULL);
+    INSERT @t(Id) VALUES(1);
+    BEGIN TRANSACTION;
+    INSERT @t(Id) VALUES(2);
+    INSERT dbo.Work(Id,Code,Stock) VALUES(4,N'four',1);
+    SAVE TRANSACTION Half;
+    INSERT @t(Id) VALUES(3);
+    ROLLBACK TRANSACTION Half;
+    ROLLBACK TRANSACTION;
+    SELECT Id FROM @t;
+END
+GO
+-- @VariableRowsInLoop 表変数
+-- 繰り返しの中で宣言しても、前の回の行が残る。
+CREATE PROCEDURE dbo.VariableRowsInLoop AS
+BEGIN
+    SET NOCOUNT ON;
+    DECLARE @i int=0,@n int;
+    WHILE @i<3
+    BEGIN
+        DECLARE @t TABLE(Id int NOT NULL);
+        INSERT @t(Id) VALUES(@i);
+        SET @i=@i+1;
+    END;
+    SELECT @n=COUNT(*) FROM @t;
+    SELECT @n AS N;
+END
+GO
+-- @VariableRowsFailed 表変数
+-- 途中で失敗した文の行は、1つも入らない。
+CREATE PROCEDURE dbo.VariableRowsFailed AS
+BEGIN
+    SET NOCOUNT ON;
+    DECLARE @t TABLE(Id int NOT NULL PRIMARY KEY);
+    INSERT @t(Id) VALUES(1);
+    BEGIN TRY
+        INSERT @t(Id) VALUES(2),(1);
+    END TRY
+    BEGIN CATCH
+        SELECT ERROR_NUMBER() AS Number;
+    END CATCH;
+    SELECT Id FROM @t;
+END
+GO
+-- @TempTwo 一時表
+-- 並べた先頭だけを、列の名前を書かずに入れる。まとめた行を、もう1つの一時表へ入れる。
+CREATE PROCEDURE dbo.TempTwo AS
+BEGIN
+    SET NOCOUNT ON;
+    CREATE TABLE #t(Id int NOT NULL,Total decimal(9,2) NULL);
+    INSERT #t SELECT TOP(3) Id,Total FROM dbo.Orders ORDER BY Total DESC,Id DESC;
+    SELECT Id,Total FROM #t;
+    DROP TABLE #t;
+    CREATE TABLE #city(City nvarchar(20) COLLATE DATABASE_DEFAULT NULL,N int NOT NULL);
+    INSERT #city(City,N) SELECT City,COUNT(*) FROM dbo.Orders GROUP BY City;
+    SELECT N,City FROM #city WHERE N>1;
+END
+GO
+-- @TempInBranch 一時表
+-- IF の中で作った一時表を、同じ並びの中で使う。空の表を読む。
+-- calls: [{"id": "1"}, {"id": "9"}]
+CREATE PROCEDURE dbo.TempInBranch @id int AS
+BEGIN
+    SET NOCOUNT ON;
+    IF @id<5
+    BEGIN
+        CREATE TABLE #t(Id int NOT NULL PRIMARY KEY);
+        IF NOT EXISTS(SELECT 1 FROM #t) INSERT #t(Id) VALUES(@id);
+        SELECT o.Id,o.City FROM dbo.Orders o WHERE o.CustomerId IN(SELECT Id FROM #t);
+        DROP TABLE #t;
+    END;
+    SELECT @id AS Id;
+END
+GO
+-- @VariableRowsJoined 表変数
+-- 表変数へ集めた値で、ほかの表を直す。行ごとの値は、ほかの表を副問い合わせして決める。
+CREATE PROCEDURE dbo.VariableRowsJoined AS
+BEGIN
+    SET NOCOUNT ON;
+    DECLARE @n int,@best decimal(9,2);
+    DECLARE @sum TABLE(CustomerId int NOT NULL PRIMARY KEY,Total decimal(9,2) NULL,Name nvarchar(20) NULL);
+    INSERT @sum(CustomerId,Total,Name)
+        SELECT w.Id,(SELECT SUM(o.Total) FROM dbo.Orders o WHERE o.CustomerId=w.Id),(SELECT c.Name FROM dbo.Customers c WHERE c.Id=w.Id) FROM dbo.Work w;
+    UPDATE w SET Amount=s.Total FROM dbo.Work w JOIN @sum s ON s.CustomerId=w.Id WHERE s.Total IS NOT NULL;
+    SET @n=@@ROWCOUNT;
+    SELECT @best=MAX(Total) FROM @sum;
+    SELECT @n AS N,@best AS Best;
+    SELECT s.CustomerId,s.Total,s.Name FROM @sum s WHERE EXISTS(SELECT 1 FROM dbo.Orders o WHERE o.CustomerId=s.CustomerId);
+    DELETE FROM dbo.Work WHERE Id IN(SELECT CustomerId FROM @sum WHERE Total IS NULL);
+END
+GO
+-- @VariableRowsRules 表変数
+-- 既定値、検査、2つの列の主キー、書かない列、DEFAULT VALUES、自分の値での直しと消し。
+-- calls: [{"id": "1", "kind": "a"}, {"id": "2", "kind": "A "}, {"id": "9", "kind": "abcd"}, {"id": "-1", "kind": "b"}]
+CREATE PROCEDURE dbo.VariableRowsRules @id int,@kind nvarchar(10) AS
+BEGIN
+    SET NOCOUNT ON;
+    DECLARE @n int;
+    DECLARE @t TABLE(Id int NOT NULL DEFAULT(7),Kind nvarchar(3) NOT NULL DEFAULT N'z',Price money NULL DEFAULT 1.5,At date NULL,Note varchar(5) NULL,PRIMARY KEY(Id,Kind),CHECK(Id>0 AND Price<100));
+    INSERT @t(Id,Kind) VALUES(1,N'b'),(2,N'a'),(3,DEFAULT);
+    INSERT @t DEFAULT VALUES;
+    BEGIN TRY
+        INSERT @t(Kind,Id,Price,At,Note) VALUES(@kind,@id,2,'2024-02-29',12345);
+    END TRY
+    BEGIN CATCH
+        SELECT ERROR_NUMBER() AS Number;
+    END CATCH;
+    UPDATE @t SET Price=Price*2,Id+=10,Note=Kind WHERE Id<3;
+    SET @n=@@ROWCOUNT;
+    BEGIN TRY
+        UPDATE t SET t.Price=Price*30 FROM @t t WHERE t.Id>=7;
+    END TRY
+    BEGIN CATCH
+        SELECT ERROR_NUMBER() AS Number;
+    END CATCH;
+    DELETE @t WHERE Kind=N'Z' AND Id=3;
+    SELECT @n AS N,@@ROWCOUNT AS M;
+    SELECT Id,Kind,Price,At,Note FROM @t;
+END
+GO
+-- @VariableRowsSame 表変数
+-- 同じ値の行も別の行として残る。重なりを除く、足し合わせる、並べて先頭を取る。
+CREATE PROCEDURE dbo.VariableRowsSame AS
+BEGIN
+    SET NOCOUNT ON;
+    DECLARE @t TABLE(City nvarchar(20) NULL,Total decimal(9,2) NULL);
+    INSERT @t(City,Total) SELECT City,Total FROM dbo.Orders;
+    INSERT @t(City,Total) SELECT City,Total FROM @t;
+    SELECT City,COUNT(*) AS N,SUM(Total) AS Total FROM @t GROUP BY City;
+    SELECT DISTINCT City FROM @t;
+    SELECT TOP(3) City,Total FROM @t ORDER BY Total DESC,City;
+    SELECT a.City,b.Total FROM @t a JOIN @t b ON a.City=b.City AND a.Total<b.Total;
+    SELECT Name,(SELECT MAX(Total) FROM @t t WHERE t.City=c.City) AS Best FROM dbo.Customers c;
+END
+GO
+-- @VariableRowsCursor 表変数
+-- 表変数の行を1行ずつ読む。読んでいる間に、同じ表変数へは書かない。
+CREATE PROCEDURE dbo.VariableRowsCursor AS
+BEGIN
+    SET NOCOUNT ON;
+    DECLARE @id int,@name nvarchar(20),@sum int=0;
+    DECLARE @t TABLE(Id int NOT NULL PRIMARY KEY);
+    INSERT @t(Id) SELECT Id FROM dbo.Work;
+    DECLARE r CURSOR LOCAL FAST_FORWARD FOR SELECT t.Id,(SELECT c.Name FROM dbo.Customers c WHERE c.Id=t.Id) FROM @t t;
+    OPEN r;
+    FETCH NEXT FROM r INTO @id,@name;
+    WHILE @@FETCH_STATUS=0
+    BEGIN
+        UPDATE dbo.Work SET Code=@name WHERE Id=@id;
+        SET @sum+=@id;
+        FETCH NEXT FROM r INTO @id,@name;
+    END;
+    CLOSE r;
+    DEALLOCATE r;
+    SELECT @sum AS S;
+END
+GO
+-- @VariableRowsRead 表変数
+-- 表変数の行を、ほかの表の値で直す。
+CREATE PROCEDURE dbo.VariableRowsRead AS
+BEGIN
+    SET NOCOUNT ON;
+    DECLARE @t TABLE(Id int NOT NULL,Name nvarchar(20) NULL);
+    INSERT @t(Id) SELECT Id FROM dbo.Work;
+    UPDATE t SET Name=c.Name FROM @t t JOIN dbo.Customers c ON c.Id=t.Id;
+    SELECT Id,Name FROM @t;
+END
+GO
+-- @InsertTop 行を選んで追加
+-- 並べた先頭だけを入れる。列の名前を書かない。
+CREATE PROCEDURE dbo.InsertTop AS
+BEGIN
+    SET NOCOUNT ON;
+    DECLARE @t TABLE(No int IDENTITY,Id int NOT NULL,Total decimal(9,2) NULL);
+    INSERT @t SELECT TOP(3) Id,Total FROM dbo.Orders ORDER BY Total DESC,Id DESC;
+    SELECT No,Id,Total FROM @t;
+END
+GO
+-- @InsertSets 行を選んで追加
+-- 重なりを除いてから入れる。自分の行を読んで自分へ入れても、増えた行は読まない。
+CREATE PROCEDURE dbo.InsertSets AS
+BEGIN
+    SET NOCOUNT ON;
+    DECLARE @t TABLE(City nvarchar(20) NULL);
+    DECLARE @a int,@b int,@c int;
+    INSERT @t(City) SELECT DISTINCT City FROM dbo.Orders;
+    SET @a=@@ROWCOUNT;
+    INSERT @t(City) SELECT City FROM dbo.Customers UNION SELECT N'京都';
+    SET @b=@@ROWCOUNT;
+    INSERT @t(City) SELECT City FROM @t;
+    SET @c=@@ROWCOUNT;
+    SELECT @a AS A,@b AS B,@c AS C;
+    SELECT City FROM @t;
+END
+GO
+-- @InsertDefaults 行を選んで追加
+-- 列を1つも書かない追加。
+CREATE PROCEDURE dbo.InsertDefaults AS
+BEGIN
+    SET NOCOUNT ON;
+    DECLARE @t TABLE(No int IDENTITY,City nvarchar(20) NULL,Stock int NOT NULL DEFAULT 7);
+    INSERT @t DEFAULT VALUES;
+    INSERT @t DEFAULT VALUES;
+    SELECT No,City,Stock FROM @t;
+END
+GO
+-- @InsertDefaultRow 行を選んで追加
+-- 列を1つも書かない追加。既定値の無い、NULL を許さない列があるので入らない。
+CREATE PROCEDURE dbo.InsertDefaultRow AS
+BEGIN
+    SET NOCOUNT ON;
+    INSERT dbo.Work DEFAULT VALUES;
+END
+GO
+-- @InsertSetsHere 行を選んで追加
+-- 重なりを除いた行を、普通の表へ入れる。列の名前を書かない追加と、自分の行を読む追加を含む。
+CREATE PROCEDURE dbo.InsertSetsHere AS
+BEGIN
+    SET NOCOUNT ON;
+    SET XACT_ABORT ON;
+    DECLARE @a int,@b int,@c int,@d int,@e int;
+    BEGIN TRANSACTION;
+    INSERT INTO dbo.Work(Id,Code,Stock) SELECT DISTINCT CustomerId+20,N'd'+CONVERT(nvarchar(5),CustomerId),0 FROM dbo.Orders WHERE CustomerId IS NOT NULL;
+    SET @a=@@ROWCOUNT;
+    INSERT dbo.Work(Id,Code,Amount,Stock) SELECT Id+30,N'u',Total,1 FROM dbo.Orders WHERE Id=1 UNION SELECT CustomerId+30,N'u',Total,1 FROM dbo.Orders WHERE Id=1;
+    SET @b=@@ROWCOUNT;
+    INSERT dbo.Work(Id,Code,Stock) SELECT q.Id+40,N'i'+CONVERT(nvarchar(5),q.Id),2 FROM (SELECT Id FROM dbo.Customers INTERSECT SELECT CustomerId FROM dbo.Orders) q;
+    SET @c=@@ROWCOUNT;
+    INSERT dbo.Work(Id,Code,Stock) SELECT Id+50,N'e'+CONVERT(nvarchar(5),Id),3 FROM dbo.Customers EXCEPT SELECT CustomerId+50,N'e'+CONVERT(nvarchar(5),CustomerId),3 FROM dbo.Orders;
+    SET @d=@@ROWCOUNT;
+    INSERT dbo.Work SELECT Id+100,Code+N'x',Amount,Stock+1 FROM dbo.Work;
+    SET @e=@@ROWCOUNT;
+    COMMIT;
+    SELECT @a AS A,@b AS B,@c AS C,@d AS D,@e AS E;
+END
+GO
+-- @InsertSorted 行を選んで追加
+-- 並べた先頭だけを入れる。件数は定数と変数。選んでいない列と式でも並べる。
+-- calls: [{"count": "2"}, {"count": "0"}, {"count": "100"}, {"count": null}]
+CREATE PROCEDURE dbo.InsertSorted @count int AS
+BEGIN
+    SET NOCOUNT ON;
+    SET XACT_ABORT ON;
+    DECLARE @a int,@b int;
+    BEGIN TRANSACTION;
+    INSERT dbo.Work SELECT TOP(3) Id+10,N'a'+CONVERT(nvarchar(5),Id),Total,CustomerId FROM dbo.Orders WHERE CustomerId IS NOT NULL ORDER BY Total DESC,Id DESC;
+    SET @a=@@ROWCOUNT;
+    INSERT dbo.Work(Id,Code,Stock) SELECT TOP(@count) Id+20,N'b'+CONVERT(nvarchar(5),Id),1 FROM dbo.Orders ORDER BY LEN(City)+ISNULL(CustomerId,5),Id DESC;
+    SET @b=@@ROWCOUNT;
+    INSERT dbo.Work(Id,Code,Stock) SELECT Id+30,N'c'+CONVERT(nvarchar(5),Id),Total*3 FROM dbo.Orders WHERE Total IS NOT NULL ORDER BY Total*3 DESC;
+    COMMIT;
+    SELECT @a AS A,@b AS B;
+END
+GO
+-- @InsertMixedTypes 行を選んで追加
+-- 型の違う行をつないで入れる。先に共通の型へそろえ、その後で列の型へ変換する。
+-- calls: [{"text": "4"}, {"text": "4.9"}, {"text": "x"}]
+CREATE PROCEDURE dbo.InsertMixedTypes @text nvarchar(10) AS
+BEGIN
+    SET NOCOUNT ON;
+    SET XACT_ABORT ON;
+    BEGIN TRANSACTION;
+    INSERT dbo.Work(Id,Code,Stock) SELECT 10,N'a',@text UNION ALL SELECT 11,N'b',7.8;
+    INSERT dbo.Work(Id,Code,Stock) SELECT 20,N'c',CONVERT(decimal(9,2),1.2) UNION SELECT 21,N'd',CONVERT(decimal(9,2),1.9);
+    COMMIT;
+END
+GO
+-- @InsertAfterDistinct 行を選んで追加
+-- 重なりを除くのは、列の型へ変換する前。変換した後で同じ番号になる行は、主キーの重なりになる。
+CREATE PROCEDURE dbo.InsertAfterDistinct AS
+BEGIN
+    SET NOCOUNT ON;
+    INSERT dbo.Work(Id,Code,Stock) SELECT 10.2,N'a',0 UNION SELECT 10.4,N'b',0;
+END
+GO
+-- @ReturnDistinct 手続き
+-- 重なりを除いた行を、並べて返す。
+-- ordered
+CREATE PROCEDURE dbo.ReturnDistinct AS
+BEGIN
+    SET NOCOUNT ON;
+    SELECT DISTINCT City,CustomerId FROM dbo.Orders ORDER BY CustomerId DESC,City;
+END
+GO
+-- @ReturnUnion 手続き
+-- 2つの問い合わせの行を、重なりを除いてつなぎ、並べて返す。変数の値を含む。
+-- ordered
+CREATE PROCEDURE dbo.ReturnUnion AS
+BEGIN
+    SET NOCOUNT ON;
+    DECLARE @n int;
+    SELECT @n=COUNT(*) FROM dbo.Orders;
+    SELECT Id,Name,@n AS N FROM dbo.Customers UNION SELECT Id,City,@n FROM dbo.Orders ORDER BY Id DESC,Name;
+END
+GO
+-- @ReturnExcept 手続き
+-- 片方にだけある行を、並べて返す。
+-- ordered
+CREATE PROCEDURE dbo.ReturnExcept AS
+BEGIN
+    SET NOCOUNT ON;
+    SELECT Id FROM dbo.Customers EXCEPT SELECT CustomerId FROM dbo.Orders ORDER BY Id DESC;
+END
+GO
+-- @ReturnSorted 手続き
+-- 結果の列に無い式で並べる。並べた最後の値を変数へ入れる。
+-- ordered
+CREATE PROCEDURE dbo.ReturnSorted AS
+BEGIN
+    SET NOCOUNT ON;
+    DECLARE @last nvarchar(20);
+    SELECT @last=City FROM dbo.Orders WHERE City IS NOT NULL ORDER BY Total*Id;
+    SELECT Id,City,@last AS Last FROM dbo.Orders ORDER BY ISNULL(CustomerId,3)*10-Id DESC;
+END
+GO
+-- @UpdateFromJoin 結合した更新
+-- 相手の行の値で直す。相手の無い行は変わらない。
+CREATE PROCEDURE dbo.UpdateFromJoin AS
+BEGIN
+    SET NOCOUNT ON;
+    DECLARE @n int;
+    UPDATE w SET Amount=o.Total,Stock=w.Stock+o.CustomerId FROM dbo.Work w JOIN dbo.Orders o ON o.Id=w.Id WHERE o.Id<3;
+    SET @n=@@ROWCOUNT;
+    SELECT @n AS Changed;
+END
+GO
+-- @UpdateFromAlone 結合した更新
+-- 相手の表が無く、別の名前を付けただけの形。
+CREATE PROCEDURE dbo.UpdateFromAlone AS
+BEGIN
+    SET NOCOUNT ON;
+    UPDATE w SET Stock+=10,Code=w.Code+N'!' FROM dbo.Work AS w WHERE w.Id>1;
+END
+GO
+-- @UpdateFromComma 結合した更新
+-- 直す表を FROM に書かない形。直す表だけを見る条件を含む。
+CREATE PROCEDURE dbo.UpdateFromComma AS
+BEGIN
+    SET NOCOUNT ON;
+    DECLARE @n int;
+    UPDATE dbo.Work SET Stock+=o.CustomerId FROM dbo.Orders o WHERE o.Id=Work.Id AND Work.Stock>0;
+    SET @n=@@ROWCOUNT;
+    SELECT @n AS Changed;
+END
+GO
+-- @UpdateFromThree 結合した更新
+-- 3つの表。相手どうしの結合と、相手を見ない値を含む。
+CREATE PROCEDURE dbo.UpdateFromThree AS
+BEGIN
+    SET NOCOUNT ON;
+    UPDATE w SET Amount=o.Total+c.Id,Stock=0 FROM dbo.Orders o JOIN dbo.Work w ON w.Id=o.Id JOIN dbo.Customers c ON c.Id=o.CustomerId AND c.Id>w.Id-2 WHERE c.City IS NOT NULL;
+END
+GO
+-- @UpdateFromBroken 結合した更新
+-- 途中の行で検査に合わなければ、1行も変わらない。
+CREATE PROCEDURE dbo.UpdateFromBroken AS
+BEGIN
+    SET NOCOUNT ON;
+    UPDATE w SET Stock=o.CustomerId-2 FROM dbo.Work w JOIN dbo.Orders o ON o.Id=w.Id WHERE o.CustomerId IS NOT NULL;
+END
+GO
+-- @UpdateFromText 結合した更新
+-- 相手が1行に決まるか分からないときは、文字の値を入れられない。
+CREATE PROCEDURE dbo.UpdateFromText AS
+BEGIN
+    SET NOCOUNT ON;
+    UPDATE w SET Code=o.City+CONVERT(nvarchar(5),w.Id) FROM dbo.Work w JOIN dbo.Orders o ON o.CustomerId=w.Id AND o.City=N'大阪';
+END
+GO
+-- @UpdateFromLeft 結合した更新
+-- 左の行を全部残す結合なら、相手の無い行は NULL で直す。
+CREATE PROCEDURE dbo.UpdateFromLeft AS
+BEGIN
+    SET NOCOUNT ON;
+    UPDATE w SET Amount=j.Id FROM dbo.Work w LEFT JOIN dbo.Journal j ON j.WorkId=w.Id;
+END
+GO
+-- @UpdateFromSame 結合した更新
+-- 相手の行が2つ以上でも、値が同じなら1回だけ直す。
+CREATE PROCEDURE dbo.UpdateFromSame AS
+BEGIN
+    SET NOCOUNT ON;
+    DECLARE @n int;
+    UPDATE w SET Stock=o.CustomerId*10 FROM dbo.Work w JOIN dbo.Orders o ON o.CustomerId=w.Id;
+    SET @n=@@ROWCOUNT;
+    SELECT @n AS Changed;
+END
+GO
+-- @UpdateFromGrouped 結合した更新
+-- まとめた相手で直す。
+CREATE PROCEDURE dbo.UpdateFromGrouped AS
+BEGIN
+    SET NOCOUNT ON;
+    UPDATE w SET Amount=g.Total,Stock=g.N FROM dbo.Work w JOIN(SELECT CustomerId,SUM(Total) AS Total,COUNT(*) AS N FROM dbo.Orders GROUP BY CustomerId) g ON g.CustomerId=w.Id;
+END
+GO
+-- @UpdateFromSelf 結合した更新
+-- 同じ表どうし。値は、更新する前の行から求める。
+CREATE PROCEDURE dbo.UpdateFromSelf AS
+BEGIN
+    SET NOCOUNT ON;
+    UPDATE w SET Stock=x.Stock FROM dbo.Work w JOIN dbo.Work x ON x.Id=4-w.Id;
+END
+GO
+-- @MergeRows 照合して書く
+-- 合う行を直すか消し、無い行を足し、相手に無い行を消す。
+CREATE PROCEDURE dbo.MergeRows AS
+BEGIN
+    SET NOCOUNT ON;
+    DECLARE @n int;
+    DELETE FROM dbo.Journal;
+    MERGE dbo.Work AS t USING(VALUES(1,N'one',0),(2,N'two',20),(4,N'four',40)) AS s(Id,Code,Stock) ON t.Id=s.Id
+        WHEN MATCHED AND s.Stock=0 THEN DELETE
+        WHEN MATCHED THEN UPDATE SET Stock=s.Stock
+        WHEN NOT MATCHED THEN INSERT(Id,Code,Stock) VALUES(s.Id,s.Code,s.Stock)
+        WHEN NOT MATCHED BY SOURCE THEN DELETE;
+    SET @n=@@ROWCOUNT;
+    SELECT @n AS Changed;
+END
+GO
+-- @MergeTwice 照合して書く
+-- 1つの行を2回直すとエラーになり、何も変わらない。2回とも消すなら通る。
+-- calls: [{"remove": "false"}, {"remove": "true"}]
+CREATE PROCEDURE dbo.MergeTwice @remove bit AS
+BEGIN
+    SET NOCOUNT ON;
+    DECLARE @n int;
+    MERGE dbo.Work AS t USING(VALUES(2),(2)) AS s(Id) ON t.Id=s.Id
+        WHEN MATCHED AND @remove=1 THEN DELETE
+        WHEN MATCHED THEN UPDATE SET Stock=9;
+    SET @n=@@ROWCOUNT;
+    SELECT @n AS Changed;
+END
+GO
+-- @MergeSwap 照合して書く
+-- 照合は、始めた時の行で1回だけ行う。一意の値を入れ替えられる。
+CREATE PROCEDURE dbo.MergeSwap AS
+BEGIN
+    SET NOCOUNT ON;
+    MERGE dbo.Work AS t USING(VALUES(1,N'two'),(2,N'one')) AS s(Id,Code) ON t.Id=s.Id
+        WHEN MATCHED THEN UPDATE SET Code=s.Code;
+END
+GO
+-- @MergeNarrowed 照合して書く
+-- 相手が2つあっても、WHEN の条件を通るのが1つなら、エラーにならない。
+CREATE PROCEDURE dbo.MergeNarrowed AS
+BEGIN
+    SET NOCOUNT ON;
+    DECLARE @n int;
+    MERGE dbo.Work AS t USING(VALUES(2,7),(2,8),(3,1)) AS s(Id,Stock) ON t.Id=s.Id
+        WHEN MATCHED AND s.Stock>7 THEN UPDATE SET Stock=s.Stock;
+    SET @n=@@ROWCOUNT;
+    SELECT @n AS Changed;
+END
+GO
+-- @MergeMovesKeys 照合して書く
+-- 主キーを入れ替える。ほかの表から参照されている行も動かせる。
+CREATE PROCEDURE dbo.MergeMovesKeys AS
+BEGIN
+    SET NOCOUNT ON;
+    DECLARE @n int;
+    MERGE dbo.Work AS t USING(VALUES(1,2),(2,1)) AS s(Id,NewId) ON t.Id=s.Id
+        WHEN MATCHED THEN UPDATE SET Id=s.NewId;
+    SET @n=@@ROWCOUNT;
+    SELECT @n AS Changed;
+END
+GO
+-- @MergeBreaks 照合して書く
+-- 制約に違反すると、同じ文のほかの書き込みも残らない。1 は同じ行を2つ足す、2 は一意、3 は検査、4 は外部キー。
+-- calls: [{"kind": "1"}, {"kind": "2"}, {"kind": "3"}, {"kind": "4"}]
+CREATE PROCEDURE dbo.MergeBreaks @kind int AS
+BEGIN
+    SET NOCOUNT ON;
+    DECLARE @n int;
+    MERGE dbo.Work AS t USING(SELECT Id,Code,Stock FROM (VALUES(1,2,N'two',30),(1,8,N'x',1),(1,8,N'x',1),(2,2,N'two',30),(2,9,N'one',1),(3,2,N'two',30),(3,9,N'y',-1),(4,2,N'two',30)) AS a(Kind,Id,Code,Stock) WHERE Kind=@kind) AS s ON t.Id=s.Id
+        WHEN MATCHED THEN UPDATE SET Stock=s.Stock
+        WHEN NOT MATCHED THEN INSERT(Id,Code,Stock) VALUES(s.Id,s.Code,s.Stock)
+        WHEN NOT MATCHED BY SOURCE AND @kind=4 THEN DELETE;
+    SET @n=@@ROWCOUNT;
+    SELECT @n AS Changed;
+END
+GO
+-- @MergeNulls 照合して書く
+-- NULL どうしは合わないので、行を足す。
+CREATE PROCEDURE dbo.MergeNulls AS
+BEGIN
+    SET NOCOUNT ON;
+    DECLARE @n int;
+    MERGE dbo.Work AS t USING(VALUES(4,CAST(NULL AS decimal(9,2))),(5,10.50)) AS s(Id,Amount) ON t.Amount=s.Amount
+        WHEN MATCHED THEN UPDATE SET Stock=50
+        WHEN NOT MATCHED THEN INSERT(Id,Code,Amount,Stock) VALUES(s.Id,CONCAT(N'n',s.Id),s.Amount,1);
+    SET @n=@@ROWCOUNT;
+    SELECT @n AS Changed;
+END
+GO
+-- @MergeGrouped 照合して書く
+-- 相手をほかの表からまとめて作る。値は、直す行の今の値と相手の値の両方から求める。
+CREATE PROCEDURE dbo.MergeGrouped AS
+BEGIN
+    SET NOCOUNT ON;
+    DECLARE @n int;
+    MERGE dbo.Work AS t USING(SELECT CustomerId,SUM(Total) AS Total,COUNT(*) AS N FROM dbo.Orders WHERE CustomerId IS NOT NULL GROUP BY CustomerId) AS s ON t.Id=s.CustomerId
+        WHEN MATCHED THEN UPDATE SET Amount=s.Total,Stock=t.Stock+s.N
+        WHEN NOT MATCHED THEN INSERT(Id,Code,Amount,Stock) VALUES(s.CustomerId,N'new',s.Total,s.N);
+    SET @n=@@ROWCOUNT;
+    SELECT @n AS Changed;
+END
+GO
+-- @MergeSameTable 照合して書く
+-- 書く表を相手にも読む。相手の行は、書く前の行のままになる。
+CREATE PROCEDURE dbo.MergeSameTable AS
+BEGIN
+    SET NOCOUNT ON;
+    DECLARE @n int;
+    MERGE dbo.Work AS t USING(SELECT Id+1 AS Id,Stock FROM dbo.Work) AS s ON t.Id=s.Id
+        WHEN MATCHED THEN UPDATE SET Stock=t.Stock*10+s.Stock
+        WHEN NOT MATCHED THEN INSERT(Id,Code,Stock) VALUES(s.Id,N'last',s.Stock);
+    SET @n=@@ROWCOUNT;
+    SELECT @n AS Changed;
+END
+GO
+-- @MergeLeftOver 照合して書く
+-- 相手に無い行だけを、条件を付けて直す。相手が0行のときも動く。どれにも合わない行は変わらない。
+-- calls: [{"id": "2"}, {"id": "0"}, {"id": null}]
+CREATE PROCEDURE dbo.MergeLeftOver @id int AS
+BEGIN
+    SET NOCOUNT ON;
+    DECLARE @n int;
+    MERGE dbo.Work AS t USING(SELECT Id FROM dbo.Orders WHERE Id=@id) AS s ON t.Id=s.Id
+        WHEN NOT MATCHED BY SOURCE AND t.Stock<5 THEN UPDATE SET Stock=t.Stock+100;
+    SET @n=@@ROWCOUNT;
+    SELECT @n AS Changed;
+END
+GO
+-- @MergeNothing 照合して書く
+-- 書く行が無ければ、行数は0になる。
+CREATE PROCEDURE dbo.MergeNothing AS
+BEGIN
+    SET NOCOUNT ON;
+    DECLARE @n int;
+    MERGE dbo.Work AS t USING(SELECT Id FROM dbo.Orders WHERE Id>3) AS s ON t.Id=s.Id
+        WHEN MATCHED THEN DELETE;
+    SET @n=@@ROWCOUNT;
+    SELECT @n AS Changed;
+END
+GO
+-- @MergeTable 照合して書く
+-- 表をそのまま相手にする。条件と値の中の副問い合わせが、両方の行を見る。
+-- calls: [{"city": "大阪"}, {"city": null}]
+CREATE PROCEDURE dbo.MergeTable @city nvarchar(20) AS
+BEGIN
+    SET NOCOUNT ON;
+    DECLARE @n int;
+    MERGE INTO dbo.Work AS t USING dbo.Orders AS o ON o.Id=t.Id AND o.CustomerId=1
+        WHEN MATCHED AND EXISTS(SELECT 1 FROM dbo.Journal AS j WHERE j.WorkId=t.Id AND j.Id=o.Id) THEN UPDATE SET Amount+=o.Total,Code=o.City
+        WHEN MATCHED AND o.City=@city THEN DELETE
+        WHEN NOT MATCHED BY TARGET AND o.City=@city THEN INSERT(Id,Code,Stock,Amount) VALUES(o.Id+100,CONCAT(o.City,o.Id),(SELECT COUNT(*) FROM dbo.Orders AS c WHERE c.CustomerId=o.CustomerId),DEFAULT)
+        WHEN NOT MATCHED BY SOURCE AND t.Stock=(SELECT MIN(Stock) FROM dbo.Work) THEN UPDATE SET Code=N'least';
+    SET @n=@@ROWCOUNT;
+    SELECT @n AS Changed;
+END
+GO
+-- @MergeTemp 照合して書く
+-- WITH の名前と一時表を結んだ行を相手にする。
+CREATE PROCEDURE dbo.MergeTemp AS
+BEGIN
+    SET NOCOUNT ON;
+    DECLARE @n int;
+    CREATE TABLE #add(Id int NOT NULL PRIMARY KEY,Extra int NOT NULL);
+    INSERT #add VALUES(1,10),(2,20),(9,90);
+    WITH totals AS(SELECT CustomerId,COUNT(*) AS N FROM dbo.Orders GROUP BY CustomerId)
+    MERGE dbo.Work AS t USING(SELECT a.Id,a.Extra+c.N AS Stock FROM #add AS a JOIN totals AS c ON c.CustomerId=a.Id) AS s ON t.Id=s.Id
+        WHEN MATCHED THEN UPDATE SET Stock+=s.Stock
+        WHEN NOT MATCHED THEN INSERT(Id,Code,Stock) VALUES(Id,N'new',s.Stock);
+    SET @n=@@ROWCOUNT;
+    SELECT @n AS Changed;
+END
+GO
+-- @MergeOutput 照合して書く
+-- 書いた行を返す形は断る。
+CREATE PROCEDURE dbo.MergeOutput AS
+BEGIN
+    SET NOCOUNT ON;
+    MERGE dbo.Work AS t USING(VALUES(1,50)) AS s(Id,Stock) ON t.Id=s.Id
+        WHEN MATCHED THEN UPDATE SET Stock=s.Stock
+        OUTPUT $action AS Done,inserted.Id;
+END
+GO
+-- @CursorWritesOther 行ごとの繰り返し
+-- 読む表と別の表へ書く。種類を書かないカーソル。
+CREATE PROCEDURE dbo.CursorWritesOther AS
+BEGIN
+    SET NOCOUNT ON;
+    DECLARE @id int,@total decimal(9,2);
+    DECLARE c CURSOR LOCAL FOR SELECT Id,Total FROM dbo.Orders WHERE Id<4 ORDER BY Id;
+    OPEN c;
+    FETCH NEXT FROM c INTO @id,@total;
+    WHILE @@FETCH_STATUS=0
+    BEGIN
+        UPDATE dbo.Work SET Amount=@total,Stock=Stock*2+@id;
+        FETCH NEXT FROM c INTO @id,@total;
+    END;
+    CLOSE c;
+    DEALLOCATE c;
+    SELECT @id AS Id,@total AS Total;
+END
+GO
+-- @CursorStaticRows 行ごとの繰り返し
+-- 始めた時の行を読む種類なら、読んでいる表へ書いてもよい。読み終わりを繰り返しの中で調べる書き方。
+CREATE PROCEDURE dbo.CursorStaticRows AS
+BEGIN
+    SET NOCOUNT ON;
+    DECLARE @id int,@stock int,@seen int=0;
+    DECLARE c CURSOR LOCAL STATIC FOR SELECT Id,Stock FROM dbo.Work ORDER BY Id;
+    OPEN c;
+    WHILE 1=1
+    BEGIN
+        FETCH NEXT FROM c INTO @id,@stock;
+        IF @@FETCH_STATUS<>0 BREAK;
+        SET @seen=@seen*100+@stock;
+        UPDATE dbo.Work SET Stock=Stock+10;
+        INSERT dbo.Work(Id,Code,Stock) VALUES(@id+10,N'n'+CONVERT(nvarchar(5),@id),@stock);
+    END;
+    CLOSE c;
+    DEALLOCATE c;
+    SELECT @seen AS Seen;
+END
+GO
+-- @CursorShortText 行ごとの繰り返し
+-- 読んだ値を入れる変数が短ければ、代入と同じく後ろが切れる。
+CREATE PROCEDURE dbo.CursorShortText AS
+BEGIN
+    SET NOCOUNT ON;
+    DECLARE @code nvarchar(2),@all nvarchar(50)=N'';
+    DECLARE c CURSOR LOCAL FAST_FORWARD FOR SELECT Code FROM dbo.Work ORDER BY Id;
+    OPEN c;
+    FETCH NEXT FROM c INTO @code;
+    WHILE @@FETCH_STATUS=0
+    BEGIN
+        SET @all=@all+@code+N';';
+        FETCH NEXT FROM c INTO @code;
+    END;
+    CLOSE c;
+    DEALLOCATE c;
+    SELECT @all AS Codes;
+END
+GO
+-- @CursorHiddenOrder 行ごとの繰り返し
+-- 列に無い値で並べ、件数を決める。CONTINUE と BREAK で飛ばす。
+CREATE PROCEDURE dbo.CursorHiddenOrder AS
+BEGIN
+    SET NOCOUNT ON;
+    DECLARE @id int,@city nvarchar(20),@list nvarchar(50)=N'';
+    DECLARE c CURSOR LOCAL STATIC FOR SELECT TOP(5) Id,City FROM dbo.Orders ORDER BY Total DESC,Id;
+    OPEN c;
+    WHILE 1=1
+    BEGIN
+        FETCH NEXT FROM c INTO @id,@city;
+        IF @@FETCH_STATUS<>0 BREAK;
+        IF @city IS NULL CONTINUE;
+        SET @list=@list+CONVERT(nvarchar(5),@id)+N',';
+        IF LEN(@list)>7 BREAK;
+    END;
+    CLOSE c;
+    DEALLOCATE c;
+    SELECT @list AS List;
+END
+GO
+-- @CursorNested 行ごとの繰り返し
+-- 繰り返しの中の繰り返し。変数は、宣言の時の値で決まる。
+CREATE PROCEDURE dbo.CursorNested AS
+BEGIN
+    SET NOCOUNT ON;
+    DECLARE @customer int,@order int,@sum int=0,@rows int;
+    DECLARE outside CURSOR LOCAL FAST_FORWARD FOR SELECT Id FROM dbo.Customers ORDER BY Id;
+    OPEN outside;
+    FETCH NEXT FROM outside INTO @customer;
+    WHILE @@FETCH_STATUS=0
+    BEGIN
+        DECLARE inside CURSOR LOCAL FAST_FORWARD FOR SELECT Id FROM dbo.Orders WHERE CustomerId=@customer ORDER BY Id DESC;
+        OPEN inside;
+        FETCH NEXT FROM inside INTO @order;
+        WHILE @@FETCH_STATUS=0
+        BEGIN
+            SET @sum=(@sum*3+@order*@customer)%10007;
+            SET @customer=@customer+1;
+            FETCH NEXT FROM inside INTO @order;
+        END;
+        CLOSE inside;
+        DEALLOCATE inside;
+        SET @rows=@@ROWCOUNT;
+        FETCH NEXT FROM outside INTO @customer;
+    END;
+    CLOSE outside;
+    DEALLOCATE outside;
+    SELECT @sum AS S,@rows AS R;
+END
+GO
+-- @CursorConverted 行ごとの繰り返し
+-- 読んだ値を、変数の型へ変える。読む順に失敗し、前の行の書き込みは残る。
+CREATE PROCEDURE dbo.CursorConverted AS
+BEGIN
+    SET NOCOUNT ON;
+    DECLARE @small tinyint,@seen int=0;
+    DECLARE c CURSOR LOCAL STATIC FOR SELECT Id*100 FROM dbo.Orders WHERE Id<4 ORDER BY Id;
+    OPEN c;
+    FETCH NEXT FROM c INTO @small;
+    WHILE @@FETCH_STATUS=0
+    BEGIN
+        UPDATE dbo.Work SET Stock=Stock+@small WHERE Id=1;
+        FETCH NEXT FROM c INTO @small;
+    END;
+    CLOSE c;
+    DEALLOCATE c;
+END
+GO
+-- @CursorInTry 行ごとの繰り返し
+-- 失敗すると、消す文まで進まずにカーソルが残り、次の宣言がエラーになるので断る。
+CREATE PROCEDURE dbo.CursorInTry AS
+BEGIN
+    SET NOCOUNT ON;
+    DECLARE @try int=0,@id int,@log nvarchar(100)=N'';
+    WHILE @try<2
+    BEGIN
+        SET @try=@try+1;
+        BEGIN TRY
+            DECLARE c CURSOR LOCAL STATIC FOR SELECT Id FROM dbo.Orders WHERE Id<4 ORDER BY Id;
+            OPEN c;
+            FETCH NEXT FROM c INTO @id;
+            WHILE @@FETCH_STATUS=0
+            BEGIN
+                SET @log=@log+CONVERT(nvarchar(5),10/(@id-1+@try-1))+N';';
+                FETCH NEXT FROM c INTO @id;
+            END;
+            CLOSE c;
+            DEALLOCATE c;
+        END TRY
+        BEGIN CATCH
+            SET @log=@log+N'e;';
+        END CATCH;
+    END;
+    SELECT @log AS Log;
+END
+GO
+-- @CursorTryInside 行ごとの繰り返し
+-- 1行ごとに TRY で囲む。失敗した行の書き込みだけを取り消し、次の行へ進む。
+CREATE PROCEDURE dbo.CursorTryInside AS
+BEGIN
+    SET NOCOUNT ON;
+    DECLARE @id int,@log nvarchar(100)=N'';
+    DECLARE c CURSOR LOCAL STATIC READ_ONLY FOR SELECT Id FROM dbo.Work ORDER BY Id DESC;
+    OPEN c;
+    FETCH NEXT FROM c INTO @id;
+    WHILE @@FETCH_STATUS=0
+    BEGIN
+        BEGIN TRY
+            BEGIN TRANSACTION;
+            UPDATE dbo.Work SET Amount=@id WHERE Id=@id;
+            UPDATE dbo.Work SET Stock=Stock-3 WHERE Id=@id;
+            COMMIT TRANSACTION;
+            SET @log=@log+N'o;';
+        END TRY
+        BEGIN CATCH
+            IF @@TRANCOUNT>0 ROLLBACK TRANSACTION;
+            SET @log=@log+CONVERT(nvarchar(10),ERROR_NUMBER())+N';';
+        END CATCH;
+        FETCH NEXT FROM c INTO @id;
+    END;
+    CLOSE c;
+    DEALLOCATE c;
+    SELECT @log AS Log;
+END
+GO
+-- @CursorWritesSame 行ごとの繰り返し
+-- 読む表へ書くので断る。STATIC を付ければ変換できる。
+CREATE PROCEDURE dbo.CursorWritesSame AS
+BEGIN
+    SET NOCOUNT ON;
+    DECLARE @id int;
+    DECLARE c CURSOR LOCAL FOR SELECT Id FROM dbo.Work ORDER BY Id;
+    OPEN c;
+    FETCH NEXT FROM c INTO @id;
+    WHILE @@FETCH_STATUS=0
+    BEGIN
+        UPDATE w SET Stock=Stock+1 FROM dbo.Work w WHERE w.Id=@id;
+        FETCH NEXT FROM c INTO @id;
+    END;
+    CLOSE c;
+    DEALLOCATE c;
+END
+GO
+-- @CursorCalls 行ごとの繰り返し
+-- 呼んだ手続きが、読む表へ書くかを調べる。名前を付けた問い合わせを読む。
+CREATE PROCEDURE dbo.CursorCalls AS
+BEGIN
+    SET NOCOUNT ON;
+    DECLARE @n int,@all int=0;
+    DECLARE c CURSOR FOR WITH t AS(SELECT CustomerId,COUNT(*) AS N FROM dbo.Orders GROUP BY CustomerId) SELECT DISTINCT N FROM t ORDER BY N;
+    OPEN c;
+    FETCH NEXT FROM c INTO @n;
+    WHILE (@@FETCH_STATUS=0)
+    BEGIN
+        EXEC dbo.UpdateFromAlone;
+        SET @all=@all*10+@n;
+        FETCH NEXT FROM c INTO @n;
+    END;
+    CLOSE c;
+    DEALLOCATE c;
+    SELECT @all AS A;
+END
+GO
+-- @CursorSubquery 行ごとの繰り返し
+-- 1行の値を、ほかの表の副問い合わせで決める。
+CREATE PROCEDURE dbo.CursorSubquery AS
+BEGIN
+    SET NOCOUNT ON;
+    DECLARE @id int,@n int;
+    DECLARE r CURSOR LOCAL STATIC FOR SELECT c.Id,(SELECT COUNT(*) FROM dbo.Orders o WHERE o.CustomerId=c.Id) FROM dbo.Customers c WHERE c.Id<4;
+    OPEN r;
+    FETCH NEXT FROM r INTO @id,@n;
+    WHILE @@FETCH_STATUS=0
+    BEGIN
+        UPDATE dbo.Work SET Stock=@n WHERE Id=@id;
+        FETCH NEXT FROM r INTO @id,@n;
+    END;
+    CLOSE r;
+    DEALLOCATE r;
+END
+GO
+-- @WithRows 名前を付けた問い合わせ
+-- 後の名前から前の名前を使う。追加と読み取り。
+CREATE PROCEDURE dbo.WithRows AS
+BEGIN
+    SET NOCOUNT ON;
+    DECLARE @n int;
+    WITH a AS(SELECT CustomerId,SUM(Total) AS Total FROM dbo.Orders GROUP BY CustomerId),b AS(SELECT CustomerId+10 AS Id,Total FROM a WHERE Total>80)
+    INSERT dbo.Work(Id,Code,Amount,Stock) SELECT Id,N'c'+CONVERT(nvarchar(5),Id),Total,1 FROM b;
+    SET @n=@@ROWCOUNT;
+    WITH Work AS(SELECT Id FROM dbo.Orders WHERE Id<3) SELECT Id,@n AS N FROM Work;
+    SELECT Id FROM Work;
+END
+GO
+-- @WithUpdateTop 名前を付けた問い合わせ
+-- 名前を付けた問い合わせの行を直す。並べ替えて選んだ行だけを直し、付け直した列の名前で書く。
+CREATE PROCEDURE dbo.WithUpdateTop AS
+BEGIN
+    SET NOCOUNT ON;
+    DECLARE @n int;
+    WITH t(Item,Rest) AS(SELECT TOP(2) Id,Stock FROM dbo.Work WHERE Stock<9 ORDER BY Stock,Id) UPDATE t SET Rest=Rest+Item*100;
+    SET @n=@@ROWCOUNT;
+    SELECT @n AS Changed;
+END
+GO
+-- @WithUpdate 名前を付けた問い合わせ
+-- 名前を付けた問い合わせを直すと、元の表の行が変わる。
+CREATE PROCEDURE dbo.WithUpdate AS
+BEGIN
+    SET NOCOUNT ON;
+    DECLARE @n int;
+    WITH a AS(SELECT Stock,ROW_NUMBER() OVER(ORDER BY Stock DESC) AS R FROM dbo.Work WHERE Stock>0) UPDATE a SET Stock=R*100;
+    SET @n=@@ROWCOUNT;
+    SELECT @n AS Changed;
+END
+GO
+-- @WithRecursion 名前を付けた問い合わせ
+-- 自分自身を使う。回数の上限を超えるとエラーになり、1行も入らない。
+-- calls: [{"last": "5"}, {"last": "101"}, {"last": "102"}]
+CREATE PROCEDURE dbo.WithRecursion @last int AS
+BEGIN
+    SET NOCOUNT ON;
+    DECLARE @n int;
+    WITH a AS(SELECT 11 AS Id UNION ALL SELECT Id+1 FROM a WHERE Id<@last+10)
+    INSERT dbo.Work(Id,Code,Stock) SELECT Id,N'r'+CONVERT(nvarchar(5),Id),0 FROM a;
+    SET @n=@@ROWCOUNT;
+    SELECT @n AS Added;
+END
+GO
+-- @WithFamily 名前を付けた問い合わせ
+-- 親から子へ、決めた深さまでたどる。
+CREATE PROCEDURE dbo.WithFamily AS
+BEGIN
+    SET NOCOUNT ON;
+    DECLARE @deepest int;
+    SELECT @deepest=MIN(Id) FROM dbo.Customers;
+    WITH a AS(SELECT Id,Name,0 AS Depth FROM dbo.Customers WHERE ParentId IS NULL UNION ALL SELECT c.Id,c.Name,a.Depth+1 FROM dbo.Customers c JOIN a ON c.ParentId=a.Id WHERE a.Depth<@deepest)
+    SELECT Id,Name,Depth FROM a;
+END
+GO
+-- @WithNamesTwice 名前を付けた問い合わせ
+-- 同じ名前を2回使う。列の名前を付け直す。
+CREATE PROCEDURE dbo.WithNamesTwice AS
+BEGIN
+    SET NOCOUNT ON;
+    WITH c(Customer,Total) AS(SELECT CustomerId,SUM(Total) FROM dbo.Orders WHERE CustomerId IS NOT NULL GROUP BY CustomerId)
+    SELECT a.Customer,a.Total,b.Customer AS Other FROM c a LEFT JOIN c AS b ON b.Total<a.Total;
+END
+GO
+-- @WithNames 名前を付けた問い合わせ
+-- 副問い合わせと、更新・削除の条件で使う。後に書いた名前は見えず、普通の表になる。
+CREATE PROCEDURE dbo.WithNames AS
+BEGIN
+    SET NOCOUNT ON;
+    SET XACT_ABORT ON;
+    DECLARE @a int,@b int,@n int,@m int;
+    BEGIN TRANSACTION;
+    WITH a AS(SELECT Id FROM Customers),Customers AS(SELECT 1 AS Id) SELECT @a=(SELECT COUNT(*) FROM a),@b=Id FROM Customers;
+    WITH t AS(SELECT TOP(2) Id,Total FROM dbo.Orders ORDER BY Total DESC,Id),s AS(SELECT Id FROM t UNION ALL SELECT Id FROM t)
+    SELECT @n=COUNT(*),@m=SUM(Id) FROM s;
+    WITH big AS(SELECT CustomerId FROM dbo.Orders WHERE Total>=100) UPDATE dbo.Work SET Stock=Stock+(SELECT COUNT(*) FROM big) WHERE Id IN(SELECT CustomerId FROM big);
+    WITH Work AS(SELECT 3 AS Id) DELETE dbo.Work WHERE Id IN(SELECT Id FROM Work);
+    COMMIT;
+    SELECT @a AS A,@b AS B,@n AS N,@m AS M;
+END
+GO
+-- @WithRecursionNames 名前を付けた問い合わせ
+-- 自分自身を使う名前と、ほかの名前を並べる。変数に入れる。上限を決める。
+-- ordered
+-- calls: [{"last": "3"}, {"last": "4"}]
+CREATE PROCEDURE dbo.WithRecursionNames @last int AS
+BEGIN
+    SET NOCOUNT ON;
+    DECLARE @sum int=0,@n int;
+    WITH s AS(SELECT 1 AS One),r AS(SELECT One AS Id FROM s UNION ALL SELECT r.Id+s.One FROM r CROSS JOIN s WHERE r.Id<4),t AS(SELECT Id*10 AS Id FROM r)
+    SELECT t.Id,r.Id AS Other FROM t JOIN r ON r.Id*10=t.Id ORDER BY t.Id DESC;
+    WITH r AS(SELECT 1 AS Id UNION ALL SELECT Id+1 FROM r WHERE Id<5) SELECT @sum=@sum+Id FROM r;
+    WITH r AS(SELECT Id,ParentId FROM dbo.Customers WHERE Id=4 UNION ALL SELECT c.Id,c.ParentId FROM dbo.Customers c JOIN r ON c.Id=r.ParentId) SELECT @n=COUNT(*) FROM r;
+    SELECT @sum AS S,@n AS N;
+    WITH r AS(SELECT 1 AS Id UNION ALL SELECT Id+1 FROM r WHERE Id<@last) SELECT Id FROM r OPTION(MAXRECURSION 2);
+END
+GO
+-- @WithRecursionInWhere 名前を付けた問い合わせ
+-- 自分自身を使う名前を、削除の条件で使う。
+CREATE PROCEDURE dbo.WithRecursionInWhere AS
+BEGIN
+    SET NOCOUNT ON;
+    WITH r AS(SELECT 2 AS Id UNION ALL SELECT Id+1 FROM r WHERE Id<9) DELETE dbo.Work WHERE Id IN(SELECT Id FROM r);
+END
+GO
+-- @WithTwoRecursions 名前を付けた問い合わせ
+-- 自分自身を使う名前が2つある。2つ目は、1つ目の行から始める。
+CREATE PROCEDURE dbo.WithTwoRecursions AS
+BEGIN
+    SET NOCOUNT ON;
+    WITH r AS(SELECT 1 AS Id UNION ALL SELECT Id+1 FROM r WHERE Id<3),s AS(SELECT Id FROM r UNION ALL SELECT Id+10 FROM s WHERE Id<20) SELECT Id FROM s;
+END
+GO
+-- @ExplicitNumber 採番
+-- 番号を自分で書く。次の番号は、書いた番号の続きになる。
+CREATE PROCEDURE dbo.ExplicitNumber AS
+BEGIN
+    SET NOCOUNT ON;
+    DECLARE @a int,@b int;
+    CREATE TABLE #t(No int IDENTITY,V int NOT NULL);
+    INSERT #t(V) VALUES(1);
+    SET IDENTITY_INSERT #t ON;
+    INSERT #t(No,V) VALUES(50,2);
+    SET @a=SCOPE_IDENTITY();
+    SET IDENTITY_INSERT #t OFF;
+    INSERT #t(V) VALUES(3);
+    SET @b=SCOPE_IDENTITY();
+    SELECT @a AS A,@b AS B;
+    SELECT No,V FROM #t;
+END
+GO
+-- @NumberOrder 採番
+-- 番号を自分で書く。いちばん先の番号より前なら続きは変わらず、間の番号ならその次からになる。減っていく番号も同じ。
+CREATE PROCEDURE dbo.NumberOrder AS
+BEGIN
+    SET NOCOUNT ON;
+    CREATE TABLE #up(No int IDENTITY(10,5),V int NOT NULL);
+    CREATE TABLE #down(No decimal(5,0) IDENTITY(-1,-3),V int NOT NULL);
+    SET IDENTITY_INSERT #up ON;
+    INSERT #up(No,V) VALUES(3,1);
+    SET IDENTITY_INSERT #up OFF;
+    INSERT #up(V) VALUES(2);
+    SET IDENTITY_INSERT #up ON;
+    INSERT #up(No,V) VALUES(12,3),(7,4);
+    SET IDENTITY_INSERT #up OFF;
+    INSERT #up(V) VALUES(5),(6);
+    INSERT #down VALUES(1),(2);
+    SELECT 'up' AS Way,CAST(No AS decimal(9,0)) AS No,V FROM #up UNION ALL SELECT 'down',No,V FROM #down;
+END
+GO
+-- @NumberLost 採番
+-- 番号の列が無い表へ入れると、0行でも、最後に採番した値は NULL に戻る。変更と削除では戻らない。
+CREATE PROCEDURE dbo.NumberLost AS
+BEGIN
+    SET NOCOUNT ON;
+    DECLARE @a int,@b int,@c int,@d int,@e int;
+    DECLARE @t TABLE(No int IDENTITY,V int NOT NULL);
+    DECLARE @p TABLE(V int NOT NULL);
+    INSERT @t(V) VALUES(1),(2);
+    SET @a=SCOPE_IDENTITY();
+    INSERT @t(V) SELECT Id FROM dbo.Orders WHERE Id<0;
+    UPDATE @t SET V=V+1;
+    DELETE @t WHERE V=2;
+    SET @b=@@IDENTITY;
+    INSERT @p SELECT Id FROM dbo.Orders WHERE Id<0;
+    SET @c=SCOPE_IDENTITY();
+    INSERT @t(V) VALUES(3);
+    SET @d=SCOPE_IDENTITY();
+    INSERT dbo.Journal(Id,WorkId,Note) VALUES(90,1,N'x');
+    SET @e=SCOPE_IDENTITY();
+    SELECT @a AS A,@b AS B,@c AS C,@d AS D,@e AS E;
+END
+GO
+-- @NumberWrong 採番
+-- 番号を書けないときに書くとエラー 544、書くときに書かないとエラー 545、型に入らないとエラー 8115。
+-- calls: [{"kind": "1"}, {"kind": "2"}, {"kind": "3"}]
+CREATE PROCEDURE dbo.NumberWrong @kind int AS
+BEGIN
+    SET NOCOUNT ON;
+    CREATE TABLE #t(No tinyint IDENTITY(254,1),V int NOT NULL);
+    IF @kind=1 INSERT #t(No,V) VALUES(1,1);
+    IF @kind=2
+    BEGIN
+        SET IDENTITY_INSERT #t ON;
+        INSERT #t(V) VALUES(1);
+    END
+    IF @kind=3 INSERT #t(V) VALUES(1),(2),(3);
+    SELECT No,V FROM #t;
+END
+GO
+-- @NumberAfterFailure 採番
+-- 失敗した追加も番号を使う。いくつ使うかを表せないので断る。
+CREATE PROCEDURE dbo.NumberAfterFailure AS
+BEGIN
+    SET NOCOUNT ON;
+    DECLARE @t TABLE(No int IDENTITY,V int NOT NULL);
+    INSERT @t(V) VALUES(1);
+    BEGIN TRY
+        INSERT @t(V) SELECT 10/(Id-2) FROM dbo.Orders WHERE Id<4;
+    END TRY
+    BEGIN CATCH
+        INSERT @t(V) VALUES(ERROR_NUMBER());
+    END CATCH
+    SELECT No,V FROM @t;
+END
+GO
+-- @NumberTwoTables 採番
+-- 番号を書ける表は1つだけ。2つ目を ON にするとエラー 8107。断る。
+CREATE PROCEDURE dbo.NumberTwoTables AS
+BEGIN
+    SET NOCOUNT ON;
+    CREATE TABLE #a(No int IDENTITY,V int NOT NULL);
+    CREATE TABLE #b(No int IDENTITY,V int NOT NULL);
+    SET IDENTITY_INSERT #a ON;
+    SET IDENTITY_INSERT #b ON;
+    INSERT #b(No,V) VALUES(1,1);
+    SELECT No,V FROM #b;
+END
+GO
+-- @TempUndoneParts 一時表
+-- 途中の場所と全体の取り消しで、変更と削除も元へ戻る。表変数は戻らない。
+CREATE PROCEDURE dbo.TempUndoneParts AS
+BEGIN
+    SET NOCOUNT ON;
+    CREATE TABLE #t(Id int NOT NULL PRIMARY KEY,V int NOT NULL);
+    DECLARE @log TABLE(Step int NOT NULL,Total int NULL);
+    INSERT #t VALUES(1,10),(2,20);
+    BEGIN TRANSACTION;
+    UPDATE #t SET V=V+1;
+    SAVE TRANSACTION Half;
+    DELETE #t WHERE Id=1;
+    INSERT @log SELECT 1,SUM(V) FROM #t;
+    ROLLBACK TRANSACTION Half;
+    INSERT @log SELECT 2,SUM(V) FROM #t;
+    INSERT #t VALUES(3,30);
+    ROLLBACK TRANSACTION;
+    INSERT @log SELECT 3,SUM(V) FROM #t;
+    BEGIN TRANSACTION;
+    UPDATE #t SET V=0 WHERE Id=2;
+    COMMIT TRANSACTION;
+    INSERT @log SELECT 4,SUM(V) FROM #t;
+    SELECT Step,Total FROM @log;
+END
+GO
+-- @TempUndoneByError 一時表
+-- エラーで取引が取り消されるときも、一時表の行は元へ戻る。
+CREATE PROCEDURE dbo.TempUndoneByError AS
+BEGIN
+    SET NOCOUNT ON;
+    SET XACT_ABORT ON;
+    DECLARE @kept int,@state int;
+    CREATE TABLE #t(Id int NOT NULL PRIMARY KEY);
+    INSERT #t VALUES(1);
+    BEGIN TRY
+        BEGIN TRANSACTION;
+        INSERT #t VALUES(2);
+        INSERT #t VALUES(2);
+        COMMIT TRANSACTION;
+    END TRY
+    BEGIN CATCH
+        SELECT @state=XACT_STATE(),@kept=COUNT(*) FROM #t;
+        IF @@TRANCOUNT>0 ROLLBACK TRANSACTION;
+    END CATCH
+    SELECT @state AS State,@kept AS Kept,COUNT(*) AS Outside FROM #t;
+END
+GO
+-- @TempInTransaction 一時表
+-- 取引の中で作った一時表は、取り消すと表ごと無くなる。断る。
+CREATE PROCEDURE dbo.TempInTransaction AS
+BEGIN
+    SET NOCOUNT ON;
+    BEGIN TRANSACTION;
+    CREATE TABLE #t(Id int NOT NULL);
+    INSERT #t VALUES(1);
+    ROLLBACK TRANSACTION;
+    SELECT Id FROM #t;
+END
+GO
+-- @TempCounted 一時表
+-- 行数の知らせを止めていない手続き。
+CREATE PROCEDURE dbo.TempCounted AS
+BEGIN
+    DECLARE @n int;
+    CREATE TABLE #t(Id int NOT NULL);
+    INSERT #t SELECT Id FROM dbo.Orders WHERE Id<4;
+    SET @n=@@ROWCOUNT;
+    UPDATE #t SET Id=Id+1 WHERE Id>1;
+    SET @n=@n*10+@@ROWCOUNT;
+    DELETE #t WHERE Id=3;
+    SET @n=@n*10+@@ROWCOUNT;
+    SELECT Id INTO #u FROM #t;
+    SET @n=@n*10+@@ROWCOUNT;
+    SELECT @n AS N;
+END
+GO
+-- @ItemTotal 表の形の引数
+-- 表の形の引数を読む。渡さなければ空の表になる。
+CREATE PROCEDURE dbo.ItemTotal @items dbo.StockItems READONLY AS
+BEGIN
+    SET NOCOUNT ON;
+    SELECT COUNT(*) AS N,SUM(Stock) AS Total FROM @items;
+    UPDATE w SET Stock=i.Stock FROM dbo.Work w JOIN @items i ON i.Id=w.Id;
+END
+GO
+-- @ItemCaller 表の形の引数
+-- 表の形の引数へ、表の型の変数を渡す。型の主キーは、行を入れた時に調べる。
+-- calls: [{"id": "1"}, {"id": "9"}]
+CREATE PROCEDURE dbo.ItemCaller @id int AS
+BEGIN
+    SET NOCOUNT ON;
+    DECLARE @items dbo.StockItems;
+    INSERT @items(Id,Stock) VALUES(@id,8),(3,4),(9,9);
+    EXEC dbo.ItemTotal @items;
 END

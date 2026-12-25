@@ -70,7 +70,7 @@ public enum ImportDecision{Pause,KeepRows,SchemaOnly,DisableViolations}
 public sealed record ExternalImportDecision(Guid OperationId,ImportDecision Decision);
 
 /// <summary>
-/// 外部DB(今は SQL Server だけ)との取り込み・書き出し。接続文字列とパスワードを扱うので、OS の所有者を確かめた接続だけが使う(対応の印 OwnerExternalTransferV1)。
+/// 外部DBとの取り込み・書き出し。接続文字列とパスワードを扱うので、OS の所有者を確かめた接続だけが使う(対応の印 OwnerExternalTransferV1)。
 /// 設計：Document/refactoring-designs/20261117-外部DBとファイルの取り込みと書き出し.md。
 /// </summary>
 public interface IManagementTransferOperations{

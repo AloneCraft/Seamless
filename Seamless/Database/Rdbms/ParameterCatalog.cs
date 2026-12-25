@@ -5,4 +5,7 @@ public sealed record ParameterCatalog(
     string Name,
     DatabaseType Type,
     bool IsOutput,
-    bool IsTableValued=false);
+    bool IsTableValued=false){
+    /// <summary>表の形の引数が使う、表の型の名前。</summary>
+    public SqlTableTypeReference? TableType{get;init;}
+}

@@ -25,6 +25,11 @@
         <dependency id="SqlParserCS" version="0.6.5" />
         <dependency id="Microsoft.SqlServer.TransactSql.ScriptDom" version="180.102.0" />
         <dependency id="Microsoft.Data.SqlClient" version="7.0.0" />
+        <dependency id="Npgsql" version="10.0.4" />
+        <dependency id="pgsqlparser" version="[2.1.0]" />
+        <dependency id="Oracle.ManagedDataAccess.Core" version="23.26.401" />
+        <dependency id="MySqlConnector" version="2.6.2" />
+        <dependency id="Antlr4.Runtime.Standard" version="4.13.1" />
         <dependency id="System.Security.Cryptography.Pkcs" version="10.0.13" />
         <dependency id="SaxonCS-HE" version="13.1.0" />
         <dependency id="Microsoft.IdentityModel.Protocols.OpenIdConnect" version="8.23.0" />
@@ -36,6 +41,7 @@
   <files>
     <file src="$output$/Runtime.dll" target="lib/net10.0" />
     <file src="$output$/Database.dll" target="lib/net10.0" />
+    <file src="$output$/OracleSyntax.dll" target="lib/net10.0" />
     <file src="$output$/Client.dll" target="lib/net10.0" />
     <file src="$output$/Server.dll" target="lib/net10.0" />
     <file src="$output$/Sample.NetShop.Core.dll" target="lib/net10.0" />
@@ -54,6 +60,7 @@
     <file src="$root$/README.md" target="/" />
     <file src="$root$/Seamless/Database/Query/ThirdPartyNotices.txt" target="contentFiles/any/any/Seamless.SqlParserCS.Notices.txt" />
     <file src="$root$/Seamless/Tsavorite/Core/Upstream/LICENSE" target="licenses/Tsavorite" />
+    <file src="$root$/Seamless/Database/OracleSyntax/LICENSE.txt" target="licenses/OracleSyntax.txt" />
     <file src="$root$/Seamless/Tsavorite/Core/UPSTREAM-PROVENANCE.json" target="licenses" />
     <file src="$root$/Seamless/Tsavorite/Core/recovery-head-pages.patch" target="licenses" />
     <file src="$output$/runtimes/win-x64/native/native_device.dll" target="runtimes/win-x64/native" />

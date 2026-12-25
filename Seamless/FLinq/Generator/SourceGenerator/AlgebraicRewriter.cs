@@ -1334,6 +1334,8 @@ internal sealed class AlgebraicRewriter:CSharpSyntaxRewriter {
         return s is IdentifierNameSyntax or GenericNameSyntax or QualifiedNameSyntax or AliasQualifiedNameSyntax
             or MemberAccessExpressionSyntax or InvocationExpressionSyntax or ElementAccessExpressionSyntax
             or LiteralExpressionSyntax
+            // ?. の続き(.Name や [0])は、かっこで囲むと式にならない。
+            or MemberBindingExpressionSyntax or ElementBindingExpressionSyntax
             ? s : SyntaxFactory.ParenthesizedExpression(s);
     }
 }

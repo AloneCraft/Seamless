@@ -49,6 +49,13 @@ public sealed partial class GatewayTransactionManager{
         foreach(var column in table.Columns){
             if(!column.IsComputed&&column.PublishedDefault is{} get&&!values.ContainsKey(column.Name)){values.Add(column.Name,get());}
         }
+        // 1行の中で同じ順序を使う列は、同じ番号になる。
+        var numbers=new Dictionary<(string Schema,string Name),object>();
+        foreach(var column in definition.Columns){
+            if(values.ContainsKey(column.Name)||DefaultSequence(column) is not{} sequence){continue;}
+            if(!numbers.TryGetValue(sequence,out var number)){numbers.Add(sequence,number=this.NextSequence(session,database,sequence.Schema,sequence.Name));}
+            values.Add(column.Name,SqlScalarConversion.Assign(number,ComparisonHost.ToSqlType(column.Type)));
+        }
         foreach(var column in definition.Columns){if(!values.ContainsKey(column.Name)&&column.DefaultDefinition is{} expression){values[column.Name]=queries.Prepare("SELECT "+expression,database).Execute(options:new(){ParentBudget=this.budget,CancellationToken=session.CancellationToken,StatementTimestamp=session.StatementTimestamp}).Rows.Single()[0];}}
         return values;
     }
@@ -164,7 +171,7 @@ public sealed partial class GatewayTransactionManager{
             var binding=methods.GetValueOrDefault((item.Name,routine.Name));
             var entry=new DatabaseRoutineDefinition(item.Name,routine.Name,routine.Definition,routine,routine.Definition is null?binding:null);
             if(routine.Kind==RoutineKind.StoredProcedure&&binding is{IsStub:false}){
-                entry=entry with{Author=AuthorProcedure.BindImported(adapter.Database.GetType(),binding,routine)};
+                entry=entry with{Author=AuthorProcedure.BindImported(adapter.Database.GetType(),binding,routine,definition.SqlOrigin?.Dialect??Query.SqlDialect.SqlServer)};
             }
             if(routine.Kind==RoutineKind.ScalarFunction&&binding is{IsStub:false}){
                 if(binding.RequiresReader){entry=entry with{ScalarReader=ComparisonHost.BindImportedReaderScalar(adapter.Database.GetType(),binding,routine)};}
@@ -178,7 +185,7 @@ public sealed partial class GatewayTransactionManager{
         var viewIds=(schema.ViewIdentities??[]).ToDictionary(view=>(view.Schema.ToUpperInvariant(),view.Name.ToUpperInvariant()));
         var registeredViews=adapter.IncludeNativeViews(name,views,schema.ViewSelects,schema.ViewDependencies)
             .Select(view=>view with{StableObjectId=viewIds.GetValueOrDefault((view.Schema.ToUpperInvariant(),view.Name.ToUpperInvariant()))?.Id}).ToArray();
-        if(definition.SqlOrigin is not null){
+        if(definition.SqlOrigin is{Dialect:Query.SqlDialect.SqlServer}){
             registeredViews=Sql.SystemCatalogEmulator.ValidateImportedViewDefinitions(name,definition.DefaultCollation,
                 this.generationRegistry!.SchemaResolution,adapter.GenerationTableMetadata,registeredViews);
         }

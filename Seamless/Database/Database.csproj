@@ -17,7 +17,7 @@
     <InternalsVisibleTo Include="Management.Tests" />
   </ItemGroup>
   <ItemGroup>
-    <Compile Include="**/*.cs" Exclude="**/bin/**;**/obj/**;**/Artifacts/**;**/Work/**;Rdbms/**;Query/**;Compilation/**;Transfer/**;SqlServer/**;SqlTranslation/**;SqlServer/Functions/**;Client/**;Client/Results/**;Server/**;Gateway/**;Tool/**;Generator/**" />
+    <Compile Include="**/*.cs" Exclude="**/bin/**;**/obj/**;**/Artifacts/**;**/Work/**;Rdbms/**;Query/**;Compilation/**;Transfer/**;SqlServer/**;SqlTranslation/**;SqlServer/Functions/**;Client/**;Client/Results/**;Server/**;Gateway/**;Tool/**;Generator/**;OracleSyntax/**" />
     <Compile Include="Rdbms/**/*.cs" Exclude="**/bin/**;**/obj/**;**/Artifacts/**;**/Work/**" />
     <Compile Include="Query/**/*.cs" Exclude="**/bin/**;**/obj/**;**/Artifacts/**;**/Work/**" />
     <Compile Include="Compilation/**/*.cs" Exclude="**/bin/**;**/obj/**;**/Artifacts/**;**/Work/**" />
@@ -29,6 +29,8 @@
   <ItemGroup>
     <ProjectReference Include="../Runtime.csproj" />
     <ProjectReference Include="../FLinq/Generator/Compiler.csproj" />
+    <!-- Oracle の SQL を読む部品。Antlr4.Runtime.Standard が一緒に入る。 -->
+    <ProjectReference Include="OracleSyntax/OracleSyntax.csproj" />
   </ItemGroup>
   <ItemGroup>
     <PackageReference Include="Microsoft.SqlServer.TransactSql.ScriptDom" Version="180.102.0" />
@@ -59,6 +61,11 @@
     <!-- SqlClient の間接依存を CVE-2026-128145 修正版に固定する。 -->
     <PackageReference Include="Microsoft.Bcl.Cryptography" Version="10.0.16" />
     <PackageReference Include="System.Security.Cryptography.Pkcs" Version="10.0.13" />
+    <PackageReference Include="Npgsql" Version="10.0.4" />
+    <!-- PostgreSQL の SQL を読む部品。Google.Protobuf 3.36.2 が一緒に入る。 -->
+    <PackageReference Include="pgsqlparser" Version="[2.1.0]" />
+    <PackageReference Include="Oracle.ManagedDataAccess.Core" Version="23.26.401" />
+    <PackageReference Include="MySqlConnector" Version="2.6.2" />
   </ItemGroup>
   <ItemGroup>
     <PackageReference Include="SaxonCS-HE" Version="13.1.0" />

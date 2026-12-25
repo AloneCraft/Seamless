@@ -267,7 +267,10 @@ internal sealed class SqlBatchInterpreter(SqlExecutionEngine engine,string sql,S
             ValuesInsertSource source=>source.RowValues.SelectMany(value=>run("SELECT "+string.Join(",",value.ColumnValues.Select(this.Text))).Rows),
             _=>throw new SqlQueryException("Unsupported INSERT source for a temporary table.",40515)
         };
-        return table.Append(ConvertRows());
+        var count=table.Append(ConvertRows());
+        session.LastIdentity=null;
+        session.CurrentIdentityScope.Value=null;
+        return count;
 
         IEnumerable<object?[]> ConvertRows(){
             foreach(var row in rows){

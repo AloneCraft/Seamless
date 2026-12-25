@@ -1,16 +1,5 @@
-using System.Text;
 using Microsoft.SqlServer.TransactSql.ScriptDom;
 namespace Seamless.Database.SqlTranslation;
-/// <summary>訳したビューの列。</summary>
-public sealed record ViewColumn(string Name,string CSharpName,SqlTypeDescriptor Type,string CSharpType);
-/// <summary>
-/// 1つのビューを訳した結果。訳せたときは、行の型(<see cref="RowTypeSource"/>)と、
-/// 読み取りの入口への拡張プロパティ(<see cref="MemberSource"/>)を持つ。訳せなければ診断だけを持つ。
-/// </summary>
-public sealed record ViewTranslation(string Schema,string Name,string? RowType,string? RowTypeSource,string? MemberSource,IReadOnlyList<ViewColumn> Columns,IReadOnlyList<TranslationDiagnostic> Diagnostics){
-    /// <summary>訳せたか(未対応の診断が無いか)。</summary>
-    public bool Succeeded=>this.MemberSource is not null&&this.Diagnostics.All(static diagnostic=>diagnostic.Severity!=TranslationSeverity.Unsupported);
-}
 /// <summary>
 /// T-SQL のビューの定義(CREATE VIEW)を、読み取りの入口への拡張プロパティへ訳す。
 /// 行が重ならないと証明できるビューは ISet、重なりうるビューは IEnumerable を返す(<see cref="RowRepetition"/>)。
@@ -39,53 +28,15 @@ public sealed class SqlViewTranslator(TranslationCatalog catalog){
                     throw new TranslationUnsupportedException("SQLT130","ビューの列の名前の数が、SELECT の列の数と違う(本物ではエラー 8159)。",1,1);
                 }
             }
-            // 名前は取込の生成器と同じ規則で付ける。目録にこのビューがあれば、その名前と行の型を使う。
-            var schemaName=this.catalog.SchemaIdentifier(schema);
-            var typeName=CSharpNames.Identifier(name);
-            var rowType=$"global::{this.catalog.RootNamespace}.Views.{schemaName}.{typeName}";
-            if(this.catalog.Find(schema,name) is{IsView:true} known){
-                typeName=known.Access[(known.Access.LastIndexOf('.')+1)..];
-                rowType=known.RowType;
-            }
-            var names=new CSharpNameScope();
-            names.Reserve(typeName);
-            names.Reserve(SqlColumnDeclarations.Field);
-            var columns=new List<ViewColumn>();
-            for(var index=0;index<items.Count;index++){
-                var columnName=columnNames?[index]??items[index].Name;
-                if(columnName.Length==0){
+            var names=new string[items.Count];
+            for(var index=0;index<names.Length;index++){
+                names[index]=columnNames?[index]??items[index].Name;
+                if(names[index].Length==0){
                     throw new TranslationUnsupportedException("SQLT131",$"{index+1}番目の列に名前が無い(本物ではエラー 4511)。",1,1);
                 }
-                var unique=names.Get(columnName);
-                var type=items[index].Expression.Type;
-                if(SqlTypeRules.IsNull(type)){
-                    type=SqlTypeRules.Int;
-                }
-                var csharpType=useClrResultTypes?type.Name switch{
-                    "xml"=>"global::Seamless.Database.SqlXmlValue?",
-                    "money"=>"global::Seamless.Database.SqlServer.Types.Money?",
-                    "smallmoney"=>"global::Seamless.Database.SqlServer.Types.SmallMoney?",
-                    _=>CSharpEmitter.OutputType(type)
-                }:CSharpEmitter.OutputType(type);
-                columns.Add(new(columnName,unique,type,csharpType));
             }
-            var declarations=new StringBuilder();
-            for(var index=0;index<columns.Count;index++){
-                var column=columns[index];
-                if(column.Type.Name is "smallint" or "tinyint" or "int" or "bigint" or "uniqueidentifier" or "hierarchyid" or "geometry" or "geography"){continue;}
-                if(useClrResultTypes&&(UsesClrResultType(column.Type)||bound is BoundSelect&&items[index].Expression is BoundCall{
-                    Method:"global::Seamless.Database.SqlServer.Functions.XmlFunctions.DecimalValue"})){continue;}
-                SqlColumnDeclarations.Append(declarations,column.CSharpName,new(column.Type.Length??-1,column.Type.Name){
-                    Precision=column.Type.Precision??-1,Scale=column.Type.Scale??-1
-                },"    ");
-            }
-            var rowSource=$"public readonly record struct {typeName}({string.Join(",",columns.Select(static column=>
-                // [名前] 列の SQL の名前は識別子。違うときだけ SqlName で持つ。
-                (column.CSharpName.TrimStart('@')==column.Name?"":$"[property:global::Seamless.Database.SqlName({CSharpNames.String(column.Name)})]")+
-                (column.Type.Collation is{} collation&&SqlTypeRules.IsString(column.Type)
-                    ?$"[property:global::Seamless.Database.Collation({CSharpNames.String(collation)})]":"")+
-                $"{column.CSharpType} {column.CSharpName}"))})"+
-                (declarations.Length==0?";":$"{{\ninternal static readonly global::Seamless.Database.TableColumnRule[] {SqlColumnDeclarations.Field}=[\n{declarations}];\n}}");
+            var writer=new ViewWriter(this.catalog);
+            var shape=writer.Shape(schema,name,bound,names,useClrResultTypes);
             var original=bound;
             var requiresDefaultDateTime=false;
             var fixedComparison=AppContext.TryGetSwitch(ExpandViewPredicateSwitch,out var compare)&&compare;
@@ -93,70 +44,29 @@ public sealed class SqlViewTranslator(TranslationCatalog catalog){
                 var candidate=this.WithExpandedViewPredicate(bound,out requiresDefaultDateTime);
                 if(fixedComparison||requiresDefaultDateTime){bound=candidate;}
             }
-            var types=columns.Select(static column=>column.Type).ToList();
+            var types=shape.Columns.Select(static column=>column.Type).ToList();
             var asSet=RowRepetition.ReturnsSet(original);
             var expression=new CSharpEmitter(offerImportedLeftPrimaryKey:this.catalog.UseNamespaceReaders){TextRules=this.catalog.TextRules}
-                .Query(bound,rowType,types,asSet,useClrResultTypes);
+                .Query(bound,shape.RowType,types,asSet,useClrResultTypes);
             if(requiresDefaultDateTime){
                 var unchanged=new CSharpEmitter(offerImportedLeftPrimaryKey:this.catalog.UseNamespaceReaders){TextRules=this.catalog.TextRules}
-                    .Query(original,rowType,types,asSet,useClrResultTypes);
+                    .Query(original,shape.RowType,types,asSet,useClrResultTypes);
                 var site=CSharpNames.String(schema+"."+name);
                 var choice=fixedComparison
                     ?$"global::Seamless.Database.SqlServer.Functions.SqlTemporal.CanUseDefaultDateTimeForPredicatePushdown({site})"
                     :$"{this.catalog.ContainerType}.__ChooseExpandedPredicate(q.Database,{site})";
                 expression=$"({choice}?({expression}):({unchanged}))";
             }
-            // [名前] ビューの名前はプロパティ名、スキーマは受け手(<スキーマ>.IReader)。SQL の名前が違うときだけ SqlName で持つ。
-            var sqlName=typeName.TrimStart('@')==name?"":$"[global::Seamless.Database.SqlName({CSharpNames.String(name)})]";
-            var rows="global::System.Collections.Generic.IEnumerable";
-            if(asSet){rows="global::Seamless.Collections.ISet";}
-            var member=$"{sqlName}public {rows}<{rowType}> {typeName}=>{expression};";
-            return new(schema,name,rowType,rowSource,member,columns,diagnostics);
+            return writer.Write(shape,expression,asSet,diagnostics);
         }catch(TranslationUnsupportedException error){
             diagnostics.Add(error.Diagnostic);
             return new(schema,name,null,null,null,[],diagnostics);
         }
     }
 
-    private static bool UsesClrResultType(SqlTypeDescriptor type)=>type.Name switch{
-        "bit" or "date" or "real" or "nchar" or "nvarchar" or "datetime" or "smalldatetime" or "xml" or "money" or "smallmoney"=>true,
-        "float"=>type.Precision is null or 53,
-        "time" or "datetime2" or "datetimeoffset"=>type.Scale is null or 7,
-        "varbinary"=>type.Length is null or -1,
-        _=>false
-    };
     /// <summary>訳したビューをまとめて1つの C# ファイルにする。訳せなかったものは含めない。</summary>
     /// <param name="textRules">文字の比べ方の型も、このファイルに入れるか。ビューだけを組み立てるときに使う。</param>
-    public string SourceFile(IEnumerable<ViewTranslation> translations,bool textRules=false){
-        var succeeded=translations.Where(static translation=>translation.Succeeded).ToList();
-        var builder=new StringBuilder();
-        builder.Append("#nullable enable\n#pragma warning disable CS8981\n");
-        foreach(var schema in succeeded.GroupBy(translation=>this.catalog.SchemaIdentifier(translation.Schema))){
-            builder.Append($"\nnamespace {this.catalog.RootNamespace}.Views.{schema.Key}{{\n");
-            foreach(var translation in schema){
-                builder.Append("    ").Append(translation.RowTypeSource).Append('\n');
-            }
-            builder.Append("}\n");
-        }
-        var extensionNamespace=this.catalog.UseNamespaceReaders?"Extensions":"Queries";
-        builder.Append($"\nnamespace {this.catalog.RootNamespace}.{extensionNamespace}{{\n    using global::Seamless.Linq;\n");
-        if(this.catalog.UseNamespaceReaders){builder.Append("    using global::System.Linq;\n");}
-        if(!this.catalog.UseNamespaceReaders&&this.catalog.ScalarRoutines.Count!=0){
-            builder.Append($"    using global::{this.catalog.RootNamespace}.Functions;\n");
-        }
-        foreach(var schema in succeeded.GroupBy(static translation=>translation.Schema,StringComparer.OrdinalIgnoreCase)){
-            var extensionClass=this.catalog.SchemaIdentifier(schema.Key)+(this.catalog.UseNamespaceReaders?"":"Views");
-            builder.Append($"    public static partial class {extensionClass}{{\n");
-            builder.Append($"        extension({this.catalog.ReaderType(schema.Key)} q){{\n");
-            foreach(var translation in schema){
-                builder.Append("            ").Append(translation.MemberSource).Append('\n');
-            }
-            builder.Append("        }\n    }\n");
-        }
-        builder.Append("}\n");
-        if(textRules){builder.Append(TextRuleSource.Create(this.catalog.RootNamespace,this.catalog.DatabaseCollation,[builder.ToString()]));}
-        return builder.ToString();
-    }
+    public string SourceFile(IEnumerable<ViewTranslation> translations,bool textRules=false)=>new ViewWriter(this.catalog).SourceFile(translations,textRules);
     private BoundQuery WithExpandedViewPredicate(BoundQuery query,out bool requiresDefaultDateTime){
         requiresDefaultDateTime=false;
         if(query is not BoundSelect{From:BoundTableFrom {Row.Relation.IsView:true,AsOf:null} source,

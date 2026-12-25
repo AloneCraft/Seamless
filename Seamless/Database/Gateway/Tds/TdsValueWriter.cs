@@ -39,6 +39,13 @@ public sealed partial class TdsPacketWriter{
         if(name.Equals("Japanese_CI_AS",StringComparison.OrdinalIgnoreCase)){return(0x00D00411,0,932);}
         if(name.Equals("Latin1_General_100_CI_AS",StringComparison.OrdinalIgnoreCase)){return(0x20D00409,0,1252);}
         if(name.Equals("Latin1_General_BIN2",StringComparison.OrdinalIgnoreCase)){return(0x02000409,0,1252);}
+        // TDS には当たる照合順序が無い。文字を失わない UTF-8 の、符号単位の順(Latin1_General_100_BIN2_UTF8)として伝える。
+        if(name=="Ordinal"){return(0x26000409,0,65001);}
+        // 後ろの空白を区別することは、TDS では伝えられない。ほかの比べ方が同じ、UTF-8 の照合順序として伝える。
+        if(name.Equals("Latin1_General_100_CI_AI_NOPAD",StringComparison.OrdinalIgnoreCase)){return(0x24F00409,0,65001);}
+        if(name.Equals("Latin1_General_100_CI_AS_NOPAD",StringComparison.OrdinalIgnoreCase)){return(0x24D00409,0,65001);}
+        if(name.Equals("Latin1_General_100_CS_AS_KS_WS_NOPAD",StringComparison.OrdinalIgnoreCase)){return(0x24000409,0,65001);}
+        if(name.Equals("Japanese_CS_AS_WS_NOPAD",StringComparison.OrdinalIgnoreCase)){return(0x24800411,0,65001);}
         if(name.StartsWith("tds:",StringComparison.Ordinal)&&name.Length==15&&uint.TryParse(name.AsSpan(4,8),global::System.Globalization.NumberStyles.HexNumber,global::System.Globalization.CultureInfo.InvariantCulture,out var info)&&name[12]==':'&&byte.TryParse(name.AsSpan(13,2),global::System.Globalization.NumberStyles.HexNumber,global::System.Globalization.CultureInfo.InvariantCulture,out var sort)){return(info,sort,IncomingCodePage(info,sort));}
         throw new NotSupportedException($"TDS collation '{name}' is not supported.");
     }

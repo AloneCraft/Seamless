@@ -24,7 +24,7 @@ public sealed partial class NativeDatabaseCompiler{
         // OUTPUT 引数の値を持つ変数と、その引数。
         private readonly Dictionary<ISymbol,IParameterSymbol> outputCopies=new(SymbolEqualityComparer.Default);
         // 変数へ入れる行と、その行の値を求める式。
-        private (ISymbol Row,ImmutableArray<NativeExpression> Items)? assignedRow;
+        private readonly Dictionary<ISymbol,ImmutableArray<NativeExpression>> assignedRows=new(SymbolEqualityComparer.Default);
 
         // C# のメソッドから SQL の関数名を引く。名前が2つあるときは、メソッドの名前に近い方を使う。
         private static readonly FrozenDictionary<string,string> functionNames=SqlFunctionCatalog.Names
@@ -73,6 +73,7 @@ public sealed partial class NativeDatabaseCompiler{
                 this.variableTypes.Clear();
                 this.outputCopies.Clear();
                 this.scalarLocals.Clear();
+                this.workTables.Clear();
             }
         }
 
@@ -183,28 +184,60 @@ public sealed partial class NativeDatabaseCompiler{
                     result.AddRange(this.Statements(block.Statements));
                     return;
                 case LocalDeclarationStatementSyntax{UsingKeyword.RawKind:0,Declaration.Variables:var variables}:
-                    foreach(var variable in variables){this.Declare(variable,top,result);}
+                    foreach(var variable in variables){
+                        if(this.WorkTable(variable) is{} work){result.Add(work);}
+                        else{this.Declare(variable,top,result);}
+                    }
                     return;
                 case IfStatementSyntax branch:
-                    result.Add(new NativeScalarIf(this.Predicate(branch.Condition),this.Body(branch.Statement),branch.Else is{} other?this.Body(other.Statement):[]));
+                    result.Add(new NativeScalarIf(this.Predicate(branch.Condition,result),this.Body(branch.Statement),branch.Else is{} other?this.Body(other.Statement):[]));
                     return;
+                case ForEachStatementSyntax loop:this.Cursor(loop,result);return;
                 case WhileStatementSyntax loop:
-                    result.Add(new NativeProcedureWhile(this.Predicate(loop.Condition),this.Body(loop.Statement)));
+                    result.Add(new NativeProcedureWhile(this.Predicate(loop.Condition,result),this.Body(loop.Statement)));
                     return;
                 case BreakStatementSyntax:result.Add(new NativeProcedureLoopExit(false));return;
                 case ContinueStatementSyntax:result.Add(new NativeProcedureLoopExit(true));return;
                 case ReturnStatementSyntax{Expression:{} value}:
-                    result.Add(new NativeProcedureExit(this.IsWindowMember(value,"ReturnStatus")?null:this.WithoutFallback(value)));
+                    result.Add(this.Reading(()=>new NativeProcedureExit(this.IsWindowMember(value,"ReturnStatus")?null:this.WithoutFallback(value)),result));
                     return;
                 case TryStatementSyntax guarded:result.Add(this.Try(guarded));return;
                 case ExpressionStatementSyntax{Expression:AssignmentExpressionSyntax{RawKind:(int)SyntaxKind.SimpleAssignmentExpression} assignment}:
                     // OUTPUT 引数へ書き戻す文は、SQL では要らない。
                     if(this.Symbol(assignment.Right) is ILocalSymbol copy&&this.outputCopies.TryGetValue(copy,out var output)
                         &&SymbolEqualityComparer.Default.Equals(output,this.Symbol(assignment.Left))){return;}
-                    result.Add(this.Assignment(assignment));
+                    result.Add(this.Reading(()=>this.Assignment(assignment),result));
+                    return;
+                case ExpressionStatementSyntax{Expression:InvocationExpressionSyntax call} when this.MergeCalls(call) is{} merge:{
+                    // 読む表の目印より先に置く。MERGE を書けない製品は、MERGE を理由にして断る。
+                    var written=result.Count;
+                    result.Insert(written,this.Reading(()=>this.Merge(merge),result));
+                    return;
+                }
+                case ExpressionStatementSyntax{Expression:InvocationExpressionSyntax{Expression:MemberAccessExpressionSyntax{Name.Identifier.ValueText:"AllowExplicitIdentity",Expression:var numbered},ArgumentList.Arguments:[var allowed]}} when this.WorkOf(numbered) is{} work:
+                    result.Add(new NativeProcedureExplicitNumbers(work.Schema,work.Name,this.ConstantOf(allowed.Expression) is bool on?on:throw Unexpected(allowed)));
                     return;
                 case ExpressionStatementSyntax{Expression:InvocationExpressionSyntax call} when this.WindowCall(call) is{} window:
-                    if(window.Name!="Complete"){result.Add(this.Operation(call));}
+                    if(window.Name is "Complete" or "CompleteWrite"){
+                        if(window.Arguments is [{Expression:InvocationExpressionSyntax{Expression:MemberAccessExpressionSyntax{Expression:var receiver}} written}]&&this.WorkOf(receiver) is{} work){
+                            NativeProcedureInsertRows? rows=null;
+                            var operation=this.Reading(()=>{
+                                var read=this.WorkOperation(work,written);
+                                rows=read as NativeProcedureInsertRows;
+                                return read;
+                            },result);
+                            if(rows is{Rows.Source.RecursiveCte:{} inserted}){result.Add(new NativeProcedureWith(inserted));}
+                            result.Add(operation);
+                        }
+                    }else{
+                        NativeScalarStatement? read=null;
+                        var placed=this.Reading(()=>read=this.Operation(call),result);
+                        var operation=read!;
+                        if(operation is NativeProcedureResult{Rows.Source.RecursiveCte:{} written}){result.Add(new NativeProcedureWith(written));}
+                        else if(operation is NativeProcedureAssignment{Rows.Source.RecursiveCte:{} assigned}){result.Add(new NativeProcedureWith(assigned));}
+                        else if(operation is NativeProcedureInsertRows{Rows.Source.RecursiveCte:{} inserted}){result.Add(new NativeProcedureWith(inserted));}
+                        result.Add(placed);
+                    }
                     return;
             }
             throw Unexpected(statement);
@@ -219,13 +252,127 @@ public sealed partial class NativeDatabaseCompiler{
             if(type is null||!this.variableTypes.TryAdd(local.Name,type)){throw Unexpected(variable);}
             this.scalarLocals.Add(local,new NativeParameterExpression(local.Name));
             result.Add(new NativeProcedureDeclare(local.Name,type));
-            var initial=this.VariableValue(value,type);
+            NativeExpression? read=null;
+            var first=this.Reading(()=>new NativeScalarSet(local.Name,read=this.VariableValue(value,type)),result);
+            var initial=read;
             // SQL の宣言は繰り返しの中でも1度しか効かないので、入れ子の中の宣言では必ず値を入れ直す。
-            if(!top||initial is not NativeConstantExpression{Value:null}){result.Add(new NativeScalarSet(local.Name,initial));}
+            if(!top||initial is not NativeConstantExpression{Value:null}){result.Add(first);}
         }
 
-        private NativeExpression Predicate(ExpressionSyntax condition){
-            return this.Condition(condition);
+        private NativeExpression Predicate(ExpressionSyntax condition,ImmutableArray<NativeScalarStatement>.Builder result){
+            NativeExpression? read=null;
+            return this.Reading(()=>new NativeScalarSet("",read=this.Condition(condition)),result) is NativeProcedureLocal?new NativeLocalExpression(read!):read!;
+        }
+
+        // ---- 手続きの中だけの表 ----
+        private readonly Dictionary<ISymbol,NativeTable> workTables=new(SymbolEqualityComparer.Default);
+        // いま読んでいる文が読む表。スキーマの名前が空なら、手続きの中だけの表。
+        private List<NativeTable> readTables=[];
+        private NativeTable Read(NativeTable table){
+            this.readTables.Add(table);
+            return table;
+        }
+        private NativeTable? WorkOf(ExpressionSyntax value)=>value is IdentifierNameSyntax&&this.Symbol(value) is ILocalSymbol local?this.workTables.GetValueOrDefault(local):null;
+        private NativeTable? WorkRows(ExpressionSyntax value)=>value is MemberAccessExpressionSyntax{Name.Identifier.ValueText:"Rows",Expression:var receiver}&&this.WorkOf(receiver) is{} table?this.Read(table):null;
+        /// <summary>
+        /// 文を1つ読む。手続きの中だけの表を使う文は包んで返す。必要な表を調べる側は中を見ないので、
+        /// その文が読む本物の表は、何も書かない IF の条件にして result へ足す。
+        /// </summary>
+        private NativeScalarStatement Reading(Func<NativeScalarStatement> read,ImmutableArray<NativeScalarStatement>.Builder result){
+            var outer=this.readTables;
+            this.readTables=[];
+            try{
+                var statement=read();
+                var local=this.readTables.Any(static table=>table.Schema.Length==0);
+                if(!local&&statement is not(NativeProcedureCursorOpen or NativeProcedureMerge)){return statement;}
+                var real=this.readTables.Where(static table=>table.Schema.Length!=0).Distinct().Select(static table=>(NativeExpression)new NativeScalarQuery(new(table,[]))).ToImmutableArray();
+                if(!real.IsEmpty){result.Add(new NativeScalarIf(new NativeSqlOperator(NativeProcedureLocal.Reads,real),[],[]));}
+                return local?new NativeProcedureLocal(statement):statement;
+            }finally{this.readTables=outer;}
+        }
+        // var t=new TableVariable<行>(sql,"@t",[列…],[[キー]…],[row=>検査に反する条件…],(番号の列,最初の番号,増やす数)); 一時表は TemporaryTable。
+        private NativeScalarStatement? WorkTable(VariableDeclaratorSyntax variable){
+            if(variable.Initializer?.Value is not ObjectCreationExpressionSyntax{ArgumentList.Arguments:{Count:5 or 6} arguments} creation
+                ||this.Model(creation).GetTypeInfo(creation,cancellationToken).Type is not INamedTypeSymbol{Name:"TableVariable" or "TemporaryTable",TypeArguments:[INamedTypeSymbol{IsRecord:true,IsValueType:true} row]} type
+                ||type.ContainingNamespace.ToDisplayString()+"."!=FunctionSpace){return null;}
+            var name=this.TextOf(arguments[1].Expression);
+            if(name.StartsWith('#')!=(type.Name=="TemporaryTable")){throw Unexpected(variable);}
+            // SQL Server は、消した後でも、同じ名前の一時表を1つの手続きで2度作れない。
+            if(this.workTables.Values.Any(table=>table.Name.Equals(name,StringComparison.OrdinalIgnoreCase))){throw Unexpected(variable);}
+            if(name.StartsWith('@')&&!this.variableTypes.TryAdd(name[1..],"table")){throw Unexpected(variable);}
+            var columns=Elements(arguments[2].Expression).Select(column=>{
+                var described=this.ResultColumn(column);
+                var fields=((InvocationExpressionSyntax)column).ArgumentList.Arguments;
+                return new NativeProcedureWorkColumn(described.Name,described.SqlType,this.ConstantOf(fields[1].Expression) is true,this.ConstantOf(fields[6].Expression) as string);
+            }).ToImmutableArray();
+            // 行の型は、列を順に受け取って作る。
+            var fields=row.InstanceConstructors.FirstOrDefault(static constructor=>constructor.Parameters.Length!=0)?.Parameters??[];
+            if(!fields.Select(static field=>field.Name).SequenceEqual(columns.Select(static column=>column.Name),StringComparer.Ordinal)){throw Unexpected(variable);}
+            var keys=Elements(arguments[3].Expression).Select(key=>new NativeProcedureWorkKey(Elements(key).Select(this.TextOf).ToImmutableArray())).ToImmutableArray();
+            var primary=keys.FirstOrDefault(key=>key.Columns.All(column=>columns.Any(item=>item.Name==column&&!item.IsNullable)))?.Columns??[];
+            this.workTables.Add(this.Model(variable).GetDeclaredSymbol(variable,cancellationToken)!,new("",name,name,
+                columns.Select((column,index)=>new NativeColumn(column.Name,TypeName(fields[index].Type),column.IsNullable){SourceSqlTypeName=column.SqlType,SourceCollation=column.Collation}).ToImmutableArray(),primary));
+            var table=new NativeProcedureWorkTable(name,columns,keys,Elements(arguments[4].Expression).Select(this.ConditionLambda).ToImmutableArray());
+            if(arguments.Count==5){return table;}
+            if(arguments[5].Expression is not TupleExpressionSyntax{Arguments:[var column,var start,var step]}){throw Unexpected(arguments[5]);}
+            return new NativeProcedureNumberedWorkTable(table,this.TextOf(column.Expression),Whole(start),Whole(step));
+
+            decimal Whole(ArgumentSyntax value)=>this.ConstantOf(value.Expression) is IConvertible number and not string?number.ToDecimal(CultureInfo.InvariantCulture):throw Unexpected(value);
+        }
+        private NativeScalarStatement WorkOperation(NativeTable table,InvocationExpressionSyntax call){
+            this.Read(table);
+            var arguments=call.ArgumentList.Arguments;
+            switch(this.Symbol(call)?.Name,arguments.Count){
+                case ("Insert",2):return this.InsertWork(table,arguments[0],arguments[1].Expression);
+                case ("UpdateWhere",2):{
+                    // row=>row with{列=値,…}
+                    if(arguments[1].Expression is not LambdaExpressionSyntax{ExpressionBody:WithExpressionSyntax{Initializer.Expressions:var changes} body} lambda
+                        ||Parameters(lambda) is not [var parameter]||!SymbolEqualityComparer.Default.Equals(this.Symbol(body.Expression),this.Model(parameter).GetDeclaredSymbol(parameter,cancellationToken))){throw Unexpected(arguments[1]);}
+                    var columns=ImmutableArray.CreateBuilder<string>();
+                    var values=this.WithRow(lambda,()=>changes.Select(change=>{
+                        if(change is not AssignmentExpressionSyntax{Left:IdentifierNameSyntax{Identifier.ValueText:var column},Right:var value}){throw Unexpected(change);}
+                        columns.Add(column);
+                        return this.Expression(value);
+                    }).ToImmutableArray());
+                    return new NativeProcedureUpdate(table.Schema,table.Name,columns.ToImmutable(),values,this.RowPredicate(arguments[0].Expression));
+                }
+                case ("DeleteWhere",1):return new NativeProcedureDelete(table.Schema,table.Name,this.RowPredicate(arguments[0].Expression));
+                default:throw Unexpected(call);
+            }
+        }
+
+        // いま読んでいる INSERT の行のうち、書く列の位置。行の型の、書かない列は null になっている。
+        private int[]? writtenColumns;
+        private NativeProcedureInsertRows InsertWork(NativeTable table,ArgumentSyntax names,ExpressionSyntax source){
+            var columns=Elements(names.Expression).Select(this.TextOf).ToImmutableArray();
+            var outer=this.writtenColumns;
+            this.writtenColumns=[..columns.Select(column=>table.Columns.Select(static item=>item.Name).ToList().IndexOf(column))];
+            try{
+                if(this.writtenColumns.Contains(-1)){throw Unexpected(names);}
+                if(source is CollectionExpressionSyntax){
+                    var values=Elements(source).Select(row=>new NativeProcedureValues(this.WorkValues(row).Select(this.Expression).ToImmutableArray())).ToImmutableArray();
+                    return values.IsEmpty?throw Unexpected(source):new(table.Schema,table.Name,columns,values,null);
+                }
+                // 並べ替えや件数の指定がある行は、結果の列の形で書いてから、作業表の行にしている。
+                if(source is InvocationExpressionSyntax{ArgumentList.Arguments:[{Expression:MemberAccessExpressionSyntax{Name.Identifier.ValueText:"Rows",Expression:{} described}},{Expression:LambdaExpressionSyntax{ExpressionBody:{} body} lambda}]} call
+                    &&this.Symbol(call) is IMethodSymbol{Name:"Select"} method&&method.ContainingType.ToDisplayString()==EnumerableType
+                    &&this.IsResultSet(described)){
+                    var (sorted,shown)=this.ResultRows(described);
+                    var read=Parameters(lambda) is [var parameter]?this.Model(parameter).GetDeclaredSymbol(parameter,cancellationToken):null;
+                    var inOrder=this.WorkValues(body).Select((value,index)=>value.DescendantNodesAndSelf().OfType<ExpressionSyntax>().Where(part=>shown.Length==1||part is MemberAccessExpressionSyntax)
+                        .Select(RowItem).Where(item=>item.Row is IdentifierNameSyntax&&SymbolEqualityComparer.Default.Equals(this.Symbol(item.Row),read)).ToArray() is [var item]&&item.Index==index).ToArray();
+                    return shown.Length==columns.Length&&inOrder.Length==columns.Length&&inOrder.All(static match=>match)?new(table.Schema,table.Name,columns,[],sorted):throw Unexpected(source);
+                }
+                var rows=this.Rows(source);
+                return rows.Items.Length==columns.Length?new(table.Schema,table.Name,columns,[],rows):throw Unexpected(source);
+            }finally{this.writtenColumns=outer;}
+        }
+        // new 行(…) の、書く列の値。書かない列に値があれば、SQL に戻すと失われるので断る。
+        private IEnumerable<ExpressionSyntax> WorkValues(ExpressionSyntax row){
+            if(row is not BaseObjectCreationExpressionSyntax{Initializer:null,ArgumentList.Arguments:var values}||values.Any(static value=>value.NameColon is not null)
+                ||this.writtenColumns!.Any(index=>index>=values.Count)
+                ||values.Where((_,index)=>!this.writtenColumns!.Contains(index)).Any(static value=>!value.Expression.IsKind(SyntaxKind.NullLiteralExpression))){throw Unexpected(row);}
+            return this.writtenColumns!.Select(index=>values[index].Expression);
         }
 
         private string TargetName(ExpressionSyntax target)=>this.Symbol(target) switch{
@@ -343,7 +490,11 @@ public sealed partial class NativeDatabaseCompiler{
                 case ("Execute",_):return this.Execute(arguments,null,[]);
                 case ("Write",1):return this.Result(arguments[0].Expression);
                 case ("Assign",2):return this.RowAssignment(arguments[0].Expression,arguments[1].Expression);
-                case ("Insert",4):return this.Insert(arguments);
+                case ("Insert",4):return this.Insert(this.WrittenTable(arguments),arguments[2],arguments[3].Expression);
+                case ("AllowExplicitIdentity",3):{
+                    var table=this.WrittenTable(arguments);
+                    return new NativeProcedureExplicitNumbers(table.Schema,table.Name,this.ConstantOf(arguments[2].Expression) is bool allow?allow:throw Unexpected(arguments[2]));
+                }
                 case ("UpdateWhere",>=4):return this.Update(arguments);
                 case ("DeleteWhere",3):{
                     var table=this.WrittenTable(arguments);
@@ -382,16 +533,19 @@ public sealed partial class NativeDatabaseCompiler{
             if(lambda is LambdaExpressionSyntax{ExpressionBody:{} body}&&this.ConstantOf(body) is true){return null;}
             return this.ConditionLambda(lambda);
         }
-        private NativeProcedureInsertRows Insert(SeparatedSyntaxList<ArgumentSyntax> arguments){
-            var table=this.WrittenTable(arguments);
-            var columns=Elements(arguments[2].Expression).Select(this.TextOf).ToImmutableArray();
-            if(columns.IsEmpty||columns.Any(column=>!table.Columns.Any(item=>item.Name==column))){throw Unexpected(arguments[2]);}
-            var source=arguments[3].Expression;
+        private NativeProcedureInsertRows Insert(NativeTable table,ArgumentSyntax names,ExpressionSyntax source){
+            var columns=Elements(names.Expression).Select(this.TextOf).ToImmutableArray();
+            if(columns.IsEmpty||columns.Any(column=>!table.Columns.Any(item=>item.Name==column))){throw Unexpected(names);}
+            // 並べ替えや件数の指定がある行は、結果の列の形で書かれている。
+            if(source is MemberAccessExpressionSyntax{Name.Identifier.ValueText:"Rows",Expression:{} described}&&this.IsResultSet(described)){
+                var (sorted,shown)=this.ResultRows(described);
+                return shown.Length==columns.Length?new(table.Schema,table.Name,columns,[],sorted):throw Unexpected(source);
+            }
             if(source is not CollectionExpressionSyntax){
                 var rows=this.Rows(source);
                 return rows.Items.Length==columns.Length?new(table.Schema,table.Name,columns,[],rows):throw Unexpected(source);
             }
-            var values=Elements(source).Select(row=>new NativeProcedureValues(Elements(row).Select(this.Expression).ToImmutableArray())).ToImmutableArray();
+            var values=Elements(source).Select(row=>new NativeProcedureValues(RowValues(row).Select(this.Expression).ToImmutableArray())).ToImmutableArray();
             return values.IsEmpty||values.Any(row=>row.Values.Length!=columns.Length)?throw Unexpected(source):new(table.Schema,table.Name,columns,values,null);
         }
         private NativeProcedureUpdate Update(SeparatedSyntaxList<ArgumentSyntax> arguments){
@@ -413,7 +567,7 @@ public sealed partial class NativeDatabaseCompiler{
                 var target=this.WrittenTable(written);
                 var targets=Elements(written[2].Expression).Select(this.TextOf).ToImmutableArray();
                 if(written[3].Expression is not LambdaExpressionSyntax{ExpressionBody:{} row} lambda||targets.Any(column=>!target.Columns.Any(item=>item.Name==column))){throw Unexpected(arguments[next]);}
-                var items=this.WithRow(lambda,()=>Elements(row).Select(this.Expression).ToImmutableArray());
+                var items=this.WithRow(lambda,()=>RowValues(row).Select(this.Expression).ToImmutableArray());
                 if(items.Length!=targets.Length){throw Unexpected(row);}
                 output=new(target.Schema,target.Name,targets,[new(items)],null);
                 next++;
@@ -425,6 +579,62 @@ public sealed partial class NativeDatabaseCompiler{
                 values.Add(this.Lambda(value.Expression));
             }
             return new(table.Schema,table.Name,columns.ToImmutable(),values.ToImmutable(),this.RowPredicate(arguments[2].Expression)){Reads=reads,Output=output};
+        }
+
+        // ---- 照合して書く文 ----
+        // 相手の行を受ける引数。その列は、書く表の行の列と分けて持つ。
+        private ISymbol? mergeItem;
+        // sql.Merge<行>("dbo","Work").Using(相手の行,…,条件).WhenMatched(…).Update(…)….Execute() の、呼び出しの並び。
+        private List<(string Name,SeparatedSyntaxList<ArgumentSyntax> Arguments)>? MergeCalls(InvocationExpressionSyntax call){
+            var calls=new List<(string,SeparatedSyntaxList<ArgumentSyntax>)>();
+            for(ExpressionSyntax? step=call;step is InvocationExpressionSyntax{Expression:MemberAccessExpressionSyntax access} current;step=access.Expression){
+                calls.Insert(0,(access.Name.Identifier.ValueText,current.ArgumentList.Arguments));
+                if(this.WindowCall(current) is{} first){return first.Name=="Merge"&&calls is [_,("Using",_),..,("Execute",_)]?calls:null;}
+            }
+            return null;
+        }
+        private NativeProcedureMerge Merge(List<(string Name,SeparatedSyntaxList<ArgumentSyntax> Arguments)> calls){
+            var table=this.Read(this.WrittenTable(calls[0].Arguments));
+            var used=calls[1].Arguments;
+            // 行を探すキーは、条件の一部を写した物なので、条件だけを読む。
+            if(used.Count is not(2 or 4)){throw Unexpected(used[0]);}
+            var source=this.Query(used[0].Expression);
+            var on=this.MergeLambda(used[^1].Expression,true,true,this.Condition);
+            var rules=ImmutableArray.CreateBuilder<NativeMergeRule>();
+            for(var index=2;index<calls.Count-1;index+=2){
+                var (when,tests)=calls[index];
+                var (action,values)=calls[index+1];
+                var (row,item)=when switch{"WhenMatched"=>(true,true),"WhenNotMatched"=>(false,true),"WhenNotMatchedBySource"=>(true,false),_=>throw Unexpected(used[0])};
+                var test=tests is [var condition]?this.MergeLambda(condition.Expression,row,item,this.Condition):null;
+                rules.Add(new(row,item,test,action,action switch{
+                    "Delete"=>[],
+                    "Insert"=>Elements(values[0].Expression).Select(this.TextOf).ToImmutableArray(),
+                    "Update"=>values.Select(value=>value.Expression is TupleExpressionSyntax{Arguments:[var member,_]}&&this.TextOf(member.Expression) is var name
+                        ?(table.Columns.SingleOrDefault(column=>column.MemberName==name)??throw Unexpected(member)).Name:throw Unexpected(value)).ToImmutableArray(),
+                    _=>throw Unexpected(used[0])
+                },action switch{
+                    "Insert"=>this.MergeLambda(values[1].Expression,row,item,body=>RowValues(body).Select(this.Expression).ToImmutableArray()),
+                    "Update"=>values.Select(value=>this.MergeLambda(((TupleExpressionSyntax)value.Expression).Arguments[1].Expression,row,item,this.Expression)).ToImmutableArray(),
+                    _=>[]
+                }));
+                var rule=rules[^1];
+                if(rule.Columns.Length!=rule.Values.Length||rule.Columns.Any(column=>!table.Columns.Any(known=>known.Name==column))){throw Unexpected(used[0]);}
+            }
+            return new(table.Schema,table.Name,source,on,rules.ToImmutable());
+        }
+        // 書く表の行と、相手の行の、両方か片方を受ける式を読む。
+        private T MergeLambda<T>(ExpressionSyntax value,bool row,bool item,Func<ExpressionSyntax,T> read){
+            if(value is not LambdaExpressionSyntax{ExpressionBody:{} body} lambda||Parameters(lambda) is var parameters&&parameters.Length!=(row&&item?2:1)){throw Unexpected(value);}
+            ISymbol? Symbol(int index)=>this.Model(parameters[index]).GetDeclaredSymbol(parameters[index],cancellationToken);
+            var (outerRow,outerItem)=(this.activeRow,this.mergeItem);
+            this.activeRow=row?Symbol(0):null;
+            this.mergeItem=item?Symbol(parameters.Length-1):null;
+            // 相手の行も、副問い合わせの外側の行として読める。
+            this.subqueryRows.Add(this.mergeItem);
+            try{return read(body);}finally{
+                this.subqueryRows.RemoveAt(this.subqueryRows.Count-1);
+                (this.activeRow,this.mergeItem)=(outerRow,outerItem);
+            }
         }
 
         // ---- 問い合わせ ----
@@ -443,13 +653,13 @@ public sealed partial class NativeDatabaseCompiler{
             if(value is InvocationExpressionSyntax{Expression:MemberAccessExpressionSyntax sorted,ArgumentList.Arguments:var keys} sort&&IsResultCall(sort,"WithSqlOrder")){
                 foreach(var key in keys){
                     if(key.Expression is TupleExpressionSyntax{Arguments:[var column,var direction]}&&this.ConstantOf(direction.Expression) is bool descending){order.Add(new(this.NumberOf(column.Expression),descending));}
-                    else if(visible is null&&order.Count==0){visible=this.NumberOf(key.Expression);}
+                    else if(visible is null&&order.Count==0){visible=ShownColumns(key.Expression);}
                     else{throw Unexpected(key);}
                 }
                 value=sorted.Expression;
             }
-            if(value is not ObjectCreationExpressionSyntax{Initializer:null,ArgumentList.Arguments:[{Expression:CollectionExpressionSyntax described},var source]}){throw Unexpected(value);}
-            var rows=this.Rows(source.Expression) with{Order=order.ToImmutable(),Top=top};
+            if(this.ResultParts(value) is not var (described,source)){throw Unexpected(value);}
+            var rows=this.Rows(source) with{Order=order.ToImmutable(),Top=top};
             var columns=Elements(described).Select(this.ResultColumn).ToImmutableArray();
             if(columns.Length!=rows.Items.Length||visible>columns.Length||rows.Order.Any(key=>key.Column<0||key.Column>=columns.Length)){throw Unexpected(value);}
             // 型の変換が要るのは、式の自然な型が、C# に書いた結果の列の型と違うときだけ。
@@ -458,7 +668,7 @@ public sealed partial class NativeDatabaseCompiler{
             for(var index=0;index<items.Length;index++){this.naturalTypes[items[index]]=columns[index].SqlType;}
             return(rows with{Items=items},visible is{} count?columns[..count]:columns);
 
-            bool IsResultCall(InvocationExpressionSyntax call,string name)=>this.Symbol(call) is IMethodSymbol method&&method.Name==name&&method.ContainingType.ToDisplayString()=="Seamless.Database.ResultSet";
+            bool IsResultCall(InvocationExpressionSyntax call,string name)=>this.Symbol(call) is IMethodSymbol method&&method.Name==name&&IsResultSet(method.ContainingType);
         }
         private NativeProcedureColumn ResultColumn(ExpressionSyntax value){
             if(value is not InvocationExpressionSyntax{ArgumentList.Arguments:[var name,_,var type,var length,var precision,var scale,..]} call
@@ -499,27 +709,22 @@ public sealed partial class NativeDatabaseCompiler{
             if(method.ReducedFrom is not null){operands.Insert(0,((MemberAccessExpressionSyntax)call.Expression).Expression);}
             // Concat の左右に付く、読んだ順に並んだ列として扱う印。SQL では要らない。
             if(owner==EnumerableType&&method.Name=="AsEnumerable"&&operands is [var ordered]){return this.Rows(ordered);}
+            if(this.RecursiveRows(call,method,this.Rows) is{} recursive){return recursive.Rows with{Source=recursive.Rows.Source with{RecursiveCte=recursive.Definition}};}
             if(owner==EnumerableType&&method.Name=="Concat"&&operands is [var first,var second]){
                 var (left,right)=(Projected(this.Rows(first)),Projected(this.Rows(second)));
                 return Named(left with{Stages=left.Stages.Add(new NativeSetOperation(right,"Concat"))});
             }
-            if(operands is not [var source,LambdaExpressionSyntax lambda]||!(method.Name=="Select"&&owner is EnumerableType or "Seamless.Linq.Set" or "Seamless.Linq.Enumerable"
-                ||method.Name=="ProjectRows"&&owner==FunctionSpace+"SqlProjection")){throw Unexpected(value);}
+            if(operands is not [var source,LambdaExpressionSyntax lambda]||method.Name!="Select"||owner is not(EnumerableType or "Seamless.Linq.Set" or "Seamless.Linq.Enumerable")){throw Unexpected(value);}
             var input=this.Query(source);
             var singleton=input.Singleton.HasValue&&Parameters(lambda) is [var parameter]?this.Model(parameter).GetDeclaredSymbol(parameter,cancellationToken):null;
             var group=Grouping(input);
             if(singleton is not null){this.singletonRows.Add(singleton);}
             try{
-                var array=true;
-                var items=this.ReadProjection(lambda,group,body=>{
-                    while(body is ParenthesizedExpressionSyntax parenthesized){body=parenthesized.Expression;}
-                    if(body is ArrayCreationExpressionSyntax{Initializer:{} values}){return values.Expressions.Select(this.Typed).ToImmutableArray();}
-                    array=false;
-                    return body is TupleExpressionSyntax tuple?tuple.Arguments.Select(argument=>this.Typed(argument.Expression)).ToImmutableArray():[this.Typed(body)];
-                });
+                var items=this.ReadProjection(lambda,group,body=>
+                    (this.writtenColumns is not null&&body is ObjectCreationExpressionSyntax?this.WorkValues(body):RowValues(body)).Select(this.Typed).ToImmutableArray());
                 var rows=new NativeProcedureRows(input,items);
-                // 集合の射影は、同じ行を1つにまとめる。配列は中身が同じでも別の行。
-                var distinct=owner=="Seamless.Linq.Set"&&!array;
+                // 集合の射影は、同じ行を1つにまとめる。
+                var distinct=owner=="Seamless.Linq.Set";
                 if(group is null&&!distinct&&!input.Stages.Any(static stage=>stage is NativeOrder)){return rows;}
                 var full=Projected(rows);
                 return Named(distinct?full with{Stages=full.Stages.Add(new NativeDistinct())}:full);
@@ -533,14 +738,100 @@ public sealed partial class NativeDatabaseCompiler{
                 .Select(static column=>(NativeExpression)new NativeColumnExpression(column.Name)).ToImmutableArray());
         }
 
+        /// <summary>自分自身を使う WITH(再帰)を読む。その形でなければ null。結果の行は、全部の段の行を見る式として read で読む。</summary>
+        private (T Rows,NativeRecursiveCte Definition)? RecursiveRows<T>(InvocationExpressionSyntax call,IMethodSymbol method,Func<ExpressionSyntax,T> read){
+            if(method.ReducedFrom is not null||method.Name!="Project"||method.ContainingType.ToDisplayString()!=FunctionSpace+"SqlRecursiveCte"
+                ||call.ArgumentList.Arguments is not [var anchor,{Expression:LambdaExpressionSyntax{ExpressionBody:{} stepBody} step},{Expression:LambdaExpressionSyntax{ExpressionBody:{} rows} result},var limit]
+                ||Parameters(step) is not [var frontier]||Parameters(result) is not [var accumulated]
+                ||this.Model(frontier).GetDeclaredSymbol(frontier,cancellationToken) is not IParameterSymbol frontierSymbol
+                ||this.Model(accumulated).GetDeclaredSymbol(accumulated,cancellationToken) is not IParameterSymbol accumulatedSymbol
+                ||this.Model(limit.Expression).GetConstantValue(limit.Expression,cancellationToken).Value is not(int maximum and >=0 and <=32767)){return null;}
+            if(this.recursiveSource is not null){throw new Unsupported("NATIVE_SQL_PROCEDURE","再帰 CTE の入れ子は復元できません。",call);}
+            try{
+                var initial=this.Query(anchor.Expression);
+                if(initial.Stages.LastOrDefault() is not NativeSelect selection||selection.Columns.IsEmpty){
+                    throw new Unsupported("NATIVE_SQL_PROCEDURE","再帰 CTE の初期列を読み取れません。",anchor);
+                }
+                var names=selection.Columns.Select(static column=>column.Name).ToImmutableArray();
+                this.recursiveSource=(frontierSymbol,names);
+                var next=this.Query(stepBody);
+                if(next.Stages.LastOrDefault() is not NativeSelect nextSelection||!nextSelection.Columns.Select(static column=>column.Name).SequenceEqual(names,StringComparer.Ordinal)){
+                    throw new Unsupported("NATIVE_SQL_PROCEDURE","再帰 CTE の初期項と再帰項の列が一致しません。",step);
+                }
+                this.recursiveSource=(accumulatedSymbol,names);
+                return (read(rows),new(initial,next,names,maximum));
+            }finally{this.recursiveSource=null;}
+        }
+
+        // 行を全部読み終えてから1行ずつ動かす繰り返し。SQL では、始めた時の行を読むカーソルにする。
+        private void Cursor(ForEachStatementSyntax loop,ImmutableArray<NativeScalarStatement>.Builder result){
+            if(loop.Expression is not InvocationExpressionSyntax{ArgumentList.Arguments:[{Expression:var source}]} call||this.Symbol(call) is not IMethodSymbol{Name:"ToArray"} method
+                ||method.ContainingType.ToDisplayString()!=EnumerableType||this.Model(loop).GetDeclaredSymbol(loop,cancellationToken) is not{} row){throw Unexpected(loop.Expression);}
+            // 並べ替えや件数の指定がある行は、結果の列の形で書かれている。
+            var described=source is MemberAccessExpressionSyntax{Name.Identifier.ValueText:"Rows",Expression:{} value}&&this.IsResultSet(value)?value:null;
+            NativeProcedureRows rows;
+            string[] types;
+            var (outer,read)=(this.readTables,new List<NativeTable>());
+            this.readTables=read;
+            if(described is not null){
+                (rows,var columns)=this.ResultRows(described);
+                types=[..columns.Select(static column=>column.SqlType)];
+            }else{
+                rows=this.Rows(source);
+                types=[..rows.Items.Select((item,index)=>this.NaturalType(item)??throw new Unsupported("NATIVE_SQL_PROCEDURE",$"繰り返しで読む {index+1} 番目の値の、SQL の型が決まりません。",source))];
+            }
+            this.readTables=outer;
+            var name=loop.Identifier.ValueText;
+            var items=types.Select((type,index)=>{
+                var local=FormattableString.Invariant($"{name}Item{index+1}");
+                while(!this.variableTypes.TryAdd(local,type)){local+="_";}
+                return new NativeParameterExpression(local);
+            }).ToArray();
+            this.assignedRows.Add(row,[..items]);
+            ImmutableArray<NativeScalarStatement> body;
+            try{body=this.Body(loop.Statement);}
+            finally{this.assignedRows.Remove(row);}
+            // 先頭で同じ型の変数へ入れるだけの値は、その変数へ直に読む。
+            var reads=loop.Statement.DescendantNodes().OfType<ExpressionSyntax>().Select(node=>(Item:RowItem(node),Node:node))
+                .Where(read=>read.Item.Row is IdentifierNameSyntax receiver&&SymbolEqualityComparer.Default.Equals(this.Symbol(receiver),row)
+                    &&(read.Node is not IdentifierNameSyntax||read.Node.Parent is not MemberAccessExpressionSyntax))
+                .GroupBy(static read=>read.Item.Index).ToDictionary(static group=>group.Key,static group=>group.Count());
+            var targets=items.Select(static item=>item.Name).ToArray();
+            var direct=0;
+            for(;direct<body.Length&&body[direct] is NativeScalarSet{Value:NativeParameterExpression variable} set&&Array.IndexOf(items,variable) is>=0 and var index
+                &&this.variableTypes[set.Name]==types[index]&&reads.GetValueOrDefault(index)==1&&!targets.Contains(set.Name);direct++){targets[index]=set.Name;}
+            foreach(var (item,index) in items.Select(static (item,index)=>(item,index))){
+                if(targets[index]==item.Name){result.Insert(result is [..,NativeProcedurePosition]?result.Count-1:result.Count,new NativeProcedureDeclare(item.Name,types[index]));}
+            }
+            // TRY の中で失敗すると、閉じる文まで進まない。同じ名前でまた開けるように、残っていれば先に消す。
+            var renewed=loop.Ancestors().OfType<TryStatementSyntax>().Any(static guarded=>
+                guarded.Ancestors().Any(static node=>node is WhileStatementSyntax or ForEachStatementSyntax));
+            // 読む表の目印より先に置く。カーソルを書けない製品は、カーソルを理由にして断る。
+            var opened=result.Count;
+            result.Insert(opened,this.Reading(()=>{
+                this.readTables.AddRange(read);
+                return new NativeProcedureCursorOpen(name,rows,items.Length,renewed);
+            },result));
+            var one=new NativeConstantExpression(1);
+            result.Add(new NativeProcedureWhile(new NativeBinaryExpression("==",one,one),[new NativeProcedureCursorFetch(name,[..targets]),..body.Skip(direct)]));
+            result.Add(new NativeProcedureCursorClose(name));
+        }
+        // 1行の中の値を読む式。row・row.Item2 の形。
+        private static (int Index,ExpressionSyntax? Row) RowItem(ExpressionSyntax expression)=>expression switch{
+            IdentifierNameSyntax=>(0,expression),
+            MemberAccessExpressionSyntax access when access.Name.Identifier.ValueText.StartsWith("Item",StringComparison.Ordinal)
+                &&int.TryParse(access.Name.Identifier.ValueText.AsSpan(4),NumberStyles.None,CultureInfo.InvariantCulture,out var number)=>(number-1,access.Expression),
+            _=>(-1,null)
+        };
+
         private NativeProcedureAssignment RowAssignment(ExpressionSyntax source,ExpressionSyntax assign){
             if(assign is not LambdaExpressionSyntax{Block:{} block} lambda||Parameters(lambda) is not [var parameter]
                 ||this.Model(parameter).GetDeclaredSymbol(parameter,cancellationToken) is not{} row){throw Unexpected(assign);}
             // 並べ替えや件数の指定がある行は、結果の列の形で書かれている。
-            var rows=this.Model(source).GetTypeInfo(source,cancellationToken).Type?.ToDisplayString()=="Seamless.Database.ResultSet"?this.ResultRows(source).Rows:this.Rows(source);
+            var rows=this.IsResultSet(source)?this.ResultRows(source).Rows:this.Rows(source);
             var targets=ImmutableArray.CreateBuilder<string>();
             var values=ImmutableArray.CreateBuilder<NativeExpression>();
-            this.assignedRow=(row,rows.Items);
+            this.assignedRows.Add(row,rows.Items);
             try{
                 foreach(var statement in block.Statements){
                     if(statement is not ExpressionStatementSyntax{Expression:AssignmentExpressionSyntax{RawKind:(int)SyntaxKind.SimpleAssignmentExpression} assignment}){throw Unexpected(statement);}
@@ -548,7 +839,7 @@ public sealed partial class NativeDatabaseCompiler{
                     targets.Add(target);
                     values.Add(this.VariableValue(assignment.Right,this.variableTypes[target]));
                 }
-            }finally{this.assignedRow=null;}
+            }finally{this.assignedRows.Remove(row);}
             // 並べ替えだけに使う値は、代入する値の後ろに残す。
             var hidden=rows.Order.Select(static key=>key.Column).Distinct().ToArray();
             var order=rows.Order.Select(key=>key with{Column=targets.Count+Array.IndexOf(hidden,key.Column)}).ToImmutableArray();
@@ -567,15 +858,10 @@ public sealed partial class NativeDatabaseCompiler{
                     _=>null
                 };
             }
-            if(this.assignedRow is{} assigned){
-                var (index,receiver)=expression switch{
-                    IdentifierNameSyntax=>(0,expression),
-                    MemberAccessExpressionSyntax access when access.Name.Identifier.ValueText.StartsWith("Item",StringComparison.Ordinal)
-                        &&int.TryParse(access.Name.Identifier.ValueText.AsSpan(4),NumberStyles.None,CultureInfo.InvariantCulture,out var number)=>(number-1,access.Expression),
-                    ElementAccessExpressionSyntax{ArgumentList.Arguments:[var position]} element=>(this.NumberOf(position.Expression),element.Expression),
-                    _=>(-1,expression)
-                };
-                if(index>=0&&index<assigned.Items.Length&&receiver is IdentifierNameSyntax&&SymbolEqualityComparer.Default.Equals(this.Symbol(receiver),assigned.Row)){return assigned.Items[index];}
+            if(this.assignedRows.Count!=0&&RowItem(expression) is{Index:>=0,Row:IdentifierNameSyntax name} read&&this.Symbol(name) is{} symbol
+                &&this.assignedRows.TryGetValue(symbol,out var assigned)&&read.Index<assigned.Length){return assigned[read.Index];}
+            if(this.mergeItem is not null&&this.TryColumnPath(expression,out var path,out var root)&&SymbolEqualityComparer.Default.Equals(root,this.mergeItem)){
+                return new NativeSqlOperator(NativeProcedureMerge.Item,[new NativeConstantExpression(path)]);
             }
             switch(expression){
                 case CastExpressionSyntax cast:return this.StatementCast(cast);
@@ -593,6 +879,8 @@ public sealed partial class NativeDatabaseCompiler{
                 case ConditionalAccessExpressionSyntax{Expression:var error,WhenNotNull:MemberBindingExpressionSyntax field} when this.IsWindowMember(error,"Error"):
                     return field.Name.Identifier.ValueText is "Number" or "Severity" or "State" or "Procedure" or "Line" or "Message"
                         ?new NativeSqlOperator("Error"+field.Name.Identifier.ValueText,[]):throw Unexpected(field);
+                case InvocationExpressionSyntax number when this.WindowCall(number) is{Name:"NextValue",Arguments:[var schema,var sequence]}:
+                    return new NativeSqlOperator("NextValue",[new NativeConstantExpression(this.TextOf(schema.Expression)),new NativeConstantExpression(this.TextOf(sequence.Expression))]);
                 case InvocationExpressionSyntax call when this.Symbol(call) is IMethodSymbol method:return this.StatementCall(call,method);
                 default:return null;
             }
@@ -610,8 +898,6 @@ public sealed partial class NativeDatabaseCompiler{
             var inner=Peel(cast.Expression);
             if(inner.IsKind(SyntaxKind.NullLiteralExpression)){return new NativeConstantExpression(null);}
             if(this.Model(cast.Expression).GetTypeInfo(cast.Expression,cancellationToken).Type is not{} source||this.Model(cast.Type).GetTypeInfo(cast.Type,cancellationToken).Type is not{} target){return null;}
-            // 結果の行から取り出した値は object で届く。
-            if(source.SpecialType==SpecialType.System_Object&&inner is ElementAccessExpressionSyntax){return this.Expression(cast.Expression);}
             var (from,to)=(UnwrapNullable(source).SpecialType,UnwrapNullable(target).SpecialType);
             if(from==to||Numeric(from) is null||Numeric(to) is not{} type){return null;}
             if(to==SpecialType.System_Decimal){return from is SpecialType.System_Single or SpecialType.System_Double?throw Unexpected(cast):null;}
@@ -862,8 +1148,12 @@ public sealed partial class NativeDatabaseCompiler{
                         continue;
                 }
                 if(name=="DATALENGTH"&&index==1){
-                    // 文字の種類で長さが変わる。変数と列は、宣言した種類のまま数える。
-                    if(values[0] is not(NativeParameterExpression or NativeColumnExpression)){values[0]=To(this.ConstantOf(argument) is true?"nvarchar(4000)":"varchar(8000)",values[0]);}
+                    // 文字の種類で長さが変わる。変数は、宣言した種類のまま数える。
+                    if(this.ConstantOf(argument) is not true){
+                        // C# の列は、元が varchar だったかを持たず、nvarchar で書き出す。直してから数える。varchar(max) の長さは bigint になるので、int に戻す。
+                        if(values[0] is NativeColumnExpression){return To("int",Call(name,To("varchar(max)",values[0])));}
+                        if(values[0] is not NativeParameterExpression){values[0]=To("varchar(8000)",values[0]);}
+                    }else if(values[0] is not(NativeParameterExpression or NativeColumnExpression)){values[0]=To("nvarchar(4000)",values[0]);}
                     collation=null;
                     break;
                 }
@@ -877,3 +1167,38 @@ public sealed partial class NativeDatabaseCompiler{
         }
     }
 }
+/// <summary>次の文の前に付ける、自分自身を使う WITH。文の行の元(<see cref="NativeQuery.RecursiveCte"/>)にも同じ物がある。書けない製品は、この文で断れる。</summary>
+internal sealed record NativeProcedureWith(NativeRecursiveCte Definition):NativeScalarStatement;
+/// <summary>始めた時の行を読むカーソルを開く。行は <see cref="NativeProcedureCursorFetch"/> で1行ずつ読む。</summary>
+/// <param name="Columns">変数へ読む列の数。後ろに、並べ替えだけに使う値があることがある。</param>
+/// <param name="Renewed">同じ名前のカーソルが残っていることがあり、先に消すか。</param>
+internal sealed record NativeProcedureCursorOpen(string Name,NativeProcedureRows Rows,int Columns,bool Renewed):NativeScalarStatement;
+/// <summary>次の行を変数へ読む。行が無ければ、いまの繰り返しを抜ける。</summary>
+internal sealed record NativeProcedureCursorFetch(string Name,ImmutableArray<string> Targets):NativeScalarStatement;
+/// <summary>カーソルを閉じて消す。</summary>
+internal sealed record NativeProcedureCursorClose(string Name):NativeScalarStatement;
+/// <summary>行を1回だけ照合し、行ごとに最初に合った決まりを1つだけ行う。</summary>
+internal sealed record NativeProcedureMerge(string Schema,string Table,NativeQuery Source,NativeExpression On,ImmutableArray<NativeMergeRule> Rules):NativeScalarStatement{
+    /// <summary>相手の行の列を読む式。</summary>
+    internal const string Item="MergeItem";
+}
+/// <param name="Row">書く表に行があるか。</param>
+/// <param name="Item">相手に行があるか。</param>
+/// <param name="Action">Update・Delete・Insert のどれか。</param>
+internal sealed record NativeMergeRule(bool Row,bool Item,NativeExpression? Test,string Action,ImmutableArray<string> Columns,ImmutableArray<NativeExpression> Values);
+/// <summary>手続きの中だけの表を作る。名前が @ で始まれば表の変数、# で始まれば一時表。</summary>
+/// <param name="Broken">行がこの条件に合うと、検査に反する。</param>
+internal sealed record NativeProcedureWorkTable(string Name,ImmutableArray<NativeProcedureWorkColumn> Columns,ImmutableArray<NativeProcedureWorkKey> Keys,ImmutableArray<NativeExpression> Broken):NativeScalarStatement;
+/// <summary>番号を自動で付ける列がある、手続きの中だけの表。知らない製品が番号の列を見落とさないように、別の文にする。</summary>
+internal sealed record NativeProcedureNumberedWorkTable(NativeProcedureWorkTable Table,string Column,decimal Start,decimal Step):NativeScalarStatement;
+/// <summary>番号を自動で付ける列へ、値を自分で書くかを切り替える。</summary>
+internal sealed record NativeProcedureExplicitNumbers(string Schema,string Table,bool Allow):NativeScalarStatement;
+internal sealed record NativeProcedureWorkColumn(string Name,string SqlType,bool IsNullable,string? Collation);
+internal sealed record NativeProcedureWorkKey(ImmutableArray<string> Columns);
+/// <summary>手続きの中だけの表を読むか書く文。その表は、DB の表の一覧には無い。</summary>
+internal sealed record NativeProcedureLocal(NativeScalarStatement Statement):NativeScalarStatement{
+    /// <summary>次の文が読む表だけを示し、何も書かない IF の条件。</summary>
+    internal const string Reads="Reads";
+}
+/// <summary>手続きの中だけの表を読む式。</summary>
+internal sealed record NativeLocalExpression(NativeExpression Expression):NativeExpression;

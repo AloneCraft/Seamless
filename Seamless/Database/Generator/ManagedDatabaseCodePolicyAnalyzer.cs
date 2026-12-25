@@ -61,9 +61,10 @@ public sealed class ManagedDatabaseCodePolicyAnalyzer:DiagnosticAnalyzer{
 
     /// <summary>1つの構文木を検査し、禁止の理由ごとに節を返す。</summary>
     public static IEnumerable<(SyntaxNode Node,string Reason)> Check(SemanticModel model,global::System.Threading.CancellationToken cancellation){
+        var database=model.Compilation.GetTypeByMetadataName("Seamless.Database.DatabaseContainer")?.ContainingAssembly;
         foreach(var node in model.SyntaxTree.GetRoot(cancellation).DescendantNodes()){
             cancellation.ThrowIfCancellationRequested();
-            if(Reason(node,model) is{} reason){yield return (node,reason);}
+            if((Reason(node,model)??OutsideReason(node,model,database)) is{} reason){yield return (node,reason);}
         }
     }
 
@@ -94,6 +95,31 @@ public sealed class ManagedDatabaseCodePolicyAnalyzer:DiagnosticAnalyzer{
         }
         return reason;
     }
+    // 外の DB やファイルへ届く部品を、利用者のコードから使わせない。Seamless の部品は使ってよい物の側を並べ、外の部品は Seamless が使う物と、DB へつなぐ物をまとめて断る。
+    private static string? OutsideReason(SyntaxNode node,SemanticModel model,IAssemblySymbol? database){
+        var type=node switch{
+            TypeSyntax syntax=>model.GetTypeInfo(syntax).Type as INamedTypeSymbol,
+            InvocationExpressionSyntax or ObjectCreationExpressionSyntax or ImplicitObjectCreationExpressionSyntax or MemberAccessExpressionSyntax or AttributeSyntax=>model.GetSymbolInfo(node).Symbol?.ContainingType,
+            _=>null
+        };
+        if(type is null||type.TypeKind==TypeKind.Error||type.ContainingAssembly is not{} assembly||SymbolEqualityComparer.Default.Equals(assembly,model.Compilation.Assembly)){return null;}
+        while(type.ContainingType is{} owner){type=owner;}
+        var ns=type.ContainingNamespace.ToDisplayString();
+        if(ns=="System"||ns.StartsWith("System.",StringComparison.Ordinal)){return null;}
+        if(ns=="Seamless"||ns.StartsWith("Seamless.",StringComparison.Ordinal)){
+            // 取り込んだ C# が使う物(トリガーの3つと、PostgreSQL の関数と PL/pgSQL の文の部品)のほかは、外の DB へつなぐ部品と、その下ごしらえ。
+            return ns=="Seamless.Database.SqlServer"&&type.Name is not("SqlServerTriggerProgram" or "SqlServerTriggerContext" or "SqlServerTriggerSource")
+                ||ns=="Seamless.Database.PostgreSql"&&type.Name is not("PlpgsqlFunctions" or "PostgreSqlFunctions")
+                ||ns is "Seamless.Database.Transfer" or "Seamless.Database.SqlTranslation" or "Seamless.Database.Compilation" or "Seamless.Database.MySql" or "Seamless.Database.Oracle"
+                ?"外の DB の取り込みと書き出しは管理サーバーが行います: "+type.ToDisplayString():null;
+        }
+        // 取り込んだ列の型。
+        if(ns=="Microsoft.SqlServer.Types"&&type.Name is "SqlHierarchyId" or "SqlGeography" or "SqlGeometry"){return null;}
+        // DB へつなぐ部品と、Seamless が自分で使う外の部品は断る。利用者が自分のプロジェクトで足したほかの部品と、依存する DB は使ってよい。
+        return database is not null&&!References(database,assembly.Name)&&(References(assembly,database.Name)||!References(assembly,"System.Data.Common"))
+            ?null:"外の部品は、DB処理・計算から利用できません: "+type.ToDisplayString();
+    }
+    private static bool References(IAssemblySymbol assembly,string name)=>assembly.Modules.Any(module=>module.ReferencedAssemblies.Any(item=>item.Name==name));
     private static bool ControlsDatabaseTransaction(ISymbol? symbol){
         if(symbol?.ContainingType is not{} type){return false;}
         if(type.ToDisplayString()=="Seamless.Database.DatabaseQuery"&&symbol.Name=="Execute"){return true;}

@@ -848,13 +848,14 @@ public sealed class ExternalImport{
 
     [Fact]
     public void OrderedProcedureRowsUseSqlNullsCollationAndSecondaryKey(){
-        var result=new ResultSet([
+        var result=ResultSet.Of([
             ResultColumn.FromSql<string>("Name",true,"nvarchar",20,null,null,"Latin1_General_100_CI_AS"),
             ResultColumn.FromSql<int>("Id",false,"int",null,null,null,null)
-        ],[["b",1],["a",3],[null,2],["A",9]]).WithSqlOrder((0,false),(1,true));
+        ],new (string?,int)[]{("b",1),("a",3),(null,2),("A",9)}).WithSqlOrder((0,false),(1,true));
 
-        Assert.Equal(new[]{2,9,3,1},result.Rows.Select(row=>Assert.IsType<int>(row[1])).ToArray());
-        Assert.Equal(new[]{2,9},result.WithSqlRowCount(2).Rows.Select(row=>Assert.IsType<int>(row[1])).ToArray());
+        Assert.Equal(new[]{2,9,3,1},result.Rows.Select(static row=>row.Item2).ToArray());
+        Assert.Equal(new[]{2,9},result.WithSqlRowCount(2).Rows.Select(static row=>row.Item2).ToArray());
+        Assert.Equal(new[]{null,"A","a","b"},result.WithSqlOrder(static row=>row.Item1,(0,false),(1,true)).Rows.ToArray());
     }
 
     private sealed class NestedImportDatabase:DatabaseContainer{
@@ -1948,7 +1949,7 @@ public sealed class ExternalImport{
         var changedDefault=originalLog with{Definition="CREATE PROCEDURE dbo.uspLogError @ErrorLogID int=37 OUTPUT AS RETURN 0;"};
         var logBinding=new GeneratedRoutineBinding(logDatabase,"dbo",originalLog.Name,RoutineKind.StoredProcedure,
             logType.Namespace+".Procedures.dbo",originalLog.Name,"","",false);
-        var boundWithChangedCatalog=AuthorProcedure.BindImported(logType,logBinding,changedDefault);
+        var boundWithChangedCatalog=AuthorProcedure.BindImported(logType,logBinding,changedDefault,Seamless.Database.Query.SqlDialect.SqlServer);
         Assert.Equal(0,Assert.Single(boundWithChangedCatalog.Parameters(changedDefault)).DefaultValue);
         var logSettings=new SqlConnectionStringBuilder(writerSettings.ConnectionString){InitialCatalog=logDatabase};
         await using var logSql=new SqlConnection(logSettings.ConnectionString){AccessToken=token};

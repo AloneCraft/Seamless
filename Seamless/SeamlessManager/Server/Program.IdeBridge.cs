@@ -90,8 +90,10 @@ public static partial class Program{
         }
         if(request.Method=="externalConnect"){
             // 取り込み元を選んでから同じ名前のソリューションを作れるように、ソリューションが無くても一覧を返す。
-            return await RunExternalAsync(request,()=>ConnectExternalAsync(request,cancellation)).ConfigureAwait(false);
+            return await ConnectExternalAsync(request,cancellation).ConfigureAwait(false);
         }
+        // 画面で選べる製品。取り込みと書き出しの両方ができる製品だけを返す。
+        if(request.Method=="externalVendors"){return new(request.Id,true,ExternalVendor.All.Select(static vendor=>new{id=vendor.Id,name=vendor.Name}));}
         // この2つは、SeamlessDB をまだ作っていないソリューションやフォルダーでも使う。
         if(request.Method=="workspaceStatus"){return new(request.Id,true,SolutionScaffold.Inspect(OpenedFolder(solutionArg)));}
         if(request.Method=="createSolution"){
@@ -121,7 +123,7 @@ public static partial class Program{
             return new(request.Id,true,new{folder=IdeRestore.Switch(solutionRoot,serverRoot,change.GetProperty("id").GetGuid(),request.Target=="production")});
         }
         if(request.Method is "previewSchema" or "importSchema"){
-            return await RunExternalAsync(request,()=>ImportIdeSchemaAsync(request,solutionRoot,progress,cancellation)).ConfigureAwait(false);
+            return await ImportIdeSchemaAsync(request,solutionRoot,progress,cancellation).ConfigureAwait(false);
         }
         if(request.Method=="status"){
             var endpoint=ReadValidatedLocalConnection(serverRoot);
@@ -321,15 +323,6 @@ public static partial class Program{
         return Directory.GetFiles(schema,"*.cs").Length==2&&File.Exists(path)&&File.Exists(Path.Combine(schema,"Schema.cs"))
             &&File.ReadAllText(path).ReplaceLineEndings("\n").Trim()==expected;
     }
-    private static async Task<IdeBridgeResponse> RunExternalAsync(IdeBridgeRequest request,Func<Task<IdeBridgeResponse>> run){
-        try{return await run().ConfigureAwait(false);}
-        catch(Exception error)when(error is OperationCanceledException or ManagementException{Code:"PlacementFailed"}){throw;}
-        catch(ManagementException error){
-            return new(request.Id,false,ErrorCode:error.Code,Message:"接続設定、取込先の空の構成、下見の内容を確認してください。");
-        }catch(Exception){
-            return new(request.Id,false,ErrorCode:"ImportFailed",Message:"SQL Server への接続またはスキーマの取込に失敗しました。");
-        }
-    }
     private static async Task<IdeBridgeResponse> ConnectExternalAsync(IdeBridgeRequest request,CancellationToken token){
         var connection=request.Read<ExternalConnectionRequest>();
         if(connection is null||connection.SavePassword){throw new ManagementException("InvalidRequest","接続を指定してください。");}
@@ -346,12 +339,12 @@ public static partial class Program{
         void CheckEmpty(){
             SourceWorkspace.CheckLinks(destination);
             SourceWorkspace.CheckLinks(Path.Combine(schema,"EmptyDatabase.cs"));
-            if(!IsEmptySchema(projects)){throw new ManagementException("Conflict","空の構成が必要です。");}
+            if(!IsEmptySchema(projects)){throw new ManagementException("Conflict","取り込み先は、作ったばかりの空の構成でなければなりません。表の定義をまだ書いていないソリューションを開いてください。");}
         }
         CheckEmpty();
         var (preview,source)=await transfer.PrepareIdeSchemaAsync(new(input.Connection,input.SourceDatabase,name),token).ConfigureAwait(false);
         if(request.Method=="previewSchema"){return new(request.Id,true,preview);}
-        if(preview.Token!=input.PreviewToken){throw new ManagementException("Conflict","再確認が必要です。");}
+        if(preview.Token!=input.PreviewToken){throw new ManagementException("Conflict","確かめた後に元の DB の形が変わりました。取り込む内容をもう一度確かめてください。");}
         CheckEmpty();
         var temp=destination+"."+Guid.NewGuid().ToString("N")+".tmp";
         try{
@@ -361,7 +354,7 @@ public static partial class Program{
                 var target=projects.DevelopmentStore;
                 SourceWorkspace.CheckLinks(target);
                 using var running=InterruptedImport.Lock(projects);
-                if(Directory.Exists(target)||File.Exists(target)||new SolutionGenerations(root).Current is not null){throw new ManagementException("Conflict","管理領域が既にあります。");}
+                if(Directory.Exists(target)||File.Exists(target)||new SolutionGenerations(root).Current is not null){throw new ManagementException("Conflict","行を入れる場所に、もう DB があります。行を取り込めるのは、まだ DB を作っていないソリューションだけです。");}
                 var id=Guid.NewGuid();
                 var stage=Path.Combine(root,".seamless","import-"+id.ToString("N"));
                 using(var store=ManagementStore.Initialize(stage,"local-owner",Convert.ToHexString(System.Security.Cryptography.RandomNumberGenerator.GetBytes(32))))
@@ -379,10 +372,10 @@ public static partial class Program{
                         await Task.Delay(100,CancellationToken.None).ConfigureAwait(false);
                         status=importer.Status(id);
                     }
-                    if(status.State!="Succeeded"){throw new ManagementException(status.State,"行の取込が完了しませんでした。");}
+                    if(status.State!="Succeeded"){throw new ManagementException(status.State,status.Error is{} reason?"行を取り込めませんでした: "+reason:"行の取り込みを途中で止めました。");}
                     var published=store.DatabaseDefinition(name);
                     if(!source.EndsWith(published.Definition.Source.Files.Single().Text,StringComparison.Ordinal)){
-                        throw new ManagementException("Conflict","公開版と下見の定義が一致しません。");
+                        throw new ManagementException("Conflict","取り込んだ DB の定義が、確かめた内容と違います。取り込む内容をもう一度確かめてください。");
                     }
                 }
                 CheckEmpty();

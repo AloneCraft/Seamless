@@ -53,7 +53,7 @@ internal sealed record PublishedSqlObjects(NativeSourceFile[] Files,string[] Def
         }).ToArray()};
     }
 
-    private static NativeAnalysisResult? ReadAnalysis(Type database,CancellationToken cancellationToken){
+    internal static NativeAnalysisResult? ReadAnalysis(Type database,CancellationToken cancellationToken){
         var cache=Analyses.GetValue(database,static _=>new());
         lock(cache){
             cancellationToken.ThrowIfCancellationRequested();
@@ -259,7 +259,7 @@ internal sealed record PublishedSqlObjects(NativeSourceFile[] Files,string[] Def
             if(rule.Group=="Check"){requiredChecks.Remove((rule.Schema,rule.Table,rule.Name));}
             if(rule.Group=="AfterInsert"||rule.Group.StartsWith("AFTER ",StringComparison.Ordinal)){requiredTriggers.Remove((rule.Schema,rule.Table,rule.Name));}
             if(table is null||rule.Expression is null&&rule.Trigger is null){
-                errors.Add($"{database.Name}.{rule.TablePath}.{rule.Name} — {rule.Group} の対象または本体を SQL Server に変換できません。{site}");
+                errors.Add($"{database.Name}.{rule.TablePath}.{rule.Name} — {rule.Group} の対象または本体を SQL に変換できません。{site}");
             }else if(rule.Group=="Default"&&table.Columns.SingleOrDefault(column=>column.Name==rule.Column) is not
                 ({DefaultDefinition:null,ComputedDefinition:null,IsIdentity:false} or {UsesPublishedDefaultRule:true,ComputedDefinition:null,IsIdentity:false})){
                 errors.Add($"{database.Name}.{rule.TablePath}.{rule.Name} — 既定値が対象列の定義と競合しています。{site}");
@@ -284,7 +284,7 @@ internal sealed record PublishedSqlObjects(NativeSourceFile[] Files,string[] Def
         errors.AddRange(requiredDefaults.Select(column=>$"{database.Name}.{column.Name}.{column.Table}.{column.Column} — 公開 C# の既定値宣言がありません。"));
         errors.AddRange(requiredChecks.Select(check=>$"{database.Name}.{check.Name}.{check.Table}.{check.Check} — 公開 C# の CHECK 宣言がありません。"));
         errors.AddRange(requiredTriggers.Select(trigger=>$"{database.Name}.{trigger.Name}.{trigger.Table}.{trigger.Trigger} — 公開 C# の挿入後トリガー宣言がありません。"));
-        if(errors.Count>0){throw new InvalidDataException("SQL Server への書き出しに失敗しました。\n"+string.Join("\n",errors));}
+        if(errors.Count>0){throw new InvalidDataException("書き出しに失敗しました。\n"+string.Join("\n",errors));}
         var rules=analysis.TableRules.ToLookup(rule=>(rule.Schema,rule.Table));
         return catalog with{Schemas=catalog.Schemas.Select(schema=>schema with{Tables=schema.Tables.Select(table=>{
             var tableRules=rules[(schema.Name,table.Name)];
@@ -313,7 +313,8 @@ internal sealed record PublishedSqlObjects(NativeSourceFile[] Files,string[] Def
     }
 
     internal static IReadOnlyList<(ExportSourceDefinition Definition,CompatibilityObjectKind Kind)> ReadObjects(Type database,DatabaseCatalog catalog,IEnumerable<(string Schema,string Name)> requiredViews,
-        IEnumerable<(string Schema,string Name)> routines,CancellationToken cancellationToken,IReadOnlySet<string>? excludedViews=null,ICollection<string>? previewErrors=null){
+        IEnumerable<(string Schema,string Name)> routines,CancellationToken cancellationToken,IReadOnlySet<string>? excludedViews=null,ICollection<string>? previewErrors=null,
+        SqlVendor vendor=SqlVendor.SqlServer,Func<NativeTypeSource,SqlWriter>? writer=null){
         var required=requiredViews.ToHashSet();
         var errors=new List<string>();
         void Missing(string name,string kind)=>errors.Add($"{name} — {kind}を表す C# 定義がありません。");
@@ -324,7 +325,7 @@ internal sealed record PublishedSqlObjects(NativeSourceFile[] Files,string[] Def
                 var columns=table.Columns.Select(static column=>column.Name).ToHashSet(StringComparer.Ordinal);
                 foreach(var trigger in table.Triggers.Where(static trigger=>trigger.Program is null)){Missing(prefix+trigger.Name,"トリガー");}
                 foreach(var check in table.CheckConstraints.Where(check=>check.Expression?.CanApply(columns,check:true)!=true)){Missing(prefix+check.Name,"CHECK 式");}
-                foreach(var index in table.AdditionalIndexes??[]){
+                foreach(var index in vendor==SqlVendor.SqlServer?table.AdditionalIndexes??[]:[]){
                     var relation=SqlServer.SqlServerSchemaScript.Quote(schema.Name)+"."+SqlServer.SqlServerSchemaScript.Quote(table.Name);
                     if(SqlServer.SqlServerSchemaScript.AdditionalIndex(relation,table,index).Error is{} error){errors.Add($"{prefix}{index.Name} — {error}");}
                 }
@@ -347,6 +348,8 @@ internal sealed record PublishedSqlObjects(NativeSourceFile[] Files,string[] Def
             var diagnosed=diagnostics.Select(static diagnostic=>diagnostic.ObjectName).ToHashSet(StringComparer.Ordinal);
             required.RemoveWhere(item=>diagnosed.Contains(item.Schema+"."+item.Name));
             requiredRoutines.RemoveWhere(item=>diagnosed.Contains(item.Schema+"."+item.Name));
+            var types=new NativeTypeSource(catalog,analysis.Database);
+            var create=writer??(types=>SqlWriter.Create(vendor,types));
             var functions=analysis.Database.ScalarFunctions.ToDictionary(function=>(function.Schema,function.Name));
             var emitted=new HashSet<(string Schema,string Name)>();
             var visiting=new HashSet<(string Schema,string Name)>();
@@ -366,11 +369,14 @@ internal sealed record PublishedSqlObjects(NativeSourceFile[] Files,string[] Def
                         AddScalar(requiredFunction);
                         if(!emitted.Contains(dependency)){throw new NotSupportedException($"参照先のスカラー関数 {dependency.Schema}.{dependency.Name} を復元できません。");}
                     }
-                    var definition=RestoreOwner(new(function.Schema,function.Name,VendorSqlGenerator.ScalarSql(function)),function.ExecuteAsOwner);
+                    var definition=Definition(function.Schema,function.Name,create(types).Scalar(function),function.ExecuteAsOwner);
                     objects.Add((definition,CompatibilityObjectKind.ScalarFunction));
                     emitted.Add(key);
                     requiredRoutines.Remove(key);
-                }catch(NotSupportedException error){errors.Add($"{key.Schema}.{key.Name} — {error.Message}");}
+                }catch(NotSupportedException error){
+                    errors.Add($"{key.Schema}.{key.Name} — {error.Message}");
+                    requiredRoutines.Remove(key);
+                }
                 finally{visiting.Remove(key);}
             }
             foreach(var query in analysis.Database.Queries){
@@ -511,10 +517,15 @@ internal sealed record PublishedSqlObjects(NativeSourceFile[] Files,string[] Def
                     }
                     var kind=query.IsView?CompatibilityObjectKind.View
                         :query.IsInlineTableFunction||query.TableFunction is not null?CompatibilityObjectKind.TableFunction:CompatibilityObjectKind.StoredProcedure;
-                    objects.Add((RestoreOwner(new(query.Schema,query.Name,VendorSqlGenerator.ObjectSql(query,analysis.Database.Queries)),query.ExecuteAsOwner),kind));
+                    objects.Add((Definition(query.Schema,query.Name,create(types).Object(query,analysis.Database.Queries),query.ExecuteAsOwner),kind));
                     if(query.IsView){required.Remove((query.Schema,query.Name));}
                     else{requiredRoutines.Remove((query.Schema,query.Name));}
-                }catch(NotSupportedException error){errors.Add($"{query.Schema}.{query.Name} — {error.Message}");}
+                }catch(NotSupportedException error){
+                    // 理由はここで出すので、後で「定義がない」とは言わない。
+                    errors.Add($"{query.Schema}.{query.Name} — {error.Message}");
+                    required.Remove((query.Schema,query.Name));
+                    requiredRoutines.Remove((query.Schema,query.Name));
+                }
             }
             void RequireTables(IEnumerable<(string Schema,string Name)> references){
                 var unavailable=references.Where(item=>!tables.Contains(item)).Distinct().ToArray();
@@ -551,7 +562,7 @@ internal sealed record PublishedSqlObjects(NativeSourceFile[] Files,string[] Def
                 var actor=$"{policy.Schema}.{policy.Name} ({predicate.Schema}.{predicate.Table})";
                 if(predicate.Call is not{} call){Missing(actor,"セキュリティ述語");continue;}
                 if(!objects.Any(item=>item.Kind==CompatibilityObjectKind.TableFunction&&item.Definition.Schema==call.Schema&&item.Definition.Name==call.Function)){
-                    errors.Add($"{actor} — セキュリティ述語の判定関数 {call.Schema}.{call.Function} を公開 C# から SQL Server に変換できません。");
+                    errors.Add($"{actor} — セキュリティ述語の判定関数 {call.Schema}.{call.Function} を公開 C# から SQL に変換できません。");
                 }
             }
         }
@@ -580,19 +591,20 @@ internal sealed record PublishedSqlObjects(NativeSourceFile[] Files,string[] Def
             }
         }
         errors.AddRange(required.Select(v=>$"{v.Schema}.{v.Name} — 変換できる公開 C# ビュー定義がありません。"));
-        errors.AddRange(requiredRoutines.Select(r=>$"{r.Schema}.{r.Name} — 関数・手続きの署名と本体を C# から SQL Server に変換できません。"));
+        errors.AddRange(requiredRoutines.Select(r=>$"{r.Schema}.{r.Name} — 関数・手続きの署名と本体を C# から SQL に変換できません。"));
         if(errors.Count>0){
             var distinct=errors.Distinct();
-            if(previewErrors is null){throw new InvalidDataException("SQL Server への書き出しに失敗しました。\n"+string.Join("\n",distinct));}
+            if(previewErrors is null){throw new InvalidDataException("書き出しに失敗しました。\n"+string.Join("\n",distinct));}
             foreach(var message in distinct){previewErrors.Add(message);}
         }
         return objects;
     }
 
-    private static ExportSourceDefinition RestoreOwner(ExportSourceDefinition definition,bool executeAsOwner){
+    private static ExportSourceDefinition Definition(string schema,string name,IReadOnlyList<string> statements,bool executeAsOwner){
+        var definition=new ExportSourceDefinition(schema,name,statements[0]){Following=[..statements.Skip(1)]};
         if(!executeAsOwner){return definition;}
-        var name=SqlServer.SqlServerSchemaScript.Quote(definition.Schema)+"."+SqlServer.SqlServerSchemaScript.Quote(definition.Name);
-        return definition with{OwnershipStatement=$"ALTER AUTHORIZATION ON OBJECT::{name} TO [dbo];"};
+        return definition with{OwnershipStatement="ALTER AUTHORIZATION ON OBJECT::"+SqlServer.SqlServerSchemaScript.Quote(schema)+"."
+            +SqlServer.SqlServerSchemaScript.Quote(name)+" TO [dbo];"};
     }
 
     private static IEnumerable<NativeExpression> StatementExpressions(NativeScalarStatement statement)=>statement switch{

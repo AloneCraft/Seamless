@@ -20,6 +20,12 @@ internal static class DatabaseGenerationHelpers {
         return namespaceSymbol.IsGlobalNamespace ? string.Empty : namespaceSymbol.ToDisplayString();
     }
 
+    /// <summary>アセンブリの中での名前。ToDisplayString は予約語に @ を付けるので、実行時に型を探す名前とファイルの名前には使えない。</summary>
+    public static string PlainName(this ISymbol symbol)=>symbol.ToDisplayString().Replace("@","");
+
+    /// <summary>生成するファイルの名前。</summary>
+    public static string HintName(this INamedTypeSymbol symbol,string suffix)=>symbol.PlainName()+suffix;
+
     /// <summary>
     /// <paramref name="value"/> の各行先頭に <paramref name="indent"/> を付けて
     /// <paramref name="builder"/> に追記する。空行はインデントなしで出力する。

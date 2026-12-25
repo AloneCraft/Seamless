@@ -140,6 +140,8 @@ public sealed class DatabaseAccessPolicyAnalyzer:DiagnosticAnalyzer{
                 ("Seamless.Database.SqlServer.SqlServerDatabaseExporter","ExportAsync" or "WriteRestoreScriptAsync","database") or
                 ("Seamless.Database.Transfer.GeneratedDatabaseLoader","Load","database") or
                 ("Seamless.Database.Transfer.DatabaseTransferAdapter","ReadRowsAsync","database") or
+                // 目録と番号の続きを、その場で読み終える。
+                ("Seamless.Database.Transfer.SeamlessCatalogReader","Read","database") or
                 ("Seamless.Database.DatabaseQuery","Execute","database") or
                 ("Seamless.Database.DatabaseJoinBenchmark","Run" or "Calibrate","database") or
                 ("Seamless.Database.ExpandedViewPredicateCalibration","Calibrate","database") or
@@ -158,12 +160,17 @@ public sealed class DatabaseAccessPolicyAnalyzer:DiagnosticAnalyzer{
                 ("Seamless.Database.SqlServer.Functions.SqlProjection" or "Seamless.Database.SqlServer.Functions.XmlFunctions","ProjectRows","rows" or "projection") or
                 ("Seamless.Database.SqlServer.Functions.SqlRecursiveCte","Project","anchor" or "step" or "project") or
                 ("Seamless.Database.SqlServer.Functions.SqlRecursiveCte","CrossJoin","left" or "right") or
-                ("Seamless.Database.ResultSet",".ctor","Rows") or
+                ("Seamless.Database.ResultSet" or "Seamless.Database.ResultSet`1",".ctor","Rows") or
+                ("Seamless.Database.ResultSet","Of","rows") or
                 // 手続きの窓口は、同じ取引の中でその場で読み終える。読む手段を後へ残さない。
                 ("Seamless.Database.IProcedureOutput","Write","result") or
                 ("Seamless.Database.IProcedureExecution","Assign","rows" or "result" or "assign") or
                 ("Seamless.Database.IProcedureExecution","Insert","rows") or
                 ("Seamless.Database.IProcedureExecution","UpdateWhere" or "DeleteWhere","predicate" or "values" or "read" or "output") or
+                ("Seamless.Database.MergeTarget`1","Using","source" or "on" or "rowKey" or "sourceKey") or
+                ("Seamless.Database.MergeStatement`2","WhenMatched" or "WhenNotMatched" or "WhenNotMatchedBySource","condition") or
+                ("Seamless.Database.MergeMatched`2" or "Seamless.Database.MergeNotMatched`2" or "Seamless.Database.MergeNotMatchedBySource`2","Update" or "Insert","values") or
+                ("Seamless.Database.SqlServer.Functions.TableVariable`1" or "Seamless.Database.SqlServer.Functions.TemporaryTable`1","Insert" or "UpdateWhere" or "DeleteWhere","rows" or "predicate" or "change") or
                 ("Seamless.Linq.SetMergeWithExtensions","MergeRange","outer");
         }
         if(type.ContainingAssembly.Name=="Server"){
