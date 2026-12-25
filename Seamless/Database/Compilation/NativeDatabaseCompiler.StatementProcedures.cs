@@ -457,6 +457,10 @@ public sealed partial class NativeDatabaseCompiler{
                 case ("Write",1):return this.Result(arguments[0].Expression);
                 case ("Assign",2):return this.RowAssignment(arguments[0].Expression,arguments[1].Expression);
                 case ("Insert",4):return this.Insert(this.WrittenTable(arguments),arguments[2],arguments[3].Expression);
+                case ("AllowExplicitIdentity",3):{
+                    var table=this.WrittenTable(arguments);
+                    return new NativeProcedureExplicitNumbers(table.Schema,table.Name,this.ConstantOf(arguments[2].Expression) is bool allow?allow:throw Unexpected(arguments[2]));
+                }
                 case ("UpdateWhere",>=4):return this.Update(arguments);
                 case ("DeleteWhere",3):{
                     var table=this.WrittenTable(arguments);

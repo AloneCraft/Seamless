@@ -127,16 +127,71 @@ public sealed class CrossProductAnswers(ITestOutputHelper output){
         var tables=CrossProductFiles.Tables();
         await using var original=await CrossProductServer.CreateAsync(tables,[source.Sql]);
         Assert.Null(Assert.Single(await original.AskAsync(source)).Answer.Error);
-        var catalog=await new SqlServerCatalogReader(original.ConnectionString).ReadForTransferAsync();
-        var generated=CSharpDatabaseGenerator.GenerateManagedImport(catalog with{Name=CrossProductFiles.DatabaseName},new ViewImportOptions(new SqlServerViewTranslator()){PreserveDuplicateRows=true});
-        var problems=new List<string>();
-        var restored=Restore(generated.Files.Select(static file=>(Path.GetFileName(file.RelativePath),file.Content)),tables,[],[source.Name],problems);
-        Assert.Empty(problems);
-        await using var server=await CrossProductServer.CreateAsync(tables,restored.Select(static item=>item.Sql));
+        await using var server=await CrossProductServer.CreateAsync(tables,(await ReturnAsync(original,tables,[source])).Select(static item=>item.Sql));
         var answer=Assert.Single(await server.AskAsync(source)).Answer;
         Assert.Equal("manyRows",answer.Error?.Kind);
         // 4番目の列が Stock。
         Assert.Equal(tables.Single(static table=>table.Name=="Work").Rows.Select(static row=>row[3]),answer.Tables!["Work"].Select(static row=>row[3]));
+    }
+
+    /// <summary>本物の表への SET IDENTITY_INSERT を、C# を通して T-SQL へ戻しても、番号とエラーが同じになること。</summary>
+    /// <remarks>番号の列を持つ表は、ほかの製品の試験も使う共通の表に無い。番号の続きは DB に残るので、手続きごとに別の表を使う。</remarks>
+    [SqlServerFact,Trait("Category","LiveSqlServer")]
+    public async Task TableNumbersAreTheSameAfterReturning(){
+        CrossTable[] tables=[..CrossProductFiles.Tables(),..new[]{"Numbered","Wrong","First","Second"}.Select(static name=>
+            new CrossTable(name,["Id"],[new("Id","int","int IDENTITY(10,5)"),new("V","int","int")],[]))];
+        CrossSource[] sources=[
+            new("WriteNumbers","","procedure","",
+                """
+                CREATE PROCEDURE dbo.WriteNumbers AS
+                BEGIN
+                    SET NOCOUNT ON;
+                    DECLARE @a int,@b int,@c int;
+                    SET IDENTITY_INSERT dbo.Numbered ON;
+                    INSERT dbo.Numbered(Id,V) VALUES(3,1);
+                    SET @a=SCOPE_IDENTITY();
+                    SET IDENTITY_INSERT dbo.Numbered OFF;
+                    INSERT dbo.Numbered(V) VALUES(2);
+                    SET @b=SCOPE_IDENTITY();
+                    SET IDENTITY_INSERT Numbered ON;
+                    INSERT dbo.Numbered(Id,V) SELECT Id+100,Id FROM dbo.Orders WHERE Id<3;
+                    SET @c=@@IDENTITY;
+                    SET IDENTITY_INSERT dbo.Numbered OFF;
+                    INSERT dbo.Numbered(V) VALUES(5);
+                    SELECT @a AS A,@b AS B,@c AS C,Id,V FROM dbo.Numbered;
+                END
+                """,false,null,[[]]),
+            new("WriteWrongNumbers","","procedure","",
+                """
+                CREATE PROCEDURE dbo.WriteWrongNumbers AS
+                BEGIN
+                    SET NOCOUNT ON;
+                    DECLARE @a int,@b int;
+                    BEGIN TRY INSERT dbo.Wrong(Id,V) VALUES(3,1); END TRY BEGIN CATCH SET @a=ERROR_NUMBER(); END CATCH
+                    SET IDENTITY_INSERT dbo.Wrong ON;
+                    BEGIN TRY INSERT dbo.Wrong(V) VALUES(1); END TRY BEGIN CATCH SET @b=ERROR_NUMBER(); END CATCH
+                    SET IDENTITY_INSERT dbo.Wrong OFF;
+                    SELECT @a AS A,@b AS B,(SELECT COUNT(*) FROM dbo.Wrong) AS N;
+                END
+                """,false,null,[[]]),
+            new("AllowTwoTables","","procedure","",
+                "CREATE PROCEDURE dbo.AllowTwoTables AS BEGIN SET NOCOUNT ON; SET IDENTITY_INSERT dbo.First ON; SET IDENTITY_INSERT dbo.Second ON; END",false,null,[[]])];
+        await using var original=await CrossProductServer.CreateAsync(tables,sources.Select(static source=>source.Sql));
+        await using var server=await CrossProductServer.CreateAsync(tables,(await ReturnAsync(original,tables,sources)).Select(static item=>item.Sql));
+        foreach(var source in sources){
+            var expected=Assert.Single(await original.AskAsync(source)).Answer;
+            output.WriteLine($"{source.Name}|{expected.Error?.Kind}|{string.Join(" ",expected.Results?.SelectMany(static result=>result.Rows).Select(static row=>string.Join(",",row))??[])}");
+            Assert.Null(CrossProductFiles.Difference(expected,Assert.Single(await server.AskAsync(source)).Answer));
+        }
+    }
+
+    private static async Task<(string Name,string Sql)[]> ReturnAsync(CrossProductServer original,CrossTable[] tables,CrossSource[] procedures){
+        var catalog=await new SqlServerCatalogReader(original.ConnectionString).ReadForTransferAsync();
+        var generated=CSharpDatabaseGenerator.GenerateManagedImport(catalog with{Name=CrossProductFiles.DatabaseName},new ViewImportOptions(new SqlServerViewTranslator()){PreserveDuplicateRows=true});
+        var problems=new List<string>();
+        var restored=Restore(generated.Files.Select(static file=>(Path.GetFileName(file.RelativePath),file.Content)),tables,[],procedures.Select(static source=>source.Name),problems);
+        Assert.Empty(problems);
+        return restored;
     }
 
     private static (string Name,string Sql)[] Restore(IEnumerable<(string Path,string Content)> files,CrossTable[] tables,IEnumerable<string> views,IEnumerable<string> routines,List<string> problems){
