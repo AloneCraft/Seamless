@@ -86,6 +86,8 @@ public sealed class TranslationCatalog{
     internal string? TemporaryCollation{get;init;}
     /// <summary>表の形の引数と表変数に使う、表の型。</summary>
     internal IReadOnlyList<Rdbms.SqlTableTypeDefinition> TableTypes{get;init;}=[];
+    /// <summary>表の型ごとに作った、行の型の名前。手続きを置くクラスの中で、1つの表の型に1つだけ作る。</summary>
+    internal Dictionary<(string Schema,string Name),string> TypeRows{get;}=[];
     /// <summary>手続きを置くクラスの中で、もう使っている名前。行の型の名前は、これを避けて付ける。</summary>
     internal HashSet<string> ProcedureMembers{get;init;}=[];
     /// <summary>スキーマを書かない名前を探すときのスキーマ。</summary>
