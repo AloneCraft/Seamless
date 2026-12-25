@@ -571,11 +571,25 @@ internal sealed class MySqlSyntax{
     }
 
     // ---- 問い合わせ ----
+    // ここから問い合わせが続くか。((SELECT …)+1) や ((SELECT …) t JOIN …) は、問い合わせで始まっても、全体は問い合わせではない。
     private bool StartsQuery(){
-        var ahead=0;
-        while(IsSymbol(this.Ahead(ahead),"(")){ahead++;}
-        return Is(this.Ahead(ahead),"SELECT")||Is(this.Ahead(ahead),"WITH");
+        var first=this.position;
+        while(first<this.tokens.Count&&IsSymbol(this.tokens[first],"(")){first++;}
+        if(first>=this.tokens.Count||!Is(this.tokens[first],"SELECT")&&!Is(this.tokens[first],"WITH")){return false;}
+        // 始めに並ぶかっこが閉じるたびに、後ろが問い合わせの続きかを見る。
+        var opened=first-this.position;
+        var depth=opened;
+        for(var index=first;opened>0&&index<this.tokens.Count;index++){
+            if(IsSymbol(this.tokens[index],"(")){depth++;}
+            else if(IsSymbol(this.tokens[index],")")&&--depth<opened){
+                opened=depth;
+                if(index+1<this.tokens.Count&&this.tokens[index+1] is var next&&next.Kind!=TokenKind.End&&!IsSymbol(next,")")&&!IsSymbol(next,";")
+                    &&!queryEnds.Any(word=>Is(next,word))){return false;}
+            }
+        }
+        return true;
     }
+    private static readonly string[] queryEnds=["UNION","EXCEPT","INTERSECT","ORDER","LIMIT","INTO","FOR","LOCK","ON"];
     private MySqlQuery QueryExpression(){
         var tables=new List<MySqlCommonTable>();
         if(this.Take("WITH")){

@@ -348,8 +348,12 @@ internal sealed partial class MySqlReader{
     }
     private MySqlValue Routine(MySqlCall call){
         if(call.Schema is not null&&!call.Schema.Equals(context.Database,StringComparison.OrdinalIgnoreCase)||context.Routine(call.Name) is not{IsFunction:true,Returns:{} returns} routine){throw Refuse($"関数 {call.Schema}{(call.Schema is null?"":".")}{call.Name} が見つかりません。");}
-        if(this.viewing){throw Refuse($"取り込んだ関数 {routine.Name} を、ビューから呼び出せません。");}
         if(routine.Parameters.Length!=call.Arguments.Length){throw Refuse($"関数 {routine.Name} の引数の数が違います。");}
+        if(this.viewing&&routine.Parameters.Any(static parameter=>parameter.Type.Name is "date" or "bit")){throw Refuse($"関数 {routine.Name} に date か bit の引数があります。ビューからの呼び出しは、まだ変換できません。");}
+        if(routine.Reads){
+            this.Reads=true;
+            if(this.scope is not null){this.scope.Lookups++;}
+        }
         var arguments=call.Arguments.Select((argument,index)=>this.Stored(this.Translate(argument),routine.Parameters[index].Type,strict:true,$"関数 {routine.Name} の引数 {routine.Parameters[index].Name}",out var check)
             is var sql&&!check?sql:throw Refuse($"関数 {routine.Name} の引数 {routine.Parameters[index].Name} へ、長さを超えうる文字を渡しています。"));
         return Shape(returns) with{Sql=$"[dbo].{Quote(routine.Name)}({string.Join(",",arguments)})"};
@@ -359,6 +363,7 @@ internal sealed partial class MySqlReader{
     private MySqlValue Aggregate(MySqlCall call){
         var scope=this.scope??throw Refuse($"ここでは集計の {call.Name} を使えません。");
         if(call.Arguments.Length!=1){throw Refuse($"{call.Name} の引数を2つ以上書く形は変換できません。");}
+        scope.Aggregated=true;
         scope.Aggregates++;
         MySqlValue value;
         try{value=this.Number(call.Arguments[0]);}

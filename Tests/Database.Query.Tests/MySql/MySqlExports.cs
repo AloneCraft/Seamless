@@ -105,7 +105,7 @@ public sealed class MySqlExports(ITestOutputHelper output){
             var rows=source(generated.Tables);
             // 取り込み元の接続が開いたままだと、試験の後で DB を消せない。
             try{_=GeneratedDatabaseLoader.Load(this.Database,generated.Tables,rows);}finally{(rows as IDisposable)?.Dispose();}
-            this.Catalog=SeamlessCatalogReader.Read(type);
+            this.Catalog=SeamlessCatalogReader.Read(this.Database);
         }
         public void Dispose(){
             this.Database.Dispose();
