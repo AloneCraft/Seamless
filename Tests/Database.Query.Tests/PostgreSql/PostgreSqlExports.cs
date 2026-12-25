@@ -192,6 +192,7 @@ public sealed class PostgreSqlExports(ITestOutputHelper output){
                 up bigint CONSTRAINT "to up" REFERENCES app.up ON DELETE SET NULL);
             INSERT INTO app.down(code,up) VALUES('a ',20),(NULL,NULL);
             CREATE TABLE app.tickets(id integer PRIMARY KEY,n integer NOT NULL DEFAULT nextval('app.numbers'));
+            CREATE TABLE app.moments(id integer PRIMARY KEY,d date DEFAULT '2024-02-29',t time DEFAULT '23:59:59.999999',s time(0) DEFAULT '01:02:03',ts timestamp DEFAULT '2026-01-02 03:04:05',ts3 timestamp(3) DEFAULT '0001-01-01 00:00:00.123');
             CREATE TABLE app.unused(id smallint GENERATED ALWAYS AS IDENTITY (START WITH 7) PRIMARY KEY);
             CREATE TABLE "O'Brien ""x"""."it's ""\ here"("a ""b"" 'c' \" integer PRIMARY KEY,"日本 語" text);
             INSERT INTO "O'Brien ""x"""."it's ""\ here" VALUES(1,'x');
@@ -215,6 +216,8 @@ public sealed class PostgreSqlExports(ITestOutputHelper output){
                 COPY (SELECT (SELECT max(id) FROM app.up),(SELECT min(id) FROM app.down),(SELECT max(id) FROM app.unused),(SELECT n FROM app.tickets),nextval('app.numbers'),nextval('app.fresh')) TO STDOUT;
                 """;
             Assert.Equal("25\t-5\t7\t10\t13\t1\n",await target.Run(next));
+            const string moments="INSERT INTO app.moments(id) VALUES(1);COPY app.moments TO STDOUT;";
+            Assert.Equal("1\t2024-02-29\t23:59:59.999999\t01:02:03\t2026-01-02 03:04:05\t0001-01-01 00:00:00.123\n",await target.Run(moments));
         });
         Assert.Equal("30\t-5\t7\t10\t1\n",await origin.Run("COPY (SELECT nextval(pg_get_serial_sequence('app.up','id')),nextval(pg_get_serial_sequence('app.down','id')),nextval(pg_get_serial_sequence('app.unused','id')),nextval('app.numbers'),nextval('app.fresh')) TO STDOUT;"));
 
