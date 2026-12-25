@@ -20,7 +20,7 @@ public sealed class MySqlCatalogs(ITestOutputHelper output){
         """,
         """
         CREATE TABLE defaults(id bigint unsigned AUTO_INCREMENT PRIMARY KEY,i int DEFAULT 3,minus bigint DEFAULT -4,n decimal(9,2) DEFAULT 1.5,yes bit(1) DEFAULT b'1',txt varchar(20) COLLATE utf8mb4_0900_bin DEFAULT 'it''s a \\ b',
-            nothing int DEFAULT NULL,z int(5) unsigned zerofill DEFAULT 7,u bigint unsigned DEFAULT 18446744073709551615,f double DEFAULT 0.1,made datetime DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+            nothing int DEFAULT NULL,z int(5) unsigned zerofill DEFAULT 7,u bigint unsigned DEFAULT 18446744073709551615,mark varchar(10) COLLATE utf8mb4_0900_bin DEFAULT '?😀日本',f double DEFAULT 0.1,made datetime DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
             word varchar(5) COLLATE utf8mb4_0900_bin DEFAULT (upper('a')),hidden int INVISIBLE,day date DEFAULT '2024-01-01')
         """,
         "INSERT INTO defaults(i) VALUES(1),(2)",
@@ -42,9 +42,9 @@ public sealed class MySqlCatalogs(ITestOutputHelper output){
         "CREATE TABLE computed(a int PRIMARY KEY,b int AS(a+1) STORED)",
         "CREATE TABLE old(a int) ENGINE=MyISAM",
         "CREATE TABLE orphan(id int PRIMARY KEY,a int,CONSTRAINT orphan_computed FOREIGN KEY(a) REFERENCES computed(a))",
-        "CREATE VIEW v AS SELECT 1 AS a",
-        "CREATE FUNCTION f() RETURNS int DETERMINISTIC RETURN 1",
-        "CREATE PROCEDURE p() SELECT 1",
+        "CREATE VIEW v AS SELECT '?😀日本' AS a",
+        "CREATE FUNCTION f() RETURNS int DETERMINISTIC RETURN CHAR_LENGTH('a\\\\''?😀')",
+        "CREATE PROCEDURE p() SELECT 1 a",
         "CREATE TRIGGER fires BEFORE INSERT ON fresh FOR EACH ROW SET @a=1",
         "CREATE EVENT late ON SCHEDULE AT '2037-01-01' DO SET @a=1"
     ];
@@ -69,7 +69,7 @@ public sealed class MySqlCatalogs(ITestOutputHelper output){
         Assert.Equal((true,1m,1m,(decimal?)2m),Identity(tables["defaults"].Columns[0]));
         Assert.Equal((true,1m,1m,(decimal?)null),Identity(tables["fresh"].Columns[0]));
         Assert.Equal((true,1m,1m,(decimal?)49m),Identity(tables["moved"].Columns[0]));
-        Assert.Equal(["i=(3)","minus=(-(4))","n=(1.50)","yes=(1)",@"txt=N'it''s a \ b'","z=(7)","u=(18446744073709551615)"],
+        Assert.Equal(["i=(3)","minus=(-(4))","n=(1.50)","yes=(1)",@"txt=N'it''s a \ b'","z=(7)","u=(18446744073709551615)","mark=N'?😀日本'"],
             tables["defaults"].Columns.Where(static column=>column.DefaultDefinition is not null).Select(static column=>column.Name+"="+column.DefaultDefinition));
 
         // 制約と索引
@@ -83,10 +83,16 @@ public sealed class MySqlCatalogs(ITestOutputHelper output){
         Assert.Equal(["child_c parent c>c NO_ACTION NO_ACTION","child_parent parent b>b,a>a CASCADE SET_NULL","child_up child up>id NO_ACTION NO_ACTION"],tables["child"].ForeignKeys.Select(static key=>
             $"{key.Name} {key.ReferencedTable} {string.Join(",",key.Columns.Select(static pair=>pair.Column+">"+pair.ReferencedColumn))} {key.DeleteAction} {key.UpdateAction}"));
 
+        var (kept,routines)=(catalog.Schemas[0].Views,catalog.Schemas[0].Routines);
+        Assert.Equal("child_positive [c]>0",string.Join("|",tables["child"].CheckConstraints.Select(static check=>check.Name+" "+check.Definition)));
+        Assert.Contains("SELECT N'?😀日本' ",Assert.Single(kept).Definition,StringComparison.Ordinal);
+        Assert.Equal(["f","p"],routines.Select(static routine=>routine.Name));
+        Assert.Contains(@"N'a\''?😀'",routines[0].Definition,StringComparison.Ordinal);
+
         // 取り込まない物と、動きの変わる物には、必ず理由がある。
-        Assert.Equal(["CHAR_SPACES all types","CONSTRAINT child_note","CONSTRAINT child_positive","CONSTRAINT orphan_computed","DEFAULT defaults","DEFAULT defaults","DEFAULT defaults","DEFAULT defaults","INDEX PRIMARY",
-            "INDEX parent_expression","INDEX parent_note","INDEX parent_start","INDEX parent_words","INVISIBLE defaults","OBJECT f","OBJECT fires","OBJECT late","OBJECT p","OBJECT v","ON_UPDATE defaults","PARTITIONS parted",
-            "TABLE bad_types","TABLE computed","TABLE old","TEXT_ORDER all types","TEXT_ORDER texts","TEXT_ORDER texts","TEXT_ORDER texts","WIDER all types","WIDER defaults"],
+        Assert.Equal(["CHAR_SPACES all types","CONSTRAINT child_note","CONSTRAINT orphan_computed","DEFAULT defaults","DEFAULT defaults","DEFAULT defaults","DEFAULT defaults","INDEX PRIMARY",
+            "INDEX parent_expression","INDEX parent_note","INDEX parent_start","INDEX parent_words","INVISIBLE defaults","OBJECT fires","OBJECT late","ON_UPDATE defaults","PARTITIONS parted",
+            "TABLE bad_types","TABLE computed","TABLE old","TEXT_LENGTH f","TEXT_ORDER all types","TEXT_ORDER texts","TEXT_ORDER texts","TEXT_ORDER texts","WIDER all types","WIDER defaults"],
             catalog.ImportIssues.Select(static issue=>issue.Code["MYSQL_".Length..]+" "+issue.Name).Order(StringComparer.Ordinal));
         var refused=catalog.ImportIssues.Single(static issue=>issue.Name=="bad_types").Difference;
         foreach(var column in "abcdefghij"){Assert.Contains($"列 {column} ",refused,StringComparison.Ordinal);}
