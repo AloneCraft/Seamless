@@ -71,6 +71,9 @@ SQL Server を使う試験は、使った版と本体の照合順序を結果に
 | `ReturnedSqlGivesTheSameAnswers` | 要る | C# から戻した T-SQL が、書く手続きも含めて答えと同じ |
 | `TableNumbersAreTheSameAfterReturning` | 要る | 本物の表への `SET IDENTITY_INSERT` が、T-SQL へ戻しても同じ番号とエラーになる |
 | `DeletesFromJoinsAreTheSameAfterReturning` | 要る | `DELETE … FROM` と、`WITH` の名前から消す `DELETE` が、T-SQL へ戻しても同じ行を1回だけ消す |
+| `JoinedWorkRowsAreTheSameAfterReturning` | 要る | 一時表と表変数の行を、ほかの表と結び付けて直す文と消す文が、T-SQL へ戻しても同じ行とエラーになる |
+| `WorkMergesAreTheSameAfterReturning` | 要る | 一時表と表変数へ書く `MERGE` が、T-SQL へ戻しても同じ行とエラーになる |
+| `WorkTruncatesAreTheSameAfterReturning` | 要る | 一時表の `TRUNCATE TABLE` が、T-SQL へ戻しても同じ行と番号になる |
 | `NamedWorkColumnsAreTheSameAfterReturning` | 要る | 空白などのある列名の一時表と表変数が、T-SQL へ戻しても同じ列の名前と同じ行になる |
 | `SteppedFunctionsAreTheSameAfterReturning` | 要る | 途中で値を返すか、くり返しのあるスカラー関数が、C# でも、T-SQL へ戻しても、同じ値とエラーになる |
 | `TimesAreTheSameAfterReturning` | 要る | 文字から `time` への変換と、桁の違う `time` どうしの変換が、T-SQL へ戻しても同じ丸め方とエラーになる。書式の番号を付けた変換は、理由を出して断る |

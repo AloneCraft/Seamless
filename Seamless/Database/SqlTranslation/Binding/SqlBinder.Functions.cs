@@ -646,9 +646,9 @@ internal sealed partial class SqlBinder{
         if(!SqlTypeRules.IsNull(source)&&!CanConvert(source,target)){
             throw Unsupported(at,"SQLT110",$"{source} から {target} への変換");
         }
-        if(target.Name=="time"&&SqlTypeRules.IsString(source)&&style is not(0 or -1)){
-            // 日付の付いた文字は、番号によって答えとエラーが変わる。
-            throw Unsupported(at,"SQLT110",$"書式の番号 {style} を付けた、文字から {target} への変換。番号を外すか、先に datetime2 へ変換してください");
+        if(target.Name=="time"&&SqlTypeRules.IsString(source)&&style!=-1&&!ConversionFunctions.IsTimeStyle(style)){
+            // 130 と 131 はイスラム暦の日付を読む。ほかの番号は、本物でもエラー 9809 になる。
+            throw Unsupported(at,"SQLT110",$"書式の番号 {style} を付けた、文字から {target} への変換");
         }
         if(source.Name=="uniqueidentifier"&&SqlTypeRules.IsString(target)&&target.Length is >=0 and <36){
             throw Unsupported(at,"SQLT110",$"36文字より短い {target} への uniqueidentifier の変換(本物ではエラー 8170・8115)");

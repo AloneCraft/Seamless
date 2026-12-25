@@ -128,6 +128,7 @@ internal sealed partial class SqlServerWriter{
             case NativeProcedureWorkTable table:return this.WorkTableText(table,null);
             case NativeProcedureNumberedWorkTable numbered:return this.WorkTableText(numbered.Table,numbered);
             case NativeProcedureTypedWorkTable typed:return $"DECLARE {this.Relation("",typed.Name)} {typed.Type.SqlName}";
+            case NativeProcedureTruncate truncate:return "TRUNCATE TABLE "+this.Relation(truncate.Schema,truncate.Table);
             case NativeProcedureExplicitNumbers numbers:return $"SET IDENTITY_INSERT {this.Relation(numbers.Schema,numbers.Table)} {(numbers.Allow?"ON":"OFF")}";
             case NativeProcedureDeclare declaration:return $"DECLARE @{declaration.Name} {declaration.SqlType}";
             case NativeScalarSet assignment:return $"SET @{assignment.Name}={this.Expression(assignment.Value)}";

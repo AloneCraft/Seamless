@@ -444,6 +444,10 @@ internal sealed partial class ProcedureTranslator{
             case SetIdentityInsertStatement setting:
                 this.ExplicitNumbers(setting,position);
                 return false;
+            case TruncateTableStatement{TableName.BaseIdentifier.Value:['#',..] name,PartitionRanges.Count:0} truncate:
+                // 行数の知らせは出ない。
+                this.Line($"{Window}.Complete({this.FindWork(name,truncate).Local}.Truncate());");
+                return false;
             case SelectStatement select:
                 this.Named(select,()=>this.Select(select,position));
                 return false;
@@ -518,7 +522,7 @@ internal sealed partial class ProcedureTranslator{
         SetTransactionIsolationLevelStatement=>"取引の分離レベルの指定は、まだ変換できません。",
         ExecuteAsStatement or RevertStatement=>"実行する利用者の切り替えは変換できません。",
         UpdateStatisticsStatement=>"統計情報の更新は SeamlessDB に無い処理です。",
-        TruncateTableStatement=>"TRUNCATE TABLE は、まだ変換できません。",
+        TruncateTableStatement=>"一時表のほかの表の TRUNCATE TABLE と、パーティションを選ぶ TRUNCATE TABLE は、まだ変換できません。",
         _=>$"この文 ({statement.GetType().Name.Replace("Statement","",StringComparison.Ordinal)}) は変換できません。"
     };
 
@@ -957,7 +961,7 @@ internal sealed partial class ProcedureTranslator{
         var joined=new Dictionary<ScalarExpression,ScalarExpression>(ReferenceEqualityComparer.Instance);
         if(this.NeedsRewrite(update)){
             if(update.OutputIntoClause is{} into){throw Unsupported(into,"FROM や WITH を使う UPDATE の OUTPUT は、まだ変換できません。");}
-            var (table,items,where)=new UpdateFromRewriter(this.catalog,this.database,this.binder.NamedDefinition,this.WorkKey).Rewrite(update);
+            var (table,items,where)=this.Rewriter().Rewrite(update);
             update=new(){Target=table,WhereClause=where};
             foreach(var (column,value,original) in items){
                 update.SetClauses.Add(new AssignmentSetClause{Column=column,AssignmentKind=AssignmentKind.Equals,NewValue=value});
@@ -1081,7 +1085,7 @@ internal sealed partial class ProcedureTranslator{
         if(IsWorkTable(UpdatedTable(delete.Target,delete.FromClause))){return this.DeleteWork(delete);}
         var (written,where)=(delete.Target,delete.WhereClause);
         if(this.NeedsRewrite(delete)){
-            var rewritten=new UpdateFromRewriter(this.catalog,this.database,this.binder.NamedDefinition,this.WorkKey).Rewrite(delete);
+            var rewritten=this.Rewriter().Rewrite(delete);
             (written,where)=(rewritten.Target,rewritten.Where);
         }
         var (relation,target)=this.WriteTarget(written);

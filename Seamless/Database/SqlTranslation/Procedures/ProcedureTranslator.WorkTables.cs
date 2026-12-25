@@ -307,13 +307,16 @@ internal sealed partial class ProcedureTranslator{
         public override void ExplicitVisit(ScalarSubquery node){}
         public override void Visit(TableReferenceWithAlias node){if(Same(node.Alias?.Value,name)){this.Table=node;}}
     }
-    // FROM に、書く表だけがあるか。
-    private static TableReference OnlyTarget(TableReference target,FromClause? from,string statement){
-        var written=UpdatedTable(target,from);
-        if(from is null){return written;}
-        if(from.TableReferences is [var only]&&Same(WorkName(only),WorkName(written)!)){return only;}
-        throw Unsupported(from,$"表の変数や一時表の行を、FROM でほかの表と結び付けて {statement} する形は、まだ変換できません。");
+    // FROM に書く表だけがあれば、その表と元の条件。ほかの表があれば、書く表だけの文に書き直す。
+    private (TableReference Target,WhereClause? Where,IReadOnlyList<(ColumnReferenceExpression Column,ScalarExpression Value,ScalarExpression Original)>? Values) WorkWrite(UpdateDeleteSpecificationBase write){
+        var written=UpdatedTable(write.Target,write.FromClause);
+        if(write.FromClause is not{TableReferences:var tables}){return(written,write.WhereClause,null);}
+        if(tables is [var only]&&Same(WorkName(only),WorkName(written)!)){return(only,write.WhereClause,null);}
+        var result=this.Rewriter().Rewrite(write);
+        return(result.Target,result.Where,result.Values);
     }
+    private UpdateFromRewriter Rewriter()=>new(this.catalog,this.database,this.binder.NamedDefinition,this.WorkKey,
+        reference=>WorkName(reference) is{} name?this.FindWork(name,reference).Relation:null);
     private void WriteWorkTable(TableReference written,Func<string> translate){
         const string functions="global::Seamless.Database.SqlServer.Functions.SystemFunctions";
         var (count,transaction)=(this.state["@@TRANCOUNT"],this.state["XACT_STATE"]);
@@ -364,6 +367,7 @@ internal sealed partial class ProcedureTranslator{
     private sealed class NumberedWrites(string name):TSqlFragmentVisitor{
         internal List<int> Found{get;}=[];
         public override void Visit(InsertSpecification node){if(Same(WorkName(node.Target),name)){this.Found.Add(node.StartOffset);}}
+        public override void Visit(MergeSpecification node){if(Same(WorkName(node.Target),name)&&node.ActionClauses.Any(static clause=>clause.Action is InsertMergeAction)){this.Found.Add(node.StartOffset);}}
     }
     private sealed class Before<T>(int offset):TSqlFragmentVisitor where T:TSqlFragment{
         private bool found;
@@ -463,41 +467,41 @@ internal sealed partial class ProcedureTranslator{
         public override void Visit(FunctionCall node)=>this.found|=node.CallTarget is not null;
         public override void Visit(SchemaObjectFunctionTableReference node)=>this.found=true;
     }
-    private static void CheckOwnRows(TSqlFragment? part,string statement){
-        if(part is not null&&ReadsTables.In(part)){
-            throw Unsupported(part,$"表の変数や一時表を {statement} するとき、条件や値でほかの表や関数を読む形は、まだ変換できません。先に INSERT で表の変数へ入れておけば変換できます。");
-        }
-    }
     private string UpdateWork(UpdateSpecification update){
         if(update.OutputIntoClause is{} into){throw Unsupported(into,"表の変数や一時表の UPDATE の OUTPUT は、まだ変換できません。");}
-        var target=OnlyTarget(update.Target,update.FromClause,"UPDATE");
+        var (target,where,joined)=this.WorkWrite(update);
         var work=this.FindWork(WorkName(target)!,update);
         this.CheckRecursion(update);
-        CheckOwnRows(update.WhereClause,"UPDATE");
         var columns=new List<CatalogColumn>();
         var values=new List<ScalarExpression>();
         foreach(var clause in update.SetClauses){
             if(clause is not AssignmentSetClause{Column:{} column,Variable:null} assignment){throw Unsupported(clause,"表の変数や一時表の UPDATE の中で、変数へ代入する形は、まだ変換できません。");}
-            CheckOwnRows(assignment.NewValue,"UPDATE");
             var written=work.Columns.First(item=>item.Column==Column(work.Relation,column,clause));
             CheckWritable(written,clause);
             if(written.Number is not null){throw Unsupported(clause,$"番号を自動で付ける列 {written.Column.Name} は UPDATE で変えられません (本物ではエラー 8102)。");}
             if(columns.Contains(written.Column)){throw Unsupported(clause,"同じ列へ2回代入する UPDATE です。");}
             columns.Add(written.Column);
-            values.Add(assignment.NewValue is DefaultLiteral?written.Default??new NullLiteral():Compound(column,assignment.AssignmentKind,assignment.NewValue,clause));
+            values.Add(joined is not null?joined[values.Count].Value:assignment.NewValue is DefaultLiteral?written.Default??new NullLiteral():Compound(column,assignment.AssignmentKind,assignment.NewValue,clause));
         }
-        var bound=this.BindTarget(target,update.WhereClause,values);
-        for(var index=0;index<columns.Count;index++){bound.SelectItems[index]=bound.Items[index] with{Expression=this.Stored(bound.Items[index].Expression,columns[index],values[index])};}
+        var bound=this.BindTarget(target,where,values);
+        for(var index=0;index<columns.Count;index++){
+            var value=bound.Items[index].Expression;
+            if(joined is not null&&!ReferenceEquals(joined[index].Value,joined[index].Original)&&value is BoundScalarSubquery{Query:var rows}){
+                // 相手の行を読む値は、副問い合わせの中で列の型へ変換する。変換した後の値が同じなら、相手の行が2つ以上でもよい。
+                rows.SelectItems[0]=rows.Items[0] with{Expression=this.Stored(rows.Items[0].Expression,columns[index],joined[index].Original)};
+                value=new BoundScalarSubquery(rows,rows.Items[0].Expression.Type);
+            }else{value=this.Stored(value,columns[index],values[index]);}
+            bound.SelectItems[index]=bound.Items[index] with{Expression=value};
+        }
         var (row,predicate,codes)=this.emitter.TargetRow(bound,internalValues:true);
         return $"{work.Local}.UpdateWhere({row}=>{predicate},{row}=>{row} with{{{string.Join(",",columns.Select((column,index)=>
             $"{column.CSharpName}={(SqlTypeRules.IsNull(bound.Items[index].Expression.Type)?"null":codes[index])}"))}}})";
     }
     private string DeleteWork(DeleteSpecification delete){
-        var target=OnlyTarget(delete.Target,delete.FromClause,"DELETE");
+        var (target,where,_)=this.WorkWrite(delete);
         var work=this.FindWork(WorkName(target)!,delete);
         this.CheckRecursion(delete);
-        CheckOwnRows(delete.WhereClause,"DELETE");
-        var (row,predicate,_)=this.emitter.TargetRow(this.BindTarget(target,delete.WhereClause,[]));
+        var (row,predicate,_)=this.emitter.TargetRow(this.BindTarget(target,where,[]));
         return $"{work.Local}.DeleteWhere({row}=>{predicate})";
     }
 

@@ -255,11 +255,23 @@ public sealed class CrossProductAnswers(ITestOutputHelper output){
                     SELECT @a AS A,@b AS B,@c AS C;
                 END
                 """,false,null,[[]]),
+            new("StyledClocks","","procedure","",
+                """
+                CREATE PROCEDURE dbo.StyledClocks AS
+                BEGIN
+                    SET NOCOUNT ON;
+                    DECLARE @a time(3)=CONVERT(time(3),'29/02/2024 1:02:03.4567',103),@s varchar(40)='02/29/24 3PM';
+                    SELECT @a,CONVERT(time(0),@s,1),CONVERT(time,'2024/2/29 23:59',111),CONVERT(time,N'12:34:56:789',114);
+                    SELECT Id,CONVERT(time(0),Said,108) FROM dbo.Clocks WHERE Said NOT LIKE '%-%';
+                    BEGIN TRY SELECT CONVERT(time,@s,108); END TRY BEGIN CATCH SELECT ERROR_NUMBER(); END CATCH;
+                    BEGIN TRY SELECT CONVERT(time,@s,101); END TRY BEGIN CATCH SELECT ERROR_NUMBER(); END CATCH;
+                END
+                """,false,null,[[]]),
             ..new[]{"25:00","0PM","1:02:03.1234567891","2024-02-30 1:02","noon"}.Select(static (text,index)=>new CrossSource("MissClock"+index.ToString(System.Globalization.CultureInfo.InvariantCulture),"","procedure","",
                 $"CREATE PROCEDURE dbo.MissClock{index.ToString(System.Globalization.CultureInfo.InvariantCulture)} AS BEGIN SET NOCOUNT ON; DECLARE @s nvarchar(40)=N'{text}'; SELECT CAST(@s AS time(3)) AS T; END",false,null,[[]]))]);
-        // 書式の番号によって、日付の付いた文字の答えとエラーが変わる。
-        await using var server=await CrossProductServer.CreateAsync(tables,["CREATE PROCEDURE dbo.StyledClock AS BEGIN SET NOCOUNT ON; SELECT CONVERT(time(0),Said,108) AS T FROM dbo.Clocks; END"]);
-        Assert.Contains("書式の番号 108 を付けた、文字から time",Assert.Single((await GenerateAsync(server)).Compatibility,static issue=>issue.Name=="StyledClock").Difference,StringComparison.Ordinal);
+        // イスラム暦の日付を読む番号は変換しない。
+        await using var server=await CrossProductServer.CreateAsync(tables,["CREATE PROCEDURE dbo.StyledClock AS BEGIN SET NOCOUNT ON; SELECT CONVERT(time(0),Said,130) AS T FROM dbo.Clocks; END"]);
+        Assert.Contains("書式の番号 130 を付けた、文字から time",Assert.Single((await GenerateAsync(server)).Compatibility,static issue=>issue.Name=="StyledClock").Difference,StringComparison.Ordinal);
     }
 
     /// <summary>ほかの表と結び付けて消す DELETE … FROM と、WITH の名前から消す DELETE を、C# を通して T-SQL へ戻しても、同じ行が1回だけ消えること。</summary>
@@ -366,6 +378,526 @@ public sealed class CrossProductAnswers(ITestOutputHelper output){
                 END
                 """,false,null,[[]])
         ]);
+
+    /// <summary>一時表と表変数の行を、ほかの表と結び付けて直す文と消す文を、C# を通して T-SQL へ戻しても、同じ行になること。</summary>
+    [SqlServerFact,Trait("Category","LiveSqlServer")]
+    public Task JoinedWorkRowsAreTheSameAfterReturning()=>this.CompareReturned(CrossProductFiles.Tables(),[],[
+            new("WorkJoined","","procedure","",
+                """
+                CREATE PROCEDURE dbo.WorkJoined AS
+                BEGIN
+                    SET NOCOUNT ON;
+                    CREATE TABLE #c(Id int NOT NULL PRIMARY KEY,Total decimal(9,2),City nvarchar(3) COLLATE DATABASE_DEFAULT NOT NULL DEFAULT N'-');
+                    INSERT #c(Id,Total) VALUES(1,1),(2,2),(3,3),(4,4),(90,90);
+                    UPDATE c SET Total=o.Total+c.Total,City=o.City FROM #c c JOIN dbo.Orders o ON o.Id=c.Id WHERE o.City IS NOT NULL;
+                    SELECT @@ROWCOUNT AS N;
+                    SELECT Id,Total,City FROM #c;
+                END
+                """,false,null,[[]]),
+            new("WorkJoinedNamed","","procedure","",
+                """
+                CREATE PROCEDURE dbo.WorkJoinedNamed AS
+                BEGIN
+                    SET NOCOUNT ON;
+                    CREATE TABLE #c(Id int NOT NULL PRIMARY KEY,Total decimal(9,2),City nvarchar(3) COLLATE DATABASE_DEFAULT NOT NULL DEFAULT N'-');
+                    INSERT #c(Id,Total) VALUES(1,1),(2,2),(3,3),(4,4),(90,90);
+                    UPDATE #c SET Total=o.Total*2 FROM dbo.Orders o WHERE o.Id=#c.Id AND #c.Total<3;
+                    SELECT @@ROWCOUNT AS N;
+                    SELECT Id,Total,City FROM #c;
+                END
+                """,false,null,[[]]),
+            new("WorkJoinedVariable","","procedure","",
+                """
+                CREATE PROCEDURE dbo.WorkJoinedVariable AS
+                BEGIN
+                    SET NOCOUNT ON;
+                    DECLARE @t TABLE(Id int NOT NULL PRIMARY KEY,N int NOT NULL);
+                    INSERT @t VALUES(1,10),(2,20),(3,30),(91,40);
+                    UPDATE t SET N+=c.Id FROM @t t JOIN dbo.Customers c ON c.Id=t.Id;
+                    SELECT @@ROWCOUNT AS N;
+                    SELECT Id,N FROM @t;
+                END
+                """,false,null,[[]]),
+            new("WorkJoinedPlain","","procedure","",
+                """
+                CREATE PROCEDURE dbo.WorkJoinedPlain AS
+                BEGIN
+                    SET NOCOUNT ON;
+                    DECLARE @t TABLE(Id int NOT NULL PRIMARY KEY,N int NOT NULL);
+                    INSERT @t VALUES(1,10),(2,20),(3,30),(91,40);
+                    UPDATE @t SET N=c.Id*3 FROM @t JOIN dbo.Customers c ON c.Id=[@t].Id;
+                    SELECT @@ROWCOUNT AS N;
+                    SELECT Id,N FROM @t;
+                END
+                """,false,null,[[]]),
+            new("WorkJoinedEach","","procedure","",
+                """
+                CREATE PROCEDURE dbo.WorkJoinedEach AS
+                BEGIN
+                    SET NOCOUNT ON;
+                    CREATE TABLE #c(Id int NOT NULL PRIMARY KEY,Total decimal(9,2),City nvarchar(3) COLLATE DATABASE_DEFAULT NOT NULL DEFAULT N'-');
+                    INSERT #c(Id,Total) VALUES(1,1),(2,2),(3,3),(4,4),(90,90);
+                    DECLARE @t TABLE(Id int NOT NULL PRIMARY KEY,N int NOT NULL);
+                    INSERT @t VALUES(1,10),(2,20),(3,30),(91,40);
+                    UPDATE c SET Total=t.N FROM #c c JOIN @t t ON t.Id=c.Id;
+                    SELECT @@ROWCOUNT AS N;
+                    SELECT Id,Total,City FROM #c;
+                    DELETE t FROM @t t JOIN #c c ON c.Id=t.Id AND c.Total>10;
+                    SELECT @@ROWCOUNT AS N;
+                    SELECT Id,N FROM @t;
+                END
+                """,false,null,[[]]),
+            new("WorkJoinedOptional","","procedure","",
+                """
+                CREATE PROCEDURE dbo.WorkJoinedOptional AS
+                BEGIN
+                    SET NOCOUNT ON;
+                    CREATE TABLE #c(Id int NOT NULL PRIMARY KEY,Total decimal(9,2),City nvarchar(3) COLLATE DATABASE_DEFAULT NOT NULL DEFAULT N'-');
+                    INSERT #c(Id,Total) VALUES(1,1),(2,2),(3,3),(4,4),(90,90);
+                    UPDATE c SET Total=o.Total FROM #c c LEFT JOIN dbo.Orders o ON o.Id=c.Id;
+                    SELECT @@ROWCOUNT AS N;
+                    SELECT Id,Total,City FROM #c;
+                END
+                """,false,null,[[]]),
+            new("WorkJoinedRequired","","procedure","",
+                """
+                CREATE PROCEDURE dbo.WorkJoinedRequired AS
+                BEGIN
+                    SET NOCOUNT ON;
+                    DECLARE @t TABLE(Id int NOT NULL PRIMARY KEY,N int NOT NULL);
+                    INSERT @t VALUES(1,10),(2,20),(3,30),(91,40);
+                    UPDATE t SET N=o.CustomerId FROM @t t LEFT JOIN dbo.Orders o ON o.Id=t.Id;
+                    SELECT @@ROWCOUNT AS N;
+                    SELECT Id,N FROM @t;
+                END
+                """,false,null,[[]]),
+            new("WorkJoinedLong","","procedure","",
+                """
+                CREATE PROCEDURE dbo.WorkJoinedLong AS
+                BEGIN
+                    SET NOCOUNT ON;
+                    CREATE TABLE #c(Id int NOT NULL PRIMARY KEY,Total decimal(9,2),City nvarchar(3) COLLATE DATABASE_DEFAULT NOT NULL DEFAULT N'-');
+                    INSERT #c(Id,Total) VALUES(1,1),(2,2),(3,3),(4,4),(90,90);
+                    UPDATE c SET City=REPLICATE(N'あ',c.Id+o.Id) FROM #c c JOIN dbo.Orders o ON o.Id=c.Id;
+                    SELECT @@ROWCOUNT AS N;
+                    SELECT Id,Total,City FROM #c;
+                END
+                """,false,null,[[]]),
+            new("WorkRepeated","","procedure","",
+                """
+                CREATE PROCEDURE dbo.WorkRepeated AS
+                BEGIN
+                    SET NOCOUNT ON;
+                    DECLARE @t TABLE(Id int NOT NULL PRIMARY KEY,N int NOT NULL);
+                    INSERT @t VALUES(1,10),(2,20),(3,30),(91,40);
+                    UPDATE t SET N=o.CustomerId FROM @t t JOIN dbo.Orders o ON o.CustomerId=t.Id;
+                    SELECT @@ROWCOUNT AS N;
+                    SELECT Id,N FROM @t;
+                END
+                """,false,null,[[]]),
+            new("WorkFollowing","","procedure","",
+                """
+                CREATE PROCEDURE dbo.WorkFollowing AS
+                BEGIN
+                    SET NOCOUNT ON;
+                    CREATE TABLE #v([Item ID] int,[Valid From] datetime2(7),[Valid To] datetime2(7) NULL);
+                    INSERT #v([Item ID],[Valid From]) VALUES(1,'2024-01-01'),(1,'2024-02-01'),(1,'2024-03-01'),(2,'2024-01-05');
+                    UPDATE v SET [Valid To]=COALESCE((SELECT MIN([Valid From]) FROM #v AS w WHERE w.[Item ID]=v.[Item ID] AND w.[Valid From]>v.[Valid From]),'99991231 23:59:59.9999999') FROM #v AS v;
+                    SELECT [Item ID],[Valid From],[Valid To] FROM #v ORDER BY [Item ID],[Valid From];
+                END
+                """,false,null,[[]]),
+            new("WorkReadsTables","","procedure","",
+                """
+                CREATE PROCEDURE dbo.WorkReadsTables AS
+                BEGIN
+                    SET NOCOUNT ON;
+                    CREATE TABLE #c(Id int NOT NULL PRIMARY KEY,Total decimal(9,2),City nvarchar(3) COLLATE DATABASE_DEFAULT NOT NULL DEFAULT N'-');
+                    INSERT #c(Id,Total) VALUES(1,1),(2,2),(3,3),(4,4),(90,90);
+                    DECLARE @t TABLE(Id int NOT NULL PRIMARY KEY,N int NOT NULL);
+                    INSERT @t VALUES(1,10),(2,20),(3,30),(91,40);
+                    UPDATE #c SET Total=(SELECT SUM(o.Total) FROM dbo.Orders o WHERE o.CustomerId=#c.Id) WHERE Id IN(SELECT CustomerId FROM dbo.Orders);
+                    SELECT @@ROWCOUNT AS N;
+                    SELECT Id,Total,City FROM #c;
+                    DELETE @t WHERE NOT EXISTS(SELECT 1 FROM dbo.Customers c WHERE c.Id=[@t].Id);
+                    SELECT @@ROWCOUNT AS N;
+                    SELECT Id,N FROM @t;
+                END
+                """,false,null,[[]]),
+            new("WorkDeleteMissing","","procedure","",
+                """
+                CREATE PROCEDURE dbo.WorkDeleteMissing AS
+                BEGIN
+                    SET NOCOUNT ON;
+                    CREATE TABLE #c(Id int NOT NULL PRIMARY KEY,Total decimal(9,2),City nvarchar(3) COLLATE DATABASE_DEFAULT NOT NULL DEFAULT N'-');
+                    INSERT #c(Id,Total) VALUES(1,1),(2,2),(3,3),(4,4),(90,90);
+                    DELETE c FROM #c c LEFT JOIN dbo.Orders o ON o.CustomerId=c.Id WHERE o.Id IS NULL;
+                    SELECT @@ROWCOUNT AS N;
+                    SELECT Id,Total,City FROM #c;
+                END
+                """,false,null,[[]]),
+            new("WorkDeleteTwice","","procedure","",
+                """
+                CREATE PROCEDURE dbo.WorkDeleteTwice AS
+                BEGIN
+                    SET NOCOUNT ON;
+                    CREATE TABLE #c(Id int NOT NULL PRIMARY KEY,Total decimal(9,2),City nvarchar(3) COLLATE DATABASE_DEFAULT NOT NULL DEFAULT N'-');
+                    INSERT #c(Id,Total) VALUES(1,1),(2,2),(3,3),(4,4),(90,90);
+                    DELETE FROM #c FROM #c AS c INNER JOIN dbo.Orders o ON o.CustomerId=c.Id;
+                    SELECT @@ROWCOUNT AS N;
+                    SELECT Id,Total,City FROM #c;
+                END
+                """,false,null,[[]]),
+            new("WorkJoinedUndone","","procedure","",
+                """
+                CREATE PROCEDURE dbo.WorkJoinedUndone AS
+                BEGIN
+                    SET NOCOUNT ON;
+                    CREATE TABLE #c(Id int NOT NULL PRIMARY KEY,Total decimal(9,2),City nvarchar(3) COLLATE DATABASE_DEFAULT NOT NULL DEFAULT N'-');
+                    INSERT #c(Id,Total) VALUES(1,1),(2,2),(3,3),(4,4),(90,90);
+                    DECLARE @t TABLE(Id int NOT NULL PRIMARY KEY,N int NOT NULL);
+                    INSERT @t VALUES(1,10),(2,20),(3,30),(91,40);
+                    BEGIN TRAN;
+                    UPDATE c SET Total=o.Total FROM #c c JOIN dbo.Orders o ON o.Id=c.Id;
+                    DELETE t FROM @t t JOIN dbo.Orders o ON o.Id=t.Id;
+                    ROLLBACK;
+                    SELECT Id,Total,City FROM #c;
+                    SELECT Id,N FROM @t;
+                END
+                """,false,null,[[]])
+        ]);
+
+    /// <summary>一時表と表変数へ書く MERGE を、C# を通して T-SQL へ戻しても、同じ行とエラーになること。</summary>
+    [SqlServerFact,Trait("Category","LiveSqlServer")]
+    public Task WorkMergesAreTheSameAfterReturning()=>this.CompareReturned(CrossProductFiles.Tables(),[],[
+            new("WorkMerged","","procedure","",
+                """
+                CREATE PROCEDURE dbo.WorkMerged AS
+                BEGIN
+                    SET NOCOUNT ON;
+                    CREATE TABLE #c(Id int NOT NULL PRIMARY KEY,Total decimal(9,2) NOT NULL CHECK(Total<1000),City nvarchar(3) COLLATE DATABASE_DEFAULT NULL DEFAULT N'-');
+                    INSERT #c(Id,Total) VALUES(1,1),(2,2),(90,90),(91,91);
+                    MERGE #c AS c USING dbo.Orders AS o ON o.Id=c.Id
+                    WHEN MATCHED AND o.City IS NULL THEN DELETE
+                    WHEN MATCHED THEN UPDATE SET Total+=o.Total,City=o.City
+                    WHEN NOT MATCHED THEN INSERT(Id,Total) VALUES(o.Id,o.Total)
+                    WHEN NOT MATCHED BY SOURCE AND c.Id>90 THEN DELETE
+                    WHEN NOT MATCHED BY SOURCE THEN UPDATE SET City=DEFAULT,Total=c.Total/2;
+                    SELECT @@ROWCOUNT AS N;
+                    SELECT Id,Total,City FROM #c ORDER BY Id;
+                END
+                """,false,null,[[]]),
+            new("WorkMergedVariable","","procedure","",
+                """
+                CREATE PROCEDURE dbo.WorkMergedVariable AS
+                BEGIN
+                    SET NOCOUNT ON;
+                    DECLARE @t TABLE(Id int NOT NULL,N int NULL);
+                    INSERT @t VALUES(1,10),(1,10),(2,20),(91,40);
+                    MERGE @t AS t USING(SELECT CustomerId,COUNT(*) AS C FROM dbo.Orders GROUP BY CustomerId) AS s ON s.CustomerId=t.Id
+                    WHEN MATCHED THEN UPDATE SET N=t.N*s.C
+                    WHEN NOT MATCHED BY TARGET THEN INSERT VALUES(s.CustomerId,NULL)
+                    WHEN NOT MATCHED BY SOURCE THEN DELETE;
+                    SELECT @@ROWCOUNT AS N;
+                    SELECT Id,N FROM @t ORDER BY Id,N;
+                END
+                """,false,null,[[]]),
+            new("WorkMergedPlain","","procedure","",
+                """
+                CREATE PROCEDURE dbo.WorkMergedPlain AS
+                BEGIN
+                    SET NOCOUNT ON;
+                    DECLARE @t TABLE(Id int NOT NULL,N int NULL);
+                    INSERT @t VALUES(1,10),(1,10),(2,20),(91,40);
+                    MERGE @t USING dbo.Customers AS s ON [@t].Id=s.Id WHEN MATCHED THEN UPDATE SET N+=s.Id;
+                    SELECT @@ROWCOUNT AS N;
+                    SELECT Id,N FROM @t ORDER BY Id,N;
+                    CREATE TABLE #c(Id int NOT NULL PRIMARY KEY,Total decimal(9,2) NOT NULL CHECK(Total<1000),City nvarchar(3) COLLATE DATABASE_DEFAULT NULL DEFAULT N'-');
+                    INSERT #c(Id,Total) VALUES(1,1),(2,2),(90,90),(91,91);
+                    MERGE INTO #c USING @t AS s ON #c.Id=s.Id AND s.Id>1 WHEN MATCHED THEN UPDATE SET Total-=s.N;
+                    SELECT @@ROWCOUNT AS N;
+                    SELECT Id,Total,City FROM #c ORDER BY Id;
+                END
+                """,false,null,[[]]),
+            new("WorkMergedItself","","procedure","",
+                """
+                CREATE PROCEDURE dbo.WorkMergedItself AS
+                BEGIN
+                    SET NOCOUNT ON;
+                    DECLARE @t TABLE(Id int NOT NULL,N int NULL);
+                    INSERT @t VALUES(1,10),(1,10),(2,20),(91,40);
+                    MERGE @t AS t USING(SELECT DISTINCT Id,N FROM @t) AS s ON t.Id=s.Id+1 WHEN MATCHED THEN DELETE WHEN NOT MATCHED THEN INSERT(N,Id) VALUES(s.Id,s.N);
+                    SELECT @@ROWCOUNT AS N;
+                    SELECT Id,N FROM @t ORDER BY Id,N;
+                END
+                """,false,null,[[]]),
+            new("WorkMergedSwap","","procedure","",
+                """
+                CREATE PROCEDURE dbo.WorkMergedSwap AS
+                BEGIN
+                    SET NOCOUNT ON;
+                    CREATE TABLE #c(Id int NOT NULL PRIMARY KEY,Total decimal(9,2) NOT NULL CHECK(Total<1000),City nvarchar(3) COLLATE DATABASE_DEFAULT NULL DEFAULT N'-');
+                    INSERT #c(Id,Total) VALUES(1,1),(2,2),(90,90),(91,91);
+                    BEGIN TRY
+                        MERGE #c AS c USING(VALUES(1,2,20,N'x'),(2,1,10,N'y'),(90,95,1,N'z'),(7,90,1,N'w')) s(I,K,V,S) ON c.Id=s.I WHEN MATCHED THEN UPDATE SET Id=s.K,Total=s.V,City=s.S WHEN NOT MATCHED THEN INSERT(Id,Total,City) VALUES(s.K,s.V,s.S);
+                        SELECT 0;
+                    END TRY
+                    BEGIN CATCH
+                        SELECT ERROR_NUMBER();
+                    END CATCH;
+                    SELECT Id,Total,City FROM #c ORDER BY Id;
+                END
+                """,false,null,[[]]),
+            new("WorkMergedTwice","","procedure","",
+                """
+                CREATE PROCEDURE dbo.WorkMergedTwice AS
+                BEGIN
+                    SET NOCOUNT ON;
+                    CREATE TABLE #c(Id int NOT NULL PRIMARY KEY,Total decimal(9,2) NOT NULL CHECK(Total<1000),City nvarchar(3) COLLATE DATABASE_DEFAULT NULL DEFAULT N'-');
+                    INSERT #c(Id,Total) VALUES(1,1),(2,2),(90,90),(91,91);
+                    BEGIN TRY
+                        MERGE #c AS c USING(VALUES(1,1,1,N'x'),(1,1,1,N'x')) s(I,K,V,S) ON c.Id=s.I WHEN MATCHED THEN UPDATE SET Id=s.K,Total=s.V,City=s.S;
+                        SELECT 0;
+                    END TRY
+                    BEGIN CATCH
+                        SELECT ERROR_NUMBER();
+                    END CATCH;
+                    SELECT Id,Total,City FROM #c ORDER BY Id;
+                    MERGE #c AS c USING(VALUES(1),(1)) s(Id) ON c.Id=s.Id WHEN MATCHED THEN DELETE;
+                    SELECT @@ROWCOUNT AS N;
+                    SELECT Id,Total,City FROM #c ORDER BY Id;
+                END
+                """,false,null,[[]]),
+            new("WorkMergedSameKey","","procedure","",
+                """
+                CREATE PROCEDURE dbo.WorkMergedSameKey AS
+                BEGIN
+                    SET NOCOUNT ON;
+                    CREATE TABLE #c(Id int NOT NULL PRIMARY KEY,Total decimal(9,2) NOT NULL CHECK(Total<1000),City nvarchar(3) COLLATE DATABASE_DEFAULT NULL DEFAULT N'-');
+                    INSERT #c(Id,Total) VALUES(1,1),(2,2),(90,90),(91,91);
+                    BEGIN TRY
+                        MERGE #c AS c USING(VALUES(1,1,5,N'x'),(9,9,1,N'x'),(9,9,1,N'x')) s(I,K,V,S) ON c.Id=s.I WHEN MATCHED THEN UPDATE SET Id=s.K,Total=s.V,City=s.S WHEN NOT MATCHED THEN INSERT(Id,Total,City) VALUES(s.K,s.V,s.S);
+                        SELECT 0;
+                    END TRY
+                    BEGIN CATCH
+                        SELECT ERROR_NUMBER();
+                    END CATCH;
+                    SELECT Id,Total,City FROM #c ORDER BY Id;
+                END
+                """,false,null,[[]]),
+            new("WorkMergedCheck","","procedure","",
+                """
+                CREATE PROCEDURE dbo.WorkMergedCheck AS
+                BEGIN
+                    SET NOCOUNT ON;
+                    CREATE TABLE #c(Id int NOT NULL PRIMARY KEY,Total decimal(9,2) NOT NULL CHECK(Total<1000),City nvarchar(3) COLLATE DATABASE_DEFAULT NULL DEFAULT N'-');
+                    INSERT #c(Id,Total) VALUES(1,1),(2,2),(90,90),(91,91);
+                    BEGIN TRY
+                        MERGE #c AS c USING(VALUES(1,1,5,N'x'),(8,8,2000,N'x')) s(I,K,V,S) ON c.Id=s.I WHEN MATCHED THEN UPDATE SET Id=s.K,Total=s.V,City=s.S WHEN NOT MATCHED THEN INSERT(Id,Total,City) VALUES(s.K,s.V,s.S);
+                        SELECT 0;
+                    END TRY
+                    BEGIN CATCH
+                        SELECT ERROR_NUMBER();
+                    END CATCH;
+                    SELECT Id,Total,City FROM #c ORDER BY Id;
+                END
+                """,false,null,[[]]),
+            new("WorkMergedNull","","procedure","",
+                """
+                CREATE PROCEDURE dbo.WorkMergedNull AS
+                BEGIN
+                    SET NOCOUNT ON;
+                    CREATE TABLE #c(Id int NOT NULL PRIMARY KEY,Total decimal(9,2) NOT NULL CHECK(Total<1000),City nvarchar(3) COLLATE DATABASE_DEFAULT NULL DEFAULT N'-');
+                    INSERT #c(Id,Total) VALUES(1,1),(2,2),(90,90),(91,91);
+                    BEGIN TRY
+                        MERGE #c AS c USING(VALUES(9,9,20,N'x'),(1,1,NULL,N'x')) s(I,K,V,S) ON c.Id=s.I WHEN MATCHED THEN UPDATE SET Id=s.K,Total=s.V,City=s.S WHEN NOT MATCHED THEN INSERT(Id,Total,City) VALUES(s.K,s.V,s.S);
+                        SELECT 0;
+                    END TRY
+                    BEGIN CATCH
+                        SELECT ERROR_NUMBER();
+                    END CATCH;
+                    SELECT Id,Total,City FROM #c ORDER BY Id;
+                END
+                """,false,null,[[]]),
+            new("WorkMergedLong","","procedure","",
+                """
+                CREATE PROCEDURE dbo.WorkMergedLong AS
+                BEGIN
+                    SET NOCOUNT ON;
+                    CREATE TABLE #c(Id int NOT NULL PRIMARY KEY,Total decimal(9,2) NOT NULL CHECK(Total<1000),City nvarchar(3) COLLATE DATABASE_DEFAULT NULL DEFAULT N'-');
+                    INSERT #c(Id,Total) VALUES(1,1),(2,2),(90,90),(91,91);
+                    BEGIN TRY
+                        MERGE #c AS c USING(VALUES(1,1,20,N'x'),(2,2,1,N'long')) s(I,K,V,S) ON c.Id=s.I WHEN MATCHED THEN UPDATE SET Id=s.K,Total=s.V,City=s.S WHEN NOT MATCHED THEN INSERT(Id,Total,City) VALUES(s.K,s.V,s.S);
+                        SELECT 0;
+                    END TRY
+                    BEGIN CATCH
+                        SELECT ERROR_NUMBER();
+                    END CATCH;
+                    SELECT Id,Total,City FROM #c ORDER BY Id;
+                END
+                """,false,null,[[]]),
+            new("WorkMergedNumbers","","procedure","",
+                """
+                CREATE PROCEDURE dbo.WorkMergedNumbers AS
+                BEGIN
+                    SET NOCOUNT ON;
+                    CREATE TABLE #n(No int IDENTITY(10,5),Id int UNIQUE,V int NOT NULL DEFAULT 7);
+                    INSERT #n(Id,V) VALUES(1,1);
+                    MERGE #n AS n USING dbo.Customers AS s ON n.Id=s.Id WHEN NOT MATCHED THEN INSERT(Id) VALUES(s.Id) WHEN MATCHED THEN UPDATE SET V=DEFAULT;
+                    SELECT @@ROWCOUNT,SCOPE_IDENTITY();
+                    MERGE #n AS n USING(VALUES(1)) s(Id) ON n.Id=s.Id WHEN NOT MATCHED THEN INSERT(Id) VALUES(s.Id);
+                    SELECT @@ROWCOUNT,SCOPE_IDENTITY();
+                    SELECT COUNT(*),MIN(No),MAX(No),SUM(V) FROM #n;
+                    CREATE TABLE #c(Id int NOT NULL PRIMARY KEY,Total decimal(9,2) NOT NULL CHECK(Total<1000),City nvarchar(3) COLLATE DATABASE_DEFAULT NULL DEFAULT N'-');
+                    INSERT #c(Id,Total) VALUES(1,1),(2,2),(90,90),(91,91);
+                    MERGE #c AS c USING(VALUES(1)) s(Id) ON c.Id=s.Id WHEN MATCHED THEN DELETE;
+                    SELECT SCOPE_IDENTITY();
+                    MERGE #c AS c USING(VALUES(2)) s(Id) ON c.Id=s.Id WHEN NOT MATCHED THEN INSERT(Id,Total) VALUES(3,3);
+                    SELECT SCOPE_IDENTITY();
+                END
+                """,false,null,[[]]),
+            new("WorkMergedUndone","","procedure","",
+                """
+                CREATE PROCEDURE dbo.WorkMergedUndone AS
+                BEGIN
+                    SET NOCOUNT ON;
+                    CREATE TABLE #c(Id int NOT NULL PRIMARY KEY,Total decimal(9,2) NOT NULL CHECK(Total<1000),City nvarchar(3) COLLATE DATABASE_DEFAULT NULL DEFAULT N'-');
+                    INSERT #c(Id,Total) VALUES(1,1),(2,2),(90,90),(91,91);
+                    DECLARE @t TABLE(Id int NOT NULL,N int NULL);
+                    INSERT @t VALUES(1,10),(1,10),(2,20),(91,40);
+                    BEGIN TRAN;
+                    MERGE #c AS c USING dbo.Orders AS o ON o.Id=c.Id WHEN MATCHED THEN UPDATE SET Total=0 WHEN NOT MATCHED THEN INSERT(Id,Total) VALUES(o.Id,1) WHEN NOT MATCHED BY SOURCE THEN DELETE;
+                    MERGE @t AS t USING dbo.Customers AS s ON t.Id=s.Id WHEN MATCHED THEN DELETE;
+                    ROLLBACK;
+                    SELECT Id,Total,City FROM #c ORDER BY Id;
+                    SELECT Id,N FROM @t ORDER BY Id;
+                END
+                """,false,null,[[]]),
+            new("WorkMergedNames","","procedure","",
+                """
+                CREATE PROCEDURE dbo.WorkMergedNames AS
+                BEGIN
+                    SET NOCOUNT ON;
+                    CREATE TABLE #v([Item ID] int NOT NULL,[Valid From] date NULL,[class] bigint NULL,Raw varbinary(4) NULL);
+                    INSERT #v VALUES(1,'2024-01-01',5,0x01);
+                    MERGE #v AS v USING(VALUES(1),(2)) s([Item ID]) ON v.[Item ID]=s.[Item ID]
+                    WHEN MATCHED THEN UPDATE SET [Valid From]=DATEADD(DAY,1,v.[Valid From]),[class]+=1,Raw=NULL
+                    WHEN NOT MATCHED THEN INSERT([class],[Item ID],[Valid From],Raw) VALUES(9,s.[Item ID],'2024-05-05',0x0203);
+                    SELECT * FROM #v ORDER BY [Item ID];
+                END
+                """,false,null,[[]]),
+            new("WorkMergedDefaults","","procedure","",
+                """
+                CREATE PROCEDURE dbo.WorkMergedDefaults AS
+                BEGIN
+                    SET NOCOUNT ON;
+                    DECLARE @t TABLE(Id int DEFAULT 4,N nvarchar(5) COLLATE DATABASE_DEFAULT DEFAULT N'abc',X int);
+                    MERGE @t AS t USING(VALUES(1),(2)) s(Id) ON 1=0 WHEN NOT MATCHED THEN INSERT(X,Id) VALUES(s.Id,DEFAULT);
+                    MERGE @t AS t USING(VALUES(1),(2)) s(Id) ON t.X=s.Id+1 WHEN NOT MATCHED THEN INSERT DEFAULT VALUES;
+                    SELECT @@ROWCOUNT;
+                    SELECT Id,N,X FROM @t ORDER BY X;
+                END
+                """,false,null,[[]])
+        ]);
+
+    /// <summary>一時表の TRUNCATE TABLE を、C# を通して T-SQL へ戻しても、行と番号が同じになること。</summary>
+    [SqlServerFact,Trait("Category","LiveSqlServer")]
+    public async Task WorkTruncatesAreTheSameAfterReturning(){
+        var code=await this.CompareReturned(CrossProductFiles.Tables(),[],[
+                new("WorkTruncated","","procedure","",
+                    """
+                    CREATE PROCEDURE dbo.WorkTruncated AS
+                    BEGIN
+                        CREATE TABLE #t(N int IDENTITY(3,2),V int UNIQUE);
+                        INSERT #t(V) VALUES(1),(2),(3);
+                        TRUNCATE TABLE #t;
+                        SELECT @@ROWCOUNT,@@ERROR,SCOPE_IDENTITY();
+                        INSERT #t(V) VALUES(1);
+                        SELECT N,V FROM #t ORDER BY N;
+                        TRUNCATE TABLE #t;
+                        TRUNCATE TABLE #t;
+                        SELECT COUNT(*) FROM #t;
+                    END
+                    """,false,null,[[]]),
+                new("WorkTruncatedUndone","","procedure","",
+                    """
+                    CREATE PROCEDURE dbo.WorkTruncatedUndone AS
+                    BEGIN
+                        CREATE TABLE #t(N int IDENTITY(3,2),V int UNIQUE);
+                        INSERT #t(V) VALUES(1),(2),(3);
+                        BEGIN TRAN;
+                        INSERT #t(V) VALUES(4);
+                        TRUNCATE TABLE #t;
+                        INSERT #t(V) VALUES(2),(5),(6),(7),(8),(9),(10);
+                        TRUNCATE TABLE #t;
+                        ROLLBACK;
+                        INSERT #t(V) VALUES(11);
+                        SELECT N,V FROM #t ORDER BY N;
+                    END
+                    """,false,null,[[]]),
+                new("WorkTruncatedSaved","","procedure","",
+                    """
+                    CREATE PROCEDURE dbo.WorkTruncatedSaved AS
+                    BEGIN
+                        CREATE TABLE #t(N int IDENTITY(3,2),V int UNIQUE);
+                        INSERT #t(V) VALUES(1),(2),(3);
+                        BEGIN TRAN;
+                        SAVE TRAN one;
+                        TRUNCATE TABLE #t;
+                        INSERT #t(V) VALUES(5);
+                        ROLLBACK TRAN one;
+                        INSERT #t(V) VALUES(7);
+                        TRUNCATE TABLE #t;
+                        SAVE TRAN two;
+                        INSERT #t(V) VALUES(5);
+                        ROLLBACK TRAN two;
+                        INSERT #t(V) VALUES(8);
+                        SELECT N,V FROM #t ORDER BY N;
+                        COMMIT;
+                        INSERT #t(V) VALUES(9);
+                        SELECT N,V FROM #t ORDER BY N;
+                    END
+                    """,false,null,[[]]),
+                new("WorkTruncatedExplicit","","procedure","",
+                    """
+                    CREATE PROCEDURE dbo.WorkTruncatedExplicit AS
+                    BEGIN
+                        CREATE TABLE #t(N int IDENTITY(3,2),V int UNIQUE);
+                        INSERT #t(V) VALUES(1),(2),(3);
+                        SET IDENTITY_INSERT #t ON;
+                        TRUNCATE TABLE #t;
+                        INSERT #t(N,V) VALUES(20,1);
+                        SET IDENTITY_INSERT #t OFF;
+                        INSERT #t(V) VALUES(7);
+                        SELECT N,V FROM #t ORDER BY N;
+                    END
+                    """,false,null,[[]]),
+                new("WorkTruncatedDoomed","","procedure","",
+                    """
+                    CREATE PROCEDURE dbo.WorkTruncatedDoomed AS
+                    BEGIN
+                        DECLARE @x int;
+                        CREATE TABLE #t(N int IDENTITY(3,2),V int UNIQUE);
+                        INSERT #t(V) VALUES(1),(2),(3);
+                        SET XACT_ABORT ON;
+                        BEGIN TRY
+                            BEGIN TRAN;
+                            SET @x=1/0;
+                        END TRY
+                        BEGIN CATCH
+                            BEGIN TRY
+                                TRUNCATE TABLE #t;
+                            END TRY
+                            BEGIN CATCH
+                                SELECT ERROR_NUMBER();
+                                ROLLBACK;
+                            END CATCH;
+                        END CATCH;
+                        SELECT N,V FROM #t ORDER BY N;
+                    END
+                    """,false,null,[[]])
+            ]);
+        Assert.Contains("sql.Complete(t.Truncate());",code,StringComparison.Ordinal);
+    }
 
     /// <summary>C# の名前にできない列の名前を持つ一時表と表変数を、C# を通して T-SQL へ戻しても、同じ名前の列と同じ行になること。</summary>
     [SqlServerFact,Trait("Category","LiveSqlServer")]
