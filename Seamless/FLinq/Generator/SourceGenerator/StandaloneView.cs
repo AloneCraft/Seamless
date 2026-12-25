@@ -1,11 +1,34 @@
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
+using Microsoft.CodeAnalysis.Text;
 using System.Threading;
 
 namespace Seamless.FLinq.Generator;
 
 public sealed partial class FLinqIncrementalGenerator{
+    /// <summary>
+    /// 1つの問い合わせの入口だけを残した解析用のコンパイル。DB の生成器は、すべての問い合わせの入口を1つの型に書く。
+    /// 全部を残すと、書いたコードを確かめるたびに全員分を組み直し、時間が問い合わせの数の2乗で増える。
+    /// </summary>
+    private static (MethodDeclarationSyntax Declaration,SemanticModel Model) KeepOneQuery(MethodDeclarationSyntax declaration,Compilation compilation,CancellationToken cancellation){
+        var tree=declaration.SyntaxTree;
+        var name=declaration.Identifier.ValueText;
+        if(!name.StartsWith("ReadQuery",StringComparison.Ordinal)||declaration.Parent is not ClassDeclarationSyntax helper){return (declaration,compilation.GetSemanticModel(tree));}
+        var suffix=name.Substring("Read".Length);
+        // 実行計画は入口の位置を残す。位置が変わらないように、ほかの問い合わせの分は同じ幅の空白にする。
+        var text=tree.GetText(cancellation).ToString().ToCharArray();
+        foreach(var member in helper.Members.OfType<MethodDeclarationSyntax>()){
+            if(member.Identifier.ValueText.EndsWith(suffix,StringComparison.Ordinal)){continue;}
+            for(var position=member.SpanStart;position<member.Span.End;position++){
+                if(text[position] is not('\r' or '\n')){text[position]=' ';}
+            }
+        }
+        var reduced=CSharpSyntaxTree.ParseText(SourceText.From(new string(text),Encoding.UTF8),(CSharpParseOptions)tree.Options,tree.FilePath,cancellation);
+        var kept=reduced.GetRoot(cancellation).DescendantNodes().OfType<MethodDeclarationSyntax>().Single(method=>method.SpanStart==declaration.SpanStart);
+        return (kept,compilation.ReplaceSyntaxTree(tree,reduced).GetSemanticModel(reduced));
+    }
+
     // DB 生成器の名前付き入口だけに接続し、利用者のメンバーと一般の傍受には手を加えない。
     private static string? BuildStandaloneView(MethodDeclarationSyntax declaration,SemanticModel model,CancellationToken cancellation,
         out 単独クエリ校正ソース? 校正ソース,int level){
