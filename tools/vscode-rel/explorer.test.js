@@ -286,6 +286,9 @@ test('接続の文は製品ごとに作り、パスワードを入れない', as
     assert.equal(make('PostgreSql', ' 10.0.0.1:5433 ', { windows: true, encryption: 'none' }).connectionString, 'Host="10.0.0.1";Port=5433;Username="sa";SSL Mode=Disable');
     assert.equal(make('PostgreSql', '[::1]:5433', { encryption: 'trust' }).connectionString, 'Host="::1";Port=5433;Username="sa";SSL Mode=Require');
     assert.equal(make('PostgreSql', '::1').connectionString, 'Host="::1";Username="sa";SSL Mode=VerifyFull');
+    assert.deepEqual(make('MySql', 'db'), { provider: 'MySql', connectionString: 'Server="db";User ID="sa";SSL Mode=VerifyFull', password: 'x' });
+    assert.equal(make('MySql', '10.0.0.1:3307', { windows: true, encryption: 'none' }).connectionString, 'Server="10.0.0.1";Port=3307;User ID="sa";SSL Mode=None');
+    assert.equal(make('MySql', '[::1]:3307', { encryption: 'trust' }).connectionString, 'Server="::1";Port=3307;User ID="sa";SSL Mode=Required');
     // 画面の初期値は、証明書まで確かめる。
     assert.ok(Object.values(接続の形).every(形 => 形.暗号化[0][0] === 'verify'));
 });

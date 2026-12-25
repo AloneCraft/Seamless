@@ -52,6 +52,7 @@ public sealed class MySqlExpressions(ITestOutputHelper output){
             Function("CHARINDEX",Constant("B"),text),
             Function("REPLACE",text,Constant("A"),Constant("x")),
             Choice(new NativeSqlOperator("Like",[text,Constant("%😀%"),Constant(null),Constant(null)])),
+            Choice(new NativeSqlOperator("Like",[text,Constant("_"),Constant("Chinese_PRC_CI_AS"),Constant(null)])),
             // 同じ比べ方の照合順序が無い。
             Collated(text,"Japanese_CI_AS"),Collated(text,"Latin1_General_CS_AS"),Collated(text,"Latin1_General_CI_AS_KS_WS"),
             Convert("decimal(9,2)",Constant(1.005)),
@@ -235,9 +236,11 @@ public sealed class MySqlExpressions(ITestOutputHelper output){
                 }
             }
             foreach(var pattern in new[]{"_","__","%_a%","A%","%|%","%か","é_%","%\\%"}){
-                // _ が絵文字1つに合うか半分に合うかは、SQL Server で確かめていない。C# と MySQL の書き方で違うので、比べない。
-                if(pattern.Contains('_',StringComparison.Ordinal)&&text.Any(char.IsSurrogate)){continue;}
-                this.Add($"LIKE {text} {pattern}",Choice(new NativeSqlOperator("Like",[value,Constant(pattern),Constant(null),Constant(null)])),()=>SqlLike.IsUnicodeMatch(text,pattern,standard)==true?1:0);
+                // _ が絵文字1つに合うか半分に合うかは、照合順序で変わる。
+                foreach(var name in new[]{null,"Latin1_General_100_CI_AS","Latin1_General_100_CI_AS_SC","Latin1_General_100_BIN2","Latin1_General_100_CI_AS_NOPAD"}){
+                    var rule=name is null?standard:SqlCollation.Get(name);
+                    this.Add($"LIKE {text} {pattern} {name}",Choice(new NativeSqlOperator("Like",[value,Constant(pattern),Constant(name),Constant(null)])),()=>SqlLike.IsUnicodeMatch(text,pattern,rule)==true?1:0);
+                }
             }
             this.Add($"LIKE 打ち消し {text}",Choice(new NativeSqlOperator("Like",[value,Constant("%a!%%"),Constant(null),Constant('!')])),()=>SqlLike.IsUnicodeMatch(text,"%a!%%",standard,'!')==true?1:0);
         }

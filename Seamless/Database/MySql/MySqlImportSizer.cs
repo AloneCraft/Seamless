@@ -11,6 +11,7 @@ internal static class MySqlImportSizer{
         await SetAsync(connection,token).ConfigureAwait(false);
         var rows=new Dictionary<(string,string),long>();
         await using var command=connection.CreateCommand();
+        command.CommandTimeout=0;
         command.CommandText="SELECT TABLE_NAME,CAST(TABLE_ROWS AS SIGNED) FROM information_schema.TABLES WHERE TABLE_SCHEMA=DATABASE() AND TABLE_TYPE='BASE TABLE' AND TABLE_ROWS IS NOT NULL";
         await using var reader=await command.ExecuteReaderAsync(token).ConfigureAwait(false);
         while(await reader.ReadAsync(token).ConfigureAwait(false)){rows.Add((MySqlCatalogReader.Schema,reader.GetString(0)),reader.GetInt64(1));}
