@@ -128,7 +128,7 @@ public sealed class OracleProcedures(ITestOutputHelper output){
         // 書き込みは成り立つが、トリガーのある表へ書くと、失敗したときに取り消す範囲が変わる。
         var continued=Procedure("Refused",[],new NativeProcedureCatch([insert],[]));
         _=Written(continued);
-        Assert.Contains("トリガーのある表へ",Assert.Throws<NotSupportedException>(()=>Written(continued,("dbo","Journal"))).Message,StringComparison.Ordinal);
+        Assert.Contains("トリガーのある表へ",Assert.Throws<NotSupportedException>(()=>Written(continued,("dbo","Work"))).Message,StringComparison.Ordinal);
         Assert.Contains("出力引数",Assert.Throws<NotSupportedException>(()=>Written(Procedure("Refused",[Input("a","int") with{IsOutput=true,DefaultValue=Constant(1)}],insert))).Message,StringComparison.Ordinal);
         Assert.Contains("所有者",Assert.Throws<NotSupportedException>(()=>Written(Procedure("Refused",[],insert) with{ExecuteAsOwner=true})).Message,StringComparison.Ordinal);
     }

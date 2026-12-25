@@ -54,18 +54,20 @@ public sealed class OracleExports(ITestOutputHelper output){
     private sealed class Published(DatabaseContainer database,AssemblyLoadContext context,GeneratedDatabase generated):IDisposable{
         internal DatabaseContainer Database=>database;
         internal GeneratedDatabase Generated=>generated;
-        internal SeamlessCatalog Catalog{get;}=SeamlessCatalogReader.Read(database.GetType());
+        private SeamlessCatalog? catalog;
+        // 採番の位置も含むので、行を入れて番号を決めた後に読む。
+        internal SeamlessCatalog Catalog=>this.catalog??=SeamlessCatalogReader.Read(database);
         public void Dispose(){
             database.Dispose();
             context.Unload();
         }
     }
-    private static Published Publish(DatabaseCatalog catalog,Dictionary<string,object?[][]>? rows=null,bool managed=false){
+    private static Published Publish(DatabaseCatalog catalog,Dictionary<string,object?[][]>? rows=null,bool managed=false,string? storage=null){
         var options=new ViewImportOptions(IViewTranslator.For(catalog));
         var generated=managed?CSharpDatabaseGenerator.GenerateManagedImport(catalog,options):CSharpDatabaseGenerator.Generate(catalog,options);
         var context=new AssemblyLoadContext(nameof(OracleExports),isCollectible:true);
         var type=TranslatedViewImport.Compile(context,generated).GetType(generated.TypeFullName,true)!;
-        var database=(DatabaseContainer)Activator.CreateInstance(type,[DatabaseContainerOptions.InMemory with{RecordSerialization=DatabaseRecordSerialization.CanonicalV1,PageSize=1<<20,SegmentSize=1<<20,MemorySize=8<<20}])!;
+        var database=(DatabaseContainer)Activator.CreateInstance(type,[(storage is null?DatabaseContainerOptions.InMemory:DatabaseContainerOptions.OnStorage(storage)) with{RecordSerialization=DatabaseRecordSerialization.CanonicalV1,PageSize=1<<20,SegmentSize=1<<20,MemorySize=8<<20}])!;
         if(rows is not null){GeneratedDatabaseLoader.Load(database,generated.Tables,new Rows(generated.Tables,rows));}
         return new(database,context,generated);
     }
@@ -587,6 +589,22 @@ public sealed class OracleExports(ITestOutputHelper output){
             var statement=Assert.Single(Script(Catalog(table),[]).Identity(new("dbo.T","dbo","T",[]),last));
             Assert.Contains("(START WITH "+next+")",statement.Sql);
         }
+    }
+    /// <summary>行に残っていない番号も、書き出した先でもう1度使わない。行の無い表でも同じ。</summary>
+    [OracleFact]public async Task NumbersThatAreNoLongerInTheRowsAreNotUsedAgain(){
+        TableCatalog Numbered(string name,decimal seed,decimal step)=>new(name,[Id() with{IsIdentity=true,IdentitySeed=seed,IdentityIncrement=step},new(1,"Score",Id().Type,false)],new("PK_"+name,[new("Id",false)]));
+        var storage=Path.Combine(Path.GetTempPath(),"seamless-oracle-numbers-"+Guid.NewGuid().ToString("N"));
+        try{
+            using var source=Publish(Catalog(Numbered("Unused",5,2),Numbered("Emptied",1,1),Numbered("Behind",1,3),Numbered("Falling",-1,-1),Numbered("Ahead",1,1)),
+                new(){["Behind"]=[[4,0]],["Falling"]=[[-3,0]],["Ahead"]=[[50,0]]},storage:storage);
+            foreach(var (table,last) in new[]{("Emptied",7m),("Behind",10m),("Falling",-9m),("Ahead",20m)}){source.Database.SetImportedIdentityInitialValue("dbo",table,"Id",last);}
+            await Both(source,static target=>{
+                foreach(var (table,next) in new[]{("Unused","5"),("Emptied","8"),("Behind","13"),("Falling","-10"),("Ahead","51")}){
+                    target.RunNamed("INSERT INTO @dbo.\""+table+"\"(\"Score\") VALUES(1)");
+                    Assert.Equal((table,next),(table,Assert.Single(target.Lines("SELECT \"Id\" FROM @dbo.\""+table+"\" WHERE \"Score\"=1"))));
+                }
+            });
+        }finally{if(Directory.Exists(storage)){Directory.Delete(storage,true);}}
     }
     [Fact]public void StatementsAreSafeForTheTool(){
         foreach(var sql in new[]{"SELECT 1 FROM dual","BEGIN\n    x:='a''b';\nEND;"}){Assert.Equal(sql,OracleExporter.ToolText(sql));}
