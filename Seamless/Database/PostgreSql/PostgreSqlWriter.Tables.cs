@@ -16,13 +16,13 @@ internal sealed partial class PostgreSqlWriter{
 
     /// <summary>表の列の型。文字の列には、比べ方も付ける。</summary>
     internal string ColumnType(SqlTypeDescriptor type)=>type.Name=="time"?"time("+TimeDigits(type).ToString(CultureInfo.InvariantCulture)+")"
-        :Type(type)+(SqlTypeRules.IsString(type)?" COLLATE "+PostgreSqlSupport.Collation(this.Collation(type)):"");
+        :Type(type)+(IsCharacters(type)?" COLLATE "+PostgreSqlSupport.Collation(this.Collation(type)):"");
     /// <summary>時刻の、秒より下の桁。PostgreSQL は6桁まで。</summary>
     internal static int TimeDigits(SqlTypeDescriptor type)=>type.Name switch{"datetime"=>3,"smalldatetime" or "date"=>0,_=>Math.Min(type.Scale??7,(byte)6)};
     /// <summary>一意の決まりと索引で比べる値。文字は、後ろの空白の違いを無視する。</summary>
     internal string IndexKey(string column,SqlTypeDescriptor type)=>this.IgnoresTrailingSpaces(type)?"rtrim("+this.Quote(column)+")":this.Quote(column);
     /// <summary>後ろの空白の違いを、PostgreSQL が区別してしまう文字の列か。char は PostgreSQL も無視する。</summary>
-    internal bool IgnoresTrailingSpaces(SqlTypeDescriptor type)=>SqlTypeRules.IsString(type)&&type.Name is not ("char" or "nchar")&&!this.IsOrdinal(type);
+    internal bool IgnoresTrailingSpaces(SqlTypeDescriptor type)=>IsCharacters(type)&&type.Name is not ("char" or "nchar")&&!this.IsOrdinal(type);
 
     internal string Default(string schema,string table,SqlServerConstraintExpression value,SqlTypeDescriptor type)=>value switch{
         {Operation:SqlConstraintOperation.Null}=>"NULL",
@@ -103,7 +103,7 @@ internal sealed partial class PostgreSqlWriter{
         }
         SqlTypeDescriptor? ColumnOf(SqlServerConstraintExpression part)=>part is{Operation:SqlConstraintOperation.Column,Column:{} name}?source.Column(schema,table,name):null;
         bool IsText(SqlServerConstraintExpression? part)=>part?.Operation switch{
-            SqlConstraintOperation.Column=>ColumnOf(part) is{} type&&SqlTypeRules.IsString(type),
+            SqlConstraintOperation.Column=>ColumnOf(part) is{} type&&IsCharacters(type),
             SqlConstraintOperation.String or SqlConstraintOperation.Concat or SqlConstraintOperation.Upper or SqlConstraintOperation.Replicate or SqlConstraintOperation.ConvertNVarChar=>true,
             SqlConstraintOperation.ReplaceNull=>IsText(part.Left),
             SqlConstraintOperation.Conditional=>IsText(part.Right),

@@ -1,4 +1,5 @@
 using Seamless.Database.Compilation;
+using Seamless.Database.PostgreSql;
 using Seamless.Database.Rdbms;
 using Xunit.Abstractions;
 
@@ -125,6 +126,11 @@ public sealed class PostgreSqlProcedures(ITestOutputHelper output){
             var error=Assert.Throws<NotSupportedException>(()=>Write(Procedure("Refused",[],statements)));
             output.WriteLine(error.Message);
             Assert.Contains(reason,error.Message,StringComparison.Ordinal);
+        }
+        // トリガーの失敗は、SQL Server では取引の全体を取り消す。CATCH の最初で取り消していれば、どちらの製品でも同じになる。
+        foreach(var (handler,refused) in new[]{(new NativeScalarStatement[]{},true),([new NativeScalarIf(Compare(">",new NativeSqlOperator("GlobalVariable",[Constant("TRANCOUNT")]),Constant(0)),[rollback],[])],false)}){
+            string[] Written()=>[..new PostgreSqlWriter(new(null,database)){Triggered=new global::System.Collections.Generic.HashSet<(string Schema,string Table)>{("dbo","Work")}}.Object(Procedure("Guarded",[],new NativeProcedureCatch([insert],[..handler])),[])];
+            if(refused){Assert.Contains("トリガーのある表",Assert.Throws<NotSupportedException>(Written).Message);}else{Assert.NotEmpty(Written());}
         }
         Assert.Contains("既定値の無い引数",Assert.Throws<NotSupportedException>(()=>Write(Procedure("Refused",[Input("a","int") with{DefaultValue=Constant(1)},Input("b","int")],insert))).Message,StringComparison.Ordinal);
         Assert.Contains("出力引数",Assert.Throws<NotSupportedException>(()=>Write(Procedure("Refused",[Input("a","int") with{IsOutput=true}],Result(Constant(1))))).Message,StringComparison.Ordinal);
