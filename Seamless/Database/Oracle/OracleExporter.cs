@@ -12,7 +12,7 @@ namespace Seamless.Database.Oracle;
 /// <summary>Oracle への書き出しの計画。</summary>
 /// <param name="Target">書き出し先に作る形の目録。</param>
 /// <param name="Owners">スキーマの名前から、作る利用者の名前を引く表。</param>
-/// <param name="Definitions">行と表の決まりがそろった後に流す文。補助の関数、ビュー、関数、手続きと、その許可。</param>
+/// <param name="Definitions">行と表の決まりがそろった後に流す文。補助の関数、ビュー、関数、手続きと、その許可、トリガー。</param>
 internal sealed record OracleExportPlan(IReadOnlyList<ExportTable> Tables,IReadOnlyList<CompatibilityIssue> Issues,IReadOnlyList<CompatibilityIssue> Differences,
     DatabaseCatalog Target,IReadOnlyDictionary<string,string> Owners,OracleSchemaScript Schema,IReadOnlyList<OracleStatement> Definitions):DatabaseExportPlan(Tables,Issues,Differences,null);
 
@@ -26,7 +26,7 @@ internal sealed class OracleExporter(Func<string,CancellationToken,Task<DbConnec
     internal const int MinimumVersion=23;
     // ほかの利用者の中に物を作るのに要る権限。
     private static readonly string[] privileges=["CREATE USER","DROP USER","GRANT ANY PRIVILEGE","GRANT ANY OBJECT PRIVILEGE","CREATE ANY TABLE","ALTER ANY TABLE","INSERT ANY TABLE","SELECT ANY TABLE",
-        "CREATE ANY INDEX","CREATE ANY VIEW","CREATE ANY PROCEDURE","CREATE ANY SEQUENCE"];
+        "CREATE ANY INDEX","CREATE ANY VIEW","CREATE ANY PROCEDURE","CREATE ANY SEQUENCE","CREATE ANY TRIGGER"];
     /// <summary>スキーマの中身を持たせる利用者の名前。</summary>
     internal static string Owner(string database,string schema)=>database+"_"+schema;
     internal override void ValidateName(string database){
@@ -59,6 +59,7 @@ internal sealed class OracleExporter(Func<string,CancellationToken,Task<DbConnec
 
         // 空の文字列を持たない列は、行を読むまで分からない。形の問題を先に全部出すために、まず、どの列にも無いことにして書く。
         var candidates=options.SchemaOnly?[]:Texts(target,tables);
+        IReadOnlySet<(string Schema,string Table,string Column)> filled=candidates;
         var written=new OracleExportObjects(database.GetType(),target,owners,excludedViews,views,routines,token);
         var objects=written.Write(candidates,out var problems);
         var script=new OracleSchemaScript(target,candidates,owners,problems);
@@ -81,13 +82,15 @@ internal sealed class OracleExporter(Func<string,CancellationToken,Task<DbConnec
             var needed=written.Needed(candidates);
             objects=written.Write(needed,out problems);
             script=new(target,needed,owners,problems);
+            filled=needed;
         }
+        var triggers=new OracleExportTriggers(target,filled,owners,written.Source,objects.Where(static item=>item.Kind==CompatibilityObjectKind.ScalarFunction).Select(static item=>(item.Definition.Schema,item.Definition.Name)).ToHashSet(),problems);
         foreach(var problem in problems){failures.Add(problem);}
         IReadOnlyList<OracleStatement> definitions=[];
-        try{definitions=Ordered(objects,target,owners);}catch(Exception error)when(error is InvalidDataException or NotSupportedException){failures.Add(new(null,error.Message));}
+        try{definitions=Ordered(objects,triggers.Definitions,target,owners);}catch(Exception error)when(error is InvalidDataException or NotSupportedException){failures.Add(new(null,error.Message));}
         IEnumerable<CompatibilityIssue> patterns=objects.Where(static item=>item.Definition.Following.Prepend(item.Definition.Definition).Any(static sql=>sql.Contains("."+OracleSupport.Package+".like_pattern(",StringComparison.Ordinal)))
             .Select(static item=>new CompatibilityIssue(item.Kind,item.Definition.Schema,item.Definition.Name,null,"ORACLE_VARIABLE_LIKE","LIKE の形が変数か列です。Oracle の LIKE には [ ] の指定が無いため、形の中に [ があれば、実行したときにエラーで止めます。",[]));
-        return new(tables,issues,[..script.Differences,..patterns],target,owners,script,definitions);
+        return new(tables,issues,[..script.Differences,..triggers.Differences,..patterns],target,owners,script,definitions);
 
         // 参照先を外した外部キーは作れない。
         TableCatalog Kept(string schema,TableCatalog table){
@@ -109,21 +112,24 @@ internal sealed class OracleExporter(Func<string,CancellationToken,Task<DbConnec
     private static DatabaseCatalog Widened(DatabaseCatalog catalog,List<(string Schema,string Table,string Column,int Length)> wide)=>catalog with{Schemas=[..catalog.Schemas.Select(schema=>schema with{Tables=[..schema.Tables.Select(table=>table with{
         Columns=[..table.Columns.Select(column=>wide.FirstOrDefault(item=>item.Schema==schema.Name&&item.Table==table.Name&&item.Column==column.Name) is{Length:>0} found
             ?column with{Type=column.Type with{MaximumLength=found.Length}}:column)]})]})]};
-    /// <summary>使われる物が先になる順に並べ、補助の関数と、ほかの利用者の物を使う許可を足す。</summary>
-    private static OracleStatement[] Ordered(IReadOnlyList<(ExportSourceDefinition Definition,CompatibilityObjectKind Kind)> objects,DatabaseCatalog catalog,IReadOnlyDictionary<string,string> owners){
+    /// <summary>使われる物が先になる順に並べ、補助の関数と、ほかの利用者の物を使う許可を足す。トリガーは、使う物が全部そろう最後に作る。</summary>
+    private static OracleStatement[] Ordered(IReadOnlyList<(ExportSourceDefinition Definition,CompatibilityObjectKind Kind)> objects,IReadOnlyList<ExportSourceDefinition> triggers,DatabaseCatalog catalog,IReadOnlyDictionary<string,string> owners){
         // 書いた文の中の名前は、利用者の名前になっている。
         var names=owners.ToDictionary(static owner=>owner.Value,static owner=>owner.Key,StringComparer.Ordinal);
         var kinds=objects.ToDictionary(item=>(Owner:owners[item.Definition.Schema],item.Definition.Name),static item=>item.Kind);
         var sorted=SqlObjectOrder.Sort([..objects.Select(item=>item.Definition with{Schema=owners[item.Definition.Schema]})]);
         var uses=sorted.ToDictionary(static item=>(Owner:item.Schema,item.Name),static item=>Statements(item).SelectMany(SqlObjectOrder.References).Distinct().ToArray());
-        var support=OracleSupport.Statements(sorted.SelectMany(Statements));
+        var last=triggers.Select(item=>item with{Schema=owners[item.Schema]}).ToArray();
+        var support=OracleSupport.Statements(sorted.Concat(last).SelectMany(Statements));
         // ほかの利用者の物は、持ち主の許可が無ければ使えない。
-        var needed=sorted.SelectMany(item=>uses[(item.Schema,item.Name)].Where(use=>use.Schema!=item.Schema&&names.ContainsKey(use.Schema)).Select(use=>(Owner:use.Schema,use.Name,User:item.Schema))).ToHashSet();
+        var needed=sorted.SelectMany(item=>uses[(item.Schema,item.Name)].Where(use=>use.Schema!=item.Schema&&names.ContainsKey(use.Schema)).Select(use=>(Owner:use.Schema,use.Name,User:item.Schema)))
+            .Concat(last.SelectMany(item=>Statements(item).SelectMany(SqlObjectOrder.References).Where(use=>use.Schema!=item.Schema&&names.ContainsKey(use.Schema)).Select(use=>(Owner:use.Schema,use.Name,User:item.Schema)))).ToHashSet();
         var tables=catalog.Schemas.SelectMany(schema=>schema.Tables.Select(table=>(Owner:owners[schema.Name],table.Name))).ToHashSet();
         return [..support.Select(static sql=>new OracleStatement(OracleSupport.Package,sql)),
             ..needed.Where(item=>tables.Contains((item.Owner,item.Name))).Order().Select(item=>Grant("SELECT,INSERT,UPDATE,DELETE",item)),
             ..sorted.SelectMany(item=>Statements(item).Select(sql=>new OracleStatement(names[item.Schema]+"."+item.Name,sql))
-                .Concat(needed.Where(need=>need.Owner==item.Schema&&need.Name==item.Name).Order().Select(need=>Grant(kinds[(item.Schema,item.Name)]==CompatibilityObjectKind.View?"SELECT":"EXECUTE",need))))];
+                .Concat(needed.Where(need=>need.Owner==item.Schema&&need.Name==item.Name).Order().Select(need=>Grant(kinds[(item.Schema,item.Name)]==CompatibilityObjectKind.View?"SELECT":"EXECUTE",need)))),
+            ..last.SelectMany(item=>Statements(item).Select(sql=>new OracleStatement(names[item.Schema]+"."+item.Name,sql)))];
 
         OracleStatement Grant(string rights,(string Owner,string Name,string User) item)=>new(names[item.Owner]+"."+item.Name,"GRANT "+rights+" ON "+Quoted(item.Owner)+"."+Quoted(item.Name)+" TO "+Quoted(item.User)+" WITH GRANT OPTION");
         static IEnumerable<string> Statements(ExportSourceDefinition item)=>item.Following.Prepend(item.Definition);

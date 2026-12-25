@@ -20,7 +20,6 @@ internal sealed partial class OracleWriter{
     /// NULL を許さない文字の列でも、空の文字列が NULL になるので、キーの列のほかは NOT NULL を付けない。
     /// </summary>
     internal IReadOnlyList<string> Table(string schema,TableCatalog table){
-        if(table.Triggers.FirstOrDefault(static trigger=>!trigger.IsDisabled) is{} trigger){throw new NotSupportedException("トリガーは、まだ Oracle の形で書けません。 "+table.Name+"."+trigger.Name);}
         if(table.TemporalPeriod is not null||table.MemoryOptimized is not null){throw new NotSupportedException("SQL Server にしか無い機能を使う表は、Oracle の形で書けません。 "+table.Name);}
         this.Begin(schema,[]);
         this.constraint=true;
@@ -144,7 +143,7 @@ internal sealed partial class OracleWriter{
         Allowed(text,table.Name+"."+column.Name+" の既定値");
         return text;
     }
-    private static NativeTable Row(string schema,TableCatalog table)=>new(schema,table.Name,table.Name,
+    internal static NativeTable Row(string schema,TableCatalog table)=>new(schema,table.Name,table.Name,
         [..table.Columns.Select(static column=>new NativeColumn(column.Name,column.Type.RuntimeType?.FullName??"",column.Type.IsNullable))],[..(table.PrimaryKey?.Columns??[]).Select(static key=>key.Name)]);
     // 計算列の式は、表の行から選ぶ列として型を決める。
     private Dictionary<string,NativeExpression> Formulas(string schema,TableCatalog table,NativeTable row){
