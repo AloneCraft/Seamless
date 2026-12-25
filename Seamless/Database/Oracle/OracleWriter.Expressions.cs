@@ -181,17 +181,19 @@ internal sealed partial class OracleWriter{
         if(first.IsAmbiguous||second.IsAmbiguous){throw Ambiguous("");}
         if(first.Large||second.Large){throw new NotSupportedException("長い文字(CLOB)は、Oracle では比べることができません。");}
         var (a,b)=(this.Ordinal(left,qualifier),this.Ordinal(right,qualifier));
+        // 比べ方は両側に書く。片側だけだと、Oracle が反対側の列を、比べ方の付いた索引の列に置き換えて、比べ方がぶつかったというエラーにすることがある。
+        var rule=right is NativeConstantExpression?"":" COLLATE BINARY";
         // 空の文字列と NULL は、どちらも NULL になるが、等しくない。
         var together=first.Null&&second.Null||first.Empty&&second.Empty;
         var (x,y)=(first.Null||first.Empty,second.Null||second.Empty);
         // 否定の中では、不明を偽と区別しなければならない。
         string Known(string condition)=>this.exact&&(x||y)?"("+condition+" IS TRUE)":condition;
         if(!different){
-            var equal=a+" COLLATE BINARY="+b;
+            var equal=a+" COLLATE BINARY="+b+rule;
             if(together){return Known("("+equal+" OR "+a+" IS NULL AND "+b+" IS NULL)");}
             return Known("("+equal+")");
         }
-        var result=a+" COLLATE BINARY<>"+b;
+        var result=a+" COLLATE BINARY<>"+b+rule;
         if(x&&y){return Known("("+result+" OR "+a+" IS NULL"+(together?" AND "+b+" IS NOT NULL OR "+a+" IS NOT NULL AND ":" OR ")+b+" IS NULL)");}
         return Known("("+result+(x?" OR "+a+" IS NULL":y?" OR "+b+" IS NULL":"")+")");
     }
@@ -254,9 +256,10 @@ internal sealed partial class OracleWriter{
             if(!trims){return "("+this.Prefixed(left,leftText,a,qualifier)+rule+operation+TextLiteral("x"+text,national:true)+")";}
             return "("+this.Filled(a,leftText,value,()=>this.Present(left,qualifier),SqlTypeRules.IsUnicode(first))+rule+operation+TextLiteral(text,national)+")";
         }
-        if(trims){return "("+Side(left,leftText,a,first)+rule+operation+Side(right,rightText,b,second)+")";}
-        if(!a.Empty&&!b.Empty){return "("+this.Text(left,leftText)+rule+operation+this.Text(right,rightText)+")";}
-        return "("+this.Prefixed(left,leftText,a,qualifier)+rule+operation+this.Prefixed(right,rightText,b,qualifier)+")";
+        // ここから先は、両側とも定数ではない。比べ方は両側に書く(理由は Same と同じ)。
+        if(trims){return "("+Side(left,leftText,a,first)+rule+operation+Side(right,rightText,b,second)+rule+")";}
+        if(!a.Empty&&!b.Empty){return "("+this.Text(left,leftText)+rule+operation+this.Text(right,rightText)+rule+")";}
+        return "("+this.Prefixed(left,leftText,a,qualifier)+rule+operation+this.Prefixed(right,rightText,b,qualifier)+rule+")";
 
         string Side(NativeExpression expression,string text,OracleTextState state,SqlTypeDescriptor type)=>
             this.Filled(state,text,"RTRIM("+text+")",()=>this.Present(expression,qualifier),SqlTypeRules.IsUnicode(type));

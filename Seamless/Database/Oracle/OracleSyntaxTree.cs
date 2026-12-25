@@ -36,10 +36,14 @@ internal sealed record OracleCall(string Name,OracleExpression[] Arguments,bool 
 
 // 読み取った問い合わせ。
 internal sealed record OracleCommonTable(string Name,string[] Columns,OracleQuery Query);
+/// <param name="NullsFirst">NULL を先に並べるか。書いていなければ null。</param>
+internal sealed record OracleOrder(OracleExpression Value,bool Descending,bool? NullsFirst);
 internal abstract record OracleQuery{
     internal OracleCommonTable[] Tables{get;init;}=[];
     /// <summary>並べ替えがあるか。</summary>
     internal bool Ordered{get;init;}
+    /// <summary>並べ替え。手続きの中の問い合わせでだけ読む。</summary>
+    internal Lazy<OracleOrder[]>? Order{get;init;}
 }
 /// <param name="Expression">null なら * か、表の名前.*。</param>
 internal sealed record OracleItem(OracleExpression? Expression,string? Name,string? Qualifier=null);
@@ -56,7 +60,7 @@ internal sealed record OracleJoin(string Kind,OracleSource Left,OracleSource Rig
 /// Oracle の SQL を、構文の木から、意味だけの形へ直す。
 /// 読み飛ばす部分を作らない。直し方の無い部分が1つでもあれば、理由を付けて <see cref="NotSupportedException"/> にする。
 /// </summary>
-internal static class OracleSyntaxTree{
+internal static partial class OracleSyntaxTree{
     private static NotSupportedException Refuse(string reason)=>new(reason);
     private static NotSupportedException Refuse(string reason,ParserRuleContext context)=>new(reason+" 書かれた形: "+Written(context));
     /// <summary>元の文のとおりの文字。長ければ途中までにする。</summary>
@@ -153,16 +157,17 @@ internal static class OracleSyntaxTree{
             if(all&&operation!="UNION"){throw Refuse($"{(operation=="EXCEPT"?"MINUS ALL":"INTERSECT ALL")} は、対応する物がありません。");}
             var right=Basic(part.subquery_basic_elements());
             // 最後の SELECT の後ろの並べ替えは、全体に働く。
-            result=new OracleSetQuery(operation,all,result,right){Ordered=result.Ordered||right.Ordered};
+            result=new OracleSetQuery(operation,all,result,right){Ordered=result.Ordered||right.Ordered,Order=right.Order};
         }
         return result;
     }
     private static OracleQuery Basic(PlSqlParser.Subquery_basic_elementsContext context)=>context.query_block() is{} block?Select(block):Combined(context.subquery_no_with());
-    private static OracleSelect Select(PlSqlParser.Query_blockContext context){
+    private static OracleSelect Select(PlSqlParser.Query_blockContext context,bool stores=false){
+        if(!stores&&context.into_clause() is not null){throw Refuse("INTO は、ここには書けません。",context);}
         if(context.hierarchical_query_clause().Length!=0){throw Refuse("CONNECT BY(階層の問い合わせ)は、まだ変換できません。");}
         if(context.offset_clause() is not null||context.fetch_clause() is not null){throw Refuse("行の数の制限(OFFSET、FETCH)は、まだ変換できません。");}
         Only(context,"SELECT のこの形",[PlSqlParser.SELECT,PlSqlParser.DISTINCT,PlSqlParser.UNIQUE,PlSqlParser.ALL],
-            PlSqlParser.RULE_selected_list,PlSqlParser.RULE_from_clause,PlSqlParser.RULE_where_clause,PlSqlParser.RULE_group_by_clause,PlSqlParser.RULE_order_by_clause);
+            PlSqlParser.RULE_selected_list,PlSqlParser.RULE_from_clause,PlSqlParser.RULE_where_clause,PlSqlParser.RULE_group_by_clause,PlSqlParser.RULE_order_by_clause,PlSqlParser.RULE_into_clause);
         var list=context.selected_list();
         OracleItem[] items=list.ASTERISK() is not null?[new(null,null)]:[..list.select_list_elements().Select(static item=>{
             if(item.ASTERISK() is not null){
@@ -176,7 +181,7 @@ internal static class OracleSyntaxTree{
         return new(context.DISTINCT() is not null||context.UNIQUE() is not null,items,context.from_clause() is{} from?[..from.table_ref_list().table_ref().Select(Source)]:[],
             context.where_clause() is{} where?where.condition() is{} condition?Condition(condition):throw Refuse("WHERE のこの形は読めません。",where):null,
             group is null?[]:[..group.group_by_elements().Select(static key=>key.expression() is{} expression?Expression(expression):throw Refuse("GROUPING SETS、ROLLUP、CUBE は、まだ変換できません。",key))],
-            group?.having_clause() is{} having?Condition(having.condition()):null){Ordered=context.order_by_clause() is not null};
+            group?.having_clause() is{} having?Condition(having.condition()):null){Ordered=context.order_by_clause() is not null,Order=context.order_by_clause() is{} order?new(()=>Order(order)):null};
     }
 
     // ---- FROM ----
@@ -347,7 +352,7 @@ internal static class OracleSyntaxTree{
             if(context.INTERVAL() is not null){
                 return context.ChildCount==3?new OracleInterval(text.Trim(),context.GetChild(2).GetText().ToUpperInvariant()):throw Refuse("INTERVAL は、単位が1つの形だけを変換できます。",context);
             }
-            if(context.ChildCount==1){return text.Length==0?new OracleLiteral(OracleLiteralKind.Null):new OracleLiteral(OracleLiteralKind.Text,text);}
+            if(context.ChildCount==1){return text.Length==0?new OracleLiteral(OracleLiteralKind.Null,"''"):new OracleLiteral(OracleLiteralKind.Text,text);}
             if(context.ChildCount==2&&(context.DATE() is not null||context.TIMESTAMP() is not null)){return new OracleLiteral(context.DATE() is not null?OracleLiteralKind.Date:OracleLiteralKind.Timestamp,text);}
         }
         throw Refuse("この値は、まだ変換できません。",context);
@@ -359,6 +364,8 @@ internal static class OracleSyntaxTree{
         var name=function.Start.Text.ToUpperInvariant();
         switch(function){
             case PlSqlParser.String_functionContext when name=="TRIM":return Trim((PlSqlParser.String_functionContext)function);
+            // SQL%ROWCOUNT、カーソル%FOUND など。
+            case PlSqlParser.Other_functionContext special when special.cursor_name() is{} cursor:return new OracleCall(special.GetChild(1).GetText().ToUpperInvariant(),[new OracleName(Named(cursor))]);
             case PlSqlParser.Other_functionContext special when special.CAST() is not null:return Cast(special);
             case PlSqlParser.Other_functionContext special when special.EXTRACT() is not null&&special.regular_id() is{} part&&special.concatenation() is [var operand]:return new OracleCall("EXTRACT_"+Name(part),[Concatenation(operand)]);
         }

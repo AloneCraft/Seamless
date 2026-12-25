@@ -168,6 +168,11 @@ internal sealed class OracleTextStates(NativeTypeSource source,NativeExpressionT
     internal OracleTextState Function(NativeScalarFunction function){
         // 自分を呼ぶ関数の途中では決まらない。どちらの意味もありうるとする。
         if(!this.calling.Add(function)){return new(true,true);}
+        // 変数を使う関数は、返す値が代入で決まる。文字を返すときは、どちらの意味もありうるとする。
+        if(!function.Statements.IsEmpty){
+            this.calling.Remove(function);
+            return new(true,HoldsText(NativeTypeSource.Parse(function.ReturnSqlType)));
+        }
         var enclosing=this.Parameters.ToArray();
         try{
             this.Parameters.Clear();

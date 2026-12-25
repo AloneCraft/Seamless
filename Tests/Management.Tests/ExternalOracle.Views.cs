@@ -351,7 +351,7 @@ public sealed partial class ExternalOracle{
                 throw;
             }
         }
-        private async Task Run(string sql){
+        internal async Task Run(string sql){
             await using var command=new OracleCommand(sql,this.connection);
             await command.ExecuteNonQueryAsync();
         }
@@ -365,6 +365,63 @@ public sealed partial class ExternalOracle{
                 while(await reader.ReadAsync()){rows.Add(string.Join("|",Enumerable.Range(0,reader.FieldCount).Select(index=>Imported.Text(reader.IsDBNull(index)?null:reader.GetDataTypeName(index).StartsWith("Binary",StringComparison.Ordinal)||reader.GetProviderSpecificValue(index) is not Oracle.ManagedDataAccess.Types.OracleDecimal number?reader.GetValue(index):number.Value))));}
                 return Imported.Table(Enumerable.Range(0,reader.FieldCount).Select(reader.GetName),rows);
             }catch(OracleException error){return "エラー "+error.Message.Split('\n')[0];}
+        }
+        /// <summary>手続きを呼ぶ。返した行、結果を受け取る引数、出力した文を、順に返す。</summary>
+        internal async Task<string> CallAsync(string procedure,string written,string? schema=null){
+            var types=new Dictionary<int,string>();
+            await using(var asked=new OracleCommand("SELECT position,data_type FROM all_arguments WHERE owner=:owner AND object_name=:name AND package_name IS NULL AND data_level=0 AND data_type IS NOT NULL",this.connection){BindByName=true}){
+                asked.Parameters.Add("owner",schema??this.Name);
+                asked.Parameters.Add("name",procedure.ToUpperInvariant());
+                await using var reader=await asked.ExecuteReaderAsync();
+                while(await reader.ReadAsync()){types.Add((int)reader.GetDecimal(0),reader.GetString(1));}
+            }
+            await using var command=new OracleCommand{Connection=this.connection,BindByName=true};
+            var (declared,given,after)=(new List<string>(),new List<string>(),new List<string>());
+            foreach(var (text,index) in Arguments(written).Select(static (text,index)=>(text,index+1))){
+                if(text=="cursor"){
+                    // 書き出した手続きは、行を、受け取る引数なしで返す。
+                    if(schema is not null){continue;}
+                    given.Add(":r"+index);
+                    command.Parameters.Add("r"+index,OracleDbType.RefCursor,System.Data.ParameterDirection.Output);
+                }else if(text.StartsWith('@')){
+                    var type=types[index];
+                    declared.Add($"v{index} {(type is "VARCHAR2" or "NVARCHAR2"?type+(type=="VARCHAR2"?"(4000)":"(2000)"):type=="BINARY_INTEGER"?"PLS_INTEGER":type)}{(text.Length==1?"":":="+text[1..])};");
+                    given.Add("v"+index);
+                    after.Add($":o{index}:=v{index};");
+                    command.Parameters.Add(new OracleParameter("o"+index,type switch{"VARCHAR2" or "NVARCHAR2"=>OracleDbType.Varchar2,"DATE"=>OracleDbType.Date,['T','I','M','E','S','T','A','M','P',..]=>OracleDbType.TimeStamp,_=>OracleDbType.Decimal},System.Data.ParameterDirection.Output){Size=4000});
+                }else{given.Add(text);}
+            }
+            await this.Run("BEGIN DBMS_OUTPUT.DISABLE; DBMS_OUTPUT.ENABLE; END;");
+            command.CommandText=$"DECLARE {string.Concat(declared)} BEGIN {(schema is null?"":$"\"{schema}\".")}{procedure}({string.Join(",",given)}); {string.Concat(after)} END;";
+            var results=new List<string>();
+            try{await command.ExecuteNonQueryAsync();}catch(OracleException error){
+                // 書き出した手続きのエラーは、元の番号を文の中に持つ。
+                return error.Number==20998&&global::System.Text.RegularExpressions.Regex.Match(error.Message,@"Number (\d+), State \d+: ([^\n]*)") is{Success:true} original?Meaning(int.Parse(original.Groups[1].Value,CultureInfo.InvariantCulture),original.Groups[2].Value):Meaning(error.Number,error.Message);
+            }
+            foreach(var cursor in command.Parameters.Cast<OracleParameter>().Where(static parameter=>parameter.OracleDbType==OracleDbType.RefCursor).Select(static parameter=>(Oracle.ManagedDataAccess.Types.OracleRefCursor)parameter.Value).Concat(command.ImplicitRefCursors??[])){
+                await using var reader=cursor.GetDataReader();
+                var rows=new List<string>();
+                while(await reader.ReadAsync()){rows.Add(string.Join("|",Enumerable.Range(0,reader.FieldCount).Select(index=>Imported.Text(reader.IsDBNull(index)?null:reader.GetDataTypeName(index)=="Decimal"?reader.GetDecimal(index):reader.GetValue(index)))));}
+                results.Add(string.Join(",",Enumerable.Range(0,reader.FieldCount).Select(reader.GetName))+"\n"+string.Join("\n",rows));
+            }
+            foreach(var parameter in command.Parameters.Cast<OracleParameter>().Where(static parameter=>parameter.OracleDbType!=OracleDbType.RefCursor)){
+                results.Add(Imported.Text(parameter.Value switch{
+                    Oracle.ManagedDataAccess.Types.OracleDecimal{IsNull:false} number=>number.Value,
+                    Oracle.ManagedDataAccess.Types.OracleString{IsNull:false} text=>text.Value,
+                    Oracle.ManagedDataAccess.Types.OracleTimeStamp{IsNull:false} moment=>moment.Value,
+                    Oracle.ManagedDataAccess.Types.OracleDate{IsNull:false} day=>day.Value,
+                    _=>null
+                }));
+            }
+            await using var spoken=new OracleCommand("BEGIN DBMS_OUTPUT.GET_LINE(:line,:status); END;",this.connection){BindByName=true};
+            var line=spoken.Parameters.Add(new OracleParameter("line",OracleDbType.Varchar2,System.Data.ParameterDirection.Output){Size=4000});
+            var status=spoken.Parameters.Add(new OracleParameter("status",OracleDbType.Int32,System.Data.ParameterDirection.Output));
+            while(true){
+                await spoken.ExecuteNonQueryAsync();
+                if(status.Value.ToString()!="0"){break;}
+                results.Add(line.Value.ToString()!);
+            }
+            return string.Join("\n----\n",results);
         }
         public async ValueTask DisposeAsync(){
             if(this.created){await this.Run("DROP USER \""+this.Name+"\" CASCADE");}
