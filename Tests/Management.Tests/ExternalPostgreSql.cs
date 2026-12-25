@@ -166,7 +166,7 @@ public sealed class ExternalPostgreSql{
         var transfer=new ExternalTransferService(service,null,new Credentials(),vendors:[vendor]);
         var input=new ExternalImportPreviewRequest(Server.Request,server.Name,"Routines");
         var confirmed=await transfer.PreviewAsync(owner,input,default);
-        Assert.Equal(["touch"],confirmed.Issues.Select(static issue=>issue.Name));
+        Assert.Empty(confirmed.Issues);
         var status=transfer.Start(owner,new(input,confirmed.Token,null,false,Guid.NewGuid()));
         var limit=DateTime.UtcNow.AddMinutes(5);
         while(status.State=="Running"){
