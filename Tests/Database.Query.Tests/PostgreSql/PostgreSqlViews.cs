@@ -174,6 +174,38 @@ public sealed class PostgreSqlViews{
             Assert.True(different.Count==0,string.Join("\n",different));
         }
     }
+    /// <summary>元の DB が失敗する計算は、変換した C# も、答えを返さずに失敗すること。</summary>
+    [PostgreSqlFact]public async Task CalculationsThatFailAtTheSourceAlsoFail(){
+        string[] calculations=["i+1","i*2","s+s::smallint*s","-low","abs(low)","low/-1","low-1","b+1","b*b","-lowb","i/z","i%z","n/z","b::integer","i::smallint","(n*1000000)::integer","d::integer","d::bigint","d*d*d*d","1/(d-d)","n::numeric(5,2)",
+            "substring(t,1,z-1)","split_part(t,'a',z)","(SELECT v.i FROM app.v v)","sqrt(-1.0::double precision)","s*s","(s+s)::smallint"];
+        await using var origin=await PostgreSqlServer.CreateAsync([],[("schema",["CREATE SCHEMA app;CREATE TABLE app.v(id integer PRIMARY KEY,i integer,low integer,s smallint,b bigint,lowb bigint,z integer,n numeric(12,2),d double precision,t text);INSERT INTO app.v VALUES(1,2147483647,-2147483648,32767,9223372036854775807,-9223372036854775808,0,99999.99,1e100,'abc'),(2,2147483647,-2147483648,32767,9223372036854775807,-9223372036854775808,0,99999.99,1e100,'abc');"]),
+            ..calculations.Select(static (calculation,index)=>("e"+index,new[]{$"CREATE VIEW app.e{index} AS SELECT {calculation} AS x FROM app.v;"}))]);
+        Assert.Empty(origin.Failures);
+        var catalog=await PostgreSqlCatalogReader.ReadAsync((sql,_)=>origin.ReadText(sql));
+        var generated=CSharpDatabaseGenerator.GenerateManagedImport(catalog,new ViewImportOptions(IViewTranslator.For(catalog)){PreserveDuplicateRows=true});
+        AssertNone(string.Join("\n",generated.Compatibility.Where(static issue=>issue.Kind==CompatibilityObjectKind.View).Select(static issue=>issue.Name+": "+issue.Difference)));
+        var context=new AssemblyLoadContext(nameof(PostgreSqlViews),isCollectible:true);
+        try{
+            var type=TranslatedViewImport.Compile(context,generated,OptimizationLevel.Release).GetType(generated.TypeFullName,true)!;
+            using var database=(DatabaseContainer)Activator.CreateInstance(type,[DatabaseContainerOptions.InMemory with{RecordSerialization=DatabaseRecordSerialization.CanonicalV1}])!;
+            using(var rows=new PostgreSqlImportSource(origin.Connect(),generated.Tables,false,default)){GeneratedDatabaseLoader.Load(database,generated.Tables,rows);}
+            using var read=(IDisposable)CompiledFixtureCall.Bind(type.GetMethod("BeginRead")!,wrapTargetExceptions:false).Invoke(database,[CancellationToken.None])!;
+            var wrong=new List<string>();
+            foreach(var view in generated.Views){
+                var name=calculations[int.Parse(view.SourceName[1..],CultureInfo.InvariantCulture)];
+                string? expected=null;
+                try{expected=string.Join(" / ",await Expected(origin,view.SourceName));}catch(Npgsql.PostgresException){}
+                try{
+                    var schema=read.GetType().GetProperty(view.SchemaPropertyName)!.GetValue(read)!;
+                    var getter=type.Assembly.GetType(view.DeclaringTypeName,true)!.GetMethods(BindingFlags.Public|BindingFlags.Static).Single(method=>method.Name=="get_"+view.PropertyName&&method.GetParameters().Length==1);
+                    var rows=(System.Collections.IEnumerable)CompiledFixtureCall.Bind(getter,wrapTargetExceptions:false).Invoke(null,[schema])!;
+                    var actual=string.Join(" / ",SqlProjection.ReadSqlRows(rows).Cast<object>().Select(Line));
+                    if(actual!=expected){wrong.Add($"{name}: 元 {expected??"失敗"} 変換 {actual}");}
+                }catch(Exception error){if(expected is not null){wrong.Add($"{name}: 元 {expected} 変換 {error.GetType().Name} {error.Message}");}}
+            }
+            AssertNone(string.Join("\n",wrong));
+        }finally{context.Unload();}
+    }
     [PostgreSqlFact]public async Task ViewsThatWouldChangeAreRefused(){
         await using var origin=await Create(Tables,[..refused.Select(static view=>(view.Name,view.Query))]);
         var catalog=await PostgreSqlCatalogReader.ReadAsync((sql,_)=>origin.ReadText(sql));
