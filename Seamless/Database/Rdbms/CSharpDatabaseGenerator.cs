@@ -4,6 +4,8 @@ using System.Text;
 using System.Text.RegularExpressions;
 using Seamless.Database.SqlServer;
 using Seamless.Database.SqlServer.Functions;
+using Seamless.Database.SqlTranslation;
+using Seamless.Database.Transfer;
 
 namespace Seamless.Database.Rdbms;
 
@@ -721,6 +723,13 @@ public static partial class CSharpDatabaseGenerator {
             managedImport,authoredTriggers);
     }
 
+    // 計算列に宣言した桁が、式から決まる桁と違うときの、宣言した桁。SQL Server の計算列は型がいつも式で決まるので、違うことは無い。
+    private static (int Precision,int Scale)? DeclaredDigits(ColumnCatalog column,TableCatalog table)=>
+        column.Type is{Kind:DatabaseTypeKind.Decimal,RuntimeType:null,SqlTypeName:"decimal" or "numeric",Precision:{} precision,Scale:{} scale}
+        &&(column.ComputedExpression??SqlServerConstraintExpression.ParseComputed(column.ComputedDefinition!)) is{} formula
+        &&SeamlessCatalogReader.FormulaType(formula,name=>table.Columns.FirstOrDefault(item=>item.Name==name)?.Type) is{} type
+        &&(!SqlTypeRules.IsDecimal(type)||SqlTypeRules.Shape(type)!=(precision,scale))?(precision,scale):null;
+
     private static Dictionary<ColumnName,string> ComputedGetters(TableName table,IReadOnlyList<SchemaName> schemas,string typeNamespace){
         const string functions="global::Seamless.Database.SqlServer.Functions.";
         var getters=new Dictionary<ColumnName,string>();
@@ -1278,8 +1287,11 @@ public static partial class CSharpDatabaseGenerator {
                 builder.AppendLine($"    [global::Seamless.Database.Collation({Literal(collation)})]");
             }
             if(isGetter){
-                if(column.Source.IsComputedPersisted&&!managedImport){
-                    SqlColumnDeclarations.Append(columnDefinitions,column.Name,new(){IsComputedPersisted=true},"        ");
+                var persisted=column.Source.IsComputedPersisted&&!managedImport;
+                // 式から決まる桁と違う桁を宣言した計算列は、その桁も残す。
+                var digits=DeclaredDigits(column.Source,table!);
+                if(persisted||digits is not null){
+                    SqlColumnDeclarations.Append(columnDefinitions,column.Name,new(){Precision=digits?.Precision??-1,Scale=digits?.Scale??-1,IsComputedPersisted=persisted},"        ");
                 }
                 if(getters!.TryGetValue(column,out var getter)){
                     builder.AppendLine($"    public {TypeName(column.Source.Type)} {column.Name} => {getter};");

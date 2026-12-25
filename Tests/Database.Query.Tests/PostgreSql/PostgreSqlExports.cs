@@ -98,6 +98,8 @@ public sealed class PostgreSqlExports(ITestOutputHelper output){
         // PostgreSQL と同じ答えを返すための C# の関数は、まだ SQL へ戻せない。
         Assert.Equal("app.rounded",Assert.Single(failures).Object);
         await ExportAsync(source.Database,source.Catalog,To(target.Name) with{ExcludedViews=["app.rounded"]},null,null,default);
+        // 今日の日付は、DB の時間帯で決まる。元の DB とそろえる。
+        await target.Run($"ALTER DATABASE \"{target.Name}\" SET TimeZone='Asia/Tokyo'",administrator:true);
         const string read="COPY (SELECT id,a,t,price,d,made,twice,has FROM app.items ORDER BY id) TO STDOUT;";
         Assert.Equal(await origin.Run(read),await target.Run(read));
         // 式は、計算列と CHECK と同じ答えを返す。
@@ -108,7 +110,7 @@ public sealed class PostgreSqlExports(ITestOutputHelper output){
         Assert.Equal(await origin.Run(answers),await target.Run(answers));
     }
     private static string NewName()=>"seamless_export_"+Guid.NewGuid().ToString("N");
-    /// <summary>decimal の計算列が、PostgreSQL でも SQL Server と同じ桁の列になり、同じ値を返すこと。小数の桁が削られて値が変わる形は、理由を出して断ること。</summary>
+    /// <summary>decimal の計算列が、PostgreSQL でも SQL Server と同じ桁の列になり、同じ値を返すこと。PostgreSQL から取り込んだ計算列は、宣言した桁のまま戻ること。小数の桁が削られて値が変わる形は、理由を出して断ること。</summary>
     [PostgreSqlFact]public async Task ComputedDecimalsKeepTheirDigits(){
         // 型は、同じ計算列を SQL Server 2025 で作り、sys.columns を読んだ値。SqlServerExportRoundTrip と同じ。
         (string Formula,byte Precision,byte Scale,string[] Answers)[] items=[("isnull([A]-[B],(0.00))",9,2,["1000000.98","-1000000.98"]),("[A]*[I]",19,2,["2147483625525163.53","2147483625525163.53"]),("[A]+(1)",9,2,["1000000.99","-999998.99"]),
@@ -121,6 +123,8 @@ public sealed class PostgreSqlExports(ITestOutputHelper output){
         const string types="COPY (SELECT format_type(atttypid,atttypmod) FROM pg_attribute WHERE attrelid='{0}'::regclass AND attgenerated<>'' ORDER BY attnum) TO STDOUT;";
         foreach(var managed in new[]{false,true}){
             using var source=Publish(Catalog(table),tables=>new Rows(tables,new Dictionary<string,object?[][]>{["Line"]=rows}),managed);
+            // SQL Server の計算列は型が式で決まるので、桁を書き足さない。
+            Assert.DoesNotContain(source.Generated.Files,static file=>file.Content.Contains("nameof(C",StringComparison.Ordinal));
             await using var target=PostgreSqlServer.Open(NewName());
             await ExportAsync(source.Database,source.Catalog,To(target.Name),null,null,default);
             Assert.Equal(string.Concat(items.Select(static item=>$"numeric({item.Precision},{item.Scale})\n")),await target.Run(types.Replace("{0}","dbo.\"Line\"",StringComparison.Ordinal)));
@@ -129,22 +133,36 @@ public sealed class PostgreSqlExports(ITestOutputHelper output){
         }
         await using var origin=await PostgreSqlServer.CreateAsync([],[("all",["""
             CREATE SCHEMA app;
-            CREATE TABLE app.lines(id integer PRIMARY KEY,a numeric(8,2),b integer,times numeric(19,2) GENERATED ALWAYS AS(a*b) STORED,p numeric(20,10));
-            CREATE TABLE app.deep(id integer PRIMARY KEY,p numeric(20,10),q numeric(20,10),product numeric(28,20) GENERATED ALWAYS AS(p*q) STORED);
+            CREATE TABLE app.lines(id integer PRIMARY KEY,a numeric(8,2),b integer,times numeric(19,2) GENERATED ALWAYS AS(a*b) STORED,
+                wide numeric(20,4) GENERATED ALWAYS AS(a+1) STORED,narrow numeric(9,2) GENERATED ALWAYS AS(a*b) STORED,minus numeric(10,2) GENERATED ALWAYS AS(a-b) STORED,whole numeric(12,3) GENERATED ALWAYS AS(b*2) STORED,
+                p numeric(20,10),product numeric(28,20) GENERATED ALWAYS AS(p*p) STORED);
             INSERT INTO app.lines(id,a,b) VALUES(1,12.34,3),(2,NULL,1),(3,-999999.99,1);
-            INSERT INTO app.deep VALUES(1,1.0000000001,1.0000000001);
+            UPDATE app.lines SET p=1.0000000001 WHERE id=1;
             """])]);
         Assert.Empty(origin.Failures);
         var catalog=await PostgreSqlCatalogReader.ReadAsync((sql,_)=>origin.ReadText(sql));
         using var imported=Publish(catalog,tables=>new PostgreSqlImportSource(origin.Connect(),tables,false,default),managed:true);
         await using var returned=PostgreSqlServer.Open(NewName());
-        var failures=new List<ExportFailure>();
-        Prepare(imported.Catalog,To(returned.Name),imported.Database,failures,default);
-        Assert.Contains("小数は 20 桁",Assert.Single(failures).Reason,StringComparison.Ordinal);
-        Assert.Equal("app.deep",failures[0].Object);
-        await ExportAsync(imported.Database,imported.Catalog,To(returned.Name) with{ExcludedTables=["app.deep"]},null,null,default);
+        await ExportAsync(imported.Database,imported.Catalog,To(returned.Name),null,null,default);
         var read=types.Replace("{0}","app.lines",StringComparison.Ordinal)+"COPY (SELECT * FROM app.lines ORDER BY id) TO STDOUT;";
         Assert.Equal(await origin.Run(read),await returned.Run(read));
+        // 書いた桁を超える行は、書き戻した DB も断る。
+        const string over="INSERT INTO app.lines(id,a,b) VALUES(9,999999.99,1000);";
+        await Assert.ThrowsAnyAsync<Exception>(()=>origin.Run(over));
+        await Assert.ThrowsAnyAsync<Exception>(()=>returned.Run(over));
+        // SQL Server は、38 桁を超える答えの小数の桁を削る。C# はその桁も返すので、書き出さない。どれも SQL Server の型と同じなので、桁は書き足さない。
+        var money=Kind("money",false,8,19,4);
+        var reduced=new TableCatalog("Reduced",[new(0,"Id",integer,false),new(1,"D",Kind("decimal",false,13,20,10),false),new(2,"UnitPrice",money,false),new(3,"Discount",money,false),new(4,"Qty",Kind("smallint",false),false),
+            new(5,"C0",Kind("decimal",false,17,38,17),false,ComputedDefinition:"([D]*[D])"),new(6,"C1",Kind("numeric",false,17,38,6),false,ComputedDefinition:"(isnull(([UnitPrice]*((1.0)-[Discount]))*[Qty],(0.0)))"),
+            new(7,"C2",money,false,ComputedDefinition:"(isnull(([UnitPrice]+[UnitPrice]),(0)))")],new("PK_Reduced",[new("Id",false)]));
+        foreach(var managed in new[]{false,true}){
+            using var source=Publish(Catalog(reduced),null,managed);
+            Assert.DoesNotContain(source.Generated.Files,static file=>file.Content.Contains("nameof(C",StringComparison.Ordinal));
+            var failures=new List<ExportFailure>();
+            Prepare(source.Catalog,To(NewName()),source.Database,failures,default);
+            Assert.Contains("列 C0: 計算列の答えの小数は 20 桁",Assert.Single(failures).Reason,StringComparison.Ordinal);
+            output.WriteLine(failures[0].Reason);
+        }
     }
     private static DatabaseExportOptions To(string name)=>new(PostgreSqlServer.Administrator,name);
     /// <summary>DB への書き出しと、SQL ファイルを psql で流した DB の両方を確かめる。</summary>
