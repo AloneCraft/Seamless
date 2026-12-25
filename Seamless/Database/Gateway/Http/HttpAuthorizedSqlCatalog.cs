@@ -188,6 +188,10 @@ internal sealed class HttpAuthorizedSqlCatalog(DatabaseRegistry registry,HttpGat
     internal void DemandAlterTable(string database,IDatabaseAdapter adapter,TableMetadata table)=>
         this.DemandTableWrite(database,adapter,table,SecurityPermission.Edit|SecurityPermission.Apply);
 
+    // 順序には自分の権限の欄が無い。同じ名前の表を更新できる権限(スキーマか DB への許可)で使える。
+    internal void DemandSequence(string database,IDatabaseAdapter adapter,string schema,string sequence)=>
+        this.DemandTableWrite(database,adapter,new(schema,sequence,[]),SecurityPermission.Update);
+
     private void DemandTableWrite(string database,IDatabaseAdapter adapter,TableMetadata table,SecurityPermission permission){
         this.DemandDatabase(database);
         if(table.SchemaName.Equals("sys",StringComparison.OrdinalIgnoreCase)||table.TableName.StartsWith('#')

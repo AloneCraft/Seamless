@@ -77,7 +77,7 @@ public sealed partial class GatewayTransactionManager{
         var physical=Guid.NewGuid().ToString("N");
         var point=new GatewaySavepoint(name,physical,transaction.Participants.Keys.ToArray(),
             transaction.Participants.Where(static pair=>pair.Value.Written).Select(static pair=>pair.Key).ToArray(),
-            new Dictionary<int,GatewayParticipant>(transaction.Participants),new Dictionary<string,GatewayNativeQueryVersion>(transaction.NativeChanges,StringComparer.Ordinal));
+            new Dictionary<int,GatewayParticipant>(transaction.Participants),new Dictionary<string,GatewayNativeQueryVersion>(transaction.NativeChanges,StringComparer.Ordinal)){RestoreCount=transaction.RestoreCount};
         var scope=transaction.Scope!;
         var ownedOperation=session.RelationAssignmentDepth!=0;
         scope.CreateSavepoint(physical,ownedOperation);
@@ -97,9 +97,9 @@ public sealed partial class GatewayTransactionManager{
             else if(!ReferenceEquals(restored,pair.Value)){pair.Value.VersionedContext?.Dispose();pair.Value.VersionedContext=null;transaction.RetiredParticipants.Add(pair.Value);transaction.RetiredParticipants.Remove(restored);transaction.Participants[pair.Key]=restored;restored.VersionedContext??=restored.Adapter.Database.EnterGatewayVersionedExecution(new(transaction.Id,session.SessionId),transaction.Scope!);}
             if(restored is not null){restored.Written=point.Writers.Contains(pair.Key);}
         }
-        transaction.Savepoints.RemoveRange(index+1,transaction.Savepoints.Count-index-1);this.RestoreNativeSavepoint(transaction,point);this.Resize(transaction);session.RefreshTransactionContext();
+        transaction.Savepoints.RemoveRange(index+1,transaction.Savepoints.Count-index-1);this.RestoreNativeSavepoint(transaction,point);transaction.RestoreTo(point.RestoreCount);this.Resize(transaction);session.RefreshTransactionContext();
     }
-    private void ReleaseVersionedSavepoint(SessionContext session,string name){var transaction=this.Own(session);var index=transaction.Savepoints.FindLastIndex(point=>string.Equals(point.Name,name,StringComparison.Ordinal));if(index<0){throw new KeyNotFoundException("Savepoint not found: "+name);}transaction.Scope!.ReleaseSavepoint(transaction.Savepoints[index].PhysicalName,session.RelationAssignmentDepth!=0);transaction.Savepoints.RemoveAt(index);this.PruneNativeVersions(transaction);this.Resize(transaction);}
+    private void ReleaseVersionedSavepoint(SessionContext session,string name){var transaction=this.Own(session);var index=transaction.Savepoints.FindLastIndex(point=>string.Equals(point.Name,name,StringComparison.Ordinal));if(index<0){throw new KeyNotFoundException("Savepoint not found: "+name);}transaction.Scope!.ReleaseSavepoint(transaction.Savepoints[index].PhysicalName,session.RelationAssignmentDepth!=0);transaction.Savepoints.RemoveAt(index);transaction.MergeRestores();this.PruneNativeVersions(transaction);this.Resize(transaction);}
     private void CommitVersioned(SessionContext session){
         var transaction=this.Own(session);if(transaction.IsRollbackOnly){throw new SqlQueryException("The transaction is rollback-only.",3930);}if(session.CommitNestedTransaction()){return;}transaction.Completing=true;Exception? failure=null;
         try{
@@ -110,6 +110,7 @@ public sealed partial class GatewayTransactionManager{
             var changes=transaction.Participants.Values.Where(static item=>item.GenerationChanged).Select(static item=>new GenerationChange(item.Registration!.Name,item.Epoch,item.Prepared!.Reference)).ToArray();foreach(var change in changes){this.versioned!.WriteDatabase(transaction.Scope!,change);}foreach(var pair in transaction.NativeChanges){this.versioned!.WriteNative(transaction.Scope!,pair.Key,pair.Value.Reference);IEnumerable<string> dependencies=pair.Value.Source.Dependencies;lock(this.gate){if(this.nativePublished.TryGetValue(pair.Key,out var previous)){dependencies=dependencies.Concat(previous.Version.Source.Dependencies).ToArray();}}foreach(var name in dependencies.Distinct(StringComparer.OrdinalIgnoreCase)){var id=((InProcessDatabaseAdapter)this.generationRegistry!.Resolve(name).Adapter).Database.Options.GatewayProfile!.DatabaseId;this.versioned.TouchNativeDependencies(transaction.Scope!,id);}}
             byte[] metadata=[];if(changes.Length!=0||transaction.NativeChanges.Count!=0){metadata=EncodeGenerationCommit(new GenerationCommit("seamless-gateway-generations-v2",changes,transaction.NativeChanges.Select(static pair=>new NativeChange(pair.Key,pair.Value.Reference)).ToArray(),transaction.Participants.Values.Concat(transaction.RetiredParticipants).Where(static participant=>participant.GenerationChanged).Select(static participant=>participant.Prepared!.Reference).Distinct().ToArray()));}
             this.failureInjection?.Invoke(GatewayCommitPhase.BeforeWal,0);transaction.Scope!.CommitOwnedAsync(metadata,installation=>{this.failureInjection?.Invoke(GatewayCommitPhase.WalDurable,0);this.PublishVersioned(transaction,installation.Lsn);this.failureInjection?.Invoke(GatewayCommitPhase.AllDatabasesApplied,0);},session.CancellationToken).AsTask().GetAwaiter().GetResult();
+            transaction.ForgetRestores();
         }catch(Exception error){failure=error;}
         finally{
             try{transaction.Scope!.DisposeAsync().AsTask().GetAwaiter().GetResult();}catch(Exception error){if(failure is null){failure=error;}else{failure=new AggregateException(failure,error);}}
@@ -134,12 +135,12 @@ public sealed partial class GatewayTransactionManager{
     }
     private void CloseVersioned(SessionContext session,LogicalTransaction transaction){
         lock(this.gate){if(transaction.Closed){return;}transaction.Closed=true;this.active.Remove(transaction.Id);}List<Exception>? errors=null;
+        void Release(Action action){try{action();}catch(Exception error){(errors??=[]).Add(error);}}
         foreach(var participant in transaction.Participants.Values.Concat(transaction.RetiredParticipants).Distinct()){
-            void Release(Action action){try{action();}catch(Exception error){(errors??=[]).Add(error);}}
             Release(()=>{if(transaction.Completing){participant.VersionedContext?.Dispose();}});participant.VersionedContext=null;Release(()=>participant.SchemaLease?.Dispose());Release(()=>participant.WriteLease?.Dispose());Release(participant.AdmissionLease.Dispose);participant.Closed=true;
             lock(this.gate){if(participant.GenerationChanged&&!this.versioned!.Generations[participant.Prepared!.Reference.GenerationId].Published){this.versioned.Generations[participant.Prepared.Reference.GenerationId].Abandoned=true;}}
         }
-        var nativeErrors=new List<Exception>();this.CloseNativeVersions(transaction,nativeErrors);if(nativeErrors.Count!=0){(errors??=[]).AddRange(nativeErrors);}transaction.Participants.Clear();transaction.RetiredParticipants.Clear();transaction.Savepoints.Clear();transaction.Completion?.Dispose();transaction.Completion=null;transaction.Memory?.Dispose();transaction.Memory=null;
+        var nativeErrors=new List<Exception>();this.CloseNativeVersions(transaction,nativeErrors);if(nativeErrors.Count!=0){(errors??=[]).AddRange(nativeErrors);}Release(()=>transaction.RestoreTo(0));transaction.Participants.Clear();transaction.RetiredParticipants.Clear();transaction.Savepoints.Clear();transaction.Completion?.Dispose();transaction.Completion=null;transaction.Memory?.Dispose();transaction.Memory=null;
         if(transaction.Statement){session.EndStatementTransaction(transaction);}else if(ReferenceEquals(session.Transaction,transaction)){session.DetachTransaction();}if(errors is not null){throw new AggregateException("Versioned Gateway transaction cleanup failed.",errors);}this.ScheduleVersionedCollection();
     }
 }
