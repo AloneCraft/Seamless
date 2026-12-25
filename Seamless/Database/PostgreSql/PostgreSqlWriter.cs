@@ -124,6 +124,10 @@ internal sealed partial class PostgreSqlWriter(NativeTypeSource source):SqlWrite
         _=>value
     };
     private SqlTypeDescriptor ParameterType(NativeParameter parameter){
+        // 表の形の引数は、必ず READONLY が付く。
+        if(parameter.SqlServerType?.EndsWith(" READONLY",StringComparison.Ordinal)==true){
+            throw new NotSupportedException("引数 "+parameter.Name+" は、表を丸ごと受け取ります。この形の手続きは、まだ PostgreSQL の形で書けません。");
+        }
         if((parameter.SqlServerType??SqlRoutineSignatures.ScalarSqlType(parameter.ClrType)) is{} declared){return NativeTypeSource.Parse(declared);}
         return parameter.ClrType switch{
             "System.String"=>SqlTypeRules.NVarChar(-1,null),

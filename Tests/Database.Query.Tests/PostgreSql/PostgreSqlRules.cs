@@ -29,6 +29,9 @@ public sealed class PostgreSqlRules{
                 {string.Join(",",computed.Select(static (item,index)=>$"g{index} {item.Type} GENERATED ALWAYS AS({item.Formula}) {(index%2==0?"STORED":"VIRTUAL")}"))});
             """])]);
         Assert.Empty(origin.Failures);
+        // 今日の日付は時間帯で決まる。C# と同じ、このコンピューターの時間帯にそろえる。
+        var zone=TimeZoneInfo.TryConvertWindowsIdToIanaId(TimeZoneInfo.Local.Id,out var known)?known:TimeZoneInfo.Local.Id;
+        await origin.Run($"ALTER DATABASE \"{origin.Name}\" SET TimeZone='{zone}'",administrator:true);
         // 答えが偽になる行も入れたいので、行は、CHECK の無い同じ形の表へ入れる。
         var random=new Random(20261225);
         string Any(params string[] values)=>values[random.Next(values.Length)];

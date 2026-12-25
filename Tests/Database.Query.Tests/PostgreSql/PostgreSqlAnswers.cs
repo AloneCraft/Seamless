@@ -11,7 +11,7 @@ public sealed class PostgreSqlAnswers(ITestOutputHelper output,PostgreSqlAnswers
     // 同じ答えになる書き方が無いか、まだ作っていないため、理由を出して断る定義。書けるようになったら、ここから外す。
     private static readonly string[] refused=[
         "CatchFailure","ChangeStock","CursorCalls","CursorConverted","CursorStaticRows","CursorSubquery","CursorTryInside",
-        "CursorWritesOther","ExplicitNumber","FailBetweenUpdates","FailInMiddle","InsertSets","MergeRows","ShiftKeys","TempInBranch",
+        "CursorWritesOther","ExplicitNumber","FailBetweenUpdates","FailInMiddle","InsertSets","ItemCaller","ItemTotal","MergeRows","ShiftKeys","TempInBranch",
         "TempInto","TempNumbered","TempRules","TempTwo","TempUndoneByError","TempUndoneParts","TextToDateFails","UndoAll",
         "UpdateFromAlone","VariableRowsCursor","VariableRowsFailed","VariableRowsJoined","VariableRowsKept","VariableRowsRules",
         "VariableRowsSame","WithRecursionNames","WithRows"];
