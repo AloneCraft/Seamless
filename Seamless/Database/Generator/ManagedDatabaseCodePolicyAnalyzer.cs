@@ -107,9 +107,9 @@ public sealed class ManagedDatabaseCodePolicyAnalyzer:DiagnosticAnalyzer{
         var ns=type.ContainingNamespace.ToDisplayString();
         if(ns=="System"||ns.StartsWith("System.",StringComparison.Ordinal)){return null;}
         if(ns=="Seamless"||ns.StartsWith("Seamless.",StringComparison.Ordinal)){
-            // 取り込んだ C# が使う物(トリガーの3つと、PL/pgSQL の文の部品)のほかは、外の DB へつなぐ部品と、その下ごしらえ。
+            // 取り込んだ C# が使う物(トリガーの3つと、PostgreSQL の関数と PL/pgSQL の文の部品)のほかは、外の DB へつなぐ部品と、その下ごしらえ。
             return ns=="Seamless.Database.SqlServer"&&type.Name is not("SqlServerTriggerProgram" or "SqlServerTriggerContext" or "SqlServerTriggerSource")
-                ||ns=="Seamless.Database.PostgreSql"&&type.Name!="PlpgsqlFunctions"
+                ||ns=="Seamless.Database.PostgreSql"&&type.Name is not("PlpgsqlFunctions" or "PostgreSqlFunctions")
                 ||ns is "Seamless.Database.Transfer" or "Seamless.Database.SqlTranslation" or "Seamless.Database.Compilation" or "Seamless.Database.MySql" or "Seamless.Database.Oracle"
                 ?"外の DB の取り込みと書き出しは管理サーバーが行います: "+type.ToDisplayString():null;
         }
