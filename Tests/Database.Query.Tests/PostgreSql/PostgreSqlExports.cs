@@ -388,6 +388,7 @@ public sealed class PostgreSqlExports(ITestOutputHelper output){
     // ---- ビュー、関数、手続き ----
     // MySQL の照合順序は、形の違う引用符と後ろの空白を区別する。C# と PostgreSQL の答えと並びを比べる。
     [PostgreSqlFact]public async Task QuotesOfMySqlCollationsAreKeptApart(){
+        var version=await PostgreSqlServer.MajorVersionAsync();
         foreach(var collation in new[]{"Latin1_General_100_CI_AI_NOPAD","Latin1_General_100_CI_AS_NOPAD","Latin1_General_100_CS_AS_KS_WS_NOPAD"}){
             string[] values=["“","”","″","'","’","‘b","'b","a","a ","A","á","","“a","\"a","＇","ａ"];
             var text=Text("nvarchar",10,false) with{Collation=collation};
@@ -400,6 +401,14 @@ public sealed class PostgreSqlExports(ITestOutputHelper output){
             Assert.Empty(Refusals(source));
             var order=Seamless.Database.SqlServer.Functions.SqlCollation.Get(collation);
             string Expected(Func<int,bool> matches)=>string.Concat(Enumerable.Range(0,values.Length).SelectMany(a=>Enumerable.Range(0,values.Length).Where(b=>matches(order.Compare(values[a],values[b]))).Select(b=>$"{a+1}\t{b+1}\n")));
+            if(version<19&&!collation.Contains("_CS_",StringComparison.Ordinal)){
+                // 版18は、引用符を分ける決まりと、大小を区別しない決まりを、いっしょに使えない。違う答えの DB を作らずに止まること。
+                await using var stopped=PostgreSqlServer.Open(NewName());
+                var message="";
+                try{await ExportAsync(source.Database,source.Catalog,To(stopped.Name),null,null,default);}catch(Exception error){message=error.ToString();}
+                Assert.Contains("PostgreSQL 19 以上へ書き出してください",message,StringComparison.Ordinal);
+                continue;
+            }
             await Both(source,async target=>{
                 Assert.Equal(Expected(static result=>result==0),await target.Run("COPY (SELECT * FROM dbo.\"Pairs\" ORDER BY 1,2) TO STDOUT;"));
                 Assert.Equal(Expected(static result=>result<0),await target.Run("COPY (SELECT * FROM dbo.\"Before\" ORDER BY 1,2) TO STDOUT;"));

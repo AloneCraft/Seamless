@@ -193,6 +193,11 @@ internal sealed partial class PostgreSqlServer:IAsyncDisposable{
     internal static string Administrator=>Environment.GetEnvironmentVariable(PostgreSqlFactAttribute.Variable)!;
     /// <summary>試験の中で作った、または、これから作る DB を開く。終わったら、その DB を消す。</summary>
     internal static PostgreSqlServer Open(string name)=>new(){name=name};
+    /// <summary>試験に使う PostgreSQL の版。版で答えの違う形を、版ごとに決めて確かめるときに使う。</summary>
+    internal static async Task<int> MajorVersionAsync(){
+        await using var server=await CreateAsync([],[]);
+        return int.Parse(await server.Run("COPY (SELECT current_setting('server_version_num')::integer/10000) TO STDOUT;"),CultureInfo.InvariantCulture);
+    }
     internal string Name=>this.name;
     /// <summary>行の読み取りに渡す、まだ開いていない接続。</summary>
     internal Npgsql.NpgsqlConnection Connect()=>new(new Npgsql.NpgsqlConnectionStringBuilder(this.connection.ConnectionString){Database=this.name,Pooling=false}.ConnectionString);

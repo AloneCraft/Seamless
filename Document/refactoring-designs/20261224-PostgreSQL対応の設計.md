@@ -255,7 +255,7 @@ ExternalTransferService(Server)
 
 - 共通の正解のうち、C# に変換でき、版18では比べられる147回、版16では138回の呼び出しで同じ答えになった（手続きの23回を含む）。日時の7桁目が答えに出る2件（`AllDates`、`ExtremeDate`）は、6桁までが同じ。7桁目の扱いは7章の判断を待つ。
 - 版16に無い機能を使う9件（`CaseText`、`ReplaceText`、`FindText`、`LikeAnywhere`、`LikeOne`、`LikeUnicodeTail`、`LikeTail`、`LikeEscape`、`LikeNot`）は、PostgreSQL 18.7 と 19.0 で同じ答えになることを確かめた。
-- 照合順序 `Latin1_General_100_CI_AS_NOPAD` と `Latin1_General_100_CI_AI_NOPAD` は、後ろの空白の違いを区別したまま、C# と同じ比べ方になる。
+- 照合順序 `Latin1_General_100_CI_AS_NOPAD` と `Latin1_General_100_CI_AI_NOPAD` は、後ろの空白の違いを区別したまま、C# と同じ比べ方になる（PostgreSQL 19 以上）。形の違う引用符を分ける `rules` を付けると、PostgreSQL 18 は大小を区別しない設定を使わず、`a` と `A` が違う文字になる。`rules` を外すと、引用符の答えが変わる。どちらも同じにならないので、18 へは理由を出して止める（18.7 の実物で確かめた）。MySQL の既定の照合順序が、この形に当たる。
 - 断る物: 手続きの一部（B2）、SQL Server の図の機能を調べる関数（`fn_diagramobjects`）。
 - 試験は `Tests/Database.Query.Tests/PostgreSql/`。環境変数 `SEAMLESS_POSTGRESQL_TEST_CONNECTION` に接続を入れると、使い捨ての DB を作って流す。接続の部品が無いので `psql` を使う。
 
