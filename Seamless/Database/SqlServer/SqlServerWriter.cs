@@ -16,8 +16,47 @@ internal sealed partial class SqlServerWriter(bool allowTemporalRestore=false):S
     // スキーマの名前が空なら、手続きの中だけの表(@t か #t)。
     internal override string Relation(string schema,string name)=>schema.Length!=0?this.Quote(schema)+"."+this.Quote(name)
         :name.StartsWith('@')&&name.AsSpan(1).IndexOfAny(" []();,'\"")<0?name:this.Quote(name);
-    private protected override string Expression(NativeExpression expression,string? qualifier=null)=>
-        base.Expression(expression is NativeLocalExpression local?local.Expression:expression,qualifier);
+    // まとめたキーの式と、選ぶ値に書く形。まとめるときに比べ方を付けたキーだけが入る。
+    private Dictionary<string,string>? groupKeys;
+    private protected override string Expression(NativeExpression expression,string? qualifier=null){
+        if(expression is NativeLocalExpression local){expression=local.Expression;}
+        var text=expression is NativeGroupedAggregate or NativeScalarQuery or NativeSqlOperator{Operator:"GroupCollation"}
+            ?this.WithGroupKeys(null,()=>base.Expression(expression,qualifier)):base.Expression(expression,qualifier);
+        return this.groupKeys?.GetValueOrDefault(text)??text;
+    }
+    private T WithGroupKeys<T>(Dictionary<string,string>? keys,Func<T> write){
+        var enclosing=this.groupKeys;
+        this.groupKeys=keys;
+        try{return write();}finally{this.groupKeys=enclosing;}
+    }
+    private protected override string GroupKey(NativeExpression key){
+        var text=this.Expression(key);
+        // GROUP BY は後ろの空白の違いを無視する。長さも比べると、同じ文字だけがまとまる。
+        return OrdinalKey(key) is{} value?text+",DATALENGTH("+this.Expression(value)+")":text;
+    }
+    private protected override string GroupValue(NativeExpression expression,NativeGroup? group){
+        if(group is null){return base.GroupValue(expression,group);}
+        var keys=new Dictionary<string,string>(StringComparer.Ordinal);
+        foreach(var key in group.Keys){
+            if(key is NativeSqlOperator{Operator:"GroupCollation",Operands:[var value,_]}){keys[this.Expression(value)]=this.Expression(key);}
+        }
+        return this.WithGroupKeys(keys,()=>this.Expression(expression));
+    }
+    private protected override string Aggregate(string function,NativeExpression? operand,string text,bool distinct)=>
+        distinct&&operand is not null&&OrdinalKey(operand) is not null
+            ?throw new NotSupportedException("後ろの空白の違いを区別して重複を除く集約は、SQL Server の形で書けません。"):base.Aggregate(function,operand,text,distinct);
+    // = も後ろの空白の違いを無視する。varchar と nvarchar はバイト数が違うので、型をそろえて長さを比べる。
+    private protected override string KeyEquals(NativeJoinKey key,string left,string right)=>
+        OrdinalKey(key.Left) is null&&OrdinalKey(key.Right) is null?base.KeyEquals(key,left,right)
+            :"("+base.KeyEquals(key,left,right)+" AND DATALENGTH(CONVERT(nvarchar(max),"+left+"))=DATALENGTH(CONVERT(nvarchar(max),"+right+")))";
+    // Ordinal で比べるキーの、比べ方を付ける前の値。
+    private static NativeExpression? OrdinalKey(NativeExpression key)=>
+        key is NativeSqlOperator{Operator:"GroupCollation",Operands:[var value,NativeConstantExpression{Value:"Ordinal"}]}?value:null;
+    // SQL Server での照合順序の名前。
+    private static string Collation(string name){
+        if(name.EndsWith("_NOPAD",StringComparison.OrdinalIgnoreCase)){throw new NotSupportedException("後ろの空白の違いを区別する照合順序は、SQL Server にありません。 "+name);}
+        return name=="Ordinal"?"Latin1_General_100_BIN2":name;
+    }
     internal override IEnumerable<string> Schemas(IEnumerable<string> names)=>names.Where(static name=>name!="dbo").Select(name=>
         "IF SCHEMA_ID("+this.Literal(name)+") IS NULL EXEC(N'CREATE SCHEMA "+this.Quote(name).Replace("'","''",StringComparison.Ordinal)+"');");
     private protected override bool Supports(SqlFeature feature)=>true;
@@ -227,7 +266,7 @@ internal sealed partial class SqlServerWriter(bool allowTemporalRestore=false):S
             throw new NotSupportedException("SQL Server に対応する引数名がありません。 "+parameter.Name);
         }
         var type=parameter.SqlServerType??SqlRoutineSignatures.ScalarSqlType(parameter.ClrType)??this.Type(parameter.ClrType);
-        if(parameter.SqlServerType is not null&&!CompatibleType(parameter.ClrType,type)&&!ConversionType.IsMatch(type)){
+        if(parameter.SqlServerType is not null&&!CompatibleType(parameter.ClrType,type)&&!ConversionType.IsMatch(type)&&!TableParameterType.IsMatch(type)){
             throw new NotSupportedException($"引数 {name} の C# の型と SQL Server の型 {type} を照合できません。");
         }
         var defaultValue=parameter.DefaultValue is{} value?" = "+(value.Value switch{
@@ -382,9 +421,9 @@ internal sealed partial class SqlServerWriter(bool allowTemporalRestore=false):S
             case "Collate" when expression.Operands is [_,NativeConstantExpression{Value:string name}]
                 &&Regex.IsMatch(name,@"\A[A-Za-z0-9_]+\z",RegexOptions.CultureInvariant):
                 return "("+args[0]+" COLLATE "+name+")";
-            case "GroupCollation" when expression.Operands is [NativeColumnExpression,NativeConstantExpression{Value:string groupCollation}]
+            case "GroupCollation" when expression.Operands is [_,NativeConstantExpression{Value:string groupCollation}]
                 &&Regex.IsMatch(groupCollation,@"\A[A-Za-z0-9_]+\z",RegexOptions.CultureInvariant):
-                return "("+args[0]+" COLLATE "+groupCollation+")";
+                return "("+args[0]+" COLLATE "+Collation(groupCollation)+")";
             case "DataLength" when args.Length==1:return "DATALENGTH("+args[0]+")";
             case "HierarchyAncestor" when expression.Operands is [NativeColumnExpression,_]:
                 return args[0]+".GetAncestor("+args[1]+")";

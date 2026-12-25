@@ -29,7 +29,6 @@ internal sealed record ProcedureDifferences(bool StopsOnError,bool FailsOnComput
 internal sealed partial class ProcedureTranslator{
     private const string Window="sql";
     private const string Variables="global::Seamless.Database.SqlServer.Functions.SqlVariable";
-    private const string ResultSet="global::Seamless.Database.ResultSet";
     private const int MaximumDepth=32;
 
     private sealed record Local(string Name,SqlTypeDescriptor Type);
@@ -177,6 +176,7 @@ internal sealed partial class ProcedureTranslator{
             var warning=this.binder.Warnings[0];
             throw new TranslationUnsupportedException(warning.Code,warning.Message,warning.Line,warning.Column);
         }
+        foreach(var (type,row) in this.typeRows){this.catalog.TypeRows.Add(type,row);}
         var text=new StringBuilder("{\n").Append(this.hoisted).Append(this.code).Append('}');
         return new(parameters.Declaration,text.ToString(),owner){RowTypes=this.rowTypes};
     }
@@ -207,11 +207,16 @@ internal sealed partial class ProcedureTranslator{
         for(var index=0;index<declared.Length;index++){
             var parameter=declared[index];
             var source=this.procedure.Parameters[index];
-            if(parameter.IsTableValued){throw Unsupported(source,$"表の形の引数 {parameter.Name} は、まだ変換できません。");}
             if(!source.VariableName.Value.Equals(parameter.Name,StringComparison.OrdinalIgnoreCase)){throw Unsupported(source,"手続きの引数と目録が一致しません。");}
-            var type=this.ParameterType(parameter,source);
             var name=this.parameterNames[parameter.Name];
             if(name.TrimStart('@')!=parameter.Name.TrimStart('@')){throw Unsupported(source,$"引数の名前 {parameter.Name} は C# の名前にできません。");}
+            if(parameter.IsTableValued){
+                var table=this.catalog.TableTypes.FirstOrDefault(item=>parameter.TableType is{} used&&item.Schema==used.Schema&&item.Name==used.Name)
+                    ??throw Unsupported(source,$"表の形の引数 {parameter.Name} の型が、取り込んだ表の型にありません。");
+                declarations[index]=$"global::Seamless.Collections.IUnorderedEnumerable<{this.AddTyped(parameter.Name,table,name,parameter:true,source).Relation.RowType}> {name}";
+                continue;
+            }
+            var type=this.ParameterType(parameter,source);
             var clr=CSharpEmitter.OutputType(type);
             if(!parameter.IsOutput){
                 this.Define(parameter.Name,name,type);
@@ -516,7 +521,12 @@ internal sealed partial class ProcedureTranslator{
     private void Declare(DeclareVariableStatement statement,Position position){
         foreach(var variable in statement.Declarations){
             var sqlName=variable.VariableName.Value;
-            if(this.locals.ContainsKey(sqlName)){throw Unsupported(variable,$"変数 {sqlName} を2度宣言しています。");}
+            if(this.locals.ContainsKey(sqlName)||this.works.ContainsKey(sqlName)){throw Unsupported(variable,$"変数 {sqlName} を2度宣言しています。");}
+            if(this.FindTableType(variable.DataType) is{} table){
+                if(position.Reads){throw Unsupported(variable,"表の変数の宣言のすぐ後で、前の文の @@ROWCOUNT か @@ERROR を読む形は変換できません。");}
+                this.PlaceVariable(this.WorkDeclaration(sqlName,this.AddTyped(sqlName,table,this.Identifier(sqlName),parameter:false,variable),[]),position);
+                continue;
+            }
             var type=this.LocalType(variable.DataType);
             var name=this.Identifier(sqlName);
             var declaration=$"{CSharpEmitter.OutputType(type)} {name}={Constrain("null",type)??"null"};";
@@ -759,18 +769,14 @@ internal sealed partial class ProcedureTranslator{
         return this.ResultSetOf([..bound.Items.Select(static item=>(item.Name,item.Expression.Type))],this.Rows(bound),order,resultColumns,top);
     }
     private string ResultSetOf(IReadOnlyList<(string Name,SqlTypeDescriptor Type)> items,string rows,IReadOnlyList<(int Column,bool Descending)> order,int resultColumns,int? top){
-        var columns=items.Select(static item=>ColumnText(item.Name,SqlTypeRules.IsNull(item.Type)?SqlTypeRules.Int:item.Type,true));
-        var result=$"new {ResultSet}([{string.Join(",",columns)}],{rows})";
+        var result=CSharpEmitter.ResultRows(items,rows);
         if(order.Count>0){
             var keys=string.Join(",",order.Select(static key=>$"({Number(key.Column)},{(key.Descending?"true":"false")})"));
-            result+=$".WithSqlOrder({(resultColumns==items.Count?"":Number(resultColumns)+",")}{keys})";
+            result+=$".WithSqlOrder({(resultColumns==items.Count?"":CSharpEmitter.ShownColumns(this.emitter.Variable("row"),resultColumns)+",")}{keys})";
         }
         return top.HasValue?result+$".WithSqlTop({Number(top)})":result;
     }
     private static string Number(int? value)=>value?.ToString(CultureInfo.InvariantCulture)??"null";
-    private static string ColumnText(string name,SqlTypeDescriptor type,bool nullable)=>
-        $"global::Seamless.Database.ResultColumn.FromSql<{CSharpEmitter.OutputType(type).TrimEnd('?')}>({CSharpNames.String(name)},{(nullable?"true":"false")},{CSharpNames.String(type.Name)},"+
-            $"{Number(type.Length)},{Number(type.Precision)},{Number(type.Scale)},{(type.Collation is{} collation?CSharpNames.String(collation):"null")})";
     private void SelectAssignment(QuerySpecification query,Position position){
         var assignments=query.SelectElements.Select(static element=>element as SelectSetVariable
             ??throw Unsupported(element,"変数への代入と結果の列を混ぜた SELECT は変換できません。")).ToArray();
@@ -795,14 +801,20 @@ internal sealed partial class ProcedureTranslator{
             return;
         }
         var result=this.Results(rows);
-        var types=this.binder.BindProcedureResult(rows).Query.Items.Take(assignments.Length).Select(static item=>item.Expression.Type).ToArray();
-        this.Line($"{Window}.Assign({result},{row}=>{{{Body(types.Select((type,index)=>
-            (type,Read($"({CSharpEmitter.OutputType(type)}){row}[{index.ToString(CultureInfo.InvariantCulture)}]",type))))}}});");
+        this.Line($"{Window}.Assign({result},{row}=>{{{Body(ResultValues(this.binder.BindProcedureResult(rows),row))}}});");
 
         string Body(IEnumerable<(SqlTypeDescriptor Type,string Code)> values)=>string.Concat(values.Select((value,index)=>{
             var target=this.Variable(assignments[index].Variable.Name,assignments[index]);
             return $"{target.Name}={this.Value(new BoundLiteral(value.Code,value.Type),target.Type,assignments[index])};";
         }));
+    }
+
+    // 結果セットの1行の中の、値の型と読み方。
+    private static IReadOnlyList<(SqlTypeDescriptor Type,string Code)> ResultValues((BoundQuery Query,(int Column,bool Descending)[] Order,int ResultColumns,int? Top) result,string row)=>
+        [..result.Query.Items.Take(result.ResultColumns).Select((item,index)=>(item.Expression.Type,ResultValue(row,index,result.ResultColumns,item.Expression.Type)))];
+    private static string ResultValue(string row,int index,int count,SqlTypeDescriptor type){
+        var code=count==1?row:$"{row}.Item{Number(index+1)}";
+        return type.Name=="date"?Read(code,type):code;
     }
 
     // ---- 表の書き込み ----
@@ -869,8 +881,10 @@ internal sealed partial class ProcedureTranslator{
                         foreach(var row in bound){row[item]=this.binder.Convert(row[item],type,values);}
                     }
                 }
-                rows="["+string.Join(",",bound.Select((row,line)=>"["+string.Join(",",row.Select((value,item)=>
-                    this.ColumnValue(this.ForColumn(value,columns[kept[item]],values.RowValues[line].ColumnValues[kept[item]]))))+"]"))+"]";
+                // 1つでも変換する列は、定数の行も変換する。行の型を、全部の行で同じにするため。
+                var places=kept.Select(index=>values.RowValues.Select(row=>row.ColumnValues[index]).FirstOrDefault(static value=>!IsLiteral(value))).ToArray();
+                rows="["+string.Join(",",bound.Select((row,line)=>CSharpEmitter.RowValue([..row.Select((value,item)=>
+                    this.RowValue(this.ForColumn(value,columns[kept[item]],places[item]??values.RowValues[line].ColumnValues[kept[item]]),columns[kept[item]]))])))+"]";
                 columns=[..columns.Where((_,index)=>!omitted.Contains(index))];
                 break;
             }
@@ -910,13 +924,18 @@ internal sealed partial class ProcedureTranslator{
     /// </summary>
     private BoundExpression ForColumn(BoundExpression value,CatalogColumn column,TSqlFragment at){
         var (source,target)=(value.Type,column.Type);
-        while(at is ParenthesisExpression parenthesis){at=parenthesis.Expression;}
-        if(at is Literal or UnaryExpression{Expression:Literal}||SqlTypeRules.IsNull(source)||SqlTypeRules.IsString(target)||SqlTypeRules.IsBinary(target)){return value;}
+        if(IsLiteral(at)||SqlTypeRules.IsNull(source)||SqlTypeRules.IsString(target)||SqlTypeRules.IsBinary(target)){return value;}
         var needed=SqlTypeRules.IsString(source)
             ||SqlTypeRules.IsInteger(target)&&!(SqlTypeRules.IsInteger(source)&&SqlTypeRules.Precedence(source)<=SqlTypeRules.Precedence(target))
             ||SqlTypeRules.IsDecimal(target)&&(source.Name!=target.Name||source.Precision!=target.Precision||source.Scale!=target.Scale);
         return needed?this.binder.Convert(value,target,at):value;
     }
+    private static bool IsLiteral(TSqlFragment value){
+        while(value is ParenthesisExpression parenthesis){value=parenthesis.Expression;}
+        return value is Literal or UnaryExpression{Expression:Literal};
+    }
+    // 表へ入れる行の中の値。NULL は、入れる列の型にする。
+    private string RowValue(BoundExpression value,CatalogColumn column)=>CSharpEmitter.Typed(this.ColumnValue(value),CSharpEmitter.OutputType(SqlTypeRules.IsNull(value.Type)?column.Type:value.Type));
     private string ColumnValue(BoundExpression value)=>SqlTypeRules.IsNull(value.Type)?"null":this.emitter.VariableResult(value);
 
     private string Update(UpdateStatement statement){
@@ -1004,7 +1023,10 @@ internal sealed partial class ProcedureTranslator{
             }))}}}");
         }else if(output is not null){arguments.Add("null");}
         if(output is not null){
-            arguments.Add($"({outputTarget},[{string.Join(",",outputColumns.Select(static column=>CSharpNames.String(column.Name)))}],{row}=>[{string.Join(",",codes.Skip(columns.Count+reads.Count))}])");
+            arguments.Add($"({outputTarget},[{string.Join(",",outputColumns.Select(static column=>CSharpNames.String(column.Name)))}],{row}=>{CSharpEmitter.RowValue([..codes.Skip(columns.Count+reads.Count).Select((code,index)=>{
+                var type=bound.Items[columns.Count+reads.Count+index].Expression.Type;
+                return CSharpEmitter.Typed(code,CSharpEmitter.OutputType(SqlTypeRules.IsNull(type)?outputColumns[index].Type:type));
+            })])})");
         }
         arguments.AddRange(columns.Select((column,index)=>$"(nameof({relation.RowType}.{column.CSharpName}),{row}=>{codes[index]})"));
         return $"{Window}.UpdateWhere({string.Join(",",arguments)})";
@@ -1079,6 +1101,11 @@ internal sealed partial class ProcedureTranslator{
                 continue;
             }
             var value=argument.ParameterValue is IdentifierLiteral text?new StringLiteral{Value=text.Value}:argument.ParameterValue;
+            if(value is VariableReference{Name:var passed}&&this.works.TryGetValue(passed,out var rows)){
+                if(rows.Type is null){throw Unsupported(argument,$"表の型から作っていない表の変数 {passed} は、手続きへ渡せません。");}
+                arguments.Add($"({(argument.Variable is null?"null":CSharpNames.String(argument.Variable.Name))},{rows.Rows})");
+                continue;
+            }
             var position0=(arguments.Count-2).ToString(CultureInfo.InvariantCulture);
             arguments.Add($"({(argument.Variable is null?"null":CSharpNames.String(argument.Variable.Name))},{this.ColumnValue(this.binder.BindScalar(value,this.scope,aggregateAllowed:false))})");
             if(argument.IsOutput){

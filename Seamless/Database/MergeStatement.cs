@@ -137,11 +137,12 @@ public sealed class MergeNotMatched<TRow,TSource>{
     private readonly MergeStatement<TRow,TSource> statement;
     private readonly Func<TSource,bool>? condition;
     internal MergeNotMatched(MergeStatement<TRow,TSource> statement,Func<TSource,bool>? condition)=>(this.statement,this.condition)=(statement,condition);
-    /// <summary>相手から行を作って足す。列名は、データベースでの名前を指定する。</summary>
-    public MergeStatement<TRow,TSource> Insert(string[] columns,Func<TSource,object?[]> values){
+    /// <summary>相手から行を作って足す。列名は、データベースでの名前を指定する。値は、列が2つ以上なら値の組、1つならその値そのもの。</summary>
+    public MergeStatement<TRow,TSource> Insert<TValues>(string[] columns,Func<TSource,TValues> values){
         ArgumentNullException.ThrowIfNull(columns);
         ArgumentNullException.ThrowIfNull(values);
-        this.statement.NotMatched.Add((this.condition,columns,values));
+        if(RowValues<TValues>.Count!=columns.Length){throw new ArgumentException("列と値の数が違います。",nameof(values));}
+        this.statement.NotMatched.Add((this.condition,columns,item=>RowValues<TValues>.Read(values(item))));
         return this.statement;
     }
 }

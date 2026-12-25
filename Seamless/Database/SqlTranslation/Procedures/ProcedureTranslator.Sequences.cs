@@ -44,18 +44,19 @@ internal sealed partial class ProcedureTranslator{
     private (string Schema,string Name) SequenceName(NextValueForExpression number)=>
         (number.SequenceName.SchemaIdentifier?.Value??this.catalog.DefaultSchema,number.SequenceName.BaseIdentifier.Value);
 
-    private BoundExpression NextNumber(NextValueForExpression number){
-        if(!this.numbers.Contains(number)){throw Unsupported(number,"この位置の NEXT VALUE FOR は変換できません。");}
-        if(number.SequenceName.DatabaseIdentifier is not null||number.SequenceName.ServerIdentifier is not null){throw Unsupported(number,"別のデータベースの順序は変換できません。");}
-        var (schema,name)=this.SequenceName(number);
-        if(this.database?.Sequence(schema,name) is not{Options:{} options} sequence){throw Unsupported(number,$"順序 {schema}.{name} が見つかりません。");}
-        if(options.TypeSchema is not null){throw Unsupported(number,$"順序 {schema}.{name} の型は、利用者が付けた別の名前なので変換できません。");}
+    private BoundExpression NextNumber(NextValueForExpression next){
+        if(!this.numbers.Contains(next)){throw Unsupported(next,"この位置の NEXT VALUE FOR は変換できません。");}
+        if(next.SequenceName.DatabaseIdentifier is not null||next.SequenceName.ServerIdentifier is not null){throw Unsupported(next,"別のデータベースの順序は変換できません。");}
+        var (schema,name)=this.SequenceName(next);
+        if(this.database?.Sequence(schema,name) is not{Options:{} options} sequence){throw Unsupported(next,$"順序 {schema}.{name} が見つかりません。");}
+        if(options.TypeSchema is not null){throw Unsupported(next,$"順序 {schema}.{name} の型は、利用者が付けた別の名前なので変換できません。");}
         var type=options.TypeName.ToLowerInvariant() switch{
             "tinyint" or "smallint" or "int" or "bigint"=>new SqlTypeDescriptor(options.TypeName.ToLowerInvariant()),
             "decimal" or "numeric"=>SqlTypeRules.Decimal(options.Precision,0),
-            _=>throw Unsupported(number,$"型 {options.TypeName} の順序は変換できません。")
+            _=>throw Unsupported(next,$"型 {options.TypeName} の順序は変換できません。")
         };
-        return new BoundLiteral($"({CSharpEmitter.OutputType(type)}){Window}.NextValue({CSharpNames.String(sequence.Schema)},{CSharpNames.String(sequence.Name)})",type);
+        var number=CSharpEmitter.OutputType(type);
+        return new BoundLiteral($"({number}){Window}.NextValue<{number.TrimEnd('?')}>({CSharpNames.String(sequence.Schema)},{CSharpNames.String(sequence.Name)})",type);
     }
 
     private static List<NextValueForExpression> Numbers(TSqlFragment part){
