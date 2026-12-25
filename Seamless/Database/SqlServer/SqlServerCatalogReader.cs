@@ -122,7 +122,11 @@ public sealed class SqlServerCatalogReader(string connectionString,bool analyzeR
         SqlDatabaseTrigger[]? databaseTriggers=null;
         SqlColumnEncryptionCatalog? columnEncryption=null;
         SqlFullTextCatalog? fullText=null;
+        string? temporaryCollation=null;
         if(forTransfer){
+            // 一時表の文字の列は tempdb の照合順序になる。部分包含の DB だけは、その DB の照合順序になる。
+            await using var temporaryCommand=new SqlCommand("SELECT CONVERT(nvarchar(128),DATABASEPROPERTYEX(CASE containment WHEN 1 THEN name ELSE N'tempdb' END,'Collation')) FROM sys.databases WHERE database_id=DB_ID();",connection);
+            temporaryCollation=await temporaryCommand.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false) as string;
             var tableTypes=await SqlServerTableTypeCatalogReader.ReadAsync(connection,cancellationToken).ConfigureAwait(false);
             if(tableTypes.Length!=0){aliases=(aliases??new([],[])) with{TableTypes=tableTypes};}
             var sourceSequences=await SqlServerSequenceCatalogReader.ReadAsync(connection,cancellationToken).ConfigureAwait(false);
@@ -139,7 +143,7 @@ public sealed class SqlServerCatalogReader(string connectionString,bool analyzeR
             SqlOrigin=new(databaseName,Query.SqlDialect.SqlServer),
             XmlSchemaCollections=collections,ImportedSqlAliases=aliases,ImportedSqlSequences=sequences,
             ImportedSqlSecurityPolicies=policies,ImportedSqlDatabaseSecurity=security,ImportedSqlMemoryOptions=memoryOptions,ImportedSqlDatabaseTriggers=databaseTriggers,
-            ImportedSqlColumnEncryption=columnEncryption,ImportedSqlFullText=fullText
+            ImportedSqlColumnEncryption=columnEncryption,ImportedSqlFullText=fullText,ImportedSqlTemporaryCollation=temporaryCollation
         };
     }
 

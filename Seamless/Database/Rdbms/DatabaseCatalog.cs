@@ -11,6 +11,10 @@ public sealed record DatabaseCatalog(string Name,IReadOnlyList<SchemaCatalog> Sc
     [global::System.Text.Json.Serialization.JsonInclude]
     [global::System.Text.Json.Serialization.JsonIgnore(Condition=global::System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     internal SqlSequenceDefinition[]? ImportedSqlSequences{get;init;}
+    /// <summary>一時表の文字の列が、COLLATE を書かないときに使う照合順序。</summary>
+    [global::System.Text.Json.Serialization.JsonInclude]
+    [global::System.Text.Json.Serialization.JsonIgnore(Condition=global::System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    internal string? ImportedSqlTemporaryCollation{get;init;}
     [global::System.Text.Json.Serialization.JsonInclude]
     [global::System.Text.Json.Serialization.JsonIgnore(Condition=global::System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     internal SqlSecurityPolicy[]? ImportedSqlSecurityPolicies{get;init;}
@@ -54,6 +58,8 @@ public sealed record SqlAliasCatalog(SqlAliasType[] Types,SqlAliasColumn[] Colum
         .Select(static type=>new CompatibilityIssue(CompatibilityObjectKind.Table,type.Schema,type.Name,null,
             "UNSUPPORTED_TABLE_TYPE",$"SQL Server のテーブル型を復元できない。理由 {type.UnsupportedReason}",[]));
 }
+/// <summary>表の型の名前。</summary>
+public sealed record SqlTableTypeReference(string Schema,string Name);
 public sealed record SqlTableTypeDefinition(string Schema,string Name,SqlTableTypeShape? Shape,string? UnsupportedReason=null);
 public sealed record SqlTableTypeShape(bool MemoryOptimized,SqlTableTypeColumn[] Columns,SqlTableTypeIndex[] Indexes);
 public sealed record SqlTableTypeColumn(string Name,string TypeName,string? TypeSchema,short MaximumLength,byte Precision,byte Scale,
