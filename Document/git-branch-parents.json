@@ -179,6 +179,11 @@
       "parent": "db/root",
       "forkPoint": "3f8363dbc9d760602f6ea380724dc12d08a312f8",
       "purpose": "LIKE で、前の文字に付く文字(別の文字として書いたアクセントや濁点)の数え方を4つの DB の実物で確かめる(2026-12-25)。クラウドでは決まった名前の枝だけを使うため、この名前にした"
+    },
+    "claude/gracious-carson-suewht": {
+      "parent": "main",
+      "forkPoint": "28feb6f2b59f53896e5d0585c0ebaba5aee04937",
+      "purpose": "Tsavorite を使わない、表専用の保存先を試作して現行と比べる(2026-12-25)。クラウドでは決まった名前の枝だけを使うため、この名前にした"
     }
   },
   "rule": "Merge each child into its immediate recorded fork parent; return deepest children first.",
