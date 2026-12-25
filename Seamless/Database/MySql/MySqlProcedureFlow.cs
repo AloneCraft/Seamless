@@ -20,6 +20,8 @@ internal sealed class MySqlProcedureFlow{
     private bool undoes;
     // 呼び出す手続きが、取引を使うか。
     private Func<NativeProcedureCall,bool> transacts=static _=>false;
+    // トリガーの動く表へ書くか、書く手続きを呼び出すか。
+    private Func<NativeScalarStatement,bool> fires=static _=>false;
     private enum Rollback{None,WhenOpen,Always}
 
     internal static bool IsZero(NativeExpression value)=>value is NativeConstantExpression{Value:null or 0};
@@ -34,9 +36,9 @@ internal sealed class MySqlProcedureFlow{
         _=>[]
     }).Prepend(statement));
     /// <summary>同じ結果にならない形を断る。</summary>
-    internal static void Check(ImmutableArray<NativeScalarStatement> statements,Func<NativeProcedureCall,bool> transacts){
+    internal static void Check(ImmutableArray<NativeScalarStatement> statements,Func<NativeProcedureCall,bool> transacts,Func<NativeScalarStatement,bool> fires){
         var depth=0;
-        var flow=new MySqlProcedureFlow{transacts=transacts,undoes=All(statements).Any(static statement=>statement is NativeProcedureTransaction{Action:NativeTransactionAction.Rollback or NativeTransactionAction.RollbackToSavepoint})};
+        var flow=new MySqlProcedureFlow{transacts=transacts,fires=fires,undoes=All(statements).Any(static statement=>statement is NativeProcedureTransaction{Action:NativeTransactionAction.Rollback or NativeTransactionAction.RollbackToSavepoint})};
         if(flow.Run(statements,ref depth)){End(depth);}
     }
     private static void End(int depth){
@@ -66,6 +68,10 @@ internal sealed class MySqlProcedureFlow{
         return true;
     }
     private bool Run(NativeScalarStatement statement,ref int depth){
+        // トリガーが失敗すると、SQL Server は取引の全体を取り消し、MySQL はその文だけを取り消す。
+        if(this.guard==Rollback.None&&this.fires(statement)){
+            throw new NotSupportedException("TRY の中でトリガーのある表へ書き込み、CATCH の最初で取り消さない手続きは、MySQL の形で書けません。トリガーが失敗すると、SQL Server は取引の全体を取り消しますが、MySQL は失敗した1文だけを取り消します。");
+        }
         switch(statement){
             case NativeProcedurePosition or NativeProcedureOption or NativeProcedureDeclare or NativeProcedureWith or NativeProcedureCursorClose or NativeScalarIf{Condition:NativeSqlOperator{Operator:NativeProcedureLocal.Reads}} or NativeScalarSet{Value:NativeConstantExpression or NativeSqlConversion{Operand:NativeConstantExpression}}:return true;
             case NativeScalarIf branch:{

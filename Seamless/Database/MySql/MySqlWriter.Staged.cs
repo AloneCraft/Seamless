@@ -26,6 +26,7 @@ internal sealed partial class MySqlWriter{
     /// <param name="repeats">1つの行が、2回以上選ばれることがあるか。</param>
     /// <param name="replaces">足す行のキーが、消す行のキーと同じになることがあるか。参照されている列を渡す。</param>
     private Action Staged(string schema,string table,IReadOnlyList<StagedRule> rules,Action? prepare=null,bool repeats=false,Func<string[],bool>? replaces=null){
+        if(this.Fired.ContainsKey((schema,table))){throw new NotSupportedException("トリガーのある表へ、MERGE か、先に全部の値を求めてから書く UPDATE か DELETE で書いています。MySQL では何回かに分けて書くので、トリガーの動く順と回数が変わります。 "+schema+"."+table);}
         var target=this.Relation(schema,table);
         string[] key=[..this.Table(schema,table).PrimaryKey];
         if(key.Length==0){throw new NotSupportedException("主キーの無い表へ、先に全部の値を求めてから書く文は、MySQL の形で書けません。 "+schema+"."+table);}

@@ -91,6 +91,119 @@ public sealed class MySqlExports(ITestOutputHelper output){
         Assert.Empty(script.Tables);
     }
 
+    // ---- トリガー ----
+    private static TriggerCatalog Trigger(string table,string name,string text,bool disabled=false){
+        var instead=text.StartsWith("INSTEAD",StringComparison.Ordinal);
+        var sql="CREATE TRIGGER [dbo].["+name+"] ON [dbo].["+table+"] "+text;
+        return new(name,sql,instead,disabled){Program=disabled?null:SqlServerTriggerProgram.Parse("dbo",table,name,instead,sql)??throw new InvalidDataException("読めないトリガー "+text)};
+    }
+    // 書き換える表 Source、書き込み先の Log(番号あり)・Kept(1行ずつ対応)・Head(合計を持つ親)。
+    private static DatabaseCatalog Watched(string[] own,Func<TableCatalog,TableCatalog>? change=null){
+        var source=new TableCatalog("Source",[Column("Id","int",4,10),Column("Parent","int",4,10),Column("Amount","int",4,10),Column("Note","nvarchar",20,nullable:true),Column("Must","int",4,10),Column("Ruled","int",4,10,nullable:true),Column("Changed","datetime",8,23,3,nullable:true)],
+            new("PK_Source",Keys("Id")),checkConstraints:[Check("CK_Ruled","([Ruled]>(0))")]){Triggers=[..own.Select(static (text,index)=>Trigger("Source","T"+index,text,text.Length==0))]};
+        var log=new TableCatalog("Log",[Number("No"),Column("Source","int",4,10),Column("Note","nvarchar",20,nullable:true)],new("PK_Log",Keys("No")));
+        var kept=new TableCatalog("Kept",[Column("Id","int",4,10),Column("N","int",4,10),Column("Copy","int",4,10)],new("PK_Kept",Keys("Id")));
+        var head=new TableCatalog("Head",[Column("Id","int",4,10),Column("Total","int",4,10,nullable:true)],new("PK_Head",Keys("Id")));
+        return Catalog([..new[]{source,log,kept,head}.Select(table=>change?.Invoke(table)??table)]);
+    }
+    private static (MySqlExportTriggers Triggers,List<ExportFailure> Failures) Triggers(string[] own,Func<TableCatalog,TableCatalog>? change=null){
+        var catalog=Watched(own,change);
+        var failures=new List<ExportFailure>();
+        return(new(catalog,new(catalog,new("","",[],[])),catalog.Schemas.Single().Tables.Select(static table=>("dbo",table.Name)).ToHashSet(),new global::System.Collections.Generic.HashSet<(string,string)>(),failures),failures);
+    }
+    private const string note="INSERT INTO [dbo].[Log]([Source],[Note]) SELECT inserted.[Id],inserted.[Note] FROM inserted; ";
+    private const string total="UPDATE [dbo].[Head] SET [Total]=(SELECT SUM(s.[Amount]) FROM [dbo].[Source] s WHERE s.[Parent]=[dbo].[Head].[Id]) WHERE [dbo].[Head].[Id] IN (SELECT inserted.[Parent] FROM inserted); ";
+    private static readonly Dictionary<string,(string Reason,string[] Triggers)> refusedTriggers=new(){
+        ["更新した列を調べる"]=("元と同じ値を書く UPDATE",["AFTER UPDATE AS BEGIN IF UPDATE([Amount]) BEGIN "+note+"END; END"]),
+        ["代わりに動く"]=("INSTEAD OF",["INSTEAD OF INSERT AS BEGIN "+note+"END"]),
+        ["ほかの行を読む"]=("ほかの行を読んでいます",["AFTER UPDATE AS BEGIN INSERT INTO [dbo].[Log]([Source]) SELECT s.[Id] FROM inserted INNER JOIN [dbo].[Source] s ON s.[Parent]=inserted.[Parent]; END"]),
+        ["条件で絞った合計"]=("ほかの行を読んでいます",["AFTER INSERT AS BEGIN "+total.Replace("FROM inserted)","FROM inserted WHERE inserted.[Amount]>0)",StringComparison.Ordinal)+"END"]),
+        ["自分の表へ足す"]=("エラー 1442",["AFTER DELETE AS BEGIN INSERT INTO [dbo].[Source]([Id],[Parent],[Amount],[Must]) SELECT deleted.[Id]+1000,1,1,1 FROM deleted; END"]),
+        ["自分の表のほかの行"]=("ほかの行も書き換える",["AFTER UPDATE AS BEGIN UPDATE [dbo].[Source] SET [Note]=N'x' FROM inserted WHERE [dbo].[Source].[Parent]=inserted.[Parent]; END"]),
+        ["何度も足す"]=("変わった行の数だけ足します",["AFTER INSERT AS BEGIN UPDATE [dbo].[Head] SET [Total]=[dbo].[Head].[Total]+1 WHERE [dbo].[Head].[Id] IN (SELECT inserted.[Parent] FROM inserted); END"]),
+        ["どの行の値か"]=("どの行の値になるか",["AFTER INSERT AS BEGIN UPDATE [dbo].[Head] SET [Total]=inserted.[Amount] FROM inserted WHERE [dbo].[Head].[Id]=inserted.[Parent]; END"]),
+        ["キーを書き換える"]=("キーの列",["AFTER INSERT AS BEGIN UPDATE [dbo].[Kept] SET [Id]=[dbo].[Kept].[Id]+1 WHERE [dbo].[Kept].[Id] IN (SELECT inserted.[Id] FROM inserted); END"]),
+        ["FROM の中の同じ表"]=("FROM でもう一度",["AFTER INSERT AS BEGIN UPDATE [dbo].[Kept] SET [N]=1 FROM inserted INNER JOIN [dbo].[Kept] k ON k.[Id]=inserted.[Id] WHERE k.[N]=0; END"]),
+        ["代入どうし"]=("左から順に",["AFTER INSERT AS BEGIN UPDATE [dbo].[Kept] SET [N]=1,[Copy]=[dbo].[Kept].[N] WHERE [dbo].[Kept].[Id] IN (SELECT inserted.[Id] FROM inserted); END"]),
+        ["番号の順"]=("付く番号が変わります",["AFTER INSERT AS BEGIN "+note+"END","AFTER INSERT AS BEGIN "+note+"END"]),
+        ["読む前の書き込み"]=("読む値が変わります",["AFTER INSERT AS BEGIN "+note+"UPDATE [dbo].[Kept] SET [N]=(SELECT COUNT(*) FROM [dbo].[Log]) WHERE [dbo].[Kept].[Id] IN (SELECT inserted.[Id] FROM inserted); END"]),
+        ["CHECK のある列"]=("決まりに合うか",["AFTER UPDATE AS BEGIN UPDATE [dbo].[Source] SET [Ruled]=1 WHERE [dbo].[Source].[Id] IN (SELECT inserted.[Id] FROM inserted); END"]),
+        ["書き忘れの通る列"]=("値を書き忘れた INSERT",["AFTER INSERT AS BEGIN UPDATE [dbo].[Source] SET [Must]=1 WHERE [dbo].[Source].[Id] IN (SELECT inserted.[Id] FROM inserted); END"]),
+        ["もう一度動く"]=("もう一度動きます",["AFTER UPDATE AS BEGIN UPDATE [dbo].[Source] SET [Changed]=GETDATE() WHERE [dbo].[Source].[Id] IN (SELECT inserted.[Id] FROM inserted); END","AFTER UPDATE AS BEGIN "+note+"END"]),
+        ["直した後を読む"]=("直した後の値",["AFTER UPDATE AS BEGIN "+note+"UPDATE [dbo].[Source] SET [Note]=N'x' WHERE [dbo].[Source].[Id] IN (SELECT inserted.[Id] FROM inserted); END"]),
+    };
+    public static TheoryData<string> RefusedTriggers(){
+        var data=new TheoryData<string>();
+        foreach(var name in refusedTriggers.Keys){data.Add(name);}
+        return data;
+    }
+    /// <summary>1行ずつ動かすと結果が変わるトリガーは、理由を付けて断る。</summary>
+    [Theory,MemberData(nameof(RefusedTriggers)),Trait("Category","Unit")]public void TriggersWithoutTheSameBehaviourAreRefused(string name){
+        var (reason,own)=refusedTriggers[name];
+        var (triggers,failures)=Triggers(own);
+        output.WriteLine(string.Join("\n",failures.Select(static failure=>failure.ToString()).Concat(triggers.Statements)));
+        Assert.All(failures,static failure=>Assert.Equal("dbo.Source",failure.Object));
+        Assert.Contains(failures,failure=>failure.Reason.Contains(reason,StringComparison.Ordinal));
+        Assert.Empty(triggers.Statements);
+    }
+    [Fact,Trait("Category","Unit")]public void TriggersBecomeRowByRow(){
+        var (triggers,failures)=Triggers(["AFTER INSERT, UPDATE AS BEGIN "+note+total+"UPDATE [dbo].[Source] SET [Changed]=GETDATE() WHERE [dbo].[Source].[Id] IN (SELECT inserted.[Id] FROM inserted); END",""]);
+        output.WriteLine(string.Join("\n",failures.Select(static failure=>failure.ToString()).Concat(triggers.Statements).Concat(triggers.Differences.Select(static item=>item.Code+" "+item.Difference))));
+        Assert.Empty(failures);
+        Assert.Equal(["CREATE TRIGGER `T0_insert_before` BEFORE INSERT","CREATE TRIGGER `T0_insert` AFTER INSERT","CREATE TRIGGER `T0_update_before` BEFORE UPDATE","CREATE TRIGGER `T0_update` AFTER UPDATE"],triggers.Statements.Select(static text=>text[..text.IndexOf(" ON ",StringComparison.Ordinal)]));
+        Assert.Equal(["MYSQL_DISABLED_TRIGGER","MYSQL_TRIGGER_KEPT_COLUMN","MYSQL_TRIGGER_ROLLBACK","MYSQL_TRIGGER_USED_TABLE"],triggers.Differences.Select(static item=>item.Code).Order(StringComparer.Ordinal));
+        // 親と一緒に消える行では、MySQL のトリガーが動かない。
+        var (_,cascade)=Triggers(["AFTER DELETE AS BEGIN INSERT INTO [dbo].[Log]([Source]) SELECT deleted.[Id] FROM deleted; END"],static table=>table.Name!="Source"?table:
+            table with{ForeignKeys=[new("FK_Head","dbo","Head",[("Parent","Id")],"CASCADE","NO_ACTION")]});
+        Assert.Contains("FK_Head",Assert.Single(cascade).Reason,StringComparison.Ordinal);
+        // 書き込み先のトリガーが、元の表へ戻る。
+        var (_,back)=Triggers(["AFTER INSERT AS BEGIN UPDATE [dbo].[Kept] SET [N]=1 WHERE [dbo].[Kept].[Id] IN (SELECT inserted.[Id] FROM inserted); END"],static table=>table.Name!="Kept"?table:
+            table with{Triggers=[Trigger("Kept","Back","AFTER UPDATE AS BEGIN UPDATE [dbo].[Source] SET [Amount]=1 WHERE [dbo].[Source].[Id] IN (SELECT inserted.[Id] FROM inserted); END")]});
+        Assert.Contains(back,static failure=>failure.Reason.Contains("元の文が書いている",StringComparison.Ordinal));
+    }
+
+    /// <summary>行を入れ終わってからトリガーを作ること。作れなかったときは、DB を残さないこと。SQL のファイルから作っても同じこと。</summary>
+    [MySqlFact]public async Task TriggersAreCreatedAfterTheRows(){
+        var rows=new Dictionary<string,Dictionary<string,object?>[]>{["Source"]=[..Enumerable.Range(1,3).Select(static id=>Row(("Id",id),("Parent",1),("Amount",id),("Note",null),("Must",0),("Ruled",null),("Changed",null)))],["Head"]=[Row(("Id",1),("Total",null))]};
+        using var sample=new Sample(Watched(["AFTER INSERT, UPDATE AS BEGIN INSERT INTO [dbo].[Log]([Source]) SELECT inserted.[Id] FROM inserted; "+total+"UPDATE [dbo].[Source] SET [Note]=N'x' WHERE [dbo].[Source].[Id] IN (SELECT inserted.[Id] FROM inserted); END"]),tables=>new Rows(tables,rows));
+        var before=await Databases();
+        // 先に同じ名前のトリガーを作っておくと、書き出しの最後で失敗する。
+        var failing=NewName();
+        // 作りかけの DB は書き出しが消すので、ここでは片付けない。
+        var other=new MySqlServer(failing);
+        var refused=await Fails<InvalidDataException>(Export(exporter,sample.Database,sample.Catalog,Options(failing),null,()=>Run(other,"CREATE TRIGGER T0_update AFTER DELETE ON Head FOR EACH ROW SET @x=1").GetAwaiter().GetResult(),default));
+        output.WriteLine(refused.Message+" "+refused.InnerException?.Message);
+        Assert.Contains("Trigger already exists",refused.InnerException!.Message);
+        using(var stop=new CancellationTokenSource()){await Fails<OperationCanceledException>(Export(exporter,sample.Database,sample.Catalog,Options(NewName()),null,stop.Cancel,stop.Token));}
+        Assert.Equal(before,await Databases());
+
+        var (direct,scripted)=(NewName(),NewName());
+        await using var first=new MySqlServer(direct);
+        await using var second=new MySqlServer(scripted);
+        await Export(exporter,sample.Database,sample.Catalog,Options(direct),null,null,default);
+        var file=Path.Combine(Path.GetTempPath(),scripted+".sql");
+        try{
+            await WriteScript(sample.Database,sample.Catalog,file,Options(scripted),null,null,default);
+            await MySqlServer.RunFile(file);
+        }finally{File.Delete(file);}
+        foreach(var server in new[]{first,second}){
+            await using var connection=server.Connect();
+            await connection.OpenAsync();
+            Assert.Equal(["T0_insert","T0_insert_before","T0_update","T0_update_before"],await Texts(connection,"SELECT TRIGGER_NAME AS n FROM information_schema.TRIGGERS WHERE TRIGGER_SCHEMA=DATABASE() ORDER BY n"));
+            Assert.Equal(["0|NULL|0"],await Texts(connection,"SELECT (SELECT COUNT(*) FROM Log) AS a,(SELECT Total FROM Head) AS b,(SELECT COUNT(Note) FROM Source) AS c"));
+            await Run(server,"UPDATE Source SET Amount=Amount*10 WHERE Id<3");
+            Assert.Equal(["2|33|2"],await Texts(connection,"SELECT (SELECT COUNT(*) FROM Log) AS a,(SELECT Total FROM Head) AS b,(SELECT COUNT(Note) FROM Source) AS c"));
+        }
+
+        static async Task Run(MySqlServer server,string sql){
+            await using var connection=server.Connect();
+            await connection.OpenAsync();
+            await using var command=connection.CreateCommand();
+            command.CommandText=sql;
+            await command.ExecuteNonQueryAsync();
+        }
+    }
+
     // ---- 書き出しの全体 ----
     /// <summary>目録から C# の DB を作り、行を入れて、書き出しに渡せる形にする。</summary>
     private sealed class Sample:IDisposable{
