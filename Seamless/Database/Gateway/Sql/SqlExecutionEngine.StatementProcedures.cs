@@ -101,6 +101,7 @@ public sealed partial class SqlExecutionEngine{
         private int line;
         private int worstSeverity;
         private SqlSession? clock;
+        private ExecutionScope? workScope;
 
         internal string Name=>name.Schema+"."+name.Name;
         internal AuthorProcedureOutput Results{get;}=new(session.RetainQueryResults(engine.QueryOptions(session)),session.CancellationToken,session,
@@ -178,6 +179,8 @@ public sealed partial class SqlExecutionEngine{
             this.LastErrorNumber=0;
             this.clock=null;
         }
+        // 結果をためる入れ物とは別にし、この手続きが終わるときに片付ける。
+        public ExecutionScope WorkScope=>this.workScope??=new(engine.QueryOptions(session));
         public void CompleteWrite(int rowCount)=>this.Written(rowCount);
         public void RecordIdentity(decimal? value){
             session.LastIdentity=value;
@@ -493,8 +496,11 @@ public sealed partial class SqlExecutionEngine{
         private bool disposed;
         public void Dispose(){
             this.disposed=true;
-            this.ReleaseReads();
-            this.Results.Dispose();
+            try{this.ReleaseReads();}
+            finally{
+                try{this.workScope?.Dispose();}
+                finally{this.Results.Dispose();}
+            }
         }
     }
 }

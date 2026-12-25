@@ -201,9 +201,9 @@ internal sealed class AuthorProcedure(MethodInfo method,Type receiver,IReadOnlyL
     }
 
     /// <summary>行の並びを受け取る引数なら、1行の型。</summary>
-    private static Type? RowsType(Type type)=>type.IsGenericType&&type.GetGenericTypeDefinition()==typeof(global::Seamless.Collections.ISet<>)?type.GetGenericArguments()[0]:null;
+    private static Type? RowsType(Type type)=>type.IsGenericType&&type.GetGenericTypeDefinition()==typeof(global::Seamless.Collections.IUnorderedEnumerable<>)?type.GetGenericArguments()[0]:null;
     private static readonly MethodInfo EmptyRows=typeof(AuthorProcedure).GetMethod(nameof(NoRows),BindingFlags.NonPublic|BindingFlags.Static)!;
-    private static global::Seamless.Collections.ISet<TRow> NoRows<TRow>()=>SqlProjection.ProjectRows(Array.Empty<TRow>(),static row=>row);
+    private static global::Seamless.Collections.IUnorderedEnumerable<TRow> NoRows<TRow>()=>SqlProjection.ProjectRows(Array.Empty<TRow>(),static row=>row);
     internal bool AcceptsRows(int parameter,object? value)=>value==SqlParameter.NoRows
         ||inputs[parameter].ParameterType.IsInstanceOfType(value);
 

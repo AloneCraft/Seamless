@@ -35,9 +35,9 @@ internal static class RowRepetition{
         BoundSelect{Top:null,Distinct:false,HasAggregates:false,GroupBy.Count:0} select=>!Repeats(select.From),
         _=>false
     };
-    /// <summary>FROM の行が重なりうるか。重ならないのは、物理表と、それだけから作った行。ビューは、戻り値の型によらず重なりうるものとして読む。</summary>
+    /// <summary>FROM の行が重なりうるか。重ならないのは、物理表と、それだけから作った行。ビューは、戻り値の型によらず重なりうるものとして読む。手続きの中だけの表も、同じ値の行を別の行として持つ。</summary>
     internal static bool Repeats(BoundFrom from)=>from switch{
-        BoundTableFrom table=>table.Row is{LocalSource:null,Relation.IsView:true},
+        BoundTableFrom table=>table.Row.Relation.IsWorkTable||table.Row is{LocalSource:null,Relation.IsView:true},
         BoundFilteredTableFrom filtered=>Repeats(filtered.Table),
         BoundExpandedViewFrom=>true,
         BoundDerivedFrom derived=>!derived.Identity&&!IsSet(derived.Query),
