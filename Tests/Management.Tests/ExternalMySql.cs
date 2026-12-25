@@ -258,6 +258,10 @@ public sealed class ExternalMySqlDefinitions(ITestOutputHelper output){
         ("dependent_joined","SELECT o.id,c.name,SUM(o.qty) n FROM orders o LEFT JOIN customers c ON c.id=o.customer GROUP BY o.id"),
         ("joined","SELECT o.id,c.name,p.name parent FROM orders o LEFT JOIN customers c ON c.id=o.customer LEFT JOIN customers p ON p.id=c.parent"),
         ("joined_right","SELECT o.id,c.id c FROM orders o RIGHT JOIN customers c ON c.id=o.customer AND o.qty>0"),
+        ("trimmed_equal","SELECT a.id,b.id other,a.n=b.n exact,RTRIM(a.n)=RTRIM(b.n) same,RTRIM(a.n)<>RTRIM(b.n) differ,RTRIM(a.n)<=>RTRIM(b.n) safe FROM (SELECT id,CONCAT(name,IF(id>2,' ','')) n FROM customers) a JOIN (SELECT id,CONCAT(name,IF(id>2,' ','')) n FROM customers) b ON a.id<=b.id"),
+        ("trimmed_joined","SELECT a.id,b.id other FROM (SELECT id,CONCAT(name,IF(id>2,' ','')) n FROM customers) a JOIN (SELECT id,CONCAT(name,IF(id>2,' ','')) n FROM customers) b ON RTRIM(a.n)=RTRIM(b.n)"),
+        ("trimmed_grouped","SELECT COUNT(*) c,MIN(x.id) f FROM (SELECT id,CONCAT(name,IF(id>2,' ','')) n FROM customers) x GROUP BY RTRIM(x.n)"),
+        ("trimmed_shown","SELECT RTRIM(x.n) n,COUNT(*) c FROM (SELECT CONCAT('x',IF(id>2,' ','')) n FROM customers) x GROUP BY RTRIM(x.n)"),
         ("joined_using","SELECT id,a.name,b.city FROM customers a JOIN customers b USING(id)"),
         ("joined_nested","SELECT a.id,b.id b,c.id c FROM customers a LEFT JOIN (orders b JOIN customers c ON c.id=b.customer) ON b.customer=a.parent"),
         ("crossed","SELECT a.id,b.id b FROM customers a,customers b WHERE a.id<b.id"),
@@ -391,12 +395,24 @@ public sealed class ExternalMySqlDefinitions(ITestOutputHelper output){
         ("rounded_days","(moment datetime(3)) BEGIN DECLARE d date; DECLARE s datetime; SET d=moment; SET s=moment; INSERT INTO logs(note,day) VALUES('m',moment); SELECT d,s,DATE(moment) t; END",["'2024-02-29 23:59:59.500'","'2024-02-29 23:59:59.499'","'9999-12-31 23:59:59.999'"]),
         ("spaces","(c char(5)) BEGIN DECLARE d char(5); SET d=CONCAT(c,'  '); SELECT CHAR_LENGTH(c) a,CHAR_LENGTH(d) b,CONCAT('[',d,']') e; END",["'ab '","''"]),
         ("wide_number","(n int) BEGIN DECLARE s smallint; SET s=n; SELECT s; END",["32767","32768"]),
+        ("cursor_sum","(who int) BEGIN DECLARE n,total,seen int DEFAULT 0; DECLARE done int DEFAULT 0; DECLARE c CURSOR FOR SELECT qty FROM orders WHERE customer=who ORDER BY id; DECLARE CONTINUE HANDLER FOR NOT FOUND SET done=1; OPEN c; again: LOOP FETCH c INTO n; IF done THEN LEAVE again; END IF; SET seen=seen+1; IF n IS NULL THEN ITERATE again; END IF; SET total=total*10+n; UPDATE orders SET note='読んだ' WHERE customer=who AND qty=n; END LOOP again; CLOSE c; SELECT total,seen; END",["1","2","4","99"]),
+        ("cursor_nested","() BEGIN DECLARE who int; DECLARE done bool DEFAULT FALSE; DECLARE c CURSOR FOR SELECT id FROM customers WHERE id<4 ORDER BY id DESC; DECLARE CONTINUE HANDLER FOR NOT FOUND SET done=TRUE; OPEN c; outside: LOOP FETCH c INTO who; IF done THEN LEAVE outside; END IF; BEGIN DECLARE one int; DECLARE ended int DEFAULT 0; DECLARE o CURSOR FOR SELECT id FROM orders WHERE customer=who ORDER BY total DESC,id; DECLARE CONTINUE HANDLER FOR NOT FOUND SET ended=1; OPEN o; inside: WHILE 1=1 DO FETCH o INTO one; IF ended=1 THEN LEAVE inside; END IF; INSERT INTO logs(note,small) VALUES(CONCAT(who,'-',one),1); END WHILE; CLOSE o; END; END LOOP; CLOSE c; END",[""]),
+        ("cursor_narrow","() BEGIN DECLARE s smallint; DECLARE m decimal(5,1); DECLARE done int DEFAULT 0; DECLARE c CURSOR FOR SELECT IF(id=3,70000,id),total FROM orders WHERE id<8 ORDER BY id; DECLARE CONTINUE HANDLER FOR NOT FOUND SET done=1; OPEN c; a: LOOP FETCH c INTO s,m; IF done THEN LEAVE a; END IF; INSERT INTO logs(note,small,amount) VALUES('行',s,m); END LOOP; CLOSE c; END",[""]),
+        ("cursor_commits","(n int) BEGIN DECLARE one int; DECLARE done int DEFAULT 0; DECLARE c CURSOR FOR SELECT id FROM orders WHERE id<=n ORDER BY id; DECLARE CONTINUE HANDLER FOR NOT FOUND SET done=1; OPEN c; a: LOOP FETCH c INTO one; IF done THEN LEAVE a; END IF; START TRANSACTION; UPDATE orders SET qty=one WHERE id=one; IF one=2 THEN ROLLBACK; ITERATE a; END IF; COMMIT; END LOOP; CLOSE c; END",["3","0"]),
+        ("union_narrow","(n int) BEGIN DECLARE v varchar(3); SET v=(SELECT w FROM (SELECT 1 AS k,'up' AS w UNION ALL SELECT 2,'down') q WHERE k=n); SELECT v AS v; END",["1","2"]),
+        ("counted_up","(n int) SELECT /*+ SET_VAR(cte_max_recursion_depth=5) */ i,s FROM (WITH RECURSIVE t(i,s) AS(SELECT 1,CAST(1 AS SIGNED) UNION ALL SELECT i+1,s+i FROM t WHERE i<n) SELECT i,s FROM t) q ORDER BY i",["1","5","6"]),
         ("emoji","() SELECT '?😀日本?' e,'''' q",[""]),
         // 目録の表は、文字の中の '' や \\ をほどいて返す。
         ("written","(/* ') */ n int) COMMENT 'a\\'b\n    NO SQL' READS SQL DATA SQL SECURITY INVOKER SELECT 'a''b\\\\n' a,\"it's\" b,'%\\_' c,n",["1"]),
     ];
     private static readonly (string Name,string Sql,string Reason)[] refusedProcedures=[
         ("bad_cursor","() BEGIN DECLARE n int; DECLARE done int DEFAULT 0; DECLARE c CURSOR FOR SELECT id FROM orders; DECLARE CONTINUE HANDLER FOR NOT FOUND SET done=1; OPEN c; FETCH c INTO n; CLOSE c; END","カーソル"),
+        ("bad_flag","() BEGIN DECLARE n int; DECLARE done int DEFAULT 0; DECLARE c CURSOR FOR SELECT id FROM orders; DECLARE CONTINUE HANDLER FOR NOT FOUND SET done=1; OPEN c; a: LOOP FETCH c INTO n; IF done THEN LEAVE a; END IF; IF n>3 THEN SET done=1; END IF; END LOOP; CLOSE c; END","印の変数 done"),
+        ("bad_reopened","() BEGIN DECLARE n,i int DEFAULT 0; DECLARE done int DEFAULT 0; DECLARE c CURSOR FOR SELECT id FROM orders; DECLARE CONTINUE HANDLER FOR NOT FOUND SET done=1; WHILE i<2 DO SET i=i+1; OPEN c; a: LOOP FETCH c INTO n; IF done THEN LEAVE a; END IF; INSERT INTO logs(note) VALUES(n); END LOOP; CLOSE c; END WHILE; END","印の変数 done"),
+        ("bad_shared_handler","() BEGIN DECLARE n,m int; DECLARE done int DEFAULT 0; DECLARE c CURSOR FOR SELECT id FROM orders; DECLARE CONTINUE HANDLER FOR NOT FOUND SET done=1; OPEN c; a: LOOP FETCH c INTO n; IF done THEN LEAVE a; END IF; SELECT id INTO m FROM customers WHERE id=n; END LOOP; CLOSE c; END","SELECT … INTO"),
+        ("bad_endless","(n int) WITH RECURSIVE t(i) AS(SELECT 1 UNION ALL SELECT i+1 FROM t WHERE i<n) SELECT i FROM t","上限"),
+        ("bad_union_recursion","(n int) SELECT /*+ SET_VAR(cte_max_recursion_depth=5) */ i FROM (WITH RECURSIVE t(i) AS(SELECT 1 UNION SELECT i+1 FROM t WHERE i<n) SELECT i FROM t) q","UNION ALL"),
+        ("bad_setting","() SELECT /*+ SET_VAR(sql_mode='') */ id FROM orders","設定を変える"),
         ("bad_continue","() BEGIN DECLARE CONTINUE HANDLER FOR SQLEXCEPTION BEGIN END; DELETE FROM logs; END","CONTINUE"),
         ("bad_dynamic","() BEGIN SET @q='SELECT 1'; PREPARE s FROM @q; EXECUTE s; END",""),
         ("bad_upsert","() INSERT INTO customers(id,name) VALUES(1,'x') ON DUPLICATE KEY UPDATE name='y'",""),
@@ -706,10 +722,10 @@ public sealed class ExternalMySqlDefinitions(ITestOutputHelper output){
         }
         // エラーの番号は製品ごとに違うので、種類で比べる。
         private static string Kind(int number)=>number switch{
-            2601 or 2627=>"同じ値",547=>"制約",515=>"NULL",2628 or 8152=>"長すぎる",8134=>"0で割る",8115 or 220 or 517 or 3623=>"範囲の外",>=50000=>"利用者",_=>number.ToString(CultureInfo.InvariantCulture)
+            2601 or 2627=>"同じ値",547=>"制約",515=>"NULL",2628 or 8152=>"長すぎる",8134=>"0で割る",8115 or 220 or 517 or 3623=>"範囲の外",530=>"再帰の上限",>=50000=>"利用者",_=>number.ToString(CultureInfo.InvariantCulture)
         };
         private static string Kind(MySqlException error)=>(error.Number,error.SqlState) switch{
-            (1062,_)=>"同じ値",(1451 or 1452 or 3819,_)=>"制約",(1048,_)=>"NULL",(1406 or 1265,_)=>"長すぎる",(1365,_)=>"0で割る",(1264 or 1690 or 1441 or 3020,_)=>"範囲の外",(1172 or 1339,_) or (_,"45000")=>"利用者",_=>error.Number+" "+error.Message
+            (1062,_)=>"同じ値",(1451 or 1452 or 3819,_)=>"制約",(1048,_)=>"NULL",(1406 or 1265,_)=>"長すぎる",(1365,_)=>"0で割る",(3636,_)=>"再帰の上限",(1264 or 1690 or 1441 or 3020,_)=>"範囲の外",(1172 or 1339,_) or (_,"45000")=>"利用者",_=>error.Number+" "+error.Message
         };
         internal static string Failure(int number,string message)=>number==50000&&message.StartsWith("Data too long",StringComparison.Ordinal)?"エラー 長すぎる"
             :Kind(number) is var kind&&int.TryParse(kind,out _)||number>=50000?$"エラー {kind} {message}":"エラー "+kind;

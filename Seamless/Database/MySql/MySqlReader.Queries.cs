@@ -4,6 +4,8 @@ namespace Seamless.Database.MySql;
 internal sealed record MySqlOutput(string Sql,IReadOnlyList<(string Name,MySqlValue Value)> Columns){
     /// <summary>結果を求めるのに、表を読む関数を呼び出すか。</summary>
     internal bool LooksUp{get;init;}
+    /// <summary>Sql が、文の初めの WITH で付けた名前か。</summary>
+    internal bool IsNamed{get;init;}
 }
 
 internal sealed partial class MySqlReader{
@@ -26,7 +28,7 @@ internal sealed partial class MySqlReader{
             }
             return this.Matched(value,type);
         },names:[..columns.Select(static column=>column.Name)]);
-        return output.Columns.Count==columns.Length?output.Sql:throw Refuse("結果の列の数が、目録と違います。");
+        return output.Columns.Count==columns.Length?this.Headed(output.Sql):throw Refuse("結果の列の数が、目録と違います。");
     }
     // ビューの列の値を、目録の型にする。MySQL が決めた型なので、値は必ず入る。
     private MySqlValue Matched(MySqlValue value,MySqlColumnType type){
@@ -59,6 +61,10 @@ internal sealed partial class MySqlReader{
             this.scope=new(outer);
             try{
                 foreach(var table in query.Tables){
+                    if(table.IsRecursive&&Mentions(table.Query,table.Name)){
+                        this.Recursive(table,this.scope);
+                        continue;
+                    }
                     if(!this.scope.Tables.TryAdd(table.Name,this.Derived(table.Query,table.Columns))){throw Refuse($"WITH の名前 {table.Name} が重なっています。");}
                 }
                 this.combined=combined;
@@ -83,15 +89,16 @@ internal sealed partial class MySqlReader{
         var types=left.Columns.Zip(right.Columns,(first,second)=>(MySqlValue[])[first.Value,second.Value]).Select(pair=>{
             if(pair.Any(static value=>value.Shown is not null||value.OnlyShown)){throw Refuse($"{set.Operator} の列に、割り算の結果があります。先に ROUND か CAST で桁を決めてください。");}
             if(!set.All&&pair.Any(static value=>value.Kind==MySqlKind.Bytes)){throw Refuse("バイト列の同じ値をまとめる形は、SQL Server では後ろの 0 を区別しないため、変換できません。");}
-            return pair[0].Kind==MySqlKind.Bytes&&pair[1].Kind==MySqlKind.Bytes?pair[0]:this.Unified(pair,out _);
+            return pair[0].Kind==MySqlKind.Bytes&&pair[1].Kind==MySqlKind.Bytes?pair[0] with{Length=pair[0].Length is{} one&&pair[1].Length is{} other?Math.Max(one,other):null}:this.Unified(pair,out _);
         }).ToArray();
         MySqlValue Same(int index,MySqlValue value){
             var type=types[index];
             value=AsNumber(value);
-            if(type.Kind is MySqlKind.Null or MySqlKind.Bytes){return Typed(value);}
+            if(type.Kind is MySqlKind.Null or MySqlKind.Bytes){return Typed(value) with{Length=type.Length};}
             value=value.Kind==MySqlKind.Null?type with{Sql="CAST(NULL AS "+type.TypeText+")"}:type.Kind==MySqlKind.Text?Collated(this.AsText(value),Known(type.Collation)) with{Collation=type.Collation}
                 :value.TypeText==type.TypeText?value:type with{Sql="CAST("+value.Sql+" AS "+type.TypeText+")"};
-            return value;
+            // 列の長さは、長いほうに合わせる。
+            return value with{Length=type.Length};
         }
         MySqlValue Shaped(int index,MySqlValue value)=>shape is null?Same(index,value):shape(index,Same(index,value));
         // 照合順序の違う列は、混ぜた後の照合順序で、同じ値をまとめる。
@@ -171,7 +178,11 @@ internal sealed partial class MySqlReader{
                 if(select.Order.Length==0&&assign is null){this.Notes["LIMIT_ORDER"]="並べ替えの無い LIMIT があります。どの行が選ばれるかは、元の DB でも決まっていないので、違う行になることがあります。";}
             }
             var columns=items.Select(static item=>(item.Name,item.Value)).ToArray();
-            var list=assign is null?string.Join(",",items.Select(static item=>$"{item.Value.Sql} AS {Quote(item.Name)}")):assign([..items.Select(static item=>item.Value)]);
+            // 上から何行かを取る問い合わせを囲んだだけの SELECT。共通の変換は、列の名前だけを書いた形を読む。
+            var bare=ordered&&assign is null&&select.From is MySqlDerivedSource{Query.Count:not null,Alias:var wrapped}&&items.All(item=>item.Value.Sql==Quote(wrapped)+"."+Quote(item.Name));
+            var list=assign is null?string.Join(",",items.Select(item=>bare?Quote(item.Name):$"{item.Value.Sql} AS {Quote(item.Name)}")):assign([..items.Select(static item=>item.Value)]);
+            // 選ぶ列などに同じ RTRIM(列) が無ければ、まとめるキーも、後ろの空白を区別しない比べ方にする。
+            keys=[..keys.Select(key=>scope.Padded.TryGetValue(key,out var padded)&&!(list+having+order).Contains(key,StringComparison.Ordinal)?padded:key)];
             return new($"SELECT {(select.Distinct?"DISTINCT ":"")}{top}{list}{from}{where}{(keys.Count==0?"":" GROUP BY "+string.Join(",",keys))}{having}{order}",columns){LooksUp=scope.Lookups!=0};
 
             void Add(string name,MySqlValue value){
@@ -188,7 +199,7 @@ internal sealed partial class MySqlReader{
         if(value.Kind==MySqlKind.Bytes){throw Refuse("バイト列での並べ替えは、変換できません。");}
         // 結果の列と同じ式なら、番号で書く。
         var at=items.FindIndex(item=>item.Raw==value.Sql);
-        return at>=0&&(value.Kind!=MySqlKind.Text||items[at].Value.Label==Known(value.Collation))?Text(at+1):Labeled(value).Sql;
+        return at>=0&&(value.Kind!=MySqlKind.Text||items[at].Value.Label==Known(value.Collation))?Text(at+1):Labeled(value).Sql is var key&&key.EndsWith(" COLLATE "+Labeled(value).Label,StringComparison.Ordinal)?"("+key+")":key;
     }
     // GROUP BY の1つ。列の名前を、選ぶ列の別名より先に見る。
     private string Key(MySqlExpression key,MySqlSelect select){
@@ -200,6 +211,7 @@ internal sealed partial class MySqlReader{
         if(value.Shown is not null||value.OnlyShown){throw Refuse("割り算の結果でまとめています。先に ROUND か CAST で桁を決めてください。");}
         if(value.Kind==MySqlKind.Bytes){throw Refuse("バイト列での GROUP BY は、SQL Server では後ろの 0 を区別しないため、変換できません。");}
         if(value.Kind==MySqlKind.Text&&value.Label!=Known(value.Collation)){throw Refuse("文字の計算の結果を、照合順序を決めずに GROUP BY に使っています。");}
+        if(IsTrimmed(key)&&Unpadded(value) is{} padded){scope.Padded[value.Sql]=padded.Sql;}
         return value.Literal is null&&value.Kind!=MySqlKind.Null?value.Sql:throw Refuse("GROUP BY に、決まった値を書いています。");
     }
     // MySQL は、まとめる列から1つに決まる列なら、GROUP BY に書かずに使える。決まることを確かめて、GROUP BY へ足す。
@@ -250,11 +262,11 @@ internal sealed partial class MySqlReader{
                     }
                 }
                 this.Reads=true;
-                var relation=context.Relation(table.Name)??throw Refuse($"表かビュー {table.Name} を取り込まないため、これを読む定義も取り込みません。");
+                var relation=this.Relation(table.Name)??throw Refuse($"表かビュー {table.Name} を取り込まないため、これを読む定義も取り込みません。");
                 var row=new Row(table.Alias,relation);
                 foreach(var (name,type) in relation.Columns){row.Columns.Add((name,Shape(type) with{Sql=Quote(table.Alias)+"."+Quote(name),OnlyShown=relation.Unstable.Contains(name)}));}
                 Add(row);
-                return $"[dbo].{Quote(relation.Name)} AS {Quote(table.Alias)}";
+                return $"{relation.Text} AS {Quote(table.Alias)}";
             }
             case MySqlDerivedSource derived:{
                 // 同じ FROM のほかの表は、中からは見えない。
@@ -302,7 +314,7 @@ internal sealed partial class MySqlReader{
                 row.Columns.Add((name,value with{Sql=Quote(alias)+"."+Quote(name),Literal=null,Weakness=value.Kind==MySqlKind.Text?2:value.Weakness}));
             }
             Add(row);
-            return "("+output.Sql+") AS "+Quote(alias);
+            return (output.IsNamed?output.Sql:"("+output.Sql+")")+" AS "+Quote(alias);
         }
     }
 }
