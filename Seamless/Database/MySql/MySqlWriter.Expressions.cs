@@ -22,14 +22,18 @@ internal sealed partial class MySqlWriter{
             NativeGroupedAggregate=>this.Ungrouped(()=>base.Expression(expression,qualifier),keepsRow:true),
             NativeScalarQuery=>this.Ungrouped(()=>base.Expression(expression,qualifier),keepsRow:false),
             NativeScalarCall call=>this.Call(call,qualifier),
+            NativeLocalExpression local=>this.Expression(local.Expression,qualifier),
             NativeSqlOperator{Operator:"GlobalVariable",Operands:[NativeConstantExpression{Value:"ROWCOUNT"}]}=>this.ReadRowCount(),
             NativeSqlOperator{Operator:"GlobalVariable",Operands:[NativeConstantExpression{Value:"TRANCOUNT"}]}=>this.ReadTransactionCount(),
             _=>base.Expression(expression,qualifier)
         };
         return this.groupKeys?.GetValueOrDefault(text)??text;
     }
+    // 書いている文の中で呼ぶ関数。
+    private readonly HashSet<(string Schema,string Name)> called=[];
     private string Call(NativeScalarCall call,string? qualifier){
         var function=this.source.Function(call.Schema,call.Name)??throw new NotSupportedException("呼び出す関数の宣言が見つかりません。 "+call.Schema+"."+call.Name);
+        this.called.Add((function.Schema,function.Name));
         if(function.Parameters.Length!=call.Arguments.Length){throw new NotSupportedException("引数の数が宣言と違います。 "+call.Schema+"."+call.Name);}
         return this.Relation(call.Schema,call.Name)+"("+string.Join(",",call.Arguments.Select((argument,index)=>this.ConvertTo(argument,qualifier,this.ParameterType(function.Parameters[index]))))+")";
     }

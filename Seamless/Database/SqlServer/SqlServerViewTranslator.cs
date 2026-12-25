@@ -128,7 +128,9 @@ public sealed class SqlServerViewTranslator:IViewTranslator{
                 IsTypedSqlServerValue=column.Type.RuntimeType is{} type&&Functions.SqlServerUdtBinary.IsUdt(type)
                     ||relation.IsView&&Functions.SqlServerUdtBinary.ClrType(column.Type.SqlTypeName) is not null,
                 IsFixedText=column.Type.TextBufferType is not null,
-                IsXmlValue=column.Type.RuntimeType==typeof(SqlXmlValue)
+                IsXmlValue=column.Type.RuntimeType==typeof(SqlXmlValue),
+                IsIdentity=column.IsIdentity,
+                IsComputed=column.IsComputed
             }).ToArray(),relation.IsView){
                 IntegralPrimaryKey=relation.IntegralPrimaryKey,PrimaryKey=relation.PrimaryKey
             };

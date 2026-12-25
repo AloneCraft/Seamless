@@ -62,11 +62,14 @@ internal sealed class CrossProductCSharp:IDisposable{
     internal CrossAnswer AskWritten(string name){
         var method=this.assembly.GetType(CrossProductFiles.DatabaseName+".Procedures.dbo",true)!.GetMethod(name)!;
         var writer=DispatchProxy.Create<IProcedureExecution,ResultWriter>();
+        using var scope=new global::Seamless.Execution.ExecutionScope();
+        ((ResultWriter)(object)writer).Scope=scope;
         _=CompiledFixtureCall.Bind(method,false).Invoke(null,[this.Read.GetType().GetProperty("dbo")!.GetValue(this.Read),writer]);
         return new([..((ResultWriter)(object)writer).Results]);
     }
     internal class ResultWriter:DispatchProxy{
         internal List<CrossResult> Results{get;}=[];
+        internal global::Seamless.Execution.ExecutionScope Scope=null!;
         protected override object? Invoke(MethodInfo? method,object?[]? arguments){
             switch(method!.Name){
                 case "Write":
@@ -75,7 +78,8 @@ internal sealed class CrossProductCSharp:IDisposable{
                 case "Assign" when !IsResult(arguments![0]!.GetType()):
                     return new Func<IEnumerable<int>,Action<int>,int>(Assign).Method.GetGenericMethodDefinition().MakeGenericMethod(method.GetGenericArguments())
                         .Invoke(null,BindingFlags.DoNotWrapExceptions,null,arguments,null);
-                case "SuppressRowCountNotification" or "Complete":return null;
+                case "SuppressRowCountNotification" or "Complete" or "CompleteWrite" or "RecordIdentity" or "RestoreOnRollback":return null;
+                case "get_WorkScope":return this.Scope;
                 case "get_ReturnStatus":return 0;
                 case "get_TransactionState":return (short)0;
                 default:throw new NotSupportedException(method.Name);

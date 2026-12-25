@@ -48,6 +48,7 @@ public sealed class ExecutionScope:IDisposable,IAsyncDisposable{
             child.Codecs=this.Codecs.Fork(child.Budget,child.CancellationToken);child.validate=()=>{this.ThrowIfUnavailable();validate?.Invoke();};child.parentOwner=this;this.Own(child);return child;
         }catch{child.Dispose();throw;}
     }
+    internal bool IsDisposed=>this.disposed;
     public void ThrowIfUnavailable(){
         ObjectDisposedException.ThrowIf(this.disposed,this);
         this.CancellationToken.ThrowIfCancellationRequested();

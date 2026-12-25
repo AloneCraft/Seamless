@@ -201,7 +201,8 @@ public sealed class OracleImports(ITestOutputHelper output){
         Assert.Equal(["PARTED"],Issues("PARTITIONS"));
         Assert.Equal(["DEFAULTS"],Issues("INVISIBLE"));
         Assert.Equal(["MARKED"],Issues("EMPTY"));
-        Assert.Equal(["F","FIRES","NUMBERS","OTHER","P","V"],Issues("OBJECT").Order(StringComparer.Ordinal));
+        Assert.Equal(["F","FIRES","NUMBERS","OTHER","P"],Issues("OBJECT").Order(StringComparer.Ordinal));
+        Assert.Equal(["V"],catalog.Schemas[0].Views.Select(static view=>view.Name));
         Assert.DoesNotContain(catalog.ImportIssues,static issue=>issue.Code=="ORACLE_VISIBLE");
 
         IEnumerable<string> Issues(string code)=>catalog.ImportIssues.Where(issue=>issue.Code=="ORACLE_"+code).Select(static issue=>issue.Name);

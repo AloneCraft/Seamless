@@ -28,8 +28,14 @@ public sealed partial class SqlExecutionEngine{
         // 引数は、宣言した型に合わせてから渡す。文字と2進は黙って切り詰め(列への代入と違い、エラーにならない)、
         // 型に入らない値は、手続きを始める前のエラーにする。
         var input=bindArguments(parameters,output).ToDictionary(static pair=>pair.Key,static pair=>pair.Value,StringComparer.OrdinalIgnoreCase);
-        foreach(var parameter in parameters){
+        for(var index=0;index<parameters.Count;index++){
+            var parameter=parameters[index];
             var value=input[parameter.Name];
+            if(parameter.IsTable){
+                // 接続から来た値には行の並びが無い。手続きどうしの呼び出しだけが渡せる。
+                if(!author.AcceptsRows(index,value)){throw new SqlQueryException($"The table-valued parameter '{parameter.Name}' of procedure '{name.Schema}.{name.Name}' can only be passed from another procedure.",40515);}
+                continue;
+            }
             if(value is null||value.GetType()==parameter.Type.ClrType&&value is not(string or byte[] or decimal)){continue;}
             try{input[parameter.Name]=SqlValues.ConvertTo(value,parameter.Type,explicitConversion:true);}
             catch(Exception error) when(error is OverflowException or FormatException or InvalidCastException or SqlFunctionException or SqlQueryException){
@@ -40,6 +46,7 @@ public sealed partial class SqlExecutionEngine{
         }
         var initialCount=session.TransactionCount;
         var stopOnError=session.XactAbort;
+        var identityInsert=session.IdentityInsertTarget;
         using var identity=session.EnterIdentityScope(new());
         using var execution=new StatementProcedure(this,manager,registration,adapter,name,session,catalog);
         using var receiver=new RoutineReceiverLease(adapter,author.Receiver,()=>session.SnapshotTransaction?.Scope,execution.DemandTable);
@@ -74,6 +81,7 @@ public sealed partial class SqlExecutionEngine{
         }finally{
             execution.ReleaseReads();
             session.XactAbort=stopOnError;
+            session.IdentityInsertTarget=identityInsert;
         }
     }
 
@@ -86,13 +94,14 @@ public sealed partial class SqlExecutionEngine{
     }
 
     private sealed class StatementProcedure(SqlExecutionEngine engine,GatewayTransactionManager manager,DatabaseRegistration registration,InProcessDatabaseAdapter adapter,
-        SqlObjectName name,SessionContext session,HttpAuthorizedSqlCatalog? catalog):IProcedureExecution,IDisposable{
+        SqlObjectName name,SessionContext session,HttpAuthorizedSqlCatalog? catalog):IProcedureExecution,IMergeExecutor,IDisposable{
         private readonly Dictionary<int,object?> outputs=[];
         private IDisposable? read;
         private bool suppressRowCountNotification;
         private int line;
         private int worstSeverity;
         private SqlSession? clock;
+        private ExecutionScope? workScope;
 
         internal string Name=>name.Schema+"."+name.Name;
         internal AuthorProcedureOutput Results{get;}=new(session.RetainQueryResults(engine.QueryOptions(session)),session.CancellationToken,session,
@@ -169,6 +178,19 @@ public sealed partial class SqlExecutionEngine{
             this.LastRowCount=rowCount;
             this.LastErrorNumber=0;
             this.clock=null;
+        }
+        // 結果をためる入れ物とは別にし、この手続きが終わるときに片付ける。
+        public ExecutionScope WorkScope=>this.workScope??=new(engine.QueryOptions(session));
+        public void CompleteWrite(int rowCount)=>this.Written(rowCount);
+        public void RecordIdentity(decimal? value){
+            session.LastIdentity=value;
+            session.CurrentIdentityScope.Value=value;
+        }
+        public void RestoreOnRollback(object owner,Action restore){
+            ArgumentNullException.ThrowIfNull(owner);
+            ArgumentNullException.ThrowIfNull(restore);
+            this.EnsureActive();
+            session.Transaction?.RestoreOnRollback(owner,restore);
         }
         public IDisposable EnterTry(){
             this.EnsureActive();
@@ -313,7 +335,12 @@ public sealed partial class SqlExecutionEngine{
                 rows.Add(RowValues<TValues>.Read(output.Row(row)));
             },()=>{
                 // 更新した表のトリガーは、書き出した行も読める。
-                if(rows.Count!=0){this.InsertRows(output.Schema,output.Table,output.Columns,rows);}
+                if(rows.Count==0){return;}
+                // 書き出した行に付く番号は、最後の番号として残らない。
+                var (last,scope)=(session.LastIdentity,session.CurrentIdentityScope.Value);
+                this.InsertRows(output.Schema,output.Table,output.Columns,rows);
+                session.LastIdentity=last;
+                session.CurrentIdentityScope.Value=scope;
             },values);
         }
         private int Update<TRow>(string schema,string table,Func<TRow,bool> predicate,Action<TRow>? read,Action? written,(string Property,Func<TRow,object?> Value)[] values){
@@ -329,6 +356,29 @@ public sealed partial class SqlExecutionEngine{
         public int DeleteWhere<TRow>(string schema,string table,Func<TRow,bool> predicate){
             ArgumentNullException.ThrowIfNull(predicate);
             return this.Mutate(new(schema,table,typeof(TRow),row=>predicate((TRow)row)));
+        }
+        public MergeTarget<TRow> Merge<TRow>(string schema,string table)=>new(this,schema,table);
+        int IMergeExecutor.Execute(ProcedureMerge merge){
+            this.Prepare();
+            return this.Written(engine.ExecuteMutation(null,"",session,registration,null,null,demandMutation:catalog is null?null:catalog.DemandMutation,
+                triggerProcedureCatalog:catalog,releaseReads:this.ReleaseReads,merge:merge).RowsAffected);
+        }
+        public void AllowExplicitIdentity(string schema,string table,bool allow){
+            this.Prepare();
+            using(manager.AcquireRead(session,adapter)){
+                var key=new TableMetadata(schema,table,[]).IdentifierKey;
+                var metadata=adapter.FindTable(key)??throw new SqlQueryException($"Invalid object name '{key}'.",208);
+                catalog?.DemandAlterTable(name.Database,adapter,metadata);
+                SetIdentityInsert(adapter,metadata,allow,session);
+            }
+            this.Complete(0);
+        }
+        // 行を読む式の中からも呼ばれるので、開いている読み取りは閉じない。
+        public T NextValue<T>(string schema,string sequence) where T:struct{
+            this.EnsureActive();
+            catalog?.DemandSequence(name.Database,adapter,schema,sequence);
+            var value=manager.NextSequence(session,name.Database,schema,sequence);
+            return value is T number?number:throw new InvalidOperationException($"順序 {schema}.{sequence} の番号の型は {value.GetType().Name} です。{typeof(T).Name} では受け取れません。");
         }
         private int Mutate(ProcedureMutation mutation,Action? written=null){
             this.Prepare();
@@ -394,16 +444,18 @@ public sealed partial class SqlExecutionEngine{
             session.ImportedProcedureDepth++;
             try{
                 foreach(var result in engine.ExecuteAuthorProcedure(target,implementation,callee,session,catalog,(parameters,_)=>BindArguments(parameters),Publish,value=>status=value)){
-                    this.Results.Add(result);
+                    AddNested(result);
                 }
             }catch(SqlQueryException error) when(error.PrecedingResults is not null||status is not null){
-                foreach(var result in error.PrecedingResults?.Cast<QueryResult>()??[]){this.Results.Add(result);}
+                foreach(var result in error.PrecedingResults?.Cast<QueryResult>()??[]){AddNested(result);}
                 throw error.WithPrecedingResults(null);
             }finally{session.ImportedProcedureDepth--;}
             // 呼んだ手続きの最後の文の結果が、呼んだ側の行数とエラー番号になる。
             (this.LastRowCount,this.LastErrorNumber)=session.LastProcedureState;
             return status??0;
 
+            // 行数の知らせを抑える指定は、呼んだ手続きの中にも効く。
+            void AddNested(QueryResult result)=>this.Results.Add(this.suppressRowCountNotification?result.WithoutRowCount():result);
             IReadOnlyDictionary<string,object?> BindArguments(IReadOnlyList<SqlParameter> parameters){
                 var bound=new Dictionary<string,object?>(StringComparer.OrdinalIgnoreCase);
                 for(var index=0;index<arguments.Length;index++){
@@ -446,8 +498,11 @@ public sealed partial class SqlExecutionEngine{
         private bool disposed;
         public void Dispose(){
             this.disposed=true;
-            this.ReleaseReads();
-            this.Results.Dispose();
+            try{this.ReleaseReads();}
+            finally{
+                try{this.workScope?.Dispose();}
+                finally{this.Results.Dispose();}
+            }
         }
     }
 }

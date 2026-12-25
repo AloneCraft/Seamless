@@ -1,6 +1,8 @@
 using System.Text.RegularExpressions;
+using Antlr4.Runtime;
 using Seamless.Database.Compilation;
 using Seamless.Database.Oracle;
+using Seamless.Database.Oracle.Syntax;
 using Seamless.Database.Rdbms;
 using Seamless.Database.Transfer;
 using Xunit.Abstractions;
@@ -32,9 +34,13 @@ public sealed class OracleAnswers(ITestOutputHelper output,OracleAnswers.Databas
         // まだ作っていない手続きの形。1行ずつの繰り返し、手続きの中だけの表、再帰。
         ["CursorCalls"]="ProcedureCursorOpen",["CursorConverted"]="ProcedureCursorOpen",["CursorHiddenOrder"]="ProcedureCursorOpen",["CursorNested"]="ProcedureCursorOpen",["CursorShortText"]="ProcedureCursorOpen",["CursorStaticRows"]="ProcedureCursorOpen",["CursorSubquery"]="ProcedureCursorOpen",["CursorTryInside"]="ProcedureCursorOpen",["CursorWritesOther"]="ProcedureCursorOpen",
         ["InsertSets"]="ProcedureWorkTable",["TempInBranch"]="ProcedureWorkTable",["TempInto"]="ProcedureWorkTable",["TempRows"]="ProcedureWorkTable",["TempRules"]="ProcedureWorkTable",["TempTwo"]="ProcedureWorkTable",["VariableRowsCursor"]="ProcedureWorkTable",["VariableRowsFailed"]="ProcedureWorkTable",["VariableRowsInLoop"]="ProcedureWorkTable",["VariableRowsJoined"]="ProcedureWorkTable",["VariableRowsKept"]="ProcedureWorkTable",["VariableRowsRules"]="ProcedureWorkTable",["VariableRowsSame"]="ProcedureWorkTable",
+        ["TempCounted"]="ProcedureWorkTable",["TempUndone"]="ProcedureWorkTable",["TempUndoneByError"]="ProcedureWorkTable",["TempUndoneParts"]="ProcedureWorkTable",["MergeTemp"]="ProcedureWorkTable",
+        // 番号の付く一時表と、MERGE。
+        ["ExplicitNumber"]="ProcedureNumberedWorkTable",["InsertDefaults"]="ProcedureNumberedWorkTable",["InsertTop"]="ProcedureNumberedWorkTable",["NumberLost"]="ProcedureNumberedWorkTable",["NumberOrder"]="ProcedureNumberedWorkTable",["NumberWrong"]="ProcedureNumberedWorkTable",["TempNumbered"]="ProcedureNumberedWorkTable",
+        ["MergeBreaks"]="ProcedureMerge",["MergeGrouped"]="ProcedureMerge",["MergeLeftOver"]="ProcedureMerge",["MergeMovesKeys"]="ProcedureMerge",["MergeNarrowed"]="ProcedureMerge",["MergeNothing"]="ProcedureMerge",["MergeNulls"]="ProcedureMerge",["MergeRows"]="ProcedureMerge",["MergeSameTable"]="ProcedureMerge",["MergeSwap"]="ProcedureMerge",["MergeTable"]="ProcedureMerge",["MergeTwice"]="ProcedureMerge",
         ["WithFamily"]="ProcedureWith",["WithRecursion"]="ProcedureWith",["WithRecursionNames"]="ProcedureWith",
-        // 製品に依らない読み取りの側で断る形。ItemTotal は、元の手続きが、まだ C# に変換できない。
-        ["dbo.SafeQuotient"]="末尾の戻り値",["dbo.SumTo"]="末尾の戻り値",["dbo.ItemTotal"]="The call cannot be translated"
+        // 製品に依らない読み取りの側で断る形。
+        ["dbo.SafeQuotient"]="末尾の戻り値",["dbo.SumTo"]="末尾の戻り値"
     };
     [Theory,InlineData(false,"PartOfText","UnionAllLongest","UnionLengths"),InlineData(true,"ExtremeText"),Trait("Category","Unit")]
     public void OnlyKnownDefinitionsAreRefused(bool empties,params string[] ambiguous){
@@ -48,22 +54,30 @@ public sealed class OracleAnswers(ITestOutputHelper output,OracleAnswers.Databas
     public Task OracleGivesTheAnswersOfCSharpWithNulls()=>this.Compare(empties:false);
     [OracleFact,Trait("Category","LiveOracle")]
     public Task OracleGivesTheAnswersOfCSharpWithEmptyTexts()=>this.Compare(empties:true);
-    /// <summary>書いた文を、取り込みで使う予定の文法で読めること。読み違いは分からないので、答えの確認の代わりにはならない。</summary>
-    [OracleGrammarFact,Trait("Category","Integration")]
-    public async Task WrittenStatementsAreReadByTheGrammar(){
+    /// <summary>書いた文を、取り込みで使う文法で読めること。読み違いは分からないので、答えの確認の代わりにはならない。</summary>
+    [Fact,Trait("Category","Unit")]
+    public void WrittenStatementsAreReadByTheGrammar(){
         string[] statements=[..new[]{false,true}.SelectMany(empties=>databases.Of(empties).TableStatements.Concat(databases.Of(empties).Written.SelectMany(static definition=>definition.Statements)))];
         statements=[..OracleSupport.Statements(statements),..statements];
-        var file=Path.GetTempFileName();
-        try{
-            await File.WriteAllTextAsync(file,string.Join("\n====\n",statements));
-            var start=new System.Diagnostics.ProcessStartInfo("dotnet"){RedirectStandardOutput=true,UseShellExecute=false,StandardOutputEncoding=System.Text.Encoding.UTF8};
-            foreach(var argument in new[]{Environment.GetEnvironmentVariable(OracleGrammarFactAttribute.Variable)!,"f",file}){start.ArgumentList.Add(argument);}
-            using var process=System.Diagnostics.Process.Start(start)!;
-            var lines=(await process.StandardOutput.ReadToEndAsync()).Split('\n',StringSplitOptions.RemoveEmptyEntries);
-            await process.WaitForExitAsync();
-            output.WriteLine($"文 {statements.Length}|読めた {lines.Count(static line=>line.StartsWith("ok ",StringComparison.Ordinal))}");
-            Assert.True(lines.Length==statements.Length&&lines.All(static line=>line.StartsWith("ok ",StringComparison.Ordinal)),string.Join("\n",lines.Where(static line=>!line.StartsWith("ok ",StringComparison.Ordinal))));
-        }finally{File.Delete(file);}
+        var unread=new List<string>();
+        foreach(var statement in statements){
+            var errors=new Unread();
+            var lexer=new PlSqlLexer(CharStreams.fromString(statement));
+            lexer.RemoveErrorListeners();
+            lexer.AddErrorListener(errors);
+            var parser=new PlSqlParser(new CommonTokenStream(lexer));
+            parser.RemoveErrorListeners();
+            parser.AddErrorListener(errors);
+            parser.sql_script();
+            if(errors.First is{} error){unread.Add(error+" "+statement);}
+        }
+        output.WriteLine($"文 {statements.Length}|読めない {unread.Count}");
+        Assert.True(unread.Count==0,string.Join("\n",unread));
+    }
+    private sealed class Unread:IAntlrErrorListener<int>,IAntlrErrorListener<IToken>{
+        internal string? First{get;private set;}
+        public void SyntaxError(TextWriter output,IRecognizer recognizer,int symbol,int line,int column,string message,RecognitionException error)=>this.First??=$"{line}:{column} {message}";
+        public void SyntaxError(TextWriter output,IRecognizer recognizer,IToken symbol,int line,int column,string message,RecognitionException error)=>this.First??=$"{line}:{column} {message}";
     }
     private async Task Compare(bool empties){
         var database=databases.Of(empties);

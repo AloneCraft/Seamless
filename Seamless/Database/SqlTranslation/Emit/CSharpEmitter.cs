@@ -20,7 +20,10 @@ internal sealed partial class CSharpEmitter(bool tableRoutine=false,bool offerIm
     private string? generatedViewType;
     private bool generatedViewUsesClrTypes;
     /// <summary>範囲ごとの、いまの行の変数と、その変数が表す FROM の部分の道のり。Groups は集約する行の集まりの式。</summary>
-    private sealed record RowContext(string Variable,List<PathSegment> Prefix,bool InRollup=false,bool HasRows=false);
+    private sealed record RowContext(string Variable,List<PathSegment> Prefix,bool InRollup=false,bool HasRows=false){
+        /// <summary>2つの表を結んだ行を、左の行と右の行の2つの変数で受けるときの、右の行の変数。</summary>
+        internal string? Right{get;init;}
+    }
     private sealed class Context{
         public Dictionary<BoundScope,RowContext> Rows{get;}=[];
         public Dictionary<BoundScope,string> Groups{get;}=[];
@@ -69,12 +72,13 @@ internal sealed partial class CSharpEmitter(bool tableRoutine=false,bool offerIm
     internal string ScalarValue(BoundExpression expression)=>this.Expression(expression,new Context());
     private const string ResultSet="global::Seamless.Database.ResultSet";
     /// <summary>手続きが返す行と、表へ入れる行。行は、値が2つ以上なら値の組、1つならその値そのもの。project は、問い合わせの列から、行に入れる値を作る。</summary>
-    internal string ProcedureRows(BoundQuery query,Func<IReadOnlyList<BoundExpression>,IEnumerable<BoundExpression>>? project=null){
+    /// <param name="row">値の式の並びから、1行を作る式。無ければ、値の組か1つの値にする。渡したときの値は、式の中の型のまま。</param>
+    internal string ProcedureRows(BoundQuery query,Func<IReadOnlyList<BoundExpression>,IEnumerable<BoundExpression>>? project=null,Func<IReadOnlyList<string>,string>? row=null){
         switch(query){
             case BoundSelect{Distinct:false} select:
                 return this.Select(select,new Context(),(_,inner)=>Row([..select.Items.Select(static item=>item.Expression)],inner));
             case BoundSetQuery{Operation:SetOperation.Union,All:true} set:
-                return $"{Enumerable}.Concat({this.ConcatInput(set.Left,this.ProcedureRows(set.Left,project),false)},{this.ConcatInput(set.Right,this.ProcedureRows(set.Right,project),false)})";
+                return $"{Enumerable}.Concat({this.ConcatInput(set.Left,this.ProcedureRows(set.Left,project,row),false)},{this.ConcatInput(set.Right,this.ProcedureRows(set.Right,project,row),false)})";
             default:{
                 // 重複を除く問い合わせは、値の組の集合を作ってから、行にする。
                 SqlTypeDescriptor[] types=[..query.Items.Select(static item=>SqlTypeRules.IsNull(item.Expression.Type)?SqlTypeRules.Int:item.Expression.Type)];
@@ -84,7 +88,11 @@ internal sealed partial class CSharpEmitter(bool tableRoutine=false,bool offerIm
             }
         }
 
-        string Row(BoundExpression[] items,Context context)=>RowValue([..(project?.Invoke(items)??items).Select(item=>Typed(Output(this.Expression(item,context),item.Type),RowType(item.Type)))]);
+        string Row(BoundExpression[] items,Context context){
+            var values=project?.Invoke(items)??items;
+            return row is null?RowValue([..values.Select(item=>Typed(Output(this.Expression(item,context),item.Type),RowType(item.Type)))])
+                :row([..values.Select(item=>SqlTypeRules.IsNull(item.Type)?"null":this.Expression(item,context))]);
+        }
     }
     /// <summary>1行。列が2つ以上なら値の組、1つならその値そのもの、無ければ ValueTuple。</summary>
     internal static string RowValue(IReadOnlyList<string> values)=>values.Count switch{
@@ -149,11 +157,30 @@ internal sealed partial class CSharpEmitter(bool tableRoutine=false,bool offerIm
         .OfType<Microsoft.CodeAnalysis.CSharp.Syntax.IdentifierNameSyntax>().Any(static name=>name.Identifier.ValueText=="q"
             &&!(name.Parent is Microsoft.CodeAnalysis.CSharp.Syntax.MemberAccessExpressionSyntax access&&access.Name==name));
     /// <summary>1つの表の行を選ぶ条件と、その行から求める値。行の変数は共通。</summary>
-    internal (string Row,string Predicate,string[] Values) TargetRow(BoundSelect select){
+    /// <param name="internalValues">値を、式の中の型のままにするか。</param>
+    internal (string Row,string Predicate,string[] Values) TargetRow(BoundSelect select,bool internalValues=false){
         var row=this.Variable("row");
         var context=new Context().With(select.Scope,new(row,[]));
         return(row,select.Where is null?"true":$"{this.Test(select.Where,context)}",
-            [..select.Items.Select(item=>VariableOutput(this.Expression(item.Expression,context),item.Expression.Type))]);
+            [..select.Items.Select(item=>this.Expression(item.Expression,context) is var code&&internalValues?code:VariableOutput(code,item.Expression.Type))]);
+    }
+    // ---- 照合して書く文 ----
+    // 左の表の行と、右の表の行を、別々の変数で受ける。right が null なら、1つの表だけを見る。
+    private static Context PairContext(BoundSelect select,string row,string? right)=>new Context().With(select.Scope,new(row,[]){Right=right});
+    internal string MergeRows(BoundSelect source)=>this.From(source.From,new Context(),source.Scope);
+    internal string MergeTest(BoundExpression test,BoundSelect select,string row,string? right)=>this.Test(test,PairContext(select,row,right));
+    internal string MergeValue(BoundExpression value,BoundSelect select,string row,string? right)=>VariableOutput(this.Expression(value,PairContext(select,row,right)),value.Type);
+    /// <summary>照合の条件の中の、両側を = で結ぶ部分。無ければ null。</summary>
+    internal (string Row,string Item)? MergeKeys(BoundSelect pair,BoundExpression on,string row,string item){
+        var join=(BoundJoinFrom)pair.From;
+        var (left,right)=(BoundTree.RowsUnder(join.Left),BoundTree.RowsUnder(join.Right));
+        (string Left,string Right)[] keys=[..BoundTree.Conjuncts(on).OfType<BoundComparison>().Where(static test=>test.Operation=="Equal")
+            .Select(test=>this.EquiKeys(test,pair.Scope,left,right,join,new Context(),row,item)).OfType<(string,string)>()];
+        return keys switch{
+            []=>null,
+            [var single]=>single,
+            _=>($"{F}.SqlJoinKey.Of({string.Join(",",keys.Select(static key=>key.Left))})",$"{F}.SqlJoinKey.Of({string.Join(",",keys.Select(static key=>key.Right))})")
+        };
     }
     /// <summary>手続きの引数と変数が持つ C# の型の値にする。</summary>
     internal string VariableResult(BoundExpression expression)=>VariableOutput(this.ScalarValue(expression),expression.Type);
@@ -773,9 +800,13 @@ internal sealed partial class CSharpEmitter(bool tableRoutine=false,bool offerIm
         if(path.Count<row.Prefix.Count){
             throw new InvalidOperationException($"列 {column.Column.Name} が、いまの FROM の部分の外にある。");
         }
-        var code=new StringBuilder(row.Variable);
+        var (code,start)=(new StringBuilder(row.Variable),row.Prefix.Count);
+        if(row.Right is not null){
+            if(path[start].Member=="Item2"){code=new(row.Right);}
+            start++;
+        }
         var nullable=false;
-        for(var index=row.Prefix.Count;index<path.Count;index++){
+        for(var index=start;index<path.Count;index++){
             code.Append(Access(nullable)).Append(path[index].Member);
             nullable=path[index].Nullable;
         }

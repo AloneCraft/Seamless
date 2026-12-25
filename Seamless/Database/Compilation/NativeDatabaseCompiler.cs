@@ -2642,19 +2642,19 @@ public sealed partial class NativeDatabaseCompiler{
             if(expression is MemberAccessExpressionSyntax member&&this.Symbol(member) is{} symbol){
                 var prefix=member.Expression;
                 if(this.Symbol(prefix) is{} root&&(root is IParameterSymbol||this.groupRows.ContainsValue(root))){
-                    name=this.LeafName(symbol,prefix);
+                    name=this.ColumnName(symbol);
                     row=root;
                     return symbol is IPropertySymbol or IFieldSymbol;
                 }
                 if(this.nullableJoinRow is not null&&prefix is MemberAccessExpressionSyntax nullableValue
                     &&this.Symbol(prefix) is IPropertySymbol{Name:"Value",ContainingType.OriginalDefinition.SpecialType:SpecialType.System_Nullable_T}
                     &&SymbolEqualityComparer.Default.Equals(this.Symbol(nullableValue.Expression),this.nullableJoinRow)){
-                    name=this.LeafName(symbol,prefix);
+                    name=this.ColumnName(symbol);
                     row=this.nullableJoinRow;
                     return symbol is IPropertySymbol or IFieldSymbol;
                 }
                 if(this.Symbol(prefix) is IFieldSymbol{ContainingType.IsTupleType:true}&&this.TryColumnPath(prefix,out var path,out row)){
-                    name=path+"."+this.LeafName(symbol,prefix);
+                    name=path+"."+this.ColumnName(symbol);
                     return symbol is IPropertySymbol or IFieldSymbol;
                 }
             }
@@ -2662,7 +2662,7 @@ public sealed partial class NativeDatabaseCompiler{
                 Expression:MemberAccessExpressionSyntax receiver,WhenNotNull:MemberBindingExpressionSyntax access}
                 &&this.Symbol(receiver) is IFieldSymbol{ContainingType.IsTupleType:true}
                 &&this.Symbol(access) is{} column&&this.TryColumnPath(receiver,out var tuple,out row)){
-                name=tuple+"."+this.LeafName(column,receiver);
+                name=tuple+"."+this.ColumnName(column);
                 return column is IPropertySymbol or IFieldSymbol;
             }
             return false;

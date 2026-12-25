@@ -9,7 +9,10 @@ namespace Seamless.Database.SqlTranslation;
 /// <param name="Parameters">C# の引数。読み取り口と窓口を除く。</param>
 /// <param name="Body">波かっこで囲んだ本体。</param>
 /// <param name="RunsAsOwner">所有者の権限で動く手続きか。</param>
-internal sealed record TranslatedProcedure(string Parameters,string Body,bool RunsAsOwner);
+internal sealed record TranslatedProcedure(string Parameters,string Body,bool RunsAsOwner){
+    /// <summary>手続きの中だけの表の、1行の型。手続きと同じクラスの中に宣言する。</summary>
+    internal IReadOnlyList<(string Name,string Text)> RowTypes{get;init;}=[];
+}
 
 /// <summary>C# と SQL Server で、手続きの動きが変わる所。取り込みと書き出しの下見で知らせる。</summary>
 /// <param name="StopsOnError">SQL Server ではエラーの後も次の文へ進むが、C# ではそこで止まるか。</param>
@@ -79,7 +82,7 @@ internal sealed partial class ProcedureTranslator{
             ["@@ROWCOUNT"]=new BoundLiteral($"(int?){Window}.LastRowCount",SqlTypeRules.Int),
             ["@@ERROR"]=new BoundLiteral($"(int?){Window}.LastErrorNumber",SqlTypeRules.Int)
         };
-        this.binder=new(catalog,variables:this.variables,useDefaultSession:false,procedureFunctions:this.state){AllowTop=true,StatementSession=Clock,WorkTable=this.FindWorkTable};
+        this.binder=new(catalog,variables:this.variables,useDefaultSession:false,procedureFunctions:this.state){AllowTop=true,StatementSession=Clock,WorkTable=this.FindWorkTable,Sequence=this.NextNumber};
         this.emitter=new(){ReservedNames=this.identifiers,TextRules=catalog.TextRules};
 
         static BoundLiteral State(string member,SqlTypeDescriptor type)=>new(Window+"."+member,type);
@@ -164,7 +167,6 @@ internal sealed partial class ProcedureTranslator{
         while(statements is [BeginEndBlockStatement{StatementList:{} nested} block]&&block is not BeginEndAtomicBlockStatement){statements=nested.Statements;}
         if(statements.FirstOrDefault() is PredicateSetStatement{Options:SetOptions.NoCount,IsOn:true}){
             this.Line($"{Window}.SuppressRowCountNotification();");
-            this.quiet=true;
             statements=[..statements.Skip(1)];
         }
         foreach(var assignment in parameters.Assignments){this.Line(assignment);}
@@ -175,7 +177,7 @@ internal sealed partial class ProcedureTranslator{
             throw new TranslationUnsupportedException(warning.Code,warning.Message,warning.Line,warning.Column);
         }
         var text=new StringBuilder("{\n").Append(this.hoisted).Append(this.code).Append('}');
-        return new(parameters.Declaration,text.ToString(),owner);
+        return new(parameters.Declaration,text.ToString(),owner){RowTypes=this.rowTypes};
     }
 
     private bool ReadOptions(){
@@ -367,6 +369,7 @@ internal sealed partial class ProcedureTranslator{
         this.Block(statement is BeginEndBlockStatement{StatementList:{} block} and not BeginEndAtomicBlockStatement?block.Statements:[statement],position.Inner);
 
     private bool Statement(TSqlStatement statement,Position position){
+        this.CheckSequences(statement);
         this.ReadClock(statement);
         if(position.Lines&&statement is not(BeginEndBlockStatement or TryCatchStatement or DeclareVariableStatement or PrintStatement)){
             this.Line($"{Window}.Line={statement.StartLine.ToString(CultureInfo.InvariantCulture)};");
@@ -428,6 +431,9 @@ internal sealed partial class ProcedureTranslator{
             case PredicateSetStatement setting:
                 this.Setting(setting);
                 return false;
+            case SetIdentityInsertStatement setting:
+                this.ExplicitNumbers(setting,position);
+                return false;
             case SelectStatement select:
                 this.Named(select,()=>this.Select(select,position));
                 return false;
@@ -439,6 +445,9 @@ internal sealed partial class ProcedureTranslator{
                 return false;
             case DeleteStatement delete:
                 this.Named(delete,()=>this.Write(UpdatedTable(delete.DeleteSpecification.Target,delete.DeleteSpecification.FromClause),()=>this.Delete(delete)));
+                return false;
+            case MergeStatement merge:
+                this.Named(merge,()=>this.Write(merge.MergeSpecification.Target,()=>this.Merge(merge)));
                 return false;
             case ExecuteStatement execute:
                 this.Execute(execute,position);
@@ -487,11 +496,11 @@ internal sealed partial class ProcedureTranslator{
         public override void Visit(FromClause node)=>this.ReadsRows=true;
         public override void Visit(UpdateSpecification node)=>this.ReadsRows=true;
         public override void Visit(DeleteSpecification node)=>this.ReadsRows=true;
+        public override void Visit(MergeSpecification node)=>this.ReadsRows=true;
     }
     private static string StatementReason(TSqlStatement statement)=>statement switch{
         DeclareCursorStatement or OpenCursorStatement or FetchCursorStatement or CloseCursorStatement or DeallocateCursorStatement=>"この形のカーソルは変換できません。",
         CreateTableStatement or DropTableStatement=>"一時表のほかの表の作成と削除は変換できません。",
-        MergeStatement=>"MERGE は、まだ変換できません。",
         AlterTableStatement=>"表の定義の変更は変換できません。必要なら、スキーマの変更として別に行ってください。",
         IndexStatement or DropIndexStatement=>"索引の定義の変更は変換できません。",
         GoToStatement or LabelStatement=>"GOTO は変換できません。",
@@ -628,7 +637,9 @@ internal sealed partial class ProcedureTranslator{
         this.Open($"using({Window}.EnterTry())");
         var outside=this.retried;
         this.retried|=this.loops>0;
+        this.tries.Push(block);
         var ends=this.Block(block.TryStatements?.Statements??[],position.Inner with{Protected=true,Lines=lines});
+        this.tries.Pop();
         this.retried=outside;
         this.Close();
         this.Close($"catch(global::System.Exception {error}) when({Window}.CanCatch({error})){{");
@@ -677,7 +688,6 @@ internal sealed partial class ProcedureTranslator{
         switch(setting.Options){
             case SetOptions.NoCount when setting.IsOn:
                 this.Line($"{Window}.SuppressRowCountNotification();");
-                this.quiet|=this.indent==1;
                 break;
             case SetOptions.XactAbort:
                 this.Line($"{Window}.StopOnError={(setting.IsOn?"true":"false")};");
@@ -722,8 +732,8 @@ internal sealed partial class ProcedureTranslator{
             this.binder.ForgetNames();
         }
     }
-    private string Rows(BoundQuery query,Func<IReadOnlyList<BoundExpression>,IEnumerable<BoundExpression>>? project=null){
-        var rows=this.emitter.ProcedureRows(query,project);
+    private string Rows(BoundQuery query,Func<IReadOnlyList<BoundExpression>,IEnumerable<BoundExpression>>? project=null,Func<IReadOnlyList<string>,string>? row=null){
+        var rows=this.emitter.ProcedureRows(query,project,row);
         if(this.recursion is not{} parts){return rows;}
         return $"global::Seamless.Database.SqlServer.Functions.SqlRecursiveCte.Project({this.emitter.RecursiveCteRows(parts.Anchor,parts.Types)},"
             +$"{parts.Input}=>{this.emitter.RecursiveCteRows(parts.Step,parts.Types)},{parts.Output}=>{rows},{this.maximumRecursion.ToString(CultureInfo.InvariantCulture)})";
@@ -790,11 +800,11 @@ internal sealed partial class ProcedureTranslator{
 
     // 結果セットの1行の中の、値の型と読み方。
     private static IReadOnlyList<(SqlTypeDescriptor Type,string Code)> ResultValues((BoundQuery Query,(int Column,bool Descending)[] Order,int ResultColumns,int? Top) result,string row)=>
-        [..result.Query.Items.Take(result.ResultColumns).Select((item,index)=>{
-            var type=item.Expression.Type;
-            var code=result.ResultColumns==1?row:$"{row}.Item{Number(index+1)}";
-            return(type,type.Name=="date"?Read(code,type):code);
-        })];
+        [..result.Query.Items.Take(result.ResultColumns).Select((item,index)=>(item.Expression.Type,ResultValue(row,index,result.ResultColumns,item.Expression.Type)))];
+    private static string ResultValue(string row,int index,int count,SqlTypeDescriptor type){
+        var code=count==1?row:$"{row}.Item{Number(index+1)}";
+        return type.Name=="date"?Read(code,type):code;
+    }
 
     // ---- 表の書き込み ----
     // 書き込みの文は、それ自身の取引の中で動く。文の中で読む @@TRANCOUNT は1つ多く、XACT_STATE() は1になる。
@@ -830,6 +840,8 @@ internal sealed partial class ProcedureTranslator{
         if(specification.OutputClause is{} output){throw Unsupported(output,"OUTPUT の付いた書き込みは、まだ変換できません。");}
         if(specification.OutputIntoClause is{} into&&specification is not UpdateSpecification){throw Unsupported(into,"OUTPUT の付いた書き込みは、まだ変換できません。");}
     }
+    /// <summary>列を書かない INSERT が値を入れる列。番号と計算列を除いた全部で、表の順に並ぶ。</summary>
+    private static CatalogColumn[] Unlisted(CatalogRelation relation)=>[..relation.Columns.Where(static column=>!column.IsIdentity&&!column.IsComputed)];
     private string Insert(InsertStatement statement){
         var insert=statement.InsertSpecification;
         CheckWrite(insert);
@@ -874,11 +886,10 @@ internal sealed partial class ProcedureTranslator{
         }
         return $"{Window}.Insert({target},[{string.Join(",",columns.Select(static column=>CSharpNames.String(column.Name)))}],{rows})";
 
-        // 列を書かない INSERT は、番号と計算列を除いた全部の列へ、順に入れる。値が全部の列の数だけあれば、除く列は無い。
         void Unnamed(int count){
             if(columns.Length!=0){return;}
-            if(count!=relation.Columns.Count){throw Unsupported(insert,"番号や計算列のある表へ、列を書かずに入れる INSERT は、まだ変換できません。");}
-            columns=[..relation.Columns];
+            columns=Unlisted(relation);
+            if(count!=columns.Length){throw Unsupported(insert,"INSERT の列と値の数が違います。");}
         }
         string Selected(QueryExpression query){
             var ordered=query.OrderByClause is not null;
@@ -1277,6 +1288,7 @@ internal sealed partial class ProcedureTranslator{
             public override void Visit(InsertStatement node)=>this.Found=true;
             public override void Visit(UpdateStatement node)=>this.Found=true;
             public override void Visit(DeleteStatement node)=>this.Found=true;
+            public override void Visit(MergeStatement node)=>this.Found=true;
             public override void Visit(ExecuteStatement node)=>this.Found=true;
             public override void Visit(CommitTransactionStatement node)=>this.Found=true;
             public override void Visit(RollbackTransactionStatement node)=>this.Found=true;

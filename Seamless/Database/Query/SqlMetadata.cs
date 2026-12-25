@@ -86,6 +86,11 @@ public interface ISqlCatalog{
 public sealed record SqlParameter(string Name,SqlType Type,bool IsNullable=true){
     internal bool HasDefault{get;init;}
     internal object? DefaultValue{get;init;}
+    /// <summary>値の代わりに、行の並びを受け取る引数か。渡されなければ空の並びになる。</summary>
+    internal bool IsTable{get;init;}
+    internal static SqlParameter Table(string name)=>new(name,new("table type",typeof(object)),false){IsTable=true,HasDefault=true,DefaultValue=NoRows};
+    /// <summary>表の形の引数が省かれたことを表す。NULL を渡すことはできない。</summary>
+    internal static readonly object NoRows=new();
     /// <summary>生成した行の列値を束縛するときだけ true。列の照合優先度を保持し、変数・RPC 引数と区別する。</summary>
     public bool IsColumnValue{get;init;}
 }

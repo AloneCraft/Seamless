@@ -773,13 +773,16 @@ public sealed partial class SqlExecutionEngine{
             ?new SqlQueryException("The table does not exist.",208)
             :new SqlQueryException("The identity is not permitted to use this SQL target.",229));
         demand?.Invoke(registration.Name,adapter,table);
+        SetIdentityInsert(adapter,table,statement.IsOn,session);
+        return QueryResult.NonQuery(0);
+    }
+    private static void SetIdentityInsert(InProcessDatabaseAdapter adapter,TableMetadata table,bool isOn,SessionContext session){
         if(!table.Columns.Any(static column=>column.IsIdentity)){throw new SqlQueryException("The table has no identity column.",8106);}
         var selected=(adapter.Database.Options.GatewayProfile!.DatabaseId,table.StableObjectId??throw new InvalidDataException("Missing table identity."));
-        if(statement.IsOn){
+        if(isOn){
             if(session.IdentityInsertTarget is{} previous&&previous!=selected){throw new SqlQueryException("IDENTITY_INSERT is already ON for another table.",8107);}
             session.IdentityInsertTarget=selected;
         }else if(session.IdentityInsertTarget==selected){session.IdentityInsertTarget=null;}
-        return QueryResult.NonQuery(0);
     }
     private QueryResult SelectResult(SqlQueryResult result,SessionContext session)=>new(
         ResultColumns(result.Columns,session.DatabaseName),
@@ -913,7 +916,7 @@ public sealed partial class SqlExecutionEngine{
     private QueryResult ExecuteMutation(TSqlStatement? statement,string sql,SessionContext session,DatabaseRegistration current,IReadOnlyList<SqlParameter>? parameters,IReadOnlyDictionary<string,object?>? values,SqlQueryEngine? protectedQueries=null,Action<string,IDatabaseAdapter,TableMetadata,SqlCommandKind>? demandMutation=null,Action? requireCurrentProcedure=null,
         Func<IDatabaseAdapter,Action<TableMetadata>?,Action,ParsedCommand>? preparedMutation=null,HttpAuthorizedSqlCatalog? triggerProcedureCatalog=null,bool atomicUpdate=false,
         Func<SqlQueryPlan>? prepareInsertSource=null,IReadOnlyDictionary<string,object?>? insertSourceValues=null,DmlCompilation dmlCompilation=DmlCompilation.Default,
-        SqlCommandKind? preparedKind=null,Action? rowsWritten=null,Action? releaseReads=null){
+        SqlCommandKind? preparedKind=null,Action? rowsWritten=null,Action? releaseReads=null,ProcedureMerge? merge=null){
             using var statementClock=session.BeginStatement();
             using var foreignKeys=session.BeginForeignKeyChecks(this.registry.GatewayTransactions?.QueryExecutionOptions(session.CancellationToken).ParentBudget);
             var previousConstraintUpdate=session.ConstraintUpdate;
@@ -929,6 +932,9 @@ public sealed partial class SqlExecutionEngine{
             this.EnsureWritable(current);
             var implicitTransaction=!session.IsInTransaction;var executing=false;
             SqlServer.SqlServerImportedAfterTriggers.Statement? triggerStatement=null;
+            // 行を書く途中で失敗した文は、使った番号は戻らないが、最後の番号としては残らない。トリガーの中で失敗したときは残る。
+            var numbers=(Last:session.LastIdentity,Scope:session.CurrentIdentityScope,session.CurrentIdentityScope.Value);
+            var triggersRunning=false;
             if(implicitTransaction){current.Adapter.BeginTransaction(session);}
             string? statementSavepoint=null;
             if(!implicitTransaction&&current.Adapter is InProcessDatabaseAdapter){statementSavepoint="statement/"+Guid.NewGuid().ToString("N");session.CreateSavepoint(statementSavepoint);}
@@ -943,6 +949,11 @@ public sealed partial class SqlExecutionEngine{
                         Target:NamedTableReference{Alias:null},WhereClause:null,FromClause:null,TopRowFilter:null,OutputClause:null,OutputIntoClause:null}}){
                         demand=table=>catalog.DemandDeleteAll(current.Name,current.Adapter,table);
                     }
+                }
+                if(merge is not null){
+                    var merged=this.ApplyMerge(merge,(InProcessDatabaseAdapter)current.Adapter,current.Name,session,demandMutation,()=>executing=true,releaseReads,running=>{triggerStatement=running;triggersRunning=true;});
+                    triggersRunning=false;
+                    return Finish(merged,SqlCommandKind.Update);
                 }
                 using var insertSource=statement is InsertStatement{InsertSpecification.InsertSource:SelectInsertSource}
                     ?new ExecutionScope(this.QueryOptions(session)):null;
@@ -988,15 +999,23 @@ public sealed partial class SqlExecutionEngine{
                 else{count=current.Adapter.ExecuteDelete(command.TableName,command.Predicate,session);}
                 // 行を選ぶ式が開いた読み取りを、トリガーと確定の前に閉じる。
                 rowsWritten?.Invoke();
+                if(kind==SqlCommandKind.Insert){ForgetNumbersWithoutIdentity(current.Adapter.FindTable(command.TableName),session);}
                 if(triggerStatement is not null){
                     using var triggerIdentity=session.EnterIdentityScope(new SessionContext.IdentityScope());
+                    triggersRunning=true;
                     triggerStatement.Complete();
+                    triggersRunning=false;
                 }
-                if(session.ConstraintStatementDepth==1&&session.Transaction?.Manager is{TypedDdlEnabled:true} constraints){constraints.ValidateConstraints(session,current.Name);}
-                foreignKeys?.Validate();
-                if(implicitTransaction){if(demandMutation is not null){session.CancellationToken.ThrowIfCancellationRequested();}current.Adapter.CommitTransaction(session);}
-                return demandMutation is null?QueryResult.NonQuery(count):QueryResult.NonQuery(count,kind);
+                return Finish(count,kind);
+
+                QueryResult Finish(int written,SqlCommandKind command){
+                    if(session.ConstraintStatementDepth==1&&session.Transaction?.Manager is{TypedDdlEnabled:true} constraints){constraints.ValidateConstraints(session,current.Name);}
+                    foreignKeys?.Validate();
+                    if(implicitTransaction){if(demandMutation is not null){session.CancellationToken.ThrowIfCancellationRequested();}current.Adapter.CommitTransaction(session);}
+                    return demandMutation is null?QueryResult.NonQuery(written):QueryResult.NonQuery(written,command);
+                }
             }catch(Exception error){
+                if(!triggersRunning){session.LastIdentity=numbers.Last;numbers.Scope.Value=numbers.Value;}
                 // 行を選ぶ式や値の式が開いた読み取りを、取り消しの前に閉じる。
                 releaseReads?.Invoke();
                 if(triggerStatement is {IsRollbackOnly:true}&&session.IsInTransaction){

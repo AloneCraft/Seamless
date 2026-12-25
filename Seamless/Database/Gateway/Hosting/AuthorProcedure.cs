@@ -22,7 +22,7 @@ internal sealed class AuthorProcedure(MethodInfo method,Type receiver,IReadOnlyL
     internal bool CanBeCalledWithoutResults=>importedParameters is {Count:0}&&(method.ReturnType==typeof(int)||method.ReturnType==typeof(void));
     internal string? Source=>source;
     internal IReadOnlyList<SqlParameter> Parameters(RoutineCatalog catalog)=>importedParameters
-        ??catalog.Parameters.Select(parameter=>new SqlParameter(parameter.Name,ComparisonHost.ToSqlType(parameter.Type),parameter.Type.IsNullable)).ToArray();
+        ??catalog.Parameters.Select(parameter=>parameter.IsTableValued?SqlParameter.Table(parameter.Name):new SqlParameter(parameter.Name,ComparisonHost.ToSqlType(parameter.Type),parameter.Type.IsNullable)).ToArray();
 
     internal static AuthorProcedure BindImported(Type database,GeneratedRoutineBinding binding,RoutineCatalog catalog,SqlDialect dialect){
         var declaring=database.Assembly.GetType(binding.DeclaringTypeName);
@@ -53,6 +53,10 @@ internal sealed class AuthorProcedure(MethodInfo method,Type receiver,IReadOnlyL
         var optionalOutput=SqlRoutineSignatures.OptionalOutputOverload(method)?.GetParameters()[2];
         for(var i=0;i<declared.Length;i++){
             var parameter=declared[i];
+            if(parameter.IsTableValued&&byStatement&&RowsType(arguments[i+firstInput].ParameterType) is not null){
+                parameters[i]=SqlParameter.Table(parameter.Name);
+                continue;
+            }
             // 文を1つずつ訳した手続きは、smallmoney や XML も普通の C# の型で受け取る。
             var type=ComparisonHost.ToSqlType(byStatement?parameter.Type with{RuntimeType=null}:parameter.Type);
             var argument=arguments[i+firstInput];
@@ -110,7 +114,12 @@ internal sealed class AuthorProcedure(MethodInfo method,Type receiver,IReadOnlyL
                     ||!names.Add((target.Schema.ToUpperInvariant(),method.Name.ToUpperInvariant()))){
                     throw Invalid(method,"Use a unique public procedure on the generated reader or transaction in the Procedures namespace.");
                 }
-                var outputIndex=Array.FindIndex(arguments,1,p=>p.ParameterType==typeof(IProcedureOutput));
+                // 文を1つずつ実行する手続きは、読み取り口と実行の窓口を受け取り、書き込みも窓口から行う。
+                var byStatement=arguments.Length>=2&&arguments[1].ParameterType==typeof(IProcedureExecution);
+                if(byStatement&&(target.Writes||method.ReturnType!=typeof(void)&&method.ReturnType!=typeof(int))){
+                    throw Invalid(method,"A statement procedure needs the generated reader and returns void or int.");
+                }
+                var outputIndex=byStatement?1:Array.FindIndex(arguments,1,p=>p.ParameterType==typeof(IProcedureOutput));
                 var parameters=arguments.Skip(1).Where((_,i)=>i+1!=outputIndex).ToArray();
                 if(parameters.Length>64||parameters.Any(p=>p.IsIn||p.IsOptional||p.Name is null)){
                     throw Invalid(method,"Unsupported SQL argument declaration.");
@@ -120,13 +129,14 @@ internal sealed class AuthorProcedure(MethodInfo method,Type receiver,IReadOnlyL
                 var count=returnType==typeof(void)||returnType==typeof(int)?0:ValidateShape(core,method);
                 if(outputIndex>=0&&count!=0){throw Invalid(method,"Use either returned result sets or IProcedureOutput.");}
                 var nullability=new NullabilityInfoContext();
-                var sqlParameters=parameters.Select((parameter,i)=>new ParameterCatalog(i+1,"@"+parameter.Name,
+                var sqlParameters=parameters.Select((parameter,i)=>byStatement&&RowsType(parameter.ParameterType) is not null
+                    ?new ParameterCatalog(i+1,"@"+parameter.Name,new(DatabaseTypeKind.Object,true),false,true):new ParameterCatalog(i+1,"@"+parameter.Name,
                     SqlTypeOf(ElementType(parameter.ParameterType),Nullable.GetUnderlyingType(ElementType(parameter.ParameterType)) is not null
                         ||nullability.Create(parameter).ReadState==NullabilityState.Nullable),parameter.ParameterType.IsByRef)).ToArray();
                 if(sqlParameters.Any(parameter=>parameter.IsOutput&&!SqlExecutionEngine.SupportsOutput(ComparisonHost.ToSqlType(parameter.Type)))){
                     throw Invalid(method,"Unsupported SQL OUTPUT type.");
                 }
-                var definition=new RoutineCatalog(target.Schema,method.Name,RoutineKind.StoredProcedure,null,sqlParameters,[],null,target.Writes,count,1);
+                var definition=new RoutineCatalog(target.Schema,method.Name,RoutineKind.StoredProcedure,null,sqlParameters,[],null,target.Writes||byStatement,count,1);
                 var matches=authored[method.Name].Where(node=>node.Ancestors().OfType<TypeDeclarationSyntax>().FirstOrDefault()?.Identifier.ValueText==type.Name
                     &&node.ParameterList.Parameters.Count==arguments.Length-(node.Parent is ExtensionBlockDeclarationSyntax?1:0)).Take(2).ToArray();
                 procedures.Add(new(target.Schema,method.Name,null,definition){Author=new(method,arguments[0].ParameterType,parameters,outputIndex,
@@ -159,6 +169,11 @@ internal sealed class AuthorProcedure(MethodInfo method,Type receiver,IReadOnlyL
         for(var i=0;i<inputs.Count;i++){
             if(inputs[i].IsOut){continue;}
             var parameter=parameters[i];
+            if(parameter.IsTable){
+                var rows=input[parameter.Name];
+                arguments[Position(i)]=rows==SqlParameter.NoRows?EmptyRows.MakeGenericMethod(RowsType(inputs[i].ParameterType)!).Invoke(null,null):rows;
+                continue;
+            }
             var converted=SqlScalarConversion.Assign(input[parameter.Name],parameter.Type);
             if(converted is null&&!parameter.IsNullable){throw new SqlQueryException($"NULL is not allowed for {parameter.Name}.",515);}
             // 階層型と空間型は、接続では SQL Server のバイト列、C# ではその型で受け渡す。
@@ -184,6 +199,13 @@ internal sealed class AuthorProcedure(MethodInfo method,Type receiver,IReadOnlyL
         return status;
         int Position(int index)=>outputIndex>=0&&index+1>=outputIndex?index+2:index+1;
     }
+
+    /// <summary>行の並びを受け取る引数なら、1行の型。</summary>
+    private static Type? RowsType(Type type)=>type.IsGenericType&&type.GetGenericTypeDefinition()==typeof(global::Seamless.Collections.IUnorderedEnumerable<>)?type.GetGenericArguments()[0]:null;
+    private static readonly MethodInfo EmptyRows=typeof(AuthorProcedure).GetMethod(nameof(NoRows),BindingFlags.NonPublic|BindingFlags.Static)!;
+    private static global::Seamless.Collections.IUnorderedEnumerable<TRow> NoRows<TRow>()=>SqlProjection.ProjectRows(Array.Empty<TRow>(),static row=>row);
+    internal bool AcceptsRows(int parameter,object? value)=>value==SqlParameter.NoRows
+        ||inputs[parameter].ParameterType.IsInstanceOfType(value);
 
     private static void WriteReturned(object? value,IProcedureOutput output){
         if(value is ITuple tuple){for(var i=0;i<tuple.Length;i++){WriteReturned(tuple[i],output);}return;}

@@ -17,12 +17,17 @@ internal sealed partial class PostgreSqlWriter{
     private string WorkRelation(string name)=>"pg_temp."+this.Quote(this.procedure+name);
     private static string Cursor(string name)=>Variable("@"+name);
     private static string CursorRow(string name)=>Variable("@"+name+"_row");
-    internal static IEnumerable<NativeProcedureWorkTable> WorkTables(ImmutableArray<NativeScalarStatement> statements)=>statements.SelectMany(static statement=>statement switch{
+    /// <summary>中に入った文も含めた、全部の文。</summary>
+    internal static IEnumerable<NativeScalarStatement> All(ImmutableArray<NativeScalarStatement> statements)=>statements.SelectMany(static statement=>statement switch{
+        NativeProcedureLocal local=>All([local.Statement]),
+        NativeScalarIf branch=>All(branch.WhenTrue).Concat(All(branch.WhenFalse)).Prepend(statement),
+        NativeProcedureWhile loop=>All(loop.Body).Prepend(statement),
+        NativeProcedureCatch guarded=>All(guarded.Body).Concat(All(guarded.Handler)).Prepend(statement),
+        _=>[statement]
+    });
+    internal static IEnumerable<NativeProcedureWorkTable> WorkTables(ImmutableArray<NativeScalarStatement> statements)=>All(statements).SelectMany(static statement=>statement switch{
         NativeProcedureWorkTable table=>[table],
-        NativeProcedureLocal local=>WorkTables([local.Statement]),
-        NativeScalarIf branch=>WorkTables(branch.WhenTrue).Concat(WorkTables(branch.WhenFalse)),
-        NativeProcedureWhile loop=>WorkTables(loop.Body),
-        NativeProcedureCatch guarded=>WorkTables(guarded.Body).Concat(WorkTables(guarded.Handler)),
+        NativeProcedureNumberedWorkTable numbered=>[numbered.Table],
         _=>Enumerable.Empty<NativeProcedureWorkTable>()
     });
     // SQL Server では1回の呼び出しの中だけの表。初めに全部作り、終わる所で消す。エラーで終われば、作ったことも取り消される。
@@ -30,7 +35,9 @@ internal sealed partial class PostgreSqlWriter{
         foreach(var table in source.WorkTables){
             this.TableRow("",table.Name,[..table.Broken]);
             var name=this.WorkRelation(table.Name);
-            var parts=table.Columns.Select(column=>this.Quote(column.Name)+" "+this.ColumnType(this.ColumnType("",table.Name,column.Name))+(column.IsNullable?"":" NOT NULL"))
+            var numbers=this.CreateNumbers(table.Name);
+            var parts=table.Columns.Select(column=>this.Quote(column.Name)+" "+this.ColumnType(this.ColumnType("",table.Name,column.Name))
+                    +(numbers?.Column==column.Name?" DEFAULT nextval("+numbers.Value.Sequence+") NOT NULL":column.IsNullable?"":" NOT NULL"))
                 .Concat(table.Broken.Select(broken=>"CHECK (NOT "+this.Expression(broken)+")"));
             this.Line("CREATE TEMPORARY TABLE "+name+" ("+string.Join(",",parts)+");");
             foreach(var key in table.Keys){
@@ -43,6 +50,7 @@ internal sealed partial class PostgreSqlWriter{
         if(source.WorkTables.IsEmpty){return;}
         foreach(var name in Enumerable.Reverse(this.openCursors)){this.Line("CLOSE "+Cursor(name)+";");}
         this.Line("DROP TABLE "+string.Join(",",source.WorkTables.Select(table=>this.WorkRelation(table.Name)))+";");
+        if(this.numbered.Count!=0){this.Line("DROP SEQUENCE "+string.Join(",",this.numbered.Keys.Select(this.NumberRelation))+";");}
     }
 
     private void OpenCursor(NativeProcedureCursorOpen open){

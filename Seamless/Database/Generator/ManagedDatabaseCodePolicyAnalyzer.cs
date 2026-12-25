@@ -95,7 +95,7 @@ public sealed class ManagedDatabaseCodePolicyAnalyzer:DiagnosticAnalyzer{
         }
         return reason;
     }
-    // 外の DB やファイルへ届く部品を、利用者のコードから使わせない。部品が増えても漏れないよう、使ってよい物の側を並べる。
+    // 外の DB やファイルへ届く部品を、利用者のコードから使わせない。Seamless の部品は使ってよい物の側を並べ、外の部品は Seamless が使う物と、DB へつなぐ物をまとめて断る。
     private static string? OutsideReason(SyntaxNode node,SemanticModel model,IAssemblySymbol? database){
         var type=node switch{
             TypeSyntax syntax=>model.GetTypeInfo(syntax).Type as INamedTypeSymbol,
@@ -115,10 +115,11 @@ public sealed class ManagedDatabaseCodePolicyAnalyzer:DiagnosticAnalyzer{
         }
         // 取り込んだ列の型。
         if(ns=="Microsoft.SqlServer.Types"&&type.Name is "SqlHierarchyId" or "SqlGeography" or "SqlGeometry"){return null;}
-        // 依存する DB は、Seamless の部品を参照している。それ以外は外の部品。
-        return database is not null&&assembly.Modules.Any(module=>module.ReferencedAssemblySymbols.Any(item=>SymbolEqualityComparer.Default.Equals(item,database)))
+        // DB へつなぐ部品と、Seamless が自分で使う外の部品は断る。利用者が自分のプロジェクトで足したほかの部品と、依存する DB は使ってよい。
+        return database is not null&&!References(database,assembly.Name)&&(References(assembly,database.Name)||!References(assembly,"System.Data.Common"))
             ?null:"外の部品は、DB処理・計算から利用できません: "+type.ToDisplayString();
     }
+    private static bool References(IAssemblySymbol assembly,string name)=>assembly.Modules.Any(module=>module.ReferencedAssemblies.Any(item=>item.Name==name));
     private static bool ControlsDatabaseTransaction(ISymbol? symbol){
         if(symbol?.ContainingType is not{} type){return false;}
         if(type.ToDisplayString()=="Seamless.Database.DatabaseQuery"&&symbol.Name=="Execute"){return true;}
@@ -150,6 +151,7 @@ public sealed class ManagedDatabaseCodePolicyAnalyzer:DiagnosticAnalyzer{
         if(ns=="System.Diagnostics"&&type.Name=="Stopwatch"){return true;}
         // 手続きの引数の既定値を示す印。
         if(ns=="System.ComponentModel"&&type.Name=="DefaultValueAttribute"){return true;}
+        if(ns=="System.ComponentModel.DataAnnotations"&&type.Name=="MaxLengthAttribute"){return true;}
         if(ns=="System.Runtime.CompilerServices"&&type.Name is "MethodImplAttribute" or "MethodImplOptions" or "CallerMemberNameAttribute" or "CallerArgumentExpressionAttribute" or "InlineArrayAttribute"){return true;}
         return false;
     }

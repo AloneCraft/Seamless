@@ -50,7 +50,7 @@ public abstract partial class DatabaseContainer {
             return this.directStore;
         }
         if(this.Options.StorageMode==DatabaseStorageMode.Memory) {
-            this.directStore=ExecutionStore.CreateMemory(options:this.Options.SharedStoreOptions,parentBudget:this.executionResources.Budget);
+            this.directStore=ExecutionStore.CreateMemory(this.SharedStoreLimits,this.Options.SharedStoreOptions,parentBudget:this.executionResources.Budget);
             return this.directStore;
         }
         var root=this.ResolveStorageRoot();

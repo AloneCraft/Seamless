@@ -16,6 +16,10 @@ internal sealed class MySqlProcedureFlow{
     private bool fails;
     // 繰り返しに入ったときの、開いている取引の数。繰り返しの外では null。
     private int? loop;
+    // 取引か、その途中までを取り消す文があるか。
+    private bool undoes;
+    // 呼び出す手続きが、取引を使うか。
+    private Func<NativeProcedureCall,bool> transacts=static _=>false;
     private enum Rollback{None,WhenOpen,Always}
 
     internal static bool IsZero(NativeExpression value)=>value is NativeConstantExpression{Value:null or 0};
@@ -26,12 +30,14 @@ internal sealed class MySqlProcedureFlow{
         NativeScalarIf branch=>All(branch.WhenTrue).Concat(All(branch.WhenFalse)),
         NativeProcedureWhile loop=>All(loop.Body),
         NativeProcedureCatch guarded=>All(guarded.Body).Concat(All(guarded.Handler)),
+        NativeProcedureLocal local=>All([local.Statement]),
         _=>[]
     }).Prepend(statement));
     /// <summary>同じ結果にならない形を断る。</summary>
-    internal static void Check(ImmutableArray<NativeScalarStatement> statements){
+    internal static void Check(ImmutableArray<NativeScalarStatement> statements,Func<NativeProcedureCall,bool> transacts){
         var depth=0;
-        if(new MySqlProcedureFlow().Run(statements,ref depth)){End(depth);}
+        var flow=new MySqlProcedureFlow{transacts=transacts,undoes=All(statements).Any(static statement=>statement is NativeProcedureTransaction{Action:NativeTransactionAction.Rollback or NativeTransactionAction.RollbackToSavepoint})};
+        if(flow.Run(statements,ref depth)){End(depth);}
     }
     private static void End(int depth){
         if(depth!=0){throw new NotSupportedException("取引を開いたまま終わる手続きは、MySQL の形で書けません。");}
@@ -61,7 +67,7 @@ internal sealed class MySqlProcedureFlow{
     }
     private bool Run(NativeScalarStatement statement,ref int depth){
         switch(statement){
-            case NativeProcedurePosition or NativeProcedureOption or NativeProcedureDeclare or NativeScalarSet{Value:NativeConstantExpression or NativeSqlConversion{Operand:NativeConstantExpression}}:return true;
+            case NativeProcedurePosition or NativeProcedureOption or NativeProcedureDeclare or NativeProcedureWith or NativeProcedureCursorClose or NativeScalarIf{Condition:NativeSqlOperator{Operator:NativeProcedureLocal.Reads}} or NativeScalarSet{Value:NativeConstantExpression or NativeSqlConversion{Operand:NativeConstantExpression}}:return true;
             case NativeScalarIf branch:{
                 this.Fail(depth);
                 var other=depth;
@@ -79,6 +85,26 @@ internal sealed class MySqlProcedureFlow{
                 this.loop=enclosing;
                 return true;
             }
+            case NativeProcedureLocal local:return this.Run(local.Statement,ref depth);
+            case NativeProcedureWorkTable:
+                // 取り消すと、前の回の行が戻ってしまう。
+                if(this.loop is not null&&depth!=0){throw new NotSupportedException("繰り返しの中の取引で作る一時表は、MySQL の形で書けません。取引の前で作ってください。");}
+                return true;
+            case NativeProcedureCursorFetch:
+                this.Fail(depth);
+                _=Same(this.loop!.Value,depth);
+                return true;
+            case NativeProcedureInsertRows{Schema:"",Table:var name}:return this.WriteWork(name,depth);
+            case NativeProcedureUpdate{Schema:"",Table:var name}:return this.WriteWork(name,depth);
+            case NativeProcedureDelete{Schema:"",Table:var name}:return this.WriteWork(name,depth);
+            case NativeProcedureCall call:
+                if(this.transacts(call)){
+                    if(depth!=0){throw new NotSupportedException("取引の中で、取引を使う手続きを呼び出す手続きは、MySQL の形で書けません。 "+call.Schema+"."+call.Name);}
+                    // SQL Server では、呼び出した手続きの中で始めた取引が、CATCH まで残る。
+                    if(this.guard==Rollback.None){throw new NotSupportedException("TRY の中で取引を使う手続きを呼び出し、CATCH の最初で取り消さない手続きは、MySQL の形で書けません。 "+call.Schema+"."+call.Name);}
+                }
+                this.Fail(depth);
+                return true;
             case NativeProcedureLoopExit:
                 _=Same(this.loop!.Value,depth);
                 return false;
@@ -100,6 +126,11 @@ internal sealed class MySqlProcedureFlow{
                 this.Fail(depth);
                 return true;
         }
+    }
+    // 手続きの中だけの表へ書く。
+    private bool WriteWork(string name,int depth){
+        this.Fail(depth);
+        return name.StartsWith('@')&&depth!=0&&this.undoes?throw new NotSupportedException("取り消す取引の中で表変数へ書く手続きは、SQL Server では行が残り、MySQL では消えるため書けません。"):true;
     }
     private bool Guarded(NativeProcedureCatch guarded,ref int depth){
         if(this.guard is not null||depth!=0){throw new NotSupportedException("取引か TRY の中にある TRY は、まだ MySQL の形で書けません。");}

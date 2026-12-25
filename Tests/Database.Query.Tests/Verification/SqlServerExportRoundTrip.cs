@@ -266,6 +266,38 @@ public sealed class SqlServerExportRoundTrip(ITestOutputHelper output){
         }finally{context.Unload();}
     }
 
+    // 期待する型は、同じ計算列を SQL Server 2025 で作り、sys.columns を読んだ値。
+    [Theory]
+    [InlineData("(isnull([A]-[B],(0.00)))","decimal",9,2)]
+    [InlineData("([A]*[I])","decimal",19,2)]
+    [InlineData("([A]+(1))","decimal",9,2)]
+    [InlineData("([A]-(100))","decimal",9,2)]
+    [InlineData("([A]*(1.5))","decimal",11,3)]
+    [InlineData("([I]*(2.50))","decimal",14,2)]
+    [InlineData("(isnull(([A]*(1.0))*[S],(0.0)))","decimal",17,3)]
+    public void ComputedDecimalTypeFollowsItsFormula(string formula,string name,int precision,int scale){
+        var number=new DatabaseType(DatabaseTypeKind.Decimal,false,Precision:8,Scale:2,SqlTypeName:"decimal");
+        var result=new DatabaseType(DatabaseTypeKind.Decimal,false,Precision:(byte)precision,Scale:(byte)scale,SqlTypeName:name);
+        var catalog=new DatabaseCatalog("Amounts",[new("dbo",[new("Line",[
+            new(0,"Id",new(DatabaseTypeKind.Int32,false,SqlTypeName:"int"),false),
+            new(1,"A",number,false),new(2,"B",number,false),
+            new(3,"I",new(DatabaseTypeKind.Int32,false,SqlTypeName:"int"),false),
+            new(4,"S",new(DatabaseTypeKind.Int16,false,SqlTypeName:"smallint"),false),
+            new(5,"Total",result,false,ComputedDefinition:formula)
+        ],new("PK_Line",[new("Id",false)]))])],"Latin1_General_100_CI_AS");
+        var options=new ViewImportOptions(new SqlServerViewTranslator());
+        foreach(var generated in new[]{CSharpDatabaseGenerator.GenerateManagedImport(catalog,options),CSharpDatabaseGenerator.Generate(catalog,options)}){
+            Assert.DoesNotContain(generated.Compatibility,issue=>issue.Code=="COMPUTED_GETTER_NOT_TRANSLATED");
+            var context=new AssemblyLoadContext(nameof(ComputedDecimalTypeFollowsItsFormula),isCollectible:true);
+            try{
+                var restored=SeamlessCatalogReader.Read(TranslatedViewImport.Compile(context,generated).GetType(generated.TypeFullName,true)!);
+                Assert.Empty(restored.Issues);
+                var type=restored.Catalog.Schemas.Single().Tables.Single().Columns.Single(column=>column.Name=="Total").Type;
+                Assert.Equal((name,precision,scale),(type.SqlTypeName,(int)type.Precision!,(int)type.Scale!));
+            }finally{context.Unload();}
+        }
+    }
+
     [Fact]
     public void ImportedHierarchyColumnUsesItsOwnClrTypeAndGetter(){
         var table=new TableCatalog("Employee",[

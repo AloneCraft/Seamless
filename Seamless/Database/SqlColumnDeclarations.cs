@@ -1,3 +1,4 @@
+using System.ComponentModel.DataAnnotations;
 using System.Globalization;
 using System.Reflection;
 using System.Runtime.CompilerServices;
@@ -41,13 +42,16 @@ internal static class SqlColumnDeclarations{
             };
         }
         if(member.DeclaringType is not{} row){return null;}
+        var declaredLength=member.GetCustomAttribute<MaxLengthAttribute>()?.Length;
         var values=Rules.GetValue(row,static type=>{
             const BindingFlags flags=BindingFlags.Public|BindingFlags.NonPublic|BindingFlags.Static|BindingFlags.DeclaredOnly;
             if(type.GetField(Field,flags) is not{IsInitOnly:true} field||field.GetValue(null) is not TableColumnRule[] rules){return new(StringComparer.Ordinal);}
             return rules.ToDictionary(rule=>rule.Column,StringComparer.Ordinal);
         });
-        if(!values.TryGetValue(member.Name,out var rule)){return null;}
-        return new(rule.Length,StorageName(rule.Storage),member.GetCustomAttribute<CollationAttribute>()?.Name){
+        if(!values.TryGetValue(member.Name,out var rule)){
+            return declaredLength is{} length?new(length,Collation:member.GetCustomAttribute<CollationAttribute>()?.Name):null;
+        }
+        return new(declaredLength??rule.Length,StorageName(rule.Storage),member.GetCustomAttribute<CollationAttribute>()?.Name){
             Precision=rule.Precision,Scale=rule.Scale,IsSynthetic=rule.IsSynthetic,IsComputedPersisted=rule.IsComputedPersisted,
             XmlSchemaCollectionSchema=rule.XmlSchema,XmlSchemaCollectionName=rule.XmlCollection,IsXmlDocument=rule.IsXmlDocument
         };
@@ -64,13 +68,15 @@ internal static class SqlColumnDeclarations{
         }
         var collation=member.GetAttributes().FirstOrDefault(attribute=>attribute.AttributeClass?.ToDisplayString()==typeof(CollationAttribute).FullName)
             ?.ConstructorArguments[0].Value as string;
+        var declaredLength=DatabaseSqlNames.DeclaredTextLength(member);
         if(member.ContainingType is{} row&&DatabaseSqlNames.ReadColumnRules(row,compilation).TryGetValue(member.Name,out var rule)){
-            return new(rule.Length,StorageName((SqlColumnStorage)rule.Storage),collation){
+            return new(declaredLength??rule.Length,StorageName((SqlColumnStorage)rule.Storage),collation){
                 Precision=rule.Precision,Scale=rule.Scale,IsSynthetic=rule.IsSynthetic,IsComputedPersisted=rule.IsComputedPersisted,
                 XmlSchemaCollectionSchema=rule.XmlSchema,XmlSchemaCollectionName=rule.XmlCollection,IsXmlDocument=rule.IsXmlDocument
             };
         }
-        return collation is null?null:new(Collation:collation);
+        if(declaredLength is null&&collation is null){return null;}
+        return new(declaredLength??-1,Collation:collation);
     }
 
     internal static void Append(StringBuilder builder,string name,SqlColumnDefinition column,string indent){

@@ -45,8 +45,14 @@ internal sealed partial class MySqlWriter{
             throw new NotSupportedException("この手続きの形は、まだ MySQL の形で書けません。");
         }
         var statements=definition.ProcedureStatements;
+        var enclosing=this.source.WorkTables;
+        this.source.WorkTables=[..MySqlProcedureFlow.All(statements).OfType<NativeProcedureWorkTable>()];
+        try{return this.Procedure(definition,statements);}finally{this.source.WorkTables=enclosing;}
+    }
+    private IReadOnlyList<string> Procedure(NativeQueryDefinition definition,ImmutableArray<NativeScalarStatement> statements){
+        this.BeginWorkTables(definition.Name);
         this.BeginBody(definition.Parameters,statements);
-        MySqlProcedureFlow.Check(statements);
+        MySqlProcedureFlow.Check(statements,call=>this.Callee(call).Transacts);
         var returns=MySqlProcedureFlow.ReturnsStatus(statements);
         if(returns){this.Line("SET "+status+"=0;");}
         this.indent=0;
@@ -55,16 +61,30 @@ internal sealed partial class MySqlWriter{
         // 最後の RETURN は、書かなくても同じ。
         if(this.body.Count>0&&this.body[^1]=="    LEAVE "+main+";"){this.body.RemoveAt(this.body.Count-1);}
         var start=new List<string>();
-        if(this.declarations.Any(static line=>line.StartsWith("DECLARE "+openTransactions,StringComparison.Ordinal))){
+        var (create,drop)=this.CreateWorkTables();
+        var transacts=this.transacts=this.declarations.Any(static line=>line.StartsWith("DECLARE "+openTransactions,StringComparison.Ordinal));
+        if(transacts){
             // 取引を始めると、呼んだ側の開いている取引が、黙って確定してしまう。開いていれば、場所の名前を消せるので分かる。
             start.AddRange(["BEGIN","    DECLARE EXIT HANDLER FOR 1305 BEGIN END;","    SAVEPOINT seamless__probe;","    RELEASE SAVEPOINT seamless__probe;",
                 "    "+RefusesOpenTransaction,"END;"]);
-            // 受け止めないエラーで終わるときは、始めた取引を取り消す。
-            this.declarations.Add("DECLARE EXIT HANDLER FOR SQLEXCEPTION BEGIN IF "+openTransactions+"<>0 THEN ROLLBACK; END IF; RESIGNAL; END;");
+        }
+        if(transacts||create.Count>0){
+            // 受け止めないエラーで終わるときは、始めた取引を取り消し、手続きの中だけの表を消す。
+            this.declarations.Add("DECLARE EXIT HANDLER FOR SQLEXCEPTION BEGIN"+(transacts?" IF "+openTransactions+"<>0 THEN ROLLBACK; END IF;":"")+(create.Count>0?" "+drop:"")+" RESIGNAL; END;");
+        }
+        if(create.Count>0){
+            // 呼び出しを途中で止められると、前の表が接続に残っている。
+            start.AddRange([drop,..create]);
+            // 途中で終わるときも、表を消す所へ来る。
+            if(this.leavesMain){
+                this.body.Insert(0,"    "+main+": BEGIN");
+                this.body.Add("    END;");
+            }
+            this.body.Add("    "+drop);
         }
         var list=string.Join(",",definition.Parameters.Select(parameter=>(parameter.IsOutput?"INOUT ":"IN ")+this.names[parameter.Name]+" "+Wide(this.types.Variables[parameter.Name])));
         if(returns){list+=(list.Length==0?"":",")+"OUT "+status+" int";}
-        return ["CREATE PROCEDURE "+this.Relation(definition.Schema,definition.Name)+"("+list+") MODIFIES SQL DATA"+Defaults(definition.Parameters,this)+" "+(this.leavesMain?main+": ":"")+this.Body(start)];
+        return ["CREATE PROCEDURE "+this.Relation(definition.Schema,definition.Name)+"("+list+") MODIFIES SQL DATA"+Defaults(definition.Parameters,this)+" "+(this.leavesMain&&create.Count==0?main+": ":"")+this.Body(start)];
     }
     /// <summary>省けない引数の、元の既定値。MySQL の引数は省けないので、呼ぶ人が読める説明として残す。</summary>
     private static string Defaults(IEnumerable<NativeParameter> inputs,MySqlWriter writer){
@@ -97,7 +117,9 @@ internal sealed partial class MySqlWriter{
         this.declarations.Clear();
         this.body.Clear();
         this.loops.Clear();
+        this.limits.Clear();
         this.blocks=0;
+        this.passed=0;
         this.handler=null;
         this.leavesMain=false;
         this.indent=1;
@@ -112,14 +134,40 @@ internal sealed partial class MySqlWriter{
         }
     }
 
+    // ---- 先頭の行の数 ----
+    // 数の式ごとの、数を入れた変数。
+    private readonly Dictionary<string,string> limits=new(StringComparer.Ordinal);
+    /// <summary>MySQL は、先頭の行の数に式を書けず、負の数と NULL もエラーにしない。文の前で数を調べ、変数に入れる。</summary>
+    private NativeProcedureRows Limited(NativeProcedureRows rows){
+        for(var index=0;index<rows.Source.Stages.Length;index++){
+            if(rows.Source.Stages[index] is not NativeLimit{Percent:false,Count:not NativeConstantExpression} limit){continue;}
+            _=this.types.Of(limit.Count);
+            var count=this.ConvertTo(limit.Count,null,SqlTypeRules.BigInt);
+            if(!this.limits.TryGetValue(count,out var variable)){
+                this.limits.Add(count,variable=FormattableString.Invariant($"`@@limit{this.limits.Count+1}`"));
+                this.Declare("DECLARE "+variable+" bigint;");
+                this.types.Variables[variable]=SqlTypeRules.BigInt;
+                this.parameters[variable]=variable;
+            }
+            this.Lines("SET "+variable+"="+count+";","IF "+variable+" IS NULL OR "+variable+"<0 THEN SIGNAL SQLSTATE '2201W' SET MESSAGE_TEXT='先頭の行の数が、NULL か負の数です。'; END IF;");
+            rows=rows with{Source=rows.Source with{Stages=rows.Source.Stages.SetItem(index,limit with{Count=new NativeParameterExpression(variable)})}};
+        }
+        return rows;
+    }
+
     // ---- 文 ----
-    private void Line(string text)=>this.body.Add(new string(' ',this.indent*4)+text);
+    private void Line(string text){
+        var (separated,copies)=this.Separate(text);
+        this.Refresh(copies);
+        this.body.Add(new string(' ',this.indent*4)+separated);
+    }
     private void Lines(params string[] lines){foreach(var line in lines){this.Line(line);}}
     private void Statements(ImmutableArray<NativeScalarStatement> statements){
         this.indent++;
         this.countRows=null;
         foreach(var statement in statements){
-            if(statement is NativeProcedurePosition){continue;}
+            // WITH は、すぐ後の、行を読む文が書く。Reads は、次の文が読む表を示すだけの印。
+            if(statement is NativeProcedurePosition or NativeProcedureWith or NativeScalarIf{Condition:NativeSqlOperator{Operator:NativeProcedureLocal.Reads}}){continue;}
             this.Statement(statement,out var next);
             this.countRows=next;
         }
@@ -163,7 +211,9 @@ internal sealed partial class MySqlWriter{
     }
     private void Statement(NativeScalarStatement statement,out Action? counts){
         counts=null;
+        this.called.Clear();
         switch(statement){
+            case NativeProcedureCall call:this.Execute(call);return;
             // 行数の知らせは、結果に入らない。エラーで止まる決まりは、MySQL ではいつも同じ。
             case NativeProcedureOption:return;
             case NativeProcedureDeclare declaration:this.DeclareVariable(declaration.Name,declaration.SqlType);return;
@@ -192,13 +242,16 @@ internal sealed partial class MySqlWriter{
                 this.countRows=null;
                 _=this.types.Of(loop.Condition);
                 var label=FormattableString.Invariant($"`@@loop{++this.blocks}`");
-                this.Line(label+": WHILE "+this.Expression(loop.Condition)+" DO");
+                var condition=this.Expression(loop.Condition);
+                if(this.Separate(condition).Copies.Count>0){throw new NotSupportedException("繰り返しの条件の中で、手続きの中だけの表を2回以上読む手続きは、MySQL の形で書けません。");}
+                this.Line(label+": WHILE "+condition+" DO");
                 this.loops.Add(label);
                 var first=this.body.Count;
                 this.Statements(loop.Body);
                 if(this.body.Count==first){this.Line("    BEGIN END;");}
                 this.loops.RemoveAt(this.loops.Count-1);
                 this.Line("END WHILE;");
+                this.readsAll=loop.Body.FirstOrDefault() is NativeProcedureCursorFetch&&!Breaks(loop.Body);
                 return;
             }
             case NativeProcedureLoopExit exit:
@@ -228,7 +281,7 @@ internal sealed partial class MySqlWriter{
             case NativeProcedureResult result:{
                 var types=result.Columns.Select(static column=>NativeTypeSource.Parse(column.SqlType)).ToArray();
                 if(result.Columns.Any(static column=>column.Name.Length==0)){throw new NotSupportedException("名前の無い列を返す手続きは、MySQL の形で書けません。列に名前を付けてください。");}
-                this.Line(this.RowsSql(result.Rows,types,[..result.Columns.Select(column=>" AS "+this.Quote(column.Name))],this.Returned)+";");
+                this.Line(this.RowsSql(this.Limited(result.Rows),types,[..result.Columns.Select(column=>" AS "+this.Quote(column.Name))],this.Returned)+";");
                 return;
             }
             case NativeProcedureAssignment assignment:counts=this.Assign(assignment.Rows,assignment.Targets);return;
@@ -237,15 +290,30 @@ internal sealed partial class MySqlWriter{
                 return;
             case NativeProcedureInsertRows insert:counts=this.Insert(insert);return;
             case NativeProcedureUpdate update:counts=this.Update(update);return;
+            case NativeProcedureMerge merge:counts=this.Merge(merge);return;
             case NativeProcedureDelete delete:{
                 this.TableRow(delete.Schema,delete.Table,delete.Predicate is{} predicate?[predicate]:[]);
                 if(!this.IsOneRow(delete.Schema,delete.Table,delete.Predicate)){this.RefuseSelfReference(delete.Schema,delete.Table);}
+                var copies=new List<(string Copy,string Relation)>();
                 var where=this.Where(delete.Predicate);
-                this.RefuseTargetRead(delete.Schema,delete.Table,where);
+                if(!this.IsOneRow(delete.Schema,delete.Table,delete.Predicate)&&this.CallsReader(delete.Schema,delete.Table)){
+                    counts=this.Staged(delete.Schema,delete.Table,[new("Delete",[],[]," FROM "+this.Relation(delete.Schema,delete.Table)+" AS q"+where)]);
+                    return;
+                }
+                where=this.Mirror(delete.Schema,delete.Table,where,copies);
+                this.Refill(copies);
                 this.Line("DELETE FROM "+this.Relation(delete.Schema,delete.Table)+(this.ReadsRow(where,"q")?" AS q":"")+where+";");
                 counts=this.AfterWrite();
                 return;
             }
+            case NativeProcedureLocal local:this.Statement(local.Statement,out counts);return;
+            case NativeProcedureWorkTable table:
+                // 手続きの初めに作ってある。繰り返しの中では、回ごとに空の表から始める。
+                if(this.loops.Count>0){this.Line("DELETE FROM "+this.WorkRelation(table.Name)+";");}
+                return;
+            case NativeProcedureCursorOpen open:this.OpenCursor(open);return;
+            case NativeProcedureCursorFetch fetch:this.FetchCursor(fetch);return;
+            case NativeProcedureCursorClose close:counts=this.CloseCursor(close.Name);return;
             default:throw new NotSupportedException("この文は、まだ MySQL の形で書けません。 "+statement.GetType().Name["Native".Length..]);
         }
     }
@@ -294,6 +362,69 @@ internal sealed partial class MySqlWriter{
             "SIGNAL SQLSTATE '45000' SET MYSQL_ERRNO=`@@number`,MESSAGE_TEXT=`@@message`,SUBCLASS_ORIGIN=`@@state`;");
     }
 
+    // ---- 手続きの呼び出し ----
+    /// <summary>書き出さない手続き。</summary>
+    internal IReadOnlySet<string> Excluded{get;init;}=new HashSet<string>();
+    // この手続きを呼んでいる途中の手続き。
+    private ImmutableArray<NativeQueryDefinition> callers=[];
+    private readonly Dictionary<NativeQueryDefinition,(bool ReturnsStatus,bool Transacts)> callees=[];
+    // 出力引数を受け取る変数の数。
+    private int passed;
+    // 取引を使うか、開いている取引の数を読むか。開いている取引の中からは呼べない。
+    private bool transacts;
+    private NativeQueryDefinition Target(NativeProcedureCall call)=>this.source.Procedure(call.Schema,call.Name)??throw new NotSupportedException("呼び出す手続きの宣言が見つかりません。 "+call.Schema+"."+call.Name);
+    private (bool ReturnsStatus,bool Transacts) Callee(NativeProcedureCall call){
+        var target=this.Target(call);
+        if(this.callees.TryGetValue(target,out var known)){return known;}
+        var name=target.Schema+"."+target.Name;
+        if(this.Excluded.Contains(name)){throw new NotSupportedException("呼び出す手続き "+name+" を、書き出しません。");}
+        // MySQL は、初めの設定では、自分を呼ぶ手続きをエラーにする。手続きの中だけの表も、呼び出しごとに分けられない。
+        if(this.callers.Contains(target)){throw new NotSupportedException("自分か、互いを呼び合う手続きは、MySQL の形で書けません。 "+name);}
+        var writer=new MySqlWriter(this.source){Excluded=this.Excluded,callers=this.callers.Add(target)};
+        try{_=writer.Routine(target,writer.SelectOf(target));}
+        catch(NotSupportedException error){throw new NotSupportedException("呼び出す手続き "+name+" を書き出せません。 "+error.Message);}
+        return this.callees[target]=(!target.ProcedureStatements.IsDefault&&MySqlProcedureFlow.ReturnsStatus(target.ProcedureStatements),writer.transacts);
+    }
+    private void Execute(NativeProcedureCall call){
+        var target=this.Target(call);
+        var given=new Dictionary<string,NativeProcedureArgument>(StringComparer.OrdinalIgnoreCase);
+        for(var index=0;index<call.Arguments.Length;index++){
+            var name=call.Arguments[index].Name?.TrimStart('@')??target.Parameters.ElementAtOrDefault(index)?.Name;
+            if(name is null||!target.Parameters.Any(parameter=>parameter.Name.Equals(name,StringComparison.OrdinalIgnoreCase))||!given.TryAdd(name,call.Arguments[index])){
+                throw new NotSupportedException("呼び出す手続きの引数と合いません。 "+target.Name+" "+name);
+            }
+        }
+        var (items,received)=(new List<string>(),new List<string>());
+        foreach(var parameter in target.Parameters){
+            var argument=given.GetValueOrDefault(parameter.Name);
+            // MySQL は引数を省けないので、宣言の既定値を書く。
+            var value=argument?.Value??parameter.DefaultValue??throw new NotSupportedException("呼び出しに、省けない引数がありません。 "+target.Name+" "+parameter.Name);
+            if(argument?.IsOutput==true&&!parameter.IsOutput){throw new NotSupportedException("出力でない引数から、値を受け取ろうとしています。 "+target.Name+" "+parameter.Name);}
+            var type=this.ParameterType(parameter);
+            _=this.types.Of(value);
+            var text=this.ConvertTo(value,null,type);
+            if(parameter.IsOutput){
+                // 出力引数には変数が要る。受け取った値は、呼び出しの後で元の変数へ入れる。
+                text=this.Receive(type,text);
+                if(argument is{IsOutput:true,Value:NativeParameterExpression variable}){
+                    received.Add("SET "+this.Parameter(variable.Name)+"="+this.ConvertValue(this.types.Add(new NativeColumnExpression(text),type),text,type,this.types.Variables[variable.Name])+";");
+                }
+            }
+            items.Add(text);
+        }
+        var returned="0";
+        if(this.Callee(call).ReturnsStatus){items.Add(returned=this.Receive(SqlTypeRules.Int,"0"));}
+        this.Line("CALL "+this.Relation(target.Schema,target.Name)+"("+string.Join(",",items)+");");
+        this.Lines([..received]);
+        if(call.Status is{} result){this.Line("SET "+this.Parameter(result)+"="+this.ConvertValue(this.types.Add(new NativeColumnExpression(returned),SqlTypeRules.Int),returned,SqlTypeRules.Int,this.types.Variables[result])+";");}
+    }
+    private string Receive(SqlTypeDescriptor type,string initial){
+        var variable=FormattableString.Invariant($"`@@out{++this.passed}`");
+        this.Declare("DECLARE "+variable+" "+Type(type)+";");
+        this.Line("SET "+variable+"="+initial+";");
+        return variable;
+    }
+
     // ---- 行 ----
     private delegate string ValueWriter(NativeExpression expression,string text,SqlTypeDescriptor type);
     private string Returned(NativeExpression expression,string text,SqlTypeDescriptor type)=>this.types.Get(expression)==type?this.Item(expression,text)
@@ -301,16 +432,24 @@ internal sealed partial class MySqlWriter{
     /// <summary>行を読む SELECT。types より後ろの値は、並べ替えだけに使う。</summary>
     /// <param name="names">値の後ろに書く、列の名前。無ければ空。</param>
     /// <param name="into">値の並びのすぐ後ろに書く、入れ先。</param>
-    private string RowsSql(NativeProcedureRows rows,IReadOnlyList<SqlTypeDescriptor> types,IReadOnlyList<string> names,ValueWriter convert,string into=""){
+    /// <param name="limits">再帰の上限を、この SELECT に書くか。</param>
+    /// <param name="first">SELECT のすぐ後ろに書く指定。</param>
+    private string RowsSql(NativeProcedureRows rows,IReadOnlyList<SqlTypeDescriptor> types,IReadOnlyList<string> names,ValueWriter convert,string into="",bool limits=true,string first=""){
         this.types.Rows(rows.Source,rows.Items);
+        var head="SELECT ";
+        if(rows.Source.RecursiveCte is{} cte){
+            head=this.Recursion(cte)+head+(limits?RecursionLimit(cte):"");
+            this.types.Rows(rows.Source,rows.Items);
+        }
+        head+=first;
         var (items,from)=this.Rows(rows with{Order=[],Top=null},[]);
         var values=types.Select((type,index)=>convert(rows.Items[index],items[index],type)).ToArray();
         var limit=rows.Top is{} top?" LIMIT "+top.ToString(CultureInfo.InvariantCulture):"";
-        if(rows.Order.IsEmpty){return "SELECT "+string.Join(",",values.Select((value,index)=>value+names[index]))+into+from+limit;}
+        if(rows.Order.IsEmpty){return head+string.Join(",",values.Select((value,index)=>value+names[index]))+into+from+limit;}
         // 並べる値は、結果の列と同じ名前にならないように、内側で名前を付ける。
         var row=this.RowAlias("o");
         var keys=rows.Order.Select(key=>this.SortKey(rows.Items[key.Column],items[key.Column]));
-        return "SELECT "+string.Join(",",values.Select((_,index)=>Name("v",index)+names[index]))+into
+        return head+string.Join(",",values.Select((_,index)=>Name("v",index)+names[index]))+into
             +" FROM (SELECT "+string.Join(",",values.Select(static (value,index)=>value+" AS "+Name("v",index)).Concat(keys.Select(static (key,index)=>key+" AS "+Name("k",index))))+from+")"+this.As(row)
             +" ORDER BY "+string.Join(",",rows.Order.Select((key,index)=>Name("k",index)+(key.Descending?" DESC":"")+this.NullOrder(key.Descending)))+limit;
 
@@ -322,6 +461,7 @@ internal sealed partial class MySqlWriter{
         return this.IsUtf16Order(type)?Utf16Order(SqlCollation.Get(this.Collation(type)).IgnoresTrailingSpaces?"RTRIM("+text+")":text):this.RowKey(type,text,"並べる");
     }
     private Action Assign(NativeProcedureRows rows,ImmutableArray<string> names){
+        rows=this.Limited(rows);
         var targets=names.Select(target=>this.Parameter(target)).ToArray();
         var types=names.Select(target=>this.types.Variables[target]).ToArray();
         string[] unnamed=[..targets.Select(static _=>"")];
@@ -329,14 +469,15 @@ internal sealed partial class MySqlWriter{
         var select=Select("");
         // SQL Server は1行ごとに変数を書き換えながら進む。MySQL は、初めの値のまま全部の行を読む。
         if(targets.Any(target=>select.Contains(target,StringComparison.Ordinal))){throw new NotSupportedException("代入する変数を、同じ文の中で読む SELECT は、MySQL の形で書けません。");}
+        this.Refresh(this.Separate(select).Copies);
         var start=this.body.Count;
         // 行が無ければ変数は変わらない。
         if(rows.Top==1||rows.Source is{Table:{} table}&&rows.Source.Stages.All(static stage=>stage is NativeFilter)&&rows.Source.Stages.OfType<NativeFilter>().Any(filter=>this.IsOneRow(table.Schema,table.Name,filter.Predicate))){
-            this.Line(Select(" INTO "+string.Join(",",targets))+";");
+            this.body.Add(new string(' ',this.indent*4)+this.Separate(Select(" INTO "+string.Join(",",targets))+";").Text);
             return this.After(()=>{
                 // 行の数も、1 という値で一緒に入れる。
                 var spaces=new string(' ',this.indent*4);
-                this.body[start]=spaces+Select(",1 INTO "+string.Join(",",targets)+","+rowCount)+";";
+                this.body[start]=spaces+this.Separate(Select(",1 INTO "+string.Join(",",targets)+","+rowCount)+";").Text;
                 this.body.Insert(start,spaces+"SET "+rowCount+"=0;");
             });
         }
@@ -345,7 +486,7 @@ internal sealed partial class MySqlWriter{
         this.indent++;
         this.Line("DECLARE `@@done` int DEFAULT 0;");
         for(var index=0;index<targets.Length;index++){this.Line(FormattableString.Invariant($"DECLARE `@@value{index+1}` {Type(types[index])};"));}
-        this.Lines("DECLARE `@@rows` CURSOR FOR "+select+";","DECLARE CONTINUE HANDLER FOR NOT FOUND SET `@@done`=1;","OPEN `@@rows`;","`@@each`: LOOP",
+        this.Lines("DECLARE `@@rows` CURSOR FOR "+this.Separate(select).Text+";","DECLARE CONTINUE HANDLER FOR NOT FOUND SET `@@done`=1;","OPEN `@@rows`;","`@@each`: LOOP",
             "    FETCH `@@rows` INTO "+string.Join(",",targets.Select(static (_,index)=>FormattableString.Invariant($"`@@value{index+1}`")))+";",
             "    IF `@@done`=1 THEN LEAVE `@@each`; END IF;",
             "    SET "+string.Join(",",targets.Select(static (target,index)=>FormattableString.Invariant($"{target}=`@@value{index+1}`")))+";");
@@ -364,12 +505,13 @@ internal sealed partial class MySqlWriter{
     private NativeTable Table(string schema,string table)=>this.source.Table(schema,table)??throw new NotSupportedException("書き込む表の宣言が見つかりません。 "+schema+"."+table);
     private TableCatalog? TableDefinition(string schema,string table)=>this.source.Catalog?.Schemas.FirstOrDefault(item=>item.Name==schema)?.Tables.FirstOrDefault(item=>item.Name==table);
     private void TableRow(string schema,string table,NativeExpression[] expressions)=>
-        this.types.Table(schema,table,this.Table(schema,table).Columns.Select(static column=>column.Name),expressions);
+        this.types.Table(schema,table,schema.Length==0?this.source.WorkTables.Single(item=>item.Name==table).Columns.Select(static column=>column.Name):this.Table(schema,table).Columns.Select(static column=>column.Name),expressions);
     private SqlTypeDescriptor ColumnType(string schema,string table,string column)=>
         this.source.Column(schema,table,column)??throw new NotSupportedException("書き込む列の型が決まりません。 "+table+"."+column);
     // 主キーの列が、どれも決まった1つの値と等しいという条件か。文字のキーは、比べ方が列と違うことがあるので数えない。
     private bool IsOneRow(string schema,string name,NativeExpression? predicate){
-        return this.source.Table(schema,name) is{PrimaryKey.Length:>0} table&&table.PrimaryKey.All(key=>this.source.Column(schema,name,key) is{} type&&!SqlTypeRules.IsString(type)&&Fixes(predicate,key));
+        ImmutableArray<string>[] keys=schema.Length==0?[..this.source.WorkTables.Single(item=>item.Name==name).Keys.Select(static key=>key.Columns)]:this.source.Table(schema,name) is{} table?[table.PrimaryKey]:[];
+        return keys.Any(columns=>columns.Length>0&&columns.All(key=>this.source.Column(schema,name,key) is{} type&&!SqlTypeRules.IsString(type)&&Fixes(predicate,key)));
 
         static bool Fixes(NativeExpression? predicate,string key)=>predicate switch{
             NativeBinaryExpression{Operator:"&&"} both=>Fixes(both.Left,key)||Fixes(both.Right,key),
@@ -384,26 +526,33 @@ internal sealed partial class MySqlWriter{
             throw new NotSupportedException("自分を参照する表の行を、1つの文で2行以上変える手続きは、MySQL では途中でエラーになることがあるため書けません。 "+schema+"."+table);
         }
     }
-    private bool ReadsTable(string schema,string table,string text)=>Regex.IsMatch(text,@"\b(?:FROM|JOIN)[ (]+"+Regex.Escape(this.Relation(schema,table))+"(?!`)",RegexOptions.CultureInvariant);
-    private void RefuseTargetRead(string schema,string table,string text){
-        if(this.ReadsTable(schema,table,text)){throw new NotSupportedException("書き換える表を、同じ文の副問い合わせで読む UPDATE と DELETE は、MySQL ではエラーになるため書けません。 "+schema+"."+table);}
-    }
+    private static bool Reads(string relation,string text)=>Regex.IsMatch(text,@"\b(?:FROM|JOIN)[ (]+"+Regex.Escape(relation)+"(?!`)",RegexOptions.CultureInvariant);
     private Action Insert(NativeProcedureInsertRows insert){
         var types=insert.Columns.Select(name=>this.ColumnType(insert.Schema,insert.Table,name)).ToArray();
-        var target="INSERT INTO "+this.Relation(insert.Schema,insert.Table)+" ("+this.ColumnList(insert.Columns)+") ";
-        if(insert.Rows is not null||insert.Values.Length>1){this.RefuseSelfReference(insert.Schema,insert.Table);}
-        if(this.TableDefinition(insert.Schema,insert.Table)?.Columns.Any(column=>column.IsIdentity&&insert.Columns.Contains(column.Name))==true){
-            // NULL を入れると、MySQL はエラーにしないで、新しい番号を付ける。
-            throw new NotSupportedException("番号を自動で付ける列へ値を書く手続きは、MySQL の形で書けません。 "+insert.Schema+"."+insert.Table);
+        // 上限は、文の最初の語のすぐ後ろに書いたときだけ効く。
+        var target="INSERT "+(insert.Rows?.Source.RecursiveCte is{} cte?RecursionLimit(cte):"")+"INTO "+this.Relation(insert.Schema,insert.Table)+" ("+this.ColumnList(insert.Columns)+") ";
+        if(insert.Columns.IsEmpty){
+            this.Line(target+"VALUES ();");
+            return this.AfterWrite();
         }
-        if(insert.Rows is{} rows){target+=this.RowsSql(rows,types,[..types.Select(static _=>"")],this.Stored);}
+        if(insert.Rows is not null||insert.Values.Length>1){this.RefuseSelfReference(insert.Schema,insert.Table);}
+        this.RefuseIdentity(insert.Schema,insert.Table,insert.Columns);
+        // 関数は1行ごとに動き、この文がもう足した行を読む。全部の行を作り終えてから足すと、SQL Server と同じく、足す前の行を読む。
+        const string buffer="SQL_BUFFER_RESULT ";
+        if(insert.Rows is{} rows){
+            rows=this.Limited(rows);
+            string Select(string first)=>this.RowsSql(rows,types,[..types.Select(static _=>"")],this.Stored,limits:false,first:first);
+            var select=Select("");
+            target+=insert.Schema.Length!=0&&(this.called.Count!=0||this.Views().Any(view=>Reads(view,select)))?Select(buffer):select;
+        }
         else{
             string[] values=[..insert.Values.Select(row=>string.Join(",",row.Values.Select((value,index)=>{
                 _=this.types.Of(value);
                 return this.Stored(value,this.Expression(value),types[index]);
             })))];
             // VALUES の中では、書き込む表を読めない。SELECT なら読める。
-            target+=values.Any(value=>this.ReadsTable(insert.Schema,insert.Table,value))?string.Join(" UNION ALL ",values.Select(static value=>"SELECT "+value)):"VALUES "+string.Join(",",values.Select(static value=>"("+value+")"));
+            var calls=insert.Schema.Length!=0&&values.Length>1&&this.called.Count!=0;
+            target+=calls||insert.Schema.Length!=0&&values.Any(value=>Reads(this.Relation(insert.Schema,insert.Table),value))?string.Join(" UNION ALL ",values.Select((value,index)=>"SELECT "+(calls&&index==0?buffer:"")+value)):"VALUES "+string.Join(",",values.Select(static value=>"("+value+")"));
         }
         this.Line(target+";");
         return this.AfterWrite();
@@ -411,45 +560,55 @@ internal sealed partial class MySqlWriter{
     private Action Update(NativeProcedureUpdate update){
         if(!update.Reads.IsEmpty||update.Output is not null){throw new NotSupportedException("更新前の値を変数や別の表へ入れる UPDATE は、まだ MySQL の形で書けません。");}
         this.TableRow(update.Schema,update.Table,[..update.Values,..update.Predicate is{} predicate?[predicate]:Array.Empty<NativeExpression>()]);
-        if(!this.IsOneRow(update.Schema,update.Table,update.Predicate)){this.RefuseCollidingKeys(update);}
+        var whole=this.IsOneRow(update.Schema,update.Table,update.Predicate);
+        var collides=!whole&&this.CollidesKeys(update);
         var values=update.Columns.Select((column,index)=>(Column:this.Quote(column),Value:this.Stored(update.Values[index],this.Expression(update.Values[index]),this.ColumnType(update.Schema,update.Table,column)))).ToList();
+        var where=this.Where(update.Predicate);
+        // 1行ごとに書くと答えが変わる文は、全部の行の値を先に求める。
+        if(collides||!whole&&this.CallsReader(update.Schema,update.Table)){return Staged();}
         // MySQL は左から順に書き換え、右の式は書き換えた後の値を読む。ほかの式が読む列は、後で書き換える。
         var ordered=new List<(string Column,string Value)>();
         while(values.Count>0){
             var next=values.FindIndex(item=>values.All(other=>other==item||!other.Value.Contains(item.Column,StringComparison.Ordinal)));
-            if(next<0){throw new NotSupportedException("互いに相手の列を読む UPDATE は、MySQL では書き換えた後の値を読んでしまうため書けません。 "+update.Schema+"."+update.Table);}
+            if(next<0){return update.Schema.Length!=0?Staged():throw new NotSupportedException("互いに相手の列を読む UPDATE は、MySQL では書き換えた後の値を読んでしまうため書けません。 "+update.Table);}
             ordered.Add(values[next]);
             values.RemoveAt(next);
         }
-        var where=this.Where(update.Predicate);
-        this.RefuseTargetRead(update.Schema,update.Table,where+string.Concat(ordered.Select(static item=>item.Value)));
-        var start=this.body.Count;
+        var copies=new List<(string Copy,string Relation)>();
+        ordered=[..ordered.Select(item=>(item.Column,this.Mirror(update.Schema,update.Table,item.Value,copies)))];
+        where=this.Mirror(update.Schema,update.Table,where,copies);
+        this.Refill(copies);
         this.Line(Text(ordered));
+        var start=this.body.Count-1;
         return this.After(()=>{
             var spaces=new string(' ',this.indent*4);
             ordered[0]=(ordered[0].Column,"(CASE WHEN ("+matchedRows+":="+matchedRows+"+1) IS NULL THEN NULL ELSE "+ordered[0].Value+" END)");
-            this.body[start]=spaces+Text(ordered);
+            this.body[start]=spaces+this.Separate(Text(ordered)).Text;
             this.body.Insert(start+1,spaces+"SET "+rowCount+"="+matchedRows+";");
             this.body.Insert(start,spaces+"SET "+matchedRows+"=0;");
         });
 
+        Action Staged()=>this.Staged(update.Schema,update.Table,[new("Update",update.Columns,[..update.Values.Select((value,index)=>this.Stored(value,this.Expression(value),this.ColumnType(update.Schema,update.Table,update.Columns[index])))],
+            " FROM "+this.Relation(update.Schema,update.Table)+" AS q"+where)]);
         string Text(List<(string Column,string Value)> assignments){
             var list=" SET "+string.Join(",",assignments.Select(static item=>item.Column+"="+item.Value));
             return "UPDATE "+this.Relation(update.Schema,update.Table)+(this.ReadsRow(list+where,"q")?" AS q":"")+list+where+";";
         }
     }
     // MySQL は、一意の制約と外部キーを1行ごとに確かめる。途中だけぶつかる更新は、SQL Server では通るのに、エラーになる。
-    private void RefuseCollidingKeys(NativeProcedureUpdate update){
+    private bool CollidesKeys(NativeProcedureUpdate update){
+        var result=false;
         var table=this.TableDefinition(update.Schema,update.Table);
         for(var index=0;index<update.Columns.Length;index++){
             var column=update.Columns[index];
             if(update.Values[index] is not (NativeConstantExpression or NativeParameterExpression)&&this.source.IsUnique(update.Schema,update.Table,column)){
-                throw new NotSupportedException("一意の列を行ごとに違う値へ変える UPDATE は、途中でぶつかると MySQL ではエラーになるため書けません。 "+update.Table+"."+column);
+                result=update.Schema.Length!=0?true:throw new NotSupportedException("一意の列を行ごとに違う値へ変える UPDATE は、途中でぶつかると MySQL ではエラーになるため書けません。 "+update.Table+"."+column);
             }
             if(table?.ForeignKeys.Any(key=>key.ReferencedSchema==update.Schema&&key.ReferencedTable==update.Table&&key.Columns.Any(pair=>pair.Column==column||pair.ReferencedColumn==column))==true){
                 this.RefuseSelfReference(update.Schema,update.Table);
             }
         }
+        return result;
     }
     /// <summary>列へ入れる値。型の変換と違い、長すぎる文字は切らずに、実行したときのエラーにする。後ろの空白だけは切れる。</summary>
     private string Stored(NativeExpression expression,string text,SqlTypeDescriptor type){
