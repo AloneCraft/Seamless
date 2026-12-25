@@ -80,7 +80,7 @@ internal sealed class CrossProductCSharp:IDisposable{
                         .Invoke(null,BindingFlags.DoNotWrapExceptions,null,arguments,null);
                 case "SuppressRowCountNotification" or "Complete" or "CompleteWrite" or "RecordIdentity" or "RestoreOnRollback":return null;
                 case "get_WorkScope":return this.Scope;
-                case "get_ReturnStatus":return 0;
+                case "get_ReturnStatus" or "get_TransactionCount":return 0;
                 case "get_TransactionState":return (short)0;
                 default:throw new NotSupportedException(method.Name);
             }

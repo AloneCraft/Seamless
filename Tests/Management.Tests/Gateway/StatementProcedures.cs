@@ -217,15 +217,10 @@ public sealed class StatementProcedures(ITestOutputHelper output){
                 }
                 [Procedure]public static int NextNumbers(this global::{{ns}}.dbo.IReader q,IProcedureExecution sql,int kind){
                     sql.SuppressRowCountNotification();
-                    string Text(string name){
-                        object value=name switch{
-                            "Numbers"=>sql.NextValue<int>("dbo",name),"Rounds"=>sql.NextValue<byte>("dbo",name),"Backward"=>sql.NextValue<decimal>("dbo",name),_=>sql.NextValue<long>("dbo",name)
-                        };
-                        return value+" "+value.GetType().Name;
-                    }
+                    string Text<T>(string name) where T:struct{return sql.NextValue<T>("dbo",name)+" "+typeof(T).Name;}
                     void Log(string text)=>sql.Insert("dbo","Log",["Note"],[text]);
                     if(kind is 0 or 4){
-                        for(var left=kind==0?3:100;left>0;left--){Log(Text("Numbers"));}
+                        for(var left=kind==0?3:100;left>0;left--){Log(Text<int>("Numbers"));}
                     }
                     if(kind==1){
                         sql.BeginTransaction();
@@ -234,7 +229,7 @@ public sealed class StatementProcedures(ITestOutputHelper output){
                         Log(sql.NextValue<int>("DBO","numbers").ToString()!);
                     }
                     if(kind==2){
-                        for(var left=5;left>0;left--){Log(Text("Rounds")+" "+Text("Backward")+" "+Text("Keys"));}
+                        for(var left=5;left>0;left--){Log(Text<byte>("Rounds")+" "+Text<decimal>("Backward")+" "+Text<long>("Keys"));}
                     }
                     if(kind==3){
                         sql.DeleteWhere<global::{{ns}}.Tables.dbo.Numbered>("dbo","Numbered",row=>true);
@@ -254,8 +249,8 @@ public sealed class StatementProcedures(ITestOutputHelper output){
                     sql.Insert("dbo","Log",["Note"],["最初"]);
                     var first=sql.ScopeIdentity;
                     string[] columns=["No","Id","NextId","Name","Quantity"];
-                    if(kind==0){sql.Insert("dbo","Incoming",columns,[[90,1,1,"番号の列なし",1]]);}
-                    if(kind==1){sql.Insert("dbo","Incoming",columns,[]);}
+                    if(kind==0){sql.Insert("dbo","Incoming",columns,[(90,1,1,"番号の列なし",1)]);}
+                    if(kind==1){sql.Insert("dbo","Incoming",columns,Array.Empty<(int,int,int,string,int)>());}
                     if(kind==2){sql.Insert("dbo","Stock",["Id","Name","Quantity"],[(90,"トリガーが番号を付ける",1)]);}
                     if(kind==3){
                         using(sql.EnterTry()){
@@ -266,9 +261,9 @@ public sealed class StatementProcedures(ITestOutputHelper output){
                         }
                     }
                     if(kind==4){sql.UpdateWhere<global::{{ns}}.Tables.dbo.Incoming>("dbo","Incoming",row=>true,("Quantity",row=>2));}
-                    if(kind==5){sql.Insert("dbo","Log",["Note"],[]);}
+                    if(kind==5){sql.Insert("dbo","Log",["Note"],Array.Empty<string>());}
                     if(kind==6){sql.Merge<global::{{ns}}.Tables.dbo.Incoming>("dbo","Incoming").Using(q.Stock,(row,item)=>row.Id==item.Id).WhenMatched().Delete().Execute();}
-                    if(kind==7){sql.Merge<global::{{ns}}.Tables.dbo.Incoming>("dbo","Incoming").Using(q.Stock,(row,item)=>row.Id==item.Id).WhenNotMatched().Insert(columns,item=>[item.Id,item.Id,item.Id,item.Name,1]).Execute();}
+                    if(kind==7){sql.Merge<global::{{ns}}.Tables.dbo.Incoming>("dbo","Incoming").Using(q.Stock,(row,item)=>row.Id==item.Id).WhenNotMatched().Insert(columns,item=>(item.Id,item.Id,item.Id,item.Name,1)).Execute();}
                     if(kind==8){sql.Execute("dbo","AddIncoming");}
                     string Text(decimal? value)=>value is null?"NULL":((int)(value.Value-first!.Value)).ToString();
                     var state=Text(sql.ScopeIdentity)+" "+Text(sql.LastIdentity);
