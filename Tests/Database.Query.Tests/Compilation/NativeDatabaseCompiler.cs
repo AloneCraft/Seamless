@@ -273,6 +273,64 @@ public sealed class NativeDatabaseCompiler{
         }
     }
 
+    /// <summary>途中で名前を付けた文字を比べる式。名前の指す式と、もう片方の式の両方の列から、比べ方を決める。</summary>
+    [Fact]public void GenerateSqlReadsNamedTextOnce(){
+        var source=WithRows(["""
+            public IEnumerable<City> Joined=>Enumerable.Select(q.Customers.Where(x=>string.CompareOrdinal(x.Name is {} v?"0"+v:null,"0A")==0),x=>new City(x.Name));
+            public IEnumerable<City> Reversed=>Enumerable.Select(q.Customers.Where(x=>string.CompareOrdinal("0A",x.Name is {} v?"0"+v:null)==0),x=>new City(x.Name));
+            public IEnumerable<City> Twice=>Enumerable.Select(q.Customers.Where(x=>x.Name is {} v&&string.CompareOrdinal(v+v,v+"A")==0),x=>new City(x.Name));
+            """]);
+        var result=new global::Seamless.Database.Compilation.NativeDatabaseCompiler().Analyze(NativeCompilationSnapshot.Create("rows",[new("Rows.cs",source)]),"Shop.Catalog");
+        Assert.Empty(result.Diagnostics);
+        foreach(var vendor in new[]{SqlVendor.MySql,SqlVendor.PostgreSql,SqlVendor.Oracle}){Assert.Empty(new VendorSqlGenerator().Generate(result.Database,vendor).Diagnostics);}
+        var mysql=new VendorSqlGenerator().Generate(result.Database,SqlVendor.MySql).Queries.ToDictionary(static query=>query.Name,static query=>query.Sql);
+        Assert.Equal("SELECT `Name` AS `Value` FROM `Customers` WHERE (CONCAT(_utf8mb4'0',`Name`) COLLATE utf8mb4_0900_bin = _utf8mb4'0A')",mysql["Joined"]);
+    }
+    // 文字の式でまとめる問い合わせ。Ordinal は、後ろの空白も区別する。
+    private static readonly (string Name,string Body,string Sql)[] textKeys=[
+        ("Column","Enumerable.Select(q.Customers.GroupBy(x=>SqlCollation.Get(\"Ordinal\").GroupKey(x.Name)),g=>{var f=Enumerable.First(g);return new Counted(f.Name,Enumerable.Count(g));})",
+            "SELECT ([Name] COLLATE Latin1_General_100_BIN2) AS [Name],COUNT(*) AS [Count] FROM [dbo].[Customers] GROUP BY ([Name] COLLATE Latin1_General_100_BIN2),DATALENGTH([Name])"),
+        ("Joined","Enumerable.Select(q.Customers.GroupBy(x=>SqlCollation.Get(\"Ordinal\").GroupKey(x.Name+\"!\")),g=>{var f=Enumerable.First(g);return new Counted(f.Name+\"!\",Enumerable.Count(g));})",
+            "SELECT (CONCAT([Name],N'!') COLLATE Latin1_General_100_BIN2) AS [Name],COUNT(*) AS [Count] FROM [dbo].[Customers] GROUP BY (CONCAT([Name],N'!') COLLATE Latin1_General_100_BIN2),DATALENGTH(CONCAT([Name],N'!'))"),
+        ("Chosen","Enumerable.Select(q.Customers.GroupBy(x=>SqlCollation.Get(\"Ordinal\").GroupKey(x.Id>2?\"a\":\"b\")),g=>{var f=Enumerable.First(g);return new Counted(f.Id>2?\"a\":\"b\",Enumerable.Count(g));})",
+            "SELECT ((CASE WHEN ([Id] > 2) THEN N'a' ELSE N'b' END) COLLATE Latin1_General_100_BIN2) AS [Name],COUNT(*) AS [Count] FROM [dbo].[Customers] GROUP BY ((CASE WHEN ([Id] > 2) THEN N'a' ELSE N'b' END) COLLATE Latin1_General_100_BIN2),DATALENGTH((CASE WHEN ([Id] > 2) THEN N'a' ELSE N'b' END))"),
+        ("Inside","Enumerable.Select(q.Customers.GroupBy(x=>SqlCollation.Get(\"Latin1_General_100_CI_AS\").GroupKey(x.Name)),g=>{var f=Enumerable.First(g);return new Counted(f.Name+\"!\",Enumerable.Count(g));})",
+            "SELECT CONCAT(([Name] COLLATE Latin1_General_100_CI_AS),N'!') AS [Name],COUNT(*) AS [Count] FROM [dbo].[Customers] GROUP BY ([Name] COLLATE Latin1_General_100_CI_AS)"),
+        ("Linguistic","Enumerable.Select(q.Customers.GroupBy(x=>SqlCollation.Get(\"Latin1_General_100_CI_AS\").GroupKey(x.Name+\"!\")),g=>{var f=Enumerable.First(g);return new Counted(f.Name+\"!\",Enumerable.Count(g));})",
+            "SELECT (CONCAT([Name],N'!') COLLATE Latin1_General_100_CI_AS) AS [Name],COUNT(*) AS [Count] FROM [dbo].[Customers] GROUP BY (CONCAT([Name],N'!') COLLATE Latin1_General_100_CI_AS)"),
+        ("Paired","Enumerable.Select(q.Customers.JoinPairs(q.Orders,l=>SqlCollation.Get(\"Ordinal\").GroupKey(l.Name),r=>SqlCollation.Get(\"Ordinal\").GroupKey(r.Name)),x=>new Counted(x.Item1.Name,x.Item2.Id))",
+            "SELECT t1.[Name],t2.[Id] AS [Count] FROM [dbo].[Customers] AS t1 INNER JOIN [dbo].[Orders] AS t2 ON ((t1.[Name] COLLATE Latin1_General_100_BIN2) = (t2.[Name] COLLATE Latin1_General_100_BIN2) AND DATALENGTH((t1.[Name] COLLATE Latin1_General_100_BIN2))=DATALENGTH((t2.[Name] COLLATE Latin1_General_100_BIN2)))")
+    ];
+    /// <summary>文字の式でまとめた問い合わせを、どの製品へも書ける。書いたキーと、選ぶ値の書き方がそろう。</summary>
+    [Fact]public void GenerateSqlGroupsByTextExpressions(){
+        var source=WithRows(textKeys.Select(static item=>$"public IEnumerable<Counted> {item.Name}=>{item.Body};"));
+        var result=new global::Seamless.Database.Compilation.NativeDatabaseCompiler().Analyze(NativeCompilationSnapshot.Create("rows",[new("Rows.cs",source)]),"Shop.Catalog");
+        Assert.Empty(result.Diagnostics);
+        foreach(var vendor in Enum.GetValues<SqlVendor>()){
+            var written=new VendorSqlGenerator().Generate(result.Database,vendor);
+            Assert.Empty(written.Diagnostics);
+            Assert.All(written.Queries,static query=>Assert.DoesNotContain("COLLATE Ordinal",query.Sql));
+            if(vendor==SqlVendor.SqlServer){
+                var different=textKeys.Select(item=>(item.Name,item.Sql,Actual:written.Queries.Single(query=>query.Name==item.Name).Sql)).Where(static item=>item.Sql!=item.Actual);
+                Assert.True(!different.Any(),string.Join("\n",different));
+            }
+        }
+    }
+
+    /// <summary>まとめた中の、文字の重複を除いた数。SQL Server の DISTINCT は後ろの空白の違いを無視するので、Ordinal では断る。</summary>
+    [Fact]public void GenerateSqlCountsDistinctText(){
+        const string body="Enumerable.Select(q.Customers.GroupBy(x=>x.Id),g=>{var f=Enumerable.First(g);return new Number(AggregateFunctions.Count(Enumerable.Distinct(Enumerable.Select(g,y=>SqlCollation.Get(\"collation\").GroupKey(y.Name+\"!\")))));})";
+        var source=WithRows(new[]{"Ordinal","Latin1_General_100_CI_AS"}.Select(static name=>$"public IEnumerable<Number> {name}Count=>{body.Replace("collation",name,StringComparison.Ordinal)};"));
+        var result=new global::Seamless.Database.Compilation.NativeDatabaseCompiler().Analyze(NativeCompilationSnapshot.Create("rows",[new("Rows.cs",source)]),"Shop.Catalog");
+        Assert.Empty(result.Diagnostics);
+        foreach(var vendor in new[]{SqlVendor.MySql,SqlVendor.PostgreSql,SqlVendor.Oracle}){Assert.Empty(new VendorSqlGenerator().Generate(result.Database,vendor).Diagnostics);}
+        var server=new VendorSqlGenerator().Generate(result.Database,SqlVendor.SqlServer);
+        Assert.Contains("COUNT(DISTINCT (CONCAT([Name],N'!') COLLATE Latin1_General_100_CI_AS))",Assert.Single(server.Queries).Sql);
+        var refused=Assert.Single(server.Diagnostics);
+        Assert.Equal("OrdinalCount",refused.ObjectName);
+        Assert.Contains("後ろの空白",refused.Message);
+    }
+
     /// <summary>重なりを除くかは、SQL 用の関数の名前ではなく、戻り値の型で決まること。</summary>
     [Theory,InlineData("IEnumerable"),InlineData("Seamless.Collections.ISet")]
     public void GenerateSqlFollowsTheReturnTypeOfRowFunctions(string rows){

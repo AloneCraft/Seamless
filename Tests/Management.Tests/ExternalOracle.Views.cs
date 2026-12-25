@@ -282,11 +282,6 @@ public sealed partial class ExternalOracle{
 
     // 答えが変わりうることを知らせるビュー。
     private static readonly (string Name,string Code)[] noted=[("CASES","ORACLE_TEXT_CASE"),("PLACES","ORACLE_TEXT_LENGTH"),("ORDERED","ORACLE_VIEW_ORDER")];
-    // もう一度は書き出せないビュー。どれも、文字の式でまとめる形。共通の読み取り(NativeDatabaseCompiler.GroupKey)が、列か、比べ方の同じ列だけの式しか受け付けない。
-    private static readonly (string Name,string Reason)[] staying=[
-        ("GROUPED_MONTHS","NATIVE_GROUP"),("GROUPED_BOTH","NATIVE_GROUP"),("GROUPED_MONTH_CUSTOMER","NATIVE_GROUP"),("GROUPED_ID_BOTH","NATIVE_GROUP"),("GROUPED_JOIN_MONTH","NATIVE_GROUP"),
-        ("GROUPED_JOIN_BOTH","NATIVE_GROUP"),("GROUPED_CASE","NATIVE_GROUP"),("USED_MONTHS","NATIVE_GROUP"),("EMPTY_GROUPED","GroupKey"),
-    ];
     /// <summary>実物のビューと、取り込んで C# にしたビューと、それをもう一度 Oracle へ書き出したビューが、同じ行を返す。</summary>
     [ExternalOracleFact]public Task ImportedTextViewsGiveTheAnswersOfOracle()=>this.CompareViews(textViews,refusedViews[..(refusedViews.Length/2)]);
     [ExternalOracleFact]public Task ImportedNumberViewsGiveTheAnswersOfOracle()=>this.CompareViews(numberViews,refusedViews[(refusedViews.Length/2)..]);
@@ -427,15 +422,7 @@ public sealed partial class ExternalOracle{
 #pragma warning disable SDB010
             var failures=new List<ExportFailure>();
             vendor.Exporter.Prepare(exported,request,this.database,failures,default);
-            foreach(var view in this.views){
-                var reason=staying.FirstOrDefault(item=>item.Name==view).Reason;
-                var failure=failures.FirstOrDefault(failure=>failure.Object=="dbo."+view);
-                if(reason is null?failure is not null:failure?.Reason.Contains(reason,StringComparison.Ordinal)!=true){problems.Add("書き出し "+view+": "+(failure?.Reason??"書き出せました。"));}
-            }
-            request=request with{ExcludedViews=[..failures.Select(static failure=>failure.Object).OfType<string>().Distinct()]};
-            failures.Clear();
-            vendor.Exporter.Prepare(exported,request,this.database,failures,default);
-            if(failures.Count!=0){return(0,[..problems,..failures.Select(static failure=>"外した後の書き出し "+failure.Object+": "+failure.Reason)]);}
+            if(failures.Count!=0){return(0,[..failures.Select(static failure=>"書き出し "+failure.Object+": "+failure.Reason)]);}
             await vendor.Exporter.ExportAsync(this.database,exported,request,null,null,default);
 #pragma warning restore SDB010
             var written=this.views.Where(view=>!request.ExcludedViews.Contains("dbo."+view)).ToArray();
