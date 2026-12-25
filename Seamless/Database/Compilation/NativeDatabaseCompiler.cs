@@ -478,7 +478,8 @@ public sealed partial class NativeDatabaseCompiler{
 
     internal static CSharpCompilation BuildCompilation(NativeCompilationSnapshot snapshot,CancellationToken cancellationToken,out ImmutableArray<Diagnostic>generatorDiagnostics){
         ArgumentNullException.ThrowIfNull(snapshot);
-        var parse=new CSharpParseOptions(LanguageVersion.CSharp14,preprocessorSymbols:snapshot.Defines);
+        // 利用者の問い合わせに FLinq が作る差し替えのコードも、元の組み立てと同じく許す。
+        var parse=new CSharpParseOptions(LanguageVersion.CSharp14,preprocessorSymbols:snapshot.Defines).WithFeatures([new("InterceptorsNamespaces","Intercept"),new("InterceptorsPreviewNamespaces","Intercept")]);
         var trees=snapshot.Sources.Select(s=>CSharpSyntaxTree.ParseText(s.Content,parse,s.Path,cancellationToken:cancellationToken)).ToArray();
         var compilation=CSharpCompilation.Create("SeamlessAnalysis_"+snapshot.Fingerprint,trees,snapshot.ReferenceImages.Select(i=>MetadataReference.CreateFromImage(i)),new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary,checkOverflow:snapshot.CheckOverflow,nullableContextOptions:NullableContextOptions.Enable,optimizationLevel:OptimizationLevel.Release,deterministic:true));
         GeneratorDriver driver=CSharpGeneratorDriver.Create([

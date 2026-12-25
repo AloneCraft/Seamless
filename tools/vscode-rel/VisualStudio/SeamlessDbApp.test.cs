@@ -36,6 +36,11 @@ internal static class SeamlessDbAppTests{
             Check(!SeamlessDbAppBridge.IsSolutionFolder(root),"ソリューションのないフォルダーを受け入れました。");
             File.WriteAllText(Path.Combine(root,"Shop.slnx"),"");
             Check(SeamlessDbAppBridge.IsSolutionFolder(root),"4プロジェクト構成を見分けられません。");
+            var outer=Path.GetDirectoryName(root);
+            var projects=new[]{"Schema","Server","Client","Migration"}.Select(role=>Path.Combine(root,"Shop."+role,"Shop."+role+".csproj")).ToArray();
+            Check(SeamlessDbAppBridge.InnerSolution(outer,projects)==Path.Combine(root,"Shop.slnx"),"新規作成が作る外側から、内側のソリューションを見つけられません。");
+            Check(SeamlessDbAppBridge.InnerSolution(root,projects)==null&&SeamlessDbAppBridge.InnerSolution(outer,projects.Concat(new[]{Path.Combine(outer,"Other","Other.csproj")}))==null&&
+                SeamlessDbAppBridge.InnerSolution(outer,projects.Take(3))==null,"利用者が組んだソリューションを、開き直す対象にしました。");
             var empty=Path.Combine(root,"empty","Import2");
             Directory.CreateDirectory(empty);
             File.WriteAllText(Path.Combine(empty,"Import2.slnx"),"<Solution />");

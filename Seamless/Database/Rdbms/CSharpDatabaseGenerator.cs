@@ -369,7 +369,7 @@ public static partial class CSharpDatabaseGenerator {
                     if(expression?.CanApply(columns,check:false)==true){
                         if(!SqlServerImportedDefaults.CanApply(column)){
                             yield return new(CompatibilityObjectKind.Column,schema.Name,table.Name,column.Name,"SQL_DEFAULT_WRITE_PATH",
-                                $"既定値 {column.DefaultConstraintName??column.Name} は SQL Server へ書き戻せます。SeamlessDB の C# 挿入で列を省略したときの適用は未対応です。",[]);
+                                $"既定値 {column.DefaultConstraintName??column.Name} は 元と同じ製品の DB へは書き戻せます。SeamlessDB の C# 挿入で列を省略したときの適用は未対応です。",[]);
                         }
                         continue;
                     }
@@ -381,7 +381,7 @@ public static partial class CSharpDatabaseGenerator {
                     if(expression?.CanApply(columns,check:true)==true){
                         if(!check.IsDisabled&&!SqlServerImportedTableChecks.CanApply(expression,table.Columns)){
                             yield return new(CompatibilityObjectKind.Constraint,schema.Name,check.Name,null,"SQL_CHECK_WRITE_PATH",
-                                $"{table.Name} の CHECK は SQL Server へ書き戻せます。SeamlessDB の C# 挿入・更新での検証は未対応です。",[]);
+                                $"{table.Name} の CHECK は 元と同じ製品の DB へは書き戻せます。SeamlessDB の C# 挿入・更新での検証は未対応です。",[]);
                         }
                         continue;
                     }

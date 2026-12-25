@@ -16,6 +16,16 @@ using Seamless.Security;
 namespace Seamless.Database.Gateway.Tests;
 
 public sealed class GatewayGenerationStoreTests{
+    [Fact]
+    public async Task APortInUseIsNamedAndTheServerCanStartAfterItIsFree(){
+        using var first=new NativeQueryServer(new DatabaseRegistry(),0);
+        first.Start();
+        using var second=new NativeQueryServer(new DatabaseRegistry(),first.Port);
+        Assert.Contains($"{first.Port}",Assert.Throws<IOException>(second.Start).Message);
+        await first.StopAsync();
+        second.Start();
+        await second.StopAsync();
+    }
     [Theory,Trait("Category","Integration")]
     [InlineData(false)]
     [InlineData(true)]
