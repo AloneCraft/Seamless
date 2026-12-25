@@ -72,11 +72,12 @@ public sealed class DatabaseAccessPolicyAnalyzer:DiagnosticAnalyzer{
         return source is not null&&inspection.ExportsHandle(source);
     }
 
-    // FROM の無い問い合わせや結合した行の条件・射影でも、副問い合わせで同じ取引の表を読む。
+    // FROM の無い問い合わせや結合した行の条件・射影・グループと結合のキーでも、副問い合わせで同じ取引の表を読む。
     // 製品の行処理へ直接つながる列挙と、ビュー・表を返す関数の本体がそのまま返す列挙だけを許す。
     // 途中の列挙を変数や別の API へ渡す場合は通常どおり検査する。
     private static bool IsSqlQueryStep(Microsoft.CodeAnalysis.Compilation compilation,IInvocationOperation call,IArgumentOperation argument,ISymbol container){
-        if(argument.Parameter?.Type.TypeKind!=TypeKind.Delegate||call.TargetMethod.Name is not ("Where" or "Select" or "SelectMany")){return false;}
+        if(argument.Parameter?.Type.TypeKind!=TypeKind.Delegate||call.TargetMethod.Name is not ("Where" or "Select" or "SelectMany" or "GroupBy"
+            or "Join" or "JoinPairs" or "LeftJoin" or "LeftJoinPairs" or "LeftJoinPairsWithPrimaryKey" or "GroupJoin")){return false;}
         while(IsQueryOperator(compilation,call)){
             IOperation value=call;
             while(value.Parent is IConversionOperation or IParenthesizedOperation||
@@ -95,8 +96,8 @@ public sealed class DatabaseAccessPolicyAnalyzer:DiagnosticAnalyzer{
             if(consumer.TargetMethod.ContainingAssembly.Name=="Database"){return IsBuiltInDatabaseInput(compilation,consumer.TargetMethod,parameter);}
             // つないだ行と結合した行は、1つ目も2つ目も同じ場所で読む。
             if(parameter.Ordinal!=0&&parameter.Name is not ("second" or "inner")||!IsQueryOperator(compilation,consumer)){return false;}
-            // EXISTS はその場で読み終え、列挙を外へ渡さない。
-            if(consumer.TargetMethod.Name=="Any"){return true;}
+            // EXISTS と集約はその場で読み終え、列挙を外へ渡さない。
+            if(consumer.TargetMethod.Name is "Any" or "Count" or "LongCount" or "Max" or "Min" or "Sum" or "Average"&&!MayDeferRows(consumer.Type)){return true;}
             call=consumer;
         }
         return false;

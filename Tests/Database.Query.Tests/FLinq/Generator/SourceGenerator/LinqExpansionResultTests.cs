@@ -110,6 +110,12 @@ public sealed class LinqExpansionResultTests{
     [InlineData("static int F(string[] names){static int Count<T>(T[] from){return from.Where(v=>v!=null).Count();}return Count(names)+names.Where(v=>v!=\"a\").Count();}")]
     public void LocalFunctionsRunTheirQueriesWhenCalled(string members)=>AssertSameResult("F(names)",members);
 
+    // 引数を省略した呼び出しも、既定値を書いた呼び出しと同じように展開する。
+    [Theory]
+    [InlineData("static int F(string[] names)=>Lines(\"a,b\").Length;static string[] Lines(string columns,string order=\"x\")=>columns.Split(',').Select(name=>name+order).ToArray();")]
+    [InlineData("static string F(string[] names)=>string.Join(\"|\",Lines(\"a,b\"));static string[] Lines(string columns,string? order=null,int length=1,bool upper=false)=>columns.Split(',').Select(name=>name+order+length+upper).ToArray();")]
+    public void OmittedArgumentsUseTheirDefaultValues(string members)=>AssertSameResult("F(names)",members);
+
     private static void AssertSameResult(string query,string members="",bool expanded=true){
         var source=Declarations+$$"""
             [global::Seamless.FLinq.LinqIntercept(true)]

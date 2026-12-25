@@ -189,19 +189,21 @@ public sealed class OracleImports(ITestOutputHelper output){
         Assert.Equal(["CHILD_C(C>PARENT.C)NO_ACTION","CHILD_PARENT(B>PARENT.B,A>PARENT.A)CASCADE","CHILD_UP(UP>CHILD.ID)SET_NULL!"],tables["CHILD"].ForeignKeys.Select(static key=>key.Name
             +"("+string.Join(",",key.Columns.Select(pair=>pair.Column+">"+key.ReferencedTable+"."+pair.ReferencedColumn))+")"+key.DeleteAction+(key.IsDisabled?"!":"")).Order(StringComparer.Ordinal));
         Assert.Empty(tables["ORPHAN"].ForeignKeys);
+        Assert.Equal(new CheckConstraintCatalog("CHILD_POSITIVE","([C]>(0))",false),Assert.Single(tables["CHILD"].CheckConstraints) with{Expression=null});
 
         // 知らせ
         Assert.Equal(["BRIEF","CASE","Case","COMPUTED","BAD_TYPES"],Issues("TABLE").Order(StringComparer.Ordinal).OrderBy(static name=>name switch{"BRIEF"=>0,"CASE"=>1,"Case"=>2,"COMPUTED"=>3,_=>4}));
         var bad=catalog.ImportIssues.Single(static issue=>issue is{Code:"ORACLE_TABLE",Name:"BAD_TYPES"}).Difference;
         foreach(var column in "ABCDEFG"){Assert.Contains("列 "+column+" (",bad,StringComparison.Ordinal);}
         Assert.Equal(["WORD"],catalog.ImportIssues.Where(static issue=>issue.Code=="ORACLE_DEFAULT").Select(static issue=>issue.Column));
-        Assert.Equal(["CHILD_NOTE","CHILD_POSITIVE","ORPHAN_COMPUTED","PARENT_NOTE"],Issues("CONSTRAINT").Order(StringComparer.Ordinal));
+        Assert.Equal(["CHILD_NOTE","ORPHAN_COMPUTED","PARENT_NOTE"],Issues("CONSTRAINT").Order(StringComparer.Ordinal));
         Assert.Equal(["PARENT_BITS","PARENT_EXPRESSION","PARENT_UPPER"],Issues("INDEX").Order(StringComparer.Ordinal));
         Assert.Equal(["CHILD_C"],Issues("DEFERRABLE"));
         Assert.Equal(["PARTED"],Issues("PARTITIONS"));
         Assert.Equal(["DEFAULTS"],Issues("INVISIBLE"));
         Assert.Equal(["MARKED"],Issues("EMPTY"));
-        Assert.Equal(["F","FIRES","NUMBERS","OTHER","P"],Issues("OBJECT").Order(StringComparer.Ordinal));
+        Assert.Equal(["FIRES","NUMBERS","OTHER"],Issues("OBJECT").Order(StringComparer.Ordinal));
+        Assert.Equal(["F:ScalarFunction","P:StoredProcedure"],catalog.Schemas[0].Routines.Select(static routine=>routine.Name+":"+routine.Kind).Order(StringComparer.Ordinal));
         Assert.Equal(["V"],catalog.Schemas[0].Views.Select(static view=>view.Name));
         Assert.DoesNotContain(catalog.ImportIssues,static issue=>issue.Code=="ORACLE_VISIBLE");
 

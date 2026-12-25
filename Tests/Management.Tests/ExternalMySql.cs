@@ -274,6 +274,7 @@ public sealed class ExternalMySqlDefinitions(ITestOutputHelper output){
         ("queries","SELECT c.id,(SELECT COUNT(*) FROM orders o WHERE o.customer=c.id) n,(SELECT MAX(total) FROM orders o WHERE o.customer=c.id) m,EXISTS(SELECT 1 FROM orders o WHERE o.customer=c.id AND o.qty>2) e,c.id IN(SELECT customer FROM orders WHERE customer IS NOT NULL) i FROM customers c WHERE NOT EXISTS(SELECT 1 FROM orders o WHERE o.customer=c.id AND o.qty=1)"),
         ("distincts","SELECT DISTINCT city,parent IS NULL p FROM customers"),
         ("constants","SELECT 1 a,'x''y\\\\z' b,1.50 c,1e2 d,NULL e,TRUE f,DATE'2024-01-02' g,TIMESTAMP'2024-01-02 03:04:05' h,'' i,-(-1) j,1+1 k,'日本😀' l,X'4D' m,CEIL(PI()*100) n"),
+        ("member_names","SELECT s FROM grouped"),
         ("on_views","SELECT n.customer,n.k+1 s,g.city FROM grouped n LEFT JOIN having_groups g ON g.n=n.n"),
         ("star","SELECT * FROM customers"),
         ("calls","SELECT id,add_tax(total) a,kind(qty) b,orders_of(customer) c,name_of(customer) d,divide(id,qty) e,total_of(customer) f,quoted() g,add_tax(add_tax(qty)) h,divide(NULL,qty) i FROM orders WHERE qty<>0 AND id<>4"),
@@ -332,7 +333,6 @@ public sealed class ExternalMySqlDefinitions(ITestOutputHelper output){
         ("bad_call_having","SELECT city FROM customers GROUP BY city HAVING orders_of(MIN(id))>0","表を読む関数"),
         ("bad_call_outer","SELECT c.id,o.id o FROM customers c LEFT JOIN orders o ON o.customer=c.id AND orders_of(c.id)>1","表を読む関数"),
         ("bad_call_right","SELECT c.id,o.id o FROM customers c RIGHT JOIN orders o ON o.customer=c.id AND orders_of(o.id)>1","表を読む関数"),
-        ("bad_misnamed","SELECT s FROM grouped","名前が重なる"),
     ];
     private static readonly string[] functions=[
         "CREATE FUNCTION add_tax(price decimal(9,2)) RETURNS decimal(9,2) DETERMINISTIC RETURN ROUND(price*1.1,2)",
@@ -727,9 +727,8 @@ public sealed class ExternalMySqlDefinitions(ITestOutputHelper output){
         private static string Kind(MySqlException error)=>(error.Number,error.SqlState) switch{
             (1062,_)=>"同じ値",(1451 or 1452 or 3819,_)=>"制約",(1048,_)=>"NULL",(1406 or 1265,_)=>"長すぎる",(1365,_)=>"0で割る",(3636,_)=>"再帰の上限",(1264 or 1690 or 1441 or 3020,_)=>"範囲の外",(1172 or 1339,_) or (_,"45000")=>"利用者",_=>error.Number+" "+error.Message
         };
-        // 関数の中のエラーは、番号が 50000 になり、文に理由が付く。
-        internal static string Failure(int number,string message)=>number==50000&&message.StartsWith("Generated routine execution failed: ",StringComparison.Ordinal)&&(
-            message.Contains("overflow",StringComparison.Ordinal)||message.Contains("un-representable DateTime",StringComparison.Ordinal)?"範囲の外":message.Contains("divide by zero",StringComparison.Ordinal)?"0で割る":null) is{} reason||number==50000&&message.StartsWith("Data too long",StringComparison.Ordinal)&&(reason="長すぎる") is not null?"エラー "+reason:Kind(number) is var kind&&int.TryParse(kind,out _)||number>=50000?$"エラー {kind} {message}":"エラー "+kind;
+        internal static string Failure(int number,string message)=>number==50000&&message.StartsWith("Data too long",StringComparison.Ordinal)?"エラー 長すぎる"
+            :Kind(number) is var kind&&int.TryParse(kind,out _)||number>=50000?$"エラー {kind} {message}":"エラー "+kind;
         /// <summary>T-SQL を流し、結果の表を順に返す。失敗したら、エラーの種類と文を返す。</summary>
         internal string Run(string sql){
             try{

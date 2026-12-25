@@ -23,8 +23,8 @@ public static class SqlCompare{
     /// <summary>取り込んだ CHECK の文字列を比較する。照合を再現できない文字は診断する。</summary>
     public static int? CompareCheckText(string? left,string? right,SqlCollation collation,bool upperLeft,bool upperRight){
         if(left is null||right is null){return null;}
-        // SQL Server と CLR の言語依存の Unicode 比較では、同一視する文字が異なる。
-        if((!collation.IsBinary||upperLeft||upperRight)&&(!IsPrintableAscii(left)||!IsPrintableAscii(right))){
+        // SQL Server と CLR の言語依存の Unicode 比較では、同一視する文字が異なる。MySQL の照合順序に合わせた物(_NOPAD)は、ビューと同じ比べ方で足りる。
+        if((!collation.IsBinary&&!collation.SeparatesQuotes||upperLeft||upperRight)&&(!IsPrintableAscii(left)||!IsPrintableAscii(right))){
             throw new NotSupportedException($"{collation.Name} の文字列 CHECK は ASCII 表示文字以外の照合に未対応です。");
         }
         if(upperLeft){left=StringFunctions.Upper(left,collation);}

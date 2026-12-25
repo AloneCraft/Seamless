@@ -525,6 +525,12 @@ internal sealed partial class SqlBinder{
                 parameters.AddRange(sql.Parameters.Select(static parameter=>parameter.Value));
                 break;
             case UserDataTypeReference user:
+                if(this.catalog.AliasType(user,out var ambiguous) is{BaseType:var original}){
+                    using var text=new StringReader(SqlServer.SqlServerSchemaScript.TypeText(original));
+                    if(new TSql180Parser(true).ParseScalarDataType(text,out var errors) is not{} written||errors.Count!=0){throw Unsupported(reference,"SQLT080",user.Name.BaseIdentifier.Value);}
+                    return this.DataType(written,defaultLength);
+                }
+                if(ambiguous){throw Unsupported(reference,"SQLT080",$"{user.Name.BaseIdentifier.Value} (同じ名前の型が2つ以上あり、スキーマの名前が書いてないため、どれか分かりません)");}
                 name=user.Name.BaseIdentifier.Value.ToLowerInvariant();
                 if(name=="sysname"&&user.Name.Identifiers.Count==1){return SqlTypeRules.NVarChar(128,catalog.DatabaseCollation);}
                 break;

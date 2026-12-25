@@ -124,7 +124,7 @@ internal sealed partial class PostgreSqlWriter(NativeTypeSource source):SqlWrite
         _=>value
     };
     private SqlTypeDescriptor ParameterType(NativeParameter parameter){
-        if((parameter.SqlServerType??SqlRoutineSignatures.ScalarSqlType(parameter.ClrType)) is{} declared){return NativeTypeSource.Parse(declared);}
+        if(NativeTypeSource.Declared(parameter) is{} declared){return declared;}
         return parameter.ClrType switch{
             "System.String"=>SqlTypeRules.NVarChar(-1,null),
             "System.Decimal"=>throw new NotSupportedException("引数の桁が分かりません。 "+parameter.Name),

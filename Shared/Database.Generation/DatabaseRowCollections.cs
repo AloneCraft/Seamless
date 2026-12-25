@@ -54,10 +54,9 @@ internal static class DatabaseRowCollections{
             type.GetProperties(members).Any(static property=>property.GetIndexParameters().Length==0&&property.GetMethod?.IsPublic==true);
     }
 
-    // .NET の型(数値・文字列・日時・組・キーと値の対・コレクション)と、SQL の1つの値(固定長の文字列・XML を含む)を表す型。
+    // .NET の型(数値・文字列・日時・組・キーと値の対・コレクション)と、SQL の1つの値(XML を含む)を表す型。
     // 組の要素の名前は実行時に残らず、Item1 のような名前になるので、名前付きの列にならない。
     private static bool IsValue(string space,string name)=>space=="System"||space.StartsWith("System.",StringComparison.Ordinal)||
         space is "Microsoft.SqlServer.Types" or "Seamless.Database.SqlServer.Types"||
-        space=="Seamless.Collections"&&name=="FixedText`1"||
         space=="Seamless.Database"&&name is "SqlXmlValue" or "SqlXmlContent`1" or "SqlXmlDocument`1";
 }

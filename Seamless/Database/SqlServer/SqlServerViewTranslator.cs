@@ -127,7 +127,6 @@ public sealed class SqlServerViewTranslator:IViewTranslator{
             relation.Columns.Select(column=>new CatalogColumn(column.Name,column.CSharpName,Type(column.Type),column.Type.IsNullable){
                 IsTypedSqlServerValue=column.Type.RuntimeType is{} type&&Functions.SqlServerUdtBinary.IsUdt(type)
                     ||relation.IsView&&Functions.SqlServerUdtBinary.ClrType(column.Type.SqlTypeName) is not null,
-                IsFixedText=column.Type.TextBufferType is not null,
                 IsXmlValue=column.Type.RuntimeType==typeof(SqlXmlValue),
                 IsIdentity=column.IsIdentity,
                 IsComputed=column.IsComputed

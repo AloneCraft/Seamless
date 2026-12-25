@@ -14,6 +14,8 @@ public sealed record ViewTranslation(string Schema,string Name,string? RowType,s
 internal sealed record ViewShape(string Schema,string Name,string TypeName,string RowType,string RowTypeSource,IReadOnlyList<ViewColumn> Columns);
 /// <summary>束縛済みのビューから、行の型と読み取りの入口の C# を書く。どの製品の SQL から訳したビューでも同じ。</summary>
 internal sealed class ViewWriter(TranslationCatalog catalog){
+    /// <summary>行の型(record struct)が持つメンバーと重なるため、列の名前に使えない名前。</summary>
+    internal static IReadOnlyList<string> RowMembers{get;}=["Equals","GetHashCode","ToString","PrintMembers","Deconstruct",SqlColumnDeclarations.Field];
     /// <param name="columnNames">ビューの列の名前。空の名前は、呼び出す側が先に断る。</param>
     internal ViewShape Shape(string schema,string name,BoundQuery bound,IReadOnlyList<string> columnNames,bool useClrResultTypes){
         var items=bound.Items;
@@ -21,17 +23,20 @@ internal sealed class ViewWriter(TranslationCatalog catalog){
         var schemaName=catalog.SchemaIdentifier(schema);
         var typeName=CSharpNames.Identifier(name);
         var rowType=$"global::{catalog.RootNamespace}.Views.{schemaName}.{typeName}";
-        if(catalog.Find(schema,name) is{IsView:true} known){
+        // ほかの定義は、目録の列の名前でこのビューの行を読む。行の型にも同じ名前を付ける。
+        var known=catalog.Find(schema,name) is{IsView:true} relation?relation:null;
+        if(known is not null){
             typeName=known.Access[(known.Access.LastIndexOf('.')+1)..];
             rowType=known.RowType;
         }
         var names=new CSharpNameScope();
         names.Reserve(typeName);
-        names.Reserve(SqlColumnDeclarations.Field);
+        foreach(var member in RowMembers){names.Reserve(member);}
+        var declared=known?.Columns.ToDictionary(static column=>column.Name,static column=>column.CSharpName,StringComparer.OrdinalIgnoreCase);
         var columns=new List<ViewColumn>();
         for(var index=0;index<items.Count;index++){
             var columnName=columnNames[index];
-            var unique=names.Get(columnName);
+            var unique=declared?.GetValueOrDefault(columnName)??names.Get(columnName);
             var type=items[index].Expression.Type;
             if(SqlTypeRules.IsNull(type)){
                 type=SqlTypeRules.Int;

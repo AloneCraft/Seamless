@@ -72,6 +72,8 @@ public sealed partial class ExternalOracle{
         ("shown_moments","SELECT id,TO_CHAR(made,'YYYYMMDDHH24MISS') a,TO_CHAR(id) b,TO_CHAR(name) c FROM customers"),
         // 比較
         ("like_words","SELECT id FROM customers WHERE name LIKE '%a%' OR req LIKE 'a%' OR name LIKE '%[1]' OR req LIKE '%\\_%' ESCAPE '\\'"),
+        ("like_whole","SELECT id,CASE WHEN '😀'||req LIKE '__' THEN 1 ELSE 0 END a,CASE WHEN '😀'||name LIKE '%\\__\\_%' ESCAPE '\\' THEN 1 ELSE 0 END b,CASE WHEN '😀'||req LIKE '%___' THEN 1 ELSE 0 END c,CASE WHEN req||'😀' LIKE city||'__' THEN 1 ELSE 0 END d FROM customers"),
+        ("like_halves","SELECT id FROM customers WHERE nat LIKE '_b'"),
         ("like_marks","SELECT id,CASE WHEN req LIKE '%[x]' THEN 1 ELSE 0 END a,CASE WHEN req LIKE '!%!_%' ESCAPE '!' THEN 1 END b,CASE WHEN req NOT LIKE '_' THEN 1 END c,CASE WHEN name LIKE '' THEN 1 ELSE 2 END d FROM customers"),
         ("like_variable","SELECT a.id,b.id b FROM customers a,customers b WHERE a.name LIKE b.name||'%'"),
         ("char_compared","SELECT id,CASE code WHEN 'ab' THEN 'one' WHEN 'z' THEN 'two' ELSE 'other' END a FROM customers WHERE code='ab' OR code IN('z','AB') OR code<>'ab'"),
@@ -223,6 +225,7 @@ public sealed partial class ExternalOracle{
         // ビューを読むビュー
         ("over_views","SELECT g.customer,g.st+1 a,p.req FROM grouped g LEFT JOIN plain p ON p.id=g.customer"),
         ("over_left","SELECT c.id,g.n,NVL(g.n,0) a,u.a b,u.s FROM customers c LEFT JOIN grouped g ON g.customer=c.id LEFT JOIN (SELECT id,a,'k' s FROM used_blank WHERE id>3) u ON u.id=c.id"),
+        ("member_names","SELECT c FROM rounded"),
         ("over_rounded","SELECT d+1 a,h*2 b FROM rounded WHERE b IS NOT NULL"),
     ];
     // 同じにならないので、理由を付けて断るビュー。
@@ -268,8 +271,7 @@ public sealed partial class ExternalOracle{
         ("bad_minus_all","SELECT id FROM orders MINUS ALL SELECT id FROM customers","MINUS ALL"),
         ("bad_cast_number","SELECT CAST(id AS VARCHAR2(5)) a FROM orders","エラー"),
         ("bad_cast_bytes","SELECT CAST(name AS VARCHAR2(5)) a FROM customers","バイト"),
-        ("bad_misnamed","SELECT c FROM rounded","名前が重なる"),
-        ("bad_full_join","SELECT c.id,o.id o FROM customers c FULL OUTER JOIN orders o ON o.customer=c.id","FullOuter"),
+        ("bad_full_join","SELECT c.id,o.id o FROM customers c FULL OUTER JOIN orders o ON o.customer=c.id","FULL JOIN"),
         ("bad_set_in_query","SELECT id FROM customers WHERE name IN(SELECT city FROM customers UNION SELECT 'bob' FROM dual)","集合演算"),
         ("bad_moment_cast","SELECT CAST(taken AS TIMESTAMP(0)) a FROM orders","TIMESTAMP への CAST"),
         ("bad_hours","SELECT TRUNC((taken-TRUNC(taken))*1440) a FROM orders","計算の誤差"),
@@ -281,7 +283,7 @@ public sealed partial class ExternalOracle{
     ];
 
     // 答えが変わりうることを知らせるビュー。
-    private static readonly (string Name,string Code)[] noted=[("CASES","ORACLE_TEXT_CASE"),("PLACES","ORACLE_TEXT_LENGTH"),("ORDERED","ORACLE_VIEW_ORDER")];
+    private static readonly (string Name,string Code)[] noted=[("CASES","ORACLE_TEXT_CASE"),("PLACES","ORACLE_TEXT_LENGTH"),("LIKE_HALVES","ORACLE_LIKE_LETTER"),("ORDERED","ORACLE_VIEW_ORDER")];
     /// <summary>実物のビューと、取り込んで C# にしたビューと、それをもう一度 Oracle へ書き出したビューが、同じ行を返す。</summary>
     [ExternalOracleFact]public Task ImportedTextViewsGiveTheAnswersOfOracle()=>this.CompareViews(textViews,refusedViews[..(refusedViews.Length/2)]);
     [ExternalOracleFact]public Task ImportedNumberViewsGiveTheAnswersOfOracle()=>this.CompareViews(numberViews,refusedViews[(refusedViews.Length/2)..]);
@@ -349,7 +351,7 @@ public sealed partial class ExternalOracle{
                 throw;
             }
         }
-        private async Task Run(string sql){
+        internal async Task Run(string sql){
             await using var command=new OracleCommand(sql,this.connection);
             await command.ExecuteNonQueryAsync();
         }
@@ -363,6 +365,63 @@ public sealed partial class ExternalOracle{
                 while(await reader.ReadAsync()){rows.Add(string.Join("|",Enumerable.Range(0,reader.FieldCount).Select(index=>Imported.Text(reader.IsDBNull(index)?null:reader.GetDataTypeName(index).StartsWith("Binary",StringComparison.Ordinal)||reader.GetProviderSpecificValue(index) is not Oracle.ManagedDataAccess.Types.OracleDecimal number?reader.GetValue(index):number.Value))));}
                 return Imported.Table(Enumerable.Range(0,reader.FieldCount).Select(reader.GetName),rows);
             }catch(OracleException error){return "エラー "+error.Message.Split('\n')[0];}
+        }
+        /// <summary>手続きを呼ぶ。返した行、結果を受け取る引数、出力した文を、順に返す。</summary>
+        internal async Task<string> CallAsync(string procedure,string written,string? schema=null){
+            var types=new Dictionary<int,string>();
+            await using(var asked=new OracleCommand("SELECT position,data_type FROM all_arguments WHERE owner=:owner AND object_name=:name AND package_name IS NULL AND data_level=0 AND data_type IS NOT NULL",this.connection){BindByName=true}){
+                asked.Parameters.Add("owner",schema??this.Name);
+                asked.Parameters.Add("name",procedure.ToUpperInvariant());
+                await using var reader=await asked.ExecuteReaderAsync();
+                while(await reader.ReadAsync()){types.Add((int)reader.GetDecimal(0),reader.GetString(1));}
+            }
+            await using var command=new OracleCommand{Connection=this.connection,BindByName=true};
+            var (declared,given,after)=(new List<string>(),new List<string>(),new List<string>());
+            foreach(var (text,index) in Arguments(written).Select(static (text,index)=>(text,index+1))){
+                if(text=="cursor"){
+                    // 書き出した手続きは、行を、受け取る引数なしで返す。
+                    if(schema is not null){continue;}
+                    given.Add(":r"+index);
+                    command.Parameters.Add("r"+index,OracleDbType.RefCursor,System.Data.ParameterDirection.Output);
+                }else if(text.StartsWith('@')){
+                    var type=types[index];
+                    declared.Add($"v{index} {(type is "VARCHAR2" or "NVARCHAR2"?type+(type=="VARCHAR2"?"(4000)":"(2000)"):type=="BINARY_INTEGER"?"PLS_INTEGER":type)}{(text.Length==1?"":":="+text[1..])};");
+                    given.Add("v"+index);
+                    after.Add($":o{index}:=v{index};");
+                    command.Parameters.Add(new OracleParameter("o"+index,type switch{"VARCHAR2" or "NVARCHAR2"=>OracleDbType.Varchar2,"DATE"=>OracleDbType.Date,['T','I','M','E','S','T','A','M','P',..]=>OracleDbType.TimeStamp,_=>OracleDbType.Decimal},System.Data.ParameterDirection.Output){Size=4000});
+                }else{given.Add(text);}
+            }
+            await this.Run("BEGIN DBMS_OUTPUT.DISABLE; DBMS_OUTPUT.ENABLE; END;");
+            command.CommandText=$"DECLARE {string.Concat(declared)} BEGIN {(schema is null?"":$"\"{schema}\".")}{procedure}({string.Join(",",given)}); {string.Concat(after)} END;";
+            var results=new List<string>();
+            try{await command.ExecuteNonQueryAsync();}catch(OracleException error){
+                // 書き出した手続きのエラーは、元の番号を文の中に持つ。
+                return error.Number==20998&&global::System.Text.RegularExpressions.Regex.Match(error.Message,@"Number (\d+), State \d+: ([^\n]*)") is{Success:true} original?Meaning(int.Parse(original.Groups[1].Value,CultureInfo.InvariantCulture),original.Groups[2].Value):Meaning(error.Number,error.Message);
+            }
+            foreach(var cursor in command.Parameters.Cast<OracleParameter>().Where(static parameter=>parameter.OracleDbType==OracleDbType.RefCursor).Select(static parameter=>(Oracle.ManagedDataAccess.Types.OracleRefCursor)parameter.Value).Concat(command.ImplicitRefCursors??[])){
+                await using var reader=cursor.GetDataReader();
+                var rows=new List<string>();
+                while(await reader.ReadAsync()){rows.Add(string.Join("|",Enumerable.Range(0,reader.FieldCount).Select(index=>Imported.Text(reader.IsDBNull(index)?null:reader.GetDataTypeName(index)=="Decimal"?reader.GetDecimal(index):reader.GetValue(index)))));}
+                results.Add(string.Join(",",Enumerable.Range(0,reader.FieldCount).Select(reader.GetName))+"\n"+string.Join("\n",rows));
+            }
+            foreach(var parameter in command.Parameters.Cast<OracleParameter>().Where(static parameter=>parameter.OracleDbType!=OracleDbType.RefCursor)){
+                results.Add(Imported.Text(parameter.Value switch{
+                    Oracle.ManagedDataAccess.Types.OracleDecimal{IsNull:false} number=>number.Value,
+                    Oracle.ManagedDataAccess.Types.OracleString{IsNull:false} text=>text.Value,
+                    Oracle.ManagedDataAccess.Types.OracleTimeStamp{IsNull:false} moment=>moment.Value,
+                    Oracle.ManagedDataAccess.Types.OracleDate{IsNull:false} day=>day.Value,
+                    _=>null
+                }));
+            }
+            await using var spoken=new OracleCommand("BEGIN DBMS_OUTPUT.GET_LINE(:line,:status); END;",this.connection){BindByName=true};
+            var line=spoken.Parameters.Add(new OracleParameter("line",OracleDbType.Varchar2,System.Data.ParameterDirection.Output){Size=4000});
+            var status=spoken.Parameters.Add(new OracleParameter("status",OracleDbType.Int32,System.Data.ParameterDirection.Output));
+            while(true){
+                await spoken.ExecuteNonQueryAsync();
+                if(status.Value.ToString()!="0"){break;}
+                results.Add(line.Value.ToString()!);
+            }
+            return string.Join("\n----\n",results);
         }
         public async ValueTask DisposeAsync(){
             if(this.created){await this.Run("DROP USER \""+this.Name+"\" CASCADE");}
@@ -413,7 +472,7 @@ public sealed partial class ExternalOracle{
             }catch(Exception error) when(error is SqlQueryException or SqlFunctionException){return "エラー "+error.Message;}
         }
         /// <summary>取り込んだ C# を、実物の Oracle へもう一度書き出す。書いたビューの答えを、元のビューの答えと比べる。</summary>
-        internal async Task<(int Compared,string[] Problems)> GoesOutAgain(){
+        internal async Task<(int Compared,string[] Problems)> GoesOutAgain(Func<string,Task>? compare=null){
             await using var target=new Server();
             var exported=SeamlessCatalogReader.Read(this.database.GetType());
             var request=new DatabaseExportOptions(vendor.Resolve(Server.Request,new Credentials()).ConnectionString,target.Name);
@@ -430,6 +489,7 @@ public sealed partial class ExternalOracle{
                 var (expected,actual)=(await this.origin.RunAsync($"SELECT * FROM \"{view}\""),await this.origin.RunAsync($"SELECT * FROM \"{target.Name}_dbo\".\"{view}\""));
                 if(expected!=actual){problems.Add($"もう一度書き出した {view}\n  元   {expected.Replace("\n"," / ",StringComparison.Ordinal)}\n  結果 {actual.Replace("\n"," / ",StringComparison.Ordinal)}\n");}
             }
+            if(compare is not null){await compare(target.Name+"_dbo");}
             return(written.Length,[..problems]);
         }
         internal static string Table(IEnumerable<string> names,IEnumerable<string> rows)=>string.Join(",",names)+"\n"+string.Join("\n",rows.Order(StringComparer.Ordinal));

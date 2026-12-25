@@ -273,7 +273,7 @@ internal sealed partial class QueryBinder{
                     frame.Execution.Scope.ThrowIfUnavailable();
                     if(value is null&&!native.IsNullable){throw new SqlQueryException("Generated routine returned NULL for a non-nullable result.",515);}
                     return SqlValues.ConvertTo(value,outputType,true);
-                }catch(SqlQueryException){throw;}catch(OperationCanceledException){throw;}catch(OverflowException){throw new SqlQueryException("Arithmetic overflow in generated routine argument or result.",8115);}catch(FormatException){throw new SqlQueryException("Conversion failed in generated routine argument or result.",245);}catch(Exception exception){throw new SqlQueryException("Generated routine execution failed: "+exception.Message,50000);}
+                }catch(SqlQueryException){throw;}catch(OperationCanceledException){throw;}catch(Exception exception){throw SqlQueryException.FromCalculation(exception)??new SqlQueryException("Generated routine execution failed: "+exception.Message,50000);}
             });
         }
         if(routine.Definition is null){throw new SqlQueryException("SQL routine definition is unavailable: "+name,40515);}

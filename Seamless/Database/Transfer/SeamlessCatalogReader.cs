@@ -93,16 +93,29 @@ public static class SeamlessCatalogReader{
                     type=type with{Collation=columnCollation.Name};
                 }
                 var calculated=stored is not null&&!stored.Contains(property.Name)&&property.SetMethod is null;
+                var rounded=new List<SqlServerConstraintExpression>();
                 var computed=calculated&&(formulas??=ReadFormulas(PublishedSqlObjects.ReadSource(containerType)))
                     .Properties.TryGetValue((rowType.FullName!,property.Name),out var formula)
-                    ?TranslateFormula(formula,properties,stored!,containerType,formulas.AnsiWidths):null;
-                if(calculated&&computed is null){
+                    ?TranslateFormula(formula,properties,stored!,containerType,formulas.AnsiWidths,rounded):null;
+                SqlTypeDescriptor? TypeOf(string column)=>ColumnType(column,properties);
+                if(computed is not null&&rounded.Count>0){
+                    // SQL は途中の答えの小数の桁を削るが、この getter は削らない。同じ値にならないので、書き出さない。
+                    blocked=true;
+                    var scale=SqlTypeRules.Shape(SqlComputedTypes.Of(rounded[0],TypeOf)!).Scale;
+                    issues.Add(new(CompatibilityObjectKind.Column,schema,name,columnName,"UNSUPPORTED_COMPUTED_GETTER",
+                        $"計算プロパティ '{columnName}' の計算 {rounded[0].ToSql()} の答えの小数は {SqlComputedTypes.ExactScale(rounded[0],TypeOf)} 桁になりえますが、SQL では小数 {scale} 桁に丸められ、値が変わります。",
+                        [new("ExcludeTable","この表を書き出しから外す。"),new("RoundInGetter",$"丸めてよければ、getter のその計算を Math.Round(…,{scale},MidpointRounding.AwayFromZero) で囲む。")]));
+                    if(type is{Kind:DatabaseTypeKind.Decimal,RuntimeType:null}&&declared is null or{Precision:<0}){
+                        type=type with{SqlTypeName="decimal",Precision=38,Scale=(byte)Math.Min(28,SqlComputedTypes.ExactScale(computed,TypeOf)),MaximumLength=null};
+                    }
+                    computed=null;
+                }else if(calculated&&computed is null){
                     blocked=true;
                     issues.Add(new(CompatibilityObjectKind.Column,schema,name,columnName,"UNSUPPORTED_COMPUTED_GETTER",
                         $"計算プロパティ '{columnName}' の getter を SQL の式に変換できません。",
                         [new("ExcludeTable","この表を書き出しから外す。")]));
                 }
-                if(computed is not null&&FormulaType(computed,properties) is{} formulaType){
+                if(computed is not null&&SqlComputedTypes.Of(computed,TypeOf) is{} formulaType){
                     // C# の decimal と string は、桁と長さを持たない。宣言に無ければ、計算式から決める。
                     if(type is{Kind:DatabaseTypeKind.Decimal,RuntimeType:null}&&declared is null or{Precision:<0}&&SqlTypeRules.IsDecimal(formulaType)){
                         var (precision,scale)=SqlTypeRules.Shape(formulaType);
@@ -270,7 +283,7 @@ public static class SeamlessCatalogReader{
     }
 
     private static SqlServerConstraintExpression? TranslateFormula(ExpressionSyntax syntax,PropertyInfo[] properties,IReadOnlySet<string> stored,Type containerType,
-        IReadOnlyDictionary<(string Type,string Method),int?> ansiWidths){
+        IReadOnlyDictionary<(string Type,string Method),int?> ansiWidths,List<SqlServerConstraintExpression> rounded){
         switch(syntax){
             case ParenthesizedExpressionSyntax parentheses:
                 return Translate(parentheses.Expression);
@@ -284,6 +297,11 @@ public static class SeamlessCatalogReader{
                 return new(SqlConstraintOperation.Int32,Integer:integer);
             case LiteralExpressionSyntax literal when literal.Token.Value is decimal number&&number>=0:
                 return new(SqlConstraintOperation.Number,Literal:number.ToString(global::System.Globalization.CultureInfo.InvariantCulture));
+            case MemberAccessExpressionSyntax{Name.Identifier.ValueText:"Value",Expression:PostfixUnaryExpressionSyntax{Operand:InvocationExpressionSyntax fitted} present}
+                when present.IsKind(SyntaxKind.SuppressNullableWarningExpression)&&Rounding(fitted) is{} value:
+                return value;
+            case InvocationExpressionSyntax call when Rounding(call) is{} value:
+                return value;
             case InvocationExpressionSyntax call when JsonFormula(call) is{} json:
                 return json;
             case InvocationExpressionSyntax call when Equivalent(call.Expression,"global::Seamless.Database.SqlServer.Functions.ConversionFunctions.TryIsoDateTime2")
@@ -318,7 +336,7 @@ public static class SeamlessCatalogReader{
                 &&numeric.Keyword.Kind() is SyntaxKind.ByteKeyword or SyntaxKind.ShortKeyword or SyntaxKind.IntKeyword or SyntaxKind.LongKeyword or SyntaxKind.DecimalKeyword:
                 return Translate(input.Expression) is{} nullable
                     &&Translate(fallback.Expression) is{} replacement&&replacement.TryExactDecimal(out _)
-                    ?new(SqlConstraintOperation.ReplaceNull,nullable,replacement):null;
+                    ?Calculated(new(SqlConstraintOperation.ReplaceNull,nullable,replacement)):null;
             case BinaryExpressionSyntax binary:
                 if(binary.IsKind(SyntaxKind.CoalesceExpression)&&TextFormula(binary) is{} text){return text;}
                 var operation=binary.Kind() switch{
@@ -328,12 +346,31 @@ public static class SeamlessCatalogReader{
                     _=>(SqlConstraintOperation?)null
                 };
                 return operation is{} supported&&Translate(binary.Left) is{} left
-                    &&Translate(binary.Right) is{} right?new(supported,left,right):null;
+                    &&Translate(binary.Right) is{} right?Calculated(new(supported,left,right)):null;
             default:
                 return HierarchyLevel(syntax);
         }
 
-        SqlServerConstraintExpression? Translate(ExpressionSyntax expression)=>TranslateFormula(expression,properties,stored,containerType,ansiWidths);
+        SqlServerConstraintExpression? Translate(ExpressionSyntax expression)=>TranslateFormula(expression,properties,stored,containerType,ansiWidths,rounded);
+        SqlTypeDescriptor? TypeOf(string column)=>ColumnType(column,properties);
+        // SQL が小数の桁を削る計算を覚えておく。C# の側でも同じ桁に丸めていれば、Rounding が外す。
+        SqlServerConstraintExpression Calculated(SqlServerConstraintExpression value){
+            if(SqlComputedTypes.Rounds(value,TypeOf)){rounded.Add(value);}
+            return value;
+        }
+        // SQL が自分で行う丸めと同じ丸め。SQL の式には書かない。
+        SqlServerConstraintExpression? Rounding(InvocationExpressionSyntax call){
+            var arguments=call.ArgumentList.Arguments;
+            var fits=Equivalent(call.Expression,"global::Seamless.Database.SqlServer.Functions.SqlArithmetic.Fit")&&arguments.Count==3;
+            var rounds=Short(call.Expression) is "Math.Round" or "decimal.Round"&&arguments.Count==3&&Short(arguments[2].Expression)=="MidpointRounding.AwayFromZero";
+            if(!fits&&!rounds||arguments[fits?2:1].Expression is not LiteralExpressionSyntax{Token.Value:int scale}||Translate(arguments[0].Expression) is not{} value
+                ||SqlComputedTypes.Of(value,TypeOf) is not{Name:"decimal" or "money" or "smallmoney"} type||SqlTypeRules.Shape(type).Scale!=scale
+                ||fits&&!(arguments[1].Expression is LiteralExpressionSyntax{Token.Value:int precision}&&precision==SqlTypeRules.Shape(type).Precision)){return null;}
+            rounded.RemoveAll(item=>ReferenceEquals(item,value));
+            return value;
+
+            static string Short(ExpressionSyntax name)=>name.ToString().Replace("global::","",StringComparison.Ordinal).Replace("System.","",StringComparison.Ordinal);
+        }
         static bool Equivalent(ExpressionSyntax expression,string source)=>SyntaxFactory.AreEquivalent(expression,SyntaxFactory.ParseExpression(source));
 
         SqlServerConstraintExpression? JsonFormula(InvocationExpressionSyntax call){
@@ -358,21 +395,8 @@ public static class SeamlessCatalogReader{
             return name is not null&&stored.Contains(name)?properties.SingleOrDefault(property=>property.Name==name):null;
         }
 
-        PropertyInfo? TextProperty(ExpressionSyntax expression){
-            if(StoredProperty(expression) is {PropertyType:{} type} text&&type==typeof(string)){return text;}
-            var target=expression switch{
-                InvocationExpressionSyntax{Expression:MemberAccessExpressionSyntax{Expression:{} input,Name.Identifier.ValueText:"ToString"},
-                    ArgumentList.Arguments.Count:0}=>input,
-                ConditionalAccessExpressionSyntax{Expression:{} input,WhenNotNull:InvocationExpressionSyntax{
-                    Expression:MemberBindingExpressionSyntax{Name.Identifier.ValueText:"ToString"},ArgumentList.Arguments.Count:0}}=>input,
-                _=>null
-            };
-            if(target is null||StoredProperty(target) is not{} property){return null;}
-            var nullable=Nullable.GetUnderlyingType(property.PropertyType);
-            var valueType=nullable??property.PropertyType;
-            return (nullable is not null)==(expression is ConditionalAccessExpressionSyntax)
-                &&valueType.IsGenericType&&valueType.GetGenericTypeDefinition()==typeof(global::Seamless.Collections.FixedText<>)?property:null;
-        }
+        PropertyInfo? TextProperty(ExpressionSyntax expression)=>
+            StoredProperty(expression) is {PropertyType:{} type} text&&type==typeof(string)?text:null;
 
         SqlServerConstraintExpression? TextFormula(BinaryExpressionSyntax expression){
             const string functions="global::Seamless.Database.SqlServer.Functions.";
@@ -450,39 +474,11 @@ public static class SeamlessCatalogReader{
         }
     }
 
-    // 計算式の結果の型。SQL Server の決まりに従う。決められない式は null。
-    private static SqlTypeDescriptor? FormulaType(SqlServerConstraintExpression expression,PropertyInfo[] properties){
-        switch(expression.Operation){
-            case SqlConstraintOperation.Column:
-                var property=properties.Single(item=>DatabaseNames.Of(item)==expression.Column);
-                var declared=SqlColumnDeclarations.Read(property);
-                var type=declared is null?NativeType(property.PropertyType,true):DeclaredType(declared,property.PropertyType,true);
-                return type is null?null:NativeTypeSource.Describe(type,"");
-            case SqlConstraintOperation.Int32:return SqlTypeRules.Int;
-            case SqlConstraintOperation.Number when expression.TryExactDecimal(out var number):return NativeExpressionTypes.Constant(number);
-            case SqlConstraintOperation.String:
-                var length=Math.Max(1,expression.Literal!.Length);
-                return expression.Unicode?SqlTypeRules.NVarChar(length,null):SqlTypeRules.VarChar(length,null);
-            case SqlConstraintOperation.ConvertNVarChar when expression.Integer is>0 and var size0:return SqlTypeRules.NVarChar(size0,null);
-            case SqlConstraintOperation.ReplaceNull:return FormulaType(expression.Left!,properties);
-            case SqlConstraintOperation.Add or SqlConstraintOperation.Subtract or SqlConstraintOperation.Multiply:
-                if(FormulaType(expression.Left!,properties) is not{} left||FormulaType(expression.Right!,properties) is not{} right){return null;}
-                if(SqlTypeRules.IsString(left)&&SqlTypeRules.IsString(right)){
-                    if(expression.Operation!=SqlConstraintOperation.Add||SqlTypeRules.IsUnicode(left)!=SqlTypeRules.IsUnicode(right)){return null;}
-                    var unicode=SqlTypeRules.IsUnicode(left);
-                    var size=left.Length is>0&&right.Length is>0?Math.Min(left.Length.Value+right.Length.Value,unicode?4000:8000):-1;
-                    return unicode?SqlTypeRules.NVarChar(size,null):SqlTypeRules.VarChar(size,null);
-                }
-                if(!SqlTypeRules.IsNumeric(left)||!SqlTypeRules.IsNumeric(right)){return null;}
-                return SqlTypeRules.Arithmetic(Literal(expression.Left!,left,right),Literal(expression.Right!,right,left),
-                    expression.Operation switch{SqlConstraintOperation.Add=>'+',SqlConstraintOperation.Subtract=>'-',_=>'*'});
-            default:return null;
-        }
-
-        // 整数の定数は、decimal との計算では、書いた桁数の decimal になる。
-        static SqlTypeDescriptor Literal(SqlServerConstraintExpression value,SqlTypeDescriptor own,SqlTypeDescriptor other)=>
-            own.Name=="int"&&other.Name=="decimal"&&value.Operation!=SqlConstraintOperation.Column&&value.TryExactDecimal(out var number)
-                ?SqlTypeRules.Decimal(Math.Abs(number).ToString(CultureInfo.InvariantCulture).Length,0):own;
+    private static SqlTypeDescriptor? ColumnType(string name,PropertyInfo[] properties){
+        var property=properties.Single(item=>DatabaseNames.Of(item)==name);
+        var declared=SqlColumnDeclarations.Read(property);
+        var type=declared is null?NativeType(property.PropertyType,true):DeclaredType(declared,property.PropertyType,true);
+        return type is null?null:NativeTypeSource.Describe(type,"");
     }
 
     private static (SecondaryIndexCatalog[],SqlAdditionalIndex[]?) ReadSecondaryIndexes(Type row,string table,
@@ -603,10 +599,6 @@ public static class SeamlessCatalogReader{
         if(type.FullName=="Seamless.Database.SqlServer.Types.Bit"){return new(DatabaseTypeKind.Byte,nullable,SqlTypeName:"bit");}
         if(SqlServer.Functions.SqlServerUdtBinary.SqlName(type) is{} name){
             return new(DatabaseTypeKind.Binary,nullable,name=="hierarchyid"?892:null,SqlTypeName:name,RuntimeType:type);
-        }
-        if(type.IsGenericType&&type.GetGenericTypeDefinition()==typeof(global::Seamless.Collections.FixedText<>)){
-            var capacity=(int)type.GetProperty("Capacity",BindingFlags.Public|BindingFlags.Static)!.GetValue(null)!;
-            return new(DatabaseTypeKind.String,nullable,capacity,SqlTypeName:"nvarchar");
         }
         return Type.GetTypeCode(type) switch{
             TypeCode.Boolean=>new(DatabaseTypeKind.Boolean,nullable,SqlTypeName:"bit"),

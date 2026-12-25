@@ -158,8 +158,7 @@ public sealed class ImportedPrimaryKeyLookupTests{
         public IEnumerable<TRecord> ReadTable<TRecord>(global::Seamless.Database.System.Keys.DatabaseObject key){
             var shape=Assert.IsType<GeneratedRecordShape>(GeneratedRecordShape.TryCreate(typeof(TRecord)));
             if(shape.KeyColumns.Contains("Code")){
-                var code=Activator.CreateInstance(typeof(TRecord).GetProperty("Code")!.PropertyType,["SO1"]);
-                yield return (TRecord)shape.Create(column=>column switch{"Code"=>code,"Part"=>1,_=>9});
+                yield return (TRecord)shape.Create(column=>column switch{"Code"=>"SO1","Part"=>1,_=>9});
                 yield break;
             }
             if(shape.KeyColumns.Contains("Part")){
