@@ -255,10 +255,4 @@ internal static class BoundTree{
             }
         }
     }
-    // 結果が初めから重複を持たない問い合わせか(GROUP BY・集約・DISTINCT、UNION・INTERSECT・EXCEPT)。
-    internal static bool IsSetLike(BoundQuery query)=>query switch{
-        BoundSelect select=>select.GroupBy.Count>0||select.HasAggregates||select.Distinct,
-        BoundSetQuery set=>!set.All,
-        _=>true
-    };
 }

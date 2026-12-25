@@ -59,7 +59,7 @@ public sealed partial class FLinqIncrementalGenerator{
             return null;
         if(!isFunction){
             if((configuration.Optimizations&LinqOptimizations.Rewrite)!=0
-                &&単独クエリの主キー探索を書き出す(query,parameter,model.Compilation,本体,cancellation,out var 探索処理の本体)){
+                &&単独クエリの主キー探索を書き出す(query,parameter,model.Compilation,本体,状態.LogicalStageExpression,cancellation,out var 探索処理の本体)){
                 本体=探索処理の本体;
                 RecordPhysicalChoice("CanonicalPrimaryKeyLookup","Scan one base table with a filter binding all integral primary-key components",
                     "Use the existing primary key lookup in a canonical read-only snapshot; otherwise evaluate the original filter");

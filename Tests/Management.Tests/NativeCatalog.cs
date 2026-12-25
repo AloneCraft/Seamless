@@ -97,6 +97,57 @@ public sealed class NativeCatalog{
         Assert.Equal("minimum",Assert.Single(hidden.Parameters).Name);
     }
 
+    [Fact]
+    public async Task EnumerableRowsAreViewsAndTableFunctionsWhileOtherSequencesStayValues(){
+        using var store=ManagementStore.Initialize(Root(),"admin","TestPassword-123");
+        using var service=new Seamless.Management.Server.ManagementService(store);
+        var user=service.Authenticate(service.Login(new("admin","TestPassword-123")).Token);
+        var definition=NativeWorkflow.Database();
+        definition=definition with{Source=definition.Source with{Files=[..definition.Source.Files,new("queries.cs","""
+            using System.Collections.Generic;
+            namespace Model.Views{public readonly record struct Amount(int Value);}
+            namespace Model{
+                public static class DbQueries{
+                    extension(Db.IReader q){
+                        public IEnumerable<Views.Amount> Amounts=>System.Linq.Enumerable.Select(q.Rows,row=>new Views.Amount(row.Value));
+                        public global::Seamless.Collections.ISet<Views.Amount> UniqueAmounts=>global::Seamless.Linq.Set.Select(q.Rows,row=>new Views.Amount(row.Value));
+                        public IEnumerable<Views.Amount> AmountsFrom(int minimum)=>
+                            System.Linq.Enumerable.Select(System.Linq.Enumerable.Where(q.Rows,row=>row.Value>=minimum),row=>new Views.Amount(row.Value));
+                        public string Text=>"text";
+                        public byte[] Bytes=>new byte[]{1,2};
+                        public IEnumerable<int> Numbers=>new int[]{1,1};
+                        public List<Views.Amount> Listed=>new List<Views.Amount>{new(1),new(1)};
+                        public IEnumerable<int> NumbersFrom(int minimum)=>new int[]{minimum,minimum};
+                    }
+                }
+            }
+            """)]}};
+        NativeWorkflow.Publish(service,user,definition);
+        await service.CommitRowsAsync(user,new("Native",1,Guid.NewGuid(),Enumerable.Range(1,3).Select(id=>
+            new TableRowChange("Rows",TableRowChangeKind.Insert,Values:ManagementJson.Element(new{Id=id,Value=id<3?7:8}))).ToArray()));
+        var database=service.Databases(user).Items.Single(item=>!item.IsSystem);
+        var expected=new Dictionary<string,string>{
+            ["Amounts"]="View",["UniqueAmounts"]="View",["AmountsFrom"]="TableFunction",["Text"]="Property",["Bytes"]="Property",
+            ["Numbers"]="Property",["Listed"]="Property",["NumbersFrom"]="ScalarFunction"
+        };
+        var objects=service.Objects(user,new(database.Id)).Items;
+        var designed=Seamless.Management.DatabaseDesigner.Objects(definition);
+        foreach(var (name,kind) in expected){
+            Assert.Equal((name,kind),(name,Assert.Single(objects,item=>item.Id==name).Kind));
+            // 公開前のソースから読む設計器も、公開した型から読む目録と同じに分ける。
+            Assert.Equal((name,kind),(name,Assert.Single(designed,item=>item.Id==name).Kind));
+        }
+        Assert.Equal("Value",Assert.Single(service.ObjectDetails(user,new(database.Id,ObjectId:"Amounts")).Columns).Name);
+        Assert.Equal(3,(await service.ExecuteObjectAsync(user,new("Native","Amounts",[]))).Rows.Length);
+        Assert.Equal(2,(await service.ExecuteObjectAsync(user,new("Native","UniqueAmounts",[]))).Rows.Length);
+        Assert.Equal(3,(await service.ExecuteObjectAsync(user,new("Native","AmountsFrom",[ManagementJson.Element(7)]))).Rows.Length);
+        var system=(await service.ReadRowsAsync(user,new("Native","System.DatabaseObjects"))).Rows
+            .ToDictionary(row=>row.Values.GetProperty("name").GetString()!,row=>row.Values.GetProperty("returnType").GetString());
+        Assert.StartsWith("IEnumerable<",system["Amounts"]);
+        Assert.StartsWith("IEnumerable<",system["AmountsFrom"]);
+        Assert.StartsWith("ISet<",system["UniqueAmounts"]);
+    }
+
     [Fact]public async Task DatabaseSystemSchemaFiltersPrivilegedMetadata(){
         using var store=ManagementStore.Initialize(Root(),"admin","TestPassword-123");
         using var service=new Seamless.Management.Server.ManagementService(store);

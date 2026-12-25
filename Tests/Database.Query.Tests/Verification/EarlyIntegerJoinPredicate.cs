@@ -93,13 +93,13 @@ public sealed class EarlyIntegerJoinPredicate{
             Assert.True(基準方式.Succeeded);
             Assert.True(候補.Succeeded);
             if(eligible){
-                Assert.Contains("q.Database.dbo.Joined.Where(",基準方式.MemberSource);
+                Assert.Contains("System.Linq.Enumerable.Where(q.Database.dbo.Joined,",基準方式.MemberSource);
                 Assert.Contains("JoinPairs(q.Database.dbo.Dimension.Where(",候補.MemberSource);
                 if(guarded){
                     Assert.Contains("SqlTemporal.CanUseDefaultDateTimeForPredicatePushdown(",候補.MemberSource);
-                    Assert.Contains("q.Database.dbo.Joined.Where(",候補.MemberSource);
+                    Assert.Contains("System.Linq.Enumerable.Where(q.Database.dbo.Joined,",候補.MemberSource);
                 }else{
-                    Assert.DoesNotContain("q.Database.dbo.Joined.Where(",候補.MemberSource);
+                    Assert.DoesNotContain("System.Linq.Enumerable.Where(q.Database.dbo.Joined,",候補.MemberSource);
                 }
             }else{
                 Assert.Equal(基準方式.MemberSource,候補.MemberSource);

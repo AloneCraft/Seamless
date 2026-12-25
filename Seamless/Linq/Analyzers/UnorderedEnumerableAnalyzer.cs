@@ -56,7 +56,8 @@ public sealed class UnorderedEnumerableAnalyzer:DiagnosticAnalyzer {
     private static void AnalyzeInvocation(OperationAnalysisContext context){
         if(!ShouldAnalyze(context)){return;}
         var invocation=(IInvocationOperation)context.Operation;
-        if(IsOrderDependent(invocation.TargetMethod)&&GetSource(invocation) is { } source&&IsUnordered(source)){
+        if(IsOrderDependent(invocation.TargetMethod)&&GetSource(invocation) is { } source&&IsUnordered(source)&&
+            !(IsConcat(invocation.TargetMethod)&&IsReturnedDatabaseRows(invocation,context.ContainingSymbol))){
             context.ReportDiagnostic(Diagnostic.Create(OrderDependentRule,invocation.Syntax.GetLocation(),invocation.TargetMethod.Name));
         }
 
@@ -77,25 +78,58 @@ public sealed class UnorderedEnumerableAnalyzer:DiagnosticAnalyzer {
         if(operation.ReturnedValue is null||!IsUnordered(operation.ReturnedValue)){
             return;
         }
-        var method=context.ContainingSymbol as IMethodSymbol;
-        // Operation callbacks may be reported for the method containing an inline lambda.
-        // Use the innermost return contract, including the receiving parameter for a direct callback.
-        for(var scope=operation.Parent;scope is not null;scope=scope.Parent){
-            if(scope is IAnonymousFunctionOperation lambda){
-                if(lambda.Parent is IDelegateCreationOperation{Parent:IArgumentOperation{Parameter:{} parameter}}&&HasAttribute(parameter)){
-                    return;
-                }
-                method=lambda.Symbol;
-                break;
-            }
-            if(scope is ILocalFunctionOperation local){
-                method=local.Symbol;
-                break;
-            }
-        }
-        if(method is not null&&!HasReturnAttribute(method)&&!IsKnownUnorderedType(method.ReturnType)){
+        var (method,receiver)=FindReturnContract(operation,context.ContainingSymbol);
+        if(receiver is not null&&HasAttribute(receiver)){return;}
+        if(method is not null&&!HasReturnAttribute(method)&&!IsKnownUnorderedType(method.ReturnType)&&!IsDatabaseRowsMember(method)){
             context.ReportDiagnostic(Diagnostic.Create(LostOriginRule,operation.Syntax.GetLocation(),method.Name));
         }
+    }
+
+    // Operation callbacks may be reported for the method containing an inline lambda.
+    // Use the innermost return contract, including the receiving parameter for a direct callback.
+    private static (IMethodSymbol? Method,IParameterSymbol? Receiver) FindReturnContract(IReturnOperation operation,ISymbol containing){
+        for(var scope=operation.Parent;scope is not null;scope=scope.Parent){
+            if(scope is IAnonymousFunctionOperation lambda){
+                return (lambda.Symbol,(lambda.Parent as IDelegateCreationOperation)?.Parent is IArgumentOperation argument?argument.Parameter:null);
+            }
+            if(scope is ILocalFunctionOperation local){return (local.Symbol,null);}
+        }
+        return (containing as IMethodSymbol,null);
+    }
+
+    // 重なりうる行を返す DB のビュー・表を返す関数か。戻り値の IEnumerable<行> は行の集まりで、並び順を約束しない。
+    private static bool IsDatabaseRowsMember(ISymbol member){
+        // 本体の中のラムダとローカル関数は、所属する型がメンバーと同じでも、メンバーではない。
+        if(member is IMethodSymbol{MethodKind:MethodKind.AnonymousFunction or MethodKind.LocalFunction}){return false;}
+        if(member is IMethodSymbol{AssociatedSymbol:IPropertySymbol accessorOwner}){member=accessorOwner;}
+        var type=member switch{IPropertySymbol property=>property.Type,IMethodSymbol method=>method.ReturnType,_=>null};
+        return type is not null&&global::Shared.Database.Generation.DatabaseRowCollections.Read(type) is{AllowsDuplicates:true}&&
+            global::Seamless.FLinq.Generator.MemberBodyInlining.IsDatabaseQueryMember(member);
+    }
+
+    // DB のビュー・表を返す関数が、そのまま返す並びを作っているか。戻り値までの間には、順序に依存しない列の演算の元の列と、Concat の入力だけを許す。
+    // 変数へ入れたもの、述語・射影の中のもの、順序依存演算へ渡すものは含めない。
+    private static bool IsReturnedDatabaseRows(IOperation operation,ISymbol containing){
+        while(operation.Parent is { } parent){
+            switch(parent){
+                case IConversionOperation{IsImplicit:true}:
+                case ICoalesceOperation:
+                    break;
+                case IConditionalOperation conditional when conditional.Condition!=operation:
+                    break;
+                case IArgumentOperation{Parameter:{} parameter,Parent:IInvocationOperation call}
+                    when IsTrustedSequenceOperator(call.TargetMethod)&&IsSequenceType(call.Type)&&
+                        (IsConcat(call.TargetMethod)||parameter.Ordinal==0&&!IsOrderDependent(call.TargetMethod)):
+                    parent=call;
+                    break;
+                case IReturnOperation returned:
+                    return FindReturnContract(returned,containing).Method is { } method&&IsDatabaseRowsMember(method);
+                default:
+                    return false;
+            }
+            operation=parent;
+        }
+        return false;
     }
 
     private static void AnalyzeAssignment(OperationAnalysisContext context){
@@ -125,12 +159,15 @@ public sealed class UnorderedEnumerableAnalyzer:DiagnosticAnalyzer {
             case IFieldReferenceOperation field:
                 return HasAttribute(field.Field);
             case IPropertyReferenceOperation property:
-                return HasAttribute(property.Property);
+                return HasAttribute(property.Property)||IsDatabaseRowsMember(property.Property);
             case ILocalReferenceOperation local:
                 return IsUnorderedLocal(local,visiting??new HashSet<ISymbol>(SymbolEqualityComparer.Default));
             case IInvocationOperation invocation:
-                if(HasReturnAttribute(invocation.TargetMethod)){
+                if(HasReturnAttribute(invocation.TargetMethod)||IsDatabaseRowsMember(invocation.TargetMethod)){
                     return true;
+                }
+                if(IsConcat(invocation.TargetMethod)){
+                    return invocation.Arguments.Any(argument=>IsUnordered(argument.Value,visiting));
                 }
                 if(IsSequenceType(invocation.Type)&&IsTrustedSequenceOperator(invocation.TargetMethod)&&GetSource(invocation) is { } source){
                     return IsUnordered(source,visiting);
@@ -216,6 +253,8 @@ public sealed class UnorderedEnumerableAnalyzer:DiagnosticAnalyzer {
         }
         return name is "Where" or "Select" or "SelectMany"&&HasIndexedDelegate(method);
     }
+
+    private static bool IsConcat(IMethodSymbol method)=>method.Name=="Concat"&&IsTrustedSequenceOperator(method);
 
     private static bool HasIndexedDelegate(IMethodSymbol method){
         foreach(var parameter in method.Parameters){

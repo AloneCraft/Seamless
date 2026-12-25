@@ -5,6 +5,125 @@ using Seamless.Database.Rdbms;
 namespace Seamless.Database.Gateway.Tests;
 
 public sealed class PublishedViewSqlTests{
+    [Fact,Trait("Category","Unit")]
+    public void EnumerableViewOfARegisteredDatabaseKeepsDuplicateRowsInSql(){
+        const string source="""
+            using System.Collections.Generic;
+            using Seamless.Database;
+            namespace Sample{
+                internal static partial class DatabaseGenerator;
+                public sealed partial class Catalog(DatabaseContainerOptions options):DatabaseContainer(options){
+                    public Table<Keys.Rank,Tables.Rank> Ranks=>this.Table<Keys.Rank,Tables.Rank>(row=>new(row.Id));
+                    public void Seed(){
+                        foreach(var (id,score) in new[]{(1,90),(2,90),(3,15),(4,90)}){this.Ranks.Insert(new Tables.Rank(new(id),score));}
+                    }
+                    public int[] Counts()=>[System.Linq.Enumerable.Count(this.Scores),System.Linq.Enumerable.Count(this.UniqueScores)];
+                }
+                namespace Tables{public partial struct Rank{[Key]public partial int Id{get;}public partial int Score{get;}}}
+                namespace Views{public readonly record struct ScoreRow(int Score);}
+                public static class CatalogQueries{
+                    extension(Catalog.IReader q){
+                        public IEnumerable<Views.ScoreRow> Scores=>System.Linq.Enumerable.Select(q.Ranks,row=>new Views.ScoreRow(row.Score));
+                        public Seamless.Collections.ISet<Views.ScoreRow> UniqueScores=>Seamless.Linq.Set.Select(q.Ranks,row=>new Views.ScoreRow(row.Score));
+                        public IEnumerable<int> Numbers=>System.Linq.Enumerable.Select(q.Ranks,row=>row.Score);
+                    }
+                }
+            }
+            """;
+        using var compiled=new global::Seamless.Management.Server.RuntimeCompiler().Compile(new("ranks",[new("schema.cs",source)],[]));
+        Assert.DoesNotContain(compiled.Result.Diagnostics,item=>item.Severity=="Error");
+        var context=new global::Seamless.Management.Server.ManagedLoadContext();
+        try{
+            using var image=new MemoryStream(compiled.AssemblyBytes);
+            var type=context.LoadFromStream(image).GetType("Sample.Catalog",throwOnError:true)!;
+            using var database=Assert.IsAssignableFrom<global::Seamless.Database.DatabaseContainer>(
+                Activator.CreateInstance(type,[global::Seamless.Database.DatabaseContainerOptions.InMemory with{IndexSize=128,PageSize=4096,MemorySize=1<<20,SegmentSize=1<<20}]));
+            using(var write=database.BeginTransaction()){CompiledFixtureCall.Invoke(type.GetMethod("Seed")!,database,[]);write.Commit();}
+            Assert.Equal([4,2],Assert.IsType<int[]>(CompiledFixtureCall.Invoke(type.GetMethod("Counts")!,database,[])));
+            var registry=new DatabaseRegistry();
+            registry.Register("Ranks",new InProcessDatabaseAdapter(database));
+            var engine=new SqlExecutionEngine(registry);
+            using var session=new SessionContext(614,"Ranks");
+            Check("Scores",[15,90,90,90]);
+            Check("UniqueScores",[15,90]);
+            Assert.Equal(208,Assert.Throws<global::Seamless.Database.Query.SqlQueryException>(()=>engine.Execute("SELECT * FROM Numbers",session)).Number);
+
+            void Check(string view,int[] scores){
+                Assert.Equal(scores,engine.Execute("SELECT Score FROM "+view,session).Rows.Select(row=>(int)row[0]!).Order());
+                Assert.Equal(scores.Length,Assert.Single(engine.Execute("SELECT COUNT(*) FROM "+view,session).Rows)[0]);
+                Assert.Equal(2,engine.Execute("SELECT DISTINCT Score FROM "+view,session).Rows.Count());
+            }
+        }finally{context.Unload();}
+    }
+
+    [Fact,Trait("Category","Integration")]
+    public async Task EnumerableViewReturnsTheSameRowCountInCSharpAndSql(){
+        var root=Path.Combine(Environment.GetEnvironmentVariable("SEAMLESS_TEST_DATA_ROOT")!,"enumerable-view-"+Guid.NewGuid().ToString("N"));
+        const string databaseName="enumerable_view";
+        var integer=new DatabaseType(DatabaseTypeKind.Int32,false,SqlTypeName:"int");
+        var ranks=new TableCatalog("Ranks",[new(0,"Id",integer,false),new(1,"Score",integer,false)],new("PK_Ranks",[new("Id",false)]));
+        var catalog=new DatabaseCatalog(databaseName,[new("dbo",[ranks])],"Japanese_CI_AS");
+        var options=GatewayVersionedTransactions.Options() with{ManagedMemoryLimitBytes=192L<<20};
+        using var host=await GatewayDatabaseHost.OpenAsync(Path.Combine(root,"db"),GatewayProcessTermination.Compiler(),options,[catalog]);
+        var publication=host.Transactions.PublishedCatalog().Single(item=>item.Name==databaseName);
+        var database=publication.DatabaseType;
+        var source=$$"""
+            namespace {{database.Namespace}}.Views.dbo{
+                public readonly record struct Scores(int Score);
+                public readonly record struct AllScores(int Score);
+                public readonly record struct UnionAllRows(int Score);
+                public readonly record struct UniqueScores(int Score);
+            }
+            namespace {{database.Namespace}}.Queries{
+                public static class ScoreViews{
+                    extension(global::{{database.FullName}}.Readers.dbo.IReader q){
+                        public System.Collections.Generic.IEnumerable<Views.dbo.Scores> Scores{
+                            [return:Seamless.Linq.UnorderedEnumerable]
+                            get=>System.Linq.Enumerable.Select(q.Ranks,row=>new Views.dbo.Scores(row.Score));
+                        }
+                        public System.Collections.Generic.IEnumerable<Views.dbo.AllScores> AllScores=>System.Linq.Enumerable.Concat(
+                            System.Linq.Enumerable.AsEnumerable(System.Linq.Enumerable.Select(q.Ranks,row=>new Views.dbo.AllScores(row.Score))),
+                            System.Linq.Enumerable.AsEnumerable(System.Linq.Enumerable.Select(q.Ranks,row=>new Views.dbo.AllScores(row.Score))));
+                        public System.Collections.Generic.IEnumerable<Views.dbo.UnionAllRows> UnionAllRows=>
+                            System.Linq.Enumerable.Concat(
+                                System.Linq.Enumerable.Select(q.Database.dbo.Ranks,x1=>new Views.dbo.UnionAllRows(x1.Score)),
+                                System.Linq.Enumerable.Select(q.Database.dbo.Ranks,x2=>new Views.dbo.UnionAllRows(x2.Score)));
+                        public Seamless.Collections.ISet<Views.dbo.UniqueScores> UniqueScores=>
+                            Seamless.Linq.Set.Select(q.Ranks,row=>new Views.dbo.UniqueScores(row.Score));
+                        public System.Collections.Generic.IEnumerable<int> Numbers=>
+                            System.Linq.Enumerable.AsEnumerable(System.Linq.Enumerable.Select(q.Ranks,row=>row.Score));
+                    }
+                }
+            }
+            """;
+        host.Transactions.ApplyAuthorSource(databaseName,publication.Epoch,source,default);
+        host.Transactions.WaitForVersionedCollection();
+        var engine=new SqlExecutionEngine(host.Databases);
+        using var session=new SessionContext(613,databaseName);
+        engine.Execute("INSERT dbo.Ranks VALUES (1,90),(2,90),(3,15),(4,90)",session);
+        var adapter=Assert.IsType<InProcessDatabaseAdapter>(host.Databases.Resolve(databaseName).Adapter);
+        var declaringType=adapter.Database.GetType().Assembly.GetType(database.Namespace+".Queries.ScoreViews",throwOnError:true)!;
+        foreach(var (name,scores) in new[]{("Scores",new[]{15,90,90,90}),("AllScores",new[]{15,15,90,90,90,90,90,90}),("UnionAllRows",new[]{15,15,90,90,90,90,90,90}),("UniqueScores",new[]{15,90})}){
+            var query=adapter.Database.Queries.Single(item=>item.Name=="dbo."+name);
+            Assert.Equal(global::Seamless.Database.System.DatabaseObjectKind.View,query.Kind);
+            var getter=declaringType.GetMethod("get_"+name)!;
+            var column=query.ResultType.GetProperty("Score")!;
+            using(var read=host.Transactions.AcquireRead(session,adapter)){
+                var listed=host.Transactions.ExecuteNativeOperation(session,()=>{
+                    using var receiver=new RoutineReceiverLease(adapter,getter.GetParameters()[0].ParameterType,session.SnapshotTransaction?.Scope,(_,write)=>Assert.False(write));
+                    var rows=Assert.IsAssignableFrom<global::System.Collections.IEnumerable>(getter.Invoke(null,[receiver.Value]));
+                    return rows.Cast<object>().Select(row=>(int)column.GetValue(row)!).Order().ToArray();
+                });
+                Assert.Equal(scores,listed);
+            }
+            Assert.Equal(scores,engine.Execute("SELECT Score FROM dbo."+name,session).Rows.Select(row=>(int)row[0]!).Order());
+            Assert.Equal(scores.Length,Assert.Single(engine.Execute("SELECT COUNT(*) FROM dbo."+name,session).Rows)[0]);
+            Assert.Equal(2,engine.Execute("SELECT DISTINCT Score FROM dbo."+name,session).Rows.Count());
+        }
+        Assert.Equal(global::Seamless.Database.System.DatabaseObjectKind.Property,adapter.Database.Queries.Single(item=>item.Name=="dbo.Numbers").Kind);
+        Assert.Equal(208,Assert.Throws<global::Seamless.Database.Query.SqlQueryException>(()=>engine.Execute("SELECT * FROM dbo.Numbers",session)).Number);
+    }
+
     [Fact,Trait("Category","Integration")]
     public async Task PublicSqlMatchesTheNativeResult(){
         var testRoot=Environment.GetEnvironmentVariable("SEAMLESS_TEST_DATA_ROOT")!;

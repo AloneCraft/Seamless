@@ -167,8 +167,8 @@ public sealed class PostgreSqlViews{
                         var rows=(System.Collections.IEnumerable)CompiledFixtureCall.Bind(getter,wrapTargetExceptions:false).Invoke(null,[schema])!;
                         string[] actual=[..SqlProjection.ReadSqlRows(rows).Cast<object>().Select(Line).Order(StringComparer.Ordinal)];
                         if(!expected.SequenceEqual(actual)){different.Add($"{view.SourceName}\n  元:   {string.Join("\n        ",expected.Except(actual).DefaultIfEmpty("(行の数 "+expected.Length+")"))}\n  変換: {string.Join("\n        ",actual.Except(expected).DefaultIfEmpty("(行の数 "+actual.Length+")"))}");}
-                        // 集合として読むと、同じ行は1つになる。
-                        else if(rows.Cast<object>().Count()!=expected.Distinct().Count()){different.Add($"{view.SourceName}: 集合として読んだ行の数が違う");}
+                        // C# でそのまま数えても、重なった行は減らない。
+                        else if(rows.Cast<object>().Count()!=expected.Length){different.Add($"{view.SourceName}: C# で数えた行の数が違う");}
                     }catch(Exception error) when(error is InvalidOperationException or OverflowException or FormatException){different.Add($"{view.SourceName}: {error}");}
                 }
             }finally{context.Unload();}

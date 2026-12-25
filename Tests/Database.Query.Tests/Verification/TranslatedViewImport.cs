@@ -90,7 +90,10 @@ public sealed class TranslatedViewImport(ITestOutputHelper output){
                 var rows=(System.Collections.IEnumerable)CompiledFixtureCall.Bind(getter,wrapTargetExceptions:false).Invoke(null,[schema])!;
                 var values=global::Seamless.Database.SqlServer.Functions.SqlProjection.ReadSqlRows(rows).Cast<object>();
                 var expected=view.SourceName=="Projected"?new[]{7,7}:new[]{7};
-                Assert.Single(rows.Cast<object>());
+                var collection=view.SourceName=="Projected"?typeof(IEnumerable<>):typeof(global::Seamless.Collections.ISet<>);
+                Assert.Equal(collection,getter.ReturnType.GetGenericTypeDefinition());
+                // 重なりうるビューは、C# でも重なる行を残す。
+                Assert.Equal(expected.Length,rows.Cast<object>().Count());
                 Assert.Equal(expected,values.Select(row=>(int)row.GetType().GetProperty("Value")!.GetValue(row)!).ToArray());
             }
         }finally{context.Unload();}

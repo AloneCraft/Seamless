@@ -1,7 +1,7 @@
 name: Seamless management
 on:
   pull_request:
-    paths: ['Seamless.Management*/**', 'Seamless/FLinq/Generator/**', 'Seamless/Transport/Kestrel/**', 'Seamless/Database/Gateway/**', 'Seamless.Database.Client*/**', 'Tests/Management.Tests/**', 'Tests/Seamless.Database.Gateway.Tests/**', '.github/workflows/management.yml']
+    paths: ['Seamless.Management*/**', 'Seamless/FLinq/Generator/**', 'Seamless/Transport/Kestrel/**', 'Seamless/Database/Gateway/**', 'Seamless.Database.Client*/**', 'Tests/Management.Tests/**', 'Tests/Seamless.Database.Gateway.Tests/**', 'MultiProjectTemplate/**', '.github/workflows/management.yml']
   workflow_dispatch:
 jobs:
   management:
@@ -10,6 +10,18 @@ jobs:
       matrix:
         os: [windows-latest, ubuntu-latest]
         configuration: [Debug, Release]
+        # 1台で全件を流すと時間の上限を超えるので、4つに分ける。
+        # 2つずつが「当てはまる」と「当てはまらない」の組なので、試験を足しても重なりも漏れも出ない。
+        suite: [gateway, gateway-transactions, management, management-gateway]
+        include:
+          - suite: gateway
+            filter: 'FullyQualifiedName~Seamless.Database.Gateway.Tests&FullyQualifiedName!~GatewayVersionedTransactions&FullyQualifiedName!~SqlTransactionSemantics&FullyQualifiedName!~GatewayProcessTermination'
+          - suite: gateway-transactions
+            filter: 'FullyQualifiedName~Seamless.Database.Gateway.Tests&(FullyQualifiedName~GatewayVersionedTransactions|FullyQualifiedName~SqlTransactionSemantics|FullyQualifiedName~GatewayProcessTermination)'
+          - suite: management
+            filter: 'FullyQualifiedName!~Seamless.Database.Gateway.Tests&FullyQualifiedName!~Management.Tests.Gateway&FullyQualifiedName!~Management.Tests.Native'
+          - suite: management-gateway
+            filter: 'FullyQualifiedName!~Seamless.Database.Gateway.Tests&(FullyQualifiedName~Management.Tests.Gateway|FullyQualifiedName~Management.Tests.Native)'
     runs-on: ${{ matrix.os }}
     timeout-minutes: 40
     env:
@@ -20,22 +32,42 @@ jobs:
       - uses: actions/setup-dotnet@v4
         with:
           dotnet-version: 10.0.x
-      - name: Build shared Manager web host
-        run: dotnet build Seamless/Database/Server/Server.csproj -c ${{ matrix.configuration }} --artifacts-path "${{ runner.temp }}/management-artifacts" -p:UseSharedCompilation=false -m:1
+      - name: Build shared Manager web host and tests
+        run: dotnet build Tests/Management.Tests/Management.Tests.csproj -c ${{ matrix.configuration }} --artifacts-path "${{ runner.temp }}/management-artifacts" -p:UseSharedCompilation=false -m:1
+      - name: Pack the product into the local feed
+        # 試験とひな形は、製品のパッケージを Work/VirtualDbFeed から読む。試験と同じ組み立ての DLL を入れる。
+        run: dotnet pack Seamless/Database/Server/Server.csproj -c ${{ matrix.configuration }} --artifacts-path "${{ runner.temp }}/management-artifacts" --no-build -p:Version=0.0.0 -p:BuildProjectReferences=false --output Work/VirtualDbFeed
+      - name: Build the multi-project template
+        if: matrix.suite == 'gateway'
+        # 試験は、ひな形の Debug の出力を起動する。
+        shell: pwsh
+        run: |
+          foreach($project in 'Server','Client'){
+            dotnet build "MultiProjectTemplate/$project" -c Debug -p:UseSharedCompilation=false -m:1
+            if($LASTEXITCODE -ne 0){exit $LASTEXITCODE}
+          }
       - name: Server contracts, TLS, persistence and publication recovery
         shell: pwsh
         run: |
           $env:SEAMLESS_MANAGEMENT_TEST_ROOT=Join-Path $env:RUNNER_TEMP 'management-data'
+          $env:SEAMLESS_TEST_DATA_ROOT=Join-Path $env:RUNNER_TEMP 'gateway-data'
+          $env:SEAMLESS_TEST_CACHE_ROOT=Join-Path $env:RUNNER_TEMP 'gateway-cache'
           $env:SEAMLESS_MANAGEMENT_TEST_LOG=Join-Path $env:RUNNER_TEMP 'management-results'
           $env:SEAMLESS_SOURCE_REPOSITORY=$env:GITHUB_WORKSPACE
+          $env:SEAMLESS_PACKAGE_FEED=Join-Path $env:GITHUB_WORKSPACE 'Work/VirtualDbFeed'
           $env:NUGET_HTTP_CACHE_PATH=Join-Path $env:RUNNER_TEMP 'management-nuget-http'
-          New-Item -ItemType Directory -Force -Path $env:SEAMLESS_MANAGEMENT_TEST_ROOT,$env:SEAMLESS_MANAGEMENT_TEST_LOG,$env:NUGET_HTTP_CACHE_PATH | Out-Null
-          dotnet test Tests/Management.Tests/Management.Tests.csproj -c ${{ matrix.configuration }} --artifacts-path "$env:RUNNER_TEMP/management-artifacts" -p:UseSharedCompilation=false -m:1 --logger 'trx;LogFileName=server.trx' --results-directory $env:SEAMLESS_MANAGEMENT_TEST_LOG -- xUnit.MaxParallelThreads=4
+          $env:DOTNET_HOST_PATH=(Get-Command dotnet).Source
+          # Windows では OS が入れる値。Linux には無いので、校正値の照合に使う CPU の名前を渡す。
+          if($IsLinux){$env:PROCESSOR_IDENTIFIER=((Select-String -LiteralPath /proc/cpuinfo -Pattern '^model name\s*:\s*(.+)$')[0].Matches[0].Groups[1].Value)}
+          New-Item -ItemType Directory -Force -Path $env:SEAMLESS_MANAGEMENT_TEST_ROOT,$env:SEAMLESS_TEST_DATA_ROOT,$env:SEAMLESS_TEST_CACHE_ROOT,$env:SEAMLESS_MANAGEMENT_TEST_LOG,$env:NUGET_HTTP_CACHE_PATH | Out-Null
+          dotnet test Tests/Management.Tests/Management.Tests.csproj -c ${{ matrix.configuration }} --no-build --artifacts-path "$env:RUNNER_TEMP/management-artifacts" --filter '${{ matrix.filter }}' --logger 'trx;LogFileName=server.trx' --results-directory $env:SEAMLESS_MANAGEMENT_TEST_LOG -- xUnit.MaxParallelThreads=4
           if($LASTEXITCODE -ne 0){exit $LASTEXITCODE}
+          [xml]$report=Get-Content -LiteralPath (Join-Path $env:SEAMLESS_MANAGEMENT_TEST_LOG 'server.trx')
+          if([int]$report.TestRun.ResultSummary.Counters.passed -eq 0){throw 'No management tests passed.'}
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: management-${{ matrix.os }}-${{ matrix.configuration }}
+          name: management-${{ matrix.os }}-${{ matrix.configuration }}-${{ matrix.suite }}
           path: ${{ runner.temp }}/management-results
 
   gateway-transport:

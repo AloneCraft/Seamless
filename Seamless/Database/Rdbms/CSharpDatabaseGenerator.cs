@@ -1641,7 +1641,9 @@ public static partial class CSharpDatabaseGenerator {
                 if(routine.Columns.Count==0) {
                     throw new NotSupportedException($"Table function '{routine.Source.SchemaName}.{routine.Source.Name}' has no result columns.");
                 }
-                const string tableReturnType="global::Seamless.Collections.ISet";
+                // 重ならないと証明できない行は、減らさずに IEnumerable で返す。
+                var tableReturnType="global::System.Collections.Generic.IEnumerable";
+                if(routine.ReaderBody is not null&&routine.ReturnsUniqueRows){tableReturnType="global::Seamless.Collections.ISet";}
                 if(routine.ReaderBody is not null&&routine.InlineTableFunctionSchemaBinding is{} schemaBinding){
                     var ordered=routine.Source.Parameters.OrderBy(static value=>value.Ordinal).ToArray();
                     if(schemaBinding||routine.NativeTableFunction||ordered.Any(parameter=>
@@ -2133,6 +2135,7 @@ public static partial class CSharpDatabaseGenerator {
     private sealed record RoutineName(RoutineCatalog Source,string Name,string TypeName,IReadOnlyList<ColumnName> Columns,string Schema){
         public IReadOnlyList<ColumnName> Columns{get;set;}=Columns;
         internal string? ReaderBody{get;set;}
+        internal bool ReturnsUniqueRows{get;set;}
         internal StaticScalar? StaticScalar{get;set;}
         internal string? ReaderDiagnostic{get;set;}
         internal bool OwnerRestore{get;set;}
