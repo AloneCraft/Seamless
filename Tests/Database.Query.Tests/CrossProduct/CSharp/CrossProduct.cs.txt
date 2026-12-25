@@ -614,6 +614,26 @@ namespace CrossProduct{
                 sql.Write(new global::Seamless.Database.ResultSet([global::Seamless.Database.ResultColumn.FromSql<int>("No",true,"int",null,null,null,null),global::Seamless.Database.ResultColumn.FromSql<int>("Id",true,"int",null,null,null,null),global::Seamless.Database.ResultColumn.FromSql<decimal>("Total",true,"decimal",null,9,2,null)],global::System.Linq.Enumerable.Select(t.Rows, x3=>new object?[]{x3.No,x3.Id,x3.Total})));
                 return sql.ReturnStatus;
             }
+            [global::Seamless.Database.SqlName("StockItems")]
+            public readonly record struct StockItemsRow(int? Id,int? Stock){
+                public static readonly global::Seamless.Database.ResultColumn[] TableColumns=[global::Seamless.Database.ResultColumn.FromSql<int>("Id",false,"int",null,null,null,null),global::Seamless.Database.ResultColumn.FromSql<int>("Stock",false,"int",null,null,null,null)];
+                public static readonly string[][] TableKeys=[["Id"]];
+            }
+            [global::Seamless.Database.Procedure]
+            public static int ItemCaller(this global::CrossProduct.dbo.IReader q,global::Seamless.Database.IProcedureExecution sql,int? id){
+                sql.SuppressRowCountNotification();
+                var items=new global::Seamless.Database.SqlServer.Functions.TableVariable<StockItemsRow>(sql,"@items",StockItemsRow.TableColumns,StockItemsRow.TableKeys,[]);
+                sql.CompleteWrite(items.Insert(["Id","Stock"],[new(id,(int?)8),new((int?)3,(int?)4),new((int?)9,(int?)9)]));
+                sql.Execute("dbo","ItemTotal",(null,items.Rows));
+                return sql.ReturnStatus;
+            }
+            [global::Seamless.Database.Procedure]
+            public static int ItemTotal(this global::CrossProduct.dbo.IReader q,global::Seamless.Database.IProcedureExecution sql,global::Seamless.Collections.IUnorderedEnumerable<StockItemsRow> items){
+                sql.SuppressRowCountNotification();
+                sql.Write(new global::Seamless.Database.ResultSet([global::Seamless.Database.ResultColumn.FromSql<int>("N",true,"int",null,null,null,null),global::Seamless.Database.ResultColumn.FromSql<int>("Total",true,"int",null,null,null,null)],global::System.Linq.Enumerable.Select(global::Seamless.Linq.Set.Of(0), u2=>new object?[]{((int?)global::System.Linq.Enumerable.Count(items)),(global::Seamless.Database.SqlServer.Functions.AggregateFunctions.Sum(global::System.Linq.Enumerable.Select(items, y3=>y3.Stock)))})));
+                sql.UpdateWhere("dbo","Work",(global::CrossProduct.Tables.dbo.Work row4)=>global::System.Linq.Enumerable.Any(global::System.Linq.Enumerable.Where(items, x5=>x5.Id==row4.Id)),(nameof(global::CrossProduct.Tables.dbo.Work.Stock), row4=>(global::Seamless.Database.SqlServer.Functions.SqlSubquery.Scalar<int?>(global::System.Linq.Enumerable.Select(global::System.Linq.Enumerable.Where(items, x6=>x6.Id==row4.Id), x6=>x6.Stock)))));
+                return sql.ReturnStatus;
+            }
             [global::Seamless.Database.Procedure]
             public static int MergeBreaks(this global::CrossProduct.dbo.IReader q,global::Seamless.Database.IProcedureExecution sql,int? kind){
                 sql.SuppressRowCountNotification();

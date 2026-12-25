@@ -14705,8 +14705,7 @@
             }
           }
         }
-      ],
-      "refused": "ROUTINE_SQL_SERVER_RESTORE C# に変換できない処理があるため、取り込みません。理由: 1 行目: 表の形の引数 @items は、まだ変換できません。 含まれる処理: 行の変更。"
+      ]
     },
     {
       "name": "ItemCaller",
@@ -14818,8 +14817,7 @@
             }
           }
         }
-      ],
-      "refused": "ROUTINE_SQL_SERVER_RESTORE C# に変換できない処理があるため、取り込みません。理由: 型 stockitems は扱えない。 含まれる処理: 行の変更。"
+      ]
     }
   ]
 }
