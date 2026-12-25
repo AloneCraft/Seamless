@@ -978,10 +978,11 @@ public sealed partial class NativeDatabaseCompiler{
                 return new(null,[]){RecursiveSourceColumns=recursive.Columns};
             }
             if(this.TrySingleton(expression) is{} value){return new(null,[]){Singleton=value};}
+            if(this.WorkRows(expression) is{} work){return new(work,[]);}
             if(this.Symbol(expression) is IPropertySymbol property){
-                if(this.tables.TryGetValue(property,out var table)){return new(table,[]);}
+                if(this.tables.TryGetValue(property,out var table)){return new(this.Read(table),[]);}
                 // ビュー・関数の本体の q.X(生成される入口の表)は、同じ名前の表。
-                if(this.ReaderPrefixes.TryGetValue(property.ContainingType,out var prefix)&&this.tablesByPath.TryGetValue(prefix+property.Name,out var readerTable)){return new(readerTable,[]);}
+                if(this.ReaderPrefixes.TryGetValue(property.ContainingType,out var prefix)&&this.tablesByPath.TryGetValue(prefix+property.Name,out var readerTable)){return new(this.Read(readerTable),[]);}
                 // 別のビュー(拡張プロパティ)の参照は、その本体を展開する。
                 if(property.ContainingType.IsExtension&&property.GetMethod is{} getter&&property.DeclaringSyntaxReferences.FirstOrDefault()?.GetSyntax(cancellationToken) is PropertyDeclarationSyntax view){
                     if(!this.queryExpansions.Add(getter)){throw new Unsupported("NATIVE_RECURSIVE_QUERY","Recursive source expansion is unsupported.",expression);}
@@ -1643,34 +1644,8 @@ public sealed partial class NativeDatabaseCompiler{
                     throw new Unsupported("NATIVE_SQL_PROCEDURE","結果の行の射影を読み取れません。",rows);
                 }
                 var owner=(method.ReducedFrom??method).ContainingType.ToDisplayString();
-                if(owner=="Seamless.Database.SqlServer.Functions.SqlRecursiveCte"&&method.Name=="Project"&&method.ReducedFrom is null
-                    &&call.ArgumentList.Arguments is [var anchor,{Expression:LambdaExpressionSyntax step},{Expression:LambdaExpressionSyntax result},var limit]
-                    &&step.ExpressionBody is{} stepBody&&result.ExpressionBody is{} resultRows
-                    &&Parameters(step) is [var frontier]&&Parameters(result) is [var accumulated]
-                    &&this.Model(frontier).GetDeclaredSymbol(frontier,cancellationToken) is IParameterSymbol frontierSymbol
-                    &&this.Model(accumulated).GetDeclaredSymbol(accumulated,cancellationToken) is IParameterSymbol accumulatedSymbol
-                    &&this.Model(limit.Expression).GetConstantValue(limit.Expression,cancellationToken).Value is int maximum&&maximum is >=0 and <=32767){
-                    if(this.recursiveSource is not null){throw new Unsupported("NATIVE_SQL_PROCEDURE","再帰 CTE の入れ子は復元できません。",call);}
-                    try{
-                        this.recursiveMember=true;
-                        var initial=this.Query(anchor.Expression);
-                        if(initial.Stages.LastOrDefault() is not NativeSelect selection||selection.Columns.IsEmpty){
-                            throw new Unsupported("NATIVE_SQL_PROCEDURE","再帰 CTE の初期列を読み取れません。",anchor);
-                        }
-                        var names=selection.Columns.Select(static column=>column.Name).ToImmutableArray();
-                        this.recursiveSource=(frontierSymbol,names);
-                        var next=this.Query(stepBody);
-                        if(next.Stages.LastOrDefault() is not NativeSelect nextSelection||!nextSelection.Columns.Select(static column=>column.Name).SequenceEqual(names,StringComparer.Ordinal)){
-                            throw new Unsupported("NATIVE_SQL_PROCEDURE","再帰 CTE の初期項と再帰項の列が一致しません。",step);
-                        }
-                        this.recursiveMember=false;
-                        this.recursiveSource=(accumulatedSymbol,names);
-                        var (final,output)=ReadRows(resultRows);
-                        return (final with{RecursiveCte=new(initial,next,names,maximum)},output);
-                    }finally{
-                        this.recursiveSource=null;
-                        this.recursiveMember=false;
-                    }
+                if(this.RecursiveRows(call,method,ReadRows) is{} recursive){
+                    return (recursive.Rows.Query with{RecursiveCte=recursive.Definition},recursive.Rows.Projection);
                 }
                 if(owner=="System.Linq.Enumerable"&&method.Name=="Concat"&&method.ReducedFrom is null
                     &&call.ArgumentList.Arguments is [var first,var second]){
@@ -2282,6 +2257,8 @@ public sealed partial class NativeDatabaseCompiler{
                 foreach(var name in source.DescendantNodesAndSelf().OfType<IdentifierNameSyntax>()){
                     if(this.Symbol(name) is IParameterSymbol{ContainingSymbol:IMethodSymbol{MethodKind:MethodKind.AnonymousFunction}} parameter
                         &&parameter.DeclaringSyntaxReferences.Any(reference=>!source.Span.Contains(reference.Span))
+                        // 再帰の行の集まりは、外側の行ではなく、名前の付いた問い合わせとして読む。
+                        &&!(this.recursiveSource is{} recursive&&SymbolEqualityComparer.Default.Equals(recursive.Parameter,parameter))
                         &&!this.subqueryRows.Any(row=>SymbolEqualityComparer.Default.Equals(row,parameter))){
                         throw new Unsupported("NATIVE_SQL_SUBQUERY","副問い合わせの外側の行を SQL の参照先へ対応付けられません。",name);
                     }
