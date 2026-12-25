@@ -116,11 +116,24 @@ public static partial class CSharpDatabaseGenerator {
                     ?$"{schema.Name}.{scalar.Name}|{scalar.Body}":null)).OfType<string>().ToArray();
                 if(staticBodies.Length>0){fingerprint=Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(fingerprint+"|StaticScalarsV1|"+string.Join("\n",staticBodies))));}
             }
-            var bodies=schemas.SelectMany(schema=>schema.Routines).Where(routine=>routine.ReaderBody is not null)
-                .Select(routine=>routine.Source.SchemaName+"."+routine.Source.Name+"|"+routine.ReaderBody).ToArray();
+            var bodies=Bodies();
             if(bodies.Length>0){fingerprint=Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(fingerprint+"|ReaderScalarV1|"+string.Join("\n",bodies))));}
         }
+        string[] Bodies()=>schemas.SelectMany(static schema=>schema.Routines).Where(static routine=>routine.ReaderBody is not null)
+            .Select(static routine=>routine.Source.SchemaName+"."+routine.Source.Name+"|"+routine.ReaderBody).ToArray();
         var views=viewImport is null?null:TranslateViews(catalog,schemas,typeNamespace,$"global::{typeNamespace}.{GeneratedDatabase.ContainerClassName}",viewImport,managedImport);
+        if(views is not null&&translator is not null){
+            // ビューを読む関数は、ビューの後に変換する。その関数を使うビューがあるので、増えなくなるまでくり返す。
+            var known=Bodies();
+            while(true){
+                TranslateReaderRoutines(translator,catalog,schemas,typeNamespace,GeneratedDatabase.ContainerClassName,RoutineViewRelations(schemas,typeNamespace,views.Views,managedImport));
+                var added=Bodies().Except(known).ToArray();
+                if(added.Length==0){break;}
+                known=[..known,..added];
+                fingerprint=Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(fingerprint+"|ViewReaderRoutinesV1|"+string.Join("\n",added))));
+                views=TranslateViews(catalog,schemas,typeNamespace,$"global::{typeNamespace}.{GeneratedDatabase.ContainerClassName}",viewImport!,managedImport);
+            }
+        }
         if(views is not null){
             fingerprint=Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(fingerprint+"|ViewTranslation:"+viewImport!.Translator.Version)));
         }
@@ -1036,8 +1049,7 @@ public static partial class CSharpDatabaseGenerator {
             var guards=new List<string>();
             var type=rules.Of(collation.Name);
             if(Text(left,right) is not{} first||Text(right,left) is not{} second){return null;}
-            var compare=collation.IsBinary?$"string.CompareOrdinal({first},{second})":$"string.Compare({first},{second},{type}.Culture,{type}.Options)";
-            return (guards.Distinct(StringComparer.Ordinal).ToArray(),compare+symbol+"0",valueLevel);
+            return (guards.Distinct(StringComparer.Ordinal).ToArray(),rules.Compare(first,second,collation)+symbol+"0",valueLevel);
 
             string? Text(SqlServerConstraintExpression value,SqlServerConstraintExpression other){
                 // 後ろの空白の違いを無視する比較では、定数の空白は書くときに取っておく。

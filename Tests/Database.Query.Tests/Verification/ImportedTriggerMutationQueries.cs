@@ -246,7 +246,12 @@ public sealed class ImportedTriggerMutationQueries{
                     db.dbo.Orders.InsertRange([new(new(3)),new(new(4))]);
                     return db.dbo.History.Select(r=>r.Id).Order().ToArray();
                 }
-                private static NativeIdentity.DatabaseContainer Open(string root)=>new(DatabaseContainerOptions.OnStorage(root) with{
+                public static DatabaseContainer Empty(string root){
+                    var db=Open(root);
+                    db.dbo.History.Truncate();
+                    return db;
+                }
+                public static NativeIdentity.DatabaseContainer Open(string root)=>new(DatabaseContainerOptions.OnStorage(root) with{
                     IndexSize=16,PageSize=4096,SegmentSize=65536,MemorySize=65536
                 });
             }
@@ -258,7 +263,17 @@ public sealed class ImportedTriggerMutationQueries{
             var probe=assembly.GetType("IdentityProbe",true)!;
             Assert.Equal(new[]{32},Assert.IsType<int[]>(probe.GetMethod("Memory")!.Invoke(null,null)));
             Assert.Equal(new[]{40,42},await Assert.IsAssignableFrom<Task<int[]>>(probe.GetMethod("AddAndRollBack")!.Invoke(null,[directory])));
+            // 書き出しは、行に残っていない番号も含めて、続きの番号を読む。
+            Assert.Equal(44m,Position("Open"));
             Assert.Equal(new[]{40,42,46,48},Assert.IsType<int[]>(probe.GetMethod("AddAfterReopen")!.Invoke(null,[directory])));
+            Assert.Equal(48m,Position("Open"));
+            Assert.Null(Position("Empty"));
+            Assert.Null(Position("Open"));
+
+            decimal? Position(string method){
+                using var database=Assert.IsAssignableFrom<DatabaseContainer>(probe.GetMethod(method)!.Invoke(null,[directory]));
+                return SeamlessCatalogReader.Read(database).Catalog.Schemas.Single().Tables.Single(static table=>table.Name=="History").Columns.Single(static column=>column.IsIdentity).InitialIdentityValue;
+            }
         }finally{
             context.Unload();
             if(Directory.Exists(directory)){Directory.Delete(directory,recursive:true);}

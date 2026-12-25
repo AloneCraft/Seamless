@@ -39,6 +39,17 @@ public sealed record SeamlessCatalog(DatabaseCatalog Catalog,IReadOnlyList<Expor
 /// </summary>
 public static class SeamlessCatalogReader{
 
+    /// <summary>開いている DB から目録を読む。番号の列には、公開した後も含めて、いちばん後に採番した番号が入る。</summary>
+    internal static SeamlessCatalog Read(DatabaseContainer database){
+        var catalog=Read(database.GetType());
+        var schemas=catalog.Catalog.Schemas.Select(schema=>schema with{Tables=schema.Tables.Select(table=>{
+            if(!table.Columns.Any(static column=>column.IsIdentity)){return table;}
+            return table with{Columns=table.Columns.Select(column=>column.IsIdentity
+                ?column with{InitialIdentityValue=database.ReadIdentityPosition(schema.Name,table.Name,column)}:column).ToArray()};
+        }).ToArray()}).ToArray();
+        return catalog with{Catalog=catalog.Catalog with{Schemas=schemas}};
+    }
+
     /// <summary>コンテナの型から目録を読む。</summary>
     public static SeamlessCatalog Read(Type containerType){
         ArgumentNullException.ThrowIfNull(containerType);

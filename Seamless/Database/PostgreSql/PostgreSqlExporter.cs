@@ -45,7 +45,7 @@ internal sealed class PostgreSqlExporter:DatabaseExporter{
         var triggered=PostgreSqlSchemaScript.Triggered(target);
         var objects=PublishedSqlObjects.ReadObjects(database.GetType(),withoutTriggers,[],catalog.Routines.Select(static item=>(item.Schema,item.Name)),token,excludedViews,errors,SqlVendor.PostgreSql,types=>{
             source=types;
-            return new PostgreSqlWriter(types){Triggered=triggered};
+            return new PostgreSqlWriter(types){Triggered=triggered,Excluded=excludedViews};
         }).ToArray();
         foreach(var message in errors){
             var separator=message.IndexOf(" — ",StringComparison.Ordinal);
@@ -55,7 +55,7 @@ internal sealed class PostgreSqlExporter:DatabaseExporter{
         target=target with{Schemas=[..target.Schemas,..objects.Select(static item=>item.Definition.Schema).Except(target.Schemas.Select(static schema=>schema.Name),StringComparer.Ordinal).Select(static name=>new SchemaCatalog(name,[]))]};
         var script=new PostgreSqlSchemaScript(target,objects.Select(static item=>(item.Definition.Schema,item.Definition.Name)),failures,
             objects.Where(static item=>item.Kind==CompatibilityObjectKind.ScalarFunction).Select(item=>source!.Function(item.Definition.Schema,item.Definition.Name)!),catalog.FullRowTables);
-        var definitions=SqlObjectOrder.Sort([..objects.Select(static item=>item.Definition)])
+        var definitions=SqlObjectOrder.Sort([..objects.Select(static item=>item.Definition).Where(item=>!script.Functions.Contains((item.Schema,item.Name)))])
             .SelectMany(static item=>new[]{item.Definition}.Concat(item.Following).Select(sql=>new PostgreSqlStatement(item.Schema+"."+item.Name,sql))).ToArray();
         var differences=script.Differences.Concat(objects.Where(static item=>item.Kind==CompatibilityObjectKind.StoredProcedure&&item.Definition.Definition.StartsWith("CREATE FUNCTION",StringComparison.Ordinal))
             .Select(static item=>new CompatibilityIssue(item.Kind,item.Definition.Schema,item.Definition.Name,null,"POSTGRESQL_PROCEDURE_CALL","行を返す手続きなので、PostgreSQL では関数になります。CALL ではなく SELECT * FROM で呼びます。",[])));

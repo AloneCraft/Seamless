@@ -188,9 +188,7 @@ internal sealed partial class CSharpEmitter{
         var name=collation??this.TextRules.DatabaseCollation;
         var order=SqlCollation.Get(name);
         var (a,b)=order.IgnoresTrailingSpaces?(TrimEnd(left),TrimEnd(right)):(left.Code,right.Code);
-        var rules=order.IsBinary?null:this.TextRules.Of(name);
-        var code=rules is null?$"string.CompareOrdinal({a},{b})":$"string.Compare({a},{b},{rules}.Culture,{rules}.Options)";
-        return Bool($"{code}{Operator(operation)}0",OperatorLevel(operation));
+        return Bool($"{this.TextRules.Compare(a,b,order)}{Operator(operation)}0",OperatorLevel(operation));
 
         static string TrimEnd(Term text){
             if(text.Code is ['"',..,not ' ','"'] or "\"\""){return text.Code;}

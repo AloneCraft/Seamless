@@ -9,7 +9,7 @@ namespace Seamless.Database.PostgreSql;
 /// <summary>表の列、既定値、計算列、CHECK を書く。</summary>
 internal sealed partial class PostgreSqlWriter{
     /// <summary>書いている表の決まり。表の決まりの中には、問い合わせを書けない。</summary>
-    private enum TableRule{None,Default,Check,Computed}
+    private enum TableRule{None,Default,Check,Computed,Function}
     private TableRule rule;
     // 今の時刻は、1つの文の中ではいつ読んでも同じ時刻になるように、問い合わせで包む。
     private string Now(string text)=>this.rule==TableRule.None?"(SELECT "+text+")":text;
@@ -36,11 +36,30 @@ internal sealed partial class PostgreSqlWriter{
         this.Rule(TableRule.Check,schema,table,columns,condition,static (_,text)=>text);
     internal string Computed(string schema,string table,IEnumerable<string> columns,SqlServerConstraintExpression value,SqlTypeDescriptor type){
         var text=this.Rule(TableRule.Computed,schema,table,columns,value,(expression,result)=>Exact(this.Stored(expression,result,type),type));
-        // 計算列には、設定で答えが変わりうる関数を書けない。
-        if(text.Contains("to_char(",StringComparison.Ordinal)||text.Contains("clock_timestamp(",StringComparison.Ordinal)||text.Contains("gen_random_uuid(",StringComparison.Ordinal)){
-            throw new NotSupportedException("日付を文字にする式や、読むたびに値の変わる式は、PostgreSQL の計算列にできません。");
-        }
+        RefuseVarying(text);
         return text;
+    }
+    // 計算列には、設定で答えが変わりうる関数を書けない。
+    private static void RefuseVarying(string text){
+        if(Varies(text)){throw new NotSupportedException("日付を文字にする式や、読むたびに値の変わる式は、PostgreSQL の計算列にできません。");}
+    }
+    /// <summary>書いた式が、設定や時刻で答えの変わりうる関数を使っているか。</summary>
+    internal static bool Varies(string text)=>text.Contains("to_char(",StringComparison.Ordinal)||text.Contains("concat(",StringComparison.Ordinal)||text.Contains("clock_timestamp(",StringComparison.Ordinal)||text.Contains("gen_random_uuid(",StringComparison.Ordinal);
+
+    // ---- 表の決まりから呼ぶ関数 ----
+    /// <summary>表の決まりから呼ぶ関数。使われる物が先になる順に並ぶ。表より先に作る。</summary>
+    internal List<(NativeScalarFunction Function,string Sql)> RuleFunctions{get;private init;}=[];
+    // PostgreSQL は、計算列の式が、同じ引数ならいつも同じ値になることを求める。関数にはその印を付け、本当にそうかを、ここで確かめる。
+    private void RuleFunction(NativeScalarFunction function){
+        if(this.RuleFunctions.Any(item=>item.Function==function)){return;}
+        try{
+            var sql=new PostgreSqlWriter(source){rule=TableRule.Function,RuleFunctions=this.RuleFunctions}.Scalar(function)[0];
+            RefuseVarying(sql);
+            if(SqlObjectOrder.References(sql).Any(name=>name!=(function.Schema,function.Name)&&!this.RuleFunctions.Any(item=>(item.Function.Schema,item.Function.Name)==name))){
+                throw new NotSupportedException("表を読む関数は、PostgreSQL の表の決まりから呼べません。表の中身が変わっても、計算し直さないためです。");
+            }
+            this.RuleFunctions.Add((function,sql));
+        }catch(NotSupportedException error){throw new NotSupportedException("関数 "+function.Schema+"."+function.Name+": "+error.Message);}
     }
     private string Rule(TableRule kind,string schema,string table,IEnumerable<string> columns,SqlServerConstraintExpression rule,Func<NativeExpression,string,string> finish){
         this.Begin([]);
@@ -74,9 +93,18 @@ internal sealed partial class PostgreSqlWriter{
             case SqlConstraintOperation.Upper:return Call("UPPER",Of(rule.Left));
             case SqlConstraintOperation.Replicate:return new NativeSqlOperator("Replicate",[Of(rule.Left),Of(rule.Right)]);
             case SqlConstraintOperation.Concat when rule.Arguments is{} parts:return Call("CONCAT",[..parts.Select(Of)]);
+            case SqlConstraintOperation.IsJson:return Call("ISJSON",Of(rule.Left));
+            case SqlConstraintOperation.JsonValue or SqlConstraintOperation.JsonQuery when rule.Arguments is{} parts:
+                return Call(rule.Operation==SqlConstraintOperation.JsonValue?"JSON_VALUE":"JSON_QUERY",[..parts.Select(Of)]);
+            case SqlConstraintOperation.TryConvertDateTime2 when rule is{Integer:{} scale,Right:{Operation:SqlConstraintOperation.Int32,Integer:126}}:
+                return new NativeSqlConversion(FormattableString.Invariant($"datetime2({scale})"),Call("TRY_ISO_DATETIME2",Of(rule.Left)));
             case SqlConstraintOperation.ReplaceNull:return new NativeSqlOperator("IsNullValue",[Of(rule.Left),Of(rule.Right)]);
             case SqlConstraintOperation.DateAddDay or SqlConstraintOperation.DateAddYear:
                 return Call("DATEADD",new NativeSqlOperator("Keyword",[new NativeConstantExpression(rule.Operation==SqlConstraintOperation.DateAddDay?"day":"year")]),Of(rule.Left),Of(rule.Right));
+            case SqlConstraintOperation.ScalarFunction when rule is{FunctionSchema:{} owner,FunctionName:{} name}:
+                // 名前の大文字と小文字は、宣言の書き方に合わせる。
+                return source.Function(owner,name) is{} function?new NativeScalarCall(function.Schema,function.Name,[..(rule.Arguments??[]).Select(Of)])
+                    :throw new NotSupportedException("表の決まりから呼ぶ関数 "+owner+"."+name+" を、書き出しません。");
             case SqlConstraintOperation.Conditional:return new NativeSqlOperator("Case",[Of(rule.Left),Of(rule.Right),Of(rule.Alternative)]);
             case SqlConstraintOperation.ConvertBit:return new NativeSqlConversion("bit",Of(rule.Left));
             case SqlConstraintOperation.ConvertNVarChar when rule.Integer is{} length:return new NativeSqlConversion(FormattableString.Invariant($"nvarchar({length})"),Of(rule.Left));
@@ -102,9 +130,12 @@ internal sealed partial class PostgreSqlWriter{
             default:throw Unknown();
         }
         SqlTypeDescriptor? ColumnOf(SqlServerConstraintExpression part)=>part is{Operation:SqlConstraintOperation.Column,Column:{} name}?source.Column(schema,table,name):null;
+        SqlTypeDescriptor? Returned(SqlServerConstraintExpression part)=>source.Function(part.FunctionSchema??"",part.FunctionName??"") is{} function?NativeTypeSource.Parse(function.ReturnSqlType):null;
         bool IsText(SqlServerConstraintExpression? part)=>part?.Operation switch{
             SqlConstraintOperation.Column=>ColumnOf(part) is{} type&&IsCharacters(type),
-            SqlConstraintOperation.String or SqlConstraintOperation.Concat or SqlConstraintOperation.Upper or SqlConstraintOperation.Replicate or SqlConstraintOperation.ConvertNVarChar=>true,
+            SqlConstraintOperation.String or SqlConstraintOperation.Concat or SqlConstraintOperation.Upper or SqlConstraintOperation.Replicate or SqlConstraintOperation.ConvertNVarChar
+                or SqlConstraintOperation.JsonValue or SqlConstraintOperation.JsonQuery=>true,
+            SqlConstraintOperation.ScalarFunction=>Returned(part) is{} type&&IsCharacters(type),
             SqlConstraintOperation.ReplaceNull=>IsText(part.Left),
             SqlConstraintOperation.Conditional=>IsText(part.Right),
             SqlConstraintOperation.Add=>IsText(part.Left)&&IsText(part.Right),
@@ -114,6 +145,7 @@ internal sealed partial class PostgreSqlWriter{
             {Operation:SqlConstraintOperation.String}=>part.Unicode,
             {Operation:SqlConstraintOperation.Column}=>ColumnOf(part) is not{} type||SqlTypeRules.IsUnicode(type),
             {Operation:SqlConstraintOperation.Upper}=>IsUnicode(part.Left),
+            {Operation:SqlConstraintOperation.ScalarFunction}=>Returned(part) is not{} type||SqlTypeRules.IsUnicode(type),
             _=>true
         };
         NotSupportedException Unknown()=>new("この式は、まだ PostgreSQL の形で書けません。 "+rule.Operation);
