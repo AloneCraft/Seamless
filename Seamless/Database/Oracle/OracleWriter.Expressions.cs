@@ -18,6 +18,8 @@ internal sealed partial class OracleWriter{
             NativeBinaryExpression binary=>this.BinaryText(binary,qualifier),
             NativeGroupedAggregate or NativeScalarQuery=>this.Ungrouped(()=>this.Condition(()=>base.Expression(expression,qualifier))),
             NativeScalarCall call=>this.Call(call,qualifier),
+            NativeSqlOperator{Operator:"GlobalVariable",Operands:[NativeConstantExpression{Value:"ROWCOUNT"}]}=>this.ReadRowCount(),
+            NativeSqlOperator{Operator:"GlobalVariable",Operands:[NativeConstantExpression{Value:"TRANCOUNT"}]}=>this.ReadTransactionCount(),
             _=>base.Expression(expression,qualifier)
         };
         return this.groupKeys?.GetValueOrDefault(text)??text;
@@ -72,6 +74,25 @@ internal sealed partial class OracleWriter{
         }
         return (national?"N'":"'")+text.Replace("'","''",StringComparison.Ordinal)+"'";
     }
+
+    /// <summary>
+    /// 行の文字の値を、短い定数に分ける。全部をつなぐと、元の値になる。
+    /// 改行のような文字は、流す道具が読み違えないように、番号で書く。
+    /// </summary>
+    internal static IEnumerable<string> Pieces(string text,bool national){
+        var start=0;
+        while(start<text.Length){
+            var end=start;
+            var control=char.IsControl(text[start]);
+            while(end<text.Length&&end-start<pieceLength&&char.IsControl(text[end])==control){end+=char.IsHighSurrogate(text[end])?2:1;}
+            yield return !control?(national?"N'":"'")+text[start..end].Replace("'","''",StringComparison.Ordinal)+"'"
+                :national?"UNISTR('"+string.Concat(text[start..end].Select(static character=>"\\"+((int)character).ToString("X4",CultureInfo.InvariantCulture)))+"')"
+                :string.Join("||",text[start..end].Select(static character=>"CHR("+((int)character).ToString(CultureInfo.InvariantCulture)+")"));
+            start=end;
+        }
+    }
+    // 1つの定数に書く長さ。sqlplus が受け取れる1行の長さ(4999)を、日本語でも超えないようにする。
+    private const int pieceLength=500;
 
     // ---- NULL と空の文字列 ----
     /// <summary>元の値が NULL でない、という条件。必ず値があれば null。</summary>
@@ -265,9 +286,9 @@ internal sealed partial class OracleWriter{
         return SqlTypeRules.IsString(type)||SqlTypeRules.IsNull(type)?text:throw new NotSupportedException("文字ではない値を、文字として使っています。 "+type);
     }
     // NVARCHAR2 は、文字数を UTF-16 で数える。補助文字(絵文字など)を1文字と数える照合順序(_SC、_140_)とは合わない。
-    private void RequireUtf16(NativeExpression expression){
+    private void RequireUtf16(NativeExpression expression,string? collation=null){
         var type=this.types.Get(expression);
-        var collation=this.Collation(type);
+        collation??=this.Collation(type);
         if(SqlTypeRules.IsUnicode(type)&&(collation.Contains("_SC",StringComparison.OrdinalIgnoreCase)||collation.Contains("_140_",StringComparison.Ordinal))&&!this.IsAscii(expression)){
             throw new NotSupportedException("絵文字を1文字と数える照合順序の文字数は、Oracle の NVARCHAR2 とは数え方が違います。 "+collation);
         }
@@ -497,7 +518,6 @@ internal sealed partial class OracleWriter{
     private string Like(NativeExpression value,NativeExpression pattern,string? collation,char? escape,bool ansi,string? qualifier){
         var type=this.types.Get(value);
         var state=this.states.Get(value);
-        this.RequireUtf16(value);
         var text=this.Text(value,this.Expression(value,qualifier));
         var wanted=collation is null?this.Collation(type):collation=="DATABASE_DEFAULT"?source.DefaultCollation:collation;
         var rule=state.Large&&SqlCollation.Get(wanted).IsBinary?"":" COLLATE "+OracleCollation.Name(wanted);
@@ -521,6 +541,8 @@ internal sealed partial class OracleWriter{
                     continue;
                 }
                 if(character=='['){throw new NotSupportedException("LIKE の [ ] の指定は、Oracle にはありません。");}
+                // 絵文字の数え方の違いは、1文字に合う _ だけに出る。
+                if(character=='_'){this.RequireUtf16(value,wanted);}
                 blank&=character=='%';
                 last=character;
                 written.Append(character);
@@ -543,6 +565,7 @@ internal sealed partial class OracleWriter{
             return this.exact?"("+match+" AND ("+text+" IS NOT NULL"+(present is null?"":" OR NOT ("+present+")")+"))":"("+match+")";
         }
         if(ansi||escape is not null){throw new NotSupportedException("定数でない形の varchar の LIKE は、後ろの空白の扱いが違うため書けません。");}
+        this.RequireUtf16(value,wanted);
         var form=this.states.Get(pattern);
         if(form.Large){throw new NotSupportedException("長い文字(CLOB)は、LIKE の形に使えません。");}
         var given=this.Text(pattern,this.Expression(pattern,qualifier));
