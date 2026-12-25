@@ -28,8 +28,7 @@ public sealed class CrossGateway(ITestOutputHelper output){
             [..schema.Tables.Select(static table=>new TableCatalog(table.Name,Columns(table.Columns),table.PrimaryKey,table.UniqueKeys,table.ForeignKeys,table.CheckConstraints))],
             [..schema.Views.Select(static view=>view with{Columns=Columns(view.Columns)})],
             [..schema.Routines.Select(static routine=>routine with{ReturnType=routine.ReturnType is null?null:Plain(routine.ReturnType),ResultColumns=Columns(routine.ResultColumns),
-                Parameters=[..routine.Parameters.Select(static parameter=>parameter with{Type=Plain(parameter.Type)})]})]))],catalog.DefaultCollation){
-            ImportedSqlAliases=catalog.ImportedSqlAliases};
+                Parameters=[..routine.Parameters.Select(static parameter=>parameter with{Type=Plain(parameter.Type)})]})]))],catalog.DefaultCollation);
         var root=Path.Combine(Environment.GetEnvironmentVariable("SEAMLESS_TEST_DATA_ROOT")!,"cross-"+Guid.NewGuid().ToString("N"));
         var compiler=GeneratedAssemblyBuilderTests.Compiler(root,Path.Combine(root,"cache"));
         var options=GatewayVersionedTransactions.Options() with{ManagedMemoryLimitBytes=256L<<20,PageSize=64<<10,SegmentSize=1<<20,MemorySize=1<<20};
