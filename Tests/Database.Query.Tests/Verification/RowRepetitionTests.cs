@@ -83,6 +83,12 @@ public sealed class RowRepetitionTests(ITestOutputHelper output){
         ("CrossUnionAll",false,"VIEW AS SELECT p.A,d.City FROM dbo.Pairs p CROSS JOIN (SELECT City FROM dbo.AllCities UNION ALL SELECT City FROM dbo.Customers) d"),
         ("CrossViewToTables",false,"VIEW AS SELECT a.City,p.A,c.Name FROM dbo.AllCities a CROSS JOIN dbo.Pairs p CROSS JOIN dbo.Customers c"),
         ("LeftViewUnequal",false,"VIEW AS SELECT o.City,c.Name FROM dbo.OrderCities o LEFT JOIN dbo.Customers c ON c.Id>o.CustomerId"),
+        ("AllThenDistinct",false,"VIEW AS SELECT City FROM dbo.Customers UNION ALL SELECT DISTINCT City FROM dbo.Orders"),
+        ("DistinctThenAll",false,"VIEW AS SELECT DISTINCT City FROM dbo.AllCities UNION ALL SELECT City FROM dbo.OrderCities"),
+        ("CountAllDistinct",false,"VIEW AS SELECT COUNT(*) AS N FROM (SELECT City FROM dbo.Customers UNION ALL SELECT DISTINCT City FROM dbo.Orders) d"),
+        ("CountAllDistinctOver",false,"FUNCTION (@id int) RETURNS TABLE AS RETURN SELECT COUNT(*) AS N FROM (SELECT o.City FROM dbo.Orders o WHERE o.Id>@id UNION ALL SELECT DISTINCT o.City FROM dbo.Orders o WHERE o.Id>@id) d"),
+        ("UnionWithAll",true,"VIEW AS SELECT City FROM dbo.AllCities UNION (SELECT City FROM dbo.OrderCities UNION ALL SELECT City FROM dbo.Customers)"),
+        ("ExceptAll",false,"VIEW AS SELECT City FROM dbo.Orders EXCEPT (SELECT City FROM dbo.Customers WHERE Id=2 UNION ALL SELECT City FROM dbo.Customers WHERE Id=2)"),
         ("DistinctUnionAll",true,"VIEW AS SELECT DISTINCT d.City FROM (SELECT City FROM dbo.AllCities UNION ALL SELECT City FROM dbo.Orders) d"),
         ("GroupUnionAll",true,"VIEW AS SELECT d.City,COUNT(*) AS N FROM (SELECT City FROM dbo.AllCities UNION ALL SELECT City FROM dbo.Orders) d GROUP BY d.City"),
         ("HalfGroupUnionAll",false,"VIEW AS SELECT COUNT(*) AS N FROM (SELECT City FROM dbo.AllCities UNION ALL SELECT City FROM dbo.Orders) d GROUP BY d.City"),
@@ -103,7 +109,7 @@ public sealed class RowRepetitionTests(ITestOutputHelper output){
         ("ReadUnionAllByVariable",null,"PROCEDURE AS BEGIN SET NOCOUNT ON; DECLARE @city nvarchar(20); SET @city=N'none'; SELECT City FROM dbo.Orders WHERE City<>@city UNION ALL SELECT City FROM dbo.Customers WHERE City<>@city; END"),
         ("ReadView",null,"PROCEDURE AS BEGIN SET NOCOUNT ON; SELECT City FROM dbo.AllCities WHERE City IS NOT NULL ORDER BY City; END"),
     ];
-    private static readonly string[] functionsOfId=["RowsOfOrder","GroupsOver","CitiesOf","GroupCounts","CountOver","DistinctInside","Collected"];
+    private static readonly string[] functionsOfId=["CountAllDistinctOver","RowsOfOrder","GroupsOver","CitiesOf","GroupCounts","CountOver","DistinctInside","Collected"];
 
     private static CrossTable[] Tables()=>[..CrossProductFiles.Tables().Where(static table=>table.Name is "Customers" or "Orders" or "Work" or "Journal"),
         new("Pairs",["A","B"],[new("A","int","int"),new("B","int","int"),new("N","int","int",Nullable:true)],[["1","1","7"],["1","2","7"],["2","1",null]])];
