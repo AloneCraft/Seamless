@@ -416,7 +416,6 @@ internal sealed partial class CSharpEmitter{
         var nullable=pathNullable||column.Column.IsNullable||column.Row.Relation.InternalValues;
         if(column.Row.Relation.InternalValues){return new(path,Primary,Clr(column.Type),true);}
         var chained=pathNullable&&!column.Column.IsNullable;
-        if(column.Column.IsFixedText){return new($"{path}{Access(column.Column.IsNullable)}ToString()",Primary,"string",nullable,Chained:nullable);}
         return column.Type.Name switch{
             // bit の列は Bit 型で持つことがあり、C# の bool へは明示の変換が要る。
             "bit"=>new($"(bool{(nullable?"?":"")}){path}",Unary,"bool",nullable),

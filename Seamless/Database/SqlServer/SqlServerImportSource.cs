@@ -298,7 +298,6 @@ public sealed class SqlServerImportSource:Transfer.IExternalImportSource {
         if(value is Types.Money money){return (decimal)money;}
         if(value is Types.SmallMoney smallMoney){return (decimal)smallMoney;}
         if(value is Types.IFixedDecimal fixedDecimal){return fixedDecimal.Value;}
-        if(value is global::Seamless.Collections.IFixedText text){return text.ToString();}
         if(value?.GetType().FullName=="Seamless.Database.SqlServer.Types.Bit"){return Convert.ToByte(value.GetType().GetProperty("Value")!.GetValue(value))!=0;}
         if(value is Microsoft.SqlServer.Types.SqlHierarchyId or Microsoft.SqlServer.Types.SqlGeometry or Microsoft.SqlServer.Types.SqlGeography){
             return Functions.SqlServerUdtBinary.ToBinary(value);
@@ -309,8 +308,7 @@ public sealed class SqlServerImportSource:Transfer.IExternalImportSource {
     /// <summary><see cref="ToSqlValue"/> が別の型の値に直す行の型なら、直した後の型を返す。直さない型なら null。</summary>
     internal static Type? SqlValueType(Type type){
         if(type==typeof(Types.Money)||type==typeof(Types.SmallMoney)||Types.FixedDecimal.IsType(type)){return typeof(decimal);}
-        if(type==typeof(SqlXmlValue)||SchemaXml.Binding(type) is not null
-            ||type.IsGenericType&&type.GetGenericTypeDefinition()==typeof(global::Seamless.Collections.FixedText<>)){return typeof(string);}
+        if(type==typeof(SqlXmlValue)||SchemaXml.Binding(type) is not null){return typeof(string);}
         if(type==typeof(Types.Bit)){return typeof(bool);}
         return Functions.SqlServerUdtBinary.IsUdt(type)?typeof(byte[]):null;
     }
@@ -328,7 +326,6 @@ public sealed class SqlServerImportSource:Transfer.IExternalImportSource {
         if(type==typeof(Types.Money)){return new Types.Money(Convert.ToDecimal(value,global::System.Globalization.CultureInfo.InvariantCulture));}
         if(type==typeof(Types.SmallMoney)){return new Types.SmallMoney(Convert.ToDecimal(value,global::System.Globalization.CultureInfo.InvariantCulture));}
         if(Types.FixedDecimal.IsType(type)){return Types.FixedDecimal.FromValue(type,value);}
-        if(type.IsGenericType&&type.GetGenericTypeDefinition()==typeof(global::Seamless.Collections.FixedText<>)&&value is string text){return Activator.CreateInstance(type,[text])!;}
         if(type==typeof(global::Seamless.Database.SqlServer.Types.Bit)){return new global::Seamless.Database.SqlServer.Types.Bit(Convert.ToInt32(value,global::System.Globalization.CultureInfo.InvariantCulture));}
         if(type==typeof(DateOnly)&&value is DateTime dateTime) {
             return DateOnly.FromDateTime(dateTime);

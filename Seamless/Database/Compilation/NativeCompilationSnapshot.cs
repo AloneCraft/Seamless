@@ -45,6 +45,6 @@ public sealed class NativeCompilationSnapshot{
 
     public static NativeCompilationSnapshot Create(string revision,IEnumerable<NativeSourceFile>sources,IEnumerable<string>?references=null,IEnumerable<string>?defines=null,bool checkOverflow=false,string?originSnapshotHash=null){
         var platform=global::Seamless.Execution.CompilationReferences.Paths;
-        return new(revision,sources,platform.Concat([global::Seamless.Execution.CompilationReferences.PathFor(typeof(global::Seamless.Database.DatabaseContainer).Assembly),global::Seamless.Execution.CompilationReferences.PathFor(typeof(global::Seamless.Collections.FixedText<>).Assembly)]).Concat(references??[]),defines??[],checkOverflow,originSnapshotHash);
+        return new(revision,sources,platform.Concat([global::Seamless.Execution.CompilationReferences.PathFor(typeof(global::Seamless.Database.DatabaseContainer).Assembly),global::Seamless.Execution.CompilationReferences.PathFor(typeof(global::Seamless.Collections.ISet<>).Assembly)]).Concat(references??[]),defines??[],checkOverflow,originSnapshotHash);
     }
 }

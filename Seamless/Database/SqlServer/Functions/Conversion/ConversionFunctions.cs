@@ -1,3 +1,4 @@
+using System.Diagnostics.CodeAnalysis;
 using System.Globalization;
 using System.Numerics;
 using System.Text;
@@ -417,6 +418,17 @@ public static partial class ConversionFunctions{
             throw new SqlFunctionException("Arithmetic overflow error converting expression to data type nvarchar.",8115);
         }
         return text;
+    }
+    /// <summary>長さの決まった nvarchar の列へ入れる値。後ろの空白だけが入らなければ切り、それ以外で入らなければ 2628(本物と同じ)。</summary>
+    [return:NotNullIfNotNull(nameof(text))]
+    public static string? FitString(string? text,int length){
+        if(text is null||text.Length<=length){
+            return text;
+        }
+        if(text.AsSpan(length).ContainsAnyExcept(' ')){
+            throw new SqlFunctionException($"String or binary data would be truncated. Truncated value: '{text[..length]}'.",2628);
+        }
+        return text[..length];
     }
     /// <summary>char(n)・nchar(n) へ。長すぎれば切り、短ければ空白で埋める。</summary>
     public static string? Fixed(string? text,int length){

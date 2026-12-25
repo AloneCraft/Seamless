@@ -77,6 +77,7 @@ public abstract partial class DatabaseContainer{
             this.Check();
             try{
                 this.owner.CheckGatewayInlineKey(table.Name,record);
+                TextLengthChecks.For<TRecord>.Check(table.Name,record);
                 if(!(writer?.Add(record)??table.DirectAdd(record))){throw new InvalidDataException("Duplicate key in the unpublished snapshot: "+table.Name);}
                 table.SeedEqualityIndexes?.Invoke(this,record);
                 if(Interlocked.Increment(ref this.rowCount)<=0){throw new OverflowException("The unpublished snapshot row count overflowed.");}
@@ -104,6 +105,8 @@ public abstract partial class DatabaseContainer{
         private void Write<TKey,TRecord>(StoredTable<TKey,TRecord> table,VersionedTransactionalTable<TKey,TRecord>.UnpublishedSnapshot? writer,TRecord record) where TKey:struct where TRecord:struct{
             this.Check();
             try{
+                // 移す行は表の書き込みを通らない。上限を短くした定義へ、長すぎる値を黙って入れない。
+                TextLengthChecks.For<TRecord>.Check(table.Name,record);
                 var added=writer is not null?writer.Add(record):table.DirectAdd(table.DirectKey(record),record);
                 if(!added){throw new InvalidDataException("Duplicate key in the unpublished snapshot: "+table.Name);}
                 table.SeedEqualityIndexes?.Invoke(this,record);

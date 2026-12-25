@@ -207,9 +207,7 @@ internal sealed partial class CSharpEmitter(bool tableRoutine=false,bool offerIm
         var values=select.Items.Select((item,index)=>{
             var value=Output(codes[index],item.Expression.Type);
             var column=columns[index];
-            if(column.TextBufferType is{} buffer){
-                value=$"global::Seamless.Collections.FixedText<{buffer}>.FromNullable({value})";
-            }
+            if(column is{DeclaresLength:true,MaximumLength:{} width}){value=$"{F}.ConversionFunctions.FitString({value},{width.ToString(CultureInfo.InvariantCulture)})";}
             if(!column.IsNullable){
                 value=$"({value}??throw new global::Seamless.Database.Query.SqlQueryException(\"Cannot insert NULL into a non-nullable function result column.\",515))";
             }
@@ -792,10 +790,6 @@ internal sealed partial class CSharpEmitter(bool tableRoutine=false,bool offerIm
         }
         if(column.Column.IsTypedSqlServerValue){
             return $"{F}.SqlServerUdtBinary.ToBinary({value})";
-        }
-        if(column.Column.IsFixedText){
-            var access=Access(nullable||column.Column.IsNullable);
-            return $"({value}){access}ToString()";
         }
         if(column.Column.IsXmlValue){return $"global::Seamless.Database.SqlXmlValue.ToText({value})";}
         return column.Column.Type.Name switch{

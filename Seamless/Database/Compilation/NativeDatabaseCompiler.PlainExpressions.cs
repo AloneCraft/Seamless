@@ -271,7 +271,7 @@ public sealed partial class NativeDatabaseCompiler{
             }
             return this.Compared(operation,left,right,truth,null,false);
         }
-        private bool IsText(ExpressionSyntax value)=>this.ClrType(value) is{} type&&(type.SpecialType==SpecialType.System_String||TextCapacity(type) is not null);
+        private bool IsText(ExpressionSyntax value)=>this.ClrType(value) is{} type&&type.SpecialType==SpecialType.System_String;
 
         // C# で選ばれる行と、同じ行を選ぶ比較。NULL のときに C# が真になる場合だけ、NULL の条件を足す。
         private Test Compared(string operation,ExpressionSyntax left,ExpressionSyntax right,bool truth,TextRule? rule,bool ignoresTrailingSpaces){
@@ -366,7 +366,7 @@ public sealed partial class NativeDatabaseCompiler{
                     continue;
                 }
                 var type=symbol switch{IPropertySymbol property=>property.Type,IFieldSymbol field=>field.Type,_=>null};
-                if(type is null||type.SpecialType!=SpecialType.System_String&&TextCapacity(type) is null){continue;}
+                if(type is null||type.SpecialType!=SpecialType.System_String){continue;}
                 // 途中の行の値は、元の列の照合順序をここから調べられない。
                 natural.Add(symbol is IFieldSymbol{ContainingType.IsTupleType:true}&&this.HasColumnCollations?"?":SqlColumnDeclarations.Read(symbol,compilation)?.Collation??"");
             }
@@ -467,7 +467,7 @@ public sealed partial class NativeDatabaseCompiler{
         private (NativeColumnExpression Column,ExpressionSyntax[] After)? ChainedColumn(ConditionalAccessExpressionSyntax access){
             var receiver=this.Plain(access.Expression);
             if(receiver is not MemberAccessExpressionSyntax||this.Symbol(receiver) is not IFieldSymbol{ContainingType.IsTupleType:true}||!this.TryColumnPath(receiver,out var path,out var row)){return null;}
-            if(this.ClrType(receiver) is{} type&&(UnwrapNullable(type).SpecialType!=SpecialType.None||this.IsDate(receiver)||TextCapacity(UnwrapNullable(type)) is not null)){return null;}
+            if(this.ClrType(receiver) is{} type&&(UnwrapNullable(type).SpecialType!=SpecialType.None||this.IsDate(receiver))){return null;}
             var nodes=Segments(access.WhenNotNull);
             for(var index=0;index<nodes.Count;index++){
                 if(nodes[index] is not(MemberBindingExpressionSyntax or MemberAccessExpressionSyntax)||this.Symbol(nodes[index]) is not{} symbol||symbol is not(IPropertySymbol or IFieldSymbol)){return null;}
@@ -517,7 +517,6 @@ public sealed partial class NativeDatabaseCompiler{
             }
             if(symbol is not IMethodSymbol{IsStatic:false,Name:var name}||node is not InvocationExpressionSyntax{ArgumentList.Arguments:var arguments}){return null;}
             if(name=="ToString"){
-                if(arguments.Count==0&&owner is not null&&TextCapacity(owner) is not null){return value;}
                 // Guid.ToString() は小文字、SQL Server は大文字。
                 if(arguments.Count==0&&kind=="System.Guid"){return Call("LOWER",Whole("nvarchar(36)"));}
                 if(arguments is [var culture]&&IntegerName(owner!.SpecialType) is not null&&this.Symbol(culture.Expression) is IPropertySymbol{Name:"InvariantCulture"}){return Whole(owner.SpecialType==SpecialType.System_Int64?"nvarchar(20)":"nvarchar(11)");}

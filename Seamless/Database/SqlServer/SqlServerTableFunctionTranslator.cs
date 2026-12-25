@@ -65,8 +65,8 @@ internal static class SqlServerTableFunctionTranslator{
                 }
             }
             for(var index=0;index<columns.Length;index++){
-                if(columns[index] is{Kind:DatabaseTypeKind.String,RuntimeType:null,SqlTypeName:"nvarchar",MaximumLength:>0 and <=4000 and var width} text){
-                    columns[index]=text with{TextBufferType=$"global::{catalog.RootNamespace}.TextWidths.TextBuffer{width}"};
+                if(columns[index] is{Kind:DatabaseTypeKind.String,RuntimeType:null,SqlTypeName:"nvarchar",MaximumLength:>0 and <=4000} text){
+                    columns[index]=text with{DeclaresLength=true};
                 }
             }
             var body=new StringBuilder();
@@ -94,7 +94,10 @@ internal static class SqlServerTableFunctionTranslator{
                     }
                     // 目録と違う型の列は、値を変えて返すので、重ならないことの証明に使えない。
                     unique&=SqlViewTranslator.SameType(item.Expression.Type,types[index]);
-                    select.SelectItems[index]=item with{Expression=binder.Convert(item.Expression,types[index],query,explicitConversion:true)};
+                    // 長さを宣言した列へ入れる文字は、ここで切らない。長すぎる値は、行を作るときに FitString が止める。
+                    var converted=columns[index].DeclaresLength&&SqlTypeRules.IsString(item.Expression.Type)
+                        ?binder.Convert(item.Expression,types[index] with{Length=-1},query):binder.Convert(item.Expression,types[index],query,explicitConversion:true);
+                    select.SelectItems[index]=item with{Expression=converted};
                 }
                 if(inline&&select is {From:BoundUnitFrom,Where:null,GroupBy.Count:0,Having:null,HasAggregates:false}
                     &&columns.All(static column=>column is {Kind:DatabaseTypeKind.Int32,IsNullable:false,RuntimeType:null})){

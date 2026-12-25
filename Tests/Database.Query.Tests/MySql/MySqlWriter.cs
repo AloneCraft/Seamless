@@ -42,9 +42,9 @@ public sealed class MySqlWriter(ITestOutputHelper output){
         Assert.Equal(analysis.Database.Tables.Length,generated.Statements.Length+generated.Diagnostics.Length);
         // 列の型を1つずつ見る。表の中で最初の1列しか理由が出ないため。
         var writer=SqlWriter.Create(SqlVendor.MySql);
-        foreach(var (table,column) in analysis.Database.Tables.SelectMany(static table=>table.Columns.Select(column=>(table,column))).DistinctBy(static item=>(item.column.ClrType,item.column.TextCapacity,item.column.LogicalMaximumLength))){
+        foreach(var (table,column) in analysis.Database.Tables.SelectMany(static table=>table.Columns.Select(column=>(table,column))).DistinctBy(static item=>(item.column.ClrType,item.column.LogicalMaximumLength))){
             string result;
-            try{result=writer.Type(column.ClrType,column.LogicalMaximumLength??column.TextCapacity);}catch(NotSupportedException error){result="断る: "+error.Message;}
+            try{result=writer.Type(column.ClrType,column.LogicalMaximumLength);}catch(NotSupportedException error){result="断る: "+error.Message;}
             output.WriteLine($"型|{table.Name}.{column.Name}|{column.ClrType}|{column.SourceSqlTypeName}|{column.FixedDecimalPrecision},{column.FixedDecimalScale}|{result}");
         }
     }
