@@ -50,6 +50,7 @@ public sealed class RowRepetitionTests(ITestOutputHelper output){
         // 行を集めて返す関数の中で、行ごとの式がほかの表を読む結合。
         ("CollectedCross",false,"FUNCTION (@id int) RETURNS @r TABLE(A int NULL,City nvarchar(20) NULL) AS BEGIN INSERT @r SELECT p.A,o.City FROM dbo.Pairs p CROSS JOIN dbo.Orders o WHERE o.Id>@id; RETURN; END"),
         ("CollectedUnequal",false,"FUNCTION (@id int) RETURNS @r TABLE(A int NULL,B int NOT NULL) AS BEGIN INSERT @r SELECT p.A,o.Id FROM dbo.Pairs p JOIN dbo.Orders o ON o.CustomerId>p.A AND o.Id>@id; RETURN; END"),
+        ("CollectedCrossOne",false,"FUNCTION (@id int) RETURNS @r TABLE(N int NULL) AS BEGIN INSERT @r SELECT p.A+o.Id FROM dbo.Pairs p CROSS JOIN dbo.Orders o WHERE o.Id>@id; RETURN; END"),
         // 行が重なるビューを読むビュー。
         ("WhereOverView",false,"VIEW AS SELECT City FROM dbo.AllCities WHERE City IS NOT NULL"),
         ("ExistsOverView",false,"VIEW AS SELECT a.City FROM dbo.AllCities a WHERE EXISTS(SELECT 1 FROM dbo.OrderCities o WHERE o.City=a.City)"),
@@ -137,7 +138,7 @@ public sealed class RowRepetitionTests(ITestOutputHelper output){
         ("SumCross",null,"FUNCTION (@id int) RETURNS int AS BEGIN DECLARE @n int; SELECT @n=SUM(p.A*o.Id) FROM dbo.Pairs p CROSS JOIN dbo.Orders o WHERE o.Id>@id; RETURN @n; END"),
         ("LastCross",null,"FUNCTION (@id int) RETURNS int AS BEGIN DECLARE @n int; SELECT @n=p.A-p.A+7 FROM dbo.Pairs p CROSS JOIN dbo.Orders o WHERE o.Id>@id; RETURN @n; END"),
     ];
-    private static readonly string[] functionsOfId=["SumCross","LastCross","CountAllDistinctOver","RowsOfOrder","GroupsOver","CitiesOf","GroupCounts","CountOver","DistinctInside","Collected","CollectedCross","CollectedUnequal"];
+    private static readonly string[] functionsOfId=["SumCross","LastCross","CountAllDistinctOver","RowsOfOrder","GroupsOver","CitiesOf","GroupCounts","CountOver","DistinctInside","Collected","CollectedCross","CollectedCrossOne","CollectedUnequal"];
 
     private static CrossTable[] Tables()=>[..CrossProductFiles.Tables().Where(static table=>table.Name is "Customers" or "Orders" or "Work" or "Journal"),
         new("Pairs",["A","B"],[new("A","int","int"),new("B","int","int"),new("N","int","int",Nullable:true)],[["1","1","7"],["1","2","7"],["2","1",null]])];

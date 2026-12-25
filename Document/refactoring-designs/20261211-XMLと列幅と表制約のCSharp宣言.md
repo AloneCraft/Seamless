@@ -41,6 +41,7 @@
 | `SqlXmlDocument<TSchema>`、`SqlXmlContent<TSchema>`、`IXmlSchema` | XML の種類と制約を手書き可能な C# の型で表す利用者指示 | XML の文書・内容とスキーマを列の型で指定し、XSD を実際の書き込み検証と SQL 復元に使う |
 | .NET 標準の `MaxLengthAttribute`（独自の属性は足さない） | 文字列の幅を `string` のまま宣言する利用者決定（2026-12-25） | 文字数の上限を書き込み時に確かめ、SQL の `nvarchar(n)` に使う |
 | `ConversionFunctions.FitString(値,n)` | 複文テーブル値関数の戻り列の幅を C# の実行でも確かめる | 後ろの空白だけが入らなければ切り、それ以外で入らなければ 2628 で止める。NULL はそのまま |
+| `ConversionFunctions.FitString(値,"varchar",n,照合順序)` | 同じ戻り列が `varchar(n)`・`char(n)`・`nchar(n)` のとき | 止め方は上と同じ。`varchar` と `char` の長さは照合順序の文字コードのバイト数で数え、無い文字は `?` にする。`char` と `nchar` は後ろを空白で埋める |
 | `TableIdentity` | 採番を SQL 情報の写しから C# 宣言へ移す利用者指示 | 列と採番の開始値・増分を定義する |
 | `TablePrimaryKey`、`TableKeyColumn`、`TableKeyLayout`、`TableKeyCompression` | 既存の `[Key]` で表せない動作も C# に明示する利用者決定 | 複合順序・索引・圧縮を持つ主キーを定義する |
 | `TableForeignKey`、`TableForeignKeyColumn`、`ForeignKeyAction` | `CASCADE` などを C# に明示して維持する利用者決定 | 参照列・連鎖動作・検証状態を定義する |
@@ -88,7 +89,7 @@ Manager の最初の実行では隔離データ領域を未指定のまま起動
 
 ## 列・ルーチンと対応済みの表ルール
 
-複文テーブル値関数の戻り列で幅が指定された `nvarchar(n)` は、`string` と `[property:MaxLength(n)]` で生成する。関数の行は表への書き込みを通らないので、値を `ConversionFunctions.FitString(値,n)` に通して C# 実行でも長さを確かめる。SQL Server の実物で、長すぎる値は 2628、後ろの空白だけなら切って通ることを確かめて合わせた。書き出しは、呼び出しの長さが列の長さと同じときだけこの呼び出しを外し、違えば診断で止める。SQL エクスポートは戻り行型のコンストラクターとプロパティから列名・順序・幅・NULL 許容を取得し、列挙本体から分岐と戻り行を復元する。引数と戻り列の指定を C# から導出できる場合、別の署名を生成しない。
+複文テーブル値関数の戻り列で幅が指定された `nvarchar(n)` は、`string` と `[property:MaxLength(n)]` で生成する。関数の行は表への書き込みを通らないので、値を `ConversionFunctions.FitString(値,n)` に通して C# 実行でも長さを確かめる。SQL Server の実物で、長すぎる値は 2628、後ろの空白だけなら切って通ることを確かめて合わせた。書き出しは、呼び出しの長さが列の長さと同じときだけこの呼び出しを外し、違えば診断で止める。`varchar(n)`・`char(n)`・`nchar(n)`・`sysname` の列も同じ形で確かめ、列の型は戻り列の署名に残す（2026-12-25。前は明示の CONVERT と同じく黙って切っていて、戻した T-SQL にもその CONVERT が付いていた）。数え方は、手続きの一時表へ入れるときと同じ処理を使う。SQL エクスポートは戻り行型のコンストラクターとプロパティから列名・順序・幅・NULL 許容を取得し、列挙本体から分岐と戻り行を復元する。引数と戻り列の指定を C# から導出できる場合、別の署名を生成しない。
 
 対応する DEFAULT・CHECK・挿入後トリガーは C# の本体と型付き指定に移した。特殊な外部キーは行型と列の C# 名で参照し、列の `SqlName` が C# の識別子と異なるケースを確認した。列宣言は `ColumnRules` に移し、AdventureWorks の試験用ソース71ファイルも同じ書き方に更新した。ルーチン署名は `RoutineRules` で幅・精度・テーブル値引数を型付きで表す。型付き XML の検証で XSD の改行を文字列リテラルへ変換する処理と、XML 値を MemoryPack の行として保存する処理を修正した。ローカル SQL Server を含む DB の対象14件が合格した。[試験ログ](../../bin/typed-remaining-rules-20261211/r7/stdout.log)
 

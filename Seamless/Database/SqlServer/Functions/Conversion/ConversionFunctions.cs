@@ -422,13 +422,43 @@ public static partial class ConversionFunctions{
     /// <summary>長さの決まった nvarchar の列へ入れる値。後ろの空白だけが入らなければ切り、それ以外で入らなければ 2628(本物と同じ)。</summary>
     [return:NotNullIfNotNull(nameof(text))]
     public static string? FitString(string? text,int length){
-        if(text is null||text.Length<=length){
+        if(text is null||TryFit(ref text,"nvarchar",length,null)){
             return text;
         }
-        if(text.AsSpan(length).ContainsAnyExcept(' ')){
-            throw new SqlFunctionException($"String or binary data would be truncated. Truncated value: '{text[..length]}'.",2628);
+        throw TooLong(text,length);
+    }
+    /// <summary>
+    /// 長さの決まった varchar・char・nchar・nvarchar の列へ入れる値。入らないときの決まりは nvarchar の列と同じ。
+    /// varchar と char の長さは、照合順序の文字コードでのバイト数で数える。char と nchar は、短ければ後ろを空白で埋める。
+    /// </summary>
+    [return:NotNullIfNotNull(nameof(text))]
+    public static string? FitString(string? text,string type,int length,SqlCollation collation){
+        if(text is null||TryFit(ref text,type,length,collation.Name)){
+            return text;
         }
-        return text[..length];
+        throw TooLong(text,length);
+    }
+    private static SqlFunctionException TooLong(string text,int length)=>
+        new($"String or binary data would be truncated. Truncated value: '{text[..Math.Min(length,text.Length)]}'.",2628);
+    /// <summary>文字を列の型に合わせる。後ろの空白のほかに入らない文字があれば、何も変えずに false を返す。</summary>
+    internal static bool TryFit(ref string text,string type,int length,string? collation){
+        if(type is "varchar" or "char"&&text.AsSpan().ContainsAnyExceptInRange('\0','\x7F')){
+            // 文字コードに無い文字は ? になる。
+            var encoding=SqlCollation.Get(collation!).Encoding;
+            var bytes=encoding.GetBytes(text);
+            if(bytes.Length>length&&bytes.AsSpan(length).ContainsAnyExcept((byte)' ')){return false;}
+            text=encoding.GetString(bytes);
+            if(type=="char"&&bytes.Length<length){text+=new string(' ',length-bytes.Length);}
+            else if(bytes.Length>length){text=text.TrimEnd(' ')+new string(' ',length-encoding.GetByteCount(text.TrimEnd(' ')));}
+            return true;
+        }
+        if(text.Length>length){
+            // 後ろの空白だけが入らないときは、切って入れる。
+            if(text.AsSpan(length).ContainsAnyExcept(' ')){return false;}
+            text=text[..length];
+        }
+        if(type is "char" or "nchar"){text=text.PadRight(length);}
+        return true;
     }
     /// <summary>char(n)・nchar(n) へ。長すぎれば切り、短ければ空白で埋める。</summary>
     public static string? Fixed(string? text,int length){

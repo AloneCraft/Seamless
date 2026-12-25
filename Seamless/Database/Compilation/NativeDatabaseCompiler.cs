@@ -542,6 +542,8 @@ public sealed partial class NativeDatabaseCompiler{
         public IEnumerable<NativeTable>Tables=>this.tables.Values;
 
         private ITypeSymbol? tableFunctionRow;
+        // 戻り表を持つ関数の、列の SQL の型。
+        private string[]? tableFunctionTypes;
 
         internal SqlRoutineSignature? InferInlineFunction(IMethodSymbol method,string schema,string name){
             if(DatabaseRowCollections.Read(method.ReturnType) is null){return null;}
@@ -647,8 +649,12 @@ public sealed partial class NativeDatabaseCompiler{
                 return new NativeTableFunctionColumn(this.ColumnName(property),clrType,type,IsNullable(parameter.Type,parameter.NullableAnnotation));
             }).ToImmutableArray();
             this.tableFunctionRow=row;
+            this.tableFunctionTypes=sqlTypes;
             try{return new(columns,body.SelectMany(Read).ToImmutableArray());}
-            finally{this.tableFunctionRow=null;}
+            finally{
+                this.tableFunctionRow=null;
+                this.tableFunctionTypes=null;
+            }
 
             IEnumerable<NativeScalarStatement> Read(StatementSyntax statement){
                 if(statement is BlockSyntax block){return block.Statements.SelectMany(Read);}
@@ -922,6 +928,29 @@ public sealed partial class NativeDatabaseCompiler{
         private static int? FunctionColumnLength(ITypeSymbol row,IParameterSymbol parameter)=>
             row.GetMembers(parameter.Name).OfType<IPropertySymbol>().FirstOrDefault() is{} column?DatabaseSqlNames.DeclaredTextLength(column):null;
 
+        // 長さの決まった文字の列へ入れる値から、長さを確かめる呼び出しを外す。SQL は列の型で止まるので、C# も同じ型と長さで止まることを先に確かめる。
+        private ExpressionSyntax WithoutLengthCheck(ExpressionSyntax source,string? declared,string column,SyntaxNode at){
+            if(declared is null){return source;}
+            var parsed=SqlRoutineType.Parse(declared);
+            var (type,width)=parsed.Storage switch{
+                SqlColumnStorage.VarChar or SqlColumnStorage.Char or SqlColumnStorage.NVarChar or SqlColumnStorage.NChar=>(parsed.Storage.ToString().ToLowerInvariant(),parsed.Length??1),
+                SqlColumnStorage.SysName=>("nvarchar",128),
+                _=>("",-1)
+            };
+            if(width<0){return source;}
+            while(source is ParenthesizedExpressionSyntax parentheses){source=parentheses.Expression;}
+            if(this.Function(source,"ConversionFunctions") is{Name:"FitString",Arguments:var arguments}){
+                if(type=="nvarchar"&&arguments is [var text,var limit]&&this.ConstantOf(limit) is int length&&length==width){return text;}
+                if(type!="nvarchar"&&arguments is [var sized,var name,var size,var collation]&&this.ConstantOf(name) is string named&&named==type
+                    &&this.ConstantOf(size) is int fitted&&fitted==width&&this.CollationOf(collation) is not null){return sized;}
+            }else if(this.Model(source).GetConstantValue(source,cancellationToken) is{HasValue:true,Value:var known}&&(known is null||known is string{Length:var size}&&size<=width
+                &&(type=="nvarchar"||type=="varchar"&&known is string plain&&!plain.AsSpan().ContainsAnyExceptInRange('\0','\x7F')))){
+                return source;
+            }
+            var check=type=="nvarchar"?FormattableString.Invariant($"FitString(値,{width})"):FormattableString.Invariant($"FitString(値,\"{type}\",{width},SqlCollation.Get(照合順序))");
+            throw new Unsupported("NATIVE_UNSUPPORTED_PROJECTION",$"{type}({width.ToString(global::System.Globalization.CultureInfo.InvariantCulture)}) の列 {column} へ入れる値は、ConversionFunctions.{check} で長さを確かめてください。",at);
+        }
+
         public ExpressionSyntax Body(MethodDeclarationSyntax method){
             if(method.ExpressionBody is not null){return method.ExpressionBody.Expression;}
             if(method.Body?.Statements is [ReturnStatementSyntax{Expression:{}expression}]){return expression;}
@@ -1131,7 +1160,7 @@ public sealed partial class NativeDatabaseCompiler{
                 if((method.ReducedFrom is not null||tableOperation)&&invocation.Expression is MemberAccessExpressionSyntax member){input=member.Expression;}
                 else{if(arguments.Length==0){throw new Unsupported("NATIVE_UNSUPPORTED_QUERY","LINQ input is missing.",invocation);}input=arguments[0];arguments=arguments[1..];}
                 var query=this.Query(input);
-                var singletonRow=query.Singleton.HasValue&&!query.Stages.Any(static stage=>stage is NativeSelect or NativeAggregate or NativeJoin or NativeGroup or NativeSetOperation)
+                var singletonRow=IsSingleValue(query)
                     &&arguments.FirstOrDefault() is LambdaExpressionSyntax lambda&&Parameters(lambda) is [var parameter]
                     ?this.Model(parameter).GetDeclaredSymbol(parameter,cancellationToken):null;
                 if(singletonRow is not null){this.singletonRows.Add(singletonRow);}
@@ -1809,6 +1838,13 @@ public sealed partial class NativeDatabaseCompiler{
         private ImmutableArray<NativeProjection>Project(ExpressionSyntax expression,NativeGroup? grouped)=>expression is LambdaExpressionSyntax lambda
             ?this.ReadProjection(lambda,grouped,this.ProjectionColumns):throw new Unsupported("NATIVE_UNSUPPORTED_PROJECTION","Expected a projection lambda.",expression);
 
+        // 行が値1つだけの問い合わせか。FROM の無い値と、列を1つだけ選んだ結果がそうで、行の変数はその列 Value を表す。
+        private static bool IsSingleValue(NativeQuery query)=>
+            query.Stages.LastOrDefault(static stage=>stage is NativeSelect or NativeAggregate or NativeJoin or NativeGroup or NativeSetOperation) switch{
+                null=>query.Singleton.HasValue,
+                NativeSelect{Columns:[{Name:"Value"}]}=>true,
+                _=>false
+            };
         // GROUP BY の組を読む問い合わせなら、そのまとめ方。HAVING の後も、読むのは組のまま。
         private static NativeGroup? Grouping(NativeQuery query){
             var end=query.Stages.Length;
@@ -1873,15 +1909,9 @@ public sealed partial class NativeDatabaseCompiler{
                             source=guard.Left;
                         }
                     }
-                    if(isTableFunctionResult&&FunctionColumnLength(constructor.ContainingType,parameter) is{} width){
-                        while(source is ParenthesizedExpressionSyntax parentheses){source=parentheses.Expression;}
-                        // SQL は長すぎる値で止まる。C# でも同じ長さで止まることを確かめてから、確かめる呼び出しを外す。
-                        if(source is InvocationExpressionSyntax{ArgumentList.Arguments:[var text,var limit]} fitted&&this.Symbol(fitted) is IMethodSymbol{Name:"FitString"} fit&&
-                            fit.ContainingType.ToDisplayString()=="Seamless.Database.SqlServer.Functions.ConversionFunctions"&&this.Model(limit.Expression).GetConstantValue(limit.Expression,cancellationToken).Value is int fittedLength&&fittedLength==width){
-                            source=text.Expression;
-                        }else if(this.Model(source).GetConstantValue(source,cancellationToken) is not{HasValue:true,Value:var known}||known is string{Length:var size}&&size>width){
-                            throw new Unsupported("NATIVE_UNSUPPORTED_PROJECTION",FormattableString.Invariant($"[MaxLength({width})] の列 {parameter.Name} へ入れる値は、ConversionFunctions.FitString(値,{width}) で長さを確かめてください。"),argument);
-                        }
+                    if(isTableFunctionResult){
+                        var declared=FunctionColumnLength(constructor.ContainingType,parameter) is{} width?FormattableString.Invariant($"nvarchar({width})"):this.tableFunctionTypes?[index];
+                        source=this.WithoutLengthCheck(source,declared,parameter.Name,argument);
                     }
                     var value=ResultType(this.Expression(source),sqlType,sqlLength,sqlPrecision,sqlScale);
                     if(!isTableFunctionResult){value=this.Declared(value,source,parameter.Type,sqlType,sqlLength,sqlPrecision,sqlScale);}
