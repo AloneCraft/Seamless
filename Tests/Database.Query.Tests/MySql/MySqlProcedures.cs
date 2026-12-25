@@ -94,6 +94,12 @@ public sealed class MySqlProcedures(ITestOutputHelper output){
             (Procedure("SelfValue",[],Update("Stock",Add(LargestStock,Add(Column("Id"),LargestStock))),Result(Rows([Column("Stock")]),"Stock")),null,"行 '21'|行 '22'|行 '23'"),
             (Procedure("SelfDeleted",[],declareN,begin,new NativeProcedureDelete("dbo","Work",Compare("==",Column("Stock"),LargestStock)),new NativeProcedureDelete("dbo","Work",Compare("==",Column("Stock"),LargestStock)),
                 Set("n",rowCount),commit,Result(n)),null,"行 '1'|Work 1"),
+            // 互いに相手の列を読む書き換え。
+            (Procedure("Swapped",[],declareN,Update("Other",Column("Id")),new NativeProcedureUpdate("dbo","Work",["Stock","Other"],[Column("Other"),Column("Stock")],null),Set("n",rowCount),
+                Result(Rows([Add(Column("Other"),Add(Column("Stock"),n))]),"Stock")),null,"行 '6'|行 '10'|行 '14'"),
+            // 書き込む表を読む関数は、この文が書き換えた行や消した行を見ない。
+            (Procedure("CalledValue",[],Update("Stock",Add(new NativeScalarCall("dbo","TotalAgain",[]),Column("Id"))),Result(Rows([Column("Stock")]),"Stock")),null,"行 '12'|行 '13'|行 '14'"),
+            (Procedure("CalledDelete",[],declareN,new NativeProcedureDelete("dbo","Work",Compare(">",new NativeScalarCall("dbo","TotalStock",[]),Constant(5))),Set("n",rowCount),Result(n)),null,"行 '3'|Work 0"),
             // 書き込む表を読む関数は、この文が足した行を数えない。
             (Procedure("CountedRows",[],new NativeProcedureInsertRows("dbo","Work",["Id","Code","Stock"],[],new(new(database.Tables[0],[]),[Add(Column("Id"),Constant(10)),Constant("a"),Add(new NativeScalarCall("dbo","TotalStock",[]),Constant(1))])),
                 Result(Rows([Column("Stock")]) with{Source=new(database.Tables[0],[new NativeFilter(Compare(">",Column("Id"),Constant(9)))])},"Stock")),null,"行 '11'|行 '11'|行 '11'|Work 6"),
@@ -203,6 +209,71 @@ public sealed class MySqlProcedures(ITestOutputHelper output){
         Assert.Equal(["'16'","'17'","'18'","'19'"],answer.Results!.Single().Rows.Select(CrossValue.Row));
     }
 
+    /// <summary>MERGE が途中で失敗したら、その MERGE が書いた物だけを戻し、呼ぶ側の取引と設定は変えないこと。</summary>
+    [MySqlFact,Trait("Category","LiveMySql")]
+    public async Task FailedMergeLeavesTheRestOfTheTransaction(){
+        ColumnCatalog Number(int ordinal,string name)=>new(ordinal,name,new DatabaseType(DatabaseTypeKind.Int32,name=="Other"){SqlTypeName="int"},false);
+        var catalog=new DatabaseCatalog("CrossProduct",[new("dbo",[new("Work",[Number(0,"Id"),new(1,"Code",new DatabaseType(DatabaseTypeKind.String,false,10,SqlTypeName:"nvarchar"),false),Number(2,"Stock"),Number(3,"Other")],new("PK",[new("Id",false)])),
+            new("Journal",[Number(0,"Id"),Number(1,"WorkId")],new("PK",[new("Id",false)]),foreignKeys:[new("FK","dbo","Work",[("WorkId","Id")],"NO_ACTION","NO_ACTION")])])],CrossProductServer.Collation);
+        var item=new NativeSqlOperator(NativeProcedureMerge.Item,[new NativeConstantExpression("Id")]);
+        NativeQueryDefinition Merge(string name,string column,NativeExpression value)=>Procedure(name,[],new NativeProcedureMerge("dbo","Work",new(database.Tables[0],[]),Compare("==",Column("Id"),item),
+            [new(true,true,Compare("==",Column("Id"),Constant(1)),"Delete",[],[]),new(true,true,null,"Update",[column],[value])]));
+        // 番号が above より大きい行だけを、Stock を変えて足し直す。元の行は、Stock が合わないので全部消える。
+        NativeQueryDefinition Replace(string name,int above){
+            static NativeSqlOperator Read(string column)=>new(NativeProcedureMerge.Item,[new NativeConstantExpression(column)]);
+            return Procedure(name,[],new NativeProcedureMerge("dbo","Work",new(database.Tables[0],[new NativeFilter(Compare(">",Column("Id"),Constant(above))),
+                new NativeSelect([new("Id",Column("Id")),new("Code",Column("Code")),new("Stock",Add(Column("Stock"),Constant(100)))])]),Compare("==",Column("Stock"),Read("Stock")),
+                [new(false,true,null,"Insert",["Id","Code","Stock"],[Read("Id"),Read("Code"),Read("Stock")]),new(true,false,null,"Delete",[],[])]));
+        }
+        // 1行目を消してから、NULL か、ぶつかる主キーを書いて失敗する。
+        (string Name,string[] Statements)[] written=[("Emptied",Written(Merge("Emptied","Stock",Column("Other")),catalog)),("Collided",Written(Merge("Collided","Id",Constant(8)),catalog)),
+            ("Shifted",Written(Merge("Shifted","Id",Add(Column("Id"),Constant(1))),catalog)),("Replaced",Written(Replace("Replaced",0),catalog)),("Lost",Written(Replace("Lost",1),catalog))];
+        foreach(var part in written){output.WriteLine(string.Join("\n",part.Statements));}
+        await using var server=await MySqlServer.CreateAsync(tables,written);
+        Assert.Empty(server.Failures);
+        await using var connection=server.Connect();
+        await connection.OpenAsync();
+        await Execute("DELETE FROM Work");
+        await Execute("INSERT INTO Work(Id,Code,Stock,Other) VALUES(1,'one',1,NULL),(2,'two',1,NULL),(3,'three',1,NULL)");
+        foreach(var (name,number) in new[]{("Emptied",1048),("Collided",1062)}){
+            foreach(var open in new[]{false,true}){
+                if(open){
+                    await Execute("START TRANSACTION");
+                    await Execute("INSERT INTO Work(Id,Code,Stock,Other) VALUES(9,'nine',1,1)");
+                }
+                Assert.Equal(number,(int)(await Assert.ThrowsAsync<MySqlConnector.MySqlException>(()=>Execute("CALL "+name+"()"))).Number);
+                Assert.Equal(open?"1,2,3,9":"1,2,3",await Execute("SELECT GROUP_CONCAT(Id ORDER BY Id) FROM Work"));
+                Assert.Equal(1L,Convert.ToInt64(await Execute("SELECT @@foreign_key_checks")));
+                if(open){await Execute("ROLLBACK");}
+                Assert.Equal("1,2,3",await Execute("SELECT GROUP_CONCAT(Id ORDER BY Id) FROM Work"));
+            }
+        }
+        // 参照されている行を消して、同じキーの行を足し直す。足し直さなければ、参照が切れるので全部を戻す。
+        await Execute("ALTER TABLE Journal ADD FOREIGN KEY(WorkId) REFERENCES Work(Id)");
+        Assert.Equal(1451,(int)(await Assert.ThrowsAsync<MySqlConnector.MySqlException>(()=>Execute("CALL Lost()"))).Number);
+        Assert.Equal("1:1,2:1,3:1",await Execute("SELECT GROUP_CONCAT(Id,':',Stock ORDER BY Id) FROM Work"));
+        await Execute("CALL Replaced()");
+        Assert.Equal("1:101,2:101,3:101",await Execute("SELECT GROUP_CONCAT(Id,':',Stock ORDER BY Id) FROM Work"));
+        Assert.Equal("1:1",await Execute("SELECT GROUP_CONCAT(Id,':',WorkId) FROM Journal"));
+        Assert.Equal(1L,Convert.ToInt64(await Execute("SELECT @@foreign_key_checks")));
+        await Execute("DELETE FROM Journal");
+        // 成功した MERGE も、呼ぶ側の取引を確定しない。
+        await Execute("START TRANSACTION");
+        await Execute("CALL Shifted()");
+        Assert.Equal("3,4",await Execute("SELECT GROUP_CONCAT(Id ORDER BY Id) FROM Work"));
+        await Execute("ROLLBACK");
+        Assert.Equal("1,2,3",await Execute("SELECT GROUP_CONCAT(Id ORDER BY Id) FROM Work"));
+        await Execute("CALL Shifted()");
+        await Execute("ROLLBACK");
+        Assert.Equal("3,4",await Execute("SELECT GROUP_CONCAT(Id ORDER BY Id) FROM Work"));
+
+        async Task<object?> Execute(string sql){
+            await using var command=connection.CreateCommand();
+            command.CommandText=sql;
+            return await command.ExecuteScalarAsync();
+        }
+    }
+
     // ---- 断る形 ----
     /// <summary>失敗したときに残る行や、返す結果が違ってしまう形を、理由を付けて断ること。MySQL は要らない。</summary>
     [Fact,Trait("Category","Unit")]
@@ -228,11 +299,6 @@ public sealed class MySqlProcedures(ITestOutputHelper output){
             ("128 文字まで",[Throw(new string('あ',129))]),
             ("65535 まで",[new NativeProcedureThrow(Constant(65536),Constant("a"),Constant(1))]),
             ("一意の列",[Update("Id",Add(Column("Id"),Constant(1)))]),
-            ("互いに相手の列",[new NativeProcedureUpdate("dbo","Work",["Stock","Other"],[Column("Other"),Column("Stock")],null)]),
-            // 関数は1行ごとに動くので、もう書き換えた行を読む。
-            ("読む関数",[Update("Stock",new NativeScalarCall("dbo","TotalStock",[]))]),
-            ("読む関数",[Update("Stock",new NativeScalarCall("dbo","TotalAgain",[]))]),
-            ("読む関数",[new NativeProcedureDelete("dbo","Work",Compare(">",new NativeScalarCall("dbo","TotalStock",[]),Constant(5)))]),
             ("定数でしか",[declareN,new NativeProcedureResult(new(new(null,[]){Singleton=0},[new NativeScalarQuery(new(database.Tables[0],[new NativeSelect([new("Id",Column("Id"))]),new NativeLimit(n,false,[])]))]),[new("Id","int")])]),
             ("表変数へ書く",[Work("@t"),begin,Fill("@t",Constant(1)),rollback]),
             ("表変数へ書く",[Work("@t"),new NativeProcedureCatch([begin,Fill("@t",Constant(1)),commit],[rollback])]),
@@ -263,6 +329,17 @@ public sealed class MySqlProcedures(ITestOutputHelper output){
         var catalog=new DatabaseCatalog("CrossProduct",[new("dbo",[new("Work",[Number(0,"Id"),Number(1,"Stock")],new("PK",[new("Id",false)]),foreignKeys:[new("FK","dbo","Work",[("Stock","Id")],"NO_ACTION","NO_ACTION")])])],"Latin1_General_CI_AS");
         Assert.Contains("自分を参照",Assert.Throws<NotSupportedException>(()=>Written(Procedure("Refused",[],new NativeProcedureDelete("dbo","Work",null)),catalog)).Message,StringComparison.Ordinal);
         Assert.NotEmpty(Written(Procedure("Written",[Input("id","int")],new NativeProcedureDelete("dbo","Work",Compare("==",Column("Id"),id))),catalog));
+        // 参照されている行を消して、同じキーの行を足すことがある MERGE は、参照する側の行も一緒に消えるなら断る。キーだけで突き合わせるなら、起きないので書く。
+        catalog=new DatabaseCatalog("CrossProduct",[new("dbo",[new("Work",[Number(0,"Id"),Number(1,"Stock")],new("PK",[new("Id",false)])),
+            new("Journal",[Number(0,"Id"),Number(1,"WorkId")],new("PK",[new("Id",false)]),foreignKeys:[new("FK","dbo","Work",[("WorkId","Id")],"NO_ACTION","NO_ACTION")]),
+            new("Detail",[Number(0,"Id"),Number(1,"WorkId")],new("PK",[new("Id",false)]),foreignKeys:[new("FK","dbo","Work",[("WorkId","Id")],"CASCADE","NO_ACTION")])])],"Latin1_General_CI_AS");
+        Assert.Contains("同じキーの行を足す",Assert.Throws<NotSupportedException>(()=>Written(Replace("Stock"),catalog)).Message,StringComparison.Ordinal);
+        Assert.NotEmpty(Written(Replace("Id"),catalog));
+        Assert.Contains("手続きの中だけの表への MERGE",Assert.Throws<NotSupportedException>(()=>Written(Procedure("Refused",[],Work("#t"),new NativeProcedureMerge("","#t",new(database.Tables[0],[]),Compare("==",Column("Id"),Item("Id")),[new(true,true,null,"Delete",[],[])])))).Message,StringComparison.Ordinal);
+
+        static NativeSqlOperator Item(string name)=>new(NativeProcedureMerge.Item,[new NativeConstantExpression(name)]);
+        static NativeQueryDefinition Replace(string key)=>Procedure("Replaced",[],new NativeProcedureMerge("dbo","Work",new(database.Tables[0],[]),Compare("==",Column(key),Item(key)),
+            [new(true,false,null,"Delete",[],[]),new(false,true,null,"Insert",["Id","Stock"],[Item("Id"),Item("Stock")])]));
     }
 
     // ---- 意味の並び ----
