@@ -76,7 +76,7 @@ internal sealed class MySqlVendor:ExternalVendor{
         // 権限の無い利用者には、DB が無いときも同じ番号が返る。
         MySqlErrorCode.DatabaseAccessDenied=>"DB を開くか作る権限がありません。DB の名前と、利用者の権限を確かめてください: "+error.Message,
         MySqlErrorCode.TableAccessDenied or MySqlErrorCode.ColumnAccessDenied or (MySqlErrorCode)1227=>"MySQL の権限が足りません: "+error.Message,
-        MySqlErrorCode.BinLogCreateRoutineNeedSuper=>"この利用者は、MySQL に関数を作れません。サーバーの管理者に、log_bin_trust_function_creators を 1 にしてもらうか、SUPER の権限のある利用者で行ってください。",
+        MySqlErrorCode.BinLogCreateRoutineNeedSuper=>"この利用者は、MySQL に関数とトリガーを作れません。サーバーの管理者に、log_bin_trust_function_creators を 1 にしてもらうか、SUPER の権限のある利用者で行ってください。",
         MySqlErrorCode.ConnectionCountError or MySqlErrorCode.TooManyUserConnections or MySqlErrorCode.UserLimitReached=>"MySQL の接続の数が上限に達しています。使っていない接続を閉じてから、もう一度行ってください。",
         MySqlErrorCode.LockWaitTimeout or MySqlErrorCode.QueryTimeout or MySqlErrorCode.QueryInterrupted=>"MySQL の処理が途中で止まりました。ほかの処理が表を押さえていないかを確かめて、もう一度行ってください: "+error.Message,
         MySqlErrorCode.UnableToConnectToHost when error.InnerException is System.Security.Authentication.AuthenticationException=>
