@@ -26,6 +26,7 @@ public sealed class MySqlAnswers(ITestOutputHelper output){
         internal IReadOnlyList<(string Name,string[] Statements)> Written{get;}
         internal IReadOnlyList<string> Problems{get;}
         internal NativeTypeSource Types{get;}
+        internal IReadOnlyList<NativeQueryDefinition> Queries{get;}
         internal Definitions(IReadOnlyList<GeneratedSourceFile> files,CrossTable[] tables){
             using var csharp=new CrossProductCSharp(files,tables);
             var catalog=PublishedSqlObjects.BindAuthoredTableRules(csharp.DatabaseType,SeamlessCatalogReader.Read(csharp.DatabaseType).Catalog,default);
@@ -39,6 +40,7 @@ public sealed class MySqlAnswers(ITestOutputHelper output){
             this.Written=written;
             this.Problems=problems;
             this.Types=types;
+            this.Queries=[..analysis.Database.Queries];
             void Write(string name,Func<IReadOnlyList<string>> write){
                 try{written.Add((name,[..write()]));}catch(NotSupportedException error){problems.Add(name+" — "+error.Message);}
             }
@@ -52,6 +54,25 @@ public sealed class MySqlAnswers(ITestOutputHelper output){
         var missing=definitions.Cases.Where(static item=>item.Refused is null).Select(static item=>item.Name).Except(definitions.Written.Select(static item=>item.Name)).Order(StringComparer.Ordinal).ToArray();
         Assert.All(missing,name=>Assert.Contains(definitions.Problems,problem=>problem.Contains(name,StringComparison.Ordinal)));
         Assert.Equal(refused,missing);
+    }
+
+    /// <summary>書き込む表 Work にトリガーがあるときだけ、断る手続きが増えること。トリガーは Orders へ書き込むとする。</summary>
+    [Fact,Trait("Category","Unit")]
+    public void ProceduresWritingToTablesWithTriggersAreRefused(){
+        var fired=new Dictionary<(string Schema,string Table),IReadOnlySet<(string Schema,string Table)>>{[("dbo","Work")]=new HashSet<(string,string)>{("dbo","Orders")},[("dbo","Journal")]=new HashSet<(string,string)>()};
+        var reasons=new Dictionary<string,string>();
+        foreach(var query in definitions.Queries.Where(static query=>query.Name=="CatchFailure"||definitions.Written.Any(item=>item.Name==query.Name))){
+            try{_=new Writer(definitions.Types){Fired=fired}.Object(query,definitions.Queries);}catch(NotSupportedException error){reasons.Add(query.Name,error.Message);}
+        }
+        foreach(var (name,reason) in reasons.OrderBy(static item=>item.Key,StringComparer.Ordinal)){output.WriteLine(name+"|"+reason);}
+        // 書けないままの物は、理由だけが変わる。
+        Assert.Equal(["CatchFailure"],Names("TRY の中でトリガーのある表"));
+        Assert.Equal(["InsertSetsHere","InsertSorted","UpdateFromBroken","UpdateFromComma","UpdateFromGrouped","UpdateFromJoin","UpdateFromSame","UpdateFromThree","WithNames","WithRows"],Names("エラー 1442"));
+        Assert.Equal(["CursorCalls","MergeBreaks","MergeGrouped","MergeLeftOver","MergeMovesKeys","MergeNarrowed","MergeNothing","MergeNulls","MergeRows","MergeSameTable","MergeSwap","MergeTable","MergeTemp","MergeTwice","ShiftKeys","UpdateFromAlone"],Names("MERGE か、"));
+        Assert.Equal(["NumberLost"],Names("@@IDENTITY"));
+        Assert.Equal(28,reasons.Count);
+
+        string[] Names(string reason)=>[..reasons.Where(item=>item.Value.Contains(reason,StringComparison.Ordinal)).Select(static item=>item.Key).Order(StringComparer.Ordinal)];
     }
 
     /// <summary>作った定義を実物の MySQL に入れ、呼ぶ側の設定を変えながら答えを比べる。</summary>
