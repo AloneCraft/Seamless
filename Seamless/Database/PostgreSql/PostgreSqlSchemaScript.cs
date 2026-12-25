@@ -36,9 +36,11 @@ internal sealed class PostgreSqlSchemaScript{
     // 今の時刻を既定値にする列のある表。
     private readonly List<string> timed=[];
 
-    internal IReadOnlyList<PostgreSqlStatement> BeforeRows=>[..this.schemas,..this.sequences,..this.tables];
+    internal IReadOnlyList<PostgreSqlStatement> BeforeRows=>[..this.schemas,..this.sequences,..this.writer.RuleFunctions.Select(static item=>new PostgreSqlStatement(item.Function.Schema+"."+item.Function.Name,item.Sql)),..this.tables];
     /// <summary>行を入れた後の文。identity は、行を入れたときだけ流す。</summary>
     internal IReadOnlyList<PostgreSqlStatement> AfterRows(bool withRows)=>[..this.indexes,..this.checks,..this.foreignKeys,..withRows?this.identities:[],..this.positions,..this.triggers];
+    /// <summary>表の決まりから呼ぶ関数。表より先に作るので、BeforeRows に入っている。</summary>
+    internal IEnumerable<(string Schema,string Name)> Functions=>this.writer.RuleFunctions.Select(static item=>(item.Function.Schema,item.Function.Name));
     internal IReadOnlyList<CompatibilityIssue> Differences=>this.differences;
 
     /// <param name="objects">表のほかに作る、ビューや関数の名前。</param>

@@ -28,6 +28,7 @@ internal sealed partial class PostgreSqlWriter{
     private string Call(NativeScalarCall call,string? qualifier){
         var function=source.Function(call.Schema,call.Name)??throw new NotSupportedException("呼び出す関数の宣言が見つかりません。 "+call.Schema+"."+call.Name);
         if(function.Parameters.Length!=call.Arguments.Length){throw new NotSupportedException("引数の数が宣言と違います。 "+call.Schema+"."+call.Name);}
+        if(this.rule!=TableRule.None){this.RuleFunction(function);}
         return this.Relation(call.Schema,call.Name)+"("+string.Join(",",call.Arguments.Select((argument,index)=>this.ConvertTo(argument,qualifier,this.ParameterType(function.Parameters[index]))))+")";
     }
 
@@ -511,7 +512,7 @@ internal sealed partial class PostgreSqlWriter{
             case "CONCAT" when operands.Length>=2:{
                 var parts=operands.Select((operand,index)=>IsCharacters(Of(index))||SqlTypeRules.IsNull(Of(index))?Characters(index):this.ToText(Value(index),Of(index),SqlTypeRules.NVarChar(-1,null),null));
                 // PostgreSQL は、計算列の中に concat を書かせない。
-                var text=this.rule==TableRule.Computed?"("+string.Join("||",parts.Select(static part=>"COALESCE("+part+",'')"))+")":"concat("+string.Join(",",parts)+")";
+                var text=this.rule is TableRule.Computed or TableRule.Function?"("+string.Join("||",parts.Select(static part=>"COALESCE("+part+",'')"))+")":"concat("+string.Join(",",parts)+")";
                 var lengths=operands.Select((_,index)=>SqlTypeRules.IsNull(Of(index))?0:IsCharacters(Of(index))?Of(index).Length??-1:maximumDigits).ToArray();
                 return this.Limited(text,operands.Any((operand)=>SqlTypeRules.IsUnicode(this.types.Get(operand)))?SqlTypeRules.NVarChar(-1,type.Collation):SqlTypeRules.VarChar(-1,type.Collation),lengths.Contains(-1)?-1:lengths.Sum());
             }

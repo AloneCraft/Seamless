@@ -137,6 +137,21 @@ internal sealed partial class PostgreSqlServer:IAsyncDisposable{
         return [..Lines(await this.Run(attempt+"\nCOPY (SELECT pg_temp.attempt(item.text) FROM unnest(ARRAY["+list+"]) WITH ORDINALITY AS item(text,place) ORDER BY place) TO STDOUT;"))
             .Select(static line=>Read(line,"string")).Select(static value=>value?.StartsWith("エラー ",StringComparison.Ordinal)==true?"エラー "+ErrorKind(new(value[4..],value.Contains("23514",StringComparison.Ordinal)?"tinyint_range":value)):value)];
     }
+    /// <summary>式の値が変わりうると、PostgreSQL が見なすか。計算列に使えるかどうかで調べる。必ずエラーになる式は、調べられないので null。</summary>
+    internal async Task<bool?[]> VariesAsync(IReadOnlyList<string> expressions){
+        const string check="""
+            CREATE FUNCTION pg_temp.varies(expression text) RETURNS boolean LANGUAGE plpgsql AS $$ DECLARE kind text; BEGIN
+                EXECUTE 'CREATE TEMP VIEW varying AS SELECT '||expression||' AS value';
+                SELECT format_type(atttypid,atttypmod) INTO kind FROM pg_attribute WHERE attrelid='varying'::regclass AND attnum=1;
+                DROP VIEW varying;
+                EXECUTE 'CREATE TEMP TABLE varying(id integer,value '||kind||' GENERATED ALWAYS AS ('||expression||') STORED)';
+                DROP TABLE varying;
+                RETURN false;
+            EXCEPTION WHEN invalid_object_definition THEN RETURN true; WHEN data_exception OR check_violation OR indeterminate_collation THEN RETURN NULL; END $$;
+            """;
+        var list=string.Join(",",expressions.Select(static expression=>Value(expression,"string")));
+        return [..Lines(await this.Run(check+"\nCOPY (SELECT pg_temp.varies(item.text) FROM unnest(ARRAY["+list+"]) WITH ORDINALITY AS item(text,place) ORDER BY place) TO STDOUT;")).Select(static line=>line switch{"t"=>true,"f"=>false,_=>(bool?)null})];
+    }
     private static IEnumerable<string> Lines(string text)=>text.Split('\n').SkipLast(1);
     // COPY の文字の形を、値に戻す。
     private static string? Read(string text,string type){

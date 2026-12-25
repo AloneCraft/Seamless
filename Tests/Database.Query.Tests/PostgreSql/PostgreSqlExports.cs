@@ -408,6 +408,54 @@ public sealed class PostgreSqlExports(ITestOutputHelper output){
         output.WriteLine(string.Join("\n",failures));
         Assert.Contains(failures,static failure=>failure.Object=="dbo.ZLast");
     }
+    /// <summary>計算列から呼ぶ関数、変数を使う関数、行数や引数を先に決める手続き、手続きから呼ぶ手続き。</summary>
+    [PostgreSqlFact]public async Task RoutinesKeepTheirAnswers(){
+        DatabaseType code=Text("varchar",10),name=Text("nvarchar",20);
+        var customers=new TableCatalog("Customers",[Id(),new(1,"Name",name,false),new(2,"Qty",integer with{IsNullable=true},false),
+            new(3,"Number",code with{IsNullable=false},false,ComputedDefinition:"(isnull('AW'+[dbo].[LeadingZeros]([Id]),''))")],new("PK_Customers",[new("Id",false)]));
+        RoutineCatalog Function(string routine,DatabaseType type,ParameterCatalog[] parameters,string sql)=>new("dbo",routine,RoutineKind.ScalarFunction,type,parameters,[],sql,false,0,1){SourceObjectType="FN"};
+        RoutineCatalog Procedure(string routine,ParameterCatalog[] parameters,ColumnCatalog[] columns,string sql,bool writes=false)=>new("dbo",routine,RoutineKind.StoredProcedure,null,parameters,columns,sql,writes,columns.Length==0?0:1,0){SourceObjectType="P"};
+        ColumnCatalog[] row=[new(0,"Name",name,false),new(1,"Qty",integer with{IsNullable=true},false)];
+        var catalog=new DatabaseCatalog("Exported",[new("dbo",[customers],routines:[
+            Function("LeadingZeros",Text("varchar",8),[new(1,"@Value",integer,false)],"""
+                CREATE FUNCTION [dbo].[LeadingZeros](@Value int) RETURNS varchar(8) WITH SCHEMABINDING AS BEGIN
+                    DECLARE @ReturnValue varchar(8);
+                    SET @ReturnValue=CONVERT(varchar(8),@Value);
+                    SET @ReturnValue=REPLICATE('0',8-DATALENGTH(@ReturnValue))+@ReturnValue;
+                    RETURN (@ReturnValue);
+                END;
+                """),
+            Function("Stock",integer with{IsNullable=true},[new(1,"@Id",integer,false)],"""
+                CREATE FUNCTION [dbo].[Stock](@Id int) RETURNS int AS BEGIN
+                    DECLARE @ret int;
+                    SELECT @ret=SUM(c.[Qty]) FROM [dbo].[Customers] c WHERE c.[Id]>=@Id;
+                    IF (@ret IS NULL) SET @ret=0;
+                    RETURN @ret;
+                END;
+                """),
+            Procedure("Top Two",[],row,"CREATE PROCEDURE [dbo].[Top Two] AS SET ROWCOUNT 2 SELECT [Name],[Qty] FROM [dbo].[Customers] ORDER BY [Qty] DESC"),
+            Procedure("ByYear",[new(1,"@Prefix",name,false),new(2,"@Year",Text("nvarchar",4),false)],[new(0,"Name",name,false),new(1,"Year",Text("nvarchar",4),false)],"""
+                CREATE PROCEDURE [dbo].[ByYear] @Prefix nvarchar(20),@Year nvarchar(4)='1998' AS
+                IF @Year!='1996' AND @Year!='1997' AND @Year!='1998' BEGIN SELECT @Year='1998' END
+                SELECT Name=[Name],Year=@Year FROM [dbo].[Customers] WHERE [Name]=@Prefix ORDER BY [Id]
+                """)])],order);
+        using var source=Publish(catalog,tables=>new Rows(tables,new Dictionary<string,object?[][]>{["Customers"]=[[1,"a",3],[42,"b",null],[12345678,"c",7],[123456789,"d",5]]}));
+        foreach(var routine in source.Generated.Routines){output.WriteLine(routine.SourceName+" "+(routine.IsStub?routine.CompilationDiagnostic:"ある"));}
+        output.WriteLine(string.Join("\n",source.Generated.Compatibility));
+        Assert.All(source.Generated.Routines,static routine=>Assert.False(routine.IsStub));
+        output.WriteLine(string.Join("\n",Refusals(source)));
+        Assert.Empty(Refusals(source));
+        await Both(source,async target=>{
+            Assert.Equal("1\tAW00000001\n42\tAW00000042\n12345678\tAW12345678\n123456789\tAW*\n".Replace("AW*","AW0000000*",StringComparison.Ordinal),await target.Run("COPY (SELECT \"Id\",\"Number\" FROM dbo.\"Customers\" ORDER BY 1) TO STDOUT;"));
+            Assert.Equal("15\t12\t0\n",await target.Run("COPY (SELECT dbo.\"Stock\"(1),dbo.\"Stock\"(100),dbo.\"Stock\"(999999999)) TO STDOUT;"));
+            Assert.Equal("c\t7\nd\t5\n",await target.Run("COPY (SELECT * FROM dbo.\"Top Two\"()) TO STDOUT;"));
+            Assert.Equal("a\t1998\n",await target.Run("COPY (SELECT * FROM dbo.\"ByYear\"('a')) TO STDOUT;"));
+            Assert.Equal("a\t1997\n",await target.Run("COPY (SELECT * FROM dbo.\"ByYear\"('a','1997')) TO STDOUT;"));
+            Assert.Equal("b\t1998\n",await target.Run("COPY (SELECT * FROM dbo.\"ByYear\"('b','bad')) TO STDOUT;"));
+            // NULL との比較は不明なので、NULL のまま読む。
+            Assert.Equal("b\t\\N\n",await target.Run("COPY (SELECT * FROM dbo.\"ByYear\"('b',NULL)) TO STDOUT;"));
+        });
+    }
     [Fact]public void DefinitionsUsedByOthersComeFirst(){
         ExportSourceDefinition Of(string name,string sql)=>new("a.b",name,sql);
         var sorted=SqlObjectOrder.Sort([Of("one","""SELECT '"a.b"."four"' FROM "a.b"."th""ree" """),Of("two","SELECT 1"),Of("th\"ree","""SELECT "a.b"."two".*,"x"."four" """),Of("four","""SELECT "a.b"."four"() """)]);

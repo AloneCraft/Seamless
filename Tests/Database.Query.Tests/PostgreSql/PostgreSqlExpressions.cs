@@ -1,5 +1,7 @@
 using System.Globalization;
+using System.Text.RegularExpressions;
 using Seamless.Database.Compilation;
+using Seamless.Database.PostgreSql;
 using Seamless.Database.Rdbms;
 using Seamless.Database.SqlServer.Functions;
 using Xunit.Abstractions;
@@ -23,6 +25,13 @@ public sealed class PostgreSqlExpressions(ITestOutputHelper output){
             .Select(static pair=>$"{pair.First.Name}\n  {pair.First.Expression}\n  C# {pair.First.Expected??"NULL"}\n  PostgreSQL {pair.Second??"NULL"}").ToArray();
         output.WriteLine($"{server.Version}\n同じ {expressions.Length-different.Length}|違う {different.Length}");
         Assert.True(different.Length==0,$"{different.Length} 件が C# と違います。\n"+string.Join("\n",different));
+        // 計算列から呼ぶ関数には、いつも同じ値になる印を付ける。PostgreSQL は印を確かめないので、式の見分け方が PostgreSQL の判断と合うことを、ここで見る。
+        string[] plain=[..expressions.Select(static text=>Regex.Match(text,"\\A\\(SELECT (.*) AS \"Value\"\\)\\z",RegexOptions.Singleline)).Where(static match=>match.Success&&!match.Groups[1].Value.Contains("SELECT ",StringComparison.Ordinal))
+            .Select(static match=>match.Groups[1].Value).Distinct()];
+        var varies=await server.VariesAsync(plain);
+        var wrong=plain.Zip(varies).Where(static pair=>pair.Second is{} known&&PostgreSqlWriter.Varies(pair.First)!=known).Select(static pair=>pair.First+" "+pair.Second).ToArray();
+        output.WriteLine($"いつも同じ値か {plain.Length} 件(変わりうる {varies.Count(static item=>item==true)}、調べられない {varies.Count(static item=>item is null)})|違う {wrong.Length}");
+        Assert.True(plain.Length>expressions.Length/2&&wrong.Length==0,string.Join("\n",wrong));
     }
     /// <summary>同じ答えにできない形を、黙って書かずに断ること。PostgreSQL は要らない。</summary>
     [Fact,Trait("Category","Unit")]

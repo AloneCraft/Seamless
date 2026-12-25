@@ -17,6 +17,8 @@ internal sealed partial class PostgreSqlWriter(NativeTypeSource source):SqlWrite
     private NativeExpressionTypes types=new(source);
     /// <summary>書き込むとトリガーが動く表。</summary>
     internal IReadOnlySet<(string Schema,string Table)> Triggered{get;init;}=new HashSet<(string Schema,string Table)>();
+    /// <summary>利用者が書き出しから外した、ビューや手続きの名前。</summary>
+    internal IReadOnlySet<string> Excluded{get;init;}=new HashSet<string>();
     // 引数の書き方。
     private readonly Dictionary<string,string> parameters=new(StringComparer.OrdinalIgnoreCase);
     // まとめた結果の中で、文字のキーを書き換える先。
@@ -125,12 +127,13 @@ internal sealed partial class PostgreSqlWriter(NativeTypeSource source):SqlWrite
         };
     }
     // PostgreSQL では、結果の列と同じ名前の引数を作れない。そのときだけ、引数の名前に元と同じ @ を付ける。
+    private string ParameterName(string name,IEnumerable<string> columns)=>this.Quote((columns.Contains(name)?"@":"")+name);
     private string ParameterList(IReadOnlyList<NativeParameter> inputs,IReadOnlyList<(string Name,string Type)> row){
         var items=new List<string>();
         for(var index=0;index<inputs.Count;index++){
             var parameter=inputs[index];
             var type=this.types.Variables[parameter.Name];
-            var text=(parameter.IsOutput?"INOUT ":"")+this.Quote((row.Any(column=>column.Name==parameter.Name)?"@":"")+parameter.Name)+" "+Type(type);
+            var text=(parameter.IsOutput?"INOUT ":"")+this.ParameterName(parameter.Name,row.Select(static column=>column.Name))+" "+Type(type);
             if(parameter.DefaultValue is{} value){
                 _=this.types.Of(value);
                 text+=" DEFAULT "+this.ConvertTo(value,null,type);
@@ -154,13 +157,33 @@ internal sealed partial class PostgreSqlWriter(NativeTypeSource source):SqlWrite
         return ["CREATE FUNCTION "+name+"("+this.ParameterList(definition.Parameters,row)+") RETURNS TABLE("+this.ColumnTypes(row)+") LANGUAGE sql STABLE BEGIN ATOMIC "+select+"; END;"];
     }
     internal override IReadOnlyList<string> Scalar(NativeScalarFunction function){
-        if(function.DiagramFlags is not null||function.NativeSnapshotLanguage is not null||function.ExecuteAsOwner){throw new NotSupportedException("SQL Server にしか無い機能を使うため、ほかの製品の SQL には書けません。");}
-        if(!function.Statements.IsEmpty){throw new NotSupportedException("変数や分岐を使う関数は、まだ PostgreSQL の形で書けません。");}
+        if(function.DiagramFlags is not null){throw new NotSupportedException("SQL Server の図の機能があるかを数で返す関数です。PostgreSQL には、図の機能がありません。");}
+        if(function.NativeSnapshotLanguage is not null||function.ExecuteAsOwner){throw new NotSupportedException("SQL Server にしか無い機能を使うため、ほかの製品の SQL には書けません。");}
+        var type=NativeTypeSource.Parse(function.ReturnSqlType);
+        var stability=this.rule==TableRule.Function?" IMMUTABLE":" STABLE";
+        if(!function.Statements.IsEmpty){
+            this.BeginBody(function.Parameters);
+            this.indent=0;
+            this.Statements([..function.Statements.SelectMany(Steps)]);
+            this.indent=1;
+            _=this.types.Of(function.Result);
+            this.Line("RETURN "+Exact(this.ConvertTo(function.Result,null,type),type)+";");
+            return [Head()+" LANGUAGE plpgsql"+stability+" AS "+this.Body()];
+        }
         this.Begin(function.Parameters);
         _=this.types.Of(function.Result);
-        var type=NativeTypeSource.Parse(function.ReturnSqlType);
-        return ["CREATE FUNCTION "+this.Relation(function.Schema,function.Name)+"("+this.ParameterList(function.Parameters,[])+") RETURNS "+Type(type)
-            +" LANGUAGE sql STABLE RETURN "+Exact(this.ConvertTo(function.Result,null,type),type)+";"];
+        var result=Exact(this.ConvertTo(function.Result,null,type),type);
+        return [Head()+" LANGUAGE sql"+stability+" RETURN "+result+";"];
+
+        string Head()=>"CREATE FUNCTION "+this.Relation(function.Schema,function.Name)+"("+this.ParameterList(function.Parameters,[])+") RETURNS "+Type(type);
+        // 関数の文を、手続きの文と同じ並びに直す。
+        static IEnumerable<NativeScalarStatement> Steps(NativeScalarStatement statement)=>statement switch{
+            NativeScalarDeclare declaration=>[new NativeProcedureDeclare(declaration.Name,declaration.SqlType),new NativeScalarSet(declaration.Name,declaration.Initial)],
+            NativeScalarSelectAssignment{Query.Stages:[..,NativeSelect select]} assignment=>[new NativeProcedureAssignment(
+                new(assignment.Query,[..select.Columns.Select(static column=>new NativeColumnExpression(column.Name))]),assignment.Targets)],
+            NativeScalarIf branch=>[branch with{WhenTrue=[..branch.WhenTrue.SelectMany(Steps)],WhenFalse=[..branch.WhenFalse.SelectMany(Steps)]}],
+            _=>[statement]
+        };
     }
 
     // ---- 選ぶ列 ----
