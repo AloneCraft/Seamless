@@ -39,7 +39,7 @@ public sealed class NativeSharedTransactionTests{
     [Fact,Trait("Category","Integration")]
     public async Task RuntimeSqlNativeCommitRollbackAndDelete(){
         var root=Environment.GetEnvironmentVariable("SEAMLESS_TEST_DATA_ROOT");
-        if(string.IsNullOrWhiteSpace(root)||!Path.IsPathFullyQualified(root)||!(root.StartsWith("D:\\",StringComparison.OrdinalIgnoreCase)||root.StartsWith("F:\\",StringComparison.OrdinalIgnoreCase))){throw new InvalidOperationException("An absolute D: or F: test root is required.");}
+        if(string.IsNullOrWhiteSpace(root)||!Path.IsPathFullyQualified(root)||(OperatingSystem.IsWindows()&&!(root.StartsWith("D:\\",StringComparison.OrdinalIgnoreCase)||root.StartsWith("F:\\",StringComparison.OrdinalIgnoreCase)))){throw new InvalidOperationException("An absolute D: or F: test root is required.");}
         var path=Path.Combine(root,"native-shared-"+Guid.NewGuid().ToString("N"));
         var options=DatabaseContainerOptions.OnStorage(path) with{IndexSize=128,PageSize=4096,SegmentSize=1<<20,MemorySize=1<<20,TemporaryDirectory=Path.Combine(path,"scratch")};
         using var database=new RuntimeSqlGeneratedRoot(options);

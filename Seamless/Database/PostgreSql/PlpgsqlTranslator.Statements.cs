@@ -324,7 +324,7 @@ internal sealed partial class PlpgsqlTranslator{
         var text=this.Text("",loop.Query);
         var binder=this.Binder(text,keepsOrder:true);
         var source=this.Bound(binder,loop.Query,()=>binder.Source(text.Query()));
-        var rows=this.emitter.ScalarAssignmentRows(source);
+        var rows=this.emitter.ScalarAssignmentRows(source,inPlace:true);
         var row=this.emitter.Variable("row");
         var (store,clear,record,shape)=this.Store(loop.Targets,loop.Start,row,binder,source);
         var looped=this.emitter.Variable("looped");

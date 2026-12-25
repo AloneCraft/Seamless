@@ -2,6 +2,7 @@ using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
 using Microsoft.CodeAnalysis.Operations;
+using Shared.Database.Generation;
 using static Microsoft.CodeAnalysis.CSharp.SyntaxFactory;
 namespace Seamless.Management;
 public static partial class DatabaseDesigner{
@@ -159,7 +160,7 @@ public static partial class DatabaseDesigner{
             var result=(MemberAccessExpressionSyntax)base.VisitMemberAccessExpression(node)!;
             if(model.GetSymbolInfo(node).Symbol is not IPropertySymbol property){return result;}
             if(property.ContainingType.IsExtension){return this.Expand(node,result,property,result.Expression);}
-            return SetElement(property.Type) is null?result:state.Mark(result,node,property.Name,"SourceInput");
+            return DatabaseRowCollections.Read(property.Type) is null?result:state.Mark(result,node,property.Name,"SourceInput");
         }
         private ExpressionSyntax Expand(ExpressionSyntax source,ExpressionSyntax call,ISymbol symbol,ExpressionSyntax receiver){
             if(!symbol.ContainingType.IsExtension||symbol.ContainingAssembly is not{} owner||

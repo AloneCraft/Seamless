@@ -61,8 +61,7 @@ public sealed partial class NativeTls{
                     using var rejected=new TcpClient(AddressFamily.InterNetwork);
                     using var rejection=CancellationTokenSource.CreateLinkedTokenSource(token);
                     rejection.CancelAfter(TimeSpan.FromSeconds(3));
-                    await rejected.ConnectAsync(IPAddress.Loopback,competingPort,rejection.Token);
-                    await AssertPeerClosedAsync(rejected,rejection.Token);
+                    await AssertConnectionClosedAsync(rejected,competingPort,rejection.Token);
                     Assert.Equal(1,gateway.SharedTlsHandshakeCount);
                 }
                 if(occupiedPort==gateway.TdsPort){
@@ -284,10 +283,9 @@ public sealed partial class NativeTls{
                 while(shared.Count!=1){await Task.Delay(10,timeout.Token);}
                 Assert.Equal(expectedNativeCount,nativeOnly.Count);
                 using var rejected=new TcpClient();
-                await rejected.ConnectAsync(IPAddress.Loopback,competingPort,timeout.Token);
                 using var deadline=CancellationTokenSource.CreateLinkedTokenSource(timeout.Token);
                 deadline.CancelAfter(TimeSpan.FromSeconds(5));
-                await AssertPeerClosedAsync(rejected,deadline.Token);
+                await AssertConnectionClosedAsync(rejected,competingPort,deadline.Token);
                 Assert.Equal(1,shared.Count);
             }
             while(shared.Count!=0||nativeOnly.Count!=0){await Task.Delay(10,timeout.Token);}
@@ -312,9 +310,8 @@ public sealed partial class NativeTls{
         }
         await WaitForCount(1);
         using(var rejected=new TcpClient()){
-            await rejected.ConnectAsync(IPAddress.Loopback,host.Port,timeout.Token);
             using var shortDeadline=new CancellationTokenSource(TimeSpan.FromSeconds(5));
-            await AssertPeerClosedAsync(rejected,shortDeadline.Token);
+            await AssertConnectionClosedAsync(rejected,host.Port,shortDeadline.Token);
         }
         Assert.Equal(1,quota.Count);
         Assert.Equal(0,Volatile.Read(ref calls));
@@ -351,6 +348,16 @@ public sealed partial class NativeTls{
             Assert.Equal((byte)42,response[0]);
         }
     });
+    /// <summary>受け口が、つないだ相手をすぐに切ることを確かめる。</summary>
+    private static async Task AssertConnectionClosedAsync(TcpClient client,int port,CancellationToken cancellationToken){
+        try{
+            await client.ConnectAsync(IPAddress.Loopback,port,cancellationToken);
+        }catch(SocketException error) when(error.SocketErrorCode is SocketError.ConnectionReset or SocketError.ConnectionAborted){
+            // 受け付けた直後に切られると、Linux では接続の完了より先に切断が見えることがある。受け口が無いとき(ConnectionRefused)は通さない。
+            return;
+        }
+        await AssertPeerClosedAsync(client,cancellationToken);
+    }
     private static async Task AssertPeerClosedAsync(TcpClient client,CancellationToken cancellationToken){
         try{
             Assert.Equal(0,await client.GetStream().ReadAsync(new byte[1],cancellationToken));

@@ -37,7 +37,7 @@ public sealed class WorkTable<TRow>{
     public global::Seamless.Collections.ISet<TRow> Rows=>SqlProjection.ProjectRows(this.rows,this.read);
 
     /// <summary>行を追加し、その数を返す。書かない列は NULL になる。</summary>
-    public int Insert(string[] columns,IEnumerable<object?[]> rows){
+    public int Insert(string[] columns,[global::Seamless.Linq.UnorderedEnumerable]IEnumerable<object?[]> rows){
         this.EnsureWritable();
         var positions=this.Positions(columns);
         // 自分の行を読んで入れることもあるので、全部読み終えてから足す。

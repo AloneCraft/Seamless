@@ -29,6 +29,9 @@ internal sealed partial class PostgreSqlWriter{
         {Operation:SqlConstraintOperation.NextSequence,SequenceSchema:{} owner,SequenceName:{} name}=>"nextval("+this.Literal(this.Relation(owner,name))+"::regclass)",
         // datetime の今の時刻を、桁の多い型の列へ入れる。
         {Operation:SqlConstraintOperation.GetDate or SqlConstraintOperation.GetUtcDate} when type.Name=="datetime2"=>this.Rule(TableRule.Default,schema,table,[],value,(expression,text)=>text+"::"+Type(type)),
+        // 年月日の順に書いた定数は、どの製品も同じ値に読む。
+        {Operation:SqlConstraintOperation.String,Literal:{} text} when type.Name is "date" or "time" or "datetime2"&&PostgreSqlTypes.Moment(text,new(DatabaseTypeKind.DateTime,true,Scale:type.Scale,SqlTypeName:type.Name)) is{} moment
+            =>this.Literal(moment)+"::"+this.ColumnType(type),
         _ when type.Name=="time"=>throw new NotSupportedException("time の列の既定値は、まだ PostgreSQL の形で書けません。"),
         _=>this.Rule(TableRule.Default,schema,table,[],value,(expression,text)=>this.Stored(expression,text,type))
     };

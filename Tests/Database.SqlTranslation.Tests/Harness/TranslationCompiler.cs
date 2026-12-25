@@ -80,7 +80,8 @@ internal static class TranslationCompiler{
             }
             builder.Append("}}\n");
         }
-        builder.Append($"namespace {root}{{\npublic static class Container{{public interface IReader{{IReader Database{{get;}}");
+        // FLinq がビューを見分けられるように、実際に生成する DB と同じく DatabaseContainer を継承する。
+        builder.Append($"namespace {root}{{\npublic sealed class Container:global::Seamless.Database.DatabaseContainer{{public interface IReader{{IReader Database{{get;}}");
         foreach(var schema in schemas){
             var s=CSharpNames.Identifier(schema);
             builder.Append($"global::{root}.{s}.IReader {s}{{get;}}");

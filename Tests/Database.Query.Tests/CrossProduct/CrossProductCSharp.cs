@@ -58,6 +58,27 @@ internal sealed class CrossProductCSharp:IDisposable{
             return new(Error:new(CrossProductServer.ErrorKind(Number(error)!.Value,error.Message),Number(error)!.Value));
         }
     }
+    /// <summary>結果を実行の窓口へ書く、引数の無い手続きを動かす。書いた結果だけを受け取り、表を書く手続きには使えない。</summary>
+    internal CrossAnswer AskWritten(string name){
+        var method=this.assembly.GetType(CrossProductFiles.DatabaseName+".Procedures.dbo",true)!.GetMethod(name)!;
+        var writer=DispatchProxy.Create<IProcedureExecution,ResultWriter>();
+        _=CompiledFixtureCall.Bind(method,false).Invoke(null,[this.Read.GetType().GetProperty("dbo")!.GetValue(this.Read),writer]);
+        return new([..((ResultWriter)(object)writer).Results]);
+    }
+    internal class ResultWriter:DispatchProxy{
+        internal List<CrossResult> Results{get;}=[];
+        protected override object? Invoke(MethodInfo? method,object?[]? arguments){
+            switch(method!.Name){
+                case "Write":
+                    var set=(ResultSet)arguments![0]!;
+                    this.Results.Add(new([..set.Columns.Select(static column=>Column(column.Name,column.Type))],true,[..set.Rows.Select(static row=>Texts(row))]));
+                    return null;
+                case "SuppressRowCountNotification" or "Complete":return null;
+                case "get_ReturnStatus":return 0;
+                default:throw new NotSupportedException(method.Name);
+            }
+        }
+    }
     private static CrossResultColumn Column(string name,Type type)=>new(name,Neutral(type),"",true);
     private static string?[] Texts(IEnumerable<object?> values)=>[..values.Select(static value=>SqlServerImportSource.ToSqlValue(value) is{} plain?CrossValue.Text(plain,Neutral(plain.GetType())):null)];
     private static object? Value(string? text,Type type)=>text is null?null:SqlServerImportSource.ConvertValue(CrossValue.Parse(text,Neutral(type))!,type);
@@ -83,7 +104,7 @@ internal sealed class CrossProductCSharp:IDisposable{
         this.context.Unload();
     }
 
-    private sealed class Rows(CrossTable[] tables):IDatabaseImportSource{
+    internal sealed class Rows(CrossTable[] tables):IDatabaseImportSource{
         public IEnumerable<TRecord> ReadTable<TRecord>(global::Seamless.Database.System.Keys.DatabaseObject key){
             var table=tables.Single(table=>"dbo."+table.Name==key.Name);
             var shape=GeneratedRecordShape.TryCreate(typeof(TRecord))!;

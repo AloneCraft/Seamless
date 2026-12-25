@@ -25,7 +25,6 @@ public sealed class OracleAnswers(ITestOutputHelper output,OracleAnswers.Databas
     // 書けない定義と、その理由。増えても減っても、ここを直す。
     private static readonly Dictionary<string,string> refused=new(StringComparer.Ordinal){
         ["BytesOfText"]="varchar か nvarchar かが分からない",["LikeSet"]="LIKE の [ ]",["LikeNotSet"]="LIKE の [ ]",["LikeSignSet"]="LIKE の [ ]",["LikeSignSetSc"]="LIKE の [ ]",
-        ["LikeEmojiWhole"]="絵文字を1文字と数える照合順序",["LikeEmojiColumnSc"]="絵文字を1文字と数える照合順序",["LikeMarkedSc"]="絵文字を1文字と数える照合順序",
         ["TextToDateFails"]="日付へ変換する書き方が、Oracle にありません",
         ["CatchFailure"]="ErrorNumber",["UndoAll"]="返す行の計算が失敗しうる",
         // 外へエラーが出ると、前の書き込みが SQL Server では残り、Oracle では消える手続き。
@@ -37,8 +36,6 @@ public sealed class OracleAnswers(ITestOutputHelper output,OracleAnswers.Databas
         // 製品に依らない読み取りの側で断る形。ItemTotal は、元の手続きが、まだ C# に変換できない。
         ["dbo.SafeQuotient"]="末尾の戻り値",["dbo.SumTo"]="末尾の戻り値",["dbo.ItemTotal"]="The call cannot be translated"
     };
-    // 答えが違うと分かっている定義。値の中の、2字で書いた濁点の付いた文字(か+結合文字)を、Oracle の LIKE は2文字と数え、間で切れても合う。違わなくなったら、ここから外す。
-    private static readonly global::System.Collections.Generic.HashSet<string> marked=["LikeMarked","LikePrefixSplits"];
     [Theory,InlineData(false,"PartOfText","UnionAllLongest","UnionLengths"),InlineData(true,"ExtremeText"),Trait("Category","Unit")]
     public void OnlyKnownDefinitionsAreRefused(bool empties,params string[] ambiguous){
         var problems=databases.Of(empties).Problems.Select(static item=>item.Split(" — ",2)).ToDictionary(static item=>item[0],static item=>item[1]);
@@ -91,10 +88,6 @@ public sealed class OracleAnswers(ITestOutputHelper output,OracleAnswers.Databas
                 if(item.Differs is not null){
                     known++;
                     output.WriteLine($"違うと分かっている|{item.Name}|{item.Differs}|{difference??"今回は同じ"}");
-                }else if(marked.Contains(item.Name)){
-                    known++;
-                    output.WriteLine($"違うと分かっている|{item.Name}|結合文字のある値の LIKE|{difference}");
-                    if(difference is null){different.Add(item.Name+"\n  答えが同じになりました。違うと分かっている定義の一覧から外してください。");}
                 }else if(difference is null){same++;}
                 else{different.Add($"{item.Name} {(call.Arguments is null?"":string.Join(",",call.Arguments))}\n  {difference}");}
             }

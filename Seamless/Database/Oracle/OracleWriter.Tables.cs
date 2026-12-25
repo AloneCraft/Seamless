@@ -57,14 +57,17 @@ internal sealed partial class OracleWriter{
         foreach(var (check,condition) in constraints){
             // CHECK は「偽」のときだけ断る。空の文字列を NULL のままにすると、偽が不明になって通ってしまう。
             this.exact=true;
+            var before=this.unsettled.Count;
             string text;
             try{text=this.Expression(condition);}finally{this.exact=false;}
             if(text.Contains("NLS_UPPER",StringComparison.Ordinal)&&text.AsSpan().ContainsAny('ı','İ')){throw new NotSupportedException("大文字に直してから比べる制約に、点の無い i があります。 "+check);}
             // 今の行を確かめていない制約は、行を入れた後に働かせる。
             var state=table.CheckConstraints.First(item=>item.Name==check);
             parts.Add("CONSTRAINT "+this.Quote(check)+" CHECK "+(text.StartsWith('(')?text:"("+text+")")+(state.IsDisabled||state.IsNotTrusted?" DISABLE":""));
+            if(state.IsDisabled||state.IsNotTrusted){this.unsettled.RemoveRange(before,this.unsettled.Count-before);}
             Allowed(text,"CHECK "+check);
         }
+        limits.AddRange(this.unsettled.Distinct().Select(static condition=>"CHECK ("+condition+")"));
         List<string> result=["CREATE TABLE "+name+"("+string.Join(",",parts.Concat(limits))+")"];
         // 取り込み直すときに、NULL を空の文字列へ戻せるようにする。
         result.AddRange(table.Columns.Where(column=>!column.Type.IsNullable&&empties[column.Name].Empty&&!computed.ContainsKey(column.Name))

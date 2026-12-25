@@ -21,15 +21,6 @@ internal static class SqlServerTableFunctionTranslator{
         var parameters=definition.Parameters.OrderBy(parameter=>parameter.Ordinal).ToArray();
         const string outputRow="__seamlessFunctionRow";
         if(names.Values.Contains(outputRow,StringComparer.Ordinal)){return new(null,"引数名が結果表の変数名と重なっています。");}
-        var generatedNames=new HashSet<string>(names.Values.Select(static name=>name.TrimStart('@')),StringComparer.Ordinal);
-        string Allocate(string prefix){
-            var name=prefix;
-            for(var suffix=2;!generatedNames.Add(name);suffix++){name=prefix+suffix;}
-            return name;
-        }
-        var sequence=Allocate("__seamlessFunctionRows");
-        var projectedRow=Allocate("__seamlessProjectedRow");
-        string AsSet(string rows)=>$"return global::Seamless.Database.SqlServer.Functions.SqlProjection.ProjectRows({rows},static {projectedRow}=>{projectedRow});";
         var variables=new Dictionary<string,BoundExpression>(StringComparer.Ordinal);
         try{
             for(var index=0;index<parameters.Length;index++){
@@ -46,6 +37,7 @@ internal static class SqlServerTableFunctionTranslator{
             var emitter=new CSharpEmitter(tableRoutine:true){TextRules=catalog.TextRules};
             var columns=resultColumns.Select(column=>column.Type).ToArray();
             var types=columns.Select(column=>SqlServerRoutineCompiler.ExpressionType(column,catalog.DatabaseCollation)).ToArray();
+            var unique=false;
             if(function.ReturnType is SelectFunctionReturnType{SelectStatement:{
                 WithCtesAndXmlNamespaces:null,Into:null,OptimizerHints.Count:0,QueryExpression:var inlineQuery}}){
                 if(function.Options.Any(option=>option.OptionKind is not (FunctionOptionKind.SchemaBinding or FunctionOptionKind.NativeCompilation))){
@@ -54,10 +46,10 @@ internal static class SqlServerTableFunctionTranslator{
                 var schemaBinding=function.Options.Any(static option=>option.OptionKind==FunctionOptionKind.SchemaBinding);
                 var native=function.Options.Any(static option=>option.OptionKind==FunctionOptionKind.NativeCompilation);
                 if(native&&!schemaBinding){return new(null,"ネイティブ関数には SCHEMABINDING が必要です。");}
-                var inlineBody=ResultRows(inlineQuery,requireColumnNames:true,asSet:true);
+                var inlineBody=ResultRows(inlineQuery,requireColumnNames:true,inline:true);
                 if(binder.Warnings.Count>0){return new(null,binder.Warnings[0].Message);}
                 return function.Parameters.All(static parameter=>parameter.Value is null)
-                    ?new(inlineBody,null){SchemaBinding=schemaBinding,IsNative=native}:new(inlineBody,null);
+                    ?new(inlineBody,null){ReturnsUniqueRows=unique,SchemaBinding=schemaBinding,IsNative=native}:new(inlineBody,null){ReturnsUniqueRows=unique};
             }
             if(function is not{Options.Count:0,ReturnType:TableValuedFunctionReturnType{DeclareTableVariableBody:
                 {VariableName.Value:var target,Definition:{TableConstraints.Count:0,Indexes.Count:0,SystemTimePeriod:null,ColumnDefinitions:var declarations}}},
@@ -85,23 +77,26 @@ internal static class SqlServerTableFunctionTranslator{
             }
             foreach(var statement in statementList.Take(statementList.Count-1)){Append(statement);}
             if(binder.Warnings.Count>0){return new(null,binder.Warnings[0].Message);}
-            return new($"{AsSet(sequence+"()")}global::System.Collections.Generic.IEnumerable<{rowType}> {sequence}(){{{body}yield break;}}",null){
+            return new($"{body}yield break;",null){
                 ColumnTypes=columns,HasStatements=function.Parameters.All(static parameter=>parameter.Value is null)
             };
 
-            string ResultRows(QueryExpression query,bool requireColumnNames,bool asSet=false){
+            string ResultRows(QueryExpression query,bool requireColumnNames,bool inline=false){
                 if(binder.BindQuery(query,null) is not BoundSelect{Distinct:false} select){
                     throw SqlBinder.Unsupported(query,"SQLT116","テーブル値関数の集合演算または DISTINCT");
                 }
+                unique=inline&&RowRepetition.ReturnsSet(select);
                 if(select.Items.Count!=types.Length){throw SqlBinder.Unsupported(query,"SQLT116","テーブル値関数の結果列数");}
                 for(var index=0;index<types.Length;index++){
                     var item=select.SelectItems[index];
                     if(requireColumnNames&&item.Name!=resultColumns[index].Name){
                         throw SqlBinder.Unsupported(query,"SQLT116","テーブル値関数の結果列名と目録が一致しません");
                     }
+                    // 目録と違う型の列は、値を変えて返すので、重ならないことの証明に使えない。
+                    unique&=SqlViewTranslator.SameType(item.Expression.Type,types[index]);
                     select.SelectItems[index]=item with{Expression=binder.Convert(item.Expression,types[index],query,explicitConversion:true)};
                 }
-                if(asSet&&select is {From:BoundUnitFrom,Where:null,GroupBy.Count:0,Having:null,HasAggregates:false}
+                if(inline&&select is {From:BoundUnitFrom,Where:null,GroupBy.Count:0,Having:null,HasAggregates:false}
                     &&columns.All(static column=>column is {Kind:DatabaseTypeKind.Int32,IsNullable:false,RuntimeType:null})){
                     var values=select.Items.Select(static item=>IntegerConstant(item.Expression)).ToArray();
                     if(values.All(static value=>value is not null)){
@@ -109,7 +104,9 @@ internal static class SqlServerTableFunctionTranslator{
                     }
                 }
                 var rows=emitter.TableRoutineRows(select,rowType,columns);
-                return asSet?AsSet(rows):rows;
+                if(!inline){return rows;}
+                if(unique){return $"return global::Seamless.Linq.Set.Distinct({rows});";}
+                return $"return {rows};";
             }
 
             static string? IntegerConstant(BoundExpression value){

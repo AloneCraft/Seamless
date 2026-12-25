@@ -101,7 +101,10 @@ public sealed class OracleTables(ITestOutputHelper output){
         var letters=new TableCatalog("Letters",[Column(0,"Id",typeof(int)),Column(1,"Name",typeof(string),nullable:true,length:1),Column(2,"Exact",typeof(string),nullable:true,length:1)],new("PK_Letters",[new("Id",false)]));
         string[] conditions=[..patterns.Select(item=>{
             var text=Writer(letters).Table("dbo",letters with{CheckConstraints=[Check("CK",$"([{item.Column}] like N'[x]' OR [{item.Column}] like N'{item.Pattern}')")]})[0];
-            return text[(text.IndexOf("CONSTRAINT \"CK\" CHECK ",StringComparison.Ordinal)+22)..^1];
+            var start=text.IndexOf("CONSTRAINT \"CK\" CHECK ",StringComparison.Ordinal)+22;
+            // 後ろに、答えの決まらない値を断る制約が続くことがある。
+            var end=text.IndexOf(",CHECK (",start,StringComparison.Ordinal);
+            return text[start..(end<0?^1:end)];
         })];
         string[] statements=[..Writer(codes).Table("dbo",codes),..Writer(letters).Table("dbo",letters)];
         output.WriteLine(statements[0]);

@@ -36,6 +36,8 @@ internal sealed partial class OracleWriter(NativeTypeSource source,IReadOnlySet<
     private bool exact;
     // 表の制約と既定値の中か。補助の関数を呼べない。
     private bool constraint;
+    // 制約と計算列の LIKE が、同じ答えに決まるための条件。表の制約として足す。
+    private readonly List<string> unsettled=[];
     internal override string Quote(string name){
         ArgumentException.ThrowIfNullOrWhiteSpace(name);
         if(name.Contains('\0',StringComparison.Ordinal)||name.Contains('"',StringComparison.Ordinal)){throw new NotSupportedException("Oracle の名前には、二重引用符を使えません。 "+name);}
@@ -153,6 +155,7 @@ internal sealed partial class OracleWriter(NativeTypeSource source,IReadOnlySet<
         this.types=new(source);
         this.states=new(source,this.types,filled);
         (this.schema,this.exact,this.constraint,this.groupKeys)=(schema,false,false,null);
+        this.unsettled.Clear();
         this.parameters.Clear();
         foreach(var input in inputs){
             this.types.Variables[input.Name]=ParameterType(input);
