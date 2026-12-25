@@ -120,8 +120,12 @@ public sealed class MySqlExports(ITestOutputHelper output){
     private sealed class Rows(IReadOnlyList<GeneratedTableBinding> tables,Dictionary<string,Dictionary<string,object?>[]> values):IDatabaseImportSource{
         public IEnumerable<TRecord> ReadTable<TRecord>(global::Seamless.Database.System.Keys.DatabaseObject key){
             var shape=GeneratedRecordShape.TryCreate(typeof(TRecord))!;
-            foreach(var row in values.GetValueOrDefault(tables.Single(table=>table.ObjectName==key.Name).SourceTable)??[]){
-                yield return (TRecord)shape.Create(name=>row.GetValueOrDefault(name) is{} value?SqlServerImportSource.ConvertValue(value,typeof(TRecord).GetProperty(name)!.PropertyType):null);
+            var table=tables.Single(table=>table.ObjectName==key.Name);
+            // C# の名前は、列の名前と違うことがある。
+            var names=table.Columns.ToDictionary(static column=>column.PropertyName,static column=>column.SourceName);
+            foreach(var row in values.GetValueOrDefault(table.SourceTable)??[]){
+                Assert.Empty(row.Keys.Except(names.Values));
+                yield return (TRecord)shape.Create(name=>row.GetValueOrDefault(names[name]) is{} value?SqlServerImportSource.ConvertValue(value,typeof(TRecord).GetProperty(name)!.PropertyType):null);
             }
         }
     }
@@ -282,6 +286,25 @@ public sealed class MySqlExports(ITestOutputHelper output){
             var rows=await Texts(connection,"SELECT "+string.Join(",",columns.Select(static (column,index)=>"SHA2(CONCAT(IF("+column+" IS NULL,'-','+'),IFNULL(CONVERT("+column+",CHAR),'')),256) AS c"+index))+" FROM `"+table+"` ORDER BY "+string.Join(",",Enumerable.Range(1,columns.Length))+" LIMIT 99999");
             return [..rows.SelectMany((row,number)=>row.Split('|').Select((value,index)=>number+" "+columns[index].Split('+')[0]+" "+value))];
         }
+    }
+    /// <summary>decimal の計算列が、SQL Server と同じ桁の列になり、同じ値を返すこと。</summary>
+    [MySqlFact]public async Task ComputedDecimalsKeepTheirDigits(){
+        // 型は、同じ計算列を SQL Server 2025 で作り、sys.columns を読んだ値。SqlServerExportRoundTrip と同じ。
+        (string Formula,byte Precision,byte Scale,string[] Answers)[] items=[("isnull([A]-[B],(0.00))",9,2,["1000000.98","-1000000.98"]),("[A]*[I]",19,2,["2147483625525163.53","2147483625525163.53"]),("[A]+(1)",9,2,["1000000.99","-999998.99"]),
+            ("[A]-(100)",9,2,["999899.99","-1000099.99"]),("[A]*(1.5)",11,3,["1499999.985","-1499999.985"]),("[I]*(2.50)",14,2,["5368709117.50","-5368709117.50"]),("isnull(([A]*(1.0))*[S],(0.0))",17,3,["32766999672.330","32766999672.330"])];
+        var table=new TableCatalog("Line",[Column("Id","int",4,10),Column("A","decimal",9,8,2),Column("B","decimal",9,8,2),Column("I","int",4,10),Column("S","smallint",2,5),
+            ..items.Select(static (item,index)=>Column("C"+index,"decimal",9,item.Precision,item.Scale,computed:"("+item.Formula+")"))],new("PK_Line",Keys("Id")));
+        Dictionary<string,Dictionary<string,object?>[]> rows=new(){["Line"]=[Row(("Id",1),("A",999999.99m),("B",-0.99m),("I",int.MaxValue),("S",(short)32767)),Row(("Id",2),("A",-999999.99m),("B",0.99m),("I",-int.MaxValue),("S",(short)-32767))]};
+        const string shape="SELECT column_type AS t FROM information_schema.columns WHERE table_schema=DATABASE() AND generation_expression<>'' ORDER BY table_name,ordinal_position LIMIT 999";
+        using var sample=new Sample(Catalog(table),tables=>new Rows(tables,rows));
+        var name=NewName();
+        await using var target=new MySqlServer(name);
+        await Export(exporter,sample.Database,sample.Catalog,Options(name),null,null,default);
+        await using var connection=target.Connect();
+        await connection.OpenAsync();
+        Assert.Equal(items.Select(static item=>$"decimal({item.Precision},{item.Scale})"),await Texts(connection,shape));
+        var answers=await Texts(connection,"SELECT "+string.Join(",",items.Select(static (_,index)=>"`C"+index+"`"))+" FROM `Line` ORDER BY `Id` LIMIT 99");
+        Assert.Equal(Enumerable.Range(0,2).Select(row=>string.Join("|",items.Select(item=>item.Answers[row]))),answers);
     }
     private sealed class Progress(Action<GeneratedTableLoadProgress> report):IProgress<GeneratedTableLoadProgress>{
         public void Report(GeneratedTableLoadProgress value)=>report(value);

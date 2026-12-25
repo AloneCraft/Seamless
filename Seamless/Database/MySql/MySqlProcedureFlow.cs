@@ -86,7 +86,8 @@ internal sealed class MySqlProcedureFlow{
                 return true;
             }
             case NativeProcedureLocal local:return this.Run(local.Statement,ref depth);
-            case NativeProcedureWorkTable:
+            case NativeProcedureExplicitNumbers:return true;
+            case NativeProcedureWorkTable or NativeProcedureNumberedWorkTable:
                 // 取り消すと、前の回の行が戻ってしまう。
                 if(this.loop is not null&&depth!=0){throw new NotSupportedException("繰り返しの中の取引で作る一時表は、MySQL の形で書けません。取引の前で作ってください。");}
                 return true;
