@@ -176,6 +176,7 @@ internal sealed partial class ProcedureTranslator{
             var warning=this.binder.Warnings[0];
             throw new TranslationUnsupportedException(warning.Code,warning.Message,warning.Line,warning.Column);
         }
+        foreach(var (type,row) in this.typeRows){this.catalog.TypeRows.Add(type,row);}
         var text=new StringBuilder("{\n").Append(this.hoisted).Append(this.code).Append('}');
         return new(parameters.Declaration,text.ToString(),owner){RowTypes=this.rowTypes};
     }
@@ -206,11 +207,16 @@ internal sealed partial class ProcedureTranslator{
         for(var index=0;index<declared.Length;index++){
             var parameter=declared[index];
             var source=this.procedure.Parameters[index];
-            if(parameter.IsTableValued){throw Unsupported(source,$"表の形の引数 {parameter.Name} は、まだ変換できません。");}
             if(!source.VariableName.Value.Equals(parameter.Name,StringComparison.OrdinalIgnoreCase)){throw Unsupported(source,"手続きの引数と目録が一致しません。");}
-            var type=this.ParameterType(parameter,source);
             var name=this.parameterNames[parameter.Name];
             if(name.TrimStart('@')!=parameter.Name.TrimStart('@')){throw Unsupported(source,$"引数の名前 {parameter.Name} は C# の名前にできません。");}
+            if(parameter.IsTableValued){
+                var table=this.catalog.TableTypes.FirstOrDefault(item=>parameter.TableType is{} used&&item.Schema==used.Schema&&item.Name==used.Name)
+                    ??throw Unsupported(source,$"表の形の引数 {parameter.Name} の型が、取り込んだ表の型にありません。");
+                declarations[index]=$"global::Seamless.Collections.IUnorderedEnumerable<{this.AddTyped(parameter.Name,table,name,parameter:true,source).Relation.RowType}> {name}";
+                continue;
+            }
+            var type=this.ParameterType(parameter,source);
             var clr=CSharpEmitter.OutputType(type);
             if(!parameter.IsOutput){
                 this.Define(parameter.Name,name,type);
@@ -515,7 +521,12 @@ internal sealed partial class ProcedureTranslator{
     private void Declare(DeclareVariableStatement statement,Position position){
         foreach(var variable in statement.Declarations){
             var sqlName=variable.VariableName.Value;
-            if(this.locals.ContainsKey(sqlName)){throw Unsupported(variable,$"変数 {sqlName} を2度宣言しています。");}
+            if(this.locals.ContainsKey(sqlName)||this.works.ContainsKey(sqlName)){throw Unsupported(variable,$"変数 {sqlName} を2度宣言しています。");}
+            if(this.FindTableType(variable.DataType) is{} table){
+                if(position.Reads){throw Unsupported(variable,"表の変数の宣言のすぐ後で、前の文の @@ROWCOUNT か @@ERROR を読む形は変換できません。");}
+                this.PlaceVariable(this.WorkDeclaration(sqlName,this.AddTyped(sqlName,table,this.Identifier(sqlName),parameter:false,variable),[]),position);
+                continue;
+            }
             var type=this.LocalType(variable.DataType);
             var name=this.Identifier(sqlName);
             var declaration=$"{CSharpEmitter.OutputType(type)} {name}={Constrain("null",type)??"null"};";
@@ -1090,6 +1101,11 @@ internal sealed partial class ProcedureTranslator{
                 continue;
             }
             var value=argument.ParameterValue is IdentifierLiteral text?new StringLiteral{Value=text.Value}:argument.ParameterValue;
+            if(value is VariableReference{Name:var passed}&&this.works.TryGetValue(passed,out var rows)){
+                if(rows.Type is null){throw Unsupported(argument,$"表の型から作っていない表の変数 {passed} は、手続きへ渡せません。");}
+                arguments.Add($"({(argument.Variable is null?"null":CSharpNames.String(argument.Variable.Name))},{rows.Rows})");
+                continue;
+            }
             var position0=(arguments.Count-2).ToString(CultureInfo.InvariantCulture);
             arguments.Add($"({(argument.Variable is null?"null":CSharpNames.String(argument.Variable.Name))},{this.ColumnValue(this.binder.BindScalar(value,this.scope,aggregateAllowed:false))})");
             if(argument.IsOutput){

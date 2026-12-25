@@ -10,6 +10,8 @@ namespace Seamless.Database.SqlServer;
 internal sealed partial class SqlServerWriter{
     // 値を変換できる SQL Server の型。
     private static readonly Regex ConversionType=new(@"\A(int|bigint|smallint|tinyint|bit|float|real|date|datetime|smalldatetime|money|smallmoney|uniqueidentifier|xml|sql_variant|hierarchyid|geometry|geography|time|datetimeoffset|(?:time|datetime2|datetimeoffset)\([0-7]\)|(?:decimal|numeric)\([1-9][0-9]?,[0-9]{1,2}\)|(?:nvarchar|varchar|varbinary)\(max\)|(?:nvarchar|varchar|nchar|char|varbinary|binary)\([1-9][0-9]{0,3}\))\z",RegexOptions.CultureInvariant);
+    // 表の形の引数の型。
+    private static readonly Regex TableParameterType=new(@"\A\[(?:[^\]]|\]\])+\]\.\[(?:[^\]]|\]\])+\] READONLY\z",RegexOptions.CultureInvariant);
     // 行番号を残す文があるときは、改行の位置を元の行に合わせる。
     private sealed class ProcedureText{
         private readonly List<(string Text,int Indent,int? Line,bool Statement)> parts=[];
@@ -125,6 +127,7 @@ internal sealed partial class SqlServerWriter{
             case NativeProcedureLocal local:return this.StatementText(local.Statement);
             case NativeProcedureWorkTable table:return this.WorkTableText(table,null);
             case NativeProcedureNumberedWorkTable numbered:return this.WorkTableText(numbered.Table,numbered);
+            case NativeProcedureTypedWorkTable typed:return $"DECLARE {this.Relation("",typed.Name)} {typed.Type}";
             case NativeProcedureExplicitNumbers numbers:return $"SET IDENTITY_INSERT {this.Relation(numbers.Schema,numbers.Table)} {(numbers.Allow?"ON":"OFF")}";
             case NativeProcedureDeclare declaration:return $"DECLARE @{declaration.Name} {declaration.SqlType}";
             case NativeScalarSet assignment:return $"SET @{assignment.Name}={this.Expression(assignment.Value)}";

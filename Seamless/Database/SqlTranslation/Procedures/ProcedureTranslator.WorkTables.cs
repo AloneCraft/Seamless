@@ -13,7 +13,11 @@ internal sealed partial class ProcedureTranslator{
     /// <param name="Number">番号を自動で付ける列なら、最初の番号と、増やす数。</param>
     private sealed record WorkColumn(CatalogColumn Column,ScalarExpression? Default=null,string? Problem=null,(decimal Start,decimal Step)? Number=null);
     /// <param name="Owner">一時表を作った文の並び。その並びの外では使えない。表の変数なら null。</param>
-    private sealed record WorkTable(string Local,CatalogRelation Relation,IReadOnlyList<WorkColumn> Columns,IReadOnlyList<IReadOnlyList<string>> Keys,IList<TSqlStatement>? Owner);
+    /// <param name="Rows">行の並びを読む式。</param>
+    private sealed record WorkTable(string Local,string Rows,CatalogRelation Relation,IReadOnlyList<WorkColumn> Columns,IReadOnlyList<IReadOnlyList<string>> Keys,IList<TSqlStatement>? Owner){
+        /// <summary>表の型から作った表なら、その型。</summary>
+        internal Rdbms.SqlTableTypeDefinition? Type{get;init;}
+    }
 
     private readonly Dictionary<string,WorkTable> works=new(StringComparer.OrdinalIgnoreCase);
     private readonly List<(string Name,string Text)> rowTypes=[];
@@ -32,7 +36,7 @@ internal sealed partial class ProcedureTranslator{
         ?$"表の変数 {name} が、この場所では宣言されていません。":$"一時表 {name} を、作った並びの外 (IF や TRY の外など) か、作る前に使う形は変換できません。");
     private (CatalogRelation Relation,string Source) FindWorkTable(string name,TableReference at){
         var work=this.FindWork(name,at);
-        return(work.Relation,work.Local+".Rows");
+        return(work.Relation,work.Rows);
     }
     private IReadOnlyList<string>? WorkKey(TableReference reference)=>WorkName(reference) is{} name&&this.works.TryGetValue(name,out var work)
         ?work.Keys.FirstOrDefault(key=>key.All(column=>!work.Columns.First(item=>item.Column.Name==column).Column.IsNullable)):null;
@@ -46,10 +50,7 @@ internal sealed partial class ProcedureTranslator{
                 if(position.Reads){throw Unsupported(statements[index+1],"表の変数の宣言のすぐ後で、前の文の @@ROWCOUNT か @@ERROR を読む形は変換できません。");}
                 var name=body.VariableName.Value;
                 if(this.works.ContainsKey(name)){throw Unsupported(declaration,$"表の変数 {name} を2度宣言しています。");}
-                var text=this.DeclareWork(name,definition,null,declaration);
-                // 繰り返しの中で宣言しても、表は1つで、行は残る。
-                if(position.Top){this.Line(text);}
-                else{this.hoisted.Append("    ").Append(text).Append('\n');}
+                this.PlaceVariable(this.DeclareWork(name,definition,null,declaration),position);
                 return true;
             }
             case CreateTableStatement{SchemaObjectName.BaseIdentifier.Value:var name,Definition:{} definition} create when name.StartsWith('#'):
@@ -70,6 +71,11 @@ internal sealed partial class ProcedureTranslator{
             default:return false;
         }
     }
+    // 繰り返しの中で宣言しても、表は1つで、行は残る。
+    private void PlaceVariable(string text,Position position){
+        if(position.Top){this.Line(text);}
+        else{this.hoisted.Append("    ").Append(text).Append('\n');}
+    }
     private void LeaveWorkTables(IList<TSqlStatement> statements){
         foreach(var name in this.works.Where(item=>ReferenceEquals(item.Value.Owner,statements)).Select(static item=>item.Key).ToArray()){this.works.Remove(name);}
     }
@@ -85,17 +91,7 @@ internal sealed partial class ProcedureTranslator{
 
     private string DeclareWork(string name,TableDefinition definition,IList<TSqlStatement>? owner,TSqlStatement at){
         if(definition.Indexes.Count!=0||definition.SystemTimePeriod is not null){throw Unsupported(at,$"索引や期間を付けた {name} は変換できません。");}
-        var columns=new List<WorkColumn>();
-        var keys=new List<IReadOnlyList<string>>();
-        var checks=new List<BooleanExpression>();
-        foreach(var column in definition.ColumnDefinitions){columns.Add(this.ReadColumn(name,column,keys,checks,owner is not null));}
-        foreach(var constraint in definition.TableConstraints){Constraint(constraint,null);}
-        for(var index=0;index<columns.Count;index++){
-            // 主キーの列は、NULL を許さない。
-            if(definition.TableConstraints.OfType<UniqueConstraintDefinition>().Any(key=>key.IsPrimaryKey&&key.Columns.Any(item=>Same(Last(item.Column),columns[index].Column.Name)))){
-                columns[index]=columns[index] with{Column=columns[index].Column with{IsNullable=false}};
-            }
-        }
+        var (columns,keys,checks)=this.ReadTable(name,definition,owner is not null);
         var work=this.AddWork(name,columns,keys,owner,at);
         var broken=checks.Select(check=>{
             var clock=new ClockUsage();
@@ -107,6 +103,20 @@ internal sealed partial class ProcedureTranslator{
             return $"{row}=>{predicate}";
         }).ToArray();
         return this.WorkDeclaration(name,work,broken);
+    }
+    private (List<WorkColumn> Columns,List<IReadOnlyList<string>> Keys,List<BooleanExpression> Checks) ReadTable(string name,TableDefinition definition,bool temporary){
+        var columns=new List<WorkColumn>();
+        var keys=new List<IReadOnlyList<string>>();
+        var checks=new List<BooleanExpression>();
+        foreach(var column in definition.ColumnDefinitions){columns.Add(this.ReadColumn(name,column,keys,checks,temporary));}
+        foreach(var constraint in definition.TableConstraints){Constraint(constraint,null);}
+        for(var index=0;index<columns.Count;index++){
+            // 主キーの列は、NULL を許さない。
+            if(definition.TableConstraints.OfType<UniqueConstraintDefinition>().Any(key=>key.IsPrimaryKey&&key.Columns.Any(item=>Same(Last(item.Column),columns[index].Column.Name)))){
+                columns[index]=columns[index] with{Column=columns[index].Column with{IsNullable=false}};
+            }
+        }
+        return(columns,keys,checks);
 
         void Constraint(ConstraintDefinition constraint,string? column){
             switch(constraint){
@@ -178,6 +188,50 @@ internal sealed partial class ProcedureTranslator{
             _=>false
         };
     }
+    // ---- 表の型 ----
+    // 表の型ごとに、行の型を1つ作る。引数と表の変数の両方で使い、列とキーも行の型に持たせる。
+    private const string TypeColumns="TableColumns";
+    private const string TypeKeys="TableKeys";
+    // この手続きで初めて使った表の型の、行の型の名前。
+    private readonly Dictionary<(string Schema,string Name),string> typeRows=[];
+
+    /// <summary>宣言に書いた型が表の型なら、その型。</summary>
+    private Rdbms.SqlTableTypeDefinition? FindTableType(DataTypeReference reference){
+        if(reference is not UserDataTypeReference{Name:{BaseIdentifier.Value:var name,DatabaseIdentifier:null,ServerIdentifier:null} written}){return null;}
+        var found=this.catalog.TableTypes.Where(type=>Same(type.Name,name)&&(written.SchemaIdentifier is not{Value:var schema}||Same(type.Schema,schema))).ToArray();
+        // スキーマを書かない名前は、手続きを作った利用者の既定のスキーマから探される。同じ名前が2つあると、どちらかは定義から分からない。
+        return found.Length>1?throw Unsupported(reference,$"表の型 {name} が2つ以上あり、スキーマの名前が書いてないため、どれか分かりません。"):found.FirstOrDefault();
+    }
+    private WorkTable AddTyped(string name,Rdbms.SqlTableTypeDefinition type,string local,bool parameter,TSqlFragment at){
+        var title=$"表の型 {type.Schema}.{type.Name}";
+        if(type.UnsupportedReason is{} reason){throw Unsupported(at,$"{title} は変換できません。{reason}");}
+        if(type.Shape is not{MemoryOptimized:false} shape){throw Unsupported(at,$"メモリ最適化の{title} は変換できません。");}
+        if(!Same(type.Schema,this.routine.SchemaName)){throw Unsupported(at,$"{title} は、手続きと別のスキーマにあります。行の型を置く場所がまだ無いため変換できません。");}
+        string script;
+        try{script=SqlServerSchemaScript.RenderTableType(type);}
+        catch(InvalidDataException error){throw Unsupported(at,$"{title} は変換できません。{error.Message}");}
+        using var reader=new StringReader(script);
+        if(new TSql180Parser(true).Parse(reader,out var errors) is not TSqlScript{Batches:[{Statements:[CreateTypeTableStatement{Definition:{} definition}]}]}||errors.Count!=0){
+            throw Unsupported(at,$"{title} の定義を読み取れません。");
+        }
+        List<WorkColumn> columns;
+        List<IReadOnlyList<string>> keys;
+        // 重なりを許す索引は、結果に関わらない。
+        try{(columns,keys,_)=this.ReadTable(type.Name,definition,temporary:false);}
+        catch(TranslationUnsupportedException error){throw Unsupported(at,$"{title} は変換できません。{error.Message}");}
+        var work=new WorkTable(local,parameter?local:local+".Rows",WorkRelation(name,this.TypeRow(type,columns,keys,at),columns),columns,keys,null){Type=type};
+        this.works.Add(name,work);
+        return work;
+    }
+    private string TypeRow(Rdbms.SqlTableTypeDefinition type,IReadOnlyList<WorkColumn> columns,IReadOnlyList<IReadOnlyList<string>> keys,TSqlFragment at){
+        if(this.catalog.TypeRows.TryGetValue((type.Schema,type.Name),out var known)||this.typeRows.TryGetValue((type.Schema,type.Name),out known)){return known;}
+        if(columns.FirstOrDefault(static column=>column.Column.Name is TypeColumns or TypeKeys) is{} used){throw Unsupported(at,$"表の型 {type.Schema}.{type.Name} の列の名前 {used.Column.Name} は、行の型で使う名前と重なります。");}
+        var name=this.RowType(CSharpNames.Identifier(type.Name).TrimStart('@')+"Row",columns,
+            $"[global::Seamless.Database.SqlName({CSharpNames.String(type.Name)})]\n",
+            $"{{\n    public static readonly global::Seamless.Database.ResultColumn[] {TypeColumns}={ColumnTexts(columns)};\n    public static readonly string[][] {TypeKeys}={KeyTexts(keys)};\n}}");
+        this.typeRows.Add((type.Schema,type.Name),name);
+        return name;
+    }
     // 列の名前は、行の型の名前になる。そのまま C# の名前にならないと、SQL へ戻すときに分からなくなる。
     private string ColumnMember(string table,string name,TSqlFragment at){
         var member=CSharpNames.Identifier(name);
@@ -190,26 +244,33 @@ internal sealed partial class ProcedureTranslator{
 
     private WorkTable AddWork(string name,IReadOnlyList<WorkColumn> columns,IReadOnlyList<IReadOnlyList<string>> keys,IList<TSqlStatement>? owner,TSqlFragment at){
         if(columns.Select(static column=>column.Column.Name).Distinct(StringComparer.OrdinalIgnoreCase).Count()!=columns.Count){throw Unsupported(at,$"{name} に同じ名前の列が2つあります。");}
-        var work=new WorkTable(this.Identifier(name.TrimStart('#')),
-            new("",name,"",this.RowType(name,columns),[..columns.Select(static column=>column.Column)]){InternalValues=true,IsWorkTable=true},columns,keys,owner);
+        var local=this.Identifier(name.TrimStart('#'));
+        var work=new WorkTable(local,local+".Rows",WorkRelation(name,this.RowType(name,columns),columns),columns,keys,owner);
         this.works.Add(name,work);
         return work;
     }
+    private static CatalogRelation WorkRelation(string name,string rowType,IReadOnlyList<WorkColumn> columns)=>
+        new("",name,"",rowType,[..columns.Select(static column=>column.Column)]){InternalValues=true,IsWorkTable=true};
     // 1行の型。手続きと表の名前から付け、同じクラスのほかの名前と重ならないようにする。
     private string RowType(string table,IReadOnlyList<WorkColumn> columns){
         var local=table.TrimStart('#','@');
-        var name=CSharpNames.Identifier(this.routine.Name).TrimStart('@')+CSharpNames.Identifier(char.ToUpperInvariant(local[0])+local[1..]).TrimStart('@')+"Row";
+        return this.RowType(CSharpNames.Identifier(this.routine.Name).TrimStart('@')+CSharpNames.Identifier(char.ToUpperInvariant(local[0])+local[1..]).TrimStart('@')+"Row",columns,"",";");
+    }
+    private string RowType(string name,IReadOnlyList<WorkColumn> columns,string attributes,string body){
         while(this.catalog.ProcedureMembers.Contains(name)||this.identifiers.Contains(name)||this.rowTypes.Any(type=>type.Name==name)||columns.Any(column=>column.Column.Name==name)){name+="_";}
-        this.rowTypes.Add((name,$"public readonly record struct {name}({string.Join(",",columns.Select(static column=>$"{SqlTypeRules.ClrType(column.Column.Type)} {column.Column.CSharpName}"))});"));
+        this.rowTypes.Add((name,$"{attributes}public readonly record struct {name}({string.Join(",",columns.Select(static column=>$"{SqlTypeRules.ClrType(column.Column.Type)} {column.Column.CSharpName}"))}){body}"));
         return name;
     }
     private string WorkDeclaration(string name,WorkTable work,IReadOnlyList<string> broken){
-        var columns=string.Join(",",work.Columns.Select(static column=>CSharpEmitter.ColumnText(column.Column.Name,column.Column.Type,column.Column.IsNullable)));
-        var keys=string.Join(",",work.Keys.Select(static key=>$"[{string.Join(",",key.Select(CSharpNames.String))}]"));
+        var row=work.Relation.RowType;
+        var (columns,keys)=work.Type is null?(ColumnTexts(work.Columns),KeyTexts(work.Keys)):($"{row}.{TypeColumns}",$"{row}.{TypeKeys}");
         var number=work.Columns.FirstOrDefault(static column=>column.Number is not null);
-        return $"var {work.Local}=new {WorkSpace}{(name.StartsWith('#')?"TemporaryTable":"TableVariable")}<{work.Relation.RowType}>({Window},{CSharpNames.String(name)},[{columns}],[{keys}],[{string.Join(",",broken)}]"
+        return $"var {work.Local}=new {WorkSpace}{(name.StartsWith('#')?"TemporaryTable":"TableVariable")}<{row}>({Window},{CSharpNames.String(name)},{columns},{keys},[{string.Join(",",broken)}]"
             +(number is not{Column:var numbered,Number:var (start,step)}?"":string.Create(CultureInfo.InvariantCulture,$",({CSharpNames.String(numbered.Name)},{start},{step})"))+");";
     }
+    private static string ColumnTexts(IReadOnlyList<WorkColumn> columns)=>
+        $"[{string.Join(",",columns.Select(static column=>CSharpEmitter.ColumnText(column.Column.Name,column.Column.Type,column.Column.IsNullable)))}]";
+    private static string KeyTexts(IReadOnlyList<IReadOnlyList<string>> keys)=>$"[{string.Join(",",keys.Select(static key=>$"[{string.Join(",",key.Select(CSharpNames.String))}]"))}]";
     // 1行を作る式の引数。values は、書く列の順に並んだ値。書かない列は null にする。
     private static string RowArguments(WorkTable work,IReadOnlyList<CatalogColumn> written,IReadOnlyList<string> values)=>
         string.Join(",",work.Columns.Select(column=>{
