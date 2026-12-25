@@ -6802,8 +6802,7 @@
             "valueSqlServer": "int"
           }
         }
-      ],
-      "refused": "ROUTINE_BODY 生成した C# の呼び出し口は本体未実装です。元の SQL の保存可否はルーチン一覧で確認できます。 理由 関数本体の ReturnStatement は C# 変換に未対応です。"
+      ]
     },
     {
       "name": "PlainQuotient",
@@ -6888,8 +6887,7 @@
             "value": "0"
           }
         }
-      ],
-      "refused": "ROUTINE_BODY 生成した C# の呼び出し口は本体未実装です。元の SQL の保存可否はルーチン一覧で確認できます。 理由 関数本体の WhileStatement は C# 変換に未対応です。"
+      ]
     },
     {
       "name": "FullName",

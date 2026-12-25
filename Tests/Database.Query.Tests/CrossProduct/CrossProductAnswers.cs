@@ -427,6 +427,108 @@ public sealed class CrossProductAnswers(ITestOutputHelper output){
         Assert.All(parts,part=>Assert.Contains(part,code,StringComparison.Ordinal));
     }
 
+    /// <summary>途中で値を返すか、くり返しのあるスカラー関数が、C# でも、C# から戻した T-SQL でも、同じ値とエラーになること。</summary>
+    [SqlServerFact,Trait("Category","LiveSqlServer")]
+    public async Task SteppedFunctionsAreTheSameAfterReturning(){
+        static Dictionary<string,string?>[] Calls(string name,params string?[] values)=>[..values.Select(value=>new Dictionary<string,string?>{[name]=value})];
+        static CrossSource Function(string name,string sql,Dictionary<string,string?>[] calls)=>new(name,"","function","",sql,false,null,calls);
+        CrossSource[] sources=[
+            Function("Letters",
+                """
+                CREATE FUNCTION dbo.Letters(@n int) RETURNS nvarchar(12) AS
+                BEGIN
+                    DECLARE @s varchar(5)='',@i int;
+                    IF @n IS NULL RETURN N'なし';
+                    SET @i=0;
+                    WHILE 1=1
+                    BEGIN
+                        SET @i+=1;
+                        IF @i>@n BREAK;
+                        IF @i%3=0 CONTINUE;
+                        DECLARE @part varchar(3)=CAST(@i AS varchar(3)),@kept int;
+                        SET @kept=ISNULL(@kept,100)+1;
+                        SET @s=@s+@part;
+                        IF LEN(@s)=5 BEGIN RETURN @s+N'/'+CAST(@kept AS nvarchar(9)); SET @s='x'; END
+                    END;
+                    RETURN @s;
+                END
+                """,Calls("n",null,"0","1","4","99")),
+            Function("IsPrime",
+                """
+                CREATE FUNCTION dbo.IsPrime(@n int) RETURNS bit AS
+                BEGIN
+                    DECLARE @d int=2;
+                    IF @n<2 RETURN 0;
+                    IF @n IS NULL RETURN NULL;
+                    WHILE @d*@d<=@n
+                    BEGIN
+                        IF @n%@d=0 RETURN 0;
+                        SET @d=@d+1;
+                    END
+                    RETURN 1;
+                END
+                """,Calls("n",null,"-3","2","49","97","2147483647")),
+            Function("Grade",
+                """
+                CREATE FUNCTION dbo.Grade(@p decimal(9,4)) RETURNS varchar(6) AS
+                BEGIN
+                    DECLARE @r decimal(5,1);
+                    SET @r=@p;
+                    IF @r>=90 RETURN 'excellent';
+                    ELSE IF @r>=60 BEGIN SET @p=@p-60; IF @p>5 RETURN CONVERT(varchar(9),@p); END
+                    ELSE RETURN CONVERT(varchar(9),@r);
+                    RETURN 'plain';
+                END
+                """,Calls("p",null,"89.95","89.9499","61.5","70.25","3.14159","99999.9")),
+            Function("SplitEvenly",
+                """
+                CREATE FUNCTION dbo.SplitEvenly(@n int) RETURNS bigint AS
+                BEGIN
+                    DECLARE @t smallint=3,@sum bigint=0;
+                    WHILE @t>=@n
+                    BEGIN
+                        SELECT @sum=@sum+12/@t,@t=@t-1;
+                    END;
+                    IF @sum>20 RETURN @sum*1000000000;
+                    RETURN @sum;
+                END
+                """,Calls("n",null,"4","2","1","0")),
+            Function("NextWorkday",
+                """
+                CREATE FUNCTION dbo.NextWorkday(@d date) RETURNS date AS
+                BEGIN
+                    IF @d IS NULL RETURN NULL;
+                    SET @d=DATEADD(day,1,@d);
+                    WHILE DATEDIFF(day,'1900-01-01',@d)%7>4 SET @d=DATEADD(day,1,@d);
+                    RETURN @d;
+                END
+                """,Calls("d",null,"2024-02-29","2024-03-01","2024-03-02","9999-12-31")),
+            Function("ClockOf",
+                """
+                CREATE FUNCTION dbo.ClockOf(@s nvarchar(30)) RETURNS time(1) AS
+                BEGIN
+                    DECLARE @t time(3)=@s;
+                    IF @t<'06:00' RETURN '06:00';
+                    WHILE @t>'22:00' SET @t='21:59:59.96';
+                    RETURN @t;
+                END
+                """,Calls("s",null,"5:59:59.9999","7:08:09.25","11pm","25:00"))];
+        var tables=CrossProductFiles.Tables();
+        await this.CompareReturned(tables,[],sources);
+        // 戻す前の C# も、同じ答えになる。
+        await using var server=await CrossProductServer.CreateAsync(tables,[..sources.Select(static source=>source.Sql),
+            "CREATE FUNCTION dbo.ReadsRows(@n int) RETURNS int AS BEGIN DECLARE @c int; IF @n=0 RETURN 0; SELECT @c=COUNT(*) FROM dbo.Orders WHERE Id<@n; RETURN @c; END"]);
+        var generated=await GenerateAsync(server);
+        Assert.Contains("表を読む SELECT",Assert.Single(generated.Compatibility,static issue=>issue.Name=="ReadsRows").Difference,StringComparison.Ordinal);
+        using var csharp=new CrossProductCSharp(generated.Files,tables);
+        foreach(var source in sources){
+            foreach(var call in await server.AskAsync(source)){
+                var actual=csharp.Ask(new(source.Name,"","function","",[]),call.Arguments)!;
+                Assert.True(CrossProductFiles.Difference(call.Answer,actual) is null,$"{source.Name} {string.Join(",",call.Arguments!)}\n  {CrossProductFiles.Difference(call.Answer,actual)}");
+            }
+        }
+    }
+
     /// <summary>順序から番号を出す NEXT VALUE FOR を、C# を通して T-SQL へ戻しても、番号とエラーが同じになること。</summary>
     [SqlServerFact,Trait("Category","LiveSqlServer")]
     public async Task SequencesAreTheSameAfterReturning(){
@@ -669,9 +771,11 @@ public sealed class CrossProductAnswers(ITestOutputHelper output){
         await using var server=await CrossProductServer.CreateAsync(tables,[..before,..restored.Select(static item=>item.Sql)],collation);
         // 表の形の引数を持つ手続きは、外から直に呼べないので、ほかの手続きから呼ぶ。
         foreach(var source in sources.Where(static source=>source.Calls is not [])){
-            var expected=Assert.Single(await original.AskAsync(source)).Answer;
-            output.WriteLine($"{source.Name}|{expected.Error?.Kind}|{string.Join(" ",expected.Results?.SelectMany(static result=>result.Rows).Select(static row=>string.Join(",",row))??[])}");
-            Assert.Null(CrossProductFiles.Difference(expected,Assert.Single(await server.AskAsync(source)).Answer));
+            foreach(var ((arguments,expected,_),actual) in (await original.AskAsync(source)).Zip(await server.AskAsync(source))){
+                var name=arguments is null?source.Name:$"{source.Name} {string.Join(",",arguments.Values.Select(static value=>value??"NULL"))}";
+                output.WriteLine($"{name}|{expected.Error?.Kind}|{expected.Value}{string.Join(" ",expected.Results?.SelectMany(static result=>result.Rows).Select(static row=>string.Join(",",row))??[])}");
+                Assert.True(CrossProductFiles.Difference(expected,actual.Answer) is null,$"{name}\n  {CrossProductFiles.Difference(expected,actual.Answer)}");
+            }
         }
         return code;
     }

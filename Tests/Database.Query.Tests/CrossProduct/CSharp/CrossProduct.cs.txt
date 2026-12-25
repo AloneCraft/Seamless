@@ -70,7 +70,10 @@ namespace CrossProduct{
                     return __ImportedScalar_PlainQuotient(a,b);
                 }
                 public int? SafeQuotient(int? a,int? b){
-                    throw new global::System.NotSupportedException("Imported SQL Server scalar function 'dbo.SafeQuotient' requires relational-algebra execution.");
+                    if(b==0){
+                        return null;
+                    }
+                    return(a/b);
                 }
                 public int? StockOf(int? id){
                     var __seamlessLocal1=(int?)((int?)-1);
@@ -80,7 +83,13 @@ namespace CrossProduct{
                     return __seamlessLocal1;
                 }
                 public int? SumTo(int? n){
-                    throw new global::System.NotSupportedException("Imported SQL Server scalar function 'dbo.SumTo' requires relational-algebra execution.");
+                    int? i=0;
+                    int? total=0;
+                    while(i<n){
+                        i=checked(i+1);
+                        total=checked(total+i);
+                    }
+                    return total;
                 }
                 public decimal? TaxOf(decimal? price,decimal? rate){
                     return global::Seamless.Database.SqlServer.Functions.SqlArithmetic.Fit((decimal?)((price*rate is{}v2?global::System.Math.Round(v2,2,global::System.MidpointRounding.AwayFromZero):(decimal?)null)),9,2);

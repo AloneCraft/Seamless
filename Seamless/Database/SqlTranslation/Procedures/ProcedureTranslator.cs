@@ -254,14 +254,14 @@ internal sealed partial class ProcedureTranslator{
         this.variables.Add(sqlName,new BoundLiteral(Read(name,type),type));
     }
     // 式の中では、日付は DateTime、hierarchyid はバイト列で計算する。
-    private static string Read(string name,SqlTypeDescriptor type)=>type.Name switch{
+    internal static string Read(string name,SqlTypeDescriptor type)=>type.Name switch{
         "date"=>$"global::Seamless.Database.SqlServer.Functions.SqlTemporal.FromDateOnly({name})",
         "hierarchyid" or "geometry" or "geography"=>$"global::Seamless.Database.SqlServer.Functions.SqlServerUdtBinary.ToBinary({name})",
         _=>name
     };
 
     /// <summary>値を型の長さと桁へ合わせる呼び出し。C# の型だけで決まる型では null。</summary>
-    private static string? Constrain(string value,SqlTypeDescriptor type){
+    internal static string? Constrain(string value,SqlTypeDescriptor type){
         var length=(type.Length??-1).ToString(CultureInfo.InvariantCulture);
         return type.Name switch{
             "nvarchar"=>$"{Variables}.NVarChar({value},{length})",
@@ -580,14 +580,15 @@ internal sealed partial class ProcedureTranslator{
     private Local Variable(string sqlName,TSqlFragment at)=>this.locals.TryGetValue(sqlName,out var local)?local:throw Unsupported(at,$"宣言されていない変数 {sqlName}。");
 
     /// <summary>値を、変数の型の C# の値にする。</summary>
-    private string Value(BoundExpression value,SqlTypeDescriptor target,TSqlFragment at){
+    private string Value(BoundExpression value,SqlTypeDescriptor target,TSqlFragment at)=>Assigned(this.binder,this.emitter,value,target,at);
+    internal static string Assigned(SqlBinder binder,CSharpEmitter emitter,BoundExpression value,SqlTypeDescriptor target,TSqlFragment at){
         var source=value.Type;
         if(SqlTypeRules.IsNull(source)){return "null";}
         if(SqlTypeRules.IsString(source)&&SqlTypeRules.IsString(target)||SqlTypeRules.IsBinary(source)&&SqlTypeRules.IsBinary(target)){
-            var text=this.emitter.VariableResult(value);
+            var text=emitter.VariableResult(value);
             return source.Name==target.Name&&source.Length==target.Length?text:Constrain(text,target)??text;
         }
-        return this.emitter.VariableResult(this.binder.Convert(value,target,at,explicitConversion:true));
+        return emitter.VariableResult(binder.Convert(value,target,at,explicitConversion:true));
     }
     private string Argument(ScalarExpression expression,SqlTypeDescriptor target)=>this.Value(this.binder.BindScalar(expression,this.scope,aggregateAllowed:false),target,expression);
 
