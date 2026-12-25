@@ -18,6 +18,8 @@ internal sealed partial class OracleWriter{
             NativeBinaryExpression binary=>this.BinaryText(binary,qualifier),
             NativeGroupedAggregate or NativeScalarQuery=>this.Ungrouped(()=>this.Condition(()=>base.Expression(expression,qualifier))),
             NativeScalarCall call=>this.Call(call,qualifier),
+            NativeSqlOperator{Operator:"GlobalVariable",Operands:[NativeConstantExpression{Value:"ROWCOUNT"}]}=>this.ReadRowCount(),
+            NativeSqlOperator{Operator:"GlobalVariable",Operands:[NativeConstantExpression{Value:"TRANCOUNT"}]}=>this.ReadTransactionCount(),
             _=>base.Expression(expression,qualifier)
         };
         return this.groupKeys?.GetValueOrDefault(text)??text;

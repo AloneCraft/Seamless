@@ -78,7 +78,7 @@ internal sealed partial class OracleWriter(NativeTypeSource source,IReadOnlySet<
         _=>false
     };
     private static int Longest(SqlTypeDescriptor type)=>type.Name switch{"varchar"=>maximumText,"varbinary"=>maximumRaw,_=>maximumNational};
-    private static int Capacity(SqlTypeDescriptor type)=>type.Length is>0 and var length?length:Longest(type);
+    internal static int Capacity(SqlTypeDescriptor type)=>type.Length is>0 and var length?length:Longest(type);
     /// <summary>SQL Server の型に対応する Oracle の型。</summary>
     internal static string Type(SqlTypeDescriptor type)=>type.Name switch{
         "bit"=>"BOOLEAN",
@@ -126,10 +126,13 @@ internal sealed partial class OracleWriter(NativeTypeSource source,IReadOnlySet<
     internal IReadOnlyDictionary<string,OracleTextState> Results{get;private set;}=new Dictionary<string,OracleTextState>();
     internal override string SelectOf(NativeQueryDefinition definition){
         this.Begin(definition.Schema,definition.Parameters);
-        if(!definition.ProcedurePrints.IsDefault||!definition.ProcedureStatements.IsDefault||definition.IsProcedure){return "";}
-        foreach(var parameter in definition.Parameters){
-            // 表を返す関数は、呼んだ所に式を埋め込む形で書く。宣言の長さと桁は、使う所で直す。
-            this.parameters[parameter.Name]=this.Argument(this.Quote(definition.Name)+"."+this.Quote(parameter.Name),this.types.Variables[parameter.Name]);
+        if(!definition.ProcedurePrints.IsDefault||!definition.ProcedureStatements.IsDefault){return "";}
+        if(definition.IsProcedure){this.Bind(definition.Parameters);}
+        else{
+            foreach(var parameter in definition.Parameters){
+                // 表を返す関数は、呼んだ所に式を埋め込む形で書く。宣言の長さと桁は、使う所で直す。
+                this.parameters[parameter.Name]=this.Argument(this.Quote(definition.Name)+"."+this.Quote(parameter.Name),this.types.Variables[parameter.Name]);
+            }
         }
         this.returned=this.types.Query(definition.Query);
         this.Results=this.states.Query(definition.Query);
@@ -179,7 +182,7 @@ internal sealed partial class OracleWriter(NativeTypeSource source,IReadOnlySet<
         return text;
     }));
     internal override IReadOnlyList<string> Routine(NativeQueryDefinition definition,string select){
-        if(definition.IsProcedure){throw new NotSupportedException("手続きは、まだ Oracle の形で書けません。");}
+        if(definition.IsProcedure){return this.Procedure(definition,select);}
         if(!definition.IsView&&!definition.IsInlineTableFunction){throw new NotSupportedException("この定義は、Oracle の形で書けません。");}
         if(definition.Query.RecursiveCte is not null){throw new NotSupportedException("再帰の問い合わせは、まだ Oracle の形で書けません。");}
         if(definition.Query.Stages.Any(static stage=>stage is NativeOrder)){throw new NotSupportedException(definition.IsView?"ビューの行順序を保証できません。":"表を返す関数の行順序を保証できません。");}
@@ -204,7 +207,7 @@ internal sealed partial class OracleWriter(NativeTypeSource source,IReadOnlySet<
             else{
                 var local=FormattableString.Invariant($"p{index}");
                 var stored=IsLarge(type)?throw new NotSupportedException("長い文字(CLOB)の引数は書けません。 "+input):Type(type);
-                declarations.Append("    "+local+" "+stored+":="+(SqlTypeRules.IsString(type)&&type.Length>0?FormattableString.Invariant($"SUBSTR({this.Quote(input)},1,{type.Length})"):type.Name=="datetime"?this.Support("to_datetime",this.Quote(input)):type.Name=="date"?"TRUNC("+this.Quote(input)+")":this.Quote(input))+";\n");
+                declarations.Append("    "+local+" "+stored+":="+this.Held(this.Quote(input),type)+";\n");
                 this.parameters[input]=name+"."+local;
             }
         }

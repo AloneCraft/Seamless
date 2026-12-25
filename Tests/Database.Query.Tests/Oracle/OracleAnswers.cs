@@ -26,18 +26,19 @@ public sealed class OracleAnswers(ITestOutputHelper output,OracleAnswers.Databas
     private static readonly Dictionary<string,string> refused=new(StringComparer.Ordinal){
         ["BytesOfText"]="varchar か nvarchar かが分からない",["LikeSet"]="LIKE の [ ]",["LikeNotSet"]="LIKE の [ ]",
         ["TextToDateFails"]="日付へ変換する書き方が、Oracle にありません",
+        ["CatchFailure"]="ErrorNumber",["UndoAll"]="返す行の計算が失敗しうる",
+        // 外へエラーが出ると、前の書き込みが SQL Server では残り、Oracle では消える手続き。
+        ["FailBetweenUpdates"]="前の書き込みが SQL Server では残り",["FailInMiddle"]="前の書き込みが SQL Server では残り",["ShiftKeys"]="前の書き込みが SQL Server では残り",
         // 製品に依らない読み取りの側で断る形。ItemTotal は、元の手続きが、まだ C# に変換できない。
         ["dbo.SafeQuotient"]="末尾の戻り値",["dbo.SumTo"]="末尾の戻り値",["ItemTotal"]="The call cannot be translated"
     };
     [Theory,InlineData(false,"PartOfText"),InlineData(true,"ExtremeText"),Trait("Category","Unit")]
     public void OnlyKnownDefinitionsAreRefused(bool empties,string ambiguous){
-        const string procedure="手続きは、まだ Oracle の形で書けません。";
         var problems=databases.Of(empties).Problems.Select(static item=>item.Split(" — ",2)).ToDictionary(static item=>item[0],static item=>item[1]);
         foreach(var (name,reason) in problems){output.WriteLine(name+" — "+reason);}
         var expected=new Dictionary<string,string>(refused,StringComparer.Ordinal){[ambiguous]="空の文字列にも NULL にもなる値"};
-        Assert.Equal(expected.Keys.Order(StringComparer.Ordinal),problems.Where(static item=>item.Value!=procedure).Select(static item=>item.Key).Order(StringComparer.Ordinal));
+        Assert.Equal(expected.Keys.Order(StringComparer.Ordinal),problems.Keys.Order(StringComparer.Ordinal));
         Assert.All(expected,item=>Assert.Contains(item.Value,problems[item.Key],StringComparison.Ordinal));
-        output.WriteLine($"まだ書けない手続き {problems.Values.Count(static reason=>reason==procedure)}");
     }
     [OracleFact,Trait("Category","LiveOracle")]
     public Task OracleGivesTheAnswersOfCSharpWithNulls()=>this.Compare(empties:false);
@@ -74,9 +75,12 @@ public sealed class OracleAnswers(ITestOutputHelper output,OracleAnswers.Databas
             foreach(var call in item.Calls){
                 // NULL を許す引数の空の文字列は、Oracle には渡せない。
                 if(definition.Parameters.Any(parameter=>parameter.IsNullable&&parameter.ClrType=="System.String")&&call.Arguments!.Values.Contains("")){skipped++;continue;}
-                var expected=call.Answer with{OpenTransactions=null,Tables=null};
+                var procedure=item.Kind=="procedure";
+                // エラーの後も次の文へ進む動きは、SQL Server だけの物。ほかの製品は、最初のエラーで止まる。
+                var expected=procedure?call.Stopped??call.Answer:call.Answer with{OpenTransactions=null,Tables=null};
                 if(database.Changed.Contains(item.Name)){expected=database.CSharp.Ask(item,call.Arguments)!;}else{stored++;}
-                var difference=CrossProductFiles.Difference(expected with{Results=expected.Results?.Select(static set=>set with{Ordered=false}).ToArray()},await server.AskAsync(item,definition,call.Arguments,expected));
+                var difference=procedure?CrossProductFiles.Difference(expected,await server.CallAsync(item,definition,call.Arguments,expected,database.Tables))
+                    :CrossProductFiles.Difference(expected with{Results=expected.Results?.Select(static set=>set with{Ordered=false}).ToArray()},await server.AskAsync(item,definition,call.Arguments,expected));
                 if(item.Differs is not null){
                     known++;
                     output.WriteLine($"違うと分かっている|{item.Name}|{item.Differs}|{difference??"今回は同じ"}");
@@ -94,6 +98,7 @@ public sealed class OracleAnswers(ITestOutputHelper output,OracleAnswers.Databas
         /// <summary>行を除いた表 Others を読む定義。保存してある答えは使えない。</summary>
         internal global::System.Collections.Generic.HashSet<string> Changed{get;}=[..CrossProductFiles.Sources().Where(static source=>Regex.IsMatch(source.Sql,@"\bdbo\.Others\b")).Select(static source=>source.Name)];
         internal CrossProductCSharp CSharp{get;}
+        internal CrossTable[] Tables{get;}
         internal string[] TableStatements{get;}
         internal string[] RowStatements{get;}
         internal IReadOnlyList<OracleDefinition> Written{get;}
@@ -116,8 +121,8 @@ public sealed class OracleAnswers(ITestOutputHelper output,OracleAnswers.Databas
             global::System.Collections.Generic.HashSet<(string,string,string)> filled=[("dbo","Customers","Name")];
             var known=catalog.Schemas.Single(static schema=>schema.Name=="dbo").Tables.OrderBy(table=>Array.FindIndex(tables,item=>item.Name==table.Name)).ToArray();
             this.TableStatements=[..known.SelectMany(table=>new OracleWriter(types,filled).Table("dbo",table)),..known.SelectMany(table=>new OracleWriter(types,filled).ForeignKeys("dbo",table))];
-            this.RowStatements=[..tables.SelectMany(static table=>table.Rows.Select(row=>"INSERT INTO \"dbo\".\""+table.Name+"\"("+string.Join(",",table.Columns.Select(static column=>"\""+column.Name+"\""))+") VALUES ("
-                +string.Join(",",row.Select((value,index)=>OracleServer.Literal(value,table.Columns[index].Type)))+")")),"COMMIT"];
+            this.Tables=tables;
+            this.RowStatements=[..tables.SelectMany(static table=>table.Rows.Select(row=>OracleServer.InsertSql(table,row))),"COMMIT"];
             var written=new List<OracleDefinition>();
             foreach(var function in analysis.Database.ScalarFunctions){
                 this.Try(function.Name,()=>{
@@ -131,7 +136,9 @@ public sealed class OracleAnswers(ITestOutputHelper output,OracleAnswers.Databas
                     var writer=new OracleWriter(types,filled);
                     var select=writer.SelectOf(query);
                     var results=writer.Results;
-                    written.Add(new(query.Name,[..writer.Routine(query,select)],results,[..query.Parameters]));
+                    string[] statements=[..writer.Routine(query,select)];
+                    // 手続きの結果の列は、文を書いた後で決まる。
+                    written.Add(new(query.Name,statements,query.IsProcedure?writer.Results:results,[..query.Parameters]));
                 });
             }
             this.Written=[..written.Where(item=>this.Cases.Any(known=>known.Name==item.Name))];

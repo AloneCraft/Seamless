@@ -27,6 +27,18 @@ public sealed class OracleExpressions(ITestOutputHelper output){
         output.WriteLine($"{server.Version}\n同じ {expressions.Length-different.Length}|違う {different.Length}");
         Assert.True(different.Length==0,$"{different.Length} 件が C# と違います。\n"+string.Join("\n",different));
     }
+    /// <summary>入れ子の集合演算を、書いた順に計算し、件数の指定が書いた側だけに効くこと。</summary>
+    [OracleFact,Trait("Category","LiveOracle")]
+    public async Task NestedSetsAreCalculatedInOrder(){
+        var sets=NestedSets.All().ToArray();
+        string[] expressions=[..sets.Select(static item=>"(SELECT LISTAGG(TO_CHAR(\"Value\"),',') WITHIN GROUP (ORDER BY TO_CHAR(\"Value\")) FROM ("
+            +SqlWriter.Create(SqlVendor.Oracle,new(null,new("","",[],[]))).SelectOf(new("Test","dbo",[],item.Query,new("",0,0,0,0)))+"))")];
+        await using var server=await OracleServer.CreateAsync([],[],[],expressions);
+        var different=sets.Zip(expressions,await server.CalculateAsync(expressions)).Where(static item=>item.First.Expected!=item.Third.Value)
+            .Select(static item=>$"{item.First.Name}\n  {item.Second}\n  正解 {item.First.Expected}\n  Oracle {item.Third.Value??"NULL"}").ToArray();
+        output.WriteLine($"同じ {sets.Length-different.Length}|違う {different.Length}");
+        Assert.True(different.Length==0,string.Join("\n",different));
+    }
     // 小数の後ろの0は、型の桁で決まるので比べない。
     private static string? Expected(string? text,string type)=>type=="decimal"&&text is not null&&!text.StartsWith("エラー",StringComparison.Ordinal)?CrossValue.Text(global::System.Data.SqlTypes.SqlDecimal.Parse(text),type):text;
     /// <summary>同じ答えにできない形を、黙って書かずに断ること。Oracle は要らない。</summary>
