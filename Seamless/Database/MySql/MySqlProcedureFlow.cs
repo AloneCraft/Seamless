@@ -18,6 +18,8 @@ internal sealed class MySqlProcedureFlow{
     private int? loop;
     // 取引か、その途中までを取り消す文があるか。
     private bool undoes;
+    // 呼び出す手続きが、取引を使うか。
+    private Func<NativeProcedureCall,bool> transacts=static _=>false;
     private enum Rollback{None,WhenOpen,Always}
 
     internal static bool IsZero(NativeExpression value)=>value is NativeConstantExpression{Value:null or 0};
@@ -32,9 +34,9 @@ internal sealed class MySqlProcedureFlow{
         _=>[]
     }).Prepend(statement));
     /// <summary>同じ結果にならない形を断る。</summary>
-    internal static void Check(ImmutableArray<NativeScalarStatement> statements){
+    internal static void Check(ImmutableArray<NativeScalarStatement> statements,Func<NativeProcedureCall,bool> transacts){
         var depth=0;
-        var flow=new MySqlProcedureFlow{undoes=All(statements).Any(static statement=>statement is NativeProcedureTransaction{Action:NativeTransactionAction.Rollback or NativeTransactionAction.RollbackToSavepoint})};
+        var flow=new MySqlProcedureFlow{transacts=transacts,undoes=All(statements).Any(static statement=>statement is NativeProcedureTransaction{Action:NativeTransactionAction.Rollback or NativeTransactionAction.RollbackToSavepoint})};
         if(flow.Run(statements,ref depth)){End(depth);}
     }
     private static void End(int depth){
@@ -95,6 +97,14 @@ internal sealed class MySqlProcedureFlow{
             case NativeProcedureInsertRows{Schema:"",Table:var name}:return this.WriteWork(name,depth);
             case NativeProcedureUpdate{Schema:"",Table:var name}:return this.WriteWork(name,depth);
             case NativeProcedureDelete{Schema:"",Table:var name}:return this.WriteWork(name,depth);
+            case NativeProcedureCall call:
+                if(this.transacts(call)){
+                    if(depth!=0){throw new NotSupportedException("取引の中で、取引を使う手続きを呼び出す手続きは、MySQL の形で書けません。 "+call.Schema+"."+call.Name);}
+                    // SQL Server では、呼び出した手続きの中で始めた取引が、CATCH まで残る。
+                    if(this.guard==Rollback.None){throw new NotSupportedException("TRY の中で取引を使う手続きを呼び出し、CATCH の最初で取り消さない手続きは、MySQL の形で書けません。 "+call.Schema+"."+call.Name);}
+                }
+                this.Fail(depth);
+                return true;
             case NativeProcedureLoopExit:
                 _=Same(this.loop!.Value,depth);
                 return false;
