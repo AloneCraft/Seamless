@@ -218,7 +218,7 @@ ExternalTransferService(Server)
 - **触る既存ファイル**: `…\Database\Database.csproj`、`…\Seamless.nuspec`、`…\Database\Query\ThirdPartyNotices.txt`
 - **すること**
   - Npgsql 10.0.4 は足した（2026-12-24、利用者の許可）。
-  - pgsqlparser 2.1.0 を足す。手元に無い（事実）。Google.Protobuf は 3.28.0 だけがあり、下調べの必要な版 3.36.2 は無い。**両方とも取得の許可が要る。**
+  - pgsqlparser 2.1.0 を足した（2026-12-25、利用者の許可）。Google.Protobuf 3.36.2 は、その部品が連れてくる。
   - Compile の追加は要らない。Database.csproj の最初の `**/*.cs` は `PostgreSql\` を除いていないので、新しいフォルダーは自動で入る（事実）。足すと二重になる。
 
 ### 段B: PostgreSQL の中身（新しいファイルだけ。並行できる）
@@ -231,11 +231,11 @@ ExternalTransferService(Server)
 | B2 手続きを書く | `PostgreSqlWriter.Procedures.cs`（B1 と partial で分ける） | A1、B1 の Expression |
 | B3 表と行を書き出す | `PostgreSqlSchemaScript.cs`、`PostgreSqlExporter.cs`、`PostgreSqlObjectOrder.cs` | A1、A3 |
 | B4 目録と行を読む | `PostgreSqlCatalogReader.cs`、`PostgreSqlTypes.cs`、`PostgreSqlImportSource.cs` | A2、A3、A5 |
-| B5 SQL を読む | `PgSyntax.cs`、`PgTypeRules.cs`、`PgBinder.cs`、`PgBinder.Expressions.cs`、`PgBinder.Functions.cs`、`PostgreSqlTranslator.cs` | A2、A6、A7 |
+| B5 SQL を読む | `PgSyntax.cs`、`PgType.cs`、`PgBinder.cs`、`PgBinder.Expressions.cs`、`PgBinder.Functions.cs`、`PgRoutineTranslator.cs`、`PgRules.cs`、`PostgreSqlFunctions.cs`、`PostgreSqlViewTranslator.cs` | A2、A6、A7 |
 | B6 PL/pgSQL を読む | `PlpgsqlSyntax.cs`、`PlpgsqlTranslator.cs` | B5 の PgBinder |
 | B7 接続と登録の中身 | `…\SeamlessManager\Server\PostgreSqlVendor.cs`（配列にはまだ入れない） | A3、B3、B4、B5 |
 
-`PostgreSqlTranslator.cs` は B5 が持つ。手続きの呼び出しは、B6 の `PlpgsqlTranslator.Translate(RoutineCatalog,RoutineTranslationRequest)` を1回呼ぶだけにする。
+`PostgreSqlViewTranslator.cs` は B5 が持つ。手続きの呼び出しは、B6 の `PlpgsqlTranslator.Translate(RoutineCatalog,RoutineTranslationRequest)` を1回呼ぶだけにする。
 
 #### B1 の要点
 
@@ -439,7 +439,7 @@ ExternalTransferService(Server)
 
 - スキーマ `public` のように、C# の予約語と同じ名前の DB・スキーマ・表も取り込める。`ImportedTableRules.DatabasesNamedLikeKeywordsWork` が、取り込み、SQL、書き出す定義までを確かめる。PostgreSQL 18.7 の実物でも、`public.class`（列 `namespace`、外部キー付き）を取り込み、新しい DB へ書き出して、行と外部キーが同じことを確かめた（`ExternalPostgreSql.TablesComeInAndGoOutAgain`）。
 
-**まだできないこと**: CHECK、計算列、式や条件の付いた索引、ビュー、関数、手続き。どれも SQL を読む部品（B5・B6）が要る。それまで、ビュー、関数、手続きは、目録を読む所で理由を付けて外し、表だけを取り込む。
+**まだできないこと**: SQL だけで書いた関数のほかの関数と、手続き（B6）。目録を読む所で理由を付けて外す。式の索引と、一部の行だけの索引は、受け皿が無いので取り込まない。
 
 #### B4 の要点
 
@@ -450,6 +450,18 @@ ExternalTransferService(Server)
 - 無限大の日付は、読む SQL の側で `isfinite` を調べて止める。NaN、紀元前、24:00:00 も同じ場所で止める。
 - 一意の制約に NULL を許す列があり、`NULLS NOT DISTINCT` でないもの。PostgreSQL は NULL を何個でも許す。SeamlessDB の一意索引は NULL も1つの値として数え、2個目を断る（`InProcessDatabaseAdapter.EqualityIndexes.cs:173`、`:252`）。行が入らなくなるので、この制約は取り込まずに知らせる。
 - 大文字と小文字だけが違う名前が同じスキーマにあれば断る。
+
+#### B5 でできたこと（2026-12-25）
+
+- **方針**: 答えが同じになる所は、普通の C# の式にする。違う所だけ、`PostgreSqlFunctions` の小さな関数を呼ぶ（割り算の桁、四捨五入、浮動小数の丸め、文字の数え方、日付の切り捨てなど）。
+- **ビュー**: 結合（FULL と LATERAL を除く）、WHERE、GROUP BY、HAVING、DISTINCT、UNION、INTERSECT、EXCEPT、副問い合わせ、WITH、ORDER BY と LIMIT、CASE、COALESCE、3値の論理、集約（count、sum、avg、min、max、bool_and、bool_or、FILTER、DISTINCT）を訳す。
+- **関数**: LANGUAGE sql で、中身が1つの SELECT か式の物。1つの値を返す物と、行を返す物の両方。スキーマの付いていない名前は、関数の `SET search_path` か、元の DB の設定の順で探す。取り込まない物と同じ名前があって取り違えるおそれがあれば断る。
+- **CHECK**: 列と定数の比較、AND、OR、NOT、IS NULL、IN、BETWEEN、LIKE。C# が行を書くときに確かめられる形だけを取り込む。
+- **計算列**: 整数と numeric の足し算・引き算・掛け算、NULL にならない文字の連結、`IS NOT NULL`。読めない式があれば、表ごと外す。
+- **今の日時の既定値**: `now()` などを取り込む。元は取引の始まり、取り込んだ後は文の始まりの時刻なので、違いを知らせる。
+- **断る形**: FULL JOIN、LATERAL、窓関数、DISTINCT ON、再帰の WITH、FROM の中の関数、VALUES、配列、interval、string_agg、今の日時、upper と lower、ILIKE、正規表現、to_char、文字の大小（COLLATE "C" が無いもの）、OFFSET、並べ替えの無い LIMIT、GROUPING SETS、桁の決まらない numeric の割り算、日時から文字への変換。どれも理由を出す。
+- **確かめたこと**: 版18.7 の実物で、ビュー52個、乱数で作った1500行の計算、CHECK 31種と計算列9種の400行、関数の呼び出し31通りの答えを比べて、すべて同じ。取り込んだ物を PostgreSQL へ書き戻す往復も確かめた。
+- **残ること**: `PostgreSqlFunctions` を使うビューと関数は、SQL へ書き戻せない（C# から SQL の演算への対応が、共通の `NativeDatabaseCompiler.StatementProcedures.cs` にあるため）。書き出しの下見が、名前と理由を出して断る。
 
 #### B5・B6 の要点
 
@@ -529,7 +541,7 @@ ExternalTransferService(Server)
 
 ## 8. 許可が要る点
 
-1. **pgsqlparser 2.1.0 と、それが要る版の Google.Protobuf の取得。** 無ければ A7、B5、B6 が止まる。B1〜B4 は進む。どちらも nuget.org にある。pgsqlparser 2.1.0 は約9.5MB、MIT。Google.Protobuf は 3.36.2 が要り、約0.7MB、BSD-3-Clause（2026-12-24 に公開の説明で確かめた。まだ取得していない）。
+1. **pgsqlparser 2.1.0 と、それが要る版の Google.Protobuf の取得。** 2026-12-25 に許可が出て、取得した。どちらも nuget.org にある。pgsqlparser 2.1.0 は約9.5MB、MIT。Google.Protobuf は 3.36.2 が要り、約0.7MB、BSD-3-Clause（2026-12-24 に公開の説明で確かめた）。
 2. **試験用の PostgreSQL。** どちらかが要る。
    - 利用者が環境変数 `SEAMLESS_POSTGRESQL_TEST_CONNECTION` に、捨ててよい DB への接続を入れる。
    - 手元の `C:\Program Files\PostgreSQL\19\bin\` の部品で、`F:\Seamless\` の下に使い捨ての PostgreSQL を作る。別のポート、localhost だけ。終わったら自分が起動した分だけ止めて消す。

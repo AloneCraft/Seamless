@@ -74,6 +74,37 @@ public sealed class PostgreSqlExports(ITestOutputHelper output){
             return Activator.CreateInstance(type,[value is decimal or string?value:System.Convert.ToDecimal(value,CultureInfo.InvariantCulture)]);
         }
     }
+    /// <summary>PostgreSQL から取り込んだ決まり、ビュー、関数を、PostgreSQL へ書き戻す。書けない物は、理由を付けて外す。</summary>
+    [PostgreSqlFact]public async Task ImportedRulesAndViewsReturnToPostgreSql(){
+        await using var origin=await PostgreSqlServer.CreateAsync([],[("all",["""
+            CREATE SCHEMA app;
+            CREATE TABLE app.items(id integer PRIMARY KEY,a integer CONSTRAINT positive CHECK(a>0 AND a NOT IN(7,8)),t varchar(10) CONSTRAINT starts CHECK(t LIKE 'x%'),price numeric(8,2),d date DEFAULT CURRENT_DATE,made timestamp DEFAULT now(),
+                twice integer GENERATED ALWAYS AS(a*2) STORED,has boolean GENERATED ALWAYS AS(a IS NOT NULL) STORED);
+            INSERT INTO app.items(id,a,t,price) VALUES(1,1,'x1',1.50),(2,NULL,NULL,NULL),(3,3,'x3',2.25);
+            CREATE VIEW app.plain AS SELECT id,a FROM app.items WHERE a>1 OR t='x1';
+            CREATE VIEW app.sums AS SELECT count(*) AS n,sum(price) AS p FROM app.items;
+            CREATE VIEW app.rounded AS SELECT id,round(price,1) AS r FROM app.items;
+            CREATE FUNCTION app.twice_of(v integer) RETURNS integer LANGUAGE sql RETURN v*2;
+            """])]);
+        Assert.Empty(origin.Failures);
+        var catalog=await PostgreSqlCatalogReader.ReadAsync((sql,_)=>origin.ReadText(sql));
+        using var source=Publish(catalog,tables=>new PostgreSqlImportSource(origin.Connect(),tables,false,default),managed:true);
+        await using var target=PostgreSqlServer.Open(NewName());
+        var failures=new List<ExportFailure>();
+        // 書けない物を先に調べ、残りを書き出す。
+        Prepare(source.Catalog,To(target.Name),source.Database,failures,default);
+        // PostgreSQL と同じ答えを返すための C# の関数は、まだ SQL へ戻せない。
+        Assert.Equal("app.rounded",Assert.Single(failures).Object);
+        await ExportAsync(source.Database,source.Catalog,To(target.Name) with{ExcludedViews=["app.rounded"]},null,null,default);
+        const string read="COPY (SELECT id,a,t,price,d,made,twice,has FROM app.items ORDER BY id) TO STDOUT;";
+        Assert.Equal(await origin.Run(read),await target.Run(read));
+        // 式は、計算列と CHECK と同じ答えを返す。
+        await target.Run("INSERT INTO app.items(id,a,t) VALUES(4,5,'x');");
+        foreach(var wrong in new[]{"5,0,'x'","5,7,'x'","5,1,'y'"}){await Assert.ThrowsAnyAsync<Exception>(()=>target.Run($"INSERT INTO app.items(id,a,t) VALUES({wrong});"));}
+        await origin.Run("INSERT INTO app.items(id,a,t) VALUES(4,5,'x');");
+        const string answers="COPY (SELECT * FROM app.plain ORDER BY id) TO STDOUT;COPY (SELECT * FROM app.sums) TO STDOUT;COPY (SELECT id,twice,has,d,made IS NOT NULL FROM app.items ORDER BY id) TO STDOUT;COPY (SELECT app.twice_of(4),app.twice_of(NULL)) TO STDOUT;";
+        Assert.Equal(await origin.Run(answers),await target.Run(answers));
+    }
     private static string NewName()=>"seamless_export_"+Guid.NewGuid().ToString("N");
     private static DatabaseExportOptions To(string name)=>new(PostgreSqlServer.Administrator,name);
     /// <summary>DB への書き出しと、SQL ファイルを psql で流した DB の両方を確かめる。</summary>
