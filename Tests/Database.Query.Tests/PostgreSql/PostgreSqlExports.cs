@@ -110,16 +110,16 @@ public sealed class PostgreSqlExports(ITestOutputHelper output){
     private static string NewName()=>"seamless_export_"+Guid.NewGuid().ToString("N");
     private static DatabaseExportOptions To(string name)=>new(PostgreSqlServer.Administrator,name);
     /// <summary>DB への書き出しと、SQL ファイルを psql で流した DB の両方を確かめる。</summary>
-    private static async Task Both(Published source,Func<PostgreSqlServer,Task> verify){
+    private static async Task Both(Published source,Func<PostgreSqlServer,Task> verify,params string[] excluded){
         await using(var target=PostgreSqlServer.Open(NewName())){
-            var counts=await ExportAsync(source.Database,source.Catalog,To(target.Name),null,null,default);
+            var counts=await ExportAsync(source.Database,source.Catalog,To(target.Name) with{ExcludedViews=excluded},null,null,default);
             Assert.Equal(source.Catalog.Tables.Count,counts.Count);
             await verify(target);
         }
         var file=Path.Combine(Path.GetTempPath(),NewName()+".sql");
         await using var restored=PostgreSqlServer.Open(NewName());
         try{
-            await WriteScriptAsync(source.Database,source.Catalog,file,new("",restored.Name),null,null,default);
+            await WriteScriptAsync(source.Database,source.Catalog,file,new("",restored.Name){ExcludedViews=excluded},null,null,default);
             await restored.Run($"CREATE DATABASE \"{restored.Name}\" TEMPLATE template0 ENCODING 'UTF8' LOCALE 'C'",administrator:true);
             await restored.Run(await File.ReadAllTextAsync(file));
         }finally{File.Delete(file);}
@@ -388,6 +388,7 @@ public sealed class PostgreSqlExports(ITestOutputHelper output){
     // ---- ビュー、関数、手続き ----
     // MySQL の照合順序は、形の違う引用符と後ろの空白を区別する。C# と PostgreSQL の答えと並びを比べる。
     [PostgreSqlFact]public async Task QuotesOfMySqlCollationsAreKeptApart(){
+        var version=await PostgreSqlServer.MajorVersionAsync();
         foreach(var collation in new[]{"Latin1_General_100_CI_AI_NOPAD","Latin1_General_100_CI_AS_NOPAD","Latin1_General_100_CS_AS_KS_WS_NOPAD"}){
             string[] values=["“","”","″","'","’","‘b","'b","a","a ","A","á","","“a","\"a","＇","ａ"];
             var text=Text("nvarchar",10,false) with{Collation=collation};
@@ -400,6 +401,14 @@ public sealed class PostgreSqlExports(ITestOutputHelper output){
             Assert.Empty(Refusals(source));
             var order=Seamless.Database.SqlServer.Functions.SqlCollation.Get(collation);
             string Expected(Func<int,bool> matches)=>string.Concat(Enumerable.Range(0,values.Length).SelectMany(a=>Enumerable.Range(0,values.Length).Where(b=>matches(order.Compare(values[a],values[b]))).Select(b=>$"{a+1}\t{b+1}\n")));
+            if(version<19&&!collation.Contains("_CS_",StringComparison.Ordinal)){
+                // 版18は、引用符を分ける決まりと、大小を区別しない決まりを、いっしょに使えない。違う答えの DB を作らずに止まること。
+                await using var stopped=PostgreSqlServer.Open(NewName());
+                var message="";
+                try{await ExportAsync(source.Database,source.Catalog,To(stopped.Name),null,null,default);}catch(Exception error){message=error.ToString();}
+                Assert.Contains("PostgreSQL 19 以上へ書き出してください",message,StringComparison.Ordinal);
+                continue;
+            }
             await Both(source,async target=>{
                 Assert.Equal(Expected(static result=>result==0),await target.Run("COPY (SELECT * FROM dbo.\"Pairs\" ORDER BY 1,2) TO STDOUT;"));
                 Assert.Equal(Expected(static result=>result<0),await target.Run("COPY (SELECT * FROM dbo.\"Before\" ORDER BY 1,2) TO STDOUT;"));
@@ -527,6 +536,57 @@ public sealed class PostgreSqlExports(ITestOutputHelper output){
                 Assert.Contains("The maximum recursion 5 has been exhausted before statement completion.",error.Message,StringComparison.Ordinal);
                 Assert.Contains("Number 530",error.Message,StringComparison.Ordinal);
             }
+        });
+    }
+    /// <summary>文を続けて書く手続きの中の再帰、カーソル、手続きの中だけの表。</summary>
+    [PostgreSqlFact]public async Task StatementsWithRecursionKeepTheirAnswers(){
+        ColumnCatalog Number(int ordinal,string name)=>new(ordinal,name,integer,false);
+        TableCatalog Of(string name,params ColumnCatalog[] columns)=>new(name,columns,new("PK_"+name,[new(columns[0].Name,false)]));
+        var tables=new[]{Of("Parts",Number(0,"Id"),Number(1,"Assembly"),Number(2,"Component")),Of("Found",Number(0,"Component"),Number(1,"Level")),
+            Of("Marks",Id())};
+        RoutineCatalog Procedure(string name,ParameterCatalog[] parameters,ColumnCatalog[] columns,string body,bool writes)=>
+            new("dbo",name,RoutineKind.StoredProcedure,null,parameters,columns,"CREATE PROCEDURE [dbo].["+name+"] "+string.Join(",",parameters.Select(static parameter=>parameter.Name+" int"))+" AS BEGIN SET NOCOUNT ON; "+body+" END",writes,columns.Length==0?0:1,0){SourceObjectType="P "};
+        ParameterCatalog[] start=[new(1,"@Start",integer,false)];
+        const string cte="""
+            WITH [Cte]([Component],[Level]) AS (
+                SELECT b.[Component],0 FROM [dbo].[Parts] b WHERE b.[Assembly]=@Start
+                UNION ALL SELECT b.[Component],[Level]+1 FROM [Cte] c INNER JOIN [dbo].[Parts] b ON b.[Assembly]=c.[Component])
+            """;
+        var catalog=new DatabaseCatalog("Exported",[new("dbo",tables,routines:[
+            Procedure("Collect",start,[],cte+" INSERT INTO [dbo].[Found]([Component],[Level]) SELECT [Component],[Level] FROM [Cte] OPTION (MAXRECURSION 3);",true),
+            Procedure("Deepest",start,[Number(0,"Deepest")],"DECLARE @n int; SET @n=-1; "+cte+" SELECT @n=MAX([Level]) FROM [Cte] OPTION (MAXRECURSION 3); SELECT @n AS [Deepest];",false),
+            // 1行ごとに書き込む。読んでいる間に足した行は、読まない。
+            Procedure("Walk",start,[],"DECLARE @id int; DECLARE c CURSOR LOCAL STATIC FOR SELECT [Id] FROM [dbo].[Marks] ORDER BY [Id]; BEGIN TRANSACTION; OPEN c; FETCH NEXT FROM c INTO @id; WHILE @@FETCH_STATUS=0 BEGIN INSERT INTO [dbo].[Marks]([Id]) VALUES(@id+@Start); FETCH NEXT FROM c INTO @id; END; CLOSE c; DEALLOCATE c; COMMIT TRANSACTION;",true),
+            // 表変数を読むカーソルが開いたまま、途中で終わる。
+            Procedure("Stop",start,[],"DECLARE @id int; DECLARE @t TABLE([Id] int NOT NULL PRIMARY KEY); INSERT INTO @t([Id]) SELECT [Component] FROM [dbo].[Parts]; DECLARE c CURSOR LOCAL STATIC FOR SELECT [Id] FROM @t ORDER BY [Id]; OPEN c; FETCH NEXT FROM c INTO @id; WHILE @@FETCH_STATUS=0 BEGIN IF @id>@Start BEGIN INSERT INTO [dbo].[Marks]([Id]) VALUES(@id); RETURN; END; FETCH NEXT FROM c INTO @id; END; CLOSE c; DEALLOCATE c;",true),
+            // 呼び出した先も、手続きの中だけの表を使う。
+            Procedure("Inner",start,[],"CREATE TABLE #u([Id] int NOT NULL PRIMARY KEY); INSERT INTO #u([Id]) VALUES(@Start); INSERT INTO [dbo].[Found]([Component],[Level]) SELECT [Id],100/[Id] FROM #u;",true),
+            Procedure("Keep",start,[Number(0,"Id")],"CREATE TABLE #t([Id] int NOT NULL PRIMARY KEY); INSERT INTO #t([Id]) SELECT [Component] FROM [dbo].[Parts]; DELETE FROM #t WHERE [Id]>@Start; EXEC [dbo].[Inner] @Start; SELECT [Id] FROM #t;",true)])],order);
+        using var source=Publish(catalog,made=>new Rows(made,new Dictionary<string,object?[][]>{["Parts"]=[[1,1,2],[2,2,3],[3,3,4],[4,10,11],[5,11,12],[6,12,13],[7,13,14],[8,14,15]],["Found"]=[],["Marks"]=[[1],[2]]}));
+        foreach(var routine in source.Generated.Routines){output.WriteLine(routine.SourceName+" "+(routine.IsStub?routine.CompilationDiagnostic:"ある"));}
+        var refusals=Refusals(source);
+        output.WriteLine(string.Join("\n",refusals));
+        Assert.All(source.Generated.Routines,static routine=>Assert.False(routine.IsStub));
+        // 取り込めなかった手続きは、生成した一覧に出ない。
+        output.WriteLine(string.Join("\n",source.Generated.Compatibility.Where(static issue=>issue.Kind==CompatibilityObjectKind.StoredProcedure)));
+        Assert.Equal(6,source.Generated.Routines.Count);
+        Assert.Empty(refusals);
+        await Both(source,async target=>{
+            await target.Run("CALL dbo.\"Collect\"(1);");
+            Assert.Equal("2\t0\n3\t1\n4\t2\n",await target.Run("COPY (SELECT * FROM dbo.\"Found\" ORDER BY 1) TO STDOUT;"));
+            Assert.Equal("2\n",await target.Run("COPY (SELECT * FROM dbo.\"Deepest\"(1)) TO STDOUT;"));
+            // 行が無くても、MAX は NULL の1行を返す。
+            Assert.Equal("\\N\n",await target.Run("COPY (SELECT * FROM dbo.\"Deepest\"(99)) TO STDOUT;"));
+            // 10 からは5段。上限を超えたら、途中の行も残らない。
+            Assert.Contains("maximum recursion 3",(await Assert.ThrowsAsync<PostgreSqlException>(()=>target.Run("CALL dbo.\"Collect\"(10);"))).Message,StringComparison.Ordinal);
+            Assert.Equal("3\n",await target.Run("COPY (SELECT count(*) FROM dbo.\"Found\") TO STDOUT;"));
+            const string marks="COPY (SELECT string_agg(\"Id\"::text,',' ORDER BY \"Id\") FROM dbo.\"Marks\") TO STDOUT;";
+            Assert.Equal("1,2,21,22\n",await target.Run("CALL dbo.\"Walk\"(20);"+marks));
+            // 同じ接続の、続けての呼び出しでも、前の表は残っていない。
+            Assert.Equal("1,2,4,14,21,22\n",await target.Run("BEGIN;CALL dbo.\"Stop\"(3);CALL dbo.\"Stop\"(13);COMMIT;"+marks));
+            Assert.Equal("2\n3\n2\n",await target.Run("DELETE FROM dbo.\"Found\";BEGIN;COPY (SELECT * FROM dbo.\"Keep\"(3) ORDER BY 1) TO STDOUT;COPY (SELECT * FROM dbo.\"Keep\"(2)) TO STDOUT;COMMIT;"));
+            // 呼び出した先で失敗しても、次の呼び出しは動く。
+            Assert.Equal("0 1\n",await target.Run("DELETE FROM dbo.\"Found\";DO $$ BEGIN PERFORM * FROM dbo.\"Keep\"(0); EXCEPTION WHEN division_by_zero THEN PERFORM * FROM dbo.\"Keep\"(2); END $$;COPY (SELECT concat((SELECT count(*) FROM pg_class WHERE relpersistence='t'),' ',(SELECT count(*) FROM dbo.\"Found\" WHERE \"Component\"=2 AND \"Level\"=50))) TO STDOUT;"));
         });
     }
     /// <summary>JSON から値を取り出す計算列と、JSON の形を確かめる CHECK(見本の Sales.Invoices の形)。</summary>

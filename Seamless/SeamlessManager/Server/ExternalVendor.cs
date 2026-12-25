@@ -7,7 +7,7 @@ namespace Seamless.Management.Server;
 /// <summary>取り込みと書き出しの相手になる DB の製品。製品ごとの違いは、すべてこの型の実装が持つ。</summary>
 internal abstract class ExternalVendor{
     /// <summary>画面で選べる製品。</summary>
-    internal static IReadOnlyList<ExternalVendor> All{get;}=[new SqlServerVendor()];
+    internal static IReadOnlyList<ExternalVendor> All{get;}=[new SqlServerVendor(),new PostgreSqlVendor()];
     internal static ExternalVendor Get(string provider,IReadOnlyList<ExternalVendor>? vendors=null)=>
         (vendors??All).FirstOrDefault(vendor=>vendor.Id==provider)
             ??throw new ManagementException("Unsupported","対応している製品は "+string.Join("、",(vendors??All).Select(static vendor=>vendor.Name))+" だけです。");

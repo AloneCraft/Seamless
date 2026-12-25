@@ -56,7 +56,10 @@ internal sealed record MySqlRelation(string Name,IReadOnlyList<(string Name,MySq
 }
 internal sealed record MySqlParameter(string? Name,string Mode,MySqlColumnType Type);
 /// <summary>作った関数か手続きの、引数と戻り値。</summary>
-internal sealed record MySqlSignature(string Name,bool IsFunction,MySqlParameter[] Parameters,MySqlColumnType? Returns);
+internal sealed record MySqlSignature(string Name,bool IsFunction,MySqlParameter[] Parameters,MySqlColumnType? Returns){
+    /// <summary>表かビューを読むか。読む関数を呼び出す関数も含む。</summary>
+    internal bool Reads{get;init;}
+}
 /// <summary>訳すときに見る、DB の全体。</summary>
 internal sealed record MySqlContext(string Database,string Collation,int DivisionDigits,Func<string,MySqlRelation?> Relation,Func<string,MySqlSignature?> Routine);
 
@@ -77,6 +80,10 @@ internal sealed partial class MySqlReader(MySqlContext context,string connection
     private bool checking;
     // ビューの中か。
     private bool viewing;
+    /// <summary>表かビューを読んだか。</summary>
+    internal bool Reads{get;private set;}
+    // 次に読む SELECT が、UNION などの片側か。
+    private bool combined;
     private Scope? scope;
     // UPDATE の、もう代入した列。
     private HashSet<string>? changed;
@@ -135,6 +142,12 @@ internal sealed partial class MySqlReader(MySqlContext context,string connection
         internal Dictionary<string,MySqlExpression> Aliases{get;}=new(StringComparer.OrdinalIgnoreCase);
         internal bool SeesAliases{get;set;}
         internal int Aggregates{get;set;}
+        /// <summary>集計があるか。</summary>
+        internal bool Aggregated{get;set;}
+        /// <summary>表を読む関数を呼び出した数。</summary>
+        internal int Lookups{get;set;}
+        /// <summary>FROM の中の問い合わせが、表を読む関数を呼び出すか。</summary>
+        internal bool LooksUp{get;set;}
     }
     /// <summary>手続きや関数の変数。名前は大文字と小文字を区別しない。</summary>
     private readonly Dictionary<string,MySqlValue> variables=new(StringComparer.OrdinalIgnoreCase);
@@ -458,7 +471,7 @@ internal sealed partial class MySqlReader(MySqlContext context,string connection
         :value with{Sql=$"CAST({value.Sql} AS decimal({Text(precision)},{Text(scale)}))",Kind=MySqlKind.Decimal,SqlType="decimal",Precision=precision,Scale=scale,Shown=null,OnlyShown=false,Loose=false,Literal=null};
 
     // ---- 文字 ----
-    private static string Known(string? collation)=>collation is not null&&MySqlTypes.Collation(collation) is{} name?name:throw Refuse($"照合順序 {collation} と、同じ比べ方ができません。");
+    private static string Known(string? collation)=>collation is not null&&MySqlTypes.Collation(collation) is{} name?name:throw Refuse(collation is null?"文字の比べ方(照合順序)が決まりません。":MySqlTypes.Unmatched(collation));
     private static MySqlValue Collated(MySqlValue value,string collation)=>value.Label==collation?value:value with{Sql=value.Sql+" COLLATE "+collation,Label=collation};
     private MySqlValue Collate(MySqlValue value,string collation)=>value.Kind==MySqlKind.Null?value:Collated(value with{Collation=collation,Weakness=0},Known(collation));
     /// <summary>何と混ぜても値の変わらない文字にする。</summary>

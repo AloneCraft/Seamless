@@ -15,7 +15,9 @@ internal sealed class CrossProductServer:IAsyncDisposable{
     private readonly string name="SeamlessCrossProduct_"+Guid.NewGuid().ToString("N");
     private readonly string master;
     private readonly CrossTable[] tables;
-    private CrossProductServer(string master,CrossTable[] tables){this.master=master;this.tables=tables;}
+    // ゲートウェイは、変数の宣言と呼び出しを並べた文を受けない。そのときは、手続きの名前と引数だけを送る。
+    private readonly bool nameOnly;
+    internal CrossProductServer(string master,CrossTable[] tables,bool nameOnly=false){this.master=master;this.tables=tables;this.nameOnly=nameOnly;}
     internal string ConnectionString=>new SqlConnectionStringBuilder(this.master){InitialCatalog=this.name,Pooling=false}.ConnectionString;
 
     internal static async Task<CrossProductServer> CreateAsync(CrossTable[] tables,IEnumerable<string> definitions){
@@ -59,7 +61,7 @@ internal sealed class CrossProductServer:IAsyncDisposable{
         return $"CREATE TABLE dbo.{table.Name}({string.Join(",",parts)})";
     }
 
-    private async Task Fill(SqlConnection connection,CrossTable table){
+    internal async Task Fill(SqlConnection connection,CrossTable table){
         foreach(var row in table.Rows){
             await using var command=new SqlCommand($"INSERT dbo.{table.Name}({string.Join(",",table.Columns.Select(static column=>$"[{column.Name}]"))}) VALUES({string.Join(",",table.Columns.Select(static (_,index)=>"@p"+index.ToString(CultureInfo.InvariantCulture)))})",connection);
             for(var index=0;index<row.Length;index++){
@@ -110,8 +112,8 @@ internal sealed class CrossProductServer:IAsyncDisposable{
         return [..calls];
     }
 
-    private sealed record Declared(string Name,string Type,string SqlServer,bool Output);
-    private static async Task<Declared[]> Parameters(SqlConnection connection,string name){
+    internal sealed record Declared(string Name,string Type,string SqlServer,bool Output);
+    internal static async Task<Declared[]> Parameters(SqlConnection connection,string name){
         await using var command=new SqlCommand("SELECT p.name,t.name,p.max_length,p.precision,p.scale,p.is_output,t.is_table_type FROM sys.parameters p JOIN sys.types t ON t.user_type_id=p.user_type_id WHERE p.object_id=OBJECT_ID('dbo.'+@name) ORDER BY p.parameter_id",connection);
         command.Parameters.AddWithValue("@name",name);
         await using var reader=await command.ExecuteReaderAsync();
@@ -127,7 +129,7 @@ internal sealed class CrossProductServer:IAsyncDisposable{
         return [..result];
     }
 
-    private async Task<CrossAnswer> Ask(SqlConnection connection,CrossSource source,Declared[] parameters,Dictionary<string,string?> arguments,bool stopsOnError){
+    internal async Task<CrossAnswer> Ask(SqlConnection connection,CrossSource source,Declared[] parameters,Dictionary<string,string?> arguments,bool stopsOnError){
         await Run(connection,"IF @@TRANCOUNT>0 ROLLBACK");
         if(source.Kind=="procedure"){
             foreach(var table in written.Reverse()){await Run(connection,"DELETE FROM dbo."+table);}
@@ -154,6 +156,14 @@ internal sealed class CrossProductServer:IAsyncDisposable{
                 if(stopsOnError){call="BEGIN TRY "+call+" END TRY BEGIN CATCH THROW; END CATCH;";}
                 command.CommandText=$"DECLARE @return int;{declare}{call}SELECT @return AS [return]{string.Concat(outputs.Select(static parameter=>","+parameter.Name+" AS ["+parameter.Name.TrimStart('@')+"]"))};";
                 break;
+        }
+        SqlParameter? returnedValue=null;
+        if(this.nameOnly&&source.Kind=="procedure"){
+            command.CommandType=System.Data.CommandType.StoredProcedure;
+            command.CommandText="dbo."+source.Name;
+            foreach(SqlParameter parameter in command.Parameters){parameter.ParameterName="@"+parameter.ParameterName["@in_".Length..];}
+            foreach(var output in outputs){command.Parameters[output.Name].Direction=System.Data.ParameterDirection.InputOutput;}
+            returnedValue=command.Parameters.Add(new SqlParameter{ParameterName="@__status",SqlDbType=System.Data.SqlDbType.Int,Direction=System.Data.ParameterDirection.ReturnValue});
         }
         var results=new List<CrossResult>();
         // 通知の中で投げた例外は SqlClient が捨てる。種類の決まっていないエラーを見落とさないように、種類は読み終わってから決める。
@@ -192,6 +202,10 @@ internal sealed class CrossProductServer:IAsyncDisposable{
         if(source.Kind=="function"){return failure is null?new(ValueType:returned!.Type,ValueSqlServer:returned.SqlServer,Value:results[0].Rows[0][0]):new(ValueType:returned!.Type,ValueSqlServer:returned.SqlServer,Error:failure);}
         string? status=null;
         Dictionary<string,string?>? values=null;
+        if(failure is null&&returnedValue is not null){
+            status=returnedValue.Value is DBNull or null?null:Convert.ToString(returnedValue.Value,CultureInfo.InvariantCulture);
+            if(outputs.Length>0){values=outputs.ToDictionary(static parameter=>parameter.Name.TrimStart('@'),parameter=>command.Parameters[parameter.Name].Value is var value&&value is null or DBNull?null:CrossValue.Text(value,parameter.Type));}
+        }
         // 最後の1行は、この試験が足した戻り値と出力引数。止まったときは無い。
         if(results.Count>0&&results[^1].Columns[0].Name=="return"){
             var last=results[^1];

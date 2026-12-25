@@ -247,12 +247,17 @@ public sealed partial class InProcessDatabaseAdapter:IDatabaseAdapter{
             return this.ExecuteAtomicUpdate(table,values,predicate??(static _=>true),session);
         }
         using var scope=new ExecutionScope(new(){CancellationToken=session.CancellationToken});using var rows=scope.Query(binding.GetRows(this.database).Cast<object>()).Where(row=>predicate is null||predicate(row)).Select(binding.Encode).ToStorage();var count=0;
-        foreach(var encoded in rows){
+        // 値の式は、同じ表を読むことがある。どの行の値も、1行も書く前に求める。
+        using var changes=scope.Query(rows).Select(encoded=>{
             session.CancellationToken.ThrowIfCancellationRequested();
             var old=binding.Decode(encoded);
             IReadOnlyDictionary<string,object?> evaluated=values.ToDictionary(p=>p.Key,p=>p.Value(old),StringComparer.OrdinalIgnoreCase);
             if(this.GatewayTransactions is{} manager){evaluated=manager.CompleteUpdate(session,this,binding.Metadata,evaluated);}
-            var updated=binding.UpdateRecord(old,binding.MapValues(evaluated));
+            return binding.Encode(binding.UpdateRecord(old,binding.MapValues(evaluated)));
+        }).ToStorage();
+        foreach(var (before,after) in rows.Zip(changes)){
+            session.CancellationToken.ThrowIfCancellationRequested();
+            var (old,updated)=(binding.Decode(before),binding.Decode(after));
             binding.SetOrUpdateRecord(this.database,old,updated);
             this.CaptureLegacyTriggerChange(binding,updated,old);
             count++;

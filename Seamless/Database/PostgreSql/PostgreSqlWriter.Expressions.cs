@@ -15,7 +15,10 @@ internal sealed partial class PostgreSqlWriter{
     private const int maximumUnicode=4000;
     private protected override string Expression(NativeExpression expression,string? qualifier=null){
         var text=expression switch{
+            NativeLocalExpression local=>this.Expression(local.Expression,qualifier),
             NativeConstantExpression constant=>this.Constant(constant.Value),
+            // 小数点より下の無い decimal。そのまま書くと整数になる。
+            NativeSqlOperator{Operator:"DecimalLiteral",Operands:[NativeConstantExpression{Value:decimal number}]}=>"("+this.Constant(number)+"::numeric)",
             NativeUnaryExpression{Operator:"-"} unary=>"(-"+this.Number(unary.Operand,qualifier)+")",
             NativeUnaryExpression{Operator:not "!"} unary=>throw new NotSupportedException("この演算子は PostgreSQL の形で書けません。 "+unary.Operator),
             NativeBinaryExpression binary=>this.BinaryText(binary,qualifier),
@@ -462,7 +465,8 @@ internal sealed partial class PostgreSqlWriter{
         }
         var rule=source.Catalog is not null&&value is NativeColumnExpression&&type.Collation==wanted?"":" COLLATE "+PostgreSqlSupport.Collation(wanted);
         var symbol=escape is null?"''":TextLiteral(escape.Value.ToString());
-        return native?"("+text+rule+" LIKE "+match+" ESCAPE "+symbol+")":Support+"like_text("+text+rule+","+match+","+symbol+","+(utf16?"true":"false")+")";
+        return native?"("+text+rule+" LIKE "+match+" ESCAPE "+symbol+")":Support+"like_text("+text+rule+","+match+","+symbol+","+(utf16?"true":"false")
+            +(!ansi&&escape is null&&rules.SplitsLastCharacter?","+TextLiteral(PostgreSqlSupport.CasedCollation(wanted)):"")+")";
     }
     private static string DatePart(string part)=>part.ToLowerInvariant() switch{
         "yy" or "yyyy" or "year"=>"year","qq" or "q" or "quarter"=>"quarter","mm" or "m" or "month"=>"month","dy" or "y" or "dayofyear"=>"dayofyear","dd" or "d" or "day"=>"day",

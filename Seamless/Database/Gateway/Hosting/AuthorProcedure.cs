@@ -24,7 +24,7 @@ internal sealed class AuthorProcedure(MethodInfo method,Type receiver,IReadOnlyL
     internal IReadOnlyList<SqlParameter> Parameters(RoutineCatalog catalog)=>importedParameters
         ??catalog.Parameters.Select(parameter=>new SqlParameter(parameter.Name,ComparisonHost.ToSqlType(parameter.Type),parameter.Type.IsNullable)).ToArray();
 
-    internal static AuthorProcedure BindImported(Type database,GeneratedRoutineBinding binding,RoutineCatalog catalog){
+    internal static AuthorProcedure BindImported(Type database,GeneratedRoutineBinding binding,RoutineCatalog catalog,SqlDialect dialect){
         var declaring=database.Assembly.GetType(binding.DeclaringTypeName);
         var method=declaring?.GetMethod(binding.MethodName,BindingFlags.Public|BindingFlags.Static|BindingFlags.DeclaredOnly);
         if(method is null||declaring!.Namespace!=database.Namespace+".Procedures"||method.IsGenericMethod){
@@ -43,8 +43,9 @@ internal sealed class AuthorProcedure(MethodInfo method,Type receiver,IReadOnlyL
             ||!IsReceiver(database,arguments[0].ParameterType,catalog.HasMutation&&!byStatement)){
             throw Invalid(method,"The generated reader or parameter signature is invalid.");
         }
-        if(catalog.Definition is not{} definition||SqlExecutionEngine.ParseAuthorizedStatement(definition) is not SqlProcedureStatement statement
-            ||statement.Parameters.Count!=catalog.Parameters.Count){
+        // 宣言を読めるのは T-SQL だけ。ほかの製品の手続きは、目録の引数だけで照合する。省ける引数は、取り込みの時に知らせてある。
+        var statement=dialect==SqlDialect.SqlServer&&catalog.Definition is{} definition?SqlExecutionEngine.ParseAuthorizedStatement(definition) as SqlProcedureStatement:null;
+        if(catalog.Definition is null||dialect==SqlDialect.SqlServer&&statement?.Parameters.Count!=catalog.Parameters.Count){
             throw Invalid(method,"The imported procedure parameter declaration is invalid.");
         }
         var declared=catalog.Parameters.OrderBy(parameter=>parameter.Ordinal).ToArray();
@@ -56,14 +57,14 @@ internal sealed class AuthorProcedure(MethodInfo method,Type receiver,IReadOnlyL
             var type=ComparisonHost.ToSqlType(byStatement?parameter.Type with{RuntimeType=null}:parameter.Type);
             var argument=arguments[i+firstInput];
             var actual=ElementType(argument.ParameterType);
-            var isSqlOutput=statement.Parameters[i].Modifier==Microsoft.SqlServer.TransactSql.ScriptDom.ParameterModifier.Output;
+            var written=statement?.Parameters[i];
             if(parameter.IsTableValued||argument.IsOut||argument.IsIn||parameter.IsOutput!=argument.ParameterType.IsByRef
-                ||parameter.IsOutput!=isSqlOutput||parameter.IsOutput&&!SqlExecutionEngine.SupportsOutput(type)||
-                StoredType(actual)!=type.ClrType
-                ||!string.Equals(statement.Parameters[i].VariableName.Value,parameter.Name,StringComparison.OrdinalIgnoreCase)){
+                ||parameter.IsOutput&&!SqlExecutionEngine.SupportsOutput(type)||StoredType(actual)!=type.ClrType
+                ||written is not null&&(parameter.IsOutput!=(written.Modifier==Microsoft.SqlServer.TransactSql.ScriptDom.ParameterModifier.Output)
+                    ||!string.Equals(written.VariableName.Value,parameter.Name,StringComparison.OrdinalIgnoreCase))){
                 throw Invalid(method,$"The generated parameter type differs from the SQL catalog. {parameter.Name}: {actual} / {type.Name}({type.Length}) {type.ClrType}");
             }
-            var defaultExpression=statement.Parameters[i].Value;
+            var defaultExpression=written?.Value;
             if(parameter.IsOutput&&optionalOutput is not null){
                 parameters[i]=new(parameter.Name,type,true){HasDefault=true,DefaultValue=optionalOutput.DefaultValue};
                 continue;
