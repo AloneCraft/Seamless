@@ -256,7 +256,7 @@ public sealed partial class ExternalTableStorage(Xunit.Abstractions.ITestOutputH
                 await UntilFileAsync(ready);
                 var checkpoint=JsonSerializer.Deserialize<JsonElement>(File.ReadAllText(ready),ManagementJson.Options);
                 Assert.Equal(host.Id,checkpoint.GetProperty("pid").GetInt32());
-                Assert.Equal(host.StartTime.ToUniversalTime(),checkpoint.GetProperty("created").GetDateTime());
+                ProcessStartTime.AssertSame(host.StartTime.ToUniversalTime(),checkpoint.GetProperty("created").GetDateTime());
                 if(checkpoint.TryGetProperty("error",out var error)){Assert.Fail(error.GetString()!);}
                 interrupted=checkpoint.GetProperty("status").Deserialize<PhysicalStoreMoveStatus>(ManagementJson.Options)!;
                 if(reclaimInterrupted){Assert.Equal(stage,checkpoint.GetProperty("phase").GetString());}
@@ -466,7 +466,7 @@ public sealed partial class ExternalTableStorage(Xunit.Abstractions.ITestOutputH
                     }
                     var ready=JsonSerializer.Deserialize<JsonElement>(File.ReadAllText(marker));
                     Assert.Equal(process.Id,ready.GetProperty("Pid").GetInt32());
-                    Assert.Equal(process.StartTime.ToUniversalTime(),ready.GetProperty("Created").GetDateTime());
+                    ProcessStartTime.AssertSame(process.StartTime.ToUniversalTime(),ready.GetProperty("Created").GetDateTime());
                 }finally{
                     if(!process.HasExited){process.Kill(entireProcessTree:true);}
                     Assert.True(process.WaitForExit(15_000),"移動プロセスの終了を確認できませんでした。");

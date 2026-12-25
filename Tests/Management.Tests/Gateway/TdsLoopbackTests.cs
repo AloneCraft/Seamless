@@ -167,6 +167,8 @@ public sealed class TdsLoopbackTests{
                 await socket.ConnectAsync(IPAddress.Loopback,port,timeout.Token);
                 Assert.Equal(0,await socket.GetStream().ReadAsync(new byte[1],timeout.Token));
             }catch(IOException error)when(error.InnerException is SocketException{SocketErrorCode:SocketError.ConnectionReset or SocketError.ConnectionAborted}){}
+            // Linux では、受け付けてすぐ閉じた接続が、読み取りの前の接続の段階で切断として返ることがある。
+            catch(SocketException error)when(error.SocketErrorCode is SocketError.ConnectionReset or SocketError.ConnectionAborted){}
         }
     }
 
