@@ -169,6 +169,9 @@ internal sealed class OracleSchemaScript{
 
     // ---- 違いの知らせ ----
     private void Notices(string schema,TableCatalog table){
+        foreach(var trigger in table.Triggers.Where(static trigger=>trigger.IsDisabled)){
+            this.Differs(CompatibilityObjectKind.Trigger,schema,table.Name,null,"DISABLED_TRIGGER",$"止めてあるトリガー {trigger.Name} は、作りません。");
+        }
         foreach(var column in table.Columns){
             if(this.source.Column(schema,table.Name,column.Name) is not{} type){continue;}
             if(type.Name=="binary"){this.Differs(CompatibilityObjectKind.Column,schema,table.Name,column.Name,"BINARY_LENGTH","後から短いバイト列を入れても、後ろを0で埋めません。今の行は、埋めた長さで書き出します。");}
