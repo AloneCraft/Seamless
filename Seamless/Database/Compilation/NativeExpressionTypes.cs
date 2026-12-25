@@ -47,9 +47,9 @@ internal sealed class NativeTypeSource(DatabaseCatalog? catalog,NativeDatabaseDe
     private static SqlTypeDescriptor? Describe(NativeColumn column)=>column.FixedDecimalPrecision is{} precision&&column.FixedDecimalScale is{} scale?SqlTypeRules.Decimal(precision,scale)
         :column.SourceSqlTypeName switch{
             "money" or "smallmoney" or "bit" or "datetime" or "smalldatetime" or "date" or "uniqueidentifier"=>Parse(column.SourceSqlTypeName),
-            "varchar"=>SqlTypeRules.VarChar(column.LogicalMaximumLength??column.TextCapacity??-1,column.SourceCollation??BaseCollation),
+            "varchar"=>SqlTypeRules.VarChar(column.LogicalMaximumLength??-1,column.SourceCollation??BaseCollation),
             null or "nvarchar"=>column.ClrType switch{
-                "System.String" or "Seamless.Collections.FixedText"=>SqlTypeRules.NVarChar(column.LogicalMaximumLength??column.TextCapacity??-1,column.SourceCollation??BaseCollation),
+                "System.String"=>SqlTypeRules.NVarChar(column.LogicalMaximumLength??-1,column.SourceCollation??BaseCollation),
                 "System.Boolean" or "Seamless.Database.SqlServer.Types.Bit"=>SqlTypeRules.Bit,
                 "System.Byte"=>new("tinyint"),"System.Int16"=>new("smallint"),"System.Int32"=>SqlTypeRules.Int,"System.Int64"=>SqlTypeRules.BigInt,
                 "System.Double"=>SqlTypeRules.Float,"System.Single"=>new("real"),"System.DateOnly"=>SqlTypeRules.Date,"System.Guid"=>SqlTypeRules.UniqueIdentifier,

@@ -93,8 +93,8 @@ public static partial class DatabaseDesigner{
             type=named.TypeArguments[0];
         }
         if(type.ToDisplayString()=="Seamless.Database.SqlServer.Types.Bit"){type=compilation.GetSpecialType(SpecialType.System_Boolean);}
-        // 長さや桁を決めた型は、元 DB 固有の型を型引数に持つ。変換先は標準の型で持つ。
-        if(IsFixedText(type)||IsSchemaXml(type)){type=compilation.GetSpecialType(SpecialType.System_String);}
+        // XML のスキーマや桁を決めた型は、元 DB 固有の型を型引数に持つ。変換先は標準の型で持つ。
+        if(IsSchemaXml(type)){type=compilation.GetSpecialType(SpecialType.System_String);}
         if(IsFixedDecimal(type)){type=compilation.GetSpecialType(SpecialType.System_Decimal);}
         var key=column.GetAttributes().Any(attribute=>attribute.AttributeClass?.ToDisplayString()=="Seamless.Database.KeyAttribute");
         return new(column.Name,DatabaseSqlNames.Of(column),type.WithNullableAnnotation(NullableAnnotation.NotAnnotated),key,optional);
@@ -117,7 +117,6 @@ public static partial class DatabaseDesigner{
         return null;
     }
 
-    private static bool IsFixedText(ITypeSymbol? type)=>type?.OriginalDefinition.ToDisplayString()=="Seamless.Collections.FixedText<TBuffer>";
     private static bool IsFixedDecimal(ITypeSymbol? type)=>type?.OriginalDefinition.ToDisplayString()=="Seamless.Database.SqlServer.Types.FixedDecimal<TFormat>";
 
     private static bool IsSchemaXml(ITypeSymbol? type)=>type?.OriginalDefinition.ToDisplayString()
@@ -125,8 +124,8 @@ public static partial class DatabaseDesigner{
 
     // 標準の型で持つと外れる検査を、変更点として出す。
     private static void AddPlainTypeNotes(INamedTypeSymbol row,List<string> notes){
-        var columns=Columns(row).Select(column=>(Name:DatabaseSqlNames.Of(column),Type:ValueType(column.Type),Length:DatabaseSqlNames.DeclaredTextLength(column))).ToArray();
-        var sized=columns.Where(column=>column.Length is not null||IsFixedText(column.Type)||IsFixedDecimal(column.Type)).Select(column=>column.Name).ToArray();
+        var columns=Columns(row).Select(column=>(Name:DatabaseSqlNames.Of(column),Type:ValueType(column.Type),Sized:DatabaseSqlNames.DeclaredTextLength(column) is not null)).ToArray();
+        var sized=columns.Where(column=>column.Sized||IsFixedDecimal(column.Type)).Select(column=>column.Name).ToArray();
         if(sized.Length>0){notes.Add("長さと桁の上限を外す列: "+string.Join("、",sized));}
         var xml=columns.Where(column=>IsSchemaXml(column.Type)).Select(column=>column.Name).ToArray();
         if(xml.Length>0){notes.Add("XML を文字列で持ち、XML の検査を外す列: "+string.Join("、",xml));}

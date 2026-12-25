@@ -167,7 +167,7 @@ public static partial class DatabaseDesigner{
             collated.Expression is MemberAccessExpressionSyntax{Expression:InvocationExpressionSyntax get}&&IsCall(model,get,SqlFunctions+"SqlCollation","Get")&&
             get.ArgumentList.Arguments is [var sqlName]&&model.GetConstantValue(sqlName.Expression) is{HasValue:true,Value:string value}&&
             collated.ArgumentList.Arguments is [var inner]){collation=value;key=inner.Expression;}
-        if(AccessParts(WithoutTextConversion(model,key)) is not [var keyVariable,var column]||keyVariable!=lambda.Parameter.Identifier.ValueText){return null;}
+        if(AccessParts(Unparenthesize(key)) is not [var keyVariable,var column]||keyVariable!=lambda.Parameter.Identifier.ValueText){return null;}
         var columns=table.RetainedColumns.ToHashSet(StringComparer.Ordinal);
         if(!columns.Contains(column)){return null;}
         return new(name,columns,column,collation,table.KeyColumns);
@@ -327,19 +327,7 @@ public static partial class DatabaseDesigner{
                 !(IsFixedDecimal(before)&&after.SpecialType==SpecialType.System_Decimal))){return null;}
             expression=Unparenthesize(cast.Expression);
         }
-        return WithoutTextConversion(model,expression);
-    }
-
-    // 変換先の列は文字列なので、長さを決めた文字から文字列への変換は要らない。
-    private static ExpressionSyntax WithoutTextConversion(SemanticModel model,ExpressionSyntax expression){
-        expression=Unparenthesize(expression);
-        var source=expression switch{
-            InvocationExpressionSyntax{ArgumentList.Arguments.Count:0,Expression:MemberAccessExpressionSyntax{Name.Identifier.ValueText:"ToString"} member}=>member.Expression,
-            ConditionalAccessExpressionSyntax{WhenNotNull:InvocationExpressionSyntax{ArgumentList.Arguments.Count:0,
-                Expression:MemberBindingExpressionSyntax{Name.Identifier.ValueText:"ToString"}}} access=>access.Expression,
-            _=>null
-        };
-        return source is not null&&IsFixedText(ValueType(model.GetTypeInfo(source).Type))?Unparenthesize(source):expression;
+        return expression;
     }
 
     private static ITypeSymbol? ValueType(ITypeSymbol? type)=>type is INamedTypeSymbol named&&named.OriginalDefinition.SpecialType==SpecialType.System_Nullable_T

@@ -45,7 +45,6 @@ public sealed class DatabaseTransferAdapter{
             for(var index=0;index<row.Length;index++){
                 var value=row[index];var column=table.Columns[index];
                 if(value is null&&!column.IsNullable){throw new InvalidDataException("NULL for nonnullable column: "+column.Name);}
-                if(value is global::Seamless.Collections.IFixedText fixedText){var characters=new char[fixedText.Length];fixedText.CopyTo(characters);value=new string(characters);}
                 if(value is global::Seamless.Database.SqlServer.Types.IFixedDecimal fixedDecimal){value=fixedDecimal.Value;}
                 command.Parameters[index].Value=value??DBNull.Value;
             }
@@ -106,7 +105,6 @@ public sealed class DatabaseTransferAdapter{
 
     private static NotSupportedException Unsupported(SqlVendor vendor)=>new($"{vendor} への書き込みは、ここではできません。DatabaseExporter を使ってください。");
     private static DbType DbTypeFor(NativeColumn column){
-        if(column.TextCapacity is not null){return DbType.String;}
         if(column.FixedDecimalPrecision is not null){return DbType.Decimal;}
         return column.ClrType switch{
             "System.Boolean"=>DbType.Boolean,"System.Byte"=>DbType.Byte,"System.SByte"=>DbType.SByte,"System.Int16"=>DbType.Int16,"System.UInt16"=>DbType.UInt16,

@@ -12,6 +12,8 @@ internal sealed class CrossProductServer:IAsyncDisposable{
     private const int compatibilityLevel=170;
     // 手続きが書く表。呼ぶたびに初めの行へ戻す。参照される表を先に入れる。
     private static readonly string[] written=["Work","Journal"];
+    // 手続きが書く表のうち、この DB にある物。
+    private CrossTable[] WrittenTables=>[..written.SelectMany(name=>this.tables.Where(item=>item.Name==name))];
     private readonly string name="SeamlessCrossProduct_"+Guid.NewGuid().ToString("N");
     private readonly string master;
     private readonly CrossTable[] tables;
@@ -132,8 +134,8 @@ internal sealed class CrossProductServer:IAsyncDisposable{
     internal async Task<CrossAnswer> Ask(SqlConnection connection,CrossSource source,Declared[] parameters,Dictionary<string,string?> arguments,bool stopsOnError){
         await Run(connection,"IF @@TRANCOUNT>0 ROLLBACK");
         if(source.Kind=="procedure"){
-            foreach(var table in written.Reverse()){await Run(connection,"DELETE FROM dbo."+table);}
-            foreach(var table in written){await this.Fill(connection,this.tables.Single(item=>item.Name==table));}
+            foreach(var table in this.WrittenTables.Reverse()){await Run(connection,"DELETE FROM dbo."+table.Name);}
+            foreach(var table in this.WrittenTables){await this.Fill(connection,table);}
         }
         await using var command=new SqlCommand{Connection=connection};
         var used=parameters.Where(parameter=>arguments.ContainsKey(parameter.Name.TrimStart('@'))).ToArray();
@@ -216,13 +218,12 @@ internal sealed class CrossProductServer:IAsyncDisposable{
         var open=await Scalar(connection,"SELECT @@TRANCOUNT");
         await Run(connection,"IF @@TRANCOUNT>0 ROLLBACK");
         var after=new Dictionary<string,string?[][]>();
-        foreach(var table in written){
-            var before=this.tables.Single(item=>item.Name==table);
-            await using var read=new SqlCommand($"SELECT {string.Join(",",before.Columns.Select(static column=>$"[{column.Name}]"))} FROM dbo.{table} ORDER BY Id",connection);
+        foreach(var before in this.WrittenTables){
+            await using var read=new SqlCommand($"SELECT {string.Join(",",before.Columns.Select(static column=>$"[{column.Name}]"))} FROM dbo.{before.Name} ORDER BY Id",connection);
             await using var reader=await read.ExecuteReaderAsync();
             var rows=new List<string?[]>();
             while(await reader.ReadAsync()){rows.Add([..before.Columns.Select((column,index)=>CrossValue.Text(reader.GetValue(index),column.Type))]);}
-            after.Add(table,[..rows]);
+            after.Add(before.Name,[..rows]);
         }
         return new([..results],Outputs:values,Returned:status,Error:failure,OpenTransactions:open,Tables:after);
     }
@@ -230,7 +231,7 @@ internal sealed class CrossProductServer:IAsyncDisposable{
     /// <summary>エラーの番号を、製品に依らない種類にする。</summary>
     internal static string ErrorKind(int number,string message)=>number switch{
         8134=>"divideByZero",
-        220 or 232 or 237 or 517 or 8115=>"overflow",
+        220 or 232 or 234 or 237 or 292 or 517 or 8115=>"overflow",
         2601 or 2627=>"duplicate",
         547=>message.Contains("CHECK",StringComparison.Ordinal)?"check":"foreignKey",
         515=>"notNull",

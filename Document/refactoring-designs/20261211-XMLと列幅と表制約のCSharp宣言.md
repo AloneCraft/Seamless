@@ -5,7 +5,6 @@
 新規インポートの C# は、通常の列や関数の型をすでに C# で表す。XML と索引付き文字列は `__SqlColumns`、採番・キー・制約は `__SqlTableRules` に補足情報を持つ。SQL エクスポートはこれらを読み、SQL Server 用の目録と DDL を作る。
 
 - 通常の `xml` も SQL Server の型付き XML も、現状の生成 C# では `string` になる。XML 演算は列の種別、型付き XML の検証は XML スキーマを使う。
-- `FixedText<TBuffer>` は容量を型で表し、既存の構築処理と保存形式を持つ。公開 C# の SQL 出力で幅を型名の数字から読んでいる箇所がある。コンパイラー側はバッファの `InlineArray` 宣言を読んでいる。
 - `[Key]` と `[ForeignKey<T>]` は C# の行型から主キー・外部キーを構成できる。既定の主キー名・昇順と既定の `NO_ACTION` 外部キーは、この宣言から出力できる。`__SqlTableRules` にある採番の整数型では、採番の有無、開始値、増分を判別できない。`InitialIdentityValue` は移行元の採番の最終値であり、現在は Seamless 側の採番の開始判断にも使われる。既存の SQL 出力の DDL は開始値と増分を使う。
 
 ## 採用済みの方針
@@ -15,9 +14,9 @@
 ## 提案設計
 
 - 検証先を指定しない XML は `SqlXmlValue` で宣言する。Manager はスキーマ付きの保存列を `SqlXmlDocument<TSchema>` または `SqlXmlContent<TSchema>` で宣言する。文書は根の要素が1つであり、内容は断片を許す。スキーマ型は `IXmlSchema.Definition` で XSD を提供し、取り込みでは `XmlSchemas` 名前空間の下にスキーマごとにまとめる。書き込み検証と公開版の SQL 書き出しは同じ型宣言を読む。
-- 2026-12-25 の利用者決定で、文字列の幅は .NET 標準の `[MaxLength(n)]` で宣言し、キーも含めて列の型は `string` のままにする。根拠は、キーの上限が SQL Server の制約であって速さのためではないこと、公開した DB の保存形式では `FixedText<TBuffer>` のほうが読み書きが遅いこと、普通の文字列の操作が使えないこと。`n` は 1〜4000 の文字数。生成器は、文字列以外への指定、範囲外の値、`ColumnRules` の `Length` との二重の指定を SDB003 で止める。C# と SQL のどちらから書いても、長すぎる値はエラー 8152 にする。長すぎる値で探したときは、見つからないだけで例外にしない。`FixedText<TBuffer>` は、組み込みで使う DB の速さのために利用者が自分で選ぶ型として残す。取り込みで作る C# も同じ形で、幅が要る列（キー・索引・外部キーの列と、複文テーブル値関数の戻り列）だけに `[MaxLength(n)]` を付ける。戻り列に入れる値は `StringFunctions.FitLength` で長さを合わせ、SQL Server の戻り表と同じく、後ろの空白だけがはみ出すときは切り、ほかの文字がはみ出すとエラー 2628 にする。
-- 利用者が `FixedText<TBuffer>` を選んだ列では、構築時の上限と同じ `Capacity` を SQL エクスポートで参照する。変換時は UTF-16 コード単位の長さ、照合順序、NULL、既存の外部 SQL Server 入出力を確認する。
-- 2026-12-12 の見直しで、通常の文字列列に元の SQL 宣言を再現するための幅・固定幅の区別・別名型を生成することをやめる。`nchar(10)` は索引などが幅を必要としない場合、NULL を許す列なら `string?` として取り込む。書き出しでは文字列を `nvarchar` に対応付け、幅は C# の型が容量を表すときだけ使う。照合順序、キーと外部キー、採番など、Seamless の比較・制約・実行に使う情報は C# 宣言に残す。
+- 2026-12-25 の利用者決定で、文字列の幅は .NET 標準の `[MaxLength(n)]` で宣言し、キーも含めて列の型は `string` のままにする。根拠は、キーの上限が SQL Server の制約であって速さのためではないこと、公開した DB の保存形式では `FixedText<TBuffer>` のほうが読み書きが遅いこと、普通の文字列の操作が使えないこと。`n` は 1〜4000 の文字数。生成器は、文字列以外への指定、範囲外の値、`ColumnRules` の `Length` との二重の指定を SDB003 で止める。C# と SQL のどちらから書いても、長すぎる値はエラー 8152 にする。公開前の写しへ行を移すときも確かめるので、上限を短くした定義へ、入らない値を黙って移さない。長すぎる値で探したときは、見つからないだけで例外にしない。長さの決まった文字の型 `FixedText<TBuffer>` は、同じことを2つの書き方で書けて間違えやすいため削除した（同日の利用者決定）。取り込みの生成も `string` と `[MaxLength(n)]` を書く。保存の形が変わるので、前に取り込んだ DB は取り込み直す。
+- 索引に必要な文字列の幅を、生成した列の `[MaxLength(n)]` で表す。SQL エクスポートも同じ値を読む。変換時は UTF-16 コード単位の長さ、照合順序、NULL、既存の外部 SQL Server 入出力を確認する。
+- 2026-12-12 の見直しで、通常の文字列列に元の SQL 宣言を再現するための幅・固定幅の区別・別名型を生成することをやめる。`nchar(10)` は索引などが幅を必要としない場合、NULL を許す列なら `string?` として取り込む。書き出しでは文字列を `nvarchar` に対応付け、幅は列に `[MaxLength(n)]` があるときだけ使う。照合順序、キーと外部キー、採番など、Seamless の比較・制約・実行に使う情報は C# 宣言に残す。
 - Manager の通常の保存列で `datetime` と `smalldatetime` は `DateTime` または `DateTime?` に対応付ける。元の格納型・バイト幅・精度を列ルールへ追加せず、書き出し時は C# の型から `datetime2(7)` を選ぶ。`GETDATE()` のように変換できる既定値は C# の既定値宣言で表現する。
 - Unicode 文字列列の定数パターンを使う対応済みの `LIKE` / `NOT LIKE` 制約は、C# の CHECK メソッドに置く。公開メソッド `SqlLike.IsUnicodeMatch` は SQL Server の Unicode の比較で必要になる末尾空白を保持し、既存の照合処理と3値の真偽値を使う。公開 C# から SQL の CHECK 式を導出する。
 - 同じ規則を Manager のスカラー関数の `DateTime` 引数・戻り値に適用する。関数に追加指定がなければ `RoutineRules` を生成せず、手書きの関数と同じように C# のシグネチャから名前と型を導出する。スキーマ結合や、C# の識別子と異なる引数名などの指定は保持する。
@@ -32,7 +31,7 @@
 - Manager は総桁数1〜28の `decimal(p,s)` の保存列を `FixedDecimal<TFormat>` で宣言する。`TFormat` の `Precision` と `Scale` が値の範囲、丸め、SQL 書き出しの精度を決める。同じ桁数の列は同じ型を使う。計算では `decimal` に変換できる。
 - 翻訳ビューの結果行は C# の `record struct` で宣言する。FLinq は、主キー探索や非相関 `AVG` の再利用をビューの C# 本体、保存列、実行時の読取スナップショットから判断する。同じ形を手書きしたビューにも同じ証明を適用する。
 - 同じ基準で、SQL Server が自動採番した制約名と、その自動命名を示すフラグ、SQL Server 固有の物理配置、書き出し専用の手続き構文を生成ソースから外せるかを点検する。計算列の保存方式と索引の関係、型精度を使う比較・変換、エクスポートで対象を解決する依存関係を確認してから、C# 側で意味を持たない項目を外す。
-- SQL Server の定義を厳密に復元する直接書き出しでは、固定容量型を使わない `nvarchar(n)` 列を `string` と `TableColumnRule.Length` で表す。Manager の取り込みでは、通常の文字列を `string` として宣言する上記の規則を適用する。
+- SQL Server の定義を厳密に復元する直接書き出しでは、`[MaxLength(n)]` を付けない `nvarchar(n)` 列を `string` と `TableColumnRule.Length` で表す。Manager の取り込みでは、通常の文字列を `string` として宣言する上記の規則を適用する。
 - 例の `DimAccount.AccountKey` は `[Key]`、`ParentAccountKey` は既存の `[ForeignKey<DimAccount>]` で表す。SQL 出力で表・列・参照先と既定の制約名を導出する。主キーのない表の内部行キーと公開主キーは区別する。複合キーの列順序は明示された C# の順序から決める。
 - 採番の開始値と増分はオブジェクトの実行に使う型付き C# 宣言へ移す。採番の最終値はデータとともに扱う実行状態として切り出す。
 
@@ -41,7 +40,8 @@
 | `SqlXmlValue` | XML の列を C# の型で区別する利用者指示 | XML の文書・断片を行の値として保持する |
 | `SqlXmlDocument<TSchema>`、`SqlXmlContent<TSchema>`、`IXmlSchema` | XML の種類と制約を手書き可能な C# の型で表す利用者指示 | XML の文書・内容とスキーマを列の型で指定し、XSD を実際の書き込み検証と SQL 復元に使う |
 | .NET 標準の `MaxLengthAttribute`（独自の属性は足さない） | 文字列の幅を `string` のまま宣言する利用者決定（2026-12-25） | 文字数の上限を書き込み時に確かめ、SQL の `nvarchar(n)` に使う |
-| `StringFunctions.FitLength` | 複文テーブル値関数の戻り表へ入れる値を、SQL Server と同じに扱う | 後ろの空白だけなら切り、ほかの文字がはみ出すとエラーにする。NULL は NULL のまま |
+| `ConversionFunctions.FitString(値,n)` | 複文テーブル値関数の戻り列の幅を C# の実行でも確かめる | 後ろの空白だけが入らなければ切り、それ以外で入らなければ 2628 で止める。NULL はそのまま |
+| `ConversionFunctions.FitString(値,"varchar",n,照合順序)` | 同じ戻り列が `varchar(n)`・`char(n)`・`nchar(n)` のとき | 止め方は上と同じ。`varchar` と `char` の長さは照合順序の文字コードのバイト数で数え、無い文字は `?` にする。`char` と `nchar` は後ろを空白で埋める |
 | `TableIdentity` | 採番を SQL 情報の写しから C# 宣言へ移す利用者指示 | 列と採番の開始値・増分を定義する |
 | `TablePrimaryKey`、`TableKeyColumn`、`TableKeyLayout`、`TableKeyCompression` | 既存の `[Key]` で表せない動作も C# に明示する利用者決定 | 複合順序・索引・圧縮を持つ主キーを定義する |
 | `TableForeignKey`、`TableForeignKeyColumn`、`ForeignKeyAction` | `CASCADE` などを C# に明示して維持する利用者決定 | 参照列・連鎖動作・検証状態を定義する |
@@ -89,10 +89,28 @@ Manager の最初の実行では隔離データ領域を未指定のまま起動
 
 ## 列・ルーチンと対応済みの表ルール
 
-複文テーブル値関数の戻り列で幅が指定された `nvarchar(n)` は `string` と `[MaxLength(n)]` として生成する。戻り行を作るときに `StringFunctions.FitLength` で長さを確かめる。SQL エクスポートは戻り行型のコンストラクターとプロパティから列名・順序・幅・NULL 許容を取得し、列挙本体から分岐と戻り行を復元する。引数と戻り列の指定を C# から導出できる場合、別の署名を生成しない。
+複文テーブル値関数の戻り列で幅が指定された `nvarchar(n)` は、`string` と `[property:MaxLength(n)]` で生成する。関数の行は表への書き込みを通らないので、値を `ConversionFunctions.FitString(値,n)` に通して C# 実行でも長さを確かめる。SQL Server の実物で、長すぎる値は 2628、後ろの空白だけなら切って通ることを確かめて合わせた。書き出しは、呼び出しの長さが列の長さと同じときだけこの呼び出しを外し、違えば診断で止める。`varchar(n)`・`char(n)`・`nchar(n)`・`sysname` の列も同じ形で確かめ、列の型は戻り列の署名に残す（2026-12-25。前は明示の CONVERT と同じく黙って切っていて、戻した T-SQL にもその CONVERT が付いていた）。数え方は、手続きの一時表へ入れるときと同じ処理を使う。SQL エクスポートは戻り行型のコンストラクターとプロパティから列名・順序・幅・NULL 許容を取得し、列挙本体から分岐と戻り行を復元する。引数と戻り列の指定を C# から導出できる場合、別の署名を生成しない。
 
 対応する DEFAULT・CHECK・挿入後トリガーは C# の本体と型付き指定に移した。特殊な外部キーは行型と列の C# 名で参照し、列の `SqlName` が C# の識別子と異なるケースを確認した。列宣言は `ColumnRules` に移し、AdventureWorks の試験用ソース71ファイルも同じ書き方に更新した。ルーチン署名は `RoutineRules` で幅・精度・テーブル値引数を型付きで表す。型付き XML の検証で XSD の改行を文字列リテラルへ変換する処理と、XML 値を MemoryPack の行として保存する処理を修正した。ローカル SQL Server を含む DB の対象14件が合格した。[試験ログ](../../bin/typed-remaining-rules-20261211/r7/stdout.log)
 
 特殊索引・テンポラル表などのオプションと、対応する C# 本体を生成できていない表の規則では、匿名の `__SqlTableRules` が残る。
 
 列と外部キーの変更後に Manager をビルドし、表の定義表示、元の SQL 名を含む関連表示、SQL Server への直接出力と復元用 SQL を含む15件が合格した。[Manager 試験ログ](../../bin/typed-remaining-rules-20261211/manager/stdout.log)
+
+## 数を短い文字の型へ変換するとき
+
+`CONVERT(varchar(3),12.34)` のように、数の文字が型の長さに入りきらないとき、SQL Server は切らない。型ごとに次のように決まっていて、C# も同じ番号で止める。`TRY_CONVERT` は変換の対象に入っていない。
+
+| 元の型 | `varchar`・`char` | `nvarchar`・`nchar` |
+|---|---|---|
+| `decimal`・`numeric` | 8115 | 8115 |
+| `money` | 234 | 234 |
+| `smallmoney` | 292 | 292 |
+| `float`・`real` | 232 | 8115 |
+| `tinyint`・`smallint`・`int` | `*` になる | 8115 |
+| `bigint` | 8115 | 8115 |
+
+- 小数・金額・浮動小数は、`ConversionFunctions.DecimalToString(値,2,"varchar",3)` のように、文字にする関数へ SQL の型の名前と長さを渡す。`char` と `nchar` の空白もここで埋める。金額だけは右に寄せ、前を空白で埋める（SQL Server の実物で確認）。
+- 長さの無い `DecimalToString(値,2)` を `TruncateAnsi` や `FixedAnsi` で包んだ C# は、文字にしてから切る。T-SQL でも、`nvarchar(max)` にしてから短い型へ変換する2つの `CONVERT` に戻す。
+- 文字を `char(n)` にする関数は `FixedAnsi`、`nchar(n)` は `FixedUnicode` に分ける。1つの `Fixed` だったときは、`nchar` のビューや関数が T-SQL で `char` になり、文字コードに無い文字が `?` に変わった。
+- PostgreSQL・MySQL・Oracle の「長ければ切る」変換は、足りる長さの文字にしてから `LEFT` などで切るので、この決まりでエラーになることはない。書き出したときの「入らなければエラー」は、取り込み直しても同じくエラーになる。

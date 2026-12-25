@@ -7,7 +7,7 @@ namespace Seamless.Database.Rdbms;
 public enum NativeDiagnosticSeverity{Warning,Unsupported,CompilationError}
 public sealed record NativeSourceLocation(string Path,int Start,int Length,int Line,int Column);
 public sealed record NativeDiagnostic(string Code,string Message,NativeDiagnosticSeverity Severity,string?ObjectName,NativeSourceLocation?Location);
-public sealed record NativeColumn(string Name,string ClrType,bool IsNullable,int?TextCapacity=null){
+public sealed record NativeColumn(string Name,string ClrType,bool IsNullable){
     public string MemberName{get;init;}=Name;
     public int?LogicalMaximumLength{get;init;}
     public string?SourceSqlTypeName{get;init;}
