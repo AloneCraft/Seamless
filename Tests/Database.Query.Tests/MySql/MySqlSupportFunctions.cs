@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Text;
+using Seamless.Database.MySql;
 using Seamless.Database.SqlServer.Functions;
 using Xunit.Abstractions;
 
@@ -90,13 +91,49 @@ public sealed class MySqlSupportFunctions(ITestOutputHelper output){
             this.Add($"seamless__lower({Text(text)})",()=>text.ToLowerInvariant());
         }
         this.Add("seamless__utf16_substring('abc',1,-1)",static ()=>"エラー 22011");
-        this.Add("seamless__like_pattern('a|%_')",static ()=>"a||%_");
-        this.Add("seamless__like_pattern('a[b]')",static ()=>"エラー 0A000");
+        this.Likes();
 
         // 1文字の途中で切れた文字は、MySQL では持てないのでエラーにする。
         static string? Whole(string? text){
             try{_=new UTF8Encoding(false,true).GetBytes(text??"");return text;}catch(EncoderFallbackException){return "エラー 22021";}
         }
+    }
+
+    // 濁点などを別の文字で付けた形、絵文字、[ ]、文字の途中で切れる「文字と最後の %」を、C# と比べる。
+    private void Likes(){
+        string[] letters=["a","A","b","1","-"," ","é","e","か","が","カ","ガ","ｶ","Ａ","\u0301","\u3099","\uFF9E","😀","🖥","\uFE0F","|","\n"];
+        string[] signs=["%","%","_","[a-c]","[^é]","[がe]","[か-こ]","[^a-z0-9]","[😀b]","[","]","[]a]"];
+        string Any(int length,params string[] from)=>string.Concat(Enumerable.Range(0,length).Select(_=>from[this.random.Next(from.Length)]));
+        var pairs=new List<(string Value,string Pattern)>{("","%"),("","_"),("","[^a]"),("e\u0301","e%"),("E\u0301","e%"),("e\u0301","e%%"),("ae\u0301x","ae%"),("e\u0301","e_"),("か\u3099","か"),("か\u3099","が"),("ｶ\uFF9E","ガ"),("a\u0301b","%a%"),("か\u3099a","%a%"),("%","[%]"),("a","a%[b")};
+        for(var index=0;index<600;index++){
+            var value=Any(this.random.Next(0,6),letters);
+            // 半分は、値から作って合いやすくする。
+            var pattern=index%2==0?Any(this.random.Next(1,5),[..letters,..signs])
+                :string.Concat(value.EnumerateRunes().Select(rune=>this.random.Next(4)==0?signs[this.random.Next(signs.Length)]:rune.ToString()));
+            // 打ち消しの印にする | は、別に確かめる。
+            pairs.Add((value,pattern.Replace("|","",StringComparison.Ordinal)));
+        }
+        foreach(var (name,collation) in new[]{("0900_as_ci","SQL_Latin1_General_CP1_CI_AS"),("0900_as_ci","Latin1_General_100_CI_AS"),("0900_as_ci","Latin1_General_100_CI_AS_SC"),("0900_ai_ci","Latin1_General_100_CI_AI_NOPAD"),
+            ("0900_as_cs","Latin1_General_100_CS_AS_KS_WS_NOPAD"),("ja_0900_as_cs","Japanese_CS_AS_WS_NOPAD"),("0900_bin","Latin1_General_BIN2"),("0900_bin","Latin1_General_100_BIN2_SC")}){
+            var rule=SqlCollation.Get(collation);
+            foreach(var (value,pattern) in pairs){
+                // 番号で比べる [ ] の、番号の大きい文字は断る。
+                if(rule.IsBinary&&pattern.Contains('[',StringComparison.Ordinal)&&pattern.Any(static letter=>letter>='\uD800')){continue;}
+                this.Add($"seamless__like_{name}({Text(value)},{Text(pattern)},{(rule.KeepsSurrogatePairs?"0":"1")},{(rule.SplitsLastCharacter?"1":"0")}) /* {collation} {value} {pattern} */".Replace("\n"," ",StringComparison.Ordinal),
+                    ()=>SqlLike.IsUnicodeMatch(value,pattern,rule)==true?1:0);
+            }
+        }
+        foreach(var (value,pattern) in new[]{("a%b","a|%b"),("axb","a|%b"),("a[b","a|[b"),("a|b","a||b"),("a_","%|_")}){
+            this.Add($"seamless__like_0900_as_ci({Text(value)},{Text(pattern)},1,0)",()=>SqlLike.IsUnicodeMatch(value,pattern,SqlCollation.Get("Latin1_General_100_CI_AS"),'|')==true?1:0);
+        }
+        // 補助の関数を呼ぶかを決める正規表現が、C# で前後の文字とまとまる文字を、1つも逃さないこと。
+        var joined=string.Concat(Enumerable.Range(1,0xFFFF).Where(static code=>!char.IsSurrogate((char)code)).Select(static code=>((char)code).ToString())
+            .Where(static text=>StringInfo.GetNextTextElementLength("a"+text)>1||StringInfo.GetNextTextElementLength("가"+text)>1||StringInfo.GetNextTextElementLength(text+"a")>1||StringInfo.GetNextTextElementLength(text+"\u11A8")>1&&text[0]>='\u1100'&&text[0]<'\u1200'));
+        Assert.True(joined.Length>1000,joined.Length.ToString(CultureInfo.InvariantCulture));
+        this.Add($"REGEXP_REPLACE({Text(joined)},{Text(MySqlSupport.Joining)},'',1,0,'c')",static ()=>"");
+        this.Add("seamless__like_0900_as_ci(NULL,_utf8mb4'a',1,0)",static ()=>null);
+        this.Add("seamless__like_0900_as_ci(_utf8mb4'🇯🇵',_utf8mb4'_',1,0)",static ()=>"エラー 0A000");
+        this.Add("seamless__like_0900_as_ci(_utf8mb4'a',_utf8mb4'[+-é]',1,0)",static ()=>"エラー 0A000");
     }
 
     private void Dates(){

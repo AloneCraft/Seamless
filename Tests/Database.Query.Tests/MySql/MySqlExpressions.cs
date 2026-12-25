@@ -42,7 +42,7 @@ public sealed class MySqlExpressions(ITestOutputHelper output){
             Convert("datetime2(3)",Constant("2024-02-29T12:30:15.1234")),
             Function("SIN",Constant(1)),
             Function("DATEPART",new NativeSqlOperator("Keyword",[Constant("week")]),moment),
-            new NativeSqlOperator("Like",[text,Constant("[a-c]%"),Constant(null),Constant(null)]),
+            new NativeSqlOperator("Like",[text,Constant("[+-é]%"),Constant(null),Constant(null)]),
             new NativeSqlOperator("AnsiLike",[Convert("varchar(20)",Constant("abc")),Constant("ab_"),Constant(null),Constant(null)]),
             new NativeBinaryExpression("<",Convert("uniqueidentifier",Constant("00000000-0000-0000-0000-000000000001")),Convert("uniqueidentifier",Constant("00000000-0000-0000-0000-000000000002"))),
             new NativeSqlOperator("Modulo",[Constant(5.0),Constant(3.0)]),
@@ -51,7 +51,6 @@ public sealed class MySqlExpressions(ITestOutputHelper output){
             // 位置と置き換えは、照合順序で等しい文字を MySQL が見つけない。
             Function("CHARINDEX",Constant("B"),text),
             Function("REPLACE",text,Constant("A"),Constant("x")),
-            Choice(new NativeSqlOperator("Like",[text,Constant("%😀%"),Constant(null),Constant(null)])),
             Choice(new NativeSqlOperator("Like",[text,Constant("_"),Constant("Chinese_PRC_CI_AS"),Constant(null)])),
             // 同じ比べ方の照合順序が無い。
             Collated(text,"Japanese_CI_AS"),Collated(text,"Latin1_General_CS_AS"),Collated(text,"Latin1_General_CI_AS_KS_WS"),
@@ -219,7 +218,7 @@ public sealed class MySqlExpressions(ITestOutputHelper output){
                 }
             }
         }
-        string[] pieces=["a","B"," ","é","か","ｶ","😀","𠮷","\uFF5E","\uE000","|","\\"];
+        string[] pieces=["a","B"," ","é","か","ｶ","\u0301","\u3099","\uFF9E","😀","𠮷","\uFF5E","\uE000","|","\\"];
         var random=new Random(20261225);
         var texts=Enumerable.Range(0,40).Select(_=>string.Concat(Enumerable.Range(0,random.Next(1,7)).Select(_=>pieces[random.Next(pieces.Length)]))).Append("").ToArray();
         var standard=SqlCollation.Get("SQL_Latin1_General_CP1_CI_AS");
@@ -235,7 +234,7 @@ public sealed class MySqlExpressions(ITestOutputHelper output){
                     this.Add($"SUBSTRING {text} {from} {size}",Function("SUBSTRING",value,Constant(from),Constant(size)),()=>Whole(StringFunctions.Substring(text,from,size)));
                 }
             }
-            foreach(var pattern in new[]{"_","__","%_a%","A%","%|%","%か","é_%","%\\%"}){
+            foreach(var pattern in new[]{"_","__","%_a%","A%","%|%","%か","é_%","%\\%","%[a-cか]_","[^é]%","%😀%","é%"}){
                 // _ が絵文字1つに合うか半分に合うかは、照合順序で変わる。
                 foreach(var name in new[]{null,"Latin1_General_100_CI_AS","Latin1_General_100_CI_AS_SC","Latin1_General_100_BIN2","Latin1_General_100_CI_AS_NOPAD"}){
                     var rule=name is null?standard:SqlCollation.Get(name);

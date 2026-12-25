@@ -56,7 +56,7 @@ public sealed class MySqlExports(ITestOutputHelper output){
         Assert.DoesNotContain("RTRIM(`Id`)",customers);
         Assert.EndsWith(" AUTO_INCREMENT=42",script.Tables[1]);
         Assert.Contains("CHECK ((`Quantity` < 0)) NOT ENFORCED",script.Tables[1]);
-        Assert.Equal(["DISABLED_FOREIGN_KEY","SELF_REFERENCE"],script.Differences.Select(static item=>item.Code).Order(StringComparer.Ordinal));
+        Assert.Equal(["CHECK_LIKE","DISABLED_FOREIGN_KEY","SELF_REFERENCE"],script.Differences.Select(static item=>item.Code).Order(StringComparer.Ordinal));
     }
 
     public static TheoryData<string,string> Refusals(){
@@ -195,6 +195,9 @@ public sealed class MySqlExports(ITestOutputHelper output){
         await Refuses("INSERT INTO Orders(Quantity) VALUES(0)","Check constraint");
         await Refuses("INSERT INTO Orders(Note) VALUES('none')","Check constraint");
         await Refuses("INSERT INTO Orders(Note) VALUES('Xyz')","Check constraint");
+        // 探す文字のすぐ後ろに、別の文字で付けた記号がある値だけは、多めに断る。
+        await Refuses("INSERT INTO Orders(Note) VALUES('ax\u0301')","Check constraint");
+        await Accepts("UPDATE Orders SET Note='e\u0301x か\u3099' WHERE Id=3");
         await Refuses("INSERT INTO Orders(Customer) VALUES('zz')","Cannot add or update a child row");
         await Refuses("DELETE FROM Orders WHERE Id=7","Cannot delete or update a parent row");
         await Accepts("UPDATE Customers SET Id='Z' WHERE Id='C'");
@@ -317,11 +320,12 @@ public sealed class MySqlExports(ITestOutputHelper output){
         var kept=source.Schemas.SelectMany(schema=>schema.Tables.Where(table=>!tables.Contains(schema.Name+"."+table.Name))).ToArray();
         string[] expected=[kept.Length.ToString(),kept.Sum(table=>table.ForeignKeys.Count(key=>!tables.Contains(key.ReferencedSchema+"."+key.ReferencedTable))).ToString(),kept.Sum(static table=>table.CheckConstraints.Count).ToString(),kept.Sum(static table=>table.Columns.Count(static column=>column.IsIdentity)).ToString()];
         output.WriteLine("表・外部キー・CHECK・番号の列 "+string.Join(" ",expected));
-        Assert.Equal(expected,[
-            await target.ReadText("SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA=DATABASE() AND TABLE_TYPE='BASE TABLE'"),
-            await target.ReadText("SELECT COUNT(*) FROM information_schema.TABLE_CONSTRAINTS WHERE TABLE_SCHEMA=DATABASE() AND CONSTRAINT_TYPE='FOREIGN KEY'"),
-            await target.ReadText("SELECT COUNT(*) FROM information_schema.TABLE_CONSTRAINTS WHERE TABLE_SCHEMA=DATABASE() AND CONSTRAINT_TYPE='CHECK'"),
-            await target.ReadText("SELECT COUNT(*) FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=DATABASE() AND EXTRA LIKE '%auto_increment%'")]);
+        string[] actual=[
+            await target.ReadText("SELECT CAST(COUNT(*) AS char) FROM information_schema.TABLES WHERE TABLE_SCHEMA=DATABASE() AND TABLE_TYPE='BASE TABLE'"),
+            await target.ReadText("SELECT CAST(COUNT(*) AS char) FROM information_schema.TABLE_CONSTRAINTS WHERE TABLE_SCHEMA=DATABASE() AND CONSTRAINT_TYPE='FOREIGN KEY'"),
+            await target.ReadText("SELECT CAST(COUNT(*) AS char) FROM information_schema.TABLE_CONSTRAINTS WHERE TABLE_SCHEMA=DATABASE() AND CONSTRAINT_TYPE='CHECK'"),
+            await target.ReadText("SELECT CAST(COUNT(*) AS char) FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=DATABASE() AND EXTRA LIKE '%auto_increment%'")];
+        Assert.Equal(expected,actual);
 
         (string Column,string ReferencedColumn)[] Pairs(TableCatalog table,ForeignKeyCatalog key){
             var parents=source.Schemas.Single(schema=>schema.Name==key.ReferencedSchema).Tables.Single(item=>item.Name==key.ReferencedTable).PrimaryKey!.Columns;
