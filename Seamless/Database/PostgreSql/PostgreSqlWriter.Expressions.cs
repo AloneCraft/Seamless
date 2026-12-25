@@ -25,6 +25,8 @@ internal sealed partial class PostgreSqlWriter{
             NativeGroupedAggregate or NativeScalarQuery=>this.Ungrouped(()=>base.Expression(expression,qualifier)),
             NativeScalarCall call=>this.Call(call,qualifier),
             NativeSqlOperator{Operator:"GlobalVariable",Operands:[NativeConstantExpression{Value:"ROWCOUNT"}]}=>this.ReadRowCount(),
+            NativeSqlOperator{Operator:"GlobalVariable",Operands:[NativeConstantExpression{Value:"IDENTITY"}]}=>this.ReadIdentity(true),
+            NativeSqlOperator{Operator:"Function",Operands:[NativeConstantExpression{Value:"SCOPE_IDENTITY"}]}=>this.ReadIdentity(false),
             _=>base.Expression(expression,qualifier)
         };
         return this.groupKeys?.GetValueOrDefault(text)??text;

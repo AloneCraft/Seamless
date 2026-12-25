@@ -25,6 +25,8 @@ internal sealed class PostgreSqlProcedureFlow{
     private readonly List<int> ends=[];
     private NativeExpressionTypes types=null!;
     private NativeTypeSource source=null!;
+    // この手続きが行を足す表の、番号の列の型。
+    private SqlTypeDescriptor[] numbers=[];
     private IReadOnlySet<(string Schema,string Table)> triggered=null!;
     private Func<NativeProcedureCall,PostgreSqlProcedureShape> callee=null!;
     // 中のエラーを受け取る TRY の、CATCH の形。TRY の外では null。
@@ -90,6 +92,12 @@ internal sealed class PostgreSqlProcedureFlow{
         this.triggered=triggered;
         this.types=types;
         this.source=source;
+        this.numbers=[..PostgreSqlWriter.All(this.statements).SelectMany(statement=>statement switch{
+            NativeProcedureNumberedWorkTable table=>[source.Column("",table.Table.Name,table.Column)!],
+            NativeProcedureInsertRows{Schema.Length:>0} insert=>source.Catalog?.Schemas.Where(item=>item.Name==insert.Schema).SelectMany(static item=>item.Tables).Where(item=>item.Name==insert.Table)
+                .SelectMany(static item=>item.Columns).Where(static column=>column.IsIdentity).Select(column=>source.Column(insert.Schema,insert.Table,column.Name)!)??[],
+            _=>Enumerable.Empty<SqlTypeDescriptor>()
+        })];
         var state=new State();
         if(this.Run(this.statements,0,this.statements.Length,ref state)){this.End(state);}
         if(this.ends.Distinct().Count()>1){throw new NotSupportedException("行を返すときと返さないときがある手続きは、PostgreSQL の形で書けません。");}
@@ -127,9 +135,9 @@ internal sealed class PostgreSqlProcedureFlow{
     private static NotSupportedException Nested()=>new("取引の中で、もう一度取引を始める手続きは、PostgreSQL の形で書けません。");
     private bool Run(NativeScalarStatement statement,ref State state){
         switch(statement){
-            case NativeProcedurePosition or NativeProcedureOption or NativeProcedureDeclare or NativeProcedureWith or NativeScalarIf{Condition:NativeSqlOperator{Operator:NativeProcedureLocal.Reads}}:return true;
+            case NativeProcedurePosition or NativeProcedureOption or NativeProcedureDeclare or NativeProcedureExplicitNumbers or NativeProcedureWith or NativeScalarIf{Condition:NativeSqlOperator{Operator:NativeProcedureLocal.Reads}}:return true;
             case NativeProcedureLocal local:return this.Run(local.Statement,ref state);
-            case NativeProcedureWorkTable:
+            case NativeProcedureWorkTable or NativeProcedureNumberedWorkTable:
                 if(this.loop is not null||this.guard is not null){throw new NotSupportedException("繰り返しか TRY の中で作る一時表は、PostgreSQL の形で書けません。手続きの初めで作ってください。");}
                 return true;
             case NativeProcedureCursorOpen open:
@@ -143,7 +151,7 @@ internal sealed class PostgreSqlProcedureFlow{
             case NativeProcedureCursorClose:return true;
             case NativeScalarSet assignment:
                 this.Use(state,assignment.Value);
-                if(!this.Fits(this.types.Get(assignment.Value),this.types.Variables[assignment.Name])){this.Fail(state);}
+                if(!this.Fits(assignment.Value,this.types.Variables[assignment.Name])){this.Fail(state);}
                 return true;
             case NativeScalarIf branch:{
                 this.Use(state,branch.Condition);
@@ -226,11 +234,12 @@ internal sealed class PostgreSqlProcedureFlow{
             case NativeProcedureInsertRows{Schema:"",Table:var name}:return this.WriteWork(name,ref state);
             case NativeProcedureUpdate{Schema:"",Table:var name}:return this.WriteWork(name,ref state);
             case NativeProcedureDelete{Schema:"",Table:var name}:return this.WriteWork(name,ref state);
-            case NativeProcedureInsertRows or NativeProcedureUpdate or NativeProcedureDelete:
+            case NativeProcedureInsertRows or NativeProcedureUpdate or NativeProcedureDelete or NativeProcedureMerge:
                 // SQL Server では、トリガーの失敗が取引の全体を取り消す。PostgreSQL は TRY の中だけを取り消す。
                 var fires=this.triggered.Contains(statement switch{
                     NativeProcedureInsertRows insert=>(insert.Schema,insert.Table),
                     NativeProcedureUpdate update=>(update.Schema,update.Table),
+                    NativeProcedureMerge merge=>(merge.Schema,merge.Table),
                     _=>(((NativeProcedureDelete)statement).Schema,((NativeProcedureDelete)statement).Table)
                 });
                 (this.Writes,this.FiresTriggers)=(true,this.FiresTriggers||fires);
@@ -304,11 +313,18 @@ internal sealed class PostgreSqlProcedureFlow{
         NativeBinaryExpression{Operator:"&&" or "||"} both=>this.IsSafe(both.Left)&&this.IsSafe(both.Right),
         NativeBinaryExpression binary=>this.IsSafe(binary.Left)&&this.IsSafe(binary.Right)&&this.types.Find(binary.Left) is{} left&&this.types.Find(binary.Right) is{} right
             &&(SqlTypeRules.IsString(left)==SqlTypeRules.IsString(right)||SqlTypeRules.IsNull(left)||SqlTypeRules.IsNull(right)),
-        NativeSqlConversion{Style:null} conversion=>this.IsSafe(conversion.Operand)&&this.types.Find(conversion.Operand) is{} from&&this.types.Find(conversion) is{} to&&this.Fits(from,to),
+        NativeSqlConversion{Style:null} conversion=>this.IsSafe(conversion.Operand)&&this.types.Find(conversion.Operand) is not null&&this.types.Find(conversion) is{} to&&this.Fits(conversion.Operand,to),
         NativeSqlOperator{Operator:"GlobalVariable"}=>true,
+        _ when ReadsIdentity(expression)=>true,
         NativeSqlOperator{Operator:"IsNull"} missing=>missing.Operands.All(this.IsSafe),
         _=>false
     };
+    private static bool ReadsIdentity(NativeExpression expression)=>expression is NativeSqlOperator{Operator:"GlobalVariable",Operands:[NativeConstantExpression{Value:"IDENTITY"}]}
+        or NativeSqlOperator{Operator:"Function",Operands:[NativeConstantExpression{Value:"SCOPE_IDENTITY"}]}
+        // 番号は整数なので、丸めても変わらない。
+        ||expression is NativeSqlOperator{Operator:"Round",Operands:[var rounded,..]}&&ReadsIdentity(rounded);
+    // 最後に付けた番号の型は decimal(38,0) でも、値は番号の列の型に入っている。
+    private bool Fits(NativeExpression value,SqlTypeDescriptor to)=>ReadsIdentity(value)?this.numbers.All(type=>this.Fits(type,to)):this.Fits(this.types.Get(value),to);
     // from の値が、必ず to に入るか。
     private bool Fits(SqlTypeDescriptor from,SqlTypeDescriptor to){
         if(SqlTypeRules.IsNull(from)){return true;}

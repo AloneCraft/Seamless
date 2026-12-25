@@ -362,6 +362,7 @@ internal sealed class NativeExpressionTypes(NativeTypeSource source){
             case "JSON_VALUE":return SqlTypeRules.NVarChar(4000,first?.Collation);
             case "JSON_QUERY":return SqlTypeRules.NVarChar(-1,first?.Collation);
             case "NEWID":return SqlTypeRules.UniqueIdentifier;
+            case "SCOPE_IDENTITY":return SqlTypeRules.Decimal(38,0);
             case "RAND" or "PI" or "SQRT" or "SQUARE" or "EXP" or "LOG" or "LOG10" or "SIN" or "COS" or "TAN" or "ASIN" or "ACOS" or "ATAN" or "ATN2" or "COT":return SqlTypeRules.Float;
             case "ABS" or "CEILING" or "FLOOR" or "ROUND" or "SIGN":
                 return first?.Name switch{
