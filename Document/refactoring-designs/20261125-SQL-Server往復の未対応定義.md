@@ -132,7 +132,7 @@ WideWorldImporters のカーソル付き更新取得7件のうち、`GetPaymentM
 
 `GetCityUpdates` は関連する国・州の変更日時を結果行の開始日時として記録する。`geography`、`bigint`、人口が NULL のときの `COALESCE(...,0)` と結果の別名を型付き定義に追加した。`GetCustomerUpdates` と共に全体スキーマ試験の変換診断が解消した。G の隔離 DB で都市116,294行と顧客402行の全値、日時境界、戻り値、検証 DB の削除を照合した。都市の位置情報は SQL Server のシリアライズ済みバイト列で比較した。カーソル付き更新取得7件を同じ試験で確認済み。
 
-手続きの単一結果セットで、返却列に含まれない表の列も `ORDER BY` に使用できる。生成器は末尾に型付きの並べ替え専用列を追加し、公開オーバーロード `ResultSet.WithSqlOrder(int resultColumns, …)` に元の列数を渡す。C# は並べ替え後にその列を除き、SQL Server への書き出しは外側の SELECT で元の列だけを選ぶ。`Integration.GetSaleUpdates` の請求明細 ID による並べ替えを保持する。集約、グループ化、DISTINCT を含む問い合わせでは隠し列を追加しない。
+手続きの単一結果セットで、返却列に含まれない表の列も `ORDER BY` に使用できる。生成器は末尾に型付きの並べ替え専用列を追加し、公開オーバーロード `ResultSet<行>.WithSqlOrder(row=>(…), …)` に、返す列だけを残す式を渡す。C# は並べ替え後にその列を除き、SQL Server への書き出しは外側の SELECT で元の列だけを選ぶ。`Integration.GetSaleUpdates` の請求明細 ID による並べ替えを保持する。集約、グループ化、DISTINCT を含む問い合わせでは隠し列を追加しない。
 
 採番補正の手続きはシーケンス・スキーマ・表・列の名前と補正幅を型付きで保持する。28件の呼び出し順を復元し、3表で共有する TransactionID が最大値の次まで進むことと、2回目に余分に進まないことを G の隔離 DB で確認した。WideWorldImporters 全体の復元前診断 `NATIVE_SQL_OBJECT` は29件から27件に減った。証跡は `F:/Seamless/verification/non-northwind-routine-assignments` の `wide-world-sequence-maintenance-final_net10.0_20261126060354.trx` と `wwi-sequence-maintenance-preflight.log`。
 

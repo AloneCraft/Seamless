@@ -299,10 +299,11 @@ public sealed partial class SqlExecutionEngine{
         }
 
         // ---- 表の書き込み。制約・トリガー・権限の確認は、SQL の文と同じ道を通す。 ----
-        public int Insert(string schema,string table,string[] columns,[global::Seamless.Linq.UnorderedEnumerable]IEnumerable<object?[]> rows){
+        public int Insert<TValues>(string schema,string table,string[] columns,[global::Seamless.Linq.UnorderedEnumerable]IEnumerable<TValues> rows){
             this.EnsureActive();
+            if(columns.Length!=RowValues<TValues>.Count){throw new ArgumentException("列と値の数が違います。",nameof(rows));}
             // 行を先に読み終えてから書く。挿入元と挿入先が同じ表でも、足した行を読まない。
-            var values=rows.ToArray();
+            var values=rows.Select(RowValues<TValues>.Read).ToArray();
             this.Prepare();
             return this.Written(this.InsertRows(schema,table,columns,values));
         }
@@ -326,12 +327,12 @@ public sealed partial class SqlExecutionEngine{
             ArgumentNullException.ThrowIfNull(read);
             return this.Update(schema,table,predicate,read,null,values);
         }
-        public int UpdateWhere<TRow>(string schema,string table,Func<TRow,bool> predicate,Action<TRow>? read,
-            (string Schema,string Table,string[] Columns,Func<TRow,object?[]> Row) output,params (string Property,Func<TRow,object?> Value)[] values){
+        public int UpdateWhere<TRow,TValues>(string schema,string table,Func<TRow,bool> predicate,Action<TRow>? read,
+            (string Schema,string Table,string[] Columns,Func<TRow,TValues> Row) output,params (string Property,Func<TRow,object?> Value)[] values){
             var rows=new List<object?[]>();
             return this.Update(schema,table,predicate,row=>{
                 read?.Invoke(row);
-                rows.Add(output.Row(row));
+                rows.Add(RowValues<TValues>.Read(output.Row(row)));
             },()=>{
                 // 更新した表のトリガーは、書き出した行も読める。
                 if(rows.Count==0){return;}
@@ -373,10 +374,11 @@ public sealed partial class SqlExecutionEngine{
             this.Complete(0);
         }
         // 行を読む式の中からも呼ばれるので、開いている読み取りは閉じない。
-        public object NextValue(string schema,string sequence){
+        public T NextValue<T>(string schema,string sequence) where T:struct{
             this.EnsureActive();
             catalog?.DemandSequence(name.Database,adapter,schema,sequence);
-            return manager.NextSequence(session,name.Database,schema,sequence);
+            var value=manager.NextSequence(session,name.Database,schema,sequence);
+            return value is T number?number:throw new InvalidOperationException($"順序 {schema}.{sequence} の番号の型は {value.GetType().Name} です。{typeof(T).Name} では受け取れません。");
         }
         private int Mutate(ProcedureMutation mutation,Action? written=null){
             this.Prepare();
@@ -418,7 +420,7 @@ public sealed partial class SqlExecutionEngine{
             this.Complete(count);
             return count;
         }
-        public int Assign(ResultSet result,Action<object?[]> assign){
+        public int Assign<TRow>(ResultSet<TRow> result,Action<TRow> assign){
             ArgumentNullException.ThrowIfNull(result);
             // 要求全体の結果をためる入れ物とは別にする。共有のものを閉じると、後の結果を返せなくなる。
             using var storage=new ExecutionScope(engine.QueryOptions(session));

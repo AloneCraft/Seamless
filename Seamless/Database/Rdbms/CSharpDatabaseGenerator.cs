@@ -1710,8 +1710,9 @@ public static partial class CSharpDatabaseGenerator {
                     outputParameters);
                 break;
             case RoutineKind.StoredProcedure:
+                // 本体を変換できなかった手続き。結果の列が分からなければ、どの手続きにもある終了コードの型にする。呼ぶと必ず例外になる。
                 var resultType=routine.Columns.Count==0
-                    ?"object?"
+                    ?"int"
                     :$"global::System.Collections.Generic.IReadOnlyList<global::{databaseName}.{RoutineRowNamespace(routine)}.{routine.TypeName}>";
                 AppendRoutineMethod(builder,
                     $"        public global::Seamless.Database.StoredProcedure<{resultType}> {routine.Name}({parameters})",
