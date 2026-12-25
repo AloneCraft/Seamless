@@ -59,7 +59,7 @@ public sealed class MySqlAnswers(ITestOutputHelper output){
     /// <summary>書き込む表 Work にトリガーがあるときだけ、断る手続きが増えること。トリガーは Orders へ書き込むとする。</summary>
     [Fact,Trait("Category","Unit")]
     public void ProceduresWritingToTablesWithTriggersAreRefused(){
-        var fired=new Dictionary<(string Schema,string Table),IReadOnlySet<(string Schema,string Table)>>{[("dbo","Work")]=new HashSet<(string,string)>{("dbo","Orders")},[("dbo","Journal")]=new HashSet<(string,string)>()};
+        var fired=new Dictionary<(string Schema,string Table),IReadOnlySet<(string Schema,string Table)>>{[("dbo","Work")]=new global::System.Collections.Generic.HashSet<(string,string)>{("dbo","Orders")},[("dbo","Journal")]=new global::System.Collections.Generic.HashSet<(string,string)>()};
         var reasons=new Dictionary<string,string>();
         foreach(var query in definitions.Queries.Where(static query=>query.Name=="CatchFailure"||definitions.Written.Any(item=>item.Name==query.Name))){
             try{_=new Writer(definitions.Types){Fired=fired}.Object(query,definitions.Queries);}catch(NotSupportedException error){reasons.Add(query.Name,error.Message);}

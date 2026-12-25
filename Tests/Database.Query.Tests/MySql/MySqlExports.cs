@@ -109,7 +109,7 @@ public sealed class MySqlExports(ITestOutputHelper output){
     private static (MySqlExportTriggers Triggers,List<ExportFailure> Failures) Triggers(string[] own,Func<TableCatalog,TableCatalog>? change=null){
         var catalog=Watched(own,change);
         var failures=new List<ExportFailure>();
-        return(new(catalog,new(catalog,new("","",[],[])),catalog.Schemas.Single().Tables.Select(static table=>("dbo",table.Name)).ToHashSet(),new HashSet<(string,string)>(),failures),failures);
+        return(new(catalog,new(catalog,new("","",[],[])),catalog.Schemas.Single().Tables.Select(static table=>("dbo",table.Name)).ToHashSet(),new global::System.Collections.Generic.HashSet<(string,string)>(),failures),failures);
     }
     private const string note="INSERT INTO [dbo].[Log]([Source],[Note]) SELECT inserted.[Id],inserted.[Note] FROM inserted; ";
     private const string total="UPDATE [dbo].[Head] SET [Total]=(SELECT SUM(s.[Amount]) FROM [dbo].[Source] s WHERE s.[Parent]=[dbo].[Head].[Id]) WHERE [dbo].[Head].[Id] IN (SELECT inserted.[Parent] FROM inserted); ";
