@@ -38,7 +38,8 @@ internal sealed partial class DatabaseSchemaGeneration:IIncrementalGenerator {
         return new(symbol,declaration.Modifiers.Any(SyntaxKind.PartialKeyword),
             compilation.GetTypeByMetadataName("Seamless.Database.Client.NativeWireLayoutAttribute") is not null,
             compilation.GetTypeByMetadataName("Seamless.Database.Client.INativeReplayDecoder`1") is not null,
-            compilation.GetTypeByMetadataName("Seamless.Database.GeneratedRecordConstructorAttribute") is not null);
+            compilation.GetTypeByMetadataName("Seamless.Database.GeneratedRecordConstructorAttribute") is not null,
+            DatabaseSqlNames.TextLengthError(symbol,compilation));
     }
 
     private static void Generate(SourceProductionContext context,ImmutableArray<TypeTarget> targets,bool managed) {
@@ -48,7 +49,7 @@ internal sealed partial class DatabaseSchemaGeneration:IIncrementalGenerator {
         var uniqueTargets=targets
             .GroupBy(static target=>target.Symbol.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat),StringComparer.Ordinal)
             .Select(static group=>new TypeTarget(group.First().Symbol,group.Any(static target=>target.IsPartial),
-                group.Any(static target=>target.NativeWire),group.Any(static target=>target.ReplayAvailable),group.Any(static target=>target.ConstructorMetadata)))
+                group.Any(static target=>target.NativeWire),group.Any(static target=>target.ReplayAvailable),group.Any(static target=>target.ConstructorMetadata),group.First().TextLengthError))
             .ToArray();
         var markerNamespaces=uniqueTargets
             .Where(static target=>target.Symbol.Name=="DatabaseGenerator")
@@ -114,6 +115,10 @@ internal sealed partial class DatabaseSchemaGeneration:IIncrementalGenerator {
                 if(reserved){reason="The declaration conflicts with a generated storage, factory or strategy member name.";}
                 if(duplicateKey){reason="The generated key type conflicts with an existing type in "+keyNamespace+".";}
                 context.ReportDiagnostic(Diagnostic.Create(InvalidRecordDeclaration,symbol.Locations.FirstOrDefault(),symbol.ToDisplayString(),reason));
+                continue;
+            }
+            if(target.TextLengthError is{} textLengthError){
+                context.ReportDiagnostic(Diagnostic.Create(InvalidRecordDeclaration,symbol.Locations.FirstOrDefault(),symbol.ToDisplayString(),textLengthError));
                 continue;
             }
             if(!DatabaseSqlNames.TryOrderKeys(properties,out var keys)){
@@ -409,5 +414,5 @@ internal sealed partial class DatabaseSchemaGeneration:IIncrementalGenerator {
     private static string NamespaceName(INamespaceSymbol symbol)=>symbol.IsGlobalNamespace?string.Empty:symbol.ToDisplayString();
 
     /// <param name="ConstructorMetadata">利用者の型から Seamless.Database の GeneratedRecordConstructorAttribute が見えるか。クライアント側だけの schema(Seamless.Database.Client だけを参照)には無いので付けない。</param>
-    private sealed record TypeTarget(INamedTypeSymbol Symbol,bool IsPartial,bool NativeWire,bool ReplayAvailable,bool ConstructorMetadata);
+    private sealed record TypeTarget(INamedTypeSymbol Symbol,bool IsPartial,bool NativeWire,bool ReplayAvailable,bool ConstructorMetadata,string? TextLengthError);
 }

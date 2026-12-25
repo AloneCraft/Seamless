@@ -26,6 +26,31 @@ internal static class DatabaseSqlNames{
         .Concat(row.GetMembers("CheckRules").OfType<IFieldSymbol>())
         .Concat(row.GetMembers("AfterTriggerRules").OfType<IFieldSymbol>()).Any(static field=>field.IsStatic&&field.IsReadOnly);
 
+    private const string MaxLengthAttribute="System.ComponentModel.DataAnnotations.MaxLengthAttribute";
+    private const int MaximumTextLength=4000;
+
+    /// <summary>列に付けた .NET 標準の [MaxLength(n)] の n。付いていなければ null。</summary>
+    internal static int? DeclaredTextLength(ISymbol member)=>member.GetAttributes()
+        .FirstOrDefault(static attribute=>attribute.AttributeClass?.ToDisplayString()==MaxLengthAttribute) is{} attribute
+        ?(attribute.ConstructorArguments.FirstOrDefault().Value as int?)??-1:null;
+
+    /// <summary>行の [MaxLength] の誤り。誤りが無ければ null。</summary>
+    internal static string? TextLengthError(INamedTypeSymbol row,Compilation compilation){
+        foreach(var property in row.GetMembers().OfType<IPropertySymbol>()){
+            if(DeclaredTextLength(property) is not{} length){continue;}
+            if(property.Type.SpecialType!=SpecialType.System_String){return $"MaxLength on '{property.Name}' is supported only for string columns.";}
+            if(length is <1 or >MaximumTextLength){return $"MaxLength on '{property.Name}' must be between 1 and {MaximumTextLength}. Omit it for unlimited text.";}
+#if !NETSTANDARD2_0
+            try{
+                if(ReadColumnRules(row,compilation).TryGetValue(property.Name,out var rule)&&rule.Length>=0){
+                    return $"The length of '{property.Name}' is declared by both MaxLength and ColumnRules.";
+                }
+            }catch(FormatException error){return error.Message;}
+#endif
+        }
+        return null;
+    }
+
 #if !NETSTANDARD2_0
     private sealed record RuleKeyColumn(string Name,bool IsDescending);
     internal sealed record ColumnRule(int Storage,int Length,int Precision,int Scale,bool IsSynthetic,string? XmlSchema,string? XmlCollection,
