@@ -3,21 +3,20 @@ using System.Data;
 using System.Data.Common;
 using System.Reflection;
 using System.Runtime.CompilerServices;
-using System.Text;
 using Seamless.Database.Rdbms;
+using Seamless.Database.SqlServer;
 
 namespace Seamless.Database.Transfer;
 
-/// <summary>生成済み定義の適用と逐次データ転送。正しさの合否判定や元DBとの比較は行わない。</summary>
+/// <summary>生成済み定義の適用と逐次データ転送。書き込めるのは SQL Server だけ。正しさの合否判定や元DBとの比較は行わない。</summary>
 public sealed class DatabaseTransferAdapter{
     public async Task<int>ApplyToEmptyDatabaseAsync(DbConnection target,GeneratedVendorDatabase definition,CancellationToken cancellationToken=default){
         ArgumentNullException.ThrowIfNull(target);ArgumentNullException.ThrowIfNull(definition);
         if(target.State!=ConnectionState.Open){throw new InvalidOperationException("Open the explicit target connection before applying definitions.");}
         if(definition.Diagnostics.Any(d=>d.Severity is NativeDiagnosticSeverity.Unsupported or NativeDiagnosticSeverity.CompilationError)){throw new InvalidOperationException("The selected definition has unresolved conversion diagnostics.");}
+        if(definition.Vendor!=SqlVendor.SqlServer){throw Unsupported(definition.Vendor);}
         await using(var check=target.CreateCommand()){
-            if(definition.Vendor==SqlVendor.SqlServer){check.CommandText="SELECT COUNT_BIG(*) FROM sys.objects WHERE is_ms_shipped=0";}
-            else if(definition.Vendor==SqlVendor.MySql){check.CommandText="SELECT (SELECT COUNT(*) FROM information_schema.tables WHERE table_schema=DATABASE())+(SELECT COUNT(*) FROM information_schema.routines WHERE routine_schema=DATABASE())";}
-            else{throw new NotSupportedException($"{definition.Vendor} への書き込みは、まだできません。");}
+            check.CommandText="SELECT COUNT_BIG(*) FROM sys.objects WHERE is_ms_shipped=0";
             if(Convert.ToInt64(await check.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false))!=0){throw new InvalidOperationException("The target database is not empty. No existing objects are replaced.");}
         }
         var count=0;
@@ -30,15 +29,13 @@ public sealed class DatabaseTransferAdapter{
 
     public async Task<long>WriteRowsAsync(DbConnection target,SqlVendor vendor,NativeTable table,IAsyncEnumerable<object?[]>rows,CancellationToken cancellationToken=default){
         ArgumentNullException.ThrowIfNull(target);ArgumentNullException.ThrowIfNull(table);ArgumentNullException.ThrowIfNull(rows);
-        if(vendor is not(SqlVendor.SqlServer or SqlVendor.MySql)){throw new NotSupportedException($"{vendor} への書き込みは、まだできません。");}
-        string Quote(string name){if(vendor==SqlVendor.SqlServer){return "["+name.Replace("]","]]",StringComparison.Ordinal)+"]";}return "`"+name.Replace("`","``",StringComparison.Ordinal)+"`";}
-        var relation=Quote(table.Name);
-        if(vendor==SqlVendor.SqlServer){relation=Quote(table.Schema)+"."+relation;}else if(table.Schema!="dbo"){relation=Quote(table.Schema+"__"+table.Name);}
+        if(vendor!=SqlVendor.SqlServer){throw Unsupported(vendor);}
+        var writer=new SqlServerWriter();
         await using var transaction=await target.BeginTransactionAsync(cancellationToken).ConfigureAwait(false);
         await using var command=target.CreateCommand();command.Transaction=transaction;
-        command.CommandText="INSERT INTO "+relation+" ("+string.Join(",",table.Columns.Select(c=>Quote(c.Name)))+") VALUES ("+string.Join(",",Enumerable.Range(0,table.Columns.Length).Select(i=>"@p"+i))+ ")";
+        command.CommandText="INSERT INTO "+writer.Relation(table.Schema,table.Name)+" ("+string.Join(",",table.Columns.Select(c=>writer.Quote(c.Name)))+") VALUES ("+string.Join(",",Enumerable.Range(0,table.Columns.Length).Select(i=>"@p"+i))+ ")";
         foreach(var column in table.Columns){
-            var parameter=command.CreateParameter();parameter.ParameterName="@p"+command.Parameters.Count;parameter.DbType=DbTypeFor(column,vendor);
+            var parameter=command.CreateParameter();parameter.ParameterName="@p"+command.Parameters.Count;parameter.DbType=DbTypeFor(column);
             if(column is{FixedDecimalPrecision:{} precision,FixedDecimalScale:{} scale}){parameter.Precision=precision;parameter.Scale=scale;}
             command.Parameters.Add(parameter);
         }
@@ -50,8 +47,6 @@ public sealed class DatabaseTransferAdapter{
                 if(value is null&&!column.IsNullable){throw new InvalidDataException("NULL for nonnullable column: "+column.Name);}
                 if(value is global::Seamless.Collections.IFixedText fixedText){var characters=new char[fixedText.Length];fixedText.CopyTo(characters);value=new string(characters);}
                 if(value is global::Seamless.Database.SqlServer.Types.IFixedDecimal fixedDecimal){value=fixedDecimal.Value;}
-                if(value is string text&&vendor==SqlVendor.MySql){_ = new UTF8Encoding(false,true).GetByteCount(text);}
-                if(value is Guid guid&&vendor==SqlVendor.MySql){value=guid.ToByteArray();}
                 command.Parameters[index].Value=value??DBNull.Value;
             }
             await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);count=checked(count+1);
@@ -109,10 +104,10 @@ public sealed class DatabaseTransferAdapter{
         await Task.CompletedTask.ConfigureAwait(false);
     }
 
-    private static DbType DbTypeFor(NativeColumn column,SqlVendor vendor){
+    private static NotSupportedException Unsupported(SqlVendor vendor)=>new($"{vendor} への書き込みは、ここではできません。DatabaseExporter を使ってください。");
+    private static DbType DbTypeFor(NativeColumn column){
         if(column.TextCapacity is not null){return DbType.String;}
         if(column.FixedDecimalPrecision is not null){return DbType.Decimal;}
-        if(column.ClrType=="System.Guid"&&vendor==SqlVendor.MySql){return DbType.Binary;}
         return column.ClrType switch{
             "System.Boolean"=>DbType.Boolean,"System.Byte"=>DbType.Byte,"System.SByte"=>DbType.SByte,"System.Int16"=>DbType.Int16,"System.UInt16"=>DbType.UInt16,
             "System.Int32"=>DbType.Int32,"System.UInt32"=>DbType.UInt32,"System.Int64"=>DbType.Int64,"System.UInt64"=>DbType.UInt64,
