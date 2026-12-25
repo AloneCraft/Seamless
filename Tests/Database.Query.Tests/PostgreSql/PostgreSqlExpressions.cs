@@ -17,7 +17,7 @@ public sealed class PostgreSqlExpressions(ITestOutputHelper output){
         this.Conversions();
         this.Dates();
         this.Functions();
-        this.Collations();
+        this.Collations("Latin1_General_100_CI_AS","Ordinal");
         this.Moments();
         string[] expressions=[..this.items.Select(static item=>item.Expression)];
         await using var server=await PostgreSqlServer.CreateAsync([],[],expressions);
@@ -111,9 +111,21 @@ public sealed class PostgreSqlExpressions(ITestOutputHelper output){
         }
     }
 
-    // 末尾が _NOPAD の照合順序は、後ろの空白の違いを区別する。
-    private void Collations(){
-        foreach(var name in new[]{"Latin1_General_100_CI_AS_NOPAD","Latin1_General_100_CI_AI_NOPAD","Latin1_General_100_CI_AS","Ordinal"}){
+    /// <summary>末尾が _NOPAD の照合順序は、後ろの空白の違いを区別する。同じ比べ方を作れない PostgreSQL 18 では、理由を出して止まる。</summary>
+    [PostgreSqlFact,Trait("Category","LivePostgreSql")]
+    public async Task CollationsThatKeepSpacesGiveTheAnswersOfCSharp(){
+        this.Collations("Latin1_General_100_CI_AS_NOPAD","Latin1_General_100_CI_AI_NOPAD");
+        string[] expressions=[..this.items.Select(static item=>item.Expression)];
+        if(await PostgreSqlServer.MajorVersionAsync()<19){
+            var error=await Assert.ThrowsAsync<PostgreSqlException>(()=>PostgreSqlServer.CreateAsync([],[],expressions));
+            Assert.Contains("PostgreSQL 19 以上へ書き出してください",error.Message,StringComparison.Ordinal);
+            return;
+        }
+        await using var server=await PostgreSqlServer.CreateAsync([],[],expressions);
+        Assert.Equal(this.items.Select(static item=>item.Expected),await server.CalculateAsync(expressions));
+    }
+    private void Collations(params string[] names){
+        foreach(var name in names){
             var rule=SqlCollation.Get(name);
             foreach(var (left,right) in new[]{("a","A"),("a","a "),("a ","A "),("e","\u00e9"),("\uff71","\u30a2"),(""," ")}){
                 this.Add($"{name} {left}|{right}",

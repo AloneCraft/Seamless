@@ -255,6 +255,8 @@ internal static partial class PostgreSqlSupport{
     private static readonly Regex Reference=References();
     private static readonly Regex Collations=CollationReferences();
     internal static string Collation(string name)=>Schema+".\""+name+"\"";
+    /// <summary>同じ言葉の、大文字と小文字、アクセントを区別する照合順序。</summary>
+    internal static string CasedCollation(string name)=>Collation(name.IndexOf("_CI_A",StringComparison.OrdinalIgnoreCase) is>=0 and var place?name[..place]+"_CS_AS"+name[(place+6)..]:name);
     /// <summary>文の中で使う補助の物を作る文。使う物が無ければ空。</summary>
     internal static IReadOnlyList<string> Statements(IEnumerable<string> statements){
         var used=new HashSet<string>(StringComparer.Ordinal);
@@ -286,7 +288,10 @@ internal static partial class PostgreSqlSupport{
             // 形の違う引用符を、元の引用符のすぐ後ろに並ぶ別の文字とする(SqlCollation と同じ)。rules を付けると locale の強さの設定は使われないので、rules の中に書く。
             rules="[strength "+level[^1]+"]"+rules+"&\\'"+string.Concat(SqlCollation.SingleQuotes.Select(static quote=>"<"+quote))+"&\\\""+string.Concat(SqlCollation.DoubleQuotes.Select(static quote=>"<"+quote));
         }
-        return "CREATE COLLATION "+Collation(name)+" (provider=icu,locale='"+language+"-u-"+level+"',"+(rules.Length==0?"":"rules='"+rules.Replace("'","''",StringComparison.Ordinal)+"',")+"deterministic=false);";
+        var create="CREATE COLLATION "+Collation(name)+" (provider=icu,locale='"+language+"-u-"+level+"',"+(rules.Length==0?"":"rules='"+rules.Replace("'","''",StringComparison.Ordinal)+"',")+"deterministic=false);";
+        if(rules.Length==0||level=="ks-level3"){return create;}
+        // PostgreSQL 18 は、rules のある照合順序で強さの設定を使わず、a と A が違う文字になる。違う答えを返さないように、作った物を確かめて止める。
+        return "DO $$ BEGIN\n    "+create+"\n    IF 'a'<>'A' COLLATE "+Collation(name)+" THEN RAISE EXCEPTION '照合順序 "+name+" と同じ比べ方を、この版の PostgreSQL に作れません。PostgreSQL 19 以上へ書き出してください。' USING ERRCODE='feature_not_supported'; END IF;\nEND $$;";
     }
     [GeneratedRegex(@"\bseamless\.([a-z_0-9]+)",RegexOptions.CultureInvariant)]private static partial Regex References();
     [GeneratedRegex("\\bseamless\\.\"([A-Za-z0-9_]+)\"",RegexOptions.CultureInvariant)]private static partial Regex CollationReferences();
