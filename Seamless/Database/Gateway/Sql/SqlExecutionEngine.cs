@@ -899,7 +899,7 @@ public sealed partial class SqlExecutionEngine{
             },atomicUpdate:true);
     }
 
-    internal int ExecuteProcedureMutation(DatabaseRegistration target,SessionContext session,ProcedureMutation mutation,HttpAuthorizedSqlCatalog? catalog=null,Action? rowsWritten=null){
+    internal int ExecuteProcedureMutation(DatabaseRegistration target,SessionContext session,ProcedureMutation mutation,HttpAuthorizedSqlCatalog? catalog=null,Action? rowsWritten=null,Action? releaseReads=null){
         var kind=mutation.Assignments is null?SqlCommandKind.Delete:SqlCommandKind.Update;
         return this.ExecuteMutation(null,"",session,target,null,null,demandMutation:catalog is null?null:catalog.DemandMutation,
             preparedMutation:(adapter,authorize,markExecuting)=>{
@@ -907,13 +907,13 @@ public sealed partial class SqlExecutionEngine{
                 var command=declared.BindProcedureMutation(mutation,authorize);
                 markExecuting();
                 return command;
-            },triggerProcedureCatalog:catalog,preparedKind:kind,rowsWritten:rowsWritten).RowsAffected;
+            },triggerProcedureCatalog:catalog,preparedKind:kind,rowsWritten:rowsWritten,releaseReads:releaseReads).RowsAffected;
     }
 
     private QueryResult ExecuteMutation(TSqlStatement? statement,string sql,SessionContext session,DatabaseRegistration current,IReadOnlyList<SqlParameter>? parameters,IReadOnlyDictionary<string,object?>? values,SqlQueryEngine? protectedQueries=null,Action<string,IDatabaseAdapter,TableMetadata,SqlCommandKind>? demandMutation=null,Action? requireCurrentProcedure=null,
         Func<IDatabaseAdapter,Action<TableMetadata>?,Action,ParsedCommand>? preparedMutation=null,HttpAuthorizedSqlCatalog? triggerProcedureCatalog=null,bool atomicUpdate=false,
         Func<SqlQueryPlan>? prepareInsertSource=null,IReadOnlyDictionary<string,object?>? insertSourceValues=null,DmlCompilation dmlCompilation=DmlCompilation.Default,
-        SqlCommandKind? preparedKind=null,Action? rowsWritten=null){
+        SqlCommandKind? preparedKind=null,Action? rowsWritten=null,Action? releaseReads=null){
             using var statementClock=session.BeginStatement();
             using var foreignKeys=session.BeginForeignKeyChecks(this.registry.GatewayTransactions?.QueryExecutionOptions(session.CancellationToken).ParentBudget);
             var previousConstraintUpdate=session.ConstraintUpdate;
@@ -997,6 +997,8 @@ public sealed partial class SqlExecutionEngine{
                 if(implicitTransaction){if(demandMutation is not null){session.CancellationToken.ThrowIfCancellationRequested();}current.Adapter.CommitTransaction(session);}
                 return demandMutation is null?QueryResult.NonQuery(count):QueryResult.NonQuery(count,kind);
             }catch(Exception error){
+                // 行を選ぶ式や値の式が開いた読み取りを、取り消しの前に閉じる。
+                releaseReads?.Invoke();
                 if(triggerStatement is {IsRollbackOnly:true}&&session.IsInTransaction){
                     var canCallProcedures=demandMutation is null||triggerProcedureCatalog is not null;
                     var information=new List<string>();

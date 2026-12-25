@@ -334,7 +334,7 @@ public sealed partial class SqlExecutionEngine{
             return this.Written(engine.ExecuteProcedureMutation(registration,session,mutation,catalog,()=>{
                 this.ReleaseReads();
                 written?.Invoke();
-            }));
+            },this.ReleaseReads));
         }
         private int Written(int count){
             this.Complete(count);

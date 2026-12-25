@@ -63,6 +63,9 @@
   </ItemGroup>
   <ItemGroup>
     <Compile Include="../SqlServerTestStorage.cs" Link="SqlServerTestStorage.cs" />
+    <!-- 製品をまたぐ共通の正解を、ゲートウェイの答えと比べる。 -->
+    <Compile Include="../Database.Query.Tests/CrossProduct/CrossProductFiles.cs" Link="Gateway/CrossProductFiles.cs" />
+    <Compile Include="../Database.Query.Tests/CrossProduct/CrossProductServer.cs" Link="Gateway/CrossProductServer.cs" />
     <!-- Tests/Database のうち、SQL の経路(Gateway の部品を使う)の試験はここでビルドする。 -->
     <Compile Include="../Database/SQLの経路/**/*.cs" LinkBase="Database/SQLの経路" />
     <Compile Include="../Database.Query.Tests/DatabaseAssertions.cs" Link="DatabaseAssertions.cs" />
