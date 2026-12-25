@@ -983,11 +983,14 @@ internal sealed partial class MySqlSyntax{
             });
             return this.Inserted(new(schema,table,[..pairs.Select(static pair=>pair.Column)],[[..pairs.Select(static pair=>pair.Value)]],null));
         }
-        var columns=IsSymbol(this.Current,"(")&&!this.StartsQuery()?this.Names():[];
+        string[] columns=[];
+        if(IsSymbol(this.Current,"(")&&IsSymbol(this.Ahead(),")")){this.position+=2;}
+        else if(IsSymbol(this.Current,"(")&&!this.StartsQuery()){columns=this.Names();}
         if(!this.Take("VALUES")&&!this.Take("VALUE")){return this.Inserted(new(schema,table,columns,[],this.QueryExpression()));}
         var rows=this.List(()=>{
             this.NeedSymbol("(");
-            var values=this.List(this.Stored);
+            // 何も書かない () は、どの列も既定値にする。
+            var values=IsSymbol(this.Current,")")?[]:this.List(this.Stored);
             this.NeedSymbol(")");
             return values;
         });
