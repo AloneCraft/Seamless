@@ -67,6 +67,7 @@ internal sealed class CrossProductCSharp:IDisposable{
     }
     internal class ResultWriter:DispatchProxy{
         internal List<CrossResult> Results{get;}=[];
+        private readonly global::Seamless.Execution.ExecutionScope scope=new();
         protected override object? Invoke(MethodInfo? method,object?[]? arguments){
             switch(method!.Name){
                 case "Write":
@@ -75,6 +76,7 @@ internal sealed class CrossProductCSharp:IDisposable{
                     return null;
                 case "SuppressRowCountNotification" or "Complete" or "CompleteWrite" or "RecordIdentity":return null;
                 case "get_ReturnStatus":return 0;
+                case "get_WorkScope":return this.scope;
                 default:throw new NotSupportedException(method.Name);
             }
         }
