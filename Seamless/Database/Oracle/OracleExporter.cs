@@ -142,9 +142,10 @@ internal sealed class OracleExporter(Func<string,CancellationToken,Task<DbConnec
     // 利用者は、誰もつなげない形で作る。使う人が、後からパスワードなどを決める。
     private static string Create(string owner)=>"CREATE USER "+Quoted(owner)+" NO AUTHENTICATION";
     private static string Space(string owner)=>"GRANT UNLIMITED TABLESPACE TO "+Quoted(owner);
-    private static string Names(OracleExportPlan plan)=>string.Join(",",plan.Owners.Values.Select(Text));
+    // 名前が1つも無くても、文として正しくなるように NULL を入れておく。
+    private static string Names(IEnumerable<string> owners)=>string.Join(",",owners.Select(Text).Prepend("NULL"));
     // 関数や手続きの中の間違いは、作る文のエラーにならない。作った後で確かめる。
-    private static string Invalid(OracleExportPlan plan)=>"SELECT MIN(owner||'.'||name||' '||line||': '||text) KEEP(DENSE_RANK FIRST ORDER BY owner,name,sequence) FROM all_errors WHERE attribute='ERROR' AND owner IN ("+Names(plan)+")";
+    private static string Invalid(OracleExportPlan plan)=>"SELECT MIN(owner||'.'||name||' '||line||': '||text) KEEP(DENSE_RANK FIRST ORDER BY owner,name,sequence) FROM all_errors WHERE attribute='ERROR' AND owner IN ("+Names(plan.Owners.Values)+")";
 
     // ---- DB への書き出し ----
     /// <summary>書き出せない接続なら、理由を返す。</summary>
@@ -157,7 +158,7 @@ internal sealed class OracleExporter(Func<string,CancellationToken,Task<DbConnec
         if(Convert.ToString(await ReadAsync(connection,"SELECT SYS_CONTEXT('USERENV','CON_NAME') FROM dual",token).ConfigureAwait(false),CultureInfo.InvariantCulture)=="CDB$ROOT"){problems.Add("出力先が、入れ物の全体(CDB$ROOT)です。中の DB(PDB)につないでください。");}
         var held=Convert.ToString(await ReadAsync(connection,"SELECT LISTAGG(privilege,',') FROM session_privs WHERE privilege IN ("+string.Join(",",privileges.Select(Text))+")",token).ConfigureAwait(false),CultureInfo.InvariantCulture)!.Split(',');
         if(privileges.Except(held).ToArray() is{Length:>0} missing){problems.Add("この利用者には、出力先に新しい利用者と物を作る権限がありません。足りない権限: "+string.Join(", ",missing));}
-        var existing=Convert.ToString(await ReadAsync(connection,"SELECT LISTAGG(username,', ') FROM all_users WHERE username IN ("+string.Join(",",owners.Select(Text))+")",token).ConfigureAwait(false),CultureInfo.InvariantCulture);
+        var existing=Convert.ToString(await ReadAsync(connection,"SELECT LISTAGG(username,', ') FROM all_users WHERE username IN ("+Names(owners)+")",token).ConfigureAwait(false),CultureInfo.InvariantCulture);
         if(!string.IsNullOrEmpty(existing)){problems.Add("Oracle に同じ名前の利用者が既にあります。別の名前を指定してください。 "+existing);}
         return problems;
     }

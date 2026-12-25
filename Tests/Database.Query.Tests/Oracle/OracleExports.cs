@@ -1,7 +1,10 @@
 using System.Data.Common;
+using System.Diagnostics;
 using System.Globalization;
 using System.Runtime.Loader;
+using System.Text;
 using System.Text.RegularExpressions;
+using Oracle.ManagedDataAccess.Client;
 using Seamless.Database;
 using Seamless.Database.Compilation;
 using Seamless.Database.Oracle;
@@ -22,12 +25,15 @@ public sealed class OracleExports(ITestOutputHelper output){
             return "CONNECT "+settings["User Id"]+"/\""+settings["Password"]+"\"@//"+settings["Data Source"];
         }
     }
-    private static async Task<DbConnection> Open(string connection,CancellationToken token){
-        var result=new OracleToolConnection(Administrator);
-        await result.OpenAsync(token);
+    // 書き出しは、製品と同じ接続の部品で確かめる。
+    private static OracleConnection Open(string? user=null,string? password=null){
+        var settings=new OracleConnectionStringBuilder(Environment.GetEnvironmentVariable(OracleFactAttribute.Variable)!){Pooling=false};
+        if(user is not null){(settings.UserID,settings.Password)=(user,password);}
+        var result=new OracleConnection(settings.ConnectionString);
+        result.Open();
         return result;
     }
-    private static readonly OracleExporter exporter=new(Open);
+    private static readonly OracleExporter exporter=new(static (_,_)=>Task.FromResult<DbConnection>(Open()));
 
     // ---- 書き出しの入口 ----
     // SDB010 は利用者のコードが DB を外部の処理へ渡すのを止める規則。書き出しの部品は DB を受け取る製品の口なので、ここだけ止める。
@@ -86,37 +92,44 @@ public sealed class OracleExports(ITestOutputHelper output){
     /// <summary>1つの試験の書き出し先。終わったら、この名前で始まる、自分が作った利用者だけを消す。</summary>
     private sealed class Target:IAsyncDisposable{
         internal string Name{get;}="seamless_"+Guid.NewGuid().ToString("N");
-        internal OracleToolConnection Connection{get;}
+        private readonly OracleConnection connection=Open();
         internal DatabaseExportOptions Options=>new("",this.Name);
-        internal Target(){
-            this.Connection=new(Administrator);
-            this.Connection.Open();
+        internal string[] Users=>Lines(this.connection,"SELECT username FROM all_users WHERE username LIKE '"+this.Name.Replace("_","!_",StringComparison.Ordinal)+"%' ESCAPE '!' ORDER BY 1");
+        internal void Run(string sql){
+            using var command=new OracleCommand(sql,this.connection);
+            command.ExecuteNonQuery();
         }
-        internal string[] Users=>[..this.Connection.Lines("SELECT username AS text FROM all_users WHERE username LIKE '"+this.Name.Replace("_","!_",StringComparison.Ordinal)+"%' ESCAPE '!' ORDER BY 1")!];
+        // 1つの列を返す問い合わせの、全部の行。
+        private static string[] Lines(OracleConnection connection,string select){
+            using var command=new OracleCommand(select,connection);
+            using var reader=command.ExecuteReader();
+            var lines=new List<string>();
+            while(reader.Read()){lines.Add(reader.IsDBNull(0)?"NULL":System.Convert.ToString(reader.GetValue(0),CultureInfo.InvariantCulture)!);}
+            return [..lines];
+        }
         // 「@スキーマ.」を、利用者の名前にする。
         private string Named(string sql)=>Regex.Replace(sql,"@(\\w+)\\.",match=>"\""+OracleExporter.Owner(this.Name,match.Groups[1].Value)+"\".",RegexOptions.CultureInvariant);
-        internal string[] Lines(string select)=>[..this.Connection.Lines(this.Named(select)).Select(static line=>line??"NULL")];
+        internal string[] Lines(string select)=>Lines(this.connection,this.Named(select));
         /// <summary>作った利用者としてつなぎ、答えを読む。</summary>
         internal string[] LinesAs(string schema,string select){
             var user="\""+OracleExporter.Owner(this.Name,schema)+"\"";
             var password="p"+Guid.NewGuid().ToString("N");
-            this.Connection.Run("ALTER USER "+user+" IDENTIFIED BY \""+password+"\"");
-            this.Connection.Run("GRANT CREATE SESSION TO "+user);
-            using var connection=new OracleToolConnection("CONNECT "+user+"/\""+password+"\""+Administrator[Administrator.LastIndexOf("@//",StringComparison.Ordinal)..]);
-            connection.Open();
-            return [..connection.Lines(this.Named(select)).Select(static line=>line??"NULL")];
+            this.Run("ALTER USER "+user+" IDENTIFIED BY \""+password+"\"");
+            this.Run("GRANT CREATE SESSION TO "+user);
+            using var other=Open(user,password);
+            return Lines(other,this.Named(select));
         }
         /// <summary>文を流し、失敗すればエラーの番号を返す。</summary>
         internal string Try(string sql){
             try{
-                this.Connection.Run(this.Named(sql));
+                this.Run(this.Named(sql));
                 return "";
             }catch(DbException error){return error.Message.Split(':')[0];}
         }
         public async ValueTask DisposeAsync(){
-            this.Connection.Run("ROLLBACK");
-            foreach(var user in this.Users){this.Connection.Run("DROP USER \""+user+"\" CASCADE");}
-            await this.Connection.DisposeAsync();
+            this.Run("ROLLBACK");
+            foreach(var user in this.Users){this.Run("DROP USER \""+user+"\" CASCADE");}
+            await this.connection.DisposeAsync();
         }
     }
     /// <summary>DB への書き出しと、SQL ファイルを sqlplus で流した DB の両方を確かめる。</summary>
@@ -130,7 +143,10 @@ public sealed class OracleExports(ITestOutputHelper output){
         var file=Path.Combine(Path.GetTempPath(),restored.Name+".sql");
         try{
             await WriteScriptAsync(source,file,restored.Options);
-            using var tool=OracleToolConnection.Start();
+            var start=new ProcessStartInfo("sqlplus"){RedirectStandardInput=true,RedirectStandardOutput=true,UseShellExecute=false,StandardInputEncoding=new UTF8Encoding(false),StandardOutputEncoding=Encoding.UTF8};
+            foreach(var argument in new[]{"-S","-L","/nolog"}){start.ArgumentList.Add(argument);}
+            start.Environment["NLS_LANG"]="AMERICAN_AMERICA.AL32UTF8";
+            using var tool=Process.Start(start)!;
             var reading=tool.StandardOutput.ReadToEndAsync();
             await tool.StandardInput.WriteAsync(Administrator+"\n"+await File.ReadAllTextAsync(file));
             tool.StandardInput.Close();
@@ -234,7 +250,7 @@ public sealed class OracleExports(ITestOutputHelper output){
         Assert.Empty(Refusals(source));
         await Both(source,target=>{
             // 長い値は、分けて読む。
-            string Whole(string column,int id,string part="SUBSTR({0},LEVEL*1000-999,1000)")=>string.Concat(target.Connection.Lines("SELECT "+string.Format(CultureInfo.InvariantCulture,part,"\""+column+"\"")
+            string Whole(string column,int id,string part="SUBSTR({0},LEVEL*1000-999,1000)")=>string.Concat(target.Lines("SELECT "+string.Format(CultureInfo.InvariantCulture,part,"\""+column+"\"")
                 +" AS text FROM (SELECT * FROM \""+OracleExporter.Owner(target.Name,"dbo")+"\".\"Values\" WHERE \"Id\"="+id+") CONNECT BY LEVEL<=CEIL(DBMS_LOB.GETLENGTH(\""+column+"\")/1000)"));
             const string binary="RAWTOHEX(DBMS_LOB.SUBSTR({0},1000,LEVEL*1000-999))";
             Assert.Equal(["1|||","2|1||0","3|1|1|1"],target.Lines("SELECT \"Id\"||'|'||NVL2(\"Name\",1,NULL)||'|'||CASE WHEN \"Id\"<>1 THEN NVL2(\"Long\",1,NULL) END||'|'||CASE WHEN \"Id\"<>1 THEN DBMS_LOB.GETLENGTH(\"Data\") END AS text FROM @dbo.\"Values\" WHERE \"Id\"<4 ORDER BY \"Id\""));
@@ -411,8 +427,8 @@ public sealed class OracleExports(ITestOutputHelper output){
         }
         // 前からいる利用者には触らない。
         var user=OracleExporter.Owner(target.Name,"dbo");
-        target.Connection.Run("CREATE USER \""+user+"\" NO AUTHENTICATION");
-        target.Connection.Run("CREATE TABLE \""+user+"\".\"kept\"(\"Id\" NUMBER(10))");
+        target.Run("CREATE USER \""+user+"\" NO AUTHENTICATION");
+        target.Run("CREATE TABLE \""+user+"\".\"kept\"(\"Id\" NUMBER(10))");
         var refused=await Assert.ThrowsAnyAsync<InvalidDataException>(()=>ExportAsync(good,target.Options));
         Assert.Contains("既にあります",refused.Message);
         Assert.Equal(["kept"],target.Lines("SELECT table_name AS text FROM all_tables WHERE owner='"+user+"'"));
