@@ -1,0 +1,21 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <LangVersion>latest</LangVersion>
+    <Nullable>disable</Nullable>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <IsPackable>false</IsPackable>
+    <RootNamespace>Seamless.Database.Oracle.Syntax</RootNamespace>
+    <AssemblyName>OracleSyntax</AssemblyName>
+    <!-- 文法から作った C# は約10 MB。手で直さないので、作った物への警告は出さない。 -->
+    <NoWarn>$(NoWarn);CS3021;CS0108;CS1591</NoWarn>
+    <RunAnalyzers>false</RunAnalyzers>
+  </PropertyGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="Database" />
+    <InternalsVisibleTo Include="Database.Query.Tests" />
+  </ItemGroup>
+  <ItemGroup>
+    <PackageReference Include="Antlr4.Runtime.Standard" Version="4.13.1" />
+  </ItemGroup>
+</Project>

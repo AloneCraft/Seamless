@@ -225,7 +225,7 @@ internal sealed record NativeJoin(NativeQuery Right,ImmutableArray<NativeJoinKey
 internal sealed record NativeXmlApply(string Column,string Query,bool IsOuter):NativeQueryStage;
 internal sealed record NativeSetOperation(NativeQuery Right,string Operator):NativeQueryStage;
 internal sealed record NativeGroup(ImmutableArray<NativeExpression> Keys,bool Rollup=false):NativeQueryStage;
-public enum SqlVendor{SqlServer,MySql}
+public enum SqlVendor{SqlServer,MySql,PostgreSql,Oracle}
 public sealed record GeneratedVendorQuery(string Name,string Sql,ImmutableArray<NativeParameter>Parameters);
 public sealed record GeneratedVendorDatabase(SqlVendor Vendor,string SourceFingerprint,string SchemaSql,ImmutableArray<GeneratedVendorQuery>Queries,ImmutableArray<NativeDiagnostic>Diagnostics){
     public ImmutableArray<string>Statements{get;init;}=[];

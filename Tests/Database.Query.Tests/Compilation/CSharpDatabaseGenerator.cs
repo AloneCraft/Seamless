@@ -42,6 +42,32 @@ public sealed class CSharpDatabaseGenerator{
         Assert.Contains("CREATE FUNCTION [dbo].[MultiProbe] (@minimum int) RETURNS @",exported.SchemaSql,StringComparison.Ordinal);
     }
 
+    [Fact]
+    public void FunctionsReadViewsAndViewsUseThoseFunctions(){
+        var integer=new DatabaseType(DatabaseTypeKind.Int32,false,SqlTypeName:"int");
+        var value=new ColumnCatalog(0,"Value",integer,false);
+        var threshold=new ParameterCatalog(1,"@minimum",integer with{IsNullable=true},false);
+        var catalog=new DatabaseCatalog("ViewReaders",[new("dbo",[new TableCatalog("Items",[value],new("PK_Items",[new("Value",false)]))],
+            views:[new("Large",[value],null,"CREATE VIEW dbo.Large AS SELECT Value FROM dbo.Items WHERE Value>10;"),
+                new("Counted",[value,new(1,"Many",integer with{IsNullable=true},false)],null,"CREATE VIEW dbo.Counted AS SELECT Value,dbo.LargeCount(Value) AS Many FROM dbo.Items;")],
+            routines:[
+                new("dbo","LargeFrom",RoutineKind.TableFunction,null,[threshold],[value],
+                    "CREATE FUNCTION dbo.LargeFrom(@minimum int) RETURNS TABLE AS RETURN SELECT Value FROM dbo.Large WHERE Value>=@minimum;",false,1,1){SourceObjectType="IF"},
+                new("dbo","LargeCount",RoutineKind.ScalarFunction,integer with{IsNullable=true},[threshold],[],
+                    "CREATE FUNCTION dbo.LargeCount(@minimum int) RETURNS int AS BEGIN DECLARE @many int; SELECT @many=COUNT(*) FROM dbo.Large WHERE Value>=@minimum; RETURN @many; END;",false,1,1){SourceObjectType="FN"}
+            ])],"Latin1_General_100_BIN2");
+        var generated=global::Seamless.Database.Rdbms.CSharpDatabaseGenerator.Generate(catalog,
+            new ViewImportOptions(new global::Seamless.Database.SqlServer.SqlServerViewTranslator()));
+        Assert.All(generated.Routines,static routine=>Assert.Null(routine.CompilationDiagnostic));
+        Assert.Empty(generated.Compatibility);
+        var snapshot=NativeCompilationSnapshot.Create("view-readers",generated.Files.Select(file=>new NativeSourceFile(file.RelativePath,file.Content)));
+        var analysis=new global::Seamless.Database.Compilation.NativeDatabaseCompiler().Analyze(snapshot,generated.TypeFullName);
+        Assert.Empty(analysis.Diagnostics);
+        var exported=new VendorSqlGenerator().Generate(analysis.Database,SqlVendor.SqlServer);
+        Assert.Empty(exported.Diagnostics);
+        foreach(var name in new[]{"Large","Counted","LargeFrom","LargeCount"}){Assert.Contains($"[dbo].[{name}]",exported.SchemaSql,StringComparison.Ordinal);}
+    }
+
     [Theory]
     [InlineData((byte)1,false,"CLUSTERED","ASC")]
     [InlineData((byte)1,true,"CLUSTERED","DESC")]

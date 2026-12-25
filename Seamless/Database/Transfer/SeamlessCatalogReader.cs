@@ -7,6 +7,7 @@ using Microsoft.SqlServer.TransactSql.ScriptDom;
 using Seamless.Database.Compilation;
 using Seamless.Database.Rdbms;
 using Seamless.Database.SqlServer;
+using Seamless.Database.SqlTranslation;
 
 namespace Seamless.Database.Transfer;
 
@@ -21,6 +22,8 @@ public sealed record ExportColumn(string PropertyName,string Name);
 
 /// <summary>スキーマ付きオブジェクト名と定義。取り込み履歴から識別子のみを読む場合は本文が空。</summary>
 public sealed record ExportSourceDefinition(string Schema,string Name,string Definition){
+    /// <summary>1つの定義が複数の文になる製品で、Definition の後に続けて実行する文。</summary>
+    internal IReadOnlyList<string> Following{get;init;}=[];
     internal string? OwnershipStatement{get;init;}
 }
 
@@ -36,6 +39,17 @@ public sealed record SeamlessCatalog(DatabaseCatalog Catalog,IReadOnlyList<Expor
 /// C# の型と列・表に宣言した SQL の設定を読む。対応できない定義は回避策つきで Issues に入れる。
 /// </summary>
 public static class SeamlessCatalogReader{
+
+    /// <summary>開いている DB から目録を読む。番号の列には、公開した後も含めて、いちばん後に採番した番号が入る。</summary>
+    internal static SeamlessCatalog Read(DatabaseContainer database){
+        var catalog=Read(database.GetType());
+        var schemas=catalog.Catalog.Schemas.Select(schema=>schema with{Tables=schema.Tables.Select(table=>{
+            if(!table.Columns.Any(static column=>column.IsIdentity)){return table;}
+            return table with{Columns=table.Columns.Select(column=>column.IsIdentity
+                ?column with{InitialIdentityValue=database.ReadIdentityPosition(schema.Name,table.Name,column)}:column).ToArray()};
+        }).ToArray()}).ToArray();
+        return catalog with{Catalog=catalog.Catalog with{Schemas=schemas}};
+    }
 
     /// <summary>コンテナの型から目録を読む。</summary>
     public static SeamlessCatalog Read(Type containerType){
@@ -71,8 +85,8 @@ public static class SeamlessCatalogReader{
                 if(type is null){
                     blocked=true;
                     issues.Add(new(CompatibilityObjectKind.Column,schema,name,columnName,"UNSUPPORTED_TYPE",
-                        $"C# の型 {property.PropertyType.FullName} に対応する SQL Server の型が無い。",
-                        [new("ExcludeTable","この表を書き出しから外す。"),new("ChangeType","列の型を、SQL Server に対応する型(数値・文字列・日時・バイト列など)に変える。")]));
+                        $"C# の型 {property.PropertyType.FullName} に対応する SQL の型が無い。",
+                        [new("ExcludeTable","この表を書き出しから外す。"),new("ChangeType","列の型を、SQL に対応する型(数値・文字列・日時・バイト列など)に変える。")]));
                     continue;
                 }
                 if(type.Kind==DatabaseTypeKind.String&&property.GetCustomAttribute<CollationAttribute>() is{} columnCollation){
@@ -85,8 +99,17 @@ public static class SeamlessCatalogReader{
                 if(calculated&&computed is null){
                     blocked=true;
                     issues.Add(new(CompatibilityObjectKind.Column,schema,name,columnName,"UNSUPPORTED_COMPUTED_GETTER",
-                        $"計算プロパティ '{columnName}' の getter を SQL Server の式に変換できません。",
+                        $"計算プロパティ '{columnName}' の getter を SQL の式に変換できません。",
                         [new("ExcludeTable","この表を書き出しから外す。")]));
+                }
+                if(computed is not null&&FormulaType(computed,properties) is{} formulaType){
+                    // C# の decimal と string は、桁と長さを持たない。宣言に無ければ、計算式から決める。
+                    if(type is{Kind:DatabaseTypeKind.Decimal,RuntimeType:null}&&declared is null or{Precision:<0}&&SqlTypeRules.IsDecimal(formulaType)){
+                        var (precision,scale)=SqlTypeRules.Shape(formulaType);
+                        type=type with{SqlTypeName=formulaType.Name,Precision=(byte)precision,Scale=(byte)scale,MaximumLength=null};
+                    }else if(type is{Kind:DatabaseTypeKind.String,RuntimeType:null,MaximumLength:null}&&SqlTypeRules.IsString(formulaType)){
+                        type=type with{SqlTypeName=formulaType.Name,MaximumLength=formulaType.Length};
+                    }
                 }
                 columns.Add(new(ordinal++,columnName,type,false,ComputedDefinition:computed?.ToSql()){
                     ComputedExpression=computed,IsComputedPersisted=computed is not null&&declared?.IsComputedPersisted==true
@@ -410,6 +433,7 @@ public static class SeamlessCatalogReader{
             if(property is null||!stored.Contains(name)){return null;}
             var type=Nullable.GetUnderlyingType(property.PropertyType)??property.PropertyType;
             return Type.GetTypeCode(type) is TypeCode.Byte or TypeCode.Int16 or TypeCode.Int32 or TypeCode.Int64 or TypeCode.Decimal
+                ||SqlServer.Types.FixedDecimal.ReadFormat(type) is not null
                 ?new(SqlConstraintOperation.Column,Column:DatabaseNames.Of(property)):null;
         }
 
@@ -424,6 +448,41 @@ public static class SeamlessCatalogReader{
             }
             return null;
         }
+    }
+
+    // 計算式の結果の型。SQL Server の決まりに従う。決められない式は null。
+    private static SqlTypeDescriptor? FormulaType(SqlServerConstraintExpression expression,PropertyInfo[] properties){
+        switch(expression.Operation){
+            case SqlConstraintOperation.Column:
+                var property=properties.Single(item=>DatabaseNames.Of(item)==expression.Column);
+                var declared=SqlColumnDeclarations.Read(property);
+                var type=declared is null?NativeType(property.PropertyType,true):DeclaredType(declared,property.PropertyType,true);
+                return type is null?null:NativeTypeSource.Describe(type,"");
+            case SqlConstraintOperation.Int32:return SqlTypeRules.Int;
+            case SqlConstraintOperation.Number when expression.TryExactDecimal(out var number):return NativeExpressionTypes.Constant(number);
+            case SqlConstraintOperation.String:
+                var length=Math.Max(1,expression.Literal!.Length);
+                return expression.Unicode?SqlTypeRules.NVarChar(length,null):SqlTypeRules.VarChar(length,null);
+            case SqlConstraintOperation.ConvertNVarChar when expression.Integer is>0 and var size0:return SqlTypeRules.NVarChar(size0,null);
+            case SqlConstraintOperation.ReplaceNull:return FormulaType(expression.Left!,properties);
+            case SqlConstraintOperation.Add or SqlConstraintOperation.Subtract or SqlConstraintOperation.Multiply:
+                if(FormulaType(expression.Left!,properties) is not{} left||FormulaType(expression.Right!,properties) is not{} right){return null;}
+                if(SqlTypeRules.IsString(left)&&SqlTypeRules.IsString(right)){
+                    if(expression.Operation!=SqlConstraintOperation.Add||SqlTypeRules.IsUnicode(left)!=SqlTypeRules.IsUnicode(right)){return null;}
+                    var unicode=SqlTypeRules.IsUnicode(left);
+                    var size=left.Length is>0&&right.Length is>0?Math.Min(left.Length.Value+right.Length.Value,unicode?4000:8000):-1;
+                    return unicode?SqlTypeRules.NVarChar(size,null):SqlTypeRules.VarChar(size,null);
+                }
+                if(!SqlTypeRules.IsNumeric(left)||!SqlTypeRules.IsNumeric(right)){return null;}
+                return SqlTypeRules.Arithmetic(Literal(expression.Left!,left,right),Literal(expression.Right!,right,left),
+                    expression.Operation switch{SqlConstraintOperation.Add=>'+',SqlConstraintOperation.Subtract=>'-',_=>'*'});
+            default:return null;
+        }
+
+        // 整数の定数は、decimal との計算では、書いた桁数の decimal になる。
+        static SqlTypeDescriptor Literal(SqlServerConstraintExpression value,SqlTypeDescriptor own,SqlTypeDescriptor other)=>
+            own.Name=="int"&&other.Name=="decimal"&&value.Operation!=SqlConstraintOperation.Column&&value.TryExactDecimal(out var number)
+                ?SqlTypeRules.Decimal(Math.Abs(number).ToString(CultureInfo.InvariantCulture).Length,0):own;
     }
 
     private static (SecondaryIndexCatalog[],SqlAdditionalIndex[]?) ReadSecondaryIndexes(Type row,string table,

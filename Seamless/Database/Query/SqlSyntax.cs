@@ -1,6 +1,6 @@
 namespace Seamless.Database.Query;
 
-public enum SqlDialect{SqlServer,MySql,PostgreSql}
+public enum SqlDialect{SqlServer,MySql,PostgreSql,Oracle}
 
 internal enum SqlStatementKind{Select,Insert,Update,Delete}
 internal enum SqlLiteralKind{Null,Integer,Decimal,Real,String,NationalString,Boolean}

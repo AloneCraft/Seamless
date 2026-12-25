@@ -6,6 +6,9 @@ namespace Seamless.FLinq.Generator;
 internal sealed class InlinedScalarFunc(Fragment scalarFragment):LambdaFunc {
     public Fragment ScalarFragment => scalarFragment;
     public string[] OuterParameterNames { get; init; } =Array.Empty<string>();
+    // ラムダの本体の式の中で宣言し(パターンの変数・out var)、入れ子の LINQ が読む変数。
+    // BodyName は本体の式の中での名前(ほかのラムダの同じ名前と重ならないように付け替えることがある)。
+    public (string Name,string TypeName,string BodyName)[] BodyLocals { get; init; } =Array.Empty<(string Name,string TypeName,string BodyName)>();
     public string BodyExpression { get; init; } = string.Empty;
     internal sealed record ProjectedAny(PlanSourceLocation Condition,PlanSourceLocation WhenTrue,PlanSourceLocation WhenFalse);
     internal ProjectedAny? AnyBranches { get; init; }
@@ -88,11 +91,13 @@ internal sealed class InlinedScalarFunc(Fragment scalarFragment):LambdaFunc {
             computation=$"{scalarType} {result}=default!;\nusing(var {enumerator}={this.RenderScalarEnumeratorExpression(aliases)}){{{enumerator}.TryGetNext(out {result});}}";
         }
         var captures=new Dictionary<string,string>(StringComparer.Ordinal);
-        for(var index=0;index<this.CapturedLocals.Length;index++){
-            var capture=this.CapturedLocals[index];
+        // 本体の式の中で宣言した変数は、ローカル関数の宣言の位置ではまだ無い。元の式の位置で値を引数として渡す。
+        var inputs=this.CapturedLocals.Select(static local=>(local.Name,local.TypeName,BodyName:local.Name)).Concat(this.BodyLocals).ToArray();
+        for(var index=0;index<inputs.Length;index++){
+            var capture=inputs[index];
             var alias=$"__scalarCapture_{suffix}_{index}";
             parameters.Add($"{capture.TypeName} {alias}");
-            calls.Add(capture.Name);
+            calls.Add(capture.BodyName);
             captures.Add(capture.Name.TrimStart('@'),alias);
         }
         if(captures.Count!=0){
@@ -100,7 +105,7 @@ internal sealed class InlinedScalarFunc(Fragment scalarFragment):LambdaFunc {
             computation=rewritten.Substring(1,rewritten.Length-2);
         }
         var invocation=function+"("+string.Join(",",calls)+")";
-        var body=this.BodyExpression.Replace(this.ScalarExpression,invocation);
+        var body=GeneratedTextReferences.Replace(this.BodyExpression,System.Text.RegularExpressions.Regex.Escape(this.ScalarExpression),invocation);
         body=ReplaceParameterReferences(body,this.OuterParameterNames,arguments);
         if(this.AnyBranches is not null && SyntaxFactory.ParseExpression(body) is {ContainsDiagnostics:false} expression
             && StripParentheses(expression) is ConditionalExpressionSyntax conditional

@@ -16,7 +16,8 @@ public sealed class DatabaseTransferAdapter{
         if(definition.Diagnostics.Any(d=>d.Severity is NativeDiagnosticSeverity.Unsupported or NativeDiagnosticSeverity.CompilationError)){throw new InvalidOperationException("The selected definition has unresolved conversion diagnostics.");}
         await using(var check=target.CreateCommand()){
             if(definition.Vendor==SqlVendor.SqlServer){check.CommandText="SELECT COUNT_BIG(*) FROM sys.objects WHERE is_ms_shipped=0";}
-            else{check.CommandText="SELECT (SELECT COUNT(*) FROM information_schema.tables WHERE table_schema=DATABASE())+(SELECT COUNT(*) FROM information_schema.routines WHERE routine_schema=DATABASE())";}
+            else if(definition.Vendor==SqlVendor.MySql){check.CommandText="SELECT (SELECT COUNT(*) FROM information_schema.tables WHERE table_schema=DATABASE())+(SELECT COUNT(*) FROM information_schema.routines WHERE routine_schema=DATABASE())";}
+            else{throw new NotSupportedException($"{definition.Vendor} への書き込みは、まだできません。");}
             if(Convert.ToInt64(await check.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false))!=0){throw new InvalidOperationException("The target database is not empty. No existing objects are replaced.");}
         }
         var count=0;
@@ -29,6 +30,7 @@ public sealed class DatabaseTransferAdapter{
 
     public async Task<long>WriteRowsAsync(DbConnection target,SqlVendor vendor,NativeTable table,IAsyncEnumerable<object?[]>rows,CancellationToken cancellationToken=default){
         ArgumentNullException.ThrowIfNull(target);ArgumentNullException.ThrowIfNull(table);ArgumentNullException.ThrowIfNull(rows);
+        if(vendor is not(SqlVendor.SqlServer or SqlVendor.MySql)){throw new NotSupportedException($"{vendor} への書き込みは、まだできません。");}
         string Quote(string name){if(vendor==SqlVendor.SqlServer){return "["+name.Replace("]","]]",StringComparison.Ordinal)+"]";}return "`"+name.Replace("`","``",StringComparison.Ordinal)+"`";}
         var relation=Quote(table.Name);
         if(vendor==SqlVendor.SqlServer){relation=Quote(table.Schema)+"."+relation;}else if(table.Schema!="dbo"){relation=Quote(table.Schema+"__"+table.Name);}

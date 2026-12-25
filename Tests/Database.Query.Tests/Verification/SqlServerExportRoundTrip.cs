@@ -266,6 +266,38 @@ public sealed class SqlServerExportRoundTrip(ITestOutputHelper output){
         }finally{context.Unload();}
     }
 
+    // 期待する型は、同じ計算列を SQL Server 2025 で作り、sys.columns を読んだ値。
+    [Theory]
+    [InlineData("(isnull([A]-[B],(0.00)))","decimal",9,2)]
+    [InlineData("([A]*[I])","decimal",19,2)]
+    [InlineData("([A]+(1))","decimal",9,2)]
+    [InlineData("([A]-(100))","decimal",9,2)]
+    [InlineData("([A]*(1.5))","decimal",11,3)]
+    [InlineData("([I]*(2.50))","decimal",14,2)]
+    [InlineData("(isnull(([A]*(1.0))*[S],(0.0)))","decimal",17,3)]
+    public void ComputedDecimalTypeFollowsItsFormula(string formula,string name,int precision,int scale){
+        var number=new DatabaseType(DatabaseTypeKind.Decimal,false,Precision:8,Scale:2,SqlTypeName:"decimal");
+        var result=new DatabaseType(DatabaseTypeKind.Decimal,false,Precision:(byte)precision,Scale:(byte)scale,SqlTypeName:name);
+        var catalog=new DatabaseCatalog("Amounts",[new("dbo",[new("Line",[
+            new(0,"Id",new(DatabaseTypeKind.Int32,false,SqlTypeName:"int"),false),
+            new(1,"A",number,false),new(2,"B",number,false),
+            new(3,"I",new(DatabaseTypeKind.Int32,false,SqlTypeName:"int"),false),
+            new(4,"S",new(DatabaseTypeKind.Int16,false,SqlTypeName:"smallint"),false),
+            new(5,"Total",result,false,ComputedDefinition:formula)
+        ],new("PK_Line",[new("Id",false)]))])],"Latin1_General_100_CI_AS");
+        var options=new ViewImportOptions(new SqlServerViewTranslator());
+        foreach(var generated in new[]{CSharpDatabaseGenerator.GenerateManagedImport(catalog,options),CSharpDatabaseGenerator.Generate(catalog,options)}){
+            Assert.DoesNotContain(generated.Compatibility,issue=>issue.Code=="COMPUTED_GETTER_NOT_TRANSLATED");
+            var context=new AssemblyLoadContext(nameof(ComputedDecimalTypeFollowsItsFormula),isCollectible:true);
+            try{
+                var restored=SeamlessCatalogReader.Read(TranslatedViewImport.Compile(context,generated).GetType(generated.TypeFullName,true)!);
+                Assert.Empty(restored.Issues);
+                var type=restored.Catalog.Schemas.Single().Tables.Single().Columns.Single(column=>column.Name=="Total").Type;
+                Assert.Equal((name,precision,scale),(type.SqlTypeName,(int)type.Precision!,(int)type.Scale!));
+            }finally{context.Unload();}
+        }
+    }
+
     [Fact]
     public void ImportedHierarchyColumnUsesItsOwnClrTypeAndGetter(){
         var table=new TableCatalog("Employee",[
@@ -435,8 +467,8 @@ public sealed class SqlServerExportRoundTrip(ITestOutputHelper output){
         Assert.Empty(analysis.Database.Tables);
         var unsupported=analysis.Diagnostics.ToDictionary(static diagnostic=>diagnostic.ObjectName!);
         Assert.Equal(2,unsupported.Count);
-        Assert.Equal("NATIVE_UNSUPPORTED_QUERY",unsupported["Unsupported"].Code);
-        Assert.Equal("NATIVE_UNSUPPORTED_EXPRESSION",unsupported["PossibleGuard"].Code);
+        Assert.Equal("NATIVE_UNSUPPORTED_QUERY",unsupported["dbo.Unsupported"].Code);
+        Assert.Equal("NATIVE_UNSUPPORTED_EXPRESSION",unsupported["dbo.PossibleGuard"].Code);
         var exported=new global::Seamless.Database.Compilation.VendorSqlGenerator().Generate(analysis.Database,SqlVendor.SqlServer);
         Assert.Empty(exported.Diagnostics);
         Assert.DoesNotContain("CREATE TABLE",exported.SchemaSql);
@@ -1274,12 +1306,12 @@ public sealed class SqlServerExportRoundTrip(ITestOutputHelper output){
     [Fact]
     public void RollupKeepsNullKeySeparateFromSubtotalAndReturnsEmptyGrandTotal(){
         var details=new (string? Category,int Amount)[]{(null,2),(null,3),("A",7)};
-        var groups=SqlRollup.Group(details,1,row=>[row.Category]).ToArray();
+        var groups=SqlRollup.Group(details,1,row=>row.Category).ToArray();
         Assert.Collection(groups,
             detail=>{Assert.Equal((byte?)0,SqlRollup.Grouping(detail,0));Assert.Equal(5,detail.Sum(row=>row.Amount));},
             detail=>{Assert.Equal((byte?)0,SqlRollup.Grouping(detail,0));Assert.Equal(7,detail.Sum(row=>row.Amount));},
             total=>{Assert.Equal((byte?)1,SqlRollup.Grouping(total,0));Assert.Equal(12,total.Sum(row=>row.Amount));});
-        var empty=Assert.Single(SqlRollup.Group(Array.Empty<int>(),1,row=>[row]));
+        var empty=Assert.Single(SqlRollup.Group(Array.Empty<int>(),1,row=>row));
         Assert.Equal((byte?)1,SqlRollup.Grouping(empty,0));
         Assert.Empty(empty);
     }
@@ -1406,7 +1438,8 @@ public sealed class SqlServerExportRoundTrip(ITestOutputHelper output){
             var previewErrors=new List<string>();
             var plan=SqlServerDatabaseExporter.Prepare(catalog,new("","test"),type,previewErrors:previewErrors);
             Assert.Contains(plan.Objects,item=>item.Definition.Name=="ItemIds");
-            Assert.Contains("dbo.Status",Assert.Single(previewErrors),StringComparison.Ordinal);
+            Assert.Empty(previewErrors);
+            Assert.Contains("RETURN 7",Assert.Single(plan.Objects,item=>item.Definition.Name=="Status").Definition.Definition,StringComparison.Ordinal);
             var restoredProcedure=Assert.Single(plan.Objects,item=>item.Definition.Name=="Notify");
             Assert.Contains("PROCEDURE [dbo].[Notify]",restoredProcedure.Definition.Definition,StringComparison.Ordinal);
             Assert.Contains("PRINT ",restoredProcedure.Definition.Definition,StringComparison.Ordinal);
@@ -1809,6 +1842,53 @@ public sealed class SqlServerExportRoundTrip(ITestOutputHelper output){
 
         static int[] Run(global::System.Reflection.Assembly assembly)=>
             Assert.IsType<int[]>(assembly.GetType("Probe",true)!.GetMethod("Run")!.Invoke(null,null));
+    }
+
+    [SqlServerFact,Trait("Category","LiveSqlServer")]
+    public async Task ExportContinuesNumbersThatAreNoLongerInTheRows(){
+        var integer=new DatabaseType(DatabaseTypeKind.Int32,false,SqlTypeName:"int");
+        TableCatalog Numbered(string name,decimal seed,decimal step)=>new(name,[
+            new(0,"Id",integer,true){IdentitySeed=seed,IdentityIncrement=step},new(1,"Score",integer,false)],new("PK_"+name,[new("Id",false)]));
+        var generated=CSharpDatabaseGenerator.Generate(new("ContinuedNumbers",[
+            new("dbo",[Numbered("Unused",5,2),Numbered("Emptied",1,1),Numbered("Behind",1,3),Numbered("Falling",-1,-1),Numbered("Ahead",1,1)])
+        ],"SQL_Latin1_General_CP1_CI_AS"),new ViewImportOptions(new SqlServerViewTranslator()));
+        const string rows="""
+            public static class Rows{
+                public static global::Seamless.Database.DatabaseContainer Open(string root){
+                    var db=new ContinuedNumbers.DatabaseContainer(global::Seamless.Database.DatabaseContainerOptions.OnStorage(root) with{
+                        IndexSize=16,PageSize=4096,SegmentSize=65536,MemorySize=65536
+                    });
+                    db.dbo.Behind.Insert(new(new(4),0));
+                    db.dbo.Falling.Insert(new(new(-3),0));
+                    db.dbo.Ahead.Insert(new(new(50),0));
+                    return db;
+                }
+            }
+            """;
+        var settings=new SqlConnectionStringBuilder(Environment.GetEnvironmentVariable("SEAMLESS_SQLSERVER_TEST_CONNECTION")){InitialCatalog="master",Pooling=false};
+        await using var master=new SqlConnection(settings.ConnectionString);
+        await master.OpenAsync();
+        var directory=await global::Seamless.Tests.SqlServerTestStorage.ResolveAsync(master);
+        var target="Seamless_ContinuedNumbers_"+Guid.NewGuid().ToString("N");
+        var storage=Path.Combine(Path.GetTempPath(),target);
+        var context=new AssemblyLoadContext(nameof(ExportContinuesNumbersThatAreNoLongerInTheRows),isCollectible:true);
+        try{
+            var assembly=TranslatedViewImport.Compile(context,generated with{Files=[..generated.Files,new("Rows.cs",rows)]});
+            using var database=Assert.IsAssignableFrom<DatabaseContainer>(assembly.GetType("Rows",true)!.GetMethod("Open")!.Invoke(null,[storage]));
+            foreach(var (table,last) in new[]{("Emptied",7m),("Behind",10m),("Falling",-9m),("Ahead",20m)}){database.SetImportedIdentityInitialValue("dbo",table,"Id",last);}
+            _=await SqlServerDatabaseExporter.ExportAsync(database,SeamlessCatalogReader.Read(database),new(settings.ConnectionString,target){DataDirectory=directory});
+            settings.InitialCatalog=target;
+            await using var connection=new SqlConnection(settings.ConnectionString);
+            await connection.OpenAsync();
+            foreach(var (table,next) in new[]{("Unused",5),("Emptied",8),("Behind",13),("Falling",-10),("Ahead",51)}){
+                await using var insert=new SqlCommand($"INSERT dbo.{table}(Score) OUTPUT inserted.Id VALUES(1);",connection);
+                Assert.Equal((table,next),(table,(int)(await insert.ExecuteScalarAsync())!));
+            }
+        }finally{
+            context.Unload();
+            await global::Seamless.Tests.SqlServerTestStorage.DropAsync(master,target,directory);
+            if(Directory.Exists(storage)){Directory.Delete(storage,recursive:true);}
+        }
     }
 
     [SqlServerFact,Trait("Category","LiveSqlServer")]

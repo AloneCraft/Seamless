@@ -10,7 +10,7 @@ using Seamless.Linq.Analyzers;
 namespace Seamless.Database.Query.Tests;
 
 /// <summary>移行コードで値の指定が足りない列の知らせと、引数を加える自動修正を確かめる。</summary>
-// 文字列への Where は高速化の生成器がビルドできないので、この試験は対象から外す。
+// 別の DLL の拡張メソッド(WithAnalyzers)を呼ぶメソッドは、高速化の生成器が取り込めず実行時の例外にする(FLINQ002)ので、この試験は対象から外す。
 [global::Seamless.FLinq.LinqIntercept(false)]
 public sealed class MigrationAnalyzerTests{
     private const string Rows="""

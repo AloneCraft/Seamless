@@ -98,6 +98,41 @@ public sealed class ImportedTableRules(ITestOutputHelper output){
         }finally{context.Unload();}
     }
 
+    // MySQL の照合順序。後ろの空白と、形の違う引用符を区別する。
+    [Theory,InlineData("Latin1_General_100_CI_AI_NOPAD",true),InlineData("Latin1_General_100_CI_AI_NOPAD",false),InlineData("Latin1_General_100_CS_AS_KS_WS_NOPAD",true)]
+    public void QuotesAndTrailingSpacesAreKeptApart(string order,bool isDefault){
+        var id=new ColumnCatalog(0,"Id",new(DatabaseTypeKind.Int32,false,SqlTypeName:"int"),false);
+        var text=new ColumnCatalog(1,"T",new(DatabaseTypeKind.String,false,40,SqlTypeName:"nvarchar"){Collation=order},false);
+        string[] conditions=["[T]<>N'\"'","[T]=N'a '","[T]=N'A'"];
+        var table=new TableCatalog("Items",[id,text],new("PK_Items",[new("Id",false)]),checkConstraints:[..conditions.Select(static (sql,index)=>new CheckConstraintCatalog("CK_"+index,"("+sql+")",false))]);
+        var view=new ViewCatalog("Quoted",[id],null,"CREATE VIEW dbo.Quoted AS SELECT Id FROM dbo.Items WHERE T=N'\"' OR T>N'a ';");
+        var generated=global::Seamless.Database.Rdbms.CSharpDatabaseGenerator.Generate(new DatabaseCatalog("Quotes",[new("dbo",[table],views:[view])],isDefault?order:TextOrder),new ViewImportOptions(new SqlServerViewTranslator()));
+        Assert.Empty(generated.Compatibility);
+        // 比べ方は1か所に書き、どの条件もそれを使う。
+        Assert.Contains(isDefault?"TextRules.Compare(":$"TextRules.{order}.Compare(",string.Concat(generated.Files.Select(static file=>file.Content)),StringComparison.Ordinal);
+        var context=new AssemblyLoadContext(nameof(QuotesAndTrailingSpacesAreKeptApart),isCollectible:true);
+        try{
+            var assembly=TranslatedViewImport.Compile(context,generated);
+            var row=assembly.GetType("Quotes.Tables.dbo.Items",true)!;
+            var restored=RestoredTable(assembly,generated,"dbo","Items");
+            var rules=assembly.GetType("Quotes.TableRules.dbo.Items",true)!.GetNestedType("Check",BindingFlags.NonPublic)!;
+            var collation=global::Seamless.Database.SqlServer.Functions.SqlCollation.Get(order);
+            string[] values=["\"","“","”","'","’","a","a ","A","á","","“a"];
+            Func<string,bool>[] answers=[value=>collation.Compare(value,"\"")!=0,value=>collation.Compare(value,"a ")==0,value=>collation.Compare(value,"A")==0];
+            Assert.True(answers[0]("“"));
+            Assert.False(answers[1]("a"));
+            for(var index=0;index<conditions.Length;index++){
+                var rule=rules.GetMethod("CK_"+index)??throw new InvalidOperationException("C# の検査が無い: "+conditions[index]);
+                foreach(var value in values){Assert.True(answers[index](value)==(bool)rule.Invoke(null,[Create(row,[id,text],new Dictionary<string,object?>{["Id"]=1,["T"]=value})])!,conditions[index]+" / "+value);}
+                Assert.True(SqlServerConstraintExpression.Parse(Assert.Single(restored.CheckConstraints,item=>item.Name=="CK_"+index).Definition,check:true)!.ToSql()==SqlServerConstraintExpression.Parse("("+conditions[index]+")",check:true)!.ToSql(),conditions[index]);
+            }
+        }finally{context.Unload();}
+        var snapshot=NativeCompilationSnapshot.Create("quotes",generated.Files.Select(static file=>new NativeSourceFile(file.RelativePath,file.Content)));
+        var analysis=new NativeDatabaseCompiler().Analyze(snapshot,generated.TypeFullName);
+        Assert.Empty(analysis.Diagnostics);
+        Assert.Contains(analysis.Database.Queries,static query=>query.Name=="Quoted");
+    }
+
     [Fact]
     public void RandomTriggerFiltersKeepSqlAnswersAndReturnToSql(){
         var random=new Random(7);

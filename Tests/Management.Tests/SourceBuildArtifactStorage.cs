@@ -56,6 +56,14 @@ public sealed class SourceBuildArtifactStorage{
         using var missing=SourceBuildArtifactInspector.CaptureFiles(CancellationToken.None);
         Assert.Equal("BuildMismatch",Assert.Throws<ManagementException>(()=>SourceBuildArtifactInspector.CheckDependencies(assembly,image,missing)).Code);
     }
+    /// <summary>Oracle の接続の部品は、付いてこない DLL も参照する。その参照があっても、利用者の DLL を検査できる。</summary>
+    [Fact]public void OptionalReferencesOfSharedDependenciesAreNotRequired(){
+        var assembly=typeof(ManagementStore).Assembly.Location;
+        using var capture=SourceBuildArtifactInspector.CaptureFiles(CancellationToken.None);
+        var names=SourceBuildArtifactInspector.CheckDependencies(assembly,File.ReadAllBytes(assembly),capture).Select(static item=>item.Name).ToArray();
+        Assert.Contains("Oracle.ManagedDataAccess",names);
+        Assert.DoesNotContain("Oracle.ManagedDataAccess.Azure",names);
+    }
     [Fact]public void ManagementRowsKeepTheirPersistedAssemblyIdentity(){
         var identity=typeof(global::Seamless.Execution.Store).Assembly.GetType("Seamless.Execution.PersistedTypeIdentity",true)!;
         var flags=System.Reflection.BindingFlags.Static|System.Reflection.BindingFlags.NonPublic;

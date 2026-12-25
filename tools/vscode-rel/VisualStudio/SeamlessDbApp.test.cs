@@ -80,7 +80,8 @@ internal static class SeamlessDbAppTests{
         await bridge.ReceiveAsync("{type:'cancel',id:1}");
         await running;
         Check(sent[0].Long&&!sent[1].Long,"長い処理を分けていません。");
-        Check(sent[1].Parameters["connection"].Value<string>("connectionString").Contains("秘密")&&sent[1].Parameters.Value<string>("table")=="t","登録済みの接続を渡していません。");
+        var registered=sent[1].Parameters["connection"];
+        Check(registered.Value<string>("connectionString")=="data source=."&&registered.Value<string>("password")=="秘密"&&sent[1].Parameters.Value<string>("table")=="t","登録済みの接続を、パスワードを分けて渡していません。");
         Check(posted.Any(message=>message.Value<string>("type")=="progress"&&message.Value<long>("id")==1),"進み具合が届きません。");
         Check(posted.Single(message=>message.Value<string>("type")=="response"&&message.Value<long>("id")==1).Value<string>("code")=="Cancelled","取り消しを返していません。");
         async Task<JObject> Host(string json){

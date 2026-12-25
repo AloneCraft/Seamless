@@ -16,7 +16,7 @@ internal sealed class CrossProductCSharp:IDisposable{
     private readonly AssemblyLoadContext context=new(nameof(CrossProductCSharp),isCollectible:true);
     private readonly Assembly assembly;
     private readonly DatabaseContainer database;
-    private readonly IDisposable read;
+    private IDisposable? read;
     internal CrossProductCSharp(IReadOnlyList<GeneratedSourceFile> files,CrossTable[] tables){
         const string name=CrossProductFiles.DatabaseName;
         // 組み立てに要るのはファイルだけ。表の一覧は、行を入れるときに使う。
@@ -25,17 +25,19 @@ internal sealed class CrossProductCSharp:IDisposable{
         this.DatabaseType=this.assembly.GetType(name+"."+GeneratedDatabase.ContainerClassName,true)!;
         this.database=(DatabaseContainer)Activator.CreateInstance(this.DatabaseType,[DatabaseContainerOptions.InMemory with{RecordSerialization=DatabaseRecordSerialization.CanonicalV1}])!;
         _=GeneratedDatabaseLoader.Load(this.database,bindings,new Rows(tables));
-        this.read=(IDisposable)CompiledFixtureCall.Bind(this.DatabaseType.GetMethod("BeginRead")!,false).Invoke(this.database,[CancellationToken.None])!;
     }
     internal Type DatabaseType{get;}
+    /// <summary>行の入った DB。答えを読み始めると、ほかの読み取りは始められない。</summary>
+    internal DatabaseContainer Database=>this.database;
+    private IDisposable Read=>this.read??=(IDisposable)CompiledFixtureCall.Bind(this.DatabaseType.GetMethod("BeginRead")!,false).Invoke(this.database,[CancellationToken.None])!;
 
     /// <summary>答えを返す。書く手続きなど、ゲートウェイが無いと動かない物は null。</summary>
     internal CrossAnswer? Ask(CrossCase item,Dictionary<string,string?>? arguments){
         var owner=this.assembly.GetType($"{CrossProductFiles.DatabaseName}.{(item.Kind=="procedure"?"Procedures":"Extensions")}.dbo",true)!;
         var method=owner.GetMethods(BindingFlags.Public|BindingFlags.Static).Single(method=>method.Name==(item.Kind=="view"?"get_":"")+item.Name);
         var parameters=method.GetParameters();
-        if(item.Kind=="procedure"&&(method.ReturnType!=typeof(ResultSet)||parameters.Length!=1+(arguments?.Count??0))){return null;}
-        var schema=this.read.GetType().GetProperty("dbo")!.GetValue(this.read);
+        if(item.Kind=="procedure"&&(!IsResult(method.ReturnType)||parameters.Length!=1+(arguments?.Count??0))){return null;}
+        var schema=this.Read.GetType().GetProperty("dbo")!.GetValue(this.Read);
         // 引数を宣言の長さへ直すのは、呼ぶ側の仕事。
         var declared=SqlRoutineSignatures.Find(this.DatabaseType,"dbo",item.Name)?.Parameters;
         object?[] values=[schema,..parameters.Skip(1).Select((parameter,index)=>{
@@ -45,7 +47,7 @@ internal sealed class CrossProductCSharp:IDisposable{
         })];
         try{
             var result=CompiledFixtureCall.Bind(method,false).Invoke(null,values);
-            if(result is ResultSet set){return new([new([..set.Columns.Select(static column=>Column(column.Name,column.Type))],true,[..set.Rows.Select(static row=>Texts(row))])],Returned:"0");}
+            if(result is not null&&IsResult(result.GetType())){return new([Written(result)],Returned:"0");}
             if(method.ReturnType.IsGenericType&&result is IEnumerable rows){
                 var properties=method.ReturnType.GenericTypeArguments[0].GetProperties().Where(static property=>property.Name!="EqualityContract").ToArray();
                 return new([new([..properties.Select(static property=>Column(DatabaseNames.Of(property),property.PropertyType))],false,
@@ -60,23 +62,44 @@ internal sealed class CrossProductCSharp:IDisposable{
     internal CrossAnswer AskWritten(string name){
         var method=this.assembly.GetType(CrossProductFiles.DatabaseName+".Procedures.dbo",true)!.GetMethod(name)!;
         var writer=DispatchProxy.Create<IProcedureExecution,ResultWriter>();
-        _=CompiledFixtureCall.Bind(method,false).Invoke(null,[this.read.GetType().GetProperty("dbo")!.GetValue(this.read),writer]);
+        using var scope=new global::Seamless.Execution.ExecutionScope();
+        ((ResultWriter)(object)writer).Scope=scope;
+        _=CompiledFixtureCall.Bind(method,false).Invoke(null,[this.Read.GetType().GetProperty("dbo")!.GetValue(this.Read),writer]);
         return new([..((ResultWriter)(object)writer).Results]);
     }
     internal class ResultWriter:DispatchProxy{
         internal List<CrossResult> Results{get;}=[];
+        internal global::Seamless.Execution.ExecutionScope Scope=null!;
         protected override object? Invoke(MethodInfo? method,object?[]? arguments){
             switch(method!.Name){
                 case "Write":
-                    var set=(ResultSet)arguments![0]!;
-                    this.Results.Add(new([..set.Columns.Select(static column=>Column(column.Name,column.Type))],true,[..set.Rows.Select(static row=>Texts(row))]));
+                    this.Results.Add(Written(arguments![0]!));
                     return null;
-                case "SuppressRowCountNotification":return null;
-                case "get_ReturnStatus":return 0;
+                case "Assign" when !IsResult(arguments![0]!.GetType()):
+                    return new Func<IEnumerable<int>,Action<int>,int>(Assign).Method.GetGenericMethodDefinition().MakeGenericMethod(method.GetGenericArguments())
+                        .Invoke(null,BindingFlags.DoNotWrapExceptions,null,arguments,null);
+                case "SuppressRowCountNotification" or "Complete" or "CompleteWrite" or "RecordIdentity" or "RestoreOnRollback":return null;
+                case "get_WorkScope":return this.Scope;
+                case "get_ReturnStatus" or "get_TransactionCount":return 0;
+                case "get_TransactionState":return (short)0;
                 default:throw new NotSupportedException(method.Name);
             }
         }
+        private static int Assign<TRow>(IEnumerable<TRow> rows,Action<TRow> assign){
+            var count=0;
+            foreach(var row in rows){
+                assign(row);
+                count++;
+            }
+            return count;
+        }
     }
+    private static bool IsResult(Type type)=>type.IsGenericType&&type.GetGenericTypeDefinition()==typeof(ResultSet<>);
+    // 行の型は手続きごとに違うので、結果に付いた型で読む。
+    private static CrossResult Written(object result)=>(CrossResult)new Func<ResultSet<int>,CrossResult>(Written).Method.GetGenericMethodDefinition()
+        .MakeGenericMethod(result.GetType().GenericTypeArguments).Invoke(null,BindingFlags.DoNotWrapExceptions,null,[result],null)!;
+    private static CrossResult Written<TRow>(ResultSet<TRow> set)=>
+        new([..set.Columns!.Select(static column=>Column(column.Name,column.Type))],true,[..set.Rows.Select(static row=>Texts(RowValues<TRow>.Read(row)))]);
     private static CrossResultColumn Column(string name,Type type)=>new(name,Neutral(type),"",true);
     private static string?[] Texts(IEnumerable<object?> values)=>[..values.Select(static value=>SqlServerImportSource.ToSqlValue(value) is{} plain?CrossValue.Text(plain,Neutral(plain.GetType())):null)];
     private static object? Value(string? text,Type type)=>text is null?null:SqlServerImportSource.ConvertValue(CrossValue.Parse(text,Neutral(type))!,type);
@@ -97,7 +120,7 @@ internal sealed class CrossProductCSharp:IDisposable{
         _=>null
     };
     public void Dispose(){
-        this.read.Dispose();
+        this.read?.Dispose();
         this.database.Dispose();
         this.context.Unload();
     }

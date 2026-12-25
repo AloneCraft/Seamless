@@ -1,10 +1,7 @@
 using System.Security.Cryptography;
 using System.Text.Json;
-using Microsoft.Data.SqlClient;
 using Seamless.Database;
 using Seamless.Database.Rdbms;
-using Seamless.Database.SqlServer;
-using Seamless.Database.SqlTranslation;
 using Seamless.Database.Transfer;
 
 namespace Seamless.Management.Server;
@@ -12,10 +9,12 @@ namespace Seamless.Management.Server;
 internal sealed record DatabaseExportRequest(string Database,string DefinitionId,long Version,string ArtifactHash,bool IncludeRows,
     ExternalConnectionRequest? Connection,string? Destination){
     internal Guid OperationId{get;init;}
+    /// <summary>SQL ファイルへ書き出すときの製品。接続があるときは接続の製品を使う。</summary>
+    public string Provider{get;init;}="SqlServer";
 }
 internal sealed record DatabaseExportNotice(string Object,string Reason,bool CanOmit);
 internal sealed record DatabaseExportPreview(string Token,string[] Tables,DatabaseExportNotice[] Notices,bool CanExport){
-    /// <summary>書き出せるが、SQL Server では動きが変わる所。確認や除外は求めない。</summary>
+    /// <summary>書き出せるが、書き出し先では動きが変わる所。確認や除外は求めない。</summary>
     public ExternalCompatibilityIssue[] Issues{get;init;}=[];
 }
 internal sealed record DatabaseExportResult(IReadOnlyDictionary<string,long> Rows,Stream? Script){
@@ -76,7 +75,7 @@ internal sealed partial class NativeRuntime{
 }
 
 internal sealed partial class ExternalTransferService{
-    private sealed record ExportPreparation(SeamlessCatalog Catalog,SqlServerExportOptions Options,DatabaseExportPreview Preview);
+    private sealed record ExportPreparation(ExternalVendor Vendor,SeamlessCatalog Catalog,DatabaseExportOptions Options,DatabaseExportPreview Preview);
 
     internal Task<DatabaseExportPreview> PreviewExportAsync(ManagementService management,UserAccount owner,DatabaseExportRequest request,CancellationToken cancellationToken)=>
         management.WithExportDatabaseAsync(owner,request,async instance=>
@@ -96,15 +95,15 @@ internal sealed partial class ExternalTransferService{
                 stages.Begin("外部 DB への出力",true);
                 if(connection.SavePassword){await this.ConnectAsync(connection,cancellationToken).ConfigureAwait(false);}
                 var options=plan.Options with{DataDirectory=serverDataDirectory};
-                var external=await SqlServerDatabaseExporter.ExportAsync(instance.Database,plan.Catalog,options,stages,cancellationToken,stages.FinalizeOutput).ConfigureAwait(false);
-                return new DatabaseExportResult(external.Rows,null);
+                var rows=await plan.Vendor.AskAsync(()=>plan.Vendor.Exporter.ExportAsync(instance.Database,plan.Catalog,options,stages,stages.FinalizeOutput,cancellationToken),cancellationToken).ConfigureAwait(false);
+                return new DatabaseExportResult(rows,null);
             }
             var directory=Path.Combine(management.ManagementRoot,"temporary");
             Directory.CreateDirectory(directory);
             var path=Path.Combine(directory,Guid.NewGuid().ToString("N")+".sql");
             try{
                 stages.Begin("SQL ファイルへの出力",true);
-                await SqlServerDatabaseExporter.WriteRestoreScriptAsync(instance.Database,plan.Catalog,path,plan.Options,cancellationToken,stages,stages.FinalizeOutput).ConfigureAwait(false);
+                await plan.Vendor.Exporter.WriteScriptAsync(instance.Database,plan.Catalog,path,plan.Options,stages,stages.FinalizeOutput,cancellationToken).ConfigureAwait(false);
                 return new DatabaseExportResult(new Dictionary<string,long>(),new FileStream(path,FileMode.Open,FileAccess.Read,FileShare.Read|FileShare.Delete,
                     65536,FileOptions.Asynchronous|FileOptions.SequentialScan|FileOptions.DeleteOnClose));
             }catch{
@@ -133,18 +132,19 @@ internal sealed partial class ExternalTransferService{
         if(request.Version<=0||string.IsNullOrWhiteSpace(request.ArtifactHash)){
             throw new ManagementException("InvalidRequest","エクスポート元の公開版を指定してください。");
         }
-        var connection="";
+        var vendor=ExternalVendor.Get(request.Connection?.Provider??request.Provider,vendors);
+        ExternalEndpoint? endpoint=null;
         var destination=request.Database;
         if(request.Connection is{} external){
             destination=request.Destination??"";
-            SqlServerDatabaseExporter.ValidateDestinationName(destination);
-            (connection,_)=this.Resolve(external);
+            vendor.Exporter.ValidateName(destination);
+            endpoint=vendor.Resolve(external,credentials);
         }else if(request.Destination is not null){
             throw new ManagementException("InvalidRequest","SQLファイルには出力先DB名を指定できません。");
         }
 
         var type=instance.Database.GetType();
-        var catalog=SeamlessCatalogReader.Read(type);
+        var catalog=SeamlessCatalogReader.Read(instance.Database);
         var excludedTables=new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var excludedQueries=new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var notices=new List<DatabaseExportNotice>();
@@ -155,7 +155,7 @@ internal sealed partial class ExternalTransferService{
         foreach(var objectInfo in objects.Where(item=>item.UsesRelation)){
             var name=(string.IsNullOrEmpty(objectInfo.Schema)?"dbo":objectInfo.Schema)+"."+objectInfo.Name;
             var exclusions=objectInfo.Kind=="Table"?excludedTables:excludedQueries;
-            if(exclusions.Add(name)){notices.Add(new(name,"RelationのためSQL Serverへ出力しません。",true));}
+            if(exclusions.Add(name)){notices.Add(new(name,$"Relationのため{vendor.Name}へ出力しません。",true));}
         }
         foreach(var table in catalog.Tables.Where(table=>table.Blocked)){
             var name=table.Schema+"."+table.Name;
@@ -165,71 +165,46 @@ internal sealed partial class ExternalTransferService{
                     issue.Code=="UNSUPPORTED_COMPUTED_GETTER"?name+"."+issue.Column:name,
                     issue.Code=="UNSUPPORTED_COMPUTED_GETTER"?issue.Difference+" 確認後、この表を出力対象から外します。":issue.Difference,true)));
         }
-        var options=new SqlServerExportOptions(connection,destination){SchemaOnly=!request.IncludeRows,
-            ExcludedTables=excludedTables,ExcludedViews=excludedQueries,RequireFullText=true};
+        var knownTables=catalog.Tables.Select(static table=>table.Schema+"."+table.Name).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        // 外すと決めた物の入れ物。表とビュー・関数・手続きのどちらでもなければ null。
+        HashSet<string>? Exclusions(string name)=>knownTables.Contains(name)?excludedTables:knownQueries.Contains(name)?excludedQueries:null;
+        var options=new DatabaseExportOptions(endpoint?.ConnectionString??"",destination){SchemaOnly=!request.IncludeRows,ExcludedTables=excludedTables,ExcludedViews=excludedQueries};
         string[] tables=[];
         ExternalCompatibilityIssue[] issues=[];
-        var needsFullText=false;
+        DatabaseExportPlan? plan=null;
         try{
-            SqlServerDatabaseExporter.ExportPlan plan;
             while(true){
-                var errors=new List<string>();
-                plan=SqlServerDatabaseExporter.Prepare(catalog,options,type,cancellationToken,errors);
-                if(errors.Count==0){
-                    _=SqlServerDatabaseExporter.OrderExportObjects(plan,cancellationToken);
-                    break;
-                }
+                var failures=new List<ExportFailure>();
+                plan=vendor.Exporter.Prepare(catalog,options,instance.Database,failures,cancellationToken);
+                if(failures.Count==0){break;}
                 var added=false;
-                foreach(var message in errors){
-                    var separator=message.IndexOf(" — ",StringComparison.Ordinal);
-                    var name=separator>0?message[..separator]:request.Database;
-                    var canOmit=separator>0&&knownQueries.Contains(name)&&!excludedQueries.Contains(name);
-                    notices.Add(new(name,separator>0?message[(separator+3)..]:message,canOmit));
+                foreach(var failure in failures){
+                    var canOmit=failure.Object is{} name&&Exclusions(name)?.Contains(name)==false;
+                    notices.Add(new(failure.Object??request.Database,failure.Reason,canOmit));
                 }
-                foreach(var notice in notices.Where(notice=>notice.CanOmit&&knownQueries.Contains(notice.Object))){
-                    added|=excludedQueries.Add(notice.Object);
+                foreach(var notice in notices.Where(static notice=>notice.CanOmit)){
+                    added|=Exclusions(notice.Object)?.Add(notice.Object)==true;
                 }
                 if(!added||notices.Any(notice=>!notice.CanOmit)){break;}
             }
-            needsFullText=plan.Script.FullTextStatements.Count>0;
             tables=plan.Tables.Select(table=>table.Schema+"."+table.Name).ToArray();
-            // SQL Server で動く文そのものを読んで調べる。動きを合わせるための SET XACT_ABORT ON は足さず、知らせるだけにする。
-            issues=plan.Objects.Where(item=>item.Kind==CompatibilityObjectKind.StoredProcedure&&ProcedureTranslator.Differences(item.Definition.Definition).StopsOnError)
-                .OrderBy(item=>item.Definition.Schema+"."+item.Definition.Name,StringComparer.Ordinal)
-                .Select(item=>new ExternalCompatibilityIssue(item.Kind.ToString(),item.Definition.Schema,item.Definition.Name,null,"PROCEDURE_CONTINUES_AFTER_ERROR",
-                    "C# ではエラーの所で止まりますが、SQL Server では次の文へ進みます。",[])).ToArray();
+            issues=plan.Differences.Select(item=>new ExternalCompatibilityIssue(item.Kind.ToString(),item.Schema,item.Name,item.Column,item.Code,item.Difference,[])).ToArray();
             foreach(var issue in plan.Issues.Where(issue=>issue.Code=="EXCLUDED_FOREIGN_KEY")){
                 notices.Add(new(issue.Schema+"."+issue.Name,issue.Difference,true));
             }
-            if(request.Connection is null&&(plan.Target.ImportedSqlColumnEncryption is not null||plan.Target.ImportedSqlMemoryOptions is not null)){
-                notices.Add(new(request.Database,"暗号化列またはメモリ最適化ファイルグループを含むDBは単一ファイルに出力できません。",false));
-            }
+            if(request.Connection is null&&plan.ScriptProblem is{} problem){notices.Add(new(request.Database,problem,false));}
         }catch(Exception error)when(error is InvalidDataException or NotSupportedException or InvalidOperationException){
             notices.AddRange(error.Message.Split('\n',StringSplitOptions.RemoveEmptyEntries)
                 .Select(message=>new DatabaseExportNotice(request.Database,message.TrimEnd('\r'),false)));
         }
-        var target="";
-        if(request.Connection is not null){
-            var builder=new SqlConnectionStringBuilder(connection){InitialCatalog="master"};
-            target=new SqlConnectionStringBuilder(request.Connection.ConnectionString){InitialCatalog="master"}.ConnectionString;
-            await using var sql=new SqlConnection(builder.ConnectionString);
-            await sql.OpenAsync(cancellationToken).ConfigureAwait(false);
-            await using var query=new SqlCommand("SELECT DB_ID(@name);",sql);
-            query.Parameters.AddWithValue("@name",destination);
-            if(await query.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false) is not null and not DBNull){
-                notices.Add(new(destination,"出力先に同じ名前のDBがあります。別の名前を指定してください。",false));
-            }
-            if(needsFullText){
-                await using var fullText=new SqlCommand("SELECT CONVERT(int,FULLTEXTSERVICEPROPERTY('IsFullTextInstalled'));",sql);
-                if(await fullText.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false) is not 1){
-                    notices.Add(new(destination,"出力先のSQL Serverで全文検索を利用できません。",false));
-                }
-            }
+        if(endpoint is not null){
+            notices.AddRange((await vendor.AskAsync(()=>vendor.CheckDestinationAsync(endpoint,destination,plan,cancellationToken),cancellationToken).ConfigureAwait(false))
+                .Select(problem=>new DatabaseExportNotice(destination,problem,false)));
         }
         var ordered=notices.Distinct().OrderBy(notice=>notice.Object,StringComparer.Ordinal).ThenBy(notice=>notice.Reason,StringComparer.Ordinal).ToArray();
         var token=Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(new{
-            request.Database,request.DefinitionId,request.Version,request.ArtifactHash,request.IncludeRows,External=request.Connection is not null,Target=target,Destination=destination,Tables=tables,Notices=ordered
+            request.Database,request.DefinitionId,request.Version,request.ArtifactHash,request.IncludeRows,Vendor=vendor.Id,External=endpoint is not null,Target=endpoint?.PublicText??"",Destination=destination,Tables=tables,Notices=ordered,Issues=issues
         })));
-        return new(catalog,options,new(token,tables,ordered,ordered.All(notice=>notice.CanOmit)){Issues=issues});
+        return new(vendor,catalog,options,new(token,tables,ordered,ordered.All(notice=>notice.CanOmit)){Issues=issues});
     }
 }

@@ -2,7 +2,7 @@ import { 要素, ボタン, 入れ替え, 作業欄, 確認 } from '../dom.js';
 import { 表, 一覧 } from '../grid.js';
 import { 行の変更, TSVから行 } from '../rows.js';
 
-const 種類名 = { Table: '表', View: 'ビュー', TableFunction: '表を返す関数', ScalarFunction: '値を返す関数' };
+const 種類名 = { Table: '表', View: 'ビュー', TableFunction: '表を返す関数', ScalarFunction: '値を返す関数', StoredProcedure: '手続き' };
 const 完全名 = 物 => 物.schema ? 物.schema + '.' + 物.name : 物.name;
 
 /** 案内に出す、スキーマごとの表・ビュー・関数。 */
@@ -134,8 +134,13 @@ async function 対象を描く(場所, { 名, id, 種類 }, 文脈) {
     }
     const 元 = 詳細.viewSource;
     入れ替え(下,
-        種類 !== 'Table' && [引数の入力(詳細.parameters, 引数欄), 要素('div.道具', {}, ボタン('実行', 実行)), 結果],
-        要素('h2', {}, '列'), 一覧(欄々, 詳細.columns),
+        種類 === 'StoredProcedure' && [
+            要素('p', {}, '手続きは、この画面からは実行できません。'),
+            要素('h2', {}, '引数'), 一覧(欄々.slice(0, 2), 詳細.parameters),
+            要素('h2', {}, '戻り値'), 要素('p', {}, 詳細.returnType ?? 'なし')
+        ],
+        種類 !== 'Table' && 種類 !== 'StoredProcedure' && [引数の入力(詳細.parameters, 引数欄), 要素('div.道具', {}, ボタン('実行', 実行)), 結果],
+        種類 !== 'StoredProcedure' && [要素('h2', {}, '列'), 一覧(欄々, 詳細.columns)],
         詳細.keyMembers.length > 0 && [要素('h2', {}, '主キー'), 要素('p', {}, 詳細.keyMembers.map(列 => 列.displayName ?? 列.name).join('、'))],
         詳細.foreignKeys?.length > 0 && [要素('h2', {}, '外部キー'), 一覧(Object.keys(詳細.foreignKeys[0]).map(名前 => ({ 名: 名前, 値: 行 => typeof 行[名前] === 'object' ? JSON.stringify(行[名前]) : String(行[名前] ?? '') })), 詳細.foreignKeys)],
         元 && [['元の C#', 元.originalCSharp], ['最適化後の C#', 元.optimizedCSharp], ['取り込み元の SQL', 元.importedSql]].filter(([, 文]) => 文).map(([題, 文], 位置) => 要素('details', { open: 位置 === 0 }, 要素('summary', {}, 題), 要素('pre', {}, 文))));

@@ -1,4 +1,5 @@
 using System.Collections;
+using Seamless.Database.Query;
 
 namespace Seamless.Database.SqlServer.Functions;
 
@@ -11,9 +12,10 @@ public static class SqlRollup{
         IEnumerator IEnumerable.GetEnumerator()=>this.GetEnumerator();
     }
 
-    /// <summary>詳細、小計、総計を返す。入力が空でも総計は1組ある。</summary>
-    public static IEnumerable<Level<T>> Group<T>([global::Seamless.Linq.UnorderedEnumerable]IEnumerable<T> source,int keyCount,Func<T,object?[]> key){
-        var rows=global::System.Linq.Enumerable.Select(source,row=>(Row:row,Key:key(row))).ToArray();
+    /// <summary>詳細、小計、総計を返す。入力が空でも総計は1組ある。キーは、2つ以上なら値の組、1つならその値そのもの。</summary>
+    public static IEnumerable<Level<T>> Group<T,TKey>([global::Seamless.Linq.UnorderedEnumerable]IEnumerable<T> source,int keyCount,Func<T,TKey> key){
+        // 小計は、先頭の何個かのキーだけでまとめる。個数が段ごとに違うので、値の並びにして比べる。
+        var rows=global::System.Linq.Enumerable.Select(source,row=>(Row:row,Key:RowValues<TKey>.Read(key(row)))).ToArray();
         var structural=StructuralComparisons.StructuralEqualityComparer;
         var comparer=EqualityComparer<object?[]>.Create(structural.Equals,structural.GetHashCode);
         for(var length=keyCount;length>0;length--){

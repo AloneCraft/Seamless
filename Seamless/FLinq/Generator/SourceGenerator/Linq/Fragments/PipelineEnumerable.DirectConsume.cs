@@ -127,10 +127,10 @@ internal sealed partial class PipelineEnumerable {
         }
         // 付け替えたフィールドは、this. 付きの参照だけが外側の局所変数を指す(this. の無い参照は内側の同名の局所変数)。
         foreach(var name in renamedNames) {
-            var qualified = new global::System.Text.RegularExpressions.Regex($@"(?<![@\w.])this\.{name}\b");
-            constructor=qualified.Replace(constructor,name+"__field");
-            body=qualified.Replace(body,name+"__field");
-            dispose=qualified.Replace(dispose,name+"__field");
+            var qualified = new global::System.Text.RegularExpressions.Regex($@"(?<![@\w]|(?<!\.)\.)this\.{name}\b");
+            constructor=GeneratedTextReferences.Replace(constructor,qualified,match => name+"__field");
+            body=GeneratedTextReferences.Replace(body,qualified,match => name+"__field");
+            dispose=GeneratedTextReferences.Replace(dispose,qualified,match => name+"__field");
         }
         var nextName = $"__next{this.result}";
         var itemName = $"__flatItem{this.result}";
@@ -162,9 +162,9 @@ internal sealed partial class PipelineEnumerable {
     private static readonly global::System.Text.RegularExpressions.Regex SimpleFieldDeclaration =
         new(@"^private\s+(?:readonly\s+)?(?<type>[^=;{}]+?)\s+(?<name>[A-Za-z_]\w*)(?:\s*=\s*(?<init>[^;{}]+))?;$",global::System.Text.RegularExpressions.RegexOptions.CultureInvariant);
     private static readonly global::System.Text.RegularExpressions.Regex ThisMemberAccess =
-        new(@"(?<![@\w.])this\.",global::System.Text.RegularExpressions.RegexOptions.CultureInvariant);
+        new(@"(?<![@\w]|(?<!\.)\.)this\.",global::System.Text.RegularExpressions.RegexOptions.CultureInvariant);
 
-    private static string StripThis(string text) => ThisMemberAccess.Replace(text,string.Empty);
+    private static string StripThis(string text) => GeneratedTextReferences.Replace(text,ThisMemberAccess,static match => string.Empty);
 
     // Range(昇順・降順)の先頭の Where が値か添字の偶奇だけを見るとき、述語を評価せずに2刻みで回し、続く Select/Where(添字なし)はその場に展開する。
     // FLinq の契約(.NoHoist の無い述語は純粋)で、述語の評価を省いてよい。

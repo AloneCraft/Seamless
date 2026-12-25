@@ -1,3 +1,6 @@
+using System.Collections.Immutable;
+using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.Diagnostics;
 using Seamless.Database.Compilation;
 using Seamless.Database.Rdbms;
 using Seamless.Database.SqlServer;
@@ -10,27 +13,31 @@ namespace Database.Verification.Tests;
 [global::Seamless.FLinq.LinqIntercept(false)]
 public sealed class CrossProductAnswers(ITestOutputHelper output){
     // C# に変換できるが、C# から T-SQL へはまだ戻せない定義。戻せるようになったら、ここから外す。
-    private static readonly string[] notReturned=["AddAndReturn","AddJournal","AddWork","FailInMiddle","TextToDateFails"];
+    private static readonly string[] notReturned=[];
+    /// <summary>元の組(null)と、表を変えた組。</summary>
+    public static TheoryData<string?> Sets=>new((string?[])[null,..CrossProductFiles.Sets().Select(static set=>set.Name)]);
+
     /// <summary>答えと C# を、新しい DB で2回作る。2回が同じで、保存してあるファイルとも同じこと。</summary>
-    [SqlServerFact,Trait("Category","LiveSqlServer")]
-    public async Task SqlServerGivesTheSameAnswersAgain(){
-        var made=await Task.WhenAll(Task.Run(Make),Task.Run(Make));
+    [SqlServerTheory,Trait("Category","LiveSqlServer"),MemberData(nameof(Sets))]
+    public async Task SqlServerGivesTheSameAnswersAgain(string? set){
+        var made=await Task.WhenAll(Task.Run(()=>Make(set)),Task.Run(()=>Make(set)));
         var (first,second)=(made[0],made[1]);
+        this.NoteEnvironment(set,first.MadeBy);
         Assert.Equal(first.Answers,second.Answers);
         Assert.Equal(first.Files,second.Files);
-        if(Environment.GetEnvironmentVariable("SEAMLESS_CROSS_PRODUCT_WRITE")=="1"){CrossProductFiles.Write(first.Answers,first.Files);}
+        if(Environment.GetEnvironmentVariable("SEAMLESS_CROSS_PRODUCT_WRITE")=="1"){CrossProductFiles.Write(set,first.Answers,first.Files);}
         // 版が違う SQL Server でも、答えは同じはずなので、版の行は比べない。
-        Assert.Equal(CrossProductFiles.Serialize(CrossProductFiles.Answers().Cases),CrossProductFiles.Serialize(first.Cases));
-        Assert.Equal(CrossProductFiles.CSharp(),first.Files);
+        Assert.Equal(CrossProductFiles.Serialize(CrossProductFiles.Answers(set).Cases),CrossProductFiles.Serialize(first.Cases));
+        Assert.Equal(CrossProductFiles.CSharp(set),first.Files);
     }
 
     /// <summary>元の定義・答え・C# がそろっていること。</summary>
-    [Fact,Trait("Category","Unit")]
-    public void FilesDescribeTheSameCases(){
-        var cases=CrossProductFiles.Answers().Cases;
-        Assert.Equal(CrossProductFiles.Sources().Select(static source=>(source.Name,source.Group,source.Kind,source.Note,source.Differs,Calls:source.Calls.Length)),
+    [Theory,Trait("Category","Unit"),MemberData(nameof(Sets))]
+    public void FilesDescribeTheSameCases(string? set){
+        var cases=CrossProductFiles.Answers(set).Cases;
+        Assert.Equal(CrossProductFiles.Sources(set).Select(static source=>(source.Name,source.Group,source.Kind,source.Note,source.Differs,Calls:source.Calls.Length)),
             cases.Select(static item=>(item.Name,item.Group,item.Kind,item.Note,item.Differs,Calls:item.Calls.Length)));
-        Assert.All(CrossProductFiles.Tables(),static table=>Assert.All(table.Rows,row=>Assert.Equal(table.Columns.Length,row.Length)));
+        Assert.All(CrossProductFiles.Tables(set),static table=>Assert.All(table.Rows,row=>Assert.Equal(table.Columns.Length,row.Length)));
     }
 
     /// <summary>保存してある C# に、公開するときの検査の指摘が無いこと。</summary>
@@ -40,11 +47,11 @@ public sealed class CrossProductAnswers(ITestOutputHelper output){
     }
 
     /// <summary>保存してある C# を SQL Server なしで動かし、答えと比べる。違うと分かっている物は、比べた結果を出すだけにする。</summary>
-    [Fact,Trait("Category","Unit")]
-    public void CSharpGivesTheAnswersOfSqlServer(){
-        using var csharp=new CrossProductCSharp([..CrossProductFiles.CSharp().Select(static file=>new GeneratedSourceFile(file.Path,file.Content))],CrossProductFiles.Tables());
+    [Theory,Trait("Category","Unit"),MemberData(nameof(Sets))]
+    public void CSharpGivesTheAnswersOfSqlServer(string? set){
+        using var csharp=new CrossProductCSharp([..CrossProductFiles.CSharp(set).Select(static file=>new GeneratedSourceFile(file.Path,file.Content))],CrossProductFiles.Tables(set));
         var (same,different,known,refused,gateway)=(0,new List<string>(),0,0,0);
-        foreach(var item in CrossProductFiles.Answers().Cases){
+        foreach(var item in CrossProductFiles.Answers(set).Cases){
             if(item.Refused is not null){refused++;output.WriteLine($"断る|{item.Name}|{item.Refused}");continue;}
             foreach(var call in item.Calls){
                 var actual=csharp.Ask(item,call.Arguments);
@@ -61,22 +68,39 @@ public sealed class CrossProductAnswers(ITestOutputHelper output){
         Assert.True(different.Count==0,$"{different.Count} 件が SQL Server の答えと違います。\n"+string.Join("\n",different));
     }
 
+    /// <summary>保存してある C# が、手直しなしで組み立てと、公開前の DB アクセスの検査を通ること。</summary>
+    [Theory,Trait("Category","Unit"),MemberData(nameof(Sets))]
+    public async Task CSharpPassesTheAccessCheck(string? set){
+        global::Test.SourceGenerator.GeneratorTestHelpers.CreateDatabaseDriver().RunGeneratorsAndUpdateCompilation(
+            global::Test.SourceGenerator.GeneratorTestHelpers.CreateCompilation(CrossProductFiles.CSharp(set).Select(static file=>(file.Path,file.Content))),out var compilation,out _);
+        Assert.Empty(compilation.GetDiagnostics().Where(static item=>item.Severity==DiagnosticSeverity.Error).Take(5));
+        var found=await new CompilationWithAnalyzers(compilation,[new global::Seamless.Database.Generator.DatabaseAccessPolicyAnalyzer()],(AnalyzerOptions?)null).GetAnalyzerDiagnosticsAsync();
+        Assert.True(found.IsEmpty,string.Join("\n",found.Select(static item=>{
+            var node=item.Location.SourceTree!.GetRoot().FindNode(item.Location.SourceSpan);
+            var method=node.Ancestors().OfType<Microsoft.CodeAnalysis.CSharp.Syntax.MethodDeclarationSyntax>().FirstOrDefault()?.Identifier.ValueText;
+            return $"{item.Id} {method}: {node}";
+        })));
+    }
+
     /// <summary>保存してある C# だけから T-SQL へ戻し、別の DB で同じ答えになること。書く手続きも、ここで確かめる。</summary>
-    [SqlServerFact,Trait("Category","LiveSqlServer")]
-    public async Task ReturnedSqlGivesTheSameAnswers(){
-        var sources=CrossProductFiles.Sources().ToDictionary(static source=>source.Name);
-        var cases=CrossProductFiles.Answers().Cases.Where(static item=>item.Refused is null).ToArray();
+    /// <param name="exported">文字の列を、書き出したときと同じ nvarchar にするか。C# は、元が varchar だったかを列に持たない。</param>
+    [SqlServerTheory,Trait("Category","LiveSqlServer"),InlineData(null,false),InlineData(null,true),InlineData("TextsWithoutEmpty",true),InlineData("TextsRequired",true)]
+    public async Task ReturnedSqlGivesTheSameAnswers(string? set,bool exported){
+        var sources=CrossProductFiles.Sources(set).ToDictionary(static source=>source.Name);
+        var cases=CrossProductFiles.Answers(set).Cases.Where(static item=>item.Refused is null).ToArray();
         var problems=new List<string>();
-        (string Name,string Sql)[] restored;
-        using(var csharp=new CrossProductCSharp([..CrossProductFiles.CSharp().Select(static file=>new GeneratedSourceFile(file.Path,file.Content))],CrossProductFiles.Tables())){
-            restored=[..PublishedSqlObjects.ReadObjects(csharp.DatabaseType,PublishedSqlObjects.BindAuthoredTableRules(csharp.DatabaseType,SeamlessCatalogReader.Read(csharp.DatabaseType).Catalog,default),
-                [..cases.Where(static item=>item.Kind=="view").Select(static item=>("dbo",item.Name))],[..cases.Where(static item=>item.Kind!="view").Select(static item=>("dbo",item.Name))],
-                CancellationToken.None,previewErrors:problems).Select(static item=>(item.Definition.Name,item.Definition.Definition))];
-        }
+        var restored=Restore(CrossProductFiles.CSharp(set),CrossProductFiles.Tables(set),
+            cases.Where(static item=>item.Kind=="view").Select(static item=>item.Name),cases.Where(static item=>item.Kind!="view").Select(static item=>item.Name),problems);
         foreach(var problem in problems){output.WriteLine("戻せない|"+problem);}
         Assert.Equal(notReturned,cases.Select(static item=>item.Name).Except(restored.Select(static item=>item.Name)).Order(StringComparer.Ordinal));
         foreach(var item in restored){output.WriteLine($"---- {item.Name}\n{item.Sql}");}
-        await using var server=await CrossProductServer.CreateAsync(CrossProductFiles.Tables(),restored.Select(static item=>item.Sql));
+        var tables=CrossProductFiles.Tables(set);
+        if(exported){
+            tables=[..tables.Select(static table=>table with{Columns=[..table.Columns.Select(static column=>column.Type=="string"&&!column.SqlServer.StartsWith('n')
+                ?column with{SqlServer="nvarchar"+column.SqlServer[column.SqlServer.IndexOf('(',StringComparison.Ordinal)..]}:column)]})];
+        }
+        await using var server=await CrossProductServer.CreateAsync(tables,restored.Select(static item=>item.Sql));
+        this.NoteEnvironment(set,await server.EnvironmentAsync());
         var different=new List<string>();
         var (same,known)=(0,0);
         foreach(var item in cases.Where(item=>restored.Any(definition=>definition.Name==item.Name))){
@@ -90,23 +114,230 @@ public sealed class CrossProductAnswers(ITestOutputHelper output){
                 }else if(difference is null){same++;}else{different.Add($"{item.Name} {(expected.Arguments is null?"":string.Join(",",expected.Arguments))}\n  {difference}");}
             }
         }
-        output.WriteLine($"同じ {same}|違う {different.Count}|違うと分かっている {known}|戻せた定義 {restored.Length}/{cases.Length}");
+        output.WriteLine($"同じ {same}|違う {different.Count}|違うと分かっている {known}|戻せた定義 {cases.Count(item=>restored.Any(definition=>definition.Name==item.Name))}/{cases.Length}");
         Assert.True(different.Count==0,string.Join("\n",different));
     }
 
-    private static async Task<(string Answers,CrossCase[] Cases,(string Path,string Content)[] Files)> Make(){
-        var sources=CrossProductFiles.Sources();
-        await using var server=await CrossProductServer.CreateAsync(CrossProductFiles.Tables(),sources.Select(static source=>source.Sql));
+    /// <summary>直す1行に、違う値の相手が2つある UPDATE … FROM は、戻した T-SQL ではエラーで止まり、1行も変わらないこと。</summary>
+    /// <remarks>元の SQL Server は、どれか1つの値を入れる。どれになるかは約束されていないので、共通の正解には入れない。</remarks>
+    [SqlServerFact,Trait("Category","LiveSqlServer")]
+    public async Task UpdateWithTwoValuesStops(){
+        CrossSource source=new("UpdateDisagrees","","procedure","",
+            "CREATE PROCEDURE dbo.UpdateDisagrees AS BEGIN SET NOCOUNT ON; UPDATE w SET Stock=o.Id FROM dbo.Work w JOIN dbo.Orders o ON o.CustomerId=w.Id; END",false,null,[[]]);
+        var tables=CrossProductFiles.Tables();
+        await using var original=await CrossProductServer.CreateAsync(tables,[source.Sql]);
+        Assert.Null(Assert.Single(await original.AskAsync(source)).Answer.Error);
+        await using var server=await CrossProductServer.CreateAsync(tables,(await ReturnAsync(original,tables,[source])).Select(static item=>item.Sql));
+        var answer=Assert.Single(await server.AskAsync(source)).Answer;
+        Assert.Equal("manyRows",answer.Error?.Kind);
+        // 4番目の列が Stock。
+        Assert.Equal(tables.Single(static table=>table.Name=="Work").Rows.Select(static row=>row[3]),answer.Tables!["Work"].Select(static row=>row[3]));
+    }
+
+    /// <summary>本物の表への SET IDENTITY_INSERT を、C# を通して T-SQL へ戻しても、番号とエラーが同じになること。</summary>
+    /// <remarks>番号の列を持つ表は、ほかの製品の試験も使う共通の表に無い。番号の続きは DB に残るので、手続きごとに別の表を使う。</remarks>
+    [SqlServerFact,Trait("Category","LiveSqlServer")]
+    public async Task TableNumbersAreTheSameAfterReturning(){
+        CrossTable[] tables=[..CrossProductFiles.Tables(),..new[]{"Numbered","Wrong","First","Second"}.Select(static name=>
+            new CrossTable(name,["Id"],[new("Id","int","int IDENTITY(10,5)"),new("V","int","int")],[]))];
+        CrossSource[] sources=[
+            new("WriteNumbers","","procedure","",
+                """
+                CREATE PROCEDURE dbo.WriteNumbers AS
+                BEGIN
+                    SET NOCOUNT ON;
+                    DECLARE @a int,@b int,@c int;
+                    SET IDENTITY_INSERT dbo.Numbered ON;
+                    INSERT dbo.Numbered(Id,V) VALUES(3,1);
+                    SET @a=SCOPE_IDENTITY();
+                    SET IDENTITY_INSERT dbo.Numbered OFF;
+                    INSERT dbo.Numbered(V) VALUES(2);
+                    SET @b=SCOPE_IDENTITY();
+                    SET IDENTITY_INSERT Numbered ON;
+                    INSERT dbo.Numbered(Id,V) SELECT Id+100,Id FROM dbo.Orders WHERE Id<3;
+                    SET @c=@@IDENTITY;
+                    SET IDENTITY_INSERT dbo.Numbered OFF;
+                    INSERT dbo.Numbered(V) VALUES(5);
+                    SELECT @a AS A,@b AS B,@c AS C,Id,V FROM dbo.Numbered;
+                END
+                """,false,null,[[]]),
+            new("WriteWrongNumbers","","procedure","",
+                """
+                CREATE PROCEDURE dbo.WriteWrongNumbers AS
+                BEGIN
+                    SET NOCOUNT ON;
+                    DECLARE @a int,@b int;
+                    BEGIN TRY INSERT dbo.Wrong(Id,V) VALUES(3,1); END TRY BEGIN CATCH SET @a=ERROR_NUMBER(); END CATCH
+                    SET IDENTITY_INSERT dbo.Wrong ON;
+                    BEGIN TRY INSERT dbo.Wrong(V) VALUES(1); END TRY BEGIN CATCH SET @b=ERROR_NUMBER(); END CATCH
+                    SET IDENTITY_INSERT dbo.Wrong OFF;
+                    SELECT @a AS A,@b AS B,(SELECT COUNT(*) FROM dbo.Wrong) AS N;
+                END
+                """,false,null,[[]]),
+            new("AllowTwoTables","","procedure","",
+                "CREATE PROCEDURE dbo.AllowTwoTables AS BEGIN SET NOCOUNT ON; SET IDENTITY_INSERT dbo.First ON; SET IDENTITY_INSERT dbo.Second ON; END",false,null,[[]])];
+        await this.CompareReturned(tables,[],sources);
+    }
+
+    /// <summary>順序から番号を出す NEXT VALUE FOR を、C# を通して T-SQL へ戻しても、番号とエラーが同じになること。</summary>
+    [SqlServerFact,Trait("Category","LiveSqlServer")]
+    public async Task SequencesAreTheSameAfterReturning(){
+        string[] sequences=["CREATE SEQUENCE dbo.Fives AS int START WITH 10 INCREMENT BY 5","CREATE SEQUENCE dbo.Plain START WITH 1",
+            "CREATE SEQUENCE dbo.Exact AS decimal(5,0) START WITH 7","CREATE SEQUENCE dbo.Short AS tinyint START WITH 254 NO CACHE"];
+        await this.CompareReturned(CrossProductFiles.Tables(),sequences,[
+            new("NumbersInVariables","","procedure","",
+                """
+                CREATE PROCEDURE dbo.NumbersInVariables AS
+                BEGIN
+                    SET NOCOUNT ON;
+                    DECLARE @a int=NEXT VALUE FOR dbo.Fives,@b varchar(9),@c int,@d bigint,@e datetime2(0);
+                    SET @b=NEXT VALUE FOR Fives;
+                    SELECT @c=NEXT VALUE FOR dbo.Fives,@d=1+NEXT VALUE FOR dbo.Plain;
+                    SET @a+=NEXT VALUE FOR dbo.Fives;
+                    BEGIN TRANSACTION;
+                    SET @e=DATEADD(day,NEXT VALUE FOR dbo.Fives,'2000-01-01');
+                    ROLLBACK;
+                    SELECT @a AS A,@b AS B,@c AS C,@d AS D,@e AS E;
+                END
+                """,false,null,[[]]),
+            new("NumbersInResults","","procedure","",
+                """
+                CREATE PROCEDURE dbo.NumbersInResults AS
+                BEGIN
+                    SET NOCOUNT ON;
+                    SELECT NEXT VALUE FOR dbo.Fives AS N,NEXT VALUE FOR dbo.Plain AS P,1+NEXT VALUE FOR dbo.Exact AS E;
+                    SELECT NEXT VALUE FOR dbo.Plain AS N FROM dbo.Orders WHERE Id<4;
+                    SELECT CONCAT('N',NEXT VALUE FOR dbo.Fives) AS N,COUNT(*) AS C FROM dbo.Orders;
+                END
+                """,false,null,[[]]),
+            new("NumbersInRows","","procedure","",
+                """
+                CREATE PROCEDURE dbo.NumbersInRows AS
+                BEGIN
+                    SET NOCOUNT ON;
+                    DECLARE @t TABLE(N int NOT NULL,V int NULL);
+                    INSERT dbo.Journal(Id,WorkId,Note) VALUES(NEXT VALUE FOR dbo.Fives,1,CONCAT('A',NEXT VALUE FOR dbo.Plain)),(NEXT VALUE FOR dbo.Fives,2,NULL);
+                    INSERT @t(N,V) SELECT NEXT VALUE FOR dbo.Fives,NEXT VALUE FOR dbo.Plain FROM dbo.Orders WHERE Id<4;
+                    SELECT NEXT VALUE FOR dbo.Fives AS N INTO #x FROM dbo.Orders WHERE Id<3;
+                    INSERT dbo.Journal(Id,WorkId) SELECT N,1 FROM #x;
+                    UPDATE dbo.Work SET Stock=NEXT VALUE FOR dbo.Fives WHERE Id=2;
+                    UPDATE @t SET V=V+NEXT VALUE FOR dbo.Exact WHERE N>(SELECT MIN(N) FROM @t);
+                    SELECT N,V FROM @t;
+                END
+                """,false,null,[[]]),
+            new("NumbersRunOut","","procedure","",
+                """
+                CREATE PROCEDURE dbo.NumbersRunOut AS
+                BEGIN
+                    SET NOCOUNT ON;
+                    DECLARE @a int,@b int,@c int,@error int;
+                    SET @a=NEXT VALUE FOR dbo.Short;
+                    SET @b=NEXT VALUE FOR dbo.Short;
+                    BEGIN TRY SET @c=NEXT VALUE FOR dbo.Short; END TRY BEGIN CATCH SET @error=ERROR_NUMBER(); END CATCH
+                    SELECT @a AS A,@b AS B,@c AS C,@error AS E;
+                END
+                """,false,null,[[]])]);
+        // 出す番号の数か順番が元と変わりうる形は、理由を出して断る。
+        (string Body,string Reason)[] refused=[
+            ("IF NEXT VALUE FOR dbo.Fives>1 PRINT 'x';","条件の中の NEXT VALUE FOR"),
+            ("SELECT NEXT VALUE FOR dbo.Fives OVER(ORDER BY Id) AS N FROM dbo.Orders;","順番を OVER で決める"),
+            ("DECLARE @a int; SELECT @a=NEXT VALUE FOR dbo.Fives FROM dbo.Orders;","表を読む SELECT で、NEXT VALUE FOR を変数へ入れる"),
+            ("SELECT NEXT VALUE FOR dbo.Fives AS A,NEXT VALUE FOR fives AS B;","同じ順序 dbo.Fives の番号を2回使う")];
+        await using var server=await CrossProductServer.CreateAsync(CrossProductFiles.Tables(),[..sequences,..refused.Select(static (item,index)=>
+            $"CREATE PROCEDURE dbo.Refused{index.ToString(System.Globalization.CultureInfo.InvariantCulture)} AS BEGIN SET NOCOUNT ON; {item.Body} END")]);
+        var issues=(await GenerateAsync(server)).Compatibility;
+        for(var index=0;index<refused.Length;index++){
+            var name="Refused"+index.ToString(System.Globalization.CultureInfo.InvariantCulture);
+            Assert.Contains(refused[index].Reason,string.Join("\n",issues.Where(issue=>issue.Name==name).Select(static issue=>issue.Difference)),StringComparison.Ordinal);
+        }
+    }
+
+    /// <summary>番号と計算列のある表へ、列を書かずに入れる INSERT を、C# を通して T-SQL へ戻しても、同じ列へ入ること。</summary>
+    [SqlServerFact,Trait("Category","LiveSqlServer")]
+    public Task UnlistedColumnsAreTheSameAfterReturning()=>this.CompareReturned(
+        [..CrossProductFiles.Tables(),new("Counted",["Id"],[new("V","int","int",true),new("Id","int","int IDENTITY(10,5)"),new("S","string","nvarchar(9)",true)],[])],
+        ["ALTER TABLE dbo.Counted ADD W AS V*2","ALTER TABLE dbo.Counted ADD Z int NULL"],
+        [new("WriteUnlisted","","procedure","",
+            """
+            CREATE PROCEDURE dbo.WriteUnlisted AS
+            BEGIN
+                SET NOCOUNT ON;
+                INSERT dbo.Counted VALUES(1,N'a',3),(2,NULL,4);
+                INSERT dbo.Counted SELECT Id,N'b',CustomerId FROM dbo.Orders WHERE Id=3;
+                INSERT dbo.Counted VALUES(5,DEFAULT,6);
+                MERGE dbo.Counted AS t USING(SELECT 7 AS a) AS s ON t.V=s.a WHEN NOT MATCHED THEN INSERT VALUES(s.a,N'm',NULL);
+                SELECT Id,V,S,W,Z FROM dbo.Counted;
+            END
+            """,false,null,[[]])]);
+
+    /// <summary>照合順序を書いていない一時表の文字の列は、データベースではなく、サーバーの照合順序で比べること。</summary>
+    [SqlServerFact,Trait("Category","LiveSqlServer")]
+    public Task TemporaryTextIsTheSameAfterReturning()=>this.CompareReturned(CrossProductFiles.Tables(),[],
+        [new("CompareTemporaryText","","procedure","",
+            """
+            CREATE PROCEDURE dbo.CompareTemporaryText AS
+            BEGIN
+                SET NOCOUNT ON;
+                CREATE TABLE #t(Id int NOT NULL PRIMARY KEY,A nvarchar(9) NULL,B char(3) NOT NULL UNIQUE,C varchar(9) COLLATE DATABASE_DEFAULT NULL);
+                DECLARE @v TABLE(A nvarchar(9) NULL);
+                DECLARE @error int;
+                INSERT #t VALUES(1,N'abc','x','abc'),(2,N'ABC','y','ABC');
+                INSERT @v(A) VALUES(N'abc'),(N'ABC');
+                BEGIN TRY INSERT #t(Id,A,B) VALUES(3,NULL,'X'); END TRY BEGIN CATCH SET @error=ERROR_NUMBER(); END CATCH
+                SELECT (SELECT COUNT(*) FROM #t WHERE A=N'abc') AS Temporary,(SELECT COUNT(*) FROM #t WHERE C='abc') AS Written,
+                    (SELECT COUNT(*) FROM @v WHERE A=N'abc') AS Variable,@error AS Error;
+            END
+            """,false,null,[[]])],"Latin1_General_BIN2");
+
+    private async Task CompareReturned(CrossTable[] tables,string[] before,CrossSource[] sources,string collation=CrossProductServer.Collation){
+        await using var original=await CrossProductServer.CreateAsync(tables,[..before,..sources.Select(static source=>source.Sql)],collation);
+        var restored=await ReturnAsync(original,tables,sources);
+        foreach(var item in restored){output.WriteLine($"---- {item.Name}\n{item.Sql}");}
+        await using var server=await CrossProductServer.CreateAsync(tables,[..before,..restored.Select(static item=>item.Sql)],collation);
+        foreach(var source in sources){
+            var expected=Assert.Single(await original.AskAsync(source)).Answer;
+            output.WriteLine($"{source.Name}|{expected.Error?.Kind}|{string.Join(" ",expected.Results?.SelectMany(static result=>result.Rows).Select(static row=>string.Join(",",row))??[])}");
+            Assert.Null(CrossProductFiles.Difference(expected,Assert.Single(await server.AskAsync(source)).Answer));
+        }
+    }
+
+    private static async Task<GeneratedDatabase> GenerateAsync(CrossProductServer server)=>
+        CSharpDatabaseGenerator.GenerateManagedImport(await new SqlServerCatalogReader(server.ConnectionString).ReadForTransferAsync() with{Name=CrossProductFiles.DatabaseName},
+            new ViewImportOptions(new SqlServerViewTranslator()){PreserveDuplicateRows=true});
+    private static async Task<(string Name,string Sql)[]> ReturnAsync(CrossProductServer original,CrossTable[] tables,CrossSource[] procedures){
+        var generated=await GenerateAsync(original);
+        var problems=new List<string>();
+        var restored=Restore(generated.Files.Select(static file=>(Path.GetFileName(file.RelativePath),file.Content)),tables,[],procedures.Select(static source=>source.Name),problems);
+        Assert.Empty(problems);
+        return restored;
+    }
+
+    private static (string Name,string Sql)[] Restore(IEnumerable<(string Path,string Content)> files,CrossTable[] tables,IEnumerable<string> views,IEnumerable<string> routines,List<string> problems){
+        using var csharp=new CrossProductCSharp([..files.Select(static file=>new GeneratedSourceFile(file.Path,file.Content))],tables);
+        return [..PublishedSqlObjects.ReadObjects(csharp.DatabaseType,PublishedSqlObjects.BindAuthoredTableRules(csharp.DatabaseType,SeamlessCatalogReader.Read(csharp.DatabaseType).Catalog,default),
+            [..views.Select(static name=>("dbo",name))],[..routines.Select(static name=>("dbo",name))],CancellationToken.None,previewErrors:problems)
+            .Select(static item=>(item.Definition.Name,item.Definition.Definition))];
+    }
+
+    // 本体の照合順序は、照合順序を書いていない一時表の比べ方を変える。答えが違ったときの手がかりになるように、正解を作ったときとの違いを書く。
+    private void NoteEnvironment(string? set,CrossEnvironment used){
+        var made=CrossProductFiles.Answers(set).MadeBy;
+        output.WriteLine($"SQL Server {used.Version} {used.Platform}|本体の照合順序 {used.ServerCollation}{(used.ServerCollation==made.ServerCollation?"":$"(正解を作ったときは {made.ServerCollation})")}");
+    }
+
+    private static async Task<(string Answers,CrossCase[] Cases,CrossEnvironment MadeBy,(string Path,string Content)[] Files)> Make(string? set){
+        await using var server=await CrossProductServer.CreateAsync(CrossProductFiles.Tables(set),CrossProductFiles.Sources().Select(static source=>source.Sql));
         var catalog=await new SqlServerCatalogReader(server.ConnectionString).ReadForTransferAsync();
         // 使い捨ての DB の名前を、生成物に残さない。
         var generated=CSharpDatabaseGenerator.GenerateManagedImport(catalog with{Name=CrossProductFiles.DatabaseName},new ViewImportOptions(new SqlServerViewTranslator()){PreserveDuplicateRows=true});
-        var refused=generated.Compatibility.Where(static issue=>issue.Schema=="dbo"&&issue.Code!="PROCEDURE_STOPS_ON_ERROR").GroupBy(static issue=>issue.Name)
+        var refused=generated.Compatibility.Where(static issue=>issue.Schema=="dbo"&&issue.Code is not("PROCEDURE_STOPS_ON_ERROR" or "PROCEDURE_UNORDERED_CURSOR")).GroupBy(static issue=>issue.Name)
             .ToDictionary(static group=>group.Key,static group=>string.Join(" / ",group.Select(static issue=>issue.Code+" "+issue.Difference).Distinct()));
         var cases=new List<CrossCase>();
-        foreach(var source in sources){
+        foreach(var source in CrossProductFiles.Sources(set)){
             cases.Add(new(source.Name,source.Group,source.Kind,source.Note,await server.AskAsync(source),source.Differs,refused.GetValueOrDefault(source.Name)));
         }
-        return (CrossProductFiles.Serialize(new CrossAnswers(await server.EnvironmentAsync(),[..cases])),[..cases],
+        var environment=await server.EnvironmentAsync();
+        return (CrossProductFiles.Serialize(new CrossAnswers(environment,[..cases])),[..cases],environment,
             [..generated.Files.Select(static file=>(Path.GetFileName(file.RelativePath),file.Content.ReplaceLineEndings("\n"))).OrderBy(static file=>file.Item1,StringComparer.Ordinal)]);
     }
 }

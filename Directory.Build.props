@@ -12,7 +12,7 @@
 
   <!-- 公開済みDBが参照するIDE向け共有DLLの指紋を、管理画面だけのコミットで変えない。
        CLIで構成を省略すると、このファイルを読む時点では空で、SDKが後からDebugを設定する。 -->
-  <PropertyGroup Condition="('$(Configuration)'=='' Or '$(Configuration)'=='Debug') And ('$(MSBuildProjectName)'=='Compiler' Or '$(MSBuildProjectName)'=='Generator' Or '$(MSBuildProjectName)'=='Runtime' Or '$(MSBuildProjectName)'=='Database' Or '$(MSBuildProjectName)'=='Client' Or '$(MSBuildProjectName)'=='Tsavorite.Core')">
+  <PropertyGroup Condition="('$(Configuration)'=='' Or '$(Configuration)'=='Debug') And ('$(MSBuildProjectName)'=='Compiler' Or '$(MSBuildProjectName)'=='Generator' Or '$(MSBuildProjectName)'=='Runtime' Or '$(MSBuildProjectName)'=='Database' Or '$(MSBuildProjectName)'=='OracleSyntax' Or '$(MSBuildProjectName)'=='Client' Or '$(MSBuildProjectName)'=='Tsavorite.Core')">
     <EnableSourceControlManagerQueries>false</EnableSourceControlManagerQueries>
     <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
   </PropertyGroup>

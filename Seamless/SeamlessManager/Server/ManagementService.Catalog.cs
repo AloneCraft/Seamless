@@ -42,7 +42,7 @@ public sealed partial class ManagementService{
     }
     public CatalogPage<CatalogObject> Objects(UserAccount user,CatalogRequest request)=>this.CatalogRead(user,request,(_,items)=>Slice(items.Select(item=>item.Details.Object).Where(item=>(request.IncludeSystemObjects||item.Kind is not ("SystemTable" or "SystemView" or "SystemProperty"))&&(request.Schema is null||item.Schema==request.Schema)&&(request.Kind is null||item.Kind==request.Kind)&&(string.IsNullOrEmpty(request.NameFilter)||item.Name.Contains(request.NameFilter,StringComparison.OrdinalIgnoreCase))),request.Cursor,this.CatalogToken(request.VersionToken)));
     public CatalogObjectDetails ObjectDetails(UserAccount user,CatalogRequest request)=>this.CatalogRead(user,request,(_,items)=>items.FirstOrDefault(item=>item.Details.Object.Id==(request.DatabaseId==SystemDatabaseId?request.ObjectId:DatabaseSystemObjects.CanonicalId(request.ObjectId)))?.Details??throw new ManagementException("NotFound","オブジェクトがありません。"));
-    public CatalogObjectDetails PublishedObjectDetails(UserAccount user,CatalogRequest request){var details=this.ObjectDetails(user,request);return details with{Source=details.Source with{Path=null,Start=0,Length=0,Available=false,UnavailableReason="PublishedMetadata"}};}
+    public CatalogObjectDetails PublishedObjectDetails(UserAccount user,CatalogRequest request){var details=this.ObjectDetails(user,request);return details with{ViewSource=null,Source=details.Source with{Path=null,Start=0,Length=0,Available=false,UnavailableReason="PublishedMetadata"}};}
     public CatalogObjectSource ObjectSource(UserAccount user,CatalogRequest request){
         lock(this.store.Gate){
             user=this.CurrentActor(user);
@@ -93,11 +93,12 @@ public sealed partial class ManagementService{
                 if(actual is null||actual.Version!=version.Version||actual.ArtifactHash!=version.ArtifactHash){
                     throw new ManagementException("CatalogChanged","対象の公開定義が変わりました。");
                 }
-                var items=NativeCatalog.Read(type,version).Where(item=>!DatabaseSystemObjects.Contains(item.Details.Object.Id))
+                var items=NativeCatalog.Read(type,version,procedures:true).Where(item=>!DatabaseSystemObjects.Contains(item.Details.Object.Id))
                     .Concat(dynamicItems).Concat(DatabaseMetadata(user,version));
                 if(!Can(user,version.Database,ManagementPermission.Edit)){
                     items=items.Select(static item=>item with{Details=item.Details with{
-                        Source=item.Details.Source with{Path=null,Start=0,Length=0,Available=false,UnavailableReason="Permission"}
+                        Source=item.Details.Source with{Path=null,Start=0,Length=0,Available=false,UnavailableReason="Permission"},
+                        ViewSource=null
                     }});
                 }
                 return read(type,items);

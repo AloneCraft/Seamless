@@ -353,7 +353,7 @@ public static class SqlServerRoutineCompiler{
             }
             string row;
             do{row="__seamlessValue"+(++nextLocal).ToString(CultureInfo.InvariantCulture);}while(!identifiers.Add(row));
-            bodyPrefix.Append("foreach(var ").Append(row).Append(" in ").Append(emitter.ScalarAssignmentRows(query,scalarFunction:true)).Append("){");
+            bodyPrefix.Append("foreach(var ").Append(row).Append(" in ").Append(emitter.ReadAssignmentRows(query)).Append("){");
             for(var index=0;index<destinations.Length;index++){
                 bodyPrefix.Append(destinations[index].Name).Append('=').Append(row);
                 if(destinations.Length>1){bodyPrefix.Append(".Item").Append((index+1).ToString(CultureInfo.InvariantCulture));}

@@ -5,7 +5,7 @@ using System.Text;
 
 namespace Seamless.Database.SqlServer;
 
-public sealed class SqlServerImportSource:global::Seamless.Database.IDatabaseImportSource,IDisposable {
+public sealed class SqlServerImportSource:Transfer.IExternalImportSource {
     private readonly SqlConnection connection;
     private readonly CancellationToken cancellationToken;
     private readonly IReadOnlySet<(string Schema,string Table,string Column)> encryptedColumns;
@@ -20,6 +20,7 @@ public sealed class SqlServerImportSource:global::Seamless.Database.IDatabaseImp
 
     public long RowsRead { get; private set; }
     internal long CapturedRows{get;private set;}
+    long Transfer.IExternalImportSource.CapturedRows=>this.CapturedRows;
     public IReadOnlyDictionary<string,long> RowsReadByTable=>this.rowsReadByTable;
 
     public SqlServerImportSource(string connectionString,IEnumerable<GeneratedTableBinding> tables,bool consistentRead=false):this(connectionString,tables,consistentRead,CancellationToken.None){}
@@ -118,6 +119,8 @@ public sealed class SqlServerImportSource:global::Seamless.Database.IDatabaseImp
 
     public IEnumerable<object?[]> ReadVerificationRows(GeneratedTableBinding table)=>this.ReadVerificationSql(CreateSelect(table,this.memoryOptimizedTables.Contains((table.SourceSchema,table.SourceTable)),this.encryptedColumns));
 
+    void Transfer.IExternalImportSource.StageForImport(DatabaseCatalog catalog,Func<bool> stop,Action<string,long> progress,CancellationToken token,Action<string>? completed)=>
+        this.StageForImport(catalog,stop,progress,token,completed);
     // 接続専用の一時表に確定したバッチだけを残す。利用者の判断を待つ前に元DBの読み取り取引を閉じる。
     internal void StageForImport(DatabaseCatalog catalog,Func<bool> stop,Action<string,long> progress,CancellationToken token,Action<string>? completed=null){
         this.staged=new();
@@ -177,8 +180,10 @@ public sealed class SqlServerImportSource:global::Seamless.Database.IDatabaseImp
         return Quote(name);
     }
 
+    void Transfer.IExternalImportSource.InterruptCapturedReadWhen(Func<bool> interrupt)=>this.InterruptCapturedReadWhen(interrupt);
     internal void InterruptCapturedReadWhen(Func<bool> interrupt)=>this.interruptRead=interrupt;
 
+    void Transfer.IExternalImportSource.KeepReadPrefix(CancellationToken token)=>this.KeepReadPrefix(token);
     internal void KeepReadPrefix(CancellationToken token){
         if(this.staged is null||!this.completed){throw new InvalidOperationException("取り込むための行が確定していません。");}
         this.interruptRead=null;
@@ -195,6 +200,7 @@ public sealed class SqlServerImportSource:global::Seamless.Database.IDatabaseImp
         this.RowsRead=0;
     }
 
+    long Transfer.IExternalImportSource.MissingReferences(string schema,string table,ForeignKeyCatalog key,CancellationToken token)=>this.MissingReferences(schema,table,key,token);
     internal long MissingReferences(string schema,string table,ForeignKeyCatalog key,CancellationToken token){
         if(!this.completed||this.staged is null){throw new InvalidOperationException("取り込み範囲が確定していません。");}
         if(!this.staged.TryGetValue((schema,table),out var child)){return 0;}
