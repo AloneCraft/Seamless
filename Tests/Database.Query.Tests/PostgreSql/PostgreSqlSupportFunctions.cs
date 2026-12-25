@@ -1,5 +1,7 @@
 using System.Globalization;
 using System.Text;
+using System.Text.RegularExpressions;
+using Seamless.Database.PostgreSql;
 using Seamless.Database.SqlServer.Functions;
 using Xunit.Abstractions;
 
@@ -95,13 +97,79 @@ public sealed class PostgreSqlSupportFunctions(ITestOutputHelper output){
         this.Add("seamless.fit('123456',5,NULL)",static ()=>"エラー overflow");
         this.Add("seamless.to_windows1252('é€')",static ()=>"é€");
         this.Add("seamless.to_windows1252('か')",static ()=>"エラー エラー 22P05");
-        this.Add("seamless.like_pattern('a%_')",static ()=>"a%_");
-        this.Add("seamless.like_pattern('a[b]')",static ()=>"エラー エラー 0A000");
 
         // 1文字の途中で切れた文字は、PostgreSQL では持てないのでエラーにする。
         static string? Whole(string? text){
             try{_=new UTF8Encoding(false,true).GetBytes(text??"");return text;}catch(EncoderFallbackException){return "エラー エラー 22021";}
         }
+    }
+
+    /// <summary>LIKE、CHARINDEX、REPLACE が、どの照合順序でも C# と同じ答えになる。同じにできない文字では、違う答えを返さずエラーで止まる。</summary>
+    [PostgreSqlFact,Trait("Category","LivePostgreSql")]
+    public async Task SearchesGiveTheAnswersOfCSharp(){
+        string[] collations=["Latin1_General_100_CI_AS","SQL_Latin1_General_CP1_CI_AS","Latin1_General_100_CI_AI_SC","Latin1_General_100_CS_AS","Latin1_General_100_CS_AS_WS","Japanese_CI_AS","Japanese_XJIS_140_CI_AI","Japanese_CS_AS","Japanese_CS_AS_KS_WS","Latin1_General_BIN2"];
+        var plain=new Regex("^["+PostgreSqlSupport.PlainCharacters.Replace("\\U0001F300-\\U0001F3FA\\U0001F400-\\U0001F64F\\U0001F680-\\U0001F6FF\\U0001F900-\\U0001F9FF\\U00020000-\\U0002A6DF","")+"]$",RegexOptions.CultureInvariant);
+        string[][] pools=[
+            ["a","A","b","c","z","1","9"," ","-","]","^"],
+            ["\r","\n","\t","a","\r\n"],
+            ["a","á","ß","s","S","æ","ae","ñ","’","'","½","²","2"],
+            ["カ","ー","ア","サ","イ","あ","か","゛","ｶ","ｰ"],
+            ["か","ゝ","ゞ","が","カ","ヽ","ヾ","々","人","っ","ン"],
+            ["カ","ｶ","ﾞ","ガ","ー","ア"],
+            ["a","\u0301","á","か","\u3099","が"],
+            ["①","1","㈱","(","株",")","ﬁ","f","i","Ⅳ","I","V"],
+            ["a","\u0001","\u200B","\u00AD","b"],
+            ["가","\u1100","\u1161","각","ㄱ"],
+            ["ก","เ","\u0E35","ข","\u0E49"],
+            ["😀","🎉","a","🍣","𠮷"],
+            ["😀","\u200D","👩","🏻","🇯","🇵","❤"],
+            // 速い道を通る文字の全部。
+            [..Enumerable.Range(1,0xFFFF).Where(static code=>code is<0xD800 or>0xDFFF).Select(static code=>((char)code).ToString()).Where(text=>plain.IsMatch(text))]
+        ];
+        string[] sets=["[a-c]","[A-Z]","[0-9]","[^a]","[^0-9]","[あ-ん]","[ア-カ]","[a1]","[]]","[^^]","[%]","[_]","[-a]","[a-]","[z-a]","[","]","[ab","_","%","_%","[ -~]"];
+        var columns=new List<string>();
+        foreach(var collation in collations){
+            var rules=SqlCollation.Get(collation);
+            var utf16=rules.KeepsSurrogatePairs?"false":"true";
+            var name=PostgreSqlSupport.Collation(collation);
+            foreach(var pool in pools){
+                string[] chosen=pool;
+                string Word(int longest)=>string.Concat(Enumerable.Range(0,this.random.Next(longest+1)).Select(_=>chosen[this.random.Next(chosen.Length)]));
+                for(var count=0;count<200;count++){
+                    if(pool.Length>100){chosen=[..Enumerable.Range(0,3).Select(_=>pool[this.random.Next(pool.Length)]),..count%2==0?["a","カ"]:Array.Empty<string>()];}
+                    var text=Word(5);
+                    var part=Word(3);
+                    var like=string.Concat(Enumerable.Range(0,this.random.Next(1,4)).Select(_=>this.random.Next(3)==0?sets[this.random.Next(sets.Length)]:Word(2)));
+                    this.Add($"seamless.like_text({Text(text)} COLLATE {name},{Text(like)},'',{utf16})",()=>SqlLike.IsUnicodeMatch(text,like,rules)==true?"true":"false");
+                    var escaped=like.Replace("a","aa",StringComparison.Ordinal);
+                    this.Add($"seamless.like_text({Text(text)} COLLATE {name},{Text(escaped)},'a',{utf16})",()=>SqlLike.IsUnicodeMatch(text,escaped,rules,'a')==true?"true":"false");
+                    if(rules.IsBinary){continue;}
+                    this.Add($"seamless.charindex({Text(part)},{Text(text)} COLLATE {name})",()=>StringFunctions.CharIndex(part,text,rules));
+                    this.Add($"seamless.replace_text({Text(text)} COLLATE {name},{Text(part)},'#')",()=>StringFunctions.Replace(text,part,"#",rules));
+                }
+            }
+        }
+        // 等しさと大小は、どの文字でも C# と同じ。
+        foreach(var collation in collations.Where(static name=>!name.Contains("_BIN",StringComparison.Ordinal))){
+            var rules=SqlCollation.Get(collation);
+            var name=PostgreSqlSupport.Collation(collation);
+            foreach(var pool in pools){
+                for(var count=0;count<100;count++){
+                    var (left,right)=(string.Concat(Enumerable.Range(0,3).Select(_=>pool[this.random.Next(pool.Length)])),string.Concat(Enumerable.Range(0,3).Select(_=>pool[this.random.Next(pool.Length)])));
+                    this.Add($"CASE WHEN {Text(left)} COLLATE {name}={Text(right)} THEN 0 WHEN {Text(left)} COLLATE {name}<{Text(right)} THEN -1 ELSE 1 END",()=>Math.Sign(rules.Compare(left,right)));
+                }
+            }
+        }
+        string[] expressions=[..this.items.Select(static item=>item.Expression)];
+        await using var server=await PostgreSqlServer.CreateAsync([],[],expressions);
+        var actual=await server.CalculateAsync(expressions);
+        var pairs=this.items.Zip(actual).ToArray();
+        var refused=pairs.Where(static pair=>pair.Second?.StartsWith("エラー エラー 0A000",StringComparison.Ordinal)==true).ToArray();
+        var different=pairs.Where(static pair=>pair.First.Expected!=pair.Second&&pair.Second?.StartsWith("エラー エラー 0A000",StringComparison.Ordinal)!=true).Select(static pair=>$"{pair.First.Expression}\n  C# {pair.First.Expected??"NULL"}\n  PostgreSQL {pair.Second??"NULL"}").ToArray();
+        output.WriteLine($"{server.Version}\n同じ {pairs.Length-different.Length-refused.Length}|止まる {refused.Length}|違う {different.Length}");
+        Assert.True(different.Length==0,$"{different.Length} 件が C# と違います。\n"+string.Join("\n",different.Take(40)));
+        // ふつうの文字だけなら、止まらない。
+        Assert.DoesNotContain(refused,pair=>pair.First.Expression.All(static letter=>letter is>=' ' and<='~'));
     }
 
     private void Dates(){

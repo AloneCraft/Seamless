@@ -26,6 +26,8 @@
         <dependency id="Microsoft.SqlServer.TransactSql.ScriptDom" version="180.102.0" />
         <dependency id="Microsoft.Data.SqlClient" version="7.0.0" />
         <dependency id="Npgsql" version="10.0.4" />
+        <dependency id="pgsqlparser" version="[2.1.0]" />
+        <dependency id="Oracle.ManagedDataAccess.Core" version="23.26.401" />
         <dependency id="MySqlConnector" version="2.6.2" />
         <dependency id="System.Security.Cryptography.Pkcs" version="10.0.13" />
         <dependency id="SaxonCS-HE" version="13.1.0" />

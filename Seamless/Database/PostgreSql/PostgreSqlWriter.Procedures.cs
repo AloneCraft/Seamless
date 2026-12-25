@@ -52,7 +52,7 @@ internal sealed partial class PostgreSqlWriter{
         this.indent=0;
         this.Statements(definition.ProcedureStatements);
         // 式の型は、書くときに決まる。失敗しうる文は、書いた後で調べる。
-        flow.Check(this.types,source);
+        flow.Check(this.types,source,this.Triggered);
         var outputs=definition.Parameters.Any(static parameter=>parameter.IsOutput);
         if(flow.Columns is{} columns){
             if(outputs||flow.ReturnsStatus){throw new NotSupportedException("行を返しながら、出力引数か 0 でない戻り値も返す手続きは、PostgreSQL の形で書けません。");}
@@ -289,7 +289,7 @@ internal sealed partial class PostgreSqlWriter{
         if(SqlTypeRules.IsBinary(type)&&!SqlTypeRules.IsNull(from)&&type.Length is>0&&(type.Name!="varbinary"||from.Length is not>0||from.Length>type.Length)){
             throw new NotSupportedException("長さの決まったバイト列の列へは、長すぎる値のエラーを同じにできないため書けません。");
         }
-        if(!SqlTypeRules.IsString(type)||!SqlTypeRules.IsString(from)){return this.ConvertValue(expression,text,from,type);}
+        if(!IsCharacters(type)||!IsCharacters(from)){return this.ConvertValue(expression,text,from,type);}
         var limit=type.Length;
         text=this.ConvertValue(expression,text,from,type with{Name=SqlTypeRules.IsUnicode(type)?"nvarchar":"varchar",Length=-1});
         return limit is>0&&this.CountsUtf16(type)&&!this.IsAscii(expression)&&(from.Length is not>0||from.Length>limit)

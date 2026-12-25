@@ -39,7 +39,8 @@ public sealed class PostgreSqlExpressions(ITestOutputHelper output){
             Convert("datetime2(3)",Constant("2024-02-29T12:30:15.1234")),
             Function("SIN",Constant(1)),
             Function("DATEPART",new NativeSqlOperator("Keyword",[Constant("week")]),moment),
-            new NativeSqlOperator("Like",[text,Constant("[a-c]%"),Constant(null),Constant(null)]),
+            // 後ろの空白にも合う終わり方は、どこまでが余った空白かが決まらない。
+            new NativeSqlOperator("AnsiLike",[Convert("varchar(20)",Constant("abc")),Constant("ab[^c]"),Constant(null),Constant(null)]),
             new NativeSqlOperator("AnsiLike",[Convert("varchar(20)",Constant("abc")),Constant("ab_"),Constant(null),Constant(null)]),
             new NativeBinaryExpression("<",Convert("uniqueidentifier",Constant("00000000-0000-0000-0000-000000000001")),Convert("uniqueidentifier",Constant("00000000-0000-0000-0000-000000000002"))),
             new NativeSqlOperator("Modulo",[Convert("float",Constant("5")),Convert("float",Constant("3"))]),

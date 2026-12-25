@@ -1,7 +1,10 @@
 using System.Data.Common;
+using System.Diagnostics;
 using System.Globalization;
 using System.Runtime.Loader;
+using System.Text;
 using System.Text.RegularExpressions;
+using Oracle.ManagedDataAccess.Client;
 using Seamless.Database;
 using Seamless.Database.Compilation;
 using Seamless.Database.Oracle;
@@ -22,12 +25,15 @@ public sealed class OracleExports(ITestOutputHelper output){
             return "CONNECT "+settings["User Id"]+"/\""+settings["Password"]+"\"@//"+settings["Data Source"];
         }
     }
-    private static async Task<DbConnection> Open(string connection,CancellationToken token){
-        var result=new OracleToolConnection(Administrator);
-        await result.OpenAsync(token);
+    // 書き出しは、製品と同じ接続の部品で確かめる。
+    private static OracleConnection Open(string? user=null,string? password=null){
+        var settings=new OracleConnectionStringBuilder(Environment.GetEnvironmentVariable(OracleFactAttribute.Variable)!){Pooling=false};
+        if(user is not null){(settings.UserID,settings.Password)=(user,password);}
+        var result=new OracleConnection(settings.ConnectionString);
+        result.Open();
         return result;
     }
-    private static readonly OracleExporter exporter=new(Open);
+    private static readonly OracleExporter exporter=new(static (_,_)=>Task.FromResult<DbConnection>(Open()));
 
     // ---- 書き出しの入口 ----
     // SDB010 は利用者のコードが DB を外部の処理へ渡すのを止める規則。書き出しの部品は DB を受け取る製品の口なので、ここだけ止める。
@@ -86,37 +92,44 @@ public sealed class OracleExports(ITestOutputHelper output){
     /// <summary>1つの試験の書き出し先。終わったら、この名前で始まる、自分が作った利用者だけを消す。</summary>
     private sealed class Target:IAsyncDisposable{
         internal string Name{get;}="seamless_"+Guid.NewGuid().ToString("N");
-        internal OracleToolConnection Connection{get;}
+        private readonly OracleConnection connection=Open();
         internal DatabaseExportOptions Options=>new("",this.Name);
-        internal Target(){
-            this.Connection=new(Administrator);
-            this.Connection.Open();
+        internal string[] Users=>Lines(this.connection,"SELECT username FROM all_users WHERE username LIKE '"+this.Name.Replace("_","!_",StringComparison.Ordinal)+"%' ESCAPE '!' ORDER BY 1");
+        internal void Run(string sql){
+            using var command=new OracleCommand(sql,this.connection);
+            command.ExecuteNonQuery();
         }
-        internal string[] Users=>[..this.Connection.Lines("SELECT username AS text FROM all_users WHERE username LIKE '"+this.Name.Replace("_","!_",StringComparison.Ordinal)+"%' ESCAPE '!' ORDER BY 1")!];
+        // 1つの列を返す問い合わせの、全部の行。
+        private static string[] Lines(OracleConnection connection,string select){
+            using var command=new OracleCommand(select,connection);
+            using var reader=command.ExecuteReader();
+            var lines=new List<string>();
+            while(reader.Read()){lines.Add(reader.IsDBNull(0)?"NULL":System.Convert.ToString(reader.GetValue(0),CultureInfo.InvariantCulture)!);}
+            return [..lines];
+        }
         // 「@スキーマ.」を、利用者の名前にする。
         private string Named(string sql)=>Regex.Replace(sql,"@(\\w+)\\.",match=>"\""+OracleExporter.Owner(this.Name,match.Groups[1].Value)+"\".",RegexOptions.CultureInvariant);
-        internal string[] Lines(string select)=>[..this.Connection.Lines(this.Named(select)).Select(static line=>line??"NULL")];
+        internal string[] Lines(string select)=>Lines(this.connection,this.Named(select));
         /// <summary>作った利用者としてつなぎ、答えを読む。</summary>
         internal string[] LinesAs(string schema,string select){
             var user="\""+OracleExporter.Owner(this.Name,schema)+"\"";
             var password="p"+Guid.NewGuid().ToString("N");
-            this.Connection.Run("ALTER USER "+user+" IDENTIFIED BY \""+password+"\"");
-            this.Connection.Run("GRANT CREATE SESSION TO "+user);
-            using var connection=new OracleToolConnection("CONNECT "+user+"/\""+password+"\""+Administrator[Administrator.LastIndexOf("@//",StringComparison.Ordinal)..]);
-            connection.Open();
-            return [..connection.Lines(this.Named(select)).Select(static line=>line??"NULL")];
+            this.Run("ALTER USER "+user+" IDENTIFIED BY \""+password+"\"");
+            this.Run("GRANT CREATE SESSION TO "+user);
+            using var other=Open(user,password);
+            return Lines(other,this.Named(select));
         }
         /// <summary>文を流し、失敗すればエラーの番号を返す。</summary>
         internal string Try(string sql){
             try{
-                this.Connection.Run(this.Named(sql));
+                this.Run(this.Named(sql));
                 return "";
             }catch(DbException error){return error.Message.Split(':')[0];}
         }
         public async ValueTask DisposeAsync(){
-            this.Connection.Run("ROLLBACK");
-            foreach(var user in this.Users){this.Connection.Run("DROP USER \""+user+"\" CASCADE");}
-            await this.Connection.DisposeAsync();
+            this.Run("ROLLBACK");
+            foreach(var user in this.Users){this.Run("DROP USER \""+user+"\" CASCADE");}
+            await this.connection.DisposeAsync();
         }
     }
     /// <summary>DB への書き出しと、SQL ファイルを sqlplus で流した DB の両方を確かめる。</summary>
@@ -130,7 +143,10 @@ public sealed class OracleExports(ITestOutputHelper output){
         var file=Path.Combine(Path.GetTempPath(),restored.Name+".sql");
         try{
             await WriteScriptAsync(source,file,restored.Options);
-            using var tool=OracleToolConnection.Start();
+            var start=new ProcessStartInfo("sqlplus"){RedirectStandardInput=true,RedirectStandardOutput=true,UseShellExecute=false,StandardInputEncoding=new UTF8Encoding(false),StandardOutputEncoding=Encoding.UTF8};
+            foreach(var argument in new[]{"-S","-L","/nolog"}){start.ArgumentList.Add(argument);}
+            start.Environment["NLS_LANG"]="AMERICAN_AMERICA.AL32UTF8";
+            using var tool=Process.Start(start)!;
             var reading=tool.StandardOutput.ReadToEndAsync();
             await tool.StandardInput.WriteAsync(Administrator+"\n"+await File.ReadAllTextAsync(file));
             tool.StandardInput.Close();
@@ -218,6 +234,26 @@ public sealed class OracleExports(ITestOutputHelper output){
         });
     }
 
+    /// <summary>計算列の値は書かず、書き出した先が計算する。</summary>
+    [OracleFact]public async Task ComputedColumnsAreCalculatedByTheTarget(){
+        var money=Kind("money",false,8,19,4);
+        ColumnCatalog Computed(int ordinal,string name,DatabaseType type,string formula)=>new(ordinal,name,type,false,ComputedDefinition:formula){ComputedExpression=SqlServerConstraintExpression.ParseComputed(formula)};
+        var lines=new TableCatalog("Lines",[Id(),new(1,"Price",money,false),new(2,"Rate",money,false),new(3,"Count",new(DatabaseTypeKind.Int16,false,SqlTypeName:"smallint"),false),
+            Computed(4,"Total",Kind("numeric",false,17,38,6),"(isnull(([Price]*((1.0)-[Rate]))*[Count],(0.0)))"),
+            Computed(5,"Number",Text("nvarchar",25,false),"(isnull(N'SO'+CONVERT([nvarchar](23),[Id]),N'*** ERROR ***'))")
+            ],new("PK_Lines",[new("Id",false)]),[new("UQ_Lines_Number",[new("Number",false)])]);
+        using var source=Publish(Catalog(lines),new(){["Lines"]=[[1,2.0001m,0.1234m,(short)3],[2,10m,0m,(short)-2]]});
+        Assert.Empty(Refusals(source));
+        await Both(source,static target=>{
+            Assert.Equal(["1|5.259864|SO1","2|-20.000000|SO2"],target.Lines("SELECT \"Id\"||'|'||TO_CHAR(\"Total\",'FM990.000000')||'|'||\"Number\" AS text FROM @dbo.\"Lines\" ORDER BY \"Id\""));
+            Assert.Equal(["NUMBER(38,6)","NVARCHAR2(25)"],target.Lines("SELECT data_type||CASE data_type WHEN 'NUMBER' THEN '('||data_precision||','||data_scale||')' ELSE '('||char_length||')' END AS text FROM all_tab_cols WHERE owner='"
+                +OracleExporter.Owner(target.Name,"dbo")+"' AND table_name='Lines' AND column_name IN('Total','Number') ORDER BY column_id"));
+            Assert.Equal("",target.Try("UPDATE @dbo.\"Lines\" SET \"Count\"=1 WHERE \"Id\"=2"));
+            Assert.Equal(["10"],target.Lines("SELECT \"Total\" AS text FROM @dbo.\"Lines\" WHERE \"Id\"=2"));
+            Assert.Equal("ORA-54013",target.Try("INSERT INTO @dbo.\"Lines\"(\"Id\",\"Price\",\"Rate\",\"Count\",\"Total\") VALUES(3,1,0,1,1)"));
+        });
+    }
+
     // ---- 行の値 ----
     [OracleFact]public async Task EveryValueArrives(){
         var bytes=new byte[20_001];
@@ -234,7 +270,7 @@ public sealed class OracleExports(ITestOutputHelper output){
         Assert.Empty(Refusals(source));
         await Both(source,target=>{
             // 長い値は、分けて読む。
-            string Whole(string column,int id,string part="SUBSTR({0},LEVEL*1000-999,1000)")=>string.Concat(target.Connection.Lines("SELECT "+string.Format(CultureInfo.InvariantCulture,part,"\""+column+"\"")
+            string Whole(string column,int id,string part="SUBSTR({0},LEVEL*1000-999,1000)")=>string.Concat(target.Lines("SELECT "+string.Format(CultureInfo.InvariantCulture,part,"\""+column+"\"")
                 +" AS text FROM (SELECT * FROM \""+OracleExporter.Owner(target.Name,"dbo")+"\".\"Values\" WHERE \"Id\"="+id+") CONNECT BY LEVEL<=CEIL(DBMS_LOB.GETLENGTH(\""+column+"\")/1000)"));
             const string binary="RAWTOHEX(DBMS_LOB.SUBSTR({0},1000,LEVEL*1000-999))";
             Assert.Equal(["1|||","2|1||0","3|1|1|1"],target.Lines("SELECT \"Id\"||'|'||NVL2(\"Name\",1,NULL)||'|'||CASE WHEN \"Id\"<>1 THEN NVL2(\"Long\",1,NULL) END||'|'||CASE WHEN \"Id\"<>1 THEN DBMS_LOB.GETLENGTH(\"Data\") END AS text FROM @dbo.\"Values\" WHERE \"Id\"<4 ORDER BY \"Id\""));
@@ -255,22 +291,24 @@ public sealed class OracleExports(ITestOutputHelper output){
     // ---- ビュー、関数、手続き ----
     [OracleFact]public async Task ViewsAndRoutinesAreWrittenInAWorkingOrder(){
         var amount=Kind("money",true,8,19,4);
-        var items=new TableCatalog("Items",[Id(),new(1,"Code",Text("nvarchar",10,false),false),new(2,"Price",amount,false)],new("PK_Items",[new("Id",false)]));
+        var items=new TableCatalog("Items",[Id(),new(1,"Code",Text("nvarchar",10,false),false),new(2,"Price",amount,false),new(3,"Long",Text("nvarchar",30),false)],new("PK_Items",[new("Id",false)]));
         var links=new TableCatalog("Links",[Id(),new(1,"Item",integer,false)],new("PK_Links",[new("Id",false)]),foreignKeys:[new("FK_Links","dbo","Items",[("Item","Id")],"NO_ACTION","NO_ACTION"){IsDisabled=true,IsNotTrusted=true}]);
         // 名前の順では、使う物が使われる物より先になる。別のスキーマの物も使う。
         var catalog=new DatabaseCatalog("Exported",[new("dbo",[items],[
             new("AFirst",[new(0,"Id",integer,false),new(1,"Doubled",amount,false)],null,"CREATE VIEW dbo.AFirst AS SELECT Id,Doubled FROM dbo.ZLast WHERE Doubled>10;"),
-            new("ZLast",[new(0,"Id",integer,false),new(1,"Doubled",amount,false)],null,"CREATE VIEW dbo.ZLast AS SELECT Id,Price+Price AS Doubled FROM dbo.Items;")
+            new("ZLast",[new(0,"Id",integer,false),new(1,"Doubled",amount,false)],null,"CREATE VIEW dbo.ZLast AS SELECT Id,Price+Price AS Doubled FROM dbo.Items;"),
+            // 長さの違う文字の列をつなぐ。
+            new("Names",[new(0,"Name",Text("nvarchar",30),false)],null,"CREATE VIEW dbo.Names AS SELECT Code AS Name FROM dbo.Items UNION SELECT Long FROM dbo.Items;")
             ],[new("dbo","AsRows",RoutineKind.TableFunction,null,[new(1,"@least",integer,false)],[new(0,"Id",integer,false),new(1,"Doubled",amount,false)],
                 "CREATE FUNCTION dbo.AsRows(@least int) RETURNS TABLE AS RETURN SELECT Id,Price+Price AS Doubled FROM dbo.Items WHERE Id>=@least;",false,1,0){SourceObjectType="IF"},
                 new("dbo","Matching",RoutineKind.TableFunction,null,[new(1,"@form",Text("nvarchar",10,false),false)],[new(0,"Id",integer,false)],
                 "CREATE FUNCTION dbo.Matching(@form nvarchar(10)) RETURNS TABLE AS RETURN SELECT Id FROM dbo.Items WHERE Code LIKE @form;",false,1,0){SourceObjectType="IF"}]),
             new("Other",[links],[new("Named",[new(0,"Id",integer,false),new(1,"Code",Text("nvarchar",10),false)],null,"CREATE VIEW Other.Named AS SELECT l.Id,i.Code FROM Other.Links AS l LEFT JOIN dbo.Items AS i ON i.Id=l.Item;"),
                 new("Twice",[new(0,"Id",integer,false),new(1,"Doubled",amount,false)],null,"CREATE VIEW Other.Twice AS SELECT Id,Doubled FROM dbo.AFirst;")])],order);
-        Published With(string code)=>Publish(catalog,new(){["Items"]=[[1,code,1.5m],[2,"b",6m],[3,"c",7m],[4,"d",null]],["Links"]=[[1,1],[2,9]]});
+        Published With(string code)=>Publish(catalog,new(){["Items"]=[[1,code,1.5m,"abcdefghijklmnopqrstuvwxyz"],[2,"b",6m,"b"],[3,"c",7m,null],[4,"d",null,"品😀"]],["Links"]=[[1,1],[2,9]]});
         using var source=With("a");
         foreach(var issue in source.Generated.Compatibility){output.WriteLine(issue.ToString());}
-        Assert.DoesNotContain(source.Generated.Compatibility,static issue=>issue.Name is "AFirst" or "ZLast" or "AsRows" or "Matching" or "Named" or "Twice");
+        Assert.DoesNotContain(source.Generated.Compatibility,static issue=>issue.Name is "AFirst" or "ZLast" or "AsRows" or "Matching" or "Named" or "Twice" or "Names");
         Assert.Empty(Refusals(source));
         // 相手の行が無いときの NULL と見分けるために、コードの列には空の文字列を入れられなくする。
         Assert.Equal([("Items","Code")],Prepare(source,new("","any"),[]).Differences.Where(static item=>item.Code=="ORACLE_FILLED_TEXT").Select(static item=>(item.Name,item.Column!)));
@@ -278,6 +316,7 @@ public sealed class OracleExports(ITestOutputHelper output){
         await Both(source,target=>{
             Assert.Equal(["2|12","3|14"],target.Lines("SELECT \"Id\"||'|'||\"Doubled\" AS text FROM @dbo.\"AFirst\" ORDER BY \"Id\""));
             Assert.Equal(["2|12","3|14"],target.Lines("SELECT \"Id\"||'|'||\"Doubled\" AS text FROM @Other.\"Twice\" ORDER BY \"Id\""));
+            Assert.Equal(["a","abcdefghijklmnopqrstuvwxyz","b","c","d","品😀","NULL"],target.Lines("SELECT \"Name\" AS text FROM @dbo.\"Names\" ORDER BY NLSSORT(\"Name\",'NLS_SORT=BINARY')"));
             Assert.Equal(["1|a","2|"],target.Lines("SELECT \"Id\"||'|'||\"Code\" AS text FROM @Other.\"Named\" ORDER BY \"Id\""));
             // 表を返す関数は、呼んだ人の権限で動く。強い権限を持つ管理者からは呼べないので、作った利用者にパスワードを付けて呼ぶ。
             Assert.Equal(["3|14","4|"],target.LinesAs("dbo","SELECT \"Id\"||'|'||\"Doubled\" AS text FROM @dbo.\"AsRows\"(3) ORDER BY \"Id\""));
@@ -288,7 +327,8 @@ public sealed class OracleExports(ITestOutputHelper output){
         });
         // 空の文字列のある表では、見分けられないので断る。
         using var empty=With("");
-        Assert.Equal(["Other.Named"],Refusals(empty).Select(static failure=>failure.Object));
+        Assert.Equal(["dbo.Names","Other.Named"],Refusals(empty).Select(static failure=>failure.Object));
+        foreach(var failure in Refusals(empty)){output.WriteLine(failure.ToString());}
         // 表を外すと、その表を読む物も書き出せない。
         var failures=new List<ExportFailure>();
         Prepare(source,new("","any"){ExcludedTables=["dbo.Items"]},failures);
@@ -319,12 +359,12 @@ public sealed class OracleExports(ITestOutputHelper output){
             }
         }
         await ExportAsync(source,options);
-        // xml、hierarchyid、geography、time の列、トリガー、LIKE の制約、桁の分からない小数のある表だけを外す。
+        // xml、hierarchyid、geography、time の列、トリガー、階層の計算列、桁の分からない小数のある表だけを外す。
         Assert.Equal(["HumanResources.Employee","HumanResources.JobCandidate","HumanResources.Shift","Person.Address","Person.Person","Production.BillOfMaterials","Production.Document","Production.Illustration","Production.Location","Production.Product",
-            "Production.ProductDocument","Production.ProductInventory","Production.ProductModel","Production.WorkOrder","Production.WorkOrderRouting","Purchasing.PurchaseOrderDetail","Purchasing.PurchaseOrderHeader","Purchasing.Vendor",
+            "Production.ProductDocument","Production.ProductModel","Production.WorkOrder","Production.WorkOrderRouting","Purchasing.PurchaseOrderDetail","Purchasing.PurchaseOrderHeader","Purchasing.Vendor",
             "Sales.SalesOrderDetail","Sales.SalesOrderHeader","Sales.Store","dbo.DatabaseLog"],tables.Order(StringComparer.Ordinal));
         var kept=sample.Schemas.SelectMany(schema=>schema.Tables.Where(table=>!tables.Contains(schema.Name+"."+table.Name))).ToArray();
-        Assert.Equal(49,kept.Length);
+        Assert.Equal(50,kept.Length);
         string Count(string from,string condition="1=1")=>Assert.Single(target.Lines("SELECT COUNT(*) AS text FROM "+from+" WHERE owner LIKE '"+target.Name.Replace("_","!_",StringComparison.Ordinal)+"!_%' ESCAPE '!' AND "+condition));
         Assert.Equal([kept.Length,kept.Length,kept.Sum(table=>table.ForeignKeys.Count(key=>!tables.Contains(key.ReferencedSchema+"."+key.ReferencedTable))),kept.Sum(static table=>table.CheckConstraints.Count),kept.Sum(static table=>table.Columns.Count(static column=>column.IsIdentity))],
             new[]{Count("all_tables"),Count("all_constraints","constraint_type='P'"),Count("all_constraints","constraint_type='R'"),Count("all_constraints","constraint_type='C' AND generated='USER NAME'"),Count("all_tab_identity_cols")}.Select(static text=>int.Parse(text,CultureInfo.InvariantCulture)));
@@ -350,13 +390,15 @@ public sealed class OracleExports(ITestOutputHelper output){
             ("番号を付けられません",Table("Wide",new(1,"V",Kind("decimal",false,17,38,0),true){IdentitySeed=1,IdentityIncrement=1})),
             ("列の型に合いません",Table("Far",new(1,"V",new(DatabaseTypeKind.Byte,false,SqlTypeName:"tinyint"),true){IdentitySeed=300,IdentityIncrement=1})),
             ("重複した行を黙って捨てる",Table("Ignored",new(1,"V",integer,false)) with{AdditionalIndexes=[new("UX",null,new(SqlAdditionalIndexKind.Nonclustered,true,[new("V",false)],[],new(0,false,true,true,true)))]}),
-            ("計算で決まる列",Table("Clock",new(1,"V",Kind("datetime",false),false,ComputedDefinition:"(getdate())")))];
+            ("補助の関数が要る式",Table("Clock",new(1,"V",Kind("datetime",false),false,ComputedDefinition:"(getdate())"){ComputedExpression=SqlServerConstraintExpression.ParseComputed("(getdate())")})),
+            ("トリガーは",new("Watched",[Id()],new("PK_Watched",[new("Id",false)]),triggers:[new("Off","",false,true),new("On","",false,false)]))];
         var failures=new List<ExportFailure>();
-        var script=Script(Catalog([..cases.Select(static item=>item.Table),new("Fine",[Id()],new("PK_Fine",[new("Id",false)]))]),failures);
+        var script=Script(Catalog([..cases.Select(static item=>item.Table),new("Fine",[Id()],new("PK_Fine",[new("Id",false)]),triggers:[new("Off","",false,true)])]),failures);
         foreach(var failure in failures){output.WriteLine(failure.ToString());}
         foreach(var (reason,table) in cases){Assert.Contains(failures,failure=>failure.Object=="dbo."+table.Name&&failure.Reason.Contains(reason,StringComparison.Ordinal));}
         Assert.Equal(cases.Length,failures.Count);
         Assert.Equal(["dbo.Fine"],script.BeforeRows.Select(static item=>item.Name));
+        Assert.Equal("Fine",Assert.Single(script.Differences,static item=>item.Code=="ORACLE_DISABLED_TRIGGER").Name);
     }
     private static OracleSchemaScript Script(DatabaseCatalog catalog,List<ExportFailure> failures)=>new(catalog,new global::System.Collections.Generic.HashSet<(string,string,string)>(),new Dictionary<string,string>(),failures);
     [Fact]public void LongAndRepeatedNamesStayDistinct(){
@@ -411,8 +453,8 @@ public sealed class OracleExports(ITestOutputHelper output){
         }
         // 前からいる利用者には触らない。
         var user=OracleExporter.Owner(target.Name,"dbo");
-        target.Connection.Run("CREATE USER \""+user+"\" NO AUTHENTICATION");
-        target.Connection.Run("CREATE TABLE \""+user+"\".\"kept\"(\"Id\" NUMBER(10))");
+        target.Run("CREATE USER \""+user+"\" NO AUTHENTICATION");
+        target.Run("CREATE TABLE \""+user+"\".\"kept\"(\"Id\" NUMBER(10))");
         var refused=await Assert.ThrowsAnyAsync<InvalidDataException>(()=>ExportAsync(good,target.Options));
         Assert.Contains("既にあります",refused.Message);
         Assert.Equal(["kept"],target.Lines("SELECT table_name AS text FROM all_tables WHERE owner='"+user+"'"));

@@ -2,6 +2,7 @@ using System.Data.Common;
 using System.Globalization;
 using System.Reflection;
 using System.Text;
+using System.Xml;
 using Seamless.Database.Rdbms;
 using Seamless.Database.SqlServer;
 
@@ -87,7 +88,8 @@ internal sealed class PostgreSqlImportSource:Transfer.IExternalImportSource{
                 if(reader.IsDBNull(source)){continue;}
                 var value=reader.GetValue(source);
                 if(value is string text&&text.Length>(table.Columns[index].Type.MaximumLength??int.MaxValue)){throw Refused(table,table.Columns[index],null);}
-                values[index]=Value(value,table.Columns[index].Type,row.Types[index]);
+                try{values[index]=Value(value,table.Columns[index].Type,row.Types[index]);}
+                catch(XmlException){throw Refused(table,table.Columns[index],null);}
             }
             var record=row.Create(values);
             this.rowsReadByTable[table.ObjectName]++;
@@ -155,6 +157,7 @@ internal sealed class PostgreSqlImportSource:Transfer.IExternalImportSource{
             "decimal"=>"数でない値(NaN)です。",
             "real" or "float"=>"数でない値(NaN)か、無限です。",
             "time"=>"24:00:00 です。",
+            "xml"=>"DTD か、宣言の無い名前空間の接頭辞を使う xml です。",
             "date" or "datetime2" or "datetimeoffset"=>"無限か、1年から9999年に入らない日付です。",
             _=>FormattableString.Invariant($"長さの上限 {column.Type.MaximumLength} を超えます。絵文字などは、取り込んだ後は2文字に数えるためです。")
         };

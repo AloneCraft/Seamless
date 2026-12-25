@@ -47,16 +47,19 @@ internal sealed class OracleExporter(Func<string,CancellationToken,Task<DbConnec
         var issues=new List<CompatibilityIssue>();
         var bound=PublishedSqlObjects.BindAuthoredTableRules(database.GetType(),SqlServerDatabaseExporter.WithoutSourceAccessRestrictions(catalog.Catalog),token);
         var target=bound with{Schemas=[..bound.Schemas.Select(schema=>schema with{Tables=[..schema.Tables.Where(table=>!excluded.Contains(schema.Name+"."+table.Name)).Select(table=>Kept(schema.Name,table))]})]};
-        var wanted=catalog.Views.Select(static view=>(view.Schema,view.Name)).Concat(catalog.Routines.Select(static routine=>(routine.Schema,routine.Name))).Where(item=>!excludedViews.Contains(item.Schema+"."+item.Name)).ToArray();
+        var views=catalog.Views.Select(static view=>(view.Schema,view.Name)).Where(item=>!excludedViews.Contains(item.Schema+"."+item.Name)).ToArray();
+        var routines=catalog.Routines.Select(static routine=>(routine.Schema,routine.Name)).Where(item=>!excludedViews.Contains(item.Schema+"."+item.Name)).ToArray();
+        var formulas=new OracleWriter(new NativeTypeSource(target,new(target.Name,"",[],[])));
+        target=target with{Schemas=[..target.Schemas.Select(schema=>schema with{Tables=[..schema.Tables.Select(table=>formulas.WithComputedTypes(schema.Name,table))]})]};
         // 表の無いスキーマにも、ビューや関数を作れるようにする。
-        target=target with{Schemas=[..target.Schemas,..wanted.Select(static item=>item.Schema).Concat((target.ImportedSqlSequences??[]).Select(static item=>item.Schema))
+        target=target with{Schemas=[..target.Schemas,..views.Concat(routines).Select(static item=>item.Schema).Concat((target.ImportedSqlSequences??[]).Select(static item=>item.Schema))
             .Except(target.Schemas.Select(static schema=>schema.Name),StringComparer.Ordinal).Select(static name=>new SchemaCatalog(name,[]))]};
         var owners=target.Schemas.ToDictionary(static schema=>schema.Name,schema=>Owner(options.DatabaseName,schema.Name),StringComparer.Ordinal);
         foreach(var owner in owners.Where(static owner=>owner.Value.Contains('"')||Encoding.UTF8.GetByteCount(owner.Value)>128)){failures.Add(new(null,"スキーマ "+owner.Key+" の利用者の名前が、Oracle で使えません。128バイトまで、二重引用符は使えません。 "+owner.Value));}
 
         // 空の文字列を持たない列は、行を読むまで分からない。形の問題を先に全部出すために、まず、どの列にも無いことにして書く。
         var candidates=options.SchemaOnly?[]:Texts(target,tables);
-        var written=new OracleExportObjects(database.GetType(),target,owners,excludedViews,wanted,token);
+        var written=new OracleExportObjects(database.GetType(),target,owners,excludedViews,views,routines,token);
         var objects=written.Write(candidates,out var problems);
         var script=new OracleSchemaScript(target,candidates,owners,problems);
         if(!options.SchemaOnly&&problems.Count==0&&failures.Count==0){
@@ -72,7 +75,7 @@ internal sealed class OracleExporter(Func<string,CancellationToken,Task<DbConnec
             }
             if(wide.Count>0){
                 target=Widened(target,wide);
-                written=new(database.GetType(),target,owners,excludedViews,wanted,token);
+                written=new(database.GetType(),target,owners,excludedViews,views,routines,token);
             }
             // 空の文字列を入れられなくするのは、それで書けるようになる定義が読む表だけにする。
             var needed=written.Needed(candidates);
@@ -100,7 +103,7 @@ internal sealed class OracleExporter(Func<string,CancellationToken,Task<DbConnec
         var types=new NativeTypeSource(catalog,new(catalog.Name,"",[],[]));
         var written=tables.Select(static table=>(table.Schema,table.Name)).ToHashSet();
         return [..from schema in catalog.Schemas from table in schema.Tables where written.Contains((schema.Name,table.Name)) from column in table.Columns
-            where !column.Type.IsNullable&&types.Column(schema.Name,table.Name,column.Name)?.Name is "nvarchar" or "varchar" or "varbinary" select (schema.Name,table.Name,column.Name)];
+            where !column.Type.IsNullable&&column.ComputedDefinition is null&&types.Column(schema.Name,table.Name,column.Name)?.Name is "nvarchar" or "varchar" or "varbinary" select (schema.Name,table.Name,column.Name)];
     }
     // 長さの決まっていない列のうち、短い文字の型に入らない値のある列を、長い値の入る型にする。
     private static DatabaseCatalog Widened(DatabaseCatalog catalog,List<(string Schema,string Table,string Column,int Length)> wide)=>catalog with{Schemas=[..catalog.Schemas.Select(schema=>schema with{Tables=[..schema.Tables.Select(table=>table with{
@@ -141,9 +144,10 @@ internal sealed class OracleExporter(Func<string,CancellationToken,Task<DbConnec
     // 利用者は、誰もつなげない形で作る。使う人が、後からパスワードなどを決める。
     private static string Create(string owner)=>"CREATE USER "+Quoted(owner)+" NO AUTHENTICATION";
     private static string Space(string owner)=>"GRANT UNLIMITED TABLESPACE TO "+Quoted(owner);
-    private static string Names(OracleExportPlan plan)=>string.Join(",",plan.Owners.Values.Select(Text));
+    // 名前が1つも無くても、文として正しくなるように NULL を入れておく。
+    private static string Names(IEnumerable<string> owners)=>string.Join(",",owners.Select(Text).Prepend("NULL"));
     // 関数や手続きの中の間違いは、作る文のエラーにならない。作った後で確かめる。
-    private static string Invalid(OracleExportPlan plan)=>"SELECT MIN(owner||'.'||name||' '||line||': '||text) KEEP(DENSE_RANK FIRST ORDER BY owner,name,sequence) FROM all_errors WHERE attribute='ERROR' AND owner IN ("+Names(plan)+")";
+    private static string Invalid(OracleExportPlan plan)=>"SELECT MIN(owner||'.'||name||' '||line||': '||text) KEEP(DENSE_RANK FIRST ORDER BY owner,name,sequence) FROM all_errors WHERE attribute='ERROR' AND owner IN ("+Names(plan.Owners.Values)+")";
 
     // ---- DB への書き出し ----
     /// <summary>書き出せない接続なら、理由を返す。</summary>
@@ -156,7 +160,7 @@ internal sealed class OracleExporter(Func<string,CancellationToken,Task<DbConnec
         if(Convert.ToString(await ReadAsync(connection,"SELECT SYS_CONTEXT('USERENV','CON_NAME') FROM dual",token).ConfigureAwait(false),CultureInfo.InvariantCulture)=="CDB$ROOT"){problems.Add("出力先が、入れ物の全体(CDB$ROOT)です。中の DB(PDB)につないでください。");}
         var held=Convert.ToString(await ReadAsync(connection,"SELECT LISTAGG(privilege,',') FROM session_privs WHERE privilege IN ("+string.Join(",",privileges.Select(Text))+")",token).ConfigureAwait(false),CultureInfo.InvariantCulture)!.Split(',');
         if(privileges.Except(held).ToArray() is{Length:>0} missing){problems.Add("この利用者には、出力先に新しい利用者と物を作る権限がありません。足りない権限: "+string.Join(", ",missing));}
-        var existing=Convert.ToString(await ReadAsync(connection,"SELECT LISTAGG(username,', ') FROM all_users WHERE username IN ("+string.Join(",",owners.Select(Text))+")",token).ConfigureAwait(false),CultureInfo.InvariantCulture);
+        var existing=Convert.ToString(await ReadAsync(connection,"SELECT LISTAGG(username,', ') FROM all_users WHERE username IN ("+Names(owners)+")",token).ConfigureAwait(false),CultureInfo.InvariantCulture);
         if(!string.IsNullOrEmpty(existing)){problems.Add("Oracle に同じ名前の利用者が既にあります。別の名前を指定してください。 "+existing);}
         return problems;
     }
