@@ -15,10 +15,12 @@ using Seamless.Database.Gateway.Tds;
 using Seamless.Database.PostgreSql;
 using Seamless.Database.Query;
 using Seamless.Database.Rdbms;
+using Seamless.Database.SqlServer;
 using Seamless.Database.Transfer;
 using Seamless.Management;
 using Seamless.Management.Server;
 using Seamless.Transactions;
+using Xunit.Abstractions;
 
 namespace Management.Tests;
 
@@ -307,14 +309,8 @@ public sealed class ExternalPostgreSqlProcedures{
         var catalog=ExternalTransferService.GatewayCatalog(await PostgreSqlCatalogReader.ReadAsync(async (sql,_)=>(await origin.Read(sql))!),"Copy");
         Assert.DoesNotContain(catalog.ImportIssues!,static issue=>issue.Kind==CompatibilityObjectKind.StoredProcedure);
         var root=Directory.CreateTempSubdirectory("seamless-pg-procedures-").FullName;
-        var dotnet=Path.GetFullPath(Path.Combine(RuntimeEnvironment.GetRuntimeDirectory(),"..","..","..",OperatingSystem.IsWindows()?"dotnet.exe":"dotnet"));
-        var generator=Environment.GetEnvironmentVariable("SEAMLESS_TEST_GENERATOR_ASSEMBLY")??Path.GetFullPath(Path.Combine(AppContext.BaseDirectory,"..","..","Generator",new DirectoryInfo(AppContext.BaseDirectory).Name,"Seamless.Database.Generator.dll"));
+        var (builder,options)=Host(root,versioned);
         var references=GeneratedAssemblyBuilder.RuntimeReferences();
-        var builder=new GeneratedAssemblyBuilder(new(Path.Combine(root,"generated"),Path.Combine(root,"cache"),dotnet,generator,references));
-        var options=new DatabaseContainerOptions{TransactionConcurrency=TransactionConcurrencyMode.Optimistic,
-            TransactionHistory=new(){MaxRetainedMemoryBytes=1<<20,MaxRetainedStorageBytes=8<<20,MaxMetadataBytes=2<<20,MaintenanceReserveMemoryBytes=64<<10,MaintenanceReserveStorageBytes=1<<20,MaintenanceWaitTimeout=TimeSpan.FromMinutes(1)},
-            IndexSize=16,PageSize=4096,SegmentSize=65536,MemorySize=65536,ManagedMemoryLimitBytes=256L<<20,TemporaryStorageLimitBytes=256L<<20,TransactionMemoryLimit=1024};
-        if(!versioned){options=options with{TransactionHistory=null,TransactionConcurrency=TransactionConcurrencyMode.Exclusive};}
         try{
             // 手続きを断った形で、DB の全体が公開できることも、ここで確かめている。
             using var host=await GatewayDatabaseHost.OpenAsync(Path.Combine(root,"data"),builder,options,[catalog],
@@ -397,6 +393,17 @@ public sealed class ExternalPostgreSqlProcedures{
             }
         }finally{Directory.Delete(root,true);}
     }
+    /// <summary>本物の公開に使う、組み立ての部品と DB の設定。</summary>
+    internal static (GeneratedAssemblyBuilder Builder,DatabaseContainerOptions Options) Host(string root,bool versioned){
+        var dotnet=Path.GetFullPath(Path.Combine(RuntimeEnvironment.GetRuntimeDirectory(),"..","..","..",OperatingSystem.IsWindows()?"dotnet.exe":"dotnet"));
+        var generator=Environment.GetEnvironmentVariable("SEAMLESS_TEST_GENERATOR_ASSEMBLY")??Path.GetFullPath(Path.Combine(AppContext.BaseDirectory,"..","..","Generator",new DirectoryInfo(AppContext.BaseDirectory).Name,"Seamless.Database.Generator.dll"));
+        var builder=new GeneratedAssemblyBuilder(new(Path.Combine(root,"generated"),Path.Combine(root,"cache"),dotnet,generator,GeneratedAssemblyBuilder.RuntimeReferences()));
+        var options=new DatabaseContainerOptions{TransactionConcurrency=TransactionConcurrencyMode.Optimistic,
+            TransactionHistory=new(){MaxRetainedMemoryBytes=1<<20,MaxRetainedStorageBytes=8<<20,MaxMetadataBytes=2<<20,MaintenanceReserveMemoryBytes=64<<10,MaintenanceReserveStorageBytes=1<<20,MaintenanceWaitTimeout=TimeSpan.FromMinutes(1)},
+            IndexSize=16,PageSize=4096,SegmentSize=65536,MemorySize=65536,ManagedMemoryLimitBytes=256L<<20,TemporaryStorageLimitBytes=256L<<20,TransactionMemoryLimit=1024};
+        if(!versioned){options=options with{TransactionHistory=null,TransactionConcurrency=TransactionConcurrencyMode.Exclusive};}
+        return(builder,options);
+    }
     private static string Origin(DatabaseType type)=>type.SqlTypeName switch{"decimal"=>"numeric","bit"=>"boolean","nvarchar" or "varchar"=>"text",var other=>other??throw new InvalidDataException("列の型が決まっていません。")};
     // 手続きの中から手続きを呼ぶときと同じ入口。SQL の EXEC は、この入口の前で利用者の権限を確かめるだけが違う。
     private static IReadOnlyList<QueryResult> Call(SqlExecutionEngine engine,DatabaseRoutineDefinition routine,SessionContext session,object?[] values,List<string> outputs){
@@ -435,7 +442,7 @@ public sealed class ExternalPostgreSqlProcedures{
             routines[index]=routines[index] with{Author=new(method,arguments[0].ParameterType,arguments[2..],1,binding.CSharpSource,parameters)};
         }
     }
-    private static string Text(object? value)=>value switch{
+    internal static string Text(object? value)=>value switch{
         null=>"NULL",
         bool flag=>flag?"true":"false",
         // 小数の末尾の 0 は、値の違いではない。
@@ -447,6 +454,123 @@ public sealed class ExternalPostgreSqlProcedures{
         _=>value.ToString()!
     };
     private static void AssertNone(string differences)=>Assert.True(differences.Length==0,differences);
+}
+/// <summary>SQL Server から来たトリガーを PostgreSQL へ書き出し、同じ書き込みを両方で動かして、表の中身を比べる。</summary>
+public sealed class ExternalPostgreSqlTriggers(ITestOutputHelper output){
+    private const string order="SQL_Latin1_General_CP1_CI_AS";
+    private const string start="BEGIN DECLARE @Count int; SET @Count=@@ROWCOUNT; IF @Count=0 RETURN; SET NOCOUNT ON; ";
+    private const string guarded=start+"BEGIN TRY ";
+    private const string handler=" END TRY BEGIN CATCH EXECUTE [dbo].[uspPrintError]; IF @@TRANCOUNT>0 BEGIN ROLLBACK TRANSACTION; END EXECUTE [dbo].[uspLogError]; END CATCH; END";
+    private static readonly DatabaseType integer=new(DatabaseTypeKind.Int32,false,SqlTypeName:"int");
+    private static DatabaseType Kind(string type,bool nullable=true,short length=0,byte precision=0,byte scale=0)=>SqlServerTypeMapper.Map(type,nullable,length,precision,scale);
+    private static readonly DatabaseType money=Kind("money",false,8,19,4),tiny=Kind("tinyint",false,1,3),small=Kind("smallint",false,2,5),time=Kind("datetime",true,8,23,3);
+    private static DatabaseType Text(string type,int length,bool nullable=true)=>new(DatabaseTypeKind.String,nullable,length,SqlTypeName:type,Collation:order);
+    private static PrimaryKeyCatalog Key(string table,params string[] columns)=>new("PK_"+table,[..columns.Select(static column=>new KeyColumnCatalog(column,false))]);
+    private static TableCatalog With(TableCatalog table,params (string Name,string Text)[] triggers)=>table with{Triggers=[..triggers.Select(trigger=>{
+        var instead=trigger.Text.StartsWith("INSTEAD",StringComparison.Ordinal);
+        var sql="CREATE TRIGGER [dbo].["+trigger.Name+"] ON [dbo].["+table.Name+"] "+trigger.Text;
+        return new TriggerCatalog(trigger.Name,sql,instead,false){Program=Seamless.Database.SqlServer.SqlServerTriggerProgram.Parse("dbo",table.Name,trigger.Name,instead,sql)??throw new InvalidDataException(trigger.Name)};
+    })]};
+    private static DatabaseCatalog Catalog(){
+        var history=new TableCatalog("History",[new(0,"No",integer,true),new(1,"Product",integer,false),new(2,"OrderId",integer,false),new(3,"LineNumber",integer,false,"((0))"),new(4,"Kind",Text("nchar",1,false),false),new(5,"At",time,false),
+            new(6,"Quantity",integer,false),new(7,"Cost",Kind("money",true,8,19,4),false)],Key("History","No"));
+        var orders=With(new("Orders",[new(0,"Id",integer,false),new(1,"Status",tiny,false,"((1))"),new(2,"SubTotal",money,false,"((0.00))"),new(3,"Revision",tiny,false,"((0))")],Key("Orders","Id")),
+            ("uOrders","AFTER UPDATE AS "+guarded+"IF NOT UPDATE([Status]) BEGIN UPDATE [dbo].[Orders] SET [dbo].[Orders].[Revision]=[dbo].[Orders].[Revision]+1 WHERE [dbo].[Orders].[Id] IN (SELECT inserted.[Id] FROM inserted); END;"+handler));
+        const string insertHistory="INSERT INTO [dbo].[History]([Product],[OrderId],[LineNumber],[Kind],[At],[Quantity],[Cost]) SELECT ";
+        const string subtotal="UPDATE [dbo].[Orders] SET [dbo].[Orders].[SubTotal]=(SELECT SUM([dbo].[Lines].[Total]) FROM [dbo].[Lines] WHERE [dbo].[Orders].[Id]=[dbo].[Lines].[OrderId]) WHERE [dbo].[Orders].[Id] IN (SELECT inserted.[OrderId] FROM inserted);";
+        var lines=With(new("Lines",[new(0,"OrderId",integer,false),new(1,"No",integer,true),new(2,"Product",integer,false),new(3,"Quantity",small,false),new(4,"Price",money,false),new(5,"Total",money,false,ComputedDefinition:"(isnull([Quantity]*[Price],(0.00)))"),
+                new(6,"Changed",time,false)],Key("Lines","OrderId","No"),foreignKeys:[new("FK_Lines_Orders","dbo","Orders",[("OrderId","Id")],"NO_ACTION","NO_ACTION")]),
+            ("iLines","AFTER INSERT AS "+guarded+insertHistory+"inserted.[Product],inserted.[OrderId],inserted.[No],'P',GETDATE(),inserted.[Quantity],inserted.[Price] FROM inserted INNER JOIN [dbo].[Orders] ON inserted.[OrderId]=[dbo].[Orders].[Id]; "+subtotal+handler),
+            ("uLines","AFTER UPDATE AS "+guarded+"IF UPDATE([Product]) OR UPDATE([Quantity]) OR UPDATE([Price]) BEGIN "+insertHistory+"inserted.[Product],inserted.[OrderId],inserted.[No],'P',GETDATE(),inserted.[Quantity],inserted.[Price] FROM inserted INNER JOIN [dbo].[Lines] ON inserted.[OrderId]=[dbo].[Lines].[OrderId]; "
+                +subtotal+" UPDATE [dbo].[Lines] SET [dbo].[Lines].[Changed]=GETDATE() FROM inserted WHERE inserted.[OrderId]=[dbo].[Lines].[OrderId] AND inserted.[No]=[dbo].[Lines].[No]; END;"+handler));
+        var works=With(new("Works",[new(0,"Id",integer,false),new(1,"Product",integer,false),new(2,"Quantity",integer,false),new(3,"Note",Text("nvarchar",20),false)],Key("Works","Id")),
+            // 1つのトリガーが、3つの操作で動く。
+            ("aWorks","AFTER INSERT, UPDATE, DELETE AS "+start+"IF UPDATE([Quantity]) BEGIN INSERT INTO [dbo].[History]([Product],[OrderId],[Kind],[Quantity]) SELECT inserted.[Product],inserted.[Id],N'W',inserted.[Quantity] FROM inserted; END; "
+                +"INSERT INTO [dbo].[History]([Product],[OrderId],[Kind],[Quantity]) SELECT deleted.[Product],deleted.[Id],N'D',deleted.[Quantity] FROM deleted WHERE deleted.[Note]=N'old' OR deleted.[Quantity]>5; END"),
+            ("bWorks","AFTER UPDATE AS BEGIN INSERT INTO [dbo].[History]([Product],[OrderId],[Kind],[Quantity],[Cost]) SELECT i.[Product],d.[Id],N'B',i.[Quantity]+d.[Quantity],(SELECT COUNT(*) FROM [dbo].[Works] w WHERE w.[Product]=i.[Product]) FROM inserted i INNER JOIN deleted d ON i.[Id]=d.[Id] WHERE NOT (i.[Quantity] BETWEEN 3 AND 4) AND i.[Note] IS NOT NULL; END"));
+        // お互いを起こす2つのトリガー。自分から直接起こされたときだけ、動かない。
+        TableCatalog Pair(string name,string other)=>With(new(name,[new(0,"Id",integer,false),new(1,"N",integer,false)],Key(name,"Id")),
+            ("u"+name,$"AFTER UPDATE AS {start}UPDATE [dbo].[{name}] SET [N]=[dbo].[{name}].[N]+100 WHERE [dbo].[{name}].[Id] IN (SELECT inserted.[Id] FROM inserted); UPDATE [dbo].[{other}] SET [N]=inserted.[N]+1 FROM inserted WHERE [dbo].[{other}].[Id]=inserted.[Id] AND inserted.[N]<3; END"));
+        var vendors=With(new("Vendors",[new(0,"Id",integer,false),new(1,"Name",Text("nvarchar",20),false)],Key("Vendors","Id")),
+            ("dVendors","INSTEAD OF DELETE NOT FOR REPLICATION AS "+guarded+"DECLARE @DeleteCount int; SELECT @DeleteCount=COUNT(*) FROM deleted; IF @DeleteCount>0 BEGIN RAISERROR(N'消せません。''印''だけを付けてください。',10,1); IF @@TRANCOUNT>0 BEGIN ROLLBACK TRANSACTION; END END;"+handler));
+        var jobs=new TableCatalog("Jobs",[new(0,"Id",small,false),new(1,"Low",tiny,false),new(2,"High",tiny,false)],Key("Jobs","Id"));
+        var staff=With(new("Staff",[new(0,"Id",Text("char",4,false),false),new(1,"Job",small,false),new(2,"Level",tiny,false)],Key("Staff","Id")),
+            ("staff_insupd","FOR INSERT, UPDATE AS DECLARE @low tinyint,@high tinyint,@level tinyint,@job smallint SELECT @low=j.[Low],@high=j.[High],@level=i.[Level],@job=i.[Job] FROM [dbo].[Staff] e,[dbo].[Jobs] j,inserted i WHERE e.[Id]=i.[Id] AND i.[Job]=j.[Id] "
+                +"IF (@job=1) AND (@level<>10) BEGIN RAISERROR('Job id 1 expects the default level of 10.',16,1) ROLLBACK TRANSACTION END ELSE IF NOT (@level BETWEEN @low AND @high) BEGIN RAISERROR('The level for job_id:%d should be between %d and %d.',16,1,@job,@low,@high) ROLLBACK TRANSACTION END"));
+        RoutineCatalog Routine(string name)=>new("dbo",name,RoutineKind.StoredProcedure,null,[],[],"CREATE PROCEDURE [dbo].["+name+"] AS BEGIN SET NOCOUNT ON; PRINT '"+name+"'; END",false,0,0);
+        return new("Copy",[new("dbo",[history,orders,lines,works,Pair("Left","Right"),Pair("Right","Left"),vendors,jobs,staff],[],[Routine("uspPrintError"),Routine("uspLogError")])],order);
+    }
+    // 書いた順に動かす。[ ] は、PostgreSQL では " に直す。N'…' は末尾の空白が落ちる固定長の文字になるので、N を外す。
+    private static readonly string[] scenario=[
+        "INSERT INTO [dbo].[Orders]([Id]) VALUES(1),(2),(3)","INSERT INTO [dbo].[Lines]([OrderId],[Product],[Quantity],[Price]) VALUES(1,10,2,1.25)","INSERT INTO [dbo].[Lines]([OrderId],[Product],[Quantity],[Price]) VALUES(1,11,3,2.5),(2,12,1,9.99)",
+        "UPDATE [dbo].[Lines] SET [Quantity]=5 WHERE [OrderId]=1","UPDATE [dbo].[Lines] SET [Changed]=NULL WHERE [OrderId]=2","UPDATE [dbo].[Lines] SET [Price]=[Price] WHERE [Product]=12","UPDATE [dbo].[Lines] SET [Price]=1 WHERE [Product]=99",
+        "UPDATE [dbo].[Orders] SET [Status]=2 WHERE [Id]=1","UPDATE [dbo].[Orders] SET [Status]=3,[SubTotal]=7 WHERE [Id]=1","UPDATE [dbo].[Orders] SET [SubTotal]=[SubTotal]+1 WHERE [Id]<3","UPDATE [dbo].[Orders] SET [Revision]=255 WHERE [Id]=3","UPDATE [dbo].[Lines] SET [Quantity]=6 WHERE [OrderId]=1",
+        "UPDATE [dbo].[Orders] SET [Revision]=254 WHERE [Id]=2","UPDATE [dbo].[Lines] SET [Quantity]=6 WHERE [OrderId]=2",
+        "INSERT INTO [dbo].[Works]([Id],[Product],[Quantity],[Note]) VALUES(1,1,2,N'old'),(2,1,6,NULL),(3,2,3,N'new')","UPDATE [dbo].[Works] SET [Note]=N'OLD ' WHERE [Id]=3","UPDATE [dbo].[Works] SET [Quantity]=[Quantity]+1","UPDATE [dbo].[Works] SET [Product]=2 WHERE [Id]=77","DELETE FROM [dbo].[Works] WHERE [Id]<3","DELETE FROM [dbo].[Works] WHERE [Id]=77","DELETE FROM [dbo].[Works]",
+        "INSERT INTO [dbo].[Left]([Id],[N]) VALUES(1,0),(2,0)","INSERT INTO [dbo].[Right]([Id],[N]) VALUES(1,0),(2,0)","UPDATE [dbo].[Left] SET [N]=1 WHERE [Id]=1","UPDATE [dbo].[Right] SET [N]=0","UPDATE [dbo].[Left] SET [N]=5",
+        "INSERT INTO [dbo].[Vendors]([Id],[Name]) VALUES(1,N'a'),(2,N'b')","DELETE FROM [dbo].[Vendors] WHERE [Id]=9","DELETE FROM [dbo].[Vendors] WHERE [Id]=1","UPDATE [dbo].[Vendors] SET [Name]=N'c' WHERE [Id]=1",
+        "INSERT INTO [dbo].[Jobs]([Id],[Low],[High]) VALUES(1,10,10),(2,20,30)","INSERT INTO [dbo].[Staff]([Id],[Job],[Level]) VALUES('A1',1,10)","INSERT INTO [dbo].[Staff]([Id],[Job],[Level]) VALUES('A2',1,11)","INSERT INTO [dbo].[Staff]([Id],[Job],[Level]) VALUES('A3',2,25)","UPDATE [dbo].[Staff] SET [Level]=31 WHERE [Id]='A3'","UPDATE [dbo].[Staff] SET [Level]=30 WHERE [Id]='A3'","UPDATE [dbo].[Staff] SET [Job]=1 WHERE [Id]='nobody'"];
+
+    [ExternalPostgreSqlFact]public Task TriggersLeaveTheSameTables()=>Compare(true);
+    [ExternalPostgreSqlFact]public Task TriggersLeaveTheSameTablesWithExclusiveTransactions()=>Compare(false);
+    private async Task Compare(bool versioned){
+        var root=Directory.CreateTempSubdirectory("seamless-pg-triggers-").FullName;
+        var (builder,options)=ExternalPostgreSqlProcedures.Host(root,versioned);
+        await using var target=new ExternalPostgreSql.Server();
+        try{
+            using var host=await GatewayDatabaseHost.OpenAsync(Path.Combine(root,"data"),builder,options,[Catalog()]);
+            // 公開した DB は、ゲートウェイの取引でしか読めない。同じ型の空の DB から書き出す。
+            using var database=(DatabaseContainer)Activator.CreateInstance(((InProcessDatabaseAdapter)host.Databases.Resolve("Copy").Adapter).Database.GetType(),[DatabaseContainerOptions.InMemory with{RecordSerialization=DatabaseRecordSerialization.CanonicalV1}])!;
+            var exported=SeamlessCatalogReader.Read(database.GetType());
+            var request=new DatabaseExportOptions(new NpgsqlConnectionStringBuilder(target.Connect().ConnectionString){Database="postgres"}.ConnectionString,target.Name){ExcludedViews=["dbo.uspPrintError","dbo.uspLogError"]};
+            // 書き出しの部品は、DB を受け取る製品の口。
+#pragma warning disable SDB010
+            var failures=new List<ExportFailure>();
+            var plan=new PostgreSqlExporter().Prepare(exported,request,database,failures,default);
+            Assert.True(failures.Count==0,string.Join("\n",failures.Select(static failure=>failure.Object+": "+failure.Reason)));
+            foreach(var difference in plan.Differences){output.WriteLine(difference.Code+" "+difference.Name+": "+difference.Difference);}
+            var file=Path.Combine(root,"copy.sql");
+            await new PostgreSqlExporter().WriteScriptAsync(database,exported,file,request,null,null,default);
+            await new PostgreSqlExporter().ExportAsync(database,exported,request,null,null,default);
+#pragma warning restore SDB010
+            Assert.Equal(3,plan.Differences.Count(static difference=>difference.Code=="POSTGRESQL_TRIGGER_ERROR_LOG"));
+            var engine=new SqlExecutionEngine(host.Databases);
+            using var session=new SessionContext(1,"Copy");
+            var different=new List<string>();
+            foreach(var sql in scenario){
+                var (expected,actual)=("","");
+                try{
+                    // 行を読み終えたときに、書き込みが確定する。
+                    foreach(var result in engine.ExecuteBatch(sql,session)){
+                        _=result.Rows.Count();
+                        if(result.StatementError is{} error){expected=Failure(error);}
+                    }
+                }catch(SqlQueryException error){expected=Failure(error);}
+                try{await target.Run(sql.Replace('[','"').Replace(']','"').Replace("N'","'",StringComparison.Ordinal));}
+                catch(PostgresException error){actual=error.SqlState=="P0001"?"エラー "+error.MessageText:"エラー";}
+                output.WriteLine(sql+" → "+expected);
+                if(expected!=actual&&!(expected.StartsWith("エラー",StringComparison.Ordinal)&&actual=="エラー")){different.Add($"{sql}: C# {expected} PostgreSQL {actual}");}
+                if(session.IsInTransaction){different.Add(sql+": 取引が残っています。");}
+                foreach(var table in exported.Catalog.Schemas.Single(static schema=>schema.Name=="dbo").Tables){
+                    // 並べ替えの無い INSERT … SELECT で、どの行が先の番号になるかは、どの製品でも決まっていない。
+                    var names=table.Columns.Where(column=>table.Name!="History"||column.Name!="No").Select(static column=>column.Name is "At" or "Changed"?"CASE WHEN ["+column.Name+"] IS NULL THEN 0 ELSE 1 END AS ["+column.Name+"]":"["+column.Name+"]");
+                    var select="SELECT "+string.Join(",",names)+" FROM [dbo].["+table.Name+"]";
+                    string[] left=[..engine.Execute(select,session).Rows.Select(static row=>string.Join("|",row.Select(ExternalPostgreSqlProcedures.Text))).Order(StringComparer.Ordinal)];
+                    var right=new List<string>();
+                    await using var connection=target.Connect();
+                    await connection.OpenAsync();
+                    await using var command=new NpgsqlCommand(select.Replace('[','"').Replace(']','"'),connection);
+                    await using var reader=await command.ExecuteReaderAsync();
+                    while(await reader.ReadAsync()){right.Add(string.Join("|",Enumerable.Range(0,reader.FieldCount).Select(index=>ExternalPostgreSqlProcedures.Text(reader.IsDBNull(index)?null:reader.GetValue(index)))));}
+                    if(!left.SequenceEqual(right.Order(StringComparer.Ordinal))){different.Add($"{sql} の後の {table.Name}: C# だけ {string.Join(" / ",left.Except(right))} PostgreSQL だけ {string.Join(" / ",right.Except(left))}");}
+                }
+                if(different.Count>8){break;}
+            }
+            Assert.True(different.Count==0,string.Join("\n",different));
+        }finally{Directory.Delete(root,true);}
+
+        static string Failure(SqlQueryException error)=>"エラー "+(error.TriggerReportedError?.Message??error.TriggerRollbackNotice?.Message??error.Number+" "+error.Message);
+    }
 }
 internal sealed class ExternalPostgreSqlFactAttribute:FactAttribute{
     internal const string Variable="SEAMLESS_POSTGRESQL_TEST_CONNECTION";

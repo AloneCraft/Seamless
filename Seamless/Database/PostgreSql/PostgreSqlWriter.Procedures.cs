@@ -52,7 +52,7 @@ internal sealed partial class PostgreSqlWriter{
         this.indent=0;
         this.Statements(definition.ProcedureStatements);
         // 式の型は、書くときに決まる。失敗しうる文は、書いた後で調べる。
-        flow.Check(this.types,source);
+        flow.Check(this.types,source,this.Triggered);
         var outputs=definition.Parameters.Any(static parameter=>parameter.IsOutput);
         if(flow.Columns is{} columns){
             if(outputs||flow.ReturnsStatus){throw new NotSupportedException("行を返しながら、出力引数か 0 でない戻り値も返す手続きは、PostgreSQL の形で書けません。");}

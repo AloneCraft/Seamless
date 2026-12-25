@@ -9,6 +9,7 @@ namespace Seamless.Database.PostgreSql;
 /// </summary>
 internal static partial class PostgreSqlSupport{
     internal const string Schema="seamless";
+    internal const string UpdatedColumns="seamless_trigger.updated";
     private const string Immutable=" LANGUAGE plpgsql IMMUTABLE STRICT PARALLEL SAFE AS $$\n";
     // 並びの順に作れば、使う物が先にできる。
     private static readonly ImmutableArray<(string Name,string Definition)> objects=[
@@ -193,6 +194,9 @@ internal static partial class PostgreSqlSupport{
                 ELSE extract(epoch FROM date_trunc(part,last)-date_trunc(part,first))/CASE part WHEN 'hour' THEN 3600 WHEN 'minute' THEN 60 WHEN 'second' THEN 1 WHEN 'milliseconds' THEN 0.001 END
             END;
             """),
+        // トリガーの UPDATE(列) のための印。更新する文に書かれた列の番号を、すぐ後に動くトリガーへ渡す。
+        ("mark_updated","CREATE FUNCTION seamless.mark_updated() RETURNS trigger LANGUAGE plpgsql AS $$\nBEGIN\n"
+            +"    PERFORM pg_catalog.set_config('"+UpdatedColumns+"',concat(coalesce(nullif(pg_catalog.current_setting('"+UpdatedColumns+"',true),''),','),TG_ARGV[0],','),true);\n    RETURN NULL;\nEND $$;"),
     ];
     private static readonly Regex Reference=References();
     private static readonly Regex Collations=CollationReferences();

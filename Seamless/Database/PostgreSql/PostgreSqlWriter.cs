@@ -15,6 +15,8 @@ internal sealed partial class PostgreSqlWriter(NativeTypeSource source):SqlWrite
     // 名前の長さの上限(バイト数)。PostgreSQL は、超えた分を黙って切る。
     private const int maximumNameBytes=63;
     private NativeExpressionTypes types=new(source);
+    /// <summary>書き込むとトリガーが動く表。</summary>
+    internal IReadOnlySet<(string Schema,string Table)> Triggered{get;init;}=new HashSet<(string Schema,string Table)>();
     // 引数の書き方。
     private readonly Dictionary<string,string> parameters=new(StringComparer.OrdinalIgnoreCase);
     // まとめた結果の中で、文字のキーを書き換える先。

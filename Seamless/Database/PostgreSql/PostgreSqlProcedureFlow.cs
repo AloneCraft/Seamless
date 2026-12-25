@@ -14,6 +14,7 @@ internal sealed class PostgreSqlProcedureFlow{
     private readonly List<int> ends=[];
     private NativeExpressionTypes types=null!;
     private NativeTypeSource source=null!;
+    private IReadOnlySet<(string Schema,string Table)> triggered=null!;
     // 中のエラーを受け取る TRY の、CATCH の形。TRY の外では null。
     private Rollback? guard;
     private bool returnsInTry;
@@ -61,7 +62,9 @@ internal sealed class PostgreSqlProcedureFlow{
         StartsWithRollback(handler)==Rollback.None?handler:[..handler.SkipWhile(static statement=>statement is NativeProcedurePosition).Skip(1)];
 
     /// <summary>同じ結果にならない形を断る。式の型が決まった後に呼ぶ。</summary>
-    internal void Check(NativeExpressionTypes types,NativeTypeSource source){
+    /// <param name="triggered">書き込むとトリガーが動く表。</param>
+    internal void Check(NativeExpressionTypes types,NativeTypeSource source,IReadOnlySet<(string Schema,string Table)> triggered){
+        this.triggered=triggered;
         this.types=types;
         this.source=source;
         var state=new State();
@@ -161,6 +164,12 @@ internal sealed class PostgreSqlProcedureFlow{
                 if(!this.IsSafe(assignment.Rows)||assignment.Targets.Where((target,index)=>!this.Fits(this.types.Get(assignment.Rows.Items[index]),this.types.Variables[target])).Any()){this.Fail(state);}
                 return true;
             case NativeProcedureInsertRows or NativeProcedureUpdate or NativeProcedureDelete:
+                // SQL Server では、トリガーの失敗が取引の全体を取り消す。PostgreSQL は TRY の中だけを取り消す。
+                if(this.guard==Rollback.None&&this.triggered.Contains(statement switch{
+                    NativeProcedureInsertRows insert=>(insert.Schema,insert.Table),
+                    NativeProcedureUpdate update=>(update.Schema,update.Table),
+                    _=>(((NativeProcedureDelete)statement).Schema,((NativeProcedureDelete)statement).Table)
+                })){throw new NotSupportedException("トリガーのある表へ TRY の中で書き込み、CATCH の最初で取り消さない手続きは、PostgreSQL の形で書けません。");}
                 this.Fail(state);
                 state=state.Depth==0?state with{Kept=true}:state with{Pending=true};
                 return true;
