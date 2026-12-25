@@ -66,4 +66,6 @@ SQL Server を使う試験は、使った版と本体の照合順序を結果に
 | `FilesDescribeTheSameCases` | 不要 | ファイルがそろっている |
 | `CSharpGivesTheAnswersOfSqlServer` | 不要 | C# のビュー・関数・読むだけの手続きが、答えと同じ |
 | `SqlServerGivesTheSameAnswersAgain` | 要る | 答えと C# を作り直しても同じ |
+| `CSharpPassesTheAccessCheck` | 不要 | 保存した C# が、公開前の DB アクセスの検査を通る |
 | `ReturnedSqlGivesTheSameAnswers` | 要る | C# から戻した T-SQL が、書く手続きも含めて答えと同じ |
+| `UpdateWithTwoValuesStops` | 要る | 入れる値が2つに食い違う `UPDATE … FROM` が、戻した T-SQL ではエラーで止まる |

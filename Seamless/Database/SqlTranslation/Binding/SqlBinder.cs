@@ -18,6 +18,8 @@ internal sealed partial class SqlBinder(TranslationCatalog catalog,string xmlNam
     internal IReadOnlyDictionary<string,(ScalarExpression Value,SqlTypeDescriptor Type)>? WrittenColumns{get;set;}
     /// <summary>時刻の関数に渡す、いまの文の状態を表す式。null なら、時刻の関数は既定の設定で読む。</summary>
     internal string? StatementSession{get;init;}
+    /// <summary>手続きの中だけの表を、@ か # の付いた名前から探す。使えない名前なら例外にする。</summary>
+    internal Func<string,TableReference,(CatalogRelation Relation,string Source)>? WorkTable{get;init;}
     private CatalogRelation? recursiveRelation;
     private string? recursiveSource;
     // WITH で付けた名前と、いま見える数。再帰の名前は、自分より前の名前からは見えない。
@@ -379,11 +381,21 @@ internal sealed partial class SqlBinder(TranslationCatalog catalog,string xmlNam
     }
     // ---- FROM ----
     private BoundFrom BindTableReference(TableReference reference,BoundScope scope,List<(BoundJoinFrom Join,BooleanExpression Condition)> joins){
+        BoundTableFrom Work((CatalogRelation Relation,string Source) table,Identifier? alias){
+            var row=new RowBinding(scope,alias?.Value??table.Relation.Name,table.Relation,table.Source);
+            scope.Rows.Add(row);
+            return new(row);
+        }
         switch(reference){
+            case VariableTableReference variable when this.WorkTable is{} find:return Work(find(variable.Variable.Name,variable),variable.Alias);
             case NamedTableReference named:{
                 var name=named.SchemaObject;
                 if(name.ServerIdentifier is not null||name.DatabaseIdentifier is not null){
                     throw Unsupported(named,"SQLT050","別のデータベース・サーバーの表(再現不可。模擬は段階3)");
+                }
+                if(this.WorkTable is{} temporary&&name.BaseIdentifier.Value.StartsWith('#')){
+                    if(named.TemporalClause is not null||named.TableSampleClause is not null){throw Unsupported(named,"SQLT050","一時表のこの指定");}
+                    return Work(temporary(name.BaseIdentifier.Value,named),named.Alias);
                 }
                 var written=this.NamedQuery(name);
                 if(written>=0&&written!=this.recursiveIndex){return this.BindNamedQuery(named,written,scope);}

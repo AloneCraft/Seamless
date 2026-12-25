@@ -978,10 +978,11 @@ public sealed partial class NativeDatabaseCompiler{
                 return new(null,[]){RecursiveSourceColumns=recursive.Columns};
             }
             if(this.TrySingleton(expression) is{} value){return new(null,[]){Singleton=value};}
+            if(this.WorkRows(expression) is{} work){return new(work,[]);}
             if(this.Symbol(expression) is IPropertySymbol property){
-                if(this.tables.TryGetValue(property,out var table)){return new(table,[]);}
+                if(this.tables.TryGetValue(property,out var table)){return new(this.Read(table),[]);}
                 // ビュー・関数の本体の q.X(生成される入口の表)は、同じ名前の表。
-                if(this.ReaderPrefixes.TryGetValue(property.ContainingType,out var prefix)&&this.tablesByPath.TryGetValue(prefix+property.Name,out var readerTable)){return new(readerTable,[]);}
+                if(this.ReaderPrefixes.TryGetValue(property.ContainingType,out var prefix)&&this.tablesByPath.TryGetValue(prefix+property.Name,out var readerTable)){return new(this.Read(readerTable),[]);}
                 // 別のビュー(拡張プロパティ)の参照は、その本体を展開する。
                 if(property.ContainingType.IsExtension&&property.GetMethod is{} getter&&property.DeclaringSyntaxReferences.FirstOrDefault()?.GetSyntax(cancellationToken) is PropertyDeclarationSyntax view){
                     if(!this.queryExpansions.Add(getter)){throw new Unsupported("NATIVE_RECURSIVE_QUERY","Recursive source expansion is unsupported.",expression);}

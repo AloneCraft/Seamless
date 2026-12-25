@@ -1,3 +1,6 @@
+using System.Collections.Immutable;
+using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.Diagnostics;
 using Seamless.Database.Compilation;
 using Seamless.Database.Rdbms;
 using Seamless.Database.SqlServer;
@@ -59,6 +62,20 @@ public sealed class CrossProductAnswers(ITestOutputHelper output){
         Assert.True(different.Count==0,$"{different.Count} 件が SQL Server の答えと違います。\n"+string.Join("\n",different));
     }
 
+    /// <summary>保存してある C# が、手直しなしで組み立てと、公開前の DB アクセスの検査を通ること。</summary>
+    [Theory,Trait("Category","Unit"),MemberData(nameof(Sets))]
+    public async Task CSharpPassesTheAccessCheck(string? set){
+        global::Test.SourceGenerator.GeneratorTestHelpers.CreateDatabaseDriver().RunGeneratorsAndUpdateCompilation(
+            global::Test.SourceGenerator.GeneratorTestHelpers.CreateCompilation(CrossProductFiles.CSharp(set).Select(static file=>(file.Path,file.Content))),out var compilation,out _);
+        Assert.Empty(compilation.GetDiagnostics().Where(static item=>item.Severity==DiagnosticSeverity.Error).Take(5));
+        var found=await new CompilationWithAnalyzers(compilation,[new global::Seamless.Database.Generator.DatabaseAccessPolicyAnalyzer()],(AnalyzerOptions?)null).GetAnalyzerDiagnosticsAsync();
+        Assert.True(found.IsEmpty,string.Join("\n",found.Select(static item=>{
+            var node=item.Location.SourceTree!.GetRoot().FindNode(item.Location.SourceSpan);
+            var method=node.Ancestors().OfType<Microsoft.CodeAnalysis.CSharp.Syntax.MethodDeclarationSyntax>().FirstOrDefault()?.Identifier.ValueText;
+            return $"{item.Id} {method}: {node}";
+        })));
+    }
+
     /// <summary>保存してある C# だけから T-SQL へ戻し、別の DB で同じ答えになること。書く手続きも、ここで確かめる。</summary>
     /// <param name="exported">文字の列を、書き出したときと同じ nvarchar にするか。C# は、元が varchar だったかを列に持たない。</param>
     [SqlServerTheory,Trait("Category","LiveSqlServer"),InlineData(null,false),InlineData(null,true),InlineData("TextsWithoutEmpty",true),InlineData("TextsRequired",true)]
@@ -66,12 +83,8 @@ public sealed class CrossProductAnswers(ITestOutputHelper output){
         var sources=CrossProductFiles.Sources(set).ToDictionary(static source=>source.Name);
         var cases=CrossProductFiles.Answers(set).Cases.Where(static item=>item.Refused is null).ToArray();
         var problems=new List<string>();
-        (string Name,string Sql)[] restored;
-        using(var csharp=new CrossProductCSharp([..CrossProductFiles.CSharp(set).Select(static file=>new GeneratedSourceFile(file.Path,file.Content))],CrossProductFiles.Tables(set))){
-            restored=[..PublishedSqlObjects.ReadObjects(csharp.DatabaseType,PublishedSqlObjects.BindAuthoredTableRules(csharp.DatabaseType,SeamlessCatalogReader.Read(csharp.DatabaseType).Catalog,default),
-                [..cases.Where(static item=>item.Kind=="view").Select(static item=>("dbo",item.Name))],[..cases.Where(static item=>item.Kind!="view").Select(static item=>("dbo",item.Name))],
-                CancellationToken.None,previewErrors:problems).Select(static item=>(item.Definition.Name,item.Definition.Definition))];
-        }
+        var restored=Restore(CrossProductFiles.CSharp(set),CrossProductFiles.Tables(set),
+            cases.Where(static item=>item.Kind=="view").Select(static item=>item.Name),cases.Where(static item=>item.Kind!="view").Select(static item=>item.Name),problems);
         foreach(var problem in problems){output.WriteLine("戻せない|"+problem);}
         Assert.Equal(notReturned,cases.Select(static item=>item.Name).Except(restored.Select(static item=>item.Name)).Order(StringComparer.Ordinal));
         foreach(var item in restored){output.WriteLine($"---- {item.Name}\n{item.Sql}");}
@@ -99,6 +112,34 @@ public sealed class CrossProductAnswers(ITestOutputHelper output){
         Assert.True(different.Count==0,string.Join("\n",different));
     }
 
+    /// <summary>直す1行に、違う値の相手が2つある UPDATE … FROM は、戻した T-SQL ではエラーで止まり、1行も変わらないこと。</summary>
+    /// <remarks>元の SQL Server は、どれか1つの値を入れる。どれになるかは約束されていないので、共通の正解には入れない。</remarks>
+    [SqlServerFact,Trait("Category","LiveSqlServer")]
+    public async Task UpdateWithTwoValuesStops(){
+        CrossSource source=new("UpdateDisagrees","","procedure","",
+            "CREATE PROCEDURE dbo.UpdateDisagrees AS BEGIN SET NOCOUNT ON; UPDATE w SET Stock=o.Id FROM dbo.Work w JOIN dbo.Orders o ON o.CustomerId=w.Id; END",false,null,[[]]);
+        var tables=CrossProductFiles.Tables();
+        await using var original=await CrossProductServer.CreateAsync(tables,[source.Sql]);
+        Assert.Null(Assert.Single(await original.AskAsync(source)).Answer.Error);
+        var catalog=await new SqlServerCatalogReader(original.ConnectionString).ReadForTransferAsync();
+        var generated=CSharpDatabaseGenerator.GenerateManagedImport(catalog with{Name=CrossProductFiles.DatabaseName},new ViewImportOptions(new SqlServerViewTranslator()){PreserveDuplicateRows=true});
+        var problems=new List<string>();
+        var restored=Restore(generated.Files.Select(static file=>(Path.GetFileName(file.RelativePath),file.Content)),tables,[],[source.Name],problems);
+        Assert.Empty(problems);
+        await using var server=await CrossProductServer.CreateAsync(tables,restored.Select(static item=>item.Sql));
+        var answer=Assert.Single(await server.AskAsync(source)).Answer;
+        Assert.Equal("manyRows",answer.Error?.Kind);
+        // 4番目の列が Stock。
+        Assert.Equal(tables.Single(static table=>table.Name=="Work").Rows.Select(static row=>row[3]),answer.Tables!["Work"].Select(static row=>row[3]));
+    }
+
+    private static (string Name,string Sql)[] Restore(IEnumerable<(string Path,string Content)> files,CrossTable[] tables,IEnumerable<string> views,IEnumerable<string> routines,List<string> problems){
+        using var csharp=new CrossProductCSharp([..files.Select(static file=>new GeneratedSourceFile(file.Path,file.Content))],tables);
+        return [..PublishedSqlObjects.ReadObjects(csharp.DatabaseType,PublishedSqlObjects.BindAuthoredTableRules(csharp.DatabaseType,SeamlessCatalogReader.Read(csharp.DatabaseType).Catalog,default),
+            [..views.Select(static name=>("dbo",name))],[..routines.Select(static name=>("dbo",name))],CancellationToken.None,previewErrors:problems)
+            .Select(static item=>(item.Definition.Name,item.Definition.Definition))];
+    }
+
     // 本体の照合順序は、照合順序を書いていない一時表の比べ方を変える。答えが違ったときの手がかりになるように、正解を作ったときとの違いを書く。
     private void NoteEnvironment(string? set,CrossEnvironment used){
         var made=CrossProductFiles.Answers(set).MadeBy;
@@ -110,7 +151,7 @@ public sealed class CrossProductAnswers(ITestOutputHelper output){
         var catalog=await new SqlServerCatalogReader(server.ConnectionString).ReadForTransferAsync();
         // 使い捨ての DB の名前を、生成物に残さない。
         var generated=CSharpDatabaseGenerator.GenerateManagedImport(catalog with{Name=CrossProductFiles.DatabaseName},new ViewImportOptions(new SqlServerViewTranslator()){PreserveDuplicateRows=true});
-        var refused=generated.Compatibility.Where(static issue=>issue.Schema=="dbo"&&issue.Code!="PROCEDURE_STOPS_ON_ERROR").GroupBy(static issue=>issue.Name)
+        var refused=generated.Compatibility.Where(static issue=>issue.Schema=="dbo"&&issue.Code is not("PROCEDURE_STOPS_ON_ERROR" or "PROCEDURE_UNORDERED_CURSOR")).GroupBy(static issue=>issue.Name)
             .ToDictionary(static group=>group.Key,static group=>string.Join(" / ",group.Select(static issue=>issue.Code+" "+issue.Difference).Distinct()));
         var cases=new List<CrossCase>();
         foreach(var source in CrossProductFiles.Sources(set)){

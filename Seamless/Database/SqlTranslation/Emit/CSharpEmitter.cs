@@ -326,7 +326,7 @@ internal sealed partial class CSharpEmitter(bool tableRoutine=false,bool offerIm
                     return this.Apply(join,nodes,left,context,scope,l,r);
                 }
                 var right=this.From(join.Right,context,scope);
-                string CrossJoin()=>!tableRoutine&&join.Left is BoundTableFrom{Row.LocalSource:not null}
+                string CrossJoin()=>!tableRoutine&&join.Left is BoundTableFrom{Row:{LocalSource:not null,Relation.IsWorkTable:false}}
                     &&join.Right is BoundTableFrom{AsOf:null,Row.LocalSource:null}
                     ?$"{F}.SqlRecursiveCte.CrossJoin({left},()=>{right})"
                     :$"{left}.SelectMany({l}=>{right}.Select({r}=>({l},{r})))";

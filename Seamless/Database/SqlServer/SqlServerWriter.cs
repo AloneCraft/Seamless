@@ -13,7 +13,11 @@ internal sealed partial class SqlServerWriter(bool allowTemporalRestore=false):S
         ArgumentException.ThrowIfNullOrWhiteSpace(name);
         return SqlServerSchemaScript.Quote(name);
     }
-    internal override string Relation(string schema,string name)=>this.Quote(schema)+"."+this.Quote(name);
+    // スキーマの名前が空なら、手続きの中だけの表(@t か #t)。
+    internal override string Relation(string schema,string name)=>schema.Length!=0?this.Quote(schema)+"."+this.Quote(name)
+        :name.StartsWith('@')&&name.AsSpan(1).IndexOfAny(" []();,'\"")<0?name:this.Quote(name);
+    private protected override string Expression(NativeExpression expression,string? qualifier=null)=>
+        base.Expression(expression is NativeLocalExpression local?local.Expression:expression,qualifier);
     internal override IEnumerable<string> Schemas(IEnumerable<string> names)=>names.Where(static name=>name!="dbo").Select(name=>
         "IF SCHEMA_ID("+this.Literal(name)+") IS NULL EXEC(N'CREATE SCHEMA "+this.Quote(name).Replace("'","''",StringComparison.Ordinal)+"');");
     private protected override bool Supports(SqlFeature feature)=>true;

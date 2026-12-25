@@ -8,7 +8,8 @@ namespace Seamless.Database.SqlTranslation;
 /// 1つの行に相手の行が2つ以上あるときは、値が全部同じなら通り、違えば副問い合わせのエラー(512)で止まる。
 /// SQL Server は、どの行の値を使うかを約束していないので、黙ってどれかを選ぶことはしない。
 /// </summary>
-internal sealed class UpdateFromRewriter(TranslationCatalog catalog,SourceDatabase? database,Func<SchemaObjectName,CommonTableExpression?> named){
+internal sealed class UpdateFromRewriter(TranslationCatalog catalog,SourceDatabase? database,Func<SchemaObjectName,CommonTableExpression?> named,
+    Func<TableReference,IReadOnlyList<string>?> workKey){
     private const string Outer="__updated";
     private const string Key="__key";
     private static readonly HashSet<string> clocks=new(["GETDATE","GETUTCDATE","SYSDATETIME","SYSUTCDATETIME","SYSDATETIMEOFFSET","NEWID"],StringComparer.OrdinalIgnoreCase);
@@ -278,7 +279,7 @@ internal sealed class UpdateFromRewriter(TranslationCatalog catalog,SourceDataba
         }
     }
     // 値が決まれば行が1つに決まる列。分からなければ null。
-    private IReadOnlyList<string>? KeyColumns(TableReference leaf)=>leaf switch{
+    private IReadOnlyList<string>? KeyColumns(TableReference leaf)=>workKey(leaf)??leaf switch{
         NamedTableReference{TableSampleClause:null} table when named(table.SchemaObject) is{} query=>Grouped(query.QueryExpression,query.Columns),
         NamedTableReference{TemporalClause:null} table when catalog.Find(table.SchemaObject.SchemaIdentifier?.Value??catalog.DefaultSchema,table.SchemaObject.BaseIdentifier.Value) is{} relation=>database?.IntegralKey(relation),
         QueryDerivedTable derived=>Grouped(derived.QueryExpression,derived.Columns),

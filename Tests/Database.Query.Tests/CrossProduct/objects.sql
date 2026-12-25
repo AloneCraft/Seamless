@@ -482,6 +482,104 @@ GO
 CREATE VIEW dbo.LikeEmojiWhole AS
 SELECT Id,CASE WHEN Name COLLATE Latin1_General_100_CI_AS_SC LIKE N'_' THEN 1 ELSE 0 END AS One,CASE WHEN Name COLLATE Latin1_General_100_CI_AS_SC LIKE N'__' THEN 1 ELSE 0 END AS Two FROM dbo.Texts WHERE Id IN(1,13,14)
 GO
+-- @LikeMarked LIKE
+-- 濁点の付いた字(1字で書いた字)で探す。_SC の付かない列。Id が 2・5・7 の行は、結合文字で書いてある。
+CREATE VIEW dbo.LikeMarked AS
+SELECT Id,CASE WHEN Plain LIKE N'が' THEN 1 ELSE 0 END AS Same,
+    CASE WHEN Plain LIKE N'が%' THEN 1 ELSE 0 END AS Head,
+    CASE WHEN Plain LIKE N'か' THEN 1 ELSE 0 END AS Base,
+    CASE WHEN Plain LIKE N'か%' THEN 1 ELSE 0 END AS BaseHead,
+    CASE WHEN Plain LIKE N'_' THEN 1 ELSE 0 END AS One,
+    CASE WHEN Plain LIKE N'__' THEN 1 ELSE 0 END AS Two,
+    CASE WHEN Plain LIKE N'é' THEN 1 ELSE 0 END AS Accent
+FROM dbo.Signs WHERE Id NOT IN(9,10)
+GO
+-- @LikeCombining LIKE
+-- 結合文字で書いた濁点の付いた字で探す。_SC の付かない列。
+CREATE VIEW dbo.LikeCombining AS
+SELECT Id,CASE WHEN Plain LIKE N'が' THEN 1 ELSE 0 END AS Same,
+    CASE WHEN Plain LIKE N'が%' THEN 1 ELSE 0 END AS Head,
+    CASE WHEN Plain LIKE N'é' THEN 1 ELSE 0 END AS Accent,
+    CASE WHEN Plain LIKE N'e%' THEN 1 ELSE 0 END AS AccentHead
+FROM dbo.Signs WHERE Id NOT IN(9,10)
+GO
+-- @LikeEmojiColumn LIKE
+-- 絵文字を _ で数える。_SC の付かない列。
+CREATE VIEW dbo.LikeEmojiColumn AS
+SELECT Id,CASE WHEN Plain LIKE N'_' THEN 1 ELSE 0 END AS One,
+    CASE WHEN Plain LIKE N'__' THEN 1 ELSE 0 END AS Two,
+    CASE WHEN Plain LIKE N'a_b' THEN 1 ELSE 0 END AS Inside,
+    CASE WHEN Plain LIKE N'a__b' THEN 1 ELSE 0 END AS InsideTwo,
+    CASE WHEN Plain LIKE N'😀' THEN 1 ELSE 0 END AS Same
+FROM dbo.Signs WHERE Id IN(9,10,11,12)
+GO
+-- @LikeMarkedSc LIKE
+-- 濁点の付いた字(1字で書いた字)で探す。_SC の付く列。Id が 2・5・7 の行は、結合文字で書いてある。
+CREATE VIEW dbo.LikeMarkedSc AS
+SELECT Id,CASE WHEN Whole LIKE N'が' THEN 1 ELSE 0 END AS Same,
+    CASE WHEN Whole LIKE N'が%' THEN 1 ELSE 0 END AS Head,
+    CASE WHEN Whole LIKE N'か' THEN 1 ELSE 0 END AS Base,
+    CASE WHEN Whole LIKE N'か%' THEN 1 ELSE 0 END AS BaseHead,
+    CASE WHEN Whole LIKE N'_' THEN 1 ELSE 0 END AS One,
+    CASE WHEN Whole LIKE N'__' THEN 1 ELSE 0 END AS Two,
+    CASE WHEN Whole LIKE N'é' THEN 1 ELSE 0 END AS Accent
+FROM dbo.Signs WHERE Id NOT IN(9,10)
+GO
+-- @LikeCombiningSc LIKE
+-- 結合文字で書いた濁点の付いた字で探す。_SC の付く列。
+CREATE VIEW dbo.LikeCombiningSc AS
+SELECT Id,CASE WHEN Whole LIKE N'が' THEN 1 ELSE 0 END AS Same,
+    CASE WHEN Whole LIKE N'が%' THEN 1 ELSE 0 END AS Head,
+    CASE WHEN Whole LIKE N'é' THEN 1 ELSE 0 END AS Accent,
+    CASE WHEN Whole LIKE N'e%' THEN 1 ELSE 0 END AS AccentHead
+FROM dbo.Signs WHERE Id NOT IN(9,10)
+GO
+-- @LikeEmojiColumnSc LIKE
+-- 絵文字を _ で数える。_SC の付く列。
+CREATE VIEW dbo.LikeEmojiColumnSc AS
+SELECT Id,CASE WHEN Whole LIKE N'_' THEN 1 ELSE 0 END AS One,
+    CASE WHEN Whole LIKE N'__' THEN 1 ELSE 0 END AS Two,
+    CASE WHEN Whole LIKE N'a_b' THEN 1 ELSE 0 END AS Inside,
+    CASE WHEN Whole LIKE N'a__b' THEN 1 ELSE 0 END AS InsideTwo,
+    CASE WHEN Whole LIKE N'😀' THEN 1 ELSE 0 END AS Same
+FROM dbo.Signs WHERE Id IN(9,10,11,12)
+GO
+-- @LikePrefixSplits LIKE
+-- 文字と最後の % だけの型は、値の文字と結合文字の間で切れても合う。ほかの形の型は合わない。切れる所だけは、大文字と小文字も同じでなければ合わない。
+CREATE VIEW dbo.LikePrefixSplits AS
+SELECT Id,CASE WHEN Plain LIKE N'e%' THEN 1 ELSE 0 END AS Lower,CASE WHEN Plain LIKE N'E%' THEN 1 ELSE 0 END AS Upper,CASE WHEN Plain LIKE N'e%%' THEN 1 ELSE 0 END AS Twice,
+    CASE WHEN Plain LIKE N'e%' ESCAPE N'!' THEN 1 ELSE 0 END AS Escaped,CASE WHEN Plain LIKE N'%e%' THEN 1 ELSE 0 END AS Inside,
+    CASE WHEN Plain COLLATE Japanese_CI_AS LIKE N'e%' THEN 1 ELSE 0 END AS Older,CASE WHEN Plain LIKE N'カ%' THEN 1 ELSE 0 END AS Kana
+FROM dbo.Signs WHERE Id NOT IN(9,10)
+GO
+-- @LikeCombiningEnd LIKE
+-- 結合文字だけで終わる型。
+-- differs: SQL Server は、% の後ろの結合文字だけの型を無い文字とみなし、どの値にも合う。C# は文字として比べる
+CREATE VIEW dbo.LikeCombiningEnd AS
+SELECT Id FROM dbo.Signs WHERE Plain LIKE N'%゙'
+GO
+-- @LikeSignSet LIKE
+-- 濁点の付いた字と絵文字を、[ ] で探す。_SC の付かない列。Id が 2・5・7 の行は、結合文字で書いてある。
+CREATE VIEW dbo.LikeSignSet AS
+SELECT Id,CASE WHEN Plain LIKE N'[が]' THEN 1 ELSE 0 END AS Marked,
+    CASE WHEN Plain LIKE N'[^か]' THEN 1 ELSE 0 END AS NotBase,
+    CASE WHEN Plain LIKE N'[e]%' THEN 1 ELSE 0 END AS Head,
+    CASE WHEN Plain LIKE N'[😀]' THEN 1 ELSE 0 END AS Emoji,
+    CASE WHEN Plain LIKE N'a[😀]b' THEN 1 ELSE 0 END AS Inside,
+    CASE WHEN Plain LIKE N'[^a]' THEN 1 ELSE 0 END AS Excluded
+FROM dbo.Signs
+GO
+-- @LikeSignSetSc LIKE
+-- 濁点の付いた字と絵文字を、[ ] で探す。_SC の付く列。Id が 2・5・7 の行は、結合文字で書いてある。
+CREATE VIEW dbo.LikeSignSetSc AS
+SELECT Id,CASE WHEN Whole LIKE N'[が]' THEN 1 ELSE 0 END AS Marked,
+    CASE WHEN Whole LIKE N'[^か]' THEN 1 ELSE 0 END AS NotBase,
+    CASE WHEN Whole LIKE N'[e]%' THEN 1 ELSE 0 END AS Head,
+    CASE WHEN Whole LIKE N'[😀]' THEN 1 ELSE 0 END AS Emoji,
+    CASE WHEN Whole LIKE N'a[😀]b' THEN 1 ELSE 0 END AS Inside,
+    CASE WHEN Whole LIKE N'[^a]' THEN 1 ELSE 0 END AS Excluded
+FROM dbo.Signs
+GO
 -- @DateParts 日付
 -- 年・月・日・時・分・秒。
 CREATE VIEW dbo.DateParts AS
@@ -727,6 +825,28 @@ GO
 -- 右のかたまりの中の UNION ALL は、その外の UNION がまとめるので、重なりを残さない。
 CREATE VIEW dbo.UnionAllInsideUnion AS
 SELECT Id,COUNT(*) AS N FROM (SELECT Id FROM dbo.Customers UNION ALL (SELECT Id FROM dbo.Customers UNION (SELECT CustomerId FROM dbo.Orders UNION ALL SELECT CustomerId FROM dbo.Orders))) AS s GROUP BY Id
+GO
+-- @UnionLengths 集合
+-- 長さの違う文字の列をつなぐ。後ろの空白だけが違う行は1つになる。どちらの書き方が残るかは決まらないので、空白を除いて出す。
+-- differs: 大文字と小文字だけが違う行や、後ろの空白だけが違う行を、SQL Server は1行にまとめ、C# は別の行にする。DistinctIgnoresCase と同じ理由
+CREATE VIEW dbo.UnionLengths AS
+SELECT RTRIM(u.Value) AS Value FROM (SELECT Code AS Value FROM dbo.Texts WHERE Id NOT IN(2,16) UNION SELECT Fixed FROM dbo.Texts WHERE Id NOT IN(2,16)) u
+GO
+-- @UnionLengthsCounted 集合
+-- 長さの違う文字の列をつないだ行の数。大文字と小文字、後ろの空白の違いは、同じとみなす。
+-- differs: 大文字と小文字だけが違う行や、後ろの空白だけが違う行を、SQL Server は1行にまとめ、C# は別の行にする。DistinctIgnoresCase と同じ理由
+CREATE VIEW dbo.UnionLengthsCounted AS
+SELECT COUNT(*) AS N,COUNT(u.Value) AS Filled FROM (SELECT Name AS Value FROM dbo.Texts WHERE Id<>13 UNION SELECT Code FROM dbo.Texts UNION SELECT Fixed FROM dbo.Texts) u
+GO
+-- @UnionAllLengths 集合
+-- 長さの違う文字の列を、そのままつなぐ。長さの決まった列の、後ろの空白は残る。
+CREATE VIEW dbo.UnionAllLengths AS
+SELECT u.Id,N'['+u.Value+N']' AS Shown,DATALENGTH(u.Value) AS Bytes FROM (SELECT Id,Code AS Value FROM dbo.Texts UNION ALL SELECT Id+100,Fixed FROM dbo.Texts) u
+GO
+-- @UnionAllLongest 集合
+-- 短い列が先でも、つないだ列は長い方の長さになる。切れない。
+CREATE VIEW dbo.UnionAllLongest AS
+SELECT u.Id,u.Value FROM (SELECT Id,LEFT(Name,2) AS Value FROM dbo.Texts WHERE Id<>14 UNION ALL SELECT Id+100,CONCAT(Name,Code,Fixed) FROM dbo.Texts) u
 GO
 -- @DistinctRows 集合
 -- 重なりを除く。
@@ -1159,6 +1279,130 @@ BEGIN
         SELECT ERROR_NUMBER() AS Number;
     END CATCH;
     SELECT Id FROM @t;
+END
+GO
+-- @TempTwo 一時表
+-- 並べた先頭だけを、列の名前を書かずに入れる。まとめた行を、もう1つの一時表へ入れる。
+CREATE PROCEDURE dbo.TempTwo AS
+BEGIN
+    SET NOCOUNT ON;
+    CREATE TABLE #t(Id int NOT NULL,Total decimal(9,2) NULL);
+    INSERT #t SELECT TOP(3) Id,Total FROM dbo.Orders ORDER BY Total DESC,Id DESC;
+    SELECT Id,Total FROM #t;
+    DROP TABLE #t;
+    CREATE TABLE #city(City nvarchar(20) COLLATE DATABASE_DEFAULT NULL,N int NOT NULL);
+    INSERT #city(City,N) SELECT City,COUNT(*) FROM dbo.Orders GROUP BY City;
+    SELECT N,City FROM #city WHERE N>1;
+END
+GO
+-- @TempInBranch 一時表
+-- IF の中で作った一時表を、同じ並びの中で使う。空の表を読む。
+-- calls: [{"id": "1"}, {"id": "9"}]
+CREATE PROCEDURE dbo.TempInBranch @id int AS
+BEGIN
+    SET NOCOUNT ON;
+    IF @id<5
+    BEGIN
+        CREATE TABLE #t(Id int NOT NULL PRIMARY KEY);
+        IF NOT EXISTS(SELECT 1 FROM #t) INSERT #t(Id) VALUES(@id);
+        SELECT o.Id,o.City FROM dbo.Orders o WHERE o.CustomerId IN(SELECT Id FROM #t);
+        DROP TABLE #t;
+    END;
+    SELECT @id AS Id;
+END
+GO
+-- @VariableRowsJoined 表変数
+-- 表変数へ集めた値で、ほかの表を直す。行ごとの値は、ほかの表を副問い合わせして決める。
+CREATE PROCEDURE dbo.VariableRowsJoined AS
+BEGIN
+    SET NOCOUNT ON;
+    DECLARE @n int,@best decimal(9,2);
+    DECLARE @sum TABLE(CustomerId int NOT NULL PRIMARY KEY,Total decimal(9,2) NULL,Name nvarchar(20) NULL);
+    INSERT @sum(CustomerId,Total,Name)
+        SELECT w.Id,(SELECT SUM(o.Total) FROM dbo.Orders o WHERE o.CustomerId=w.Id),(SELECT c.Name FROM dbo.Customers c WHERE c.Id=w.Id) FROM dbo.Work w;
+    UPDATE w SET Amount=s.Total FROM dbo.Work w JOIN @sum s ON s.CustomerId=w.Id WHERE s.Total IS NOT NULL;
+    SET @n=@@ROWCOUNT;
+    SELECT @best=MAX(Total) FROM @sum;
+    SELECT @n AS N,@best AS Best;
+    SELECT s.CustomerId,s.Total,s.Name FROM @sum s WHERE EXISTS(SELECT 1 FROM dbo.Orders o WHERE o.CustomerId=s.CustomerId);
+    DELETE FROM dbo.Work WHERE Id IN(SELECT CustomerId FROM @sum WHERE Total IS NULL);
+END
+GO
+-- @VariableRowsRules 表変数
+-- 既定値、検査、2つの列の主キー、書かない列、DEFAULT VALUES、自分の値での直しと消し。
+-- calls: [{"id": "1", "kind": "a"}, {"id": "2", "kind": "A "}, {"id": "9", "kind": "abcd"}, {"id": "-1", "kind": "b"}]
+CREATE PROCEDURE dbo.VariableRowsRules @id int,@kind nvarchar(10) AS
+BEGIN
+    SET NOCOUNT ON;
+    DECLARE @n int;
+    DECLARE @t TABLE(Id int NOT NULL DEFAULT(7),Kind nvarchar(3) NOT NULL DEFAULT N'z',Price money NULL DEFAULT 1.5,At date NULL,Note varchar(5) NULL,PRIMARY KEY(Id,Kind),CHECK(Id>0 AND Price<100));
+    INSERT @t(Id,Kind) VALUES(1,N'b'),(2,N'a'),(3,DEFAULT);
+    INSERT @t DEFAULT VALUES;
+    BEGIN TRY
+        INSERT @t(Kind,Id,Price,At,Note) VALUES(@kind,@id,2,'2024-02-29',12345);
+    END TRY
+    BEGIN CATCH
+        SELECT ERROR_NUMBER() AS Number;
+    END CATCH;
+    UPDATE @t SET Price=Price*2,Id+=10,Note=Kind WHERE Id<3;
+    SET @n=@@ROWCOUNT;
+    BEGIN TRY
+        UPDATE t SET t.Price=Price*30 FROM @t t WHERE t.Id>=7;
+    END TRY
+    BEGIN CATCH
+        SELECT ERROR_NUMBER() AS Number;
+    END CATCH;
+    DELETE @t WHERE Kind=N'Z' AND Id=3;
+    SELECT @n AS N,@@ROWCOUNT AS M;
+    SELECT Id,Kind,Price,At,Note FROM @t;
+END
+GO
+-- @VariableRowsSame 表変数
+-- 同じ値の行も別の行として残る。重なりを除く、足し合わせる、並べて先頭を取る。
+CREATE PROCEDURE dbo.VariableRowsSame AS
+BEGIN
+    SET NOCOUNT ON;
+    DECLARE @t TABLE(City nvarchar(20) NULL,Total decimal(9,2) NULL);
+    INSERT @t(City,Total) SELECT City,Total FROM dbo.Orders;
+    INSERT @t(City,Total) SELECT City,Total FROM @t;
+    SELECT City,COUNT(*) AS N,SUM(Total) AS Total FROM @t GROUP BY City;
+    SELECT DISTINCT City FROM @t;
+    SELECT TOP(3) City,Total FROM @t ORDER BY Total DESC,City;
+    SELECT a.City,b.Total FROM @t a JOIN @t b ON a.City=b.City AND a.Total<b.Total;
+    SELECT Name,(SELECT MAX(Total) FROM @t t WHERE t.City=c.City) AS Best FROM dbo.Customers c;
+END
+GO
+-- @VariableRowsCursor 表変数
+-- 表変数の行を1行ずつ読む。読んでいる間に、同じ表変数へは書かない。
+CREATE PROCEDURE dbo.VariableRowsCursor AS
+BEGIN
+    SET NOCOUNT ON;
+    DECLARE @id int,@name nvarchar(20),@sum int=0;
+    DECLARE @t TABLE(Id int NOT NULL PRIMARY KEY);
+    INSERT @t(Id) SELECT Id FROM dbo.Work;
+    DECLARE r CURSOR LOCAL FAST_FORWARD FOR SELECT t.Id,(SELECT c.Name FROM dbo.Customers c WHERE c.Id=t.Id) FROM @t t;
+    OPEN r;
+    FETCH NEXT FROM r INTO @id,@name;
+    WHILE @@FETCH_STATUS=0
+    BEGIN
+        UPDATE dbo.Work SET Code=@name WHERE Id=@id;
+        SET @sum+=@id;
+        FETCH NEXT FROM r INTO @id,@name;
+    END;
+    CLOSE r;
+    DEALLOCATE r;
+    SELECT @sum AS S;
+END
+GO
+-- @VariableRowsRead 表変数
+-- 表変数の行を、ほかの表の値で直す。
+CREATE PROCEDURE dbo.VariableRowsRead AS
+BEGIN
+    SET NOCOUNT ON;
+    DECLARE @t TABLE(Id int NOT NULL,Name nvarchar(20) NULL);
+    INSERT @t(Id) SELECT Id FROM dbo.Work;
+    UPDATE t SET Name=c.Name FROM @t t JOIN dbo.Customers c ON c.Id=t.Id;
+    SELECT Id,Name FROM @t;
 END
 GO
 -- @InsertTop 行を選んで追加
@@ -1657,6 +1901,24 @@ BEGIN
     CLOSE c;
     DEALLOCATE c;
     SELECT @all AS A;
+END
+GO
+-- @CursorSubquery 行ごとの繰り返し
+-- 1行の値を、ほかの表の副問い合わせで決める。
+CREATE PROCEDURE dbo.CursorSubquery AS
+BEGIN
+    SET NOCOUNT ON;
+    DECLARE @id int,@n int;
+    DECLARE r CURSOR LOCAL STATIC FOR SELECT c.Id,(SELECT COUNT(*) FROM dbo.Orders o WHERE o.CustomerId=c.Id) FROM dbo.Customers c WHERE c.Id<4;
+    OPEN r;
+    FETCH NEXT FROM r INTO @id,@n;
+    WHILE @@FETCH_STATUS=0
+    BEGIN
+        UPDATE dbo.Work SET Stock=@n WHERE Id=@id;
+        FETCH NEXT FROM r INTO @id,@n;
+    END;
+    CLOSE r;
+    DEALLOCATE r;
 END
 GO
 -- @WithRows 名前を付けた問い合わせ

@@ -80,7 +80,7 @@ internal sealed partial class ProcedureTranslator{
             ["@@ROWCOUNT"]=new BoundLiteral($"(int?){Window}.LastRowCount",SqlTypeRules.Int),
             ["@@ERROR"]=new BoundLiteral($"(int?){Window}.LastErrorNumber",SqlTypeRules.Int)
         };
-        this.binder=new(catalog,variables:this.variables,useDefaultSession:false,procedureFunctions:this.state){AllowTop=true,StatementSession=Clock};
+        this.binder=new(catalog,variables:this.variables,useDefaultSession:false,procedureFunctions:this.state){AllowTop=true,StatementSession=Clock,WorkTable=this.FindWorkTable};
         this.emitter=new(){ReservedNames=this.identifiers,TextRules=catalog.TextRules};
 
         static BoundLiteral State(string member,SqlTypeDescriptor type)=>new(Window+"."+member,type);
@@ -165,6 +165,7 @@ internal sealed partial class ProcedureTranslator{
         while(statements is [BeginEndBlockStatement{StatementList:{} nested} block]&&block is not BeginEndAtomicBlockStatement){statements=nested.Statements;}
         if(statements.FirstOrDefault() is PredicateSetStatement{Options:SetOptions.NoCount,IsOn:true}){
             this.Line($"{Window}.SuppressRowCountNotification();");
+            this.quiet=true;
             statements=[..statements.Skip(1)];
         }
         foreach(var assignment in parameters.Assignments){this.Line(assignment);}
@@ -354,8 +355,13 @@ internal sealed partial class ProcedureTranslator{
             var reads=index+1<statements.Count?Usage.ReadsState(statements[index+1]):position.Reads;
             if(this.TryCursor(statements,ref index,position with{Reads=reads})){continue;}
             // 終わりの後ろの文は実行されない。
-            if(this.Statement(statements[index],position with{Reads=reads})){return true;}
+            if(this.WorkStatement(statements,index,position with{Reads=reads})){continue;}
+            if(this.Statement(statements[index],position with{Reads=reads})){
+                this.LeaveWorkTables(statements);
+                return true;
+            }
         }
+        this.LeaveWorkTables(statements);
         return false;
     }
     private bool Child(TSqlStatement statement,Position position)=>
@@ -427,13 +433,13 @@ internal sealed partial class ProcedureTranslator{
                 this.Named(select,()=>this.Select(select,position));
                 return false;
             case InsertStatement insert:
-                this.Named(insert,()=>this.Write(()=>this.Insert(insert)));
+                this.Named(insert,()=>this.Write(insert.InsertSpecification.Target,()=>this.Insert(insert)));
                 return false;
             case UpdateStatement update:
-                this.Named(update,()=>this.Write(()=>this.Update(update)));
+                this.Named(update,()=>this.Write(UpdatedTable(update.UpdateSpecification.Target,update.UpdateSpecification.FromClause),()=>this.Update(update)));
                 return false;
             case DeleteStatement delete:
-                this.Named(delete,()=>this.Write(()=>this.Delete(delete)));
+                this.Named(delete,()=>this.Write(UpdatedTable(delete.DeleteSpecification.Target,delete.DeleteSpecification.FromClause),()=>this.Delete(delete)));
                 return false;
             case ExecuteStatement execute:
                 this.Execute(execute,position);
@@ -485,8 +491,7 @@ internal sealed partial class ProcedureTranslator{
     }
     private static string StatementReason(TSqlStatement statement)=>statement switch{
         DeclareCursorStatement or OpenCursorStatement or FetchCursorStatement or CloseCursorStatement or DeallocateCursorStatement=>"この形のカーソルは変換できません。",
-        DeclareTableVariableStatement=>"表の変数は、まだ変換できません。",
-        CreateTableStatement or DropTableStatement=>"一時表の作成と削除は、まだ変換できません。",
+        CreateTableStatement or DropTableStatement=>"一時表のほかの表の作成と削除は変換できません。",
         MergeStatement=>"MERGE は、まだ変換できません。",
         AlterTableStatement=>"表の定義の変更は変換できません。必要なら、スキーマの変更として別に行ってください。",
         IndexStatement or DropIndexStatement=>"索引の定義の変更は変換できません。",
@@ -673,6 +678,7 @@ internal sealed partial class ProcedureTranslator{
         switch(setting.Options){
             case SetOptions.NoCount when setting.IsOn:
                 this.Line($"{Window}.SuppressRowCountNotification();");
+                this.quiet|=this.indent==1;
                 break;
             case SetOptions.XactAbort:
                 this.Line($"{Window}.StopOnError={(setting.IsOn?"true":"false")};");
@@ -727,7 +733,10 @@ internal sealed partial class ProcedureTranslator{
         if(this.recursion is not null){throw Unsupported(at,"自分自身を使う WITH を、行の条件や書き込む値の中で使う形は、まだ変換できません。");}
     }
     private void Select(SelectStatement select,Position position){
-        if(select.Into is not null){throw Unsupported(select,"SELECT … INTO は、まだ変換できません。");}
+        if(select.Into is{} into){
+            this.SelectInto(select,into);
+            return;
+        }
         if(select.ComputeClauses.Count!=0||select.On is not null){throw Unsupported(select,"この SELECT は変換できません。");}
         if(select.QueryExpression is QuerySpecification query&&query.SelectElements.Any(static element=>element is SelectSetVariable)){
             this.SelectAssignment(query,position);
@@ -740,20 +749,18 @@ internal sealed partial class ProcedureTranslator{
         return this.ResultSetOf([..bound.Items.Select(static item=>(item.Name,item.Expression.Type))],this.Rows(bound),order,resultColumns,top);
     }
     private string ResultSetOf(IReadOnlyList<(string Name,SqlTypeDescriptor Type)> items,string rows,IReadOnlyList<(int Column,bool Descending)> order,int resultColumns,int? top){
-        var columns=items.Select(static item=>{
-            var type=SqlTypeRules.IsNull(item.Type)?SqlTypeRules.Int:item.Type;
-            return $"global::Seamless.Database.ResultColumn.FromSql<{CSharpEmitter.OutputType(type).TrimEnd('?')}>({CSharpNames.String(item.Name)},true,{CSharpNames.String(type.Name)},"+
-                $"{Number(type.Length)},{Number(type.Precision)},{Number(type.Scale)},{(type.Collation is{} collation?CSharpNames.String(collation):"null")})";
-        });
+        var columns=items.Select(static item=>ColumnText(item.Name,SqlTypeRules.IsNull(item.Type)?SqlTypeRules.Int:item.Type,true));
         var result=$"new {ResultSet}([{string.Join(",",columns)}],{rows})";
         if(order.Count>0){
             var keys=string.Join(",",order.Select(static key=>$"({Number(key.Column)},{(key.Descending?"true":"false")})"));
             result+=$".WithSqlOrder({(resultColumns==items.Count?"":Number(resultColumns)+",")}{keys})";
         }
         return top.HasValue?result+$".WithSqlTop({Number(top)})":result;
-
-        static string Number(int? value)=>value?.ToString(CultureInfo.InvariantCulture)??"null";
     }
+    private static string Number(int? value)=>value?.ToString(CultureInfo.InvariantCulture)??"null";
+    private static string ColumnText(string name,SqlTypeDescriptor type,bool nullable)=>
+        $"global::Seamless.Database.ResultColumn.FromSql<{CSharpEmitter.OutputType(type).TrimEnd('?')}>({CSharpNames.String(name)},{(nullable?"true":"false")},{CSharpNames.String(type.Name)},"+
+            $"{Number(type.Length)},{Number(type.Precision)},{Number(type.Scale)},{(type.Collation is{} collation?CSharpNames.String(collation):"null")})";
     private void SelectAssignment(QuerySpecification query,Position position){
         var assignments=query.SelectElements.Select(static element=>element as SelectSetVariable
             ??throw Unsupported(element,"変数への代入と結果の列を混ぜた SELECT は変換できません。")).ToArray();
@@ -790,7 +797,11 @@ internal sealed partial class ProcedureTranslator{
 
     // ---- 表の書き込み ----
     // 書き込みの文は、それ自身の取引の中で動く。文の中で読む @@TRANCOUNT は1つ多く、XACT_STATE() は1になる。
-    private void Write(Func<string> translate){
+    private void Write(TableReference written,Func<string> translate){
+        if(IsWorkTable(written)){
+            this.WriteWorkTable(written,translate);
+            return;
+        }
         const string functions="global::Seamless.Database.SqlServer.Functions.SystemFunctions";
         var (count,transaction)=(this.state["@@TRANCOUNT"],this.state["XACT_STATE"]);
         this.state["@@TRANCOUNT"]=new BoundLiteral($"(int?){functions}.TransactionCountInWrite({Window}.TransactionCount)",count.Type);
@@ -799,9 +810,9 @@ internal sealed partial class ProcedureTranslator{
         finally{(this.state["@@TRANCOUNT"],this.state["XACT_STATE"])=(count,transaction);}
     }
     private (CatalogRelation Relation,string Target) WriteTarget(TableReference reference){
+        if(IsWorkTable(reference)){throw Unsupported(reference,"OUTPUT の行を表の変数や一時表へ書く形は、まだ変換できません。");}
         if(reference is not NamedTableReference{SchemaObject:{} name,TableSampleClause:null,TemporalClause:null}){throw Unsupported(reference,"この書き込み先は、まだ変換できません。");}
         if(name.ServerIdentifier is not null||name.DatabaseIdentifier is not null){throw Unsupported(reference,"別のデータベースへの書き込みは変換できません。");}
-        if(name.BaseIdentifier.Value.StartsWith('#')){throw Unsupported(reference,"一時表は、まだ変換できません。");}
         if(this.binder.NamedQuery(name)>=0){throw Unsupported(reference,"WITH で名前を付けた問い合わせへの書き込みは、まだ変換できません。");}
         var relation=this.catalog.Find(name.SchemaIdentifier?.Value??this.catalog.DefaultSchema,name.BaseIdentifier.Value)
             ??throw Unsupported(reference,$"表 {name.BaseIdentifier.Value} が見つかりません。");
@@ -821,6 +832,7 @@ internal sealed partial class ProcedureTranslator{
     private string Insert(InsertStatement statement){
         var insert=statement.InsertSpecification;
         CheckWrite(insert);
+        if(IsWorkTable(insert.Target)){return this.InsertWork(insert);}
         var (relation,target)=this.WriteTarget(insert.Target);
         CatalogColumn[] columns=[..insert.Columns.Select(column=>Column(relation,column,column))];
         string rows;
@@ -899,11 +911,12 @@ internal sealed partial class ProcedureTranslator{
     private string Update(UpdateStatement statement){
         var update=statement.UpdateSpecification;
         CheckWrite(update);
+        if(IsWorkTable(UpdatedTable(update.Target,update.FromClause))){return this.UpdateWork(update);}
         // 相手の行を読む値は、副問い合わせの中で列の型へ変換する。変換した後の値が同じなら、相手の行が2つ以上でもよい。
         var joined=new Dictionary<ScalarExpression,ScalarExpression>(ReferenceEqualityComparer.Instance);
         if(update.FromClause is not null||update.Target is NamedTableReference{SchemaObject:{} named}&&this.binder.NamedQuery(named)>=0){
             if(update.OutputIntoClause is{} into){throw Unsupported(into,"FROM や WITH を使う UPDATE の OUTPUT は、まだ変換できません。");}
-            var (table,items,where)=new UpdateFromRewriter(this.catalog,this.database,this.binder.NamedDefinition).Rewrite(update);
+            var (table,items,where)=new UpdateFromRewriter(this.catalog,this.database,this.binder.NamedDefinition,this.WorkKey).Rewrite(update);
             update=new(){Target=table,WhereClause=where};
             foreach(var (column,value,original) in items){
                 update.SetClauses.Add(new AssignmentSetClause{Column=column,AssignmentKind=AssignmentKind.Equals,NewValue=value});
@@ -1021,6 +1034,7 @@ internal sealed partial class ProcedureTranslator{
     private string Delete(DeleteStatement statement){
         var delete=statement.DeleteSpecification;
         CheckWrite(delete);
+        if(IsWorkTable(UpdatedTable(delete.Target,delete.FromClause))){return this.DeleteWork(delete);}
         if(delete.FromClause is{} from){throw Unsupported(from,"FROM を2つ書いた DELETE は、まだ変換できません。");}
         var (relation,target)=this.WriteTarget(delete.Target);
         this.CheckRecursion(delete);

@@ -16,8 +16,10 @@ internal sealed class SourceDatabase(DatabaseCatalog catalog){
         return result;
     }
     private static string Key(string schema,string name)=>schema+"\0"+name;
+    // 表の変数と一時表。
+    private static string Local(string name)=>Key("",name);
     /// <summary>表の名前を、読める形にする。</summary>
-    internal static string Describe(string key)=>key.Replace('\0','.');
+    internal static string Describe(string key)=>key.TrimStart('\0').Replace('\0','.');
 
     /// <summary>整数の列だけの主キー。無ければ null。</summary>
     internal IReadOnlyList<string>? IntegralKey(CatalogRelation relation)=>
@@ -26,14 +28,38 @@ internal sealed class SourceDatabase(DatabaseCatalog catalog){
                 &&column is{ComputedDefinition:null,IsSynthetic:false,Type:{IsNullable:false,SqlTypeName:"tinyint" or "smallint" or "int" or "bigint"}}))
             ?[..columns.Select(static column=>column.Name)]:null;
 
+    /// <summary>番号を自動で付ける列か。</summary>
+    internal bool IsNumbered(CatalogRelation relation,string column)=>
+        !this.tables.TryGetValue(Key(relation.Schema,relation.Name),out var table)||table.Columns.Any(item=>comparer.Equals(item.Name,column)&&item.IsIdentity);
+
+    /// <summary>一時表の行が取引と一緒に戻るか、呼んだ手続きが同じ一時表を使うことがあれば、その理由。</summary>
+    internal string? Disturbs(TSqlFragment body,string schema,string table)=>this.Disturbs(body,schema,table,null,new(comparer));
+    private string? Disturbs(TSqlFragment body,string schema,string table,string? procedure,HashSet<string> visited){
+        var used=new Uses();
+        body.Accept(used);
+        var place=procedure is null?"手続きの中":"呼んだ手続き "+procedure;
+        if(used.Transaction){return $"{place}に取引の文があるためです。取引を取り消すと一時表の行も戻る動きを、まだ表せません。";}
+        if(procedure is not null&&used.Tables.Concat(used.Written.Select(static item=>item.Target)).Any(name=>comparer.Equals(name.BaseIdentifier.Value,table))){return $"{place}が、同じ名前の一時表を使うためです。";}
+        if(used.UnknownCall){return $"{place}に、文字列で組み立てた SQL の実行か、調べられない呼び出しがあるためです。";}
+        foreach(var name in used.Called){
+            var owner=name.SchemaIdentifier?.Value??schema;
+            var key=Key(owner,name.BaseIdentifier.Value);
+            if(name.ServerIdentifier is not null||name.DatabaseIdentifier is not null||!this.procedures.TryGetValue(key,out var routine)||routine.Definition is null
+                ||Parse(routine.Definition) is not TSqlScript{Batches:[{Statements:[ProcedureStatementBody{StatementList:{} inner}]}]}){return $"呼んだ手続き {name.BaseIdentifier.Value} の中を調べられないためです。";}
+            if(visited.Add(key)&&this.Disturbs(inner,owner,table,Describe(key),visited) is{} reason){return reason;}
+        }
+        return null;
+    }
+
     /// <summary>問い合わせが読む表。調べきれない物があれば null。</summary>
     internal HashSet<string>? Reads(TSqlFragment fragment,string schema)=>this.Reads(fragment,schema,new(comparer));
     private HashSet<string>? Reads(TSqlFragment fragment,string schema,HashSet<string> visited){
         var used=new Uses();
         fragment.Accept(used);
         if(used.UnknownRead){return null;}
-        var result=new HashSet<string>(comparer);
+        var result=new HashSet<string>(used.Locals.Select(Local),comparer);
         foreach(var name in used.Tables){
+            if(name.BaseIdentifier.Value.StartsWith('#')){result.Add(Local(name.BaseIdentifier.Value));continue;}
             if(name.Identifiers.Count==1&&used.Named.ContainsKey(name.BaseIdentifier.Value)){continue;}
             if(name.ServerIdentifier is not null||name.DatabaseIdentifier is not null){return null;}
             var owner=name.SchemaIdentifier?.Value??schema;
@@ -53,7 +79,7 @@ internal sealed class SourceDatabase(DatabaseCatalog catalog){
         var changed=new HashSet<string>(comparer);
         var all=new HashSet<string>(comparer);
         if(!this.Collect(statements,schema,all,changed,new(comparer))){return null;}
-        if(all.Any(key=>this.tables[key].Triggers.Any(static trigger=>!trigger.IsDisabled))){return null;}
+        if(all.Any(key=>this.tables.TryGetValue(key,out var table)&&table.Triggers.Any(static trigger=>!trigger.IsDisabled))){return null;}
         var pending=new Stack<string>(changed);
         while(pending.TryPop(out var parent)){
             foreach(var (child,table) in this.tables){
@@ -73,8 +99,10 @@ internal sealed class SourceDatabase(DatabaseCatalog catalog){
         var used=new Uses();
         foreach(var statement in statements){statement.Accept(used);}
         if(used.UnknownWrite){return false;}
+        // 呼んだ手続きの表の変数は、同じ名前でも別の表。一時表は、呼び出し側の物を書くことがある。
+        if(visited.Count==0){all.UnionWith(used.WrittenLocals.Select(Local));}
         foreach(var (target,adds) in used.Written){
-            if(target.BaseIdentifier.Value.StartsWith('#')){continue;}
+            if(target.BaseIdentifier.Value.StartsWith('#')){all.Add(Local(target.BaseIdentifier.Value));continue;}
             if(target.ServerIdentifier is not null||target.DatabaseIdentifier is not null){return false;}
             var key=Key(target.SchemaIdentifier?.Value??schema,target.BaseIdentifier.Value);
             if(!this.tables.ContainsKey(key)){return false;}
@@ -103,10 +131,16 @@ internal sealed class SourceDatabase(DatabaseCatalog catalog){
         internal Dictionary<string,CommonTableExpression> Named{get;}=new(comparer);
         internal List<(SchemaObjectName Target,bool Adds)> Written{get;}=[];
         internal List<SchemaObjectName> Called{get;}=[];
+        internal List<string> Locals{get;}=[];
+        internal List<string> WrittenLocals{get;}=[];
+        internal bool Transaction{get;private set;}
+        internal bool UnknownCall{get;private set;}
         internal bool UnknownRead{get;private set;}
         internal bool UnknownWrite{get;private set;}
 
         public override void Visit(NamedTableReference node)=>this.Tables.Add(node.SchemaObject);
+        public override void Visit(VariableTableReference node)=>this.Locals.Add(node.Variable.Name);
+        public override void Visit(TransactionStatement node)=>this.Transaction=true;
         public override void Visit(CommonTableExpression node)=>this.Named[node.ExpressionName.Value]=node;
         public override void Visit(FunctionCall node)=>this.UnknownRead|=node.CallTarget is not null;
         public override void Visit(SchemaObjectFunctionTableReference node)=>this.UnknownRead=true;
@@ -116,9 +150,10 @@ internal sealed class SourceDatabase(DatabaseCatalog catalog){
         public override void Visit(TruncateTableStatement node)=>this.UnknownWrite=true;
         public override void Visit(ExecuteSpecification node){
             if(node.ExecutableEntity is ExecutableProcedureReference{ProcedureReference:{ProcedureVariable:null,ProcedureReference.Name:{} name}}&&node.LinkedServer is null){this.Called.Add(name);}
-            else{this.UnknownWrite=true;}
+            else{this.UnknownWrite=this.UnknownCall=true;}
         }
         public override void Visit(OutputIntoClause node){
+            if(node.IntoTable is VariableTableReference variable){this.WrittenLocals.Add(variable.Variable.Name);}
             if(node.IntoTable is NamedTableReference table){this.Written.Add((table.SchemaObject,true));}
         }
         public override void Visit(StatementWithCtesAndXmlNamespaces node){
@@ -130,9 +165,16 @@ internal sealed class SourceDatabase(DatabaseCatalog catalog){
                 MergeStatement merge=>(merge.MergeSpecification.Target,(FromClause?)null),
                 _=>(null,null)
             };
+            if(target is VariableTableReference variable){this.WrittenLocals.Add(variable.Variable.Name);}
             if(target is null or VariableTableReference){return;}
             if(target is not NamedTableReference{SchemaObject:{} name}){this.UnknownWrite=true;return;}
             if(name.Identifiers.Count==1){
+                // 別名が表の変数を指すこともある。どれか分からなければ、読む物を全部書くとみなす。
+                if(from is not null){
+                    var inside=new Uses();
+                    from.Accept(inside);
+                    this.WrittenLocals.AddRange(inside.Locals);
+                }
                 var aliases=new Uses.Aliases();
                 from?.Accept(aliases);
                 if(aliases.Found.TryGetValue(name.BaseIdentifier.Value,out var source)){name=source;}

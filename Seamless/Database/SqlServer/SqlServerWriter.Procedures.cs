@@ -67,6 +67,8 @@ internal sealed partial class SqlServerWriter{
     private void Statement(ProcedureText text,NativeScalarStatement statement){
         switch(statement){
             case NativeProcedurePosition position:text.Position(position.Line);return;
+            case NativeScalarIf{Condition:NativeSqlOperator{Operator:NativeProcedureLocal.Reads}}:return;
+            case NativeProcedureLocal{Statement:NativeProcedureCursorOpen} local:this.Statement(text,local.Statement);return;
             case NativeProcedureWith with:text.Add(this.RecursiveDefinition(with.Definition));return;
             case NativeProcedureCursorOpen open:{
                 var name=this.Quote(open.Name);
@@ -115,6 +117,12 @@ internal sealed partial class SqlServerWriter{
     }
     private string StatementText(NativeScalarStatement statement){
         switch(statement){
+            case NativeProcedureLocal local:return this.StatementText(local.Statement);
+            case NativeProcedureWorkTable table:{
+                var parts=table.Columns.Select(column=>$"{this.Quote(column.Name)} {column.SqlType}{(column.Collation is null?"":" COLLATE "+(Regex.IsMatch(column.Collation,@"\A[A-Za-z0-9_]+\z",RegexOptions.CultureInvariant)?column.Collation:throw new NotSupportedException("照合順序の名前を書けません。 "+column.Collation)))}{(column.IsNullable?" NULL":" NOT NULL")}")
+                    .Concat(table.Keys.Select(key=>$"UNIQUE ({this.ColumnList(key.Columns)})")).Concat(table.Broken.Select(broken=>$"CHECK (NOT ({this.Expression(broken)}))"));
+                return (table.Name.StartsWith('@')?$"DECLARE {this.Relation("",table.Name)} TABLE":$"CREATE TABLE {this.Relation("",table.Name)}")+$" ({string.Join(",",parts)})";
+            }
             case NativeProcedureDeclare declaration:return $"DECLARE @{declaration.Name} {declaration.SqlType}";
             case NativeScalarSet assignment:return $"SET @{assignment.Name}={this.Expression(assignment.Value)}";
             case NativeProcedureOption option:
@@ -150,6 +158,7 @@ internal sealed partial class SqlServerWriter{
                 var (items,from)=this.Rows(assignment.Rows,[]);
                 return "SELECT "+Top(assignment.Rows)+string.Join(",",assignment.Targets.Select((target,index)=>"@"+target+"="+items[index]))+from;
             }
+            case NativeProcedureInsertRows{Columns.IsEmpty:true} insert:return $"INSERT INTO {this.Relation(insert.Schema,insert.Table)} DEFAULT VALUES";
             case NativeProcedureInsertRows insert:{
                 var target="INSERT INTO "+this.Relation(insert.Schema,insert.Table)+" ("+this.ColumnList(insert.Columns)+")";
                 if(insert.Rows is null){
