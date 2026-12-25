@@ -80,7 +80,7 @@ internal sealed partial class ProcedureTranslator{
             ["@@ROWCOUNT"]=new BoundLiteral($"(int?){Window}.LastRowCount",SqlTypeRules.Int),
             ["@@ERROR"]=new BoundLiteral($"(int?){Window}.LastErrorNumber",SqlTypeRules.Int)
         };
-        this.binder=new(catalog,variables:this.variables,useDefaultSession:false,procedureFunctions:this.state){AllowTop=true,StatementSession=Clock,WorkTable=this.FindWorkTable};
+        this.binder=new(catalog,variables:this.variables,useDefaultSession:false,procedureFunctions:this.state){AllowTop=true,StatementSession=Clock,WorkTable=this.FindWorkTable,Sequence=this.NextNumber};
         this.emitter=new(){ReservedNames=this.identifiers,TextRules=catalog.TextRules};
 
         static BoundLiteral State(string member,SqlTypeDescriptor type)=>new(Window+"."+member,type);
@@ -165,7 +165,6 @@ internal sealed partial class ProcedureTranslator{
         while(statements is [BeginEndBlockStatement{StatementList:{} nested} block]&&block is not BeginEndAtomicBlockStatement){statements=nested.Statements;}
         if(statements.FirstOrDefault() is PredicateSetStatement{Options:SetOptions.NoCount,IsOn:true}){
             this.Line($"{Window}.SuppressRowCountNotification();");
-            this.quiet=true;
             statements=[..statements.Skip(1)];
         }
         foreach(var assignment in parameters.Assignments){this.Line(assignment);}
@@ -368,6 +367,7 @@ internal sealed partial class ProcedureTranslator{
         this.Block(statement is BeginEndBlockStatement{StatementList:{} block} and not BeginEndAtomicBlockStatement?block.Statements:[statement],position.Inner);
 
     private bool Statement(TSqlStatement statement,Position position){
+        this.CheckSequences(statement);
         this.ReadClock(statement);
         if(position.Lines&&statement is not(BeginEndBlockStatement or TryCatchStatement or DeclareVariableStatement or PrintStatement)){
             this.Line($"{Window}.Line={statement.StartLine.ToString(CultureInfo.InvariantCulture)};");
@@ -429,6 +429,9 @@ internal sealed partial class ProcedureTranslator{
             case PredicateSetStatement setting:
                 this.Setting(setting);
                 return false;
+            case SetIdentityInsertStatement setting:
+                this.ExplicitNumbers(setting,position);
+                return false;
             case SelectStatement select:
                 this.Named(select,()=>this.Select(select,position));
                 return false;
@@ -440,6 +443,9 @@ internal sealed partial class ProcedureTranslator{
                 return false;
             case DeleteStatement delete:
                 this.Named(delete,()=>this.Write(UpdatedTable(delete.DeleteSpecification.Target,delete.DeleteSpecification.FromClause),()=>this.Delete(delete)));
+                return false;
+            case MergeStatement merge:
+                this.Named(merge,()=>this.Write(merge.MergeSpecification.Target,()=>this.Merge(merge)));
                 return false;
             case ExecuteStatement execute:
                 this.Execute(execute,position);
@@ -488,11 +494,11 @@ internal sealed partial class ProcedureTranslator{
         public override void Visit(FromClause node)=>this.ReadsRows=true;
         public override void Visit(UpdateSpecification node)=>this.ReadsRows=true;
         public override void Visit(DeleteSpecification node)=>this.ReadsRows=true;
+        public override void Visit(MergeSpecification node)=>this.ReadsRows=true;
     }
     private static string StatementReason(TSqlStatement statement)=>statement switch{
         DeclareCursorStatement or OpenCursorStatement or FetchCursorStatement or CloseCursorStatement or DeallocateCursorStatement=>"この形のカーソルは変換できません。",
         CreateTableStatement or DropTableStatement=>"一時表のほかの表の作成と削除は変換できません。",
-        MergeStatement=>"MERGE は、まだ変換できません。",
         AlterTableStatement=>"表の定義の変更は変換できません。必要なら、スキーマの変更として別に行ってください。",
         IndexStatement or DropIndexStatement=>"索引の定義の変更は変換できません。",
         GoToStatement or LabelStatement=>"GOTO は変換できません。",
@@ -629,7 +635,9 @@ internal sealed partial class ProcedureTranslator{
         this.Open($"using({Window}.EnterTry())");
         var outside=this.retried;
         this.retried|=this.loops>0;
+        this.tries.Push(block);
         var ends=this.Block(block.TryStatements?.Statements??[],position.Inner with{Protected=true,Lines=lines});
+        this.tries.Pop();
         this.retried=outside;
         this.Close();
         this.Close($"catch(global::System.Exception {error}) when({Window}.CanCatch({error})){{");
@@ -678,7 +686,6 @@ internal sealed partial class ProcedureTranslator{
         switch(setting.Options){
             case SetOptions.NoCount when setting.IsOn:
                 this.Line($"{Window}.SuppressRowCountNotification();");
-                this.quiet|=this.indent==1;
                 break;
             case SetOptions.XactAbort:
                 this.Line($"{Window}.StopOnError={(setting.IsOn?"true":"false")};");
@@ -1266,6 +1273,7 @@ internal sealed partial class ProcedureTranslator{
             public override void Visit(InsertStatement node)=>this.Found=true;
             public override void Visit(UpdateStatement node)=>this.Found=true;
             public override void Visit(DeleteStatement node)=>this.Found=true;
+            public override void Visit(MergeStatement node)=>this.Found=true;
             public override void Visit(ExecuteStatement node)=>this.Found=true;
             public override void Visit(CommitTransactionStatement node)=>this.Found=true;
             public override void Visit(RollbackTransactionStatement node)=>this.Found=true;

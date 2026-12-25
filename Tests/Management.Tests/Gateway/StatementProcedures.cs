@@ -187,7 +187,7 @@ public sealed class StatementProcedures(ITestOutputHelper output){
                 }
                 [Procedure]public static int PassRows(this global::{{ns}}.dbo.IReader q,IProcedureExecution sql){
                     sql.SuppressRowCountNotification();
-                    var lines=new global::Seamless.Database.SqlServer.Functions.WorkTable<(int? No,string? Note,object Row)>("@lines",
+                    var lines=new global::Seamless.Database.SqlServer.Functions.WorkTable<(int? No,string? Note,object Row)>(sql,"@lines",
                         [ResultColumn.FromSql<int>("No",false,"int",null,null,null,null),ResultColumn.FromSql<string>("Note",true,"nvarchar",20,null,null,"SQL_Latin1_General_CP1_CI_AS")],
                         row=>((int?)row[0],(string?)row[1],row),[["No"]],[]);
                     lines.Insert(["No","Note"],[[2,"二"],[1,"一"],[3,null]]);

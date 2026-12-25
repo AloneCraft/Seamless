@@ -162,6 +162,8 @@ internal sealed partial class SqlBinder{
                 throw Unsupported(variable,"SQLT117",$"宣言されていない変数 {variable.Name}");
             case GlobalVariableExpression global when procedureFunctions?.TryGetValue(global.Name.ToUpperInvariant(),out var state)==true:
                 return state;
+            case NextValueForExpression number when this.Sequence is{} next:
+                return next(number);
             case IntegerLiteral integer:
                 return IntegerLiteralOf(integer.Value,false);
             case NumericLiteral numeric:
