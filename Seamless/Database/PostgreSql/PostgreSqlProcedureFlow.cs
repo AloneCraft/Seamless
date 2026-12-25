@@ -5,6 +5,17 @@ using Seamless.Database.SqlTranslation;
 
 namespace Seamless.Database.PostgreSql;
 
+/// <summary>書いた手続きの形。</summary>
+/// <param name="Columns">返す行の列。行を返さなければ null。</param>
+/// <param name="ReturnsStatus">0 でない戻り値を返すことがあるか。</param>
+/// <param name="Writes">行を書き込むことがあるか。</param>
+/// <param name="Transacts">自分で取引を始めるか。</param>
+/// <param name="FiresTriggers">トリガーのある表へ書き込むか。</param>
+internal sealed record PostgreSqlProcedureShape(ImmutableArray<NativeProcedureColumn>? Columns,bool ReturnsStatus,bool Writes,bool Transacts,bool FiresTriggers){
+    /// <summary>引数の型。宣言の順に並ぶ。</summary>
+    internal ImmutableArray<(string Name,SqlTypeDescriptor Type)> Parameters{get;init;}=[];
+}
+
 /// <summary>
 /// 手続きの文の流れを調べる。SQL Server は、取引の外の文を1つずつ確定する。PostgreSQL は、呼び出しの全体を1つの取引にし、失敗すると全部取り消す。
 /// 失敗したときに残る行が違う形、返す結果の数が1つに決まらない形は、ここで断る。
@@ -15,6 +26,7 @@ internal sealed class PostgreSqlProcedureFlow{
     private NativeExpressionTypes types=null!;
     private NativeTypeSource source=null!;
     private IReadOnlySet<(string Schema,string Table)> triggered=null!;
+    private Func<NativeProcedureCall,PostgreSqlProcedureShape> callee=null!;
     // 中のエラーを受け取る TRY の、CATCH の形。TRY の外では null。
     private Rollback? guard;
     private bool returnsInTry;
@@ -32,6 +44,12 @@ internal sealed class PostgreSqlProcedureFlow{
     internal bool ReturnsStatus{get;}
     /// <summary>返す行の列。行を返さなければ null。</summary>
     internal ImmutableArray<NativeProcedureColumn>? Columns{get;private set;}
+    /// <summary>行を書き込むことがあるか。呼び出す手続きの分も含む。</summary>
+    internal bool Writes{get;private set;}
+    /// <summary>取引を始めるか。呼び出す手続きの分も含む。</summary>
+    internal bool Transacts{get;private set;}
+    /// <summary>トリガーのある表へ書き込むか。呼び出す手続きの分も含む。</summary>
+    internal bool FiresTriggers{get;private set;}
     internal static bool IsZero(NativeExpression value)=>value is NativeConstantExpression{Value:null or 0};
     private static IEnumerable<NativeProcedureExit> Exits(ImmutableArray<NativeScalarStatement> statements)=>statements.SelectMany(static statement=>statement switch{
         NativeProcedureExit exit=>[exit],
@@ -63,7 +81,9 @@ internal sealed class PostgreSqlProcedureFlow{
 
     /// <summary>同じ結果にならない形を断る。式の型が決まった後に呼ぶ。</summary>
     /// <param name="triggered">書き込むとトリガーが動く表。</param>
-    internal void Check(NativeExpressionTypes types,NativeTypeSource source,IReadOnlySet<(string Schema,string Table)> triggered){
+    /// <param name="callee">呼び出す手続きの形。</param>
+    internal void Check(NativeExpressionTypes types,NativeTypeSource source,IReadOnlySet<(string Schema,string Table)> triggered,Func<NativeProcedureCall,PostgreSqlProcedureShape> callee){
+        this.callee=callee;
         this.triggered=triggered;
         this.types=types;
         this.source=source;
@@ -87,6 +107,7 @@ internal sealed class PostgreSqlProcedureFlow{
         for(var index=start;index<end;index++){
             if(Undone(list,index,end) is{} last){
                 if(list[index] is NativeProcedureTransaction{Action:NativeTransactionAction.Begin}&&state.Depth!=0){throw Nested();}
+                this.Transacts=true;
                 var inner=state with{Depth=state.Depth+1};
                 if(!this.Run(list,index+1,last,ref inner)){return false;}
                 // 取り消した書き込みは、どちらの製品でも残らない。
@@ -138,6 +159,7 @@ internal sealed class PostgreSqlProcedureFlow{
                 return false;
             case NativeProcedureTransaction{Action:NativeTransactionAction.Begin}:
                 if(state.Depth!=0){throw Nested();}
+                this.Transacts=true;
                 state=state with{Depth=1,Pending=false};
                 return true;
             case NativeProcedureTransaction{Action:NativeTransactionAction.Commit}:
@@ -151,31 +173,61 @@ internal sealed class PostgreSqlProcedureFlow{
                 return false;
             case NativeProcedureCatch guarded:return this.Guarded(guarded,ref state);
             case NativeProcedureResult result:{
-                if(state.Results!=0){throw new NotSupportedException("行の集まりを2つ以上返す手続きは、PostgreSQL の形で書けません。");}
-                if(this.loop is not null){throw new NotSupportedException("繰り返しの中で行を返す手続きは、PostgreSQL の形で書けません。");}
-                if(this.Columns is{} columns&&!columns.SequenceEqual(result.Columns)){throw new NotSupportedException("場合によって違う列を返す手続きは、PostgreSQL の形で書けません。");}
-                this.Columns=result.Columns;
+                this.Return(result.Columns,state);
                 if(!this.IsSafe(result.Rows)||result.Columns.Where((column,index)=>!this.Fits(this.types.Get(result.Rows.Items[index]),NativeTypeSource.Parse(column.SqlType))).Any()){this.Fail(state);}
                 state=state with{Results=1};
-                this.returnsInTry|=this.guard is not null;
                 return true;
+            }
+            case NativeProcedureCall call:{
+                var target=this.callee(call);
+                if(target.Transacts&&state.Depth!=0){throw Nested();}
+                // 呼び出した先で始めた取引と、トリガーの失敗は、CATCH に来たときに SQL Server では開いたままか、全部の取り消しになる。
+                if(this.guard==Rollback.None&&(target.Transacts||target.FiresTriggers)){
+                    throw new NotSupportedException("取引を使う手続きか、トリガーのある表へ書き込む手続きを TRY の中で呼び、CATCH の最初で取り消さない手続きは、PostgreSQL の形で書けません。");
+                }
+                this.Fail(state);
+                if(target.Columns is{} columns){
+                    this.Return(columns,state);
+                    state=state with{Results=1};
+                }
+                (this.Transacts,this.FiresTriggers)=(this.Transacts||target.Transacts,this.FiresTriggers||target.FiresTriggers);
+                if(target.Writes){
+                    this.Writes=true;
+                    state=state.Depth==0?state with{Kept=true}:state with{Pending=true};
+                }
+                // 受け取った値が変数に入らなければ、書き込んだ後の失敗になる。
+                if(call.Arguments.Where((argument,index)=>argument is{IsOutput:true,Value:NativeParameterExpression variable}&&!this.Fits(Passed(argument,index),this.types.Variables[variable.Name])).Any()){this.Fail(state);}
+                return true;
+
+                SqlTypeDescriptor Passed(NativeProcedureArgument argument,int index)=>argument.Name is{} name
+                    ?target.Parameters.First(parameter=>parameter.Name.Equals(name.TrimStart('@'),StringComparison.OrdinalIgnoreCase)).Type:target.Parameters[index].Type;
             }
             case NativeProcedureAssignment assignment:
                 if(!this.IsSafe(assignment.Rows)||assignment.Targets.Where((target,index)=>!this.Fits(this.types.Get(assignment.Rows.Items[index]),this.types.Variables[target])).Any()){this.Fail(state);}
                 return true;
             case NativeProcedureInsertRows or NativeProcedureUpdate or NativeProcedureDelete:
                 // SQL Server では、トリガーの失敗が取引の全体を取り消す。PostgreSQL は TRY の中だけを取り消す。
-                if(this.guard==Rollback.None&&this.triggered.Contains(statement switch{
+                var fires=this.triggered.Contains(statement switch{
                     NativeProcedureInsertRows insert=>(insert.Schema,insert.Table),
                     NativeProcedureUpdate update=>(update.Schema,update.Table),
                     _=>(((NativeProcedureDelete)statement).Schema,((NativeProcedureDelete)statement).Table)
-                })){throw new NotSupportedException("トリガーのある表へ TRY の中で書き込み、CATCH の最初で取り消さない手続きは、PostgreSQL の形で書けません。");}
+                });
+                (this.Writes,this.FiresTriggers)=(true,this.FiresTriggers||fires);
+                if(this.guard==Rollback.None&&fires){throw new NotSupportedException("トリガーのある表へ TRY の中で書き込み、CATCH の最初で取り消さない手続きは、PostgreSQL の形で書けません。");}
                 this.Fail(state);
                 state=state.Depth==0?state with{Kept=true}:state with{Pending=true};
                 return true;
             // 書く側が先に断る。
             default:throw new InvalidOperationException(statement.GetType().Name);
         }
+    }
+    // 行を返す文に来た。
+    private void Return(ImmutableArray<NativeProcedureColumn> columns,State state){
+        if(state.Results!=0){throw new NotSupportedException("行の集まりを2つ以上返す手続きは、PostgreSQL の形で書けません。");}
+        if(this.loop is not null){throw new NotSupportedException("繰り返しの中で行を返す手続きは、PostgreSQL の形で書けません。");}
+        if(this.Columns is{} known&&!known.SequenceEqual(columns)){throw new NotSupportedException("場合によって違う列を返す手続きは、PostgreSQL の形で書けません。");}
+        this.Columns=columns;
+        this.returnsInTry|=this.guard is not null;
     }
     private void Repeat(State state)=>this.loop=Join(this.loop!.Value,state);
     private static State Join(State left,State right){

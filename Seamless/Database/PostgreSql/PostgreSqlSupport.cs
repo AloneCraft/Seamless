@@ -173,6 +173,80 @@ internal static partial class PostgreSqlSupport{
                 ELSE extract(epoch FROM date_trunc(part,last)-date_trunc(part,first))/CASE part WHEN 'hour' THEN 3600 WHEN 'minute' THEN 60 WHEN 'second' THEN 1 WHEN 'milliseconds' THEN 0.001 END
             END;
             """),
+        // 再帰の問い合わせの、次の段の番号。上限を超えた段に行があれば、SQL Server と同じ文で止める。
+        ("next_depth","CREATE FUNCTION seamless.next_depth(value integer,longest integer) RETURNS integer"+Immutable
+            +"""
+            BEGIN
+                IF value>=longest THEN
+                    RAISE EXCEPTION USING MESSAGE=format('The maximum recursion %s has been exhausted before statement completion.',longest),DETAIL='Number 530, State 1';
+                END IF;
+                RETURN value+1;
+            END $$;
+            """),
+        // JSON の読み方は、C# の JsonFunctions と同じ。根はオブジェクトか配列だけで、深さは128まで。
+        ("check_json","CREATE FUNCTION seamless.check_json(value text) RETURNS boolean"+Immutable
+            +"""
+            DECLARE
+                -- 比べ方の付いた値を正規表現で読むため、文字の番号で比べる決まりに直す。
+                shape text COLLATE "C":=value;
+            BEGIN
+                IF value IS NOT JSON OBJECT AND value IS NOT JSON ARRAY THEN RETURN false; END IF;
+                -- 1回ごとに、いちばん内側の組が1段だけ消える。
+                shape:=translate(regexp_replace(regexp_replace(shape,'"(\\.|[^"\\])*"','','g'),'[^][{}]','','g'),'{}','[]');
+                FOR depth IN 1..128 LOOP
+                    EXIT WHEN shape='';
+                    shape:=replace(shape,'[]','');
+                END LOOP;
+                IF shape<>'' THEN RAISE EXCEPTION 'JSON の入れ子が、128段を超えています。' USING ERRCODE='invalid_json_text'; END IF;
+                RETURN true;
+            END $$;
+            """),
+        ("is_json","CREATE FUNCTION seamless.is_json(value text) RETURNS integer LANGUAGE sql IMMUTABLE STRICT PARALLEL SAFE\nRETURN seamless.check_json(value)::integer;"),
+        // 同じ名前が2つ以上あれば、最初の物を読む。値と、オブジェクトか配列とは、読む関数が違う。
+        ("json_property","CREATE FUNCTION seamless.json_property(value text,property text,fragment boolean) RETURNS text"+Immutable
+            +"""
+            DECLARE
+                found json;
+                result text;
+            BEGIN
+                IF NOT seamless.check_json(value) THEN RAISE EXCEPTION 'JSON の形が正しくありません。' USING ERRCODE='invalid_json_text'; END IF;
+                IF value IS JSON ARRAY THEN RETURN NULL; END IF;
+                SELECT item.value INTO found FROM json_each(value::json) WITH ORDINALITY AS item(key,value,place) WHERE item.key COLLATE "C"=property ORDER BY item.place LIMIT 1;
+                IF found IS NULL OR fragment<>(json_typeof(found) IN('object','array')) THEN RETURN NULL; END IF;
+                IF fragment THEN RETURN found::text; END IF;
+                result:=found#>>'{}';
+                RETURN CASE WHEN seamless.utf16_length(result)<=4000 THEN result END;
+            END $$;
+            """),
+        // TRY_CONVERT(datetime2,…,126)。日時にならない文字は NULL。日時かもしれないが読み方を確かめていない形は、違う答えを返さず止まる。
+        ("try_iso_timestamp","CREATE FUNCTION seamless.try_iso_timestamp(value text) RETURNS timestamp"+Immutable
+            +"""
+            DECLARE
+                input text COLLATE "C":=value;
+                part text[];
+                word text COLLATE "C";
+            BEGIN
+                IF input ~ '^ *$' THEN RETURN timestamp '1900-01-01'; END IF;
+                part:=regexp_match(input,'^ *(\d{4})-(\d\d)-(\d\d)(?:T(\d\d):(\d\d):(\d\d)(?:\.(\d{1,7}))?(Z|[+-]\d\d:\d\d)?)? *$');
+                IF part IS NOT NULL THEN
+                    IF part[1]='0000' OR part[4]::integer>23 OR part[5]::integer>59 OR part[6]::integer>59 THEN RETURN NULL; END IF;
+                    IF length(part[8])=6 THEN
+                        IF substr(part[8],5)::integer>59 OR substr(part[8],2,2)::integer*60+substr(part[8],5)::integer>840 THEN RETURN NULL; END IF;
+                        IF part[1] IN('0001','9999') THEN RAISE EXCEPTION '日時の範囲の端で、時差の付いた日時は読めません。' USING ERRCODE='feature_not_supported'; END IF;
+                    END IF;
+                    IF substr(part[7],7) NOT IN('','0') THEN RAISE EXCEPTION '日時の7桁目が 0 ではありません。PostgreSQL の日時は6桁までです。' USING ERRCODE='feature_not_supported'; END IF;
+                    BEGIN
+                        RETURN make_timestamp(part[1]::integer,part[2]::integer,part[3]::integer,coalesce(part[4]::integer,0),coalesce(part[5]::integer,0),coalesce(part[6]::integer,0))
+                            +coalesce(rpad(substr(part[7],1,6),6,'0')::integer,0)*interval '1 microsecond';
+                    EXCEPTION WHEN datetime_field_overflow THEN RETURN NULL; END;
+                END IF;
+                IF input !~ '[0-9]' AND input ~ '[!-~]' OR input ~ '[^0-9A-Za-z/.:,+\u0009-\u000D \u0085\u00A0\u1680\u2000-\u200A\u2028\u2029\u202F\u205F\u3000-]' THEN RETURN NULL; END IF;
+                FOR word IN SELECT upper(item.found[1]) FROM regexp_matches(input,'[A-Za-z]+','g') AS item(found) LOOP
+                    IF word !~ '^(T|Z|GMT|[AP]M?|JAN(UARY)?|FEB(RUARY)?|MAR(CH)?|APR(IL)?|MAY|JUNE?|JULY?|AUG(UST)?|SEP(TEMBER)?|OCT(OBER)?|NOV(EMBER)?|DEC(EMBER)?)$' THEN RETURN NULL; END IF;
+                END LOOP;
+                RAISE EXCEPTION '日時のこの書き方は、PostgreSQL で同じ読み方にできません。 %',value USING ERRCODE='feature_not_supported';
+            END $$;
+            """),
         // トリガーの UPDATE(列) のための印。更新する文に書かれた列の番号を、すぐ後に動くトリガーへ渡す。
         ("mark_updated","CREATE FUNCTION seamless.mark_updated() RETURNS trigger LANGUAGE plpgsql AS $$\nBEGIN\n"
             +"    PERFORM pg_catalog.set_config('"+UpdatedColumns+"',concat(coalesce(nullif(pg_catalog.current_setting('"+UpdatedColumns+"',true),''),','),TG_ARGV[0],','),true);\n    RETURN NULL;\nEND $$;"),

@@ -253,7 +253,7 @@ ExternalTransferService(Server)
 - 共通の正解のうち、C# に変換でき、版18では比べられる147回、版16では138回の呼び出しで同じ答えになった（手続きの23回を含む）。日時の7桁目が答えに出る2件（`AllDates`、`ExtremeDate`）は、6桁までが同じ。7桁目の扱いは7章の判断を待つ。
 - 版16に無い機能を使う9件（`CaseText`、`ReplaceText`、`FindText`、`LikeAnywhere`、`LikeOne`、`LikeUnicodeTail`、`LikeTail`、`LikeEscape`、`LikeNot`）は、PostgreSQL 18.7 と 19.0 で同じ答えになることを確かめた。
 - 照合順序 `Latin1_General_100_CI_AS_NOPAD` と `Latin1_General_100_CI_AI_NOPAD` は、後ろの空白の違いを区別したまま、C# と同じ比べ方になる。
-- 断る物: 手続きの一部（B2）、変数や分岐のある関数、再帰の問い合わせ。
+- 断る物: 手続きの一部（B2）、SQL Server の図の機能を調べる関数（`fn_diagramobjects`）。
 - 試験は `Tests/Database.Query.Tests/PostgreSql/`。環境変数 `SEAMLESS_POSTGRESQL_TEST_CONNECTION` に接続を入れると、使い捨ての DB を作って流す。接続の部品が無いので `psql` を使う。
 
 **基本の約束**
@@ -324,6 +324,12 @@ ExternalTransferService(Server)
 | 全体を1つの取引にする手続き | BEGIN と COMMIT を書かない。PostgreSQL では、呼び出しの全体が1つの取引になる |
 | 必ず取り消す区間（BEGIN…ROLLBACK、SAVE…ROLLBACK TO） | 内側の `BEGIN … EXCEPTION` の区間の終わりで、専用のエラー `SL001` を起こして受け取る。変数と、返した行は残る |
 | `TRY…CATCH` | `BEGIN … EXCEPTION WHEN OTHERS`。CATCH の最初の ROLLBACK は書かない |
+| `SET ROWCOUNT n` の後の SELECT | 問い合わせの最後に `LIMIT n`。TOP と両方ある物は断る |
+| 再帰の問い合わせ（`OPTION (MAXRECURSION n)`） | `WITH RECURSIVE`。PostgreSQL には段の数の上限が無いので、行に段の番号を持たせ、上限を超えた段に行があれば、SQL Server と同じ文のエラーにする。前の段の行をまとめる形と、列の型が段で変わる形は断る |
+| 引数を直してから読む手続き | PL/pgSQL の `IF` で変数を直してから、`RETURN QUERY` |
+| 行が無ければ知らせて止める手続き | `IF NOT FOUND THEN RAISE NOTICE …; RAISE EXCEPTION …` |
+| ほかの手続きの呼び出し | 行を返さない先は `CALL`、行を返す先は `RETURN QUERY SELECT * FROM`。引数は `名前 => 値` で渡し、省いた引数は書かない。出力引数と戻り値は、別の変数で受け取ってから元の変数へ入れる |
+| 変数や問い合わせを使う関数 | PL/pgSQL の関数。計算を1つの式にまとめられる物は `RETURN 式` |
 | `THROW` | `RAISE EXCEPTION`。番号と状態は、補足の欄（DETAIL）に `Number 50010, State 4` と入れる |
 
 **断る形**
@@ -332,7 +338,8 @@ ExternalTransferService(Server)
 - TRY の中で、CATCH に来たときに残る書き込みがありうるもの。始めた取引を CATCH の最初で取り消さないもの。
 - 行の集まりを2つ以上返すもの、場合によって返す列や回数が変わるもの、行と出力引数か 0 でない戻り値の両方を返すもの。
 - 一意の列を、行ごとに違う値へ変える UPDATE。PostgreSQL は1行ごとに確かめるので、途中でぶつかるとエラーになる。1行だけと分かる更新は書ける。
-- 取引の入れ子、取引や TRY の中の TRY、`ERROR_NUMBER()` など、`RAISERROR`、`PRINT`、ほかの手続きの呼び出し、`OUTPUT` の付いた UPDATE、`EXECUTE AS OWNER`。
+- 取引の入れ子、取引や TRY の中の TRY、`ERROR_NUMBER()` など、`RAISERROR`、`PRINT`、`OUTPUT` の付いた UPDATE、`EXECUTE AS OWNER`。
+- 手続きの呼び出しのうち、次の形: 先を書き出せない、自分か互いを呼び合う、取引の中で取引を使う手続きを呼ぶ、取引を使う手続きを TRY の中で呼んで CATCH の最初で取り消さない。呼び出しは、先が書き込むなら書き込む文として、いつも失敗しうる文として、残る行を調べる。
 
 **残る違い**
 
@@ -373,6 +380,20 @@ ExternalTransferService(Server)
 - ほかの文字があれば、`like_text` が C# と同じ手順で1文字ずつ比べる。前の文字に付く濁点などの範囲は、C# の数え方（`StringInfo`）から作る。
 - 「ー」「ゝ」は、日本語の照合順序では前の文字で値が変わる。検索と置き換えでは、前の文字と合わせた値で比べる。
 - 照合順序10種類と文字14組の乱数で、約9万3千件の答えが C# と同じことを確かめた（`PostgreSqlSupportFunctions.SearchesGiveTheAnswersOfCSharp`）。同じにできない文字では、エラーで止まる。
+
+**JSON の計算列と CHECK**（見本の `Sales.Invoices`、`Warehouse.StockItems` の形）
+
+- `ISJSON`、`JSON_VALUE`、`JSON_QUERY`、`TRY_CONVERT(datetime2(n),…,126)` は、補助の関数で書く。読む場所は `$.名前` の形だけ。
+- 答えは C# の `JsonFunctions` と同じ。同じ名前が2つあれば最初の物を読む。取り出したオブジェクトと配列は、元の文字のまま返す。
+- PostgreSQL は、計算列を行の書き込みのときに計算する。JSON の形が正しくない値は、書き込みがエラーになる（SQL Server では、読むときにエラーになる）。違い `POSTGRESQL_JSON_COLUMN` として知らせる。
+- エラーで止まる値: 1文字の半分だけを書いた `\ud83d` など（PostgreSQL の文字にできない）、`\u0000`、日時の7桁目が 0 でない値、9999年の最後で丸めると範囲の外になる値、ISO でない日時の書き方。日時にならない文字は NULL。
+- 乱数で作った JSON と日時の約1万5千件で、違う答えが無いことを確かめた（`PostgreSqlSupportFunctions.JsonGivesTheAnswersOfCSharp`）。
+
+**計算列から呼ぶ関数**（見本の `Sales.Customer` の `ufnLeadingZeros`）
+
+- 計算列から呼ぶ関数は、表より先に作る。PostgreSQL の計算列は、いつも同じ値になる印（`IMMUTABLE`）の付いた関数だけを呼べる。
+- PostgreSQL は印が正しいかを確かめない。表を読む関数と、設定や時刻で答えの変わりうる式を使う関数は、書く側が断る。式の見分け方が PostgreSQL の判断と合うことは、`PostgreSqlExpressions` の全部の式で確かめる。
+- CHECK から関数を呼ぶ形は、共通の部分が C# の決まりにできないので、まだ断る。
 
 **xml の列**
 
