@@ -170,6 +170,11 @@
       "forkPoint": "04c8155fa58f6504462fe50d0068f3e70c8d36e9",
       "purpose": "図のつまみとボタンを、どの図でも同じ1枚の板へ入れて画面の下に浮かべる(2026-12-25)"
     },
+    "図の操作部と皿の形を見直す": {
+      "parent": "main",
+      "forkPoint": "ead4071f293d1e227b324720a748a12f70386392",
+      "purpose": "内部構造と比較の文書の図も、画面の下に浮かぶ1枚の板で操作する(2026-12-26)"
+    },
     "claude/jolly-tesla-8myp58": {
       "parent": "db/root",
       "forkPoint": "3f8363dbc9d760602f6ea380724dc12d08a312f8",
