@@ -526,10 +526,17 @@ internal sealed partial class OracleWriter{
         var wanted=collation is null?this.Collation(type):collation=="DATABASE_DEFAULT"?source.DefaultCollation:collation;
         var rule=state.Large&&SqlCollation.Get(wanted).IsBinary?"":" COLLATE "+OracleCollation.Name(wanted);
         var national=SqlTypeRules.IsUnicode(type);
+        var rules=SqlCollation.Get(wanted);
+        if(state.Large&&!rules.IsBinary){throw new NotSupportedException("長い文字(CLOB)は、大文字と小文字などを区別しない LIKE で比べられません。");}
+        // 濁点を別の文字で書いた値などは、Oracle の LIKE では答えが変わる。そういう文字が入りえない値と、番号で比べるときは、調べない。
+        var letters=!rules.IsBinary&&(national||rules.CodePage!=1252)&&!this.IsAscii(value);
+        var splits=rules.SplitsLastCharacter&&escape is null&&!ansi;
         if(pattern is NativeConstantExpression{Value:string constant}){
             // 打ち消しの印は、Oracle では % と _ と印そのものの前にだけ書ける。ほかの文字の前の印は外す。
             var written=new global::System.Text.StringBuilder();
             var (escaped,blank)=(false,constant.Length!=0);
+            // 書いた文字の最後に続く、打ち消していない % の始まり。
+            var wild=0;
             var last=' ';
             // 表の決まりだけは、合わない行を断るので、長さの決まった形なら1文字ずつ比べて書ける。
             var classes=this.constraint&&escape is null&&!state.Large&&constant.Contains('[',StringComparison.Ordinal);
@@ -545,14 +552,18 @@ internal sealed partial class OracleWriter{
                         escaped=true;
                     }
                     written.Append(constant[index]);
+                    wild=written.Length;
                     continue;
                 }
                 if(character=='['){throw new NotSupportedException("LIKE の [ ] の指定は、Oracle にはありません。");}
                 // 絵文字の数え方の違いは、1文字に合う _ だけに出る。
-                if(character=='_'){this.RequireUtf16(value,wanted);}
+                if(character=='_'&&this.constraint){this.RequireUtf16(value,wanted);}
                 blank&=character=='%';
                 last=character;
+                // Oracle の LIKE は、% の直後の _ を、合うはずの値にも合わないとすることがある。同じ意味の _% の順にする。
+                if(character=='_'){written.Insert(wild++,character);continue;}
                 written.Append(character);
+                if(character!='%'){wild=written.Length;}
             }
             if(ansi&&last!='%'){
                 // varchar の LIKE は、値の後ろに余った空白を無視する。空白にも合う終わり方では、どこまで余りかが決まらない。
@@ -564,23 +575,53 @@ internal sealed partial class OracleWriter{
                 if(state.Large){throw new NotSupportedException("長い文字(CLOB)と空の LIKE は書けません。");}
                 return this.EmptyComparison("=",value,text,state with{Empty=true},qualifier);
             }
-            var match=classes?Classes(constant,text,rule,national):text+rule+" LIKE "+TextLiteral(written.ToString(),national||!constant.All(char.IsAscii))+(escaped?" ESCAPE "+TextLiteral(escape.ToString()!,national):"");
+            var match=classes?Classes(constant,text,rule,national):text+rule+" LIKE "+Form(written.ToString())+Mark();
+            if(letters&&!classes&&!blank){
+                if(this.constraint){match=Settled();}
+                else{match=this.Exactly(text,match,Form(written.ToString()),escaped?TextLiteral(escape.ToString()!,true):"NULL",wanted,splits,OracleLetters.Joins(constant));}
+            }
             if(!state.Empty){return "("+match+")";}
             // 空の文字列は NULL になっている。% だけの形は空にも合い、ほかの形は合わない。
             var present=state.Null?this.Present(value,qualifier):null;
             if(blank){return "("+(present??"1=1")+")";}
             return this.exact?"("+match+" AND ("+text+" IS NOT NULL"+(present is null?"":" OR NOT ("+present+")")+"))":"("+match+")";
+
+            string Form(string characters)=>TextLiteral(characters,national||!constant.All(char.IsAscii));
+            string Mark()=>escaped?" ESCAPE "+TextLiteral(escape.ToString()!,national):"";
+            // 表の決まりの中では、補助の関数を呼べない。2つに分けて書いた文字を、1文字の形にまとめてから比べる。まとめられずに決まらない値は、行を断る。
+            string Settled(){
+                var composed=written.ToString().Normalize(global::System.Text.NormalizationForm.FormC);
+                if(OracleLetters.Joins(composed)){throw new NotSupportedException("前の文字に付く文字のある LIKE は、制約と計算列では、Oracle の形で書けません。");}
+                var special=OracleLetters.Special(text,false);
+                var joined="COMPOSE("+text+")"+rule+" LIKE "+Form(composed)+Mark();
+                var settled=OracleLetters.Special("COMPOSE("+text+")",false);
+                // 「文字と最後の %」だけの型は、文字と、それに付く濁点などの間で切れても合う。
+                var prefix=splits&&composed.Length>1&&composed.IndexOfAny(['%','_'])==composed.Length-1&&composed[^1]=='%';
+                var cut=prefix?" OR "+text+" COLLATE BINARY LIKE "+Form(composed):"";
+                this.unsettled.Add("NOT "+special+" OR NOT "+settled+(prefix?" AND (NOT "+text+rule+" LIKE "+Form(composed)+" OR "+joined+cut+")":""));
+                return "(NOT "+special+" AND "+match+" OR "+special+" AND ("+joined+cut+"))";
+            }
         }
+        if(this.constraint){throw new NotSupportedException("定数でない形の LIKE は、制約と計算列では、Oracle の形で書けません。");}
         if(ansi||escape is not null){throw new NotSupportedException("定数でない形の varchar の LIKE は、後ろの空白の扱いが違うため書けません。");}
-        this.RequireUtf16(value,wanted);
         var form=this.states.Get(pattern);
         if(form.Large){throw new NotSupportedException("長い文字(CLOB)は、LIKE の形に使えません。");}
         var given=this.Text(pattern,this.Expression(pattern,qualifier));
-        var variable="("+text+rule+" LIKE "+this.Support("like_pattern",given);
+        var simple=text+rule+" LIKE "+this.Support("like_pattern",given);
+        var variable="("+(letters?this.Exactly(text,simple,this.Support("like_pattern",given),"NULL",wanted,splits,false,this.IsAscii(pattern)?null:given):simple);
         if(!state.Empty&&!form.Empty){return variable+")";}
         if(this.exact||state.IsAmbiguous||form.IsAmbiguous){throw new NotSupportedException("空の文字列になりうる値の、定数でない LIKE の否定は書けません。");}
         // 空の値に合うのは、空の形か、% だけの形。
         return variable+(state.Empty?" OR "+text+" IS NULL AND RTRIM("+given+",N'%') IS NULL"+(form.Null?" AND "+given+" IS NOT NULL":""):"")+")";
+    }
+    // 決まりの変わる文字がある値だけを、C# と同じ決まりの補助の関数で比べる。ほかの値は、速い LIKE のまま。
+    private string Exactly(string text,string simple,string pattern,string mark,string collation,bool splits,bool always,string? variable=null){
+        var pairs=SqlCollation.Get(collation).KeepsSurrogatePairs;
+        var exact=this.Support("like_text",text,pattern,mark,"'"+OracleCollation.Name(collation)+"'",pairs?"1":"0",splits?"1":"0")+"=1";
+        if(always){return exact;}
+        var special=OracleLetters.Special(text,pairs);
+        if(variable is not null){special="("+special+" OR "+OracleLetters.Special(variable,pairs)+")";}
+        return "(NOT "+special+" AND "+simple+" OR "+special+" AND "+exact+")";
     }
     // [ ] のある、長さの決まった LIKE。1文字ずつ、同じ比べ方で確かめる。
     // SQL Server は、後ろに付く濁点やアクセントを前の文字と合わせて1文字と数える。そういう値は長さが合わず、行を断る側に外れる。
