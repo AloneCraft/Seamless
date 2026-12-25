@@ -46,9 +46,9 @@ public sealed partial class SqlQueryEngine{
     public void RecursiveFrontierCanSpillAndPreservesOccurrencesAcrossIterations(){
         var rows=SqlRecursiveCte.Project(new RecursionInput(Enumerable.Range(0,250)),
             previous=>new RecursionInput(Enumerable.Where(Enumerable.Select(previous,x=>x+250),x=>x<500)),
-            result=>Enumerable.Select(result,x=>new object?[]{x}),2);
+            result=>result,2);
         using var scope=new ExecutionScope(new(){MemoryLimitBytes=12000,TemporaryStorageLimitBytes=1<<20});
-        var actual=((ISqlScopedResultRows)rows).Read(scope).Select(row=>(int)row[0]!).ToArray();
+        var actual=((ISqlScopedRows<int>)rows).Read(scope).ToArray();
         Assert.Equal(Enumerable.Range(0,500),actual);
         Assert.True(scope.Budget.TemporaryWrittenBytes>0);
         Assert.True(scope.Budget.TemporaryReadBytes>0);
