@@ -131,7 +131,7 @@ public sealed partial class SqlExecutionEngine{
                     var triggerLine=query.Data[SqlServer.SqlServerTriggerProgram.TriggerFailureLine] as int?;
                     return Create(query.Message,query.Number,query.ProcedureState,query.ProcedureSeverity,query.StopsBatch,query.TriggerInformation,trigger,triggerLine);
                 case TableCheckException:return Create(error.Message,547);
-                default:return SqlQueryException.FromCalculation(error) is{} known?Create(known.Message,known.Number,known.ProcedureState,known.ProcedureSeverity):null;
+                default:return SqlQueryException.FromCalculation(error) is{} failure?Create(failure.Message,failure.Number,failure.ProcedureState,failure.ProcedureSeverity):null;
             }
 
             SqlQueryException Create(string message,int number,int? state=null,int? severity=null,bool stops=false,IReadOnlyList<string>? notices=null,
