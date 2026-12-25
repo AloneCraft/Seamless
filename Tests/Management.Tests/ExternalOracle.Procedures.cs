@@ -89,6 +89,21 @@ public sealed partial class ExternalOracle{
         ("dates_moved","(p_day DATE,p_out OUT DATE,p_text OUT VARCHAR2) IS v DATE:=TRUNC(p_day,'MM'); BEGIN p_out:=ADD_MONTHS(v,1)-1; p_text:=TO_CHAR(p_out,'YYYY-MM-DD'); END;",["DATE'2024-02-10',@,@","NULL,@,@"]),
         ("flagged","(p_on BOOLEAN,p_text OUT VARCHAR2) IS v BOOLEAN:=NOT p_on; BEGIN IF v THEN p_text:='off'; ELSIF v IS NULL THEN p_text:='unknown'; ELSE p_text:='on'; END IF; END;",["TRUE,@","FALSE,@","NULL,@"]),
     ];
+    private static readonly (string Name,string Sql,string[] Calls)[] usualProcedures=[
+        ("batched","(p_least NUMBER) IS v PLS_INTEGER:=0; BEGIN FOR r IN (SELECT id FROM orders WHERE id>=p_least AND id<100 ORDER BY id) LOOP UPDATE orders SET note='b'||r.id WHERE id=r.id; v:=v+1; IF MOD(v,2)=0 THEN ROLLBACK; ELSE COMMIT; END IF; END LOOP; INSERT INTO logs(what,amount) VALUES('batched',v); COMMIT; END;",["2","50"]),
+        ("saved_or_changed","(p_id NUMBER,p_name customers.name%TYPE,p_city VARCHAR2) IS BEGIN INSERT INTO customers(id,name,city) VALUES(p_id,p_name,p_city); EXCEPTION WHEN DUP_VAL_ON_INDEX THEN UPDATE customers SET city=p_city,name=p_name WHERE id=p_id; END;",["70,'kim','seoul'","70,'kim','busan'","1,'bob','x'"]),
+        ("changed_or_saved","(p_id NUMBER,p_name customers.name%TYPE) IS BEGIN UPDATE customers SET name=p_name WHERE id=p_id; IF SQL%ROWCOUNT=0 THEN INSERT INTO customers(id,name) VALUES(p_id,p_name); END IF; END;",["71,'lee'","71,'li'","71,'alice'"]),
+        ("counted_first","(p_what VARCHAR2,p_done OUT NUMBER) IS v NUMBER; BEGIN SELECT COUNT(*) INTO v FROM logs WHERE what=p_what; IF v=0 THEN INSERT INTO logs(what) VALUES(p_what); END IF; SELECT COUNT(*),NVL(SUM(amount),0) INTO p_done,v FROM logs WHERE what=p_what; p_done:=p_done*10+v; END;",["'once',@","'once',@"]),
+        ("left_early","(p_n NUMBER) IS BEGIN INSERT INTO logs(what) VALUES('early 1'); INSERT INTO logs(what) VALUES('early 2'); IF p_n=1 THEN RETURN; END IF; INSERT INTO logs(what) VALUES('late'); END;",["1","2"]),
+        ("left_from_rows","(p_n NUMBER,p_last OUT NUMBER) IS BEGIN FOR r IN (SELECT id FROM orders WHERE id<100 ORDER BY id) LOOP UPDATE orders SET qty=NVL(qty,0)+1 WHERE id=r.id; p_last:=r.id; IF r.id>=p_n THEN RETURN; END IF; END LOOP; INSERT INTO logs(what) VALUES('all rows'); END;",["2,@","90,@"]),
+        ("each_saved","(p_added OUT PLS_INTEGER,p_same OUT PLS_INTEGER) IS BEGIN p_added:=0; p_same:=0; FOR r IN (SELECT id,name FROM customers WHERE id<4 ORDER BY id) LOOP BEGIN INSERT INTO customers(id,name) VALUES(r.id+80,CASE WHEN r.id=2 THEN r.name ELSE r.name||'2' END); p_added:=p_added+1; EXCEPTION WHEN DUP_VAL_ON_INDEX THEN p_same:=p_same+1; INSERT INTO logs(what) VALUES('same '||r.name); END; END LOOP; END;",["@,@","@,@"]),
+        ("undone_part","(p_n NUMBER) IS BEGIN FOR i IN 1..3 LOOP SAVEPOINT one; INSERT INTO logs(what,amount) VALUES('part',i); IF i=p_n THEN ROLLBACK TO one; END IF; END LOOP; END;",["2","9"]),
+        ("failed_then_kept","(p_qty NUMBER) IS BEGIN INSERT INTO logs(what) VALUES('before'); BEGIN INSERT INTO logs(what) VALUES('inside'); UPDATE orders SET qty=p_qty WHERE id=1; EXCEPTION WHEN OTHERS THEN INSERT INTO logs(what) VALUES('caught'); END; INSERT INTO logs(what) VALUES('after'); END;",["3","5000"]),
+        ("shadowed","(p_text OUT VARCHAR2) IS v NUMBER(3):=1; BEGIN DECLARE v VARCHAR2(5 CHAR):='in'; BEGIN p_text:=v; END; p_text:=p_text||v; <<named>> DECLARE v NUMBER(3):=7; BEGIN p_text:=p_text||named.v||shadowed.v; END; END;",["@"]),
+        ("averaged","(p_customer NUMBER,p_average OUT NUMBER,p_highest OUT NUMBER) IS BEGIN SELECT ROUND(AVG(total),2),MAX(total) INTO p_average,p_highest FROM orders WHERE customer=p_customer AND id<100; END;",["1,@,@","77,@,@"]),
+        ("graded","(p_total orders.total%TYPE,p_grade OUT VARCHAR2) IS BEGIN p_grade:=CASE WHEN p_total>=100 THEN 'A' WHEN p_total>=10 THEN 'B' ELSE 'C' END; END;",["100,@","10,@","NULL,@"]),
+        ("dated","(p_from DATE,p_days NUMBER,p_count OUT NUMBER) IS v_to DATE; BEGIN v_to:=p_from+ROUND(p_days); SELECT COUNT(*) INTO p_count FROM orders WHERE at>=p_from AND at<v_to; UPDATE orders SET at=v_to WHERE id=5; END;",["DATE'2024-02-01',29,@"]),
+    ];
     private static readonly (string Name,string Sql,string Reason)[] refusedProcedures=[
         ("bad_dynamic","IS BEGIN EXECUTE IMMEDIATE 'DELETE FROM logs'; END;","EXECUTE IMMEDIATE"),
         ("bad_merge","IS BEGIN MERGE INTO customers c USING dual ON(c.id=1) WHEN MATCHED THEN UPDATE SET c.balance=0; END;","MERGE"),
@@ -110,6 +125,7 @@ public sealed partial class ExternalOracle{
         ("bad_two_opens","(p OUT SYS_REFCURSOR) IS BEGIN OPEN p FOR SELECT 1 n FROM dual; OPEN p FOR SELECT 2 n FROM dual; END;","2回"),
         ("bad_argument","(p NUMBER) IS v NUMBER; BEGIN add_order(p,1,v); END;","型に入らない"),
         ("bad_delete","IS BEGIN DELETE FROM logs l WHERE l.id<(SELECT MAX(id) FROM logs WHERE what=l.what); END;","別名"),
+        ("bad_char","(p OUT CHAR) IS BEGIN p:='a'; END;","CHAR"),
         ("bad_step","IS CURSOR c IS SELECT id FROM customers; v NUMBER; BEGIN OPEN c; FETCH c INTO v; CLOSE c; END;","カーソル"),
         ("bad_raises","IS e EXCEPTION; BEGIN own_errors_out; EXCEPTION WHEN e THEN NULL; END;","見分け"),
     ];
@@ -118,10 +134,11 @@ public sealed partial class ExternalOracle{
     [ExternalOracleFact]public Task ImportedWritingProceduresDoTheWorkOfOracle()=>this.CompareProcedures(writingProcedures,refusedProcedures);
     [ExternalOracleFact]public Task ImportedCatchingProceduresDoTheWorkOfOracle()=>this.CompareProcedures(catchingProcedures,[]);
     [ExternalOracleFact]public Task ImportedLoopingProceduresDoTheWorkOfOracle()=>this.CompareProcedures(loopingProcedures,[]);
+    [ExternalOracleFact]public Task ImportedUsualProceduresDoTheWorkOfOracle()=>this.CompareProcedures(usualProcedures,[]);
 
     /// <summary>取り込んだ手続きを、もう一度 Oracle へ書き出しても、同じ仕事をする。</summary>
     [ExternalOracleFact]public Task ImportedProceduresGoOutAgain()=>ManagementTransport.WithServerCertificate(async certificate=>{
-        (string Name,string Sql,string[] Calls)[] all=[..writingProcedures,..catchingProcedures,..loopingProcedures];
+        (string Name,string Sql,string[] Calls)[] all=[..writingProcedures,..catchingProcedures,..loopingProcedures,..usualProcedures];
         await using var origin=await Origin.CreateAsync([..procedureTables,..all.Select(static item=>$"CREATE PROCEDURE {item.Name} {item.Sql}")]);
         await using var imported=await Published.CreateAsync(origin,certificate);
         await using var target=new Server();
