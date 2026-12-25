@@ -42,7 +42,8 @@ internal static partial class PostgreSqlSupport{
             +"        RAISE EXCEPTION 'LIKE の値に、PostgreSQL では同じ数え方のできない文字があります。' USING ERRCODE='feature_not_supported';\n    END IF;\n"
             +"    RETURN ARRAY(SELECT part[1] FROM regexp_matches((CASE WHEN utf16 THEN seamless.utf16_units(value) ELSE value END) COLLATE \"C\",'["+clusters.Value.Controls+"]|[^"+clusters.Value.Controls+"]["+clusters.Value.Marks+"]*','g') AS found(part));\nEND $$;"),
         // LIKE。[ ] も読む。utf16 が真なら、絵文字などを2文字と数える。
-        ("like_text",static ()=>"CREATE FUNCTION seamless.like_text(value text,pattern text,escape text,utf16 boolean) RETURNS boolean"+Immutable
+        // cased は、「文字と最後の %」だけの型が、文字とそれに付く濁点などの間で切れても合うときに、切れた文字を比べる照合順序。大文字と小文字、アクセントを区別する。
+        ("like_text",static ()=>"CREATE FUNCTION seamless.like_text(value text,pattern text,escape text,utf16 boolean,cased text DEFAULT '') RETURNS boolean"+Immutable
             +"""
             DECLARE
                 items text[];
@@ -97,6 +98,21 @@ internal static partial class PostgreSqlSupport{
                     lasts:=lasts||(place+size-1);
                     place:=place+size+1;
                 END LOOP;
+                size:=cardinality(kinds)-1;
+                IF cased<>'' AND size>=1 AND kinds[size+1]='%' AND cardinality(items)>=size AND char_length(items[size])>1 THEN
+                    matched:=true;
+                    FOR place IN 1..size LOOP
+                        matched:=matched AND kinds[place]='=' AND (place=size OR items[place]=parts[firsts[place]]);
+                    END LOOP;
+                    -- 1文字の全体で合うなら、この後のふつうの比べ方で合う。
+                    IF matched AND items[size]<>parts[firsts[size]] AND left(items[size],1)=parts[firsts[size]] THEN
+                        EXECUTE 'SELECT $1='||'$2 COLLATE '||cased INTO matched USING left(items[size],1),parts[firsts[size]];
+                        IF matched THEN RETURN true; END IF;
+                        IF left(value,0)||'á'='a' THEN
+                            RAISE EXCEPTION 'LIKE の値の文字が、PostgreSQL では同じ比べ方のできない所で切れます。' USING ERRCODE='feature_not_supported';
+                        END IF;
+                    END IF;
+                END IF;
                 place:=1;
                 WHILE place<=cardinality(items) LOOP
                     part:=kinds[token];
