@@ -15,10 +15,10 @@ namespace Database.Verification.Tests.MySql;
 /// 接続の部品を足さずに済むように、MySQL に付いてくる mysql を使う。
 /// </summary>
 [global::Seamless.FLinq.LinqIntercept(false)]
-internal sealed partial class MySqlServer:IAsyncDisposable{
+internal sealed partial class MySqlServer(string? existing=null):IAsyncDisposable{
     // 文の区切り。関数の中の ; では区切らない。
     private const string delimiter="//seamless//";
-    private readonly string name="seamless_cross_product_"+Guid.NewGuid().ToString("N");
+    private readonly string name=existing??"seamless_cross_product_"+Guid.NewGuid().ToString("N");
     private readonly DbConnectionStringBuilder connection=new(){ConnectionString=Environment.GetEnvironmentVariable(MySqlFactAttribute.Variable)!};
     // 引数の名前。宣言の順。
     private readonly Dictionary<string,string[]> parameters=new(StringComparer.OrdinalIgnoreCase);
@@ -173,7 +173,10 @@ internal sealed partial class MySqlServer:IAsyncDisposable{
 
     /// <summary>この DB への、まだ開いていない接続。</summary>
     /// <param name="initial">開いたときに流す文。</param>
-    internal DbConnection Connect(string initial="SELECT 1")=>new MySqlToolConnection(()=>Process.Start(this.Tool(administrator:false,describes:true,"--force","--unbuffered"))!,initial);
+    internal DbConnection Connect(string initial="SELECT 1")=>this.Connect(administrator:false,initial);
+    /// <summary>どの DB も選んでいない、まだ開いていない接続。</summary>
+    internal static DbConnection Administer()=>new MySqlServer().Connect(administrator:true,"SELECT 1");
+    private MySqlToolConnection Connect(bool administrator,string initial)=>new(()=>Process.Start(this.Tool(administrator,describes:true,"--force","--unbuffered"))!,initial);
     /// <summary>目録の読み取りと同じ設定で SQL を実行し、1行1列の文字を返す。</summary>
     internal async Task<string> ReadText(string sql){
         await using var connection=this.Connect();
@@ -197,6 +200,22 @@ internal sealed partial class MySqlServer:IAsyncDisposable{
         foreach(var key in new[]{"Password","Pwd"}){if(this.connection.TryGetValue(key,out var value)){start.Environment["MYSQL_PWD"]=Convert.ToString(value,CultureInfo.InvariantCulture);}}
         if(!administrator){start.ArgumentList.Add(this.name);}
         return start;
+    }
+    /// <summary>SQL ファイルを、利用者がするのと同じように mysql に読ませる。</summary>
+    internal static async Task RunFile(string path){
+        using var process=Process.Start(new MySqlServer().Tool(administrator:true,describes:false))!;
+        var output=process.StandardOutput.ReadToEndAsync();
+        var errors=process.StandardError.ReadToEndAsync();
+        try{
+            await using var file=File.OpenRead(path);
+            await file.CopyToAsync(process.StandardInput.BaseStream);
+            process.StandardInput.Close();
+        }catch(IOException){
+            // 途中の文が失敗すると、残りを読まずに終わる。理由は下で返す。
+        }
+        await process.WaitForExitAsync();
+        _=await output;
+        if(process.ExitCode!=0){throw new MySqlException(0,"",await errors);}
     }
     /// <summary>文を続けて実行する。1つでも失敗したら、そこで止めて、その失敗を返す。</summary>
     internal async Task<string> Run(IEnumerable<string> statements,bool administrator=false,bool describes=false){

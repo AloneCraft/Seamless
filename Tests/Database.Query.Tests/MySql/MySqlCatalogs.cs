@@ -86,7 +86,7 @@ public sealed class MySqlCatalogs(ITestOutputHelper output){
         // 取り込まない物と、動きの変わる物には、必ず理由がある。
         Assert.Equal(["CHAR_SPACES all types","CONSTRAINT child_note","CONSTRAINT child_positive","CONSTRAINT orphan_computed","DEFAULT defaults","DEFAULT defaults","DEFAULT defaults","DEFAULT defaults","INDEX PRIMARY",
             "INDEX parent_expression","INDEX parent_note","INDEX parent_start","INDEX parent_words","INVISIBLE defaults","OBJECT f","OBJECT fires","OBJECT late","OBJECT p","OBJECT v","ON_UPDATE defaults","PARTITIONS parted",
-            "TABLE bad_types","TABLE computed","TABLE old","TEXT_EQUALITY all types","TEXT_EQUALITY texts","TEXT_ORDER texts","WIDER all types","WIDER defaults"],
+            "TABLE bad_types","TABLE computed","TABLE old","TEXT_ORDER all types","TEXT_ORDER texts","TEXT_ORDER texts","TEXT_ORDER texts","WIDER all types","WIDER defaults"],
             catalog.ImportIssues.Select(static issue=>issue.Code["MYSQL_".Length..]+" "+issue.Name).Order(StringComparer.Ordinal));
         var refused=catalog.ImportIssues.Single(static issue=>issue.Name=="bad_types").Difference;
         foreach(var column in "abcdefghij"){Assert.Contains($"列 {column} ",refused,StringComparison.Ordinal);}

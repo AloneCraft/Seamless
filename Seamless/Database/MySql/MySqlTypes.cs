@@ -69,7 +69,7 @@ internal static class MySqlTypes{
     }
 
     /// <summary>等しいと見なす文字の組が同じ、SeamlessDB の照合順序。無ければ null。</summary>
-    /// <remarks>utf8mb4_0900_ai_ci だけは、引用符の仲間("と“など)を SeamlessDB が等しいと見なす。ほかの組は同じ。</remarks>
+    /// <remarks>U+0020 から U+323AF までの、割り当てのある文字を1文字ずつ比べた。違うのは、MySQL が知らない Unicode 9 より後の文字と、ごくまれな文字だけ。</remarks>
     internal static string? Collation(string name)=>name switch{
         "utf8mb4_0900_ai_ci"=>"Latin1_General_100_CI_AI_NOPAD",
         "utf8mb4_0900_as_ci"=>"Latin1_General_100_CI_AS_NOPAD",

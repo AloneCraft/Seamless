@@ -496,7 +496,9 @@ internal sealed partial class PostgreSqlWriter{
             case "CHARINDEX" when operands.Length is 2 or 3:
                 return Support+"charindex("+Characters(0)+","+this.Searched(operands[1],Characters(1),this.Joined(operands[0],operands[1]))+(operands.Length==3?","+Whole(2):"")+")";
             case "CONCAT" when operands.Length>=2:{
-                var text="concat("+string.Join(",",operands.Select((operand,index)=>SqlTypeRules.IsString(Of(index))||SqlTypeRules.IsNull(Of(index))?Characters(index):this.ToText(Value(index),Of(index),SqlTypeRules.NVarChar(-1,null),null)))+")";
+                var parts=operands.Select((operand,index)=>SqlTypeRules.IsString(Of(index))||SqlTypeRules.IsNull(Of(index))?Characters(index):this.ToText(Value(index),Of(index),SqlTypeRules.NVarChar(-1,null),null));
+                // PostgreSQL は、計算列の中に concat を書かせない。
+                var text=this.rule==TableRule.Computed?"("+string.Join("||",parts.Select(static part=>"COALESCE("+part+",'')"))+")":"concat("+string.Join(",",parts)+")";
                 var lengths=operands.Select((_,index)=>SqlTypeRules.IsNull(Of(index))?0:SqlTypeRules.IsString(Of(index))?Of(index).Length??-1:maximumDigits).ToArray();
                 return this.Limited(text,operands.Any((operand)=>SqlTypeRules.IsUnicode(this.types.Get(operand)))?SqlTypeRules.NVarChar(-1,type.Collation):SqlTypeRules.VarChar(-1,type.Collation),lengths.Contains(-1)?-1:lengths.Sum());
             }
@@ -519,10 +521,11 @@ internal sealed partial class PostgreSqlWriter{
             case "DATEADD" when part is not null&&operands.Length==2:return this.AddDate(part,operands[0],operands[1],qualifier);
             case "EOMONTH" when operands.Length==1&&SqlTypeRules.IsTemporal(Of(0)):return "(date_trunc('month',"+Value(0)+"::timestamp)+interval '1 month -1 day')::date";
             // 1つの文の中では、いつ読んでも同じ時刻になる。
-            case "GETDATE" when operands.IsEmpty:return "(SELECT "+Support+"to_datetime(clock_timestamp()::timestamp))";
-            case "GETUTCDATE" when operands.IsEmpty:return "(SELECT "+Support+"to_datetime(clock_timestamp() AT TIME ZONE 'UTC'))";
-            case "SYSUTCDATETIME" when operands.IsEmpty:return "(SELECT clock_timestamp() AT TIME ZONE 'UTC')";
-            case "SYSDATETIME" when operands.IsEmpty:return "(SELECT clock_timestamp()::timestamp)";
+            case "GETDATE" when operands.IsEmpty:return this.Now(Support+"to_datetime(clock_timestamp()::timestamp)");
+            case "GETUTCDATE" when operands.IsEmpty:return this.Now(Support+"to_datetime(clock_timestamp() AT TIME ZONE 'UTC')");
+            case "SYSUTCDATETIME" when operands.IsEmpty:return this.rule==TableRule.None?this.Now("clock_timestamp() AT TIME ZONE 'UTC'"):"(clock_timestamp() AT TIME ZONE 'UTC')";
+            case "SYSDATETIME" when operands.IsEmpty:return this.Now("clock_timestamp()::timestamp");
+            case "NEWID" when operands.IsEmpty&&this.rule==TableRule.Default:return "gen_random_uuid()";
             default:throw new NotSupportedException("関数 "+name+" は、まだ PostgreSQL の形で書けません。");
         }
     }

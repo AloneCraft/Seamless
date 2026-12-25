@@ -203,10 +203,13 @@ public sealed class MySqlExpressions(ITestOutputHelper output){
     private void Texts(){
         // 大文字と小文字、アクセント、かな、幅、記号、番号の大きい文字、後ろの空白。
         string[] words=["","a","A","a ","ab","AB","aB ","a b","a-b","á","À","ä","ß","ss","æ","ae","é","e","か","カ","ｶ","が","ガ","ｶﾞ","は","ば","ぱ","ああ","あー","アー","亜","唖","Ａ","ａｂ","１","1","10","9","_","%","😀","😁","\uFF5E","~"];
-        foreach(var collation in new[]{"Latin1_General_CI_AS","SQL_Latin1_General_CP1_CI_AS","Latin1_General_100_CI_AS_NOPAD","Latin1_General_100_CI_AI_NOPAD","Latin1_General_BIN2","Ordinal"}){
+        // .NET は引用符の形の違いを、アクセントの違いとして並べる。MySQL に合わせたのは _NOPAD だけ。ほかの照合順序の正解は、SQL Server で確かめていない。
+        string[] quotes=["'","‘","’","‘a","'b","\"","“","”","„","〝","«"];
+        foreach(var collation in new[]{"Latin1_General_CI_AS","SQL_Latin1_General_CP1_CI_AS","Latin1_General_100_CI_AS_NOPAD","Latin1_General_100_CI_AI_NOPAD","Latin1_General_100_CS_AS_KS_WS_NOPAD","Japanese_CS_AS_WS_NOPAD","Latin1_General_BIN2","Ordinal"}){
             var rule=SqlCollation.Get(collation);
-            foreach(var left in words){
-                foreach(var right in words){
+            var used=rule.IgnoresTrailingSpaces?words:[..words,..quotes];
+            foreach(var left in used){
+                foreach(var right in used){
                     // 1つの式で、等しいかと、小さいかの両方を見る。
                     this.Add($"{collation} {left}|{right}",new NativeSqlOperator("ConcatStrings",[Text(Compared("==")),Text(Compared("<"))]),
                         ()=>(rule.Comparer.Compare(left,right)==0?"1":"0")+(rule.Comparer.Compare(left,right)<0?"1":"0"));
