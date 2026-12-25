@@ -532,6 +532,7 @@ AdventureWorks2016 は流し直しが要る。違いの2件は、日付だけと
 - **今の日時の既定値**: `now()` などを取り込む。元は取引の始まり、取り込んだ後は文の始まりの時刻なので、違いを知らせる。
 - **断る形**: FULL JOIN、LATERAL、窓関数、DISTINCT ON、再帰の WITH、FROM の中の関数、VALUES、配列、interval、string_agg、今の日時、upper と lower、ILIKE、正規表現、to_char、文字の大小（COLLATE "C" が無いもの）、OFFSET、並べ替えの無い LIMIT、GROUPING SETS、桁の決まらない numeric の割り算、日時から文字への変換。どれも理由を出す。
 - **確かめたこと**: 版18.7 の実物で、ビュー52個、乱数で作った1500行の計算、CHECK 31種と計算列9種の400行、関数の呼び出し31通りの答えを比べて、すべて同じ。取り込んだ物を PostgreSQL へ書き戻す往復も確かめた。
+- **LIKE**: 共通の `SqlLike` で書く。変数や列の型だけは、`[` を直す `PostgreSqlFunctions.LikePattern` を通す。`\` で終わる型は、比べる前に止まる（番号は 8179）。元の DB は、型の終わりまで比べたときだけ止まる。
 - **残ること**: `PostgreSqlFunctions` を使うビューと関数は、SQL へ書き戻せない（C# から SQL の演算への対応が、共通の `NativeDatabaseCompiler.StatementProcedures.cs` にあるため）。書き出しの下見が、名前と理由を出して断る。
 
 #### B6 の作り（PL/pgSQL の関数を実装済み。手続きは訳せるが、公開は共通の部分を待つ。2026-12-25）

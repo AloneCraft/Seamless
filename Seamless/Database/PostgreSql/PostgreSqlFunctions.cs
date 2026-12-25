@@ -301,36 +301,18 @@ public static class PostgreSqlFunctions{
         }
         return left.Length.CompareTo(right.Length);
     }
-    /// <summary>LIKE。% は何文字でも、_ は1文字に当たり、\ の次の文字はそのままの文字として比べる。</summary>
-    public static bool? Like(string? text,string? pattern){
-        if(text is null||pattern is null){return null;}
-        var value=text.EnumerateRunes().ToArray();
-        var parts=new List<(char Kind,Rune Character)>();
-        var escaped=false;
-        foreach(var rune in pattern.EnumerateRunes()){
-            if(!escaped&&rune.Value=='\\'){
-                escaped=true;
-                continue;
-            }
-            parts.Add((escaped?'=':rune.Value switch{'%'=>'%','_'=>'_',_=>'='},rune));
-            escaped=false;
+    /// <summary>元の DB の LIKE の型を、<see cref="SqlLike"/> の型(ESCAPE は \)へ直す。元の DB では [ もただの文字なので、\ の付いていない [ に \ を付ける。</summary>
+    public static string? LikePattern(string? pattern){
+        if(pattern is null||!pattern.Contains('[',StringComparison.Ordinal)){return pattern;}
+        var result=new StringBuilder(pattern.Length+4);
+        for(var index=0;index<pattern.Length;index++){
+            var letter=pattern[index];
+            if(letter=='['){result.Append('\\');}
+            result.Append(letter);
+            // \ の次の文字は、そのまま写す。
+            if(letter=='\\'&&index+1<pattern.Length){result.Append(pattern[++index]);}
         }
-        if(escaped){throw new SqlFunctionException("The LIKE pattern must not end with an escape character.",506);}
-        int position=0,part=0,star=-1,resume=0;
-        while(position<value.Length){
-            if(part<parts.Count&&parts[part].Kind=='%'){
-                star=part++;
-                resume=position;
-            }else if(part<parts.Count&&(parts[part].Kind=='_'||parts[part].Character==value[position])){
-                part++;
-                position++;
-            }else if(star>=0){
-                part=star+1;
-                position=++resume;
-            }else{return false;}
-        }
-        while(part<parts.Count&&parts[part].Kind=='%'){part++;}
-        return part==parts.Count;
+        return result.ToString();
     }
 
     // ---- 日付と時刻 ----
