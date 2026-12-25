@@ -178,8 +178,9 @@ internal static partial class MySqlCatalogReader{
                 Touched=source.Where(static column=>column.Has("on update")).Select(static column=>column.Name).ToHashSet(StringComparer.OrdinalIgnoreCase)
             };
         }
-        private void Issue(CompatibilityObjectKind kind,string name,string? column,string code,string text)=>this.issues.Add(new(kind,Schema,name,column,"MYSQL_"+code,text,[]));
-        private void Refuse(TableRow table,string reason)=>this.Issue(CompatibilityObjectKind.Table,table.Name,null,"TABLE","この表は取り込みません。"+reason);
+        private void Issue(CompatibilityObjectKind kind,string name,string? column,string code,string text,CompatibilityWorkaround? workaround=null)=>
+            this.issues.Add(new(kind,Schema,name,column,"MYSQL_"+code,text,workaround is null?[]:[workaround]));
+        private void Refuse(TableRow table,string reason,CompatibilityWorkaround? workaround=null)=>this.Issue(CompatibilityObjectKind.Table,table.Name,null,"TABLE","この表は取り込みません。"+reason,workaround);
         // 当てはまる列があれば、表ごとに1回だけ知らせる。
         private void Explain(TableRow table,IEnumerable<ColumnRow> columns,string code,string text){
             var names=string.Join(", ",columns.Select(static column=>$"{column.Name} ({column.Declared})"));
@@ -187,22 +188,37 @@ internal static partial class MySqlCatalogReader{
         }
 
         // ---- 列 ----
+        // 元の DB の照合順序を変えてから取り込む方法。
+        private static CompatibilityWorkaround Convertible(TableRow table,ColumnRow[] source,List<ColumnRow> unmatched){
+            string[] nearest=[..unmatched.Select(static column=>MySqlTypes.Nearest(column.Collation!)).Distinct()];
+            // 表の全部の文字の列を1度に変える文なので、変えなくてよい列があるときは書かない。
+            var whole=nearest.Length==1&&source.Count(static column=>column.Collation is not null)==unmatched.Count;
+            var draft=whole?$"ALTER TABLE `{table.Name.Replace("`","``",StringComparison.Ordinal)}` CONVERT TO CHARACTER SET utf8mb4 COLLATE {nearest[0]};":null;
+            return new("ConvertCollation",$"取り込むには、元の DB の写しを作り、列 {string.Join("、",unmatched.Select(static column=>column.Name))} の照合順序を {string.Join(" か ",nearest)} に変えてから、もう一度取り込んでください。"
+                +"変えると、同じとみなす文字が変わります。検索の結果と、値の重なりを断る決まり(主キーなど)を確かめてください。"
+                +(draft is null?"":" 変える SQL: "+draft),draft);
+        }
         private ColumnCatalog[]? Columns(TableRow table){
             const string rare="等しいかどうかの判定は、Unicode 9 より後に足された文字など、ごくまれな文字を除いて同じです。";
             var source=rows.Columns[table.Name].ToArray();
             var reasons=new List<string>();
             var wide=new List<ColumnRow>();
+            var unmatched=new List<ColumnRow>();
             var types=new DatabaseType[source.Length];
             for(var index=0;index<source.Length;index++){
                 var column=source[index];
                 if(MySqlTypes.Map(column.ColumnType,column.Nullable=="YES",out var reason,out var wider) is{} type){types[index]=type;}
+                else if(column.Collation is{} collation&&reason==MySqlTypes.Unmatched(collation)){unmatched.Add(column);}
                 else{reasons.Add($"列 {column.Name} ({column.Declared}): {reason}");}
                 if(wider){wide.Add(column);}
                 if(column.Has("VIRTUAL GENERATED")||column.Has("STORED GENERATED")){reasons.Add($"列 {column.Name}: 計算列です。元の DB と同じ型で計算する決まりを、まだ作れません。");}
             }
             // 1つでも読めない列があれば、列だけを落とさず、表ごと外す。
-            if(reasons.Count>0){
-                this.Refuse(table,string.Join(" ",reasons));
+            if(reasons.Count+unmatched.Count>0){
+                // ほかの理由が無いときだけ、直せば取り込めると言える。
+                var workaround=reasons.Count==0?Convertible(table,source,unmatched):null;
+                foreach(var group in unmatched.GroupBy(static column=>column.Collation!)){reasons.Add($"列 {string.Join("、",group.Select(static column=>column.Name))} は、"+MySqlTypes.Unmatched(group.Key));}
+                this.Refuse(table,string.Join(" ",reasons),workaround);
                 return null;
             }
             this.Explain(table,wide,"WIDER","取り込んだ後は、元の DB が断る値も入ります(負の数、範囲の外の数、長い文字など)。今ある値は変わりません。");

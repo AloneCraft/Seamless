@@ -1,6 +1,7 @@
 using Seamless.Database.MySql;
 using Seamless.Database.Query;
 using Seamless.Database.Rdbms;
+using Seamless.Database.SqlServer.Functions;
 using Xunit.Abstractions;
 
 namespace Database.Verification.Tests.MySql;
@@ -103,6 +104,42 @@ public sealed class MySqlCatalogs(ITestOutputHelper output){
         var generated=CSharpDatabaseGenerator.GenerateManagedImport(catalog,new ViewImportOptions(IViewTranslator.For(catalog)));
         Assert.Equal(10,generated.Tables.Count);
         foreach(var issue in generated.Compatibility.Except(catalog.ImportIssues)){output.WriteLine($"C# {issue.Code} {issue.Name} {issue.Column} {issue.Difference}");}
+    }
+
+    /// <summary>古い照合順序の表を断る理由が、実物の動きと合い、書いてあるとおりに直せば取り込めること。</summary>
+    [MySqlFact]public async Task OldCollationsAreExplainedAndCanBeConverted(){
+        await using var server=await MySqlServer.CreateAsync([],[("schema",[
+            "CREATE TABLE people(id int PRIMARY KEY,name varchar(20) COLLATE utf8mb4_general_ci,memo text COLLATE utf8mb4_general_ci)",
+            "CREATE TABLE `odd``name`(id int PRIMARY KEY,v varchar(20) COLLATE utf8mb4_unicode_ci)",
+            "CREATE TABLE cased(id int PRIMARY KEY,v varchar(20) CHARACTER SET latin1 COLLATE latin1_general_cs)",
+            "CREATE TABLE mixed(id int PRIMARY KEY,v varchar(20) CHARACTER SET cp932,w varchar(20) COLLATE utf8mb4_bin)",
+            "CREATE TABLE several(id int PRIMARY KEY,j json,v varchar(20) COLLATE utf8mb4_general_ci)",
+            "CREATE VIEW reads_people AS SELECT id FROM people"])]);
+        var issues=(await MySqlCatalogReader.ReadAsync((sql,_)=>server.ReadText(sql))).ImportIssues;
+        foreach(var issue in issues){output.WriteLine($"{issue.Name}\n  違い {issue.Difference}\n  対応 {string.Join(" / ",issue.Workarounds.Select(static item=>item.Description+" "+item.Draft))}");}
+        CompatibilityIssue Of(string name)=>issues.Single(issue=>issue.Name==name);
+        Assert.Equal("この表は取り込みません。列 name、memo は、文字の比べ方(照合順序 utf8mb4_general_ci)が、取り込んだ後に使える物と違います。たとえば、元の DB は「は」と「ハ」を別の文字としますが、取り込むと同じ文字とみなされます。"
+            +"そのまま取り込むと、検索や集計の答えが、エラーも出ずに変わることがあります。",Of("people").Difference);
+        Assert.Equal("取り込むには、元の DB の写しを作り、列 name、memo の照合順序を utf8mb4_0900_ai_ci に変えてから、もう一度取り込んでください。変えると、同じとみなす文字が変わります。検索の結果と、値の重なりを断る決まり(主キーなど)を確かめてください。 変える SQL: ALTER TABLE `people` CONVERT TO CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci;",
+            Assert.Single(Of("people").Workarounds).Description);
+        Assert.Contains("people を取り込まないため",Of("reads_people").Difference,StringComparison.Ordinal);
+        // 変えなくてよい列があるときは、表ごと変える文を出さない。ほかの理由もあるときは、直せば取り込めるとは言わない。
+        Assert.Null(Assert.Single(Of("mixed").Workarounds).Draft);
+        Assert.Empty(Of("several").Workarounds);
+        // 知らせに書いた例が、実物と、取り込んだ後の比べ方の両方で本当であること。
+        var after=SqlCollation.Get("Latin1_General_100_CI_AI_NOPAD");
+        foreach(var (collation,left,right,same) in new[]{("utf8mb4_general_ci","は","ハ",false),("utf8mb3_general_ci","は","ハ",false),("utf8mb4_unicode_ci","🍣","🍺",true),("utf8mb4_unicode_520_ci","abc","abc ",true),("utf8mb3_unicode_ci","abc","abc ",true),
+            ("cp932_japanese_ci","abc","abc ",true),("latin1_swedish_ci","abc","abc ",true),("latin1_general_cs","abc","abc ",true)}){
+            Assert.Contains($"「{left}」と",MySqlTypes.Unmatched(collation),StringComparison.Ordinal);
+            var charset=collation[..collation.IndexOf('_')];
+            Assert.Equal((collation,same?"1":"0"),(collation,await server.ReadText($"SELECT CAST(CONVERT({MySqlServer.TextValue(left)} USING {charset}) COLLATE {collation}=CONVERT({MySqlServer.TextValue(right)} USING {charset}) COLLATE {collation} AS char)")));
+            Assert.Equal((collation,!same),(collation,after.Compare(left,right)==0));
+        }
+        // 書いてある文を流すと、取り込める。
+        string[] drafts=[..issues.SelectMany(static issue=>issue.Workarounds).Select(static item=>item.Draft).OfType<string>()];
+        Assert.Equal(3,drafts.Length);
+        await server.Run(drafts);
+        Assert.Equal(["mixed","several"],(await MySqlCatalogReader.ReadAsync((sql,_)=>server.ReadText(sql))).ImportIssues.Where(static issue=>issue.Code=="MYSQL_TABLE").Select(static issue=>issue.Name).Order(StringComparer.Ordinal));
     }
 
     /// <summary>表の無い DB と、列の多い DB を、取り違えずに読むこと。</summary>
