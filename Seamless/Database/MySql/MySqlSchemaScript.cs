@@ -226,7 +226,8 @@ internal sealed record MySqlSchemaScript(IReadOnlyList<string> Tables,IReadOnlyL
                 if(table.ForeignKeys.Where(static key=>key.DeleteAction=="SET_NULL"||key.UpdateAction is "SET_NULL" or "CASCADE").SelectMany(static key=>key.Columns).FirstOrDefault(pair=>Mentions(expression,pair.Column)) is{Column:{} moved}){
                     throw new NotSupportedException("外部キーが自動で書き換える列 "+moved+" は、MySQL では CHECK に使えません。");
                 }
-                this.parts.Add(this.Constraint(check.Name,check.IsSystemNamed)+"CHECK ("+writer.Check(schema,table.Name,this.columns,expression)+")"+(check.IsDisabled?" NOT ENFORCED":""));
+                this.parts.Add(this.Constraint(check.Name,check.IsSystemNamed)+"CHECK ("+writer.Check(schema,table.Name,this.columns,expression,out var guarded)+")"+(check.IsDisabled?" NOT ENFORCED":""));
+                if(guarded&&!check.IsDisabled){this.Differ("CHECK_LIKE",$"CHECK {check.Name} は、LIKE で探す文字のすぐ後ろに、濁点などを別の文字で付けた値も断ります。");}
             }catch(NotSupportedException error){throw Refused("CHECK "+check.Name,error.Message);}
         }
         private void ForeignKey(ForeignKeyCatalog key){

@@ -81,14 +81,13 @@ internal static partial class MySqlSupport{
                     END WHILE;
                     RETURN result;
                 """);
-            // 打ち消しの印は | に決める。
-            case "like_pattern":return Function("value "+text,text,"IF LOCATE('[',value)>0 THEN "+Signal("0A000","LIKE の [ ] の指定は、MySQL にはありません。")+" END IF;\n    RETURN REPLACE(value,'|','||');");
             // datetime は 1753年から。時刻は 1/300 秒ごと。
             case "datetime":return Function("value datetime(6)","datetime(3)","""
                 DECLARE fraction bigint DEFAULT MICROSECOND(value);
                     DECLARE result datetime(6) DEFAULT DATE_ADD(DATE_SUB(value,INTERVAL fraction MICROSECOND),INTERVAL (((fraction*3+5000) DIV 10000)*20+3) DIV 6*1000 MICROSECOND);
                 """+"\n    IF value IS NOT NULL AND (result IS NULL OR result<'1753-01-01') THEN "+Signal("22008","日付が範囲の外です。")+" END IF;\n    RETURN result;");
         }
+        if(name.StartsWith("like_",StringComparison.Ordinal)){return Like(name);}
         var match=Shaped().Match(name);
         if(!match.Success){return null;}
         if(match.Groups[1].Success){
