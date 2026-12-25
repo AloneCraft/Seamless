@@ -49,6 +49,9 @@ namespace CrossProduct{
             internal static string? __ImportedScalar_FullName(string? first,string? last){
                 return global::Seamless.Database.SqlServer.Functions.ConversionFunctions.TruncateUnicode((first!=null&&last!=null?first+" "+last:null),20);
             }
+            internal static int? __ImportedScalar_PlainQuotient(int? a,int? b){
+                return(a/b);
+            }
             extension(global::CrossProduct.dbo.IReader q){
                 public string? FullName(string? first,string? last){
                     return __ImportedScalar_FullName(first,last);
@@ -64,10 +67,17 @@ namespace CrossProduct{
                     return global::Seamless.Linq.Set.Distinct(global::System.Linq.Enumerable.AsEnumerable(q.Database.dbo.Orders).Where(x1=>x1.CustomerId!=null&&x1.CustomerId==customer).Select(x1=>new global::CrossProduct.Functions.dbo.OrdersOf(((int?)x1.Id??throw new global::Seamless.Database.Query.SqlQueryException("Cannot insert NULL into a non-nullable function result column.",515)),x1.City,(decimal?)x1.Total)));
                 }
                 public int? PlainQuotient(int? a,int? b){
-                    return(a/b);
+                    return __ImportedScalar_PlainQuotient(a,b);
                 }
                 public int? SafeQuotient(int? a,int? b){
                     throw new global::System.NotSupportedException("Imported SQL Server scalar function 'dbo.SafeQuotient' requires relational-algebra execution.");
+                }
+                public int? StockOf(int? id){
+                    var __seamlessLocal1=(int?)((int?)-1);
+                    foreach(var __seamlessValue2 in global::System.Linq.Enumerable.Select(q.Database.dbo.Work.Where(x1=>x1.Id==id), x1=>(int?)x1.Stock)){
+                        __seamlessLocal1=__seamlessValue2;
+                    }
+                    return __seamlessLocal1;
                 }
                 public int? SumTo(int? n){
                     throw new global::System.NotSupportedException("Imported SQL Server scalar function 'dbo.SumTo' requires relational-algebra execution.");
@@ -106,6 +116,14 @@ namespace CrossProduct{
                 public global::System.Collections.Generic.IEnumerable<global::CrossProduct.Views.dbo.CountDifferentText> CountDifferentText=>global::System.Linq.Enumerable.Select(global::Seamless.Linq.Set.Of(0), u2=>new global::CrossProduct.Views.dbo.CountDifferentText(((int?)global::Seamless.Database.SqlServer.Functions.AggregateFunctions.Count(global::System.Linq.Enumerable.Distinct(global::System.Linq.Enumerable.Select(q.Database.dbo.Texts.Where(x1=>x1.Id!=13), y3=>global::Seamless.Database.SqlServer.Functions.SqlCollation.Get("SQL_Latin1_General_CP1_CI_AS").GroupKey(y3.Name))))),((int?)global::Seamless.Database.SqlServer.Functions.AggregateFunctions.Count(global::System.Linq.Enumerable.Distinct(global::System.Linq.Enumerable.Select(q.Database.dbo.Texts.Where(x1=>x1.Id!=13), y4=>global::Seamless.Database.SqlServer.Functions.SqlCollation.Get("Latin1_General_BIN2").GroupKey(y4.Exact)))))));
                 public global::System.Collections.Generic.IEnumerable<global::CrossProduct.Views.dbo.CountKinds> CountKinds=>global::System.Linq.Enumerable.Select(global::Seamless.Linq.Set.Of(0), u2=>new global::CrossProduct.Views.dbo.CountKinds(((int?)global::System.Linq.Enumerable.Count(q.Database.dbo.Operands)),((int?)global::System.Linq.Enumerable.Count(q.Database.dbo.Operands, y3=>y3.P!=null)),((int?)global::System.Linq.Enumerable.Count(global::System.Linq.Enumerable.Distinct(global::System.Linq.Enumerable.Select(q.Database.dbo.Operands, y4=>(decimal?)y4.P)), y4=>y4!=null))));
                 public global::System.Collections.Generic.IEnumerable<global::CrossProduct.Views.dbo.CountMatchesOrder> CountMatchesOrder=>global::System.Linq.Enumerable.Select(q.Database.dbo.Customers.JoinPairs(q.Database.dbo.Orders, l1=>(int?)(q.Database.dbo.OrderCount((int?)l1.Id)), r2=>(int?)r2.Id), x4=>new global::CrossProduct.Views.dbo.CountMatchesOrder((int?)x4.Item1.Id,(int?)x4.Item2.Id));
+                public global::System.Collections.Generic.IEnumerable<global::CrossProduct.Views.dbo.CountOfGroups> CountOfGroups=>global::System.Linq.Enumerable.Select(global::Seamless.Linq.Set.Of(0), u6=>new global::CrossProduct.Views.dbo.CountOfGroups(((int?)global::System.Linq.Enumerable.Count(q.Database.dbo.Orders.GroupBy(x1=>global::Seamless.Database.SqlServer.Functions.SqlCollation.Get("SQL_Latin1_General_CP1_CI_AS").GroupKey(x1.City)).Select(g2=>{
+                    var f3=global::System.Linq.Enumerable.First(g2);
+                    return((string?,decimal?))(f3.City,(global::System.Linq.Enumerable.Max(global::System.Linq.Enumerable.Select(g2, y4=>(decimal?)y4.Total))));
+                }), y7=>y7.Item2!=null)),((int?)global::System.Linq.Enumerable.Count(q.Database.dbo.Orders.GroupBy(x1=>global::Seamless.Database.SqlServer.Functions.SqlCollation.Get("SQL_Latin1_General_CP1_CI_AS").GroupKey(x1.City)).Select(g2=>{
+                    var f3=global::System.Linq.Enumerable.First(g2);
+                    return((string?,decimal?))(f3.City,(global::System.Linq.Enumerable.Max(global::System.Linq.Enumerable.Select(g2, y4=>(decimal?)y4.Total))));
+                })))));
+                public global::System.Collections.Generic.IEnumerable<global::CrossProduct.Views.dbo.CountOfUnion> CountOfUnion=>global::System.Linq.Enumerable.Select(global::Seamless.Linq.Set.Of(0), u4=>new global::CrossProduct.Views.dbo.CountOfUnion(((int?)global::System.Linq.Enumerable.Count(q.Database.dbo.Orders.Select(x1=>new global::System.ValueTuple<string?>(x1.City)).Union(q.Database.dbo.Customers.Select(x2=>new global::System.ValueTuple<string?>(x2.City))), y5=>y5.Item1!=null)),((int?)global::System.Linq.Enumerable.Count(q.Database.dbo.Orders.Select(x1=>new global::System.ValueTuple<string?>(x1.City)).Union(q.Database.dbo.Customers.Select(x2=>new global::System.ValueTuple<string?>(x2.City)))))));
                 public global::Seamless.Collections.ISet<global::CrossProduct.Views.dbo.CountPerCity> CountPerCity=>q.Database.dbo.Customers.GroupBy(x1=>global::Seamless.Database.SqlServer.Functions.SqlCollation.Get("SQL_Latin1_General_CP1_CI_AS").GroupKey(x1.City)).Select(g2=>{
                     var f3=global::System.Linq.Enumerable.First(g2);
                     return new global::CrossProduct.Views.dbo.CountPerCity(f3.City,(global::Seamless.Database.SqlServer.Functions.AggregateFunctions.Sum(global::System.Linq.Enumerable.Select(g2, y4=>(int?)(q.Database.dbo.OrderCount((int?)y4.Id))))),(global::System.Linq.Enumerable.Max(global::System.Linq.Enumerable.Select(g2, y5=>(int?)(q.Database.dbo.OrderCount((int?)y5.Id))))));
@@ -336,6 +354,21 @@ namespace CrossProduct{
                 return sql.ReturnStatus;
             }
             [global::Seamless.Database.Procedure]
+            public static int CallFunctions(this global::CrossProduct.dbo.IReader q,global::Seamless.Database.IProcedureExecution sql,int? customer,int? divisor){
+                sql.SuppressRowCountNotification();
+                int? count=null;
+                count=(int?)(q.Database.dbo.OrderCount(customer));
+                int? part=null;
+                part=(int?)-1;
+                part=(int?)(global::CrossProduct.Extensions.dbo.__ImportedScalar_PlainQuotient(checked(count*10),divisor));
+                if((int?)(q.Database.dbo.StockOf(divisor))>1){
+                    part=checked(part+(int?)(q.Database.dbo.StockOf(divisor)));
+                }
+                sql.Write(global::Seamless.Database.ResultSet.Of([global::Seamless.Database.ResultColumn.FromSql<int>("Orders",true,"int",null,null,null,null),global::Seamless.Database.ResultColumn.FromSql<int>("Part",true,"int",null,null,null,null),global::Seamless.Database.ResultColumn.FromSql<string>("Name",true,"nvarchar",20,null,null,"SQL_Latin1_General_CP1_CI_AS")],global::System.Linq.Enumerable.Select(global::Seamless.Linq.Set.Of(0), x1=>((int?)(count),(int?)(part),(string?)(global::CrossProduct.Extensions.dbo.__ImportedScalar_FullName("a","b"))))));
+                sql.Write(global::Seamless.Database.ResultSet.Of([global::Seamless.Database.ResultColumn.FromSql<int>("Id",true,"int",4,null,null,null),global::Seamless.Database.ResultColumn.FromSql<int>("Orders",true,"int",4,null,null,null)],global::System.Linq.Enumerable.Select(q.Database.dbo.Customers.Where(x2=>(int?)(q.Database.dbo.OrderCount((int?)x2.Id))>0), x2=>((int?)x2.Id,(int?)(checked((int?)(q.Database.dbo.OrderCount((int?)x2.Id))+count))))));
+                return sql.ReturnStatus;
+            }
+            [global::Seamless.Database.Procedure]
             public static int CatchFailure(this global::CrossProduct.dbo.IReader q,global::Seamless.Database.IProcedureExecution sql,int? divisor){
                 sql.SuppressRowCountNotification();
                 int? x=null;
@@ -547,6 +580,17 @@ namespace CrossProduct{
                 sql.Insert("dbo","Work",["Id","Code","Stock"],[((int?)4,"four",(int?)1)]);
                 sql.Insert("dbo","Work",["Id","Code","Stock"],[((int?)1,"one more",(int?)1)]);
                 sql.Insert("dbo","Work",["Id","Code","Stock"],[((int?)5,"five",(int?)1)]);
+                return sql.ReturnStatus;
+            }
+            [global::Seamless.Database.Procedure]
+            public static int FunctionSeesWrites(this global::CrossProduct.dbo.IReader q,global::Seamless.Database.IProcedureExecution sql){
+                sql.SuppressRowCountNotification();
+                sql.Insert("dbo","Work",["Id","Code","Stock"],[((int?)4,"four",(int?)(checked((int?)(q.Database.dbo.StockOf((int?)1))+100)))]);
+                sql.Write(global::Seamless.Database.ResultSet.Of([global::Seamless.Database.ResultColumn.FromSql<int>("Added",true,"int",4,null,null,null),global::Seamless.Database.ResultColumn.FromSql<int>("Base",true,"int",4,null,null,null)],global::System.Linq.Enumerable.Select(global::Seamless.Linq.Set.Of(0), x1=>((int?)(q.Database.dbo.StockOf((int?)4)),(int?)(q.Database.dbo.StockOf((int?)1))))));
+                sql.UpdateWhere("dbo","Work",(global::CrossProduct.Tables.dbo.Work row2)=>(int?)(q.Database.dbo.StockOf((int?)row2.Id))>1,(nameof(global::CrossProduct.Tables.dbo.Work.Stock), row2=>checked((int?)(q.Database.dbo.OrderCount((int?)row2.Id))+(int?)(global::CrossProduct.Extensions.dbo.__ImportedScalar_PlainQuotient((int?)checked(row2.Id*10),(int?)3)))));
+                sql.Write(global::Seamless.Database.ResultSet.Of([global::Seamless.Database.ResultColumn.FromSql<int>("Id",true,"int",4,null,null,null),global::Seamless.Database.ResultColumn.FromSql<int>("Stock",true,"int",4,null,null,null),global::Seamless.Database.ResultColumn.FromSql<int>("Again",true,"int",4,null,null,null)],global::System.Linq.Enumerable.Select(q.Database.dbo.Work, x3=>((int?)x3.Id,(int?)x3.Stock,(int?)(q.Database.dbo.StockOf((int?)x3.Id))))));
+                sql.DeleteWhere("dbo","Work",(global::CrossProduct.Tables.dbo.Work row4)=>row4.Id==(int?)(global::CrossProduct.Extensions.dbo.__ImportedScalar_PlainQuotient((int?)9,(int?)2)));
+                sql.Write(global::Seamless.Database.ResultSet.Of([global::Seamless.Database.ResultColumn.FromSql<int>("Gone",true,"int",4,null,null,null)],global::System.Linq.Enumerable.Select(global::Seamless.Linq.Set.Of(0), x5=>(int?)(q.Database.dbo.StockOf((int?)4)))));
                 return sql.ReturnStatus;
             }
             [global::Seamless.Database.Procedure]
@@ -1685,6 +1729,8 @@ namespace CrossProduct{
             public readonly record struct CountDifferentText(int? Loose,int? Strict);
             public readonly record struct CountKinds(int? N,int? Present,int? Different);
             public readonly record struct CountMatchesOrder(int? Id,int? OrderId);
+            public readonly record struct CountOfGroups(int? N,int? Groups);
+            public readonly record struct CountOfUnion(int? Cities,int? N);
             public readonly record struct CountPerCity([property:global::Seamless.Database.Collation("SQL_Latin1_General_CP1_CI_AS")]string? City,int? Orders,int? Most);
             public readonly record struct CountPerCustomer(int? Id,int? Orders);
             public readonly record struct CrossJoin(int? Id,int? OrderId);

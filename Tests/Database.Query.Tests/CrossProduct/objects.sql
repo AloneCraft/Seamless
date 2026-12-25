@@ -920,6 +920,16 @@ BEGIN
     RETURN @count;
 END
 GO
+-- @StockOf 関数
+-- 書き込む表を読む関数。
+-- calls: [{"id": "1"}, {"id": "99"}]
+CREATE FUNCTION dbo.StockOf(@id int) RETURNS int AS
+BEGIN
+    DECLARE @stock int=-1;
+    SELECT @stock=Stock FROM dbo.Work WHERE Id=@id;
+    RETURN @stock;
+END
+GO
 -- @CountPerCustomer 関数の呼び出し
 -- 選ぶ列と条件で、表を読む関数を呼ぶ。
 CREATE VIEW dbo.CountPerCustomer AS
@@ -954,6 +964,16 @@ GO
 -- 重ならない答えだけを返す。
 CREATE VIEW dbo.DistinctCounts AS
 SELECT DISTINCT dbo.OrderCount(Id) AS Orders FROM dbo.Customers UNION SELECT dbo.OrderCount(CustomerId) FROM dbo.Orders
+GO
+-- @CountOfUnion 集約
+-- 集合演算の結果の、NULL でない行と、全部の行を数える。
+CREATE VIEW dbo.CountOfUnion AS
+SELECT COUNT(u.City) AS Cities,COUNT(*) AS N FROM (SELECT City FROM dbo.Orders UNION SELECT City FROM dbo.Customers) u
+GO
+-- @CountOfGroups 集約
+-- まとめた結果の、NULL でない行と、全部の行を数える。
+CREATE VIEW dbo.CountOfGroups AS
+SELECT COUNT(g.Most) AS N,COUNT(*) AS Groups FROM (SELECT City,MAX(Total) AS Most FROM dbo.Orders GROUP BY City) g
 GO
 -- @GroupedSubqueries 集約
 -- まとめた行ごとに、ほかの表を副問い合わせで読む。
@@ -1131,6 +1151,32 @@ BEGIN
     SET NOCOUNT ON;
     IF @go=1 THROW 50010,N'在庫がありません',4;
     SELECT 1 AS Passed;
+END
+GO
+-- @CallFunctions 手続き
+-- 変数の値、条件、選ぶ列で、関数を呼ぶ。関数の中のエラーで、その文は何もしない。
+-- calls: [{"customer": "1", "divisor": "3"}, {"customer": "1", "divisor": "0"}, {"customer": "99", "divisor": "1"}, {"customer": null, "divisor": null}]
+CREATE PROCEDURE dbo.CallFunctions @customer int,@divisor int AS
+BEGIN
+    SET NOCOUNT ON;
+    DECLARE @count int=dbo.OrderCount(@customer),@part int=-1;
+    SET @part=dbo.PlainQuotient(@count*10,@divisor);
+    IF dbo.StockOf(@divisor)>1 SET @part=@part+dbo.StockOf(@divisor);
+    SELECT @count AS Orders,@part AS Part,dbo.FullName(N'a',N'b') AS Name;
+    SELECT Id,dbo.OrderCount(Id)+@count AS Orders FROM dbo.Customers WHERE dbo.OrderCount(Id)>0;
+END
+GO
+-- @FunctionSeesWrites 手続き
+-- 前の文で書いた行を、関数が読む。書き込みの値と条件でも関数を呼ぶ。
+CREATE PROCEDURE dbo.FunctionSeesWrites AS
+BEGIN
+    SET NOCOUNT ON;
+    INSERT dbo.Work(Id,Code,Stock) VALUES(4,N'four',dbo.StockOf(1)+100);
+    SELECT dbo.StockOf(4) AS Added,dbo.StockOf(1) AS Base;
+    UPDATE dbo.Work SET Stock=dbo.OrderCount(Id)+dbo.PlainQuotient(Id*10,3) WHERE dbo.StockOf(Id)>1;
+    SELECT Id,Stock,dbo.StockOf(Id) AS Again FROM dbo.Work;
+    DELETE dbo.Work WHERE Id=dbo.PlainQuotient(9,2);
+    SELECT dbo.StockOf(4) AS Gone;
 END
 GO
 -- @AddAndReturn 手続き

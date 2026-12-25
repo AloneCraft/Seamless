@@ -236,7 +236,7 @@ public static partial class CSharpDatabaseGenerator{
         source.AppendLine($"namespace {typeNamespace}.Procedures;");
         foreach(var schema in schemas){
             var translation=new TranslationCatalog(typeNamespace,$"global::{typeNamespace}.{databaseName}",collation,relations){
-                DefaultSchema=schema.Source.Name,TemporaryCollation=catalog.ImportedSqlTemporaryCollation,TableTypes=catalog.ImportedSqlAliases?.TableTypes??[],
+                DefaultSchema=schema.Source.Name,ScalarRoutines=ScalarRelations(schemas,typeNamespace,collation),TemporaryCollation=catalog.ImportedSqlTemporaryCollation,TableTypes=catalog.ImportedSqlAliases?.TableTypes??[],
                 ProcedureMembers=[schema.Name,..schema.Routines.Select(static routine=>routine.Name)]
             };
             var className=schema.Name;
