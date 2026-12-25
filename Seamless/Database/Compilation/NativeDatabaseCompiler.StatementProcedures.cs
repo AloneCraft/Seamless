@@ -208,6 +208,12 @@ public sealed partial class NativeDatabaseCompiler{
                         &&SymbolEqualityComparer.Default.Equals(output,this.Symbol(assignment.Left))){return;}
                     result.Add(this.Reading(()=>this.Assignment(assignment),result));
                     return;
+                case ExpressionStatementSyntax{Expression:InvocationExpressionSyntax call} when this.MergeCalls(call) is{} merge:{
+                    // 読む表の目印より先に置く。MERGE を書けない製品は、MERGE を理由にして断る。
+                    var written=result.Count;
+                    result.Insert(written,this.Reading(()=>this.Merge(merge),result));
+                    return;
+                }
                 case ExpressionStatementSyntax{Expression:InvocationExpressionSyntax call} when this.WindowCall(call) is{} window:
                     if(window.Name=="Complete"){
                         if(window.Arguments is [{Expression:InvocationExpressionSyntax{Expression:MemberAccessExpressionSyntax{Expression:var receiver}} written}]&&this.WorkOf(receiver) is{} work){
@@ -275,7 +281,7 @@ public sealed partial class NativeDatabaseCompiler{
             try{
                 var statement=read();
                 var local=this.readTables.Any(static table=>table.Schema.Length==0);
-                if(!local&&statement is not NativeProcedureCursorOpen){return statement;}
+                if(!local&&statement is not(NativeProcedureCursorOpen or NativeProcedureMerge)){return statement;}
                 var real=this.readTables.Where(static table=>table.Schema.Length!=0).Distinct().Select(static table=>(NativeExpression)new NativeScalarQuery(new(table,[]))).ToImmutableArray();
                 if(!real.IsEmpty){result.Add(new NativeScalarIf(new NativeSqlOperator(NativeProcedureLocal.Reads,real),[],[]));}
                 return local?new NativeProcedureLocal(statement):statement;
@@ -529,6 +535,57 @@ public sealed partial class NativeDatabaseCompiler{
             return new(table.Schema,table.Name,columns.ToImmutable(),values.ToImmutable(),this.RowPredicate(arguments[2].Expression)){Reads=reads,Output=output};
         }
 
+        // ---- 照合して書く文 ----
+        // 相手の行を受ける引数。その列は、書く表の行の列と分けて持つ。
+        private ISymbol? mergeItem;
+        // sql.Merge<行>("dbo","Work").Using(相手の行,…,条件).WhenMatched(…).Update(…)….Execute() の、呼び出しの並び。
+        private List<(string Name,SeparatedSyntaxList<ArgumentSyntax> Arguments)>? MergeCalls(InvocationExpressionSyntax call){
+            var calls=new List<(string,SeparatedSyntaxList<ArgumentSyntax>)>();
+            for(ExpressionSyntax? step=call;step is InvocationExpressionSyntax{Expression:MemberAccessExpressionSyntax access} current;step=access.Expression){
+                calls.Insert(0,(access.Name.Identifier.ValueText,current.ArgumentList.Arguments));
+                if(this.WindowCall(current) is{} first){return first.Name=="Merge"&&calls is [_,("Using",_),..,("Execute",_)]?calls:null;}
+            }
+            return null;
+        }
+        private NativeProcedureMerge Merge(List<(string Name,SeparatedSyntaxList<ArgumentSyntax> Arguments)> calls){
+            var table=this.Read(this.WrittenTable(calls[0].Arguments));
+            var used=calls[1].Arguments;
+            // 行を探すキーは、条件の一部を写した物なので、条件だけを読む。
+            if(used.Count is not(2 or 4)){throw Unexpected(used[0]);}
+            var source=this.Query(used[0].Expression);
+            var on=this.MergeLambda(used[^1].Expression,true,true,this.Condition);
+            var rules=ImmutableArray.CreateBuilder<NativeMergeRule>();
+            for(var index=2;index<calls.Count-1;index+=2){
+                var (when,tests)=calls[index];
+                var (action,values)=calls[index+1];
+                var (row,item)=when switch{"WhenMatched"=>(true,true),"WhenNotMatched"=>(false,true),"WhenNotMatchedBySource"=>(true,false),_=>throw Unexpected(used[0])};
+                var test=tests is [var condition]?this.MergeLambda(condition.Expression,row,item,this.Condition):null;
+                rules.Add(new(row,item,test,action,action switch{
+                    "Delete"=>[],
+                    "Insert"=>Elements(values[0].Expression).Select(this.TextOf).ToImmutableArray(),
+                    "Update"=>values.Select(value=>value.Expression is TupleExpressionSyntax{Arguments:[var member,_]}&&this.TextOf(member.Expression) is var name
+                        ?(table.Columns.SingleOrDefault(column=>column.MemberName==name)??throw Unexpected(member)).Name:throw Unexpected(value)).ToImmutableArray(),
+                    _=>throw Unexpected(used[0])
+                },action switch{
+                    "Insert"=>this.MergeLambda(values[1].Expression,row,item,body=>Elements(body).Select(this.Expression).ToImmutableArray()),
+                    "Update"=>values.Select(value=>this.MergeLambda(((TupleExpressionSyntax)value.Expression).Arguments[1].Expression,row,item,this.Expression)).ToImmutableArray(),
+                    _=>[]
+                }));
+                var rule=rules[^1];
+                if(rule.Columns.Length!=rule.Values.Length||rule.Columns.Any(column=>!table.Columns.Any(known=>known.Name==column))){throw Unexpected(used[0]);}
+            }
+            return new(table.Schema,table.Name,source,on,rules.ToImmutable());
+        }
+        // 書く表の行と、相手の行の、両方か片方を受ける式を読む。
+        private T MergeLambda<T>(ExpressionSyntax value,bool row,bool item,Func<ExpressionSyntax,T> read){
+            if(value is not LambdaExpressionSyntax{ExpressionBody:{} body} lambda||Parameters(lambda) is var parameters&&parameters.Length!=(row&&item?2:1)){throw Unexpected(value);}
+            ISymbol? Symbol(int index)=>this.Model(parameters[index]).GetDeclaredSymbol(parameters[index],cancellationToken);
+            var (outerRow,outerItem)=(this.activeRow,this.mergeItem);
+            this.activeRow=row?Symbol(0):null;
+            this.mergeItem=item?Symbol(parameters.Length-1):null;
+            try{return read(body);}finally{(this.activeRow,this.mergeItem)=(outerRow,outerItem);}
+        }
+
         // ---- 問い合わせ ----
         private NativeProcedureResult Result(ExpressionSyntax value){
             var (rows,columns)=this.ResultRows(value);
@@ -763,6 +820,9 @@ public sealed partial class NativeDatabaseCompiler{
             }
             if(this.assignedRows.Count!=0&&RowItem(expression) is{Index:>=0,Row:IdentifierNameSyntax name} read&&this.Symbol(name) is{} symbol
                 &&this.assignedRows.TryGetValue(symbol,out var assigned)&&read.Index<assigned.Length){return assigned[read.Index];}
+            if(this.mergeItem is not null&&this.TryColumnPath(expression,out var path,out var root)&&SymbolEqualityComparer.Default.Equals(root,this.mergeItem)){
+                return new NativeSqlOperator(NativeProcedureMerge.Item,[new NativeConstantExpression(path)]);
+            }
             switch(expression){
                 case CastExpressionSyntax cast:return this.StatementCast(cast);
                 case MemberAccessExpressionSyntax member when SymbolEqualityComparer.Default.Equals(this.Symbol(member.Expression),this.procedureWindow):
@@ -1077,6 +1137,15 @@ internal sealed record NativeProcedureCursorOpen(string Name,NativeProcedureRows
 internal sealed record NativeProcedureCursorFetch(string Name,ImmutableArray<string> Targets):NativeScalarStatement;
 /// <summary>カーソルを閉じて消す。</summary>
 internal sealed record NativeProcedureCursorClose(string Name):NativeScalarStatement;
+/// <summary>行を1回だけ照合し、行ごとに最初に合った決まりを1つだけ行う。</summary>
+internal sealed record NativeProcedureMerge(string Schema,string Table,NativeQuery Source,NativeExpression On,ImmutableArray<NativeMergeRule> Rules):NativeScalarStatement{
+    /// <summary>相手の行の列を読む式。</summary>
+    internal const string Item="MergeItem";
+}
+/// <param name="Row">書く表に行があるか。</param>
+/// <param name="Item">相手に行があるか。</param>
+/// <param name="Action">Update・Delete・Insert のどれか。</param>
+internal sealed record NativeMergeRule(bool Row,bool Item,NativeExpression? Test,string Action,ImmutableArray<string> Columns,ImmutableArray<NativeExpression> Values);
 /// <summary>手続きの中だけの表を作る。名前が @ で始まれば表の変数、# で始まれば一時表。</summary>
 /// <param name="Broken">行がこの条件に合うと、検査に反する。</param>
 internal sealed record NativeProcedureWorkTable(string Name,ImmutableArray<NativeProcedureWorkColumn> Columns,ImmutableArray<NativeProcedureWorkKey> Keys,ImmutableArray<NativeExpression> Broken):NativeScalarStatement;

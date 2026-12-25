@@ -578,6 +578,130 @@ namespace CrossProduct{
                 return sql.ReturnStatus;
             }
             [global::Seamless.Database.Procedure]
+            public static int MergeBreaks(this global::CrossProduct.dbo.IReader q,global::Seamless.Database.IProcedureExecution sql,int? kind){
+                sql.SuppressRowCountNotification();
+                int? n=null;
+                sql.Merge<global::CrossProduct.Tables.dbo.Work>("dbo","Work").Using(global::Seamless.Linq.Set.Of(0).Select(x3=>((int?,int?,string?,int?,object))((int?)1,(int?)2,"two",(int?)30,(object)(127,x3))).Union(global::Seamless.Linq.Set.Of(0).Select(x4=>((int?,int?,string?,int?,object))((int?)1,(int?)8,"x",(int?)1,(object)(128,x4)))).Union(global::Seamless.Linq.Set.Of(0).Select(x5=>((int?,int?,string?,int?,object))((int?)1,(int?)8,"x",(int?)1,(object)(64,x5)))).Union(global::Seamless.Linq.Set.Of(0).Select(x6=>((int?,int?,string?,int?,object))((int?)2,(int?)2,"two",(int?)30,(object)(32,x6)))).Union(global::Seamless.Linq.Set.Of(0).Select(x7=>((int?,int?,string?,int?,object))((int?)2,(int?)9,"one",(int?)1,(object)(16,x7)))).Union(global::Seamless.Linq.Set.Of(0).Select(x8=>((int?,int?,string?,int?,object))((int?)3,(int?)2,"two",(int?)30,(object)(8,x8)))).Union(global::Seamless.Linq.Set.Of(0).Select(x9=>((int?,int?,string?,int?,object))((int?)3,(int?)9,"y",(int?)-1,(object)(4,x9)))).Union(global::Seamless.Linq.Set.Of(0).Select(x10=>((int?,int?,string?,int?,object))((int?)4,(int?)2,"two",(int?)30,(object)(2,x10)))).Where(x11=>x11.Item1!=null&&x11.Item1==kind).Select(x11=>((int?,string?,int?,object))(x11.Item2,x11.Item3,x11.Item4,(object)(0,x11))), row1=>(int?)row1.Id, item2=>item2.Item1,(row1, item2)=>row1.Id==item2.Item1).WhenMatched().Update((nameof(global::CrossProduct.Tables.dbo.Work.Stock),(row1, item2)=>item2.Item3)).WhenNotMatched().Insert(["Id","Code","Stock"], item2=>[item2.Item1,item2.Item2,item2.Item3]).WhenNotMatchedBySource(row1=>kind==4).Delete().Execute();
+                n=sql.LastRowCount;
+                sql.Write(new global::Seamless.Database.ResultSet([global::Seamless.Database.ResultColumn.FromSql<int>("Changed",true,"int",null,null,null,null)],global::Seamless.Linq.Set.Of(0).Select(x12=>new object?[]{n})));
+                return sql.ReturnStatus;
+            }
+            [global::Seamless.Database.Procedure]
+            public static int MergeGrouped(this global::CrossProduct.dbo.IReader q,global::Seamless.Database.IProcedureExecution sql){
+                sql.SuppressRowCountNotification();
+                int? n=null;
+                sql.Merge<global::CrossProduct.Tables.dbo.Work>("dbo","Work").Using(q.Database.dbo.Orders.Where(x3=>x3.CustomerId!=null).GroupBy(x3=>x3.CustomerId).Select(g4=>{
+                    var f5=global::System.Linq.Enumerable.First(g4);
+                    return((int?,decimal?,int?))(f5.CustomerId,(global::Seamless.Database.SqlServer.Functions.AggregateFunctions.Sum(global::System.Linq.Enumerable.Select(g4, y6=>(decimal?)y6.Total))),((int?)global::System.Linq.Enumerable.Count(g4)));
+                }), row1=>(int?)row1.Id, item2=>item2.Item1,(row1, item2)=>row1.Id==item2.Item1).WhenMatched().Update((nameof(global::CrossProduct.Tables.dbo.Work.Amount),(row1, item2)=>global::Seamless.Database.SqlServer.Functions.SqlArithmetic.Fit((decimal?)(item2.Item2),9,2)),(nameof(global::CrossProduct.Tables.dbo.Work.Stock),(row1, item2)=>checked(row1.Stock+item2.Item3))).WhenNotMatched().Insert(["Id","Code","Amount","Stock"], item2=>[item2.Item1,"new",global::Seamless.Database.SqlServer.Functions.SqlArithmetic.Fit((decimal?)(item2.Item2),9,2),item2.Item3]).Execute();
+                n=sql.LastRowCount;
+                sql.Write(new global::Seamless.Database.ResultSet([global::Seamless.Database.ResultColumn.FromSql<int>("Changed",true,"int",null,null,null,null)],global::Seamless.Linq.Set.Of(0).Select(x7=>new object?[]{n})));
+                return sql.ReturnStatus;
+            }
+            [global::Seamless.Database.Procedure]
+            public static int MergeLeftOver(this global::CrossProduct.dbo.IReader q,global::Seamless.Database.IProcedureExecution sql,int? id){
+                sql.SuppressRowCountNotification();
+                int? n=null;
+                sql.Merge<global::CrossProduct.Tables.dbo.Work>("dbo","Work").Using(q.Database.dbo.Orders.Where(x3=>x3.Id==id).Select(x3=>((int?,object))((int?)x3.Id,(object)(0,x3))), row1=>(int?)row1.Id, item2=>item2.Item1,(row1, item2)=>row1.Id==item2.Item1).WhenNotMatchedBySource(row1=>row1.Stock<5).Update((nameof(global::CrossProduct.Tables.dbo.Work.Stock), row1=>(int?)checked(row1.Stock+100))).Execute();
+                n=sql.LastRowCount;
+                sql.Write(new global::Seamless.Database.ResultSet([global::Seamless.Database.ResultColumn.FromSql<int>("Changed",true,"int",null,null,null,null)],global::Seamless.Linq.Set.Of(0).Select(x4=>new object?[]{n})));
+                return sql.ReturnStatus;
+            }
+            [global::Seamless.Database.Procedure]
+            public static int MergeMovesKeys(this global::CrossProduct.dbo.IReader q,global::Seamless.Database.IProcedureExecution sql){
+                sql.SuppressRowCountNotification();
+                int? n=null;
+                sql.Merge<global::CrossProduct.Tables.dbo.Work>("dbo","Work").Using(global::Seamless.Linq.Set.Of(0).Select(x3=>((int?,int?,object))((int?)1,(int?)2,(object)(1,x3))).Union(global::Seamless.Linq.Set.Of(0).Select(x4=>((int?,int?,object))((int?)2,(int?)1,(object)(2,x4)))), row1=>(int?)row1.Id, item2=>item2.Item1,(row1, item2)=>row1.Id==item2.Item1).WhenMatched().Update((nameof(global::CrossProduct.Tables.dbo.Work.Id),(row1, item2)=>item2.Item2)).Execute();
+                n=sql.LastRowCount;
+                sql.Write(new global::Seamless.Database.ResultSet([global::Seamless.Database.ResultColumn.FromSql<int>("Changed",true,"int",null,null,null,null)],global::Seamless.Linq.Set.Of(0).Select(x5=>new object?[]{n})));
+                return sql.ReturnStatus;
+            }
+            [global::Seamless.Database.Procedure]
+            public static int MergeNarrowed(this global::CrossProduct.dbo.IReader q,global::Seamless.Database.IProcedureExecution sql){
+                sql.SuppressRowCountNotification();
+                int? n=null;
+                sql.Merge<global::CrossProduct.Tables.dbo.Work>("dbo","Work").Using(global::Seamless.Linq.Set.Of(0).Select(x3=>((int?,int?,object))((int?)2,(int?)7,(object)(3,x3))).Union(global::Seamless.Linq.Set.Of(0).Select(x4=>((int?,int?,object))((int?)2,(int?)8,(object)(4,x4)))).Union(global::Seamless.Linq.Set.Of(0).Select(x5=>((int?,int?,object))((int?)3,(int?)1,(object)(2,x5)))), row1=>(int?)row1.Id, item2=>item2.Item1,(row1, item2)=>row1.Id==item2.Item1).WhenMatched((row1, item2)=>item2.Item2>7).Update((nameof(global::CrossProduct.Tables.dbo.Work.Stock),(row1, item2)=>item2.Item2)).Execute();
+                n=sql.LastRowCount;
+                sql.Write(new global::Seamless.Database.ResultSet([global::Seamless.Database.ResultColumn.FromSql<int>("Changed",true,"int",null,null,null,null)],global::Seamless.Linq.Set.Of(0).Select(x6=>new object?[]{n})));
+                return sql.ReturnStatus;
+            }
+            [global::Seamless.Database.Procedure]
+            public static int MergeNothing(this global::CrossProduct.dbo.IReader q,global::Seamless.Database.IProcedureExecution sql){
+                sql.SuppressRowCountNotification();
+                int? n=null;
+                sql.Merge<global::CrossProduct.Tables.dbo.Work>("dbo","Work").Using(q.Database.dbo.Orders.Where(x3=>x3.Id>3).Select(x3=>((int?,object))((int?)x3.Id,(object)(0,x3))), row1=>(int?)row1.Id, item2=>item2.Item1,(row1, item2)=>row1.Id==item2.Item1).WhenMatched().Delete().Execute();
+                n=sql.LastRowCount;
+                sql.Write(new global::Seamless.Database.ResultSet([global::Seamless.Database.ResultColumn.FromSql<int>("Changed",true,"int",null,null,null,null)],global::Seamless.Linq.Set.Of(0).Select(x4=>new object?[]{n})));
+                return sql.ReturnStatus;
+            }
+            [global::Seamless.Database.Procedure]
+            public static int MergeNulls(this global::CrossProduct.dbo.IReader q,global::Seamless.Database.IProcedureExecution sql){
+                sql.SuppressRowCountNotification();
+                int? n=null;
+                sql.Merge<global::CrossProduct.Tables.dbo.Work>("dbo","Work").Using(global::Seamless.Linq.Set.Of(0).Select(x3=>((int?,decimal?,object))((int?)4,(decimal?)null,(object)(1,x3))).Union(global::Seamless.Linq.Set.Of(0).Select(x4=>((int?,decimal?,object))((int?)5,(decimal?)10.50m,(object)(2,x4)))), row1=>(decimal?)row1.Amount, item2=>item2.Item2,(row1, item2)=>row1.Amount!=null&&row1.Amount==item2.Item2).WhenMatched().Update((nameof(global::CrossProduct.Tables.dbo.Work.Stock),(row1, item2)=>(int?)50)).WhenNotMatched().Insert(["Id","Code","Amount","Stock"], item2=>[item2.Item1,(string?)(global::Seamless.Database.SqlServer.Functions.StringFunctions.Concat("n",item2.Item1?.ToString(global::System.Globalization.CultureInfo.InvariantCulture))),item2.Item2,(int?)1]).Execute();
+                n=sql.LastRowCount;
+                sql.Write(new global::Seamless.Database.ResultSet([global::Seamless.Database.ResultColumn.FromSql<int>("Changed",true,"int",null,null,null,null)],global::Seamless.Linq.Set.Of(0).Select(x5=>new object?[]{n})));
+                return sql.ReturnStatus;
+            }
+            [global::Seamless.Database.Procedure]
+            public static int MergeRows(this global::CrossProduct.dbo.IReader q,global::Seamless.Database.IProcedureExecution sql){
+                sql.SuppressRowCountNotification();
+                int? n=null;
+                sql.DeleteWhere("dbo","Journal",(global::CrossProduct.Tables.dbo.Journal row1)=>true);
+                sql.Merge<global::CrossProduct.Tables.dbo.Work>("dbo","Work").Using(global::Seamless.Linq.Set.Of(0).Select(x4=>((int?,string?,int?,object))((int?)1,"one",(int?)0,(object)(3,x4))).Union(global::Seamless.Linq.Set.Of(0).Select(x5=>((int?,string?,int?,object))((int?)2,"two",(int?)20,(object)(4,x5)))).Union(global::Seamless.Linq.Set.Of(0).Select(x6=>((int?,string?,int?,object))((int?)4,"four",(int?)40,(object)(2,x6)))), row2=>(int?)row2.Id, item3=>item3.Item1,(row2, item3)=>row2.Id==item3.Item1).WhenMatched((row2, item3)=>item3.Item3==0).Delete().WhenMatched().Update((nameof(global::CrossProduct.Tables.dbo.Work.Stock),(row2, item3)=>item3.Item3)).WhenNotMatched().Insert(["Id","Code","Stock"], item3=>[item3.Item1,item3.Item2,item3.Item3]).WhenNotMatchedBySource().Delete().Execute();
+                n=sql.LastRowCount;
+                sql.Write(new global::Seamless.Database.ResultSet([global::Seamless.Database.ResultColumn.FromSql<int>("Changed",true,"int",null,null,null,null)],global::Seamless.Linq.Set.Of(0).Select(x7=>new object?[]{n})));
+                return sql.ReturnStatus;
+            }
+            [global::Seamless.Database.Procedure]
+            public static int MergeSameTable(this global::CrossProduct.dbo.IReader q,global::Seamless.Database.IProcedureExecution sql){
+                sql.SuppressRowCountNotification();
+                int? n=null;
+                sql.Merge<global::CrossProduct.Tables.dbo.Work>("dbo","Work").Using(q.Database.dbo.Work.Select(x3=>((int?,int?,object))((int?)checked(x3.Id+1),(int?)x3.Stock,(object)(0,x3))), row1=>(int?)row1.Id, item2=>item2.Item1,(row1, item2)=>row1.Id==item2.Item1).WhenMatched().Update((nameof(global::CrossProduct.Tables.dbo.Work.Stock),(row1, item2)=>checked(row1.Stock*10+item2.Item2))).WhenNotMatched().Insert(["Id","Code","Stock"], item2=>[item2.Item1,"last",item2.Item2]).Execute();
+                n=sql.LastRowCount;
+                sql.Write(new global::Seamless.Database.ResultSet([global::Seamless.Database.ResultColumn.FromSql<int>("Changed",true,"int",null,null,null,null)],global::Seamless.Linq.Set.Of(0).Select(x4=>new object?[]{n})));
+                return sql.ReturnStatus;
+            }
+            [global::Seamless.Database.Procedure]
+            public static int MergeSwap(this global::CrossProduct.dbo.IReader q,global::Seamless.Database.IProcedureExecution sql){
+                sql.SuppressRowCountNotification();
+                sql.Merge<global::CrossProduct.Tables.dbo.Work>("dbo","Work").Using(global::Seamless.Linq.Set.Of(0).Select(x3=>((int?,string?,object))((int?)1,"two",(object)(1,x3))).Union(global::Seamless.Linq.Set.Of(0).Select(x4=>((int?,string?,object))((int?)2,"one",(object)(2,x4)))), row1=>(int?)row1.Id, item2=>item2.Item1,(row1, item2)=>row1.Id==item2.Item1).WhenMatched().Update((nameof(global::CrossProduct.Tables.dbo.Work.Code),(row1, item2)=>item2.Item2)).Execute();
+                return sql.ReturnStatus;
+            }
+            [global::Seamless.Database.Procedure]
+            public static int MergeTable(this global::CrossProduct.dbo.IReader q,global::Seamless.Database.IProcedureExecution sql,string? city){
+                sql.SuppressRowCountNotification();
+                city=global::Seamless.Database.SqlServer.Functions.SqlVariable.NVarChar(city,20);
+                int? n=null;
+                sql.Merge<global::CrossProduct.Tables.dbo.Work>("dbo","Work").Using(q.Database.dbo.Orders, row1=>(int?)row1.Id, item2=>(int?)item2.Id,(row1, item2)=>item2.Id==row1.Id&&item2.CustomerId==1).WhenMatched((row1, item2)=>global::System.Linq.Enumerable.Any(q.Database.dbo.Journal.Where(x3=>x3.WorkId==row1.Id&&x3.Id==item2.Id))).Update((nameof(global::CrossProduct.Tables.dbo.Work.Amount),(row1, item2)=>global::Seamless.Database.SqlServer.Functions.SqlArithmetic.Fit((decimal?)((row1.Amount+item2.Total)),9,2)),(nameof(global::CrossProduct.Tables.dbo.Work.Code),(row1, item2)=>item2.City)).WhenMatched((row1, item2)=>item2.City!=null&&string.Compare(item2.City.TrimEnd(' '),(city)?.TrimEnd(' '),global::CrossProduct.TextRules.Culture,global::CrossProduct.TextRules.Options)==0).Delete().WhenNotMatched(item2=>item2.City!=null&&string.Compare(item2.City.TrimEnd(' '),(city)?.TrimEnd(' '),global::CrossProduct.TextRules.Culture,global::CrossProduct.TextRules.Options)==0).Insert(["Id","Code","Stock"], item2=>[(int?)checked(item2.Id+100),(string?)(global::Seamless.Database.SqlServer.Functions.StringFunctions.Concat(item2.City,item2.Id.ToString(global::System.Globalization.CultureInfo.InvariantCulture))),(((int?)global::System.Linq.Enumerable.Count(q.Database.dbo.Orders.Where(x4=>x4.CustomerId!=null&&x4.CustomerId==item2.CustomerId))))]).WhenNotMatchedBySource(row1=>row1.Stock==((global::System.Linq.Enumerable.Min(global::System.Linq.Enumerable.Select(q.Database.dbo.Work, y6=>(int?)y6.Stock))))).Update((nameof(global::CrossProduct.Tables.dbo.Work.Code), row1=>"least")).Execute();
+                n=sql.LastRowCount;
+                sql.Write(new global::Seamless.Database.ResultSet([global::Seamless.Database.ResultColumn.FromSql<int>("Changed",true,"int",null,null,null,null)],global::Seamless.Linq.Set.Of(0).Select(x7=>new object?[]{n})));
+                return sql.ReturnStatus;
+            }
+            [global::Seamless.Database.Procedure]
+            public static int MergeTemp(this global::CrossProduct.dbo.IReader q,global::Seamless.Database.IProcedureExecution sql){
+                sql.SuppressRowCountNotification();
+                int? n=null;
+                var add=new global::Seamless.Database.SqlServer.Functions.WorkTable<(int?Id,int?Extra,object Row)>("#add",[global::Seamless.Database.ResultColumn.FromSql<int>("Id",false,"int",null,null,null,null),global::Seamless.Database.ResultColumn.FromSql<int>("Extra",false,"int",null,null,null,null)], row1=>((int?)row1[0],(int?)row1[1],row1),[["Id"]],[],()=>sql.TransactionState);
+                sql.Complete(add.Insert(["Id","Extra"],[[(int?)1,(int?)10],[(int?)2,(int?)20],[(int?)9,(int?)90]]));
+                sql.Merge<global::CrossProduct.Tables.dbo.Work>("dbo","Work").Using(add.Rows.Join(q.Database.dbo.Orders.GroupBy(x7=>x7.CustomerId).Select(g8=>{
+                    var f9=global::System.Linq.Enumerable.First(g8);
+                    return((int?,int?))(f9.CustomerId,((int?)global::System.Linq.Enumerable.Count(g8)));
+                }), l4=>l4.Id, r5=>r5.Item1,(l10, r11)=>(l10,r11)).Select(x12=>((int?,int?,object))(x12.Item1.Id,checked(x12.Item1.Extra+x12.Item2.Item2),(object)(0,x12))), row2=>(int?)row2.Id, item3=>item3.Item1,(row2, item3)=>row2.Id==item3.Item1).WhenMatched().Update((nameof(global::CrossProduct.Tables.dbo.Work.Stock),(row2, item3)=>checked(row2.Stock+item3.Item2))).WhenNotMatched().Insert(["Id","Code","Stock"], item3=>[item3.Item1,"new",item3.Item2]).Execute();
+                n=sql.LastRowCount;
+                sql.Write(new global::Seamless.Database.ResultSet([global::Seamless.Database.ResultColumn.FromSql<int>("Changed",true,"int",null,null,null,null)],global::Seamless.Linq.Set.Of(0).Select(x13=>new object?[]{n})));
+                return sql.ReturnStatus;
+            }
+            [global::Seamless.Database.Procedure]
+            public static int MergeTwice(this global::CrossProduct.dbo.IReader q,global::Seamless.Database.IProcedureExecution sql,bool? remove){
+                sql.SuppressRowCountNotification();
+                int? n=null;
+                sql.Merge<global::CrossProduct.Tables.dbo.Work>("dbo","Work").Using(global::Seamless.Linq.Set.Of(0).Select(x3=>((int?,object))((int?)2,(object)(1,x3))).Union(global::Seamless.Linq.Set.Of(0).Select(x4=>((int?,object))((int?)2,(object)(2,x4)))), row1=>(int?)row1.Id, item2=>item2.Item1,(row1, item2)=>row1.Id==item2.Item1).WhenMatched((row1, item2)=>remove==true).Delete().WhenMatched().Update((nameof(global::CrossProduct.Tables.dbo.Work.Stock),(row1, item2)=>(int?)9)).Execute();
+                n=sql.LastRowCount;
+                sql.Write(new global::Seamless.Database.ResultSet([global::Seamless.Database.ResultColumn.FromSql<int>("Changed",true,"int",null,null,null,null)],global::Seamless.Linq.Set.Of(0).Select(x5=>new object?[]{n})));
+                return sql.ReturnStatus;
+            }
+            [global::Seamless.Database.Procedure]
             public static int MoveStock(this global::CrossProduct.dbo.IReader q,global::Seamless.Database.IProcedureExecution sql,int? from,int? to,int? count){
                 sql.SuppressRowCountNotification();
                 try{

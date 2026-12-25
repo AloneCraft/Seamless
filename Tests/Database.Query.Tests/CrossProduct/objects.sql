@@ -1783,6 +1783,48 @@ BEGIN
     SELECT @n AS Changed;
 END
 GO
+-- @MergeTable 照合して書く
+-- 表をそのまま相手にする。条件と値の中の副問い合わせが、両方の行を見る。
+-- calls: [{"city": "大阪"}, {"city": null}]
+CREATE PROCEDURE dbo.MergeTable @city nvarchar(20) AS
+BEGIN
+    SET NOCOUNT ON;
+    DECLARE @n int;
+    MERGE INTO dbo.Work AS t USING dbo.Orders AS o ON o.Id=t.Id AND o.CustomerId=1
+        WHEN MATCHED AND EXISTS(SELECT 1 FROM dbo.Journal AS j WHERE j.WorkId=t.Id AND j.Id=o.Id) THEN UPDATE SET Amount+=o.Total,Code=o.City
+        WHEN MATCHED AND o.City=@city THEN DELETE
+        WHEN NOT MATCHED BY TARGET AND o.City=@city THEN INSERT(Id,Code,Stock,Amount) VALUES(o.Id+100,CONCAT(o.City,o.Id),(SELECT COUNT(*) FROM dbo.Orders AS c WHERE c.CustomerId=o.CustomerId),DEFAULT)
+        WHEN NOT MATCHED BY SOURCE AND t.Stock=(SELECT MIN(Stock) FROM dbo.Work) THEN UPDATE SET Code=N'least';
+    SET @n=@@ROWCOUNT;
+    SELECT @n AS Changed;
+END
+GO
+-- @MergeTemp 照合して書く
+-- WITH の名前と一時表を結んだ行を相手にする。
+CREATE PROCEDURE dbo.MergeTemp AS
+BEGIN
+    SET NOCOUNT ON;
+    DECLARE @n int;
+    CREATE TABLE #add(Id int NOT NULL PRIMARY KEY,Extra int NOT NULL);
+    INSERT #add VALUES(1,10),(2,20),(9,90);
+    WITH totals AS(SELECT CustomerId,COUNT(*) AS N FROM dbo.Orders GROUP BY CustomerId)
+    MERGE dbo.Work AS t USING(SELECT a.Id,a.Extra+c.N AS Stock FROM #add AS a JOIN totals AS c ON c.CustomerId=a.Id) AS s ON t.Id=s.Id
+        WHEN MATCHED THEN UPDATE SET Stock+=s.Stock
+        WHEN NOT MATCHED THEN INSERT(Id,Code,Stock) VALUES(Id,N'new',s.Stock);
+    SET @n=@@ROWCOUNT;
+    SELECT @n AS Changed;
+END
+GO
+-- @MergeOutput 照合して書く
+-- 書いた行を返す形は断る。
+CREATE PROCEDURE dbo.MergeOutput AS
+BEGIN
+    SET NOCOUNT ON;
+    MERGE dbo.Work AS t USING(VALUES(1,50)) AS s(Id,Stock) ON t.Id=s.Id
+        WHEN MATCHED THEN UPDATE SET Stock=s.Stock
+        OUTPUT $action AS Done,inserted.Id;
+END
+GO
 -- @CursorWritesOther 行ごとの繰り返し
 -- 読む表と別の表へ書く。種類を書かないカーソル。
 CREATE PROCEDURE dbo.CursorWritesOther AS

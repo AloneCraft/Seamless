@@ -441,6 +441,9 @@ internal sealed partial class ProcedureTranslator{
             case DeleteStatement delete:
                 this.Named(delete,()=>this.Write(UpdatedTable(delete.DeleteSpecification.Target,delete.DeleteSpecification.FromClause),()=>this.Delete(delete)));
                 return false;
+            case MergeStatement merge:
+                this.Named(merge,()=>this.Write(merge.MergeSpecification.Target,()=>this.Merge(merge)));
+                return false;
             case ExecuteStatement execute:
                 this.Execute(execute,position);
                 return false;
@@ -488,11 +491,11 @@ internal sealed partial class ProcedureTranslator{
         public override void Visit(FromClause node)=>this.ReadsRows=true;
         public override void Visit(UpdateSpecification node)=>this.ReadsRows=true;
         public override void Visit(DeleteSpecification node)=>this.ReadsRows=true;
+        public override void Visit(MergeSpecification node)=>this.ReadsRows=true;
     }
     private static string StatementReason(TSqlStatement statement)=>statement switch{
         DeclareCursorStatement or OpenCursorStatement or FetchCursorStatement or CloseCursorStatement or DeallocateCursorStatement=>"この形のカーソルは変換できません。",
         CreateTableStatement or DropTableStatement=>"一時表のほかの表の作成と削除は変換できません。",
-        MergeStatement=>"MERGE は、まだ変換できません。",
         AlterTableStatement=>"表の定義の変更は変換できません。必要なら、スキーマの変更として別に行ってください。",
         IndexStatement or DropIndexStatement=>"索引の定義の変更は変換できません。",
         GoToStatement or LabelStatement=>"GOTO は変換できません。",
@@ -1266,6 +1269,7 @@ internal sealed partial class ProcedureTranslator{
             public override void Visit(InsertStatement node)=>this.Found=true;
             public override void Visit(UpdateStatement node)=>this.Found=true;
             public override void Visit(DeleteStatement node)=>this.Found=true;
+            public override void Visit(MergeStatement node)=>this.Found=true;
             public override void Visit(ExecuteStatement node)=>this.Found=true;
             public override void Visit(CommitTransactionStatement node)=>this.Found=true;
             public override void Visit(RollbackTransactionStatement node)=>this.Found=true;

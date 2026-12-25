@@ -459,6 +459,15 @@ internal sealed partial class SqlBinder(TranslationCatalog catalog,string xmlNam
                 }
                 return this.Derived(query,derived.Alias?.Value??"",names,scope,derived);
             }
+            case InlineDerivedTable values:{
+                // VALUES の行は、1行ずつの SELECT を UNION ALL でつないだ物と同じ。列の型のそろえ方も同じ。
+                var rows=values.RowValues.Select(static row=>{
+                    var query=new QuerySpecification();
+                    foreach(var value in row.ColumnValues){query.SelectElements.Add(new SelectScalarExpression{Expression=value});}
+                    return (QueryExpression)query;
+                }).Aggregate(static (first,second)=>new BinaryQueryExpression{BinaryQueryExpressionType=BinaryQueryExpressionType.Union,All=true,FirstQueryExpression=first,SecondQueryExpression=second});
+                return this.Derived(this.Unify(this.BindQuery(rows,scope.Outer),false),values.Alias?.Value??"",[..values.Columns.Select(static column=>column.Value)],scope,values);
+            }
             case PivotedTableReference pivot:
                 return this.BindPivot(pivot,scope);
             case JoinParenthesisTableReference parenthesis:

@@ -14,7 +14,10 @@ internal sealed partial class CSharpEmitter(bool tableRoutine=false,bool offerIm
     private string? generatedViewType;
     private bool generatedViewUsesClrTypes;
     /// <summary>範囲ごとの、いまの行の変数と、その変数が表す FROM の部分の道のり。Groups は集約する行の集まりの式。</summary>
-    private sealed record RowContext(string Variable,List<PathSegment> Prefix,bool InRollup=false,bool HasRows=false);
+    private sealed record RowContext(string Variable,List<PathSegment> Prefix,bool InRollup=false,bool HasRows=false){
+        /// <summary>2つの表を結んだ行を、左の行と右の行の2つの変数で受けるときの、右の行の変数。</summary>
+        internal string? Right{get;init;}
+    }
     private sealed class Context{
         public Dictionary<BoundScope,RowContext> Rows{get;}=[];
         public Dictionary<BoundScope,string> Groups{get;}=[];
@@ -87,6 +90,24 @@ internal sealed partial class CSharpEmitter(bool tableRoutine=false,bool offerIm
         var context=new Context().With(select.Scope,new(row,[]));
         return(row,select.Where is null?"true":$"{this.Test(select.Where,context)}",
             [..select.Items.Select(item=>VariableOutput(this.Expression(item.Expression,context),item.Expression.Type))]);
+    }
+    // ---- 照合して書く文 ----
+    // 左の表の行と、右の表の行を、別々の変数で受ける。right が null なら、1つの表だけを見る。
+    private static Context PairContext(BoundSelect select,string row,string? right)=>new Context().With(select.Scope,new(row,[]){Right=right});
+    internal string MergeRows(BoundSelect source)=>this.From(source.From,new Context(),source.Scope);
+    internal string MergeTest(BoundExpression test,BoundSelect select,string row,string? right)=>this.Test(test,PairContext(select,row,right));
+    internal string MergeValue(BoundExpression value,BoundSelect select,string row,string? right)=>VariableOutput(this.Expression(value,PairContext(select,row,right)),value.Type);
+    /// <summary>照合の条件の中の、両側を = で結ぶ部分。無ければ null。</summary>
+    internal (string Row,string Item)? MergeKeys(BoundSelect pair,BoundExpression on,string row,string item){
+        var join=(BoundJoinFrom)pair.From;
+        var (left,right)=(BoundTree.RowsUnder(join.Left),BoundTree.RowsUnder(join.Right));
+        (string Left,string Right)[] keys=[..BoundTree.Conjuncts(on).OfType<BoundComparison>().Where(static test=>test.Operation=="Equal")
+            .Select(test=>this.EquiKeys(test,pair.Scope,left,right,join,new Context(),row,item)).OfType<(string,string)>()];
+        return keys switch{
+            []=>null,
+            [var single]=>single,
+            _=>($"{F}.SqlJoinKey.Of({string.Join(",",keys.Select(static key=>key.Left))})",$"{F}.SqlJoinKey.Of({string.Join(",",keys.Select(static key=>key.Right))})")
+        };
     }
     /// <summary>手続きの引数と変数が持つ C# の型の値にする。</summary>
     internal string VariableResult(BoundExpression expression)=>VariableOutput(this.ScalarValue(expression),expression.Type);
@@ -676,9 +697,13 @@ internal sealed partial class CSharpEmitter(bool tableRoutine=false,bool offerIm
         if(path.Count<row.Prefix.Count){
             throw new InvalidOperationException($"列 {column.Column.Name} が、いまの FROM の部分の外にある。");
         }
-        var code=new StringBuilder(row.Variable);
+        var (code,start)=(new StringBuilder(row.Variable),row.Prefix.Count);
+        if(row.Right is not null){
+            if(path[start].Member=="Item2"){code=new(row.Right);}
+            start++;
+        }
         var nullable=false;
-        for(var index=row.Prefix.Count;index<path.Count;index++){
+        for(var index=start;index<path.Count;index++){
             code.Append(Access(nullable)).Append(path[index].Member);
             nullable=path[index].Nullable;
         }

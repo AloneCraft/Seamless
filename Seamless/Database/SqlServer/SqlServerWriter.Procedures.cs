@@ -182,6 +182,22 @@ internal sealed partial class SqlServerWriter{
                 var table=this.Relation(delete.Schema,delete.Table);
                 return this.ReadsRow(where,"q")?$"DELETE FROM q FROM {table} AS q{where}":$"DELETE FROM {table}{where}";
             }
+            case NativeProcedureMerge merge:{
+                // 書く表は q、相手は s。副問い合わせの中の表の名前とは重ならない。
+                var source=merge.Source is{Table:{} table,Stages.IsEmpty:true}?this.Relation(table.Schema,table.Name):$"({this.Query(merge.Source)})";
+                var text=new StringBuilder($"MERGE {this.Relation(merge.Schema,merge.Table)} AS q USING {source} AS s ON {this.Expression(merge.On,"q")}");
+                foreach(var rule in merge.Rules){
+                    var values=rule.Values.Select(value=>this.Expression(value,"q")).ToArray();
+                    text.Append(rule switch{{Row:false}=>" WHEN NOT MATCHED",{Item:false}=>" WHEN NOT MATCHED BY SOURCE",_=>" WHEN MATCHED"});
+                    if(rule.Test is{} test){text.Append(" AND "+this.Expression(test,"q"));}
+                    text.Append(rule.Action switch{
+                        "Update"=>" THEN UPDATE SET "+string.Join(",",rule.Columns.Select((column,index)=>this.Quote(column)+"="+values[index])),
+                        "Insert"=>$" THEN INSERT ({this.ColumnList(rule.Columns)}) VALUES ({string.Join(",",values)})",
+                        _=>" THEN DELETE"
+                    });
+                }
+                return text.ToString();
+            }
             case NativeProcedureCall call:{
                 var arguments=string.Join(",",call.Arguments.Select(argument=>(argument.Name is null?"":argument.Name+"=")+this.Expression(argument.Value)+(argument.IsOutput?" OUTPUT":"")));
                 return "EXECUTE "+(call.Status is null?"":"@"+call.Status+"=")+this.Relation(call.Schema,call.Name)+(arguments.Length==0?"":" "+arguments);
@@ -215,6 +231,7 @@ internal sealed partial class SqlServerWriter{
             case "DecimalLiteral" when expression.Operands is [NativeConstantExpression{Value:decimal}]:return args[0]+".";
             case "BinaryLiteral" when expression.Operands is [NativeConstantExpression{Value:string bytes}]&&Regex.IsMatch(bytes,@"\A([0-9A-Fa-f]{2})*\z",RegexOptions.CultureInvariant):return "0x"+bytes;
             case "Modulo" when args.Length==2:return "("+Signed(args[0])+"%"+args[1]+")";
+            case NativeProcedureMerge.Item when expression.Operands is [NativeConstantExpression{Value:string column}]:return "s."+this.Quote(column);
             case "InQuery" when expression.Operands is [_,NativeScalarQuery]:return "("+args[0]+" IN "+args[1]+")";
             default:throw new NotSupportedException("SQL Server の演算を復元できません。 "+expression.Operator);
         }

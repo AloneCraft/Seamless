@@ -11950,8 +11950,7 @@
             }
           }
         }
-      ],
-      "refused": "ROUTINE_SQL_SERVER_RESTORE C# に変換できない処理があるため、取り込みません。理由: 6 行目: MERGE は、まだ変換できません。 含まれる処理: 行の変更。"
+      ]
     },
     {
       "name": "MergeTwice",
@@ -12016,8 +12015,7 @@
             }
           }
         }
-      ],
-      "refused": "ROUTINE_SQL_SERVER_RESTORE C# に変換できない処理があるため、取り込みません。理由: 5 行目: MERGE は、まだ変換できません。 含まれる処理: 行の変更。"
+      ]
     },
     {
       "name": "MergeSwap",
@@ -12042,8 +12040,7 @@
             }
           }
         }
-      ],
-      "refused": "ROUTINE_SQL_SERVER_RESTORE C# に変換できない処理があるため、取り込みません。理由: 4 行目: MERGE は、まだ変換できません。 含まれる処理: 行の変更。"
+      ]
     },
     {
       "name": "MergeNarrowed",
@@ -12083,8 +12080,7 @@
             }
           }
         }
-      ],
-      "refused": "ROUTINE_SQL_SERVER_RESTORE C# に変換できない処理があるため、取り込みません。理由: 5 行目: MERGE は、まだ変換できません。 含まれる処理: 行の変更。"
+      ]
     },
     {
       "name": "MergeMovesKeys",
@@ -12124,8 +12120,7 @@
             }
           }
         }
-      ],
-      "refused": "ROUTINE_SQL_SERVER_RESTORE C# に変換できない処理があるため、取り込みません。理由: 5 行目: MERGE は、まだ変換できません。 含まれる処理: 行の変更。"
+      ]
     },
     {
       "name": "MergeBreaks",
@@ -12361,8 +12356,7 @@
             }
           }
         }
-      ],
-      "refused": "ROUTINE_SQL_SERVER_RESTORE C# に変換できない処理があるため、取り込みません。理由: 5 行目: MERGE は、まだ変換できません。 含まれる処理: 行の変更。"
+      ]
     },
     {
       "name": "MergeNulls",
@@ -12403,8 +12397,7 @@
             }
           }
         }
-      ],
-      "refused": "ROUTINE_SQL_SERVER_RESTORE C# に変換できない処理があるため、取り込みません。理由: 5 行目: MERGE は、まだ変換できません。 含まれる処理: 行の変更。"
+      ]
     },
     {
       "name": "MergeGrouped",
@@ -12445,8 +12438,7 @@
             }
           }
         }
-      ],
-      "refused": "ROUTINE_SQL_SERVER_RESTORE C# に変換できない処理があるため、取り込みません。理由: 5 行目: MERGE は、まだ変換できません。 含まれる処理: 行の変更。"
+      ]
     },
     {
       "name": "MergeSameTable",
@@ -12487,8 +12479,7 @@
             }
           }
         }
-      ],
-      "refused": "ROUTINE_SQL_SERVER_RESTORE C# に変換できない処理があるため、取り込みません。理由: 5 行目: MERGE は、まだ変換できません。 含まれる処理: 行の変更。"
+      ]
     },
     {
       "name": "MergeLeftOver",
@@ -12601,8 +12592,7 @@
             }
           }
         }
-      ],
-      "refused": "ROUTINE_SQL_SERVER_RESTORE C# に変換できない処理があるため、取り込みません。理由: 5 行目: MERGE は、まだ変換できません。 含まれる処理: 行の変更。"
+      ]
     },
     {
       "name": "MergeNothing",
@@ -12642,8 +12632,174 @@
             }
           }
         }
+      ]
+    },
+    {
+      "name": "MergeTable",
+      "group": "照合して書く",
+      "kind": "procedure",
+      "note": "表をそのまま相手にする。条件と値の中の副問い合わせが、両方の行を見る。",
+      "calls": [
+        {
+          "arguments": {
+            "city": "大阪"
+          },
+          "answer": {
+            "results": [
+              {
+                "columns": [
+                  {
+                    "name": "Changed",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": true
+                  }
+                ],
+                "ordered": false,
+                "rows": [
+                  ["5"]
+                ]
+              }
+            ],
+            "returned": "0",
+            "openTransactions": "0",
+            "tables": {
+              "Work": [
+                ["1","東京","110.5","5"],
+                ["3","least","0.01","0"],
+                ["103","大阪3",null,"2"],
+                ["106","大阪6",null,"2"]
+              ],
+              "Journal": [
+                ["1","1","first"]
+              ]
+            }
+          }
+        },
+        {
+          "arguments": {
+            "city": null
+          },
+          "answer": {
+            "results": [
+              {
+                "columns": [
+                  {
+                    "name": "Changed",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": true
+                  }
+                ],
+                "ordered": false,
+                "rows": [
+                  ["2"]
+                ]
+              }
+            ],
+            "returned": "0",
+            "openTransactions": "0",
+            "tables": {
+              "Work": [
+                ["1","東京","110.5","5"],
+                ["2","two",null,"3"],
+                ["3","least","0.01","0"]
+              ],
+              "Journal": [
+                ["1","1","first"]
+              ]
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "MergeTemp",
+      "group": "照合して書く",
+      "kind": "procedure",
+      "note": "WITH の名前と一時表を結んだ行を相手にする。",
+      "calls": [
+        {
+          "answer": {
+            "results": [
+              {
+                "columns": [
+                  {
+                    "name": "Changed",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": true
+                  }
+                ],
+                "ordered": false,
+                "rows": [
+                  ["3"]
+                ]
+              }
+            ],
+            "returned": "0",
+            "openTransactions": "0",
+            "tables": {
+              "Work": [
+                ["1","one","10.5","17"],
+                ["2","two",null,"25"],
+                ["3","three","0.01","0"],
+                ["9","new",null,"91"]
+              ],
+              "Journal": [
+                ["1","1","first"]
+              ]
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "MergeOutput",
+      "group": "照合して書く",
+      "kind": "procedure",
+      "note": "書いた行を返す形は断る。",
+      "calls": [
+        {
+          "answer": {
+            "results": [
+              {
+                "columns": [
+                  {
+                    "name": "Done",
+                    "type": "string",
+                    "sqlServer": "nvarchar(10)",
+                    "nullable": false
+                  },
+                  {
+                    "name": "Id",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": false
+                  }
+                ],
+                "ordered": false,
+                "rows": [
+                  ["UPDATE","1"]
+                ]
+              }
+            ],
+            "returned": "0",
+            "openTransactions": "0",
+            "tables": {
+              "Work": [
+                ["1","one","10.5","50"],
+                ["2","two",null,"3"],
+                ["3","three","0.01","0"]
+              ],
+              "Journal": [
+                ["1","1","first"]
+              ]
+            }
+          }
+        }
       ],
-      "refused": "ROUTINE_SQL_SERVER_RESTORE C# に変換できない処理があるため、取り込みません。理由: 5 行目: MERGE は、まだ変換できません。 含まれる処理: 行の変更。"
+      "refused": "ROUTINE_SQL_SERVER_RESTORE C# に変換できない処理があるため、取り込みません。理由: 6 行目: OUTPUT の付いた書き込みは、まだ変換できません。 含まれる処理: 行の変更。"
     },
     {
       "name": "CursorWritesOther",
