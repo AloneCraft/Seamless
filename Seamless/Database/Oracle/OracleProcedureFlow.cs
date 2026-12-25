@@ -10,7 +10,8 @@ namespace Seamless.Database.Oracle;
 /// SQL Server は、取引の外の文を1つずつ確定する。Oracle は、手続きの外までエラーが出ると、その呼び出しが書いた行をすべて取り消す。
 /// 手続きの中で受け止めたエラーなら、失敗した文だけが取り消され、前の書き込みは SQL Server と同じく残る。
 /// </summary>
-internal sealed class OracleProcedureFlow(NativeExpressionTypes types,OracleTextStates states){
+/// <param name="triggered">書き込むとトリガーが動く表。</param>
+internal sealed class OracleProcedureFlow(NativeExpressionTypes types,OracleTextStates states,IReadOnlySet<(string Schema,string Table)> triggered){
     // 中のエラーを受け取る TRY。TRY の外では null。
     private Guard? guard;
     // 繰り返しの1周が終わった所の状態。繰り返しの外では null。
@@ -134,6 +135,13 @@ internal sealed class OracleProcedureFlow(NativeExpressionTypes types,OracleText
                 if(!this.IsSafe(assignment.Rows)||assignment.Targets.Where((target,index)=>!this.Fits(types.Get(assignment.Rows.Items[index]),types.Variables[target])).Any()){this.Fail(state);}
                 return true;
             case NativeProcedureInsertRows or NativeProcedureUpdate or NativeProcedureDelete:
+                // SQL Server は、トリガーが失敗すると取引の全体を取り消す。CATCH が続けると、呼んだ側は、前の書き込みが残っていることに気付けない。
+                if(this.guard is{Rollback:Rollback.None}&&triggered.Contains(statement switch{
+                    NativeProcedureInsertRows insert=>(insert.Schema,insert.Table),
+                    NativeProcedureUpdate update=>(update.Schema,update.Table),
+                    NativeProcedureDelete delete=>(delete.Schema,delete.Table),
+                    _=>throw new InvalidOperationException(statement.GetType().Name)
+                })){throw new NotSupportedException("トリガーのある表へ TRY の中で書き込み、CATCH の最初で取り消さない手続きは、Oracle の形で書けません。");}
                 this.Fail(state);
                 state=state.Depth==0?state with{Kept=true}:state with{Pending=true};
                 return true;
