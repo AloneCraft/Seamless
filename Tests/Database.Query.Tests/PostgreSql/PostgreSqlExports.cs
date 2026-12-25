@@ -386,6 +386,29 @@ public sealed class PostgreSqlExports(ITestOutputHelper output){
     }
 
     // ---- ビュー、関数、手続き ----
+    // MySQL の照合順序は、形の違う引用符と後ろの空白を区別する。C# と PostgreSQL の答えと並びを比べる。
+    [PostgreSqlFact]public async Task QuotesOfMySqlCollationsAreKeptApart(){
+        foreach(var collation in new[]{"Latin1_General_100_CI_AI_NOPAD","Latin1_General_100_CI_AS_NOPAD","Latin1_General_100_CS_AS_KS_WS_NOPAD"}){
+            string[] values=["“","”","″","'","’","‘b","'b","a","a ","A","á","","“a","\"a","＇","ａ"];
+            var text=Text("nvarchar",10,false) with{Collation=collation};
+            var items=new TableCatalog("Items",[Id(),new(1,"Code",text,false)],new("PK_Items",[new("Id",false)]),checkConstraints:[new("CK_Items_Code","([Code]<>N'\"')",false)]);
+            var catalog=new DatabaseCatalog("Exported",[new("dbo",[items],[
+                new("Pairs",[new(0,"A",integer,false),new(1,"B",integer,false)],null,"CREATE VIEW dbo.Pairs AS SELECT a.Id AS A,b.Id AS B FROM dbo.Items AS a INNER JOIN dbo.Items AS b ON a.Code=b.Code;"),
+                new("Before",[new(0,"A",integer,false),new(1,"B",integer,false)],null,"CREATE VIEW dbo.Before AS SELECT a.Id AS A,b.Id AS B FROM dbo.Items AS a INNER JOIN dbo.Items AS b ON a.Id<>b.Id WHERE a.Code<b.Code;")])],collation);
+            using var source=Publish(catalog,tables=>new Rows(tables,new Dictionary<string,object?[][]>{["Items"]=[..values.Select((value,index)=>new object?[]{index+1,value})]}));
+            Assert.Empty(source.Generated.Compatibility);
+            Assert.Empty(Refusals(source));
+            var order=Seamless.Database.SqlServer.Functions.SqlCollation.Get(collation);
+            string Expected(Func<int,bool> matches)=>string.Concat(Enumerable.Range(0,values.Length).SelectMany(a=>Enumerable.Range(0,values.Length).Where(b=>matches(order.Compare(values[a],values[b]))).Select(b=>$"{a+1}\t{b+1}\n")));
+            await Both(source,async target=>{
+                Assert.Equal(Expected(static result=>result==0),await target.Run("COPY (SELECT * FROM dbo.\"Pairs\" ORDER BY 1,2) TO STDOUT;"));
+                Assert.Equal(Expected(static result=>result<0),await target.Run("COPY (SELECT * FROM dbo.\"Before\" ORDER BY 1,2) TO STDOUT;"));
+                Assert.Equal("",await State(target,"INSERT INTO dbo.\"Items\" VALUES(100,'„');"));
+                Assert.Equal("23514",await State(target,"INSERT INTO dbo.\"Items\" VALUES(101,'\"');"));
+            });
+        }
+    }
+
     [PostgreSqlFact]public async Task ViewsAndRoutinesAreWrittenInAWorkingOrder(){
         var amount=Kind("money",true,8,19,4);
         var items=new TableCatalog("Items",[Id(),new(1,"Code",Text("nvarchar",10,false),false),new(2,"Price",amount,false)],new("PK_Items",[new("Id",false)]));

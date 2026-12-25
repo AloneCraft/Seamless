@@ -316,6 +316,7 @@ public sealed partial class NativeDatabaseCompiler{
         // ---- 文字の比較 ----
         /// <summary>文字の比べ方。Name は DB の既定なら null、列ごとの決まりなら照合順序の名前、文字コードの順なら空。</summary>
         private sealed record TextRule(string? Name);
+        private static bool IsTextRules(INamedTypeSymbol type)=>type.Name==TextRuleSource.Name||type.ContainingType?.Name==TextRuleSource.Name;
         private (string Operation,ExpressionSyntax Left,ExpressionSyntax Right,TextRule Rule,bool IgnoresTrailingSpaces)? TextCompare(BinaryExpressionSyntax comparison){
             var operation=Comparison(comparison)!;
             var (call,zero)=(this.Plain(comparison.Left),comparison.Right);
@@ -323,14 +324,15 @@ public sealed partial class NativeDatabaseCompiler{
                 (call,zero)=(this.Plain(comparison.Right),comparison.Left);
                 operation=operation switch{"<"=>">","<="=>">=",">"=>"<",">="=>"<=",_=>operation};
             }
-            if(call is not InvocationExpressionSyntax{ArgumentList.Arguments:var arguments} invocation||this.Symbol(invocation) is not IMethodSymbol{IsStatic:true,ContainingType.SpecialType:SpecialType.System_String,Name:"Compare" or "CompareOrdinal"} method
-                ){return null;}
+            if(call is not InvocationExpressionSyntax{ArgumentList.Arguments:var arguments} invocation||this.Symbol(invocation) is not IMethodSymbol{IsStatic:true,Name:"Compare" or "CompareOrdinal"} method
+                ||method.ContainingType.SpecialType!=SpecialType.System_String&&!IsTextRules(method.ContainingType)){return null;}
             if(this.ConstantOf(zero) is not 0){throw Unwritable("文字の比較の結果は、0 と比べてください。",comparison);}
             TextRule rule;
             if(method.Name=="CompareOrdinal"&&arguments.Count==2){rule=new("");}
+            else if(IsTextRules(method.ContainingType)){rule=new(method.ContainingType.Name==TextRuleSource.Name?null:method.ContainingType.Name);}
             else if(method.Name=="Compare"&&arguments is [_,_,{Expression:MemberAccessExpressionSyntax{Name.Identifier.ValueText:"Culture"} culture},{Expression:MemberAccessExpressionSyntax{Name.Identifier.ValueText:"Options"} options}]
                 &&this.Symbol(culture.Expression) is INamedTypeSymbol{IsStatic:true} rules&&SymbolEqualityComparer.Default.Equals(rules,this.Symbol(options.Expression))
-                &&(rules.Name==TextRuleSource.Name||rules.ContainingType?.Name==TextRuleSource.Name)){
+                &&IsTextRules(rules)){
                 rule=new(rules.Name==TextRuleSource.Name?null:rules.Name);
             }else{throw Unwritable("文字の比較には、DB の比べ方(TextRules.Culture と TextRules.Options)を渡してください。渡さないと、実行する PC の設定で結果が変わります。",invocation);}
             var (left,trimmedLeft)=Trimmed(arguments[0].Expression);
@@ -539,7 +541,7 @@ public sealed partial class NativeDatabaseCompiler{
             }
             // 大文字と小文字の対応は言語で決まるので、DB の比べ方の言語を渡した形だけを読む。
             if(name is "ToUpper" or "ToLower"&&arguments is [{Expression:MemberAccessExpressionSyntax{Name.Identifier.ValueText:"Culture"} language}]
-                &&this.Symbol(language.Expression) is INamedTypeSymbol{IsStatic:true} rules&&(rules.Name==TextRuleSource.Name||rules.ContainingType?.Name==TextRuleSource.Name)){
+                &&this.Symbol(language.Expression) is INamedTypeSymbol{IsStatic:true} rules&&IsTextRules(rules)){
                 return Call(name[2..].ToUpperInvariant(),value);
             }
             return null;
