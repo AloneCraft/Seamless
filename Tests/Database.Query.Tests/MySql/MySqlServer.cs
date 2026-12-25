@@ -193,6 +193,9 @@ internal sealed partial class MySqlServer(string? existing=null):IAsyncDisposabl
         var returned=values.Remove("@@return",out var status)?status:"0";
         return new([..results],Outputs:values.Count==0?null:values,Returned:returned);
     }
+    /// <summary>書き出した定義の引数の名前で、省いた引数の既定値も入れた、呼び出しの引数。もう一度取り込んだ後は、この名前になる。</summary>
+    internal Dictionary<string,string?>? Written(string routine,Dictionary<string,string?>? arguments)=>this.parameters.GetValueOrDefault(routine) is not{Length:>0} names?null:names.Where(static name=>name!="@@return").ToDictionary(static name=>name,
+        name=>(arguments??[]).Where(argument=>name.Equals("p_"+argument.Key,StringComparison.OrdinalIgnoreCase)).Select(static argument=>argument.Value).DefaultIfEmpty(this.defaults.GetValueOrDefault((routine,name))).First());
     private static string Neutral(string type)=>type switch{
         "tinyint unsigned"=>"byte","smallint"=>"short","int"=>"int","bigint"=>"long","bit(1)"=>"bool","float"=>"float","double"=>"double","date"=>"date","binary(16)"=>"guid",
         _ when type.StartsWith("decimal",StringComparison.Ordinal)=>"decimal",

@@ -9,13 +9,15 @@ internal sealed partial class MySqlReader{
     private const string support="SEAMLESS__";
     // 絵文字などを2文字と数える LIKE。取り込んだ列の照合順序は、どれも1文字と数える。
     private static string? Halves(string collation)=>collation switch{"utf8mb4_0900_as_ci"=>"Latin1_General_100_CI_AS","utf8mb4_0900_bin"=>binary,_=>null};
-    private static bool IsSupport(MySqlExpression expression,string name)=>expression is MySqlCall call&&call.Name==support+name;
+    // 引数が1つの、中身も同じ補助の関数。違えば、普通の関数として読んで断る。
+    private bool IsSupport(MySqlExpression expression,string name)=>expression is MySqlCall{Arguments.Length:1} call&&call.Name==support+name&&context.Support(name.ToLowerInvariant());
     private MySqlValue Support(MySqlCall call){
         var name=call.Name[support.Length..].ToLowerInvariant();
         if(call.Schema is not null&&!call.Schema.Equals(context.Database,StringComparison.OrdinalIgnoreCase)){throw Refuse($"別の DB の関数 {call.Schema}.{call.Name} を呼び出します。");}
         // 名前が同じでも、中身が違えば、意味は分からない。
         if(!context.Support(name)){throw Refuse($"補助の関数 {MySqlSupport.Prefix+name} が無いか、中身が Seamless の書いた物と違うため、意味が分かりません。書き出し直した DB から取り込んでください。");}
         var given=call.Arguments;
+        if(given.Length!=MySqlSupport.ParameterCount(name)){throw Refuse($"補助の関数 {MySqlSupport.Prefix+name} の、引数の数が違います。");}
         if(name=="decimal_38_6"&&this.Average(given[0]) is{} average){return average;}
         if(name.StartsWith("like_",StringComparison.Ordinal)){return this.SupportLike(given[0],given[1],"utf8mb4"+name["like".Length..],IsOne(given[2]),IsOne(given[3]));}
         if(name.StartsWith("decimal_",StringComparison.Ordinal)){
@@ -46,7 +48,7 @@ internal sealed partial class MySqlReader{
             case "bit":return this.Number(given[0]) is{OnlyShown:false,Kind:MySqlKind.Integer or MySqlKind.Decimal or MySqlKind.Double or MySqlKind.Null} flag?new($"CAST({flag.Sql} AS bit)",MySqlKind.Integer,"bit"){Precision=1,Unsigned=true}:throw Refuse("この値を bit に変える形は、まだ変換できません。");
             case "real":return this.Number(given[0]) is{OnlyShown:false,IsNumber:true} single?new($"CAST({single.Sql} AS real)",MySqlKind.Double,"real"):throw Refuse("この値を real に変える形は、まだ変換できません。");
             case "money" or "smallmoney":{
-                var cash=this.Number(IsSupport(given[0],"TEXT_TO_DECIMAL")?((MySqlCall)given[0]).Arguments[0]:given[0]);
+                var cash=this.Number(this.IsSupport(given[0],"TEXT_TO_DECIMAL")?((MySqlCall)given[0]).Arguments[0]:given[0]);
                 if(cash.OnlyShown){throw Rounded();}
                 // 範囲は decimal より狭い。
                 return new($"CAST(CAST({cash.Sql} AS {name}) AS decimal({(name=="money"?"19":"10")},4))",MySqlKind.Decimal,"decimal"){Precision=name=="money"?19:10,Scale=4};
@@ -98,7 +100,7 @@ internal sealed partial class MySqlReader{
     }
     /// <summary>範囲を出るとエラーになる、数の型への変換。</summary>
     private MySqlValue Converted(MySqlExpression expression,MySqlValue type,string reading){
-        if(IsSupport(expression,reading)&&context.Support(reading.ToLowerInvariant())){
+        if(this.IsSupport(expression,reading)){
             return this.AsText(this.Translate(((MySqlCall)expression).Arguments[0])) is{Kind:MySqlKind.Text} text?type with{Sql=$"CAST({text.Sql} AS {type.TypeText})"}:type with{Sql=$"CAST(NULL AS {type.TypeText})"};
         }
         var value=this.Number(expression);
@@ -143,6 +145,8 @@ internal sealed partial class MySqlReader{
         if(left is null||right is null||up-down!=digits){return null;}
         if(left.OnlyShown||right.OnlyShown){throw Rounded();}
         if(!left.IsExact||!right.IsExact||left.Scale>up||right.Scale>down){return null;}
+        // 行の数は、SQL Server では int。bigint にして割ると、もう一度書き出すときに桁が合わない。
+        if(second is MySqlCall{Name:"COUNT"}&&right.Sql.StartsWith("CAST(COUNT(",StringComparison.Ordinal)&&right.Sql.EndsWith(") AS bigint)",StringComparison.Ordinal)){right=right with{Sql=right.Sql["CAST(".Length..^" AS bigint)".Length],SqlType="int",Precision=10};}
         // 書かれた数の桁は、SQL Server では書いた文字の数になる。
         var wide=right.Literal is{Text:var written}?written.Length:right.Precision;
         var scale=Math.Max(6,left.Scale+wide+1);
@@ -189,13 +193,13 @@ internal sealed partial class MySqlReader{
         if(choice is not{Input:null,Branches:[(MySqlCall{Name:"REGEXP_LIKE",Arguments:[var text,MySqlLiteral{Text:MySqlSupport.Joining},MySqlLiteral{Text:"c"}]},MySqlCall{Arguments:[var value,MySqlLiteral pattern,_,_]} helper)],Else:MySqlLike{Not:false,Escape:MySqlLiteral{Text:"|"}} native}
             ||!helper.Name.StartsWith(support+"LIKE_",StringComparison.Ordinal)){return null;}
         var other=native.Operand is MySqlCollate{Operand:var inner}?inner:native.Operand;
-        if(IsSupport(other,"UTF16_UNITS")){other=((MySqlCall)other).Arguments[0];}
+        if(this.IsSupport(other,"UTF16_UNITS")){other=((MySqlCall)other).Arguments[0];}
         return native.Pattern is MySqlLiteral{Text:var same}&&same==pattern.Text&&this.Translate(text).Sql==this.Translate(value).Sql&&this.Translate(other).Sql==this.Translate(value).Sql?this.Translate(helper):null;
     }
     /// <summary>絵文字などを2文字に分けてから比べる LIKE。</summary>
     private MySqlValue? Split(MySqlLike like){
         if(like is not{Escape:MySqlLiteral{Text:"|"},Operand:MySqlCollate{Operand:MySqlCall{Name:support+"UTF16_UNITS",Arguments:[var text]},Collation:var collation}}||!context.Support("utf16_units")){return null;}
-        var pattern=IsSupport(like.Pattern,"UTF16_UNITS")?((MySqlCall)like.Pattern).Arguments[0]:like.Pattern;
+        var pattern=this.IsSupport(like.Pattern,"UTF16_UNITS")?((MySqlCall)like.Pattern).Arguments[0]:like.Pattern;
         if(pattern is not MySqlLiteral{Kind:MySqlLiteralKind.Text,Text:var written}||written.Contains('[',StringComparison.Ordinal)){return null;}
         var result=this.SupportLike(text,pattern,collation,halves:true,splits:false);
         return like.Not?Negated(result):result;
@@ -218,11 +222,14 @@ internal sealed partial class MySqlReader{
         return value.Kind==MySqlKind.Null?Truth("1=NULL"):Truth($"{(value.Label==name?value.Sql:value.Sql+" COLLATE "+name)} LIKE {sql}");
     }
 
+    // 再帰の WITH の、長さの決まっていない文字の列。型を決めるためだけに、longtext を返す関数と並べてある。
+    private MySqlValue? Fixed(MySqlCall call)=>call is{Name:"IF",Arguments:[MySqlLiteral{Kind:MySqlLiteralKind.True},var text,MySqlCall{Name:"JSON_UNQUOTE",Arguments:[MySqlCall{Name:"JSON_ARRAY",Arguments:[]}]}]}?this.Translate(text):null;
+
     // ---- UTF-16 のバイト列 ----
     // 文字の符号の順に比べるときと、文字の数を UTF-16 で数えるときは、UTF-16 に直した形で書いてある。
     private MySqlValue? Utf16(MySqlExpression expression){
         switch(expression){
-            case MySqlCast{Type:{Name:"char",CharacterSet:"binary",Length:null},Operand:MySqlCall{Name:"CONVERT_USING",Unit:"utf16",Arguments:[var text]}}:
+            case MySqlCast{Type:{Name:"char",CharacterSet:"binary",Length:null} or{Name:"binary",Length:null},Operand:MySqlCall{Name:"CONVERT_USING",Unit:"utf16",Arguments:[var text]}}:
                 return this.AsText(this.Translate(text)) is{Kind:MySqlKind.Text} words?Collated(words with{Collation="utf8mb4_0900_bin",Weakness=0},"Ordinal"):null;
             case MySqlCall{Name:"CONVERT_USING",Unit:"utf8mb4",Arguments:[MySqlCall{Name:"CONVERT_USING",Unit:"utf16",Arguments:[MySqlCall{Name:"MIN" or "MAX",Arguments:[MySqlCast{Type.CharacterSet:"binary"} bytes]} extreme]}]}:
                 return this.Utf16(bytes) is null?null:this.Translate(extreme) with{Collation="utf8mb4_0900_ai_ci",Weakness=2};

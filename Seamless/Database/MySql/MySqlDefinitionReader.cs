@@ -113,6 +113,7 @@ internal sealed class MySqlDefinitionReader(string database,string collation,int
             var all=parameters[(row.Name,row.Kind)].OrderBy(static parameter=>parameter.Position).ToArray();
             var signature=new MySqlSignature(row.Name,isFunction,[..all.Where(static parameter=>parameter.Position>0).Select(static parameter=>new MySqlParameter(parameter.Name,parameter.Mode!,parameter.ColumnType))],
                 all.Where(static parameter=>parameter.Position==0).Select(static parameter=>(MySqlColumnType?)parameter.ColumnType).FirstOrDefault());
+            if(!isFunction&&signature.Parameters is [..var given,{Name:"@@return",Mode:"OUT",Type.Name:"int"}]){signature=signature with{Parameters=given,ReturnsStatus=true};}
             var calls=new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             // 手続きは、自分を呼べる。
             if(!isFunction){this.doneRoutines[row.Name]=(signature,null,calls);}

@@ -18,6 +18,16 @@ internal static partial class MySqlSupport{
     private const string whole="decimal(65,0)";
     private const string text="longtext CHARACTER SET utf8mb4";
     private static string Integer(int value)=>value.ToString(CultureInfo.InvariantCulture);
+    /// <summary>補助の関数の、引数の数。</summary>
+    internal static int ParameterCount(string name){
+        var (depth,count)=(0,1);
+        foreach(var character in Definition(name)!.SkipWhile(static character=>character!='(')){
+            if(character=='('){depth++;}
+            else if(character==')'&&--depth==0){return count;}
+            else if(character==','&&depth==1){count++;}
+        }
+        throw new InvalidOperationException(name);
+    }
     /// <summary>名前から、関数の定義を作る。名前の後ろに桁や単位が付く物もある。</summary>
     internal static string? Definition(string name){
         // 戻り値の型に入らない値は、strict の設定で作った関数ではエラーになる。
