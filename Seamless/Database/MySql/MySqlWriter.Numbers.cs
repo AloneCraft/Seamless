@@ -20,7 +20,7 @@ internal sealed partial class MySqlWriter{
     private bool readsIdentity;
     // ここまでに、必ず番号が変わっているか。変わっていなければ、@@IDENTITY は手続きの前の番号になる。
     private bool knowsIdentity;
-    // @@IDENTITY を変えることのある、呼び出した先があるか。
+    // @@IDENTITY を変えることのある、呼び出した先かトリガーがあるか。
     private bool sharesIdentity;
     // 最後に付けた番号が分からなくなる理由。
     private string? lostIdentity;
@@ -40,6 +40,7 @@ internal sealed partial class MySqlWriter{
                 case NativeProcedureNumberedWorkTable table:this.numbered.Add(table.Table.Name,table);break;
                 case NativeProcedureExplicitNumbers{Schema:""} numbers:this.switched.Add(numbers.Table);break;
                 case NativeProcedureCall:this.sharesIdentity=true;break;
+                case NativeProcedureInsertRows or NativeProcedureUpdate or NativeProcedureDelete when this.Fires(statement):this.sharesIdentity=true;break;
                 case NativeProcedureMerge merge when merge.Rules.Any(static rule=>rule.Action=="Insert"):this.lostIdentity="MERGE で足した行の番号は読めません。 "+merge.Table;break;
             }
         }
@@ -63,7 +64,7 @@ internal sealed partial class MySqlWriter{
     private string ReadIdentity(bool global){
         if(this.procedure.Length==0){throw new NotSupportedException("最後に付けた番号は、手続きの中だけで読めます。");}
         if(global&&(this.sharesIdentity||!this.knowsIdentity)){
-            throw new NotSupportedException("@@IDENTITY が、この手続きの前か、呼び出した先で付けた番号になることがあるため、MySQL の形で書けません。SCOPE_IDENTITY() を使ってください。");
+            throw new NotSupportedException("@@IDENTITY が、この手続きの前か、呼び出した先かトリガーで付けた番号になることがあるため、MySQL の形で書けません。SCOPE_IDENTITY() を使ってください。");
         }
         this.readsIdentity=true;
         return identity;
