@@ -478,10 +478,10 @@ public sealed class PostgreSqlExports(ITestOutputHelper output){
         failures.Clear();
         _=new PostgreSqlSchemaScript(new("Names",[new("seamless",[]),new("pg_mine",[]),new("dbo",[])],order),[],failures);
         Assert.Equal(2,failures.Count);
-
-        static DatabaseCatalog Bound(DatabaseCatalog catalog)=>catalog with{Schemas=[..catalog.Schemas.Select(static schema=>schema with{Tables=[..schema.Tables.Select(static table=>table with{
-            Columns=[..table.Columns.Select(static column=>column with{ComputedExpression=column.ComputedDefinition is{} text?SqlServerConstraintExpression.Parse(text,check:false):null})]})]})]};
     }
+    // 計算列の式を、公開した C# から読んだ形にする。
+    private static DatabaseCatalog Bound(DatabaseCatalog catalog)=>catalog with{Schemas=[..catalog.Schemas.Select(static schema=>schema with{Tables=[..schema.Tables.Select(static table=>table with{
+        Columns=[..table.Columns.Select(static column=>column with{ComputedExpression=column.ComputedDefinition is{} text?SqlServerConstraintExpression.ParseComputed(text):null})]})]})]};
     [Fact]public void LongAndRepeatedNamesStayDistinct(){
         var shared=new string('あ',30);
         TableCatalog Table(string name)=>new(name,[Id(),new(1,"V",integer,false)],new("PK_"+shared,[new("Id",false)])){SecondaryIndexes=[new(shared+"1","V"),new(shared+"2","V"),new("B","V")]};
@@ -495,6 +495,34 @@ public sealed class PostgreSqlExports(ITestOutputHelper output){
         Assert.DoesNotContain("B",names);
         Assert.Equal(8,script.Differences.Count(static item=>item.Code=="POSTGRESQL_NAME"));
         output.WriteLine(string.Join("\n",names));
+    }
+    [Fact]public void TriggersWithoutTheSameBehaviourAreRefused(){
+        const string insert="INSERT INTO [dbo].[Log]([Id],[Note]) SELECT inserted.[Id],inserted.[Code] FROM inserted; ";
+        (string Reason,string Body)[] cases=[
+            ("",insert),
+            ("一意の列",$"UPDATE [dbo].[Log] SET [Id]=[dbo].[Log].[Id]+1 WHERE [dbo].[Log].[Id] IN (SELECT inserted.[Id] FROM inserted); "),
+            ("どの行の値になるか","UPDATE [dbo].[Log] SET [Note]=inserted.[Code] FROM inserted WHERE inserted.[Amount]=[dbo].[Log].[Id]; "),
+            ("書き込めない列",insert.Replace("[Id],[Note]) SELECT inserted.[Id]","[Twice],[Note]) SELECT inserted.[Id]",StringComparison.Ordinal)),
+            ("を、書き出しません",insert.Replace("[Log]","[Elsewhere]",StringComparison.Ordinal)),
+            ("計算列が更新されたか","IF UPDATE([Twice]) BEGIN "+insert+"END; "),
+            ("同じ型の数",insert.TrimEnd(' ',';')+" WHERE inserted.[Code] IN (SELECT deleted.[Code] FROM deleted); "),
+            ("N の付いていない",insert.Replace("inserted.[Code]","'日'",StringComparison.Ordinal))];
+        ColumnCatalog twice=new(3,"Twice",integer with{IsNullable=true},false,ComputedDefinition:"([Id]*[Id])");
+        var tables=cases.Select((item,index)=>{
+            var sql=$"CREATE TRIGGER [dbo].[T{index}] ON [dbo].[Source{index}] AFTER UPDATE AS BEGIN {item.Body}END";
+            return new TableCatalog("Source"+index,[Id(),new(1,"Code",Text("nvarchar",10),false),new(2,"Amount",integer,false),twice],new("PK_Source"+index,[new("Id",false)])){
+                Triggers=[new("T"+index,sql,false,false){Program=Seamless.Database.SqlServer.SqlServerTriggerProgram.Parse("dbo","Source"+index,"T"+index,false,sql)??throw new InvalidDataException(item.Reason)}]};
+        }).ToArray();
+        var log=new TableCatalog("Log",[Id(),new(1,"Note",Text("nvarchar",10),false),new(2,"Extra",integer with{IsNullable=true},false),twice],new("PK_Log",[new("Id",false)]));
+        var off=new TableCatalog("Off",[Id()],new("PK_Off",[new("Id",false)])){Triggers=[new("TOff","CREATE TRIGGER [dbo].[TOff] ON [dbo].[Off] AFTER UPDATE AS SELECT 1",false,true)]};
+        var catalog=Catalog([..tables,log,off]);
+        var failures=new List<ExportFailure>();
+        var script=new PostgreSqlSchemaScript(Bound(catalog),[],failures);
+        foreach(var failure in failures){output.WriteLine(failure.ToString());}
+        for(var index=1;index<cases.Length;index++){Assert.Contains(cases[index].Reason,Assert.Single(failures,failure=>failure.Object=="dbo.Source"+index).Reason,StringComparison.Ordinal);}
+        Assert.Equal(cases.Length-1,failures.Count);
+        Assert.Equal(["dbo.Source0","dbo.Source0"],script.AfterRows(true).Where(static item=>item.Sql.Contains("TRIGGER",StringComparison.Ordinal)||item.Sql.Contains("FUNCTION",StringComparison.Ordinal)).Select(static item=>item.Name));
+        Assert.Contains(script.Differences,static item=>item is{Name:"Off",Code:"POSTGRESQL_DISABLED_TRIGGER"});
     }
     [Fact]public void ValuesWithoutTheSameValueAreRefused(){
         (object Value,string Type,string? Reason,string Text)[] cases=[

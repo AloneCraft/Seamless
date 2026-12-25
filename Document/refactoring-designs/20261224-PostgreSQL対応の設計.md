@@ -360,11 +360,24 @@ ExternalTransferService(Server)
 - 計算列は `STORED`。今の時刻、日付を文字にする式のように、答えの変わりうる式は PostgreSQL が断るので、表ごと断る。
 - SQL ファイルは `psql -f` で流す。空の DB、版18以上、UTF8 を初めに確かめ、`BEGIN` から `COMMIT` まで1つの取引で行う。1つでも失敗したら何も残らない。
 
-**表ごと断る形**: xml、hierarchyid、geography、geometry、sql_variant、rowversion、datetimeoffset の列。暗号化した列。時制の表。止めると消えるメモリ上の表。動いているトリガー。整数でない番号の列。長さの変わるバイト列の主キーと一意。重なる行を黙って捨てる索引。書けない式の CHECK、既定値、計算列。名前が `pg_` で始まるスキーマ、`information_schema`、`seamless`。
+**表ごと断る形**: xml、hierarchyid、geography、geometry、sql_variant、rowversion、datetimeoffset の列。暗号化した列。時制の表。止めると消えるメモリ上の表。書けない形のトリガー（下の節）。整数でない番号の列。長さの変わるバイト列の主キーと一意。重なる行を黙って捨てる索引。書けない式の CHECK、既定値、計算列。名前が `pg_` で始まるスキーマ、`information_schema`、`seamless`。
 
-**行があると断る値**: 日時の7桁目が0でない（下見で件数まで出す）、番号0の文字、対になっていないサロゲート、列の桁や長さに入らない値。文字の2つは、書いている途中で見つけて止める。
+**行があると断る値**: 日時の7桁目が0でない（下見で件数まで出す）、番号0の文字、対になっていないサロゲート、列の桁や長さに入らない値、キーの長さが索引の1件の上限（2704バイト）を超える行。文字の2つは、書いている途中で見つけて止める。
 
-**書き出すが、違いを知らせる所**: 独立した番号は、取り込んだときの位置から続ける。今の時刻の既定値は1つの INSERT の中でも行ごとに少しずつ違う。文字の外部キーは後ろの空白の違いも区別する。バイト列には長さの上限が付かない。長すぎるか重なる索引と制約の名前は短くする。列ごとにまとめる索引、全文検索の索引、DB のトリガー、止めてあるトリガーは作らない。行を返す手続きは関数になる。
+**書き出すが、違いを知らせる所**: 独立した番号は、取り込んだときの位置から続ける。今の時刻の既定値は1つの INSERT の中でも行ごとに少しずつ違う。文字の外部キーは後ろの空白の違いも区別する。バイト列には長さの上限が付かない。長すぎるか重なる索引と制約の名前は短くする。索引の1件に入りきらないおそれのある INCLUDE の列は、索引から外す（値と答えは変わらない）。列ごとにまとめる索引、全文検索の索引、DB のトリガー、止めてあるトリガーは作らない。行を返す手続きは関数になる。
+
+**トリガー**（`PostgreSqlWriter.Triggers.cs`）
+
+- 公開した C# の宣言（`SqlServerTriggerProgram`）から、PL/pgSQL の関数と、文ごとに1回動くトリガーを書く。書いた行は `REFERENCING` の `inserted` と `deleted` で読む。これは操作が1つのトリガーでしか使えないので、操作ごとに分ける。
+- 0行の書き込みでも動く。複数のトリガーは、PostgreSQL では名前の順に動く。元の順と違うときは、`trigger_0001` のような名前にして順を守る。
+- 自分が直接起こしたトリガーだけは動かさない（SQL Server の既定と同じ）。関数に付けた設定 `seamless_trigger.running` を `WHEN` で見る。
+- `UPDATE(列)` は、値が変わったかではなく、文に書かれた列かを答える。`AFTER UPDATE OF 列` のトリガーを直前に動かし、印を渡す。
+- 失敗と、RAISERROR の後の ROLLBACK は、`RAISE EXCEPTION` にする。書き込みは全部取り消される。
+- 必ず取り消す `INSTEAD OF DELETE` は、行ごとの `BEFORE DELETE` にする。
+- 知らせる違い `POSTGRESQL_TRIGGER_ERROR_LOG`: 失敗を記録する手続き（uspLogError など）を呼ぶトリガー。PostgreSQL は、取り消した後に記録の行だけを残せない。
+- 断る形: xml を書き換える文、どの行の値になるかが決まらない UPDATE、一意の列を行ごとに変える UPDATE、番号や計算列への書き込み、書き出さない表を使う文、計算列の `UPDATE()`、ほかの `INSTEAD OF`、SeamlessDB の中でも動かせない形。
+- トリガーのある表へ TRY の中で書き込み、CATCH の最初で取り消さない手続きは断る。SQL Server は取引の全体を取り消し、PostgreSQL は TRY の中だけを取り消すため。
+- 確かめ方: 同じ書き込みを、公開した DB と実物の PostgreSQL 18.7 の両方で順に流し、1つごとに全部の表の中身とエラーの文を比べた（`Tests/Management.Tests/ExternalPostgreSql.cs`）。AdventureWorks の本物のトリガーは、本文がクラウドに無いため、似た形を自作して確かめた。
 
 **確かめたこと**（`PostgreSqlExports.cs` と `Tests/Management.Tests/ExternalPostgreSql.cs`）
 
