@@ -46,6 +46,8 @@ public sealed record CatalogColumn(string Name,string CSharpName,SqlTypeDescript
 public sealed record CatalogRelation(string Schema,string Name,string Access,string RowType,IReadOnlyList<CatalogColumn> Columns,bool IsView=false){
     /// <summary>列の値が式の中の C# の型のままか(派生表・PIVOT の行のタプル)。false なら生成された行の型(int・DateOnly など)から変換して読む。</summary>
     public bool InternalValues{get;init;}
+    /// <summary>手続きの中だけの表(表変数か一時表)か。</summary>
+    internal bool IsWorkTable{get;init;}
     internal bool HasSystemVersioning{get;init;}
     internal bool HasTriggers{get;init;}
     internal (string Column,string KeyType)? IntegralPrimaryKey{get;init;}
