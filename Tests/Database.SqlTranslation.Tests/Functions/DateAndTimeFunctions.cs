@@ -5,6 +5,17 @@ using C=Seamless.Database.SqlServer.Functions.ConversionFunctions;
 using static Database.SqlServer.Functions.Tests.SqlServerOracle;
 namespace Database.SqlServer.Functions.Tests;
 public sealed class DateAndTimeFunctions{
+    /// <summary>ビューと関数が読む時刻は、処理を始めた時刻で止まらない。</summary>
+    [Fact,Trait("Category","Unit")]
+    public void DefaultSessionFollowsTheClock(){
+        var session=SqlSession.Default;
+        var (local,utc)=(F.SysDateTime(session),F.SysUtcDateTime(session));
+        SpinWait.SpinUntil(()=>DateTime.UtcNow>utc.AddMilliseconds(20));
+        Assert.True(F.SysDateTime(session)>local);
+        Assert.True(F.SysUtcDateTime(session)>utc);
+        Assert.Equal(TimeZoneInfo.Local.GetUtcOffset(DateTime.Now),F.SysDateTimeOffset(session).Offset);
+    }
+
     private static DateTime D(string text)=>DateTime.Parse(text,CultureInfo.InvariantCulture,DateTimeStyles.RoundtripKind);
     private static string Dt2(string text)=>$"CAST('{text}' AS datetime2(7))";
     private static string Dt(string text)=>$"CAST('{text}' AS datetime)";

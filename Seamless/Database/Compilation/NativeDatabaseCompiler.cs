@@ -1159,7 +1159,7 @@ public sealed partial class NativeDatabaseCompiler{
                     }
                     var output=stage is NativeSelect select?NativeExpressionMap.SelectGroups(query,select.Columns):query with{Stages=query.Stages.Add(stage)};
                     if(stage is not NativeSelect||HasUniqueRows(output)){return output;}
-                    if(!ReturnsSet(method)){this.repeatedRows.Add(stage);return output;}
+                    if(!ReturnsSet(method)){this.repeatedRows.Add(output.Stages[^1]);return output;}
                     return output with{Stages=output.Stages.Add(this.Distinct(method.TypeArguments[1],invocation))};
                 }finally{if(singletonRow is not null){this.singletonRows.Remove(singletonRow);}}
             }
