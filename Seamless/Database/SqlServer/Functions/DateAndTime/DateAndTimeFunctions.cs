@@ -22,7 +22,10 @@ public static class DateAndTimeFunctions{
     public static DateTime SysUtcDateTime(SqlSession session)=>session.StatementUtcTime;
     /// <summary>SYSDATETIMEOFFSET。datetimeoffset(7)。</summary>
     [SqlFunction("SYSDATETIMEOFFSET")]
-    public static DateTimeOffset SysDateTimeOffset(SqlSession session)=>new(session.StatementTime,session.StatementTime-session.StatementUtcTime);
+    public static DateTimeOffset SysDateTimeOffset(SqlSession session){
+        var (local,utc)=session.Times;
+        return new(local,local-utc);
+    }
     // ---- 部分を取り出す ----
     /// <summary>YEAR。</summary>
     [SqlFunction("YEAR")]

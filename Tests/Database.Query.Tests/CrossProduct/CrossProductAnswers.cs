@@ -382,12 +382,71 @@ public sealed class CrossProductAnswers(ITestOutputHelper output){
             END
             """,false,null,[[]])]);
 
+    /// <summary>手続きと別のスキーマにある表の型。スキーマには表が無く、名前は C# の名前にそのままではできない。</summary>
+    private static readonly string[] otherSchema=["CREATE SCHEMA [in put]","CREATE TYPE [in put].Label FROM nvarchar(6) NOT NULL",
+        """
+        CREATE TYPE [in put].Codes AS TABLE(Code varchar(9) COLLATE Latin1_General_BIN2 NOT NULL,Name sysname NOT NULL,Label [in put].Label NOT NULL,Rate numeric(5,2) NULL,
+            At datetime2 NULL,Clock time(3) NULL,Rough float NULL,Half real NULL,Mark uniqueidentifier NULL,Data varbinary(max) NULL,Price money NULL,Flag bit NOT NULL,PRIMARY KEY(Name,Code),UNIQUE(Label))
+        """];
+    private static readonly CrossSource[] otherSchemaUsers=[
+        new("CountCodes","","procedure","",
+            """
+            CREATE PROCEDURE dbo.CountCodes @codes [in put].Codes READONLY AS
+            BEGIN
+                SET NOCOUNT ON;
+                SELECT Code,Name,Label,Rate,At,Rough,Half,Data,Price,Flag FROM @codes;
+            END
+            """,false,null,[]),
+        new("MakeCodes","","procedure","",
+            """
+            CREATE PROCEDURE dbo.MakeCodes AS
+            BEGIN
+                SET NOCOUNT ON;
+                DECLARE @error int,@codes [in put].Codes,@label [in put].Label=N'七文字を切る形';
+                DECLARE @work TABLE(Label [in put].Label);
+                INSERT @work VALUES(@label);
+                INSERT @codes(Code,Name,Label,Rate,At,Rough,Half,Data,Price,Flag) VALUES('a',N'x',N'一',1.25,'2024-02-29 12:34:56.1234567',1.5,2.5,0x0102,3.25,1);
+                INSERT @codes(Code,Name,Label,Flag) VALUES('A',N'x',N'二',0);
+                BEGIN TRY INSERT @codes(Code,Name,Label,Flag) VALUES('b',N'y',N'二',0); END TRY BEGIN CATCH SET @error=ERROR_NUMBER(); END CATCH
+                SELECT @error AS Error,@label AS Label;
+                BEGIN TRY INSERT @work VALUES(NULL); END TRY BEGIN CATCH SELECT ERROR_NUMBER() AS Missing; END CATCH
+                SELECT Label FROM @work;
+                EXEC dbo.CountCodes @codes;
+            END
+            """,false,null,[[]])];
+
+    /// <summary>手続きと別のスキーマにある表の型を使う手続きも、C# を通して T-SQL へ戻すと、同じ結果になること。</summary>
+    [SqlServerFact,Trait("Category","LiveSqlServer")]
+    public Task TableTypesOfOtherSchemasAreTheSameAfterReturning()=>this.CompareReturned(CrossProductFiles.Tables(),otherSchema,otherSchemaUsers);
+
+    /// <summary>C# の行の型の列・キー・型の名前を書き換えて、書き出す表の型と違う物にすると、手続きを戻す前に断ること。</summary>
+    [SqlServerFact,Trait("Category","LiveSqlServer")]
+    public async Task ChangedTableTypeRowsAreRefused(){
+        var tables=CrossProductFiles.Tables();
+        await using var server=await CrossProductServer.CreateAsync(tables,[..otherSchema,..otherSchemaUsers.Select(static source=>source.Sql)]);
+        var files=(await GenerateAsync(server)).Files.Select(static file=>(Path.GetFileName(file.RelativePath),file.Content)).ToArray();
+        (string Written,string Changed,string Reason)[] changes=[
+            ("\"Rate\",true,\"decimal\",null,5,2,null","\"Rate\",true,\"decimal\",null,5,1,null","列 Rate の型は decimal(5,2) ですが、C# では decimal(5,1) です。"),
+            ("\"Flag\",false,\"bit\"","\"Flag\",true,\"bit\"","列 Flag が NULL を許すかどうかが違います。"),
+            ("\"varchar\",9,null,null,\"Latin1_General_BIN2\"","\"varchar\",9,null,null,\"Latin1_General_CI_AS\"","列 Code の照合順序は Latin1_General_BIN2 ですが"),
+            ("[\"Label\"]]","[\"Rate\"]]","キーは "),
+            ("SqlName(\"Codes\")","SqlName(\"Kinds\")","手続きが使う表の型 in put.Kinds を復元できません。")];
+        foreach(var (written,changed,reason) in changes){
+            Assert.True(files.Any(file=>file.Content.Contains(written,StringComparison.Ordinal)),written);
+            var problems=new List<string>();
+            Restore(files.Select(file=>(file.Item1,file.Content.Replace(written,changed,StringComparison.Ordinal))),tables,[],otherSchemaUsers.Select(static source=>source.Name),problems);
+            var text=string.Join("\n",problems);
+            output.WriteLine(text);
+            Assert.Contains("dbo.CountCodes",text,StringComparison.Ordinal);
+            Assert.Contains(reason,text,StringComparison.Ordinal);
+        }
+    }
+
     /// <summary>同じ結果にできない表の型は、理由を出して断ること。</summary>
     [SqlServerFact,Trait("Category","LiveSqlServer")]
     public async Task TableTypesThatDifferAreRefused(){
         (string Name,string Sql,string Reason)[] refused=[
             ("Checked","CREATE PROCEDURE dbo.Checked @rows dbo.CheckedRows READONLY AS SELECT Id FROM @rows;","表の型 dbo.CheckedRows は変換できません。"),
-            ("Outside","CREATE PROCEDURE dbo.Outside @rows other.Rows READONLY AS SELECT Id FROM @rows;","手続きと別のスキーマにあります"),
             ("Twice","CREATE PROCEDURE dbo.Twice AS BEGIN DECLARE @rows Rows; SELECT Id FROM @rows; END","表の型 Rows が2つ以上あり")];
         await using var server=await CrossProductServer.CreateAsync(CrossProductFiles.Tables(),[
             "CREATE TYPE dbo.CheckedRows AS TABLE(Id int NOT NULL,CHECK(Id>0))","CREATE SCHEMA other","CREATE TYPE other.Rows AS TABLE(Id int NOT NULL)",

@@ -418,6 +418,13 @@ internal sealed partial class OracleWriter{
                 throw new NotSupportedException("必ず値の要る文字の列を書かない INSERT は、Oracle の形で書けません。 "+insert.Table+"."+column.Name);
             }
         }
+        if(insert.Columns.IsEmpty){
+            // DEFAULT VALUES の書き方は無い。計算列でない列の1つに DEFAULT と書くと、ほかの列も書かないので同じ行になる。
+            var stored=source.Catalog?.Schemas.FirstOrDefault(schema=>schema.Name==insert.Schema)?.Tables.FirstOrDefault(item=>item.Name==insert.Table)?.Columns.FirstOrDefault(static item=>item.ComputedDefinition is null)
+                ??throw new NotSupportedException("既定値だけの行を入れる列が見つかりません。 "+insert.Table);
+            this.Line("INSERT INTO "+this.Relation(insert.Schema,insert.Table)+" ("+this.Quote(stored.Name)+") VALUES (DEFAULT);");
+            return this.AfterWrite();
+        }
         var target="INSERT INTO "+this.Relation(insert.Schema,insert.Table)+" ("+this.ColumnList(insert.Columns)+")";
         if(insert.Rows is{} rows){
             var index=0;

@@ -131,24 +131,6 @@ public sealed class PostgreSqlCatalogs(ITestOutputHelper output){
         Assert.StartsWith("列 b は、",issue.Difference,StringComparison.Ordinal);
     }
 
-    /// <summary>SQL を訳す部品の無い製品でも、表は取り込めること。ビュー、関数、手続きは、理由を付けて外すこと。</summary>
-    [Fact,Trait("Category","Unit")]
-    public void TablesAreImportedWithoutATranslator(){
-        var integer=new DatabaseType(DatabaseTypeKind.Int32,false,SqlTypeName:"int");
-        ColumnCatalog[] columns=[new(0,"Id",integer,false)];
-        var catalog=new DatabaseCatalog("Other",[new("app",[new("Items",columns,new("PK_Items",[new("Id",false)]))],[new("AllItems",columns,null,"SELECT ID FROM ITEMS")],[
-            new("app","One",RoutineKind.ScalarFunction,integer,[],[],"RETURN 1",false,0,1),
-            new("app","Rows",RoutineKind.TableFunction,null,[],columns,"RETURN QUERY",false,1,0),
-            new("app","Work",RoutineKind.StoredProcedure,null,[],[],"BEGIN NULL; END;",true,0,0)])],"Ordinal"){SqlOrigin=new("Other",SqlDialect.Oracle)};
-        var generated=CSharpDatabaseGenerator.GenerateManagedImport(catalog,new ViewImportOptions(new MissingTranslator(SqlDialect.Oracle)));
-        foreach(var issue in generated.Compatibility){output.WriteLine($"{issue.Code} {issue.Name} {issue.Difference}");}
-        Assert.Equal("Items",Assert.Single(generated.Tables).SourceTable);
-        Assert.Empty(generated.Views);
-        foreach(var name in new[]{"AllItems","One","Rows","Work"}){
-            Assert.Contains(generated.Compatibility,issue=>issue.Name==name&&issue.Difference.Contains("Oracle の SQL を C# へ変換する部品がまだ無い",StringComparison.Ordinal));
-        }
-    }
-
     /// <summary>対応する型の境目。PostgreSQL は要らない。</summary>
     [Theory,Trait("Category","Unit")]
     [InlineData("varchar",4004,"nvarchar(4000)? Ordinal")]

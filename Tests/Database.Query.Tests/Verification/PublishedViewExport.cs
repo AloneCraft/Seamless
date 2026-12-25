@@ -65,17 +65,11 @@ public sealed class PublishedViewExport{
     }
 
     [Fact]
-    public void TextColumnWidthComesFromItsBufferCapacity(){
-        var context=new AssemblyLoadContext(nameof(TextColumnWidthComesFromItsBufferCapacity),true);
+    public void TextColumnWidthComesFromMaxLength(){
+        var context=new AssemblyLoadContext(nameof(TextColumnWidthComesFromMaxLength),true);
         try{
-            var source=Source.Replace("public readonly record struct Item(int Id);","""
-                [global::System.Runtime.CompilerServices.InlineArray(7)]
-                public struct CodeBuffer:global::Seamless.Collections.IFixedTextBuffer{
-                    private char element;
-                    public static int Capacity=>7;
-                }
-                public readonly record struct Item(int Id,global::Seamless.Collections.FixedText<CodeBuffer> Code=default);
-                """,StringComparison.Ordinal);
+            var source=Source.Replace("public readonly record struct Item(int Id);",
+                "public readonly record struct Item(int Id,[property:global::System.ComponentModel.DataAnnotations.MaxLength(7)] string Code=\"\");",StringComparison.Ordinal);
             var database=Compile(context,source);
             var plan=SqlServerDatabaseExporter.Prepare(SeamlessCatalogReader.Read(database),new("","test"),database);
             Assert.Contains("[Code] nvarchar(7)",Assert.Single(plan.Script.Tables));
@@ -144,6 +138,48 @@ public sealed class PublishedViewExport{
             Assert.True(await result.ReadAsync());Assert.Equal(12,result.GetInt32(0));Assert.False(await result.ReadAsync());
             Assert.True(await result.NextResultAsync());Assert.True(await result.ReadAsync());Assert.Equal(12,result.GetInt32(0));
             Assert.False(await result.ReadAsync());
+        }finally{context.Unload();await SqlServerTestStorage.DropAsync(master,name,directory);}
+    }
+
+    /// <summary>C# の == は、varchar の列でも、大文字と小文字、後ろの空白、日本語の文字を区別する。</summary>
+    [SqlServerFact]public async Task OrdinalTextComparisonsKeepTheirAnswersOnVarchar(){
+        var context=new AssemblyLoadContext(nameof(OrdinalTextComparisonsKeepTheirAnswersOnVarchar),true);
+        var settings=new SqlConnectionStringBuilder(Environment.GetEnvironmentVariable("SEAMLESS_SQLSERVER_TEST_CONNECTION")){InitialCatalog="master",Pooling=false};
+        await using var master=new SqlConnection(settings.ConnectionString);
+        await master.OpenAsync();
+        var directory=await SqlServerTestStorage.ResolveAsync(master);
+        var name="Seamless_PublishedViews_"+Guid.NewGuid().ToString("N");
+        try{
+            var type=Compile(context,Source.Replace("public readonly record struct Item(int Id);","""
+                public readonly record struct Item(int Id,[property:Collation("Japanese_CI_AS")] string Code="",string Wide=""){
+                    internal static readonly TableColumnRule[] ColumnRules=[new(nameof(Code)){Storage=SqlColumnStorage.VarChar,Length=10}];
+                }
+                """,StringComparison.Ordinal)
+                .Replace("q.Items.Where(row=>row.Id>10)","q.Items.Where(row=>row.Code==\"あいa\"||row.Code==row.Wide)",StringComparison.Ordinal)
+                .Replace("public Seamless.Collections.ISet<Views.AllIds> AllIds=>q.Items.Select(row=>new Views.AllIds(row.Id));","""
+                    public System.Collections.Generic.IEnumerable<Views.AllIds> AllIds=>System.Linq.Enumerable.Select(
+                        q.Items.GroupBy(row=>Seamless.Database.SqlServer.Functions.SqlCollation.Get("Ordinal").GroupKey(row.Code)),group=>{var row=System.Linq.Enumerable.First(group);return new Views.AllIds(System.Linq.Enumerable.Count(group));});
+                    """,StringComparison.Ordinal));
+            using var database=(DatabaseContainer)Activator.CreateInstance(type,[DatabaseContainerOptions.InMemory])!;
+            var script=Path.Combine(Environment.GetEnvironmentVariable("SEAMLESS_TEST_DATA_ROOT")??Path.GetTempPath(),name+".sql");
+            await SqlServerDatabaseExporter.WriteRestoreScriptAsync(database,SeamlessCatalogReader.Read(type),script);
+            await SqlServerTestStorage.RestoreFileAsync(master,settings.ConnectionString,name,directory,script);
+            settings.InitialCatalog=name;
+            await using var target=new SqlConnection(settings.ConnectionString);
+            await target.OpenAsync();
+            await using var command=target.CreateCommand();
+            command.CommandText="INSERT dbo.Items(Id,Code,Wide) VALUES(1,N'あいa',N'x'),(2,N'あいA',N'x'),(3,N'あいa ',N'x'),(4,N'うえa',N'x'),(5,N'漢',N'漢'),(6,N'漢 ',N'漢'),(7,N'b',N'B'),(8,N'',N''),(9,N'漢',N'x');SELECT Id FROM dbo.Filtered ORDER BY Id;SELECT Id FROM dbo.AllIds ORDER BY Id;";
+            await using var result=await command.ExecuteReaderAsync();
+            Assert.Equal([1,5,8],await Values());
+            // 同じ文字の行の数。違う日本語や、後ろの空白だけが違う文字は、まとめない。
+            await result.NextResultAsync();
+            Assert.Equal([1,1,1,1,1,1,1,2],await Values());
+
+            async Task<List<int>> Values(){
+                var found=new List<int>();
+                while(await result.ReadAsync()){found.Add(result.GetInt32(0));}
+                return found;
+            }
         }finally{context.Unload();await SqlServerTestStorage.DropAsync(master,name,directory);}
     }
 

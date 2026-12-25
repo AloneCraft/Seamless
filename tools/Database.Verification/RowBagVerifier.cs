@@ -86,14 +86,13 @@ public sealed class RowBagVerifier{
     private static string Encode(object?[]row,long limit){
         long size=4;
         foreach(var value in row){
-            size=checked(size+(value switch{string text=>5L+2L*text.Length,IFixedText text=>5L+2L*text.Length,byte[]bytes=>5L+bytes.Length,_=>128L}));
+            size=checked(size+(value switch{string text=>5L+2L*text.Length,byte[]bytes=>5L+bytes.Length,_=>128L}));
             if(size>limit){throw new InvalidDataException("A row exceeds the verification memory budget.");}
         }
         using var stream=new MemoryStream();using var writer=new BinaryWriter(stream,Encoding.UTF8,true);
         writer.Write(row.Length);
         foreach(var original in row){
             object?value=original;if(value is DBNull){value=null;}
-            if(value is IFixedText text){var characters=new char[text.Length];text.CopyTo(characters);value=new string(characters);}
             switch(value){
                 case null:writer.Write((byte)0);break;
                 case bool boolean:writer.Write((byte)1);writer.Write(boolean);break;

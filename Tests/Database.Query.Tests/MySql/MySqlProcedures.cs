@@ -344,8 +344,8 @@ public sealed class MySqlProcedures(ITestOutputHelper output){
 
     // ---- 意味の並び ----
     private static readonly NativeDatabaseDefinition database=new("CrossProduct","",[
-        new("dbo","Work","Work",[Whole("Id"),new("Code","System.String",false){TextCapacity=10},Whole("Stock"),new("Other","System.Int32",true)],["Id"]),
-        new("dbo","Journal","Journal",[Whole("Id"),Whole("WorkId"),new("Memo","System.String",false){TextCapacity=20}],["Id"])
+        new("dbo","Work","Work",[Whole("Id"),new("Code","System.String",false){LogicalMaximumLength=10},Whole("Stock"),new("Other","System.Int32",true)],["Id"]),
+        new("dbo","Journal","Journal",[Whole("Id"),Whole("WorkId"),new("Memo","System.String",false){LogicalMaximumLength=20}],["Id"])
     ],[]);
     // 呼び出される手続きと関数。
     private static readonly NativeDatabaseDefinition library=database with{
