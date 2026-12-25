@@ -62,11 +62,15 @@ internal sealed class CrossProductCSharp:IDisposable{
     internal CrossAnswer AskWritten(string name){
         var method=this.assembly.GetType(CrossProductFiles.DatabaseName+".Procedures.dbo",true)!.GetMethod(name)!;
         var writer=DispatchProxy.Create<IProcedureExecution,ResultWriter>();
+        var results=(ResultWriter)(object)writer;
+        using var scope=results.Scope;
         _=CompiledFixtureCall.Bind(method,false).Invoke(null,[this.Read.GetType().GetProperty("dbo")!.GetValue(this.Read),writer]);
-        return new([..((ResultWriter)(object)writer).Results]);
+        return new([..results.Results]);
     }
     internal class ResultWriter:DispatchProxy{
         internal List<CrossResult> Results{get;}=[];
+        // 作業表の行を置く場所。
+        internal global::Seamless.Execution.ExecutionScope Scope{get;}=new();
         protected override object? Invoke(MethodInfo? method,object?[]? arguments){
             switch(method!.Name){
                 case "Write":
@@ -75,6 +79,7 @@ internal sealed class CrossProductCSharp:IDisposable{
                     return null;
                 case "SuppressRowCountNotification" or "Complete" or "CompleteWrite" or "RecordIdentity":return null;
                 case "get_ReturnStatus":return 0;
+                case "get_WorkScope":return this.Scope;
                 default:throw new NotSupportedException(method.Name);
             }
         }
