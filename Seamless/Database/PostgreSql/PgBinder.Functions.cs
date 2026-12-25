@@ -11,6 +11,7 @@ internal sealed partial class PgBinder{
         if(call.Over is not null){throw this.Unsupported(call.Location,"窓関数は、変換できません。");}
         if(call.AggOrder.Count>0||call.AggWithinGroup||call.FuncVariadic){throw this.Unsupported(call.Location,$"関数 {name} のこの呼び方は、変換できません。");}
         if(parts.Length>1&&parts[0]!="pg_catalog"){return this.Imported(call,parts,scope);}
+        if(name is "now" or "transaction_timestamp"&&call.Args.Count==0&&this.Clock is not null){return this.Moment(Pg.SQLValueFunctionOp.SvfopCurrentTimestamp)!;}
         if(name is "count" or "sum" or "avg" or "min" or "max" or "bool_and" or "bool_or" or "every"){return this.Aggregate(name,call,scope);}
         if(call.AggStar||call.AggDistinct||call.AggFilter is not null){throw this.Unsupported(call.Location,$"集約 {name} は、変換できません。");}
         PgValue[] values=[..call.Args.Select(argument=>argument.NamedArgExpr is null?this.Value(argument,scope):throw this.Unsupported(call.Location,"名前を付けた引数は、変換できません。"))];
@@ -75,9 +76,10 @@ internal sealed partial class PgBinder{
         }
         var exact=this.Cast(value,PgType.Open,call.Location);
         if(exact.Type.Scale<0||exact.Type.Precision>20){throw this.Unsupported(call.Location,$"桁の多い numeric の {name} は、C# の decimal に入りきらないことがあります。先に ::numeric(p,s) で 20 桁までにすると、変換できます。");}
-        var sum=PgType.Numeric(28,exact.Type.Scale);
+        var sum=PgType.Numeric(28,exact.Type.Scale) with{Varies=exact.Type.Varies};
         var added=new BoundAggregate("SUM",Filtered(exact),call.AggDistinct,null,sum.Descriptor);
         if(name=="sum"){return new(added,sum);}
+        if(exact.Type.AffectsQuotient(PgType.Numeric(1,0))){throw this.Unsupported(call.Location,"小数の桁の違う numeric を混ぜた大きな数の平均は、答えの桁を同じにできません。先に ::numeric(p,s) で桁を決めると、変換できます。");}
         var rows=new BoundConvert(new BoundAggregate("COUNT",Filtered(exact),call.AggDistinct,null,SqlTypeRules.BigInt),SqlTypeRules.Decimal(19,0),0);
         return new(Call("Divide",PgType.Open,added,rows,exact.Type.Scale,0),PgType.Open);
 

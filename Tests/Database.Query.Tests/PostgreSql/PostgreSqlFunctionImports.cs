@@ -52,14 +52,16 @@ public sealed class PostgreSqlFunctionImports{
         ("ordered","CREATE FUNCTION app.ordered() RETURNS SETOF integer LANGUAGE sql AS 'SELECT id FROM app.items ORDER BY id'","順"),
         ("jitted","CREATE FUNCTION app.jitted() RETURNS integer LANGUAGE sql SET timezone='UTC' AS 'SELECT 1'","設定")];
 
-    [PostgreSqlFact]public async Task FunctionsReturnTheSameAnswers(){
+    [PostgreSqlFact]public Task FunctionsReturnTheSameAnswers()=>Compare(tables,functions,calls);
+    /// <summary>関数を取り込み、同じ引数で呼んで、答えを比べる。元の DB でエラーになる呼び出しは、取り込んだ後もエラーになること。</summary>
+    internal static async Task Compare(string tables,string[] functions,string[] calls){
         await using var origin=await PostgreSqlServer.CreateAsync([],[("tables",[tables]),..functions.Select(static (function,index)=>("f"+index,new[]{function+";"}))]);
         Assert.Empty(origin.Failures);
-        await origin.Run("CREATE FUNCTION public.by_path(a integer) RETURNS integer LANGUAGE sql AS 'SELECT v FROM public.plain WHERE id=a';");
         var catalog=await PostgreSqlCatalogReader.ReadAsync((sql,_)=>origin.ReadText(sql));
         Assert.DoesNotContain(catalog.ImportIssues!,static issue=>issue.Kind is CompatibilityObjectKind.ScalarFunction or CompatibilityObjectKind.TableFunction);
         var generated=CSharpDatabaseGenerator.GenerateManagedImport(catalog,new ViewImportOptions(IViewTranslator.For(catalog)));
         AssertNone(string.Join("\n",generated.Routines.Where(static routine=>routine.IsStub).Select(static routine=>routine.SourceName+": "+routine.CompilationDiagnostic)));
+        await CheckPolicy(generated);
         var context=new AssemblyLoadContext(nameof(PostgreSqlFunctionImports),isCollectible:true);
         try{
             var assembly=TranslatedViewImport.Compile(context,generated,OptimizationLevel.Release);
@@ -80,7 +82,7 @@ public sealed class PostgreSqlFunctionImports{
                 var written=call[(name.Length+1)..^1];
                 object?[] arguments=[];
                 if(written.Length>0){
-                    var types=catalog.Schemas.Single(static item=>item.Name=="app").Routines.Single(routine=>routine.Name==name).Parameters.Select(static parameter=>parameter.Type.SqlTypeName switch{"decimal"=>"numeric","bit"=>"boolean",var other=>other}).ToArray();
+                    var types=catalog.Schemas.Single(static item=>item.Name=="app").Routines.Single(routine=>routine.Name==name).Parameters.Select(static parameter=>parameter.Type.SqlTypeName switch{"decimal"=>"numeric","bit"=>"boolean","nvarchar"=>"text",var other=>other}).ToArray();
                     command.CommandText="SELECT "+string.Join(",",written.Split(',').Select((value,index)=>value+"::"+types[index]));
                     await using var values=await command.ExecuteReaderAsync();
                     Assert.True(await values.ReadAsync());
@@ -88,21 +90,34 @@ public sealed class PostgreSqlFunctionImports{
                 }
                 command.CommandText="SELECT * FROM app."+call;
                 var expected=new List<string>();
-                await using(var reader=await command.ExecuteReaderAsync()){
+                string? failure=null;
+                try{
+                    await using var reader=await command.ExecuteReaderAsync();
                     while(await reader.ReadAsync()){expected.Add(string.Join("|",Enumerable.Range(0,reader.FieldCount).Select(index=>PostgreSqlViews.Text(reader.IsDBNull(index)?null:reader.GetValue(index)))));}
-                }
+                }catch(global::Npgsql.PostgresException error){failure=error.MessageText;}
                 string[] actual;
                 try{
                     var result=CompiledFixtureCall.Bind(method,wrapTargetExceptions:false).Invoke(null,[schema,..arguments]);
                     actual=binding.Kind==RoutineKind.ScalarFunction?[PostgreSqlViews.Text(result)]:[..SqlProjection.ReadSqlRows((System.Collections.IEnumerable)result!).Cast<object>().Select(PostgreSqlViews.Line)];
-                }catch(Exception error) when(error is InvalidOperationException or ArgumentException or OverflowException){
-                    different.Add($"{call}: {error}");
+                }catch(Exception error) when(error is InvalidOperationException or ArgumentException or ArithmeticException or Seamless.Database.Query.SqlQueryException){
+                    if(failure is null){different.Add($"{call}: {error}");}
+                    continue;
+                }
+                if(failure is not null){
+                    different.Add($"{call}: 元はエラー {failure} 変換 {string.Join(" / ",actual)}");
                     continue;
                 }
                 if(!expected.Order(StringComparer.Ordinal).SequenceEqual(actual.Order(StringComparer.Ordinal))){different.Add($"{call}: 元 {string.Join(" / ",expected)} 変換 {string.Join(" / ",actual)}");}
             }
             AssertNone(string.Join("\n",different));
         }finally{context.Unload();}
+    }
+    /// <summary>公開の時と同じ検査で、DB を読む手段を外の部品へ渡していないことを確かめる。</summary>
+    internal static async Task CheckPolicy(GeneratedDatabase generated){
+        global::Test.SourceGenerator.GeneratorTestHelpers.CreateDatabaseDriver().RunGeneratorsAndUpdateCompilation(
+            global::Test.SourceGenerator.GeneratorTestHelpers.CreateCompilation(generated.Files.Select(static file=>(file.RelativePath,file.Content))),out var compilation,out _);
+        var found=await new Microsoft.CodeAnalysis.Diagnostics.CompilationWithAnalyzers(compilation,[new global::Seamless.Database.Generator.DatabaseAccessPolicyAnalyzer()],(Microsoft.CodeAnalysis.Diagnostics.AnalyzerOptions?)null).GetAnalyzerDiagnosticsAsync();
+        AssertNone(string.Join("\n",found.Select(static item=>item.Id+" "+item.Location.SourceTree!.GetText().Lines[item.Location.GetLineSpan().StartLinePosition.Line].ToString().Trim()+"\n    "+item.Location.SourceTree!.GetText().ToString(item.Location.SourceSpan)).Distinct()));
     }
     /// <summary>スキーマの付いていない名前を、元の DB の設定の順で探すこと。</summary>
     [PostgreSqlFact]public async Task UnqualifiedNamesFollowTheSettingsOfTheSource(){

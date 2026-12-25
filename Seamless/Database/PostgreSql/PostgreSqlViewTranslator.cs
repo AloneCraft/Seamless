@@ -5,11 +5,11 @@ using Seamless.Database.SqlTranslation;
 
 namespace Seamless.Database.PostgreSql;
 
-/// <summary>PostgreSQL のビューと関数を C# へ訳す。答えが変わる物は訳さず、理由を返す。</summary>
+/// <summary>PostgreSQL のビューと関数と手続きを C# へ訳す。答えが変わる物は訳さず、理由を返す。</summary>
 public sealed class PostgreSqlViewTranslator:IViewTranslator{
     /// <inheritdoc/>
     // 訳の規則を変えたら上げる(生成物の指紋に入る)。
-    public string Version=>"PostgreSqlViewTranslator-1";
+    public string Version=>"PostgreSqlViewTranslator-2";
     SqlDialect IViewTranslator.Dialect=>SqlDialect.PostgreSql;
 
     /// <inheritdoc/>
@@ -64,15 +64,68 @@ public sealed class PostgreSqlViewTranslator:IViewTranslator{
         return select;
     }
 
-    private const string NoRoutine="手続きの変換は、まだできません。";
+    private const string NoPublish="手続きの変換はできていますが、取り込んだ後の公開の部分が SQL Server の手続きしか読めないため、まだ取り込みません。";
+    /// <summary>手続きも訳すか。公開の部分が PostgreSQL の手続きを読めるようになるまでは、試験だけが使う。</summary>
+    internal bool TranslatesProcedures{get;init;}
+    private DatabaseCatalog? database;
+    private Procedures? procedures;
+    // 目録の全部の手続きの訳。訳せない手続きを呼ぶ手続きも、訳せない。
+    private sealed class Procedures{
+        internal Dictionary<(string Schema,string Name),(TranslatedProcedure Result,PlpgsqlTranslator Translator)> Translated{get;}=[];
+        internal Dictionary<(string Schema,string Name),string> Refused{get;}=[];
+
+        internal Procedures(DatabaseCatalog database,TranslationCatalog catalog){
+            var routines=database.Schemas.SelectMany(static schema=>schema.Routines).Where(static routine=>routine.Kind==RoutineKind.StoredProcedure).ToArray();
+            for(var count=-1;count!=this.Refused.Count;){
+                count=this.Refused.Count;
+                foreach(var routine in routines.Where(routine=>!this.Refused.ContainsKey((routine.SchemaName,routine.Name)))){
+                    var key=(routine.SchemaName,routine.Name);
+                    try{
+                        this.Translated[key]=PlpgsqlTranslator.Procedure(routine,catalog,database,PgRoutineTranslator.Header(routine),CSharpDatabaseGenerator.RoutineParameterNames(routine,hasReceiver:true),
+                            this.Refused.Keys.ToHashSet());
+                    }catch(TranslationUnsupportedException error){this.Refused.Add(key,PgRoutineTranslator.Reason(error));}
+                }
+                foreach(var key in this.Refused.Keys){this.Translated.Remove(key);}
+                foreach(var (key,item) in this.Translated.ToArray()){
+                    var called=this.Called(key);
+                    var reason=called.Any(name=>this.Translated.GetValueOrDefault(name).Translator is{EndsTransaction:true})?"呼ぶ手続きの中に、COMMIT か ROLLBACK があるため、変換できません。"
+                        :called.Any(name=>this.Translated.GetValueOrDefault(name).Translator is{UsesClock:true})?"呼ぶ手続きの中で、取引の始まりの日時を読むため、変換できません。日時を引数で渡すと、変換できます。":null;
+                    if(reason is not null){this.Refused.Add(key,reason);}
+                }
+            }
+        }
+        // 直接と間接に呼ぶ手続き。自分を呼ぶときだけ、自分も入る。
+        private HashSet<(string Schema,string Name)> Called((string Schema,string Name) key){
+            var called=new HashSet<(string Schema,string Name)>();
+            var waiting=new Queue<(string Schema,string Name)>([key]);
+            while(waiting.TryDequeue(out var next)){
+                foreach(var name in this.Translated.TryGetValue(next,out var item)?item.Translator.Calls:[]){
+                    if(called.Add(name)){waiting.Enqueue(name);}
+                }
+            }
+            return called;
+        }
+    }
     TranslatedScalarFunction IViewTranslator.ScalarFunction(RoutineCatalog routine,TranslationCatalog catalog)=>PgRoutineTranslator.Scalar(routine,catalog);
     TranslatedTableFunction IViewTranslator.TableFunction(RoutineCatalog routine,IReadOnlyList<ColumnCatalog> columns,TranslationCatalog catalog,
         IReadOnlyDictionary<string,string> parameterNames,string rowType)=>PgRoutineTranslator.Table(routine,columns,catalog,parameterNames,rowType);
     TranslatedProcedure? IViewTranslator.Procedure(RoutineCatalog routine,TranslationCatalog catalog,IReadOnlyDictionary<string,string> parameterNames,bool observed,out string reason){
-        reason=NoRoutine;
-        return null;
+        reason=NoPublish;
+        this.procedures??=new(this.database!,catalog);
+        var key=(routine.SchemaName,routine.Name);
+        if(this.procedures.Refused.TryGetValue(key,out var refused)){
+            reason=refused;
+            return null;
+        }
+        return this.TranslatesProcedures?this.procedures.Translated[key].Result:null;
     }
     string IViewTranslator.OmittedProcedureReason(RoutineCatalog routine,string reason)=>reason;
-    HashSet<(string Schema,string Name)> IViewTranslator.ObservedProcedures(DatabaseCatalog catalog)=>[];
-    IEnumerable<(string Code,string Difference)> IViewTranslator.ProcedureDifferences(RoutineCatalog routine)=>[];
+    HashSet<(string Schema,string Name)> IViewTranslator.ObservedProcedures(DatabaseCatalog catalog){
+        this.database=catalog;
+        this.procedures=null;
+        return [];
+    }
+    IEnumerable<(string Code,string Difference)> IViewTranslator.ProcedureDifferences(RoutineCatalog routine)=>
+        this.procedures?.Translated.GetValueOrDefault((routine.SchemaName,routine.Name)).Translator is{UsesClock:true}
+            ?[("POSTGRESQL_PROCEDURE_CLOCK","今の日時は、元の DB では取引の始まりの時刻です。取り込んだ後は、手続きの始まりの時刻になります。時差の無い型の日時は、動かすコンピューターの時差で決まります。")]:[];
 }

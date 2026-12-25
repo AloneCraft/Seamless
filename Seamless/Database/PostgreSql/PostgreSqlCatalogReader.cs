@@ -23,7 +23,7 @@ internal static class PostgreSqlCatalogReader{
         "SET TimeZone='UTC'",
         "BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY"
     ];
-    private const string SqlFunction="p.prokind='f' AND p.prolang=(SELECT oid FROM pg_language WHERE lanname='sql')";
+    private const string Readable="p.prokind IN('f','p') AND p.prolang IN(SELECT oid FROM pg_language WHERE lanname IN('sql','plpgsql'))";
     // スキーマの付いていない名前を、元の DB がどの順に探すか。設定を戻してから、いまあるスキーマの順を聞く。
     private const string PathQuery="SELECT CASE WHEN set_config('search_path',(SELECT reset_val FROM pg_settings WHERE name='search_path'),true) IS NOT NULL THEN array_to_json(current_schemas(false))::text END";
     // 利用者が作ったスキーマの物。拡張が作った物と、一時的な物は除く。
@@ -88,17 +88,17 @@ internal static class PostgreSqlCatalogReader{
             FROM {Relations} AND c.relkind='v' ORDER BY n.nspname COLLATE "C",c.relname COLLATE "C"
             """)
         +",'Functions',"+List($"""
-            SELECT n.nspname AS "Schema",p.proname AS "Name",p.proretset AS "Rows",pg_get_functiondef(p.oid) AS "Definition",p.prosqlbody IS NULL AS "Unresolved",COALESCE(p.prosrc,'') AS "Body",
+            SELECT n.nspname AS "Schema",p.proname AS "Name",p.proretset AS "Rows",p.prokind='p' AS "Procedure",pg_get_functiondef(p.oid) AS "Definition",p.prosqlbody IS NULL AS "Unresolved",COALESCE(p.prosrc,'') AS "Body",
                 p.prorettype::bigint AS "Type",format_type(p.prorettype,NULL) AS "Display",COALESCE(t.typrelid,0)::bigint AS "Relation",p.provariadic<>0 AS "Variadic",p.pronargdefaults AS "Defaults",
                 COALESCE(p.proallargtypes,p.proargtypes::oid[])::bigint[] AS "Types",ARRAY(SELECT format_type(i,NULL) FROM unnest(COALESCE(p.proallargtypes,p.proargtypes::oid[])) WITH ORDINALITY AS a(i,o) ORDER BY o) AS "Displays",
                 COALESCE(p.proargmodes::text[],ARRAY[]::text[]) AS "Modes",COALESCE(p.proargnames,ARRAY[]::text[]) AS "Names"
             FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace AND {Mine} AND {NotFromExtension("pg_proc","p.oid")} LEFT JOIN pg_type t ON t.oid=p.prorettype
-            WHERE {SqlFunction} ORDER BY n.nspname COLLATE "C",p.proname COLLATE "C",p.oid
+            WHERE {Readable} ORDER BY n.nspname COLLATE "C",p.proname COLLATE "C",p.oid
             """)
         +",'Others',"+List($"""
             SELECT c.relkind::text AS "Kind",n.nspname AS "Schema",c.relname AS "Name",NULL::name AS "Table" FROM {Relations} AND c.relkind IN('m','f')
             UNION ALL SELECT CASE WHEN p.prokind='p' THEN 'procedure' WHEN p.proretset THEN 'rows' ELSE 'function' END,n.nspname,p.proname,NULL
-                FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace AND {Mine} AND {NotFromExtension("pg_proc","p.oid")} AND NOT({SqlFunction})
+                FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace AND {Mine} AND {NotFromExtension("pg_proc","p.oid")} AND NOT({Readable})
             UNION ALL SELECT 'trigger',n.nspname,t.tgname,c.relname FROM {Tables} JOIN pg_trigger t ON t.tgrelid=c.oid AND NOT t.tgisinternal
             UNION ALL SELECT 'rule',n.nspname,r.rulename,c.relname FROM {Tables} JOIN pg_rewrite r ON r.ev_class=c.oid ORDER BY 1,2,3,4
             """)
@@ -119,7 +119,7 @@ internal static class PostgreSqlCatalogReader{
     private sealed record IndexRow(long Table,string Name,string Method,bool Unique,bool NullsNotDistinct,bool Valid,bool Filtered,int Keys,int[] Columns,int[] Options,bool Fuzzy);
     private sealed record SequenceRow(long Id,string Schema,string Name,string Type,string Start,string Increment,string Minimum,string Maximum,long Cache,bool Cycle,long? Table,int? Column,string? Owner);
     private sealed record ViewRow(long Id,string Schema,string Name,string Definition,string[] Dependencies);
-    private sealed record FunctionRow(string Schema,string Name,bool Rows,string Definition,bool Unresolved,string Body,long Type,string Display,long Relation,bool Variadic,int Defaults,
+    private sealed record FunctionRow(string Schema,string Name,bool Rows,bool Procedure,string Definition,bool Unresolved,string Body,long Type,string Display,long Relation,bool Variadic,int Defaults,
         long[] Types,string[] Displays,string[] Modes,string[] Names);
     private sealed record OtherRow(string Kind,string Schema,string Name,string? Table);
     private sealed record PositionRow(long Id,string Value,bool Called);
@@ -209,18 +209,19 @@ internal static class PostgreSqlCatalogReader{
                 for(var index=0;index<function.Types.Length;index++){
                     var mode=function.Modes.Length==0?"i":function.Modes[index];
                     var name=function.Names.Length==0?"":function.Names[index];
-                    if(mode is not("i" or "t")){
+                    if(mode is not("i" or "t")&&!(function.Procedure&&mode is "o" or "b")){
                         reasons.Add($"引数 {name} で値を返す形です。");
                         continue;
                     }
                     // 名前の無い引数は、番号で呼ばれる。
                     for(var number=index+1;name.Length==0;number++){if(used.Add($"p{number}")){name=$"p{number}";}}
                     if(this.Plain(name,function.Types[index],function.Displays[index],reasons) is not{} type){continue;}
-                    if(mode=="i"){parameters.Add(new(parameters.Count,"@"+name,type,false));}
+                    if(mode!="t"){parameters.Add(new(parameters.Count,"@"+name,type,mode!="i"));}
                     else{columns.Add(new(columns.Count,name,type,false));}
                 }
                 DatabaseType? result=null;
-                if(!function.Rows){result=this.Plain("戻り値",function.Type,function.Display,reasons);}
+                if(function.Procedure){}
+                else if(!function.Rows){result=this.Plain("戻り値",function.Type,function.Display,reasons);}
                 else if(columns.Count==0){
                     if(function.Relation!=0&&this.columns[function.Relation].Any()){
                         foreach(var column in this.columns[function.Relation]){
@@ -233,16 +234,16 @@ internal static class PostgreSqlCatalogReader{
                 if(columns.Select(static column=>column.Name).Distinct(StringComparer.OrdinalIgnoreCase).Count()!=columns.Count){reasons.Add("大文字と小文字だけが違う名前の列があります。");}
                 if(parameters.Select(static parameter=>parameter.Name).Distinct(StringComparer.OrdinalIgnoreCase).Count()!=parameters.Count){reasons.Add("大文字と小文字だけが違う名前の引数があります。");}
                 if(function.Unresolved&&this.Hidden(function,relations) is{} hidden){reasons.Add($"中身に、スキーマの付いていない名前があります。取り込まない {hidden} と、ほかのスキーマの同じ名前の物を、取り違えるおそれがあります。");}
-                var kind=function.Rows?CompatibilityObjectKind.TableFunction:CompatibilityObjectKind.ScalarFunction;
+                var kind=function.Procedure?CompatibilityObjectKind.StoredProcedure:function.Rows?CompatibilityObjectKind.TableFunction:CompatibilityObjectKind.ScalarFunction;
                 if(reasons.Count>0){
-                    this.Issue(kind,function.Schema,function.Name,null,"FUNCTION","この関数は取り込みません。"+string.Join(" ",reasons));
+                    this.Issue(kind,function.Schema,function.Name,null,"FUNCTION",(function.Procedure?"この手続きは取り込みません。":"この関数は取り込みません。")+string.Join(" ",reasons));
                     continue;
                 }
                 if(function.Defaults>0){this.Issue(kind,function.Schema,function.Name,null,"FUNCTION_DEFAULT","省ける引数の既定値は、取り込みません。C# から呼ぶときは、全部の引数を書いてください。");}
                 var definition=function.Definition.TrimEnd();
                 // どのスキーマから名前を探すかは、元の DB の設定で決まる。いまの設定を、関数の定義に書き足す。
                 if(function.Unresolved&&!definition.Contains("\n SET search_path TO ",StringComparison.Ordinal)&&path.Length>0){definition+="\n SET search_path TO "+string.Join(", ",path.Select(Quote));}
-                kept.Add(new(function.Schema,function.Name,function.Rows?RoutineKind.TableFunction:RoutineKind.ScalarFunction,result,parameters,columns,definition,false,function.Rows?1:0,1));
+                kept.Add(new(function.Schema,function.Name,function.Procedure?RoutineKind.StoredProcedure:function.Rows?RoutineKind.TableFunction:RoutineKind.ScalarFunction,result,parameters,columns,definition,function.Procedure,function.Rows?1:0,1));
             }
             return kept;
         }
@@ -486,9 +487,9 @@ internal static class PostgreSqlCatalogReader{
                 var (kind,text)=item.Kind switch{
                     "m"=>(CompatibilityObjectKind.View,"結果を保存するビューは、対応する物がありません。"),
                     "f"=>(CompatibilityObjectKind.Table,"ほかの DB を読む外部表は、取り込みません。"),
-                    "procedure"=>(CompatibilityObjectKind.StoredProcedure,"手続きの訳は、まだできません。"),
-                    "rows"=>(CompatibilityObjectKind.TableFunction,"SQL だけで書いた関数のほかは、まだ訳せません。"),
-                    "function"=>(CompatibilityObjectKind.ScalarFunction,"SQL だけで書いた関数のほかは、まだ訳せません。"),
+                    "procedure"=>(CompatibilityObjectKind.StoredProcedure,"SQL と PL/pgSQL のほかの言語で書いた手続きは、訳せません。"),
+                    "rows"=>(CompatibilityObjectKind.TableFunction,"SQL と PL/pgSQL のほかの言語で書いた関数と、集約と窓の関数は、訳せません。"),
+                    "function"=>(CompatibilityObjectKind.ScalarFunction,"SQL と PL/pgSQL のほかの言語で書いた関数と、集約と窓の関数は、訳せません。"),
                     "trigger"=>(CompatibilityObjectKind.Trigger,$"{item.Table} のトリガーは、取り込みません。"),
                     _=>(CompatibilityObjectKind.Trigger,$"{item.Table} の規則(RULE)は、対応する物がありません。")
                 };

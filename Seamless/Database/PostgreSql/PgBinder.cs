@@ -8,7 +8,10 @@ namespace Seamless.Database.PostgreSql;
 /// <summary>値と、その PostgreSQL の型。</summary>
 /// <param name="Literal">定数の、元の文字。定数でなければ null。</param>
 /// <param name="ByteOrder">COLLATE "C" と書いた文字か。</param>
-internal sealed record PgValue(BoundExpression Expression,PgType Type,string? Literal=null,bool ByteOrder=false);
+/// <param name="Clock">今の日時を読んだ値なら、その日時を持つ変数の名前。</param>
+internal sealed record PgValue(BoundExpression Expression,PgType Type,string? Literal=null,bool ByteOrder=false,string? Clock=null);
+/// <summary>名前が列と変数の両方に当たるときに、どちらを使うか。</summary>
+internal enum PgConflict{Column,Variable,Error}
 
 /// <summary>PostgreSQL の構文を、型の決まった中間表現へ直す。答えが変わる形は、理由を付けて断る。</summary>
 internal sealed partial class PgBinder(TranslationCatalog catalog,PgSyntax syntax){
@@ -22,8 +25,18 @@ internal sealed partial class PgBinder(TranslationCatalog catalog,PgSyntax synta
     private int depth,queries;
     // いま読んでいる SELECT の中で見つけた集約の数。
     private int aggregates;
-    /// <summary>関数の引数。名前は小文字にせず、そのまま比べる。</summary>
+    /// <summary>関数の引数と変数。名前は小文字にせず、そのまま比べる。. でつないだ名前は、間を \0 にする。</summary>
     internal IReadOnlyDictionary<string,PgValue> Parameters{get;init;}=ImmutableDictionary<string,PgValue>.Empty;
+    /// <summary>ここでは読めない変数の名前と、その理由。</summary>
+    internal IReadOnlyDictionary<string,string> Unreadable{get;init;}=ImmutableDictionary<string,string>.Empty;
+    /// <summary>名前が列と引数の両方に当たるときの決まり。</summary>
+    internal PgConflict Conflict{get;init;}
+    /// <summary>今の日時を持つ C# の変数。無ければ、今の日時を読む式は断る。</summary>
+    internal string? Clock{get;init;}
+    /// <summary>長さの決まった文字へ入れるときに、はみ出しを実行時に確かめるか。確かめないなら、はみ出しうる形を断る。</summary>
+    internal bool ChecksLength{get;init;}
+    /// <summary>一番外側の ORDER BY を、LIMIT が無くても守るか。</summary>
+    internal bool KeepsOrder{get;init;}
     /// <summary>引数の前に付くことがある、関数の名前。</summary>
     internal string? FunctionName{get;init;}
     /// <summary>スキーマの付いていない表と関数を探す、スキーマの順。ビューの定義には必ずスキーマが付くので、空にする。</summary>
@@ -65,11 +78,34 @@ internal sealed partial class PgBinder(TranslationCatalog catalog,PgSyntax synta
         }
         return plain;
     }
+    /// <summary>変数へ入れるか、順に読む問い合わせ。列の型は <see cref="Types"/> で分かる。</summary>
+    internal BoundSelect Source(Pg.SelectStmt select){
+        var query=this.Bind(select,null,outermost:true);
+        return query is BoundSelect{GroupBy.Count:0,Having:null,Distinct:false} simple&&!(simple.HasAggregates&&simple.Top is not null)?simple:this.Wrap(query);
+    }
+    /// <summary>1つの表の、条件に合う行と、その行から求める値。UPDATE と DELETE に使う。</summary>
+    internal BoundSelect Target(Pg.RangeVar table,Pg.Node? where,IEnumerable<(Pg.Node Value,PgType Type)> values){
+        var scope=new BoundScope(null);
+        var from=this.Table(table,scope);
+        BoundTree.AssignPaths(from,[],false);
+        var select=new BoundSelect(scope,from);
+        if(where is not null){select.Where=this.Condition(where,scope);}
+        foreach(var (value,type) in values){select.SelectItems.Add(new("",this.Cast(this.Value(value,scope),type,-1).Expression));}
+        if(this.aggregates>0){throw this.Unsupported(-1,"UPDATE と DELETE の中の集約は、変換できません。");}
+        return select;
+    }
+    /// <summary>条件を1つ書いた、FROM の無い SELECT。</summary>
+    internal BoundExpression Test(Pg.SelectStmt select)=>this.Plain(this.Condition(Only(select)??Subquery(select),new BoundScope(null)));
+    /// <summary>値を1つ書いた SELECT。型は変えない。</summary>
+    internal PgValue Single(Pg.SelectStmt select)=>this.Plain(this.Known(this.Value(Only(select)??Subquery(select),new BoundScope(null))));
+    private T Plain<T>(T value)=>this.aggregates==0?value:throw this.Unsupported(-1,"FROM の無い集約は、変換できません。");
+    private static Pg.Node Subquery(Pg.SelectStmt? select)=>new(){SubLink=new(){SubLinkType=Pg.SubLinkType.ExprSublink,Subselect=new(){SelectStmt=select}}};
+    private static Pg.Node? Only(Pg.SelectStmt? select)=>select is{FromClause.Count:0,WhereClause:null,Op:Pg.SetOperation.SetopNone,TargetList:[{ResTarget.Val:{} only}],GroupClause.Count:0,HavingClause:null,WithClause:null,
+        LimitCount:null,LimitOffset:null,DistinctClause.Count:0,ValuesLists.Count:0,IntoClause:null}&&only.ColumnRef?.Fields[^1].AStar is null?only:null;
     /// <summary>1つの値を返す関数の中身。</summary>
     internal BoundExpression Routine(Pg.SelectStmt? select,Pg.Node? value,PgType target){
-        var node=value??(select is{FromClause.Count:0,WhereClause:null,Op:Pg.SetOperation.SetopNone,TargetList:[{ResTarget.Val:{} only}],GroupClause.Count:0,HavingClause:null,WithClause:null,
-            LimitCount:null,LimitOffset:null,DistinctClause.Count:0,ValuesLists.Count:0}?only:new(){SubLink=new(){SubLinkType=Pg.SubLinkType.ExprSublink,Subselect=new(){SelectStmt=select}}});
-        return this.Cast(this.Value(node,new BoundScope(null)),target,-1).Expression;
+        var node=value??Only(select)??Subquery(select);
+        return this.Plain(this.Cast(this.Value(node,new BoundScope(null)),target,-1).Expression);
     }
     private static IEnumerable<BoundExpression> HiddenKeys(BoundSelect select)=>select.GroupBy.Where(key=>!select.SelectItems.Any(item=>item.Expression==key));
     // 問い合わせの全部の列を、派生表から読む形にする。
@@ -105,6 +141,7 @@ internal sealed partial class PgBinder(TranslationCatalog catalog,PgSyntax synta
         if(select.IntoClause is not null){throw this.Unsupported(-1,"SELECT INTO は、変換できません。");}
         if(select.Op is Pg.SetOperation.SetopNone or Pg.SetOperation.Undefined){return this.Select(select,outer,outermost);}
         if(select.LimitCount is not null||select.LimitOffset is not null){throw this.Unsupported(-1,"UNION などの結果への LIMIT と OFFSET は、変換できません。");}
+        if(outermost&&this.KeepsOrder&&select.SortClause.Count>0){throw this.Unsupported(-1,"UNION などの結果を並べ替えて順に使う形は、変換できません。");}
         if(outermost){this.ExplainOrder(select);}
         var operation=select.Op switch{
             Pg.SetOperation.SetopUnion=>SetOperation.Union,
@@ -173,6 +210,10 @@ internal sealed partial class PgBinder(TranslationCatalog catalog,PgSyntax synta
         foreach(var node in query.GroupClause){
             if(node.GroupingSet is not null){throw this.Unsupported(-1,"GROUPING SETS、ROLLUP、CUBE は、変換できません。");}
             var key=this.OutputColumn(node,select,types)??this.Value(node,scope);
+            // GROUP BY の名前は、変数より先に、結果の列の名前として読まれる。
+            if(node.ColumnRef is{Fields:[{String:{} named}]}&&this.Parameters.TryGetValue(named.Sval,out var variable)&&ReferenceEquals(key,variable)&&select.SelectItems.Any(item=>item.Name==named.Sval)){
+                throw this.Unsupported(node.ColumnRef.Location,$"GROUP BY の {named.Sval} が、変数と結果の列の両方に当たります。");
+            }
             if(key.Type.Name=="bytea"){throw this.Unsupported(-1,"バイト列での GROUP BY は、変換できません。");}
             select.GroupBy.Add(this.Known(key).Expression);
         }
@@ -180,7 +221,14 @@ internal sealed partial class PgBinder(TranslationCatalog catalog,PgSyntax synta
         if(query.HavingClause is{} having){select.Having=this.Condition(having,scope);}
         select.HasAggregates=this.aggregates>0;
         if(select.Having is not null&&!select.HasAggregates&&select.GroupBy.Count==0){throw this.Unsupported(-1,"集約も GROUP BY も無い HAVING は、変換できません。");}
-        this.Limit(query,select,types,scope,outermost);
+        if(this.Limit(query,outermost,scope) is{} count){
+            if(select.Distinct||select.HasAggregates||select.GroupBy.Count>0){
+                var sorted=this.Sorted(query,select,types,scope,count);
+                this.aggregates=before;
+                return sorted;
+            }
+            select.Top=Top(count,query.SortClause.Select(node=>this.SortKey(node.SortBy,this.OutputColumn(node.SortBy.Node,select,types,names:true)??this.Value(node.SortBy.Node,scope))));
+        }
         this.aggregates=before;
         this.types[select]=[..types];
         return select;
@@ -203,30 +251,64 @@ internal sealed partial class PgBinder(TranslationCatalog catalog,PgSyntax synta
         }
         return null;
     }
-    private void Limit(Pg.SelectStmt query,BoundSelect select,List<PgType> types,BoundScope scope,bool outermost){
+    // 残す行の数。並べ替えだけを守るときは、一番大きい数。何も要らなければ null。
+    private long? Limit(Pg.SelectStmt query,bool outermost,BoundScope scope){
         // 0 行目からの OFFSET は、指定が無いのと同じ。
         if(query.LimitOffset is{} offset&&this.Value(offset,scope).Literal!="0"){throw this.Unsupported(-1,"OFFSET は、変換できません。");}
         if(query.LimitCount is not{} limit||limit.AConst is{Isnull:true}){
+            if(outermost&&this.KeepsOrder&&query.SortClause.Count>0){return long.MaxValue;}
             if(outermost){this.ExplainOrder(query);}
-            return;
+            return null;
         }
         if(query.LimitOption==Pg.LimitOption.WithTies){throw this.Unsupported(-1,"同じ順の行を全部返す FETCH FIRST は、変換できません。");}
         if(query.SortClause.Count==0){throw this.Unsupported(-1,"ORDER BY の無い LIMIT は、残る行が決まらないため、変換できません。");}
-        if(select.Distinct||select.HasAggregates||select.GroupBy.Count>0){throw this.Unsupported(-1,"DISTINCT、集約、GROUP BY と一緒の LIMIT は、変換できません。");}
-        if(!long.TryParse(this.Value(limit,scope).Literal,NumberStyles.None,CultureInfo.InvariantCulture,out var count)){throw this.Unsupported(-1,"定数でない LIMIT は、変換できません。");}
+        return long.TryParse(this.Value(limit,scope).Literal,NumberStyles.None,CultureInfo.InvariantCulture,out var count)?count:throw this.Unsupported(-1,"定数でない LIMIT は、変換できません。");
+    }
+    private (PgValue Value,bool IsDescending,bool NullsFirst) SortKey(Pg.SortBy sort,PgValue key){
+        if(sort.UseOp.Count>0){throw this.Unsupported(sort.Location,"ORDER BY … USING は、変換できません。");}
+        // 偽、真の順に並ぶ。
+        if(key.Type.Name=="bool"){key=new(new BoundConvert(key.Expression,SqlTypeRules.Int,0),PgType.Int4);}
+        if(!IsOrdered(key.Type)){throw this.Unsupported(sort.Location,$"{key.Type} の順は、元の DB の設定で変わるか、同じ順にできないため、変換できません。");}
+        var descending=sort.SortbyDir==Pg.SortByDir.SortbyDesc;
+        return(key,descending,sort.SortbyNulls==Pg.SortByNulls.First||sort.SortbyNulls!=Pg.SortByNulls.Last&&descending);
+    }
+    private static BoundTop Top(long count,IEnumerable<(PgValue Value,bool IsDescending,bool NullsFirst)> keys){
         var order=new List<(BoundExpression,bool)>();
-        foreach(var node in query.SortClause){
-            var sort=node.SortBy;
-            if(sort.UseOp.Count>0){throw this.Unsupported(sort.Location,"ORDER BY … USING は、変換できません。");}
-            var key=this.OutputColumn(sort.Node,select,types,names:true)??this.Value(sort.Node,scope);
-            if(!IsOrdered(key.Type)){throw this.Unsupported(sort.Location,$"{key.Type} の順は、元の DB の設定で変わるか、同じ順にできないため、LIMIT で残る行が変わります。");}
-            var descending=sort.SortbyDir==Pg.SortByDir.SortbyDesc;
-            var nullsFirst=sort.SortbyNulls==Pg.SortByNulls.First||sort.SortbyNulls!=Pg.SortByNulls.Last&&descending;
+        foreach(var (key,descending,nullsFirst) in keys){
             // PostgreSQL は、何も書かなければ NULL を一番大きい値として並べる。
             order.Add((new BoundCase([(new BoundIsNull(key.Expression,false),Integer(nullsFirst?0:1))],Integer(nullsFirst?1:0),SqlTypeRules.Int),false));
             order.Add((key.Expression,descending));
         }
-        select.Top=new(new BoundLiteral(string.Create(CultureInfo.InvariantCulture,$"(long?){count}L"),SqlTypeRules.BigInt),false,order);
+        return new(new BoundLiteral(string.Create(CultureInfo.InvariantCulture,$"(long?){count}L"),SqlTypeRules.BigInt),false,order);
+    }
+    // 組や重複をまとめた後の行を並べる。まとめた行を派生表に包み、外側で並べる。
+    private BoundSelect Sorted(Pg.SelectStmt query,BoundSelect select,List<PgType> types,BoundScope scope,long count){
+        var visible=types.Count;
+        var positions=new List<int>();
+        foreach(var node in query.SortClause){
+            var sort=node.SortBy.Node;
+            var position=this.OutputColumn(sort,select,types,names:true) is{} known?Enumerable.Range(0,types.Count).First(index=>ReferenceEquals(select.SelectItems[index].Expression,known.Expression))
+                :query.TargetList.Count==visible?query.TargetList.ToList().FindIndex(item=>SameColumn(item.ResTarget.Val,sort)):-1;
+            if(position<0){
+                if(select.Distinct){throw this.Unsupported(node.SortBy.Location,"DISTINCT の結果を、結果の列に無い値で並べる形は、変換できません。");}
+                position=select.SelectItems.Count;
+                var key=this.Known(this.Value(sort,scope));
+                select.SelectItems.Add(new("",key.Expression));
+                types.Add(key.Type);
+            }
+            positions.Add(position);
+        }
+        select.HasAggregates=this.aggregates>0;
+        this.types[select]=[..types];
+        var outer=this.Wrap(select);
+        outer.Top=Top(count,query.SortClause.Select((node,index)=>this.SortKey(node.SortBy,new(outer.SelectItems[positions[index]].Expression,types[positions[index]]))));
+        // 並べるためだけの列は、結果に入れない。
+        outer.SelectItems.RemoveRange(visible,outer.SelectItems.Count-visible);
+        this.types[outer]=[..types.Take(visible)];
+        return outer;
+
+        static bool SameColumn(Pg.Node left,Pg.Node right)=>left.ColumnRef is{} a&&right.ColumnRef is{} b&&a.Fields.Count==b.Fields.Count
+            &&a.Fields.Zip(b.Fields).All(static pair=>pair.First.String is{} x&&pair.Second.String is{} y&&x.Sval==y.Sval);
     }
     private static BoundLiteral Integer(int value)=>new(string.Create(CultureInfo.InvariantCulture,$"(int?){value}"),SqlTypeRules.Int);
     // 大きさの順が、設定によらず同じになる型。
@@ -344,13 +426,17 @@ internal sealed partial class PgBinder(TranslationCatalog catalog,PgSyntax synta
         if(reference.Fields.Any(static field=>field.String is null)){throw this.Unsupported(reference.Location,"行の全体を値として使う式は、変換できません。");}
         string[] names=[..reference.Fields.Select(static field=>field.String.Sval)];
         if(names.Length>3){throw this.Unsupported(reference.Location,"別の DB の列は、変換できません。");}
+        var known=this.Parameters.TryGetValue(names.Length==2&&names[0]==this.FunctionName?names[1]:string.Join('\0',names),out var variable);
+        if(known&&this.Conflict==PgConflict.Variable){return variable!;}
         for(var current=scope;current is not null;current=current.Outer){
             var rows=current.Rows.Where(row=>names.Length==1||row.Alias==names[^2]&&(names.Length<3||row.Relation.Schema==names[0]))
                 .SelectMany(row=>row.Relation.Columns.Where(column=>column.Name==names[^1]).Select(column=>(Row:row,Column:column))).Take(2).ToArray();
+            if(rows.Length>0&&known&&this.Conflict==PgConflict.Error){throw this.Unsupported(reference.Location,$"{string.Join(".",names)} が、変数と列の両方に当たります。元の DB でもエラーになります。");}
             if(rows.Length==1){return this.Column(rows[0].Row,rows[0].Column,reference.Location);}
             if(rows.Length>1){throw this.Unsupported(reference.Location,$"列 {names[^1]} が、どの表の列か決まりません。");}
         }
-        if((names.Length==1||names.Length==2&&names[0]==this.FunctionName)&&this.Parameters.TryGetValue(names[^1],out var parameter)){return parameter;}
+        if(known){return variable!;}
+        if(this.Unreadable.TryGetValue(names[0],out var reason)){throw this.Unsupported(reference.Location,reason);}
         throw this.Unsupported(reference.Location,$"列 {string.Join(".",names)} が見つかりません。");
     }
 }

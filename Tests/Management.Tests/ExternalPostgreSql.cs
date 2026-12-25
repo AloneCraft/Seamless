@@ -1,8 +1,24 @@
+using System.Globalization;
+using System.Reflection;
+using System.Runtime.InteropServices;
+using System.Runtime.Loader;
+using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.CSharp;
+using Microsoft.CodeAnalysis.CSharp.Syntax;
+using Microsoft.CodeAnalysis.Diagnostics;
 using Npgsql;
+using Seamless.Database;
+using Seamless.Database.Compilation;
+using Seamless.Database.Gateway.Hosting;
+using Seamless.Database.Gateway.Sql;
+using Seamless.Database.Gateway.Tds;
 using Seamless.Database.PostgreSql;
+using Seamless.Database.Query;
+using Seamless.Database.Rdbms;
 using Seamless.Database.Transfer;
 using Seamless.Management;
 using Seamless.Management.Server;
+using Seamless.Transactions;
 
 namespace Management.Tests;
 
@@ -128,6 +144,44 @@ public sealed class ExternalPostgreSql{
         }
     }
 
+    /// <summary>ビューと関数は C# になって公開される。手続きは断り、DB の公開は止めない。</summary>
+    [ExternalPostgreSqlFact]public async Task ViewsAndFunctionsArePublished(){
+        await using var server=await Server.CreateAsync();
+        await server.Run("""
+            CREATE TABLE items(id integer PRIMARY KEY,name text,price numeric(9,2));
+            INSERT INTO items SELECT i,'品'||i,i/4.0 FROM generate_series(1,20) i;
+            CREATE VIEW dear AS SELECT id,name||'!' AS name,price*2 AS twice FROM items WHERE price>4;
+            CREATE FUNCTION doubled(n integer) RETURNS integer LANGUAGE sql AS 'SELECT n*2';
+            CREATE FUNCTION steps(n integer) RETURNS integer LANGUAGE plpgsql AS $$ DECLARE total integer := 0; BEGIN FOR i IN 1..n LOOP total := total + i; END LOOP; RETURN total; END $$;
+            CREATE FUNCTION cheap(top numeric) RETURNS TABLE(id integer,label text) LANGUAGE plpgsql AS $$ BEGIN RETURN QUERY SELECT i.id, i.name || '?' FROM items i WHERE i.price < top; END $$;
+            CREATE VIEW stepped AS SELECT id,steps(id) AS total FROM items WHERE id<4;
+            CREATE PROCEDURE touch(a integer) LANGUAGE plpgsql AS $$ BEGIN UPDATE items SET price = 0 WHERE id = a; END $$;
+            """);
+        var root=Path.Combine(Environment.GetEnvironmentVariable("SEAMLESS_MANAGEMENT_TEST_ROOT")??Path.GetTempPath(),"postgresql-"+Guid.NewGuid().ToString("N"));
+        using var store=ManagementStore.Initialize(root,"admin","TestPassword-123");
+        using var service=new Seamless.Management.Server.ManagementService(store,null,startAuditWorker:false);
+        var owner=service.Authenticate(service.Login(new("admin","TestPassword-123")).Token);
+        var transfer=new ExternalTransferService(service,null,new Credentials(),vendors:[vendor]);
+        var input=new ExternalImportPreviewRequest(Server.Request,server.Name,"Routines");
+        var confirmed=await transfer.PreviewAsync(owner,input,default);
+        Assert.Equal(["touch"],confirmed.Issues.Select(static issue=>issue.Name));
+        var status=transfer.Start(owner,new(input,confirmed.Token,null,false,Guid.NewGuid()));
+        var limit=DateTime.UtcNow.AddMinutes(5);
+        while(status.State=="Running"){
+            Assert.True(DateTime.UtcNow<limit,"取り込みが終わりません: "+status.Phase);
+            await Task.Delay(100);
+            status=transfer.Status(status.OperationId);
+        }
+        Assert.True(status.State=="Succeeded",status.Error);
+        // 公開した DB で動かした答えを、元の DB の答えと比べる。
+        foreach(var (id,sql,arguments) in new (string,string,object?[])[]{("public.dear","SELECT id,name,twice FROM dear",[]),("public.stepped","SELECT id,total FROM stepped",[]),("public.cheap","SELECT id,label FROM cheap(2)",[2]),("public.doubled","SELECT doubled(21)",[21]),("public.steps","SELECT steps(100)",[100]),("public.steps","SELECT steps(0)",[0])}){
+            var result=await service.ExecuteObjectAsync(owner,new("Routines",id,[..arguments.Select(static value=>System.Text.Json.JsonSerializer.SerializeToElement(value))]));
+            string[] actual=result.IsSequence?[..result.Rows.Select(static row=>string.Join("|",row.EnumerateObject().Select(static column=>column.Value.ToString())))]:[result.Value!.Value.ToString()];
+            var expected=await server.Read("SELECT string_agg(v::text,E'\\n') FROM ("+sql+") v");
+            Assert.Equal(expected.Split('\n').Select(static row=>row.Trim('(',')').Replace(',','|')).Order(StringComparer.Ordinal),actual.Order(StringComparer.Ordinal));
+        }
+    }
+
     [ExternalPostgreSqlFact]public async Task ServerFailuresAreExplained(){
         var service=new ExternalTransferService(null,null,new Credentials(),vendors:[vendor]);
         var missing=new NpgsqlConnectionStringBuilder(Server.Request.ConnectionString){Database="seamless_nothing_"+Guid.NewGuid().ToString("N")}.ConnectionString;
@@ -139,7 +193,7 @@ public sealed class ExternalPostgreSql{
     }
 
     /// <summary>使い捨ての DB。終わったら、自分の DB だけを消す。</summary>
-    private sealed class Server:IAsyncDisposable{
+    internal sealed class Server:IAsyncDisposable{
         private static readonly NpgsqlConnectionStringBuilder settings=new(Environment.GetEnvironmentVariable(ExternalPostgreSqlFactAttribute.Variable)??""){Pooling=false};
         internal string Name{get;}="seamless_manager_"+Guid.NewGuid().ToString("N");
         /// <summary>管理画面に入れる形。パスワードは分けて渡す。</summary>
@@ -149,6 +203,7 @@ public sealed class ExternalPostgreSql{
             await Execute(null,$"CREATE DATABASE {result.Name} TEMPLATE template0 ENCODING 'UTF8' LOCALE 'C'");
             return result;
         }
+        internal NpgsqlConnection Connect()=>new(new NpgsqlConnectionStringBuilder(settings.ConnectionString){Database=this.Name}.ConnectionString);
         internal async Task Run(string sql)=>await Execute(this.Name,sql);
         internal async Task<string?> Read(string sql)=>(await Execute(this.Name,sql))?.ToString();
         private static async Task<object?> Execute(string? database,string sql){
@@ -166,6 +221,232 @@ public sealed class ExternalPostgreSql{
         public string? Read(string target)=>null;
         public void Write(string target,string userName,string password){}
     }
+}
+/// <summary>PostgreSQL の手続きを取り込み、実物と同じ順に同じ引数で動かして、出力の引数・通知・エラー・表の中身を比べる。</summary>
+public sealed class ExternalPostgreSqlProcedures{
+    private const string tables="""
+        CREATE SCHEMA app;
+        CREATE TABLE app.items(id integer PRIMARY KEY,name varchar(10),price numeric(8,2),day date,active boolean NOT NULL DEFAULT true);
+        INSERT INTO app.items VALUES(1,'a',1.50,'2024-02-29',true),(2,'b',NULL,NULL,false),(3,NULL,10.25,'2020-01-01',true),(4,'a',1.50,'2024-02-29',true),(5,'e',99.99,'2023-12-31',false);
+        CREATE TABLE app.log(no integer GENERATED ALWAYS AS IDENTITY PRIMARY KEY,note text,amount bigint,code varchar(3));
+        CREATE TABLE app.pairs(a integer NOT NULL,b integer NOT NULL,t text,PRIMARY KEY(a,b));
+        CREATE TABLE app.empty(id integer PRIMARY KEY,v text);
+        """;
+    private static string Body(string head,string body)=>head+" LANGUAGE plpgsql AS $body$\n"+body+"\n$body$";
+    private static readonly string[] procedures=[
+        Body("CREATE PROCEDURE app.add_log(p_note text,p_amount bigint)","BEGIN INSERT INTO app.log(note, amount) VALUES (p_note, p_amount); END"),
+        Body("CREATE PROCEDURE app.add_code(p_code text,INOUT p_no integer)","BEGIN INSERT INTO app.log(note, amount, code) VALUES ('code', p_no, p_code) RETURNING no INTO p_no; RAISE NOTICE 'added % as %', p_code, p_no; END"),
+        Body("CREATE PROCEDURE app.raise_prices(rate numeric,OUT changed integer,OUT most numeric)","""
+            BEGIN
+              UPDATE app.items SET price = price * rate, name = left(coalesce(name, '') || '+', 10) WHERE price IS NOT NULL AND active;
+              GET DIAGNOSTICS changed = ROW_COUNT;
+              SELECT max(price) INTO most FROM app.items;
+            END
+            """),
+        Body("CREATE PROCEDURE app.remove(lowest integer,INOUT note text)","BEGIN DELETE FROM app.items i WHERE i.id >= lowest AND NOT EXISTS (SELECT 1 FROM app.pairs p WHERE p.a = i.id); IF FOUND THEN note := note || ' gone'; ELSE note := NULL; END IF; END"),
+        Body("CREATE PROCEDURE app.fails_late(a integer)","BEGIN INSERT INTO app.empty VALUES (a, 'x'); UPDATE app.empty SET v = 'y'; IF a > 5 THEN RAISE EXCEPTION 'late %', a; END IF; INSERT INTO app.empty VALUES (100 / a, 'z'); END"),
+        Body("CREATE PROCEDURE app.keeps_going(a integer)","""
+            BEGIN
+              INSERT INTO app.log(note) VALUES ('first');
+              BEGIN
+                INSERT INTO app.log(note, amount) VALUES ('second', a);
+                INSERT INTO app.pairs VALUES (a, a, 'p');
+                INSERT INTO app.pairs VALUES (a, 1, 'q');
+              EXCEPTION
+                WHEN unique_violation THEN INSERT INTO app.log(note) VALUES ('dup ' || a);
+                WHEN not_null_violation THEN INSERT INTO app.log(note) VALUES ('null');
+              END;
+              INSERT INTO app.log(note) VALUES ('last');
+            END
+            """),
+        Body("CREATE PROCEDURE app.inner_block(a integer)","""
+            BEGIN
+              INSERT INTO app.log(note) VALUES ('outer');
+              BEGIN
+                INSERT INTO app.log(note) VALUES ('middle');
+                BEGIN
+                  INSERT INTO app.log(note, code) VALUES ('inner', repeat('x', a));
+                  IF a = 2 THEN RAISE EXCEPTION 'two'; END IF;
+                  INSERT INTO app.log(note) VALUES ('after inner');
+                EXCEPTION WHEN string_data_right_truncation THEN
+                  INSERT INTO app.log(note) VALUES ('long');
+                  RAISE EXCEPTION 'again';
+                END;
+                INSERT INTO app.log(note) VALUES ('after middle');
+              EXCEPTION WHEN raise_exception THEN INSERT INTO app.log(note) VALUES ('caught');
+              END;
+              IF a = 0 THEN PERFORM 1 / a; END IF;
+            END
+            """),
+        Body("CREATE PROCEDURE app.returns_early(a integer)","BEGIN BEGIN INSERT INTO app.log(note) VALUES ('early'); IF a = 1 THEN RETURN; END IF; INSERT INTO app.log(note) VALUES ('not early'); EXCEPTION WHEN OTHERS THEN RAISE; END; INSERT INTO app.log(note, amount) VALUES ('end', 1 / a); END"),
+        Body("CREATE PROCEDURE app.calls_twice(a integer,OUT last_no integer)","DECLARE n integer := a; BEGIN CALL app.add_code('c' || a, n); CALL app.add_log('called', n + 1); last_no := n; IF a = 7 THEN CALL app.fails_late(9); END IF; END"),
+        Body("CREATE PROCEDURE app.copies()","BEGIN INSERT INTO app.log(note, amount) SELECT name, count(*) FROM app.items GROUP BY name ORDER BY count(*) DESC, min(id); INSERT INTO app.log(note) SELECT note FROM app.log WHERE no < 3 ORDER BY no DESC; END"),
+        Body("CREATE PROCEDURE app.per_row()","DECLARE r record; BEGIN FOR r IN SELECT id, price FROM app.items ORDER BY id DESC LOOP IF r.price IS NULL THEN DELETE FROM app.items WHERE id = r.id; ELSE UPDATE app.items SET price = r.price + r.id WHERE id = r.id; INSERT INTO app.log(note, amount) VALUES ('row', r.id); END IF; END LOOP; END"),
+        Body("CREATE PROCEDURE app.commits(a integer)","BEGIN FOR i IN 1..4 LOOP INSERT INTO app.log(note, amount) VALUES ('commit', i); IF i % 2 = 0 THEN COMMIT; ELSIF i = 3 THEN ROLLBACK; END IF; END LOOP; INSERT INTO app.log(note, amount) VALUES ('tail', 10 / a); END"),
+        Body("CREATE PROCEDURE app.many_values()","BEGIN INSERT INTO app.pairs(a, b, t) VALUES (50, 1, 'x'), (50, 2, DEFAULT), (51, 1.6, NULL); END".Replace("DEFAULT","'d'",StringComparison.Ordinal)),
+        Body("CREATE PROCEDURE app.defaults(a integer)","BEGIN INSERT INTO app.items(id, name, active) VALUES (a, 'def', DEFAULT); INSERT INTO app.items VALUES (a + 1, 'pos', 3.14159); END"),
+        Body("CREATE PROCEDURE app.too_long(a text)","BEGIN INSERT INTO app.items(id, name) VALUES (900, a); END"),
+        Body("CREATE PROCEDURE app.notices(a boolean,b numeric,d date)","BEGIN RAISE INFO 'a=%', a; RAISE WARNING '% and %', round(b, 2), d IS NULL; RAISE NOTICE 'plain'; END"),
+        "CREATE PROCEDURE app.plain_sql(a integer,b text) LANGUAGE sql AS $$ INSERT INTO app.log(note, amount) VALUES (b, a); UPDATE app.log SET amount = amount + 1 WHERE note = b; DELETE FROM app.log WHERE amount > 1000; $$",
+        "CREATE PROCEDURE app.atomic_sql(a integer) LANGUAGE sql BEGIN ATOMIC INSERT INTO app.empty(id, v) VALUES (a, 'atomic'); INSERT INTO app.empty(id, v) VALUES (a + 1, 'more'); END",
+        "CREATE PROCEDURE app.by_path() LANGUAGE plpgsql SET search_path=app AS $$ BEGIN UPDATE pairs SET t = 'path' WHERE a = 50; CALL add_log('path', 0); END $$",
+        Body("CREATE PROCEDURE app.clocked()","DECLARE t timestamptz := now(); BEGIN IF t <> now() OR t <> CURRENT_TIMESTAMP OR now()::date <> CURRENT_DATE THEN RAISE EXCEPTION 'moved'; END IF; INSERT INTO app.log(note) VALUES ('clock'); END"),
+        Body("CREATE PROCEDURE app.only_reads(INOUT n bigint)","BEGIN SELECT count(*) + n INTO n FROM app.log; END")];
+    // 呼ぶ順に、表の中身が変わっていく。
+    private static readonly string[] scenario=["add_log('one',1)","add_log(NULL,NULL)","add_code('A',5)","add_code('A',6)","add_code('ABCD',6)","add_code('AB   ',6)","raise_prices(1.155,NULL,NULL)","raise_prices(1000000,NULL,NULL)","keeps_going(1)","keeps_going(2)","keeps_going(2)","keeps_going(NULL)",
+        "remove(4,'n')","remove(4,'n')","fails_late(3)","fails_late(3)","fails_late(6)","fails_late(0)","inner_block(1)","inner_block(2)","inner_block(9)","inner_block(0)","returns_early(1)","returns_early(2)","returns_early(0)",
+        "calls_twice(1,NULL)","calls_twice(7,NULL)","calls_twice(1,NULL)","copies()","per_row()","commits(1)","commits(0)","many_values()","many_values()","defaults(30)","defaults(30)","too_long('0123456789   ')","too_long('01234567890')",
+        "notices(true,1.50,'2024-01-02')","notices(NULL,NULL,NULL)","plain_sql(5,'sql')","plain_sql(1000,'sql')","atomic_sql(70)","atomic_sql(69)","by_path()","clocked()","only_reads(5)","only_reads(NULL)"];
+
+    [ExternalPostgreSqlFact]public Task ProceduresLeaveTheSameTables()=>Compare(true);
+    [ExternalPostgreSqlFact]public Task ProceduresLeaveTheSameTablesWithExclusiveTransactions()=>Compare(false);
+    private static async Task Compare(bool versioned){
+        await using var origin=await ExternalPostgreSql.Server.CreateAsync();
+        // Npgsql は、BEGIN ATOMIC の中の ; で文を切ってしまう。文字にして渡す。
+        await origin.Run(tables+string.Concat(procedures.Select(static procedure=>"DO $do$ BEGIN EXECUTE $create$"+procedure+"$create$; END $do$;\n")));
+        var catalog=ExternalTransferService.GatewayCatalog(await PostgreSqlCatalogReader.ReadAsync(async (sql,_)=>(await origin.Read(sql))!),"Copy");
+        Assert.DoesNotContain(catalog.ImportIssues!,static issue=>issue.Kind==CompatibilityObjectKind.StoredProcedure);
+        var root=Directory.CreateTempSubdirectory("seamless-pg-procedures-").FullName;
+        var dotnet=Path.GetFullPath(Path.Combine(RuntimeEnvironment.GetRuntimeDirectory(),"..","..","..",OperatingSystem.IsWindows()?"dotnet.exe":"dotnet"));
+        var generator=Environment.GetEnvironmentVariable("SEAMLESS_TEST_GENERATOR_ASSEMBLY")??Path.GetFullPath(Path.Combine(AppContext.BaseDirectory,"..","..","Generator",new DirectoryInfo(AppContext.BaseDirectory).Name,"Seamless.Database.Generator.dll"));
+        var references=GeneratedAssemblyBuilder.RuntimeReferences();
+        var builder=new GeneratedAssemblyBuilder(new(Path.Combine(root,"generated"),Path.Combine(root,"cache"),dotnet,generator,references));
+        var options=new DatabaseContainerOptions{TransactionConcurrency=TransactionConcurrencyMode.Optimistic,
+            TransactionHistory=new(){MaxRetainedMemoryBytes=1<<20,MaxRetainedStorageBytes=8<<20,MaxMetadataBytes=2<<20,MaintenanceReserveMemoryBytes=64<<10,MaintenanceReserveStorageBytes=1<<20,MaintenanceWaitTimeout=TimeSpan.FromMinutes(1)},
+            IndexSize=16,PageSize=4096,SegmentSize=65536,MemorySize=65536,ManagedMemoryLimitBytes=256L<<20,TemporaryStorageLimitBytes=256L<<20,TransactionMemoryLimit=1024};
+        if(!versioned){options=options with{TransactionHistory=null,TransactionConcurrency=TransactionConcurrencyMode.Exclusive};}
+        try{
+            // 手続きを断った形で、DB の全体が公開できることも、ここで確かめている。
+            using var host=await GatewayDatabaseHost.OpenAsync(Path.Combine(root,"data"),builder,options,[catalog],
+                initialDataSource:(_,tables)=>new PostgreSqlImportSource(origin.Connect(),tables.Tables,false,default));
+            var registration=host.Databases.Resolve("Copy");
+            // 公開した DB の名前空間には、名前から作った印が付く。同じ名前で訳す。
+            var published=((InProcessDatabaseAdapter)registration.Adapter).Database.GetType();
+            var generated=CSharpDatabaseGenerator.GenerateManagedImport(catalog with{Name=published.Namespace!},new ViewImportOptions(new PostgreSqlViewTranslator{TranslatesProcedures=true}));
+            AssertNone(string.Join("\n",generated.Routines.Where(static routine=>routine.IsStub).Select(static routine=>routine.SourceName+": "+routine.CompilationDiagnostic)));
+            AssertNone(string.Join("\n",generated.Compatibility.Where(static issue=>issue.Kind==CompatibilityObjectKind.StoredProcedure&&issue.Code!="POSTGRESQL_PROCEDURE_CLOCK").Select(static issue=>issue.Name+": "+issue.Difference)));
+            Bind(published.Assembly,generated,references,(DatabaseRoutineDefinition[])registration.Routines);
+            var engine=new SqlExecutionEngine(host.Databases);
+            using var session=new SessionContext(1,"Copy");
+            await using var connection=origin.Connect();
+            await connection.OpenAsync();
+            var notices=new List<string>();
+            connection.Notice+=(_,notice)=>notices.Add(notice.Notice.MessageText);
+            var different=new List<string>();
+            var detail="";
+            await Tables("始め");
+            foreach(var call in scenario){
+                notices.Clear();
+                var name=call[..call.IndexOf('(')];
+                var routine=catalog.Schemas.Single(static schema=>schema.Name=="app").Routines.Single(routine=>routine.Name==name);
+                var values=call[(name.Length+1)..^1] is{Length:>0} written?written.Split(','):[];
+                var expected=new List<string>();
+                try{
+                    await using var command=connection.CreateCommand();
+                    command.CommandText="CALL app."+name+"("+string.Join(",",values.Select((value,index)=>value+"::"+Origin(routine.Parameters[index].Type)))+")";
+                    await using var reader=await command.ExecuteReaderAsync();
+                    while(await reader.ReadAsync()){expected.AddRange(Enumerable.Range(0,reader.FieldCount).Select(index=>Text(reader.IsDBNull(index)?null:reader.GetValue(index))));}
+                }catch(PostgresException error){expected.Add(error.SqlState=="P0001"?"エラー "+error.MessageText:"エラー");}
+                expected.AddRange(notices.Select(static notice=>"通知 "+notice));
+                var outputs=new List<string>();
+                var messages=new List<string>();
+                string? failure=null;
+                detail="";
+                try{
+                    // 引数の値も、実物の PostgreSQL に作らせる。
+                    var given=new object?[values.Length];
+                    if(values.Length>0){
+                        await using var command=connection.CreateCommand();
+                        command.CommandText="SELECT "+string.Join(",",values.Select((value,index)=>value+"::"+Origin(routine.Parameters[index].Type)));
+                        await using var reader=await command.ExecuteReaderAsync();
+                        Assert.True(await reader.ReadAsync());
+                        for(var index=0;index<given.Length;index++){given[index]=reader.IsDBNull(index)?null:reader.GetValue(index) is DateTime day?DateOnly.FromDateTime(day):reader.GetValue(index);}
+                    }
+                    foreach(var result in Call(engine,registration.Routines.Single(item=>item.Name==name),session,given,outputs)){
+                        if(result.StatementError is{} error){failure??=Failure(error);}
+                        else if(result.Information is{} text){messages.Add("通知 "+text);}
+                    }
+                }catch(SqlQueryException error){
+                    failure=Failure(error);
+                    messages.AddRange((error.PrecedingResults?.Cast<QueryResult>()??[]).Select(static result=>result.Information).OfType<string>().Select(static text=>"通知 "+text));
+                }
+                string[] actual=[..failure is null?outputs:[failure],..messages];
+                if(!expected.SequenceEqual(actual)){different.Add($"{call}: 元 {string.Join(" / ",expected)} 変換 {string.Join(" / ",actual)} {detail}");}
+                if(session.IsInTransaction){different.Add($"{call}: 取引が残っています。");}
+                await Tables(call);
+                if(different.Count>12){break;}
+            }
+            AssertNone(string.Join("\n",different));
+
+            string Failure(SqlQueryException error){
+                detail=error.Number+" "+error.Message;
+                return error.Number==50000?"エラー "+error.Message:"エラー";
+            }
+            async Task Tables(string after){
+                foreach(var (table,columns) in new[]{("items","id,name,price,day,active"),("log","no,note,amount,code"),("pairs","a,b,t"),("empty","id,v")}){
+                    var expected=new List<string>();
+                    await using(var command=connection.CreateCommand()){
+                        command.CommandText=$"SELECT {columns} FROM app.{table}";
+                        await using var reader=await command.ExecuteReaderAsync();
+                        while(await reader.ReadAsync()){expected.Add(string.Join("|",Enumerable.Range(0,reader.FieldCount).Select(index=>Text(reader.IsDBNull(index)?null:reader.GetValue(index)))));}
+                    }
+                    string[] actual=[..engine.Execute($"SELECT {columns} FROM app.{table}",session).Rows.Select(static row=>string.Join("|",row.Select(static value=>Text(value))))];
+                    var (missing,extra)=(expected.Except(actual).ToArray(),actual.Except(expected).ToArray());
+                    if(missing.Length+extra.Length>0||expected.Count!=actual.Length){different.Add($"{after} の後の {table}: 元だけ {string.Join(" / ",missing)} 変換だけ {string.Join(" / ",extra)}");}
+                }
+            }
+        }finally{Directory.Delete(root,true);}
+    }
+    private static string Origin(DatabaseType type)=>type.SqlTypeName switch{"decimal"=>"numeric","bit"=>"boolean","nvarchar" or "varchar"=>"text",var other=>other};
+    // 手続きの中から手続きを呼ぶときと同じ入口。SQL の EXEC は、この入口の前で利用者の権限を確かめるだけが違う。
+    private static IReadOnlyList<QueryResult> Call(SqlExecutionEngine engine,DatabaseRoutineDefinition routine,SessionContext session,object?[] values,List<string> outputs){
+        Func<IReadOnlyList<SqlParameter>,IReadOnlySet<string>?,IReadOnlyDictionary<string,object?>> bind=(parameters,_)=>parameters.Select((parameter,index)=>(parameter.Name,Value:values[index])).ToDictionary(static item=>item.Name,static item=>item.Value);
+        Action<IReadOnlyList<SqlParameter>,IReadOnlyDictionary<string,object?>> publish=(parameters,result)=>outputs.AddRange(parameters.Where(parameter=>result.ContainsKey(parameter.Name)).Select(parameter=>Text(result[parameter.Name])));
+        return session.Run(()=>{
+            using var context=DatabaseRegistry.EnterSqlSession(session);
+            return (IReadOnlyList<QueryResult>)typeof(SqlExecutionEngine).GetMethod("ExecuteAuthorProcedure",BindingFlags.NonPublic|BindingFlags.Instance)!
+                .Invoke(engine,BindingFlags.DoNotWrapExceptions,null,[new SqlObjectName("Copy",routine.Schema,routine.Name),routine.Author,routine,session,null,bind,publish,null],null)!;
+        });
+    }
+    // 公開の部分は、まだ SQL Server の手続きしか読めない。公開した DB に合わせて手続きだけを組み立て、目録の引数から同じ物を作って差し替える。
+    private static void Bind(Assembly published,GeneratedDatabase generated,string[] references,DatabaseRoutineDefinition[] routines){
+        var root=CSharpSyntaxTree.ParseText(Assert.Single(generated.Files).Content).GetCompilationUnitRoot();
+        var outer=(NamespaceDeclarationSyntax)Assert.Single(root.Members);
+        var source=root.WithMembers([outer.WithMembers([outer.Members.OfType<NamespaceDeclarationSyntax>().Single(static space=>space.Name.ToString()=="Procedures")])]);
+        var platform=((string)AppContext.GetData("TRUSTED_PLATFORM_ASSEMBLIES")!).Split(Path.PathSeparator).Where(static path=>Path.GetFileName(path).StartsWith("System.",StringComparison.Ordinal));
+        var usings=CSharpSyntaxTree.ParseText("global using System;global using System.Collections.Generic;global using System.Linq;");
+        var compilation=CSharpCompilation.Create("ImportedProcedures",[usings,CSharpSyntaxTree.Create(source)],
+            platform.Concat(references).Append(published.Location).Distinct().Select(static path=>MetadataReference.CreateFromFile(path)),
+            new(OutputKind.DynamicallyLinkedLibrary,nullableContextOptions:NullableContextOptions.Enable));
+        // 公開の時と同じ検査。DB を読む手段を外の部品へ渡さない。
+        var policy=compilation.WithAnalyzers([new Seamless.Database.Generator.DatabaseAccessPolicyAnalyzer()]).GetAnalyzerDiagnosticsAsync().GetAwaiter().GetResult();
+        AssertNone(string.Join("\n",policy.Select(static item=>item.Id+" "+item.Location.SourceTree!.GetText().Lines[item.Location.GetLineSpan().StartLinePosition.Line].ToString().Trim()+"\n    "+item.Location.SourceTree!.GetText().ToString(item.Location.SourceSpan)).Distinct()));
+        using var image=new MemoryStream();
+        var emitted=compilation.Emit(image);
+        Assert.True(emitted.Success,string.Join("\n",emitted.Diagnostics.Where(static item=>item.Severity==DiagnosticSeverity.Error)));
+        image.Position=0;
+        var assembly=AssemblyLoadContext.GetLoadContext(published)!.LoadFromStream(image);
+        for(var index=0;index<routines.Length;index++){
+            var routine=routines[index].Catalog!;
+            var binding=generated.Routines.Single(item=>item.SourceName==routine.Name);
+            var method=assembly.GetType(binding.DeclaringTypeName,true)!.GetMethod(binding.MethodName,BindingFlags.Public|BindingFlags.Static|BindingFlags.DeclaredOnly)!;
+            var arguments=method.GetParameters();
+            SqlParameter[] parameters=[..routine.Parameters.OrderBy(static parameter=>parameter.Ordinal).Select(static parameter=>new SqlParameter(parameter.Name,ComparisonHost.ToSqlType(parameter.Type with{RuntimeType=null}),true))];
+            routines[index]=routines[index] with{Author=new(method,arguments[0].ParameterType,arguments[2..],1,binding.CSharpSource,parameters)};
+        }
+    }
+    private static string Text(object? value)=>value switch{
+        null=>"NULL",
+        bool flag=>flag?"true":"false",
+        // 小数の末尾の 0 は、値の違いではない。
+        decimal number=>number.ToString("0.############################",CultureInfo.InvariantCulture),
+        DateOnly date=>date.ToString("O",CultureInfo.InvariantCulture),
+        DateTime{TimeOfDay.Ticks:0} day=>day.ToString("yyyy-MM-dd",CultureInfo.InvariantCulture),
+        string text=>"'"+text+"'",
+        IFormattable other=>other.ToString(null,CultureInfo.InvariantCulture),
+        _=>value.ToString()!
+    };
+    private static void AssertNone(string differences)=>Assert.True(differences.Length==0,differences);
 }
 internal sealed class ExternalPostgreSqlFactAttribute:FactAttribute{
     internal const string Variable="SEAMLESS_POSTGRESQL_TEST_CONNECTION";

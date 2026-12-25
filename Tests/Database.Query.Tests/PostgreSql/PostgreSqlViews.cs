@@ -150,6 +150,7 @@ public sealed class PostgreSqlViews{
             var generated=managed?CSharpDatabaseGenerator.GenerateManagedImport(catalog,options):CSharpDatabaseGenerator.Generate(catalog,options);
             AssertNone(string.Join("\n",generated.Compatibility.Where(static issue=>issue.Kind==CompatibilityObjectKind.View&&issue.Code is not("PGT_ORDER" or "PGT_FLOAT_SUM")).Select(static issue=>issue.Name+": "+issue.Difference)));
             Assert.Equal(views.Select(static view=>view.Name).Order(StringComparer.Ordinal),generated.Views.Select(static view=>view.SourceName).Order(StringComparer.Ordinal));
+            await PostgreSqlFunctionImports.CheckPolicy(generated);
             var context=new AssemblyLoadContext(nameof(PostgreSqlViews),isCollectible:true);
             var different=new List<string>();
             try{

@@ -5,15 +5,17 @@ using Pg=PgSqlParser;
 
 namespace Seamless.Database.PostgreSql;
 
-/// <summary>中身が1つの SELECT か式の、LANGUAGE sql の関数を C# の本体へ訳す。</summary>
+/// <summary>関数と手続きを C# の本体へ訳す。中身が1つの SELECT か式の LANGUAGE sql の関数は、ここで訳す。ほかは <see cref="PlpgsqlTranslator"/> が文ごとに訳す。</summary>
 internal static class PgRoutineTranslator{
     private const string Projection="global::Seamless.Database.SqlServer.Functions.SqlProjection.ProjectRows";
     private sealed record Source(PgSyntax Syntax,Pg.SelectStmt? Query,Pg.Node? Value,string[] SearchPath,bool IsStrict);
 
     internal static TranslatedScalarFunction Scalar(RoutineCatalog routine,TranslationCatalog catalog)=>
         Translate<TranslatedScalarFunction>(()=>{
+            var header=Header(routine);
+            if(header.Language!="sql"){return PlpgsqlTranslator.Scalar(routine,catalog,header);}
             var names=CSharpDatabaseGenerator.RoutineParameterNames(routine,hasReceiver:true);
-            var source=Read(routine);
+            var source=Read(header);
             var binder=Binder(routine,catalog,source,names);
             // 並べ替えだけがある問い合わせは、先頭の行の値が答えになる。
             if(source.Query is{SortClause.Count:>0,LimitCount:null} sorted){
@@ -35,7 +37,9 @@ internal static class PgRoutineTranslator{
 
     internal static TranslatedTableFunction Table(RoutineCatalog routine,IReadOnlyList<ColumnCatalog> columns,TranslationCatalog catalog,IReadOnlyDictionary<string,string> names,string rowType)=>
         Translate<TranslatedTableFunction>(()=>{
-            var source=Read(routine);
+            var header=Header(routine);
+            if(header.Language!="sql"){return PlpgsqlTranslator.Table(routine,columns,catalog,header,names,rowType);}
+            var source=Read(header);
             var binder=Binder(routine,catalog,source,names);
             DatabaseType[] types=[..columns.Select(static column=>column.Type)];
             SqlTypeDescriptor[] targets=[..types.Select(type=>SqlServerRoutineCompiler.ExpressionType(type,catalog.DatabaseCollation))];
@@ -56,8 +60,9 @@ internal static class PgRoutineTranslator{
         source.IsStrict&&routine.Parameters.Count>0?$"if({string.Join("||",routine.Parameters.Select(parameter=>names[parameter.Name]+" is null"))}){{{skip}}}":"";
 
     private static T Translate<T>(Func<T> translate,Func<string,T> refuse){
-        try{return translate();}catch(TranslationUnsupportedException error){return refuse($"{error.Message}({error.Diagnostic.Line}行 {error.Diagnostic.Column}文字目)");}
+        try{return translate();}catch(TranslationUnsupportedException error){return refuse(Reason(error));}
     }
+    internal static string Reason(TranslationUnsupportedException error)=>$"{error.Message}({error.Diagnostic.Line}行 {error.Diagnostic.Column}文字目)";
     private static PgBinder Binder(RoutineCatalog routine,TranslationCatalog catalog,Source source,IReadOnlyDictionary<string,string> names){
         var values=new Dictionary<string,PgValue>(StringComparer.Ordinal);
         foreach(var parameter in routine.Parameters.OrderBy(static parameter=>parameter.Ordinal)){
@@ -70,28 +75,35 @@ internal static class PgRoutineTranslator{
         }
         return new(catalog,source.Syntax){Parameters=values,FunctionName=routine.Name,SearchPath=source.SearchPath};
     }
-    private static Source Read(RoutineCatalog routine){
-        var syntax=new PgSyntax(routine.Definition!);
-        var function=syntax.Function();
+    /// <summary>定義から、言語と指定と本体を読む。</summary>
+    internal static PgRoutineHeader Header(RoutineCatalog routine){
+        var text=new PgSyntax(routine.Definition!);
+        var function=text.Function();
         string? body=null;
-        var isStrict=false;
+        var language="sql";
+        var (isStrict,isOwner)=(false,false);
         string[] path=[];
         foreach(var option in function.Options.Select(static node=>node.DefElem)){
             switch(option.Defname){
-                case "as" when option.Arg.List is{Items:[{String.Sval:var text}]}:body=text;break;
+                case "as" when option.Arg.List is{Items:[{String.Sval:var written}]}:body=written;break;
                 case "strict":isStrict=option.Arg.Boolean.Boolval;break;
-                case "language" when option.Arg.String.Sval!="sql":throw new TranslationUnsupportedException("PGF001",$"{option.Arg.String.Sval} で書いた関数は、まだ変換できません。",1,1);
+                case "security":isOwner=option.Arg.Boolean.Boolval;break;
+                case "language":language=option.Arg.String.Sval;break;
                 case "set" when option.Arg.VariableSetStmt is{Name:"search_path",Kind:Pg.VariableSetKind.VarSetValue} setting:path=[..setting.Args.Select(static argument=>argument.AConst.Sval.Sval)];break;
-                case "set":throw new TranslationUnsupportedException("PGF001",$"関数の中だけの設定 {option.Arg.VariableSetStmt?.Name} は、変換できません。",1,1);
+                case "set":throw new TranslationUnsupportedException("PGF001",$"中だけの設定 {option.Arg.VariableSetStmt?.Name} は、変換できません。",1,1);
             }
         }
-        if(body is not null){
-            var inner=new PgSyntax(body);
-            return new(inner,inner.Query(),null,path,isStrict);
+        if(language is not("sql" or "plpgsql")){throw new TranslationUnsupportedException("PGF001",$"{language} で書いた物は、変換できません。",1,1);}
+        return new(text,function,language,body??routine.Definition!,body is not null,path,isStrict,isOwner);
+    }
+    private static Source Read(PgRoutineHeader header){
+        if(header.HasBody){
+            var inner=new PgSyntax(header.Body);
+            return new(inner,inner.Query(),null,header.SearchPath,header.IsStrict);
         }
-        return function.SqlBody switch{
-            {ReturnStmt.Returnval:{} value}=>new(syntax,null,value,path,isStrict),
-            {List.Items:[{List.Items:[{SelectStmt:{} query}]}]}=>new(syntax,query,null,path,isStrict),
+        return header.Function.SqlBody switch{
+            {ReturnStmt.Returnval:{} value}=>new(header.Text,null,value,header.SearchPath,header.IsStrict),
+            {List.Items:[{List.Items:[{SelectStmt:{} query}]}]}=>new(header.Text,query,null,header.SearchPath,header.IsStrict),
             _=>throw new TranslationUnsupportedException("PGF001","1つの SELECT 文か式だけの関数ではありません。",1,1)
         };
     }

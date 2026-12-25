@@ -7,7 +7,8 @@ namespace Seamless.Database.PostgreSql;
 /// <param name="Length">varchar と character の長さ。無ければ -1。</param>
 /// <param name="Precision">numeric の全部の桁の上限。大きすぎて分からなければ 38。</param>
 /// <param name="Scale">numeric の小数の桁。値ごとに変わるときは -1。</param>
-internal sealed record PgType(string Name,int Length=-1,int Precision=-1,int Scale=-1){
+/// <param name="Varies">Scale は上限で、表示の桁が値ごとに変わるか。桁の違う numeric を CASE や COALESCE で混ぜると、値は自分の桁のまま残る。</param>
+internal sealed record PgType(string Name,int Length=-1,int Precision=-1,int Scale=-1,bool Varies=false){
     // 桁の決まりが無い numeric の、目録での書き方。表の列は28桁までなので、混ざらない。
     internal const int OpenPrecision=38,OpenScale=20;
     internal const string PaddedCollation="Latin1_General_BIN2";
@@ -28,6 +29,10 @@ internal sealed record PgType(string Name,int Length=-1,int Precision=-1,int Sca
     internal PgType AsNumeric()=>this.Name switch{"int2"=>Numeric(5,0),"int4"=>Numeric(10,0),"int8"=>Numeric(19,0),_=>this};
     /// <summary>decimal の普通の計算で、桁が落ちないことが分かっているか。</summary>
     internal bool FitsDecimal=>this.Scale>=0&&this.Precision<=28;
+
+    /// <summary>割り算の答えの桁が、割られる数の表示の桁で変わりうるか。答えの整数の部分が大きいときだけ、表示の桁が効く。</summary>
+    internal bool AffectsQuotient(PgType divisor)=>(this.Varies||divisor.Varies)
+        &&4*((this.Precision-this.Scale+3)/4-1+(divisor.Scale+3)/4)>16-Math.Max(this.Scale,divisor.Scale);
 
     /// <summary>C# を書く部品に渡す型。</summary>
     internal SqlTypeDescriptor Descriptor=>this.Name switch{

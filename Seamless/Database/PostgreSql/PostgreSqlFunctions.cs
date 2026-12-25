@@ -213,6 +213,12 @@ public static class PostgreSqlFunctions{
         var rest=text[Offset(text,from-1)..];
         return rest[..Offset(rest,end-from)];
     }
+    /// <summary>長さの決まった列か変数へ入れる文字。はみ出した所が空白だけなら切り、ほかの文字があれば例外。</summary>
+    public static string? Fit(string? text,int length){
+        if(text is null){return null;}
+        var end=Offset(text,length);
+        return text.AsSpan(end).TrimEnd(' ').IsEmpty?text[..end]:throw new SqlFunctionException($"value too long for type character varying({length})",8152);
+    }
     /// <summary>左から count 文字。負なら、右の |count| 文字を除いた残り。</summary>
     public static string? Left(string? text,int? count)=>text is null||count is null?null:text[..Offset(text,count<0?Count(text)+(long)count:(long)count)];
     /// <summary>右から count 文字。負なら、左の |count| 文字を除いた残り。</summary>

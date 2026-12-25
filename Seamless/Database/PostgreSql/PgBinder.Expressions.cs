@@ -51,6 +51,7 @@ internal sealed partial class PgBinder{
             }
             case Node.NodeOneofCase.AExpr when node.AExpr.Kind==Pg.A_Expr_Kind.AexprOp&&!IsPredicate(node.AExpr):return this.Operator(node.AExpr,scope);
             case Node.NodeOneofCase.FuncCall:return this.Function(node.FuncCall,scope);
+            case Node.NodeOneofCase.SqlvalueFunction when this.Clock is not null&&node.SqlvalueFunction is{Typmod:-1} clock&&this.Moment(clock.Op) is{} moment:return moment;
             case Node.NodeOneofCase.SqlvalueFunction:throw this.Unsupported(node.SqlvalueFunction.Location,"今の日時や利用者の名前を返す式は、元の DB の時刻の設定で変わるため、変換できません。");
             case Node.NodeOneofCase.SubLink when node.SubLink.SubLinkType==Pg.SubLinkType.ExprSublink:{
                 var query=this.Simple(this.Bind(node.SubLink.Subselect.SelectStmt,scope));
@@ -65,6 +66,16 @@ internal sealed partial class PgBinder{
             default:throw this.Unsupported(-1,$"{node.NodeCase} の形の式は、変換できません。");
         }
     });
+    // 取引の始まりの日時。時差の無い型の答えは、サーバーの時差で決まる。
+    private PgValue? Moment(Pg.SQLValueFunctionOp operation){
+        PgValue now=new(new BoundLiteral($"(global::System.DateTimeOffset?){this.Clock}",PgType.TimestampTz.Descriptor),PgType.TimestampTz,Clock:this.Clock);
+        return operation switch{
+            Pg.SQLValueFunctionOp.SvfopCurrentTimestamp=>now,
+            Pg.SQLValueFunctionOp.SvfopLocaltimestamp=>this.Cast(now,PgType.Timestamp,-1),
+            Pg.SQLValueFunctionOp.SvfopCurrentDate=>this.Cast(now,PgType.Date,-1),
+            _=>null
+        };
+    }
     // 型の決まらない定数は、文字にする。
     private PgValue Known(PgValue value)=>value.Type.IsUnknown?this.Cast(value,PgType.Text,-1):value;
     private PgValue Constant(Pg.A_Const constant){
@@ -102,7 +113,7 @@ internal sealed partial class PgBinder{
     }
 
     // ---- 型 ----
-    private PgType TypeOf(Pg.TypeName name){
+    internal PgType TypeOf(Pg.TypeName name){
         string[] parts=[..name.Names.Select(static part=>part.String.Sval)];
         if(name.ArrayBounds.Count>0||name.Setof||name.PctType||parts.Length>1&&parts[0]!="pg_catalog"){throw this.Unsupported(name.Location,$"型 {string.Join(".",parts)}{(name.ArrayBounds.Count>0?"[]":"")} は、変換できません。");}
         int[] modifiers=[..name.Typmods.Select(node=>node.AConst?.Ival is{} number?number.Ival:throw this.Unsupported(name.Location,"型の長さか桁を読めません。"))];
@@ -135,7 +146,7 @@ internal sealed partial class PgBinder{
         if(left.Name=="date"&&right.Name=="timestamp"||left.Name=="timestamp"&&right.Name=="date"){return PgType.Timestamp;}
         throw this.Unsupported(location,$"{left} と {right} を、同じ型にそろえられません。");
 
-        static PgType Widest(PgType a,PgType b)=>a.Scale<0||b.Scale<0?PgType.Open:PgType.Numeric(Math.Max(a.Precision-a.Scale,b.Precision-b.Scale)+Math.Max(a.Scale,b.Scale),Math.Max(a.Scale,b.Scale));
+        static PgType Widest(PgType a,PgType b)=>a.Scale<0||b.Scale<0?PgType.Open:PgType.Numeric(Math.Max(a.Precision-a.Scale,b.Precision-b.Scale)+Math.Max(a.Scale,b.Scale),Math.Max(a.Scale,b.Scale)) with{Varies=a.Varies||b.Varies||a.Scale!=b.Scale};
     }
     private BoundExpression[] Common(PgValue[] values,int location,out PgType type){
         var common=values.Select(static value=>value.Type).Aggregate((left,right)=>this.Common(left,right,location));
@@ -157,8 +168,8 @@ internal sealed partial class PgBinder{
                 // character の後ろの空白は、ほかの文字の型にすると消える。
                 var plain=source.Name=="bpchar"&&target.Name!="bpchar"?Call("TrimEnd",PgType.Text,expression," "):expression;
                 if(target.Length>0&&(source.Length<0||source.Length>target.Length)){
-                    if(!written){throw this.Unsupported(location,$"{source} を {target} へ入れると、長い文字がエラーになります。");}
-                    plain=Call("Left",target,plain,target.Length);
+                    if(!written&&!this.ChecksLength){throw this.Unsupported(location,$"{source} を {target} へ入れると、長い文字がエラーになります。");}
+                    plain=Call(written?"Left":"Fit",target,plain,target.Length);
                 }
                 // character は、決まった長さまで空白で埋める。
                 if(target is{Name:"bpchar",Length:>0}&&source.Length!=target.Length){plain=Call("PadRight",target,plain,target.Length," ");}
@@ -166,7 +177,7 @@ internal sealed partial class PgBinder{
             }
             var converted=source.Name switch{
                 "int2" or "int4" or "int8"=>new BoundConvert(expression,SqlTypeRules.NVarChar(-1,PostgreSqlTypes.TextCollation),0),
-                "numeric" when source.Scale>=0=>Call("ToText",PgType.Text,expression,source.Scale),
+                "numeric" when source is{Scale:>=0,Varies:false}=>Call("ToText",PgType.Text,expression,source.Scale),
                 "bool"=>(BoundExpression)Call("ToText",PgType.Text,expression),
                 "uuid"=>throw this.Unsupported(location,"uuid を文字にする変換は、できません。"),
                 "numeric"=>throw this.Unsupported(location,"小数の桁が値ごとに変わる numeric は、同じ文字にできません。"),
@@ -197,6 +208,9 @@ internal sealed partial class PgBinder{
             return new(target.Name=="float4"?Call("ToSingle",target,expression):new BoundConvert(expression,target.Descriptor,0),target);
         }
         if(target.Name=="bool"&&source.Name=="int4"&&written){return new(new BoundConvert(expression,target.Descriptor,0),target);}
+        if(value.Clock is{} clock&&target.Name is "timestamp" or "date"){
+            return new(new BoundLiteral($"(global::System.DateTime?){clock}.LocalDateTime{(target.Name=="date"?".Date":"")}",target.Descriptor),target);
+        }
         if(target.Name=="timestamp"&&source.Name=="date"||target.Name=="date"&&source.Name=="timestamp"){return new(new BoundConvert(expression,target.Descriptor,0),target);}
         throw this.Unsupported(location,$"{source} から {target} への変換は、できません。");
     }
@@ -295,6 +309,7 @@ internal sealed partial class PgBinder{
             var known=a.Scale>=0&&b.Scale>=0;
             if(name=="/"){
                 if(!known){throw this.Unsupported(location,"割り算や平均の結果をさらに割る計算は、答えの桁を同じにできません。先に ::numeric(p,s) か round で桁を決めると、変換できます。");}
+                if(a.AffectsQuotient(b)){throw this.Unsupported(location,"小数の桁の違う numeric を混ぜた大きな数の割り算は、答えの桁を同じにできません。先に ::numeric(p,s) で桁を決めると、変換できます。");}
                 return new(Call("Divide",PgType.Open,x.Expression,y.Expression,a.Scale,b.Scale),PgType.Open);
             }
             var type=!known?PgType.Open:name switch{
@@ -302,6 +317,7 @@ internal sealed partial class PgBinder{
                 "%"=>PgType.Numeric(Math.Max(a.Precision-a.Scale,b.Precision-b.Scale)+Math.Max(a.Scale,b.Scale),Math.Max(a.Scale,b.Scale)),
                 _=>PgType.Numeric(Math.Max(a.Precision-a.Scale,b.Precision-b.Scale)+Math.Max(a.Scale,b.Scale)+1,Math.Max(a.Scale,b.Scale))
             };
+            if(known){type=type with{Varies=a.Varies||b.Varies};}
             if(name=="%"&&!type.FitsDecimal){throw this.Unsupported(location,"桁の多い numeric の余りは、変換できません。");}
             return new(type.FitsDecimal?new BoundArithmetic(name[0],x.Expression,y.Expression,type.Descriptor)
                 :Call(name switch{"+"=>"Add","-"=>"Subtract",_=>"Multiply"},type,x.Expression,y.Expression),type);

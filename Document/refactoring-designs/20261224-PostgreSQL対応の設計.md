@@ -439,7 +439,7 @@ ExternalTransferService(Server)
 
 - スキーマ `public` のように、C# の予約語と同じ名前の DB・スキーマ・表も取り込める。`ImportedTableRules.DatabasesNamedLikeKeywordsWork` が、取り込み、SQL、書き出す定義までを確かめる。PostgreSQL 18.7 の実物でも、`public.class`（列 `namespace`、外部キー付き）を取り込み、新しい DB へ書き出して、行と外部キーが同じことを確かめた（`ExternalPostgreSql.TablesComeInAndGoOutAgain`）。
 
-**まだできないこと**: SQL だけで書いた関数のほかの関数と、手続き（B6）。目録を読む所で理由を付けて外す。式の索引と、一部の行だけの索引は、受け皿が無いので取り込まない。
+**まだできないこと**: 手続きの公開（下の B6 の「残ること」）。式の索引と、一部の行だけの索引は、受け皿が無いので取り込まない。
 
 #### B4 の要点
 
@@ -462,6 +462,17 @@ ExternalTransferService(Server)
 - **断る形**: FULL JOIN、LATERAL、窓関数、DISTINCT ON、再帰の WITH、FROM の中の関数、VALUES、配列、interval、string_agg、今の日時、upper と lower、ILIKE、正規表現、to_char、文字の大小（COLLATE "C" が無いもの）、OFFSET、並べ替えの無い LIMIT、GROUPING SETS、桁の決まらない numeric の割り算、日時から文字への変換。どれも理由を出す。
 - **確かめたこと**: 版18.7 の実物で、ビュー52個、乱数で作った1500行の計算、CHECK 31種と計算列9種の400行、関数の呼び出し31通りの答えを比べて、すべて同じ。取り込んだ物を PostgreSQL へ書き戻す往復も確かめた。
 - **残ること**: `PostgreSqlFunctions` を使うビューと関数は、SQL へ書き戻せない（C# から SQL の演算への対応が、共通の `NativeDatabaseCompiler.StatementProcedures.cs` にあるため）。書き出しの下見が、名前と理由を出して断る。
+
+#### B6 の作り（PL/pgSQL の関数を実装済み。手続きは訳せるが、公開は共通の部分を待つ。2026-12-25）
+
+- **部品**: `PlpgsqlSyntax`（本体の読み取り。中の SQL は `pgsqlparser` で読む）、`PlpgsqlTranslator`（文を C# の文にする）、`PlpgsqlFunctions`（C# の文だけでは同じ動きにならない所）。
+- **関数**: 宣言、代入、IF、CASE、LOOP、WHILE、FOR（整数と問い合わせ）、EXIT、CONTINUE、RETURN、RETURN NEXT、RETURN QUERY、PERFORM、SELECT INTO（STRICT も）、record と行の型、RAISE EXCEPTION、FOUND、GET DIAGNOSTICS の ROW_COUNT。
+- **手続き**: 上に加えて INSERT、UPDATE、DELETE、番号の列の RETURNING、CALL、OUT と INOUT、RAISE NOTICE、EXCEPTION、COMMIT、ROLLBACK。LANGUAGE sql の手続きも訳す。全体を1つの取引にし、エラーなら何も残さない。EXCEPTION の区間は、書き込みがあるときだけ保存点を使う。
+- **断る形**: EXECUTE、カーソル、配列、ASSERT、FOREACH、SQLERRM と SQLSTATE、RAISE の USING と条件名、関数の中の書き込みと NOTICE、トリガー関数、SECURITY DEFINER の手続き、繰り返しの中の書き込みのある EXCEPTION、EXCEPTION の区間の中の CALL・COMMIT・ROLLBACK、ON CONFLICT、UPDATE の FROM と RETURNING、DELETE の USING と RETURNING、一意のキーを行の値から変える UPDATE、番号の列・計算列・ビューへの書き込み、取り込めなかったトリガー・規則・既定値のある表への書き込み、CALL の引数の省略と名前付き、COMMIT か今の日時を含む手続きの CALL。どれも理由と場所（行と文字目）を出す。
+- **小数の桁**: 桁の違う numeric を CASE や COALESCE で混ぜると、PostgreSQL は値ごとに桁を残す。`coalesce(price,0)` は `0` と `1.50` になりうる。文字にする所と、答えの桁が変わりうる割り算で断る。
+- **公開の時の検査（SDB010）**: DB を読む途中の行は、許された部品にしか渡せない。`PlpgsqlFunctions` へは、`ToArray` で読み終えた行を渡す。ビュー、関数、手続きの比較の試験は、公開の時と同じ検査も通す。
+- **確かめたこと**: 版18.7 の実物で、関数31個の約70通りの呼び出しと、手続き21個の約50回の呼び出しの答えが同じ。手続きは、OUT の値、通知、エラー、呼び出しごとの4つの表の中身を、取引の2つの方式の両方で比べた。ビューと関数のある DB を管理画面と同じ口から公開し、動かした答えも比べた。
+- **残ること**: 手続きの公開。`AuthorProcedure.BindImported` が、手続きの定義の文を SQL Server の構文としてだけ読むため、PostgreSQL の手続きが1つでもあると DB の全体の公開が失敗する。そのため今は、`PostgreSqlViewTranslator.TranslatesProcedures` を偽にして、手続きだけを理由付きで外す。共通の部分が、SQL Server のほかの製品の手続きを目録の引数で確かめるようになれば、この切り替えを消す。手続きの中から取り込んだ関数を呼ぶ形も、手続き用の目録に関数が入っていないので断る。
 
 #### B5・B6 の要点
 
