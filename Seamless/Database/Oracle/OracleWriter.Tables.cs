@@ -163,7 +163,7 @@ internal sealed partial class OracleWriter{
         return formulas;
     }
     /// <summary>
-    /// 計算列の型を、SQL Server と同じく計算式から決めた表。公開した C# の decimal と string は、桁と長さを持たないことがある。
+    /// 計算列の型を、SQL Server と同じく計算式から決めた表。公開した C# の string は、長さを持たないことがある。
     /// 書けない式の表は、そのまま返す。理由は、表を書くときに出る。
     /// </summary>
     internal TableCatalog WithComputedTypes(string schema,TableCatalog table){
@@ -175,12 +175,10 @@ internal sealed partial class OracleWriter{
             return table with{Columns=[..table.Columns.Select(column=>{
                 if(!formulas.TryGetValue(column.Name,out var formula)||source.Column(schema,table.Name,column.Name) is not{} known){return column;}
                 var type=this.types.Get(formula);
-                var sameKind=IsExact(known)&&IsExact(type)||SqlTypeRules.IsString(known)&&SqlTypeRules.IsString(type);
-                return sameKind?column with{Type=column.Type with{SqlTypeName=type.Name,Precision=type.Precision,Scale=type.Scale,MaximumLength=type.Length is>0?type.Length:null,Collation=type.Collation??column.Type.Collation}}:column;
+                return SqlTypeRules.IsString(known)&&SqlTypeRules.IsString(type)
+                    ?column with{Type=column.Type with{SqlTypeName=type.Name,Precision=type.Precision,Scale=type.Scale,MaximumLength=type.Length is>0?type.Length:null,Collation=type.Collation??column.Type.Collation}}:column;
             })]};
         }catch(NotSupportedException){return table;}
-
-        static bool IsExact(SqlTypeDescriptor type)=>type.Name is "decimal" or "money" or "smallmoney";
     }
     private string Computed(string schema,TableCatalog table,ColumnCatalog column,NativeExpression formula,SqlTypeDescriptor type){
         var owner=table.Name+"."+column.Name+" の計算式";

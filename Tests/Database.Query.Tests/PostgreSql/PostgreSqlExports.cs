@@ -108,16 +108,17 @@ public sealed class PostgreSqlExports(ITestOutputHelper output){
         Assert.Equal(await origin.Run(answers),await target.Run(answers));
     }
     private static string NewName()=>"seamless_export_"+Guid.NewGuid().ToString("N");
-    /// <summary>decimal の計算列が、PostgreSQL でも SQL Server と同じ桁の列になり、同じ値を返すこと。小数の桁が削られて値が変わる形は、理由を出して断ること。</summary>
+    /// <summary>decimal の計算列が、PostgreSQL でも SQL Server と同じ桁の列になり、同じ値を返すこと。SQL Server が小数の桁を削る計算も、同じ桁に丸めること。PostgreSQL で宣言した桁は、書き戻しても残ること。</summary>
     [PostgreSqlFact]public async Task ComputedDecimalsKeepTheirDigits(){
         // 型は、同じ計算列を SQL Server 2025 で作り、sys.columns を読んだ値。SqlServerExportRoundTrip と同じ。
         (string Formula,byte Precision,byte Scale,string[] Answers)[] items=[("isnull([A]-[B],(0.00))",9,2,["1000000.98","-1000000.98"]),("[A]*[I]",19,2,["2147483625525163.53","2147483625525163.53"]),("[A]+(1)",9,2,["1000000.99","-999998.99"]),
-            ("[A]-(100)",9,2,["999899.99","-1000099.99"]),("[A]*(1.5)",11,3,["1499999.985","-1499999.985"]),("[I]*(2.50)",14,2,["5368709117.50","-5368709117.50"]),("isnull(([A]*(1.0))*[S],(0.0))",17,3,["32766999672.330","32766999672.330"])];
+            ("[A]-(100)",9,2,["999899.99","-1000099.99"]),("[A]*(1.5)",11,3,["1499999.985","-1499999.985"]),("[I]*(2.50)",14,2,["5368709117.50","-5368709117.50"]),("isnull(([A]*(1.0))*[S],(0.0))",17,3,["32766999672.330","32766999672.330"]),
+            ("[P]*[P]",38,6,["1.524158","1.524158"]),("isnull(([M]*((1.0)-[M]))*[S],(0.0))",38,6,["-9485.718830","90387.441830"])];
         var number=Kind("decimal",false,9,8,2);
-        var table=new TableCatalog("Line",[new(0,"Id",integer,false),new(1,"A",number,false),new(2,"B",number,false),new(3,"I",integer,false),new(4,"S",Kind("smallint",false),false),
-            ..items.Select((item,index)=>new ColumnCatalog(5+index,"C"+index,Kind("decimal",false,9,item.Precision,item.Scale),false,ComputedDefinition:"("+item.Formula+")"))],new("PK_Line",[new("Id",false)]));
+        var table=new TableCatalog("Line",[new(0,"Id",integer,false),new(1,"A",number,false),new(2,"B",number,false),new(3,"I",integer,false),new(4,"S",Kind("smallint",false),false),new(5,"P",Kind("decimal",false,17,30,10),false),new(6,"M",Kind("money",false,8,19,4),false),
+            ..items.Select((item,index)=>new ColumnCatalog(7+index,"C"+index,Kind("decimal",false,9,item.Precision,item.Scale),false,ComputedDefinition:"("+item.Formula+")"))],new("PK_Line",[new("Id",false)]));
         object?[] nothing=new object?[items.Length];
-        object?[][] rows=[[1,999999.99m,-0.99m,int.MaxValue,(short)32767,..nothing],[2,-999999.99m,0.99m,-int.MaxValue,(short)-32767,..nothing]];
+        object?[][] rows=[[1,999999.99m,-0.99m,int.MaxValue,(short)32767,1.2345678901m,1.2345m,..nothing],[2,-999999.99m,0.99m,-int.MaxValue,(short)-32767,-1.2345678901m,-1.2345m,..nothing]];
         const string types="COPY (SELECT format_type(atttypid,atttypmod) FROM pg_attribute WHERE attrelid='{0}'::regclass AND attgenerated<>'' ORDER BY attnum) TO STDOUT;";
         foreach(var managed in new[]{false,true}){
             using var source=Publish(Catalog(table),tables=>new Rows(tables,new Dictionary<string,object?[][]>{["Line"]=rows}),managed);
@@ -129,7 +130,7 @@ public sealed class PostgreSqlExports(ITestOutputHelper output){
         }
         await using var origin=await PostgreSqlServer.CreateAsync([],[("all",["""
             CREATE SCHEMA app;
-            CREATE TABLE app.lines(id integer PRIMARY KEY,a numeric(8,2),b integer,times numeric(19,2) GENERATED ALWAYS AS(a*b) STORED,p numeric(20,10));
+            CREATE TABLE app.lines(id integer PRIMARY KEY,a numeric(8,2),b integer,times numeric(19,2) GENERATED ALWAYS AS(a*b) STORED,p numeric(20,10),wide numeric(20,4) GENERATED ALWAYS AS(a+1) STORED);
             CREATE TABLE app.deep(id integer PRIMARY KEY,p numeric(20,10),q numeric(20,10),product numeric(28,20) GENERATED ALWAYS AS(p*q) STORED);
             INSERT INTO app.lines(id,a,b) VALUES(1,12.34,3),(2,NULL,1),(3,-999999.99,1);
             INSERT INTO app.deep VALUES(1,1.0000000001,1.0000000001);

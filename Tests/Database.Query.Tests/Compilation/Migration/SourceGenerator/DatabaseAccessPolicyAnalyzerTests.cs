@@ -263,8 +263,11 @@ public sealed class DatabaseAccessPolicyAnalyzerTests{
                     var groups=global::System.Linq.Enumerable.GroupBy(reader.Items,item=>reader.Items.Count+6);
                     return global::System.Linq.Enumerable.Select(groups,group=>new Item(group.Key));
                 }}
-                public global::System.Collections.Generic.IEnumerable<Item> Largest=>global::System.Linq.Enumerable.Max(
-                    global::System.Linq.Enumerable.Select(new[]{1},item=>global::System.Linq.Enumerable.Take(reader.Items,reader.Items.Count+7)))!;
+                public global::System.Collections.Generic.IEnumerable<Item> Largest{get{
+                    var largest=global::System.Linq.Enumerable.Max(
+                        global::System.Linq.Enumerable.Select(new[]{1},item=>global::System.Linq.Enumerable.Take(reader.Items,reader.Items.Count+7)))!;
+                    return largest;
+                }}
             }
             """);
         Assert.All(diagnostics,item=>Assert.Equal("SDB010",item.Id));
