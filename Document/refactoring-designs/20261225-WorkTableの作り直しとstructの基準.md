@@ -96,7 +96,7 @@ sql.CompleteWrite(picked.DeleteWhere(row3=>row3.Id==0));
 確かめていないこと：
 
 - MySQL と Oracle での実行。この PC に製品が無い。
-- 「断る定義の一覧」の試験4件（PostgreSQL、MySQL、Oracle）は不合格のまま。共通の見本が増えたのに、一覧がまだ古い。それぞれの担当が一覧を直す。
+- 「断る定義の一覧」の試験4件（PostgreSQL、MySQL、Oracle）は、この変更を入れた時は、一覧が古くて不合格だった。その後、それぞれの担当が一覧を直した。PostgreSQL と MySQL は、合わせた版で合格した。Oracle は、担当のクラウドで合格した。
 
 測った量（列が3つ。10万行は1回で、2千行は1行ずつ足す）：
 
