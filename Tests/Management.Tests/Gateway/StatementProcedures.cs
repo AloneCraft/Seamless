@@ -180,17 +180,18 @@ public sealed class StatementProcedures(ITestOutputHelper output){
                     sql.Merge<global::{{ns}}.Tables.dbo.Stock>("dbo","Stock").Using(q.Incoming,(row,item)=>row.Id==item.Id).WhenMatched().Delete().Execute();
                     return sql.ReturnStatus;
                 }
-                [Procedure]public static int TakeRows(this global::{{ns}}.dbo.IReader q,IProcedureExecution sql,global::Seamless.Collections.ISet<(int? No,string? Note,object Row)> lines,int add){
+                public readonly record struct Line(int? No,string? Note);
+                [Procedure]public static int TakeRows(this global::{{ns}}.dbo.IReader q,IProcedureExecution sql,global::Seamless.Collections.IUnorderedEnumerable<Line> lines,int add){
                     sql.SuppressRowCountNotification();
                     sql.Insert("dbo","Log",["Note"],lines.Where(row=>row.Note!=null).AsEnumerable().OrderBy(row=>row.No).Select(row=>new object?[]{row.Note}));
                     return lines.Count()+add;
                 }
                 [Procedure]public static int PassRows(this global::{{ns}}.dbo.IReader q,IProcedureExecution sql){
                     sql.SuppressRowCountNotification();
-                    var lines=new global::Seamless.Database.SqlServer.Functions.WorkTable<(int? No,string? Note,object Row)>(sql,"@lines",
+                    var lines=new global::Seamless.Database.SqlServer.Functions.TableVariable<Line>(sql,"@lines",
                         [ResultColumn.FromSql<int>("No",false,"int",null,null,null,null),ResultColumn.FromSql<string>("Note",true,"nvarchar",20,null,null,"SQL_Latin1_General_CP1_CI_AS")],
-                        row=>((int?)row[0],(string?)row[1],row),[["No"]],[]);
-                    lines.Insert(["No","Note"],[[2,"二"],[1,"一"],[3,null]]);
+                        [["No"]],[]);
+                    lines.Insert(["No","Note"],[new(2,"二"),new(1,"一"),new(3,null)]);
                     sql.Insert("dbo","Log",["Note"],[[sql.Execute("dbo","TakeRows",(null,lines.Rows),(null,10)).ToString()]]);
                     lines.DeleteWhere(row=>row.No==1);
                     sql.Insert("dbo","Log",["Note"],[[sql.Execute("dbo","TakeRows",("add",20),("lines",lines.Rows)).ToString()]]);

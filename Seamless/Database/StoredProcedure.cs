@@ -184,6 +184,8 @@ public interface IProcedureExecution:IProcedureOutput{
     void RunAsOwner();
     /// <summary>この手続きの以降の行数通知を抑える。</summary>
     void SuppressRowCountNotification();
+    /// <summary>手続きの間だけ使える作業領域。表変数と一時表が、行とキーを置く。手続きが終わると、ファイルも含めて無くなる。</summary>
+    global::Seamless.Execution.ExecutionScope WorkScope{get;}
     /// <summary>行数とエラー番号を、直前の文の結果として記録する。</summary>
     void Complete(int rowCount);
     /// <summary>行数を直前の文の結果として記録し、抑えていなければ行数の通知も出す。作業表へ書いた文の後に呼ぶ。</summary>

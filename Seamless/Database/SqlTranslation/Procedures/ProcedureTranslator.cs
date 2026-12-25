@@ -9,7 +9,10 @@ namespace Seamless.Database.SqlTranslation;
 /// <param name="Parameters">C# の引数。読み取り口と窓口を除く。</param>
 /// <param name="Body">波かっこで囲んだ本体。</param>
 /// <param name="RunsAsOwner">所有者の権限で動く手続きか。</param>
-internal sealed record TranslatedProcedure(string Parameters,string Body,bool RunsAsOwner);
+internal sealed record TranslatedProcedure(string Parameters,string Body,bool RunsAsOwner){
+    /// <summary>手続きの中だけの表の、1行の型。手続きと同じクラスの中に宣言する。</summary>
+    internal IReadOnlyList<(string Name,string Text)> RowTypes{get;init;}=[];
+}
 
 /// <summary>C# と SQL Server で、手続きの動きが変わる所。取り込みと書き出しの下見で知らせる。</summary>
 /// <param name="StopsOnError">SQL Server ではエラーの後も次の文へ進むが、C# ではそこで止まるか。</param>
@@ -175,7 +178,7 @@ internal sealed partial class ProcedureTranslator{
             throw new TranslationUnsupportedException(warning.Code,warning.Message,warning.Line,warning.Column);
         }
         var text=new StringBuilder("{\n").Append(this.hoisted).Append(this.code).Append('}');
-        return new(parameters.Declaration,text.ToString(),owner);
+        return new(parameters.Declaration,text.ToString(),owner){RowTypes=this.rowTypes};
     }
 
     private bool ReadOptions(){
@@ -730,8 +733,8 @@ internal sealed partial class ProcedureTranslator{
             this.binder.ForgetNames();
         }
     }
-    private string Rows(BoundQuery query,Func<IReadOnlyList<BoundExpression>,IEnumerable<BoundExpression>>? project=null,bool inPlace=false){
-        var rows=this.emitter.ProcedureRows(query,project,inPlace);
+    private string Rows(BoundQuery query,Func<IReadOnlyList<BoundExpression>,IEnumerable<BoundExpression>>? project=null,Func<IReadOnlyList<string>,string>? row=null){
+        var rows=this.emitter.ProcedureRows(query,project,row);
         if(this.recursion is not{} parts){return rows;}
         return $"global::Seamless.Database.SqlServer.Functions.SqlRecursiveCte.Project({this.emitter.RecursiveCteRows(parts.Anchor,parts.Types)},"
             +$"{parts.Input}=>{this.emitter.RecursiveCteRows(parts.Step,parts.Types)},{parts.Output}=>{rows},{this.maximumRecursion.ToString(CultureInfo.InvariantCulture)})";
