@@ -64,7 +64,7 @@ internal static class MySqlTypes{
         int Digits()=>source.Digits??0;
         short Size(int smallest)=>(short)(smallest+(Digits()<3?0:Digits()<5?1:2));
         DatabaseType? Text(long length)=>length is 0 or >4000?Refuse("長さが0か、4000 文字を超える長さの上限を保てません。")
-            :Collation(source.Collation!) is not{} collation?Refuse($"照合順序 {source.Collation} と、同じ比べ方ができません。"):Fixed("nvarchar",(short)(length<0?-1:length*2),collation:collation);
+            :Collation(source.Collation!) is not{} collation?Refuse(Unmatched(source.Collation!)):Fixed("nvarchar",(short)(length<0?-1:length*2),collation:collation);
         DatabaseType? Bytes(string name)=>source.Length is 0 or >8000?Refuse("長さが0か、8000 バイトを超える長さの上限を保てません。"):Fixed(name,(short)source.Length!.Value);
     }
 
@@ -79,6 +79,20 @@ internal static class MySqlTypes{
         _ when name.EndsWith("_bin",StringComparison.Ordinal)=>"Latin1_General_BIN2",
         _=>null
     };
+
+    /// <summary>同じ比べ方ができない照合順序の理由。「列 name は、」などの後ろに続ける。</summary>
+    internal static string Unmatched(string collation)=>
+        $"文字の比べ方(照合順序 {collation})が、取り込んだ後に使える物と違います。"+Example(collation)+"そのまま取り込むと、検索や集計の答えが、エラーも出ずに変わることがあります。";
+    // 一番近い比べ方との違いのうち、分かりやすい物を1つ。どれも試験で、実物の答えと比べる。
+    private static string Example(string collation)=>collation switch{
+        "utf8mb4_general_ci" or "utf8mb3_general_ci"=>"たとえば、元の DB は「は」と「ハ」を別の文字としますが、取り込むと同じ文字とみなされます。",
+        "utf8mb4_unicode_ci"=>"たとえば、元の DB は「🍣」と「🍺」を同じ文字としますが、取り込むと別の文字とみなされます。",
+        // 0900 の仲間のほかは、後ろの空白を無視する。
+        _ when !collation.Contains("_0900_",StringComparison.Ordinal)=>"たとえば、元の DB は「abc」と、後ろに空白の付いた「abc 」を同じとしますが、取り込むと別の値とみなされます。",
+        _=>""
+    };
+    /// <summary>取り込める照合順序のうち、一番近い物。</summary>
+    internal static string Nearest(string collation)=>collation.EndsWith("_cs",StringComparison.Ordinal)?"utf8mb4_0900_as_cs":"utf8mb4_0900_ai_ci";
 
     /// <summary>COLUMN_DEFAULT のうち、どの製品でも同じ値になる物だけを式の木にする。読めなければ null。</summary>
     internal static SqlServerConstraintExpression? Default(string text,DatabaseType type){

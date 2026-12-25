@@ -279,7 +279,9 @@ internal abstract class SqlWriter{
         if(distinct){end--;}
         var select=end>0?stages[end-1] as NativeSelect:null;
         if(select is not null){end--;}
-        var limit=end>0&&!distinct?stages[end-1] as NativeLimit:null;
+        // 集約は、先頭だけを取った後の行を数える。1つの SELECT に書くと、集約した後の行から先頭を取ってしまう。
+        var aggregates=select is not null&&select.Columns.Any(static column=>PublishedSqlObjects.HasAggregate(column.Expression));
+        var limit=end>0&&!distinct&&!aggregates?stages[end-1] as NativeLimit:null;
         if(limit is not null){end--;}
         var last=end;
         while(last>0&&stages[last-1] is NativeFilter){last--;}

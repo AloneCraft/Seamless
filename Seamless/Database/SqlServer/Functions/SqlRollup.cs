@@ -12,7 +12,7 @@ public static class SqlRollup{
     }
 
     /// <summary>詳細、小計、総計を返す。入力が空でも総計は1組ある。</summary>
-    public static IEnumerable<Level<T>> Group<T>(IEnumerable<T> source,int keyCount,Func<T,object?[]> key){
+    public static IEnumerable<Level<T>> Group<T>([global::Seamless.Linq.UnorderedEnumerable]IEnumerable<T> source,int keyCount,Func<T,object?[]> key){
         var rows=global::System.Linq.Enumerable.Select(source,row=>(Row:row,Key:key(row))).ToArray();
         var structural=StructuralComparisons.StructuralEqualityComparer;
         var comparer=EqualityComparer<object?[]>.Create(structural.Equals,structural.GetHashCode);

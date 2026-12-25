@@ -756,9 +756,10 @@ public sealed class PostgreSqlExports(ITestOutputHelper output){
             Assert.Equal(await target.Run(all),await last.Run(all));
         });
         // 重複を除く処理が要る形は、xml を比べられないので断る。鍵で重ならないと分かるビューには、その処理が要らない。
-        using(var distinct=Publish(catalog,null,managed:true)){
+        var once=new ViewCatalog("Once",[new(0,"R",Text("nvarchar",-1),false)],null,"CREATE VIEW dbo.Once AS SELECT DISTINCT CONVERT(nvarchar(max),V) AS R FROM dbo.Items");
+        using(var distinct=Publish(catalog with{Schemas=[new("dbo",catalog.Schemas[0].Tables,[..catalog.Schemas[0].Views,once])]},null,managed:true)){
             var refusal=Assert.Single(Refusals(distinct));
-            Assert.Equal("dbo.AsText",refusal.Object);
+            Assert.Equal("dbo.Once",refusal.Object);
             Assert.Contains("xml は、値を比べられないため",refusal.Reason,StringComparison.Ordinal);
         }
         foreach(var changed in new[]{"<?xml version=\"1.0\"?><a/>","\n<a/>"}){

@@ -14,7 +14,7 @@ public sealed class SqlServerViewTranslator:IViewTranslator{
     // 訳の規則を変えたら上げる(生成物の指紋に入る)。
     public string Version{
         get{
-            var version="SqlViewTranslator-20";
+            var version="SqlViewTranslator-21";
             if(Enabled(SqlViewTranslator.ExpandViewPredicateSwitch)){version+="|ExpandedViewPredicate";}
             if(Enabled(SqlViewTranslator.EarlyIntegerJoinPredicateSwitch)){version+="|EarlyIntegerJoinPredicate";}
             if(Enabled(SqlViewTranslator.ImportedLeftPrimaryKeySwitch)){version+="|ImportedLeftPrimaryKey";}
@@ -130,7 +130,7 @@ public sealed class SqlServerViewTranslator:IViewTranslator{
                 IsFixedText=column.Type.TextBufferType is not null,
                 IsXmlValue=column.Type.RuntimeType==typeof(SqlXmlValue)
             }).ToArray(),relation.IsView){
-                IntegralPrimaryKey=relation.IntegralPrimaryKey
+                IntegralPrimaryKey=relation.IntegralPrimaryKey,PrimaryKey=relation.PrimaryKey
             };
 
     // 取込の目録の型(SQL Server の型名は SqlTypeName、文字列の長さは文字数、max は長さ無し)を翻訳器の型にする。
@@ -161,7 +161,7 @@ public sealed class SqlServerViewTranslator:IViewTranslator{
         };
         if(rewrite is not null){list.Add(new("Rewrite",rewrite));}
         list.Add(new("ManualCSharp","C# のビューを手で書く。下書きの中身を、元の定義と同じ結果になるように書く。",
-            $"// 元の定義(T-SQL)\n// {definition.Replace("\r\n","\n").Replace("\n","\n// ")}\npublic static partial class {schemaIdentifier}ManualViews{{\n    extension({readerType} q){{\n        public global::Seamless.Collections.ISet<行の型> {target.View.Name}=>throw new global::System.NotImplementedException();\n    }}\n}}"));
+            $"// 元の定義(T-SQL)\n// {definition.Replace("\r\n","\n").Replace("\n","\n// ")}\npublic static partial class {schemaIdentifier}ManualViews{{\n    extension({readerType} q){{\n        public global::System.Collections.Generic.IEnumerable<行の型> {target.View.Name}=>throw new global::System.NotImplementedException();\n    }}\n}}"));
         return list;
     }
 }

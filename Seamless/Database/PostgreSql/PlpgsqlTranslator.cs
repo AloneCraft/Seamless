@@ -14,7 +14,6 @@ namespace Seamless.Database.PostgreSql;
 /// </summary>
 internal sealed partial class PlpgsqlTranslator{
     private const string Support="global::Seamless.Database.PostgreSql.PlpgsqlFunctions.",Temporal="global::Seamless.Database.SqlServer.Functions.SqlTemporal.";
-    private const string Projection="global::Seamless.Database.SqlServer.Functions.SqlProjection.ProjectRows";
     private const string Reader="q",Window="sql",Rows="result",Found="found",CountName="rowCount",Now="now";
 
     /// <summary>1つの値を持つ C# の変数。</summary>
@@ -123,7 +122,7 @@ internal sealed partial class PlpgsqlTranslator{
     /// <summary>行を返す関数。</summary>
     internal static TranslatedTableFunction Table(RoutineCatalog routine,IReadOnlyList<ColumnCatalog> columns,TranslationCatalog catalog,PgRoutineHeader header,IReadOnlyDictionary<string,string> names,string rowType){
         var translator=new PlpgsqlTranslator(routine,catalog,null,header,rowType,[..columns.Select(static column=>column.Type)]);
-        translator.DeclareFunction(names,$"return {Projection}(global::System.Linq.Enumerable.Empty<{rowType}>(),static row=>row);");
+        translator.DeclareFunction(names,$"return global::System.Linq.Enumerable.Empty<{rowType}>();");
         // RETURNS TABLE の列は、本体の中では変数になる。
         if(header.Function.Parameters.Any(static parameter=>parameter.FunctionParameter.Mode==Pg.FunctionParameterMode.FuncParamTable)){
             foreach(var column in columns){translator.DeclareVariable(column.Name,translator.TypeOf(column.Type,column.Name),"null");}
@@ -132,7 +131,7 @@ internal sealed partial class PlpgsqlTranslator{
         if(!translator.Block(translator.body)){translator.Line(ReturnRows);}
         return new(translator.Finish(),null){HasStatements=true};
     }
-    private const string ReturnRows=$"return {Projection}({Rows},static row=>row);";
+    private const string ReturnRows=$"return {Rows};";
     /// <summary>手続き。</summary>
     /// <param name="refused">訳せないと分かっている手続き。呼ぶ側も訳せない。</param>
     internal static (TranslatedProcedure Result,PlpgsqlTranslator Translator) Procedure(RoutineCatalog routine,TranslationCatalog catalog,DatabaseCatalog database,PgRoutineHeader header,

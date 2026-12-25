@@ -471,7 +471,7 @@ internal sealed partial class MySqlReader(MySqlContext context,string connection
         :value with{Sql=$"CAST({value.Sql} AS decimal({Text(precision)},{Text(scale)}))",Kind=MySqlKind.Decimal,SqlType="decimal",Precision=precision,Scale=scale,Shown=null,OnlyShown=false,Loose=false,Literal=null};
 
     // ---- 文字 ----
-    private static string Known(string? collation)=>collation is not null&&MySqlTypes.Collation(collation) is{} name?name:throw Refuse($"照合順序 {collation} と、同じ比べ方ができません。");
+    private static string Known(string? collation)=>collation is not null&&MySqlTypes.Collation(collation) is{} name?name:throw Refuse(collation is null?"文字の比べ方(照合順序)が決まりません。":MySqlTypes.Unmatched(collation));
     private static MySqlValue Collated(MySqlValue value,string collation)=>value.Label==collation?value:value with{Sql=value.Sql+" COLLATE "+collation,Label=collation};
     private MySqlValue Collate(MySqlValue value,string collation)=>value.Kind==MySqlKind.Null?value:Collated(value with{Collation=collation,Weakness=0},Known(collation));
     /// <summary>何と混ぜても値の変わらない文字にする。</summary>

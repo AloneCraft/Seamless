@@ -138,6 +138,150 @@ public sealed class UnorderedEnumerableAnalyzerTests {
         Assert.Contains(diagnostics,diagnostic=>diagnostic.Id=="SEAMLINQ002"&&diagnostic.GetMessage().Contains("Escapes"));
     }
 
+    // 決まりは Document/refactoring-designs/20261224-素直なCSharpへの変換.md の「行の重複と戻り値の型」。
+    // DB のビュー・表を返す関数が返す IEnumerable<行> は、重なりうる行の集まりで、並び順を約束しない。
+    [Fact]
+    public async Task DatabaseRowsMemberMayReturnUnorderedRowsAndTheirConcat(){
+        var diagnostics=await AnalyzeQueries("""
+            public IEnumerable<Row> UnionAllRows=>
+                global::System.Linq.Enumerable.Concat(
+                    global::System.Linq.Enumerable.Select(q.Database.Customers,x1=>new Row(x1.Id)),
+                    global::System.Linq.Enumerable.Select(q.Database.Orders,x2=>new Row(x2.Id)));
+            public IEnumerable<Row> Three=>
+                global::System.Linq.Enumerable.Concat(
+                    global::System.Linq.Enumerable.Concat(
+                        global::System.Linq.Enumerable.Select(q.Customers,x=>new Row(x.Id)),
+                        global::System.Linq.Enumerable.Select(q.Orders,x=>new Row(x.Id))),
+                    global::System.Linq.Enumerable.Select(q.Customers,x=>new Row(x.Id)));
+            public IEnumerable<Row> Nested=>
+                global::System.Linq.Enumerable.Concat(
+                    global::System.Linq.Enumerable.Select(q.Customers,x=>new Row(x.Id)),
+                    global::System.Linq.Enumerable.Concat(
+                        global::System.Linq.Enumerable.Select(q.Orders,x=>new Row(x.Id)),
+                        global::System.Linq.Enumerable.Select(q.Customers,x=>new Row(x.Id))));
+            public IEnumerable<Row> Projected=>
+                global::System.Linq.Enumerable.Select(
+                    global::System.Linq.Enumerable.Where(global::System.Linq.Enumerable.Concat(q.Customers,q.Orders),x=>x.Id>1),
+                    x=>new Row(x.Id));
+            public IEnumerable<Row> Selected=>global::System.Linq.Enumerable.Select(q.Customers,x=>new Row(x.Id));
+            public IEnumerable<Row> Getter{get{return global::System.Linq.Enumerable.Concat(q.Customers,q.Orders);}}
+            public IEnumerable<Row> From(int minimum){
+                if(minimum<0){return global::System.Linq.Enumerable.Select(q.Customers,x=>new Row(x.Id));}
+                return minimum==0?q.Orders:global::System.Linq.Enumerable.Concat(q.Customers,q.Orders);
+            }
+            """);
+        Assert.True(diagnostics.IsEmpty,string.Join(Environment.NewLine,diagnostics));
+    }
+
+    [Fact]
+    public async Task DatabaseRowsMemberStillRejectsOrderDependentOperations(){
+        Assert.Equal(["SEAMLINQ001:First"],Shape(await AnalyzeQueries("""
+            public IEnumerable<Row> Rows=>global::System.Linq.Enumerable.Where(q.Customers,x=>x.Id==q.Orders.First().Id);
+            """)));
+        Assert.Equal(["SEAMLINQ001:Take"],Shape(await AnalyzeQueries("""
+            public IEnumerable<Row> Rows=>global::System.Linq.Enumerable.Take(q.Customers,2);
+            """)));
+        Assert.Equal(["SEAMLINQ001:OrderBy"],Shape(await AnalyzeQueries("""
+            public IEnumerable<Row> Rows=>global::System.Linq.Enumerable.OrderBy(q.Customers,x=>x.Id);
+            """)));
+        // Concat をそのまま返さず、順序依存演算へ渡すときは、Concat も今までどおり止める。
+        Assert.Equal(["SEAMLINQ001:Concat","SEAMLINQ001:Take"],Shape(await AnalyzeQueries("""
+            public IEnumerable<Row> Rows=>global::System.Linq.Enumerable.Take(global::System.Linq.Enumerable.Concat(q.Customers,q.Orders),2);
+            """)));
+        Assert.Equal(["SEAMLINQ001:Concat","SEAMLINQ001:First"],Shape(await AnalyzeQueries("""
+            public IEnumerable<Row> Rows{get{
+                var all=global::System.Linq.Enumerable.Concat(q.Customers,q.Orders);
+                var first=all.First();
+                return global::System.Linq.Enumerable.Where(q.Customers,x=>x.Id==first.Id);
+            }}
+            """)));
+        Assert.Equal(["SEAMLINQ001:Concat"],Shape(await AnalyzeQueries("""
+            public IEnumerable<Row> Rows=>global::System.Linq.Enumerable.Where(q.Customers,x=>global::System.Linq.Enumerable.Concat(q.Customers,q.Orders).Count()>x.Id);
+            """)));
+    }
+
+    [Fact]
+    public async Task LambdasAndLocalFunctionsInsideADatabaseRowsMemberAreNotTheMember(){
+        // 本体の中のラムダとローカル関数は、行の型を返しても、ビューがそのまま返す並びではない。
+        Assert.Equal(["SEAMLINQ001:Concat","SEAMLINQ002:"],Shape(await AnalyzeQueries("""
+            public IEnumerable<Row> Rows=>global::System.Linq.Enumerable.SelectMany(q.Customers,x=>global::System.Linq.Enumerable.Concat(q.Customers,q.Orders));
+            """)));
+        Assert.Equal(["SEAMLINQ001:Concat","SEAMLINQ002:Local"],Shape(await AnalyzeQueries("""
+            public IEnumerable<Row> Rows{get{
+                return Local();
+                IEnumerable<Row> Local()=>global::System.Linq.Enumerable.Concat(q.Customers,q.Orders);
+            }}
+            """)));
+    }
+
+    [Fact]
+    public async Task OnlyDatabaseRowsMembersReturnUnorderedRowsWithoutAnAnnotation(){
+        // 行ではない値の並びは、DB の読み取り口の拡張メンバーでもプロパティ・スカラー関数なので、許す形に入らない。
+        Assert.Equal(["SEAMLINQ002:get_Numbers"],Shape(await AnalyzeQueries("""
+            public IEnumerable<int> Numbers=>global::System.Linq.Enumerable.Select(q.Customers,x=>x.Id);
+            """)));
+        Assert.Equal(["SEAMLINQ001:Concat","SEAMLINQ002:get_Rows"],Shape(await AnalyzeQueries("","""
+            public sealed class Plain(Catalog.IReader q){
+                public IEnumerable<Row> Rows=>global::System.Linq.Enumerable.Concat(q.Customers,q.Orders);
+            }
+            """)));
+        Assert.Equal(["SEAMLINQ001:Concat","SEAMLINQ002:get_Joined"],Shape(await AnalyzeQueries("","""
+            public interface IOther{Seamless.Collections.ISet<Row> Rows{get;}}
+            public static class OtherQueries{extension(IOther other){
+                public IEnumerable<Row> Joined=>global::System.Linq.Enumerable.Concat(other.Rows,other.Rows);
+            }}
+            """)));
+    }
+
+    [Fact]
+    public async Task DatabaseRowsStayUnorderedWhereTheyAreUsed(){
+        const string members="""
+            public IEnumerable<Row> Rows=>global::System.Linq.Enumerable.Concat(q.Customers,q.Orders);
+            public IEnumerable<Row> From(int minimum)=>global::System.Linq.Enumerable.Where(q.Customers,x=>x.Id>=minimum);
+            """;
+        Assert.Equal(["SEAMLINQ001:First","SEAMLINQ001:First","SEAMLINQ001:Last","SEAMLINQ002:Escapes","SEAMLINQ002:rows"],Shape(await AnalyzeQueries(members,"""
+            public static class Uses{
+                static Row Property(Catalog.IReader q)=>q.Rows.First();
+                static Row Function(Catalog.IReader q)=>q.From(1).Where(x=>x.Id>2).First();
+                static Row Local(Catalog.IReader q){var rows=q.Rows;return rows.Last();}
+                static IEnumerable<Row> Escapes(Catalog.IReader q)=>q.Rows;
+                static int Read(IEnumerable<Row> rows)=>0;
+                static int Argument(Catalog.IReader q)=>Read(q.Rows);
+                static Row Explicit(Catalog.IReader q)=>q.Rows.AsEnumerable().First();
+                static int Count(Catalog.IReader q)=>q.Rows.Count();
+            }
+            """)));
+        // ビューの中から別のビューを読んで、そのまま返せる。
+        Assert.Empty(await AnalyzeQueries(members+"public IEnumerable<Row> Again=>global::System.Linq.Enumerable.Concat(q.Rows,q.From(3));"));
+    }
+
+    [Fact]
+    public async Task ConcatIsUnorderedWhenOnlyTheSecondInputIsUnordered(){
+        Assert.Equal(["SEAMLINQ001:First","SEAMLINQ002:Escapes"],Shape(await Analyze("""
+            class C{
+                int Last(List<int> list,Seamless.Collections.ISet<int> set)=>global::System.Linq.Enumerable.Concat(list,set).First();
+                IEnumerable<int> Escapes(List<int> list,Seamless.Collections.ISet<int> set)=>global::System.Linq.Enumerable.Concat(list,set);
+                int Ordered(List<int> list)=>global::System.Linq.Enumerable.Concat(list,list).First();
+            }
+            """)));
+    }
+
+    private static Task<ImmutableArray<Diagnostic>> AnalyzeQueries(string members,string others="")=>Analyze("""
+        namespace Sample{
+            public readonly record struct Row(int Id);
+            public abstract class Catalog(Seamless.Database.DatabaseContainerOptions options):Seamless.Database.DatabaseContainer(options){
+                public interface IReader{
+                    IReader Database{get;}
+                    Seamless.Collections.ISet<Row> Customers{get;}
+                    Seamless.Collections.ISet<Row> Orders{get;}
+                }
+            }
+            public static class CatalogQueries{extension(Catalog.IReader q){
+        """+Environment.NewLine+members+Environment.NewLine+"}}"+Environment.NewLine+others+Environment.NewLine+"}");
+
+    private static string[] Shape(ImmutableArray<Diagnostic> diagnostics)=>diagnostics
+        .Select(static diagnostic=>diagnostic.Id+":"+diagnostic.GetMessage().Split('\'')[1]).Order(StringComparer.Ordinal).ToArray();
+
     [Fact]
     public async Task ProjectAndSourceOptionsPreserveAnalyzerSelection(){
         const string body="class C{int M(Seamless.Collections.Tsavorite.HashSet<int> source)=>source.First();}";

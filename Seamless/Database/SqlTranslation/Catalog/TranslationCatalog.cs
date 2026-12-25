@@ -51,6 +51,8 @@ public sealed record CatalogRelation(string Schema,string Name,string Access,str
     internal bool HasSystemVersioning{get;init;}
     internal bool HasTriggers{get;init;}
     internal (string Column,string KeyType)? IntegralPrimaryKey{get;init;}
+    /// <summary>主キーの列の SQL 上の名前。主キーが無いか、分からなければ空。</summary>
+    internal IReadOnlyList<string> PrimaryKey{get;init;}=[];
 }
 /// <summary>
 /// 翻訳に使う目録。表とビューの列と型、生成されるコンテナの名前を持つ。

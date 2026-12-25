@@ -9,7 +9,7 @@ namespace Seamless.Database.PostgreSql;
 public sealed class PostgreSqlViewTranslator:IViewTranslator{
     /// <inheritdoc/>
     // 訳の規則を変えたら上げる(生成物の指紋に入る)。
-    public string Version=>"PostgreSqlViewTranslator-3";
+    public string Version=>"PostgreSqlViewTranslator-4";
     SqlDialect IViewTranslator.Dialect=>SqlDialect.PostgreSql;
 
     /// <inheritdoc/>
@@ -27,7 +27,7 @@ public sealed class PostgreSqlViewTranslator:IViewTranslator{
         var translated=new List<ViewTranslationTarget>();
         var issues=new List<CompatibilityIssue>();
         foreach(var target in request.Views){
-            var translation=Translate(catalog,writer,target,request.PreserveDuplicateRows,request.UseClrResultTypes);
+            var translation=Translate(catalog,writer,target,request.UseClrResultTypes);
             issues.AddRange(translation.Diagnostics.Select(diagnostic=>new CompatibilityIssue(CompatibilityObjectKind.View,target.Schema,target.View.Name,null,diagnostic.Code,
                 diagnostic.Severity==TranslationSeverity.Warning?diagnostic.Message:$"{diagnostic.Message}({diagnostic.Line}行 {diagnostic.Column}文字目)このビューは取り込みません。",[])));
             if(!translation.Succeeded){continue;}
@@ -36,19 +36,20 @@ public sealed class PostgreSqlViewTranslator:IViewTranslator{
         }
         return new(translated,translations.Count==0?null:new("Queries/Views.cs",writer.SourceFile(translations)),issues);
     }
-    private static ViewTranslation Translate(TranslationCatalog catalog,ViewWriter writer,ViewTranslationTarget target,bool preserveDuplicateRows,bool useClrResultTypes){
+    private static ViewTranslation Translate(TranslationCatalog catalog,ViewWriter writer,ViewTranslationTarget target,bool useClrResultTypes){
         var (schema,view)=(target.Schema,target.View);
         try{
             var syntax=new PgSyntax(view.Definition??throw new TranslationUnsupportedException("PGT003","ビューの定義を読めません。",1,1));
             var binder=new PgBinder(catalog,syntax);
             var columns=catalog.Find(schema,view.Name)!.Columns;
-            var bound=binder.Query(syntax.Query(),[..columns.Select(static column=>PgType.Of(column.Type)!)],preserveDuplicateRows);
+            var bound=binder.Query(syntax.Query(),[..columns.Select(static column=>PgType.Of(column.Type)!)]);
             var known=binder.Types(bound);
             bound=Declare(bound,[..columns.Select((column,index)=>column.Type.Precision==PgType.OpenPrecision?known[index].Descriptor with{Precision=PgType.OpenPrecision}:column.Type)]);
             var shape=writer.Shape(schema,view.Name,bound,[..columns.Select(static column=>column.Name)],useClrResultTypes);
+            var asSet=RowRepetition.ReturnsSet(bound);
             var expression=new CSharpEmitter(offerImportedLeftPrimaryKey:catalog.UseNamespaceReaders){TextRules=catalog.TextRules}
-                .Query(bound,shape.RowType,[..shape.Columns.Select(static column=>column.Type)],preserveDuplicateRows,useClrResultTypes);
-            return writer.Write(shape,expression,binder.Warnings.Distinct().ToArray());
+                .Query(bound,shape.RowType,[..shape.Columns.Select(static column=>column.Type)],asSet,useClrResultTypes);
+            return writer.Write(shape,expression,asSet,binder.Warnings.Distinct().ToArray());
         }catch(TranslationUnsupportedException error){
             return new(schema,view.Name,null,null,null,[],[error.Diagnostic]);
         }

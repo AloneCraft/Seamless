@@ -26,7 +26,7 @@ public static partial class CSharpDatabaseGenerator{
         var relations=new List<ViewTranslationRelation>();
         foreach(var schema in schemas){
             foreach(var table in schema.Tables){
-                var relation=Relation(schema,table.Source.Name,table.Name,$"global::{typeNamespace}.Tables.{schema.Name}.{table.Name}",table.Columns,false);
+                var relation=Relation(schema,table.Source.Name,table.Name,$"global::{typeNamespace}.Tables.{schema.Name}.{table.Name}",table.Columns,false) with{PrimaryKey=PrimaryKey(table)};
                 if(table.Source.PrimaryKey?.Columns is [var primary]
                     &&table.Columns.FirstOrDefault(column=>column.Source.Name==primary.Name) is
                         {Source:{ComputedDefinition:null,IsSynthetic:false,Type:{IsNullable:false,SqlTypeName:"tinyint" or "smallint" or "int" or "bigint"}}}){
@@ -84,10 +84,12 @@ public static partial class CSharpDatabaseGenerator{
             columns.Where(static column=>!column.Source.IsSynthetic).Select(column=>new ViewTranslationColumn(column.Source.Name,column.Name,
                 isView&&managedImport&&column.Source.Type.SqlTypeName=="xml"?column.Source.Type with{RuntimeType=typeof(SqlXmlValue)}:column.Source.Type)).ToArray(),isView);
 
+    private static string[] PrimaryKey(TableName table)=>[..table.Source.PrimaryKey?.Columns.Select(static column=>column.Name)??[]];
+
     private static CatalogRelation[] RoutineTableRelations(IReadOnlyList<SchemaName> schemas,string typeNamespace)=>
         schemas.SelectMany(schema=>schema.Tables.Where(static table=>table.Columns.All(static column=>column.Source.IsSynthetic||column.Source.Type.SqlTypeName is not null)).Select(table=>
             SqlServerViewTranslator.Relation(Relation(schema,table.Source.Name,table.Name,
-                $"global::{typeNamespace}.Tables.{schema.Name}.{table.Name}",table.Columns,false)) with{
+                $"global::{typeNamespace}.Tables.{schema.Name}.{table.Name}",table.Columns,false) with{PrimaryKey=PrimaryKey(table)}) with{
                     HasSystemVersioning=table.Source.TemporalPeriod is{HistoryTable:not null},HasTriggers=table.Source.Triggers.Any()
                 })).ToArray();
 
@@ -138,6 +140,7 @@ public static partial class CSharpDatabaseGenerator{
                             if(table.ColumnTypes is{} types){
                                 routine.Columns=routine.Columns.Select((column,index)=>column with{Source=column.Source with{Type=types[index]}}).ToArray();
                             }
+                            routine.ReturnsUniqueRows=table.ReturnsUniqueRows;
                             routine.HasMultiStatementTableBody=table.HasStatements;
                             routine.InlineTableFunctionSchemaBinding=table.SchemaBinding;
                             routine.NativeTableFunction=table.IsNative;

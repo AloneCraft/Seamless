@@ -51,7 +51,7 @@ public sealed class RuntimeSchemaStorageContractTests{
     public void GeneratedRoot_PreRegisteredBackingAndTypedImportShareCommitRollbackAndRecovery(){
         var testRoot=Environment.GetEnvironmentVariable("SEAMLESS_TEST_DATA_ROOT");
         if(string.IsNullOrWhiteSpace(testRoot)||!Path.IsPathFullyQualified(testRoot)){throw new InvalidOperationException("SEAMLESS_TEST_DATA_ROOT must be an absolute D: or F: test directory.");}
-        var root=Path.GetFullPath(testRoot);if(!root.StartsWith("D:\\",StringComparison.OrdinalIgnoreCase)&&!root.StartsWith("F:\\",StringComparison.OrdinalIgnoreCase)){throw new InvalidOperationException("The test directory must be on D: or F:.");}
+        var root=Path.GetFullPath(testRoot);if(OperatingSystem.IsWindows()&&!root.StartsWith("D:\\",StringComparison.OrdinalIgnoreCase)&&!root.StartsWith("F:\\",StringComparison.OrdinalIgnoreCase)){throw new InvalidOperationException("The test directory must be on D: or F:.");}
         var path=Path.Combine(root,"runtime-generated-contract-"+Guid.NewGuid().ToString("N"));
         var options=DatabaseContainerOptions.OnStorage(path) with{IndexSize=128,PageSize=4096,SegmentSize=1<<20,MemorySize=1<<20,TemporaryDirectory=Path.Combine(path,"scratch")};
         var typedKey=new RuntimeTypedKey(5);var catalogKey=new RuntimeSchemaKey(17);var rowKey=new RuntimeDataKey(17,1);
@@ -80,7 +80,7 @@ public sealed class RuntimeSchemaStorageContractTests{
         var testRoot=Environment.GetEnvironmentVariable("SEAMLESS_TEST_DATA_ROOT");
         if(string.IsNullOrWhiteSpace(testRoot)||!Path.IsPathFullyQualified(testRoot)){throw new InvalidOperationException("SEAMLESS_TEST_DATA_ROOT must be an absolute D: or F: test directory.");}
         var root=Path.GetFullPath(testRoot);
-        if(!root.StartsWith("D:\\",StringComparison.OrdinalIgnoreCase)&&!root.StartsWith("F:\\",StringComparison.OrdinalIgnoreCase)){throw new InvalidOperationException("The test directory must be on D: or F:.");}
+        if(OperatingSystem.IsWindows()&&!root.StartsWith("D:\\",StringComparison.OrdinalIgnoreCase)&&!root.StartsWith("F:\\",StringComparison.OrdinalIgnoreCase)){throw new InvalidOperationException("The test directory must be on D: or F:.");}
         var path=Path.Combine(root,"runtime-schema-contract-"+Guid.NewGuid().ToString("N"));
         var options=DatabaseContainerOptions.OnStorage(path) with{IndexSize=128,PageSize=4096,SegmentSize=1<<20,MemorySize=1<<20,TemporaryDirectory=Path.Combine(path,"scratch")};
         var objectKey=new RuntimeSchemaKey(17);var rowKey=new RuntimeDataKey(17,1);

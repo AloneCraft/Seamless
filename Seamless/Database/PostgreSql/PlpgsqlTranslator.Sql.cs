@@ -39,7 +39,7 @@ internal sealed partial class PlpgsqlTranslator{
         }
         var binder=this.Binder(text,keepsOrder:true);
         var source=this.Bound(binder,sql.Text,()=>binder.Source(query));
-        var rows=this.emitter.ScalarAssignmentRows(source);
+        var rows=this.emitter.ScalarAssignmentRows(source,inPlace:true);
         rows=sql.IsStrict?$"{Support}Single({Taken(rows,2)})":isSorted?Taken(rows,1):$"{Support}First({Fetched(rows)})";
         var row=this.emitter.Variable("row");
         var (store,clear,record,shape)=this.Store(sql.Targets!,sql.Start,row,binder,source);
@@ -51,7 +51,7 @@ internal sealed partial class PlpgsqlTranslator{
     private void Perform(PgSyntax text,PlPiece piece){
         var binder=this.Binder(text,keepsOrder:true);
         var source=this.Bound(binder,piece,()=>binder.Source(text.Query()));
-        this.Counted($"{Support}Count({Fetched(this.emitter.ScalarAssignmentRows(source))})");
+        this.Counted($"{Support}Count({Fetched(this.emitter.ScalarAssignmentRows(source,inPlace:true))})");
     }
 
     // ---- 書き込み ----

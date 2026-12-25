@@ -19,6 +19,8 @@
     <Compile Include="../../SeamlessManager/**/*.cs" Exclude="**/bin/**;**/obj/**;**/Artifacts/**;**/Work/**;../../SeamlessManager/Server/**;../../SeamlessManager/ManagerProgram.cs" />
     <!-- 設計器が DB の生成器と同じ規則で SQL の名前と外部キー・索引を読む(Database の内部は Client から見えないので写しを取り込む)。 -->
     <Compile Include="../../../Shared/Database.Generation/DatabaseSqlNames.cs" Link="Shared/DatabaseSqlNames.cs" />
+    <!-- 設計器が DB の生成器と同じ規則でビュー・関数を分ける。 -->
+    <Compile Include="../../../Shared/Database.Generation/DatabaseRowCollections.cs" Link="Shared/DatabaseRowCollections.cs" />
     <!-- DB 改名では生成器と同じ構文解析で .rel の database 名だけを置き換える。 -->
     <Compile Include="../../../Shared/Database.Generation/Relational/RelationalToken.cs" Link="Shared/Relational/RelationalToken.cs" />
     <Compile Include="../../../Shared/Database.Generation/Relational/RelationalLexer.cs" Link="Shared/Relational/RelationalLexer.cs" />
