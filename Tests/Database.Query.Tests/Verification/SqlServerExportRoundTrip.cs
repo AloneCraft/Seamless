@@ -435,8 +435,8 @@ public sealed class SqlServerExportRoundTrip(ITestOutputHelper output){
         Assert.Empty(analysis.Database.Tables);
         var unsupported=analysis.Diagnostics.ToDictionary(static diagnostic=>diagnostic.ObjectName!);
         Assert.Equal(2,unsupported.Count);
-        Assert.Equal("NATIVE_UNSUPPORTED_QUERY",unsupported["Unsupported"].Code);
-        Assert.Equal("NATIVE_UNSUPPORTED_EXPRESSION",unsupported["PossibleGuard"].Code);
+        Assert.Equal("NATIVE_UNSUPPORTED_QUERY",unsupported["dbo.Unsupported"].Code);
+        Assert.Equal("NATIVE_UNSUPPORTED_EXPRESSION",unsupported["dbo.PossibleGuard"].Code);
         var exported=new global::Seamless.Database.Compilation.VendorSqlGenerator().Generate(analysis.Database,SqlVendor.SqlServer);
         Assert.Empty(exported.Diagnostics);
         Assert.DoesNotContain("CREATE TABLE",exported.SchemaSql);
@@ -1810,6 +1810,53 @@ public sealed class SqlServerExportRoundTrip(ITestOutputHelper output){
 
         static int[] Run(global::System.Reflection.Assembly assembly)=>
             Assert.IsType<int[]>(assembly.GetType("Probe",true)!.GetMethod("Run")!.Invoke(null,null));
+    }
+
+    [SqlServerFact,Trait("Category","LiveSqlServer")]
+    public async Task ExportContinuesNumbersThatAreNoLongerInTheRows(){
+        var integer=new DatabaseType(DatabaseTypeKind.Int32,false,SqlTypeName:"int");
+        TableCatalog Numbered(string name,decimal seed,decimal step)=>new(name,[
+            new(0,"Id",integer,true){IdentitySeed=seed,IdentityIncrement=step},new(1,"Score",integer,false)],new("PK_"+name,[new("Id",false)]));
+        var generated=CSharpDatabaseGenerator.Generate(new("ContinuedNumbers",[
+            new("dbo",[Numbered("Unused",5,2),Numbered("Emptied",1,1),Numbered("Behind",1,3),Numbered("Falling",-1,-1),Numbered("Ahead",1,1)])
+        ],"SQL_Latin1_General_CP1_CI_AS"),new ViewImportOptions(new SqlServerViewTranslator()));
+        const string rows="""
+            public static class Rows{
+                public static global::Seamless.Database.DatabaseContainer Open(string root){
+                    var db=new ContinuedNumbers.DatabaseContainer(global::Seamless.Database.DatabaseContainerOptions.OnStorage(root) with{
+                        IndexSize=16,PageSize=4096,SegmentSize=65536,MemorySize=65536
+                    });
+                    db.dbo.Behind.Insert(new(new(4),0));
+                    db.dbo.Falling.Insert(new(new(-3),0));
+                    db.dbo.Ahead.Insert(new(new(50),0));
+                    return db;
+                }
+            }
+            """;
+        var settings=new SqlConnectionStringBuilder(Environment.GetEnvironmentVariable("SEAMLESS_SQLSERVER_TEST_CONNECTION")){InitialCatalog="master",Pooling=false};
+        await using var master=new SqlConnection(settings.ConnectionString);
+        await master.OpenAsync();
+        var directory=await global::Seamless.Tests.SqlServerTestStorage.ResolveAsync(master);
+        var target="Seamless_ContinuedNumbers_"+Guid.NewGuid().ToString("N");
+        var storage=Path.Combine(Path.GetTempPath(),target);
+        var context=new AssemblyLoadContext(nameof(ExportContinuesNumbersThatAreNoLongerInTheRows),isCollectible:true);
+        try{
+            var assembly=TranslatedViewImport.Compile(context,generated with{Files=[..generated.Files,new("Rows.cs",rows)]});
+            using var database=Assert.IsAssignableFrom<DatabaseContainer>(assembly.GetType("Rows",true)!.GetMethod("Open")!.Invoke(null,[storage]));
+            foreach(var (table,last) in new[]{("Emptied",7m),("Behind",10m),("Falling",-9m),("Ahead",20m)}){database.SetImportedIdentityInitialValue("dbo",table,"Id",last);}
+            _=await SqlServerDatabaseExporter.ExportAsync(database,SeamlessCatalogReader.Read(database),new(settings.ConnectionString,target){DataDirectory=directory});
+            settings.InitialCatalog=target;
+            await using var connection=new SqlConnection(settings.ConnectionString);
+            await connection.OpenAsync();
+            foreach(var (table,next) in new[]{("Unused",5),("Emptied",8),("Behind",13),("Falling",-10),("Ahead",51)}){
+                await using var insert=new SqlCommand($"INSERT dbo.{table}(Score) OUTPUT inserted.Id VALUES(1);",connection);
+                Assert.Equal((table,next),(table,(int)(await insert.ExecuteScalarAsync())!));
+            }
+        }finally{
+            context.Unload();
+            await global::Seamless.Tests.SqlServerTestStorage.DropAsync(master,target,directory);
+            if(Directory.Exists(storage)){Directory.Delete(storage,recursive:true);}
+        }
     }
 
     [SqlServerFact,Trait("Category","LiveSqlServer")]

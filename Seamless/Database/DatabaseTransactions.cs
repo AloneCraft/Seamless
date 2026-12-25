@@ -43,7 +43,7 @@ public abstract partial class DatabaseContainer{
     private readonly object importedIdentityGate=new();
     private const string ImportedIdentityResetsTable="$imported-identity-resets-v1";
     private StoredTable<ImportedIdentityKey,ImportedIdentityReset>? importedIdentityResets;
-    private readonly Dictionary<(Query.SqlObjectName Table,string Column,Guid Epoch),decimal> importedIdentities=[];
+    private readonly Dictionary<(string Schema,string Table,string Column,Guid Epoch),decimal> importedIdentities=[];
 
     private readonly record struct ImportedIdentityKey(Guid First,Guid Second);
     private readonly record struct ImportedIdentityReset(ImportedIdentityKey Key,Guid Epoch,decimal? Last);
@@ -81,33 +81,17 @@ public abstract partial class DatabaseContainer{
         var resetKey=IdentityKey(table.Schema,table.Name,column.Name);
         ImportedIdentityReset? reset=null;
         if(resets is not null&&resets.TryGetValue(resetKey,out var existingReset)){reset=existingReset;}
-        var key=(table,column.Name,reset?.Epoch??Guid.Empty);
         if(reset is{} pendingReset&&pendingReset.Epoch==scope!.Id){
             var (next,converted)=Next(pendingReset.Last);
             resets!.SetStorageRow(resetKey,pendingReset with{Last=next});
             return converted;
         }
         lock(this.importedIdentityGate){
-            string? path=null;
-            decimal? last=null;
-            if(this.Options.StorageMode==DatabaseStorageMode.Storage){
-                var directory=Path.Combine(this.ResolveStorageRoot(),"imported-identities-v1");
-                Directory.CreateDirectory(directory);
-                var identityNames=new[]{table.Schema,table.Name,column.Name};
-                if(reset is{} generation){identityNames=[..identityNames,generation.Epoch.ToString("N")];}
-                var identity=global::System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(identityNames);
-                path=Path.Combine(directory,Convert.ToHexString(SHA256.HashData(identity))+".json");
-                last=this.ReadImportedIdentityValue(path);
-            }else if(this.importedIdentities.TryGetValue(key,out var value)){
-                last=value;
-            }
-            if(reset is{} committed){last??=committed.Last;}
-            else if(last is null){
-                last=path is null?column.InitialIdentityValue:this.ReadImportedIdentityValue(path+".initial")??column.InitialIdentityValue;
-                if(readExistingBoundary() is{} existing&&(last is null||(column.IdentityIncrement>0?existing>last:existing<last))){last=existing;}
-            }
+            var path=this.ImportedIdentityPath(table.Schema,table.Name,column.Name,reset);
+            var (last,reserved)=this.LastImportedIdentity(table.Schema,table.Name,column,reset,path);
+            if(!reserved&&reset is null&&readExistingBoundary() is{} existing&&(last is null||(column.IdentityIncrement>0?existing>last:existing<last))){last=existing;}
             var (next,converted)=Next(last);
-            if(path is null){this.importedIdentities[key]=next;}
+            if(path is null){this.importedIdentities[(table.Schema,table.Name,column.Name,reset?.Epoch??Guid.Empty)]=next;}
             else{this.WriteImportedIdentityValue(path,next);}
             return converted;
         }
@@ -120,13 +104,38 @@ public abstract partial class DatabaseContainer{
         }
     }
 
+    // 採番の記録のファイル。メモリーだけの DB では null。
+    private string? ImportedIdentityPath(string schema,string table,string column,ImportedIdentityReset? reset){
+        if(this.Options.StorageMode!=DatabaseStorageMode.Storage){return null;}
+        string[] names=reset is{} generation?[schema,table,column,generation.Epoch.ToString("N")]:[schema,table,column];
+        var identity=global::System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(names);
+        return Path.Combine(this.ResolveStorageRoot(),"imported-identities-v1",Convert.ToHexString(SHA256.HashData(identity))+".json");
+    }
+
+    // いちばん後の番号と、それがこの DB で採番した物か。
+    private (decimal? Last,bool Reserved) LastImportedIdentity(string schema,string table,Rdbms.ColumnCatalog column,ImportedIdentityReset? reset,string? path){
+        if(path is null){
+            if(this.importedIdentities.TryGetValue((schema,table,column.Name,reset?.Epoch??Guid.Empty),out var value)){return(value,true);}
+        }else if(this.ReadImportedIdentityValue(path) is{} stored){return(stored,true);}
+        if(reset is{} committed){return(committed.Last,false);}
+        return((path is null?null:this.ReadImportedIdentityValue(path+".initial"))??column.InitialIdentityValue,false);
+    }
+
+    /// <summary>
+    /// 番号の列で、いちばん後に採番した番号。取り消した取引で使った番号も数える。
+    /// 1度も採番していないか、表を空にして番号を始めに戻した後なら null。行に直接入れた番号は数えない。
+    /// </summary>
+    internal decimal? ReadIdentityPosition(string schema,string table,Rdbms.ColumnCatalog column){
+        if(this.Options.GatewayProfile is not null){throw new NotSupportedException("Gateway の番号は、Gateway の記録から読みます。");}
+        this.EnsureSharedReady();
+        ImportedIdentityReset? reset=this.importedIdentityResets is{} resets&&resets.TryGetValue(IdentityKey(schema,table,column.Name),out var found)?found:null;
+        lock(this.importedIdentityGate){return this.LastImportedIdentity(schema,table,column,reset,this.ImportedIdentityPath(schema,table,column.Name,reset)).Last;}
+    }
+
     internal void SetImportedIdentityInitialValue(string schema,string table,string column,decimal last){
         if(this.Options.StorageMode!=DatabaseStorageMode.Storage){throw new InvalidOperationException("取り込んだ採番状態にはストレージが必要です。");}
         lock(this.importedIdentityGate){
-            var directory=Path.Combine(this.ResolveStorageRoot(),"imported-identities-v1");
-            Directory.CreateDirectory(directory);
-            var key=global::System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(new[]{schema,table,column});
-            this.WriteImportedIdentityValue(Path.Combine(directory,Convert.ToHexString(SHA256.HashData(key))+".json.initial"),last);
+            this.WriteImportedIdentityValue(this.ImportedIdentityPath(schema,table,column,null)+".initial",last);
         }
     }
 
@@ -139,10 +148,11 @@ public abstract partial class DatabaseContainer{
                 throw new InvalidDataException("The imported IDENTITY reservation does not belong to this database.");
             }
             return stored.Last;
-        }catch(FileNotFoundException){return null;}
+        }catch(Exception error)when(error is FileNotFoundException or DirectoryNotFoundException){return null;}
     }
 
     private void WriteImportedIdentityValue(string path,decimal last){
+        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
         // 採番を行の取引から独立させ、取消でも割り当て済みの値を戻さない。
         var pending=path+"."+Guid.NewGuid().ToString("N")+".pending";
         try{

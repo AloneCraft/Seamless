@@ -113,6 +113,9 @@ public static partial class SqlServerDatabaseExporter{
             var actual=(long)(await command.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false))!;
             if(actual!=count){throw new InvalidDataException($"表 {name} の件数が合いません。書いた {count} 件、SQL Server {actual} 件。");}
         }
+        if(!options.SchemaOnly){
+            foreach(var statement in IdentityPositions(target)){await ExecuteAsync(connection,statement,cancellationToken).ConfigureAwait(false);}
+        }
         foreach(var statement in script.Constraints){await ExecuteAsync(connection,statement,cancellationToken).ConfigureAwait(false);}
         foreach(var statement in script.TemporalStatements){await ExecuteAsync(connection,statement,cancellationToken).ConfigureAwait(false);}
         foreach(var statement in script.FullTextStatements){await ExecuteAsync(connection,statement,cancellationToken).ConfigureAwait(false);}
@@ -211,6 +214,26 @@ public static partial class SqlServerDatabaseExporter{
 
         static string Grant(string permissions,string schema,string name)
             =>$"GRANT {permissions} ON OBJECT::{SqlServerSchemaScript.Quote(schema)}.{SqlServerSchemaScript.Quote(name)} TO [public];";
+    }
+
+    /// <summary>
+    /// 入れた行より先まで進んでいた番号を、そこまで進める文。行の無い表では、指定した番号がそのまま次に使われる。
+    /// メモリー最適化の表には、番号を進める命令が無い。
+    /// </summary>
+    private static IEnumerable<string> IdentityPositions(DatabaseCatalog catalog){
+        foreach(var schema in catalog.Schemas){
+            foreach(var table in schema.Tables.Where(static table=>table.MemoryOptimized is null)){
+                foreach(var column in table.Columns){
+                    if(!column.IsIdentity||column.InitialIdentityValue is not{} last){continue;}
+                    var relation=SqlServerSchemaScript.Quote(schema.Name)+"."+SqlServerSchemaScript.Quote(table.Name);
+                    var name="N'"+relation.Replace("'","''",StringComparison.Ordinal)+"'";
+                    yield return FormattableString.Invariant($"""
+                        IF NOT EXISTS(SELECT 1 FROM {relation}) DBCC CHECKIDENT({name},RESEED,{last+column.IdentityIncrement:0}) WITH NO_INFOMSGS;
+                        ELSE IF IDENT_CURRENT({name}){(column.IdentityIncrement>0?"<":">")}{last:0} DBCC CHECKIDENT({name},RESEED,{last:0}) WITH NO_INFOMSGS;
+                        """);
+                }
+            }
+        }
     }
 
     // 書き出さない表を目録から外す。外した表を参照する外部キーは作れないので、それも外す。
