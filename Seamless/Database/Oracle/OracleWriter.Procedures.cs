@@ -14,6 +14,7 @@ internal sealed partial class OracleWriter{
     private const string rowCount="\"@@rowcount\"";
     private const string openTransactions="\"@@trancount\"";
     private const string status="\"@@return\"";
+    private const string result="\"@@value\"";
     private const string condition="\"@@if\"";
     private const string currentRow="\"@@row\"";
     private const string cursor="\"@@result\"";
@@ -86,6 +87,44 @@ internal sealed partial class OracleWriter{
         }
         text.AppendJoin("",this.declarations.Select(static line=>"    "+line+"\n")).Append("BEGIN\n").AppendJoin("",this.body.Select(static line=>line+"\n"));
         return [text.Append("END;").ToString()];
+    }
+    // 変数と分岐を使う関数。手続きと同じ文で書き、最後に値を返す。
+    private IReadOnlyList<string> Steps(NativeScalarFunction function){
+        this.declarations.Clear();
+        this.body.Clear();
+        this.procedureResults.Clear();
+        this.outputs=[];
+        this.Bind(function.Parameters);
+        ImmutableArray<NativeScalarStatement> statements=[..function.Statements.SelectMany(Parts)];
+        this.VariableStates(statements);
+        this.indent=0;
+        this.Statements(statements);
+        this.indent=1;
+        var type=NativeTypeSource.Parse(function.ReturnSqlType);
+        if(IsLarge(type)){throw new NotSupportedException("長い文字(CLOB)を返す関数は書けません。");}
+        this.Declare(result+" "+Type(type)+";");
+        this.Line("SELECT "+this.Value(function.Result,type)+" INTO "+result+" FROM dual;");
+        this.Line("RETURN "+result+";");
+        this.Result("Value",this.states.Get(function.Result));
+        this.Results=new Dictionary<string,OracleTextState>(this.procedureResults);
+        new OracleProcedureFlow(this.types,this.states,this.Triggered).Check(statements);
+        var text=new StringBuilder("CREATE FUNCTION "+this.Relation(function.Schema,function.Name)+(function.Parameters.IsEmpty?"":"("+this.ParameterList(function.Parameters)+")")+" RETURN "+Declared(type)+" IS\n");
+        foreach(var parameter in function.Parameters){
+            var given=this.types.Variables[parameter.Name];
+            if(IsLarge(given)){throw new NotSupportedException("長い文字(CLOB)の引数は書けません。 "+parameter.Name);}
+            text.Append("    "+this.Variable(parameter.Name)+" "+Type(given)+":="+this.Held(this.Quote(parameter.Name),given)+";\n");
+        }
+        text.AppendJoin("",this.declarations.Select(static line=>"    "+line+"\n")).Append("BEGIN\n").AppendJoin("",this.body.Select(static line=>line+"\n"));
+        return [text.Append("END;").ToString()];
+
+        // 関数の文を、手続きの文と同じ並びに直す。
+        static IEnumerable<NativeScalarStatement> Parts(NativeScalarStatement statement)=>statement switch{
+            NativeScalarDeclare declaration=>[new NativeProcedureDeclare(declaration.Name,declaration.SqlType),new NativeScalarSet(declaration.Name,declaration.Initial)],
+            NativeScalarSelectAssignment{Query.Stages:[..,NativeSelect select]} assignment=>[new NativeProcedureAssignment(
+                new(assignment.Query,[..select.Columns.Select(static column=>new NativeColumnExpression(column.Name))]),assignment.Targets)],
+            NativeScalarIf branch=>[branch with{WhenTrue=[..branch.WhenTrue.SelectMany(Parts)],WhenFalse=[..branch.WhenFalse.SelectMany(Parts)]}],
+            _=>[statement]
+        };
     }
     private void Bind(IEnumerable<NativeParameter> inputs){
         foreach(var input in inputs){this.parameters[input.Name]=this.Variable(input.Name);}
