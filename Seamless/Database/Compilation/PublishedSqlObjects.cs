@@ -395,6 +395,10 @@ internal sealed record PublishedSqlObjects(NativeSourceFile[] Files,string[] Def
                     }
                     if(!query.ProcedureStatements.IsDefault){
                         var statements=query.ProcedureStatements.SelectMany(ProcedureStatements).ToArray();
+                        foreach(var parameter in query.Parameters){
+                            if(parameter.TableType is{} type){RequireTableType(type,null);}
+                        }
+                        foreach(var variable in statements.OfType<NativeProcedureTypedWorkTable>()){RequireTableType(variable.Type,variable);}
                         RequireTables(statements.OfType<NativeProcedureInsert>().Select(static item=>(item.Schema,item.Table)));
                         RequireTables(statements.SelectMany(WrittenTables).Concat(statements.SelectMany(OwnExpressions).SelectMany(TableDependencies)));
                         foreach(var call in statements.OfType<NativeProcedureCall>()){
@@ -533,6 +537,15 @@ internal sealed record PublishedSqlObjects(NativeSourceFile[] Files,string[] Def
                     throw new NotSupportedException("書き出しに必要な表がありません。 "+string.Join(", ",unavailable.Select(item=>item.Schema+"."+item.Name)));
                 }
             }
+            // C# に書いてある列とキーが、書き出す表の型と違うと、型の名前だけでは分からない。
+            void RequireTableType(NativeTableType type,NativeProcedureTypedWorkTable? variable){
+                var found=catalog.ImportedSqlAliases?.TableTypes?.FirstOrDefault(item=>item.Schema==type.Schema&&item.Name==type.Name);
+                if(found?.Shape is not{} shape){throw new NotSupportedException($"手続きが使う表の型 {type.Schema}.{type.Name} を復元できません。"+found?.UnsupportedReason);}
+                if(SqlServer.SqlServerSchemaScript.TableTypeDifference(shape,catalog.ImportedSqlAliases!.Types,catalog.DefaultCollation,type,variable?.Table as NativeProcedureNumberedWorkTable,
+                    variable is not null) is{} difference){
+                    throw new NotSupportedException($"表の型 {type.Schema}.{type.Name} の定義が、C# の行の型と違います。 {difference}");
+                }
+            }
             void RequireProcedure(string schema,string name){
                 if(!analysis.Database.Queries.Any(item=>item.IsProcedure&&item.Schema==schema&&item.Name==name
                     &&item.Parameters.All(static parameter=>parameter.DefaultValue is not null))){
@@ -666,7 +679,7 @@ internal sealed record PublishedSqlObjects(NativeSourceFile[] Files,string[] Def
 
     private static IEnumerable<(string Schema,string Name)> WrittenTables(NativeScalarStatement statement)=>statement switch{
         NativeProcedureInsertRows insert=>[(insert.Schema,insert.Table)],
-        NativeProcedureUpdate update=>[(update.Schema,update.Table)],
+        NativeProcedureUpdate update=>[(update.Schema,update.Table),..update.Output is{} output?WrittenTables(output):[]],
         NativeProcedureDelete delete=>[(delete.Schema,delete.Table)],
         _=>[]
     };
@@ -680,7 +693,7 @@ internal sealed record PublishedSqlObjects(NativeSourceFile[] Files,string[] Def
         NativeProcedureResult result=>RowExpressions(result.Rows),
         NativeProcedureAssignment assignment=>RowExpressions(assignment.Rows),
         NativeProcedureInsertRows insert=>insert.Values.SelectMany(static row=>row.Values).Concat(insert.Rows is{} rows?RowExpressions(rows):[]),
-        NativeProcedureUpdate update=>update.Values.Concat(update.Predicate is{} filter?[filter]:[]),
+        NativeProcedureUpdate update=>update.Values.Concat(update.Predicate is{} filter?[filter]:[]).Concat(update.Reads.Select(static read=>read.Value)).Concat(update.Output is{} output?OwnExpressions(output):[]),
         NativeProcedureDelete{Predicate:{} filter}=>[filter],
         _=>[]
     };

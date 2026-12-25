@@ -20,7 +20,8 @@ internal sealed partial class ProcedureTranslator{
     }
 
     private readonly Dictionary<string,WorkTable> works=new(StringComparer.OrdinalIgnoreCase);
-    private readonly List<(string Name,string Text)> rowTypes=[];
+    private readonly List<(ProcedureClass Owner,string Name,string Text)> rowTypes=[];
+    private ProcedureClass OwnClass=>this.catalog.ProcedureClasses[this.routine.SchemaName];
     // いま中にいる TRY。CATCH の中では外側の物だけになる。
     private readonly Stack<TryCatchStatement> tries=[];
     // いま訳している文の並び。
@@ -155,7 +156,8 @@ internal sealed partial class ProcedureTranslator{
             }
             number=(Whole(identity.IdentitySeed),Whole(identity.IdentityIncrement));
         }
-        var nullable=number is null;
+        // NULL を許すかを書かない列は、名前を付けた型なら、その型の決まりに従う。
+        var nullable=number is null&&(column.DataType is not UserDataTypeReference named||this.catalog.AliasType(named,out _) is not{BaseType.IsNullable:false}||column.Constraints.Any(static constraint=>constraint is NullableConstraintDefinition{Nullable:true}));
         var fallback=column.DefaultConstraint?.Expression;
         foreach(var constraint in column.Constraints){
             switch(constraint){
@@ -206,7 +208,6 @@ internal sealed partial class ProcedureTranslator{
         var title=$"表の型 {type.Schema}.{type.Name}";
         if(type.UnsupportedReason is{} reason){throw Unsupported(at,$"{title} は変換できません。{reason}");}
         if(type.Shape is not{MemoryOptimized:false} shape){throw Unsupported(at,$"メモリ最適化の{title} は変換できません。");}
-        if(!Same(type.Schema,this.routine.SchemaName)){throw Unsupported(at,$"{title} は、手続きと別のスキーマにあります。行の型を置く場所がまだ無いため変換できません。");}
         string script;
         try{script=SqlServerSchemaScript.RenderTableType(type);}
         catch(InvalidDataException error){throw Unsupported(at,$"{title} は変換できません。{error.Message}");}
@@ -224,13 +225,16 @@ internal sealed partial class ProcedureTranslator{
         return work;
     }
     private string TypeRow(Rdbms.SqlTableTypeDefinition type,IReadOnlyList<WorkColumn> columns,IReadOnlyList<IReadOnlyList<string>> keys,TSqlFragment at){
-        if(this.catalog.TypeRows.TryGetValue((type.Schema,type.Name),out var known)||this.typeRows.TryGetValue((type.Schema,type.Name),out known)){return known;}
+        var owner=this.catalog.ProcedureClasses[type.Schema];
+        // 別のスキーマの型は、クラスの名前から書く。
+        var path=ReferenceEquals(owner,this.OwnClass)?"":owner.Path+".";
+        if(owner.TypeRows.TryGetValue(type.Name,out var known)||this.typeRows.TryGetValue((type.Schema,type.Name),out known)){return path+known;}
         if(columns.FirstOrDefault(static column=>column.Column.Name is TypeColumns or TypeKeys) is{} used){throw Unsupported(at,$"表の型 {type.Schema}.{type.Name} の列の名前 {used.Column.Name} は、行の型で使う名前と重なります。");}
-        var name=this.RowType(CSharpNames.Identifier(type.Name).TrimStart('@')+"Row",columns,
+        var name=this.RowType(owner,CSharpNames.Identifier(type.Name).TrimStart('@')+"Row",columns,
             $"[global::Seamless.Database.SqlName({CSharpNames.String(type.Name)})]\n",
             $"{{\n    public static readonly global::Seamless.Database.ResultColumn[] {TypeColumns}={ColumnTexts(columns)};\n    public static readonly string[][] {TypeKeys}={KeyTexts(keys)};\n}}");
         this.typeRows.Add((type.Schema,type.Name),name);
-        return name;
+        return path+name;
     }
     // 列の名前は、行の型の名前になる。そのまま C# の名前にならないと、SQL へ戻すときに分からなくなる。
     private string ColumnMember(string table,string name,TSqlFragment at){
@@ -254,11 +258,11 @@ internal sealed partial class ProcedureTranslator{
     // 1行の型。手続きと表の名前から付け、同じクラスのほかの名前と重ならないようにする。
     private string RowType(string table,IReadOnlyList<WorkColumn> columns){
         var local=table.TrimStart('#','@');
-        return this.RowType(CSharpNames.Identifier(this.routine.Name).TrimStart('@')+CSharpNames.Identifier(char.ToUpperInvariant(local[0])+local[1..]).TrimStart('@')+"Row",columns,"",";");
+        return this.RowType(this.OwnClass,CSharpNames.Identifier(this.routine.Name).TrimStart('@')+CSharpNames.Identifier(char.ToUpperInvariant(local[0])+local[1..]).TrimStart('@')+"Row",columns,"",";");
     }
-    private string RowType(string name,IReadOnlyList<WorkColumn> columns,string attributes,string body){
-        while(this.catalog.ProcedureMembers.Contains(name)||this.identifiers.Contains(name)||this.rowTypes.Any(type=>type.Name==name)||columns.Any(column=>column.Column.Name==name)){name+="_";}
-        this.rowTypes.Add((name,$"{attributes}public readonly record struct {name}({string.Join(",",columns.Select(static column=>$"{SqlTypeRules.ClrType(column.Column.Type)} {column.Column.CSharpName}"))}){body}"));
+    private string RowType(ProcedureClass owner,string name,IReadOnlyList<WorkColumn> columns,string attributes,string body){
+        while(owner.Members.Contains(name)||this.identifiers.Contains(name)||this.rowTypes.Any(type=>ReferenceEquals(type.Owner,owner)&&type.Name==name)||columns.Any(column=>column.Column.Name==name)){name+="_";}
+        this.rowTypes.Add((owner,name,$"{attributes}public readonly record struct {name}({string.Join(",",columns.Select(static column=>$"{SqlTypeRules.ClrType(column.Column.Type)} {column.Column.CSharpName}"))}){body}"));
         return name;
     }
     private string WorkDeclaration(string name,WorkTable work,IReadOnlyList<string> broken){

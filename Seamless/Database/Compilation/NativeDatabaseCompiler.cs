@@ -1181,9 +1181,9 @@ public sealed partial class NativeDatabaseCompiler{
                     if(stage is NativeDistinct){
                         return HasUniqueRows(query)?query:query with{Stages=query.Stages.Add(this.Distinct(method.TypeArguments[0],invocation))};
                     }
-                    var output=query with{Stages=query.Stages.Add(stage)};
+                    var output=stage is NativeSelect select?NativeExpressionMap.SelectGroups(query,select.Columns):query with{Stages=query.Stages.Add(stage)};
                     if(stage is not NativeSelect||HasUniqueRows(output)){return output;}
-                    if(!ReturnsSet(method)){this.repeatedRows.Add(stage);return output;}
+                    if(!ReturnsSet(method)){this.repeatedRows.Add(output.Stages[^1]);return output;}
                     return output with{Stages=output.Stages.Add(this.Distinct(method.TypeArguments[1],invocation))};
                 }finally{if(singletonRow is not null){this.singletonRows.Remove(singletonRow);}}
             }
@@ -1733,7 +1733,7 @@ public sealed partial class NativeDatabaseCompiler{
                 };
                 var inputQuery=this.Query(projectionSource);
                 var projected=this.ReadProjection(projection,Grouping(inputQuery),ReadResultColumns);
-                return (inputQuery with{Stages=inputQuery.Stages.Add(new NativeSelect(projected))},projected);
+                return (NativeExpressionMap.SelectGroups(inputQuery,projected),projected);
             }
 
             ImmutableArray<NativeProjection> ReadResultColumns(ExpressionSyntax value){
@@ -1862,7 +1862,13 @@ public sealed partial class NativeDatabaseCompiler{
                 &&this.Model(local).GetDeclaredSymbol(local,cancellationToken) is{} row){
                 this.groupRows.Add(group,row);
                 if(grouped.Rollup){this.rollupGroups.Add(group,grouped);}
-                try{return reader(body);}finally{this.groupRows.Remove(group);this.rollupGroups.Remove(group);}
+                var enclosing=this.activeRow;
+                this.activeRow=row;
+                try{return reader(body);}finally{
+                    this.activeRow=enclosing;
+                    this.groupRows.Remove(group);
+                    this.rollupGroups.Remove(group);
+                }
             }
             throw new Unsupported("NATIVE_UNSUPPORTED_PROJECTION","射影の本体を SQL へ変換できません。",lambda);
         }
@@ -2352,6 +2358,9 @@ public sealed partial class NativeDatabaseCompiler{
                         return new(column){OuterDepth=this.subqueryRows.Count-index};
                     }
                 }
+                if(this.groupRows.ContainsValue(row)&&!SymbolEqualityComparer.Default.Equals(this.activeRow,row)){
+                    throw new Unsupported("NATIVE_SQL_SUBQUERY","まとめた行の列 "+column+" を、ここからは SQL で参照できません。",row.DeclaringSyntaxReferences[0].GetSyntax(cancellationToken));
+                }
             }
             return new(column);
         }
@@ -2689,7 +2698,7 @@ public sealed partial class NativeDatabaseCompiler{
             var arguments=call.ArgumentList.Arguments;
             var owner=method.ContainingType.ToDisplayString();
             if(owner=="System.Linq.Enumerable"&&method.Name is "Count" or "LongCount"&&arguments is [var rows]
-                &&this.Symbol(rows.Expression) is{} group&&this.groupRows.ContainsKey(group)){
+                &&this.IsGroup(rows.Expression)){
                 return new NativeGroupedAggregate(method.Name=="LongCount"?"COUNT_BIG":"COUNT",null,false);
             }
             if(owner!="Seamless.Database.SqlServer.Functions.AggregateFunctions"||method.Name is not ("Count" or "Sum" or "Avg" or "Min" or "Max")
@@ -2705,7 +2714,7 @@ public sealed partial class NativeDatabaseCompiler{
                 ||selected.ContainingType.ToDisplayString()!="System.Linq.Enumerable"){
                 return null;
             }
-            if(this.Symbol(data.Expression) is{} rowsGroup&&this.groupRows.ContainsKey(rowsGroup)){
+            if(this.IsGroup(data.Expression)){
                 return new NativeGroupedAggregate(method.Name.ToUpperInvariant(),values.ExpressionBody is{} body?this.WithRow(values,()=>this.AggregateOperand(body)):this.Lambda(values),distinct);
             }
             var returnType=UnwrapNullable(method.ReturnType).SpecialType;

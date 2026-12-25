@@ -335,20 +335,26 @@ public sealed partial class NativeDatabaseCompiler{
                 &&IsTextRules(rules)){
                 rule=new(rules.Name==TextRuleSource.Name?null:rules.Name);
             }else{throw Unwritable("文字の比較には、DB の比べ方(TextRules.Culture と TextRules.Options)を渡してください。渡さないと、実行する PC の設定で結果が変わります。",invocation);}
-            var (left,trimmedLeft)=Trimmed(arguments[0].Expression);
-            var (right,trimmedRight)=Trimmed(arguments[1].Expression);
-            return(operation,left,right,rule,trimmedLeft&&trimmedRight);
+            var left=Trimmed(arguments[0].Expression);
+            var right=Trimmed(arguments[1].Expression);
+            // 片方だけの TrimEnd は、比べた答えに効くので残す。
+            if(!left.IsTrimmed||!right.IsTrimmed){return(operation,this.Plain(arguments[0].Expression),this.Plain(arguments[1].Expression),rule,false);}
+            foreach(var chained in new[]{left.Chained,right.Chained}.OfType<ExpressionSyntax>()){this.comparedTexts.Add(chained);}
+            return(operation,left.Value,right.Value,rule,true);
 
-            (ExpressionSyntax,bool) Trimmed(ExpressionSyntax value){
+            (ExpressionSyntax Value,bool IsTrimmed,ExpressionSyntax? Chained) Trimmed(ExpressionSyntax value){
                 value=this.Plain(value);
-                if(this.ConstantOf(value) is string constant){return(value,!constant.EndsWith(' '));}
+                if(this.ConstantOf(value) is string constant){return(value,!constant.EndsWith(' '),null);}
+                // 名前を付けた値は、付けた元の式が TrimEnd なら、後ろに空白が無い。
+                if(value is IdentifierNameSyntax&&this.Symbol(value) is ILocalSymbol local&&this.namedValues.TryGetValue(local,out var named)){return(value,Trimmed(named).IsTrimmed,null);}
                 var trim=value switch{
                     InvocationExpressionSyntax{Expression:MemberAccessExpressionSyntax access} direct=>(direct,access.Expression),
                     ConditionalAccessExpressionSyntax{WhenNotNull:InvocationExpressionSyntax{Expression:MemberBindingExpressionSyntax} optional} access=>(optional,access.Expression),
                     _=>((InvocationExpressionSyntax?)null,value)
                 };
-                return trim.Item1 is{ArgumentList.Arguments:[var space]} invoked&&this.Symbol(invoked) is IMethodSymbol{Name:"TrimEnd",ContainingType.SpecialType:SpecialType.System_String}
-                    &&this.ConstantOf(space.Expression) is ' '?(trim.Item2,true):this.ChainedTrim(value) is{} chained&&this.comparedTexts.Add(chained)|true&&this.ChainedTrim(value) is not null?(value,true):(value,false);
+                if(trim.Item1 is{ArgumentList.Arguments:[var space]} invoked&&this.Symbol(invoked) is IMethodSymbol{Name:"TrimEnd",ContainingType.SpecialType:SpecialType.System_String}
+                    &&this.ConstantOf(space.Expression) is ' '){return(trim.Item2,true,null);}
+                return this.ChainedTrim(value) is{} chained?(value,true,chained):(value,false,null);
             }
         }
         // x.Item2?.Name.TrimEnd(' ') は、?. の後ろに続けて書いてある。TrimEnd を除いた部分だけを読めるように、式を作り直さずに場所を返す。
@@ -780,10 +786,12 @@ public sealed partial class NativeDatabaseCompiler{
             var selector=value??second;
             if(selector?.ExpressionBody is not{} operand||value is not null&&second is not null){return null;}
             if(this.IsText(operand)){throw Unwritable("文字の最小・最大は、比べ方を渡す関数で書いてください。渡さないと、実行する PC の設定で結果が変わります。",call);}
+            // まとめた行を読むかは、まとめた行の中へ移る前に決める。
+            var grouped=this.IsGroup(rows);
             return this.Aggregated(rows,()=>this.WithRow(selector,()=>{
                 var aggregate=new NativeGroupedAggregate(name.ToUpperInvariant(),this.AggregateOperand(operand),distinct);
                 // .NET の Sum は、足す値が無いと 0 になる。SQL の SUM は NULL になる。
-                return name!="Sum"||this.IsGroup(rows)&&!this.MayBeNull(operand)?(NativeExpression)aggregate:new NativeSqlOperator("Coalesce",[aggregate,new NativeConstantExpression(0)]);
+                return name!="Sum"||grouped&&!this.MayBeNull(operand)?(NativeExpression)aggregate:new NativeSqlOperator("Coalesce",[aggregate,new NativeConstantExpression(0)]);
             }));
         }
         // SQL の集約は、型の分からない NULL を受け取れない。重複を除いて数える文字は、比べ方で同じ物をまとめるキーにしてある。

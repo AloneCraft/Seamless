@@ -319,8 +319,8 @@ internal sealed partial class PostgreSqlWriter{
         var text="("+a+symbol+b+")";
         if(SqlTypeRules.IsMoney(type)){return Money(text,type);}
         if(type.Name=="tinyint"){return text+"::"+TinyInt;}
-        // 38桁に入らない分は、SQL Server が小数の桁を減らす。計算列は、C# の decimal と同じく途中で減らさず、最後に列の型へ入れる。入らない形は、先に断ってある。
-        return type is{Name:"decimal",Precision:38}&&this.rule!=TableRule.Computed?text+"::"+Type(type):text;
+        // 38桁に入らない分は、SQL Server が小数の桁を減らす。
+        return type is{Name:"decimal",Precision:38}?text+"::"+Type(type):text;
 
         // 途中の値が、結果の型より小さい型であふれないように、結果の型にそろえる。小数は桁が増えるだけなので、そのままでよい。
         string Side(NativeExpression operand){

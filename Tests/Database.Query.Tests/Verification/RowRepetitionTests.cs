@@ -240,6 +240,9 @@ public sealed class RowRepetitionTests(ITestOutputHelper output){
             ("RemainingRows",false,"SELECT N AS X FROM dbo.Pairs EXCEPT SELECT A FROM dbo.Pairs",[null,"7"]),
             ("CountRows",false,"SELECT COUNT(*) AS X FROM dbo.Pairs",["3"]),
             ("CountOverView",true,"SELECT X,COUNT(*) AS Y FROM dbo.PlainRows GROUP BY X",[null,"7"]),
+            // 行の型のメンバーや、表の行の型に付く部品と同じ名前の列も、ほかのビューから読める。
+            ("MemberNames",true,"SELECT B AS Equals,A AS C,N AS ToString FROM dbo.Pairs",["1","1","2"]),
+            ("OverMemberNames",false,"SELECT C AS X FROM dbo.MemberNames WHERE Equals>0 AND ToString=7",["1","1"]),
             ("JoinOverView",false,"SELECT p.A AS X FROM dbo.Pairs p JOIN dbo.PlainRows v ON v.X=p.N",["1","1","1","1"]),
         ];
         var catalog=new DatabaseCatalog(CrossProductFiles.DatabaseName,[new SchemaCatalog("dbo",[table],[..views.Select(view=>new ViewCatalog(view.Name,

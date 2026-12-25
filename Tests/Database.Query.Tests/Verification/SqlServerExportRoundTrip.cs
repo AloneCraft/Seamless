@@ -207,6 +207,7 @@ public sealed class SqlServerExportRoundTrip(ITestOutputHelper output){
             var assembly=TranslatedViewImport.Compile(context,generated);
             var row=assembly.GetType("GetterImport.Tables.dbo.Person",true)!;
             var shape=GeneratedRecordShape.TryCreate(row)!;
+            Assert.Equal(50,System.Reflection.CustomAttributeExtensions.GetCustomAttribute<System.ComponentModel.DataAnnotations.MaxLengthAttribute>(row.GetProperty("Last")!)!.Length);
             object CreateRow(string? last,string? details=null)=>shape.Create(name=>name switch{
                 "Id"=>(object)1,"First"=>"Ada","Last"=>last,
                 "Details"=>details,_=>throw new InvalidOperationException(name)
@@ -667,7 +668,7 @@ public sealed class SqlServerExportRoundTrip(ITestOutputHelper output){
             new ViewImportOptions(new SqlServerViewTranslator()){PreserveDuplicateRows=true}));
         var binding=Assert.Single(generated.Routines);
         Assert.False(binding.IsStub,binding.CompilationDiagnostic);
-        Assert.Contains("DataAnnotations.MaxLength(",Assert.Single(generated.Files).Content,StringComparison.Ordinal);
+        Assert.Contains("DataAnnotations.MaxLength(12)",Assert.Single(generated.Files).Content,StringComparison.Ordinal);
         var context=new AssemblyLoadContext(nameof(RollupOverSizedTextKeysCanBeImportedAndExportedAgain),isCollectible:true);
         try{
             var type=TranslatedViewImport.Compile(context,generated).GetType(generated.TypeFullName,true)!;
@@ -1072,8 +1073,8 @@ public sealed class SqlServerExportRoundTrip(ITestOutputHelper output){
         };
         var generated=CSharpDatabaseGenerator.Generate(new("SizedTextChecks",[new("dbo",[table])],collation),new ViewImportOptions(new SqlServerViewTranslator()));
         var row=Assert.Single(generated.Files,static source=>source.RelativePath=="Tables/dbo/Items.cs").Content;
-        Assert.Contains("[global::System.ComponentModel.DataAnnotations.MaxLength(2)]\n    public partial string? Class{get;}",row.ReplaceLineEndings("\n"),StringComparison.Ordinal);
-        Assert.Contains("[global::System.ComponentModel.DataAnnotations.MaxLength(8)]\n    public partial string Code{get;}",row.ReplaceLineEndings("\n"),StringComparison.Ordinal);
+        Assert.Matches(@"DataAnnotations\.MaxLength\(2\)\]\s+public partial string\? Class",row);
+        Assert.Matches(@"DataAnnotations\.MaxLength\(8\)\]\s+public partial string Code",row);
         const string probe="""
             public static class Probe{
                 public static string Run(string? type,string code){
@@ -1083,6 +1084,7 @@ public sealed class SqlServerExportRoundTrip(ITestOutputHelper output){
                         else{db.dbo.Items.Insert(new(new(1),type,code));}
                         return "";
                     }catch(global::Seamless.Database.TableCheckException error){return error.ConstraintName;}
+                    catch(global::Seamless.Database.Query.SqlQueryException error){return error.Number.ToString(global::System.Globalization.CultureInfo.InvariantCulture);}
                 }
             }
             """;
@@ -1091,7 +1093,7 @@ public sealed class SqlServerExportRoundTrip(ITestOutputHelper output){
             var assembly=TranslatedViewImport.Compile(context,generated with{Files=[..generated.Files,new("Probe.cs",probe)]});
             var run=assembly.GetType("Probe",true)!.GetMethod("Run")!;
             foreach(var (group,code,expected) in new[]{("h ","ok",""),(null,"ok",""),("L","ok","CK_Items_Class"),
-                ("X","ok","CK Items Class"),("H","ng","CK_Items_Code"),("H","x","CK Items Code")}){
+                ("X","ok","CK Items Class"),("H","ng","CK_Items_Code"),("H","x","CK Items Code"),("H","123456789","8152"),("H","12345678","")}){
                 Assert.Equal(expected,(string)run.Invoke(null,[group,code])!);
             }
             var type=assembly.GetType("SizedTextChecks.DatabaseContainer",true)!;
@@ -1382,7 +1384,7 @@ public sealed class SqlServerExportRoundTrip(ITestOutputHelper output){
         Assert.DoesNotContain("ReferencedTable=",file.Content,StringComparison.Ordinal);
         Assert.Contains("TableKeyLayout.NonClustered",file.Content,StringComparison.Ordinal);
         Assert.Contains("SqlXmlValue? XmlEvent",file.Content,StringComparison.Ordinal);
-        Assert.Contains("DataAnnotations.MaxLength(128)]",file.Content,StringComparison.Ordinal);
+        Assert.Matches(@"DataAnnotations\.MaxLength\(128\)\]\s+public partial string Code",file.Content);
         Assert.Contains("UniqueKeyRules=[",file.Content,StringComparison.Ordinal);
         Assert.DoesNotContain("Kind=\"UniqueKey\"",file.Content,StringComparison.Ordinal);
         var compiler=new global::Seamless.Database.Compilation.NativeDatabaseCompiler();
@@ -1687,7 +1689,7 @@ public sealed class SqlServerExportRoundTrip(ITestOutputHelper output){
         try{
             var generated=CSharpDatabaseGenerator.Generate(fixture,new ViewImportOptions(new SqlServerViewTranslator()));
             Assert.All(generated.Files,file=>Assert.DoesNotContain("RoutineRules=",file.Content,StringComparison.Ordinal));
-            Assert.Contains(generated.Files,file=>file.Content.Contains("[property:global::System.ComponentModel.DataAnnotations.MaxLength(50)]string? FirstName",StringComparison.Ordinal));
+            Assert.Contains(generated.Files,file=>file.Content.Contains("DataAnnotations.MaxLength(50)]string? FirstName",StringComparison.Ordinal));
             var assembly=TranslatedViewImport.Compile(context,generated);
             var type=assembly.GetType(generated.TypeFullName,true)!;
             using var database=(DatabaseContainer)Activator.CreateInstance(type,[DatabaseContainerOptions.InMemory])!;

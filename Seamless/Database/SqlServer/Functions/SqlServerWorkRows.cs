@@ -30,15 +30,15 @@ public abstract class SqlServerWorkRows<TRow>:WorkRows<TRow> where TRow:struct{
                 "smallint"=>(short.MinValue,short.MaxValue),
                 "int"=>(int.MinValue,int.MaxValue),
                 "bigint"=>(long.MinValue,long.MaxValue),
-                _ when Limit(type.Precision??18) is var limit=>(-limit,limit)
+                _=>Range(type.Precision??18)
             };
             this.number=(counted.Start,counted.Step,least,most);
         }
 
-        static decimal Limit(int precision){
+        static (decimal Least,decimal Most) Range(int precision){
             var limit=0m;
             for(var digit=0;digit<Math.Min(precision,28);digit++){limit=limit*10+9;}
-            return limit;
+            return (-limit,limit);
         }
     }
     private protected IProcedureExecution Sql{get;}

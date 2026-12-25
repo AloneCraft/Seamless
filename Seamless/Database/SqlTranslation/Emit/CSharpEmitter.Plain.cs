@@ -499,6 +499,8 @@ internal sealed partial class CSharpEmitter{
         }
         if(target.Name is "float" or "real"&&SqlTypeRules.IsNumeric(source)){
             var value=this.Value(convert.Operand,context);
+            // 桁の決まった小数の列(FixedDecimal)は、decimal を通さないと double にできない。
+            if(value is{Stored:true,Type:"decimal"}){value=Cast(value,"decimal");}
             return Constant(value) is{} number&&Math.Abs(number)<=1000000&&decimal.Truncate(number)==number
                 ?new(decimal.Truncate(number).ToString(CultureInfo.InvariantCulture)+(type=="float"?"f":"d"),number<0?Unary:Primary,type,false):value.Type==type?value:Cast(value,type);
         }

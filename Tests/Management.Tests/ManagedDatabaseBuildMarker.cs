@@ -99,6 +99,9 @@ public sealed class ManagedDatabaseBuildMarker{
         Assert.Equal(clock.StatementTime,SqlSession.ForCurrentStatement().StatementTime);
         Assert.Equal(expected,DateAndTimeFunctions.GetDate(SqlSession.ForCurrentStatement()));
         Assert.Equal(clock.StatementUtcTime,DateAndTimeFunctions.SysUtcDateTime(SqlSession.ForCurrentStatement()));
+        // ビューと関数は、既定の設定から時刻を読む。
+        Assert.Equal(expected,DateAndTimeFunctions.GetDate(SqlSession.Default));
+        Assert.Equal(clock.StatementUtcTime,DateAndTimeFunctions.SysUtcDateTime(SqlSession.Default));
     }
 
     [Theory,InlineData(true),InlineData(false)]

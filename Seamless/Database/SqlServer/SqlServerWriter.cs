@@ -45,14 +45,14 @@ internal sealed partial class SqlServerWriter(bool allowTemporalRestore=false):S
     private protected override string Aggregate(string function,NativeExpression? operand,string text,bool distinct)=>
         distinct&&operand is not null&&OrdinalKey(operand) is not null
             ?throw new NotSupportedException("後ろの空白の違いを区別して重複を除く集約は、SQL Server の形で書けません。"):base.Aggregate(function,operand,text,distinct);
-    // = も後ろの空白の違いを無視する。varchar と nvarchar はバイト数が違うので、型をそろえて長さを比べる。
+    // = も後ろの空白の違いを無視するので、長さも比べる。Ordinal のキーは、先に nvarchar へそろえてある。
     private protected override string KeyEquals(NativeJoinKey key,string left,string right)=>
         OrdinalKey(key.Left) is null&&OrdinalKey(key.Right) is null?base.KeyEquals(key,left,right)
-            :"("+base.KeyEquals(key,left,right)+" AND DATALENGTH(CONVERT(nvarchar(max),"+left+"))=DATALENGTH(CONVERT(nvarchar(max),"+right+")))";
+            :"("+base.KeyEquals(key,left,right)+" AND DATALENGTH("+left+")=DATALENGTH("+right+"))";
     // Ordinal で比べるキーの、比べ方を付ける前の値。
     private static NativeExpression? OrdinalKey(NativeExpression key)=>
         key is NativeSqlOperator{Operator:"GroupCollation",Operands:[var value,NativeConstantExpression{Value:"Ordinal"}]}?value:null;
-    // SQL Server での照合順序の名前。
+    // SQL Server での照合順序の名前。varchar のまま BIN2 にすると、文字コードが変わって文字が失われるので、先に nvarchar へ変える。
     private static string Collation(string name){
         if(name.EndsWith("_NOPAD",StringComparison.OrdinalIgnoreCase)){throw new NotSupportedException("後ろの空白の違いを区別する照合順序は、SQL Server にありません。 "+name);}
         return name=="Ordinal"?"Latin1_General_100_BIN2":name;
@@ -64,8 +64,14 @@ internal sealed partial class SqlServerWriter(bool allowTemporalRestore=false):S
     private protected override (string Before,string After) RowLimit(string count,bool percent)=>("TOP ("+count+") "+(percent?"PERCENT ":""),"");
     private protected override string CountFunction(bool big)=>big?"COUNT_BIG":"COUNT";
     private protected override string SystemTime(NativeExpression time)=>allowTemporalRestore?" FOR SYSTEM_TIME AS OF "+this.Expression(time):base.SystemTime(time);
-    private protected override string SameText(string left,string right)=>
-        "("+left+" COLLATE Latin1_General_100_BIN2 = "+right+" COLLATE Latin1_General_100_BIN2 AND DATALENGTH("+left+")=DATALENGTH("+right+"))";
+    // varchar のままでは、COLLATE で文字コードが変わって文字が失われ、長さも nvarchar の半分になる。先に nvarchar へそろえる。
+    private protected override string SameText(string left,string right){
+        left=Unicode(left);
+        right=Unicode(right);
+        return "("+left+" COLLATE Latin1_General_100_BIN2 = "+right+" COLLATE Latin1_General_100_BIN2 AND DATALENGTH("+left+")=DATALENGTH("+right+"))";
+
+        static string Unicode(string text)=>text.StartsWith("N'",StringComparison.Ordinal)?text:"CONVERT(nvarchar(max),"+text+")";
+    }
     internal override string Type(string type,int? capacity=null){
         if(capacity is not null){return "nvarchar("+capacity.Value.ToString(CultureInfo.InvariantCulture)+")";}
         switch(type){
@@ -423,7 +429,7 @@ internal sealed partial class SqlServerWriter(bool allowTemporalRestore=false):S
                 return "("+args[0]+" COLLATE "+name+")";
             case "GroupCollation" when expression.Operands is [_,NativeConstantExpression{Value:string groupCollation}]
                 &&Regex.IsMatch(groupCollation,@"\A[A-Za-z0-9_]+\z",RegexOptions.CultureInvariant):
-                return "("+args[0]+" COLLATE "+Collation(groupCollation)+")";
+                return "("+(groupCollation=="Ordinal"?"CONVERT(nvarchar(max),"+args[0]+")":args[0])+" COLLATE "+Collation(groupCollation)+")";
             case "DataLength" when args.Length==1:return "DATALENGTH("+args[0]+")";
             case "HierarchyAncestor" when expression.Operands is [NativeColumnExpression,_]:
                 return args[0]+".GetAncestor("+args[1]+")";

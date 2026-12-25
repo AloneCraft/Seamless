@@ -124,7 +124,7 @@ public static partial class CSharpDatabaseGenerator{
             previous=ScalarRelations(schemas,typeNamespace,collation).Length;
             foreach(var schema in schemas){
                 var translation=new TranslationCatalog(typeNamespace,$"global::{typeNamespace}.{databaseName}",collation,relations){
-                    DefaultSchema=schema.Source.Name,ScalarRoutines=ScalarRelations(schemas,typeNamespace,collation)
+                    DefaultSchema=schema.Source.Name,ScalarRoutines=ScalarRelations(schemas,typeNamespace,collation),AliasTypes=catalog.ImportedSqlAliases?.Types??[]
                 };
                 foreach(var routine in schema.Routines){
                     var diagram=SqlServerDiagramObjectFlags.IsDiagramFunction(schema.Source.Name,routine.Source.Name);
@@ -157,7 +157,7 @@ public static partial class CSharpDatabaseGenerator{
         }while(ScalarRelations(schemas,typeNamespace,collation).Length>previous);
     }
 
-    private static void TranslateStaticScalars(IViewTranslator translator,IReadOnlyList<SchemaName> schemas,string typeNamespace,string databaseName,string collation){
+    private static void TranslateStaticScalars(IViewTranslator translator,DatabaseCatalog catalog,IReadOnlyList<SchemaName> schemas,string typeNamespace,string databaseName,string collation){
         var candidates=new List<(SchemaName Schema,RoutineName Routine,string Name)>();
         foreach(var schema in schemas){
             var names=new CSharpIdentifierScope();
@@ -180,7 +180,7 @@ public static partial class CSharpDatabaseGenerator{
             foreach(var (schema,routine,name) in candidates){
                 if(routine.StaticScalar is not null){continue;}
                 var translation=new TranslationCatalog(typeNamespace,$"global::{typeNamespace}.{databaseName}",collation,[]){
-                    DefaultSchema=schema.Source.Name,ScalarRoutines=known
+                    DefaultSchema=schema.Source.Name,ScalarRoutines=known,AliasTypes=catalog.ImportedSqlAliases?.Types??[]
                 };
                 // 表を解決できない目録で訳せた本体だけを候補とする。関数の参照先も確認済みの本体に限る。
                 var (body,_,owner)=translator.ScalarFunction(routine.Source,translation);
@@ -234,12 +234,28 @@ public static partial class CSharpDatabaseGenerator{
             .Distinct(StringComparer.Ordinal);
         foreach(var viewNamespace in viewNamespaces){source.AppendLine($"using global::{viewNamespace};");}
         source.AppendLine($"namespace {typeNamespace}.Procedures;");
+        var classes=schemas.ToDictionary(static schema=>schema.Source.Name,
+            schema=>new ProcedureClass($"global::{typeNamespace}.Procedures.{schema.Name}",[schema.Name,..schema.Routines.Select(static routine=>routine.Name)]),StringComparer.Ordinal);
+        // 表の型だけがあるスキーマにも、行の型を置くクラスを作る。
+        var classNames=new CSharpIdentifierScope();
+        foreach(var schema in schemas){classNames.Reserve(schema.Name);}
+        var typeClasses=new List<(string Schema,string Name)>();
+        foreach(var type in catalog.ImportedSqlAliases?.TableTypes??[]){
+            if(classes.ContainsKey(type.Schema)){continue;}
+            var name=classNames.Get(type.Schema);
+            classes.Add(type.Schema,new($"global::{typeNamespace}.Procedures.{name}",[name]));
+            typeClasses.Add((type.Schema,name));
+        }
+        // 手続きと別のスキーマにある表の型の、行の型。
+        var typeRows=new List<(ProcedureClass Owner,string Text)>();
         foreach(var schema in schemas){
             var translation=new TranslationCatalog(typeNamespace,$"global::{typeNamespace}.{databaseName}",collation,relations){
-                DefaultSchema=schema.Source.Name,TemporaryCollation=catalog.ImportedSqlTemporaryCollation,TableTypes=catalog.ImportedSqlAliases?.TableTypes??[],
-                ProcedureMembers=[schema.Name,..schema.Routines.Select(static routine=>routine.Name)]
+                DefaultSchema=schema.Source.Name,ScalarRoutines=ScalarRelations(schemas,typeNamespace,collation),TemporaryCollation=catalog.ImportedSqlTemporaryCollation,TableTypes=catalog.ImportedSqlAliases?.TableTypes??[],AliasTypes=catalog.ImportedSqlAliases?.Types??[],
+                ProcedureClasses=classes
             };
             var className=schema.Name;
+            // 行の型のスキーマは、置いてあるクラスから分かる。
+            if(SqlNameAttribute(className,schema.Source.Name) is{Length:>0} classSqlName){source.AppendLine(classSqlName);}
             source.AppendLine($"public static partial class {className}{{");
             foreach(var routine in schema.Routines){
                 var salesOrder=SqlServerTransactionalProcedure.IsSalesOrderInsert(schema.Source.Name,routine.Source.Name);
@@ -361,6 +377,13 @@ public static partial class CSharpDatabaseGenerator{
             }
             source.AppendLine("}");
         }
+        foreach(var rows in typeRows.GroupBy(static row=>row.Owner)){
+            var name=rows.Key.Path[(rows.Key.Path.LastIndexOf('.')+1)..];
+            if(typeClasses.FirstOrDefault(item=>item.Name==name) is{Schema:{} schema}&&SqlNameAttribute(name,schema) is{Length:>0} classSqlName){source.AppendLine(classSqlName);}
+            source.AppendLine($"public static partial class {name}{{");
+            foreach(var (_,text) in rows){source.AppendLine(text);}
+            source.AppendLine("}");
+        }
         if(result.Count>0){file=new(path,source.ToString());}
         foreach(var routine in schemas.SelectMany(static schema=>schema.Routines).Where(routine=>result.ContainsKey((routine.Source.SchemaName,routine.Source.Name)))){
             compatibility.AddRange(translator.ProcedureDifferences(routine.Source).Select(item=>
@@ -377,9 +400,10 @@ public static partial class CSharpDatabaseGenerator{
             var signature=$"this global::{typeNamespace}.{schema.Name}.IReader q,global::Seamless.Database.IProcedureExecution sql";
             if(translated.Parameters.Length>0){signature+=","+translated.Parameters;}
             var method=$"public static int {routine.Name}({signature}){translated.Body}";
-            foreach(var (name,text) in translated.RowTypes){
-                translation.ProcedureMembers.Add(name);
-                source.AppendLine(text);
+            foreach(var (owner,name,text) in translated.RowTypes){
+                owner.Members.Add(name);
+                if(ReferenceEquals(owner,translation.ProcedureClasses[schema.Source.Name])){source.AppendLine(text);}
+                else{typeRows.Add((owner,text));}
             }
             source.AppendLine("[global::Seamless.Database.Procedure]");
             if(SqlNameAttribute(routine.Name,routine.Source.Name) is{Length:>0} procedureName){source.AppendLine(procedureName);}

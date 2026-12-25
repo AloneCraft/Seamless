@@ -10,8 +10,8 @@ namespace Seamless.Database.SqlTranslation;
 /// <param name="Body">波かっこで囲んだ本体。</param>
 /// <param name="RunsAsOwner">所有者の権限で動く手続きか。</param>
 internal sealed record TranslatedProcedure(string Parameters,string Body,bool RunsAsOwner){
-    /// <summary>手続きの中だけの表の、1行の型。手続きと同じクラスの中に宣言する。</summary>
-    internal IReadOnlyList<(string Name,string Text)> RowTypes{get;init;}=[];
+    /// <summary>手続きの中だけの表と、表の型の、1行の型。Owner は、宣言を置くクラス。表の型の物は、表の型のスキーマのクラスに置く。</summary>
+    internal IReadOnlyList<(ProcedureClass Owner,string Name,string Text)> RowTypes{get;init;}=[];
 }
 
 /// <summary>C# と SQL Server で、手続きの動きが変わる所。取り込みと書き出しの下見で知らせる。</summary>
@@ -162,7 +162,10 @@ internal sealed partial class ProcedureTranslator{
         if(this.usage.Problem is{} problem){throw Unsupported(problem.At,problem.Message);}
         var owner=this.ReadOptions();
         var parameters=this.DeclareParameters();
+        // 所有者の権限は、変数の宣言よりも先に効かせる。
         if(owner){this.Line($"{Window}.RunAsOwner();");}
+        var start=this.code.ToString();
+        this.code.Clear();
         IList<TSqlStatement> statements=body.Statements;
         while(statements is [BeginEndBlockStatement{StatementList:{} nested} block]&&block is not BeginEndAtomicBlockStatement){statements=nested.Statements;}
         if(statements.FirstOrDefault() is PredicateSetStatement{Options:SetOptions.NoCount,IsOn:true}){
@@ -176,8 +179,8 @@ internal sealed partial class ProcedureTranslator{
             var warning=this.binder.Warnings[0];
             throw new TranslationUnsupportedException(warning.Code,warning.Message,warning.Line,warning.Column);
         }
-        foreach(var (type,row) in this.typeRows){this.catalog.TypeRows.Add(type,row);}
-        var text=new StringBuilder("{\n").Append(this.hoisted).Append(this.code).Append('}');
+        foreach(var (type,row) in this.typeRows){this.catalog.ProcedureClasses[type.Schema].TypeRows.Add(type.Name,row);}
+        var text=new StringBuilder("{\n").Append(start).Append(this.hoisted).Append(this.code).Append('}');
         return new(parameters.Declaration,text.ToString(),owner){RowTypes=this.rowTypes};
     }
 
