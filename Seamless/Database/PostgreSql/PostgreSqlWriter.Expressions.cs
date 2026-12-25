@@ -415,39 +415,52 @@ internal sealed partial class PostgreSqlWriter{
         var type=this.types.Get(value);
         var text=this.Text(value,this.Expression(value,qualifier));
         var wanted=collation is null or "DATABASE_DEFAULT"?collation is null?this.Collation(type):source.DefaultCollation:collation;
+        var rules=SqlCollation.Get(wanted);
         // 文字の数え方は、比べるときの照合順序で決まる。
         var utf16=SqlTypeRules.IsUnicode(type)&&!CountsCharacters(wanted);
+        if(escape is{} mark&&char.IsSurrogate(mark)){throw new NotSupportedException("LIKE の打ち消しの印に、絵文字などの半分は使えません。");}
+        // 比べ方が文字の番号だけのときは、PostgreSQL の LIKE と同じ答えになる。ほかは、文字によって答えが変わるので、補助の関数で比べる。
+        var native=rules.IsBinary;
         string match;
         if(pattern is NativeConstantExpression{Value:string constant}){
             var last=' ';
+            var start=0;
             for(var index=0;index<constant.Length;index++){
+                start=index;
                 if(constant[index]==escape){
                     if(++index==constant.Length){throw new NotSupportedException("LIKE の最後の文字が、打ち消しの印です。");}
                     last='x';
                     if(constant[index]==' '){last=' ';}
                     continue;
                 }
-                if(constant[index]=='['){throw new NotSupportedException("LIKE の [ ] の指定は、PostgreSQL にはありません。");}
                 last=constant[index];
+                // [ ] の中では、打ち消しの印も普通の文字になる。閉じていない [ は、ただの文字。
+                if(last!='['||index+2>=constant.Length||constant.IndexOf(']',index+2) is not(>=0 and var close)){continue;}
+                native=false;
+                if(rules.IsBinary&&constant.AsSpan(index,close-index).ContainsAnyInRange('\uD800','\uFFFF')){throw new NotSupportedException("LIKE の [ ] の中の文字の順が、PostgreSQL と違います。");}
+                index=close;
             }
             match=TextLiteral(constant);
             if(ansi&&last!='%'){
                 // varchar の LIKE は、値の後ろに余った空白を無視する。空白にも合う終わり方では、どこまで余りかが決まらない。
-                if(last is ' ' or '_'&&constant.Length>0){throw new NotSupportedException("空白か _ で終わる varchar の LIKE は、後ろの空白の扱いが違うため書けません。");}
+                if(constant.Length>0&&(last is ' ' or '_'||last==']'&&constant[start]=='['&&SqlLike.IsUnicodeMatch(" ",constant[start..],rules)==true)){
+                    throw new NotSupportedException("空白か _ で終わる varchar の LIKE は、後ろの空白の扱いが違うため書けません。");
+                }
                 text="rtrim("+text+")";
             }
             // _ は UTF-16 の1つ分に合う。
-            if(utf16&&constant.Contains('_',StringComparison.Ordinal)){
+            if(native&&utf16&&constant.Contains('_',StringComparison.Ordinal)){
                 if(constant.Any(char.IsSurrogate)){match=Support+"utf16_units("+match+")";}
                 text=Support+"utf16_units("+text+")";
             }
         }else{
             if(ansi||escape is not null){throw new NotSupportedException("定数でない形の varchar の LIKE は、後ろの空白の扱いが違うため書けません。");}
-            match=Support+"like_pattern("+this.Text(pattern,this.Expression(pattern,qualifier))+")";
-            if(utf16){(text,match)=(Support+"utf16_units("+text+")",Support+"utf16_units("+match+")");}
+            native=false;
+            match=this.Text(pattern,this.Expression(pattern,qualifier));
         }
         var rule=source.Catalog is not null&&value is NativeColumnExpression&&type.Collation==wanted?"":" COLLATE "+PostgreSqlSupport.Collation(wanted);
-        return "("+text+rule+" LIKE "+match+" ESCAPE "+(escape is null?"''":TextLiteral(escape.Value.ToString()))+")";
+        var symbol=escape is null?"''":TextLiteral(escape.Value.ToString());
+        return native?"("+text+rule+" LIKE "+match+" ESCAPE "+symbol+")":Support+"like_text("+text+rule+","+match+","+symbol+","+(utf16?"true":"false")+")";
     }
     private static string DatePart(string part)=>part.ToLowerInvariant() switch{
         "yy" or "yyyy" or "year"=>"year","qq" or "q" or "quarter"=>"quarter","mm" or "m" or "month"=>"month","dy" or "y" or "dayofyear"=>"dayofyear","dd" or "d" or "day"=>"day",
@@ -492,7 +505,7 @@ internal sealed partial class PostgreSqlWriter{
                 return length<0?repeated:this.Limited(repeated,Of(0),length);
             }
             case "SPACE" when operands.Length==1&&Size(0) is{} spaces:return this.Limited("repeat(' ',"+Whole(0)+")",SqlTypeRules.VarChar(1,null),spaces);
-            case "REPLACE" when operands.Length==3:return "replace("+Searched(0)+","+Characters(1)+","+Characters(2)+")";
+            case "REPLACE" when operands.Length==3:return (SqlCollation.Get(this.Collation(this.types.Get(expression))).IsBinary?"replace(":Support+"replace_text(")+Searched(0)+","+Characters(1)+","+Characters(2)+")";
             case "CHARINDEX" when operands.Length is 2 or 3:
                 return Support+"charindex("+Characters(0)+","+this.Searched(operands[1],Characters(1),this.Joined(operands[0],operands[1]))+(operands.Length==3?","+Whole(2):"")+")";
             case "CONCAT" when operands.Length>=2:{

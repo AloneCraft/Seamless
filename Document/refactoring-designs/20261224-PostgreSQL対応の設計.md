@@ -253,7 +253,7 @@ ExternalTransferService(Server)
 - 共通の正解のうち、C# に変換でき、版18では比べられる147回、版16では138回の呼び出しで同じ答えになった（手続きの23回を含む）。日時の7桁目が答えに出る2件（`AllDates`、`ExtremeDate`）は、6桁までが同じ。7桁目の扱いは7章の判断を待つ。
 - 版16に無い機能を使う9件（`CaseText`、`ReplaceText`、`FindText`、`LikeAnywhere`、`LikeOne`、`LikeUnicodeTail`、`LikeTail`、`LikeEscape`、`LikeNot`）は、PostgreSQL 18.7 と 19.0 で同じ答えになることを確かめた。
 - 照合順序 `Latin1_General_100_CI_AS_NOPAD` と `Latin1_General_100_CI_AI_NOPAD` は、後ろの空白の違いを区別したまま、C# と同じ比べ方になる。
-- 断る物: `LikeSet` と `LikeNotSet`（`[ ]` の LIKE）、手続きの一部（B2）、変数や分岐のある関数、再帰の問い合わせ。
+- 断る物: 手続きの一部（B2）、変数や分岐のある関数、再帰の問い合わせ。
 - 試験は `Tests/Database.Query.Tests/PostgreSql/`。環境変数 `SEAMLESS_POSTGRESQL_TEST_CONNECTION` に接続を入れると、使い捨ての DB を作って流す。接続の部品が無いので `psql` を使う。
 
 **基本の約束**
@@ -266,7 +266,7 @@ ExternalTransferService(Server)
 **補助の物（`…\Database\PostgreSql\PostgreSqlSupport.cs`。C# の関数と同じ答えになることを、実物で確かめた）**
 
 - 書き出し先の DB にスキーマ `seamless` を作り、使う物だけを置く。書いた文の中の `seamless.` の名前を探して選ぶ。
-- 照合順序は、SQL Server と同じ名前で作る。`_CI_AS` は ICU の `ks-level2`、`_CI_AI` は `ks-level1`、`_CS_AS` は `ks-level2-kc-true`、`_BIN2` と `Ordinal` は `C`。列には必ず COLLATE を付ける。
+- 照合順序は、SQL Server と同じ名前で作る。`_CI_AS` は ICU の `ks-level2`、`_CI_AI` は `ks-level1`、`_CS_AS` は `ks-level3` に、.NET がかなの種類と幅を区別しないために足している決まりを加える（`ks-level2-kc-true` では、①と1、²と2が同じになってしまう）、`_BIN2` と `Ordinal` は `C`。列には必ず COLLATE を付ける。
 - 文字数は UTF-16 の数え方にする（絵文字は2）。1文字の途中で切れるときは、PostgreSQL の文字にできないのでエラーにする。
 
 **式**
@@ -285,7 +285,8 @@ ExternalTransferService(Server)
 | `SUM`・`COUNT`・`AVG` | 結果を SQL Server の型へ戻す。整数の平均は `sum/count`、小数の平均は `div` の形 |
 | 日付の足し算 | 9999年を超えないかを補助の関数で確かめる |
 | 大文字・小文字への変換 | `COLLATE "pg_c_utf8"` を使う。ICU は `ß` を `SS` にするので、SQL Server と違う |
-| `LIKE` | `ESCAPE ''` を付ける。`[ ]` を含む形は断る。varchar の値は、後ろの空白を無視する |
+| `LIKE` | 文字の番号で比べる照合順序では、PostgreSQL の LIKE に `ESCAPE ''` を付ける。ほかは補助の関数 `seamless.like_text`。`[ ]` も書ける。varchar の値は、後ろの空白を無視する |
+| `CHARINDEX`、`REPLACE` | 補助の関数。同じ探し方のできない文字（別の文字で付けた濁点、制御文字、ß や ㈱ のように2文字と等しい文字など）が値にあれば、違う答えを返さずエラーで止まる |
 | 今の時刻 | `(SELECT clock_timestamp() AT TIME ZONE '…')` |
 
 **問い合わせ**
@@ -365,6 +366,13 @@ ExternalTransferService(Server)
 **行があると断る値**: 宣言（`<?xml …?>`）か改行で始まる xml（PostgreSQL が読むときに先頭を落とす。下見で件数まで出す）、日時の7桁目が0でない（下見で件数まで出す）、番号0の文字、対になっていないサロゲート、列の桁や長さに入らない値、キーの長さが索引の1件の上限（2704バイト）を超える行。文字の2つは、書いている途中で見つけて止める。
 
 **書き出すが、違いを知らせる所**: 独立した番号は、取り込んだときの位置から続ける。今の時刻の既定値は1つの INSERT の中でも行ごとに少しずつ違う。文字の外部キーは後ろの空白の違いも区別する。バイト列には長さの上限が付かない。長すぎるか重なる索引と制約の名前は短くする。索引の1件に入りきらないおそれのある INCLUDE の列は、索引から外す（値と答えは変わらない）。列ごとにまとめる索引、全文検索の索引、DB のトリガー、止めてあるトリガーは作らない。行を返す手続きは関数になる。
+
+**LIKE と文字の検索**（`PostgreSqlSupport.Texts.cs`）
+
+- C# は1文字ずつ比べ、PostgreSQL は文字の並びどうしを比べる。英数字、かな、漢字、絵文字などのふつうの文字では答えが同じなので、PostgreSQL の LIKE をそのまま使う。
+- ほかの文字があれば、`like_text` が C# と同じ手順で1文字ずつ比べる。前の文字に付く濁点などの範囲は、C# の数え方（`StringInfo`）から作る。
+- 「ー」「ゝ」は、日本語の照合順序では前の文字で値が変わる。検索と置き換えでは、前の文字と合わせた値で比べる。
+- 照合順序10種類と文字14組の乱数で、約9万3千件の答えが C# と同じことを確かめた（`PostgreSqlSupportFunctions.SearchesGiveTheAnswersOfCSharp`）。同じにできない文字では、エラーで止まる。
 
 **xml の列**
 

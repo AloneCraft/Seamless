@@ -7,6 +7,7 @@ using Seamless.Database.Compilation;
 using Seamless.Database.PostgreSql;
 using Seamless.Database.Rdbms;
 using Seamless.Database.SqlServer;
+using Seamless.Database.SqlServer.Functions;
 using Seamless.Database.Transfer;
 using Xunit.Abstractions;
 
@@ -309,7 +310,7 @@ public sealed class PostgreSqlExports(ITestOutputHelper output){
     [PostgreSqlFact]public async Task ConditionsAndCalculationsGiveTheSameAnswers(){
         string[] conditions=[
             "[A]>[B]","[A]=[B] OR [B] IS NULL","[A]<>1 AND [N]>=2.5","[M]<[N]","[M]>(-1.25)","[N] IS NOT NULL",
-            "[S]=N'abc'","[S]<>N'ABC '","[S]=[F]","upper([S])='ABC'","[S] LIKE N'a%'","[S] NOT LIKE N'_b%'","[F] LIKE 'a%'","[S] LIKE N'%\\%'","[S]='' OR [F]=' '",
+            "[S]=N'abc'","[S]<>N'ABC '","[S]=[F]","upper([S])='ABC'","[S] LIKE N'a%'","[S] NOT LIKE N'_b%'","[F] LIKE 'a%'","[S] LIKE N'%\\%'","[S]='' OR [F]=' '","[S] LIKE N'[A-C]b%'","[S] NOT LIKE N'%[^a-z]'","[F] LIKE '[^b-z][b-c]'","[F] LIKE 'ab[c-e]'",
             "[D]>='20240229'","[W]>'2024-02-28T12:00:00'","[D]<=[W]","[W]<getdate()","[D]>dateadd(year,(-200),getdate())"];
         // 保存時の検査の計算が無い条件は、答えをここに書く。
         static bool? Same(object? left,object? right)=>left is string a&&right is string b?string.Equals(a.TrimEnd(' '),b.TrimEnd(' '),StringComparison.OrdinalIgnoreCase):null;
@@ -318,6 +319,10 @@ public sealed class PostgreSqlExports(ITestOutputHelper output){
             ["[S]=[F]"]=static row=>Same(row[5],row[6]),
             ["[S]='' OR [F]=' '"]=static row=>Either(Same(row[5],""),Same(row[6],"")),
             ["[F] LIKE 'a%'"]=static row=>((string?)row[6])?.StartsWith("a",StringComparison.OrdinalIgnoreCase),
+            ["[S] LIKE N'[A-C]b%'"]=static row=>SqlLike.IsUnicodeMatch((string?)row[5],"[A-C]b%",SqlCollation.Get(order)),
+            ["[S] NOT LIKE N'%[^a-z]'"]=static row=>!SqlLike.IsUnicodeMatch((string?)row[5],"%[^a-z]",SqlCollation.Get(order)),
+            ["[F] LIKE '[^b-z][b-c]'"]=static row=>SqlLike.IsMatch((string?)row[6],"[^b-z][b-c]",SqlCollation.Get(order)),
+            ["[F] LIKE 'ab[c-e]'"]=static row=>SqlLike.IsMatch((string?)row[6],"ab[c-e]",SqlCollation.Get(order)),
             ["[D]>='20240229'"]=static row=>(DateOnly?)row[7] is{} day?day>=new DateOnly(2024,2,29):null,
             ["[W]>'2024-02-28T12:00:00'"]=static row=>(DateTime?)row[8] is{} moment?moment>new DateTime(2024,2,28,12,0,0):null,
             ["[D]<=[W]"]=static row=>row is[_,_,_,_,_,_,_,DateOnly day,DateTime moment,..]?day.ToDateTime(TimeOnly.MinValue)<=moment:null
@@ -434,11 +439,11 @@ public sealed class PostgreSqlExports(ITestOutputHelper output){
             }
         }
         await ExportAsync(database,catalog,options,null,null,default);
-        // hierarchyid、geography の列、本文の無いトリガー、[ ] を使う LIKE のある表だけを外す。
-        Assert.Equal(["HumanResources.Employee","Person.Address","Person.Person","Production.Document","Production.ProductDocument","Production.ProductInventory",
+        // hierarchyid、geography の列、本文の無いトリガーのある表だけを外す。
+        Assert.Equal(["HumanResources.Employee","Person.Address","Person.Person","Production.Document","Production.ProductDocument",
             "Production.WorkOrder","Purchasing.PurchaseOrderDetail","Purchasing.PurchaseOrderHeader","Purchasing.Vendor","Sales.SalesOrderDetail","Sales.SalesOrderHeader"],tables.Order(StringComparer.Ordinal));
         var kept=sample.Schemas.SelectMany(schema=>schema.Tables.Where(table=>!tables.Contains(schema.Name+"."+table.Name))).ToArray();
-        Assert.Equal(59,kept.Length);
+        Assert.Equal(60,kept.Length);
         const string counts="COPY (SELECT count(*) FILTER(WHERE contype='p'),count(*) FILTER(WHERE contype='f'),count(*) FILTER(WHERE contype='c'),(SELECT count(*) FROM pg_attribute WHERE attidentity<>'') FROM pg_constraint WHERE conrelid>=16384) TO STDOUT;";
         Assert.Equal(string.Join("\t",kept.Length,kept.Sum(table=>table.ForeignKeys.Count(key=>!tables.Contains(key.ReferencedSchema+"."+key.ReferencedTable))),
             kept.Sum(static table=>table.CheckConstraints.Count+table.Columns.Count(static column=>column.IsIdentity&&column.Type.Kind==DatabaseTypeKind.Byte)),kept.Sum(static table=>table.Columns.Count(static column=>column.IsIdentity)))+"\n",await target.Run(counts));
