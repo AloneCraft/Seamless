@@ -116,7 +116,8 @@ internal sealed partial class OracleReader{
             foreach(var sql in moving){
                 var shape=this.widest[sql];
                 if(pass<4&&(pass==0||shape.Precision<=18||shape.Kind!=OracleKind.Number)){continue;}
-                if(shape.Kind==OracleKind.Number&&!shape.IsUnsized){
+                if(shape.FromUnsized){this.widest[sql]=Unsized(shape.Scale==0);}
+                else if(shape.Kind==OracleKind.Number&&!shape.IsUnsized){
                     this.settled[sql]=this.widest[sql]=Number("",Math.Min(digits,18+shape.Scale),shape.Scale);
                     this.Notes["NUMBER_LIMIT"]="繰り返しの中で計算する、桁を書かない数の変数は、整数18桁までにします。超えるとエラーになります。";
                 }else if(shape.Kind==OracleKind.Text){this.settled[sql]=this.widest[sql]=shape with{Length=null,Bytes=null};}

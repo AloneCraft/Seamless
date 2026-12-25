@@ -45,6 +45,21 @@ public sealed partial class ExternalOracle{
         ("whole_number","(p INTEGER) RETURN INTEGER IS BEGIN RETURN NVL(p,-1); END;","CAST(whole_number(n) AS NUMBER(18))"),
         ("zero_if_null","(p NUMBER) RETURN NUMBER IS BEGIN RETURN NVL(p,0); END;","CAST(zero_if_null(m) AS NUMBER(20,2))"),
         ("sign_name","(p NUMBER) RETURN VARCHAR2 IS BEGIN RETURN CASE SIGN(p) WHEN 1 THEN 'plus' WHEN 0 THEN 'zero' ELSE 'other' END; END;","sign_name(m)"),
+        // 桁を書かない数の計算
+        ("added","(a NUMBER,b NUMBER) RETURN NUMBER IS BEGIN RETURN a+b-1.5; END;","CAST(added(m,n) AS NUMBER(24,8))"),
+        ("added_wide","(a NUMBER,b NUMBER) RETURN NUMBER IS BEGIN RETURN a-b; END;","CAST(added_wide(w,m) AS NUMBER(28,8))"),
+        ("added_column","(a NUMBER,b calls.w%TYPE) RETURN NUMBER IS BEGIN RETURN b+a; END;","CAST(added_column(n,w) AS NUMBER(28,8))"),
+        ("halved","(a NUMBER,b NUMBER) RETURN NUMBER IS BEGIN RETURN (a+b)/2; END;","CAST(halved(m,n) AS NUMBER(24,8))"),
+        ("shared","(a NUMBER,b NUMBER) RETURN NUMBER IS BEGIN IF b=0 THEN RETURN NULL; END IF; RETURN ROUND(a/b,3); END;","CAST(shared(m,n) AS NUMBER(24,8))"),
+        ("shared_cut","(a NUMBER,b NUMBER) RETURN NUMBER IS BEGIN RETURN TRUNC(a/NULLIF(b,0)); END;","CAST(shared_cut(m,k) AS NUMBER(24,8))"),
+        ("percent_left","(p NUMBER) RETURN NUMBER IS BEGIN RETURN 100-p/100; END;","CAST(percent_left(m) AS NUMBER(24,8))"),
+        ("left_over","(a NUMBER,b NUMBER) RETURN NUMBER IS BEGIN RETURN MOD(a,b); END;","CAST(left_over(m,k) AS NUMBER(24,8))"),
+        ("cut_apart","(p NUMBER) RETURN NUMBER IS BEGIN RETURN p-TRUNC(p)+CEIL(p)-FLOOR(p-1); END;","CAST(cut_apart(m) AS NUMBER(24,8))"),
+        ("rounded_far","(a NUMBER,b NUMBER) RETURN NUMBER IS BEGIN RETURN ROUND(a+b,-2)+ROUND(a-b,12); END;","CAST(rounded_far(m,n) AS NUMBER(24,8))"),
+        ("rounded_first","(a NUMBER,b calls.n%TYPE) RETURN NUMBER IS BEGIN RETURN ROUND(a,2)*b+a; END;","CAST(rounded_first(m,n) AS NUMBER(28,8))"),
+        ("kept_steps","(a NUMBER,b NUMBER) RETURN NUMBER IS v NUMBER:=0; w NUMBER(12,1); BEGIN v:=v+a; v:=v-b; IF v>5 THEN v:=v/4; END IF; w:=v; RETURN v+w; END;","CAST(kept_steps(m,n) AS NUMBER(24,8))"),
+        ("whole_steps","(a INTEGER,b INTEGER,c calls.m%TYPE) RETURN NUMBER IS v NUMBER; BEGIN v:=a*b+a; v:=v-c; RETURN v; END;","CAST(whole_steps(n,k,m) AS NUMBER(24,8))"),
+        ("compared","(a NUMBER,b NUMBER) RETURN VARCHAR2 IS BEGIN RETURN CASE WHEN a-b>0 THEN 'more' WHEN a+0.5<b THEN 'less' ELSE 'near' END; END;","compared(m,n)"),
         // 変数
         ("with_local","(p calls.m%TYPE) RETURN NUMBER IS v NUMBER(12,3); r NUMBER; BEGIN v:=p*1.075; r:=v+1; RETURN r; END;","with_local(m)"),
         ("many_steps","(p calls.n%TYPE) RETURN NUMBER IS v NUMBER:=0; BEGIN v:=v+1; v:=v+p; v:=v*2; RETURN v; END;","many_steps(n)"),
@@ -86,7 +101,7 @@ public sealed partial class ExternalOracle{
     ];
     // 同じにならないので、理由を付けて断る関数。
     private static readonly (string Name,string Sql,string Reason)[] refusedFunctions=[
-        ("bad_sum","(a NUMBER,b NUMBER) RETURN NUMBER IS BEGIN RETURN a+b; END;","%TYPE"),
+        ("bad_product","(a NUMBER,b NUMBER) RETURN NUMBER IS BEGIN RETURN a*b; END;","%TYPE"),
         ("bad_loop","(p NUMBER) RETURN NUMBER IS v NUMBER(9):=0; BEGIN FOR i IN 1..3 LOOP v:=v+i; END LOOP; RETURN v; END;","繰り返し"),
         ("bad_missing","(p NUMBER) RETURN NUMBER IS v NUMBER(9,2); BEGIN SELECT price INTO v FROM prices WHERE code='a'; RETURN v; END;","NO_DATA_FOUND"),
         ("bad_many","(p NUMBER) RETURN NUMBER IS w NUMBER(9); BEGIN SELECT v INTO w FROM loose WHERE id=p; RETURN w; EXCEPTION WHEN NO_DATA_FOUND THEN RETURN 0; END;","2つ以上"),
@@ -121,10 +136,12 @@ public sealed partial class ExternalOracle{
     [ExternalOracleFact]public Task ImportedSimpleFunctionsGiveTheAnswersOfOracle()=>this.CompareFunctions(functions[..(functions.Length/2)],refusedFunctions[..(refusedFunctions.Length/2)]);
     [ExternalOracleFact]public Task ImportedBranchingFunctionsGiveTheAnswersOfOracle()=>this.CompareFunctions(functions[(functions.Length/2)..],refusedFunctions[(refusedFunctions.Length/2)..]);
     /// <summary>取り込んだ関数を、もう一度 Oracle へ書き出しても、同じ答えを返す。</summary>
-    [ExternalOracleFact]public async Task ImportedFunctionsGoOutAgain(){
-        var views=functions.Select(static function=>"CALL_"+Named(function.Name).ToUpperInvariant()).ToArray();
+    [ExternalOracleFact]public Task ImportedSimpleFunctionsGoOutAgain()=>this.GoOutAgain(functions[..(functions.Length/2)]);
+    [ExternalOracleFact]public Task ImportedBranchingFunctionsGoOutAgain()=>this.GoOutAgain(functions[(functions.Length/2)..]);
+    private async Task GoOutAgain((string Name,string Sql,string Call)[] chosen){
+        var views=chosen.Select(static function=>"CALL_"+Named(function.Name).ToUpperInvariant()).ToArray();
         string[] refused;
-        await using(var server=await Created(functions,[])){
+        await using(var server=await Created(chosen,[])){
             using var imported=await Imported.CreateAsync(server);
             refused=(await imported.GoesOutAgain()).Problems;
         }
@@ -132,11 +149,11 @@ public sealed partial class ExternalOracle{
         var unexpected=refused.Where(static problem=>!problem.StartsWith("書き出し dbo.",StringComparison.Ordinal)||!unread.Any(reason=>problem.Contains(reason,StringComparison.Ordinal))).ToArray();
         Assert.True(unexpected.Length==0,string.Join("\n",unexpected));
         var names=refused.Select(static problem=>problem["書き出し dbo.".Length..problem.IndexOf(':',StringComparison.Ordinal)]).ToHashSet(StringComparer.Ordinal);
-        var written=functions.Where((function,index)=>!names.Contains(Named(function.Name).ToUpperInvariant())&&!names.Contains(Named(function.Name))&&!names.Contains(views[index])).ToArray();
+        var written=chosen.Where((function,index)=>!names.Contains(Named(function.Name).ToUpperInvariant())&&!names.Contains(Named(function.Name))&&!names.Contains(views[index])).ToArray();
         await using var second=await Created(written,[]);
         using var again=await Imported.CreateAsync(second);
         var (compared,problems)=await again.GoesOutAgain();
-        output.WriteLine($"もう一度書き出して比べた関数 {compared}、共通の部品がまだ読み戻せない関数 {functions.Length-written.Length}: {string.Join(",",functions.Except(written).Select(static function=>function.Name))}");
+        output.WriteLine($"もう一度書き出して比べた関数 {compared}、共通の部品がまだ読み戻せない関数 {chosen.Length-written.Length}: {string.Join(",",chosen.Except(written).Select(static function=>function.Name))}");
         Assert.True(problems.Length==0,string.Join("\n",problems));
         Assert.Equal(written.Length,compared);
     }
