@@ -130,7 +130,11 @@ internal sealed partial class ProcedureTranslator{
             if(column.Collation is{} collation&&!Same(collation.Value,"DATABASE_DEFAULT")){type=type with{Collation=collation.Value};}
             // 一時表の文字の列は、書かなければ、この DB ではなくサーバーの照合順序になる。
             else if(column.Collation is null&&temporary&&column.DataType is not UserDataTypeReference){
-                throw Unsupported(column,$"一時表の文字の列 {table}.{name} に COLLATE がありません。サーバーの照合順序で変わるため、COLLATE DATABASE_DEFAULT などを書いてください。");
+                if(this.catalog.TemporaryCollation is not{} server){
+                    throw Unsupported(column,$"一時表の文字の列 {table}.{name} に COLLATE がありません。サーバーの照合順序で変わるため、COLLATE DATABASE_DEFAULT などを書いてください。");
+                }
+                // 取り込み元のサーバーの照合順序を書いておく。ほかの所で動かしても、答えが変わらない。
+                if(!Same(server,this.catalog.DatabaseCollation)){type=type with{Collation=server};}
             }
         }
         (decimal,decimal)? number=null;
