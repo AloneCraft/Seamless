@@ -389,6 +389,8 @@ public sealed class ExternalMySqlDefinitions(ITestOutputHelper output){
         ("duplicate","(who int) BEGIN DECLARE EXIT HANDLER FOR SQLEXCEPTION BEGIN SELECT 'だめでした' m; END; INSERT INTO customers(id,name) VALUES(who,'new'); SELECT 'できました' m; END",["1","50"]),
         ("raw_errors","(kind int) BEGIN IF kind=1 THEN INSERT INTO customers(id,name) VALUES(1,'x'); ELSEIF kind=2 THEN INSERT INTO customers(id,name,parent) VALUES(60,'x',999); ELSEIF kind=3 THEN INSERT INTO logs(note,small) VALUES('c',100); ELSEIF kind=4 THEN INSERT INTO logs(note) VALUES(NULL); ELSEIF kind=5 THEN INSERT INTO logs(note) VALUES('123456789012345678901'); ELSEIF kind=6 THEN INSERT INTO logs(note,small) VALUES('r',kind*10000); ELSEIF kind=7 THEN DELETE FROM customers WHERE id=1; ELSE UPDATE logs SET note='u',day='2024-02-29'; END IF; END",["1","2","3","4","5","6","7","8"]),
         ("listed","(n int) BEGIN SELECT id,total,note FROM orders WHERE id<=n ORDER BY total DESC,id LIMIT 2; SELECT COUNT(*) FROM orders WHERE id<=n; END",["5","0"]),
+        ("added_blank","(kind int) BEGIN IF kind=1 THEN INSERT INTO blanks() VALUES(); ELSEIF kind=2 THEN INSERT INTO blanks VALUES(); ELSEIF kind=3 THEN INSERT INTO blanks(id,least) VALUES(DEFAULT,DEFAULT); ELSE INSERT INTO logs() VALUES(); END IF; SELECT id,least,note FROM blanks ORDER BY id; END",["1","2","3","4"]),
+        ("counted_blank","() BEGIN INSERT INTO blanks() VALUES(); SELECT ROW_COUNT() n; INSERT INTO blanks VALUES(); SELECT LAST_INSERT_ID() i; END",[""]),
         ("copied","(least int) BEGIN INSERT INTO logs(note,amount,day) SELECT CONCAT('o',id),total,DATE(at) FROM orders WHERE id>=least AND id<8; SELECT ROW_COUNT() n; END",["6","100"]),
         ("left_early","(n int) main: BEGIN IF n IS NULL THEN LEAVE main; END IF; SELECT n; END main",["NULL","1"]),
         ("inner_catch","(n int) BEGIN DECLARE state varchar(10) DEFAULT 'none'; BEGIN DECLARE EXIT HANDLER FOR SQLEXCEPTION SET state='caught'; INSERT INTO logs(note,small) VALUES('i',n); SET state='added'; END; SELECT state; END",["1","100"]),
@@ -417,6 +419,7 @@ public sealed class ExternalMySqlDefinitions(ITestOutputHelper output){
         ("bad_continue","() BEGIN DECLARE CONTINUE HANDLER FOR SQLEXCEPTION BEGIN END; DELETE FROM logs; END","CONTINUE"),
         ("bad_dynamic","() BEGIN SET @q='SELECT 1'; PREPARE s FROM @q; EXECUTE s; END",""),
         ("bad_upsert","() INSERT INTO customers(id,name) VALUES(1,'x') ON DUPLICATE KEY UPDATE name='y'",""),
+        ("bad_blanks","() INSERT INTO blanks VALUES(),()","1行ずつ"),
         ("bad_ignore","() INSERT IGNORE INTO customers(id,name) VALUES(1,'x')",""),
         ("bad_temporary","() CREATE TEMPORARY TABLE t(a int)",""),
         ("bad_counted","(source int,target int,amount decimal(9,2)) BEGIN DECLARE EXIT HANDLER FOR SQLEXCEPTION BEGIN ROLLBACK; RESIGNAL; END; START TRANSACTION; UPDATE orders SET total=total-amount WHERE id=source; IF ROW_COUNT()=0 THEN SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='元がありません'; END IF; UPDATE orders SET total=total+amount WHERE id=target; COMMIT; END","ROW_COUNT"),
@@ -426,7 +429,7 @@ public sealed class ExternalMySqlDefinitions(ITestOutputHelper output){
         ("bad_modes","() CALL bad_cursor()","bad_cursor"),
     ];
     [ExternalMySqlFact]public Task ImportedRoutinesGiveTheAnswersOfMySql()=>ManagementTransport.WithServerCertificate(async certificate=>{
-        await using var server=await Create([..tables,logs,..functions,..procedures.Select(static item=>$"CREATE PROCEDURE {item.Name}{item.Sql}"),..refusedProcedures.Select(static item=>$"CREATE PROCEDURE {item.Name}{item.Sql}")]);
+        await using var server=await Create([..tables,logs,"CREATE TABLE blanks(id int AUTO_INCREMENT PRIMARY KEY,least int NOT NULL DEFAULT 4,note varchar(5))",..functions,..procedures.Select(static item=>$"CREATE PROCEDURE {item.Name}{item.Sql}"),..refusedProcedures.Select(static item=>$"CREATE PROCEDURE {item.Name}{item.Sql}")]);
         await using var imported=await Published.CreateAsync(server,certificate);
         var problems=new List<string>();
         foreach(var call in functionCalls){
@@ -727,7 +730,7 @@ public sealed class ExternalMySqlDefinitions(ITestOutputHelper output){
             2601 or 2627=>"同じ値",547=>"制約",515=>"NULL",2628 or 8152=>"長すぎる",8134=>"0で割る",8115 or 220 or 517 or 3623=>"範囲の外",530=>"再帰の上限",>=50000=>"利用者",_=>number.ToString(CultureInfo.InvariantCulture)
         };
         private static string Kind(MySqlException error)=>(error.Number,error.SqlState) switch{
-            (1062,_)=>"同じ値",(1451 or 1452 or 3819,_)=>"制約",(1048,_)=>"NULL",(1406 or 1265,_)=>"長すぎる",(1365,_)=>"0で割る",(3636,_)=>"再帰の上限",(1264 or 1690 or 1441 or 3020,_)=>"範囲の外",(1172 or 1339,_) or (_,"45000")=>"利用者",_=>error.Number+" "+error.Message
+            (1062,_)=>"同じ値",(1451 or 1452 or 3819,_)=>"制約",(1048 or 1364,_)=>"NULL",(1406 or 1265,_)=>"長すぎる",(1365,_)=>"0で割る",(3636,_)=>"再帰の上限",(1264 or 1690 or 1441 or 3020,_)=>"範囲の外",(1172 or 1339,_) or (_,"45000")=>"利用者",_=>error.Number+" "+error.Message
         };
         internal static string Failure(int number,string message)=>number==50000&&message.StartsWith("Data too long",StringComparison.Ordinal)?"エラー 長すぎる"
             :Kind(number) is var kind&&int.TryParse(kind,out _)||number>=50000?$"エラー {kind} {message}":"エラー "+kind;
