@@ -366,9 +366,9 @@ public sealed class PostgreSqlExports(ITestOutputHelper output){
     }
     [Fact]public void DefinitionsUsedByOthersComeFirst(){
         ExportSourceDefinition Of(string name,string sql)=>new("a.b",name,sql);
-        var sorted=PostgreSqlObjectOrder.Sort([Of("one","""SELECT '"a.b"."four"' FROM "a.b"."th""ree" """),Of("two","SELECT 1"),Of("th\"ree","""SELECT "a.b"."two".*,"x"."four" """),Of("four","""SELECT "a.b"."four"() """)]);
+        var sorted=SqlObjectOrder.Sort([Of("one","""SELECT '"a.b"."four"' FROM "a.b"."th""ree" """),Of("two","SELECT 1"),Of("th\"ree","""SELECT "a.b"."two".*,"x"."four" """),Of("four","""SELECT "a.b"."four"() """)]);
         Assert.Equal(["two","th\"ree","one","four"],sorted.Select(static item=>item.Name));
-        Assert.Throws<InvalidDataException>(()=>PostgreSqlObjectOrder.Sort([Of("one","""SELECT "a.b"."two" """),Of("two","""SELECT "a.b"."one" """)]));
+        Assert.Throws<InvalidDataException>(()=>SqlObjectOrder.Sort([Of("one","""SELECT "a.b"."two" """),Of("two","""SELECT "a.b"."one" """)]));
     }
 
     /// <summary>見本の DB の定義を、行の無い形で書き出す。作れない物は、理由を付けて外す。</summary>

@@ -30,7 +30,7 @@ public sealed class OracleAnswers(ITestOutputHelper output,OracleAnswers.Databas
         // 外へエラーが出ると、前の書き込みが SQL Server では残り、Oracle では消える手続き。
         ["FailBetweenUpdates"]="前の書き込みが SQL Server では残り",["FailInMiddle"]="前の書き込みが SQL Server では残り",["ShiftKeys"]="前の書き込みが SQL Server では残り",
         // 製品に依らない読み取りの側で断る形。ItemTotal は、元の手続きが、まだ C# に変換できない。
-        ["dbo.SafeQuotient"]="末尾の戻り値",["dbo.SumTo"]="末尾の戻り値",["ItemTotal"]="The call cannot be translated"
+        ["dbo.SafeQuotient"]="末尾の戻り値",["dbo.SumTo"]="末尾の戻り値",["dbo.ItemTotal"]="The call cannot be translated"
     };
     [Theory,InlineData(false,"PartOfText"),InlineData(true,"ExtremeText"),Trait("Category","Unit")]
     public void OnlyKnownDefinitionsAreRefused(bool empties,string ambiguous){

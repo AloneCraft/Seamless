@@ -62,6 +62,8 @@
     <PackageReference Include="Npgsql" Version="10.0.4" />
     <!-- PostgreSQL の SQL を読む部品。Google.Protobuf 3.36.2 が一緒に入る。 -->
     <PackageReference Include="pgsqlparser" Version="[2.1.0]" />
+    <PackageReference Include="Oracle.ManagedDataAccess.Core" Version="23.26.401" />
+    <PackageReference Include="MySqlConnector" Version="2.6.2" />
   </ItemGroup>
   <ItemGroup>
     <PackageReference Include="SaxonCS-HE" Version="13.1.0" />

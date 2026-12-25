@@ -229,7 +229,7 @@ ExternalTransferService(Server)
 |---|---|---|
 | B1 式と問い合わせを書く | `PostgreSqlWriter.cs`、`PostgreSqlWriter.Expressions.cs`、`NativeExpressionTypes.cs` の中身（A1 から引き継ぐ） | A1 |
 | B2 手続きを書く | `PostgreSqlWriter.Procedures.cs`（B1 と partial で分ける） | A1、B1 の Expression |
-| B3 表と行を書き出す | `PostgreSqlSchemaScript.cs`、`PostgreSqlExporter.cs`、`PostgreSqlObjectOrder.cs` | A1、A3 |
+| B3 表と行を書き出す | `PostgreSqlSchemaScript.cs`、`PostgreSqlExporter.cs` | A1、A3 |
 | B4 目録と行を読む | `PostgreSqlCatalogReader.cs`、`PostgreSqlTypes.cs`、`PostgreSqlImportSource.cs` | A2、A3、A5 |
 | B5 SQL を読む | `PgSyntax.cs`、`PgType.cs`、`PgBinder.cs`、`PgBinder.Expressions.cs`、`PgBinder.Functions.cs`、`PgRoutineTranslator.cs`、`PgRules.cs`、`PostgreSqlFunctions.cs`、`PostgreSqlViewTranslator.cs` | A2、A6、A7 |
 | B6 PL/pgSQL を読む | `PlpgsqlSyntax.cs`、`PlpgsqlTranslator.cs` | B5 の PgBinder |
@@ -345,7 +345,6 @@ ExternalTransferService(Server)
 |---|---|
 | `PostgreSqlWriter.Tables.cs` | 列の型、既定値、計算列、CHECK の式。問い合わせと同じ書き手と型の決め方を使う |
 | `PostgreSqlSchemaScript.cs` | スキーマ、番号、表、索引、制約、外部キーの文。名前の長さと重なり |
-| `PostgreSqlObjectOrder.cs` | ビュー、関数、手続きを、使われる物が先になる順に並べる |
 | `PostgreSqlExportRows.cs` | 1つの表の行を COPY の文字にする。同じ値で入れられない値を見つける |
 | `PostgreSqlExporter.cs` | 下見、DB への書き出し、SQL ファイル |
 
