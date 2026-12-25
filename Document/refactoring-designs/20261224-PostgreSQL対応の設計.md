@@ -378,7 +378,7 @@ ExternalTransferService(Server)
 - 止めてある CHECK と外部キーは `NOT ENFORCED`、信頼していない物は `NOT VALID`。
 - 番号の列は `GENERATED ALWAYS AS IDENTITY`。tinyint は 0〜255 の CHECK を付けた smallint。次の番号は、行のいちばん先の番号の次。
 - 計算列は `STORED`。今の時刻、日付を文字にする式のように、答えの変わりうる式は PostgreSQL が断るので、表ごと断る。
-- 桁を宣言していない `decimal` の計算列は、SQL Server の決まりで式から求めた桁にする。その決まりは、38 桁を超える答えの小数の桁を削る。C# の答えはその桁も持つので、削られる形は表ごと断る。
+- 桁を宣言していない `decimal` の計算列は、SQL Server の決まりで式から求めた桁にする。38 桁を超える答えなどで小数の桁が削られる所は、C# の計算も同じ桁に丸めてある。丸めの無い C# の計算は、共通の読み取り（`SeamlessCatalogReader`）が理由を出し、表ごと断る。
 - SQL ファイルは `psql -f` で流す。空の DB、版18以上、UTF8 を初めに確かめ、`BEGIN` から `COMMIT` まで1つの取引で行う。1つでも失敗したら何も残らない。
 
 **表ごと断る形**: hierarchyid、geography、geometry、sql_variant、rowversion、datetimeoffset の列。暗号化した列。時制の表。止めると消えるメモリ上の表。書けない形のトリガー（下の節）。整数でない番号の列。長さの変わるバイト列の主キーと一意。重なる行を黙って捨てる索引。書けない式の CHECK、既定値、計算列。名前が `pg_` で始まるスキーマ、`information_schema`、`seamless`。
@@ -535,7 +535,7 @@ AdventureWorks2016 は流し直しが要る。違いの2件は、日付だけと
 - **関数**: LANGUAGE sql で、中身が1つの SELECT か式の物。1つの値を返す物と、行を返す物の両方。スキーマの付いていない名前は、関数の `SET search_path` か、元の DB の設定の順で探す。取り込まない物と同じ名前があって取り違えるおそれがあれば断る。
 - **CHECK**: 列と定数の比較、AND、OR、NOT、IS NULL、IN、BETWEEN、LIKE。C# が行を書くときに確かめられる形だけを取り込む。
 - **計算列**: 整数と numeric の足し算・引き算・掛け算、NULL にならない文字の連結、`IS NOT NULL`。読めない式があれば、表ごと外す。
-  - PostgreSQL の計算列には、式の答えと違う桁を宣言できる。その桁は公開した C# に残らない。書き戻すと、値は同じでも、列の桁は式から求めた桁になる（`numeric(20,4)` の `a+1` が `numeric(9,2)` になる）。元の桁で戻すには、C# を作る共通の部分で、計算列の桁も `ColumnRules` に書く必要がある。
+  - PostgreSQL の計算列には、式の答えと違う桁を宣言できる。違うときだけ、その桁を C# の `ColumnRules` に `Precision` と `Scale` で書く。書き戻すと元の桁に戻る（`numeric(20,4)` の `a+1` は `numeric(20,4)` のまま）。
 - **今の日時の既定値**: `now()` などを取り込む。元は取引の始まり、取り込んだ後は文の始まりの時刻なので、違いを知らせる。
 - **断る形**: FULL JOIN、LATERAL、窓関数、DISTINCT ON、再帰の WITH、FROM の中の関数、VALUES、配列、interval、string_agg、今の日時、upper と lower、ILIKE、正規表現、to_char、文字の大小（COLLATE "C" が無いもの）、OFFSET、並べ替えの無い LIMIT、GROUPING SETS、桁の決まらない numeric の割り算、日時から文字への変換。どれも理由を出す。
 - **確かめたこと**: 版18.7 の実物で、ビュー52個、乱数で作った1500行の計算、CHECK 31種と計算列9種の400行、関数の呼び出し31通りの答えを比べて、すべて同じ。取り込んだ物を PostgreSQL へ書き戻す往復も確かめた。
