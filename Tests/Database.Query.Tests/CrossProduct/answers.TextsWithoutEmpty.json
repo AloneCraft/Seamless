@@ -1545,6 +1545,187 @@
       ]
     },
     {
+      "name": "LikeEmoji",
+      "group": "LIKE",
+      "kind": "view",
+      "note": "古い版の照合順序では、絵文字は無い文字と同じに扱われ、_ にも __ にも合わない。",
+      "calls": [
+        {
+          "answer": {
+            "results": [
+              {
+                "columns": [
+                  {
+                    "name": "Id",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": false
+                  },
+                  {
+                    "name": "One",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": false
+                  },
+                  {
+                    "name": "Two",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": false
+                  },
+                  {
+                    "name": "Inside",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": false
+                  }
+                ],
+                "ordered": false,
+                "rows": [
+                  ["1","0","0","0"],
+                  ["13","0","0","0"],
+                  ["14","0","1","0"]
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "differs": "古い照合順序(SQL_Latin1_General_CP1_CI_AS)は絵文字に重みを持たず、無い文字とみなす。C# は2文字と数える。EmojiEqualsEmpty と同じ理由"
+    },
+    {
+      "name": "LikeEmojiExact",
+      "group": "LIKE",
+      "kind": "view",
+      "note": "文字の番号で比べる照合順序では、絵文字は2文字と数える。",
+      "calls": [
+        {
+          "answer": {
+            "results": [
+              {
+                "columns": [
+                  {
+                    "name": "Id",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": false
+                  },
+                  {
+                    "name": "One",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": false
+                  },
+                  {
+                    "name": "Two",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": false
+                  },
+                  {
+                    "name": "Inside",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": false
+                  }
+                ],
+                "ordered": false,
+                "rows": [
+                  ["1","0","0","0"],
+                  ["13","0","1","0"],
+                  ["14","0","0","1"]
+                ]
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "LikeEmojiNewer",
+      "group": "LIKE",
+      "kind": "view",
+      "note": "新しい版で _SC の付かない照合順序でも、絵文字は2文字と数える。",
+      "calls": [
+        {
+          "answer": {
+            "results": [
+              {
+                "columns": [
+                  {
+                    "name": "Id",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": false
+                  },
+                  {
+                    "name": "One",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": false
+                  },
+                  {
+                    "name": "Two",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": false
+                  }
+                ],
+                "ordered": false,
+                "rows": [
+                  ["1","0","0"],
+                  ["13","0","1"],
+                  ["14","0","0"]
+                ]
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "LikeEmojiWhole",
+      "group": "LIKE",
+      "kind": "view",
+      "note": "_SC の付く照合順序では、絵文字は1文字と数える。",
+      "calls": [
+        {
+          "answer": {
+            "results": [
+              {
+                "columns": [
+                  {
+                    "name": "Id",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": false
+                  },
+                  {
+                    "name": "One",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": false
+                  },
+                  {
+                    "name": "Two",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": false
+                  }
+                ],
+                "ordered": false,
+                "rows": [
+                  ["1","0","0"],
+                  ["13","1","0"],
+                  ["14","0","0"]
+                ]
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
       "name": "SortExact",
       "group": "手続き",
       "kind": "procedure",

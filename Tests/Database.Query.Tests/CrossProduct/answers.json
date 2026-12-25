@@ -3734,6 +3734,187 @@
       ]
     },
     {
+      "name": "LikeEmoji",
+      "group": "LIKE",
+      "kind": "view",
+      "note": "古い版の照合順序では、絵文字は無い文字と同じに扱われ、_ にも __ にも合わない。",
+      "calls": [
+        {
+          "answer": {
+            "results": [
+              {
+                "columns": [
+                  {
+                    "name": "Id",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": false
+                  },
+                  {
+                    "name": "One",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": false
+                  },
+                  {
+                    "name": "Two",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": false
+                  },
+                  {
+                    "name": "Inside",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": false
+                  }
+                ],
+                "ordered": false,
+                "rows": [
+                  ["1","0","0","0"],
+                  ["13","0","0","0"],
+                  ["14","0","1","0"]
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "differs": "古い照合順序(SQL_Latin1_General_CP1_CI_AS)は絵文字に重みを持たず、無い文字とみなす。C# は2文字と数える。EmojiEqualsEmpty と同じ理由"
+    },
+    {
+      "name": "LikeEmojiExact",
+      "group": "LIKE",
+      "kind": "view",
+      "note": "文字の番号で比べる照合順序では、絵文字は2文字と数える。",
+      "calls": [
+        {
+          "answer": {
+            "results": [
+              {
+                "columns": [
+                  {
+                    "name": "Id",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": false
+                  },
+                  {
+                    "name": "One",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": false
+                  },
+                  {
+                    "name": "Two",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": false
+                  },
+                  {
+                    "name": "Inside",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": false
+                  }
+                ],
+                "ordered": false,
+                "rows": [
+                  ["1","0","0","0"],
+                  ["13","0","1","0"],
+                  ["14","0","0","1"]
+                ]
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "LikeEmojiNewer",
+      "group": "LIKE",
+      "kind": "view",
+      "note": "新しい版で _SC の付かない照合順序でも、絵文字は2文字と数える。",
+      "calls": [
+        {
+          "answer": {
+            "results": [
+              {
+                "columns": [
+                  {
+                    "name": "Id",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": false
+                  },
+                  {
+                    "name": "One",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": false
+                  },
+                  {
+                    "name": "Two",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": false
+                  }
+                ],
+                "ordered": false,
+                "rows": [
+                  ["1","0","0"],
+                  ["13","0","1"],
+                  ["14","0","0"]
+                ]
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "LikeEmojiWhole",
+      "group": "LIKE",
+      "kind": "view",
+      "note": "_SC の付く照合順序では、絵文字は1文字と数える。",
+      "calls": [
+        {
+          "answer": {
+            "results": [
+              {
+                "columns": [
+                  {
+                    "name": "Id",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": false
+                  },
+                  {
+                    "name": "One",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": false
+                  },
+                  {
+                    "name": "Two",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": false
+                  }
+                ],
+                "ordered": false,
+                "rows": [
+                  ["1","0","0"],
+                  ["13","1","0"],
+                  ["14","0","0"]
+                ]
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
       "name": "DateParts",
       "group": "日付",
       "kind": "view",
@@ -5172,6 +5353,383 @@
                 "rows": [
                   ["3"],
                   ["4"]
+                ]
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "ExceptUnionAll",
+      "group": "集合",
+      "kind": "view",
+      "note": "引く側が UNION ALL のかたまり。左から順に計算すると、足した行が残ってしまう。",
+      "calls": [
+        {
+          "answer": {
+            "results": [
+              {
+                "columns": [
+                  {
+                    "name": "Id",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": false
+                  }
+                ],
+                "ordered": false,
+                "rows": [
+                  ["4"]
+                ]
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "ExceptExcept",
+      "group": "集合",
+      "kind": "view",
+      "note": "引く側が EXCEPT のかたまり。引かれた行は、元の側に残る。",
+      "calls": [
+        {
+          "answer": {
+            "results": [
+              {
+                "columns": [
+                  {
+                    "name": "Id",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": false
+                  }
+                ],
+                "ordered": false,
+                "rows": [
+                  ["1"],
+                  ["3"],
+                  ["4"]
+                ]
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "UnionUnionAll",
+      "group": "集合",
+      "kind": "view",
+      "note": "右のかたまりの中に重なりがあっても、外側の UNION が除く。",
+      "calls": [
+        {
+          "answer": {
+            "results": [
+              {
+                "columns": [
+                  {
+                    "name": "Id",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": true
+                  }
+                ],
+                "ordered": false,
+                "rows": [
+                  ["1"],
+                  ["2"],
+                  ["3"],
+                  ["4"],
+                  ["9"],
+                  [null]
+                ]
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "UnionAllIntersect",
+      "group": "集合",
+      "kind": "view",
+      "note": "右だけを INTERSECT してから足す。",
+      "calls": [
+        {
+          "answer": {
+            "results": [
+              {
+                "columns": [
+                  {
+                    "name": "Id",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": false
+                  }
+                ],
+                "ordered": false,
+                "rows": [
+                  ["1"],
+                  ["2"],
+                  ["3"],
+                  ["4"]
+                ]
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "UnionAllFirst",
+      "group": "集合",
+      "kind": "view",
+      "note": "右だけを並べて先頭の1行を取り、それを足す。",
+      "calls": [
+        {
+          "answer": {
+            "results": [
+              {
+                "columns": [
+                  {
+                    "name": "Id",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": false
+                  }
+                ],
+                "ordered": false,
+                "rows": [
+                  ["1"],
+                  ["2"],
+                  ["3"],
+                  ["4"],
+                  ["6"]
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "refused": "SQLT033 未対応: TOP(2行 63文字目)。このビューは訳せないため、取り込まない。"
+    },
+    {
+      "name": "UnionIntersect",
+      "group": "集合",
+      "kind": "view",
+      "note": "左を UNION してから INTERSECT する。括弧が無いと、INTERSECT が先になる。",
+      "calls": [
+        {
+          "answer": {
+            "results": [
+              {
+                "columns": [
+                  {
+                    "name": "Id",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": false
+                  }
+                ],
+                "ordered": false,
+                "rows": [
+                  ["1"],
+                  ["2"]
+                ]
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "UnionAllNestedCounted",
+      "group": "集合",
+      "kind": "view",
+      "note": "外側の UNION ALL は重なりを残し、右のかたまりの UNION は重なりを除く。",
+      "calls": [
+        {
+          "answer": {
+            "results": [
+              {
+                "columns": [
+                  {
+                    "name": "Id",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": true
+                  },
+                  {
+                    "name": "N",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": true
+                  }
+                ],
+                "ordered": false,
+                "rows": [
+                  ["1","2"],
+                  ["2","2"],
+                  ["3","2"],
+                  ["4","2"],
+                  ["5","1"],
+                  ["6","1"],
+                  ["9","1"],
+                  [null,"1"]
+                ]
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "UnionAllIntersectCounted",
+      "group": "集合",
+      "kind": "view",
+      "note": "外側の UNION ALL は重なりを残し、右のかたまりの INTERSECT は重なりを除く。",
+      "calls": [
+        {
+          "answer": {
+            "results": [
+              {
+                "columns": [
+                  {
+                    "name": "Id",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": false
+                  },
+                  {
+                    "name": "N",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": true
+                  }
+                ],
+                "ordered": false,
+                "rows": [
+                  ["1","2"],
+                  ["2","2"],
+                  ["3","1"],
+                  ["4","1"]
+                ]
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "UnionAllDistinctCounted",
+      "group": "集合",
+      "kind": "view",
+      "note": "右のかたまりは DISTINCT で重なりを除いてから足す。",
+      "calls": [
+        {
+          "answer": {
+            "results": [
+              {
+                "columns": [
+                  {
+                    "name": "Id",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": true
+                  },
+                  {
+                    "name": "N",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": true
+                  }
+                ],
+                "ordered": false,
+                "rows": [
+                  ["1","2"],
+                  ["2","2"],
+                  ["3","1"],
+                  ["4","1"],
+                  ["9","1"],
+                  [null,"1"]
+                ]
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "UnionAllTotalCounted",
+      "group": "集合",
+      "kind": "view",
+      "note": "足す側が、表全体の行の数の1行。同じ値の行があっても残る。",
+      "calls": [
+        {
+          "answer": {
+            "results": [
+              {
+                "columns": [
+                  {
+                    "name": "Id",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": true
+                  },
+                  {
+                    "name": "N",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": true
+                  }
+                ],
+                "ordered": false,
+                "rows": [
+                  ["1","1"],
+                  ["2","1"],
+                  ["3","1"],
+                  ["4","2"]
+                ]
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "UnionAllInsideUnion",
+      "group": "集合",
+      "kind": "view",
+      "note": "右のかたまりの中の UNION ALL は、その外の UNION がまとめるので、重なりを残さない。",
+      "calls": [
+        {
+          "answer": {
+            "results": [
+              {
+                "columns": [
+                  {
+                    "name": "Id",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": true
+                  },
+                  {
+                    "name": "N",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": true
+                  }
+                ],
+                "ordered": false,
+                "rows": [
+                  ["1","2"],
+                  ["2","2"],
+                  ["3","2"],
+                  ["4","2"],
+                  ["9","1"],
+                  [null,"1"]
                 ]
               }
             ]
@@ -7194,6 +7752,55 @@
           }
         }
       ]
+    },
+    {
+      "name": "RowsOfNestedSets",
+      "group": "手続き",
+      "kind": "procedure",
+      "note": "手続きが返す行。外側の UNION ALL は重なりを残し、右のかたまりの INTERSECT は重なりを除く。",
+      "calls": [
+        {
+          "arguments": {
+            "last": "9"
+          },
+          "answer": {
+            "results": [
+              {
+                "columns": [
+                  {
+                    "name": "Id",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": false
+                  }
+                ],
+                "ordered": false,
+                "rows": [
+                  ["1"],
+                  ["1"],
+                  ["2"],
+                  ["2"],
+                  ["3"],
+                  ["4"]
+                ]
+              }
+            ],
+            "returned": "0",
+            "openTransactions": "0",
+            "tables": {
+              "Work": [
+                ["1","one","10.5","5"],
+                ["2","two",null,"3"],
+                ["3","three","0.01","0"]
+              ],
+              "Journal": [
+                ["1","1","first"]
+              ]
+            }
+          }
+        }
+      ],
+      "refused": "ROUTINE_SQL_SERVER_RESTORE C# に変換できない処理があるため、取り込みません。理由: 手続きの結果セットに DISTINCT または未対応の集合演算があります。"
     },
     {
       "name": "AddWorkCounted",

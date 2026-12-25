@@ -53,7 +53,11 @@
 
 `tables.json` か `objects.sql` を変えたら作り直す。環境変数 `SEAMLESS_SQLSERVER_TEST_CONNECTION` に接続を入れ、`SEAMLESS_CROSS_PRODUCT_WRITE=1` を付けて `SqlServerGivesTheSameAnswersAgain` を流す。表の組も、すべて作り直す。使い捨ての DB を2つ作り、2回の答えが同じときだけ書く。付けなければ、保存した答えと同じかを確かめるだけで、書かない。
 
+見本の一時表の文字の列には、`COLLATE DATABASE_DEFAULT` を付ける。付けないと SQL Server 本体の照合順序になり、答えが環境で変わる。表変数と `SELECT … INTO` の列は DB の照合順序なので、付けなくてよい。
+
 ## 試験（`CrossProductAnswers`）
+
+SQL Server を使う試験は、使った版と本体の照合順序を結果に書く。正解を作ったときと違えば、それも書く。
 
 どの試験も、元の組と、表を変えた組のそれぞれで流す。
 

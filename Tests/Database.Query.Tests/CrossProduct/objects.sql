@@ -461,6 +461,27 @@ GO
 CREATE VIEW dbo.LikeNot AS
 SELECT Id FROM dbo.Texts WHERE Name NOT LIKE N'%b%'
 GO
+-- @LikeEmoji LIKE
+-- 古い版の照合順序では、絵文字は無い文字と同じに扱われ、_ にも __ にも合わない。
+-- differs: 古い照合順序(SQL_Latin1_General_CP1_CI_AS)は絵文字に重みを持たず、無い文字とみなす。C# は2文字と数える。EmojiEqualsEmpty と同じ理由
+CREATE VIEW dbo.LikeEmoji AS
+SELECT Id,CASE WHEN Name LIKE N'_' THEN 1 ELSE 0 END AS One,CASE WHEN Name LIKE N'__' THEN 1 ELSE 0 END AS Two,CASE WHEN Name LIKE N'a_b' THEN 1 ELSE 0 END AS Inside FROM dbo.Texts WHERE Id IN(1,13,14)
+GO
+-- @LikeEmojiExact LIKE
+-- 文字の番号で比べる照合順序では、絵文字は2文字と数える。
+CREATE VIEW dbo.LikeEmojiExact AS
+SELECT Id,CASE WHEN Exact LIKE N'_' THEN 1 ELSE 0 END AS One,CASE WHEN Exact LIKE N'__' THEN 1 ELSE 0 END AS Two,CASE WHEN Exact LIKE N'a__b' THEN 1 ELSE 0 END AS Inside FROM dbo.Texts WHERE Id IN(1,13,14)
+GO
+-- @LikeEmojiNewer LIKE
+-- 新しい版で _SC の付かない照合順序でも、絵文字は2文字と数える。
+CREATE VIEW dbo.LikeEmojiNewer AS
+SELECT Id,CASE WHEN Name COLLATE Latin1_General_100_CI_AS LIKE N'_' THEN 1 ELSE 0 END AS One,CASE WHEN Name COLLATE Latin1_General_100_CI_AS LIKE N'__' THEN 1 ELSE 0 END AS Two FROM dbo.Texts WHERE Id IN(1,13,14)
+GO
+-- @LikeEmojiWhole LIKE
+-- _SC の付く照合順序では、絵文字は1文字と数える。
+CREATE VIEW dbo.LikeEmojiWhole AS
+SELECT Id,CASE WHEN Name COLLATE Latin1_General_100_CI_AS_SC LIKE N'_' THEN 1 ELSE 0 END AS One,CASE WHEN Name COLLATE Latin1_General_100_CI_AS_SC LIKE N'__' THEN 1 ELSE 0 END AS Two FROM dbo.Texts WHERE Id IN(1,13,14)
+GO
 -- @DateParts 日付
 -- 年・月・日・時・分・秒。
 CREATE VIEW dbo.DateParts AS
@@ -651,6 +672,61 @@ GO
 -- 左だけにある行。
 CREATE VIEW dbo.ExceptRows AS
 SELECT Id FROM dbo.Customers EXCEPT SELECT CustomerId FROM dbo.Orders
+GO
+-- @ExceptUnionAll 集合
+-- 引く側が UNION ALL のかたまり。左から順に計算すると、足した行が残ってしまう。
+CREATE VIEW dbo.ExceptUnionAll AS
+SELECT Id FROM dbo.Customers EXCEPT (SELECT CustomerId FROM dbo.Orders UNION ALL SELECT Id FROM dbo.Orders WHERE Id<=3)
+GO
+-- @ExceptExcept 集合
+-- 引く側が EXCEPT のかたまり。引かれた行は、元の側に残る。
+CREATE VIEW dbo.ExceptExcept AS
+SELECT Id FROM dbo.Customers EXCEPT (SELECT CustomerId FROM dbo.Orders EXCEPT SELECT Id FROM dbo.Orders WHERE Id=1)
+GO
+-- @UnionUnionAll 集合
+-- 右のかたまりの中に重なりがあっても、外側の UNION が除く。
+CREATE VIEW dbo.UnionUnionAll AS
+SELECT Id FROM dbo.Customers UNION (SELECT CustomerId FROM dbo.Orders UNION ALL SELECT CustomerId FROM dbo.Orders)
+GO
+-- @UnionAllIntersect 集合
+-- 右だけを INTERSECT してから足す。
+CREATE VIEW dbo.UnionAllIntersect AS
+SELECT Id FROM dbo.Customers WHERE Id>=3 UNION ALL (SELECT CustomerId FROM dbo.Orders INTERSECT SELECT Id FROM dbo.Orders WHERE Id<=2)
+GO
+-- @UnionAllFirst 集合
+-- 右だけを並べて先頭の1行を取り、それを足す。
+CREATE VIEW dbo.UnionAllFirst AS
+SELECT Id FROM dbo.Customers UNION ALL SELECT Id FROM (SELECT TOP(1) Id FROM dbo.Orders ORDER BY Id DESC) AS s
+GO
+-- @UnionIntersect 集合
+-- 左を UNION してから INTERSECT する。括弧が無いと、INTERSECT が先になる。
+CREATE VIEW dbo.UnionIntersect AS
+(SELECT Id FROM dbo.Customers UNION SELECT CustomerId FROM dbo.Orders) INTERSECT SELECT Id FROM dbo.Orders WHERE Id<=2
+GO
+-- @UnionAllNestedCounted 集合
+-- 外側の UNION ALL は重なりを残し、右のかたまりの UNION は重なりを除く。
+CREATE VIEW dbo.UnionAllNestedCounted AS
+SELECT Id,COUNT(*) AS N FROM (SELECT Id FROM dbo.Customers UNION ALL (SELECT CustomerId FROM dbo.Orders UNION SELECT Id FROM dbo.Orders)) AS s GROUP BY Id
+GO
+-- @UnionAllIntersectCounted 集合
+-- 外側の UNION ALL は重なりを残し、右のかたまりの INTERSECT は重なりを除く。
+CREATE VIEW dbo.UnionAllIntersectCounted AS
+SELECT Id,COUNT(*) AS N FROM (SELECT Id FROM dbo.Customers UNION ALL (SELECT CustomerId FROM dbo.Orders INTERSECT SELECT Id FROM dbo.Orders)) AS s GROUP BY Id
+GO
+-- @UnionAllDistinctCounted 集合
+-- 右のかたまりは DISTINCT で重なりを除いてから足す。
+CREATE VIEW dbo.UnionAllDistinctCounted AS
+SELECT Id,COUNT(*) AS N FROM (SELECT Id FROM dbo.Customers UNION ALL SELECT DISTINCT CustomerId FROM dbo.Orders) AS s GROUP BY Id
+GO
+-- @UnionAllTotalCounted 集合
+-- 足す側が、表全体の行の数の1行。同じ値の行があっても残る。
+CREATE VIEW dbo.UnionAllTotalCounted AS
+SELECT Id,COUNT(*) AS N FROM (SELECT Id FROM dbo.Customers UNION ALL SELECT COUNT(*) FROM dbo.Customers) AS s GROUP BY Id
+GO
+-- @UnionAllInsideUnion 集合
+-- 右のかたまりの中の UNION ALL は、その外の UNION がまとめるので、重なりを残さない。
+CREATE VIEW dbo.UnionAllInsideUnion AS
+SELECT Id,COUNT(*) AS N FROM (SELECT Id FROM dbo.Customers UNION ALL (SELECT Id FROM dbo.Customers UNION (SELECT CustomerId FROM dbo.Orders UNION ALL SELECT CustomerId FROM dbo.Orders))) AS s GROUP BY Id
 GO
 -- @DistinctRows 集合
 -- 重なりを除く。
@@ -927,6 +1003,15 @@ GO
 CREATE VIEW dbo.CallFunction AS
 SELECT Id,dbo.FullName(Name+N'12345',N'x') AS Joined FROM dbo.Texts WHERE Id<9
 GO
+-- @RowsOfNestedSets 手続き
+-- 手続きが返す行。外側の UNION ALL は重なりを残し、右のかたまりの INTERSECT は重なりを除く。
+-- calls: [{"last": "9"}]
+CREATE PROCEDURE dbo.RowsOfNestedSets @last int AS
+BEGIN
+    SET NOCOUNT ON;
+    SELECT Id FROM dbo.Customers WHERE Id<@last UNION ALL (SELECT CustomerId FROM dbo.Orders INTERSECT SELECT Id FROM dbo.Orders);
+END
+GO
 -- @AddWorkCounted 手続き
 -- 1行を足し、足した行の数を返す。主キー・一意・検査・NULL・長さの違反を含む。
 -- calls: [{"id": "4", "code": "four", "amount": "1.25", "stock": "1"}, {"id": "1", "code": "new", "amount": null, "stock": "1"}, {"id": "4", "code": "two", "amount": null, "stock": "1"}, {"id": "4", "code": "TWO ", "amount": null, "stock": "1"}, {"id": "4", "code": "four", "amount": null, "stock": "-1"}, {"id": "4", "code": null, "amount": null, "stock": "1"}, {"id": "4", "code": "abcdefghijk", "amount": null, "stock": "1"}]
@@ -954,7 +1039,7 @@ GO
 CREATE PROCEDURE dbo.TempRows AS
 BEGIN
     SET NOCOUNT ON;
-    CREATE TABLE #picked(Id int NOT NULL PRIMARY KEY,City nvarchar(20) NULL,Total decimal(9,2) NULL);
+    CREATE TABLE #picked(Id int NOT NULL PRIMARY KEY,City nvarchar(20) COLLATE DATABASE_DEFAULT NULL,Total decimal(9,2) NULL);
     INSERT #picked(Id,City,Total) SELECT Id,City,Total FROM dbo.Orders;
     UPDATE #picked SET City=N'未定' WHERE City IS NULL;
     DELETE FROM #picked WHERE Total<50;
@@ -987,7 +1072,7 @@ GO
 CREATE PROCEDURE dbo.TempRules @id int,@code nvarchar(30),@stock int AS
 BEGIN
     SET NOCOUNT ON;
-    CREATE TABLE #t(Id int NOT NULL PRIMARY KEY,Code nvarchar(10) NOT NULL UNIQUE,Stock int NOT NULL CHECK(Stock>=0));
+    CREATE TABLE #t(Id int NOT NULL PRIMARY KEY,Code nvarchar(10) COLLATE DATABASE_DEFAULT NOT NULL UNIQUE,Stock int NOT NULL CHECK(Stock>=0));
     INSERT #t(Id,Code,Stock) SELECT Id,Code,Stock FROM dbo.Work;
     BEGIN TRY
         INSERT #t(Id,Code,Stock) VALUES(9,N'nine',1),(@id,@code,@stock);
