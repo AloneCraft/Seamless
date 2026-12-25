@@ -47,6 +47,8 @@ internal sealed class PostgreSqlExportRows{
                 if(index>0){text.Append('\t');}
                 if(Append(text,rows.GetValue(index),this.types[index]) is{} reason){throw new InvalidDataException($"{this.Name} — 列 {this.columns[index].Name}: {reason}(先頭から {rows.Count} 行目)");}
             }
+            // 下見の後に足された行もあるので、計算列の答えは書くときにも調べる。
+            if(this.computed.Problems(rows).FirstOrDefault() is{} changed){throw new InvalidDataException($"{this.Name} — 列 {changed}: {ComputedDecimalCheck.Reason}(先頭から {rows.Count} 行目)");}
             text.Append('\n');
             if(text.Length>=blockLength){await Flush().ConfigureAwait(false);}
         }

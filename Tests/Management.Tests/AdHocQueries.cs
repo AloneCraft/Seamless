@@ -31,6 +31,19 @@ public sealed class AdHocQueries{
                         public partial int Amount{get;}
                     }
                 }
+                namespace RelExpression.Extensions{
+                    using System.Collections.Generic;
+                    using System.Linq;
+                    using Seamless.Linq;
+                    public static class @public{
+                        public readonly record struct Big(int @event);
+                        extension(Shop.IReader q){
+                            public IEnumerable<Big> Bigs=>q.Rows.Where(row=>row.Amount>10).Select(row=>new Big(row.Amount));
+                            public int Total=>q.Rows.Sum(row=>row.Amount);
+                            public int Above(int minimum)=>q.Rows.Count(row=>row.Amount>minimum);
+                        }
+                    }
+                }
                 """),
             new("Shop.rel","""
                 AtLeast(int minimum) = Rows |> where Amount >= @minimum
@@ -50,6 +63,12 @@ public sealed class AdHocQueries{
         Assert.Equal(2,ReadId(nested));
         Assert.Equal(22,Assert.Single(nested.Result!.Rows).GetProperty("total").GetInt32());
         var csharp=await service.ExecuteAdHocQueryAsync(owner,new(definition.Database,1,"q.Rows.Where(row=>row.Amount>=20)"));
+        // 別の名前空間に置いたビューと関数も、そのまま呼べる。型や列の名前は、C# の予約語でもよい。
+        foreach(var (code,expected) in new[]{("q.Total",30),("q.Above(10)",1),("q.Bigs.Sum(row=>row.@event)",20)}){
+            var separate=await service.ExecuteAdHocQueryAsync(owner,new(definition.Database,1,code));
+            Assert.Empty(separate.Diagnostics.Where(static item=>item.Severity=="Error").Select(static item=>item.Message));
+            Assert.Equal(expected,separate.Result!.Value!.Value.GetInt32());
+        }
         var request=new AdHocQueryRequest(definition.Database,1,"q.AtLeast(20).Where(row=>row.Amount>=20).Count()"){IncludePlan=true};
         var normal=await service.ExecuteAdHocQueryAsync(owner,request);
         var inspected=await service.ExecuteAdHocQueryAsync(owner,request with{ValidateOnly=true});
