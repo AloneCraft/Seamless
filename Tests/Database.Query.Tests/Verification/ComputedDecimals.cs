@@ -118,7 +118,7 @@ public sealed class ComputedDecimals(ITestOutputHelper output){
         }
     }
 
-    /// <summary>ほかの製品へ書く文でも、途中の答えを SQL Server と同じ桁に丸めること。書けない製品は、理由を出して断ること。</summary>
+    /// <summary>ほかの製品へ書く文でも、途中の答えを SQL Server と同じ桁に丸めること。</summary>
     [Fact]
     public void OtherProductsRoundTheIntermediateResult(){
         var catalog=Catalog("(isnull(([M]*((1.0)-[N]))*[Many],(0.0)))",Decimal(38,6));
@@ -132,7 +132,8 @@ public sealed class ComputedDecimals(ITestOutputHelper output){
         var failures=new List<ExportFailure>();
         var mysql=string.Concat(MySqlSchemaScript.Create(catalog,Types(),failures).Tables);
         output.WriteLine(mysql+string.Join("\n",failures));
-        Assert.Contains("作った関数を呼べません",Assert.Single(failures).Reason,StringComparison.Ordinal);
+        Assert.Empty(failures);
+        Assert.Contains("CAST((`M`*(1.0-`N`)) AS DECIMAL(38,6))",mysql,StringComparison.Ordinal);
     }
 
     /// <summary>
