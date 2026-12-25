@@ -187,7 +187,7 @@ public interface IProcedureExecution:IProcedureOutput{
     /// <summary>行数とエラー番号を、直前の文の結果として記録する。</summary>
     void Complete(int rowCount);
     /// <summary>行を順に読み、1行ごとに変数へ代入する。行が無ければ変数は変わらない。読んだ行の数を返す。</summary>
-    int Assign<TRow>(IEnumerable<TRow> rows,Action<TRow> assign);
+    int Assign<TRow>([global::Seamless.Linq.UnorderedEnumerable]IEnumerable<TRow> rows,Action<TRow> assign);
     /// <summary>並べ替えや行数の指定がある結果から、1行ごとに変数へ代入する。</summary>
     int Assign(ResultSet result,Action<object?[]> assign);
     /// <summary>TRY の範囲に入る。</summary>
@@ -215,7 +215,7 @@ public interface IProcedureExecution:IProcedureOutput{
     /// <summary>重さを指定してエラーを起こす。10 以下は通知だけを出す。</summary>
     void RaiseError(string? message,int severity,int state);
     /// <summary>行を1つの文で挿入する。</summary>
-    int Insert(string schema,string table,string[] columns,IEnumerable<object?[]> rows);
+    int Insert(string schema,string table,string[] columns,[global::Seamless.Linq.UnorderedEnumerable]IEnumerable<object?[]> rows);
     /// <summary>条件に一致する行の列を1つの文で更新する。列名には C# のプロパティ名を指定する。値は更新前の行から求める。</summary>
     int UpdateWhere<TRow>(string schema,string table,Func<TRow,bool> predicate,params (string Property,Func<TRow,object?> Value)[] values);
     /// <summary>行を更新しながら、更新前の行を1行ずつ <paramref name="read"/> へ渡す。変数へ値を取り出すのに使う。</summary>

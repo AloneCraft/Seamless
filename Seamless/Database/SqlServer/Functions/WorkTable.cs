@@ -79,7 +79,7 @@ public sealed class WorkTable<TRow>{
     }
 
     /// <summary>行を追加し、その数を返す。書かない列は NULL になる。番号の列は、書かなければ次の番号になる。</summary>
-    public int Insert(string[] columns,IEnumerable<object?[]> rows){
+    public int Insert(string[] columns,[global::Seamless.Linq.UnorderedEnumerable]IEnumerable<object?[]> rows){
         this.EnsureWritable();
         var positions=this.Positions(columns);
         if(this.numbered>=0&&positions.Contains(this.numbered)!=this.explicitNumber){

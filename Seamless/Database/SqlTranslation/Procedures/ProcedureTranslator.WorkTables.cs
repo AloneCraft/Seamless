@@ -352,7 +352,7 @@ internal sealed partial class ProcedureTranslator{
             items.Take(count).Select((item,index)=>columns is null?item:this.Stored(item,columns[index],query)).Concat(fallback).Concat(keys.Select(key=>items[key]));
         string rows;
         if(!ordered&&!this.ReadsInside(query)){
-            rows=this.Rows(bound,Values);
+            rows=this.Rows(bound,Values,inPlace:true);
         }else{
             var shown=count+fallback.Count;
             rows=this.ResultSetOf([..Values([..bound.Items.Select(static item=>item.Expression)]).Select(static item=>("",item.Type))],this.Rows(bound,Values),

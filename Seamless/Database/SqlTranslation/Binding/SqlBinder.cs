@@ -541,7 +541,7 @@ internal sealed partial class SqlBinder(TranslationCatalog catalog,string xmlNam
             if(SqlTypeRules.IsString(type)){this.derivedLabels[column]=this.Label(query,index);}
             columns.Add(column);
         }
-        var identity=!BoundTree.IsSetLike(query);
+        var identity=RowRepetition.CanMark(query);
         var relation=new CatalogRelation("",alias,"",CSharpEmitter.TupleType(types,identity),columns){InternalValues=true};
         var row=new RowBinding(scope,alias,relation);
         scope.Rows.Add(row);

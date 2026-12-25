@@ -78,7 +78,7 @@ public sealed class GatewayProcessTermination{
         }
         var transaction=Guid.NewGuid();using(var parent=Process.GetCurrentProcess()){File.WriteAllText(Path.Combine(root,"worker-owner.json"),JsonSerializer.Serialize(new GatewayWorkerOwner(transaction,parent.Id,parent.StartTime.ToUniversalTime(),versioned)));}
         var logs=Path.Combine(Environment.GetEnvironmentVariable("SEAMLESS_TEST_CACHE_ROOT")??throw new InvalidOperationException("Missing cache root."),"gateway-kill",transaction.ToString("N"));Directory.CreateDirectory(logs);
-        var start=new ProcessStartInfo(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles),"dotnet","dotnet.exe")){UseShellExecute=false,CreateNoWindow=true,RedirectStandardOutput=true,RedirectStandardError=true};foreach(var argument in new[]{typeof(GatewayCrashEntryPoint).Assembly.Location,"gateway-process-kill",root,phase.ToString(),transaction.ToString("D")}){start.ArgumentList.Add(argument);}
+        var start=new ProcessStartInfo(Environment.GetEnvironmentVariable("DOTNET_HOST_PATH")??Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles),"dotnet","dotnet.exe")){UseShellExecute=false,CreateNoWindow=true,RedirectStandardOutput=true,RedirectStandardError=true};foreach(var argument in new[]{typeof(GatewayCrashEntryPoint).Assembly.Location,"gateway-process-kill",root,phase.ToString(),transaction.ToString("D")}){start.ArgumentList.Add(argument);}
         using var child=Process.Start(start)??throw new InvalidOperationException("The Gateway worker did not start.");var created=child.StartTime.ToUniversalTime();var stdout=child.StandardOutput.ReadToEndAsync();var stderr=child.StandardError.ReadToEndAsync();File.WriteAllText(Path.Combine(logs,"owner.json"),JsonSerializer.Serialize(new{Pid=child.Id,CreatedUtc=created,Phase=phase.ToString(),Root=root}));
         TimeoutException? deadline=null;
         try{await child.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(60));}
@@ -93,7 +93,7 @@ public sealed class GatewayProcessTermination{
         await File.WriteAllTextAsync(Path.Combine(logs,"stderr.log"),errors);
         if(deadline is not null){throw new TimeoutException($"子プロセスが取引段階 {phase} の検査中に終了しませんでした。ログ: {logs}",deadline);}
         Assert.True(child.ExitCode is not (0 or 2 or 3 or 4),output+errors);
-        var hit=JsonSerializer.Deserialize<GatewayFaultHit>(File.ReadAllText(Path.Combine(root,"fault-hit.json")));Assert.NotNull(hit);Assert.Equal(transaction,hit.TransactionId);Assert.Equal(child.Id,hit.Pid);Assert.Equal(created,hit.CreatedUtc);Assert.Equal(phase,hit.Phase);Assert.Equal(versioned,hit.Versioned);
+        var hit=JsonSerializer.Deserialize<GatewayFaultHit>(File.ReadAllText(Path.Combine(root,"fault-hit.json")));Assert.NotNull(hit);Assert.Equal(transaction,hit.TransactionId);Assert.Equal(child.Id,hit.Pid);global::Management.Tests.ProcessStartTime.AssertSame(created,hit.CreatedUtc);Assert.Equal(phase,hit.Phase);Assert.Equal(versioned,hit.Versioned);
         string? stagedImage=null;
         if(verifyAssembly){
             stagedImage=Assert.Single(Directory.EnumerateDirectories(Path.Combine(root,"generations","1"))

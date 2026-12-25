@@ -729,8 +729,8 @@ internal sealed partial class ProcedureTranslator{
             this.binder.ForgetNames();
         }
     }
-    private string Rows(BoundQuery query,Func<IReadOnlyList<BoundExpression>,IEnumerable<BoundExpression>>? project=null){
-        var rows=this.emitter.ProcedureRows(query,project);
+    private string Rows(BoundQuery query,Func<IReadOnlyList<BoundExpression>,IEnumerable<BoundExpression>>? project=null,bool inPlace=false){
+        var rows=this.emitter.ProcedureRows(query,project,inPlace);
         if(this.recursion is not{} parts){return rows;}
         return $"global::Seamless.Database.SqlServer.Functions.SqlRecursiveCte.Project({this.emitter.RecursiveCteRows(parts.Anchor,parts.Types)},"
             +$"{parts.Input}=>{this.emitter.RecursiveCteRows(parts.Step,parts.Types)},{parts.Output}=>{rows},{this.maximumRecursion.ToString(CultureInfo.InvariantCulture)})";

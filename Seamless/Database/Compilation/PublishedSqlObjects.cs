@@ -649,6 +649,9 @@ internal sealed record PublishedSqlObjects(NativeSourceFile[] Files,string[] Def
         _=>[]
     };
 
+    // 行をまとめる計算を含む式か。中に入れ子になった問い合わせの集約は含まない。
+    internal static bool HasAggregate(NativeExpression expression)=>expression is NativeGroupedAggregate||Operands(expression).Any(HasAggregate);
+
     private static IEnumerable<NativeScalarStatement> ProcedureStatements(NativeScalarStatement statement){
         yield return statement;
         var children=statement switch{

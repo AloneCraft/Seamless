@@ -152,7 +152,7 @@ internal sealed partial class ProcedureTranslator{
         if(select.Into is not null||query is QuerySpecification assigned&&assigned.SelectElements.Any(static element=>element is SelectSetVariable)){throw Unsupported(select,"カーソルのこの SELECT は変換できません。");}
         if(query is QuerySpecification{OrderByClause:null,OffsetClause:null,TopRowFilter:null,UniqueRowFilter:not UniqueRowFilter.Distinct}&&this.recursion is null&&!this.ReadsInside(query)
             &&this.binder.BindQuery(query,null) is BoundSelect bound){
-            return(this.emitter.ScalarAssignmentRows(bound),[..bound.Items.Select((item,index)=>
+            return(this.emitter.ScalarAssignmentRows(bound,inPlace:true),[..bound.Items.Select((item,index)=>
                 (item.Expression.Type,bound.Items.Count==1?row:$"{row}.Item{(index+1).ToString(CultureInfo.InvariantCulture)}"))]);
         }
         var result=this.Results(query)+".Rows";

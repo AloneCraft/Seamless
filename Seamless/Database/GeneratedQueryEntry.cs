@@ -3,7 +3,7 @@ using System.ComponentModel;
 namespace Seamless.Database;
 
 /// <summary>
-/// 自動で宣言したビュー・テーブル関数の入口。表のプロパティと同じく、読むたびに暗黙の読み取りを開き、
+/// 自動で宣言した、重なる行の無いビュー・テーブル関数の入口。表のプロパティと同じく、読むたびに暗黙の読み取りを開き、
 /// 生成済みの公開クエリ(通常の実行経路。校正による方式選択を含む)で実行して、読み終えたら閉じる。
 /// </summary>
 /// <remarks>
@@ -42,9 +42,15 @@ public sealed class GeneratedQuerySet<T>(DatabaseContainer database,Func<Databas
     IEnumerator IEnumerable.GetEnumerator()=>this.GetEnumerator();
 }
 
-/// <summary>自動で宣言したスカラー関数の入口。暗黙の読み取りの中で生成済みの公開クエリを実行し、値を返す。</summary>
+/// <summary>自動で宣言した、重なる行を残すビュー・テーブル関数と、スカラー関数の入口。暗黙の読み取りの中で生成済みの公開クエリを実行する。</summary>
 [EditorBrowsable(EditorBrowsableState.Never)]
 public static class GeneratedQueryEntry{
+    /// <summary>重なる行を残して返す。列挙するたびに読み取りを開き、読み終えたら閉じる。集合(ISet)としては見せない。</summary>
+    public static IEnumerable<T> Rows<T>(DatabaseContainer database,Func<DatabaseContainer,object?[],DatabaseQueryResult> execute,object?[] arguments){
+        using var result=execute(database,arguments);
+        foreach(var row in (IEnumerable<T>)result.Value!){yield return row;}
+    }
+
     public static TResult Scalar<TResult>(DatabaseContainer database,Func<DatabaseContainer,object?[],DatabaseQueryResult> execute,object?[] arguments){
         using var result=execute(database,arguments);
         return (TResult)result.Value!;
