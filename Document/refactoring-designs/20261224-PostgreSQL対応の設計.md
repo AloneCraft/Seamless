@@ -253,7 +253,7 @@ ExternalTransferService(Server)
 - 共通の正解のうち、C# に変換でき、版18では比べられる147回、版16では138回の呼び出しで同じ答えになった（手続きの23回を含む）。日時の7桁目が答えに出る2件（`AllDates`、`ExtremeDate`）は、6桁までが同じ。7桁目の扱いは7章の判断を待つ。
 - 版16に無い機能を使う9件（`CaseText`、`ReplaceText`、`FindText`、`LikeAnywhere`、`LikeOne`、`LikeUnicodeTail`、`LikeTail`、`LikeEscape`、`LikeNot`）は、PostgreSQL 18.7 と 19.0 で同じ答えになることを確かめた。
 - 照合順序 `Latin1_General_100_CI_AS_NOPAD` と `Latin1_General_100_CI_AI_NOPAD` は、後ろの空白の違いを区別したまま、C# と同じ比べ方になる。
-- 断る物: 手続きの一部（B2）、再帰の問い合わせ、SQL Server の図の機能を調べる関数（`fn_diagramobjects`）。
+- 断る物: 手続きの一部（B2）、SQL Server の図の機能を調べる関数（`fn_diagramobjects`）。
 - 試験は `Tests/Database.Query.Tests/PostgreSql/`。環境変数 `SEAMLESS_POSTGRESQL_TEST_CONNECTION` に接続を入れると、使い捨ての DB を作って流す。接続の部品が無いので `psql` を使う。
 
 **基本の約束**
@@ -325,6 +325,7 @@ ExternalTransferService(Server)
 | 必ず取り消す区間（BEGIN…ROLLBACK、SAVE…ROLLBACK TO） | 内側の `BEGIN … EXCEPTION` の区間の終わりで、専用のエラー `SL001` を起こして受け取る。変数と、返した行は残る |
 | `TRY…CATCH` | `BEGIN … EXCEPTION WHEN OTHERS`。CATCH の最初の ROLLBACK は書かない |
 | `SET ROWCOUNT n` の後の SELECT | 問い合わせの最後に `LIMIT n`。TOP と両方ある物は断る |
+| 再帰の問い合わせ（`OPTION (MAXRECURSION n)`） | `WITH RECURSIVE`。PostgreSQL には段の数の上限が無いので、行に段の番号を持たせ、上限を超えた段に行があれば、SQL Server と同じ文のエラーにする。前の段の行をまとめる形と、列の型が段で変わる形は断る |
 | 引数を直してから読む手続き | PL/pgSQL の `IF` で変数を直してから、`RETURN QUERY` |
 | 行が無ければ知らせて止める手続き | `IF NOT FOUND THEN RAISE NOTICE …; RAISE EXCEPTION …` |
 | ほかの手続きの呼び出し | 行を返さない先は `CALL`、行を返す先は `RETURN QUERY SELECT * FROM`。引数は `名前 => 値` で渡し、省いた引数は書かない。出力引数と戻り値は、別の変数で受け取ってから元の変数へ入れる |

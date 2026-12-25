@@ -92,8 +92,12 @@ internal sealed partial class PostgreSqlWriter(NativeTypeSource source):SqlWrite
     // ---- 定義 ----
     internal override string SelectOf(NativeQueryDefinition definition){
         this.Begin(definition.Parameters);
+        return this.Select(definition);
+    }
+    private string Select(NativeQueryDefinition definition){
+        var recursion=definition.Query.RecursiveCte is{} cte?this.Recursion(cte):"";
         this.returned=this.types.Query(definition.Query);
-        return base.SelectOf(definition);
+        return recursion+base.SelectOf(definition);
     }
     // 結果の列の型。表を返す関数の宣言に使う。
     private Dictionary<string,SqlTypeDescriptor?> returned=[];
@@ -149,7 +153,6 @@ internal sealed partial class PostgreSqlWriter(NativeTypeSource source):SqlWrite
     internal override IReadOnlyList<string> Routine(NativeQueryDefinition definition,string select){
         if(definition.IsProcedure){return this.Procedure(definition,select);}
         if(!definition.IsView&&!definition.IsInlineTableFunction){throw new NotSupportedException("この定義は、PostgreSQL の形で書けません。");}
-        if(definition.Query.RecursiveCte is not null){throw new NotSupportedException("再帰の問い合わせは、まだ PostgreSQL の形で書けません。");}
         var name=this.Relation(definition.Schema,definition.Name);
         if(definition.IsView){return [this.View(name,definition,select)];}
         if(definition.Query.Stages.Any(static stage=>stage is NativeOrder)){throw new NotSupportedException("表を返す関数の行順序を保証できません。");}

@@ -30,7 +30,6 @@ internal sealed partial class PostgreSqlWriter{
         }
         var name=this.Relation(definition.Schema,definition.Name);
         if(definition.ProcedureStatements.IsDefault){
-            if(definition.Query.RecursiveCte is not null){throw new NotSupportedException("再帰の問い合わせは、まだ PostgreSQL の形で書けません。");}
             var limit="";
             // SET ROWCOUNT は、返す行の数だけに効く。0 は、数を決めない指定。
             if(definition.SqlRowCount is{} count and not 0){
@@ -44,8 +43,7 @@ internal sealed partial class PostgreSqlWriter{
                 if(definition.Assignment is{} edit){this.Statements([new NativeScalarIf(edit.Predicate,[new NativeScalarSet(edit.Parameter,edit.Value)],[])]);}
                 this.indent=1;
                 // 引数を変数として読むように、問い合わせを書き直す。
-                this.returned=this.types.Query(definition.Query);
-                this.Line("RETURN QUERY "+base.SelectOf(definition)+limit+";");
+                this.Line("RETURN QUERY "+this.Select(definition)+limit+";");
                 if(definition.EmptyResultCheck is{} check){
                     this.Line("IF NOT FOUND THEN");
                     this.Line("    RAISE NOTICE '%',"+this.Literal(check.Notice)+";");

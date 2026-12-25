@@ -65,6 +65,15 @@ public sealed class PostgreSqlExpressions(ITestOutputHelper output){
             Assert.NotEmpty(error.Message);
             output.WriteLine(error.Message);
         }
+        // 再帰の問い合わせ。前の段の行を結合する形は書け、まとめる形と、列の型が変わる形は断る。
+        var again=new NativeQuery(null,[]){RecursiveSourceColumns=["Value"]};
+        var start=new NativeQuery(null,[new NativeSelect([new("Value",Constant(1))])]){Singleton=0};
+        var add=new NativeSelect([new("Value",new NativeSqlOperator("Add",[new NativeColumnExpression("Value"),Constant(1)]))]);
+        string Recursive(params NativeQueryStage[] stages)=>SqlWriter.Create(SqlVendor.PostgreSql,new(null,new("","",[],[]))).SelectOf(new("Test","dbo",[],again with{RecursiveCte=new(start,again with{Stages=[..stages]},["Value"],10)},new("",0,0,0,0)));
+        Assert.Contains("next_depth(",Recursive(add),StringComparison.Ordinal);
+        foreach(var stages in new NativeQueryStage[][]{[new NativeDistinct(),add],[new NativeTake(1),add],[new NativeSelect([new("Value",Convert("decimal(9,2)",new NativeColumnExpression("Value")))])]}){
+            output.WriteLine(Assert.Throws<NotSupportedException>(()=>Recursive(stages)).Message);
+        }
         Assert.Throws<NotSupportedException>(()=>SqlWriter.Create(SqlVendor.PostgreSql).Quote(new string('あ',22)));
         Assert.Equal("\"a\"\"b\"",SqlWriter.Create(SqlVendor.PostgreSql).Quote("a\"b"));
     }

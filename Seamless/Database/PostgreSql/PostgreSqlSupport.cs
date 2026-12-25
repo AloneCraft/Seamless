@@ -173,6 +173,16 @@ internal static partial class PostgreSqlSupport{
                 ELSE extract(epoch FROM date_trunc(part,last)-date_trunc(part,first))/CASE part WHEN 'hour' THEN 3600 WHEN 'minute' THEN 60 WHEN 'second' THEN 1 WHEN 'milliseconds' THEN 0.001 END
             END;
             """),
+        // 再帰の問い合わせの、次の段の番号。上限を超えた段に行があれば、SQL Server と同じ文で止める。
+        ("next_depth","CREATE FUNCTION seamless.next_depth(value integer,longest integer) RETURNS integer"+Immutable
+            +"""
+            BEGIN
+                IF value>=longest THEN
+                    RAISE EXCEPTION USING MESSAGE=format('The maximum recursion %s has been exhausted before statement completion.',longest),DETAIL='Number 530, State 1';
+                END IF;
+                RETURN value+1;
+            END $$;
+            """),
         // JSON の読み方は、C# の JsonFunctions と同じ。根はオブジェクトか配列だけで、深さは128まで。
         ("check_json","CREATE FUNCTION seamless.check_json(value text) RETURNS boolean"+Immutable
             +"""

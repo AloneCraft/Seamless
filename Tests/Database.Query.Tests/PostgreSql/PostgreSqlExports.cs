@@ -434,6 +434,7 @@ public sealed class PostgreSqlExports(ITestOutputHelper output){
                 END;
                 """),
             Procedure("Top Two",[],row,"CREATE PROCEDURE [dbo].[Top Two] AS SET ROWCOUNT 2 SELECT [Name],[Qty] FROM [dbo].[Customers] ORDER BY [Qty] DESC"),
+            Procedure("First",[new(1,"@Count",integer,false)],row,"CREATE PROCEDURE [dbo].[First] @Count int AS SELECT TOP (@Count) [Name],[Qty] FROM [dbo].[Customers] ORDER BY [Id]"),
             Procedure("ByYear",[new(1,"@Prefix",name,false),new(2,"@Year",Text("nvarchar",4),false)],[new(0,"Name",name,false),new(1,"Year",Text("nvarchar",4),false)],"""
                 CREATE PROCEDURE [dbo].[ByYear] @Prefix nvarchar(20),@Year nvarchar(4)='1998' AS
                 IF @Year!='1996' AND @Year!='1997' AND @Year!='1998' BEGIN SELECT @Year='1998' END
@@ -449,11 +450,60 @@ public sealed class PostgreSqlExports(ITestOutputHelper output){
             Assert.Equal("1\tAW00000001\n42\tAW00000042\n12345678\tAW12345678\n123456789\tAW*\n".Replace("AW*","AW0000000*",StringComparison.Ordinal),await target.Run("COPY (SELECT \"Id\",\"Number\" FROM dbo.\"Customers\" ORDER BY 1) TO STDOUT;"));
             Assert.Equal("15\t12\t0\n",await target.Run("COPY (SELECT dbo.\"Stock\"(1),dbo.\"Stock\"(100),dbo.\"Stock\"(999999999)) TO STDOUT;"));
             Assert.Equal("c\t7\nd\t5\n",await target.Run("COPY (SELECT * FROM dbo.\"Top Two\"()) TO STDOUT;"));
+            // TOP の数は引数。NULL と負の数は、SQL Server と同じくエラー。
+            Assert.Equal("a\t3\nb\t\\N\n",await target.Run("COPY (SELECT * FROM dbo.\"First\"(2)) TO STDOUT;"));
+            Assert.Equal("",await target.Run("COPY (SELECT * FROM dbo.\"First\"(0)) TO STDOUT;"));
+            foreach(var count in new[]{"NULL","-1"}){Assert.Equal("2201W",await State(target,"SELECT * FROM dbo.\"First\"("+count+")"));}
             Assert.Equal("a\t1998\n",await target.Run("COPY (SELECT * FROM dbo.\"ByYear\"('a')) TO STDOUT;"));
             Assert.Equal("a\t1997\n",await target.Run("COPY (SELECT * FROM dbo.\"ByYear\"('a','1997')) TO STDOUT;"));
             Assert.Equal("b\t1998\n",await target.Run("COPY (SELECT * FROM dbo.\"ByYear\"('b','bad')) TO STDOUT;"));
             // NULL との比較は不明なので、NULL のまま読む。
             Assert.Equal("b\t\\N\n",await target.Run("COPY (SELECT * FROM dbo.\"ByYear\"('b',NULL)) TO STDOUT;"));
+        });
+    }
+    /// <summary>再帰の問い合わせの手続き(見本の uspGetBillOfMaterials の形)。</summary>
+    [PostgreSqlFact]public async Task RecursiveProceduresKeepTheirAnswers(){
+        DatabaseType name=Text("nvarchar",50),amount=Kind("decimal",false,5,8,2),cost=Kind("money",false,8,19,4);
+        var parts=new TableCatalog("Parts",[Id(),new(1,"Assembly",integer with{IsNullable=true},false),new(2,"Component",integer,false),new(3,"Quantity",amount,false)],new("PK_Parts",[new("Id",false)]));
+        var products=new TableCatalog("Products",[Id(),new(1,"Name",name with{IsNullable=false},false),new(2,"Cost",cost,false)],new("PK_Products",[new("Id",false)]));
+        ColumnCatalog[] row=[new(0,"Assembly",integer with{IsNullable=true},false),new(1,"Component",integer with{IsNullable=true},false),new(2,"Description",name,false),
+            new(3,"Total",Kind("decimal",true,17,38,2),false),new(4,"Cost",cost with{IsNullable=true},false),new(5,"Level",integer with{IsNullable=true},false)];
+        var catalog=new DatabaseCatalog("Exported",[new("dbo",[parts,products],routines:[new("dbo","Materials",RoutineKind.StoredProcedure,null,[new(1,"@Start",integer,false)],row,"""
+            CREATE PROCEDURE [dbo].[Materials] @Start int AS
+            BEGIN
+                SET NOCOUNT ON;
+                WITH [Cte]([Assembly],[Component],[Description],[Quantity],[Cost],[Level]) AS (
+                    SELECT b.[Assembly],b.[Component],p.[Name],b.[Quantity],p.[Cost],0 FROM [dbo].[Parts] b INNER JOIN [dbo].[Products] p ON b.[Component]=p.[Id]
+                    WHERE b.[Assembly]=@Start
+                    UNION ALL
+                    SELECT b.[Assembly],b.[Component],p.[Name],b.[Quantity],p.[Cost],[Level]+1 FROM [Cte] c INNER JOIN [dbo].[Parts] b ON b.[Assembly]=c.[Component]
+                    INNER JOIN [dbo].[Products] p ON b.[Component]=p.[Id]
+                )
+                SELECT c.[Assembly],c.[Component],c.[Description],SUM(c.[Quantity]) AS [Total],c.[Cost],c.[Level] FROM [Cte] c
+                GROUP BY c.[Component],c.[Description],c.[Assembly],c.[Level],c.[Cost]
+                ORDER BY c.[Level],c.[Assembly],c.[Component]
+                OPTION (MAXRECURSION 5)
+            END;
+            """,false,1,0){SourceObjectType="P "}])],order);
+        // 2 は 1 と 3 の両方から使う。7 から先は、5段で終わる列と、6段まである列。20 は自分を部品に持つ。
+        object?[][] tree=[[1,null,1,1m],[2,1,2,2m],[3,1,3,1.5m],[4,3,2,1m],[5,2,4,3m],[6,2,4,0.25m],
+            ..Enumerable.Range(0,6).Select(static step=>new object?[]{10+step,7+step,8+step,1m}),..Enumerable.Range(0,7).Select(static step=>new object?[]{30+step,30+step,31+step,1m}),[50,20,20,1m]];
+        using var source=Publish(catalog,tables=>new Rows(tables,new Dictionary<string,object?[][]>{["Parts"]=tree,
+            ["Products"]=[..Enumerable.Range(1,40).Select(static id=>new object?[]{id,"p"+id,id/4m})]}));
+        foreach(var routine in source.Generated.Routines){output.WriteLine(routine.SourceName+" "+(routine.IsStub?routine.CompilationDiagnostic:"ある"));}
+        output.WriteLine(string.Join("\n",Refusals(source)));
+        Assert.All(source.Generated.Routines,static routine=>Assert.False(routine.IsStub));
+        Assert.Empty(Refusals(source));
+        await Both(source,async target=>{
+            Task<string> Run(int start)=>target.Run("COPY (SELECT * FROM dbo.\"Materials\"("+start.ToString(CultureInfo.InvariantCulture)+")) TO STDOUT;");
+            Assert.Equal("1\t2\tp2\t2.00\t0.5000\t0\n1\t3\tp3\t1.50\t0.7500\t0\n2\t4\tp4\t3.25\t1.0000\t1\n3\t2\tp2\t1.00\t0.5000\t1\n2\t4\tp4\t3.25\t1.0000\t2\n",await Run(1));
+            Assert.Equal("",await Run(999));
+            Assert.Equal(6,(await Run(7)).Split('\n').Length-1);
+            foreach(var start in new[]{30,20}){
+                var error=await Assert.ThrowsAsync<PostgreSqlException>(()=>Run(start));
+                Assert.Contains("The maximum recursion 5 has been exhausted before statement completion.",error.Message,StringComparison.Ordinal);
+                Assert.Contains("Number 530",error.Message,StringComparison.Ordinal);
+            }
         });
     }
     /// <summary>JSON から値を取り出す計算列と、JSON の形を確かめる CHECK(見本の Sales.Invoices の形)。</summary>
