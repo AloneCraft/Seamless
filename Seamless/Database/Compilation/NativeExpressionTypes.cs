@@ -15,6 +15,10 @@ internal sealed class NativeTypeSource(DatabaseCatalog? catalog,NativeDatabaseDe
     internal static string BaseCollation{get;}=SqlServer.Functions.SqlCollation.Default.Name;
     internal string DefaultCollation{get;}=catalog?.DefaultCollation??BaseCollation;
     internal DatabaseCatalog? Catalog=>catalog;
+    /// <summary>書いている手続きの中だけの表。スキーマの名前は空で、DB の表の一覧には無い。</summary>
+    internal ImmutableArray<NativeProcedureWorkTable> WorkTables{get;set;}=[];
+    private SqlTypeDescriptor? WorkColumn(string table,string column)=>this.WorkTables.FirstOrDefault(item=>item.Name==table)?.Columns.FirstOrDefault(item=>item.Name==column) is{} found
+        ?Parse(found.SqlType,found.Collation??this.DefaultCollation):null;
     internal NativeScalarFunction? Function(string schema,string name)=>database.ScalarFunctions.FirstOrDefault(item=>
         item.Schema.Equals(schema,StringComparison.OrdinalIgnoreCase)&&item.Name.Equals(name,StringComparison.OrdinalIgnoreCase));
     internal NativeQueryDefinition? Procedure(string schema,string name)=>database.Queries.FirstOrDefault(item=>item.IsProcedure
@@ -22,15 +26,16 @@ internal sealed class NativeTypeSource(DatabaseCatalog? catalog,NativeDatabaseDe
     internal NativeTable? Table(string schema,string name)=>database.Tables.FirstOrDefault(item=>item.Schema==schema&&item.Name==name);
     /// <summary>主キーか一意の決まりに入る列か。目録が無く、決まりを読み取れない表では、入ると見なす。</summary>
     internal bool IsUnique(string schema,string table,string column){
+        if(schema.Length==0){return this.WorkTables.Any(item=>item.Name==table&&item.Keys.Any(key=>key.Columns.Contains(column)));}
         if(this.Table(schema,table)?.PrimaryKey.Contains(column)==true){return true;}
         if(catalog?.Schemas.FirstOrDefault(item=>item.Name==schema)?.Tables.FirstOrDefault(item=>item.Name==table) is not{} known){return this.Table(schema,table) is not{SourceFeatures:null};}
         return known.UniqueKeys.Any(key=>key.Columns.Any(item=>item.Name==column))
             ||(known.AdditionalIndexes??[]).Any(index=>index.Definition is null or{IsUnique:true}&&index.Definition?.Keys.All(item=>item.Name!=column)!=true);
     }
     internal SqlTypeDescriptor? Column(string schema,string table,NativeColumn column)=>
-        this.columns.TryGetValue((schema,table,column.Name),out var type)?Describe(type,this.DefaultCollation):Describe(column);
+        schema.Length==0?this.WorkColumn(table,column.Name):this.columns.TryGetValue((schema,table,column.Name),out var type)?Describe(type,this.DefaultCollation):Describe(column);
     internal SqlTypeDescriptor? Column(string schema,string table,string column)=>
-        this.columns.TryGetValue((schema,table,column),out var type)?Describe(type,this.DefaultCollation)
+        schema.Length==0?this.WorkColumn(table,column):this.columns.TryGetValue((schema,table,column),out var type)?Describe(type,this.DefaultCollation)
             :database.Tables.FirstOrDefault(item=>item.Schema==schema&&item.Name==table)?.Columns.FirstOrDefault(item=>item.Name==column) is{} native?Describe(native):null;
     internal static SqlTypeDescriptor? Describe(DatabaseType type,string collation){
         if(type.SqlTypeName is not{} name){return null;}
@@ -220,6 +225,7 @@ internal sealed class NativeExpressionTypes(NativeTypeSource source){
                 foreach(var argument in call.Arguments){_=this.Of(argument);}
                 return source.Function(call.Schema,call.Name) is{} function?NativeTypeSource.Parse(function.ReturnSqlType,source.DefaultCollation):null;
             case NativeSqlOperator operation:return this.Operator(operation);
+            case NativeLocalExpression local:return this.Of(local.Expression);
             default:return null;
         }
     }

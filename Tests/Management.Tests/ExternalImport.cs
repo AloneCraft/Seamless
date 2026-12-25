@@ -1947,7 +1947,7 @@ public sealed class ExternalImport{
         var changedDefault=originalLog with{Definition="CREATE PROCEDURE dbo.uspLogError @ErrorLogID int=37 OUTPUT AS RETURN 0;"};
         var logBinding=new GeneratedRoutineBinding(logDatabase,"dbo",originalLog.Name,RoutineKind.StoredProcedure,
             logType.Namespace+".Procedures.dbo",originalLog.Name,"","",false);
-        var boundWithChangedCatalog=AuthorProcedure.BindImported(logType,logBinding,changedDefault);
+        var boundWithChangedCatalog=AuthorProcedure.BindImported(logType,logBinding,changedDefault,Seamless.Database.Query.SqlDialect.SqlServer);
         Assert.Equal(0,Assert.Single(boundWithChangedCatalog.Parameters(changedDefault)).DefaultValue);
         var logSettings=new SqlConnectionStringBuilder(writerSettings.ConnectionString){InitialCatalog=logDatabase};
         await using var logSql=new SqlConnection(logSettings.ConnectionString){AccessToken=token};

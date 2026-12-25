@@ -160,6 +160,8 @@ internal static class SourceBuildArtifactInspector{
                     continue;
                 }
                 var dependencyPath=Path.Combine(directory,name.Name+".dll");
+                // 接続の部品などは、あるときだけ使う DLL も参照する。サーバーと同じ共有 DLL が参照し、サーバーにも出力にも無い物は、無くても動く。
+                if(current.Bytes is null&&runtime is null&&!(storedPaths is not null?storedPaths.ContainsKey(name.Name!):resolver is not null?resolver.ResolveAssemblyToPath(name) is not null:File.Exists(dependencyPath))){continue;}
                 // 実行中のアプリの出力では、OS 別の DLL など実際に読み込むファイルを照合する。直下の同名ファイルは代用品のことがある。
                 if(storedPaths is null&&resolver is null&&runtime is not null&&Path.GetFullPath(runtime).StartsWith(directory,PathComparison)){dependencyPath=runtime;}
                 if(acceptHostUpdate&&runtime is not null){dependencyPath=runtime;}

@@ -30,7 +30,8 @@ internal sealed partial class PostgreSqlWriter(NativeTypeSource source):SqlWrite
         }
         return "\""+name.Replace("\"","\"\"",StringComparison.Ordinal)+"\"";
     }
-    internal override string Relation(string schema,string name)=>this.Quote(schema)+"."+this.Quote(name);
+    // スキーマの名前が空なら、手続きの中だけの表。
+    internal override string Relation(string schema,string name)=>schema.Length==0?this.WorkRelation(name):this.Quote(schema)+"."+this.Quote(name);
     internal override IReadOnlyList<string> Prerequisites(IEnumerable<string> statements)=>PostgreSqlSupport.Statements(statements);
     internal override IEnumerable<string> Schemas(IEnumerable<string> names)=>names.Select(name=>"CREATE SCHEMA IF NOT EXISTS "+this.Quote(name)+";");
     private protected override bool Supports(SqlFeature feature)=>true;
@@ -151,7 +152,12 @@ internal sealed partial class PostgreSqlWriter(NativeTypeSource source):SqlWrite
         return string.Join(",",items);
     }
     internal override IReadOnlyList<string> Routine(NativeQueryDefinition definition,string select){
-        if(definition.IsProcedure){return this.Procedure(definition,select);}
+        if(definition.IsProcedure){
+            // 呼び出す手続きを途中で書くことがある。書き終えたら、元の手続きの表へ戻す。
+            var enclosing=source.WorkTables;
+            source.WorkTables=definition.ProcedureStatements.IsDefault?[]:[..WorkTables(definition.ProcedureStatements)];
+            try{return this.Procedure(definition,select);}finally{source.WorkTables=enclosing;}
+        }
         if(!definition.IsView&&!definition.IsInlineTableFunction){throw new NotSupportedException("この定義は、PostgreSQL の形で書けません。");}
         var name=this.Relation(definition.Schema,definition.Name);
         if(definition.IsView){return [this.View(name,definition,select)];}
