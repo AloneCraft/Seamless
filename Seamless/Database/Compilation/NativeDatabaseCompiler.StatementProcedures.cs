@@ -98,7 +98,7 @@ public sealed partial class NativeDatabaseCompiler{
                 if(read.LastOrDefault() is not NativeScalarReturn{Value:var result}){throw new Unsupported("NATIVE_SQL_FUNCTION","スカラー関数には末尾の戻り値が必要です。",method);}
                 program=read.RemoveAt(read.Length-1);
                 if(program.Any(static statement=>ReadsElsewhere(statement,nested:false))){
-                    throw new Unsupported("NATIVE_SQL_FUNCTION","くり返しの中か途中の戻り値で、表かほかの関数を読むスカラー関数は、SQL に戻せません。先に作る物の順番を調べられないためです。",method);
+                    throw new Unsupported("NATIVE_SQL_FUNCTION","くり返しの中で、表かほかの関数を読むスカラー関数は、SQL に戻せません。先に作る物の順番を調べられないためです。",method);
                 }
                 return result;
             }finally{
@@ -120,11 +120,11 @@ public sealed partial class NativeDatabaseCompiler{
         };
         private string? BitName(ExpressionSyntax value)=>this.Symbol(value) is IPropertySymbol{IsStatic:true,Name:"One" or "Zero"} member
             &&member.ContainingType.ToDisplayString()=="Seamless.Database.SqlServer.Types.Bit"?member.Name:null;
-        // 必要な表と関数を調べる側は、くり返しの中と、途中の戻り値を見ない。
+        // 必要な表と関数を調べる側は、くり返しの中を見ない。
         private static bool ReadsElsewhere(NativeScalarStatement statement,bool nested)=>statement switch{
             NativeProcedureWhile loop=>ReadsElsewhere(loop.Condition)||loop.Body.Any(static child=>ReadsElsewhere(child,nested:true)),
             NativeScalarIf branch=>nested&&ReadsElsewhere(branch.Condition)||branch.WhenTrue.Concat(branch.WhenFalse).Any(child=>ReadsElsewhere(child,nested)),
-            NativeScalarReturn exit=>ReadsElsewhere(exit.Value),
+            NativeScalarReturn exit=>nested&&ReadsElsewhere(exit.Value),
             NativeScalarSet assignment=>nested&&ReadsElsewhere(assignment.Value),
             NativeProcedureDeclare or NativeProcedureLoopExit=>false,
             _=>true
@@ -1308,7 +1308,9 @@ public sealed partial class NativeDatabaseCompiler{
     }
 }
 /// <summary>スカラー関数を、途中で値を返して終える。手続きの RETURN と違い、値は関数の戻り値の型になる。</summary>
-internal sealed record NativeScalarReturn(NativeExpression Value):NativeScalarStatement;
+internal sealed record NativeScalarReturn(NativeExpression Value):NativeScalarStatement{
+    internal override IEnumerable<NativeExpression> OwnExpressions()=>[this.Value];
+}
 /// <summary>次の文の前に付ける、自分自身を使う WITH。文の行の元(<see cref="NativeQuery.RecursiveCte"/>)にも同じ物がある。書けない製品は、この文で断れる。</summary>
 internal sealed record NativeProcedureWith(NativeRecursiveCte Definition):NativeScalarStatement;
 /// <summary>始めた時の行を読むカーソルを開く。行は <see cref="NativeProcedureCursorFetch"/> で1行ずつ読む。</summary>

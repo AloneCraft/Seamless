@@ -1367,6 +1367,16 @@ namespace CrossProduct{
                 sql.Write(global::Seamless.Database.ResultSet.Of([global::Seamless.Database.ResultColumn.FromSql<int>("Id",true,"int",null,null,null,null)],global::System.Linq.Enumerable.Select(t.Rows, x1=>(int?)(x1.Id))));
                 return sql.ReturnStatus;
             }
+            public readonly record struct VariableRowsReadTRow(int? Id,string? Name);
+            [global::Seamless.Database.Procedure]
+            public static int VariableRowsRead(this global::CrossProduct.dbo.IReader q,global::Seamless.Database.IProcedureExecution sql){
+                sql.SuppressRowCountNotification();
+                var t=new global::Seamless.Database.SqlServer.Functions.TableVariable<VariableRowsReadTRow>(sql,"@t",[global::Seamless.Database.ResultColumn.FromSql<int>("Id",false,"int",null,null,null,null),global::Seamless.Database.ResultColumn.FromSql<string>("Name",true,"nvarchar",20,null,null,"SQL_Latin1_General_CP1_CI_AS")],[],[]);
+                sql.CompleteWrite(t.Insert(["Id"],global::System.Linq.Enumerable.Select(q.Database.dbo.Work, x1=>new VariableRowsReadTRow((int?)x1.Id,null))));
+                sql.CompleteWrite(t.UpdateWhere(row2=>global::System.Linq.Enumerable.Any(q.Database.dbo.Customers.Where(x3=>x3.Id==row2.Id)), row2=>row2 with{Name=(global::Seamless.Database.SqlServer.Functions.SqlSubquery.Scalar<string?>(global::System.Linq.Enumerable.Select(q.Database.dbo.Customers.Where(x4=>x4.Id==row2.Id), x4=>x4.Name)))}));
+                sql.Write(global::Seamless.Database.ResultSet.Of([global::Seamless.Database.ResultColumn.FromSql<int>("Id",true,"int",null,null,null,null),global::Seamless.Database.ResultColumn.FromSql<string>("Name",true,"nvarchar",20,null,null,"SQL_Latin1_General_CP1_CI_AS")],global::System.Linq.Enumerable.Select(t.Rows, x5=>((int?)(x5.Id),x5.Name))));
+                return sql.ReturnStatus;
+            }
             public readonly record struct VariableRowsRulesTRow(int? Id,string? Kind,decimal? Price,global::System.DateTime? At,string? Note);
             [global::Seamless.Database.Procedure]
             public static int VariableRowsRules(this global::CrossProduct.dbo.IReader q,global::Seamless.Database.IProcedureExecution sql,int? id,string? kind){

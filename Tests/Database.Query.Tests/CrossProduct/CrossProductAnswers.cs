@@ -1012,6 +1012,15 @@ public sealed class CrossProductAnswers(ITestOutputHelper output){
                     RETURN 'plain';
                 END
                 """,Calls("p",null,"89.95","89.9499","61.5","70.25","3.14159","99999.9")),
+            Function("CityOrCount",
+                """
+                CREATE FUNCTION dbo.CityOrCount(@n int) RETURNS nvarchar(20) AS
+                BEGIN
+                    IF @n<0 RETURN (SELECT COUNT(*) FROM dbo.Orders WHERE Id>-@n);
+                    IF @n=0 RETURN dbo.Grade(95);
+                    RETURN (SELECT City FROM dbo.Orders WHERE Id=@n);
+                END
+                """,Calls("n",null,"-3","0","1","999")),
             Function("SplitEvenly",
                 """
                 CREATE FUNCTION dbo.SplitEvenly(@n int) RETURNS bigint AS
