@@ -261,8 +261,11 @@ internal static partial class MySqlCatalogReader{
             }
             var checks=new List<CheckConstraintCatalog>();
             foreach(var check in rows.Checks[table.Name]){
-                if(definitions.Check(table.Name,check.Name,check.Definition,check.Enforced=="YES",out var reason) is{} constraint){checks.Add(constraint);}
-                else{this.Issue(CompatibilityObjectKind.Constraint,check.Name,null,"CONSTRAINT",$"{table.Name} の制約を取り込みません。{reason} 元の条件: {check.Definition}");}
+                if(definitions.Check(table.Name,check.Name,check.Definition,check.Enforced=="YES",out var reason) is{} constraint){
+                    checks.Add(constraint);
+                    if(reason is not null){this.Issue(CompatibilityObjectKind.Constraint,check.Name,null,"CHECK_TEXT",$"{table.Name} の制約は、{reason}");}
+                }
+                else{this.Issue(CompatibilityObjectKind.Constraint,check.Name,null,"CONSTRAINT",$"{table.Name} の制約を取り込みません。{reason} 元の条件: {MySqlDefinitionReader.Shown(check.Definition)}");}
             }
             return new(table.Name,columns,primary,checkConstraints:checks){SecondaryIndexes=secondary,AdditionalIndexes=additional.Count==0?null:[..additional]};
         }

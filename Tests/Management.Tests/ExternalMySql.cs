@@ -396,6 +396,49 @@ public sealed class ExternalMySqlDefinitions(ITestOutputHelper output){
                 +string.Concat(imported.Issues.Where(issue=>title.Contains(issue.Name,StringComparison.Ordinal)&&issue.Code=="MYSQL_ROUTINE"||issue.Code.StartsWith("SQLT",StringComparison.Ordinal)).Select(static issue=>$"\n  {issue.Name}: {issue.Difference}")));
         }
     });
+    // CHECK の条件と、入れてみる値。表 c1、c2 … を1つずつ作る。
+    private static readonly (string Column,string Check,string[] Values)[] checks=[
+        ("int","v>0",["1","0","-1","NULL"]),
+        ("int","v IN(1,2,NULL)",["1","3","NULL"]),
+        ("int","v NOT IN(1,2)",["1","3","NULL"]),
+        ("int","v NOT BETWEEN 1 AND 5",["0","1","5","6","NULL"]),
+        ("int","NOT(v>3)",["3","4","NULL"]),
+        ("int","v IS NOT NULL",["1","NULL"]),
+        ("decimal(9,2)","v>=0.05 AND v<1000",["0.05","0.04","999.99","1000","NULL"]),
+        ("date","v>='2024-02-29'",["'2024-02-28'","'2024-02-29'","NULL"]),
+        ("datetime(3)","v<'2024-03-01'",["'2024-02-29 23:59:59.999'","'2024-03-01'"]),
+        ("varchar(20)","v IN('new','done','')",["'new'","'NEW'","'done '","''","'other'","'済み'","NULL"]),
+        ("varchar(20) COLLATE utf8mb4_bin","v IN('new','done')",["'new'","'NEW'","'other'","'済み'","NULL"]),
+        ("varchar(20) COLLATE utf8mb4_0900_bin","v='new' OR v IS NULL",["'new'","'New'","'new '","'済み'","NULL"]),
+        ("varchar(20) COLLATE utf8mb4_bin","v IN('済み😀','未','it''s \\\\')",["'済み😀'","'済み?'","'未'","'it''s \\\\'","NULL"]),
+        ("varchar(20) COLLATE utf8mb4_bin","v<>''",["'a'","''","' '","'日本😀'","NULL"])
+    ];
+    private static readonly (string Column,string Check,string Reason)[] refusedChecks=[
+        ("varchar(20)","v<>''","日本語"),
+        ("varchar(20)","v IN('済み😀','未')","済み😀"),
+        ("varchar(20)","v LIKE 'a%'","日本語"),
+        ("varchar(20)","v REGEXP '^a'",""),
+        ("varchar(20)","CHAR_LENGTH(v)>2",""),
+        ("int","v%2=0","")
+    ];
+    [ExternalMySqlFact]public Task ImportedChecksGiveTheAnswersOfMySql()=>ManagementTransport.WithServerCertificate(async certificate=>{
+        await using var server=await Create([..checks.Select(static (item,index)=>$"CREATE TABLE c{index}(id int PRIMARY KEY,v {item.Column},CONSTRAINT check{index} CHECK({item.Check}))"),
+            ..refusedChecks.Select(static (item,index)=>$"CREATE TABLE r{index}(id int PRIMARY KEY,v {item.Column},CONSTRAINT refused{index} CHECK({item.Check}))")]);
+        await using var imported=await Published.CreateAsync(server,certificate);
+        var problems=new List<string>();
+        foreach(var (index,(column,check,values)) in checks.Index()){
+            foreach(var (id,value) in values.Index()){
+                var insert=$"(id,v) VALUES({id},{value})";
+                var (expected,actual)=(await Imported.RunAsync(server,$"INSERT INTO c{index}{insert}"),await imported.RunAsync($"INSERT INTO dbo.c{index}{insert.Replace(",'",",N'",StringComparison.Ordinal).Replace(@"\\",@"\",StringComparison.Ordinal)}"));
+                if(expected!=actual&&!(expected=="エラー 制約"&&actual.Contains("未対応",StringComparison.Ordinal))){problems.Add($"{column} CHECK({check}) に {value}\n  MySQL {expected}\n  C#    {actual}\n  {string.Join("\n  ",imported.Issues.Where(issue=>issue.Name=="check"+index).Select(static issue=>issue.Difference))}");}
+            }
+        }
+        foreach(var (index,(_,check,reason)) in refusedChecks.Index()){
+            var issue=imported.Issues.FirstOrDefault(issue=>issue.Name=="refused"+index&&issue.Code=="MYSQL_CONSTRAINT");
+            if(issue?.Difference.Contains(reason,StringComparison.Ordinal)!=true){problems.Add($"CHECK({check}) を断る理由が違います: {string.Join(" / ",imported.Issues.Where(issue=>issue.Name=="refused"+index).Select(static issue=>issue.Code+" "+issue.Difference))}");}
+        }
+        Assert.True(problems.Count==0,string.Join("\n",problems));
+    });
     // 行の順は決まっていない。
     private static string Sorted(string text)=>string.Join("\n",text.Split('\n').Take(1).Concat(text.Split('\n').Skip(1).Order(StringComparer.Ordinal)));
     private static string Difference(string expected,string actual){
@@ -575,7 +618,6 @@ public sealed class ExternalMySqlDefinitions(ITestOutputHelper output){
             var generated=CSharpDatabaseGenerator.GenerateManagedImport(catalog,new ViewImportOptions(IViewTranslator.For(catalog)){PreserveDuplicateRows=true});
             this.Issues=generated.Compatibility;
             this.Files=generated.Files;
-            if(Environment.GetEnvironmentVariable("SEAMLESS_DEBUG_SOURCE") is{} debug){File.WriteAllText(debug,string.Join("\n",catalog.Schemas[0].Views.Select(static view=>view.Definition).Concat(catalog.Schemas[0].Routines.Select(static routine=>routine.Definition)).Concat(this.Issues.Select(static issue=>$"{issue.Kind} {issue.Code} {issue.Name} {issue.Column}: {issue.Difference}")).Concat(generated.Files.Select(static file=>file.Content))));}
             using var build=new RuntimeCompiler().Compile(new("mysql-definitions",[..generated.Files.Select(static file=>new SourceFile(file.RelativePath,file.Content))],[]));
             Assert.True(build.AssemblyBytes.Length>0,string.Join("\n",build.Result.Diagnostics.Where(static item=>item.Severity=="Error").Select(item=>$"{item.Message} {item.Path} {generated.Files.FirstOrDefault(file=>file.RelativePath==item.Path)?.Content.Substring(item.Start,item.Length)}")));
             using var image=new MemoryStream(build.AssemblyBytes);
