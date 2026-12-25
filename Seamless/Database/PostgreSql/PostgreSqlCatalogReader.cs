@@ -21,6 +21,8 @@ internal static class PostgreSqlCatalogReader{
         // 行単位の権限で行が隠れるとき、黙って減らさずにエラーにさせる。
         "SET row_security=off",
         "SET TimeZone='UTC'",
+        // 既定値などの日時の定数を、年月日の順の書き方で返させる。
+        "SET DateStyle='ISO, YMD'",
         "BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY"
     ];
     private const string Readable="p.prokind IN('f','p') AND p.prolang IN(SELECT oid FROM pg_language WHERE lanname IN('sql','plpgsql'))";

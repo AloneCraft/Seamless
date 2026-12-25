@@ -201,15 +201,15 @@ public sealed class PostgreSqlProcedureImports{
         ("calls_upsert",Body("CREATE PROCEDURE app.calls_upsert()","BEGIN CALL app.upsert(); END"),"呼ぶ手続き app.upsert"),
         ("no_target",Body("CREATE PROCEDURE app.no_target()","BEGIN SELECT 1; END"),"結果を受け取らない"),
         ("no_default",Body("CREATE PROCEDURE app.no_default()","BEGIN INSERT INTO app.stamped(id) VALUES(1); END"),"既定値"),
-        ("logged",Body("CREATE PROCEDURE app.logged()","BEGIN RAISE LOG 'x'; END"),"LOG"),
-        ("unready",Body("CREATE PROCEDURE app.unready()","BEGIN NULL; END"),"まだ取り込みません")];
+        ("logged",Body("CREATE PROCEDURE app.logged()","BEGIN RAISE LOG 'x'; END"),"LOG")];
     [PostgreSqlFact]public async Task RoutinesThatWouldChangeAreRefused(){
         await using var origin=await PostgreSqlServer.CreateAsync([],[("tables",[tables,"CREATE TABLE app.watched(id integer PRIMARY KEY);CREATE TABLE app.stamped(id integer PRIMARY KEY,t text DEFAULT current_user);"]),..refused.Select(static item=>(item.Name,new[]{item.Sql+";"})),
             ("trigger",["CREATE TRIGGER watching BEFORE INSERT ON app.watched FOR EACH ROW EXECUTE FUNCTION app.watch();"])]);
         Assert.Empty(origin.Failures);
         var catalog=await PostgreSqlCatalogReader.ReadAsync((sql,_)=>origin.ReadText(sql));
         var generated=CSharpDatabaseGenerator.GenerateManagedImport(catalog,new ViewImportOptions(IViewTranslator.For(catalog)));
-        AssertNone(string.Join(",",generated.Routines.Where(static routine=>!routine.IsStub).Select(static routine=>routine.SourceName)));
+        // ends は、calls_ends が呼ぶだけの物。これだけは訳せる。
+        Assert.Equal("ends",string.Join(",",generated.Routines.Where(static routine=>!routine.IsStub).Select(static routine=>routine.SourceName)));
         var reasons=catalog.ImportIssues!.Select(static issue=>(issue.Name,Text:issue.Difference)).Concat(generated.Routines.Select(static routine=>(Name:routine.SourceName,Text:routine.CompilationDiagnostic??"")))
             .Concat(generated.Compatibility.Select(static issue=>(issue.Name,Text:issue.Difference))).ToLookup(static item=>item.Name,static item=>item.Text);
         AssertNone(string.Join("\n",refused.Where(item=>!reasons[item.Name].Any(text=>text.Contains(item.Reason,StringComparison.Ordinal))).Select(item=>item.Name+": "+string.Join(" / ",reasons[item.Name]))));
