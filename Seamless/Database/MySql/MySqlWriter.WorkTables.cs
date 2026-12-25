@@ -16,7 +16,7 @@ internal sealed partial class MySqlWriter{
     private string procedure="";
     // 表ごとに、1つの文で同時に読む数。
     private readonly Dictionary<string,int> reads=new(StringComparer.Ordinal);
-    // 書き換える文が読む、表とビューの写し。写しの名前ごとに、作る文を持つ。
+    // 書く文のために足す一時表。書き換える文が読む表とビューの写しと、先に求めた値。名前ごとに、作る文を持つ。
     private readonly Dictionary<string,string> mirrors=new(StringComparer.Ordinal);
     // 開いているカーソルの、番号と、読む値の型。
     private readonly Dictionary<string,(int Number,SqlTypeDescriptor[] Types)> cursors=new(StringComparer.Ordinal);
@@ -28,6 +28,7 @@ internal sealed partial class MySqlWriter{
         this.procedure=name;
         this.reads.Clear();
         this.mirrors.Clear();
+        this.staged=0;
         this.cursors.Clear();
     }
     // copy が2からの物は、同じ文でもう一度読むための写し。
@@ -106,20 +107,17 @@ internal sealed partial class MySqlWriter{
     }
     private void Refill(List<(string Copy,string Relation)> copies){foreach(var (copy,relation) in copies){this.Refill(copy,relation);}}
     // 関数は1行ごとに動き、もう書き換えた行を読む。SQL Server は、書き換える前の行を読む。
-    private void RefuseFunctionRead(string schema,string table){
-        if(schema.Length==0){return;}
+    private bool CallsReader(string schema,string table){
+        if(schema.Length==0){return false;}
         string[] relations=[this.Relation(schema,table),..this.Views()];
         var visited=new HashSet<(string,string)>();
-        foreach(var name in this.called){Check(name);}
+        return this.called.Any(Check);
 
-        void Check((string Schema,string Name) name){
-            if(!visited.Add(name)){return;}
+        bool Check((string Schema,string Name) name){
+            if(!visited.Add(name)){return false;}
             var writer=new MySqlWriter(this.source);
             var text=string.Concat(writer.Scalar(this.source.Function(name.Schema,name.Name)!));
-            if(relations.Any(relation=>Reads(relation,text))){
-                throw new NotSupportedException("書き込む表かビューを読む関数を、同じ文の中で呼ぶ手続きは、MySQL では書き換えた後の行を読んでしまうため書けません。 "+name.Schema+"."+name.Name);
-            }
-            foreach(var inner in writer.called){Check(inner);}
+            return relations.Any(relation=>Reads(relation,text))||writer.called.Any(Check);
         }
     }
     // SQL Server では1回の呼び出しの中だけの表。初めに全部作り、終わる所で消す。

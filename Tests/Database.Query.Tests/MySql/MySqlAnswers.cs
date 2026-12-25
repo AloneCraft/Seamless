@@ -10,10 +10,9 @@ namespace Database.Verification.Tests.MySql;
 [global::Seamless.FLinq.LinqIntercept(false)]
 public sealed class MySqlAnswers(ITestOutputHelper output,MySqlAnswers.Definitions definitions):IClassFixture<MySqlAnswers.Definitions>{
     // 同じ答えになる書き方が無いか、まだ書けないため、理由を出して断る定義。書けるようになったら、ここから外す。
-    private static readonly string[] refused=["CatchFailure","CursorCalls","CursorTryInside","ExplicitNumber","FindText","InsertDefaults","InsertTop","LikePrefixSplits","MergeBreaks","MergeGrouped",
-        "MergeLeftOver","MergeMovesKeys","MergeNarrowed","MergeNothing","MergeNulls","MergeRows","MergeSameTable","MergeSwap","MergeTable","MergeTemp","MergeTwice",
-        "NumberLost","NumberOrder","NumberWrong","OrdersOf","ReplaceText","ShiftKeys","TempNumbered","TempRules","TempUndoneByError","TempUndoneParts","TextToDateFails",
-        "UpdateFromAlone","VariableRowsFailed","VariableRowsKept","VariableRowsRules","WithRecursionNames"];
+    private static readonly string[] refused=["CatchFailure","CursorTryInside","ExplicitNumber","FindText","InsertDefaults","InsertTop","LikePrefixSplits",
+        "NumberLost","NumberOrder","NumberWrong","OrdersOf","ReplaceText","TempNumbered","TempRules","TempUndoneByError","TempUndoneParts","TextToDateFails",
+        "VariableRowsFailed","VariableRowsKept","VariableRowsRules","WithRecursionNames"];
     // 日時の7桁目を持つ行が答えに出る定義。MySQL の日時は6桁までなので、同じ答えにはできない。合格に数えない。
     private static readonly string[] sevenDigits=["AllDates","ExtremeDate"];
     // 呼ぶ側の設定。先頭は MySQL 8.4 の初期の設定。
