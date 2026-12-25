@@ -10,8 +10,8 @@ namespace Database.Verification.Tests.MySql;
 [global::Seamless.FLinq.LinqIntercept(false)]
 public sealed class MySqlAnswers(ITestOutputHelper output,MySqlAnswers.Definitions definitions):IClassFixture<MySqlAnswers.Definitions>{
     // 同じ答えになる書き方が無いため、理由を出して断る定義。書けるようになったら、ここから外す。
-    private static readonly string[] refused=["CatchFailure","CursorCalls","CursorTryInside","FindText","InsertSorted","LikePrefixSplits","OrdersOf","ReplaceText","ShiftKeys",
-        "TempRules","TextToDateFails","UpdateFromAlone","UpdateFromSelf","VariableRowsFailed","VariableRowsKept","VariableRowsRules","WithRecursionNames","WithUpdateTop"];
+    private static readonly string[] refused=["CatchFailure","CursorCalls","CursorTryInside","FindText","LikePrefixSplits","OrdersOf","ReplaceText","ShiftKeys",
+        "TempRules","TextToDateFails","UpdateFromAlone","VariableRowsFailed","VariableRowsKept","VariableRowsRules","WithRecursionNames"];
     // 日時の7桁目を持つ行が答えに出る定義。MySQL の日時は6桁までなので、同じ答えにはできない。合格に数えない。
     private static readonly string[] sevenDigits=["AllDates","ExtremeDate"];
     // 呼ぶ側の設定。先頭は MySQL 8.4 の初期の設定。

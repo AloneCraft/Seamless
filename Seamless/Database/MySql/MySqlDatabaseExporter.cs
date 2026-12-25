@@ -64,7 +64,7 @@ internal sealed class MySqlDatabaseExporter(Func<string,CancellationToken,Task<D
         target=target with{Schemas=[..target.Schemas.Select(schema=>new SchemaCatalog(schema.Name,[..schema.Tables.Where(table=>!excluded.Contains(schema.Name+"."+table.Name)).Select(table=>Filter(schema.Name,table))],schema.Views,schema.Routines))]};
         var errors=new List<string>();
         var objects=PublishedSqlObjects.ReadObjects(database,target,catalog.Views.Where(view=>!excludedViews.Contains(view.Schema+"."+view.Name)).Select(static view=>(view.Schema,view.Name)),
-            catalog.Routines.Select(static routine=>(routine.Schema,routine.Name)),token,excludedViews,errors,SqlVendor.MySql);
+            catalog.Routines.Select(static routine=>(routine.Schema,routine.Name)),token,excludedViews,errors,SqlVendor.MySql,types=>new MySqlWriter(types){Excluded=excludedViews});
         foreach(var message in errors){
             var separator=message.IndexOf(" — ",StringComparison.Ordinal);
             failures.Add(separator>0?new(message[..separator],message[(separator+3)..]):new(null,message));
