@@ -315,6 +315,8 @@ internal sealed partial class SqlServerWriter(bool allowTemporalRestore=false):S
             "System.DateTime"=>type is "datetime" or "smalldatetime" or "datetime2"
                 ||Regex.IsMatch(type,@"\Adatetime2\([0-7]\)\z",RegexOptions.CultureInvariant),
             "System.DateOnly"=>type=="date",
+            "System.TimeOnly"=>type=="time"||Regex.IsMatch(type,@"\Atime\([0-7]\)\z",RegexOptions.CultureInvariant),
+            "Seamless.Database.SqlServer.Types.Bit"=>type=="bit",
             "System.Int32"=>type=="int",
             "System.Int64"=>type=="bigint",
             "System.Int16"=>type=="smallint",
@@ -351,9 +353,21 @@ internal sealed partial class SqlServerWriter(bool allowTemporalRestore=false):S
             (false,true)=>" WITH EXECUTE AS OWNER",
             _=>""
         };
-        return $"CREATE FUNCTION {this.Relation(function.Schema,function.Name)} ({string.Join(",",function.Parameters.Select(this.ProcedureParameter))}) "
-            +$"RETURNS {function.ReturnSqlType}{execution} AS BEGIN {string.Concat(function.Statements.Select(this.ScalarStatement))}RETURN {this.Expression(function.Result)}; END;";
+        var head=$"CREATE FUNCTION {this.Relation(function.Schema,function.Name)} ({string.Join(",",function.Parameters.Select(this.ProcedureParameter))}) "
+            +$"RETURNS {function.ReturnSqlType}{execution} AS";
+        if(function.Statements.Any(static statement=>statement is NativeProcedureDeclare||HasFlow(statement))){
+            var text=new ProcedureText();
+            text.Add(head);
+            text.Add("BEGIN");
+            this.Block(text,function.Statements.Add(new NativeScalarReturn(function.Result)));
+            text.Add("END;");
+            return text.ToString();
+        }
+        return $"{head} BEGIN {string.Concat(function.Statements.Select(this.ScalarStatement))}RETURN {this.Expression(function.Result)}; END;";
     }
+    // 途中の RETURN か、くり返しを含む文。
+    private static bool HasFlow(NativeScalarStatement statement)=>statement is NativeProcedureWhile or NativeScalarReturn
+        ||statement is NativeScalarIf branch&&branch.WhenTrue.Concat(branch.WhenFalse).Any(HasFlow);
     internal string TableFunction(NativeQueryDefinition definition,NativeTableFunction function){
         if(function.Columns.IsEmpty||function.Columns.Any(static column=>!CompatibleType(column.ClrType,column.SqlType))){
             throw new NotSupportedException("テーブル値関数の戻り表の列型を復元できません。");

@@ -360,7 +360,7 @@ internal sealed record PublishedSqlObjects(NativeSourceFile[] Files,string[] Def
                 if(emitted.Contains(key)||excludedViews?.Contains(key.Schema+"."+key.Name)==true){return;}
                 if(!visiting.Add(key)){throw new InvalidDataException($"{key.Schema}.{key.Name} — スカラー関数の依存関係が循環しています。");}
                 try{
-                    var expressions=function.Statements.SelectMany(StatementExpressions).Append(function.Result).ToArray();
+                    var expressions=function.Statements.Concat(function.Plpgsql?.Statements??[]).SelectMany(StatementExpressions).Append(function.Result).ToArray();
                     RequireTables(expressions.SelectMany(TableDependencies));
                     foreach(var dependency in expressions.SelectMany(ScalarDependencies).Distinct()){
                         if(!functions.TryGetValue(dependency,out var requiredFunction)){
@@ -369,7 +369,9 @@ internal sealed record PublishedSqlObjects(NativeSourceFile[] Files,string[] Def
                         AddScalar(requiredFunction);
                         if(!emitted.Contains(dependency)){throw new NotSupportedException($"参照先のスカラー関数 {dependency.Schema}.{dependency.Name} を復元できません。");}
                     }
-                    var definition=Definition(function.Schema,function.Name,create(types).Scalar(function),function.ExecuteAsOwner);
+                    var sql=create(types);
+                    sql.RequireForm(function.Plpgsql);
+                    var definition=Definition(function.Schema,function.Name,sql.Scalar(function),function.ExecuteAsOwner);
                     objects.Add((definition,CompatibilityObjectKind.ScalarFunction));
                     emitted.Add(key);
                     requiredRoutines.Remove(key);
@@ -382,7 +384,7 @@ internal sealed record PublishedSqlObjects(NativeSourceFile[] Files,string[] Def
             foreach(var query in analysis.Database.Queries){
                 cancellationToken.ThrowIfCancellationRequested();
                 if(excludedViews?.Contains(query.Schema+"."+query.Name)==true){continue;}
-                if(!query.IsView&&!query.IsProcedure&&!query.IsInlineTableFunction&&query.TableFunction is null){
+                if(!query.IsView&&!query.IsProcedure&&!query.IsInlineTableFunction&&query.TableFunction is null&&query.Plpgsql is null){
                     errors.Add($"{query.Schema}.{query.Name} — C# メソッドの SQL オブジェクト種別と署名を復元できません。");
                     continue;
                 }
@@ -393,8 +395,8 @@ internal sealed record PublishedSqlObjects(NativeSourceFile[] Files,string[] Def
                         RequireTables(statements.OfType<NativeTableFunctionInsert>().SelectMany(static insert=>ReferencedTables(insert.Query)));
                         RequireTables(statements.OfType<NativeScalarIf>().SelectMany(static branch=>TableDependencies(branch.Condition)));
                     }
-                    if(!query.ProcedureStatements.IsDefault){
-                        var statements=query.ProcedureStatements.SelectMany(ProcedureStatements).ToArray();
+                    if(!query.ProcedureStatements.IsDefault||query.Plpgsql is not null){
+                        var statements=(query.ProcedureStatements.IsDefault?[]:query.ProcedureStatements).Concat(query.Plpgsql?.Statements??[]).SelectMany(ProcedureStatements).ToArray();
                         foreach(var parameter in query.Parameters){
                             if(parameter.TableType is{} type){RequireTableType(type,null);}
                         }
@@ -520,8 +522,10 @@ internal sealed record PublishedSqlObjects(NativeSourceFile[] Files,string[] Def
                             ..(temporal.RelatedCursors??[]).SelectMany(static cursor=>new[]{(cursor.Schema,cursor.CurrentTable),(cursor.Schema,cursor.HistoryTable)})]);
                     }
                     var kind=query.IsView?CompatibilityObjectKind.View
-                        :query.IsInlineTableFunction||query.TableFunction is not null?CompatibilityObjectKind.TableFunction:CompatibilityObjectKind.StoredProcedure;
-                    objects.Add((Definition(query.Schema,query.Name,create(types).Object(query,analysis.Database.Queries),query.ExecuteAsOwner),kind));
+                        :query.IsInlineTableFunction||query.TableFunction is not null||query is{IsProcedure:false,Plpgsql:not null}?CompatibilityObjectKind.TableFunction:CompatibilityObjectKind.StoredProcedure;
+                    var sql=create(types);
+                    sql.RequireForm(query.Plpgsql);
+                    objects.Add((Definition(query.Schema,query.Name,sql.Object(query,analysis.Database.Queries),query.ExecuteAsOwner),kind));
                     if(query.IsView){required.Remove((query.Schema,query.Name));}
                     else{requiredRoutines.Remove((query.Schema,query.Name));}
                 }catch(NotSupportedException error){
@@ -625,7 +629,7 @@ internal sealed record PublishedSqlObjects(NativeSourceFile[] Files,string[] Def
         NativeScalarSet assignment=>[assignment.Value],
         NativeScalarIf conditional=>conditional.WhenTrue.Concat(conditional.WhenFalse).SelectMany(StatementExpressions).Prepend(conditional.Condition),
         NativeScalarSelectAssignment select=>[new NativeScalarQuery(select.Query)],
-        _=>[]
+        _=>statement.OwnExpressions().Concat(statement.InnerStatements().SelectMany(StatementExpressions))
     };
 
     private static IEnumerable<(string Schema,string Name)> ScalarDependencies(NativeExpression expression){
@@ -672,7 +676,7 @@ internal sealed record PublishedSqlObjects(NativeSourceFile[] Files,string[] Def
             NativeProcedureWhile loop=>loop.Body,
             NativeProcedureCatch guarded=>guarded.Body.Concat(guarded.Handler),
             NativeProcedureTry guarded=>guarded.Body.Select(static line=>line.Statement).Concat(guarded.Catch),
-            _=>Enumerable.Empty<NativeScalarStatement>()
+            _=>statement.InnerStatements()
         };
         foreach(var child in children.SelectMany(ProcedureStatements)){yield return child;}
     }
@@ -695,7 +699,7 @@ internal sealed record PublishedSqlObjects(NativeSourceFile[] Files,string[] Def
         NativeProcedureInsertRows insert=>insert.Values.SelectMany(static row=>row.Values).Concat(insert.Rows is{} rows?RowExpressions(rows):[]),
         NativeProcedureUpdate update=>update.Values.Concat(update.Predicate is{} filter?[filter]:[]).Concat(update.Reads.Select(static read=>read.Value)).Concat(update.Output is{} output?OwnExpressions(output):[]),
         NativeProcedureDelete{Predicate:{} filter}=>[filter],
-        _=>[]
+        _=>statement.OwnExpressions()
     };
     private static IEnumerable<NativeExpression> RowExpressions(NativeProcedureRows rows)=>rows.Items.Prepend(new NativeScalarQuery(rows.Source));
 

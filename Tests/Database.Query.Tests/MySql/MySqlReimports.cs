@@ -74,7 +74,7 @@ public sealed class MySqlReimports(ITestOutputHelper output){
         output.WriteLine($"同じ {same}|1回目の書き出しと同じ {known}|違う {different.Count}|もう一度書き出した定義 {written.Length}/{definitions.Written.Count}");
         foreach(var item in different){output.WriteLine("違う|"+item);}
         Assert.Equal(onlyRead,definitions.Written.Select(static item=>item.Name).Except(written,ignoresCase).Order(ignoresCase));
-        Assert.All(onlyRead,name=>Assert.Contains(again.Problems,problem=>problem.Contains(name+" — Unsupported call: System.Linq.Enumerable.Count",StringComparison.OrdinalIgnoreCase)));
+        Assert.All(onlyRead,name=>Assert.Contains(again.Problems,problem=>problem.Contains(name+" — この関数の呼び出しは、SQL へ直せません。 System.Linq.Enumerable.Count",StringComparison.OrdinalIgnoreCase)));
         Assert.Empty(different);
     }
     /// <summary>書き出した手続きか補助の関数を1か所でも書き換えたら、元と同じ意味に読まないで、理由を出して断ること。</summary>

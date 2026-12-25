@@ -24,7 +24,12 @@ if(!(Test-Path -LiteralPath $locator)){
     return
 }
 # Windows PowerShell 5.1 の ConvertFrom-Json は配列を1個の値として渡すので、変数に受けてから1件ずつに分ける。
-$found=& $locator -products '*' -version '[18.0,19.0)' -requires Microsoft.VisualStudio.Component.CoreEditor -format json | Out-String | ConvertFrom-Json
+# 説明の日本語がコンソールの文字コードで化けると JSON として読めないので、両方を UTF-8 にそろえる。
+$consoleEncoding=[Console]::OutputEncoding
+try{
+    [Console]::OutputEncoding=[Text.UTF8Encoding]::new($false)
+    $found=& $locator -products '*' -version '[18.0,19.0)' -requires Microsoft.VisualStudio.Component.CoreEditor -format json -utf8 | Out-String | ConvertFrom-Json
+}finally{[Console]::OutputEncoding=$consoleEncoding}
 $instances=@($found)
 foreach($instance in $instances){
     if(!$instance.installationPath){continue}

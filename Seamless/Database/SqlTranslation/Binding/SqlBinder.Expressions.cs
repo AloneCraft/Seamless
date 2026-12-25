@@ -126,6 +126,11 @@ internal sealed partial class SqlBinder{
             type=SqlTypeRules.DateTime2;
             return (SqlTypeRules.IsTemporal(left.Type)?left:this.Convert(left,type,at),SqlTypeRules.IsTemporal(right.Type)?right:this.Convert(right,type,at));
         }
+        if(type.Name=="time"){
+            // 時刻も、桁をそろえずに比べる。
+            type=type with{Scale=7};
+            return (left.Type.Name=="time"?left:this.Convert(left,type,at),right.Type.Name=="time"?right:this.Convert(right,type,at));
+        }
         return (this.Convert(left,type,at),this.Convert(right,type,at));
 
         static bool IsExact(SqlTypeDescriptor type)=>SqlTypeRules.IsExactNumeric(type)||type.Name=="bit";

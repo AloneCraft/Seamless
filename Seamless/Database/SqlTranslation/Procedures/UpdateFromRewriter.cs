@@ -3,7 +3,7 @@ using Seamless.Database.Rdbms;
 namespace Seamless.Database.SqlTranslation;
 
 /// <summary>
-/// FROM の付いた UPDATE と、WITH の名前を直す UPDATE を、直す表だけの UPDATE に書き直す。
+/// FROM の付いた UPDATE・DELETE と、WITH の名前を直す UPDATE・DELETE を、直す表だけの文に書き直す。
 /// 相手の行は、条件では EXISTS、値では1つの値を返す副問い合わせで読む。
 /// 1つの行に相手の行が2つ以上あるときは、値が全部同じなら通り、違えば副問い合わせのエラー(512)で止まる。
 /// SQL Server は、どの行の値を使うかを約束していないので、黙ってどれかを選ぶことはしない。
@@ -18,7 +18,12 @@ internal sealed class UpdateFromRewriter(TranslationCatalog catalog,SourceDataba
     internal sealed record Result(NamedTableReference Target,IReadOnlyList<(ColumnReferenceExpression Column,ScalarExpression Value,ScalarExpression Original)> Values,WhereClause? Where);
     private sealed record Condition(BooleanExpression Test,HashSet<TableReference>? Decides);
 
-    internal Result Rewrite(UpdateSpecification update){
+    // 訳している文の名前。
+    private string verb="UPDATE";
+
+    /// <summary>DELETE は、値の無い UPDATE と同じに書き直す。相手の行が1つでもあれば、1回だけ消す。</summary>
+    internal Result Rewrite(UpdateDeleteSpecificationBase update){
+        this.verb=update is DeleteSpecification?"DELETE":"UPDATE";
         if(update.Target is not NamedTableReference{SchemaObject:{} name} written){throw Unsupported(update.Target,"この書き込み先は、まだ変換できません。");}
         var tables=update.FromClause?.TableReferences.ToList()??[];
         var target=Find(written,name,tables);
@@ -32,7 +37,7 @@ internal sealed class UpdateFromRewriter(TranslationCatalog catalog,SourceDataba
         var inFrom=tables.Any(table=>Contains(table,target));
         List<Condition> conditions=[..Split(update.WhereClause?.SearchCondition).Select(static test=>new Condition(test,null))];
         var alias=Name(target);
-        var originals=update.SetClauses.Select(clause=>clause is AssignmentSetClause{Column:{} column,Variable:null,NewValue:not DefaultLiteral} assignment
+        var originals=((update as UpdateSpecification)?.SetClauses??[]).Select(clause=>clause is AssignmentSetClause{Column:{} column,Variable:null,NewValue:not DefaultLiteral} assignment
             ?(Column:column,Value:ProcedureTranslator.Compound(Qualified(alias,column.MultiPartIdentifier.Identifiers[^1].Value),assignment.AssignmentKind,assignment.NewValue,clause))
             :throw Unsupported(clause,"FROM や WITH を使う UPDATE の中の、変数への代入と DEFAULT は、まだ変換できません。")).ToArray();
 
@@ -62,7 +67,7 @@ internal sealed class UpdateFromRewriter(TranslationCatalog catalog,SourceDataba
         }
         var separate=outer==alias;
         if(!separate){
-            var key=this.SingleKey(relation)??throw Unsupported(update,$"表 {relation.Schema}.{relation.Name} の主キー（整数1列）を確かめられないため、この形の UPDATE は変換できません。");
+            var key=this.SingleKey(relation)??throw Unsupported(update,$"表 {relation.Schema}.{relation.Name} の主キー（整数1列）を確かめられないため、この形の {this.verb} は変換できません。");
             conditions.Add(new(new BooleanComparisonExpression{
                 FirstExpression=Qualified(alias,definition is null?key:Key),ComparisonType=BooleanComparisonType.Equals,SecondExpression=Qualified(Outer,key)
             },null));
@@ -128,7 +133,7 @@ internal sealed class UpdateFromRewriter(TranslationCatalog catalog,SourceDataba
     // ---- WITH の名前 ----
     // 直す行が分かるように、中の問い合わせへ、元の表の主キーを足す。
     private QueryDerivedTable Keyed(NamedTableReference target,CommonTableExpression definition,CatalogRelation relation){
-        var key=this.SingleKey(relation)??throw Unsupported(target,$"表 {relation.Schema}.{relation.Name} の主キー（整数1列）を確かめられないため、WITH の名前を直す UPDATE は変換できません。");
+        var key=this.SingleKey(relation)??throw Unsupported(target,$"表 {relation.Schema}.{relation.Name} の主キー（整数1列）を確かめられないため、WITH の名前を使う {this.verb} は変換できません。");
         var source=(QuerySpecification)definition.QueryExpression;
         var query=new QuerySpecification{
             TopRowFilter=source.TopRowFilter,WhereClause=source.WhereClause,OrderByClause=source.OrderByClause,WindowClause=source.WindowClause
@@ -145,12 +150,12 @@ internal sealed class UpdateFromRewriter(TranslationCatalog catalog,SourceDataba
     private NamedTableReference Single(CommonTableExpression definition){
         if(definition.QueryExpression is not QuerySpecification{UniqueRowFilter:not UniqueRowFilter.Distinct,GroupByClause:null,HavingClause:null,OffsetClause:null,ForClause:null,
             FromClause.TableReferences:[NamedTableReference table]}){
-            throw Unsupported(definition,"WITH の名前を直す UPDATE は、中の問い合わせが1つの表を読むだけのときに変換できます。");
+            throw Unsupported(definition,$"WITH の名前を使う {this.verb} は、中の問い合わせが1つの表を読むだけのときに変換できます。");
         }
         var used=new Tables();
         definition.QueryExpression.Accept(used);
         if(used.Found.Any(item=>named(item.SchemaObject) is{} query&&!(ReferenceEquals(item,table)&&ReferenceEquals(query,definition)))){
-            throw Unsupported(definition,"WITH の名前を直す UPDATE で、中の問い合わせがほかの WITH の名前を読む形は、まだ変換できません。");
+            throw Unsupported(definition,$"WITH の名前を使う {this.verb} で、中の問い合わせがほかの WITH の名前を読む形は、まだ変換できません。");
         }
         return table;
     }

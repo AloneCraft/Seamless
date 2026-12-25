@@ -8,7 +8,7 @@
     <BuildType Solution="Production|*" Project="Release" />
     <Build Solution="Production|*" Project="false" />
   </Project>
-  <Project Path="SeamlessDbApp.Server/SeamlessDbApp.Server.csproj" />
+  <Project Path="SeamlessDbApp.Server/SeamlessDbApp.Server.csproj" DefaultStartup="true" />
   <Project Path="SeamlessDbApp.Client/SeamlessDbApp.Client.csproj">
     <BuildType Solution="Production|*" Project="Release" />
     <Build Solution="Production|*" Project="false" />

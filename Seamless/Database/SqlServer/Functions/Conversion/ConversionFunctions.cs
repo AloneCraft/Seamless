@@ -145,12 +145,12 @@ public static partial class ConversionFunctions{
             "dmy"=>new[]{"d/M/yyyy","d-M-yyyy","d.M.yyyy","d/M/yy","d/M/yyyy H:mm","d/M/yyyy H:mm:ss","d/M/yyyy H:mm:ss.FFF"},
             "ymd"=>["yyyy/M/d","yyyy-M-d","yyyy.M.d","yyyy/M/d H:mm:ss"],
             _=>["yyyy-M-d","yyyy/M/d","yyyy.M.d","yyyy-M-d H:mm","yyyy/M/d H:mm","yyyy-M-d H:mm:ss","yyyy/M/d H:mm:ss","yyyy-M-d H:mm:ss.FFF","yyyy/M/d H:mm:ss.FFF",
-                "M/d/yyyy","M-d-yyyy","M.d.yyyy","M/d/yy","M/d/yyyy H:mm","M/d/yyyy H:mm:ss","M/d/yyyy H:mm:ss.FFF","M/d/yyyy h:mm tt","M/d/yyyy h:mm:ss tt"]
+                "M/d/yyyy","M-d-yyyy","M.d.yyyy","M/d/yy","M-d-yy","M.d.yy","M/d/yyyy H:mm","M/d/yyyy H:mm:ss","M/d/yyyy H:mm:ss.FFF","M/d/yyyy h:mm tt","M/d/yyyy h:mm:ss tt"]
         };
         if(DateTime.TryParseExact(trimmed,order,CultureInfo.InvariantCulture,DateTimeStyles.AllowWhiteSpaces,out var numeric)){
             return numeric;
         }
-        if(DateTime.TryParseExact(trimmed,["MMM d yyyy","MMM d yyyy h:mmtt","MMM d yyyy h:mm:ss:ffftt","d MMM yyyy","d MMM yyyy HH:mm:ss","MMMM d, yyyy","MMM d, yyyy","MMMM d yyyy"],CultureInfo.GetCultureInfo("en-US"),DateTimeStyles.AllowWhiteSpaces,out var named)){
+        if(DateTime.TryParseExact(trimmed,["MMM d yyyy","MMM d yyyy h:mmtt","MMM d yyyy h:mm:ss:ffftt","d MMM yyyy","d MMM yyyy HH:mm:ss","MMMM d, yyyy","MMM d, yyyy","MMMM d yyyy","yyyy MMM d","yyyy MMMM d","MMM yyyy","MMMM yyyy"],CultureInfo.GetCultureInfo("en-US"),DateTimeStyles.AllowWhiteSpaces,out var named)){
             return named;
         }
         // 時刻だけなら、日付は 1900-01-01 になる。
@@ -168,8 +168,77 @@ public static partial class ConversionFunctions{
     [GeneratedRegex("[0-9]:[0-9]{2}\\.[0-9]{4}",RegexOptions.CultureInvariant)]
     private static partial Regex LongFraction{get;}
     // 数字と区切り、または英語の月名だけでできた日時。
-    [GeneratedRegex("\\A(?:[0-9]{6}|[0-9]{8}|[0-9]{1,4}([-/.])[0-9]{1,2}\\1[0-9]{1,4}|(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]* [0-9]{1,2},? [0-9]{4})?(?:(?:\\A|[ T])[0-9]{1,2}(?::[0-9]{2}){1,2}(?:\\.[0-9]{1,3})?(?: ?[AP]M)?)?\\z",RegexOptions.CultureInvariant|RegexOptions.IgnoreCase)]
+    [GeneratedRegex("\\A(?:[0-9]{6}|[0-9]{8}|[0-9]{1,4}([-/.])[0-9]{1,2}\\1[0-9]{1,4}|(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]* [0-9]{1,2},? [0-9]{4}|[0-9]{4} (?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]* [0-9]{1,2})?(?:(?:\\A|[ T])[0-9]{1,2}(?::[0-9]{2}){1,2}(?:\\.[0-9]{1,3})?(?: ?[AP]M)?)?\\z",RegexOptions.CultureInvariant|RegexOptions.IgnoreCase)]
     private static partial Regex DateShape{get;}
+    /// <summary>
+    /// CONVERT(time(scale), 文字列)。時刻だけの文字と、日付の後ろに時刻を書いた文字を読む。日付だけなら 00:00:00、時差は捨てる。読めなければ 241。
+    /// 日付の読み方は <see cref="StringToDateTime"/> と同じ。書式の番号には対応しない。
+    /// </summary>
+    public static TimeOnly? StringToTime(string? text,byte scale){
+        if(text is null){
+            return null;
+        }
+        var trimmed=text.Trim(' ','\t');
+        if(trimmed.Length==0){
+            return TimeOnly.MinValue;
+        }
+        var match=TimeText.Match(trimmed);
+        // 時差は、2024-02-29+09:00 のように日付だけの文字にも付けられる。
+        var date=match.Success?match.Groups["date"].Value:DateWithOffset.Replace(trimmed,"${date}");
+        var hour=Part("hour");
+        var minute=Part("minute");
+        var second=Part("second");
+        if(hour>23||minute>59||second>59||Part("offsetHour") is var ahead&&(ahead>14||Part("offsetMinute")>(ahead==14?0:59))){
+            throw Unreadable();
+        }
+        if(match.Groups["half"].ValueSpan is{Length:>0} half){
+            if(half[0] is 'A' or 'a'){
+                // 12AM は0時。13AM は読めない。
+                if(hour>12){throw Unreadable();}
+                hour%=12;
+            }else{
+                // 13PM は13時。0PM は読めない。
+                if(hour==0){throw Unreadable();}
+                if(hour<12){hour+=12;}
+            }
+        }
+        if(date.Length>0){
+            // 時刻を2つ書いた文字は読めない。
+            date=date.Replace('\t',' ');
+            if(date.AsSpan().ContainsAnyExceptInRange(' ','~')||date.Contains(':')||HalfDay.IsMatch(date)){
+                throw Unreadable();
+            }
+            _=StringToDateTime(SqlSession.Default,date);
+        }
+        // 小数は9桁まで読み、1回だけ四捨五入する。
+        var nanoseconds=(hour*3600L+minute*60+second)*1_000_000_000+Part("millisecond")*1_000_000L;
+        if(match.Groups["fraction"].Value is{Length:>0} fraction){
+            nanoseconds+=long.Parse(fraction.PadRight(9,'0'),NumberStyles.None,CultureInfo.InvariantCulture);
+        }
+        return new TimeOnly(SqlTemporal.RoundInDay(nanoseconds,SqlTemporal.Quantum(scale)*100,TimeSpan.TicksPerDay*100)/100);
+
+        int Part(string name)=>match.Groups[name] is{Length:>0} part?int.Parse(part.ValueSpan,NumberStyles.None,CultureInfo.InvariantCulture):0;
+        static SqlFunctionException Unreadable()=>new("Conversion failed when converting date and/or time from character string.",241);
+    }
+    // 時刻で終わる文字。前に日付があれば date に入る。T でつなぐ形だけは、桁も区切りも決まっている。
+    [GeneratedRegex("""
+        \A(?:
+          (?<date>[0-9]{4}-[0-9]{2}-[0-9]{2})[ \t]*T(?<hour>[0-9]{2}):(?<minute>[0-9]{2}):(?<second>[0-9]{2})(?:\.(?<fraction>[0-9]{1,9}))?(?:Z|[+\-](?<offsetHour>[0-9]{2}):(?<offsetMinute>[0-9]{2}))?
+        |
+          (?:(?<date>[^:]*[^ \t:])[ \t]+)?(?<hour>[0-9]{1,2})[ \t]*
+          (?:
+            :[ \t]*(?<minute>[0-9]{1,2})(?:[ \t]*:[ \t]*(?<second>[0-9]{1,2})(?:[ \t]*\.[ \t]*(?<fraction>[0-9]{1,9})|[ \t]*:[ \t]*(?<millisecond>[0-9]{1,3}))?)?(?:[ \t]*(?<half>(?i:[AP]M)))?
+          |
+            (?<half>(?i:[AP]M))
+          )
+          (?:(?<![Mm])Z|[ \t]+Z|[ \t]*[+\-][ \t]*(?<offsetHour>[0-9]{1,2})[ \t]*:[ \t]*(?<offsetMinute>[0-9]{1,2}))?
+        )\z
+        """,RegexOptions.CultureInvariant|RegexOptions.IgnorePatternWhitespace|RegexOptions.Singleline)]
+    private static partial Regex TimeText{get;}
+    [GeneratedRegex("\\A(?<date>[0-9]{4}-[0-9]{2}-[0-9]{2})(?:Z|[+-](?:0[0-9]|1[0-3]):[0-5][0-9]|[+-]14:00)\\z",RegexOptions.CultureInvariant)]
+    private static partial Regex DateWithOffset{get;}
+    [GeneratedRegex("[0-9][ \\t]*[AP]M",RegexOptions.CultureInvariant|RegexOptions.IgnoreCase)]
+    private static partial Regex HalfDay{get;}
     // ---- 数値 → 文字列 ----
     /// <summary>整数を文字列へ。</summary>
     public static string? IntegerToString(long? value)=>value?.ToString(CultureInfo.InvariantCulture);
