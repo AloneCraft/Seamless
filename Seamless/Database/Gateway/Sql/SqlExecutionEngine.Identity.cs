@@ -25,6 +25,12 @@ public sealed partial class SqlExecutionEngine{
         }
         return null;
     }
+    // 番号の列が無い表へ INSERT すると、入れた行が 0 件でも、最後の番号は NULL になる。番号の列がある表へ 0 件入れたときは変わらない。
+    private static void ForgetNumbersWithoutIdentity(TableMetadata? table,SessionContext session){
+        if(table is null||table.Columns.Any(static column=>column.IsIdentity)){return;}
+        session.LastIdentity=null;
+        session.CurrentIdentityScope.Value=null;
+    }
     /// <summary>[名前] 書かれたスキーマ、無ければ方言の探す順で、最初に見つかった表。</summary>
     private TableMetadata? FindTable(IDatabaseAdapter adapter,SchemaObjectName name){
         foreach(var schema in name.SchemaIdentifier is{} written?[written.Value]:this.registry.SchemaResolution.LookupSchemas()){

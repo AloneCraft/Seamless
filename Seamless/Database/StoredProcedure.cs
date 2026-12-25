@@ -186,6 +186,22 @@ public interface IProcedureExecution:IProcedureOutput{
     void SuppressRowCountNotification();
     /// <summary>行数とエラー番号を、直前の文の結果として記録する。</summary>
     void Complete(int rowCount);
+    /// <summary>行数を直前の文の結果として記録し、抑えていなければ行数の通知も出す。作業表へ書いた文の後に呼ぶ。</summary>
+    void CompleteWrite(int rowCount);
+    /// <summary>作業表が付けた番号を、最後に採番した値として記録する。番号の列が無い作業表へ入れたときは null を記録する。</summary>
+    void RecordIdentity(decimal? value);
+    /// <summary>番号の列へ、値を自分で書けるようにするか。手続きが終わると、始まる前の状態に戻る。</summary>
+    void AllowExplicitIdentity(string schema,string table,bool allow);
+    /// <summary>
+    /// 表とは別に作った順序の、次の番号。順序の型(byte、short、int、long、decimal)で返す。
+    /// 取引を取り消しても戻らない。直前の文の行数と、最後に採番した値は変えない。
+    /// </summary>
+    object NextValue(string schema,string sequence);
+    /// <summary>
+    /// 取引が取り消されたら <paramref name="restore"/> を行うように預ける。書き換える前に、いまの状態へ戻す処理を渡す。
+    /// 途中の場所まで取り消すときは、その後に預けた分だけを行う。同じ <paramref name="owner"/> が続けて預けた分は、最も古いものだけを使う。取引の外では何もしない。
+    /// </summary>
+    void RestoreOnRollback(object owner,Action restore);
     /// <summary>行を順に読み、1行ごとに変数へ代入する。行が無ければ変数は変わらない。読んだ行の数を返す。</summary>
     int Assign<TRow>([global::Seamless.Linq.UnorderedEnumerable]IEnumerable<TRow> rows,Action<TRow> assign);
     /// <summary>並べ替えや行数の指定がある結果から、1行ごとに変数へ代入する。</summary>
@@ -225,6 +241,8 @@ public interface IProcedureExecution:IProcedureOutput{
         params (string Property,Func<TRow,object?> Value)[] values);
     /// <summary>条件に一致する行を1つの文で削除する。</summary>
     int DeleteWhere<TRow>(string schema,string table,Func<TRow,bool> predicate);
+    /// <summary>相手の行と照合しながら、追加・更新・削除を1つの文で行う。</summary>
+    MergeTarget<TRow> Merge<TRow>(string schema,string table);
     /// <summary>別の手続きを呼び、戻り値を返す。引数の名前を null にすると、並び順で渡す。</summary>
     int Execute(string schema,string procedure,params (string? Name,object? Value)[] arguments);
     /// <summary>直前の <see cref="Execute"/> で、指定した位置の引数に返された値。</summary>

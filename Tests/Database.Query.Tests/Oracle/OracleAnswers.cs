@@ -34,9 +34,13 @@ public sealed class OracleAnswers(ITestOutputHelper output,OracleAnswers.Databas
         // まだ作っていない手続きの形。1行ずつの繰り返し、手続きの中だけの表、再帰。
         ["CursorCalls"]="ProcedureCursorOpen",["CursorConverted"]="ProcedureCursorOpen",["CursorHiddenOrder"]="ProcedureCursorOpen",["CursorNested"]="ProcedureCursorOpen",["CursorShortText"]="ProcedureCursorOpen",["CursorStaticRows"]="ProcedureCursorOpen",["CursorSubquery"]="ProcedureCursorOpen",["CursorTryInside"]="ProcedureCursorOpen",["CursorWritesOther"]="ProcedureCursorOpen",
         ["InsertSets"]="ProcedureWorkTable",["TempInBranch"]="ProcedureWorkTable",["TempInto"]="ProcedureWorkTable",["TempRows"]="ProcedureWorkTable",["TempRules"]="ProcedureWorkTable",["TempTwo"]="ProcedureWorkTable",["VariableRowsCursor"]="ProcedureWorkTable",["VariableRowsFailed"]="ProcedureWorkTable",["VariableRowsInLoop"]="ProcedureWorkTable",["VariableRowsJoined"]="ProcedureWorkTable",["VariableRowsKept"]="ProcedureWorkTable",["VariableRowsRules"]="ProcedureWorkTable",["VariableRowsSame"]="ProcedureWorkTable",
+        ["TempCounted"]="ProcedureWorkTable",["TempUndone"]="ProcedureWorkTable",["TempUndoneByError"]="ProcedureWorkTable",["TempUndoneParts"]="ProcedureWorkTable",["MergeTemp"]="ProcedureWorkTable",
+        // 番号の付く一時表と、MERGE。
+        ["ExplicitNumber"]="ProcedureNumberedWorkTable",["InsertDefaults"]="ProcedureNumberedWorkTable",["InsertTop"]="ProcedureNumberedWorkTable",["NumberLost"]="ProcedureNumberedWorkTable",["NumberOrder"]="ProcedureNumberedWorkTable",["NumberWrong"]="ProcedureNumberedWorkTable",["TempNumbered"]="ProcedureNumberedWorkTable",
+        ["MergeBreaks"]="ProcedureMerge",["MergeGrouped"]="ProcedureMerge",["MergeLeftOver"]="ProcedureMerge",["MergeMovesKeys"]="ProcedureMerge",["MergeNarrowed"]="ProcedureMerge",["MergeNothing"]="ProcedureMerge",["MergeNulls"]="ProcedureMerge",["MergeRows"]="ProcedureMerge",["MergeSameTable"]="ProcedureMerge",["MergeSwap"]="ProcedureMerge",["MergeTable"]="ProcedureMerge",["MergeTwice"]="ProcedureMerge",
         ["WithFamily"]="ProcedureWith",["WithRecursion"]="ProcedureWith",["WithRecursionNames"]="ProcedureWith",
-        // 製品に依らない読み取りの側で断る形。ItemTotal は、元の手続きが、まだ C# に変換できない。
-        ["dbo.SafeQuotient"]="末尾の戻り値",["dbo.SumTo"]="末尾の戻り値",["dbo.ItemTotal"]="The call cannot be translated"
+        // 製品に依らない読み取りの側で断る形。
+        ["dbo.SafeQuotient"]="末尾の戻り値",["dbo.SumTo"]="末尾の戻り値"
     };
     [Theory,InlineData(false,"PartOfText","UnionAllLongest","UnionLengths"),InlineData(true,"ExtremeText"),Trait("Category","Unit")]
     public void OnlyKnownDefinitionsAreRefused(bool empties,params string[] ambiguous){

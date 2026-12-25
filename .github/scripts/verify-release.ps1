@@ -46,7 +46,7 @@ foreach ($id in $packages) {
             if ($names -notcontains $required) { $errors.Add("missing SDK entry: $required") }
         }
         $managed = @($names | Where-Object { $_ -match '^lib/net10\.0/[^/]+\.dll$' })
-        if ($managed.Count -ne 9) { $errors.Add('Seamless SDK must contain exactly 9 root runtime DLLs') }
+        if ($managed.Count -ne 11) { $errors.Add('Seamless SDK must contain exactly 11 root runtime DLLs') }
         $native = @($names | Where-Object { $_ -like 'runtimes/*/native/*native_device*' })
         if ($native.Count -ne 10) { $errors.Add('Seamless SDK must retain exactly 10 native device files') }
         if ($meta.dependencies.group.dependency.id -contains 'Microsoft.Garnet') { $errors.Add('Seamless SDK must not depend on original Microsoft.Garnet') }

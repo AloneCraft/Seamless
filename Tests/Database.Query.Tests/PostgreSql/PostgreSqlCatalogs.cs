@@ -24,7 +24,8 @@ public sealed class PostgreSqlCatalogs(ITestOutputHelper output){
             n numeric(28,10),n0 numeric(9,0),bin bytea,txt text,v varchar(20),v0 varchar,c char(5),code app.code,longer app.long_code,small seamless.tinyint);
         CREATE TABLE app.defaults(id integer GENERATED ALWAYS AS IDENTITY(START WITH 10 INCREMENT BY 2) PRIMARY KEY,serial_no serial,i integer DEFAULT 3,minus bigint DEFAULT -4,n numeric(9,2) DEFAULT 1.5,
             yes boolean DEFAULT true,txt text DEFAULT 'it''s a \ b',nothing text DEFAULT NULL,u uuid DEFAULT gen_random_uuid(),made timestamp DEFAULT now(),shared integer DEFAULT nextval('app.shared'),
-            fraction double precision DEFAULT 0.1,code app.code);
+            fraction double precision DEFAULT 0.1,code app.code,
+            day date DEFAULT '2020-01-02',at timestamp DEFAULT '2026-01-02 03:04:05',late time(3) DEFAULT '03:04:05.678',zoned timestamptz DEFAULT '2026-01-02 03:04:05+09');
         INSERT INTO app.defaults(i) VALUES(1),(2);
         CREATE TABLE app.serials(id bigserial PRIMARY KEY,v text COLLATE "C" NOT NULL);
         ALTER SEQUENCE app.serials_id_seq RESTART WITH 50;
@@ -88,7 +89,8 @@ public sealed class PostgreSqlCatalogs(ITestOutputHelper output){
         var defaults=tables["defaults"].Columns.ToDictionary(static column=>column.Name);
         Assert.Equal((true,10m,2m,(decimal?)12m),Identity(defaults["id"]));
         Assert.Equal((true,50m,1m,(decimal?)null),Identity(tables["serials"].Columns[0]));
-        Assert.Equal(["serial_no=NEXT VALUE FOR [app].[defaults_serial_no_seq]","i=(3)","minus=(-(4))","n=(1.5)","yes=(1)",@"txt=N'it''s a \ b'","u=newid()","made=sysdatetime()","shared=NEXT VALUE FOR [app].[shared]","code=N'none'"],
+        Assert.Equal(["serial_no=NEXT VALUE FOR [app].[defaults_serial_no_seq]","i=(3)","minus=(-(4))","n=(1.5)","yes=(1)",@"txt=N'it''s a \ b'","u=newid()","made=sysdatetime()","shared=NEXT VALUE FOR [app].[shared]","code=N'none'",
+            "day='2020-01-02'","at='2026-01-02 03:04:05'","late='03:04:05.678'","zoned='2026-01-01 18:04:05 +00:00'"],
             defaults.Values.Where(static column=>column.DefaultDefinition is not null).Select(static column=>column.Name+"="+column.DefaultDefinition));
         Assert.Equal(["defaults_serial_no_seq int 1 1 now 2 last 2","shared bigint 5 5 now 25 last 25","unused smallint 1 1 now 1 last  cycle cache 10"],catalog.ImportedSqlSequences!.Select(static item=>
             $"{item.Name} {item.Options!.TypeName} {item.Options.Start} {item.Options.Increment} now {item.Position!.Current} last {item.Position.Last}{(item.Options.Cycle?" cycle":"")}{(item.Options.CacheSize is{} size?" cache "+size:"")}"));
@@ -138,7 +140,7 @@ public sealed class PostgreSqlCatalogs(ITestOutputHelper output){
             new("app","One",RoutineKind.ScalarFunction,integer,[],[],"RETURN 1",false,0,1),
             new("app","Rows",RoutineKind.TableFunction,null,[],columns,"RETURN QUERY",false,1,0),
             new("app","Work",RoutineKind.StoredProcedure,null,[],[],"BEGIN NULL; END;",true,0,0)])],"Ordinal"){SqlOrigin=new("Other",SqlDialect.Oracle)};
-        var generated=CSharpDatabaseGenerator.GenerateManagedImport(catalog,new ViewImportOptions(IViewTranslator.For(catalog)));
+        var generated=CSharpDatabaseGenerator.GenerateManagedImport(catalog,new ViewImportOptions(new MissingTranslator(SqlDialect.Oracle)));
         foreach(var issue in generated.Compatibility){output.WriteLine($"{issue.Code} {issue.Name} {issue.Difference}");}
         Assert.Equal("Items",Assert.Single(generated.Tables).SourceTable);
         Assert.Empty(generated.Views);
@@ -183,11 +185,32 @@ public sealed class PostgreSqlCatalogs(ITestOutputHelper output){
     [InlineData("text","E'a\\\\b'::text",null)]
     [InlineData("text","CURRENT_USER",null)]
     [InlineData("timestamp","now()",null)]
-    [InlineData("date","'2020-01-01'::date",null)]
+    [InlineData("date","'2020-01-01'::date","'2020-01-01'")]
+    [InlineData("date","'2020-01-01 00:00:00'::timestamp without time zone",null)]
+    [InlineData("date","'infinity'::date",null)]
+    [InlineData("date","'0044-03-15 BC'::date",null)]
+    [InlineData("date","'01/02/2020'::date",null)]
+    [InlineData("date","'10000-01-01'::date",null)]
+    [InlineData("timestamp","'2026-01-02 03:04:05'::timestamp without time zone","'2026-01-02 03:04:05'")]
+    [InlineData("timestamp","'2026-01-02 03:04:05.120000'::timestamp without time zone","'2026-01-02 03:04:05.12'")]
+    [InlineData("timestamp","'2026-01-02'::date","'2026-01-02 00:00:00'")]
+    [InlineData("timestamp","'2026-01-02 03:04:05+00'::timestamp with time zone",null)]
+    [InlineData("timestamp","'-infinity'::timestamp without time zone",null)]
+    [InlineData("time","'03:04:05.5'::time without time zone","'03:04:05.5'")]
+    [InlineData("time","'24:00:00'::time without time zone",null)]
+    [InlineData("timestamptz","'2026-01-02 03:04:05+00'::timestamp with time zone","'2026-01-02 03:04:05 +00:00'")]
+    [InlineData("timestamptz","'2026-01-02 03:04:05+09'::timestamp with time zone",null)]
     [InlineData("float8","0.1",null)]
     [InlineData("text","NULL::text","NULL")]
     public void DefaultsWithTheSameValue(string type,string sql,string? expected)=>
         Assert.Equal(expected,PostgreSqlTypes.Default(sql,PostgreSqlTypes.Map(type,-1,true,out _)!)?.ToSql());
+
+    [Fact,Trait("Category","Unit")]
+    public void DefaultsFinerThanTheColumnAreRefused(){
+        var seconds=PostgreSqlTypes.Map("timestamp",0,true,out _)!;
+        Assert.Equal("'2026-01-02 03:04:05'",PostgreSqlTypes.Default("'2026-01-02 03:04:05'::timestamp without time zone",seconds)?.ToSql());
+        Assert.Null(PostgreSqlTypes.Default("'2026-01-02 03:04:05.5'::timestamp without time zone",seconds));
+    }
 
     private static (bool,decimal,decimal,decimal?) Identity(ColumnCatalog column)=>(column.IsIdentity,column.IdentitySeed,column.IdentityIncrement,column.InitialIdentityValue);
     private static string Text(DatabaseType type)=>type.SqlTypeName+(type.Precision is{} precision?$"({precision},{type.Scale})":type.Scale is{} scale?$"({scale})":type.MaximumLength is{} length&&type.Kind==DatabaseTypeKind.String?$"({length})":"")

@@ -150,6 +150,7 @@ public sealed class ManagedDatabaseCodePolicyAnalyzer:DiagnosticAnalyzer{
         if(ns=="System.Diagnostics"&&type.Name=="Stopwatch"){return true;}
         // 手続きの引数の既定値を示す印。
         if(ns=="System.ComponentModel"&&type.Name=="DefaultValueAttribute"){return true;}
+        if(ns=="System.ComponentModel.DataAnnotations"&&type.Name=="MaxLengthAttribute"){return true;}
         if(ns=="System.Runtime.CompilerServices"&&type.Name is "MethodImplAttribute" or "MethodImplOptions" or "CallerMemberNameAttribute" or "CallerArgumentExpressionAttribute" or "InlineArrayAttribute"){return true;}
         return false;
     }

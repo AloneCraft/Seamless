@@ -579,6 +579,8 @@ internal sealed partial class OracleWriter{
                     }
                     written.Append(only);
                     (last,blank,wild)=(only==' '?' ':'x',false,written.Length);
+                    // 文字の途中で切れても合うのは、[ ] を使わない形だけ。
+                    splits=false;
                     index+=2;
                     continue;
                 }

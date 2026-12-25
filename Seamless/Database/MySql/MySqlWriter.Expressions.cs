@@ -22,6 +22,7 @@ internal sealed partial class MySqlWriter{
             NativeGroupedAggregate=>this.Ungrouped(()=>base.Expression(expression,qualifier),keepsRow:true),
             NativeScalarQuery=>this.Ungrouped(()=>base.Expression(expression,qualifier),keepsRow:false),
             NativeScalarCall call=>this.Call(call,qualifier),
+            NativeLocalExpression local=>this.Expression(local.Expression,qualifier),
             NativeSqlOperator{Operator:"GlobalVariable",Operands:[NativeConstantExpression{Value:"ROWCOUNT"}]}=>this.ReadRowCount(),
             NativeSqlOperator{Operator:"GlobalVariable",Operands:[NativeConstantExpression{Value:"TRANCOUNT"}]}=>this.ReadTransactionCount(),
             _=>base.Expression(expression,qualifier)

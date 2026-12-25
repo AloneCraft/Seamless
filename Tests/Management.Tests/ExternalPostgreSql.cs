@@ -232,7 +232,7 @@ public sealed class ExternalPostgreSqlProcedures{
         INSERT INTO app.items VALUES(1,'a',1.50,'2024-02-29',true),(2,'b',NULL,NULL,false),(3,NULL,10.25,'2020-01-01',true),(4,'a',1.50,'2024-02-29',true),(5,'e',99.99,'2023-12-31',false);
         CREATE TABLE app.log(no integer GENERATED ALWAYS AS IDENTITY PRIMARY KEY,note text,amount bigint,code varchar(3));
         CREATE TABLE app.pairs(a integer NOT NULL,b integer NOT NULL,t text,PRIMARY KEY(a,b));
-        CREATE TABLE app.empty(id integer PRIMARY KEY,v text);
+        CREATE TABLE app.empty(id integer PRIMARY KEY,v text,word text DEFAULT 'it''s',day date DEFAULT '2024-02-29',at timestamp DEFAULT '2026-01-02 03:04:05.123456',late time DEFAULT '23:59:59.5');
         """;
     private static string Body(string head,string body)=>head+" LANGUAGE plpgsql AS $body$\n"+body+"\n$body$";
     private static readonly string[] procedures=[
@@ -373,7 +373,7 @@ public sealed class ExternalPostgreSqlProcedures{
             return error.Number==50000?"エラー "+error.Message:"エラー";
         }
         async Task Tables(string after){
-            foreach(var (table,columns) in new[]{("items","id,name,price,day,active"),("log","no,note,amount,code"),("pairs","a,b,t"),("empty","id,v")}){
+            foreach(var (table,columns) in new[]{("items","id,name,price,day,active"),("log","no,note,amount,code"),("pairs","a,b,t"),("empty","id,v,word,day,at,late")}){
                 var expected=new List<string>();
                 await using(var command=connection.CreateCommand()){
                     command.CommandText=$"SELECT {columns} FROM app.{table}";
@@ -399,13 +399,13 @@ public sealed class ExternalPostgreSqlProcedures{
     }
     private static string Origin(DatabaseType type)=>type.SqlTypeName switch{"decimal"=>"numeric","bit"=>"boolean","nvarchar" or "varchar"=>"text",var other=>other??throw new InvalidDataException("列の型が決まっていません。")};
     // 手続きの中から手続きを呼ぶときと同じ入口。SQL の EXEC は、この入口の前で利用者の権限を確かめるだけが違う。
-    private static IReadOnlyList<QueryResult> Call(SqlExecutionEngine engine,DatabaseRoutineDefinition routine,SessionContext session,object?[] values,List<string> outputs){
+    internal static IReadOnlyList<QueryResult> Call(SqlExecutionEngine engine,DatabaseRoutineDefinition routine,SessionContext session,object?[] values,List<string> outputs){
         Func<IReadOnlyList<SqlParameter>,IReadOnlySet<string>?,IReadOnlyDictionary<string,object?>> bind=(parameters,_)=>parameters.Select((parameter,index)=>(parameter.Name,Value:values[index])).ToDictionary(static item=>item.Name,static item=>item.Value);
         Action<IReadOnlyList<SqlParameter>,IReadOnlyDictionary<string,object?>> publish=(parameters,result)=>outputs.AddRange(parameters.Where(parameter=>result.ContainsKey(parameter.Name)).Select(parameter=>Text(result[parameter.Name])));
         return session.Run(()=>{
             using var context=DatabaseRegistry.EnterSqlSession(session);
             return (IReadOnlyList<QueryResult>)typeof(SqlExecutionEngine).GetMethod("ExecuteAuthorProcedure",BindingFlags.NonPublic|BindingFlags.Instance)!
-                .Invoke(engine,BindingFlags.DoNotWrapExceptions,null,[new SqlObjectName("Copy",routine.Schema,routine.Name),routine.Author,routine,session,null,bind,publish,null],null)!;
+                .Invoke(engine,BindingFlags.DoNotWrapExceptions,null,[new SqlObjectName(session.DatabaseName,routine.Schema,routine.Name),routine.Author,routine,session,null,bind,publish,null],null)!;
         });
     }
     internal static string Text(object? value)=>value switch{
@@ -415,6 +415,8 @@ public sealed class ExternalPostgreSqlProcedures{
         decimal number=>number.ToString("0.############################",CultureInfo.InvariantCulture),
         DateOnly date=>date.ToString("O",CultureInfo.InvariantCulture),
         DateTime{TimeOfDay.Ticks:0} day=>day.ToString("yyyy-MM-dd",CultureInfo.InvariantCulture),
+        DateTime moment=>moment.ToString("yyyy-MM-dd HH:mm:ss.FFFFFFF",CultureInfo.InvariantCulture),
+        TimeOnly time=>time.ToString("HH:mm:ss.FFFFFFF",CultureInfo.InvariantCulture),
         string text=>"'"+text+"'",
         IFormattable other=>other.ToString(null,CultureInfo.InvariantCulture),
         _=>value.ToString()!

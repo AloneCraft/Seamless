@@ -82,7 +82,9 @@ public static partial class CSharpDatabaseGenerator{
     private static ViewTranslationRelation Relation(SchemaName schema,string sourceName,string name,string rowType,IReadOnlyList<ColumnName> columns,bool isView,bool managedImport=false)=>
         new(schema.Source.Name,sourceName,$"Database.{schema.Name}.{name}",rowType,
             columns.Where(static column=>!column.Source.IsSynthetic).Select(column=>new ViewTranslationColumn(column.Source.Name,column.Name,
-                isView&&managedImport&&column.Source.Type.SqlTypeName=="xml"?column.Source.Type with{RuntimeType=typeof(SqlXmlValue)}:column.Source.Type)).ToArray(),isView);
+                isView&&managedImport&&column.Source.Type.SqlTypeName=="xml"?column.Source.Type with{RuntimeType=typeof(SqlXmlValue)}:column.Source.Type){
+                    IsIdentity=column.Source.IsIdentity,IsComputed=column.Source.ComputedDefinition is not null
+                }).ToArray(),isView);
 
     private static string[] PrimaryKey(TableName table)=>[..table.Source.PrimaryKey?.Columns.Select(static column=>column.Name)??[]];
 
@@ -233,21 +235,23 @@ public static partial class CSharpDatabaseGenerator{
         foreach(var viewNamespace in viewNamespaces){source.AppendLine($"using global::{viewNamespace};");}
         source.AppendLine($"namespace {typeNamespace}.Procedures;");
         foreach(var schema in schemas){
-            var translation=new TranslationCatalog(typeNamespace,$"global::{typeNamespace}.{databaseName}",collation,relations){DefaultSchema=schema.Source.Name};
+            var translation=new TranslationCatalog(typeNamespace,$"global::{typeNamespace}.{databaseName}",collation,relations){
+                DefaultSchema=schema.Source.Name,TemporaryCollation=catalog.ImportedSqlTemporaryCollation,TableTypes=catalog.ImportedSqlAliases?.TableTypes??[]
+            };
             var className=schema.Name;
             source.AppendLine($"public static partial class {className}{{");
             foreach(var routine in schema.Routines){
                 var salesOrder=SqlServerTransactionalProcedure.IsSalesOrderInsert(schema.Source.Name,routine.Source.Name);
                 var diagram=SqlServerTransactionalProcedure.IsDiagramProcedure(schema.Source.Name,routine.Source.Name);
                 if(routine.Source is not{Kind:RoutineKind.StoredProcedure,Definition:not null,CreatedBySchemaPublisher:false}
-                    ||routine.Source.Parameters.Any(p=>p.IsTableValued
-                        ?!(salesOrder&&p.Name=="@SalesOrderDetails"
-                            ||SqlServerTransactionalProcedure.WebsiteTableParameterSqlType(schema.Source.Name,routine.Source.Name,p.Name) is not null)
-                        :p.Type.SqlTypeName is null)){
+                    ||routine.Source.Parameters.Any(static p=>!p.IsTableValued&&p.Type.SqlTypeName is null)){
                     continue;
                 }
-                // 専用の読み取りは SQL Server の手続きだけ。XML や smallmoney のような専用の C# の型を持つ引数も扱わない。
-                if(translator.Dialect!=Query.SqlDialect.SqlServer||routine.Source.Parameters.Any(static p=>!p.IsTableValued&&p.Type.RuntimeType is{} type&&type!=typeof(SqlServer.Types.Bit))){
+                // 専用の読み取りは SQL Server の手続きだけ。表の形の引数と、XML や smallmoney のような専用の C# の型を持つ引数も扱わない。
+                if(translator.Dialect!=Query.SqlDialect.SqlServer||routine.Source.Parameters.Any(p=>p.IsTableValued
+                        &&!(salesOrder&&p.Name=="@SalesOrderDetails"
+                            ||SqlServerTransactionalProcedure.WebsiteTableParameterSqlType(schema.Source.Name,routine.Source.Name,p.Name) is not null))
+                    ||routine.Source.Parameters.Any(static p=>!p.IsTableValued&&p.Type.RuntimeType is{} type&&type!=typeof(SqlServer.Types.Bit))){
                     ConvertStatements();
                     continue;
                 }

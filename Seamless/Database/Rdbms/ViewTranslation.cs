@@ -1,7 +1,12 @@
 namespace Seamless.Database.Rdbms;
 
 /// <summary>訳に渡す列。名前は生成器が付けた C# の名前。</summary>
-public sealed record ViewTranslationColumn(string Name,string CSharpName,DatabaseType Type);
+public sealed record ViewTranslationColumn(string Name,string CSharpName,DatabaseType Type){
+    /// <summary>番号が自動で付く列か。</summary>
+    public bool IsIdentity{get;init;}
+    /// <summary>ほかの列から計算する列か。</summary>
+    public bool IsComputed{get;init;}
+}
 
 /// <summary>
 /// 訳の中で FROM に書ける表やビュー。<paramref name="Access"/> は読み取りの入口 q からたどる式(q を除く)、
