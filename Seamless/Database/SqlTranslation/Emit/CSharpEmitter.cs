@@ -3,13 +3,20 @@ using System.Text;
 using Seamless.Database.Rdbms;
 namespace Seamless.Database.SqlTranslation;
 /// <summary>
-/// 束縛済みの中間表現から C# の式を作る。集合の演算は Seamless.Linq.Set(ISet を受けて ISet を返す。GROUP BY は Set.GroupBy)を使い、
-/// 集約や副問い合わせの中の列挙は System.Linq.Enumerable を静的に呼ぶ(ISet の Select の重複除去を通さないため)。
+/// 束縛済みの中間表現から C# の式を作る。重ならない行の演算は Seamless.Linq.Set(ISet を受けて ISet を返す。GROUP BY は Set.GroupBy)を使い、
+/// 重なりうる行の演算と、集約や副問い合わせの中の列挙は System.Linq.Enumerable を静的に呼ぶ(ISet の Select の重複除去を通さないため)。
+/// どちらになるかは <see cref="RowRepetition"/> が決める。
 /// 値と条件は、できるだけ普通の C# の式にする(CSharpEmitter.Plain.cs)。.NET と結果が違うものだけ、関数の部品を呼ぶ。
 /// </summary>
 internal sealed partial class CSharpEmitter(bool tableRoutine=false,bool offerImportedLeftPrimaryKey=false){
     private const string F="global::Seamless.Database.SqlServer.Functions";
     private const string Enumerable="global::System.Linq.Enumerable";
+    private const string Set="global::Seamless.Linq.Set";
+    /// <summary>
+    /// 問い合わせの行を、どの形の C# にするか。Rows は重なりを残す IEnumerable、Set は重なりを除く ISet。
+    /// Natural は、元の行を表す目印などで重ならないと分かっている行で、入力に合うほうの演算にする。
+    /// </summary>
+    private enum RowShape{Rows,Set,Natural}
     private int counter;
     private string? generatedViewType;
     private bool generatedViewUsesClrTypes;
@@ -47,17 +54,16 @@ internal sealed partial class CSharpEmitter(bool tableRoutine=false,bool offerIm
         return name;
     }
     // ---- 問い合わせ ----
-    /// <summary>問い合わせを、行を rowType の値にした ISet の式にする。</summary>
-    public string Query(BoundQuery query,string rowType,IReadOnlyList<SqlTypeDescriptor> columnTypes,bool preserveDuplicateRows=false)=>
-        this.Query(query,rowType,columnTypes,preserveDuplicateRows,useClrResultTypes:false);
-
-    internal string Query(BoundQuery query,string rowType,IReadOnlyList<SqlTypeDescriptor> columnTypes,bool preserveDuplicateRows,bool useClrResultTypes){
+    /// <summary>ビューの本体の問い合わせを、行を rowType の値にした式にする。asSet なら重なりを除いた ISet、そうでなければ重なりを残す IEnumerable。</summary>
+    internal string Query(BoundQuery query,string rowType,IReadOnlyList<SqlTypeDescriptor> columnTypes,bool asSet,bool useClrResultTypes)=>
+        this.ViewQuery(query,rowType,columnTypes,asSet?RowShape.Set:RowShape.Rows,useClrResultTypes,returned:!asSet);
+    private string ViewQuery(BoundQuery query,string rowType,IReadOnlyList<SqlTypeDescriptor> columnTypes,RowShape shape,bool useClrResultTypes,bool returned){
         var previous=this.generatedViewType;
         var previousClrTypes=this.generatedViewUsesClrTypes;
         this.generatedViewType??=rowType;
         this.generatedViewUsesClrTypes=useClrResultTypes;
         try{
-            return this.Query(query,(codes,_)=>$"new {rowType}({string.Join(",",codes.Select((code,index)=>ViewOutput(code,columnTypes[index],useClrResultTypes)))})",new Context(),0,preserveDuplicateRows);
+            return this.Query(query,(codes,_)=>$"new {rowType}({string.Join(",",codes.Select((code,index)=>ViewOutput(code,columnTypes[index],useClrResultTypes)))})",new Context(),0,shape,returned);
         }finally{this.generatedViewType=previous;this.generatedViewUsesClrTypes=previousClrTypes;}
     }
     internal string ScalarResult(BoundExpression expression)=>Output(this.ScalarValue(expression),expression.Type);
@@ -66,7 +72,7 @@ internal sealed partial class CSharpEmitter(bool tableRoutine=false,bool offerIm
         BoundSelect{Distinct:false} select=>this.Select(select,new Context(),(_,inner)=>
             $"new object?[]{{{string.Join(",",select.Items.Select(item=>Output(this.Expression(item.Expression,inner),item.Expression.Type)))}}}"),
         BoundSetQuery{Operation:SetOperation.Union,All:true} set=>
-            $"global::System.Linq.Enumerable.Concat({this.ProcedureRows(set.Left)},{this.ProcedureRows(set.Right)})",
+            $"{Enumerable}.Concat({this.ConcatInput(set.Left,this.ProcedureRows(set.Left),false)},{this.ConcatInput(set.Right,this.ProcedureRows(set.Right),false)})",
         _=>throw new InvalidOperationException("手続きの結果セットに DISTINCT または未対応の集合演算があります。")
     };
     /// <summary>1つの表の行を選ぶ条件と、その行から求める値。行の変数は共通。</summary>
@@ -81,7 +87,7 @@ internal sealed partial class CSharpEmitter(bool tableRoutine=false,bool offerIm
     private string VariableOutput(string code,SqlTypeDescriptor type)=>type.Name is "hierarchyid" or "geometry" or "geography"
         ?ViewOutput(code,type,false):Output(code,type);
     internal string RecursiveCteRows(BoundSelect select,IReadOnlyList<SqlTypeDescriptor> types)=>this.Select(select,new Context(),(_,inner)=>
-        TupleValue(types,true,[..select.Items.Select(item=>this.Expression(item.Expression,inner))],"new object()"));
+        TupleValue(types,true,[..select.Items.Select(item=>this.Expression(item.Expression,inner))],"new object()"),RowShape.Set);
     internal string TableRoutineRows(BoundSelect select,string rowType,IReadOnlyList<DatabaseType> columns){
         return this.Select(select,new Context(),(_,inner)=>{
             var values=select.Items.Select((item,index)=>{
@@ -101,9 +107,14 @@ internal sealed partial class CSharpEmitter(bool tableRoutine=false,bool offerIm
             return $"new {rowType}({string.Join(",",values)})";
         });
     }
-    internal string ScalarAssignmentRows(BoundSelect select){
+    /// <param name="scalarFunction">スカラー関数の本体の foreach で読むか。1行だけの集約は、SDB010 の検査が認めている ProjectRows のままにする。</param>
+    internal string ScalarAssignmentRows(BoundSelect select,bool scalarFunction=false){
         var context=new Context();
-        if(select.HasAggregates||select.GroupBy.Count!=0){return this.Select(select,context,(_,inner)=>Projection(inner));}
+        if(scalarFunction&&select.HasAggregates&&select.GroupBy.Count==0){
+            var (single,unit,whole)=this.WholeGroup(select,context);
+            return $"{F}.SqlProjection.ProjectRows({single},{unit}=>{Projection(whole)})";
+        }
+        if(select.HasAggregates||select.GroupBy.Count!=0){return this.Select(select,context,(_,inner)=>Projection(inner),RowShape.Rows);}
         var rows=this.Filtered(select,context,out var row);
         return $"{Enumerable}.Select({rows},{row}=>{Projection(context.With(select.Scope,new(row,[])))})";
 
@@ -113,30 +124,55 @@ internal sealed partial class CSharpEmitter(bool tableRoutine=false,bool offerIm
             return $"({string.Join(",",values)})";
         }
     }
-    // 問い合わせを ISet の式にする。行は、列の式の並びと、元の行を表す式(重複を残すための目印)から build で作る。
-    // branch は UNION ALL の左右を区別する番号(左右に同じ行があっても別の行として残す)。
-    private string Query(BoundQuery query,Func<IReadOnlyList<string>,string,string> build,Context context,int branch,bool preserveProjection=false){
+    // 問い合わせを shape の式にする。行は、列の式の並びと、元の行を表す式(重複を残すための目印)から build で作る。
+    // branch は、目印を付けた UNION ALL の左右を区別する番号(左右に同じ行があっても別の行として残す)。
+    // returned は、重なりうるビューの本体がそのまま返す並びを作っているか。順序を約束しない列のまま Concat でつなげるのは、ここだけ(SEAMLINQ001)。
+    private string Query(BoundQuery query,Func<IReadOnlyList<string>,string,string> build,Context context,int branch,RowShape shape,bool returned){
         switch(query){
             case BoundSetQuery set:{
-                var left=this.Query(set.Left,build,context,branch*2+1);
-                var right=this.Query(set.Right,build,context,branch*2+2);
-                // ビューの結果では UNION ALL も集合として重複を除く(ビューは ISet を返す。利用者の決定 2026-11-15)。
-                return $"{left}.{set.Operation}({right})";
+                var operand=RowShape.Set;
+                if(shape==RowShape.Natural){operand=RowShape.Natural;}
+                else if(set.All){operand=RowShape.Rows;}
+                var left=this.Query(set.Left,build,context,branch*2+1,operand,returned);
+                var right=this.Query(set.Right,build,context,branch*2+2,operand,returned);
+                if(operand!=RowShape.Rows){return $"{left}.{set.Operation}({right})";}
+                return this.Shaped($"{Enumerable}.Concat({this.ConcatInput(set.Left,left,returned)},{this.ConcatInput(set.Right,right,returned)})",shape);
             }
             case BoundSelect select:
-                var projection=select.Distinct?null:UsesXmlNodes(select.From)?"XmlFunctions":
-                    preserveProjection||select.SelectItems.Any(static item=>item.Expression.Type.Name is "geography" or "xml")?"SqlProjection":null;
-                if(projection=="SqlProjection"&&AppContext.TryGetSwitch(SqlViewTranslator.CorrelatedIntegerCountSwitch,out var compareCount)
+                if(!select.Distinct&&shape!=RowShape.Natural&&AppContext.TryGetSwitch(SqlViewTranslator.CorrelatedIntegerCountSwitch,out var compareCount)
                     &&compareCount&&this.TryProjectCorrelatedIntegerCount(select,context,branch,build) is{} counted){
-                    return counted;
+                    return this.Shaped(counted,shape);
                 }
-                return this.Select(select,context,(row,inner)=>build(select.SelectItems.Select(item=>this.Expression(item.Expression,inner)).ToList(),$"(object)({branch},{row})"),projection);
+                return this.Select(select,context,(row,inner)=>build(select.SelectItems.Select(item=>this.Expression(item.Expression,inner)).ToList(),$"(object)({branch},{row})"),shape,returned);
             default:
                 throw new InvalidOperationException(query.GetType().Name);
         }
-
-        static bool UsesXmlNodes(BoundFrom from)=>from is BoundNodesFrom
-            ||from is BoundJoinFrom join&&(UsesXmlNodes(join.Left)||UsesXmlNodes(join.Right));
+    }
+    // UNION ALL の片側の行。そのまま返す並びの外では、読んだ順に並んだ列として扱うことを AsEnumerable で書く。
+    private string ConcatInput(BoundQuery query,string rows,bool returned)=>
+        returned||query is BoundSetQuery{Operation:SetOperation.Union,All:true}?rows:this.Ordered(rows);
+    // 順序を約束しない列を、順序のある列を受け取る所(SelectMany のラムダの戻り値、Concat)へ渡すための印。関数の中の表には、読む所で付いている。
+    private string Ordered(string rows)=>tableRoutine?rows:$"{Enumerable}.AsEnumerable({rows})";
+    // 重なりうる行(IEnumerable)を shape の式にする。関数の中では、重なりを除いた行も IEnumerable のまま扱う。
+    private string Shaped(string rows,RowShape shape){
+        if(shape!=RowShape.Set){return rows;}
+        if(tableRoutine){return $"{rows}.Distinct()";}
+        return $"{Set}.Distinct({rows})";
+    }
+    // 行の式が IEnumerable になるか。関数の中では、いつも IEnumerable への拡張呼び出しで書くので、分けない。
+    private bool Repeats(BoundFrom from)=>!tableRoutine&&RowRepetition.Repeats(from);
+    private bool Repeats(BoundSelect select)=>!tableRoutine&&(select.Top is not null||RowRepetition.Repeats(select.From));
+    // 行の並びに演算を1つつなぐ。IEnumerable を Set の演算へ渡すと重なる行が減るので、System.Linq.Enumerable を静的に呼ぶ。
+    private static string Step(string rows,bool repeats,string operation,string arguments){
+        if(repeats){return $"{Enumerable}.{operation}({rows},{arguments})";}
+        return $"{rows}.{operation}({arguments})";
+    }
+    private string Project(string rows,bool repeats,string projection,RowShape shape,bool distinct=false){
+        if(!tableRoutine&&shape==RowShape.Rows){return $"{Enumerable}.Select({rows},{projection})";}
+        var projected=Step(rows,repeats,"Select",projection);
+        // 関数の中の IEnumerable への Select は重なりを残す。DISTINCT のときだけ除く。
+        if(repeats||tableRoutine&&distinct){return this.Shaped(projected,shape);}
+        return projected;
     }
     private string? TryProjectCorrelatedIntegerCount(BoundSelect select,Context context,int branch,Func<IReadOnlyList<string>,string,string> build){
         if(select is not{From:BoundTableFrom{AsOf:null,Row:{LocalSource:null,Relation.IsView:false}} outer,Where:null,
@@ -208,23 +244,28 @@ internal sealed partial class CSharpEmitter(bool tableRoutine=false,bool offerIm
         }
         return $"({TupleType(types,identity)})({string.Join(",",values)})";
     }
-    // FROM・WHERE・GROUP BY・HAVING を ISet の演算に、行の作り方を project にする。
-    private string Select(BoundSelect select,Context context,Func<string,Context,string> project,string? sqlProjection=null){
-        var source=this.Filtered(select,context,out var x);
+    // GROUP BY の無い集約は、表が空でも1行を返す。1つの要素の集合から、絞り込んだ行の全体を集約する。
+    private (string Rows,string Unit,Context Whole) WholeGroup(BoundSelect select,Context context){
+        var source=this.Filtered(select,context,out _);
+        var unit=this.Variable("u");
+        var whole=context.WithGroup(select.Scope,source,new(unit,[]));
+        var start=$"{Set}.Of(0)";
+        if(select.Having is not null){
+            start=$"{start}.Where({unit}=>{this.Test(select.Having,whole)})";
+        }
+        return (start,unit,whole);
+    }
+    // FROM・WHERE・GROUP BY・HAVING を行の演算に、行の作り方を project にする。
+    private string Select(BoundSelect select,Context context,Func<string,Context,string> project,RowShape shape=RowShape.Natural,bool returned=false){
+        if(select.GroupBy.Count==0&&select.HasAggregates){
+            var (start,unit,whole)=this.WholeGroup(select,context);
+            var single=$"{unit}=>{project(unit,whole)}";
+            return Step(start,shape!=RowShape.Set,"Select",single);
+        }
+        var source=this.Filtered(select,context,out var x,returned);
+        var repeats=this.Repeats(select);
         if(select.GroupBy.Count==0){
-            if(select.HasAggregates){
-                // GROUP BY の無い集約は、表が空でも1行を返す。1つの要素の集合から、絞り込んだ行の全体を集約する。
-                var unit=this.Variable("u");
-                var whole=context.WithGroup(select.Scope,source,new(unit,[]));
-                var start=$"global::Seamless.Linq.Set.Of(0)";
-                if(select.Having is not null){
-                    start=$"{start}.Where({unit}=>{this.Test(select.Having,whole)})";
-                }
-                return $"{F}.SqlProjection.ProjectRows({start},{unit}=>{project(unit,whole)})";
-            }
-            var inner=context.With(select.Scope,new(x,[]));
-            if(sqlProjection is not null){return $"{F}.{sqlProjection}.ProjectRows({source},{x}=>{project(x,inner)})";}
-            return $"{source}.Select({x}=>{project(x,inner)})";
+            return this.Project(source,repeats,$"{x}=>{project(x,context.With(select.Scope,new(x,[])))}",shape,select.Distinct);
         }
         // GROUP BY: Set.GroupBy で元の行を1回読んで組を作る。文字列のキーは照合順序で等しいものを同じにする(GroupKey)。
         // 集約は組の行を列挙する。GROUP BY の列は組の最初の行から読む(キーは照合順序で揃えた値なので、出力には元の行の値を使う)。
@@ -241,24 +282,25 @@ internal sealed partial class CSharpEmitter(bool tableRoutine=false,bool offerIm
             });
             var grouped=$"{F}.SqlRollup.Group({source},{keys.Count.ToString(CultureInfo.InvariantCulture)},{x}=>new object?[]{{{string.Join(",",keyParts)}}})";
             var inner=context.WithGroup(scope,g,new(first,[],InRollup:true));
-            return $"{Enumerable}.Select({grouped},{g}=>{{var {first}={Enumerable}.FirstOrDefault({g});return {project(first,inner)};}})";
+            return this.Shaped($"{Enumerable}.Select({grouped},{g}=>{{var {first}={Enumerable}.FirstOrDefault({g});return {project(first,inner)};}})",shape);
         }
         var groupContext=context.WithGroup(scope,g,new(first,[],HasRows:true));
-        var body=new StringBuilder();
-        body.Append($"{source}.GroupBy({x}=>{key})");
+        var groups=Step(source,repeats,"GroupBy",$"{x}=>{key}");
         if(select.Having is not null){
-            body.Append($".Where({g}=>{{var {first}={Enumerable}.First({g});return {this.Test(select.Having,groupContext)};}})");
+            groups=Step(groups,repeats,"Where",$"{g}=>{{var {first}={Enumerable}.First({g});return {this.Test(select.Having,groupContext)};}}");
         }
-        body.Append($".Select({g}=>{{var {first}={Enumerable}.First({g});return {project(first,groupContext)};}})");
-        return body.ToString();
+        return this.Project(groups,repeats,$"{g}=>{{var {first}={Enumerable}.First({g});return {project(first,groupContext)};}}",shape,select.Distinct);
     }
-    private string Filtered(BoundSelect select,Context context,out string variable){
-        var from=this.From(select.From,context,select.Scope);
+    private string Filtered(BoundSelect select,Context context,out string variable,bool returned=false){
+        // 先頭だけを取る部品と、小計を作る部品は、ふつうの引数として行を受け取る。
+        var from=this.From(select.From,context,select.Scope,returned&&select.Top is null&&select.Scope.RollupKeys is null);
         variable=this.Variable("x");
         if(select.Where is not null){
-            from=$"{from}.Where({variable}=>{this.Test(select.Where,context.With(select.Scope,new(variable,[])))})";
+            from=Step(from,this.Repeats(select.From),"Where",$"{variable}=>{this.Test(select.Where,context.With(select.Scope,new(variable,[])))}");
         }
         if(select.Top is not{} top){return from;}
+        // 並べるキーが無いときや同じ順位のときは、読んだ順の先頭を取る。
+        from=this.Ordered(from);
         // 並べ替えて先頭を取った行も、元の行の型のまま次へ渡す。
         var row=variable;
         var keys=top.Order.Select(item=>$",({row}=>{this.Expression(item.Key,context.With(select.Scope,new(row,[])))},{(item.Descending?"true":"false")},"+
@@ -280,10 +322,10 @@ internal sealed partial class CSharpEmitter(bool tableRoutine=false,bool offerIm
         return $"({string.Join(",",parts)})";
     }
     // ---- FROM ----
-    private string From(BoundFrom from,Context context,BoundScope scope){
+    private string From(BoundFrom from,Context context,BoundScope scope,bool returned=false){
         switch(from){
             case BoundUnitFrom:
-                return tableRoutine?"new int[]{0}":"global::Seamless.Linq.Set.Of(0)";
+                return tableRoutine?"new int[]{0}":$"{Set}.Of(0)";
             case BoundTableFrom table:{
                 var source=table.Row.LocalSource??"q."+table.Row.Relation.Access;
                 if(table.AsOf is{} asOf){
@@ -295,16 +337,19 @@ internal sealed partial class CSharpEmitter(bool tableRoutine=false,bool offerIm
             case BoundFilteredTableFrom filtered:{
                 var table=this.From(filtered.Table,context,scope);
                 var variable=this.Variable("f");
-                return $"{table}.Where({variable}=>{this.Test(filtered.Predicate,context.With(scope,new(variable,filtered.Prefix)))})";
+                return Step(table,this.Repeats(filtered.Table),"Where",$"{variable}=>{this.Test(filtered.Predicate,context.With(scope,new(variable,filtered.Prefix)))}");
             }
             case BoundExpandedViewFrom view:
-                return this.Query(view.Query,view.Row.Relation.RowType,[..view.Row.Relation.Columns.Select(static column=>column.Type)],preserveDuplicateRows:true,
+                return this.ViewQuery(view.Query,view.Row.Relation.RowType,[..view.Row.Relation.Columns.Select(static column=>column.Type)],RowShape.Rows,
                     // 展開したビューの行も、公開したビューの行型と同じ列の型で作る。
-                    this.generatedViewUsesClrTypes);
+                    this.generatedViewUsesClrTypes,returned);
             case BoundDerivedFrom derived:
-                return this.Query(derived.Query,(codes,row)=>TupleValue(derived.Types,derived.Identity,codes,row),context,0);
+                var rowShape=RowShape.Rows;
+                if(derived.Identity){rowShape=RowShape.Natural;}
+                else if(RowRepetition.IsSet(derived.Query)){rowShape=RowShape.Set;}
+                return this.Query(derived.Query,(codes,row)=>TupleValue(derived.Types,derived.Identity,codes,row),context,0,rowShape,returned);
             case BoundJoinFrom join:{
-                var left=this.From(join.Left,context,scope);
+                var left=this.From(join.Left,context,scope,returned);
                 var l=this.Variable("l");
                 var r=this.Variable("r");
                 var j=this.Variable("j");
@@ -312,10 +357,17 @@ internal sealed partial class CSharpEmitter(bool tableRoutine=false,bool offerIm
                     return this.Apply(join,nodes,left,context,scope,l,r);
                 }
                 var right=this.From(join.Right,context,scope);
+                var rightRepeats=this.Repeats(join.Right);
+                var repeats=this.Repeats(join);
+                // 重なりうる左の行ごとに右の行を返すラムダは、順序のある列を返す決まりなので、右を AsEnumerable にする。
+                string Pairs(string projection){
+                    if(repeats){return $"{Enumerable}.Select({this.Ordered(right)},{projection})";}
+                    return Step(right,rightRepeats,"Select",projection);
+                }
                 string CrossJoin()=>!tableRoutine&&join.Left is BoundTableFrom{Row.LocalSource:not null}
-                    &&join.Right is BoundTableFrom{AsOf:null,Row.LocalSource:null}
+                    &&join.Right is BoundTableFrom{AsOf:null,Row:{LocalSource:null,Relation.IsView:false}}
                     ?$"{F}.SqlRecursiveCte.CrossJoin({left},()=>{right})"
-                    :$"{left}.SelectMany({l}=>{right}.Select({r}=>({l},{r})))";
+                    :Step(left,repeats,"SelectMany",$"{l}=>{Pairs($"{r}=>({l},{r})")}");
                 if(join.Kind==JoinKind.Left){
                     var tuple=$"({join.Left.ElementType},{join.Right.ElementType}?)";
                     if(this.HashLeftJoin(join,left,right,tuple,context,scope,l,r) is{} hashed){
@@ -326,7 +378,8 @@ internal sealed partial class CSharpEmitter(bool tableRoutine=false,bool offerIm
                     if(join.Condition is not null){
                         condition=this.Test(join.Condition,context.With(scope,new(j,join.Prefix)));
                     }
-                    return $"{left}.SelectMany({l}=>{Enumerable}.DefaultIfEmpty({right}.Select({r}=>({tuple})({l},{r})).Where({j}=>{condition}),({tuple})({l},null)))";
+                    var pairs=Step(Pairs($"{r}=>({tuple})({l},{r})"),repeats,"Where",$"{j}=>{condition}");
+                    return Step(left,repeats,"SelectMany",$"{l}=>{Enumerable}.DefaultIfEmpty({pairs},({tuple})({l},null))");
                 }
                 if(join.Condition is null){
                     return CrossJoin();
@@ -373,14 +426,14 @@ internal sealed partial class CSharpEmitter(bool tableRoutine=false,bool offerIm
                     }else{
                         var a=this.Variable("l");
                         var b=this.Variable("r");
-                        joined=$"{left}.Join({right},{l}=>{leftKey},{r}=>{rightKey},({a},{b})=>({a},{b}))";
+                        joined=Step(left,repeats,"Join",$"{right},{l}=>{leftKey},{r}=>{rightKey},({a},{b})=>({a},{b})");
                     }
                 }
                 if(residual.Count==0){
                     return joined;
                 }
                 var rest=residual.Aggregate(static (x,y)=>new BoundLogical('&',x,y));
-                return $"{joined}.Where({j}=>{this.Test(rest,context.With(scope,new(j,join.Prefix)))})";
+                return Step(joined,repeats,"Where",$"{j}=>{this.Test(rest,context.With(scope,new(j,join.Prefix)))}");
             }
             default:
                 throw new InvalidOperationException(from.GetType().Name);
@@ -417,11 +470,12 @@ internal sealed partial class CSharpEmitter(bool tableRoutine=false,bool offerIm
         var source=this.Expression(nodes.Source,context.With(scope,new(l,join.Left.Prefix)));
         var call=$"{F}.XmlFunctions.Nodes({source},{CSharpNames.String(nodes.Query)})";
         var element=nodes.ElementType;
+        var repeats=this.Repeats(join.Left);
         if(join.Kind==JoinKind.Left){
             var tuple=$"({join.Left.ElementType},{element}?)";
-            return $"{left}.SelectMany({l}=>{Enumerable}.DefaultIfEmpty({Enumerable}.Select({call},{r}=>({tuple})({l},new {element}({r}))),({tuple})({l},null)))";
+            return Step(left,repeats,"SelectMany",$"{l}=>{Enumerable}.DefaultIfEmpty({Enumerable}.Select({call},{r}=>({tuple})({l},new {element}({r}))),({tuple})({l},null))");
         }
-        return $"{left}.SelectMany({l}=>{Enumerable}.Select({call},{r}=>({l},new {element}({r}))))";
+        return Step(left,repeats,"SelectMany",$"{l}=>{Enumerable}.Select({call},{r}=>({l},new {element}({r})))");
     }
     /// <summary>
     /// 左外部結合を Set.LeftJoin(右側をキーで引く)で出す。ON の条件は、左右を = で結ぶもの(キー)と、右の表だけを見るもの(先に右を絞る)に分けられるときだけ使う。
@@ -459,7 +513,7 @@ internal sealed partial class CSharpEmitter(bool tableRoutine=false,bool offerIm
         if(rightOnly.Count>0){
             var v=this.Variable("r");
             var predicate=rightOnly.Aggregate(static (x,y)=>new BoundLogical('&',x,y));
-            source=$"{right}.Where({v}=>{this.Test(predicate,context.With(scope,new(v,join.Right.Prefix)))})";
+            source=Step(right,this.Repeats(join.Right),"Where",$"{v}=>{this.Test(predicate,context.With(scope,new(v,join.Right.Prefix)))}");
         }
         var leftKey=leftKeys[0];
         var rightKey=rightKeys[0];
@@ -485,7 +539,8 @@ internal sealed partial class CSharpEmitter(bool tableRoutine=false,bool offerIm
         var n=this.Variable("r");
         var a=this.Variable("l");
         var b=this.Variable("r");
-        return $"{left}.LeftJoin({source}.Select({n}=>({join.Right.ElementType}?){n}),{l}=>{leftKey},{r}=>{rightKey},({a},{b})=>({tuple})({a},{b}))";
+        var nullable=Step(source,this.Repeats(join.Right),"Select",$"{n}=>({join.Right.ElementType}?){n}");
+        return Step(left,this.Repeats(join),"LeftJoin",$"{nullable},{l}=>{leftKey},{r}=>{rightKey},({a},{b})=>({tuple})({a},{b})");
     }
     private static bool IsExactIntegralPrimaryKey(BoundComparison equal,RowBinding row,string keyName)=>
         IsExactIntegralPrimaryKey(equal.Left,equal.Right,row,keyName)

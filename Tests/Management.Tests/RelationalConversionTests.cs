@@ -1,5 +1,6 @@
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
+using Seamless.Database.Rdbms;
 using Seamless.Management;
 using Seamless.Management.Server;
 using Designer=Seamless.Management.DatabaseDesigner;
@@ -409,6 +410,32 @@ public sealed class RelationalConversionTests(Xunit.Abstractions.ITestOutputHelp
         Assert.Equal(["Sales"],Designer.Schemas(stored.Definition));
         Assert.Equal(["Sales.Item","Sales.Item_Notes"],Designer.Objects(stored.Definition)
             .Where(item=>item.UsesRelation&&item.Kind=="Table").Select(item=>item.Id).ToArray());
+    }
+
+    // .rel の結果は集合。取り込んだビューは重なる行を残すので、主キーで行が重ならないと分かるものだけを変換する。
+    [Fact]
+    public void ConvertsImportedJoinViewsOnlyWhenTheirRowsCannotRepeat(){
+        var number=new DatabaseType(DatabaseTypeKind.Int32,false,SqlTypeName:"int");
+        ColumnCatalog Column(int ordinal,string name)=>new(ordinal,name,number,false);
+        var parents=new TableCatalog("Parents",[Column(1,"Id"),Column(2,"Rank")],new("PK_Parents",[new("Id",false)]));
+        var children=new TableCatalog("Children",[Column(1,"Id"),Column(2,"ParentId")],new("PK_Children",[new("Id",false)]));
+        const string join=" FROM dbo.Children c JOIN dbo.Parents p ON p.Id=c.ParentId";
+        var catalog=new DatabaseCatalog("Imported",[new("dbo",[parents,children],[
+            new("Known",[Column(1,"ChildId"),Column(2,"Rank")],null,"CREATE VIEW dbo.Known AS SELECT c.Id AS ChildId,p.Rank"+join),
+            new("Repeated",[Column(1,"ParentId"),Column(2,"Rank")],null,"CREATE VIEW dbo.Repeated AS SELECT p.Id AS ParentId,p.Rank"+join)
+        ])],"Japanese_CI_AS");
+        var generated=CSharpDatabaseGenerator.CombineImportedSource(CSharpDatabaseGenerator.Generate(catalog,
+            new ViewImportOptions(new Seamless.Database.SqlServer.SqlServerViewTranslator()){PreserveDuplicateRows=true}));
+        // 取り込んだままの結合キー (int?)l1.ParentId は、.rel 変換がまだ読めない。キーを列のままに直した C# で、行の重なりの判定を確かめる。
+        var original=new Definition("source","Imported",DefinitionKind.Database,generated.TypeFullName,"",
+            new("v1",[..generated.Files.Select(file=>new SourceFile(file.RelativePath,file.Content.Replace("1=>(int?)","1=>",StringComparison.Ordinal).Replace("2=>(int?)","2=>",StringComparison.Ordinal)))],[]));
+        var conversion=new RuntimeCompiler().ConvertDatabaseRelations(original,"target","TargetDb");
+        Assert.All(conversion.Tables.Tables,static table=>Assert.Null(table.UnsupportedReason));
+        var queries=conversion.Queries;
+        Assert.Null(Assert.Single(queries,item=>item.Source=="dbo.Known").UnsupportedReason);
+        var repeated=Assert.Single(queries,item=>item.Source=="dbo.Repeated");
+        Assert.Null(repeated.RelationalCode);
+        Assert.Contains("行が重ならない",repeated.UnsupportedReason);
     }
 
     [Fact]

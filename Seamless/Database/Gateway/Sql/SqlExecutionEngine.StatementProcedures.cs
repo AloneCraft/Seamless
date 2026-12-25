@@ -355,7 +355,7 @@ public sealed partial class SqlExecutionEngine{
             this.ReleaseReads();
             this.Complete(this.Results.RowsWritten);
         }
-        public int Assign<TRow>(IEnumerable<TRow> rows,Action<TRow> assign){
+        public int Assign<TRow>([global::Seamless.Linq.UnorderedEnumerable]IEnumerable<TRow> rows,Action<TRow> assign){
             ArgumentNullException.ThrowIfNull(rows);
             ArgumentNullException.ThrowIfNull(assign);
             this.EnsureActive();

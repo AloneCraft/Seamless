@@ -201,6 +201,68 @@ public sealed class DatabaseAccessPolicyAnalyzerTests{
                 .Select(item=>item.Location.SourceTree!.GetText().ToString(item.Location.SourceSpan)));
     }
 
+    // ビュー・表を返す関数の本体がそのまま返す並びは、射影や条件の中で同じ読み取り口を使ってよい。
+    [Fact,Trait("Category","Unit")]
+    public async Task ReturnedRowsOfViewsAndTableFunctionsMayReadTheReader(){
+        var diagnostics=await Analyze("""
+            extension(Shop.IReader reader){
+                public global::System.Collections.Generic.IEnumerable<Item> Counted=>
+                    global::System.Linq.Enumerable.Select(reader.Items,item=>new Item(reader.Other.Count));
+                public global::System.Collections.Generic.IEnumerable<Item> Filtered=>
+                    global::System.Linq.Enumerable.Select(global::System.Linq.Enumerable.Where(reader.Counted,
+                        item=>global::System.Linq.Enumerable.Any(reader.Other)),item=>item);
+                public global::System.Collections.Generic.IEnumerable<Item> Both=>global::System.Linq.Enumerable.Concat(
+                    global::System.Linq.Enumerable.Select(reader.Items,item=>new Item(reader.Items.Count)),
+                    global::System.Linq.Enumerable.Select(reader.Items,item=>new Item(reader.Other.Count)));
+                public global::System.Collections.Generic.IEnumerable<Item> Pairs=>global::System.Linq.Enumerable.Select(
+                    global::System.Linq.Enumerable.SelectMany(reader.Counted,left=>global::System.Linq.Enumerable.Where(
+                        global::System.Linq.Enumerable.Select(reader.Other,right=>(left,right)),pair=>reader.Items.Count>pair.right.Key)),
+                    pair=>pair.left);
+                public global::System.Collections.Generic.IEnumerable<Item> Joined=>global::System.Linq.Enumerable.Join(reader.Counted,
+                    global::System.Linq.Enumerable.Where(reader.Counted,item=>reader.Other.Count>0),left=>left.Key,right=>right.Key,(left,right)=>right);
+                public global::Seamless.Collections.ISet<Item> Unique=>global::Seamless.Linq.Set.Distinct(
+                    global::System.Linq.Enumerable.Select(reader.Counted,item=>new Item(reader.Other.Count)));
+                public global::Seamless.Collections.ISet<Item> Merged=>global::Seamless.Linq.Set.Union(
+                    global::Seamless.Linq.Set.Select(reader.Items,item=>new Item(reader.Items.Count)),
+                    global::Seamless.Linq.Set.Select(reader.Items,item=>new Item(reader.Other.Count)));
+                public global::System.Collections.Generic.IEnumerable<Item> Find(bool all){
+                    if(all){return reader.Items;}
+                    return global::System.Linq.Enumerable.Select(reader.Items,item=>new Item(reader.Other.Count));
+                }
+            }
+            """);
+        Assert.Empty(diagnostics);
+    }
+
+    // 並びを変数に入れる、別の API へ渡す、ラムダから返す、ビューでない所から返すのは、今までどおり許さない。
+    [Fact,Trait("Category","Unit")]
+    public async Task OnlyRowsReturnedByTheMemberItselfMayReadTheReader(){
+        var diagnostics=await Analyze("""
+            public static global::System.Collections.Generic.IEnumerable<Item> NotAView(Shop.IReader reader)=>
+                global::System.Linq.Enumerable.Select(reader.Items,item=>new Item(reader.Items.Count+1));
+            extension(Shop.IReader reader){
+                public global::System.Collections.Generic.IEnumerable<int> Values=>
+                    global::System.Linq.Enumerable.Select(reader.Items,item=>reader.Items.Count+2);
+                public global::System.Collections.Generic.IEnumerable<Item> Kept{get{
+                    var rows=global::System.Linq.Enumerable.Select(reader.Items,item=>new Item(reader.Items.Count+3));
+                    return rows;
+                }}
+                public global::System.Collections.Generic.IEnumerable<Item> Passed=>global::System.Linq.Enumerable.Empty<Item>()
+                    .Append(new Item(string.Join(",",global::System.Linq.Enumerable.Select(new[]{1},item=>reader.Items.Count+4)).Length));
+                public global::System.Collections.Generic.IEnumerable<Item> Deferred{get{
+                    Func<global::System.Collections.Generic.IEnumerable<Item>> read=()=>
+                        global::System.Linq.Enumerable.Select(new[]{1},item=>new Item(reader.Items.Count+5));
+                    return read();
+                }}
+            }
+            """);
+        Assert.All(diagnostics,item=>Assert.Equal("SDB010",item.Id));
+        var rejected=diagnostics.Select(item=>item.Location.SourceTree!.GetText().ToString(item.Location.SourceSpan)).ToArray();
+        foreach(var number in Enumerable.Range(1,5)){
+            Assert.Contains(rejected,text=>text.StartsWith("item=>",StringComparison.Ordinal)&&text.Contains("Count+"+number,StringComparison.Ordinal));
+        }
+    }
+
     // 再帰の部品は、基底・変わらない入力・1回分の式を同じ問い合わせの中で読むだけなので、DB の集合を渡してよい。
     [Fact,Trait("Category","Unit")]
     public async Task RecursiveAcceptsReaderSetsAndStepCapturingTheReader(){

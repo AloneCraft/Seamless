@@ -41,8 +41,8 @@ internal sealed record BoundExpandedViewFrom(RowBinding Row,BoundSelect Query):B
 }
 /// <summary>派生表(FROM の中の SELECT)と PIVOT。行は値のタプルで、列は Item1・Item2…。</summary>
 /// <remarks>
-/// 重複を除かない派生表(GROUP BY・集約・DISTINCT・UNION の無い SELECT と UNION ALL)は、最後の要素に元の行(<see cref="Identity"/>)を持つ。
-/// 同じ値の行が1つにまとまると、外側の集約(SUM・COUNT)が本物と変わるため。
+/// 重複を除かない派生表のうち、元の行が重ならないもの(<see cref="RowRepetition.CanMark"/>)は、最後の要素に元の行(<see cref="Identity"/>)を持つ。
+/// 同じ値の行が1つにまとまると、外側の集約(SUM・COUNT)が本物と変わるため。元の行が重なりうるものは、目印を持たず、IEnumerable のまま読む。
 /// </remarks>
 internal sealed record BoundDerivedFrom(RowBinding Row,BoundQuery Query,IReadOnlyList<SqlTypeDescriptor> Types,bool Identity):BoundFrom{
     public override string ElementType=>CSharpEmitter.TupleType(this.Types,this.Identity);

@@ -155,6 +155,17 @@ public static partial class Set {
         return source;
     }
 
+    /// <summary>重なりうる行の並びから重なりを除いた集合。</summary>
+    /// <remarks>
+    /// 拡張メソッドにはしない。IEnumerable に .Distinct() と書いたときの意味(System.Linq)を変えないため。
+    /// SQL の DISTINCT・UNION・GROUP BY を、IEnumerable を返すビューの行から ISet にするときに使う
+    /// (Document/refactoring-designs/20261224-素直なCSharpへの変換.md の「行の重複と戻り値の型」)。
+    /// </remarks>
+    public static SeamlessSet.ISet<T> Distinct<T>([UnorderedEnumerable] IEnumerable<T> rows) {
+        RequireSet(rows,nameof(rows));
+        return new DistinctSequenceSet<T>(() => rows);
+    }
+
     // 順序なし列を未注釈の ThrowIfNull(object) へ渡すと SEAMLINQ002 になるため、注釈付きの補助で検査する。
     private static void RequireSet<TSequence>([UnorderedEnumerable] TSequence? value,string name) where TSequence : class {
         if(value is null) {

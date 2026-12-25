@@ -31,6 +31,11 @@
 ## Coverageと診断
 
 - 行全体をキーとする `Seamless.Database.Table<T>` は、スキーマのプロパティから返した後も順序なしの表として扱います。表・保存表・取引中の表で、`UpdateRange` と `DeleteRange` は順序なしのキー列を受け取れます。`Rows.First()` のように順序に依存する演算には `SEAMLINQ001`、注釈のない `IEnumerable<T>` としてそのまま返す場合には `SEAMLINQ002` を報告します。静的な LINQ 呼び出しでは第1仮引数に対応する列を追跡し、名前付き引数で `source:` を後に書いても同じ診断になります。呼び出し側が `AsEnumerable()` で明示的に列挙へ切り替えても、表の行順は保証されません。
+- DB のビューと表を返す関数(`IReader` への拡張メンバーで、ちょうど `IEnumerable<行>` を返すもの)は、重なりうる行の集まりです。並び順は約束しません。
+  - 本体は、順序なしの列を注釈なしでそのまま返せます。返す並びを作る `Concat` も使えます(`SEAMLINQ001`・`SEAMLINQ002` を報告しません)。間に `Select` や `Where` を挟んでも同じです。
+  - それ以外は今までどおり止めます。`Take`・`First`・`OrderBy`、述語・射影の中や変数へ入れる `Concat`、行ではない `IEnumerable<int>` などです。
+  - 使う側では、結果を `ISet` のビューと同じく順序なしの列として扱います。`q.View.First()` は `SEAMLINQ001` です。
+- `Concat` は、どちらか一方の入力が順序なしなら、結果も順序なしの列として追跡します。
 
 公開 `System.Linq.Enumerable` API 名は Registry の Coverage 一覧と照合します。実装対象外は `OperatorCoverageKind.Excluded` で明示します。重複 Key、Priority 競合、Factory 型、Coverage、ProviderNative プロファイルの整合性は Generator 初期化時に検証し、不整合時は `FLINQ006` を報告します。
 

@@ -252,7 +252,10 @@ internal static class MemberBodyInlining{
             }
         }
         var callerNames=new HashSet<string>(callerMethod.DescendantTokens().Where(static token=>token.IsKind(SyntaxKind.IdentifierToken)).Select(static token=>token.ValueText),StringComparer.Ordinal);
-        var rewriter=new BodyRewriter(candidate.BodyModel,arguments,callerNames,traceHoists);
+        // ビュー・関数の本体が System.Linq.Enumerable の静的呼び出しで行をつなぐとき、その並びを展開の対象にする(下げるのは SetCallLowering)。
+        var rowCalls=new HashSet<InvocationExpressionSyntax>();
+        if(IsDatabaseQueryMember(candidate.Member)){SetCallLowering.CollectRowCalls(candidate.Body,candidate.BodyModel,rowCalls);}
+        var rewriter=new BodyRewriter(candidate.BodyModel,arguments,callerNames,traceHoists,rowCalls);
         var rewritten=(ExpressionSyntax)rewriter.Visit(candidate.Body)!;
         if(rewriter.Failure is {} failure){reason=failure;return false;}
         ExpressionSyntax result=SyntaxFactory.ParenthesizedExpression(rewritten.WithoutTrivia());
@@ -339,7 +342,7 @@ internal static class MemberBodyInlining{
     /// 本体の写しを作る。引数の名前を渡された式へ置き換え、型や静的メンバーは完全な名前で書き、呼び出し側の名前とぶつかる局所の名前を付け替える。
     /// 呼び出しには元の呼び出し先を目印として付け、取り込んだ後に同じ呼び出し先へ結び付いたかを確かめる。
     /// </summary>
-    private sealed class BodyRewriter(SemanticModel model,Dictionary<ISymbol,ExpressionSyntax> arguments,HashSet<string> callerNames,bool traceHoists):CSharpSyntaxRewriter{
+    private sealed class BodyRewriter(SemanticModel model,Dictionary<ISymbol,ExpressionSyntax> arguments,HashSet<string> callerNames,bool traceHoists,HashSet<InvocationExpressionSyntax> rowCalls):CSharpSyntaxRewriter{
         private readonly Dictionary<ISymbol,string> renamed=new(SymbolEqualityComparer.Default);
         private int nextName;
         public string? Failure{get;private set;}
@@ -355,6 +358,7 @@ internal static class MemberBodyInlining{
 
         public override SyntaxNode? VisitInvocationExpression(InvocationExpressionSyntax node){
             var visited=base.VisitInvocationExpression(node)!;
+            if(rowCalls.Contains(node)){visited=visited.WithAdditionalAnnotations(new SyntaxAnnotation(SetCallLowering.RowCallAnnotation));}
             if(model.GetSymbolInfo(node).Symbol is IMethodSymbol method){
                 var id=(method.ReducedFrom??method).OriginalDefinition.GetDocumentationCommentId();
                 if(id is not null){visited=visited.WithAdditionalAnnotations(new SyntaxAnnotation(BindingAnnotationKind,id));}
