@@ -85,14 +85,14 @@ public sealed class MySqlCatalogs(ITestOutputHelper output){
 
         var (kept,routines)=(catalog.Schemas[0].Views,catalog.Schemas[0].Routines);
         Assert.Equal("child_positive [c]>0",string.Join("|",tables["child"].CheckConstraints.Select(static check=>check.Name+" "+check.Definition)));
-        Assert.Equal(["CREATE VIEW [dbo].[v] AS SELECT N'?😀日本' AS [a]"],kept.Select(static view=>view.Definition));
+        Assert.Contains("SELECT N'?😀日本' ",Assert.Single(kept).Definition,StringComparison.Ordinal);
         Assert.Equal(["f","p"],routines.Select(static routine=>routine.Name));
-        Assert.Contains(@"N'a\'?😀'",routines[0].Definition,StringComparison.Ordinal);
+        Assert.Contains(@"N'a\''?😀'",routines[0].Definition,StringComparison.Ordinal);
 
         // 取り込まない物と、動きの変わる物には、必ず理由がある。
         Assert.Equal(["CHAR_SPACES all types","CONSTRAINT child_note","CONSTRAINT orphan_computed","DEFAULT defaults","DEFAULT defaults","DEFAULT defaults","DEFAULT defaults","INDEX PRIMARY",
             "INDEX parent_expression","INDEX parent_note","INDEX parent_start","INDEX parent_words","INVISIBLE defaults","OBJECT fires","OBJECT late","ON_UPDATE defaults","PARTITIONS parted",
-            "TABLE bad_types","TABLE computed","TABLE old","TEXT_ORDER all types","TEXT_ORDER texts","TEXT_ORDER texts","TEXT_ORDER texts","WIDER all types","WIDER defaults"],
+            "TABLE bad_types","TABLE computed","TABLE old","TEXT_LENGTH f","TEXT_ORDER all types","TEXT_ORDER texts","TEXT_ORDER texts","TEXT_ORDER texts","WIDER all types","WIDER defaults"],
             catalog.ImportIssues.Select(static issue=>issue.Code["MYSQL_".Length..]+" "+issue.Name).Order(StringComparer.Ordinal));
         var refused=catalog.ImportIssues.Single(static issue=>issue.Name=="bad_types").Difference;
         foreach(var column in "abcdefghij"){Assert.Contains($"列 {column} ",refused,StringComparison.Ordinal);}

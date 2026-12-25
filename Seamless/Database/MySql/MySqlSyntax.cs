@@ -325,7 +325,12 @@ internal sealed class MySqlSyntax{
             // INTERVAL 1 DAY + 日付。
             var (amount,unit)=this.Interval();
             this.NeedSymbol("+");
-            left=new MySqlDateMove(this.Bits(level+1),amount,unit,false);
+            left=new MySqlDateMove(this.Simple(),amount,unit,false);
+            // MySQL は、後ろに続く計算と比較を先に行ってから、間隔を足す。
+            if(this.Current is{Kind:TokenKind.Symbol,Text:not(")" or "," or ";" or "&&" or "||")}||this.Current.Text=="||"&&this.mode.PipesAreConcat
+                ||new[]{"DIV","MOD","IS","IN","NOT","LIKE","BETWEEN","REGEXP","RLIKE","SOUNDS","MEMBER"}.Any(word=>this.At(word))){
+                throw new NotSupportedException("INTERVAL を先に書いた足し算の後に計算が続く形は、足す順が分かりにくいため読めません。括弧を付けてください。");
+            }
         }else{left=this.Bits(level+1);}
         while(true){
             var token=this.Current;
