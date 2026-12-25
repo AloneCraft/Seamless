@@ -7,6 +7,7 @@ using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
 using Microsoft.CodeAnalysis.Diagnostics;
 using Npgsql;
+using Database.Verification.Tests;
 using Seamless.Database;
 using Seamless.Database.Compilation;
 using Seamless.Database.Gateway.Hosting;
