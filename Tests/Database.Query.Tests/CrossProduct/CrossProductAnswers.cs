@@ -222,6 +222,46 @@ public sealed class CrossProductAnswers(ITestOutputHelper output){
         await this.CompareReturned(tables,[],sources);
     }
 
+    /// <summary>文字から time への変換と、桁の違う time どうしの変換を、C# を通して T-SQL へ戻しても、丸め方とエラーが同じになること。</summary>
+    /// <remarks>time の列を持つ表は、ほかの製品の試験も使う共通の表に無い。</remarks>
+    [SqlServerFact,Trait("Category","LiveSqlServer")]
+    public async Task TimesAreTheSameAfterReturning(){
+        string?[] texts=["09:30","1PM","12AM"," 9:05:07.1234567 pm ","23:59:59.9999999","12:34:56.12345674","12:34:56:789","2024-02-29T12:34:56.7895","Feb 29 2024 1:02PM","2024-02-29","2024 February 29 1:02",
+            "1:02:03 +09:00","",null];
+        CrossTable[] tables=[..CrossProductFiles.Tables(),new("Clocks",["Id"],[new("Id","int","int"),new("Said","string","nvarchar(40)",true)],
+            [..texts.Select(static (text,index)=>new[]{index.ToString(System.Globalization.CultureInfo.InvariantCulture),text})])];
+        await this.CompareReturned(tables,[],[
+            new("ReadClocks","","procedure","",
+                """
+                CREATE PROCEDURE dbo.ReadClocks AS
+                BEGIN
+                    SET NOCOUNT ON;
+                    SELECT Id,CAST(Said AS time) AS Full7,CONVERT(time(3),Said) AS Milli,CAST(Said AS time(0)) AS Whole,CAST(CAST(Said AS time(4)) AS time(1)) AS Twice FROM dbo.Clocks;
+                    SELECT Id FROM dbo.Clocks WHERE CAST(Said AS time(2))>='12:00' AND CAST(Said AS time)<CAST('23:59:59.9999' AS time(4));
+                    SELECT Id,CASE WHEN Id<3 THEN CAST(Said AS time(0)) ELSE CAST(Said AS time(5)) END AS Longer,ISNULL(CAST(Said AS time(1)),'8:07:06.55') AS Filled FROM dbo.Clocks;
+                END
+                """,false,null,[[]]),
+            new("KeepClocks","","procedure","",
+                """
+                CREATE PROCEDURE dbo.KeepClocks AS
+                BEGIN
+                    SET NOCOUNT ON;
+                    DECLARE @a time='1:02:03.4567891',@b time(0),@c time(2)='23:59:59.999',@s nvarchar(20)=N'10:20:30.55',@n int=0;
+                    SET @b=@a;
+                    IF @b>@a SET @n+=1;
+                    SELECT @b AS B,@c AS C,@n AS N;
+                    SET @b=@s;
+                    SET @c=@b;
+                    SELECT @a AS A,@b AS B,@c AS C;
+                END
+                """,false,null,[[]]),
+            ..new[]{"25:00","0PM","1:02:03.1234567891","2024-02-30 1:02","noon"}.Select(static (text,index)=>new CrossSource("MissClock"+index.ToString(System.Globalization.CultureInfo.InvariantCulture),"","procedure","",
+                $"CREATE PROCEDURE dbo.MissClock{index.ToString(System.Globalization.CultureInfo.InvariantCulture)} AS BEGIN SET NOCOUNT ON; DECLARE @s nvarchar(40)=N'{text}'; SELECT CAST(@s AS time(3)) AS T; END",false,null,[[]]))]);
+        // 書式の番号によって、日付の付いた文字の答えとエラーが変わる。
+        await using var server=await CrossProductServer.CreateAsync(tables,["CREATE PROCEDURE dbo.StyledClock AS BEGIN SET NOCOUNT ON; SELECT CONVERT(time(0),Said,108) AS T FROM dbo.Clocks; END"]);
+        Assert.Contains("書式の番号 108 を付けた、文字から time",Assert.Single((await GenerateAsync(server)).Compatibility,static issue=>issue.Name=="StyledClock").Difference,StringComparison.Ordinal);
+    }
+
     /// <summary>順序から番号を出す NEXT VALUE FOR を、C# を通して T-SQL へ戻しても、番号とエラーが同じになること。</summary>
     [SqlServerFact,Trait("Category","LiveSqlServer")]
     public async Task SequencesAreTheSameAfterReturning(){

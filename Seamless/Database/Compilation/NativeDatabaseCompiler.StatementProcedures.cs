@@ -127,7 +127,7 @@ public sealed partial class NativeDatabaseCompiler{
             return method.Name switch{
                 "NVarChar" or "VarChar" or "NChar" or "Char" or "VarBinary" or "Binary"=>Sized(method.Name.ToLowerInvariant(),this.NumberOf(arguments[1].Expression)),
                 "Decimal"=>FormattableString.Invariant($"decimal({this.NumberOf(arguments[1].Expression)},{this.NumberOf(arguments[2].Expression)})"),
-                "DateTime2"=>FormattableString.Invariant($"datetime2({this.NumberOf(arguments[1].Expression)})"),
+                "DateTime2" or "Time"=>FormattableString.Invariant($"{method.Name.ToLowerInvariant()}({this.NumberOf(arguments[1].Expression)})"),
                 "Xml" or "Money" or "SmallMoney" or "DateTime" or "SmallDateTime"=>method.Name.ToLowerInvariant(),
                 _=>throw Unexpected(call)
             };
@@ -1103,6 +1103,7 @@ public sealed partial class NativeDatabaseCompiler{
                     }
                     return To(type,date,this.StyleOf(arguments[2]));
                 }
+                case "StringToTime":return To(FormattableString.Invariant($"time({this.NumberOf(arguments[1])})"),this.Expression(value));
                 case "BinaryToString":{
                     // 文字の種類で、バイト列の読み方が変わる。
                     var text=this.ConstantOf(arguments[1]) is true?type:type.TrimStart('n');
@@ -1122,7 +1123,8 @@ public sealed partial class NativeDatabaseCompiler{
             }
             var type=method.Name switch{
                 "ToDateTime"=>"datetime","ToSmallDateTime"=>"smalldatetime","ToDate"=>"date",
-                "ToDateTime2"=>FormattableString.Invariant($"datetime2({this.NumberOf(arguments[1])})"),_=>null
+                "ToDateTime2"=>FormattableString.Invariant($"datetime2({this.NumberOf(arguments[1])})"),
+                "ToTime"=>FormattableString.Invariant($"time({this.NumberOf(arguments[1])})"),_=>null
             };
             if(type is null){return null;}
             if(this.Function(value,"ConversionFunctions") is{Name:"StringToDateTime",Arguments:[_,var text,var style,..]}){

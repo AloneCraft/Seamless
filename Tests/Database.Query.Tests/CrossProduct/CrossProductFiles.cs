@@ -129,7 +129,7 @@ internal sealed record CrossTables(CrossTable[] Tables,CrossSet[] Sets,CrossTabl
 /// <param name="Without">除く行の Id。</param><param name="Required">NULL を許さない列へ変える列。</param>
 internal sealed record CrossSet(string Name,string Note,string Table,string[] Without,string[]? Required=null);
 internal sealed record CrossTable(string Name,string[] PrimaryKey,CrossColumn[] Columns,string?[][] Rows,string[][]? Unique=null,string[]? Checks=null,CrossForeignKey[]? ForeignKeys=null);
-/// <param name="Type">byte・short・int・long・bool・decimal・float・double・string・date・datetime・guid・bytes。</param>
+/// <param name="Type">byte・short・int・long・bool・decimal・float・double・string・date・datetime・guid・bytes。答えの列には time もある。</param>
 internal sealed record CrossColumn(string Name,string Type,string SqlServer,bool Nullable=false,string? Collation=null,string? Compare=null);
 internal sealed record CrossForeignKey(string[] Columns,string Table);
 internal sealed record CrossSource(string Name,string Group,string Kind,string Note,string Sql,bool Ordered,string? Differs,Dictionary<string,string?>[] Calls);
@@ -160,6 +160,7 @@ internal static class CrossValue{
         byte[] bytes=>Convert.ToHexString(bytes),
         DateOnly day=>type=="date"?day.ToString("yyyy-MM-dd",CultureInfo.InvariantCulture):Text(day.ToDateTime(TimeOnly.MinValue),type),
         DateTime moment=>moment.ToString(type=="date"&&moment.TimeOfDay==TimeSpan.Zero?"yyyy-MM-dd":"yyyy-MM-ddTHH:mm:ss.fffffff",CultureInfo.InvariantCulture),
+        TimeSpan clock=>clock.ToString("hh\\:mm\\:ss\\.fffffff",CultureInfo.InvariantCulture),
         float number=>number.ToString("R",CultureInfo.InvariantCulture),
         double number=>number.ToString("R",CultureInfo.InvariantCulture),
         // 小数の後ろの0は、型の桁(列の情報)で分かるので落とす。

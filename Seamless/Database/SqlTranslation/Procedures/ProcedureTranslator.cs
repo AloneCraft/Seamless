@@ -277,6 +277,7 @@ internal sealed partial class ProcedureTranslator{
             "datetime"=>$"{Variables}.DateTime({value})",
             "smalldatetime"=>$"{Variables}.SmallDateTime({value})",
             "datetime2"=>$"{Variables}.DateTime2({value},{type.Scale??7})",
+            "time" when type.Scale is <7 and var digits=>$"{Variables}.Time({value},{digits})",
             _=>null
         };
     }
