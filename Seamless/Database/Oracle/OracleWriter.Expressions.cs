@@ -1,6 +1,7 @@
 using System.Collections.Immutable;
 using System.Globalization;
 using System.Numerics;
+using System.Text.RegularExpressions;
 using Seamless.Database.Compilation;
 using Seamless.Database.Rdbms;
 using Seamless.Database.SqlServer.Functions;
@@ -180,17 +181,19 @@ internal sealed partial class OracleWriter{
         if(first.IsAmbiguous||second.IsAmbiguous){throw Ambiguous("");}
         if(first.Large||second.Large){throw new NotSupportedException("長い文字(CLOB)は、Oracle では比べることができません。");}
         var (a,b)=(this.Ordinal(left,qualifier),this.Ordinal(right,qualifier));
+        // 比べ方は両側に書く。片側だけだと、Oracle が反対側の列を、比べ方の付いた索引の列に置き換えて、比べ方がぶつかったというエラーにすることがある。
+        var rule=right is NativeConstantExpression?"":" COLLATE BINARY";
         // 空の文字列と NULL は、どちらも NULL になるが、等しくない。
         var together=first.Null&&second.Null||first.Empty&&second.Empty;
         var (x,y)=(first.Null||first.Empty,second.Null||second.Empty);
         // 否定の中では、不明を偽と区別しなければならない。
         string Known(string condition)=>this.exact&&(x||y)?"("+condition+" IS TRUE)":condition;
         if(!different){
-            var equal=a+" COLLATE BINARY="+b;
+            var equal=a+" COLLATE BINARY="+b+rule;
             if(together){return Known("("+equal+" OR "+a+" IS NULL AND "+b+" IS NULL)");}
             return Known("("+equal+")");
         }
-        var result=a+" COLLATE BINARY<>"+b;
+        var result=a+" COLLATE BINARY<>"+b+rule;
         if(x&&y){return Known("("+result+" OR "+a+" IS NULL"+(together?" AND "+b+" IS NOT NULL OR "+a+" IS NOT NULL AND ":" OR ")+b+" IS NULL)");}
         return Known("("+result+(x?" OR "+a+" IS NULL":y?" OR "+b+" IS NULL":"")+")");
     }
@@ -253,9 +256,10 @@ internal sealed partial class OracleWriter{
             if(!trims){return "("+this.Prefixed(left,leftText,a,qualifier)+rule+operation+TextLiteral("x"+text,national:true)+")";}
             return "("+this.Filled(a,leftText,value,()=>this.Present(left,qualifier),SqlTypeRules.IsUnicode(first))+rule+operation+TextLiteral(text,national)+")";
         }
-        if(trims){return "("+Side(left,leftText,a,first)+rule+operation+Side(right,rightText,b,second)+")";}
-        if(!a.Empty&&!b.Empty){return "("+this.Text(left,leftText)+rule+operation+this.Text(right,rightText)+")";}
-        return "("+this.Prefixed(left,leftText,a,qualifier)+rule+operation+this.Prefixed(right,rightText,b,qualifier)+")";
+        // ここから先は、両側とも定数ではない。比べ方は両側に書く(理由は Same と同じ)。
+        if(trims){return "("+Side(left,leftText,a,first)+rule+operation+Side(right,rightText,b,second)+rule+")";}
+        if(!a.Empty&&!b.Empty){return "("+this.Text(left,leftText)+rule+operation+this.Text(right,rightText)+rule+")";}
+        return "("+this.Prefixed(left,leftText,a,qualifier)+rule+operation+this.Prefixed(right,rightText,b,qualifier)+rule+")";
 
         string Side(NativeExpression expression,string text,OracleTextState state,SqlTypeDescriptor type)=>
             this.Filled(state,text,"RTRIM("+text+")",()=>this.Present(expression,qualifier),SqlTypeRules.IsUnicode(type));
@@ -544,6 +548,8 @@ internal sealed partial class OracleWriter{
         // 濁点を別の文字で書いた値などは、Oracle の LIKE では答えが変わる。そういう文字が入りえない値と、番号で比べるときは、調べない。
         var letters=!rules.IsBinary&&(national||rules.CodePage!=1252)&&!this.IsAscii(value);
         var splits=rules.SplitsLastCharacter&&escape is null&&!ansi;
+        // _ が絵文字の全体に合う決まり。NVARCHAR2 の LIKE の _ は、絵文字の半分に合う。LIKE4 も、% や ESCAPE があると半分に合うことがある。
+        var whole=rules is{IsBinary:true,KeepsSurrogatePairs:true}&&national&&!this.IsAscii(value);
         if(pattern is NativeConstantExpression{Value:string constant}){
             // 打ち消しの印は、Oracle では % と _ と印そのものの前にだけ書ける。ほかの文字の前の印は外す。
             var written=new global::System.Text.StringBuilder();
@@ -554,8 +560,10 @@ internal sealed partial class OracleWriter{
             var wild=0;
             var last=' ';
             // 表の決まりだけは、合わない行を断るので、長さの決まった形なら1文字ずつ比べて書ける。
-            var classes=this.constraint&&escape is null&&!state.Large&&constant.Contains('[',StringComparison.Ordinal);
+            var classes=this.constraint&&escape is null&&!state.Large&&HasSet(constant,rules.IsBinary);
             if(classes){(last,blank)=('x',false);}
+            // _ が、絵文字の全体に合うか。
+            var points=false;
             for(var index=classes?constant.Length:0;index<constant.Length;index++){
                 var character=constant[index];
                 if(character==escape){
@@ -586,7 +594,10 @@ internal sealed partial class OracleWriter{
                 }
                 if(character=='['){throw new NotSupportedException("LIKE の [ ] の指定は、Oracle にはありません。");}
                 // 絵文字の数え方の違いは、1文字に合う _ だけに出る。
-                if(character=='_'&&this.constraint){this.RequireUtf16(value,wanted);}
+                if(character=='_'){
+                    if(whole){points=true;}
+                    else if(this.constraint){this.RequireUtf16(value,wanted);}
+                }
                 blank&=character=='%';
                 last=character;
                 // Oracle の LIKE は、% の直後の _ を、合うはずの値にも合わないとすることがある。同じ意味の _% の順にする。
@@ -604,7 +615,7 @@ internal sealed partial class OracleWriter{
                 if(state.Large){throw new NotSupportedException("長い文字(CLOB)と空の LIKE は書けません。");}
                 return this.EmptyComparison("=",value,text,state with{Empty=true},qualifier);
             }
-            var match=classes?Classes(constant,text,rule,national):text+rule+" LIKE "+Form(written.ToString())+Mark();
+            var match=points?"REGEXP_LIKE("+text+rule+","+Pattern()+",'cn')":classes?Classes(constant,text,rule,national):text+rule+" LIKE "+Form(written.ToString())+Mark();
             if(letters&&!classes&&!blank){
                 if(this.constraint){match=Settled();}
                 else{match=this.Exactly(text,match,Form(written.ToString()),escaped?TextLiteral(mark.ToString(),true):"NULL",wanted,splits,OracleLetters.Joins(constant));}
@@ -617,6 +628,22 @@ internal sealed partial class OracleWriter{
 
             string Form(string characters)=>TextLiteral(characters,national||!constant.All(char.IsAscii));
             string Mark()=>escaped?" ESCAPE "+TextLiteral(mark.ToString(),national):"";
+            // 正規表現の . は、絵文字の全体に合う。$ は最後の改行の前にも合うので、\z を使う。
+            string Pattern(){
+                var form=new global::System.Text.StringBuilder(@"\A");
+                for(var index=0;index<written.Length;index++){
+                    var character=written[index];
+                    if(escaped&&character==mark){character=written[++index];}
+                    else if(character is '%' or '_'){
+                        form.Append(character=='%'?".*":".");
+                        continue;
+                    }
+                    if(@"\.*+?|()[]{}^$".Contains(character,StringComparison.Ordinal)){form.Append('\\');}
+                    form.Append(character);
+                }
+                // Oracle の正規表現は、512 バイトまで。
+                return form.Length<=250?TextLiteral(form.Append(@"\z").ToString(),true):throw new NotSupportedException("長すぎる LIKE の形は、Oracle の形で書けません。");
+            }
             // 表の決まりの中では、補助の関数を呼べない。2つに分けて書いた文字を、1文字の形にまとめてから比べる。まとめられずに決まらない値は、行を断る。
             string Settled(){
                 var composed=written.ToString().Normalize(global::System.Text.NormalizationForm.FormC);
@@ -639,7 +666,9 @@ internal sealed partial class OracleWriter{
         var form=this.states.Get(pattern);
         if(form.Large){throw new NotSupportedException("長い文字(CLOB)は、LIKE の形に使えません。");}
         var given=this.Text(pattern,this.Expression(pattern,qualifier));
-        var simple=text+rule+" LIKE "+(literal?this.Support("like_pattern",given,"1"):this.Support("like_pattern",given));
+        // VARCHAR2 の _ は、絵文字の全体に合う。直した文字が 4000 バイトを超えると、Oracle がエラーにする。
+        var simple=whole&&!state.Large?"TO_CHAR("+text+")"+rule+" LIKE TO_CHAR("+this.Support("like_pattern",given,literal?"1":"0")+")"
+            :text+rule+" LIKE "+(whole?this.Support("like_pattern",given,literal?"1":"0","1"):literal?this.Support("like_pattern",given,"1"):this.Support("like_pattern",given));
         var variable="("+(letters?this.Exactly(text,simple,this.Support("like_pattern",given),"NULL",wanted,splits,false,this.IsAscii(pattern)?null:given):simple);
         if(!state.Empty&&!form.Empty){return variable+")";}
         if(this.exact||state.IsAmbiguous||form.IsAmbiguous){throw new NotSupportedException("空の文字列になりうる値の、定数でない LIKE の否定は書けません。");}
@@ -655,6 +684,8 @@ internal sealed partial class OracleWriter{
         if(variable is not null){special="("+special+" OR "+OracleLetters.Special(variable,pairs)+")";}
         return "(NOT "+special+" AND "+simple+" OR "+special+" AND "+exact+")";
     }
+    // 1文字ずつ比べて書く [ ] があるか。文字の番号で比べるときの、1文字だけの [ ] は、Oracle の LIKE の ESCAPE で同じ答えになる。ほかの比べ方の LIKE は、x に Ⅹ も合わせてしまう。
+    private static bool HasSet(string pattern,bool binary)=>(binary?Regex.Replace(pattern,@"\[[^\^\]]\]","",RegexOptions.CultureInvariant):pattern).Contains('[',StringComparison.Ordinal);
     // [ ] のある、長さの決まった LIKE。1文字ずつ、同じ比べ方で確かめる。
     // SQL Server は、後ろに付く濁点やアクセントを前の文字と合わせて1文字と数える。そういう値は長さが合わず、行を断る側に外れる。
     // 1文字に何でも合う _ と [^ ] は、濁点だけの文字にも合ってしまい、断るべき行を入れるので書かない。
