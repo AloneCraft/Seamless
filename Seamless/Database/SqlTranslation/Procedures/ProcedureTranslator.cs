@@ -9,7 +9,10 @@ namespace Seamless.Database.SqlTranslation;
 /// <param name="Parameters">C# の引数。読み取り口と窓口を除く。</param>
 /// <param name="Body">波かっこで囲んだ本体。</param>
 /// <param name="RunsAsOwner">所有者の権限で動く手続きか。</param>
-internal sealed record TranslatedProcedure(string Parameters,string Body,bool RunsAsOwner);
+internal sealed record TranslatedProcedure(string Parameters,string Body,bool RunsAsOwner){
+    /// <summary>手続きの中だけの表の、1行の型。手続きと同じクラスの中に宣言する。</summary>
+    internal IReadOnlyList<(string Name,string Text)> RowTypes{get;init;}=[];
+}
 
 /// <summary>C# と SQL Server で、手続きの動きが変わる所。取り込みと書き出しの下見で知らせる。</summary>
 /// <param name="StopsOnError">SQL Server ではエラーの後も次の文へ進むが、C# ではそこで止まるか。</param>
@@ -175,7 +178,7 @@ internal sealed partial class ProcedureTranslator{
             throw new TranslationUnsupportedException(warning.Code,warning.Message,warning.Line,warning.Column);
         }
         var text=new StringBuilder("{\n").Append(this.hoisted).Append(this.code).Append('}');
-        return new(parameters.Declaration,text.ToString(),owner);
+        return new(parameters.Declaration,text.ToString(),owner){RowTypes=this.rowTypes};
     }
 
     private bool ReadOptions(){
@@ -730,8 +733,8 @@ internal sealed partial class ProcedureTranslator{
             this.binder.ForgetNames();
         }
     }
-    private string Rows(BoundQuery query,Func<IReadOnlyList<BoundExpression>,IEnumerable<BoundExpression>>? project=null,bool inPlace=false){
-        var rows=this.emitter.ProcedureRows(query,project,inPlace);
+    private string Rows(BoundQuery query,Func<IReadOnlyList<BoundExpression>,IEnumerable<BoundExpression>>? project=null,Func<IReadOnlyList<string>,string>? row=null){
+        var rows=this.emitter.ProcedureRows(query,project,row);
         if(this.recursion is not{} parts){return rows;}
         return $"global::Seamless.Database.SqlServer.Functions.SqlRecursiveCte.Project({this.emitter.RecursiveCteRows(parts.Anchor,parts.Types)},"
             +$"{parts.Input}=>{this.emitter.RecursiveCteRows(parts.Step,parts.Types)},{parts.Output}=>{rows},{this.maximumRecursion.ToString(CultureInfo.InvariantCulture)})";
@@ -836,6 +839,8 @@ internal sealed partial class ProcedureTranslator{
         if(specification.OutputClause is{} output){throw Unsupported(output,"OUTPUT の付いた書き込みは、まだ変換できません。");}
         if(specification.OutputIntoClause is{} into&&specification is not UpdateSpecification){throw Unsupported(into,"OUTPUT の付いた書き込みは、まだ変換できません。");}
     }
+    /// <summary>列を書かない INSERT が値を入れる列。番号と計算列を除いた全部で、表の順に並ぶ。</summary>
+    private static CatalogColumn[] Unlisted(CatalogRelation relation)=>[..relation.Columns.Where(static column=>!column.IsIdentity&&!column.IsComputed)];
     private string Insert(InsertStatement statement){
         var insert=statement.InsertSpecification;
         CheckWrite(insert);
@@ -878,11 +883,10 @@ internal sealed partial class ProcedureTranslator{
         }
         return $"{Window}.Insert({target},[{string.Join(",",columns.Select(static column=>CSharpNames.String(column.Name)))}],{rows})";
 
-        // 列を書かない INSERT は、番号と計算列を除いた全部の列へ、順に入れる。値が全部の列の数だけあれば、除く列は無い。
         void Unnamed(int count){
             if(columns.Length!=0){return;}
-            if(count!=relation.Columns.Count){throw Unsupported(insert,"番号や計算列のある表へ、列を書かずに入れる INSERT は、まだ変換できません。");}
-            columns=[..relation.Columns];
+            columns=Unlisted(relation);
+            if(count!=columns.Length){throw Unsupported(insert,"INSERT の列と値の数が違います。");}
         }
         string Selected(QueryExpression query){
             var ordered=query.OrderByClause is not null;

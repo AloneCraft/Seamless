@@ -2286,7 +2286,7 @@ public sealed class GatewayTdsTransactionAuthorization{
                 Procedure("FailMixed","INSERT INTO dbo.Rows VALUES (@id); SELECT Id FROM dbo.Rows WHERE Id=@id; INSERT INTO dbo.Rows VALUES (1);"),
                 Procedure("SpoolMixed","INSERT INTO dbo.Rows VALUES (@id); SELECT Id FROM dbo.Rows WHERE Id=@id; SELECT REPLICATE(CAST(N'x' AS nvarchar(max)),65536);"),
                 Procedure("StreamMixed","INSERT INTO dbo.Rows VALUES (@id); SELECT Id FROM dbo.Rows WHERE Id=@id; SELECT REPLICATE(CAST(N'x' AS nvarchar(max)),4194304);"),
-                Procedure("UnsupportedPair","INSERT INTO dbo.Rows VALUES (@id); PRINT @id;"),
+                Procedure("UnsupportedPair","INSERT INTO dbo.Rows VALUES (@id); WAITFOR DELAY '00:00:00';"),
                 Procedure("ReadTwice","SELECT Id FROM dbo.Rows WHERE Id=@id; SELECT COUNT(*) FROM dbo.Rows;",mutation:false),
                 Procedure("ReadFault","SELECT Id FROM dbo.Rows WHERE Id=@id; SELECT 1/(Id-@id) FROM dbo.Rows WHERE Id=@id;",mutation:false),
                 new("dbo","SetOutputs",RoutineKind.StoredProcedure,null,[new(1,"@id",number,false),new(2,"@total",wide,true),new(3,"@label",label,true)],[],
@@ -2456,7 +2456,7 @@ public sealed class GatewayTdsTransactionAuthorization{
             Assert.Equal(4,await Count(reader));
             Assert.Equal(2,await Sql(reader,"DELETE FROM dbo.Rows WHERE Id IN (10,11)"));
             Assert.Equal(2627,(await Assert.ThrowsAsync<SqlException>(()=>Sql(client,"EXEC dbo.FailPair @id=12"))).Number);
-            await AssertRolledBack(reader,12);
+            await AssertKept(reader,12);
             await using(var tx=(SqlTransaction)await client.BeginTransactionAsync(cancel)){
                 Assert.Equal(1,await Sql(client,"INSERT INTO dbo.Rows VALUES (13)",tx));
                 await AssertReadTwice(client,13,3,tx);
@@ -2466,23 +2466,23 @@ public sealed class GatewayTdsTransactionAuthorization{
                 Assert.Equal(1,await Sql(client,"INSERT INTO dbo.Rows VALUES (15)",tx));
                 await tx.CommitAsync(cancel);
             }
-            await AssertRolledBack(reader,14);
+            await AssertKept(reader,14);
             Assert.Equal(2,await Sql(reader,"DELETE FROM dbo.Rows WHERE Id IN (13,15)"));
             await AssertMixed(client,16,2);
             Assert.Equal(3,await Count(reader));
             Assert.Equal(1,await Sql(reader,"DELETE FROM dbo.Rows WHERE Id=16"));
             using(var failing=new SqlCommand("EXEC dbo.FailMixed @id=16",client)){
-                Assert.Equal(2627,(await Assert.ThrowsAsync<SqlException>(()=>failing.ExecuteReaderAsync(cancel))).Number);
+                await AssertFailsAfterRow(failing,16,2627);
             }
-            await AssertRolledBack(reader,16);
+            await AssertKept(reader,16);
             await using(var tx=(SqlTransaction)await client.BeginTransactionAsync(cancel)){
                 await AssertMixed(client,16,2,tx);
                 using var failing=new SqlCommand("EXEC dbo.FailMixed @id=18",client,tx);
-                Assert.Equal(2627,(await Assert.ThrowsAsync<SqlException>(()=>failing.ExecuteReaderAsync(cancel))).Number);
+                await AssertFailsAfterRow(failing,18,2627);
                 Assert.Equal(1,await Sql(client,"INSERT INTO dbo.Rows VALUES (19)",tx));
                 await tx.CommitAsync(cancel);
             }
-            await AssertRolledBack(reader,18);
+            await AssertKept(reader,18);
             Assert.Equal(2,await Sql(reader,"DELETE FROM dbo.Rows WHERE Id IN (16,19)"));
             Assert.Equal(2,await Count(client));
             var procedureSpool=Path.Combine(root,"db","transactions","query-spool");
@@ -2492,6 +2492,7 @@ public sealed class GatewayTdsTransactionAuthorization{
                 using var limited=new SqlCommand("EXEC dbo.SpoolMixed @id=20",client);
                 var failure=await Assert.ThrowsAsync<SqlException>(()=>limited.ExecuteReaderAsync(cancel));
                 Assert.Contains("Resource limit exceeded: TemporaryStorage",failure.Message);
+                await AssertKept(reader,20);
                 Assert.Equal(2,await Count(client));
                 Assert.Empty(Directory.EnumerateFileSystemEntries(procedureSpool,"scope-*"));
                 await using var tx=(SqlTransaction)await client.BeginTransactionAsync(cancel);
@@ -2499,7 +2500,7 @@ public sealed class GatewayTdsTransactionAuthorization{
                 var inside=await Assert.ThrowsAsync<SqlException>(()=>limited.ExecuteReaderAsync(cancel));
                 Assert.Contains("Resource limit exceeded: TemporaryStorage",inside.Message);
                 using var inspect=new SqlCommand("SELECT Id FROM dbo.Rows WHERE Id=20",client,tx);
-                Assert.Null(await inspect.ExecuteScalarAsync(cancel));
+                Assert.Equal(20,await inspect.ExecuteScalarAsync(cancel));
                 await tx.RollbackAsync(cancel);
             }
             await AssertRolledBack(reader,20);
@@ -2521,7 +2522,7 @@ public sealed class GatewayTdsTransactionAuthorization{
             await AssertRolledBack(reader,16);
             policy.PublishPolicy(Policy(4,true,delete:false));
             Assert.Equal(229,(await Assert.ThrowsAsync<SqlException>(()=>Sql(client,"EXEC dbo.DeleteAfterInsert @id=17"))).Number);
-            await AssertRolledBack(reader,17);
+            await AssertKept(reader,17);
             Assert.Equal(2,await Count(reader));
 
             using(var text=new SqlCommand("SELECT @value",reader)){
@@ -2765,18 +2766,18 @@ public sealed class GatewayTdsTransactionAuthorization{
                 using(var fail=new SqlCommand("dbo.FailOutput",client){CommandType=CommandType.StoredProcedure}){
                     fail.Parameters.Add("@id",SqlDbType.Int).Value=22;
                     var work=fail.Parameters.Add("@work",SqlDbType.Int);work.Direction=ParameterDirection.InputOutput;work.Value=-1;
-                    Assert.Equal(8134,(await Assert.ThrowsAsync<SqlException>(()=>fail.ExecuteReaderAsync(cancel))).Number);
+                    await AssertFailsAfterRow(fail,23,8134);
                     Assert.Equal(-1,work.Value);
+                    await AssertKept(reader,23);
                     await using var tx=(SqlTransaction)await client.BeginTransactionAsync(cancel);
                     fail.Transaction=tx;
-                    Assert.Equal(8134,(await Assert.ThrowsAsync<SqlException>(()=>fail.ExecuteReaderAsync(cancel))).Number);
-                    Assert.Equal(1,await Sql(client,"INSERT INTO dbo.Rows VALUES (23)",tx));
+                    await AssertFailsAfterRow(fail,23,8134);
                     await tx.CommitAsync(cancel);
                 }
-                Assert.Equal(1,await Sql(reader,"DELETE FROM dbo.Rows WHERE Id=23"));
+                await AssertKept(reader,23);
                 const string overflow="DECLARE @work tinyint; EXEC dbo.WriteOutput 200, @work OUTPUT; SELECT @work AS Value;";
                 Assert.Equal(8115,(await Assert.ThrowsAsync<SqlException>(()=>Sql(client,overflow))).Number);
-                await AssertRolledBack(reader,201);
+                await AssertKept(reader,201);
                 const string read="DECLARE @work int=9; EXEC dbo.ReadOutput 22, @work OUTPUT; SELECT @work AS Value;";
                 using var command=new SqlCommand(read,client);
                 using var result=await command.ExecuteReaderAsync(cancel);
@@ -2861,6 +2862,15 @@ public sealed class GatewayTdsTransactionAuthorization{
                         Volatile.Write(ref sent,sent+length);
                     }
                 }
+            }
+            // SQL Server は1つの文ごとに確定する。後の文が失敗しても、先に書いた行は残る。
+            async Task AssertKept(SqlConnection connection,int key)=>Assert.Equal(1,await Sql(connection,$"DELETE FROM dbo.Rows WHERE Id={key}"));
+            // 失敗より前に読んだ行は、先に届く。
+            async Task AssertFailsAfterRow(SqlCommand command,int key,int number){
+                using var rows=await command.ExecuteReaderAsync(cancel);
+                Assert.True(await rows.ReadAsync(cancel));
+                Assert.Equal(key,rows.GetInt32(0));
+                Assert.Equal(number,(await Assert.ThrowsAsync<SqlException>(async()=>{while(await rows.ReadAsync(cancel)||await rows.NextResultAsync(cancel)){}})).Number);
             }
             async Task AssertRolledBack(SqlConnection connection,int key){
                 Assert.Equal(1,await Sql(connection,$"INSERT INTO dbo.Rows VALUES ({key})"));

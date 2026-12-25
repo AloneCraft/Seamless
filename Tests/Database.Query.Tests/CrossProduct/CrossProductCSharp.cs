@@ -73,7 +73,7 @@ internal sealed class CrossProductCSharp:IDisposable{
                     var set=(ResultSet)arguments![0]!;
                     this.Results.Add(new([..set.Columns.Select(static column=>Column(column.Name,column.Type))],true,[..set.Rows.Select(static row=>Texts(row))]));
                     return null;
-                case "SuppressRowCountNotification" or "Complete":return null;
+                case "SuppressRowCountNotification" or "Complete" or "CompleteWrite" or "RecordIdentity":return null;
                 case "get_ReturnStatus":return 0;
                 default:throw new NotSupportedException(method.Name);
             }

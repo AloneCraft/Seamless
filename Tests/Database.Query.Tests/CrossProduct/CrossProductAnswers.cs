@@ -252,11 +252,48 @@ public sealed class CrossProductAnswers(ITestOutputHelper output){
         }
     }
 
-    private async Task CompareReturned(CrossTable[] tables,string[] before,CrossSource[] sources){
-        await using var original=await CrossProductServer.CreateAsync(tables,[..before,..sources.Select(static source=>source.Sql)]);
+    /// <summary>番号と計算列のある表へ、列を書かずに入れる INSERT を、C# を通して T-SQL へ戻しても、同じ列へ入ること。</summary>
+    [SqlServerFact,Trait("Category","LiveSqlServer")]
+    public Task UnlistedColumnsAreTheSameAfterReturning()=>this.CompareReturned(
+        [..CrossProductFiles.Tables(),new("Counted",["Id"],[new("V","int","int",true),new("Id","int","int IDENTITY(10,5)"),new("S","string","nvarchar(9)",true)],[])],
+        ["ALTER TABLE dbo.Counted ADD W AS V*2","ALTER TABLE dbo.Counted ADD Z int NULL"],
+        [new("WriteUnlisted","","procedure","",
+            """
+            CREATE PROCEDURE dbo.WriteUnlisted AS
+            BEGIN
+                SET NOCOUNT ON;
+                INSERT dbo.Counted VALUES(1,N'a',3),(2,NULL,4);
+                INSERT dbo.Counted SELECT Id,N'b',CustomerId FROM dbo.Orders WHERE Id=3;
+                INSERT dbo.Counted VALUES(5,DEFAULT,6);
+                MERGE dbo.Counted AS t USING(SELECT 7 AS a) AS s ON t.V=s.a WHEN NOT MATCHED THEN INSERT VALUES(s.a,N'm',NULL);
+                SELECT Id,V,S,W,Z FROM dbo.Counted;
+            END
+            """,false,null,[[]])]);
+
+    /// <summary>照合順序を書いていない一時表の文字の列は、データベースではなく、サーバーの照合順序で比べること。</summary>
+    [SqlServerFact,Trait("Category","LiveSqlServer")]
+    public Task TemporaryTextIsTheSameAfterReturning()=>this.CompareReturned(CrossProductFiles.Tables(),[],
+        [new("CompareTemporaryText","","procedure","",
+            """
+            CREATE PROCEDURE dbo.CompareTemporaryText AS
+            BEGIN
+                SET NOCOUNT ON;
+                CREATE TABLE #t(Id int NOT NULL PRIMARY KEY,A nvarchar(9) NULL,B char(3) NOT NULL UNIQUE,C varchar(9) COLLATE DATABASE_DEFAULT NULL);
+                DECLARE @v TABLE(A nvarchar(9) NULL);
+                DECLARE @error int;
+                INSERT #t VALUES(1,N'abc','x','abc'),(2,N'ABC','y','ABC');
+                INSERT @v(A) VALUES(N'abc'),(N'ABC');
+                BEGIN TRY INSERT #t(Id,A,B) VALUES(3,NULL,'X'); END TRY BEGIN CATCH SET @error=ERROR_NUMBER(); END CATCH
+                SELECT (SELECT COUNT(*) FROM #t WHERE A=N'abc') AS Temporary,(SELECT COUNT(*) FROM #t WHERE C='abc') AS Written,
+                    (SELECT COUNT(*) FROM @v WHERE A=N'abc') AS Variable,@error AS Error;
+            END
+            """,false,null,[[]])],"Latin1_General_BIN2");
+
+    private async Task CompareReturned(CrossTable[] tables,string[] before,CrossSource[] sources,string collation=CrossProductServer.Collation){
+        await using var original=await CrossProductServer.CreateAsync(tables,[..before,..sources.Select(static source=>source.Sql)],collation);
         var restored=await ReturnAsync(original,tables,sources);
         foreach(var item in restored){output.WriteLine($"---- {item.Name}\n{item.Sql}");}
-        await using var server=await CrossProductServer.CreateAsync(tables,[..before,..restored.Select(static item=>item.Sql)]);
+        await using var server=await CrossProductServer.CreateAsync(tables,[..before,..restored.Select(static item=>item.Sql)],collation);
         foreach(var source in sources){
             var expected=Assert.Single(await original.AskAsync(source)).Answer;
             output.WriteLine($"{source.Name}|{expected.Error?.Kind}|{string.Join(" ",expected.Results?.SelectMany(static result=>result.Rows).Select(static row=>string.Join(",",row))??[])}");

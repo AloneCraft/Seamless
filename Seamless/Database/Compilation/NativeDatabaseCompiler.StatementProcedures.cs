@@ -290,12 +290,13 @@ public sealed partial class NativeDatabaseCompiler{
                 return local?new NativeProcedureLocal(statement):statement;
             }finally{this.readTables=outer;}
         }
-        // var t=new WorkTable<行>(sql,"@t",[列…],row=>(…),[[キー]…],[row=>検査に反する条件…],(番号の列,最初の番号,増やす数));
+        // var t=new TableVariable<行>(sql,"@t",[列…],[[キー]…],[row=>検査に反する条件…],(番号の列,最初の番号,増やす数)); 一時表は TemporaryTable。
         private NativeScalarStatement? WorkTable(VariableDeclaratorSyntax variable){
-            if(variable.Initializer?.Value is not ObjectCreationExpressionSyntax{ArgumentList.Arguments:{Count:6 or 7} arguments} creation
-                ||this.Model(creation).GetTypeInfo(creation,cancellationToken).Type is not INamedTypeSymbol{Name:"WorkTable",TypeArguments:[INamedTypeSymbol{IsTupleType:true} row]} type
+            if(variable.Initializer?.Value is not ObjectCreationExpressionSyntax{ArgumentList.Arguments:{Count:5 or 6} arguments} creation
+                ||this.Model(creation).GetTypeInfo(creation,cancellationToken).Type is not INamedTypeSymbol{Name:"TableVariable" or "TemporaryTable",TypeArguments:[INamedTypeSymbol{IsRecord:true,IsValueType:true} row]} type
                 ||type.ContainingNamespace.ToDisplayString()+"."!=FunctionSpace){return null;}
             var name=this.TextOf(arguments[1].Expression);
+            if(name.StartsWith('#')!=(type.Name=="TemporaryTable")){throw Unexpected(variable);}
             // SQL Server は、消した後でも、同じ名前の一時表を1つの手続きで2度作れない。
             if(this.workTables.Values.Any(table=>table.Name.Equals(name,StringComparison.OrdinalIgnoreCase))){throw Unexpected(variable);}
             if(name.StartsWith('@')&&!this.variableTypes.TryAdd(name[1..],"table")){throw Unexpected(variable);}
@@ -304,14 +305,16 @@ public sealed partial class NativeDatabaseCompiler{
                 var fields=((InvocationExpressionSyntax)column).ArgumentList.Arguments;
                 return new NativeProcedureWorkColumn(described.Name,described.SqlType,this.ConstantOf(fields[1].Expression) is true,this.ConstantOf(fields[6].Expression) as string);
             }).ToImmutableArray();
-            if(row.TupleElements.Length!=columns.Length+1){throw Unexpected(variable);}
-            var keys=Elements(arguments[4].Expression).Select(key=>new NativeProcedureWorkKey(Elements(key).Select(this.TextOf).ToImmutableArray())).ToImmutableArray();
+            // 行の型は、列を順に受け取って作る。
+            var fields=row.InstanceConstructors.FirstOrDefault(static constructor=>constructor.Parameters.Length!=0)?.Parameters??[];
+            if(!fields.Select(static field=>field.Name).SequenceEqual(columns.Select(static column=>column.Name),StringComparer.Ordinal)){throw Unexpected(variable);}
+            var keys=Elements(arguments[3].Expression).Select(key=>new NativeProcedureWorkKey(Elements(key).Select(this.TextOf).ToImmutableArray())).ToImmutableArray();
             var primary=keys.FirstOrDefault(key=>key.Columns.All(column=>columns.Any(item=>item.Name==column&&!item.IsNullable)))?.Columns??[];
             this.workTables.Add(this.Model(variable).GetDeclaredSymbol(variable,cancellationToken)!,new("",name,name,
-                columns.Select((column,index)=>new NativeColumn(column.Name,TypeName(row.TupleElements[index].Type),column.IsNullable){SourceSqlTypeName=column.SqlType,SourceCollation=column.Collation}).ToImmutableArray(),primary));
-            var table=new NativeProcedureWorkTable(name,columns,keys,Elements(arguments[5].Expression).Select(this.ConditionLambda).ToImmutableArray());
-            if(arguments.Count==6){return table;}
-            if(arguments[6].Expression is not TupleExpressionSyntax{Arguments:[var column,var start,var step]}){throw Unexpected(arguments[6]);}
+                columns.Select((column,index)=>new NativeColumn(column.Name,TypeName(fields[index].Type),column.IsNullable){SourceSqlTypeName=column.SqlType,SourceCollation=column.Collation}).ToImmutableArray(),primary));
+            var table=new NativeProcedureWorkTable(name,columns,keys,Elements(arguments[4].Expression).Select(this.ConditionLambda).ToImmutableArray());
+            if(arguments.Count==5){return table;}
+            if(arguments[5].Expression is not TupleExpressionSyntax{Arguments:[var column,var start,var step]}){throw Unexpected(arguments[5]);}
             return new NativeProcedureNumberedWorkTable(table,this.TextOf(column.Expression),Whole(start),Whole(step));
 
             decimal Whole(ArgumentSyntax value)=>this.ConstantOf(value.Expression) is IConvertible number and not string?number.ToDecimal(CultureInfo.InvariantCulture):throw Unexpected(value);
@@ -320,25 +323,56 @@ public sealed partial class NativeDatabaseCompiler{
             this.Read(table);
             var arguments=call.ArgumentList.Arguments;
             switch(this.Symbol(call)?.Name,arguments.Count){
-                case ("Insert",2):{
-                    var source=arguments[1].Expression;
-                    // 自分の表を読みながら書かないように、先に読み終えている。SQL の文は、もともとそう動く。
-                    if(source is InvocationExpressionSyntax{ArgumentList.Arguments:[var rows]} read&&this.Symbol(read) is IMethodSymbol{Name:"ToArray"} method&&method.ContainingType.ToDisplayString()==EnumerableType){source=rows.Expression;}
-                    return this.Insert(table,arguments[0],source);
-                }
-                case ("UpdateWhere",>=2):{
+                case ("Insert",2):return this.InsertWork(table,arguments[0],arguments[1].Expression);
+                case ("UpdateWhere",2):{
+                    // row=>row with{列=値,…}
+                    if(arguments[1].Expression is not LambdaExpressionSyntax{ExpressionBody:WithExpressionSyntax{Initializer.Expressions:var changes} body} lambda
+                        ||Parameters(lambda) is not [var parameter]||!SymbolEqualityComparer.Default.Equals(this.Symbol(body.Expression),this.Model(parameter).GetDeclaredSymbol(parameter,cancellationToken))){throw Unexpected(arguments[1]);}
                     var columns=ImmutableArray.CreateBuilder<string>();
-                    var values=ImmutableArray.CreateBuilder<NativeExpression>();
-                    foreach(var argument in arguments.Skip(1)){
-                        if(argument.Expression is not TupleExpressionSyntax{Arguments:[var column,var value]}){throw Unexpected(argument);}
-                        columns.Add(this.TextOf(column.Expression));
-                        values.Add(this.Lambda(value.Expression));
-                    }
-                    return new NativeProcedureUpdate(table.Schema,table.Name,columns.ToImmutable(),values.ToImmutable(),this.RowPredicate(arguments[0].Expression));
+                    var values=this.WithRow(lambda,()=>changes.Select(change=>{
+                        if(change is not AssignmentExpressionSyntax{Left:IdentifierNameSyntax{Identifier.ValueText:var column},Right:var value}){throw Unexpected(change);}
+                        columns.Add(column);
+                        return this.Expression(value);
+                    }).ToImmutableArray());
+                    return new NativeProcedureUpdate(table.Schema,table.Name,columns.ToImmutable(),values,this.RowPredicate(arguments[0].Expression));
                 }
                 case ("DeleteWhere",1):return new NativeProcedureDelete(table.Schema,table.Name,this.RowPredicate(arguments[0].Expression));
                 default:throw Unexpected(call);
             }
+        }
+
+        // いま読んでいる INSERT の行のうち、書く列の位置。行の型の、書かない列は null になっている。
+        private int[]? writtenColumns;
+        private NativeProcedureInsertRows InsertWork(NativeTable table,ArgumentSyntax names,ExpressionSyntax source){
+            var columns=Elements(names.Expression).Select(this.TextOf).ToImmutableArray();
+            var outer=this.writtenColumns;
+            this.writtenColumns=[..columns.Select(column=>table.Columns.Select(static item=>item.Name).ToList().IndexOf(column))];
+            try{
+                if(this.writtenColumns.Contains(-1)){throw Unexpected(names);}
+                if(source is CollectionExpressionSyntax){
+                    var values=Elements(source).Select(row=>new NativeProcedureValues(this.WorkValues(row).Select(this.Expression).ToImmutableArray())).ToImmutableArray();
+                    return values.IsEmpty?throw Unexpected(source):new(table.Schema,table.Name,columns,values,null);
+                }
+                // 並べ替えや件数の指定がある行は、結果の列の形で書いてから、作業表の行にしている。
+                if(source is InvocationExpressionSyntax{ArgumentList.Arguments:[{Expression:MemberAccessExpressionSyntax{Name.Identifier.ValueText:"Rows",Expression:{} described}},{Expression:LambdaExpressionSyntax{ExpressionBody:{} body} lambda}]} call
+                    &&this.Symbol(call) is IMethodSymbol{Name:"Select"} method&&method.ContainingType.ToDisplayString()==EnumerableType
+                    &&this.Model(described).GetTypeInfo(described,cancellationToken).Type?.ToDisplayString()=="Seamless.Database.ResultSet"){
+                    var (sorted,shown)=this.ResultRows(described);
+                    var read=Parameters(lambda) is [var parameter]?this.Model(parameter).GetDeclaredSymbol(parameter,cancellationToken):null;
+                    var inOrder=this.WorkValues(body).Select((value,index)=>value.DescendantNodesAndSelf().OfType<ElementAccessExpressionSyntax>().ToArray() is [{ArgumentList.Arguments:[var position]} access]
+                        &&SymbolEqualityComparer.Default.Equals(this.Symbol(access.Expression),read)&&this.NumberOf(position.Expression)==index).ToArray();
+                    return shown.Length==columns.Length&&inOrder.Length==columns.Length&&inOrder.All(static match=>match)?new(table.Schema,table.Name,columns,[],sorted):throw Unexpected(source);
+                }
+                var rows=this.Rows(source);
+                return rows.Items.Length==columns.Length?new(table.Schema,table.Name,columns,[],rows):throw Unexpected(source);
+            }finally{this.writtenColumns=outer;}
+        }
+        // new 行(…) の、書く列の値。書かない列に値があれば、SQL に戻すと失われるので断る。
+        private IEnumerable<ExpressionSyntax> WorkValues(ExpressionSyntax row){
+            if(row is not BaseObjectCreationExpressionSyntax{Initializer:null,ArgumentList.Arguments:var values}||values.Any(static value=>value.NameColon is not null)
+                ||this.writtenColumns!.Any(index=>index>=values.Count)
+                ||values.Where((_,index)=>!this.writtenColumns!.Contains(index)).Any(static value=>!value.Expression.IsKind(SyntaxKind.NullLiteralExpression))){throw Unexpected(row);}
+            return this.writtenColumns!.Select(index=>values[index].Expression);
         }
 
         private string TargetName(ExpressionSyntax target)=>this.Symbol(target) switch{
@@ -501,7 +535,7 @@ public sealed partial class NativeDatabaseCompiler{
         }
         private NativeProcedureInsertRows Insert(NativeTable table,ArgumentSyntax names,ExpressionSyntax source){
             var columns=Elements(names.Expression).Select(this.TextOf).ToImmutableArray();
-            if(columns.IsEmpty&&table.Schema.Length!=0||columns.Any(column=>!table.Columns.Any(item=>item.Name==column))){throw Unexpected(names);}
+            if(columns.IsEmpty||columns.Any(column=>!table.Columns.Any(item=>item.Name==column))){throw Unexpected(names);}
             // 並べ替えや件数の指定がある行は、結果の列の形で書かれている。
             if(source is MemberAccessExpressionSyntax{Name.Identifier.ValueText:"Rows",Expression:{} described}&&this.Model(described).GetTypeInfo(described,cancellationToken).Type?.ToDisplayString()=="Seamless.Database.ResultSet"){
                 var (sorted,shown)=this.ResultRows(described);
@@ -691,6 +725,7 @@ public sealed partial class NativeDatabaseCompiler{
                 var items=this.ReadProjection(lambda,group,body=>{
                     while(body is ParenthesizedExpressionSyntax parenthesized){body=parenthesized.Expression;}
                     if(body is ArrayCreationExpressionSyntax{Initializer:{} values}){return values.Expressions.Select(this.Typed).ToImmutableArray();}
+                    if(this.writtenColumns is not null&&body is ObjectCreationExpressionSyntax){return this.WorkValues(body).Select(this.Typed).ToImmutableArray();}
                     array=false;
                     return body is TupleExpressionSyntax tuple?tuple.Arguments.Select(argument=>this.Typed(argument.Expression)).ToImmutableArray():[this.Typed(body)];
                 });

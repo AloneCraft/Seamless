@@ -236,7 +236,8 @@ public static partial class CSharpDatabaseGenerator{
         source.AppendLine($"namespace {typeNamespace}.Procedures;");
         foreach(var schema in schemas){
             var translation=new TranslationCatalog(typeNamespace,$"global::{typeNamespace}.{databaseName}",collation,relations){
-                DefaultSchema=schema.Source.Name,TemporaryCollation=catalog.ImportedSqlTemporaryCollation,TableTypes=catalog.ImportedSqlAliases?.TableTypes??[]
+                DefaultSchema=schema.Source.Name,TemporaryCollation=catalog.ImportedSqlTemporaryCollation,TableTypes=catalog.ImportedSqlAliases?.TableTypes??[],
+                ProcedureMembers=[schema.Name,..schema.Routines.Select(static routine=>routine.Name)]
             };
             var className=schema.Name;
             source.AppendLine($"public static partial class {className}{{");
@@ -376,6 +377,10 @@ public static partial class CSharpDatabaseGenerator{
             var signature=$"this global::{typeNamespace}.{schema.Name}.IReader q,global::Seamless.Database.IProcedureExecution sql";
             if(translated.Parameters.Length>0){signature+=","+translated.Parameters;}
             var method=$"public static int {routine.Name}({signature}){translated.Body}";
+            foreach(var (name,text) in translated.RowTypes){
+                translation.ProcedureMembers.Add(name);
+                source.AppendLine(text);
+            }
             source.AppendLine("[global::Seamless.Database.Procedure]");
             if(SqlNameAttribute(routine.Name,routine.Source.Name) is{Length:>0} procedureName){source.AppendLine(procedureName);}
             source.AppendLine(method);
