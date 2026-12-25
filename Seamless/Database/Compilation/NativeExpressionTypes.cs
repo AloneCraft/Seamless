@@ -350,8 +350,11 @@ internal sealed class NativeExpressionTypes(NativeTypeSource source){
             case "DATEDIFF_BIG":return SqlTypeRules.BigInt;
             case "DATEADD":return operands[^1] is{} date&&(SqlTypeRules.IsTemporal(date)||date.Name=="datetimeoffset")?date:SqlTypeRules.DateTime;
             case "GETDATE" or "GETUTCDATE" or "CURRENT_TIMESTAMP" or "DATETIMEFROMPARTS":return SqlTypeRules.DateTime;
-            case "SYSDATETIME" or "SYSUTCDATETIME":return SqlTypeRules.DateTime2;
+            case "SYSDATETIME" or "SYSUTCDATETIME" or "TRY_ISO_DATETIME2":return SqlTypeRules.DateTime2;
             case "EOMONTH" or "DATEFROMPARTS":return SqlTypeRules.Date;
+            case "ISJSON":return SqlTypeRules.Int;
+            case "JSON_VALUE":return SqlTypeRules.NVarChar(4000,first?.Collation);
+            case "JSON_QUERY":return SqlTypeRules.NVarChar(-1,first?.Collation);
             case "NEWID":return SqlTypeRules.UniqueIdentifier;
             case "RAND" or "PI" or "SQRT" or "SQUARE" or "EXP" or "LOG" or "LOG10" or "SIN" or "COS" or "TAN" or "ASIN" or "ACOS" or "ATAN" or "ATN2" or "COT":return SqlTypeRules.Float;
             case "ABS" or "CEILING" or "FLOOR" or "ROUND" or "SIGN":

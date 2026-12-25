@@ -80,7 +80,7 @@ public static partial class SqlServerDatabaseExporter{
                     }
                 }
                 finalizing?.Invoke();
-                foreach(var statement in script.Constraints.Concat(script.TemporalStatements).Concat(script.FullTextStatements)
+                foreach(var statement in (options.SchemaOnly?[]:IdentityPositions(plan.Target)).Concat(script.Constraints).Concat(script.TemporalStatements).Concat(script.FullTextStatements)
                     .Concat(ordered.Where(static item=>!item.BeforeData).SelectMany(static item=>item.Statements()))
                     .Concat(script.Triggers).Concat(script.SequenceStates)
                     .Concat(script.DatabaseTriggers).Concat(ExportAccessStatements(plan.Target,plan.Objects))){

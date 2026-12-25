@@ -3,6 +3,7 @@ using System.Globalization;
 using Seamless.Database.Compilation;
 using Seamless.Database.Rdbms;
 using Seamless.Database.SqlServer.Functions;
+using Seamless.Database.SqlServer;
 using Seamless.Database.SqlTranslation;
 
 namespace Seamless.Database.PostgreSql;
@@ -28,6 +29,7 @@ internal sealed partial class PostgreSqlWriter{
     private string Call(NativeScalarCall call,string? qualifier){
         var function=source.Function(call.Schema,call.Name)??throw new NotSupportedException("呼び出す関数の宣言が見つかりません。 "+call.Schema+"."+call.Name);
         if(function.Parameters.Length!=call.Arguments.Length){throw new NotSupportedException("引数の数が宣言と違います。 "+call.Schema+"."+call.Name);}
+        if(this.rule!=TableRule.None){this.RuleFunction(function);}
         return this.Relation(call.Schema,call.Name)+"("+string.Join(",",call.Arguments.Select((argument,index)=>this.ConvertTo(argument,qualifier,this.ParameterType(function.Parameters[index]))))+")";
     }
 
@@ -480,6 +482,12 @@ internal sealed partial class PostgreSqlWriter{
         switch(name){
             case "LTRIM" or "RTRIM" when operands.Length==1:return name.ToLowerInvariant()+"("+Characters(0)+")";
             case "TRIM" when operands.Length==1:return "btrim("+Characters(0)+")";
+            case "ISJSON" when operands.Length==1:return Support+"is_json("+Characters(0)+")";
+            case "JSON_VALUE" or "JSON_QUERY" when operands is [_,NativeConstantExpression{Value:string path}]:
+                return SqlServerConstraintExpression.TryJsonPropertyPath(path,out var property)?Support+"json_property("+Characters(0)+","+this.Literal(property)+","+(name=="JSON_QUERY"?"true":"false")+")"
+                    :throw new NotSupportedException("JSON から値を読む場所の書き方は、$.名前 の形だけです。 "+path);
+            // TRY_CONVERT(datetime2,文字,126)
+            case "TRY_ISO_DATETIME2" when operands.Length==1:return Support+"try_iso_timestamp("+Characters(0)+")";
             case "UPPER" or "LOWER" when operands.Length==1:return name.ToLowerInvariant()+"("+Characters(0)+" COLLATE \"pg_c_utf8\")";
             case "LEN" when operands.Length==1:{
                 var trimmed="rtrim("+(Of(0).Name is "char" or "nchar"?Value(0):Characters(0))+")";
@@ -511,7 +519,7 @@ internal sealed partial class PostgreSqlWriter{
             case "CONCAT" when operands.Length>=2:{
                 var parts=operands.Select((operand,index)=>IsCharacters(Of(index))||SqlTypeRules.IsNull(Of(index))?Characters(index):this.ToText(Value(index),Of(index),SqlTypeRules.NVarChar(-1,null),null));
                 // PostgreSQL は、計算列の中に concat を書かせない。
-                var text=this.rule==TableRule.Computed?"("+string.Join("||",parts.Select(static part=>"COALESCE("+part+",'')"))+")":"concat("+string.Join(",",parts)+")";
+                var text=this.rule is TableRule.Computed or TableRule.Function?"("+string.Join("||",parts.Select(static part=>"COALESCE("+part+",'')"))+")":"concat("+string.Join(",",parts)+")";
                 var lengths=operands.Select((_,index)=>SqlTypeRules.IsNull(Of(index))?0:IsCharacters(Of(index))?Of(index).Length??-1:maximumDigits).ToArray();
                 return this.Limited(text,operands.Any((operand)=>SqlTypeRules.IsUnicode(this.types.Get(operand)))?SqlTypeRules.NVarChar(-1,type.Collation):SqlTypeRules.VarChar(-1,type.Collation),lengths.Contains(-1)?-1:lengths.Sum());
             }

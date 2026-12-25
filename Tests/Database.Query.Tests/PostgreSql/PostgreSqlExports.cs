@@ -386,6 +386,29 @@ public sealed class PostgreSqlExports(ITestOutputHelper output){
     }
 
     // ---- ビュー、関数、手続き ----
+    // MySQL の照合順序は、形の違う引用符と後ろの空白を区別する。C# と PostgreSQL の答えと並びを比べる。
+    [PostgreSqlFact]public async Task QuotesOfMySqlCollationsAreKeptApart(){
+        foreach(var collation in new[]{"Latin1_General_100_CI_AI_NOPAD","Latin1_General_100_CI_AS_NOPAD","Latin1_General_100_CS_AS_KS_WS_NOPAD"}){
+            string[] values=["“","”","″","'","’","‘b","'b","a","a ","A","á","","“a","\"a","＇","ａ"];
+            var text=Text("nvarchar",10,false) with{Collation=collation};
+            var items=new TableCatalog("Items",[Id(),new(1,"Code",text,false)],new("PK_Items",[new("Id",false)]),checkConstraints:[new("CK_Items_Code","([Code]<>N'\"')",false)]);
+            var catalog=new DatabaseCatalog("Exported",[new("dbo",[items],[
+                new("Pairs",[new(0,"A",integer,false),new(1,"B",integer,false)],null,"CREATE VIEW dbo.Pairs AS SELECT a.Id AS A,b.Id AS B FROM dbo.Items AS a INNER JOIN dbo.Items AS b ON a.Code=b.Code;"),
+                new("Before",[new(0,"A",integer,false),new(1,"B",integer,false)],null,"CREATE VIEW dbo.Before AS SELECT a.Id AS A,b.Id AS B FROM dbo.Items AS a INNER JOIN dbo.Items AS b ON a.Id<>b.Id WHERE a.Code<b.Code;")])],collation);
+            using var source=Publish(catalog,tables=>new Rows(tables,new Dictionary<string,object?[][]>{["Items"]=[..values.Select((value,index)=>new object?[]{index+1,value})]}));
+            Assert.Empty(source.Generated.Compatibility);
+            Assert.Empty(Refusals(source));
+            var order=Seamless.Database.SqlServer.Functions.SqlCollation.Get(collation);
+            string Expected(Func<int,bool> matches)=>string.Concat(Enumerable.Range(0,values.Length).SelectMany(a=>Enumerable.Range(0,values.Length).Where(b=>matches(order.Compare(values[a],values[b]))).Select(b=>$"{a+1}\t{b+1}\n")));
+            await Both(source,async target=>{
+                Assert.Equal(Expected(static result=>result==0),await target.Run("COPY (SELECT * FROM dbo.\"Pairs\" ORDER BY 1,2) TO STDOUT;"));
+                Assert.Equal(Expected(static result=>result<0),await target.Run("COPY (SELECT * FROM dbo.\"Before\" ORDER BY 1,2) TO STDOUT;"));
+                Assert.Equal("",await State(target,"INSERT INTO dbo.\"Items\" VALUES(100,'„');"));
+                Assert.Equal("23514",await State(target,"INSERT INTO dbo.\"Items\" VALUES(101,'\"');"));
+            });
+        }
+    }
+
     [PostgreSqlFact]public async Task ViewsAndRoutinesAreWrittenInAWorkingOrder(){
         var amount=Kind("money",true,8,19,4);
         var items=new TableCatalog("Items",[Id(),new(1,"Code",Text("nvarchar",10,false),false),new(2,"Price",amount,false)],new("PK_Items",[new("Id",false)]));
@@ -407,6 +430,130 @@ public sealed class PostgreSqlExports(ITestOutputHelper output){
         Prepare(source.Catalog,new("","any"){ExcludedTables=["dbo.Items"]},source.Database,failures,default);
         output.WriteLine(string.Join("\n",failures));
         Assert.Contains(failures,static failure=>failure.Object=="dbo.ZLast");
+    }
+    /// <summary>計算列から呼ぶ関数、変数を使う関数、行数や引数を先に決める手続き、手続きから呼ぶ手続き。</summary>
+    [PostgreSqlFact]public async Task RoutinesKeepTheirAnswers(){
+        DatabaseType code=Text("varchar",10),name=Text("nvarchar",20);
+        var customers=new TableCatalog("Customers",[Id(),new(1,"Name",name,false),new(2,"Qty",integer with{IsNullable=true},false),
+            new(3,"Number",code with{IsNullable=false},false,ComputedDefinition:"(isnull('AW'+[dbo].[LeadingZeros]([Id]),''))")],new("PK_Customers",[new("Id",false)]));
+        RoutineCatalog Function(string routine,DatabaseType type,ParameterCatalog[] parameters,string sql)=>new("dbo",routine,RoutineKind.ScalarFunction,type,parameters,[],sql,false,0,1){SourceObjectType="FN"};
+        RoutineCatalog Procedure(string routine,ParameterCatalog[] parameters,ColumnCatalog[] columns,string sql,bool writes=false)=>new("dbo",routine,RoutineKind.StoredProcedure,null,parameters,columns,sql,writes,columns.Length==0?0:1,0){SourceObjectType="P"};
+        ColumnCatalog[] row=[new(0,"Name",name,false),new(1,"Qty",integer with{IsNullable=true},false)];
+        var catalog=new DatabaseCatalog("Exported",[new("dbo",[customers],routines:[
+            Function("LeadingZeros",Text("varchar",8),[new(1,"@Value",integer,false)],"""
+                CREATE FUNCTION [dbo].[LeadingZeros](@Value int) RETURNS varchar(8) WITH SCHEMABINDING AS BEGIN
+                    DECLARE @ReturnValue varchar(8);
+                    SET @ReturnValue=CONVERT(varchar(8),@Value);
+                    SET @ReturnValue=REPLICATE('0',8-DATALENGTH(@ReturnValue))+@ReturnValue;
+                    RETURN (@ReturnValue);
+                END;
+                """),
+            Function("Stock",integer with{IsNullable=true},[new(1,"@Id",integer,false)],"""
+                CREATE FUNCTION [dbo].[Stock](@Id int) RETURNS int AS BEGIN
+                    DECLARE @ret int;
+                    SELECT @ret=SUM(c.[Qty]) FROM [dbo].[Customers] c WHERE c.[Id]>=@Id;
+                    IF (@ret IS NULL) SET @ret=0;
+                    RETURN @ret;
+                END;
+                """),
+            Procedure("Top Two",[],row,"CREATE PROCEDURE [dbo].[Top Two] AS SET ROWCOUNT 2 SELECT [Name],[Qty] FROM [dbo].[Customers] ORDER BY [Qty] DESC"),
+            Procedure("First",[new(1,"@Count",integer,false)],row,"CREATE PROCEDURE [dbo].[First] @Count int AS SELECT TOP (@Count) [Name],[Qty] FROM [dbo].[Customers] ORDER BY [Id]"),
+            Procedure("ByYear",[new(1,"@Prefix",name,false),new(2,"@Year",Text("nvarchar",4),false)],[new(0,"Name",name,false),new(1,"Year",Text("nvarchar",4),false)],"""
+                CREATE PROCEDURE [dbo].[ByYear] @Prefix nvarchar(20),@Year nvarchar(4)='1998' AS
+                IF @Year!='1996' AND @Year!='1997' AND @Year!='1998' BEGIN SELECT @Year='1998' END
+                SELECT Name=[Name],Year=@Year FROM [dbo].[Customers] WHERE [Name]=@Prefix ORDER BY [Id]
+                """)])],order);
+        using var source=Publish(catalog,tables=>new Rows(tables,new Dictionary<string,object?[][]>{["Customers"]=[[1,"a",3],[42,"b",null],[12345678,"c",7],[123456789,"d",5]]}));
+        foreach(var routine in source.Generated.Routines){output.WriteLine(routine.SourceName+" "+(routine.IsStub?routine.CompilationDiagnostic:"ある"));}
+        output.WriteLine(string.Join("\n",source.Generated.Compatibility));
+        Assert.All(source.Generated.Routines,static routine=>Assert.False(routine.IsStub));
+        output.WriteLine(string.Join("\n",Refusals(source)));
+        Assert.Empty(Refusals(source));
+        await Both(source,async target=>{
+            Assert.Equal("1\tAW00000001\n42\tAW00000042\n12345678\tAW12345678\n123456789\tAW*\n".Replace("AW*","AW0000000*",StringComparison.Ordinal),await target.Run("COPY (SELECT \"Id\",\"Number\" FROM dbo.\"Customers\" ORDER BY 1) TO STDOUT;"));
+            Assert.Equal("15\t12\t0\n",await target.Run("COPY (SELECT dbo.\"Stock\"(1),dbo.\"Stock\"(100),dbo.\"Stock\"(999999999)) TO STDOUT;"));
+            Assert.Equal("c\t7\nd\t5\n",await target.Run("COPY (SELECT * FROM dbo.\"Top Two\"()) TO STDOUT;"));
+            // TOP の数は引数。NULL と負の数は、SQL Server と同じくエラー。
+            Assert.Equal("a\t3\nb\t\\N\n",await target.Run("COPY (SELECT * FROM dbo.\"First\"(2)) TO STDOUT;"));
+            Assert.Equal("",await target.Run("COPY (SELECT * FROM dbo.\"First\"(0)) TO STDOUT;"));
+            foreach(var count in new[]{"NULL","-1"}){Assert.Equal("2201W",await State(target,"SELECT * FROM dbo.\"First\"("+count+")"));}
+            Assert.Equal("a\t1998\n",await target.Run("COPY (SELECT * FROM dbo.\"ByYear\"('a')) TO STDOUT;"));
+            Assert.Equal("a\t1997\n",await target.Run("COPY (SELECT * FROM dbo.\"ByYear\"('a','1997')) TO STDOUT;"));
+            Assert.Equal("b\t1998\n",await target.Run("COPY (SELECT * FROM dbo.\"ByYear\"('b','bad')) TO STDOUT;"));
+            // NULL との比較は不明なので、NULL のまま読む。
+            Assert.Equal("b\t\\N\n",await target.Run("COPY (SELECT * FROM dbo.\"ByYear\"('b',NULL)) TO STDOUT;"));
+        });
+    }
+    /// <summary>再帰の問い合わせの手続き(見本の uspGetBillOfMaterials の形)。</summary>
+    [PostgreSqlFact]public async Task RecursiveProceduresKeepTheirAnswers(){
+        DatabaseType name=Text("nvarchar",50),amount=Kind("decimal",false,5,8,2),cost=Kind("money",false,8,19,4);
+        var parts=new TableCatalog("Parts",[Id(),new(1,"Assembly",integer with{IsNullable=true},false),new(2,"Component",integer,false),new(3,"Quantity",amount,false)],new("PK_Parts",[new("Id",false)]));
+        var products=new TableCatalog("Products",[Id(),new(1,"Name",name with{IsNullable=false},false),new(2,"Cost",cost,false)],new("PK_Products",[new("Id",false)]));
+        ColumnCatalog[] row=[new(0,"Assembly",integer with{IsNullable=true},false),new(1,"Component",integer with{IsNullable=true},false),new(2,"Description",name,false),
+            new(3,"Total",Kind("decimal",true,17,38,2),false),new(4,"Cost",cost with{IsNullable=true},false),new(5,"Level",integer with{IsNullable=true},false)];
+        var catalog=new DatabaseCatalog("Exported",[new("dbo",[parts,products],routines:[new("dbo","Materials",RoutineKind.StoredProcedure,null,[new(1,"@Start",integer,false)],row,"""
+            CREATE PROCEDURE [dbo].[Materials] @Start int AS
+            BEGIN
+                SET NOCOUNT ON;
+                WITH [Cte]([Assembly],[Component],[Description],[Quantity],[Cost],[Level]) AS (
+                    SELECT b.[Assembly],b.[Component],p.[Name],b.[Quantity],p.[Cost],0 FROM [dbo].[Parts] b INNER JOIN [dbo].[Products] p ON b.[Component]=p.[Id]
+                    WHERE b.[Assembly]=@Start
+                    UNION ALL
+                    SELECT b.[Assembly],b.[Component],p.[Name],b.[Quantity],p.[Cost],[Level]+1 FROM [Cte] c INNER JOIN [dbo].[Parts] b ON b.[Assembly]=c.[Component]
+                    INNER JOIN [dbo].[Products] p ON b.[Component]=p.[Id]
+                )
+                SELECT c.[Assembly],c.[Component],c.[Description],SUM(c.[Quantity]) AS [Total],c.[Cost],c.[Level] FROM [Cte] c
+                GROUP BY c.[Component],c.[Description],c.[Assembly],c.[Level],c.[Cost]
+                ORDER BY c.[Level],c.[Assembly],c.[Component]
+                OPTION (MAXRECURSION 5)
+            END;
+            """,false,1,0){SourceObjectType="P "}])],order);
+        // 2 は 1 と 3 の両方から使う。7 から先は、5段で終わる列と、6段まである列。20 は自分を部品に持つ。
+        object?[][] tree=[[1,null,1,1m],[2,1,2,2m],[3,1,3,1.5m],[4,3,2,1m],[5,2,4,3m],[6,2,4,0.25m],
+            ..Enumerable.Range(0,6).Select(static step=>new object?[]{10+step,7+step,8+step,1m}),..Enumerable.Range(0,7).Select(static step=>new object?[]{30+step,30+step,31+step,1m}),[50,20,20,1m]];
+        using var source=Publish(catalog,tables=>new Rows(tables,new Dictionary<string,object?[][]>{["Parts"]=tree,
+            ["Products"]=[..Enumerable.Range(1,40).Select(static id=>new object?[]{id,"p"+id,id/4m})]}));
+        foreach(var routine in source.Generated.Routines){output.WriteLine(routine.SourceName+" "+(routine.IsStub?routine.CompilationDiagnostic:"ある"));}
+        output.WriteLine(string.Join("\n",Refusals(source)));
+        Assert.All(source.Generated.Routines,static routine=>Assert.False(routine.IsStub));
+        Assert.Empty(Refusals(source));
+        await Both(source,async target=>{
+            Task<string> Run(int start)=>target.Run("COPY (SELECT * FROM dbo.\"Materials\"("+start.ToString(CultureInfo.InvariantCulture)+")) TO STDOUT;");
+            Assert.Equal("1\t2\tp2\t2.00\t0.5000\t0\n1\t3\tp3\t1.50\t0.7500\t0\n2\t4\tp4\t3.25\t1.0000\t1\n3\t2\tp2\t1.00\t0.5000\t1\n2\t4\tp4\t3.25\t1.0000\t2\n",await Run(1));
+            Assert.Equal("",await Run(999));
+            Assert.Equal(6,(await Run(7)).Split('\n').Length-1);
+            foreach(var start in new[]{30,20}){
+                var error=await Assert.ThrowsAsync<PostgreSqlException>(()=>Run(start));
+                Assert.Contains("The maximum recursion 5 has been exhausted before statement completion.",error.Message,StringComparison.Ordinal);
+                Assert.Contains("Number 530",error.Message,StringComparison.Ordinal);
+            }
+        });
+    }
+    /// <summary>JSON から値を取り出す計算列と、JSON の形を確かめる CHECK(見本の Sales.Invoices の形)。</summary>
+    [PostgreSqlFact]public async Task JsonColumnsKeepTheirAnswers(){
+        var text=Text("nvarchar",20) with{MaximumLength=null};
+        var table=new TableCatalog("Invoices",[Id(),new(1,"Data",text,false),
+            new(2,"By",Text("nvarchar",4000),false,ComputedDefinition:"(json_value([Data],N'$.ReceivedBy'))"),
+            new(3,"At",Kind("datetime2",true,8,27,7),false,ComputedDefinition:"(TRY_CONVERT([datetime2](7),json_value([Data],N'$.DeliveredWhen'),(126)))"),
+            new(4,"Events",text,false,ComputedDefinition:"(json_query([Data],N'$.Events'))")],
+            new("PK_Invoices",[new("Id",false)]),checkConstraints:[new("CK_Json","([Data] IS NULL OR isjson([Data])<>(0))",false)]);
+        using var source=Publish(Catalog(table),tables=>new Rows(tables,new Dictionary<string,object?[][]>{["Invoices"]=[
+            [1,null],[2,"{}"],[3,"[1]"],
+            [4,"""{"Events": [{"Event":"Ready", "EventTime":"2013-01-01T12:00:00"} ],"DeliveredWhen":"2013-01-02T07:05:00","ReceivedBy":"Aakriti \u0042"}"""],
+            [5,"""{"DeliveredWhen":"いつか","ReceivedBy":[],"Events":1,"Events":[2]}"""],
+            [6,"""{"DeliveredWhen":"2013-01-02T07:05:00.123456","ReceivedBy":12.50,"Events":{ }}"""]]}));
+        output.WriteLine(string.Join("\n",source.Generated.Compatibility));
+        output.WriteLine(string.Join("\n",Refusals(source)));
+        Assert.Empty(Refusals(source));
+        await Both(source,async target=>{
+            Assert.Equal("1\t\\N\t\\N\t\\N\n2\t\\N\t\\N\t\\N\n3\t\\N\t\\N\t\\N\n4\tAakriti B\t2013-01-02 07:05:00\t[{\"Event\":\"Ready\", \"EventTime\":\"2013-01-01T12:00:00\"} ]\n"
+                +"5\t\\N\t\\N\t\\N\n6\t12.50\t2013-01-02 07:05:00.123456\t{ }\n",await target.Run("COPY (SELECT \"Id\",\"By\",\"At\",\"Events\" FROM dbo.\"Invoices\" ORDER BY 1) TO STDOUT;"));
+            // 計算列が CHECK より先に計算されるので、エラーは JSON の形のエラーになる。
+            foreach(var broken in new[]{"{","1","","{\"a\":1}}"}){
+                Assert.Equal("22032",await State(target,"INSERT INTO dbo.\"Invoices\"(\"Id\",\"Data\") VALUES(9,'"+broken+"')"));
+            }
+            Assert.Equal("4\n",await target.Run("COPY (SELECT sum(seamless.is_json(value)) FROM (VALUES('{}'),(' [1] '),('1'),('{'),(NULL),('{\"a\":{}}'),('[[]]')) AS item(value)) TO STDOUT;"));
+        });
     }
     [Fact]public void DefinitionsUsedByOthersComeFirst(){
         ExportSourceDefinition Of(string name,string sql)=>new("a.b",name,sql);

@@ -8,6 +8,7 @@ using Microsoft.SqlServer.TransactSql.ScriptDom;
 using Seamless.Database.Rdbms;
 using Seamless.Database.SqlServer;
 using Seamless.Database.SqlServer.Functions;
+using Seamless.Database.SqlTranslation;
 
 namespace Seamless.Database.Compilation;
 
@@ -392,14 +393,20 @@ internal sealed record PublishedTableRule(string TablePath,string Schema,string 
             &&WithoutConversion(binary.RightOperand).ConstantValue is{HasValue:true,Value:bool expected}
             ?(WithoutConversion(binary.LeftOperand),binary.OperatorKind==BinaryOperatorKind.Equals,expected):null;
 
-    // string.Compare(a,b,比べ方.Culture,比べ方.Options)==0 と string.CompareOrdinal(a,b)==0。
+    // string.Compare(a,b,比べ方.Culture,比べ方.Options)==0 と string.CompareOrdinal(a,b)==0 と 比べ方.Compare(a,b)==0。
     private static SqlServerConstraintExpression? TextComparison(IBinaryOperation comparison,SqlConstraintOperation symbol,NativeTable table,ImmutableHashSet<string> checkedColumns){
-        if(WithoutConversion(comparison.LeftOperand) is not IInvocationOperation{Instance:null,TargetMethod:{ContainingType.SpecialType:SpecialType.System_String} method,Arguments:var arguments}
+        if(WithoutConversion(comparison.LeftOperand) is not IInvocationOperation{Instance:null,TargetMethod:{} method,Arguments:var arguments}
             ||comparison.RightOperand.ConstantValue is not{HasValue:true,Value:0}){return null;}
         string? culture=null;
         CompareOptions? options=null;
+        string? rule=null;
+        // 後ろの空白を取っていない値と、取った列があるか。
+        var (keepsSpaces,trimsSpaces)=(false,false);
         var upperCultures=new HashSet<string>(StringComparer.Ordinal);
-        if(method.Name=="Compare"&&method.Parameters.Length==4&&method.Parameters[2].Type.Name==nameof(CultureInfo)){
+        if(method.ContainingType.SpecialType!=SpecialType.System_String){
+            rule=method is{Name:"Compare",Parameters.Length:2}?RuleCollation(method,comparison.SemanticModel):null;
+            if(rule is null){return null;}
+        }else if(method.Name=="Compare"&&method.Parameters.Length==4&&method.Parameters[2].Type.Name==nameof(CultureInfo)){
             culture=CultureName(Argument(2));
             if(Argument(3).ConstantValue is{HasValue:true,Value:int flags}){options=(CompareOptions)flags;}
             if(culture is null||options is null){return null;}
@@ -412,7 +419,9 @@ internal sealed record PublishedTableRule(string TablePath,string Schema,string 
         IOperation Argument(int ordinal)=>WithoutConversion(arguments.First(argument=>argument.Parameter?.Ordinal==ordinal).Value);
         // 列の照合順序と違う文化の大文字は、SQL の UPPER と違うことがある。
         bool Matches(SqlCollation collation)=>upperCultures.All(name=>name==collation.CultureName)
-            &&(collation.IsBinary?options is null:options==collation.Options&&culture==collation.CultureName);
+            &&!(collation.IgnoresTrailingSpaces?keepsSpaces:trimsSpaces)
+            &&(collation.SeparatesQuotes||rule is not null?collation.Name.Equals(rule,StringComparison.OrdinalIgnoreCase)
+                :collation.IsBinary?options is null&&culture is null:options==collation.Options&&culture==collation.CultureName);
         SqlCollation? ReadCollation(string name){
             var column=table.Columns.First(item=>item.Name==name);
             // 標準の SQL 型は、C# の型から nvarchar として復元する。
@@ -421,7 +430,10 @@ internal sealed record PublishedTableRule(string TablePath,string Schema,string 
 
         SqlServerConstraintExpression? Text(IOperation value){
             // SQL の比較は後ろの空白の違いを無視するので、後ろに空白のある定数や、空白を取らない列は同じ意味にならない。
-            if(value.ConstantValue is{HasValue:true,Value:string literal}){return literal.EndsWith(' ')?null:new(SqlConstraintOperation.String,Literal:literal,Unicode:true);}
+            if(value.ConstantValue is{HasValue:true,Value:string literal}){
+                keepsSpaces|=literal.EndsWith(' ');
+                return new(SqlConstraintOperation.String,Literal:literal,Unicode:true);
+            }
             var (trimmed,upper,optional)=(false,false,false);
             if(value is IConditionalAccessOperation{Operation:{} source,WhenNotNull:{} rest}){
                 optional=true;
@@ -433,7 +445,9 @@ internal sealed record PublishedTableRule(string TablePath,string Schema,string 
                 // Nullable の .Value は、先に NULL を確かめてあるときだけ値になる。
                 if(value is IPropertyReferenceOperation{Property:{Name:"Value",ContainingType.OriginalDefinition.SpecialType:SpecialType.System_Nullable_T},Instance:{} wrapped}){value=WithoutConversion(wrapped);}
             }
-            if(!trimmed||RowColumn(value,table) is not{} column||value.Type?.SpecialType!=SpecialType.System_String&&!IsFixedText(value.Type)
+            keepsSpaces|=!trimmed;
+            trimsSpaces|=trimmed;
+            if(RowColumn(value,table) is not{} column||value.Type?.SpecialType!=SpecialType.System_String&&!IsFixedText(value.Type)
                 ||!optional&&column.IsNullable&&!checkedColumns.Contains(column.Name)){return null;}
             var reference=new SqlServerConstraintExpression(SqlConstraintOperation.Column,Column:column.Name);
             return upper?new(SqlConstraintOperation.Upper,reference):reference;
@@ -453,6 +467,15 @@ internal sealed record PublishedTableRule(string TablePath,string Schema,string 
             }
         }
     }
+
+    // 取り込みが作る比べ方の型の Compare。中の SqlCollation.Get("名前") から照合順序の名前を読む。
+    private static string? RuleCollation(IMethodSymbol method,SemanticModel? model)=>
+        (method.ContainingType.Name==TextRuleSource.Name||method.ContainingType.ContainingType?.Name==TextRuleSource.Name)
+            &&method.DeclaringSyntaxReferences.FirstOrDefault()?.GetSyntax() is MethodDeclarationSyntax{ExpressionBody.Expression:{} body}
+            &&model?.Compilation.GetSemanticModel(body.SyntaxTree) is{} source
+            ?body.DescendantNodes().OfType<InvocationExpressionSyntax>().Select(call=>source.GetOperation(call)).OfType<IInvocationOperation>()
+                .Where(static call=>call is{TargetMethod:{Name:"Get",ContainingType:var type},Arguments:[{Value.ConstantValue:{HasValue:true,Value:string}}]}&&type.ToDisplayString()==typeof(SqlCollation).FullName)
+                .Select(static call=>(string?)call.Arguments[0].Value.ConstantValue.Value).SingleOrDefault():null;
 
     // CultureInfo.GetCultureInfo("名前")、または、それを入れた static readonly の項目。
     private static string? CultureName(IOperation operation){

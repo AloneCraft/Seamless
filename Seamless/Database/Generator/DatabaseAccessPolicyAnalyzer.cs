@@ -111,6 +111,8 @@ public sealed class DatabaseAccessPolicyAnalyzer:DiagnosticAnalyzer{
                 ("Seamless.Database.SqlServer.SqlServerDatabaseExporter","ExportAsync" or "WriteRestoreScriptAsync","database") or
                 ("Seamless.Database.Transfer.GeneratedDatabaseLoader","Load","database") or
                 ("Seamless.Database.Transfer.DatabaseTransferAdapter","ReadRowsAsync","database") or
+                // 目録と番号の続きを、その場で読み終える。
+                ("Seamless.Database.Transfer.SeamlessCatalogReader","Read","database") or
                 ("Seamless.Database.DatabaseQuery","Execute","database") or
                 ("Seamless.Database.DatabaseJoinBenchmark","Run" or "Calibrate","database") or
                 ("Seamless.Database.ExpandedViewPredicateCalibration","Calibrate","database") or

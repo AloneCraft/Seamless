@@ -26,7 +26,11 @@ internal sealed class SqlServerExporter:DatabaseExporter{
         var differences=plan.Objects.Where(item=>item.Kind==CompatibilityObjectKind.StoredProcedure&&ProcedureTranslator.Differences(item.Definition.Definition).StopsOnError)
             .OrderBy(item=>item.Definition.Schema+"."+item.Definition.Name,StringComparer.Ordinal)
             .Select(item=>new CompatibilityIssue(item.Kind,item.Definition.Schema,item.Definition.Name,null,"PROCEDURE_CONTINUES_AFTER_ERROR",
-                "C# ではエラーの所で止まりますが、SQL Server では次の文へ進みます。",[])).ToArray();
+                "C# ではエラーの所で止まりますが、SQL Server では次の文へ進みます。",[]))
+            .Concat(options.SchemaOnly?[]:plan.Target.Schemas.SelectMany(static schema=>schema.Tables.Where(static table=>table.MemoryOptimized is not null)
+                .SelectMany(table=>table.Columns.Where(static column=>column.IsIdentity&&column.InitialIdentityValue is not null)
+                    .Select(column=>new CompatibilityIssue(CompatibilityObjectKind.Column,schema.Name,table.Name,column.Name,"IDENTITY_POSITION_FROM_ROWS",
+                        "メモリー最適化の表では、番号を進められません。次の番号は、書き出した行のいちばん先の番号の次になります。",[]))))).ToArray();
         var problem=plan.Target.ImportedSqlColumnEncryption is not null||plan.Target.ImportedSqlMemoryOptions is not null
             ?"暗号化列またはメモリ最適化ファイルグループを含むDBは単一ファイルに出力できません。":null;
         return new SqlServerExportPlan(plan.Tables,plan.Issues,differences,problem,plan.Script.FullTextStatements.Count>0);

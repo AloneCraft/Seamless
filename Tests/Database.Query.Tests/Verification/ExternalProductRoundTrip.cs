@@ -63,11 +63,27 @@ public sealed class ExternalProductRoundTrip(ITestOutputHelper output){
             using var database=(DatabaseContainer)Activator.CreateInstance(type,[GeneratedDatabaseLoader.Options(directory,generated.Tables,storage)])!;
             using(var rows=new SqlServerImportSource(origin,generated.Tables,consistentRead:true)){_=GeneratedDatabaseLoader.Load(database,generated.Tables,rows);}
             this.Say($"{name}: 取り込んだ");
-            var published=SeamlessCatalogReader.Read(type);
+            var published=SeamlessCatalogReader.Read(database);
             var (options,refused)=Accept(published,database);
             foreach(var failure in refused){this.Say($"{name}: 断った {failure.Object} — {failure.Reason}");}
             await using var target=PostgreSqlServer.Open(options.DatabaseName);
-            var written=await ExportAsync(database,published,options);
+            IReadOnlyDictionary<string,long> written;
+            while(true){
+                try{
+                    written=await ExportAsync(database,published,options);
+                    break;
+                }catch(InvalidDataException error){
+                    // 下見で断らずに途中で止まるのは誤り。記録し、その物を外して、残りを最後まで比べる。
+                    var stopped=error.Message.Split(" — ")[0];
+                    var isTable=published.Tables.Any(table=>table.Schema+"."+table.Name==stopped);
+                    if(!isTable&&!published.Views.Any(view=>view.Schema+"."+view.Name==stopped)||options.ExcludedTables.Contains(stopped)||options.ExcludedViews.Contains(stopped)){throw;}
+                    different.Add($"{name}.{stopped}: 書き出しの途中で止まった {error.Message}");
+                    this.Say(different[^1]);
+                    options=isTable?options with{ExcludedTables=[..options.ExcludedTables,stopped]}:options with{ExcludedViews=[..options.ExcludedViews,stopped]};
+                    (options,var more)=Accept(published,database,options);
+                    refused.AddRange(more);
+                }
+            }
             this.Say($"{name}: 書き出した {written.Count} 表 {written.Values.Sum()} 行");
             await using var before=new SqlConnection(origin);
             await using var after=target.Connect();
@@ -93,9 +109,9 @@ public sealed class ExternalProductRoundTrip(ITestOutputHelper output){
         }
     }
     /// <summary>断られた物を外しながら、書き出せる物だけの指定を作る。</summary>
-    private static (DatabaseExportOptions Options,List<ExportFailure> Refused) Accept(SeamlessCatalog catalog,DatabaseContainer database){
+    private static (DatabaseExportOptions Options,List<ExportFailure> Refused) Accept(SeamlessCatalog catalog,DatabaseContainer database,DatabaseExportOptions? start=null){
         var refused=new List<ExportFailure>();
-        var options=new DatabaseExportOptions(PostgreSqlServer.Administrator,"seamless_export_"+Guid.NewGuid().ToString("N"));
+        var options=start??new DatabaseExportOptions(PostgreSqlServer.Administrator,"seamless_export_"+Guid.NewGuid().ToString("N"));
         while(true){
             var failures=new List<ExportFailure>();
             _=Prepare(catalog,options,database,failures);
@@ -165,6 +181,8 @@ public sealed class ExternalProductRoundTrip(ITestOutputHelper output){
             DateTime moment=>moment.ToString("yyyy-MM-dd HH:mm:ss.fffffff",CultureInfo.InvariantCulture),
             DateTimeOffset moment=>moment.ToString("yyyy-MM-dd HH:mm:ss.fffffffzzz",CultureInfo.InvariantCulture),
             TimeSpan time=>time.ToString("c",CultureInfo.InvariantCulture),
+            DateOnly day=>Text(day.ToDateTime(TimeOnly.MinValue)),
+            TimeOnly time=>Text(time.ToTimeSpan()),
             byte[] bytes=>Convert.ToHexString(bytes),
             _=>Convert.ToString(value,CultureInfo.InvariantCulture)!
         };
