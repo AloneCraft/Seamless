@@ -52,6 +52,15 @@ public sealed class ManagedDatabaseBuildMarker{
         Assert.NotEmpty(Seamless.Database.Generator.ManagedDatabaseCodePolicyAnalyzer.Check(compilation.GetSemanticModel(compilation.SyntaxTrees[0]),CancellationToken.None));
     }
 
+    // 取り込んだ C# が呼ぶ部品は、断らない。
+    [Theory,InlineData("PostgreSql.PostgreSqlFunctions"),InlineData("PostgreSql.PlpgsqlFunctions"),InlineData("SqlServer.Functions.StringFunctions")]
+    public void FunctionsOfImportedDatabasesAreAllowed(string type){
+        var compilation=Compile("using static Seamless.Database."+type+";namespace UserCode{public static class Q{public static string Read()=>nameof(Seamless.Database."+type+");}}")
+            .AddReferences(MetadataReference.CreateFromFile(typeof(Seamless.Database.DatabaseContainer).Assembly.Location));
+        Assert.DoesNotContain(compilation.GetDiagnostics(),static item=>item.Severity==DiagnosticSeverity.Error);
+        Assert.Empty(Seamless.Database.Generator.ManagedDatabaseCodePolicyAnalyzer.Check(compilation.GetSemanticModel(compilation.SyntaxTrees[0]),CancellationToken.None));
+    }
+
     [Fact]
     public async Task InlineArrayDeclarationPassesManagedCodePolicy(){
         var compilation=Compile("[System.Runtime.CompilerServices.InlineArray(7)] public struct TextBuffer{private char first;}");

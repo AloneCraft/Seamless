@@ -9,7 +9,7 @@ namespace Seamless.Database.PostgreSql;
 public sealed class PostgreSqlViewTranslator:IViewTranslator{
     /// <inheritdoc/>
     // 訳の規則を変えたら上げる(生成物の指紋に入る)。
-    public string Version=>"PostgreSqlViewTranslator-2";
+    public string Version=>"PostgreSqlViewTranslator-3";
     SqlDialect IViewTranslator.Dialect=>SqlDialect.PostgreSql;
 
     /// <inheritdoc/>
@@ -64,9 +64,6 @@ public sealed class PostgreSqlViewTranslator:IViewTranslator{
         return select;
     }
 
-    private const string NoPublish="手続きの変換はできていますが、取り込んだ後の公開の部分が SQL Server の手続きしか読めないため、まだ取り込みません。";
-    /// <summary>手続きも訳すか。公開の部分が PostgreSQL の手続きを読めるようになるまでは、試験だけが使う。</summary>
-    internal bool TranslatesProcedures{get;init;}
     private DatabaseCatalog? database;
     private Procedures? procedures;
     // 目録の全部の手続きの訳。訳せない手続きを呼ぶ手続きも、訳せない。
@@ -110,14 +107,14 @@ public sealed class PostgreSqlViewTranslator:IViewTranslator{
     TranslatedTableFunction IViewTranslator.TableFunction(RoutineCatalog routine,IReadOnlyList<ColumnCatalog> columns,TranslationCatalog catalog,
         IReadOnlyDictionary<string,string> parameterNames,string rowType)=>PgRoutineTranslator.Table(routine,columns,catalog,parameterNames,rowType);
     TranslatedProcedure? IViewTranslator.Procedure(RoutineCatalog routine,TranslationCatalog catalog,IReadOnlyDictionary<string,string> parameterNames,bool observed,out string reason){
-        reason=NoPublish;
         this.procedures??=new(this.database!,catalog);
         var key=(routine.SchemaName,routine.Name);
         if(this.procedures.Refused.TryGetValue(key,out var refused)){
             reason=refused;
             return null;
         }
-        return this.TranslatesProcedures?this.procedures.Translated[key].Result:null;
+        reason="";
+        return this.procedures.Translated[key].Result;
     }
     string IViewTranslator.OmittedProcedureReason(RoutineCatalog routine,string reason)=>reason;
     HashSet<(string Schema,string Name)> IViewTranslator.ObservedProcedures(DatabaseCatalog catalog){
