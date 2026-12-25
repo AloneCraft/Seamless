@@ -205,27 +205,6 @@ internal sealed partial class MySqlWriter{
     }
     private static string ItemVariable(string column)=>"@@item."+column;
     // 相手の行の列は、型の決まった変数として読む。
-    private static NativeExpression ReadItem(NativeExpression expression)=>expression switch{
-        NativeSqlOperator{Operator:NativeProcedureMerge.Item,Operands:[NativeConstantExpression{Value:string column}]}=>new NativeParameterExpression(ItemVariable(column)),
-        NativeSqlOperator operation=>operation with{Operands=[..operation.Operands.Select(ReadItem)]},
-        NativeBinaryExpression binary=>binary with{Left=ReadItem(binary.Left),Right=ReadItem(binary.Right)},
-        NativeUnaryExpression unary=>unary with{Operand=ReadItem(unary.Operand)},
-        NativeSqlConversion conversion=>conversion with{Operand=ReadItem(conversion.Operand)},
-        NativeGroupedAggregate{Operand:{} operand} aggregate=>aggregate with{Operand=ReadItem(operand)},
-        NativeScalarCall call=>call with{Arguments=[..call.Arguments.Select(ReadItem)]},
-        NativeScalarQuery scalar=>new NativeScalarQuery(ReadItem(scalar.Query)),
-        NativeLocalExpression local=>new NativeLocalExpression(ReadItem(local.Expression)),
-        _=>expression
-    };
-    private static NativeQuery ReadItem(NativeQuery query)=>query with{Stages=[..query.Stages.Select(static stage=>stage switch{
-        NativeFilter filter=>new NativeFilter(ReadItem(filter.Predicate)),
-        NativeSelect select=>new NativeSelect([..select.Columns.Select(static column=>column with{Expression=ReadItem(column.Expression)})]),
-        NativeOrder order=>order with{Ordering=order.Ordering with{Expression=ReadItem(order.Ordering.Expression)}},
-        NativeLimit limit=>limit with{Count=ReadItem(limit.Count),Order=[..limit.Order.Select(static key=>key with{Expression=ReadItem(key.Expression)})]},
-        NativeAggregate{Expression:{} operand} aggregate=>aggregate with{Expression=ReadItem(operand)},
-        NativeGroup group=>group with{Keys=[..group.Keys.Select(ReadItem)]},
-        NativeSetOperation set=>set with{Right=ReadItem(set.Right)},
-        NativeJoin join=>join with{Right=ReadItem(join.Right),Keys=[..join.Keys.Select(static key=>new NativeJoinKey(ReadItem(key.Left),ReadItem(key.Right)))],On=join.On is{} on?ReadItem(on):null},
-        _=>stage
-    })]};
+    private static NativeExpression ReadItem(NativeExpression expression)=>NativeExpressionMap.Map(expression,static(value,_)=>
+        value is NativeSqlOperator{Operator:NativeProcedureMerge.Item,Operands:[NativeConstantExpression{Value:string column}]}?new NativeParameterExpression(ItemVariable(column)):null);
 }

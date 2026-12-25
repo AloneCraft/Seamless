@@ -164,7 +164,7 @@ public sealed class PublishedViewExport{
                 .Replace("q.Items.Where(row=>row.Id>10)","q.Items.Where(row=>row.Code==\"あいa\"||row.Code==row.Wide)",StringComparison.Ordinal)
                 .Replace("public Seamless.Collections.ISet<Views.AllIds> AllIds=>q.Items.Select(row=>new Views.AllIds(row.Id));","""
                     public System.Collections.Generic.IEnumerable<Views.AllIds> AllIds=>System.Linq.Enumerable.Select(
-                        q.Items.GroupBy(row=>Seamless.Database.SqlServer.Functions.SqlCollation.Get("Ordinal").GroupKey(row.Code)),group=>new Views.AllIds(System.Linq.Enumerable.Count(group)));
+                        q.Items.GroupBy(row=>Seamless.Database.SqlServer.Functions.SqlCollation.Get("Ordinal").GroupKey(row.Code)),group=>{var row=System.Linq.Enumerable.First(group);return new Views.AllIds(System.Linq.Enumerable.Count(group));});
                     """,StringComparison.Ordinal));
             using var database=(DatabaseContainer)Activator.CreateInstance(type,[DatabaseContainerOptions.InMemory])!;
             var script=Path.Combine(Environment.GetEnvironmentVariable("SEAMLESS_TEST_DATA_ROOT")??Path.GetTempPath(),name+".sql");

@@ -709,11 +709,11 @@ public static partial class CSharpDatabaseGenerator {
     }
 
     private static bool IsExactDecimal(DatabaseType type)=>type is{RuntimeType:null,SqlTypeName:"decimal" or "numeric",Precision:not null};
-    // 計算列の宣言の型が、SQL Server の決まりで式から決まる型と同じか。
+    // 計算列の宣言の型が、SQL Server の決まりで式から決まる型と同じか。桁の宣言が無い小数は、式から決まる。
     private static bool DeclaresFormulaType(ColumnCatalog column,SqlServerConstraintExpression formula,Func<string,SqlTypeDescriptor?> columnType)=>
         SqlComputedTypes.Of(formula,columnType) is{} type&&(IsExactDecimal(column.Type)
             ?type.Name=="decimal"&&SqlTypeRules.Shape(type)==(column.Type.Precision!.Value,column.Type.Scale??0)
-            :type.Name==column.Type.SqlTypeName);
+            :type.Name==(column.Type.SqlTypeName=="numeric"?"decimal":column.Type.SqlTypeName));
     private static Dictionary<ColumnName,string> ComputedGetters(TableName table,IReadOnlyList<SchemaName> schemas,string typeNamespace){
         const string functions="global::Seamless.Database.SqlServer.Functions.";
         var getters=new Dictionary<ColumnName,string>();

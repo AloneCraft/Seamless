@@ -731,9 +731,8 @@ public sealed partial class NativeDatabaseCompiler{
             }finally{if(singleton is not null){this.singletonRows.Remove(singleton);}}
 
             static string Column(int index)=>"C"+(index+1).ToString(CultureInfo.InvariantCulture);
-            static NativeQuery Projected(NativeProcedureRows rows)=>rows.Source with{
-                Stages=rows.Source.Stages.Add(new NativeSelect(rows.Items.Select(static(item,index)=>new NativeProjection(Column(index),item)).ToImmutableArray()))
-            };
+            static NativeQuery Projected(NativeProcedureRows rows)=>
+                NativeExpressionMap.SelectGroups(rows.Source,rows.Items.Select(static(item,index)=>new NativeProjection(Column(index),item)).ToImmutableArray());
             static NativeProcedureRows Named(NativeQuery query)=>new(query,query.Stages.OfType<NativeSelect>().Last().Columns
                 .Select(static column=>(NativeExpression)new NativeColumnExpression(column.Name)).ToImmutableArray());
         }
@@ -1100,7 +1099,11 @@ public sealed partial class NativeDatabaseCompiler{
         }
 
         // ---- 集約 ----
-        private bool IsGroup(ExpressionSyntax rows)=>this.Symbol(rows) is{} group&&this.groupRows.ContainsKey(group);
+        private bool IsGroup(ExpressionSyntax rows){
+            if(this.Symbol(rows) is not{} group||!this.groupRows.TryGetValue(group,out var row)){return false;}
+            if(SymbolEqualityComparer.Default.Equals(this.activeRow,row)){return true;}
+            throw new Unsupported("NATIVE_SQL_SUBQUERY","まとめた行の集まりを、ここからは SQL で集約できません。",rows);
+        }
         private NativeScalarQuery Aggregated(ExpressionSyntax rows,NativeExpression aggregate){
             var query=this.SqlSubquerySource(rows);
             return new(query with{Stages=query.Stages.Add(new NativeSelect([new("Value",aggregate)]))});
