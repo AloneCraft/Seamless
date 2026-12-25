@@ -203,7 +203,7 @@ internal sealed partial class MySqlServer(string? existing=null):IAsyncDisposabl
     };
     /// <summary>エラーの番号を、製品に依らない種類にする。</summary>
     private static string ErrorKind(int number,string state,string message)=>(number,state) switch{
-        (1062,_)=>"duplicate",(1451 or 1452,_)=>"foreignKey",(3819,_)=>"check",(1048,_)=>"notNull",(1406,_)=>"tooLong",(3636,_)=>"recursionLimit",
+        (8672,_)=>"mergeTwice",(1062,_)=>"duplicate",(1451 or 1452,_)=>"foreignKey",(3819,_)=>"check",(1048,_)=>"notNull",(1406,_)=>"tooLong",(3636,_)=>"recursionLimit",
         (_,"22012")=>"divideByZero",(_,"22003" or "22008")=>"overflow",(_,"22018")=>"conversion",(_,"21000")=>"manyRows",(_,"45000")=>"user",(_,"2201W")=>"rowLimit",
         // 種類の決まっていないエラーは、期待したエラーと同じにならないように、文のまま返す。
         _=>message
