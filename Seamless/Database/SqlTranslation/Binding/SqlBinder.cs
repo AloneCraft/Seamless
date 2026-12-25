@@ -221,6 +221,7 @@ internal sealed partial class SqlBinder(TranslationCatalog catalog,string xmlNam
         }
         return -1;
     }
+    internal CommonTableExpression? NamedDefinition(SchemaObjectName name)=>this.NamedQuery(name) is>=0 and var index?this.named[index]:null;
     private BoundFrom BindNamedQuery(NamedTableReference reference,int index,BoundScope scope){
         if(reference.TemporalClause is not null||reference.TableSampleClause is not null){throw Unsupported(reference,"SQLT004","WITH の名前に付けた FOR SYSTEM_TIME・TABLESAMPLE");}
         var definition=this.named[index];

@@ -593,7 +593,8 @@ internal sealed partial class CSharpEmitter(bool tableRoutine=false,bool offerIm
                 }
                 var rowContext=context.With(query.Scope,new(y,[]));
                 var type=SqlTypeRules.ClrType(item.Type);
-                return $"{F}.SqlSubquery.Scalar<{type}>({Enumerable}.Select({source},{y}=>{this.Expression(item,rowContext)}))";
+                var values=$"{Enumerable}.Select({source},{y}=>{this.Expression(item,rowContext)})";
+                return $"{F}.SqlSubquery.Scalar<{type}>({(query.Distinct?$"{Enumerable}.Distinct({values})":values)})";
             }
             case BoundCase @case:{
                 var type=SqlTypeRules.ClrType(@case.Type);

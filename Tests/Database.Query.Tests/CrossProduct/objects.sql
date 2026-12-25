@@ -1319,6 +1319,49 @@ BEGIN
     SELECT @n AS Changed;
 END
 GO
+-- @UpdateFromAlone 結合した更新
+-- 相手の表が無く、別の名前を付けただけの形。
+CREATE PROCEDURE dbo.UpdateFromAlone AS
+BEGIN
+    SET NOCOUNT ON;
+    UPDATE w SET Stock+=10,Code=w.Code+N'!' FROM dbo.Work AS w WHERE w.Id>1;
+END
+GO
+-- @UpdateFromComma 結合した更新
+-- 直す表を FROM に書かない形。直す表だけを見る条件を含む。
+CREATE PROCEDURE dbo.UpdateFromComma AS
+BEGIN
+    SET NOCOUNT ON;
+    DECLARE @n int;
+    UPDATE dbo.Work SET Stock+=o.CustomerId FROM dbo.Orders o WHERE o.Id=Work.Id AND Work.Stock>0;
+    SET @n=@@ROWCOUNT;
+    SELECT @n AS Changed;
+END
+GO
+-- @UpdateFromThree 結合した更新
+-- 3つの表。相手どうしの結合と、相手を見ない値を含む。
+CREATE PROCEDURE dbo.UpdateFromThree AS
+BEGIN
+    SET NOCOUNT ON;
+    UPDATE w SET Amount=o.Total+c.Id,Stock=0 FROM dbo.Orders o JOIN dbo.Work w ON w.Id=o.Id JOIN dbo.Customers c ON c.Id=o.CustomerId AND c.Id>w.Id-2 WHERE c.City IS NOT NULL;
+END
+GO
+-- @UpdateFromBroken 結合した更新
+-- 途中の行で検査に合わなければ、1行も変わらない。
+CREATE PROCEDURE dbo.UpdateFromBroken AS
+BEGIN
+    SET NOCOUNT ON;
+    UPDATE w SET Stock=o.CustomerId-2 FROM dbo.Work w JOIN dbo.Orders o ON o.Id=w.Id WHERE o.CustomerId IS NOT NULL;
+END
+GO
+-- @UpdateFromText 結合した更新
+-- 相手が1行に決まるか分からないときは、文字の値を入れられない。
+CREATE PROCEDURE dbo.UpdateFromText AS
+BEGIN
+    SET NOCOUNT ON;
+    UPDATE w SET Code=o.City+CONVERT(nvarchar(5),w.Id) FROM dbo.Work w JOIN dbo.Orders o ON o.CustomerId=w.Id AND o.City=N'大阪';
+END
+GO
 -- @UpdateFromLeft 結合した更新
 -- 左の行を全部残す結合なら、相手の無い行は NULL で直す。
 CREATE PROCEDURE dbo.UpdateFromLeft AS
@@ -1452,6 +1495,170 @@ BEGIN
     SELECT @all AS Codes;
 END
 GO
+-- @CursorHiddenOrder 行ごとの繰り返し
+-- 列に無い値で並べ、件数を決める。CONTINUE と BREAK で飛ばす。
+CREATE PROCEDURE dbo.CursorHiddenOrder AS
+BEGIN
+    SET NOCOUNT ON;
+    DECLARE @id int,@city nvarchar(20),@list nvarchar(50)=N'';
+    DECLARE c CURSOR LOCAL STATIC FOR SELECT TOP(5) Id,City FROM dbo.Orders ORDER BY Total DESC,Id;
+    OPEN c;
+    WHILE 1=1
+    BEGIN
+        FETCH NEXT FROM c INTO @id,@city;
+        IF @@FETCH_STATUS<>0 BREAK;
+        IF @city IS NULL CONTINUE;
+        SET @list=@list+CONVERT(nvarchar(5),@id)+N',';
+        IF LEN(@list)>7 BREAK;
+    END;
+    CLOSE c;
+    DEALLOCATE c;
+    SELECT @list AS List;
+END
+GO
+-- @CursorNested 行ごとの繰り返し
+-- 繰り返しの中の繰り返し。変数は、宣言の時の値で決まる。
+CREATE PROCEDURE dbo.CursorNested AS
+BEGIN
+    SET NOCOUNT ON;
+    DECLARE @customer int,@order int,@sum int=0,@rows int;
+    DECLARE outside CURSOR LOCAL FAST_FORWARD FOR SELECT Id FROM dbo.Customers ORDER BY Id;
+    OPEN outside;
+    FETCH NEXT FROM outside INTO @customer;
+    WHILE @@FETCH_STATUS=0
+    BEGIN
+        DECLARE inside CURSOR LOCAL FAST_FORWARD FOR SELECT Id FROM dbo.Orders WHERE CustomerId=@customer ORDER BY Id DESC;
+        OPEN inside;
+        FETCH NEXT FROM inside INTO @order;
+        WHILE @@FETCH_STATUS=0
+        BEGIN
+            SET @sum=(@sum*3+@order*@customer)%10007;
+            SET @customer=@customer+1;
+            FETCH NEXT FROM inside INTO @order;
+        END;
+        CLOSE inside;
+        DEALLOCATE inside;
+        SET @rows=@@ROWCOUNT;
+        FETCH NEXT FROM outside INTO @customer;
+    END;
+    CLOSE outside;
+    DEALLOCATE outside;
+    SELECT @sum AS S,@rows AS R;
+END
+GO
+-- @CursorConverted 行ごとの繰り返し
+-- 読んだ値を、変数の型へ変える。読む順に失敗し、前の行の書き込みは残る。
+CREATE PROCEDURE dbo.CursorConverted AS
+BEGIN
+    SET NOCOUNT ON;
+    DECLARE @small tinyint,@seen int=0;
+    DECLARE c CURSOR LOCAL STATIC FOR SELECT Id*100 FROM dbo.Orders WHERE Id<4 ORDER BY Id;
+    OPEN c;
+    FETCH NEXT FROM c INTO @small;
+    WHILE @@FETCH_STATUS=0
+    BEGIN
+        UPDATE dbo.Work SET Stock=Stock+@small WHERE Id=1;
+        FETCH NEXT FROM c INTO @small;
+    END;
+    CLOSE c;
+    DEALLOCATE c;
+END
+GO
+-- @CursorInTry 行ごとの繰り返し
+-- 失敗すると、消す文まで進まずにカーソルが残り、次の宣言がエラーになるので断る。
+CREATE PROCEDURE dbo.CursorInTry AS
+BEGIN
+    SET NOCOUNT ON;
+    DECLARE @try int=0,@id int,@log nvarchar(100)=N'';
+    WHILE @try<2
+    BEGIN
+        SET @try=@try+1;
+        BEGIN TRY
+            DECLARE c CURSOR LOCAL STATIC FOR SELECT Id FROM dbo.Orders WHERE Id<4 ORDER BY Id;
+            OPEN c;
+            FETCH NEXT FROM c INTO @id;
+            WHILE @@FETCH_STATUS=0
+            BEGIN
+                SET @log=@log+CONVERT(nvarchar(5),10/(@id-1+@try-1))+N';';
+                FETCH NEXT FROM c INTO @id;
+            END;
+            CLOSE c;
+            DEALLOCATE c;
+        END TRY
+        BEGIN CATCH
+            SET @log=@log+N'e;';
+        END CATCH;
+    END;
+    SELECT @log AS Log;
+END
+GO
+-- @CursorTryInside 行ごとの繰り返し
+-- 1行ごとに TRY で囲む。失敗した行の書き込みだけを取り消し、次の行へ進む。
+CREATE PROCEDURE dbo.CursorTryInside AS
+BEGIN
+    SET NOCOUNT ON;
+    DECLARE @id int,@log nvarchar(100)=N'';
+    DECLARE c CURSOR LOCAL STATIC READ_ONLY FOR SELECT Id FROM dbo.Work ORDER BY Id DESC;
+    OPEN c;
+    FETCH NEXT FROM c INTO @id;
+    WHILE @@FETCH_STATUS=0
+    BEGIN
+        BEGIN TRY
+            BEGIN TRANSACTION;
+            UPDATE dbo.Work SET Amount=@id WHERE Id=@id;
+            UPDATE dbo.Work SET Stock=Stock-3 WHERE Id=@id;
+            COMMIT TRANSACTION;
+            SET @log=@log+N'o;';
+        END TRY
+        BEGIN CATCH
+            IF @@TRANCOUNT>0 ROLLBACK TRANSACTION;
+            SET @log=@log+CONVERT(nvarchar(10),ERROR_NUMBER())+N';';
+        END CATCH;
+        FETCH NEXT FROM c INTO @id;
+    END;
+    CLOSE c;
+    DEALLOCATE c;
+    SELECT @log AS Log;
+END
+GO
+-- @CursorWritesSame 行ごとの繰り返し
+-- 読む表へ書くので断る。STATIC を付ければ変換できる。
+CREATE PROCEDURE dbo.CursorWritesSame AS
+BEGIN
+    SET NOCOUNT ON;
+    DECLARE @id int;
+    DECLARE c CURSOR LOCAL FOR SELECT Id FROM dbo.Work ORDER BY Id;
+    OPEN c;
+    FETCH NEXT FROM c INTO @id;
+    WHILE @@FETCH_STATUS=0
+    BEGIN
+        UPDATE w SET Stock=Stock+1 FROM dbo.Work w WHERE w.Id=@id;
+        FETCH NEXT FROM c INTO @id;
+    END;
+    CLOSE c;
+    DEALLOCATE c;
+END
+GO
+-- @CursorCalls 行ごとの繰り返し
+-- 呼んだ手続きが、読む表へ書くかを調べる。名前を付けた問い合わせを読む。
+CREATE PROCEDURE dbo.CursorCalls AS
+BEGIN
+    SET NOCOUNT ON;
+    DECLARE @n int,@all int=0;
+    DECLARE c CURSOR FOR WITH t AS(SELECT CustomerId,COUNT(*) AS N FROM dbo.Orders GROUP BY CustomerId) SELECT DISTINCT N FROM t ORDER BY N;
+    OPEN c;
+    FETCH NEXT FROM c INTO @n;
+    WHILE (@@FETCH_STATUS=0)
+    BEGIN
+        EXEC dbo.UpdateFromAlone;
+        SET @all=@all*10+@n;
+        FETCH NEXT FROM c INTO @n;
+    END;
+    CLOSE c;
+    DEALLOCATE c;
+    SELECT @all AS A;
+END
+GO
 -- @WithRows 名前を付けた問い合わせ
 -- 後の名前から前の名前を使う。追加と読み取り。
 CREATE PROCEDURE dbo.WithRows AS
@@ -1463,6 +1670,17 @@ BEGIN
     SET @n=@@ROWCOUNT;
     WITH Work AS(SELECT Id FROM dbo.Orders WHERE Id<3) SELECT Id,@n AS N FROM Work;
     SELECT Id FROM Work;
+END
+GO
+-- @WithUpdateTop 名前を付けた問い合わせ
+-- 名前を付けた問い合わせの行を直す。並べ替えて選んだ行だけを直し、付け直した列の名前で書く。
+CREATE PROCEDURE dbo.WithUpdateTop AS
+BEGIN
+    SET NOCOUNT ON;
+    DECLARE @n int;
+    WITH t(Item,Rest) AS(SELECT TOP(2) Id,Stock FROM dbo.Work WHERE Stock<9 ORDER BY Stock,Id) UPDATE t SET Rest=Rest+Item*100;
+    SET @n=@@ROWCOUNT;
+    SELECT @n AS Changed;
 END
 GO
 -- @WithUpdate 名前を付けた問い合わせ

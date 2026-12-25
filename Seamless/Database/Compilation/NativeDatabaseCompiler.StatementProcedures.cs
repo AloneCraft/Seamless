@@ -24,7 +24,7 @@ public sealed partial class NativeDatabaseCompiler{
         // OUTPUT 引数の値を持つ変数と、その引数。
         private readonly Dictionary<ISymbol,IParameterSymbol> outputCopies=new(SymbolEqualityComparer.Default);
         // 変数へ入れる行と、その行の値を求める式。
-        private (ISymbol Row,ImmutableArray<NativeExpression> Items)? assignedRow;
+        private readonly Dictionary<ISymbol,ImmutableArray<NativeExpression>> assignedRows=new(SymbolEqualityComparer.Default);
 
         // C# のメソッドから SQL の関数名を引く。名前が2つあるときは、メソッドの名前に近い方を使う。
         private static readonly FrozenDictionary<string,string> functionNames=SqlFunctionCatalog.Names
@@ -188,6 +188,7 @@ public sealed partial class NativeDatabaseCompiler{
                 case IfStatementSyntax branch:
                     result.Add(new NativeScalarIf(this.Predicate(branch.Condition),this.Body(branch.Statement),branch.Else is{} other?this.Body(other.Statement):[]));
                     return;
+                case ForEachStatementSyntax loop:this.Cursor(loop,result);return;
                 case WhileStatementSyntax loop:
                     result.Add(new NativeProcedureWhile(this.Predicate(loop.Condition),this.Body(loop.Statement)));
                     return;
@@ -573,6 +574,61 @@ public sealed partial class NativeDatabaseCompiler{
             }
         }
 
+        // 行を全部読み終えてから1行ずつ動かす繰り返し。SQL では、始めた時の行を読むカーソルにする。
+        private void Cursor(ForEachStatementSyntax loop,ImmutableArray<NativeScalarStatement>.Builder result){
+            if(loop.Expression is not InvocationExpressionSyntax{ArgumentList.Arguments:[{Expression:var source}]} call||this.Symbol(call) is not IMethodSymbol{Name:"ToArray"} method
+                ||method.ContainingType.ToDisplayString()!=EnumerableType||this.Model(loop).GetDeclaredSymbol(loop,cancellationToken) is not{} row){throw Unexpected(loop.Expression);}
+            // 並べ替えや件数の指定がある行は、結果の列の形で書かれている。
+            var described=source is MemberAccessExpressionSyntax{Name.Identifier.ValueText:"Rows",Expression:{} value}
+                &&this.Model(value).GetTypeInfo(value,cancellationToken).Type?.ToDisplayString()=="Seamless.Database.ResultSet"?value:null;
+            NativeProcedureRows rows;
+            string[] types;
+            if(described is not null){
+                (rows,var columns)=this.ResultRows(described);
+                types=[..columns.Select(static column=>column.SqlType)];
+            }else{
+                rows=this.Rows(source);
+                types=[..rows.Items.Select((item,index)=>this.NaturalType(item)??throw new Unsupported("NATIVE_SQL_PROCEDURE",$"繰り返しで読む {index+1} 番目の値の、SQL の型が決まりません。",source))];
+            }
+            var name=loop.Identifier.ValueText;
+            var items=types.Select((type,index)=>{
+                var local=FormattableString.Invariant($"{name}Item{index+1}");
+                while(!this.variableTypes.TryAdd(local,type)){local+="_";}
+                return new NativeParameterExpression(local);
+            }).ToArray();
+            this.assignedRows.Add(row,[..items]);
+            ImmutableArray<NativeScalarStatement> body;
+            try{body=this.Body(loop.Statement);}
+            finally{this.assignedRows.Remove(row);}
+            // 先頭で同じ型の変数へ入れるだけの値は、その変数へ直に読む。
+            var reads=loop.Statement.DescendantNodes().OfType<ExpressionSyntax>().Select(node=>(Item:RowItem(node),Node:node))
+                .Where(read=>read.Item.Row is IdentifierNameSyntax receiver&&SymbolEqualityComparer.Default.Equals(this.Symbol(receiver),row)
+                    &&(read.Node is not IdentifierNameSyntax||read.Node.Parent is not(MemberAccessExpressionSyntax or ElementAccessExpressionSyntax)))
+                .GroupBy(static read=>read.Item.Index).ToDictionary(static group=>group.Key,static group=>group.Count());
+            var targets=items.Select(static item=>item.Name).ToArray();
+            var direct=0;
+            for(;direct<body.Length&&body[direct] is NativeScalarSet{Value:NativeParameterExpression variable} set&&Array.IndexOf(items,variable) is>=0 and var index
+                &&this.variableTypes[set.Name]==types[index]&&reads.GetValueOrDefault(index)==1&&!targets.Contains(set.Name);direct++){targets[index]=set.Name;}
+            foreach(var (item,index) in items.Select(static (item,index)=>(item,index))){
+                if(targets[index]==item.Name){result.Insert(result is [..,NativeProcedurePosition]?result.Count-1:result.Count,new NativeProcedureDeclare(item.Name,types[index]));}
+            }
+            // TRY の中で失敗すると、閉じる文まで進まない。同じ名前でまた開けるように、残っていれば先に消す。
+            var renewed=loop.Ancestors().OfType<TryStatementSyntax>().Any(static guarded=>
+                guarded.Ancestors().Any(static node=>node is WhileStatementSyntax or ForEachStatementSyntax));
+            result.Add(new NativeProcedureCursorOpen(name,rows,items.Length,renewed));
+            var one=new NativeConstantExpression(1);
+            result.Add(new NativeProcedureWhile(new NativeBinaryExpression("==",one,one),[new NativeProcedureCursorFetch(name,[..targets]),..body.Skip(direct)]));
+            result.Add(new NativeProcedureCursorClose(name));
+        }
+        // 1行の中の値を読む式。row・row.Item2・row[1] の形。
+        private (int Index,ExpressionSyntax? Row) RowItem(ExpressionSyntax expression)=>expression switch{
+            IdentifierNameSyntax=>(0,expression),
+            MemberAccessExpressionSyntax access when access.Name.Identifier.ValueText.StartsWith("Item",StringComparison.Ordinal)
+                &&int.TryParse(access.Name.Identifier.ValueText.AsSpan(4),NumberStyles.None,CultureInfo.InvariantCulture,out var number)=>(number-1,access.Expression),
+            ElementAccessExpressionSyntax{ArgumentList.Arguments:[var position]} element when this.ConstantOf(position.Expression) is int index=>(index,element.Expression),
+            _=>(-1,null)
+        };
+
         private NativeProcedureAssignment RowAssignment(ExpressionSyntax source,ExpressionSyntax assign){
             if(assign is not LambdaExpressionSyntax{Block:{} block} lambda||Parameters(lambda) is not [var parameter]
                 ||this.Model(parameter).GetDeclaredSymbol(parameter,cancellationToken) is not{} row){throw Unexpected(assign);}
@@ -580,7 +636,7 @@ public sealed partial class NativeDatabaseCompiler{
             var rows=this.Model(source).GetTypeInfo(source,cancellationToken).Type?.ToDisplayString()=="Seamless.Database.ResultSet"?this.ResultRows(source).Rows:this.Rows(source);
             var targets=ImmutableArray.CreateBuilder<string>();
             var values=ImmutableArray.CreateBuilder<NativeExpression>();
-            this.assignedRow=(row,rows.Items);
+            this.assignedRows.Add(row,rows.Items);
             try{
                 foreach(var statement in block.Statements){
                     if(statement is not ExpressionStatementSyntax{Expression:AssignmentExpressionSyntax{RawKind:(int)SyntaxKind.SimpleAssignmentExpression} assignment}){throw Unexpected(statement);}
@@ -588,7 +644,7 @@ public sealed partial class NativeDatabaseCompiler{
                     targets.Add(target);
                     values.Add(this.VariableValue(assignment.Right,this.variableTypes[target]));
                 }
-            }finally{this.assignedRow=null;}
+            }finally{this.assignedRows.Remove(row);}
             // 並べ替えだけに使う値は、代入する値の後ろに残す。
             var hidden=rows.Order.Select(static key=>key.Column).Distinct().ToArray();
             var order=rows.Order.Select(key=>key with{Column=targets.Count+Array.IndexOf(hidden,key.Column)}).ToImmutableArray();
@@ -607,16 +663,8 @@ public sealed partial class NativeDatabaseCompiler{
                     _=>null
                 };
             }
-            if(this.assignedRow is{} assigned){
-                var (index,receiver)=expression switch{
-                    IdentifierNameSyntax=>(0,expression),
-                    MemberAccessExpressionSyntax access when access.Name.Identifier.ValueText.StartsWith("Item",StringComparison.Ordinal)
-                        &&int.TryParse(access.Name.Identifier.ValueText.AsSpan(4),NumberStyles.None,CultureInfo.InvariantCulture,out var number)=>(number-1,access.Expression),
-                    ElementAccessExpressionSyntax{ArgumentList.Arguments:[var position]} element=>(this.NumberOf(position.Expression),element.Expression),
-                    _=>(-1,expression)
-                };
-                if(index>=0&&index<assigned.Items.Length&&receiver is IdentifierNameSyntax&&SymbolEqualityComparer.Default.Equals(this.Symbol(receiver),assigned.Row)){return assigned.Items[index];}
-            }
+            if(this.assignedRows.Count!=0&&RowItem(expression) is{Index:>=0,Row:IdentifierNameSyntax name} read&&this.Symbol(name) is{} symbol
+                &&this.assignedRows.TryGetValue(symbol,out var assigned)&&read.Index<assigned.Length){return assigned[read.Index];}
             switch(expression){
                 case CastExpressionSyntax cast:return this.StatementCast(cast);
                 case MemberAccessExpressionSyntax member when SymbolEqualityComparer.Default.Equals(this.Symbol(member.Expression),this.procedureWindow):
@@ -923,3 +971,11 @@ public sealed partial class NativeDatabaseCompiler{
 }
 /// <summary>次の文の前に付ける、自分自身を使う WITH。文の行の元(<see cref="NativeQuery.RecursiveCte"/>)にも同じ物がある。書けない製品は、この文で断れる。</summary>
 internal sealed record NativeProcedureWith(NativeRecursiveCte Definition):NativeScalarStatement;
+/// <summary>始めた時の行を読むカーソルを開く。行は <see cref="NativeProcedureCursorFetch"/> で1行ずつ読む。</summary>
+/// <param name="Columns">変数へ読む列の数。後ろに、並べ替えだけに使う値があることがある。</param>
+/// <param name="Renewed">同じ名前のカーソルが残っていることがあり、先に消すか。</param>
+internal sealed record NativeProcedureCursorOpen(string Name,NativeProcedureRows Rows,int Columns,bool Renewed):NativeScalarStatement;
+/// <summary>次の行を変数へ読む。行が無ければ、いまの繰り返しを抜ける。</summary>
+internal sealed record NativeProcedureCursorFetch(string Name,ImmutableArray<string> Targets):NativeScalarStatement;
+/// <summary>カーソルを閉じて消す。</summary>
+internal sealed record NativeProcedureCursorClose(string Name):NativeScalarStatement;

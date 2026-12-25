@@ -68,6 +68,24 @@ internal sealed partial class SqlServerWriter{
         switch(statement){
             case NativeProcedurePosition position:text.Position(position.Line);return;
             case NativeProcedureWith with:text.Add(this.RecursiveDefinition(with.Definition));return;
+            case NativeProcedureCursorOpen open:{
+                var name=this.Quote(open.Name);
+                var again=open.Renewed?$"IF CURSOR_STATUS(N'local',{this.Literal(open.Name)})>-3 DEALLOCATE {name}; ":"";
+                var (items,from)=this.Rows(open.Rows,[]);
+                var recursive=open.Rows.Source.RecursiveCte;
+                // 行を読むのは OPEN の時。エラーの行番号が変わらないように、宣言と同じ行に書く。
+                text.Add($"{again}DECLARE {name} CURSOR LOCAL STATIC FORWARD_ONLY READ_ONLY FOR {(recursive is null?"":this.RecursiveDefinition(recursive)+" ")}SELECT "
+                    +Top(open.Rows)+string.Join(",",items.Take(open.Columns))+from+(recursive is null?"":Limit(recursive))+$"; OPEN {name};");
+                return;
+            }
+            case NativeProcedureCursorFetch fetch:
+                text.Add($"FETCH NEXT FROM {this.Quote(fetch.Name)} INTO {string.Join(",",fetch.Targets.Select(static target=>"@"+target))};");
+                text.Add("IF @@FETCH_STATUS<>0 BREAK;");
+                return;
+            case NativeProcedureCursorClose close:
+                text.Add($"CLOSE {this.Quote(close.Name)};");
+                text.Add($"DEALLOCATE {this.Quote(close.Name)};");
+                return;
             case NativeScalarIf branch:
                 text.Add("IF "+this.Expression(branch.Condition));
                 text.Add("BEGIN",statement:false);
@@ -162,10 +180,10 @@ internal sealed partial class SqlServerWriter{
             default:throw new NotSupportedException("手続きの文を SQL Server の文へ変換できません。");
         }
 
-        static string Limit(NativeRecursiveCte recursive)=>" OPTION (MAXRECURSION "+recursive.MaxRecursion.ToString(CultureInfo.InvariantCulture)+")";
         static NativeProcedureRows Repeated(NativeProcedureRows rows)=>rows with{Source=rows.Source with{RecursiveCte=null}};
-        static string Top(NativeProcedureRows rows)=>rows.Top is{} count?"TOP ("+count.ToString(CultureInfo.InvariantCulture)+") ":"";
     }
+    private static string Limit(NativeRecursiveCte recursive)=>" OPTION (MAXRECURSION "+recursive.MaxRecursion.ToString(CultureInfo.InvariantCulture)+")";
+    private static string Top(NativeProcedureRows rows)=>rows.Top is{} count?"TOP ("+count.ToString(CultureInfo.InvariantCulture)+") ":"";
     // 列へ入れる値と同じ式は、更新後の列として書く。ほかは、更新前の行の列から求める。
     private string Output(NativeProcedureInsertRows output,NativeProcedureUpdate update){
         const string before="deleted";
