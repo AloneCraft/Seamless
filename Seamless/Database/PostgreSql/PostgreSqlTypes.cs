@@ -24,6 +24,7 @@ internal static partial class PostgreSqlTypes{
             case "float8":return Fixed("float",8,53);
             case "uuid":return Fixed("uniqueidentifier",16,0);
             case "date":return Fixed("date",3,10);
+            case "xml":return Fixed("xml",-1,0);
             case "bytea":return Fixed("varbinary",-1,0);
             case "text":return Fixed("nvarchar",-1,0,0,TextCollation);
             case "varchar":{

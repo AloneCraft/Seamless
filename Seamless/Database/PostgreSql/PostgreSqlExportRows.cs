@@ -27,7 +27,7 @@ internal sealed class PostgreSqlExportRows{
         this.columns=[..table.Columns.Where(column=>source[column.Name].ComputedDefinition is null)];
         var collation=catalog.DefaultCollation??NativeTypeSource.BaseCollation;
         this.types=[..this.columns.Select(column=>NativeTypeSource.Describe(source[column.Name].Type,collation)??throw new NotSupportedException($"{this.Name} — 列 {column.Name}: 型が決まりません。"))];
-        this.uncertain=[..this.columns.Select((column,index)=>this.types[index] is{Name:"datetime2" or "time",Scale:null or>6}
+        this.uncertain=[..this.columns.Select((column,index)=>this.types[index] is{Name:"xml"} or{Name:"datetime2" or "time",Scale:null or>6}
             ||this.types[index].Name is "decimal" or "money" or "smallmoney"&&source[column.Name].Type.RuntimeType is null)];
         var writer=new PostgreSqlWriter(new(catalog,new(catalog.Name,"",[],[])));
         this.Copy="COPY "+writer.Relation(table.Schema,table.Name)+" ("+string.Join(",",this.columns.Select(column=>writer.Quote(column.Name)))+") FROM STDIN";
@@ -129,6 +129,9 @@ internal sealed class PostgreSqlExportRows{
             case TimeSpan time:
                 text.Append(time.ToString(@"hh\:mm\:ss\.ffffff",CultureInfo.InvariantCulture));
                 return time<TimeSpan.Zero||time>=TimeSpan.FromDays(1)?"1日の時刻でない値があります。":Fraction(time.Ticks,type);
+            // PostgreSQL は、xml を読むときに、先頭の宣言か改行1つを落とす。ほかは、入れた文字のまま返す。
+            case string characters when type.Name=="xml"&&(characters.StartsWith('\n')||characters.StartsWith("<?xml",StringComparison.Ordinal)&&characters.Length>5&&char.IsWhiteSpace(characters[5])):
+                return "xml の宣言か改行で始まる値があります。PostgreSQL は、読むときに先頭を落とします。";
             case string characters:return AppendText(text,characters,type);
             case byte[] bytes:
                 if(type.Length is>0 and var limit&&bytes.Length>limit){return $"{limit} バイトを超える値があります。";}

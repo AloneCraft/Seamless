@@ -280,7 +280,7 @@ internal sealed partial class PostgreSqlWriter{
             }
             case{Kind:ExpressionKind.Add,Operands:[var left,var right]}:{
                 var (first,second)=(this.TriggerScalar(left),this.TriggerScalar(right));
-                var text=this.types.Of(first) is{} one&&this.types.Of(second) is{} two&&SqlTypeRules.IsString(one)&&SqlTypeRules.IsString(two);
+                var text=this.types.Of(first) is{} one&&this.types.Of(second) is{} two&&IsCharacters(one)&&IsCharacters(two);
                 return new NativeSqlOperator(text?"Concat":"Add",[first,second]);
             }
             case{Kind:ExpressionKind.Convert,Operands:[var operand],Type:SqlServerTriggerProgram.SpecialType.NVarCharMax or SqlServerTriggerProgram.SpecialType.SysName}:

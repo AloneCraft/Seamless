@@ -171,6 +171,11 @@ internal sealed class PostgreSqlSchemaScript{
         if(type is{Name:"binary" or "varbinary",Length:>0}){
             this.Differs(CompatibilityObjectKind.Column,schema,table.Name,column.Name,"BINARY_LENGTH",FormattableString.Invariant($"PostgreSQL のバイト列には長さの上限を付けられないため、{type.Length} バイトを超える値も入れられます。"));
         }
+        if(type.Name=="xml"&&column.Type.RuntimeType is{} runtime&&SchemaXml.Binding(runtime) is{} binding){
+            // 根が1つの xml だけを入れる決まりは同じにできる。中身の形の決まりは、確かめる物が PostgreSQL に無い。
+            if(binding.IsDocument){required+=" CHECK ("+name+" IS DOCUMENT)";}
+            this.Differs(CompatibilityObjectKind.Column,schema,table.Name,column.Name,"XML_SCHEMA",$"xml の中身の形の決まり({SchemaXml.SchemaName(binding.Schema)})は、PostgreSQL では確かめません。形に合わない xml も入れられます。");
+        }
         if(column.ComputedDefinition is not null){
             var value=this.writer.Computed(schema,table.Name,stored,column.ComputedExpression??throw new NotSupportedException("計算式を表す C# の定義がありません。"),type);
             return text+" GENERATED ALWAYS AS ("+value+") STORED"+required;
@@ -247,7 +252,9 @@ internal sealed class PostgreSqlSchemaScript{
                         if(definition.IsUnique){this.Unique(schema,table,relation,types,index.Name,definition.Keys,definition.IncludedColumns,constraint:false);}
                         else{this.Index(schema,table,relation,types,index.Name,definition.Keys,definition.IncludedColumns);}
                         break;
-                    default:throw new NotSupportedException("XML の索引は、PostgreSQL にありません。");
+                    default:
+                        this.Differs(CompatibilityObjectKind.Table,schema,table.Name,null,"XML_INDEX",$"xml の中身の索引 {index.Name} は、作りません。答えは変わりませんが、xml の中を探すと遅くなることがあります。");
+                        break;
                 }
                 return "";
             });

@@ -43,8 +43,8 @@ public sealed class PostgreSqlExports(ITestOutputHelper output){
             context.Unload();
         }
     }
-    private static Published Publish(DatabaseCatalog catalog,Func<IReadOnlyList<GeneratedTableBinding>,IDatabaseImportSource>? source,bool managed=false){
-        var options=new ViewImportOptions(IViewTranslator.For(catalog));
+    private static Published Publish(DatabaseCatalog catalog,Func<IReadOnlyList<GeneratedTableBinding>,IDatabaseImportSource>? source,bool managed=false,bool keepRows=false){
+        var options=new ViewImportOptions(IViewTranslator.For(catalog)){PreserveDuplicateRows=keepRows};
         var generated=managed?CSharpDatabaseGenerator.GenerateManagedImport(catalog,options):CSharpDatabaseGenerator.Generate(catalog,options);
         var context=new AssemblyLoadContext(nameof(PostgreSqlExports),isCollectible:true);
         var type=TranslatedViewImport.Compile(context,generated).GetType(generated.TypeFullName,true)!;
@@ -68,6 +68,7 @@ public sealed class PostgreSqlExports(ITestOutputHelper output){
         private static object? Convert(object? value,Type property){
             var type=Nullable.GetUnderlyingType(property)??property;
             if(value is null||type.IsInstanceOfType(value)){return value;}
+            if(value is string&&type.Name.StartsWith("SqlXml",StringComparison.Ordinal)){return Seamless.Database.SqlServer.SqlServerImportSource.ConvertValue(value,type);}
             if(Seamless.Database.SqlServer.Types.FixedDecimal.IsType(type)){return Seamless.Database.SqlServer.Types.FixedDecimal.FromValue(type,value);}
             if(type.IsPrimitive){return System.Convert.ChangeType(value,type,CultureInfo.InvariantCulture);}
             if(value is bool flag){return flag?Seamless.Database.SqlServer.Types.Bit.One:Seamless.Database.SqlServer.Types.Bit.Zero;}
@@ -433,11 +434,11 @@ public sealed class PostgreSqlExports(ITestOutputHelper output){
             }
         }
         await ExportAsync(database,catalog,options,null,null,default);
-        // xml、hierarchyid、geography の列、トリガー、[ ] を使う LIKE のある表だけを外す。
-        Assert.Equal(["HumanResources.Employee","HumanResources.JobCandidate","Person.Address","Person.Person","Production.Document","Production.Illustration","Production.ProductDocument","Production.ProductInventory","Production.ProductModel",
-            "Production.WorkOrder","Purchasing.PurchaseOrderDetail","Purchasing.PurchaseOrderHeader","Purchasing.Vendor","Sales.SalesOrderDetail","Sales.SalesOrderHeader","Sales.Store","dbo.DatabaseLog"],tables.Order(StringComparer.Ordinal));
+        // hierarchyid、geography の列、本文の無いトリガー、[ ] を使う LIKE のある表だけを外す。
+        Assert.Equal(["HumanResources.Employee","Person.Address","Person.Person","Production.Document","Production.ProductDocument","Production.ProductInventory",
+            "Production.WorkOrder","Purchasing.PurchaseOrderDetail","Purchasing.PurchaseOrderHeader","Purchasing.Vendor","Sales.SalesOrderDetail","Sales.SalesOrderHeader"],tables.Order(StringComparer.Ordinal));
         var kept=sample.Schemas.SelectMany(schema=>schema.Tables.Where(table=>!tables.Contains(schema.Name+"."+table.Name))).ToArray();
-        Assert.Equal(54,kept.Length);
+        Assert.Equal(59,kept.Length);
         const string counts="COPY (SELECT count(*) FILTER(WHERE contype='p'),count(*) FILTER(WHERE contype='f'),count(*) FILTER(WHERE contype='c'),(SELECT count(*) FROM pg_attribute WHERE attidentity<>'') FROM pg_constraint WHERE conrelid>=16384) TO STDOUT;";
         Assert.Equal(string.Join("\t",kept.Length,kept.Sum(table=>table.ForeignKeys.Count(key=>!tables.Contains(key.ReferencedSchema+"."+key.ReferencedTable))),
             kept.Sum(static table=>table.CheckConstraints.Count+table.Columns.Count(static column=>column.IsIdentity&&column.Type.Kind==DatabaseTypeKind.Byte)),kept.Sum(static table=>table.Columns.Count(static column=>column.IsIdentity)))+"\n",await target.Run(counts));
@@ -459,7 +460,6 @@ public sealed class PostgreSqlExports(ITestOutputHelper output){
         static TableCatalog Table(string name,ColumnCatalog column)=>new(name,[Id(),column],new("PK_"+name,[new("Id",false)]));
         (string Reason,TableCatalog Table)[] cases=[
             ("datetimeoffset",Table("Zoned",new(1,"V",Kind("datetimeoffset",true,10,34,7),false))),
-            ("xml",Table("Markup",new(1,"V",new(DatabaseTypeKind.Xml,true,SqlTypeName:"xml"),false))),
             ("hierarchyid",Table("Tree",new(1,"V",new(DatabaseTypeKind.Binary,true,892,SqlTypeName:"hierarchyid"),false))),
             ("整数の型でない",Table("Wide",new(1,"V",Kind("decimal",false,17,38,0),true){IdentitySeed=1,IdentityIncrement=1})),
             ("初めから持つ列",Table("Hidden",new(1,"ctid",integer,false))),
@@ -495,6 +495,67 @@ public sealed class PostgreSqlExports(ITestOutputHelper output){
         Assert.DoesNotContain("B",names);
         Assert.Equal(8,script.Differences.Count(static item=>item.Code=="POSTGRESQL_NAME"));
         output.WriteLine(string.Join("\n",names));
+    }
+    /// <summary>xml は、入れた文字のまま戻る。宣言と、先頭の改行だけは、PostgreSQL が読むときに落とす。</summary>
+    [PostgreSqlFact]public async Task XmlKeepsEveryCharacter(){
+        var xml=new DatabaseType(DatabaseTypeKind.Xml,true,SqlTypeName:"xml");
+        var typed=xml with{XmlSchemaCollectionSchema="dbo",XmlSchemaCollectionName="ItemsXml"};
+        const string xsd="<xs:schema xmlns:xs=\"http://www.w3.org/2001/XMLSchema\"><xs:element name=\"item\" type=\"xs:int\"/></xs:schema>";
+        string?[] values=["<a b=\"1\"/>","<a></a>","","<a/><b/>","  <a> x </a> ","<a>\r\n\t</a>","\r<a/>","<a>&#x0D;&amp;&lt;&#x1F600;</a>","<a b='q\"&quot;'/>","<?pi x?><!--c--><a/>","<a xmlns=\"urn:x\" xmlns:p=\"urn:y\"><p:b p:c=\"1\"/></a>",
+            "<a>日本😀\\n\\.</a>","<a><![CDATA[ x\t<]]></a>","<a>"+new string('x',900)+"</a>",string.Concat(Enumerable.Repeat("<a>",200))+string.Concat(Enumerable.Repeat("</a>",200)),null];
+        var catalog=Catalog(new TableCatalog("Items",[Id(),new(1,"V",xml,false),new(2,"D",typed with{IsXmlDocument=true},false),new(3,"C",typed,false)],new("PK_Items",[new("Id",false)])){
+            AdditionalIndexes=[new("PXML_Items",null,new(SqlAdditionalIndexKind.Xml,false,[],[],new(0,false,false,true,true),"V"))]}) with{XmlSchemaCollections=[new("dbo","ItemsXml",xsd)]};
+        ViewCatalog View(string name,string select,DatabaseType type)=>new(name,[Id(),new(1,"R",type,false)],null,"CREATE VIEW dbo."+name+" AS "+select);
+        catalog=catalog with{Schemas=[new("dbo",catalog.Schemas[0].Tables,[View("Plain","SELECT Id,V AS R FROM dbo.Items WHERE V IS NOT NULL",xml),View("AsText","SELECT Id,CONVERT(nvarchar(max),V) AS R FROM dbo.Items",Text("nvarchar",-1))])]};
+        using var source=Publish(catalog,tables=>new Rows(tables,new Dictionary<string,object?[][]>{["Items"]=[..values.Select((value,index)=>new object?[]{index,value,index==0?"<item>5</item>":null,index==0?"<item>6</item><item>7</item>":null})]}),managed:true,keepRows:true);
+        Assert.Empty(Refusals(source));
+        var plan=Prepare(source.Catalog,new("","any"),source.Database,[],default);
+        Assert.Equal(["POSTGRESQL_XML_SCHEMA","POSTGRESQL_XML_SCHEMA","POSTGRESQL_XML_INDEX"],plan.Differences.Select(static item=>item.Code));
+        await Both(source,async target=>{
+            // 文字に直すビューも、共通の C# の読み取りでは列そのものになる。文字は同じ。
+            foreach(var view in new[]{"Plain","AsText"}){
+                Assert.Equal("15\n",await target.Run($"COPY (SELECT count(*) FROM dbo.\"{view}\" p JOIN dbo.\"Items\" i USING(\"Id\") WHERE p.\"R\"::text=i.\"V\"::text) TO STDOUT;"));
+            }
+            // 読む側が受け取る文字と、そのまま比べる。
+            await using var connection=target.Connect();
+            await connection.OpenAsync();
+            await using(var command=connection.CreateCommand()){
+                command.CommandText="SELECT \"V\" FROM dbo.\"Items\" ORDER BY \"Id\"";
+                await using var reader=await command.ExecuteReaderAsync();
+                foreach(var value in values){
+                    Assert.True(await reader.ReadAsync());
+                    Assert.Equal(value,reader.IsDBNull(0)?null:reader.GetString(0));
+                }
+                Assert.False(await reader.ReadAsync());
+            }
+            Assert.Equal("<item>5</item>\t<item>6</item><item>7</item>\n",await target.Run("COPY (SELECT \"D\",\"C\" FROM dbo.\"Items\" WHERE \"Id\"=0) TO STDOUT;"));
+            Assert.Equal("23514",await State(target,"INSERT INTO dbo.\"Items\"(\"Id\",\"D\") VALUES(100,'<item>1</item><item>2</item>');"));
+            Assert.Equal("2200N",await State(target,"INSERT INTO dbo.\"Items\"(\"Id\",\"V\") VALUES(100,'<a>');"));
+            // もう1度取り込んでも、同じ値になる。
+            var back=await PostgreSqlCatalogReader.ReadAsync((sql,_)=>target.ReadText(sql));
+            using var again=Publish(back,tables=>new PostgreSqlImportSource(target.Connect(),tables,false,default),managed:true);
+            Assert.Empty(Refusals(again));
+            await using var last=PostgreSqlServer.Open(NewName());
+            await ExportAsync(again.Database,again.Catalog,To(last.Name),null,null,default);
+            const string all="COPY (SELECT * FROM dbo.\"Items\" ORDER BY \"Id\") TO STDOUT;";
+            Assert.Equal(await target.Run(all),await last.Run(all));
+        });
+        // 重複を除く処理が要る形は、xml を比べられないので断る。鍵で重ならないと分かるビューには、その処理が要らない。
+        using(var distinct=Publish(catalog,null,managed:true)){
+            var refusal=Assert.Single(Refusals(distinct));
+            Assert.Equal("dbo.AsText",refusal.Object);
+            Assert.Contains("xml は、値を比べられないため",refusal.Reason,StringComparison.Ordinal);
+        }
+        foreach(var changed in new[]{"<?xml version=\"1.0\"?><a/>","\n<a/>"}){
+            using var refused=Publish(Catalog(new TableCatalog("Items",[Id(),new(1,"V",xml,false)],new("PK_Items",[new("Id",false)]))),tables=>new Rows(tables,new Dictionary<string,object?[][]>{["Items"]=[[1,changed]]}),managed:true);
+            Assert.Contains("先頭を落とします",Assert.Single(Refusals(refused)).Reason,StringComparison.Ordinal);
+        }
+        // PostgreSQL には入るが、SeamlessDB の xml には入らない値は、取り込みを止める。
+        await using var origin=await PostgreSqlServer.CreateAsync([],[("all",["CREATE SCHEMA app;CREATE TABLE app.odd(id integer PRIMARY KEY,v xml);INSERT INTO app.odd VALUES(1,'<!DOCTYPE a [<!ENTITY e \"x\">]><a>&e;</a>');"])]);
+        Assert.Empty(origin.Failures);
+        var odd=await PostgreSqlCatalogReader.ReadAsync((sql,_)=>origin.ReadText(sql));
+        Assert.Equal("odd",Assert.Single(odd.Schemas.SelectMany(static schema=>schema.Tables)).Name);
+        Assert.Contains("DTD",Assert.ThrowsAny<Exception>(()=>Publish(odd,tables=>new PostgreSqlImportSource(origin.Connect(),tables,false,default),managed:true)).GetBaseException().Message,StringComparison.Ordinal);
     }
     [Fact]public void TriggersWithoutTheSameBehaviourAreRefused(){
         const string insert="INSERT INTO [dbo].[Log]([Id],[Note]) SELECT inserted.[Id],inserted.[Code] FROM inserted; ";
