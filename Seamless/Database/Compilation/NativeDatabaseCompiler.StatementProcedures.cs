@@ -827,13 +827,16 @@ public sealed partial class NativeDatabaseCompiler{
                 return Named(left with{Stages=left.Stages.Add(new NativeSetOperation(right,"Concat"))});
             }
             if(operands is not [var source,LambdaExpressionSyntax lambda]||method.Name!="Select"||owner is not(EnumerableType or "Seamless.Linq.Set" or "Seamless.Linq.Enumerable")){throw Unexpected(value);}
+            // 1つの値だけの行を、そのまま渡す射影。
+            if(this.flow is not null&&owner==EnumerableType&&lambda is SimpleLambdaExpressionSyntax{Parameter.Identifier.ValueText:var whole,ExpressionBody:IdentifierNameSyntax same}&&same.Identifier.ValueText==whole){return this.Rows(source);}
             var input=this.Query(source);
             var singleton=input.Singleton.HasValue&&Parameters(lambda) is [var parameter]?this.Model(parameter).GetDeclaredSymbol(parameter,cancellationToken):null;
             var group=Grouping(input);
             if(singleton is not null){this.singletonRows.Add(singleton);}
             try{
                 var items=this.ReadProjection(lambda,group,body=>
-                    (this.writtenColumns is not null&&body is ObjectCreationExpressionSyntax?this.WorkValues(body):RowValues(body)).Select(this.Typed).ToImmutableArray());
+                    (this.writtenColumns is not null&&body is ObjectCreationExpressionSyntax?this.WorkValues(body)
+                        :this.flow is not null&&body is ObjectCreationExpressionSyntax{ArgumentList:{} given}?[..given.Arguments.Select(static argument=>argument.Expression)]:RowValues(body)).Select(this.Typed).ToImmutableArray());
                 var rows=new NativeProcedureRows(input,items);
                 // 集合の射影は、同じ行を1つにまとめる。
                 var distinct=owner=="Seamless.Linq.Set";
@@ -1048,6 +1051,7 @@ public sealed partial class NativeDatabaseCompiler{
             if(owner=="System.Convert"&&method.Name=="FromHexString"&&arguments is [var digits16]&&this.ConstantOf(digits16) is string bytes){
                 return new NativeSqlOperator("BinaryLiteral",[new NativeConstantExpression(bytes)]);
             }
+            if(owner==postgreSqlFunctions){return this.PostgreSqlCall(method,arguments);}
             if(!owner.StartsWith(FunctionSpace,StringComparison.Ordinal)){return null;}
             switch(owner[FunctionSpace.Length..]){
                 case "SqlVariable":return To(this.VariableType(call,method),this.Expression(arguments[0]));

@@ -183,9 +183,18 @@ public sealed partial class NativeDatabaseCompiler{
                             continue;
                         }
                         var definition=binding.ScalarDefinition(scalar)??scalarSyntax;
-                        var scalarResult=binding.ScalarBody(definition,out var statements,out var executeAsOwner);
+                        var program=binding.ScalarFlow(definition);
+                        NativeExpression scalarResult;
+                        ImmutableArray<NativeScalarStatement> statements;
+                        bool executeAsOwner;
+                        try{scalarResult=binding.ScalarBody(definition,out statements,out executeAsOwner);}
+                        catch(Unsupported error){
+                            if(program is null){throw binding.FlowError??error;}
+                            // 文の流れだけで書ける関数。ほかの製品の書き手は断る。
+                            (program,scalarResult,statements,executeAsOwner)=(program with{IsOnlyForm=true},new NativeConstantExpression(null),[],false);
+                        }
                         var isSchemaBound=routine.IsSchemaBound;
-                        if(declaredSignature is null&&scalar.ReturnType.SpecialType==SpecialType.System_String
+                        if(declaredSignature is null&&program is null&&scalar.ReturnType.SpecialType==SpecialType.System_String
                             &&parameters.All(static parameter=>SqlServer.SqlServerRoutineCompiler.CanInferAnsiResultsFrom(parameter.SqlServerType))
                             &&SqlServer.SqlServerRoutineCompiler.BoundedAnsiResultWidth(definition.Body,definition.ExpressionBody?.Expression) is int width){
                             var ansiType=FormattableString.Invariant($"varchar({width})");
@@ -197,10 +206,17 @@ public sealed partial class NativeDatabaseCompiler{
                         }
                         scalarFunctions.Add(new(schema,name,parameters,TypeName(scalar.ReturnType),returnSqlType,scalarResult,Location(scalarSyntax.GetLocation())!){
                             Statements=statements,ExecuteAsOwner=executeAsOwner,
-                            IsSchemaBound=isSchemaBound,NativeSnapshotLanguage=routine.NativeSnapshotLanguage
+                            IsSchemaBound=isSchemaBound,NativeSnapshotLanguage=routine.NativeSnapshotLanguage,Plpgsql=program
                         });
                         continue;
                     }
+                    if(member is IMethodSymbol rowFunction&&syntax is MethodDeclarationSyntax rowSyntax&&binding.TableFlow(rowSyntax,rowFunction) is{} rowProgram
+                        &&(routine??binding.InferInlineFunction(rowFunction,schema,name)) is{} rowSignature){
+                        parameters=FunctionParameters(rowFunction,rowSyntax,rowSignature,schema,owner);
+                        queries.Add(new(name,schema,parameters,new NativeQuery(null,[]),Location(rowSyntax.GetLocation())!){Plpgsql=rowProgram with{IsOnlyForm=true}});
+                        continue;
+                    }
+                    if(binding.FlowError is{} unreadable&&member is IMethodSymbol){throw unreadable;}
                     if(member is IMethodSymbol tableFunction&&syntax is MethodDeclarationSyntax tableSyntax
                         &&(routine??binding.InferMultiStatementTableFunction(tableSyntax,tableFunction,schema,name)) is {ReturnTableTypes:{} tableTypes} tableSignature){
                         parameters=FunctionParameters(tableFunction,tableSyntax,tableSignature,schema,owner);
@@ -255,10 +271,16 @@ public sealed partial class NativeDatabaseCompiler{
                             throw new Unsupported("NATIVE_SQL_PROCEDURE","手続きの読み取り口または書き込み口を解決できません。",declaration);
                         }
                         schema=Schema(statementOwner);
-                        var (inputs,statements,owned)=binding.StatementProcedure(declaration,method);
-                        queries.Add(new(name,schema,inputs,new NativeQuery(null,[]),Location(declaration.GetLocation())!){
-                            IsProcedure=true,ExecuteAsOwner=owned,ProcedureStatements=statements
-                        });
+                        var program=binding.ProcedureFlow(declaration,method);
+                        try{
+                            var (inputs,statements,owned)=binding.StatementProcedure(declaration,method);
+                            queries.Add(new(name,schema,inputs,new NativeQuery(null,[]),Location(declaration.GetLocation())!){
+                                IsProcedure=true,ExecuteAsOwner=owned,ProcedureStatements=statements,Plpgsql=program?.Program
+                            });
+                        }catch(Unsupported error){
+                            if(program is not var (flowInputs,flow)){throw binding.FlowError??error;}
+                            queries.Add(new(name,schema,flowInputs,new NativeQuery(null,[]),Location(declaration.GetLocation())!){IsProcedure=true,Plpgsql=flow with{IsOnlyForm=true}});
+                        }
                         continue;
                     }
                     if(imported is not null&&declaredSchema=="dbo"&&name=="delivery"&&declaration.Body is{} deliveryBody
@@ -602,18 +624,25 @@ public sealed partial class NativeDatabaseCompiler{
             if(this.TableFunctionRow(method.ReturnType,out _) is not{} row){
                 throw new Unsupported("NATIVE_SQL_FUNCTION","インラインテーブル値関数は IEnumerable<T> または公開用の ISet<T> を返す必要があります。",declaration.ReturnType);
             }
-            var body=this.Body(declaration);
-            if(body is InvocationExpressionSyntax{ArgumentList.Arguments:[{Expression:BaseObjectCreationExpressionSyntax constructor}]} single
-                &&this.Symbol(single) is IMethodSymbol{Name:"Of",ContainingType:{} owner,TypeArguments:[var element]}
-                &&owner.ToDisplayString()=="Seamless.Linq.Set"&&SymbolEqualityComparer.Default.Equals(element,row)){
+            if(this.EmptyExit(declaration) is var (exit,rest)){
+                var rows=Rows(rest);
+                return rows with{Stages=rows.Stages.Add(new NativeFilter(this.ReadTest(exit,false).Sql))};
+            }
+            return Rows(this.Body(declaration));
+
+            NativeQuery Rows(ExpressionSyntax body){
+                if(body is InvocationExpressionSyntax{ArgumentList.Arguments:[{Expression:BaseObjectCreationExpressionSyntax constructor}]} single
+                    &&this.Symbol(single) is IMethodSymbol{Name:"Of",ContainingType:{} owner,TypeArguments:[var element]}
+                    &&owner.ToDisplayString()=="Seamless.Linq.Set"&&SymbolEqualityComparer.Default.Equals(element,row)){
+                    this.tableFunctionRow=row;
+                    try{return new NativeQuery(null,[new NativeSelect(this.ProjectionColumns(constructor))]){Singleton=0};}
+                    finally{this.tableFunctionRow=null;}
+                }
+                body=this.ProjectedTableFunctionRows(body)??body;
                 this.tableFunctionRow=row;
-                try{return new NativeQuery(null,[new NativeSelect(this.ProjectionColumns(constructor))]){Singleton=0};}
+                try{return this.Query(body);}
                 finally{this.tableFunctionRow=null;}
             }
-            body=this.ProjectedTableFunctionRows(body)??body;
-            this.tableFunctionRow=row;
-            try{return this.Query(body);}
-            finally{this.tableFunctionRow=null;}
         }
 
         private BlockSyntax? TableFunctionIterator(MethodDeclarationSyntax declaration,INamedTypeSymbol row,bool projected){
@@ -2044,9 +2073,11 @@ public sealed partial class NativeDatabaseCompiler{
             if(body.Any(static statement=>statement.DescendantNodesAndSelf().Any(static node=>node is ForEachStatementSyntax))){
                 return this.ScalarAssignmentBody(method,body,returned,out program);
             }
+            var exits=new List<NativeExpression>();
             try{
                 foreach(var statement in body){
                     switch(statement){
+                        case IfStatementSyntax when this.NullExit(statement) is{} exit:exits.Add(this.Condition(exit));break;
                         case LocalDeclarationStatementSyntax{Declaration.Variables:[{Initializer.Value:{} initial} variable]}
                             when this.Model(variable).GetDeclaredSymbol(variable,cancellationToken) is ILocalSymbol local:
                             this.scalarLocals.Add(local,this.Expression(initial));
@@ -2067,7 +2098,7 @@ public sealed partial class NativeDatabaseCompiler{
                         default:throw new Unsupported("NATIVE_SQL_FUNCTION","この関数本体の文を SQL に変換できません。",statement);
                     }
                 }
-                return this.Expression(returned);
+                return Enumerable.Reverse(exits).Aggregate(this.Expression(returned),static (rest,exit)=>new NativeSqlOperator("Case",[exit,new NativeConstantExpression(null),rest]));
             }finally{this.scalarLocals.Clear();}
 
             (ISymbol Target,NativeExpression Value) ReadBranch(StatementSyntax branch){
@@ -2198,6 +2229,7 @@ public sealed partial class NativeDatabaseCompiler{
         private NativeExpression Expression(ExpressionSyntax expression){
             if(this.Model(expression).GetConstantValue(expression,cancellationToken).HasValue is false&&this.PlainExpression(expression) is{} plain){return plain;}
             if(this.procedureWindow is not null&&this.StatementExpression(expression) is{} statementValue){return statementValue;}
+            if(this.FlowExpression(expression) is{} flowValue){return flowValue;}
             var constant=this.Model(expression).GetConstantValue(expression,cancellationToken);
             // SQL の数字だけの定数は、int に入らなければ decimal になる。C# の long と同じ計算になるように型を付ける。
             if(constant.Value is long and(<int.MinValue or >int.MaxValue)){return new NativeSqlConversion("bigint",new NativeConstantExpression(constant.Value));}
@@ -2227,7 +2259,7 @@ public sealed partial class NativeDatabaseCompiler{
                 if(coalesce.Right is ThrowExpressionSyntax&&left is NativeConstantExpression{Value:not null}){return left;}
                 return new NativeSqlOperator("Coalesce",[left,this.Expression(coalesce.Right)]);
             }
-            if(expression is SwitchExpressionSyntax selection&&this.TryBindIntegerSwitch(selection) is{} choice){return choice;}
+            if(expression is SwitchExpressionSyntax selection&&(this.TryBindIntegerSwitch(selection)??this.BitSwitch(selection)) is{} choice){return choice;}
             if(expression is CastExpressionSyntax cast){
                 var source=this.Model(cast.Expression).GetTypeInfo(cast.Expression,cancellationToken).Type;
                 var target=this.Model(cast.Type).GetTypeInfo(cast.Type,cancellationToken).Type;
@@ -2311,7 +2343,7 @@ public sealed partial class NativeDatabaseCompiler{
                 if(this.BindGroupedAggregate(call) is{} aggregate){return aggregate;}
                 if(this.BindSqlOperator(call) is{} operation){return operation;}
                 if(this.Symbol(call) is IMethodSymbol function&&this.StatementCall(call,function) is{} known){return known;}
-                throw new Unsupported("NATIVE_UNSUPPORTED_CALL","Unsupported call: "+this.Symbol(call)?.ToDisplayString(),call);
+                throw new Unsupported("NATIVE_UNSUPPORTED_CALL","この関数の呼び出しは、SQL へ直せません。 "+this.Symbol(call)?.ToDisplayString(),call);
             }
             throw new Unsupported("NATIVE_UNSUPPORTED_EXPRESSION","Unsupported native expression: "+expression.Kind(),expression);
         }
