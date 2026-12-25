@@ -285,6 +285,7 @@ public sealed class ExternalMySqlDefinitions(ITestOutputHelper output){
         "CREATE FUNCTION name_of(who int) RETURNS varchar(20) READS SQL DATA BEGIN DECLARE n varchar(20) DEFAULT '?'; SELECT name INTO n FROM customers WHERE id=who; RETURN n; END",
         "CREATE FUNCTION divide(a int,b int) RETURNS decimal(10,4) DETERMINISTIC RETURN a/b",
         "CREATE FUNCTION months(d date,n int) RETURNS date DETERMINISTIC RETURN DATE_ADD(d,INTERVAL n MONTH)",
+        "CREATE FUNCTION total_of(who int) RETURNS decimal(12,2) READS SQL DATA RETURN (SELECT SUM(total) FROM orders WHERE customer=who AND id<8)",
         "CREATE FUNCTION bad_loop(n int) RETURNS int DETERMINISTIC BEGIN DECLARE i int DEFAULT 0; WHILE i<n DO SET i=i+1; END WHILE; RETURN i; END",
         "CREATE FUNCTION bad_long(t varchar(30)) RETURNS varchar(5) DETERMINISTIC RETURN t"
     ];
@@ -301,6 +302,80 @@ public sealed class ExternalMySqlDefinitions(ITestOutputHelper output){
             if(issue?.Difference.Contains(reason,StringComparison.Ordinal)!=true){problems.Add($"{name} を断る理由が違います: {issue?.Difference}");}
         }
         Assert.True(problems.Count==0,string.Join("\n",problems));
+    }
+    // 関数の呼び出し。MySQL と C# に、同じ文字を渡す。
+    private static readonly string[] functionCalls=[
+        "add_tax(10)","add_tax(0.05)","add_tax(-1.25)","add_tax(NULL)","add_tax(9999999.99)","shout('abc')","shout('É日本😀')","shout(NULL)","shout('')",
+        "kind(NULL)","kind(-3)","kind(0)","kind(1)","kind(7)","orders_of(1)","orders_of(99)","orders_of(NULL)","name_of(1)","name_of(4)","name_of(99)","name_of(NULL)",
+        "divide(10,3)","divide(-2,3)","divide(1,0)","divide(NULL,2)","divide(2147483647,7)","months('2024-01-31',1)","months('2024-02-29',-12)","months(NULL,1)","months('9999-12-31',1)","total_of(2)","total_of(NULL)"
+    ];
+    private const string logs="CREATE TABLE logs(id int AUTO_INCREMENT PRIMARY KEY,note varchar(20) NOT NULL,amount decimal(9,2),small smallint NOT NULL DEFAULT 3,day date,CONSTRAINT small_range CHECK(small<100))";
+    private static readonly (string Name,string Sql,string[] Calls)[] procedures=[
+        ("add_order","(who int,amount decimal(9,2),OUT new_id int) BEGIN INSERT INTO orders(customer,total,qty) VALUES(who,amount,1); SET new_id=LAST_INSERT_ID(); END",["1,5.50,@a","99,1,@a","NULL,NULL,@a"]),
+        ("transfer","(source int,target int,amount decimal(9,2)) BEGIN DECLARE EXIT HANDLER FOR SQLEXCEPTION BEGIN ROLLBACK; RESIGNAL; END; START TRANSACTION; UPDATE orders SET total=total-amount WHERE id=source; IF ROW_COUNT()=0 THEN SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='元がありません'; END IF; UPDATE orders SET total=total+amount WHERE id=target; COMMIT; END",["1,2,3.25","99,1,1","1,4,5"]),
+        ("cancel","(n int) BEGIN START TRANSACTION; UPDATE orders SET qty=n WHERE id=1; IF n<0 THEN ROLLBACK; ELSE COMMIT; END IF; END",["-1","4","1000"]),
+        ("saved","(n int) BEGIN START TRANSACTION; UPDATE orders SET qty=1 WHERE id=2; SAVEPOINT here; UPDATE orders SET qty=n WHERE id=3; IF n>10 THEN ROLLBACK TO SAVEPOINT here; END IF; COMMIT; END",["20","5"]),
+        ("refuse_minus","(n int) BEGIN IF n<0 THEN SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='負の数です'; ELSEIF n=0 THEN SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='0です',MYSQL_ERRNO=50001; ELSE SELECT n+1 next_number,n; END IF; END",["-1","0","3"]),
+        ("loops","(n int) BEGIN DECLARE i,total int DEFAULT 0; WHILE i<n DO SET i=i+1; SET total=total+i; END WHILE; REPEAT SET total=total+100; SET i=i-1; UNTIL i<=0 END REPEAT; again: LOOP SET i=i+1; IF i>5 THEN LEAVE again; END IF; IF i MOD 2=0 THEN ITERATE again; END IF; SET total=total+1000; END LOOP again; SELECT total,i; END",["0","3"]),
+        ("named","(n int) BEGIN CASE n WHEN 1 THEN SELECT 'one' a; WHEN 2 THEN SELECT 'two' a; END CASE; END",["1","2","3","NULL"]),
+        ("person","(who int) BEGIN DECLARE a,b varchar(20) DEFAULT '-'; SELECT name,city INTO a,b FROM customers WHERE id=who; SELECT a,b; END",["1","4","99"]),
+        ("many","(who int) BEGIN DECLARE x int DEFAULT -1; SELECT id INTO x FROM orders WHERE customer=who AND id<8; SELECT x; END",["1","4","99"]),
+        ("removed","(who int) BEGIN DELETE FROM orders WHERE customer=who AND id>7; SELECT ROW_COUNT() n; END",["1","99"]),
+        ("outer_call","(who int) BEGIN DECLARE v int; CALL add_order(who,add_tax(100),v); SELECT v,name_of(who) n; END",["2","NULL"]),
+        ("doubled","(INOUT x int) SET x=x*2",["@b"]),
+        ("shortened","(t varchar(30)) BEGIN DECLARE s varchar(5); SET s=t; SELECT s; END",["'abc'","'abcdef'","'abcde  '"]),
+        ("by_zero","(n int) BEGIN INSERT INTO logs(note,amount) VALUES('z',10/n); UPDATE logs SET amount=1/n WHERE note='z'; SELECT 1/n q; END",["4","0","NULL"]),
+        ("duplicate","(who int) BEGIN DECLARE EXIT HANDLER FOR SQLEXCEPTION BEGIN SELECT 'だめでした' m; END; INSERT INTO customers(id,name) VALUES(who,'new'); SELECT 'できました' m; END",["1","50"]),
+        ("raw_errors","(kind int) BEGIN IF kind=1 THEN INSERT INTO customers(id,name) VALUES(1,'x'); ELSEIF kind=2 THEN INSERT INTO customers(id,name,parent) VALUES(60,'x',999); ELSEIF kind=3 THEN INSERT INTO logs(note,small) VALUES('c',100); ELSEIF kind=4 THEN INSERT INTO logs(note) VALUES(NULL); ELSEIF kind=5 THEN INSERT INTO logs(note) VALUES('123456789012345678901'); ELSEIF kind=6 THEN INSERT INTO logs(note,small) VALUES('r',kind*10000); ELSEIF kind=7 THEN DELETE FROM customers WHERE id=1; ELSE UPDATE logs SET note='u',day='2024-02-29'; END IF; END",["1","2","3","4","5","6","7","8"]),
+        ("listed","(n int) BEGIN SELECT id,total,note FROM orders WHERE id<=n ORDER BY total DESC,id LIMIT 2; SELECT COUNT(*) FROM orders WHERE id<=n; END",["5","0"]),
+        ("copied","(least int) BEGIN INSERT INTO logs(note,amount,day) SELECT CONCAT('o',id),total,DATE(at) FROM orders WHERE id>=least AND id<8; SELECT ROW_COUNT() n; END",["6","100"]),
+        ("left_early","(n int) main: BEGIN IF n IS NULL THEN LEAVE main; END IF; SELECT n; END main",["NULL","1"]),
+        ("inner_catch","(n int) BEGIN DECLARE state varchar(10) DEFAULT 'none'; BEGIN DECLARE EXIT HANDLER FOR SQLEXCEPTION SET state='caught'; INSERT INTO logs(note,small) VALUES('i',n); SET state='added'; END; SELECT state; END",["1","100"]),
+        ("rounded_days","(moment datetime(3)) BEGIN DECLARE d date; DECLARE s datetime; SET d=moment; SET s=moment; INSERT INTO logs(note,day) VALUES('m',moment); SELECT d,s,DATE(moment) t; END",["'2024-02-29 23:59:59.500'","'2024-02-29 23:59:59.499'","'9999-12-31 23:59:59.999'"]),
+        ("spaces","(c char(5)) BEGIN DECLARE d char(5); SET d=CONCAT(c,'  '); SELECT CHAR_LENGTH(c) a,CHAR_LENGTH(d) b,CONCAT('[',d,']') e; END",["'ab '","''"]),
+        ("wide_number","(n int) BEGIN DECLARE s smallint; SET s=n; SELECT s; END",["32767","32768"]),
+        ("emoji","() SELECT '?😀日本?' e,'''' q",[""]),
+    ];
+    private static readonly (string Name,string Sql,string Reason)[] refusedProcedures=[
+        ("bad_cursor","() BEGIN DECLARE n int; DECLARE done int DEFAULT 0; DECLARE c CURSOR FOR SELECT id FROM orders; DECLARE CONTINUE HANDLER FOR NOT FOUND SET done=1; OPEN c; FETCH c INTO n; CLOSE c; END","CURSOR"),
+        ("bad_continue","() BEGIN DECLARE CONTINUE HANDLER FOR SQLEXCEPTION BEGIN END; DELETE FROM logs; END","CONTINUE"),
+        ("bad_dynamic","() BEGIN SET @q='SELECT 1'; PREPARE s FROM @q; EXECUTE s; END",""),
+        ("bad_upsert","() INSERT INTO customers(id,name) VALUES(1,'x') ON DUPLICATE KEY UPDATE name='y'",""),
+        ("bad_ignore","() INSERT IGNORE INTO customers(id,name) VALUES(1,'x')",""),
+        ("bad_temporary","() CREATE TEMPORARY TABLE t(a int)",""),
+        ("bad_open","() BEGIN START TRANSACTION; DELETE FROM logs; END","取引"),
+        ("bad_changed","() UPDATE orders SET qty=qty+1,total=qty","前の代入"),
+        ("bad_modes","() CALL bad_cursor()","bad_cursor"),
+    ];
+    private const string declared="DECLARE @a int,@b int; SET @b=21; ";
+    [ExternalMySqlFact]public async Task ImportedRoutinesGiveTheAnswersOfMySql(){
+        await using var server=await Create([..tables,logs,..functions,..procedures.Select(static item=>$"CREATE PROCEDURE {item.Name}{item.Sql}"),..refusedProcedures.Select(static item=>$"CREATE PROCEDURE {item.Name}{item.Sql}")]);
+        using var imported=await Imported.CreateAsync(server);
+        var problems=new List<string>();
+        foreach(var call in functionCalls){
+            Compare("関数 "+call,await Imported.RunAsync(server,$"SELECT {call} r"),imported.Run($"SELECT dbo.{call} r"));
+        }
+        foreach(var (name,_,calls) in procedures){
+            foreach(var call in calls){
+                var outputs=call.Contains("@a",StringComparison.Ordinal)?"@a":call.Contains("@b",StringComparison.Ordinal)?"@b":null;
+                Compare($"手続き {name}({call})",await Imported.RunAsync(server,(outputs is null?"":"SET @a=NULL,@b=21; ")+$"CALL {name}({call})"+(outputs is null?"":$"; SELECT {outputs} r")),
+                    imported.Run((outputs is null?"":declared)+$"EXEC dbo.{name} {(outputs is null?call:call.Replace(outputs,outputs+" OUTPUT",StringComparison.Ordinal))}"+(outputs is null?"":$"; SELECT {outputs} r")),ordered:true);
+                foreach(var table in new[]{"customers","orders","logs"}){
+                    Compare($"{name}({call}) の後の {table}",await Imported.RunAsync(server,"SELECT * FROM "+table),imported.Run("SELECT * FROM dbo."+table));
+                }
+            }
+        }
+        foreach(var (name,reason) in refusedProcedures.Select(static item=>(item.Name,item.Reason)).Append(("bad_loop","IF")).Append(("bad_long","長さ"))){
+            var issue=imported.Issues.FirstOrDefault(issue=>issue.Name==name&&issue.Code=="MYSQL_ROUTINE");
+            if(issue?.Difference.Contains(reason,StringComparison.Ordinal)!=true){problems.Add($"{name} を断る理由が違います: {issue?.Difference}");}
+        }
+        Assert.True(problems.Count==0,string.Join("\n",problems));
+
+        void Compare(string title,string expected,string actual,bool ordered=false){
+            if(ordered?expected==actual:Sorted(expected)==Sorted(actual)){return;}
+            problems.Add($"{title}\n  MySQL {expected.Replace("\n"," / ",StringComparison.Ordinal)}\n  C#    {actual.Replace("\n"," / ",StringComparison.Ordinal)}"
+                +string.Concat(imported.Issues.Where(issue=>title.Contains(issue.Name,StringComparison.Ordinal)&&issue.Code=="MYSQL_ROUTINE"||issue.Code.StartsWith("SQLT",StringComparison.Ordinal)).Select(static issue=>$"\n  {issue.Name}: {issue.Difference}")));
+        }
     }
     // 行の順は決まっていない。
     private static string Sorted(string text)=>string.Join("\n",text.Split('\n').Take(1).Concat(text.Split('\n').Skip(1).Order(StringComparer.Ordinal)));
@@ -403,7 +478,7 @@ public sealed class ExternalMySqlDefinitions(ITestOutputHelper output){
                 return string.Join("----\n",this.engine.ExecuteBatch(sql,this.session).Select(static result=>(Columns:result.Columns,Rows:result.Rows.ToArray())).Where(static result=>result.Columns.Count!=0)
                     .Select(static result=>string.Join(",",result.Columns.Select(static column=>column.Name))+"\n"+string.Concat(result.Rows.Select(static row=>string.Join("|",row.Select(Text))+"\n"))));
             }catch(SqlQueryException error){
-                return $"エラー {Kind(error.Number)}{(error.Number>=50000?" "+error.Message:"")}";
+                return Kind(error.Number) is var kind&&int.TryParse(kind,out _)||error.Number>=50000?$"エラー {kind} {error.Message}":"エラー "+kind;
             }catch(SqlFunctionException error){
                 return $"エラー {error.Number} {error.Message}";
             }
