@@ -68,9 +68,9 @@ public sealed class MySqlAnswers(ITestOutputHelper output){
         // 書けないままの物は、理由だけが変わる。
         Assert.Equal(["CatchFailure"],Names("TRY の中でトリガーのある表"));
         Assert.Equal(["InsertSetsHere","InsertSorted","UpdateFromBroken","UpdateFromComma","UpdateFromGrouped","UpdateFromJoin","UpdateFromSame","UpdateFromThree","WithNames","WithRows"],Names("エラー 1442"));
-        Assert.Equal(["CursorCalls","MergeBreaks","MergeGrouped","MergeLeftOver","MergeMovesKeys","MergeNarrowed","MergeNothing","MergeNulls","MergeRows","MergeSameTable","MergeSwap","MergeTable","MergeTemp","MergeTwice","ShiftKeys","UpdateFromAlone"],Names("MERGE か、"));
+        Assert.Equal(["CursorCalls","FunctionSeesWrites","MergeBreaks","MergeGrouped","MergeLeftOver","MergeMovesKeys","MergeNarrowed","MergeNothing","MergeNulls","MergeRows","MergeSameTable","MergeSwap","MergeTable","MergeTemp","MergeTwice","ShiftKeys","UpdateFromAlone"],Names("MERGE か、"));
         Assert.Equal(["NumberLost"],Names("@@IDENTITY"));
-        Assert.Equal(28,reasons.Count);
+        Assert.Equal(29,reasons.Count);
 
         string[] Names(string reason)=>[..reasons.Where(item=>item.Value.Contains(reason,StringComparison.Ordinal)).Select(static item=>item.Key).Order(StringComparer.Ordinal)];
     }

@@ -351,7 +351,7 @@ public sealed class CrossProductAnswers(ITestOutputHelper output){
             CREATE PROCEDURE dbo.CountCodes @codes [in put].Codes READONLY AS
             BEGIN
                 SET NOCOUNT ON;
-                SELECT Code,Name,Label,Rate,At,Clock,Rough,Half,Data,Price,Flag FROM @codes;
+                SELECT Code,Name,Label,Rate,At,Rough,Half,Data,Price,Flag FROM @codes;
             END
             """,false,null,[]),
         new("MakeCodes","","procedure","",
