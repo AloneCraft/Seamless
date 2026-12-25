@@ -430,7 +430,7 @@ internal sealed partial class QueryBinder{
             var values=new object?[arguments.Length];
             for(var index=0;index<values.Length;index++){
                 var parameter=routine.Parameters[index];
-                values[index]=SqlValues.ConvertTo(arguments[index].Value(frame),parameter.Type,true);
+                values[index]=SqlValues.ConvertTo(arguments[index].Value(frame),arguments[index].Type,parameter.Type,true);
                 if(values[index] is null&&!parameter.IsNullable){throw new SqlQueryException("NULL cannot be passed to generated routine parameter: "+parameter.Name,515);}
             }
             return values;
