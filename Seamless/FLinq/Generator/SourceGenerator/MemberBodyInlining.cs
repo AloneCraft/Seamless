@@ -248,6 +248,8 @@ internal static class MemberBodyInlining{
     private static bool TryBuildReplacement(Candidate candidate,SemanticModel model,MethodDeclarationSyntax callerMethod,out ExpressionSyntax replacement,out string reason,bool traceHoists=false){
         replacement=null!;reason=string.Empty;
         var arguments=new Dictionary<ISymbol,ExpressionSyntax>(SymbolEqualityComparer.Default);
+        // 省略した引数の既定値。いつも同じ値で、元の構文木に無い式なので、下の確かめには渡さない。
+        var omitted=new List<KeyValuePair<ISymbol,ExpressionSyntax>>();
         if(candidate.ReceiverParameter is not null){arguments[candidate.ReceiverParameter]=candidate.Receiver!;}
         if(candidate.Node is InvocationExpressionSyntax invocation){
             if(model.GetOperation(invocation) is not IInvocationOperation operation){reason="呼び出しの引数を読めません。";return false;}
@@ -262,7 +264,7 @@ internal static class MemberBodyInlining{
                 if(parameter is null){reason="引数の対応を読めません。";return false;}
                 if(argument.ArgumentKind==ArgumentKind.DefaultValue){
                     if(!parameter.HasExplicitDefaultValue||!TryLiteral(parameter.ExplicitDefaultValue,parameter.Type,out var literal)){reason=$"省略した引数 '{parameter.Name}' の既定値を書けません。";return false;}
-                    arguments[parameter]=literal;
+                    omitted.Add(new(parameter,literal));
                 }else if(argument.Value.Syntax is ExpressionSyntax value){
                     arguments[parameter]=value;
                 }else{
@@ -276,6 +278,7 @@ internal static class MemberBodyInlining{
                 return false;
             }
         }
+        foreach(var pair in omitted){arguments[pair.Key]=pair.Value;}
         var callerNames=new HashSet<string>(callerMethod.DescendantTokens().Where(static token=>token.IsKind(SyntaxKind.IdentifierToken)).Select(static token=>token.ValueText),StringComparer.Ordinal);
         // ビュー・関数の本体が System.Linq.Enumerable の静的呼び出しで行をつなぐとき、その並びを展開の対象にする(下げるのは SetCallLowering)。
         var rowCalls=new HashSet<InvocationExpressionSyntax>();
