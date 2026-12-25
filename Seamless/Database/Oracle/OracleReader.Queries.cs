@@ -79,7 +79,9 @@ internal sealed partial class OracleReader{
 
         static string Grouped(OracleQuery part,string sql)=>part is OracleSetQuery?"("+sql+")":sql;
     }
-    private OracleOutput Select(OracleSelect select,Func<int,OracleValue,OracleValue>? shape,string[]? names){
+    /// <param name="into">値を入れる変数。書いていれば、列の名前の代わりに使う。</param>
+    /// <param name="mark">行があれば 1 を入れる変数。</param>
+    private OracleOutput Select(OracleSelect select,Func<int,OracleValue,OracleValue>? shape,string[]? names,Func<int,string>? into=null,string? mark=null){
         var outer=this.scope;
         var scope=this.scope=new(outer);
         try{
@@ -101,9 +103,20 @@ internal sealed partial class OracleReader{
                 }
             }
             var having=select.Having is null?"":" HAVING "+this.Condition(select.Having);
+            var (sorted,places)=("",Array.Empty<(OracleOrder Order,int Place)>());
+            if(select.Order is{} order&&ReferenceEquals(order,this.sorting)){
+                var values=order.Value.Select(item=>(item,Value:Listed(item.Value,items)??this.Translate(item.Value))).ToArray();
+                // まとめた行は、結果の列だけで並べられる。どれも結果の列なら、問い合わせを囲んで並べる。
+                if(keys.Length!=0&&items.Select(static item=>item.Name).Distinct(StringComparer.OrdinalIgnoreCase).Count()==items.Count){
+                    places=[..values.Select(value=>(value.item,items.FindIndex(item=>item.Value.Sql==Shown(value.Value).Sql)))];
+                    if(places.Any(static place=>place.Place<0)){places=[];}
+                }
+                if(places.Length==0){sorted=Sorting(values.Select(value=>this.Sorted(value.item,value.Value)).ToArray());}
+            }
             if(scope.Uses.FirstOrDefault(use=>scope.Keys?.Contains(use.Sql)==false) is{Column:{} column}){throw Refuse($"GROUP BY の式と、選ぶ式の列 {column} を、同じ形に直せませんでした。");}
             if(select.Distinct&&items.Any(static item=>item.Value.Kind==OracleKind.Bytes)){throw Refuse("バイト列の DISTINCT は、まだ変換できません。");}
-            return new($"SELECT {(select.Distinct?"DISTINCT ":"")}{string.Join(",",items.Select(static item=>$"{item.Value.Sql} AS {Quote(item.Name)}"))}{from}{where}{(keys.Length==0?"":" GROUP BY "+string.Join(",",keys))}{having}",items);
+            var output=new OracleOutput($"SELECT {(select.Distinct?"DISTINCT ":"")}{string.Join(",",items.Select((item,index)=>into is null?$"{item.Value.Sql} AS {Quote(item.Name)}":$"{into(index)}={item.Value.Sql}"))}{(mark is null?"":$",{mark}=1")}{from}{where}{(keys.Length==0?"":" GROUP BY "+string.Join(",",keys))}{having}{sorted}",items);
+            return places.Length==0?output:this.Arranged(output,places.Select(place=>(place.Order,(OracleExpression)new OracleLiteral(OracleLiteralKind.Number,Text(place.Place+1)))));
 
             void Add(string name,OracleValue value)=>items.Add((names is null?name:items.Count<names.Length?names[items.Count]:throw Refuse("列の名前の数が、問い合わせの列の数と違います。"),shape is null?Shown(value):shape(items.Count,value)));
         }finally{this.scope=outer;}
@@ -195,9 +208,15 @@ internal sealed partial class OracleReader{
                     }
                 }
                 var relation=context.Relation(table.Name)??throw Refuse($"表かビュー {table.Name} を取り込まないため、これを読むビューも取り込みません。");
+                var alias=table.Alias;
+                if(this.removing is{} removed){
+                    // 行を消す表には、別名を付けない。
+                    if(scope.Outer is null){alias=removed;}
+                    else if(alias==removed){throw Refuse($"別名を付けた表 {removed} から行を消す文の中で、同じ表を別名なしで読んでいます。");}
+                }
                 var row=new Row(table.Alias,relation);
                 foreach(var column in relation.Columns){
-                    var value=Shape(column.Type) with{Sql=Quote(table.Alias)+"."+Quote(column.Name),NotNull=!column.Nullable};
+                    var value=Shape(column.Type) with{Sql=Quote(alias)+"."+Quote(column.Name),NotNull=!column.Nullable};
                     // 印のある列は、元の DB の NULL を、空の値で持っている。
                     row.Columns.Add((column.Name,!column.Marked?value:value.Kind switch{
                         OracleKind.Text when !value.Padded=>value with{Sql=$"NULLIF({value.Sql},N'')",NotNull=false,Open=value.Sql},
