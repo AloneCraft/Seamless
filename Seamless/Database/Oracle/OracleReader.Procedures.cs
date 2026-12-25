@@ -97,6 +97,7 @@ internal sealed partial class OracleReader{
             if(this.counts){this.names=this.names.Add(Key("SQL%"),this.New(rowCount,"@seamless_count",new("PLS_INTEGER")));}
             foreach(var line in prologue){this.Line(line);}
             if(this.atomic){
+                this.Notes["CALLER_TRANSACTION"]="この手続きが失敗すると、呼んだ側が先に始めた取引も、全部取り消します。元の DB は、この手続きの書き込みだけを取り消します。";
                 this.Line("BEGIN TRANSACTION;");
                 this.Line("BEGIN TRY");
             }

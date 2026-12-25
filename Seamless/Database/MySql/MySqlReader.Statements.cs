@@ -18,11 +18,21 @@ internal sealed partial class MySqlReader{
     private int temporaries;
     private int handlers;
     private bool begins;
+    // 取引が開いているか。分からなければ NULL。
+    private bool? open;
+    // TRY の中の深さ。
+    private int caught;
+    // 外側の受け止めが要るかを確かめるために、外して訳しているか。
+    private bool trial;
+    private bool exposed;
     private bool ends;
     // 直前の文が、行を足すか消した文か。
     private bool counted;
     // この手続きが、番号を自動で付けた行を1つだけ足した後か。
     private bool numbered;
+    // 1つの文に戻した UPDATE か。どの値も、書き換える前の行から求める。
+    private bool staged;
+    private const string refusesOpen="IF @@TRANCOUNT>0 THROW 50000,N'取引の中からは呼べません。元の DB では、開いている取引が確定します。',1;";
     private void Line(string text)=>this.lines.Append(text).Append('\n');
     [GeneratedRegex(@"\A[\p{L}_][\p{L}\p{Nd}_$]*\z",RegexOptions.CultureInvariant)]private static partial Regex Names();
     internal static string Variable(string name)=>Names().IsMatch(name)&&!name.StartsWith("seamless_",StringComparison.OrdinalIgnoreCase)?"@"+name:throw Refuse($"変数の名前 {name} は、そのまま使えません。");
@@ -48,13 +58,14 @@ internal sealed partial class MySqlReader{
             return head+$"RETURNS {type} AS BEGIN\nDECLARE {result} {type};\n{this.declarations}{this.lines}RETURN {result}\nEND";
         }
         foreach(var parameter in signature.Parameters.Where(static parameter=>parameter.Mode=="OUT")){this.Line($"SET {Variable(parameter.Name!)}=NULL;");}
-        if(statement is MySqlBlock body){this.Block(body,outermost:true);}
+        if(statement is MySqlBlock body){this.Block(this.Unwrapped(body),outermost:true);}
         else{this.Statement(statement);}
         if(this.begins&&!this.ends){throw Refuse("取引を始めた後、確定も取り消しもしないで終わります。");}
         return head+"AS BEGIN\nSET NOCOUNT ON;\n"+this.declarations+this.lines+"END";
     }
     private void Define(string name,MySqlColumnType type){
-        if(!this.types.TryAdd(name,type)||!this.variables.TryAdd(name,Shape(type) with{Sql=Variable(name),Label=null})){throw Refuse($"同じ名前の変数 {name} を、2度宣言しています。");}
+        this.types[name]=type;
+        this.variables[name]=Shape(type) with{Sql=this.Named(name),Label=null};
     }
     /// <summary>宣言に書いた型を、目録の型と同じ形にする。</summary>
     internal static MySqlColumnType Declared(MySqlDeclaredType type,string collation){
@@ -120,8 +131,15 @@ internal sealed partial class MySqlReader{
         throw Refuse($"{place} へ、種類の違う値を入れる決まりが違います。");
     }
     private void Assign(string name,MySqlExpression expression){
+        if(this.numbers.ContainsKey(name)){throw UnknownCounter(name);}
         if(!this.variables.TryGetValue(name,out var target)){throw Refuse($"変数 {name} が見つかりません。設定の変数は変えられません。");}
+        if(target.Sql.StartsWith("@@",StringComparison.Ordinal)){throw Refuse($"変数 {name} への代入が、Seamless の書いた形と違うため、意味が分かりません。");}
         var type=this.types[name];
+        // 書き出しが足した、行の数の変数。
+        if(name==rowCount&&this.counted&&expression is MySqlCall{Name:"ROW_COUNT",Arguments:[]}){
+            this.Line($"SET {target.Sql}=@@ROWCOUNT;");
+            return;
+        }
         var text=this.Failing(()=>(Sql:this.Stored(this.Translate(expression),type,this.routine.Mode.Strict,"変数 "+name,out var check),Check:check));
         if(!text.Check){
             this.Line($"SET {target.Sql}={text.Sql};");
@@ -134,7 +152,7 @@ internal sealed partial class MySqlReader{
         this.Line($"IF DATALENGTH({temporary})/2>{Text(target.Length!.Value)} THROW 50000,{Literal($"Data too long for column '{name}'")},1;");
         this.Line($"SET {target.Sql}={temporary};");
     }
-    private readonly Dictionary<string,MySqlColumnType> types=new(StringComparer.OrdinalIgnoreCase);
+    private Dictionary<string,MySqlColumnType> types=new(StringComparer.OrdinalIgnoreCase);
     private string Temporary(string type){
         var name="@seamless_value"+Text(++this.temporaries);
         this.declarations.Append($"DECLARE {name} {type};\n");
@@ -144,11 +162,21 @@ internal sealed partial class MySqlReader{
     // ---- 文 ----
     private void Block(MySqlBlock block,bool outermost=false){
         this.labels.Push((block.Label,false));
-        var known=this.variables.Keys.ToHashSet(StringComparer.OrdinalIgnoreCase);
+        // 中の変数とカーソルは、外からは見えない。同じ名前なら、中では中の物が見える。
+        var outside=(this.variables,this.types,this.cursors,this.missing);
+        this.variables=new(this.variables,StringComparer.OrdinalIgnoreCase);
+        this.types=new(this.types,StringComparer.OrdinalIgnoreCase);
+        this.cursors=new(this.cursors,StringComparer.OrdinalIgnoreCase);
         MySqlHandler? handler=null;
         var index=0;
-        for(;index<block.Statements.Length&&block.Statements[index] is MySqlDeclare or MySqlHandler;index++){
+        for(;index<block.Statements.Length&&block.Statements[index] is MySqlDeclare or MySqlHandler or MySqlCursor;index++){
             if(block.Statements[index] is MySqlDeclare declare){this.Declare(declare);}
+            else if(block.Statements[index] is MySqlCursor cursor){this.cursors[cursor.Name]=cursor.Query;}
+            else if(this.missing==outside.missing&&Missing((MySqlHandler)block.Statements[index]) is{} flag){
+                // 行の無い SELECT … INTO でも動く受け止めなので、FETCH のほかに動かす文があれば断る。
+                if(Inside(block.Statements).Any(static statement=>statement is MySqlQueryStatement{Query.Into.Length:>0} or MySqlCallStatement)){throw Refuse("行が無いことの受け止め(NOT FOUND)が、SELECT … INTO や CALL でも動きます。FETCH だけを囲んだ BEGIN … END の中に書いてください。");}
+                this.missing=flag;
+            }
             else{
                 if(handler is not null){throw Refuse("エラーの受け止め(HANDLER)を2つ以上書いた形は、変換できません。");}
                 handler=(MySqlHandler)block.Statements[index];
@@ -157,42 +185,75 @@ internal sealed partial class MySqlReader{
             }
         }
         var rest=block.Statements[index..];
-        if(handler is null){this.Statements(rest);}
+        if(handler is null){this.Statements(rest,outermost);}
         else{
+            var before=this.open;
             this.Line("BEGIN TRY");
-            this.Statements(rest);
+            this.caught++;
+            this.Statements(rest,outermost);
+            this.caught--;
             this.Line("END TRY");
             this.Line("BEGIN CATCH");
             this.handlers++;
             this.numbered=false;
+            var after=this.open;
+            this.open=Changes(rest)?null:before;
             this.Statements([handler.Body]);
+            if(Leaves([handler.Body])||this.open==after){this.open=after;}else{this.open=null;}
             this.handlers--;
             this.Line("END CATCH");
             this.numbered=false;
         }
         this.labels.Pop();
-        // 中の変数は、外からは見えない。同じ名前を別の所で宣言する形は、名前が重なるので断る。
-        if(!outermost){
-            foreach(var name in this.variables.Keys.Where(name=>!known.Contains(name)).ToArray()){this.variables.Remove(name);}
-        }
+        (this.variables,this.types,this.cursors,this.missing)=outside;
     }
     private void Declare(MySqlDeclare declare){
         var type=Declared(declare.Type,this.routine.DatabaseCollation);
+        // 開いている取引の数は、そのまま読める。ほかは、決まった形の中だけで使う印。
+        if(declare.Names is ["@@trancount"]&&IsNumber(declare.Default,"0")){
+            this.types["@@trancount"]=type;
+            this.variables["@@trancount"]=Shape(type) with{Sql="@@TRANCOUNT"};
+            return;
+        }
+        if(declare is{Names:["@@leave"],Type:{Name:"int",Unsigned:false}}&&IsNumber(declare.Default,"0")||declare is{Names:["@@alone" or "@@checks" or "@@number"],Type:{Name:"int",Unsigned:false},Default:null}
+            ||declare is{Names:["@@message"],Type:{Name:"varchar",Length:128,CharacterSet:"utf8mb4",Collation:null},Default:null} or{Names:["@@state"],Type:{Name:"varchar",Length:64},Default:null}){return;}
+        if(declare.Names is ["@@leave" or "@@alone" or "@@checks" or "@@number" or "@@message" or "@@state"]){throw Refuse($"変数 {declare.Names[0]} の宣言が、Seamless の書いた形と違うため、意味が分かりません。");}
+        if(declare.Names is [var counter]&&NumberVariables().IsMatch(counter)){
+            // 番号は T-SQL が数える。
+            this.numbers.Add(counter,(declare.Type,declare.Default));
+            if(counter.StartsWith("@@given",StringComparison.Ordinal)?!this.IsCounter(counter,"0"):counter=="@@identity"&&!this.IsCounter(counter,null)){throw UnknownCounter(counter);}
+            if(counter=="@@identity"){
+                this.types[counter]=type;
+                this.variables[counter]=Shape(type) with{Sql="SCOPE_IDENTITY()"};
+            }
+            return;
+        }
         foreach(var name in declare.Names){
             this.Define(name,type);
-            this.declarations.Append($"DECLARE {Variable(name)} {Shape(type).TypeText};\n");
+            if(IsNumber(declare.Default,"0")){this.cleared[name]=this.labels.Count(static label=>label.IsLoop);}else{this.cleared.Remove(name);}
+            // 行が無くなった印は、カーソルの繰り返しの形になって消える。
+            if(name.StartsWith("@@end",StringComparison.Ordinal)||name=="@@done"){return;}
+            this.declarations.Append($"DECLARE {this.variables[name].Sql} {Shape(type).TypeText};\n");
         }
         // 繰り返しの中の宣言は、回るたびに始めの値へ戻る。
         foreach(var name in declare.Names){
             if(declare.Default is not null){this.Assign(name,declare.Default);}
-            else if(this.labels.Any(static label=>label.IsLoop)){this.Line($"SET {Variable(name)}=NULL;");}
+            else if(this.labels.Any(static label=>label.IsLoop)&&!name.StartsWith("@@",StringComparison.Ordinal)){this.Line($"SET {this.variables[name].Sql}=NULL;");}
         }
     }
-    private void Statements(MySqlStatement[] statements){
+    [GeneratedRegex(@"\A@@(?:(?:last|start|step|given)[#@].+|number\d+|identity)\z",RegexOptions.CultureInvariant|RegexOptions.Singleline)]private static partial Regex NumberVariables();
+    private void Statements(MySqlStatement[] statements,bool outermost=false){
         this.counted=false;
-        foreach(var statement in statements){
-            this.Statement(statement);
-            this.counted=statement is MySqlInsert or MySqlDelete;
+        for(var index=0;index<statements.Length;index++){
+            var statement=statements[index];
+            if(this.Returning(statements,ref index,outermost)){continue;}
+            // 取引が開いているかもしれない所で、受け止めない文がある。
+            if(this.caught==0&&this.open!=false&&statement is not (MySqlTransaction or MySqlBlock)&&!IsUndo(statement)){this.exposed=true;}
+            if(statement is MySqlOpen opened){this.Cursor(opened,statements,ref index);}
+            else{this.Statement(statement);}
+            if(this.recursion is not null){throw Refuse("再帰する WITH は、文の初めにある形だけを変換できます。");}
+            if(statement is not MySqlRefresh){this.fresh.Clear();}
+            this.counted=statement is MySqlInsert or MySqlNumbered or MySqlDelete or MySqlStaged or MySqlUpdate{CountsMatched:true};
         }
         this.counted=false;
     }
@@ -228,10 +289,12 @@ internal sealed partial class MySqlReader{
                 this.numbered=false;
                 this.Line($"WHILE {(loop.Kind=="WHILE"?this.Condition(loop.Condition!):"1=1")}");
                 this.Line("BEGIN");
+                if(Changes(loop.Statements)){this.open=null;}
                 if(loop.Statements.Length==0){this.Line("SET NOCOUNT ON;");}
                 this.Statements(loop.Statements);
                 if(loop.Kind=="REPEAT"){this.Line($"IF {this.Condition(loop.Condition!)} BREAK;");}
                 this.Line("END");
+                if(Changes(loop.Statements)){this.open=null;}
                 this.numbered&=before;
                 this.labels.Pop();
                 return;
@@ -249,6 +312,13 @@ internal sealed partial class MySqlReader{
             case MySqlInsert insert:
                 this.Insert(insert);
                 return;
+            case MySqlNumbered numbered:
+                this.Numbered(numbered);
+                return;
+            case MySqlNumbersGiven given:
+                if(!given.Table.StartsWith('#')||!this.works.TryGetValue(this.routine.Signature.Name+given.Table,out var switched)||switched.Identity is null||!this.numbers.ContainsKey("@@given"+given.Table)){throw UnknownNumbers(given.Table);}
+                this.Line($"SET IDENTITY_INSERT {switched.Text} {(given.Allow?"ON":"OFF")};");
+                return;
             case MySqlUpdate update:{
                 var (relation,row)=this.Written(update.Schema,update.Table,update.Alias);
                 this.Failing(()=>{
@@ -257,12 +327,12 @@ internal sealed partial class MySqlReader{
                         var type=Column(relation,assignment.Column);
                         if(assignment.Column.Equals(relation.Identity,StringComparison.OrdinalIgnoreCase)){throw Refuse($"番号を自動で付ける列 {assignment.Column} は、書き換えられません。");}
                         var sql=this.Stored(this.Translate(assignment.Value),type,true,"列 "+assignment.Column,out _);
-                        this.changed!.Add(assignment.Column);
+                        if(!this.staged){this.changed!.Add(assignment.Column);}
                         return $"{Quote(assignment.Column)}={sql}";
                     }).ToArray();
                     this.changed=null;
-                    if(relation.Touched.Any(name=>!update.Assignments.Any(assignment=>assignment.Column.Equals(name,StringComparison.OrdinalIgnoreCase)))){throw Refuse($"行を書き換えると今の時刻に変わる列({string.Join(", ",relation.Touched)})があります。取り込んだ後は変わりません。");}
-                    this.Line($"UPDATE [dbo].{Quote(relation.Name)} SET {string.Join(",",assignments)}{(update.Where is null?"":" WHERE "+this.Condition(update.Where))};");
+                    RefuseTouched(relation,update.Assignments.Select(static assignment=>assignment.Column));
+                    this.Line($"UPDATE {relation.Text} SET {string.Join(",",assignments)}{(update.Where is null?"":" WHERE "+this.Condition(update.Where))};");
                     return row;
                 });
                 this.scope=null;
@@ -270,23 +340,34 @@ internal sealed partial class MySqlReader{
             }
             case MySqlDelete delete:{
                 var (relation,_)=this.Written(delete.Schema,delete.Table,delete.Alias);
-                this.Line($"DELETE FROM [dbo].{Quote(relation.Name)}{(delete.Where is null?"":" WHERE "+this.Failing(()=>this.Condition(delete.Where)))};");
+                this.Line($"DELETE FROM {relation.Text}{(delete.Where is null?"":" WHERE "+this.Failing(()=>this.Condition(delete.Where)))};");
                 this.scope=null;
                 return;
             }
             case MySqlTransaction transaction:
                 switch(transaction.Kind){
+                    case "PROBE":
+                        this.Line(refusesOpen);
+                        this.open=false;
+                        return;
+                    case "BEGIN":
+                        this.begins=true;
+                        this.open=true;
+                        this.Line("BEGIN TRANSACTION;");
+                        return;
                     case "START":
                         // MySQL は、開いている取引を黙って確定してから始める。同じ動きにできないので、エラーにする。
                         this.begins=true;
-                        this.Line("IF @@TRANCOUNT>0 THROW 50000,N'取引の中からは呼べません。元の DB では、開いている取引が確定します。',1;");
+                        this.Line(refusesOpen);
+                        this.open=true;
                         this.Line("BEGIN TRANSACTION;");
                         return;
                     case "SAVEPOINT":this.Line($"SAVE TRANSACTION {Quote(transaction.Name!)};");return;
                     case "ROLLBACK TO":this.Line($"ROLLBACK TRANSACTION {Quote(transaction.Name!)};");return;
                     default:
                         this.ends=true;
-                        this.Line($"IF @@TRANCOUNT>0 {transaction.Kind} TRANSACTION;");
+                        this.Line($"{(this.open==true?"":"IF @@TRANCOUNT>0 ")}{transaction.Kind} TRANSACTION;");
+                        this.open=false;
                         return;
                 }
             case MySqlSignal signal:
@@ -294,56 +375,92 @@ internal sealed partial class MySqlReader{
                 return;
             case MySqlCallStatement call:
                 this.Execute(call);
+                this.open=null;
                 return;
+            case MySqlThrow error:
+                this.Throw(error);
+                return;
+            case MySqlRowLimit limit:
+                // 負の数と NULL は、TOP がエラーにする。
+                this.Assign(limit.Name,limit.Value);
+                return;
+            case MySqlTemporaryTable table:
+                this.TemporaryTable(table);
+                return;
+            case MySqlRefresh refresh:
+                this.Refresh(refresh);
+                return;
+            case MySqlStaged write:
+                this.Staged(write);
+                return;
+            case MySqlOpen or MySqlFetch or MySqlClose:throw Refuse(cursorForm);
+            case MySqlDropTemporary:throw Refuse("手続きの途中で一時表を消す文は、変換できません。");
         }
         throw Refuse("この文は、まだ変換できません。");
     }
     private void If(MySqlIf branch,bool failsOtherwise){
         var before=this.numbered;
         var after=true;
+        // どの枝を通っても同じときだけ、取引が開いているかが分かる。
+        var opened=this.open;
+        var ends=new List<bool?>();
+        var asks=IsUndo(branch);
         for(var index=0;index<branch.Branches.Length;index++){
             this.Line((index==0?"IF ":"ELSE IF ")+this.Condition(branch.Branches[index].Condition));
             this.counted=false;
             this.numbered=before;
+            this.open=asks?true:opened;
             this.Nested(branch.Branches[index].Statements);
+            if(!Leaves(branch.Branches[index].Statements)){ends.Add(this.open);}
             after&=this.numbered;
         }
+        this.open=asks?false:opened;
         this.numbered=before;
         if(failsOtherwise){this.Line("ELSE THROW 50000,N'Case not found for CASE statement',1;");}
         else if(branch.Else is not null){
             this.Line("ELSE");
             this.Nested(branch.Else);
         }
+        if(!failsOtherwise&&(branch.Else is null||!Leaves(branch.Else))){ends.Add(this.open);}
+        this.open=ends.Distinct().ToArray() is [var same]?same:null;
         this.numbered&=after;
     }
+    // 取引が開いているときだけ動く枝。
+    private static bool IsUndo(MySqlStatement statement)=>statement is MySqlIf{Branches:[(MySqlBinary{Operator:">" or "<>",Left:var count,Right:var zero},[MySqlTransaction,..])],Else:null}&&IsVariable(count,"@@trancount")&&IsNumber(zero,"0");
+    private static bool Leaves(MySqlStatement[] statements)=>statements is [..,MySqlJump or MySqlThrow or MySqlSignal]||statements is [..,MySqlBlock{Statements:var inner}]&&Leaves(inner);
+    private static bool Changes(MySqlStatement[] statements)=>Inside(statements).Any(static statement=>statement is MySqlTransaction{Kind:not ("SAVEPOINT" or "ROLLBACK TO")} or MySqlCallStatement);
 
     // ---- 読む文 ----
     private void Read(MySqlQuery query){
         if(query.Into.Length==0){
-            this.Line(this.Query(query,static (_,value)=>Typed(Show(value)),ordered:true).Sql+";");
+            this.Line(this.Headed(this.Query(query,static (_,value)=>Typed(Show(value)),ordered:true).Sql)+";");
             return;
         }
         if(query is not MySqlSelect select){throw Refuse("UNION の結果を INTO で変数へ入れる形は、まだ変換できません。");}
         if(select.Distinct){throw Refuse("DISTINCT の結果を INTO で変数へ入れる形は、まだ変換できません。");}
         var single=this.IsSingle(select);
         if(!single&&this.routine.Signature.IsFunction){throw Refuse("関数の中の SELECT … INTO は、行が1つに決まるときだけ変換できます。行が2つ以上なら、元の DB ではエラーになります。");}
+        this.Into(select,select.Into);
+        if(!single){this.Line("IF @@ROWCOUNT>1 THROW 50000,N'Result consisted of more than one row',1;");}
+    }
+    // 行ごとに変数へ入れる。行が多ければ、最後の行の値になる。
+    private void Into(MySqlSelect select,string[] into){
         var sql=this.Failing(()=>this.Select(select with{Into=[]},null,null,true,values=>{
-            if(values.Length!=select.Into.Length){throw Refuse("INTO の変数の数が、列の数と違います。");}
+            if(values.Length!=into.Length){throw Refuse("INTO の変数の数が、列の数と違います。");}
             return string.Join(",",values.Select((value,index)=>{
-                var name=select.Into[index];
+                var name=into[index];
                 if(!this.types.TryGetValue(name,out var type)){throw Refuse($"変数 {name} が見つかりません。");}
                 var stored=this.Stored(value,type,this.routine.Mode.Strict,"変数 "+name,out var check);
-                return check?throw Refuse($"SELECT … INTO で、変数 {name} の長さを超えうる文字を入れています。元の DB ではエラーになりますが、同じエラーを出せません。"):$"{Variable(name)}={stored}";
+                return check?throw Refuse($"SELECT … INTO で、変数 {name} の長さを超えうる文字を入れています。元の DB ではエラーになりますが、同じエラーを出せません。"):$"{this.variables[name].Sql}={stored}";
             }));
         }).Sql);
         this.Line(sql+";");
-        if(!single){this.Line("IF @@ROWCOUNT>1 THROW 50000,N'Result consisted of more than one row',1;");}
     }
     // 結果が、必ず1行以下になるか。
     private bool IsSingle(MySqlSelect select){
         if(select.Count is MySqlLiteral{Kind:MySqlLiteralKind.Integer,Text:"0" or "1"}||select.From is null){return true;}
         if(select.GroupBy.Length==0&&select.Items.All(static item=>item.Expression is{} expression&&Totals(expression))){return true;}
-        if(select.From is not MySqlTableSource{Schema:null} table||context.Relation(table.Name) is not{PrimaryKey:{Length:>0} primary}||select.Where is null){return false;}
+        if(select.From is not MySqlTableSource{Schema:null} table||this.Relation(table.Name) is not{PrimaryKey:{Length:>0} primary}||select.Where is null){return false;}
         var fixedColumns=new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         Collect(select.Where);
         return primary.All(fixedColumns.Contains);
@@ -372,23 +489,33 @@ internal sealed partial class MySqlReader{
     private (MySqlRelation Relation,Row Row) Written(string? schema,string table,string alias){
         if(!this.routine.Mode.Strict){throw Refuse("入らない値を黙って変える設定(strict でない sql_mode)で作った手続きの書き込みは、変換できません。");}
         if(schema is not null&&!schema.Equals(context.Database,StringComparison.OrdinalIgnoreCase)){throw Refuse($"別の DB の表 {schema}.{table} へ書き込みます。");}
-        var relation=context.Relation(table)??throw Refuse($"表 {table} を取り込まないため、これに書き込む手続きも取り込みません。");
+        var relation=this.Relation(table)??throw Refuse($"表 {table} を取り込まないため、これに書き込む手続きも取り込みません。");
+        if(this.copies.ContainsKey(table)){throw Refuse($"表の写し {table} への書き込みは、変換できません。");}
         if(relation.IsView){throw Refuse($"ビュー {table} への書き込みは、変換できません。");}
         // 書き込む表に別名は付けられないので、表の名前で読む。
         var row=new Row(alias,null);
-        foreach(var (name,type) in relation.Columns){row.Columns.Add((name,Shape(type) with{Sql=Quote(relation.Name)+"."+Quote(name)}));}
+        foreach(var (name,type) in relation.Columns){row.Columns.Add((name,Shape(type) with{Sql=(relation.Work is ['@',..]?"":Quote(relation.Name)+".")+Quote(name)}));}
         this.scope=new(null);
         this.scope.Rows.Add(row);
         return (relation,row);
     }
     private static MySqlColumnType Column(MySqlRelation relation,string name)=>
         relation.Columns.Where(column=>column.Name.Equals(name,StringComparison.OrdinalIgnoreCase)).Select(static column=>(MySqlColumnType?)column.Type).FirstOrDefault()??throw Refuse($"列 {name} が {relation.Name} にありません。");
-    private void Insert(MySqlInsert insert){
+    private static void RefuseTouched(MySqlRelation relation,IEnumerable<string> written){
+        if(relation.Touched.Except(written,StringComparer.OrdinalIgnoreCase).Any()){throw Refuse($"行を書き換えると今の時刻に変わる列({string.Join(", ",relation.Touched)})があります。取り込んだ後は変わりません。");}
+    }
+    private static void RefuseUnfilled(MySqlRelation relation,IEnumerable<string> written){
+        if(relation.Unfilled.Except(written,StringComparer.OrdinalIgnoreCase).FirstOrDefault() is{} missing){throw Refuse($"列 {missing} の既定値を取り込んでいないので、値を省いて足すと結果が変わります。");}
+    }
+    /// <param name="numbers">番号の列のある一時表へ足すか。番号の列は、番号を自分で書くときだけある。</param>
+    private void Insert(MySqlInsert insert,bool numbers=false){
         var (relation,_)=this.Written(insert.Schema,insert.Table,insert.Table);
         this.scope=null;
         var columns=insert.Columns.Length!=0?insert.Columns:[..relation.Columns.Select(static column=>column.Name)];
         var types=columns.Select(column=>Column(relation,column)).ToArray();
-        var identity=relation.Identity is null?-1:Array.FindIndex(columns,column=>column.Equals(relation.Identity,StringComparison.OrdinalIgnoreCase));
+        if(!numbers&&relation is{Work:not null,Identity:not null}){throw UnknownNumbers(relation.Name);}
+        if(insert.Numbers is{} remembered&&remembered!=relation.Identity is not null||insert is{Numbers:true,Query:not null}){throw Refuse("最後に付けた番号の覚え方が、Seamless の書いた形と違うため、意味が分かりません。");}
+        var identity=numbers||relation.Identity is null?-1:Array.FindIndex(columns,column=>column.Equals(relation.Identity,StringComparison.OrdinalIgnoreCase));
         if(insert.Query is null&&insert.Rows.Any(row=>row.Length!=columns.Length)){throw Refuse("INSERT の列と値の数が違います。");}
         if(identity>=0){
             // 番号の列に NULL か 0 を書くと、番号が自動で付く。
@@ -396,21 +523,21 @@ internal sealed partial class MySqlReader{
         }
         // どの行も DEFAULT の列は、書かないのと同じ。
         var kept=Enumerable.Range(0,columns.Length).Where(index=>index!=identity&&(insert.Query is not null||insert.Rows.Any(row=>row[index] is not null))).ToArray();
-        if(relation.Unfilled.FirstOrDefault(name=>!kept.Any(index=>columns[index].Equals(name,StringComparison.OrdinalIgnoreCase))) is{} missing){throw Refuse($"列 {missing} の既定値を取り込んでいないので、値を省いて足すと結果が変わります。");}
+        RefuseUnfilled(relation,kept.Select(index=>columns[index]));
         if(kept.Length==0){throw Refuse("値を1つも書かない INSERT は、まだ変換できません。");}
-        var target=$"INSERT INTO [dbo].{Quote(relation.Name)}({string.Join(",",kept.Select(index=>Quote(columns[index])))}) ";
+        var target=$"INSERT INTO {relation.Text}({string.Join(",",kept.Select(index=>Quote(columns[index])))}) ";
         if(insert.Query is not null){
             if(insert.Query.Order.Length!=0&&insert.Query.Count is null){
-                if(relation.Identity is not null){throw Refuse("並べ替えた順に番号を付けて足す形は、順が決まらないため、変換できません。");}
+                if(!numbers&&relation.Identity is not null){throw Refuse("並べ替えた順に番号を付けて足す形は、順が決まらないため、変換できません。");}
             }
-            var output=this.Failing(()=>this.Query(insert.Query,(index,value)=>value with{Sql=this.Stored(value,types[index<types.Length?index:throw Refuse("INSERT の列と値の数が違います。")],true,"列 "+columns[index],out _),IsCondition=false,Shown=null,OnlyShown=false}));
-            this.Line(target+output.Sql+";");
+            var output=this.Failing(()=>this.Query(insert.Query,(index,value)=>value with{Sql=this.Stored(value,types[index<types.Length?index:throw Refuse("INSERT の列と値の数が違います。")],true,"列 "+columns[index],out _),IsCondition=false,Shown=null,OnlyShown=false},ordered:numbers));
+            this.Line(this.Headed(target+output.Sql)+";");
         }else{
             var rows=insert.Rows.Select(row=>"("+string.Join(",",kept.Select(index=>row[index] is{} value?this.Failing(()=>this.Stored(this.Translate(value),types[index],true,"列 "+columns[index],out _))
                 :throw Refuse("一部の行だけの DEFAULT は変換できません。")))+")").ToArray();
             this.Line(target+"VALUES "+string.Join(",",rows)+";");
         }
-        if(relation.Identity is not null){this.numbered=insert.Query is null&&insert.Rows.Length==1;}
+        if(!numbers&&relation.Identity is not null){this.numbered=insert.Query is null&&insert.Rows.Length==1;}
     }
     private void Signal(MySqlSignal signal){
         if(signal.State is null){
@@ -430,12 +557,17 @@ internal sealed partial class MySqlReader{
     }
     private void Execute(MySqlCallStatement call){
         if(call.Schema is not null&&!call.Schema.Equals(context.Database,StringComparison.OrdinalIgnoreCase)||context.Routine(call.Name) is not{IsFunction:false} target){throw Refuse($"手続き {call.Name} が見つかりません。");}
+        var status="";
+        if(target.ReturnsStatus&&call.Arguments is [..var others,var last]){
+            status=last is MySqlName{Parts:[var received]}&&this.types.TryGetValue(received,out var whole)&&whole.Name=="int"?this.variables[received].Sql+"=":throw Refuse($"手続き {call.Name} の戻り値を受け取る引数には、int の変数を書いてください。");
+            call=call with{Arguments=others};
+        }
         if(target.Parameters.Length!=call.Arguments.Length){throw Refuse($"手続き {call.Name} の引数の数が違います。");}
         var arguments=call.Arguments.Select((argument,index)=>{
             var parameter=target.Parameters[index];
             if(parameter.Mode!="IN"){
                 if(argument is not MySqlName{Parts:[var name]}||!this.types.TryGetValue(name,out var type)){throw Refuse($"手続き {call.Name} の結果を受け取る引数には、変数を書いてください。");}
-                return Shape(type).TypeText==Shape(parameter.Type).TypeText?$"{Variable(parameter.Name!)}={Variable(name)} OUTPUT":throw Refuse($"手続き {call.Name} の引数 {parameter.Name} と、受け取る変数の型が違います。");
+                return Shape(type).TypeText==Shape(parameter.Type).TypeText?$"{Variable(parameter.Name!)}={this.variables[name].Sql} OUTPUT":throw Refuse($"手続き {call.Name} の引数 {parameter.Name} と、受け取る変数の型が違います。");
             }
             var value=this.Failing(()=>(Sql:this.Stored(this.Translate(argument),parameter.Type,true,$"引数 {parameter.Name}",out var check),Check:check));
             if(value.Check){throw Refuse($"手続き {call.Name} の引数 {parameter.Name} へ、長さを超えうる文字を渡しています。");}
@@ -443,7 +575,7 @@ internal sealed partial class MySqlReader{
             this.Line($"SET {temporary}={value.Sql};");
             return $"{Variable(parameter.Name!)}={temporary}";
         }).ToArray();
-        this.Line($"EXECUTE [dbo].{Quote(target.Name)}{(arguments.Length==0?"":" "+string.Join(",",arguments))};");
+        this.Line($"EXECUTE {status}[dbo].{Quote(target.Name)}{(arguments.Length==0?"":" "+string.Join(",",arguments))};");
         this.numbered=false;
     }
 

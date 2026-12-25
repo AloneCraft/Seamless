@@ -289,12 +289,79 @@ public sealed class CrossProductAnswers(ITestOutputHelper output){
             END
             """,false,null,[[]])],"Latin1_General_BIN2");
 
+    /// <summary>表の型の列 (照合順序、番号、既定値) と索引を使う手続きと、受け取った表を別の手続きへ渡す手続きを、C# を通して T-SQL へ戻しても、同じ結果になること。</summary>
+    [SqlServerFact,Trait("Category","LiveSqlServer")]
+    public Task TableTypesAreTheSameAfterReturning()=>this.CompareReturned(CrossProductFiles.Tables(),
+        ["""
+            CREATE TYPE dbo.Marks AS TABLE(No int IDENTITY(10,5) PRIMARY KEY,Code varchar(9) COLLATE Latin1_General_BIN2 NOT NULL UNIQUE,Name nvarchar(5) NULL,
+                Price decimal(9,2) NOT NULL DEFAULT(1.5),At date NULL,INDEX ByName(Name))
+            """],
+        [new("CountMarks","","procedure","",
+            """
+            CREATE PROCEDURE dbo.CountMarks @least int,@marks dbo.Marks READONLY,@name nvarchar(5) AS
+            BEGIN
+                SET NOCOUNT ON;
+                DECLARE @copy dbo.Marks;
+                INSERT @copy(Code,Name) SELECT Code,Name FROM @marks WHERE No>=@least ORDER BY No;
+                SELECT m.No,m.Code,m.Name,m.Price,m.At,c.No AS CopyNo,c.Price AS CopyPrice FROM @marks m LEFT JOIN @copy c ON c.Code=m.Code;
+                SELECT COUNT(*) AS Upper FROM @marks WHERE Code='A';
+                SELECT COUNT(*) AS Named FROM @marks WHERE Name=@name AND EXISTS(SELECT 1 FROM @copy c WHERE c.Name=@name);
+            END
+            """,false,null,[]),
+        new("PassMarks","","procedure","",
+            """
+            CREATE PROCEDURE dbo.PassMarks @marks dbo.Marks READONLY,@name nvarchar(5) AS
+            BEGIN
+                SET NOCOUNT ON;
+                EXEC dbo.CountMarks @name=@name,@marks=@marks,@least=15;
+            END
+            """,false,null,[]),
+        new("MakeMarks","","procedure","",
+            """
+            CREATE PROCEDURE dbo.MakeMarks AS
+            BEGIN
+                SET NOCOUNT ON;
+                DECLARE @error int,@marks dbo.Marks;
+                INSERT @marks(Code,Name,Price,At) VALUES('a',N'x',2.25,'2024-02-29');
+                INSERT @marks(Code,Name) VALUES('A',N'X'),('b',NULL);
+                BEGIN TRY INSERT @marks(Code) VALUES('b'); END TRY BEGIN CATCH SET @error=ERROR_NUMBER(); END CATCH
+                SELECT @error AS Error;
+                IF @error IS NOT NULL
+                BEGIN
+                    DECLARE @none dbo.Marks;
+                    EXEC dbo.PassMarks @none,N'x';
+                END
+                EXEC dbo.PassMarks @marks,N'x';
+                EXEC dbo.PassMarks @name=N'x';
+                UPDATE @marks SET Price=Price*2 WHERE Name=N'x';
+                DELETE @marks WHERE Code='b';
+                EXEC dbo.CountMarks 0,@marks,N'x';
+            END
+            """,false,null,[[]])]);
+
+    /// <summary>同じ結果にできない表の型は、理由を出して断ること。</summary>
+    [SqlServerFact,Trait("Category","LiveSqlServer")]
+    public async Task TableTypesThatDifferAreRefused(){
+        (string Name,string Sql,string Reason)[] refused=[
+            ("Checked","CREATE PROCEDURE dbo.Checked @rows dbo.CheckedRows READONLY AS SELECT Id FROM @rows;","表の型 dbo.CheckedRows は変換できません。"),
+            ("Outside","CREATE PROCEDURE dbo.Outside @rows other.Rows READONLY AS SELECT Id FROM @rows;","手続きと別のスキーマにあります"),
+            ("Twice","CREATE PROCEDURE dbo.Twice AS BEGIN DECLARE @rows Rows; SELECT Id FROM @rows; END","表の型 Rows が2つ以上あり")];
+        await using var server=await CrossProductServer.CreateAsync(CrossProductFiles.Tables(),[
+            "CREATE TYPE dbo.CheckedRows AS TABLE(Id int NOT NULL,CHECK(Id>0))","CREATE SCHEMA other","CREATE TYPE other.Rows AS TABLE(Id int NOT NULL)",
+            "CREATE TYPE dbo.Rows AS TABLE(Id int NOT NULL)",..refused.Select(static item=>item.Sql)]);
+        var issues=(await GenerateAsync(server)).Compatibility;
+        foreach(var item in refused){
+            Assert.Contains(item.Reason,string.Join("\n",issues.Where(issue=>issue.Name==item.Name).Select(static issue=>issue.Difference)),StringComparison.Ordinal);
+        }
+    }
+
     private async Task CompareReturned(CrossTable[] tables,string[] before,CrossSource[] sources,string collation=CrossProductServer.Collation){
         await using var original=await CrossProductServer.CreateAsync(tables,[..before,..sources.Select(static source=>source.Sql)],collation);
         var restored=await ReturnAsync(original,tables,sources);
         foreach(var item in restored){output.WriteLine($"---- {item.Name}\n{item.Sql}");}
         await using var server=await CrossProductServer.CreateAsync(tables,[..before,..restored.Select(static item=>item.Sql)],collation);
-        foreach(var source in sources){
+        // 表の形の引数を持つ手続きは、外から直に呼べないので、ほかの手続きから呼ぶ。
+        foreach(var source in sources.Where(static source=>source.Calls is not [])){
             var expected=Assert.Single(await original.AskAsync(source)).Answer;
             output.WriteLine($"{source.Name}|{expected.Error?.Kind}|{string.Join(" ",expected.Results?.SelectMany(static result=>result.Rows).Select(static row=>string.Join(",",row))??[])}");
             Assert.Null(CrossProductFiles.Difference(expected,Assert.Single(await server.AskAsync(source)).Answer));

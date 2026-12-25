@@ -266,7 +266,7 @@ internal sealed partial class SqlServerWriter(bool allowTemporalRestore=false):S
             throw new NotSupportedException("SQL Server に対応する引数名がありません。 "+parameter.Name);
         }
         var type=parameter.SqlServerType??SqlRoutineSignatures.ScalarSqlType(parameter.ClrType)??this.Type(parameter.ClrType);
-        if(parameter.SqlServerType is not null&&!CompatibleType(parameter.ClrType,type)&&!ConversionType.IsMatch(type)){
+        if(parameter.SqlServerType is not null&&!CompatibleType(parameter.ClrType,type)&&!ConversionType.IsMatch(type)&&!TableParameterType.IsMatch(type)){
             throw new NotSupportedException($"引数 {name} の C# の型と SQL Server の型 {type} を照合できません。");
         }
         var defaultValue=parameter.DefaultValue is{} value?" = "+(value.Value switch{
