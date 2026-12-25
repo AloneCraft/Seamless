@@ -150,18 +150,45 @@ public sealed class PostgreSqlExports(ITestOutputHelper output){
         const string over="INSERT INTO app.lines(id,a,b) VALUES(9,999999.99,1000);";
         await Assert.ThrowsAnyAsync<Exception>(()=>origin.Run(over));
         await Assert.ThrowsAnyAsync<Exception>(()=>returned.Run(over));
-        // SQL Server は、38 桁を超える答えの小数の桁を削る。C# はその桁も返すので、書き出さない。どれも SQL Server の型と同じなので、桁は書き足さない。
-        var money=Kind("money",false,8,19,4);
-        var reduced=new TableCatalog("Reduced",[new(0,"Id",integer,false),new(1,"D",Kind("decimal",false,13,20,10),false),new(2,"UnitPrice",money,false),new(3,"Discount",money,false),new(4,"Qty",Kind("smallint",false),false),
-            new(5,"C0",Kind("decimal",false,17,38,17),false,ComputedDefinition:"([D]*[D])"),new(6,"C1",Kind("numeric",false,17,38,6),false,ComputedDefinition:"(isnull(([UnitPrice]*((1.0)-[Discount]))*[Qty],(0.0)))"),
-            new(7,"C2",money,false,ComputedDefinition:"(isnull(([UnitPrice]+[UnitPrice]),(0)))")],new("PK_Reduced",[new("Id",false)]));
+    }
+    /// <summary>小数の桁が削られる計算列は、答えの変わる行があるときだけ断る。AdventureWorks の LineTotal の形。</summary>
+    [PostgreSqlFact]public async Task ReducedComputedColumnsAreRefusedOnlyWhenAnAnswerChanges(){
+        var money=Kind("money",false,8,19,4) with{IsNullable=true};
+        // SQL Server は、38 桁を超える答えの小数の桁を削る。型は SQL Server と同じなので、桁は書き足さない。
+        var table=new TableCatalog("Reduced",[new(0,"Id",integer,false),new(1,"D",Kind("decimal",false,13,20,10),false),new(2,"UnitPrice",money,false),new(3,"Discount",money,false),new(4,"Qty",Kind("smallint",false),false),
+            new(5,"C0",Kind("decimal",false,17,38,17),false,ComputedDefinition:"([D]*[D])"),new(6,"C1",Kind("numeric",false,17,38,6),false,ComputedDefinition:"(isnull(([UnitPrice]*((1.0)-[Discount]))*[Qty],(0.0)))")],new("PK_Reduced",[new("Id",false)]));
+        object?[][] same=[[1,1.5m,2024.9940m,0.02m,(short)3,null,null],[2,-0.00000001m,null,0.1234m,(short)1,null,null],[3,0m,1.2345m,0.1234m,(short)0,null,null],[4,99999.99999999m,922337203685477.5807m,0m,(short)-32768,null,null]];
+        // 1つ目は答えの小数が20桁、2つ目は答えが C# の decimal に収まらない、3つ目は LineTotal の小数が7桁。
+        object?[][] changed=[[5,1.0000000001m,1m,0m,(short)1,null,null],[6,9999999999.99999999m,1m,0m,(short)1,null,null],[7,1m,1.2345m,0.1234m,(short)1,null,null],[8,1m,-1.2345m,0.1234m,(short)1,null,null]];
         foreach(var managed in new[]{false,true}){
-            using var source=Publish(Catalog(reduced),null,managed);
+            using var source=Publish(Catalog(table),tables=>new Rows(tables,new Dictionary<string,object?[][]>{["Reduced"]=same}),managed);
             Assert.DoesNotContain(source.Generated.Files,static file=>file.Content.Contains("nameof(C",StringComparison.Ordinal));
-            var failures=new List<ExportFailure>();
-            Prepare(source.Catalog,To(NewName()),source.Database,failures,default);
-            Assert.Contains("列 C0: 計算列の答えの小数は 20 桁",Assert.Single(failures).Reason,StringComparison.Ordinal);
-            output.WriteLine(failures[0].Reason);
+            var plan=Prepare(source.Catalog,To("any"),source.Database,[],default);
+            Assert.Equal(["C0","C1"],plan.Differences.Where(static item=>item.Code=="POSTGRESQL_COMPUTED_SCALE").Select(static item=>item.Column));
+            await Both(source,async target=>Assert.Equal("""
+                1\t2.25000000000000000\t5953.482360
+                2\t0.00000000000000010\t0.000000
+                3\t0.00000000000000000\t0.000000
+                4\t9999999999.99800000000000010\t-30223145490365729364.377600
+
+                """.ReplaceLineEndings("\n").Replace("\\t","\t",StringComparison.Ordinal),await target.Run("COPY (SELECT \"Id\",\"C0\",\"C1\" FROM dbo.\"Reduced\" ORDER BY \"Id\") TO STDOUT;")));
+            // C# の答えも、同じ値。
+            using(var read=BeginRead(source.Database))
+            using(var csharp=new ExportRowReader(ExportRowReader.Rows(read,source.Catalog.Tables.Single().ObjectName),source.Catalog.Tables.Single().Columns,null,"Reduced")){
+                var answers=new Dictionary<int,(decimal,decimal)>();
+                while(csharp.Read()){answers.Add((int)csharp["Id"],((decimal)csharp["C0"],(decimal)csharp["C1"]));}
+                Assert.Equal((2.25m,5953.48236m),answers[1]);
+                Assert.Equal((0.0000000000000001m,0m),answers[2]);
+                Assert.Equal((0m,0m),answers[3]);
+                Assert.Equal((9999999999.9980000000000001m,-30223145490365729364.3776m),answers[4]);
+            }
+            using var other=Publish(Catalog(table),tables=>new Rows(tables,new Dictionary<string,object?[][]>{["Reduced"]=[..same,..changed]}),managed);
+            var refused=string.Join("\n",Refusals(other).Select(static failure=>failure.Reason));
+            output.WriteLine(refused);
+            Assert.Contains("列 C0: 計算列の答えの小数が 17 桁を超える行があります。桁を減らすと値が変わるため、書き出せません。(1 行)",refused,StringComparison.Ordinal);
+            Assert.Contains("列 C0: 計算列の答えが C# の decimal の桁に収まらない行があります。PostgreSQL の答えと同じになりません。(1 行)",refused,StringComparison.Ordinal);
+            Assert.Contains("列 C1: 計算列の答えの小数が 6 桁を超える行があります。桁を減らすと値が変わるため、書き出せません。(2 行)",refused,StringComparison.Ordinal);
+            Assert.Empty(Refusals(other,schemaOnly:true));
         }
     }
     private static DatabaseExportOptions To(string name)=>new(PostgreSqlServer.Administrator,name);
