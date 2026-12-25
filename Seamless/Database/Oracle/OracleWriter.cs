@@ -184,8 +184,10 @@ internal sealed partial class OracleWriter(NativeTypeSource source,IReadOnlySet<
         var type=this.types.Variables[input.Name];
         var text=this.Quote(input.Name)+" IN "+Declared(type);
         if(input.DefaultValue is{} value){
-            _=this.types.Of(value);
-            text+=" DEFAULT "+this.ConvertTo(value,null,type);
+            var given=this.types.Of(value);
+            // PL/SQL の CAST には、桁や長さのある型を書けない。数、文字、NULL は、使う所で宣言の型にそろえるので、そのまま渡す。
+            var plain=value.Value is null||given is not null&&(SqlTypeRules.IsNumeric(given)&&SqlTypeRules.IsNumeric(type)||SqlTypeRules.IsString(given)&&SqlTypeRules.IsString(type));
+            text+=" DEFAULT "+(plain?this.Literal(value.Value):this.ConvertTo(value,null,type));
         }
         return text;
     }));
@@ -202,8 +204,8 @@ internal sealed partial class OracleWriter(NativeTypeSource source,IReadOnlySet<
     private static string Quoted(string text)=>"q'{"+text+"}'" is var quoted&&!text.Contains("}'",StringComparison.Ordinal)&&!text.EndsWith('}')?quoted:"'"+text.Replace("'","''",StringComparison.Ordinal)+"'";
     internal override IReadOnlyList<string> Scalar(NativeScalarFunction function){
         if(function.DiagramFlags is not null||function.NativeSnapshotLanguage is not null||function.ExecuteAsOwner){throw new NotSupportedException("SQL Server にしか無い機能を使うため、ほかの製品の SQL には書けません。");}
-        if(!function.Statements.IsEmpty){throw new NotSupportedException("変数や分岐を使う関数は、まだ Oracle の形で書けません。");}
         this.Begin(function.Schema,function.Parameters);
+        if(!function.Statements.IsEmpty){return this.Steps(function);}
         var declarations=new StringBuilder();
         var name=this.Quote(function.Name);
         for(var index=0;index<function.Parameters.Length;index++){
