@@ -265,6 +265,68 @@ public sealed class OracleExports(ITestOutputHelper output){
         });
     }
 
+    private static ColumnCatalog Formula(int ordinal,string name,byte precision,byte scale,string formula)=>
+        new(ordinal,name,Kind("decimal",false,17,precision,scale),false,ComputedDefinition:"("+formula+")"){ComputedExpression=SqlServerConstraintExpression.ParseComputed("("+formula+")")};
+    // 公開した C# の計算列の値。
+    private static Dictionary<int,string> Calculated(Published source,string[] names){
+        var table=source.Catalog.Tables.Single();
+        var answers=new Dictionary<int,string>();
+#pragma warning disable SDB010
+        using var read=ExportRowReader.BeginRead(source.Database,default);
+#pragma warning restore SDB010
+        using var rows=new ExportRowReader(ExportRowReader.Rows(read,table.ObjectName),table.Columns,null,table.Name);
+        while(rows.Read()){answers.Add((int)rows["Id"],string.Join("|",names.Select(name=>((decimal)rows[name]).ToString("0.############################",CultureInfo.InvariantCulture))));}
+        return answers;
+    }
+    /// <summary>decimal の計算列が、C# でも Oracle でも、SQL Server と同じ桁に丸めた同じ値になること。式から決まる桁と違う桁を宣言した列は、宣言した桁のまま作ること。</summary>
+    [OracleFact]public async Task ComputedDecimalsKeepTheirDigits(){
+        // 上の7つと、その下の1つの型と答えは、同じ計算列を SQL Server 2025 で作って読んだ値。PostgreSqlExports と同じ。
+        (string Formula,byte Precision,byte Scale,string[] Answers)[] items=[("isnull([A]-[B],(0.00))",9,2,["1000000.98","-1000000.98"]),("[A]*[I]",19,2,["2147483625525163.53","2147483625525163.53"]),("[A]+(1)",9,2,["1000000.99","-999998.99"]),
+            ("[A]-(100)",9,2,["999899.99","-1000099.99"]),("[A]*(1.5)",11,3,["1499999.985","-1499999.985"]),("[I]*(2.50)",14,2,["5368709117.5","-5368709117.5"]),("isnull(([A]*(1.0))*[S],(0.0))",17,3,["32766999672.33","32766999672.33"]),
+            ("isnull(([M]*((1.0)-[M]))*[S],(0.0))",38,6,["-9485.71883","90387.44183"]),
+            // SQL Server の桁の決まりから計算した値。丸める前は 1.52411370。
+            ("[P]*[Q]",38,6,["1.524114","-1.524114"]),
+            // ここから下は、式から決まる桁と違う桁。
+            ("[A]+[B]",20,6,["999999","-999999"]),("[S]*(3)",12,3,["98301","-98301"])];
+        var number=Kind("decimal",false,9,8,2);
+        var table=new TableCatalog("Line",[Id(),new(1,"A",number,false),new(2,"B",number,false),new(3,"I",new(DatabaseTypeKind.Int32,false,SqlTypeName:"int"),false),new(4,"S",new(DatabaseTypeKind.Int16,false,SqlTypeName:"smallint"),false),
+            new(5,"P",Kind("decimal",false,17,30,4),false),new(6,"M",Kind("money",false,8,19,4),false),new(7,"Q",Kind("decimal",false,9,15,4),false),..items.Select((item,index)=>Formula(8+index,"C"+index,item.Precision,item.Scale,item.Formula))],new("PK_Line",[new("Id",false)]));
+        object?[] nothing=new object?[items.Length];
+        object?[][] rows=[[1,999999.99m,-0.99m,int.MaxValue,(short)32767,1.2346m,1.2345m,1.2345m,..nothing],[2,-999999.99m,0.99m,-int.MaxValue,(short)-32767,-1.2346m,-1.2345m,1.2345m,..nothing]];
+        string[] names=[..items.Select(static (_,index)=>"C"+index)];
+        string[] expected=[..Enumerable.Range(0,2).Select(row=>string.Join("|",items.Select(item=>item.Answers[row])))];
+        foreach(var managed in new[]{false,true}){
+            using var source=Publish(Catalog(table),new(){["Line"]=rows},managed);
+            Assert.Empty(Refusals(source));
+            Assert.Equal(expected,Calculated(source,names).OrderBy(static item=>item.Key).Select(static item=>item.Value));
+            await Both(source,target=>{
+                Assert.Equal(items.Select(static item=>$"{item.Precision},{item.Scale}"),target.Lines("SELECT data_precision||','||data_scale AS text FROM all_tab_cols WHERE owner='"+OracleExporter.Owner(target.Name,"dbo")+"' AND table_name='Line' AND virtual_column='YES' AND hidden_column='NO' ORDER BY column_id"));
+                Assert.Equal(expected,target.Lines("SELECT "+string.Join("||'|'||",names.Select(static name=>"RTRIM(TO_CHAR(\""+name+"\",'FM99999999999999999990.999999'),'.')"))+" AS text FROM @dbo.\"Line\" ORDER BY \"Id\""));
+            });
+        }
+    }
+    /// <summary>桁の多い計算列は、SQL Server と同じ値で書き出し、C# の decimal に収まらない行があるときだけ断る。C1 は AdventureWorks の LineTotal の形。途中の桁が Oracle の数に入りきらない掛け算は、行を見ずに断る。</summary>
+    [OracleFact]public async Task ReducedComputedColumnsAreRefusedOnlyWhenAnAnswerDoesNotFit(){
+        var money=Kind("money",true,8,19,4);
+        var table=new TableCatalog("Reduced",[Id(),new(1,"D",Kind("decimal",false,9,18,9),false),new(2,"UnitPrice",money,false),new(3,"Discount",money,false),new(4,"Qty",new(DatabaseTypeKind.Int16,false,SqlTypeName:"smallint"),false),
+            Formula(5,"C0",37,18,"[D]*[D]"),Formula(6,"C1",38,6,"isnull(([UnitPrice]*((1.0)-[Discount]))*[Qty],(0.0))")],new("PK_Reduced",[new("Id",false)]));
+        object?[][] same=[[1,1.5m,2024.9940m,0.02m,(short)3,null,null],[2,-0.00000001m,null,0.1234m,(short)1,null,null],[3,0m,1.2345m,0.1234m,(short)0,null,null],[4,99999.99999999m,922337203685477.5807m,0m,(short)-32768,null,null],
+            [5,1.000000001m,1.2345m,0.1234m,(short)1,null,null],[6,1m,-1.2345m,0.1234m,(short)1,null,null]];
+        string[] expected=["2.25|5953.48236","0.0000000000000001|0","0|0","9999999999.9980000000000001|-30223145490365729364.3776","1.000000002000000001|1.082163","1|-1.082163"];
+        foreach(var managed in new[]{false,true}){
+            using var source=Publish(Catalog(table),new(){["Reduced"]=same},managed);
+            Assert.Empty(Refusals(source));
+            Assert.Equal(expected,Calculated(source,["C0","C1"]).OrderBy(static item=>item.Key).Select(static item=>item.Value));
+            await Both(source,target=>Assert.Equal(expected,target.Lines("SELECT RTRIM(TO_CHAR(\"C0\",'FM99999999999999999990.999999999999999999'),'.')||'|'||RTRIM(TO_CHAR(\"C1\",'FM99999999999999999990.999999'),'.') AS text FROM @dbo.\"Reduced\" ORDER BY \"Id\"")));
+            using var other=Publish(Catalog(table),new(){["Reduced"]=[..same,[7,999999999.999999999m,1m,0m,(short)1,null,null]]},managed);
+            Assert.Contains("列 C0: "+ComputedDecimalCheck.Reason+"(1 行)",Assert.Single(Refusals(other)).Reason,StringComparison.Ordinal);
+            Assert.Empty(Refusals(other,schemaOnly:true));
+        }
+        var wide=new TableCatalog("Wide",[Id(),new(1,"P",Kind("decimal",false,17,30,10),false),Formula(2,"Square",38,6,"[P]*[P]")],new("PK_Wide",[new("Id",false)]));
+        using var refused=Publish(Catalog(wide),new(){["Wide"]=[[1,1.2345678901m,null]]});
+        Assert.Contains("掛け算の途中の桁が多すぎる",Assert.Single(Refusals(refused)).Reason,StringComparison.Ordinal);
+    }
+
     // ---- 行の値 ----
     [OracleFact]public async Task EveryValueArrives(){
         var bytes=new byte[20_001];
@@ -353,8 +415,9 @@ public sealed class OracleExports(ITestOutputHelper output){
         var sample=SeamlessCatalogReader.Read(typeof(AdventureWorks2017.DatabaseContainer)).Catalog;
         sample=sample with{DefaultCollation=order,Schemas=[..sample.Schemas.Select(schema=>schema with{Tables=[..schema.Tables.Select(table=>table with{ForeignKeys=[..table.ForeignKeys.Select(key=>key with{Columns=Pairs(table,key)})],Columns=[..table.Columns.Select(column=>column.ComputedDefinition?.Contains("ufn",StringComparison.OrdinalIgnoreCase)==true?column with{ComputedDefinition=null}:column)]})]})]};
         // 見本の C# は、datetime と datetime2、小数の桁を区別しない。会計年度の関数も入っていない。どれも、本物と同じ形で補う。
-        sample=sample with{Schemas=[..sample.Schemas.Select(schema=>schema with{Tables=[..schema.Tables.Select(table=>table with{Columns=[..table.Columns.Select(static column=>column with{Type=column.Type switch{
+        sample=sample with{Schemas=[..sample.Schemas.Select(schema=>schema with{Tables=[..schema.Tables.Select(table=>table with{Columns=[..table.Columns.Select(column=>column with{Type=column.Type switch{
             {Kind:DatabaseTypeKind.DateTime}=>Kind("datetime",column.Type.IsNullable),
+            {Kind:DatabaseTypeKind.Decimal,Precision:0 or null,SqlTypeName:null or "decimal" or "numeric"} when table.Name=="SalesOrderDetail"&&column.Name=="LineTotal"=>Kind("numeric",column.Type.IsNullable,17,38,6),
             {Kind:DatabaseTypeKind.Decimal,Precision:0 or null,SqlTypeName:null or "decimal" or "numeric"}=>Kind("decimal",column.Type.IsNullable,5,(byte)(column.ComputedDefinition is null?8:9),2),
             var type=>type
         }})]})]})]};
