@@ -510,7 +510,8 @@ public sealed class ExternalMySqlDefinitions(ITestOutputHelper output){
         ("int","a+b"),("int","b*2"),("int","s*t-m"),("bigint","u*b+m"),("bigint","u-t"),("int unsigned","t*2+1"),("bigint unsigned","wide-1"),("bigint","big+a"),("int","-s"),("int","IFNULL(a,0)+1"),("int","COALESCE(s*t,7)"),("int","a+3"),
         ("decimal(12,2)","n*b"),("decimal(12,2)","n-(m- -1)"),("decimal(9,2)","n+n"),("decimal(14,6)","n*p"),("decimal(20,6)","n*(1-p)*b"),("decimal(20,4)","n+1"),("decimal(22,0)","wide*10"),("decimal(12,2)","IFNULL(n,0)*2"),("decimal(12,3)","n*1.5"),("decimal(14,2)","CAST(n AS decimal(14,2))+CAST(a AS signed)"),
         ("decimal(12,2)","-n"),("decimal(16,2)","q-n"),
-        ("varchar(20)","CONCAT(w,'-',w)"),("varchar(40)","CONCAT(IFNULL(v,''),'です😀''\\\\x',w,'  ')"),("text","CONCAT(w,c)")
+        ("varchar(20)","CONCAT(w,'-',w)"),("varchar(40)","CONCAT(IFNULL(v,''),'です😀''\\\\x',w,'  ')"),("text","CONCAT(w,c)"),
+        ("int","s*s"),("int","t*t*t"),("int","t+t"),("int","IFNULL(s,0)+s"),("int","IFNULL(s*s,0)+1"),("decimal(12,2)","n+s*s"),("int","(s+s)*1000-(s-s)"),("int","2*(t*t)")
     ];
     private static readonly (string Columns,string Reason)[] refusedComputed=[
         ("a int,g decimal(9,1) AS(a*1.55)","丸め"),("a int,b int,g bigint AS(a DIV b)","足し算"),("a int,b int,g decimal(20,4) AS(a/b)","足し算"),("a double,g double AS(a*2)","double の計算列"),("a double,g int AS(a*2)","列 a (double)"),

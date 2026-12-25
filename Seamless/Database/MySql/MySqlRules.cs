@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Numerics;
+using Seamless.Database.Compilation;
 using Seamless.Database.Rdbms;
 using Seamless.Database.SqlServer;
 
@@ -105,6 +106,7 @@ internal sealed class MySqlRules(IReadOnlyList<(ColumnCatalog Catalog,MySqlColum
                 var (left,right)=(this.Arithmetic(binary.Left),this.Arithmetic(binary.Right));
                 var (whole,unsigned,nullable)=(left.Whole&&right.Whole,left.Unsigned||right.Unsigned,left.Nullable||right.Nullable);
                 var kind=(DatabaseTypeKind)Math.Max((int)left.Kind,(int)right.Kind);
+                left=this.Widened(binary.Operator switch{"*"=>SqlConstraintOperation.Multiply,"+"=>SqlConstraintOperation.Add,_=>SqlConstraintOperation.Subtract},left,right);
                 if(binary.Operator=="*"){
                     BigInteger[] corners=[left.Low*right.Low,left.Low*right.High,left.High*right.Low,left.High*right.High];
                     return this.Checked(new(new(SqlConstraintOperation.Multiply,left.Value,right.Value),left.Scale+right.Scale,corners.Min(),corners.Max(),kind,whole,unsigned,nullable));
@@ -141,6 +143,13 @@ internal sealed class MySqlRules(IReadOnlyList<(ColumnCatalog Catalog,MySqlColum
             case MySqlCast{Type:{Name:"bigint",Unsigned:false}} cast when this.Arithmetic(cast.Operand) is{Scale:0} term&&term.Low>=long.MinValue&&term.High<=long.MaxValue:return term with{Whole=true,Unsigned=false};
         }
         throw Refuse("整数と decimal の列と定数の、足し算、引き算、掛け算、IFNULL のほかの計算が含まれています。");
+    }
+    // 取り込んだ後は、smallint や tinyint どうしの計算を同じ型で行い、範囲を超えると止める。MySQL は止めない。1を掛けると、答えを変えずに int の計算になる。
+    private Term Widened(SqlConstraintOperation operation,Term left,Term right){
+        if(SqlComputedTypes.Narrow(new(operation,left.Value,right.Value),name=>NativeTypeSource.Describe(columns.Single(item=>item.Catalog.Name==name).Catalog.Type,"")) is null){return left;}
+        var result=left with{Value=new(SqlConstraintOperation.Multiply,left.Value,new(SqlConstraintOperation.Int32,Integer:1))};
+        this.terms[result.Value]=result;
+        return result;
     }
     // MySQL は、整数どうしを64ビットで計算し、入らなければエラーにする。符号の無い数が混じると、負の答えもエラーになる。
     private Term Checked(Term term){

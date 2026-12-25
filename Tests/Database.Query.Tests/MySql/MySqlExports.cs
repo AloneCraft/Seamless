@@ -465,6 +465,39 @@ public sealed class MySqlExports(ITestOutputHelper output){
             await command.ExecuteNonQueryAsync();
         }
     }
+    /// <summary>smallint や tinyint どうしの計算は、途中の答えが同じ型を出たら、最後の答えが列に入っても断ること。SQL Server では 8115 になる。</summary>
+    [MySqlFact]public async Task SmallIntegersStopInsideTheTable(){
+        (string Name,string Type,string Formula)[] items=[("Square","int","([S]*[S])*[K]"),("Bytes","int","([T]*[T])*[K]"),("Less","int","([T]-[U])*[K]"),("Mixed","int","([S]-[T])*[K]"),("Kept","int","([S]*(1))*[S]"),("Sum","smallint","[S]+[S]"),("Filled","smallint","isnull([S]+[T],(0))")];
+        var table=new TableCatalog("Line",[Column("Id","int",4,10),Column("S","smallint",2,5),Column("T","tinyint",1,3),Column("U","tinyint",1,3),Column("K","int",4,10),
+            ..items.Select(static item=>Column(item.Name,item.Type,item.Type=="int"?(short)4:(short)2,item.Type=="int"?(byte)10:(byte)5,computed:"("+item.Formula+")"))],new("PK_Line",Keys("Id")));
+        using var sample=new Sample(Catalog(table),static tables=>new Rows(tables,[]));
+        var name=NewName();
+        var failures=new List<ExportFailure>();
+        _=Prepare(sample.Catalog,Options(name),sample.Database,failures,default);
+        Assert.True(failures.Count==0,string.Join("\n",failures.Select(static failure=>failure.Object+": "+failure.Reason)));
+        await using var target=new MySqlServer(name);
+        await Export(exporter,sample.Database,sample.Catalog,Options(name),null,null,default);
+        await using var connection=target.Connect();
+        await connection.OpenAsync();
+        const string into="INSERT INTO `Line`(`Id`,`S`,`T`,`U`,`K`) VALUES";
+        foreach(var mode in new[]{"","TRADITIONAL"}){
+            await Run($"SET sql_mode='{mode}'");
+            await Run("DELETE FROM `Line`");
+            await Run(into+"(1,181,15,15,1000),(2,-181,0,0,-7)");
+            Assert.Equal(["32761000|225000|0|166000|32761|362|196","-229327|0|0|1267|32761|-362|-181"],await Texts(connection,"SELECT "+string.Join(",",items.Select(static item=>"`"+item.Name+"`"))+" FROM `Line` ORDER BY `Id` LIMIT 99"));
+            // 300*300、16*16、1-2、182*182 は、途中の答えだけが型を出る。
+            foreach(var row in new[]{"(9,300,0,0,1)","(9,1,16,0,1)","(9,1,1,2,1)","(9,182,0,0,0)"}){
+                var error=await Record.ExceptionAsync(()=>Run(into+row));
+                Assert.True(error is global::System.Data.Common.DbException&&error.Message.Contains("out of range",StringComparison.Ordinal),mode+" "+row+": "+error?.Message);
+            }
+        }
+
+        async Task Run(string sql){
+            await using var command=connection.CreateCommand();
+            command.CommandText=sql;
+            await command.ExecuteNonQueryAsync();
+        }
+    }
     /// <summary>取り込んだ計算列を書き戻しても、元の桁と値のままで、もう一度取り込めること。</summary>
     [MySqlFact]public async Task ImportedComputedColumnsGoBack(){
         await using var server=await MySqlServer.CreateAsync([],[("schema",["CREATE TABLE line(id int PRIMARY KEY,a decimal(8,2),i int,w varchar(5) COLLATE utf8mb4_0900_ai_ci NOT NULL,same decimal(9,2) AS(a+1),wide decimal(20,4) AS(a+1) STORED,joined varchar(12) COLLATE utf8mb4_0900_ai_ci AS(CONCAT(w,'-',w)),n int AS(i+1),m int AS(i+2) STORED)"])]);
