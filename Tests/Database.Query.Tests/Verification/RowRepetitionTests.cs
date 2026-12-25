@@ -92,6 +92,11 @@ public sealed class RowRepetitionTests(ITestOutputHelper output){
         ("Rollup",null,"PROCEDURE AS BEGIN SET NOCOUNT ON; SELECT City,COUNT(*) AS N FROM dbo.OrderCities GROUP BY ROLLUP(City); END"),
         ("TopOfView",null,"PROCEDURE AS BEGIN SET NOCOUNT ON; SELECT TOP(6) City FROM dbo.AllCities ORDER BY City DESC; END"),
         ("TopInside",null,"PROCEDURE AS BEGIN SET NOCOUNT ON; SELECT COUNT(*) AS N FROM (SELECT TOP(6) City FROM dbo.AllCities ORDER BY City DESC) d; END"),
+        ("TopInsideUnordered",null,"PROCEDURE AS BEGIN SET NOCOUNT ON; SELECT COUNT(*) AS N FROM (SELECT TOP(6) City FROM dbo.AllCities) d; END"),
+        ("TopInsideChanged",null,"PROCEDURE AS BEGIN SET NOCOUNT ON; SELECT COUNT(*)+1 AS N,MIN(d.City) AS First FROM (SELECT TOP(6) City FROM dbo.AllCities ORDER BY City DESC) d; END"),
+        ("TopPercentInside",null,"PROCEDURE AS BEGIN SET NOCOUNT ON; SELECT COUNT(*) AS N FROM (SELECT TOP(50) PERCENT City FROM dbo.AllCities ORDER BY City) d; END"),
+        ("TopInsideGroups",null,"PROCEDURE AS BEGIN SET NOCOUNT ON; SELECT d.City,COUNT(*) AS N FROM (SELECT TOP(6) City FROM dbo.AllCities ORDER BY City DESC) d GROUP BY d.City; END"),
+        ("TopInsideByVariable",null,"PROCEDURE AS BEGIN SET NOCOUNT ON; DECLARE @n int; SET @n=(SELECT COUNT(*) FROM (SELECT TOP(6) City FROM dbo.AllCities) d); SELECT @n AS N; END"),
         ("Recursive",null,"PROCEDURE AS BEGIN SET NOCOUNT ON; WITH r AS (SELECT p.A,p.B,p.B AS D FROM dbo.Pairs p UNION ALL SELECT r.A,p.B,r.D+2 FROM r JOIN dbo.Pairs p ON p.A=r.B WHERE r.D<4) SELECT A,B FROM r; END"),
         ("RecursiveCross",null,"PROCEDURE AS BEGIN SET NOCOUNT ON; WITH r AS (SELECT p.A,p.B AS D FROM dbo.Pairs p UNION ALL SELECT p.A,r.D+2 FROM r CROSS JOIN dbo.Pairs p WHERE r.D<4) SELECT A FROM r; END"),
         ("ReadUnionAll",null,"PROCEDURE AS BEGIN SET NOCOUNT ON; SELECT City FROM dbo.AllCities UNION ALL SELECT City FROM dbo.Orders UNION ALL SELECT City FROM dbo.Customers; END"),
@@ -152,12 +157,9 @@ public sealed class RowRepetitionTests(ITestOutputHelper output){
         Assert.True(problems.Count==0,string.Join("\n",problems));
     }
 
-    // 戻した T-SQL が正しくない定義。先頭の行を取ってから集約する形が、集約してから先頭を取る形(SELECT TOP (6) COUNT(*) …)になる。直したら、ここから外す。
-    private static readonly string[] wronglyReturned=["TopInside"];
     // C# から戻した T-SQL を別の DB で動かし、元の T-SQL と同じ行(重なりの数を含む)を返さないもの。
     private async Task<string[]> ReturnedSqlProblems(Type database,CrossSource[] sources,CrossProductServer original){
         var problems=new List<string>();
-        sources=[..sources.Where(static source=>!wronglyReturned.Contains(source.Name))];
         var restored=PublishedSqlObjects.ReadObjects(database,PublishedSqlObjects.BindAuthoredTableRules(database,SeamlessCatalogReader.Read(database).Catalog,default),
             [..sources.Where(static item=>item.Kind=="view").Select(static item=>("dbo",item.Name))],[..sources.Where(static item=>item.Kind!="view").Select(static item=>("dbo",item.Name))],
             CancellationToken.None,previewErrors:problems).Select(static item=>(item.Definition.Name,Sql:item.Definition.Definition))
