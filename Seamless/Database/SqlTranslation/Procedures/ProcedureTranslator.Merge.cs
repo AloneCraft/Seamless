@@ -88,9 +88,7 @@ internal sealed partial class ProcedureTranslator{
             if(insert.Source is not{IsDefaultValues:false,RowValues:[var line]}){throw Unsupported(insert,"DEFAULT VALUES の INSERT は、まだ変換できません。");}
             CatalogColumn[] columns=[..insert.Columns.Select(column=>Column(relation,column,column))];
             if(columns.Length==0){
-                // 列を書かないと、番号と計算列を除いた全部の列へ、順に入れる。値が全部の列の数だけあれば、除く列は無い。
-                if(line.ColumnValues.Count!=relation.Columns.Count){throw Unsupported(insert,"番号や計算列のある表へ、列を書かずに入れる INSERT は、まだ変換できません。");}
-                columns=[..relation.Columns];
+                columns=Unlisted(relation);
             }
             if(line.ColumnValues.Count!=columns.Length){throw Unsupported(line,"INSERT の列と値の数が違います。");}
             // DEFAULT と書いた列は、列を書かないのと同じ。

@@ -839,6 +839,8 @@ internal sealed partial class ProcedureTranslator{
         if(specification.OutputClause is{} output){throw Unsupported(output,"OUTPUT の付いた書き込みは、まだ変換できません。");}
         if(specification.OutputIntoClause is{} into&&specification is not UpdateSpecification){throw Unsupported(into,"OUTPUT の付いた書き込みは、まだ変換できません。");}
     }
+    /// <summary>列を書かない INSERT が値を入れる列。番号と計算列を除いた全部で、表の順に並ぶ。</summary>
+    private static CatalogColumn[] Unlisted(CatalogRelation relation)=>[..relation.Columns.Where(static column=>!column.IsIdentity&&!column.IsComputed)];
     private string Insert(InsertStatement statement){
         var insert=statement.InsertSpecification;
         CheckWrite(insert);
@@ -881,11 +883,10 @@ internal sealed partial class ProcedureTranslator{
         }
         return $"{Window}.Insert({target},[{string.Join(",",columns.Select(static column=>CSharpNames.String(column.Name)))}],{rows})";
 
-        // 列を書かない INSERT は、番号と計算列を除いた全部の列へ、順に入れる。値が全部の列の数だけあれば、除く列は無い。
         void Unnamed(int count){
             if(columns.Length!=0){return;}
-            if(count!=relation.Columns.Count){throw Unsupported(insert,"番号や計算列のある表へ、列を書かずに入れる INSERT は、まだ変換できません。");}
-            columns=[..relation.Columns];
+            columns=Unlisted(relation);
+            if(count!=columns.Length){throw Unsupported(insert,"INSERT の列と値の数が違います。");}
         }
         string Selected(QueryExpression query){
             var ordered=query.OrderByClause is not null;

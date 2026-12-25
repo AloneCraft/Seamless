@@ -71,4 +71,6 @@ SQL Server を使う試験は、使った版と本体の照合順序を結果に
 | `ReturnedSqlGivesTheSameAnswers` | 要る | C# から戻した T-SQL が、書く手続きも含めて答えと同じ |
 | `TableNumbersAreTheSameAfterReturning` | 要る | 本物の表への `SET IDENTITY_INSERT` が、T-SQL へ戻しても同じ番号とエラーになる |
 | `SequencesAreTheSameAfterReturning` | 要る | `NEXT VALUE FOR` が、T-SQL へ戻しても同じ番号とエラーになる。変換しない形は、理由を出して断る |
+| `UnlistedColumnsAreTheSameAfterReturning` | 要る | 番号と計算列のある表へ、列を書かずに入れる `INSERT` と `MERGE` が、T-SQL へ戻しても同じ列へ入る |
+| `TemporaryTextIsTheSameAfterReturning` | 要る | 照合順序を書いていない一時表の文字が、データベースではなくサーバーの照合順序で比べられる |
 | `UpdateWithTwoValuesStops` | 要る | 入れる値が2つに食い違う `UPDATE … FROM` が、戻した T-SQL ではエラーで止まる |
