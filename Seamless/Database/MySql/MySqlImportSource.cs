@@ -177,10 +177,10 @@ internal sealed class MySqlImportSource:Transfer.IExternalImportSource{
     }
     // 見つけた行を、主キーの値で示す。
     private NotSupportedException Refused(GeneratedTableBinding table,Check check,CancellationToken token){
-        var keys=(string?)this.Scalar("SELECT CAST(JSON_ARRAYAGG(COLUMN_NAME) AS CHAR) FROM information_schema.STATISTICS WHERE TABLE_SCHEMA="+Literal(table.SourceSchema)+" AND TABLE_NAME="+Literal(table.SourceTable)+" AND INDEX_NAME='PRIMARY'",token);
+        var keys=(string?)this.Scalar("SELECT CAST(JSON_ARRAYAGG(COLUMN_NAME) AS CHAR) FROM information_schema.STATISTICS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME="+Literal(table.SourceTable)+" AND INDEX_NAME='PRIMARY'",token);
         var place=keys is null?"この表には主キーがありません。元の DB で、次の条件の行を調べてください。 "+check.Condition
             :"元の DB で、次の行を調べてください。 "+(string)this.Scalar("SELECT CONCAT_WS(' AND ',"+string.Join(",",JsonSerializer.Deserialize<string[]>(keys)!.Select(Condition))+") FROM "+Source(table)+" WHERE "+check.Condition+" LIMIT 1",token)!;
-        return new($"{table.SourceSchema}.{table.SourceTable} の列 {check.Column.SourceName} に、同じ値のまま取り込めない値があります。{check.Reason}{place}");
+        return new($"{table.SourceTable} の列 {check.Column.SourceName} に、同じ値のまま取り込めない値があります。{check.Reason}{place}");
 
         string Condition(string key)=>"CONCAT("+Literal(Quote(key)+"=")+","
             +(table.Columns.Any(column=>column.SourceName==key&&column.Type.Kind==DatabaseTypeKind.Binary)?"'0x',HEX("+Quote(key)+")":"QUOTE(CAST("+Quote(key)+" AS CHAR))")+")";
@@ -336,7 +336,7 @@ internal sealed class MySqlImportSource:Transfer.IExternalImportSource{
     internal static string Quote(string name)=>"`"+name.Replace("`","``",StringComparison.Ordinal)+"`";
     // 逆斜線の扱いは、接続先の設定で変わる。番号で書いて、いつも同じ文字にする。
     private static string Literal(string value)=>"_utf8mb4 X'"+Convert.ToHexString(Encoding.UTF8.GetBytes(value))+"'";
-    internal static string Source(GeneratedTableBinding table)=>Quote(table.SourceSchema)+"."+Quote(table.SourceTable);
+    internal static string Source(GeneratedTableBinding table)=>Quote(table.SourceTable);
     // 接続の部品は、列の宣言によって、違う型で返すことがある(tinyint(1) を bool、char(36) を Guid など)。宣言の残らない式にして、いつも同じ型で受け取る。
     private static string Expression(GeneratedColumnBinding column)=>column.Type.SqlTypeName switch{
         "bit" or "tinyint" or "smallint" or "decimal"=>Quote(column.SourceName)+"+0",

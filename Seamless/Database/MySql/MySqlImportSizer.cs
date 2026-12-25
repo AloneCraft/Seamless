@@ -11,9 +11,9 @@ internal static class MySqlImportSizer{
         await SetAsync(connection,token).ConfigureAwait(false);
         var rows=new Dictionary<(string,string),long>();
         await using var command=connection.CreateCommand();
-        command.CommandText="SELECT TABLE_SCHEMA,TABLE_NAME,CAST(TABLE_ROWS AS SIGNED) FROM information_schema.TABLES WHERE TABLE_SCHEMA=DATABASE() AND TABLE_TYPE='BASE TABLE' AND TABLE_ROWS IS NOT NULL";
+        command.CommandText="SELECT TABLE_NAME,CAST(TABLE_ROWS AS SIGNED) FROM information_schema.TABLES WHERE TABLE_SCHEMA=DATABASE() AND TABLE_TYPE='BASE TABLE' AND TABLE_ROWS IS NOT NULL";
         await using var reader=await command.ExecuteReaderAsync(token).ConfigureAwait(false);
-        while(await reader.ReadAsync(token).ConfigureAwait(false)){rows.Add((reader.GetString(0),reader.GetString(1)),reader.GetInt64(2));}
+        while(await reader.ReadAsync(token).ConfigureAwait(false)){rows.Add((MySqlCatalogReader.Schema,reader.GetString(0)),reader.GetInt64(1));}
         return rows;
     }
     /// <summary>表ごとに、行数と1行の大きさの上限を測る。鍵は <see cref="GeneratedTableBinding.ObjectName"/>。</summary>
