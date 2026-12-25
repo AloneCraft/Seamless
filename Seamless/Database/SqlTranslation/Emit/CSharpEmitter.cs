@@ -62,13 +62,25 @@ internal sealed partial class CSharpEmitter(bool tableRoutine=false,bool offerIm
     }
     internal string ScalarResult(BoundExpression expression)=>Output(this.ScalarValue(expression),expression.Type);
     internal string ScalarValue(BoundExpression expression)=>this.Expression(expression,new Context());
-    internal string ProcedureRows(BoundQuery query)=>query switch{
-        BoundSelect{Distinct:false} select=>this.Select(select,new Context(),(_,inner)=>
-            $"new object?[]{{{string.Join(",",select.Items.Select(item=>Output(this.Expression(item.Expression,inner),item.Expression.Type)))}}}"),
-        BoundSetQuery{Operation:SetOperation.Union,All:true} set=>
-            $"global::System.Linq.Enumerable.Concat({this.ProcedureRows(set.Left)},{this.ProcedureRows(set.Right)})",
-        _=>throw new InvalidOperationException("手続きの結果セットに DISTINCT または未対応の集合演算があります。")
-    };
+    /// <summary>手続きが返す行と、表へ入れる行。project は、問い合わせの列から、行に入れる値を作る。</summary>
+    internal string ProcedureRows(BoundQuery query,Func<IReadOnlyList<BoundExpression>,IEnumerable<BoundExpression>>? project=null){
+        switch(query){
+            case BoundSelect{Distinct:false} select:
+                return this.Select(select,new Context(),(_,inner)=>Row([..select.Items.Select(static item=>item.Expression)],inner));
+            case BoundSetQuery{Operation:SetOperation.Union,All:true} set:
+                return $"global::System.Linq.Enumerable.Concat({this.ProcedureRows(set.Left,project)},{this.ProcedureRows(set.Right,project)})";
+            default:{
+                // 重複を除く問い合わせは、値の組の集合を作ってから、行にする。
+                SqlTypeDescriptor[] types=[..query.Items.Select(static item=>SqlTypeRules.IsNull(item.Expression.Type)?SqlTypeRules.Int:item.Expression.Type)];
+                var source=this.Query(query,(codes,row)=>TupleValue(types,false,codes,row),new Context(),0);
+                var value=this.Variable("row");
+                return $"{Enumerable}.Select({source},{value}=>{Row([..types.Select((type,index)=>new BoundLiteral($"{value}.Item{(index+1).ToString(CultureInfo.InvariantCulture)}",type))],new Context())})";
+            }
+        }
+
+        string Row(BoundExpression[] items,Context context)=>
+            $"new object?[]{{{string.Join(",",(project?.Invoke(items)??items).Select(item=>Output(this.Expression(item,context),item.Type)))}}}";
+    }
     /// <summary>1つの表の行を選ぶ条件と、その行から求める値。行の変数は共通。</summary>
     internal (string Row,string Predicate,string[] Values) TargetRow(BoundSelect select){
         var row=this.Variable("row");
@@ -314,7 +326,7 @@ internal sealed partial class CSharpEmitter(bool tableRoutine=false,bool offerIm
                     return this.Apply(join,nodes,left,context,scope,l,r);
                 }
                 var right=this.From(join.Right,context,scope);
-                string CrossJoin()=>!tableRoutine&&join.Left is BoundTableFrom{Row.LocalSource:not null}
+                string CrossJoin()=>!tableRoutine&&join.Left is BoundTableFrom{Row:{LocalSource:not null,Relation.IsWorkTable:false}}
                     &&join.Right is BoundTableFrom{AsOf:null,Row.LocalSource:null}
                     ?$"{F}.SqlRecursiveCte.CrossJoin({left},()=>{right})"
                     :$"{left}.SelectMany({l}=>{right}.Select({r}=>({l},{r})))";
@@ -581,7 +593,8 @@ internal sealed partial class CSharpEmitter(bool tableRoutine=false,bool offerIm
                 }
                 var rowContext=context.With(query.Scope,new(y,[]));
                 var type=SqlTypeRules.ClrType(item.Type);
-                return $"{F}.SqlSubquery.Scalar<{type}>({Enumerable}.Select({source},{y}=>{this.Expression(item,rowContext)}))";
+                var values=$"{Enumerable}.Select({source},{y}=>{this.Expression(item,rowContext)})";
+                return $"{F}.SqlSubquery.Scalar<{type}>({(query.Distinct?$"{Enumerable}.Distinct({values})":values)})";
             }
             case BoundCase @case:{
                 var type=SqlTypeRules.ClrType(@case.Type);

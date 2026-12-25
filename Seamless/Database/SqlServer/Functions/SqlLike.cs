@@ -7,6 +7,7 @@ namespace Seamless.Database.SqlServer.Functions;
 /// </summary>
 /// <remarks>
 /// 本物は、版ごとの表に無い文字を、無い文字と同じに扱う。SQL_ で始まる物など、番号の付かない版では絵文字も無い文字になる。ここでは、どの文字も無い文字にはしない。
+/// 本物は、番号の付く版で、% の後ろの、濁点などの結合文字だけの型を、無い文字とみなす。ここでは、文字として比べる。
 /// PATINDEX の位置は、本物の _SC では絵文字を1と数える。ここでは LEN や SUBSTRING と同じく、いつも2と数える。
 /// </remarks>
 public static class SqlLike{
@@ -22,7 +23,20 @@ public static class SqlLike{
     /// <summary>Unicode の LIKE。値の末尾空白も照合し、値やパターンが NULL なら NULL を返す。</summary>
     public static bool? IsUnicodeMatch(string? value,string? pattern,SqlCollation collation,char? escape=null){
         if(value is null||pattern is null){return null;}
-        return Matches(TextElements(value,collation),0,Parse(pattern,escape,collation),collation);
+        var elements=TextElements(value,collation);
+        var tokens=Parse(pattern,escape,collation);
+        return Matches(elements,0,tokens,collation)||escape is null&&collation.SplitsLastCharacter&&StartsWithinCharacter(elements,tokens,collation);
+    }
+    // 'か%' は、か と結合文字の濁点で書いた が にも合う。'か%%' '[か]%' と、ESCAPE のある型は合わない。切れる所の文字だけは、大文字と小文字も同じでなければ合わない(SQL Server 2025 で確かめた)。
+    private static bool StartsWithinCharacter(List<string> elements,List<Token> tokens,SqlCollation collation){
+        var last=tokens.Count-2;
+        if(last<0||elements.Count<=last||tokens[^1].Kind!='%'){return false;}
+        for(var i=0;i<last;i++){
+            if(tokens[i].Kind!='L'||!Same(elements[i],tokens[i].Value,collation)){return false;}
+        }
+        var element=elements[last];
+        var length=char.IsHighSurrogate(element[0])&&element.Length>1?2:1;
+        return tokens[last].Kind=='L'&&element.Length>length&&collation.SameLetter(element[..length],tokens[last].Value);
     }
     /// <summary>pattern が value の中で最初に合う位置(1始まり)。合わなければ 0。PATINDEX の本体。</summary>
     internal static int FirstMatch(string value,string pattern,SqlCollation collation){

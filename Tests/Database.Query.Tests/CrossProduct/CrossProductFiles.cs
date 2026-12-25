@@ -49,6 +49,10 @@ internal static class CrossProductFiles{
     internal static string? Difference(CrossAnswer expected,CrossAnswer actual){
         // 手続きの中で失敗があったときの戻り値(-4、-6 など)は、SQL Server が決める番号なので問わない。
         if(expected.Error is not null||expected.Returned?[0]=='-'){(expected,actual)=(expected with{Returned=null},actual with{Returned=null});}
+        // 行の順番を問うかは、答えの側の印で決める。
+        if(expected.Results is{} sets&&actual.Results is{} read){
+            actual=actual with{Results=[..read.Select((set,index)=>index<sets.Length&&!sets[index].Ordered?set with{Ordered=false}:set)]};
+        }
         var (left,right)=(Lines(expected),Lines(actual));
         if(left.SequenceEqual(right)){return null;}
         return "答え   "+string.Join("\n         ",left.Except(right).DefaultIfEmpty("(行の順番か数だけが違う)").Take(5))+"\n  C#・別の製品 "+string.Join("\n         ",right.Except(left).DefaultIfEmpty("(行の順番か数だけが違う)").Take(5));
