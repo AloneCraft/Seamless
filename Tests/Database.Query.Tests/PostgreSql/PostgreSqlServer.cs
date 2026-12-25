@@ -172,10 +172,12 @@ internal sealed partial class PostgreSqlServer:IAsyncDisposable{
         _=>throw new NotSupportedException("種類を決めていない型: "+type)
     };
     [GeneratedRegex(@"\A(?:double precision|character varying|[a-z.]+)")]private static partial Regex TypeName();
+    [GeneratedRegex(@"DETAIL:\s+Number (\d+), State ")]private static partial Regex Numbered();
     /// <summary>エラーの番号を、製品に依らない種類にする。</summary>
     private static string ErrorKind(PostgreSqlException error)=>error.State switch{
         "22012"=>"divideByZero",
-        "22003" or "22008"=>"overflow",
+        // 2200H は、番号が列の型に入らないとき。
+        "22003" or "22008" or "2200H"=>"overflow",
         "23514"=>error.Message.Contains("tinyint_range",StringComparison.Ordinal)?"overflow":"check",
         "23505"=>"duplicate",
         "23503"=>"foreignKey",
@@ -185,6 +187,8 @@ internal sealed partial class PostgreSqlServer:IAsyncDisposable{
         "21000"=>"manyRows",
         "2201W"=>"rowLimit",
         "P0001" when error.Message.Contains("The maximum recursion ",StringComparison.Ordinal)=>"recursionLimit",
+        // 書き出しが足すエラーには、SQL Server の番号が付いている。
+        "P0001" when Numbered().Match(error.Message) is{Success:true} number&&int.Parse(number.Groups[1].Value,CultureInfo.InvariantCulture) is<50000 and var known=>CrossProductServer.ErrorKind(known,error.Message),
         // 手続きが自分で決めたエラー。
         "P0001"=>"user",
         // 種類の決まっていないエラーは、期待したエラーと同じにならないように、文のまま返す。
