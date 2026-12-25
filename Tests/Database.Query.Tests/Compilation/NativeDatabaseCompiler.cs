@@ -299,7 +299,7 @@ public sealed class NativeDatabaseCompiler{
         ("Linguistic","Enumerable.Select(q.Customers.GroupBy(x=>SqlCollation.Get(\"Latin1_General_100_CI_AS\").GroupKey(x.Name+\"!\")),g=>{var f=Enumerable.First(g);return new Counted(f.Name+\"!\",Enumerable.Count(g));})",
             "SELECT (CONCAT([Name],N'!') COLLATE Latin1_General_100_CI_AS) AS [Name],COUNT(*) AS [Count] FROM [dbo].[Customers] GROUP BY (CONCAT([Name],N'!') COLLATE Latin1_General_100_CI_AS)"),
         ("Paired","Enumerable.Select(q.Customers.JoinPairs(q.Orders,l=>SqlCollation.Get(\"Ordinal\").GroupKey(l.Name),r=>SqlCollation.Get(\"Ordinal\").GroupKey(r.Name)),x=>new Counted(x.Item1.Name,x.Item2.Id))",
-            "SELECT t1.[Name],t2.[Id] AS [Count] FROM [dbo].[Customers] AS t1 INNER JOIN [dbo].[Orders] AS t2 ON ((t1.[Name] COLLATE Latin1_General_100_BIN2) = (t2.[Name] COLLATE Latin1_General_100_BIN2) AND DATALENGTH((t1.[Name] COLLATE Latin1_General_100_BIN2))=DATALENGTH((t2.[Name] COLLATE Latin1_General_100_BIN2)))")
+            "SELECT t1.[Name],t2.[Id] AS [Count] FROM [dbo].[Customers] AS t1 INNER JOIN [dbo].[Orders] AS t2 ON ((t1.[Name] COLLATE Latin1_General_100_BIN2) = (t2.[Name] COLLATE Latin1_General_100_BIN2) AND DATALENGTH(CONVERT(nvarchar(max),(t1.[Name] COLLATE Latin1_General_100_BIN2)))=DATALENGTH(CONVERT(nvarchar(max),(t2.[Name] COLLATE Latin1_General_100_BIN2))))")
     ];
     /// <summary>文字の式でまとめた問い合わせを、どの製品へも書ける。書いたキーと、選ぶ値の書き方がそろう。</summary>
     [Fact]public void GenerateSqlGroupsByTextExpressions(){

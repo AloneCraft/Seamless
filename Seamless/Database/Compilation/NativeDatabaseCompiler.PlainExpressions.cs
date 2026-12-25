@@ -362,17 +362,19 @@ public sealed partial class NativeDatabaseCompiler{
             // 途中で付けた名前が指す式も読む。同じ名前は1回だけ読む。
             var names=new HashSet<ISymbol>(SymbolEqualityComparer.Default);
             var sides=new Queue<ExpressionSyntax>([left,right]);
-            while(sides.TryDequeue(out var side)){foreach(var name in side.DescendantNodesAndSelf().OfType<SimpleNameSyntax>()){
-                if(this.Symbol(name) is not(IPropertySymbol or IFieldSymbol) and not ILocalSymbol||this.Symbol(name) is not{} symbol){continue;}
-                if(symbol is ILocalSymbol local){
-                    if(this.namedValues.TryGetValue(local,out var named)&&names.Add(local)){sides.Enqueue(named);}
-                    continue;
+            while(sides.TryDequeue(out var side)){
+                foreach(var name in side.DescendantNodesAndSelf().OfType<SimpleNameSyntax>()){
+                    if(this.Symbol(name) is not(IPropertySymbol or IFieldSymbol) and not ILocalSymbol||this.Symbol(name) is not{} symbol){continue;}
+                    if(symbol is ILocalSymbol local){
+                        if(this.namedValues.TryGetValue(local,out var named)&&names.Add(local)){sides.Enqueue(named);}
+                        continue;
+                    }
+                    var type=symbol switch{IPropertySymbol property=>property.Type,IFieldSymbol field=>field.Type,_=>null};
+                    if(type is null||type.SpecialType!=SpecialType.System_String&&TextCapacity(type) is null){continue;}
+                    // 途中の行の値は、元の列の照合順序をここから調べられない。
+                    natural.Add(symbol is IFieldSymbol{ContainingType.IsTupleType:true}&&this.HasColumnCollations?"?":SqlColumnDeclarations.Read(symbol,compilation)?.Collation??"");
                 }
-                var type=symbol switch{IPropertySymbol property=>property.Type,IFieldSymbol field=>field.Type,_=>null};
-                if(type is null||type.SpecialType!=SpecialType.System_String&&TextCapacity(type) is null){continue;}
-                // 途中の行の値は、元の列の照合順序をここから調べられない。
-                natural.Add(symbol is IFieldSymbol{ContainingType.IsTupleType:true}&&this.HasColumnCollations?"?":SqlColumnDeclarations.Read(symbol,compilation)?.Collation??"");
-            }}
+            }
             if(rule.Name==""){return natural.Count!=0&&natural.All(static name=>name.EndsWith("_BIN2",StringComparison.OrdinalIgnoreCase)||name.EndsWith("_BIN",StringComparison.OrdinalIgnoreCase))?null:"Latin1_General_100_BIN2";}
             var wanted=rule.Name??"";
             if(natural.Count==0?wanted.Length==0:natural.All(name=>name.Equals(wanted,StringComparison.OrdinalIgnoreCase))){return null;}

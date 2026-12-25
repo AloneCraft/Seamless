@@ -45,9 +45,10 @@ internal sealed partial class SqlServerWriter(bool allowTemporalRestore=false):S
     private protected override string Aggregate(string function,NativeExpression? operand,string text,bool distinct)=>
         distinct&&operand is not null&&OrdinalKey(operand) is not null
             ?throw new NotSupportedException("後ろの空白の違いを区別して重複を除く集約は、SQL Server の形で書けません。"):base.Aggregate(function,operand,text,distinct);
+    // = も後ろの空白の違いを無視する。varchar と nvarchar はバイト数が違うので、型をそろえて長さを比べる。
     private protected override string KeyEquals(NativeJoinKey key,string left,string right)=>
         OrdinalKey(key.Left) is null&&OrdinalKey(key.Right) is null?base.KeyEquals(key,left,right)
-            :"("+base.KeyEquals(key,left,right)+" AND DATALENGTH("+left+")=DATALENGTH("+right+"))";
+            :"("+base.KeyEquals(key,left,right)+" AND DATALENGTH(CONVERT(nvarchar(max),"+left+"))=DATALENGTH(CONVERT(nvarchar(max),"+right+")))";
     // Ordinal で比べるキーの、比べ方を付ける前の値。
     private static NativeExpression? OrdinalKey(NativeExpression key)=>
         key is NativeSqlOperator{Operator:"GroupCollation",Operands:[var value,NativeConstantExpression{Value:"Ordinal"}]}?value:null;
