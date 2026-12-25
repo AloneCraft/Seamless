@@ -125,6 +125,10 @@ internal sealed partial class MySqlWriter(NativeTypeSource? given=null):SqlWrite
         this.parameters.Clear();
         this.names.Clear();
         foreach(var input in inputs){
+            // 表の形の引数は、必ず READONLY が付く。
+            if(input.SqlServerType?.EndsWith(" READONLY",StringComparison.Ordinal)==true){
+                throw new NotSupportedException("引数 "+input.Name+" は、表を丸ごと受け取ります。MySQL の手続きには、表を渡す引数がありません。たとえば、3行の表を1回の呼び出しで渡す使い方が、MySQL ではできません。行を普通の表に入れておき、手続きの中でその表を読む形に直してください。");
+            }
             var type=this.ParameterType(input);
             this.types.Variables[input.Name]=type;
             this.names[input.Name]=Raw("p_"+input.Name).ToLowerInvariant();

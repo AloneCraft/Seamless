@@ -76,10 +76,10 @@ public sealed class ExternalMySql{
                 if(Convert.ToInt32(await command.ExecuteScalarAsync())==1){
                     command.CommandText="CREATE FUNCTION one() RETURNS int DETERMINISTIC NO SQL RETURN 1";
                     var refused=await Assert.ThrowsAsync<MySqlException>(()=>command.ExecuteNonQueryAsync());
-                    Assert.StartsWith("この利用者は、MySQL に関数を作れません。",vendor.Reason(refused),StringComparison.Ordinal);
+                    Assert.StartsWith("この利用者は、MySQL に関数とトリガーを作れません。",vendor.Reason(refused),StringComparison.Ordinal);
                     // 書き出しの失敗では、どの定義かと、作りかけの DB が残ったことも消さずに見せる。
                     var named=new InvalidDataException("`one` を書き出せません。",refused);
-                    Assert.StartsWith("`one` を書き出せません。 この利用者は、MySQL に関数を作れません。",vendor.Reason(named),StringComparison.Ordinal);
+                    Assert.StartsWith("`one` を書き出せません。 この利用者は、MySQL に関数とトリガーを作れません。",vendor.Reason(named),StringComparison.Ordinal);
                     Assert.StartsWith("手で消してください。 `one` を書き出せません。 この利用者は、",vendor.Reason(new InvalidDataException("手で消してください。",named)),StringComparison.Ordinal);
                 }
             }
@@ -792,6 +792,168 @@ public sealed class ExternalMySqlDefinitions(ITestOutputHelper output){
             this.context.Unload();
             if(Directory.Exists(this.root)){Directory.Delete(this.root,true);}
         }
+    }
+}
+/// <summary>SQL Server から来たトリガーを MySQL へ書き出し、同じ書き込みを両方で動かして、全部の表の中身とエラーの文を比べる。</summary>
+public sealed class ExternalMySqlTriggers(ITestOutputHelper output){
+    private const string order="SQL_Latin1_General_CP1_CI_AS";
+    private const string start="BEGIN DECLARE @Count int; SET @Count=@@ROWCOUNT; IF @Count=0 RETURN; SET NOCOUNT ON; ";
+    private const string guarded=start+"BEGIN TRY ";
+    private const string handler=" END TRY BEGIN CATCH EXECUTE [dbo].[uspPrintError]; IF @@TRANCOUNT>0 BEGIN ROLLBACK TRANSACTION; END EXECUTE [dbo].[uspLogError]; END CATCH; END";
+    private static ColumnCatalog Column(string name,string type,bool nullable=false,short length=4,byte precision=10,byte scale=0,string? preset=null)=>
+        new(0,name,type.Contains("char",StringComparison.Ordinal)?new(DatabaseTypeKind.String,nullable,length,SqlTypeName:type,Collation:order):SqlServerTypeMapper.Map(type,nullable,length,precision,scale) with{RuntimeType=null},false,preset);
+    private static ColumnCatalog Money(string name,bool nullable=false,string? preset=null)=>Column(name,"money",nullable,8,19,4,preset);
+    private static ColumnCatalog Time(string name,bool nullable=false)=>Column(name,"datetime",nullable,8,23,3);
+    private static ColumnCatalog Tiny(string name)=>Column(name,"tinyint",false,1,3,preset:"((0))");
+    private static TableCatalog Table(string name,int keys,ColumnCatalog[] columns,params (string Name,string Text)[] triggers){
+        columns=[..columns.Select(static (column,index)=>column with{Ordinal=index})];
+        return new(name,columns,new("PK_"+name,[..columns.Take(keys).Select(static column=>new KeyColumnCatalog(column.Name,false))])){Triggers=[..triggers.Select(trigger=>{
+            var instead=trigger.Text.StartsWith("INSTEAD",StringComparison.Ordinal);
+            var sql="CREATE TRIGGER [dbo].["+trigger.Name+"] ON [dbo].["+name+"] "+trigger.Text;
+            return new TriggerCatalog(trigger.Name,sql,instead,false){Program=SqlServerTriggerProgram.Parse("dbo",name,trigger.Name,instead,sql)??throw new InvalidDataException(trigger.Name)};
+        })]};
+    }
+    private static DatabaseCatalog Catalog(){
+        const string trail="INSERT INTO [dbo].[Trail]([Source],[Kind],[Quantity]) SELECT ";
+        const string subtotal="UPDATE [dbo].[Orders] SET [dbo].[Orders].[SubTotal]=(SELECT SUM([dbo].[Lines].[Price]) FROM [dbo].[Lines] WHERE [dbo].[Orders].[Id]=[dbo].[Lines].[OrderId]) WHERE [dbo].[Orders].[Id] IN (SELECT inserted.[OrderId] FROM inserted);";
+        TableCatalog[] tables=[
+            Table("Trail",1,[Column("No","int") with{IsIdentity=true},Column("Source","int"),Column("Kind","nchar",false,1),Column("Quantity","int",preset:"((-1))"),Column("Extra","int",true)]),
+            Table("Orders",1,[Column("Id","int"),Money("SubTotal",true,"((0.00))")]),
+            // 合計と、変更した日時を直す。
+            Table("Lines",2,[Column("OrderId","int"),Column("No","int"),Column("Quantity","smallint",false,2,5),Money("Price"),Time("Changed",true),Column("Note","nvarchar",true,20)],
+                ("iLines","AFTER INSERT AS "+guarded+trail+"inserted.[OrderId],'P',inserted.[Quantity] FROM inserted INNER JOIN [dbo].[Orders] ON inserted.[OrderId]=[dbo].[Orders].[Id]; "+subtotal+handler),
+                ("uLines","AFTER UPDATE AS "+guarded+subtotal+" UPDATE [dbo].[Lines] SET [dbo].[Lines].[Changed]=GETDATE() FROM inserted WHERE inserted.[OrderId]=[dbo].[Lines].[OrderId] AND inserted.[No]=[dbo].[Lines].[No];"+handler),
+                ("dLines","AFTER DELETE AS "+guarded+subtotal.Replace("inserted","deleted",StringComparison.Ordinal)+handler)) with{ForeignKeys=[new("FK_Lines_Orders","dbo","Orders",[("OrderId","Id")],"NO_ACTION","NO_ACTION")]},
+            // 版の番号を、書き換えるたびに1つ増やす。
+            Table("Revised",1,[Column("Id","int"),Column("Name","nvarchar",true,20),Tiny("Revision")],
+                ("uRevised","AFTER UPDATE AS "+start+"UPDATE [dbo].[Revised] SET [dbo].[Revised].[Revision]=[dbo].[Revised].[Revision]+1 WHERE [dbo].[Revised].[Id] IN (SELECT inserted.[Id] FROM inserted); END")),
+            // 1つのトリガーが、いくつもの操作で動く。UPDATE(列) は、追加ではいつも真、削除ではいつも偽。
+            Table("Works",1,[Column("Id","int"),Column("Product","int"),Column("Quantity","int"),Column("Note","nvarchar",true,20)],
+                ("aWorks","AFTER INSERT, DELETE AS "+start+"IF UPDATE([Quantity]) BEGIN "+trail+"inserted.[Id],N'W',inserted.[Quantity] FROM inserted; END; "+trail+"deleted.[Id],N'D',deleted.[Quantity] FROM deleted WHERE deleted.[Note]=N'old' OR deleted.[Quantity]>5; END"),
+                ("bWorks","AFTER UPDATE AS BEGIN INSERT INTO [dbo].[Trail]([Source],[Kind],[Quantity],[Extra]) SELECT d.[Id],N'B',i.[Quantity]+d.[Quantity],(SELECT COUNT(*) FROM [dbo].[Orders] o WHERE o.[Id]<i.[Product]) FROM inserted i INNER JOIN deleted d ON i.[Id]=d.[Id] WHERE NOT (i.[Quantity] BETWEEN 3 AND 4) AND i.[Note] IS NOT NULL; END")),
+            // 別の表を直すと、その表のトリガーも動く。
+            Table("Parts",1,[Column("Id","int"),Column("Stock","int")],("uParts","AFTER UPDATE AS BEGIN UPDATE [dbo].[Shelves] SET [Stock]=inserted.[Stock],[Moves]=[dbo].[Shelves].[Moves]+1 FROM inserted WHERE [dbo].[Shelves].[Id]=inserted.[Id] AND inserted.[Stock]<100; END")),
+            Table("Shelves",1,[Column("Id","int"),Column("Stock","int"),Column("Moves","int",preset:"((0))")],("uShelves","AFTER UPDATE AS BEGIN "+trail+"inserted.[Id],N'S',inserted.[Stock]+deleted.[Stock] FROM inserted INNER JOIN deleted ON inserted.[Id]=deleted.[Id]; END")),
+            // 自動の番号を持つ表の、既定値の入った列を読んで直す。別の表と結んで、もう1つの表も直す。
+            Table("Stamped",1,[Column("Id","int") with{IsIdentity=true},Column("N","int",preset:"((5))"),Column("Copy","int",true),Column("Order","int")],
+                ("iStamped","AFTER INSERT, UPDATE AS "+start+"UPDATE [dbo].[Stamped] SET [Copy]=[dbo].[Stamped].[N]+1 FROM inserted WHERE [dbo].[Stamped].[Id]=inserted.[Id] AND inserted.[N]>3; "
+                    +"UPDATE [dbo].[Mirror] SET [N]=inserted.[N]+o.[Id],[Name]=N'日本' FROM inserted INNER JOIN [dbo].[Orders] o ON o.[Id]=inserted.[Order] WHERE [dbo].[Mirror].[Id]=inserted.[Id]; END")),
+            // 型ごとの、写し方と比べ方。固定長の文字は、後ろの空白も値に入る。
+            Table("Kinds",1,[Column("Id","int"),Column("Flag","bit",true,1,1),Column("Code","char",true,4),Time("At",true),Money("Price",true),Column("Mark","uniqueidentifier",true,16),Column("Small","tinyint",true,1,3),Column("Text","nvarchar",true,10)],
+                ("iKinds","AFTER INSERT AS "+start+"INSERT INTO [dbo].[Copies]([Id],[Flag],[Code],[At],[Price],[Mark],[Text],[Number]) SELECT inserted.[Id],inserted.[Flag],inserted.[Code]+N'|',inserted.[At],inserted.[Price]+inserted.[Price],inserted.[Mark],inserted.[Text]+inserted.[Code]+N'|',inserted.[Small]+inserted.[Small] FROM inserted "
+                    +"WHERE inserted.[Flag]=1 OR inserted.[Flag] IS NULL OR inserted.[Code]=N'AB' OR inserted.[Text]<>N'x'; END")),
+            Table("Copies",1,[Column("Id","int"),Column("Flag","bit",true,1,1),Column("Code","nvarchar",true,10),Time("At",true),Money("Price",true),Column("Mark","uniqueidentifier",true,16),Column("Text","nvarchar",true,20),Column("Number","int",true)]),
+            Table("Mirror",1,[Column("Id","int"),Column("N","int",true),Column("Name","nvarchar",true,20)]),
+            Table("Vendors",1,[Column("Id","int"),Column("Name","nvarchar",false,20)],
+                ("dVendors","INSTEAD OF DELETE NOT FOR REPLICATION AS "+guarded+"DECLARE @DeleteCount int; SELECT @DeleteCount=COUNT(*) FROM deleted; IF @DeleteCount>0 BEGIN RAISERROR(N'消せません。''印''だけを付けてください。',10,1); IF @@TRANCOUNT>0 BEGIN ROLLBACK TRANSACTION; END END;"+handler)),
+            Table("Jobs",1,[Column("Id","smallint",false,2,5),Tiny("Low"),Tiny("High")]),
+            Table("Staff",1,[Column("Id","char",false,4),Column("Job","smallint",false,2,5),Tiny("Level")],
+                ("staff_insupd","FOR INSERT, UPDATE AS DECLARE @low tinyint,@high tinyint,@level tinyint,@job smallint SELECT @low=j.[Low],@high=j.[High],@level=i.[Level],@job=i.[Job] FROM [dbo].[Staff] e,[dbo].[Jobs] j,inserted i WHERE e.[Id]=i.[Id] AND i.[Job]=j.[Id] "
+                    +"IF (@job=1) AND (@level<>10) BEGIN RAISERROR('Job id 1 expects the default level of 10.',16,1) ROLLBACK TRANSACTION END ELSE IF NOT (@level BETWEEN @low AND @high) BEGIN RAISERROR('The level for job_id:%d should be between %d and %d.',16,1,@job,@low,@high) ROLLBACK TRANSACTION END")),
+            // 引数の無い関数で期間を決め、別の表の合計を直す。
+            Table("Sales",1,[Column("Id","int"),Tiny("Status"),Money("Amount"),Time("Day"),Column("Seller","int",true)],
+                ("uSales","AFTER UPDATE NOT FOR REPLICATION AS "+guarded+"DECLARE @From datetime,@To datetime; SET @From=[dbo].[StartDay](); SET @To=[dbo].[EndDay](); UPDATE [dbo].[Sellers] SET [dbo].[Sellers].[Total]=(SELECT SUM([dbo].[Sales].[Amount]) FROM [dbo].[Sales] WHERE [dbo].[Sellers].[Id]=[dbo].[Sales].[Seller] AND ([dbo].[Sales].[Status]=5) AND ([dbo].[Sales].[Day] BETWEEN @From AND @To)) "
+                    +"WHERE [dbo].[Sellers].[Id] IN (SELECT DISTINCT inserted.[Seller] FROM inserted);"+handler)),
+            Table("Sellers",1,[Column("Id","int"),Money("Total",true)])];
+        RoutineCatalog Day(string name,string day){
+            var routine=new RoutineCatalog("dbo",name,RoutineKind.ScalarFunction,SqlServerTypeMapper.Map("datetime",true,8,23,3),[],[],"CREATE FUNCTION [dbo].["+name+"]() RETURNS [datetime] AS BEGIN RETURN CONVERT(datetime,'"+day+"',112); END",false,0,1);
+            Assert.True(SqlServerRoutineCompiler.TryCompile(routine,order,out var body,out var reason),reason);
+            return routine with{Implementation=body};
+        }
+        RoutineCatalog Routine(string name)=>new("dbo",name,RoutineKind.StoredProcedure,null,[],[],"CREATE PROCEDURE [dbo].["+name+"] AS BEGIN SET NOCOUNT ON; PRINT '"+name+"'; END",false,0,0);
+        return new("Copy",[new("dbo",tables,[],[Routine("uspPrintError"),Routine("uspLogError"),Day("StartDay","20240101"),Day("EndDay","20241231")])],order);
+    }
+    // 書いた順に動かす。何行もまとめて書く文、0行の文、途中の行で失敗する文、値の変わらない文を入れる。
+    private static readonly string[] scenario=[
+        "INSERT INTO [dbo].[Orders]([Id]) VALUES(1),(2),(3)","INSERT INTO [dbo].[Lines]([OrderId],[No],[Quantity],[Price]) VALUES(1,1,2,1.25)","INSERT INTO [dbo].[Lines]([OrderId],[No],[Quantity],[Price]) VALUES(1,2,3,2.5),(2,3,1,9.99),(1,4,7,0.5)",
+        "UPDATE [dbo].[Lines] SET [Quantity]=[Quantity]+5 WHERE [OrderId]<3","UPDATE [dbo].[Lines] SET [Changed]=NULL","UPDATE [dbo].[Lines] SET [Price]=[Price] WHERE [No]=3","UPDATE [dbo].[Lines] SET [Price]=1 WHERE [No]=99","INSERT INTO [dbo].[Lines]([OrderId],[No],[Quantity],[Price]) VALUES(3,9,1,1),(77,9,1,1)",
+        "INSERT INTO [dbo].[Lines]([OrderId],[No],[Quantity],[Price]) VALUES(3,5,1,1),(1,1,1,1)","DELETE FROM [dbo].[Lines] WHERE [No] IN (1,3)","DELETE FROM [dbo].[Lines] WHERE [OrderId]=1",
+        "INSERT INTO [dbo].[Revised]([Id],[Name]) VALUES(1,N'a'),(2,N'b'),(3,NULL)","UPDATE [dbo].[Revised] SET [Name]=N'c'","UPDATE [dbo].[Revised] SET [Name]=N'c' WHERE [Id]=2","UPDATE [dbo].[Revised] SET [Revision]=254 WHERE [Id]=3","UPDATE [dbo].[Revised] SET [Name]=N'd'","UPDATE [dbo].[Revised] SET [Revision]=NULL WHERE [Id]=1","UPDATE [dbo].[Revised] SET [Revision]=9,[Name]=N'e' WHERE [Id]<3",
+        "INSERT INTO [dbo].[Works]([Id],[Product],[Quantity],[Note]) VALUES(1,1,2,N'old'),(2,4,6,NULL),(3,2,3,N'new')","UPDATE [dbo].[Works] SET [Note]=N'OLD ' WHERE [Id]=3","UPDATE [dbo].[Works] SET [Quantity]=[Quantity]+1","UPDATE [dbo].[Works] SET [Note]=N'x'","UPDATE [dbo].[Works] SET [Product]=2 WHERE [Id]=77","DELETE FROM [dbo].[Works] WHERE [Id]<3","DELETE FROM [dbo].[Works]",
+        "INSERT INTO [dbo].[Parts]([Id],[Stock]) VALUES(1,10),(2,20),(3,30)","INSERT INTO [dbo].[Shelves]([Id],[Stock]) VALUES(1,10),(2,20)","UPDATE [dbo].[Parts] SET [Stock]=[Stock]+1","UPDATE [dbo].[Parts] SET [Stock]=[Stock]*5","UPDATE [dbo].[Parts] SET [Stock]=[Stock] WHERE [Id]=1","UPDATE [dbo].[Shelves] SET [Moves]=0",
+        "INSERT INTO [dbo].[Sellers]([Id]) VALUES(1),(2),(3)","INSERT INTO [dbo].[Sales]([Id],[Status],[Amount],[Day],[Seller]) VALUES(1,5,10.5,'2024-01-01T00:00:00',1),(2,5,4,'2024-12-31T00:00:00',1),(3,1,7,'2024-06-01T00:00:00',2),(4,5,9,'2023-12-31T23:59:59',3),(5,5,1,'2024-02-02T00:00:00',NULL)",
+        "UPDATE [dbo].[Sales] SET [Status]=5 WHERE [Id]=3","UPDATE [dbo].[Sales] SET [Amount]=[Amount]*2","UPDATE [dbo].[Sales] SET [Amount]=0,[Status]=1 WHERE [Seller]=2","UPDATE [dbo].[Sales] SET [Amount]=1 WHERE [Id]=2",
+        "INSERT INTO [dbo].[Kinds]([Id],[Flag],[Code],[At],[Price],[Mark],[Small],[Text]) VALUES(1,1,'ab','2024-02-29T12:30:15',1.2345,'00112233-4455-6677-8899-AABBCCDDEEFF',100,N'x'),(2,0,'AB',NULL,-0.0001,NULL,0,N'x'),(3,NULL,'c',NULL,NULL,NULL,NULL,NULL),(4,0,'c','9999-12-31T23:59:59',0,NULL,1,N'X '),(5,0,NULL,NULL,1,NULL,1,N'日本 ')",
+        "INSERT INTO [dbo].[Mirror]([Id]) VALUES(1),(2),(3),(4)","INSERT INTO [dbo].[Stamped]([Order]) VALUES(1),(2),(99)","INSERT INTO [dbo].[Stamped]([Order],[N]) VALUES(3,3)","UPDATE [dbo].[Stamped] SET [N]=[N]*2","UPDATE [dbo].[Stamped] SET [N]=1,[Copy]=NULL WHERE [Id]<3",
+        "INSERT INTO [dbo].[Vendors]([Id],[Name]) VALUES(1,N'a'),(2,N'b')","DELETE FROM [dbo].[Vendors] WHERE [Id]=9","DELETE FROM [dbo].[Vendors] WHERE [Id]=1","DELETE FROM [dbo].[Vendors]","UPDATE [dbo].[Vendors] SET [Name]=N'c' WHERE [Id]=1",
+        "INSERT INTO [dbo].[Jobs]([Id],[Low],[High]) VALUES(1,10,10),(2,20,30)","INSERT INTO [dbo].[Staff]([Id],[Job],[Level]) VALUES('A1',1,10)","INSERT INTO [dbo].[Staff]([Id],[Job],[Level]) VALUES('A2',1,11)","INSERT INTO [dbo].[Staff]([Id],[Job],[Level]) VALUES('A3',2,25),('A4',2,20)","UPDATE [dbo].[Staff] SET [Level]=31 WHERE [Id]='A3'","UPDATE [dbo].[Staff] SET [Level]=30 WHERE [Job]=2","INSERT INTO [dbo].[Staff]([Id],[Job],[Level]) VALUES('A5',9,1)"];
+    // MySQL の側だけが断る文。違いとして知らせてある。
+    private static readonly string[] stopped=["UPDATE [dbo].[Lines] SET [OrderId]=2 WHERE [No]=5","UPDATE [dbo].[Works] SET [Id]=[Id]+1","UPDATE [dbo].[Sales] SET [Seller]=3 WHERE [Id]=2"];
+
+    [ExternalMySqlFact]public Task TriggersLeaveTheSameTables()=>this.Compare(true);
+    [ExternalMySqlFact]public Task TriggersLeaveTheSameTablesWithExclusiveTransactions()=>this.Compare(false);
+    private async Task Compare(bool versioned){
+        var root=Path.Combine(Environment.GetEnvironmentVariable("SEAMLESS_MANAGEMENT_TEST_ROOT")??Path.GetTempPath(),"seamless-mysql-triggers-"+Guid.NewGuid().ToString("N"));
+        var (builder,options)=ExternalPostgreSqlProcedures.Host(root,versioned);
+        await using var target=new ExternalMySql.Server();
+        using var host=await GatewayDatabaseHost.OpenAsync(Path.Combine(root,"data"),builder,options,[Catalog()]);
+        // 公開した DB は、ゲートウェイの取引でしか読めない。同じ型の空の DB から書き出す。
+        using var database=(DatabaseContainer)Activator.CreateInstance(((InProcessDatabaseAdapter)host.Databases.Resolve("Copy").Adapter).Database.GetType(),[DatabaseContainerOptions.InMemory with{RecordSerialization=DatabaseRecordSerialization.CanonicalV1}])!;
+        var exported=SeamlessCatalogReader.Read(database.GetType());
+        var request=new DatabaseExportOptions(new MySqlConnectionStringBuilder(target.Connect().ConnectionString){Database=""}.ConnectionString,target.Name){ExcludedViews=["dbo.uspPrintError","dbo.uspLogError"]};
+        var exporter=new MySqlVendor().Exporter;
+        // 書き出しの部品は、DB を受け取る製品の口。
+#pragma warning disable SDB010
+        var failures=new List<ExportFailure>();
+        var plan=exporter.Prepare(exported,request,database,failures,default);
+        Assert.True(failures.Count==0,string.Join("\n",failures.Select(static failure=>failure.Object+": "+failure.Reason)));
+        await exporter.ExportAsync(database,exported,request,null,null,default);
+#pragma warning restore SDB010
+        foreach(var difference in plan.Differences){output.WriteLine(difference.Code+" "+difference.Name+": "+difference.Difference);}
+        Assert.Equal(exported.Catalog.Schemas.SelectMany(static schema=>schema.Tables).Sum(static table=>table.Triggers.Count),plan.Differences.Count(static difference=>difference.Code=="MYSQL_TRIGGER_ROLLBACK"));
+        await using var connection=target.Connect();
+        await connection.OpenAsync();
+        await using(var command=new MySqlCommand("SELECT GROUP_CONCAT(TRIGGER_NAME,'\n',ACTION_TIMING,' ',EVENT_MANIPULATION,'\n',ACTION_STATEMENT ORDER BY TRIGGER_NAME SEPARATOR '\n') FROM information_schema.TRIGGERS WHERE TRIGGER_SCHEMA=DATABASE()",connection)){output.WriteLine((string)(await command.ExecuteScalarAsync())!);}
+        var engine=new SqlExecutionEngine(host.Databases);
+        using var session=new SessionContext(1,"Copy");
+        var different=new List<string>();
+        foreach(var sql in scenario){
+            var expected="";
+            try{
+                // 行を読み終えたときに、書き込みが確定する。
+                foreach(var result in engine.ExecuteBatch(sql,session)){
+                    _=result.Rows.Count();
+                    if(result.StatementError is{} error){expected=Failure(error);}
+                }
+            }catch(SqlQueryException error){expected=Failure(error);}
+            // C# の DB は、TRY の無いトリガーの中の桁あふれを、SQL のエラーに直さずに出す。
+            catch(OverflowException error){expected=error.Message;}
+            var actual=await Run(sql);
+            output.WriteLine(sql+" → "+expected+" | "+actual);
+            // トリガーが出す文は、同じ文がエラーに入る。ほかのエラーは、起きることだけを比べる。
+            if(expected.Length==0!=(actual.Length==0)||expected.StartsWith('=')&&actual!=expected){different.Add($"{sql}: C# {expected} MySQL {actual}");}
+            if(session.IsInTransaction){different.Add(sql+": 取引が残っています。");}
+            await Same(sql);
+            if(different.Count>8){break;}
+        }
+        Assert.True(different.Count==0,string.Join("\n",different));
+        Assert.Empty(await Run("INSERT INTO [dbo].[Works]([Id],[Product],[Quantity]) VALUES(1,1,1)")+await Run("INSERT INTO [dbo].[Lines]([OrderId],[No],[Quantity],[Price]) VALUES(3,5,1,1)"));
+        foreach(var sql in stopped){Assert.EndsWith("MySQL ではトリガーが同じ結果にならないため、できません。",await Run(sql),StringComparison.Ordinal);}
+
+        async Task<string> Run(string sql){
+            await using var command=new MySqlCommand(Named(sql),connection);
+            try{
+                await command.ExecuteNonQueryAsync();
+                return "";
+            }catch(MySqlException error){return(error.Number==50000?"=":"")+error.Message;}
+        }
+        async Task Same(string sql){
+            foreach(var table in exported.Catalog.Schemas.Single(static schema=>schema.Name=="dbo").Tables){
+                // 並べ替えの無い INSERT … SELECT で、どの行が先の番号になるかは、どの製品でも決まっていない。
+                var names=table.Columns.Where(column=>table.Name!="Trail"||column.Name!="No").Select(static column=>column.Name=="Changed"?"CASE WHEN ["+column.Name+"] IS NULL THEN 0 ELSE 1 END AS ["+column.Name+"]":"["+column.Name+"]");
+                var select="SELECT "+string.Join(",",names)+" FROM [dbo].["+table.Name+"]";
+                string[] left=[..engine.Execute(select,session).Rows.Select(static row=>string.Join("|",row.Select(Text))).Order(StringComparer.Ordinal)];
+                var right=new List<string>();
+                await using var command=new MySqlCommand(Named(select),connection);
+                await using var reader=await command.ExecuteReaderAsync();
+                while(await reader.ReadAsync()){right.Add(string.Join("|",Enumerable.Range(0,reader.FieldCount).Select(index=>Text(reader.IsDBNull(index)?null:reader.GetValue(index)))));}
+                if(!left.SequenceEqual(right.Order(StringComparer.Ordinal))){different.Add($"{sql} の後の {table.Name}: C# だけ {string.Join(" / ",left.Except(right))} MySQL だけ {string.Join(" / ",right.Except(left))}");}
+            }
+        }
+        // 固定長の文字の後ろの空白は、MySQL では読むときに落ちる。
+        static string Text(object? value)=>ExternalPostgreSqlProcedures.Text(value switch{string text=>text.TrimEnd(' '),byte[]{Length:16} mark=>new Guid(mark),_=>value});
+        static string Named(string sql)=>global::System.Text.RegularExpressions.Regex.Replace(sql,"'([0-9A-F]{8}(?:-[0-9A-F]{4}){3}-[0-9A-F]{12})'",static match=>"X'"+Convert.ToHexString(Guid.Parse(match.Groups[1].Value).ToByteArray())+"'").Replace("[dbo].","",StringComparison.Ordinal).Replace('[','`').Replace(']','`').Replace("N'","'",StringComparison.Ordinal);
+        static string Failure(SqlQueryException error)=>(error.TriggerReportedError?.Message??error.TriggerRollbackNotice?.Message) is{} text?"="+text:error.Number+" "+error.Message;
     }
 }
 internal sealed class ExternalMySqlFactAttribute:FactAttribute{
