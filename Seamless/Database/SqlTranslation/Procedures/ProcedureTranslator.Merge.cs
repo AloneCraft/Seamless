@@ -87,7 +87,8 @@ internal sealed partial class ProcedureTranslator{
             return(columns,values);
         }
         (IReadOnlyList<CatalogColumn>,IReadOnlyList<ScalarExpression>) Inserted(InsertMergeAction insert){
-            if(insert.Source is not{IsDefaultValues:false,RowValues:[var line]}){throw Unsupported(insert,"DEFAULT VALUES の INSERT は、まだ変換できません。");}
+            if(insert.Source.IsDefaultValues){return([],[]);}
+            if(insert.Source is not{RowValues:[var line]}){throw Unsupported(insert,"MERGE のこの書き込みは変換できません。");}
             CatalogColumn[] columns=[..insert.Columns.Select(column=>Column(relation,column,column))];
             if(columns.Length==0){
                 columns=Unlisted(relation);
@@ -95,7 +96,6 @@ internal sealed partial class ProcedureTranslator{
             if(line.ColumnValues.Count!=columns.Length){throw Unsupported(line,"INSERT の列と値の数が違います。");}
             // DEFAULT と書いた列は、列を書かないのと同じ。
             var kept=Enumerable.Range(0,columns.Length).Where(index=>line.ColumnValues[index] is not DefaultLiteral).ToArray();
-            if(kept.Length==0){throw Unsupported(insert,"DEFAULT VALUES の INSERT は、まだ変換できません。");}
             return([..kept.Select(index=>columns[index])],[..kept.Select(index=>line.ColumnValues[index])]);
         }
     }

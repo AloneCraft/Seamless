@@ -179,6 +179,49 @@ public sealed class CrossProductAnswers(ITestOutputHelper output){
         await this.CompareReturned(tables,[],sources);
     }
 
+    /// <summary>列を1つも書かない INSERT DEFAULT VALUES を、C# を通して T-SQL へ戻しても、入る行とエラーが同じになること。</summary>
+    /// <remarks>既定値の列を持つ表は、ほかの製品の試験も使う共通の表に無い。</remarks>
+    [SqlServerFact,Trait("Category","LiveSqlServer")]
+    public async Task DefaultRowsAreTheSameAfterReturning(){
+        CrossTable[] tables=[..CrossProductFiles.Tables(),..new[]{"Plain","Listed","Merged"}.Select(static name=>
+            new CrossTable(name,["Id"],[new("Id","int","int IDENTITY(10,5)"),new("Stock","int","int DEFAULT 7"),new("Note","string","nvarchar(5)",true)],[]))];
+        CrossSource[] sources=[
+            new("AddDefaults","","procedure","",
+                """
+                CREATE PROCEDURE dbo.AddDefaults AS
+                BEGIN
+                    SET NOCOUNT ON;
+                    DECLARE @n int,@id int;
+                    INSERT dbo.Plain DEFAULT VALUES;
+                    SELECT @n=@@ROWCOUNT,@id=SCOPE_IDENTITY();
+                    INSERT INTO dbo.Plain DEFAULT VALUES;
+                    SELECT @n AS N,@id AS First,Id,Stock,Note FROM dbo.Plain;
+                END
+                """,false,null,[[]]),
+            new("AddListedDefaults","","procedure","",
+                """
+                CREATE PROCEDURE dbo.AddListedDefaults AS
+                BEGIN
+                    SET NOCOUNT ON;
+                    INSERT dbo.Listed(Note,Stock) VALUES(DEFAULT,DEFAULT);
+                    SELECT Id,Stock,Note FROM dbo.Listed;
+                END
+                """,false,null,[[]]),
+            new("MergeDefaults","","procedure","",
+                """
+                CREATE PROCEDURE dbo.MergeDefaults AS
+                BEGIN
+                    SET NOCOUNT ON;
+                    MERGE dbo.Merged AS m USING dbo.Customers AS c ON m.Id=c.Id
+                    WHEN NOT MATCHED AND c.Id<3 THEN INSERT DEFAULT VALUES;
+                    SELECT @@ROWCOUNT AS N;
+                    SELECT Id,Stock,Note FROM dbo.Merged;
+                END
+                """,false,null,[[]]),
+            new("MissDefaults","","procedure","","CREATE PROCEDURE dbo.MissDefaults AS BEGIN SET NOCOUNT ON; INSERT dbo.Work DEFAULT VALUES; END",false,null,[[]])];
+        await this.CompareReturned(tables,[],sources);
+    }
+
     /// <summary>順序から番号を出す NEXT VALUE FOR を、C# を通して T-SQL へ戻しても、番号とエラーが同じになること。</summary>
     [SqlServerFact,Trait("Category","LiveSqlServer")]
     public async Task SequencesAreTheSameAfterReturning(){

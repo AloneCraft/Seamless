@@ -73,6 +73,7 @@ SQL Server を使う試験は、使った版と本体の照合順序を結果に
 | `SequencesAreTheSameAfterReturning` | 要る | `NEXT VALUE FOR` が、T-SQL へ戻しても同じ番号とエラーになる。変換しない形は、理由を出して断る |
 | `UnlistedColumnsAreTheSameAfterReturning` | 要る | 番号と計算列のある表へ、列を書かずに入れる `INSERT` と `MERGE` が、T-SQL へ戻しても同じ列へ入る |
 | `TemporaryTextIsTheSameAfterReturning` | 要る | 照合順序を書いていない一時表の文字が、データベースではなくサーバーの照合順序で比べられる |
+| `DefaultRowsAreTheSameAfterReturning` | 要る | 本物の表への `INSERT DEFAULT VALUES`（`MERGE` の中も）が、T-SQL へ戻しても同じ行とエラーになる |
 | `TableTypesAreTheSameAfterReturning` | 要る | 照合順序、番号、既定値、索引のある表の型を使う手続きと、受け取った表を別の手続きへ渡す手続きが、T-SQL へ戻しても同じ結果になる |
 | `TableTypesThatDifferAreRefused` | 要る | 検査制約の付いた型、別のスキーマの型、どれか決まらない型の名前を、理由を出して断る |
 | `UpdateWithTwoValuesStops` | 要る | 入れる値が2つに食い違う `UPDATE … FROM` が、戻した T-SQL ではエラーで止まる |

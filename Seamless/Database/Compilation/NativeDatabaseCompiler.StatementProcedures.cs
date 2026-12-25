@@ -582,7 +582,12 @@ public sealed partial class NativeDatabaseCompiler{
         }
         private NativeProcedureInsertRows Insert(NativeTable table,ArgumentSyntax names,ExpressionSyntax source){
             var columns=Elements(names.Expression).Select(this.TextOf).ToImmutableArray();
-            if(columns.IsEmpty||columns.Any(column=>!table.Columns.Any(item=>item.Name==column))){throw Unexpected(names);}
+            if(columns.IsEmpty){
+                // 列を1つも書かない行。SQL では DEFAULT VALUES になり、1行だけを入れる。
+                return source is CollectionExpressionSyntax&&Elements(source).ToArray() is [DefaultExpressionSyntax row]&&this.Model(row).GetTypeInfo(row,cancellationToken).Type?.ToDisplayString()=="System.ValueTuple"
+                    ?new(table.Schema,table.Name,[],[new([])],null):throw Unexpected(source);
+            }
+            if(columns.Any(column=>!table.Columns.Any(item=>item.Name==column))){throw Unexpected(names);}
             // 並べ替えや件数の指定がある行は、結果の列の形で書かれている。
             if(source is MemberAccessExpressionSyntax{Name.Identifier.ValueText:"Rows",Expression:{} described}&&this.IsResultSet(described)){
                 var (sorted,shown)=this.ResultRows(described);

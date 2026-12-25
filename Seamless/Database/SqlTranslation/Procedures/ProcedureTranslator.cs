@@ -862,13 +862,16 @@ internal sealed partial class ProcedureTranslator{
         string rows;
         switch(insert.InsertSource){
             case ValuesInsertSource{IsDefaultValues:true}:
-                throw Unsupported(insert,"DEFAULT VALUES の INSERT は、まだ変換できません。");
+                rows=$"[{CSharpEmitter.RowValue([])}]";
+                break;
             case ValuesInsertSource values:{
                 this.CheckRecursion(values);
                 Unnamed(values.RowValues[0].ColumnValues.Count);
                 // DEFAULT と書いた列は、列を書かないのと同じ。
                 var omitted=Enumerable.Range(0,columns.Length).Where(index=>values.RowValues.All(row=>row.ColumnValues[index] is DefaultLiteral)).ToHashSet();
                 var kept=Enumerable.Range(0,columns.Length).Where(index=>!omitted.Contains(index)).ToArray();
+                // 列を1つも書かない INSERT は、T-SQL では1行ずつしか書けない。
+                if(kept.Length==0&&values.RowValues.Count>1){throw Unsupported(values,"全部の列が DEFAULT の行を、1つの INSERT で2行以上入れる形は変換できません。");}
                 var bound=values.RowValues.Select(row=>{
                     if(row.ColumnValues.Count!=columns.Length){throw Unsupported(row,"INSERT の列と値の数が違います。");}
                     return kept.Select(index=>row.ColumnValues[index] is DefaultLiteral literal?throw Unsupported(literal,"一部の行だけの DEFAULT は変換できません。")

@@ -198,6 +198,7 @@ internal sealed partial class SqlServerWriter{
                     if(rule.Test is{} test){text.Append(" AND "+this.Expression(test,"q"));}
                     text.Append(rule.Action switch{
                         "Update"=>" THEN UPDATE SET "+string.Join(",",rule.Columns.Select((column,index)=>this.Quote(column)+"="+values[index])),
+                        "Insert" when rule.Columns.IsEmpty=>" THEN INSERT DEFAULT VALUES",
                         "Insert"=>$" THEN INSERT ({this.ColumnList(rule.Columns)}) VALUES ({string.Join(",",values)})",
                         _=>" THEN DELETE"
                     });

@@ -10985,8 +10985,7 @@
             }
           }
         }
-      ],
-      "refused": "ROUTINE_SQL_SERVER_RESTORE C# に変換できない処理があるため、取り込みません。理由: 4 行目: DEFAULT VALUES の INSERT は、まだ変換できません。 含まれる処理: 行の変更。"
+      ]
     },
     {
       "name": "InsertSetsHere",

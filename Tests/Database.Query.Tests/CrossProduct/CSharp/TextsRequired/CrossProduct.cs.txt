@@ -526,6 +526,12 @@ namespace CrossProduct{
                 sql.Insert("dbo","Work",["Id","Code","Stock"],global::System.Linq.Enumerable.Select(global::Seamless.Linq.Set.Of(0).Select(x1=>((decimal?,string?,int?))((decimal?)10.2m,"a",(int?)0)).Union(global::Seamless.Linq.Set.Of(0).Select(x2=>((decimal?,string?,int?))((decimal?)10.4m,"b",(int?)0))), row3=>((int?)row3.Item1,row3.Item2,(int?)(row3.Item3))));
                 return sql.ReturnStatus;
             }
+            [global::Seamless.Database.Procedure]
+            public static int InsertDefaultRow(this global::CrossProduct.dbo.IReader q,global::Seamless.Database.IProcedureExecution sql){
+                sql.SuppressRowCountNotification();
+                sql.Insert("dbo","Work",[],[default(global::System.ValueTuple)]);
+                return sql.ReturnStatus;
+            }
             public readonly record struct InsertDefaultsTRow(int? No,string? City,int? Stock);
             [global::Seamless.Database.Procedure]
             public static int InsertDefaults(this global::CrossProduct.dbo.IReader q,global::Seamless.Database.IProcedureExecution sql){
