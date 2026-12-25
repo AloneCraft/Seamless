@@ -9234,8 +9234,7 @@
             }
           }
         }
-      ],
-      "refused": "ROUTINE_SQL_SERVER_RESTORE C# に変換できない処理があるため、取り込みません。理由: 5 行目: 一時表 #t は変換できません。手続きの中に取引の文があるためです。取引を取り消すと一時表の行も戻る動きを、まだ表せません。 含まれる処理: 行の変更、取引の開始と確定。"
+      ]
     },
     {
       "name": "TempRules",
@@ -9684,8 +9683,7 @@
             }
           }
         }
-      ],
-      "refused": "ROUTINE_SQL_SERVER_RESTORE C# に変換できない処理があるため、取り込みません。理由: 5 行目: 一時表 #t は変換できません。手続きの中に取引の文があるためです。取引を取り消すと一時表の行も戻る動きを、まだ表せません。 含まれる処理: 行の変更、取引の開始と確定。"
+      ]
     },
     {
       "name": "TempInto",
@@ -10808,8 +10806,7 @@
             }
           }
         }
-      ],
-      "refused": "ROUTINE_SQL_SERVER_RESTORE C# に変換できない処理があるため、取り込みません。理由: 4 行目: 番号を自動で付ける列 @t.No は、まだ変換できません。付けた番号が @@IDENTITY に出る動きを、窓口がまだ表せません。 含まれる処理: 行の変更。"
+      ]
     },
     {
       "name": "InsertSets",
@@ -10941,8 +10938,7 @@
             }
           }
         }
-      ],
-      "refused": "ROUTINE_SQL_SERVER_RESTORE C# に変換できない処理があるため、取り込みません。理由: 4 行目: 番号を自動で付ける列 @t.No は、まだ変換できません。付けた番号が @@IDENTITY に出る動きを、窓口がまだ表せません。 含まれる処理: 行の変更。"
+      ]
     },
     {
       "name": "InsertDefaultRow",
@@ -11949,8 +11945,7 @@
             }
           }
         }
-      ],
-      "refused": "ROUTINE_SQL_SERVER_RESTORE C# に変換できない処理があるため、取り込みません。理由: 6 行目: MERGE は、まだ変換できません。 含まれる処理: 行の変更。"
+      ]
     },
     {
       "name": "MergeTwice",
@@ -12015,8 +12010,7 @@
             }
           }
         }
-      ],
-      "refused": "ROUTINE_SQL_SERVER_RESTORE C# に変換できない処理があるため、取り込みません。理由: 5 行目: MERGE は、まだ変換できません。 含まれる処理: 行の変更。"
+      ]
     },
     {
       "name": "MergeSwap",
@@ -12041,8 +12035,7 @@
             }
           }
         }
-      ],
-      "refused": "ROUTINE_SQL_SERVER_RESTORE C# に変換できない処理があるため、取り込みません。理由: 4 行目: MERGE は、まだ変換できません。 含まれる処理: 行の変更。"
+      ]
     },
     {
       "name": "MergeNarrowed",
@@ -12082,8 +12075,7 @@
             }
           }
         }
-      ],
-      "refused": "ROUTINE_SQL_SERVER_RESTORE C# に変換できない処理があるため、取り込みません。理由: 5 行目: MERGE は、まだ変換できません。 含まれる処理: 行の変更。"
+      ]
     },
     {
       "name": "MergeMovesKeys",
@@ -12123,8 +12115,7 @@
             }
           }
         }
-      ],
-      "refused": "ROUTINE_SQL_SERVER_RESTORE C# に変換できない処理があるため、取り込みません。理由: 5 行目: MERGE は、まだ変換できません。 含まれる処理: 行の変更。"
+      ]
     },
     {
       "name": "MergeBreaks",
@@ -12360,8 +12351,7 @@
             }
           }
         }
-      ],
-      "refused": "ROUTINE_SQL_SERVER_RESTORE C# に変換できない処理があるため、取り込みません。理由: 5 行目: MERGE は、まだ変換できません。 含まれる処理: 行の変更。"
+      ]
     },
     {
       "name": "MergeNulls",
@@ -12402,8 +12392,7 @@
             }
           }
         }
-      ],
-      "refused": "ROUTINE_SQL_SERVER_RESTORE C# に変換できない処理があるため、取り込みません。理由: 5 行目: MERGE は、まだ変換できません。 含まれる処理: 行の変更。"
+      ]
     },
     {
       "name": "MergeGrouped",
@@ -12444,8 +12433,7 @@
             }
           }
         }
-      ],
-      "refused": "ROUTINE_SQL_SERVER_RESTORE C# に変換できない処理があるため、取り込みません。理由: 5 行目: MERGE は、まだ変換できません。 含まれる処理: 行の変更。"
+      ]
     },
     {
       "name": "MergeSameTable",
@@ -12486,8 +12474,7 @@
             }
           }
         }
-      ],
-      "refused": "ROUTINE_SQL_SERVER_RESTORE C# に変換できない処理があるため、取り込みません。理由: 5 行目: MERGE は、まだ変換できません。 含まれる処理: 行の変更。"
+      ]
     },
     {
       "name": "MergeLeftOver",
@@ -12600,8 +12587,7 @@
             }
           }
         }
-      ],
-      "refused": "ROUTINE_SQL_SERVER_RESTORE C# に変換できない処理があるため、取り込みません。理由: 5 行目: MERGE は、まだ変換できません。 含まれる処理: 行の変更。"
+      ]
     },
     {
       "name": "MergeNothing",
@@ -12641,8 +12627,174 @@
             }
           }
         }
+      ]
+    },
+    {
+      "name": "MergeTable",
+      "group": "照合して書く",
+      "kind": "procedure",
+      "note": "表をそのまま相手にする。条件と値の中の副問い合わせが、両方の行を見る。",
+      "calls": [
+        {
+          "arguments": {
+            "city": "大阪"
+          },
+          "answer": {
+            "results": [
+              {
+                "columns": [
+                  {
+                    "name": "Changed",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": true
+                  }
+                ],
+                "ordered": false,
+                "rows": [
+                  ["5"]
+                ]
+              }
+            ],
+            "returned": "0",
+            "openTransactions": "0",
+            "tables": {
+              "Work": [
+                ["1","東京","110.5","5"],
+                ["3","least","0.01","0"],
+                ["103","大阪3",null,"2"],
+                ["106","大阪6",null,"2"]
+              ],
+              "Journal": [
+                ["1","1","first"]
+              ]
+            }
+          }
+        },
+        {
+          "arguments": {
+            "city": null
+          },
+          "answer": {
+            "results": [
+              {
+                "columns": [
+                  {
+                    "name": "Changed",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": true
+                  }
+                ],
+                "ordered": false,
+                "rows": [
+                  ["2"]
+                ]
+              }
+            ],
+            "returned": "0",
+            "openTransactions": "0",
+            "tables": {
+              "Work": [
+                ["1","東京","110.5","5"],
+                ["2","two",null,"3"],
+                ["3","least","0.01","0"]
+              ],
+              "Journal": [
+                ["1","1","first"]
+              ]
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "MergeTemp",
+      "group": "照合して書く",
+      "kind": "procedure",
+      "note": "WITH の名前と一時表を結んだ行を相手にする。",
+      "calls": [
+        {
+          "answer": {
+            "results": [
+              {
+                "columns": [
+                  {
+                    "name": "Changed",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": true
+                  }
+                ],
+                "ordered": false,
+                "rows": [
+                  ["3"]
+                ]
+              }
+            ],
+            "returned": "0",
+            "openTransactions": "0",
+            "tables": {
+              "Work": [
+                ["1","one","10.5","17"],
+                ["2","two",null,"25"],
+                ["3","three","0.01","0"],
+                ["9","new",null,"91"]
+              ],
+              "Journal": [
+                ["1","1","first"]
+              ]
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "MergeOutput",
+      "group": "照合して書く",
+      "kind": "procedure",
+      "note": "書いた行を返す形は断る。",
+      "calls": [
+        {
+          "answer": {
+            "results": [
+              {
+                "columns": [
+                  {
+                    "name": "Done",
+                    "type": "string",
+                    "sqlServer": "nvarchar(10)",
+                    "nullable": false
+                  },
+                  {
+                    "name": "Id",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": false
+                  }
+                ],
+                "ordered": false,
+                "rows": [
+                  ["UPDATE","1"]
+                ]
+              }
+            ],
+            "returned": "0",
+            "openTransactions": "0",
+            "tables": {
+              "Work": [
+                ["1","one","10.5","50"],
+                ["2","two",null,"3"],
+                ["3","three","0.01","0"]
+              ],
+              "Journal": [
+                ["1","1","first"]
+              ]
+            }
+          }
+        }
       ],
-      "refused": "ROUTINE_SQL_SERVER_RESTORE C# に変換できない処理があるため、取り込みません。理由: 5 行目: MERGE は、まだ変換できません。 含まれる処理: 行の変更。"
+      "refused": "ROUTINE_SQL_SERVER_RESTORE C# に変換できない処理があるため、取り込みません。理由: 6 行目: OUTPUT の付いた書き込みは、まだ変換できません。 含まれる処理: 行の変更。"
     },
     {
       "name": "CursorWritesOther",
@@ -13983,8 +14135,531 @@
             }
           }
         }
+      ]
+    },
+    {
+      "name": "NumberOrder",
+      "group": "採番",
+      "kind": "procedure",
+      "note": "番号を自分で書く。いちばん先の番号より前なら続きは変わらず、間の番号ならその次からになる。減っていく番号も同じ。",
+      "calls": [
+        {
+          "answer": {
+            "results": [
+              {
+                "columns": [
+                  {
+                    "name": "Way",
+                    "type": "string",
+                    "sqlServer": "varchar(4)",
+                    "nullable": false
+                  },
+                  {
+                    "name": "No",
+                    "type": "decimal",
+                    "sqlServer": "decimal(9,0)",
+                    "nullable": true
+                  },
+                  {
+                    "name": "V",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": false
+                  }
+                ],
+                "ordered": false,
+                "rows": [
+                  ["down","-1","1"],
+                  ["down","-4","2"],
+                  ["up","10","2"],
+                  ["up","12","3"],
+                  ["up","17","5"],
+                  ["up","22","6"],
+                  ["up","3","1"],
+                  ["up","7","4"]
+                ]
+              }
+            ],
+            "returned": "0",
+            "openTransactions": "0",
+            "tables": {
+              "Work": [
+                ["1","one","10.5","5"],
+                ["2","two",null,"3"],
+                ["3","three","0.01","0"]
+              ],
+              "Journal": [
+                ["1","1","first"]
+              ]
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "NumberLost",
+      "group": "採番",
+      "kind": "procedure",
+      "note": "番号の列が無い表へ入れると、0行でも、最後に採番した値は NULL に戻る。変更と削除では戻らない。",
+      "calls": [
+        {
+          "answer": {
+            "results": [
+              {
+                "columns": [
+                  {
+                    "name": "A",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": true
+                  },
+                  {
+                    "name": "B",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": true
+                  },
+                  {
+                    "name": "C",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": true
+                  },
+                  {
+                    "name": "D",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": true
+                  },
+                  {
+                    "name": "E",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": true
+                  }
+                ],
+                "ordered": false,
+                "rows": [
+                  ["2","2",null,"3",null]
+                ]
+              }
+            ],
+            "returned": "0",
+            "openTransactions": "0",
+            "tables": {
+              "Work": [
+                ["1","one","10.5","5"],
+                ["2","two",null,"3"],
+                ["3","three","0.01","0"]
+              ],
+              "Journal": [
+                ["1","1","first"],
+                ["90","1","x"]
+              ]
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "NumberWrong",
+      "group": "採番",
+      "kind": "procedure",
+      "note": "番号を書けないときに書くとエラー 544、書くときに書かないとエラー 545、型に入らないとエラー 8115。",
+      "calls": [
+        {
+          "arguments": {
+            "kind": "1"
+          },
+          "answer": {
+            "results": [
+              {
+                "columns": [
+                  {
+                    "name": "No",
+                    "type": "byte",
+                    "sqlServer": "tinyint",
+                    "nullable": false
+                  },
+                  {
+                    "name": "V",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": false
+                  }
+                ],
+                "ordered": false,
+                "rows": []
+              }
+            ],
+            "returned": "-6",
+            "error": {
+              "kind": "numberGiven",
+              "number": 544
+            },
+            "openTransactions": "0",
+            "tables": {
+              "Work": [
+                ["1","one","10.5","5"],
+                ["2","two",null,"3"],
+                ["3","three","0.01","0"]
+              ],
+              "Journal": [
+                ["1","1","first"]
+              ]
+            }
+          },
+          "stopped": {
+            "results": [],
+            "error": {
+              "kind": "numberGiven",
+              "number": 544
+            },
+            "openTransactions": "0",
+            "tables": {
+              "Work": [
+                ["1","one","10.5","5"],
+                ["2","two",null,"3"],
+                ["3","three","0.01","0"]
+              ],
+              "Journal": [
+                ["1","1","first"]
+              ]
+            }
+          }
+        },
+        {
+          "arguments": {
+            "kind": "2"
+          },
+          "answer": {
+            "results": [
+              {
+                "columns": [
+                  {
+                    "name": "No",
+                    "type": "byte",
+                    "sqlServer": "tinyint",
+                    "nullable": false
+                  },
+                  {
+                    "name": "V",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": false
+                  }
+                ],
+                "ordered": false,
+                "rows": []
+              }
+            ],
+            "returned": "-6",
+            "error": {
+              "kind": "numberMissing",
+              "number": 545
+            },
+            "openTransactions": "0",
+            "tables": {
+              "Work": [
+                ["1","one","10.5","5"],
+                ["2","two",null,"3"],
+                ["3","three","0.01","0"]
+              ],
+              "Journal": [
+                ["1","1","first"]
+              ]
+            }
+          },
+          "stopped": {
+            "results": [],
+            "error": {
+              "kind": "numberMissing",
+              "number": 545
+            },
+            "openTransactions": "0",
+            "tables": {
+              "Work": [
+                ["1","one","10.5","5"],
+                ["2","two",null,"3"],
+                ["3","three","0.01","0"]
+              ],
+              "Journal": [
+                ["1","1","first"]
+              ]
+            }
+          }
+        },
+        {
+          "arguments": {
+            "kind": "3"
+          },
+          "answer": {
+            "results": [],
+            "error": {
+              "kind": "overflow",
+              "number": 8115
+            },
+            "openTransactions": "0",
+            "tables": {
+              "Work": [
+                ["1","one","10.5","5"],
+                ["2","two",null,"3"],
+                ["3","three","0.01","0"]
+              ],
+              "Journal": [
+                ["1","1","first"]
+              ]
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "NumberAfterFailure",
+      "group": "採番",
+      "kind": "procedure",
+      "note": "失敗した追加も番号を使う。いくつ使うかを表せないので断る。",
+      "calls": [
+        {
+          "answer": {
+            "results": [
+              {
+                "columns": [
+                  {
+                    "name": "No",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": false
+                  },
+                  {
+                    "name": "V",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": false
+                  }
+                ],
+                "ordered": false,
+                "rows": [
+                  ["1","1"],
+                  ["4","8134"]
+                ]
+              }
+            ],
+            "returned": "-6",
+            "openTransactions": "0",
+            "tables": {
+              "Work": [
+                ["1","one","10.5","5"],
+                ["2","two",null,"3"],
+                ["3","three","0.01","0"]
+              ],
+              "Journal": [
+                ["1","1","first"]
+              ]
+            }
+          }
+        }
       ],
-      "refused": "ROUTINE_SQL_SERVER_RESTORE C# に変換できない処理があるため、取り込みません。理由: 5 行目: 番号を自動で付ける列 #t.No は、まだ変換できません。付けた番号が @@IDENTITY に出る動きを、窓口がまだ表せません。 含まれる処理: 行の変更。"
+      "refused": "ROUTINE_SQL_SERVER_RESTORE C# に変換できない処理があるため、取り込みません。理由: 7 行目: TRY の中で、番号を自動で付ける列のある @t へ入れ、失敗した後でまた入れることのある形は変換できません。失敗したときに使った番号の数を表せないためです。 含まれる処理: 行の変更、失敗したときの処理 (TRY…CATCH)。"
+    },
+    {
+      "name": "NumberTwoTables",
+      "group": "採番",
+      "kind": "procedure",
+      "note": "番号を書ける表は1つだけ。2つ目を ON にするとエラー 8107。断る。",
+      "calls": [
+        {
+          "answer": {
+            "results": [],
+            "error": {
+              "kind": "numberTwoTables",
+              "number": 8107
+            },
+            "openTransactions": "0",
+            "tables": {
+              "Work": [
+                ["1","one","10.5","5"],
+                ["2","two",null,"3"],
+                ["3","three","0.01","0"]
+              ],
+              "Journal": [
+                ["1","1","first"]
+              ]
+            }
+          }
+        }
+      ],
+      "refused": "ROUTINE_SQL_SERVER_RESTORE C# に変換できない処理があるため、取り込みません。理由: 6 行目: 一時表 #a のほかの表にも SET IDENTITY_INSERT を使う手続きと、そのような手続きを呼ぶ形は変換できません。 含まれる処理: 行の変更。"
+    },
+    {
+      "name": "TempUndoneParts",
+      "group": "一時表",
+      "kind": "procedure",
+      "note": "途中の場所と全体の取り消しで、変更と削除も元へ戻る。表変数は戻らない。",
+      "calls": [
+        {
+          "answer": {
+            "results": [
+              {
+                "columns": [
+                  {
+                    "name": "Step",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": false
+                  },
+                  {
+                    "name": "Total",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": true
+                  }
+                ],
+                "ordered": false,
+                "rows": [
+                  ["1","21"],
+                  ["2","32"],
+                  ["3","30"],
+                  ["4","10"]
+                ]
+              }
+            ],
+            "returned": "0",
+            "openTransactions": "0",
+            "tables": {
+              "Work": [
+                ["1","one","10.5","5"],
+                ["2","two",null,"3"],
+                ["3","three","0.01","0"]
+              ],
+              "Journal": [
+                ["1","1","first"]
+              ]
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "TempUndoneByError",
+      "group": "一時表",
+      "kind": "procedure",
+      "note": "エラーで取引が取り消されるときも、一時表の行は元へ戻る。",
+      "calls": [
+        {
+          "answer": {
+            "results": [
+              {
+                "columns": [
+                  {
+                    "name": "State",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": true
+                  },
+                  {
+                    "name": "Kept",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": true
+                  },
+                  {
+                    "name": "Outside",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": true
+                  }
+                ],
+                "ordered": false,
+                "rows": [
+                  ["-1","2","1"]
+                ]
+              }
+            ],
+            "returned": "-4",
+            "openTransactions": "0",
+            "tables": {
+              "Work": [
+                ["1","one","10.5","5"],
+                ["2","two",null,"3"],
+                ["3","three","0.01","0"]
+              ],
+              "Journal": [
+                ["1","1","first"]
+              ]
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "TempInTransaction",
+      "group": "一時表",
+      "kind": "procedure",
+      "note": "取引の中で作った一時表は、取り消すと表ごと無くなる。断る。",
+      "calls": [
+        {
+          "answer": {
+            "results": [],
+            "error": {
+              "kind": "missingTable",
+              "number": 208
+            },
+            "openTransactions": "0",
+            "tables": {
+              "Work": [
+                ["1","one","10.5","5"],
+                ["2","two",null,"3"],
+                ["3","three","0.01","0"]
+              ],
+              "Journal": [
+                ["1","1","first"]
+              ]
+            }
+          }
+        }
+      ],
+      "refused": "ROUTINE_SQL_SERVER_RESTORE C# に変換できない処理があるため、取り込みません。理由: 5 行目: 取引の文の後で一時表 #t を作る形は変換できません。取り消すと表ごと無くなることがあります。取引の前で作ってください。 含まれる処理: 取引の開始と確定、行の変更。"
+    },
+    {
+      "name": "TempCounted",
+      "group": "一時表",
+      "kind": "procedure",
+      "note": "行数の知らせを止めていない手続き。",
+      "calls": [
+        {
+          "answer": {
+            "results": [
+              {
+                "columns": [
+                  {
+                    "name": "N",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": true
+                  }
+                ],
+                "ordered": false,
+                "rows": [
+                  ["3212"]
+                ]
+              }
+            ],
+            "returned": "0",
+            "openTransactions": "0",
+            "tables": {
+              "Work": [
+                ["1","one","10.5","5"],
+                ["2","two",null,"3"],
+                ["3","three","0.01","0"]
+              ],
+              "Journal": [
+                ["1","1","first"]
+              ]
+            }
+          }
+        }
+      ]
     },
     {
       "name": "ItemTotal",
