@@ -37,7 +37,7 @@ public sealed class SqlCollation{
         this.Name=name;
         this.Comparer=new CollatedComparer(this);
         if(name.Equals("Ordinal",StringComparison.OrdinalIgnoreCase)){
-            (this.Name,this.culture,this.CodePage,this.IsBinary)=("Ordinal",CultureInfo.InvariantCulture,65001,true);
+            (this.Name,this.culture,this.CodePage,this.IsBinary,this.KeepsSurrogatePairs)=("Ordinal",CultureInfo.InvariantCulture,65001,true,true);
             this.compareInfo=this.culture.CompareInfo;
             return;
         }
@@ -59,6 +59,7 @@ public sealed class SqlCollation{
         this.culture=CultureInfo.GetCultureInfo(cultureName);
         this.compareInfo=this.culture.CompareInfo;
         this.IsBinary=upper.Contains("_BIN",StringComparison.Ordinal);
+        this.KeepsSurrogatePairs=keepsTrailingSpaces||upper.Contains("_SC",StringComparison.Ordinal)||upper.Contains("_140_",StringComparison.Ordinal);
         var options=CompareOptions.None;
         if(upper.Contains("_CI",StringComparison.Ordinal)){
             options|=CompareOptions.IgnoreCase;
@@ -85,6 +86,8 @@ public sealed class SqlCollation{
     public int CodePage{get;}
     /// <summary>_BIN・_BIN2 のとき true。比較は UTF-16 の符号単位の順になる。</summary>
     public bool IsBinary{get;}
+    /// <summary>LIKE で、絵文字など符号の単位を2つ使う文字を1文字と数えるか。</summary>
+    internal bool KeepsSurrogatePairs{get;}
     /// <summary>等しいか、どちらが大きいかを決めるときに、後ろの空白の違いを無視するか。SQL Server の照合順序はすべて無視する。</summary>
     public bool IgnoresTrailingSpaces{get;}
     /// <summary>文字の比較の仕方。<see cref="IsBinary"/> のときは使わない。</summary>

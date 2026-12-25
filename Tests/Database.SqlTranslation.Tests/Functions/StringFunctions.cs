@@ -114,6 +114,16 @@ public sealed class StringFunctions{
             ("FORMAT(12,'D5')",()=>F.Format(Session,12,"D5"))
         );
     }
+    [SqlServerFact,Trait("Category","SqlServer")]public void LikeCountsEmojiAsSqlServerDoes(){
+        // 番号の付かない版では、絵文字が無い文字と同じになる。その違いは分かっているので、ここでは比べない。
+        string[] collations=["Latin1_General_BIN2","Latin1_General_100_BIN2_UTF8","Latin1_General_100_CI_AS","Latin1_General_100_CI_AS_SC","Latin1_General_100_CI_AS_SC_UTF8","Japanese_XJIS_140_CI_AS"];
+        string[] values=["😀","a😀b","😀😀","𠮷","か\u3099","e\u0301","\r\n","é"];
+        string[] patterns=["_","__","___","_%","a_b","a__b","a%b","😀","😀%","%😀","😁","[😀]","[😀-😁]","[^a]","[^a]%","𠮷","か\u3099","が","e_","é"];
+        Check([..from name in collations let collation=SqlCollation.Get(name) from value in values from pattern in patterns
+            select ((string,Func<object?>))($"(SELECT CASE WHEN N'{value}' COLLATE {name} LIKE N'{pattern}' THEN 1 ELSE 0 END)",()=>SqlLike.IsUnicodeMatch(value,pattern,collation)==true?1:0),
+            ..from name in (string[])["Latin1_General_BIN2","Latin1_General_100_CI_AS"] let collation=SqlCollation.Get(name) from pattern in (string[])["%b%","%😀%","%_b%"]
+            select ((string,Func<object?>))($"PATINDEX(N'{pattern}',N'a😀b' COLLATE {name})",()=>F.PatIndex(pattern,"a😀b",collation))]);
+    }
     [SqlServerFact,Trait("Category","SqlServer")]public void LikeTreatsTrailingSpacesAsSqlServerDoes(){
         var collation=SqlCollation.Get("SQL_Latin1_General_CP1_CI_AS");
         string[] values=["","abc","ABC ","abc  ","ab "," "];
