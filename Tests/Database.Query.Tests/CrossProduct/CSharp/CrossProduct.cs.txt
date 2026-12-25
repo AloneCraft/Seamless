@@ -40,7 +40,6 @@ namespace CrossProduct{
             public partial global::Seamless.Database.Table<global::CrossProduct.Keys.dbo.Signs,global::CrossProduct.Tables.dbo.Signs> Signs{get;}
             public partial global::Seamless.Database.Table<global::CrossProduct.Keys.dbo.Texts,global::CrossProduct.Tables.dbo.Texts> Texts{get;}
             public partial global::Seamless.Database.Table<global::CrossProduct.Keys.dbo.Work,global::CrossProduct.Tables.dbo.Work> Work{get;}
-            public global::Seamless.Database.StoredProcedure<object?> ItemTotal(object? items)=>this.StoredProcedure<object?>(()=>throw new global::System.NotSupportedException("Imported SQL Server stored procedure 'dbo.ItemTotal' requires relational-algebra execution."));
         }
     }
     namespace Extensions{
