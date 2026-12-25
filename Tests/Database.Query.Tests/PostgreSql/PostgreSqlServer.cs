@@ -74,10 +74,12 @@ internal sealed partial class PostgreSqlServer:IAsyncDisposable{
     private static string FillSql(CrossTable table)=>table.Rows.Length==0?"":"INSERT INTO dbo."+Quote(table.Name)+"("+List(table.Columns.Select(static column=>column.Name))+") VALUES "
         +string.Join(",",table.Rows.Select(row=>"("+string.Join(",",row.Select((value,index)=>Value(value,table.Columns[index].Type)))+")"))+";";
     // 型の無い定数は、PostgreSQL が入れる先の型として読む。
-    private static string Value(string? value,string type)=>value is null?"NULL":"'"+type switch{
+    private static string Value(string? value,string type)=>value is null?"NULL":(value.Contains('\r')?"E'":"'")+type switch{
         "bytes"=>"\\x"+value,
         // PostgreSQL の日時は6桁まで。7桁目を丸めると 9999 年を超えるので、切り捨てて入れる。
         "datetime"=>SixDigits(value),
+        // Windows の psql は、標準入力の CR LF を LF に変える。変わらない書き方で渡す。
+        _ when value.Contains('\r')=>value.Replace("\\","\\\\",StringComparison.Ordinal).Replace("'","''",StringComparison.Ordinal).Replace("\r","\\r",StringComparison.Ordinal),
         _=>value.Replace("'","''",StringComparison.Ordinal)
     }+"'";
     /// <summary>日時の7桁目を落とす。</summary>

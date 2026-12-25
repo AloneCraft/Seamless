@@ -308,90 +308,88 @@ public sealed class ExternalPostgreSqlProcedures{
         await origin.Run(tables+string.Concat(procedures.Select(static procedure=>"DO $do$ BEGIN EXECUTE $create$"+procedure+"$create$; END $do$;\n")));
         var catalog=ExternalTransferService.GatewayCatalog(await PostgreSqlCatalogReader.ReadAsync(async (sql,_)=>(await origin.Read(sql))!),"Copy");
         Assert.DoesNotContain(catalog.ImportIssues!,static issue=>issue.Kind==CompatibilityObjectKind.StoredProcedure);
-        var root=Directory.CreateTempSubdirectory("seamless-pg-procedures-").FullName;
+        var root=Path.Combine(Environment.GetEnvironmentVariable("SEAMLESS_MANAGEMENT_TEST_ROOT")??Path.GetTempPath(),"seamless-pg-procedures-"+Guid.NewGuid().ToString("N"));
         var (builder,options)=Host(root,versioned);
         var references=GeneratedAssemblyBuilder.RuntimeReferences();
-        try{
-            // 手続きを断った形で、DB の全体が公開できることも、ここで確かめている。
-            using var host=await GatewayDatabaseHost.OpenAsync(Path.Combine(root,"data"),builder,options,[catalog],
-                initialDataSource:(_,tables)=>new PostgreSqlImportSource(origin.Connect(),tables.Tables,false,default));
-            var registration=host.Databases.Resolve("Copy");
-            // 公開した DB の名前空間には、名前から作った印が付く。同じ名前で訳す。
-            var published=((InProcessDatabaseAdapter)registration.Adapter).Database.GetType();
-            var generated=CSharpDatabaseGenerator.GenerateManagedImport(catalog with{Name=published.Namespace!},new ViewImportOptions(new PostgreSqlViewTranslator{TranslatesProcedures=true}));
-            AssertNone(string.Join("\n",generated.Routines.Where(static routine=>routine.IsStub).Select(static routine=>routine.SourceName+": "+routine.CompilationDiagnostic)));
-            AssertNone(string.Join("\n",generated.Compatibility.Where(static issue=>issue.Kind==CompatibilityObjectKind.StoredProcedure&&issue.Code!="POSTGRESQL_PROCEDURE_CLOCK").Select(static issue=>issue.Name+": "+issue.Difference)));
-            Bind(published.Assembly,generated,references,(DatabaseRoutineDefinition[])registration.Routines);
-            var engine=new SqlExecutionEngine(host.Databases);
-            using var session=new SessionContext(1,"Copy");
-            await using var connection=origin.Connect();
-            await connection.OpenAsync();
-            var notices=new List<string>();
-            connection.Notice+=(_,notice)=>notices.Add(notice.Notice.MessageText);
-            var different=new List<string>();
-            var detail="";
-            await Tables("始め");
-            foreach(var call in scenario){
-                notices.Clear();
-                var name=call[..call.IndexOf('(')];
-                var routine=catalog.Schemas.Single(static schema=>schema.Name=="app").Routines.Single(routine=>routine.Name==name);
-                var values=call[(name.Length+1)..^1] is{Length:>0} written?written.Split(','):[];
-                var expected=new List<string>();
-                try{
+        // 手続きを断った形で、DB の全体が公開できることも、ここで確かめている。
+        using var host=await GatewayDatabaseHost.OpenAsync(Path.Combine(root,"data"),builder,options,[catalog],
+            initialDataSource:(_,tables)=>new PostgreSqlImportSource(origin.Connect(),tables.Tables,false,default));
+        var registration=host.Databases.Resolve("Copy");
+        // 公開した DB の名前空間には、名前から作った印が付く。同じ名前で訳す。
+        var published=((InProcessDatabaseAdapter)registration.Adapter).Database.GetType();
+        var generated=CSharpDatabaseGenerator.GenerateManagedImport(catalog with{Name=published.Namespace!},new ViewImportOptions(new PostgreSqlViewTranslator{TranslatesProcedures=true}));
+        AssertNone(string.Join("\n",generated.Routines.Where(static routine=>routine.IsStub).Select(static routine=>routine.SourceName+": "+routine.CompilationDiagnostic)));
+        AssertNone(string.Join("\n",generated.Compatibility.Where(static issue=>issue.Kind==CompatibilityObjectKind.StoredProcedure&&issue.Code!="POSTGRESQL_PROCEDURE_CLOCK").Select(static issue=>issue.Name+": "+issue.Difference)));
+        Bind(published.Assembly,generated,references,(DatabaseRoutineDefinition[])registration.Routines);
+        var engine=new SqlExecutionEngine(host.Databases);
+        using var session=new SessionContext(1,"Copy");
+        await using var connection=origin.Connect();
+        await connection.OpenAsync();
+        var notices=new List<string>();
+        connection.Notice+=(_,notice)=>notices.Add(notice.Notice.MessageText);
+        var different=new List<string>();
+        var detail="";
+        await Tables("始め");
+        foreach(var call in scenario){
+            notices.Clear();
+            var name=call[..call.IndexOf('(')];
+            var routine=catalog.Schemas.Single(static schema=>schema.Name=="app").Routines.Single(routine=>routine.Name==name);
+            var values=call[(name.Length+1)..^1] is{Length:>0} written?written.Split(','):[];
+            var expected=new List<string>();
+            try{
+                await using var command=connection.CreateCommand();
+                command.CommandText="CALL app."+name+"("+string.Join(",",values.Select((value,index)=>value+"::"+Origin(routine.Parameters[index].Type)))+")";
+                await using var reader=await command.ExecuteReaderAsync();
+                while(await reader.ReadAsync()){expected.AddRange(Enumerable.Range(0,reader.FieldCount).Select(index=>Text(reader.IsDBNull(index)?null:reader.GetValue(index))));}
+            }catch(PostgresException error){expected.Add(error.SqlState=="P0001"?"エラー "+error.MessageText:"エラー");}
+            expected.AddRange(notices.Select(static notice=>"通知 "+notice));
+            var outputs=new List<string>();
+            var messages=new List<string>();
+            string? failure=null;
+            detail="";
+            try{
+                // 引数の値も、実物の PostgreSQL に作らせる。
+                var given=new object?[values.Length];
+                if(values.Length>0){
                     await using var command=connection.CreateCommand();
-                    command.CommandText="CALL app."+name+"("+string.Join(",",values.Select((value,index)=>value+"::"+Origin(routine.Parameters[index].Type)))+")";
+                    command.CommandText="SELECT "+string.Join(",",values.Select((value,index)=>value+"::"+Origin(routine.Parameters[index].Type)));
                     await using var reader=await command.ExecuteReaderAsync();
-                    while(await reader.ReadAsync()){expected.AddRange(Enumerable.Range(0,reader.FieldCount).Select(index=>Text(reader.IsDBNull(index)?null:reader.GetValue(index))));}
-                }catch(PostgresException error){expected.Add(error.SqlState=="P0001"?"エラー "+error.MessageText:"エラー");}
-                expected.AddRange(notices.Select(static notice=>"通知 "+notice));
-                var outputs=new List<string>();
-                var messages=new List<string>();
-                string? failure=null;
-                detail="";
-                try{
-                    // 引数の値も、実物の PostgreSQL に作らせる。
-                    var given=new object?[values.Length];
-                    if(values.Length>0){
-                        await using var command=connection.CreateCommand();
-                        command.CommandText="SELECT "+string.Join(",",values.Select((value,index)=>value+"::"+Origin(routine.Parameters[index].Type)));
-                        await using var reader=await command.ExecuteReaderAsync();
-                        Assert.True(await reader.ReadAsync());
-                        for(var index=0;index<given.Length;index++){given[index]=reader.IsDBNull(index)?null:reader.GetValue(index) is DateTime day?DateOnly.FromDateTime(day):reader.GetValue(index);}
-                    }
-                    foreach(var result in Call(engine,registration.Routines.Single(item=>item.Name==name),session,given,outputs)){
-                        if(result.StatementError is{} error){failure??=Failure(error);}
-                        else if(result.Information is{} text){messages.Add("通知 "+text);}
-                    }
-                }catch(SqlQueryException error){
-                    failure=Failure(error);
-                    messages.AddRange((error.PrecedingResults?.Cast<QueryResult>()??[]).Select(static result=>result.Information).OfType<string>().Select(static text=>"通知 "+text));
+                    Assert.True(await reader.ReadAsync());
+                    for(var index=0;index<given.Length;index++){given[index]=reader.IsDBNull(index)?null:reader.GetValue(index) is DateTime day?DateOnly.FromDateTime(day):reader.GetValue(index);}
                 }
-                string[] actual=[..failure is null?outputs:[failure],..messages];
-                if(!expected.SequenceEqual(actual)){different.Add($"{call}: 元 {string.Join(" / ",expected)} 変換 {string.Join(" / ",actual)} {detail}");}
-                if(session.IsInTransaction){different.Add($"{call}: 取引が残っています。");}
-                await Tables(call);
-                if(different.Count>12){break;}
+                foreach(var result in Call(engine,registration.Routines.Single(item=>item.Name==name),session,given,outputs)){
+                    if(result.StatementError is{} error){failure??=Failure(error);}
+                    else if(result.Information is{} text){messages.Add("通知 "+text);}
+                }
+            }catch(SqlQueryException error){
+                failure=Failure(error);
+                messages.AddRange((error.PrecedingResults?.Cast<QueryResult>()??[]).Select(static result=>result.Information).OfType<string>().Select(static text=>"通知 "+text));
             }
-            AssertNone(string.Join("\n",different));
+            string[] actual=[..failure is null?outputs:[failure],..messages];
+            if(!expected.SequenceEqual(actual)){different.Add($"{call}: 元 {string.Join(" / ",expected)} 変換 {string.Join(" / ",actual)} {detail}");}
+            if(session.IsInTransaction){different.Add($"{call}: 取引が残っています。");}
+            await Tables(call);
+            if(different.Count>12){break;}
+        }
+        AssertNone(string.Join("\n",different));
 
-            string Failure(SqlQueryException error){
-                detail=error.Number+" "+error.Message;
-                return error.Number==50000?"エラー "+error.Message:"エラー";
-            }
-            async Task Tables(string after){
-                foreach(var (table,columns) in new[]{("items","id,name,price,day,active"),("log","no,note,amount,code"),("pairs","a,b,t"),("empty","id,v")}){
-                    var expected=new List<string>();
-                    await using(var command=connection.CreateCommand()){
-                        command.CommandText=$"SELECT {columns} FROM app.{table}";
-                        await using var reader=await command.ExecuteReaderAsync();
-                        while(await reader.ReadAsync()){expected.Add(string.Join("|",Enumerable.Range(0,reader.FieldCount).Select(index=>Text(reader.IsDBNull(index)?null:reader.GetValue(index)))));}
-                    }
-                    string[] actual=[..engine.Execute($"SELECT {columns} FROM app.{table}",session).Rows.Select(static row=>string.Join("|",row.Select(static value=>Text(value))))];
-                    var (missing,extra)=(expected.Except(actual).ToArray(),actual.Except(expected).ToArray());
-                    if(missing.Length+extra.Length>0||expected.Count!=actual.Length){different.Add($"{after} の後の {table}: 元だけ {string.Join(" / ",missing)} 変換だけ {string.Join(" / ",extra)}");}
+        string Failure(SqlQueryException error){
+            detail=error.Number+" "+error.Message;
+            return error.Number==50000?"エラー "+error.Message:"エラー";
+        }
+        async Task Tables(string after){
+            foreach(var (table,columns) in new[]{("items","id,name,price,day,active"),("log","no,note,amount,code"),("pairs","a,b,t"),("empty","id,v")}){
+                var expected=new List<string>();
+                await using(var command=connection.CreateCommand()){
+                    command.CommandText=$"SELECT {columns} FROM app.{table}";
+                    await using var reader=await command.ExecuteReaderAsync();
+                    while(await reader.ReadAsync()){expected.Add(string.Join("|",Enumerable.Range(0,reader.FieldCount).Select(index=>Text(reader.IsDBNull(index)?null:reader.GetValue(index)))));}
                 }
+                string[] actual=[..engine.Execute($"SELECT {columns} FROM app.{table}",session).Rows.Select(static row=>string.Join("|",row.Select(static value=>Text(value))))];
+                var (missing,extra)=(expected.Except(actual).ToArray(),actual.Except(expected).ToArray());
+                if(missing.Length+extra.Length>0||expected.Count!=actual.Length){different.Add($"{after} の後の {table}: 元だけ {string.Join(" / ",missing)} 変換だけ {string.Join(" / ",extra)}");}
             }
-        }finally{Directory.Delete(root,true);}
+        }
     }
     /// <summary>本物の公開に使う、組み立ての部品と DB の設定。</summary>
     internal static (GeneratedAssemblyBuilder Builder,DatabaseContainerOptions Options) Host(string root,bool versioned){
@@ -527,60 +525,58 @@ public sealed class ExternalPostgreSqlTriggers(ITestOutputHelper output){
     [ExternalPostgreSqlFact]public Task TriggersLeaveTheSameTables()=>Compare(true);
     [ExternalPostgreSqlFact]public Task TriggersLeaveTheSameTablesWithExclusiveTransactions()=>Compare(false);
     private async Task Compare(bool versioned){
-        var root=Directory.CreateTempSubdirectory("seamless-pg-triggers-").FullName;
+        var root=Path.Combine(Environment.GetEnvironmentVariable("SEAMLESS_MANAGEMENT_TEST_ROOT")??Path.GetTempPath(),"seamless-pg-triggers-"+Guid.NewGuid().ToString("N"));
         var (builder,options)=ExternalPostgreSqlProcedures.Host(root,versioned);
         await using var target=new ExternalPostgreSql.Server();
-        try{
-            using var host=await GatewayDatabaseHost.OpenAsync(Path.Combine(root,"data"),builder,options,[Catalog()]);
-            // 公開した DB は、ゲートウェイの取引でしか読めない。同じ型の空の DB から書き出す。
-            using var database=(DatabaseContainer)Activator.CreateInstance(((InProcessDatabaseAdapter)host.Databases.Resolve("Copy").Adapter).Database.GetType(),[DatabaseContainerOptions.InMemory with{RecordSerialization=DatabaseRecordSerialization.CanonicalV1}])!;
-            var exported=SeamlessCatalogReader.Read(database.GetType());
-            var request=new DatabaseExportOptions(new NpgsqlConnectionStringBuilder(target.Connect().ConnectionString){Database="postgres"}.ConnectionString,target.Name){ExcludedViews=["dbo.uspPrintError","dbo.uspLogError"]};
-            // 書き出しの部品は、DB を受け取る製品の口。
+        using var host=await GatewayDatabaseHost.OpenAsync(Path.Combine(root,"data"),builder,options,[Catalog()]);
+        // 公開した DB は、ゲートウェイの取引でしか読めない。同じ型の空の DB から書き出す。
+        using var database=(DatabaseContainer)Activator.CreateInstance(((InProcessDatabaseAdapter)host.Databases.Resolve("Copy").Adapter).Database.GetType(),[DatabaseContainerOptions.InMemory with{RecordSerialization=DatabaseRecordSerialization.CanonicalV1}])!;
+        var exported=SeamlessCatalogReader.Read(database.GetType());
+        var request=new DatabaseExportOptions(new NpgsqlConnectionStringBuilder(target.Connect().ConnectionString){Database="postgres"}.ConnectionString,target.Name){ExcludedViews=["dbo.uspPrintError","dbo.uspLogError"]};
+        // 書き出しの部品は、DB を受け取る製品の口。
 #pragma warning disable SDB010
-            var failures=new List<ExportFailure>();
-            var plan=new PostgreSqlExporter().Prepare(exported,request,database,failures,default);
-            Assert.True(failures.Count==0,string.Join("\n",failures.Select(static failure=>failure.Object+": "+failure.Reason)));
-            foreach(var difference in plan.Differences){output.WriteLine(difference.Code+" "+difference.Name+": "+difference.Difference);}
-            var file=Path.Combine(root,"copy.sql");
-            await new PostgreSqlExporter().WriteScriptAsync(database,exported,file,request,null,null,default);
-            await new PostgreSqlExporter().ExportAsync(database,exported,request,null,null,default);
+        var failures=new List<ExportFailure>();
+        var plan=new PostgreSqlExporter().Prepare(exported,request,database,failures,default);
+        Assert.True(failures.Count==0,string.Join("\n",failures.Select(static failure=>failure.Object+": "+failure.Reason)));
+        foreach(var difference in plan.Differences){output.WriteLine(difference.Code+" "+difference.Name+": "+difference.Difference);}
+        var file=Path.Combine(root,"copy.sql");
+        await new PostgreSqlExporter().WriteScriptAsync(database,exported,file,request,null,null,default);
+        await new PostgreSqlExporter().ExportAsync(database,exported,request,null,null,default);
 #pragma warning restore SDB010
-            Assert.Equal(4,plan.Differences.Count(static difference=>difference.Code=="POSTGRESQL_TRIGGER_ERROR_LOG"));
-            var engine=new SqlExecutionEngine(host.Databases);
-            using var session=new SessionContext(1,"Copy");
-            var different=new List<string>();
-            foreach(var sql in scenario){
-                var (expected,actual)=("","");
-                try{
-                    // 行を読み終えたときに、書き込みが確定する。
-                    foreach(var result in engine.ExecuteBatch(sql,session)){
-                        _=result.Rows.Count();
-                        if(result.StatementError is{} error){expected=Failure(error);}
-                    }
-                }catch(SqlQueryException error){expected=Failure(error);}
-                try{await target.Run(sql.Replace('[','"').Replace(']','"').Replace("N'","'",StringComparison.Ordinal));}
-                catch(PostgresException error){actual=error.SqlState=="P0001"?"エラー "+error.MessageText:"エラー";}
-                output.WriteLine(sql+" → "+expected);
-                if(expected!=actual&&!(expected.StartsWith("エラー",StringComparison.Ordinal)&&actual=="エラー")){different.Add($"{sql}: C# {expected} PostgreSQL {actual}");}
-                if(session.IsInTransaction){different.Add(sql+": 取引が残っています。");}
-                foreach(var table in exported.Catalog.Schemas.Single(static schema=>schema.Name=="dbo").Tables){
-                    // 並べ替えの無い INSERT … SELECT で、どの行が先の番号になるかは、どの製品でも決まっていない。
-                    var names=table.Columns.Where(column=>table.Name!="History"||column.Name!="No").Select(static column=>column.Name is "At" or "Changed"?"CASE WHEN ["+column.Name+"] IS NULL THEN 0 ELSE 1 END AS ["+column.Name+"]":"["+column.Name+"]");
-                    var select="SELECT "+string.Join(",",names)+" FROM [dbo].["+table.Name+"]";
-                    string[] left=[..engine.Execute(select,session).Rows.Select(static row=>string.Join("|",row.Select(ExternalPostgreSqlProcedures.Text))).Order(StringComparer.Ordinal)];
-                    var right=new List<string>();
-                    await using var connection=target.Connect();
-                    await connection.OpenAsync();
-                    await using var command=new NpgsqlCommand(select.Replace('[','"').Replace(']','"'),connection);
-                    await using var reader=await command.ExecuteReaderAsync();
-                    while(await reader.ReadAsync()){right.Add(string.Join("|",Enumerable.Range(0,reader.FieldCount).Select(index=>ExternalPostgreSqlProcedures.Text(reader.IsDBNull(index)?null:reader.GetValue(index)))));}
-                    if(!left.SequenceEqual(right.Order(StringComparer.Ordinal))){different.Add($"{sql} の後の {table.Name}: C# だけ {string.Join(" / ",left.Except(right))} PostgreSQL だけ {string.Join(" / ",right.Except(left))}");}
+        Assert.Equal(4,plan.Differences.Count(static difference=>difference.Code=="POSTGRESQL_TRIGGER_ERROR_LOG"));
+        var engine=new SqlExecutionEngine(host.Databases);
+        using var session=new SessionContext(1,"Copy");
+        var different=new List<string>();
+        foreach(var sql in scenario){
+            var (expected,actual)=("","");
+            try{
+                // 行を読み終えたときに、書き込みが確定する。
+                foreach(var result in engine.ExecuteBatch(sql,session)){
+                    _=result.Rows.Count();
+                    if(result.StatementError is{} error){expected=Failure(error);}
                 }
-                if(different.Count>8){break;}
+            }catch(SqlQueryException error){expected=Failure(error);}
+            try{await target.Run(sql.Replace('[','"').Replace(']','"').Replace("N'","'",StringComparison.Ordinal));}
+            catch(PostgresException error){actual=error.SqlState=="P0001"?"エラー "+error.MessageText:"エラー";}
+            output.WriteLine(sql+" → "+expected);
+            if(expected!=actual&&!(expected.StartsWith("エラー",StringComparison.Ordinal)&&actual=="エラー")){different.Add($"{sql}: C# {expected} PostgreSQL {actual}");}
+            if(session.IsInTransaction){different.Add(sql+": 取引が残っています。");}
+            foreach(var table in exported.Catalog.Schemas.Single(static schema=>schema.Name=="dbo").Tables){
+                // 並べ替えの無い INSERT … SELECT で、どの行が先の番号になるかは、どの製品でも決まっていない。
+                var names=table.Columns.Where(column=>table.Name!="History"||column.Name!="No").Select(static column=>column.Name is "At" or "Changed"?"CASE WHEN ["+column.Name+"] IS NULL THEN 0 ELSE 1 END AS ["+column.Name+"]":"["+column.Name+"]");
+                var select="SELECT "+string.Join(",",names)+" FROM [dbo].["+table.Name+"]";
+                string[] left=[..engine.Execute(select,session).Rows.Select(static row=>string.Join("|",row.Select(ExternalPostgreSqlProcedures.Text))).Order(StringComparer.Ordinal)];
+                var right=new List<string>();
+                await using var connection=target.Connect();
+                await connection.OpenAsync();
+                await using var command=new NpgsqlCommand(select.Replace('[','"').Replace(']','"'),connection);
+                await using var reader=await command.ExecuteReaderAsync();
+                while(await reader.ReadAsync()){right.Add(string.Join("|",Enumerable.Range(0,reader.FieldCount).Select(index=>ExternalPostgreSqlProcedures.Text(reader.IsDBNull(index)?null:reader.GetValue(index)))));}
+                if(!left.SequenceEqual(right.Order(StringComparer.Ordinal))){different.Add($"{sql} の後の {table.Name}: C# だけ {string.Join(" / ",left.Except(right))} PostgreSQL だけ {string.Join(" / ",right.Except(left))}");}
             }
-            Assert.True(different.Count==0,string.Join("\n",different));
-        }finally{Directory.Delete(root,true);}
+            if(different.Count>8){break;}
+        }
+        Assert.True(different.Count==0,string.Join("\n",different));
 
         static string Failure(SqlQueryException error)=>"エラー "+(error.TriggerReportedError?.Message??error.TriggerRollbackNotice?.Message??error.Number+" "+error.Message);
     }
