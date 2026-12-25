@@ -13,7 +13,7 @@ namespace Database.Verification.Tests;
 /// <summary>実物の PostgreSQL のビューと、C# へ変換したビューの答えを比べる。</summary>
 [global::Seamless.FLinq.LinqIntercept(false)]
 public sealed class PostgreSqlViews{
-    private const string Tables="""
+    internal const string Tables="""
         CREATE SCHEMA app;CREATE SCHEMA "Other";
         CREATE TABLE app.customers(id integer PRIMARY KEY,name varchar(20),kind character(3),active boolean,joined date,score double precision,rate real,big bigint,small smallint,note text,key uuid);
         INSERT INTO app.customers VALUES
@@ -35,7 +35,7 @@ public sealed class PostgreSqlViews{
         INSERT INTO "Other"."Mixed ""Case" VALUES(1,5,'あ'),(2,5,'い'),(3,NULL,'あ');
         """;
     // 名前ごとのビューの中身。実物に作り、pg_get_viewdef が返す形を変換する。
-    private static readonly (string Name,string Query)[] translated=[
+    internal static readonly (string Name,string Query)[] translated=[
         ("plain","SELECT id,name,kind,active,joined,score,rate,big,small,note,key FROM app.customers"),
         ("order_kinds","SELECT * FROM app.orders"),
         ("integers","SELECT id,qty/2 AS half,qty%3 AS rest,qty%id AS free_rest,-qty AS minus,small+small AS s,big/7 AS b,big%7 AS br,small*big AS sb,abs(qty) AS a FROM app.orders o JOIN app.customers c USING(id) UNION ALL SELECT o.id,qty/2,qty%3,qty%o.id,-qty,NULL::smallint,big/7,big%7,small*big,abs(qty) FROM app.orders o LEFT JOIN app.customers c ON c.id=o.customer_id"),
@@ -118,8 +118,12 @@ public sealed class PostgreSqlViews{
     ];
 
     [PostgreSqlFact]public async Task ViewsReturnTheSameRows()=>await Same(Tables,translated);
-    // 決まった種の乱数で作った多くの値で、桁の決め方、丸め、文字の数え方を確かめる。
     [PostgreSqlFact]public async Task FunctionsReturnTheSameValues(){
+        var (tables,views)=Calculated();
+        await Same(tables,views);
+    }
+    // 決まった種の乱数で作った多くの値で、桁の決め方、丸め、文字の数え方を確かめる。
+    internal static (string Tables,(string Name,string Query)[] Views) Calculated(){
         var random=new Random(20261225);
         string[] pieces=["a","b","あ","😀"," ","x","%","_","é","ab"];
         string Word(int most)=>string.Concat(Enumerable.Range(0,random.Next(most+1)).Select(_=>pieces[random.Next(pieces.Length)]));
@@ -133,7 +137,7 @@ public sealed class PostgreSqlViews{
             if(random.Next(3)==0){real=Math.Round(real)+0.5;}
             return string.Create(CultureInfo.InvariantCulture,$"({id},{Number(16,6)},{(divisor.Trim('-','0','.').Length==0?"1":divisor)},{real:R},{(random.Next(2)==0?-1:1)*random.Next(1,100000)},'{Word(8)}','{Word(3)}',{random.Next(-5,9)},date '0001-01-01'+{random.Next(3650000)},timestamp '2000-01-01'+interval '1 microsecond'*{random.NextInt64(1000000000000000)})");
         });
-        await Same("CREATE SCHEMA app;CREATE TABLE app.v(id integer PRIMARY KEY,a numeric(16,6),b numeric(12,8),d double precision,i integer,t text,p text,n integer,day date,at timestamp);INSERT INTO app.v VALUES"+string.Join(",\n",values)+";",[
+        return("CREATE SCHEMA app;CREATE TABLE app.v(id integer PRIMARY KEY,a numeric(16,6),b numeric(12,8),d double precision,i integer,t text,p text,n integer,day date,at timestamp);INSERT INTO app.v VALUES"+string.Join(",\n",values)+";",[
             ("numbers","SELECT id,a/b AS q,a/i AS qi,i/a AS iq,1/b AS r,a*b AS m,a+b AS s,a-b AS u,a%b AS o,round(a/b,3) AS r3 FROM app.v WHERE a<>0"),
             ("rounding","SELECT id,round(a) AS a0,round(a,2) AS a2,round(a,-2) AS am,trunc(a,3) AS t3,a::bigint AS i,a::numeric(14,1) AS n1,a::double precision AS d,ceil(b) AS c,floor(b) AS f,b::text AS bt,round(d) AS dr,d::integer AS di,d::real AS dq,i/7 AS i7,i%7 AS m7,i%n AS mn FROM (SELECT id,a,b,d,i,NULLIF(n,0) AS n FROM app.v) v"),
             ("totals","SELECT n,avg(a) AS a,avg(i) AS i,sum(a)/sum(b) AS q,sum((a*b)::numeric(20,6)) AS m FROM (SELECT n,a,abs(b)+1 AS b,i FROM app.v) v GROUP BY n"),
@@ -175,12 +179,13 @@ public sealed class PostgreSqlViews{
             Assert.True(different.Count==0,string.Join("\n",different));
         }
     }
+    internal const string failingTables="CREATE SCHEMA app;CREATE TABLE app.v(id integer PRIMARY KEY,i integer,low integer,s smallint,b bigint,lowb bigint,z integer,n numeric(12,2),d double precision,t text);INSERT INTO app.v VALUES(1,2147483647,-2147483648,32767,9223372036854775807,-9223372036854775808,0,99999.99,1e100,'abc'),(2,2147483647,-2147483648,32767,9223372036854775807,-9223372036854775808,0,99999.99,1e100,'abc');";
+    internal static readonly string[] failing=["i+1","i*2","s+s::smallint*s","-low","abs(low)","low/-1","low-1","b+1","b*b","-lowb","i/z","i%z","n/z","b::integer","i::smallint","(n*1000000)::integer","d::integer","d::bigint","d*d*d*d","1/(d-d)","n::numeric(5,2)",
+        "substring(t,1,z-1)","split_part(t,'a',z)","(SELECT v.i FROM app.v v)","sqrt(-1.0::double precision)","s*s","(s+s)::smallint"];
     /// <summary>元の DB が失敗する計算は、変換した C# も、答えを返さずに失敗すること。</summary>
     [PostgreSqlFact]public async Task CalculationsThatFailAtTheSourceAlsoFail(){
-        string[] calculations=["i+1","i*2","s+s::smallint*s","-low","abs(low)","low/-1","low-1","b+1","b*b","-lowb","i/z","i%z","n/z","b::integer","i::smallint","(n*1000000)::integer","d::integer","d::bigint","d*d*d*d","1/(d-d)","n::numeric(5,2)",
-            "substring(t,1,z-1)","split_part(t,'a',z)","(SELECT v.i FROM app.v v)","sqrt(-1.0::double precision)","s*s","(s+s)::smallint"];
-        await using var origin=await PostgreSqlServer.CreateAsync([],[("schema",["CREATE SCHEMA app;CREATE TABLE app.v(id integer PRIMARY KEY,i integer,low integer,s smallint,b bigint,lowb bigint,z integer,n numeric(12,2),d double precision,t text);INSERT INTO app.v VALUES(1,2147483647,-2147483648,32767,9223372036854775807,-9223372036854775808,0,99999.99,1e100,'abc'),(2,2147483647,-2147483648,32767,9223372036854775807,-9223372036854775808,0,99999.99,1e100,'abc');"]),
-            ..calculations.Select(static (calculation,index)=>("e"+index,new[]{$"CREATE VIEW app.e{index} AS SELECT {calculation} AS x FROM app.v;"}))]);
+        await using var origin=await PostgreSqlServer.CreateAsync([],[("schema",[failingTables]),
+            ..failing.Select(static (calculation,index)=>("e"+index,new[]{$"CREATE VIEW app.e{index} AS SELECT {calculation} AS x FROM app.v;"}))]);
         Assert.Empty(origin.Failures);
         var catalog=await PostgreSqlCatalogReader.ReadAsync((sql,_)=>origin.ReadText(sql));
         var generated=CSharpDatabaseGenerator.GenerateManagedImport(catalog,new ViewImportOptions(IViewTranslator.For(catalog)){PreserveDuplicateRows=true});
@@ -193,7 +198,7 @@ public sealed class PostgreSqlViews{
             using var read=(IDisposable)CompiledFixtureCall.Bind(type.GetMethod("BeginRead")!,wrapTargetExceptions:false).Invoke(database,[CancellationToken.None])!;
             var wrong=new List<string>();
             foreach(var view in generated.Views){
-                var name=calculations[int.Parse(view.SourceName[1..],CultureInfo.InvariantCulture)];
+                var name=failing[int.Parse(view.SourceName[1..],CultureInfo.InvariantCulture)];
                 string? expected=null;
                 try{expected=string.Join(" / ",await Expected(origin,view.SourceName));}catch(Npgsql.PostgresException){}
                 try{
