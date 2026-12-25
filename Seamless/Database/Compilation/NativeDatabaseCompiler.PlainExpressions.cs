@@ -414,7 +414,7 @@ public sealed partial class NativeDatabaseCompiler{
                     if(this.RoundCall(expression) is{} round){return this.RoundedAverage(expression,round)??this.Round(round.Value,round.Digits,round.Truncates);}
                     if(this.Function(expression,"SqlArithmetic") is{Name:"Fit",Arguments:[var fit,var precision,var scale]}&&this.Plain(fit) is BinaryExpressionSyntax fitted&&ArithmeticName(fitted) is not null
                         &&this.ConstantOf(precision) is int p&&this.ConstantOf(scale) is int s){return this.Arithmetic(fitted,SqlTypeRules.Decimal(p,s));}
-                    return this.DateConstant(expression,null);
+                    return this.DateConstant(expression,null)??this.TickConstant(expression);
                 case MemberAccessExpressionSyntax when this.ClockName(expression) is{} clock:{
                     var now=Call(clock.Function);
                     this.naturalTypes[now]=clock.Type;
