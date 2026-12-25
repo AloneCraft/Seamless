@@ -76,6 +76,10 @@ public static class SeamlessCatalogReader{
             var stored=shape?.Columns.ToHashSet(StringComparer.Ordinal);
             var nullability=new NullabilityInfoContext();
             var ordinal=0;
+            DatabaseType? ColumnType(string column){
+                var property=properties.Single(item=>DatabaseNames.Of(item)==column);
+                return SqlColumnDeclarations.Read(property) is{} declared?DeclaredType(declared,property.PropertyType,true):NativeType(property.PropertyType,true);
+            }
             foreach(var property in properties){
                 var declared=SqlColumnDeclarations.Read(property);
                 if(declared?.IsSynthetic==true){continue;}
@@ -102,7 +106,7 @@ public static class SeamlessCatalogReader{
                         $"計算プロパティ '{columnName}' の getter を SQL の式に変換できません。",
                         [new("ExcludeTable","この表を書き出しから外す。")]));
                 }
-                if(computed is not null&&FormulaType(computed,properties) is{} formulaType){
+                if(computed is not null&&FormulaType(computed,ColumnType) is{} formulaType){
                     // C# の decimal と string は、桁と長さを持たない。宣言に無ければ、計算式から決める。
                     if(type is{Kind:DatabaseTypeKind.Decimal,RuntimeType:null}&&declared is null or{Precision:<0}&&SqlTypeRules.IsDecimal(formulaType)){
                         var (precision,scale)=SqlTypeRules.Shape(formulaType);
@@ -450,23 +454,19 @@ public static class SeamlessCatalogReader{
         }
     }
 
-    // 計算式の結果の型。SQL Server の決まりに従う。決められない式は null。
-    private static SqlTypeDescriptor? FormulaType(SqlServerConstraintExpression expression,PropertyInfo[] properties){
+    // 計算式の結果の型。SQL Server の決まりに従う。決められない式は null。columnType は、式の使う列の型を名前から返す。
+    internal static SqlTypeDescriptor? FormulaType(SqlServerConstraintExpression expression,Func<string,DatabaseType?> columnType){
         switch(expression.Operation){
-            case SqlConstraintOperation.Column:
-                var property=properties.Single(item=>DatabaseNames.Of(item)==expression.Column);
-                var declared=SqlColumnDeclarations.Read(property);
-                var type=declared is null?NativeType(property.PropertyType,true):DeclaredType(declared,property.PropertyType,true);
-                return type is null?null:NativeTypeSource.Describe(type,"");
+            case SqlConstraintOperation.Column:return columnType(expression.Column!) is{} type?NativeTypeSource.Describe(type,""):null;
             case SqlConstraintOperation.Int32:return SqlTypeRules.Int;
             case SqlConstraintOperation.Number when expression.TryExactDecimal(out var number):return NativeExpressionTypes.Constant(number);
             case SqlConstraintOperation.String:
                 var length=Math.Max(1,expression.Literal!.Length);
                 return expression.Unicode?SqlTypeRules.NVarChar(length,null):SqlTypeRules.VarChar(length,null);
             case SqlConstraintOperation.ConvertNVarChar when expression.Integer is>0 and var size0:return SqlTypeRules.NVarChar(size0,null);
-            case SqlConstraintOperation.ReplaceNull:return FormulaType(expression.Left!,properties);
+            case SqlConstraintOperation.ReplaceNull:return FormulaType(expression.Left!,columnType);
             case SqlConstraintOperation.Add or SqlConstraintOperation.Subtract or SqlConstraintOperation.Multiply:
-                if(FormulaType(expression.Left!,properties) is not{} left||FormulaType(expression.Right!,properties) is not{} right){return null;}
+                if(FormulaType(expression.Left!,columnType) is not{} left||FormulaType(expression.Right!,columnType) is not{} right){return null;}
                 if(SqlTypeRules.IsString(left)&&SqlTypeRules.IsString(right)){
                     if(expression.Operation!=SqlConstraintOperation.Add||SqlTypeRules.IsUnicode(left)!=SqlTypeRules.IsUnicode(right)){return null;}
                     var unicode=SqlTypeRules.IsUnicode(left);
