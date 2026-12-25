@@ -124,7 +124,8 @@ public sealed partial class NativeDatabaseCompiler{
                 var program=read();
                 return program with{Variables=[..this.flow.Variables]};
             }catch(Unsupported error){
-                this.FlowError=error;
+                // 元が PostgreSQL と分からないときは、今までの理由だけを出す。
+                if(this.IsPostgreSql==true){this.FlowError=error;}
                 return null;
             }finally{
                 this.flow=null;
