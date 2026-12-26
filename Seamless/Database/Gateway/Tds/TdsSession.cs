@@ -259,7 +259,7 @@ public sealed partial class TdsSession{
                 catch(HttpSessionException ex)when(authenticated is not null&&!stopped.IsCancellationRequested){failure=ex;await packetWriter.SendErrorAsync("The identity is not permitted to use this SQL target.",stopped.Token,229);}
                 catch(TdsPacketWriter.WriteAborted error){failure=error;throw;}
                 catch(global::Seamless.Transactions.TransactionCommitException ex) when(!stopped.IsCancellationRequested
-                    &&ex.Outcome==global::Seamless.Transactions.TransactionOutcomeKind.Aborted&&ex.GetBaseException() is GatewayRecordPageSizeException limit){
+                    &&ex.Outcome==global::Seamless.Transactions.TransactionOutcomeKind.Aborted&&ex.GetBaseException() is var limit&&limit is GatewayRecordPageSizeException or global::Seamless.Collections.Tsavorite.StoredEntryTooLargeException){
                     failure=ex;await ObserveAsync(stopped.Token);await packetWriter.SendErrorAsync(limit.Message,stopped.Token,511);
                 }
                 catch(global::Seamless.Transactions.TransactionCommitException ex)when(!stopped.IsCancellationRequested

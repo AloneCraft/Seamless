@@ -403,6 +403,7 @@ public abstract partial class CollectionStore<
     /// </summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal void EnsureCapacity(long tailAddress,int keyLength,int valueLength) {
+        StoredEntryTooLargeException.ThrowIfTooLarge(keyLength,valueLength);
         this.EnsureOverflowCapacity();
         var requiredTailAddress = tailAddress+MemoryOverflowMutableStrategy.GetRequiredBytes(keyLength,valueLength);
         if(this.layout is not null&&this.layout.Kind==global::Seamless.Execution.StoreKind.Memory){
