@@ -94,6 +94,18 @@ public sealed class OracleProcedures(ITestOutputHelper output){
             (Procedure("NumberUndecided",[Input("id","int")],declareN,new NativeProcedureCatch([new NativeProcedureCatch([Set("n",overflowing)],[Set("n",errorNumber)])],[Set("n",Constant(1))]),Result(n)),new(){["id"]="2147483647"},"エラー refused"),
             // 書く側が足した決まりが止めたエラーには、番号が無い。受け止めずに外へ出す。
             (Procedure("NumberMissing",[],declareN,new NativeProcedureCatch([Rule(99,"z",1,1)],[Set("n",errorNumber)]),Result(n)),null,"エラー check"),
+            // THROW の文は、日本語も改行もそのまま。中の CATCH が終わると、外側で受け止めたエラーの文に戻る。
+            (Procedure("MessageInside",[],told,new NativeProcedureDeclare("k","nvarchar(100)"),new NativeProcedureCatch([Throw("在庫が\n足りない")],[new NativeProcedureCatch([Throw("inner")],[Set("k",errorMessage)]),
+                Set("m",Concat(k,Concat(Constant("/"),errorMessage)))]),Words(m)),null,"行 'inner/在庫が\n足りない'"),
+            // SQLERRM が切る512バイトより長い文。
+            (Procedure("MessageLong",[],declareN,new NativeProcedureCatch([Throw(new string('あ',600)+"END")],[Set("n",new NativeSqlOperator("Len",[errorMessage]))]),Result(n)),null,"行 '603'"),
+            // 文の決まっているエラー。
+            (Procedure("MessageDivide",[],declareN,told,new NativeProcedureCatch([Set("n",Divide(Constant(1),Constant(0)))],[Set("m",errorMessage)]),Words(m)),null,"行 'Divide by zero error encountered.'"),
+            // DB が付ける文は、製品で違う。ほかの文字とつないでも止まり、外側の CATCH も受け止めない。
+            (Procedure("MessageOther",[],told,new NativeProcedureCatch([new NativeProcedureCatch([duplicate],[Set("m",Concat(Constant("m="),errorMessage))])],[Set("m",Constant("a"))]),Words(m)),null,"エラー refused"),
+            // 空の文は、必ず何かの文字とつなぐときだけ読める。
+            (Procedure("MessageEmpty",[],told,new NativeProcedureCatch([Throw("")],[Set("m",Concat(Constant("m="),errorMessage))]),Words(m)),null,"行 'm='"),
+            (Procedure("MessageEmptyAlone",[],told,new NativeProcedureCatch([Throw("")],[Set("m",errorMessage)]),Words(m)),null,"エラー refused"),
             // 1行ずつの繰り返しは、開いた時の行を読む。読んでいる表へ書いた分は出てこない。
             (Procedure("CursorWrites",[],[declareN,Declare("x"),Set("x",Constant(0)),begin,..Each("n",[Digits,Update("Stock",Constant(9)),Insert(Add(n,Constant(10)),Constant("more"))]),commit,Result(x)]),null,"行 '123'|Work 6"),
             // 繰り返しの中で始めた取引と、作った場所なら、取り消しても続きの行を読める。
@@ -221,6 +233,7 @@ public sealed class OracleProcedures(ITestOutputHelper output){
             ("同じ文の中で読む",[Declare("x"),Assign("x",Add(x,Column("Stock")),"Id")]),
             ("ErrorSeverity",[declareN,new NativeProcedureCatch([insert],[Set("n",new NativeSqlOperator("ErrorSeverity",[]))])]),
             ("CATCH の外",[declareN,Set("n",errorNumber)]),
+            ("CATCH の外",[told,Set("m",errorMessage)]),
             ("エラーの番号 8115 は",[declareN,new NativeProcedureCatch([insert],[new NativeScalarIf(Compare("==",Constant(8115),errorNumber),[Set("n",Constant(1))],[])])]),
             ("途中で切れる",[Throw(new string('あ',700))]),
             ("この文は",[new NativeProcedureRaise(Constant("a"),Constant(16),Constant(1),[])]),
@@ -315,7 +328,11 @@ public sealed class OracleProcedures(ITestOutputHelper output){
         new("Work",["Id"],[new("Id","int","",false),new("Code","string","",false),new("Stock","int","",false)],[["1","one","10"],["2","two","5"],["3","three","0"]]),
         new("Journal",["Id"],[new("Id","int","",false),new("WorkId","int","",false),new("Note","string","",true),new("Memo","string","",true)],[["1","1","first","m"]])
     ];
-    private static readonly NativeSqlOperator errorNumber=new("ErrorNumber",[]),errorState=new("ErrorState",[]);
+    private static readonly NativeSqlOperator errorNumber=new("ErrorNumber",[]),errorState=new("ErrorState",[]),errorMessage=new("ErrorMessage",[]);
+    private static readonly NativeProcedureDeclare told=new("m","nvarchar(100)");
+    private static readonly NativeParameterExpression m=new("m"),k=new("k");
+    private static NativeSqlOperator Concat(NativeExpression left,NativeExpression right)=>new("Concat",[left,right]);
+    private static NativeProcedureResult Words(NativeExpression value)=>Result([new NativeProcedureColumn("V","nvarchar(100)")],value);
     private static readonly NativeExpression overflowing=Add(id,Constant(1));
     private static NativeProcedureInsertRows Rule(int key,string? code,int stock,int work)=>new("dbo","Rules",["Id","Code","Stock","WorkId"],[new([Constant(key),Constant(code),Constant(stock),Constant(work)])],null);
     /// <summary>種類ごとに失敗させ、番号と状態を返す。</summary>

@@ -5,7 +5,7 @@ using Seamless.Database.Rdbms;
 
 namespace Seamless.Database.Oracle;
 
-// CATCH の中の ERROR_NUMBER() と ERROR_STATE()。
+// CATCH の中の ERROR_NUMBER() と ERROR_STATE() と ERROR_MESSAGE()。
 // SQLCODE と SQLERRM は SQL の文の中で読めないので、CATCH の最初で SQL Server の番号に直し、変数に持つ。
 internal sealed partial class OracleWriter{
     // 計算と変換の失敗は、Oracle の番号からは、SQL Server のどの番号になるかが決まらない。
@@ -16,17 +16,21 @@ internal sealed partial class OracleWriter{
     /// <summary>一意の索引の、Oracle での名前。重なったときの番号が、一意の制約(2627)と違う(2601)。</summary>
     internal IReadOnlyList<(string Schema,string Table,string Name)> UniqueIndexes{private get;init;}=[];
     // 今書いている CATCH で、読まれた物。中の CATCH が後ろ。
-    private readonly List<(bool Number,bool State)> handling=[];
+    private readonly List<(bool Number,bool State,bool Message)> handling=[];
 
     private string ErrorVariable(string name)=>FormattableString.Invariant($"\"@@{name}{this.handling.Count}\"");
     private string ReadError(string field){
-        if(this.handling.Count==0){throw new NotSupportedException("CATCH の外の ERROR_NUMBER() と ERROR_STATE() は、Oracle の形で書けません。");}
-        var (number,state)=this.handling[^1];
-        this.handling[^1]=(number||field=="ErrorNumber",state||field=="ErrorState");
-        return this.ErrorVariable(field=="ErrorNumber"?"error":"state");
+        if(this.handling.Count==0){throw new NotSupportedException("CATCH の外の ERROR_NUMBER() などは、Oracle の形で書けません。");}
+        var (number,state,message)=this.handling[^1];
+        this.handling[^1]=(number||field=="ErrorNumber",state||field=="ErrorState",message||field=="ErrorMessage");
+        return this.ErrorVariable(field switch{"ErrorNumber"=>"error","ErrorState"=>"state",_=>"text"});
     }
     // 番号そのものが要る所。決まらなければ、読むときに止める。
-    private string ErrorValue(string field)=>this.Support("known_error",this.ReadError(field));
+    private string ErrorValue(string field)=>field=="ErrorMessage"?this.ErrorText("0"):this.Support("known_error",this.ReadError(field));
+    // 文が空のとき、Oracle では NULL になる。必ず何かの文字とつなぐ所(joined が 1)だけは、空のままでも同じ答えになる。
+    private string ErrorText(string joined)=>this.Support("known_text",this.ReadError("ErrorMessage"),joined);
+    private static bool IsFilled(NativeExpression expression)=>expression is NativeConstantExpression{Value:string{Length:>0}};
+    private static bool IsErrorText(NativeExpression expression)=>expression is NativeLocalExpression local?IsErrorText(local.Expression):expression is NativeSqlOperator{Operator:"ErrorMessage"};
     private static bool IsErrorNumber(NativeExpression expression)=>expression switch{
         NativeSqlOperator{Operator:"ErrorNumber"}=>true,
         NativeSqlConversion{Style:null,Type:"int"} conversion=>IsErrorNumber(conversion.Operand),
@@ -47,11 +51,18 @@ internal sealed partial class OracleWriter{
         var start=this.body.Count;
         this.handling.Add(default);
         this.Statements(guarded.Handler);
-        var (number,state)=this.handling[^1];
+        var (number,state,message)=this.handling[^1];
         // 補助の関数が断ったエラーは、SQL Server では起きない。受け止めて続けると、違う答えになる。
         var lines=new List<string>{FormattableString.Invariant($"IF SQLCODE={OracleSupport.Refused} THEN RAISE; END IF;")};
         if(number){this.Remember("error","error_number",this.DuplicateIndexes(guarded.Body),lines);}
         if(state){this.Remember("state","error_state",[],lines);}
+        if(message){
+            var variable=this.ErrorVariable("text");
+            this.Declare(variable+" NVARCHAR2(2000);");
+            // SQLERRM は512バイトで切れる。
+            lines.Add(variable+":="+this.Support("error_text","SQLCODE","SQLERRM","UTL_CALL_STACK.ERROR_MSG(1)")+";");
+            if(!number&&!state){lines.Add("IF "+this.Support("error_number","SQLCODE","SQLERRM")+" IS NULL THEN RAISE; END IF;");}
+        }
         this.body.InsertRange(start,lines.Select(line=>this.Spaces(1)+line));
         this.handling.RemoveAt(this.handling.Count-1);
     }

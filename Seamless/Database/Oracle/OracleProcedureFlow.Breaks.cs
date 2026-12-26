@@ -57,7 +57,7 @@ internal sealed partial class OracleProcedureFlow{
     }
     private bool IsBreaking(NativeSqlOperator expression,IReadOnlyList<NativeExpression> operands){
         switch(expression.Operator){
-            case "GlobalVariable" or "ErrorNumber" or "ErrorState" or "Keyword" or "IsNull" or "Exists" or "BooleanValue" or "DecimalLiteral" or "Grouping" or "Collate" or "GroupCollation" or "Like" or "AnsiLike" or "ConcatStrings" or "Len" or "DataLength" or "LTrim" or "RTrim"
+            case "GlobalVariable" or "ErrorNumber" or "ErrorState" or "ErrorMessage" or "Keyword" or "IsNull" or "Exists" or "BooleanValue" or "DecimalLiteral" or "Grouping" or "Collate" or "GroupCollation" or "Like" or "AnsiLike" or "ConcatStrings" or "Len" or "DataLength" or "LTrim" or "RTrim"
                 or NativeProcedureLocal.Reads:return false;
             case "Concat" or "Replace":return operands.Any(operand=>!this.HasText(operand));
             case "Add" or "Subtract" or "Multiply" or NativeSqlOperator.OpenMultiply or "Divide" or "Modulo" or "Round" or "Year" or "Month" or "Day" or "DatePartYear" or "DatePartMonth" or "DatePartDay" or "DatePartIsoWeek"
