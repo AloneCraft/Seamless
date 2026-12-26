@@ -19,6 +19,7 @@ public sealed class PartitionedContainerGenerator:IIncrementalGenerator{
     private const int Database=1;
     private const int SingleUser=2;
     private const int TableLock=0;
+    private const int RangeLock=1;
     private static readonly DiagnosticDescriptor InvalidContainer=new("SDB019","独自の保存先のコンテナーの宣言を確認してください",
         "コンテナー '{0}' を作れません。{1}","Seamless.Database.Generator",DiagnosticSeverity.Error,true);
     private static readonly DiagnosticDescriptor InvalidLock=new("SDB020","錠の組み合わせが合いません",
@@ -87,19 +88,22 @@ public sealed class PartitionedContainerGenerator:IIncrementalGenerator{
                     continue;
                 }else{
                 }
+                var each=table;
                 if(property.GetAttributes().FirstOrDefault(static attribute=>attribute.AttributeClass?.ToDisplayString()==Collections+"TableLockAttribute") is {} selected){
                     if(kind==Database){
                         errors.Add(Diagnostic.Create(InvalidLock,property.Locations.FirstOrDefault(),property.Name,"DB全体の錠が全部の表を守るので、表ごとの指定を外してください。"));
                     }else if(kind==SingleUser){
                         errors.Add(Diagnostic.Create(InvalidLock,property.Locations.FirstOrDefault(),property.Name,"1人専用のコンテナーでは、表は錠を持ちません。表ごとの指定を外してください。"));
-                    }else if(Kind(selected)!=TableLock){
-                        errors.Add(Diagnostic.Create(InvalidLock,property.Locations.FirstOrDefault(),property.Name,"知らない錠の種類です。"));
+                    }else if(Kind(selected)==TableLock){
+                    }else if(Kind(selected)==RangeLock){
+                        each="RangeLock";
                     }else{
+                        errors.Add(Diagnostic.Create(InvalidLock,property.Locations.FirstOrDefault(),property.Name,"知らない錠の種類です。"));
                     }
                 }else{
                 }
                 var identifier="@"+property.Name;
-                var arguments=string.Join(",",((INamedTypeSymbol)property.Type).TypeArguments.Select(static argument=>argument.ToDisplayString(GeneratorHelpers.完全修飾形式)))+","+Prefix+table;
+                var arguments=string.Join(",",((INamedTypeSymbol)property.Type).TypeArguments.Select(static argument=>argument.ToDisplayString(GeneratorHelpers.完全修飾形式)))+","+Prefix+each;
                 stores.Append($"    public {Prefix}{shape}Store<{arguments}> {identifier}{{get;}}\n");
                 creates.Append($"        this.{identifier}=this.Create{shape}<{arguments}>(\"{property.Name}\");\n");
                 names.Append($"        {identifier}=1UL<<{count},\n");
@@ -131,10 +135,12 @@ public sealed class PartitionedContainerGenerator:IIncrementalGenerator{
                 [global::System.Flags]public enum Tables:ulong{
                     None=0,
             {{names}}    }
-                /// <summary>選んだ表を、読むために使い始める。錠はここで、表を宣言した順に1回だけ取る。</summary>
+                /// <summary>選んだ表を、読むために使い始める。錠はここで、決まった順番で1回だけ取る。範囲の錠の表は、行の操作ごとに守る。</summary>
                 public Use BeginRead(Tables tables)=>new(this.Begin((ulong)tables,0));
                 /// <summary>選んだ表を、変えるために使い始める。読むだけの表は、別に選ぶ。</summary>
                 public Use BeginWrite(Tables writes,Tables reads=Tables.None)=>new(this.Begin((ulong)reads,(ulong)writes));
+                /// <summary>選んだ表を、全体で押さえて使い始める。範囲の錠の表も、終わるまでほかの人は使えない。ほかの錠では BeginWrite と同じ。</summary>
+                public Use BeginExclusive(Tables writes,Tables reads=Tables.None)=>new(this.Begin((ulong)reads,(ulong)writes,true));
                 /// <summary>1つの使用区間。破棄すると、選んだ表の錠を全部離す。</summary>
                 public readonly struct Use(global::Seamless.Collections.Partitioned.TableGroup group):global::System.IDisposable{
             {{entries}}        public void Dispose()=>group.Dispose();

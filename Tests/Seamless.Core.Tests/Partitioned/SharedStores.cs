@@ -1,3 +1,4 @@
+using System.Runtime.CompilerServices;
 using MemoryPack;
 using Seamless.Execution;
 using CommonStore=global::Seamless.Execution.Store;
@@ -170,6 +171,227 @@ public partial class SharedStores{
             var container=new OneTable(store);
             return (container.Table,container);
         });
+    [Theory,InlineData(Large,false),InlineData(Small,true)]public void RangeLockRows(long memory,bool spills)=>
+        Mix<int,Row,RangeLock>(memory,40000,700,static i=>i,RowOf,static k=>k%Threads,static (before,after)=>before with{B=after.B,J=after.J},RowColumns,spills);
+    [Theory,InlineData(Large,false),InlineData(Small,true)]public void RangeLockVariableRows(long memory,bool spills)=>
+        Mix<string,Note,RangeLock>(memory,30000,700,static i=>"key"+i,NoteOf,static k=>int.Parse(k.AsSpan(3))%Threads,static (before,after)=>before with{Text=after.Text},Dictionary<string,Note>.Columns(static note=>note.Text),spills);
+    /// <summary>全員が同じキーを取り合う。どの読み方でも、1つの行の中の列は、同じ人が同時に書いた組み合わせになる。</summary>
+    [Theory,InlineData(Large),InlineData(Small)]public void RangeLockNeverTearsRows(long memory){
+        const int rows=30000;
+        const int hot=50;
+        using var store=Create(memory);
+        using var data=store.CreatePartitioned<int,Row,RangeLock>("table");
+        using(var load=data.BeginExclusive()){
+            for(var i=0;i<rows;i++){
+                load.Add(i,RowOf(i,0));
+            }
+        }
+        Run(thread=>{
+            var random=new Random(thread);
+            for(var turn=1;turn<=400;turn++){
+                if(thread<Threads/2){
+                    using var write=data.BeginWrite();
+                    for(var n=0;n<30;n++){
+                        var i=random.Next(hot);
+                        if(random.Next(2)==0){
+                            i=random.Next(rows);
+                        }else{
+                        }
+                        if(random.Next(20)==0){
+                            write.Remove(i);
+                        }else{
+                            write[i]=RowOf(i,turn*Threads+thread);
+                        }
+                    }
+                }else if(turn%50==0){
+                    var seen=new global::System.Collections.Generic.HashSet<int>();
+                    foreach(var pair in data.ReadSnapshot()){
+                        Assert.Equal(RowOf(pair.Key,pair.Value.J),pair.Value);
+                        Assert.True(seen.Add(pair.Key));
+                    }
+                }else if(turn%50==1){
+                    // まとめて引く
+                    LookupMethod? method=null;
+                    if(turn%100==1){
+                        method=LookupMethod.Scan;
+                    }else{
+                    }
+                    var keys=new int[2000];
+                    var values=new Row[keys.Length];
+                    var found=new bool[keys.Length];
+                    for(var n=0;n<keys.Length;n++){
+                        keys[n]=random.Next(rows);
+                    }
+                    using var read=data.BeginRead();
+                    read.TryGetValues(keys,values,found,method);
+                    for(var n=0;n<keys.Length;n++){
+                        if(found[n]){
+                            Assert.Equal(RowOf(keys[n],values[n].J),values[n]);
+                        }else{
+                        }
+                    }
+                }else{
+                    using var read=data.BeginRead();
+                    for(var n=0;n<30;n++){
+                        var i=random.Next(hot);
+                        if(read.TryGetValue(i,out var row)){
+                            Assert.Equal(RowOf(i,row.J),row);
+                        }else{
+                        }
+                    }
+                }
+            }
+        });
+        using var last=data.BeginRead();
+        Assert.Equal(last.Count,last.Count());
+    }
+    [InlineArray(256)]public struct Wide{private long first;}
+    /// <summary>大きな行を少しのキーに集め、書いている途中に読みに来る人を増やす。固定長は錠なしで読み、可変長は範囲の錠で読む。</summary>
+    [Fact]public void RangeLockNeverTearsWideRows(){
+        const int keys=4;
+        using var store=Create(Large);
+        using var wides=store.CreatePartitioned<int,Wide,RangeLock>("wides");
+        using var texts=store.CreatePartitioned<int,string,RangeLock>("texts");
+        Run(thread=>{
+            for(var turn=0;turn<3000;turn++){
+                if(thread<Threads/2){
+                    var wide=new Wide();
+                    ((Span<long>)wide).Fill(turn*Threads+thread);
+                    var text=new string((char)('a'+(turn+thread)%26),1500);
+                    using(var write=wides.BeginWrite()){
+                        write[turn%keys]=wide;
+                    }
+                    using(var write=texts.BeginWrite()){
+                        write[turn%keys]=text;
+                    }
+                }else{
+                    using(var read=wides.BeginRead()){
+                        for(var n=0;n<keys*4;n++){
+                            if(read.TryGetValue(n%keys,out var wide)){
+                                Assert.Equal(-1,((Span<long>)wide).IndexOfAnyExcept(wide[0]));
+                            }else{
+                            }
+                        }
+                    }
+                    using(var read=texts.BeginRead()){
+                        for(var n=0;n<keys*4;n++){
+                            if(read.TryGetValue(n%keys,out var text)){
+                                Assert.Equal(1500,text.Length);
+                                Assert.Equal(-1,text.AsSpan().IndexOfAnyExcept(text[0]));
+                            }else{
+                            }
+                        }
+                    }
+                }
+            }
+        });
+    }
+    /// <summary>列挙を開かないので、ファイルから読んだ行はメモリへ戻り、不要な行がたまった区画は詰め直される。その間もほかの人は変え続ける。</summary>
+    [Fact]public void RangeLockMovesRowsBack(){
+        const int rows=60000;
+        using var store=Create(Small*2);
+        using var data=store.CreatePartitioned<int,Row,RangeLock>("table");
+        using(var load=data.BeginExclusive()){
+            for(var i=0;i<rows;i++){
+                load.Add(i,RowOf(i,0));
+            }
+        }
+        Run(thread=>{
+            var random=new Random(thread);
+            var model=new global::System.Collections.Generic.Dictionary<int,int>();
+            for(var i=thread;i<rows;i+=Threads){
+                model.Add(i,0);
+            }
+            for(var turn=1;turn<=1500;turn++){
+                using var write=data.BeginWrite();
+                for(var n=0;n<30;n++){
+                    var i=random.Next(rows/Threads)*Threads+thread;
+                    var known=model.TryGetValue(i,out var last);
+                    Assert.Equal(known,write.TryGetValue(i,out var row));
+                    if(known){
+                        Assert.Equal(RowOf(i,last),row);
+                    }else{
+                    }
+                    var action=random.Next(4);
+                    if(action==0){
+                        write[i]=RowOf(i,turn);
+                        model[i]=turn;
+                    }else if(action==1){
+                        Assert.Equal(known,write.Remove(i));
+                        model.Remove(i);
+                    }else{
+                    }
+                }
+            }
+            using var read=data.BeginRead();
+            foreach(var pair in model){
+                Assert.Equal(RowOf(pair.Key,pair.Value),read[pair.Key]);
+            }
+        });
+        Assert.True(store.Budget.PeakTemporaryStorageBytes>0);
+        Assert.True(store.Budget.PeakMemoryBytes<=Small*2);
+    }
+    /// <summary>使っている途中で表が破棄されたら、残りの操作は例外になり、使用区間は終えられる。</summary>
+    [Fact]public void RangeLockStopsWhenDisposed(){
+        using var store=Create(Large);
+        var data=store.CreatePartitioned<int,Row,RangeLock>("table");
+        using var started=new CountdownEvent(Threads-1);
+        Run(thread=>{
+            if(thread==0){
+                started.Wait();
+                data.Dispose();
+            }else{
+                using var write=data.BeginWrite();
+                write[thread]=RowOf(thread,0);
+                started.Signal();
+                Assert.Throws<ObjectDisposedException>(()=>{
+                    for(var i=0;i<int.MaxValue;i++){
+                        write[i%5000*Threads+thread]=RowOf(i%5000*Threads+thread,i);
+                        if(i%5000==0){
+                            Assert.True(write.Count>0);
+                        }else{
+                        }
+                    }
+                });
+            }
+        });
+        Assert.Equal(0,store.Budget.MemoryBytes);
+    }
+    /// <summary>範囲の錠の表を2つずつ、違う組み合わせと順番で使い、まれな処理も起こす。互いに待ち続けない。</summary>
+    [Theory,InlineData(Large),InlineData(Small*2)]public void RangeLocksOfManyTables(long memory){
+        using var store=Create(memory);
+        using var container=new ManyTables<SeparateLocks,RangeLock>(store);
+        Run(thread=>{
+            var random=new Random(thread);
+            for(var turn=0;turn<300;turn++){
+                var first=random.Next(4);
+                var second=random.Next(4);
+                using var use=container.Write(1UL<<first|1UL<<second,turn%25==0);
+                var from=use.Table<Dictionary<int,Row,RangeLock>>(first);
+                var to=use.Table<Dictionary<int,Row,RangeLock>>(second);
+                for(var n=0;n<30;n++){
+                    var i=(turn*30+n)*Threads+thread;
+                    from[i]=RowOf(i,1);
+                    to[i]=RowOf(i,2);
+                    Assert.Equal(2,to[i].J);
+                }
+                if(turn%100==0){
+                    Assert.True(from.Count(pair=>pair.Key%Threads==thread)>=30);
+                    Assert.True(from.Count>=30);
+                }else{
+                }
+            }
+        });
+        var total=0;
+        for(var number=0;number<4;number++){
+            foreach(var pair in container.Tables[number].ReadSnapshot()){
+                Assert.Equal(RowOf(pair.Key,pair.Value.J),pair.Value);
+                total++;
+            }
+        }
+        Assert.True(total>=Threads*300*30);
+        Assert.True(store.Budget.PeakMemoryBytes<=memory);
+    }
     private sealed class ManyTables<TContainer,TLock>:PartitionedContainer<TContainer> where TContainer:struct,IContainerLock where TLock:struct,ILockIn<TContainer>{
         public readonly DictionaryStore<int,Row,TLock>[] Tables=new DictionaryStore<int,Row,TLock>[4];
         public ManyTables(CommonStore store):base(store,0){
@@ -177,12 +399,13 @@ public partial class SharedStores{
                 this.Tables[i]=this.CreateDictionary<int,Row,TLock>("table"+i);
             }
         }
-        public TableGroup Write(ulong tables)=>this.Begin(0,tables);
+        public TableGroup Write(ulong tables,bool whole=false)=>this.Begin(0,tables,whole);
     }
     /// <summary>1つの表がメモリを使い切った後でも、ほかの表に足せる。1つの表だけを使う人と、全部を一度に変える人を混ぜる。</summary>
     [Fact]public void TablesShareMemory(){
         Share<SeparateLocks,TableLock>(Threads);
         Share<DatabaseLock,GuardedByDatabase>(Threads);
+        Share<SeparateLocks,RangeLock>(Threads);
         Share<SingleUser,SingleUser>(1);
         static void Share<TContainer,TLock>(int users) where TContainer:struct,IContainerLock where TLock:struct,ILockIn<TContainer>{
             const int rows=9000;
@@ -254,10 +477,14 @@ public partial class SharedStores{
     }
     /// <summary>行から行へ値を移しても合計は変わらない。どの読み方でも、移す途中を見てはいけない。</summary>
     [Theory,InlineData(Large),InlineData(Small)]public void ReadersSeeOneMoment(long memory){
+        Move<TableLock>(memory);
+        Move<RangeLock>(memory);
+    }
+    private static void Move<TLock>(long memory) where TLock:struct,ILockStrategy{
         const int rows=40000;
         using var store=Create(memory);
-        using var data=store.CreatePartitioned<int,Row,TableLock>("table");
-        using(var load=data.BeginWrite()){
+        using var data=store.CreatePartitioned<int,Row,TLock>("table");
+        using(var load=data.BeginExclusive()){
             for(var i=0;i<rows;i++){
                 load.Add(i,RowOf(i,0) with{A=100});
             }
@@ -268,7 +495,7 @@ public partial class SharedStores{
             var random=new Random(thread);
             if(thread<Threads/2){
                 for(var turn=0;turn<1500;turn++){
-                    using var write=data.BeginWrite();
+                    using var write=data.BeginExclusive();
                     var from=random.Next(rows);
                     var to=random.Next(rows);
                     write.Update(from,write[from] with{A=write[from].A-1},amount);
@@ -294,9 +521,13 @@ public partial class SharedStores{
         });
     }
     [Fact]public void OtherCollectionsAreShared(){
+        Share<TableLock>();
+        Share<RangeLock>();
+    }
+    private static void Share<TLock>() where TLock:struct,ILockStrategy{
         using var store=Create(Large);
-        using var words=store.CreatePartitionedHashSet<string,TableLock>("words");
-        using var items=store.CreatePartitionedSet<int,Item,TableLock>("items");
+        using var words=store.CreatePartitionedHashSet<string,TLock>("words");
+        using var items=store.CreatePartitionedSet<int,Item,TLock>("items");
         Run(thread=>{
             for(var i=0;i<2000;i++){
                 using(var write=words.BeginWrite()){
@@ -307,10 +538,45 @@ public partial class SharedStores{
                 }
             }
         });
-        Assert.Equal(2000,words.ReadSnapshot().Distinct().Count());
+        Assert.Equal(2000,new global::System.Collections.Generic.HashSet<string>(words.ReadSnapshot()).Count);
         using var read=items.BeginRead();
         Assert.Equal(2000*Threads,read.Count);
         Assert.Equal(3,read.TryGetValue(3,out var item)?item.Value:-1);
+    }
+    /// <summary>全部消す人がいても、消した後に足した行だけが残り、開いている列挙は始めた時点の行を読み切る。</summary>
+    [Theory,InlineData(Large),InlineData(Small*2)]public void RangeLocksAllowClear(long memory){
+        using var store=Create(memory);
+        using var data=store.CreatePartitioned<int,Row,RangeLock>("table");
+        using(var load=data.BeginExclusive()){
+            for(var i=1;i<=60000;i++){
+                load.Add(-i,RowOf(-i,0));
+            }
+        }
+        Run(thread=>{
+            for(var turn=0;turn<40;turn++){
+                using(var write=data.BeginWrite()){
+                    for(var i=turn*500;i<(turn+1)*500;i++){
+                        write.Add(i*Threads+thread,RowOf(i*Threads+thread,turn));
+                    }
+                    if(thread==0&&turn%4==3){
+                        write.Clear();
+                    }else{
+                    }
+                }
+                var seen=new global::System.Collections.Generic.HashSet<int>();
+                foreach(var pair in data.ReadSnapshot()){
+                    Assert.Equal(RowOf(pair.Key,pair.Value.J),pair.Value);
+                    Assert.True(seen.Add(pair.Key));
+                }
+            }
+        });
+        Assert.Equal(memory!=Large,store.Budget.PeakTemporaryStorageBytes>0);
+        using(var last=data.BeginWrite()){
+            last.Clear();
+            last[1]=RowOf(1,1);
+            Assert.Equal(1,last.Count);
+            Assert.Equal(1,Assert.Single(last).Key);
+        }
     }
     private readonly record struct Item(int Id,int Value):global::Seamless.Collections.IRecord<int>{
         public int Key{get=>this.Id;init=>this.Id=value;}
@@ -344,17 +610,29 @@ public partial class SharedStores{
     }
     /// <summary>読む人が続いても書く人は入れ、書く人が続いても読む人は入れる。</summary>
     [Fact]public void NobodyWaitsForever(){
+        Compete<TableLock>(false);
+        Compete<RangeLock>(false);
+        Compete<RangeLock>(true);
+    }
+    private static void Compete<TLock>(bool whole) where TLock:struct,ILockStrategy{
         using var store=Create(Large);
-        using var data=store.CreatePartitioned<int,int,TableLock>("table");
+        using var data=store.CreatePartitioned<int,int,TLock>("table");
         var left=Threads;
         Run(thread=>{
             for(var i=0;Volatile.Read(ref left)!=0;i++){
                 if(thread%2==0){
-                    using var write=data.BeginWrite();
+                    Dictionary<int,int,TLock> write;
+                    if(whole&&i%8==0){
+                        write=data.BeginExclusive();
+                    }else{
+                        write=data.BeginWrite();
+                    }
                     write[thread]=i;
+                    write.Dispose();
                 }else{
                     using var read=data.BeginRead();
-                    Assert.Equal(read.ContainsKey(0),read.TryGetValue(0,out _));
+                    // 消す人はいないので、一度見えた行は見え続ける
+                    Assert.True(!read.ContainsKey(0)||read.TryGetValue(0,out _));
                 }
                 if(i==3000){
                     Interlocked.Decrement(ref left);

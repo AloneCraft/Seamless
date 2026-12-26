@@ -1,18 +1,24 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Threading;
 using Seamless.Execution;
 namespace Seamless.Collections.Partitioned;
 internal sealed unsafe partial class RowTable<TKey,TRow,TItem,TStrategy,TLock>{
     private bool HasRoom(long bytes)=>this.budget.AvailableMemoryBytes>=bytes;
-    /// <summary>メモリを空ける。ファイルを使えないか、索引などの手放せないものだけで上限に達したら例外。</summary>
-    private void MakeRoom(long bytes,long spare){
+    /// <summary>
+    /// メモリを借りる。足りなければ、塊をファイルへ移して空ける。空けた場所を、借りる前にほかの表の人が使ったら、もう一度空ける。
+    /// ファイルを使えないか、索引などの手放せないものだけで上限に達したら例外。
+    /// </summary>
+    private void Borrow(long bytes,long spare){
         var need=checked(bytes+spare);
-        if(!this.TryMakeRoom(need)){
-            throw new ResourceLimitException(ResourceLimitKind.Memory,need,this.budget.MemoryLimitBytes);
-        }else{
-        }
+        do{
+            if(!this.TryMakeRoom(need)){
+                throw new ResourceLimitException(ResourceLimitKind.Memory,need,this.budget.MemoryLimitBytes);
+            }else{
+            }
+        }while(!this.memory.TryAdd(bytes));
     }
     private bool TryMakeRoom(long need){
         if(this.budget.AvailableMemoryBytes>=need){
@@ -29,7 +35,7 @@ internal sealed unsafe partial class RowTable<TKey,TRow,TItem,TStrategy,TLock>{
             }
         }else{
         }
-        if(this.sharers is not null&&this.Largest() is var largest&&largest!=this&&this.EvictOther(largest,need)){
+        if(this.sharers is not null&&this.Largest() is var largest&&largest!=this&&this.EvictOther(largest,need,0)){
             return true;
         }else{
         }
@@ -38,12 +44,10 @@ internal sealed unsafe partial class RowTable<TKey,TRow,TItem,TStrategy,TLock>{
             // この表には、もう移せる行がない。ほかの表の使用区間が終わるのを、少しだけ待つ
             if(this.sharers is null||round==EvictRounds){
                 return false;
-            }else if(round!=0){
-                Thread.Sleep(1);
             }else{
             }
             foreach(var other in this.sharers){
-                if(other!=this&&this.EvictOther(other,need)){
+                if(other!=this&&this.EvictOther(other,need,1)){
                     return true;
                 }else{
                 }
@@ -62,11 +66,11 @@ internal sealed unsafe partial class RowTable<TKey,TRow,TItem,TStrategy,TLock>{
         }
         return largest;
     }
-    /// <summary>ほかの表の行をファイルへ移す。この表の錠を持ったままなので、相手の錠は待たずに試すだけにする。</summary>
-    private bool EvictOther(IMemorySharer other,long need){
+    /// <summary>ほかの表の行をファイルへ移す。この表の錠を持ったままなので、相手の錠はいつまでも待たない。</summary>
+    private bool EvictOther(IMemorySharer other,long need,int milliseconds){
         if(other.Gate==this.gate||other.Gate!.IsHeldForWrite){
             other.Evict(need);
-        }else if(other.Gate.TryEnterWrite()){
+        }else if(milliseconds==0&&other.Gate.TryEnterWrite()||milliseconds!=0&&other.Gate.TryEnterWrite(milliseconds)){
             try{
                 other.Evict(need);
             }finally{
@@ -79,7 +83,7 @@ internal sealed unsafe partial class RowTable<TKey,TRow,TItem,TStrategy,TLock>{
     /// <summary>ほかの表の錠を試す回数。</summary>
     private const int EvictRounds=20;
     SharedLock? IMemorySharer.Gate=>this.gate;
-    long IMemorySharer.MovableBytes=>this.liveBytes-this.spilledBytes;
+    long IMemorySharer.MovableBytes=>this.LiveBytes-this.spilledBytes;
     void IMemorySharer.Evict(long need){
         if(!this.IsDisposed){
             this.CompleteFlush();
@@ -151,7 +155,17 @@ internal sealed unsafe partial class RowTable<TKey,TRow,TItem,TStrategy,TLock>{
     }
     private void Spill(Partition p,int number){
         ref var block=ref p.Blocks[number];
-        this.MoveOut(p,number,this.spill!.Write(new(block.Memory,block.Used),block.Size));
+        var start=0L;
+        if(TLock.IsShared){
+            start=Stopwatch.GetTimestamp();
+        }else{
+        }
+        var file=this.spill!.Write(new(block.Memory,block.Used),block.Size);
+        if(TLock.IsShared){
+            this.CountHeldFile(start);
+        }else{
+        }
+        this.MoveOut(p,number,file);
     }
     /// <summary>塊の場所をファイルに切り替え、メモリを手放す。</summary>
     private void MoveOut(Partition p,int number,long file){
@@ -168,6 +182,24 @@ internal sealed unsafe partial class RowTable<TKey,TRow,TItem,TStrategy,TLock>{
         if(this.partitions[p.Number]==p){
             this.spilledBytes+=block.Used-block.DeadBytes;
         }else{
+        }
+    }
+    private long heldFiles;
+    private long heldFileTicks;
+    /// <summary>表の錠を持ったままファイルを読み書きした回数と時間。読む側の錠を持って読んだ分も含む。範囲の錠で、使用中の印だけを持って読んだ分は含まない。</summary>
+    internal LockWaits HeldFiles=>new(Interlocked.Read(ref this.heldFiles),Stopwatch.GetElapsedTime(0,Interlocked.Read(ref this.heldFileTicks)));
+    private void CountHeldFile(long start){
+        Interlocked.Increment(ref this.heldFiles);
+        Interlocked.Add(ref this.heldFileTicks,Stopwatch.GetTimestamp()-start);
+    }
+    /// <summary>使用区間の中でファイルを読む。</summary>
+    private void ReadFile(Usage u,Span<byte> data,long file){
+        if(!TLock.IsShared||UsesRanges(u)){
+            this.spill!.Read(data,file);
+        }else{
+            var start=Stopwatch.GetTimestamp();
+            this.spill!.Read(data,file);
+            this.CountHeldFile(start);
         }
     }
     // ---- 読み始めた時点 ----

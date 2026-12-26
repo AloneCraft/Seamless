@@ -15,7 +15,7 @@ var readPercent=int.Parse(args[1]);
 var skewed=args[2]=="skewed";
 var batch=int.Parse(args[3]);
 var memory=long.Parse(args[4])<<20;
-string[] methods=["single","table","database","tsavorite"];
+string[] methods=["single","table","range","database","tsavorite"];
 if(args.Length>5&&args[5]!=""){
     methods=args[5].Split(',');
 }
@@ -45,7 +45,7 @@ foreach(var method in methods){
     targets.Add(method,target);
 }
 var runs=(from method in methods from count in threadCounts where method!="single"||count==1 select (method,count)).ToArray();
-var results=runs.ToDictionary(run=>run,_=>new List<(double Rate,double Waits,double WaitShare)>());
+var results=runs.ToDictionary(run=>run,_=>new List<(double Rate,double Waits,double WaitShare,double Files,double FileShare)>());
 var random=new Random(3);
 for(var turn=0;turn<=repeats+1;turn++){
     random.Shuffle(runs);
@@ -63,7 +63,11 @@ foreach(var method in methods){
         if(results.TryGetValue((method,count),out var list)){
             var rate=Median(list.Select(r=>r.Rate));
             var each=count*1e9/rate;
-            Console.WriteLine($"{method,-10} threads {count} read {readPercent,3}% {args[2],-7} rows/use {batch,4} mem {args[4],4}: {rate/1e6,7:F2} M rows/s | {each,7:F0} ns/row per thread | waits {Median(list.Select(r=>r.Waits)),5:F1}% of uses, {Median(list.Select(r=>r.WaitShare)),5:F1}% of time | min {list.Min(r=>r.Rate)/1e6:F2} max {list.Max(r=>r.Rate)/1e6:F2}");
+            var files="";
+            if(list.Any(r=>r.Files!=0)){
+                files=$" | file use under lock {Median(list.Select(r=>r.Files)):F1} per 1000 rows, {Median(list.Select(r=>r.FileShare)):F1}% of time";
+            }
+            Console.WriteLine($"{method,-10} threads {count} read {readPercent,3}% {args[2],-7} rows/use {batch,4} mem {args[4],4}: {rate/1e6,7:F2} M rows/s | {each,7:F0} ns/row per thread | waits {Median(list.Select(r=>r.Waits)),5:F1}% of uses, {Median(list.Select(r=>r.WaitShare)),5:F1}% of time | min {list.Min(r=>r.Rate)/1e6:F2} max {list.Max(r=>r.Rate)/1e6:F2}{files}");
         }
     }
 }
@@ -81,6 +85,13 @@ static double Median(IEnumerable<double> values){
 Target Create(string method,Store store)=>method switch{
     "single"=>new Single(store,rows),
     "table"=>Table(store),
+    "range"=>new Shared<RangeLock>(store,rows),
+    "range64"=>new Shared<Ranges64>(store,rows),
+    "range1k"=>new Shared<Ranges1K>(store,rows),
+    "range4k"=>new Shared<Ranges4K>(store,rows),
+    "range64k"=>new Shared<Ranges64K>(store,rows),
+    "exclusive"=>new Shared<RangeLock>(store,rows,true),
+    "range4"=>new Many<SeparateLocks,RangeLock>(store,rows,4),
     "database"=>new Many<DatabaseLock,GuardedByDatabase>(store,rows,1),
     "table4"=>new Many<SeparateLocks,TableLock>(store,rows,4),
     "database4"=>new Many<DatabaseLock,GuardedByDatabase>(store,rows,4),
@@ -89,13 +100,14 @@ Target Create(string method,Store store)=>method switch{
 };
 // 錠の型がまだない版の Runtime とも比べられるように、呼ぶまで型を読み込まない
 [MethodImpl(MethodImplOptions.NoInlining)]Target Table(Store store)=>new Shared<TableLock>(store,rows);
-(double,double,double) Once(Target target,int count,int turn){
+(double,double,double,double,double) Once(Target target,int count,int turn){
     var stop=false;
     var done=new long[count*16];
     var uses=new long[count*16];
     using var ready=new Barrier(count+1);
     var threads=new Thread[count];
     var before=target.Waits;
+    var filesBefore=target.HeldFiles;
     for(var t=0;t<count;t++){
         var thread=t;
         threads[t]=new(()=>{
@@ -145,12 +157,15 @@ Target Create(string method,Store store)=>method switch{
     }
     elapsed=(elapsed+Stopwatch.GetElapsedTime(start))/2;
     var after=target.Waits;
-    return (done.Sum()/elapsed.TotalSeconds,100.0*(after.Count-before.Count)/uses.Sum(),100.0*(after.Time-before.Time).TotalSeconds/elapsed.TotalSeconds/count);
+    var files=target.HeldFiles;
+    return (done.Sum()/elapsed.TotalSeconds,100.0*(after.Count-before.Count)/uses.Sum(),100.0*(after.Time-before.Time).TotalSeconds/elapsed.TotalSeconds/count,1000.0*(files.Count-filesBefore.Count)/done.Sum(),100.0*(files.Time-filesBefore.Time).TotalSeconds/elapsed.TotalSeconds/count);
 }
 abstract class Target:IDisposable{
     public abstract void Load();
     public abstract Worker Open();
     public virtual LockWaits Waits=>default;
+    /// <summary>錠を持ったままファイルを読み書きした回数と時間。</summary>
+    public virtual LockWaits HeldFiles=>default;
     public abstract void Dispose();
 }
 abstract class Worker:IDisposable{
@@ -184,18 +199,20 @@ sealed class Single(Store store,int rows):Target{
         public override void Dispose()=>table.Dispose();
     }
 }
-sealed class Shared<TLock>(Store store,int rows):Target where TLock:struct,ILockStrategy{
+/// <param name="exclusive">書く使用区間を、表全体を押さえて始める。</param>
+sealed class Shared<TLock>(Store store,int rows,bool exclusive=false):Target where TLock:struct,ILockStrategy{
     private readonly DictionaryStore<long,Row,TLock> data=store.CreatePartitioned<long,Row,TLock>("table",rows);
     public override void Load(){
-        using var table=this.data.BeginWrite();
+        using var table=this.data.BeginExclusive();
         for(var i=0L;i<rows;i++){
             table[i]=Row.Of(i,0);
         }
     }
-    public override Worker Open()=>new User(this.data);
+    public override Worker Open()=>new User(this.data,exclusive);
     public override LockWaits Waits=>this.data.Waits;
+    public override LockWaits HeldFiles=>this.data.HeldFiles;
     public override void Dispose()=>this.data.Dispose();
-    private sealed class User(DictionaryStore<long,Row,TLock> data):Worker{
+    private sealed class User(DictionaryStore<long,Row,TLock> data,bool exclusive):Worker{
         public override void Read(ReadOnlySpan<long> keys){
             using var table=data.BeginRead();
             foreach(var key in keys){
@@ -204,7 +221,15 @@ sealed class Shared<TLock>(Store store,int rows):Target where TLock:struct,ILock
             }
         }
         public override void Write(ReadOnlySpan<long> keys,int turn){
-            using var table=data.BeginWrite();
+            if(exclusive){
+                using var table=data.BeginExclusive();
+                Fill(table,keys,turn);
+            }else{
+                using var table=data.BeginWrite();
+                Fill(table,keys,turn);
+            }
+        }
+        private static void Fill(Seamless.Collections.Partitioned.Dictionary<long,Row,TLock> table,ReadOnlySpan<long> keys,int turn){
             foreach(var key in keys){
                 table[key]=Row.Of(key,turn);
             }
@@ -212,6 +237,27 @@ sealed class Shared<TLock>(Store store,int rows):Target where TLock:struct,ILock
         public override void Dispose(){
         }
     }
+}
+// 範囲の数を変えて測るための錠。製品の範囲の錠は、測って選んだ数だけを使う
+readonly struct Ranges64:ILockIn<SeparateLocks>{
+    static bool ILockStrategy.IsShared=>true;
+    static bool ILockStrategy.IsGuardedOutside=>false;
+    static int ILockStrategy.Ranges=>64;
+}
+readonly struct Ranges1K:ILockIn<SeparateLocks>{
+    static bool ILockStrategy.IsShared=>true;
+    static bool ILockStrategy.IsGuardedOutside=>false;
+    static int ILockStrategy.Ranges=>1024;
+}
+readonly struct Ranges4K:ILockIn<SeparateLocks>{
+    static bool ILockStrategy.IsShared=>true;
+    static bool ILockStrategy.IsGuardedOutside=>false;
+    static int ILockStrategy.Ranges=>4096;
+}
+readonly struct Ranges64K:ILockIn<SeparateLocks>{
+    static bool ILockStrategy.IsShared=>true;
+    static bool ILockStrategy.IsGuardedOutside=>false;
+    static int ILockStrategy.Ranges=>65536;
 }
 /// <summary>
 /// 行を同じ数ずつ持つ表を <paramref name="count"/> 個持つコンテナー。使用区間ごとに1つの表だけを使い、使う表は順に替える。

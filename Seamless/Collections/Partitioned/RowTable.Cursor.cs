@@ -8,12 +8,17 @@ internal sealed unsafe partial class RowTable<TKey,TRow,TItem,TStrategy,TLock>{
     /// <summary>使用区間の中で列挙する。錠はもう持っているので、取り直さない。</summary>
     internal IEnumerator<TItem> GetEnumerator(Usage u){
         ObjectDisposedException.ThrowIf(this.IsDisposed,this);
-        return new LiveCursor(this,u);
+        if(UsesRanges(u)){
+            // ほかの人が同時に変えるので、写しながら読む
+            return new CopyCursor(this,u);
+        }else{
+            return new LiveCursor(this,u);
+        }
     }
     /// <summary>使用区間の外で列挙する。塊を写す間だけ錠を取るので、長く読んでも書く人を止めない。</summary>
     internal IEnumerator<TItem> GetSnapshotEnumerator(){
         if(TLock.IsShared){
-            return new CopyCursor(this);
+            return new CopyCursor(this,null);
         }else{
             // 錠なしの表はほかの人がいないので、その場所で読める
             ObjectDisposedException.ThrowIf(this.IsDisposed,this);
@@ -33,6 +38,7 @@ internal sealed unsafe partial class RowTable<TKey,TRow,TItem,TStrategy,TLock>{
         /// <summary>開いた時点で書きかけだった塊と、その長さ。ここより後ろの行は、開いた後に足された。</summary>
         protected readonly (int Block,int Used)[] ends=new (int,int)[PartitionCount];
         protected bool closed;
+        private bool abandoned;
         protected TItem current=default!;
         private byte[] patched=[];
         /// <summary>開いた時点の版。</summary>
@@ -133,6 +139,17 @@ internal sealed unsafe partial class RowTable<TKey,TRow,TItem,TStrategy,TLock>{
             }
         }
         protected void DropBuffer()=>this.patched=[];
+        /// <summary>使用区間が終わった。続けて使うと例外にする。</summary>
+        internal void Abandon(){
+            this.abandoned=true;
+            this.closed=true;
+        }
+        protected void CheckAbandoned(){
+            if(this.abandoned){
+                throw new InvalidOperationException("The use of the table that this enumeration belongs to has ended.");
+            }else{
+            }
+        }
     }
     /// <summary>
     /// 使用区間の中の列挙。行をその場所で読み、ファイルにある塊だけを、塊ごとに自分の置き場へ読む。
@@ -143,7 +160,6 @@ internal sealed unsafe partial class RowTable<TKey,TRow,TItem,TStrategy,TLock>{
         private byte[] buffer=[];
         private int bufferedBlock;
         private long charged;
-        private bool abandoned;
         /// <summary>使用区間の外で始めたので、置き場も自分で片付ける。</summary>
         private readonly bool owns;
         internal LiveCursor(RowTable<TKey,TRow,TItem,TStrategy,TLock> table,Usage u,bool owns=false):base(table){
@@ -160,10 +176,7 @@ internal sealed unsafe partial class RowTable<TKey,TRow,TItem,TStrategy,TLock>{
         object? IEnumerator.Current=>this.current;
         public bool MoveNext(){
             if(this.closed){
-                if(this.abandoned){
-                    throw new InvalidOperationException("The use of the table that this enumeration belongs to has ended.");
-                }else{
-                }
+                this.CheckAbandoned();
                 return false;
             }else{
             }
@@ -227,11 +240,6 @@ internal sealed unsafe partial class RowTable<TKey,TRow,TItem,TStrategy,TLock>{
             return data;
         }
         void IEnumerator.Reset()=>throw new NotSupportedException();
-        /// <summary>使用区間が終わった。続けて使うと例外にする。</summary>
-        internal void Abandon(){
-            this.abandoned=true;
-            this.closed=true;
-        }
         public void Dispose(){
             if(this.closed){
                 return;
@@ -260,47 +268,73 @@ internal sealed unsafe partial class RowTable<TKey,TRow,TItem,TStrategy,TLock>{
     /// ファイルにある塊は場所だけを控え、錠を離してから読む。
     /// </summary>
     private sealed class CopyCursor:Cursor,IEnumerator<TItem>{
-        private readonly Usage usage=new();
+        /// <summary>この列挙が始まった使用区間。外で始めたら null。</summary>
+        private readonly Usage? outer;
+        internal readonly Usage Usage=new();
         private readonly byte[] buffer;
         private readonly ulong[] dead=new ulong[DeadMapBytes(BlockBytes)/8];
         private bool anyDead;
         private System.Collections.Generic.Dictionary<int,Old>? olds;
         private int at;
         private int used;
-        internal CopyCursor(RowTable<TKey,TRow,TItem,TStrategy,TLock> table):base(table){
-            ThreadUsage.Check();
+        internal CopyCursor(RowTable<TKey,TRow,TItem,TStrategy,TLock> table,Usage? outer):base(table){
+            this.outer=outer;
+            this.Usage.Gate=table.gate;
+            this.Leave();
             try{
-                this.Enter();
-                // 書く人はいないので、全区画の終わりの場所は同じ時点のものになる
-                lock(table.cursors){
-                    this.Start(Interlocked.Increment(ref table.version));
-                    table.cursors.Add(this);
+                if(TLock.Ranges!=0){
+                    table.EnterGate();
+                    try{
+                        table.Reserve(this.Usage,true);
+                        this.Start(++table.version);
+                        table.cursors.Add(this);
+                    }finally{
+                        table.ExitGate();
+                    }
+                }else{
+                    this.Enter();
+                    // 書く人はいないので、全区画の終わりの場所は同じ時点のものになる
+                    lock(table.cursors){
+                        this.Start(Interlocked.Increment(ref table.version));
+                        table.cursors.Add(this);
+                    }
+                    table.gate!.ExitRead(this.Usage.Slot);
                 }
-                table.gate!.ExitRead(this.usage.Slot);
             }catch{
-                table.memory.Return(this.usage.Charged);
+                table.memory.Return(this.Usage.Charged);
                 throw;
             }
-            this.buffer=GC.AllocateUninitializedArray<byte>((int)this.usage.Charged,true);
+            this.buffer=GC.AllocateUninitializedArray<byte>((int)this.Usage.Charged,true);
+            outer?.Cursors.Add(this);
+            outer?.Return();
+        }
+        /// <summary>表の錠を取る前に、始まった使用区間の、使用中の印を外す。外で始めた列挙は、使用区間の中では進められない。</summary>
+        private void Leave(){
+            if(this.outer is null){
+                ThreadUsage.Check();
+            }else{
+                ThreadUsage.CheckOwner((object?)this.outer.Group??this.outer);
+                this.outer.Leave();
+            }
         }
         /// <summary>読む側の錠を取る。塊を写す置き場の分を、先に借りてから入る。</summary>
         private void Enter(){
             var gate=this.table.gate!;
             while(true){
-                this.usage.Slot=gate.EnterRead();
+                this.Usage.Slot=gate.EnterRead();
                 try{
-                    if(this.table.TryPrepare(this.usage,true)){
+                    if(this.table.TryPrepare(this.Usage,true)){
                         return;
                     }else{
                     }
                 }catch{
-                    gate.ExitRead(this.usage.Slot);
+                    gate.ExitRead(this.Usage.Slot);
                     throw;
                 }
-                gate.ExitRead(this.usage.Slot);
+                gate.ExitRead(this.Usage.Slot);
                 gate.EnterWrite();
                 try{
-                    this.table.Reserve(this.usage,true);
+                    this.table.Reserve(this.Usage,true);
                 }finally{
                     gate.ExitWrite();
                 }
@@ -309,6 +343,7 @@ internal sealed unsafe partial class RowTable<TKey,TRow,TItem,TStrategy,TLock>{
         object? IEnumerator.Current=>this.current;
         public bool MoveNext(){
             if(this.closed){
+                this.CheckAbandoned();
                 return false;
             }else{
             }
@@ -335,14 +370,25 @@ internal sealed unsafe partial class RowTable<TKey,TRow,TItem,TStrategy,TLock>{
         }
         /// <summary>次の塊を写す。もうなければ false。</summary>
         private bool Copy(byte* data){
-            ThreadUsage.Check();
+            this.Leave();
             var file=-1L;
-            var slot=this.table.gate!.EnterRead();
-            try{
-                ObjectDisposedException.ThrowIf(this.table.IsDisposed,this.table);
-                file=this.CopyUnderLock(data);
-            }finally{
-                this.table.gate.ExitRead(slot);
+            if(TLock.Ranges!=0){
+                this.table.EnterGate();
+                try{
+                    ObjectDisposedException.ThrowIf(this.table.IsDisposed,this.table);
+                    file=this.CopyUnderLock(data);
+                }finally{
+                    this.table.ExitGate();
+                }
+                this.outer?.Return();
+            }else{
+                var slot=this.table.gate!.EnterRead();
+                try{
+                    ObjectDisposedException.ThrowIf(this.table.IsDisposed,this.table);
+                    file=this.CopyUnderLock(data);
+                }finally{
+                    this.table.gate.ExitRead(slot);
+                }
             }
             if(file>=0){
                 try{
@@ -397,15 +443,17 @@ internal sealed unsafe partial class RowTable<TKey,TRow,TItem,TStrategy,TLock>{
                 return;
             }else{
             }
-            ThreadUsage.Check();
+            this.Leave();
             this.closed=true;
             this.DropBuffer();
-            this.table.CloseSnapshot(this,this.usage);
+            this.outer?.Cursors.Remove(this);
+            this.table.CloseSnapshot(this,this.Usage);
+            this.outer?.Return();
         }
     }
     /// <summary>使用区間の外の列挙を閉じる。残した行は区画ごとに錠を取り直して片付け、ほかの人を長く止めない。</summary>
     private void CloseSnapshot(Cursor cursor,Usage u){
-        u.Writes=true;
+        u.Whole=true;
         try{
             var last=false;
             for(var i=-1;i<=PartitionCount;i++){
@@ -413,7 +461,7 @@ internal sealed unsafe partial class RowTable<TKey,TRow,TItem,TStrategy,TLock>{
                     continue;
                 }else{
                 }
-                this.gate!.EnterWrite();
+                this.EnterGate();
                 try{
                     if(this.IsDisposed){
                         return;
@@ -427,7 +475,7 @@ internal sealed unsafe partial class RowTable<TKey,TRow,TItem,TStrategy,TLock>{
                         this.FreeCleared();
                     }
                 }finally{
-                    this.gate.ExitWrite();
+                    this.ExitGate();
                 }
                 if(!last){
                     return;

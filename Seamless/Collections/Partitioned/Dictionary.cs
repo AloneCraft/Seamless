@@ -52,9 +52,9 @@ public class Dictionary<TKey,TValue,TLock>:global::System.Collections.Generic.ID
     public bool IsDisposed{get;private set;}
     void ITableHandle.End()=>this.IsDisposed=true;
     public bool IsReadOnly=>false;
-    public int Count=>checked((int)this.Table.Count);
-    public long EntryCount=>this.Table.Count;
-    public long GetLongCount()=>this.Table.Count;
+    public int Count=>checked((int)this.Table.GetCount(this.usage));
+    public long EntryCount=>this.Table.GetCount(this.usage);
+    public long GetLongCount()=>this.Table.GetCount(this.usage);
     public TValue this[TKey key]{
         get{
             if(this.Table.TryGet(this.usage,key,out var value)){
@@ -112,7 +112,7 @@ public class Dictionary<TKey,TValue,TLock>:global::System.Collections.Generic.ID
     public bool Remove(TKey key)=>this.Writable.Remove(this.usage,key);
     public bool Remove(TKey key,[MaybeNullWhen(false)]out TValue value)=>this.Writable.Remove(this.usage,key,out value);
     public bool Remove(KeyValuePair<TKey,TValue> item)=>this.Contains(item)&&this.Writable.Remove(this.usage,item.Key);
-    public void Clear()=>this.Writable.Clear();
+    public void Clear()=>this.Writable.Clear(this.usage);
     public void CopyTo(KeyValuePair<TKey,TValue>[] array,int arrayIndex)=>CopyHelper.Copy(this,this.GetLongCount(),array,arrayIndex);
     public IEnumerator<KeyValuePair<TKey,TValue>> GetEnumerator()=>this.Table.GetEnumerator(this.usage);
     IEnumerator IEnumerable.GetEnumerator()=>this.GetEnumerator();

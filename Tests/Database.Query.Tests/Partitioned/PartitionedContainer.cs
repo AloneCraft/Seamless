@@ -15,6 +15,13 @@ using global::Seamless.Collections.Partitioned;
         HashSet<string> Names{get;}
     }
 }
+[PartitionedContainer]public sealed partial class RangeLockedShop{
+    public interface ITables{
+        [TableLock(TableLockKind.Range)]Dictionary<int,long> Stock{get;}
+        [TableLock(TableLockKind.Table)]Set<int,Order> Orders{get;}
+        [TableLock(TableLockKind.Range)]HashSet<string> Names{get;}
+    }
+}
 [PartitionedContainer(ContainerLockKind.SingleUser)]public sealed partial class SingleUserShop{
     public interface ITables{
         Dictionary<int,long> Stock{get;}
@@ -111,6 +118,63 @@ public class PartitionedContainer{
                 }
             }
         });
+    }
+    /// <summary>範囲の錠の表と表の錠の表を、どの順に選び、どの始め方を混ぜても、止まらず、全体を押さえた変更は1つのまとまりに見える。</summary>
+    [Theory,InlineData(Large),InlineData(Small*2)]public void RangeLocksMixWithTableLocks(long memory){
+        using var store=Create(memory);
+        using var shop=new RangeLockedShop(store);
+        using(var use=shop.BeginExclusive(RangeLockedShop.Tables.Stock)){
+            for(var i=0;i<Items;i++){
+                use.Stock.Add(i,Start);
+            }
+        }
+        Run(thread=>{
+            var random=new Random(thread);
+            for(var turn=0;turn<600;turn++){
+                switch((thread+turn)%4){
+                    case 0:
+                        using(var use=shop.BeginExclusive(RangeLockedShop.Tables.Orders|RangeLockedShop.Tables.Stock,RangeLockedShop.Tables.Names)){
+                            for(var n=0;n<20;n++){
+                                var item=random.Next(Items);
+                                use.Stock[item]-=1;
+                                use.Orders.Add(new((turn*20+n)*Threads+thread,item,1));
+                            }
+                        }
+                        break;
+                    case 1:
+                        using(var use=shop.BeginWrite(RangeLockedShop.Tables.Names,RangeLockedShop.Tables.Stock)){
+                            for(var n=0;n<20;n++){
+                                Assert.True(use.Names.Add("name"+thread+"-"+turn+"-"+n));
+                                Assert.True(use.Stock.ContainsKey(random.Next(Items)));
+                            }
+                            if(turn%50==0){
+                                Assert.True(use.Names.Count>=20);
+                            }else{
+                            }
+                        }
+                        break;
+                    case 2:
+                        // 自分の番号の行だけを足して消す。在庫と注文の合計には関わらない
+                        using(var use=shop.BeginWrite(RangeLockedShop.Tables.Stock)){
+                            use.Stock[-1-thread]=0;
+                            Assert.True(use.Stock.Remove(-1-thread));
+                        }
+                        break;
+                    default:
+                        // 注文の表の錠を持つ間は、両方を変える人は入れない
+                        using(var use=shop.BeginRead(RangeLockedShop.Tables.Stock|RangeLockedShop.Tables.Orders)){
+                            if(turn%10==0){
+                                Assert.Equal(Items*Start,Sum(use.Stock)+Sum(use.Orders));
+                            }else{
+                                Assert.True(use.Stock.ContainsKey(random.Next(Items)));
+                            }
+                        }
+                        break;
+                }
+            }
+        });
+        Assert.Equal(Threads*600/4*20,shop.Names.ReadSnapshot().Count());
+        Assert.True(store.Budget.PeakMemoryBytes<=memory);
     }
     [Fact]public void SingleUserRefusesOthers(){
         using var store=Create(Large);

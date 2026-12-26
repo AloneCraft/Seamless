@@ -5,6 +5,8 @@ public interface ILockStrategy{
     internal static abstract bool IsShared{get;}
     /// <summary>コンテナーが守るので、表だけでは使えない。</summary>
     internal static abstract bool IsGuardedOutside{get;}
+    /// <summary>表を分ける範囲の数。64以上65,536以下の2のべき乗。範囲の錠でなければ0。</summary>
+    internal static abstract int Ranges{get;}
 }
 /// <summary>コンテナー全体の錠の種類。</summary>
 public interface IContainerLock{
@@ -17,17 +19,29 @@ public interface ILockIn<TContainer>:ILockStrategy where TContainer:struct,ICont
 public readonly struct SingleUser:ILockIn<SingleUser>,IContainerLock{
     static bool ILockStrategy.IsShared=>false;
     static bool ILockStrategy.IsGuardedOutside=>false;
+    static int ILockStrategy.Ranges=>0;
     static bool IContainerLock.IsDatabase=>false;
 }
 /// <summary>表の錠。使用区間の最初に1回だけ取り、行の操作の中では何もしない。読む人は何人でも、書く人は1人。</summary>
 public readonly struct TableLock:ILockIn<SeparateLocks>{
     static bool ILockStrategy.IsShared=>true;
     static bool ILockStrategy.IsGuardedOutside=>false;
+    static int ILockStrategy.Ranges=>0;
+}
+/// <summary>
+/// ハッシュの範囲の錠。1つの行の操作ごとに、その行の範囲だけを押さえる。範囲が違えば、書く人も同時に動ける。
+/// 使用区間の途中でも、ほかの人の変更が見える。複数の行を1つのまとまりとして読み書きするときや、大量に変えるときは、表全体を押さえて始める。
+/// </summary>
+public readonly struct RangeLock:ILockIn<SeparateLocks>{
+    static bool ILockStrategy.IsShared=>true;
+    static bool ILockStrategy.IsGuardedOutside=>false;
+    static int ILockStrategy.Ranges=>4096;
 }
 /// <summary>表は錠を持たない。コンテナーのDB全体の錠が守る。</summary>
 public readonly struct GuardedByDatabase:ILockIn<DatabaseLock>{
     static bool ILockStrategy.IsShared=>true;
     static bool ILockStrategy.IsGuardedOutside=>true;
+    static int ILockStrategy.Ranges=>0;
 }
 /// <summary>コンテナー全体の錠は持たず、表ごとの錠で守る。</summary>
 public readonly struct SeparateLocks:IContainerLock{

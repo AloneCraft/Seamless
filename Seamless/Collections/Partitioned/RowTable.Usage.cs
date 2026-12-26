@@ -37,16 +37,27 @@ internal sealed unsafe partial class RowTable<TKey,TRow,TItem,TStrategy,TLock>{
         public FlushJob? Job;
         /// <summary>錠を離した後に場所を空けてもらう、同じコンテナーの表。</summary>
         public IMemorySharer? Relieves;
-        public readonly List<LiveCursor> Cursors=[];
+        /// <summary>予算から借りた量のうち、読む準備で決めた分。</summary>
+        public long Prepared;
+        public readonly List<Cursor> Cursors=[];
         public byte[]? Remembered;
         public int RememberedBytes;
         public readonly List<(ulong Hash,long Address,long Block,int At)> Rows=[];
-        internal static Usage Rent(RowTable<TKey,TRow,TItem,TStrategy,TLock> table,bool writes){
+        /// <param name="whole">範囲の錠の表を、全体で押さえるか。ほかの錠では、書くかどうかで決まる。</param>
+        internal static Usage Rent(RowTable<TKey,TRow,TItem,TStrategy,TLock> table,bool writes,bool whole){
             var u=spare??new();
             spare=null;
             u.table=table;
             u.Gate=table.gate;
             u.Writes=writes;
+            if(TLock.Ranges!=0){
+                u.Whole=whole;
+            }else{
+                u.Whole=writes;
+            }
+            u.IsInside=false;
+            u.Companions=null;
+            u.Group=null;
             return u;
         }
         internal override bool TryPrepare()=>this.table.TryPrepare(this,false);
@@ -64,9 +75,6 @@ internal sealed unsafe partial class RowTable<TKey,TRow,TItem,TStrategy,TLock>{
         internal override void Finish()=>this.table.Finish(this);
         /// <summary>置き場は、もう返してある。</summary>
         internal void GiveBack(){
-            this.LoadedCapacity=0;
-            this.LoadedBlock=0;
-            this.WorkCapacity=0;
             this.FileReads=0;
             this.Steps.Clear();
             this.table=null!;
@@ -87,16 +95,19 @@ internal sealed unsafe partial class RowTable<TKey,TRow,TItem,TStrategy,TLock>{
         get{
             if(this.gate is null){
                 return default;
-            }else{
+            }else if(this.ranges is null){
                 return this.gate.Waits;
+            }else{
+                var (count,time)=this.ranges.Waits;
+                return new(this.gate.Waits.Count+count,this.gate.Waits.Time+time);
             }
         }
     }
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]private static bool CanMove(Usage u)=>!TLock.IsShared||u.Writes;
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]private static bool CanMove(Usage u)=>!TLock.IsShared||u.Whole;
     // ---- 使い始めと使い終わり ----
     /// <summary>この表だけの使用区間を始める。</summary>
-    internal Usage Begin(bool writes){
-        var u=Usage.Rent(this,writes);
+    internal Usage Begin(bool writes,bool whole=false){
+        var u=Usage.Rent(this,writes,whole);
         TableUse use=u;
         if(TLock.IsShared){
             ThreadUsage.Begin(u);
@@ -136,6 +147,7 @@ internal sealed unsafe partial class RowTable<TKey,TRow,TItem,TStrategy,TLock>{
     private void StartWriting(Usage u){
         ObjectDisposedException.ThrowIf(this.IsDisposed,this);
         if(TLock.IsShared){
+            this.whole=true;
             this.FinishFlush();
         }else if(this.single is not null){
             throw new InvalidOperationException("The store already has an open collection. Dispose it before creating another.");
@@ -147,15 +159,20 @@ internal sealed unsafe partial class RowTable<TKey,TRow,TItem,TStrategy,TLock>{
     /// <param name="block">塊を必ず1つ借りる。false なら、ファイルに行があるときだけ借りる。</param>
     private bool TryPrepare(Usage u,bool block){
         ObjectDisposedException.ThrowIf(this.IsDisposed,this);
-        var need=this.Need(block);
-        if(need!=0&&u.Charged==0){
+        var more=this.Need(block)-u.Prepared;
+        if(more<=0){
+            return true;
+        }else if(u.Charged==0){
             u.Charged=Interlocked.Exchange(ref this.lent[u.Slot].Value,0);
         }else{
         }
-        if(need<=u.Charged||this.memory.TryAdd(need-u.Charged)){
-            u.Charged=Math.Max(u.Charged,need);
-            u.Spare=need;
-            u.CanRemember=u.Charged>=need+RememberBytes;
+        // 前の人が残した分や、場所を空けて借りた分が、もうあるかもしれない
+        var left=u.Charged-u.Prepared;
+        if(more<=left||this.memory.TryAdd(more-left)){
+            u.Prepared+=more;
+            u.Charged=Math.Max(u.Charged,u.Prepared);
+            u.Spare+=more;
+            u.CanRemember=u.Charged>=u.Prepared+RememberBytes;
             return true;
         }else{
             return false;
@@ -165,8 +182,7 @@ internal sealed unsafe partial class RowTable<TKey,TRow,TItem,TStrategy,TLock>{
         ObjectDisposedException.ThrowIf(this.IsDisposed,this);
         var more=this.Need(block)-u.Charged;
         if(more>0){
-            this.MakeRoom(more,0);
-            this.memory.Add(more);
+            this.Borrow(more,0);
             u.Charged+=more;
         }else{
         }
@@ -176,6 +192,13 @@ internal sealed unsafe partial class RowTable<TKey,TRow,TItem,TStrategy,TLock>{
             return this.largestBlock;
         }else if(this.spilledBytes==0){
             return 0;
+        }else if(TLock.Ranges!=0){
+            // 範囲の錠では1行ずつしか読まない
+            if(TStrategy.Size!=0){
+                return Round(TStrategy.Size);
+            }else{
+                return Math.Max(ReadBytes,Volatile.Read(ref this.largestRow));
+            }
         }else if(TStrategy.Size!=0){
             return this.largestBlock+Round(TStrategy.Size);
         }else{
@@ -190,9 +213,14 @@ internal sealed unsafe partial class RowTable<TKey,TRow,TItem,TStrategy,TLock>{
         }
     }
     private void Close(Usage u){
-        if(CanMove(u)){
+        foreach(var cursor in u.Cursors){
+            cursor.Abandon();
+        }
+        if(UsesRanges(u)){
+            // 列挙は、使用中の印を外してから片付ける
+            return;
+        }else if(CanMove(u)){
             foreach(var cursor in u.Cursors){
-                cursor.Abandon();
                 if(this.Forget(cursor)){
                     this.Settle(u);
                 }else{
@@ -200,18 +228,20 @@ internal sealed unsafe partial class RowTable<TKey,TRow,TItem,TStrategy,TLock>{
             }
             if(TLock.IsShared){
                 this.PlanFlush(u);
+                this.whole=false;
             }else{
             }
         }else{
-            foreach(var cursor in u.Cursors){
-                cursor.Abandon();
-            }
         }
         u.Cursors.Clear();
     }
     private void Finish(Usage u){
         try{
             if(TLock.IsShared){
+                foreach(var cursor in u.Cursors){
+                    this.CloseSnapshot(cursor,((CopyCursor)cursor).Usage);
+                }
+                u.Cursors.Clear();
                 if(u.Rows.Count!=0){
                     this.PromoteRemembered(u);
                 }else{
@@ -230,7 +260,11 @@ internal sealed unsafe partial class RowTable<TKey,TRow,TItem,TStrategy,TLock>{
         NativeMemory.AlignedFree(u.Loaded);
         NativeMemory.AlignedFree(u.Work);
         u.Loaded=null;
+        u.LoadedCapacity=0;
+        u.LoadedBlock=0;
         u.Work=null;
+        u.WorkCapacity=0;
+        u.Prepared=0;
         if(u.Remembered is not null){
             ArrayPool<byte>.Shared.Return(u.Remembered);
             u.Remembered=null;
@@ -255,10 +289,10 @@ internal sealed unsafe partial class RowTable<TKey,TRow,TItem,TStrategy,TLock>{
         var more=bytes-u.Spare;
         if(more>0){
             if(CanMove(u)){
-                this.MakeRoom(more,spare);
+                this.Borrow(more,spare);
             }else{
+                this.memory.Add(more);
             }
-            this.memory.Add(more);
             u.Charged+=more;
             u.Spare=0;
         }else{
@@ -336,7 +370,7 @@ internal sealed unsafe partial class RowTable<TKey,TRow,TItem,TStrategy,TLock>{
             }else{
             }
             // ここから先は書く人として動く
-            u.Writes=true;
+            u.Whole=true;
             fixed(byte* rows=u.Remembered){
                 foreach(var (hash,address,id,at) in u.Rows){
                     var p=this.partitions[hash&(PartitionCount-1)];
@@ -349,7 +383,7 @@ internal sealed unsafe partial class RowTable<TKey,TRow,TItem,TStrategy,TLock>{
                 }
             }
         }finally{
-            u.Writes=false;
+            u.Whole=false;
             this.gate.ExitWrite();
         }
     }

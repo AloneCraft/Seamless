@@ -122,6 +122,8 @@ internal sealed class SharedLock{
         }else{
         }
     }
+    /// <summary>書く人が使っているか、待っているか。</summary>
+    internal bool IsClosed=>Volatile.Read(ref this.closed)!=0;
     /// <summary>このスレッドが、書く側で持っているか。</summary>
     internal bool IsHeldForWrite=>Monitor.IsEntered(this.writers);
     /// <summary>ほかの人が使っていれば、待たずに false。もう持っているスレッドが呼んではいけない。</summary>
@@ -142,6 +144,24 @@ internal sealed class SharedLock{
             this.ExitWrite();
             return false;
         }
+    }
+    /// <summary>新しい人を止めて、使っている人が出るのを少しだけ待つ。出なければ、取らずに false。もう持っているスレッドが呼んではいけない。</summary>
+    internal bool TryEnterWrite(int milliseconds){
+        if(!Monitor.TryEnter(this.writers,milliseconds)){
+            return false;
+        }else{
+        }
+        this.Shut();
+        var start=Stopwatch.GetTimestamp();
+        while(!this.IsDrained()){
+            if(Stopwatch.GetElapsedTime(start).TotalMilliseconds>=milliseconds){
+                this.ExitWrite();
+                return false;
+            }else{
+                Thread.Yield();
+            }
+        }
+        return true;
     }
     internal void ExitWrite(){
         lock(this.gate){

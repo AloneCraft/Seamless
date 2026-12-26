@@ -50,8 +50,8 @@ public class Set<TKey,TRecord,TLock>:Seamless.Collections.ISet<TKey,TRecord>,ICo
     public bool IsDisposed{get;private set;}
     void ITableHandle.End()=>this.IsDisposed=true;
     public bool IsReadOnly=>false;
-    public int Count=>checked((int)this.Table.Count);
-    public long GetLongCount()=>this.Table.Count;
+    public int Count=>checked((int)this.Table.GetCount(this.usage));
+    public long GetLongCount()=>this.Table.GetCount(this.usage);
     /// <summary>行を足す。同じ行があれば false。同じキーで中身の違う行があれば例外。</summary>
     public bool Add(TRecord item){
         if(this.Writable.Add(this.usage,item.Key,item)){
@@ -93,7 +93,7 @@ public class Set<TKey,TRecord,TLock>:Seamless.Collections.ISet<TKey,TRecord>,ICo
     public bool Remove(TKey key,[MaybeNullWhen(false)]out TRecord value)=>this.Writable.Remove(this.usage,key,out value);
     public bool RemoveKey(TKey key)=>this.Writable.Remove(this.usage,key);
     public bool RemoveKey(TKey key,[MaybeNullWhen(false)]out TRecord value)=>this.Writable.Remove(this.usage,key,out value);
-    public void Clear()=>this.Writable.Clear();
+    public void Clear()=>this.Writable.Clear(this.usage);
     public void CopyTo(TRecord[] array,int arrayIndex)=>CopyHelper.Copy(this,this.GetLongCount(),array,arrayIndex);
     public IEnumerator<TRecord> GetEnumerator()=>this.Table.GetEnumerator(this.usage);
     IEnumerator IEnumerable.GetEnumerator()=>this.GetEnumerator();

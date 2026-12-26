@@ -5,6 +5,7 @@ using System.IO;
 using System.Numerics;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
+using System.Threading;
 using Seamless.Execution;
 namespace Seamless.Collections.Partitioned;
 /// <summary>
@@ -57,6 +58,10 @@ internal sealed unsafe partial class RowTable<TKey,TRow,TItem,TStrategy,TLock>:I
         public long[] Ids=new long[4];
         public int Top=1;
         public int Current;
+        /// <summary>範囲の錠のときだけ使う件数。</summary>
+        public long Count;
+        /// <summary>不要な行がここまで増えたら片付ける。範囲の錠のときだけ使う。</summary>
+        public long NextSweep=BlockBytes;
         public long LiveBytes;
         public long DeadBytes;
         public readonly Stack<int> FreeNumbers=new();
@@ -98,6 +103,8 @@ internal sealed unsafe partial class RowTable<TKey,TRow,TItem,TStrategy,TLock>:I
     private long lastBlock;
     /// <summary>いままででいちばん大きい、1行だけの塊。</summary>
     private int largestBlock=BlockBytes;
+    /// <summary>いままででいちばん大きい可変長の行。範囲の錠のときだけ数える。</summary>
+    private int largestRow;
     internal bool IsDisposed{get;private set;}
     public string Name{get;}
     internal RowTable(string name,ResourceBudget budget,string? spillDirectory,global::Seamless.Execution.Store? owner,long expectedCount,PrefetchMode prefetch,SharedLock? gate,List<IMemorySharer>? sharers=null){
@@ -112,6 +119,12 @@ internal sealed unsafe partial class RowTable<TKey,TRow,TItem,TStrategy,TLock>:I
             this.lent=[];
         }else{
             this.lent=new PaddedLong[gate.Slots];
+        }
+        if(TLock.Ranges!=0){
+            this.ranges=new(TLock.Ranges);
+            this.ledgers=new PaddedLong[PartitionCount];
+        }else{
+            this.ledgers=[];
         }
         this.memory=budget.ReserveMemory(0);
         try{
@@ -139,7 +152,20 @@ internal sealed unsafe partial class RowTable<TKey,TRow,TItem,TStrategy,TLock>:I
         }
         return partitions;
     }
-    internal long Count=>this.count;
+    /// <summary>件数。範囲の錠では、ほかの人が変えている間はおよその値になる。</summary>
+    internal long Count{
+        get{
+            if(TLock.Ranges!=0){
+                var sum=0L;
+                foreach(var p in this.partitions){
+                    sum+=p.Count;
+                }
+                return sum;
+            }else{
+                return this.count;
+            }
+        }
+    }
     // ---- キー ----
     [MethodImpl(MethodImplOptions.AggressiveInlining)]private static ulong HashOf(ref TKey key,scoped ReadOnlySpan<byte> bytes){
         if(TStrategy.Size!=0){
@@ -225,15 +251,15 @@ internal sealed unsafe partial class RowTable<TKey,TRow,TItem,TStrategy,TLock>:I
         u.FileReads++;
         if(TStrategy.Size!=0){
             this.Grow(u,ref u.Loaded,ref u.LoadedCapacity,Round(TStrategy.Size));
-            this.spill!.Read(new(u.Loaded,Round(TStrategy.Size)),block.File+offset);
+            this.ReadFile(u,new(u.Loaded,Round(TStrategy.Size)),block.File+offset);
         }else{
             var first=Math.Min(ReadBytes,block.Used-offset);
             this.Grow(u,ref u.Loaded,ref u.LoadedCapacity,first);
-            this.spill!.Read(new(u.Loaded,first),block.File+offset);
+            this.ReadFile(u,new(u.Loaded,first),block.File+offset);
             var length=Header+KeyLength(u.Loaded)+RestLength(u.Loaded);
             if(length>first){
                 this.Grow(u,ref u.Loaded,ref u.LoadedCapacity,length);
-                this.spill.Read(new(u.Loaded,length),block.File+offset);
+                this.ReadFile(u,new(u.Loaded,length),block.File+offset);
             }else{
             }
         }
@@ -289,6 +315,10 @@ internal sealed unsafe partial class RowTable<TKey,TRow,TItem,TStrategy,TLock>:I
         ObjectDisposedException.ThrowIf(this.IsDisposed,this);
         var bytes=BytesOf(ref key);
         var hash=HashOf(ref key,bytes);
+        if(UsesRanges(u)){
+            return this.TryGetByRange(u,ref key,hash,bytes,true,out row);
+        }else{
+        }
         var p=this.partitions[hash&(PartitionCount-1)];
         if(this.Find(u,p,hash,ref key,bytes,out var slot,out var address,out var at)){
             row=Read(at);
@@ -328,6 +358,10 @@ internal sealed unsafe partial class RowTable<TKey,TRow,TItem,TStrategy,TLock>:I
         ObjectDisposedException.ThrowIf(this.IsDisposed,this);
         var bytes=BytesOf(ref key);
         var hash=HashOf(ref key,bytes);
+        if(UsesRanges(u)){
+            return this.TryGetByRange(u,ref key,hash,bytes,false,out _);
+        }else{
+        }
         var p=this.partitions[hash&(PartitionCount-1)];
         if(this.Find(u,p,hash,ref key,bytes,out var slot,out var address,out var at)){
             if(p.Blocks[(int)(address>>16)].Memory==null){
@@ -345,6 +379,10 @@ internal sealed unsafe partial class RowTable<TKey,TRow,TItem,TStrategy,TLock>:I
         ObjectDisposedException.ThrowIf(this.IsDisposed,this);
         var bytes=BytesOf(ref key);
         var hash=HashOf(ref key,bytes);
+        if(UsesRanges(u)){
+            return this.ChangeByRange(u,Change.Add,ref key,hash,bytes,ref row,null,false,out _);
+        }else{
+        }
         var p=this.partitions[hash&(PartitionCount-1)];
         this.EnsureSlot(u,p);
         if(this.Find(u,p,hash,ref key,bytes,out var slot,out _,out _)){
@@ -359,6 +397,10 @@ internal sealed unsafe partial class RowTable<TKey,TRow,TItem,TStrategy,TLock>:I
         ObjectDisposedException.ThrowIf(this.IsDisposed,this);
         var bytes=BytesOf(ref key);
         var hash=HashOf(ref key,bytes);
+        if(UsesRanges(u)){
+            return this.ChangeByRange(u,Change.Put,ref key,hash,bytes,ref row,null,false,out _);
+        }else{
+        }
         var p=this.partitions[hash&(PartitionCount-1)];
         this.EnsureSlot(u,p);
         if(!this.Find(u,p,hash,ref key,bytes,out var slot,out var address,out var at)){
@@ -366,11 +408,17 @@ internal sealed unsafe partial class RowTable<TKey,TRow,TItem,TStrategy,TLock>:I
             return true;
         }else{
         }
+        this.Overwrite(u,p,slot,hash,address,at,ref key,bytes,ref row);
+        return false;
+    }
+    /// <returns>新しい場所が要るのに、空いているメモリがなければ false。範囲の錠のときだけ起きる。</returns>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]private bool Overwrite(Usage u,Partition p,int slot,ulong hash,long address,byte* at,ref TKey key,scoped ReadOnlySpan<byte> bytes,ref TRow row){
         if(TStrategy.Size!=0){
             if(this.CanOverwrite(p,address,ref at)){
                 TStrategy.Write(ref *at,ref key,ref row);
+                return true;
             }else{
-                this.Replace(u,p,slot,hash,address,this.AppendFixed(p,ref key,ref row),Round(TStrategy.Size));
+                return this.Replace(u,p,slot,hash,address,this.AppendFixed(p,ref key,ref row),Round(TStrategy.Size));
             }
         }else{
             var rest=TStrategy.EncodeRow(bytes,ref row);
@@ -378,14 +426,15 @@ internal sealed unsafe partial class RowTable<TKey,TRow,TItem,TStrategy,TLock>:I
             if(rest.Length<=Capacity(at)-bytes.Length&&this.CanOverwrite(p,address,ref at)){
                 RestLength(at)=rest.Length;
                 rest.CopyTo(new Span<byte>(at+Header+bytes.Length,rest.Length));
+                return true;
             }else{
                 // 器に入らない。伸び続けても毎回は移さないように、残りの部分に1.25倍の余裕を持たせる
-                this.Replace(u,p,slot,hash,address,this.AppendBytes(p,bytes,rest,checked(rest.Length+rest.Length/4)),size);
+                return this.Replace(u,p,slot,hash,address,this.AppendBytes(p,bytes,rest,checked(rest.Length+rest.Length/4)),size);
             }
         }
-        return false;
     }
-    private void Insert(Partition p,int slot,ulong hash,ref TKey key,scoped ReadOnlySpan<byte> bytes,ref TRow row){
+    /// <returns>空いているメモリがなければ false。範囲の錠のときだけ起きる。</returns>
+    private bool Insert(Partition p,int slot,ulong hash,ref TKey key,scoped ReadOnlySpan<byte> bytes,ref TRow row){
         long address;
         if(TStrategy.Size!=0){
             address=this.AppendFixed(p,ref key,ref row);
@@ -393,13 +442,24 @@ internal sealed unsafe partial class RowTable<TKey,TRow,TItem,TStrategy,TLock>:I
             var rest=TStrategy.EncodeRow(bytes,ref row);
             address=this.AppendBytes(p,bytes,rest,rest.Length);
         }
+        if(TLock.Ranges!=0&&address==0){
+            return false;
+        }else{
+        }
         if(p.Index[slot]==0){
             p.UsedSlots++;
         }else{
         }
-        p.Index[slot]=hash&~AddressMask|(ulong)address;
-        this.count++;
+        Point(p,slot,hash,address);
+        if(TLock.Ranges!=0){
+            p.Count++;
+        }else{
+            this.count++;
+        }
+        return true;
     }
+    /// <summary>索引の枠に行の場所を書く。範囲の錠では、ほかの範囲の人が同時に索引をたどるので、行を書き終えてから1つの命令で書く。</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]private static void Point(Partition p,int slot,ulong hash,long address)=>Volatile.Write(ref p.Index[slot],hash&~AddressMask|(ulong)address);
     /// <summary>その場で上書きしてよいか。ファイルにある行は書き換えない。読み取りが開いていれば、先に前の行を残す。</summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]private bool CanOverwrite(Partition p,long address,ref byte* row){
         if(this.cursors.Count!=0){
@@ -429,7 +489,11 @@ internal sealed unsafe partial class RowTable<TKey,TRow,TItem,TStrategy,TLock>:I
             bytes=columns.Keep(row+RowStart(row));
         }
         var old=new Old(this.version,bytes,columns,size,newest);
-        this.Charge(old,128+bytes.Length);
+        if(!this.Charge(old,128+bytes.Length)){
+            // 残せないので、上書きせずに新しい場所へ書いてもらう。元の行はそのまま残る
+            return false;
+        }else{
+        }
         SetOld(p,address,old);
         // 場所を空けるために、この塊がファイルへ移ったかもしれない
         if(block.Memory==null){
@@ -439,14 +503,27 @@ internal sealed unsafe partial class RowTable<TKey,TRow,TItem,TStrategy,TLock>:I
             return true;
         }
     }
-    private void Charge(Old old,long bytes){
-        this.MakeRoom(bytes,SpareBytes);
-        this.memory.Add(bytes);
+    private bool Charge(Old old,long bytes){
+        if(TLock.Ranges!=0&&!this.whole){
+            if(!this.HasRoom(bytes+SpareBytes)||!this.memory.TryAdd(bytes)){
+                return false;
+            }else{
+            }
+        }else{
+            this.Borrow(bytes,SpareBytes);
+        }
         old.Charged=bytes;
+        return true;
     }
-    private void Replace(Usage u,Partition p,int slot,ulong hash,long from,long to,int size){
-        p.Index[slot]=hash&~AddressMask|(ulong)to;
+    /// <returns>新しい場所がなければ、何もせずに false。</returns>
+    private bool Replace(Usage u,Partition p,int slot,ulong hash,long from,long to,int size){
+        if(TLock.Ranges!=0&&to==0){
+            return false;
+        }else{
+        }
+        Point(p,slot,hash,to);
         this.End(u,p,from,size);
+        return true;
     }
     internal bool Remove(Usage u,TKey key)=>this.Remove(u,key,false,out _);
     internal bool Remove(Usage u,TKey key,[MaybeNullWhen(false)]out TRow row)=>this.Remove(u,key,true,out row);
@@ -455,6 +532,10 @@ internal sealed unsafe partial class RowTable<TKey,TRow,TItem,TStrategy,TLock>:I
         row=default!;
         var bytes=BytesOf(ref key);
         var hash=HashOf(ref key,bytes);
+        if(UsesRanges(u)){
+            return this.ChangeByRange(u,Change.Remove,ref key,hash,bytes,ref row,null,read,out row);
+        }else{
+        }
         var p=this.partitions[hash&(PartitionCount-1)];
         if(!this.Find(u,p,hash,ref key,bytes,out var slot,out var address,out var at)){
             return false;
@@ -476,7 +557,11 @@ internal sealed unsafe partial class RowTable<TKey,TRow,TItem,TStrategy,TLock>:I
         }else{
             p.Index[slot]=Removed;
         }
-        this.count--;
+        if(TLock.Ranges!=0){
+            p.Count--;
+        }else{
+            this.count--;
+        }
         this.End(u,p,address,size);
         return true;
     }
@@ -493,7 +578,7 @@ internal sealed unsafe partial class RowTable<TKey,TRow,TItem,TStrategy,TLock>:I
             SetOld(p,address,old);
         }else{
             this.Kill(p,address,size);
-            if(this.cursors.Count==0){
+            if(this.cursors.Count==0&&(TLock.Ranges==0||this.whole)){
                 this.CompactIfNeeded(u,p);
             }else{
             }
@@ -522,8 +607,18 @@ internal sealed unsafe partial class RowTable<TKey,TRow,TItem,TStrategy,TLock>:I
         }
         olds[(int)(address&0xFFFF)]=old;
     }
-    internal void Clear(){
+    internal void Clear(Usage u){
         ObjectDisposedException.ThrowIf(this.IsDisposed,this);
+        if(UsesRanges(u)){
+            this.EnterWhole(u);
+            try{
+                this.Clear(u);
+                return;
+            }finally{
+                this.ExitWhole(u);
+            }
+        }else{
+        }
         if(this.cursors.Count!=0){
             // 開いている列挙は行だけを読むので、索引は先に手放す
             foreach(var p in this.partitions){
@@ -622,8 +717,7 @@ internal sealed unsafe partial class RowTable<TKey,TRow,TItem,TStrategy,TLock>:I
     }
     private void NewIndex(Partition p,int slots){
         var bytes=slots*8L;
-        this.MakeRoom(bytes,SpareBytes);
-        this.memory.Add(bytes);
+        this.Borrow(bytes,SpareBytes);
         this.indexBytes+=bytes;
         p.Index=(ulong*)NativeMemory.AlignedAlloc((nuint)bytes,64);
         NativeMemory.Clear(p.Index,(nuint)bytes);
@@ -634,12 +728,26 @@ internal sealed unsafe partial class RowTable<TKey,TRow,TItem,TStrategy,TLock>:I
     // ---- 行を足す ----
     [MethodImpl(MethodImplOptions.AggressiveInlining)]private long AppendFixed(Partition p,ref TKey key,ref TRow row){
         var at=this.Append(p,Round(TStrategy.Size),SpareBytes,out var address);
+        if(TLock.Ranges!=0&&at==null){
+            return 0;
+        }else{
+        }
         TStrategy.Write(ref *at,ref key,ref row);
         return address;
     }
     private long AppendBytes(Partition p,scoped ReadOnlySpan<byte> key,scoped ReadOnlySpan<byte> rest,int restCapacity){
         var size=Round(checked(Header+key.Length+restCapacity));
+        if(TLock.Ranges!=0){
+            for(var seen=this.largestRow;size>seen;seen=this.largestRow){
+                Interlocked.CompareExchange(ref this.largestRow,size,seen);
+            }
+        }else{
+        }
         var at=this.Append(p,size,SpareBytes,out var address);
+        if(TLock.Ranges!=0&&at==null){
+            return 0;
+        }else{
+        }
         Capacity(at)=size-Header;
         KeyLength(at)=key.Length;
         RestLength(at)=rest.Length;
@@ -647,23 +755,35 @@ internal sealed unsafe partial class RowTable<TKey,TRow,TItem,TStrategy,TLock>:I
         rest.CopyTo(new Span<byte>(at+Header+key.Length,rest.Length));
         return address;
     }
+    /// <returns>範囲の錠で、空いているメモリだけでは新しい塊を作れなければ null。</returns>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]private byte* Append(Partition p,int size,long spare,out long address){
         var number=p.Current;
         ref var block=ref p.Blocks[number];
         if(number==0||block.Size-block.Used<size){
-            number=this.NewBlock(p,size,spare);
+            if(TLock.Ranges!=0&&!this.whole){
+                if(!this.TryNewBlock(p,size,out number)){
+                    address=0;
+                    return null;
+                }else{
+                }
+            }else{
+                number=this.NewBlock(p,size,spare);
+            }
             block=ref p.Blocks[number];
         }else{
         }
         var offset=block.Used;
         block.Used=offset+size;
         p.LiveBytes+=size;
-        this.liveBytes+=size;
+        if(TLock.Ranges==0){
+            this.liveBytes+=size;
+        }else{
+        }
         address=(long)number<<16|(uint)offset>>3;
         return block.Memory+offset;
     }
-    /// <summary>新しい塊を作る。1行で塊より大きい行には、その行だけの塊を作る。</summary>
-    [MethodImpl(MethodImplOptions.NoInlining)]private int NewBlock(Partition p,int rowSize,long spare){
+    /// <summary>次の塊の大きさ。1行で塊より大きい行には、その行だけの塊を作る。</summary>
+    private static int NewBlockSize(Partition p,int rowSize){
         int size;
         if(rowSize>BlockBytes){
             size=rowSize;
@@ -675,7 +795,15 @@ internal sealed unsafe partial class RowTable<TKey,TRow,TItem,TStrategy,TLock>:I
         while(size<rowSize){
             size*=2;
         }
-        this.MakeRoom(BlockCost(size),spare);
+        return size;
+    }
+    [MethodImpl(MethodImplOptions.NoInlining)]private int NewBlock(Partition p,int rowSize,long spare){
+        var size=NewBlockSize(p,rowSize);
+        this.Borrow(BlockCost(size),spare);
+        return this.CreateBlock(p,size,rowSize);
+    }
+    /// <summary>新しい塊を作る。予算からはもう引いてある。</summary>
+    private int CreateBlock(Partition p,int size,int rowSize){
         if(p.FreeNumbers.TryPop(out var number)){
         }else{
             number=p.Top;
@@ -686,17 +814,16 @@ internal sealed unsafe partial class RowTable<TKey,TRow,TItem,TStrategy,TLock>:I
             }
             p.Top++;
         }
-        ref var block=ref p.Blocks[number];
-        try{
-            this.memory.Add(BlockCost(size));
-        }catch{
-            block.Born=long.MaxValue;
-            p.FreeNumbers.Push(number);
-            throw;
+        p.Blocks[number]=new(){Memory=(byte*)NativeMemory.AlignedAlloc((nuint)size,64),Size=size,File=-1,Born=this.version};
+        if(TLock.Ranges!=0){
+            p.Ids[number]=Interlocked.Increment(ref this.lastBlock);
+        }else{
+            p.Ids[number]=++this.lastBlock;
         }
-        block=new(){Memory=(byte*)NativeMemory.AlignedAlloc((nuint)size,64),Size=size,File=-1,Born=this.version};
-        p.Ids[number]=++this.lastBlock;
-        this.largestBlock=Math.Max(this.largestBlock,size);
+        if(size>this.largestBlock){
+            this.largestBlock=size;
+        }else{
+        }
         this.grown=true;
         if(rowSize<=BlockBytes){
             p.Current=number;
@@ -712,7 +839,7 @@ internal sealed unsafe partial class RowTable<TKey,TRow,TItem,TStrategy,TLock>:I
     private void Kill(Partition p,long address,int size){
         var number=(int)(address>>16);
         this.Mark(p,number,(int)(address&0xFFFF)<<3,size);
-        if(p.Blocks[number].DeadBytes==p.Blocks[number].Used&&(!TLock.IsShared||!p.Blocks[number].Spilling)){
+        if(p.Blocks[number].DeadBytes==p.Blocks[number].Used&&(!TLock.IsShared||!p.Blocks[number].Spilling)&&(TLock.Ranges==0||this.whole)){
             this.FreeBlock(p,number);
         }else{
         }
@@ -727,10 +854,15 @@ internal sealed unsafe partial class RowTable<TKey,TRow,TItem,TStrategy,TLock>:I
         block.DeadBytes+=size;
         p.LiveBytes-=size;
         p.DeadBytes+=size;
-        this.liveBytes-=size;
-        if(block.Memory==null){
-            this.spilledBytes-=size;
+        if(TLock.Ranges==0){
+            this.liveBytes-=size;
         }else{
+        }
+        if(block.Memory!=null){
+        }else if(TLock.Ranges!=0){
+            Interlocked.Add(ref this.spilledBytes,-size);
+        }else{
+            this.spilledBytes-=size;
         }
     }
     private void FreeBlock(Partition p,int number){
@@ -829,7 +961,7 @@ internal sealed unsafe partial class RowTable<TKey,TRow,TItem,TStrategy,TLock>:I
         }else{
             this.Grow(u,ref u.Work,ref u.WorkCapacity,block.Used);
             u.FileReads++;
-            this.spill!.Read(new(u.Work,block.Used),block.File);
+            this.ReadFile(u,new(u.Work,block.Used),block.File);
             return u.Work;
         }
     }

@@ -48,8 +48,8 @@ public class HashSet<T,TLock>:global::System.Collections.Generic.ISet<T>,Seamles
     public bool IsDisposed{get;private set;}
     void ITableHandle.End()=>this.IsDisposed=true;
     public bool IsReadOnly=>false;
-    public int Count=>checked((int)this.Table.Count);
-    public long GetLongCount()=>this.Table.Count;
+    public int Count=>checked((int)this.Table.GetCount(this.usage));
+    public long GetLongCount()=>this.Table.GetCount(this.usage);
     public bool Add(T item)=>this.Writable.Add(this.usage,item,item);
     void ICollection<T>.Add(T item)=>this.Add(item);
     public bool Contains(T item)=>this.Table.Contains(this.usage,item);
@@ -62,7 +62,7 @@ public class HashSet<T,TLock>:global::System.Collections.Generic.ISet<T>,Seamles
     /// <summary>直前にまとめて引いたときの、区切りごとの処理と統計。</summary>
     public IReadOnlyList<LookupStep> LastLookup=>this.Table.LastLookup(this.usage);
     public bool Remove(T item)=>this.Writable.Remove(this.usage,item);
-    public void Clear()=>this.Writable.Clear();
+    public void Clear()=>this.Writable.Clear(this.usage);
     public void CopyTo(T[] array,int arrayIndex)=>CopyHelper.Copy(this,this.GetLongCount(),array,arrayIndex);
     public IEnumerator<T> GetEnumerator()=>this.Table.GetEnumerator(this.usage);
     IEnumerator IEnumerable.GetEnumerator()=>this.GetEnumerator();

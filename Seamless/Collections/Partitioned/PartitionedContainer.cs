@@ -16,6 +16,8 @@ public enum ContainerLockKind{
 public enum TableLockKind{
     /// <summary>表の錠。指定しなければこれになる。</summary>
     Table,
+    /// <summary>ハッシュの範囲の錠。</summary>
+    Range,
 }
 /// <summary>
 /// 独自の保存先の表を持つコンテナーを作る印。入れ子の <c>ITables</c> インターフェイスに、表をプロパティで宣言する。
@@ -36,7 +38,9 @@ internal interface ITableHandle{
     void End();
 }
 internal interface IContainerTable{
-    TableUse Rent(bool writes);
+    TableUse Rent(bool writes,bool whole);
+    /// <summary>範囲の錠の表か。</summary>
+    bool UsesRanges{get;}
     ITableHandle Open(TableUse use);
     IMemorySharer Memory{get;}
 }
@@ -84,7 +88,8 @@ public abstract class PartitionedContainer<TLock>:IDisposable where TLock:struct
     /// <summary>選んだ表を、宣言した順に使い始める。</summary>
     /// <param name="reads">読む表。宣言した順に、下の桁から1ビットずつ。</param>
     /// <param name="writes">変える表。読むこともできる。</param>
-    protected TableGroup Begin(ulong reads,ulong writes){
+    /// <param name="whole">範囲の錠の表を、読む表も含めて全体で押さえる。</param>
+    protected TableGroup Begin(ulong reads,ulong writes,bool whole=false){
         var all=reads|writes;
         if(all==0||BitOperations.Log2(all)>=this.tables.Count){
             throw new ArgumentException("Name the tables to use when starting.",nameof(reads));
@@ -93,13 +98,30 @@ public abstract class PartitionedContainer<TLock>:IDisposable where TLock:struct
         var uses=new TableUse[BitOperations.PopCount(all)];
         var handles=new ITableHandle?[this.tables.Count];
         var at=0;
-        for(var left=all;left!=0;left&=left-1){
-            var number=BitOperations.TrailingZeroCount(left);
-            uses[at]=this.tables[number].Rent((writes>>number&1)!=0);
-            handles[number]=this.tables[number].Open(uses[at]);
-            at++;
+        // 範囲の錠の表は、行の操作の切れ目で印を外して付け直す。そのときに待っても順番が狂わないように、最後まで離さない表を先に取る
+        this.Take(all,writes,whole,false,uses,handles,ref at);
+        var first=at;
+        this.Take(all,writes,whole,true,uses,handles,ref at);
+        if(!whole&&at-first>1){
+            var companions=uses[first..];
+            foreach(var use in companions){
+                use.Companions=companions;
+            }
+        }else{
         }
         return new(uses,handles);
+    }
+    private void Take(ulong all,ulong writes,bool whole,bool ranges,TableUse[] uses,ITableHandle?[] handles,ref int at){
+        for(var left=all;left!=0;left&=left-1){
+            var number=BitOperations.TrailingZeroCount(left);
+            var table=this.tables[number];
+            if(table.UsesRanges==ranges){
+                uses[at]=table.Rent((writes>>number&1)!=0,whole);
+                handles[number]=table.Open(uses[at]);
+                at++;
+            }else{
+            }
+        }
     }
     public void Dispose(){
         foreach(var table in this.tables){
@@ -116,6 +138,9 @@ public sealed class TableGroup:IDisposable{
     internal TableGroup(TableUse[] uses,ITableHandle?[] handles){
         this.uses=uses;
         this.handles=handles;
+        foreach(var use in uses){
+            use.Group=this;
+        }
         var shared=uses[0].Gate is not null;
         if(shared){
             ThreadUsage.Begin(this);

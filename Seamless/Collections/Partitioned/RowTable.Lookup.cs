@@ -28,13 +28,27 @@ internal sealed unsafe partial class RowTable<TKey,TRow,TItem,TStrategy,TLock>{
     /// <summary>生きた行の大きさの合計と、そのうちファイルにある分。</summary>
     private long liveBytes;
     private long spilledBytes;
+    /// <summary>範囲の錠では、同じ場所を書き合わないように、区画ごとに数えて足す。</summary>
+    private long LiveBytes{
+        get{
+            if(TLock.Ranges!=0){
+                var sum=0L;
+                foreach(var p in this.partitions){
+                    sum+=p.LiveBytes;
+                }
+                return sum;
+            }else{
+                return this.liveBytes;
+            }
+        }
+    }
     private long indexBytes;
     private double SpilledFraction{
         get{
-            if(this.liveBytes==0){
+            if(this.LiveBytes==0){
                 return 0;
             }else{
-                return (double)this.spilledBytes/this.liveBytes;
+                return (double)this.spilledBytes/this.LiveBytes;
             }
         }
     }
@@ -45,6 +59,20 @@ internal sealed unsafe partial class RowTable<TKey,TRow,TItem,TStrategy,TLock>{
         ObjectDisposedException.ThrowIf(this.IsDisposed,this);
         if(found.Length<keys.Length){
             throw new ArgumentException("The result is shorter than the keys.",nameof(found));
+        }else{
+        }
+        if(UsesRanges(u)){
+            if(forced==LookupMethod.Scan){
+                // ほかの人が書き換えている行は、範囲の錠なしでは読めない
+                this.EnterWhole(u);
+                try{
+                    return this.Find(u,keys,rows,found,forced);
+                }finally{
+                    this.ExitWhole(u);
+                }
+            }else{
+                this.Refresh(u);
+            }
         }else{
         }
         u.Steps.Clear();
@@ -58,7 +86,7 @@ internal sealed unsafe partial class RowTable<TKey,TRow,TItem,TStrategy,TLock>{
                 fraction=observed;
             }else{
             }
-            var tableCount=this.count;
+            var tableCount=this.Count;
             LookupMethod method;
             if(forced is {} given){
                 method=given;
@@ -115,9 +143,9 @@ internal sealed unsafe partial class RowTable<TKey,TRow,TItem,TStrategy,TLock>{
     private LookupMethod Choose(Usage u,ReadOnlySpan<TKey> keys,double fraction,bool absent,bool observed){
         // 全件読みは残りを一度に進めるので、見込みが外れても途中で変えられない。最初の区切りを引いて、溢れた割合を確かめてから選ぶ。
         // 長さの変わる行では、測った範囲で全件読みが速くならなかったので選ばない
-        if(TStrategy.Size!=0&&observed&&fraction>0){
+        if(TStrategy.Size!=0&&observed&&fraction>0&&!UsesRanges(u)){
             var each=fraction*FileRowNanoseconds-ScanKeyNanoseconds;
-            var scan=this.count*ScanRowNanoseconds+this.spilledBytes*ScanFileByteNanoseconds;
+            var scan=this.Count*ScanRowNanoseconds+this.spilledBytes*ScanFileByteNanoseconds;
             if(keys.Length*each>scan&&this.ScanKeys(u,keys)*each>scan){
                 return LookupMethod.Scan;
             }else{
@@ -130,7 +158,7 @@ internal sealed unsafe partial class RowTable<TKey,TRow,TItem,TStrategy,TLock>{
             return LookupMethod.Prefetch;
         }else if(keys.Length<PrefetchKeys){
             return LookupMethod.OneByOne;
-        }else if(TStrategy.Size!=0&&(absent||this.indexBytes+this.liveBytes-this.spilledBytes<PrefetchBytes)){
+        }else if(TStrategy.Size!=0&&(absent||this.indexBytes+this.LiveBytes-this.spilledBytes<PrefetchBytes)){
             return LookupMethod.OneByOne;
         }else{
             return LookupMethod.Prefetch;
@@ -147,7 +175,7 @@ internal sealed unsafe partial class RowTable<TKey,TRow,TItem,TStrategy,TLock>{
         }
         var room=this.budget.AvailableMemoryBytes+u.Spare;
         if(CanMove(u)){
-            room+=this.liveBytes-this.spilledBytes-SpareBytes;
+            room+=this.LiveBytes-this.spilledBytes-SpareBytes;
         }else{
         }
         return (int)Math.Clamp(room/2/each,1,keys.Length);
@@ -165,6 +193,15 @@ internal sealed unsafe partial class RowTable<TKey,TRow,TItem,TStrategy,TLock>{
         return hits;
     }
     [MethodImpl(MethodImplOptions.AggressiveInlining)]private bool Answer(Usage u,ref TKey key,ulong hash,scoped ReadOnlySpan<byte> bytes,Span<TRow> rows,Span<bool> found,int i){
+        if(UsesRanges(u)){
+            found[i]=this.TryGetByRange(u,ref key,hash,bytes,TStrategy.HasRow,out var row);
+            if(TStrategy.HasRow){
+                rows[i]=row;
+            }else{
+            }
+            return found[i];
+        }else{
+        }
         var p=this.partitions[hash&(PartitionCount-1)];
         if(this.Find(u,p,hash,ref key,bytes,out var slot,out var address,out var at)){
             found[i]=true;

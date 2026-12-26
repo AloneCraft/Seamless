@@ -19,3 +19,5 @@ using System.Runtime.CompilerServices;
 [assembly: System.Runtime.CompilerServices.InternalsVisibleTo("Benchmark.Dynamic.Tests")]
 
 [assembly: System.Runtime.CompilerServices.InternalsVisibleTo("Dynamic.RegressionCases")]
+// 範囲の数を変えて測るため、錠の種類を測定の中で作る
+[assembly: System.Runtime.CompilerServices.InternalsVisibleTo("LockModes")]

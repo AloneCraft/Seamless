@@ -5,7 +5,9 @@ namespace Test.SourceGenerator;
 public sealed class PartitionedContainerGenerator{
     private const string TwoTables="Set<int,Item> Items{get;} [TableLock(TableLockKind.Table)]Dictionary<string,int> Names{get;}";
     private const string PlainTables="Set<int,Item> Items{get;} HashSet<string> Names{get;}";
+    private const string RangeTables="[TableLock(TableLockKind.Range)]Set<int,Item> Items{get;} [TableLock(TableLockKind.Range)]Dictionary<string,int> Names{get;}";
     [Theory]
+    [InlineData("",RangeTables,"SeparateLocks","RangeLock")]
     [InlineData("",TwoTables,"SeparateLocks","TableLock")]
     [InlineData("(ContainerLockKind.PerTable)",PlainTables,"SeparateLocks","TableLock")]
     [InlineData("(ContainerLockKind.Database)",PlainTables,"DatabaseLock","GuardedByDatabase")]
@@ -21,6 +23,8 @@ public sealed class PartitionedContainerGenerator{
     [Theory]
     [InlineData("(ContainerLockKind.Database)","sealed partial",TwoTables,"SDB020")]
     [InlineData("(ContainerLockKind.SingleUser)","sealed partial",TwoTables,"SDB020")]
+    [InlineData("(ContainerLockKind.Database)","sealed partial","[TableLock(TableLockKind.Range)]HashSet<int> Names{get;}","SDB020")]
+    [InlineData("(ContainerLockKind.SingleUser)","sealed partial","[TableLock(TableLockKind.Range)]HashSet<int> Names{get;}","SDB020")]
     [InlineData("","sealed partial","[TableLock((TableLockKind)99)]HashSet<int> Names{get;}","SDB020")]
     [InlineData("((ContainerLockKind)99)","sealed partial",PlainTables,"SDB019")]
     [InlineData("","sealed",PlainTables,"SDB019")]
