@@ -64,12 +64,12 @@ internal sealed partial class QueryBinder{
                 if(grouped){projected=GroupRows(rows,execution);}else{projected=Project(rows,execution);}
             }
             if(query.Distinct){projected=DistinctRows(projected,execution,columns.Select(column=>column.Type).ToArray());}
-            if(order.Count>0){projected=SqlBoundedOperators.Sort(execution,projected,item=>item.Keys,comparer);}
             long remaining=long.MaxValue;
             if(top is not null){
                 var limit=top.Value(new([],null,execution));if(limit is null){throw new SqlQueryException("TOP cannot be NULL.",1014);}
                 remaining=(long)SqlValues.ConvertTo(limit,SqlType.BigInt)!;if(remaining<0){throw new SqlQueryException("TOP cannot be negative.",1014);}
             }
+            if(order.Count>0){projected=SqlBoundedOperators.Sort(execution,projected,item=>item.Keys,comparer,remaining);}
             using var iterator=projected.GetEnumerator();while(remaining>0&&iterator.MoveNext()){remaining--;execution.Scope.ThrowIfUnavailable();yield return iterator.Current.Values;}
         }
         IEnumerable<(object?[],object?[])>Project(IEnumerable<object?[]>rows,QueryExecution execution){

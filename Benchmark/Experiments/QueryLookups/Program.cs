@@ -5,9 +5,9 @@ using Seamless.Execution;
 using static Seamless.Linq.ScopedQueryExtensions;
 // 上限のあるクエリの結合・グループ化・重複を除く処理を測る。メモリに収まる場合と、一時ファイルへ溢れる場合を比べる。
 // 「見込み」の行は、製品にまだない専用の形を、この実験の中だけで簡単に作ったもの。メモリの上限は数えていない。
-// 引数: 行の形(text|number) 件数 メモリの上限(MB) 回数
+// 引数: 行の形(text|number。sql なら、SQL の文を実行する経路) 件数 メモリの上限(MB) 回数
 if(args.Length!=4){
-    Console.WriteLine("usage: QueryLookups text|number rows megabytes repeats");
+    Console.WriteLine("usage: QueryLookups text|number|sql rows megabytes repeats");
     return 1;
 }
 var rows=int.Parse(args[1]);
@@ -15,6 +15,8 @@ var memory=long.Parse(args[2])<<20;
 var repeats=int.Parse(args[3]);
 if(args[0]=="text"){
     Run(static i=>"customer-"+Scatter(i).ToString("x16"),static i=>"note about the customer "+i);
+}else if(args[0]=="sql"){
+    SqlQueries.Run(rows,memory,repeats);
 }else{
     Run(static i=>(long)(Scatter(i)>>1),static i=>(long)i);
 }

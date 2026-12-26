@@ -12,7 +12,7 @@ public static class SqlTop{
         if(limit<0){throw new SqlFunctionException("A TOP N or FETCH rowcount value may not be negative.",127){Severity=15};}
         if(limit==0){yield break;}
         using var scope=new ExecutionScope();
-        foreach(var row in Sort(scope,rows,order)){
+        foreach(var row in Sort(scope,rows,order,limit)){
             yield return row;
             if(--limit==0){yield break;}
         }
@@ -29,12 +29,12 @@ public static class SqlTop{
         for(var index=0;index<limit;index++){yield return all[index];}
     }
 
-    private static IEnumerable<TRow> Sort<TRow>(ExecutionScope scope,[global::Seamless.Linq.UnorderedEnumerable]IEnumerable<TRow> rows,(Func<TRow,object?> Key,bool Descending,SqlCollation? Collation)[] order){
+    private static IEnumerable<TRow> Sort<TRow>(ExecutionScope scope,[global::Seamless.Linq.UnorderedEnumerable]IEnumerable<TRow> rows,(Func<TRow,object?> Key,bool Descending,SqlCollation? Collation)[] order,long first=long.MaxValue){
         // 順序の無い行も、ここで読んだ順に並んだ列として扱う。
         var read=rows.AsEnumerable();
         if(order.Length==0){return read;}
         // 比べ方は値の型と照合順序で決まる。型の名前は、文字だけが照合順序を持つために要る。
         var types=order.Select(static key=>key.Collation is{} collation?new SqlType("nvarchar",typeof(string),Collation:collation.Name):null!).ToArray();
-        return SqlBoundedOperators.SortInScope(scope,read,row=>Array.ConvertAll(order,key=>key.Key(row)),new SqlRowComparer([..order.Select(static key=>key.Descending)],types));
+        return SqlBoundedOperators.SortInScope(scope,read,row=>Array.ConvertAll(order,key=>key.Key(row)),new SqlRowComparer([..order.Select(static key=>key.Descending)],types),first);
     }
 }

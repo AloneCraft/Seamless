@@ -34,7 +34,8 @@ public sealed class ScopedOrderedQuery<T,TKey>:ScopedQuery<T>,IOrderedEnumerable
     private readonly IComparer<TKey> comparer;
     private readonly IQueryStorageSource? inputStorage;
     internal ScopedOrderedQuery(ExecutionScope scope,Func<IEnumerable<T>> source,Func<T,TKey> selector,IComparer<TKey> comparer,IQueryStorageSource? inputStorage)
-        :base(scope,()=>ExternalSort<T,TKey>.Sort(scope,source(),selector,comparer,inputStorage)){
+        :base(scope,()=>ExternalSort<T,TKey>.Sort(scope,source(),selector,comparer,inputStorage),
+            readFirst:count=>ExternalSort<T,TKey>.SortFirst(scope,source(),selector,comparer,count,inputStorage)){
         this.source=source;this.selector=selector;this.comparer=comparer;this.inputStorage=inputStorage;
     }
     internal override bool CanShareSequentialSpill=>true;

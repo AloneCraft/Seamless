@@ -4,13 +4,22 @@ using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using Seamless.Execution;
 namespace Seamless.Linq;
+/// <summary>並べ替えた行を全部返す。型引数として渡し、1行ごとには調べない。</summary>
+internal readonly struct AllRows;
+/// <summary>並べ替えた先頭の行だけを返す。返すことのない行は、読んだ所で捨てる。</summary>
+internal readonly struct FirstRows;
 /// <summary>
 /// 上限のある並べ替え。キーが同じ行は、入力の順に並ぶ。メモリに入らなければ、並べ替えた区切りを一時ファイルへ続けて書き、
 /// 最後に全部の区切りを先頭から同時にたどって、小さい順に返す。区切りが多すぎるときだけ、先にいくつかをまとめて書き直す。
 /// </summary>
 internal static unsafe class ExternalSort<T,TKey>{
     private readonly record struct Row(long Position,TKey Key,T Value);
-    internal static IEnumerable<T> Sort(ExecutionScope scope,IEnumerable<T> source,Func<T,TKey> selector,IComparer<TKey> comparer,IQueryStorageSource? inputStorage=null,SequentialTemporaryFiles? sequentialFiles=null){
+    internal static IEnumerable<T> Sort(ExecutionScope scope,IEnumerable<T> source,Func<T,TKey> selector,IComparer<TKey> comparer,IQueryStorageSource? inputStorage=null,SequentialTemporaryFiles? sequentialFiles=null)=>
+        Sort<AllRows>(scope,source,selector,comparer,long.MaxValue,inputStorage,sequentialFiles);
+    /// <summary>並べ替えた先頭の <paramref name="first"/> 行だけを返す。メモリに置くのは、その2倍の行数まで。</summary>
+    internal static IEnumerable<T> SortFirst(ExecutionScope scope,IEnumerable<T> source,Func<T,TKey> selector,IComparer<TKey> comparer,long first,IQueryStorageSource? inputStorage=null)=>
+        Sort<FirstRows>(scope,source,selector,comparer,first,inputStorage,null);
+    private static IEnumerable<T> Sort<TRows>(ExecutionScope scope,IEnumerable<T> source,Func<T,TKey> selector,IComparer<TKey> comparer,long first,IQueryStorageSource? inputStorage,SequentialTemporaryFiles? sequentialFiles) where TRows:struct{
         using var metadata=scope.Budget.ReserveMemory(2048);
         using var memory=scope.Budget.ReserveMemory(0);
         Comparison<Row> order=(x,y)=>{
@@ -35,17 +44,20 @@ internal static unsafe class ExternalSort<T,TKey>{
         long position=0;
         // 行の中身の見積もり。配列の分は含まない
         long values=0;
+        // 今までの行のうち、先頭から first 番目のキー。後から来た行は、これと同じか大きければ、返すことがない
+        var hasLast=false;
+        TKey last=default!;
         Runs? runs=null;
         try{
             foreach(var value in source){
                 scope.ThrowIfUnavailable();
                 var row=new Row(position,selector(value),value);
                 position=checked(position+1);
-                long size=96;
-                if(codec is not null){
-                    size=checked(size+4L*codec.GetEncodedLength((row.Position,row.Key,row.Value)));
+                if(typeof(TRows)==typeof(FirstRows)&&hasLast&&comparer.Compare(row.Key,last)>=0){
+                    continue;
                 }else{
                 }
+                var size=SizeOf(in row);
                 // 予約を増やすときだけ、入力側の演算子も使う今の空きから、ファイルへ移す境目を決める
                 if(rows.Count>0&&values+size+Slots(rows.Capacity)>memory.Bytes){
                     var available=scope.Budget.AvailableMemoryBytes+memory.Bytes;
@@ -55,6 +67,10 @@ internal static unsafe class ExternalSort<T,TKey>{
                         }else{
                         }
                         runs??=Open();
+                        if(typeof(TRows)==typeof(FirstRows)&&rows.Count>first){
+                            KeepFirst();
+                        }else{
+                        }
                         runs.Write(CollectionsMarshal.AsSpan(rows),order);
                         rows.Clear();
                         rows.Capacity=0;
@@ -82,12 +98,18 @@ internal static unsafe class ExternalSort<T,TKey>{
                 }
                 rows.Add(row);
                 values+=size;
+                // 1行ごとに捨てる行を探さず、2倍たまるごとにまとめて捨てる
+                if(typeof(TRows)==typeof(FirstRows)&&rows.Count/2>=first){
+                    KeepFirst();
+                }else{
+                }
             }
             if(runs is null){
                 CollectionsMarshal.AsSpan(rows).Sort(order);
-                foreach(var row in rows){
+                var count=(int)Math.Min(rows.Count,first);
+                for(var i=0;i<count;i++){
                     scope.ThrowIfUnavailable();
-                    yield return row.Value;
+                    yield return rows[i].Value;
                 }
                 yield break;
             }else{
@@ -100,11 +122,30 @@ internal static unsafe class ExternalSort<T,TKey>{
             }else{
             }
             using var merge=runs.MergeAll(order);
-            while(merge.MoveNext()){
+            for(var left=first;left>0&&merge.MoveNext();left--){
                 yield return merge.Current.Value;
             }
         }finally{
             runs?.Dispose();
+        }
+        // 行の配列の外にある、キーと値の大きさの見積もり
+        long SizeOf(ref readonly Row row){
+            if(codec is null){
+                return 96;
+            }else{
+                return checked(96+4L*codec.GetEncodedLength((row.Position,row.Key,row.Value)));
+            }
+        }
+        void KeepFirst(){
+            CollectionsMarshal.AsSpan(rows).Sort(order);
+            var count=(int)first;
+            rows.RemoveRange(count,rows.Count-count);
+            hasLast=true;
+            last=rows[count-1].Key;
+            values=0;
+            foreach(ref readonly var row in CollectionsMarshal.AsSpan(rows)){
+                values+=SizeOf(in row);
+            }
         }
         static long Slots(int capacity)=>capacity*(long)(Unsafe.SizeOf<Row>()+16);
         Runs Open(){

@@ -168,14 +168,14 @@ internal sealed partial class QueryBinder{
             if(query.UniqueRowFilter==UniqueRowFilter.Distinct){
                 projected=DistinctRows(projected,execution,columns.Select(x=>x.Type).ToArray());
             }
-            if(order.Count>0){
-                projected=SqlBoundedOperators.Sort(execution,projected,x=>x.Keys,new SqlRowComparer(order.Select(x=>x.Descending).ToArray(),order.Select(x=>x.Value.Type).ToArray()));
-            }
             long remaining=long.MaxValue;
             if(top is not null){var limit=top.Value(new([],outerRow,execution));if(limit is null){throw new SqlQueryException("TOP cannot be NULL.",1014);}remaining=(long)SqlValues.ConvertTo(limit,SqlType.BigInt)!;if(remaining<0){throw new SqlQueryException("TOP cannot be negative.",1014);}}
             var frame=new EvalFrame([],outerRow,execution);
             var skip=offset is null?0:PageCount(offset,frame,"OFFSET",0,10742);
             if(fetch is not null){remaining=PageCount(fetch,frame,"FETCH",1,10744);}
+            if(order.Count>0){
+                projected=SqlBoundedOperators.Sort(execution,projected,x=>x.Keys,new SqlRowComparer(order.Select(x=>x.Descending).ToArray(),order.Select(x=>x.Value.Type).ToArray()),FirstRows(skip,remaining));
+            }
             using var result=projected.GetEnumerator();
             while(skip>0&&result.MoveNext()){skip--;execution.Scope.ThrowIfUnavailable();}
             if(skip>0){yield break;}
@@ -285,6 +285,14 @@ internal sealed partial class QueryBinder{
         }
         value=0;
         return false;
+    }
+    /// <summary>飛ばす行と返す行の合計。どちらかに上限がなければ、上限なし。</summary>
+    private static long FirstRows(long skip,long remaining){
+        if(remaining>=long.MaxValue-skip){
+            return long.MaxValue;
+        }else{
+            return skip+remaining;
+        }
     }
     private static long PageCount(BoundScalar expression,EvalFrame frame,string clause,long minimum,int error){
         var value=SqlValues.ConvertTo(expression.Value(frame),SqlType.BigInt);

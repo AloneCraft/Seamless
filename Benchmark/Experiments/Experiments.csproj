@@ -240,6 +240,7 @@
       </PropertyGroup>
       <ItemGroup>
         <ProjectReference Include="../../Seamless/Runtime.csproj" />
+        <ProjectReference Include="../../Seamless/Database/Database.csproj" />
       </ItemGroup>
       <ItemGroup>
         <Compile Include="QueryLookups/**/*.cs" />
