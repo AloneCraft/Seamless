@@ -38,11 +38,6 @@ internal sealed record DatabaseExportCommand(DatabaseExportRequest Request,strin
     }
 }
 
-internal interface IManagementExportOperations{
-    Task<DatabaseExportPreview> PreviewExportAsync(DatabaseExportRequest request,CancellationToken cancellationToken);
-    Task<DatabaseExportResult> ExportAsync(DatabaseExportRequest request,string previewToken,bool confirmOmissions,CancellationToken cancellationToken);
-}
-
 public sealed partial class ManagementService{
     internal async Task<DatabaseExportResult> TrackExportAsync(UserAccount owner,DatabaseExportRequest request,Func<Task<DatabaseExportResult>> export){
         if(request.OperationId==Guid.Empty){return await export().ConfigureAwait(false);}

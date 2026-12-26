@@ -22,17 +22,20 @@ internal sealed class WorkFolder:IAsyncDisposable{
         this.mark=Mark(this.DirectoryPath);
     }
     private static FileStream Mark(string path)=>new(path+".lock",FileMode.OpenOrCreate,FileAccess.ReadWrite,FileShare.None,1,FileOptions.DeleteOnClose);
-    /// <summary>
-    /// 中止した直後は、運用用の Server がまだ写しを閉じていないことがあるので、手を放すまで待つ。
-    /// 片付けられなくても、元の処理の結果は変えない。
-    /// </summary>
     public async ValueTask DisposeAsync(){
         using var hold=this.mark;
+        await RemoveAsync(this.DirectoryPath).ConfigureAwait(false);
+    }
+    /// <summary>
+    /// 中止した直後の Server や、IDE で開いた場所を見ているほかのプログラムが、まだ中を開いていることがあるので、手を放すまで待つ。
+    /// 片付けられなくても、元の処理の結果は変えない。
+    /// </summary>
+    internal static async Task RemoveAsync(string path){
         var clock=Stopwatch.StartNew();
         while(true){
-            try{GenerationFiles.Delete(this.DirectoryPath);return;}
+            try{GenerationFiles.Delete(path);return;}
             catch(Exception error)when(error is IOException or UnauthorizedAccessException){
-                if(clock.Elapsed>TimeSpan.FromSeconds(30)){Trace.TraceWarning("作業用のフォルダーを片付けられませんでした: "+this.DirectoryPath);return;}
+                if(clock.Elapsed>TimeSpan.FromSeconds(30)){Trace.TraceWarning("作業用のフォルダーを片付けられませんでした: "+path);return;}
             }
             await Task.Delay(100).ConfigureAwait(false);
         }

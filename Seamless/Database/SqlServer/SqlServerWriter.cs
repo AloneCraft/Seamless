@@ -273,7 +273,7 @@ internal sealed partial class SqlServerWriter(bool allowTemporalRestore=false):S
         }
         var type=parameter.SqlServerType??SqlRoutineSignatures.ScalarSqlType(parameter.ClrType)??this.Type(parameter.ClrType);
         if(parameter.SqlServerType is not null&&!CompatibleType(parameter.ClrType,type)&&!ConversionType.IsMatch(type)&&!TableParameterType.IsMatch(type)){
-            throw new NotSupportedException($"引数 {name} の C# の型と SQL Server の型 {type} を照合できません。");
+            throw Incompatible("引数 "+name,type);
         }
         var defaultValue=parameter.DefaultValue is{} value?" = "+(value.Value switch{
             // 引数の既定値には計算式を書けない。
@@ -332,10 +332,13 @@ internal sealed partial class SqlServerWriter(bool allowTemporalRestore=false):S
         // CLR decimal で宣言された SQL 型の全範囲を表現できる精度だけを許可する。
         return precision<=28&&scale<=precision;
     }
+    private static NotSupportedException Incompatible(string place,string type)=>new(place+(type.StartsWith("decimal(",StringComparison.Ordinal)||type.StartsWith("numeric(",StringComparison.Ordinal)
+        ?$"の型 {type} は、C# の decimal で全部の値を表せません。28 桁までの型に変えてください。"
+        :$"の C# の型と SQL Server の型 {type} を照合できません。"));
     internal override IReadOnlyList<string> Scalar(NativeScalarFunction function)=>[this.ScalarText(function)];
     private string ScalarText(NativeScalarFunction function){
         if(!CompatibleType(function.ReturnClrType,function.ReturnSqlType)){
-            throw new NotSupportedException($"戻り値の C# の型と SQL Server の型 {function.ReturnSqlType} を照合できません。");
+            throw Incompatible("戻り値",function.ReturnSqlType);
         }
         if(function.DiagramFlags is{} diagram){return diagram.ToSql(function.Schema,function.Name);}
         if(function.NativeSnapshotLanguage is{} language){

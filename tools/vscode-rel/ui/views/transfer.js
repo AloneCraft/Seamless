@@ -145,12 +145,12 @@ async function 取り込みを描く(場所, 引数, 文脈) {
     return { 受け取る: 可否を調べる };
 }
 async function 書き出しを描く(場所, 引数, 文脈) {
-    const DB = await 文脈.DB();
+    const { name } = await 文脈.DB();
     const 作業 = 作業欄();
     const 下 = 要素('div');
     const 消す = () => 入れ替え(下);
     const 接続 = await 接続欄(文脈, 消す, undefined, '書き出し');
-    const 宛先 = 要素('input', { value: DB.name, maxLength: 128, oninput: 消す, 'aria-label': '新しい DB の名前' });
+    const 宛先 = 要素('input', { value: name, maxLength: 128, oninput: 消す, 'aria-label': '新しい DB の名前' });
     const 外部 = 要素('div', {}, 接続.場所, 要素('div.欄', {}, 要素('label', {}, '新しい DB の名前'), 宛先));
     // SQL の形は製品ごとに違うので、ファイルへ書くときも製品を選ぶ。
     const 方法 = 要素('select', { 'aria-label': '出力方法', onchange: () => { 外部.hidden = 方法.value !== 'db'; 消す(); } }, 要素('option', { value: 'db' }, '新しい DB へ'),
@@ -158,6 +158,11 @@ async function 書き出しを描く(場所, 引数, 文脈) {
     const 行も = 要素('input', { type: 'checkbox', checked: true, onchange: 消す });
     入れ替え(場所, 要素('div.欄', {}, 要素('label', {}, '出力方法'), 方法), 外部, 要素('label', {}, 行も, ' 行データも書き出す'), 要素('div.道具', {}, ボタン('内容を確認', 下見)), 作業.場所, 下);
     async function 下見() {
+        // 画面を開いた後に起動や公開をすると版が変わるので、確かめるたびに読み直す。
+        const DB = await 作業.実行('今の版を確認しています。', () => 文脈.DB());
+        if (!DB) {
+            return;
+        }
         const 内容 = { database: DB.name, definitionId: DB.definitionId, version: DB.version, artifactHash: DB.artifactHash, includeRows: 行も.checked, ...(方法.value === 'db' ? { connection: 接続.読む(), destination: 宛先.value.trim() } : { provider: 方法.value }) };
         const 受けた = await 作業.実行('書き出す内容を確認しています。', 残り => 文脈.要求('previewExport', 内容, { ...残り, 長い: true }), { 中止できる: true });
         if (!受けた) {
