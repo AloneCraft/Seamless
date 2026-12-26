@@ -19,7 +19,7 @@ namespace Seamless.Database.MySql;
 /// </remarks>
 internal sealed class MySqlImportSource:Transfer.FileStagedImportSource{
     // 行を保存する部品は、1行の長さを24ビットで持つ。超えると、長さがあふれて読めなくなる。
-    private const int MaximumRow=(1<<24)-2;
+    private const int MaximumRow=RecordDataHeader.MaximumInlineValueSize;
     private const int MaximumKey=RecordDataHeader.MaximumInlineKeySize;
     private const string longKey="主キーに使える長さは、列を合わせて約490文字までです。Seamless は、行を探すためのキーを1022バイトまでで持ちます。バイト列は1バイトを1文字と数えます。元の DB で、短い番号の列を足して主キーにし、今の主キーの列には一意のキーを付けてください。";
     private const string tooLarge="1行の値は、合わせて約16MBまでです。文字は1文字、バイト列は1バイトを、どちらも2バイトと数えます。たとえば、8MBを超える画像のある行は取り込めません。元の DB で、大きな値を何行かに分けるか、DB の外のファイルへ移してください。";

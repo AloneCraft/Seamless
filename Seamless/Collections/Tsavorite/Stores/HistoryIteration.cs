@@ -100,6 +100,7 @@ public sealed partial class HistoryStore{
     internal void ReleaseAppend(long bytes){lock(this.reservations){this.pendingAppendBytes-=bytes;}}
     public long EstimateAppendBytes(int keyBytes,int rowBytes){
         ArgumentOutOfRangeException.ThrowIfNegative(keyBytes);ArgumentOutOfRangeException.ThrowIfNegative(rowBytes);
+        StoredEntryTooLargeException.ThrowIfTooLarge(keyBytes,checked(rowBytes+HistoryFunctions.HeaderBytes));
         var size=checked((long)keyBytes+rowBytes+HistoryFunctions.HeaderBytes+128);
         if(size>this.PageBytes){throw new ResourceLimitException(ResourceLimitKind.Memory,size,this.PageBytes);}
         return checked(size*2);

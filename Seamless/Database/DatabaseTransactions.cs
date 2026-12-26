@@ -697,7 +697,7 @@ public abstract partial class DatabaseContainer{
             ()=>{
                 using var scan=global::Seamless.Collections.Tsavorite.Scans.Lookup.RequestSequential();
                 return table.DirectRows.GetEnumerator();
-            },checkWriteKey:null,
+            },checkWrite:table.CheckStoredLength,
             detachedBaseRows:this.Options.RecordSerialization==DatabaseRecordSerialization.CanonicalV1,
             knownRowCount:table.TryGetKnownRowCount,joinWorkload:table.結合の入力条件を取得する);
         this.sharedCoordinator!.Register(participant);this.sharedParticipants.Add(name,participant);
@@ -956,7 +956,7 @@ public abstract partial class DatabaseContainer{
         var participant=new TransactionalTable<TRecord,TRecord>(0,id,identity,this.executionResources,this.Options.TransactionMemoryLimit,
             key=>(table.DirectContains(key),key),(key,row)=>table.DirectAdd(row),key=>table.DirectRemove(key),static row=>row,
             ()=>EnumerateTableRows(()=>table.DirectRows.GetEnumerator()).Select(static row=>new KeyValuePair<TRecord,TRecord>(row,row)).GetEnumerator(),
-            this.Options.GatewayProfile is null?table.CheckNativeInlineKey:null,
+            this.Options.GatewayProfile is null?(_,row)=>table.CheckNativeInlineKey(row):null,
             detachedBaseRows:this.Options.RecordSerialization==DatabaseRecordSerialization.CanonicalV1);
         this.sharedCoordinator!.Register(participant);this.sharedParticipants.Add(name,participant);this.sharedHandles.Add((table.ReleaseSharedHandle,table.AcquireSharedHandle));return table;
     }
