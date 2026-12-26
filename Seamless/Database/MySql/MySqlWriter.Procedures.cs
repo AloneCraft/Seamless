@@ -329,6 +329,10 @@ internal sealed partial class MySqlWriter{
                 return;
             case NativeProcedureNumberedWorkTable numbers:this.Statement(numbers.Table,out counts);return;
             case NativeProcedureExplicitNumbers numbers:this.AllowNumbers(numbers);return;
+            case NativeProcedureTruncate{Table:var emptied}:
+                throw new NotSupportedException($"TRUNCATE TABLE {emptied} は、MySQL の形で書けません。MySQL の TRUNCATE は、その場で取引を確定します。"
+                    +$"たとえば、取引の中で {emptied} を空にしてから取り消すと、SQL Server では元に戻りますが、MySQL では、その前にほかの表へ書いた行も残ります。"
+                    +$"DELETE FROM {emptied} に書き換えると、書き出せます。ただし、自動で付く番号は、初めに戻りません。");
             case NativeProcedureCursorOpen open:this.OpenCursor(open);return;
             case NativeProcedureCursorFetch fetch:this.FetchCursor(fetch);return;
             case NativeProcedureCursorClose close:counts=this.CloseCursor(close.Name);return;
@@ -583,6 +587,7 @@ internal sealed partial class MySqlWriter{
         return counts;
     }
     private Action InsertRows(NativeProcedureInsertRows insert){
+        this.RefuseLostDefault(insert.Schema,insert.Table,insert.Columns);
         var types=insert.Columns.Select(name=>this.ColumnType(insert.Schema,insert.Table,name)).ToArray();
         // 上限は、文の最初の語のすぐ後ろに書いたときだけ効く。
         var target="INSERT "+(insert.Rows?.Source.RecursiveCte is{} cte?RecursionLimit(cte):"")+"INTO "+this.Relation(insert.Schema,insert.Table)+" ("+this.ColumnList(insert.Columns)+") ";

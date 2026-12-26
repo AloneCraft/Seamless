@@ -17,7 +17,7 @@ internal sealed partial class OracleWriter{
             NativeUnaryExpression{Operator:"-"} unary=>this.Within(unary,"(-"+this.Number(unary.Operand,qualifier)+")"),
             NativeUnaryExpression unary=>throw new NotSupportedException("この演算子は Oracle の形で書けません。 "+unary.Operator),
             NativeBinaryExpression binary=>this.BinaryText(binary,qualifier),
-            NativeGroupedAggregate or NativeScalarQuery=>this.Ungrouped(()=>this.Condition(()=>base.Expression(expression,qualifier))),
+            NativeGroupedAggregate or NativeWindowFunction or NativeScalarQuery=>this.Ungrouped(()=>this.Condition(()=>base.Expression(expression,qualifier))),
             NativeScalarCall call=>this.Call(call,qualifier),
             NativeSqlOperator{Operator:"GlobalVariable",Operands:[NativeConstantExpression{Value:"ROWCOUNT"}]}=>this.ReadRowCount(),
             NativeSqlOperator{Operator:"GlobalVariable",Operands:[NativeConstantExpression{Value:"TRANCOUNT"}]}=>this.ReadTransactionCount(),
@@ -450,38 +450,39 @@ internal sealed partial class OracleWriter{
         return SqlTypeRules.IsMoney(type)?this.Money(text,type):type.Precision==38?"CAST("+text+" AS "+Type(type)+")":text;
     }
     private string Finite(string text,SqlTypeDescriptor type)=>this.Support(type.Name=="real"?"finite_real":"finite",text);
+    private protected override string PartitionKey(NativeExpression key,string? qualifier)=>this.RowKey(key,this.Expression(key,qualifier),"組に分ける");
     private protected override string Aggregate(string function,NativeExpression? operand,string text,bool distinct){
         if(function is "COUNT" or "COUNT_BIG"){
-            if(operand is null){return "COUNT(*)";}
+            if(operand is null){return "COUNT(*)"+this.Over;}
             var counted=this.states.Get(operand);
             // 空の文字列は NULL になっているので、そのまま数えると抜ける。
             // 後ろの空白を区別する比べ方では、空の文字列は NULL のままになり、数えられない。前に1文字を付けて数える。
             if(distinct&&counted.Empty&&!this.Trims(this.types.Get(operand))&&!counted.Large){return "COUNT(DISTINCT "+this.Marked(operand,text)+" COLLATE "+OracleCollation.Name(this.Collation(this.types.Get(operand)))+")";}
-            return "COUNT("+(distinct?"DISTINCT "+this.RowKey(operand,text,"数える"):!counted.Empty?text:counted.Null?"CASE WHEN "+this.Present(operand)+" THEN 1 END":"*")+")";
+            return "COUNT("+(distinct?"DISTINCT "+this.RowKey(operand,text,"数える"):!counted.Empty?text:counted.Null?"CASE WHEN "+this.Present(operand)+" THEN 1 END":"*")+")"+this.Over;
         }
         var type=this.types.Get(operand!);
         var result=NativeExpressionTypes.Aggregate(function,type)??throw new NotSupportedException("この型は集約できません。 "+type);
         if(function is "MIN" or "MAX"){
             if(type.Name is "bit" or "uniqueidentifier"||SqlTypeRules.IsBinary(type)){throw new NotSupportedException("この型の最小と最大は、Oracle の形で書けません。 "+type);}
-            if(!SqlTypeRules.IsString(type)){return function+"("+text+")";}
+            if(!SqlTypeRules.IsString(type)){return function+"("+text+")"+this.Over;}
             var state=this.states.Get(operand!);
             if(state.Large){throw new NotSupportedException("長い文字(CLOB)は、Oracle では比べることができません。");}
             if(state.IsAmbiguous){throw Ambiguous(function);}
             text=this.Comparable(state,text,OracleCollation.Name(this.Collation(type)));
-            var extreme="("+function+"("+text+" COLLATE "+OracleCollation.Name(this.Collation(type))+")"+plain+")";
+            var extreme="("+function+"("+text+" COLLATE "+OracleCollation.Name(this.Collation(type))+")"+this.Over+plain+")";
             // 空の文字列は一番小さい。NULL になっているので、そのままの MIN は飛ばして次の値を返す。
-            return function=="MIN"&&state.Empty?"(CASE WHEN COUNT(*)=COUNT("+text+") THEN "+extreme+" END)":extreme;
+            return function=="MIN"&&state.Empty?"(CASE WHEN COUNT(*)"+this.Over+"=COUNT("+text+")"+this.Over+" THEN "+extreme+" END)":extreme;
         }
         if(type.Name=="real"){text="CAST("+text+" AS BINARY_DOUBLE)";}
         var values=(distinct?"DISTINCT ":"")+text;
-        var sum="SUM("+values+")";
+        var (total,count)=("SUM("+values+")"+this.Over,"COUNT("+values+")"+this.Over);
+        var sum=total;
         sum=result.Name switch{"int" or "bigint"=>this.Checked(sum,result),"money"=>this.Money(sum,result),"float"=>this.Finite(sum,result),_=>sum};
         if(function=="SUM"){return sum;}
-        var count="COUNT("+values+")";
         return result.Name switch{
             "int" or "bigint"=>"TRUNC("+sum+"/"+count+")",
             "float"=>"("+sum+"/NULLIF("+count+",0))",
-            _=>this.Quotient("SUM("+values+")",count,(38,type.Scale??4),(19,0),result)
+            _=>this.Quotient(total,count,(38,type.Scale??4),(19,0),result)
         };
     }
 

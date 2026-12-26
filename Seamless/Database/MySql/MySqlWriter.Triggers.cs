@@ -464,6 +464,7 @@ internal sealed partial class MySqlWriter{
             var (owner,into)=this.Target(relation,columns);
             if(this.IsOwn(owner,into)){throw Refused("トリガーのある表そのものへ、行を足しています。MySQL は、文が書いている表を、トリガーから書き換えられません(エラー 1442)。");}
             if(IsSelfReferenced(owner,into)){throw Refused("自分を参照する表 "+into.Name+" へ足しています。MySQL は外部キーを1行ごとに確かめるので、途中でエラーになることがあります。");}
+            writer.RefuseLostDefault(owner,into.Name,columns);
             this.Step((owner,into.Name),TriggerActionType.Insert,[..columns],false,()=>{
                 var (relations,conditions)=Flat(statement.From??new(Table:new("inserted",null,null)));
                 conditions.AddRange(Parts(statement.Predicate));
@@ -570,7 +571,7 @@ internal sealed partial class MySqlWriter{
                     var name="NEW."+writer.Quote(column.Name);
                     // 書く前に直すと、入れてはいけない NULL が、エラーにならずに通ってしまう。
                     if(!column.Type.IsNullable){
-                        if(action==TriggerActionType.Insert&&column.DefaultDefinition is null){throw Refused("必ず値の要る列 "+column.Name+" を書き換えています。MySQL では行を書く前に直すので、値を書き忘れた INSERT も通ってしまいます。");}
+                        if(action==TriggerActionType.Insert&&(column.DefaultDefinition is null||writer.DefaultProblem(schema,table,column) is not null)){throw Refused("必ず値の要る列 "+column.Name+" を書き換えています。MySQL では行を書く前に直すので、値を書き忘れた INSERT も通ってしまいます。");}
                         this.before.Add("IF "+name+" IS NULL THEN SIGNAL SQLSTATE '23000' SET MYSQL_ERRNO=1048,MESSAGE_TEXT="+TextLiteral("列 "+(column.Name.Length>60?column.Name[..60]:column.Name)+" には NULL を入れられません。")+"; END IF;");
                     }
                     lines.Add("SET "+name+"="+this.Stored(assignment.Value,schema,table.Name,column.Name)+";");

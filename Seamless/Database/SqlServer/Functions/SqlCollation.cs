@@ -13,7 +13,8 @@ namespace Seamless.Database.SqlServer.Functions;
 /// <remarks>
 /// SQL_ で始まる照合順序の varchar は、本物では SQL 独自の並び順を使う。ここでは Windows の照合順序と同じ比較で代用している。
 /// 記号(ハイフンなど)を含む文字列の大小が本物と違うことがある(等しいかどうかは変わらない)。
-/// 末尾の _NOPAD は MySQL の utf8mb4_0900_ で始まる照合順序に合わせた物で、形の違う引用符(" と “ など)を、アクセントの違いではなく別の文字とする。
+/// 末尾の _NOPAD は MySQL の utf8mb4_0900_ で始まる照合順序に合わせた物。
+/// 形の違う引用符(" と “ など)は、MySQL でも SQL Server でも別の文字である。.NET はアクセントの違いとするので、アクセントを無視する _AI と、並び順も合わせる _NOPAD では、別の文字として比べる。
 /// </remarks>
 public sealed class SqlCollation{
     private sealed class CollatedComparer(SqlCollation collation):StringComparer{
@@ -35,7 +36,6 @@ public sealed class SqlCollation{
     /// <summary>形の違う引用符を別の文字とするか。.NET の比べ方と違うので、CultureInfo と CompareOptions だけでは同じ答えにならない。</summary>
     internal bool SeparatesQuotes{get;}
     private SqlCollation(string name){
-        this.Name=name;
         this.Comparer=new CollatedComparer(this);
         if(name.Equals("Ordinal",StringComparison.OrdinalIgnoreCase)){
             (this.Name,this.culture,this.CodePage,this.IsBinary,this.KeepsSurrogatePairs)=("Ordinal",CultureInfo.InvariantCulture,65001,true,true);
@@ -43,6 +43,8 @@ public sealed class SqlCollation{
             return;
         }
         var upper=name.ToUpperInvariant();
+        // 同じものを使い回すので、名前は呼び方によらず SQL Server のつづりにする。
+        this.Name=string.Join('_',upper.Split('_').Select(static part=>part is "LATIN1" or "GENERAL" or "JAPANESE" or "BUSHU" or "KAKUSU" or "UNICODE"?part[0]+part[1..].ToLowerInvariant():part));
         string cultureName;
         if(upper.StartsWith("JAPANESE",StringComparison.Ordinal)){
             cultureName="ja-JP";
@@ -77,10 +79,10 @@ public sealed class SqlCollation{
         }
         this.Options=options;
         this.IgnoresTrailingSpaces=!keepsTrailingSpaces;
-        this.SeparatesQuotes=keepsTrailingSpaces;
+        this.SeparatesQuotes=keepsTrailingSpaces||options.HasFlag(CompareOptions.IgnoreNonSpace);
     }
     internal string CultureName=>this.culture.Name;
-    /// <summary>照合順序の名前。</summary>
+    /// <summary>照合順序の名前。大文字と小文字は SQL Server の一覧と同じ。</summary>
     public string Name{get;}
     /// <summary>C# クエリの比較・結合・グループ化・並べ替えに使う比較器。</summary>
     public StringComparer Comparer{get;}

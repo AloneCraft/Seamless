@@ -328,6 +328,9 @@ public static partial class CSharpDatabaseGenerator {
     /// 取り込んだ DB の行の変更で、SQL Server と違う動きになる外部キーと一意の指定。
     /// 外部キーの条件は、実行時に検査できるかの判定(DatabaseContainer.CanCheck)と同じにする。
     /// </summary>
+    // SSMS の図の表。図のための決まった採番と一意の指定は、生成しない。
+    private static bool IsDiagramTable(string schema,string table)=>schema=="dbo"&&table=="sysdiagrams";
+    private static bool IsDiagramKey(UniqueKeyCatalog key)=>key.Name=="UK_principal_name"&&key.Columns.SequenceEqual([new("principal_id",false),new("name",false)]);
     private static IEnumerable<CompatibilityIssue> KeyIssues(DatabaseCatalog catalog){
         foreach(var schema in catalog.Schemas){
             foreach(var table in schema.Tables){
@@ -350,7 +353,11 @@ public static partial class CSharpDatabaseGenerator {
                             target+" の連鎖動作は行いません。参照している行が残る削除とキーの変更は、エラーにして取り消します。",[]);
                     }
                 }
-                foreach(var key in table.UniqueKeys){yield return Unique(key.Name);}
+                foreach(var key in table.UniqueKeys){
+                    yield return IsDiagramTable(schema.Name,table.Name)&&IsDiagramKey(key)
+                        ?new(CompatibilityObjectKind.Constraint,schema.Name,key.Name,null,"SQL_DIAGRAM_TABLE",$"{table.Name} は SSMS の図のための表です。一意の指定 {key.Name} は移しません。",[])
+                        :Unique(key.Name);
+                }
                 foreach(var index in table.AdditionalIndexes??[]){if(index.Definition?.IsUnique==true){yield return Unique(index.Name);}}
 
                 CompatibilityIssue Unique(string name)=>new(CompatibilityObjectKind.Constraint,schema.Name,name,null,"SQL_UNIQUE_WRITE_PATH",
@@ -1317,7 +1324,7 @@ public static partial class CSharpDatabaseGenerator {
         if(table?.AdditionalIndexes is{} additionalIndexes){
             AppendIndexRules(builder,columns,additionalIndexes,managedImport);
         }
-        var diagramTable=managedImport&&schema.Source.Name=="dbo"&&sqlName=="sysdiagrams";
+        var diagramTable=managedImport&&IsDiagramTable(schema.Source.Name,sqlName);
         if(typedTableRules){
             var identities=columns.Where(column=>column.Source.IsIdentity&&
                 !(diagramTable&&column.Source is{ Name:"diagram_id",IdentitySeed:1,IdentityIncrement:1,IsIdentityNotForReplication:false })).ToArray();
@@ -1333,8 +1340,7 @@ public static partial class CSharpDatabaseGenerator {
                 builder.AppendLine("    ];");
             }
         }
-        var uniqueKeys=table?.UniqueKeys.Where(key=>!diagramTable||key.Name!="UK_principal_name"||
-            !key.Columns.SequenceEqual([new("principal_id",false),new("name",false)])).ToArray()??[];
+        var uniqueKeys=table?.UniqueKeys.Where(key=>!diagramTable||!IsDiagramKey(key)).ToArray()??[];
         if(uniqueKeys.Length>0){
             var propertyNames=columns.ToDictionary(column=>column.Source.Name,column=>column.Name,StringComparer.Ordinal);
             builder.AppendLine($"    internal static readonly global::Seamless.Database.TableUniqueKey[] {SqlTableDeclarations.UniqueKeysName}=[");

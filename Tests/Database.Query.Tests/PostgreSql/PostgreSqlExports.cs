@@ -58,7 +58,7 @@ public sealed class PostgreSqlExports(ITestOutputHelper output){
         return new(database,context,generated);
     }
     /// <summary>試験に書いた行を渡す口。鍵は表の名前。</summary>
-    private sealed class Rows(IReadOnlyList<GeneratedTableBinding> tables,IReadOnlyDictionary<string,object?[][]> values):IDatabaseImportSource{
+    internal sealed class Rows(IReadOnlyList<GeneratedTableBinding> tables,IReadOnlyDictionary<string,object?[][]> values):IDatabaseImportSource{
         public IEnumerable<TRecord> ReadTable<TRecord>(Seamless.Database.System.Keys.DatabaseObject key){
             var table=tables.Single(table=>new Seamless.Database.System.Keys.DatabaseObject(table.ObjectName).Equals(key));
             var shape=GeneratedRecordShape.TryCreate(typeof(TRecord))!;
@@ -393,6 +393,42 @@ public sealed class PostgreSqlExports(ITestOutputHelper output){
             foreach(var (sql,state) in writes){Assert.Equal((sql,state),(sql,await State(target,sql)));}
             Assert.Equal("1\n",await target.Run("DELETE FROM dbo.\"Items\" WHERE \"Code\"='abc';COPY (SELECT count(*) FROM dbo.\"Children\") TO STDOUT;"));
         });
+    }
+
+    /// <summary>書けない既定値は、それだけを外して知らせる。表、行、外部キーは残り、書ける既定値は働く。</summary>
+    [PostgreSqlFact]public async Task DefaultsThatPostgreSqlCannotKeepAreLeftOut(){
+        static ColumnCatalog Given(int ordinal,string name,string type,string value,bool nullable)=>new(ordinal,name,Kind(type,nullable,8,0,7),false,value);
+        var dated=new TableCatalog("Dated",[Id(),
+            // 言葉の設定や、日付の並びの設定で答えが変わる日付。
+            Given(1,"Swapped","datetime","('2026-01-02')",false),Given(2,"Slashed","datetime2","('01/02/2026')",true),Given(3,"Named","datetime2","('Jan 2 2026')",true),
+            Given(4,"Clock","time","(getdate())",true),
+            Given(5,"Fixed","datetime2","('2026-01-02')",false),new(6,"Kept",integer,false,"((7))")],new("PK_Dated",[new("Id",false)]));
+        var child=new TableCatalog("Child",[Id(),new(1,"Item",integer,false)],new("PK_Child",[new("Id",false)]),
+            foreignKeys:[new("FK_Child","dbo","Dated",[("Item","Id")],"CASCADE","NO_ACTION")]);
+        // 外した既定値の列を省く手続きだけを断る。書ける既定値は、省いてもよい。
+        static RoutineCatalog Adds(string name,string columns,string values)=>new("dbo",name,RoutineKind.StoredProcedure,null,[new(1,"@Id",integer,false),new(2,"@At",Kind("datetime2",true,8,0,7),false)],[],
+            $"CREATE PROCEDURE [dbo].[{name}] @Id int,@At datetime2(7) AS SET NOCOUNT ON INSERT INTO [dbo].[Dated]([Id],{columns}) VALUES(@Id,{values})",true,0,0){SourceObjectType="P"};
+        var catalog=new DatabaseCatalog("Exported",[new("dbo",[dated,child],routines:[Adds("Every","[Swapped],[Slashed],[Named],[Clock]","@At,@At,NULL,NULL"),Adds("Short","[Swapped],[Slashed],[Clock]","@At,@At,NULL")])],order);
+        var made=new DateTime(2024,2,29,12,30,15);
+        using var source=Publish(catalog,tables=>new Rows(tables,new Dictionary<string,object?[][]>{["Dated"]=[[1,made,made,null,new TimeOnly(1,2,3),made,3]],["Child"]=[[1,1]]}));
+        var refusal=Assert.Single(Refusals(source));
+        Assert.Equal("dbo.Short",refusal.Object);
+        Assert.Contains("既定値を書き出せなかった列を省く INSERT は、違う値が入るため書けません。 dbo.Dated.Named",refusal.Reason,StringComparison.Ordinal);
+        var differences=Prepare(source.Catalog,new("","any"),source.Database,[],default).Differences;
+        foreach(var difference in differences){output.WriteLine(difference.Column+" "+difference.Difference);}
+        // 外した今の時刻は、時刻が少しずつ違うことの知らせには入れない。
+        Assert.All(differences,static item=>Assert.Equal("POSTGRESQL_DEFAULT",item.Code));
+        Assert.Equal([("Swapped","'2026-01-02'"),("Slashed","'01/02/2026'"),("Named","'Jan 2 2026'"),("Clock","getdate()")],
+            differences.Select(static item=>(item.Column,item.Difference.Split("元の値: ")[1].Split("。理由: ")[0])));
+        await Both(source,async target=>{
+            Assert.Equal("1\t2024-02-29 12:30:15\t2024-02-29 12:30:15\t\\N\t01:02:03\t2024-02-29 12:30:15\t3\n",await target.Run("COPY (SELECT * FROM dbo.\"Dated\") TO STDOUT;"));
+            // 空にできない列は、値を省くとエラーになる。空にできる列には NULL が入る。
+            Assert.Equal("23502",await State(target,"INSERT INTO dbo.\"Dated\"(\"Id\") VALUES(2)"));
+            Assert.Equal("2\t2026-01-02 00:00:00\t\\N\t\\N\t\\N\t2026-01-02 00:00:00\t7\n",await target.Run("INSERT INTO dbo.\"Dated\"(\"Id\",\"Swapped\") VALUES(2,'2026-01-02');COPY (SELECT * FROM dbo.\"Dated\" WHERE \"Id\"=2) TO STDOUT;"));
+            Assert.Equal("3\t2025-03-04 00:00:00\t2025-03-04 00:00:00\t\\N\t\\N\t2026-01-02 00:00:00\t7\n",await target.Run("CALL dbo.\"Every\"(3,'2025-03-04');COPY (SELECT * FROM dbo.\"Dated\" WHERE \"Id\"=3) TO STDOUT;"));
+            Assert.Equal("23503",await State(target,"INSERT INTO dbo.\"Child\"(\"Id\",\"Item\") VALUES(2,9)"));
+            Assert.Equal("0\n",await target.Run("DELETE FROM dbo.\"Dated\" WHERE \"Id\"=1;COPY (SELECT count(*) FROM dbo.\"Child\") TO STDOUT;"));
+        },"dbo.Short");
     }
 
     // ---- 条件と計算の答え ----
@@ -766,7 +802,9 @@ public sealed class PostgreSqlExports(ITestOutputHelper output){
             ("初めから持つ列",Table("Hidden",new(1,"ctid",integer,false))),
             ("バイト列",new TableCatalog("Bytes",[Id(),new(1,"V",new(DatabaseTypeKind.Binary,false,8,SqlTypeName:"varbinary"),false)],new("PK_Bytes",[new("V",false)]))),
             ("重なる行を黙って捨てる",Table("Ignored",new(1,"V",integer,false)) with{AdditionalIndexes=[new("UX",null,new(SqlAdditionalIndexKind.Nonclustered,true,[new("V",false)],[],new(0,false,true,true,true)))]}),
-            ("計算列にできません",Table("Clock",new(1,"V",Kind("datetime",false),false,ComputedDefinition:"(getdate())")))];
+            ("計算列にできません",Table("Clock",new(1,"V",Kind("datetime",false),false,ComputedDefinition:"(getdate())"))),
+            // 参照先が消えたとき、外した既定値の代わりに NULL が入ってしまう。
+            ("列 V の既定値を書き出せません",Table("Fallback",new(1,"V",integer with{IsNullable=true},false,"(user_name())")) with{ForeignKeys=[new("FK_Fallback","dbo","Fine",[("V","Id")],"SET_DEFAULT","NO_ACTION")]})];
         var catalog=Catalog([..cases.Select(static item=>item.Table),new("Fine",[Id()],new("PK_Fine",[new("Id",false)]))]);
         var failures=new List<ExportFailure>();
         // C# にせずに、表の文だけを書く。
@@ -861,8 +899,10 @@ public sealed class PostgreSqlExports(ITestOutputHelper output){
     }
     [Fact]public void TriggersWithoutTheSameBehaviourAreRefused(){
         const string insert="INSERT INTO [dbo].[Log]([Id],[Note]) SELECT inserted.[Id],inserted.[Code] FROM inserted; ";
+        const string dated="INSERT INTO [dbo].[Dated]([Id],[Lost]) SELECT inserted.[Id],inserted.[Code] FROM inserted; ";
         (string Reason,string Body)[] cases=[
-            ("",insert),
+            ("",insert+dated),
+            ("既定値を書き出せなかった列を省く",dated.Replace(",[Lost]","",StringComparison.Ordinal).Replace(",inserted.[Code]","",StringComparison.Ordinal)),
             ("一意の列",$"UPDATE [dbo].[Log] SET [Id]=[dbo].[Log].[Id]+1 WHERE [dbo].[Log].[Id] IN (SELECT inserted.[Id] FROM inserted); "),
             ("どの行の値になるか","UPDATE [dbo].[Log] SET [Note]=inserted.[Code] FROM inserted WHERE inserted.[Amount]=[dbo].[Log].[Id]; "),
             ("書き込めない列",insert.Replace("[Id],[Note]) SELECT inserted.[Id]","[Twice],[Note]) SELECT inserted.[Id]",StringComparison.Ordinal)),
@@ -877,8 +917,10 @@ public sealed class PostgreSqlExports(ITestOutputHelper output){
                 Triggers=[new("T"+index,sql,false,false){Program=Seamless.Database.SqlServer.SqlServerTriggerProgram.Parse("dbo","Source"+index,"T"+index,false,sql)??throw new InvalidDataException(item.Reason)}]};
         }).ToArray();
         var log=new TableCatalog("Log",[Id(),new(1,"Note",Text("nvarchar",10),false),new(2,"Extra",integer with{IsNullable=true},false),twice],new("PK_Log",[new("Id",false)]));
+        // N の付いていない日本語の定数は、文字コードによって値が変わる。
+        var lost=new TableCatalog("Dated",[Id(),new(1,"Lost",Text("nvarchar",10),false,"('日')"){DefaultExpression=SqlServerConstraintExpression.Parse("('日')",check:false)}],new("PK_Dated",[new("Id",false)]));
         var off=new TableCatalog("Off",[Id()],new("PK_Off",[new("Id",false)])){Triggers=[new("TOff","CREATE TRIGGER [dbo].[TOff] ON [dbo].[Off] AFTER UPDATE AS SELECT 1",false,true)]};
-        var catalog=Catalog([..tables,log,off]);
+        var catalog=Catalog([..tables,log,lost,off]);
         var failures=new List<ExportFailure>();
         var script=new PostgreSqlSchemaScript(Bound(catalog),[],failures);
         foreach(var failure in failures){output.WriteLine(failure.ToString());}

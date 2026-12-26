@@ -7,7 +7,7 @@ using Seamless.Database.SqlTranslation;
 namespace Database.SqlTranslation.Tests;
 public sealed partial class SqlViewTranslator{
     /// <summary>
-    /// 訳したサンプルDBのビューを、本物の SQL Server のサンプルDBの表のデータで実行し、本物のビューの結果(重複を除いた行の集合)と比べる。
+    /// 訳したサンプルDBのビューを、本物の SQL Server のサンプルDBの表のデータで実行し、本物のビューの結果と、同じ行の数も含めて比べる。
     /// 表は読むだけ。1つのビューが時間内に終わらなければ「時間切れ」として記録する。結果は一覧として出力する。
     /// </summary>
     [SqlServerFact,Trait("Category","SampleData")]public void SampleViewsMatchSqlServer(){
@@ -63,7 +63,7 @@ public sealed partial class SqlViewTranslator{
                     timeouts++;
                     continue;
                 }
-                if(expected.Equals(task.Result)){
+                if(expected.Equals(task.Result)&&expected.Repeated==task.Result.Repeated){
                     matched.Add($"{name}({expected.Rows?.Count??0}行)");
                 }else{
                     mismatched.Add($"{name}\n    本物: {Summary(expected)}\n    訳 : {Summary(task.Result)}");
@@ -95,7 +95,7 @@ public sealed partial class SqlViewTranslator{
             return outcome.ToString();
         }
         var rows=outcome.Rows.Take(3).Select(static row=>row.Length>200?row[..200]:row);
-        return $"{outcome.Rows.Count}行 例: {string.Join(" | ",rows)}";
+        return $"{outcome.Rows.Count}種類、同じ行 {outcome.Repeated} 例: {string.Join(" | ",rows)}";
     }
     // 本物の表を読み、コンパイルした仮のコンテナの行の型の ISet にする。扱えない型の列は NULL にする。
     private static object LoadTable(SqlConnection connection,Assembly assembly,CatalogRelation relation){

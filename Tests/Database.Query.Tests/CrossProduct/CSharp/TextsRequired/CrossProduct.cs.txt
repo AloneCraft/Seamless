@@ -242,13 +242,27 @@ namespace CrossProduct{
                 public global::System.Collections.Generic.IEnumerable<global::CrossProduct.Views.dbo.MostOrders> MostOrders=>global::System.Linq.Enumerable.Select(global::Seamless.Linq.Set.Of(0), u2=>new global::CrossProduct.Views.dbo.MostOrders((global::System.Linq.Enumerable.Max(global::System.Linq.Enumerable.Select(q.Database.dbo.Customers, y3=>(int?)(q.Database.dbo.OrderCount((int?)y3.Id))))),(global::System.Linq.Enumerable.Min(global::System.Linq.Enumerable.Select(q.Database.dbo.Customers, y4=>(int?)(q.Database.dbo.OrderCount((int?)y4.Id)))))));
                 public global::Seamless.Collections.ISet<global::CrossProduct.Views.dbo.MultiplyLongOverflow> MultiplyLongOverflow=>q.Database.dbo.Numbers.Select(x1=>new global::CrossProduct.Views.dbo.MultiplyLongOverflow((int?)x1.Id,checked(x1.Big*(long)2)));
                 public global::Seamless.Collections.ISet<global::CrossProduct.Views.dbo.NegateSmallest> NegateSmallest=>q.Database.dbo.Numbers.Where(x1=>x1.Id==1).Select(x1=>new global::CrossProduct.Views.dbo.NegateSmallest((int?)x1.Id,checked(-x1.Whole)));
+                public global::Seamless.Collections.ISet<global::CrossProduct.Views.dbo.NeighborRows> NeighborRows=>global::Seamless.Linq.Set.Distinct(global::System.Linq.Enumerable.Select(global::Seamless.Database.SqlServer.Functions.SqlWindow.Over(global::Seamless.Database.SqlServer.Functions.SqlWindow.Over(q.Database.dbo.Operands,null,(x1=>(int?)x1.Id,false,null)), w2=>w2.Row.B,(w2=>(int?)w2.Row.Id,false,null)), w3=>new global::CrossProduct.Views.dbo.NeighborRows((int?)w3.Row.Row.Id,(w3.Row.Lag<int?>(y4=>y4.A,1,(int?)null)),(w3.Row.Lag<decimal?>(y5=>(decimal?)y5.P,2,(decimal?)-1m)),(global::Seamless.Database.SqlServer.Types.Money?)((w3.Lead<decimal?>(y6=>(decimal?)y6.Row.M,1,(decimal?)1.2346m))),checked(w3.Row.Row.A-(w3.Row.Lag<int?>(y7=>y7.A,1,(int?)0))))));
+                public global::Seamless.Collections.ISet<global::CrossProduct.Views.dbo.NeighborTexts> NeighborTexts=>global::Seamless.Linq.Set.Distinct(global::System.Linq.Enumerable.Select(global::Seamless.Database.SqlServer.Functions.SqlWindow.Over(q.Database.dbo.Texts,null,(x1=>(int?)x1.Id,false,null)), w2=>new global::CrossProduct.Views.dbo.NeighborTexts((int?)w2.Row.Id,(w2.Lag<string?>(y3=>y3.Name,1,(string?)null)),(w2.Lead<string?>(y4=>y4.Code,2,global::Seamless.Database.SqlServer.Functions.ConversionFunctions.TruncateAnsi("none at all",10))))));
                 public global::Seamless.Collections.ISet<global::CrossProduct.Views.dbo.NotEqualSkipsNull> NotEqualSkipsNull=>q.Database.dbo.Operands.Where(x1=>x1.P!=null&&x1.P!=10).Select(x1=>new global::CrossProduct.Views.dbo.NotEqualSkipsNull((int?)x1.Id));
                 public global::Seamless.Collections.ISet<global::CrossProduct.Views.dbo.NotExistsRows> NotExistsRows=>q.Database.dbo.Customers.Where(x1=>!global::System.Linq.Enumerable.Any(q.Database.dbo.Orders.Where(x2=>x2.CustomerId==x1.Id))).Select(x1=>new global::CrossProduct.Views.dbo.NotExistsRows((int?)x1.Id));
                 public global::Seamless.Collections.ISet<global::CrossProduct.Views.dbo.NotInRowsWithNull> NotInRowsWithNull=>q.Database.dbo.Customers.Where(x1=>!global::System.Linq.Enumerable.Any(q.Database.dbo.Orders.Where(x2=>x2.CustomerId==null||x1.Id==x2.CustomerId))).Select(x1=>new global::CrossProduct.Views.dbo.NotInRowsWithNull((int?)x1.Id));
                 public global::Seamless.Collections.ISet<global::CrossProduct.Views.dbo.NotSkipsNull> NotSkipsNull=>q.Database.dbo.Operands.Where(x1=>x1.P<=1).Select(x1=>new global::CrossProduct.Views.dbo.NotSkipsNull((int?)x1.Id));
+                public global::Seamless.Collections.ISet<global::CrossProduct.Views.dbo.NumberRows> NumberRows=>global::Seamless.Linq.Set.Distinct(global::System.Linq.Enumerable.Select(global::Seamless.Database.SqlServer.Functions.SqlWindow.Over(global::Seamless.Database.SqlServer.Functions.SqlWindow.Over(q.Database.dbo.Operands,null,(x1=>(decimal?)x1.P,false,null),(x1=>(int?)x1.Id,false,null)), w2=>w2.Row.B,(w2=>w2.Row.A,true,null),(w2=>(int?)w2.Row.Id,false,null)), w3=>new global::CrossProduct.Views.dbo.NumberRows((int?)w3.Row.Row.Id,((long?)w3.Row.RowNumber),((long?)w3.RowNumber))));
                 public global::Seamless.Collections.ISet<global::CrossProduct.Views.dbo.NumberToText> NumberToText=>q.Database.dbo.Numbers.Select(x1=>new global::CrossProduct.Views.dbo.NumberToText((int?)x1.Id,x1.Whole?.ToString(global::System.Globalization.CultureInfo.InvariantCulture),global::Seamless.Database.SqlServer.Functions.ConversionFunctions.DecimalToString((decimal?)x1.Price,2,"varchar",20)));
                 public global::Seamless.Collections.ISet<global::CrossProduct.Views.dbo.PartOfEmoji> PartOfEmoji=>q.Database.dbo.Texts.Where(x1=>x1.Id==14).Select(x1=>new global::CrossProduct.Views.dbo.PartOfEmoji((int?)x1.Id,(string?)(global::Seamless.Database.SqlServer.Functions.StringFunctions.Left(x1.Name,(long?)(long)3))));
                 public global::Seamless.Collections.ISet<global::CrossProduct.Views.dbo.PartOfText> PartOfText=>q.Database.dbo.Texts.Where(x1=>x1.Id!=13&&x1.Id!=14).Select(x1=>new global::CrossProduct.Views.dbo.PartOfText((int?)x1.Id,(string?)(global::Seamless.Database.SqlServer.Functions.StringFunctions.Left(x1.Name,(long?)(long)2)),(string?)(global::Seamless.Database.SqlServer.Functions.StringFunctions.Right(x1.Name,(long?)(long)2)),(string?)(global::Seamless.Database.SqlServer.Functions.StringFunctions.Substring(x1.Name,(long?)(long)2,(long?)(long)2)),(string?)(global::Seamless.Database.SqlServer.Functions.StringFunctions.Substring(x1.Name,(long?)(long)0,(long?)(long)2)),(string?)(global::Seamless.Database.SqlServer.Functions.StringFunctions.Substring(x1.Name,(long?)(long)9,(long?)(long)2))));
+                public global::Seamless.Collections.ISet<global::CrossProduct.Views.dbo.PartTotals> PartTotals=>global::Seamless.Linq.Set.Distinct(global::System.Linq.Enumerable.Select(global::Seamless.Database.SqlServer.Functions.SqlWindow.Over(global::Seamless.Database.SqlServer.Functions.SqlWindow.Over(q.Database.dbo.Operands,null), w2=>w2.Row.B), w3=>new global::CrossProduct.Views.dbo.PartTotals((int?)w3.Row.Row.Id,(w3.Row.Partition(g4=>(int?)global::System.Linq.Enumerable.Count(g4))),(w3.Partition(g5=>(int?)global::System.Linq.Enumerable.Count(g5, y6=>y6.Row.A!=null))),(w3.Partition(g7=>global::Seamless.Database.SqlServer.Functions.AggregateFunctions.Sum(global::System.Linq.Enumerable.Select(g7, y8=>y8.Row.A)))),(w3.Row.Partition(g9=>(int?)global::System.Linq.Enumerable.Average(global::System.Linq.Enumerable.Select(g9, y10=>y10.A)))),(w3.Partition(g11=>global::Seamless.Database.SqlServer.Functions.AggregateFunctions.Sum(global::System.Linq.Enumerable.Select(g11, y12=>(decimal?)y12.Row.P)))),(w3.Partition(g13=>global::System.Linq.Enumerable.Average(global::System.Linq.Enumerable.Select(g13, y14=>(decimal?)y14.Row.P))is{}v15?global::System.Math.Round(v15,6,global::System.MidpointRounding.ToZero):(decimal?)null)),(w3.Partition(g16=>global::System.Linq.Enumerable.Min(global::System.Linq.Enumerable.Select(g16, y17=>(decimal?)y17.Row.P)))),(global::Seamless.Database.SqlServer.Types.Money?)((w3.Row.Partition(g18=>global::System.Linq.Enumerable.Max(global::System.Linq.Enumerable.Select(g18, y19=>(decimal?)y19.M))))))));
+                public global::Seamless.Collections.ISet<global::CrossProduct.Views.dbo.PastTotals> PastTotals=>global::Seamless.Linq.Set.Distinct(global::System.Linq.Enumerable.Select(global::Seamless.Database.SqlServer.Functions.SqlWindow.Over(q.Database.dbo.Operands,null,(x1=>(int?)x1.Id,false,null)), w2=>new global::CrossProduct.Views.dbo.PastTotals((int?)w2.Row.Id,(w2.Rows(-2,-1, g3=>(int?)global::System.Linq.Enumerable.Count(g3))),(w2.Rows(-2,-1, g4=>global::Seamless.Database.SqlServer.Functions.AggregateFunctions.Sum(global::System.Linq.Enumerable.Select(g4, y5=>y5.A)))),(w2.Rows(1,2, g6=>global::System.Linq.Enumerable.Min(global::System.Linq.Enumerable.Select(g6, y7=>(decimal?)y7.P)))))));
+                public global::Seamless.Collections.ISet<global::CrossProduct.Views.dbo.RankRows> RankRows=>global::Seamless.Linq.Set.Distinct(global::System.Linq.Enumerable.Select(global::Seamless.Database.SqlServer.Functions.SqlWindow.Over(q.Database.dbo.Operands,null,(x1=>(decimal?)x1.P,false,null)), w2=>new global::CrossProduct.Views.dbo.RankRows((int?)w2.Row.Id,((long?)w2.Rank),((long?)w2.DenseRank))));
+                public global::Seamless.Collections.ISet<global::CrossProduct.Views.dbo.RankTexts> RankTexts=>global::Seamless.Linq.Set.Distinct(global::System.Linq.Enumerable.Select(global::Seamless.Database.SqlServer.Functions.SqlWindow.Over(global::Seamless.Database.SqlServer.Functions.SqlWindow.Over(global::Seamless.Database.SqlServer.Functions.SqlWindow.Over(q.Database.dbo.Texts.Where(x1=>x1.Id<9||x1.Id>14),null,(x1=>x1.Name,false,global::Seamless.Database.SqlServer.Functions.SqlCollation.Get("SQL_Latin1_General_CP1_CI_AS"))),null,(w2=>w2.Row.Code,true,global::Seamless.Database.SqlServer.Functions.SqlCollation.Get("SQL_Latin1_General_CP1_CI_AS"))), w3=>global::Seamless.Database.SqlServer.Functions.SqlCollation.Get("SQL_Latin1_General_CP1_CI_AS").GroupKey(w3.Row.Row.Name)), w4=>new global::CrossProduct.Views.dbo.RankTexts((int?)w4.Row.Row.Row.Id,((long?)w4.Row.Row.Rank),(w4.Partition(g5=>(int?)global::System.Linq.Enumerable.Count(g5))),((long?)w4.Row.DenseRank))));
+                public global::System.Collections.Generic.IEnumerable<global::CrossProduct.Views.dbo.RankedGroups> RankedGroups=>global::System.Linq.Enumerable.Select(global::Seamless.Database.SqlServer.Functions.SqlWindow.Over(q.Database.dbo.Orders.GroupBy(x1=>x1.CustomerId).Where(g2=>{
+                    var f3=global::System.Linq.Enumerable.First(g2);
+                    return((int?)global::System.Linq.Enumerable.Count(g2))>0;
+                }).Select(g2=>{
+                    var f3=global::System.Linq.Enumerable.First(g2);
+                    return((int?,decimal?))(f3.CustomerId,(global::Seamless.Database.SqlServer.Functions.AggregateFunctions.Sum(global::System.Linq.Enumerable.Select(g2, y4=>(decimal?)y4.Total))));
+                }),null,(x5=>x5.Item2,true,null)), w6=>new global::CrossProduct.Views.dbo.RankedGroups(w6.Row.Item1,w6.Row.Item2,((long?)w6.Rank),(w6.Partition(g7=>global::Seamless.Database.SqlServer.Functions.AggregateFunctions.Sum(global::System.Linq.Enumerable.Select(g7, y8=>y8.Item2)))),(w6.Partition(g9=>(int?)global::System.Linq.Enumerable.Count(g9)))));
                 public global::Seamless.Collections.ISet<global::CrossProduct.Views.dbo.RemainderByZero> RemainderByZero=>q.Database.dbo.Operands.Select(x1=>new global::CrossProduct.Views.dbo.RemainderByZero((int?)x1.Id,(x1.A%x1.B)));
                 public global::Seamless.Collections.ISet<global::CrossProduct.Views.dbo.RemainderDecimal> RemainderDecimal=>q.Database.dbo.Operands.Where(x1=>x1.Q!=null&&x1.Q!=0).Select(x1=>new global::CrossProduct.Views.dbo.RemainderDecimal((int?)x1.Id,(x1.P%x1.Q)));
                 public global::Seamless.Collections.ISet<global::CrossProduct.Views.dbo.ReplaceText> ReplaceText=>q.Database.dbo.Texts.Select(x1=>new global::CrossProduct.Views.dbo.ReplaceText((int?)x1.Id,(string?)(global::Seamless.Database.SqlServer.Functions.StringFunctions.Replace(x1.Name,"A","x",global::Seamless.Database.SqlServer.Functions.SqlCollation.Get("SQL_Latin1_General_CP1_CI_AS")))));
@@ -258,6 +272,7 @@ namespace CrossProduct{
                 public global::Seamless.Collections.ISet<global::CrossProduct.Views.dbo.RoundMoney> RoundMoney=>q.Database.dbo.Numbers.Where(x1=>x1.Id>2).Select(x1=>new global::CrossProduct.Views.dbo.RoundMoney((int?)x1.Id,(global::Seamless.Database.SqlServer.Types.Money?)((x1.Cash is{}v2?global::System.Math.Round(v2,2,global::System.MidpointRounding.AwayFromZero):(decimal?)null))));
                 public global::System.Collections.Generic.IEnumerable<global::CrossProduct.Views.dbo.RoundPastPrecision> RoundPastPrecision=>global::System.Linq.Enumerable.Select(global::System.Linq.Enumerable.Select(q.Database.dbo.Operands.Where(x1=>x1.Id==1), x1=>((int?,decimal?))((int?)x1.Id,(decimal?)99.9m)), x2=>new global::CrossProduct.Views.dbo.RoundPastPrecision(x2.Item1,(global::Seamless.Database.SqlServer.Functions.SqlArithmetic.Fit((decimal?)(x2.Item2),3,1)is{}v3?global::System.Math.Round(v3,0,global::System.MidpointRounding.AwayFromZero):(decimal?)null)));
                 public global::Seamless.Collections.ISet<global::CrossProduct.Views.dbo.RoundTruncate> RoundTruncate=>q.Database.dbo.Numbers.Where(x1=>x1.Id>2).Select(x1=>new global::CrossProduct.Views.dbo.RoundTruncate((int?)x1.Id,(decimal?)(global::Seamless.Database.SqlServer.Functions.MathematicalFunctions.Round((decimal?)x1.Price,(int?)1,(int?)1)),(decimal?)(global::Seamless.Database.SqlServer.Functions.MathematicalFunctions.Round((decimal?)x1.Price,(int?)0,(int?)1))));
+                public global::Seamless.Collections.ISet<global::CrossProduct.Views.dbo.RunningTotals> RunningTotals=>global::Seamless.Linq.Set.Distinct(global::System.Linq.Enumerable.Select(global::Seamless.Database.SqlServer.Functions.SqlWindow.Over(global::Seamless.Database.SqlServer.Functions.SqlWindow.Over(global::Seamless.Database.SqlServer.Functions.SqlWindow.Over(q.Database.dbo.Operands,null,(x1=>x1.A,false,null)),null,(w2=>(int?)w2.Row.Id,false,null)), w3=>w3.Row.Row.B,(w3=>w3.Row.Row.A,true,null)), w4=>new global::CrossProduct.Views.dbo.RunningTotals((int?)w4.Row.Row.Row.Id,(w4.Row.Row.Range(true,false, g5=>global::Seamless.Database.SqlServer.Functions.AggregateFunctions.Sum(global::System.Linq.Enumerable.Select(g5, y6=>y6.A)))),(w4.Row.Rows(null,0, g7=>global::Seamless.Database.SqlServer.Functions.AggregateFunctions.Sum(global::System.Linq.Enumerable.Select(g7, y8=>y8.Row.A)))),(w4.Range(true,false, g9=>(int?)global::System.Linq.Enumerable.Count(g9))),(w4.Row.Rows(-1,1, g10=>global::System.Linq.Enumerable.Max(global::System.Linq.Enumerable.Select(g10, y11=>(decimal?)y11.Row.P)))))));
                 public global::Seamless.Collections.ISet<global::CrossProduct.Views.dbo.ScalarSubquery> ScalarSubquery=>q.Database.dbo.Customers.Select(x1=>new global::CrossProduct.Views.dbo.ScalarSubquery((int?)x1.Id,((global::System.Linq.Enumerable.Max(global::System.Linq.Enumerable.Select(q.Database.dbo.Orders.Where(x2=>x2.CustomerId==x1.Id), y3=>(decimal?)y3.Total))))));
                 public global::Seamless.Collections.ISet<global::CrossProduct.Views.dbo.ScalarSubqueryMany> ScalarSubqueryMany=>q.Database.dbo.Customers.Select(x1=>new global::CrossProduct.Views.dbo.ScalarSubqueryMany((int?)x1.Id,(global::Seamless.Database.SqlServer.Functions.SqlSubquery.Scalar<int?>(global::System.Linq.Enumerable.Select(q.Database.dbo.Orders.Where(x2=>x2.CustomerId==x1.Id), x2=>(int?)x2.Id)))));
                 public global::System.Collections.Generic.IEnumerable<global::CrossProduct.Views.dbo.SelfJoin> SelfJoin=>global::System.Linq.Enumerable.Select(global::Seamless.Linq.Set.LeftJoinPairsWithPrimaryKey(q.Database.dbo.Customers,q.Database.dbo.Customers, l1=>l1.ParentId, r2=>(int?)r2.Id,static k=>new global::CrossProduct.Keys.dbo.Customers(k),"LeftJoin:602190A3760F39AA90DF2B1BB4C0980C72AB87C4AF451FA402340A6DB75D3183"), x4=>new global::CrossProduct.Views.dbo.SelfJoin((int?)x4.Item1.Id,x4.Item1.Name,x4.Item2?.Name));
@@ -1474,6 +1489,19 @@ namespace CrossProduct{
                 return sql.ReturnStatus;
             }
             [global::Seamless.Database.Procedure]
+            public static int WithNumbered(this global::CrossProduct.dbo.IReader q,global::Seamless.Database.IProcedureExecution sql){
+                sql.SuppressRowCountNotification();
+                int? n=null;
+                sql.BeginTransaction();
+                sql.DeleteWhere("dbo","Journal",(global::CrossProduct.Tables.dbo.Journal row1)=>true);
+                sql.Insert("dbo","Work",["Id","Code","Stock"],[((int?)4,"four",(int?)5),((int?)5,"five",(int?)3),((int?)6,"six",(int?)5)]);
+                sql.DeleteWhere("dbo","Work",(global::CrossProduct.Tables.dbo.Work row2)=>global::System.Linq.Enumerable.Any(global::System.Linq.Enumerable.Where(global::System.Linq.Enumerable.Select(global::Seamless.Database.SqlServer.Functions.SqlWindow.Over(q.Database.dbo.Work, x3=>(int?)x3.Stock,(x3=>(int?)x3.Id,false,null)), w4=>((int?,long?,int?))((int?)w4.Row.Id,((long?)w4.RowNumber),(int?)w4.Row.Id)), x5=>x5.Item2>1&&x5.Item3==row2.Id)));
+                n=sql.LastRowCount;
+                sql.CommitTransaction();
+                sql.Write(global::Seamless.Database.ResultSet.Of([global::Seamless.Database.ResultColumn.FromSql<int>("Gone",true,"int",null,null,null,null)],global::System.Linq.Enumerable.Select(global::Seamless.Linq.Set.Of(0), x6=>(int?)(n))));
+                return sql.ReturnStatus;
+            }
+            [global::Seamless.Database.Procedure]
             public static int WithRecursion(this global::CrossProduct.dbo.IReader q,global::Seamless.Database.IProcedureExecution sql,int? last){
                 sql.SuppressRowCountNotification();
                 int? n=null;
@@ -1967,10 +1995,25 @@ namespace CrossProduct{
             public readonly record struct MostOrders(int? Most,int? Least);
             public readonly record struct MultiplyLongOverflow(int? Id,long? Twice);
             public readonly record struct NegateSmallest(int? Id,int? Negative);
+            public readonly record struct NeighborRows(int? Id,int? Back,decimal? Back2,global::Seamless.Database.SqlServer.Types.Money? Ahead,int? Step){
+                internal static readonly global::Seamless.Database.TableColumnRule[] ColumnRules=[new(nameof(Back2)){
+                    Storage=global::Seamless.Database.SqlColumnStorage.Decimal,
+                    Length=5,
+                    Precision=9,
+                    Scale=2
+                },];
+            }
+            public readonly record struct NeighborTexts(int? Id,[property:global::Seamless.Database.Collation("SQL_Latin1_General_CP1_CI_AS")]string? Back,[property:global::Seamless.Database.Collation("SQL_Latin1_General_CP1_CI_AS")]string? Ahead){
+                internal static readonly global::Seamless.Database.TableColumnRule[] ColumnRules=[new(nameof(Ahead)){
+                    Storage=global::Seamless.Database.SqlColumnStorage.VarChar,
+                    Length=10
+                },];
+            }
             public readonly record struct NotEqualSkipsNull(int? Id);
             public readonly record struct NotExistsRows(int? Id);
             public readonly record struct NotInRowsWithNull(int? Id);
             public readonly record struct NotSkipsNull(int? Id);
+            public readonly record struct NumberRows(int? Id,long? Position,long? Inside);
             public readonly record struct NumberToText(int? Id,[property:global::Seamless.Database.Collation("SQL_Latin1_General_CP1_CI_AS")]string? Whole,[property:global::Seamless.Database.Collation("SQL_Latin1_General_CP1_CI_AS")]string? Price){
                 internal static readonly global::Seamless.Database.TableColumnRule[] ColumnRules=[new(nameof(Whole)){
                     Storage=global::Seamless.Database.SqlColumnStorage.VarChar,
@@ -1982,6 +2025,43 @@ namespace CrossProduct{
             }
             public readonly record struct PartOfEmoji(int? Id,[property:global::Seamless.Database.Collation("SQL_Latin1_General_CP1_CI_AS")]string? Head);
             public readonly record struct PartOfText(int? Id,[property:global::Seamless.Database.Collation("SQL_Latin1_General_CP1_CI_AS")]string? Head,[property:global::Seamless.Database.Collation("SQL_Latin1_General_CP1_CI_AS")]string? Tail,[property:global::Seamless.Database.Collation("SQL_Latin1_General_CP1_CI_AS")]string? Middle,[property:global::Seamless.Database.Collation("SQL_Latin1_General_CP1_CI_AS")]string? Before,[property:global::Seamless.Database.Collation("SQL_Latin1_General_CP1_CI_AS")]string? After);
+            public readonly record struct PartTotals(int? Id,int? N,int? C,int? S,int? V,decimal? Ps,decimal? Pa,decimal? Least,global::Seamless.Database.SqlServer.Types.Money? Most){
+                internal static readonly global::Seamless.Database.TableColumnRule[] ColumnRules=[new(nameof(Ps)){
+                    Storage=global::Seamless.Database.SqlColumnStorage.Decimal,
+                    Precision=38,
+                    Scale=2
+                },new(nameof(Pa)){
+                    Storage=global::Seamless.Database.SqlColumnStorage.Decimal,
+                    Precision=38,
+                    Scale=6
+                },new(nameof(Least)){
+                    Storage=global::Seamless.Database.SqlColumnStorage.Decimal,
+                    Length=5,
+                    Precision=9,
+                    Scale=2
+                },];
+            }
+            public readonly record struct PastTotals(int? Id,int? C,int? S,decimal? L){
+                internal static readonly global::Seamless.Database.TableColumnRule[] ColumnRules=[new(nameof(L)){
+                    Storage=global::Seamless.Database.SqlColumnStorage.Decimal,
+                    Length=5,
+                    Precision=9,
+                    Scale=2
+                },];
+            }
+            public readonly record struct RankRows(int? Id,long? Place,long? Dense);
+            public readonly record struct RankTexts(int? Id,long? Place,int? Same,long? Dense);
+            public readonly record struct RankedGroups(int? CustomerId,decimal? S,long? Place,decimal? Whole,int? N){
+                internal static readonly global::Seamless.Database.TableColumnRule[] ColumnRules=[new(nameof(S)){
+                    Storage=global::Seamless.Database.SqlColumnStorage.Decimal,
+                    Precision=38,
+                    Scale=2
+                },new(nameof(Whole)){
+                    Storage=global::Seamless.Database.SqlColumnStorage.Decimal,
+                    Precision=38,
+                    Scale=2
+                },];
+            }
             public readonly record struct RemainderByZero(int? Id,int? Remainder);
             public readonly record struct RemainderDecimal(int? Id,decimal? Remainder){
                 internal static readonly global::Seamless.Database.TableColumnRule[] ColumnRules=[new(nameof(Remainder)){
@@ -2026,6 +2106,14 @@ namespace CrossProduct{
                     Precision=9,
                     Scale=2
                 },new(nameof(Zero)){
+                    Storage=global::Seamless.Database.SqlColumnStorage.Decimal,
+                    Length=5,
+                    Precision=9,
+                    Scale=2
+                },];
+            }
+            public readonly record struct RunningTotals(int? Id,int? Tied,int? Rows1,int? C,decimal? Near){
+                internal static readonly global::Seamless.Database.TableColumnRule[] ColumnRules=[new(nameof(Near)){
                     Storage=global::Seamless.Database.SqlColumnStorage.Decimal,
                     Length=5,
                     Precision=9,
