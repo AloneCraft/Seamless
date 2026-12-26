@@ -37,6 +37,9 @@ internal sealed class OracleTextStates(NativeTypeSource source,NativeExpressionT
     private bool grouped;
     internal Dictionary<string,OracleTextState> Parameters{get;}=new(StringComparer.OrdinalIgnoreCase);
 
+    /// <summary>手続きの呼び出しが値を入れる変数と、その値の意味。</summary>
+    internal Func<NativeProcedureCall,IEnumerable<(string Name,OracleTextState State)>>? Received{get;set;}
+
     internal static OracleTextState Parameter(NativeParameter parameter)=>parameter.ClrType is "System.String" or "System.Byte[]"?new(parameter.IsNullable,!parameter.IsNullable,Long:true):Missing;
     internal OracleTextState Get(NativeExpression expression)=>this.states.TryGetValue(expression,out var state)?state:this.Of(expression);
     internal IReadOnlyDictionary<string,OracleTextState> Before(NativeQueryStage stage)=>this.rows.GetValueOrDefault(stage)??[];
@@ -227,7 +230,7 @@ internal sealed class OracleTextStates(NativeTypeSource source,NativeExpressionT
                 known=wide.Count;
                 var trial=new NativeExpressionTypes(source);
                 foreach(var (name,type) in types.Variables){trial.Variables[name]=type;}
-                var inside=new OracleTextStates(source,trial,filled){calling=this.calling};
+                var inside=new OracleTextStates(source,trial,filled){calling=this.calling,Received=this.Received};
                 foreach(var (name,state) in this.Parameters){inside.Parameters[name]=state;}
                 wide.UnionWith(inside.Assigned(statements,last,wide));
             }while(wide.Count!=known);
@@ -270,6 +273,9 @@ internal sealed class OracleTextStates(NativeTypeSource source,NativeExpressionT
                         this.Rows(assignment.Rows.Source,assignment.Rows.Items);
                         for(var index=0;index<assignment.Targets.Length;index++){Add(assignment.Targets[index],assignment.Rows.Items[index]);}
                         break;
+                    case NativeProcedureCall call:
+                        foreach(var (name,state) in this.Received!(call)){Join(name,state);}
+                        break;
                 }
             }
         }while(changed);
@@ -278,7 +284,10 @@ internal sealed class OracleTextStates(NativeTypeSource source,NativeExpressionT
         void Add(string name,NativeExpression value){
             var type=types.Variables[name];
             if(this.Get(value).Large&&IsOpen(type)&&all.OfType<NativeProcedureDeclare>().Any(item=>item.Name.Equals(name,StringComparison.OrdinalIgnoreCase))){found.Add(name);}
-            var state=Held(this.Get(value),type);
+            Join(name,this.Get(value));
+        }
+        void Join(string name,OracleTextState state){
+            state=Held(state,types.Variables[name]);
             var known=this.Parameters[name];
             var joined=Either(known,state);
             if(joined!=known){(this.Parameters[name],changed)=(joined,true);}

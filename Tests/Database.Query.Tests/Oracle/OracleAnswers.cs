@@ -32,7 +32,7 @@ public sealed class OracleAnswers(ITestOutputHelper output,OracleAnswers.Databas
         // 外へエラーが出ると、前の書き込みが SQL Server では残り、Oracle では消える手続き。
         ["FailBetweenUpdates"]="前の書き込みが SQL Server では残り",["FailInMiddle"]="前の書き込みが SQL Server では残り",["ShiftKeys"]="前の書き込みが SQL Server では残り",
         // まだ作っていない手続きの形。1行ずつの繰り返し、手続きの中だけの表、再帰。
-        ["CursorCalls"]="ProcedureCall",["TempUndoneByError"]="TransactionState",["MergeTemp"]="ProcedureMerge",
+        ["CursorCalls"]="前の書き込みが SQL Server では残り",["TempUndoneByError"]="TransactionState",["MergeTemp"]="ProcedureMerge",
         // 繰り返しの中の書き込みが、1周ごとに確定する手続きと、表変数の後の書き込み。
         ["CursorConverted"]="前の書き込みが SQL Server では残り",["CursorStaticRows"]="前の書き込みが SQL Server では残り",["CursorSubquery"]="前の書き込みが SQL Server では残り",["CursorTryInside"]="前の書き込みが SQL Server では残り",["CursorWritesOther"]="前の書き込みが SQL Server では残り",
         ["VariableRowsCursor"]="前の書き込みが SQL Server では残り",["VariableRowsJoined"]="前の書き込みが SQL Server では残り",

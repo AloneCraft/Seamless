@@ -103,6 +103,11 @@ public sealed partial class ExternalOracle{
         ("saved_or_changed","(p_id NUMBER,p_name customers.name%TYPE,p_city VARCHAR2) IS BEGIN INSERT INTO customers(id,name,city) VALUES(p_id,p_name,p_city); EXCEPTION WHEN DUP_VAL_ON_INDEX THEN UPDATE customers SET city=p_city,name=p_name WHERE id=p_id; END;",["70,'kim','seoul'","70,'kim','busan'","1,'bob','x'"]),
         ("changed_or_saved","(p_id NUMBER,p_name customers.name%TYPE) IS BEGIN UPDATE customers SET name=p_name WHERE id=p_id; IF SQL%ROWCOUNT=0 THEN INSERT INTO customers(id,name) VALUES(p_id,p_name); END IF; END;",["71,'lee'","71,'li'","71,'alice'"]),
         ("counted_first","(p_what VARCHAR2,p_done OUT NUMBER) IS v NUMBER; BEGIN SELECT COUNT(*) INTO v FROM logs WHERE what=p_what; IF v=0 THEN INSERT INTO logs(what) VALUES(p_what); END IF; SELECT COUNT(*),NVL(SUM(amount),0) INTO p_done,v FROM logs WHERE what=p_what; p_done:=p_done*10+v; END;",["'once',@","'once',@"]),
+        ("noted","(p_what VARCHAR2,p_n OUT NUMBER) IS BEGIN INSERT INTO logs(what) VALUES(p_what); SELECT COUNT(*) INTO p_n FROM logs WHERE what=p_what; END;",["'noted',@"]),
+        ("all_noted","(p_what VARCHAR2,p_first OUT NUMBER,p_n OUT NUMBER) IS BEGIN noted(p_what,p_first); noted(p_n=>p_n,p_what=>p_what||'!'); DBMS_OUTPUT.PUT_LINE('noted '||p_what); END;",["'a',@,@","'a',@,@","'xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx',@,@"]),
+        ("must_be_small","(p_qty NUMBER) IS BEGIN IF p_qty>100 THEN RAISE_APPLICATION_ERROR(-20007,'too many'); END IF; END;",["5","101"]),
+        ("small_or_told","(p_qty NUMBER,p_out OUT VARCHAR2) IS BEGIN must_be_small(p_qty); p_out:='done'; EXCEPTION WHEN OTHERS THEN p_out:='refused'; END;",["6,@","102,@"]),
+        ("small_after_all","(p_qty NUMBER) IS BEGIN INSERT INTO logs(what) VALUES('before'); must_be_small(p_qty); UPDATE orders SET qty=p_qty WHERE id=1; must_be_small(p_qty+1); END;",["7","100","103"]),
         ("left_early","(p_n NUMBER) IS BEGIN INSERT INTO logs(what) VALUES('early 1'); INSERT INTO logs(what) VALUES('early 2'); IF p_n=1 THEN RETURN; END IF; INSERT INTO logs(what) VALUES('late'); END;",["1","2"]),
         ("left_from_rows","(p_n NUMBER,p_last OUT NUMBER) IS BEGIN FOR r IN (SELECT id FROM orders WHERE id<100 ORDER BY id) LOOP UPDATE orders SET qty=NVL(qty,0)+1 WHERE id=r.id; p_last:=r.id; IF r.id>=p_n THEN RETURN; END IF; END LOOP; INSERT INTO logs(what) VALUES('all rows'); END;",["2,@","90,@"]),
         ("each_saved","(p_added OUT PLS_INTEGER,p_same OUT PLS_INTEGER) IS BEGIN p_added:=0; p_same:=0; FOR r IN (SELECT id,name FROM customers WHERE id<4 ORDER BY id) LOOP BEGIN INSERT INTO customers(id,name) VALUES(r.id+80,CASE WHEN r.id=2 THEN r.name ELSE r.name||'2' END); p_added:=p_added+1; EXCEPTION WHEN DUP_VAL_ON_INDEX THEN p_same:=p_same+1; INSERT INTO logs(what) VALUES('same '||r.name); END; END LOOP; END;",["@,@","@,@"]),
@@ -179,7 +184,8 @@ public sealed partial class ExternalOracle{
         Assert.Contains(plan.Differences,static item=>item.Code=="ORACLE_ERROR_NUMBER"&&item.Name=="CODED_WORDS");
         Assert.Contains(plan.Differences,static item=>item.Code=="ORACLE_ERROR_MESSAGE"&&item.Name=="TOLD_INSIDE");
         Assert.Contains(plan.Differences,static item=>item.Code=="ORACLE_LONG_ERROR"&&item.Name=="TOLD");
-        Assert.DoesNotContain(plan.Differences,static item=>item.Code is "ORACLE_ERROR_NUMBER" or "ORACLE_LONG_ERROR" or "ORACLE_ERROR_MESSAGE"&&item.Name=="SAVED_OR_CHANGED");
+        Assert.Contains(plan.Differences,static item=>item.Code=="ORACLE_PRINT"&&item.Name=="SPOKEN");
+        Assert.DoesNotContain(plan.Differences,static item=>item.Code is "ORACLE_ERROR_NUMBER" or "ORACLE_LONG_ERROR" or "ORACLE_ERROR_MESSAGE" or "ORACLE_PRINT"&&item.Name=="SAVED_OR_CHANGED");
         await vendor.Exporter.ExportAsync(database,exported,request,null,null,default);
 #pragma warning restore SDB010
         var schema=target.Name+"_dbo";

@@ -21,7 +21,7 @@ internal sealed class OracleExportObjects(Type database,DatabaseCatalog catalog,
     /// <param name="filled">空の文字列を持たない列。</param>
     internal IReadOnlyList<(ExportSourceDefinition Definition,CompatibilityObjectKind Kind)> Write(IReadOnlySet<(string Schema,string Table,string Column)> filled,out List<ExportFailure> failures){
         var errors=new List<string>();
-        var result=PublishedSqlObjects.ReadObjects(database,this.objects,views,routines,token,excluded,errors,SqlVendor.Oracle,types=>new OracleWriter(this.Source=types,filled,owners){Triggered=this.triggered,UniqueIndexes=this.uniqueIndexes});
+        var result=PublishedSqlObjects.ReadObjects(database,this.objects,views,routines,token,excluded,errors,SqlVendor.Oracle,types=>new OracleWriter(this.Source=types,filled,owners){Triggered=this.triggered,UniqueIndexes=this.uniqueIndexes,Excluded=excluded});
         failures=[..errors.Select(static message=>message.IndexOf(" — ",StringComparison.Ordinal) is>0 and var separator?new ExportFailure(message[..separator],message[(separator+3)..]):new(null,message))];
         return result;
     }

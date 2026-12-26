@@ -108,6 +108,8 @@ internal sealed partial class OracleWriter{
                     this.switched.Add(numbers.Table);
                     this.Declare(this.ExplicitNumbers(numbers.Table)+" BOOLEAN:=FALSE;");
                     break;
+                // 呼んだ先も @@IDENTITY を変える。
+                case NativeProcedureCall:this.sharesIdentity=true;break;
                 case NativeProcedureInsertRows insert:this.sharesIdentity|=this.Triggered.Contains((insert.Schema,insert.Table));break;
                 case NativeProcedureUpdate update:this.sharesIdentity|=this.Triggered.Contains((update.Schema,update.Table));break;
                 case NativeProcedureDelete delete:this.sharesIdentity|=this.Triggered.Contains((delete.Schema,delete.Table));break;

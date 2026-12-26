@@ -92,12 +92,14 @@ internal sealed class OracleExporter(Func<string,CancellationToken,Task<DbConnec
             ..Using("like_pattern","ORACLE_VARIABLE_LIKE","LIKE の形が変数か列です。Oracle の LIKE には [ ] の指定が無いため、形の中に [ があれば、実行したときにエラーで止めます。"),
             ..Using("known_error","ORACLE_ERROR_NUMBER","ERROR_NUMBER() か ERROR_STATE() の値を使います。桁あふれか変換の失敗のときは、SQL Server のどの番号になるかが Oracle では決まらないため、実行したときにエラーで止めます。"),
             ..Using("thrown_text","ORACLE_LONG_ERROR","長くなりうる文でエラーを起こします。Oracle では1,850バイトを超える文が途中で切れるため、超えたときは別のエラーで止めます。TRY の中でも受け止めません。"),
+            ..Containing("DBMS_OUTPUT.PUT_LINE(","ORACLE_PRINT","PRINT の文を DBMS_OUTPUT に書きます。呼ぶ側が DBMS_OUTPUT.ENABLE を先に呼び、手続きが終わった後に読んだときだけ届きます。呼ぶ側の決めた上限を超えると、実行したときにエラーで止めます。"),
             ..Using("error_text","ORACLE_ERROR_MESSAGE","ERROR_MESSAGE() を使います。THROW などで付けた文は同じですが、DB が付ける文は、Oracle の文(ORA-番号: 文)になります。文を比べたり切り出したりする所を確かめてください。空の文は NULL と見分けられないため、そのまま読むとエラーで止めます。")];
         return new(tables,issues,[..script.Differences,..triggers.Differences,..notices],target,owners,script,definitions);
 
         // 補助の関数を使う定義を、下見に出す。
-        IEnumerable<CompatibilityIssue> Using(string function,string code,string notice)=>objects
-            .Where(item=>item.Definition.Following.Prepend(item.Definition.Definition).Any(sql=>sql.Contains("."+OracleSupport.Package+"."+function+"(",StringComparison.Ordinal)))
+        IEnumerable<CompatibilityIssue> Using(string function,string code,string notice)=>Containing("."+OracleSupport.Package+"."+function+"(",code,notice);
+        IEnumerable<CompatibilityIssue> Containing(string text,string code,string notice)=>objects
+            .Where(item=>item.Definition.Following.Prepend(item.Definition.Definition).Any(sql=>sql.Contains(text,StringComparison.Ordinal)))
             .Select(item=>new CompatibilityIssue(item.Kind,item.Definition.Schema,item.Definition.Name,null,code,notice,[]));
         // 参照先を外した外部キーは作れない。
         TableCatalog Kept(string schema,TableCatalog table){

@@ -18,8 +18,8 @@ internal sealed partial class OracleWriter{
     private const string condition="\"@@if\"";
     private const string currentRow="\"@@row\"";
     private const string cursor="\"@@result\"";
-    // 取引の始まりを表す場所。
-    private const string beginning="\"@@begin\"";
+    // 取引の始まりを表す場所。同じ名前の場所を作ると、前の場所は消える。呼んだ先の場所とぶつからないように、呼び出しの深さを付ける。
+    private string beginning="";
     // THROW で出したエラーの番号。元の番号は -20000 から -20999 までに入らないので、文の先頭に入れる。
     internal const int Thrown=-20998;
     // エラーの文は、呼んだ側へは2047バイトまで、CATCH へは番号と状態を合わせて1887バイトまでしか届かない。
@@ -53,10 +53,17 @@ internal sealed partial class OracleWriter{
             if(definition.Query.RecursiveCte is not null){throw new NotSupportedException("再帰の問い合わせは、まだ Oracle の形で書けません。");}
             this.outputs=[];
             this.Return(select);
+            this.shape=new(){Returns=true,Late=!new OracleProcedureFlow(source,this.types,this.states,this.Triggered,new Dictionary<string,SqlTypeDescriptor>()).IsSafe(definition.Query)};
         }else{
             this.Begin(definition.Schema,definition.Parameters);
             this.Bind(definition.Parameters);
             this.procedureResults.Clear();
+            this.callees.Clear();
+            (this.passed,this.countReads)=(0,0);
+            this.stopsOnError=this.inheritsStop||OracleProcedureFlow.Stops(definition.ProcedureStatements);
+            this.states.Received=this.Received;
+            var height=OracleProcedureFlow.All(definition.ProcedureStatements).OfType<NativeProcedureCall>().Select(call=>this.Callee(call).Height+1).DefaultIfEmpty().Max();
+            this.beginning="\"@@begin"+(height==0?"":height.ToString(CultureInfo.InvariantCulture))+"\"";
             this.states.Variables(definition.ProcedureStatements);
             this.outputs=[..definition.Parameters.Where(static parameter=>parameter.IsOutput).Select(parameter=>this.Quote(parameter.Name)+":="+this.Parameter(parameter.Name)+";")];
             returns=OracleProcedureFlow.ReturnsStatus(definition.ProcedureStatements);
@@ -72,11 +79,14 @@ internal sealed partial class OracleWriter{
             else{foreach(var output in this.outputs){this.Line(output);}}
             if(this.body.Count==0){this.Line("NULL;");}
             // 式の型は、書くときに決まる。失敗しうる文は、書いた後で調べる。
-            new OracleProcedureFlow(source,this.types,this.states,this.Triggered,this.NumberTypes(definition.ProcedureStatements)).Check(definition.ProcedureStatements);
+            this.shape=new OracleProcedureFlow(source,this.types,this.states,this.Triggered,this.NumberTypes(definition.ProcedureStatements),this.Callee,this.stopsOnError).Check(definition.ProcedureStatements);
+            this.shape=this.shape with{ReturnsStatus=returns,Counts=this.shape.Counts||this.countReads>0,Height=height};
             tables=this.CreateWorkTables();
             foreach(var output in definition.Parameters.Where(static parameter=>parameter.IsOutput)){this.Result("@"+output.Name.TrimStart('@'),this.states.Parameters[output.Name]);}
             this.Results=new Dictionary<string,OracleTextState>(this.procedureResults);
         }
+        this.shape=this.shape with{Parameters=[..definition.Parameters.Select(parameter=>(parameter.Name,this.types.Variables[parameter.Name]))],
+            Outputs=definition.Parameters.Where(static parameter=>parameter.IsOutput).ToDictionary(static parameter=>parameter.Name,parameter=>this.states.Parameters[parameter.Name])};
         var parameters=definition.Parameters.Select(parameter=>{
             var type=this.types.Variables[parameter.Name];
             if(parameter.IsOutput){
@@ -160,6 +170,10 @@ internal sealed partial class OracleWriter{
         }
         return rowCount;
     }
+    private string CountTransactions(){
+        this.countReads++;
+        return this.ReadTransactionCount();
+    }
     private string ReadTransactionCount(){
         this.Declare(openTransactions+" NUMBER(10):=0;");
         return openTransactions;
@@ -217,7 +231,10 @@ internal sealed partial class OracleWriter{
                 this.Line("SELECT "+this.Value(assignment.Value,this.types.Variables[assignment.Name])+" INTO "+this.Parameter(assignment.Name)+" FROM dual;");
                 return;
             case NativeScalarIf branch:{
+                var reads=this.countReads;
                 this.Line(this.Test(branch.Condition));
+                // 数と定数の比較は、文の流れと一緒に調べる。
+                if(OracleProcedureFlow.IsCounted(branch)){this.countReads=reads;}
                 this.Line("IF "+condition+"=1 THEN");
                 var before=(this.knowsIdentity,this.unsettledIdentity);
                 this.Statements(branch.WhenTrue);
@@ -288,6 +305,8 @@ internal sealed partial class OracleWriter{
                 for(var index=0;index<types.Length;index++){this.Result(result.Columns[index].Name,this.states.Get(result.Rows.Items[index]) with{Long=false});}
                 return;
             }
+            case NativeProcedureCall call:this.Execute(call);return;
+            case NativeProcedurePrint print:this.Print(print.Value);return;
             case NativeProcedureLocal local:this.Statement(local.Statement,out counts);return;
             // 表は、手続きの前に作り、手続きの初めに空にしてある。
             case NativeProcedureWorkTable or NativeProcedureNumberedWorkTable:return;
@@ -324,12 +343,12 @@ internal sealed partial class OracleWriter{
     private void Transaction(NativeProcedureTransaction transaction){
         switch(transaction.Action){
             case NativeTransactionAction.Begin:
-                this.Line("SAVEPOINT "+beginning+";");
+                this.Line("SAVEPOINT "+this.beginning+";");
                 this.SetTransactionCount(1);
                 return;
             case NativeTransactionAction.Commit:this.SetTransactionCount(0);return;
             case NativeTransactionAction.Rollback:
-                this.Line("ROLLBACK TO SAVEPOINT "+beginning+";");
+                this.Line("ROLLBACK TO SAVEPOINT "+this.beginning+";");
                 this.SetTransactionCount(0);
                 return;
             case NativeTransactionAction.Save:this.Line("SAVEPOINT "+this.Variable(transaction.Savepoint!)+";");return;
