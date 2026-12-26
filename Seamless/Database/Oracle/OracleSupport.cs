@@ -13,6 +13,10 @@ internal static partial class OracleSupport{
     internal const string Package="SEAMLESS";
     // 決まった番号の無いエラーに使う番号。
     private const string refuse="RAISE_APPLICATION_ERROR(-20999,";
+    /// <summary>同じ答えにできない値を断るエラーの番号。</summary>
+    internal const int Refused=-20999;
+    // SQL Server でも失敗する値に使う番号。CATCH は受け止める。
+    private const string invalid="RAISE_APPLICATION_ERROR(-20997,";
     private static readonly ImmutableArray<(string Name,string Signature,string Body)> functions=[
         Range("to_tinyint","0","255"),Range("to_smallint","-32768","32767"),Range("to_int","-2147483648","2147483647"),Range("to_bigint","-9223372036854775808","9223372036854775807"),
         // 桁は4つに四捨五入する。範囲は NUMBER(19,4) より狭い。
@@ -365,9 +369,8 @@ internal static partial class OracleSupport{
             """),
         ("row_count","(value NUMBER) RETURN NUMBER","""
             BEGIN
-                IF value IS NULL OR value<0 THEN
-            """+" "+refuse+"""
-            '取り出す行の数が、NULL か負です。'); END IF;
+                IF value IS NULL THEN RAISE_APPLICATION_ERROR(-20998,'Number 1014, State 1: A TOP or FETCH clause contains an invalid value.'); END IF;
+                IF value<0 THEN RAISE_APPLICATION_ERROR(-20998,'Number 127, State 1: A TOP N or FETCH rowcount value may not be negative.'); END IF;
                 RETURN value;
             END;
             """),
@@ -375,7 +378,7 @@ internal static partial class OracleSupport{
                 start_ NUMBER:=GREATEST(first,1);
             BEGIN
                 IF size_<0 THEN
-            """+" "+refuse+"""
+            """+" "+invalid+"""
             '取り出す長さが負です。'); END IF;
                 RETURN CASE WHEN first+size_>start_ THEN SUBSTR(value,start_,first+size_-start_) END;
             END;
@@ -383,7 +386,7 @@ internal static partial class OracleSupport{
         ("right_text","(value NVARCHAR2,size_ NUMBER) RETURN NVARCHAR2","""
             BEGIN
                 IF size_<0 THEN
-            """+" "+refuse+"""
+            """+" "+invalid+"""
             '取り出す長さが負です。'); END IF;
                 RETURN SUBSTR(value,GREATEST(LENGTH(value)-size_,0)+1);
             END;
@@ -528,6 +531,42 @@ internal static partial class OracleSupport{
                 fraction NUMBER:=MOD(EXTRACT(SECOND FROM value),1);
             BEGIN
                 RETURN value+NUMTODSINTERVAL(ROUND(ROUND(fraction*300)/300,7)-fraction,'SECOND');
+            END;
+            """),
+        // SQL Server のエラーの番号。計算と変換の失敗は、1つに決まらないので -1。当たる番号が無ければ NULL。
+        // 補助の関数と書く側が足した決まり(名前が SYS_C で始まる)が止めたときも、当たる番号は無い。
+        ("error_number","(code NUMBER,message VARCHAR2) RETURN NUMBER","""
+            BEGIN
+                RETURN CASE
+                    WHEN code=-20998 THEN TO_NUMBER(REGEXP_SUBSTR(message,'^ORA-20998: Number (-?[0-9]+), State',1,1,NULL,1))
+                    WHEN code=-1 THEN 2627
+                    WHEN code=-1476 THEN 8134
+                    WHEN code IN (-1400,-1407) THEN 515
+                    WHEN code IN (-2291,-2292) OR code=-2290 AND NOT REGEXP_LIKE(message,'[.]SYS_C[0-9]+[)]') THEN 547
+                    WHEN code=-12899 THEN 2628
+                    WHEN code=-1427 THEN 512
+                    WHEN code=-60 THEN 1205
+                    WHEN code IN (-1426,-1428,-1438,-1722,-1841,-6502,-20997) THEN -1
+                END;
+            END;
+            """),
+        ("error_state","(code NUMBER,message VARCHAR2) RETURN NUMBER","""
+            BEGIN
+                RETURN CASE
+                    WHEN code=-20998 THEN TO_NUMBER(REGEXP_SUBSTR(message,'^ORA-20998: Number -?[0-9]+, State ([0-9]+):',1,1,NULL,1))
+                    WHEN code IN (-2290,-2291,-2292) THEN 0
+                    WHEN code IN (-1400,-1407) THEN 2
+                    WHEN code IN (-1,-1476,-1427,-12899) THEN 1
+                    WHEN error_number(code,message) IS NOT NULL THEN -1
+                END;
+            END;
+            """),
+        ("known_error","(value NUMBER) RETURN NUMBER","""
+            BEGIN
+                IF value<0 THEN
+            """+" "+refuse+"""
+            '計算か変換の失敗です。SQL Server のどの番号になるかは、Oracle では決まりません。'); END IF;
+                RETURN value;
             END;
             """),
     ];

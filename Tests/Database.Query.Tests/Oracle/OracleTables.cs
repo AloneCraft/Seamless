@@ -75,8 +75,8 @@ public sealed class OracleTables(ITestOutputHelper output){
         const string insert="INSERT INTO \"dbo\".\"Orders\"(\"Id\",\"Price\",\"Rate\",\"Fee\",\"Quantity\",\"Name\",\"Count\") VALUES(";
         foreach(var (statement,expected) in new[]{
             (insert+"3,2.0001,0.1234,NULL,1,N'abc',3)",null),(insert+"4,0,0,1.5,1,N'abc',3)",null),(insert+"5,0,0,NULL,1,N'ABC ',3)","duplicate"),
-            (insert+"5,3,0,4,1,N'x',3)","check"),(insert+"-2147483648,0,0,0,1,N'x',3)","divideByZero"),(insert+"-2147483648,0,0,0,0,N'x',3)",null),
-            (insert+"6,922337203685477.5807,0,0.0001,1,N'y',3)","divideByZero"),("UPDATE \"dbo\".\"Orders\" SET \"Quantity\"=10 WHERE \"Id\"=4",null)
+            (insert+"5,3,0,4,1,N'x',3)","check"),(insert+"-2147483648,0,0,0,1,N'x',3)","overflow"),(insert+"-2147483648,0,0,0,0,N'x',3)",null),
+            (insert+"6,922337203685477.5807,0,0.0001,1,N'y',3)","overflow"),("UPDATE \"dbo\".\"Orders\" SET \"Quantity\"=10 WHERE \"Id\"=4",null)
         }){
             var actual=await server.TryAsync(statement);
             if(actual!=expected){different.Add($"{statement}\n  SQL Server {expected??"入る"}\n  Oracle {actual??"入る"}");}

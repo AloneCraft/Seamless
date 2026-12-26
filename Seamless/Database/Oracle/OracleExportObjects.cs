@@ -14,13 +14,14 @@ internal sealed class OracleExportObjects(Type database,DatabaseCatalog catalog,
     // トリガーは別に書く。書き出さない手続きを呼ぶトリガーで、ほかの定義まで止めない。
     private readonly DatabaseCatalog objects=catalog with{Schemas=[..catalog.Schemas.Select(static schema=>schema with{Tables=[..schema.Tables.Select(static table=>table with{Triggers=[]})]})]};
     private readonly HashSet<(string Schema,string Table)> triggered=[..from schema in catalog.Schemas from table in schema.Tables where table.Triggers.Any(static trigger=>!trigger.IsDisabled) select (schema.Name,table.Name)];
+    private readonly IReadOnlyList<(string Schema,string Table,string Name)> uniqueIndexes=OracleNames.UniqueIndexes(catalog);
     /// <summary>最後に書いたときに読んだ、列と関数の型。</summary>
     internal NativeTypeSource? Source{get;private set;}
     /// <summary>全部の定義を書く。</summary>
     /// <param name="filled">空の文字列を持たない列。</param>
     internal IReadOnlyList<(ExportSourceDefinition Definition,CompatibilityObjectKind Kind)> Write(IReadOnlySet<(string Schema,string Table,string Column)> filled,out List<ExportFailure> failures){
         var errors=new List<string>();
-        var result=PublishedSqlObjects.ReadObjects(database,this.objects,views,routines,token,excluded,errors,SqlVendor.Oracle,types=>new OracleWriter(this.Source=types,filled,owners){Triggered=this.triggered});
+        var result=PublishedSqlObjects.ReadObjects(database,this.objects,views,routines,token,excluded,errors,SqlVendor.Oracle,types=>new OracleWriter(this.Source=types,filled,owners){Triggered=this.triggered,UniqueIndexes=this.uniqueIndexes});
         failures=[..errors.Select(static message=>message.IndexOf(" — ",StringComparison.Ordinal) is>0 and var separator?new ExportFailure(message[..separator],message[(separator+3)..]):new(null,message))];
         return result;
     }
