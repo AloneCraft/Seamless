@@ -379,6 +379,193 @@ public sealed class CrossProductAnswers(ITestOutputHelper output){
                 """,false,null,[[]])
         ]);
 
+    /// <summary>一時表と表変数の行を、ほかの表と結び付けて直す文と消す文を、C# を通して T-SQL へ戻しても、同じ行になること。</summary>
+    [SqlServerFact,Trait("Category","LiveSqlServer")]
+    public Task JoinedWorkRowsAreTheSameAfterReturning()=>this.CompareReturned(CrossProductFiles.Tables(),[],[
+            new("WorkJoined","","procedure","",
+                """
+                CREATE PROCEDURE dbo.WorkJoined AS
+                BEGIN
+                    SET NOCOUNT ON;
+                    CREATE TABLE #c(Id int NOT NULL PRIMARY KEY,Total decimal(9,2),City nvarchar(3) COLLATE DATABASE_DEFAULT NOT NULL DEFAULT N'-');
+                    INSERT #c(Id,Total) VALUES(1,1),(2,2),(3,3),(4,4),(90,90);
+                    UPDATE c SET Total=o.Total+c.Total,City=o.City FROM #c c JOIN dbo.Orders o ON o.Id=c.Id WHERE o.City IS NOT NULL;
+                    SELECT @@ROWCOUNT AS N;
+                    SELECT Id,Total,City FROM #c;
+                END
+                """,false,null,[[]]),
+            new("WorkJoinedNamed","","procedure","",
+                """
+                CREATE PROCEDURE dbo.WorkJoinedNamed AS
+                BEGIN
+                    SET NOCOUNT ON;
+                    CREATE TABLE #c(Id int NOT NULL PRIMARY KEY,Total decimal(9,2),City nvarchar(3) COLLATE DATABASE_DEFAULT NOT NULL DEFAULT N'-');
+                    INSERT #c(Id,Total) VALUES(1,1),(2,2),(3,3),(4,4),(90,90);
+                    UPDATE #c SET Total=o.Total*2 FROM dbo.Orders o WHERE o.Id=#c.Id AND #c.Total<3;
+                    SELECT @@ROWCOUNT AS N;
+                    SELECT Id,Total,City FROM #c;
+                END
+                """,false,null,[[]]),
+            new("WorkJoinedVariable","","procedure","",
+                """
+                CREATE PROCEDURE dbo.WorkJoinedVariable AS
+                BEGIN
+                    SET NOCOUNT ON;
+                    DECLARE @t TABLE(Id int NOT NULL PRIMARY KEY,N int NOT NULL);
+                    INSERT @t VALUES(1,10),(2,20),(3,30),(91,40);
+                    UPDATE t SET N+=c.Id FROM @t t JOIN dbo.Customers c ON c.Id=t.Id;
+                    SELECT @@ROWCOUNT AS N;
+                    SELECT Id,N FROM @t;
+                END
+                """,false,null,[[]]),
+            new("WorkJoinedPlain","","procedure","",
+                """
+                CREATE PROCEDURE dbo.WorkJoinedPlain AS
+                BEGIN
+                    SET NOCOUNT ON;
+                    DECLARE @t TABLE(Id int NOT NULL PRIMARY KEY,N int NOT NULL);
+                    INSERT @t VALUES(1,10),(2,20),(3,30),(91,40);
+                    UPDATE @t SET N=c.Id*3 FROM @t JOIN dbo.Customers c ON c.Id=[@t].Id;
+                    SELECT @@ROWCOUNT AS N;
+                    SELECT Id,N FROM @t;
+                END
+                """,false,null,[[]]),
+            new("WorkJoinedEach","","procedure","",
+                """
+                CREATE PROCEDURE dbo.WorkJoinedEach AS
+                BEGIN
+                    SET NOCOUNT ON;
+                    CREATE TABLE #c(Id int NOT NULL PRIMARY KEY,Total decimal(9,2),City nvarchar(3) COLLATE DATABASE_DEFAULT NOT NULL DEFAULT N'-');
+                    INSERT #c(Id,Total) VALUES(1,1),(2,2),(3,3),(4,4),(90,90);
+                    DECLARE @t TABLE(Id int NOT NULL PRIMARY KEY,N int NOT NULL);
+                    INSERT @t VALUES(1,10),(2,20),(3,30),(91,40);
+                    UPDATE c SET Total=t.N FROM #c c JOIN @t t ON t.Id=c.Id;
+                    SELECT @@ROWCOUNT AS N;
+                    SELECT Id,Total,City FROM #c;
+                    DELETE t FROM @t t JOIN #c c ON c.Id=t.Id AND c.Total>10;
+                    SELECT @@ROWCOUNT AS N;
+                    SELECT Id,N FROM @t;
+                END
+                """,false,null,[[]]),
+            new("WorkJoinedOptional","","procedure","",
+                """
+                CREATE PROCEDURE dbo.WorkJoinedOptional AS
+                BEGIN
+                    SET NOCOUNT ON;
+                    CREATE TABLE #c(Id int NOT NULL PRIMARY KEY,Total decimal(9,2),City nvarchar(3) COLLATE DATABASE_DEFAULT NOT NULL DEFAULT N'-');
+                    INSERT #c(Id,Total) VALUES(1,1),(2,2),(3,3),(4,4),(90,90);
+                    UPDATE c SET Total=o.Total FROM #c c LEFT JOIN dbo.Orders o ON o.Id=c.Id;
+                    SELECT @@ROWCOUNT AS N;
+                    SELECT Id,Total,City FROM #c;
+                END
+                """,false,null,[[]]),
+            new("WorkJoinedRequired","","procedure","",
+                """
+                CREATE PROCEDURE dbo.WorkJoinedRequired AS
+                BEGIN
+                    SET NOCOUNT ON;
+                    DECLARE @t TABLE(Id int NOT NULL PRIMARY KEY,N int NOT NULL);
+                    INSERT @t VALUES(1,10),(2,20),(3,30),(91,40);
+                    UPDATE t SET N=o.CustomerId FROM @t t LEFT JOIN dbo.Orders o ON o.Id=t.Id;
+                    SELECT @@ROWCOUNT AS N;
+                    SELECT Id,N FROM @t;
+                END
+                """,false,null,[[]]),
+            new("WorkJoinedLong","","procedure","",
+                """
+                CREATE PROCEDURE dbo.WorkJoinedLong AS
+                BEGIN
+                    SET NOCOUNT ON;
+                    CREATE TABLE #c(Id int NOT NULL PRIMARY KEY,Total decimal(9,2),City nvarchar(3) COLLATE DATABASE_DEFAULT NOT NULL DEFAULT N'-');
+                    INSERT #c(Id,Total) VALUES(1,1),(2,2),(3,3),(4,4),(90,90);
+                    UPDATE c SET City=REPLICATE(N'あ',c.Id+o.Id) FROM #c c JOIN dbo.Orders o ON o.Id=c.Id;
+                    SELECT @@ROWCOUNT AS N;
+                    SELECT Id,Total,City FROM #c;
+                END
+                """,false,null,[[]]),
+            new("WorkRepeated","","procedure","",
+                """
+                CREATE PROCEDURE dbo.WorkRepeated AS
+                BEGIN
+                    SET NOCOUNT ON;
+                    DECLARE @t TABLE(Id int NOT NULL PRIMARY KEY,N int NOT NULL);
+                    INSERT @t VALUES(1,10),(2,20),(3,30),(91,40);
+                    UPDATE t SET N=o.CustomerId FROM @t t JOIN dbo.Orders o ON o.CustomerId=t.Id;
+                    SELECT @@ROWCOUNT AS N;
+                    SELECT Id,N FROM @t;
+                END
+                """,false,null,[[]]),
+            new("WorkFollowing","","procedure","",
+                """
+                CREATE PROCEDURE dbo.WorkFollowing AS
+                BEGIN
+                    SET NOCOUNT ON;
+                    CREATE TABLE #v([Item ID] int,[Valid From] datetime2(7),[Valid To] datetime2(7) NULL);
+                    INSERT #v([Item ID],[Valid From]) VALUES(1,'2024-01-01'),(1,'2024-02-01'),(1,'2024-03-01'),(2,'2024-01-05');
+                    UPDATE v SET [Valid To]=COALESCE((SELECT MIN([Valid From]) FROM #v AS w WHERE w.[Item ID]=v.[Item ID] AND w.[Valid From]>v.[Valid From]),'99991231 23:59:59.9999999') FROM #v AS v;
+                    SELECT [Item ID],[Valid From],[Valid To] FROM #v ORDER BY [Item ID],[Valid From];
+                END
+                """,false,null,[[]]),
+            new("WorkReadsTables","","procedure","",
+                """
+                CREATE PROCEDURE dbo.WorkReadsTables AS
+                BEGIN
+                    SET NOCOUNT ON;
+                    CREATE TABLE #c(Id int NOT NULL PRIMARY KEY,Total decimal(9,2),City nvarchar(3) COLLATE DATABASE_DEFAULT NOT NULL DEFAULT N'-');
+                    INSERT #c(Id,Total) VALUES(1,1),(2,2),(3,3),(4,4),(90,90);
+                    DECLARE @t TABLE(Id int NOT NULL PRIMARY KEY,N int NOT NULL);
+                    INSERT @t VALUES(1,10),(2,20),(3,30),(91,40);
+                    UPDATE #c SET Total=(SELECT SUM(o.Total) FROM dbo.Orders o WHERE o.CustomerId=#c.Id) WHERE Id IN(SELECT CustomerId FROM dbo.Orders);
+                    SELECT @@ROWCOUNT AS N;
+                    SELECT Id,Total,City FROM #c;
+                    DELETE @t WHERE NOT EXISTS(SELECT 1 FROM dbo.Customers c WHERE c.Id=[@t].Id);
+                    SELECT @@ROWCOUNT AS N;
+                    SELECT Id,N FROM @t;
+                END
+                """,false,null,[[]]),
+            new("WorkDeleteMissing","","procedure","",
+                """
+                CREATE PROCEDURE dbo.WorkDeleteMissing AS
+                BEGIN
+                    SET NOCOUNT ON;
+                    CREATE TABLE #c(Id int NOT NULL PRIMARY KEY,Total decimal(9,2),City nvarchar(3) COLLATE DATABASE_DEFAULT NOT NULL DEFAULT N'-');
+                    INSERT #c(Id,Total) VALUES(1,1),(2,2),(3,3),(4,4),(90,90);
+                    DELETE c FROM #c c LEFT JOIN dbo.Orders o ON o.CustomerId=c.Id WHERE o.Id IS NULL;
+                    SELECT @@ROWCOUNT AS N;
+                    SELECT Id,Total,City FROM #c;
+                END
+                """,false,null,[[]]),
+            new("WorkDeleteTwice","","procedure","",
+                """
+                CREATE PROCEDURE dbo.WorkDeleteTwice AS
+                BEGIN
+                    SET NOCOUNT ON;
+                    CREATE TABLE #c(Id int NOT NULL PRIMARY KEY,Total decimal(9,2),City nvarchar(3) COLLATE DATABASE_DEFAULT NOT NULL DEFAULT N'-');
+                    INSERT #c(Id,Total) VALUES(1,1),(2,2),(3,3),(4,4),(90,90);
+                    DELETE FROM #c FROM #c AS c INNER JOIN dbo.Orders o ON o.CustomerId=c.Id;
+                    SELECT @@ROWCOUNT AS N;
+                    SELECT Id,Total,City FROM #c;
+                END
+                """,false,null,[[]]),
+            new("WorkJoinedUndone","","procedure","",
+                """
+                CREATE PROCEDURE dbo.WorkJoinedUndone AS
+                BEGIN
+                    SET NOCOUNT ON;
+                    CREATE TABLE #c(Id int NOT NULL PRIMARY KEY,Total decimal(9,2),City nvarchar(3) COLLATE DATABASE_DEFAULT NOT NULL DEFAULT N'-');
+                    INSERT #c(Id,Total) VALUES(1,1),(2,2),(3,3),(4,4),(90,90);
+                    DECLARE @t TABLE(Id int NOT NULL PRIMARY KEY,N int NOT NULL);
+                    INSERT @t VALUES(1,10),(2,20),(3,30),(91,40);
+                    BEGIN TRAN;
+                    UPDATE c SET Total=o.Total FROM #c c JOIN dbo.Orders o ON o.Id=c.Id;
+                    DELETE t FROM @t t JOIN dbo.Orders o ON o.Id=t.Id;
+                    ROLLBACK;
+                    SELECT Id,Total,City FROM #c;
+                    SELECT Id,N FROM @t;
+                END
+                """,false,null,[[]])
+        ]);
+
     /// <summary>一時表と表変数へ書く MERGE を、C# を通して T-SQL へ戻しても、同じ行とエラーになること。</summary>
     [SqlServerFact,Trait("Category","LiveSqlServer")]
     public Task WorkMergesAreTheSameAfterReturning()=>this.CompareReturned(CrossProductFiles.Tables(),[],[
@@ -795,6 +982,117 @@ public sealed class CrossProductAnswers(ITestOutputHelper output){
         string[] parts=["int? Order_ID,int? Row)","[property:global::Seamless.Database.SqlName(\"Source City ID\")]int? Source_City_ID_,int? Source_City_ID,","[property:global::Seamless.Database.SqlName(\"2nd\")]int? _nd,int? @class,",
             "[property:global::Seamless.Database.SqlName(\"ToString\")]int? ToString_,"];
         Assert.All(parts,part=>Assert.Contains(part,code,StringComparison.Ordinal));
+    }
+
+    /// <summary>途中で値を返すか、くり返しのあるスカラー関数が、C# でも、C# から戻した T-SQL でも、同じ値とエラーになること。</summary>
+    [SqlServerFact,Trait("Category","LiveSqlServer")]
+    public async Task SteppedFunctionsAreTheSameAfterReturning(){
+        static Dictionary<string,string?>[] Calls(string name,params string?[] values)=>[..values.Select(value=>new Dictionary<string,string?>{[name]=value})];
+        static CrossSource Function(string name,string sql,Dictionary<string,string?>[] calls)=>new(name,"","function","",sql,false,null,calls);
+        CrossSource[] sources=[
+            Function("Letters",
+                """
+                CREATE FUNCTION dbo.Letters(@n int) RETURNS nvarchar(12) AS
+                BEGIN
+                    DECLARE @s varchar(5)='',@i int;
+                    IF @n IS NULL RETURN N'なし';
+                    SET @i=0;
+                    WHILE 1=1
+                    BEGIN
+                        SET @i+=1;
+                        IF @i>@n BREAK;
+                        IF @i%3=0 CONTINUE;
+                        DECLARE @part varchar(3)=CAST(@i AS varchar(3)),@kept int;
+                        SET @kept=ISNULL(@kept,100)+1;
+                        SET @s=@s+@part;
+                        IF LEN(@s)=5 BEGIN RETURN @s+N'/'+CAST(@kept AS nvarchar(9)); SET @s='x'; END
+                    END;
+                    RETURN @s;
+                END
+                """,Calls("n",null,"0","1","4","99")),
+            Function("IsPrime",
+                """
+                CREATE FUNCTION dbo.IsPrime(@n int) RETURNS bit AS
+                BEGIN
+                    DECLARE @d int=2;
+                    IF @n<2 RETURN 0;
+                    IF @n IS NULL RETURN NULL;
+                    WHILE @d*@d<=@n
+                    BEGIN
+                        IF @n%@d=0 RETURN 0;
+                        SET @d=@d+1;
+                    END
+                    RETURN 1;
+                END
+                """,Calls("n",null,"-3","2","49","97","2147483647")),
+            Function("Grade",
+                """
+                CREATE FUNCTION dbo.Grade(@p decimal(9,4)) RETURNS varchar(6) AS
+                BEGIN
+                    DECLARE @r decimal(5,1);
+                    SET @r=@p;
+                    IF @r>=90 RETURN 'excellent';
+                    ELSE IF @r>=60 BEGIN SET @p=@p-60; IF @p>5 RETURN CONVERT(varchar(9),@p); END
+                    ELSE RETURN CONVERT(varchar(9),@r);
+                    RETURN 'plain';
+                END
+                """,Calls("p",null,"89.95","89.9499","61.5","70.25","3.14159","99999.9")),
+            Function("CityOrCount",
+                """
+                CREATE FUNCTION dbo.CityOrCount(@n int) RETURNS nvarchar(20) AS
+                BEGIN
+                    IF @n<0 RETURN (SELECT COUNT(*) FROM dbo.Orders WHERE Id>-@n);
+                    IF @n=0 RETURN dbo.Grade(95);
+                    RETURN (SELECT City FROM dbo.Orders WHERE Id=@n);
+                END
+                """,Calls("n",null,"-3","0","1","999")),
+            Function("SplitEvenly",
+                """
+                CREATE FUNCTION dbo.SplitEvenly(@n int) RETURNS bigint AS
+                BEGIN
+                    DECLARE @t smallint=3,@sum bigint=0;
+                    WHILE @t>=@n
+                    BEGIN
+                        SELECT @sum=@sum+12/@t,@t=@t-1;
+                    END;
+                    IF @sum>20 RETURN @sum*1000000000;
+                    RETURN @sum;
+                END
+                """,Calls("n",null,"4","2","1","0")),
+            Function("NextWorkday",
+                """
+                CREATE FUNCTION dbo.NextWorkday(@d date) RETURNS date AS
+                BEGIN
+                    IF @d IS NULL RETURN NULL;
+                    SET @d=DATEADD(day,1,@d);
+                    WHILE DATEDIFF(day,'1900-01-01',@d)%7>4 SET @d=DATEADD(day,1,@d);
+                    RETURN @d;
+                END
+                """,Calls("d",null,"2024-02-29","2024-03-01","2024-03-02","9999-12-31")),
+            Function("ClockOf",
+                """
+                CREATE FUNCTION dbo.ClockOf(@s nvarchar(30)) RETURNS time(1) AS
+                BEGIN
+                    DECLARE @t time(3)=@s;
+                    IF @t<'06:00' RETURN '06:00';
+                    WHILE @t>'22:00' SET @t='21:59:59.96';
+                    RETURN @t;
+                END
+                """,Calls("s",null,"5:59:59.9999","7:08:09.25","11pm","25:00"))];
+        var tables=CrossProductFiles.Tables();
+        await this.CompareReturned(tables,[],sources);
+        // 戻す前の C# も、同じ答えになる。
+        await using var server=await CrossProductServer.CreateAsync(tables,[..sources.Select(static source=>source.Sql),
+            "CREATE FUNCTION dbo.ReadsRows(@n int) RETURNS int AS BEGIN DECLARE @c int; IF @n=0 RETURN 0; SELECT @c=COUNT(*) FROM dbo.Orders WHERE Id<@n; RETURN @c; END"]);
+        var generated=await GenerateAsync(server);
+        Assert.Contains("表を読む SELECT",Assert.Single(generated.Compatibility,static issue=>issue.Name=="ReadsRows").Difference,StringComparison.Ordinal);
+        using var csharp=new CrossProductCSharp(generated.Files,tables);
+        foreach(var source in sources){
+            foreach(var call in await server.AskAsync(source)){
+                var actual=csharp.Ask(new(source.Name,"","function","",[]),call.Arguments)!;
+                Assert.True(CrossProductFiles.Difference(call.Answer,actual) is null,$"{source.Name} {string.Join(",",call.Arguments!)}\n  {CrossProductFiles.Difference(call.Answer,actual)}");
+            }
+        }
     }
 
     /// <summary>順序から番号を出す NEXT VALUE FOR を、C# を通して T-SQL へ戻しても、番号とエラーが同じになること。</summary>

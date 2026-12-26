@@ -6802,8 +6802,7 @@
             "valueSqlServer": "int"
           }
         }
-      ],
-      "refused": "ROUTINE_BODY 生成した C# の呼び出し口は本体未実装です。元の SQL の保存可否はルーチン一覧で確認できます。 理由 関数本体の ReturnStatement は C# 変換に未対応です。"
+      ]
     },
     {
       "name": "PlainQuotient",
@@ -6888,8 +6887,7 @@
             "value": "0"
           }
         }
-      ],
-      "refused": "ROUTINE_BODY 生成した C# の呼び出し口は本体未実装です。元の SQL の保存可否はルーチン一覧で確認できます。 理由 関数本体の WhileStatement は C# 変換に未対応です。"
+      ]
     },
     {
       "name": "FullName",
@@ -11678,8 +11676,7 @@
             }
           }
         }
-      ],
-      "refused": "ROUTINE_SQL_SERVER_RESTORE C# に変換できない処理があるため、取り込みません。理由: 6 行目: 表の変数や一時表の行を、FROM でほかの表と結び付けて UPDATE する形は、まだ変換できません。 含まれる処理: 行の変更。"
+      ]
     },
     {
       "name": "InsertTop",

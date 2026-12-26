@@ -70,7 +70,10 @@ namespace CrossProduct{
                     return __ImportedScalar_PlainQuotient(a,b);
                 }
                 public int? SafeQuotient(int? a,int? b){
-                    throw new global::System.NotSupportedException("Imported SQL Server scalar function 'dbo.SafeQuotient' requires relational-algebra execution.");
+                    if(b==0){
+                        return null;
+                    }
+                    return(a/b);
                 }
                 public int? StockOf(int? id){
                     var __seamlessLocal1=(int?)((int?)-1);
@@ -80,7 +83,13 @@ namespace CrossProduct{
                     return __seamlessLocal1;
                 }
                 public int? SumTo(int? n){
-                    throw new global::System.NotSupportedException("Imported SQL Server scalar function 'dbo.SumTo' requires relational-algebra execution.");
+                    int? i=0;
+                    int? total=0;
+                    while(i<n){
+                        i=checked(i+1);
+                        total=checked(total+i);
+                    }
+                    return total;
                 }
                 public decimal? TaxOf(decimal? price,decimal? rate){
                     return global::Seamless.Database.SqlServer.Functions.SqlArithmetic.Fit((decimal?)((price*rate is{}v2?global::System.Math.Round(v2,2,global::System.MidpointRounding.AwayFromZero):(decimal?)null)),9,2);
@@ -1356,6 +1365,16 @@ namespace CrossProduct{
                 sql.RollbackTransaction("Half");
                 sql.RollbackTransaction();
                 sql.Write(global::Seamless.Database.ResultSet.Of([global::Seamless.Database.ResultColumn.FromSql<int>("Id",true,"int",null,null,null,null)],global::System.Linq.Enumerable.Select(t.Rows, x1=>(int?)(x1.Id))));
+                return sql.ReturnStatus;
+            }
+            public readonly record struct VariableRowsReadTRow(int? Id,string? Name);
+            [global::Seamless.Database.Procedure]
+            public static int VariableRowsRead(this global::CrossProduct.dbo.IReader q,global::Seamless.Database.IProcedureExecution sql){
+                sql.SuppressRowCountNotification();
+                var t=new global::Seamless.Database.SqlServer.Functions.TableVariable<VariableRowsReadTRow>(sql,"@t",[global::Seamless.Database.ResultColumn.FromSql<int>("Id",false,"int",null,null,null,null),global::Seamless.Database.ResultColumn.FromSql<string>("Name",true,"nvarchar",20,null,null,"SQL_Latin1_General_CP1_CI_AS")],[],[]);
+                sql.CompleteWrite(t.Insert(["Id"],global::System.Linq.Enumerable.Select(q.Database.dbo.Work, x1=>new VariableRowsReadTRow((int?)x1.Id,null))));
+                sql.CompleteWrite(t.UpdateWhere(row2=>global::System.Linq.Enumerable.Any(q.Database.dbo.Customers.Where(x3=>x3.Id==row2.Id)), row2=>row2 with{Name=(global::Seamless.Database.SqlServer.Functions.SqlSubquery.Scalar<string?>(global::System.Linq.Enumerable.Select(q.Database.dbo.Customers.Where(x4=>x4.Id==row2.Id), x4=>x4.Name)))}));
+                sql.Write(global::Seamless.Database.ResultSet.Of([global::Seamless.Database.ResultColumn.FromSql<int>("Id",true,"int",null,null,null,null),global::Seamless.Database.ResultColumn.FromSql<string>("Name",true,"nvarchar",20,null,null,"SQL_Latin1_General_CP1_CI_AS")],global::System.Linq.Enumerable.Select(t.Rows, x5=>((int?)(x5.Id),x5.Name))));
                 return sql.ReturnStatus;
             }
             public readonly record struct VariableRowsRulesTRow(int? Id,string? Kind,decimal? Price,global::System.DateTime? At,string? Note);
