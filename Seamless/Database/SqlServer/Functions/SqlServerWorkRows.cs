@@ -16,6 +16,8 @@ public abstract class SqlServerWorkRows<TRow>:WorkRows<TRow> where TRow:struct{
     private readonly (decimal Start,decimal Step,decimal Least,decimal Most) number;
     private decimal? lastNumber;
     private bool explicitNumber;
+    // 番号は、行と別に戻す。INSERT で進んだ番号は、取り消しても戻らないため。
+    private readonly object numberOwner=new();
 
     private protected SqlServerWorkRows(IProcedureExecution sql,string name,ResultColumn[] columns,string[][] keys,Func<TRow,bool>[] broken,(string Column,decimal Start,decimal Step)? number)
         :this(sql,new WorkRules<TRow>(name,columns,keys),broken,number){}
@@ -51,10 +53,7 @@ public abstract class SqlServerWorkRows<TRow>:WorkRows<TRow> where TRow:struct{
 
     /// <summary>行を足し、その数を返す。1行ごとに、NULL、長さ、キー、検査の順に調べる。</summary>
     private protected int InsertRows(string[] columns,IEnumerable<TRow> rows){
-        if(this.numbered>=0&&Array.Exists(columns,column=>this.rules.Position(column)==this.numbered)!=this.explicitNumber){
-            throw this.explicitNumber?new SqlFunctionException($"Explicit value must be specified for identity column in table '{this.Name}' either when IDENTITY_INSERT is set to ON or when a replication user is inserting into a NOT FOR REPLICATION identity column.",545)
-                :new SqlFunctionException($"Cannot insert explicit value for identity column in table '{this.Name}' when IDENTITY_INSERT is set to OFF.",544);
-        }
+        if(this.numbered>=0){this.CheckNumber(Array.Exists(columns,column=>this.rules.Position(column)==this.numbered));}
         // 自分の行を読んで入れることもあるので、全部読み終えてから足す。
         var copied=rows is TRow[]?null:this.Copy(rows);
         try{
@@ -79,6 +78,12 @@ public abstract class SqlServerWorkRows<TRow>:WorkRows<TRow> where TRow:struct{
             else if(added!=0){this.Sql.RecordIdentity(WorkRules<TRow>.NumberOf(last,this.numbered));}
             return added;
         }finally{copied?.Dispose();}
+    }
+    private void CheckNumber(bool written){
+        if(written!=this.explicitNumber){
+            throw this.explicitNumber?new SqlFunctionException($"Explicit value must be specified for identity column in table '{this.Name}' either when IDENTITY_INSERT is set to ON or when a replication user is inserting into a NOT FOR REPLICATION identity column.",545)
+                :new SqlFunctionException($"Cannot insert explicit value for identity column in table '{this.Name}' when IDENTITY_INSERT is set to OFF.",544);
+        }
     }
     private TRow Numbered(TRow row){
         var (start,step,least,most)=this.number;
@@ -127,6 +132,117 @@ public abstract class SqlServerWorkRows<TRow>:WorkRows<TRow> where TRow:struct{
         using var positions=this.Find(predicate);
         this.Remove(positions);
         return checked((int)positions.Count);
+    }
+
+    // ---- 照合して書く ----
+    private protected sealed class Merger(Func<ProcedureMerge,int> write):IMergeExecutor{
+        public int Execute(ProcedureMerge merge)=>write(merge);
+    }
+    /// <summary>照合で決まった行を書き、その数を返す。書いた後の行を全部調べてから書くので、キーの入れ替えや、消した行と同じキーの追加もできる。</summary>
+    private protected int MergeRows(ProcedureMerge merge){
+        // 照合は行を順に読み、読んでいる行を identify で尋ねる。同じ値の行があるので、行は位置で見分ける。
+        var current=0L;
+        IEnumerable<object> Rows(){
+            for(current=0;current<this.Count;current++){yield return this.At(current);}
+        }
+        static string Mark(long position)=>position.ToString(CultureInfo.InvariantCulture);
+        var changes=merge.Match(Rows(),_=>Mark(current),this.Sql.WorkScope.CancellationToken);
+        if(this.numbered>=0&&merge.Inserts){
+            if(changes.Inserted.Count==0&&this.explicitNumber){this.CheckNumber(false);}
+            foreach(var (columns,_) in changes.Inserted){this.CheckNumber(Array.Exists(columns,column=>this.rules.Position(column)==this.numbered));}
+        }
+
+        using var deleted=new WorkRowBuffer<long>(this.Sql.WorkScope,static _=>0);
+        using var updated=new WorkRowBuffer<long>(this.Sql.WorkScope,static _=>0);
+        for(var position=0L;position<this.Count;position++){
+            if(changes.Deleted.Contains(Mark(position))){deleted.Add(position);}
+            else if(changes.Updated.ContainsKey(Mark(position))){updated.Add(position);}
+        }
+        // 直す行の長さは、ほかの決まりより先に、全部の行で調べる。
+        using var changed=this.Copy(updated.Read(updated.Count).Select(position=>{
+            var values=changes.Updated[Mark(position)];
+            return this.rules.Fitted(MergedRow.Property(this.At(position),values));
+        }));
+        using var added=this.Copy(Added());
+        using var before=deleted.Count!=0&&updated.Count!=0?this.Copy(updated.Read(updated.Count).Select(this.At)):null;
+        var count=this.Count;
+        this.ForgetKeys();
+        try{
+            foreach(var row in added.Read(added.Count)){this.Append(row);}
+        }catch{
+            this.Truncate(count);
+            throw;
+        }
+        try{
+            this.Replace(updated,changed);
+            this.Remove(deleted);
+        }catch{
+            if(before is not null){this.Replace(updated,before);}
+            this.Truncate(count);
+            throw;
+        }
+        if(merge.Inserts){
+            if(this.numbered<0){this.Sql.RecordIdentity(null);}
+            else if(added.Count!=0){this.Sql.RecordIdentity(WorkRules<TRow>.NumberOf(added[added.Count-1],this.numbered));}
+        }
+        return checked((int)(deleted.Count+updated.Count+added.Count));
+
+        // 直した行、足す行の順に、書いた後の行として決まりを調べる。
+        IEnumerable<TRow> Added(){
+            using var keys=this.HasKeys&&updated.Count+changes.Inserted.Count!=0?new WorkKeySet<TRow>(this.Sql.WorkScope):null;
+            if(keys is not null){
+                for(var position=0L;position<this.Count;position++){
+                    if(!changes.Deleted.Contains(Mark(position))&&!changes.Updated.ContainsKey(Mark(position))){AddKeys(this.At(position));}
+                }
+            }
+            foreach(var row in changed.Read(changed.Count)){Accept(row,"UPDATE");}
+            foreach(var (columns,values) in changes.Inserted){
+                var row=MergedRow.Column(this.rules,columns,values);
+                row=this.rules.Fitted(this.numbered>=0?this.Numbered(row):row);
+                Accept(row,"INSERT");
+                yield return row;
+            }
+
+            void Accept(TRow row,string operation){
+                this.rules.Require(row,operation);
+                this.Check(row,"MERGE");
+                AddKeys(row);
+            }
+            void AddKeys(TRow row){
+                if(keys is null){return;}
+                for(var key=0;key<this.rules.KeyCount;key++){
+                    if(!keys.Add(new(key,this.rules.KeyOf(row,key)))){throw this.rules.Duplicate(row,key);}
+                }
+            }
+        }
+    }
+    // 決まった値で行を作る。値は、列と同じ C# の型を持つ。
+    private static class MergedRow{
+        private static readonly string[] properties;
+        private static readonly Func<TRow,object?[],int[],TRow> write;
+        static MergedRow(){
+            var row=Expression.Parameter(typeof(TRow));
+            var values=Expression.Parameter(typeof(object?[]));
+            var places=Expression.Parameter(typeof(int[]));
+            properties=[..Enumerable.Range(0,WorkRowShape<TRow>.Count).Select(index=>((MemberExpression)WorkRowShape<TRow>.Column(row,index)).Member.Name)];
+            write=WorkRowShape<TRow>.Rebuild<Func<TRow,object?[],int[],TRow>>(row,[row,values,places],(index,value)=>{
+                var place=Expression.ArrayIndex(places,Expression.Constant(index));
+                return Expression.Condition(Expression.LessThan(place,Expression.Constant(0)),value,Expression.Convert(Expression.ArrayIndex(values,place),value.Type));
+            }).Compile();
+        }
+        internal static TRow Property(TRow row,(string Property,object? Value)[] values)=>
+            write(row,Array.ConvertAll(values,static value=>value.Value),Places(Array.ConvertAll(values,static value=>Array.IndexOf(properties,value.Property))));
+        internal static TRow Column(WorkRules<TRow> rules,string[] columns,object?[] values)=>write(default,values,Places(Array.ConvertAll(columns,rules.Position)));
+        // 列ごとの、値の位置。値の無い列は -1。
+        private static int[] Places(int[] columns)=>[..Enumerable.Range(0,properties.Length).Select(index=>Array.IndexOf(columns,index))];
+    }
+    /// <summary>行を全部消し、番号を最初の値に戻す。行数はいつも 0 になる。取引を取り消すと、番号も、消したときの続きに戻る。</summary>
+    private protected int TruncateRows(){
+        var last=this.lastNumber;
+        if(this.numbered>=0){this.Sql.RestoreOnRollback(this.numberOwner,()=>this.lastNumber=last);}
+        this.DeleteRows(static _=>true);
+        this.lastNumber=null;
+        return 0;
     }
     private void Check(TRow row,string operation){
         foreach(var test in this.broken){
@@ -185,10 +301,14 @@ internal sealed class WorkRules<TRow> where TRow:struct{
 
     /// <summary>列の型に合わせた行。合わなければエラーにする。</summary>
     internal TRow Store(TRow row,string operation){
+        this.Require(row,operation);
+        return this.Fitted(row);
+    }
+    internal TRow Fitted(TRow row)=>fit is null?row:fit(row,this,true);
+    internal void Require(TRow row,string operation){
         if(firstNull(row,this.required) is>=0 and var missing){
             throw new SqlFunctionException($"Cannot insert the value NULL into column '{this.columns[missing].Name}', table '{this.Name}'; column does not allow nulls. {operation} fails.",515);
         }
-        return fit is null?row:fit(row,this,true);
     }
     /// <summary>キーを比べるためだけに、列の型に合わせた行。合わない値は、そのままにする。</summary>
     internal TRow Fit(TRow row)=>fit is null?row:fit(row,this,false);
