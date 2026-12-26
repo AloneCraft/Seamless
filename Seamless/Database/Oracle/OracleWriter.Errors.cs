@@ -11,6 +11,8 @@ internal sealed partial class OracleWriter{
     // 計算と変換の失敗は、Oracle の番号からは、SQL Server のどの番号になるかが決まらない。
     // 長すぎる値の 8152 は、SQL Server の互換の設定によって 2628 に変わる。
     private static readonly FrozenSet<int> undecidedNumbers=FrozenSet.Create(220,232,234,235,237,241,242,244,245,248,289,517,535,536,537,3623,8114,8115,8152,8169);
+    // 長い文字(CLOB)か、つないだ文字が、短い文字の型に入りきらない。
+    private const int tooLongForText=-22835,tooLongToJoin=-1489;
     // 利用者が付ける番号の始まり。これより小さい番号は、DB が付ける。
     private const int firstUserNumber=50000;
     /// <summary>一意の索引の、Oracle での名前。重なったときの番号が、一意の制約(2627)と違う(2601)。</summary>
@@ -50,8 +52,8 @@ internal sealed partial class OracleWriter{
         this.handling.Add(default);
         this.Statements(guarded.Handler);
         var (number,state,message)=this.handling[^1];
-        // 補助の関数が断ったエラーは、SQL Server では起きない。受け止めて続けると、違う答えになる。
-        var lines=new List<string>{FormattableString.Invariant($"IF SQLCODE={OracleSupport.Refused} THEN RAISE; END IF;")};
+        // 補助の関数が断ったエラーと、短い文字の型に入りきらないエラーは、SQL Server では起きない。受け止めて続けると、違う答えになる。
+        var lines=new List<string>{FormattableString.Invariant($"IF SQLCODE IN ({OracleSupport.Refused},{tooLongForText},{tooLongToJoin}) THEN RAISE; END IF;")};
         if(number){this.Remember("error","error_number",this.DuplicateIndexes(guarded.Body),lines);}
         if(state){this.Remember("state","error_state",[],lines);}
         if(message){

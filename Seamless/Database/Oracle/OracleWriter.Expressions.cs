@@ -245,6 +245,10 @@ internal sealed partial class OracleWriter{
             operation=operation switch{"<"=>">","<="=>">=",">"=>"<",">="=>"<=",_=>operation};
         }
         var (a,b)=(this.states.Get(left),this.states.Get(right));
+        // 空の文字列と等しいかは、長さで分かる。
+        if(a.Large&&operation is "=" or "<>"&&right is NativeConstantExpression{Value:string blank}&&(trims?blank.TrimEnd(' '):blank).Length==0){
+            return "(LENGTH("+(trims?"RTRIM("+leftText+")":leftText)+")"+operation+"0)";
+        }
         if(a.Large||b.Large){throw new NotSupportedException("長い文字(CLOB)は、Oracle では比べることができません。");}
         // 片方だけでも切られない長さなら、違いは切られる前の所に必ずある。
         if(a.Long&&b.Long){(leftText,rightText)=(this.Comparable(a,leftText,OracleCollation.Name(collation)),this.Comparable(b,rightText,OracleCollation.Name(collation)));}
@@ -500,7 +504,7 @@ internal sealed partial class OracleWriter{
             case "Concat" when operands.Length==2:{
                 // 3つ以上をつなぐ形は、1つの並びにする。
                 var parts=Parts(expression).ToArray();
-                return this.Guarded(parts,"("+string.Join("||",parts.Select(operand=>this.Joinable(operand,qualifier,this.types.Get(expression),parts.Any(IsFilled))))+")",qualifier);
+                return this.Guarded(parts,this.Chain(parts,[..parts.Select(operand=>this.Joinable(operand,qualifier,this.types.Get(expression),parts.Any(IsFilled)))],expression),qualifier);
 
                 static IEnumerable<NativeExpression> Parts(NativeExpression value)=>value is NativeSqlOperator{Operator:"Concat",Operands.Length:2} both?both.Operands.SelectMany(Parts):[value];
             }
@@ -529,8 +533,7 @@ internal sealed partial class OracleWriter{
             case "Coalesce" or "IsNullValue" or "NonNullLiteral" when operands.Length==2:{
                 var type=this.types.Get(expression);
                 if(SqlTypeRules.IsNull(this.types.Get(operands[0]))){return this.ConvertTo(operands[1],qualifier,type);}
-                this.RequireSameSize(operands,expression);
-                var (first,second)=(this.ConvertTo(operands[0],qualifier,type),this.ConvertTo(operands[1],qualifier,type));
+                var (first,second)=(this.Chosen(operands[0],expression,qualifier),this.Chosen(operands[1],expression,qualifier));
                 // 空の文字列は NULL になっているので、COALESCE では次の値に置き換わってしまう。
                 if(this.states.Get(operands[0]).Empty){return this.Present(operands[0],qualifier) is{} present?"(CASE WHEN "+present+" THEN "+first+" ELSE "+second+" END)":first;}
                 return "COALESCE("+first+","+second+")";
@@ -550,17 +553,27 @@ internal sealed partial class OracleWriter{
         return !SqlTypeRules.IsUnicode(result)&&operand is NativeConstantExpression{Value:string or char} constant?TextLiteral(constant.Value.ToString()!,national:false)
             :SqlTypeRules.IsUnicode(result)&&!SqlTypeRules.IsUnicode(type)&&!SqlTypeRules.IsNull(type)&&!this.states.Get(operand).Large?"TO_NCHAR("+text+")":text;
     }
-    private void RequireSameSize(IEnumerable<NativeExpression> values,NativeExpression expression){
-        if(this.states.Get(expression).Large&&values.Any(value=>!this.states.Get(value).Large&&value is not NativeConstantExpression{Value:null})){
-            throw new NotSupportedException("長い文字(CLOB)と短い文字は、1つの式で選べません。");
-        }
+    private string Chain(IReadOnlyList<NativeExpression> parts,string[] texts,NativeExpression expression){
+        var type=this.types.Get(expression);
+        if(!this.states.Get(expression).Large){return "("+string.Join("||",texts)+")";}
+        // 短い文字どうしをつないだ所で、短い文字の長さを超えないようにする。
+        if(!this.states.Get(parts[0]).Large){texts[0]=(SqlTypeRules.IsUnicode(type)?"TO_NCLOB(":"TO_CLOB(")+texts[0]+")";}
+        var text="("+string.Join("||",texts)+")";
+        // 長さの決まった文字どうしをつなぐと、SQL Server は nvarchar なら4000文字で切る。
+        return type.Length is>0 and var limit&&parts.Sum(part=>(long)(this.types.Get(part).Length??1))>limit?FormattableString.Invariant($"SUBSTR({text},1,{limit})"):text;
+    }
+    // 1つの式で選ぶ値。長い文字と短い文字があれば、短い文字を長い文字にそろえる。
+    private string Chosen(NativeExpression value,NativeExpression expression,string? qualifier){
+        var type=this.types.Get(expression);
+        if(!this.states.Get(expression).Large){return this.ConvertTo(value,qualifier,type);}
+        if(!SqlTypeRules.IsString(type)&&!this.states.Get(value).Large&&value is not NativeConstantExpression{Value:null}){throw new NotSupportedException("長いバイト列(BLOB)と短いバイト列は、1つの式で選べません。");}
+        var wide=IsLarge(type)?type:Widened(type);
+        return this.Enlarged(value,this.ConvertTo(value,qualifier,wide),wide,qualifier);
     }
     private string Choice(ImmutableArray<NativeExpression> operands,NativeExpression expression,string? qualifier){
-        var type=this.types.Get(expression);
-        this.RequireSameSize(operands.Where((_,index)=>index%2==1||index==operands.Length-1),expression);
         var text=string.Concat(Enumerable.Range(0,operands.Length/2).Select(index=>"WHEN "+this.Condition(()=>this.Expression(operands[index*2],qualifier))+" THEN "+Value(operands[index*2+1])+" "));
         return "(CASE "+text+"ELSE "+Value(operands[^1])+" END)";
-        string Value(NativeExpression value)=>value is NativeConstantExpression{Value:null}?"NULL":this.ConvertTo(value,qualifier,type);
+        string Value(NativeExpression value)=>value is NativeConstantExpression{Value:null}?"NULL":this.Chosen(value,expression,qualifier);
     }
     private string Like(NativeExpression value,NativeExpression pattern,string? collation,char? escape,bool ansi,string? qualifier){
         var type=this.types.Get(value);
@@ -784,10 +797,10 @@ internal sealed partial class OracleWriter{
             }
             case "SUBSTRING" when operands.Length==3&&SqlTypeRules.IsString(Of(0)):
                 this.RequireUtf16(operands[0]);
-                return Size(1)>0&&Size(2) is not null?"SUBSTR("+Characters(0)+","+Whole(1)+","+Whole(2)+")":this.Cut("substring",operands[0],Characters(0),Whole(1),Whole(2));
+                return Size(1)>0&&Size(2) is not null&&(Size(2)>0||!State(0).Large)?"SUBSTR("+Characters(0)+","+Whole(1)+","+Whole(2)+")":this.Cut("substring",operands[0],Characters(0),Whole(1),Whole(2));
             case "LEFT" when operands.Length==2:
                 this.RequireUtf16(operands[0]);
-                return Size(1) is not null?"SUBSTR("+Characters(0)+",1,"+Whole(1)+")":this.Cut("substring",operands[0],Characters(0),"1",Whole(1));
+                return Size(1) is not null&&(Size(1)>0||!State(0).Large)?"SUBSTR("+Characters(0)+",1,"+Whole(1)+")":this.Cut("substring",operands[0],Characters(0),"1",Whole(1));
             case "RIGHT" when operands.Length==2:
                 this.RequireUtf16(operands[0]);
                 return Size(1) is not null&&Simple(0)?"SUBSTR("+Characters(0)+",GREATEST(LENGTH("+Characters(0)+")-"+Whole(1)+",0)+1)":this.Cut("right_text",operands[0],Characters(0),Whole(1));
@@ -803,8 +816,8 @@ internal sealed partial class OracleWriter{
                 return this.Guarded(operands,"NVL(INSTR("+Searched(1,this.Joined(operands[0],operands[1]))+","+Characters(0)+start+"),0)",qualifier);
             }
             case "CONCAT" when operands.Length>=2:
-                return "("+string.Join("||",operands.Select((operand,index)=>SqlTypeRules.IsString(Of(index))||SqlTypeRules.IsNull(Of(index))?this.Joinable(operand,qualifier,type,operands.Any(IsFilled))
-                    :this.ToText(Value(index),Of(index),SqlTypeRules.IsUnicode(type)?SqlTypeRules.NVarChar(-1,null):SqlTypeRules.VarChar(-1,null),null)))+")";
+                return this.Chain(operands,[..operands.Select((operand,index)=>SqlTypeRules.IsString(Of(index))||SqlTypeRules.IsNull(Of(index))?this.Joinable(operand,qualifier,type,operands.Any(IsFilled))
+                    :this.ToText(Value(index),Of(index),SqlTypeRules.IsUnicode(type)?SqlTypeRules.NVarChar(-1,null):SqlTypeRules.VarChar(-1,null),null))],expression);
             case "ABS" when operands.Length==1:return this.Magnitude("ABS",operands[0],type,qualifier);
             case "FLOOR" when operands.Length==1:return this.Magnitude("FLOOR",operands[0],type,qualifier);
             case "CEILING" when operands.Length==1:return this.Magnitude("CEIL",operands[0],type,qualifier);
@@ -836,7 +849,7 @@ internal sealed partial class OracleWriter{
     }
     // 補助の関数で切り出すか繰り返す。長い文字は、NVARCHAR2 の引数に入りきらない。
     private string Cut(string name,NativeExpression operand,params string[] arguments)=>this.states.Get(operand).Large
-        ?throw new NotSupportedException("長い文字(CLOB)の、長さが定数でない切り出しは書けません。"):Returned(this.Support(name,arguments),this.types.Get(operand));
+        ?throw new NotSupportedException("長い文字(CLOB)の、長さが1以上の定数でない切り出しは書けません。"):Returned(this.Support(name,arguments),this.types.Get(operand));
     private SqlTypeDescriptor Joined(NativeExpression first,NativeExpression second){
         var (left,right)=(this.types.Get(first),this.types.Get(second));
         if(left.Collation is not null&&right.Collation is not null&&left.Collation!=right.Collation){throw new NotSupportedException("照合順序の違う文字どうしは比べられません。 "+left.Collation+","+right.Collation);}

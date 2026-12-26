@@ -178,7 +178,8 @@ public sealed partial class ExternalOracle{
         // エラーの番号と文の違いは、使う手続きだけに知らせる。
         Assert.Contains(plan.Differences,static item=>item.Code=="ORACLE_ERROR_NUMBER"&&item.Name=="CODED_WORDS");
         Assert.Contains(plan.Differences,static item=>item.Code=="ORACLE_ERROR_MESSAGE"&&item.Name=="TOLD_INSIDE");
-        Assert.DoesNotContain(plan.Differences,static item=>item.Code is "ORACLE_ERROR_NUMBER" or "ORACLE_ERROR_MESSAGE"&&item.Name=="SAVED_OR_CHANGED");
+        Assert.Contains(plan.Differences,static item=>item.Code=="ORACLE_LONG_ERROR"&&item.Name=="TOLD");
+        Assert.DoesNotContain(plan.Differences,static item=>item.Code is "ORACLE_ERROR_NUMBER" or "ORACLE_LONG_ERROR" or "ORACLE_ERROR_MESSAGE"&&item.Name=="SAVED_OR_CHANGED");
         await vendor.Exporter.ExportAsync(database,exported,request,null,null,default);
 #pragma warning restore SDB010
         var schema=target.Name+"_dbo";
