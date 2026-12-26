@@ -17,7 +17,7 @@ internal sealed unsafe partial class RowTable<TKey,TRow,TItem,TStrategy,TLock>{
         var bytes=BytesOf(ref key);
         var hash=HashOf(ref key,bytes);
         if(UsesRanges(u)){
-            return this.ChangeByRange(u,Change.Update,ref key,hash,bytes,ref row,columns,false,out _);
+            return this.ChangeByRange<NewRow>(u,Change.Update,ref key,hash,bytes,ref row,default,columns,false,out _);
         }else{
         }
         var p=this.partitions[hash&(PartitionCount-1)];

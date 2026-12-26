@@ -1,28 +1,45 @@
 using System;
 using System.Collections;
 using System.Collections.Generic;
+using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Threading;
 namespace Seamless.Collections.Partitioned;
 internal sealed unsafe partial class RowTable<TKey,TRow,TItem,TStrategy,TLock>{
+    /// <summary>列挙が返すもの。型引数で渡すので、行ごとには選ばない。</summary>
+    private interface ICursorReader<TOut>{
+        TOut Read(byte* row);
+    }
+    private readonly struct ItemReader:ICursorReader<TItem>{
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]public TItem Read(byte* row)=>ReadItem(row);
+    }
+    /// <summary>行を値に直さず、1つの入れ物へ順に写して返す。</summary>
+    private readonly struct StoredRowReader(StoredRow<TKey,TRow,TItem,TStrategy> target):ICursorReader<StoredRow<TKey,TItem>>{
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]public StoredRow<TKey,TItem> Read(byte* row){
+            CopyTo(row,target);
+            return target;
+        }
+    }
+    internal IEnumerator<TItem> GetEnumerator(Usage u)=>this.Open<TItem,ItemReader>(u,default);
+    internal IEnumerator<StoredRow<TKey,TItem>> GetStoredEnumerator(Usage u)=>this.Open<StoredRow<TKey,TItem>,StoredRowReader>(u,new(new()));
     /// <summary>使用区間の中で列挙する。錠はもう持っているので、取り直さない。</summary>
-    internal IEnumerator<TItem> GetEnumerator(Usage u){
+    private IEnumerator<TOut> Open<TOut,TReader>(Usage u,TReader reader) where TReader:struct,ICursorReader<TOut>{
         ObjectDisposedException.ThrowIf(this.IsDisposed,this);
         if(UsesRanges(u)){
             // ほかの人が同時に変えるので、写しながら読む
-            return new CopyCursor(this,u);
+            return new CopyCursor<TOut,TReader>(this,u,reader);
         }else{
-            return new LiveCursor(this,u);
+            return new LiveCursor<TOut,TReader>(this,u,reader);
         }
     }
     /// <summary>使用区間の外で列挙する。塊を写す間だけ錠を取るので、長く読んでも書く人を止めない。</summary>
     internal IEnumerator<TItem> GetSnapshotEnumerator(){
         if(TLock.IsShared){
-            return new CopyCursor(this,null);
+            return new CopyCursor<TItem,ItemReader>(this,null,default);
         }else{
             // 錠なしの表はほかの人がいないので、その場所で読める
             ObjectDisposedException.ThrowIf(this.IsDisposed,this);
-            return new LiveCursor(this,new(),true);
+            return new LiveCursor<TItem,ItemReader>(this,new(),default,true);
         }
     }
     /// <summary>
@@ -39,11 +56,10 @@ internal sealed unsafe partial class RowTable<TKey,TRow,TItem,TStrategy,TLock>{
         protected readonly (int Block,int Used)[] ends=new (int,int)[PartitionCount];
         protected bool closed;
         private bool abandoned;
-        protected TItem current=default!;
-        private byte[] patched=[];
         /// <summary>開いた時点の版。</summary>
         internal long Snapshot{get;private set;}
-        public TItem Current=>this.current;
+        /// <summary>写しながら読む列挙が、置き場の分のメモリを借りている使用区間。</summary>
+        internal virtual Usage CopyUsage=>throw new InvalidOperationException("This enumeration does not copy the blocks.");
         protected void Start(long snapshot){
             this.partitions=this.table.partitions;
             for(var i=0;i<this.ends.Length;i++){
@@ -83,10 +99,28 @@ internal sealed unsafe partial class RowTable<TKey,TRow,TItem,TStrategy,TLock>{
             this.block=1;
             this.offset=0;
         }
+        /// <summary>使用区間が終わった。続けて使うと例外にする。</summary>
+        internal void Abandon(){
+            this.abandoned=true;
+            this.closed=true;
+        }
+        protected void CheckAbandoned(){
+            if(this.abandoned){
+                throw new InvalidOperationException("The use of the table that this enumeration belongs to has ended.");
+            }else{
+            }
+        }
+    }
+    /// <summary>行を <typeparamref name="TReader"/> で読んで返す列挙。</summary>
+    private abstract class Cursor<TOut,TReader>(RowTable<TKey,TRow,TItem,TStrategy,TLock> table,TReader reader):Cursor(table) where TReader:struct,ICursorReader<TOut>{
+        private readonly TReader reader=reader;
+        protected TOut current=default!;
+        private byte[] patched=[];
+        public TOut Current=>this.current;
         /// <summary>行が開いた時点で生きていたら、その時点の中身を取り出す。</summary>
         protected bool Show(Old? old,byte* row){
             if(old is null){
-                this.current=ReadItem(row);
+                this.current=this.reader.Read(row);
                 return true;
             }else if(old.Until>=this.Snapshot){
                 this.current=this.Rebuild(old,row);
@@ -94,12 +128,12 @@ internal sealed unsafe partial class RowTable<TKey,TRow,TItem,TStrategy,TLock>{
             }else if(old.Bytes is null){
                 return false;
             }else{
-                this.current=ReadItem(row);
+                this.current=this.reader.Read(row);
                 return true;
             }
         }
         /// <summary>いまの行から始めて、残した前の値を新しい順に戻していき、開いた時点の行にする。</summary>
-        protected TItem Rebuild(Old? old,byte* row){
+        protected TOut Rebuild(Old? old,byte* row){
             byte[]? whole=null;
             var copied=false;
             for(;old is not null&&old.Until>=this.Snapshot;old=old.Older){
@@ -129,40 +163,29 @@ internal sealed unsafe partial class RowTable<TKey,TRow,TItem,TStrategy,TLock>{
                 }
             }
             if(copied){
-                return ReadItem((byte*)Marshal.UnsafeAddrOfPinnedArrayElement(this.patched,0));
+                return this.reader.Read((byte*)Marshal.UnsafeAddrOfPinnedArrayElement(this.patched,0));
             }else if(whole is not null){
                 fixed(byte* bytes=whole){
-                    return ReadItem(bytes);
+                    return this.reader.Read(bytes);
                 }
             }else{
-                return ReadItem(row);
+                return this.reader.Read(row);
             }
         }
         protected void DropBuffer()=>this.patched=[];
-        /// <summary>使用区間が終わった。続けて使うと例外にする。</summary>
-        internal void Abandon(){
-            this.abandoned=true;
-            this.closed=true;
-        }
-        protected void CheckAbandoned(){
-            if(this.abandoned){
-                throw new InvalidOperationException("The use of the table that this enumeration belongs to has ended.");
-            }else{
-            }
-        }
     }
     /// <summary>
     /// 使用区間の中の列挙。行をその場所で読み、ファイルにある塊だけを、塊ごとに自分の置き場へ読む。
     /// 読む使用区間では、使い終わるまで誰も表を変えないので、前の行を残してもらう必要がない。
     /// </summary>
-    internal sealed class LiveCursor:Cursor,IEnumerator<TItem>{
+    private sealed class LiveCursor<TOut,TReader>:Cursor<TOut,TReader>,IEnumerator<TOut> where TReader:struct,ICursorReader<TOut>{
         private readonly Usage usage;
         private byte[] buffer=[];
         private int bufferedBlock;
         private long charged;
         /// <summary>使用区間の外で始めたので、置き場も自分で片付ける。</summary>
         private readonly bool owns;
-        internal LiveCursor(RowTable<TKey,TRow,TItem,TStrategy,TLock> table,Usage u,bool owns=false):base(table){
+        internal LiveCursor(RowTable<TKey,TRow,TItem,TStrategy,TLock> table,Usage u,TReader reader,bool owns=false):base(table,reader){
             this.usage=u;
             this.owns=owns;
             if(CanMove(u)){
@@ -267,17 +290,18 @@ internal sealed unsafe partial class RowTable<TKey,TRow,TItem,TStrategy,TLock>{
     /// 使用区間の外の列挙。塊を1つずつ、錠を取って自分の置き場へ写し、錠を離してから行を値に直す。
     /// ファイルにある塊は場所だけを控え、錠を離してから読む。
     /// </summary>
-    private sealed class CopyCursor:Cursor,IEnumerator<TItem>{
+    private sealed class CopyCursor<TOut,TReader>:Cursor<TOut,TReader>,IEnumerator<TOut> where TReader:struct,ICursorReader<TOut>{
         /// <summary>この列挙が始まった使用区間。外で始めたら null。</summary>
         private readonly Usage? outer;
         internal readonly Usage Usage=new();
+        internal override Usage CopyUsage=>this.Usage;
         private readonly byte[] buffer;
         private readonly ulong[] dead=new ulong[DeadMapBytes(BlockBytes)/8];
         private bool anyDead;
         private System.Collections.Generic.Dictionary<int,Old>? olds;
         private int at;
         private int used;
-        internal CopyCursor(RowTable<TKey,TRow,TItem,TStrategy,TLock> table,Usage? outer):base(table){
+        internal CopyCursor(RowTable<TKey,TRow,TItem,TStrategy,TLock> table,Usage? outer,TReader reader):base(table,reader){
             this.outer=outer;
             this.Usage.Gate=table.gate;
             this.Leave();

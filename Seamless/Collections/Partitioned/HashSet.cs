@@ -52,7 +52,16 @@ public class HashSet<T,TLock>:global::System.Collections.Generic.ISet<T>,Seamles
     public long GetLongCount()=>this.Table.GetCount(this.usage);
     public bool Add(T item)=>this.Writable.Add(this.usage,item,item);
     void ICollection<T>.Add(T item)=>this.Add(item);
+    /// <summary>書き出した形のままの値を足す。</summary>
+    public bool AddKeyBytes(KeyBytes<T> item)=>this.Writable.Add(this.usage,item);
     public bool Contains(T item)=>this.Table.Contains(this.usage,item);
+    /// <summary>書き出した形のままの値があるかを調べる。</summary>
+    public bool ContainsKeyBytes(KeyBytes<T> item)=>this.Table.Contains(this.usage,item);
+    /// <summary>
+    /// 全部の行を、値に直さずに1件ずつ返す。写すだけ、渡すだけのときに使う。
+    /// 返すのはいつも同じ入れ物で、次へ進むと中身が入れ替わる。集めて残すことはできない。
+    /// </summary>
+    public IEnumerable<StoredRow<T,T>> ReadStoredRows()=>new StoredRows<T,T>(()=>this.Table.GetStoredEnumerator(this.usage));
     /// <summary>
     /// 複数の値があるかどうかをまとめて調べる。表の件数、キーの数、ファイルへ溢れた割合を見て、速い処理を選ぶ。どの処理でも結果は同じ。
     /// <paramref name="method"/> を渡すと、その処理に固定する。選んだ処理と統計は <see cref="LastLookup"/> で確かめられる。

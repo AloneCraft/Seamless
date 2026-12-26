@@ -197,10 +197,16 @@ internal sealed unsafe partial class RowTable<TKey,TRow,TItem,TStrategy,TLock>{
     }
     [MethodImpl(MethodImplOptions.AggressiveInlining)]private bool Answer(Usage u,ref TKey key,ulong hash,scoped ReadOnlySpan<byte> bytes,Span<TRow> rows,Span<bool> found,int i){
         if(UsesRanges(u)){
-            found[i]=this.TryGetByRange(u,ref key,hash,bytes,TStrategy.HasRow,out var row);
             if(TStrategy.HasRow){
-                rows[i]=row;
+                var reader=new ValueReader(ref rows[i]);
+                found[i]=this.TryReadByRange(u,ref key,hash,bytes,ref reader);
+                if(!found[i]){
+                    rows[i]=default!;
+                }else{
+                }
             }else{
+                var reader=default(NoReader);
+                found[i]=this.TryReadByRange(u,ref key,hash,bytes,ref reader);
             }
             return found[i];
         }else{

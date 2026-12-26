@@ -22,7 +22,7 @@ jobs:
     timeout-minutes: 30
     strategy:
       matrix:
-        mode: [TransactionModes, ProductTransactions, HistoryStoreModes, PartitionedTable, UpdateMethods, LookupMethods, ColumnUpdates, LockModes, IndexPlacements, GroupByLazyBench]
+        mode: [TransactionModes, ProductTransactions, HistoryStoreModes, PartitionedTable, UpdateMethods, LookupMethods, ColumnUpdates, LockModes, IndexPlacements, StoredRows, GroupByLazyBench]
         configuration: [Debug, Release]
     steps:
       - uses: actions/checkout@v4

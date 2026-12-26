@@ -62,10 +62,27 @@ public class Set<TKey,TRecord,TLock>:Seamless.Collections.ISet<TKey,TRecord>,ICo
             throw new global::Seamless.Database.PrimaryKeyViolationException(item.Key!,$"An item with key '{item.Key}' has different values.");
         }
     }
+    /// <summary>同じ型の表から読んだ行を、値に直さずに足す。結果と例外は、値で足したときと同じ。</summary>
+    public bool AddStoredRow(StoredRow<TKey,TRecord> row)=>this.Writable.Add(this.usage,row)||this.Add(row.ToItem());
     void ICollection<TRecord>.Add(TRecord item)=>this.Add(item);
     public bool Contains(TRecord item)=>this.TryGetValue(item.Key,out var existing)&&EqualityComparer<TRecord>.Default.Equals(existing,item);
     public bool ContainsKey(TKey key)=>this.Table.Contains(this.usage,key);
     public bool TryGetValue(TKey key,[MaybeNullWhen(false)]out TRecord value)=>this.Table.TryGet(this.usage,key,out value);
+    /// <summary>書き出した形のキーで引く。キーを値に戻さない。</summary>
+    public bool ContainsKeyBytes(KeyBytes<TKey> key)=>this.Table.Contains(this.usage,key);
+    /// <summary>書き出した形のキーで引く。キーを値に戻さない。</summary>
+    public bool TryGetValueByKeyBytes(KeyBytes<TKey> key,[MaybeNullWhen(false)]out TRecord value)=>this.Table.TryGet(this.usage,key,out value);
+    /// <summary><see cref="TryReadStoredRow(TKey,StoredRow{TKey,TRecord})"/> で使い回す入れ物を作る。</summary>
+    public static StoredRow<TKey,TRecord> CreateStoredRow()=>new StoredRow<TKey,TRecord,TRecord,RecordRow<TKey,TRecord>>();
+    /// <summary>キーの行を、値に直さずに <paramref name="row"/> へ写す。なければ <paramref name="row"/> を空にして false。</summary>
+    public bool TryReadStoredRow(TKey key,StoredRow<TKey,TRecord> row)=>this.Table.TryRead(this.usage,key,row);
+    /// <summary>書き出した形のキーで引き、行を値に直さずに <paramref name="row"/> へ写す。</summary>
+    public bool TryReadStoredRowByKeyBytes(KeyBytes<TKey> key,StoredRow<TKey,TRecord> row)=>this.Table.TryRead(this.usage,key,row);
+    /// <summary>
+    /// 全部の行を、値に直さずに1件ずつ返す。写すだけ、渡すだけのときに使う。
+    /// 返すのはいつも同じ入れ物で、次へ進むと中身が入れ替わる。集めて残すことはできない。
+    /// </summary>
+    public IEnumerable<StoredRow<TKey,TRecord>> ReadStoredRows()=>new StoredRows<TKey,TRecord>(()=>this.Table.GetStoredEnumerator(this.usage));
     /// <summary>
     /// 複数のキーをまとめて引く。表の件数、キーの数、ファイルへ溢れた割合を見て、速い処理を選ぶ。どの処理でも結果は同じ。
     /// <paramref name="method"/> を渡すと、その処理に固定する。選んだ処理と統計は <see cref="LastLookup"/> で確かめられる。

@@ -191,7 +191,7 @@ internal sealed unsafe partial class RowTable<TKey,TRow,TItem,TStrategy,TLock>{
             i=(i+1)&p.Mask;
         }
     }
-    private bool TryGetByRange(Usage u,ref TKey key,ulong hash,scoped ReadOnlySpan<byte> bytes,bool read,out TRow row){
+    private bool TryReadByRange<TReader>(Usage u,ref TKey key,ulong hash,scoped ReadOnlySpan<byte> bytes,ref TReader reader) where TReader:struct,IRowReader,allows ref struct{
         var range=RangeOf(hash);
         for(var tries=0;tries<=RangeTries;tries++){
             this.Refresh(u);
@@ -200,13 +200,12 @@ internal sealed unsafe partial class RowTable<TKey,TRow,TItem,TStrategy,TLock>{
             long address;
             byte* at;
             Step step;
-            row=default!;
             // 固定長の行は、書いている途中を読んでも値が混ざるだけなので、錠を取らずに読み、後から確かめる。塊は使用中の印が守る
             var peeked=false;
             if(TStrategy.Size!=0&&this.ranges!.TryPeek(range,out var seen)){
                 step=this.Probe(u,p,hash,ref key,bytes,out found,out _,out address,out at);
-                if(found&&read){
-                    row=Read(at);
+                if(found){
+                    reader.Read(at);
                 }else{
                 }
                 peeked=this.ranges.IsUnchanged(range,seen);
@@ -217,12 +216,11 @@ internal sealed unsafe partial class RowTable<TKey,TRow,TItem,TStrategy,TLock>{
                 at=null;
             }
             if(!peeked){
-                row=default!;
                 this.ranges!.EnterRead(range);
                 try{
                     step=this.Probe(u,p,hash,ref key,bytes,out found,out _,out address,out at);
-                    if(found&&read){
-                        row=Read(at);
+                    if(found){
+                        reader.Read(at);
                     }else{
                     }
                 }finally{
@@ -247,7 +245,7 @@ internal sealed unsafe partial class RowTable<TKey,TRow,TItem,TStrategy,TLock>{
         }
         this.EnterWhole(u);
         try{
-            return this.TryGet(u,key,out row!);
+            return this.TryRead(u,ref key,hash,bytes,ref reader);
         }finally{
             this.ExitWhole(u);
         }
@@ -287,7 +285,7 @@ internal sealed unsafe partial class RowTable<TKey,TRow,TItem,TStrategy,TLock>{
     }
     // ---- 書く ----
     /// <returns>足した、書き換えた、消した行があるか。Put では、新しく足したか。</returns>
-    private bool ChangeByRange(Usage u,Change change,ref TKey key,ulong hash,scoped ReadOnlySpan<byte> bytes,ref TRow row,ColumnSet<TRow>? columns,bool read,out TRow removed){
+    private bool ChangeByRange<TSource>(Usage u,Change change,ref TKey key,ulong hash,scoped ReadOnlySpan<byte> bytes,ref TRow row,scoped ReadOnlySpan<byte> rest,ColumnSet<TRow>? columns,bool read,out TRow removed) where TSource:struct,IRowSource{
         var range=RangeOf(hash);
         var asked=false;
         for(var tries=0;tries<=RangeTries;tries++){
@@ -303,7 +301,7 @@ internal sealed unsafe partial class RowTable<TKey,TRow,TItem,TStrategy,TLock>{
                 if(step!=Step.Done){
                 }else if(!found){
                     if(change is Change.Add or Change.Put){
-                        step=this.InsertByRange(p,slot,hash,ref key,bytes,ref row);
+                        step=this.InsertByRange<TSource>(p,slot,hash,ref key,bytes,ref row,rest);
                         result=true;
                     }else{
                     }
@@ -341,7 +339,7 @@ internal sealed unsafe partial class RowTable<TKey,TRow,TItem,TStrategy,TLock>{
         try{
             removed=default!;
             return change switch{
-                Change.Add=>this.Add(u,key,row),
+                Change.Add=>this.Add<TSource>(u,ref key,hash,bytes,ref row,rest),
                 Change.Put=>this.Put(u,key,row),
                 Change.Update=>this.Update(u,key,row,columns!),
                 _=>this.Remove(u,key,read,out removed),
@@ -350,7 +348,7 @@ internal sealed unsafe partial class RowTable<TKey,TRow,TItem,TStrategy,TLock>{
             this.ExitWhole(u);
         }
     }
-    private Step InsertByRange(Partition p,int slot,ulong hash,ref TKey key,scoped ReadOnlySpan<byte> bytes,ref TRow row){
+    private Step InsertByRange<TSource>(Partition p,int slot,ulong hash,ref TKey key,scoped ReadOnlySpan<byte> bytes,ref TRow row,scoped ReadOnlySpan<byte> rest) where TSource:struct,IRowSource{
         this.EnterLedger(p);
         try{
             if(slot<0||(long)(p.UsedSlots+1)*4>(p.Mask+1L)*3){
@@ -361,7 +359,7 @@ internal sealed unsafe partial class RowTable<TKey,TRow,TItem,TStrategy,TLock>{
             while(p.Index[slot]>Removed){
                 slot=(slot+1)&p.Mask;
             }
-            if(this.Insert(p,slot,hash,ref key,bytes,ref row)){
+            if(this.Insert<TSource>(p,slot,hash,ref key,bytes,ref row,rest)){
                 return Step.Done;
             }else{
                 return Step.MakeRoom;

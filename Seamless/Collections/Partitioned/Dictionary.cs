@@ -76,6 +76,14 @@ public class Dictionary<TKey,TValue,TLock>:global::System.Collections.Generic.ID
             return TryAddResult.KeyAlreadyExists;
         }
     }
+    /// <summary>同じ型の表から読んだ行を、値に直さずに足す。</summary>
+    public TryAddResult TryAddStoredRow(StoredRow<TKey,KeyValuePair<TKey,TValue>> row){
+        if(this.Writable.Add(this.usage,row)){
+            return TryAddResult.Success;
+        }else{
+            return TryAddResult.KeyAlreadyExists;
+        }
+    }
     public void Add(TKey key,TValue value){
         if(!this.Writable.Add(this.usage,key,value)){
             throw new ArgumentException("An item with the same key has already been added.",nameof(key));
@@ -87,6 +95,21 @@ public class Dictionary<TKey,TValue,TLock>:global::System.Collections.Generic.ID
     public bool Contains(TKey key)=>this.Table.Contains(this.usage,key);
     public bool Contains(KeyValuePair<TKey,TValue> item)=>this.Table.TryGet(this.usage,item.Key,out var value)&&EqualityComparer<TValue>.Default.Equals(value,item.Value);
     public bool TryGetValue(TKey key,[MaybeNullWhen(false)]out TValue value)=>this.Table.TryGet(this.usage,key,out value);
+    /// <summary>書き出した形のキーで引く。キーを値に戻さない。</summary>
+    public bool ContainsKeyBytes(KeyBytes<TKey> key)=>this.Table.Contains(this.usage,key);
+    /// <summary>書き出した形のキーで引く。キーを値に戻さない。</summary>
+    public bool TryGetValueByKeyBytes(KeyBytes<TKey> key,[MaybeNullWhen(false)]out TValue value)=>this.Table.TryGet(this.usage,key,out value);
+    /// <summary><see cref="TryReadStoredRow(TKey,StoredRow{TKey,KeyValuePair{TKey,TValue}})"/> で使い回す入れ物を作る。</summary>
+    public static StoredRow<TKey,KeyValuePair<TKey,TValue>> CreateStoredRow()=>new StoredRow<TKey,TValue,KeyValuePair<TKey,TValue>,PairRow<TKey,TValue>>();
+    /// <summary>キーの行を、値に直さずに <paramref name="row"/> へ写す。なければ <paramref name="row"/> を空にして false。</summary>
+    public bool TryReadStoredRow(TKey key,StoredRow<TKey,KeyValuePair<TKey,TValue>> row)=>this.Table.TryRead(this.usage,key,row);
+    /// <summary>書き出した形のキーで引き、行を値に直さずに <paramref name="row"/> へ写す。</summary>
+    public bool TryReadStoredRowByKeyBytes(KeyBytes<TKey> key,StoredRow<TKey,KeyValuePair<TKey,TValue>> row)=>this.Table.TryRead(this.usage,key,row);
+    /// <summary>
+    /// 全部の行を、値に直さずに1件ずつ返す。写すだけ、渡すだけのときに使う。
+    /// 返すのはいつも同じ入れ物で、次へ進むと中身が入れ替わる。集めて残すことはできない。
+    /// </summary>
+    public IEnumerable<StoredRow<TKey,KeyValuePair<TKey,TValue>>> ReadStoredRows()=>new StoredRows<TKey,KeyValuePair<TKey,TValue>>(()=>this.Table.GetStoredEnumerator(this.usage));
     /// <summary>
     /// 複数のキーをまとめて引く。表の件数、キーの数、ファイルへ溢れた割合を見て、速い処理を選ぶ。どの処理でも結果は同じ。
     /// <paramref name="method"/> を渡すと、その処理に固定する。選んだ処理と統計は <see cref="LastLookup"/> で確かめられる。

@@ -324,21 +324,37 @@ internal sealed unsafe partial class RowTable<TKey,TRow,TItem,TStrategy,TLock>:I
     internal bool TryGet(Usage u,TKey key,[MaybeNullWhen(false)]out TRow row){
         ObjectDisposedException.ThrowIf(this.IsDisposed,this);
         var bytes=BytesOf(ref key);
-        var hash=HashOf(ref key,bytes);
+        row=default!;
+        var reader=new ValueReader(ref row);
+        if(this.TryRead(u,ref key,HashOf(ref key,bytes),bytes,ref reader)){
+            return true;
+        }else{
+            // 錠なしで読んだ途中の値が残っているかもしれない
+            row=default!;
+            return false;
+        }
+    }
+    internal bool Contains(Usage u,TKey key){
+        ObjectDisposedException.ThrowIf(this.IsDisposed,this);
+        var bytes=BytesOf(ref key);
+        var reader=default(NoReader);
+        return this.TryRead(u,ref key,HashOf(ref key,bytes),bytes,ref reader);
+    }
+    /// <summary>キーの行を探し、見つけた行を <paramref name="reader"/> に渡す。範囲の錠では、読み直すために何度か渡すことがある。</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]private bool TryRead<TReader>(Usage u,ref TKey key,ulong hash,scoped ReadOnlySpan<byte> bytes,ref TReader reader) where TReader:struct,IRowReader,allows ref struct{
         if(UsesRanges(u)){
-            return this.TryGetByRange(u,ref key,hash,bytes,true,out row);
+            return this.TryReadByRange(u,ref key,hash,bytes,ref reader);
         }else{
         }
         var p=this.partitions[hash&(PartitionCount-1)];
         if(this.Find(u,p,hash,ref key,bytes,out var slot,out var address,out var at)){
-            row=Read(at);
+            reader.Read(at);
             if(p.Blocks[(int)(address>>16)].Memory==null){
                 this.MoveOrRemember(u,p,slot,hash,address,at);
             }else{
             }
             return true;
         }else{
-            row=default;
             return false;
         }
     }
@@ -364,33 +380,17 @@ internal sealed unsafe partial class RowTable<TKey,TRow,TItem,TStrategy,TLock>:I
             return Capacity(row)-KeyLength(row)-RestLength(row);
         }
     }
-    internal bool Contains(Usage u,TKey key){
-        ObjectDisposedException.ThrowIf(this.IsDisposed,this);
-        var bytes=BytesOf(ref key);
-        var hash=HashOf(ref key,bytes);
-        if(UsesRanges(u)){
-            return this.TryGetByRange(u,ref key,hash,bytes,false,out _);
-        }else{
-        }
-        var p=this.partitions[hash&(PartitionCount-1)];
-        if(this.Find(u,p,hash,ref key,bytes,out var slot,out var address,out var at)){
-            if(p.Blocks[(int)(address>>16)].Memory==null){
-                this.MoveOrRemember(u,p,slot,hash,address,at);
-            }else{
-            }
-            return true;
-        }else{
-            return false;
-        }
-    }
     // ---- 書く ----
     /// <summary>キーがなければ足す。あれば何も変えずに false。</summary>
     internal bool Add(Usage u,TKey key,TRow row){
         ObjectDisposedException.ThrowIf(this.IsDisposed,this);
         var bytes=BytesOf(ref key);
-        var hash=HashOf(ref key,bytes);
+        return this.Add<NewRow>(u,ref key,HashOf(ref key,bytes),bytes,ref row,default);
+    }
+    /// <param name="rest">書き出した形の行を足すときの、キーのほかの部分。</param>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]private bool Add<TSource>(Usage u,ref TKey key,ulong hash,scoped ReadOnlySpan<byte> bytes,ref TRow row,scoped ReadOnlySpan<byte> rest) where TSource:struct,IRowSource{
         if(UsesRanges(u)){
-            return this.ChangeByRange(u,Change.Add,ref key,hash,bytes,ref row,null,false,out _);
+            return this.ChangeByRange<TSource>(u,Change.Add,ref key,hash,bytes,ref row,rest,null,false,out _);
         }else{
         }
         var p=this.partitions[hash&(PartitionCount-1)];
@@ -398,7 +398,7 @@ internal sealed unsafe partial class RowTable<TKey,TRow,TItem,TStrategy,TLock>:I
         if(this.Find(u,p,hash,ref key,bytes,out var slot,out _,out _)){
             return false;
         }else{
-            this.Insert(p,slot,hash,ref key,bytes,ref row);
+            this.Insert<TSource>(p,slot,hash,ref key,bytes,ref row,rest);
             return true;
         }
     }
@@ -408,13 +408,13 @@ internal sealed unsafe partial class RowTable<TKey,TRow,TItem,TStrategy,TLock>:I
         var bytes=BytesOf(ref key);
         var hash=HashOf(ref key,bytes);
         if(UsesRanges(u)){
-            return this.ChangeByRange(u,Change.Put,ref key,hash,bytes,ref row,null,false,out _);
+            return this.ChangeByRange<NewRow>(u,Change.Put,ref key,hash,bytes,ref row,default,null,false,out _);
         }else{
         }
         var p=this.partitions[hash&(PartitionCount-1)];
         this.EnsureSlot(u,p);
         if(!this.Find(u,p,hash,ref key,bytes,out var slot,out var address,out var at)){
-            this.Insert(p,slot,hash,ref key,bytes,ref row);
+            this.Insert<NewRow>(p,slot,hash,ref key,bytes,ref row,default);
             return true;
         }else{
         }
@@ -444,13 +444,13 @@ internal sealed unsafe partial class RowTable<TKey,TRow,TItem,TStrategy,TLock>:I
         }
     }
     /// <returns>空いているメモリがなければ false。範囲の錠のときだけ起きる。</returns>
-    private bool Insert(Partition p,int slot,ulong hash,ref TKey key,scoped ReadOnlySpan<byte> bytes,ref TRow row){
+    private bool Insert<TSource>(Partition p,int slot,ulong hash,ref TKey key,scoped ReadOnlySpan<byte> bytes,ref TRow row,scoped ReadOnlySpan<byte> rest) where TSource:struct,IRowSource{
         long address;
         if(TStrategy.Size!=0){
             address=this.AppendFixed(p,ref key,ref row);
         }else{
-            var rest=TStrategy.EncodeRow(bytes,ref row);
-            address=this.AppendBytes(p,bytes,rest,rest.Length);
+            var encoded=TSource.Encode(bytes,ref row,rest);
+            address=this.AppendBytes(p,bytes,encoded,encoded.Length);
         }
         if(TLock.Ranges!=0&&address==0){
             return false;
@@ -543,7 +543,7 @@ internal sealed unsafe partial class RowTable<TKey,TRow,TItem,TStrategy,TLock>:I
         var bytes=BytesOf(ref key);
         var hash=HashOf(ref key,bytes);
         if(UsesRanges(u)){
-            return this.ChangeByRange(u,Change.Remove,ref key,hash,bytes,ref row,null,read,out row);
+            return this.ChangeByRange<NewRow>(u,Change.Remove,ref key,hash,bytes,ref row,default,null,read,out row);
         }else{
         }
         var p=this.partitions[hash&(PartitionCount-1)];

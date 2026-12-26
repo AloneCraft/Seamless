@@ -22,6 +22,8 @@ internal interface IRowStrategy<TKey,TRow,TItem>{
     static abstract void Write(ref byte to,ref TKey key,ref TRow row);
     static abstract TRow Read(ref byte row);
     static abstract TItem ReadItem(ref byte row);
+    /// <summary>固定長の行のキー。</summary>
+    static abstract TKey ReadKey(ref byte row);
     static abstract ReadOnlySpan<byte> EncodeKey(ref TKey key);
     static abstract ReadOnlySpan<byte> EncodeRow(scoped ReadOnlySpan<byte> key,ref TRow row);
     static abstract TRow Decode(ReadOnlySpan<byte> key,ReadOnlySpan<byte> rest);
@@ -46,6 +48,7 @@ internal readonly struct WholeKeyRow<T>:IRowStrategy<T,T,T>{
     [MethodImpl(MethodImplOptions.AggressiveInlining)]public static void Write(ref byte to,ref T key,ref T row)=>Unsafe.WriteUnaligned(ref to,key);
     [MethodImpl(MethodImplOptions.AggressiveInlining)]public static T Read(ref byte row)=>Unsafe.ReadUnaligned<T>(ref row);
     [MethodImpl(MethodImplOptions.AggressiveInlining)]public static T ReadItem(ref byte row)=>Unsafe.ReadUnaligned<T>(ref row);
+    public static T ReadKey(ref byte row)=>Unsafe.ReadUnaligned<T>(ref row);
     public static ReadOnlySpan<byte> EncodeKey(ref T key)=>Auto<T>.Serialize(ref key);
     public static ReadOnlySpan<byte> EncodeRow(scoped ReadOnlySpan<byte> key,ref T row)=>default;
     public static T Decode(ReadOnlySpan<byte> key,ReadOnlySpan<byte> rest)=>Auto<T>.Deserialize(key);
@@ -78,6 +81,7 @@ internal readonly struct RecordRow<TKey,TRecord>:IRowStrategy<TKey,TRecord,TReco
     [MethodImpl(MethodImplOptions.AggressiveInlining)]public static void Write(ref byte to,ref TKey key,ref TRecord row)=>Unsafe.WriteUnaligned(ref to,row);
     [MethodImpl(MethodImplOptions.AggressiveInlining)]public static TRecord Read(ref byte row)=>Unsafe.ReadUnaligned<TRecord>(ref row);
     [MethodImpl(MethodImplOptions.AggressiveInlining)]public static TRecord ReadItem(ref byte row)=>Unsafe.ReadUnaligned<TRecord>(ref row);
+    public static TKey ReadKey(ref byte row)=>Unsafe.ReadUnaligned<TRecord>(ref row).Key;
     public static ReadOnlySpan<byte> EncodeKey(ref TKey key)=>Auto<TKey>.Serialize(ref key);
     public static ReadOnlySpan<byte> EncodeRow(scoped ReadOnlySpan<byte> key,ref TRecord row){
         if(Layout is null){
@@ -122,6 +126,7 @@ internal readonly struct PairRow<TKey,TValue>:IRowStrategy<TKey,TValue,KeyValueP
     }
     [MethodImpl(MethodImplOptions.AggressiveInlining)]public static TValue Read(ref byte row)=>Unsafe.ReadUnaligned<TValue>(ref Unsafe.Add(ref row,Unsafe.SizeOf<TKey>()));
     [MethodImpl(MethodImplOptions.AggressiveInlining)]public static KeyValuePair<TKey,TValue> ReadItem(ref byte row)=>new(Unsafe.ReadUnaligned<TKey>(ref row),Read(ref row));
+    public static TKey ReadKey(ref byte row)=>Unsafe.ReadUnaligned<TKey>(ref row);
     public static ReadOnlySpan<byte> EncodeKey(ref TKey key)=>Auto<TKey>.Serialize(ref key);
     public static ReadOnlySpan<byte> EncodeRow(scoped ReadOnlySpan<byte> key,ref TValue row){
         if(Layout is null||!RuntimeHelpers.IsReferenceOrContainsReferences<TValue>()){

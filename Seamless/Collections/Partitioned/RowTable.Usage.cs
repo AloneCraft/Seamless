@@ -239,7 +239,7 @@ internal sealed unsafe partial class RowTable<TKey,TRow,TItem,TStrategy,TLock>{
         try{
             if(TLock.IsShared){
                 foreach(var cursor in u.Cursors){
-                    this.CloseSnapshot(cursor,((CopyCursor)cursor).Usage);
+                    this.CloseSnapshot(cursor,cursor.CopyUsage);
                 }
                 u.Cursors.Clear();
                 if(u.Rows.Count!=0){
