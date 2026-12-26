@@ -1,7 +1,10 @@
 using System.Diagnostics;
+using System.Numerics;
+using System.Runtime.InteropServices;
 using Seamless.Execution;
 using static Seamless.Linq.ScopedQueryExtensions;
 // 上限のあるクエリの結合・グループ化・重複を除く処理を測る。メモリに収まる場合と、一時ファイルへ溢れる場合を比べる。
+// 「見込み」の行は、製品にまだない専用の形を、この実験の中だけで簡単に作ったもの。メモリの上限は数えていない。
 // 引数: 行の形(text|number) 件数 メモリの上限(MB) 回数
 if(args.Length!=4){
     Console.WriteLine("usage: QueryLookups text|number rows megabytes repeats");
@@ -84,6 +87,73 @@ void Run<TKey,TValue>(Func<int,TKey> keyOf,Func<int,TValue> valueOf) where TKey:
                 sum=unchecked(sum*31+i);
             }
             return sum;
+        }),
+        ("先頭100件だけの並べ替え：今の形",scope=>{
+            var sum=0L;
+            foreach(var i in scope.Query(inner).OrderBy(i=>keys[i]).Take(100)){
+                sum=unchecked(sum*31+i);
+            }
+            return sum;
+        }),
+        ("先頭100件だけの並べ替え：見込み、100件だけ持つ",_=>{
+            // 先頭がいちばん大きい。キーが同じなら、後から来た行を大きいとみなす
+            var comparer=Comparer<TKey>.Default;
+            var top=new PriorityQueue<int,(TKey Key,int Position)>(100,Comparer<(TKey Key,int Position)>.Create((x,y)=>{
+                var result=comparer.Compare(y.Key,x.Key);
+                if(result!=0){
+                    return result;
+                }else{
+                    return y.Position.CompareTo(x.Position);
+                }
+            }));
+            for(var at=0;at<inner.Length;at++){
+                var priority=(keys[inner[at]],at);
+                if(top.Count<100){
+                    top.Enqueue(inner[at],priority);
+                }else{
+                    top.EnqueueDequeue(inner[at],priority);
+                }
+            }
+            var first=new int[top.Count];
+            for(var i=first.Length-1;i>=0;i--){
+                first[i]=top.Dequeue();
+            }
+            var sum=0L;
+            foreach(var i in first){
+                sum=unchecked(sum*31+i);
+            }
+            return sum;
+        }),
+        ("1つのキーに20行の件数だけ：見込み、行を持たない",_=>{
+            var counts=new Dictionary<TKey,int>();
+            foreach(var key in few){
+                CollectionsMarshal.GetValueRefOrAddDefault(counts,key,out var _)++;
+            }
+            var sum=0L;
+            foreach(var row in counts){
+                sum=sum*31+row.Value;
+            }
+            return sum;
+        }),
+        ("結合：見込み、相手のいないキーを先に外す",scope=>{
+            // 1つのキーに2ビット。1行に16ビットを使う
+            var bits=new ulong[(int)BitOperations.RoundUpToPowerOf2((uint)rows)/4];
+            foreach(var i in inner){
+                var (word,mask)=Place(keys[i]);
+                bits[word]|=mask;
+            }
+            var sum=0L;
+            foreach(var row in scope.Query(outer).Where(i=>{
+                var (word,mask)=Place(keys[i]);
+                return (bits[word]&mask)==mask;
+            }).Join(inner,i=>keys[i],i=>keys[i],(left,right)=>(left,values[right]))){
+                sum+=row.left;
+            }
+            return sum;
+            (int Word,ulong Mask) Place(TKey key){
+                var hash=unchecked((ulong)EqualityComparer<TKey>.Default.GetHashCode(key)*0x9E3779B97F4A7C15UL);
+                return ((int)(hash>>32)&bits.Length-1,1UL<<(int)(hash&63)|1UL<<(int)(hash>>6&63));
+            }
         }),
     ];
     var times=new List<double>[all.Length];

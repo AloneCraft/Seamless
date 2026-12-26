@@ -60,7 +60,7 @@ public sealed partial class VersionedTableTests{
         private readonly global::Seamless.Linq.PartitionedLookupBuilder<int,int> lookup=lookup;
         private int next;
         public static bool Invoke(ref PrivateLookupProducer self,(int Id,long Balance) row){
-            for(var index=0;index<16;index++){self.lookup.Add(self.next++,checked((int)row.Balance));}
+            for(var index=0;index<64;index++){self.lookup.Add(self.next++,checked((int)row.Balance));}
             return true;
         }
     }
@@ -82,7 +82,7 @@ public sealed partial class VersionedTableTests{
         }
         public bool Equals(int x,int y)=>x==y;
         public int GetHashCode(int key){
-            if(Environment.CurrentManagedThreadId!=Volatile.Read(ref this.ProducerThread)&&key>=384){
+            if(Environment.CurrentManagedThreadId!=Volatile.Read(ref this.ProducerThread)&&key>=3072){
                 var worker=(int)((uint)key%(uint)this.Workers);
                 if(Interlocked.CompareExchange(ref this.entered[worker],1,0)==0){
                     if(Interlocked.Increment(ref this.arrivals)==this.Workers){this.Ready.Set();}
