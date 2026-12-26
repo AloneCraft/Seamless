@@ -1,0 +1,103 @@
+using System;
+using System.Collections;
+using System.Collections.Generic;
+using System.Diagnostics.CodeAnalysis;
+namespace Seamless.Collections.Partitioned;
+/// <summary><see cref="Dictionary{TKey,TValue}.TryAdd"/> の結果。メモリやファイルの上限に達したときは例外になる。</summary>
+public enum TryAddResult{
+    Success,
+    KeyAlreadyExists,
+}
+/// <summary>
+/// キーと値の辞書。キーが等しいかどうかは、書き出したバイトの列が同じかどうかで決める。
+/// 列挙は始めた時点の内容を返し、列挙の途中で辞書を変えてもよい。同時に使えるのは1スレッドだけ。
+/// </summary>
+public sealed class Dictionary<TKey,TValue>:global::System.Collections.Generic.IDictionary<TKey,TValue>,IReadOnlyDictionary<TKey,TValue>,IDisposable{
+    private readonly RowTable<TKey,TValue,KeyValuePair<TKey,TValue>,PairRow<TKey,TValue>> table;
+    internal Dictionary(RowTable<TKey,TValue,KeyValuePair<TKey,TValue>,PairRow<TKey,TValue>> table){
+        table.Acquire();
+        this.table=table;
+    }
+    private RowTable<TKey,TValue,KeyValuePair<TKey,TValue>,PairRow<TKey,TValue>> Table{
+        get{
+            ObjectDisposedException.ThrowIf(this.IsDisposed,this);
+            return this.table;
+        }
+    }
+    public bool IsDisposed{get;private set;}
+    public bool IsReadOnly=>false;
+    public int Count=>checked((int)this.Table.Count);
+    public long EntryCount=>this.Table.Count;
+    public long GetLongCount()=>this.Table.Count;
+    public TValue this[TKey key]{
+        get{
+            if(this.Table.TryGet(key,out var value)){
+                return value;
+            }else{
+                throw new KeyNotFoundException();
+            }
+        }
+        set=>this.Table.Put(key,value);
+    }
+    public ICollection<TKey> Keys=>new View<TKey>(this,static pair=>pair.Key);
+    public ICollection<TValue> Values=>new View<TValue>(this,static pair=>pair.Value);
+    IEnumerable<TKey> IReadOnlyDictionary<TKey,TValue>.Keys=>this.Keys;
+    IEnumerable<TValue> IReadOnlyDictionary<TKey,TValue>.Values=>this.Values;
+    public TryAddResult TryAdd(TKey key,TValue value){
+        if(this.Table.Add(key,value)){
+            return TryAddResult.Success;
+        }else{
+            return TryAddResult.KeyAlreadyExists;
+        }
+    }
+    public void Add(TKey key,TValue value){
+        if(!this.Table.Add(key,value)){
+            throw new ArgumentException("An item with the same key has already been added.",nameof(key));
+        }else{
+        }
+    }
+    public void Add(KeyValuePair<TKey,TValue> item)=>this.Add(item.Key,item.Value);
+    public bool ContainsKey(TKey key)=>this.Table.Contains(key);
+    public bool Contains(TKey key)=>this.Table.Contains(key);
+    public bool Contains(KeyValuePair<TKey,TValue> item)=>this.Table.TryGet(item.Key,out var value)&&EqualityComparer<TValue>.Default.Equals(value,item.Value);
+    public bool TryGetValue(TKey key,[MaybeNullWhen(false)]out TValue value)=>this.Table.TryGet(key,out value);
+    public bool Remove(TKey key)=>this.Table.Remove(key);
+    public bool Remove(TKey key,[MaybeNullWhen(false)]out TValue value)=>this.Table.Remove(key,out value);
+    public bool Remove(KeyValuePair<TKey,TValue> item)=>this.Contains(item)&&this.Table.Remove(item.Key);
+    public void Clear()=>this.Table.Clear();
+    public void CopyTo(KeyValuePair<TKey,TValue>[] array,int arrayIndex)=>CopyHelper.Copy(this,this.GetLongCount(),array,arrayIndex);
+    public IEnumerator<KeyValuePair<TKey,TValue>> GetEnumerator()=>this.Table.GetEnumerator();
+    IEnumerator IEnumerable.GetEnumerator()=>this.GetEnumerator();
+    public void Dispose(){
+        if(this.IsDisposed){
+            return;
+        }else{
+            this.IsDisposed=true;
+            this.table.Release();
+        }
+    }
+    /// <summary>キーだけ、または値だけの読み取り専用の眺め。</summary>
+    private sealed class View<T>(Dictionary<TKey,TValue> dictionary,Func<KeyValuePair<TKey,TValue>,T> select):ICollection<T>{
+        public int Count=>dictionary.Count;
+        public bool IsReadOnly=>true;
+        public void Add(T item)=>throw new NotSupportedException();
+        public void Clear()=>throw new NotSupportedException();
+        public bool Remove(T item)=>throw new NotSupportedException();
+        public bool Contains(T item){
+            foreach(var each in this){
+                if(EqualityComparer<T>.Default.Equals(each,item)){
+                    return true;
+                }else{
+                }
+            }
+            return false;
+        }
+        public void CopyTo(T[] array,int arrayIndex)=>CopyHelper.Copy(this,dictionary.GetLongCount(),array,arrayIndex);
+        public IEnumerator<T> GetEnumerator(){
+            foreach(var pair in dictionary){
+                yield return select(pair);
+            }
+        }
+        IEnumerator IEnumerable.GetEnumerator()=>this.GetEnumerator();
+    }
+}

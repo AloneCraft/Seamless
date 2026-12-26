@@ -1,0 +1,778 @@
+using System;
+using System.Collections.Generic;
+using System.Diagnostics.CodeAnalysis;
+using System.IO;
+using System.Numerics;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
+using Seamless.Execution;
+namespace Seamless.Collections.Partitioned;
+/// <summary>
+/// キーで探す行の置き場。<see cref="HashSet{T}"/>・<see cref="Set{TKey,TRecord}"/>・<see cref="Dictionary{TKey,TValue}"/> の本体で、違いは <typeparamref name="TStrategy"/> だけ。
+/// 同時に使えるのは1スレッドだけ。
+/// </summary>
+/// <remarks>
+/// 索引は [キーを混ぜた数の上16ビット][行の場所48ビット] の8バイトの枠を続けて並べる。行の場所は [塊の番号][塊の中の位置÷8] で、塊がファイルへ移っても変わらない。
+/// 行は塊の後ろへ足す。固定長の行には見出しがない。可変長の行の見出しは [器の大きさ][キーの長さ][残りの長さ] の12バイト。
+/// メモリにある行はその場で上書きする。開いている列挙がこれから読む行だけ、変える前の行を丸ごと別に残す。残すのは、列挙1つにつき1行1回まで。
+/// 残した行はファイルへ移せない。長い列挙の途中で多くの行を変えて上限に達したら、変える側が例外になる。
+/// メモリの上限に達したら、最近使っていない塊をファイルへ書いて手放す。ファイルの行は書き換えず、更新したり読んだりしたら、行をメモリへ置き直す。
+/// </remarks>
+internal sealed unsafe partial class RowTable<TKey,TRow,TItem,TStrategy>:IStoreComponent where TStrategy:struct,IRowStrategy<TKey,TRow,TItem>{
+    private const int PartitionCount=64;
+    private const int BlockBytes=1<<16;
+    private const int FirstBlockBytes=1<<10;
+    private const int FirstIndexSlots=16;
+    private const int Header=12;
+    private const int ReadBytes=1<<12;
+    /// <summary>詰め直しが使うために、ふだんの確保では残しておくメモリ。</summary>
+    private const long SpareBytes=3*BlockBytes;
+    private const ulong AddressMask=(1UL<<48)-1;
+    /// <summary>消した枠。塊の番号は1から始まるので、行の場所とは重ならない。</summary>
+    private const ulong Removed=1;
+    private struct Block{
+        /// <summary>メモリにある間の中身。ファイルへ移したら null。</summary>
+        public byte* Memory;
+        /// <summary>不要になった行の印。行の先頭の8バイト単位の位置に1ビット。</summary>
+        public ulong* Dead;
+        public int Size;
+        public int Used;
+        public int DeadBytes;
+        /// <summary>ファイルの中の位置。書いていなければ -1。</summary>
+        public long File;
+        /// <summary>塊を作ったときの版。使っていない番号は最大値。</summary>
+        public long Born;
+        public bool Hot;
+        public bool Pinned;
+    }
+    private sealed class Partition(int number){
+        public readonly int Number=number;
+        public ulong* Index;
+        public int Mask;
+        public int UsedSlots;
+        public Block[] Blocks=new Block[4];
+        public int Top=1;
+        public int Current;
+        public long LiveBytes;
+        public long DeadBytes;
+        public readonly Stack<int> FreeNumbers=new();
+        public System.Collections.Generic.Dictionary<long,Old>? Olds;
+    }
+    /// <summary>変える前の行。Bytes が null のものは、行が元の場所にそのまま残り、索引からだけ外れたことを表す。</summary>
+    private sealed class Old(long until,byte[]? bytes,int size,Old? older){
+        public readonly long Until=until;
+        public readonly byte[]? Bytes=bytes;
+        public readonly int Size=size;
+        public Old? Older=older;
+        /// <summary>予算から引いた量。</summary>
+        public long Charged;
+    }
+    private readonly global::Seamless.Execution.Store? owner;
+    private readonly ResourceBudget budget;
+    private readonly ResourceReservation memory;
+    private readonly SpillFile? spill;
+    private Partition[] partitions;
+    /// <summary>全件を消した後も、開いている列挙が読む区画。</summary>
+    private readonly List<Partition[]> cleared=[];
+    /// <summary>開いている列挙。開いた順に並ぶ。</summary>
+    private readonly List<Cursor> cursors=[];
+    /// <summary>版の番号。読み取りを開くたびに1つ増える。</summary>
+    private long version;
+    private long count;
+    private int evictPartition;
+    private int evictBlock;
+    private byte* loaded;
+    private int loadedCapacity;
+    private Partition? loadedPartition;
+    private long loadedAddress;
+    private byte* work;
+    private int workCapacity;
+    private bool inUse;
+    internal bool IsDisposed{get;private set;}
+    public string Name{get;}
+    internal RowTable(string name,ResourceBudget budget,string? spillDirectory,global::Seamless.Execution.Store? owner,long expectedCount){
+        ArgumentOutOfRangeException.ThrowIfNegative(expectedCount);
+        this.Name=name;
+        this.budget=budget;
+        this.owner=owner;
+        this.memory=budget.ReserveMemory(0);
+        try{
+            if(spillDirectory is not null){
+                this.spill=new(spillDirectory,budget.ReserveTemporaryStorage(0));
+            }else{
+            }
+            this.partitions=NewPartitions();
+            var slots=(int)BitOperations.RoundUpToPowerOf2((ulong)Math.Min(expectedCount/PartitionCount*3/2,1L<<29));
+            if(slots>FirstIndexSlots){
+                foreach(var p in this.partitions){
+                    this.NewIndex(p,slots);
+                }
+            }else{
+            }
+        }catch{
+            this.Dispose();
+            throw;
+        }
+    }
+    private static Partition[] NewPartitions(){
+        var partitions=new Partition[PartitionCount];
+        for(var i=0;i<partitions.Length;i++){
+            partitions[i]=new(i);
+        }
+        return partitions;
+    }
+    /// <summary>使う側のオブジェクトを1つだけにする。</summary>
+    internal void Acquire(){
+        ObjectDisposedException.ThrowIf(this.IsDisposed,this);
+        if(this.inUse){
+            throw new InvalidOperationException("The store already has an open collection. Dispose it before creating another.");
+        }else{
+            this.inUse=true;
+        }
+    }
+    internal void Release()=>this.inUse=false;
+    internal long Count=>this.count;
+    // ---- キー ----
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]private static ulong HashOf(ref TKey key,scoped ReadOnlySpan<byte> bytes){
+        if(TStrategy.Size!=0){
+            return RowBytes.Hash(ref Unsafe.As<TKey,byte>(ref key),Unsafe.SizeOf<TKey>());
+        }else{
+            return RowBytes.Hash(bytes);
+        }
+    }
+    /// <summary>キーを比べられる形にする。可変長の行では、書き出したバイトの列を返す。</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]private static ReadOnlySpan<byte> BytesOf(ref TKey key){
+        Padding<TKey>.Clear(ref key);
+        if(TStrategy.Size!=0){
+            return default;
+        }else{
+            return TStrategy.EncodeKey(ref key);
+        }
+    }
+    private static ulong HashOf(byte* row){
+        if(TStrategy.Size!=0){
+            return TStrategy.Hash(ref *row);
+        }else{
+            return RowBytes.Hash(new ReadOnlySpan<byte>(row+Header,KeyLength(row)));
+        }
+    }
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]private static int Round(int size)=>(size+7)&~7;
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]private static ref int Capacity(byte* row)=>ref *(int*)row;
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]private static ref int KeyLength(byte* row)=>ref *(int*)(row+4);
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]private static ref int RestLength(byte* row)=>ref *(int*)(row+8);
+    /// <summary>行が塊の中で占める大きさ。固定長の型では定数。</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]private static int SizeOf(byte* row){
+        if(TStrategy.Size!=0){
+            return Round(TStrategy.Size);
+        }else{
+            return Header+Capacity(row);
+        }
+    }
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]private static TRow Read(byte* row){
+        if(TStrategy.Size!=0){
+            return TStrategy.Read(ref *row);
+        }else{
+            var key=KeyLength(row);
+            return TStrategy.Decode(new(row+Header,key),new(row+Header+key,RestLength(row)));
+        }
+    }
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]private static TItem ReadItem(byte* row){
+        if(TStrategy.Size!=0){
+            return TStrategy.ReadItem(ref *row);
+        }else{
+            var key=KeyLength(row);
+            return TStrategy.DecodeItem(new(row+Header,key),new(row+Header+key,RestLength(row)));
+        }
+    }
+    // ---- 探す ----
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]private byte* Locate(Partition p,long address){
+        ref var block=ref p.Blocks[(int)(address>>16)];
+        if(block.Memory!=null){
+            if(!block.Hot){
+                block.Hot=true;
+            }else{
+            }
+            return block.Memory+(address&0xFFFF)*8;
+        }else{
+            return this.Load(p,address,ref block);
+        }
+    }
+    /// <summary>ファイルにある1行を読む。直前に読んだ行は読み直さない。</summary>
+    [MethodImpl(MethodImplOptions.NoInlining)]private byte* Load(Partition p,long address,ref Block block){
+        if(this.loadedPartition==p&&this.loadedAddress==address){
+            return this.loaded;
+        }else{
+        }
+        var offset=(int)(address&0xFFFF)*8;
+        this.loadedPartition=null;
+        if(TStrategy.Size!=0){
+            this.EnsureLoaded(Round(TStrategy.Size));
+            this.spill!.Read(this.loaded,Round(TStrategy.Size),block.File+offset);
+        }else{
+            var first=Math.Min(ReadBytes,block.Used-offset);
+            this.EnsureLoaded(first);
+            this.spill!.Read(this.loaded,first,block.File+offset);
+            var length=Header+KeyLength(this.loaded)+RestLength(this.loaded);
+            if(length>first){
+                this.EnsureLoaded(length);
+                this.spill.Read(this.loaded,length,block.File+offset);
+            }else{
+            }
+        }
+        this.loadedPartition=p;
+        this.loadedAddress=address;
+        return this.loaded;
+    }
+    private void EnsureLoaded(int size)=>this.Grow(ref this.loaded,ref this.loadedCapacity,size);
+    private void Grow(ref byte* buffer,ref int capacity,int size){
+        if(size>capacity){
+            this.MakeRoom(size,0);
+            this.memory.Resize(this.memory.Bytes+size-capacity);
+            NativeMemory.AlignedFree(buffer);
+            buffer=null;
+            capacity=0;
+            buffer=(byte*)NativeMemory.AlignedAlloc((nuint)size,64);
+            capacity=size;
+        }else{
+        }
+    }
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]private static bool Matches(byte* row,ref TKey key,scoped ReadOnlySpan<byte> bytes){
+        if(TStrategy.Size!=0){
+            return TStrategy.Matches(ref *row,ref key);
+        }else{
+            return KeyLength(row)==bytes.Length&&new ReadOnlySpan<byte>(row+Header,bytes.Length).SequenceEqual(bytes);
+        }
+    }
+    /// <summary>キーの行を探す。見つからなければ、足すときに使う枠を返す。</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]private bool Find(Partition p,ulong hash,ref TKey key,scoped ReadOnlySpan<byte> bytes,out int slot,out long address,out byte* row){
+        slot=-1;
+        address=0;
+        row=null;
+        if(p.Index==null){
+            return false;
+        }else{
+        }
+        var tag=hash&~AddressMask;
+        var i=(int)(hash>>6)&p.Mask;
+        while(true){
+            var entry=p.Index[i];
+            if(entry==0){
+                if(slot<0){
+                    slot=i;
+                }else{
+                }
+                return false;
+            }else if(entry==Removed){
+                if(slot<0){
+                    slot=i;
+                }else{
+                }
+            }else if((entry&~AddressMask)==tag){
+                address=(long)(entry&AddressMask);
+                row=this.Locate(p,address);
+                if(Matches(row,ref key,bytes)){
+                    slot=i;
+                    return true;
+                }else{
+                }
+            }else{
+            }
+            i=(i+1)&p.Mask;
+        }
+    }
+    internal bool TryGet(TKey key,[MaybeNullWhen(false)]out TRow row){
+        ObjectDisposedException.ThrowIf(this.IsDisposed,this);
+        var bytes=BytesOf(ref key);
+        var hash=HashOf(ref key,bytes);
+        var p=this.partitions[hash&(PartitionCount-1)];
+        if(this.Find(p,hash,ref key,bytes,out var slot,out var address,out var at)){
+            row=Read(at);
+            if(p.Blocks[(int)(address>>16)].Memory==null){
+                this.Promote(p,slot,hash,address,at);
+            }else{
+            }
+            return true;
+        }else{
+            row=default;
+            return false;
+        }
+    }
+    /// <summary>
+    /// ファイルから読んだ行をメモリへ写し、次からはメモリで読めるようにする。ファイルの行は不要になる。
+    /// 列挙が開いている間は、不要になった行を覚えておく分だけメモリが要るので、写さない。
+    /// </summary>
+    [MethodImpl(MethodImplOptions.NoInlining)]private void Promote(Partition p,int slot,ulong hash,long address,byte* row){
+        var size=SizeOf(row);
+        if(size>BlockBytes||this.cursors.Count!=0||!this.TryMakeRoom(BlockCost(BlockBytes)+SpareBytes)){
+            return;
+        }else{
+        }
+        var to=this.Append(p,size,SpareBytes,out var copied);
+        Unsafe.CopyBlockUnaligned(to,row,(uint)(size-Unused(row)));
+        this.Replace(p,slot,hash,address,copied);
+    }
+    /// <summary>器のうち、使っていない後ろの長さ。</summary>
+    private static int Unused(byte* row){
+        if(TStrategy.Size!=0){
+            return 0;
+        }else{
+            return Capacity(row)-KeyLength(row)-RestLength(row);
+        }
+    }
+    internal bool Contains(TKey key){
+        ObjectDisposedException.ThrowIf(this.IsDisposed,this);
+        var bytes=BytesOf(ref key);
+        var hash=HashOf(ref key,bytes);
+        return this.Find(this.partitions[hash&(PartitionCount-1)],hash,ref key,bytes,out _,out _,out _);
+    }
+    // ---- 書く ----
+    /// <summary>キーがなければ足す。あれば何も変えずに false。</summary>
+    internal bool Add(TKey key,TRow row){
+        ObjectDisposedException.ThrowIf(this.IsDisposed,this);
+        var bytes=BytesOf(ref key);
+        var hash=HashOf(ref key,bytes);
+        var p=this.partitions[hash&(PartitionCount-1)];
+        this.EnsureSlot(p);
+        if(this.Find(p,hash,ref key,bytes,out var slot,out _,out _)){
+            return false;
+        }else{
+            this.Insert(p,slot,hash,ref key,bytes,ref row);
+            return true;
+        }
+    }
+    /// <summary>キーの行を書く。新しく足したら true、書き換えたら false。</summary>
+    internal bool Put(TKey key,TRow row){
+        ObjectDisposedException.ThrowIf(this.IsDisposed,this);
+        var bytes=BytesOf(ref key);
+        var hash=HashOf(ref key,bytes);
+        var p=this.partitions[hash&(PartitionCount-1)];
+        this.EnsureSlot(p);
+        if(!this.Find(p,hash,ref key,bytes,out var slot,out var address,out var at)){
+            this.Insert(p,slot,hash,ref key,bytes,ref row);
+            return true;
+        }else{
+        }
+        if(TStrategy.Size!=0){
+            if(this.CanOverwrite(p,address,ref at)){
+                TStrategy.Write(ref *at,ref key,ref row);
+            }else{
+                this.Replace(p,slot,hash,address,this.AppendFixed(p,ref key,ref row));
+            }
+        }else{
+            var rest=TStrategy.EncodeRow(bytes,ref row);
+            if(rest.Length<=Capacity(at)-bytes.Length&&this.CanOverwrite(p,address,ref at)){
+                RestLength(at)=rest.Length;
+                rest.CopyTo(new Span<byte>(at+Header+bytes.Length,rest.Length));
+            }else{
+                // 器に入らない。伸び続けても毎回は移さないように、残りの部分に1.25倍の余裕を持たせる
+                this.Replace(p,slot,hash,address,this.AppendBytes(p,bytes,rest,checked(rest.Length+rest.Length/4)));
+            }
+        }
+        return false;
+    }
+    private void Insert(Partition p,int slot,ulong hash,ref TKey key,scoped ReadOnlySpan<byte> bytes,ref TRow row){
+        long address;
+        if(TStrategy.Size!=0){
+            address=this.AppendFixed(p,ref key,ref row);
+        }else{
+            var rest=TStrategy.EncodeRow(bytes,ref row);
+            address=this.AppendBytes(p,bytes,rest,rest.Length);
+        }
+        if(p.Index[slot]==0){
+            p.UsedSlots++;
+        }else{
+        }
+        p.Index[slot]=hash&~AddressMask|(ulong)address;
+        this.count++;
+    }
+    /// <summary>その場で上書きしてよいか。ファイルにある行は書き換えない。読み取りが開いていれば、先に前の行を残す。</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]private bool CanOverwrite(Partition p,long address,ref byte* row){
+        if(this.cursors.Count!=0){
+            return this.KeepOld(p,address,ref row);
+        }else{
+            return p.Blocks[(int)(address>>16)].Memory!=null;
+        }
+    }
+    [MethodImpl(MethodImplOptions.NoInlining)]private bool KeepOld(Partition p,long address,ref byte* row){
+        ref var block=ref p.Blocks[(int)(address>>16)];
+        if(block.Memory==null){
+            return false;
+        }else{
+        }
+        var olds=p.Olds??=[];
+        olds.TryGetValue(address,out var newest);
+        // 残した後に新しい読み取りが開いていない行と、これから読まれない行は、残さなくてよい
+        if(newest is not null&&newest.Until==this.version||!this.WillBeRead(p,address)){
+            return true;
+        }else{
+        }
+        var size=SizeOf(row);
+        var bytes=new Span<byte>(row,size).ToArray();
+        var old=new Old(this.version,bytes,size,newest);
+        this.Charge(old,120+size);
+        olds[address]=old;
+        // 場所を空けるために、この塊がファイルへ移ったかもしれない
+        if(block.Memory==null){
+            return false;
+        }else{
+            row=block.Memory+(address&0xFFFF)*8;
+            return true;
+        }
+    }
+    private void Charge(Old old,long bytes){
+        this.MakeRoom(bytes,SpareBytes);
+        this.memory.Resize(this.memory.Bytes+bytes);
+        old.Charged=bytes;
+    }
+    private void Replace(Partition p,int slot,ulong hash,long from,long to){
+        p.Index[slot]=hash&~AddressMask|(ulong)to;
+        this.End(p,from);
+    }
+    internal bool Remove(TKey key)=>this.Remove(key,false,out _);
+    internal bool Remove(TKey key,[MaybeNullWhen(false)]out TRow row)=>this.Remove(key,true,out row);
+    private bool Remove(TKey key,bool read,out TRow row){
+        ObjectDisposedException.ThrowIf(this.IsDisposed,this);
+        row=default!;
+        var bytes=BytesOf(ref key);
+        var hash=HashOf(ref key,bytes);
+        var p=this.partitions[hash&(PartitionCount-1)];
+        if(!this.Find(p,hash,ref key,bytes,out var slot,out var address,out var at)){
+            return false;
+        }else{
+        }
+        if(read){
+            row=Read(at);
+        }else{
+        }
+        if(p.Index[(slot+1)&p.Mask]==0){
+            // 次の枠が空なら、続いている消した枠もまとめて空に戻せる
+            p.Index[slot]=0;
+            p.UsedSlots--;
+            for(var i=(slot-1)&p.Mask;p.Index[i]==Removed;i=(i-1)&p.Mask){
+                p.Index[i]=0;
+                p.UsedSlots--;
+            }
+        }else{
+            p.Index[slot]=Removed;
+        }
+        this.count--;
+        this.End(p,address);
+        return true;
+    }
+    /// <summary>索引から外した行を不要にする。読み取りが開いていれば、閉じるまで元の場所に残す。</summary>
+    private void End(Partition p,long address){
+        int size;
+        if(TStrategy.Size!=0){
+            size=Round(TStrategy.Size);
+        }else{
+            size=SizeOf(this.Locate(p,address));
+        }
+        if(this.cursors.Count!=0&&(p.Olds is not null&&p.Olds.ContainsKey(address)||this.WillBeRead(p,address))){
+            var olds=p.Olds??=[];
+            olds.TryGetValue(address,out var newest);
+            var old=new Old(this.version,null,size,newest);
+            if(this.memory.TryResize(this.memory.Bytes+96)){
+                old.Charged=96;
+            }else{
+                // 行はもう索引から外れているので、ここでは止めない。足りない分は次の確保で例外になる
+            }
+            olds[address]=old;
+        }else{
+            this.Kill(p,address,size);
+            if(this.cursors.Count==0){
+                this.CompactIfNeeded(p);
+            }else{
+            }
+        }
+    }
+    internal void Clear(){
+        ObjectDisposedException.ThrowIf(this.IsDisposed,this);
+        if(this.cursors.Count!=0){
+            // 開いている列挙は行だけを読むので、索引は先に手放す
+            foreach(var p in this.partitions){
+                this.FreeIndex(p);
+            }
+            this.cleared.Add(this.partitions);
+        }else{
+            this.FreeAll(this.partitions);
+        }
+        this.partitions=NewPartitions();
+        this.count=0;
+        this.evictPartition=0;
+        this.evictBlock=0;
+    }
+    // ---- 索引 ----
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]private void EnsureSlot(Partition p){
+        if(p.Index==null||(long)(p.UsedSlots+1)*4>(p.Mask+1L)*3){
+            this.GrowIndex(p);
+        }else{
+        }
+    }
+    [MethodImpl(MethodImplOptions.NoInlining)]private void GrowIndex(Partition p){
+        if(p.Index==null){
+            this.NewIndex(p,FirstIndexSlots);
+            return;
+        }else{
+        }
+        var live=0L;
+        for(var i=0;i<=p.Mask;i++){
+            if(p.Index[i]>Removed){
+                live++;
+            }else{
+            }
+        }
+        // 消した枠が多いだけなら、同じ大きさで並べ直す
+        var slots=p.Mask+1L;
+        if(live*2>=slots){
+            slots*=2;
+        }else{
+        }
+        if(slots>1L<<30){
+            throw new InvalidOperationException("The index of one partition cannot hold more rows.");
+        }else{
+        }
+        var before=p.Index;
+        var beforeBytes=(p.Mask+1L)*8;
+        // 混ぜた数は枠に一部しか残らないので、行から求め直す
+        this.NewIndex(p,(int)slots);
+        try{
+            for(var b=1;b<p.Top;b++){
+                if(p.Blocks[b].Size==0){
+                    continue;
+                }else{
+                }
+                var data=this.Whole(ref p.Blocks[b],ref this.work,ref this.workCapacity);
+                var used=p.Blocks[b].Used;
+                for(var offset=0;offset<used;offset+=SizeOf(data+offset)){
+                    var address=(long)b<<16|(uint)offset>>3;
+                    if(!IsDead(ref p.Blocks[b],offset)&&!IsEnded(p,address)){
+                        var hash=HashOf(data+offset);
+                        var i=(int)(hash>>6)&p.Mask;
+                        while(p.Index[i]!=0){
+                            i=(i+1)&p.Mask;
+                        }
+                        p.Index[i]=hash&~AddressMask|(ulong)address;
+                        p.UsedSlots++;
+                    }else{
+                    }
+                }
+            }
+        }catch{
+            // ファイルを読めなかった。前の索引に戻せば、表は変わっていない
+            NativeMemory.AlignedFree(p.Index);
+            this.memory.Resize(this.memory.Bytes-(p.Mask+1L)*8);
+            p.Index=before;
+            p.Mask=(int)(beforeBytes/8)-1;
+            p.UsedSlots=this.CountSlots(p);
+            throw;
+        }
+        NativeMemory.AlignedFree(before);
+        this.memory.Resize(this.memory.Bytes-beforeBytes);
+    }
+    private int CountSlots(Partition p){
+        var used=0;
+        for(var i=0;i<=p.Mask;i++){
+            if(p.Index[i]!=0){
+                used++;
+            }else{
+            }
+        }
+        return used;
+    }
+    private void NewIndex(Partition p,int slots){
+        var bytes=slots*8L;
+        this.MakeRoom(bytes,SpareBytes);
+        this.memory.Resize(this.memory.Bytes+bytes);
+        p.Index=(ulong*)NativeMemory.AlignedAlloc((nuint)bytes,64);
+        NativeMemory.Clear(p.Index,(nuint)bytes);
+        p.Mask=slots-1;
+        p.UsedSlots=0;
+    }
+    private static bool IsEnded(Partition p,long address)=>p.Olds is not null&&p.Olds.TryGetValue(address,out var old)&&old.Bytes is null;
+    // ---- 行を足す ----
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]private long AppendFixed(Partition p,ref TKey key,ref TRow row){
+        var at=this.Append(p,Round(TStrategy.Size),SpareBytes,out var address);
+        TStrategy.Write(ref *at,ref key,ref row);
+        return address;
+    }
+    private long AppendBytes(Partition p,scoped ReadOnlySpan<byte> key,scoped ReadOnlySpan<byte> rest,int restCapacity){
+        var size=Round(checked(Header+key.Length+restCapacity));
+        var at=this.Append(p,size,SpareBytes,out var address);
+        Capacity(at)=size-Header;
+        KeyLength(at)=key.Length;
+        RestLength(at)=rest.Length;
+        key.CopyTo(new Span<byte>(at+Header,key.Length));
+        rest.CopyTo(new Span<byte>(at+Header+key.Length,rest.Length));
+        return address;
+    }
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]private byte* Append(Partition p,int size,long spare,out long address){
+        var number=p.Current;
+        ref var block=ref p.Blocks[number];
+        if(number==0||block.Size-block.Used<size){
+            number=this.NewBlock(p,size,spare);
+            block=ref p.Blocks[number];
+        }else{
+        }
+        var offset=block.Used;
+        block.Used=offset+size;
+        p.LiveBytes+=size;
+        address=(long)number<<16|(uint)offset>>3;
+        return block.Memory+offset;
+    }
+    /// <summary>新しい塊を作る。1行で塊より大きい行には、その行だけの塊を作る。</summary>
+    [MethodImpl(MethodImplOptions.NoInlining)]private int NewBlock(Partition p,int rowSize,long spare){
+        int size;
+        if(rowSize>BlockBytes){
+            size=rowSize;
+        }else if(p.Current==0){
+            size=FirstBlockBytes;
+        }else{
+            size=Math.Min(BlockBytes,p.Blocks[p.Current].Size*2);
+        }
+        while(size<rowSize){
+            size*=2;
+        }
+        this.MakeRoom(BlockCost(size),spare);
+        if(p.FreeNumbers.TryPop(out var number)){
+        }else{
+            number=p.Top;
+            if(number==p.Blocks.Length){
+                Array.Resize(ref p.Blocks,number*2);
+            }else{
+            }
+            p.Top++;
+        }
+        ref var block=ref p.Blocks[number];
+        try{
+            this.memory.Resize(this.memory.Bytes+BlockCost(size));
+        }catch{
+            block.Born=long.MaxValue;
+            p.FreeNumbers.Push(number);
+            throw;
+        }
+        block=new(){Memory=(byte*)NativeMemory.AlignedAlloc((nuint)size,64),Size=size,File=-1,Born=this.version};
+        if(rowSize<=BlockBytes){
+            p.Current=number;
+        }else{
+        }
+        return number;
+    }
+    /// <summary>不要の印の分も、塊と一緒に数える。</summary>
+    private static long BlockCost(int size)=>size+DeadMapBytes(size);
+    private static int DeadMapBytes(int size)=>(Math.Min(size,BlockBytes)+511)/512*8;
+    // ---- 不要な行 ----
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]private static bool IsDead(ref Block block,int offset)=>block.Dead!=null&&(block.Dead[offset>>9]>>(offset>>3)&1)!=0;
+    private void Kill(Partition p,long address,int size){
+        var number=(int)(address>>16);
+        this.Mark(p,number,(int)(address&0xFFFF)<<3,size);
+        if(p.Blocks[number].DeadBytes==p.Blocks[number].Used){
+            this.FreeBlock(p,number);
+        }else{
+        }
+    }
+    private void Mark(Partition p,int number,int offset,int size){
+        ref var block=ref p.Blocks[number];
+        if(block.Dead==null){
+            block.Dead=(ulong*)NativeMemory.AllocZeroed((nuint)DeadMapBytes(block.Size));
+        }else{
+        }
+        block.Dead[offset>>9]|=1UL<<(offset>>3);
+        block.DeadBytes+=size;
+        p.LiveBytes-=size;
+        p.DeadBytes+=size;
+    }
+    private void FreeBlock(Partition p,int number){
+        ref var block=ref p.Blocks[number];
+        p.DeadBytes-=block.DeadBytes;
+        if(p.Current==number){
+            p.Current=0;
+        }else{
+        }
+        if(this.loadedPartition==p){
+            this.loadedPartition=null;
+        }else{
+        }
+        this.FreeMemory(ref block);
+        if(block.File>=0){
+            this.spill!.Free(block.File,block.Size);
+        }else{
+        }
+        block=new(){Born=long.MaxValue};
+        p.FreeNumbers.Push(number);
+    }
+    private void FreeMemory(ref Block block){
+        var bytes=0L;
+        if(block.Memory!=null){
+            NativeMemory.AlignedFree(block.Memory);
+            block.Memory=null;
+            bytes+=block.Size;
+        }else{
+        }
+        NativeMemory.Free(block.Dead);
+        block.Dead=null;
+        this.memory.Resize(this.memory.Bytes-bytes-DeadMapBytes(block.Size));
+    }
+    /// <summary>不要な行が生きた行より多くなった区画を詰め直す。場所の足りないときは、次の機会に回す。</summary>
+    private void CompactIfNeeded(Partition p){
+        if(p.DeadBytes<=p.LiveBytes||p.DeadBytes<BlockBytes||!this.HasRoom(SpareBytes)){
+            return;
+        }else{
+        }
+        var top=p.Top;
+        for(var number=1;number<top;number++){
+            ref var block=ref p.Blocks[number];
+            if(block.Size==0||block.DeadBytes*2L<block.Used){
+                continue;
+            }else{
+            }
+            if(!this.HasRoom(SpareBytes)){
+                return;
+            }else{
+            }
+            this.MoveRows(p,number);
+        }
+    }
+    /// <summary>塊に残った生きた行を新しい塊へ写し、元の塊を手放す。途中で例外になっても、写した行には不要の印が付いているので表は壊れない。</summary>
+    private void MoveRows(Partition p,int number){
+        if(p.Current==number){
+            p.Current=0;
+        }else{
+        }
+        p.Blocks[number].Pinned=true;
+        try{
+            var data=this.Whole(ref p.Blocks[number],ref this.work,ref this.workCapacity);
+            var used=p.Blocks[number].Used;
+            for(var offset=0;offset<used;){
+                var row=data+offset;
+                var size=SizeOf(row);
+                var at=offset;
+                offset+=size;
+                if(IsDead(ref p.Blocks[number],at)){
+                    continue;
+                }else{
+                }
+                var from=(ulong)((long)number<<16|(uint)at>>3);
+                var to=this.Append(p,size,0,out var address);
+                Unsafe.CopyBlockUnaligned(to,row,(uint)size);
+                var i=(int)(HashOf(row)>>6)&p.Mask;
+                while((p.Index[i]&AddressMask)!=from){
+                    i=(i+1)&p.Mask;
+                }
+                p.Index[i]=p.Index[i]&~AddressMask|(ulong)address;
+                this.Mark(p,number,at,size);
+            }
+        }finally{
+            p.Blocks[number].Pinned=false;
+        }
+        this.FreeBlock(p,number);
+    }
+    private byte* Whole(ref Block block,ref byte* buffer,ref int capacity){
+        if(block.Memory!=null){
+            return block.Memory;
+        }else{
+            this.Grow(ref buffer,ref capacity,block.Used);
+            this.spill!.Read(buffer,block.Used,block.File);
+            return buffer;
+        }
+    }
+}

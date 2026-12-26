@@ -1,0 +1,130 @@
+using System;
+using System.Collections;
+using System.Collections.Generic;
+using Operations=Seamless.Collections.Tsavorite.TsavoriteSetOperations;
+namespace Seamless.Collections.Partitioned;
+/// <summary>
+/// 重複のない集合。等しいかどうかは、書き出したバイトの列が同じかどうかで決める。
+/// 列挙は始めた時点の内容を返し、列挙の途中で集合を変えてもよい。同時に使えるのは1スレッドだけ。
+/// </summary>
+public class HashSet<T>:global::System.Collections.Generic.ISet<T>,Seamless.Collections.ISet<T>,IDisposable{
+    private readonly RowTable<T,T,T,WholeKeyRow<T>> table;
+    private readonly IDisposable? owned;
+    internal HashSet(RowTable<T,T,T,WholeKeyRow<T>> table,IDisposable? owned=null){
+        table.Acquire();
+        this.table=table;
+        this.owned=owned;
+    }
+    private RowTable<T,T,T,WholeKeyRow<T>> Table{
+        get{
+            ObjectDisposedException.ThrowIf(this.IsDisposed,this);
+            return this.table;
+        }
+    }
+    public bool IsDisposed{get;private set;}
+    public bool IsReadOnly=>false;
+    public int Count=>checked((int)this.Table.Count);
+    public long GetLongCount()=>this.Table.Count;
+    public bool Add(T item)=>this.Table.Add(item,item);
+    void ICollection<T>.Add(T item)=>this.Add(item);
+    public bool Contains(T item)=>this.Table.Contains(item);
+    public bool Remove(T item)=>this.Table.Remove(item);
+    public void Clear()=>this.Table.Clear();
+    public void CopyTo(T[] array,int arrayIndex)=>CopyHelper.Copy(this,this.GetLongCount(),array,arrayIndex);
+    public IEnumerator<T> GetEnumerator()=>this.Table.GetEnumerator();
+    IEnumerator IEnumerable.GetEnumerator()=>this.GetEnumerator();
+    public void ExceptWith(Seamless.Collections.ISet<T> other)=>this.ExceptWith((IEnumerable<T>)other);
+    public void ExceptWith(IEnumerable<T> other){
+        ArgumentNullException.ThrowIfNull(other);
+        foreach(var item in other){
+            this.Remove(item);
+        }
+    }
+    public void IntersectWith(Seamless.Collections.ISet<T> other)=>this.IntersectWith((IEnumerable<T>)other);
+    public void IntersectWith(IEnumerable<T> other){
+        ArgumentNullException.ThrowIfNull(other);
+        var set=other as IReadOnlySet<T>??new global::System.Collections.Generic.HashSet<T>(other);
+        foreach(var item in this){
+            if(!set.Contains(item)){
+                this.Remove(item);
+            }else{
+            }
+        }
+    }
+    public void SymmetricExceptWith(Seamless.Collections.ISet<T> other)=>this.SymmetricExceptWith((IEnumerable<T>)other);
+    public void SymmetricExceptWith(IEnumerable<T> other){
+        ArgumentNullException.ThrowIfNull(other);
+        var set=other as IReadOnlySet<T>??new global::System.Collections.Generic.HashSet<T>(other);
+        foreach(var item in set){
+            if(!this.Remove(item)){
+                this.Add(item);
+            }else{
+            }
+        }
+    }
+    public void UnionWith(Seamless.Collections.ISet<T> other)=>this.UnionWith((IEnumerable<T>)other);
+    public void UnionWith(IEnumerable<T> other){
+        ArgumentNullException.ThrowIfNull(other);
+        foreach(var item in other){
+            this.Add(item);
+        }
+    }
+    public bool IsSubsetOf(Seamless.Collections.ISet<T> other)=>Operations.IsSubsetOf(this,other);
+    public bool IsSubsetOf(IEnumerable<T> other){
+        ArgumentNullException.ThrowIfNull(other);
+        return SetRelationHelpers.IsSubsetOf(this,other);
+    }
+    public bool IsSupersetOf(Seamless.Collections.ISet<T> other)=>Operations.IsSupersetOf(this,other);
+    public bool IsSupersetOf(IEnumerable<T> other){
+        ArgumentNullException.ThrowIfNull(other);
+        return SetRelationHelpers.IsSupersetOf(this,other);
+    }
+    public bool IsProperSubsetOf(Seamless.Collections.ISet<T> other)=>Operations.IsProperSubsetOf(this,other);
+    public bool IsProperSubsetOf(IEnumerable<T> other){
+        ArgumentNullException.ThrowIfNull(other);
+        return SetRelationHelpers.IsProperSubsetOf(this,other);
+    }
+    public bool IsProperSupersetOf(Seamless.Collections.ISet<T> other)=>Operations.IsProperSupersetOf(this,other);
+    public bool IsProperSupersetOf(IEnumerable<T> other){
+        ArgumentNullException.ThrowIfNull(other);
+        return SetRelationHelpers.IsProperSupersetOf(this,other);
+    }
+    public bool Overlaps(Seamless.Collections.ISet<T> other)=>Operations.Overlaps(this,other);
+    public bool Overlaps(IEnumerable<T> other){
+        ArgumentNullException.ThrowIfNull(other);
+        return SetRelationHelpers.Overlaps(this,other);
+    }
+    public bool SetEquals(Seamless.Collections.ISet<T> other)=>Operations.SetEquals(this,other);
+    public bool SetEquals(IEnumerable<T> other){
+        ArgumentNullException.ThrowIfNull(other);
+        return SetRelationHelpers.SetEquals(this,other);
+    }
+    public void Dispose(){
+        if(this.IsDisposed){
+            return;
+        }else{
+            this.IsDisposed=true;
+            this.table.Release();
+            this.owned?.Dispose();
+            GC.SuppressFinalize(this);
+        }
+    }
+}
+/// <summary>行の全体がキーの集合。</summary>
+public class Set<TRecord>:HashSet<TRecord>{
+    internal Set(RowTable<TRecord,TRecord,TRecord,WholeKeyRow<TRecord>> table):base(table){
+    }
+}
+internal static class CopyHelper{
+    internal static void Copy<T>(IEnumerable<T> source,long count,T[] array,int arrayIndex){
+        ArgumentNullException.ThrowIfNull(array);
+        ArgumentOutOfRangeException.ThrowIfNegative(arrayIndex);
+        if(array.Length-arrayIndex<count){
+            throw new ArgumentException("The destination array is too small.",nameof(array));
+        }else{
+        }
+        foreach(var item in source){
+            array[arrayIndex++]=item;
+        }
+    }
+}
