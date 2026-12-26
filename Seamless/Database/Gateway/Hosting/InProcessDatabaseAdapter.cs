@@ -465,7 +465,7 @@ public sealed partial class InProcessDatabaseAdapter:IDatabaseAdapter{
                 if(bound?.IsSynthetic==true||imported?.IsSynthetic==true){continue;}
                 var actual=Nullable.GetUnderlyingType(rp.PropertyType)??rp.PropertyType;
                 var fixedDecimal=SqlServer.Types.FixedDecimal.ReadFormat(actual);
-                var nativeType=actual==typeof(decimal)&&imported is not {Precision:>=0}?"money":Client.NativeColumnSqlTypes.Find(actual);
+                var nativeType=actual==typeof(decimal)&&imported is not {Precision:>=0}?"money":Client.NativeColumnSqlTypes.Find(actual.FullName!);
                 var xmlValue=actual==typeof(SqlXmlValue)||SchemaXml.Binding(actual) is not null;
                 if(fixedDecimal is not null){nativeType="decimal";}
                 if(xmlValue){nativeType="xml";}
@@ -485,7 +485,8 @@ public sealed partial class InProcessDatabaseAdapter:IDatabaseAdapter{
                 columns.Add(new(columnName,clr,mapped??"",nullable,primary,columns.Count,length,precision,scale,collation,bound?.Type.SourceMaximumLength,bound?.Type.SourcePrecision,bound?.Type.SourceScale,sourceSqlTypeName:bound?.Type.SqlTypeName){IsSqlUnsupported=mapped is null});
                 var definition=sourceTable?.Columns.SingleOrDefault(column=>column.Name==columnName);columns[^1].DefaultDefinition=definition?.DefaultDefinition;columns[^1].IsIdentity=definition?.IsIdentity??false;columns[^1].ComputedDefinition=definition?.ComputedDefinition;columns[^1].IsComputedPersisted=definition?.IsComputedPersisted??false;columns[^1].IdentitySeed=definition?.IdentitySeed??1;columns[^1].IdentityIncrement=definition?.IdentityIncrement??1;
                 columns[^1].PublishedDefault=defaults.GetValueOrDefault((path,rp.Name));
-                if(formula){columns[^1].IsAuthorFormula=true;}
+                // 目録にある計算列は、getter になっていても利用者が足した式ではない。
+                if(formula&&definition is null){columns[^1].IsAuthorFormula=true;}
                 propertyNames.Add(rp.Name);
             }
             var declaration=new DatabaseTableDeclaration(path,member.Path);
