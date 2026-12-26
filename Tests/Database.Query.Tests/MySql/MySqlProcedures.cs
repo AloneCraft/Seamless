@@ -1,6 +1,7 @@
 using System.Collections.Immutable;
 using Seamless.Database.Compilation;
 using Seamless.Database.Rdbms;
+using Seamless.Database.SqlServer;
 using Xunit.Abstractions;
 using Writer=Seamless.Database.MySql.MySqlWriter;
 
@@ -397,6 +398,22 @@ public sealed class MySqlProcedures(ITestOutputHelper output){
             ..procedures.Where(static procedure=>procedure.Name!="Endless").Select(static procedure=>(procedure.Name,Written(procedure)))];
         foreach(var item in written){output.WriteLine(string.Join("\n",item.Statements));}
         return await MySqlServer.CreateAsync(tables,written);
+    }
+    /// <summary>既定値を外した列を省く INSERT と MERGE を断り、その列に値を書く物は書くこと。</summary>
+    [Fact,Trait("Category","Unit")]
+    public void InsertsThatNeedALostDefaultAreRefused(){
+        static ColumnCatalog Column(string name,string? preset)=>new(1,name,SqlServerTypeMapper.Map(name=="Lost"?"tinyint":"int",false,name=="Lost"?(short)1:(short)4,name=="Lost"?(byte)3:(byte)10,0),false,preset){
+            DefaultExpression=preset is null?null:SqlServerConstraintExpression.Parse(preset,check:false)};
+        var catalog=new DatabaseCatalog("Defaults",[new("dbo",[new("Item",[Column("Id",null),Column("Lost","((300))"),Column("Kept","((7))")],new("PK_Item",[new("Id",false)]))])]);
+        var item=new NativeTable("dbo","Item","Item",[Whole("Id"),Whole("Lost"),Whole("Kept")],["Id"]);
+        var source=new NativeTypeSource(catalog,new("Defaults","",[item],[]));
+        string Text(NativeScalarStatement statement)=>string.Join("\n",new Writer(source).Object(Procedure("Add",[],statement),[]));
+        NativeScalarStatement[] Statements(params string[] columns)=>[new NativeProcedureInsertRows("dbo","Item",[..columns],[new([..columns.Select(static _=>Constant(1))])],null),
+            new NativeProcedureMerge("dbo","Item",new(item,[]),Compare("==",MySqlProcedures.Column("Id"),new NativeSqlOperator(NativeProcedureMerge.Item,[Constant("Id")])),[new(false,true,null,"Insert",[..columns],[..columns.Select(static _=>Constant(1))])])];
+        foreach(string[] columns in new string[][]{["Id"],["Id","Kept"]}){
+            Assert.All(Statements(columns),statement=>Assert.Contains("列 Lost の既定値 ((300)) を MySQL へ書き出せない",Assert.Throws<NotSupportedException>(()=>Text(statement)).Message,StringComparison.Ordinal));
+        }
+        Assert.All(Statements("Id","Lost"),statement=>Assert.Contains("INSERT INTO `Item`",Text(statement),StringComparison.Ordinal));
     }
     private static NativeColumn Whole(string name)=>new(name,"System.Int32",false);
     private static string[] Written(NativeQueryDefinition definition,DatabaseCatalog? catalog=null)=>[..new Writer(new(catalog,library)).Object(definition,[])];
