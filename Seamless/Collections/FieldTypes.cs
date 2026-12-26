@@ -44,8 +44,8 @@ internal static class FieldTypes{
         il.Emit(OpCodes.Sub);
         il.Emit(OpCodes.Conv_I4);
         il.Emit(OpCodes.Ret);
-        // 場所はどのオブジェクトでも同じで、中身は読まない
-        return (int)method.Invoke(null,[RuntimeHelpers.GetUninitializedObject(type)])!;
+        // 場所はどのオブジェクトでも同じで、中身は読まない。abstract なクラスは作れないので、別のオブジェクトを渡す
+        return (int)method.Invoke(null,[type.IsAbstract?new FieldMemory.Raw():RuntimeHelpers.GetUninitializedObject(type)])!;
     }
     internal static bool IsSystem(Type type)=>type.Namespace=="System"||type.Namespace is {} space&&space.StartsWith("System.",StringComparison.Ordinal);
     /// <summary>1つの要素から調べる型の数の上限。型引数が膨らみ続ける型（<c>A&lt;T&gt;</c> の中の <c>A&lt;T[]&gt;</c>）で止まるため。</summary>
@@ -112,7 +112,7 @@ internal static class FieldTypes{
         return false;
     }
     /// <summary>中の列が整数だけに見えるので、小数を見つけられない型。</summary>
-    private static bool IsFloatingVector(Type type){
+    internal static bool IsFloatingVector(Type type){
         if(!type.IsGenericType||type.Namespace is not ("System.Numerics" or "System.Runtime.Intrinsics")||type.Name is not ("Vector`1" or "Vector64`1" or "Vector128`1" or "Vector256`1" or "Vector512`1")){
             return false;
         }else{
@@ -124,7 +124,7 @@ internal static class FieldTypes{
     /// フィールドの重なりが原因で使えない理由。重なりがないか、重なっていても使えるなら null。
     /// 参照型を持つフィールドは、同じ型どうしでも重ねられない。書き出したバイトを違う中身として読み戻すと、メモリが壊れるかもしれないため。
     /// </summary>
-    private static string? RefusedOverlap(Type type){
+    internal static string? RefusedOverlap(Type type){
         if(!IsExplicitlyPlaced(type)){
             return null;
         }else{

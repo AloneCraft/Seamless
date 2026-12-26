@@ -1,3 +1,4 @@
+using System.Runtime.InteropServices;
 using MemoryPack;
 using Seamless.Collections;
 using Seamless.Database;
@@ -14,6 +15,25 @@ internal static partial class DatabaseGenerator;
 [MemoryPackable]public readonly partial record struct Pair(float Low,decimal High);
 [MemoryPackable]public readonly partial record struct Sample(int Id,Pair Range);
 [MemoryPackable]public readonly partial record struct Reading(int Key,double Value):IRecord<int>;
+// 桁まで比べる小数。Equals を自分で書いた構造体の中はそろえない。
+[MemoryPackable]public readonly partial struct ExactDecimal(decimal value):IEquatable<ExactDecimal>{
+    public decimal Value{get;}=value;
+    public bool Equals(ExactDecimal other)=>this.Value==other.Value&&this.Value.Scale==other.Value.Scale;
+    public override bool Equals(object? other)=>other is ExactDecimal exact&&this.Equals(exact);
+    public override int GetHashCode()=>HashCode.Combine(this.Value,this.Value.Scale);
+}
+[MemoryPackable]public readonly partial record struct ExactAmount(ExactDecimal Exact,decimal Value);
+[StructLayout(LayoutKind.Explicit)]public struct Overlaid{
+    [FieldOffset(0)]public long Whole;
+    [FieldOffset(0)]public double Rate;
+}
+[MemoryPackable]public readonly partial record struct OverlaidRow(int Id,Overlaid Value);
+public sealed partial class ExactDatabase(DatabaseContainerOptions options):DatabaseContainer(options){
+    public partial Relation<ExactAmount> Amounts{get;set;}
+}
+public sealed partial class OverlaidDatabase(DatabaseContainerOptions options):DatabaseContainer(options){
+    public partial Relation<OverlaidRow> Rows{get;set;}
+}
 public sealed partial class ValueDatabase(DatabaseContainerOptions options):DatabaseContainer(options){
     public partial Relation<Measure> Measures{get;set;}
     public partial Relation<Amount> Amounts{get;set;}
@@ -134,5 +154,25 @@ public sealed class RelationValueTests{
             await transaction.CommitAsync();
         }
         Assert.Equal(1,database.Measures.Count);
+    }
+
+    [Fact]
+    public void StructsWithOwnEqualityAreKept(){
+        using var database=new ExactDatabase(DatabaseContainerOptions.InMemory);
+        database.Amounts=[new ExactAmount(new(1.0m),1.0m),new ExactAmount(new(1.00m),1.00m)];
+        Assert.Equal(2,database.Amounts.Count);
+        foreach(var row in database.Amounts){Assert.Equal(0,row.Value.Scale);}
+        Assert.True(database.Amounts.Contains(new ExactAmount(new(1.00m),1m)));
+        Assert.False(database.Amounts.Contains(new ExactAmount(new(1.000m),1m)));
+    }
+
+    [Fact]
+    public void OverlappingFieldsAreRefusedWhenTheRelationIsCreated(){
+        // そろえると重なった値が壊れるので、行を入れる前に理由を付けて断る。
+        var error=DatabaseAssertions.Throws<NotSupportedException>(()=>{
+            using var database=new OverlaidDatabase(DatabaseContainerOptions.InMemory);
+            _=database.Rows;
+        });
+        Assert.Contains("has overlapping fields",error.Message);
     }
 }

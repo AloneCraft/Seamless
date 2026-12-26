@@ -29,7 +29,8 @@ public readonly record struct FixedDecimal<TFormat>:IComparable<FixedDecimal<TFo
     public int CompareTo(FixedDecimal<TFormat> other)=>this.value.CompareTo(other.value);
     public static explicit operator FixedDecimal<TFormat>(decimal value)=>new(value);
     public static implicit operator decimal(FixedDecimal<TFormat> value)=>value.value;
-    public override string ToString()=>this.value.ToString(CultureInfo.InvariantCulture);
+    /// <summary>宣言した小数桁数で書く。保存するときに末尾の0が除かれても、1.00 は 1.00 のまま見える。</summary>
+    public override string ToString()=>this.value.ToString("F"+Scale.ToString(CultureInfo.InvariantCulture),CultureInfo.InvariantCulture);
 }
 
 internal interface IFixedDecimal{

@@ -311,12 +311,15 @@ public abstract partial class DatabaseContainer:IDisposable {
         where TKey:struct where TRecord:struct=>this.GetRelation(keySelector,name);
 
     internal Relation<TRecord> GetRelation<TRecord>(string name) where TRecord:notnull{
+        global::Seamless.Collections.StoredValue<TRecord>.ThrowIfRefused();
         this.EnsureRelationHasNoTriggers<TRecord>(name);
         return new(this.GetTable<TRecord>(name));
     }
 
     internal Relation<TKey,TRecord> GetRelation<TKey,TRecord>(Func<TRecord,TKey> keySelector,string name)
         where TKey:struct where TRecord:struct{
+        global::Seamless.Collections.StoredValue<TKey>.ThrowIfRefused();
+        global::Seamless.Collections.StoredValue<TRecord>.ThrowIfRefused();
         this.EnsureRelationHasNoTriggers<TRecord>(name);
         return new(this.GetTable(keySelector,name));
     }

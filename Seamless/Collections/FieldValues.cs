@@ -18,18 +18,34 @@ internal abstract class ValueStep{
             step.Apply(values,stride);
         }
     }
+    /// <summary>NaN か、null の文字列があるか。<see cref="ValueSteps.Refusing"/> に入れた手順だけに聞く。</summary>
+    internal abstract bool HasRefused(ReadOnlySpan<byte> values,int stride);
+    internal static bool AnyRefused(ValueStep[] steps,ReadOnlySpan<byte> values,int stride){
+        foreach(var step in steps){
+            if(step.HasRefused(values,stride)){
+                return true;
+            }else{
+            }
+        }
+        return false;
+    }
 }
 /// <summary>
-/// 参照を含まない型の手順の組。直す物がない型では、どちらも空になる。
+/// 値を直す手順の組。直す物がない型では、どれも空になる。
 /// <see cref="Cleaning"/> は、値としては見えないバイト（列と列のすき間、null の <see cref="Nullable{T}"/> の中身）を0にする。書き出すたびに行う。
 /// <see cref="Normalizing"/> は、等しいのにバイトが違う値を1つの形にそろえる。外から渡された値だけに行う。
-/// そろえた形は <see cref="Seamless.Database.RelationValues{TRecord}"/> と同じで、NaN だけは断らずにそろえる。
+/// <see cref="Refusing"/> は、<see cref="Seamless.Database.Relation{TRecord}"/> が断る値（NaN と null の文字列）を見つける。値は変えない。
+/// <paramref name="keepsOwnEquality"/> が true なら、<c>Equals</c> を自分で書いた構造体の中はそろえない。
 /// </summary>
-internal sealed class ValueSteps{
+internal sealed class ValueSteps(bool keepsOwnEquality=false){
     private readonly List<ValueStep> cleaning=[];
     private readonly List<ValueStep> normalizing=[];
+    private readonly List<ValueStep> refusing=[];
+    /// <summary><c>Equals</c> を自分で書いた構造体の中を調べているか。</summary>
+    private bool isKept;
     internal ValueStep[] Cleaning=>this.cleaning.ToArray();
     internal ValueStep[] Normalizing=>this.normalizing.ToArray();
+    internal ValueStep[] Refusing=>this.refusing.ToArray();
     internal bool IsEmpty=>this.cleaning.Count==0&&this.normalizing.Count==0;
     internal static ValueSteps Of(Type type){
         var steps=new ValueSteps();
@@ -45,6 +61,27 @@ internal sealed class ValueSteps{
         }else{
         }
     }
+    /// <summary>参照型を中に持つかもしれない値の手順を足す。参照型の先は見ない。すき間は、参照を含まないフィールドの中だけを0にする。</summary>
+    internal void AddOpen(Type type,FieldInfo? field,int at){
+        if(type==typeof(string)){
+            this.refusing.Add(new MissingText(at));
+        }else if(!type.IsValueType){
+        }else if(!Padding.ContainsReferences(type)){
+            this.Add(type,field,at);
+        }else if(Nullable.GetUnderlyingType(type) is {} underlying){
+            var inner=this.Inner();
+            inner.AddOpen(underlying,null,0);
+            // 参照を含むので、null のときに中身をまとめて0にはしない
+            this.AddOptional(type,underlying,at,inner,false);
+        }else{
+            var outer=this.isKept;
+            this.isKept|=keepsOwnEquality&&HasOwnEquality(type);
+            foreach(var (part,place) in FieldTypes.Fields(type)){
+                this.AddOpen(part.FieldType,part,at+place);
+            }
+            this.isKept=outer;
+        }
+    }
     internal static bool HasGap(Type type,FieldInfo? field)=>Mask(type,field).AsSpan().Contains((byte)0);
     private static byte[] Mask(Type type,FieldInfo? field){
         var mask=new byte[Padding.SizeOf(type)];
@@ -58,41 +95,86 @@ internal sealed class ValueSteps{
     /// <summary>すき間のほかの手順を足す。</summary>
     internal void Collect(Type type,FieldInfo? field,int at){
         if(type==typeof(double)){
-            this.normalizing.Add(new Scalar<double>(at,ScalarNormalization.Normalize));
+            this.AddScalar(new Scalar<double>(at,ScalarNormalization.Normalize,double.IsNaN));
         }else if(type==typeof(float)){
-            this.normalizing.Add(new Scalar<float>(at,ScalarNormalization.Normalize));
+            this.AddScalar(new Scalar<float>(at,ScalarNormalization.Normalize,float.IsNaN));
         }else if(type==typeof(Half)){
-            this.normalizing.Add(new Scalar<Half>(at,ScalarNormalization.Normalize));
+            this.AddScalar(new Scalar<Half>(at,ScalarNormalization.Normalize,Half.IsNaN));
         }else if(type==typeof(decimal)){
-            this.normalizing.Add(new Scalar<decimal>(at,ScalarNormalization.Normalize));
+            this.AddScalar(new Scalar<decimal>(at,ScalarNormalization.Normalize,null));
         }else if(type==typeof(DateTimeOffset)){
-            this.normalizing.Add(new Scalar<DateTimeOffset>(at,ScalarNormalization.Normalize));
+            this.AddScalar(new Scalar<DateTimeOffset>(at,ScalarNormalization.Normalize,null));
         }else if(type==typeof(DateTime)){
-            // 時刻は変えない。ScalarNormalization はローカル時刻を換算するので使わない
-            this.normalizing.Add(new Scalar<DateTime>(at,static value=>DateTime.SpecifyKind(value,DateTimeKind.Utc)));
+            this.AddScalar(new Scalar<DateTime>(at,ScalarNormalization.Normalize,null));
         }else if(type.IsPrimitive||type.IsEnum){
         }else if(Nullable.GetUnderlyingType(type) is {} underlying){
-            var value=type.GetField("value",BindingFlags.Instance|BindingFlags.NonPublic)!;
-            var inner=new ValueSteps();
+            var inner=this.Inner();
             inner.Collect(underlying,null,0);
-            var place=new Optional.Place(at,Padding.SizeOf(type),at+Padding.OffsetOf(type,value),Padding.SizeOf(underlying));
-            this.cleaning.Add(new Optional(place,inner.Cleaning,true));
-            if(inner.normalizing.Count!=0){
-                this.normalizing.Add(new Optional(place,inner.Normalizing,false));
-            }else{
-            }
+            this.AddOptional(type,underlying,at,inner,true);
+        }else if(FieldTypes.IsFloatingVector(type)){
+            // 中のフィールドは整数に見えるので、要素の型で調べる
+            this.Repeat(type,type.GetGenericArguments()[0],at);
         }else if(field?.GetCustomAttribute<FixedBufferAttribute>() is {} buffer){
             this.Repeat(type,buffer.ElementType,at);
-        }else if(type.IsDefined(typeof(InlineArrayAttribute),false)){
-            this.Repeat(type,FieldTypes.Fields(type).First().Field.FieldType,at);
         }else{
-            foreach(var (part,place) in FieldTypes.Fields(type)){
-                this.Collect(part.FieldType,part,at+place);
+            var outer=this.isKept;
+            this.isKept|=keepsOwnEquality&&HasOwnEquality(type);
+            if(type.IsDefined(typeof(InlineArrayAttribute),false)){
+                this.Repeat(type,FieldTypes.Fields(type).First().Field.FieldType,at);
+            }else{
+                foreach(var (part,place) in FieldTypes.Fields(type)){
+                    this.Collect(part.FieldType,part,at+place);
+                }
             }
+            this.isKept=outer;
         }
     }
+    /// <summary>同じ決まりで、中の値を調べる組。</summary>
+    private ValueSteps Inner()=>new(keepsOwnEquality){isKept=this.isKept};
+    private void AddScalar<TValue>(Scalar<TValue> step){
+        if(!this.isKept){
+            this.normalizing.Add(step);
+        }else{
+        }
+        if(step.CanRefuse){
+            this.refusing.Add(step);
+        }else{
+        }
+    }
+    private void AddOptional(Type type,Type underlying,int at,ValueSteps inner,bool clears){
+        var value=type.GetField("value",BindingFlags.Instance|BindingFlags.NonPublic)!;
+        var place=new Optional.Place(at,Padding.SizeOf(type),at+Padding.OffsetOf(type,value),Padding.SizeOf(underlying));
+        if(clears||inner.cleaning.Count!=0){
+            this.cleaning.Add(new Optional(place,inner.Cleaning,clears));
+        }else{
+        }
+        if(inner.normalizing.Count!=0){
+            this.normalizing.Add(new Optional(place,inner.Normalizing,false));
+        }else{
+        }
+        if(inner.refusing.Count!=0){
+            this.refusing.Add(new Optional(place,inner.Refusing,false));
+        }else{
+        }
+    }
+    /// <summary>
+    /// <c>Equals</c> を自分で書いた構造体か。.NET の組と、コンパイラーが <c>Equals</c> を作った record、生成した行型は除く。
+    /// </summary>
+    private static bool HasOwnEquality(Type type){
+        if(FieldTypes.IsSystem(type)&&typeof(ITuple).IsAssignableFrom(type)){
+            return false;
+        }else if(type.GetNestedType("Strategy") is {} strategy&&typeof(IRecordStrategy<>).MakeGenericType(type).IsAssignableFrom(strategy)){
+            return false;
+        }else if(IsWritten(type.GetMethod(nameof(object.Equals),[typeof(object)])!)){
+            return true;
+        }else{
+            var equatable=typeof(IEquatable<>).MakeGenericType(type);
+            return equatable.IsAssignableFrom(type)&&IsWritten(type.GetInterfaceMap(equatable).TargetMethods[0]);
+        }
+        bool IsWritten(MethodInfo method)=>method.DeclaringType==type&&!method.IsDefined(typeof(CompilerGeneratedAttribute),false);
+    }
     private void Repeat(Type type,Type element,int at){
-        var inner=new ValueSteps();
+        var inner=this.Inner();
         inner.Collect(element,null,0);
         if(inner.cleaning.Count!=0){
             this.cleaning.Add(new Repeated(at,Padding.SizeOf(type),Padding.SizeOf(element),inner.Cleaning));
@@ -102,8 +184,22 @@ internal sealed class ValueSteps{
             this.normalizing.Add(new Repeated(at,Padding.SizeOf(type),Padding.SizeOf(element),inner.Normalizing));
         }else{
         }
+        if(inner.refusing.Count!=0){
+            this.refusing.Add(new Repeated(at,Padding.SizeOf(type),Padding.SizeOf(element),inner.Refusing));
+        }else{
+        }
     }
-    private sealed class Scalar<TValue>(int at,Func<TValue,TValue> normalize):ValueStep{
+    private sealed class Scalar<TValue>(int at,Func<TValue,TValue> normalize,Func<TValue,bool>? isRefused):ValueStep{
+        internal bool CanRefuse=>isRefused is not null;
+        internal override bool HasRefused(ReadOnlySpan<byte> values,int stride){
+            for(;!values.IsEmpty;values=values[stride..]){
+                if(isRefused!(Unsafe.ReadUnaligned<TValue>(ref MemoryMarshal.GetReference(values.Slice(at,Unsafe.SizeOf<TValue>()))))){
+                    return true;
+                }else{
+                }
+            }
+            return false;
+        }
         internal override void Apply(Span<byte> values,int stride){
             for(;!values.IsEmpty;values=values[stride..]){
                 ref var place=ref MemoryMarshal.GetReference(values.Slice(at,Unsafe.SizeOf<TValue>()));
@@ -114,6 +210,15 @@ internal sealed class ValueSteps{
     /// <summary><see cref="Nullable{T}"/>。値があるかの印は、先頭の1バイト。</summary>
     private sealed class Optional(Optional.Place place,ValueStep[] inner,bool clears):ValueStep{
         internal readonly record struct Place(int At,int Size,int ValueAt,int ValueSize);
+        internal override bool HasRefused(ReadOnlySpan<byte> values,int stride){
+            for(;!values.IsEmpty;values=values[stride..]){
+                if(values[place.At]!=0&&AnyRefused(inner,values.Slice(place.ValueAt,place.ValueSize),place.ValueSize)){
+                    return true;
+                }else{
+                }
+            }
+            return false;
+        }
         internal override void Apply(Span<byte> values,int stride){
             for(;!values.IsEmpty;values=values[stride..]){
                 if(values[place.At]!=0){
@@ -127,14 +232,38 @@ internal sealed class ValueSteps{
     }
     /// <summary>構造体の中に続けて置いた、同じ型の値。</summary>
     private sealed class Repeated(int at,int size,int elementSize,ValueStep[] inner):ValueStep{
+        internal override bool HasRefused(ReadOnlySpan<byte> values,int stride){
+            for(;!values.IsEmpty;values=values[stride..]){
+                if(AnyRefused(inner,values.Slice(at,size),elementSize)){
+                    return true;
+                }else{
+                }
+            }
+            return false;
+        }
         internal override void Apply(Span<byte> values,int stride){
             for(;!values.IsEmpty;values=values[stride..]){
                 ApplyAll(inner,values.Slice(at,size),elementSize);
             }
         }
     }
+    /// <summary>null かもしれない文字列。値は変えない。</summary>
+    private sealed class MissingText(int at):ValueStep{
+        internal override void Apply(Span<byte> values,int stride){
+        }
+        internal override bool HasRefused(ReadOnlySpan<byte> values,int stride){
+            for(;!values.IsEmpty;values=values[stride..]){
+                if(FieldMemory.Reference(ref MemoryMarshal.GetReference(values),at) is null){
+                    return true;
+                }else{
+                }
+            }
+            return false;
+        }
+    }
     /// <summary>列のあるバイトは0xFF、すき間は0の印で、すき間を消す。</summary>
     private sealed class Gaps(int at,byte[] mask):ValueStep{
+        internal override bool HasRefused(ReadOnlySpan<byte> values,int stride)=>false;
         internal override void Apply(Span<byte> values,int stride){
             for(;!values.IsEmpty;values=values[stride..]){
                 for(var i=0;i<mask.Length;i++){

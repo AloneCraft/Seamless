@@ -48,11 +48,8 @@ public static class ScalarNormalization{
         return new decimal(unchecked((int)low),unchecked((int)middle),unchecked((int)high),bits[3]<0,scale);
     }
 
-    public static DateTime Normalize(DateTime value)=>value.Kind switch{
-        DateTimeKind.Utc=>value,
-        DateTimeKind.Local=>value.ToUniversalTime(),
-        _=>DateTime.SpecifyKind(value,DateTimeKind.Utc)
-    };
+    /// <summary>時刻は変えずに、種類だけを UTC にする。ローカル時刻も換算しない。C# の等しさは種類を見ないので、等しい値が同じ1つの値になる。</summary>
+    public static DateTime Normalize(DateTime value)=>DateTime.SpecifyKind(value,DateTimeKind.Utc);
 
     public static DateTimeOffset Normalize(DateTimeOffset value)=>value.ToUniversalTime();
     public static float? Normalize(float? value)=>value.HasValue?Normalize(value.GetValueOrDefault()):null;

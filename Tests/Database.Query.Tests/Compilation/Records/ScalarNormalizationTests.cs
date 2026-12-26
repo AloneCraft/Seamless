@@ -53,13 +53,14 @@ public sealed class ScalarNormalizationTests{
     [InlineData(DateTimeKind.Unspecified)]
     [InlineData(DateTimeKind.Utc)]
     [InlineData(DateTimeKind.Local)]
-    public void DateTime_NormalizesKindAndInstant(DateTimeKind kind){
+    public void DateTime_SetsKindWithoutChangingTime(DateTimeKind kind){
         foreach(var ticks in new[]{DateTime.MinValue.Ticks,new DateTime(2026,11,7,12,34,56).Ticks,DateTime.MaxValue.Ticks}){
             var input=new DateTime(ticks,kind);
-            var expected=kind==DateTimeKind.Local?input.ToUniversalTime():DateTime.SpecifyKind(input,DateTimeKind.Utc);
             var normalized=ScalarNormalization.Normalize(input);
             Assert.Equal(DateTimeKind.Utc,normalized.Kind);
-            Assert.Equal(expected.Ticks,normalized.Ticks);
+            // ローカル時刻も換算しない
+            Assert.Equal(ticks,normalized.Ticks);
+            Assert.Equal(input,normalized);
         }
     }
 
