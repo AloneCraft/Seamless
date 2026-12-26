@@ -2,6 +2,7 @@ using System.Globalization;
 using Seamless.Database.Compilation;
 using Seamless.Database.Oracle;
 using Seamless.Database.Rdbms;
+using Seamless.Database.SqlServer;
 using Xunit.Abstractions;
 
 namespace Database.Verification.Tests;
@@ -163,6 +164,21 @@ public sealed class OracleProcedures(ITestOutputHelper output){
         Assert.Contains("トリガーのある表へ",Assert.Throws<NotSupportedException>(()=>Written(continued,("dbo","Work"))).Message,StringComparison.Ordinal);
         Assert.Contains("出力引数",Assert.Throws<NotSupportedException>(()=>Written(Procedure("Refused",[Input("a","int") with{IsOutput=true,DefaultValue=Constant(1)}],insert))).Message,StringComparison.Ordinal);
         Assert.Contains("所有者",Assert.Throws<NotSupportedException>(()=>Written(Procedure("Refused",[],insert) with{ExecuteAsOwner=true})).Message,StringComparison.Ordinal);
+    }
+    /// <summary>外した既定値の列を省くと、黙って違う値が入る。その列に値を書く INSERT だけを書く。</summary>
+    [Fact,Trait("Category","Unit")]
+    public void AnInsertWithoutALeftOutDefaultIsRefused(){
+        static ColumnCatalog Column(int ordinal,string name,string type,string? value)=>new(ordinal,name,SqlServerTypeMapper.Map(type,false,(short)(type=="int"?4:8),(byte)(type=="int"?10:27),(byte)(type=="int"?0:7)),false,value){
+            DefaultExpression=value is null?null:SqlServerConstraintExpression.Parse(value,check:false)};
+        var catalog=new DatabaseCatalog("Defaults",[new("dbo",[new("Dated",[Column(0,"Id","int",null),Column(1,"Lost","datetime2","('01/02/2026')"),Column(2,"Kept","int","((7))")],null)])]);
+        var source=new NativeTypeSource(catalog,new("Defaults","",[OracleWriter.Row("dbo",catalog.Schemas[0].Tables[0])],[]));
+        string Text(params string[] columns)=>string.Join("\n",new OracleWriter(source).Object(Procedure("Add",[],new NativeProcedureInsertRows("dbo","Dated",[..columns],[new([..columns.Select(static _=>Constant(null))])],null)),[]));
+        foreach(string[] columns in new string[][]{["Id"],["Id","Kept"]}){
+            var error=Assert.Throws<NotSupportedException>(()=>Text(columns));
+            Assert.Contains("既定値を書き出せなかった列を省く INSERT",error.Message,StringComparison.Ordinal);
+            Assert.EndsWith("Dated.Lost",error.Message,StringComparison.Ordinal);
+        }
+        Assert.Contains("INSERT INTO",Text("Id","Lost"),StringComparison.Ordinal);
     }
 
     // ---- 意味の並び ----

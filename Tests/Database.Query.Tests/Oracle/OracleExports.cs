@@ -243,6 +243,51 @@ public sealed class OracleExports(ITestOutputHelper output){
         });
     }
 
+    /// <summary>決まった日時の既定値と制約は、日時の定数になる。</summary>
+    [OracleFact]public async Task FixedTimesStayInTheTable(){
+        (string Type,byte Scale,string Default,string Expected)[] cases=[
+            ("datetime2",6,"('2026-01-02 03:04:05')","2026-01-02 03:04:05.0000000"),("datetime2",7,"('2026-01-02')","2026-01-02 00:00:00.0000000"),
+            ("datetime2",7,"('20260102')","2026-01-02 00:00:00.0000000"),("datetime2",3,"('2026-01-02 03:04:05.125')","2026-01-02 03:04:05.1250000"),
+            ("datetime2",6,"(N'2026-01-02T03:04:05.123456')","2026-01-02 03:04:05.1234560"),("datetime2",7,"('9999-12-31 23:59:59.9999999')","9999-12-31 23:59:59.9999999"),
+            ("date",0,"('2026-01-02')","2026-01-02 00:00:00.0000000"),("date",0,"('19000101')","1900-01-01 00:00:00.0000000"),
+            ("datetime",3,"('1900-01-01')","1900-01-01 00:00:00.0000000"),("datetime",3,"('19000101')","1900-01-01 00:00:00.0000000"),
+            ("datetime",3,"('20260102 03:04:05')","2026-01-02 03:04:05.0000000"),("datetime",3,"('1900-01-01 00:00:00')","1900-01-01 00:00:00.0000000")];
+        var dated=new TableCatalog("Dated",[Id(),..cases.Select(static (item,index)=>new ColumnCatalog(index+1,"T"+(index+1),Kind(item.Type,false,8,0,item.Scale),false,item.Default){DefaultExpression=SqlServerConstraintExpression.Parse(item.Default,check:false)})],
+            new("PK_Dated",[new("Id",false)]),null,null,[new("CK_Dated","([T1]>='2000-01-01')",false){Expression=SqlServerConstraintExpression.Parse("([T1]>='2000-01-01')",check:true)}]);
+        using var source=Publish(Catalog(dated),[]);
+        Assert.Empty(Refusals(source));
+        await Both(source,target=>{
+            Assert.Equal("",target.Try("INSERT INTO @dbo.\"Dated\"(\"Id\") VALUES(1)"));
+            for(var index=0;index<cases.Length;index++){
+                Assert.Equal([cases[index].Expected],target.Lines($"SELECT TO_CHAR(CAST(\"T{index+1}\" AS TIMESTAMP(7)),'YYYY-MM-DD HH24:MI:SS.FF7') AS text FROM @dbo.\"Dated\""));
+            }
+            Assert.Equal("ORA-02290",target.Try("INSERT INTO @dbo.\"Dated\"(\"Id\",\"T1\") VALUES(2,TIMESTAMP '1999-12-31 00:00:00')"));
+        });
+    }
+
+    /// <summary>書けない既定値は、それだけを外して知らせる。表、行、外部キーは残る。</summary>
+    [OracleFact]public async Task DefaultsThatOracleCannotKeepAreLeftOut(){
+        // どれも、言葉の設定や、日付の並びの設定で答えが変わる日付。
+        static ColumnCatalog Dated(int ordinal,string name,string type,string value,bool nullable)=>new(ordinal,name,Kind(type,nullable,8,0,7),false,value){DefaultExpression=SqlServerConstraintExpression.Parse(value,check:false)};
+        var dated=new TableCatalog("Dated",[Id(),Dated(1,"Swapped","datetime","('2026-01-02')",false),Dated(2,"Slashed","datetime2","('01/02/2026')",true),Dated(3,"Named","datetime2","('Jan 2 2026')",true),
+            new(4,"Kept",integer,false,"((7))"){DefaultExpression=SqlServerConstraintExpression.Parse("((7))",check:false)}],new("PK_Dated",[new("Id",false)]));
+        var child=new TableCatalog("Child",[Id(),new(1,"Item",integer,false)],new("PK_Child",[new("Id",false)]),null,[new("FK_Child","dbo","Dated",[("Item","Id")],"NO_ACTION","NO_ACTION")]);
+        var made=new DateTime(2024,2,29,12,30,15);
+        using var source=Publish(Catalog(dated,child),new(){["Dated"]=[[1,made,made,null,3]],["Child"]=[[1,1]]});
+        Assert.Empty(Refusals(source));
+        var left=Prepare(source,new("","any"),[]).Differences.Where(static item=>item.Code=="ORACLE_DEFAULT").ToArray();
+        foreach(var difference in left){output.WriteLine(difference.Column+" "+difference.Difference);}
+        Assert.Equal(["Swapped","Slashed","Named"],left.Select(static item=>item.Column));
+        Assert.All(left,static item=>Assert.Contains("2026",item.Difference,StringComparison.Ordinal));
+        await Both(source,target=>{
+            Assert.Equal(["1|2024-02-29 12:30:15|3"],target.Lines("SELECT \"Id\"||'|'||TO_CHAR(\"Swapped\",'YYYY-MM-DD HH24:MI:SS')||'|'||\"Kept\" AS text FROM @dbo.\"Dated\""));
+            Assert.Equal("ORA-01400",target.Try("INSERT INTO @dbo.\"Dated\"(\"Id\") VALUES(2)"));
+            Assert.Equal("",target.Try("INSERT INTO @dbo.\"Dated\"(\"Id\",\"Swapped\") VALUES(2,TIMESTAMP '2026-01-02 00:00:00')"));
+            Assert.Equal(["7||"],target.Lines("SELECT \"Kept\"||'|'||\"Slashed\"||'|'||\"Named\" AS text FROM @dbo.\"Dated\" WHERE \"Id\"=2"));
+            Assert.Equal("ORA-02291",target.Try("INSERT INTO @dbo.\"Child\"(\"Id\",\"Item\") VALUES(2,9)"));
+        });
+    }
+
     /// <summary>計算列の値は書かず、書き出した先が計算する。</summary>
     [OracleFact]public async Task ComputedColumnsAreCalculatedByTheTarget(){
         var money=Kind("money",false,8,19,4);

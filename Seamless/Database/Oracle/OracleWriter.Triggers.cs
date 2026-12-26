@@ -49,7 +49,7 @@ internal sealed partial class OracleWriter{
             this.states.Parameters[name]=default;
             this.parameters[name]=this.Quote(name);
         }
-        this.VariableStates(statements);
+        this.states.Variables(statements);
         this.indent=2;
         this.Statements(statements);
         this.indent=0;
