@@ -13,7 +13,8 @@ namespace Seamless.Database.SqlServer.Functions;
 /// <remarks>
 /// SQL_ で始まる照合順序の varchar は、本物では SQL 独自の並び順を使う。ここでは Windows の照合順序と同じ比較で代用している。
 /// 記号(ハイフンなど)を含む文字列の大小が本物と違うことがある(等しいかどうかは変わらない)。
-/// 末尾の _NOPAD は MySQL の utf8mb4_0900_ で始まる照合順序に合わせた物で、形の違う引用符(" と “ など)を、アクセントの違いではなく別の文字とする。
+/// 末尾の _NOPAD は MySQL の utf8mb4_0900_ で始まる照合順序に合わせた物。
+/// 形の違う引用符(" と “ など)は、MySQL でも SQL Server でも別の文字である。.NET はアクセントの違いとするので、アクセントを無視する _AI と、並び順も合わせる _NOPAD では、別の文字として比べる。
 /// </remarks>
 public sealed class SqlCollation{
     private sealed class CollatedComparer(SqlCollation collation):StringComparer{
@@ -77,7 +78,7 @@ public sealed class SqlCollation{
         }
         this.Options=options;
         this.IgnoresTrailingSpaces=!keepsTrailingSpaces;
-        this.SeparatesQuotes=keepsTrailingSpaces;
+        this.SeparatesQuotes=keepsTrailingSpaces||options.HasFlag(CompareOptions.IgnoreNonSpace);
     }
     internal string CultureName=>this.culture.Name;
     /// <summary>照合順序の名前。</summary>

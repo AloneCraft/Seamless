@@ -6,6 +6,8 @@ public sealed partial class SqlQueryEngine{
     [InlineData("SQL_Latin1_General_CP1_CI_AS","ALFKI","alfki ",true)]
     [InlineData("SQL_Latin1_General_CP1_CI_AS","CAFE","café",false)]
     [InlineData("Latin1_General_CI_AI","CAFE","café ",true)]
+    [InlineData("Latin1_General_CI_AI","\"","“",false)]
+    [InlineData("Japanese_XJIS_140_CI_AI","'a","’a",false)]
     [InlineData("Latin1_General_BIN2","ALFKI","alfki",false)]
     [InlineData("Latin1_General_BIN2","ALFKI","ALFKI ",true)]
     [InlineData("Latin1_General_BIN2",""," ",true)]
