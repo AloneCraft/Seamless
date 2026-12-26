@@ -16,6 +16,7 @@ public sealed class MySqlImports(ITestOutputHelper output){
     private sealed record Parent(int A,string B);
     private sealed record Loose(long RowId,int? V);
     private sealed record RowOf<T>(int Id,T? Value);
+    private sealed record Cut(int Id,int? A,int? G);
 
     private static readonly string[] schema=[
         """
@@ -83,6 +84,28 @@ public sealed class MySqlImports(ITestOutputHelper output){
                 Assert.EndsWith("`id`='7'",error.Message);
             }
         }
+    }
+
+    /// <summary>列に入らない答えを、元の DB が切って入れた計算列の行で、理由を付けて止まること。</summary>
+    [MySqlFact]public async Task CutComputedValuesStopTheImport(){
+        await using var server=await MySqlServer.CreateAsync([],[("schema",["SET sql_mode=''","CREATE TABLE cut(id int PRIMARY KEY,a int,g int AS(a+1) STORED)","INSERT INTO cut(id,a) VALUES(1,NULL),(2,5),(7,2147483647)",
+            "CREATE TABLE kept(id int PRIMARY KEY,a int,v varchar(5) COLLATE utf8mb4_0900_ai_ci NOT NULL,g int AS(a+1),h varchar(12) COLLATE utf8mb4_0900_ai_ci AS(CONCAT(v,'-',v)) STORED)","INSERT INTO kept(id,a,v) VALUES(1,NULL,''),(2,2147483646,'É日本')"])]);
+        Assert.Empty(server.Failures);
+        var (_,tables)=await Tables(server);
+        foreach(var capture in new[]{false,true}){
+            using(var source=new MySqlImportSource(server.Connect(),[tables["cut"]],capture,default)){
+                var error=Assert.Throws<NotSupportedException>(()=>{
+                    if(capture){source.StageForImport(new("",[],""),static ()=>false,static (_,_)=>{},default);}
+                    _=source.ReadTable<Cut>(Key(tables["cut"])).Count();
+                });
+                output.WriteLine(error.Message);
+                Assert.StartsWith("cut の列 g ",error.Message);
+                Assert.Contains("式の答えと違います",error.Message);
+                Assert.EndsWith("`id`='7'",error.Message);
+            }
+        }
+        using var whole=new MySqlImportSource(server.Connect(),[tables["kept"]],true,default);
+        whole.StageForImport(new("",[],""),static ()=>false,static (_,_)=>{},default);
     }
 
     /// <summary>止めた行を、2つの列の主キーでも、主キーの無い表でも探せること。</summary>

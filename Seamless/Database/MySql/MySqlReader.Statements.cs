@@ -513,6 +513,7 @@ internal sealed partial class MySqlReader{
         var (relation,_)=this.Written(insert.Schema,insert.Table,insert.Table);
         this.scope=null;
         var columns=insert.Columns.Length!=0?insert.Columns:[..relation.Columns.Select(static column=>column.Name)];
+        if(insert.Columns.Length==0){insert=insert with{Rows=[..insert.Rows.Select(row=>row.Length==0?new MySqlExpression?[columns.Length]:row)]};}
         var types=columns.Select(column=>Column(relation,column)).ToArray();
         if(!numbers&&relation is{Work:not null,Identity:not null}){throw UnknownNumbers(relation.Name);}
         if(insert.Numbers is{} remembered&&remembered!=relation.Identity is not null||insert is{Numbers:true,Query:not null}){throw Refuse("最後に付けた番号の覚え方が、Seamless の書いた形と違うため、意味が分かりません。");}
@@ -525,9 +526,10 @@ internal sealed partial class MySqlReader{
         // どの行も DEFAULT の列は、書かないのと同じ。
         var kept=Enumerable.Range(0,columns.Length).Where(index=>index!=identity&&(insert.Query is not null||insert.Rows.Any(row=>row[index] is not null))).ToArray();
         RefuseUnfilled(relation,kept.Select(index=>columns[index]));
-        if(kept.Length==0){throw Refuse("値を1つも書かない INSERT は、まだ変換できません。");}
+        if(kept.Length==0&&insert.Rows.Length!=1){throw Refuse("値を1つも書かない行を、1つの INSERT でいくつも足す形は、対応する文がありません。1行ずつの INSERT に分けてください。");}
         var target=$"INSERT INTO {relation.Text}({string.Join(",",kept.Select(index=>Quote(columns[index])))}) ";
-        if(insert.Query is not null){
+        if(kept.Length==0){this.Line($"INSERT INTO {relation.Text} DEFAULT VALUES;");}
+        else if(insert.Query is not null){
             if(insert.Query.Order.Length!=0&&insert.Query.Count is null){
                 if(!numbers&&relation.Identity is not null){throw Refuse("並べ替えた順に番号を付けて足す形は、順が決まらないため、変換できません。");}
             }
