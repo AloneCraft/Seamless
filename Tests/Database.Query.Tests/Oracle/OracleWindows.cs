@@ -90,12 +90,13 @@ public sealed class OracleWindows(ITestOutputHelper output){
     public Task NumbersAndNeighborsAreTheSameWithEmptyTexts()=>this.Compare("TextsRequired",static shape=>shape.Empties);
     private async Task Compare(string set,Func<Shape,string> refused){
         var tables=CrossProductFiles.Tables(set);
-        using var csharp=Translate(set,tables);
+        var problems=new List<string>();
+        using var csharp=Translate(set,tables,problems);
         var type=csharp.DatabaseType;
         var catalog=PublishedSqlObjects.BindAuthoredTableRules(type,SeamlessCatalogReader.Read(type).Catalog,default);
         var analysis=PublishedSqlObjects.ReadAnalysis(type,CancellationToken.None)!;
         var types=new NativeTypeSource(catalog,analysis.Database);
-        var (written,problems)=(new List<OracleDefinition>(),new List<string>());
+        var written=new List<OracleDefinition>();
         foreach(var shape in shapes){
             var query=analysis.Database.Queries.SingleOrDefault(item=>item.Name==shape.Name);
             if(query is null){
@@ -133,14 +134,13 @@ public sealed class OracleWindows(ITestOutputHelper output){
         Assert.True(problems.Count==0,string.Join("\n",problems));
     }
     // 表の宣言は保存してある C# から読み、手続きだけを T-SQL から変換する。
-    private static CrossProductCSharp Translate(string set,CrossTable[] tables){
+    private static CrossProductCSharp Translate(string set,CrossTable[] tables,List<string> problems){
         using var declared=new CrossProductCSharp([..CrossProductFiles.CSharp(set).Select(static file=>new GeneratedSourceFile(file.Path,file.Content))],tables);
-        var catalog=SeamlessCatalogReader.Read(declared.DatabaseType).Catalog;
+        var catalog=PublishedSqlObjects.BindAuthoredTableRules(declared.DatabaseType,SeamlessCatalogReader.Read(declared.DatabaseType).Catalog,default);
         catalog=catalog with{Name=CrossProductFiles.DatabaseName,Schemas=[..catalog.Schemas.Select(static schema=>schema.Name!="dbo"?schema:new SchemaCatalog(schema.Name,schema.Tables,[],[..shapes.Select(static shape=>
             new RoutineCatalog("dbo",shape.Name,RoutineKind.StoredProcedure,null,[],[],"CREATE PROCEDURE dbo."+shape.Name+" AS BEGIN SET NOCOUNT ON; "+shape.Sql+"; END",false,1,0){SourceObjectType="P"})]))]};
         var generated=CSharpDatabaseGenerator.GenerateManagedImport(catalog,new ViewImportOptions(new SqlServerViewTranslator()){PreserveDuplicateRows=true});
-        var untranslated=generated.Compatibility.Where(static issue=>shapes.Any(shape=>shape.Name==issue.Name)&&issue.Code!="PROCEDURE_STOPS_ON_ERROR").Select(static issue=>issue.Name+" — "+issue.Code+" "+issue.Difference).ToArray();
-        Assert.True(untranslated.Length==0,string.Join("\n",untranslated));
+        problems.AddRange(generated.Compatibility.Where(static issue=>shapes.Any(shape=>shape.Name==issue.Name)&&issue.Code!="PROCEDURE_STOPS_ON_ERROR").Select(static issue=>issue.Name+" — "+issue.Code+" "+issue.Difference));
         return new([..generated.Files.Select(static file=>new GeneratedSourceFile(Path.GetFileName(file.RelativePath),file.Content))],tables);
     }
 }
