@@ -137,7 +137,7 @@ public sealed class OracleWindows(ITestOutputHelper output){
     private static CrossProductCSharp Translate(string set,CrossTable[] tables,List<string> problems){
         using var declared=new CrossProductCSharp([..CrossProductFiles.CSharp(set).Select(static file=>new GeneratedSourceFile(file.Path,file.Content))],tables);
         var catalog=PublishedSqlObjects.BindAuthoredTableRules(declared.DatabaseType,SeamlessCatalogReader.Read(declared.DatabaseType).Catalog,default);
-        catalog=catalog with{Name=CrossProductFiles.DatabaseName,Schemas=[..catalog.Schemas.Select(static schema=>schema.Name!="dbo"?schema:new SchemaCatalog(schema.Name,schema.Tables,[],[..shapes.Select(static shape=>
+        catalog=catalog with{Name=CrossProductFiles.DatabaseName,DefaultCollation=CrossProductServer.Collation,Schemas=[..catalog.Schemas.Select(static schema=>schema.Name!="dbo"?schema:new SchemaCatalog(schema.Name,schema.Tables,[],[..shapes.Select(static shape=>
             new RoutineCatalog("dbo",shape.Name,RoutineKind.StoredProcedure,null,[],[],"CREATE PROCEDURE dbo."+shape.Name+" AS BEGIN SET NOCOUNT ON; "+shape.Sql+"; END",false,1,0){SourceObjectType="P"})]))]};
         var generated=CSharpDatabaseGenerator.GenerateManagedImport(catalog,new ViewImportOptions(new SqlServerViewTranslator()){PreserveDuplicateRows=true});
         problems.AddRange(generated.Compatibility.Where(static issue=>shapes.Any(shape=>shape.Name==issue.Name)&&issue.Code!="PROCEDURE_STOPS_ON_ERROR").Select(static issue=>issue.Name+" — "+issue.Code+" "+issue.Difference));
