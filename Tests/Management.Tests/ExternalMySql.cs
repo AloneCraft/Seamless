@@ -53,6 +53,20 @@ public sealed class ExternalMySql{
         listener.Start();
         var port=((System.Net.IPEndPoint)listener.LocalEndpoint).Port;
         Assert.StartsWith("MySQL の返事が時間内に来ませんでした。",(await Fails($"Server=127.0.0.1;Port={port};User ID=reader;Connection Timeout=1")).Message,StringComparison.Ordinal);
+        if(OperatingSystem.IsLinux()){
+            // 受け付けを待つ列がいっぱいで、通信もつながらない番号。Windows では、すぐに断られる。
+            using var full=new System.Net.Sockets.TcpListener(System.Net.IPAddress.Loopback,0);
+            full.Start(0);
+            var busy=((System.Net.IPEndPoint)full.LocalEndpoint).Port;
+            var waiting=Enumerable.Range(0,4).Select(static _=>new System.Net.Sockets.Socket(System.Net.Sockets.SocketType.Stream,System.Net.Sockets.ProtocolType.Tcp)).ToArray();
+            try{
+                foreach(var socket in waiting){
+                    _=socket.ConnectAsync("127.0.0.1",busy).ContinueWith(static task=>task.Exception,TaskScheduler.Default);
+                    await Task.Delay(50);
+                }
+                Assert.StartsWith("MySQL の返事が時間内に来ませんでした。",(await Fails($"Server=127.0.0.1;Port={busy};User ID=reader;Connection Timeout=1")).Message,StringComparison.Ordinal);
+            }finally{foreach(var socket in waiting){socket.Dispose();}}
+        }
         listener.Stop();
         Assert.StartsWith("MySQL につながりません。",(await Fails($"Server=127.0.0.1;Port={port};User ID=reader")).Message,StringComparison.Ordinal);
     }
