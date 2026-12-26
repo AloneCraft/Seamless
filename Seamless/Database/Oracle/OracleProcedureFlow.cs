@@ -265,8 +265,13 @@ internal sealed partial class OracleProcedureFlow(NativeTypeSource source,Native
     private void Repeat(State state)=>this.loop=Join(this.loop!.Value,state);
     private static State Join(State left,State right)=>left.Depth==right.Depth
         ?new(left.Kept||right.Kept,left.Pending||right.Pending,left.Depth,left.Returned||right.Returned,left.Late||right.Late,left.Variables||right.Variables,Math.Max(left.Cursors,right.Cursors),left.Early||right.Early,
-            left.Points?.Intersect(right.Points??[]),left.Marks?.RemoveAll(mark=>right.Marks?.Contains(mark)!=true),left.Broken||right.Broken,left.Cleared||right.Cleared)
+            left.Points?.Intersect(right.Points??[]),Common(left.Marks??[],right.Marks??[]),left.Broken||right.Broken,left.Cleared||right.Cleared)
         :throw new NotSupportedException("場合によって取引を開いたり閉じたりする手続きは、Oracle の形で書けません。");
+    // どちらの道でも作ってある場所。道によって順番が違うと、片方へ取り消したときに、もう片方が残るかどうかが決まらない。
+    private static ImmutableList<string> Common(ImmutableList<string> left,ImmutableList<string> right){
+        var both=left.RemoveAll(mark=>!right.Contains(mark));
+        return both.SequenceEqual(right.RemoveAll(mark=>!left.Contains(mark)))?both:[];
+    }
     private static bool Same(State left,State right)=>left with{Points=null,Marks=null}==right with{Points=null,Marks=null}
         &&(left.Points??[]).SetEquals(right.Points??[])&&(left.Marks??[]).SequenceEqual(right.Marks??[]);
     private static bool? Compare(int depth,string comparison,int count)=>comparison switch{

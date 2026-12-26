@@ -166,6 +166,7 @@ public sealed class OracleProcedures(ITestOutputHelper output){
         var change=Update("Stock",Constant(2));
         var divide=Set("n",Divide(Constant(1),Constant(0)));
         var undo=new NativeScalarIf(Compare("==",n,Constant(1)),[rollback],[]);
+        var other=new NativeProcedureTransaction(NativeTransactionAction.Save,"other");
         (string Reason,NativeScalarStatement[] Statements)[] items=[
             ("前の書き込みが",[insert,change]),
             ("前の書き込みが",[insert,Throw("a")]),
@@ -184,6 +185,8 @@ public sealed class OracleProcedures(ITestOutputHelper output){
             ("元のエラーをもう一度起こす",[new NativeProcedureCatch([insert],[new NativeProcedureCatch([Throw("a")],[]),again])]),
             ("まだ作っていない",[declareN,begin,new NativeScalarIf(Compare("==",n,Constant(1)),[save],[]),undoHalf,commit]),
             ("まだ作っていない",[begin,save,commit,begin,undoHalf,commit]),
+            // 作った順番が道によって違うと、片方へ取り消した後に、もう片方が残っているとは限らない。
+            ("まだ作っていない",[declareN,begin,new NativeScalarIf(Compare("==",n,Constant(1)),[save,other],[other,save]),undoHalf,commit]),
             ("前の書き込みが",[begin,new NativeProcedureCatch([insert],[]),commit,change]),
             ("前の書き込みが",[declareN,begin,new NativeProcedureWhile(Compare("==",n,Constant(1)),[divide,commit,begin,insert]),commit]),
             ("取り消すことのある取引の中で",[new NativeProcedureCatch([begin,Result(Constant(1)),insert,commit],[undoOpen])]),
