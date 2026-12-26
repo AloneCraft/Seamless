@@ -14,8 +14,10 @@ namespace Database.Verification.Tests;
 public sealed class PostgreSqlWriteBacks{
     // 時差の付いた日時は、書き出しで断ると決めてある。
     private static readonly string[] zoned=["moments","order_kinds"];
+    // 2列以上の行の中に NULL と書いた物は、共通の読み取りがまだ読めない(設計書の「ルートへの頼み」)。
+    private static readonly string[] untyped=["value_rows","value_top","unnest_list","grouping_top"];
 
-    [PostgreSqlFact]public Task ViewsReturnTheSameRowsAfterWritingBack()=>Views(PostgreSqlViews.Tables+"ALTER TABLE app.orders DROP COLUMN moment;",[..PostgreSqlViews.translated.Where(static view=>!zoned.Contains(view.Name))]);
+    [PostgreSqlFact]public Task ViewsReturnTheSameRowsAfterWritingBack()=>Views(PostgreSqlViews.Tables+"ALTER TABLE app.orders DROP COLUMN moment;",[..PostgreSqlViews.translated.Where(static view=>!zoned.Contains(view.Name)&&!untyped.Contains(view.Name))]);
     [PostgreSqlFact]public Task CalculatedViewsReturnTheSameRowsAfterWritingBack(){
         var (tables,views)=PostgreSqlViews.Calculated();
         return Views(tables,views);
@@ -137,8 +139,16 @@ public sealed class PostgreSqlWriteBacks{
             }catch(global::Npgsql.PostgresException error){lines.Add("エラー "+error.SqlState+(error.SqlState=="P0001"?" "+error.MessageText:""));}
         }
         // 番号の列は、失敗して取り消した分も進む。同じ番号になることも確かめる。
-        foreach(var table in new[]{"items","log","pairs","empty"}){lines.Add(table+"\n"+await Answer(server,"app."+table));}
+        foreach(var table in new[]{"items","log","pairs","empty","films"}){lines.Add(table+"\n"+await Answer(server,"app."+table));}
         return string.Join("\n",lines);
+    }
+    /// <summary>行の中に NULL と書いたビューは、書き戻せないことを、名前と理由を出して断ること。共通の読み取りが直ったら、上の比較へ移す。</summary>
+    [PostgreSqlFact]public async Task RowsWithWrittenNullsAreRefused(){
+        await using var origin=await Create(PostgreSqlViews.Tables,[..PostgreSqlViews.translated.Where(static view=>untyped.Contains(view.Name)).Select(static view=>$"CREATE VIEW app.\"{view.Name}\" AS {view.Query}")]);
+        using var source=await Published(origin);
+        var refused=PostgreSqlExports.Refusals(source).Where(static failure=>untyped.Any(name=>failure.Object=="app."+name)).ToArray();
+        Assert.Equal(untyped.Select(static name=>"app."+name).Order(StringComparer.Ordinal),refused.Select(static failure=>failure.Object).Order(StringComparer.Ordinal));
+        Assert.All(refused,static failure=>Assert.Contains("CastExpression",failure.Reason,StringComparison.Ordinal));
     }
     /// <summary>時差の付いた日時を使う表とビューは、名前と理由を出して断ること。</summary>
     [PostgreSqlFact]public async Task MomentsWithOffsetsAreRefused(){

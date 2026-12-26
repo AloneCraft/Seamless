@@ -197,7 +197,15 @@ public sealed class PostgreSqlProcedureImports{
         ("watch","CREATE FUNCTION app.watch() RETURNS trigger LANGUAGE plpgsql AS 'BEGIN RETURN NEW; END'","型"),
         ("owner","CREATE PROCEDURE app.owner() LANGUAGE plpgsql SECURITY DEFINER AS 'BEGIN NULL; END'","SECURITY DEFINER"),
         ("looped",Body("CREATE PROCEDURE app.looped()","BEGIN FOR i IN 1..3 LOOP BEGIN INSERT INTO app.empty VALUES(i); EXCEPTION WHEN OTHERS THEN NULL; END; END LOOP; END"),"繰り返しの中"),
-        ("upsert",Body("CREATE PROCEDURE app.upsert()","BEGIN INSERT INTO app.empty VALUES(1) ON CONFLICT DO NOTHING; END"),"ON CONFLICT"),
+        ("upsert",Body("CREATE PROCEDURE app.upsert()","BEGIN INSERT INTO app.log(note) VALUES('x') ON CONFLICT DO NOTHING; END"),"番号の列"),
+        ("upsert_many",Body("CREATE PROCEDURE app.upsert_many()","BEGIN INSERT INTO app.empty VALUES(1),(2) ON CONFLICT DO NOTHING; END"),"1行の VALUES"),
+        ("upsert_wide",Body("CREATE PROCEDURE app.upsert_wide(a bigint)","BEGIN INSERT INTO app.empty VALUES(a) ON CONFLICT DO NOTHING; END"),"入りきらない"),
+        ("upsert_sum",Body("CREATE PROCEDURE app.upsert_sum(a integer)","BEGIN INSERT INTO app.empty VALUES(1,100/a) ON CONFLICT DO NOTHING; END"),"先に変数へ"),
+        ("upsert_checked",Body("CREATE PROCEDURE app.upsert_checked()","BEGIN INSERT INTO app.checked VALUES(1) ON CONFLICT DO NOTHING; END"),"CHECK"),
+        ("upsert_code",Body("CREATE PROCEDURE app.upsert_code()","BEGIN INSERT INTO app.watched VALUES(1) ON CONFLICT(id) WHERE id>0 DO NOTHING; END"),""),
+        ("upsert_free",Body("CREATE PROCEDURE app.upsert_free()","BEGIN INSERT INTO app.empty VALUES(1,'a') ON CONFLICT(v) DO NOTHING; END"),"一意の決まりがありません"),
+        ("upsert_open",Body("CREATE PROCEDURE app.upsert_open()","BEGIN INSERT INTO app.opened VALUES(1,NULL) ON CONFLICT(v) DO NOTHING; END"),"NULL を許す"),
+        ("two_matches",Body("CREATE PROCEDURE app.two_matches()","BEGIN UPDATE app.empty e SET id=1 FROM app.items i WHERE i.price=e.id; END"),"1行に決まりません"),
         ("guarded",Body("CREATE PROCEDURE app.guarded()","BEGIN INSERT INTO app.log(note) VALUES('x'); EXCEPTION WHEN unique_violation THEN NULL; END"),"そのまま取り込めなかった制約"),
         ("shift",Body("CREATE PROCEDURE app.shift()","BEGIN UPDATE app.empty SET id=id+1; END"),"行の順"),
         ("numbered",Body("CREATE PROCEDURE app.numbered()","BEGIN INSERT INTO app.log OVERRIDING SYSTEM VALUE VALUES(1); END"),"OVERRIDING"),
@@ -209,7 +217,7 @@ public sealed class PostgreSqlProcedureImports{
         ("no_default",Body("CREATE PROCEDURE app.no_default()","BEGIN INSERT INTO app.stamped(id) VALUES(1); END"),"既定値"),
         ("logged",Body("CREATE PROCEDURE app.logged()","BEGIN RAISE LOG 'x'; END"),"LOG")];
     [PostgreSqlFact]public async Task RoutinesThatWouldChangeAreRefused(){
-        await using var origin=await PostgreSqlServer.CreateAsync([],[("tables",[tables,"CREATE TABLE app.watched(id integer PRIMARY KEY);CREATE TABLE app.stamped(id integer PRIMARY KEY,t text DEFAULT current_user);"]),..refused.Select(static item=>(item.Name,new[]{item.Sql+";"})),
+        await using var origin=await PostgreSqlServer.CreateAsync([],[("tables",[tables,"CREATE TABLE app.watched(id integer PRIMARY KEY);CREATE TABLE app.opened(id integer PRIMARY KEY,v integer UNIQUE NULLS NOT DISTINCT);CREATE TABLE app.checked(id integer PRIMARY KEY CHECK(id>0));CREATE TABLE app.stamped(id integer PRIMARY KEY,t text DEFAULT current_user);"]),..refused.Select(static item=>(item.Name,new[]{item.Sql+";"})),
             ("trigger",["CREATE TRIGGER watching BEFORE INSERT ON app.watched FOR EACH ROW EXECUTE FUNCTION app.watch();"])]);
         Assert.Empty(origin.Failures);
         var catalog=await PostgreSqlCatalogReader.ReadAsync((sql,_)=>origin.ReadText(sql));
