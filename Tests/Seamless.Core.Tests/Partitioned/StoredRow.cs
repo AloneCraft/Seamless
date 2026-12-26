@@ -31,7 +31,7 @@ public partial class StoredRow{
     }
     /// <summary>錠の種類が違う表へ写し、キーでも引き直す。どちらの表も、行がファイルへ溢れる。</summary>
     private static void Copy<TKey,TValue,TLock>(Func<int,TKey> keyOf,Func<int,TValue> valueOf) where TKey:notnull where TLock:struct,ILockStrategy{
-        // 表は自分の行だけをファイルへ移すので、上限は表ごとに持つ
+        // 別々に作った表はメモリを譲り合わないので、上限は表ごとに持つ
         using var store=Create();
         using var other=Create();
         using var from=store.CreatePartitioned<TKey,TValue,TLock>("from");

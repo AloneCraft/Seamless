@@ -21,7 +21,7 @@ public class KeyBytes{
     }
     private static void Same<TKey,TValue>(Func<int,TKey> keyOf,Func<int,TValue> valueOf){
         const int Rows=60_000;
-        // 表は自分の行だけをファイルへ移すので、上限は表ごとに持つ
+        // 別々に作った表はメモリを譲り合わないので、上限は表ごとに持つ
         using var store=Create();
         using var keyStore=Create();
         using var data=store.CreatePartitioned<TKey,TValue>();
