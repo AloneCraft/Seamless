@@ -119,6 +119,13 @@ public sealed class StoredTable<TKey,TRecord>:Table<TKey,TRecord>,global::System
     internal IEqualityComparer<TKey>? GatewayKeyComparer{get;set;}
     internal bool KeysEqual(TKey first,TKey second)=>(this.GatewayKeyComparer??this.database.ExecutionResources.Codecs.GetEqualityComparer<TKey>()).Equals(first,second);
     internal TKey RecordKey(TRecord record)=>this.keySelector(record);
+    // 固定長の列だけの行は、保存できる長さを超えない。
+    private static readonly bool mayExceedStoredLength=global::System.Runtime.CompilerServices.RuntimeHelpers.IsReferenceOrContainsReferences<TKey>()
+        ||global::System.Runtime.CompilerServices.RuntimeHelpers.IsReferenceOrContainsReferences<TRecord>()||global::System.Runtime.CompilerServices.Unsafe.SizeOf<TKey>()>256;
+    /// <summary>確定の記録を書いた後では断れないので、取引へ書くときに確かめる。</summary>
+    internal void CheckStoredLength(TKey key,TRecord record){
+        if(mayExceedStoredLength&&this.rows is global::Seamless.Collections.Tsavorite.IStoredEntryLimit<TKey,TRecord> limit){limit.ThrowIfTooLarge(key,record,this.Name);}
+    }
     public override long LongCount {
         get {
             if(this.database.TryGetImplicitCollection(this,out var implicitRows)){return global::System.Linq.Enumerable.LongCount(implicitRows);}

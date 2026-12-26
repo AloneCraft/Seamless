@@ -66,7 +66,7 @@ namespace Tsavorite.core
         /// occupy 0..MaxInlineValueSizeLimit. For overflow / object values (R11), the low <see cref="RecordDataHeader.kValueLengthBits"/> bits
         /// of the on-disk length are stored in the RDH field and can be any value 0..fieldMask; the dependency `MaxInlineValueSizeLimit ==
         /// fieldMask - 1` ensures the masked-low-N-bits encoding has a consistent contract with the inline-size validation in KVSettings.</para></summary>
-        public const int MaxInlineValueSizeLimit = (1 << RecordDataHeader.kValueLengthBits) - 2;
+        public const int MaxInlineValueSizeLimit = RecordDataHeader.MaximumInlineValueSize;
 
         /// <summary>Minimum allowed <see cref="MaxInlineKeySize"/> / <see cref="MaxInlineValueSize"/>.</summary>
         public const int MinMaxInlineSize = 0;  // Allow Garnet to be used as a pure object store, with no inline key/value support.
