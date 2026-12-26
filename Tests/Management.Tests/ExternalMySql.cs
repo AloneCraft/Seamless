@@ -514,13 +514,14 @@ public sealed class ExternalMySqlDefinitions(ITestOutputHelper output){
         ("decimal(12,2)","n*b"),("decimal(12,2)","n-(m- -1)"),("decimal(9,2)","n+n"),("decimal(14,6)","n*p"),("decimal(20,6)","n*(1-p)*b"),("decimal(20,4)","n+1"),("decimal(22,0)","wide*10"),("decimal(12,2)","IFNULL(n,0)*2"),("decimal(12,3)","n*1.5"),("decimal(14,2)","CAST(n AS decimal(14,2))+CAST(a AS signed)"),
         ("decimal(12,2)","-n"),("decimal(16,2)","q-n"),
         ("varchar(20)","CONCAT(w,'-',w)"),("varchar(40)","CONCAT(IFNULL(v,''),'です😀''\\\\x',w,'  ')"),("text","CONCAT(w,c)"),
-        ("int","s*s"),("int","t*t*t"),("int","t+t"),("int","IFNULL(s,0)+s"),("int","IFNULL(s*s,0)+1"),("decimal(12,2)","n+s*s"),("int","(s+s)*1000-(s-s)"),("int","2*(t*t)")
+        ("int","s*s"),("int","t*t*t"),("int","t+t"),("int","IFNULL(s,0)+s"),("int","IFNULL(s*s,0)+1"),("decimal(12,2)","n+s*s"),("int","(s+s)*1000-(s-s)"),("int","2*(t*t)"),
+        ("bit(1)","a IS NOT NULL"),("bit(1)","n IS NOT NULL"),("bit(1)","v IS NOT NULL"),("bit(1)","d IS NOT NULL"),("bit(1)","u IS NOT NULL")
     ];
     private static readonly (string Columns,string Reason)[] refusedComputed=[
         ("a int,g decimal(9,1) AS(a*1.55)","丸め"),("a int,b int,g bigint AS(a DIV b)","足し算"),("a int,b int,g decimal(20,4) AS(a/b)","足し算"),("a double,g double AS(a*2)","double の計算列"),("a double,g int AS(a*2)","列 a (double)"),
         ("a int,b int,g int AS(a*b-b)","int に入らない"),("a int,b int,g bigint AS(a*b)","64ビット"),("a bigint,g int AS(a+1)","列を bigint"),("a int,g int AS(IFNULL(a,-1))","0 以上"),("a decimal(20,4),b decimal(20,4),g decimal(28,8) AS(a*b-1)","途中の答え"),("a int,g smallint AS(a+1)","smallint の列"),("v varchar(5),g varchar(9) AS(CONCAT(v,'x'))","NULL になりうる"),
         ("v varchar(5) NOT NULL,g varchar(7) AS(CONCAT(v,'xyz'))","列の長さ 7"),("v varchar(5) NOT NULL,g char(9) AS(CONCAT(v,'x'))","char の列"),("v varchar(5) NOT NULL,g varchar(9) AS(UPPER(v))","CONCAT"),("a int,g varchar(20) AS(CONCAT('x',a))","文字の列と決まった文字"),
-        ("a int,g int AS(a+1),h int AS(g+1)","別の計算列 g"),("a int,g int AS(a)","そのまま写す"),("a int,g tinyint(1) AS(a IS NOT NULL)","元の列を int"),("a int,g bit(1) AS(a IS NOT NULL)","bit(1) の計算列"),("d date,g int AS(YEAR(d))","足し算"),
+        ("a int,g int AS(a+1),h int AS(g+1)","別の計算列 g"),("a int,g int AS(a)","そのまま写す"),("a int,g tinyint(1) AS(a IS NOT NULL)","元の列を bit(1)"),("a int,g tinyint(1) AS(a+1)","元の列を int"),("a int,g bit(1) AS(a IS NULL)","NULL でないことを調べる"),("a int,g bit(1) AS(a>0)","NULL でないことを調べる"),("a int NOT NULL,g bit(1) AS(a IS NOT NULL)","いつも 1"),("d date,g int AS(YEAR(d))","足し算"),
         ("n decimal(8,2),g decimal(9,2) AS(CAST(n AS decimal(5,2)))","型の変換"),("n decimal(8,2),g decimal(12,3) AS(IFNULL(n,0.125))","NULL の代わり")
     ];
     /// <summary>取り込んだ行と、取り込んだ後に書いた行の計算列が、元の DB と同じ値になること。</summary>
