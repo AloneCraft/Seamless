@@ -49,7 +49,7 @@ public sealed class CodecRegistry{
     private bool ParallelValue(Type type,HashSet<Type> visiting){
         var nullable=Nullable.GetUnderlyingType(type);if(nullable is not null){return this.ParallelValue(nullable,visiting);}
         if(type.IsEnum||IsScalar(type)){return true;}
-        if(!type.IsValueType||IsFixedText(type)||!visiting.Add(type)){return false;}
+        if(!type.IsValueType||!visiting.Add(type)){return false;}
         try{
             foreach(var member in this.GetMembers(type)){
                 if(member is not FieldInfo field||!this.ParallelValue(field.FieldType,visiting)){return false;}
@@ -93,7 +93,6 @@ public sealed class CodecRegistry{
             var nullable=Nullable.GetUnderlyingType(type);
             if(nullable is not null){return "nullable:"+this.Schema(nullable,visiting);}
             if(type.IsEnum){return PersistedTypeIdentity.FullName(type)+"|enum:"+this.Schema(Enum.GetUnderlyingType(type),visiting);}
-            if(IsFixedText(type)){return PersistedTypeIdentity.FullName(type)+"|fixed-text-utf16-v1";}
             if(IsScalar(type)){return PersistedTypeIdentity.FullName(type);}
             if(type.IsArray&&type.GetArrayRank()==1){return "array:"+this.Schema(type.GetElementType()!,visiting);}
             var anonymous=IsAnonymous(type);
@@ -109,7 +108,6 @@ public sealed class CodecRegistry{
         }finally{visiting.Remove(type);}
     }
     private static bool IsScalar(Type type)=>type==typeof(string)||type==typeof(Guid)||type==typeof(decimal)||Type.GetTypeCode(type) is TypeCode.Boolean or TypeCode.Byte or TypeCode.SByte or TypeCode.Int16 or TypeCode.UInt16 or TypeCode.Int32 or TypeCode.UInt32 or TypeCode.Int64 or TypeCode.UInt64 or TypeCode.Char or TypeCode.Single or TypeCode.Double or TypeCode.DateTime;
-    private static bool IsFixedText(Type type)=>type.IsGenericType&&type.GetGenericTypeDefinition()==typeof(global::Seamless.Collections.FixedText<>);
     private static bool IsAnonymous(Type type)=>type.IsDefined(typeof(CompilerGeneratedAttribute),false)&&type.Name.Contains("AnonymousType",StringComparison.Ordinal);
     private MemberInfo[] GetMembers(Type type){
         if(this.members.TryGetValue(type,out var result)){return result;}
@@ -133,11 +131,6 @@ public sealed class CodecRegistry{
         var nullable=Nullable.GetUnderlyingType(type);
         if(nullable is not null){this.Write(nullable,value,ref writer);return;}
         if(type.IsEnum){this.Write(Enum.GetUnderlyingType(type),Convert.ChangeType(value,Enum.GetUnderlyingType(type),System.Globalization.CultureInfo.InvariantCulture),ref writer);return;}
-        if(IsFixedText(type)){
-            var text=(global::Seamless.Collections.IFixedText)value;writer.Int32(text.Length);
-            for(var index=0;index<text.Length;index++){writer.Int16(unchecked((short)text[index]));}
-            return;
-        }
         if(type==typeof(Guid)){
             Span<byte> bytes=stackalloc byte[16];((Guid)value).TryWriteBytes(bytes);writer.Bytes(bytes);return;
         }
@@ -214,12 +207,6 @@ public sealed class CodecRegistry{
             for(var i=0;i<count;i++){array.SetValue(this.Read(elementType,ref reader),i);}
             return array;
         }
-        if(IsFixedText(type)){
-            var count=reader.Int32();var capacity=(int)type.GetProperty("Capacity",BindingFlags.Public|BindingFlags.Static)!.GetValue(null)!;
-            if(count<0||count>capacity||count>reader.Remaining/2){throw new InvalidDataException("Invalid fixed text length.");}
-            var characters=new char[count];for(var index=0;index<count;index++){characters[index]=unchecked((char)reader.Int16());}
-            return Activator.CreateInstance(type,[new string(characters)]);
-        }
         if(RuntimeFeature.IsDynamicCodeSupported&&this.fieldReaders.TryGetValue(type,out var cachedReader)){
             return this.ReadFields(type,cachedReader,ref reader);
         }
@@ -287,7 +274,7 @@ public sealed class CodecRegistry{
     }
 
     private bool CanBuildValueReader(Type type)=>
-        type.IsValueType&&!type.IsEnum&&!IsScalar(type)&&!IsFixedText(type)
+        type.IsValueType&&!type.IsEnum&&!IsScalar(type)
         &&Nullable.GetUnderlyingType(type) is null&&!this.registered.ContainsKey(type)
         &&type.GetConstructor(BindingFlags.Instance|BindingFlags.Public|BindingFlags.NonPublic,null,Type.EmptyTypes,null) is null;
 

@@ -358,21 +358,8 @@ public static class SeamlessCatalogReader{
             return name is not null&&stored.Contains(name)?properties.SingleOrDefault(property=>property.Name==name):null;
         }
 
-        PropertyInfo? TextProperty(ExpressionSyntax expression){
-            if(StoredProperty(expression) is {PropertyType:{} type} text&&type==typeof(string)){return text;}
-            var target=expression switch{
-                InvocationExpressionSyntax{Expression:MemberAccessExpressionSyntax{Expression:{} input,Name.Identifier.ValueText:"ToString"},
-                    ArgumentList.Arguments.Count:0}=>input,
-                ConditionalAccessExpressionSyntax{Expression:{} input,WhenNotNull:InvocationExpressionSyntax{
-                    Expression:MemberBindingExpressionSyntax{Name.Identifier.ValueText:"ToString"},ArgumentList.Arguments.Count:0}}=>input,
-                _=>null
-            };
-            if(target is null||StoredProperty(target) is not{} property){return null;}
-            var nullable=Nullable.GetUnderlyingType(property.PropertyType);
-            var valueType=nullable??property.PropertyType;
-            return (nullable is not null)==(expression is ConditionalAccessExpressionSyntax)
-                &&valueType.IsGenericType&&valueType.GetGenericTypeDefinition()==typeof(global::Seamless.Collections.FixedText<>)?property:null;
-        }
+        PropertyInfo? TextProperty(ExpressionSyntax expression)=>
+            StoredProperty(expression) is {PropertyType:{} type} text&&type==typeof(string)?text:null;
 
         SqlServerConstraintExpression? TextFormula(BinaryExpressionSyntax expression){
             const string functions="global::Seamless.Database.SqlServer.Functions.";
@@ -603,10 +590,6 @@ public static class SeamlessCatalogReader{
         if(type.FullName=="Seamless.Database.SqlServer.Types.Bit"){return new(DatabaseTypeKind.Byte,nullable,SqlTypeName:"bit");}
         if(SqlServer.Functions.SqlServerUdtBinary.SqlName(type) is{} name){
             return new(DatabaseTypeKind.Binary,nullable,name=="hierarchyid"?892:null,SqlTypeName:name,RuntimeType:type);
-        }
-        if(type.IsGenericType&&type.GetGenericTypeDefinition()==typeof(global::Seamless.Collections.FixedText<>)){
-            var capacity=(int)type.GetProperty("Capacity",BindingFlags.Public|BindingFlags.Static)!.GetValue(null)!;
-            return new(DatabaseTypeKind.String,nullable,capacity,SqlTypeName:"nvarchar");
         }
         return Type.GetTypeCode(type) switch{
             TypeCode.Boolean=>new(DatabaseTypeKind.Boolean,nullable,SqlTypeName:"bit"),

@@ -159,21 +159,6 @@ public static partial class CSharpDatabaseGenerator {
         }:originalCatalog;
         var files = new List<GeneratedSourceFile>();
         if(procedureFile is not null){files.Add(procedureFile);}
-        var textBuffers=schemas.SelectMany(schema=>schema.Tables.SelectMany(table=>table.Columns).Concat(schema.Routines.SelectMany(routine=>routine.Columns)))
-            .Select(column=>column.Source.Type)
-            .Where(type=>type.TextBufferType is not null).Select(type=>type.MaximumLength!.Value).Distinct().Order().ToArray();
-        if(textBuffers.Length>0){
-            var textSource=Header();
-            textSource.AppendLine($"namespace {typeNamespace}.TextWidths;");
-            foreach(var capacity in textBuffers){
-                textSource.AppendLine($"[global::System.Runtime.CompilerServices.InlineArray({capacity})]");
-                textSource.AppendLine($"public struct TextBuffer{capacity}:global::Seamless.Collections.IFixedTextBuffer{{");
-                textSource.AppendLine("    private char value;");
-                textSource.AppendLine($"    public static int Capacity=>{capacity};");
-                textSource.AppendLine("}");
-            }
-            files.Add(new("TextWidths.cs",textSource.ToString()));
-        }
         var decimalFormats=schemas.SelectMany(schema=>schema.Tables).SelectMany(table=>table.Columns).Select(column=>column.Source.Type)
             .Where(type=>type.DecimalFormatType is not null).Select(type=>(Precision:type.Precision!.Value,Scale:type.Scale!.Value)).Distinct().Order().ToArray();
         if(decimalFormats.Length>0){
@@ -761,7 +746,7 @@ public static partial class CSharpDatabaseGenerator {
                             {Source:{ComputedDefinition:null,Type:{Kind:DatabaseTypeKind.String,RuntimeType:null,SqlTypeName:"nvarchar" or "nchar"} type}} textColumn){
                         unlimited|=type.MaximumLength is null;
                         combinedWidth+=type.MaximumLength??0;
-                        values.Add(ReadText(textColumn));
+                        values.Add("this."+textColumn.Name);
                     }else{return null;}
                 }
                 return unlimited||combinedWidth<=4000?$"{functions}StringFunctions.Concat({string.Join(",",values)})":null;
@@ -801,13 +786,7 @@ public static partial class CSharpDatabaseGenerator {
                 ||table.Columns.FirstOrDefault(item=>item.Source.Name==input) is not
                     {Source:{ComputedDefinition:null,Type:{Kind:DatabaseTypeKind.String,RuntimeType:null}}} column){return null;}
             var method=expression.Operation==SqlConstraintOperation.JsonValue?"ValueProperty":"QueryProperty";
-            return $"{functions}JsonFunctions.{method}({ReadText(column)},{Literal(property)})";
-        }
-
-        static string ReadText(ColumnName column){
-            var name="this."+column.Name;
-            return column.Source.Type.TextBufferType is null?name
-                :name+(column.Source.Type.IsNullable?"?.ToString()":".ToString()");
+            return $"{functions}JsonFunctions.{method}(this.{column.Name},{Literal(property)})";
         }
 
         string? RenderBit(SqlServerConstraintExpression expression){
@@ -910,7 +889,7 @@ public static partial class CSharpDatabaseGenerator {
             if(expression is{Operation:SqlConstraintOperation.IsNull or SqlConstraintOperation.IsNotNull,
                 Left:{Operation:SqlConstraintOperation.Column,Column:{} name}}){
                 if(table.Columns.FirstOrDefault(column=>column.Source.Name==name) is not{} column||
-                    !column.Source.Type.IsNullable&&column.Source.Type is not{Kind:DatabaseTypeKind.String,RuntimeType:null,TextBufferType:null}){return null;}
+                    !column.Source.Type.IsNullable&&column.Source.Type is not{Kind:DatabaseTypeKind.String,RuntimeType:null}){return null;}
                 var isNull=expression.Operation==SqlConstraintOperation.IsNull;
                 var member="row."+column.Name;
                 if(isNull==unknown){return ([member],null,valueLevel);}
@@ -1090,8 +1069,7 @@ public static partial class CSharpDatabaseGenerator {
         (string Code,string? Nullable,string Optional)? TextColumn(SqlServerConstraintExpression expression){
             if(expression is not{Operation:SqlConstraintOperation.Column,Column:{} name}||table.Columns.FirstOrDefault(column=>column.Source.Name==name) is not{} column){return null;}
             var (code,nullable)=Member(column);
-            if(column.Source.Type.TextBufferType is null){return (code,nullable,code);}
-            return nullable is null?(code+".ToString()",null,code+".ToString()"):(code+".Value.ToString()",nullable,code+"?.ToString()");
+            return (code,nullable,code);
         }
     }
 
@@ -1277,6 +1255,7 @@ public static partial class CSharpDatabaseGenerator {
             if(table is not null&&column.Source.Type is { Kind:DatabaseTypeKind.String,Collation:{} collation }){
                 builder.AppendLine($"    [global::Seamless.Database.Collation({Literal(collation)})]");
             }
+            if(column.Source.Type is{DeclaresLength:true} text){builder.AppendLine($"    [{MaxLength(text)}]");}
             if(isGetter){
                 if(column.Source.IsComputedPersisted&&!managedImport){
                     SqlColumnDeclarations.Append(columnDefinitions,column.Name,new(){IsComputedPersisted=true},"        ");
@@ -1466,7 +1445,7 @@ public static partial class CSharpDatabaseGenerator {
 
     private static bool HasNativeSqlType(ColumnCatalog column,bool managedImport){
         if(column.IsSynthetic||column.Type is not { ResultSqlTypeName:null } type){return false;}
-        if(type.TextBufferType is not null){return true;}
+        if(type.DeclaresLength){return true;}
         if(type.DecimalFormatType is not null){return true;}
         if(type.XmlSchemaType is not null){return true;}
         if(type.RuntimeType==typeof(SqlXmlValue)){return type.XmlSchemaCollectionName is null;}
@@ -1551,7 +1530,7 @@ public static partial class CSharpDatabaseGenerator {
                     if(column.Type is{Kind:DatabaseTypeKind.String,SqlTypeName:"char" or "varchar" or "nchar" or "nvarchar" or "sysname",
                         MaximumLength:>0 and <=4000} text&&
                        !column.IsSynthetic&&column.ComputedDefinition is null&&NeedsBoundedText(column.Name,table)){
-                        return column with{Type=text with{TextBufferType=$"global::{typeNamespace}.TextWidths.TextBuffer{text.MaximumLength}"}};
+                        return column with{Type=text with{DeclaresLength=true}};
                     }
                     return column;
                 }).ToArray()
@@ -1573,6 +1552,7 @@ public static partial class CSharpDatabaseGenerator {
             if(column.Source.Type is { Kind:DatabaseTypeKind.String,Collation:{} collation }){
                 attribute=$"[property:global::Seamless.Database.Collation({Literal(collation)})] ";
             }
+            if(column.Source.Type is{DeclaresLength:true} text){attribute+=$"[property:{MaxLength(text)}] ";}
             if(preserveSqlNames){
                 var type=column.Source.Type;
                 if(FileName(column.Name)!=column.Source.Name){attribute+=$"[property:global::Seamless.Database.SqlName({Literal(column.Source.Name)})] ";}
@@ -1603,7 +1583,7 @@ public static partial class CSharpDatabaseGenerator {
     }
 
     private static bool MatchesInferredRoutineSqlType(DatabaseType type,bool useClrDateTime=false,string? sqlType=null){
-        var inferred=type.TextBufferType is not null&&type.MaximumLength is{} width?FormattableString.Invariant($"nvarchar({width})")
+        var inferred=type.DeclaresLength&&type.MaximumLength is{} width?FormattableString.Invariant($"nvarchar({width})")
             :SqlRoutineSignatures.ScalarSqlType(TypeName(type with{IsNullable=false}));
         if(inferred is null){return false;}
         var original=sqlType??type.SqlTypeName;
@@ -2090,11 +2070,10 @@ public static partial class CSharpDatabaseGenerator {
         }
         return result;
     }
+    // using を足すと .NET の Key と重なるので、属性は完全な名前で書く。
+    private static string MaxLength(DatabaseType type)=>
+        $"global::System.ComponentModel.DataAnnotations.MaxLength({type.MaximumLength!.Value.ToString(CultureInfo.InvariantCulture)})";
     private static string TypeName(DatabaseType type) {
-        if(type.TextBufferType is{} buffer){
-            var text=$"global::Seamless.Collections.FixedText<{buffer}>";
-            return type.IsNullable?text+"?":text;
-        }
         if(type.DecimalFormatType is{} format){
             var number=$"global::Seamless.Database.SqlServer.Types.FixedDecimal<{format}>";
             return type.IsNullable?number+"?":number;

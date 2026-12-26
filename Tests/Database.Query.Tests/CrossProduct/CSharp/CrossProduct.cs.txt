@@ -190,7 +190,7 @@ namespace CrossProduct{
                 public global::Seamless.Collections.ISet<global::CrossProduct.Views.dbo.NotExistsRows> NotExistsRows=>q.Database.dbo.Customers.Where(x1=>!global::System.Linq.Enumerable.Any(q.Database.dbo.Orders.Where(x2=>x2.CustomerId==x1.Id))).Select(x1=>new global::CrossProduct.Views.dbo.NotExistsRows((int?)x1.Id));
                 public global::Seamless.Collections.ISet<global::CrossProduct.Views.dbo.NotInRowsWithNull> NotInRowsWithNull=>q.Database.dbo.Customers.Where(x1=>!global::System.Linq.Enumerable.Any(q.Database.dbo.Orders.Where(x2=>x2.CustomerId==null||x1.Id==x2.CustomerId))).Select(x1=>new global::CrossProduct.Views.dbo.NotInRowsWithNull((int?)x1.Id));
                 public global::Seamless.Collections.ISet<global::CrossProduct.Views.dbo.NotSkipsNull> NotSkipsNull=>q.Database.dbo.Operands.Where(x1=>x1.P<=1).Select(x1=>new global::CrossProduct.Views.dbo.NotSkipsNull((int?)x1.Id));
-                public global::Seamless.Collections.ISet<global::CrossProduct.Views.dbo.NumberToText> NumberToText=>q.Database.dbo.Numbers.Select(x1=>new global::CrossProduct.Views.dbo.NumberToText((int?)x1.Id,x1.Whole?.ToString(global::System.Globalization.CultureInfo.InvariantCulture),global::Seamless.Database.SqlServer.Functions.ConversionFunctions.TruncateAnsi(global::Seamless.Database.SqlServer.Functions.ConversionFunctions.DecimalToString((decimal?)x1.Price,2),20)));
+                public global::Seamless.Collections.ISet<global::CrossProduct.Views.dbo.NumberToText> NumberToText=>q.Database.dbo.Numbers.Select(x1=>new global::CrossProduct.Views.dbo.NumberToText((int?)x1.Id,x1.Whole?.ToString(global::System.Globalization.CultureInfo.InvariantCulture),global::Seamless.Database.SqlServer.Functions.ConversionFunctions.DecimalToString((decimal?)x1.Price,2,"varchar",20)));
                 public global::Seamless.Collections.ISet<global::CrossProduct.Views.dbo.PartOfEmoji> PartOfEmoji=>q.Database.dbo.Texts.Where(x1=>x1.Id==14).Select(x1=>new global::CrossProduct.Views.dbo.PartOfEmoji((int?)x1.Id,(string?)(global::Seamless.Database.SqlServer.Functions.StringFunctions.Left(x1.Name,(long?)(long)3))));
                 public global::Seamless.Collections.ISet<global::CrossProduct.Views.dbo.PartOfText> PartOfText=>q.Database.dbo.Texts.Where(x1=>x1.Id!=13&&x1.Id!=14).Select(x1=>new global::CrossProduct.Views.dbo.PartOfText((int?)x1.Id,(string?)(global::Seamless.Database.SqlServer.Functions.StringFunctions.Left(x1.Name,(long?)(long)2)),(string?)(global::Seamless.Database.SqlServer.Functions.StringFunctions.Right(x1.Name,(long?)(long)2)),(string?)(global::Seamless.Database.SqlServer.Functions.StringFunctions.Substring(x1.Name,(long?)(long)2,(long?)(long)2)),(string?)(global::Seamless.Database.SqlServer.Functions.StringFunctions.Substring(x1.Name,(long?)(long)0,(long?)(long)2)),(string?)(global::Seamless.Database.SqlServer.Functions.StringFunctions.Substring(x1.Name,(long?)(long)9,(long?)(long)2))));
                 public global::Seamless.Collections.ISet<global::CrossProduct.Views.dbo.RemainderByZero> RemainderByZero=>q.Database.dbo.Operands.Select(x1=>new global::CrossProduct.Views.dbo.RemainderByZero((int?)x1.Id,(x1.A%x1.B)));
@@ -299,10 +299,10 @@ namespace CrossProduct{
                 x=global::Seamless.Database.SqlServer.Functions.SqlVariable.NVarChar("before",20);
                 string? y=global::Seamless.Database.SqlServer.Functions.SqlVariable.NVarChar(null,20);
                 y=global::Seamless.Database.SqlServer.Functions.SqlVariable.NVarChar("before",20);
-                sql.Assign(global::System.Linq.Enumerable.Select(q.Database.dbo.Work.Where(x2=>x2.Id==id), x2=>x2.Code.ToString()), row1=>{
+                sql.Assign(global::System.Linq.Enumerable.Select(q.Database.dbo.Work.Where(x2=>x2.Id==id), x2=>x2.Code), row1=>{
                     x=global::Seamless.Database.SqlServer.Functions.SqlVariable.NVarChar(row1,20);
                 });
-                y=global::Seamless.Database.SqlServer.Functions.SqlVariable.NVarChar((global::Seamless.Database.SqlServer.Functions.SqlSubquery.Scalar<string?>(global::System.Linq.Enumerable.Select(q.Database.dbo.Work.Where(x3=>x3.Id==id), x3=>x3.Code.ToString()))),20);
+                y=global::Seamless.Database.SqlServer.Functions.SqlVariable.NVarChar((global::Seamless.Database.SqlServer.Functions.SqlSubquery.Scalar<string?>(global::System.Linq.Enumerable.Select(q.Database.dbo.Work.Where(x3=>x3.Id==id), x3=>x3.Code))),20);
                 sql.Write(global::Seamless.Database.ResultSet.Of([global::Seamless.Database.ResultColumn.FromSql<string>("X",true,"nvarchar",20,null,null,"SQL_Latin1_General_CP1_CI_AS"),global::Seamless.Database.ResultColumn.FromSql<string>("Y",true,"nvarchar",20,null,null,"SQL_Latin1_General_CP1_CI_AS")],global::System.Linq.Enumerable.Select(global::Seamless.Linq.Set.Of(0), x4=>(x,y))));
                 return sql.ReturnStatus;
             }
@@ -409,7 +409,7 @@ namespace CrossProduct{
                 string? code=global::Seamless.Database.SqlServer.Functions.SqlVariable.NVarChar(null,2);
                 string? all=global::Seamless.Database.SqlServer.Functions.SqlVariable.NVarChar(null,50);
                 all=global::Seamless.Database.SqlServer.Functions.SqlVariable.NVarChar("",50);
-                foreach(var row1 in global::System.Linq.Enumerable.ToArray(global::Seamless.Database.ResultSet.Of([global::Seamless.Database.ResultColumn.FromSql<string>("Code",true,"nvarchar",10,null,null,"SQL_Latin1_General_CP1_CI_AS"),global::Seamless.Database.ResultColumn.FromSql<int>("__seamless_order_1",true,"int",4,null,null,null)],global::System.Linq.Enumerable.Select(q.Database.dbo.Work, x2=>(x2.Code.ToString(),(int?)x2.Id))).WithSqlOrder(row3=>row3.Item1,(1,false)).Rows)){
+                foreach(var row1 in global::System.Linq.Enumerable.ToArray(global::Seamless.Database.ResultSet.Of([global::Seamless.Database.ResultColumn.FromSql<string>("Code",true,"nvarchar",10,null,null,"SQL_Latin1_General_CP1_CI_AS"),global::Seamless.Database.ResultColumn.FromSql<int>("__seamless_order_1",true,"int",4,null,null,null)],global::System.Linq.Enumerable.Select(q.Database.dbo.Work, x2=>(x2.Code,(int?)x2.Id))).WithSqlOrder(row3=>row3.Item1,(1,false)).Rows)){
                     code=global::Seamless.Database.SqlServer.Functions.SqlVariable.NVarChar(row1,2);
                     all=global::Seamless.Database.SqlServer.Functions.SqlVariable.NVarChar((all!=null&&code!=null?all+code+";":null),50);
                 }
@@ -583,7 +583,7 @@ namespace CrossProduct{
                 c=sql.LastRowCount;
                 sql.Insert("dbo","Work",["Id","Code","Stock"],global::System.Linq.Enumerable.Select(q.Database.dbo.Customers.Select(x11=>((int?,string?,int?))((int?)checked(x11.Id+50),("e"+global::Seamless.Database.SqlServer.Functions.ConversionFunctions.IntegerToUnicodeString(((int?)x11.Id),5)),(int?)3)).Except(q.Database.dbo.Orders.Select(x12=>((int?,string?,int?))(checked(x12.CustomerId+50),(global::Seamless.Database.SqlServer.Functions.ConversionFunctions.IntegerToUnicodeString((x12.CustomerId),5)is{}v13?"e"+v13:null),(int?)3))), row14=>((int?)(row14.Item1),row14.Item2,(int?)(row14.Item3))));
                 d=sql.LastRowCount;
-                sql.Insert("dbo","Work",["Id","Code","Amount","Stock"],global::System.Linq.Enumerable.Select(q.Database.dbo.Work, x15=>((int?)((int?)checked(x15.Id+100)),(x15.Code.ToString()+"x"),(decimal?)x15.Amount,(int?)((int?)checked(x15.Stock+1)))));
+                sql.Insert("dbo","Work",["Id","Code","Amount","Stock"],global::System.Linq.Enumerable.Select(q.Database.dbo.Work, x15=>((int?)((int?)checked(x15.Id+100)),(x15.Code+"x"),(decimal?)x15.Amount,(int?)((int?)checked(x15.Stock+1)))));
                 e=sql.LastRowCount;
                 sql.CommitTransaction();
                 sql.Write(global::Seamless.Database.ResultSet.Of([global::Seamless.Database.ResultColumn.FromSql<int>("A",true,"int",null,null,null,null),global::Seamless.Database.ResultColumn.FromSql<int>("B",true,"int",null,null,null,null),global::Seamless.Database.ResultColumn.FromSql<int>("C",true,"int",null,null,null,null),global::Seamless.Database.ResultColumn.FromSql<int>("D",true,"int",null,null,null,null),global::Seamless.Database.ResultColumn.FromSql<int>("E",true,"int",null,null,null,null)],global::System.Linq.Enumerable.Select(global::Seamless.Linq.Set.Of(0), x16=>((int?)(a),(int?)(b),(int?)(c),(int?)(d),(int?)(e)))));
@@ -959,7 +959,7 @@ namespace CrossProduct{
                 sql.SuppressRowCountNotification();
                 code=global::Seamless.Database.SqlServer.Functions.SqlVariable.NVarChar(code,30);
                 var t=new global::Seamless.Database.SqlServer.Functions.TemporaryTable<TempRulesTRow>(sql,"#t",[global::Seamless.Database.ResultColumn.FromSql<int>("Id",false,"int",null,null,null,null),global::Seamless.Database.ResultColumn.FromSql<string>("Code",false,"nvarchar",10,null,null,"SQL_Latin1_General_CP1_CI_AS"),global::Seamless.Database.ResultColumn.FromSql<int>("Stock",false,"int",null,null,null,null)],[["Id"],["Code"]],[row1=>row1.Stock<0]);
-                sql.CompleteWrite(t.Insert(["Id","Code","Stock"],global::System.Linq.Enumerable.Select(q.Database.dbo.Work, x2=>new TempRulesTRow((int?)x2.Id,x2.Code.ToString(),(int?)x2.Stock))));
+                sql.CompleteWrite(t.Insert(["Id","Code","Stock"],global::System.Linq.Enumerable.Select(q.Database.dbo.Work, x2=>new TempRulesTRow((int?)x2.Id,x2.Code,(int?)x2.Stock))));
                 try{
                     using(sql.EnterTry()){
                         sql.CompleteWrite(t.Insert(["Id","Code","Stock"],[new((int?)9,"nine",(int?)1),new(id,code,stock)]));
@@ -1101,7 +1101,7 @@ namespace CrossProduct{
             [global::Seamless.Database.Procedure]
             public static int UpdateFromAlone(this global::CrossProduct.dbo.IReader q,global::Seamless.Database.IProcedureExecution sql){
                 sql.SuppressRowCountNotification();
-                sql.UpdateWhere("dbo","Work",(global::CrossProduct.Tables.dbo.Work row1)=>row1.Id>1,(nameof(global::CrossProduct.Tables.dbo.Work.Stock), row1=>(int?)checked(row1.Stock+10)),(nameof(global::CrossProduct.Tables.dbo.Work.Code), row1=>(row1.Code.ToString()+"!")));
+                sql.UpdateWhere("dbo","Work",(global::CrossProduct.Tables.dbo.Work row1)=>row1.Id>1,(nameof(global::CrossProduct.Tables.dbo.Work.Stock), row1=>(int?)checked(row1.Stock+10)),(nameof(global::CrossProduct.Tables.dbo.Work.Code), row1=>(row1.Code+"!")));
                 return sql.ReturnStatus;
             }
             [global::Seamless.Database.Procedure]
@@ -1405,13 +1405,6 @@ namespace CrossProduct{
             }
         }
     }
-    namespace TextWidths{
-        [global::System.Runtime.CompilerServices.InlineArray(10)]
-        public struct TextBuffer10:global::Seamless.Collections.IFixedTextBuffer{
-            private char value;
-            public static int Capacity=>10;
-        }
-    }
     namespace DecimalFormats{
         public readonly struct P9S2:global::Seamless.Database.SqlServer.Types.IFixedDecimalFormat{
             public static byte Precision=>9;
@@ -1521,7 +1514,8 @@ namespace CrossProduct{
                 [global::Seamless.Database.Key]
                 public partial int Id{get;}
                 [global::Seamless.Database.Collation("SQL_Latin1_General_CP1_CI_AS")]
-                public partial global::Seamless.Collections.FixedText<global::CrossProduct.TextWidths.TextBuffer10> Code{get;}
+                [global::System.ComponentModel.DataAnnotations.MaxLength(10)]
+                public partial string Code{get;}
                 public partial global::Seamless.Database.SqlServer.Types.FixedDecimal<global::CrossProduct.DecimalFormats.P9S2>? Amount{get;}
                 public partial int Stock{get;}
                 internal static readonly global::Seamless.Database.TableUniqueKey[] UniqueKeyRules=[new(){
