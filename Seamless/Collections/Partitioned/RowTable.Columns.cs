@@ -2,12 +2,12 @@ using System;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 namespace Seamless.Collections.Partitioned;
-internal sealed unsafe partial class RowTable<TKey,TRow,TItem,TStrategy>{
+internal sealed unsafe partial class RowTable<TKey,TRow,TItem,TStrategy,TLock>{
     /// <summary>
     /// キーの行の、選んだ列だけを <paramref name="row"/> の値に変える。キーがなければ何もせずに false。
     /// 開いている列挙がこれから読む行では、変える列の前の値だけを残す。可変長の列は、前の中身を行の中に置いたまま、位置と長さを残す。
     /// </summary>
-    internal bool Update(TKey key,TRow row,ColumnSet<TRow> columns){
+    internal bool Update(Usage u,TKey key,TRow row,ColumnSet<TRow> columns){
         ObjectDisposedException.ThrowIf(this.IsDisposed,this);
         ArgumentNullException.ThrowIfNull(columns);
         if(columns.Layout!=TStrategy.Layout){
@@ -17,7 +17,7 @@ internal sealed unsafe partial class RowTable<TKey,TRow,TItem,TStrategy>{
         var bytes=BytesOf(ref key);
         var hash=HashOf(ref key,bytes);
         var p=this.partitions[hash&(PartitionCount-1)];
-        if(!this.Find(p,hash,ref key,bytes,out var slot,out var address,out var at)){
+        if(!this.Find(u,p,hash,ref key,bytes,out var slot,out var address,out var at)){
             return false;
         }else{
         }
@@ -26,16 +26,16 @@ internal sealed unsafe partial class RowTable<TKey,TRow,TItem,TStrategy>{
                 RowLayout<TRow>.Copy(columns.Copies,ref Unsafe.As<TRow,byte>(ref row),ref *(at+TStrategy.RowAt));
             }else{
                 // 前の値を残す間に、行がファイルへ移ったかもしれない
-                var whole=TStrategy.Read(ref *this.Locate(p,address));
+                var whole=TStrategy.Read(ref *this.Locate(u,p,address));
                 RowLayout<TRow>.Copy(columns.Copies,ref Unsafe.As<TRow,byte>(ref row),ref Unsafe.As<TRow,byte>(ref whole));
-                this.Replace(p,slot,hash,address,this.AppendFixed(p,ref key,ref whole));
+                this.Replace(u,p,slot,hash,address,this.AppendFixed(p,ref key,ref whole),Round(TStrategy.Size));
             }
         }else{
-            this.UpdateBytes(p,slot,hash,address,at,bytes,ref row,columns);
+            this.UpdateBytes(u,p,slot,hash,address,at,bytes,ref row,columns);
         }
         return true;
     }
-    private void UpdateBytes(Partition p,int slot,ulong hash,long address,byte* at,scoped ReadOnlySpan<byte> key,ref TRow row,ColumnSet<TRow> columns){
+    private void UpdateBytes(Usage u,Partition p,int slot,ulong hash,long address,byte* at,scoped ReadOnlySpan<byte> key,ref TRow row,ColumnSet<TRow> columns){
         var layout=columns.Layout;
         var numbers=columns.Variables;
         Span<int> lengths=stackalloc int[64];
@@ -59,19 +59,20 @@ internal sealed unsafe partial class RowTable<TKey,TRow,TItem,TStrategy>{
         }else{
         }
         // 前の値を残す間に、行がファイルへ移ったかもしれない
-        at=this.Locate(p,address);
+        at=this.Locate(u,p,address);
+        var size=SizeOf(at);
         var rest=layout.Rebuild(new(at+start,RestLength(at)),ref row,columns,lengths,contents);
         if(reuse&&rest.Length<=Capacity(at)-key.Length&&this.CanOverwriteColumns(p,address,ref at,columns)){
             // 前の更新で空いた場所を詰めれば入る
             rest.CopyTo(new Span<byte>(at+start,rest.Length));
             RestLength(at)=rest.Length;
         }else{
-            this.Replace(p,slot,hash,address,this.AppendBytes(p,key,rest,checked(rest.Length+rest.Length/4)));
+            this.Replace(u,p,slot,hash,address,this.AppendBytes(p,key,rest,checked(rest.Length+rest.Length/4)),size);
         }
     }
     [MethodImpl(MethodImplOptions.AggressiveInlining)]private bool CanOverwriteColumns(Partition p,long address,ref byte* row,ColumnSet<TRow> columns){
         if(this.cursors.Count==0){
-            return p.Blocks[(int)(address>>16)].Memory!=null;
+            return IsWritable(ref p.Blocks[(int)(address>>16)]);
         }else if(columns.KeepsWholeRow){
             return this.KeepOld(p,address,ref row,null);
         }else{
@@ -84,7 +85,8 @@ internal sealed unsafe partial class RowTable<TKey,TRow,TItem,TStrategy>{
     /// いまの版で、前の値をもう残してあるか。<paramref name="columns"/> が null なら行全体、そうでなければその列。
     /// </summary>
     private bool IsKept(Partition p,long address,ColumnSet<TRow>? columns){
-        if(p.Olds is null||!p.Olds.TryGetValue(address,out var old)||old.Until!=this.version){
+        var old=OldOf(p,address);
+        if(old is null||old.Until!=this.version){
             return false;
         }else{
         }

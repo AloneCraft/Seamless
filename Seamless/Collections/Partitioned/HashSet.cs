@@ -7,39 +7,61 @@ namespace Seamless.Collections.Partitioned;
 /// 重複のない集合。等しいかどうかは、書き出したバイトの列が同じかどうかで決める。
 /// 列挙は始めた時点の内容を返し、列挙の途中で集合を変えてもよい。同時に使えるのは1スレッドだけ。
 /// </summary>
-public class HashSet<T>:global::System.Collections.Generic.ISet<T>,Seamless.Collections.ISet<T>,IDisposable{
-    private readonly RowTable<T,T,T,WholeKeyRow<T>> table;
+public class HashSet<T>:HashSet<T,SingleUser>{
+    internal HashSet(RowTable<T,T,T,WholeKeyRow<T>,SingleUser> table,IDisposable? owned=null):base(table,table.Acquire(),owned){
+    }
+}
+/// <summary>
+/// 重複のない集合の、1つの使用区間。破棄すると使い終わる。始めたスレッドだけが使い、そのスレッドで破棄する。
+/// 読むために始めたものは、変えようとすると例外になる。列挙は、使い終わると続けられない。
+/// </summary>
+public class HashSet<T,TLock>:global::System.Collections.Generic.ISet<T>,Seamless.Collections.ISet<T>,IDisposable where TLock:struct,ILockStrategy{
+    private readonly RowTable<T,T,T,WholeKeyRow<T>,TLock> table;
+    private readonly RowTable<T,T,T,WholeKeyRow<T>,TLock>.Usage usage;
     private readonly IDisposable? owned;
-    internal HashSet(RowTable<T,T,T,WholeKeyRow<T>> table,IDisposable? owned=null){
-        table.Acquire();
+    internal HashSet(RowTable<T,T,T,WholeKeyRow<T>,TLock> table,RowTable<T,T,T,WholeKeyRow<T>,TLock>.Usage usage,IDisposable? owned=null){
         this.table=table;
+        this.usage=usage;
         this.owned=owned;
     }
-    private RowTable<T,T,T,WholeKeyRow<T>> Table{
+    private RowTable<T,T,T,WholeKeyRow<T>,TLock> Table{
         get{
             ObjectDisposedException.ThrowIf(this.IsDisposed,this);
             return this.table;
         }
     }
+    private RowTable<T,T,T,WholeKeyRow<T>,TLock> Writable{
+        get{
+            if(this.IsDisposed||TLock.IsShared&&!this.usage.Writes){
+                Refuse(this,this.IsDisposed);
+            }else{
+            }
+            return this.table;
+        }
+    }
+    private static void Refuse(object collection,bool disposed){
+        ObjectDisposedException.ThrowIf(disposed,collection);
+        throw new InvalidOperationException("The collection was opened for reading.");
+    }
     public bool IsDisposed{get;private set;}
     public bool IsReadOnly=>false;
     public int Count=>checked((int)this.Table.Count);
     public long GetLongCount()=>this.Table.Count;
-    public bool Add(T item)=>this.Table.Add(item,item);
+    public bool Add(T item)=>this.Writable.Add(this.usage,item,item);
     void ICollection<T>.Add(T item)=>this.Add(item);
-    public bool Contains(T item)=>this.Table.Contains(item);
+    public bool Contains(T item)=>this.Table.Contains(this.usage,item);
     /// <summary>
     /// 複数の値があるかどうかをまとめて調べる。表の件数、キーの数、ファイルへ溢れた割合を見て、速い処理を選ぶ。どの処理でも結果は同じ。
     /// <paramref name="method"/> を渡すと、その処理に固定する。選んだ処理と統計は <see cref="LastLookup"/> で確かめられる。
     /// </summary>
     /// <returns>見つかった値の数。</returns>
-    public int Contains(ReadOnlySpan<T> items,Span<bool> found,LookupMethod? method=null)=>this.Table.Find(items,default,found,method);
+    public int Contains(ReadOnlySpan<T> items,Span<bool> found,LookupMethod? method=null)=>this.Table.Find(this.usage,items,default,found,method);
     /// <summary>直前にまとめて引いたときの、区切りごとの処理と統計。</summary>
-    public IReadOnlyList<LookupStep> LastLookup=>this.Table.LastLookup;
-    public bool Remove(T item)=>this.Table.Remove(item);
-    public void Clear()=>this.Table.Clear();
+    public IReadOnlyList<LookupStep> LastLookup=>this.Table.LastLookup(this.usage);
+    public bool Remove(T item)=>this.Writable.Remove(this.usage,item);
+    public void Clear()=>this.Writable.Clear();
     public void CopyTo(T[] array,int arrayIndex)=>CopyHelper.Copy(this,this.GetLongCount(),array,arrayIndex);
-    public IEnumerator<T> GetEnumerator()=>this.Table.GetEnumerator();
+    public IEnumerator<T> GetEnumerator()=>this.Table.GetEnumerator(this.usage);
     IEnumerator IEnumerable.GetEnumerator()=>this.GetEnumerator();
     public void ExceptWith(Seamless.Collections.ISet<T> other)=>this.ExceptWith((IEnumerable<T>)other);
     public void ExceptWith(IEnumerable<T> other){
@@ -111,8 +133,9 @@ public class HashSet<T>:global::System.Collections.Generic.ISet<T>,Seamless.Coll
         if(this.IsDisposed){
             return;
         }else{
+            this.table.CheckOwner(this.usage);
             this.IsDisposed=true;
-            this.table.Release();
+            this.table.End(this.usage);
             this.owned?.Dispose();
             GC.SuppressFinalize(this);
         }
@@ -120,7 +143,7 @@ public class HashSet<T>:global::System.Collections.Generic.ISet<T>,Seamless.Coll
 }
 /// <summary>行の全体がキーの集合。</summary>
 public class Set<TRecord>:HashSet<TRecord>{
-    internal Set(RowTable<TRecord,TRecord,TRecord,WholeKeyRow<TRecord>> table):base(table){
+    internal Set(RowTable<TRecord,TRecord,TRecord,WholeKeyRow<TRecord>,SingleUser> table):base(table){
     }
 }
 internal static class CopyHelper{

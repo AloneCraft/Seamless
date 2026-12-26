@@ -3,7 +3,7 @@ using System.Collections.Generic;
 using System.Runtime.InteropServices;
 using Seamless.Execution;
 namespace Seamless.Collections.Partitioned;
-internal sealed unsafe partial class RowTable<TKey,TRow,TItem,TStrategy>{
+internal sealed unsafe partial class RowTable<TKey,TRow,TItem,TStrategy,TLock>{
     private bool HasRoom(long bytes)=>this.budget.AvailableMemoryBytes>=bytes;
     /// <summary>メモリを空ける。ファイルを使えないか、索引などの手放せないものだけで上限に達したら例外。</summary>
     private void MakeRoom(long bytes,long spare){
@@ -16,6 +16,16 @@ internal sealed unsafe partial class RowTable<TKey,TRow,TItem,TStrategy>{
     private bool TryMakeRoom(long need){
         if(this.budget.AvailableMemoryBytes>=need){
             return true;
+        }else{
+        }
+        if(TLock.IsShared){
+            this.TakeBack();
+            // 書き出している途中の塊が、もうすぐ空く
+            this.CompleteFlush();
+            if(this.budget.AvailableMemoryBytes>=need){
+                return true;
+            }else{
+            }
         }else{
         }
         if(this.spill is not null){
@@ -44,7 +54,7 @@ internal sealed unsafe partial class RowTable<TKey,TRow,TItem,TStrategy>{
         }
         for(;this.evictBlock<p.Top;this.evictBlock++){
             ref var block=ref p.Blocks[this.evictBlock];
-            if(block.Memory==null||block.Pinned){
+            if(block.Memory==null||block.Pinned||block.Spilling){
                 continue;
             }else if(block.Hot){
                 block.Hot=false;
@@ -64,14 +74,19 @@ internal sealed unsafe partial class RowTable<TKey,TRow,TItem,TStrategy>{
     }
     private void Spill(Partition p,int number){
         ref var block=ref p.Blocks[number];
-        block.File=this.spill!.Write(block.Memory,block.Used,block.Size);
+        this.MoveOut(p,number,this.spill!.Write(new(block.Memory,block.Used),block.Size));
+    }
+    /// <summary>塊の場所をファイルに切り替え、メモリを手放す。</summary>
+    private void MoveOut(Partition p,int number,long file){
+        ref var block=ref p.Blocks[number];
+        block.File=file;
         NativeMemory.AlignedFree(block.Memory);
         block.Memory=null;
         if(p.Current==number){
             p.Current=0;
         }else{
         }
-        this.memory.Resize(this.memory.Bytes-block.Size);
+        this.memory.Add(-block.Size);
         // 全件を消した後の区画は、いまの表に含めない
         if(this.partitions[p.Number]==p){
             this.spilledBytes+=block.Used-block.DeadBytes;
@@ -89,30 +104,35 @@ internal sealed unsafe partial class RowTable<TKey,TRow,TItem,TStrategy>{
         }
         return false;
     }
-    private void Close(Cursor cursor){
-        this.cursors.Remove(cursor);
-        // 残っている中でいちばん古い時点より前の行は、もう誰も読まない
-        long oldest;
-        if(this.cursors.Count==0){
-            oldest=long.MaxValue;
-        }else{
-            oldest=this.cursors[0].Snapshot;
-            if(oldest<cursor.Snapshot){
-                return;
-            }else{
-            }
-        }
+    /// <summary>列挙を一覧から外す。</summary>
+    /// <returns>片付ける行があるかもしれないか。もっと古い列挙が残っていれば、残した行はまだ全部使う。</returns>
+    private bool Forget(Cursor cursor)=>this.cursors.Remove(cursor)&&(this.cursors.Count==0||this.cursors[0].Snapshot>cursor.Snapshot);
+    /// <summary>外した列挙のためだけに残していた行を、全区画で片付ける。</summary>
+    private void Settle(Usage u){
         foreach(var p in this.partitions){
-            if(p.Olds is not null){
-                this.Trim(p,oldest);
-                if(this.cursors.Count==0){
-                    this.CompactIfNeeded(p);
-                }else{
-                }
-            }else{
-            }
+            this.Settle(u,p);
         }
+        this.FreeCleared();
+    }
+    private void Settle(Usage u,Partition p){
+        if(p.OldCount==0){
+            return;
+        }else{
+        }
+        // 残っている中でいちばん古い時点より前の行は、もう誰も読まない
+        var oldest=long.MaxValue;
+        if(this.cursors.Count!=0){
+            oldest=this.cursors[0].Snapshot;
+        }else{
+        }
+        this.Trim(p,oldest);
         if(this.cursors.Count==0){
+            this.CompactIfNeeded(u,p);
+        }else{
+        }
+    }
+    private void FreeCleared(){
+        if(this.cursors.Count==0&&this.cleared.Count!=0){
             foreach(var partitions in this.cleared){
                 this.FreeAll(partitions);
             }
@@ -124,45 +144,67 @@ internal sealed unsafe partial class RowTable<TKey,TRow,TItem,TStrategy>{
     }
     private void Trim(Partition p,long oldest){
         var released=0L;
-        foreach(var (address,newest) in p.Olds!){
-            if(newest.Until<oldest){
-                p.Olds.Remove(address);
-                for(var old=newest;old is not null;old=old.Older){
-                    released+=old.Charged;
-                }
-                if(newest.Bytes is null){
-                    this.Kill(p,address,newest.Size);
-                }else{
-                }
+        var all=p.Olds!;
+        for(var number=0;number<all.Length;number++){
+            if(all[number] is not {} olds){
+                continue;
             }else{
-                var keep=newest;
-                while(keep.Older is not null&&keep.Older.Until>=oldest){
-                    keep=keep.Older;
-                }
-                for(var old=keep.Older;old is not null;old=old.Older){
-                    released+=old.Charged;
-                }
-                keep.Older=null;
             }
-        }
-        if(p.Olds.Count==0){
-            p.Olds=null;
-        }else{
-        }
-        this.memory.Resize(this.memory.Bytes-released);
-    }
-    // ---- 片付け ----
-    private void FreeAll(Partition[] all){
-        foreach(var p in all){
-            if(p.Olds is not null){
-                var released=0L;
-                foreach(var newest in p.Olds.Values){
+            foreach(var (offset,newest) in olds){
+                if(newest.Until<oldest){
+                    olds.Remove(offset);
+                    p.OldCount--;
                     for(var old=newest;old is not null;old=old.Older){
                         released+=old.Charged;
                     }
+                    if(newest.Bytes is null){
+                        this.Kill(p,(long)number<<16|(uint)offset,newest.Size);
+                    }else{
+                    }
+                }else{
+                    var keep=newest;
+                    while(keep.Older is not null&&keep.Older.Until>=oldest){
+                        keep=keep.Older;
+                    }
+                    for(var old=keep.Older;old is not null;old=old.Older){
+                        released+=old.Charged;
+                    }
+                    keep.Older=null;
+                }
+            }
+            if(olds.Count==0){
+                all[number]=null;
+            }else{
+            }
+        }
+        if(p.OldCount==0){
+            p.Olds=null;
+        }else{
+        }
+        this.memory.Add(-released);
+    }
+    private static long ChargedOf(System.Collections.Generic.Dictionary<int,Old> olds){
+        var charged=0L;
+        foreach(var newest in olds.Values){
+            for(var old=newest;old is not null;old=old.Older){
+                charged+=old.Charged;
+            }
+        }
+        return charged;
+    }
+    // ---- 片付け ----
+    private void FreeAll(Partition[] all){
+        this.CompleteFlush();
+        foreach(var p in all){
+            if(p.Olds is not null){
+                foreach(var olds in p.Olds){
+                    if(olds is not null){
+                        this.memory.Add(-ChargedOf(olds));
+                    }else{
+                    }
                 }
                 p.Olds=null;
-                this.memory.Resize(this.memory.Bytes-released);
+                p.OldCount=0;
             }else{
             }
             for(var number=1;number<p.Top;number++){
@@ -179,13 +221,12 @@ internal sealed unsafe partial class RowTable<TKey,TRow,TItem,TStrategy>{
             }
             this.FreeIndex(p);
         }
-        this.loadedPartition=null;
     }
     private void FreeIndex(Partition p){
         if(p.Index!=null){
             NativeMemory.AlignedFree(p.Index);
             p.Index=null;
-            this.memory.Resize(this.memory.Bytes-(p.Mask+1L)*8);
+            this.memory.Add(-(p.Mask+1L)*8);
             this.indexBytes-=(p.Mask+1L)*8;
         }else{
         }
@@ -195,6 +236,23 @@ internal sealed unsafe partial class RowTable<TKey,TRow,TItem,TStrategy>{
             return;
         }else{
         }
+        if(TLock.IsShared){
+            ThreadUsage.Check();
+            this.gate!.EnterWrite();
+            try{
+                if(!this.IsDisposed){
+                    this.Free();
+                }else{
+                }
+            }finally{
+                this.gate.ExitWrite();
+            }
+        }else{
+            this.Free();
+        }
+        this.owner?.Unregister(this);
+    }
+    private void Free(){
         this.IsDisposed=true;
         if(this.partitions is not null){
             this.FreeAll(this.partitions);
@@ -203,13 +261,8 @@ internal sealed unsafe partial class RowTable<TKey,TRow,TItem,TStrategy>{
         foreach(var partitions in this.cleared){
             this.FreeAll(partitions);
         }
-        NativeMemory.AlignedFree(this.loaded);
-        NativeMemory.AlignedFree(this.work);
-        this.loaded=null;
-        this.work=null;
         this.spill?.Dispose();
         this.memory.Dispose();
-        this.owner?.Unregister(this);
     }
     // 作り口が永続ストアを断るので、保存と読み込みは呼ばれない
     string IStoreComponent.Save()=>throw new NotSupportedException("Partitioned collections cannot be saved yet.");

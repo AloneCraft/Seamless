@@ -2,85 +2,41 @@ using System;
 using System.Collections;
 using System.Collections.Generic;
 using System.Runtime.InteropServices;
+using System.Threading;
 namespace Seamless.Collections.Partitioned;
-internal sealed unsafe partial class RowTable<TKey,TRow,TItem,TStrategy>{
-    internal IEnumerator<TItem> GetEnumerator(){
+internal sealed unsafe partial class RowTable<TKey,TRow,TItem,TStrategy,TLock>{
+    /// <summary>使用区間の中で列挙する。錠はもう持っているので、取り直さない。</summary>
+    internal IEnumerator<TItem> GetEnumerator(Usage u){
         ObjectDisposedException.ThrowIf(this.IsDisposed,this);
-        return new Cursor(this);
+        return new LiveCursor(this,u);
     }
+    /// <summary>使用区間の外で列挙する。塊を写す間だけ錠を取るので、長く読んでも書く人を止めない。</summary>
+    internal IEnumerator<TItem> GetSnapshotEnumerator()=>new CopyCursor(this);
     /// <summary>
     /// 開いた時点の全件を1件ずつ返す。途中で表を変えてもよく、変えた結果は見えない。
-    /// ファイルにある塊は、塊ごとに自分の置き場へ読む。
     /// </summary>
-    private sealed class Cursor:IEnumerator<TItem>{
-        private readonly RowTable<TKey,TRow,TItem,TStrategy> table;
-        private readonly Partition[] partitions;
-        /// <summary>開いた時点の版。</summary>
-        internal long Snapshot{get;}
+    internal abstract class Cursor(RowTable<TKey,TRow,TItem,TStrategy,TLock> table){
+        protected readonly RowTable<TKey,TRow,TItem,TStrategy,TLock> table=table;
+        /// <summary>次に読む場所。表を変える人は、これを見て前の行を残すかを決める。</summary>
+        protected int partition;
+        protected int block=1;
+        protected int offset;
+        protected Partition[] partitions=[];
         /// <summary>開いた時点で書きかけだった塊と、その長さ。ここより後ろの行は、開いた後に足された。</summary>
-        private readonly (int Block,int Used)[] ends=new (int,int)[PartitionCount];
-        private byte[] buffer=[];
+        protected readonly (int Block,int Used)[] ends=new (int,int)[PartitionCount];
+        protected bool closed;
+        protected TItem current=default!;
         private byte[] patched=[];
-        private long charged;
-        private int bufferedBlock;
-        private int partition;
-        private int block=1;
-        private int offset;
-        private bool closed;
-        private TItem current=default!;
-        internal Cursor(RowTable<TKey,TRow,TItem,TStrategy> table){
-            this.table=table;
-            this.partitions=table.partitions;
+        /// <summary>開いた時点の版。</summary>
+        internal long Snapshot{get;private set;}
+        public TItem Current=>this.current;
+        protected void Start(long snapshot){
+            this.partitions=this.table.partitions;
             for(var i=0;i<this.ends.Length;i++){
                 var p=this.partitions[i];
                 this.ends[i]=(p.Current,p.Blocks[p.Current].Used);
             }
-            this.Snapshot=++table.version;
-            table.cursors.Add(this);
-        }
-        public TItem Current=>this.current;
-        object? IEnumerator.Current=>this.current;
-        public bool MoveNext(){
-            if(this.closed){
-                return false;
-            }else{
-            }
-            ObjectDisposedException.ThrowIf(this.table.IsDisposed,this.table);
-            for(;this.partition<PartitionCount;this.NextPartition()){
-                var p=this.partitions[this.partition];
-                for(;this.block<p.Top;this.NextBlock()){
-                    ref var block=ref p.Blocks[this.block];
-                    if(block.Born>=this.Snapshot){
-                        continue;
-                    }else{
-                    }
-                    var used=block.Used;
-                    if(this.ends[this.partition].Block==this.block){
-                        used=this.ends[this.partition].Used;
-                    }else{
-                    }
-                    if(this.offset>=used){
-                        continue;
-                    }else{
-                    }
-                    var data=block.Memory;
-                    if(data==null){
-                        data=this.Buffered(ref block);
-                    }else{
-                    }
-                    while(this.offset<used){
-                        var at=this.offset;
-                        var row=data+at;
-                        this.offset+=SizeOf(row);
-                        if(!IsDead(ref block,at)&&this.Visible(p,(long)this.block<<16|(uint)at>>3,row)){
-                            return true;
-                        }else{
-                        }
-                    }
-                }
-            }
-            this.Dispose();
-            return false;
+            this.Snapshot=snapshot;
         }
         /// <summary>この行がまだ先にあるか。通り過ぎた行と、開いた後に足された行は false。</summary>
         internal bool WillRead(Partition p,int block,int offset){
@@ -94,20 +50,42 @@ internal sealed unsafe partial class RowTable<TKey,TRow,TItem,TStrategy>{
                 return block==this.block&&offset>=this.offset;
             }
         }
+        /// <summary>開いた時点での塊の長さ。読む行がなければ0。</summary>
+        protected int LengthOf(ref Block block){
+            if(block.Born>=this.Snapshot){
+                return 0;
+            }else if(this.ends[this.partition].Block==this.block){
+                return this.ends[this.partition].Used;
+            }else{
+                return block.Used;
+            }
+        }
+        protected void NextBlock(){
+            this.block++;
+            this.offset=0;
+        }
+        protected void NextPartition(){
+            this.partition++;
+            this.block=1;
+            this.offset=0;
+        }
         /// <summary>行が開いた時点で生きていたら、その時点の中身を取り出す。</summary>
-        private bool Visible(Partition p,long address,byte* row){
-            if(p.Olds is not null&&p.Olds.TryGetValue(address,out var old)&&old.Until>=this.Snapshot){
+        protected bool Show(Old? old,byte* row){
+            if(old is null){
+                this.current=ReadItem(row);
+                return true;
+            }else if(old.Until>=this.Snapshot){
                 this.current=this.Rebuild(old,row);
                 return true;
-            }else if(IsEnded(p,address)){
+            }else if(old.Bytes is null){
                 return false;
             }else{
+                this.current=ReadItem(row);
+                return true;
             }
-            this.current=ReadItem(row);
-            return true;
         }
         /// <summary>いまの行から始めて、残した前の値を新しい順に戻していき、開いた時点の行にする。</summary>
-        private TItem Rebuild(Old? old,byte* row){
+        protected TItem Rebuild(Old? old,byte* row){
             byte[]? whole=null;
             var copied=false;
             for(;old is not null&&old.Until>=this.Snapshot;old=old.Older){
@@ -146,35 +124,103 @@ internal sealed unsafe partial class RowTable<TKey,TRow,TItem,TStrategy>{
                 return ReadItem(row);
             }
         }
+        protected void DropBuffer()=>this.patched=[];
+    }
+    /// <summary>
+    /// 使用区間の中の列挙。行をその場所で読み、ファイルにある塊だけを、塊ごとに自分の置き場へ読む。
+    /// 読む使用区間では、使い終わるまで誰も表を変えないので、前の行を残してもらう必要がない。
+    /// </summary>
+    internal sealed class LiveCursor:Cursor,IEnumerator<TItem>{
+        private readonly Usage usage;
+        private byte[] buffer=[];
+        private int bufferedBlock;
+        private long charged;
+        private bool abandoned;
+        internal LiveCursor(RowTable<TKey,TRow,TItem,TStrategy,TLock> table,Usage u):base(table){
+            this.usage=u;
+            if(CanMove(u)){
+                this.Start(++table.version);
+                table.cursors.Add(this);
+            }else{
+                this.Start(Interlocked.Read(ref table.version)+1);
+            }
+            u.Cursors.Add(this);
+        }
+        object? IEnumerator.Current=>this.current;
+        public bool MoveNext(){
+            if(this.closed){
+                if(this.abandoned){
+                    throw new InvalidOperationException("The use of the table that this enumeration belongs to has ended.");
+                }else{
+                }
+                return false;
+            }else{
+            }
+            ObjectDisposedException.ThrowIf(this.table.IsDisposed,this.table);
+            for(;this.partition<PartitionCount;this.NextPartition()){
+                var p=this.partitions[this.partition];
+                for(;this.block<p.Top;this.NextBlock()){
+                    ref var block=ref p.Blocks[this.block];
+                    var used=this.LengthOf(ref block);
+                    if(this.offset>=used){
+                        continue;
+                    }else{
+                    }
+                    var data=block.Memory;
+                    if(data==null){
+                        data=this.Buffered(ref block);
+                    }else{
+                    }
+                    while(this.offset<used){
+                        var at=this.offset;
+                        var row=data+at;
+                        this.offset+=SizeOf(row);
+                        if(IsDead(ref block,at)){
+                            continue;
+                        }else{
+                        }
+                        Old? old=null;
+                        if(p.Olds is not null){
+                            old=OldOf(p,(long)this.block<<16|(uint)at>>3);
+                        }else{
+                        }
+                        if(this.Show(old,row)){
+                            return true;
+                        }else{
+                        }
+                    }
+                }
+            }
+            this.Dispose();
+            return false;
+        }
         private byte* Buffered(ref Block block){
             if(this.buffer.Length<block.Used){
-                this.table.MakeRoom(block.Size-this.charged,0);
-                this.table.memory.Resize(this.table.memory.Bytes+block.Size-this.charged);
+                this.table.Give(this.usage,this.charged);
+                this.charged=0;
+                this.buffer=[];
+                this.bufferedBlock=0;
+                this.table.Take(this.usage,block.Size,0);
                 this.charged=block.Size;
                 this.buffer=GC.AllocateUninitializedArray<byte>(block.Size,true);
-                this.bufferedBlock=0;
             }else{
             }
             var data=(byte*)Marshal.UnsafeAddrOfPinnedArrayElement(this.buffer,0);
-            if(this.bufferedBlock!=this.block){
+            var number=this.partition<<24|this.block;
+            if(this.bufferedBlock!=number){
                 this.bufferedBlock=0;
-                this.table.spill!.Read(data,block.Used,block.File);
-                this.bufferedBlock=this.block;
+                this.table.spill!.Read(new(data,block.Used),block.File);
+                this.bufferedBlock=number;
             }else{
             }
             return data;
         }
-        private void NextBlock(){
-            this.block++;
-            this.offset=0;
-        }
-        private void NextPartition(){
-            this.partition++;
-            this.block=1;
-            this.offset=0;
-            this.bufferedBlock=0;
-        }
         void IEnumerator.Reset()=>throw new NotSupportedException();
+        /// <summary>使用区間が終わった。続けて使うと例外にする。</summary>
+        internal void Abandon(){
+            this.abandoned=true;
+            this.closed=true;
+        }
         public void Dispose(){
             if(this.closed){
                 return;
@@ -182,12 +228,176 @@ internal sealed unsafe partial class RowTable<TKey,TRow,TItem,TStrategy>{
             }
             this.closed=true;
             this.buffer=[];
-            this.patched=[];
+            this.DropBuffer();
+            this.usage.Cursors.Remove(this);
             if(!this.table.IsDisposed){
-                this.table.memory.Resize(this.table.memory.Bytes-this.charged);
-                this.table.Close(this);
+                this.table.Give(this.usage,this.charged);
+                if(CanMove(this.usage)&&this.table.Forget(this)){
+                    this.table.Settle(this.usage);
+                }else{
+                }
             }else{
             }
+        }
+    }
+    /// <summary>
+    /// 使用区間の外の列挙。塊を1つずつ、錠を取って自分の置き場へ写し、錠を離してから行を値に直す。
+    /// ファイルにある塊は場所だけを控え、錠を離してから読む。
+    /// </summary>
+    private sealed class CopyCursor:Cursor,IEnumerator<TItem>{
+        private readonly Usage usage=new();
+        private readonly byte[] buffer;
+        private readonly ulong[] dead=new ulong[DeadMapBytes(BlockBytes)/8];
+        private bool anyDead;
+        private System.Collections.Generic.Dictionary<int,Old>? olds;
+        private int at;
+        private int used;
+        internal CopyCursor(RowTable<TKey,TRow,TItem,TStrategy,TLock> table):base(table){
+            ThreadUsage.Check();
+            try{
+                table.EnterRead(this.usage,true);
+                // 書く人はいないので、全区画の終わりの場所は同じ時点のものになる
+                lock(table.cursors){
+                    this.Start(Interlocked.Increment(ref table.version));
+                    table.cursors.Add(this);
+                }
+                table.gate!.ExitRead(this.usage.Slot);
+            }catch{
+                table.memory.Return(this.usage.Charged);
+                throw;
+            }
+            this.buffer=GC.AllocateUninitializedArray<byte>((int)this.usage.Charged,true);
+        }
+        object? IEnumerator.Current=>this.current;
+        public bool MoveNext(){
+            if(this.closed){
+                return false;
+            }else{
+            }
+            var data=(byte*)Marshal.UnsafeAddrOfPinnedArrayElement(this.buffer,0);
+            do{
+                while(this.at<this.used){
+                    var at=this.at;
+                    var row=data+at;
+                    this.at+=SizeOf(row);
+                    if(this.anyDead&&(this.dead[at>>9]>>(at>>3)&1)!=0){
+                        continue;
+                    }else{
+                    }
+                    Old? old=null;
+                    this.olds?.TryGetValue(at>>3,out old);
+                    if(this.Show(old,row)){
+                        return true;
+                    }else{
+                    }
+                }
+            }while(this.Copy(data));
+            this.Dispose();
+            return false;
+        }
+        /// <summary>次の塊を写す。もうなければ false。</summary>
+        private bool Copy(byte* data){
+            ThreadUsage.Check();
+            var file=-1L;
+            var slot=this.table.gate!.EnterRead();
+            try{
+                ObjectDisposedException.ThrowIf(this.table.IsDisposed,this.table);
+                file=this.CopyUnderLock(data);
+            }finally{
+                this.table.gate.ExitRead(slot);
+            }
+            if(file>=0){
+                try{
+                    this.table.spill!.Read(new(data,this.used),file);
+                }finally{
+                    this.table.spill!.Release(file);
+                }
+            }else{
+            }
+            return this.used!=0;
+        }
+        /// <returns>ファイルから読むなら、その位置。</returns>
+        private long CopyUnderLock(byte* data){
+            this.at=0;
+            this.used=0;
+            for(;this.partition<PartitionCount;this.NextPartition()){
+                var p=this.partitions[this.partition];
+                for(;this.block<p.Top;this.block++){
+                    ref var block=ref p.Blocks[this.block];
+                    this.used=this.LengthOf(ref block);
+                    if(this.used==0){
+                        continue;
+                    }else{
+                    }
+                    this.anyDead=block.Dead!=null;
+                    if(this.anyDead){
+                        new ReadOnlySpan<ulong>(block.Dead,DeadMapBytes(block.Size)/8).CopyTo(this.dead);
+                    }else{
+                    }
+                    this.olds=null;
+                    if(p.Olds is {} all&&this.block<all.Length&&all[this.block] is {} kept){
+                        this.olds=new(kept);
+                    }else{
+                    }
+                    var file=-1L;
+                    if(block.Memory!=null){
+                        new ReadOnlySpan<byte>(block.Memory,this.used).CopyTo(new(data,this.used));
+                    }else{
+                        file=block.File;
+                        this.table.spill!.Hold(file);
+                    }
+                    // ここから先は、この塊の行を変える人は前の行を残さなくてよい
+                    this.block++;
+                    return file;
+                }
+            }
+            return -1;
+        }
+        void IEnumerator.Reset()=>throw new NotSupportedException();
+        public void Dispose(){
+            if(this.closed){
+                return;
+            }else{
+            }
+            ThreadUsage.Check();
+            this.closed=true;
+            this.DropBuffer();
+            this.table.CloseSnapshot(this,this.usage);
+        }
+    }
+    /// <summary>使用区間の外の列挙を閉じる。残した行は区画ごとに錠を取り直して片付け、ほかの人を長く止めない。</summary>
+    private void CloseSnapshot(Cursor cursor,Usage u){
+        u.Writes=true;
+        try{
+            var last=false;
+            for(var i=-1;i<=PartitionCount;i++){
+                if(i>=0&&i<PartitionCount&&Volatile.Read(ref this.partitions[i].OldCount)==0){
+                    continue;
+                }else{
+                }
+                this.gate!.EnterWrite();
+                try{
+                    if(this.IsDisposed){
+                        return;
+                    }else{
+                    }
+                    if(i<0){
+                        last=this.Forget(cursor);
+                    }else if(i<PartitionCount){
+                        this.Settle(u,this.partitions[i]);
+                    }else{
+                        this.FreeCleared();
+                    }
+                }finally{
+                    this.gate.ExitWrite();
+                }
+                if(!last){
+                    return;
+                }else{
+                }
+            }
+        }finally{
+            this.FreeBuffers(u);
         }
     }
 }

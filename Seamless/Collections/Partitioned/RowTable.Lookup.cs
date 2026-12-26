@@ -7,7 +7,7 @@ using System.Runtime.InteropServices;
 using System.Runtime.Intrinsics.X86;
 using Seamless.Execution;
 namespace Seamless.Collections.Partitioned;
-internal sealed unsafe partial class RowTable<TKey,TRow,TItem,TStrategy>{
+internal sealed unsafe partial class RowTable<TKey,TRow,TItem,TStrategy,TLock>{
     /// <summary>処理を選び直す間隔。</summary>
     private const int LookupChunk=4096;
     /// <summary>先読みを頼んでから使うまでに進める件数。</summary>
@@ -24,14 +24,11 @@ internal sealed unsafe partial class RowTable<TKey,TRow,TItem,TStrategy>{
     [InlineArray(GroupSize)]private struct Group<T>{
         private T first;
     }
-    private readonly List<LookupStep> lookupSteps=[];
-    /// <summary>ファイルから行や塊を読んだ回数。</summary>
-    private long fileReads;
+    internal IReadOnlyList<LookupStep> LastLookup(Usage u)=>u.Steps.ToArray();
     /// <summary>生きた行の大きさの合計と、そのうちファイルにある分。</summary>
     private long liveBytes;
     private long spilledBytes;
     private long indexBytes;
-    internal IReadOnlyList<LookupStep> LastLookup=>this.lookupSteps.ToArray();
     private double SpilledFraction{
         get{
             if(this.liveBytes==0){
@@ -44,13 +41,13 @@ internal sealed unsafe partial class RowTable<TKey,TRow,TItem,TStrategy>{
     /// <summary>
     /// キーをまとめて引く。区切りごとに1回だけ設定と統計を見て処理を選び、選んだ後のループでは調べない。キーだけの行では <paramref name="rows"/> を使わず、あるかどうかだけを答える。
     /// </summary>
-    internal int Find(ReadOnlySpan<TKey> keys,Span<TRow> rows,Span<bool> found,LookupMethod? forced){
+    internal int Find(Usage u,ReadOnlySpan<TKey> keys,Span<TRow> rows,Span<bool> found,LookupMethod? forced){
         ObjectDisposedException.ThrowIf(this.IsDisposed,this);
         if(found.Length<keys.Length){
             throw new ArgumentException("The result is shorter than the keys.",nameof(found));
         }else{
         }
-        this.lookupSteps.Clear();
+        u.Steps.Clear();
         var total=0;
         var observed=-1.0;
         var absent=false;
@@ -66,11 +63,11 @@ internal sealed unsafe partial class RowTable<TKey,TRow,TItem,TStrategy>{
             if(forced is {} given){
                 method=given;
             }else{
-                method=this.Choose(keys[start..],fraction,absent,start!=0);
+                method=this.Choose(u,keys[start..],fraction,absent,start!=0);
             }
             int length;
             if(method==LookupMethod.Scan){
-                length=this.ScanKeys(keys[start..]);
+                length=this.ScanKeys(u,keys[start..]);
             }else{
                 length=Math.Min(LookupChunk,remaining);
             }
@@ -81,16 +78,16 @@ internal sealed unsafe partial class RowTable<TKey,TRow,TItem,TStrategy>{
                 chunkRows=rows.Slice(start,length);
             }else{
             }
-            var before=this.fileReads;
+            var before=u.FileReads;
             int hits;
             if(method==LookupMethod.OneByOne){
-                hits=this.FindOneByOne(chunkKeys,chunkRows,chunkFound);
+                hits=this.FindOneByOne(u,chunkKeys,chunkRows,chunkFound);
             }else if(method==LookupMethod.Prefetch){
-                hits=this.FindWithPrefetch(chunkKeys,chunkRows,chunkFound);
+                hits=this.FindWithPrefetch(u,chunkKeys,chunkRows,chunkFound);
             }else{
-                hits=this.FindByScan(chunkKeys,chunkRows,chunkFound);
+                hits=this.FindByScan(u,chunkKeys,chunkRows,chunkFound);
             }
-            var actual=this.fileReads-before;
+            var actual=u.FileReads-before;
             var expected=(long)(length*fraction);
             // 数が少ないと偶然でずれるので、下駄をはかせて比べる
             var missed=false;
@@ -108,20 +105,20 @@ internal sealed unsafe partial class RowTable<TKey,TRow,TItem,TStrategy>{
                 }
             }else{
             }
-            this.lookupSteps.Add(new(method,start,length,tableCount,remaining,fraction,expected,actual,hits,missed));
+            u.Steps.Add(new(method,start,length,tableCount,remaining,fraction,expected,actual,hits,missed));
             total+=hits;
             start+=length;
         }
         return total;
     }
     /// <summary>次の区切りの処理を選ぶ。先読みの設定は、1件ずつ引くときの引き方だけを決める。全件読みにするかは、いつも統計で決める。</summary>
-    private LookupMethod Choose(ReadOnlySpan<TKey> keys,double fraction,bool absent,bool observed){
+    private LookupMethod Choose(Usage u,ReadOnlySpan<TKey> keys,double fraction,bool absent,bool observed){
         // 全件読みは残りを一度に進めるので、見込みが外れても途中で変えられない。最初の区切りを引いて、溢れた割合を確かめてから選ぶ。
         // 長さの変わる行では、測った範囲で全件読みが速くならなかったので選ばない
         if(TStrategy.Size!=0&&observed&&fraction>0){
             var each=fraction*FileRowNanoseconds-ScanKeyNanoseconds;
             var scan=this.count*ScanRowNanoseconds+this.spilledBytes*ScanFileByteNanoseconds;
-            if(keys.Length*each>scan&&this.ScanKeys(keys)*each>scan){
+            if(keys.Length*each>scan&&this.ScanKeys(u,keys)*each>scan){
                 return LookupMethod.Scan;
             }else{
             }
@@ -140,7 +137,7 @@ internal sealed unsafe partial class RowTable<TKey,TRow,TItem,TStrategy>{
         }
     }
     /// <summary>1回の全件読みで拾えるキーの数。作業用の表は、空いているメモリと、ファイルへ移せる行の分の、半分までにする。</summary>
-    private int ScanKeys(ReadOnlySpan<TKey> keys){
+    private int ScanKeys(Usage u,ReadOnlySpan<TKey> keys){
         // 索引の枠は、キーの数の2倍を2のべき乗に切り上げる
         var each=16L+12+Unsafe.SizeOf<TKey>();
         if(TStrategy.Size==0){
@@ -148,31 +145,35 @@ internal sealed unsafe partial class RowTable<TKey,TRow,TItem,TStrategy>{
             each+=40+BytesOf(ref first).Length*2L;
         }else{
         }
-        var room=this.budget.AvailableMemoryBytes+this.liveBytes-this.spilledBytes-SpareBytes;
+        var room=this.budget.AvailableMemoryBytes+u.Spare;
+        if(CanMove(u)){
+            room+=this.liveBytes-this.spilledBytes-SpareBytes;
+        }else{
+        }
         return (int)Math.Clamp(room/2/each,1,keys.Length);
     }
-    private int FindOneByOne(ReadOnlySpan<TKey> keys,Span<TRow> rows,Span<bool> found){
+    private int FindOneByOne(Usage u,ReadOnlySpan<TKey> keys,Span<TRow> rows,Span<bool> found){
         var hits=0;
         for(var i=0;i<keys.Length;i++){
             var key=keys[i];
             var bytes=BytesOf(ref key);
-            if(this.Answer(ref key,HashOf(ref key,bytes),bytes,rows,found,i)){
+            if(this.Answer(u,ref key,HashOf(ref key,bytes),bytes,rows,found,i)){
                 hits++;
             }else{
             }
         }
         return hits;
     }
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]private bool Answer(ref TKey key,ulong hash,scoped ReadOnlySpan<byte> bytes,Span<TRow> rows,Span<bool> found,int i){
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]private bool Answer(Usage u,ref TKey key,ulong hash,scoped ReadOnlySpan<byte> bytes,Span<TRow> rows,Span<bool> found,int i){
         var p=this.partitions[hash&(PartitionCount-1)];
-        if(this.Find(p,hash,ref key,bytes,out var slot,out var address,out var at)){
+        if(this.Find(u,p,hash,ref key,bytes,out var slot,out var address,out var at)){
             found[i]=true;
             if(TStrategy.HasRow){
                 rows[i]=Read(at);
             }else{
             }
             if(p.Blocks[(int)(address>>16)].Memory==null){
-                this.Promote(p,slot,hash,address,at);
+                this.MoveOrRemember(u,p,slot,hash,address,at);
             }else{
             }
             return true;
@@ -189,7 +190,7 @@ internal sealed unsafe partial class RowTable<TKey,TRow,TItem,TStrategy>{
     /// 組ごとに、索引の場所、行の場所の順に読み込みを頼み、最後に1件ずつ引く。
     /// 頼んだ後で行が移っても、最後に索引から引き直すので、結果は1件ずつ引くのと同じになる。
     /// </summary>
-    private int FindWithPrefetch(ReadOnlySpan<TKey> keys,Span<TRow> rows,Span<bool> found){
+    private int FindWithPrefetch(Usage u,ReadOnlySpan<TKey> keys,Span<TRow> rows,Span<bool> found){
         Group<TKey> group=default;
         Group<ulong> hashes=default;
         Group<int> ends=default;
@@ -238,7 +239,7 @@ internal sealed unsafe partial class RowTable<TKey,TRow,TItem,TStrategy>{
                         bytes=encoded.AsSpan(from,ends[i]-from);
                     }else{
                     }
-                    if(this.Answer(ref group[i],hashes[i],bytes,rows,found,start+i)){
+                    if(this.Answer(u,ref group[i],hashes[i],bytes,rows,found,start+i)){
                         hits++;
                     }else{
                     }
@@ -279,7 +280,7 @@ internal sealed unsafe partial class RowTable<TKey,TRow,TItem,TStrategy>{
         }
     }
     /// <summary>頼まれたキーの小さな索引を作り、全件を読んで拾う。ファイルの塊は、塊ごとに1回だけ読む。</summary>
-    private int FindByScan(ReadOnlySpan<TKey> keys,Span<TRow> rows,Span<bool> found){
+    private int FindByScan(Usage u,ReadOnlySpan<TKey> keys,Span<TRow> rows,Span<bool> found){
         found[..keys.Length].Clear();
         if(TStrategy.HasRow){
             rows[..keys.Length].Clear();
@@ -287,8 +288,7 @@ internal sealed unsafe partial class RowTable<TKey,TRow,TItem,TStrategy>{
         }
         var slots=(int)BitOperations.RoundUpToPowerOf2((uint)Math.Max(16,checked(keys.Length*2)));
         var bytes=slots*4L+keys.Length*(12L+Unsafe.SizeOf<TKey>());
-        this.MakeRoom(bytes,SpareBytes);
-        this.memory.Resize(this.memory.Bytes+bytes);
+        this.Take(u,bytes,SpareBytes);
         var charged=bytes;
         try{
             // heads は1から始まる番号、next は同じ枠の次のキー
@@ -313,8 +313,7 @@ internal sealed unsafe partial class RowTable<TKey,TRow,TItem,TStrategy>{
                 next[i]=head;
                 head=i+1;
             }
-            this.MakeRoom(charged-bytes,SpareBytes);
-            this.memory.Resize(this.memory.Bytes+charged-bytes);
+            this.Take(u,charged-bytes,SpareBytes);
             bytes=charged;
             var hits=0;
             foreach(var p in this.partitions){
@@ -324,7 +323,7 @@ internal sealed unsafe partial class RowTable<TKey,TRow,TItem,TStrategy>{
                         continue;
                     }else{
                     }
-                    var data=this.Whole(ref block,ref this.work,ref this.workCapacity);
+                    var data=this.Whole(u,ref block);
                     for(var offset=0;offset<block.Used;){
                         var at=offset;
                         var row=data+at;
@@ -355,7 +354,7 @@ internal sealed unsafe partial class RowTable<TKey,TRow,TItem,TStrategy>{
             }
             return hits;
         }finally{
-            this.memory.Resize(this.memory.Bytes-bytes);
+            this.Give(u,bytes);
         }
     }
 }

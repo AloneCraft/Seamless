@@ -13,17 +13,39 @@ public enum TryAddResult{
 /// キーと値の辞書。キーが等しいかどうかは、書き出したバイトの列が同じかどうかで決める。
 /// 列挙は始めた時点の内容を返し、列挙の途中で辞書を変えてもよい。同時に使えるのは1スレッドだけ。
 /// </summary>
-public sealed class Dictionary<TKey,TValue>:global::System.Collections.Generic.IDictionary<TKey,TValue>,IReadOnlyDictionary<TKey,TValue>,IDisposable{
-    private readonly RowTable<TKey,TValue,KeyValuePair<TKey,TValue>,PairRow<TKey,TValue>> table;
-    internal Dictionary(RowTable<TKey,TValue,KeyValuePair<TKey,TValue>,PairRow<TKey,TValue>> table){
-        table.Acquire();
-        this.table=table;
+public sealed class Dictionary<TKey,TValue>:Dictionary<TKey,TValue,SingleUser>{
+    internal Dictionary(RowTable<TKey,TValue,KeyValuePair<TKey,TValue>,PairRow<TKey,TValue>,SingleUser> table):base(table,table.Acquire()){
     }
-    private RowTable<TKey,TValue,KeyValuePair<TKey,TValue>,PairRow<TKey,TValue>> Table{
+}
+/// <summary>
+/// キーと値の辞書の、1つの使用区間。破棄すると使い終わる。始めたスレッドだけが使い、そのスレッドで破棄する。
+/// 読むために始めたものは、変えようとすると例外になる。列挙は、使い終わると続けられない。
+/// </summary>
+public class Dictionary<TKey,TValue,TLock>:global::System.Collections.Generic.IDictionary<TKey,TValue>,IReadOnlyDictionary<TKey,TValue>,IDisposable where TLock:struct,ILockStrategy{
+    private readonly RowTable<TKey,TValue,KeyValuePair<TKey,TValue>,PairRow<TKey,TValue>,TLock> table;
+    private readonly RowTable<TKey,TValue,KeyValuePair<TKey,TValue>,PairRow<TKey,TValue>,TLock>.Usage usage;
+    internal Dictionary(RowTable<TKey,TValue,KeyValuePair<TKey,TValue>,PairRow<TKey,TValue>,TLock> table,RowTable<TKey,TValue,KeyValuePair<TKey,TValue>,PairRow<TKey,TValue>,TLock>.Usage usage){
+        this.table=table;
+        this.usage=usage;
+    }
+    private RowTable<TKey,TValue,KeyValuePair<TKey,TValue>,PairRow<TKey,TValue>,TLock> Table{
         get{
             ObjectDisposedException.ThrowIf(this.IsDisposed,this);
             return this.table;
         }
+    }
+    private RowTable<TKey,TValue,KeyValuePair<TKey,TValue>,PairRow<TKey,TValue>,TLock> Writable{
+        get{
+            if(this.IsDisposed||TLock.IsShared&&!this.usage.Writes){
+                Refuse(this,this.IsDisposed);
+            }else{
+            }
+            return this.table;
+        }
+    }
+    private static void Refuse(object collection,bool disposed){
+        ObjectDisposedException.ThrowIf(disposed,collection);
+        throw new InvalidOperationException("The collection was opened for reading.");
     }
     public bool IsDisposed{get;private set;}
     public bool IsReadOnly=>false;
@@ -32,36 +54,36 @@ public sealed class Dictionary<TKey,TValue>:global::System.Collections.Generic.I
     public long GetLongCount()=>this.Table.Count;
     public TValue this[TKey key]{
         get{
-            if(this.Table.TryGet(key,out var value)){
+            if(this.Table.TryGet(this.usage,key,out var value)){
                 return value;
             }else{
                 throw new KeyNotFoundException();
             }
         }
-        set=>this.Table.Put(key,value);
+        set=>this.Writable.Put(this.usage,key,value);
     }
     public ICollection<TKey> Keys=>new View<TKey>(this,static pair=>pair.Key);
     public ICollection<TValue> Values=>new View<TValue>(this,static pair=>pair.Value);
     IEnumerable<TKey> IReadOnlyDictionary<TKey,TValue>.Keys=>this.Keys;
     IEnumerable<TValue> IReadOnlyDictionary<TKey,TValue>.Values=>this.Values;
     public TryAddResult TryAdd(TKey key,TValue value){
-        if(this.Table.Add(key,value)){
+        if(this.Writable.Add(this.usage,key,value)){
             return TryAddResult.Success;
         }else{
             return TryAddResult.KeyAlreadyExists;
         }
     }
     public void Add(TKey key,TValue value){
-        if(!this.Table.Add(key,value)){
+        if(!this.Writable.Add(this.usage,key,value)){
             throw new ArgumentException("An item with the same key has already been added.",nameof(key));
         }else{
         }
     }
     public void Add(KeyValuePair<TKey,TValue> item)=>this.Add(item.Key,item.Value);
-    public bool ContainsKey(TKey key)=>this.Table.Contains(key);
-    public bool Contains(TKey key)=>this.Table.Contains(key);
-    public bool Contains(KeyValuePair<TKey,TValue> item)=>this.Table.TryGet(item.Key,out var value)&&EqualityComparer<TValue>.Default.Equals(value,item.Value);
-    public bool TryGetValue(TKey key,[MaybeNullWhen(false)]out TValue value)=>this.Table.TryGet(key,out value);
+    public bool ContainsKey(TKey key)=>this.Table.Contains(this.usage,key);
+    public bool Contains(TKey key)=>this.Table.Contains(this.usage,key);
+    public bool Contains(KeyValuePair<TKey,TValue> item)=>this.Table.TryGet(this.usage,item.Key,out var value)&&EqualityComparer<TValue>.Default.Equals(value,item.Value);
+    public bool TryGetValue(TKey key,[MaybeNullWhen(false)]out TValue value)=>this.Table.TryGet(this.usage,key,out value);
     /// <summary>
     /// 複数のキーをまとめて引く。表の件数、キーの数、ファイルへ溢れた割合を見て、速い処理を選ぶ。どの処理でも結果は同じ。
     /// <paramref name="method"/> を渡すと、その処理に固定する。選んだ処理と統計は <see cref="LastLookup"/> で確かめられる。
@@ -72,10 +94,10 @@ public sealed class Dictionary<TKey,TValue>:global::System.Collections.Generic.I
             throw new ArgumentException("The result is shorter than the keys.",nameof(values));
         }else{
         }
-        return this.Table.Find(keys,values,found,method);
+        return this.Table.Find(this.usage,keys,values,found,method);
     }
     /// <summary>直前にまとめて引いたときの、区切りごとの処理と統計。</summary>
-    public IReadOnlyList<LookupStep> LastLookup=>this.Table.LastLookup;
+    public IReadOnlyList<LookupStep> LastLookup=>this.Table.LastLookup(this.usage);
     /// <summary>
     /// 更新する列の組を作る。<c>Dictionary&lt;int,Customer&gt;.Columns(static c=>c.Balance)</c> のように、一度作って使い回す。
     /// 列ごとに書けない型の列は指定できず、<see cref="NotSupportedException"/> になる。
@@ -83,24 +105,26 @@ public sealed class Dictionary<TKey,TValue>:global::System.Collections.Generic.I
     public static ColumnSet<TValue> Columns(params Expression<Func<TValue,object?>>[] columns)=>ColumnSet<TValue>.Create(PairRow<TKey,TValue>.Layout,PairRow<TKey,TValue>.Size,static _=>false,columns);
     /// <summary>キーの値の、選んだ列だけを <paramref name="value"/> の値に変える。ほかの列は変えず、読みもしない。</summary>
     /// <returns>キーがなければ false。</returns>
-    public bool Update(TKey key,TValue value,ColumnSet<TValue> columns)=>this.Table.Update(key,value,columns);
-    public bool Remove(TKey key)=>this.Table.Remove(key);
-    public bool Remove(TKey key,[MaybeNullWhen(false)]out TValue value)=>this.Table.Remove(key,out value);
-    public bool Remove(KeyValuePair<TKey,TValue> item)=>this.Contains(item)&&this.Table.Remove(item.Key);
-    public void Clear()=>this.Table.Clear();
+    public bool Update(TKey key,TValue value,ColumnSet<TValue> columns)=>this.Writable.Update(this.usage,key,value,columns);
+    public bool Remove(TKey key)=>this.Writable.Remove(this.usage,key);
+    public bool Remove(TKey key,[MaybeNullWhen(false)]out TValue value)=>this.Writable.Remove(this.usage,key,out value);
+    public bool Remove(KeyValuePair<TKey,TValue> item)=>this.Contains(item)&&this.Writable.Remove(this.usage,item.Key);
+    public void Clear()=>this.Writable.Clear();
     public void CopyTo(KeyValuePair<TKey,TValue>[] array,int arrayIndex)=>CopyHelper.Copy(this,this.GetLongCount(),array,arrayIndex);
-    public IEnumerator<KeyValuePair<TKey,TValue>> GetEnumerator()=>this.Table.GetEnumerator();
+    public IEnumerator<KeyValuePair<TKey,TValue>> GetEnumerator()=>this.Table.GetEnumerator(this.usage);
     IEnumerator IEnumerable.GetEnumerator()=>this.GetEnumerator();
     public void Dispose(){
         if(this.IsDisposed){
             return;
         }else{
+            this.table.CheckOwner(this.usage);
             this.IsDisposed=true;
-            this.table.Release();
+            this.table.End(this.usage);
+            GC.SuppressFinalize(this);
         }
     }
     /// <summary>キーだけ、または値だけの読み取り専用の眺め。</summary>
-    private sealed class View<T>(Dictionary<TKey,TValue> dictionary,Func<KeyValuePair<TKey,TValue>,T> select):ICollection<T>{
+    private sealed class View<T>(Dictionary<TKey,TValue,TLock> dictionary,Func<KeyValuePair<TKey,TValue>,T> select):ICollection<T>{
         public int Count=>dictionary.Count;
         public bool IsReadOnly=>true;
         public void Add(T item)=>throw new NotSupportedException();

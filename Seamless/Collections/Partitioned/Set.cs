@@ -9,19 +9,41 @@ namespace Seamless.Collections.Partitioned;
 /// キーを含む行の集合。行はキーで見分け、キーは1行に1回だけ置く。
 /// 列挙は始めた時点の内容を返し、列挙の途中で集合を変えてもよい。同時に使えるのは1スレッドだけ。
 /// </summary>
-public class Set<TKey,TRecord>:Seamless.Collections.ISet<TKey,TRecord>,ICollection<TRecord>,IDisposable where TRecord:IRecord<TKey>{
-    private readonly RowTable<TKey,TRecord,TRecord,RecordRow<TKey,TRecord>> table;
+public class Set<TKey,TRecord>:Set<TKey,TRecord,SingleUser> where TRecord:IRecord<TKey>{
+    internal Set(RowTable<TKey,TRecord,TRecord,RecordRow<TKey,TRecord>,SingleUser> table,IDisposable? owned=null):base(table,table.Acquire(),owned){
+    }
+}
+/// <summary>
+/// キーを含む行の集合の、1つの使用区間。破棄すると使い終わる。始めたスレッドだけが使い、そのスレッドで破棄する。
+/// 読むために始めたものは、変えようとすると例外になる。列挙は、使い終わると続けられない。
+/// </summary>
+public class Set<TKey,TRecord,TLock>:Seamless.Collections.ISet<TKey,TRecord>,ICollection<TRecord>,IDisposable where TRecord:IRecord<TKey> where TLock:struct,ILockStrategy{
+    private readonly RowTable<TKey,TRecord,TRecord,RecordRow<TKey,TRecord>,TLock> table;
+    private readonly RowTable<TKey,TRecord,TRecord,RecordRow<TKey,TRecord>,TLock>.Usage usage;
     private readonly IDisposable? owned;
-    internal Set(RowTable<TKey,TRecord,TRecord,RecordRow<TKey,TRecord>> table,IDisposable? owned=null){
-        table.Acquire();
+    internal Set(RowTable<TKey,TRecord,TRecord,RecordRow<TKey,TRecord>,TLock> table,RowTable<TKey,TRecord,TRecord,RecordRow<TKey,TRecord>,TLock>.Usage usage,IDisposable? owned=null){
         this.table=table;
+        this.usage=usage;
         this.owned=owned;
     }
-    private RowTable<TKey,TRecord,TRecord,RecordRow<TKey,TRecord>> Table{
+    private RowTable<TKey,TRecord,TRecord,RecordRow<TKey,TRecord>,TLock> Table{
         get{
             ObjectDisposedException.ThrowIf(this.IsDisposed,this);
             return this.table;
         }
+    }
+    private RowTable<TKey,TRecord,TRecord,RecordRow<TKey,TRecord>,TLock> Writable{
+        get{
+            if(this.IsDisposed||TLock.IsShared&&!this.usage.Writes){
+                Refuse(this,this.IsDisposed);
+            }else{
+            }
+            return this.table;
+        }
+    }
+    private static void Refuse(object collection,bool disposed){
+        ObjectDisposedException.ThrowIf(disposed,collection);
+        throw new InvalidOperationException("The collection was opened for reading.");
     }
     public bool IsDisposed{get;private set;}
     public bool IsReadOnly=>false;
@@ -29,7 +51,7 @@ public class Set<TKey,TRecord>:Seamless.Collections.ISet<TKey,TRecord>,ICollecti
     public long GetLongCount()=>this.Table.Count;
     /// <summary>行を足す。同じ行があれば false。同じキーで中身の違う行があれば例外。</summary>
     public bool Add(TRecord item){
-        if(this.Table.Add(item.Key,item)){
+        if(this.Writable.Add(this.usage,item.Key,item)){
             return true;
         }else if(this.Contains(item)){
             return false;
@@ -39,8 +61,8 @@ public class Set<TKey,TRecord>:Seamless.Collections.ISet<TKey,TRecord>,ICollecti
     }
     void ICollection<TRecord>.Add(TRecord item)=>this.Add(item);
     public bool Contains(TRecord item)=>this.TryGetValue(item.Key,out var existing)&&EqualityComparer<TRecord>.Default.Equals(existing,item);
-    public bool ContainsKey(TKey key)=>this.Table.Contains(key);
-    public bool TryGetValue(TKey key,[MaybeNullWhen(false)]out TRecord value)=>this.Table.TryGet(key,out value);
+    public bool ContainsKey(TKey key)=>this.Table.Contains(this.usage,key);
+    public bool TryGetValue(TKey key,[MaybeNullWhen(false)]out TRecord value)=>this.Table.TryGet(this.usage,key,out value);
     /// <summary>
     /// 複数のキーをまとめて引く。表の件数、キーの数、ファイルへ溢れた割合を見て、速い処理を選ぶ。どの処理でも結果は同じ。
     /// <paramref name="method"/> を渡すと、その処理に固定する。選んだ処理と統計は <see cref="LastLookup"/> で確かめられる。
@@ -51,10 +73,10 @@ public class Set<TKey,TRecord>:Seamless.Collections.ISet<TKey,TRecord>,ICollecti
             throw new ArgumentException("The result is shorter than the keys.",nameof(values));
         }else{
         }
-        return this.Table.Find(keys,values,found,method);
+        return this.Table.Find(this.usage,keys,values,found,method);
     }
     /// <summary>直前にまとめて引いたときの、区切りごとの処理と統計。</summary>
-    public IReadOnlyList<LookupStep> LastLookup=>this.Table.LastLookup;
+    public IReadOnlyList<LookupStep> LastLookup=>this.Table.LastLookup(this.usage);
     /// <summary>
     /// 更新する列の組を作る。<c>Set&lt;int,Customer&gt;.Columns(static c=>c.Balance)</c> のように、一度作って使い回す。
     /// キーを計算で作る列と、列ごとに書けない型の列は指定できず、<see cref="NotSupportedException"/> になる。
@@ -62,15 +84,15 @@ public class Set<TKey,TRecord>:Seamless.Collections.ISet<TKey,TRecord>,ICollecti
     public static ColumnSet<TRecord> Columns(params Expression<Func<TRecord,object?>>[] columns)=>ColumnSet<TRecord>.Create(RecordKey<TKey,TRecord>.Layout,RecordRow<TKey,TRecord>.Size,RecordKey<TKey,TRecord>.BreaksKey,columns);
     /// <summary>同じキーの行の、選んだ列だけを <paramref name="item"/> の値に変える。ほかの列は変えず、読みもしない。</summary>
     /// <returns>キーの行がなければ false。</returns>
-    public bool Update(TRecord item,ColumnSet<TRecord> columns)=>this.Table.Update(item.Key,item,columns);
-    public bool Remove(TRecord item)=>this.Contains(item)&&this.Table.Remove(item.Key);
-    public bool Remove(TKey key)=>this.Table.Remove(key);
-    public bool Remove(TKey key,[MaybeNullWhen(false)]out TRecord value)=>this.Table.Remove(key,out value);
-    public bool RemoveKey(TKey key)=>this.Table.Remove(key);
-    public bool RemoveKey(TKey key,[MaybeNullWhen(false)]out TRecord value)=>this.Table.Remove(key,out value);
-    public void Clear()=>this.Table.Clear();
+    public bool Update(TRecord item,ColumnSet<TRecord> columns)=>this.Writable.Update(this.usage,item.Key,item,columns);
+    public bool Remove(TRecord item)=>this.Contains(item)&&this.Writable.Remove(this.usage,item.Key);
+    public bool Remove(TKey key)=>this.Writable.Remove(this.usage,key);
+    public bool Remove(TKey key,[MaybeNullWhen(false)]out TRecord value)=>this.Writable.Remove(this.usage,key,out value);
+    public bool RemoveKey(TKey key)=>this.Writable.Remove(this.usage,key);
+    public bool RemoveKey(TKey key,[MaybeNullWhen(false)]out TRecord value)=>this.Writable.Remove(this.usage,key,out value);
+    public void Clear()=>this.Writable.Clear();
     public void CopyTo(TRecord[] array,int arrayIndex)=>CopyHelper.Copy(this,this.GetLongCount(),array,arrayIndex);
-    public IEnumerator<TRecord> GetEnumerator()=>this.Table.GetEnumerator();
+    public IEnumerator<TRecord> GetEnumerator()=>this.Table.GetEnumerator(this.usage);
     IEnumerator IEnumerable.GetEnumerator()=>this.GetEnumerator();
     public void ExceptWith(Seamless.Collections.ISet<TKey,TRecord> other)=>Operations.ExceptWith(this,other);
     public void IntersectWith(Seamless.Collections.ISet<TKey,TRecord> other){
@@ -246,8 +268,9 @@ public class Set<TKey,TRecord>:Seamless.Collections.ISet<TKey,TRecord>,ICollecti
         if(this.IsDisposed){
             return;
         }else{
+            this.table.CheckOwner(this.usage);
             this.IsDisposed=true;
-            this.table.Release();
+            this.table.End(this.usage);
             this.owned?.Dispose();
             GC.SuppressFinalize(this);
         }
