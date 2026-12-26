@@ -1,3 +1,4 @@
+using System.Globalization;
 using Seamless.Database.Compilation;
 using Seamless.Database.Oracle;
 using Seamless.Database.Rdbms;
@@ -91,7 +92,7 @@ public sealed class OracleWindows(ITestOutputHelper output){
     private async Task Compare(string set,Func<Shape,string> refused){
         var tables=CrossProductFiles.Tables(set);
         var problems=new List<string>();
-        using var csharp=Translate(set,tables,problems);
+        using var csharp=Translate(tables,problems);
         var type=csharp.DatabaseType;
         var catalog=PublishedSqlObjects.BindAuthoredTableRules(type,SeamlessCatalogReader.Read(type).Catalog,default);
         var analysis=PublishedSqlObjects.ReadAnalysis(type,CancellationToken.None)!;
@@ -133,14 +134,23 @@ public sealed class OracleWindows(ITestOutputHelper output){
         output.WriteLine($"{set} 同じ {same}|書いた {written.Count}|見本 {shapes.Length}");
         Assert.True(problems.Count==0,string.Join("\n",problems));
     }
-    // 表の宣言は保存してある C# から読み、手続きだけを T-SQL から変換する。
-    private static CrossProductCSharp Translate(string set,CrossTable[] tables,List<string> problems){
-        using var declared=new CrossProductCSharp([..CrossProductFiles.CSharp(set).Select(static file=>new GeneratedSourceFile(file.Path,file.Content))],tables);
-        var catalog=PublishedSqlObjects.BindAuthoredTableRules(declared.DatabaseType,SeamlessCatalogReader.Read(declared.DatabaseType).Catalog,default);
-        catalog=catalog with{Name=CrossProductFiles.DatabaseName,DefaultCollation=CrossProductServer.Collation,Schemas=[..catalog.Schemas.Select(static schema=>schema.Name!="dbo"?schema:new SchemaCatalog(schema.Name,schema.Tables,[],[..shapes.Select(static shape=>
-            new RoutineCatalog("dbo",shape.Name,RoutineKind.StoredProcedure,null,[],[],"CREATE PROCEDURE dbo."+shape.Name+" AS BEGIN SET NOCOUNT ON; "+shape.Sql+"; END",false,1,0){SourceObjectType="P"})]))]};
+    // 表の宣言は見本の表から作り、手続きは T-SQL から変換する。
+    private static CrossProductCSharp Translate(CrossTable[] tables,List<string> problems){
+        var catalog=new DatabaseCatalog(CrossProductFiles.DatabaseName,[new("dbo",[..tables.Select(static table=>new TableCatalog(table.Name,
+            [..table.Columns.Select(static (column,index)=>new ColumnCatalog(index,column.Name,Type(column),false))],new("PK_"+table.Name,[..table.PrimaryKey.Select(static name=>new KeyColumnCatalog(name,false))])))],[],
+            [..shapes.Select(static shape=>new RoutineCatalog("dbo",shape.Name,RoutineKind.StoredProcedure,null,[],[],"CREATE PROCEDURE dbo."+shape.Name+" AS BEGIN SET NOCOUNT ON; "+shape.Sql+"; END",false,1,0){SourceObjectType="P"})])],
+            CrossProductServer.Collation);
         var generated=CSharpDatabaseGenerator.GenerateManagedImport(catalog,new ViewImportOptions(new SqlServerViewTranslator()){PreserveDuplicateRows=true});
         problems.AddRange(generated.Compatibility.Where(static issue=>shapes.Any(shape=>shape.Name==issue.Name)&&issue.Code!="PROCEDURE_STOPS_ON_ERROR").Select(static issue=>issue.Name+" — "+issue.Code+" "+issue.Difference));
         return new([..generated.Files.Select(static file=>new GeneratedSourceFile(Path.GetFileName(file.RelativePath),file.Content))],tables);
+    }
+    // 「decimal(9,2)」のような書き方から、目録と同じ型を作る。長さは、目録と同じくバイトで渡す。
+    private static DatabaseType Type(CrossColumn column){
+        var parts=column.SqlServer.TrimEnd(')').Split('(',',');
+        var digits=parts[1..].Select(static part=>short.Parse(part,CultureInfo.InvariantCulture)).ToArray();
+        var text=column.Type is "string" or "bytes";
+        var time=column.Type is "date" or "datetime";
+        return SqlServerTypeMapper.Map(parts[0],column.Nullable,text?(short)(digits[0]*(parts[0][0]=='n'?2:1)):(short)8,
+            text||time?(byte)0:(byte)(digits.Length>0?digits[0]:parts[0]=="money"?19:0),(byte)(time?digits.ElementAtOrDefault(0):digits.Length>1?digits[1]:parts[0]=="money"?4:0),collation:column.Type=="string"?column.Collation??CrossProductServer.Collation:null);
     }
 }
