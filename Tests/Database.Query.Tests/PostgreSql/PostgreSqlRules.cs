@@ -17,7 +17,9 @@ public sealed class PostgreSqlRules{
     private static readonly string[] conditions=[
         "a>0","a>=-1 AND a<=5","a BETWEEN 0 AND 5","NOT(a<b OR n IS NULL)","a IN(1,2,NULL)","a NOT IN(1,2)","n>1.5","n<=-0.5 OR a=b","big>5000000000","a<>big","n=a",
         "t='abc'","t<>'abc '","t IN('abc','あ')","t=u","p='ab'","p<>'ab  '","u<>''","t IS NOT NULL AND d IS NULL","f IS NOT NULL OR x IS NULL","d>='2024-02-29'","d<'2024-02-29' OR d>'2024-12-31'","w>=w","d<=CURRENT_DATE","NOT(d<=CURRENT_DATE)",
-        "t LIKE 'a%'","t NOT LIKE '%c'","u LIKE '%[%'","u LIKE '%\\%%'","u LIKE '%\\\\%'","NOT(u LIKE '%b%')"];
+        "t LIKE 'a%'","t NOT LIKE '%c'","u LIKE '%[%'","u LIKE '%\\%%'","u LIKE '%\\\\%'","NOT(u LIKE '%b%')",
+        "a IS DISTINCT FROM b","a IS NOT DISTINCT FROM b","a IS DISTINCT FROM 2","a IS NOT DISTINCT FROM 2","NOT(a IS DISTINCT FROM 7)","a IS DISTINCT FROM NULL","t IS NOT DISTINCT FROM u","t IS DISTINCT FROM 'abc'","n IS NOT DISTINCT FROM a","d IS DISTINCT FROM '2024-02-29'",
+        "a::integer>0","a::bigint=big","n::numeric(8,2)>1","t::varchar(20)='abc'","length(t)>0","length(u)>=1","char_length(u)=0","NOT(length(t)<>0)","length(t)<1 OR a>0"];
     // 答えが変わるので断る条件と、理由に入っている言葉。
     private static readonly (string Rule,string Reason)[] refused=[("f>0","型 float8"),("x","ほかの条件"),("t>'a'","照合順序"),("length(t)>2","列と定数のほか"),("a+b>0","列と定数のほか"),("t ~ '^a'","演算子 ~"),("t LIKE '_b'","数え方"),
         ("d<CURRENT_DATE","比べ方"),("w>'2024-01-01'","型 timestamp"),("a%2=0","列と定数のほか"),("p='ab' COLLATE \"C\" OR p::text='ab '","ほかの値"),("n::integer=1","型 int4")];
@@ -95,6 +97,51 @@ public sealed class PostgreSqlRules{
             AssertNone(string.Join("\n",conditions.Where((_,index)=>checks[index] is null&&!enforced.Contains(index))));
 
             Type Row(string name)=>assembly.GetTypes().Single(item=>item.Name==name&&item.Namespace?.Contains(".Tables.",StringComparison.Ordinal)==true);
+        }finally{context.Unload();}
+    }
+    /// <summary>名前付きの型に付いた CHECK は、その型の列ごとの CHECK になる。元の DB が断る行だけを断ること。</summary>
+    [PostgreSqlFact]public async Task ChecksOfNamedTypesRefuseTheSameRows(){
+        var name=new string('長',18);
+        await using var origin=await PostgreSqlServer.CreateAsync([],[("table",[$"""
+            CREATE SCHEMA app;CREATE DOMAIN app.year AS integer CHECK(VALUE>=1901 AND VALUE<=2155);CREATE DOMAIN app.late_year AS app.year CHECK(VALUE<>2000) CHECK(VALUE IS DISTINCT FROM 2001);
+            CREATE DOMAIN app.any_word AS varchar(10);CREATE DOMAIN app.word AS app.any_word CONSTRAINT "{name}" CHECK(length(VALUE)>0);CREATE DOMAIN app.odd AS integer CHECK(VALUE%2=1);
+            CREATE TABLE app.guard(id integer PRIMARY KEY,"value" app.year,other app.late_year,w app.word,w2 app.word NOT NULL,CONSTRAINT guard_value_year_check CHECK(id>0));
+            CREATE TABLE app.plain(id integer PRIMARY KEY,"value" integer,other integer,w varchar(10),w2 varchar(10) NOT NULL);
+            INSERT INTO app.plain SELECT row_number() OVER(),* FROM unnest(ARRAY[1900,1901,2155,2156,NULL]) a,unnest(ARRAY[1900,1999,2000,2001,NULL]) b,unnest(ARRAY['','x',NULL]) c,unnest(ARRAY['','y']) d;
+            CREATE TABLE app.unread(id integer PRIMARY KEY,a app.odd);INSERT INTO app.unread VALUES(1,3),(2,NULL);
+            CREATE FUNCTION app.asks(a app.year) RETURNS integer LANGUAGE sql RETURN a;
+            """,
+            "DO $$ DECLARE i integer; BEGIN FOR i IN SELECT id FROM app.plain LOOP BEGIN INSERT INTO app.guard SELECT * FROM app.plain WHERE id=i; EXCEPTION WHEN check_violation THEN NULL; END; END LOOP; END $$;"])]);
+        Assert.Empty(origin.Failures);
+        var catalog=await PostgreSqlCatalogReader.ReadAsync((sql,_)=>origin.ReadText(sql));
+        var issues=catalog.ImportIssues!.Where(static issue=>issue.Code!="POSTGRESQL_TEXT_ORDER").ToArray();
+        Assert.Equal(["asks","unread_a_odd_check"],issues.Select(static issue=>issue.Name).Order(StringComparer.Ordinal));
+        Assert.Contains(issues,static issue=>issue.Difference.Contains("unread の制約を取り込みません",StringComparison.Ordinal)&&issue.Difference.Contains("列 a の型 app.odd",StringComparison.Ordinal));
+        var tables=catalog.Schemas.Single().Tables.ToDictionary(static table=>table.Name);
+        Assert.Empty(tables["unread"].CheckConstraints);
+        Assert.Equal(["guard_other_late_year_check","guard_other_late_year_check1","guard_other_year_check","guard_value_year_check","guard_value_year_check_2","guard_w2_"+name[..18],"guard_w_"+name[..18]],
+            tables["guard"].CheckConstraints.Select(static check=>check.Name).Order(StringComparer.Ordinal));
+        var generated=CSharpDatabaseGenerator.GenerateManagedImport(catalog,new ViewImportOptions(IViewTranslator.For(catalog)));
+        var context=new AssemblyLoadContext(nameof(ChecksOfNamedTypesRefuseTheSameRows),isCollectible:true);
+        try{
+            var assembly=TranslatedViewImport.Compile(context,generated,OptimizationLevel.Release);
+            var type=assembly.GetType(generated.TypeFullName,true)!;
+            using var database=(DatabaseContainer)Activator.CreateInstance(type,[DatabaseContainerOptions.InMemory with{RecordSerialization=DatabaseRecordSerialization.CanonicalV1}])!;
+            using(var rows=new PostgreSqlImportSource(origin.Connect(),generated.Tables,false,default)){GeneratedDatabaseLoader.Load(database,generated.Tables,rows);}
+            using var read=(IDisposable)CompiledFixtureCall.Bind(type.GetMethod("BeginRead")!,wrapTargetExceptions:false).Invoke(database,[CancellationToken.None])!;
+            var guarded=assembly.GetTypes().Single(static item=>item.Name=="guard"&&item.Namespace?.Contains(".Tables.",StringComparison.Ordinal)==true);
+            // 生成した C# の決まり。CHECK 1つが、行を受け取って真偽を返すメソッド1つになる。
+            var rules=assembly.GetTypes().Single(static type=>type.Name=="Check"&&type.DeclaringType?.Name=="guard").GetMethods(BindingFlags.NonPublic|BindingFlags.Public|BindingFlags.Static)
+                .Where(method=>method.ReturnType==typeof(bool)&&method.GetParameters() is [var only]&&only.ParameterType==guarded).ToArray();
+            Assert.Equal(7,rules.Length);
+            var kept=new List<int>();
+            foreach(var row in ExportRowReader.Rows(read,generated.Tables.Single(static table=>table.SourceTable=="plain").ObjectName).Cast<object>()){
+                var copy=Copy(row,guarded);
+                if(!rules.All(rule=>(bool)rule.Invoke(null,[copy])!)){continue;}
+                kept.Add(Convert.ToInt32(row.GetType().GetProperties().First(static property=>property.GetIndexParameters().Length==0&&DatabaseNames.Of(property)=="id").GetValue(row),CultureInfo.InvariantCulture));
+            }
+            Assert.Equal((await origin.Run("COPY (SELECT id FROM app.guard ORDER BY id) TO STDOUT")).TrimEnd('\n').Split('\n').Select(static text=>int.Parse(text,CultureInfo.InvariantCulture)),kept.Order());
+            Assert.InRange(kept.Count,1,149);
         }finally{context.Unload();}
     }
     [PostgreSqlFact]public async Task RulesThatWouldChangeAreRefused(){

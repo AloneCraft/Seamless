@@ -48,6 +48,16 @@ internal sealed class PgSyntax(string text,string? whole=null,int shift=0){
         var before=source.AsSpan(0,Math.Clamp(offset+shift,0,source.Length));
         return(before.Count('\n')+1,before.Length-before.LastIndexOf('\n'));
     }
+    /// <summary>構文の木の、すべての部品。</summary>
+    internal static IEnumerable<IMessage> Parts(IMessage node){
+        yield return node;
+        foreach(var field in node.Descriptor.Fields.InFieldNumberOrder().Where(static field=>field.FieldType==Google.Protobuf.Reflection.FieldType.Message)){
+            var value=field.Accessor.GetValue(node);
+            foreach(var child in value is global::System.Collections.IEnumerable list and not IMessage?list.Cast<IMessage>():value is IMessage single?[single]:[]){
+                foreach(var part in Parts(child)){yield return part;}
+            }
+        }
+    }
     /// <summary>構文の位置を付けて、断る理由を作る。</summary>
     /// <param name="location">構文の部品が返す、UTF-8 のバイトでの位置。分からなければ -1。</param>
     internal TranslationUnsupportedException Unsupported(int location,string code,string message){
