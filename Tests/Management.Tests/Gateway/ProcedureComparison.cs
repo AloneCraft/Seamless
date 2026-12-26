@@ -307,6 +307,22 @@ public sealed class ProcedureComparison(ITestOutputHelper output){
                 END CATCH;
             END
             """,With(Int("@at",0)),With(Int("@at",1)),With(Int("@at",3)),With(Int("@at",9)),Inside(Int("@at",3)),Strict(Int("@at",3))),
+        // エラーの情報の符号を変える計算。
+        new("dbo.p_minus","""
+            CREATE PROCEDURE dbo.p_minus @n int AS
+            BEGIN
+                DECLARE @code int;
+                BEGIN TRY
+                    SELECT 10/@n AS n;
+                    THROW 50010,N'done',1;
+                END TRY
+                BEGIN CATCH
+                    SET @code=-ERROR_NUMBER();
+                    SELECT @code AS c,1-(-ERROR_SEVERITY()*2) AS s,- -ERROR_NUMBER() AS n,-(ERROR_STATE()+@n) AS t,-(@n*2) AS v;
+                END CATCH;
+                SELECT -ERROR_NUMBER() AS outside;
+            END
+            """,With(Int("@n",0)),With(Int("@n",3)),With(Int("@n",null)),Inside(Int("@n",0))),
         new("dbo.p_top","""
             CREATE PROCEDURE dbo.p_top @n int,@p float=50 AS
             BEGIN
