@@ -389,6 +389,16 @@ public sealed class MySqlExports(ITestOutputHelper output){
         if(!kept){Assert.Contains("INSERT で Note にも値を書く",Assert.Single(failures).Reason,StringComparison.Ordinal);}
     }
 
+    /// <summary>必ず値の要る列は、既定値があれば書く前に直せる。既定値を外したときは、無いときと同じく断ること。</summary>
+    [Theory,Trait("Category","Unit"),InlineData("((7))",true),InlineData("((99999999999))",false)]
+    public void TriggersThatFillALostDefaultAreRefused(string preset,bool kept){
+        var (triggers,failures)=Triggers([refusedTriggers["書き忘れの通る列"].Triggers[0]],table=>table.Name!="Source"?table:
+            table with{Columns=[..table.Columns.Select(column=>column.Name!="Must"?column:Column("Must","int",4,10,preset:preset))]});
+        Assert.Equal(kept,failures.Count==0);
+        Assert.Equal(kept,triggers.Statements.Count!=0);
+        if(!kept){Assert.Contains("値を書き忘れた INSERT",Assert.Single(failures).Reason,StringComparison.Ordinal);}
+    }
+
     // MySQL から取り込める型の全部。timestamp は、書き戻せない。
     private static readonly string[] types=[
         """
