@@ -265,6 +265,29 @@ public sealed class OracleExports(ITestOutputHelper output){
         });
     }
 
+    /// <summary>書けない既定値は、それだけを外して知らせる。表、行、外部キーは残る。</summary>
+    [OracleFact]public async Task DefaultsThatOracleCannotKeepAreLeftOut(){
+        // どれも、言葉の設定や、日付の並びの設定で答えが変わる日付。
+        static ColumnCatalog Dated(int ordinal,string name,string type,string value,bool nullable)=>new(ordinal,name,Kind(type,nullable,8,0,7),false,value){DefaultExpression=SqlServerConstraintExpression.Parse(value,check:false)};
+        var dated=new TableCatalog("Dated",[Id(),Dated(1,"Swapped","datetime","('2026-01-02')",false),Dated(2,"Slashed","datetime2","('01/02/2026')",true),Dated(3,"Named","datetime2","('Jan 2 2026')",true),
+            new(4,"Kept",integer,false,"((7))"){DefaultExpression=SqlServerConstraintExpression.Parse("((7))",check:false)}],new("PK_Dated",[new("Id",false)]));
+        var child=new TableCatalog("Child",[Id(),new(1,"Item",integer,false)],new("PK_Child",[new("Id",false)]),null,[new("FK_Child","dbo","Dated",[("Item","Id")],"NO_ACTION","NO_ACTION")]);
+        var made=new DateTime(2024,2,29,12,30,15);
+        using var source=Publish(Catalog(dated,child),new(){["Dated"]=[[1,made,made,null,3]],["Child"]=[[1,1]]});
+        Assert.Empty(Refusals(source));
+        var left=Prepare(source,new("","any"),[]).Differences.Where(static item=>item.Code=="ORACLE_DEFAULT").ToArray();
+        foreach(var difference in left){output.WriteLine(difference.Column+" "+difference.Difference);}
+        Assert.Equal(["Swapped","Slashed","Named"],left.Select(static item=>item.Column));
+        Assert.All(left,static item=>Assert.Contains("2026",item.Difference,StringComparison.Ordinal));
+        await Both(source,target=>{
+            Assert.Equal(["1|2024-02-29 12:30:15|3"],target.Lines("SELECT \"Id\"||'|'||TO_CHAR(\"Swapped\",'YYYY-MM-DD HH24:MI:SS')||'|'||\"Kept\" AS text FROM @dbo.\"Dated\""));
+            Assert.Equal("ORA-01400",target.Try("INSERT INTO @dbo.\"Dated\"(\"Id\") VALUES(2)"));
+            Assert.Equal("",target.Try("INSERT INTO @dbo.\"Dated\"(\"Id\",\"Swapped\") VALUES(2,TIMESTAMP '2026-01-02 00:00:00')"));
+            Assert.Equal(["7||"],target.Lines("SELECT \"Kept\"||'|'||\"Slashed\"||'|'||\"Named\" AS text FROM @dbo.\"Dated\" WHERE \"Id\"=2"));
+            Assert.Equal("ORA-02291",target.Try("INSERT INTO @dbo.\"Child\"(\"Id\",\"Item\") VALUES(2,9)"));
+        });
+    }
+
     /// <summary>計算列の値は書かず、書き出した先が計算する。</summary>
     [OracleFact]public async Task ComputedColumnsAreCalculatedByTheTarget(){
         var money=Kind("money",false,8,19,4);
@@ -648,17 +671,12 @@ public sealed class OracleExports(ITestOutputHelper output){
     // ---- 断る形 ----
     [Fact]public void ShapesWithoutTheSameBehaviourAreRefused(){
         static TableCatalog Table(string name,ColumnCatalog column)=>new(name,[Id(),column],new("PK_"+name,[new("Id",false)]));
-        static ColumnCatalog Dated(string type,string value)=>new(1,"V",Kind(type,false,8,0,7),false,value){DefaultExpression=SqlServerConstraintExpression.Parse(value,check:false)};
         (string Reason,TableCatalog Table)[] cases=[
             ("datetimeoffset",Table("Zoned",new(1,"V",Kind("datetimeoffset",true,10,34,7),false))),
             ("xml",Table("Markup",new(1,"V",new(DatabaseTypeKind.Xml,true,SqlTypeName:"xml"),false))),
             ("番号を付けられません",Table("Wide",new(1,"V",Kind("decimal",false,17,38,0),true){IdentitySeed=1,IdentityIncrement=1})),
             ("列の型に合いません",Table("Far",new(1,"V",new(DatabaseTypeKind.Byte,false,SqlTypeName:"tinyint"),true){IdentitySeed=300,IdentityIncrement=1})),
             ("重複した行を黙って捨てる",Table("Ignored",new(1,"V",integer,false)) with{AdditionalIndexes=[new("UX",null,new(SqlAdditionalIndexKind.Nonclustered,true,[new("V",false)],[],new(0,false,true,true,true)))]}),
-            // 言葉の設定や、日付の並びの設定で答えが変わる日付。
-            ("日付の定数を読めません",Table("Swapped",Dated("datetime","('2026-01-02')"))),
-            ("日付の定数を読めません",Table("Slashed",Dated("datetime2","('01/02/2026')"))),
-            ("日付の定数を読めません",Table("Named",Dated("datetime2","('Jan 2 2026')"))),
             ("補助の関数が要る式",Table("Clock",new(1,"V",Kind("datetime",false),false,ComputedDefinition:"(getdate())"){ComputedExpression=SqlServerConstraintExpression.ParseComputed("(getdate())")}))];
         var failures=new List<ExportFailure>();
         var script=Script(Catalog([..cases.Select(static item=>item.Table),new("Fine",[Id()],new("PK_Fine",[new("Id",false)]),triggers:[new("Off","",false,true)])]),failures);
