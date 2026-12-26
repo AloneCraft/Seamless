@@ -1,3 +1,4 @@
+using System.Globalization;
 using Seamless.Database.Compilation;
 using Seamless.Database.Oracle;
 using Seamless.Database.Rdbms;
@@ -75,6 +76,37 @@ public sealed class OracleProcedures(ITestOutputHelper output){
 
     // ---- 断る形 ----
     /// <summary>失敗したときに残る行や、返す結果が違ってしまう形を、理由を付けて断ること。Oracle は要らない。</summary>
+    /// <summary>途中で値を返す関数と、くり返しのある関数。</summary>
+    [OracleFact,Trait("Category","LiveOracle")]
+    public async Task FunctionsLeaveEarly(){
+        NativeScalarFunction[] functions=[
+            // 0 と NULL は、途中で返る。
+            Function("Early",Divide(n,x),new NativeScalarIf(Compare("==",x,Constant(0)),[new NativeScalarReturn(Constant(null))],[]),
+                new NativeScalarIf(Compare("<",x,Constant(0)),[new NativeScalarIf(Compare("<",n,Constant(0)),[new NativeScalarReturn(Constant(-1))],[]),new NativeScalarReturn(Constant(-2))],[])),
+            // 1 から n までを足す。10 を超えたら、くり返しの中から返る。
+            Function("Summed",new NativeParameterExpression("total"),Declare("i"),Declare("total"),Set("i",Constant(0)),Set("total",Constant(0)),
+                new NativeProcedureWhile(Compare("<",new NativeParameterExpression("i"),n),[Set("i",Add(new NativeParameterExpression("i"),Constant(1))),Set("total",Add(new NativeParameterExpression("total"),new NativeParameterExpression("i"))),
+                    new NativeScalarIf(Compare(">",new NativeParameterExpression("total"),Constant(10)),[new NativeScalarReturn(Constant(-9))],[])]))
+        ];
+        (string Name,int? N,int? X,string? Expected)[] calls=[("Early",7,2,"3"),("Early",7,0,null),("Early",-7,-2,"-1"),("Early",7,-2,"-2"),("Early",7,null,null),
+            ("Summed",4,null,"10"),("Summed",0,null,"0"),("Summed",null,null,"0"),("Summed",9,null,"-9")];
+        OracleDefinition[] written=[..functions.Select(static function=>{
+            var writer=new OracleWriter(new(null,database),new global::System.Collections.Generic.HashSet<(string,string,string)>());
+            string[] statements=[..writer.Scalar(function)];
+            return new OracleDefinition(function.Name,statements,writer.Results,[..function.Parameters]);
+        })];
+        foreach(var item in written){output.WriteLine(string.Join("\n",item.Statements));}
+        await using var server=await OracleServer.CreateAsync(definitions,[],written);
+        Assert.Empty(server.Failures);
+        foreach(var call in calls){
+            var answer=await server.AskAsync(new(call.Name,"","function","",[new(null,new(ValueType:"int"))]),written.Single(item=>item.Name==call.Name),
+                new(){["n"]=call.N?.ToString(CultureInfo.InvariantCulture),["x"]=call.X?.ToString(CultureInfo.InvariantCulture)},new(ValueType:"int"));
+            Assert.True(answer.Error is null&&answer.Value==call.Expected,FormattableString.Invariant($"{call} {answer.Error} {answer.Value}"));
+        }
+
+        static NativeScalarFunction Function(string name,NativeExpression result,params NativeScalarStatement[] statements)=>
+            new("dbo",name,[Input("n","int"),Input("x","int")],"System.Int32","int",result,new("",0,0,0,0)){Statements=[..statements]};
+    }
     [Fact,Trait("Category","Unit")]
     public void ProceduresWithoutTheSameAnswerAreRefused(){
         var insert=Insert(Constant(4),Constant("four"));

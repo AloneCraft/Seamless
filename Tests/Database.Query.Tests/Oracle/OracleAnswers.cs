@@ -40,7 +40,9 @@ public sealed class OracleAnswers(ITestOutputHelper output,OracleAnswers.Databas
         ["MergeBreaks"]="ProcedureMerge",["MergeGrouped"]="ProcedureMerge",["MergeLeftOver"]="ProcedureMerge",["MergeMovesKeys"]="ProcedureMerge",["MergeNarrowed"]="ProcedureMerge",["MergeNothing"]="ProcedureMerge",["MergeNulls"]="ProcedureMerge",["MergeRows"]="ProcedureMerge",["MergeSameTable"]="ProcedureMerge",["MergeSwap"]="ProcedureMerge",["MergeTable"]="ProcedureMerge",["MergeTwice"]="ProcedureMerge",
         // 表の形の引数。
         ["ItemTotal"]="表の形の引数は",["ItemCaller"]="ProcedureTypedWorkTable",
-        ["WithFamily"]="ProcedureWith",["WithRecursion"]="ProcedureWith",["WithRecursionNames"]="ProcedureWith"
+        ["WithFamily"]="ProcedureWith",["WithRecursion"]="ProcedureWith",["WithRecursionNames"]="ProcedureWith",
+        // 製品に依らない読み取りの側で断る形。
+        ["dbo.SafeQuotient"]="末尾の戻り値",["dbo.SumTo"]="末尾の戻り値"
     };
     [Theory,InlineData(false,"PartOfText","UnionAllLongest","UnionLengths"),InlineData(true,"ExtremeText"),Trait("Category","Unit")]
     public void OnlyKnownDefinitionsAreRefused(bool empties,params string[] ambiguous){

@@ -383,15 +383,18 @@ internal sealed partial class OracleWriter{
     private static bool IsOpen(SqlTypeDescriptor type)=>type is{Name:"decimal",Precision:38,Scale:19};
     /// <summary>変数の型。桁の決まりの無い数は、桁を決めずに持つ。</summary>
     private static string VariableType(SqlTypeDescriptor type)=>IsOpen(type)?"NUMBER":Type(type);
-    // 型の桁より細かい値になりうるか。丸めない掛け算、変数、関数の答えと、それを足し引きしたり選んだりした値。
+    // 型の桁より細かい値になりうるか。列、変数、集計、関数の答えも、丸めない掛け算の答えを持っていることがある。
     private bool Keeps(NativeExpression value)=>value switch{
         NativeSqlOperator{Operator:NativeSqlOperator.OpenMultiply}=>true,
-        NativeSqlOperator{Operator:"Add" or "Subtract" or "Case" or "Coalesce"} operation=>operation.Operands.Any(this.Keeps),
+        NativeSqlOperator{Operator:"Add" or "Subtract",Operands:[var left,var right]} operation=>this.Keeps(operation,left,right),
+        NativeSqlOperator{Operator:"Case" or "Coalesce"} operation=>operation.Operands.Any(this.Keeps),
         NativeUnaryExpression{Operator:"-"} unary=>this.Keeps(unary.Operand),
-        NativeParameterExpression variable=>this.types.Variables.TryGetValue(variable.Name,out var type)&&IsOpen(type),
-        NativeScalarCall call=>source.Function(call.Schema,call.Name) is{} function&&IsOpen(NativeTypeSource.Parse(function.ReturnSqlType)),
-        _=>false
+        NativeSqlConversion=>false,
+        _=>IsOpen(this.types.Get(value))
     };
+    // 小数の桁が減る足し引きは、C# に桁を決める変換が書いてある。
+    private bool Keeps(NativeSqlOperator sum,NativeExpression left,NativeExpression right)=>
+        (this.Keeps(left)||this.Keeps(right))&&SqlTypeRules.Shape(this.types.Get(sum)).Scale>=Math.Max(SqlTypeRules.Shape(this.types.Get(left)).Scale,SqlTypeRules.Shape(this.types.Get(right)).Scale);
     // Oracle の数は、掛け算の途中で小数の桁を減らさない。
     private protected override bool WritesOpenMultiply=>true;
     private string Arithmetic(string operation,NativeSqlOperator expression,string? qualifier){
@@ -424,7 +427,7 @@ internal sealed partial class OracleWriter{
         }
         if(SqlTypeRules.IsMoney(type)){return this.Money(text,type);}
         // 38桁に入らない分は、SQL Server が小数の桁を減らす。
-        return type.Precision==38&&!this.Keeps(left)&&!this.Keeps(right)?"CAST("+text+" AS "+Type(type)+")":text;
+        return type.Precision==38&&!(operation is "Add" or "Subtract"&&this.Keeps(expression,left,right))?"CAST("+text+" AS "+Type(type)+")":text;
         string Side(NativeExpression operand){
             var from=this.types.Get(operand);
             var value=this.Expression(operand,qualifier);
