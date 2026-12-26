@@ -158,6 +158,8 @@ public sealed class DatabaseAccessPolicyAnalyzer:DiagnosticAnalyzer{
                 ("Seamless.Database.SqlServer.Functions.SqlCompare","In","comparisons") or
                 ("Seamless.Database.SqlServer.Functions.SqlRollup","Group","source") or
                 ("Seamless.Database.SqlServer.Functions.SqlTop","Take" or "TakePercent","rows" or "order") or
+                ("Seamless.Database.SqlServer.Functions.SqlWindow","Over","rows" or "partition" or "order") or
+                ("Seamless.Database.SqlServer.Functions.WindowRow`1","Lag" or "Lead" or "Partition" or "Rows" or "Range","value") or
                 ("Seamless.Database.SqlServer.Functions.SqlProjection" or "Seamless.Database.SqlServer.Functions.XmlFunctions","ProjectRows","rows" or "projection") or
                 ("Seamless.Database.SqlServer.Functions.SqlRecursiveCte","Project","anchor" or "step" or "project") or
                 ("Seamless.Database.SqlServer.Functions.SqlRecursiveCte","CrossJoin","left" or "right") or

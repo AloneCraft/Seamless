@@ -2,6 +2,8 @@
    正本は AloneCraft/ApexPack の docs/guide.css。直すときは正本を直し、ほかへ同じ内容を写す。
    色・書体の値は AloneCraft/PageDesign v0.1.0 の tokens.css から取る。
    図の意味を分ける 4 色だけは、ここで決める。 */
+@import "./guide-dock.css";
+
 :root {
   color-scheme: light;
   --bg: var(--ac-docs-light-black);
@@ -62,10 +64,6 @@ code { font-family: var(--ac-font-mono); font-size: 0.92em; }
 .chapter { padding: 3rem 0 1rem; scroll-margin-top: 1rem; }
 .chapter + .chapter { border-top: 1px solid var(--line); }
 
-.fig { margin: 1.5rem 0; padding: 1.1rem; background: var(--panel); border: 1px solid var(--line); border-radius: var(--ac-docs-radius-figure); }
-.fig figcaption { margin-bottom: 0.9rem; }
-.fig figcaption strong { display: block; color: var(--strong); font-size: 1.05rem; }
-.fig figcaption span { color: var(--muted); font-size: 0.92rem; }
 .note { color: var(--muted); font-size: 0.85rem; margin: 0.8rem 0 0; }
 .detail { min-height: 1.8em; margin: 0.6rem 0 0; font-weight: 600; color: var(--strong); }
 
@@ -194,7 +192,6 @@ button.seg.is-on { border-color: var(--strong); box-shadow: 0 0 0 1px var(--stro
 .page-updated-stamp { width: min(54rem, 100% - 2rem); margin-inline: auto; }
 
 @media (max-width: 40rem) {
-  .fig { padding: 0.8rem; }
   .byte { width: 1.45rem; height: 1.45rem; font-size: 0.66rem; }
   .flow { flex-direction: column; }
   .flow li { flex-basis: auto; }

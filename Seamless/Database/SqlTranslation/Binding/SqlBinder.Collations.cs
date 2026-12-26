@@ -82,6 +82,7 @@ internal sealed partial class SqlBinder{
             BoundCall call when !call.Method.StartsWith(FunctionsNamespace,StringComparison.Ordinal)=>constant,
             BoundCall call=>this.Combine(call.Arguments.Select(argument=>argument.Expression is null?default:this.Label(argument.Expression))),
             BoundAggregate{Argument:{} argument}=>this.Label(argument),
+            BoundWindow{Arguments:[var value,..]}=>this.Label(value),
             BoundScalarSubquery scalar=>this.Label(scalar.Query.SelectItems[0].Expression),
             _=>constant
         };

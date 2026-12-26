@@ -20,13 +20,15 @@ internal sealed partial class CSharpEmitter(bool tableRoutine=false,bool offerIm
     private string? generatedViewType;
     private bool generatedViewUsesClrTypes;
     /// <summary>範囲ごとの、いまの行の変数と、その変数が表す FROM の部分の道のり。Groups は集約する行の集まりの式。</summary>
-    private sealed record RowContext(string Variable,List<PathSegment> Prefix,bool InRollup=false,bool HasRows=false){
+    private sealed record RowContext(string Variable,List<PathSegment> Prefix,bool InRollup=false,bool HasRows=false,string Inside=""){
         /// <summary>2つの表を結んだ行を、左の行と右の行の2つの変数で受けるときの、右の行の変数。</summary>
         internal string? Right{get;init;}
     }
     private sealed class Context{
         public Dictionary<BoundScope,RowContext> Rows{get;}=[];
         public Dictionary<BoundScope,string> Groups{get;}=[];
+        /// <summary>どの範囲の行に、どの OVER の組が付いているか。Code は、組の中の位置を読む式。</summary>
+        public (BoundScope Scope,IReadOnlyList<(BoundWindow Window,string Code)> Places)? Windows{get;private init;}
         public Context With(BoundScope scope,RowContext row){
             var copy=this.Copy();
             copy.Rows[scope]=row;
@@ -37,8 +39,9 @@ internal sealed partial class CSharpEmitter(bool tableRoutine=false,bool offerIm
             copy.Groups[scope]=group;
             return copy;
         }
-        private Context Copy(){
-            var copy=new Context();
+        public Context WithWindows(BoundScope scope,IReadOnlyList<(BoundWindow Window,string Code)> places)=>this.Copy((scope,places));
+        private Context Copy((BoundScope Scope,IReadOnlyList<(BoundWindow Window,string Code)> Places)? windows=null){
+            var copy=new Context{Windows=windows??this.Windows};
             foreach(var pair in this.Rows){
                 copy.Rows[pair.Key]=pair.Value;
             }
@@ -233,7 +236,7 @@ internal sealed partial class CSharpEmitter(bool tableRoutine=false,bool offerIm
     /// <summary>変数へ入れる行。値は、式の中と同じ C# の型で持つ。</summary>
     internal string ScalarAssignmentRows(BoundSelect select){
         var context=new Context();
-        if(select.HasAggregates||select.GroupBy.Count!=0){return this.Select(select,context,(_,inner)=>Projection(inner));}
+        if(select.HasAggregates||select.GroupBy.Count!=0||HasWindows(select)){return this.Select(select,context,(_,inner)=>Projection(inner));}
         var rows=this.Filtered(select,context,out var row);
         return $"{Enumerable}.Select({rows},{row}=>{Projection(context.With(select.Scope,new(row,[])))})";
 
@@ -367,6 +370,10 @@ internal sealed partial class CSharpEmitter(bool tableRoutine=false,bool offerIm
         }
         var source=this.Filtered(select,context,out var x,returned);
         var repeats=this.Repeats(select);
+        if(select.GroupBy.Count==0&&HasWindows(select)){
+            (source,x,var numbered)=this.Numbered(select,source,x,context);
+            return this.Project(source,!tableRoutine,$"{x}=>{project(x,numbered)}",shape,select.Distinct);
+        }
         if(select.GroupBy.Count==0){
             return this.Project(source,repeats,$"{x}=>{project(x,context.With(select.Scope,new(x,[])))}",shape,select.Distinct);
         }
@@ -406,13 +413,15 @@ internal sealed partial class CSharpEmitter(bool tableRoutine=false,bool offerIm
         from=this.Ordered(from);
         // 並べ替えて先頭を取った行も、元の行の型のまま次へ渡す。
         var row=variable;
-        var keys=top.Order.Select(item=>$",({row}=>{this.Expression(item.Key,context.With(select.Scope,new(row,[])))},{(item.Descending?"true":"false")},"+
-            $"{(SqlTypeRules.IsString(item.Key.Type)?Collation(item.Key.Type.Collation):"null")})");
+        var keys=top.Order.Select(item=>this.OrderKey(item,row,context.With(select.Scope,new(row,[]))));
         var count=top.Count is BoundConvert{Operand:BoundLiteral literal}&&literal.Code.All(static character=>char.IsAsciiDigit(character)||character=='.')?literal.Code:this.Expression(top.Count,context);
         return $"{F}.SqlTop.{(top.Percent?"TakePercent":"Take")}({from},{count}{string.Concat(keys)})";
     }
-    private string Key(BoundSelect select,Context context){
-        var parts=select.GroupBy.Select(expression=>{
+    private string OrderKey((BoundExpression Key,bool Descending) item,string row,Context context)=>
+        $",({row}=>{this.Expression(item.Key,context)},{(item.Descending?"true":"false")},{(SqlTypeRules.IsString(item.Key.Type)?Collation(item.Key.Type.Collation):"null")})";
+    private string Key(BoundSelect select,Context context)=>this.Key(select.GroupBy,context);
+    private string Key(IReadOnlyList<BoundExpression> keys,Context context){
+        var parts=keys.Select(expression=>{
             var code=this.Expression(expression,context);
             if(SqlTypeRules.IsString(expression.Type)){
                 return $"{Collation(expression.Type.Collation)}.GroupKey({code})";
@@ -774,6 +783,8 @@ internal sealed partial class CSharpEmitter(bool tableRoutine=false,bool offerIm
             }
             case BoundAggregate aggregate:
                 return this.Aggregate(aggregate,context);
+            case BoundWindow window:
+                return this.Window(window,context);
             default:
                 throw new InvalidOperationException(expression.GetType().Name);
         }
@@ -854,9 +865,9 @@ internal sealed partial class CSharpEmitter(bool tableRoutine=false,bool offerIm
             return $"(int?){Enumerable}.Count({group})";
         }
         var y=this.Variable("y");
-        var inner=context.With(scope,new(y,[]));
+        var inner=context.With(scope,new(y+(context.Rows.TryGetValue(scope,out var grouped)?grouped.Inside:""),[]));
         // GROUP BY の組には、必ず1行はある。
-        if(!reads&&this.PlainAggregate(aggregate,group,y,inner,context.Rows.TryGetValue(scope,out var grouped)&&grouped.HasRows) is{} plain){return plain;}
+        if(!reads&&this.PlainAggregate(aggregate,group,y,inner,grouped?.HasRows==true) is{} plain){return plain;}
         var value=this.Expression(aggregate.Argument,inner);
         var collation=aggregate.Argument.Type.Collation;
         var values=$"{Enumerable}.Select({group},{y}=>{value})";

@@ -625,7 +625,11 @@ AdventureWorks2016 は流し直しが要る。違いの2件は、日付だけと
   1. SQL Server → SeamlessDB → PostgreSQL
   2. PostgreSQL → SeamlessDB → PostgreSQL
   3. PostgreSQL → SeamlessDB → SQL Server
-- 3 は `Ordinal` の列を SQL Server へ出す道になる。SQL Server は後ろの空白を区別できないので、`Ordinal` の一意の制約と文字の比較は理由を出して断る。
+- 3 は `Ordinal` の列を SQL Server へ出す道になる。`Ordinal` という照合順序は SQL Server に無いので、列は `Latin1_General_100_BIN2` で作る。どの照合順序も後ろの空白の違いを無視するので、次のようにする（2026-12-26、実物で確かめた）。
+  - 等しい・等しくないの比較、結合、まとめ、重複の除去、`UNION`、並べ替え、CHECK：長さも比べるなどして、同じ答えになる形で書く。
+  - `MIN`・`MAX`、`INTERSECT`・`EXCEPT`、大小の比較（CHECK を除く）、`IN`、手続きの中の並べ替え：理由を出して断る。MySQL の `_NOPAD` の列では、等しい比較なども断る。
+  - 主キーと一意の制約：残して、後ろの空白だけが違う値を2つ入れられないことを知らせる。今ある行がもう重なっていれば、書き出す前に断る。
+  - 長さの決まっていない列（`text`）のキー：SQL Server では作れないので外し、確認の欄で知らせる。それを参照する外部キーも外す。副索引は作らず、違いとして知らせる。
 - 実物へのつなぎ方は環境変数 `SEAMLESS_POSTGRESQL_TEST_CONNECTION`。今の SQL Server の試験と同じ作法。無ければ「飛ばした」と記録し、合格に数えない。
 - 画面を両方の IDE で通し、配布の説明を直す。
 
@@ -702,7 +706,7 @@ AdventureWorks2016 は流し直しが要る。違いの2件は、日付だけと
 | # | 場所 | 困ること | 要る形 | 無いと断る例 |
 |---:|---|---|---|---|
 | 1 | `NativeDatabaseCompiler.cs` の `ProjectionColumns` | 書き戻しで、行の組の中に `null` とだけ書いた C#（`((int?,string?))(null,"a")`）を読めない。元の組に型が無く、型が一致しないと見なすため。`NATIVE_UNSUPPORTED_EXPRESSION … CastExpression` になる | 組の要素が `null` の定数のときは、型を直した先の型の NULL として読む。今は断っている形なので、SQL Server の出力は変わらない | `VALUES(1,'a'),(2,NULL)`、`GROUP BY ROLLUP(a,b) ORDER BY …` のビューの書き戻し |
-| 2 | `SqlTranslation` の Bound の木と `CSharpEmitter` | 窓関数の受け皿が無い | 区切り（PARTITION BY）、並び、`row_number`・`rank`・`dense_rank`・`lag`・`lead`・集約を持つ式。DISTINCT ON も、`row_number` があれば書ける。相関副問い合わせで代わりに書くと、行の数の2乗の時間がかかるので採らない | `row_number() OVER(PARTITION BY a ORDER BY b)`、`sum(x) OVER(ORDER BY d)`、`DISTINCT ON(a)` |
+| 2 | `SqlTranslation` の Bound の木と `CSharpEmitter` | 窓関数の受け皿が無い（**2026-12-26 に共通の受け皿ができた**。C# は `SqlWindow.Over`、書き出しも済み。取り込みの読み手が残る。[2段目の設計の10章](20261225-手続き変換の2段目の設計.md)） | 区切り（PARTITION BY）、並び、`row_number`・`rank`・`dense_rank`・`lag`・`lead`・集約を持つ式。DISTINCT ON も、`row_number` があれば書ける。相関副問い合わせで代わりに書くと、行の数の2乗の時間がかかるので採らない | `row_number() OVER(PARTITION BY a ORDER BY b)`、`sum(x) OVER(ORDER BY d)`、`DISTINCT ON(a)` |
 | 3 | `BoundTop` と `SqlTop.Take` | 先頭から取るだけで、飛ばす行の数と、同じ順位の行を持てない | 飛ばす行の数（式）と WITH TIES の印 | `ORDER BY id LIMIT 10 OFFSET 20`、`FETCH FIRST 3 ROWS WITH TIES` |
 | 4 | `SqlBinder.UseNames` と `NamedRecursion` | 再帰の WITH は手続きの訳でしか使えない | ビューと関数の訳でも使える再帰の問い合わせ | `WITH RECURSIVE t AS(… UNION ALL …)` のビュー |
 | 5 | `SqlAdditionalIndexDefinition` と、一意の決まりを確かめる所 | 一部の行だけの一意の索引を持てない。NULL を何個でも許す一意の制約も、同じ受け皿が要る（`WHERE 列 IS NOT NULL` の一意の索引と同じ意味） | 索引に入れる行の条件。NULL を許す UNIQUE を外すと、その列を指す外部キーも外れるので、影響が広い | `email text UNIQUE`（NULL を許す列）、`CREATE UNIQUE INDEX … WHERE deleted IS NULL` |

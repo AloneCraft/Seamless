@@ -158,6 +158,114 @@
       ]
     },
     {
+      "name": "RankTexts",
+      "group": "並び順",
+      "kind": "view",
+      "note": "文字の順位と、照合順序で同じとみなす文字の組。記号と絵文字は、照合順序の表の違いで並びが変わるので外す。",
+      "calls": [
+        {
+          "answer": {
+            "results": [
+              {
+                "columns": [
+                  {
+                    "name": "Id",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": false
+                  },
+                  {
+                    "name": "Place",
+                    "type": "long",
+                    "sqlServer": "bigint",
+                    "nullable": true
+                  },
+                  {
+                    "name": "Same",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": true
+                  },
+                  {
+                    "name": "Dense",
+                    "type": "long",
+                    "sqlServer": "bigint",
+                    "nullable": true
+                  }
+                ],
+                "ordered": false,
+                "rows": [
+                  ["1","5","4","3"],
+                  ["15","5","4","1"],
+                  ["16","4","1","4"],
+                  ["2","5","4","3"],
+                  ["3","5","4","3"],
+                  ["5","2","1","6"],
+                  ["6","1","1","7"],
+                  ["7","3","1","5"],
+                  ["8","9","1","2"]
+                ]
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "NeighborTexts",
+      "group": "並び順",
+      "kind": "view",
+      "note": "前後の行の文字。代わりの文字は、列の長さで切られる。",
+      "calls": [
+        {
+          "answer": {
+            "results": [
+              {
+                "columns": [
+                  {
+                    "name": "Id",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": false
+                  },
+                  {
+                    "name": "Back",
+                    "type": "string",
+                    "sqlServer": "nvarchar(20)",
+                    "nullable": true
+                  },
+                  {
+                    "name": "Ahead",
+                    "type": "string",
+                    "sqlServer": "varchar(10)",
+                    "nullable": true
+                  }
+                ],
+                "ordered": false,
+                "rows": [
+                  ["1",null,"abc "],
+                  ["10","日本語","-7"],
+                  ["11","かな","1.50"],
+                  ["12","カナ","[x]"],
+                  ["13","ｶﾅ","zzz"],
+                  ["14","\uD83D\uDE00","aAa"],
+                  ["15","a\uD83D\uDE00b","none at al"],
+                  ["16","Ａｂｃ","none at al"],
+                  ["2","abc"," "],
+                  ["3","ABC",null],
+                  ["5","abc "," abc"],
+                  ["6"," ","abd"],
+                  ["7",null,"a%c"],
+                  ["8"," abc","a_c"],
+                  ["9","abd","12"]
+                ]
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
       "name": "EqualIgnoresCase",
       "group": "文字の比較",
       "kind": "view",

@@ -229,6 +229,12 @@ internal sealed class NativeExpressionTypes(NativeTypeSource source){
                 _=this.Of(binary.Right);
                 return binary.Operator is "+" or "-" or "*" or "/"?null:Condition;
             case NativeGroupedAggregate aggregate:return Aggregate(aggregate.Function,aggregate.Operand is{} operand?this.Of(operand):null);
+            case NativeWindowFunction window:{
+                var operands=window.Operands.Select(this.Of).ToArray();
+                foreach(var key in window.Partition){_=this.Of(key);}
+                foreach(var key in window.Order){_=this.Of(key.Expression);}
+                return window.Function is "ROW_NUMBER" or "RANK" or "DENSE_RANK"?SqlTypeRules.BigInt:window.Function is "LAG" or "LEAD"?operands[0]:Aggregate(window.Function,operands.FirstOrDefault());
+            }
             case NativeSqlConversion conversion:
                 var from=this.Of(conversion.Operand);
                 return NativeTypeSource.Parse(conversion.Type,from?.Collation);

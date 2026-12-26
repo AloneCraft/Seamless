@@ -147,6 +147,16 @@ internal sealed class OracleTextStates(NativeTypeSource source,NativeExpressionT
                 var state=this.Of(aggregate.Operand);
                 return aggregate.Function is "COUNT" or "COUNT_BIG"?default:aggregate.Function is "MIN" or "MAX"?state with{Null=state.Null||!this.grouped}:Missing;
             }
+            case NativeWindowFunction window:{
+                var values=window.Operands.Select(this.Of).ToArray();
+                foreach(var key in window.Partition.Concat(window.Order.Select(static key=>key.Expression))){_=this.Of(key);}
+                return window.Function switch{
+                    "LAG" or "LEAD"=>Either(values[0],values[1]),
+                    "MIN" or "MAX"=>values[0] with{Null=true},
+                    "SUM" or "AVG"=>Missing,
+                    _=>default
+                };
+            }
             case NativeSqlConversion conversion:{
                 var state=this.Of(conversion.Operand);
                 var to=NativeTypeSource.Parse(conversion.Type);
