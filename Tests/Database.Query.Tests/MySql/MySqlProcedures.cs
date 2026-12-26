@@ -324,6 +324,11 @@ public sealed class MySqlProcedures(ITestOutputHelper output){
         }
         Assert.True(unexpected.Count==0,string.Join("\n",unexpected));
         Assert.Contains("所有者",Assert.Throws<NotSupportedException>(()=>Written(Procedure("Refused",[],insert) with{ExecuteAsOwner=true})).Message,StringComparison.Ordinal);
+        // MySQL の TRUNCATE は、一時表でも取引を確定する。DELETE は書ける。
+        foreach(var (schema,table) in new[]{("dbo","Work"),("","#t")}){
+            Assert.Contains($"DELETE FROM {table} に書き換えると",Assert.Throws<NotSupportedException>(()=>Written(Procedure("Refused",[],Work("#t"),new NativeProcedureTruncate(schema,table)))).Message,StringComparison.Ordinal);
+            Assert.NotEmpty(Written(Procedure("Emptied",[],Work("#t"),new NativeProcedureDelete(schema,table,null))));
+        }
         // 自分を参照する表は、2行以上を1つの文で変えられない。
         ColumnCatalog Number(int ordinal,string name)=>new(ordinal,name,new DatabaseType(DatabaseTypeKind.Int32,false){SqlTypeName="int"},false);
         var catalog=new DatabaseCatalog("CrossProduct",[new("dbo",[new("Work",[Number(0,"Id"),Number(1,"Stock")],new("PK",[new("Id",false)]),foreignKeys:[new("FK","dbo","Work",[("Stock","Id")],"NO_ACTION","NO_ACTION")])])],"Latin1_General_CI_AS");

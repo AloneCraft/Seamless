@@ -346,7 +346,15 @@ public sealed class ExternalMySqlDefinitions(ITestOutputHelper output){
         "CREATE FUNCTION padded(c char(5)) RETURNS int DETERMINISTIC RETURN CHAR_LENGTH(c)",
         "CREATE FUNCTION quoted() RETURNS varchar(20) DETERMINISTIC RETURN 'a''\\\\n😀'",
         "CREATE FUNCTION viewed_total(which int) RETURNS decimal(12,2) READS SQL DATA RETURN (SELECT SUM(st) FROM grouped WHERE customer=which)",
-        "CREATE FUNCTION bad_loop(n int) RETURNS int DETERMINISTIC BEGIN DECLARE i int DEFAULT 0; WHILE i<n DO SET i=i+1; END WHILE; RETURN i; END",
+        "CREATE FUNCTION counted_to(n int) RETURNS int DETERMINISTIC BEGIN DECLARE i int DEFAULT 0; WHILE i<n DO SET i=i+1; END WHILE; RETURN i; END",
+        "CREATE FUNCTION first_power(least int,most int) RETURNS int DETERMINISTIC BEGIN DECLARE p int DEFAULT 1; IF least IS NULL THEN RETURN NULL; END IF; WHILE p<=most DO IF p>=least THEN RETURN p; END IF; SET p=p*3; END WHILE; RETURN -1; END",
+        "CREATE FUNCTION odd_sum(n int) RETURNS bigint DETERMINISTIC BEGIN DECLARE i int DEFAULT 0; DECLARE total bigint DEFAULT 0; again: LOOP SET i=i+1; IF i>n THEN LEAVE again; END IF; IF i MOD 2=0 THEN ITERATE again; END IF; SET total=total+i; END LOOP again; RETURN total; END",
+        "CREATE FUNCTION halved(n int) RETURNS varchar(20) DETERMINISTIC BEGIN DECLARE steps int DEFAULT 0; REPEAT SET n=n DIV 2; SET steps=steps+1; UNTIL n<=0 OR steps>=40 END REPEAT; CASE WHEN steps=1 THEN RETURN 'one'; WHEN steps>9 THEN RETURN 'many'; ELSE RETURN 'some'; END CASE; END",
+        "CREATE FUNCTION grid(w int,h int) RETURNS int DETERMINISTIC BEGIN DECLARE y,total int DEFAULT 0; WHILE y<h DO BEGIN DECLARE x int DEFAULT 0; DECLARE seen int; WHILE x<w DO SET x=x+1; IF seen IS NULL THEN SET total=total+100; END IF; SET seen=x; SET total=total+1; END WHILE; END; SET y=y+1; END WHILE; RETURN total; END",
+        "CREATE FUNCTION bad_falls(n int) RETURNS int DETERMINISTIC BEGIN DECLARE i int DEFAULT 0; WHILE i<n DO IF i=3 THEN RETURN i; END IF; SET i=i+1; END WHILE; END",
+        "CREATE FUNCTION bad_leaves(n int) RETURNS int DETERMINISTIC main: BEGIN DECLARE i int DEFAULT 0; WHILE i<n DO SET i=i+1; END WHILE; IF i=3 THEN LEAVE main; END IF; RETURN i; END",
+        "CREATE FUNCTION bad_loop_read(n int) RETURNS int READS SQL DATA BEGIN DECLARE i,q int DEFAULT 0; WHILE i<n DO SET i=i+1; SELECT COUNT(*) INTO q FROM orders WHERE customer=i; END WHILE; RETURN q; END",
+        "CREATE FUNCTION bad_loop_value(n int) RETURNS int READS SQL DATA BEGIN DECLARE i,q int DEFAULT 0; WHILE i<n DO SET i=i+1; SET q=q+(SELECT COUNT(*) FROM orders WHERE customer=i); END WHILE; RETURN q; END",
         "CREATE FUNCTION bad_long(t varchar(30)) RETURNS varchar(5) DETERMINISTIC RETURN t"
     ];
     [ExternalMySqlFact]public async Task ImportedViewsGiveTheAnswersOfMySql(){
@@ -367,7 +375,9 @@ public sealed class ExternalMySqlDefinitions(ITestOutputHelper output){
     private static readonly string[] functionCalls=[
         "add_tax(10)","add_tax(0.05)","add_tax(-1.25)","add_tax(NULL)","add_tax(9999999.99)","shout('abc')","shout('É日本😀')","shout(NULL)","shout('')",
         "kind(NULL)","kind(-3)","kind(0)","kind(1)","kind(7)","orders_of(1)","orders_of(99)","orders_of(NULL)","name_of(1)","name_of(4)","name_of(99)","name_of(NULL)",
-        "divide(10,3)","divide(-2,3)","divide(1,0)","divide(NULL,2)","divide(2147483647,7)","months('2024-01-31',1)","months('2024-02-29',-12)","months(NULL,1)","months('9999-12-31',1)","total_of(2)","total_of(NULL)","padded('ab  ')","padded(NULL)","quoted()"
+        "divide(10,3)","divide(-2,3)","divide(1,0)","divide(NULL,2)","divide(2147483647,7)","months('2024-01-31',1)","months('2024-02-29',-12)","months(NULL,1)","months('9999-12-31',1)","total_of(2)","total_of(NULL)","padded('ab  ')","padded(NULL)","quoted()",
+        "counted_to(5)","counted_to(0)","counted_to(NULL)","first_power(5,100)","first_power(1,100)","first_power(82,100)","first_power(NULL,100)","first_power(5,NULL)","first_power(2147483647,2147483647)",
+        "odd_sum(7)","odd_sum(0)","odd_sum(-1)","halved(1)","halved(100)","halved(2147483647)","halved(NULL)","halved(-5)","grid(3,2)","grid(0,4)","grid(2,NULL)"
     ];
     private const string logs="CREATE TABLE logs(id int AUTO_INCREMENT PRIMARY KEY,note varchar(20) NOT NULL,amount decimal(9,2),small smallint NOT NULL DEFAULT 3,day date,CONSTRAINT small_range CHECK(small<100))";
     private static readonly (string Name,string Sql,string[] Calls)[] procedures=[
@@ -449,7 +459,7 @@ public sealed class ExternalMySqlDefinitions(ITestOutputHelper output){
                 }
             }
         }
-        foreach(var (name,reason) in refusedProcedures.Select(static item=>(item.Name,item.Reason)).Append(("bad_loop","IF")).Append(("bad_long","長さ"))){
+        foreach(var (name,reason) in refusedProcedures.Select(static item=>(item.Name,item.Reason)).Concat([("bad_long","長さ"),("bad_falls","RETURN に届かない"),("bad_leaves","LEAVE main"),("bad_loop_read","表を読む"),("bad_loop_value","表を読む")])){
             var issue=imported.Issues.FirstOrDefault(issue=>issue.Name==name&&issue.Code=="MYSQL_ROUTINE");
             if(issue?.Difference.Contains(reason,StringComparison.Ordinal)!=true){problems.Add($"{name} を断る理由が違います: {issue?.Difference}");}
         }

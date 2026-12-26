@@ -83,6 +83,9 @@ public sealed class NativeDatabaseCompiler{
         ("CountedRows","IEnumerable<Number>","Enumerable.Select(Set.Of(0),u=>new Number(Enumerable.Count(Enumerable.Select(q.Customers,x=>new City(x.Name)),y=>y.Value!=null)))",""),
         ("CountedPairs","IEnumerable<Number>","Enumerable.Select(Set.Of(0),u=>new Number(Enumerable.Count(Enumerable.Select(q.Customers,x=>new Named(x.Name,x.Id)),y=>y.Name!=null&&y.Id>1)))",""),
         ("CountedValues","IEnumerable<Number>","Enumerable.Select(Set.Of(0),u=>new Number(Enumerable.Count(Enumerable.Select(q.Customers,x=>x.Name),v=>v!=null)))",""),
+        // まとめた組の数。組ごとの行の数ではない。
+        ("CountedGroups","IEnumerable<Number>","Enumerable.Select(Set.Of(0),u=>new Number(Enumerable.Count(q.Customers.GroupBy(x=>x.Name))))",$"SELECT (SELECT COUNT(*) AS [Value] FROM (SELECT 1 AS [Value] FROM {Customers} GROUP BY [Name]) AS q1) AS [Count]"),
+        ("CountedChosenGroups","IEnumerable<Number>","Enumerable.Select(Set.Of(0),u=>new Number(Enumerable.Count(Enumerable.Select(q.Customers.GroupBy(x=>x.Name),g=>{var f=Enumerable.First(g);return new City(f.Name);}))))",$"SELECT (SELECT COUNT(*) AS [Value] FROM (SELECT 1 AS [Value] FROM {Customers} GROUP BY [Name]) AS q1) AS [Count]"),
         ("BagTop","IEnumerable<City>","Enumerable.Select(SqlTop.Take(q.Customers,3,(x=>x.Id,true,null)),x=>new City(x.Name))",$"SELECT TOP (3) [Name] AS [Value] FROM {Customers} AS q ORDER BY q.[Id] DESC"),
         // Enumerable.Concat は UNION ALL。
         ("All","IEnumerable<City>","Enumerable.Concat(Enumerable.Select(q.Customers,x=>new City(x.Name)),Enumerable.Select(q.Orders,x=>new City(x.Name)))",
