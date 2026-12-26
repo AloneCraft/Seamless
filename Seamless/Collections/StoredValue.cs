@@ -8,7 +8,7 @@ using Seamless.Collections.Partitioned;
 namespace Seamless.Collections;
 /// <summary>
 /// 保存先へ渡す値を、等しければ同じバイトになる1つの形にそろえる。手順は型ごとに1回だけ組み立てる。そろえる物のない型では、処理ごと機械語から消える。
-/// 配列の要素、参照しているクラスの中、<c>Equals</c> を自分で書いた構造体の中はそろえない。
+/// 配列の要素、参照しているクラスの中、<c>Equals</c> を自分で書いた構造体の中はそろえない（.NET の数値の型は要素ごとにそろえる）。
 /// </summary>
 internal static class StoredValue<T>{
     /// <summary>保存できない理由。保存できる型では null。</summary>

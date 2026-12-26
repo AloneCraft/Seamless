@@ -3,6 +3,7 @@ using System.Buffers.Binary;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Numerics;
 using System.Reflection;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
@@ -158,10 +159,12 @@ internal sealed class ValueSteps(bool keepsOwnEquality=false){
         }
     }
     /// <summary>
-    /// <c>Equals</c> を自分で書いた構造体か。.NET の組と、コンパイラーが <c>Equals</c> を作った record、生成した行型は除く。
+    /// <c>Equals</c> を自分で書いた構造体か。.NET の組と数値の型、コンパイラーが <c>Equals</c> を作った record、生成した行型は除く。
     /// </summary>
     private static bool HasOwnEquality(Type type){
         if(FieldTypes.IsSystem(type)&&typeof(ITuple).IsAssignableFrom(type)){
+            return false;
+        }else if(IsNumericGroup(type)){
             return false;
         }else if(type.GetNestedType("Strategy") is {} strategy&&typeof(IRecordStrategy<>).MakeGenericType(type).IsAssignableFrom(strategy)){
             return false;
@@ -173,6 +176,9 @@ internal sealed class ValueSteps(bool keepsOwnEquality=false){
         }
         bool IsWritten(MethodInfo method)=>method.DeclaringType==type&&!method.IsDefined(typeof(CompilerGeneratedAttribute),false);
     }
+    /// <summary>小数を並べた .NET の数値の型。<c>Equals</c> を持つが、中の小数は要素ごとにそろえる。</summary>
+    private static bool IsNumericGroup(Type type)=>type==typeof(Vector2)||type==typeof(Vector3)||type==typeof(Vector4)||type==typeof(Quaternion)
+        ||type==typeof(Plane)||type==typeof(Matrix3x2)||type==typeof(Matrix4x4)||type==typeof(Complex);
     private void Repeat(Type type,Type element,int at){
         var inner=this.Inner();
         inner.Collect(element,null,0);

@@ -171,6 +171,138 @@ public sealed class DatabaseDeclaredRecordGeneratorTests{
     }
 
     [Fact,Trait("Category","Unit")]
+    public void FieldBesideDataProperties_ReportsSdb003(){
+        const string source="""
+            namespace Sample{internal static class DatabaseGenerator;}
+            namespace Sample.Tables{
+                public partial struct Item{
+                    public partial int Id{get;}
+                    private int cache;
+                }
+            }
+            """;
+        var result=Run(source);
+        Assert.Contains(result.Diagnostics,static diagnostic=>diagnostic.Id=="SDB003"&&diagnostic.GetMessage().Contains("Instance fields",StringComparison.Ordinal));
+    }
+    [Fact,Trait("Category","Unit")]
+    public void CalculatedPropertiesAndMethods_AreNotStored(){
+        const string source="""
+            namespace Sample{
+                internal static class DatabaseGenerator;
+                public static class Probe{
+                    public static bool Run(){
+                        var row=Tables.Item.Create(Keys.Item.Create(1),5);
+                        return row.Twice==10&&row.Triple==15&&row.Sum()==6;
+                    }
+                }
+            }
+            namespace Sample.Tables{
+                public partial struct Item{
+                    [global::Seamless.Database.Key]
+                    public partial int Id{get;}
+                    public partial int Value{get;init;}
+                    public int Twice=>this.Value*2;
+                    public int Triple{get{return this.Value*3;}}
+                    public int Sum()=>this.Id+this.Value;
+                }
+            }
+            """;
+        var output=Generate(source);
+        var row=output.GetTypeByMetadataName("Sample.Tables.Item")!;
+        Assert.Equal(["Value"],row.GetTypeMembers("S").Single().GetMembers().OfType<IFieldSymbol>().Select(static field=>field.Name));
+        AssertRun(output);
+    }
+    [Theory,Trait("Category","Unit")]
+    // 行の型そのものの指定
+    [InlineData("[global::System.Runtime.InteropServices.StructLayout(global::System.Runtime.InteropServices.LayoutKind.Auto)]","int")]
+    [InlineData("[global::System.Runtime.InteropServices.StructLayout((short)3)]","int")]
+    // 列の型
+    [InlineData("","(byte,long)")]
+    [InlineData("","(byte,long)?")]
+    [InlineData("","global::System.ValueTuple<int>")]
+    [InlineData("","global::Sample.Automatic")]
+    [InlineData("","global::Sample.Automatic?")]
+    [InlineData("","global::Sample.Holder")]
+    [InlineData("","global::Sample.Generic<(int,int)>")]
+    [InlineData("","global::System.Collections.Generic.KeyValuePair<int,(int,int)>")]
+    [InlineData("","global::System.Threading.Tasks.ValueTask")]
+    public void AutomaticLayout_ReportsSdb003(string attribute,string column){
+        var source=$$"""
+            namespace Sample{
+                internal static class DatabaseGenerator;
+                [global::System.Runtime.InteropServices.StructLayout(global::System.Runtime.InteropServices.LayoutKind.Auto)]
+                public struct Automatic{public byte Flag;public long Value;}
+                public struct Holder{private Automatic value;}
+                public struct Generic<T>{public T Value;}
+            }
+            namespace Sample.Tables{
+                {{attribute}}
+                public partial struct Item{
+                    public partial {{column}} Value{get;}
+                }
+            }
+            """;
+        Assert.Contains(Run(source).Diagnostics,static diagnostic=>diagnostic.Id=="SDB003"
+            &&(diagnostic.GetMessage().Contains("LayoutKind.Auto",StringComparison.Ordinal)));
+    }
+    [Fact,Trait("Category","Unit")]
+    public void AutomaticLayoutInReferencedAssembly_ReportsSdb003(){
+        //参照先の DLL に定義した並び自動の構造体も断る
+        var library=GeneratorTestHelpers.CreateCompilation([("Library.cs","""
+            using System.Runtime.InteropServices;
+            namespace Library{
+                [StructLayout(LayoutKind.Auto)]public struct Automatic{public byte Flag;public long Value;}
+                public struct Sequential{public byte Flag;public long Value;}
+            }
+            """)]).WithAssemblyName("Library");
+        using var stream=new MemoryStream();
+        Assert.True(library.Emit(stream).Success);
+        var reference=MetadataReference.CreateFromImage(stream.ToArray());
+        foreach(var (column,refused) in new[]{("Automatic",true),("Sequential",false)}){
+            var compilation=GeneratorTestHelpers.CreateCompilation([("Database.cs",$$$$"""
+                namespace Sample{internal static class DatabaseGenerator;}
+                namespace Sample.Tables{public partial struct Item{public partial global::Library.{{{{column}}}} Value{get;}}}
+                """)]).AddReferences(reference);
+            var result=GeneratorTestHelpers.CreateDatabaseDriver().RunGenerators(compilation).GetRunResult();
+            Assert.Equal(refused,result.Diagnostics.Any(static diagnostic=>diagnostic.Id=="SDB003"));
+        }
+    }
+    [Fact,Trait("Category","Unit")]
+    public void GeneratedTypes_UseSequentialLayoutAndKeepWrittenAttribute(){
+        //利用者が StructLayout を書いても重複せず、DateTime と DateTimeOffset の列は使える
+        const string source="""
+            using System.Runtime.InteropServices;
+            namespace Sample{
+                internal static class DatabaseGenerator;
+                public static class Probe{
+                    public static bool Run(){
+                        var row=Tables.Item.Create(Keys.Item.Create(1),default,default,null);
+                        return typeof(Tables.Item).IsLayoutSequential&&typeof(Keys.Item).IsLayoutSequential
+                            &&typeof(Tables.Packed).StructLayoutAttribute!.Pack==1&&typeof(Keys.Packed).IsLayoutSequential;
+                    }
+                }
+            }
+            namespace Sample.Tables{
+                public partial struct Item{
+                    [global::Seamless.Database.Key]public partial int Id{get;}
+                    public partial global::System.DateTime At{get;}
+                    public partial global::System.DateTimeOffset Zoned{get;}
+                    public partial global::System.DateTimeOffset? Maybe{get;}
+                }
+                [StructLayout(LayoutKind.Sequential,Pack=1)]
+                public partial struct Packed{
+                    public partial byte Flag{get;}
+                }
+                public partial struct Packed{
+                    public partial long Value{get;}
+                }
+            }
+            """;
+        AssertRun(Generate(source));
+    }
+    private static GeneratorDriverRunResult Run(string source)=>
+        GeneratorTestHelpers.CreateDatabaseDriver().RunGenerators(GeneratorTestHelpers.CreateCompilation([("Database.cs",source)])).GetRunResult();
+    [Fact,Trait("Category","Unit")]
     public void ExistingKeyType_ReportsCollision(){
         const string source="""
             namespace Sample{internal static class DatabaseGenerator;}

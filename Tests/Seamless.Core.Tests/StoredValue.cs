@@ -1,3 +1,4 @@
+using System.Numerics;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Runtime.Intrinsics;
@@ -144,6 +145,23 @@ public sealed class StoredValue{
         }
     }
     [Fact,Trait("Category","Unit")]public void NormalizeOwnEquality(){
+        {
+            // .NET の数値の型は、Equals を持っていても要素ごとにそろえる
+            var nan=BitConverter.Int32BitsToSingle(0x7f800001);
+            var same=BitConverter.Int32BitsToSingle(0x7fc00000);
+            Same(new Vector2(-0f,nan),new Vector2(0f,same));
+            Same(new Vector3(-0f,nan,-0f),new Vector3(0f,same,0f));
+            Same(new Vector4(-0f,nan,-0f,1),new Vector4(0f,same,0f,1));
+            Same(new Quaternion(-0f,nan,-0f,1),new Quaternion(0f,same,0f,1));
+            Same(new Plane(-0f,nan,-0f,-0f),new Plane(0f,same,0f,0f));
+            Same(new Matrix3x2(-0f,nan,-0f,1,-0f,1),new Matrix3x2(0f,same,0f,1,0f,1));
+            Same(new Matrix4x4(-0f,nan,-0f,-0f,-0f,-0f,-0f,-0f,-0f,-0f,-0f,-0f,-0f,-0f,-0f,-0f),
+                new Matrix4x4(0f,same,0f,0f,0f,0f,0f,0f,0f,0f,0f,0f,0f,0f,0f,0f));
+            Same(new Complex(-0.0,BitConverter.Int64BitsToDouble(0x7ff0000000000001)),new Complex(0.0,double.NaN));
+            Same((1,new Vector3(-0f,0f,0f)),(1,new Vector3(0f,0f,0f)));
+            // 利用者が Equals を書いた構造体の中の数値の型は、そのまま
+            Assert.True(float.IsNegative(StoredValue<OwnVector>.Normalize(new(new(-0f,0f,0f))).Value.X));
+        }
         {
             // Equals を自分で書いた構造体の中は、そのまま。桁まで比べる型の2つの値は、1つにならない
             var exact=StoredValue<Exact>.Normalize(new(1.00m));
@@ -325,6 +343,11 @@ public sealed class StoredValue{
     }
     internal readonly struct OwnRate(double rate){
         public override bool Equals(object? other)=>other is OwnRate&&rate==0;
+        public override int GetHashCode()=>0;
+    }
+    internal readonly struct OwnVector(Vector3 value){
+        internal Vector3 Value=>value;
+        public override bool Equals(object? other)=>false;
         public override int GetHashCode()=>0;
     }
     /// <summary>生成器が作る行型と同じ形。</summary>
