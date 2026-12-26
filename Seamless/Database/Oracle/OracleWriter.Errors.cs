@@ -52,8 +52,8 @@ internal sealed partial class OracleWriter{
         this.handling.Add(default);
         this.Statements(guarded.Handler);
         var (number,state,message)=this.handling[^1];
-        // 補助の関数が断ったエラーと、短い文字の型に入りきらないエラーは、SQL Server では起きない。受け止めて続けると、違う答えになる。
-        var lines=new List<string>{FormattableString.Invariant($"IF SQLCODE IN ({OracleSupport.Refused},{tooLongForText},{tooLongToJoin}) THEN RAISE; END IF;")};
+        // 補助の関数が断ったエラー、PRINT の文があふれたエラー、短い文字の型に入りきらないエラーは、SQL Server では起きない。受け止めて続けると、違う答えになる。
+        var lines=new List<string>{FormattableString.Invariant($"IF SQLCODE IN ({OracleSupport.Refused},{outputFull},{tooLongForText},{tooLongToJoin}) THEN RAISE; END IF;")};
         if(number){this.Remember("error","error_number",this.DuplicateIndexes(guarded.Body),lines);}
         if(state){this.Remember("state","error_state",[],lines);}
         if(message){
@@ -76,12 +76,13 @@ internal sealed partial class OracleWriter{
     }
     // TRY の中の書き込みで重なりうる、一意の索引。エラーの文には「(スキーマ.名前)」の形で入る。
     private string[] DuplicateIndexes(IReadOnlyList<NativeScalarStatement> tried){
-        var written=OracleProcedureFlow.All([..tried]).Select(static statement=>statement switch{
+        var reached=this.Reached([..tried]).ToArray();
+        var written=reached.Select(static statement=>statement switch{
             NativeProcedureInsertRows insert=>(insert.Schema,insert.Table),
             NativeProcedureUpdate update=>(update.Schema,update.Table),
             _=>(Schema:"",Table:"")
         }).ToHashSet();
-        var deleted=OracleProcedureFlow.All([..tried]).OfType<NativeProcedureDelete>().ToArray();
+        var deleted=reached.OfType<NativeProcedureDelete>().ToArray();
         // トリガーは、ほかの表へも書く。消したときに NULL を入れる外部キーも、ほかの表を変える。
         var all=deleted.Any(delete=>this.Triggered.Contains((delete.Schema,delete.Table)))||written.Any(this.Triggered.Contains)
             ||deleted.Length>0&&source.Catalog?.Schemas.SelectMany(static schema=>schema.Tables).SelectMany(static table=>table.ForeignKeys).Any(static key=>key.DeleteAction is "SET_NULL" or "SET NULL")==true;

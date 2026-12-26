@@ -20,7 +20,7 @@ internal sealed partial class OracleWriter{
             NativeGroupedAggregate or NativeWindowFunction or NativeScalarQuery=>this.Ungrouped(()=>this.Condition(()=>base.Expression(expression,qualifier))),
             NativeScalarCall call=>this.Call(call,qualifier),
             NativeSqlOperator{Operator:"GlobalVariable",Operands:[NativeConstantExpression{Value:"ROWCOUNT"}]}=>this.ReadRowCount(),
-            NativeSqlOperator{Operator:"GlobalVariable",Operands:[NativeConstantExpression{Value:"TRANCOUNT"}]}=>this.ReadTransactionCount(),
+            NativeSqlOperator{Operator:"GlobalVariable",Operands:[NativeConstantExpression{Value:"TRANCOUNT"}]}=>this.CountTransactions(),
             NativeSqlOperator{Operator:"GlobalVariable",Operands:[NativeConstantExpression{Value:"IDENTITY"}]}=>this.ReadIdentity(true),
             NativeSqlOperator{Operator:"Function",Operands:[NativeConstantExpression{Value:"SCOPE_IDENTITY"}]}=>this.ReadIdentity(false),
             NativeSqlOperator{Operator:"ErrorNumber" or "ErrorState" or "ErrorMessage"} error=>this.ErrorValue(error.Operator),
