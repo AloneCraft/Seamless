@@ -173,6 +173,9 @@ internal sealed class OracleSchemaScript{
             this.Differs(CompatibilityObjectKind.Trigger,schema,table.Name,null,"DISABLED_TRIGGER",$"止めてあるトリガー {trigger.Name} は、作りません。");
         }
         foreach(var column in table.Columns){
+            if(this.writer.DefaultProblem(schema,table,column) is{} problem){
+                this.Differs(CompatibilityObjectKind.Column,schema,table.Name,column.Name,"DEFAULT","既定値を書き出しません。値を省いて行を足すと、NULL が入るか、エラーになります。元の値: "+column.DefaultDefinition+"。理由: "+problem);
+            }
             if(this.source.Column(schema,table.Name,column.Name) is not{} type){continue;}
             if(type.Name=="binary"){this.Differs(CompatibilityObjectKind.Column,schema,table.Name,column.Name,"BINARY_LENGTH","後から短いバイト列を入れても、後ろを0で埋めません。今の行は、埋めた長さで書き出します。");}
             if(type.Length is not>0&&!OracleWriter.IsLarge(type)&&type.Name is "nvarchar" or "varchar" or "varbinary"){

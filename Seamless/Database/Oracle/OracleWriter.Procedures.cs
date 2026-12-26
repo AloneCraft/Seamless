@@ -362,15 +362,21 @@ internal sealed partial class OracleWriter{
     private Action Insert(NativeProcedureInsertRows insert){
         var table=this.Table(insert.Schema,insert.Table);
         var columns=this.states.Columns(table);
-        // 空の文字列を持てる列は、Oracle では NULL を許す。書かない列が NULL になると、黙って空の文字列になってしまう。
-        foreach(var column in table.Columns.Where(column=>!insert.Columns.Contains(column.Name)&&columns[column.Name].Empty)){
-            if(source.Catalog?.Schemas.FirstOrDefault(schema=>schema.Name==insert.Schema)?.Tables.FirstOrDefault(item=>item.Name==insert.Table)?.Columns.FirstOrDefault(item=>item.Name==column.Name)?.DefaultDefinition is null){
+        var known=source.Catalog?.Schemas.FirstOrDefault(schema=>schema.Name==insert.Schema)?.Tables.FirstOrDefault(item=>item.Name==insert.Table);
+        foreach(var column in table.Columns.Where(column=>!insert.Columns.Contains(column.Name))){
+            var stored=known?.Columns.FirstOrDefault(item=>item.Name==column.Name);
+            // 外した既定値の代わりに NULL が入ると、黙って違う行になってしまう。
+            if(stored is not null&&this.DefaultProblem(insert.Schema,known!,stored) is not null){
+                throw new NotSupportedException("既定値を書き出せなかった列を省く INSERT は、違う値が入るため書けません。 "+insert.Table+"."+column.Name);
+            }
+            // 空の文字列を持てる列は、Oracle では NULL を許す。書かない列が NULL になると、黙って空の文字列になってしまう。
+            if(columns[column.Name].Empty&&stored?.DefaultDefinition is null){
                 throw new NotSupportedException("必ず値の要る文字の列を書かない INSERT は、Oracle の形で書けません。 "+insert.Table+"."+column.Name);
             }
         }
         if(insert.Columns.IsEmpty){
             // DEFAULT VALUES の書き方は無い。計算列でない列の1つに DEFAULT と書くと、ほかの列も書かないので同じ行になる。
-            var stored=source.Catalog?.Schemas.FirstOrDefault(schema=>schema.Name==insert.Schema)?.Tables.FirstOrDefault(item=>item.Name==insert.Table)?.Columns.FirstOrDefault(static item=>item.ComputedDefinition is null)
+            var stored=known?.Columns.FirstOrDefault(static item=>item.ComputedDefinition is null)
                 ??throw new NotSupportedException("既定値だけの行を入れる列が見つかりません。 "+insert.Table);
             this.Line("INSERT INTO "+this.Relation(insert.Schema,insert.Table)+" ("+this.Quote(stored.Name)+") VALUES (DEFAULT);");
             return this.AfterWrite();
