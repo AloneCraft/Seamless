@@ -31,6 +31,8 @@ internal sealed partial class OracleWriter{
     // 直前の文の行数を取る文を足す。@@ROWCOUNT を読めるのは、行数の決まる文のすぐ次だけ。
     private Action? countRows;
     private bool countsRows;
+    // 書いている関数の戻り値の型。手続きでは null。
+    private SqlTypeDescriptor? resultType;
     // 終わる前に、出力引数へ値を戻す文。
     private string[] outputs=[];
 
@@ -83,7 +85,7 @@ internal sealed partial class OracleWriter{
         foreach(var parameter in definition.Parameters){
             var type=this.types.Variables[parameter.Name];
             if(IsLarge(type)){throw new NotSupportedException("長い文字(CLOB)の引数は書けません。 "+parameter.Name);}
-            text.Append("    "+this.Variable(parameter.Name)+" "+Type(type)+":="+this.Held(this.Quote(parameter.Name),type)+";\n");
+            text.Append("    "+this.Variable(parameter.Name)+" "+VariableType(type)+":="+this.Held(this.Quote(parameter.Name),type)+";\n");
         }
         text.AppendJoin("",this.declarations.Select(static line=>"    "+line+"\n")).Append("BEGIN\n").AppendJoin("",this.body.Select(static line=>line+"\n"));
         return [text.Append("END;").ToString()];
@@ -97,22 +99,20 @@ internal sealed partial class OracleWriter{
         this.Bind(function.Parameters);
         ImmutableArray<NativeScalarStatement> statements=[..function.Statements.SelectMany(Parts)];
         this.VariableStates(statements);
-        this.indent=0;
-        this.Statements(statements);
-        this.indent=1;
         var type=NativeTypeSource.Parse(function.ReturnSqlType);
         if(IsLarge(type)){throw new NotSupportedException("長い文字(CLOB)を返す関数は書けません。");}
-        this.Declare(result+" "+Type(type)+";");
-        this.Line("SELECT "+this.Value(function.Result,type)+" INTO "+result+" FROM dual;");
-        this.Line("RETURN "+result+";");
-        this.Result("Value",this.states.Get(function.Result));
+        this.Declare(result+" "+VariableType(type)+";");
+        this.resultType=type;
+        this.indent=0;
+        this.Statements(statements.Add(new NativeScalarReturn(function.Result)));
+        this.resultType=null;
         this.Results=new Dictionary<string,OracleTextState>(this.procedureResults);
         new OracleProcedureFlow(this.types,this.states,this.Triggered).Check(statements);
         var text=new StringBuilder("CREATE FUNCTION "+this.Relation(function.Schema,function.Name)+(function.Parameters.IsEmpty?"":"("+this.ParameterList(function.Parameters)+")")+" RETURN "+Declared(type)+" IS\n");
         foreach(var parameter in function.Parameters){
             var given=this.types.Variables[parameter.Name];
             if(IsLarge(given)){throw new NotSupportedException("長い文字(CLOB)の引数は書けません。 "+parameter.Name);}
-            text.Append("    "+this.Variable(parameter.Name)+" "+Type(given)+":="+this.Held(this.Quote(parameter.Name),given)+";\n");
+            text.Append("    "+this.Variable(parameter.Name)+" "+VariableType(given)+":="+this.Held(this.Quote(parameter.Name),given)+";\n");
         }
         text.AppendJoin("",this.declarations.Select(static line=>"    "+line+"\n")).Append("BEGIN\n").AppendJoin("",this.body.Select(static line=>line+"\n"));
         return [text.Append("END;").ToString()];
@@ -122,6 +122,7 @@ internal sealed partial class OracleWriter{
             NativeScalarDeclare declaration=>[new NativeProcedureDeclare(declaration.Name,declaration.SqlType),new NativeScalarSet(declaration.Name,declaration.Initial)],
             NativeScalarSelectAssignment{Query.Stages:[..,NativeSelect select]} assignment=>[new NativeProcedureAssignment(
                 new(assignment.Query,[..select.Columns.Select(static column=>new NativeColumnExpression(column.Name))]),assignment.Targets)],
+            NativeProcedureWhile loop=>[loop with{Body=[..loop.Body.SelectMany(Parts)]}],
             NativeScalarIf branch=>[branch with{WhenTrue=[..branch.WhenTrue.SelectMany(Parts)],WhenFalse=[..branch.WhenFalse.SelectMany(Parts)]}],
             _=>[statement]
         };
@@ -251,7 +252,7 @@ internal sealed partial class OracleWriter{
                 var type=this.types.Variables[declaration.Name];
                 if(IsLarge(type)){throw new NotSupportedException("長い文字(CLOB)の変数は、まだ Oracle の形で書けません。 "+declaration.Name);}
                 this.parameters[declaration.Name]=this.Variable(declaration.Name);
-                this.Declare(this.Variable(declaration.Name)+" "+Type(type)+";");
+                this.Declare(this.Variable(declaration.Name)+" "+VariableType(type)+";");
                 return;
             }
             case NativeScalarSet assignment:
@@ -280,6 +281,11 @@ internal sealed partial class OracleWriter{
                 return;
             }
             case NativeProcedureLoopExit exit:this.Line(exit.Continues?"CONTINUE;":"EXIT;");return;
+            case NativeScalarReturn exit:
+                this.Line("SELECT "+this.Value(exit.Value,this.resultType!)+" INTO "+result+" FROM dual;");
+                this.Line("RETURN "+result+";");
+                this.Result("Value",this.states.Get(exit.Value));
+                return;
             case NativeProcedureExit exit:{
                 // SQL Server は、NULL を返そうとすると 0 を返す。
                 if(exit.Value is{} value&&!OracleProcedureFlow.IsZero(value)){this.Line("SELECT COALESCE("+this.Value(value,SqlTypeRules.Int)+",0) INTO "+status+" FROM dual;");}
