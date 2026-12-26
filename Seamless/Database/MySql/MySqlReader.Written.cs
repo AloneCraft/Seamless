@@ -308,9 +308,8 @@ internal sealed partial class MySqlReader{
     // 途中の表の列の型と、参照の検査が、書く表の今の決まりと合うか。合わなければ、書く値かエラーが元の1つの文と違う。
     private void Match(MySqlStaged staged,MySqlRelation relation){
         static NotSupportedException Different(string text)=>Refuse("Seamless の書き出した MERGE か UPDATE に似ていますが、"+text+"が、書く表の今の決まりと違うため、意味が分かりません。");
-        (string Name,MySqlColumnType Type)[] expected=[("@@rule",Whole),..staged.Keys.Select((name,index)=>("@@k"+Text(index+1),Column(relation,name))),..staged.Columns.Select((name,index)=>("@@v"+Text(index+1),Column(relation,name)))];
-        if(!this.stages.TryGetValue(staged.Stage,out var stage)||stage.Source is not null||stage.PrimaryKey.Length+stage.UniqueKeys.Length+stage.Checks.Length!=0
-            ||!stage.Columns.Select(column=>(column.Name,Form(Declared(column.Type,this.routine.DatabaseCollation)))).SequenceEqual(expected.Select(static column=>(column.Name,Form(column.Type))))){throw Different("途中の表の列");}
+        (string Name,MySqlColumnType Type)[] keys=[..staged.Keys.Select((name,index)=>("@@k"+Text(index+1),Column(relation,name)))];
+        if(!Holds(staged.Stage,[("@@rule",Whole),..keys,..staged.Columns.Select((name,index)=>("@@v"+Text(index+1),Column(relation,name)))])||staged.Found is{} found&&!Holds(found,keys)){throw Different("途中の表の列");}
         // 別名 q の行は、主キーで1つに決まる。行を足すだけなら、キーは無い。
         if(staged.Keys.Length!=0&&!staged.Keys.ToHashSet(StringComparer.OrdinalIgnoreCase).SetEquals(relation.PrimaryKey)){throw Different("行を選ぶキー");}
         if(staged.Rows is{} rows&&(!this.stages.TryGetValue(rows,out var remade)||remade.Source!=staged.Table||remade.Selected is not{} names||!names.SequenceEqual(staged.Remade,StringComparer.Ordinal)
@@ -322,6 +321,8 @@ internal sealed partial class MySqlReader{
         var needed=relation.Incoming.Where(item=>staged.DeletesUnchecked||staged.Rows is not null&&item.Columns.Intersect(changed,StringComparer.OrdinalIgnoreCase).Any()).Select(Named);
         if(needed.Except(staged.Checked.Select(Named),StringComparer.OrdinalIgnoreCase).Any()){throw Different("ほかの表から参照されている値の検査");}
 
+        bool Holds(string name,(string Name,MySqlColumnType Type)[] expected)=>this.stages.TryGetValue(name,out var stage)&&stage.Source is null&&stage.PrimaryKey.Length+stage.UniqueKeys.Length+stage.Checks.Length==0
+            &&stage.Columns.Select(column=>(column.Name,Form(Declared(column.Type,this.routine.DatabaseCollation)))).SequenceEqual(expected.Select(static column=>(column.Name,Form(column.Type))));
         static string Form(MySqlColumnType type)=>type.Name+" "+Shape(type).TypeText+" "+Shape(type).Label;
     }
     private void Staged(MySqlStaged staged){
