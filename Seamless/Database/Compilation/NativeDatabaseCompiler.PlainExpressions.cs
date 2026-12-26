@@ -814,7 +814,11 @@ public sealed partial class NativeDatabaseCompiler{
                 if(!distinct){
                     // 数えるだけなら、値は要らない。
                     if(second is null){return this.Aggregated(rows,()=>new NativeGroupedAggregate(function,null,false));}
-                    if(value is not null){return null;}
+                    if(value?.ExpressionBody is{} chosen&&this.TestedForNull(second.ExpressionBody!) is{Exists:true} kept&&this.Symbol(this.Plain(kept.Value)) is IParameterSymbol){
+                        return this.Aggregated(rows,()=>this.WithRow(value,()=>new NativeGroupedAggregate(function,this.AggregateOperand(chosen),false)));
+                    }
+                    // 選んだ列の組に条件を付けるときは、選んだ結果を1つの表とみなして数える。
+                    if(value is not null){rows=arguments[0];}
                     return this.Aggregated(rows,()=>this.WithRow(second,()=>new NativeGroupedAggregate(function,this.TestedForNull(second.ExpressionBody!) is{Exists:true} tested
                         ?this.AggregateOperand(tested.Value):new NativeSqlOperator("Case",[this.Condition(second.ExpressionBody!),new NativeConstantExpression(1),new NativeConstantExpression(null)]),false)));
                 }

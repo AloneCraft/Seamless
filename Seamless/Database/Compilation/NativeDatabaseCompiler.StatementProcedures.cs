@@ -90,10 +90,10 @@ public sealed partial class NativeDatabaseCompiler{
                 catch(Unsupported other)when(other.Message!=error.Message){throw new Unsupported(error.Code,error.Message+" "+other.Message,error.Node);}
             }
         }
-        /// <summary>途中で値を返すか、くり返しのあるスカラー関数か。1つの式にまとめられなくても、文の並びのまま読める。</summary>
+        /// <summary>途中で値を返すか、分岐かくり返しのあるスカラー関数か。1つの式にまとめられなくても、文の並びのまま読める。</summary>
         private static bool IsScalarProgram(MethodDeclarationSyntax method)=>method.Body is{Statements:var statements}&&statements.SkipLast(1).Any(static statement=>
-            statement.DescendantNodesAndSelf(static node=>node is not LambdaExpressionSyntax).Any(static node=>node is ReturnStatementSyntax or WhileStatementSyntax));
-        /// <summary>途中で値を返すか、くり返しのあるスカラー関数の本体を読む。最後の RETURN の値を返し、その前の文を program へ入れる。</summary>
+            statement.DescendantNodesAndSelf(static node=>node is not LambdaExpressionSyntax).Any(static node=>node is ReturnStatementSyntax or IfStatementSyntax or WhileStatementSyntax));
+        /// <summary>途中で値を返すか、分岐かくり返しのあるスカラー関数の本体を読む。最後の RETURN の値を返し、その前の文を program へ入れる。</summary>
         internal NativeExpression ScalarProgram(MethodDeclarationSyntax method,ImmutableArray<NativeParameter> parameters,out ImmutableArray<NativeScalarStatement> program,out bool executeAsOwner){
             var statements=method.Body!.Statements;
             executeAsOwner=this.IsOwnerGuard(statements[0]);
@@ -588,6 +588,10 @@ public sealed partial class NativeDatabaseCompiler{
                 case ("AllowExplicitIdentity",3):{
                     var table=this.WrittenTable(arguments);
                     return new NativeProcedureExplicitNumbers(table.Schema,table.Name,this.ConstantOf(arguments[2].Expression) is bool allow?allow:throw Unexpected(arguments[2]));
+                }
+                case ("Truncate",2):{
+                    var table=this.WrittenTable(arguments);
+                    return new NativeProcedureTruncate(table.Schema,table.Name);
                 }
                 case ("UpdateWhere",>=4):return this.Update(arguments);
                 case ("DeleteWhere",3):{

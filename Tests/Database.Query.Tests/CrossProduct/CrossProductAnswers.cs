@@ -899,6 +899,31 @@ public sealed class CrossProductAnswers(ITestOutputHelper output){
         Assert.Contains("sql.Complete(t.Truncate());",code,StringComparison.Ordinal);
     }
 
+    /// <summary>本物の表の TRUNCATE TABLE を、C# を通して T-SQL へ戻しても、行と番号が同じになること。</summary>
+    [SqlServerFact,Trait("Category","LiveSqlServer")]
+    public async Task TruncatesAreTheSameAfterReturning(){
+        var code=await this.CompareReturned([new("Numbered",["No"],[new("No","int","int IDENTITY(10,5)"),new("V","int","int",true)],[])],["INSERT dbo.Numbered(V) VALUES(1),(2),(3)"],[
+            new("Emptied","","procedure","",
+                """
+                CREATE PROCEDURE dbo.Emptied AS
+                BEGIN
+                    BEGIN TRANSACTION;
+                    TRUNCATE TABLE dbo.Numbered;
+                    SELECT @@ROWCOUNT,@@ERROR;
+                    INSERT dbo.Numbered(V) VALUES(4);
+                    SELECT No,V FROM dbo.Numbered ORDER BY No;
+                    ROLLBACK;
+                    INSERT dbo.Numbered(V) VALUES(5);
+                    SELECT No,V FROM dbo.Numbered ORDER BY No;
+                    TRUNCATE TABLE Numbered;
+                    INSERT dbo.Numbered(V) VALUES(6);
+                    SELECT No,V FROM dbo.Numbered ORDER BY No;
+                END
+                """,false,null,[[]])
+            ]);
+        Assert.Contains("sql.Truncate(\"dbo\",\"Numbered\");",code,StringComparison.Ordinal);
+    }
+
     /// <summary>C# の名前にできない列の名前を持つ一時表と表変数を、C# を通して T-SQL へ戻しても、同じ名前の列と同じ行になること。</summary>
     [SqlServerFact,Trait("Category","LiveSqlServer")]
     public async Task NamedWorkColumnsAreTheSameAfterReturning(){
@@ -1142,6 +1167,22 @@ public sealed class CrossProductAnswers(ITestOutputHelper output){
             Assert.Contains(refused[index].Reason,string.Join("\n",issues.Where(issue=>issue.Name==name).Select(static issue=>issue.Difference)),StringComparison.Ordinal);
         }
     }
+
+    /// <summary>1つの式にまとめられない分岐のある関数が、T-SQL へ戻しても、同じ値になること。</summary>
+    [SqlServerFact,Trait("Category","LiveSqlServer")]
+    public Task BranchedFunctionsAreTheSameAfterReturning()=>this.CompareReturned(CrossProductFiles.Tables(),[],[
+        new("Graded","","function","",
+            """
+            CREATE FUNCTION dbo.Graded(@n int) RETURNS nvarchar(20) AS
+            BEGIN
+                DECLARE @grade nvarchar(20)=N'低い',@bonus int=0;
+                IF @n>=80 BEGIN SET @grade=N'高い'; SET @bonus=@n-80; END
+                ELSE IF @n>=50 SET @grade=N'普通';
+                IF @bonus>10 BEGIN SET @grade=@grade+N'+'+CAST(@bonus AS nvarchar(5)); END
+                RETURN @grade;
+            END
+            """,false,null,[..new[]{null,"0","50","80","90","91"}.Select(static value=>new Dictionary<string,string?>{["n"]=value})])
+    ]);
 
     /// <summary>番号と計算列のある表へ、列を書かずに入れる INSERT を、C# を通して T-SQL へ戻しても、同じ列へ入ること。</summary>
     [SqlServerFact,Trait("Category","LiveSqlServer")]

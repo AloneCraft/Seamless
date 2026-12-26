@@ -276,6 +276,53 @@ public sealed class ProcedureComparison(ITestOutputHelper output){
                 SELECT @t AS t,@s AS s,@d AS d,@@TRANCOUNT AS tc;
             END
             """,Each(9,k=>With(Int("@k",k)))),
+        // 結果の行を読む途中で起きるエラー。
+        new("dbo.p_deep","""
+            CREATE PROCEDURE dbo.p_deep @depth int AS
+            BEGIN
+                SET NOCOUNT ON;
+                WITH Steps(N) AS (SELECT 0 FROM dbo.Item WHERE Id=1 UNION ALL SELECT s.N+1 FROM Steps s JOIN dbo.Item i ON i.Id IN (1,2) WHERE s.N<@depth)
+                SELECT N FROM Steps ORDER BY N OPTION (MAXRECURSION 2);
+            END
+            """,With(Int("@depth",2)),With(Int("@depth",3)),Inside(Int("@depth",3)),Strict(Int("@depth",3))),
+        new("dbo.p_share","""
+            CREATE PROCEDURE dbo.p_share @s nvarchar(5),@n tinyint AS
+            BEGIN
+                SET NOCOUNT ON;
+                SELECT CONVERT(int,@s)/@n AS n;
+            END
+            """,[..new[]{("12",3),("x",3),("12",0),("12",300)}.SelectMany(static pair=>new[]{With(Text("@s",pair.Item1),Int("@n",pair.Item2)),Inside(Text("@s",pair.Item1),Int("@n",pair.Item2))})]),
+        // TRY の中で SELECT が途中で失敗しても、列の見出しとそこまでの行は返る。並べ替えがあると、そこまでの行は実行計画で変わるので、比べない。
+        new("dbo.p_part","""
+            CREATE PROCEDURE dbo.p_part @at int AS
+            BEGIN
+                SET NOCOUNT ON;
+                BEGIN TRY
+                    IF @at=0 SELECT 1/@at AS n;
+                    SELECT Id,10/(Id-@at) AS n FROM dbo.Item;
+                    PRINT 'end';
+                END TRY
+                BEGIN CATCH
+                    SELECT @@ROWCOUNT AS c,ERROR_NUMBER() AS n;
+                END CATCH;
+            END
+            """,With(Int("@at",0)),With(Int("@at",1)),With(Int("@at",3)),With(Int("@at",9)),Inside(Int("@at",3)),Strict(Int("@at",3))),
+        // エラーの情報の符号を変える計算。
+        new("dbo.p_minus","""
+            CREATE PROCEDURE dbo.p_minus @n int AS
+            BEGIN
+                DECLARE @code int;
+                BEGIN TRY
+                    SELECT 10/@n AS n;
+                    THROW 50010,N'done',1;
+                END TRY
+                BEGIN CATCH
+                    SET @code=-ERROR_NUMBER();
+                    SELECT @code AS c,1-(-ERROR_SEVERITY()*2) AS s,- -ERROR_NUMBER() AS n,-(ERROR_STATE()+@n) AS t,-(@n*2) AS v;
+                END CATCH;
+                SELECT -ERROR_NUMBER() AS outside;
+            END
+            """,With(Int("@n",0)),With(Int("@n",3)),With(Int("@n",null)),Inside(Int("@n",0))),
         new("dbo.p_top","""
             CREATE PROCEDURE dbo.p_top @n int,@p float=50 AS
             BEGIN

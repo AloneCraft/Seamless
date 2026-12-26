@@ -79,6 +79,10 @@ public sealed class NativeDatabaseCompiler{
         ("BagCrossed","IEnumerable<City>","Enumerable.Select(q.Customers.SelectMany(l=>q.Orders.Select(r=>(l,r))),x=>new City(x.Item1.Name))",""),
         ("BagGrouped","IEnumerable<Number>","Enumerable.Select(q.Customers.GroupBy(x=>x.Name),g=>{var f=Enumerable.First(g);return new Number(Enumerable.Count(g));})",$"SELECT COUNT(*) AS [Count] FROM {Customers} GROUP BY [Name]"),
         ("BagSingle","IEnumerable<Number>","Enumerable.Select(Set.Of(0),u=>new Number(Enumerable.Count(q.Customers)))",""),
+        // 選んだ列の組に条件を付けて数える。
+        ("CountedRows","IEnumerable<Number>","Enumerable.Select(Set.Of(0),u=>new Number(Enumerable.Count(Enumerable.Select(q.Customers,x=>new City(x.Name)),y=>y.Value!=null)))",""),
+        ("CountedPairs","IEnumerable<Number>","Enumerable.Select(Set.Of(0),u=>new Number(Enumerable.Count(Enumerable.Select(q.Customers,x=>new Named(x.Name,x.Id)),y=>y.Name!=null&&y.Id>1)))",""),
+        ("CountedValues","IEnumerable<Number>","Enumerable.Select(Set.Of(0),u=>new Number(Enumerable.Count(Enumerable.Select(q.Customers,x=>x.Name),v=>v!=null)))",""),
         ("BagTop","IEnumerable<City>","Enumerable.Select(SqlTop.Take(q.Customers,3,(x=>x.Id,true,null)),x=>new City(x.Name))",$"SELECT TOP (3) [Name] AS [Value] FROM {Customers} AS q ORDER BY q.[Id] DESC"),
         // Enumerable.Concat は UNION ALL。
         ("All","IEnumerable<City>","Enumerable.Concat(Enumerable.Select(q.Customers,x=>new City(x.Name)),Enumerable.Select(q.Orders,x=>new City(x.Name)))",

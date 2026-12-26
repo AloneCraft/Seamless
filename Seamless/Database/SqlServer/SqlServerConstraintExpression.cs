@@ -228,6 +228,13 @@ public sealed record SqlServerConstraintExpression(SqlConstraintOperation Operat
         }
     }
 
+    internal IEnumerable<string> ReferencedColumns(){
+        if(this.Column is{} column){yield return column;}
+        foreach(var operand in new[]{this.Left,this.Right,this.Alternative}.OfType<SqlServerConstraintExpression>().Concat(this.Arguments??[])){
+            foreach(var name in operand.ReferencedColumns()){yield return name;}
+        }
+    }
+
     internal bool CanApplyComputed(IReadOnlySet<string> columns)=>this.IsOperand(columns);
 
     private bool IsOperand(IReadOnlySet<string> columns,bool allowColumns=true)=>this.Operation switch{
