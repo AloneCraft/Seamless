@@ -696,7 +696,7 @@ AdventureWorks2016 は流し直しが要る。違いの2件は、日付だけと
 | # | 場所 | 困ること | 要る形 | 無いと断る例 |
 |---:|---|---|---|---|
 | 1 | `NativeDatabaseCompiler.cs` の `ProjectionColumns` | 書き戻しで、行の組の中に `null` とだけ書いた C#（`((int?,string?))(null,"a")`）を読めない。元の組に型が無く、型が一致しないと見なすため。`NATIVE_UNSUPPORTED_EXPRESSION … CastExpression` になる | 組の要素が `null` の定数のときは、型を直した先の型の NULL として読む。今は断っている形なので、SQL Server の出力は変わらない | `VALUES(1,'a'),(2,NULL)`、`GROUP BY ROLLUP(a,b) ORDER BY …` のビューの書き戻し |
-| 2 | `SqlTranslation` の Bound の木と `CSharpEmitter` | 窓関数の受け皿が無い | 区切り（PARTITION BY）、並び、`row_number`・`rank`・`dense_rank`・`lag`・`lead`・集約を持つ式。DISTINCT ON も、`row_number` があれば書ける。相関副問い合わせで代わりに書くと、行の数の2乗の時間がかかるので採らない | `row_number() OVER(PARTITION BY a ORDER BY b)`、`sum(x) OVER(ORDER BY d)`、`DISTINCT ON(a)` |
+| 2 | `SqlTranslation` の Bound の木と `CSharpEmitter` | 窓関数の受け皿が無い（**2026-12-26 に共通の受け皿ができた**。C# は `SqlWindow.Over`、書き出しも済み。取り込みの読み手が残る。[2段目の設計の10章](20261225-手続き変換の2段目の設計.md)） | 区切り（PARTITION BY）、並び、`row_number`・`rank`・`dense_rank`・`lag`・`lead`・集約を持つ式。DISTINCT ON も、`row_number` があれば書ける。相関副問い合わせで代わりに書くと、行の数の2乗の時間がかかるので採らない | `row_number() OVER(PARTITION BY a ORDER BY b)`、`sum(x) OVER(ORDER BY d)`、`DISTINCT ON(a)` |
 | 3 | `BoundTop` と `SqlTop.Take` | 先頭から取るだけで、飛ばす行の数と、同じ順位の行を持てない | 飛ばす行の数（式）と WITH TIES の印 | `ORDER BY id LIMIT 10 OFFSET 20`、`FETCH FIRST 3 ROWS WITH TIES` |
 | 4 | `SqlBinder.UseNames` と `NamedRecursion` | 再帰の WITH は手続きの訳でしか使えない | ビューと関数の訳でも使える再帰の問い合わせ | `WITH RECURSIVE t AS(… UNION ALL …)` のビュー |
 | 5 | `SqlAdditionalIndexDefinition` と、一意の決まりを確かめる所 | 一部の行だけの一意の索引を持てない。NULL を何個でも許す一意の制約も、同じ受け皿が要る（`WHERE 列 IS NOT NULL` の一意の索引と同じ意味） | 索引に入れる行の条件。NULL を許す UNIQUE を外すと、その列を指す外部キーも外れるので、影響が広い | `email text UNIQUE`（NULL を許す列）、`CREATE UNIQUE INDEX … WHERE deleted IS NULL` |

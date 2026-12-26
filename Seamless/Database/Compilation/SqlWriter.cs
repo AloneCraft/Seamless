@@ -87,7 +87,46 @@ internal abstract class SqlWriter{
     private protected virtual string CountFunction(bool big)=>"COUNT";
     private protected virtual string AggregateFunction(string function)=>function;
     /// <summary>集約。operand は集める値で、行を数えるときは無い。text はその書き方。</summary>
-    private protected virtual string Aggregate(string function,NativeExpression? operand,string text,bool distinct)=>function+"("+(distinct?"DISTINCT ":"")+text+")";
+    private protected virtual string Aggregate(string function,NativeExpression? operand,string text,bool distinct)=>function+"("+(distinct?"DISTINCT ":"")+text+")"+this.Over;
+    /// <summary>集約の関数の後ろに書く OVER。OVER の無い集約では空。</summary>
+    private protected string Over{get;private set;}="";
+    /// <summary>OVER を使う関数。</summary>
+    private protected virtual string Window(NativeWindowFunction window,string? qualifier){
+        var over=" OVER ("+string.Join(" ",new[]{
+            window.Partition.IsEmpty?"":"PARTITION BY "+string.Join(",",window.Partition.Select(key=>this.PartitionKey(key,qualifier))),
+            window.Order.IsEmpty?"":"ORDER BY "+string.Join(",",window.Order.Select(key=>this.OrderKey(key.Expression,qualifier)+(key.Descending?" DESC":"")+this.NullOrder(key.Descending))),
+            window.Frame switch{
+                // 範囲を書かなければ、組の最初から、今の行と同じ順位の行まで。
+                null or{Rows:false,First:null,Last:0}=>"",
+                {} frame=>(frame.Rows?"ROWS":"RANGE")+" BETWEEN "+Edge(frame.First,"UNBOUNDED PRECEDING")+" AND "+Edge(frame.Last,"UNBOUNDED FOLLOWING")
+            }
+        }.Where(static part=>part.Length!=0))+")";
+        string Operand(int index)=>this.Expression(window.Operands[index],qualifier);
+        switch(window.Function){
+            case "ROW_NUMBER" or "RANK" or "DENSE_RANK":return window.Function+"()"+over;
+            case "LAG" or "LEAD":{
+                var missing=Peeled(window.Operands[1]) is NativeConstantExpression{Value:null}?null:this.WindowDefault(window,Operand(1));
+                return window.Function+"("+Operand(0)+(window.Offset==1&&missing is null?"":","+window.Offset.ToString(CultureInfo.InvariantCulture))+(missing is null?"":","+missing)+")"+over;
+            }
+            case "COUNT" or "COUNT_BIG" or "SUM" or "AVG" or "MIN" or "MAX":{
+                var text=window.Operands.IsEmpty?"*":Operand(0);
+                this.Over=over;
+                try{return this.Aggregate(this.AggregateFunction(window.Function),window.Operands.FirstOrDefault(),text,distinct:false);}finally{this.Over="";}
+            }
+            default:throw new NotSupportedException("OVER を使う関数を解決できません。 "+window.Function);
+        }
+
+        static NativeExpression Peeled(NativeExpression value){
+            while(value is NativeSqlConversion conversion){value=conversion.Operand;}
+            return value;
+        }
+        static string Edge(int? edge,string end)=>edge switch{null=>end,0=>"CURRENT ROW",<0 and var before=>(-(long)before).ToString(CultureInfo.InvariantCulture)+" PRECEDING",
+            {} after=>after.ToString(CultureInfo.InvariantCulture)+" FOLLOWING"};
+    }
+    /// <summary>LAG と LEAD で、読む行が無いときの値。</summary>
+    private protected virtual string WindowDefault(NativeWindowFunction window,string text)=>text;
+    /// <summary>OVER で組に分けるキー。</summary>
+    private protected virtual string PartitionKey(NativeExpression key,string? qualifier)=>this.Expression(key,qualifier);
     /// <summary>選ぶ列の値の仕上げ。text は、その式の書き方。</summary>
     private protected virtual string Item(NativeExpression expression,string text)=>text;
     /// <summary>結合のキーが等しいという条件。</summary>
@@ -289,8 +328,8 @@ internal abstract class SqlWriter{
         if(distinct){end--;}
         var select=end>0?stages[end-1] as NativeSelect:null;
         if(select is not null){end--;}
-        // 集約は、先頭だけを取った後の行を数える。1つの SELECT に書くと、集約した後の行から先頭を取ってしまう。
-        var aggregates=select is not null&&select.Columns.Any(static column=>PublishedSqlObjects.HasAggregate(column.Expression));
+        // 集約と OVER は、先頭だけを取った後の行を見る。1つの SELECT に書くと、集約した後の行から先頭を取ってしまう。
+        var aggregates=select is not null&&select.Columns.Any(static column=>PublishedSqlObjects.HasAggregate(column.Expression)||PublishedSqlObjects.HasWindow(column.Expression));
         var limit=end>0&&!distinct&&!aggregates?stages[end-1] as NativeLimit:null;
         if(limit is not null){end--;}
         var last=end;
@@ -475,6 +514,7 @@ internal abstract class SqlWriter{
                     :throw new NotSupportedException("集約関数を解決できません。");
                 var operand=grouped.Operand is{} value?this.Expression(value,qualifier):"*";
                 return this.Aggregate(this.AggregateFunction(function),grouped.Operand,operand,grouped.IsDistinct);
+            case NativeWindowFunction window:return this.Window(window,qualifier);
             case NativeSqlConversion conversion:return this.Conversion(conversion,qualifier);
             case NativeSqlOperator sqlOperator:
                 if(!this.WritesPostgreSql&&sqlOperator.Operator.StartsWith(NativeSqlOperator.PostgreSql,StringComparison.Ordinal)){

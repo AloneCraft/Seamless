@@ -1346,7 +1346,208 @@ public sealed class CrossProductAnswers(ITestOutputHelper output){
         }
     }
 
-    private async Task<string> CompareReturned(CrossTable[] tables,string[] before,CrossSource[] sources,string collation=CrossProductServer.Collation){
+    /// <summary>OVER を使う関数を、C# を通して T-SQL へ戻しても、番号・前後の行の値・集計が同じになること。</summary>
+    [SqlServerFact,Trait("Category","LiveSqlServer")]
+    public Task WindowsAreTheSameAfterReturning()=>this.CompareReturned(CrossProductFiles.Tables(),[],[
+            new("OverNumbers","","procedure","",
+                """
+                CREATE PROCEDURE dbo.OverNumbers AS
+                BEGIN
+                    SET NOCOUNT ON;
+                    SELECT Id,ROW_NUMBER() OVER(ORDER BY Id DESC) AS N,ROW_NUMBER() OVER(PARTITION BY CustomerId ORDER BY Total DESC,Id) AS P,RANK() OVER(ORDER BY Total) AS R,DENSE_RANK() OVER(PARTITION BY City ORDER BY Total DESC) AS D FROM dbo.Orders;
+                    SELECT Id,ROW_NUMBER() OVER(ORDER BY Id)-3 AS Low,CAST(RANK() OVER(ORDER BY City) AS int)*2 AS Twice,CASE WHEN ROW_NUMBER() OVER(ORDER BY Id)%2=0 THEN N'偶数' ELSE N'奇数' END AS Even FROM dbo.Orders WHERE Total IS NOT NULL;
+                    SELECT * FROM (SELECT Id,CustomerId,Total,ROW_NUMBER() OVER(PARTITION BY CustomerId ORDER BY Total DESC,Id) AS N FROM dbo.Orders) AS o WHERE o.N=1;
+                    WITH ranked AS (SELECT Id,City,RANK() OVER(PARTITION BY City ORDER BY Total) AS R FROM dbo.Orders) SELECT c.Name,r.Id,r.R FROM ranked AS r JOIN dbo.Customers AS c ON c.City=r.City WHERE r.R<=2;
+                END
+                """,false,null,[[]]),
+            new("OverTexts","","procedure","",
+                """
+                CREATE PROCEDURE dbo.OverTexts AS
+                BEGIN
+                    SET NOCOUNT ON;
+                    SELECT Id,Name,RANK() OVER(ORDER BY Name) AS N,RANK() OVER(ORDER BY Code DESC) AS C,DENSE_RANK() OVER(ORDER BY Fixed) AS F,RANK() OVER(ORDER BY Exact) AS E,COUNT(*) OVER(PARTITION BY Name) AS Same,COUNT(*) OVER(PARTITION BY Exact) AS Strict FROM dbo.Texts;
+                    SELECT Id,LAG(Name) OVER(ORDER BY Id) AS Back,LEAD(Code,2,'none at all') OVER(ORDER BY Id) AS Ahead,MIN(Name) OVER(PARTITION BY Code) AS Least,MAX(Code) OVER() AS Most,LAG(Fixed,1,'x') OVER(ORDER BY Id) AS Padded FROM dbo.Texts;
+                    SELECT Id,LEN(LAG(Exact,1,N'?') OVER(ORDER BY Id)) AS Size,N'<'+LAG(Name) OVER(ORDER BY Id DESC)+N'>' AS Around FROM dbo.Texts;
+                END
+                """,false,null,[[]]),
+            new("OverNeighbors","","procedure","",
+                """
+                CREATE PROCEDURE dbo.OverNeighbors AS
+                BEGIN
+                    SET NOCOUNT ON;
+                    SELECT Id,LAG(A) OVER(ORDER BY Id) AS A1,LAG(A,2,-1) OVER(ORDER BY Id) AS A2,LEAD(P,1,0) OVER(ORDER BY Id) AS P1,LAG(M,1,1.23456) OVER(PARTITION BY B ORDER BY Id) AS M1,LEAD(X,3) OVER(ORDER BY Id DESC) AS X3,LAG(A,0,99) OVER(ORDER BY A) AS Self,A-LAG(A,1,0) OVER(ORDER BY Id) AS Step FROM dbo.Operands;
+                    SELECT Id,LAG(Tiny) OVER(ORDER BY Id) AS T,LAG(Small,1,7) OVER(ORDER BY Id) AS S,LEAD(Flag) OVER(ORDER BY Id) AS F,LAG(FloatSmall) OVER(ORDER BY Id) AS R,LAG(Big,1,Whole) OVER(ORDER BY Id) AS B FROM dbo.Numbers;
+                    SELECT Id,LAG(Day) OVER(ORDER BY Id) AS D,LEAD(Moment,1,'2024-01-02') OVER(ORDER BY Id) AS M FROM dbo.Dates;
+                END
+                """,false,null,[[]]),
+            new("OverTotals","","procedure","",
+                """
+                CREATE PROCEDURE dbo.OverTotals AS
+                BEGIN
+                    SET NOCOUNT ON;
+                    SELECT Id,COUNT(*) OVER() AS N,COUNT(A) OVER(PARTITION BY B) AS C,COUNT_BIG(*) OVER(PARTITION BY B) AS Big,SUM(A) OVER() AS S,AVG(A) OVER(PARTITION BY B) AS V,SUM(P) OVER(PARTITION BY B) AS Ps,AVG(P) OVER() AS Pa,SUM(M) OVER() AS Ms,AVG(M) OVER(PARTITION BY B) AS Ma,SUM(X) OVER(PARTITION BY B) AS Xs,MIN(P) OVER(PARTITION BY B) AS Least,MAX(X) OVER() AS Most FROM dbo.Operands;
+                    SELECT Id,Total,CAST(Total/SUM(Total) OVER(PARTITION BY CustomerId) AS decimal(9,4)) AS Share,Total-AVG(Total) OVER() AS Gap FROM dbo.Orders;
+                    SELECT Id,SUM(CAST(Tiny AS int)) OVER(PARTITION BY Flag) AS T,MAX(Tiny) OVER() AS Mt,MIN(Small) OVER(PARTITION BY Flag) AS Ms FROM dbo.Numbers;
+                END
+                """,false,null,[[]]),
+            new("OverRunning","","procedure","",
+                """
+                CREATE PROCEDURE dbo.OverRunning AS
+                BEGIN
+                    SET NOCOUNT ON;
+                    SELECT Id,SUM(A) OVER(ORDER BY A) AS Tied,SUM(A) OVER(ORDER BY Id) AS Whole,SUM(A) OVER(ORDER BY Id ROWS UNBOUNDED PRECEDING) AS Rows1,COUNT(*) OVER(PARTITION BY B ORDER BY A DESC) AS C,AVG(P) OVER(ORDER BY Id ROWS BETWEEN 1 PRECEDING AND 1 FOLLOWING) AS Near,MAX(A) OVER(ORDER BY Id ROWS BETWEEN 2 PRECEDING AND CURRENT ROW) AS High FROM dbo.Operands;
+                    SELECT Id,COUNT(*) OVER(ORDER BY Id ROWS BETWEEN 2 PRECEDING AND 1 PRECEDING) AS C,SUM(A) OVER(ORDER BY Id ROWS BETWEEN 2 PRECEDING AND 1 PRECEDING) AS S,MIN(P) OVER(ORDER BY Id ROWS BETWEEN 1 FOLLOWING AND 2 FOLLOWING) AS L,SUM(M) OVER(ORDER BY Id ROWS BETWEEN 1 FOLLOWING AND UNBOUNDED FOLLOWING) AS M FROM dbo.Operands;
+                    SELECT Id,SUM(A) OVER(ORDER BY A RANGE BETWEEN CURRENT ROW AND UNBOUNDED FOLLOWING) AS Rest,SUM(A) OVER(ORDER BY A RANGE BETWEEN CURRENT ROW AND CURRENT ROW) AS Peers,SUM(A) OVER(ORDER BY A ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING) AS Entire FROM dbo.Operands;
+                END
+                """,false,null,[[]]),
+            new("OverGroups","","procedure","",
+                """
+                CREATE PROCEDURE dbo.OverGroups AS
+                BEGIN
+                    SET NOCOUNT ON;
+                    SELECT CustomerId,SUM(Total) AS S,RANK() OVER(ORDER BY SUM(Total) DESC) AS R,SUM(SUM(Total)) OVER() AS T,COUNT(*) OVER() AS N,ROW_NUMBER() OVER(ORDER BY CustomerId) AS No FROM dbo.Orders GROUP BY CustomerId HAVING COUNT(*)>0;
+                    SELECT City,CustomerId,COUNT(*) AS N,LAG(COUNT(*)) OVER(PARTITION BY City ORDER BY CustomerId) AS Back FROM dbo.Orders WHERE Total>0 GROUP BY City,CustomerId;
+                    SELECT COUNT(*) AS N,ROW_NUMBER() OVER(ORDER BY COUNT(*)) AS One FROM dbo.Orders;
+                    SELECT DISTINCT City,COUNT(*) OVER(PARTITION BY City) AS N FROM dbo.Orders;
+                END
+                """,false,null,[[]]),
+            new("OverTop","","procedure","",
+                """
+                CREATE PROCEDURE dbo.OverTop AS
+                BEGIN
+                    SET NOCOUNT ON;
+                    SELECT TOP(2) Id,ROW_NUMBER() OVER(ORDER BY Id DESC) AS R,COUNT(*) OVER() AS N FROM dbo.Orders ORDER BY Id;
+                    SELECT TOP(3) Id,RANK() OVER(ORDER BY Total) AS R FROM dbo.Orders ORDER BY R DESC,Id;
+                    SELECT Id,SUM(Total) OVER(ORDER BY Id) AS S FROM dbo.Orders ORDER BY ROW_NUMBER() OVER(PARTITION BY City ORDER BY Id),Id;
+                    SELECT o.Id FROM (SELECT TOP(2) Id,COUNT(*) OVER() AS N FROM dbo.Orders ORDER BY Id DESC) AS o WHERE o.N=6;
+                END
+                """,false,null,[[]]),
+            new("OverJoins","","procedure","",
+                """
+                CREATE PROCEDURE dbo.OverJoins AS
+                BEGIN
+                    SET NOCOUNT ON;
+                    SELECT o.Id,c.Name,ROW_NUMBER() OVER(PARTITION BY c.Id ORDER BY o.Id) AS N,LAG(c.Name) OVER(ORDER BY o.Id) AS Back FROM dbo.Orders AS o LEFT JOIN dbo.Customers AS c ON c.Id=o.CustomerId;
+                    SELECT c.Name,(SELECT MAX(x.R) FROM (SELECT RANK() OVER(ORDER BY o.Total) AS R FROM dbo.Orders AS o WHERE o.CustomerId=c.Id) AS x) AS Deep FROM dbo.Customers AS c;
+                    SELECT x.CustomerId,x.N,ROW_NUMBER() OVER(ORDER BY x.CustomerId) AS R FROM (SELECT CustomerId,COUNT(*) AS N FROM dbo.Orders GROUP BY CustomerId) AS x;
+                END
+                """,false,null,[[]]),
+            new("OverWrites","","procedure","",
+                """
+                CREATE PROCEDURE dbo.OverWrites AS
+                BEGIN
+                    SET NOCOUNT ON;
+                    DECLARE @last int,@count bigint;
+                    INSERT dbo.Journal(Id,WorkId,Note) SELECT 100+ROW_NUMBER() OVER(ORDER BY Id DESC),Id,LAG(Code) OVER(ORDER BY Id) FROM dbo.Work;
+                    SELECT Id,WorkId,Note FROM dbo.Journal;
+                    WITH numbered AS (SELECT Id,ROW_NUMBER() OVER(ORDER BY Stock DESC,Id) AS N FROM dbo.Work) UPDATE w SET Stock=n.N FROM dbo.Work AS w JOIN numbered AS n ON n.Id=w.Id;
+                    SELECT Id,Stock FROM dbo.Work;
+                    SELECT @count=MAX(x.N) FROM (SELECT ROW_NUMBER() OVER(ORDER BY Id) AS N FROM dbo.Work) AS x;
+                    DELETE dbo.Journal;
+                    DELETE dbo.Work WHERE Id IN (SELECT x.Id FROM (SELECT Id,ROW_NUMBER() OVER(ORDER BY Id) AS N FROM dbo.Work) AS x WHERE x.N>1);
+                    SELECT Id,@count AS C FROM dbo.Work;
+                END
+                """,false,null,[[]]),
+            new("OverNamedWrites","","procedure","",
+                """
+                CREATE PROCEDURE dbo.OverNamedWrites AS
+                BEGIN
+                    SET NOCOUNT ON;
+                    DELETE dbo.Journal;
+                    INSERT dbo.Work(Id,Code,Amount,Stock) VALUES(4,N'four',1,5),(5,N'five',2,3),(6,N'six',3,5);
+                    WITH same AS (SELECT Id,Stock,ROW_NUMBER() OVER(PARTITION BY Stock ORDER BY Id) AS N FROM dbo.Work) DELETE same WHERE N>1;
+                    SELECT @@ROWCOUNT AS Gone;
+                    WITH a AS (SELECT Stock,Id,ROW_NUMBER() OVER(ORDER BY Stock DESC,Id) AS R,SUM(Stock) OVER() AS T FROM dbo.Work WHERE Stock>0) UPDATE a SET Stock=R*100+T;
+                    SELECT @@ROWCOUNT AS Changed;
+                    SELECT Id,Code,Stock FROM dbo.Work;
+                    MERGE dbo.Work AS w USING (SELECT Id,ROW_NUMBER() OVER(ORDER BY Id DESC) AS N FROM dbo.Customers) AS c ON w.Id=c.Id
+                    WHEN MATCHED THEN UPDATE SET Stock=c.N WHEN NOT MATCHED THEN INSERT(Id,Code,Stock) VALUES(c.Id,N'new',c.N);
+                    SELECT Id,Code,Stock FROM dbo.Work;
+                    DECLARE @t TABLE(Id int PRIMARY KEY,R bigint);
+                    INSERT @t SELECT Id,RANK() OVER(ORDER BY Stock) FROM dbo.Work;
+                    SELECT Id,R,LEAD(R) OVER(ORDER BY Id) AS Following FROM @t;
+                END
+                """,false,null,[[]]),
+            new("OverLayers","","procedure","",
+                """
+                CREATE PROCEDURE dbo.OverLayers AS
+                BEGIN
+                    SET NOCOUNT ON;
+                    SELECT x.Id,ROW_NUMBER() OVER(ORDER BY x.Id) AS N,COUNT(*) OVER() AS C FROM (SELECT TOP(2) Id FROM dbo.Orders ORDER BY Id DESC) AS x;
+                    SELECT x.City,ROW_NUMBER() OVER(ORDER BY x.City) AS N FROM (SELECT DISTINCT City FROM dbo.Orders) AS x;
+                    SELECT x.City,ROW_NUMBER() OVER(ORDER BY x.City DESC) AS N FROM (SELECT City FROM dbo.Orders UNION SELECT City FROM dbo.Customers) AS x;
+                    SELECT x.R,COUNT(*) AS C,MAX(x.Id) AS Last FROM (SELECT Id,RANK() OVER(ORDER BY Total) AS R FROM dbo.Orders) AS x GROUP BY x.R;
+                    SELECT y.Id,y.N,SUM(y.N) OVER(ORDER BY y.N) AS S FROM (SELECT x.Id,ROW_NUMBER() OVER(ORDER BY x.R,x.Id) AS N FROM (SELECT Id,RANK() OVER(ORDER BY Total) AS R FROM dbo.Orders) AS x) AS y;
+                    SELECT Id,1 AS Kind,ROW_NUMBER() OVER(ORDER BY Id) AS N FROM dbo.Work UNION ALL SELECT Id,2,COUNT(*) OVER() FROM dbo.Customers;
+                    IF EXISTS(SELECT x.N FROM (SELECT ROW_NUMBER() OVER(ORDER BY Id) AS N FROM dbo.Work) AS x WHERE x.N=3) SELECT N'3行ある' AS Found;
+                    SELECT Id FROM dbo.Orders AS o WHERE o.Id IN (SELECT x.Id FROM (SELECT Id,ROW_NUMBER() OVER(PARTITION BY City ORDER BY Id) AS N FROM dbo.Orders) AS x WHERE x.N=2);
+                    DECLARE @id int,@n bigint,@all nvarchar(100)=N'';
+                    DECLARE c CURSOR LOCAL STATIC FOR SELECT Id,ROW_NUMBER() OVER(ORDER BY Stock DESC,Id) FROM dbo.Work ORDER BY Id;
+                    OPEN c;
+                    FETCH NEXT FROM c INTO @id,@n;
+                    WHILE @@FETCH_STATUS=0
+                    BEGIN
+                        SET @all=@all+CAST(@id AS nvarchar(10))+N':'+CAST(@n AS nvarchar(20))+N' ';
+                        FETCH NEXT FROM c INTO @id,@n;
+                    END
+                    CLOSE c;
+                    DEALLOCATE c;
+                    SELECT @all AS Listed;
+                END
+                """,false,null,[[]]),
+            new("PlacedOrders","","function","",
+                """
+                CREATE FUNCTION dbo.PlacedOrders(@least decimal(9,2)) RETURNS TABLE AS RETURN
+                    SELECT Id,City,RANK() OVER(PARTITION BY City ORDER BY Total DESC) AS Place,SUM(Total) OVER(PARTITION BY City) AS S FROM dbo.Orders WHERE Total>=@least
+                """,false,null,[new(){["least"]="50"},new(){["least"]="100"},new(){["least"]=null}]),
+            new("PlaceOf","","function","",
+                """
+                CREATE FUNCTION dbo.PlaceOf(@id int) RETURNS int AS
+                BEGIN
+                    DECLARE @n int;
+                    SELECT @n=x.N FROM (SELECT Id,ROW_NUMBER() OVER(ORDER BY Total DESC,Id) AS N FROM dbo.Orders) AS x WHERE x.Id=@id;
+                    RETURN @n;
+                END
+                """,false,null,[new(){["id"]="1"},new(){["id"]="6"},new(){["id"]="99"}]),
+            new("OverOverflow","","procedure","",
+                """
+                CREATE PROCEDURE dbo.OverOverflow AS
+                BEGIN
+                    SET NOCOUNT ON;
+                    SELECT Id,SUM(Whole) OVER(ORDER BY Id DESC) AS S FROM dbo.Numbers;
+                END
+                """,false,null,[[]]),
+            new("OverView","","view","","CREATE VIEW dbo.OverView AS SELECT Id,City,ROW_NUMBER() OVER(PARTITION BY City ORDER BY Id) AS N,SUM(Total) OVER(PARTITION BY City) AS S,LAG(Total,1,0) OVER(ORDER BY Id) AS Back FROM dbo.Orders",false,null,[[]]),
+            new("OverGroupView","","view","","CREATE VIEW dbo.OverGroupView AS SELECT City,COUNT(*) AS N,DENSE_RANK() OVER(ORDER BY COUNT(*) DESC) AS R FROM dbo.Orders GROUP BY City",false,null,[[]])
+    ],again:true);
+
+    /// <summary>答えが1つに決まらない OVER と、まだ変換できない OVER は、理由を出して断ること。</summary>
+    [SqlServerFact,Trait("Category","LiveSqlServer")]
+    public async Task WindowsThatAreNotSettledAreRefused(){
+        (string Body,string Reason)[] refused=[
+            ("SELECT Id,ROW_NUMBER() OVER(ORDER BY Total) AS N FROM dbo.Orders;","行の順番が1つに決まらない"),
+            ("SELECT Id,LAG(Id) OVER(PARTITION BY City ORDER BY Total) AS N FROM dbo.Orders;","行の順番が1つに決まらない"),
+            ("SELECT Id,SUM(Total) OVER(ORDER BY City ROWS UNBOUNDED PRECEDING) AS N FROM dbo.Orders;","行の順番が1つに決まらない"),
+            ("SELECT o.Id,ROW_NUMBER() OVER(ORDER BY o.Id) AS N FROM dbo.Orders o JOIN dbo.Customers c ON c.City=o.City;","行の順番が1つに決まらない"),
+            ("SELECT o.Id,ROW_NUMBER() OVER(ORDER BY c.Id) AS N FROM dbo.Orders o LEFT JOIN dbo.Customers c ON c.Id=o.CustomerId;","行の順番が1つに決まらない"),
+            ("SELECT City,ROW_NUMBER() OVER(ORDER BY COUNT(*)) AS N FROM dbo.Orders GROUP BY City;","行の順番が1つに決まらない"),
+            ("SELECT Id,ROW_NUMBER() OVER(ORDER BY Id) AS N FROM (SELECT Id FROM dbo.Orders UNION ALL SELECT Id FROM dbo.Work) x;","行の順番が1つに決まらない"),
+            ("SELECT Id,ROW_NUMBER() OVER(ORDER BY (SELECT NULL)) AS N FROM dbo.Orders;","行の順番が1つに決まらない"),
+            ("SELECT Id,NTILE(2) OVER(ORDER BY Id) AS N FROM dbo.Orders;","NTILE の OVER"),
+            ("SELECT Id,FIRST_VALUE(City) OVER(ORDER BY Id) AS N FROM dbo.Orders;","FIRST_VALUE の OVER"),
+            ("SELECT Id,LAG(Id,CustomerId) OVER(ORDER BY Id) AS N FROM dbo.Orders;","0 以上の整数の定数だけ"),
+            ("SELECT Id,SUM(Total) OVER w AS N FROM dbo.Orders WINDOW w AS (PARTITION BY City);","WINDOW 句"),
+            ("SELECT City,CustomerId,SUM(Total) AS S,COUNT(*) OVER() AS N FROM dbo.Orders GROUP BY ROLLUP(City,CustomerId);","ROLLUP と OVER")];
+        await using var server=await CrossProductServer.CreateAsync(CrossProductFiles.Tables(),refused.Select(static (item,index)=>
+            $"CREATE PROCEDURE dbo.Refused{index.ToString(System.Globalization.CultureInfo.InvariantCulture)} AS BEGIN SET NOCOUNT ON; {item.Body} END"));
+        var issues=(await GenerateAsync(server)).Compatibility;
+        for(var index=0;index<refused.Length;index++){
+            var name="Refused"+index.ToString(System.Globalization.CultureInfo.InvariantCulture);
+            Assert.Contains(refused[index].Reason,string.Join("\n",issues.Where(issue=>issue.Name==name).Select(static issue=>issue.Difference)),StringComparison.Ordinal);
+        }
+    }
+
+    private async Task<string> CompareReturned(CrossTable[] tables,string[] before,CrossSource[] sources,string collation=CrossProductServer.Collation,bool again=false){
         await using var original=await CrossProductServer.CreateAsync(tables,[..before,..sources.Select(static source=>source.Sql)],collation);
         var (code,restored)=await ReturnAsync(original,tables,sources);
         foreach(var item in restored){output.WriteLine($"---- {item.Name}\n{item.Sql}");}
@@ -1359,6 +1560,8 @@ public sealed class CrossProductAnswers(ITestOutputHelper output){
                 Assert.True(CrossProductFiles.Difference(expected,actual.Answer) is null,$"{name}\n  {CrossProductFiles.Difference(expected,actual.Answer)}");
             }
         }
+        // 戻した T-SQL をもう一度取り込んで戻しても、同じ答えになること。
+        if(again){await this.CompareReturned(tables,before,[..sources.Select(source=>source with{Sql=restored.Single(item=>item.Name==source.Name).Sql})],collation);}
         return code;
     }
 
@@ -1368,7 +1571,8 @@ public sealed class CrossProductAnswers(ITestOutputHelper output){
     private static async Task<(string Code,(string Name,string Sql)[] Restored)> ReturnAsync(CrossProductServer original,CrossTable[] tables,CrossSource[] procedures){
         var generated=await GenerateAsync(original);
         var problems=new List<string>();
-        var restored=Restore(generated.Files.Select(static file=>(Path.GetFileName(file.RelativePath),file.Content)),tables,[],procedures.Select(static source=>source.Name),problems);
+        var restored=Restore(generated.Files.Select(static file=>(Path.GetFileName(file.RelativePath),file.Content)),tables,
+            procedures.Where(static source=>source.Kind=="view").Select(static source=>source.Name),procedures.Where(static source=>source.Kind!="view").Select(static source=>source.Name),problems);
         // C# にできなかった定義は、C# にできない理由も出す。
         var untranslated=generated.Compatibility.Where(issue=>problems.Any(problem=>problem.StartsWith("dbo."+issue.Name+" ",StringComparison.Ordinal))).Select(static issue=>$"{issue.Name} — {issue.Code} {issue.Difference}");
         Assert.True(problems.Count==0,string.Join('\n',[..problems,..untranslated]));

@@ -145,7 +145,7 @@ internal sealed record PublishedSqlObjects(NativeSourceFile[] Files,string[] Def
         bool ReadValue(NativeExpression expression)=>expression switch{
             NativeScalarQuery scalar=>ReadQuery(scalar.Query),
             NativeColumnExpression or NativeConstantExpression or NativeParameterExpression=>true,
-            NativeBinaryExpression or NativeUnaryExpression or NativeSqlOperator or NativeSqlConversion or NativeGroupedAggregate=>Operands(expression).All(ReadValue),
+            NativeBinaryExpression or NativeUnaryExpression or NativeSqlOperator or NativeSqlConversion or NativeGroupedAggregate or NativeWindowFunction=>Operands(expression).All(ReadValue),
             _=>false
         };
         static string DatabaseObjectName(string schema,string name)=>string.IsNullOrEmpty(schema)?name:schema+"."+name;
@@ -663,11 +663,15 @@ internal sealed record PublishedSqlObjects(NativeSourceFile[] Files,string[] Def
         NativeBinaryExpression binary=>[binary.Left,binary.Right],
         NativeUnaryExpression unary=>[unary.Operand],
         NativeGroupedAggregate{Operand:{} operand}=>[operand],
+        NativeWindowFunction window=>[..window.Operands,..window.Partition,..window.Order.Select(static key=>key.Expression)],
         _=>[]
     };
 
     // 行をまとめる計算を含む式か。中に入れ子になった問い合わせの集約は含まない。
     internal static bool HasAggregate(NativeExpression expression)=>expression is NativeGroupedAggregate||Operands(expression).Any(HasAggregate);
+
+    /// <summary>OVER を使う式か。中に入れ子になった問い合わせの OVER は含まない。</summary>
+    internal static bool HasWindow(NativeExpression expression)=>expression is NativeWindowFunction||Operands(expression).Any(HasWindow);
 
     private static IEnumerable<NativeScalarStatement> ProcedureStatements(NativeScalarStatement statement){
         yield return statement;

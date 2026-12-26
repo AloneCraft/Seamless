@@ -42,7 +42,7 @@ public sealed class OracleAnswers(ITestOutputHelper output,OracleAnswers.Databas
         ["ItemTotal"]="表の形の引数は",["ItemCaller"]="ProcedureTypedWorkTable",
         ["WithFamily"]="ProcedureWith",["WithRecursion"]="ProcedureWith",["WithRecursionNames"]="ProcedureWith"
     };
-    [Theory,InlineData(false,"PartOfText","UnionAllLongest","UnionLengths"),InlineData(true,"ExtremeText"),Trait("Category","Unit")]
+    [Theory,InlineData(false,"PartOfText","UnionAllLongest","UnionLengths"),InlineData(true,"ExtremeText","NeighborTexts"),Trait("Category","Unit")]
     public void OnlyKnownDefinitionsAreRefused(bool empties,params string[] ambiguous){
         var problems=databases.Of(empties).Problems.Select(static item=>item.Split(" — ",2)).ToDictionary(static item=>item[0],static item=>item[1]);
         foreach(var (name,reason) in problems){output.WriteLine(name+" — "+reason);}
