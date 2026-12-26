@@ -25,25 +25,7 @@ public sealed partial class SqlExecutionEngine{
         name=new(name.Database,definition.SchemaName,definition.Name);
         var parameters=author.Parameters(definition);
         var output=definition.Parameters.Where(parameter=>parameter.IsOutput).Select(parameter=>parameter.Name).ToHashSet(StringComparer.OrdinalIgnoreCase);
-        // 引数は、宣言した型に合わせてから渡す。文字と2進は黙って切り詰め(列への代入と違い、エラーにならない)、
-        // 型に入らない値は、手続きを始める前のエラーにする。
-        var input=bindArguments(parameters,output).ToDictionary(static pair=>pair.Key,static pair=>pair.Value,StringComparer.OrdinalIgnoreCase);
-        for(var index=0;index<parameters.Count;index++){
-            var parameter=parameters[index];
-            var value=input[parameter.Name];
-            if(parameter.IsTable){
-                // 接続から来た値には行の並びが無い。手続きどうしの呼び出しだけが渡せる。
-                if(!author.AcceptsRows(index,value)){throw new SqlQueryException($"The table-valued parameter '{parameter.Name}' of procedure '{name.Schema}.{name.Name}' can only be passed from another procedure.",40515);}
-                continue;
-            }
-            if(value is null||value.GetType()==parameter.Type.ClrType&&value is not(string or byte[] or decimal)){continue;}
-            try{input[parameter.Name]=SqlValues.ConvertTo(value,parameter.Type,explicitConversion:true);}
-            catch(Exception error) when(error is OverflowException or FormatException or InvalidCastException or SqlFunctionException or SqlQueryException){
-                throw new SqlQueryException(SqlScalarConversion.ArgumentError(parameter.Type,parameter.Name).Message,8114,0){
-                    ProcedureState=session.ImportedProcedureDepth>0?5:1,ProcedureSeverity=16,ProcedureName=name.Schema+"."+name.Name
-                };
-            }
-        }
+        var input=ConvertArguments(author,parameters,bindArguments(parameters,output),name,session);
         var initialCount=session.TransactionCount;
         var stopOnError=session.XactAbort;
         var identityInsert=session.IdentityInsertTarget;
@@ -99,6 +81,75 @@ public sealed partial class SqlExecutionEngine{
         return null;
     }
 
+    // 引数は、宣言した型に合わせてから渡す。文字と2進は黙って切り詰め(列への代入と違い、エラーにならない)、
+    // 型に入らない値は、手続きを始める前のエラーにする。
+    private static Dictionary<string,object?> ConvertArguments(AuthorProcedure author,IReadOnlyList<SqlParameter> parameters,IReadOnlyDictionary<string,object?> bound,
+        SqlObjectName name,SessionContext session){
+        var input=bound.ToDictionary(static pair=>pair.Key,static pair=>pair.Value,StringComparer.OrdinalIgnoreCase);
+        for(var index=0;index<parameters.Count;index++){
+            var parameter=parameters[index];
+            var value=input[parameter.Name];
+            if(parameter.IsTable){
+                // 接続から来た値には行の並びが無い。手続きどうしの呼び出しだけが渡せる。
+                if(!author.AcceptsRows(index,value)){throw new SqlQueryException($"The table-valued parameter '{parameter.Name}' of procedure '{name.Schema}.{name.Name}' can only be passed from another procedure.",40515);}
+                continue;
+            }
+            if(value is null||value.GetType()==parameter.Type.ClrType&&value is not(string or byte[] or decimal)){continue;}
+            try{input[parameter.Name]=SqlValues.ConvertTo(value,parameter.Type,explicitConversion:true);}
+            catch(Exception error) when(error is OverflowException or FormatException or InvalidCastException or SqlFunctionException or SqlQueryException){
+                throw new SqlQueryException(SqlScalarConversion.ArgumentError(parameter.Type,parameter.Name).Message,8114,0){
+                    ProcedureState=session.ImportedProcedureDepth>0?5:1,ProcedureSeverity=16,ProcedureName=name.Schema+"."+name.Name
+                };
+            }
+        }
+        return input;
+    }
+
+    /// <summary>CATCH で扱えるエラーを、番号・重さ・場所を持つ形にする。扱えないものは null。</summary>
+    private static SqlQueryException? DescribeProcedureError(Exception error,string procedure,int line){
+        switch(error){
+            case SqlQueryException{Number:229 or 3609 or 3961 or 40515}:return null;
+            case SqlQueryException{ProcedureName:not null} known:return known;
+            case SqlQueryException query:
+                var trigger=query.Data[SqlServer.SqlServerTriggerProgram.TriggerFailureName] as string;
+                var triggerLine=query.Data[SqlServer.SqlServerTriggerProgram.TriggerFailureLine] as int?;
+                return Create(query.Message,query.Number,query.ProcedureState,query.ProcedureSeverity,query.StopsBatch,query.TriggerInformation,trigger,triggerLine);
+            case TableCheckException:return Create(error.Message,547);
+            default:return SqlQueryException.FromCalculation(error) is{} failure?Create(failure.Message,failure.Number,failure.ProcedureState,failure.ProcedureSeverity):null;
+        }
+
+        SqlQueryException Create(string message,int number,int? state=null,int? severity=null,bool stops=false,IReadOnlyList<string>? notices=null,
+            string? source=null,int? sourceLine=null)=>new(message,number,sourceLine??line){
+                ProcedureState=state??StateOf(number),ProcedureSeverity=severity??SeverityOf(number),ProcedureName=source??procedure,
+                StopsBatch=stops||IsRowLimit(number),TriggerInformation=notices
+            };
+    }
+    private static int SeverityOf(int number)=>number switch{1205=>13,2601 or 2627=>14,_=>16};
+    private static int StateOf(int number)=>number switch{235 or 547=>0,220 or 515 or 8169=>2,242=>3,8114=>5,8152=>30,_=>1};
+    // TOP の件数の誤り。TRY の外では続きを実行せず、取引は残る。TRY の中では、負の数(127)のほかは取引を確定できなくなる。
+    private static bool IsRowLimit(int number)=>number is 127 or 1014 or 1031;
+    private static bool BreaksInTry(int number)=>number is 1014 or 1031;
+    // 文字から他の型への変換の失敗、SQRT(-1) のような求められない計算、再帰の回数切れは、XACT_ABORT が無くても取引を確定できなくする。
+    private static bool BreaksTransaction(int number)=>number is 235 or 241 or 245 or 530 or 3623 or 8114 or 8169;
+
+    /// <summary>この手続きの続きを実行しないと決まったときの、取引の始末。</summary>
+    private static SqlQueryException StopProcedure(SqlQueryException error,SessionContext session,GatewayTransactionManager manager,InProcessDatabaseAdapter adapter){
+        var breaks=session.TryCatchDepth>0?BreaksInTry(error.Number):error.AbortsTransaction;
+        if(!session.XactAbort&&!BreaksTransaction(error.Number)&&!breaks){return error;}
+        if(session.TryCatchDepth>0){
+            if(session.TransactionState>0){adapter.MarkTransactionFailed(session);}
+            return error;
+        }
+        if(session.IsInTransaction){RollBackAll(session,manager);}
+        return error.WithBatchStopped();
+    }
+
+    private static void RollBackAll(SessionContext session,GatewayTransactionManager manager){
+        manager.Rollback(session);
+        session.LastTransactionOperation=10;
+        session.DiscardForeignKeyChecks();
+    }
+
     private sealed class StatementProcedure(SqlExecutionEngine engine,GatewayTransactionManager manager,DatabaseRegistration registration,InProcessDatabaseAdapter adapter,
         SqlObjectName name,SessionContext session,HttpAuthorizedSqlCatalog? catalog):IProcedureExecution,IMergeExecutor,IDisposable{
         private readonly Dictionary<int,(string Procedure,SqlType Type,object? Value)> outputs=[];
@@ -127,32 +178,7 @@ public sealed partial class SqlExecutionEngine{
         }
 
         // ---- エラー ----
-        /// <summary>CATCH で扱えるエラーを、番号・重さ・場所を持つ形にする。扱えないものは null。</summary>
-        internal SqlQueryException? Describe(Exception error){
-            switch(error){
-                case SqlQueryException{Number:229 or 3609 or 3961 or 40515}:return null;
-                case SqlQueryException{ProcedureName:not null} known:return known;
-                case SqlQueryException query:
-                    var trigger=query.Data[SqlServer.SqlServerTriggerProgram.TriggerFailureName] as string;
-                    var triggerLine=query.Data[SqlServer.SqlServerTriggerProgram.TriggerFailureLine] as int?;
-                    return Create(query.Message,query.Number,query.ProcedureState,query.ProcedureSeverity,query.StopsBatch,query.TriggerInformation,trigger,triggerLine);
-                case TableCheckException:return Create(error.Message,547);
-                default:return SqlQueryException.FromCalculation(error) is{} failure?Create(failure.Message,failure.Number,failure.ProcedureState,failure.ProcedureSeverity):null;
-            }
-
-            SqlQueryException Create(string message,int number,int? state=null,int? severity=null,bool stops=false,IReadOnlyList<string>? notices=null,
-                string? source=null,int? sourceLine=null)=>new(message,number,sourceLine??this.line){
-                    ProcedureState=state??StateOf(number),ProcedureSeverity=severity??SeverityOf(number),ProcedureName=source??this.Name,
-                    StopsBatch=stops||IsRowLimit(number),TriggerInformation=notices
-                };
-        }
-        private static int SeverityOf(int number)=>number switch{1205=>13,2601 or 2627=>14,_=>16};
-        private static int StateOf(int number)=>number switch{235 or 547=>0,220 or 515 or 8169=>2,242=>3,8114=>5,8152=>30,_=>1};
-        // TOP の件数の誤り。TRY の外では続きを実行せず、取引は残る。TRY の中では、負の数(127)のほかは取引を確定できなくなる。
-        private static bool IsRowLimit(int number)=>number is 127 or 1014 or 1031;
-        private static bool BreaksInTry(int number)=>number is 1014 or 1031;
-        // 文字から他の型への変換の失敗と、SQRT(-1) のような求められない計算は、XACT_ABORT が無くても取引を確定できなくする。
-        private static bool BreaksTransaction(int number)=>number is 235 or 241 or 245 or 3623 or 8114 or 8169;
+        internal SqlQueryException? Describe(Exception error)=>DescribeProcedureError(error,this.Name,this.line);
 
         private void Record(SqlQueryException error){
             // 呼んだ手続きの中のエラーは、呼んだ側の戻り値を変えない。
@@ -162,17 +188,7 @@ public sealed partial class SqlExecutionEngine{
             this.clock=null;
         }
 
-        /// <summary>この手続きの続きを実行しないと決まったときの、取引の始末。</summary>
-        internal SqlQueryException Stop(SqlQueryException error){
-            var breaks=session.TryCatchDepth>0?BreaksInTry(error.Number):error.AbortsTransaction;
-            if(!session.XactAbort&&!BreaksTransaction(error.Number)&&!breaks){return error;}
-            if(session.TryCatchDepth>0){
-                if(session.TransactionState>0){adapter.MarkTransactionFailed(session);}
-                return error;
-            }
-            if(session.IsInTransaction){this.RollBackAll();}
-            return error.WithBatchStopped();
-        }
+        internal SqlQueryException Stop(SqlQueryException error)=>StopProcedure(error,session,manager,adapter);
 
         public void Complete(int rowCount){
             this.LastRowCount=rowCount;
@@ -247,13 +263,8 @@ public sealed partial class SqlExecutionEngine{
         public void RollbackTransaction(){
             this.Prepare();
             if(!session.IsInTransaction){throw new SqlQueryException("The ROLLBACK TRANSACTION request has no corresponding BEGIN TRANSACTION.",3903);}
-            this.RollBackAll();
+            RollBackAll(session,manager);
             this.Complete(0);
-        }
-        private void RollBackAll(){
-            manager.Rollback(session);
-            session.LastTransactionOperation=10;
-            session.DiscardForeignKeyChecks();
         }
         public void SaveTransaction(string savepoint){
             this.Prepare();

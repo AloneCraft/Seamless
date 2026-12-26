@@ -276,6 +276,22 @@ public sealed class ProcedureComparison(ITestOutputHelper output){
                 SELECT @t AS t,@s AS s,@d AS d,@@TRANCOUNT AS tc;
             END
             """,Each(9,k=>With(Int("@k",k)))),
+        // 結果の行を読む途中で起きるエラー。
+        new("dbo.p_deep","""
+            CREATE PROCEDURE dbo.p_deep @depth int AS
+            BEGIN
+                SET NOCOUNT ON;
+                WITH Steps(N) AS (SELECT 0 FROM dbo.Item WHERE Id=1 UNION ALL SELECT s.N+1 FROM Steps s JOIN dbo.Item i ON i.Id IN (1,2) WHERE s.N<@depth)
+                SELECT N FROM Steps ORDER BY N OPTION (MAXRECURSION 2);
+            END
+            """,With(Int("@depth",2)),With(Int("@depth",3)),Inside(Int("@depth",3)),Strict(Int("@depth",3))),
+        new("dbo.p_share","""
+            CREATE PROCEDURE dbo.p_share @s nvarchar(5),@n tinyint AS
+            BEGIN
+                SET NOCOUNT ON;
+                SELECT CONVERT(int,@s)/@n AS n;
+            END
+            """,[..new[]{("12",3),("x",3),("12",0),("12",300)}.SelectMany(static pair=>new[]{With(Text("@s",pair.Item1),Int("@n",pair.Item2)),Inside(Text("@s",pair.Item1),Int("@n",pair.Item2))})]),
         new("dbo.p_top","""
             CREATE PROCEDURE dbo.p_top @n int,@p float=50 AS
             BEGIN

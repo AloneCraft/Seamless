@@ -212,7 +212,9 @@ internal sealed class AuthorProcedure(MethodInfo method,Type receiver,IReadOnlyL
         if(value is ResultSet dynamic){output.Write(dynamic);return;}
         if(value is null){throw new InvalidDataException("A procedure result set cannot be null.");}
         var type=value.GetType();
-        typeof(IProcedureOutput).GetMethods().Single(method=>method.IsGenericMethodDefinition).MakeGenericMethod(type.GetGenericArguments()[0]).Invoke(output,[value]);
+        // 行はここで初めて読まれる。読む途中のエラーを、番号の付いたまま返す。
+        typeof(IProcedureOutput).GetMethods().Single(method=>method.IsGenericMethodDefinition).MakeGenericMethod(type.GetGenericArguments()[0])
+            .Invoke(output,BindingFlags.DoNotWrapExceptions,null,[value],null);
     }
 
     internal static ResultColumn[] Shape(Type row){

@@ -592,9 +592,10 @@ public sealed partial class SqlExecutionEngine{
             return this.ExecuteStatementProcedure(name,author,routine,session,catalog,bindArguments,publishOutputs,publishReturnStatus);
         }
         var definition=routine.Catalog!;
+        name=new(name.Database,definition.SchemaName,definition.Name);
         var parameters=author.Parameters(definition);
         var output=definition.Parameters.Where(parameter=>parameter.IsOutput).Select(parameter=>parameter.Name).ToHashSet(StringComparer.OrdinalIgnoreCase);
-        var input=bindArguments(parameters,output);
+        var input=ConvertArguments(author,parameters,bindArguments(parameters,output),name,session);
         var manager=this.registry.GatewayTransactions??throw new SqlQueryException("A published Gateway database is required.",40515);
         var importedWriter=author.IsImported&&definition.HasMutation;
         var owns=!session.IsInTransaction;
@@ -602,7 +603,10 @@ public sealed partial class SqlExecutionEngine{
         var rolledBackByProcedure=false;
         using var foreignKeys=session.BeginForeignKeyChecks(definition.HasMutation?manager.QueryExecutionOptions(session.CancellationToken).ParentBudget:null);
         if(!definition.HasMutation){
-            return session.SnapshotTransaction is null?manager.ExecuteReadResults(session,Run,materialized:true):Run();
+            try{return session.SnapshotTransaction is null?manager.ExecuteReadResults(session,Run,materialized:true):Run();}
+            catch(Exception error) when(ResolveProcedureDatabase().Adapter is InProcessDatabaseAdapter failed&&DescribeProcedureError(error,name.Schema+"."+name.Name,(error as SqlQueryException)?.Line??1) is{} described){
+                throw StopProcedure(described,session,manager,failed);
+            }
         }
         if(importedWriter&&session.TransactionState<0){return Run();}
         var registration=ResolveProcedureDatabase();
