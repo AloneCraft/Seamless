@@ -910,8 +910,9 @@ public sealed partial class NativeDatabaseCompiler{
 
         // ---- 日付の定数 ----
         private NativeSqlConversion? DateConstant(ExpressionSyntax expression,SqlTypeDescriptor? type,bool compared=false){
-            if(expression is not BaseObjectCreationExpressionSyntax{Initializer:null,ArgumentList.Arguments:{Count:3 or 6 or 7} arguments}||this.ClrType(expression) is not{} created
-                ||created.ToDisplayString() is not("System.DateTime" or "System.DateOnly")){return null;}
+            if(expression is not BaseObjectCreationExpressionSyntax{Initializer:null,ArgumentList.Arguments:{Count:2 or 3 or 4 or 6 or 7} arguments}||this.ClrType(expression) is not{} created){return null;}
+            if(created.ToDisplayString()=="System.TimeOnly"){return this.TimeConstant(expression,arguments);}
+            if(arguments.Count is 2 or 4||created.ToDisplayString() is not("System.DateTime" or "System.DateOnly")){return null;}
             var parts=arguments.Select(argument=>this.ConstantOf(argument.Expression)).ToArray();
             if(parts.Any(static part=>part is not int)){return null;}
             var numbers=parts.Cast<int>().ToArray();
@@ -924,6 +925,15 @@ public sealed partial class NativeDatabaseCompiler{
             if(name=="datetime"&&value.Year<1753||name=="smalldatetime"&&value.Year is <1900 or >2078){name="datetime2(3)";}
             return value.TimeOfDay==TimeSpan.Zero?new(name,new NativeConstantExpression(value.ToString("yyyyMMdd",CultureInfo.InvariantCulture)),112)
                 :new(name,new NativeConstantExpression(value.ToString(value.Millisecond==0?"yyyy-MM-ddTHH:mm:ss":"yyyy-MM-ddTHH:mm:ss.fff",CultureInfo.InvariantCulture)),126);
+        }
+        private NativeSqlConversion? TimeConstant(ExpressionSyntax expression,SeparatedSyntaxList<ArgumentSyntax> arguments){
+            var parts=arguments.Select(argument=>this.ConstantOf(argument.Expression)).ToArray();
+            if(parts.Length>4||parts.Any(static part=>part is not int)){return null;}
+            var numbers=parts.Cast<int>().ToArray();
+            TimeOnly value;
+            try{value=new(numbers[0],numbers[1],numbers.ElementAtOrDefault(2),numbers.ElementAtOrDefault(3));}
+            catch(ArgumentOutOfRangeException){throw Unwritable("この時刻はありません。",expression);}
+            return new("time(7)",new NativeConstantExpression(value.ToString(value.Millisecond==0?"HH:mm:ss":"HH:mm:ss.fff",CultureInfo.InvariantCulture)));
         }
 
         // ---- SQL の型 ----

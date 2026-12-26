@@ -189,11 +189,13 @@ public sealed partial class NativeDatabaseCompiler{
                         NativeExpression scalarResult;
                         ImmutableArray<NativeScalarStatement> statements;
                         bool executeAsOwner;
-                        try{scalarResult=binding.ScalarBody(definition,out statements,out executeAsOwner);}
+                        try{
+                            scalarResult=binding.ScalarBodyOrProgram(definition,parameters,out statements,out executeAsOwner);
+                        }
                         catch(Unsupported error){
                             if(program is null){throw binding.FlowError??error;}
                             // 文の流れだけで書ける関数。ほかの製品の書き手は断る。
-                            (program,scalarResult,statements,executeAsOwner)=(program with{IsOnlyForm=true},new NativeConstantExpression(null),[],false);
+                            (program,scalarResult,statements,executeAsOwner)=(program with{IsOnlyForm=true,Reason=error.Message},new NativeConstantExpression(null),[],false);
                         }
                         var isSchemaBound=routine.IsSchemaBound;
                         if(declaredSignature is null&&program is null&&scalar.ReturnType.SpecialType==SpecialType.System_String
@@ -282,7 +284,7 @@ public sealed partial class NativeDatabaseCompiler{
                             });
                         }catch(Unsupported error){
                             if(program is not var (flowInputs,flow)){throw binding.FlowError??error;}
-                            queries.Add(new(name,schema,flowInputs,new NativeQuery(null,[]),Location(declaration.GetLocation())!){IsProcedure=true,Plpgsql=flow with{IsOnlyForm=true}});
+                            queries.Add(new(name,schema,flowInputs,new NativeQuery(null,[]),Location(declaration.GetLocation())!){IsProcedure=true,Plpgsql=flow with{IsOnlyForm=true,Reason=error.Message}});
                         }
                         continue;
                     }

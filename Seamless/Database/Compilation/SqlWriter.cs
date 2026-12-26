@@ -50,7 +50,7 @@ internal abstract class SqlWriter{
     /// <summary>PostgreSQL の文の流れとしてだけ読めた関数と手続きは、PostgreSQL の書き手だけが書ける。</summary>
     internal void RequireForm(NativePlpgsql? program){
         if(program is{IsOnlyForm:true}&&!this.WritesPostgreSql){
-            throw new NotSupportedException("この本体の文(エラーを受ける区間、行の繰り返し、結果の行を足す文など)は、PostgreSQL の文としてだけ読めます。この製品では、同じ動きになるとは限りません。");
+            throw new NotSupportedException((program.Reason is{} reason?reason+" ":"")+"この本体の文(エラーを受ける区間、行の繰り返し、結果の行を足す文など)は、PostgreSQL の文としてだけ読めます。この製品では、同じ動きになるとは限りません。");
         }
     }
     /// <summary>PostgreSQL の決まりで計算する関数を書けるか。</summary>
