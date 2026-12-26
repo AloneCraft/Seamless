@@ -955,7 +955,7 @@ public sealed partial class SqlExecutionEngine{
                     }
                 }
                 if(merge is not null){
-                    var merged=this.ApplyMerge(merge,(InProcessDatabaseAdapter)current.Adapter,current.Name,session,demandMutation,()=>executing=true,releaseReads,running=>{triggerStatement=running;triggersRunning=true;});
+                    var merged=this.ApplyMerge(merge,(InProcessDatabaseAdapter)current.Adapter,current.Name,session,demandMutation,()=>executing=true,releaseReads,ValidateWritten,running=>{triggerStatement=running;triggersRunning=true;});
                     triggersRunning=false;
                     return Finish(merged,SqlCommandKind.Update);
                 }
@@ -1009,6 +1009,7 @@ public sealed partial class SqlExecutionEngine{
                 rowsWritten?.Invoke();
                 if(kind==SqlCommandKind.Insert){ForgetNumbersWithoutIdentity(current.Adapter.FindTable(command.TableName),session);}
                 if(triggerStatement is not null){
+                    ValidateWritten();
                     using var triggerIdentity=session.EnterIdentityScope(new SessionContext.IdentityScope());
                     triggersRunning=true;
                     triggerStatement.Complete();
@@ -1016,8 +1017,16 @@ public sealed partial class SqlExecutionEngine{
                 }
                 return Finish(count,kind);
 
-                QueryResult Finish(int written,SqlCommandKind command){
+                // SQL Server は、文が書いた行の制約を確かめてから、AFTER トリガーを動かす。トリガーは、制約に反する行を後から直せない。
+                void ValidateWritten(){
+                    ValidateRows();
+                    foreignKeys?.ValidateWritten();
+                }
+                void ValidateRows(){
                     if(session.ConstraintStatementDepth==1&&session.Transaction?.Manager is{TypedDdlEnabled:true} constraints){constraints.ValidateConstraints(session,current.Name);}
+                }
+                QueryResult Finish(int written,SqlCommandKind command){
+                    ValidateRows();
                     foreignKeys?.Validate();
                     if(implicitTransaction){if(demandMutation is not null){session.CancellationToken.ThrowIfCancellationRequested();}current.Adapter.CommitTransaction(session);}
                     return demandMutation is null?QueryResult.NonQuery(written):QueryResult.NonQuery(written,command);
