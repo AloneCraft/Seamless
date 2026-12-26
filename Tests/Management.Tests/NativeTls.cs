@@ -14,6 +14,7 @@ using Seamless.Database.Gateway;
 using Seamless.Database.Gateway.Hosting;
 using Seamless.Database.Gateway.Native;
 using DatabaseCatalog=Seamless.Database.Rdbms.DatabaseCatalog;
+using Seamless.Management;
 using Seamless.Management.Server;
 
 namespace Management.Tests;
@@ -201,7 +202,7 @@ public sealed partial class NativeTls{
                 try{
                     while(!File.Exists(ready)&&!process.HasExited){await Task.Delay(50,timeout.Token);}
                     if(process.HasExited){Assert.Fail((await output)+(await error));}
-                    using var record=JsonDocument.Parse(await File.ReadAllTextAsync(ready,timeout.Token));var notification=record.RootElement;
+                    using var record=JsonDocument.Parse(StartupFile.Read(ready)!);var notification=record.RootElement;
                     Assert.Equal(process.Id,notification.GetProperty("Pid").GetInt32());Assert.False(process.HasExited);
                     var publishedCreation=notification.GetProperty("CreatedUtc").GetDateTime();Assert.Equal(DateTimeKind.Utc,publishedCreation.Kind);
                     // LinuxのUTC換算は時刻補正の影響を受ける。親が保持する生存中の子プロセスとPIDで所属を照合する。
