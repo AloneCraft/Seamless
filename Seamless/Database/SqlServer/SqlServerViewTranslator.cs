@@ -31,6 +31,7 @@ public sealed class SqlServerViewTranslator:IViewTranslator{
             SchemaIdentifiers=request.SchemaIdentifiers,
             ScalarRoutines=request.ScalarRoutines,
             UseNamespaceReaders=request.UseNamespaceReaders,
+            KeepsDecimals=request.KeepsDecimals,
         };
         var translator=new SqlViewTranslator(catalog){
             ViewDefinition=(schema,name)=>request.Views.FirstOrDefault(target=>

@@ -457,7 +457,7 @@ internal sealed partial class CSharpEmitter{
         var (left,other)=(Scale(arithmetic.Left),Scale(arithmetic.Right));
         // 桁が削られない計算は、C# の decimal の計算と同じ値になる。
         var exact=symbol=='*'?left+other:Math.Max(left,other);
-        if(exact<=scale){return result;}
+        if(arithmetic.Keeps||exact<=scale){return result;}
         if(arithmetic.Type.Name=="money"&&scale<=28){return this.Round(Checked(result),scale,"AwayFromZero");}
         return new($"{F}.SqlArithmetic.Fit({Checked(result).Code},{precision},{scale})",Primary,type,true);
 

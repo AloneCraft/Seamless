@@ -514,8 +514,7 @@ public sealed class MySqlExports(ITestOutputHelper output){
         await Export(exporter,sample.Database,sample.Catalog,Options(name),null,null,default);
         await using var connection=target.Connect();
         await connection.OpenAsync();
-        // 文字の計算列の長さは、C# の DB に残らない。
-        Assert.Equal(["same decimal(9,2)","wide decimal(20,4)","joined longtext","n int","m int","filled bit(1)"],await Texts(connection,"SELECT CONCAT(column_name,' ',column_type) AS t FROM information_schema.columns WHERE table_schema=DATABASE() AND generation_expression<>'' ORDER BY ordinal_position LIMIT 99"));
+        Assert.Equal(["same decimal(9,2)","wide decimal(20,4)","joined varchar(12)","n int","m int","filled bit(1)"],await Texts(connection,"SELECT CONCAT(column_name,' ',column_type) AS t FROM information_schema.columns WHERE table_schema=DATABASE() AND generation_expression<>'' ORDER BY ordinal_position LIMIT 99"));
         Assert.Equal(["2.25|2.2500|日本-日本|6|7|1","NULL|NULL|-|NULL|NULL|0"],await Texts(connection,"SELECT `same`,`wide`,`joined`,`n`,`m`,`filled`+0 FROM `line` ORDER BY `id` LIMIT 99"));
         var again=await MySqlCatalogReader.ReadAsync((sql,_)=>target.ReadText(sql));
         Assert.Equal(["([a]+(1))","([a]+(1))","CONCAT([w],N'-',[w])","([i]+(1))","([i]+(2))","CASE WHEN ([a] IS NULL) THEN CONVERT(bit,(0)) ELSE CONVERT(bit,(1)) END"],Assert.Single(Assert.Single(again.Schemas).Tables).Columns.Where(static column=>column.ComputedDefinition is not null).Select(static column=>column.ComputedDefinition));

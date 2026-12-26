@@ -374,12 +374,17 @@ internal sealed partial class SqlBinder{
         if(result.Name=="bit"){
             result=SqlTypeRules.Int;
         }
+        // 桁の決まりの無い数の掛け算は、小数の桁を減らさない。
+        var keeps=catalog.KeepsDecimals&&operation=='*'&&(IsOpen(left.Type)||IsOpen(right.Type));
+        if(keeps){result=SqlTypeRules.Decimal(38,19);}
         // 計算は結果の C# の型で行う(decimal の桁は出力時に結果の型へ合わせる)。
         var operandType=result;
         if(SqlTypeRules.IsDecimal(result)){
             operandType=new("decimal",null,38,result.Scale);
         }
-        return new BoundArithmetic(operation,this.ConvertOperand(left,operandType,binary),this.ConvertOperand(right,operandType,binary),result);
+        return new BoundArithmetic(operation,this.ConvertOperand(left,operandType,binary),this.ConvertOperand(right,operandType,binary),result){Keeps=keeps};
+
+        static bool IsOpen(SqlTypeDescriptor type)=>type is{Name:"decimal",Precision:38,Scale:19};
     }
     /// <summary>
     /// 符号の - と + は、* / % より後に計算する(10 * -3 / 2 は 10 * -(3 / 2) で -10)。構文木は左から順に組まれているので、組み直す。

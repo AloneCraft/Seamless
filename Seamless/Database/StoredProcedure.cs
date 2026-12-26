@@ -271,4 +271,6 @@ public interface IProcedureExecution:IProcedureOutput{
     int Execute(string schema,string procedure,params (string? Name,object? Value)[] arguments);
     /// <summary>直前の <see cref="Execute"/> で、指定した位置の引数に返された値。</summary>
     T? Output<T>(int argument);
+    /// <summary>直前の <see cref="Execute"/> で返された値を、桁の決まった decimal の変数で受ける。</summary>
+    T? Output<T>(int argument,byte precision,byte scale);
 }

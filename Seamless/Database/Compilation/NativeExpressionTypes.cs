@@ -304,6 +304,7 @@ internal sealed class NativeExpressionTypes(NativeTypeSource source){
                 if((left==NativeTypeSource.OpenDecimal||right==NativeTypeSource.OpenDecimal)&&operation.Operator is "Add" or "Subtract" or "Multiply"&&SqlTypeRules.IsExactNumeric(left)&&SqlTypeRules.IsExactNumeric(right)){return NativeTypeSource.OpenDecimal;}
                 return SqlTypeRules.IsTemporal(left)||SqlTypeRules.IsTemporal(right)||SqlTypeRules.IsString(left)&&SqlTypeRules.IsString(right)?null
                     :SqlTypeRules.Arithmetic(left,right,operation.Operator switch{"Add"=>'+',"Subtract"=>'-',"Multiply"=>'*',"Divide"=>'/',_=>'%'});
+            case NativeSqlOperator.OpenMultiply:return SqlTypeRules.Decimal(38,19);
             case "Concat" when operands is [{} left,{} right]:return source.FromPostgreSql==true?Joined([left,right]) with{Length=-1}:Joined([left,right]);
             case "ConcatStrings" when operands.All(static type=>type is not null):return Joined(operands!);
             case "Round":return first is{Name:"tinyint" or "smallint" or "bit"}?SqlTypeRules.Int:first?.Name=="real"?SqlTypeRules.Float:first;

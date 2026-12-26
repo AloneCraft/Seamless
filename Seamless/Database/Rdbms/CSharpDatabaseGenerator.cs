@@ -808,7 +808,6 @@ public static partial class CSharpDatabaseGenerator {
             return $"{functions}JsonFunctions.{method}(this.{column.Name},{Literal(property)})";
         }
 
-        // plain は、列を bool で持つか。
         string? RenderBit(SqlServerConstraintExpression expression,bool plain){
             if(expression is not {Operation:SqlConstraintOperation.Conditional,
                     Left:{Operation:SqlConstraintOperation.IsNull,Left:{Operation:SqlConstraintOperation.Column,Column:{} name}},
@@ -816,8 +815,9 @@ public static partial class CSharpDatabaseGenerator {
                     Alternative:{Operation:SqlConstraintOperation.ConvertBit,Left:{Operation:SqlConstraintOperation.Int32,Integer:1}}}
                 ||table.Columns.FirstOrDefault(item=>item.Source.Name==name) is not
                     {Source:{ComputedDefinition:null,Type:{IsNullable:true}}} input){return null;}
+            if(plain){return $"this.{input.Name} is not null";}
             const string bit="global::Seamless.Database.SqlServer.Types.Bit.";
-            return plain?$"this.{input.Name} is not null":$"this.{input.Name} is null?{bit}Zero:{bit}One";
+            return $"this.{input.Name} is null?{bit}Zero:{bit}One";
         }
 
         // level は、括弧を付けずに書ける演算子の強さ(0 は ??、1 は + と -、2 は *、3 は値)。
@@ -1562,6 +1562,12 @@ public static partial class CSharpDatabaseGenerator {
                         MaximumLength:>0 and <=4000} text&&
                        !column.IsSynthetic&&column.ComputedDefinition is null&&NeedsBoundedText(column.Name,table)){
                         return column with{Type=text with{DeclaresLength=true}};
+                    }
+                    // 計算列の長さが式から決まる長さと違うときは、長さを残す。
+                    if(column is{ComputedDefinition:{} sql,Type:{Kind:DatabaseTypeKind.String,RuntimeType:null,SqlTypeName:"nvarchar",MaximumLength:>0 and <=4000} answer}
+                        &&(column.ComputedExpression??SqlServerConstraintExpression.ParseComputed(sql)) is{} formula
+                        &&SqlComputedTypes.Of(formula,name=>table.Columns.FirstOrDefault(item=>item.Name==name)?.Type is{} type?NativeTypeSource.Describe(type,""):null)?.Length!=answer.MaximumLength){
+                        return column with{Type=answer with{DeclaresLength=true}};
                     }
                     return column;
                 }).ToArray()

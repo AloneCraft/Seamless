@@ -211,7 +211,7 @@ internal sealed class PgRules(string text,IReadOnlyList<ColumnCatalog> columns,s
     // ---- 値 ----
     private Term Operand(Pg.Node node){
         switch(node.NodeCase){
-            case Pg.Node.NodeOneofCase.ColumnRef when node.ColumnRef.Fields is [{String:{} name}]&&columns.FirstOrDefault(item=>item.Name==(subject is not null&&name.Sval=="value"?subject:name.Sval)) is{ComputedDefinition:null} column:{
+            case Pg.Node.NodeOneofCase.ColumnRef when node.ColumnRef.Fields is [{String:{} name}]&&columns.FirstOrDefault(item=>item.Name==(subject is not null&&name.Sval=="value"?subject:name.Sval)) is{} column:{
                 Kind? kind=column.Type switch{
                     {RuntimeType:null,Kind:DatabaseTypeKind.Byte or DatabaseTypeKind.Int16 or DatabaseTypeKind.Int32 or DatabaseTypeKind.Int64}=>Kind.Integer,
                     {RuntimeType:null,Kind:DatabaseTypeKind.Decimal}=>Kind.Number,

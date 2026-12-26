@@ -9,7 +9,10 @@ internal sealed record NativeProcedurePosition(int Line):NativeScalarStatement;
 internal sealed record NativeProcedureDeclare(string Name,string SqlType):NativeScalarStatement;
 internal enum NativeProcedureSetting{SuppressRowCount,StopOnError}
 internal sealed record NativeProcedureOption(NativeProcedureSetting Setting,bool On):NativeScalarStatement;
-internal sealed record NativeProcedureWhile(NativeExpression Condition,ImmutableArray<NativeScalarStatement> Body):NativeScalarStatement;
+internal sealed record NativeProcedureWhile(NativeExpression Condition,ImmutableArray<NativeScalarStatement> Body):NativeScalarStatement{
+    internal override IEnumerable<NativeScalarStatement> InnerStatements()=>this.Body;
+    internal override IEnumerable<NativeExpression> OwnExpressions()=>[this.Condition];
+}
 internal sealed record NativeProcedureLoopExit(bool Continues):NativeScalarStatement;
 /// <summary>手続きを終える。値が無ければ、起きたエラーから決まる戻り値を使う。</summary>
 internal sealed record NativeProcedureExit(NativeExpression? Value):NativeScalarStatement;

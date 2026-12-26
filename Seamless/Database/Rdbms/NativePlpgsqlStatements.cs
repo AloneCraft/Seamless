@@ -10,6 +10,8 @@ internal sealed record NativePlpgsql(ImmutableArray<NativeProcedureColumn> Varia
     public ImmutableArray<NativeProcedureColumn>? Columns{get;init;}
     /// <summary>ほかの製品にも書ける形では読めず、この形だけがあるか。</summary>
     public bool IsOnlyForm{get;init;}
+    /// <summary>ほかの製品にも書ける形では読めなかった理由。</summary>
+    public string? Reason{get;init;}
 }
 /// <summary>先頭の行を変数 Row に読み、行があれば Assignments を行う。ちょうど1行でなければならないものは IsStrict。</summary>
 internal sealed record NativePlpgsqlRead(string Row,NativeProcedureRows Rows,bool IsStrict,ImmutableArray<NativeScalarStatement> Assignments):NativeScalarStatement{

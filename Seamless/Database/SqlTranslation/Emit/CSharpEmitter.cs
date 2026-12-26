@@ -716,7 +716,7 @@ internal sealed partial class CSharpEmitter(bool tableRoutine=false,bool offerIm
                     var (precision,scale)=SqlTypeRules.Shape(arithmetic.Type);
                     return $"{F}.SqlArithmetic.FitTruncated({code},{precision},{scale})";
                 }
-                return FitDecimal(code,arithmetic.Type);
+                return arithmetic.Keeps?code:FitDecimal(code,arithmetic.Type);
             }
             case BoundConcat concat:
                 return $"{F}.SqlArithmetic.Concat({this.Expression(concat.Left,context)},{this.Expression(concat.Right,context)})";
