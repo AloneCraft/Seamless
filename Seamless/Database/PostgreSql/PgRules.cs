@@ -8,7 +8,8 @@ using Pg=PgSqlParser;
 namespace Seamless.Database.PostgreSql;
 
 /// <summary>表の CHECK と計算列の式を、SeamlessDB の決まりの形へ直す。答えが元と変わる形は、理由を付けて断る。</summary>
-internal sealed class PgRules(string text,IReadOnlyList<ColumnCatalog> columns){
+/// <param name="subject">名前付きの型の CHECK で、VALUE と書いた所が指す列。</param>
+internal sealed class PgRules(string text,IReadOnlyList<ColumnCatalog> columns,string? subject=null){
     private enum Kind{Null,Integer,Number,Text,Padded,Date,Moment,Today}
     private readonly record struct Term(SqlServerConstraintExpression Value,Kind Kind,ColumnCatalog? Column=null);
     private readonly PgSyntax syntax=new(text);
@@ -44,6 +45,10 @@ internal sealed class PgRules(string text,IReadOnlyList<ColumnCatalog> columns){
                 var expression=node.AExpr;
                 var name=expression.Name is [{String:{} symbol}]?symbol.Sval:"";
                 switch(expression.Kind){
+                    case Pg.A_Expr_Kind.AexprDistinct or Pg.A_Expr_Kind.AexprNotDistinct when name=="=":
+                        return this.Distinct(this.Operand(expression.Lexpr),this.Operand(expression.Rexpr),expression.Kind==Pg.A_Expr_Kind.AexprDistinct!=negated,expression.Location);
+                    case Pg.A_Expr_Kind.AexprOp when expression.Lexpr?.FuncCall is{} call&&this.Emptiness(call,name,expression.Rexpr) is{} equals:
+                        return this.Compare("=",this.Operand(call.Args[0]),new(new(SqlConstraintOperation.String,Literal:"",Unicode:true),Kind.Text),equals==negated,expression.Location);
                     case Pg.A_Expr_Kind.AexprOp or Pg.A_Expr_Kind.AexprLike when expression.Lexpr is not null:
                         return this.Compare(name,this.Operand(expression.Lexpr),this.Operand(expression.Rexpr),negated,expression.Location);
                     case Pg.A_Expr_Kind.AexprOpAny or Pg.A_Expr_Kind.AexprOpAll when Items(expression.Rexpr) is{} items:{
@@ -59,6 +64,24 @@ internal sealed class PgRules(string text,IReadOnlyList<ColumnCatalog> columns){
         static SqlServerConstraintExpression Join(bool and,IEnumerable<SqlServerConstraintExpression> parts)=>
             parts.Aggregate((left,right)=>new(and?SqlConstraintOperation.And:SqlConstraintOperation.Or,left,right));
         static IEnumerable<Pg.Node>? Items(Pg.Node node)=>node.AArrayExpr?.Elements??(node.TypeCast is{Arg:{} inner,TypeName.ArrayBounds.Count:1}?Items(inner):null);
+    }
+    // 文字の長さを 0 か 1 と比べて、空かどうかだけを見る条件か。空であることを求めるなら true、空でないことを求めるなら false。
+    private bool? Emptiness(Pg.FuncCall call,string name,Pg.Node number)=>
+        call.Funcname[^1].String.Sval is "length" or "char_length" or "character_length"&&call.Args is [var text]&&this.Operand(text) is{Kind:Kind.Text,Column:not null}&&number.AConst is{ValCase:Pg.A_Const.ValOneofCase.Ival} constant
+            ?(name,constant.Ival.Ival) switch{(">",0) or("<>",0) or(">=",1)=>false,("=",0) or("<=",0) or("<",1)=>true,_=>null}:null;
+    // NULL どうしを同じと見なす比べ方。答えは、必ず真か偽になる。
+    private SqlServerConstraintExpression Distinct(Term left,Term right,bool distinct,int location){
+        if(left.Column is null){(left,right)=(right,left);}
+        if(left.Column is null){throw this.Unsupported(location,"IS DISTINCT FROM は、片方が列の形だけを確かめられます。");}
+        if(right.Kind==Kind.Null){return Null(left,!distinct);}
+        var compared=this.Compare("=",left,right,distinct,location);
+        if(right.Column is null){return distinct?Or(Null(left,true),compared):And(Null(left,false),compared);}
+        var both=And(And(Null(left,false),Null(right,false)),compared);
+        return distinct?Or(Or(And(Null(left,true),Null(right,false)),And(Null(left,false),Null(right,true))),both):Or(And(Null(left,true),Null(right,true)),both);
+
+        static SqlServerConstraintExpression Null(Term term,bool isNull)=>new(isNull?SqlConstraintOperation.IsNull:SqlConstraintOperation.IsNotNull,Left:term.Value);
+        static SqlServerConstraintExpression And(SqlServerConstraintExpression first,SqlServerConstraintExpression second)=>new(SqlConstraintOperation.And,first,second);
+        static SqlServerConstraintExpression Or(SqlServerConstraintExpression first,SqlServerConstraintExpression second)=>new(SqlConstraintOperation.Or,first,second);
     }
     private SqlServerConstraintExpression Compare(string name,Term left,Term right,bool negated,int location){
         var operation=name switch{
@@ -188,7 +211,7 @@ internal sealed class PgRules(string text,IReadOnlyList<ColumnCatalog> columns){
     // ---- 値 ----
     private Term Operand(Pg.Node node){
         switch(node.NodeCase){
-            case Pg.Node.NodeOneofCase.ColumnRef when node.ColumnRef.Fields is [{String:{} name}]&&columns.FirstOrDefault(item=>item.Name==name.Sval) is{ComputedDefinition:null} column:{
+            case Pg.Node.NodeOneofCase.ColumnRef when node.ColumnRef.Fields is [{String:{} name}]&&columns.FirstOrDefault(item=>item.Name==(subject is not null&&name.Sval=="value"?subject:name.Sval)) is{} column:{
                 Kind? kind=column.Type switch{
                     {RuntimeType:null,Kind:DatabaseTypeKind.Byte or DatabaseTypeKind.Int16 or DatabaseTypeKind.Int32 or DatabaseTypeKind.Int64}=>Kind.Integer,
                     {RuntimeType:null,Kind:DatabaseTypeKind.Decimal}=>Kind.Number,
@@ -210,7 +233,7 @@ internal sealed class PgRules(string text,IReadOnlyList<ColumnCatalog> columns){
                 var cast=node.TypeCast;
                 var inner=this.Operand(cast.Arg);
                 var (name,sized)=TypeName(cast.TypeName);
-                if(inner.Kind==Kind.Null){return inner;}
+                if(inner.Kind==Kind.Null||inner.Column is{} source&&IsUnchanged(source.Type,name,cast.TypeName)){return inner;}
                 var literal=inner is{Column:null,Kind:Kind.Text}?inner.Value.Literal:null;
                 switch(name){
                     case "text" or "varchar" when !sized&&inner.Kind==Kind.Text:return inner;
@@ -239,6 +262,16 @@ internal sealed class PgRules(string text,IReadOnlyList<ColumnCatalog> columns){
         var value=int.TryParse(digits,NumberStyles.None,CultureInfo.InvariantCulture,out var small)
             ?new SqlServerConstraintExpression(SqlConstraintOperation.Int32,Integer:small):new(SqlConstraintOperation.Number,Literal:digits);
         return number.StartsWith('-')?new(SqlConstraintOperation.Negate,Left:value):value;
+    }
+    // 列と同じ型か、広い整数の型への変換は、値を変えない。名前付きの型を重ねると、元の DB がこの変換を付ける。
+    private static bool IsUnchanged(DatabaseType type,string name,Pg.TypeName target){
+        int[] sizes=[..target.Typmods.Select(static size=>size.AConst?.Ival?.Ival??-1)];
+        return type is{RuntimeType:null}&&(name,type.Kind) switch{
+            ("int2" or "int4" or "int8",DatabaseTypeKind.Int16 or DatabaseTypeKind.Int32 or DatabaseTypeKind.Int64)=>Digits(type)<=(name=="int8"?19:name=="int4"?10:5),
+            ("numeric",DatabaseTypeKind.Decimal)=>sizes is [var precision,var scale]&&precision==type.Precision&&scale==type.Scale,
+            ("varchar",DatabaseTypeKind.String)=>type.SqlTypeName=="nvarchar"&&sizes is [var length]&&length==type.MaximumLength,
+            _=>false
+        };
     }
     private static bool IsNumber(Kind kind)=>kind is Kind.Integer or Kind.Number;
     private static (string Name,bool Sized) TypeName(Pg.TypeName type)=>(type.ArrayBounds.Count>0?"[]":type.Names[^1].String.Sval,type.Typmods.Count>0);

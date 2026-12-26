@@ -212,6 +212,8 @@ internal sealed record NativeGroupedAggregate(string Function,NativeExpression? 
 internal sealed record NativeSqlOperator(string Operator,ImmutableArray<NativeExpression> Operands):NativeExpression{
     /// <summary>PostgreSQL の関数か演算の、名前の頭。後ろは、取り込んだ C# が呼ぶ関数の名前。</summary>
     internal const string PostgreSql="PostgreSql.";
+    /// <summary>桁の決まりの無い数(decimal(38,19))の、途中で小数の桁を減らさない掛け算。</summary>
+    internal const string OpenMultiply="OpenMultiply";
 }
 internal sealed record NativeSqlConversion(string Type,NativeExpression Operand,int? Style=null):NativeExpression;
 internal sealed record NativeScalarQuery(NativeQuery Query):NativeExpression;

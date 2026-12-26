@@ -37,10 +37,14 @@ public sealed class PostgreSqlFunctionImports{
         "CREATE FUNCTION app.labels() RETURNS SETOF text LANGUAGE sql AS 'SELECT name FROM app.items'",
         "CREATE FUNCTION app.whole(a integer) RETURNS SETOF app.items LANGUAGE sql STRICT AS 'SELECT * FROM app.items WHERE id<>a'",
         "CREATE FUNCTION app.both() RETURNS TABLE(v integer) LANGUAGE sql AS 'SELECT id FROM app.items UNION ALL SELECT 1'",
+        "CREATE FUNCTION app.first_ids(n bigint) RETURNS bigint LANGUAGE sql AS 'SELECT sum(id) FROM (SELECT id FROM app.items ORDER BY id LIMIT n) t'",
+        "CREATE FUNCTION app.pairs_of(k integer) RETURNS TABLE(id integer,a text,b text) LANGUAGE sql AS 'SELECT * FROM (SELECT id,name AS a FROM app.items WHERE id<=k) x FULL JOIN (SELECT id,name AS b FROM app.items WHERE id>=k) y USING(id)'",
+        "CREATE FUNCTION app.listed(k integer) RETURNS TABLE(n integer,t text) LANGUAGE sql AS 'SELECT * FROM (VALUES(k,''k''),(1,''one''),(k*2,''twice'')) v WHERE column1>1'",
         "CREATE FUNCTION app.other_items() RETURNS SETOF integer LANGUAGE sql SET search_path=other,app AS 'SELECT id FROM items'"];
     internal static readonly string[] calls=["twice(3)","twice(NULL)","old_style(1,2)","rounds(2.5)","rounds(-2.5)","rounds(2.4)","strict_add(1,NULL)","strict_add(1,2)","loose_add(1,NULL)","is_big(5.1)","is_big(1)","is_big(NULL)",
         "flip(true,NULL)","flip(NULL,'2024-02-29')","flip(false,'2020-01-01')","next_day('2024-02-28')","next_day(NULL)","named(1)","named(3)","named(99)","total(2)","total(1000)","dearest()","calls(5)",
-        "cheap(5)","cheap(NULL)","labels()","whole(2)","whole(NULL)","both()","other_items()"];
+        "cheap(5)","cheap(NULL)","labels()","whole(2)","whole(NULL)","both()","other_items()",
+        "first_ids(2)","first_ids(0)","first_ids(NULL)","first_ids(-1)","pairs_of(2)","pairs_of(NULL)","listed(3)","listed(NULL)"];
     private static readonly (string Name,string Sql,string Reason)[] refused=[
         ("writes","CREATE FUNCTION app.writes() RETURNS integer LANGUAGE sql AS 'UPDATE app.items SET price=1 RETURNING id'","SELECT"),
         ("two","CREATE FUNCTION app.two() RETURNS integer LANGUAGE sql AS 'SELECT 1;SELECT 2'","1つの SELECT"),

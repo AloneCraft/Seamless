@@ -58,7 +58,7 @@ internal static class PostgreSqlCatalogReader{
             """)
         +",'Types',"+List("""
             SELECT t.oid::bigint AS "Id",n.nspname AS "Schema",t.typname AS "Name",t.typtype AS "Kind",t.typbasetype::bigint AS "Base",t.typtypmod AS "Modifier",t.typnotnull AS "NotNull",
-                pg_get_expr(t.typdefaultbin,0) AS "Default",(SELECT count(*) FROM pg_constraint k WHERE k.contypid=t.oid AND k.contype='c')::integer AS "Checks"
+                pg_get_expr(t.typdefaultbin,0) AS "Default",(SELECT COALESCE(json_agg(json_build_object('Name',k.conname,'Expression',pg_get_expr(k.conbin,0),'Definition',pg_get_constraintdef(k.oid),'Validated',k.convalidated) ORDER BY k.conname COLLATE "C"),'[]') FROM pg_constraint k WHERE k.contypid=t.oid AND k.contype='c') AS "Checks"
             FROM pg_type t JOIN pg_namespace n ON n.oid=t.typnamespace WHERE t.typtype='d' OR t.oid IN(SELECT a.atttypid FROM pg_attribute a) OR t.oid IN(SELECT b.typbasetype FROM pg_type b)
             """)
         +",'Constraints',"+List($"""
@@ -115,7 +115,8 @@ internal static class PostgreSqlCatalogReader{
     private sealed record DatabaseRow(string Name,int Version,string Encoding,string Provider,string? Locale);
     private sealed record TableRow(long Id,string Schema,string Name,bool Partitioned,bool RowSecurity,bool Inherited);
     private sealed record ColumnRow(long Table,int Number,string Name,long Type,int Modifier,string Display,bool NotNull,string Identity,string Generated,string? Default,long? Sequence,string? Provider,bool? Deterministic,string? Locale);
-    private sealed record TypeRow(long Id,string Schema,string Name,string Kind,long Base,int Modifier,bool NotNull,string? Default,int Checks);
+    private sealed record TypeRow(long Id,string Schema,string Name,string Kind,long Base,int Modifier,bool NotNull,string? Default,TypeCheckRow[] Checks);
+    private sealed record TypeCheckRow(string Name,string Expression,string Definition,bool Validated);
     private sealed record ConstraintRow(long Table,string Name,string Kind,bool Deferrable,bool Validated,bool Enforced,bool Period,bool NullsNotDistinct,long Referenced,string Match,string Delete,string Update,
         bool PartialDelete,int[] Columns,int[] ReferencedColumns,string Definition,string Expression,bool Fuzzy);
     private sealed record IndexRow(long Table,string Name,string Method,bool Unique,bool NullsNotDistinct,bool Valid,bool Filtered,int Keys,int[] Columns,int[] Options,bool Fuzzy);
@@ -144,6 +145,7 @@ internal static class PostgreSqlCatalogReader{
 
     private sealed class Builder(CatalogRows rows,PositionRow[] positions,string[] path){
         private readonly List<CompatibilityIssue> issues=[];
+        private readonly global::System.Collections.Generic.HashSet<(string Schema,string Name)> typeChecks=[];
         private readonly Dictionary<long,TypeRow> types=rows.Types.ToDictionary(static type=>type.Id);
         private readonly ILookup<long,ColumnRow> columns=rows.Columns.ToLookup(static column=>column.Table);
         // 列の番号に使った物。残りは、独立した番号として取り込む。
@@ -349,13 +351,14 @@ internal static class PostgreSqlCatalogReader{
             var notNull=column.NotNull;
             // 名前を付けた型は、元の型へ直す。
             while(type.Kind=="d"){
-                if(type.Checks>0){
-                    // 書き出した側が付けた、0から255だけを入れる型。
-                    if(type is{Schema:"seamless",Name:"tinyint"}){
-                        reason=null;
-                        return SqlServerTypeMapper.Map("tinyint",!notNull,1,3,0);
-                    }
-                    reason="CHECK の付いた型です。条件の読み取りがまだできません。";
+                // 書き出した側が付けた、0から255だけを入れる型。
+                if(IsTinyInt(type)){
+                    reason=null;
+                    return SqlServerTypeMapper.Map("tinyint",!notNull,1,3,0);
+                }
+                // 表の列なら、条件は TypeChecks が列ごとの CHECK にする。関数の引数と答えには、確かめる所が無い。
+                if(type.Checks.Length>0&&column.Table==0){
+                    reason="CHECK の付いた型です。関数の引数と答えでは、条件を確かめられません。";
                     return null;
                 }
                 notNull|=type.NotNull;
@@ -373,6 +376,13 @@ internal static class PostgreSqlCatalogReader{
                 return SqlServerTypeMapper.Map("decimal",true,17,PgType.OpenPrecision,PgType.OpenScale);
             }
             return PostgreSqlTypes.Map(type.Name,modifier,!notNull,out reason);
+        }
+        private static bool IsTinyInt(TypeRow type)=>type is{Schema:"seamless",Name:"tinyint",Checks.Length:>0};
+        // 列の型に付いた CHECK。型を重ねていれば、全部の段の条件を確かめる。
+        private IEnumerable<TypeCheckRow> TypeChecks(ColumnRow column){
+            for(var type=this.types[column.Type];type.Kind=="d"&&!IsTinyInt(type);type=this.types[type.Base]){
+                foreach(var check in type.Checks){yield return check;}
+            }
         }
         // 文字の番号の順に並ぶ照合順序か。
         private static bool IsCodePointOrder(ColumnRow column,DatabaseRow database){
@@ -398,8 +408,9 @@ internal static class PostgreSqlCatalogReader{
         }
 
         // ---- 制約と索引 ----
-        private void Refuse(TableRow table,ConstraintRow constraint,string reason)=>
-            this.Issue(CompatibilityObjectKind.Constraint,table.Schema,constraint.Name,null,"CONSTRAINT",$"{table.Name} の制約を取り込みません。{reason} 元の定義: {constraint.Definition}");
+        private void Refuse(TableRow table,ConstraintRow constraint,string reason)=>this.Refuse(table,constraint.Name,constraint.Definition,reason);
+        private void Refuse(TableRow table,string name,string definition,string reason)=>
+            this.Issue(CompatibilityObjectKind.Constraint,table.Schema,name,null,"CONSTRAINT",$"{table.Name} の制約を取り込みません。{reason} 元の定義: {definition}");
         private void ExplainDeferrable(TableRow table,ConstraintRow constraint){
             if(!constraint.Deferrable){return;}
             this.Issue(CompatibilityObjectKind.Constraint,table.Schema,constraint.Name,null,"DEFERRABLE",$"{table.Name} の制約は、確かめを取引の終わりまで遅らせることができます。取り込んだ後は、文ごとに確かめます。");
@@ -433,6 +444,15 @@ internal static class PostgreSqlCatalogReader{
                     .Concat((parent.AdditionalIndexes??[]).Where(static index=>index.Definition!.IsUnique).Select(static index=>(IReadOnlyList<KeyColumnCatalog>)index.Definition!.Keys))
                     .Any(key=>key.Select(static column=>column.Name).ToHashSet().SetEquals(columns));
         }
+        // 1つの型を何か所でも使えるので、表と列の名前を付けて、重ならない名前にする。名前の長さは、元の製品の上限までにする。
+        private string CheckName(TableRow table,ColumnRow column,TypeCheckRow check){
+            for(var number=1;;number++){
+                var end=number==1?"":"_"+number.ToString(CultureInfo.InvariantCulture);
+                var name=table.Name+"_"+column.Name+"_"+check.Name;
+                while(Encoding.UTF8.GetByteCount(name)+end.Length>63){name=name[..^(char.IsLowSurrogate(name[^1])?2:1)];}
+                if(!rows.Constraints.Any(item=>item.Name==name+end)&&this.typeChecks.Add((table.Schema,name+end))){return name+end;}
+            }
+        }
         private TableCatalog Table(TableRow table,ColumnCatalog[] columns){
             PrimaryKeyCatalog? primary=null;
             var unique=new List<UniqueKeyCatalog>();
@@ -464,6 +484,15 @@ internal static class PostgreSqlCatalogReader{
                 var keys=constraint.Columns.Select(number=>new KeyColumnCatalog(Column(number).Name,false)).ToArray();
                 if(constraint.Kind=="p"){primary=new(constraint.Name,keys);}
                 else{unique.Add(new(constraint.Name,keys));}
+            }
+            foreach(var column in this.columns[table.Id]){
+                foreach(var check in this.TypeChecks(column)){
+                    var name=this.CheckName(table,column,check);
+                    try{
+                        var rule=new PgRules(check.Expression,columns,column.Name).Check();
+                        checks.Add(new(name,rule.ToSql(),false){IsNotTrusted=!check.Validated,Expression=rule});
+                    }catch(TranslationUnsupportedException error){this.Refuse(table,name,$"列 {column.Name} の型 {column.Display} の {check.Definition}","条件を変換できません。"+error.Message);}
+                }
             }
             foreach(var index in rows.Indexes.Where(index=>index.Table==table.Id)){
                 var reason=!index.Valid?"作りかけの索引です。":index.Method!="btree"?$"索引の種類 {index.Method} は、対応する物がありません。":index.Filtered?"一部の行だけの索引は、対応する物がありません。"

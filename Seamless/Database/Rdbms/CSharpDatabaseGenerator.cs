@@ -729,7 +729,8 @@ public static partial class CSharpDatabaseGenerator {
                 getters.Add(column,formula.Operation==SqlConstraintOperation.HierarchyLevel?expression:$"checked({expression})");
             }else if(column.Source.Type is {Kind:DatabaseTypeKind.String,RuntimeType:null}&&RenderText(formula) is{} text){
                 getters.Add(column,text);
-            }else if(column.Source.Type.RuntimeType==typeof(SqlServer.Types.Bit)&&RenderBit(formula) is{} bit){
+            }else if((column.Source.Type.RuntimeType==typeof(SqlServer.Types.Bit)||column.Source.Type is{Kind:DatabaseTypeKind.Boolean,RuntimeType:null})
+                &&RenderBit(formula,column.Source.Type.RuntimeType is null) is{} bit){
                 getters.Add(column,bit);
             }else if(column.Source.Type is {Kind:DatabaseTypeKind.DateTime,SqlTypeName:"datetime2",IsNullable:true}
                 &&formula is {Operation:SqlConstraintOperation.TryConvertDateTime2,
@@ -807,13 +808,14 @@ public static partial class CSharpDatabaseGenerator {
             return $"{functions}JsonFunctions.{method}(this.{column.Name},{Literal(property)})";
         }
 
-        string? RenderBit(SqlServerConstraintExpression expression){
+        string? RenderBit(SqlServerConstraintExpression expression,bool plain){
             if(expression is not {Operation:SqlConstraintOperation.Conditional,
                     Left:{Operation:SqlConstraintOperation.IsNull,Left:{Operation:SqlConstraintOperation.Column,Column:{} name}},
                     Right:{Operation:SqlConstraintOperation.ConvertBit,Left:{Operation:SqlConstraintOperation.Int32,Integer:0}},
                     Alternative:{Operation:SqlConstraintOperation.ConvertBit,Left:{Operation:SqlConstraintOperation.Int32,Integer:1}}}
                 ||table.Columns.FirstOrDefault(item=>item.Source.Name==name) is not
                     {Source:{ComputedDefinition:null,Type:{IsNullable:true}}} input){return null;}
+            if(plain){return $"this.{input.Name} is not null";}
             const string bit="global::Seamless.Database.SqlServer.Types.Bit.";
             return $"this.{input.Name} is null?{bit}Zero:{bit}One";
         }
@@ -1560,6 +1562,12 @@ public static partial class CSharpDatabaseGenerator {
                         MaximumLength:>0 and <=4000} text&&
                        !column.IsSynthetic&&column.ComputedDefinition is null&&NeedsBoundedText(column.Name,table)){
                         return column with{Type=text with{DeclaresLength=true}};
+                    }
+                    // 計算列の長さが式から決まる長さと違うときは、長さを残す。
+                    if(column is{ComputedDefinition:{} sql,Type:{Kind:DatabaseTypeKind.String,RuntimeType:null,SqlTypeName:"nvarchar",MaximumLength:>0 and <=4000} answer}
+                        &&(column.ComputedExpression??SqlServerConstraintExpression.ParseComputed(sql)) is{} formula
+                        &&SqlComputedTypes.Of(formula,name=>table.Columns.FirstOrDefault(item=>item.Name==name)?.Type is{} type?NativeTypeSource.Describe(type,""):null)?.Length!=answer.MaximumLength){
+                        return column with{Type=answer with{DeclaresLength=true}};
                     }
                     return column;
                 }).ToArray()

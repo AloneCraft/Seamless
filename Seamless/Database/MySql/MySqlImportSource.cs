@@ -46,7 +46,7 @@ internal sealed class MySqlImportSource:Transfer.FileStagedImportSource{
 
     // ---- 行を読む ----
     protected override IEnumerable<object?[]> Rows(GeneratedTableBinding table,Func<bool> stop,CancellationToken token){
-        var checks=Checks(table);
+        var checks=this.Checks(table,token);
         var count=table.Columns.Count(static column=>!column.IsSynthetic);
         int? refused=null;
         using(var command=this.connection.CreateCommand()){
@@ -81,8 +81,17 @@ internal sealed class MySqlImportSource:Transfer.FileStagedImportSource{
     }
 
     // ---- 同じにできない値 ----
-    private static Check[] Checks(GeneratedTableBinding table){
+    private Check[] Checks(GeneratedTableBinding table,CancellationToken token){
         var checks=new List<Check>();
+        // 計算列の値は写さず、取り込んだ後に計算する。sql_mode が厳しくないサーバーでは、列に入らない答えを黙って切った値が入っている。
+        var formulas=(string?)this.Scalar("SELECT CAST(JSON_ARRAYAGG(JSON_ARRAY(COLUMN_NAME,GENERATION_EXPRESSION,CHARACTER_SET_NAME IS NOT NULL)) AS CHAR) FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME="+Literal(table.SourceTable)+" AND GENERATION_EXPRESSION<>''",token);
+        foreach(var item in formulas is null?[]:JsonSerializer.Deserialize<JsonElement[][]>(formulas)!){
+            var (name,formula)=(item[0].GetString()!,"("+MySqlDefinitionReader.Written(item[1].GetString()!)+")");
+            checks.Add(new(table.Columns.Single(column=>column.SourceName==name),$"NOT({Exact(Quote(name))}<=>{Exact(formula)})","計算列の値が、式の答えと違います。元の DB が、列に入らない答えを切って入れたためです。"));
+
+            // 文字は、大文字と小文字や、アクセント記号だけの違いも見つける。
+            string Exact(string value)=>item[2].GetBoolean()?"CAST(CONVERT("+value+" USING utf8mb4) AS BINARY)":value;
+        }
         foreach(var column in table.Columns.Where(static column=>!column.IsSynthetic)){
             var name=Quote(column.SourceName);
             switch(column.Type.SqlTypeName){

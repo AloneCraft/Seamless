@@ -502,7 +502,7 @@ public sealed partial class SqlExecutionEngine{
                 IReadOnlyDictionary<string,object?> currentValues=values;
                 if(assignments||hasLocalControl){
                     assigned=new(StringComparer.OrdinalIgnoreCase);
-                    foreach(var parameter in parameters){assigned.Add(parameter.Name,SqlScalarConversion.Assign(values[parameter.Name],parameter.Type));}
+                    foreach(var parameter in parameters){assigned.Add(parameter.Name,SqlScalarConversion.AssignArgument(values[parameter.Name],parameter.Type,parameter.Name));}
                     currentValues=assigned;
                 }
                 var results=new List<QueryResult>(statements.Count);

@@ -174,7 +174,7 @@ internal sealed class AuthorProcedure(MethodInfo method,Type receiver,IReadOnlyL
                 arguments[Position(i)]=rows==SqlParameter.NoRows?EmptyRows.MakeGenericMethod(RowsType(inputs[i].ParameterType)!).Invoke(null,null):rows;
                 continue;
             }
-            var converted=SqlScalarConversion.Assign(input[parameter.Name],parameter.Type);
+            var converted=SqlScalarConversion.AssignArgument(input[parameter.Name],parameter.Type,parameter.Name);
             if(converted is null&&!parameter.IsNullable){throw new SqlQueryException($"NULL is not allowed for {parameter.Name}.",515);}
             // 階層型と空間型は、接続では SQL Server のバイト列、C# ではその型で受け渡す。
             var declared=ElementType(inputs[i].ParameterType);

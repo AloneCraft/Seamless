@@ -99,6 +99,8 @@ public sealed class TranslationCatalog{
     }
     /// <summary>スキーマごとの、手続きと行の型を置くクラス。</summary>
     internal IReadOnlyDictionary<string,ProcedureClass> ProcedureClasses{get;init;}=new Dictionary<string,ProcedureClass>();
+    /// <summary>decimal(38,19) を桁の決まりの無い数とみなし、掛け算の途中で小数の桁を減らさず、C# の decimal で計算するか。</summary>
+    internal bool KeepsDecimals{get;set;}
     /// <summary>スキーマを書かない名前を探すときのスキーマ。</summary>
     public string DefaultSchema{get;init;}="dbo";
     internal IReadOnlyList<CatalogScalarRoutine> ScalarRoutines{get;init;}=[];
