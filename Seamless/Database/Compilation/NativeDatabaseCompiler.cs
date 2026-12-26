@@ -172,6 +172,7 @@ public sealed partial class NativeDatabaseCompiler{
                 var routine=declaredSignature;
                 if(routine is null&&member is IMethodSymbol methodSignature){routine=ScalarSignature(methodSignature,schema,name);}
                 ExpressionSyntax body;ImmutableArray<NativeParameter> parameters=[];
+                binding.DeclareOpenParameters(parameters);
                 try{
                     if(member is IMethodSymbol scalar&&syntax is MethodDeclarationSyntax scalarSyntax
                         &&routine?.ReturnSqlType is string returnSqlType){
@@ -183,6 +184,7 @@ public sealed partial class NativeDatabaseCompiler{
                             continue;
                         }
                         var definition=binding.ScalarDefinition(scalar)??scalarSyntax;
+                        binding.DeclareOpenParameters(parameters);
                         var program=binding.ScalarFlow(definition);
                         NativeExpression scalarResult;
                         ImmutableArray<NativeScalarStatement> statements;
@@ -227,6 +229,7 @@ public sealed partial class NativeDatabaseCompiler{
                     if(member is IMethodSymbol inline&&syntax is MethodDeclarationSyntax inlineSyntax
                         &&(routine??binding.InferInlineFunction(inline,schema,name)) is {IsInlineTableFunction:true} inlineSignature){
                         parameters=FunctionParameters(inline,inlineSyntax,inlineSignature,schema,owner);
+                        binding.DeclareOpenParameters(parameters);
                         var functionQuery=binding.InlineTableFunctionQuery(inlineSyntax,inline);
                         queries.Add(new(name,schema,parameters,functionQuery,Location(inlineSyntax.GetLocation())!){
                             IsInlineTableFunction=true,IsSchemaBound=inlineSignature.IsSchemaBound,IsNativeTableFunction=inlineSignature.IsNativeTableFunction,
@@ -2481,7 +2484,8 @@ public sealed partial class NativeDatabaseCompiler{
                         return coalesce with{Operator="IsNullValue"};
                     }
                     if(method.Name is "Add" or "Subtract" or "Multiply" or "Divide" or "Concat"&&args.Count==2){
-                        return new NativeSqlOperator(method.Name,[this.Expression(args[0].Expression),this.Expression(args[1].Expression)]);
+                        var operation=method.Name=="Multiply"&&this.IsOpenMultiply(args[0].Expression,args[1].Expression)?NativeSqlOperator.OpenMultiply:method.Name;
+                        return new NativeSqlOperator(operation,[this.Expression(args[0].Expression),this.Expression(args[1].Expression)]);
                     }
                     if(method.Name=="FitTruncated"&&args is [var input,var precision,var scale]
                         &&Integer(precision.Expression) is{} p&&Integer(scale.Expression) is{} s&&p is >=1 and <=38&&s>=0&&s<=p){

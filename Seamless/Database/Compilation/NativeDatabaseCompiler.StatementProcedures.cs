@@ -1078,18 +1078,23 @@ public sealed partial class NativeDatabaseCompiler{
                     if(this.Function(value,"ConversionFunctions") is{Name:"StringToDecimal" or "ToDecimal",Arguments:[var read,..]}){return To(type,this.Expression(read));}
                     value=this.Unwiden(value,SpecialType.System_Decimal);
                     if(this.Function(value,"ConversionFunctions") is{Name:"BitToInteger",Arguments:[var bit]}){value=bit;}
+                    // 桁を決めた掛け算は、SQL の型の決まりで計算する。
+                    if(this.Function(value,"SqlArithmetic") is{Name:"Multiply",Arguments:[var first,var second]}){return To(type,Calculated("Multiply",first,second));}
                     return To(type,this.Expression(value));
                 }
                 case "FitTruncated":
                     return To(this.NumberOf(arguments[1])==10?"smallmoney":"money",Call("ROUND",this.Expression(arguments[0]),new NativeConstantExpression(4),new NativeConstantExpression(1)));
-                case "Add" or "Subtract" or "Multiply" or "Divide" or "Modulo":{
-                    // 整数と decimal の計算では、SQL が整数を decimal へ広げる。両方が広げた形なら、もともと decimal と書かれていた。
-                    var (left,right)=(this.WidenedInteger(arguments[0]),this.WidenedInteger(arguments[1]));
-                    if(left is not null&&right is not null){(left,right)=(null,null);}
-                    return new NativeSqlOperator(method.Name,[this.Expression(left??arguments[0]),this.Expression(right??arguments[1])]);
-                }
+                case "Multiply" when this.IsOpenMultiply(arguments[0],arguments[1]):return Calculated(NativeSqlOperator.OpenMultiply,arguments[0],arguments[1]);
+                case "Add" or "Subtract" or "Multiply" or "Divide" or "Modulo":return Calculated(method.Name,arguments[0],arguments[1]);
                 case "Negate":return new NativeUnaryExpression("-",this.Expression(arguments[0]));
                 default:return null;
+            }
+
+            NativeSqlOperator Calculated(string name,ExpressionSyntax a,ExpressionSyntax b){
+                // 整数と decimal の計算では、SQL が整数を decimal へ広げる。両方が広げた形なら、もともと decimal と書かれていた。
+                var (left,right)=(this.WidenedInteger(a),this.WidenedInteger(b));
+                if(left is not null&&right is not null){(left,right)=(null,null);}
+                return new(name,[this.Expression(left??a),this.Expression(right??b)]);
             }
         }
         private ExpressionSyntax? WidenedInteger(ExpressionSyntax value){

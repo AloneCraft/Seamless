@@ -98,7 +98,7 @@ internal static class SqlServerRoutineCatalogReader {
             .Select(value=>PrepareRoutine(value.Build(),analyzeRoutines,retainUnsupportedRoutines,databaseCollation)).ToArray();
     }
 
-    internal static RoutineCatalog PrepareRoutine(RoutineCatalog routine,bool analyzeRoutines,bool retainUnsupportedRoutines,string? databaseCollation=null) {
+    internal static RoutineCatalog PrepareRoutine(RoutineCatalog routine,bool analyzeRoutines,bool retainUnsupportedRoutines,string? databaseCollation=null,bool keepsDecimals=false) {
         if(!analyzeRoutines){routine=routine with{HasMutation=routine.Kind==RoutineKind.StoredProcedure};}
         else if(routine.Definition is{} definition){
             try{
@@ -109,7 +109,7 @@ internal static class SqlServerRoutineCatalogReader {
                 return routine with{HasMutation=true,CompilationDiagnostic=error.Message};
             }
         }
-        if(SqlServerRoutineCompiler.TryCompile(routine,databaseCollation,out var implementation,out var reason)){return routine with{Implementation=implementation};}
+        if(SqlServerRoutineCompiler.TryCompile(routine,databaseCollation,out var implementation,out var reason,keepsDecimals)){return routine with{Implementation=implementation};}
         return routine with{CompilationDiagnostic=reason};
     }
 

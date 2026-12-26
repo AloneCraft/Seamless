@@ -55,6 +55,8 @@ internal abstract class SqlWriter{
     }
     /// <summary>PostgreSQL の決まりで計算する関数を書けるか。</summary>
     private protected virtual bool WritesPostgreSql=>false;
+    /// <summary>decimal(38,19) の掛け算を、途中で小数の桁を減らさずに計算するか。</summary>
+    private protected virtual bool WritesOpenMultiply=>false;
     /// <summary>文字の比べ方の決まりを、比べる両側へ付ける。書けない決まりは断る。</summary>
     private protected abstract void Compare(NativeBinaryExpression binary,ref string left,ref string right);
     /// <summary>
@@ -477,6 +479,9 @@ internal abstract class SqlWriter{
             case NativeSqlOperator sqlOperator:
                 if(!this.WritesPostgreSql&&sqlOperator.Operator.StartsWith(NativeSqlOperator.PostgreSql,StringComparison.Ordinal)){
                     throw new NotSupportedException("PostgreSQL の決まりで計算する関数です。この製品では、同じ答えになるとは限りません。 "+sqlOperator.Operator);
+                }
+                if(!this.WritesOpenMultiply&&sqlOperator.Operator==NativeSqlOperator.OpenMultiply){
+                    throw new NotSupportedException("桁の決まりの無い数(decimal(38,19))の掛け算は、この製品では小数の桁が丸められます。SqlArithmetic.Fit で残す桁を書いてください。");
                 }
                 return this.Operator(sqlOperator,qualifier);
             case NativeScalarQuery scalar:

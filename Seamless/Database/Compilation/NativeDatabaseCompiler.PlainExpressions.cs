@@ -5,6 +5,7 @@ using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
 using Seamless.Database.Rdbms;
 using Seamless.Database.SqlTranslation;
+using Shared.Database.Generation;
 
 namespace Seamless.Database.Compilation;
 
@@ -587,11 +588,50 @@ public sealed partial class NativeDatabaseCompiler{
         }
         // SQL が計算の結果に付ける型。片方が整数の定数なら、もう片方の型に合わせて桁数を数える。
         private SqlTypeDescriptor? ResultOf(string operation,ExpressionSyntax left,ExpressionSyntax right){
+            if(operation=="Multiply"&&this.IsOpenMultiply(left,right)){return openNumber;}
             if(this.TypeOf(left) is not{} a||this.TypeOf(right) is not{} b||!SqlTypeRules.IsNumeric(a)||!SqlTypeRules.IsNumeric(b)){return null;}
             return SqlTypeRules.Arithmetic(Literal(left,a,b),Literal(right,b,a),ArithmeticSymbol(operation));
 
             SqlTypeDescriptor Literal(ExpressionSyntax value,SqlTypeDescriptor type,SqlTypeDescriptor other)=>type.Name=="int"&&other.Name=="decimal"&&this.ConstantOf(this.Plain(value)) is int number
                 ?SqlTypeRules.Decimal(Math.Abs((long)number).ToString(CultureInfo.InvariantCulture).Length,0):type;
+        }
+        // C# の a*b は小数の桁を減らさない。桁の決まりの無い数では、同じように計算する製品がある。
+        private bool IsOpenMultiply(ExpressionSyntax left,ExpressionSyntax right){
+            return Open(left)&&Width(this.Number(right))!=0||Open(right)&&Width(this.Number(left))!=0;
+
+            // 引数とローカル変数の型は、掛け算を分けるためだけに見る。
+            bool Open(ExpressionSyntax value)=>IsOpen(this.TypeOf(value))||this.Origin(value) switch{
+                ConditionalExpressionSyntax choice=>Open(choice.WhenTrue)||Open(choice.WhenFalse),
+                BinaryExpressionSyntax{RawKind:(int)SyntaxKind.CoalesceExpression} fallback=>Open(fallback.Left)||Open(fallback.Right),
+                PrefixUnaryExpressionSyntax{RawKind:(int)SyntaxKind.UnaryMinusExpression} minus=>Open(minus.Operand),
+                CastExpressionSyntax cast=>Open(cast.Expression),
+                IdentifierNameSyntax name=>this.Symbol(name) switch{
+                    ILocalSymbol local=>this.scalarLocals.GetValueOrDefault(local) is{} held&&this.IsOpen(held),
+                    IParameterSymbol parameter=>this.openParameters.Contains(parameter.Name),
+                    _=>false
+                },
+                _=>false
+            };
+        }
+        private static readonly SqlTypeDescriptor openNumber=SqlTypeRules.Decimal(38,19);
+        private static bool IsOpen(SqlTypeDescriptor? type)=>type is{Name:"decimal",Precision:38,Scale:19};
+        // 読んでいる関数の、桁の決まりの無い数の引数。
+        private readonly HashSet<string> openParameters=new(StringComparer.OrdinalIgnoreCase);
+        internal void DeclareOpenParameters(ImmutableArray<NativeParameter> parameters){
+            this.openParameters.Clear();
+            this.openParameters.UnionWith(parameters.Where(static parameter=>IsOpen(ReadType(parameter.SqlServerType))).Select(static parameter=>parameter.Name));
+        }
+        private bool IsOpen(NativeExpression value)=>value switch{
+            NativeSqlOperator{Operator:NativeSqlOperator.OpenMultiply}=>true,
+            NativeSqlConversion conversion=>IsOpen(ReadType(conversion.Type)),
+            NativeParameterExpression parameter=>this.openParameters.Contains(parameter.Name),
+            _=>false
+        };
+        // 桁の決まりの無い数を返す呼び出しの型。
+        private SqlTypeDescriptor? OpenCall(InvocationExpressionSyntax call){
+            if(this.Function(call,"SqlArithmetic") is{Name:"Multiply",Arguments:[var left,var right]}){return this.IsOpenMultiply(left,right)?openNumber:null;}
+            return this.Symbol(call) is IMethodSymbol{ContainingType:{IsExtension:true,ExtensionParameter.Type:{} receiver}} method&&DatabaseSqlNames.ReceiverSchema(receiver) is{} schema&&DatabaseSqlNames.Of(method) is var name
+                &&(this.RoutineSignature(schema,name)??ScalarSignature(method,schema,name))?.ReturnSqlType is{} type&&IsOpen(ReadType(type))?openNumber:null;
         }
         // 広げるだけの変換を外す。SQL は、計算の相手に合わせて自分で広げる。
         private ExpressionSyntax Narrow(ExpressionSyntax value){
@@ -640,6 +680,7 @@ public sealed partial class NativeDatabaseCompiler{
                 return Fit(new NativeSqlOperator(name,[a,this.Expression(right)]));
             }
             var sql=new NativeSqlOperator(name,[this.Operand(left),this.Operand(right)]);
+            if(fitted is null&&name=="Multiply"&&this.IsOpenMultiply(left,right)){return sql with{Operator=NativeSqlOperator.OpenMultiply};}
             if(fitted is null&&result is not null&&this.TypeOf(left) is{} first&&this.TypeOf(right) is{} second){
                 var (s1,s2)=(SqlTypeRules.Shape(first).Scale,SqlTypeRules.Shape(second).Scale);
                 if(SqlTypeRules.Shape(result).Scale<(name=="Multiply"?s1+s2:Math.Max(s1,s2))){
@@ -957,6 +998,7 @@ public sealed partial class NativeDatabaseCompiler{
                     if(this.Symbol(call) is IMethodSymbol method&&IsVariableFunction(method)){return ReadType(this.VariableType(call,method));}
                     if(this.Function(call,"SqlArithmetic") is{Name:"Fit",Arguments:[_,var precision,var digits]}&&this.ConstantOf(precision) is int p&&this.ConstantOf(digits) is int s){return SqlTypeRules.Decimal(p,s);}
                     if(this.Function(call,"ConversionFunctions") is{Name:"ToMoney",Arguments:[_,var small]}){return new(this.ConstantOf(small) is true?"smallmoney":"money");}
+                    if(this.OpenCall(call) is{} open){return open;}
                     break;
             }
             // C# の型だけで決まるもの。decimal と日付は、いくつかの型があるので決められない。

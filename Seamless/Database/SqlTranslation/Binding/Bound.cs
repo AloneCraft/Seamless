@@ -96,7 +96,10 @@ internal sealed record BoundConvert(BoundExpression Operand,SqlTypeDescriptor Ta
     /// <summary>COLLATE で照合順序を書いたものか。書いた照合順序は、列や定数の照合順序より先に使う。</summary>
     public bool Collate{get;init;}
 }
-internal sealed record BoundArithmetic(char Operation,BoundExpression Left,BoundExpression Right,SqlTypeDescriptor ResultType):BoundExpression(ResultType);
+internal sealed record BoundArithmetic(char Operation,BoundExpression Left,BoundExpression Right,SqlTypeDescriptor ResultType):BoundExpression(ResultType){
+    /// <summary>結果を型の桁へ丸めず、C# の decimal の値のまま使うか。</summary>
+    public bool Keeps{get;init;}
+}
 internal sealed record BoundConcat(BoundExpression Left,BoundExpression Right,SqlTypeDescriptor ResultType):BoundExpression(ResultType);
 internal sealed record BoundNegate(BoundExpression Operand):BoundExpression(Operand.Type);
 internal sealed record BoundComparison(string Operation,BoundExpression Left,BoundExpression Right,string? Collation):BoundExpression(SqlTypeRules.Bit);

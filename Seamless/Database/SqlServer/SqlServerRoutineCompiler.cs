@@ -22,8 +22,8 @@ public static class SqlServerRoutineCompiler{
     public static bool TryCompile(RoutineCatalog routine,out GeneratedRoutineImplementation?implementation,out string?reason)=>
         TryCompile(routine,null,out implementation,out reason);
 
-    internal static bool TryCompile(RoutineCatalog routine,string? databaseCollation,out GeneratedRoutineImplementation?implementation,out string?reason)=>
-        TryCompile(routine,databaseCollation,null,out implementation,out reason);
+    internal static bool TryCompile(RoutineCatalog routine,string? databaseCollation,out GeneratedRoutineImplementation?implementation,out string?reason,bool keepsDecimals=false)=>
+        TryCompile(routine,databaseCollation,null,out implementation,out reason,keepsDecimals);
 
     internal static bool TryCompileWithReader(RoutineCatalog routine,TranslationCatalog catalog,out string? body,out string? reason,out bool owner){
         var supported=TryCompile(routine,catalog.DatabaseCollation,catalog,out var implementation,out reason);
@@ -32,11 +32,11 @@ public static class SqlServerRoutineCompiler{
         return supported;
     }
 
-    private static bool TryCompile(RoutineCatalog routine,string? databaseCollation,TranslationCatalog? readerCatalog,out GeneratedRoutineImplementation?implementation,out string?reason){
+    private static bool TryCompile(RoutineCatalog routine,string? databaseCollation,TranslationCatalog? readerCatalog,out GeneratedRoutineImplementation?implementation,out string?reason,bool keepsDecimals=false){
         ArgumentNullException.ThrowIfNull(routine);
         implementation=null;reason=null;
         try{
-            implementation=Compile(routine,databaseCollation,readerCatalog);return true;
+            implementation=Compile(routine,databaseCollation,readerCatalog,keepsDecimals);return true;
         }catch(Unsupported exception){reason=exception.Message;return false;}
         catch(TranslationUnsupportedException exception){reason=exception.Diagnostic.Message;return false;}
         catch(ParserException exception){reason="CASE parser: "+exception.Message;return false;}
@@ -135,7 +135,7 @@ public static class SqlServerRoutineCompiler{
             ?.Value is ScriptDom.StringLiteral{Value:{Length:>0 and <=128} language}?language:null;
     }
 
-    private static GeneratedRoutineImplementation Compile(RoutineCatalog routine,string? databaseCollation,TranslationCatalog? readerCatalog){
+    private static GeneratedRoutineImplementation Compile(RoutineCatalog routine,string? databaseCollation,TranslationCatalog? readerCatalog,bool keepsDecimals){
         var definition=routine.Definition;
         if(string.IsNullOrWhiteSpace(definition)||definition.Length>1048576){throw new Unsupported("SQL の定義がないか、変換できる長さを超えています。");}
         using var text=new StringReader(definition);
@@ -198,19 +198,19 @@ public static class SqlServerRoutineCompiler{
             throw new Unsupported("表を読む単純な SELECT 代入と RETURN 式が必要です。");
         }
         if(statements is [ScriptDom.ReturnStatement{Expression:{}expression}]){
-            return CompileExpression(routine,expression,definition,databaseCollation,nullOnNullInput);
+            return CompileExpression(routine,expression,definition,databaseCollation,nullOnNullInput,keepsDecimals:keepsDecimals);
         }
         if(!nullOnNullInput&&routine.Parameters.Count==1&&routine.Parameters[0].Type.SqlTypeName=="tinyint"&&routine.ReturnType.SqlTypeName=="nvarchar"){
             return CompileCase(routine);
         }
         if(statements.Count>0&&statements[^1] is ScriptDom.ReturnStatement{Expression:{} returned}){
-            return CompileExpression(routine,returned,definition,databaseCollation,nullOnNullInput,statements.Take(statements.Count-1));
+            return CompileExpression(routine,returned,definition,databaseCollation,nullOnNullInput,statements.Take(statements.Count-1),keepsDecimals:keepsDecimals);
         }
         throw new Unsupported("関数本体の最後に RETURN 式が必要です。");
     }
 
     private static GeneratedRoutineImplementation CompileExpression(RoutineCatalog routine,ScriptDom.ScalarExpression expression,string definition,string? collation,bool nullOnNullInput,
-        IEnumerable<ScriptDom.TSqlStatement>? preceding=null,TranslationCatalog? readerCatalog=null){
+        IEnumerable<ScriptDom.TSqlStatement>? preceding=null,TranslationCatalog? readerCatalog=null,bool keepsDecimals=false){
         var variables=new Dictionary<string,BoundExpression>(StringComparer.Ordinal);
         var parameterNames=CSharpDatabaseGenerator.RoutineParameterNames(routine,hasReceiver:readerCatalog is not null);
         var identifiers=new HashSet<string>(StringComparer.Ordinal);
@@ -224,7 +224,7 @@ public static class SqlServerRoutineCompiler{
             }
             variables.Add(parameter.Name,new BoundLiteral(value,type));
         }
-        var catalog=readerCatalog??new TranslationCatalog("","",collation??"SQL_Latin1_General_CP1_CI_AS",[]);
+        var catalog=readerCatalog??new TranslationCatalog("","",collation??"SQL_Latin1_General_CP1_CI_AS",[]){KeepsDecimals=keepsDecimals};
         var binder=new SqlBinder(catalog,variables:variables,useDefaultSession:false);
         var emitter=new CSharpEmitter(){TextRules=catalog.TextRules};
         var scope=new BoundScope(null);
