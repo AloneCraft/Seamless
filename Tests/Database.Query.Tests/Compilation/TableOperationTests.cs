@@ -490,22 +490,18 @@ public sealed class TableOperationTests {
         var before = global::System.Linq.Enumerable.Range(1, count)
             .Select(id => new ItemRecord(new(id), id, oldPayload)).ToArray();
         var after = before.Select(row => row with { Value = -row.Value, Name = newPayload }).ToArray();
-        // DiskLookup は各行にグループ側で36バイト、値側で12バイトのヘッダーを付ける。
-        var groupLength = LookupFileLength(before, 36);
-        var valueLength = LookupFileLength(after, 12);
-        Assert.NotEqual(groupLength, valueLength);
+        // DiskLookup は索引のほかに1本のファイルを使い、行ごとにグループの40バイトと値の12バイトのヘッダーを付ける。
+        var lookupLength = LookupBytes(before, 40) + LookupBytes(after, 12);
         try {
             using var db = new FullRowKeyDatabase(options);
             var table = (StoredTable<ItemRecord>)db.Items;
             foreach (var batch in before.Chunk(128)) { table.InsertRange(batch); }
             using var transaction = db.BeginTransaction();
-            string? groupFile = null;
-            string? valueFile = null;
+            string? lookupFile = null;
             using (var pressure = budget.ReserveMemory(budget.AvailableMemoryBytes - (384 << 10))) {
                 table.GatewayCheckUpdate = (_, _) => {
-                    if (groupFile is not null) { return; }
-                    groupFile = Assert.Single(WorkFiles(work), file => new FileInfo(file).Length == groupLength);
-                    valueFile = Assert.Single(WorkFiles(work), file => new FileInfo(file).Length == valueLength);
+                    if (lookupFile is not null) { return; }
+                    lookupFile = Assert.Single(WorkFiles(work), file => new FileInfo(file).Length >= lookupLength);
                     pressure.Dispose();
                 };
                 var counts = table.MergeRange(after.Reverse(), static row => row.Key.Id, static row => row.Key.Id,
@@ -514,10 +510,8 @@ public sealed class TableOperationTests {
                 Assert.Equal(((long)count, (long)count, 0L), counts);
             }
             table.GatewayCheckUpdate = null;
-            Assert.NotNull(groupFile);
-            Assert.NotNull(valueFile);
-            Assert.False(File.Exists(groupFile));
-            Assert.False(File.Exists(valueFile));
+            Assert.NotNull(lookupFile);
+            Assert.False(File.Exists(lookupFile));
             transaction.Commit();
             transaction.Dispose();
             Assert.Empty(WorkFiles(work));
@@ -526,7 +520,7 @@ public sealed class TableOperationTests {
             if (Directory.Exists(directory)) { Directory.Delete(directory, true); }
         }
 
-        static long LookupFileLength(IEnumerable<ItemRecord> rows, int headerBytes) =>
+        static long LookupBytes(IEnumerable<ItemRecord> rows, int headerBytes) =>
             rows.Sum(row => (long)global::Seamless.Execution.Codecs.RecordGraphSerializer<ItemRecord>.GetEncodedLength(row) + headerBytes);
     }
 
@@ -1661,7 +1655,7 @@ public sealed class TableOperationTests {
         }
 
         IEnumerable<MergeLookupRow> ReadInput() {
-            Assert.Contains(WorkFiles(work), file => new FileInfo(file).Length == outerValuesLength);
+            Assert.Contains(WorkFiles(work), file => new FileInfo(file).Length >= outerValuesLength);
             var writtenBeforeInputs = budget.TemporaryWrittenBytes;
             foreach (var row in input) { yield return row; }
             // 入力列挙中は反映計画もコールバックもまだ動かない。

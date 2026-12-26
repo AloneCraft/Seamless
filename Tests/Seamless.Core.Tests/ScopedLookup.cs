@@ -1,0 +1,106 @@
+using Seamless.Execution;
+namespace Test.Seamless.Linq;
+using global::Seamless.Linq;
+using Standard=global::System.Linq.Enumerable;
+/// <summary>途中結果の検索表が、メモリの中でも、途中でファイルへ移っても、標準の LINQ と同じ結果になること。</summary>
+[Trait("Category","Unit")]
+public sealed class ScopedLookup{
+    private const int Rows=3000;
+    /// <summary>上限。1つ目はメモリに収まり、2つ目は途中で移り、3つ目はすぐに移る。</summary>
+    public static readonly TheoryData<int> Limits=new(){64<<20,64<<10,4<<10};
+    private static ExecutionScope Create(int memory)=>new(new(){MemoryLimitBytes=memory,TemporaryStorageLimitBytes=64<<20});
+    private sealed class IgnoreCase:IEqualityComparer<string?>{
+        public bool Equals(string? x,string? y)=>string.Equals(x,y,StringComparison.OrdinalIgnoreCase);
+        // 違うキーのハッシュ値を重ねる
+        public int GetHashCode(string value)=>value.Length;
+    }
+    private static void Check<TKey,TElement>(int memory,IEnumerable<(TKey Key,TElement Element)> source,IEqualityComparer<TKey>? comparer,TKey[] missing,bool spills=true){
+        var rows=Standard.ToArray(source);
+        var expected=Standard.ToArray(Standard.GroupBy(rows,static row=>row.Key,static row=>row.Element,comparer));
+        using var scope=Create(memory);
+        using(var target=ScopedLookup<TKey,TElement>.Create(scope,comparer)){
+            foreach(var row in rows){
+                target.Add(row.Key,row.Element);
+            }
+            Assert.Equal(spills&&memory<1<<20,scope.Budget.TemporaryStorageBytes!=0);
+            var groups=Standard.ToArray(target.Groups());
+            Assert.Equal(Standard.Select(expected,static group=>group.Key),Standard.Select(groups,static group=>group.Key));
+            for(var i=0;i<expected.Length;i++){
+                Assert.Equal<TElement>(expected[i],groups[i]);
+                var found=target.FindGroup(expected[i].Key,out var identity);
+                Assert.True(identity>=0);
+                Assert.Equal(expected[i].Key,found!.Key);
+                var elements=new List<TElement>();
+                for(var at=target.FindFirst(expected[i].Key);at!=0;){
+                    elements.Add(target.ReadNext(ref at));
+                }
+                Assert.Equal(expected[i],elements);
+                Assert.True(target.ContainsKey(expected[i].Key));
+            }
+            foreach(var key in missing){
+                Assert.False(target.ContainsKey(key));
+                Assert.Equal(0,target.FindFirst(key));
+                Assert.Null(target.FindGroup(key,out var identity));
+                Assert.Equal(-1,identity);
+            }
+        }
+        Assert.Equal(0,scope.Budget.MemoryBytes);
+        Assert.Equal(0,scope.Budget.TemporaryStorageBytes);
+        using(var target=ScopedLookup<TKey,NoElement>.Create(scope,comparer)){
+            var seen=new System.Collections.Generic.HashSet<TKey>(comparer);
+            foreach(var row in rows){
+                Assert.Equal(seen.Add(row.Key),target.TryAddKey(row.Key,default));
+            }
+            Assert.Equal(Standard.Select(expected,static group=>group.Key),Standard.Select(target.Groups(),static group=>group.Key));
+        }
+        Assert.Equal(0,scope.Budget.MemoryBytes);
+        Assert.Equal(0,scope.Budget.TemporaryStorageBytes);
+    }
+    [Theory,MemberData(nameof(Limits))]public void Numbers(int memory)=>Check(memory,Standard.Select(Standard.Range(0,Rows),static i=>(i*7%1900,(long)i)),null,[-1,1900]);
+    [Theory,MemberData(nameof(Limits))]public void DefaultComparer(int memory)=>Check(memory,Standard.Select(Standard.Range(0,Rows),static i=>((long)i*7%1900,"value "+i)),EqualityComparer<long>.Default,[-1,1900]);
+    [Theory,MemberData(nameof(Limits))]public void Texts(int memory)=>Check(memory,Standard.Select(Standard.Range(0,Rows),static i=>("キー"+i%1900,i)),null,["","キー"]);
+    [Theory,MemberData(nameof(Limits))]public void GivenComparer(int memory)=>Check(memory,Standard.Select(Standard.Range(0,Rows),static i=>{
+        string? key="k"+i%211;
+        if(i%13==0){
+            key=null;
+        }else if(i%2==0){
+            key=key.ToUpperInvariant();
+        }else{
+        }
+        return (key,new string('x',i%40));
+    }),new IgnoreCase(),["","other"]);
+    /// <summary>1つのキーに全部の行が集まるとき。</summary>
+    [Theory,MemberData(nameof(Limits))]public void OneKey(int memory)=>Check(memory,Standard.Select(Standard.Range(0,Rows*3),static i=>(5,i)),null,[6]);
+    /// <summary>比較器がないときは、等しくても書き出した形が違う値を分ける。メモリの中でもファイルでも同じに分ける。</summary>
+    [Theory,MemberData(nameof(Limits))]public void KeysAreComparedByBytes(int memory){
+        using var scope=Create(memory);
+        using var target=ScopedLookup<decimal,int>.Create(scope,null);
+        for(var i=0;i<Rows;i++){
+            target.Add(1.0m,i);
+            target.Add(1.00m,i);
+        }
+        Assert.Equal(2,Standard.Count(target.Groups()));
+    }
+    /// <summary>行よりずっと大きいキーと要素。</summary>
+    [Fact]public void LargeRows()=>Check(1<<19,Standard.Select(Standard.Range(0,40),static i=>(new string((char)('a'+i%20),5000),new string('x',9000+i))),null,["a"]);
+    /// <summary>ディスクの上限に達したら例外になり、借りたものを全部返す。</summary>
+    [Fact]public void StopsAtDiskLimit(){
+        using var scope=new ExecutionScope(new(){MemoryLimitBytes=4<<10,TemporaryStorageLimitBytes=100_000});
+        using(var target=ScopedLookup<int,int>.Create(scope,null)){
+            var added=0;
+            var error=Assert.Throws<ResourceLimitException>(()=>{
+                for(;added<100_000;added++){
+                    target.Add(added,added);
+                }
+            });
+            Assert.Equal(ResourceLimitKind.TemporaryStorage,error.Kind);
+            Assert.InRange(scope.Budget.PeakTemporaryStorageBytes,50_000,100_000);
+            // 入った分は、そのまま読める
+            for(var i=0;i<added;i++){
+                Assert.Equal(i,Assert.Single(target.FindGroup(i,out _)!));
+            }
+        }
+        Assert.Equal(0,scope.Budget.MemoryBytes);
+        Assert.Equal(0,scope.Budget.TemporaryStorageBytes);
+    }
+}

@@ -89,6 +89,17 @@ public sealed class ResourceBudget{
     public long TemporaryStorageLimitBytes=>this.storageLimit;
     public long MemoryBytes{get{lock(this.Gate){return this.memory;}}}
     public long AvailableMemoryBytes{get{lock(this.Gate){var available=long.MaxValue;for(var budget=this;budget is not null;budget=budget.Parent){available=Math.Min(available,budget.memoryLimit-budget.memory);}return available;}}}
+    internal long AvailableTemporaryStorageBytes{
+        get{
+            lock(this.Gate){
+                var available=long.MaxValue;
+                for(var budget=this;budget is not null;budget=budget.Parent){
+                    available=Math.Min(available,budget.storageLimit-budget.storage);
+                }
+                return available;
+            }
+        }
+    }
     public long TemporaryStorageBytes{get{lock(this.Gate){return this.storage;}}}
     public long PeakMemoryBytes{get{lock(this.Gate){return this.peakMemory;}}}
     public long PeakTemporaryStorageBytes{get{lock(this.Gate){return this.peakStorage;}}}

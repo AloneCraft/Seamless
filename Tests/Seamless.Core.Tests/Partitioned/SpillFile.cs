@@ -6,7 +6,7 @@ using File=global::Seamless.Collections.Partitioned.SpillFile;
 public class SpillFile{
     [Fact]public void HeldPlaceIsNotReused(){
         using var store=CommonStore.CreateTemporary(new(){MemoryBytes=1L<<20,DiskBytes=1L<<20});
-        using var file=new File(store.GetComponentDirectory("spill"),store.Budget.ReserveTemporaryStorage(0));
+        using var file=new File(store.GetComponentDirectory("spill"),store.Budget);
         var data=new byte[64];
         var first=Write(1);
         file.Hold(first);

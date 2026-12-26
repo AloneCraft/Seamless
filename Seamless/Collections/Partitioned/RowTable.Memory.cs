@@ -29,6 +29,21 @@ internal sealed unsafe partial class RowTable<TKey,TRow,TItem,TStrategy,TLock>{
     /// <summary>メモリにある索引が、上限の半分を超えるか。</summary>
     /// <param name="more">これから足す量。</param>
     private bool IsIndexLarge(long more)=>this.indexBytes-this.mappedIndexBytes+more>this.budget.MemoryLimitBytes/2;
+    /// <summary>読んだ行を置く場所を空ける。ディスクの上限に達していて空けられなければ false。読むこと自体は、置く場所がなくてもできる。</summary>
+    private bool TryMakeRoomToRead(long need){
+        if(this.HasRoom(need)){
+            return true;
+        }else if(this.spill is {} file&&!file.HasRoom(BlockBytes)){
+            // 溢れた行を1つ読むたびに、失敗すると分かっている移動を試さない
+            return false;
+        }else{
+        }
+        try{
+            return this.TryMakeRoom(need);
+        }catch(ResourceLimitException e) when(e.Kind==ResourceLimitKind.TemporaryStorage){
+            return false;
+        }
+    }
     private bool TryMakeRoom(long need){
         if(this.budget.AvailableMemoryBytes>=need){
             return true;

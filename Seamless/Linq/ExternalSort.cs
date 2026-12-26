@@ -1,195 +1,304 @@
 using System;
-using System.Buffers;
-using System.Collections;
-using System.Collections.Frozen;
 using System.Collections.Generic;
-using System.Collections.Immutable;
-using System.ComponentModel;
-using System.Diagnostics;
-using System.Diagnostics.CodeAnalysis;
-using System.Linq;
-using System.Numerics;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
-using System.Runtime.Intrinsics;
-using System.Security.Cryptography;
-using System.Text;
-using System.Threading;
-using Seamless.Linq;
-using System.IO;
-using System.Buffers.Binary;
 using Seamless.Execution;
 namespace Seamless.Linq;
-internal static class ExternalSort<T,TKey>{
+/// <summary>
+/// 上限のある並べ替え。キーが同じ行は、入力の順に並ぶ。メモリに入らなければ、並べ替えた区切りを一時ファイルへ続けて書き、
+/// 最後に全部の区切りを先頭から同時にたどって、小さい順に返す。区切りが多すぎるときだけ、先にいくつかをまとめて書き直す。
+/// </summary>
+internal static unsafe class ExternalSort<T,TKey>{
     private readonly record struct Row(long Position,TKey Key,T Value);
-    internal static IEnumerable<T> Sort(ExecutionScope scope,IEnumerable<T> source,Func<T,TKey> selector,IComparer<TKey> keyComparer,
-        IQueryStorageSource? inputStorage=null,SequentialTemporaryFiles? sequentialFiles=null){
+    internal static IEnumerable<T> Sort(ExecutionScope scope,IEnumerable<T> source,Func<T,TKey> selector,IComparer<TKey> comparer,IQueryStorageSource? inputStorage=null,SequentialTemporaryFiles? sequentialFiles=null){
         using var metadata=scope.Budget.ReserveMemory(2048);
         using var memory=scope.Budget.ReserveMemory(0);
-        var runs=new TemporaryFile?[64];
+        Comparison<Row> order=(x,y)=>{
+            var result=comparer.Compare(x.Key,y.Key);
+            if(result!=0){
+                return result;
+            }else{
+                return x.Position.CompareTo(y.Position);
+            }
+        };
         var rows=new List<Row>();
-        var comparer=Comparer<Row>.Create((x,y)=>{
-            var comparison=keyComparer.Compare(x.Key,y.Key);
-            if(comparison!=0){return comparison;}
-            return x.Position.CompareTo(y.Position);
-        });
-        var canEncode=scope.Codecs.CanEncode<(long,TKey,T)>();
         global::Seamless.Execution.Codecs.IAdapter<(long,TKey,T)>? codec=null;
-        if(canEncode){codec=scope.Codecs.Get<(long,TKey,T)>();}
+        if(scope.Codecs.CanEncode<(long,TKey,T)>()){
+            codec=scope.Codecs.Get<(long,TKey,T)>();
+        }else{
+        }
         // 組み込みの値codecで同期読み取りする退避だけを、別の枝へ引き渡す。
-        if(sequentialFiles is not null&&(!canEncode||!scope.Codecs.CanUseParallelCodec<(long,TKey,T)>())){sequentialFiles=null;}
-        long position=0,values=0;
-        TemporaryFile? final=null;
-        string? spillRoot=null;
-        var resolvedPlacement=false;
+        if(sequentialFiles is not null&&(codec is null||!scope.Codecs.CanUseParallelCodec<(long,TKey,T)>())){
+            sequentialFiles=null;
+        }else{
+        }
+        long position=0;
+        // 行の中身の見積もり。配列の分は含まない
+        long values=0;
+        Runs? runs=null;
         try{
             foreach(var value in source){
                 scope.ThrowIfUnavailable();
                 var row=new Row(position,selector(value),value);
                 position=checked(position+1);
                 long size=96;
-                if(codec is not null){size=checked(size+4L*codec.GetEncodedLength((row.Position,row.Key,row.Value)));}
-                // 入力側の演算子も同じ親予算を使う。今の空きとこのバッファの予約から退避の境界を決める。
-                var threshold=Math.Max(1,(scope.Budget.AvailableMemoryBytes+memory.Bytes)/3);
-                if(rows.Count>0&&memory.Bytes+size+Unsafe.SizeOf<Row>()*2L>threshold){
-                    AddRun(WriteRun(),runs,scope,codec!,comparer,spillRoot,sequentialFiles);
+                if(codec is not null){
+                    size=checked(size+4L*codec.GetEncodedLength((row.Position,row.Key,row.Value)));
+                }else{
+                }
+                // 予約を増やすときだけ、入力側の演算子も使う今の空きから、ファイルへ移す境目を決める
+                if(rows.Count>0&&values+size+Slots(rows.Capacity)>memory.Bytes){
+                    var available=scope.Budget.AvailableMemoryBytes+memory.Bytes;
+                    if(memory.Bytes+size+Unsafe.SizeOf<Row>()*2L>Math.Max(1,available/3)){
+                        if(codec is null){
+                            throw new CodecUnavailableException(typeof((long,TKey,T)));
+                        }else{
+                        }
+                        runs??=Open();
+                        runs.Write(CollectionsMarshal.AsSpan(rows),order);
+                        rows.Clear();
+                        rows.Capacity=0;
+                        values=0;
+                        memory.Resize(0);
+                    }else{
+                    }
+                }else{
                 }
                 var capacity=rows.Capacity;
-                if(rows.Count==capacity){capacity=Math.Max(4,checked(capacity*2));}
-                var required=checked(values+size+capacity*(long)(Unsafe.SizeOf<Row>()+16));
-                if(required>scope.Budget.MemoryLimitBytes){throw new ResourceLimitException(ResourceLimitKind.SingleElement,required,scope.Budget.MemoryLimitBytes);}
-                memory.Resize(required);
-                if(capacity!=rows.Capacity){rows.Capacity=capacity;}
-                rows.Add(row);values+=size;
+                if(rows.Count==capacity){
+                    capacity=Math.Max(4,checked(capacity*2));
+                }else{
+                }
+                var required=checked(values+size+Slots(capacity));
+                if(required>scope.Budget.MemoryLimitBytes){
+                    throw new ResourceLimitException(ResourceLimitKind.SingleElement,required,scope.Budget.MemoryLimitBytes);
+                }else if(required>memory.Bytes&&!memory.TryResize(checked(required+values/4))){
+                    memory.Resize(required);
+                }else{
+                }
+                if(capacity!=rows.Capacity){
+                    rows.Capacity=capacity;
+                }else{
+                }
+                rows.Add(row);
+                values+=size;
             }
-            if(runs.All(static x=>x is null)){
-                rows.Sort(comparer);
-                foreach(var row in rows){scope.ThrowIfUnavailable();yield return row.Value;}
+            if(runs is null){
+                CollectionsMarshal.AsSpan(rows).Sort(order);
+                foreach(var row in rows){
+                    scope.ThrowIfUnavailable();
+                    yield return row.Value;
+                }
                 yield break;
+            }else{
             }
-            if(rows.Count>0){AddRun(WriteRun(),runs,scope,codec!,comparer,spillRoot,sequentialFiles);}
-            foreach(var run in runs){
-                if(run is null){continue;}
-                if(final is null){final=run;}
-                else{final=Merge(scope,final,run,codec!,comparer,spillRoot,sequentialFiles);}
+            if(rows.Count>0){
+                runs.Write(CollectionsMarshal.AsSpan(rows),order);
+                rows.Clear();
+                rows.Capacity=0;
+                memory.Resize(0);
+            }else{
             }
-            if(final is not null){
-                using var reader=new Cursor(scope,final,codec!);
-                while(reader.MoveNext()){yield return reader.Current.Value;}
+            using var merge=runs.MergeAll(order);
+            while(merge.MoveNext()){
+                yield return merge.Current.Value;
             }
         }finally{
-            final?.Dispose();
-            foreach(var run in runs){run?.Dispose();}
+            runs?.Dispose();
         }
-        TemporaryFile WriteRun(){
-            if(codec is null){throw new CodecUnavailableException(typeof((long,TKey,T)));}
-            rows.Sort(comparer);
-            var placement=resolvedPlacement?default:QuerySpillPlacement.SelectPlacement(inputStorage,scope.Budget,QuerySpillPlacement.OrderBy,
+        static long Slots(int capacity)=>capacity*(long)(Unsafe.SizeOf<Row>()+16);
+        Runs Open(){
+            var placement=QuerySpillPlacement.SelectPlacement(inputStorage,scope.Budget,QuerySpillPlacement.OrderBy,
                 QuerySpillPlacement.MergeRuns,scope.TemporaryDirectory,scope.Budget.MemoryLimitBytes,scope.Budget.TemporaryStorageLimitBytes);
-            if(!resolvedPlacement){spillRoot=placement.Directory;}
-            var file=scope.CreateTemporaryFile(spillRoot,sequentialFiles);
-            try{
-                if(!resolvedPlacement){
-                    resolvedPlacement=true;
-                    QuerySpillPlacement.RecordOpened("OrderBySpillPlacement",placement);
-                }
-                foreach(var row in rows){Write(scope,file,codec,row);}
-                rows.Clear();rows.Capacity=0;values=0;memory.Resize(0);
-                file.Position=0;return file;
-            }catch{file.Dispose();throw;}
+            // 区切りをたどる間は、区切りごとに1行だけをメモリに置く。1つの区切りの行数までなら、書くときと同じメモリで済む
+            var opened=new Runs(scope,codec!,placement.Directory,sequentialFiles,Math.Clamp(rows.Count,2,1024));
+            QuerySpillPlacement.RecordOpened("OrderBySpillPlacement",placement);
+            return opened;
         }
     }
-    private static void AddRun(TemporaryFile file,TemporaryFile?[] runs,ExecutionScope scope,global::Seamless.Execution.Codecs.IAdapter<(long,TKey,T)> codec,IComparer<Row> comparer,string? spillRoot,SequentialTemporaryFiles? sequentialFiles){
-        try{
-            for(var level=0;level<runs.Length;level++){
-                if(runs[level] is null){runs[level]=file;return;}
-                var previous=runs[level]!;
-                runs[level]=null;
-                file=Merge(scope,previous,file,codec,comparer,spillRoot,sequentialFiles);
-            }
-            throw new OverflowException("The number of sort runs exceeds Int64 capacity.");
-        }catch{file.Dispose();throw;}
-    }
-    private static TemporaryFile Merge(ExecutionScope scope,TemporaryFile first,TemporaryFile second,global::Seamless.Execution.Codecs.IAdapter<(long,TKey,T)> codec,IComparer<Row> comparer,string? spillRoot,SequentialTemporaryFiles? sequentialFiles){
-        TemporaryFile? output=null;
-        try{
-            output=scope.CreateTemporaryFile(spillRoot,sequentialFiles);
-            using var left=new Cursor(scope,first,codec);
-            using var right=new Cursor(scope,second,codec);
-            var hasLeft=left.MoveNext();var hasRight=right.MoveNext();
-            while(hasLeft||hasRight){
+    /// <summary>書いた区切り。段ごとに1本のファイルに続けて置く。1つの段が一杯になったら、全部をまとめて次の段の1つの区切りにし、その段のファイルを先頭から使い直す。</summary>
+    private sealed class Runs(ExecutionScope scope,global::Seamless.Execution.Codecs.IAdapter<(long,TKey,T)> codec,string? root,SequentialTemporaryFiles? sequentialFiles,int fanIn):IDisposable{
+        internal sealed class Level(MappedTemporaryFile file){
+            public readonly MappedTemporaryFile File=file;
+            public readonly List<(long Start,long End)> Runs=[];
+            public long End;
+        }
+        private readonly List<Level> levels=[];
+        internal ExecutionScope Scope=>scope;
+        internal global::Seamless.Execution.Codecs.IAdapter<(long,TKey,T)> Codec=>codec;
+        internal void Write(Span<Row> rows,Comparison<Row> order){
+            rows.Sort(order);
+            var level=this.LevelAt(0,order);
+            var start=level.End;
+            foreach(ref readonly var row in rows){
                 scope.ThrowIfUnavailable();
-                if(hasLeft&&(!hasRight||comparer.Compare(left.Current,right.Current)<=0)){
-                    Write(scope,output,codec,left.Current);hasLeft=left.MoveNext();
-                }else{
-                    Write(scope,output,codec,right.Current);hasRight=right.MoveNext();
+                this.Append(level,in row);
+            }
+            this.Finish(level,start);
+        }
+        /// <summary>空きのある段を返す。一杯なら、先に次の段へまとめる。</summary>
+        private Level LevelAt(int number,Comparison<Row> order){
+            if(number==this.levels.Count){
+                this.levels.Add(new(new(scope,scope.CreateTemporaryFile(root,sequentialFiles),1<<12)));
+            }else if(this.levels[number].Runs.Count==fanIn){
+                this.Raise(number,order);
+            }else{
+            }
+            return this.levels[number];
+        }
+        /// <summary>段の全部の区切りを、次の段の1つの区切りにまとめる。</summary>
+        private void Raise(int number,Comparison<Row> order){
+            var to=this.LevelAt(number+1,order);
+            var from=this.levels[number];
+            var start=to.End;
+            using(var merge=new Merge(this,[from],order)){
+                while(merge.MoveNext()){
+                    this.Append(to,in merge.Current);
                 }
             }
-            output.Position=0;
-            return output;
-        }catch{output?.Dispose();throw;}
-        finally{first.Dispose();second.Dispose();}
-    }
-    private static void Write(ExecutionScope scope,TemporaryFile file,global::Seamless.Execution.Codecs.IAdapter<(long,TKey,T)> codec,Row row){
-        var tuple=(row.Position,row.Key,row.Value);
-        var size=codec.GetEncodedLength(tuple);
-        if(size is >=0 and <=128){
-            var reserved=size+64L;
-            if(reserved>scope.Budget.MemoryLimitBytes){
-                throw new ResourceLimitException(ResourceLimitKind.SingleElement,reserved,scope.Budget.MemoryLimitBytes);
-            }
-            using var reservation=scope.Budget.ReserveMemory(reserved);
-            Span<byte> record=stackalloc byte[size+sizeof(int)];
-            var bytes=record[sizeof(int)..];
-            bytes.Clear();
-            scope.ThrowIfUnavailable();
-            codec.Encode(tuple,bytes);
-            BinaryPrimitives.WriteInt32LittleEndian(record,size);
-            file.Write(record);
-            return;
+            this.Finish(to,start);
+            from.Runs.Clear();
+            from.End=0;
         }
-        using var buffer=scope.Rent(size);
-        codec.Encode(tuple,buffer.Memory.Span);
-        WriteRecord(file,buffer.Memory.Span);
+        private void Append(Level level,ref readonly Row row){
+            var tuple=(row.Position,row.Key,row.Value);
+            var length=codec.GetEncodedLength(tuple);
+            var next=checked(level.End+4+length);
+            level.File.EnsureCapacity(next);
+            var at=level.File.Start+level.End;
+            Unsafe.WriteUnaligned(at,length);
+            var to=new Span<byte>(at+4,length);
+            to.Clear();
+            codec.Encode(tuple,to);
+            level.End=next;
+        }
+        private void Finish(Level level,long start){
+            level.Runs.Add((start,level.End));
+            for(var left=level.End-start;left>0;left-=int.MaxValue){
+                scope.Budget.RecordTemporaryWrite((int)Math.Min(left,int.MaxValue));
+            }
+        }
+        internal Merge MergeAll(Comparison<Row> order){
+            // 残った区切りの合計が1回でたどれる数になるまで、少ない段からまとめる
+            for(var number=0;number+1<this.levels.Count&&this.Count()>fanIn;number++){
+                this.Raise(number,order);
+            }
+            return new(this,this.levels,order);
+        }
+        private int Count(){
+            var count=0;
+            foreach(var level in this.levels){
+                count+=level.Runs.Count;
+            }
+            return count;
+        }
+        public void Dispose(){
+            foreach(var level in this.levels){
+                level.File.Dispose();
+            }
+            this.levels.Clear();
+        }
     }
-    private static void WriteRecord(TemporaryFile file,ReadOnlySpan<byte> bytes){
-        Span<byte> length=stackalloc byte[4];
-        BinaryPrimitives.WriteInt32LittleEndian(length,bytes.Length);
-        file.Write(length);file.Write(bytes);
-    }
-    private struct Cursor:IDisposable{
-        private readonly ExecutionScope scope;
-        private readonly TemporaryFile file;
-        private readonly long end;
-        private readonly global::Seamless.Execution.Codecs.IAdapter<(long,TKey,T)> codec;
+    /// <summary>並べ替え済みの区切りを同時にたどり、小さい順に返す。</summary>
+    private sealed class Merge:IDisposable{
+        private struct Cursor{
+            public MappedTemporaryFile File;
+            public long At;
+            public long End;
+            /// <summary>この区切りの行のために予約した量。いちばん大きい行の分だけを持ち続ける。</summary>
+            public long Reserved;
+            public Row Row;
+        }
+        private readonly Runs runs;
+        private readonly Comparison<Row> order;
+        private readonly Cursor[] cursors;
+        /// <summary>行が残っている区切りの番号。先頭がいちばん小さく、親は子より大きくならない。</summary>
+        private readonly int[] heap;
         private readonly ResourceReservation memory;
-        public Cursor(ExecutionScope scope,TemporaryFile file,global::Seamless.Execution.Codecs.IAdapter<(long,TKey,T)> codec){
-            this.scope=scope;this.file=file;this.codec=codec;
-            file.Position=0;
-            this.end=file.Length;
-            this.memory=scope.Budget.ReserveMemory(0);
-        }
-        public Row Current{get;private set;}
-        public bool MoveNext(){
-            this.Current=default;this.memory.Resize(0);
-            if(this.file.Position==this.end){return false;}
-            Span<byte> prefix=stackalloc byte[4];this.file.ReadExactly(prefix);
-            var length=BinaryPrimitives.ReadInt32LittleEndian(prefix);
-            if(length<0||length>this.end-this.file.Position){throw new InvalidDataException("Invalid sort record length.");}
-            this.memory.Resize(checked(96+4L*length));
-            if(length is >=0 and <=128){
-                Span<byte> stackBuffer=stackalloc byte[length];
-                this.file.ReadExactly(stackBuffer);
-                var decoded=this.codec.Decode(stackBuffer);
-                this.Current=new(decoded.Item1,decoded.Item2,decoded.Item3);
-                return true;
+        private int count;
+        private bool started;
+        internal Merge(Runs runs,IReadOnlyList<Runs.Level> levels,Comparison<Row> order){
+            this.runs=runs;
+            this.order=order;
+            var cursors=new List<Cursor>();
+            foreach(var level in levels){
+                foreach(var (start,end) in level.Runs){
+                    cursors.Add(new(){File=level.File,At=start,End=end});
+                }
             }
-            using var buffer=this.scope.Rent(length);
-            this.file.ReadExactly(buffer.Memory.Span);
-            var decodedLarge=this.codec.Decode(buffer.Memory.Span);
-            this.Current=new(decodedLarge.Item1,decodedLarge.Item2,decodedLarge.Item3);
+            this.cursors=cursors.ToArray();
+            this.heap=new int[this.cursors.Length];
+            this.memory=runs.Scope.Budget.ReserveMemory(0);
+            try{
+                for(var i=0;i<this.cursors.Length;i++){
+                    if(this.Read(ref this.cursors[i])){
+                        this.heap[this.count]=i;
+                        this.count++;
+                    }else{
+                    }
+                }
+                for(var i=this.count/2-1;i>=0;i--){
+                    this.Sink(i);
+                }
+            }catch{
+                this.memory.Dispose();
+                throw;
+            }
+        }
+        internal ref readonly Row Current=>ref this.cursors[this.heap[0]].Row;
+        internal bool MoveNext(){
+            this.runs.Scope.ThrowIfUnavailable();
+            if(!this.started){
+                this.started=true;
+            }else if(this.Read(ref this.cursors[this.heap[0]])){
+                this.Sink(0);
+            }else{
+                this.count--;
+                this.heap[0]=this.heap[this.count];
+                this.Sink(0);
+            }
+            return this.count!=0;
+        }
+        private void Sink(int at){
+            var moving=this.heap[at];
+            while(true){
+                var child=at*2+1;
+                if(child>=this.count){
+                    break;
+                }else if(child+1<this.count&&this.Compare(this.heap[child+1],this.heap[child])<0){
+                    child++;
+                }else{
+                }
+                if(this.Compare(moving,this.heap[child])<=0){
+                    break;
+                }else{
+                    this.heap[at]=this.heap[child];
+                    at=child;
+                }
+            }
+            this.heap[at]=moving;
+        }
+        private int Compare(int x,int y)=>this.order(this.cursors[x].Row,this.cursors[y].Row);
+        private bool Read(ref Cursor cursor){
+            if(cursor.At==cursor.End){
+                cursor.Row=default;
+                return false;
+            }else{
+            }
+            var start=cursor.File.Start+cursor.At;
+            var length=Unsafe.ReadUnaligned<int>(start);
+            var size=checked(96+4L*length);
+            if(size>cursor.Reserved){
+                this.memory.Resize(checked(this.memory.Bytes+size-cursor.Reserved));
+                cursor.Reserved=size;
+            }else{
+            }
+            var (position,key,value)=this.runs.Codec.Decode(new(start+4,length));
+            cursor.Row=new(position,key,value);
+            cursor.At+=4+length;
+            this.runs.Scope.Budget.RecordTemporaryRead(4+length);
             return true;
         }
-        public void Dispose(){this.Current=default;this.memory.Dispose();}
+        public void Dispose()=>this.memory.Dispose();
     }
 }

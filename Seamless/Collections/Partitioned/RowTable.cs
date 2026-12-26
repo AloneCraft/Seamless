@@ -135,7 +135,7 @@ internal sealed unsafe partial class RowTable<TKey,TRow,TItem,TStrategy,TLock>:I
         this.memory=budget.ReserveMemory(0);
         try{
             if(spillDirectory is not null){
-                this.spill=new(spillDirectory,budget.ReserveTemporaryStorage(0));
+                this.spill=new(spillDirectory,budget);
                 if(placement!=IndexPlacement.Memory){
                     this.indexFile=new(spillDirectory,budget.ReserveTemporaryStorage(0));
                 }else{
@@ -364,7 +364,7 @@ internal sealed unsafe partial class RowTable<TKey,TRow,TItem,TStrategy,TLock>:I
     /// </summary>
     [MethodImpl(MethodImplOptions.NoInlining)]private void Promote(Usage u,Partition p,int slot,ulong hash,long address,byte* row){
         var size=SizeOf(row);
-        if(size>BlockBytes||this.cursors.Count!=0||!this.TryMakeRoom(BlockCost(BlockBytes)+SpareBytes)){
+        if(size>BlockBytes||this.cursors.Count!=0||!this.TryMakeRoomToRead(BlockCost(BlockBytes)+SpareBytes)){
             return;
         }else{
         }

@@ -320,21 +320,21 @@ internal sealed class BufferedKeys<TKey>(ExecutionScope resources,IEqualityCompa
     private HashSet<TKey>? keys=new(comparer);
     private readonly ResourceReservation memory=resources.Budget.ReserveMemory(0);
     private readonly bool canSpill=resources.Budget.TemporaryStorageLimitBytes!=0&&resources.Codecs.CanEncode<TKey>();
-    private global::Seamless.Linq.DiskLookup<TKey,int>? disk;
+    private global::Seamless.Linq.DiskLookup<TKey,global::Seamless.Linq.NoElement>? disk;
 
     internal bool Contains(TKey key)=>this.disk?.ContainsKey(key)??this.keys!.Contains(key);
     internal void Add(TKey key){
-        if(this.disk is not null){this.disk.Add(key,0);return;}
+        if(this.disk is not null){this.disk.Add(key,default);return;}
         var bytes=checked(this.memory.Bytes+96+Unsafe.SizeOf<TKey>());
         if(this.canSpill&&RuntimeHelpers.IsReferenceOrContainsReferences<TKey>()){
             bytes=checked(bytes+4L*resources.Codecs.Get<TKey>().GetEncodedLength(key));
         }
         if(this.canSpill&&(bytes>(maximumRetainedBytes??Math.Max(1,resources.Budget.MemoryLimitBytes/4))||!this.memory.TryResize(bytes))){
             this.disk=new(resources,comparer);
-            foreach(var existing in this.keys!){this.disk.Add(existing,0);}
+            foreach(var existing in this.keys!){this.disk.Add(existing,default);}
             this.keys=null;
             this.memory.Resize(0);
-            this.disk.Add(key,0);
+            this.disk.Add(key,default);
             return;
         }
         if(!this.canSpill){this.memory.Resize(bytes);}

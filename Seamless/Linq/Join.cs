@@ -39,11 +39,11 @@ namespace Seamless.Linq {
                 MemoryLimitBytes=4096L*1024+256,
                 TemporaryStorageLimitBytes=0
             });
-            using var lookup=new ScopedLookup<T,T>(scope,EqualityComparer<T>.Default,allowSpill:false);
+            using var lookup=ScopedLookup<T,T>.Create(scope,EqualityComparer<T>.Default,allowSpill:false);
             foreach(var value in outer){lookup.Add(value,value);}
             var result=new List<TResult>();
             foreach(var right in inner){
-                foreach(var left in lookup.Match(right)){result.Add(resultSelector(left,right));}
+                for(var at=lookup.FindFirst(right);at!=0;){result.Add(resultSelector(lookup.ReadNext(ref at),right));}
             }
             return result.ToArray();
         }

@@ -196,7 +196,7 @@ internal static class TableAssignment{
         try{
             ArgumentNullException.ThrowIfNull(rows);
             var prepared=new PreparedReplacement<TKey,TRecord>(target,scope);
-            using var next=new global::Seamless.Linq.ScopedLookup<TKey,TRecord>(scope,scope.Codecs.GetEqualityComparer<TKey>(),allowSpill:scope.Budget.TemporaryStorageLimitBytes!=0);
+            using var next=global::Seamless.Linq.ScopedLookup<TKey,TRecord>.Create(scope,scope.Codecs.GetEqualityComparer<TKey>(),allowSpill:scope.Budget.TemporaryStorageLimitBytes!=0);
             var comparer=EqualityComparer<TRecord>.Default;
             var rowCodec=scope.Codecs.Get<TRecord>();
             foreach(var row in rows){

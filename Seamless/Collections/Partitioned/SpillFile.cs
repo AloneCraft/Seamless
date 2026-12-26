@@ -18,15 +18,17 @@ internal sealed class SpillFile:IDisposable{
     /// <summary>試験のとき、読み書きの直前に割り込んで、ほかの人の処理と順番を入れ替える。</summary>
     internal static Action? BeforeAccess{get;set;}
     private readonly object gate=new();
+    private readonly ResourceBudget budget;
     private readonly ResourceReservation disk;
     private readonly string path;
     private readonly System.Collections.Generic.Dictionary<int,Stack<long>> free=[];
     private readonly System.Collections.Generic.Dictionary<long,Pin> pins=[];
     private SafeFileHandle? handle;
     private long end;
-    internal SpillFile(string directory,ResourceReservation disk){
+    internal SpillFile(string directory,ResourceBudget budget){
         this.path=Path.Combine(directory,"spill-"+Guid.NewGuid().ToString("N")+".tmp");
-        this.disk=disk;
+        this.budget=budget;
+        this.disk=budget.ReserveTemporaryStorage(0);
     }
     /// <param name="size">塊の大きさ。中身がこれより短くても、場所はこの大きさで取る。</param>
     internal long Write(ReadOnlySpan<byte> data,int size){
@@ -39,6 +41,12 @@ internal sealed class SpillFile:IDisposable{
             throw;
         }
         return at;
+    }
+    /// <summary>この大きさの塊を、上限を超えずに書けるか。</summary>
+    internal bool HasRoom(int size){
+        lock(this.gate){
+            return this.free.TryGetValue(size,out var places)&&places.Count!=0||this.budget.AvailableTemporaryStorageBytes>=size;
+        }
     }
     private long Allocate(int size){
         lock(this.gate){

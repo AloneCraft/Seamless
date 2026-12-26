@@ -199,7 +199,7 @@ public static class SetMergeWithExtensions {
                 // 計画を再列挙するための復号領域を残してから退避を始める。
                 var retentionLimit=Math.Max(256,mergeResources.Budget.AvailableMemoryBytes/3);
                 var retention=canSpill?mergeResources.Budget.CreateMemoryPool(retentionLimit):null;
-                using var replacements=new ScopedLookup<TRecord,TRecord>(mergeResources,mergeResources.Codecs.GetEqualityComparer<TRecord>(),
+                using var replacements=ScopedLookup<TRecord,TRecord>.Create(mergeResources,mergeResources.Codecs.GetEqualityComparer<TRecord>(),
                     allowSpill:canSpill,retentionPool:retention,maxRetention:retentionLimit);
                 foreach(var (oldKey,_,row) in plannedUpdates){replacements.Add((TRecord)(object)oldKey,row);}
                 updateBuffer!.Dispose();

@@ -1,192 +1,344 @@
-﻿using System;
-using System.Buffers;
+using System;
 using System.Collections;
-using System.Collections.Frozen;
 using System.Collections.Generic;
-using System.Collections.Immutable;
-using System.ComponentModel;
-using System.Diagnostics;
-using System.Diagnostics.CodeAnalysis;
 using System.Linq;
-using System.Numerics;
 using System.Runtime.CompilerServices;
-using System.Runtime.InteropServices;
-using System.Runtime.Intrinsics;
-using System.Security.Cryptography;
-using System.Text;
-using System.Threading;
-using Seamless.Linq;
-using System.Buffers.Binary;
-using System.IO;
-using Seamless.Collections.Persisted;
+using Seamless.Collections.Partitioned;
 using Seamless.Execution;
 namespace Seamless.Linq;
-internal sealed class DiskLookup<TKey,TElement>:IDisposable{
+/// <summary>要素を持たず、キーがあるかどうかだけを調べる検索表の、要素の型。要素は保存しない。</summary>
+internal readonly struct NoElement;
+/// <summary>
+/// メモリの上限から溢れた途中結果の検索表。1つのキーに、足した順に並ぶ要素を何件でも持つ。グループは、キーが最初に出た順に並ぶ。
+/// 索引と中身を、別々のメモリマップした一時ファイルに置く。索引にはキーのハッシュ値を全部書くので、違うキーの中身はほとんど読まない。
+/// 場所はファイルの先頭からの距離で表す。1つのスレッドからだけ使う。
+/// </summary>
+internal sealed unsafe class DiskLookup<TKey,TElement>:IDisposable{
+    private struct Slot{
+        public ulong Hash;
+        /// <summary>グループの場所。0は空き。</summary>
+        public long Group;
+    }
+    /// <summary>グループの先頭。すぐ後ろにキーのバイト、その後ろに最初の要素が続く。</summary>
+    private struct Header{
+        public long First;
+        public long Last;
+        public long Count;
+        /// <summary>次に出たキーのグループ。0は最後。</summary>
+        public long Next;
+        public int KeyLength;
+    }
+    /// <summary>要素の先頭。すぐ後ろに要素のバイトが続く。</summary>
+    private struct Element{
+        /// <summary>同じキーの次の要素。0は最後。</summary>
+        public long Next;
+        public int Length;
+    }
+    private const int HeaderBytes=40;
+    private const int ElementBytes=12;
+    private const long FirstSlots=256;
     private readonly ExecutionScope scope;
+    private readonly string? root;
     private readonly global::Seamless.Execution.Codecs.IAdapter<TKey> keys;
-    private readonly global::Seamless.Execution.Codecs.IAdapter<TElement> elements;
+    private readonly global::Seamless.Execution.Codecs.IAdapter<TElement>? elements;
     private readonly IEqualityComparer<TKey>? comparer;
-    private readonly ScopedByteIndex index;
-    private readonly TemporaryFile groups;
-    private readonly TemporaryFile values;
+    /// <summary>値に戻した要素のうち、いちばん大きいものの見積もり。</summary>
+    private readonly ResourceReservation decoded;
+    /// <summary>キーを書き出す場所。足りなくなるまで使い回す。</summary>
+    private OwnedBuffer? buffer;
+    private MappedTemporaryFile index;
+    private readonly MappedTemporaryFile rows;
+    private long slots=FirstSlots;
+    private long groups;
+    private long firstGroup;
+    private long lastGroup;
+    /// <summary>次に書く場所。0は「なし」を表すので使わない。</summary>
+    private long end=8;
     private bool disposed;
+    /// <param name="comparer">null なら、キーを書き出したバイトが同じかどうかで比べる。</param>
+    /// <param name="root">置き場所。null なら、実行の設定に従う。</param>
     internal DiskLookup(ExecutionScope scope,IEqualityComparer<TKey>? comparer,string? root=null){
-        this.scope=scope;this.comparer=comparer;
-        this.keys=scope.Codecs.Get<TKey>();this.elements=scope.Codecs.Get<TElement>();
-        this.index=new(scope,root);
-        TemporaryFile? groups=null;
-        TemporaryFile? values=null;
+        this.scope=scope;
+        this.root=root;
+        this.comparer=comparer;
+        this.keys=scope.Codecs.Get<TKey>();
+        if(typeof(TElement)!=typeof(NoElement)){
+            this.elements=scope.Codecs.Get<TElement>();
+        }else{
+        }
+        this.decoded=scope.Budget.ReserveMemory(0);
         try{
-            this.groups=groups=scope.CreateTemporaryFile(root);
-            this.values=values=scope.CreateTemporaryFile(root);
+            this.index=new(scope,scope.CreateTemporaryFile(root),FirstSlots*sizeof(Slot));
+            this.rows=new(scope,scope.CreateTemporaryFile(root),1<<12);
             scope.Own(this);
         }catch{
-            try{values?.Dispose();}
-            finally{try{groups?.Dispose();}finally{this.index.Dispose();}}
+            this.Dispose();
             throw;
         }
     }
-    internal void Add(TKey key,TElement value){
+    internal void Add(TKey key,TElement value)=>this.Add(key,value,false);
+    /// <summary>キーがなければ足す。あれば何も変えずに false。</summary>
+    internal bool TryAddKey(TKey key,TElement value)=>this.Add(key,value,true);
+    private bool Add(TKey key,TElement value,bool onlyNew){
         this.Check();
-        using var encodedKey=this.scope.Encode(key);
-        var group=this.Find(key,encodedKey.Memory.Span);
-        using var encodedValue=this.scope.Encode(value);
-        var offset=this.values.Length;
-        Span<byte> header=stackalloc byte[36];
-        this.values.Position=offset;
-        BinaryPrimitives.WriteInt64LittleEndian(header,-1);
-        BinaryPrimitives.WriteInt32LittleEndian(header[8..],encodedValue.Memory.Length);
-        this.values.Write(header[..12]);
-        this.values.Write(encodedValue.Memory.Span);
-        if(group<0){
-            group=this.groups.Length;
-            long previous=-1;
-            this.TryIndex(key,encodedKey.Memory.Span,out previous);
-            this.groups.Position=group;
-            // 既存形式の先頭・末尾・件数・衝突先・キー長を一度に書く。
-            BinaryPrimitives.WriteInt64LittleEndian(header,offset);
-            BinaryPrimitives.WriteInt64LittleEndian(header[8..],offset);
-            BinaryPrimitives.WriteInt64LittleEndian(header[16..],1);
-            BinaryPrimitives.WriteInt64LittleEndian(header[24..],previous);
-            BinaryPrimitives.WriteInt32LittleEndian(header[32..],encodedKey.Memory.Length);
-            this.groups.Write(header);
-            this.groups.Write(encodedKey.Memory.Span);
-            this.SetIndex(key,encodedKey.Memory.Span,group);
+        return this.Add(key,this.Encode(key),value,onlyNew);
+    }
+    /// <param name="bytes">書き出したキー。</param>
+    internal void AddEncoded(TKey key,ReadOnlySpan<byte> bytes,TElement value){
+        this.Check();
+        this.Add(key,bytes,value,false);
+    }
+    private bool Add(TKey key,ReadOnlySpan<byte> bytes,TElement value,bool onlyNew){
+        var hash=this.HashOf(key,bytes);
+        var group=this.Find(key,bytes,hash,out var slot);
+        if(group!=0&&onlyNew){
+            return false;
         }else{
-            this.groups.Position=group+8;
-            this.groups.ReadExactly(header[..16]);
-            var last=BinaryPrimitives.ReadInt64LittleEndian(header);
-            var count=BinaryPrimitives.ReadInt64LittleEndian(header[8..]);
-            this.values.Position=last;WriteLong(this.values,offset);
-            this.groups.Position=group+8;
-            BinaryPrimitives.WriteInt64LittleEndian(header,offset);
-            BinaryPrimitives.WriteInt64LittleEndian(header[8..],checked(count+1));
-            this.groups.Write(header[..16]);
         }
+        if(group==0&&this.groups>=this.slots/2){
+            this.GrowIndex();
+            slot=this.FreeSlot((Slot*)this.index.Start,this.slots,hash);
+        }else{
+        }
+        var length=0;
+        if(typeof(TElement)!=typeof(NoElement)){
+            length=this.elements!.GetEncodedLength(value);
+        }else{
+        }
+        // 書き終えるまで、索引とグループからはたどれない。途中で例外になっても、前の内容がそのまま残る
+        var at=this.end;
+        var element=at;
+        if(group==0){
+            element=Align(at+HeaderBytes+bytes.Length);
+        }else{
+        }
+        var next=Align(checked(element+ElementBytes+length));
+        this.rows.EnsureCapacity(next);
+        if(typeof(TElement)!=typeof(NoElement)){
+            var to=new Span<byte>(this.rows.Start+element+ElementBytes,length);
+            // 前の書き込みが途中で失敗していても、書かれないすき間に残りを混ぜない
+            to.Clear();
+            this.elements!.Encode(value,to);
+            this.Check();
+        }else{
+        }
+        ref var written=ref *(Element*)(this.rows.Start+element);
+        written.Next=0;
+        written.Length=length;
+        if(group==0){
+            ref var header=ref this.HeaderAt(at);
+            header.First=element;
+            header.Last=element;
+            header.Count=1;
+            header.Next=0;
+            header.KeyLength=bytes.Length;
+            bytes.CopyTo(new Span<byte>(this.rows.Start+at+HeaderBytes,bytes.Length));
+            if(this.lastGroup==0){
+                this.firstGroup=at;
+            }else{
+                this.HeaderAt(this.lastGroup).Next=at;
+            }
+            this.lastGroup=at;
+            this.groups++;
+            ref var free=ref ((Slot*)this.index.Start)[slot];
+            free.Hash=hash;
+            free.Group=at;
+        }else{
+            ref var header=ref this.HeaderAt(group);
+            ((Element*)(this.rows.Start+header.Last))->Next=element;
+            header.Last=element;
+            header.Count++;
+        }
+        this.end=next;
+        this.scope.Budget.RecordTemporaryWrite((int)Math.Min(next-at,int.MaxValue));
+        return true;
     }
     internal IEnumerable<IGrouping<TKey,TElement>> Groups(){
-        long offset=0;
-        while(offset<this.groups.Length){
-            this.Check();
-            this.groups.Position=offset+32;var length=ReadInt(this.groups);
-            var group=offset;offset=checked(offset+36+length);
+        this.Check();
+        for(var group=this.firstGroup;group!=0;group=this.NextGroup(group)){
             yield return new Group(this,group);
         }
     }
-    internal IEnumerable<TElement> Match(TKey key){
+    private long NextGroup(long group){
         this.Check();
-        using var encoded=this.scope.Encode(key);
-        var group=this.Find(key,encoded.Memory.Span);
-        if(group<0){return System.Linq.Enumerable.Empty<TElement>();}
-        return this.ReadValues(group);
+        return this.HeaderAt(group).Next;
     }
-    internal bool ContainsKey(TKey key){
-        this.Check();
-        using var encoded=this.scope.Encode(key);
-        return this.Find(key,encoded.Memory.Span)>=0;
+    /// <summary>キーの最初の要素の場所。なければ0。</summary>
+    internal long FindFirst(TKey key){
+        var group=this.Find(key);
+        if(group==0){
+            return 0;
+        }else{
+            return this.HeaderAt(group).First;
+        }
     }
+    internal bool ContainsKey(TKey key)=>this.Find(key)!=0;
+    /// <param name="identity">見つけたグループの番号。なければ -1。</param>
     internal IGrouping<TKey,TElement>? FindGroup(TKey key,out long identity){
-        this.Check();
-        using var encoded=this.scope.Encode(key);
-        identity=this.Find(key,encoded.Memory.Span);
-        if(identity<0){
+        identity=this.Find(key);
+        if(identity==0){
+            identity=-1;
             return null;
+        }else{
+            return new Group(this,identity);
         }
-        return new Group(this,identity);
     }
-    private long Find(TKey key,ReadOnlySpan<byte> encoded){
-        if(!this.TryIndex(key,encoded,out var group)){return -1;}
-        if(this.comparer is null){return group;}
-        while(group>=0){
-            this.groups.Position=group+24;var next=ReadLong(this.groups);
-            var stored=this.ReadKey(group);
-            if(this.comparer.Equals(key,stored)){return group;}
-            group=next;
-        }
-        return -1;
-    }
-    private bool TryIndex(TKey key,ReadOnlySpan<byte> encoded,out long group){
-        bool found;
-        if(this.comparer is null){found=this.index.TryGetValue(encoded,out group);}
-        else{
-            Span<byte> hash=stackalloc byte[4];
-            var value=0;if(key is not null){value=this.comparer.GetHashCode(key);}
-            BinaryPrimitives.WriteInt32LittleEndian(hash,value);
-            found=this.index.TryGetValue(hash,out group);
-        }
-        if(found){return true;}
-        group=-1;return false;
-    }
-    private void SetIndex(TKey key,ReadOnlySpan<byte> encoded,long group){
-        if(this.comparer is null){this.index.Set(encoded,group);return;}
-        Span<byte> hash=stackalloc byte[4];
-        var value=0;if(key is not null){value=this.comparer.GetHashCode(key);}
-        BinaryPrimitives.WriteInt32LittleEndian(hash,value);this.index.Set(hash,group);
-    }
-    private TKey ReadKey(long group){
+    private long Find(TKey key){
         this.Check();
-        this.groups.Position=group+32;var length=ReadInt(this.groups);
-        using var buffer=this.scope.Rent(length);
-        this.groups.ReadExactly(buffer.Memory.Span);
-        return this.keys.Decode(buffer.Memory.Span);
+        if(this.comparer is null){
+            var bytes=this.Encode(key);
+            return this.Find(key,bytes,this.HashOf(key,bytes),out _);
+        }else{
+            return this.Find(key,default,this.HashOf(key,default),out _);
+        }
+    }
+    /// <summary>キーを書き出す。次に書き出すまで使える。</summary>
+    private ReadOnlySpan<byte> Encode(TKey key){
+        var length=this.keys.GetEncodedLength(key);
+        if(this.buffer is null||this.buffer.Memory.Length<length){
+            var larger=this.scope.Rent(Math.Max(length,16));
+            this.buffer?.Dispose();
+            this.buffer=larger;
+        }else{
+        }
+        var to=this.buffer.Memory.Span[..length];
+        to.Clear();
+        this.keys.Encode(key,to);
+        return to;
+    }
+    private ulong HashOf(TKey key,ReadOnlySpan<byte> bytes){
+        if(this.comparer is null){
+            return RowBytes.Hash(bytes);
+        }else if(key is null){
+            return 0;
+        }else{
+            // 比較器のハッシュ値は偏ることがあるので、索引の全体へ散らす
+            var hash=(uint)this.comparer.GetHashCode(key)*0x9E3779B97F4A7C15UL;
+            return hash^hash>>32;
+        }
+    }
+    /// <param name="slot">見つからなければ、足すときに使う枠。</param>
+    /// <returns>グループの場所。なければ0。</returns>
+    private long Find(TKey key,ReadOnlySpan<byte> bytes,ulong hash,out long slot){
+        var slots=(Slot*)this.index.Start;
+        slot=(long)(hash&(ulong)(this.slots-1));
+        while(true){
+            var group=slots[slot].Group;
+            if(group==0){
+                return 0;
+            }else if(slots[slot].Hash==hash&&this.Matches(group,key,bytes)){
+                return group;
+            }else{
+                slot=(slot+1)&(this.slots-1);
+            }
+        }
+    }
+    private bool Matches(long group,TKey key,ReadOnlySpan<byte> bytes){
+        var stored=this.KeyBytes(group);
+        this.scope.Budget.RecordTemporaryRead(stored.Length);
+        if(this.comparer is null){
+            return stored.SequenceEqual(bytes);
+        }else{
+            return this.comparer.Equals(key,this.DecodeKey(group));
+        }
+    }
+    private long FreeSlot(Slot* table,long size,ulong hash){
+        var slot=(long)(hash&(ulong)(size-1));
+        while(table[slot].Group!=0){
+            slot=(slot+1)&(size-1);
+        }
+        return slot;
+    }
+    private void GrowIndex(){
+        var size=checked(this.slots*2);
+        var larger=new MappedTemporaryFile(this.scope,this.scope.CreateTemporaryFile(this.root),checked(size*sizeof(Slot)));
+        var from=(Slot*)this.index.Start;
+        var to=(Slot*)larger.Start;
+        for(var i=0L;i<this.slots;i++){
+            if(from[i].Group!=0){
+                to[this.FreeSlot(to,size,from[i].Hash)]=from[i];
+            }else{
+            }
+        }
+        this.index.Dispose();
+        this.index=larger;
+        this.slots=size;
+    }
+    private static long Align(long at)=>(at+7)&~7L;
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]private ref Header HeaderAt(long group)=>ref *(Header*)(this.rows.Start+group);
+    private ReadOnlySpan<byte> KeyBytes(long group)=>new(this.rows.Start+group+HeaderBytes,this.HeaderAt(group).KeyLength);
+    private TKey DecodeKey(long group){
+        this.Check();
+        var bytes=this.KeyBytes(group);
+        this.ReserveDecoded(bytes.Length);
+        return this.keys.Decode(bytes);
+    }
+    /// <summary>値に戻すときに使うメモリを予約する。いちばん大きいものの分だけを持ち続ける。</summary>
+    private void ReserveDecoded(int length){
+        var size=checked(96+4L*length);
+        if(size<=this.decoded.Bytes){
+        }else if(size>this.scope.Budget.MemoryLimitBytes){
+            throw new ResourceLimitException(ResourceLimitKind.SingleElement,size,this.scope.Budget.MemoryLimitBytes);
+        }else{
+            this.decoded.Resize(size);
+        }
     }
     private IEnumerable<TElement> ReadValues(long group){
         using var operation=this.scope.EnterDependent();
-        this.Check();
-        this.groups.Position=group;var next=ReadLong(this.groups);
-        while(next>=0){
-            this.Check();
-            this.values.Position=next;
-            var header=ReadValueHeader(this.values);
-            next=header.Next;var length=header.Length;
-            using var decoded=this.scope.Budget.ReserveMemory(checked(96+4L*length));
-            TElement value;
-            using(var buffer=this.scope.Rent(length)){
-                this.values.ReadExactly(buffer.Memory.Span);value=this.elements.Decode(buffer.Memory.Span);
-            }
-            yield return value;
+        for(var at=this.FirstElement(group);at!=0;){
+            yield return this.ReadNext(ref at);
         }
     }
-    private void Check(){ObjectDisposedException.ThrowIf(this.disposed,this);this.scope.ThrowIfUnavailable();}
+    private long FirstElement(long group){
+        this.Check();
+        return this.HeaderAt(group).First;
+    }
+    /// <summary>要素を値に戻し、<paramref name="at"/> を同じキーの次の要素へ進める。最後なら0にする。</summary>
+    internal TElement ReadNext(ref long at){
+        this.Check();
+        ref var element=ref *(Element*)(this.rows.Start+at);
+        var bytes=new ReadOnlySpan<byte>(this.rows.Start+at+ElementBytes,element.Length);
+        at=element.Next;
+        this.scope.Budget.RecordTemporaryRead(ElementBytes+bytes.Length);
+        if(typeof(TElement)==typeof(NoElement)){
+            return default!;
+        }else{
+            this.ReserveDecoded(bytes.Length);
+            return this.elements!.Decode(bytes);
+        }
+    }
+    private void Check(){
+        ObjectDisposedException.ThrowIf(this.disposed,this);
+        this.scope.ThrowIfUnavailable();
+    }
     public void Dispose(){
-        if(this.disposed){return;}
+        if(this.disposed){
+            return;
+        }else{
+        }
         this.disposed=true;
-        try{this.index.Dispose();}finally{try{this.groups.Dispose();}finally{this.values.Dispose();this.scope.Release(this);}}
+        try{
+            // 作る途中で失敗したときは null のものがある
+            this.index?.Dispose();
+        }finally{
+            try{
+                this.rows?.Dispose();
+            }finally{
+                this.buffer?.Dispose();
+                this.decoded.Dispose();
+                this.scope.Release(this);
+            }
+        }
     }
-    private static int ReadInt(Stream stream){Span<byte> bytes=stackalloc byte[4];stream.ReadExactly(bytes);return BinaryPrimitives.ReadInt32LittleEndian(bytes);}
-    private static long ReadLong(Stream stream){Span<byte> bytes=stackalloc byte[8];stream.ReadExactly(bytes);return BinaryPrimitives.ReadInt64LittleEndian(bytes);}
-    private static (long Next,int Length) ReadValueHeader(Stream stream){
-        Span<byte> bytes=stackalloc byte[12];
-        stream.ReadExactly(bytes);
-        return (BinaryPrimitives.ReadInt64LittleEndian(bytes),BinaryPrimitives.ReadInt32LittleEndian(bytes[8..]));
-    }
-    private static void WriteLong(Stream stream,long value){Span<byte> bytes=stackalloc byte[8];BinaryPrimitives.WriteInt64LittleEndian(bytes,value);stream.Write(bytes);}
-    private sealed class Group(DiskLookup<TKey,TElement> owner,long offset):IGrouping<TKey,TElement>,IKnownGroupingCount{
-        private readonly DiskLookup<TKey,TElement> owner=owner;
-        private readonly long offset=offset;
-        public TKey Key=>this.owner.ReadKey(this.offset);
-        long IKnownGroupingCount.Count{get{this.owner.Check();this.owner.groups.Position=this.offset+16;return ReadLong(this.owner.groups);}}
-        public IEnumerator<TElement> GetEnumerator()=>this.owner.ReadValues(this.offset).GetEnumerator();
+    private sealed class Group(DiskLookup<TKey,TElement> owner,long at):IGrouping<TKey,TElement>,IKnownGroupingCount{
+        public TKey Key=>owner.DecodeKey(at);
+        long IKnownGroupingCount.Count{
+            get{
+                owner.Check();
+                return owner.HeaderAt(at).Count;
+            }
+        }
+        public IEnumerator<TElement> GetEnumerator()=>owner.ReadValues(at).GetEnumerator();
         IEnumerator IEnumerable.GetEnumerator()=>this.GetEnumerator();
     }
 }

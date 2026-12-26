@@ -24,7 +24,7 @@ public partial class ScopedQuery<T>{
         ArgumentNullException.ThrowIfNull(keySelector);ArgumentNullException.ThrowIfNull(elementSelector);
         return new(this.Scope,Build);
         IEnumerable<IGrouping<TKey,TElement>> Build(){
-            var lookup=new ScopedLookup<TKey,TElement>(this.Scope,comparer,storageSource:this.storageSource);
+            var lookup=ScopedLookup<TKey,TElement>.Create(this.Scope,comparer,storageSource:this.storageSource);
             var complete=false;
             try{
                 foreach(var value in this.Items()){lookup.Add(keySelector(value),elementSelector(value));}
@@ -40,10 +40,12 @@ public partial class ScopedQuery<T>{
         IEnumerable<TResult> Build(){
             using var outer=this.Items().GetEnumerator();
             if(!outer.MoveNext()){yield break;}
-            using var lookup=new ScopedLookup<TKey,TInner>(this.Scope,comparer);
+            using var lookup=ScopedLookup<TKey,TInner>.Create(this.Scope,comparer);
             foreach(var value in this.Source(inner)){this.Scope.ThrowIfUnavailable();lookup.Add(innerKeySelector(value),value);}
             do{
-                foreach(var match in lookup.Match(outerKeySelector(outer.Current))){yield return resultSelector(outer.Current,match);}
+                for(var at=lookup.FindFirst(outerKeySelector(outer.Current));at!=0;){
+                    yield return resultSelector(outer.Current,lookup.ReadNext(ref at));
+                }
             }while(outer.MoveNext());
         }
     }
@@ -52,10 +54,9 @@ public partial class ScopedQuery<T>{
         ArgumentNullException.ThrowIfNull(selector);
         return new(this.Scope,Build);
         IEnumerable<T> Build(){
-            using var lookup=new ScopedLookup<TKey,byte>(this.Scope,comparer);
+            using var lookup=ScopedLookup<TKey,NoElement>.Create(this.Scope,comparer);
             foreach(var value in this.Items()){
-                var key=selector(value);
-                if(!lookup.ContainsKey(key)){lookup.Add(key,0);yield return value;}
+                if(lookup.TryAddKey(selector(value),default)){yield return value;}
             }
         }
     }
@@ -66,19 +67,18 @@ public partial class ScopedQuery<T>{
         ArgumentNullException.ThrowIfNull(second);
         return new(this.Scope,Build);
         IEnumerable<T> Build(){
-            using var lookup=new ScopedLookup<T,byte>(this.Scope,comparer);
-            using var emitted=present?new ScopedLookup<T,byte>(this.Scope,comparer):null;
+            using var lookup=ScopedLookup<T,NoElement>.Create(this.Scope,comparer);
+            ScopedLookup<T,NoElement>? created=null;
+            if(present){created=ScopedLookup<T,NoElement>.Create(this.Scope,comparer);}
+            using var emitted=created;
             foreach(var value in this.Source(second)){
                 this.Scope.ThrowIfUnavailable();
-                if(!lookup.ContainsKey(value)){lookup.Add(value,0);}
+                lookup.TryAddKey(value,default);
             }
             foreach(var value in this.Items()){
-                if(lookup.ContainsKey(value)!=present){continue;}
                 if(emitted is null){
-                    lookup.Add(value,0);
-                    yield return value;
-                }else if(!emitted.ContainsKey(value)){
-                    emitted.Add(value,0);
+                    if(lookup.TryAddKey(value,default)){yield return value;}
+                }else if(lookup.ContainsKey(value)&&emitted.TryAddKey(value,default)){
                     yield return value;
                 }
             }

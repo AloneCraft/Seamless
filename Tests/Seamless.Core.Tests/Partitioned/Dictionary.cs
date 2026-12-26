@@ -152,6 +152,42 @@ public class Dictionary{
         Assert.Equal("short",target[1]);
         Assert.True(store.Budget.TemporaryStorageBytes>0);
     }
+    /// <summary>ディスクの上限に達した後も、入った行は全部読める。</summary>
+    [Fact,Trait("Category","Unit")]public void ReadsAfterDiskLimit(){
+        using var store=CommonStore.CreateTemporary(new(){MemoryBytes=2L<<20,DiskBytes=3L<<20});
+        using var data=store.CreatePartitioned<int,string>();
+        using var target=data.Create();
+        var added=0;
+        var error=Assert.Throws<ResourceLimitException>(()=>{
+            for(;added<10_000_000;added++){
+                target.Add(added,"value "+added);
+            }
+        });
+        Assert.Equal(ResourceLimitKind.TemporaryStorage,error.Kind);
+        for(var turn=0;turn<3;turn++){
+            var order=System.Linq.Enumerable.ToArray(System.Linq.Enumerable.Range(0,added));
+            new Random(turn).Shuffle(order);
+            foreach(var i in order){
+                Assert.True(target.TryGetValue(i,out var value));
+                Assert.Equal("value "+i,value);
+            }
+            var values=new string[added];
+            var found=new bool[added];
+            Assert.Equal(added,target.TryGetValues(order,values,found));
+            var count=0;
+            foreach(var row in target){
+                Assert.Equal("value "+row.Key,row.Value);
+                count++;
+            }
+            Assert.Equal(added,count);
+        }
+        // 消せば、また足せる
+        for(var i=0;i<added;i++){
+            Assert.True(target.Remove(i));
+        }
+        target.Add(1,"again");
+        Assert.Equal("again",target[1]);
+    }
     [Fact,Trait("Category","Unit")]public void MemoryStoreStopsAtLimit(){
         using var store=CommonStore.CreateMemory(Limits(Small));
         using var data=store.CreatePartitioned<int,Wide>();

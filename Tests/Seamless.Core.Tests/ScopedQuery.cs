@@ -54,7 +54,8 @@ public sealed class ScopedQuery(Xunit.Abstractions.ITestOutputHelper output){
                 Assert.Equal(Enumerable.Range(0,300),groups.Select(group=>group.Key));
                 Assert.All(groups,group=>Assert.Equal(group.Key,Assert.Single(group)));
                 Assert.Single(Directory.GetFiles(normal,"*.tmp",SearchOption.AllDirectories));
-                Assert.Equal(4,Directory.GetFiles(alternate,"*.tmp",SearchOption.AllDirectories).Length);
+                // 索引と中身の2本
+                Assert.Equal(2,Directory.GetFiles(alternate,"*.tmp",SearchOption.AllDirectories).Length);
             }
             Assert.Empty(Directory.EnumerateFileSystemEntries(normal));
             Assert.Empty(Directory.EnumerateFileSystemEntries(alternate));
@@ -100,7 +101,7 @@ public sealed class ScopedQuery(Xunit.Abstractions.ITestOutputHelper output){
                 Assert.Equal(count,groups.Length);
                 Assert.InRange(scope.Budget.PeakMemoryBytes,1,memory);
                 Assert.InRange(scope.Budget.PeakTemporaryStorageBytes,1,disk);
-                Assert.Equal(4,Directory.GetFiles(alternate,"*.tmp",SearchOption.AllDirectories).Length);
+                Assert.Equal(2,Directory.GetFiles(alternate,"*.tmp",SearchOption.AllDirectories).Length);
                 using(var watcher=new FileSystemWatcher(alternate,"store-*"){NotifyFilter=NotifyFilters.DirectoryName}){
                     var created=new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
                     watcher.Created+=(_,eventArgs)=>created.TrySetResult(eventArgs.FullPath);
@@ -120,14 +121,14 @@ public sealed class ScopedQuery(Xunit.Abstractions.ITestOutputHelper output){
                     using var next=ExecutionStore.CreateTemporaryForSharedWhere(rows,"probe");
                     Assert.Equal(whereDefault,Path.GetDirectoryName(next.DirectoryPath));
                 }
-                Assert.Equal(4,Directory.EnumerateFileSystemEntries(alternate,"*",SearchOption.AllDirectories).Count(path=>path.EndsWith(".tmp",StringComparison.Ordinal)));
+                Assert.Equal(2,Directory.EnumerateFileSystemEntries(alternate,"*",SearchOption.AllDirectories).Count(path=>path.EndsWith(".tmp",StringComparison.Ordinal)));
                 Assert.All(groups,group=>Assert.Equal(group.Key,Assert.Single(group)));
                 Assert.Equal(count,Enumerable.Count(Enumerable.Distinct(Enumerable.SelectMany(groups,group=>group))));
             }
             Assert.Empty(Directory.EnumerateFileSystemEntries(alternate));
             using(var nextScope=new Scope(new(){TemporaryDirectory=normal,MemoryLimitBytes=memory,TemporaryStorageLimitBytes=disk,ParentBudget=host})){
                 Assert.Equal(count,Enumerable.Count(nextScope.Query(rows).GroupBy(value=>value)));
-                Assert.Equal(4,Directory.GetFiles(normal,"*.tmp",SearchOption.AllDirectories).Length);
+                Assert.Equal(2,Directory.GetFiles(normal,"*.tmp",SearchOption.AllDirectories).Length);
             }
             var snapshot=Assert.IsType<OptimizationDecisionSnapshot>(profiler.Complete().OptimizationDecisions);
             Assert.Equal(0,snapshot.DroppedDecisions);
@@ -251,7 +252,7 @@ public sealed class ScopedQuery(Xunit.Abstractions.ITestOutputHelper output){
     [InlineData(false)]
     [InlineData(true)]
     public void DiskGroupByReleasesReservationsWhenBuildFails(bool diskBudget){
-        using var scope=new Scope(new(){MemoryLimitBytes=8192,TemporaryStorageLimitBytes=diskBudget?2048:1048576});
+        using var scope=new Scope(new(){MemoryLimitBytes=8192,TemporaryStorageLimitBytes=diskBudget?8192:1048576});
         var query=scope.Query(Enumerable.Range(0,500)).GroupBy(i=>i%4,i=>!diskBudget&&i==400?throw new FormatException():i);
         if(diskBudget){
             Assert.Equal(ResourceLimitKind.TemporaryStorage,Assert.Throws<ResourceLimitException>(()=>Enumerable.ToArray(query)).Kind);
