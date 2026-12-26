@@ -15,7 +15,8 @@ public sealed class OracleWindows(ITestOutputHelper output){
     private const string ambiguous="空の文字列にも NULL にもなる値";
     /// <param name="Nulls">NULL を許す文字の列の表で、書かずに断る理由。空なら書ける。</param>
     /// <param name="Empties">空の文字列を持つ文字の列の表で、書かずに断る理由。空なら書ける。</param>
-    private sealed record Shape(string Name,string Sql,string Nulls="",string Empties="");
+    /// <param name="Ordered">行の順番も比べる。</param>
+    private sealed record Shape(string Name,string Sql,string Nulls="",string Empties="",bool Ordered=false);
     private static readonly Shape[] shapes=[
         // ---- 文字の組と順位。大文字と小文字、後ろの空白、空の文字列、NULL ----
         new("RankName","SELECT Id,RANK() OVER(ORDER BY Name) AS A,DENSE_RANK() OVER(ORDER BY Name DESC) AS B FROM dbo.Texts WHERE Id<9 OR Id=16"),
@@ -37,7 +38,7 @@ public sealed class OracleWindows(ITestOutputHelper output){
         new("LagIsNull","SELECT Id,CASE WHEN LAG(Name) OVER(ORDER BY Id) IS NULL THEN 1 ELSE 0 END AS A FROM dbo.Texts",Empties:ambiguous),
         new("LagSame","SELECT Id,CASE WHEN LAG(Name,1,N'none') OVER(ORDER BY Id)=Name THEN 1 ELSE 0 END AS A FROM dbo.Texts"),
         new("LagJoined","SELECT Id,N'<'+LAG(Name) OVER(ORDER BY Id DESC)+N'>' AS A FROM dbo.Texts",Empties:ambiguous),
-        new("LagSpaces","SELECT Id,DATALENGTH(LAG(Name,1,N'ab  ') OVER(ORDER BY Id)) AS A FROM dbo.Texts",Empties:"?"),
+        new("LagSpaces","SELECT Id,DATALENGTH(LAG(Name,1,N'ab  ') OVER(ORDER BY Id)) AS A FROM dbo.Texts"),
         new("ExtremeName","SELECT Id,MIN(Name) OVER(PARTITION BY Id) AS A,MAX(Code) OVER(PARTITION BY Id) AS B FROM dbo.Texts",Empties:ambiguous),
         new("ExtremeRunning","SELECT Id,MAX(Name) OVER(ORDER BY Id) AS A FROM dbo.Texts WHERE Id IN(6,7,8,16)",Empties:ambiguous),
         // ---- 数の前後の行 ----
@@ -67,11 +68,11 @@ public sealed class OracleWindows(ITestOutputHelper output){
         new("GroupTwo","SELECT City,CustomerId,COUNT(*) AS N,LAG(COUNT(*)) OVER(PARTITION BY City ORDER BY CustomerId) AS Back FROM dbo.Orders WHERE Total>0 GROUP BY City,CustomerId"),
         new("GroupName","SELECT COUNT(*) AS N,MAX(Id) AS Last,RANK() OVER(ORDER BY Name) AS A,DENSE_RANK() OVER(ORDER BY Name DESC) AS B,COUNT(*) OVER(PARTITION BY Name) AS C FROM dbo.Texts WHERE Id<9 GROUP BY Name"),
         new("GroupExact","SELECT COUNT(*) AS N,RANK() OVER(ORDER BY Exact) AS A,COUNT(Exact) OVER() AS B FROM dbo.Texts GROUP BY Exact"),
-        new("GroupCounted","SELECT Code,COUNT(MAX(Name)) OVER() AS A FROM dbo.Texts WHERE Id IN(1,6,7,8) GROUP BY Code",Empties:"?"),
+        new("GroupCounted","SELECT Code,COUNT(MAX(Name)) OVER() AS A FROM dbo.Texts WHERE Id IN(1,6,7,8) GROUP BY Code"),
         new("GroupNothing","SELECT COUNT(*) AS N,ROW_NUMBER() OVER(ORDER BY COUNT(*)) AS One FROM dbo.Orders"),
-        new("Distinct","SELECT DISTINCT City,COUNT(*) OVER(PARTITION BY City) AS N FROM dbo.Orders"),
-        new("TopTwo","SELECT TOP(2) Id,ROW_NUMBER() OVER(ORDER BY Id DESC) AS R,COUNT(*) OVER() AS N FROM dbo.Orders ORDER BY Id"),
-        new("OrderByNumber","SELECT Id,SUM(Total) OVER(ORDER BY Id) AS S FROM dbo.Orders ORDER BY ROW_NUMBER() OVER(PARTITION BY City ORDER BY Id),Id"),
+        new("DistinctCity","SELECT DISTINCT City,COUNT(*) OVER(PARTITION BY City) AS N FROM dbo.Orders"),
+        new("TopTwo","SELECT TOP(2) Id,ROW_NUMBER() OVER(ORDER BY Id DESC) AS R,COUNT(*) OVER() AS N FROM dbo.Orders ORDER BY Id",Ordered:true),
+        new("OrderByNumber","SELECT Id,SUM(Total) OVER(ORDER BY Id) AS S FROM dbo.Orders ORDER BY ROW_NUMBER() OVER(PARTITION BY City ORDER BY Id),Id",Ordered:true),
         new("JoinOuter","SELECT o.Id,c.Name,ROW_NUMBER() OVER(PARTITION BY c.Id ORDER BY o.Id) AS N,LAG(c.Name) OVER(ORDER BY o.Id) AS Back,RANK() OVER(ORDER BY c.Name) AS R FROM dbo.Orders AS o LEFT JOIN dbo.Customers AS c ON c.Id=o.CustomerId"),
         new("Nested","SELECT y.Id,y.N,SUM(y.N) OVER(ORDER BY y.N) AS S FROM (SELECT x.Id,ROW_NUMBER() OVER(ORDER BY x.R,x.Id) AS N FROM (SELECT Id,RANK() OVER(ORDER BY Total) AS R FROM dbo.Orders) AS x) AS y"),
         new("NestedText","SELECT x.Id,COUNT(*) OVER(PARTITION BY x.Back) AS N,RANK() OVER(ORDER BY x.Back) AS R FROM (SELECT Id,LAG(Name,1,N'none') OVER(ORDER BY Id) AS Back FROM dbo.Texts WHERE Id<9) AS x"),
@@ -125,8 +126,9 @@ public sealed class OracleWindows(ITestOutputHelper output){
         foreach(var definition in written.Where(item=>!server.Failures.ContainsKey(item.Name))){
             var item=new CrossCase(definition.Name,"","procedure","",[]);
             var expected=csharp.Ask(item,null)??csharp.AskWritten(definition.Name);
-            // 行の順番は決まっていないので、並べ直して比べる。
-            expected=expected with{Results=expected.Results?.Select(static result=>result with{Ordered=false}).ToArray(),Returned=null};
+            // 行の順番が決まっていなければ、並べ直して比べる。
+            var ordered=shapes.Single(shape=>shape.Name==definition.Name).Ordered;
+            expected=expected with{Results=expected.Results?.Select(result=>result with{Ordered=ordered}).ToArray(),Returned=null};
             var difference=CrossProductFiles.Difference(expected,await server.CallAsync(item,definition,null,expected,tables) with{OpenTransactions=null,Tables=null,Returned=null});
             output.WriteLine(definition.Name+"|"+expected.Error?.Kind+string.Join(" ",expected.Results?.SelectMany(static result=>result.Rows).Select(static row=>string.Join(",",row.Select(static value=>value??"NULL")))??[]));
             if(difference is null){same++;}else{problems.Add(definition.Name+"\n  "+difference);}
