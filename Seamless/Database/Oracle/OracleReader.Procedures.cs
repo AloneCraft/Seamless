@@ -26,6 +26,8 @@ internal sealed partial class OracleReader{
     private int guards;
     // 受け止めた例外を、RAISE でもう一度起こせるか。
     private bool caught;
+    // エラーの受け止めの中か。その中の BEGIN … EXCEPTION の中も含む。
+    private bool handling;
     // 名前の無い所では null。
     private ImmutableStack<string?> loops=[];
     // 行を返した、カーソルの引数。
@@ -263,7 +265,7 @@ internal sealed partial class OracleReader{
         return reached;
     }
     private bool Guarded(OracleBlock block){
-        var (raised,before)=(this.caught,this.state);
+        var (raised,within,before)=(this.caught,this.handling,this.state);
         if(block.Handlers.SelectMany(static handler=>handler.Names).Any(name=>this.exceptions.TryGetValue(name,out var own)&&own.Number is null)
             &&Within(block.Statements).OfType<OracleCallStatement>().Any(call=>this.Called(call)?.Raises==true)){throw Refuse("呼び出す手続きの中で作った例外と、この手続きで作った例外を、見分けられません。");}
         this.Line("BEGIN TRY");
@@ -275,7 +277,7 @@ internal sealed partial class OracleReader{
         this.Line("BEGIN CATCH");
         // どの文で失敗したかによって、変数の値が違う。
         this.state=this.Loosened();
-        (this.caught,this.uncounted)=(true,true);
+        (this.caught,this.handling,this.uncounted)=(true,true,true);
         var branches=new List<(string? Condition,Func<bool> Body)>();
         foreach(var handler in block.Handlers){
             var others=handler.Names.Contains("OTHERS");
@@ -297,10 +299,16 @@ internal sealed partial class OracleReader{
             handled=this.Branch([..branches]);
         }
         this.Line("END CATCH");
-        this.caught=raised;
+        (this.caught,this.handling)=(raised,within);
         this.state=reached?handled?Joined(after,this.state):after:this.state;
         this.uncounted=true;
         return reached||handled;
+    }
+    /// <summary>受け止めたエラーの文。RAISE_APPLICATION_ERROR の文は元と同じ形になり、ほかの文は変わる。</summary>
+    private OracleValue ErrorText(){
+        if(!this.handling){throw Refuse("SQLERRM(起きたエラーの文)は、手続きのエラーの受け止めの中だけを変換できます。");}
+        this.Notes["ERROR_TEXT"]="SQLERRM の文は、RAISE_APPLICATION_ERROR で付けた文だけが、元の DB と同じになります。ほかのエラーの文は変わり、先頭の「ORA-番号: 」も付きません。文を比べたり切り出したりする所を確かめてください。受け止めの中で RAISE_APPLICATION_ERROR をもう一度受け止めると、元の DB では外側の文が消えますが、取り込んだ後は残ります。";
+        return new($"LEFT(CASE WHEN ERROR_NUMBER() BETWEEN {Text(errors+20000)} AND {Text(errors+20999)} THEN CONCAT(N'ORA-',ERROR_NUMBER()-{Text(errors)},N': ',ERROR_MESSAGE()) ELSE ERROR_MESSAGE() END,512)",OracleKind.Text,"nvarchar"){Length=512,IsWide=true,NotNull=true};
     }
     /// <summary>この例外を受け止める条件。</summary>
     private string Caught(string name){
