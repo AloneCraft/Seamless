@@ -191,6 +191,8 @@ public abstract partial class DatabaseContainer{
     }
     protected string TransactionCodecIdentity<TKey,TRecord>(string name){
         var identity=name+"|"+this.executionResources.Codecs.Get<TKey>().FormatId+"|"+this.executionResources.Codecs.Get<TRecord>().FormatId;
+        // 値をそろえずに書いた取引の記録は、等しいキーを別の行として戻すので読まない
+        identity+="|NormalizedV1";
         if(this.Options.TransactionHistory is not null){identity+="|DeferredMvccV1";}
         if(this.Options.RecordSerialization==DatabaseRecordSerialization.CanonicalV1){identity+="|CanonicalStoreV1";}
         if(this.Options.RecordSerialization==DatabaseRecordSerialization.RecordGraphV1){identity+="|RecordGraphStoreV1";}

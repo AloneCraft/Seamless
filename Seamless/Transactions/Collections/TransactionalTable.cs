@@ -33,7 +33,9 @@ public sealed class TransactionalTable<TKey,TRecord>:IContextualTransactionParti
         Func<IEnumerator<KeyValuePair<TKey,TRecord>>> openRows,Action<TKey>? checkWriteKey,bool detachedBaseRows=false,
         Func<long?>? knownRowCount=null,Func<(long Rows,ulong Residency)?>? joinWorkload=null){
         this.Partition=partition;this.TableId=tableId;this.CodecIdentity=codecIdentity;this.resources=resources;this.memoryLimit=memoryLimit;
-        this.read=read;this.write=write;this.remove=remove;this.keyOf=keyOf;this.openRows=openRows;this.checkWriteKey=checkWriteKey;
+        this.read=read;this.write=write;this.remove=remove;this.keyOf=global::Seamless.Collections.StoredValue<TKey>.Key(keyOf);this.openRows=openRows;this.checkWriteKey=checkWriteKey;
+        global::Seamless.Collections.StoredValue<TKey>.ThrowIfRefused();
+        global::Seamless.Collections.StoredValue<TRecord>.ThrowIfRefused();
         this.detachedBaseRows=detachedBaseRows;
         this.knownRowCount=knownRowCount;this.joinWorkload=joinWorkload;
     }
@@ -69,6 +71,14 @@ public sealed class TransactionalTable<TKey,TRecord>:IContextualTransactionParti
         if(!this.resources.Codecs.GetEqualityComparer<TKey>().Equals(key,this.keyOf(row))){throw new InvalidDataException("WAL row/key mismatch.");}
         write(key,row);
     }
+    /// <summary>競合の判定、変更集合、保存先に、同じ形のキーを渡す。RecordGraph の変換は、クラスを自分でそろえる。</summary>
+    private TKey Normalize(TKey key){
+        if(this.resources.Codecs.UsesRecordGraphSerialization){
+            return global::Seamless.Collections.StoredValue<TKey>.NormalizeStruct(key);
+        }else{
+            return global::Seamless.Collections.StoredValue<TKey>.Normalize(key);
+        }
+    }
     private TRecord Snapshot(TRecord value){using var bytes=this.resources.Encode(value);return this.resources.Codecs.Get<TRecord>().Decode(bytes.Memory.Span);}
     internal sealed class Changes:ITableChanges<TKey,TRecord>{
         private readonly TransactionalTable<TKey,TRecord> table;
@@ -88,6 +98,7 @@ public sealed class TransactionalTable<TKey,TRecord>:IContextualTransactionParti
             ?this.table.joinWorkload?.Invoke():null;
         public (bool Found,TRecord Row) Read(TKey key){
             this.context?.ThrowIfUnavailable();
+            key=this.table.Normalize(key);
             if(this.changes.TryGetValue(key,out var change)){
                 if(change.Deleted){return(false,default!);}return(true,this.table.Snapshot(change.Record));
             }
@@ -107,12 +118,14 @@ public sealed class TransactionalTable<TKey,TRecord>:IContextualTransactionParti
         public void Set(TKey key,TRecord row){
             this.context?.EnsureWritable();
             this.context?.CheckTableAccess(this.table,true);
+            key=this.table.Normalize(key);
+            row=global::Seamless.Collections.StoredValue<TRecord>.NormalizeStruct(row);
             if(!this.table.resources.Codecs.GetEqualityComparer<TKey>().Equals(key,this.table.keyOf(row))){throw new ArgumentException("Record key does not match the indexer key.",nameof(row));}
             this.table.checkWriteKey?.Invoke(key);
             this.changes.Set(key,new(false,this.table.Snapshot(row)));
         }
         public bool Add(TRecord row){this.context?.EnsureWritable();this.context?.CheckTableAccess(this.table,true);var key=this.table.keyOf(row);if(this.Read(key).Found){return false;}this.Set(key,row);return true;}
-        public bool Remove(TKey key){this.context?.EnsureWritable();this.context?.CheckTableAccess(this.table,true);if(!this.Read(key).Found){return false;}this.changes.Set(key,new(true,default!));return true;}
+        public bool Remove(TKey key){this.context?.EnsureWritable();this.context?.CheckTableAccess(this.table,true);key=this.table.Normalize(key);if(!this.Read(key).Found){return false;}this.changes.Set(key,new(true,default!));return true;}
         public IEnumerable<TRecord> Rows(QueryScanInput? input=null){
             this.context?.ThrowIfUnavailable();
             if(this.context is{IsReadOnly:true,Domain:null} context){
@@ -188,6 +201,8 @@ public sealed class TransactionCollection<TKey,TRecord>:global::Seamless.Databas
     private Action<IReadOnlyList<TRecord>,IReadOnlyList<TRecord>,StatementType>? afterWrite;
     internal Action? CheckTruncate{get;set;}
     internal TransactionCollection(ITransactionalTable<TKey,TRecord> table,TransactionScope scope,Func<TRecord,TKey> keyOf){this.table=table;this.scope=scope;this.keyOf=keyOf;}
+    /// <summary>書く行をそろえる。検査、副索引、トリガーにも、保存するのと同じ値を渡す。</summary>
+    private static TRecord Normalize(TRecord row)=>global::Seamless.Collections.StoredValue<TRecord>.NormalizeStruct(row);
     internal TransactionCollection<TKey,TRecord> WithRules(Action<TRecord>? check,Action<IReadOnlyList<TRecord>>? afterInsert,Action<int>? insteadOfDelete=null,
         Action<IReadOnlyList<TRecord>,IReadOnlyList<TRecord>,StatementType>? afterWrite=null){
         this.check=check;
@@ -257,6 +272,7 @@ public sealed class TransactionCollection<TKey,TRecord>:global::Seamless.Databas
         set=>_=this.Update(key,_=>value);
     }
     internal override void SetStorageRow(TKey key,TRecord row)=>this.Use(changes=>{
+        row=Normalize(row);
         this.check?.Invoke(row);
         changes.Set(key,row);
         return true;
@@ -278,6 +294,7 @@ public sealed class TransactionCollection<TKey,TRecord>:global::Seamless.Databas
         return this.InsertRow(row);
     }
     private bool InsertRow(TRecord row)=>this.Use(changes=>{
+        row=Normalize(row);
         this.check?.Invoke(row);
         return changes.Add(row);
     });
@@ -294,7 +311,8 @@ public sealed class TransactionCollection<TKey,TRecord>:global::Seamless.Databas
             using var resources=notifyAfterInsert&&this.afterInsert is not null||notifyAfterWrite&&this.afterWrite is not null?this.CreateQueryScope():null;
             using var inserted=resources is null?null:new global::Seamless.Collections.Persisted.ScopedBufferedSequence<TRecord>(resources);
             var count=0L;
-            foreach(var row in rows){
+            foreach(var input in rows){
+                var row=Normalize(input);
                 if(!this.InsertRow(row)){
                     if(rejectDuplicate){
                         var key=this.keyOf(row);
@@ -321,6 +339,7 @@ public sealed class TransactionCollection<TKey,TRecord>:global::Seamless.Databas
         }
     }
     public override bool Replace(TKey previousKey,TRecord row){
+        row=Normalize(row);
         if(this.check is null&&this.afterInsert is null&&this.insteadOfDelete is null&&this.afterWrite is null){return base.Replace(previousKey,row);}
         if(this.afterWrite is null){return this.Use(changes=>this.ReplaceRow(changes,previousKey,row,out _));}
         return this.WriteAndNotify(changes=>{
@@ -330,10 +349,12 @@ public sealed class TransactionCollection<TKey,TRecord>:global::Seamless.Databas
     }
     internal bool ReplaceWithCallback(TKey previousKey,TRecord row,Action<TRecord,TRecord> onUpdated)=>
         this.WriteAndNotify(changes=>{
+            row=Normalize(row);
             if(!this.ReplaceRow(changes,previousKey,row,out var previous)){return (false,[],[]);}
             return (true,[row],[previous]);
         },StatementType.Update,change=>onUpdated(change.Deleted[0],change.Inserted[0]));
     private bool ReplaceRow(ITableChanges<TKey,TRecord> changes,TKey previousKey,TRecord row,out TRecord previous){
+        row=Normalize(row);
         var before=changes.Read(previousKey);
         previous=before.Row;
         if(!before.Found){return false;}
@@ -404,7 +425,7 @@ public sealed class TransactionCollection<TKey,TRecord>:global::Seamless.Databas
         using var deleted=this.afterWrite is null&&onRemoved is null&&updateIndex is null?null:new global::Seamless.Collections.Persisted.ScopedBufferedSequence<TRecord>(resources);
         return this.RunStatement(StatementType.Delete,()=>{
             // 自分の表を読むキー列挙も、行を書き換える前に終える。
-            foreach(var key in keys??this.Select(this.keyOf)){selected.Append(key);}
+            foreach(var key in keys??this.Select(this.keyOf)){selected.Append(global::Seamless.Collections.StoredValue<TKey>.NormalizeStruct(key));}
             selected.Seal();
             if(this.insteadOfDelete is{} reject){
                 // 通知と取引取消は、表の読み取りで取得した取引アクセスを解放してから行う。
@@ -493,13 +514,13 @@ public sealed class TransactionCollection<TKey,TRecord>:global::Seamless.Databas
                 foreach(var update in updates){
                     var old=changes.Read(update.OldKey);
                     if(!old.Found){throw new InvalidOperationException("A merge source row no longer exists.");}
-                    var row=prepareUpdate is null?update.NewRecord:prepareUpdate(old.Row,update.NewRecord);
+                    var row=Normalize(prepareUpdate is null?update.NewRecord:prepareUpdate(old.Row,update.NewRecord));
                     this.check?.Invoke(row);
                     deleted?.Append(old.Row);
                     updated?.Append(row);
                 }
                 foreach(var insert in inserts){
-                    var row=prepareInsert is null?insert.NewRecord:prepareInsert(insert.NewRecord);
+                    var row=Normalize(prepareInsert is null?insert.NewRecord:prepareInsert(insert.NewRecord));
                     this.check?.Invoke(row);
                     added?.Append(row);
                 }

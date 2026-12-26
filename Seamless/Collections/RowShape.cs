@@ -294,7 +294,7 @@ internal static class RowSamples{
     internal static bool IsOpened(Type type)=>type.IsValueType&&!IsSingle(type)&&(!Padding.ContainsReferences(type)||IsPackable(type));
     private static bool IsCollection(Type type)=>type.IsGenericType&&Collections.ContainsKey(type.GetGenericTypeDefinition());
     internal static bool IsTuple(Type type)=>type.IsValueType&&(typeof(ITuple).IsAssignableFrom(type)||type.IsGenericType&&type.GetGenericTypeDefinition()==typeof(KeyValuePair<,>));
-    private static bool IsPackable(Type type)=>!type.IsAbstract&&type.GetCustomAttribute<global::MemoryPack.MemoryPackableAttribute>() is {GenerateType:global::MemoryPack.GenerateType.Object or global::MemoryPack.GenerateType.VersionTolerant or global::MemoryPack.GenerateType.CircularReference};
+    private static bool IsPackable(Type type)=>!type.IsAbstract&&MemoryPackShape.IsPacked(type);
     /// <summary>全部のフィールド。継承元の列が先で、同じ型の中は宣言した順。</summary>
     internal static IEnumerable<FieldInfo> Fields(Type type){
         if(!type.IsValueType&&type.BaseType is {} parent&&parent!=typeof(object)){

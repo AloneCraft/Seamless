@@ -66,6 +66,7 @@ public sealed partial class TransactionChangeSet<TKey,TRecord>:IDisposable
     public bool TryGetValue(TKey key,out TransactionChange<TRecord> change) {
         this.Check();
         if(this.UsesEncodedRecords){return this.TryReadEncoded(key,out change);}
+        key=global::Seamless.Collections.StoredValue<TKey>.Normalize(key);
         if(this.spill is null){return this.memoryChanges.TryGetValue(key,out change);}
         using var encoded=this.resources.Encode(key);
         if(!this.spill.TryGet(encoded.Memory.Span,out var offset)) {
@@ -79,6 +80,9 @@ public sealed partial class TransactionChangeSet<TKey,TRecord>:IDisposable
     public void Set(TKey key,TransactionChange<TRecord> change) {
         this.Check();
         if(this.UsesEncodedRecords){this.SetEncoded(key,change);return;}
+        // 途中経過も WAL も、等しい値を同じバイトにする。RecordGraph の変換は自分でそろえる
+        key=global::Seamless.Collections.StoredValue<TKey>.Normalize(key);
+        if(!change.Deleted){change=new(false,global::Seamless.Collections.StoredValue<TRecord>.Normalize(change.Record));}
         using var encodedChange=this.Encode(change);
         using var encodedKey=this.resources.Encode(key);
         if(this.spill is{} spilled) {

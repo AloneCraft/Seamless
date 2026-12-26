@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Diagnostics.CodeAnalysis;
 using System.Linq;
 using System.Reflection;
@@ -19,7 +20,8 @@ internal static class StoredValue<T>{
     private static readonly ValueStep[] Refusing=[];
     /// <summary>手順が触る範囲の長さ。</summary>
     private static readonly int Length;
-    private static readonly bool HasSteps;
+    /// <summary>そろえる物があるか。</summary>
+    internal static readonly bool HasSteps;
     /// <summary>そろえる物も、<see cref="HasNullOrNaN"/> で見つける物もない型か。</summary>
     internal static bool IsPlain=>!HasSteps&&Refusing.Length==0&&typeof(T).IsValueType;
     static StoredValue(){
@@ -59,6 +61,34 @@ internal static class StoredValue<T>{
         }else{
             return value;
         }
+    }
+    /// <summary>値型だけをそろえる。クラスの写しを作ると、同じ物を指しているかが変わる場所で使う。</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]internal static T NormalizeStruct(T value){
+        if(typeof(T).IsValueType){
+            return Normalize(value);
+        }else{
+            return value;
+        }
+    }
+    /// <summary>値の並びを、取り出すときに1つずつそろえる。クラスは <see cref="NormalizeStruct"/> と同じ。</summary>
+    internal static IEnumerable<T> NormalizeStructs(IEnumerable<T> values){
+        if(HasSteps&&typeof(T).IsValueType){
+            return values.Select(NormalizeStruct);
+        }else{
+            return values;
+        }
+    }
+    /// <summary>行からキーを取り出し、そろえる。行の型が自分で書いた <c>Equals</c> を持つと行の中はそろわないが、キーは必ずそろう。</summary>
+    internal static Func<TRecord,T> Key<TRecord>(Func<TRecord,T> keyOf){
+        if(!HasSteps||!typeof(T).IsValueType||keyOf.Target is KeyReader<TRecord>){
+            // 整数などのキーは、元の関数のまま使う。同じ関数かどうかを比べて結合の方法を選ぶ所がある
+            return keyOf;
+        }else{
+            return new KeyReader<TRecord>(keyOf).Read;
+        }
+    }
+    private sealed class KeyReader<TRecord>(Func<TRecord,T> keyOf){
+        internal T Read(TRecord record)=>Normalize(keyOf(record));
     }
     private static T Apply(T value){
         ThrowIfRefused();

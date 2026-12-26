@@ -74,13 +74,13 @@ public sealed class StoredTable<TKey,TRecord>:Table<TKey,TRecord>,global::System
     // 保存の仕組みを開かずに作る(使う表だけを開く)。sharedFactory は開いた後の取り直しに使う。
     internal StoredTable(DatabaseContainer database,Func<TRecord,TKey> keySelector,IDisposable ownedResources,string name,
         Func<global::Seamless.Collections.Tsavorite.IDictionary<TKey,TRecord>> opener,Action onOpened,Func<global::Seamless.Collections.Tsavorite.IDictionary<TKey,TRecord>> sharedFactory){
-        this.database=database;this.keySelector=keySelector;this.ownedResources=ownedResources;this.Name=name;this.opener=opener;this.onOpened=onOpened;this.sharedFactory=sharedFactory;
+        this.database=database;this.keySelector=global::Seamless.Collections.StoredValue<TKey>.Key(keySelector);this.ownedResources=ownedResources;this.Name=name;this.opener=opener;this.onOpened=onOpened;this.sharedFactory=sharedFactory;
     }
     private Func<global::Seamless.Collections.Tsavorite.IDictionary<TKey,TRecord>>? sharedFactory;
     private readonly Func<TRecord,TKey> keySelector;
     private readonly IDisposable ownedResources;
     private bool disposed;
-    internal StoredTable(DatabaseContainer database,Func<TRecord,TKey> keySelector,IDisposable ownedResources,string name){this.database=database;this.keySelector=keySelector;this.ownedResources=ownedResources;this.Name=name;}
+    internal StoredTable(DatabaseContainer database,Func<TRecord,TKey> keySelector,IDisposable ownedResources,string name){this.database=database;this.keySelector=global::Seamless.Collections.StoredValue<TKey>.Key(keySelector);this.ownedResources=ownedResources;this.Name=name;}
 
     internal StoredTable(
         DatabaseContainer database,
@@ -95,7 +95,7 @@ public sealed class StoredTable<TKey,TRecord>:Table<TKey,TRecord>,global::System
         ArgumentException.ThrowIfNullOrWhiteSpace(name);
         this.database=database;
         this.rows=rows;
-        this.keySelector=keySelector;
+        this.keySelector=global::Seamless.Collections.StoredValue<TKey>.Key(keySelector);
         this.ownedResources=ownedResources;
         this.Name=name;
         this.sharedFactory=sharedFactory;
@@ -156,6 +156,7 @@ public sealed class StoredTable<TKey,TRecord>:Table<TKey,TRecord>,global::System
         var normalize=this.GatewayNormalize;
         if(this.database.TryGatewayVersionedCollection(this,true,out var native)){
             if(normalize is not null){row=normalize(row);}
+            row=global::Seamless.Collections.StoredValue<TRecord>.Normalize(row);
             var changed=this.GatewayChanged;
             TRecord? previous=(changed is not null||this.GatewayCheckWrite is not null)&&native.TryGetValue(key,out var old)?old:null;
             this.GatewayCheckWrite?.Invoke(previous,row);
@@ -164,6 +165,7 @@ public sealed class StoredTable<TKey,TRecord>:Table<TKey,TRecord>,global::System
             return;
         }
         if(normalize is not null){row=normalize(row);}
+        row=global::Seamless.Collections.StoredValue<TRecord>.Normalize(row);
         this.database.CheckTableRow(this.Name,row);
         var overlay=this.database.GetTransactionOverlay(this,create:true);
         if(overlay is not null){
@@ -199,6 +201,7 @@ public sealed class StoredTable<TKey,TRecord>:Table<TKey,TRecord>,global::System
         if(this.database.TryGatewayVersionedCollection(this,true,out var native)){
             record=this.PrepareGatewayWrite(null,record);var added=native.Add(record);if(added){this.GatewayChanged?.Invoke(null,record);}return added;
         }
+        record=global::Seamless.Collections.StoredValue<TRecord>.Normalize(record);
         if(this.database.TryInsertLegacy(this.Name,[record],this.InsertLegacy,false,out var inserted)){return inserted!=0;}
         return this.InsertLegacy(record);
     }
@@ -229,7 +232,7 @@ public sealed class StoredTable<TKey,TRecord>:Table<TKey,TRecord>,global::System
             return collection.InsertRange(input,changed is null?null:record=>changed(null,record));
         }
         ObjectDisposedException.ThrowIf(this.disposed,this);
-        _=this.database.TryInsertLegacy(this.Name,rows,this.InsertLegacy,true,out var legacyAdded);
+        _=this.database.TryInsertLegacy(this.Name,global::Seamless.Collections.StoredValue<TRecord>.NormalizeStructs(rows),this.InsertLegacy,true,out var legacyAdded);
         return legacyAdded;
     }
 
@@ -242,17 +245,19 @@ public sealed class StoredTable<TKey,TRecord>:Table<TKey,TRecord>,global::System
             var input=this.PrepareGatewayInserts(rows);
             return collection.InsertRangeCore(input,changed is null?null:record=>changed(null,record),true,true);
         }
-        return this.database.InsertLegacyStrict(this.Name,rows,this.InsertLegacy,row=>this.keySelector(row));
+        return this.database.InsertLegacyStrict(this.Name,global::Seamless.Collections.StoredValue<TRecord>.NormalizeStructs(rows),this.InsertLegacy,row=>this.keySelector(row));
     }
 
     private TRecord PrepareGatewayWrite(TRecord? previous,TRecord row){
         if(this.GatewayNormalize is{} normalize){row=normalize(row);}
+        // 計算列を入れた後にそろえ、検査、副索引、トリガーにも同じ値を渡す
+        row=global::Seamless.Collections.StoredValue<TRecord>.Normalize(row);
         this.GatewayCheckWrite?.Invoke(previous,row);
         return row;
     }
 
     private IEnumerable<TRecord> PrepareGatewayInserts(IEnumerable<TRecord> rows)=>
-        this.GatewayNormalize is null&&this.GatewayCheckWrite is null?rows:
+        this.GatewayNormalize is null&&this.GatewayCheckWrite is null?global::Seamless.Collections.StoredValue<TRecord>.NormalizeStructs(rows):
             global::System.Linq.Enumerable.Select(rows,row=>this.PrepareGatewayWrite(null,row));
 
     internal override bool Remove(TKey key)=>this.Remove(key,notifyLegacyGateway:false);
@@ -300,6 +305,7 @@ public sealed class StoredTable<TKey,TRecord>:Table<TKey,TRecord>,global::System
             return legacyReplaced;
         }
         if(this.GatewayNormalize is{} normalize){record=normalize(record);}
+        record=global::Seamless.Collections.StoredValue<TRecord>.Normalize(record);
         this.database.CheckTableRow(this.Name,record);
         var key=this.keySelector(record);if(overlay is not null){return overlay.Replace(previousKey,key,record);}return this.database.WithWriteGate(()=>{if(!this.DirectTryGetValue(previousKey,out _)){return false;}if(this.KeysEqual(previousKey,key)){this.DirectSet(key,record);return true;}if(!this.DirectAdd(key,record)){return false;}_=this.DirectRemove(previousKey);return true;});
     }
@@ -481,6 +487,7 @@ public sealed class StoredTable<TKey,TRecord>:Table<TKey,TRecord>,global::System
         this.database.InImplicitTransaction(()=>base.Merge(key,create,update));
 
     public override bool Contains(TRecord record){
+        record=global::Seamless.Collections.StoredValue<TRecord>.Normalize(record);
         var key=this.keySelector(record);
         if(!this.TryGetValue(key,out var existing)){return false;}
         return this.database.ExecutionResources.Codecs.GetEqualityComparer<TRecord>().Equals(existing,record);

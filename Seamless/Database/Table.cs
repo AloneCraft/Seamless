@@ -137,7 +137,7 @@ public sealed class StoredTable<TRecord>:Table<TRecord>,
     }
 
     private long DeleteLegacyRows(IEnumerable<TRecord> keys)=>
-        this.database.DeleteLegacyBatch(this.Name,keys,row=>(this.Contains(row),row),this.Remove);
+        this.database.DeleteLegacyBatch(this.Name,global::Seamless.Collections.StoredValue<TRecord>.NormalizeStructs(keys),row=>(this.Contains(row),row),this.Remove);
 
     public override void Truncate(){
         if(this.database.TryWriteImplicitly(this,collection=>{collection.Truncate();return true;},out _)){return;}
@@ -222,6 +222,7 @@ public sealed class StoredTable<TRecord>:Table<TRecord>,
 
     public override bool Replace(TRecord previousKey,TRecord row){
         if(this.database.TryWriteImplicitly(this,collection=>collection.Replace(previousKey,row),out var replaced)){return replaced;}
+        previousKey=global::Seamless.Collections.StoredValue<TRecord>.NormalizeStruct(previousKey);
         if(this.GatewayNormalize is null&&this.GatewayCheckUpdate is null&&this.GatewayUpdated is null&&this.InsertEqualityIndexes is null&&
             this.database.Options.GatewayProfile is null){
             return this.database.TryGatewayVersionedCollection(this,true,out var unnormalized)
@@ -277,13 +278,15 @@ public sealed class StoredTable<TRecord>:Table<TRecord>,
 
     private TRecord NormalizeGatewayRow(TRecord row){
         if(this.GatewayNormalize is{} normalize){row=normalize(row);}
+        // 計算列を入れた後にそろえ、検査、副索引、トリガーにも同じ値を渡す
+        row=global::Seamless.Collections.StoredValue<TRecord>.NormalizeStruct(row);
         this.database.CheckGatewayInlineKey(this.Name,row);
         return row;
     }
 
     private IEnumerable<TRecord> NormalizeGatewayRows(IEnumerable<TRecord> rows)=>
         this.GatewayNormalize is not null||this.database.Options.GatewayProfile is not null
-            ?global::System.Linq.Enumerable.Select(rows,this.NormalizeGatewayRow):rows;
+            ?global::System.Linq.Enumerable.Select(rows,this.NormalizeGatewayRow):global::Seamless.Collections.StoredValue<TRecord>.NormalizeStructs(rows);
 
     public override MergeResult Merge(TRecord key,Func<TRecord,TRecord> create,Func<TRecord,TRecord> update)=>
         this.database.InImplicitTransaction(()=>base.Merge(key,create,update));
@@ -294,6 +297,7 @@ public sealed class StoredTable<TRecord>:Table<TRecord>,
     private bool Remove(TRecord item,bool hasGatewaySavepoint){
         if(this.database.TryWriteImplicitly(this,collection=>collection.Remove(item),out var implicitRemoved)){return implicitRemoved;}
         ObjectDisposedException.ThrowIf(this.disposed,this);
+        item=global::Seamless.Collections.StoredValue<TRecord>.NormalizeStruct(item);
         if(this.database.TryGatewayVersionedCollection(this,true,out var native)){
             if(!hasGatewaySavepoint&&(this.GatewayRemoved is not null||this.RemoveEqualityIndexes is not null)){
                 return native.DeleteRows([item],this.GatewayRemoved,this.RemoveEqualityIndexes)!=0;

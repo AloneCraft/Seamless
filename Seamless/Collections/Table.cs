@@ -176,7 +176,8 @@ public class Table<TKey,TRecord>:IEnumerable<TRecord> where TKey:notnull{
         original.Seal();
         using var destinations=new BufferedKeys<TKey>(resources,comparer);
         foreach(var before in original){
-            var row=updater(before);
+            // 検査、副索引、トリガーにも、保存するのと同じ値を渡す
+            var row=global::Seamless.Collections.StoredValue<TRecord>.NormalizeStruct(updater(before));
             var destination=this.KeyOf(row);
             if(destinations.Contains(destination)){throw DuplicateKey(destination);}
             destinations.Add(destination);
@@ -292,11 +293,12 @@ public class Table<TRecord>:Table<TRecord,TRecord> where TRecord:notnull{
     }
 
     public override TRecord this[TRecord key]{
-        get=>this.Contains(key)?key:throw new KeyNotFoundException();
+        get=>this.TryGetValue(key,out var row)?row:throw new KeyNotFoundException();
         set=>_=this.Update(key,_=>value);
     }
     public override bool TryGetValue(TRecord key,[MaybeNullWhen(false)] out TRecord row){
-        if(this.Contains(key)){row=key;return true;}
+        // 等しい値でも、保存した形を返す
+        if(this.Contains(key)){row=global::Seamless.Collections.StoredValue<TRecord>.Normalize(key);return true;}
         row=default;return false;
     }
     public override bool ContainsKey(TRecord key)=>this.Contains(key);

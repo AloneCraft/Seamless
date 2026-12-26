@@ -27,7 +27,9 @@ public sealed partial class VersionedTransactionalTable<TKey,TRecord>:ITransacti
     public static string StorageIdentity(string codecIdentity,VersionedRecordEncoding encoding)=>codecIdentity+"|RowEncoding="+encoding;
     public VersionedTransactionalTable(int partition,int tableId,string codecIdentity,HistoryStore data,ExecutionScope resources,long memoryLimit,Func<TRecord,TKey> keyOf,VersionedRecordEncoding encoding=VersionedRecordEncoding.Canonical){
         if(!Enum.IsDefined(encoding)||data.SchemaIdentity!=StorageIdentity(codecIdentity,encoding)){throw new InvalidDataException("The versioned row encoding does not match the saved schema identity.");}this.encoding=encoding;
-        this.Partition=partition;this.TableId=tableId;this.CodecIdentity=codecIdentity;this.data=data;this.resources=resources;this.memoryLimit=memoryLimit;this.keyOf=keyOf;
+        this.Partition=partition;this.TableId=tableId;this.CodecIdentity=codecIdentity;this.data=data;this.resources=resources;this.memoryLimit=memoryLimit;this.keyOf=global::Seamless.Collections.StoredValue<TKey>.Key(keyOf);
+        global::Seamless.Collections.StoredValue<TKey>.ThrowIfRefused();global::Seamless.Collections.StoredValue<TRecord>.ThrowIfRefused();
+        if(encoding==VersionedRecordEncoding.Auto){global::Seamless.Collections.MemoryPackShape.ThrowIfTruncated<TKey>();global::Seamless.Collections.MemoryPackShape.ThrowIfTruncated<TRecord>();}
         this.keyCodec=resources.Codecs.Get<TKey>();this.rowCodec=resources.Codecs.Get<TRecord>();this.region=data.BeginParallel();
         // Canonicalの整数表現は、LINQの既定等値比較と同じ値だけを同じバイト列にする。
         this.UsesCanonicalKeyEncoding=encoding==VersionedRecordEncoding.Canonical&&!resources.Codecs.HasCustomCodecs;
@@ -63,6 +65,14 @@ public sealed partial class VersionedTransactionalTable<TKey,TRecord>:ITransacti
         }
         using var access=this.Access();TRecord record=default!;if(entry.Row is not null){record=this.rowCodec.Decode(entry.Row);}this.Append(access,key,record,context.CommitVersion,entry.Mutation==WalMutation.Delete);
     }
+    /// <summary>競合の判定、変更集合、履歴の索引に、同じ形のキーを渡す。RecordGraph の変換は、クラスを自分でそろえる。</summary>
+    private TKey Normalize(TKey key){
+        if(this.encoding==VersionedRecordEncoding.RecordGraphV1){
+            return global::Seamless.Collections.StoredValue<TKey>.NormalizeStruct(key);
+        }else{
+            return global::Seamless.Collections.StoredValue<TKey>.Normalize(key);
+        }
+    }
     private HistoryAccessor Access()=>(this.region??throw new InvalidOperationException("The versioned table is closed for maintenance.")).Create();
     public ValueTask ReclaimAsync(){this.CloseForMaintenance();this.data.Reclaim();return ValueTask.CompletedTask;}
     public void CloseForMaintenance(){this.SealUnpublishedSnapshot();Interlocked.Exchange(ref this.region,null)?.Dispose();}
@@ -72,6 +82,7 @@ public sealed partial class VersionedTransactionalTable<TKey,TRecord>:ITransacti
     private TKey DecodeStoreKey(ReadOnlySpan<byte> bytes){if(this.encoding==VersionedRecordEncoding.Auto){return global::Seamless.Collections.Serializers.Auto<TKey>.Deserialize(bytes);}return this.keyCodec.Decode(bytes);}
     private TRecord DecodeStoreRow(ReadOnlySpan<byte> bytes){if(this.encoding==VersionedRecordEncoding.Auto){return global::Seamless.Collections.Serializers.Auto<TRecord>.Deserialize(bytes);}return this.rowCodec.Decode(bytes);}
     private HistoryRecord? ReadStored(HistoryAccessor access,TKey key,long? version=null){
+        key=this.Normalize(key);
         if(this.encoding==VersionedRecordEncoding.Auto){var bytes=global::Seamless.Collections.Serializers.Auto<TKey>.Serialize(ref key);if(version.HasValue){return access.ReadVisibleRecord(bytes,version.Value);}return access.ReadRecord(bytes);}
         using var encoded=this.resources.Encode(key);if(version.HasValue){return access.ReadVisibleRecord(encoded.Memory.Span,version.Value);}return access.ReadRecord(encoded.Memory.Span);
     }
@@ -83,6 +94,9 @@ public sealed partial class VersionedTransactionalTable<TKey,TRecord>:ITransacti
         var length=0;if(!deleted){length=this.rowCodec.GetEncodedLength(row);}return this.data.EstimateAppendBytes(this.keyCodec.GetEncodedLength(key),length);
     }
     private void Append(HistoryAccessor access,TKey key,TRecord row,long version,bool deleted){
+        // Auto はすき間も書くので、書く直前にもそろえる
+        key=this.Normalize(key);
+        if(!deleted&&this.encoding!=VersionedRecordEncoding.RecordGraphV1){row=global::Seamless.Collections.StoredValue<TRecord>.Normalize(row);}
         if(this.encoding==VersionedRecordEncoding.Auto){
             var keyBytes=global::Seamless.Collections.Serializers.Auto<TKey>.Serialize(ref key);
             if(deleted){access.AppendCommittedVersion(keyBytes,[],version,true);}
@@ -102,7 +116,7 @@ public sealed partial class VersionedTransactionalTable<TKey,TRecord>:ITransacti
         internal Changes(VersionedTransactionalTable<TKey,TRecord> table,TransactionContext context){this.table=table;this.context=context;this.changes=new(table.resources,table.memoryLimit);}
         public bool HasPendingWrites=>!this.changes.IsEmpty;
         public (bool Found,TRecord Row) Read(TKey key){
-            this.context.ThrowIfUnavailable();using var encoded=this.table.resources.Encode(key);this.context.ObserveRead(this.table,encoded.Memory.Span);
+            this.context.ThrowIfUnavailable();key=this.table.Normalize(key);using var encoded=this.table.resources.Encode(key);this.context.ObserveRead(this.table,encoded.Memory.Span);
             if(this.changes.TryGetValue(key,out var own)){if(own.Deleted){return(false,default!);}return(true,this.table.Clone(own.Record));}
             return this.ReadBase(key,encoded.Memory.Span);
         }
@@ -122,13 +136,13 @@ public sealed partial class VersionedTransactionalTable<TKey,TRecord>:ITransacti
             }
         }
         public void Set(TKey key,TRecord row){
-            this.context.EnsureWritable();if(!this.table.resources.Codecs.GetEqualityComparer<TKey>().Equals(key,this.table.keyOf(row))){throw new ArgumentException("Record key does not match the indexer key.",nameof(row));}
+            this.context.EnsureWritable();key=this.table.Normalize(key);row=global::Seamless.Collections.StoredValue<TRecord>.NormalizeStruct(row);if(!this.table.resources.Codecs.GetEqualityComparer<TKey>().Equals(key,this.table.keyOf(row))){throw new ArgumentException("Record key does not match the indexer key.",nameof(row));}
             using var encoded=this.table.resources.Encode(key);this.context.ObserveWrite(this.table,encoded.Memory.Span);
             this.changes.Set(this.table.keyCodec.Decode(encoded.Memory.Span),new(false,this.table.Clone(row)));
         }
         public bool Add(TRecord row){this.context.EnsureWritable();var key=this.table.keyOf(row);if(this.Read(key).Found){return false;}this.Set(key,row);return true;}
         public bool Remove(TKey key){
-            this.context.EnsureWritable();if(!this.Read(key).Found){return false;}
+            this.context.EnsureWritable();key=this.table.Normalize(key);if(!this.Read(key).Found){return false;}
             using var encoded=this.table.resources.Encode(key);this.context.ObserveWrite(this.table,encoded.Memory.Span);this.changes.Set(this.table.keyCodec.Decode(encoded.Memory.Span),new(true,default!));return true;
         }
         public ITransactionChanges CreateSnapshot(){

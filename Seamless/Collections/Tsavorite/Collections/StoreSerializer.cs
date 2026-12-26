@@ -33,11 +33,16 @@ namespace Seamless.Collections.Tsavorite;
 /// <summary>操作オブジェクトとコールバックで同じ所有ストアの予算を使う。</summary>
 internal readonly struct StoreSerializer<T,TStrategy> where TStrategy:global::Seamless.Collections.Serializers.IStrategy<T>{
     private static readonly Func<ResourceBudget,IAdapter<T>>? Factory=CreateFactory();
+    // 登録した変換や、利用者が渡した書き方は、要素を全部書けるので調べない
+    private static readonly bool IsMemoryPack=typeof(TStrategy)==typeof(global::Seamless.Collections.Serializers.Auto<T>)||typeof(TStrategy)==typeof(global::Seamless.Collections.Serializers.MemoryPack<T>)
+        ||typeof(TStrategy).IsGenericType&&typeof(TStrategy).GetGenericTypeDefinition()==typeof(global::Seamless.Collections.Serializers.KeyedRecord<,>);
     private readonly ResourceBudget? budget;
     private readonly IAdapter<T>? codec;
 
     internal StoreSerializer(ResourceBudget? budget){
         this.budget=budget;this.codec=null;
+        StoredValue<T>.ThrowIfRefused();
+        if(IsMemoryPack){MemoryPackShape.ThrowIfTruncated<T>();}
         if(budget is not null&&Factory is not null){this.codec=Factory(budget);}
     }
 
@@ -48,7 +53,16 @@ internal readonly struct StoreSerializer<T,TStrategy> where TStrategy:global::Se
     }
     private static IAdapter<T> CreateCodec<TResourceSerializer>(ResourceBudget budget) where TResourceSerializer:IResourceSerializer<T>{return TResourceSerializer.CreateCodec(budget);}
 
+    /// <summary>等しい値が同じバイトになるように、渡された場所の値をそろえる。RecordGraph の変換は、書くときに自分でそろえる。</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]private void Normalize(ref T value){
+        if(this.codec is null){
+            value=StoredValue<T>.Normalize(value);
+        }else{
+        }
+    }
+    /// <summary><paramref name="value"/> は、呼び出し側が持つ写し。そろえた値に書き換え、返すバイト列がそこを指すこともある。</summary>
     internal SerializedStoreValue Serialize(ref T value){
+        this.Normalize(ref value);
         if(this.codec is null){return new(TStrategy.Serialize(ref value),null);}
         var length=this.GetEncodedLength(ref value);
         var reservation=this.budget!.ReserveMemory(checked(64L+length));
@@ -58,17 +72,18 @@ internal readonly struct StoreSerializer<T,TStrategy> where TStrategy:global::Se
     }
 
     internal int GetEncodedLength(ref T value){
+        this.Normalize(ref value);
         if(this.codec is null){return TStrategy.Serialize(ref value).Length;}
         var length=this.codec.GetEncodedLength(value);ArgumentOutOfRangeException.ThrowIfNegative(length);return length;
     }
 
     /// <summary>レコードの値を書く。行からキーを省く形式だけがキーを使う。</summary>
     internal SerializedStoreValue Serialize(scoped ReadOnlySpan<byte> key,ref T value){
-        if(TStrategy.RebuildsFromKey){return new(TStrategy.Serialize(key,ref value),null);}
+        if(TStrategy.RebuildsFromKey){this.Normalize(ref value);return new(TStrategy.Serialize(key,ref value),null);}
         return this.Serialize(ref value);
     }
     internal int GetEncodedLength(scoped ReadOnlySpan<byte> key,ref T value){
-        if(TStrategy.RebuildsFromKey){return TStrategy.Serialize(key,ref value).Length;}
+        if(TStrategy.RebuildsFromKey){this.Normalize(ref value);return TStrategy.Serialize(key,ref value).Length;}
         return this.GetEncodedLength(ref value);
     }
 

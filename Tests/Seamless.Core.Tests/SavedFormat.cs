@@ -30,7 +30,7 @@ public sealed partial class SavedFormat{
         WithStore(directory=>{
             //記録する内容
             var saved=Read(directory)["Saved"]!;
-            Assert.Equal(2,(int)saved["Number"]!);
+            Assert.Equal(3,(int)saved["Number"]!);
             Assert.Equal(Environment.Version.Major,(int)saved["Dotnet"]!);
             Assert.Equal([Environment.Version.ToString()],saved["Runtimes"]!.AsArray().Select(static item=>(string)item!));
             Assert.Equal(["1.22.0"],saved["Libraries"]!["MemoryPack"]!.AsArray().Select(static item=>(string)item!));
@@ -55,8 +55,8 @@ public sealed partial class SavedFormat{
         });
         WithStore(directory=>{
             //保存形式の番号と、記録のない保存
-            Edit(directory,static root=>root["Saved"]!["Number"]=1);
-            Assert.Contains("保存形式は 1",RefuseUnchanged(directory,()=>StoreType.Open(directory)));
+            Edit(directory,static root=>root["Saved"]!["Number"]=2);
+            Assert.Contains("保存形式は 2",RefuseUnchanged(directory,()=>StoreType.Open(directory)));
             Edit(directory,static root=>root.AsObject().Remove("Saved"));
             Assert.Contains("作り直してください",RefuseUnchanged(directory,()=>StoreType.Open(directory)));
         });

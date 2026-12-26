@@ -60,7 +60,7 @@ public sealed partial class VersionedTransactionalTable<TKey,TRecord> where TKey
             lock(this.owner.snapshotGate){
                 this.Check();
                 try{
-                    var key=this.owner.keyOf(row);var exists=this.owner.ReadStored(this.access!,key).HasValue;if(exists&&!overwrite){return false;}
+                    row=global::Seamless.Collections.StoredValue<TRecord>.NormalizeStruct(row);var key=this.owner.keyOf(row);var exists=this.owner.ReadStored(this.access!,key).HasValue;if(exists&&!overwrite){return false;}
                     // 基準版の行はまだ他取引へ公開しない。旧版保持の予約ではなく、単行のnative容量を予約する。
                     using var capacity=this.owner.data.ReserveAppend(this.owner.EstimateAppend(key,row,false));
                     this.owner.Append(this.access!,key,row,this.baseVersion,false);

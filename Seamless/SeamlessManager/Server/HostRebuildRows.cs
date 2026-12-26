@@ -107,8 +107,9 @@ internal sealed class HostRebuildRows:IDisposable{
         for(;count>0;count--){
             cancellation.ThrowIfCancellationRequested();
             var expected=Bytes(reader);
-            var row=CanonicalSerializer<TRecord>.Deserialize(expected);
-            if(!table.TryGetValue(table.RecordKey(row),out var actual)||!CanonicalSerializer<TRecord>.Serialize(ref actual).SequenceEqual(expected)){
+            // 取り込むときに表が値をそろえるので、同じ形にして比べる
+            var row=global::Seamless.Collections.StoredValue<TRecord>.Normalize(CanonicalSerializer<TRecord>.Deserialize(expected));
+            if(!table.TryGetValue(table.RecordKey(row),out var actual)||!CanonicalSerializer<TRecord>.Serialize(ref actual).SequenceEqual(CanonicalSerializer<TRecord>.Serialize(ref row))){
                 throw new InvalidDataException("再オープン後の行が旧ホストの行と一致しません。");
             }
         }

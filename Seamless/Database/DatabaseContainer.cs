@@ -313,15 +313,12 @@ public abstract partial class DatabaseContainer:IDisposable {
         where TKey:struct where TRecord:struct=>this.GetRelation(keySelector,name);
 
     internal Relation<TRecord> GetRelation<TRecord>(string name) where TRecord:notnull{
-        global::Seamless.Collections.StoredValue<TRecord>.ThrowIfRefused();
         this.EnsureRelationHasNoTriggers<TRecord>(name);
         return new(this.GetTable<TRecord>(name));
     }
 
     internal Relation<TKey,TRecord> GetRelation<TKey,TRecord>(Func<TRecord,TKey> keySelector,string name)
         where TKey:struct where TRecord:struct{
-        global::Seamless.Collections.StoredValue<TKey>.ThrowIfRefused();
-        global::Seamless.Collections.StoredValue<TRecord>.ThrowIfRefused();
         this.EnsureRelationHasNoTriggers<TRecord>(name);
         return new(this.GetTable(keySelector,name));
     }
@@ -355,6 +352,8 @@ public abstract partial class DatabaseContainer:IDisposable {
             if(this.tables.TryGetValue(name,out var existing)) {
                 return (StoredTable<TKey,TRecord>)existing;
             }
+            this.ThrowIfUnstorable<TKey>();
+            this.ThrowIfUnstorable<TRecord>();
             var table=this.CreateTable(keySelector,name);
             try {
                 this.tables.Add(name,table);
@@ -376,6 +375,7 @@ public abstract partial class DatabaseContainer:IDisposable {
             if(this.tables.TryGetValue(name,out var existing)) {
                 return (StoredTable<TRecord>)existing;
             }
+            this.ThrowIfUnstorable<TRecord>();
             var table = this.CreateTable<TRecord>(name);
             try {
                 this.tables.Add(name,table);
@@ -398,6 +398,15 @@ public abstract partial class DatabaseContainer:IDisposable {
         ArgumentNullException.ThrowIfNull(definition);
         ObjectDisposedException.ThrowIf(this.disposed,this);
         return new(definition(),name);
+    }
+
+    /// <summary>黙って値が変わったり消えたりする型は、ファイルに触る前に断る。</summary>
+    private void ThrowIfUnstorable<T>(){
+        global::Seamless.Collections.StoredValue<T>.ThrowIfRefused();
+        if(this.Options.RecordSerialization==DatabaseRecordSerialization.Default){
+            global::Seamless.Collections.MemoryPackShape.ThrowIfTruncated<T>();
+        }else{
+        }
     }
 
     private StoredTable<TRecord> CreateTable<TRecord>(string name)
