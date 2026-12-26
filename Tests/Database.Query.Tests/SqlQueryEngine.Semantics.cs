@@ -17,6 +17,13 @@ public sealed partial class SqlQueryEngine{
         Assert.Equal(expected,collation.Compare(left.TrimEnd(' '),right.TrimEnd(' '))==0);
         Assert.Equal(expected,collation.GetEqualitySortKey(left).AsSpan().SequenceEqual(collation.GetEqualitySortKey(right)));
     }
+    [Theory,InlineData("SQL_Latin1_General_CP1_CI_AS"),InlineData("Latin1_General_100_CS_AS_KS_WS_SC_UTF8"),InlineData("Japanese_Bushu_Kakusu_140_CI_AI_VSS"),InlineData("Japanese_XJIS_100_BIN2"),InlineData("Latin1_General_100_CI_AS_NOPAD"),InlineData("Ordinal")]
+    public void CollationNameDoesNotDependOnHowItWasAskedFor(string name){
+        // 使い回すので、先に違うつづりで呼んでも、名前は変わらない。
+        Assert.Equal(name,SqlCollation.Get(name.ToUpperInvariant()).Name);
+        Assert.Equal(name,SqlCollation.Get(name.ToLowerInvariant()).Name);
+        Assert.Equal(name,SqlCollation.Get(name).Name);
+    }
     [Fact]public void SingleColumnStringEqualitySelectsTheIndexOnlyWhenCollationsMatch(){
         var catalog=new EqualityIndexCatalog();
         var engine=new Seamless.Database.Query.SqlQueryEngine(catalog);

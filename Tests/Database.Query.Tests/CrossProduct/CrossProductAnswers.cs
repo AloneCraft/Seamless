@@ -24,11 +24,20 @@ public sealed class CrossProductAnswers(ITestOutputHelper output){
         var (first,second)=(made[0],made[1]);
         this.NoteEnvironment(set,first.MadeBy);
         Assert.Equal(first.Answers,second.Answers);
-        Assert.Equal(first.Files,second.Files);
+        SameFiles(first.Files,second.Files);
         if(Environment.GetEnvironmentVariable("SEAMLESS_CROSS_PRODUCT_WRITE")=="1"){CrossProductFiles.Write(set,first.Answers,first.Files);}
         // 版が違う SQL Server でも、答えは同じはずなので、版の行は比べない。
         Assert.Equal(CrossProductFiles.Serialize(CrossProductFiles.Answers(set).Cases),CrossProductFiles.Serialize(first.Cases));
-        Assert.Equal(CrossProductFiles.CSharp(set),first.Files);
+        SameFiles(CrossProductFiles.CSharp(set),first.Files);
+    }
+    // ファイルが長いので、最初に違う行を出す。
+    private static void SameFiles((string Path,string Content)[] expected,(string Path,string Content)[] actual){
+        Assert.Equal(expected.Select(static file=>file.Path),actual.Select(static file=>file.Path));
+        foreach(var (left,right) in expected.Zip(actual)){
+            var (before,after)=(left.Content.Split('\n'),right.Content.Split('\n'));
+            var line=before.Zip(after).TakeWhile(static pair=>pair.First==pair.Second).Count();
+            Assert.True(line==before.Length&&line==after.Length,$"{left.Path} の{line+1}行目が違う。\n前: {before.ElementAtOrDefault(line)}\n後: {after.ElementAtOrDefault(line)}");
+        }
     }
 
     /// <summary>元の定義・答え・C# がそろっていること。</summary>

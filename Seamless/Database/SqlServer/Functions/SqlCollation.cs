@@ -36,7 +36,6 @@ public sealed class SqlCollation{
     /// <summary>形の違う引用符を別の文字とするか。.NET の比べ方と違うので、CultureInfo と CompareOptions だけでは同じ答えにならない。</summary>
     internal bool SeparatesQuotes{get;}
     private SqlCollation(string name){
-        this.Name=name;
         this.Comparer=new CollatedComparer(this);
         if(name.Equals("Ordinal",StringComparison.OrdinalIgnoreCase)){
             (this.Name,this.culture,this.CodePage,this.IsBinary,this.KeepsSurrogatePairs)=("Ordinal",CultureInfo.InvariantCulture,65001,true,true);
@@ -44,6 +43,8 @@ public sealed class SqlCollation{
             return;
         }
         var upper=name.ToUpperInvariant();
+        // 同じものを使い回すので、名前は呼び方によらず SQL Server のつづりにする。
+        this.Name=string.Join('_',upper.Split('_').Select(static part=>part is "LATIN1" or "GENERAL" or "JAPANESE" or "BUSHU" or "KAKUSU" or "UNICODE"?part[0]+part[1..].ToLowerInvariant():part));
         string cultureName;
         if(upper.StartsWith("JAPANESE",StringComparison.Ordinal)){
             cultureName="ja-JP";
@@ -81,7 +82,7 @@ public sealed class SqlCollation{
         this.SeparatesQuotes=keepsTrailingSpaces||options.HasFlag(CompareOptions.IgnoreNonSpace);
     }
     internal string CultureName=>this.culture.Name;
-    /// <summary>照合順序の名前。</summary>
+    /// <summary>照合順序の名前。大文字と小文字は SQL Server の一覧と同じ。</summary>
     public string Name{get;}
     /// <summary>C# クエリの比較・結合・グループ化・並べ替えに使う比較器。</summary>
     public StringComparer Comparer{get;}
