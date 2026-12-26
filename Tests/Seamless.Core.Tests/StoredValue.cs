@@ -377,6 +377,7 @@ public sealed class StoredValue{
             ["Collections/Partitioned/RowTable.Range.cs"]=1,
             ["Collections/Partitioned/RowTable.Stored.cs"]=1,
             ["Collections/Partitioned/RowTable.cs"]=5,
+            ["Collections/Partitioned/SampleValue.cs"]=1,
             ["Collections/Persisted/HashDictionary.cs"]=7,
             ["Collections/Persisted/PersistedVirtualFiles.cs"]=1,
             ["Collections/Persisted/ScopedBufferedSequence.cs"]=1,

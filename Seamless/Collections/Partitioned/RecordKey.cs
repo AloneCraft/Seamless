@@ -27,7 +27,7 @@ internal static class RecordKey<TKey,TRecord> where TRecord:IRecord<TKey>{
                 Whole=Padding.OffsetOf(type,direct);
             }else{
                 try{
-                    Parts=Probe(type,fields);
+                    Parts=Probe(fields);
                 }catch(Exception error) when(error is not OutOfMemoryException){
                     // キーの計算が、空の行では例外になった。どの列がキーか分からない
                     InKey.Clear();
@@ -70,7 +70,36 @@ internal static class RecordKey<TKey,TRecord> where TRecord:IRecord<TKey>{
             return null;
         }
     }
-    private static Part[] Probe(Type type,FieldInfo[] fields){
+    /// <summary>確かめるために値を入れる列。<paramref name="Size"/> が0なら参照型。<paramref name="IsFilled"/> が false の型は、キーの列にならない。</summary>
+    private readonly record struct Column(FieldInfo Field,int At,int Size,bool IsFilled,SampleValue[] Samples){
+        internal static Column Of(FieldInfo field){
+            var type=field.FieldType;
+            var at=Padding.OffsetOf(typeof(TRecord),field);
+            if(!type.IsValueType){
+                return new(field,at,0,type==typeof(string)||type==typeof(byte[]),[]);
+            }else if(Padding.ContainsReferences(type)){
+                return new(field,at,Padding.SizeOf(type),false,[]);
+            }else{
+                return new(field,at,Padding.SizeOf(type),true,SampleValue.Of(type));
+            }
+        }
+        internal bool HasFlag=>this.Samples.Any(static sample=>sample.IsFlag);
+        /// <summary>列に目印の値を入れる。利用者の計算に渡すので、その型として正しい値だけを入れる。</summary>
+        internal void Fill(ref TRecord row,byte mark,Random? flags){
+            ref var place=ref Unsafe.Add(ref Unsafe.As<TRecord,byte>(ref row),this.At);
+            if(this.Field.FieldType==typeof(string)){
+                Unsafe.As<byte,object?>(ref place)=new string((char)mark,2);
+            }else if(this.Field.FieldType==typeof(byte[])){
+                Unsafe.As<byte,object?>(ref place)=new byte[]{mark};
+            }else{
+                MemoryMarshal.CreateSpan(ref place,this.Size).Fill(mark);
+                foreach(var sample in this.Samples){
+                    sample.Write(ref place,mark,flags);
+                }
+            }
+        }
+    }
+    private static Part[] Probe(FieldInfo[] fields){
         // キーの列。キーが1つの値なら、全体を1つの列と見る
         var leaves=new List<(Type Type,int At)>();
         if(typeof(TKey).IsValueType&&!typeof(TKey).IsPrimitive&&!typeof(TKey).IsEnum){
@@ -79,31 +108,48 @@ internal static class RecordKey<TKey,TRecord> where TRecord:IRecord<TKey>{
             }
         }else{
         }
+        const int Usual=3;
+        const int WithFlags=16;
+        var columns=Array.ConvertAll(fields,Column.Of);
+        // bool は2つの値しかなく、ほかの bool との組み合わせで偶然同じ値になりやすい。組み合わせを変えて、多く確かめる
+        var turns=Usual;
+        if(columns.Any(static column=>column.HasFlag)){
+            turns=WithFlags;
+        }else{
+        }
         var parts=new List<Part>();
-        for(var target=0;target<fields.Length;target++){
-            var field=fields[target];
-            var at=Padding.OffsetOf(type,field);
-            var size=0;
-            if(field.FieldType.IsValueType){
-                size=Padding.SizeOf(field.FieldType);
-            }else{
-            }
+        for(var target=0;target<columns.Length;target++){
+            var (field,at,size,isFilled,_)=columns[target];
+            var random=new Random(1);
             var changes=false;
             List<int>? places=null;
             // ほかの列が全部0のときだけ列と同じ値になる計算もあるので、ほかの列の中身を変えて何度か確かめる
-            for(var others=0;others<3;others++){
+            for(var turn=0;turn<turns;turn++){
+                var others=turn;
+                Random? flags=null;
+                if(turn>=Usual){
+                    if(changes&&places!.Count==0){
+                        // 計算で使う列と決まった
+                        break;
+                    }else{
+                    }
+                    others=1+turn%2;
+                    flags=random;
+                }else{
+                }
                 var row=default(TRecord)!;
-                for(var i=0;i<fields.Length;i++){
-                    if(i!=target&&others!=0){
-                        Fill(ref row,fields[i],(byte)(others*17+i%16));
+                for(var i=0;i<columns.Length;i++){
+                    if(i!=target&&others!=0&&columns[i].IsFilled){
+                        columns[i].Fill(ref row,(byte)(others*17+i%16),flags);
                     }else{
                     }
                 }
                 var before=row.Key;
-                if(!Fill(ref row,field,(byte)(101+others))){
+                if(!isFilled){
                     break;
                 }else{
                 }
+                columns[target].Fill(ref row,(byte)(101+others),null);
                 var after=row.Key;
                 if(Same(ref before,ref after)){
                     // 変わらない値を持つ場所は、この列の置き場ではない
@@ -139,20 +185,6 @@ internal static class RecordKey<TKey,TRecord> where TRecord:IRecord<TKey>{
             }
         }
         return parts.ToArray();
-        // 列に目印の値を入れる。キーの列にならない型なら false
-        static bool Fill(ref TRecord row,FieldInfo field,byte mark){
-            ref var place=ref Unsafe.Add(ref Unsafe.As<TRecord,byte>(ref row),Padding.OffsetOf(typeof(TRecord),field));
-            if(field.FieldType==typeof(string)){
-                Unsafe.As<byte,object?>(ref place)=new string((char)mark,2);
-            }else if(field.FieldType==typeof(byte[])){
-                Unsafe.As<byte,object?>(ref place)=new byte[]{mark};
-            }else if(Padding.ContainsReferences(field.FieldType)){
-                return false;
-            }else{
-                MemoryMarshal.CreateSpan(ref place,Padding.SizeOf(field.FieldType)).Fill(mark);
-            }
-            return true;
-        }
         static bool Holds(ref TKey key,int from,ref TRecord row,int at,int size){
             ref var held=ref Unsafe.Add(ref Unsafe.As<TKey,byte>(ref key),from);
             ref var given=ref Unsafe.Add(ref Unsafe.As<TRecord,byte>(ref row),at);
