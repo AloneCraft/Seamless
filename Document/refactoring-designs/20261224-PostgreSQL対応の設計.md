@@ -625,7 +625,11 @@ AdventureWorks2016 は流し直しが要る。違いの2件は、日付だけと
   1. SQL Server → SeamlessDB → PostgreSQL
   2. PostgreSQL → SeamlessDB → PostgreSQL
   3. PostgreSQL → SeamlessDB → SQL Server
-- 3 は `Ordinal` の列を SQL Server へ出す道になる。SQL Server は後ろの空白を区別できないので、`Ordinal` の一意の制約と文字の比較は理由を出して断る。
+- 3 は `Ordinal` の列を SQL Server へ出す道になる。`Ordinal` という照合順序は SQL Server に無いので、列は `Latin1_General_100_BIN2` で作る。どの照合順序も後ろの空白の違いを無視するので、次のようにする（2026-12-26、実物で確かめた）。
+  - 等しい・等しくないの比較、結合、まとめ、重複の除去、`UNION`、並べ替え、CHECK：長さも比べるなどして、同じ答えになる形で書く。
+  - `MIN`・`MAX`、`INTERSECT`・`EXCEPT`、大小の比較（CHECK を除く）、`IN`、手続きの中の並べ替え：理由を出して断る。MySQL の `_NOPAD` の列では、等しい比較なども断る。
+  - 主キーと一意の制約：残して、後ろの空白だけが違う値を2つ入れられないことを知らせる。今ある行がもう重なっていれば、書き出す前に断る。
+  - 長さの決まっていない列（`text`）のキー：SQL Server では作れないので外し、確認の欄で知らせる。それを参照する外部キーも外す。副索引は作らず、違いとして知らせる。
 - 実物へのつなぎ方は環境変数 `SEAMLESS_POSTGRESQL_TEST_CONNECTION`。今の SQL Server の試験と同じ作法。無ければ「飛ばした」と記録し、合格に数えない。
 - 画面を両方の IDE で通し、配布の説明を直す。
 

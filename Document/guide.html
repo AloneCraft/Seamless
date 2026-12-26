@@ -36,11 +36,13 @@
 
       <figure class="fig" id="fig-path">
         <figcaption><strong>在庫を 1 件調べるまでの道のり</strong><span>2 つの方法を切り替えてください。</span></figcaption>
-        <div class="seg-buttons" role="group" aria-label="データベースの場所" data-role="modes"></div>
         <ol class="flow" data-role="flow"></ol>
-        <button type="button" data-role="play">1 段ずつ見る</button>
         <p class="detail" data-role="detail" aria-live="polite"></p>
         <p class="note">主キー（1 件を決める番号）で探す場合の図です。段の数は、速さの比ではありません。1 バイトごとの記録は<a href="architecture/ORマッパーとの相違.html">読み書きの比較</a>にあります。</p>
+        <div class="dock" role="group" aria-label="操作">
+          <div class="seg-buttons" role="group" aria-label="データベースの場所" data-role="modes"></div>
+          <div class="seg-buttons"><button type="button" data-role="play">1 段ずつ見る</button></div>
+        </div>
       </figure>
     </section>
 
@@ -56,12 +58,6 @@
       <figure class="fig" id="fig-first">
         <figcaption><strong>「選んで、2 倍して、足す」をやってみる</strong><span>数を書き換えたり、境目を動かしたりしてください。</span></figcaption>
         <div class="cells" data-role="inputs"></div>
-        <div class="seg-buttons">
-          <button type="button" data-role="add">1 つ増やす</button>
-          <button type="button" data-role="remove">1 つ減らす</button>
-        </div>
-        <label class="slider">この数より大きい物を選ぶ <output data-role="value"></output>
-          <input type="range" min="-5" max="9" value="0" data-role="range" /></label>
         <pre class="code"><code data-role="code"></code></pre>
         <h4>選ばれた数</h4>
         <div class="chips" data-role="picked"></div>
@@ -69,6 +65,13 @@
         <div class="chips" data-role="doubled"></div>
         <p class="detail" data-role="detail" aria-live="polite"></p>
         <p class="note">書くのは、ふつうの LINQ です。Seamless 用の特別な命令は出てきません。</p>
+        <div class="dock" role="group" aria-label="操作">
+          <div class="seg-buttons">
+            <button type="button" data-role="add">1 つ増やす</button>
+            <button type="button" data-role="remove">1 つ減らす</button>
+          </div>
+          <label class="knob"><span>この数より大きい物を選ぶ</span><input type="range" min="-5" max="9" value="0" data-role="range" /><output data-role="value"></output></label>
+        </div>
       </figure>
 
       <h3>自分のパソコンで動かす</h3>
@@ -88,25 +91,21 @@ dotnet add package Seamless --version 0.1.0</code></pre>
 
       <figure class="fig" id="fig-build">
         <figcaption><strong>組み立てるとき: 文がループに変わるまで</strong><span>「次へ」で 1 段ずつ進みます。</span></figcaption>
-        <div class="seg-buttons">
-          <button type="button" data-role="prev">戻る</button>
-          <button type="button" data-role="next">次へ</button>
-          <span class="step-count" data-role="count"></span>
-        </div>
         <p class="detail" data-role="title" aria-live="polite"></p>
         <pre class="code"><code data-role="code"></code></pre>
         <p data-role="explain"></p>
         <p class="note">最後のコードは、考え方が分かるように整えた物です。あなたの書いたファイルは変わりません。</p>
+        <div class="dock" role="group" aria-label="操作">
+          <div class="seg-buttons">
+            <button type="button" data-role="prev">戻る</button>
+            <button type="button" data-role="next">次へ</button>
+            <span class="step-count" data-role="count"></span>
+          </div>
+        </div>
       </figure>
 
       <figure class="fig" id="fig-commit">
         <figcaption><strong>動いているとき: 途中で電源が切れたら</strong><span>ボタンを好きな順に押してください。確定の前と後で、結果が変わります。</span></figcaption>
-        <div class="seg-buttons">
-          <button type="button" data-role="write">在庫を 1 増やす</button>
-          <button type="button" data-role="commit">確定する</button>
-          <button type="button" data-role="cancel">取り消す</button>
-          <button type="button" data-role="crash">電源を切って、開き直す</button>
-        </div>
         <div class="result-grid">
           <div class="result"><span>書いている人だけに見える値</span><b data-role="pending"></b></div>
           <div class="result"><span>ほかの人に見える値</span><b data-role="visible"></b></div>
@@ -114,6 +113,14 @@ dotnet add package Seamless --version 0.1.0</code></pre>
         </div>
         <p class="detail" data-role="detail" aria-live="polite"></p>
         <p class="note">ディスクへ保存する設定の場合です。確定するときは、先に記録をファイルへ書き終えます。開き直すときは、確定した記録だけを使います。</p>
+        <div class="dock" role="group" aria-label="操作">
+          <div class="seg-buttons">
+            <button type="button" data-role="write">在庫を 1 増やす</button>
+            <button type="button" data-role="commit">確定する</button>
+            <button type="button" data-role="cancel">取り消す</button>
+            <button type="button" data-role="crash">電源を切って、開き直す</button>
+          </div>
+        </div>
       </figure>
       <p>ファイルの中身を実際に読んだ結果は、<a href="architecture/データベースエンジン内部構造.html">データベースの内部構造</a>にあります。</p>
     </section>
@@ -124,20 +131,23 @@ dotnet add package Seamless --version 0.1.0</code></pre>
 
       <figure class="fig" id="fig-fuse">
         <figcaption><strong>手渡しの回数を数える</strong><span>切り替えと件数で、回数がどう変わるかを見てください。</span></figcaption>
-        <div class="seg-buttons" role="group" aria-label="まとめる・まとめない" data-role="modes"></div>
-        <label class="slider">件数 <output data-role="value"></output>
-          <input type="range" min="2" max="24" value="12" data-role="range" /></label>
         <div class="chips" data-role="chips" aria-hidden="true"></div>
-        <button type="button" data-role="play">動きを見る</button>
         <p class="detail" data-role="detail" aria-live="polite"></p>
         <p class="note">回数は考え方の説明です。.NET 自身も、手渡しの一部を省くことがあります。実際の速さは、次の図で確かめてください。</p>
+        <div class="dock" role="group" aria-label="操作">
+          <div class="seg-buttons" role="group" aria-label="まとめる・まとめない" data-role="modes"></div>
+          <label class="knob"><span>件数</span><input type="range" min="2" max="24" value="12" data-role="range" /><output data-role="value"></output></label>
+          <div class="seg-buttons"><button type="button" data-role="play">動きを見る</button></div>
+        </div>
       </figure>
 
       <figure class="fig" id="fig-time">
         <figcaption><strong>実際に測った結果</strong><span>短いほど良いことを表します。</span></figcaption>
-        <div class="seg-buttons" role="group" aria-label="見る値" data-role="kinds"></div>
         <div data-role="bars"></div>
         <p class="note" data-role="note"></p>
+        <div class="dock" role="group" aria-label="操作">
+          <div class="seg-buttons" role="group" aria-label="見る値" data-role="kinds"></div>
+        </div>
       </figure>
       <p>同じ測定を自分で行う手順は、<a href="performance/トップページの比較を再現する.html">比較を再現する</a>にあります。ほかの工夫と、試している案は、<a href="https://github.com/AloneCraft/Seamless/tree/main/Document/performance/%E6%9C%80%E9%81%A9%E5%8C%96">最適化の候補</a>にあります。</p>
     </section>
@@ -148,10 +158,12 @@ dotnet add package Seamless --version 0.1.0</code></pre>
 
       <figure class="fig" id="fig-method">
         <figcaption><strong>書き方を変えると、置き換わるか</strong><span>書き方を選んでください。</span></figcaption>
-        <div class="seg-buttons" role="group" aria-label="書き方" data-role="cases"></div>
         <pre class="code"><code data-role="code"></code></pre>
         <p class="verdict" data-role="verdict" aria-live="polite"></p>
         <p class="note">公開中の 0.1.0 を .NET 10 で動かし、1 回の呼び出しで使ったメモリを確かめました（2026-12-22、11 個の整数）。どの書き方でも、答えは同じでした。</p>
+        <div class="dock" role="group" aria-label="操作">
+          <div class="seg-buttons" role="group" aria-label="書き方" data-role="cases"></div>
+        </div>
       </figure>
 
       <table class="pairs">
@@ -173,15 +185,13 @@ dotnet add package Seamless --version 0.1.0</code></pre>
 
       <figure class="fig" id="fig-store">
         <figcaption><strong>どの場所なら使えるか</strong><span>データの大きさと、使えるメモリを変えてください。</span></figcaption>
-        <div class="sliders">
-          <label class="slider">データの大きさ <output data-role="data-value"></output>
-            <input type="range" min="0" max="10" value="6" data-role="data" /></label>
-          <label class="slider">使えるメモリ <output data-role="ram-value"></output>
-            <input type="range" min="0" max="6" value="4" data-role="ram" /></label>
-        </div>
-        <label><input type="checkbox" data-role="keep" checked /> プログラムを終えても、データを残したい</label>
         <div class="result-grid" data-role="result" aria-live="polite"></div>
         <p class="note">おおよその選び方です。1 件の大きさや索引の分も、メモリとディスクを使います。詳しくは<a href="guides/永続化ストレージの選び方.html">保存先の選び方</a>を見てください。</p>
+        <div class="dock" role="group" aria-label="操作">
+          <label class="knob"><span>データの大きさ</span><input type="range" min="0" max="10" value="6" data-role="data" /><output data-role="data-value"></output></label>
+          <label class="knob"><span>使えるメモリ</span><input type="range" min="0" max="6" value="4" data-role="ram" /><output data-role="ram-value"></output></label>
+          <label class="tick"><input type="checkbox" data-role="keep" checked /> プログラムを終えても、データを残したい</label>
+        </div>
       </figure>
 
       <h3>使う前に知っておくこと</h3>
@@ -215,8 +225,10 @@ dotnet add package Seamless --version 0.1.0</code></pre>
 
       <figure class="fig" id="fig-map">
         <figcaption><strong>いまの立ち位置</strong><span>知りたい状態だけを選べます。</span></figcaption>
-        <div class="seg-buttons" role="group" aria-label="状態で絞り込む" data-role="filters"></div>
         <ul class="map" data-role="items"></ul>
+        <div class="dock" role="group" aria-label="操作">
+          <div class="seg-buttons" role="group" aria-label="状態で絞り込む" data-role="filters"></div>
+        </div>
       </figure>
 
       <h3>次に読むページ</h3>

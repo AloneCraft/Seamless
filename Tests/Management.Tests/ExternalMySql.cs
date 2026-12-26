@@ -808,7 +808,7 @@ public sealed class ExternalMySqlDefinitions(ITestOutputHelper output){
             2601 or 2627=>"同じ値",547=>"制約",515=>"NULL",2628 or 8152=>"長すぎる",8134=>"0で割る",8115 or 220 or 517 or 3623=>"範囲の外",530=>"再帰の上限",>=50000=>"利用者",_=>number.ToString(CultureInfo.InvariantCulture)
         };
         private static string Kind(MySqlException error)=>(error.Number,error.SqlState) switch{
-            (1062,_)=>"同じ値",(1451 or 1452 or 3819,_)=>"制約",(1048 or 1364,_)=>"NULL",(1406 or 1265,_)=>"長すぎる",(1365,_)=>"0で割る",(3636,_)=>"再帰の上限",(1264 or 1690 or 1441 or 3020,_)=>"範囲の外",(1172 or 1339,_) or (_,"45000")=>"利用者",_=>error.Number+" "+error.Message
+            (1062,_)=>"同じ値",(1451 or 1452 or 3819,_)=>"制約",(1048 or 1364,_)=>"NULL",(1406 or 1265,_)=>"長すぎる",(1365,_)=>"0で割る",(3636,_)=>"再帰の上限",(1264 or 1690 or 1441 or 6527 or 3020,_)=>"範囲の外",(1172 or 1339,_) or (_,"45000")=>"利用者",_=>error.Number+" "+error.Message
         };
         internal static string Failure(int number,string message)=>number==50000&&message.StartsWith("Data too long",StringComparison.Ordinal)?"エラー 長すぎる"
             :Kind(number) is var kind&&int.TryParse(kind,out _)||number>=50000?$"エラー {kind} {message}":"エラー "+kind;

@@ -15,7 +15,7 @@ internal enum SqlFeature{Rollup,Join,SetOperation,Limit,SqlAggregate,ScalarCall}
 internal abstract class SqlWriter{
     /// <param name="types">列と関数の SQL の型。式の型が要る製品だけが使う。</param>
     internal static SqlWriter Create(SqlVendor vendor,NativeTypeSource? types=null)=>vendor switch{
-        SqlVendor.SqlServer=>new SqlServer.SqlServerWriter(),
+        SqlVendor.SqlServer=>new SqlServer.SqlServerWriter(source:types),
         SqlVendor.MySql=>new MySql.MySqlWriter(types),
         SqlVendor.PostgreSql=>new PostgreSql.PostgreSqlWriter(types??new(null,new("","",[],[]))),
         SqlVendor.Oracle=>new Oracle.OracleWriter(types??new(null,new("","",[],[]))),
@@ -77,6 +77,12 @@ internal abstract class SqlWriter{
             _=>false
         };
     }
+    /// <summary>等しい・等しくないの比較を、1つの演算子では書けないときの書き方。無ければ null。</summary>
+    private protected virtual string? Equal(NativeBinaryExpression binary,string left,string right)=>null;
+    /// <summary>問い合わせを書き始める。</summary>
+    private protected virtual void Enter(NativeQuery query){}
+    /// <summary>手続きが1行ずつ使う行を書き始める。</summary>
+    private protected virtual void Enter(NativeProcedureRows rows){}
     /// <summary>空白や大文字・小文字も含めて、同じ文字かどうか。どちらも NULL ではない。</summary>
     private protected abstract string SameText(string left,string right);
     /// <summary>並べ替えと射影を、入れ子にしない1つの SELECT に書くか。</summary>
@@ -133,6 +139,8 @@ internal abstract class SqlWriter{
     private protected virtual string KeyEquals(NativeJoinKey key,string left,string right)=>left+" = "+right;
     /// <summary>GROUP BY に書くキー。</summary>
     private protected virtual string GroupKey(NativeExpression key)=>this.Expression(key);
+    /// <summary>ROLLUP の中に書くキー。</summary>
+    private protected virtual string RollupKey(NativeExpression key)=>this.GroupKey(key);
     /// <summary>まとめた結果(射影と HAVING)の式。</summary>
     private protected virtual string GroupValue(NativeExpression expression,NativeGroup? group)=>this.Expression(GroupProjection(expression,group));
     /// <summary>並べ替えのキー。向きは含めない。</summary>
@@ -169,6 +177,7 @@ internal abstract class SqlWriter{
     private protected string ColumnList(IEnumerable<string> columns)=>string.Join(",",columns.Select(this.Quote));
     internal string Query(NativeQuery query)=>this.Query(query,out _);
     private protected string Query(NativeQuery query,out string[] columns){
+        this.Enter(query);
         string sql;
         // 表を読む部分から射影までは、入れ子にしない1つの SELECT に書く。後ろの並べ替えなどは、その外側に付ける。
         var done=query.Stages.Length;
@@ -212,7 +221,7 @@ internal abstract class SqlWriter{
                     if(orders.Any(o=>o.Expression is not NativeColumnExpression c||!select.Columns.Any(p=>p.Name==c.Name&&p.Expression==c))){throw new NotSupportedException("Projection removes an ordering key; order-preserving projection is not implemented.");}
                     sql="SELECT "+string.Join(",",select.Columns.Select(c=>this.Item(c.Expression,this.GroupValue(c.Expression,grouping))+" AS "+this.Quote(c.Name)))+" FROM ("+sql+")"+this.As(row);
                     if(grouping is not null){
-                        var keys=string.Join(",",grouping.Keys.Select(this.GroupKey));
+                        var keys=string.Join(",",grouping.Keys.Select(key=>grouping.Rollup?this.RollupKey(key):this.GroupKey(key)));
                         if(grouping.Rollup&&!this.Supports(SqlFeature.Rollup)){throw new NotSupportedException("ROLLUP の SQL Server 以外への変換は未対応です。");}
                         sql+=" GROUP BY "+(grouping.Rollup?"ROLLUP ("+keys+")":keys);
                         sql+=having;
@@ -366,7 +375,7 @@ internal abstract class SqlWriter{
                 ?item.Text:item.Text+" AS "+this.Quote(item.Name)));
             var tail=filters.Count==0?"":" WHERE "+string.Join(" AND ",filters);
             if(group is not null){
-                var keys=string.Join(",",group.Keys.Select(this.GroupKey));
+                var keys=string.Join(",",group.Keys.Select(key=>group.Rollup?this.RollupKey(key):this.GroupKey(key)));
                 // まとめたキーが全部出ていれば、同じ行は2つ出ない。
                 if(!group.Rollup&&group.Keys.All(key=>this.GroupValue(key,group) is var text&&items.Any(item=>item.Raw==text))){distinct=false;}
                 tail+=" GROUP BY "+(group.Rollup?"ROLLUP ("+keys+")":keys);
@@ -403,6 +412,7 @@ internal abstract class SqlWriter{
     private protected string Where(NativeExpression? predicate)=>predicate is null?"":" WHERE "+this.Expression(predicate);
     // 行ごとの値と、その行を読む FROM・WHERE・ORDER BY。names は結果の列の名前で、代入や書き込みでは空。
     private protected (string[] Items,string From) Rows(NativeProcedureRows rows,string[] names){
+        this.Enter(rows);
         var source=rows.Source;
         var enclosing=this.appliedColumns;
         try{
@@ -541,6 +551,7 @@ internal abstract class SqlWriter{
     }
     private protected string Binary(NativeBinaryExpression binary,string? qualifier){
         var left=this.Expression(binary.Left,qualifier);var right=this.Expression(binary.Right,qualifier);
+        if(this.Equal(binary,left,right) is{} compared){return compared;}
         this.Compare(binary,ref left,ref right);
         if(!binary.UsesSqlNullSemantics&&(binary.Left is NativeConstantExpression{Value:null}||binary.Right is NativeConstantExpression{Value:null})){
             var operand=left;if(binary.Left is NativeConstantExpression{Value:null}){operand=right;}
