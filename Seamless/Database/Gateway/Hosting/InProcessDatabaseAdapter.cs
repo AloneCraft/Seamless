@@ -465,7 +465,7 @@ public sealed partial class InProcessDatabaseAdapter:IDatabaseAdapter{
                 if(bound?.IsSynthetic==true||imported?.IsSynthetic==true){continue;}
                 var actual=Nullable.GetUnderlyingType(rp.PropertyType)??rp.PropertyType;
                 var fixedDecimal=SqlServer.Types.FixedDecimal.ReadFormat(actual);
-                var nativeType=actual==typeof(decimal)&&imported is not {Precision:>=0}?"money":Client.NativeColumnSqlTypes.Find(actual);
+                var nativeType=actual==typeof(decimal)&&imported is not {Precision:>=0}?"money":Client.NativeColumnSqlTypes.Find(actual.FullName!);
                 var xmlValue=actual==typeof(SqlXmlValue)||SchemaXml.Binding(actual) is not null;
                 if(fixedDecimal is not null){nativeType="decimal";}
                 if(xmlValue){nativeType="xml";}

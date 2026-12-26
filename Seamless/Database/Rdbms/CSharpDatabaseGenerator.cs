@@ -729,7 +729,8 @@ public static partial class CSharpDatabaseGenerator {
                 getters.Add(column,formula.Operation==SqlConstraintOperation.HierarchyLevel?expression:$"checked({expression})");
             }else if(column.Source.Type is {Kind:DatabaseTypeKind.String,RuntimeType:null}&&RenderText(formula) is{} text){
                 getters.Add(column,text);
-            }else if(column.Source.Type.RuntimeType==typeof(SqlServer.Types.Bit)&&RenderBit(formula) is{} bit){
+            }else if((column.Source.Type.RuntimeType==typeof(SqlServer.Types.Bit)||column.Source.Type is{Kind:DatabaseTypeKind.Boolean,RuntimeType:null})
+                &&RenderBit(formula,column.Source.Type.RuntimeType is null) is{} bit){
                 getters.Add(column,bit);
             }else if(column.Source.Type is {Kind:DatabaseTypeKind.DateTime,SqlTypeName:"datetime2",IsNullable:true}
                 &&formula is {Operation:SqlConstraintOperation.TryConvertDateTime2,
@@ -807,7 +808,8 @@ public static partial class CSharpDatabaseGenerator {
             return $"{functions}JsonFunctions.{method}(this.{column.Name},{Literal(property)})";
         }
 
-        string? RenderBit(SqlServerConstraintExpression expression){
+        // plain は、列を bool で持つか。
+        string? RenderBit(SqlServerConstraintExpression expression,bool plain){
             if(expression is not {Operation:SqlConstraintOperation.Conditional,
                     Left:{Operation:SqlConstraintOperation.IsNull,Left:{Operation:SqlConstraintOperation.Column,Column:{} name}},
                     Right:{Operation:SqlConstraintOperation.ConvertBit,Left:{Operation:SqlConstraintOperation.Int32,Integer:0}},
@@ -815,7 +817,7 @@ public static partial class CSharpDatabaseGenerator {
                 ||table.Columns.FirstOrDefault(item=>item.Source.Name==name) is not
                     {Source:{ComputedDefinition:null,Type:{IsNullable:true}}} input){return null;}
             const string bit="global::Seamless.Database.SqlServer.Types.Bit.";
-            return $"this.{input.Name} is null?{bit}Zero:{bit}One";
+            return plain?$"this.{input.Name} is not null":$"this.{input.Name} is null?{bit}Zero:{bit}One";
         }
 
         // level は、括弧を付けずに書ける演算子の強さ(0 は ??、1 は + と -、2 は *、3 は値)。

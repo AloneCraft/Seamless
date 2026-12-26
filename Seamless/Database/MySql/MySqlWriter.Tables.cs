@@ -24,7 +24,11 @@ internal sealed partial class MySqlWriter{
     }
     /// <summary>計算列の式。</summary>
     internal string Computed(string schema,string table,IReadOnlyList<string> columns,SqlServerConstraintExpression expression,SqlTypeDescriptor type)=>
-        this.InTable(schema,table,columns,expression,native=>this.ConvertTo(native,null,type));
+        // NULL でないことを調べる列は、MySQL の普通の書き方で書く。答えは同じで、もう一度取り込める。
+        type.Name=="bit"&&expression is{Operation:SqlConstraintOperation.Conditional,Left:{Operation:SqlConstraintOperation.IsNull,Left:{Operation:SqlConstraintOperation.Column} tested},
+            Right:{Operation:SqlConstraintOperation.ConvertBit,Left:{Operation:SqlConstraintOperation.Int32,Integer:0}},Alternative:{Operation:SqlConstraintOperation.ConvertBit,Left:{Operation:SqlConstraintOperation.Int32,Integer:1}}}
+            ?this.InTable(schema,table,columns,tested,native=>this.Expression(native)+" IS NOT NULL")
+            :this.InTable(schema,table,columns,expression,native=>this.ConvertTo(native,null,type));
     /// <summary>列の既定値。書いても書かなくても同じ NULL は null を返す。</summary>
     internal string? Default(string schema,string table,SqlServerConstraintExpression expression,SqlTypeDescriptor type){
         switch(expression.Operation){
