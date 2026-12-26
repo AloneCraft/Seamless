@@ -235,8 +235,16 @@ internal readonly record struct FieldLeaf(Type Type,FieldInfo? Field,int At,int 
             return FieldTypes.IsSystem(type)&&!typeof(ITuple).IsAssignableFrom(type);
         }
     }
-    /// <summary>ほかと重ならない値を入れる。キーがどの列から来たかを調べるために使う。</summary>
-    internal void Fill(ref byte start,Random random,bool small){
+    /// <summary><see cref="Fill"/> に渡す、正しいバイトの並びが決まっている場所。</summary>
+    internal SampleValue[] Samples(){
+        if(this.Type.IsValueType){
+            return SampleValue.Of(this.Type,this.Field);
+        }else{
+            return [];
+        }
+    }
+    /// <summary>ほかと重ならない値を入れる。キーがどの列から来たかを調べるために使う。利用者の計算に渡すので、その型として正しい値だけを入れる。</summary>
+    internal void Fill(ref byte start,SampleValue[] samples,Random random,bool small){
         if(this.Type==typeof(string)){
             // 大文字と小文字、前後の空白を変える計算も見つける
             FieldMemory.Reference(ref start,this.At)=" Aあb"+random.Next()+" ";
@@ -245,13 +253,25 @@ internal readonly record struct FieldLeaf(Type Type,FieldInfo? Field,int At,int 
         }else if(!this.Type.IsValueType){
             FieldMemory.Reference(ref start,this.At)=RuntimeHelpers.GetUninitializedObject(this.Type);
         }else{
-            var bytes=System.Runtime.InteropServices.MemoryMarshal.CreateSpan(ref Unsafe.Add(ref start,this.At),this.Length);
+            // どんなバイトの並びでも正しい場所だけを、でたらめなバイトのままにする。壊れた decimal を足すと、戻ってこないことがある
+            ref var place=ref Unsafe.Add(ref start,this.At);
+            var bytes=System.Runtime.InteropServices.MemoryMarshal.CreateSpan(ref place,this.Length);
             random.NextBytes(bytes);
-            if(this.Type==typeof(bool)||Nullable.GetUnderlyingType(this.Type) is not null){
-                bytes[0]&=1;
-            }else if(small){
-                bytes[0]=(byte)(bytes[0]%100+1);
-                bytes[1..].Clear();
+            if(small){
+                var number=(byte)(bytes[0]%100+1);
+                bytes.Clear();
+                bytes[0]=number;
+                foreach(var sample in samples){
+                    sample.WriteSmall(ref place,number,random);
+                }
+            }else{
+                foreach(var sample in samples){
+                    sample.Write(ref place,(byte)random.Next(256),random);
+                }
+            }
+            if(Nullable.GetUnderlyingType(this.Type) is not null&&random.Next(2)==0){
+                // null
+                bytes.Clear();
             }else{
             }
         }

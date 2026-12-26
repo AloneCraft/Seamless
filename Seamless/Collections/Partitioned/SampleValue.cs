@@ -15,13 +15,22 @@ internal readonly record struct SampleValue(Type Type,int At){
     /// <summary>true と false の2つの値だけを持つ型か。</summary>
     internal bool IsFlag=>this.Type==typeof(bool)||IsSql(this.Type)&&IsSqlFlag(this.Type);
     /// <summary>参照を含まない型の中の、正しいバイトの並びが決まっている場所。利用者が作った構造体は、中の列まで開く。</summary>
-    internal static SampleValue[] Of(Type type){
+    /// <param name="field"><paramref name="type"/> の値を持つ列。固定長の配列の要素の数は、列にだけ書いてある。</param>
+    internal static SampleValue[] Of(Type type,FieldInfo? field=null){
         var found=new List<SampleValue>();
-        Collect(type,0,found);
+        Collect(type,field,0,found);
         return found.ToArray();
     }
-    private static void Collect(Type type,int at,List<SampleValue> found){
-        if(IsRestricted(type)){
+    private static void Collect(Type type,FieldInfo? holder,int at,List<SampleValue> found){
+        if(holder?.GetCustomAttribute<FixedBufferAttribute>() is {} buffer){
+            if(buffer.ElementType==typeof(bool)){
+                for(var i=0;i<buffer.Length;i++){
+                    found.Add(new(typeof(bool),at+i));
+                }
+            }else{
+            }
+            return;
+        }else if(IsRestricted(type)){
             found.Add(new(type,at));
             return;
         }else if(type.IsPrimitive||type.IsEnum||type.IsPointer||type.IsFunctionPointer){
@@ -32,15 +41,8 @@ internal readonly record struct SampleValue(Type Type,int At){
         foreach(var (field,place) in FieldTypes.Fields(type)){
             if(isNullable&&field.FieldType==typeof(bool)&&field.Name=="hasValue"){
                 found.Add(new(typeof(Nullable<>),at+place));
-            }else if(field.GetCustomAttribute<FixedBufferAttribute>() is {} buffer){
-                if(buffer.ElementType==typeof(bool)){
-                    for(var i=0;i<buffer.Length;i++){
-                        found.Add(new(typeof(bool),at+place+i));
-                    }
-                }else{
-                }
             }else{
-                Collect(field.FieldType,at+place,found);
+                Collect(field.FieldType,field,at+place,found);
             }
         }
     }
@@ -77,6 +79,36 @@ internal readonly record struct SampleValue(Type Type,int At){
             Put(ref place,new Rune((mark&127)^((~mark&1)<<5)));
         }else{
             WriteSql(this.Type,ref place,mark,flags);
+        }
+    }
+    /// <summary>0 から <paramref name="number"/> までの小さい値を入れる。範囲の外の値を断る計算でも試せる。</summary>
+    internal void WriteSmall(ref byte column,byte number,Random flags){
+        ref var place=ref Unsafe.Add(ref column,this.At);
+        if(this.Type==typeof(decimal)){
+            Put(ref place,(decimal)number);
+        }else if(this.Type==typeof(DateTime)){
+            Put(ref place,new DateTime(number));
+        }else if(this.Type==typeof(DateTimeOffset)){
+            Put(ref place,new DateTimeOffset(number,TimeSpan.Zero));
+        }else if(this.Type==typeof(DateOnly)){
+            Put(ref place,DateOnly.FromDayNumber(number));
+        }else if(this.Type==typeof(TimeOnly)){
+            Put(ref place,new TimeOnly(number));
+        }else if(this.Type==typeof(Rune)){
+            Put(ref place,new Rune(number));
+        }else if(IsSql(this.Type)&&!IsSqlFlag(this.Type)){
+            WriteSmallSql(this.Type,ref place,number);
+        }else{
+            this.Write(ref column,number,flags);
+        }
+    }
+    private static void WriteSmallSql(Type type,ref byte place,byte number){
+        if(type==typeof(SqlDecimal)){
+            Put(ref place,new SqlDecimal((decimal)number));
+        }else if(type==typeof(SqlDateTime)){
+            Put(ref place,new SqlDateTime(number,0));
+        }else{
+            throw new InvalidOperationException($"No sample value is defined for {type}.");
         }
     }
     private static void WriteSql(Type type,ref byte place,byte mark,Random? flags){

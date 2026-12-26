@@ -1,5 +1,6 @@
 using System.Data.SqlTypes;
 using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using System.Text;
 using MemoryPack;
 namespace Test.Seamless.Partitioned;
@@ -171,6 +172,162 @@ public sealed partial class RecordKey{
                 Assert.True(target.RemoveKey(create(i).Key));
             }
             Assert.Equal(Count/2,target.Count);
+        }
+    }
+    // ---- 列とふだん同じ値になる計算のキー ----
+    [MemoryPackable]internal readonly partial record struct Distinct(string Name,int Value):IRecord<int>{
+        [MemoryPackIgnore]public int Key{get=>Math.Abs(this.Value);init=>throw new NotSupportedException();}
+    }
+    [MemoryPackable]internal readonly partial record struct Member(string? Nick,string Name,int Number):IRecord<string>{
+        [MemoryPackIgnore]public string Key{get=>this.Nick??this.Name;init=>throw new NotSupportedException();}
+    }
+    /// <summary>1つの値だけを別のキーに変える。見本の値を何通り試しても見つからない。</summary>
+    [MemoryPackable]internal readonly partial record struct Rarely(string Name,int Value):IRecord<int>{
+        [MemoryPackIgnore]public int Key{
+            get{
+                if(this.Value==1_234_567){
+                    return 0;
+                }else{
+                    return this.Value;
+                }
+            }
+            init=>throw new NotSupportedException();
+        }
+    }
+    [MemoryPackable]internal readonly partial record struct PairKey(string Name,int Number);
+    /// <summary>キーの1つの列は行の列のまま、もう1つは計算で作る。</summary>
+    [MemoryPackable]internal readonly partial record struct Half(string Name,int Number):IRecord<PairKey>{
+        [MemoryPackIgnore]public PairKey Key{get=>new(this.Name,Math.Abs(this.Number));init=>throw new NotSupportedException();}
+    }
+    /// <summary>受け取った値を変えて持つキー。</summary>
+    [MemoryPackable]internal readonly partial struct Folded:IEquatable<Folded>{
+        public string Name{get;}
+        public Folded(string name)=>this.Name=name.ToLowerInvariant();
+        public bool Equals(Folded other)=>this.Name==other.Name;
+        public override bool Equals(object? other)=>other is Folded folded&&this.Equals(folded);
+        public override int GetHashCode()=>this.Name.GetHashCode();
+    }
+    [MemoryPackable]internal readonly partial record struct Titled(string Name,int Number):IRecord<Folded>{
+        [MemoryPackIgnore]public Folded Key{get=>new(this.Name);init=>throw new NotSupportedException();}
+    }
+    /// <summary>書き出すと一部が消えるキー。</summary>
+    [MemoryPackable]internal readonly partial record struct LossyKey(string Name,[property:MemoryPackIgnore]int Number){
+        [MemoryPackConstructor]public LossyKey(string name):this(name,0){
+        }
+    }
+    [MemoryPackable]internal readonly partial record struct Lossy(string Name,int Number):IRecord<LossyKey>{
+        [MemoryPackIgnore]public LossyKey Key{get=>new(this.Name,this.Number);init=>throw new NotSupportedException();}
+    }
+    /// <summary>行からはそのまま作り、読み戻すときに値を変えるキー。</summary>
+    [MemoryPackable]internal readonly partial record struct ReshapedKey{
+        public string Name{get;}
+        public int Number{get;}
+        public ReshapedKey(int number,string name){
+            this.Name=name;
+            this.Number=number;
+        }
+        [MemoryPackConstructor]public ReshapedKey(string name,int number){
+            this.Name=name.Trim();
+            this.Number=number;
+        }
+    }
+    [MemoryPackable]internal readonly partial record struct Reshaped(string Name,int Number):IRecord<ReshapedKey>{
+        [MemoryPackIgnore]public ReshapedKey Key{get=>new(this.Number,this.Name);init=>throw new NotSupportedException();}
+    }
+    /// <summary>列の場所が重なっていて、片方の値しか残らないキー。</summary>
+    [StructLayout(LayoutKind.Explicit)]internal readonly record struct OverlappedKey{
+        [FieldOffset(0)]private readonly int first;
+        [FieldOffset(0)]private readonly int second;
+        public OverlappedKey(int first,int second){
+            this.first=first;
+            this.second=second;
+        }
+    }
+    [MemoryPackable]internal readonly partial record struct Overlapped(string Name,int A,int B):IRecord<OverlappedKey>{
+        [MemoryPackIgnore]public OverlappedKey Key{get=>new(this.A,this.B);init=>throw new NotSupportedException();}
+    }
+    /// <summary>行の全体がキーで、読み戻すときに値を変える。</summary>
+    [MemoryPackable]internal readonly partial record struct Rebuilt:IRecord<Rebuilt>{
+        public string Name{get;}
+        [MemoryPackConstructor]public Rebuilt(string name)=>this.Name=name.Trim();
+        public Rebuilt(string name,int count)=>this.Name=name+new string(' ',count);
+        [MemoryPackIgnore]public Rebuilt Key{get=>this;init=>throw new NotSupportedException();}
+    }
+    /// <summary>行を足すと、キーと違う値の列も、足したとおりに戻る。</summary>
+    [Fact,Trait("Category","Unit")]public void ComputedKeysKeepEveryColumn(){
+        Check<int,Distinct>(new("a",-5),new("b",5),new("c",int.MinValue+1),new("d",0));
+        Check<string,Member>(new(null,"name",1),new("nick","name",2),new("nick",null!,3),new("","name",4));
+        Check<int,Rarely>(new("a",1_234_567),new("b",1),new("c",0));
+        Check<PairKey,Half>(new("a",-5),new("b",5));
+        Check<Folded,Titled>(new("ABC",1),new("abc",2),new("Def",3));
+        Check<LossyKey,Lossy>(new("a",5),new("b",0));
+        Check<ReshapedKey,Reshaped>(new(" a ",1),new("b",2));
+        Check<OverlappedKey,Overlapped>(new("a",1,2),new("b",3,3));
+        Check<Rebuilt,Rebuilt>(new Rebuilt("a",2),new Rebuilt("b"));
+        // 計算に使う列だけの更新は、キーを変えてしまうことがあるので断る
+        Assert.Throws<NotSupportedException>(static ()=>Set<int,Distinct>.Columns(static row=>row.Value));
+        Assert.Throws<NotSupportedException>(static ()=>Set<string,Member>.Columns(static row=>row.Nick));
+        Assert.Throws<NotSupportedException>(static ()=>Set<string,Member>.Columns(static row=>row.Name));
+        Assert.Throws<NotSupportedException>(static ()=>Set<PairKey,Half>.Columns(static row=>row.Name));
+        Assert.NotNull(Set<string,Member>.Columns(static row=>row.Number));
+        static void Check<TKey,TRecord>(params TRecord[] rows) where TRecord:IRecord<TKey>{
+            using var store=StoreExtensions.Create();
+            using var data=store.CreatePartitionedSet<TKey,TRecord>();
+            using var target=data.Create();
+            foreach(var row in rows){
+                target.Clear();
+                Assert.True(target.Add(row));
+                Assert.True(target.TryGetValue(row.Key,out var found));
+                Assert.Equal(row,found);
+                Assert.Equal(row,Assert.Single(target));
+            }
+        }
+    }
+    // ---- 列そのもののキー ----
+    [MemoryPackable]internal readonly partial record struct Direct(string Key,int Value):IRecord<string>;
+    [MemoryPackable]internal readonly partial record struct Block(string Name,int Value):IRecord<string>{
+        [MemoryPackIgnore]public string Key{
+            get{
+                var name=this.Name;
+                return name;
+            }
+            init=>throw new NotSupportedException();
+        }
+    }
+    [MemoryPackable]internal readonly partial record struct Composite(int Value,string Name,int Number):IRecord<PairKey>{
+        [MemoryPackIgnore]public PairKey Key{get=>new(this.Name,this.Number);init=>throw new NotSupportedException();}
+    }
+    [MemoryPackable]internal readonly partial record struct Tuple(int Value,string Name,int Number):IRecord<(string,int)>{
+        [MemoryPackIgnore]public (string,int) Key{get=>(this.Name,this.Number);init=>throw new NotSupportedException();}
+    }
+    [MemoryPackable]internal readonly partial record struct Generic<T>(int Value,T Item):IRecord<T>{
+        [MemoryPackIgnore]public T Key{get=>this.Item;init=>throw new NotSupportedException();}
+    }
+    [MemoryPackable]internal readonly partial record struct Everything(string Name,int Number):IRecord<Everything>{
+        [MemoryPackIgnore]public Everything Key{get=>this;init=>throw new NotSupportedException();}
+    }
+    /// <summary>キーに同じ値がある列は、2度書かない。</summary>
+    [Fact,Trait("Category","Unit")]public void PlainKeysAreStoredOnce(){
+        // 可変長の列は、中身の前に8バイトの場所と長さを置く
+        Check<string,Direct>(new("name",1),4);
+        Check<string,Block>(new("name",1),4);
+        Check<PairKey,Composite>(new(1,"name",2),4);
+        Check<(string,int),Tuple>(new(1,"name",2),4);
+        Check<string,Generic<string>>(new(1,"name"),4);
+        Check<Everything,Everything>(new("name",2),0);
+        // 計算で作るキーでは、全部の列を書く
+        Check<int,Distinct>(new("name",-1),4+8+4);
+        Check<PairKey,Half>(new("name",-1),4+8+4);
+        Check<LossyKey,Lossy>(new("name",-1),4+8+4);
+        static void Check<TKey,TRecord>(TRecord row,int restBytes) where TRecord:IRecord<TKey>{
+            using var store=StoreExtensions.Create();
+            using var data=store.CreatePartitionedSet<TKey,TRecord>();
+            using var target=data.Create();
+            Assert.True(target.Add(row));
+            var stored=Set<TKey,TRecord>.CreateStoredRow();
+            Assert.True(target.TryReadStoredRow(row.Key,stored));
+            Assert.Equal(row,stored.ToItem());
+            Assert.True(restBytes==stored.Bytes.Length-stored.Key.Bytes.Length,typeof(TRecord)+" "+(stored.Bytes.Length-stored.Key.Bytes.Length));
         }
     }
 }

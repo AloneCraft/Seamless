@@ -77,56 +77,10 @@ internal sealed class RowLayout<TRow>{
         }else{
         }
         var fields=type.GetFields(BindingFlags.Instance|BindingFlags.Public|BindingFlags.NonPublic);
-        if(RuntimeHelpers.IsReferenceOrContainsReferences<TRow>()&&!IsPlainRecord(type,fields)){
+        if(RuntimeHelpers.IsReferenceOrContainsReferences<TRow>()&&!PlainRecord.Is(type)){
             return null;
         }else{
             return new(fields,inKey);
-        }
-    }
-    /// <summary>MemoryPack が全部の列をそのまま書く型か。書かない列や、専用の書き方のある型では、列ごとに書くと結果が変わる。</summary>
-    private static bool IsPlainRecord(Type type,FieldInfo[] fields){
-        var mark=type.GetCustomAttribute<global::MemoryPack.MemoryPackableAttribute>();
-        if(mark is null||mark.GenerateType is not (global::MemoryPack.GenerateType.Object or global::MemoryPack.GenerateType.VersionTolerant)){
-            return false;
-        }else{
-        }
-        foreach(var method in type.GetMethods(BindingFlags.Instance|BindingFlags.Static|BindingFlags.Public|BindingFlags.NonPublic)){
-            if(HasMemoryPackMark(method)){
-                return false;
-            }else{
-            }
-        }
-        foreach(var field in fields){
-            MemberInfo member=field;
-            bool isPublic;
-            if(PropertyOf(type,field) is {} property){
-                member=property;
-                isPublic=property.GetMethod is {IsPublic:true};
-            }else{
-                isPublic=field.IsPublic;
-            }
-            if(!isPublic||HasMemoryPackMark(member)){
-                return false;
-            }else{
-            }
-        }
-        return true;
-        static bool HasMemoryPackMark(MemberInfo member)=>member.GetCustomAttributes().Any(static mark=>IsMemoryPack(mark.GetType()));
-        static bool IsMemoryPack(Type? mark){
-            for(;mark is not null;mark=mark.BaseType){
-                if(mark.Namespace=="MemoryPack"&&mark.Name!="MemoryPackOrderAttribute"&&mark.Name!="MemoryPackConstructorAttribute"){
-                    return true;
-                }else{
-                }
-            }
-            return false;
-        }
-    }
-    private static PropertyInfo? PropertyOf(Type type,FieldInfo field){
-        if(field.Name.StartsWith('<')&&field.Name.EndsWith(">k__BackingField",StringComparison.Ordinal)){
-            return type.GetProperty(field.Name[1..field.Name.IndexOf('>')],BindingFlags.Instance|BindingFlags.Public|BindingFlags.NonPublic|BindingFlags.DeclaredOnly);
-        }else{
-            return null;
         }
     }
     private static ColumnRange[] Merge(List<ColumnRange> ranges){
@@ -284,6 +238,54 @@ internal sealed class RowLayout<TRow>{
             end+=content.Length;
         }
         return buffer.AsSpan(0,end);
+    }
+}
+/// <summary>MemoryPack が全部の列をそのまま書く型か。書かない列や、専用の書き方のある型では、列ごとに書くと結果が変わる。</summary>
+internal static class PlainRecord{
+    internal static bool Is(Type type){
+        var mark=type.GetCustomAttribute<global::MemoryPack.MemoryPackableAttribute>();
+        if(mark is null||mark.GenerateType is not (global::MemoryPack.GenerateType.Object or global::MemoryPack.GenerateType.VersionTolerant)){
+            return false;
+        }else{
+        }
+        foreach(var method in type.GetMethods(BindingFlags.Instance|BindingFlags.Static|BindingFlags.Public|BindingFlags.NonPublic)){
+            if(HasMemoryPackMark(method)){
+                return false;
+            }else{
+            }
+        }
+        foreach(var field in type.GetFields(BindingFlags.Instance|BindingFlags.Public|BindingFlags.NonPublic)){
+            MemberInfo member=field;
+            bool isPublic;
+            if(PropertyOf(type,field) is {} property){
+                member=property;
+                isPublic=property.GetMethod is {IsPublic:true};
+            }else{
+                isPublic=field.IsPublic;
+            }
+            if(!isPublic||HasMemoryPackMark(member)){
+                return false;
+            }else{
+            }
+        }
+        return true;
+        static bool HasMemoryPackMark(MemberInfo member)=>member.GetCustomAttributes().Any(static mark=>IsMemoryPack(mark.GetType()));
+        static bool IsMemoryPack(Type? mark){
+            for(;mark is not null;mark=mark.BaseType){
+                if(mark.Namespace=="MemoryPack"&&mark.Name!="MemoryPackOrderAttribute"&&mark.Name!="MemoryPackConstructorAttribute"){
+                    return true;
+                }else{
+                }
+            }
+            return false;
+        }
+    }
+    internal static PropertyInfo? PropertyOf(Type type,FieldInfo field){
+        if(field.Name.StartsWith('<')&&field.Name.EndsWith(">k__BackingField",StringComparison.Ordinal)){
+            return type.GetProperty(field.Name[1..field.Name.IndexOf('>')],BindingFlags.Instance|BindingFlags.Public|BindingFlags.NonPublic|BindingFlags.DeclaredOnly);
+        }else{
+            return null;
+        }
     }
 }
 /// <summary>書き出しに使う、スレッドごとの置き場。</summary>

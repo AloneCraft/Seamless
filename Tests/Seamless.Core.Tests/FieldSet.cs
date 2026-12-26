@@ -723,6 +723,15 @@ public partial class FieldSet{
         RefuseRow<int,Failing>(new(1));
         RefuseRow<int,Unwrapped>(new(1));
         RefuseRow<DateTime,Converted>(new(DateTimeOffset.UnixEpoch));
+        // キーの計算には、型として正しい値だけを渡す。壊れた decimal を足すと、戻ってこないことがある
+        RefuseRow<decimal,Total>(new(1,2));
+        RefuseRow<decimal,OptionalTotal>(new(1,2));
+        RefuseRow<decimal,AbsoluteNumber>(new(-1));
+        RefuseRow<decimal,RoundedNumber>(new(1.234m));
+        RefuseRow<decimal,ListedTotal>(new(default));
+        AcceptRow<decimal,Taxed>(new(-1.25m,2.5m));
+        AcceptRow<PriceKey,Dated>(new(1.5m,new(2026,12,26,1,2,3,TimeSpan.FromHours(9)),null,new(2026,12,26)));
+        AcceptRow<Price,CheckedPrice>(new(5));
         // ふだんは列そのもので、ある値だけ計算になるキーは、その値を入れたときに止める
         FieldSet<int,Rarely> rows=[new(1),new(2)];
         Assert.Throws<NotSupportedException>(()=>rows.Add(new(1234567)));
@@ -1242,6 +1251,44 @@ public partial class FieldSet{
     }
     internal readonly record struct Converted(DateTimeOffset A):IRecord<DateTime>{
         public DateTime Key{get=>this.A.UtcDateTime;init=>this.A=value;}
+    }
+    internal readonly record struct Total(decimal Net,decimal Tax):IRecord<decimal>{
+        public decimal Key{get=>this.Net+this.Tax;init=>this.Net=value;}
+    }
+    internal readonly record struct OptionalTotal(decimal? Net,decimal? Tax):IRecord<decimal>{
+        public decimal Key{get=>this.Net.GetValueOrDefault()+this.Tax.GetValueOrDefault();init=>this.Net=value;}
+    }
+    internal readonly record struct AbsoluteNumber(decimal A):IRecord<decimal>{
+        public decimal Key{get=>Math.Abs(this.A);init=>this.A=value;}
+    }
+    internal readonly record struct RoundedNumber(decimal A):IRecord<decimal>{
+        public decimal Key{get=>decimal.Round(this.A,2);init=>this.A=value;}
+    }
+    [InlineArray(3)]internal struct Prices{
+        private decimal first;
+    }
+    internal readonly record struct ListedTotal(Prices A):IRecord<decimal>{
+        public decimal Key{get=>this.A[0]+this.A[1]+this.A[2];init=>throw new NotSupportedException();}
+    }
+    // 列そのもののキー
+    internal readonly record struct Taxed(decimal Tax,decimal Net):IRecord<decimal>{
+        public decimal Key{get=>this.Net;init=>this.Net=value;}
+    }
+    internal readonly record struct PriceKey(decimal Net,DateTimeOffset At,decimal? Tax,DateOnly Day);
+    internal readonly record struct Dated(decimal Net,DateTimeOffset At,decimal? Tax,DateOnly Day):IRecord<PriceKey>{
+        public PriceKey Key{get=>new(this.Net,this.At,this.Tax,this.Day);init=>(this.Net,this.At,this.Tax,this.Day)=(value.Net,value.At,value.Tax,value.Day);}
+    }
+    /// <summary>範囲の中の値だけを受け付ける。</summary>
+    internal readonly record struct Price{
+        public decimal Value{get;}
+        public Price(decimal value){
+            ArgumentOutOfRangeException.ThrowIfNegativeOrZero(value);
+            ArgumentOutOfRangeException.ThrowIfGreaterThan(value,1000);
+            this.Value=value;
+        }
+    }
+    internal readonly record struct CheckedPrice(decimal A):IRecord<Price>{
+        public Price Key{get=>new(this.A);init=>this.A=value.Value;}
     }
     internal readonly record struct Rarely(int A):IRecord<int>{
         public int Key{

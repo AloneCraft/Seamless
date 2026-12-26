@@ -211,12 +211,13 @@ internal static class FieldRows<TKey,T> where T:IRecord<TKey>{
         const int Enough=32;
         var random=new Random(1);
         var found=key.Select(part=>row.Where(leaf=>leaf.Type==part.Type&&leaf.Length==part.Length).Select(leaf=>new KeyColumn(part,leaf)).ToList()).ToArray();
+        var samples=row.Select(static leaf=>leaf.Samples()).ToArray();
         var tried=0;
         for(var turn=0;turn<Enough*4&&tried<Enough*2;turn++){
             var value=FieldMemory.Empty<T>();
-            foreach(var leaf in row){
+            for(var i=0;i<samples.Length;i++){
                 // 値の範囲を確かめるキーでも試せるように、半分は小さい数にする
-                leaf.Fill(ref FieldMemory.Start(ref value),random,turn%2!=0);
+                row[i].Fill(ref FieldMemory.Start(ref value),samples[i],random,turn%2!=0);
             }
             TKey made;
             try{
