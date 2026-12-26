@@ -1130,8 +1130,9 @@ internal sealed partial class ProcedureTranslator{
             if(argument.IsOutput){
                 if(value is not VariableReference variable){throw Unsupported(argument,"OUTPUT の引数には変数を書いてください。");}
                 var target=this.Variable(variable.Name,argument);
-                outputs.Append(target.Name).Append('=').Append(Constrain($"{Window}.Output<{CSharpEmitter.OutputType(target.Type).TrimEnd('?')}{(IsReference(target.Type)?"":"?")}>({position0})",target.Type)
-                    ??$"{Window}.Output<{CSharpEmitter.OutputType(target.Type).TrimEnd('?')}{(IsReference(target.Type)?"":"?")}>({position0})").Append(';');
+                var output=$"{Window}.Output<{CSharpEmitter.OutputType(target.Type).TrimEnd('?')}{(IsReference(target.Type)?"":"?")}>({position0}";
+                var received=target.Type.Name=="decimal"?string.Create(CultureInfo.InvariantCulture,$"{output},{target.Type.Precision??18},{target.Type.Scale??0})"):Constrain(output+")",target.Type)??output+")";
+                outputs.Append(target.Name).Append('=').Append(received).Append(';');
             }
         }
         var text2=$"{Window}.Execute({string.Join(",",arguments)});";

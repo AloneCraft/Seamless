@@ -153,6 +153,11 @@ public sealed class ExternalPostgreSql{
         await server.Run("""
             CREATE TABLE items(id integer PRIMARY KEY,name text,price numeric(9,2));
             INSERT INTO items SELECT i,'品'||i,i/4.0 FROM generate_series(1,20) i;
+            CREATE TABLE marks(id integer PRIMARY KEY,word varchar(10) NOT NULL,n integer NOT NULL,
+                label varchar(30) GENERATED ALWAYS AS (word||'-'||word) STORED,twice integer GENERATED ALWAYS AS (n*2) STORED,
+                CONSTRAINT label_known CHECK(label<>'x-x'),CONSTRAINT twice_small CHECK(twice<100));
+            INSERT INTO marks(id,word,n) VALUES(1,'a',3),(2,'b',4);
+            CREATE VIEW marked AS SELECT id,label,twice FROM marks;
             CREATE VIEW dear AS SELECT id,name||'!' AS name,price*2 AS twice FROM items WHERE price>4;
             CREATE FUNCTION doubled(n integer) RETURNS integer LANGUAGE sql AS 'SELECT n*2';
             CREATE FUNCTION steps(n integer) RETURNS integer LANGUAGE plpgsql AS $$ DECLARE total integer := 0; BEGIN FOR i IN 1..n LOOP total := total + i; END LOOP; RETURN total; END $$;
@@ -176,18 +181,60 @@ public sealed class ExternalPostgreSql{
             status=transfer.Status(status.OperationId);
         }
         Assert.True(status.State=="Succeeded",status.Error);
+        // 計算列は、式から決まらない長さと、CHECK も C# に残る。
+        var written=string.Join("\n",service.GetDefinition(owner,status.Report!.DefinitionId).Definition.Source.Files.Select(static file=>file.Text));
+        Assert.Matches(@"MaxLength\(30\)\]\s+public string\? label\s*=>",written);
+        Assert.Contains("label_known",written);
         // 公開した DB で動かした答えを、元の DB の答えと比べる。
-        foreach(var (id,sql,arguments) in new (string,string,object?[])[]{("public.dear","SELECT id,name,twice FROM dear",[]),("public.stepped","SELECT id,total FROM stepped",[]),("public.cheap","SELECT id,label FROM cheap(2)",[2]),("public.doubled","SELECT doubled(21)",[21]),("public.steps","SELECT steps(100)",[100]),("public.steps","SELECT steps(0)",[0])}){
+        foreach(var (id,sql,arguments) in new (string,string,object?[])[]{("public.marked","SELECT id,label,twice FROM marked",[]),("public.dear","SELECT id,name,twice FROM dear",[]),("public.stepped","SELECT id,total FROM stepped",[]),("public.cheap","SELECT id,label FROM cheap(2)",[2]),("public.doubled","SELECT doubled(21)",[21]),("public.steps","SELECT steps(100)",[100]),("public.steps","SELECT steps(0)",[0])}){
             var result=await service.ExecuteObjectAsync(owner,new("Routines",id,[..arguments.Select(static value=>System.Text.Json.JsonSerializer.SerializeToElement(value))]));
             string[] actual=result.IsSequence?[..result.Rows.Select(static row=>string.Join("|",row.EnumerateObject().Select(static column=>column.Value.ToString())))]:[result.Value!.Value.ToString()];
             var expected=await server.Read("SELECT string_agg(v::text,E'\\n') FROM ("+sql+") v");
             Assert.Equal(expected!.Split('\n').Select(static row=>row.Trim('(',')').Replace(',','|')).Order(StringComparer.Ordinal),actual.Order(StringComparer.Ordinal));
         }
         // クエリの画面からも、表と同じ書き方で呼べる。
-        foreach(var (code,expected) in new[]{("q.@public.dear.Count()","4"),("q.@public.doubled(21)","42"),("q.@public.cheap(2).Count()","7"),("q.@public.items.Count()","20")}){
+        foreach(var (code,expected) in new[]{("q.@public.marks.Sum(row=>row.label.Length+row.twice)","20"),("q.@public.dear.Count()","4"),("q.@public.doubled(21)","42"),("q.@public.cheap(2).Count()","7"),("q.@public.items.Count()","20")}){
             var result=await service.ExecuteAdHocQueryAsync(owner,new("Routines",1,code));
             Assert.True(result.Diagnostics.All(static item=>item.Severity!="Error"),string.Join("\n",result.Diagnostics.Select(static item=>$"{item.Code} {item.Path}:{item.Start} {item.Message}")));
             Assert.Equal(expected,result.Result!.Value!.Value.ToString());
+        }
+    }
+
+    /// <summary>計算列を読む CHECK と、関数を呼ぶ手続きがある DB を取り込み、同じように書き込めること。</summary>
+    [ExternalPostgreSqlFact]public async Task ComputedColumnsAndChecksWork(){
+        await using var server=await Server.CreateAsync();
+        await server.Run("""
+            CREATE TABLE marks(id integer PRIMARY KEY,word varchar(10) NOT NULL,n integer NOT NULL,
+                label varchar(30) GENERATED ALWAYS AS (word||'-'||word) STORED,twice integer GENERATED ALWAYS AS (n*2) STORED,
+                CONSTRAINT label_known CHECK(label<>'x-x'),CONSTRAINT twice_small CHECK(twice<100));
+            INSERT INTO marks(id,word,n) VALUES(1,'a',3);
+            CREATE FUNCTION doubled(n integer) RETURNS integer LANGUAGE sql AS 'SELECT n*2';
+            CREATE PROCEDURE grow(who integer) LANGUAGE plpgsql AS $$ BEGIN UPDATE marks SET n=doubled(n) WHERE id=who; END $$;
+            """);
+        var catalog=ExternalTransferService.GatewayCatalog(await PostgreSqlCatalogReader.ReadAsync(async (sql,_)=>(await server.Read(sql))!),"Copy");
+        Assert.True(catalog.ImportIssues!.Count==0,string.Join("\n",catalog.ImportIssues.Select(static issue=>issue.Name+" "+issue.Difference)));
+        var root=Path.Combine(Environment.GetEnvironmentVariable("SEAMLESS_MANAGEMENT_TEST_ROOT")??Path.GetTempPath(),"postgresql-computed-"+Guid.NewGuid().ToString("N"));
+        var (builder,options)=ExternalPostgreSqlProcedures.Host(root,true);
+        using var host=await GatewayDatabaseHost.OpenAsync(Path.Combine(root,"data"),builder,options,[catalog],
+            initialDataSource:(_,tables)=>new PostgreSqlImportSource(server.Connect(),tables.Tables,false,default));
+        var engine=new SqlExecutionEngine(host.Databases);
+        using var session=new SessionContext(1,"Copy");
+        foreach(var (original,changed) in new[]{
+            ("INSERT INTO marks(id,word,n) VALUES(2,'b',4)","INSERT dbo.marks(id,word,n) VALUES(2,N'b',4)"),("INSERT INTO marks(id,word,n) VALUES(3,'x',4)","INSERT dbo.marks(id,word,n) VALUES(3,N'x',4)"),
+            ("INSERT INTO marks(id,word,n) VALUES(4,'c',50)","INSERT dbo.marks(id,word,n) VALUES(4,N'c',50)"),("UPDATE marks SET word='x' WHERE id=1","UPDATE dbo.marks SET word=N'x' WHERE id=1"),
+            ("UPDATE marks SET word='d',n=20 WHERE id=1","UPDATE dbo.marks SET word=N'd',n=20 WHERE id=1"),("CALL grow(1)","grow"),("CALL grow(1)","grow")}){
+            string? expected=null,actual=null;
+            try{await server.Run(original);}catch(PostgresException error){expected=error.SqlState;}
+            try{
+                var procedure=host.Databases.Resolve("Copy").Routines.Single(static routine=>routine.Name=="grow");
+                foreach(var result in changed=="grow"?ExternalPostgreSqlProcedures.Call(engine,procedure,session,[1],[]):engine.ExecuteBatch(changed.Replace("dbo.","[public].",StringComparison.Ordinal),session)){
+                    foreach(var row in result.Rows){}
+                    if(result.StatementError is{} error){throw error;}
+                }
+            }catch(SqlQueryException error){actual=error.Number==547?"23514":error.Number+" "+error.Message;}
+            Assert.Equal((original,expected),(original,actual));
+            Assert.Equal(await server.Read("SELECT string_agg(id||'|'||word||'|'||n||'|'||label||'|'||twice,E'\\n' ORDER BY id) FROM marks"),
+                string.Join("\n",engine.Execute("SELECT id,word,n,label,twice FROM [public].marks ORDER BY id",session).Rows.Select(static row=>string.Join("|",row))));
         }
     }
 
@@ -309,7 +356,7 @@ public sealed class ExternalPostgreSqlProcedures{
             return error.Number==50000?"エラー "+error.Message:"エラー";
         }
         async Task Tables(string after){
-            foreach(var (table,columns) in new[]{("items","id,name,price,day,active"),("log","no,note,amount,code"),("pairs","a,b,t"),("empty","id,v,word,day,at,late")}){
+            foreach(var (table,columns) in new[]{("items","id,name,price,day,active"),("log","no,note,amount,code"),("pairs","a,b,t"),("empty","id,v,word,day,at,late"),("films","id,made,title")}){
                 var expected=new List<string>();
                 await using(var command=connection.CreateCommand()){
                     command.CommandText=$"SELECT {columns} FROM app.{table}";

@@ -244,6 +244,18 @@ internal sealed class SeamlessDbAppBridge:IDisposable{
     }
     /// <summary>4プロジェクト構成の SeamlessDB のソリューションか。</summary>
     internal static bool IsSolutionFolder(string root)=>FindSolution(root)!=null;
+    /// <summary>
+    /// 「新しいプロジェクト」は、SeamlessDB のソリューションの外側に、4プロジェクトだけを並べた別のソリューションを作る。
+    /// 外側には運用用の構成も起動の設定も無いので、内側のソリューションを返す。ほかのプロジェクトも入っていれば null。
+    /// </summary>
+    internal static string InnerSolution(string folder,IEnumerable<string> projects){
+        if(string.IsNullOrEmpty(folder)||IsSolutionFolder(folder)){return null;}
+        var opened=new HashSet<string>(projects.Where(path=>!string.IsNullOrEmpty(path)).Select(Path.GetFullPath),StringComparer.OrdinalIgnoreCase);
+        var parents=opened.Select(path=>Path.GetDirectoryName(Path.GetDirectoryName(path))).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+        if(opened.Count!=4||parents.Length!=1||!string.Equals(Path.GetDirectoryName(parents[0]),Path.GetFullPath(folder),StringComparison.OrdinalIgnoreCase)||
+            FindSolution(parents[0]) is not{} found){return null;}
+        return new[]{"Schema","Server","Client","Migration"}.All(role=>opened.Contains(Path.Combine(parents[0],found.Item1+"."+role,found.Item1+"."+role+".csproj")))?found.Item2:null;
+    }
     private void Post(JObject message){
         if(!this.disposed){this.post(message.ToString(Newtonsoft.Json.Formatting.None));}
     }

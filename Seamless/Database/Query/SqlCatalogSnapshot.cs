@@ -5,6 +5,8 @@ internal sealed class SqlCatalogSnapshot:ISqlCatalog{
     private readonly ISqlCatalog source;
     private readonly long generation;
     private readonly Dictionary<string,long>dependencies=new(StringComparer.OrdinalIgnoreCase);
+    // 表か関数を使う DB。照合順序を調べただけの DB は、実行のときに読む物が無い。
+    private readonly HashSet<string> reads=new(StringComparer.OrdinalIgnoreCase);
     internal SqlCatalogSnapshot(ISqlCatalog source,string database,long generation){this.source=source;this.generation=generation;}
     public long Generation{
         get{
@@ -17,11 +19,15 @@ internal sealed class SqlCatalogSnapshot:ISqlCatalog{
     public bool CanCachePlans=>this.source.CanCachePlans;
     public SqlSchemaResolution SchemaResolution=>this.source.SchemaResolution;
     public void TrackPlan(SqlQueryPlan plan)=>this.source.TrackPlan(plan);
-    public IDisposable? AcquireRead(IReadOnlyCollection<string> databases,CancellationToken cancellationToken=default)=>this.source.AcquireRead(this.dependencies.Keys,cancellationToken);
-    public SqlTable?FindTable(SqlObjectName name){this.Capture(name.Database);return this.source.FindTable(name);}
-    public SqlRoutine?FindRoutine(SqlObjectName name){this.Capture(name.Database);return this.source.FindRoutine(name);}
-    SqlNativeTableRoutine? ISqlCatalog.FindTableRoutine(SqlObjectName name){this.Capture(name.Database);return this.source.FindTableRoutine(name);}
+    public IDisposable? AcquireRead(IReadOnlyCollection<string> databases,CancellationToken cancellationToken=default)=>this.source.AcquireRead(this.reads,cancellationToken);
+    public SqlTable?FindTable(SqlObjectName name){this.Read(name.Database);return this.source.FindTable(name);}
+    public SqlRoutine?FindRoutine(SqlObjectName name){this.Read(name.Database);return this.source.FindRoutine(name);}
+    SqlNativeTableRoutine? ISqlCatalog.FindTableRoutine(SqlObjectName name){this.Read(name.Database);return this.source.FindTableRoutine(name);}
     public IDisposable? EnterDefinition(SqlObjectName name,SqlDefinitionKind kind)=>this.source.EnterDefinition(name,kind);
     public string?GetDatabaseCollation(string database){this.Capture(database);return this.source.GetDatabaseCollation(database);}
+    private void Read(string database){
+        this.Capture(database);
+        this.reads.Add(database);
+    }
     private void Capture(string database){if(!this.dependencies.ContainsKey(database)){this.dependencies.Add(database,this.source.GetGeneration(database));}}
 }

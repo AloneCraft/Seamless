@@ -172,6 +172,7 @@ public sealed partial class NativeDatabaseCompiler{
                 var routine=declaredSignature;
                 if(routine is null&&member is IMethodSymbol methodSignature){routine=ScalarSignature(methodSignature,schema,name);}
                 ExpressionSyntax body;ImmutableArray<NativeParameter> parameters=[];
+                binding.DeclareOpenParameters(parameters);
                 try{
                     if(member is IMethodSymbol scalar&&syntax is MethodDeclarationSyntax scalarSyntax
                         &&routine?.ReturnSqlType is string returnSqlType){
@@ -183,15 +184,18 @@ public sealed partial class NativeDatabaseCompiler{
                             continue;
                         }
                         var definition=binding.ScalarDefinition(scalar)??scalarSyntax;
+                        binding.DeclareOpenParameters(parameters);
                         var program=binding.ScalarFlow(definition);
                         NativeExpression scalarResult;
                         ImmutableArray<NativeScalarStatement> statements;
                         bool executeAsOwner;
-                        try{scalarResult=binding.ScalarBody(definition,out statements,out executeAsOwner);}
+                        try{
+                            scalarResult=binding.ScalarBodyOrProgram(definition,parameters,out statements,out executeAsOwner);
+                        }
                         catch(Unsupported error){
                             if(program is null){throw binding.FlowError??error;}
                             // 文の流れだけで書ける関数。ほかの製品の書き手は断る。
-                            (program,scalarResult,statements,executeAsOwner)=(program with{IsOnlyForm=true},new NativeConstantExpression(null),[],false);
+                            (program,scalarResult,statements,executeAsOwner)=(program with{IsOnlyForm=true,Reason=error.Message},new NativeConstantExpression(null),[],false);
                         }
                         var isSchemaBound=routine.IsSchemaBound;
                         if(declaredSignature is null&&program is null&&scalar.ReturnType.SpecialType==SpecialType.System_String
@@ -227,6 +231,7 @@ public sealed partial class NativeDatabaseCompiler{
                     if(member is IMethodSymbol inline&&syntax is MethodDeclarationSyntax inlineSyntax
                         &&(routine??binding.InferInlineFunction(inline,schema,name)) is {IsInlineTableFunction:true} inlineSignature){
                         parameters=FunctionParameters(inline,inlineSyntax,inlineSignature,schema,owner);
+                        binding.DeclareOpenParameters(parameters);
                         var functionQuery=binding.InlineTableFunctionQuery(inlineSyntax,inline);
                         queries.Add(new(name,schema,parameters,functionQuery,Location(inlineSyntax.GetLocation())!){
                             IsInlineTableFunction=true,IsSchemaBound=inlineSignature.IsSchemaBound,IsNativeTableFunction=inlineSignature.IsNativeTableFunction,
@@ -279,7 +284,7 @@ public sealed partial class NativeDatabaseCompiler{
                             });
                         }catch(Unsupported error){
                             if(program is not var (flowInputs,flow)){throw binding.FlowError??error;}
-                            queries.Add(new(name,schema,flowInputs,new NativeQuery(null,[]),Location(declaration.GetLocation())!){IsProcedure=true,Plpgsql=flow with{IsOnlyForm=true}});
+                            queries.Add(new(name,schema,flowInputs,new NativeQuery(null,[]),Location(declaration.GetLocation())!){IsProcedure=true,Plpgsql=flow with{IsOnlyForm=true,Reason=error.Message}});
                         }
                         continue;
                     }
@@ -500,7 +505,8 @@ public sealed partial class NativeDatabaseCompiler{
 
     internal static CSharpCompilation BuildCompilation(NativeCompilationSnapshot snapshot,CancellationToken cancellationToken,out ImmutableArray<Diagnostic>generatorDiagnostics){
         ArgumentNullException.ThrowIfNull(snapshot);
-        var parse=new CSharpParseOptions(LanguageVersion.CSharp14,preprocessorSymbols:snapshot.Defines);
+        // 利用者の問い合わせに FLinq が作る差し替えのコードも、元の組み立てと同じく許す。
+        var parse=new CSharpParseOptions(LanguageVersion.CSharp14,preprocessorSymbols:snapshot.Defines).WithFeatures([new("InterceptorsNamespaces","Intercept"),new("InterceptorsPreviewNamespaces","Intercept")]);
         var trees=snapshot.Sources.Select(s=>CSharpSyntaxTree.ParseText(s.Content,parse,s.Path,cancellationToken:cancellationToken)).ToArray();
         var compilation=CSharpCompilation.Create("SeamlessAnalysis_"+snapshot.Fingerprint,trees,snapshot.ReferenceImages.Select(i=>MetadataReference.CreateFromImage(i)),new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary,checkOverflow:snapshot.CheckOverflow,nullableContextOptions:NullableContextOptions.Enable,optimizationLevel:OptimizationLevel.Release,deterministic:true));
         GeneratorDriver driver=CSharpGeneratorDriver.Create([
@@ -2480,7 +2486,8 @@ public sealed partial class NativeDatabaseCompiler{
                         return coalesce with{Operator="IsNullValue"};
                     }
                     if(method.Name is "Add" or "Subtract" or "Multiply" or "Divide" or "Concat"&&args.Count==2){
-                        return new NativeSqlOperator(method.Name,[this.Expression(args[0].Expression),this.Expression(args[1].Expression)]);
+                        var operation=method.Name=="Multiply"&&this.IsOpenMultiply(args[0].Expression,args[1].Expression)?NativeSqlOperator.OpenMultiply:method.Name;
+                        return new NativeSqlOperator(operation,[this.Expression(args[0].Expression),this.Expression(args[1].Expression)]);
                     }
                     if(method.Name=="FitTruncated"&&args is [var input,var precision,var scale]
                         &&Integer(precision.Expression) is{} p&&Integer(scale.Expression) is{} s&&p is >=1 and <=38&&s>=0&&s<=p){

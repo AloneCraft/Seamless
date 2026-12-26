@@ -170,7 +170,7 @@ namespace Seamless.Database.Gateway.Tests{
             var engine=new SqlExecutionEngine(registry);using var session=new SessionContext(1,"fixture");
             var values=Assert.Single(engine.Execute("SELECT dbo.Lookup(1),dbo.Lookup(NULL)",session).Rows);
             Assert.Equal("one",values[0]);Assert.Equal("other",values[1]);Assert.Equal(2,BridgeFixture.Functions.Dbo.Calls);
-            var failure=Assert.Throws<SqlQueryException>(()=>engine.Execute("SELECT dbo.Lookup(256)",session).Rows.ToArray());Assert.Equal(8115,failure.Number);Assert.Equal(2,BridgeFixture.Functions.Dbo.Calls);
+            var failure=Assert.Throws<SqlQueryException>(()=>engine.Execute("SELECT dbo.Lookup(256)",session).Rows.ToArray());Assert.Equal(220,failure.Number);Assert.Equal(2,BridgeFixture.Functions.Dbo.Calls);
             using var cancel=new CancellationTokenSource();cancel.Cancel();session.CancellationToken=cancel.Token;
             Assert.ThrowsAny<OperationCanceledException>(()=>engine.Execute("SELECT dbo.Lookup(1)",session).Rows.ToArray());Assert.Equal(2,BridgeFixture.Functions.Dbo.Calls);
             var unbound=ComparisonHost.ResolveRoutines(item,typeof(BridgeFixture.Database).Assembly);

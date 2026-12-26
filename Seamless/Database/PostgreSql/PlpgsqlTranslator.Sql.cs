@@ -1,4 +1,3 @@
-using System.Collections;
 using System.Globalization;
 using Google.Protobuf;
 using Seamless.Database.Rdbms;
@@ -83,8 +82,11 @@ internal sealed partial class PlpgsqlTranslator{
     private static BoundExpression ForColumn(BoundExpression value,CatalogColumn column)=>value.Type==column.Type?value:new BoundConvert(value,column.Type,-1);
 
     private void Insert(PlSql sql,PgSyntax text,Pg.InsertStmt insert){
-        if(insert.OnConflictClause is not null){throw this.Unsupported(sql.Start,"INSERT の ON CONFLICT は、変換できません。");}
         if(insert.WithClause is not null){throw this.Unsupported(sql.Start,"INSERT の前の WITH は、変換できません。SELECT の前に書いてください。");}
+        if(insert.OnConflictClause is not null){
+            this.Conflicting(sql,text,insert);
+            return;
+        }
         if(insert.Override is Pg.OverridingKind.OverridingUserValue or Pg.OverridingKind.OverridingSystemValue){throw this.Unsupported(sql.Start,"INSERT の OVERRIDING は、変換できません。");}
         var (relation,table,target)=this.WriteTarget(sql,insert.Relation);
         if(insert.Cols.Any(static column=>column.ResTarget.Indirection.Count>0)){throw this.Unsupported(sql.Start,"列の一部への書き込みは、変換できません。");}
@@ -147,7 +149,8 @@ internal sealed partial class PlpgsqlTranslator{
         _=>[]
     };
     private void Update(PlSql sql,PgSyntax text,Pg.UpdateStmt update){
-        if(update.FromClause.Count>0||update.WithClause is not null){throw this.Unsupported(sql.Start,"UPDATE の FROM と WITH は、変換できません。副問い合わせで書くと、変換できます。");}
+        if(update.WithClause is not null){throw this.Unsupported(sql.Start,"UPDATE の WITH は、変換できません。副問い合わせで書くと、変換できます。");}
+        update=this.Unjoined(sql,update);
         if(Returning(update).Count>0||sql.Targets is not null){throw this.Unsupported(sql.Start,"UPDATE の RETURNING は、変換できません。");}
         var (relation,table,target)=this.WriteTarget(sql,update.Relation);
         var columns=update.TargetList.Select(static item=>item.ResTarget).Select(item=>{
@@ -169,16 +172,10 @@ internal sealed partial class PlpgsqlTranslator{
         var (row,predicate,values)=this.emitter.TargetRow(select);
         this.Counted($"{Window}.UpdateWhere({target},({relation.RowType} {row})=>{predicate},{string.Join(",",columns.Select((column,index)=>$"(nameof({relation.RowType}.{column.Column.CSharpName}),{row}=>{values[index]})"))})");
     }
-    private static IEnumerable<Pg.ColumnRef> References(IMessage node){
-        if(node is Pg.ColumnRef reference){return [reference];}
-        return node.Descriptor.Fields.InDeclarationOrder().Select(field=>field.Accessor.GetValue(node)).SelectMany(static value=>value switch{
-            IMessage message=>[message],
-            IList list=>list.OfType<IMessage>(),
-            _=>[]
-        }).SelectMany(References);
-    }
+    private static IEnumerable<Pg.ColumnRef> References(IMessage node)=>PgSyntax.Parts(node).OfType<Pg.ColumnRef>();
     private void Delete(PlSql sql,PgSyntax text,Pg.DeleteStmt delete){
-        if(delete.UsingClause.Count>0||delete.WithClause is not null){throw this.Unsupported(sql.Start,"DELETE の USING と WITH は、変換できません。副問い合わせで書くと、変換できます。");}
+        if(delete.WithClause is not null){throw this.Unsupported(sql.Start,"DELETE の WITH は、変換できません。副問い合わせで書くと、変換できます。");}
+        delete=Unjoined(delete);
         if(Returning(delete).Count>0||sql.Targets is not null){throw this.Unsupported(sql.Start,"DELETE の RETURNING は、変換できません。");}
         var (relation,_,target)=this.WriteTarget(sql,delete.Relation);
         var binder=this.Binder(text);

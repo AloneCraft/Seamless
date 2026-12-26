@@ -724,9 +724,11 @@ public sealed partial class TdsSession{
                 IReadOnlyList<TdsRpcParameter> outputs=[];
                 var results=this.sqlEngine.ExecuteAuthorizedProcedure(target,this.sessionContext,catalog,
                     (parameters,declaredOutputs)=>BindNamedOrPositionalValues(parameters,Arguments(0),declaredOutputs,requested),
-                    (parameters,values)=>outputs=parameters.Where(parameter=>requested.ContainsKey(parameter.Name))
-                        .Select(parameter=>new TdsRpcParameter(rpc.Parameters[requested[parameter.Name]].Name,parameter.Type,values[parameter.Name],true){Ordinal=requested[parameter.Name]})
-                        .OrderBy(parameter=>parameter.Ordinal).ToArray(),publishReturnStatus);
+                    (parameters,values)=>outputs=parameters.Where(parameter=>requested.ContainsKey(parameter.Name)).Select(parameter=>{
+                        var ordinal=requested[parameter.Name];
+                        var type=ReceivedType(rpc.Parameters[ordinal].Type,parameter.Type,target,catalog);
+                        return new TdsRpcParameter(rpc.Parameters[ordinal].Name,type,SqlScalarConversion.AssignOutput(values[parameter.Name],parameter.Type,type),true){Ordinal=ordinal};
+                    }).OrderBy(parameter=>parameter.Ordinal).ToArray(),publishReturnStatus);
                 return(results,outputs);
             }
         }
@@ -878,11 +880,7 @@ public sealed partial class TdsSession{
                 if(!formalOrdinals.TryGetValue(parameter.Name,out var index)){continue;}
                 var caller=((VariableReference)arguments[index].ParameterValue).Name;
                 var type=callerTypes[caller];
-                // MAXを宣言するドライバーにも、同じ型で上限があるプロシージャの出力を返せる。
-                if(type.Length==-1&&type.Name==parameter.Type.Name){type=parameter.Type;}
-                if(!SqlExecutionEngine.SupportsOutput(type)){throw UnsupportedProcedureCall();}
-                if(type.ClrType==typeof(string)){type=type with{Collation=type.Collation??catalog.GetDatabaseCollation(target.Database)};}
-                outputTypes.Add(parameter.Name,type);
+                outputTypes.Add(parameter.Name,ReceivedType(type,parameter.Type,target,catalog));
             }
             return bound;
         },(formal,values)=>{
@@ -890,9 +888,16 @@ public sealed partial class TdsSession{
                 if(!formalOrdinals.TryGetValue(parameter.Name,out var index)){continue;}
                 var caller=((VariableReference)arguments[index].ParameterValue).Name;
                 var type=outputTypes[parameter.Name];
-                publish(caller,type,SqlScalarConversion.Assign(values[parameter.Name],type));
+                publish(caller,type,SqlScalarConversion.AssignOutput(values[parameter.Name],parameter.Type,type));
             }
         },publishReturnStatus);
+    }
+    // OUTPUT を受ける側の型。
+    private static SqlType ReceivedType(SqlType type,SqlType formal,SqlObjectName target,HttpAuthorizedSqlCatalog catalog){
+        // MAXを宣言するドライバーにも、同じ型で上限があるプロシージャの出力を返せる。
+        if(type.Length==-1&&type.Name==formal.Name){type=formal;}
+        if(!SqlExecutionEngine.SupportsOutput(type)){throw UnsupportedProcedureCall();}
+        return type.ClrType==typeof(string)?type with{Collation=type.Collation??catalog.GetDatabaseCollation(target.Database)}:type;
     }
     private static Dictionary<string,object?> BindNamedOrPositionalValues(IReadOnlyList<SqlParameter> parameters,IEnumerable<(string Name,object? Value,bool Output)> arguments,
         IReadOnlySet<string>? declaredOutputs=null,Dictionary<string,int>? requestedOutputs=null,bool allowOmitted=false){

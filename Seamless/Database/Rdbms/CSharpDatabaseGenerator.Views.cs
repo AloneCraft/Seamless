@@ -230,7 +230,9 @@ public static partial class CSharpDatabaseGenerator{
         const string path="Procedures/Procedures.cs";
         CatalogRelation[] relations=[..RoutineTableRelations(schemas,typeNamespace),..RoutineViewRelations(schemas,typeNamespace,translatedViews,managedImport)];
         var source=Header().AppendLine("using global::Seamless.Linq;");
+        // ビューと関数は、拡張メンバーとして呼ぶ。
         var viewNamespaces=translatedViews.Select(static view=>view.DeclaringTypeName[..view.DeclaringTypeName.LastIndexOf('.')])
+            .Concat(schemas.SelectMany(static schema=>schema.Routines).Where(static routine=>routine.Source.Kind!=RoutineKind.StoredProcedure).Select(_=>typeNamespace+".Extensions"))
             .Distinct(StringComparer.Ordinal);
         foreach(var viewNamespace in viewNamespaces){source.AppendLine($"using global::{viewNamespace};");}
         source.AppendLine($"namespace {typeNamespace}.Procedures;");

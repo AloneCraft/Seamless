@@ -40,6 +40,8 @@ public sealed record ViewTranslationRequest(
     internal bool UseNamespaceReaders{get;init;}
     internal bool PreserveDuplicateRows{get;init;}
     internal bool UseClrResultTypes{get;init;}
+    /// <summary>桁の決まりの無い数を、C# の decimal のまま計算するか。</summary>
+    internal bool KeepsDecimals{get;init;}
 }
 
 /// <summary>

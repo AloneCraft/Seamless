@@ -82,8 +82,16 @@ public sealed partial class NativeDatabaseCompiler{
         // ---- スカラー関数の文 ----
         // 文の並びのまま読むスカラー関数の本体を読んでいるか。
         private bool readsScalar;
-        /// <summary>途中で値を返すか、くり返しのあるスカラー関数か。1つの式にはまとめられないので、文の並びのまま読む。</summary>
-        internal static bool IsScalarProgram(MethodDeclarationSyntax method)=>method.Body is{Statements:var statements}&&statements.SkipLast(1).Any(static statement=>
+        /// <summary>スカラー関数の本体を、1つの式として読む。できなければ、文の並びのまま読む。</summary>
+        internal NativeExpression ScalarBodyOrProgram(MethodDeclarationSyntax method,ImmutableArray<NativeParameter> parameters,out ImmutableArray<NativeScalarStatement> program,out bool executeAsOwner){
+            try{return this.ScalarBody(method,out program,out executeAsOwner);}
+            catch(Unsupported error)when(IsScalarProgram(method)){
+                try{return this.ScalarProgram(method,parameters,out program,out executeAsOwner);}
+                catch(Unsupported other)when(other.Message!=error.Message){throw new Unsupported(error.Code,error.Message+" "+other.Message,error.Node);}
+            }
+        }
+        /// <summary>途中で値を返すか、くり返しのあるスカラー関数か。1つの式にまとめられなくても、文の並びのまま読める。</summary>
+        private static bool IsScalarProgram(MethodDeclarationSyntax method)=>method.Body is{Statements:var statements}&&statements.SkipLast(1).Any(static statement=>
             statement.DescendantNodesAndSelf(static node=>node is not LambdaExpressionSyntax).Any(static node=>node is ReturnStatementSyntax or WhileStatementSyntax));
         /// <summary>途中で値を返すか、くり返しのあるスカラー関数の本体を読む。最後の RETURN の値を返し、その前の文を program へ入れる。</summary>
         internal NativeExpression ScalarProgram(MethodDeclarationSyntax method,ImmutableArray<NativeParameter> parameters,out ImmutableArray<NativeScalarStatement> program,out bool executeAsOwner){
@@ -97,9 +105,6 @@ public sealed partial class NativeDatabaseCompiler{
                 var read=this.Statements(executeAsOwner?statements.Skip(1):statements,top:true);
                 if(read.LastOrDefault() is not NativeScalarReturn{Value:var result}){throw new Unsupported("NATIVE_SQL_FUNCTION","スカラー関数には末尾の戻り値が必要です。",method);}
                 program=read.RemoveAt(read.Length-1);
-                if(program.Any(static statement=>ReadsElsewhere(statement,nested:false))){
-                    throw new Unsupported("NATIVE_SQL_FUNCTION","くり返しの中で、表かほかの関数を読むスカラー関数は、SQL に戻せません。先に作る物の順番を調べられないためです。",method);
-                }
                 return result;
             }finally{
                 this.procedureWindow=null;
@@ -120,24 +125,6 @@ public sealed partial class NativeDatabaseCompiler{
         };
         private string? BitName(ExpressionSyntax value)=>this.Symbol(value) is IPropertySymbol{IsStatic:true,Name:"One" or "Zero"} member
             &&member.ContainingType.ToDisplayString()=="Seamless.Database.SqlServer.Types.Bit"?member.Name:null;
-        // 必要な表と関数を調べる側は、くり返しの中を見ない。
-        private static bool ReadsElsewhere(NativeScalarStatement statement,bool nested)=>statement switch{
-            NativeProcedureWhile loop=>ReadsElsewhere(loop.Condition)||loop.Body.Any(static child=>ReadsElsewhere(child,nested:true)),
-            NativeScalarIf branch=>nested&&ReadsElsewhere(branch.Condition)||branch.WhenTrue.Concat(branch.WhenFalse).Any(child=>ReadsElsewhere(child,nested)),
-            NativeScalarReturn exit=>nested&&ReadsElsewhere(exit.Value),
-            NativeScalarSet assignment=>nested&&ReadsElsewhere(assignment.Value),
-            NativeProcedureDeclare or NativeProcedureLoopExit=>false,
-            _=>true
-        };
-        private static bool ReadsElsewhere(NativeExpression expression)=>expression switch{
-            NativeParameterExpression or NativeConstantExpression=>false,
-            NativeSqlOperator operation=>operation.Operands.Any(ReadsElsewhere),
-            NativeSqlConversion conversion=>ReadsElsewhere(conversion.Operand),
-            NativeBinaryExpression both=>ReadsElsewhere(both.Left)||ReadsElsewhere(both.Right),
-            NativeUnaryExpression sign=>ReadsElsewhere(sign.Operand),
-            _=>true
-        };
-
         private static Unsupported Unexpected(SyntaxNode node)=>new("NATIVE_SQL_PROCEDURE","手続きのこの文または式は、SQL に戻せません。",node);
         private object? ConstantOf(ExpressionSyntax value)=>this.Model(value).GetConstantValue(value,cancellationToken).Value;
         private string TextOf(ExpressionSyntax value)=>this.ConstantOf(value) as string??throw Unexpected(value);
@@ -236,7 +223,8 @@ public sealed partial class NativeDatabaseCompiler{
             return result.ToImmutable();
         }
         private ImmutableArray<NativeScalarStatement> Body(StatementSyntax statement)=>
-            this.Statements(statement is BlockSyntax block?block.Statements:[statement]);
+            // SyntaxList へ入れ直すと、文が元のソースから切り離される。配列に入れる。
+            this.Statements(statement is BlockSyntax block?block.Statements:(IEnumerable<StatementSyntax>)new[]{statement});
 
         private void Statement(StatementSyntax statement,bool top,ImmutableArray<NativeScalarStatement>.Builder result){
             switch(statement){
@@ -529,12 +517,12 @@ public sealed partial class NativeDatabaseCompiler{
             var status=(statement as ExpressionStatementSyntax)?.Expression as AssignmentExpressionSyntax;
             return statement is ExpressionStatementSyntax{Expression:var expression}&&this.WindowCall(status?.Right??expression) is{Name:"Execute"} call?(status,call.Arguments):null;
         }
-        // 変数 = sql.Output<T>(位置); か、長さを合わせる関数で包んだもの。
+        // 変数 = sql.Output<T>(位置); か、小数の桁を足した形か、長さを合わせる関数で包んだもの。
         private (string Target,int Position)? Received(StatementSyntax statement){
             if(statement is not ExpressionStatementSyntax{Expression:AssignmentExpressionSyntax assignment}){return null;}
             var value=assignment.Right;
             if(value is InvocationExpressionSyntax{ArgumentList.Arguments:[var input,..]} shape&&this.Symbol(shape) is IMethodSymbol method&&IsVariableFunction(method)){value=input.Expression;}
-            return this.WindowCall(value) is{Name:"Output",Arguments:[var position]}?(this.TargetName(assignment.Left),this.NumberOf(position.Expression)):null;
+            return this.WindowCall(value) is{Name:"Output",Arguments:[var position,..]}?(this.TargetName(assignment.Left),this.NumberOf(position.Expression)):null;
         }
         private void Group(StatementSyntax[] steps,ImmutableArray<NativeScalarStatement>.Builder result){
             if(this.ProcedureCall(steps[0]) is{} call){
@@ -1090,18 +1078,23 @@ public sealed partial class NativeDatabaseCompiler{
                     if(this.Function(value,"ConversionFunctions") is{Name:"StringToDecimal" or "ToDecimal",Arguments:[var read,..]}){return To(type,this.Expression(read));}
                     value=this.Unwiden(value,SpecialType.System_Decimal);
                     if(this.Function(value,"ConversionFunctions") is{Name:"BitToInteger",Arguments:[var bit]}){value=bit;}
+                    // 桁を決めた掛け算は、SQL の型の決まりで計算する。
+                    if(this.Function(value,"SqlArithmetic") is{Name:"Multiply",Arguments:[var first,var second]}){return To(type,Calculated("Multiply",first,second));}
                     return To(type,this.Expression(value));
                 }
                 case "FitTruncated":
                     return To(this.NumberOf(arguments[1])==10?"smallmoney":"money",Call("ROUND",this.Expression(arguments[0]),new NativeConstantExpression(4),new NativeConstantExpression(1)));
-                case "Add" or "Subtract" or "Multiply" or "Divide" or "Modulo":{
-                    // 整数と decimal の計算では、SQL が整数を decimal へ広げる。両方が広げた形なら、もともと decimal と書かれていた。
-                    var (left,right)=(this.WidenedInteger(arguments[0]),this.WidenedInteger(arguments[1]));
-                    if(left is not null&&right is not null){(left,right)=(null,null);}
-                    return new NativeSqlOperator(method.Name,[this.Expression(left??arguments[0]),this.Expression(right??arguments[1])]);
-                }
+                case "Multiply" when this.IsOpenMultiply(arguments[0],arguments[1]):return Calculated(NativeSqlOperator.OpenMultiply,arguments[0],arguments[1]);
+                case "Add" or "Subtract" or "Multiply" or "Divide" or "Modulo":return Calculated(method.Name,arguments[0],arguments[1]);
                 case "Negate":return new NativeUnaryExpression("-",this.Expression(arguments[0]));
                 default:return null;
+            }
+
+            NativeSqlOperator Calculated(string name,ExpressionSyntax a,ExpressionSyntax b){
+                // 整数と decimal の計算では、SQL が整数を decimal へ広げる。両方が広げた形なら、もともと decimal と書かれていた。
+                var (left,right)=(this.WidenedInteger(a),this.WidenedInteger(b));
+                if(left is not null&&right is not null){(left,right)=(null,null);}
+                return new(name,[this.Expression(left??a),this.Expression(right??b)]);
             }
         }
         private ExpressionSyntax? WidenedInteger(ExpressionSyntax value){

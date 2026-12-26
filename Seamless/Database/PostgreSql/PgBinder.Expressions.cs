@@ -51,11 +51,16 @@ internal sealed partial class PgBinder{
             }
             case Node.NodeOneofCase.AExpr when node.AExpr.Kind==Pg.A_Expr_Kind.AexprOp&&!IsPredicate(node.AExpr):return this.Operator(node.AExpr,scope);
             case Node.NodeOneofCase.FuncCall:return this.Function(node.FuncCall,scope);
+            case Node.NodeOneofCase.GroupingFunc:return this.Grouping(node.GroupingFunc,scope);
             case Node.NodeOneofCase.SqlvalueFunction when this.Clock is not null&&node.SqlvalueFunction is{Typmod:-1} clock&&this.Moment(clock.Op) is{} moment:return moment;
             case Node.NodeOneofCase.SqlvalueFunction:throw this.Unsupported(node.SqlvalueFunction.Location,"今の日時や利用者の名前を返す式は、元の DB の時刻の設定で変わるため、変換できません。");
             case Node.NodeOneofCase.SubLink when node.SubLink.SubLinkType==Pg.SubLinkType.ExprSublink:{
                 var query=this.Simple(this.Bind(node.SubLink.Subselect.SelectStmt,scope));
                 if(this.types[query] is not [var type]){throw this.Unsupported(node.SubLink.Location,"列が1つでない副問い合わせは、値にできません。");}
+                // NULL とだけ書いた副問い合わせは、値の型を C# が決められない。FROM が無ければ、NULL そのもの。
+                if(query.SelectItems[0].Expression is BoundLiteral{Code:var code} nothing&&code.EndsWith(")null",StringComparison.Ordinal)){
+                    return query is{From:BoundUnitFrom,Where:null}?new(nothing,type):throw this.Unsupported(node.SubLink.Location,"NULL だけを返す副問い合わせは、変換できません。");
+                }
                 return new(new BoundScalarSubquery(query,type.Descriptor),type);
             }
             case Node.NodeOneofCase.AExpr or Node.NodeOneofCase.BoolExpr or Node.NodeOneofCase.NullTest or Node.NodeOneofCase.BooleanTest or Node.NodeOneofCase.SubLink:{
@@ -335,6 +340,10 @@ internal sealed partial class PgBinder{
             }
             case Node.NodeOneofCase.NullTest:{
                 var test=node.NullTest;
+                // (a,b) IS NULL は全部が NULL、IS NOT NULL は全部が NULL でないとき。
+                if(test.Arg.RowExpr is{Args.Count:>0} row){
+                    return row.Args.Select(item=>(BoundExpression)new BoundIsNull(this.Known(this.Value(item,scope)).Expression,test.Nulltesttype==Pg.NullTestType.IsNotNull)).Aggregate(static (left,right)=>new BoundLogical('&',left,right));
+                }
                 if(test.Argisrow){throw this.Unsupported(test.Location,"行の全体の IS NULL は、変換できません。");}
                 return new BoundIsNull(this.Known(this.Value(test.Arg,scope)).Expression,test.Nulltesttype==Pg.NullTestType.IsNotNull);
             }
@@ -367,6 +376,11 @@ internal sealed partial class PgBinder{
     private BoundExpression Comparison(Pg.A_Expr expression,BoundScope? scope){
         var name=OperatorName(expression);
         switch(expression.Kind){
+            case Pg.A_Expr_Kind.AexprOp when expression is{Lexpr.RowExpr:{} left,Rexpr.RowExpr:{} right}:return this.CompareRows(name,Items(left),Items(right),expression.Location);
+            case Pg.A_Expr_Kind.AexprIn when expression.Lexpr.RowExpr is{} left&&expression.Rexpr.List.Items.All(static item=>item.RowExpr is not null):{
+                var values=Items(left);
+                return expression.Rexpr.List.Items.Select(item=>this.CompareRows(name,values,Items(item.RowExpr),expression.Location)).Aggregate((x,y)=>new BoundLogical(name=="="?'|':'&',x,y));
+            }
             case Pg.A_Expr_Kind.AexprOp or Pg.A_Expr_Kind.AexprLike:return this.Predicate(name,this.Value(expression.Lexpr,scope),this.Value(expression.Rexpr,scope),expression.Location);
             case Pg.A_Expr_Kind.AexprDistinct or Pg.A_Expr_Kind.AexprNotDistinct:{
                 var left=this.Value(expression.Lexpr,scope);
@@ -387,6 +401,19 @@ internal sealed partial class PgBinder{
             }
             default:throw this.Unsupported(expression.Location,"この比べ方は、変換できません。");
         }
+
+        PgValue[] Items(Pg.RowExpr row)=>[..row.Args.Select(item=>this.Value(item,scope))];
+    }
+    // (a,b) どうしの比べ方。大小は、前の値から順に比べ、違いが見つかった所で決まる。
+    private BoundExpression CompareRows(string name,PgValue[] left,PgValue[] right,int location){
+        if(left.Length!=right.Length||left.Length==0){throw this.Unsupported(location,"並べた値の数が違います。");}
+        if(name is "=" or "<>" or "!="){return left.Zip(right,(a,b)=>this.Compare(name,a,b,location)).Aggregate((x,y)=>new BoundLogical(name=="="?'&':'|',x,y));}
+        if(name is not("<" or "<=" or ">" or ">=")){throw this.Unsupported(location,$"演算子 {name} で、並べた値を比べることはできません。");}
+        var result=this.Compare(name,left[^1],right[^1],location);
+        for(var index=left.Length-2;index>=0;index--){
+            result=new BoundLogical('|',this.Compare(name[..1],left[index],right[index],location),new BoundLogical('&',this.Compare("=",left[index],right[index],location),result));
+        }
+        return result;
     }
     // ARRAY[…] の中身。配列の全体に付けた型の変換は、中身の1つずつに付ける。
     private PgValue[] Items(Node node,BoundScope? scope,int location){

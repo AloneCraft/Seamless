@@ -81,6 +81,8 @@ public sealed class SeamlessDbToolWindow:ToolWindowPane,ISeamlessDbHost{
         this.running.Created+=restart;
         this.running.Changed+=restart;
         this.running.Deleted+=restart;
+        // Server は、別の名前で書き終えてから、この名前へ変える。
+        this.running.Renamed+=(_,args)=>restart(_,args);
         this.running.EnableRaisingEvents=true;
     }
     private void OnRunningChanged(object sender,EventArgs args){
@@ -104,6 +106,15 @@ public sealed class SeamlessDbToolWindow:ToolWindowPane,ISeamlessDbHost{
         ThreadHelper.ThrowIfNotOnUIThread();
         var folder=OpenedFolder();
         return folder!=null&&(SeamlessDbAppBridge.IsSolutionFolder(folder)||SeamlessDbAppBridge.IsEmptyPlace(folder))?folder:null;
+    }
+    /// <summary>「新しいプロジェクト」が作った外側のソリューションを開いているときの、内側の SeamlessDB のソリューション。</summary>
+    internal static string CurrentInnerSolution(){
+        ThreadHelper.ThrowIfNotOnUIThread();
+        if(ServiceProvider.GlobalProvider.GetService(typeof(SVsSolution)) is not IVsSolution solution||
+            ErrorHandler.Failed(solution.GetProjectFilesInSolution(0,0,null,out var count))||count!=4){return null;}
+        var projects=new string[count];
+        ErrorHandler.ThrowOnFailure(solution.GetProjectFilesInSolution(0,count,projects,out _));
+        return SeamlessDbAppBridge.InnerSolution(OpenedFolder(),projects);
     }
     /// <summary>開いているソリューションまたはフォルダー。</summary>
     private static string OpenedFolder(){
@@ -282,6 +293,16 @@ public sealed class SeamlessDbToolWindow:ToolWindowPane,ISeamlessDbHost{
     }
     void ISeamlessDbHost.StartDevelopment(){
         ThreadHelper.ThrowIfNotOnUIThread();
+        // 開発用は Server。利用者が選んだ起動の対象 (Client など) には左右されず、その選択も変えない。
+        if(this.root!=null&&SeamlessDbAppBridge.FindSolution(this.root) is{} found&&
+            ServiceProvider.GlobalProvider.GetService(typeof(SVsSolution)) is IVsSolution solution&&
+            ServiceProvider.GlobalProvider.GetService(typeof(SVsSolutionBuildManager)) is IVsSolutionBuildManager builds&&
+            ErrorHandler.Succeeded(solution.GetProjectOfUniqueName(Path.Combine(this.root,found.Item1+".Server",found.Item1+".Server.csproj"),out var server))&&server!=null){
+            ErrorHandler.ThrowOnFailure(builds.StartSimpleUpdateProjectConfiguration(server,null,null,
+                (uint)(VSSOLNBUILDUPDATEFLAGS.SBF_OPERATION_BUILD|VSSOLNBUILDUPDATEFLAGS.SBF_OPERATION_LAUNCHDEBUG),0,0));
+            return;
+        }
+        // フォルダーとして開いたときは、プロジェクトが読み込まれていない。
         (ServiceProvider.GlobalProvider.GetService(typeof(EnvDTE.DTE)) as EnvDTE.DTE)?.ExecuteCommand("Debug.Start");
     }
     void ISeamlessDbHost.NewSolution(){
