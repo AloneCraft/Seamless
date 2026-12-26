@@ -500,6 +500,22 @@ public sealed class CrossProductAnswers(ITestOutputHelper output){
         }
     }
 
+    /// <summary>1つの式にまとめられない分岐のある関数が、T-SQL へ戻しても、同じ値になること。</summary>
+    [SqlServerFact,Trait("Category","LiveSqlServer")]
+    public Task BranchedFunctionsAreTheSameAfterReturning()=>this.CompareReturned(CrossProductFiles.Tables(),[],[
+        new("Graded","","function","",
+            """
+            CREATE FUNCTION dbo.Graded(@n int) RETURNS nvarchar(20) AS
+            BEGIN
+                DECLARE @grade nvarchar(20)=N'低い',@bonus int=0;
+                IF @n>=80 BEGIN SET @grade=N'高い'; SET @bonus=@n-80; END
+                ELSE IF @n>=50 SET @grade=N'普通';
+                IF @bonus>10 BEGIN SET @grade=@grade+N'+'+CAST(@bonus AS nvarchar(5)); END
+                RETURN @grade;
+            END
+            """,false,null,[..new[]{null,"0","50","80","90","91"}.Select(static value=>new Dictionary<string,string?>{["n"]=value})])
+    ]);
+
     /// <summary>番号と計算列のある表へ、列を書かずに入れる INSERT を、C# を通して T-SQL へ戻しても、同じ列へ入ること。</summary>
     [SqlServerFact,Trait("Category","LiveSqlServer")]
     public Task UnlistedColumnsAreTheSameAfterReturning()=>this.CompareReturned(
@@ -669,9 +685,11 @@ public sealed class CrossProductAnswers(ITestOutputHelper output){
         await using var server=await CrossProductServer.CreateAsync(tables,[..before,..restored.Select(static item=>item.Sql)],collation);
         // 表の形の引数を持つ手続きは、外から直に呼べないので、ほかの手続きから呼ぶ。
         foreach(var source in sources.Where(static source=>source.Calls is not [])){
-            var expected=Assert.Single(await original.AskAsync(source)).Answer;
-            output.WriteLine($"{source.Name}|{expected.Error?.Kind}|{string.Join(" ",expected.Results?.SelectMany(static result=>result.Rows).Select(static row=>string.Join(",",row))??[])}");
-            Assert.Null(CrossProductFiles.Difference(expected,Assert.Single(await server.AskAsync(source)).Answer));
+            foreach(var ((arguments,expected,_),actual) in (await original.AskAsync(source)).Zip(await server.AskAsync(source))){
+                var name=arguments is null?source.Name:$"{source.Name} {string.Join(",",arguments.Values.Select(static value=>value??"NULL"))}";
+                output.WriteLine($"{name}|{expected.Error?.Kind}|{expected.Value}{string.Join(" ",expected.Results?.SelectMany(static result=>result.Rows).Select(static row=>string.Join(",",row))??[])}");
+                Assert.True(CrossProductFiles.Difference(expected,actual.Answer) is null,$"{name}\n  {CrossProductFiles.Difference(expected,actual.Answer)}");
+            }
         }
         return code;
     }
