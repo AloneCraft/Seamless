@@ -1,3 +1,4 @@
+import '../guide-kit.js';
 // 左右は同じ利用操作の比較。ファイル読み取りはキャッシュにない場合を示す。
 const nodes = {
   external: {app:'アプリ', driver:'DB ドライバー', sql:'SQL 解析・実行', store:'共有バッファ', wal:'WAL ファイル（pg_wal）', file:'データファイル（テーブル）'},
@@ -105,6 +106,9 @@ for (const figure of document.querySelectorAll('.db-flow[data-operation]')) {
   const steps = routes[figure.dataset.operation];
   const details = el('details');
   details.append(el('summary','','経路を一覧で読む'), figure.querySelector('.flow-lanes'));
+  const dock = el('div','dock');
+  dock.setAttribute('role','group');
+  dock.setAttribute('aria-label','操作');
   const nav = el('div','flow-controls');
   const back = el('button','btn btn-outline-secondary','戻る');
   const next = el('button','btn btn-outline-secondary','次へ');
@@ -113,8 +117,10 @@ for (const figure of document.querySelectorAll('.db-flow[data-operation]')) {
   nav.append(back,status,next);
   const fileJump = el('button','btn btn-outline-secondary flow-file-jump',
     read ? 'ファイルへの読み取り要求を見る' : 'ファイルへの書き出しを見る');
+  nav.append(back,next,status,fileJump);
+  dock.append(nav);
   const board = el('div','flow-board');
-  figure.append(nav,fileJump,board,details);
+  figure.append(board,details,dock);
   const lanes = Object.entries(nodes).map(([system, labels]) => {
     const external = system === 'external';
     const lane = el('section','flow-journey');
@@ -172,6 +178,8 @@ for (const figure of document.querySelectorAll('.db-flow[data-operation]')) {
     map.append(track);
     const payload = el('p','route-payload');
     const memory = el('div');
+    payload.dataset.role = 'payload';
+    memory.dataset.role = 'memory';
     lane.append(map,payload,memory);
     board.append(lane);
     return {external,stations,labels,map,arrow,packet,fileRoute,payload,memory};

@@ -1,4 +1,5 @@
 @import url("page-design/tokens.css");
+@import url("../guide-dock.css");
 
 /* Seamless 側の仮の対応。用途と未対応の色は検証報告を参照。 */
 :root,
@@ -69,6 +70,18 @@ article pre > code.hljs {
   text-wrap: nowrap;
 }
 
+
+/* 図の枠と操作の板は guide-dock.css。色はこのページの色に合わせる。 */
+.fig {
+  --bg: var(--bs-body-bg);
+  --panel: var(--bs-body-bg);
+  --soft: var(--seamless-docs-code-bg);
+  --line: var(--bs-border-color);
+  --ink: var(--bs-body-color);
+  --strong: var(--bs-emphasis-color);
+  --muted: var(--bs-secondary-color);
+  --accent: var(--bs-link-color);
+}
 
 /* 外部 DB と組み込み DB の各列は、上から下へ独立して読む。 */
 .db-flow {
@@ -191,7 +204,8 @@ article pre > code.hljs {
 }
 
 .flow-controls,.round-trip,.byte-row,.byte-cells { display:flex; align-items:center; gap:.45rem; }
-.flow-controls { justify-content:space-between; margin-block:.7rem; }
+.flow-controls { flex-wrap:wrap; }
+.flow-controls strong { flex:1; min-width:12rem; }
 .flow-board { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,18rem),1fr)); gap:.8rem; }
 .flow-journey { min-width:0; padding:.8rem; border:1px solid var(--bs-border-color); border-radius:.4rem; }
 .flow-journey h3 { font-size:1rem; margin:0 0 .8rem; }

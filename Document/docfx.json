@@ -44,6 +44,7 @@
           "images/**",
           "guide.html",
           "guide.css",
+          "guide-dock.css",
           "guide-kit.js",
           "guide.js",
           "downloads/benchmarks/**",
