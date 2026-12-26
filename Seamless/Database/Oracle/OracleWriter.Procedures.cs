@@ -264,7 +264,7 @@ internal sealed partial class OracleWriter{
                 // 失敗した追加も番号を使うことがあり、その後の番号は決まらない。
                 (this.knowsIdentity,this.unsettledIdentity)=(before.Known,before.Unsettled||Inserts(guarded.Body));
                 this.Line("EXCEPTION WHEN OTHERS THEN");
-                this.Statements(guarded.Handler);
+                this.Handler(guarded);
                 // CATCH が必ず外へ出るなら、後の文へ来るのは、失敗しなかったときだけ。
                 (this.knowsIdentity,this.unsettledIdentity)=Leaves(guarded.Handler)?completed:(this.knowsIdentity&&completed.Known,this.unsettledIdentity||completed.Unsettled);
                 this.Line("END;");

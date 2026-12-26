@@ -63,10 +63,11 @@ internal sealed partial class OracleWriter{
                 // 空の文字列を持てる列は、NULL を許す形で作り、NULL は書く前に止める。
                 parts.Add(this.Quote(column.Name)+" "+Type(type)+(column.IsNullable||states[column.Name].Empty?"":" NOT NULL"));
             }
-            foreach(var broken in table.Broken){
+            foreach(var (index,broken) in table.Broken.Index()){
                 var text=this.Expression(new NativeUnaryExpression("!",broken));
                 Allowed(text,table.Name);
-                parts.Add("CHECK "+text);
+                // 名前の無い決まりは、書く側が足した物。
+                parts.Add("CONSTRAINT "+this.Quote(this.WorkName(table.Name)+FormattableString.Invariant($"_c{index+1}"))+" CHECK "+text);
             }
             limits.AddRange(this.unsettled.Distinct().Select(static condition=>"CHECK ("+condition+")"));
             this.unsettled.Clear();

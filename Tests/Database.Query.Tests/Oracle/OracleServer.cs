@@ -198,13 +198,12 @@ internal sealed class OracleServer:IAsyncDisposable{
         // 番号の列へ値を書けるときの違反は、SQL Server と同じ番号で起こす。
         OracleWriter.Thrown when error.Message.Contains("Number 544, ",StringComparison.Ordinal)=>"numberGiven",
         OracleWriter.Thrown when error.Message.Contains("Number 545, ",StringComparison.Ordinal)=>"numberMissing",
+        OracleWriter.Thrown when error.Message.Contains("Number 1014, ",StringComparison.Ordinal)||error.Message.Contains("Number 127, ",StringComparison.Ordinal)=>"rowLimit",
         OracleWriter.Thrown=>"user",
         -2290=>"check",
         -2291 or -2292=>"foreignKey",
         -1400 or -1407=>"notNull",
         -12899=>"tooLong",
-        // 取り出す行の数だけは、SQL Server にも同じエラーがある。
-        -20999 when error.Message.Contains("取り出す行の数",StringComparison.Ordinal)=>"rowLimit",
         // 補助の関数が、同じ答えにできない値を断った。
         -20999=>"refused",
         // 種類の決まっていないエラーは、期待したエラーと同じにならないように、文のまま返す。

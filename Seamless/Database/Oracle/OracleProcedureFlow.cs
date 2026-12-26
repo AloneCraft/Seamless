@@ -323,7 +323,8 @@ internal sealed partial class OracleProcedureFlow(NativeTypeSource source,Native
         NativeBinaryExpression binary=>this.IsSafe(binary.Left)&&this.IsSafe(binary.Right)&&types.Find(binary.Left) is{} left&&types.Find(binary.Right) is{} right
             &&(SqlTypeRules.IsString(left)==SqlTypeRules.IsString(right)||SqlTypeRules.IsNull(left)||SqlTypeRules.IsNull(right))&&!(states.Get(binary.Left).Long&&states.Get(binary.Right).Long),
         NativeSqlConversion{Style:null} conversion=>this.IsSafe(conversion.Operand)&&types.Find(conversion.Operand) is not null&&types.Find(conversion) is{} to&&this.Fits(conversion.Operand,to),
-        NativeSqlOperator{Operator:"GlobalVariable"}=>true,
+        // 番号が決まらずに止まるのは、SQL Server では起きないエラー。CATCH も受け止めない。
+        NativeSqlOperator{Operator:"GlobalVariable" or "ErrorNumber" or "ErrorState"}=>true,
         NativeSqlOperator{Operator:"IsNull"} missing=>missing.Operands.All(this.IsSafe),
         _=>false
     };

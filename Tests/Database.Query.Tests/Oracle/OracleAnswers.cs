@@ -28,11 +28,11 @@ public sealed class OracleAnswers(ITestOutputHelper output,OracleAnswers.Databas
     private static readonly Dictionary<string,string> refused=new(StringComparer.Ordinal){
         ["BytesOfText"]="varchar か nvarchar かが分からない",["LikeSet"]="LIKE の [ ]",["LikeNotSet"]="LIKE の [ ]",["LikeSignSet"]="LIKE の [ ]",["LikeSignSetSc"]="LIKE の [ ]",
         ["TextToDateFails"]="日付へ変換する書き方が、Oracle にありません",
-        ["CatchFailure"]="ErrorNumber",["UndoAll"]="返す行の計算が失敗しうる",["CallFunctions"]="返す行の計算が失敗しうる",["FunctionSeesWrites"]="返す行の計算が失敗しうる",
+        ["UndoAll"]="返す行の計算が失敗しうる",["CallFunctions"]="返す行の計算が失敗しうる",["FunctionSeesWrites"]="返す行の計算が失敗しうる",
         // 外へエラーが出ると、前の書き込みが SQL Server では残り、Oracle では消える手続き。
         ["FailBetweenUpdates"]="前の書き込みが SQL Server では残り",["FailInMiddle"]="前の書き込みが SQL Server では残り",["ShiftKeys"]="前の書き込みが SQL Server では残り",
         // まだ作っていない手続きの形。1行ずつの繰り返し、手続きの中だけの表、再帰。
-        ["CursorCalls"]="ProcedureCall",["CursorTryInside"]="ErrorNumber",["TempRules"]="ErrorNumber",["VariableRowsFailed"]="ErrorNumber",["VariableRowsRules"]="ErrorNumber",["TempUndoneByError"]="TransactionState",["MergeTemp"]="ProcedureMerge",
+        ["CursorCalls"]="ProcedureCall",["TempUndoneByError"]="TransactionState",["MergeTemp"]="ProcedureMerge",
         // 繰り返しの中の書き込みが、1周ごとに確定する手続きと、表変数の後の書き込み。
         ["CursorConverted"]="前の書き込みが SQL Server では残り",["CursorStaticRows"]="前の書き込みが SQL Server では残り",["CursorSubquery"]="前の書き込みが SQL Server では残り",["CursorWritesOther"]="前の書き込みが SQL Server では残り",
         ["VariableRowsCursor"]="前の書き込みが SQL Server では残り",["VariableRowsJoined"]="前の書き込みが SQL Server では残り",
@@ -152,7 +152,7 @@ public sealed class OracleAnswers(ITestOutputHelper output,OracleAnswers.Databas
             }
             foreach(var query in analysis.Database.Queries){
                 this.Try(query.Name,()=>{
-                    var writer=new OracleWriter(types,filled);
+                    var writer=new OracleWriter(types,filled){UniqueIndexes=OracleNames.UniqueIndexes(catalog)};
                     var select=writer.SelectOf(query);
                     var results=writer.Results;
                     string[] statements=[..writer.Routine(query,select)];

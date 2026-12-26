@@ -80,6 +80,20 @@ public sealed class OracleProcedures(ITestOutputHelper output){
             (Procedure("EachCaught",[],[declareN,Declare("x"),Set("x",Constant(0)),begin,..Each("n",[new NativeProcedureCatch([Insert(Add(n,Constant(10)),Constant("a")),Insert(Add(n,Constant(1)),Constant("b"))],[Digits])]),commit,Result(x)]),null,"行 '12'|Work 7"),
             // 失敗したのが表変数へ書く文だけなら、取り消しても残る行は無い。
             (Procedure("VariableKept",[],declareN,variable,new NativeProcedureCatch([begin,Work("@v",Constant(1)),commit],[undoOpen]),Count("@v"),Result(n)),null,"行 '1'"),
+            // 失敗の種類ごとの番号と状態。
+            ..new[]{(1,"2627","1"),(2,"2601","1"),(3,"515","2"),(4,"2628","1"),(5,"547","0"),(6,"547","0"),(7,"8134","1"),(8,"50001","3")}
+                .Select(static item=>((NativeQueryDefinition,Dictionary<string,string?>?,string))(Numbered(FormattableString.Invariant($"Number{item.Item1}"),item.Item1),null,$"行 '{item.Item2}'|'{item.Item3}'")),
+            // 中の CATCH が終わると、外側で受け止めたエラーの番号に戻る。中の TRY の本体でも、外側の番号を読む。
+            (Procedure("NumberInside",[],declareN,Declare("x"),new NativeProcedureCatch([duplicate],[new NativeProcedureCatch([Set("n",errorNumber),Set("x",Divide(n,Constant(0)))],[Set("x",errorNumber)]),
+                Set("n",Add(n,errorNumber))]),Result(n,x)),null,"行 '5254'|'8134'"),
+            // 番号が1つに決まらない失敗でも、ほかの番号と違うことは分かる。
+            (Procedure("NumberCompared",[Input("id","int")],declareN,new NativeProcedureCatch([Set("n",overflowing)],[new NativeScalarIf(new NativeBinaryExpression("||",Compare("==",errorNumber,Constant(2601)),Compare("==",errorNumber,Constant(2627))),
+                [Set("n",Constant(1))],[new NativeScalarIf(new NativeBinaryExpression("&&",Compare(">=",errorNumber,Constant(50000)),Compare("==",errorState,Constant(1))),[Set("n",Constant(2))],[Set("n",Constant(3))])])]),Result(n)),
+                new(){["id"]="2147483647"},"行 '3'"),
+            // 番号そのものを読むと止まる。外側の CATCH も、受け止めて続けない。
+            (Procedure("NumberUndecided",[Input("id","int")],declareN,new NativeProcedureCatch([new NativeProcedureCatch([Set("n",overflowing)],[Set("n",errorNumber)])],[Set("n",Constant(1))]),Result(n)),new(){["id"]="2147483647"},"エラー refused"),
+            // 書く側が足した決まりが止めたエラーには、番号が無い。受け止めずに外へ出す。
+            (Procedure("NumberMissing",[],declareN,new NativeProcedureCatch([Rule(99,"z",1,1)],[Set("n",errorNumber)]),Result(n)),null,"エラー check"),
             // 1行ずつの繰り返しは、開いた時の行を読む。読んでいる表へ書いた分は出てこない。
             (Procedure("CursorWrites",[],[declareN,Declare("x"),Set("x",Constant(0)),begin,..Each("n",[Digits,Update("Stock",Constant(9)),Insert(Add(n,Constant(10)),Constant("more"))]),commit,Result(x)]),null,"行 '123'|Work 6"),
             // 繰り返しの中で始めた取引と、作った場所なら、取り消しても続きの行を読める。
@@ -205,7 +219,9 @@ public sealed class OracleProcedures(ITestOutputHelper output){
             ("@@ROWCOUNT",[declareN,insert,Set("n",Constant(1)),Set("n",rowCount)]),
             ("@@ROWCOUNT",[declareN,insert,new NativeScalarIf(Compare("==",n,Constant(1)),[Set("n",rowCount)],[])]),
             ("同じ文の中で読む",[Declare("x"),Assign("x",Add(x,Column("Stock")),"Id")]),
-            ("ErrorNumber",[declareN,new NativeProcedureCatch([insert],[Set("n",new NativeSqlOperator("ErrorNumber",[]))])]),
+            ("ErrorSeverity",[declareN,new NativeProcedureCatch([insert],[Set("n",new NativeSqlOperator("ErrorSeverity",[]))])]),
+            ("CATCH の外",[declareN,Set("n",errorNumber)]),
+            ("エラーの番号 8115 は",[declareN,new NativeProcedureCatch([insert],[new NativeScalarIf(Compare("==",Constant(8115),errorNumber),[Set("n",Constant(1))],[])])]),
             ("途中で切れる",[Throw(new string('あ',700))]),
             ("この文は",[new NativeProcedureRaise(Constant("a"),Constant(16),Constant(1),[])]),
             ("この文は",[new NativeProcedureCall("dbo","AddWork",[],null)]),
@@ -266,20 +282,47 @@ public sealed class OracleProcedures(ITestOutputHelper output){
         }
         Assert.Contains("INSERT INTO",Text("Id","Lost"),StringComparison.Ordinal);
     }
+    /// <summary>消したときに NULL を入れる外部キーは、書いていない表の、一意の索引でも重なりを起こす。</summary>
+    [Fact,Trait("Category","Unit")]
+    public void ADeleteCanRepeatAKeyOfAnotherTable(){
+        static ColumnCatalog Column(int ordinal,string name,bool nullable)=>new(ordinal,name,SqlServerTypeMapper.Map("int",nullable,4,10,0),false,null);
+        static TableCatalog Table(string name,string action)=>new(name,[Column(0,"Id",false),Column(1,"ParentId",true)],new("PK_"+name,[new("Id",false)]),[],
+            action.Length==0?[]:[new("FK_"+name,"dbo","Parent",[("ParentId","Id")],action,"NO_ACTION")],[]){
+            AdditionalIndexes=[new("IX_"+name,null,new(SqlAdditionalIndexKind.Nonclustered,true,[new("ParentId",false)],[],new(0,false,false,true,true)))]};
+        string Text(string action){
+            var catalog=new DatabaseCatalog("Keys",[new("dbo",[Table("Parent",""),Table("Child",action)])]);
+            var writer=new OracleWriter(new(catalog,new("Keys","",[..catalog.Schemas[0].Tables.Select(static table=>OracleWriter.Row("dbo",table))],[]))){UniqueIndexes=OracleNames.UniqueIndexes(catalog)};
+            return string.Join("\n",writer.Object(Procedure("Remove",[],declareN,new NativeProcedureCatch([new NativeProcedureDelete("dbo","Parent",null)],[Set("n",errorNumber)])),[]));
+        }
+        Assert.Contains("(dbo.IX_Child)",Text("SET_NULL"),StringComparison.Ordinal);
+        Assert.DoesNotContain("IX_",Text("NO_ACTION"),StringComparison.Ordinal);
+    }
 
     // ---- 意味の並び ----
     private static readonly NativeDatabaseDefinition database=new("CrossProduct","",[
         new("dbo","Work","Work",[Whole("Id"),new("Code","System.String",false){LogicalMaximumLength=10},Whole("Stock")],["Id"]),
-        new("dbo","Journal","Journal",[Whole("Id"),Whole("WorkId"),new("Note","System.String",true){LogicalMaximumLength=20},new("Memo","System.String",false){LogicalMaximumLength=20}],["Id"])
+        new("dbo","Journal","Journal",[Whole("Id"),Whole("WorkId"),new("Note","System.String",true){LogicalMaximumLength=20},new("Memo","System.String",false){LogicalMaximumLength=20}],["Id"]),
+        new("dbo","Rules","Rules",[Whole("Id"),new("Code","System.String",true){LogicalMaximumLength=5},Whole("Stock"),Whole("WorkId")],["Id"])
     ],[]);
     private static readonly string[] definitions=[
         "CREATE TABLE \"dbo\".\"Work\"(\"Id\" NUMBER(10) PRIMARY KEY,\"Code\" NVARCHAR2(10) NOT NULL,\"Stock\" NUMBER(10) NOT NULL)",
-        "CREATE TABLE \"dbo\".\"Journal\"(\"Id\" NUMBER(10) PRIMARY KEY,\"WorkId\" NUMBER(10) NOT NULL,\"Note\" NVARCHAR2(20),\"Memo\" NVARCHAR2(20))"
+        "CREATE TABLE \"dbo\".\"Journal\"(\"Id\" NUMBER(10) PRIMARY KEY,\"WorkId\" NUMBER(10) NOT NULL,\"Note\" NVARCHAR2(20),\"Memo\" NVARCHAR2(20))",
+        // 名前の無い CHECK は、書き出す部品が足す決まり。
+        "CREATE TABLE \"dbo\".\"Rules\"(\"Id\" NUMBER(10) PRIMARY KEY,\"Code\" NVARCHAR2(5),\"Stock\" NUMBER(10) CONSTRAINT \"CK_Rules\" CHECK(\"Stock\">=0),\"WorkId\" NUMBER(10) REFERENCES \"dbo\".\"Work\"(\"Id\"),CHECK(\"Id\"<>99))",
+        "CREATE UNIQUE INDEX \"dbo\".\"IX_Rules\" ON \"dbo\".\"Rules\"(\"Code\")"
     ];
     private static readonly CrossTable[] tables=[
         new("Work",["Id"],[new("Id","int","",false),new("Code","string","",false),new("Stock","int","",false)],[["1","one","10"],["2","two","5"],["3","three","0"]]),
         new("Journal",["Id"],[new("Id","int","",false),new("WorkId","int","",false),new("Note","string","",true),new("Memo","string","",true)],[["1","1","first","m"]])
     ];
+    private static readonly NativeSqlOperator errorNumber=new("ErrorNumber",[]),errorState=new("ErrorState",[]);
+    private static readonly NativeExpression overflowing=Add(id,Constant(1));
+    private static NativeProcedureInsertRows Rule(int key,string? code,int stock,int work)=>new("dbo","Rules",["Id","Code","Stock","WorkId"],[new([Constant(key),Constant(code),Constant(stock),Constant(work)])],null);
+    /// <summary>種類ごとに失敗させ、番号と状態を返す。</summary>
+    private static NativeQueryDefinition Numbered(string name,int kind)=>Procedure(name,[],declareN,Declare("x"),begin,Rule(1,"a",1,1),new NativeProcedureCatch([kind switch{
+        1=>Rule(1,"b",1,1),2=>Rule(2,"a",1,1),3=>Update("Code",new NativeParameterExpression("s")),4=>Update("Code",Constant("0123456789a")),5=>Rule(2,"b",-1,1),6=>Rule(2,"b",1,9),
+        7=>Set("n",Divide(Constant(1),Constant(0))),_=>new NativeProcedureThrow(Constant(50001),Constant("a"),Constant(3))
+    }],[Set("n",errorNumber),Set("x",errorState)]),rollback,Result(n,x)) is var made&&kind==3?made with{ProcedureStatements=made.ProcedureStatements.Insert(0,letters)}:made;
     // 手続きの中だけの表。
     private static readonly NativeProcedureWorkTable text=new("#t",[new("Code","nvarchar(5)",false,null)],[new(["Code"])],[]),
         whole=new("#w",[new("V","int",true,null)],[new(["V"])],[Compare("<",Column("V"),Constant(0))]),variable=new("@v",[new("V","int",false,null)],[],[]);
@@ -297,7 +340,7 @@ public sealed class OracleProcedures(ITestOutputHelper output){
         new NativeProcedureWhile(Compare("==",Constant(1),Constant(1)),[new NativeProcedureCursorFetch("c",[target]),..body]),new NativeProcedureCursorClose("c")];
     private static NativeColumn Whole(string name)=>new(name,"System.Int32",false);
     private static OracleDefinition Written(NativeQueryDefinition definition,params (string Schema,string Table)[] triggered){
-        var writer=new OracleWriter(new(null,database),new global::System.Collections.Generic.HashSet<(string,string,string)>{("dbo","Work","Code")}){Triggered=new global::System.Collections.Generic.HashSet<(string,string)>(triggered)};
+        var writer=new OracleWriter(new(null,database),new global::System.Collections.Generic.HashSet<(string,string,string)>{("dbo","Work","Code")}){UniqueIndexes=[("dbo","Rules","IX_Rules")],Triggered=new global::System.Collections.Generic.HashSet<(string,string)>(triggered)};
         string[] statements=[..writer.Object(definition,[])];
         return new(definition.Name,statements,writer.Results,[..definition.Parameters]);
     }
