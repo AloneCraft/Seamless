@@ -72,7 +72,7 @@ internal sealed partial class OracleWriter{
             else{foreach(var output in this.outputs){this.Line(output);}}
             if(this.body.Count==0){this.Line("NULL;");}
             // 式の型は、書くときに決まる。失敗しうる文は、書いた後で調べる。
-            new OracleProcedureFlow(this.types,this.states,this.Triggered,this.NumberTypes(definition.ProcedureStatements)).Check(definition.ProcedureStatements);
+            new OracleProcedureFlow(source,this.types,this.states,this.Triggered,this.NumberTypes(definition.ProcedureStatements)).Check(definition.ProcedureStatements);
             tables=this.CreateWorkTables();
             foreach(var output in definition.Parameters.Where(static parameter=>parameter.IsOutput)){this.Result("@"+output.Name.TrimStart('@'),this.states.Parameters[output.Name]);}
             this.Results=new Dictionary<string,OracleTextState>(this.procedureResults);
@@ -112,7 +112,7 @@ internal sealed partial class OracleWriter{
         this.Statements(statements.Add(new NativeScalarReturn(function.Result)));
         this.resultType=null;
         this.Results=new Dictionary<string,OracleTextState>(this.procedureResults);
-        new OracleProcedureFlow(this.types,this.states,this.Triggered,new Dictionary<string,SqlTypeDescriptor>()).Check(statements);
+        new OracleProcedureFlow(source,this.types,this.states,this.Triggered,new Dictionary<string,SqlTypeDescriptor>()).Check(statements);
         var text=new StringBuilder("CREATE FUNCTION "+this.Relation(function.Schema,function.Name)+(function.Parameters.IsEmpty?"":"("+this.ParameterList(function.Parameters)+")")+" RETURN "+Declared(type)+" IS\n");
         foreach(var parameter in function.Parameters){
             var given=this.types.Variables[parameter.Name];

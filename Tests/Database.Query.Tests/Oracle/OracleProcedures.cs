@@ -15,6 +15,8 @@ public sealed class OracleProcedures(ITestOutputHelper output){
     private static readonly NativeSqlOperator rowCount=new("GlobalVariable",[Constant("ROWCOUNT")]),open=new("GlobalVariable",[Constant("TRANCOUNT")]);
     private static readonly NativeProcedureTransaction begin=new(NativeTransactionAction.Begin),commit=new(NativeTransactionAction.Commit),rollback=new(NativeTransactionAction.Rollback),
         save=new(NativeTransactionAction.Save,"half"),undoHalf=new(NativeTransactionAction.RollbackToSavepoint,"half");
+    private static readonly NativeProcedureThrow again=new(null,null,null);
+    private static readonly NativeProcedureDeclare letters=new("s","nvarchar(5)");
     private static readonly NativeScalarIf undoOpen=new(Compare(">",open,Constant(0)),[rollback],[]);
 
     // ---- SQL Server の決まりから答えの決まる形 ----
@@ -59,6 +61,25 @@ public sealed class OracleProcedures(ITestOutputHelper output){
             (Procedure("Empty",[],Write(Constant(""))),null,"戻り値 0|Journal 2"),
             (Procedure("Missing",[Input("code","nvarchar(30)")],Write(code)),new(){["code"]=null},"エラー notNull"),
             (Procedure("Present",[Input("code","nvarchar(30)")],Write(code)),new(){["code"]="a"},"戻り値 0|Journal 2"),
+            // 取引の中の TRY。失敗した文だけが消え、取引は開いたまま続く。
+            (Procedure("InnerCaught",[],declareN,begin,new NativeProcedureCatch([Insert(Constant(7),Constant("seven")),duplicate],[Set("n",open)]),Insert(Constant(8),Constant("eight")),commit,Result(n)),null,"行 '1'|Work 5"),
+            (Procedure("InnerDivided",[],declareN,begin,new NativeProcedureCatch([Set("n",Divide(Constant(1),Constant(0)))],[Set("n",Constant(5))]),Insert(Constant(4),Constant("four")),commit,Result(n)),null,"行 '5'|Work 4"),
+            (Procedure("InnerRows",[],begin,Result(Constant(1)),new NativeProcedureCatch([duplicate],[]),commit),null,"行 '1'"),
+            (Procedure("AllUndone",[],begin,new NativeProcedureCatch([Insert(Constant(7),Constant("seven")),duplicate,commit],[undoOpen,again]),new NativeProcedureExit(Constant(1))),null,"エラー duplicate"),
+            (Procedure("PartUndone",[],begin,Insert(Constant(7),Constant("seven")),save,new NativeProcedureCatch([Insert(Constant(8),Constant("eight")),duplicate],[undoHalf]),Insert(Constant(9),Constant("nine")),commit),null,"戻り値 0|Work 5"),
+            // 内側でもう一度起こしたエラーは、外側が受け止める。
+            (Procedure("Outward",[],declareN,new NativeProcedureCatch([begin,new NativeProcedureCatch([Insert(Constant(7),Constant("seven")),duplicate],[Set("n",Constant(1)),again]),commit],[undoOpen,Set("n",Add(n,Constant(10)))]),Result(n)),null,"行 '11'"),
+            (Procedure("InHandler",[],declareN,new NativeProcedureCatch([duplicate],[new NativeProcedureCatch([Throw("a")],[Set("n",Constant(1))]),Set("n",Add(n,Constant(1)))]),Result(n)),null,"行 '2'"),
+            (Procedure("LeftInside",[],new NativeProcedureCatch([new NativeProcedureCatch([Throw("a")],[new NativeProcedureExit(Constant(3))])],[])),null,"戻り値 3"),
+            // 確定した後の失敗でも、その前の失敗でも、同じ CATCH が動く。
+            (Procedure("AfterCommit",[Input("id","int")],declareN,new NativeProcedureCatch([begin,Insert(Constant(7),Constant("seven")),new NativeScalarIf(Compare("==",id,Constant(1)),[duplicate],[]),commit,Throw("a")],[undoOpen,Set("n",Constant(4))]),Result(n)),new(){["id"]="0"},"行 '4'|Work 4"),
+            (Procedure("BeforeCommit",[Input("id","int")],declareN,new NativeProcedureCatch([begin,Insert(Constant(7),Constant("seven")),new NativeScalarIf(Compare("==",id,Constant(1)),[duplicate],[]),commit,Throw("a")],[undoOpen,Set("n",Constant(4))]),Result(n)),new(){["id"]="1"},"行 '4'"),
+            // 文字を数に直せないと、取引は取り消ししかできない。CATCH で全部取り消すなら同じ。
+            (Procedure("NotNumber",[Input("code","nvarchar(30)")],declareN,new NativeProcedureCatch([begin,Insert(Constant(7),Constant("seven")),Set("n",code),commit],[undoOpen,Set("n",Constant(9))]),Result(n)),new(){["code"]="abc"},"行 '9'"),
+            // 1行ごとの失敗を受け止めて、次の行へ進む。
+            (Procedure("EachCaught",[],[declareN,Declare("x"),Set("x",Constant(0)),begin,..Each("n",[new NativeProcedureCatch([Insert(Add(n,Constant(10)),Constant("a")),Insert(Add(n,Constant(1)),Constant("b"))],[Digits])]),commit,Result(x)]),null,"行 '12'|Work 7"),
+            // 失敗したのが表変数へ書く文だけなら、取り消しても残る行は無い。
+            (Procedure("VariableKept",[],declareN,variable,new NativeProcedureCatch([begin,Work("@v",Constant(1)),commit],[undoOpen]),Count("@v"),Result(n)),null,"行 '1'"),
             // 1行ずつの繰り返しは、開いた時の行を読む。読んでいる表へ書いた分は出てこない。
             (Procedure("CursorWrites",[],[declareN,Declare("x"),Set("x",Constant(0)),begin,..Each("n",[Digits,Update("Stock",Constant(9)),Insert(Add(n,Constant(10)),Constant("more"))]),commit,Result(x)]),null,"行 '123'|Work 6"),
             // 繰り返しの中で始めた取引と、作った場所なら、取り消しても続きの行を読める。
@@ -152,9 +173,20 @@ public sealed class OracleProcedures(ITestOutputHelper output){
             ("前の書き込みが",[insert,declareN,divide]),
             ("前の書き込みが",[declareN,Set("n",Constant(0)),new NativeProcedureWhile(Compare("<",n,Constant(3)),[insert,Set("n",Constant(3))])]),
             ("前の書き込みが",[new NativeProcedureCatch([insert,change],[new NativeProcedureThrow(null,null,null)])]),
-            ("CATCH の最初で取り消さない",[new NativeProcedureCatch([begin,insert,commit],[])]),
+            ("CATCH で終わらせない",[new NativeProcedureCatch([begin,insert,commit],[])]),
             ("取引が始まっていないとき",[new NativeProcedureCatch([declareN,divide,begin,insert,commit],[rollback])]),
-            ("取引か TRY の中にある TRY",[begin,new NativeProcedureCatch([insert],[]),commit]),
+            // 受け止めた後に、SQL Server では取引を確定できなくなっていることがある。
+            ("取り消さずに続ける",[declareN,letters,begin,new NativeProcedureCatch([Set("n",new NativeParameterExpression("s"))],[]),insert,commit]),
+            ("取り消さずに続ける",[declareN,letters,begin,new NativeProcedureCatch([Set("n",new NativeParameterExpression("s"))],[]),commit]),
+            ("取り消さずに続ける",[declareN,letters,begin,save,new NativeProcedureCatch([Set("n",new NativeParameterExpression("s"))],[undoHalf]),commit]),
+            ("取り消さずに続ける",[declareN,letters,begin,new NativeProcedureCatch([new NativeProcedureCatch([Set("n",new NativeParameterExpression("s"))],[again])],[]),commit]),
+            ("取り消さずに続ける",[new NativeProcedureOption(NativeProcedureSetting.StopOnError,true),begin,new NativeProcedureCatch([insert],[]),commit]),
+            ("元のエラーをもう一度起こす",[new NativeProcedureCatch([insert],[new NativeProcedureCatch([Throw("a")],[]),again])]),
+            ("まだ作っていない",[declareN,begin,new NativeScalarIf(Compare("==",n,Constant(1)),[save],[]),undoHalf,commit]),
+            ("まだ作っていない",[begin,save,commit,begin,undoHalf,commit]),
+            ("前の書き込みが",[begin,new NativeProcedureCatch([insert],[]),commit,change]),
+            ("前の書き込みが",[declareN,begin,new NativeProcedureWhile(Compare("==",n,Constant(1)),[divide,commit,begin,insert]),commit]),
+            ("取り消すことのある取引の中で",[new NativeProcedureCatch([begin,Result(Constant(1)),insert,commit],[undoOpen])]),
             ("もう一度取引を始める",[begin,begin,insert,commit,commit]),
             ("開いたまま終わる",[begin,insert]),
             ("対応しない",[insert,commit]),
@@ -190,7 +222,7 @@ public sealed class OracleProcedures(ITestOutputHelper output){
             ("@@ROWCOUNT",[declareN,..Each("n",[new NativeProcedureLoopExit(false)]),Set("n",rowCount)]),
             ("表変数へ書く",[variable,begin,Work("@v",Constant(1)),rollback]),
             ("表変数へ書く",[variable,begin,save,Work("@v",Constant(1)),undoHalf,commit]),
-            ("表変数へ書く",[variable,new NativeProcedureCatch([begin,Work("@v",Constant(1)),commit],[undoOpen])]),
+            ("表変数へ書く",[variable,new NativeProcedureCatch([begin,Work("@v",Constant(1)),insert,commit],[undoOpen])]),
             ("TRY の中で作る一時表",[new NativeProcedureCatch([whole],[])]),
             ("繰り返しか",[declareN,new NativeProcedureWhile(Compare("==",n,Constant(1)),[whole])]),
             ("失敗した後の番号",[numbers,new NativeProcedureCatch([Work("#n",Constant(1))],[])]),
@@ -210,7 +242,8 @@ public sealed class OracleProcedures(ITestOutputHelper output){
         var continued=Procedure("Refused",[],new NativeProcedureCatch([insert],[]));
         _=Written(continued);
         // 書く途中で使う印と同じ文字が、定数の文字にあっても消えない。
-        Assert.Contains("'\u0002a\u0002'",Written(Procedure("Marks",[],insert,Insert(Constant(8),Constant("\u0002a\u0002")))).Statements[^1],StringComparison.Ordinal);
+        Assert.Contains("'\u0002a\u0002'",Written(Procedure("Marks",[],Insert(Constant(8),Constant("\u0002a\u0002")))).Statements[^1],StringComparison.Ordinal);
+        Assert.Contains("取り消さずに続ける",Assert.Throws<NotSupportedException>(()=>Written(Procedure("Refused",[],begin,continued.ProcedureStatements[^1],commit),("dbo","Work"))).Message,StringComparison.Ordinal);
         Assert.Contains("トリガーのある表へ",Assert.Throws<NotSupportedException>(()=>Written(continued,("dbo","Work"))).Message,StringComparison.Ordinal);
         Assert.Contains("出力引数",Assert.Throws<NotSupportedException>(()=>Written(Procedure("Refused",[Input("a","int") with{IsOutput=true,DefaultValue=Constant(1)}],insert))).Message,StringComparison.Ordinal);
         Assert.Contains("所有者",Assert.Throws<NotSupportedException>(()=>Written(Procedure("Refused",[],insert) with{ExecuteAsOwner=true})).Message,StringComparison.Ordinal);
