@@ -230,9 +230,10 @@ public static partial class CSharpDatabaseGenerator{
         const string path="Procedures/Procedures.cs";
         CatalogRelation[] relations=[..RoutineTableRelations(schemas,typeNamespace),..RoutineViewRelations(schemas,typeNamespace,translatedViews,managedImport)];
         var source=Header().AppendLine("using global::Seamless.Linq;");
-        var viewNamespaces=translatedViews.Select(static view=>view.DeclaringTypeName[..view.DeclaringTypeName.LastIndexOf('.')])
-            .Distinct(StringComparer.Ordinal);
-        foreach(var viewNamespace in viewNamespaces){source.AppendLine($"using global::{viewNamespace};");}
+        // 手続きは、ビューとスカラー関数を、拡張メソッドとして呼ぶ。
+        var extensions=translatedViews.Select(static view=>view.DeclaringTypeName[..view.DeclaringTypeName.LastIndexOf('.')]);
+        if(schemas.Any(static schema=>schema.Routines.Any(static routine=>routine.Source.Kind==RoutineKind.ScalarFunction))){extensions=extensions.Append(typeNamespace+".Extensions");}
+        foreach(var extension in extensions.Distinct(StringComparer.Ordinal)){source.AppendLine($"using global::{extension};");}
         source.AppendLine($"namespace {typeNamespace}.Procedures;");
         var classes=schemas.ToDictionary(static schema=>schema.Source.Name,
             schema=>new ProcedureClass($"global::{typeNamespace}.Procedures.{schema.Name}",[schema.Name,..schema.Routines.Select(static routine=>routine.Name)]),StringComparer.Ordinal);
