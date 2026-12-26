@@ -161,7 +161,7 @@ internal sealed class ValueSteps(bool keepsOwnEquality=false){
     /// <summary>
     /// <c>Equals</c> を自分で書いた構造体か。.NET の組と数値の型、コンパイラーが <c>Equals</c> を作った record、生成した行型は除く。
     /// </summary>
-    private static bool HasOwnEquality(Type type){
+    internal static bool HasOwnEquality(Type type){
         if(FieldTypes.IsSystem(type)&&typeof(ITuple).IsAssignableFrom(type)){
             return false;
         }else if(IsNumericGroup(type)){

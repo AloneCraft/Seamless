@@ -15,10 +15,15 @@ public static class Store {
         string Path,
         long InitialCapacity = 16,
         long InitialDataCapacity = 4096,
-        StorageTuning? StorageTuning = null) =>
-        RuntimeHelpers.IsReferenceOrContainsReferences<T>()
-            ? new SerializedList<T,global::Seamless.Collections.Serializers.MemoryPack<T>>(Path,InitialCapacity,InitialDataCapacity,StorageTuning)
-            : CreateBlittableList<T>(Path,InitialCapacity,StorageTuning);
+        StorageTuning? StorageTuning = null) {
+        // リフレクションで作ると、断る理由が別の例外に包まれるので、先に調べる
+        StoredValue<T>.ThrowIfRefused();
+        if(RuntimeHelpers.IsReferenceOrContainsReferences<T>()) {
+            return new SerializedList<T,global::Seamless.Collections.Serializers.MemoryPack<T>>(Path,InitialCapacity,InitialDataCapacity,StorageTuning);
+        } else {
+            return CreateBlittableList<T>(Path,InitialCapacity,StorageTuning);
+        }
+    }
 
     public static Set<T> CreateSet<T>(
         string Path,

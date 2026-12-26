@@ -37,7 +37,9 @@ internal static class RecordKey<TKey,TRecord> where TRecord:IRecord<TKey>{
             }
         }else{
         }
-        Layout=RowLayout<TRecord>.Create(InKey.Contains);
+        Layout=RowLayout<TRecord>.Create(IsOmitted);
+        // Equals を自分で書いた行の中と、行から参照しているクラスの中はそろえない。そろえたキーから戻すと列の値が変わるので、キーの列も書く
+        static bool IsOmitted(FieldInfo field)=>InKey.Contains(field)&&!(StoredValue<TKey>.HasSteps&&(!typeof(TKey).IsValueType||ValueSteps.HasOwnEquality(typeof(TRecord))));
     }
     /// <summary>この列を変えるとキーが変わり、しかもキーの中の1か所にそのまま入っているのではない。</summary>
     internal static bool BreaksKey(FieldInfo field)=>Unknown||Breaks.Contains(field);

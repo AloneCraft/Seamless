@@ -17,6 +17,7 @@ public sealed class TransactionalTable<TKey,TRecord>:IContextualTransactionParti
     private readonly Action<TKey> remove;
     private readonly Action<TKey>? checkWriteKey;
     private readonly Func<TRecord,TKey> keyOf;
+    /// <summary>保存先の行を順に読む。返すキーは、必ずそろっている。</summary>
     private readonly Func<IEnumerator<KeyValuePair<TKey,TRecord>>> openRows;
     private readonly ExecutionScope resources;
     private readonly long memoryLimit;
@@ -26,7 +27,15 @@ public sealed class TransactionalTable<TKey,TRecord>:IContextualTransactionParti
     internal bool CanReturnDetachedBaseRows=>this.detachedBaseRows&&!this.resources.Codecs.HasCustomCodecs;
     public TransactionalTable(int partition,int tableId,string codecIdentity,ExecutionScope resources,long memoryLimit,
         Func<TKey,(bool Found,TRecord Row)> read,Action<TKey,TRecord> write,Action<TKey> remove,Func<TRecord,TKey> keyOf,Func<IEnumerable<KeyValuePair<TKey,TRecord>>> rows):
-        this(partition,tableId,codecIdentity,resources,memoryLimit,read,write,remove,keyOf,()=>rows().GetEnumerator(),null){
+        this(partition,tableId,codecIdentity,resources,memoryLimit,read,write,remove,keyOf,()=>NormalizeKeys(resources,rows()).GetEnumerator(),null){
+    }
+    /// <summary>外から渡された行のキーをそろえる。そろえる物のない型では、元の並びをそのまま使う。</summary>
+    private static IEnumerable<KeyValuePair<TKey,TRecord>> NormalizeKeys(ExecutionScope resources,IEnumerable<KeyValuePair<TKey,TRecord>> rows){
+        if(global::Seamless.Collections.StoredValue<TKey>.HasSteps){
+            return rows.Select(pair=>new KeyValuePair<TKey,TRecord>(Normalize(resources,pair.Key),pair.Value));
+        }else{
+            return rows;
+        }
     }
     internal TransactionalTable(int partition,int tableId,string codecIdentity,ExecutionScope resources,long memoryLimit,
         Func<TKey,(bool Found,TRecord Row)> read,Action<TKey,TRecord> write,Action<TKey> remove,Func<TRecord,TKey> keyOf,
@@ -72,13 +81,14 @@ public sealed class TransactionalTable<TKey,TRecord>:IContextualTransactionParti
         write(key,row);
     }
     /// <summary>競合の判定、変更集合、保存先に、同じ形のキーを渡す。RecordGraph の変換は、クラスを自分でそろえる。</summary>
-    private TKey Normalize(TKey key){
-        if(this.resources.Codecs.UsesRecordGraphSerialization){
+    private static TKey Normalize(ExecutionScope resources,TKey key){
+        if(resources.Codecs.UsesRecordGraphSerialization){
             return global::Seamless.Collections.StoredValue<TKey>.NormalizeStruct(key);
         }else{
             return global::Seamless.Collections.StoredValue<TKey>.Normalize(key);
         }
     }
+    private TKey Normalize(TKey key)=>Normalize(this.resources,key);
     private TRecord Snapshot(TRecord value){using var bytes=this.resources.Encode(value);return this.resources.Codecs.Get<TRecord>().Decode(bytes.Memory.Span);}
     internal sealed class Changes:ITableChanges<TKey,TRecord>{
         private readonly TransactionalTable<TKey,TRecord> table;
@@ -96,10 +106,11 @@ public sealed class TransactionalTable<TKey,TRecord>:IContextualTransactionParti
             ?this.table.knownRowCount?.Invoke():null;
         internal (long Rows,ulong Residency)? 結合の入力条件を取得する()=>this.context is{IsReadOnly:true,Domain:null}&&this.changes.IsEmpty
             ?this.table.joinWorkload?.Invoke():null;
-        public (bool Found,TRecord Row) Read(TKey key){
+        public (bool Found,TRecord Row) Read(TKey key)=>this.ReadNormalized(this.table.Normalize(key));
+        /// <summary>もうそろえてあるキーで読む。</summary>
+        private (bool Found,TRecord Row) ReadNormalized(TKey key){
             this.context?.ThrowIfUnavailable();
-            key=this.table.Normalize(key);
-            if(this.changes.TryGetValue(key,out var change)){
+            if(this.changes.TryGetNormalized(key,out var change)){
                 if(change.Deleted){return(false,default!);}return(true,this.table.Snapshot(change.Record));
             }
             var current=this.table.read(key);
@@ -141,7 +152,7 @@ public sealed class TransactionalTable<TKey,TRecord>:IContextualTransactionParti
             }
             using(var rows=this.table.openRows()){
                 while(rows.MoveNext()){
-                    var current=this.Read(rows.Current.Key);if(current.Found){yield return current.Row;}
+                    var current=this.ReadNormalized(rows.Current.Key);if(current.Found){yield return current.Row;}
                 }
             }
             foreach(var pair in this.changes.Enumerate()){

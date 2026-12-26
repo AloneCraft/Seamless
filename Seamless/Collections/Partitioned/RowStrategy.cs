@@ -68,20 +68,19 @@ internal readonly struct RecordRow<TKey,TRecord>:IRowStrategy<TKey,TRecord,TReco
             }
         }
     }
+    /// <summary>行からキーを作る。列がそろっていても、計算したキーはそろっていないことがある。</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]public static TKey ReadKey(ref byte row)=>StoredValue<TKey>.Normalize(Unsafe.As<byte,TRecord>(ref row).Key);
     [MethodImpl(MethodImplOptions.AggressiveInlining)]public static bool Matches(ref byte row,ref TKey key){
-        var own=Unsafe.As<byte,TRecord>(ref row).Key;
-        Padding<TKey>.Clear(ref own);
+        var own=ReadKey(ref row);
         return RowBytes.Same(ref Unsafe.As<TKey,byte>(ref own),ref Unsafe.As<TKey,byte>(ref key),Unsafe.SizeOf<TKey>());
     }
     [MethodImpl(MethodImplOptions.AggressiveInlining)]public static ulong Hash(ref byte row){
-        var own=Unsafe.As<byte,TRecord>(ref row).Key;
-        Padding<TKey>.Clear(ref own);
+        var own=ReadKey(ref row);
         return RowBytes.Hash(ref Unsafe.As<TKey,byte>(ref own),Unsafe.SizeOf<TKey>());
     }
     [MethodImpl(MethodImplOptions.AggressiveInlining)]public static void Write(ref byte to,ref TKey key,ref TRecord row)=>Unsafe.WriteUnaligned(ref to,row);
     [MethodImpl(MethodImplOptions.AggressiveInlining)]public static TRecord Read(ref byte row)=>Unsafe.ReadUnaligned<TRecord>(ref row);
     [MethodImpl(MethodImplOptions.AggressiveInlining)]public static TRecord ReadItem(ref byte row)=>Unsafe.ReadUnaligned<TRecord>(ref row);
-    public static TKey ReadKey(ref byte row)=>Unsafe.ReadUnaligned<TRecord>(ref row).Key;
     public static ReadOnlySpan<byte> EncodeKey(ref TKey key)=>Auto<TKey>.Serialize(ref key);
     public static ReadOnlySpan<byte> EncodeRow(scoped ReadOnlySpan<byte> key,ref TRecord row){
         if(Layout is null){

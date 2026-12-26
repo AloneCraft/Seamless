@@ -41,6 +41,8 @@ internal sealed class SortedWorkData<T,TKey>:IStoreComponent,IPersistedStorageQu
 
     internal SortedWorkData(CommonStore owner,string name,string kind,Func<T,TKey> key,IComparer<TKey>? comparer,string? comparisonId,bool distinct,long? sortMemoryBytes,StorageTuning? tuning){
         ArgumentNullException.ThrowIfNull(owner);
+        StoredValue<T>.ThrowIfRefused();
+        StoredValue<TKey>.ThrowIfRefused();
         if(owner.Kind==StoreKind.Memory){throw new NotSupportedException("Persisted work collections require a file-backed Store.");}
         this.owner=owner;this.Name=name;this.kind=kind;this.key=key;this.distinct=distinct;
         if(comparer is null){
@@ -92,12 +94,14 @@ internal sealed class SortedWorkData<T,TKey>:IStoreComponent,IPersistedStorageQu
     internal bool IsReady{get{this.Check();return this.ready;}}
     internal long AddedCount{get{this.Check();return this.records.Count;}}
     internal long Count{get{this.Check();if(this.ready){return this.count;}return this.records.Count;}}
-    internal void Add(T value){
+    internal void Add(T value)=>this.AddNormalized(StoredValue<T>.Normalize(value));
+    /// <summary>もうそろえてある値を足す。</summary>
+    internal void AddNormalized(T value){
         this.Check();
         var encoded=global::Seamless.Collections.Serializers.Auto<T>.Serialize(ref value);
         using var memory=this.owner.Budget.ReserveMemory(checked(128+4L*encoded.Length));
         this.ready=false;this.version++;
-        this.records.Add(value);
+        this.records.AddAsIs(value);
     }
     internal T At(long ordinal){
         this.Check();
@@ -109,6 +113,7 @@ internal sealed class SortedWorkData<T,TKey>:IStoreComponent,IPersistedStorageQu
     }
     internal long Find(TKey key){
         this.RequireReady();
+        key=StoredValue<TKey>.Normalize(key);
         var compareSerialized=this.CanCompareSerializedString();
         var lower=this.LowerBound(key,compareSerialized);
         if(lower<this.count&&this.CompareKey(this.index.Read(lower),key,compareSerialized)==0){return lower;}
@@ -120,6 +125,8 @@ internal sealed class SortedWorkData<T,TKey>:IStoreComponent,IPersistedStorageQu
     }
     internal IEnumerable<T> Range(TKey lower,TKey upper){
         this.RequireReady();
+        lower=StoredValue<TKey>.Normalize(lower);
+        upper=StoredValue<TKey>.Normalize(upper);
         if(this.comparer.Compare(lower,upper)>0){throw new ArgumentException("The lower bound exceeds the upper bound.");}
         var compareSerialized=this.CanCompareSerializedString();
         return this.EnumerateCore(this.LowerBound(lower,compareSerialized),this.LowerBound(upper,compareSerialized),this.version);

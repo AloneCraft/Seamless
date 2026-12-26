@@ -54,9 +54,11 @@ public class Set<TKey,TRecord,TLock>:Seamless.Collections.ISet<TKey,TRecord>,ICo
     public long GetLongCount()=>this.Table.GetCount(this.usage);
     /// <summary>行を足す。同じ行があれば false。同じキーで中身の違う行があれば例外。</summary>
     public bool Add(TRecord item){
+        // キーは、そろえた行から作る。元の行から計算すると、保存した行のキーと違うことがある
+        item=StoredValue<TRecord>.Normalize(item);
         if(this.Writable.Add(this.usage,item.Key,item)){
             return true;
-        }else if(this.Contains(item)){
+        }else if(this.Holds(item)){
             return false;
         }else{
             throw new global::Seamless.Database.PrimaryKeyViolationException(item.Key!,$"An item with key '{item.Key}' has different values.");
@@ -65,7 +67,9 @@ public class Set<TKey,TRecord,TLock>:Seamless.Collections.ISet<TKey,TRecord>,ICo
     /// <summary>同じ型の表から読んだ行を、値に直さずに足す。結果と例外は、値で足したときと同じ。</summary>
     public bool AddStoredRow(StoredRow<TKey,TRecord> row)=>this.Writable.Add(this.usage,row)||this.Add(row.ToItem());
     void ICollection<TRecord>.Add(TRecord item)=>this.Add(item);
-    public bool Contains(TRecord item)=>this.TryGetValue(item.Key,out var existing)&&EqualityComparer<TRecord>.Default.Equals(existing,item);
+    public bool Contains(TRecord item)=>this.Holds(StoredValue<TRecord>.Normalize(item));
+    /// <summary>そろえた行と、同じ行があるか。</summary>
+    private bool Holds(TRecord item)=>this.TryGetValue(item.Key,out var existing)&&EqualityComparer<TRecord>.Default.Equals(existing,item);
     public bool ContainsKey(TKey key)=>this.Table.Contains(this.usage,key);
     public bool TryGetValue(TKey key,[MaybeNullWhen(false)]out TRecord value)=>this.Table.TryGet(this.usage,key,out value);
     /// <summary>書き出した形のキーで引く。キーを値に戻さない。</summary>
@@ -104,8 +108,14 @@ public class Set<TKey,TRecord,TLock>:Seamless.Collections.ISet<TKey,TRecord>,ICo
     public static ColumnSet<TRecord> Columns(params Expression<Func<TRecord,object?>>[] columns)=>ColumnSet<TRecord>.Create(RecordKey<TKey,TRecord>.Layout,RecordRow<TKey,TRecord>.Size,RecordKey<TKey,TRecord>.BreaksKey,columns);
     /// <summary>同じキーの行の、選んだ列だけを <paramref name="item"/> の値に変える。ほかの列は変えず、読みもしない。</summary>
     /// <returns>キーの行がなければ false。</returns>
-    public bool Update(TRecord item,ColumnSet<TRecord> columns)=>this.Writable.Update(this.usage,item.Key,item,columns);
-    public bool Remove(TRecord item)=>this.Contains(item)&&this.Writable.Remove(this.usage,item.Key);
+    public bool Update(TRecord item,ColumnSet<TRecord> columns){
+        item=StoredValue<TRecord>.Normalize(item);
+        return this.Writable.Update(this.usage,item.Key,item,columns);
+    }
+    public bool Remove(TRecord item){
+        item=StoredValue<TRecord>.Normalize(item);
+        return this.Holds(item)&&this.Writable.Remove(this.usage,item.Key);
+    }
     public bool Remove(TKey key)=>this.Writable.Remove(this.usage,key);
     public bool Remove(TKey key,[MaybeNullWhen(false)]out TRecord value)=>this.Writable.Remove(this.usage,key,out value);
     public bool RemoveKey(TKey key)=>this.Writable.Remove(this.usage,key);

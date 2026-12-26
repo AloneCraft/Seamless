@@ -65,6 +65,8 @@ public static class StoreExtensions{
     internal static RowTable<TKey,TRow,TItem,TStrategy,TLock> CreateTable<TKey,TRow,TItem,TStrategy,TLock>(Store store,string name,long expectedCount,PrefetchMode prefetch,SharedLock? gate=null,System.Collections.Generic.List<IMemorySharer>? sharers=null,IndexPlacement index=IndexPlacement.Memory) where TStrategy:struct,IRowStrategy<TKey,TRow,TItem> where TLock:struct,ILockStrategy{
         ArgumentNullException.ThrowIfNull(store);
         ArgumentException.ThrowIfNullOrWhiteSpace(name);
+        StoredValue<TKey>.ThrowIfRefused();
+        StoredValue<TRow>.ThrowIfRefused();
         string? directory;
         if(store.Kind==StoreKind.Persistent){
             throw new NotSupportedException("Partitioned collections cannot be saved yet, so a persistent store cannot hold them.");

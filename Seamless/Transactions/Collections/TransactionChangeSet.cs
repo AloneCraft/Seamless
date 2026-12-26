@@ -64,9 +64,13 @@ public sealed partial class TransactionChangeSet<TKey,TRecord>:IDisposable
     }
 
     public bool TryGetValue(TKey key,out TransactionChange<TRecord> change) {
+        if(this.UsesEncodedRecords){return this.TryGetNormalized(key,out change);}
+        return this.TryGetNormalized(global::Seamless.Collections.StoredValue<TKey>.Normalize(key),out change);
+    }
+    /// <summary>もうそろえてあるキーで引く。RecordGraph の変換は自分でそろえるので、そのまま渡してよい。</summary>
+    internal bool TryGetNormalized(TKey key,out TransactionChange<TRecord> change) {
         this.Check();
         if(this.UsesEncodedRecords){return this.TryReadEncoded(key,out change);}
-        key=global::Seamless.Collections.StoredValue<TKey>.Normalize(key);
         if(this.spill is null){return this.memoryChanges.TryGetValue(key,out change);}
         using var encoded=this.resources.Encode(key);
         if(!this.spill.TryGet(encoded.Memory.Span,out var offset)) {

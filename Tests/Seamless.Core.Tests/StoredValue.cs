@@ -2,6 +2,7 @@ using System.Numerics;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Runtime.Intrinsics;
+using System.Text.RegularExpressions;
 using Seamless.Database;
 using Seamless.Database.SqlServer.Types;
 namespace Test.Seamless;
@@ -364,6 +365,103 @@ public sealed class StoredValue{
             public static int GetHashCode(Generated value)=>value.Value.GetHashCode();
         }
     }
+    /// <summary>
+    /// 値をバイトにする直接の呼び出しを、ファイルごとに数える。
+    /// 増えたときは、その前で <see cref="StoredValue{T}"/> を通して値をそろえているか、そろえずに書いてよい所かを確かめてから、ここの数を直す。
+    /// </summary>
+    [Fact,Trait("Category","Unit")]public void EntrancesAreCounted(){
+        global::System.Collections.Generic.Dictionary<string,int> allowed=new(StringComparer.Ordinal){
+            ["Collections/FieldValues.cs"]=1,
+            ["Collections/Partitioned/RowLayout.cs"]=3,
+            ["Collections/Partitioned/RowStrategy.cs"]=11,
+            ["Collections/Partitioned/RowTable.Range.cs"]=1,
+            ["Collections/Partitioned/RowTable.Stored.cs"]=1,
+            ["Collections/Partitioned/RowTable.cs"]=5,
+            ["Collections/Persisted/HashDictionary.cs"]=7,
+            ["Collections/Persisted/PersistedVirtualFiles.cs"]=1,
+            ["Collections/Persisted/ScopedBufferedSequence.cs"]=1,
+            ["Collections/Persisted/ScopedStoredSequence.cs"]=1,
+            ["Collections/Persisted/SequentialList.cs"]=1,
+            ["Collections/Persisted/SerializedList.cs"]=4,
+            ["Collections/Persisted/Set.cs"]=1,
+            ["Collections/Persisted/Work/HashSet.cs"]=4,
+            ["Collections/Persisted/Work/SortedDictionary.cs"]=1,
+            ["Collections/Persisted/Work/SortedWorkData.cs"]=3,
+            ["Collections/RowShape.cs"]=1,
+            ["Collections/Serializers/Auto.cs"]=1,
+            ["Collections/Serializers/KeyedRecord.cs"]=2,
+            ["Collections/Serializers/MemoryPack.cs"]=1,
+            ["Collections/SqlXmlValue.cs"]=1,
+            ["Collections/TableExpression.cs"]=1,
+            ["Collections/Tsavorite/Collections/Collection.cs"]=6,
+            ["Collections/Tsavorite/Collections/Dictionary.cs"]=3,
+            ["Collections/Tsavorite/Collections/ParallelDictionary.cs"]=2,
+            ["Collections/Tsavorite/Collections/StoreSerializer.cs"]=6,
+            ["Collections/Tsavorite/SessionFunctions/SetValue.cs"]=3,
+            ["Collections/Tsavorite/SessionFunctions/Upsert.cs"]=1,
+            ["Collections/Tsavorite/Stores/CollectionStore.cs"]=1,
+            ["Collections/Tsavorite/Stores/HistoryStore.cs"]=1,
+            ["Database/CanonicalKeyComparer.cs"]=3,
+            ["Database/DatabaseContainer.FullText.cs"]=2,
+            ["Database/DatabaseStorePlacementBenchmark.cs"]=2,
+            ["Database/DatabaseTransaction.cs"]=4,
+            ["Database/FullTextPostingQuery.cs"]=1,
+            ["Database/WorkRowBuffer.cs"]=4,
+            ["Database/WorkRowShape.cs"]=1,
+            ["Transactions/Collections/TransactionChangeSet.Graph.cs"]=3,
+            ["Transactions/Collections/TransactionChangeSet.cs"]=10,
+            ["Transactions/Collections/TransactionalTable.cs"]=8,
+            ["Transactions/Collections/VersionedTransactionalTable.SnapshotHash.cs"]=2,
+            ["Transactions/Collections/VersionedTransactionalTable.cs"]=15,
+        };
+        var root=Path.Combine(RepositoryRoot(),"Seamless");
+        var found=new global::System.Collections.Generic.Dictionary<string,int>(StringComparer.Ordinal);
+        Count("Collections",SearchOption.AllDirectories);
+        Count(Path.Combine("Transactions","Collections"),SearchOption.AllDirectories);
+        Count("Database",SearchOption.TopDirectoryOnly);
+        var different=new List<string>();
+        foreach(var name in allowed.Keys.Union(found.Keys).Order(StringComparer.Ordinal)){
+            var expected=allowed.GetValueOrDefault(name);
+            var actual=found.GetValueOrDefault(name);
+            if(expected!=actual){
+                different.Add($"{name}: {expected} -> {actual}");
+            }else{
+            }
+        }
+        Assert.True(different.Count==0,"値をバイトにする呼び出しの数が変わりました。"+Environment.NewLine+string.Join(Environment.NewLine,different));
+        void Count(string folder,SearchOption option){
+            foreach(var path in Directory.EnumerateFiles(Path.Combine(root,folder),"*.cs",option)){
+                var name=Path.GetRelativePath(root,path).Replace('\\','/');
+                if(name.Contains("/obj/",StringComparison.Ordinal)||name.Contains("/bin/",StringComparison.Ordinal)){
+                    continue;
+                }else{
+                }
+                var count=0;
+                foreach(var line in File.ReadLines(path)){
+                    if(!line.AsSpan().TrimStart().StartsWith("//",StringComparison.Ordinal)){
+                        count+=Entrance.Count(line);
+                    }else{
+                    }
+                }
+                if(count!=0){
+                    found.Add(name,count);
+                }else{
+                }
+            }
+        }
+        static string RepositoryRoot(){
+            // 出力先をリポジトリの外に置くビルドでも見つかるように、指定があればその場所から探す
+            for(var folder=new DirectoryInfo(Environment.GetEnvironmentVariable("SEAMLESS_SOURCE_REPOSITORY")??AppContext.BaseDirectory);folder is not null;folder=folder.Parent){
+                if(File.Exists(Path.Combine(folder.FullName,"tools","build","SingleFileCompilation.targets"))){
+                    return folder.FullName;
+                }else{
+                }
+            }
+            throw new DirectoryNotFoundException("リポジトリの場所が分かりません。");
+        }
+    }
+    /// <summary>値をバイトにする呼び出しと、そろえた値だけを受け取る内部の口。</summary>
+    private static readonly Regex Entrance=new(@"(?<!JsonSerializer)\.Serialize(?:<[^;()]*>)?\(|\.Encode\(|Unsafe\.Write(?:Unaligned)?(?:<[^;()]*>)?\(|MemoryMarshal\.Write(?:<[^;()]*>)?\(|ccessor\.Write\([^;]*\bref |Strategy\.(?:EncodeKey|EncodeRow|Write)\(|\.(?:AddRawBytes|AddAsIs|AddNormalized|TryGetNormalized)\(",RegexOptions.CultureInvariant);
     internal readonly struct Money2:IFixedDecimalFormat{
         public static byte Precision=>10;
         public static byte Scale=>2;

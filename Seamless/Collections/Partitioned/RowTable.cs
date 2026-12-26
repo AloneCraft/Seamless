@@ -184,9 +184,9 @@ internal sealed unsafe partial class RowTable<TKey,TRow,TItem,TStrategy,TLock>:I
             return RowBytes.Hash(bytes);
         }
     }
-    /// <summary>キーを比べられる形にする。可変長の行では、書き出したバイトの列を返す。</summary>
+    /// <summary>キーをそろえて、比べられる形にする。可変長の行では、書き出したバイトの列を返す。</summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]private static ReadOnlySpan<byte> BytesOf(ref TKey key){
-        Padding<TKey>.Clear(ref key);
+        key=StoredValue<TKey>.Normalize(key);
         if(TStrategy.Size!=0){
             return default;
         }else{

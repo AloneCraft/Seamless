@@ -26,6 +26,7 @@ public class SequentialList<T, TSerializer>:IEnumerable<T>, IDisposable
 
     public SequentialList(string path,long initialDataCapacity = 4096,StorageTuning? tuning = null) {
         ArgumentException.ThrowIfNullOrWhiteSpace(path);
+        StoredValue<T>.ThrowIfRefused();
         if(initialDataCapacity<1) {
             throw new ArgumentOutOfRangeException(nameof(initialDataCapacity));
         }
@@ -52,6 +53,7 @@ public class SequentialList<T, TSerializer>:IEnumerable<T>, IDisposable
 
     public void Append(T item) {
         this.ThrowIfDisposed();
+        item=StoredValue<T>.Normalize(item);
         var bytes = TSerializer.Serialize(ref item).ToArray();
         Span<byte> lengthBytes = stackalloc byte[sizeof(int)];
         global::System.Buffers.Binary.BinaryPrimitives.WriteInt32LittleEndian(lengthBytes,bytes.Length);

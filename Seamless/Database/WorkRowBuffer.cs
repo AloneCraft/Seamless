@@ -70,7 +70,7 @@ internal sealed class WorkRowBuffer<T>:IDisposable where T:struct{
             }
             this.Spill();
         }
-        this.disk!.Add(row);
+        this.disk!.AddAsIs(row);
     }
     private void Spill(){
         var store=this.scope.CreateWorkStore();
@@ -78,7 +78,8 @@ internal sealed class WorkRowBuffer<T>:IDisposable where T:struct{
             var disk=RuntimeHelpers.IsReferenceOrContainsReferences<T>()
                 ?store.CreatePersistedRandomAccessList<T,WorkRowFormat<T>>("rows")
                 :store.CreatePersistedRandomAccessList<T>("rows");
-            foreach(var row in this.rows!){disk.Add(row);}
+            // メモリーに置いたときと同じ値で読めるように、そろえずに移す
+            foreach(var row in this.rows!){disk.AddAsIs(row);}
             (this.store,this.disk)=(store,disk);
         }catch{
             store.Dispose();
@@ -163,14 +164,14 @@ internal sealed class WorkKeySet<TRow>:IDisposable where TRow:struct{
             if(this.memory.TryAdd(BytesOf(key))){return this.keys.Add(key);}
             this.Spill();
         }
-        return this.disk!.Add(key);
+        return this.disk!.AddAsIs(key);
     }
     internal void Remove(WorkKey<TRow> key){if(this.keys!.Remove(key)){this.memory.Remove(BytesOf(key));}}
     private void Spill(){
         var store=this.scope.CreateWorkStore();
         try{
             var disk=store.CreatePersistedHashSet<WorkKey<TRow>,WorkKeyFormat<TRow>>("keys",WorkRowShape<TRow>.KeyComparer);
-            foreach(var key in this.keys!){disk.Add(key);}
+            foreach(var key in this.keys!){disk.AddAsIs(key);}
             (this.store,this.disk)=(store,disk);
         }catch{
             store.Dispose();

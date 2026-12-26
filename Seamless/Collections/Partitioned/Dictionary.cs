@@ -63,14 +63,14 @@ public class Dictionary<TKey,TValue,TLock>:global::System.Collections.Generic.ID
                 throw new KeyNotFoundException();
             }
         }
-        set=>this.Writable.Put(this.usage,key,value);
+        set=>this.Writable.Put(this.usage,key,StoredValue<TValue>.Normalize(value));
     }
     public ICollection<TKey> Keys=>new View<TKey>(this,static pair=>pair.Key);
     public ICollection<TValue> Values=>new View<TValue>(this,static pair=>pair.Value);
     IEnumerable<TKey> IReadOnlyDictionary<TKey,TValue>.Keys=>this.Keys;
     IEnumerable<TValue> IReadOnlyDictionary<TKey,TValue>.Values=>this.Values;
     public TryAddResult TryAdd(TKey key,TValue value){
-        if(this.Writable.Add(this.usage,key,value)){
+        if(this.Writable.Add(this.usage,key,StoredValue<TValue>.Normalize(value))){
             return TryAddResult.Success;
         }else{
             return TryAddResult.KeyAlreadyExists;
@@ -85,7 +85,7 @@ public class Dictionary<TKey,TValue,TLock>:global::System.Collections.Generic.ID
         }
     }
     public void Add(TKey key,TValue value){
-        if(!this.Writable.Add(this.usage,key,value)){
+        if(!this.Writable.Add(this.usage,key,StoredValue<TValue>.Normalize(value))){
             throw new ArgumentException("An item with the same key has already been added.",nameof(key));
         }else{
         }
@@ -131,7 +131,7 @@ public class Dictionary<TKey,TValue,TLock>:global::System.Collections.Generic.ID
     public static ColumnSet<TValue> Columns(params Expression<Func<TValue,object?>>[] columns)=>ColumnSet<TValue>.Create(PairRow<TKey,TValue>.Layout,PairRow<TKey,TValue>.Size,static _=>false,columns);
     /// <summary>キーの値の、選んだ列だけを <paramref name="value"/> の値に変える。ほかの列は変えず、読みもしない。</summary>
     /// <returns>キーがなければ false。</returns>
-    public bool Update(TKey key,TValue value,ColumnSet<TValue> columns)=>this.Writable.Update(this.usage,key,value,columns);
+    public bool Update(TKey key,TValue value,ColumnSet<TValue> columns)=>this.Writable.Update(this.usage,key,StoredValue<TValue>.Normalize(value),columns);
     public bool Remove(TKey key)=>this.Writable.Remove(this.usage,key);
     public bool Remove(TKey key,[MaybeNullWhen(false)]out TValue value)=>this.Writable.Remove(this.usage,key,out value);
     public bool Remove(KeyValuePair<TKey,TValue> item)=>this.Contains(item)&&this.Writable.Remove(this.usage,item.Key);

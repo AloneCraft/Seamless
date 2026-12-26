@@ -23,7 +23,7 @@ public sealed class SortedDictionary<TKey,TValue>:IReadOnlyDictionary<TKey,TValu
     public TValue this[TKey key]{get{if(this.TryGetValue(key,out var value)){return value;}throw new KeyNotFoundException();}}
     public IEnumerable<TKey> Keys{get{foreach(var pair in this.data.Enumerate()){yield return pair.Key;}}}
     public IEnumerable<TValue> Values{get{foreach(var pair in this.data.Enumerate()){yield return pair.Value;}}}
-    public void Set(TKey key,TValue value){ArgumentNullException.ThrowIfNull(key);this.data.Add(new(key,value));}
+    public void Set(TKey key,TValue value){ArgumentNullException.ThrowIfNull(key);this.data.AddNormalized(new(StoredValue<TKey>.Normalize(key),StoredValue<TValue>.Normalize(value)));}
     public void CompleteAdding()=>this.data.CompleteAdding();
     public bool ContainsKey(TKey key){ArgumentNullException.ThrowIfNull(key);return this.data.Find(key)>=0;}
     public bool TryGetValue(TKey key,[MaybeNullWhen(false)]out TValue value){
