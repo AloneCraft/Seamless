@@ -184,7 +184,7 @@ internal sealed partial class ExternalTransferService{
             }
             tables=plan.Tables.Select(table=>table.Schema+"."+table.Name).ToArray();
             issues=plan.Differences.Select(item=>new ExternalCompatibilityIssue(item.Kind.ToString(),item.Schema,item.Name,item.Column,item.Code,item.Difference,[])).ToArray();
-            foreach(var issue in plan.Issues.Where(issue=>issue.Code=="EXCLUDED_FOREIGN_KEY")){
+            foreach(var issue in plan.Issues.Where(issue=>issue.Code is "EXCLUDED_FOREIGN_KEY" or "EXCLUDED_KEY")){
                 notices.Add(new(issue.Schema+"."+issue.Name,issue.Difference,true));
             }
             if(request.Connection is null&&plan.ScriptProblem is{} problem){notices.Add(new(request.Database,problem,false));}

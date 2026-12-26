@@ -293,7 +293,7 @@ public sealed record SqlServerConstraintExpression(SqlConstraintOperation Operat
         }
     }
 
-    private static string Operator(SqlConstraintOperation operation)=>operation switch{
+    internal static string Operator(SqlConstraintOperation operation)=>operation switch{
         SqlConstraintOperation.Equal=>"=",
         SqlConstraintOperation.NotEqual=>"<>",
         SqlConstraintOperation.Less=>"<",

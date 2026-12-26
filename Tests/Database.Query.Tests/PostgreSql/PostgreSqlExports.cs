@@ -58,7 +58,7 @@ public sealed class PostgreSqlExports(ITestOutputHelper output){
         return new(database,context,generated);
     }
     /// <summary>試験に書いた行を渡す口。鍵は表の名前。</summary>
-    private sealed class Rows(IReadOnlyList<GeneratedTableBinding> tables,IReadOnlyDictionary<string,object?[][]> values):IDatabaseImportSource{
+    internal sealed class Rows(IReadOnlyList<GeneratedTableBinding> tables,IReadOnlyDictionary<string,object?[][]> values):IDatabaseImportSource{
         public IEnumerable<TRecord> ReadTable<TRecord>(Seamless.Database.System.Keys.DatabaseObject key){
             var table=tables.Single(table=>new Seamless.Database.System.Keys.DatabaseObject(table.ObjectName).Equals(key));
             var shape=GeneratedRecordShape.TryCreate(typeof(TRecord))!;
