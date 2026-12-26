@@ -129,8 +129,8 @@ public sealed partial class SqlExecutionEngine{
     // TOP の件数の誤り。TRY の外では続きを実行せず、取引は残る。TRY の中では、負の数(127)のほかは取引を確定できなくなる。
     private static bool IsRowLimit(int number)=>number is 127 or 1014 or 1031;
     private static bool BreaksInTry(int number)=>number is 1014 or 1031;
-    // 文字から他の型への変換の失敗、SQRT(-1) のような求められない計算、再帰の回数切れは、XACT_ABORT が無くても取引を確定できなくする。
-    private static bool BreaksTransaction(int number)=>number is 235 or 241 or 245 or 530 or 3623 or 8114 or 8169;
+    // 文字から他の型への変換の失敗、SQRT(-1) のような求められない計算、再帰の回数切れ、TRUNCATE TABLE の失敗は、XACT_ABORT が無くても取引を確定できなくする。
+    private static bool BreaksTransaction(int number)=>number is 235 or 241 or 245 or 530 or 3623 or 4701 or 4712 or 8114 or 8169;
 
     /// <summary>この手続きの続きを実行しないと決まったときの、取引の始末。</summary>
     private static SqlQueryException StopProcedure(SqlQueryException error,SessionContext session,GatewayTransactionManager manager,InProcessDatabaseAdapter adapter){
@@ -382,6 +382,13 @@ public sealed partial class SqlExecutionEngine{
                 catalog?.DemandAlterTable(name.Database,adapter,metadata);
                 SetIdentityInsert(adapter,metadata,allow,session);
             }
+            this.Complete(0);
+        }
+        public void Truncate(string schema,string table){
+            this.Prepare();
+            var target=new Microsoft.SqlServer.TransactSql.ScriptDom.SchemaObjectName();
+            foreach(var part in new[]{name.Database,schema,table}){target.Identifiers.Add(new(){Value=part});}
+            engine.ExecuteTruncate(new(){TableName=target},session,catalog is null?null:(owner,metadata)=>catalog.DemandAlterTable(owner.Name,owner.Adapter,metadata));
             this.Complete(0);
         }
         // 行を読む式の中からも呼ばれるので、開いている読み取りは閉じない。

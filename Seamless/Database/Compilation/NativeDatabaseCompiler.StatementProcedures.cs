@@ -589,6 +589,10 @@ public sealed partial class NativeDatabaseCompiler{
                     var table=this.WrittenTable(arguments);
                     return new NativeProcedureExplicitNumbers(table.Schema,table.Name,this.ConstantOf(arguments[2].Expression) is bool allow?allow:throw Unexpected(arguments[2]));
                 }
+                case ("Truncate",2):{
+                    var table=this.WrittenTable(arguments);
+                    return new NativeProcedureTruncate(table.Schema,table.Name);
+                }
                 case ("UpdateWhere",>=4):return this.Update(arguments);
                 case ("DeleteWhere",3):{
                     var table=this.WrittenTable(arguments);

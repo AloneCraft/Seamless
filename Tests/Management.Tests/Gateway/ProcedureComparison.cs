@@ -292,6 +292,21 @@ public sealed class ProcedureComparison(ITestOutputHelper output){
                 SELECT CONVERT(int,@s)/@n AS n;
             END
             """,[..new[]{("12",3),("x",3),("12",0),("12",300)}.SelectMany(static pair=>new[]{With(Text("@s",pair.Item1),Int("@n",pair.Item2)),Inside(Text("@s",pair.Item1),Int("@n",pair.Item2))})]),
+        // TRY の中で SELECT が途中で失敗しても、列の見出しとそこまでの行は返る。並べ替えがあると、そこまでの行は実行計画で変わるので、比べない。
+        new("dbo.p_part","""
+            CREATE PROCEDURE dbo.p_part @at int AS
+            BEGIN
+                SET NOCOUNT ON;
+                BEGIN TRY
+                    IF @at=0 SELECT 1/@at AS n;
+                    SELECT Id,10/(Id-@at) AS n FROM dbo.Item;
+                    PRINT 'end';
+                END TRY
+                BEGIN CATCH
+                    SELECT @@ROWCOUNT AS c,ERROR_NUMBER() AS n;
+                END CATCH;
+            END
+            """,With(Int("@at",0)),With(Int("@at",1)),With(Int("@at",3)),With(Int("@at",9)),Inside(Int("@at",3)),Strict(Int("@at",3))),
         new("dbo.p_top","""
             CREATE PROCEDURE dbo.p_top @n int,@p float=50 AS
             BEGIN

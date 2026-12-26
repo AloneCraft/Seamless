@@ -1,5 +1,6 @@
 using System.Reflection;
 using System.Runtime.CompilerServices;
+using System.Runtime.ExceptionServices;
 using Seamless.Database.Gateway.Sql;
 using Seamless.Database.Query;
 using Seamless.Database.Rdbms;
@@ -43,9 +44,10 @@ internal sealed class AuthorProcedure(MethodInfo method,Type receiver,IReadOnlyL
             ||!IsReceiver(database,arguments[0].ParameterType,catalog.HasMutation&&!byStatement)){
             throw Invalid(method,"The generated reader or parameter signature is invalid.");
         }
-        // 宣言を読めるのは T-SQL だけ。ほかの製品の手続きは、目録の引数だけで照合する。省ける引数は、取り込みの時に知らせてある。
-        var statement=dialect==SqlDialect.SqlServer&&catalog.Definition is{} definition?SqlExecutionEngine.ParseAuthorizedStatement(definition) as SqlProcedureStatement:null;
-        if(catalog.Definition is null||dialect==SqlDialect.SqlServer&&statement?.Parameters.Count!=catalog.Parameters.Count){
+        // 宣言を読めるのは T-SQL だけ。Oracle の目録は、T-SQL へ直した定義を持つ。ほかの製品の手続きは、目録の引数だけで照合する。省ける引数は、取り込みの時に知らせてある。
+        var readable=dialect is SqlDialect.SqlServer or SqlDialect.Oracle;
+        var statement=readable&&catalog.Definition is{} definition?SqlExecutionEngine.ParseAuthorizedStatement(definition) as SqlProcedureStatement:null;
+        if(catalog.Definition is null||readable&&statement?.Parameters.Count!=catalog.Parameters.Count){
             throw Invalid(method,"The imported procedure parameter declaration is invalid.");
         }
         var declared=catalog.Parameters.OrderBy(parameter=>parameter.Ordinal).ToArray();
@@ -380,10 +382,23 @@ internal sealed class AuthorProcedureOutput(ExecutionScope storage,CancellationT
             column.IsNullable,false,index,types[index].Length,types[index].Precision,types[index].Scale,types[index].Collation)).ToArray();
         TdsPacketWriter.ValidateMetadata(columns);
         this.RowsWritten=0;
-        this.results.Add(new(columns,SqlQueryResult.StoreRows(storage,Rows()),-1){
+        ExceptionDispatchInfo? failure=null;
+        this.results.Add(new(columns,SqlQueryResult.StoreRows(storage,session.TryCatchDepth>0?UntilFailure():Rows()),-1){
             StatementKind=SqlCommandKind.Select,
-            SuppressRowCountNotification=this.suppressRowCountNotification||quiet
+            SuppressRowCountNotification=this.suppressRowCountNotification||quiet,
+            IsInterrupted=failure is not null
         });
+        failure?.Throw();
+        // TRY の中では、途中でエラーになっても、列の見出しとそこまでの行が先に返る。
+        IEnumerable<object?[]> UntilFailure(){
+            using var rows=Rows().GetEnumerator();
+            while(true){
+                try{if(!rows.MoveNext()){yield break;}}
+                catch(Exception error) when(error is not OperationCanceledException){failure=ExceptionDispatchInfo.Capture(error);}
+                if(failure is not null){yield break;}
+                yield return rows.Current;
+            }
+        }
         IEnumerable<object?[]> Rows(){
             foreach(var row in source){
                 cancellation.ThrowIfCancellationRequested();

@@ -30,6 +30,8 @@ public sealed class QueryResult{
     internal QueryResult WithGroupBy((int Offset,int Length)[] nodes){this.GroupByNodes=nodes;return this;}
     internal SqlCommandKind? StatementKind{get;init;}
     internal Query.SqlQueryException? StatementError{get;init;}
+    /// <summary>行を読む途中でエラーになった結果。そこまでの行を返し、行数は 0 と知らせる。</summary>
+    internal bool IsInterrupted{get;init;}
     /// <summary>行数の知らせを抑えた結果。</summary>
     internal QueryResult WithoutRowCount()=>this.SuppressRowCountNotification||this.Information is not null||this.StatementError is not null?this:new(this.Columns,this.Rows,this.RowsAffected){
         StatementKind=this.StatementKind,GroupByNodes=this.GroupByNodes,SuppressRowCountNotification=true

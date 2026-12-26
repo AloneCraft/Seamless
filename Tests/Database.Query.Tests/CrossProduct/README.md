@@ -72,6 +72,7 @@ SQL Server を使う試験は、使った版と本体の照合順序を結果に
 | `TableNumbersAreTheSameAfterReturning` | 要る | 本物の表への `SET IDENTITY_INSERT` が、T-SQL へ戻しても同じ番号とエラーになる |
 | `DeletesFromJoinsAreTheSameAfterReturning` | 要る | `DELETE … FROM` と、`WITH` の名前から消す `DELETE` が、T-SQL へ戻しても同じ行を1回だけ消す |
 | `WorkMergesAreTheSameAfterReturning` | 要る | 一時表と表変数へ書く `MERGE` が、T-SQL へ戻しても同じ行とエラーになる |
+| `TruncatesAreTheSameAfterReturning` | 要る | 本物の表の `TRUNCATE TABLE` が、T-SQL へ戻しても同じ行と番号になる |
 | `WorkTruncatesAreTheSameAfterReturning` | 要る | 一時表の `TRUNCATE TABLE` が、T-SQL へ戻しても同じ行と番号になる |
 | `NamedWorkColumnsAreTheSameAfterReturning` | 要る | 空白などのある列名の一時表と表変数が、T-SQL へ戻しても同じ列の名前と同じ行になる |
 | `TimesAreTheSameAfterReturning` | 要る | 文字から `time` への変換と、桁の違う `time` どうしの変換が、T-SQL へ戻しても同じ丸め方とエラーになる。書式の番号を付けた変換は、理由を出して断る |
