@@ -67,6 +67,9 @@ public sealed partial class ExternalOracle{
         ("inner_again","(p_n NUMBER,p_out IN OUT VARCHAR2) IS BEGIN BEGIN IF p_n=1 THEN RAISE NO_DATA_FOUND; ELSIF p_n=2 THEN RAISE_APPLICATION_ERROR(-20005,'deep'||p_out); END IF; p_out:=p_out||'-ok'; EXCEPTION WHEN NO_DATA_FOUND THEN p_out:=p_out||'-inner'; RAISE; END; p_out:=p_out||'-end'; EXCEPTION WHEN NO_DATA_FOUND THEN p_out:=p_out||'-outer'; END;",["0,@'a'","1,@'b'","2,@'c'","1,@NULL"]),
         // 受け止めたエラーの文。自分で付けた文は、元と同じになる。
         ("told","(p_n PLS_INTEGER,p_out OUT VARCHAR2) IS e_coded EXCEPTION; PRAGMA EXCEPTION_INIT(e_coded,-20010); BEGIN IF p_n=1 THEN RAISE_APPLICATION_ERROR(-20001,'在庫が足りません '||p_n); ELSIF p_n=2 THEN RAISE e_coded; ELSIF p_n=3 THEN RAISE_APPLICATION_ERROR(-20999,NULL); ELSIF p_n=4 THEN RAISE_APPLICATION_ERROR(-20000,'"+new string('x',600)+"'); END IF; p_out:='fine'; EXCEPTION WHEN OTHERS THEN p_out:=SQLERRM; END;",["0,@","1,@","2,@","3,@","4,@"]),
+        ("coded","(p_n PLS_INTEGER,p_out OUT NUMBER) IS e_coded EXCEPTION; PRAGMA EXCEPTION_INIT(e_coded,-20010); e_own EXCEPTION; v NUMBER(5,2); w VARCHAR2(3 CHAR); BEGIN IF p_n=1 THEN RAISE_APPLICATION_ERROR(-20001,'a'); ELSIF p_n=2 THEN RAISE e_coded; ELSIF p_n=3 THEN RAISE e_own; ELSIF p_n=4 THEN RAISE NO_DATA_FOUND; ELSIF p_n=5 THEN SELECT id INTO v FROM customers; ELSIF p_n=6 THEN INSERT INTO customers(id,name) VALUES(1,'same'); ELSIF p_n=7 THEN CASE p_n WHEN 1 THEN NULL; END CASE; ELSIF p_n=8 THEN w:=p_n||'abcdef'; ELSE v:=1/p_n; END IF; p_out:=v; EXCEPTION WHEN OTHERS THEN p_out:=SQLCODE; END;",["0,@","1,@","2,@","3,@","4,@","5,@","6,@","7,@","8,@","9,@"]),
+        ("coded_in_logs","(p_name VARCHAR2) IS BEGIN INSERT INTO customers(id,name) VALUES(1,p_name); EXCEPTION WHEN OTHERS THEN IF SQLCODE=-1 THEN INSERT INTO logs(what,amount) VALUES('code',1); ELSIF SQLCODE<0 THEN INSERT INTO logs(what) VALUES('other code'); RAISE; END IF; END;",["'a'","NULL"]),
+        ("coded_words","(p_out OUT VARCHAR2) IS v PLS_INTEGER; BEGIN RAISE_APPLICATION_ERROR(-20007,'words'); EXCEPTION WHEN OTHERS THEN v:=SQLCODE; BEGIN RAISE NO_DATA_FOUND; EXCEPTION WHEN NO_DATA_FOUND THEN p_out:=SQLCODE||'/'; END; p_out:=p_out||v||'/'||SQLCODE||':'||SQLERRM; END;",["@"]),
         ("told_in_logs","(p_id PLS_INTEGER) IS v VARCHAR2(512); BEGIN INSERT INTO logs(what) VALUES('start'); IF p_id>5 THEN RAISE_APPLICATION_ERROR(-20001,'id '||p_id); END IF; EXCEPTION WHEN OTHERS THEN v:=SQLERRM; INSERT INTO logs(what) VALUES(SUBSTR(v,12)); END;",["1","6"]),
         ("told_twice","(p_n NUMBER) IS BEGIN BEGIN RAISE_APPLICATION_ERROR(-20003,'first'); EXCEPTION WHEN OTHERS THEN RAISE_APPLICATION_ERROR(-20004,'second '||SQLERRM); END; END;",["1"]),
         ("told_inside","(p_out OUT VARCHAR2) IS BEGIN RAISE_APPLICATION_ERROR(-20001,'outer'); EXCEPTION WHEN OTHERS THEN BEGIN p_out:=SQLERRM||';'; RAISE NO_DATA_FOUND; EXCEPTION WHEN OTHERS THEN p_out:=p_out||'inner;'; END; p_out:=p_out||SQLERRM; END;",["@"]),
@@ -124,7 +127,7 @@ public sealed partial class ExternalOracle{
         ("bad_dynamic","IS BEGIN EXECUTE IMMEDIATE 'DELETE FROM logs'; END;","EXECUTE IMMEDIATE"),
         ("bad_merge","IS BEGIN MERGE INTO customers c USING dual ON(c.id=1) WHEN MATCHED THEN UPDATE SET c.balance=0; END;","MERGE"),
         ("bad_message","(p OUT VARCHAR2) IS BEGIN DELETE FROM logs; p:=SQLERRM; END;","受け止めの中だけ"),
-        ("bad_code","(p OUT NUMBER) IS BEGIN DELETE FROM logs; EXCEPTION WHEN OTHERS THEN p:=SQLCODE; END;","SQLCODE"),
+        ("bad_code","(p OUT NUMBER) IS BEGIN DELETE FROM logs; p:=SQLCODE; END;","SQLCODE"),
         ("bad_label","IS BEGIN <<outer_>> FOR i IN 1..3 LOOP FOR j IN 1..3 LOOP EXIT outer_ WHEN j=2; END LOOP; END LOOP; END;","OUTER_"),
         ("bad_goto","IS BEGIN GOTO done; <<done>> NULL; END;","GOTO"),
         ("bad_autonomous","IS PRAGMA AUTONOMOUS_TRANSACTION; BEGIN DELETE FROM logs; COMMIT; END;","AUTONOMOUS_TRANSACTION"),
@@ -221,9 +224,11 @@ public sealed partial class ExternalOracle{
             var issue=imported.Issues.FirstOrDefault(issue=>issue.Name==name.ToUpperInvariant()&&issue.Code=="ORACLE_ROUTINE");
             if(issue?.Difference.Contains(reason,StringComparison.Ordinal)!=true){problems.Add($"{name} を断る理由が違います: {issue?.Difference}");}
         }
-        // エラーの文が変わることを、取り込む前に知らせる。
-        foreach(var (name,_,_) in chosen.Where(static item=>item.Sql.Contains("SQLERRM",StringComparison.Ordinal))){
-            if(!imported.Issues.Any(issue=>issue.Name==name.ToUpperInvariant()&&issue.Code=="ORACLE_ERROR_TEXT")){problems.Add($"{name} のエラーの文の違いを知らせていません。");}
+        // エラーの文と番号が変わることを、取り込む前に知らせる。
+        foreach(var (word,code) in new[]{("SQLERRM","ORACLE_ERROR_TEXT"),("SQLCODE","ORACLE_ERROR_CODE")}){
+            foreach(var (name,_,_) in chosen.Where(item=>item.Sql.Contains(word,StringComparison.Ordinal))){
+                if(!imported.Issues.Any(issue=>issue.Name==name.ToUpperInvariant()&&issue.Code==code)){problems.Add($"{name} の {word} の違いを知らせていません。");}
+            }
         }
         output.WriteLine($"比べた手続き {chosen.Length}、呼び出し {calls}、断る手続き {refused.Length}、違い {problems.Count}");
         Assert.True(problems.Count==0,string.Join("\n",problems));
