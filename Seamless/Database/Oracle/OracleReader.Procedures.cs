@@ -26,8 +26,8 @@ internal sealed partial class OracleReader{
     private int guards;
     // 受け止めた例外を、RAISE でもう一度起こせるか。
     private bool caught;
-    // エラーの受け止めの中か。その中の BEGIN … EXCEPTION の中も含む。
-    private bool handling;
+    // 今の所を囲む、エラーの受け止め。その中の BEGIN … EXCEPTION の中も含む。
+    private CaughtError? handling;
     // 名前の無い所では null。
     private ImmutableStack<string?> loops=[];
     // 行を返した、カーソルの引数。
@@ -277,7 +277,9 @@ internal sealed partial class OracleReader{
         this.Line("BEGIN CATCH");
         // どの文で失敗したかによって、変数の値が違う。
         this.state=this.Loosened();
-        (this.caught,this.handling,this.uncounted)=(true,true,true);
+        var error=new CaughtError(block);
+        (this.caught,this.handling,this.uncounted)=(true,error,true);
+        var start=this.lines.Length;
         var branches=new List<(string? Condition,Func<bool> Body)>();
         foreach(var handler in block.Handlers){
             var others=handler.Names.Contains("OTHERS");
@@ -298,17 +300,38 @@ internal sealed partial class OracleReader{
             }
             handled=this.Branch([..branches]);
         }
+        this.lines.Insert(start,this.Given(error));
         this.Line("END CATCH");
         (this.caught,this.handling)=(raised,within);
         this.state=reached?handled?Joined(after,this.state):after:this.state;
         this.uncounted=true;
         return reached||handled;
     }
+    /// <summary>受け止めたエラーの文と番号を入れる変数。使ったときだけ、受け止めの始めに値を入れる。</summary>
+    private sealed class CaughtError(OracleBlock block){
+        internal OracleBlock Block=>block;
+        internal Slot? Text,Code;
+    }
     /// <summary>受け止めたエラーの文。RAISE_APPLICATION_ERROR の文は元と同じ形になり、ほかの文は変わる。</summary>
     private OracleValue ErrorText(){
-        if(!this.handling){throw Refuse("SQLERRM(起きたエラーの文)は、手続きのエラーの受け止めの中だけを変換できます。");}
+        if(this.handling is not{} error){throw Refuse("SQLERRM(起きたエラーの文)は、手続きのエラーの受け止めの中だけを変換できます。");}
         this.Notes["ERROR_TEXT"]="SQLERRM の文は、RAISE_APPLICATION_ERROR で付けた文だけが、元の DB と同じになります。ほかのエラーの文は変わり、先頭の「ORA-番号: 」も付きません。文を比べたり切り出したりする所を確かめてください。受け止めの中で RAISE_APPLICATION_ERROR をもう一度受け止めると、元の DB では外側の文が消えますが、取り込んだ後は残ります。";
-        return new($"LEFT(CASE WHEN ERROR_NUMBER() BETWEEN {Text(errors+20000)} AND {Text(errors+20999)} THEN CONCAT(N'ORA-',ERROR_NUMBER()-{Text(errors)},N': ',ERROR_MESSAGE()) ELSE ERROR_MESSAGE() END,512)",OracleKind.Text,"nvarchar"){Length=512,IsWide=true,NotNull=true};
+        error.Text??=this.New(error.Block,"@seamless_error_text",new("VARCHAR2"));
+        return this.widest[error.Text.Sql]=new(error.Text.Sql,OracleKind.Text,"nvarchar"){Length=512,IsWide=true,NotNull=true};
+    }
+    /// <summary>受け止めたエラーの番号。相手の決まるエラーは元と同じ番号になり、ほかの番号は変わる。</summary>
+    private OracleValue ErrorCode(){
+        if(this.handling is not{} error){throw Refuse("SQLCODE(起きたエラーの番号)は、手続きのエラーの受け止めの中だけを変換できます。");}
+        this.Notes["ERROR_CODE"]="SQLCODE は、RAISE_APPLICATION_ERROR の番号、同じキー(-1)、0で割る(-1476)、行が無い(100)、行が2つ以上(-1422)、自分で作った例外(1)が、元の DB と同じになります。NULL を入れる、制約に反するなどの番号は変わります。ほかの番号と比べる所を確かめてください。";
+        error.Code??=this.New(error.Block.Handlers,"@seamless_error_code",new("PLS_INTEGER"));
+        return binary with{Sql=error.Code.Sql,NotNull=true};
+    }
+    private string Given(CaughtError error){
+        var given="";
+        if(error.Text is{} text){given+=$"SET {text.Sql}=LEFT(CASE WHEN ERROR_NUMBER() BETWEEN {Text(errors+20000)} AND {Text(errors+20999)} THEN CONCAT(N'ORA-',ERROR_NUMBER()-{Text(errors)},N': ',ERROR_MESSAGE()) ELSE ERROR_MESSAGE() END,512);\n";}
+        // THROW の番号は、元の番号に 50000 を足してある。ほかは、取り込んだ後の DB の番号に負の印を付ける。
+        if(error.Code is{} code){given+=$"SET {code.Sql}=CASE WHEN ERROR_NUMBER() IN(2601,2627) THEN -1 WHEN ERROR_NUMBER()=8134 THEN -1476 WHEN ERROR_NUMBER()={Text(errors+noData)} THEN 100 WHEN ERROR_NUMBER()={Text(errors+ownException)} THEN 1 WHEN ERROR_NUMBER()>{Text(errors)} THEN {Text(errors)}-ERROR_NUMBER() ELSE 0-ERROR_NUMBER() END;\n";}
+        return given;
     }
     /// <summary>この例外を受け止める条件。</summary>
     private string Caught(string name){
