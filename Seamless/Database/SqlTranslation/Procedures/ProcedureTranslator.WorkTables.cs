@@ -364,6 +364,7 @@ internal sealed partial class ProcedureTranslator{
     private sealed class NumberedWrites(string name):TSqlFragmentVisitor{
         internal List<int> Found{get;}=[];
         public override void Visit(InsertSpecification node){if(Same(WorkName(node.Target),name)){this.Found.Add(node.StartOffset);}}
+        public override void Visit(MergeSpecification node){if(Same(WorkName(node.Target),name)&&node.ActionClauses.Any(static clause=>clause.Action is InsertMergeAction)){this.Found.Add(node.StartOffset);}}
     }
     private sealed class Before<T>(int offset):TSqlFragmentVisitor where T:TSqlFragment{
         private bool found;

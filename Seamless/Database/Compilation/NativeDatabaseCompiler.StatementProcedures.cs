@@ -263,7 +263,7 @@ public sealed partial class NativeDatabaseCompiler{
                 case ExpressionStatementSyntax{Expression:InvocationExpressionSyntax call} when this.MergeCalls(call) is{} merge:{
                     // 読む表の目印より先に置く。MERGE を書けない製品は、MERGE を理由にして断る。
                     var written=result.Count;
-                    result.Insert(written,this.Reading(()=>this.Merge(merge),result));
+                    result.Insert(written,this.Reading(()=>this.Merge(this.Read(this.WrittenTable(merge[0].Arguments)),merge),result));
                     return;
                 }
                 case ExpressionStatementSyntax{Expression:InvocationExpressionSyntax{Expression:MemberAccessExpressionSyntax{Name.Identifier.ValueText:"AllowExplicitIdentity",Expression:var numbered},ArgumentList.Arguments:[var allowed]}} when this.WorkOf(numbered) is{} work:
@@ -271,10 +271,12 @@ public sealed partial class NativeDatabaseCompiler{
                     return;
                 case ExpressionStatementSyntax{Expression:InvocationExpressionSyntax call} when this.WindowCall(call) is{} window:
                     if(window.Name is "Complete" or "CompleteWrite"){
-                        if(window.Arguments is [{Expression:InvocationExpressionSyntax{Expression:MemberAccessExpressionSyntax{Expression:var receiver}} written}]&&this.WorkOf(receiver) is{} work){
+                        if(window.Arguments is [{Expression:InvocationExpressionSyntax{Expression:MemberAccessExpressionSyntax{Expression:var receiver}} written}]&&(this.WorkOf(receiver)??this.WorkMerge(written)?.Table) is{} work){
                             NativeProcedureInsertRows? rows=null;
                             var operation=this.Reading(()=>{
                                 var read=this.WorkOperation(work,written);
+                                // 行数を知らせないのは TRUNCATE TABLE だけ。
+                                if(read is NativeProcedureTruncate!=(window.Name=="Complete")){throw Unexpected(written);}
                                 rows=read as NativeProcedureInsertRows;
                                 return read;
                             },result);
@@ -368,7 +370,7 @@ public sealed partial class NativeDatabaseCompiler{
             if(!fields.Select(field=>row.GetMembers(field.Name) is [IPropertySymbol property]?DatabaseSqlNames.Of(property):null).SequenceEqual(columns.Select(static column=>column.Name),StringComparer.Ordinal)){throw Unexpected(at);}
             var primary=keys.FirstOrDefault(key=>key.Columns.All(column=>columns.Any(item=>item.Name==column&&!item.IsNullable)))?.Columns??[];
             this.workTables.Add(symbol,new("",name,name,
-                columns.Select((column,index)=>new NativeColumn(column.Name,TypeName(fields[index].Type),column.IsNullable){SourceSqlTypeName=column.SqlType,SourceCollation=column.Collation}).ToImmutableArray(),primary));
+                columns.Select((column,index)=>new NativeColumn(column.Name,TypeName(fields[index].Type),column.IsNullable){SourceSqlTypeName=column.SqlType,SourceCollation=column.Collation,MemberName=fields[index].Name}).ToImmutableArray(),primary));
         }
         /// <summary>
         /// 文を1つ読む。手続きの中だけの表を使う文は包んで返す。必要な表を調べる側は中を見ないので、
@@ -426,6 +428,8 @@ public sealed partial class NativeDatabaseCompiler{
                     }).ToImmutableArray());
                     return new NativeProcedureUpdate(table.Schema,table.Name,columns.ToImmutable(),values,this.RowPredicate(arguments[0].Expression));
                 }
+                case ("Truncate",0) when table.Name.StartsWith('#'):return new NativeProcedureTruncate(table.Schema,table.Name);
+                case ("Execute",0) when this.WorkMerge(call) is{} merge:return this.Merge(table,merge.Calls);
                 case ("DeleteWhere",1):return new NativeProcedureDelete(table.Schema,table.Name,this.RowPredicate(arguments[0].Expression));
                 default:throw Unexpected(call);
             }
@@ -693,8 +697,16 @@ public sealed partial class NativeDatabaseCompiler{
             }
             return null;
         }
-        private NativeProcedureMerge Merge(List<(string Name,SeparatedSyntaxList<ArgumentSyntax> Arguments)> calls){
-            var table=this.Read(this.WrittenTable(calls[0].Arguments));
+        // 手続きの中だけの表への照合。 t.Merge().Using(…)….Execute()
+        private (NativeTable Table,List<(string Name,SeparatedSyntaxList<ArgumentSyntax> Arguments)> Calls)? WorkMerge(ExpressionSyntax value){
+            var calls=new List<(string,SeparatedSyntaxList<ArgumentSyntax>)>();
+            while(value is InvocationExpressionSyntax{Expression:MemberAccessExpressionSyntax access} call){
+                calls.Insert(0,(access.Name.Identifier.ValueText,call.ArgumentList.Arguments));
+                value=access.Expression;
+            }
+            return calls is [("Merge",{Count:0}),("Using",_),..,("Execute",{Count:0})]&&this.WorkOf(value) is{} table?(table,calls):null;
+        }
+        private NativeProcedureMerge Merge(NativeTable table,List<(string Name,SeparatedSyntaxList<ArgumentSyntax> Arguments)> calls){
             var used=calls[1].Arguments;
             // 行を探すキーは、条件の一部を写した物なので、条件だけを読む。
             if(used.Count is not(2 or 4)){throw Unexpected(used[0]);}
@@ -1111,7 +1123,7 @@ public sealed partial class NativeDatabaseCompiler{
                 case "StringToInt32" or "BitToInteger":return To("int",this.Expression(value));
                 case "StringToInt64":return To("bigint",this.Expression(value));
                 case "StringToDouble":return To("float",this.Expression(value));
-                case "StringToTime":return To(FormattableString.Invariant($"time({this.NumberOf(arguments[1])})"),this.Expression(value));
+                case "StringToTime":return To(FormattableString.Invariant($"time({this.NumberOf(arguments[1])})"),this.Expression(value),arguments.Length>2&&this.NumberOf(arguments[2]) is var clockStyle&&clockStyle!=0?clockStyle:null);
                 case "StringToGuid":return To("uniqueidentifier",this.Expression(value));
                 case "StringToBit":return To("bit",this.Expression(value));
                 case "ToBit":return To("bit",this.Expression(this.Unwiden(value,SpecialType.System_Decimal)));
@@ -1319,6 +1331,8 @@ internal sealed record NativeProcedureNumberedWorkTable(NativeProcedureWorkTable
 /// <summary>表の型から作る表の変数。手続きへ渡せるように、型の名前で宣言する。</summary>
 /// <param name="Table">列とキーを書き下した、同じ形の表。</param>
 internal sealed record NativeProcedureTypedWorkTable(NativeScalarStatement Table,string Name,NativeTableType Type):NativeScalarStatement;
+/// <summary>行を全部消し、番号を最初の値に戻す TRUNCATE TABLE。</summary>
+internal sealed record NativeProcedureTruncate(string Schema,string Table):NativeScalarStatement;
 /// <summary>番号を自動で付ける列へ、値を自分で書くかを切り替える。</summary>
 internal sealed record NativeProcedureExplicitNumbers(string Schema,string Table,bool Allow):NativeScalarStatement;
 internal sealed record NativeProcedureWorkColumn(string Name,string SqlType,bool IsNullable,string? Collation);
