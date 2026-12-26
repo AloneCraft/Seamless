@@ -126,6 +126,7 @@ internal sealed partial class MySqlReader{
             foreach(var item in select.Items){
                 if(item is{Expression:{} expression,Name:{} alias}){scope.Aliases.TryAdd(alias,expression);}
             }
+            scope.Windows=select.Windows;
             var keys=select.GroupBy.Select(key=>this.Key(key,select)).ToList();
             if(keys.Count!=0){scope.Keys=[..keys];}
             var items=new List<(string Name,MySqlValue Value,string Raw)>();

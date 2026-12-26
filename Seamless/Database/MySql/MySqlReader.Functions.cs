@@ -17,7 +17,7 @@ internal sealed partial class MySqlReader{
         switch(type.Name){
             case "bigint" when value.Kind==MySqlKind.Integer:
                 if(type.Unsigned&&!value.Unsigned&&value.Literal is null){throw Refuse("負かもしれない数の CAST(… AS UNSIGNED) は、大きな数に変わるため、変換できません。");}
-                return value.SqlType=="decimal"&&!type.Unsigned?throw Refuse("符号の無い64ビットの数の CAST(… AS SIGNED) は、負の数に変わることがあるため、変換できません。"):value with{Unsigned=type.Unsigned};
+                return value.SqlType=="decimal"&&!type.Unsigned?throw Refuse("符号の無い64ビットの数の CAST(… AS SIGNED) は、負の数に変わることがあるため、変換できません。"):AsDigits(value) with{Unsigned=type.Unsigned};
             case "bigint" when value.Kind==MySqlKind.Decimal&&!type.Unsigned:
                 if(value.OnlyShown){throw Rounded();}
                 return value.Precision-value.Scale>18?throw Refuse("CAST(… AS SIGNED) は、範囲の外の数を黙って変えるため、桁の多い小数を変換できません。")
@@ -253,7 +253,7 @@ internal sealed partial class MySqlReader{
             case "CEIL" or "CEILING" or "FLOOR" when Has(1):return Strict(()=>{
                 var number=Used(0);
                 var name=call.Name=="FLOOR"?"FLOOR":"CEILING";
-                return number.Kind==MySqlKind.Integer?number:number.Kind==MySqlKind.Double?number with{Sql=$"{name}({Double(number).Sql})",SqlType="float",Literal=null}
+                return number.Kind==MySqlKind.Integer?AsDigits(number):number.Kind==MySqlKind.Double?number with{Sql=$"{name}({Double(number).Sql})",SqlType="float",Literal=null}
                     :number.Precision-number.Scale<18?new($"CAST({name}({number.Sql}) AS bigint)",MySqlKind.Integer,"bigint"){Precision=19}
                     :Fixed(number with{Sql=$"{name}({number.Sql})"},Math.Min(38,number.Precision-number.Scale+1),0) with{Kind=MySqlKind.Integer};
             });
@@ -262,7 +262,7 @@ internal sealed partial class MySqlReader{
                 var digits=values.Length==1?0:values[1].Sql is ['(','-',..,')'] negative&&int.TryParse(negative[1..^1],out var below)?below:Count(values[1])??throw Refuse($"{call.Name} の桁は、決まった数だけを変換できます。");
                 if(number.Kind==MySqlKind.Double){throw Refuse($"浮動小数の {call.Name} は、ちょうど半分の値の丸め方が違います。");}
                 if(number.OnlyShown&&digits>number.Scale-1){throw Rounded();}
-                if(number.Kind==MySqlKind.Integer&&digits>=0){return number;}
+                if(number.Kind==MySqlKind.Integer&&digits>=0){return AsDigits(number);}
                 var rounded=Round(number.SqlType=="decimal"?number:number with{Sql=$"CAST({number.Sql} AS decimal({Text(number.Precision)},0))",SqlType="decimal"},digits,call.Name=="TRUNCATE");
                 // 丸める桁の方が多ければ、桁は元のまま。割り算は、結果に出す桁までになる。
                 return number.Shown is{} shown&&digits>=shown?rounded with{Shown=shown}:number.Kind==MySqlKind.Integer?new($"CAST({rounded.Sql} AS bigint)",MySqlKind.Integer,"bigint"){Precision=19}:rounded;
@@ -362,39 +362,44 @@ internal sealed partial class MySqlReader{
     }
 
     // ---- 集計 ----
-    private MySqlValue Aggregate(MySqlCall call){
+    /// <param name="over">集計の後ろに書く OVER。まとめる集計なら空。</param>
+    private MySqlValue Aggregate(MySqlCall call,string over=""){
         var scope=this.scope??throw Refuse($"ここでは集計の {call.Name} を使えません。");
         if(call.Arguments.Length!=1){throw Refuse($"{call.Name} の引数を2つ以上書く形は変換できません。");}
-        scope.Aggregated=true;
-        scope.Aggregates++;
-        MySqlValue value;
-        try{value=this.Number(call.Arguments[0]);}
-        finally{scope.Aggregates--;}
+        var value=over.Length==0?this.Grouped(scope,call.Arguments[0]):this.Number(call.Arguments[0]);
         var distinct=call.Distinct?"DISTINCT ":"";
         // 途中の値を別の表に置くと、結果に出す桁へ丸められる。置くかどうかは、実行の仕方で変わる。
         if(call.Name!="COUNT"&&(value.OnlyShown||value.Shown is not null)||call.Distinct&&value.Shown is not null){throw Rounded();}
         if(call.Name=="COUNT"){
-            if(call.Arguments[0] is MySqlLiteral{Kind:not MySqlLiteralKind.Null}){return new("CAST(COUNT(*) AS bigint)",MySqlKind.Integer,"bigint"){Precision=19};}
+            if(call.Arguments[0] is MySqlLiteral{Kind:not MySqlLiteralKind.Null}){return new($"CAST(COUNT(*){over} AS bigint)",MySqlKind.Integer,"bigint"){Precision=19};}
             if(value.Kind==MySqlKind.Bytes&&call.Distinct){throw Refuse("バイト列の COUNT(DISTINCT …) は、SQL Server では後ろの 0 を区別しないため、変換できません。");}
-            return new($"CAST(COUNT({distinct}{Labeled(value).Sql}) AS bigint)",MySqlKind.Integer,"bigint"){Precision=19};
+            return new($"CAST(COUNT({distinct}{Labeled(value).Sql}){over} AS bigint)",MySqlKind.Integer,"bigint"){Precision=19};
         }
         if(call.Name is "MIN" or "MAX"){
             return value.Kind switch{
                 MySqlKind.Null=>value,
                 MySqlKind.Bytes=>throw Refuse($"バイト列の {call.Name} は、変換できません。"),
-                MySqlKind.Integer when value.SqlType=="bit"=>Integer($"{call.Name}(CAST({value.Sql} AS int))"),
-                _=>Labeled(value) is var labeled?labeled with{Sql=$"{call.Name}({labeled.Sql})",Literal=null}:value
+                MySqlKind.Integer when value.SqlType=="bit"=>Integer($"{call.Name}(CAST({value.Sql} AS int)){over}") with{IsBits=true},
+                _=>Labeled(value) is var labeled?labeled with{Sql=$"{call.Name}({labeled.Sql}){over}",Literal=null}:value
             };
         }
         if(value.Kind==MySqlKind.Null){return value;}
         if(!value.IsNumber){throw Refuse($"文字や日付の {call.Name} は、変換できません。");}
-        if(value.Kind==MySqlKind.Double){return new($"{call.Name}({distinct}{Double(value).Sql})",MySqlKind.Double,"float");}
+        if(value.Kind==MySqlKind.Double){return new($"{call.Name}({distinct}{Double(value).Sql}){over}",MySqlKind.Double,"float");}
         // C# の decimal に入る桁まで。入らなければエラーになる。
         if(value.Precision-value.Scale>28-Math.Min(value.Scale,28)&&value.Precision>28){throw Refuse($"{call.Name} の結果の桁が多すぎます。");}
-        var total=new MySqlValue($"CAST(SUM({distinct}{(value.Kind==MySqlKind.Integer?$"CAST({value.Sql} AS decimal(28,0))":value.Sql)}) AS decimal(28,{Text(value.Scale)}))",MySqlKind.Decimal,"decimal"){Precision=28,Scale=value.Scale,Loose=value.Loose};
+        var total=new MySqlValue($"CAST(SUM({distinct}{(value.Kind==MySqlKind.Integer?$"CAST({value.Sql} AS decimal(28,0))":value.Sql)}){over} AS decimal(28,{Text(value.Scale)}))",MySqlKind.Decimal,"decimal"){Precision=28,Scale=value.Scale,Loose=value.Loose};
         if(call.Name=="SUM"){return total;}
         // 数える行が無ければ、合計が NULL なので、結果も NULL になる。
-        return this.Divide(total,new($"NULLIF(COUNT({distinct}{value.Sql}),0)",MySqlKind.Integer,"int"){Precision=10,Literal=new(MySqlLiteralKind.Integer,"1")});
+        var average=this.Divide(total,new($"NULLIF(COUNT({distinct}{value.Sql}){over},0)",MySqlKind.Integer,"int"){Precision=10,Literal=new(MySqlLiteralKind.Integer,"1")});
+        // OVER の平均は、結果に出す桁に丸めた値が、後の計算にも使われる。
+        return over.Length==0?average:Show(average);
+    }
+    private MySqlValue Grouped(Scope scope,MySqlExpression argument){
+        scope.Aggregated=true;
+        scope.Aggregates++;
+        try{return this.Number(argument);}
+        finally{scope.Aggregates--;}
     }
     // 比べるときに、MySQL と同じ照合順序になる文字。
     private static MySqlValue Labeled(MySqlValue value)=>value.Kind==MySqlKind.Text?Collated(value,Known(value.Collation)):value;

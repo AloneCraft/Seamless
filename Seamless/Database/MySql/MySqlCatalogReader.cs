@@ -149,7 +149,7 @@ internal static partial class MySqlCatalogReader{
 
         internal DatabaseCatalog Build(){
             var names=rows.Tables.ToLookup(static table=>table.Name,StringComparer.OrdinalIgnoreCase);
-            var definitions=new MySqlDefinitionReader(database.Name!,database.Collation,database.DivisionDigits,this.Relation,name=>[..rows.Columns[name].Select(static column=>(column.Name,column.ColumnType))],
+            var definitions=new MySqlDefinitionReader(database.Name!,database.Version,database.Collation,database.DivisionDigits,this.Relation,name=>[..rows.Columns[name].Select(static column=>(column.Name,column.ColumnType))],
                 rows.Views,rows.Routines,rows.Parameters,rows.Tables.Select(static table=>table.Name),(kind,name,code,text)=>this.Issue(kind,name,null,code,text));
             foreach(var table in rows.Tables){
                 if(names[table.Name].Count()>1){this.Refuse(table,"大文字と小文字だけが違う名前の表が、ほかにあります。");}
