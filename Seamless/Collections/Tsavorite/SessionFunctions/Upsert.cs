@@ -153,7 +153,7 @@ public readonly struct Upsert<TValue, TStrategy>:
 
     public bool InitialUpdater(ref LogRecord dstLogRecord,in RecordSizeInfo sizeInfo,ref TValue input,ref bool output,ref RMWInfo rmwInfo) {
         // TValueをStrategy側でシリアライズしてログレコードに書き込む。
-        using var serialized=this.serializer.Serialize(ref input);
+        using var serialized=this.serializer.Serialize(dstLogRecord.Key,ref input);
         return dstLogRecord.TrySetValueSpanAndPrepareOptionals(serialized.Bytes,in sizeInfo);
     }
 
@@ -234,7 +234,7 @@ public readonly struct Upsert<TValue, TStrategy>:
 
     public RecordFieldInfo GetRMWModifiedFieldInfo<TSourceLogRecord>(in TSourceLogRecord srcLogRecord,ref TValue input)
         where TSourceLogRecord : ISourceLogRecord {
-        return new() { KeySize=srcLogRecord.KeyBytes.Length,ValueSize=this.serializer.GetEncodedLength(ref input) };
+        return new() { KeySize=srcLogRecord.KeyBytes.Length,ValueSize=this.serializer.GetEncodedLength(srcLogRecord.KeyBytes,ref input) };
     }
 
     public RecordFieldInfo GetRMWInitialFieldInfo<TKey>(TKey key,ref TValue input)
@@ -243,7 +243,7 @@ public readonly struct Upsert<TValue, TStrategy>:
 #else
         where TKey : IKey{
 #endif
-        return new() { KeySize=key.KeyBytes.Length,ValueSize=this.serializer.GetEncodedLength(ref input) };
+        return new() { KeySize=key.KeyBytes.Length,ValueSize=this.serializer.GetEncodedLength(key.KeyBytes,ref input) };
     }
 
     public RecordFieldInfo GetUpsertFieldInfo<TKey>(TKey key,ReadOnlySpan<byte> value,ref TValue input)

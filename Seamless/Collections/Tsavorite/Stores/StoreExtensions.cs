@@ -67,7 +67,7 @@ public static class StoreExtensions{
     /// <summary>指定した詳細設定で、キーを持つレコードの集合のデータ本体を作る。</summary>
     public static SetStore<TKey,TRecord> CreateTsavoriteSet<TKey,TRecord>(this global::Seamless.Execution.Store store,string name,TsavoriteTuning tuning,long expectedCount=0)
         where TRecord:IRecord<TKey>{
-        var layout=TsavoriteLayout.Resolve(store,name,expectedCount,tuning,typeof(TRecord).FullName??typeof(TRecord).Name);
+        var layout=TsavoriteLayout.Resolve(store,name,expectedCount,tuning,typeof(TRecord).FullName??typeof(TRecord).Name,global::Seamless.Collections.Serializers.KeyedRecord<TKey,TRecord>.FormatId);
         SetStore<TKey,TRecord>? data=null;
         try{
             data=new SetStore<TKey,TRecord>(layout);

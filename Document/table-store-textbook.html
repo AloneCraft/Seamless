@@ -64,7 +64,7 @@ ol li,ul li{margin:.35rem 0}
 <h3>この本が答える2つの問い</h3>
 <dl class="def">
 <dt>保存の形は、レコード型に合わせて決まるのか</dt><dd>決まります。キーの幅、列の数、列の幅、文字列の有無は、すべて型から分かります。ただし、いまの製品が使っているのは一部だけです。第1章で説明します。</dd>
-<dt>行の前半をキーとして使う集合は作れるか</dt><dd>作れます。その形の集合は製品にもうありますが、キーを2回保存しています。1回にすると、測った4つの型で保存量が9〜29%減りました。第2章で説明します。</dd>
+<dt>行の前半をキーとして使う集合は作れるか</dt><dd>作れます。製品の <code>Set</code> がその形です。以前はキーを2回保存していましたが、1回だけに直しました。測った4つの型で、保存量が9〜29%減りました。第2章で説明します。</dd>
 </dl>
 <h3>図の色</h3>
 <ul class="legend"><li><i class="sw sk"></i>キー</li><li><i class="sw sf"></i>幅の決まった値</li><li><i class="sw sv"></i>文字列</li><li><i class="sw sh"></i>管理のための情報</li></ul>
@@ -181,10 +181,10 @@ public readonly record struct 明細(明細キー Key,int 商品番号,int 数�
 <tr><td><code>Set&lt;明細キー,明細&gt;</code></td><td>行の前半</td><td>キーの重複として誤りにする。まったく同じ行なら、何もせず「追加しなかった」と返す</td></tr>
 <tr><td><code>Dictionary&lt;明細キー,値&gt;</code></td><td>別に渡すキー</td><td>追加なら誤りにする。置き換えの操作なら、値を入れ替える</td></tr>
 </tbody></table></div>
-<h3>2.2 いまはキーを2回保存している</h3>
-<p>Tsavorite は、キーと値を別々のバイト列として受け取ります。Seamless はいま、値として行の全体を渡しています。行の全体にはキーも入っているので、キーが2回並びます。</p>
-<figure id="fig2-2"><div class="draw"><svg viewBox="0 0 720 286" role="img" aria-label="いまの保存ではキーが2回入る。案ではキーが1回になり、続けて読むと元の行になる。">
-<text x="0" y="18" class="b">いま: 40バイト</text>
+<h3>2.2 キーは1回だけ保存する</h3>
+<p>Tsavorite は、キーと値を別々のバイト列として受け取ります。以前の Seamless は、値として行の全体を渡していました。行の全体にはキーも入っているので、キーが2回並んでいました。</p>
+<figure id="fig2-2"><div class="draw"><svg viewBox="0 0 720 286" role="img" aria-label="前の形ではキーが2回入る。いまはキーが1回になり、続けて読むと元の行になる。">
+<text x="0" y="18" class="b">前の形: 40バイト</text>
 <rect x="0" y="30" width="248.0" height="48" class="h"/>
 <text x="124.0" y="52.0" text-anchor="middle">見出し</text>
 <text x="124.0" y="69.0" class="sm" text-anchor="middle">16バイト</text>
@@ -208,7 +208,7 @@ public readonly record struct 明細(明細キー Key,int 商品番号,int 数�
 <text x="589.0" y="69.0" class="sm" text-anchor="middle">数量</text><path d="M250.0 84v6H370.0v-6" class="ln"/>
 <text x="310.0" y="106" text-anchor="middle">キーとして</text><path d="M374.0 84v6H618.0v-6" class="ln"/>
 <text x="496.0" y="106" text-anchor="middle">値として。行の全体が入る</text>
-<text x="0" y="146" class="b">案: 32バイト</text>
+<text x="0" y="146" class="b">いま: 32バイト</text>
 <rect x="0" y="158" width="248.0" height="48" class="h"/>
 <text x="124.0" y="180.0" text-anchor="middle">見出し</text>
 <text x="124.0" y="197.0" class="sm" text-anchor="middle">16バイト</text>
@@ -226,19 +226,19 @@ public readonly record struct 明細(明細キー Key,int 商品番号,int 数�
 <text x="465.0" y="197.0" class="sm" text-anchor="middle">数量</text><path d="M250.0 212v6H370.0v-6" class="ln"/>
 <text x="310.0" y="234" text-anchor="middle">キー</text><path d="M374.0 212v6H494.0v-6" class="ln"/>
 <text x="434.0" y="234" text-anchor="middle">値は残りだけ</text><path d="M249.0 252v6H495.0v-6" class="ln"/>
-<text x="372.0" y="276" class="b" text-anchor="middle">続けて読むと、元の行になる</text></svg></div><figcaption><b>図2.2</b> メモを除いた1行の場合。いまは40バイト、キーを1回にすると32バイトになる。点線の枠が、2回目のキー。</figcaption></figure>
-<p>Tsavorite の中では、キーのすぐ後ろに値が並びます。値として残りだけを渡せば、キーから続けて読んだものが、そのまま元の行になります。新しい並べ方を作らなくても、渡し方を変えるだけで図1.1の形になります。</p>
-<p>Set だけでなく、辞書を使う表、取引つきの表、取引の変更記録も、同じようにキーを2回書いています。製品のソースにも、いつか直すという覚え書きがあります。</p>
+<text x="372.0" y="276" class="b" text-anchor="middle">続けて読むと、元の行になる</text></svg></div><figcaption><b>図2.2</b> メモを除いた1行の場合。前は40バイト、いまは32バイト。点線の枠が、2回目のキー。</figcaption></figure>
+<p>Tsavorite の中では、キーのすぐ後ろに値が並びます。値として残りだけを渡すと、キーから続けて読んだものが、そのまま元の行になります。製品の <code>Set</code> は、この渡し方に変えました。</p>
+<p>キーの列が行の先頭にない型では、行の全体を書きます。省ける場所が決まらないからです。辞書を使う表、取引つきの表、取引の変更記録は、まだキーを2回書いています。</p>
 <h3>2.3 測った結果</h3>
-<p>いまの Set と、キーと残りを分けて渡す形を比べました。残りだけを渡す Set はまだないので、辞書を使って同じバイトの並びを作りました。</p>
-<div class="t"><table class="wide"><caption><b>表2.2</b>50万行をメモリに置いて測った値。読む時間は5回の中央値</caption><thead><tr><th>行の型</th><th class="r">いま</th><th class="r">キー1回</th><th class="r">減った量</th><th class="r">1件読み</th><th class="r">全行読み</th></tr></thead><tbody>
-<tr><td>番号1つのキー、行は64バイト</td><td class="r">88バイト</td><td class="r">80バイト</td><td class="r">9%</td><td class="r">507 → 510</td><td class="r">320 → 352</td></tr>
-<tr><td>4列のキー、行は64バイト</td><td class="r">112バイト</td><td class="r">80バイト</td><td class="r">29%</td><td class="r">484 → 425</td><td class="r">329 → 315</td></tr>
-<tr><td>2列のキー、残りは4バイト</td><td class="r">56バイト</td><td class="r">40バイト</td><td class="r">29%</td><td class="r">379 → 347</td><td class="r">249 → 238</td></tr>
-<tr><td>文字列のキーと、文字列のある行</td><td class="r">102バイト</td><td class="r">78バイト</td><td class="r">23%</td><td class="r">543 → 496</td><td class="r">334 → 303</td></tr>
+<p>直した <code>Set</code> と、前の形を比べました。前の形は、辞書に行の全体を渡して同じバイトの並びを作りました。</p>
+<div class="t"><table class="wide"><caption><b>表2.2</b>50万行をメモリに置いて測った値。前の形 → いま。読む時間は5回の中央値</caption><thead><tr><th>行の型</th><th class="r">保存量</th><th class="r">減った量</th><th class="r">1件読み</th><th class="r">全行読み</th></tr></thead><tbody>
+<tr><td>番号1つのキー、行は64バイト</td><td class="r">88 → 80</td><td class="r">9%</td><td class="r">401 → 396</td><td class="r">268 → 254</td></tr>
+<tr><td>4列のキー、行は64バイト</td><td class="r">112 → 80</td><td class="r">29%</td><td class="r">481 → 409</td><td class="r">345 → 311</td></tr>
+<tr><td>2列のキー、残りは4バイト</td><td class="r">56 → 40</td><td class="r">29%</td><td class="r">490 → 475</td><td class="r">366 → 327</td></tr>
+<tr><td>文字列のキーと、文字列のある行</td><td class="r">102 → 80</td><td class="r">22%</td><td class="r">573 → 561</td><td class="r">383 → 301</td></tr>
 </tbody></table></div>
-<p>保存量は1行あたりの平均で、読む時間は1行あたりのナノ秒です。4コアの Linux、1人で測りました。</p>
-<p>確かな効果は、保存量が減ることです。読む時間の差は1割ほどで、速くなった型も遅くなった型もあります。メモリに載りきらない表では読むページが減るので差が広がる見込みですが、まだ測っていません。</p>
+<p>保存量は1行あたりの平均のバイト数、読む時間は1行あたりのナノ秒です。4コアの Linux、1人で測りました。</p>
+<p>確かな効果は、保存量が減ることです。読む時間も少し短くなりましたが、測るたびに1割ほど揺れます。追加の時間は、文字列のキーで数%長く、ほかの型では差が見えませんでした。メモリに載りきらない表では読む量が減るので差が広がる見込みですが、まだ測っていません。</p>
 <h3>2.4 守る条件</h3>
 <p>先頭のバイトを比べるだけで行を探すには、次の条件が要ります。</p>
 <ol>
@@ -744,15 +744,15 @@ public readonly record struct 明細(明細キー Key,int 商品番号,int 数�
 <tr><td>メモリ</td><td>あふれた行をディスクへ出せる</td><td>キーと索引は、いつもメモリに置く</td></tr>
 </tbody></table></div>
 <h3>8.3 次に作るなら</h3>
-<p>最初に直すのは、第2章のキーの二重保存がよいと考えます。変える場所が少なく、どの表にも効くからです。</p>
-<ol><li>Set の保存を、キーと残りに分ける。HashSet と辞書の使い方は変わらない。</li><li>同じ分け方を、表と変更記録にも使う。</li><li>行の型から、並べ方のコードを自動で作る。これができると、列ごとの並びも手で書かずに済む。</li></ol>
-<p>保存の形が変わるので、いまのファイルはそのままでは開けなくなります。3つとも、まだ<span class="st">案</span>です。</p>
+<p>第2章のキーの二重保存は、<code>Set</code> では直しました。次の2つが残っています。</p>
+<ol><li>同じ分け方を、表と変更記録にも使う。</li><li>行の型から、並べ方のコードを自動で作る。これができると、列ごとの並びも手で書かずに済む。</li></ol>
+<p>保存の形が変わると、前のファイルはそのままでは開けません。<code>Set</code> では、前の形のファイルを見つけると、読まずに誤りとして止めます。残りの2つは、まだ<span class="st">案</span>です。</p>
 
 <h2 id="q"><small>復習</small>確認問題</h2>
 <ol>
 <li>例題の表で、商品番号は先頭から何バイト目に始まりますか。</li>
 <li>行の全体をキーにした HashSet に、同じ注文番号と行番号で数量だけが違う行を入れると、どうなりますか。</li>
-<li>キーが16バイト、残りが8バイトの行があります。見出しを16バイトとすると、いまの保存と、キーを1回にした保存は、それぞれ何バイトですか。</li>
+<li>キーが16バイト、残りが8バイトの行があります。見出しを16バイトとすると、キーを2回書く前の形と、1回だけ書くいまの形は、それぞれ何バイトですか。</li>
 <li>図4.2で、1003-3 のメモは何バイトですか。</li>
 <li>図6.1で、版8で読む人に 1003-2 は見えますか。</li>
 </ol>
@@ -760,7 +760,7 @@ public readonly record struct 明細(明細キー Key,int 商品番号,int 数�
 <ol>
 <li>8バイト目です。キーの8バイトのすぐ後ろです（図1.1）。</li>
 <li>別の行とみなされ、両方が残ります（表2.1）。</li>
-<li>いまは 16＋16＋24 で56バイト、キーを1回にすると 16＋16＋8 で40バイトです（図2.2と同じ数え方）。</li>
+<li>前の形は 16＋16＋24 で56バイト、いまの形は 16＋16＋8 で40バイトです（図2.2と同じ数え方）。</li>
 <li>3バイトです。終わりの18から、1つ前の終わりの15を引きます。</li>
 <li>見えます。版9の手前まで有効だからです。</li>
 </ol>

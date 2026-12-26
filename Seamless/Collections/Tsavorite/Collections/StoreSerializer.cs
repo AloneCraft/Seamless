@@ -62,6 +62,23 @@ internal readonly struct StoreSerializer<T,TStrategy> where TStrategy:global::Se
         var length=this.codec.GetEncodedLength(value);ArgumentOutOfRangeException.ThrowIfNegative(length);return length;
     }
 
+    /// <summary>レコードの値を書く。行からキーを省く形式だけがキーを使う。</summary>
+    internal SerializedStoreValue Serialize(scoped ReadOnlySpan<byte> key,ref T value){
+        if(TStrategy.RebuildsFromKey){return new(TStrategy.Serialize(key,ref value),null);}
+        return this.Serialize(ref value);
+    }
+    internal int GetEncodedLength(scoped ReadOnlySpan<byte> key,ref T value){
+        if(TStrategy.RebuildsFromKey){return TStrategy.Serialize(key,ref value).Length;}
+        return this.GetEncodedLength(ref value);
+    }
+
+    /// <summary>レコードの値を戻す。行からキーを省く形式だけがキーを使う。</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal T Deserialize(ReadOnlySpan<byte> key,ReadOnlySpan<byte> bytes){
+        if(TStrategy.RebuildsFromKey){return TStrategy.Deserialize(key,bytes);}
+        return this.Deserialize(bytes);
+    }
+
     internal T Deserialize(ReadOnlySpan<byte> bytes){
         if(this.codec is null){return TStrategy.Deserialize(bytes);}
         return this.codec.Decode(bytes);

@@ -54,7 +54,7 @@ public readonly struct Read<TValue, TStrategy>:
     public bool Reader<TSourceLogRecord>(in TSourceLogRecord srcLogRecord,ref EqualityEmpty input,ref TValue output,ref ReadInfo readInfo)
         where TSourceLogRecord : ISourceLogRecord {
         // Read 経路はこの処理では使用しない。
-        output=this.serializer.Deserialize(srcLogRecord.ValueSpan);
+        output=this.serializer.Deserialize(srcLogRecord.Key,srcLogRecord.ValueSpan);
         return true;
     }
     [ExcludeFromCodeCoverage]
@@ -190,7 +190,7 @@ public readonly struct Read<TValue, TStrategy>:
     }
     public void ReadCompletionCallback(ref DiskLogRecord diskLogRecord,ref EqualityEmpty input,ref TValue output,EqualityEmpty ctx,Status status,RecordMetadata recordMetadata) {
         if(status.Found)
-            output=this.serializer.Deserialize(diskLogRecord.ValueSpan);
+            output=this.serializer.Deserialize(diskLogRecord.Key,diskLogRecord.ValueSpan);
     }
     [ExcludeFromCodeCoverage]
     public RecordFieldInfo GetRMWModifiedFieldInfo<TSourceLogRecord>(in TSourceLogRecord srcLogRecord,ref EqualityEmpty input)
