@@ -29,8 +29,27 @@ internal sealed partial class MySqlWriter{
             Right:{Operation:SqlConstraintOperation.ConvertBit,Left:{Operation:SqlConstraintOperation.Int32,Integer:0}},Alternative:{Operation:SqlConstraintOperation.ConvertBit,Left:{Operation:SqlConstraintOperation.Int32,Integer:1}}}
             ?this.InTable(schema,table,columns,tested,native=>this.Expression(native)+" IS NOT NULL")
             :this.InTable(schema,table,columns,expression,native=>this.ConvertTo(native,null,type));
+    /// <summary>列の既定値を MySQL の形で書けない理由。書けるか、既定値が無ければ null。</summary>
+    internal string? DefaultProblem(string schema,TableCatalog table,ColumnCatalog column){
+        if(column.DefaultDefinition is null){return null;}
+        try{
+            // 手続きを書いている途中にも調べるので、型や引数を混ぜない。
+            _=new MySqlWriter(this.source).Default(schema,table.Name,column,this.ColumnType(schema,table.Name,column.Name));
+            return null;
+        }catch(NotSupportedException error){return error.Message;}
+    }
+    /// <summary>既定値を外した列に、値を書かないで行を足す文を断る。黙って違う値が入るのを防ぐ。</summary>
+    private void RefuseLostDefault(string schema,string table,IEnumerable<string> written){
+        if(schema.Length==0||this.TableDefinition(schema,table) is not{} definition){return;}
+        var lost=definition.Columns.FirstOrDefault(column=>column.DefaultDefinition is not null&&!written.Contains(column.Name)&&this.DefaultProblem(schema,definition,column) is not null);
+        if(lost is not null){
+            throw new NotSupportedException($"列 {lost.Name} の既定値 {lost.DefaultDefinition} を MySQL へ書き出せないので、この列に値を書かないで {table} へ行を足すと、元の DB と違う値が入るか、エラーになります。INSERT で {lost.Name} にも値を書くと、書き出せます。");
+        }
+    }
     /// <summary>列の既定値。書いても書かなくても同じ NULL は null を返す。</summary>
-    internal string? Default(string schema,string table,SqlServerConstraintExpression expression,SqlTypeDescriptor type){
+    internal string? Default(string schema,string table,ColumnCatalog column,SqlTypeDescriptor type)=>
+        this.Default(schema,table,column.DefaultExpression??throw new NotSupportedException("既定値の式を読み取れません。"),type);
+    private string? Default(string schema,string table,SqlServerConstraintExpression expression,SqlTypeDescriptor type){
         switch(expression.Operation){
             case SqlConstraintOperation.Null:return null;
             case SqlConstraintOperation.GetDate or SqlConstraintOperation.GetUtcDate or SqlConstraintOperation.SysDateTime or SqlConstraintOperation.SysUtcDateTime:{
