@@ -39,7 +39,7 @@ public sealed partial class SqlExecutionEngine{
             if(value is null||value.GetType()==parameter.Type.ClrType&&value is not(string or byte[] or decimal)){continue;}
             try{input[parameter.Name]=SqlValues.ConvertTo(value,parameter.Type,explicitConversion:true);}
             catch(Exception error) when(error is OverflowException or FormatException or InvalidCastException or SqlFunctionException or SqlQueryException){
-                throw new SqlQueryException($"Error converting a value to data type {parameter.Type.Name} for parameter '{parameter.Name}'.",8114,0){
+                throw new SqlQueryException(SqlScalarConversion.ArgumentError(parameter.Type,parameter.Name).Message,8114,0){
                     ProcedureState=session.ImportedProcedureDepth>0?5:1,ProcedureSeverity=16,ProcedureName=name.Schema+"."+name.Name
                 };
             }
@@ -55,19 +55,14 @@ public sealed partial class SqlExecutionEngine{
             int status;
             try{status=author.Invoke(receiver.Value,parameters,input,values,execution);}
             catch(Exception error) when(execution.Describe(error) is{} described){
-                execution.ReleaseReads();
-                described=execution.Stop(described);
-                var completed=execution.Results.Complete();
-                // 呼び出し元の TRY や手続きが無ければ、それまでの結果に続けてエラーを返す。
-                if(session.ImportedProcedureDepth==0&&session.TryCatchDepth==0&&execution.Results.Count!=0){
-                    return [..completed,..(described.TriggerInformation??[]).Select(QueryResult.Message),QueryResult.Failed(described)];
-                }
-                throw described.WithPrecedingResults(execution.Results.Count==0?null:completed);
+                return Fail(described);
             }
             execution.ReleaseReads();
             session.CancellationToken.ThrowIfCancellationRequested();
             session.LastProcedureState=(execution.LastRowCount,execution.LastErrorNumber);
-            publishOutputs?.Invoke(parameters,values);
+            // 呼んだ側の変数に入らない値は、手続きの後のエラーになる。続きの文は動かず、取引の中なら取り消す。
+            try{publishOutputs?.Invoke(parameters,values);}
+            catch(SqlQueryException error) when(execution.Describe(error) is{} described){return Fail(described);}
             publishReturnStatus?.Invoke(status);
             if(session.TransactionCount!=initialCount){
                 var mismatch=new SqlQueryException($"Transaction count after EXECUTE indicates a mismatching number of BEGIN and COMMIT statements. Previous count = {initialCount}, current count = {session.TransactionCount}.",266){
@@ -78,6 +73,17 @@ public sealed partial class SqlExecutionEngine{
                 execution.Results.Add(QueryResult.Failed(mismatch));
             }
             return execution.Results.Complete();
+
+            IReadOnlyList<QueryResult> Fail(SqlQueryException error){
+                execution.ReleaseReads();
+                error=execution.Stop(error);
+                var completed=execution.Results.Complete();
+                // 呼び出し元の TRY や手続きが無ければ、それまでの結果に続けてエラーを返す。
+                if(session.ImportedProcedureDepth==0&&session.TryCatchDepth==0&&execution.Results.Count!=0){
+                    return [..completed,..(error.TriggerInformation??[]).Select(QueryResult.Message),QueryResult.Failed(error)];
+                }
+                throw error.WithPrecedingResults(execution.Results.Count==0?null:completed);
+            }
         }finally{
             execution.ReleaseReads();
             session.XactAbort=stopOnError;
@@ -95,7 +101,7 @@ public sealed partial class SqlExecutionEngine{
 
     private sealed class StatementProcedure(SqlExecutionEngine engine,GatewayTransactionManager manager,DatabaseRegistration registration,InProcessDatabaseAdapter adapter,
         SqlObjectName name,SessionContext session,HttpAuthorizedSqlCatalog? catalog):IProcedureExecution,IMergeExecutor,IDisposable{
-        private readonly Dictionary<int,object?> outputs=[];
+        private readonly Dictionary<int,(string Procedure,SqlType Type,object? Value)> outputs=[];
         private IDisposable? read;
         private bool suppressRowCountNotification;
         private int line;
@@ -467,7 +473,7 @@ public sealed partial class SqlExecutionEngine{
             }
             void Publish(IReadOnlyList<SqlParameter> parameters,IReadOnlyDictionary<string,object?> values){
                 for(var index=0;index<arguments.Length;index++){
-                    if(Formal(parameters,index) is{} formal&&values.TryGetValue(formal.Name,out var value)){this.outputs[index]=value;}
+                    if(Formal(parameters,index) is{} formal&&values.TryGetValue(formal.Name,out var value)){this.outputs[index]=(schema+"."+procedure,formal.Type,value);}
                 }
             }
             SqlParameter? Formal(IReadOnlyList<SqlParameter> parameters,int index)=>arguments[index].Name is{} formal
@@ -475,10 +481,19 @@ public sealed partial class SqlExecutionEngine{
                     ??throw new SqlQueryException($"@{formal.TrimStart('@')} is not a parameter for procedure {procedure}.",8145)
                 :parameters.ElementAtOrDefault(index);
         }
-        public T? Output<T>(int argument){
-            if(!this.outputs.TryGetValue(argument,out var value)){throw new SqlQueryException("The procedure argument is not an output parameter.",8162);}
+        public T? Output<T>(int argument)=>this.Receive<T>(argument,null);
+        public T? Output<T>(int argument,byte precision,byte scale)=>this.Receive<T>(argument,new("decimal",typeof(decimal),null,precision,scale));
+        // 呼んだ手続きの引数と、受ける変数の型は違ってよい。変数へ入らない値は、呼んだ手続きのエラーになる。
+        private T? Receive<T>(int argument,SqlType? target){
+            if(!this.outputs.TryGetValue(argument,out var output)){throw new SqlQueryException("The procedure argument is not an output parameter.",8162);}
             var type=Nullable.GetUnderlyingType(typeof(T))??typeof(T);
-            return value is null?default:(T)(value is byte[] bytes&&SqlServerUdtBinary.IsUdt(type)?SqlServerUdtBinary.FromBinary(type,bytes):value)!;
+            if(output.Value is null){return default;}
+            if(SqlServerUdtBinary.IsUdt(type)){return (T)(output.Value is byte[] bytes?SqlServerUdtBinary.FromBinary(type,bytes):output.Value)!;}
+            if(target is null&&output.Value.GetType()!=type&&Client.NativeColumnSqlTypes.Find(type) is{} sqlName){
+                target=new(sqlName,type,type==typeof(string)||type==typeof(byte[])?-1:null,type==typeof(decimal)?(byte)38:null,type==typeof(decimal)?(byte)10:null);
+            }
+            if(target is null){return (T)output.Value;}
+            return (T)SqlScalarConversion.AssignOutput(output.Value,output.Type,target,output.Procedure)!;
         }
 
         private void EnsureActive(){

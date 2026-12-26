@@ -2776,8 +2776,16 @@ public sealed class GatewayTdsTransactionAuthorization{
                 }
                 await AssertKept(reader,23);
                 const string overflow="DECLARE @work tinyint; EXEC dbo.WriteOutput 200, @work OUTPUT; SELECT @work AS Value;";
-                Assert.Equal(8115,(await Assert.ThrowsAsync<SqlException>(()=>Sql(client,overflow))).Number);
+                // SQL Server は、OUTPUT の値が呼んだ側の変数に入らないとき、計算や代入の 220、8115 ではなく 8114 を返す。
+                Assert.Equal(8114,(await Assert.ThrowsAsync<SqlException>(()=>Sql(client,overflow))).Number);
                 await AssertKept(reader,201);
+                // 取引の中では、全部を取り消す。
+                await Sql(client,"BEGIN TRANSACTION");
+                Assert.Equal(8114,(await Assert.ThrowsAsync<SqlException>(()=>Sql(client,overflow.Replace("200","210",StringComparison.Ordinal)))).Number);
+                using(var state=new SqlCommand("SELECT @@TRANCOUNT",client)){Assert.Equal(0,await state.ExecuteScalarAsync(cancel));}
+                using(var count=new SqlCommand("SELECT COUNT(*) FROM dbo.Rows WHERE Id=211",reader)){Assert.Equal(0,await count.ExecuteScalarAsync(cancel));}
+                // 引数へ入らない値も 8114。手続きは始まらない。
+                Assert.Equal(8114,(await Assert.ThrowsAsync<SqlException>(()=>Sql(client,"EXEC dbo.WriteOutput 5000000000, NULL"))).Number);
                 const string read="DECLARE @work int=9; EXEC dbo.ReadOutput 22, @work OUTPUT; SELECT @work AS Value;";
                 using var command=new SqlCommand(read,client);
                 using var result=await command.ExecuteReaderAsync(cancel);
