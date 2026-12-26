@@ -44,7 +44,8 @@ internal sealed partial class OracleWriter(NativeTypeSource source,IReadOnlySet<
         if(Encoding.UTF8.GetByteCount(name)>maximumNameBytes){throw new NotSupportedException("Oracle の名前は128バイトまでです。 "+name);}
         return "\""+name+"\"";
     }
-    internal override string Relation(string schema,string name)=>this.Owner(schema)+"."+this.Quote(name);
+    // 手続きの中だけの表は、スキーマの名前が空。
+    internal override string Relation(string schema,string name)=>schema.Length==0?this.Relation(this.schema,this.WorkName(name)):this.Owner(schema)+"."+this.Quote(name);
     /// <summary>スキーマの中身を持つ、Oracle の利用者の名前。</summary>
     internal string Owner(string schema)=>this.Quote(owners?.GetValueOrDefault(schema)??schema);
     internal override IReadOnlyList<string> Prerequisites(IEnumerable<string> statements)=>OracleSupport.Statements(statements);
@@ -192,7 +193,12 @@ internal sealed partial class OracleWriter(NativeTypeSource source,IReadOnlySet<
         return text;
     }));
     internal override IReadOnlyList<string> Routine(NativeQueryDefinition definition,string select){
-        if(definition.IsProcedure){return this.Procedure(definition,select);}
+        if(definition.IsProcedure){
+            var enclosing=source.WorkTables;
+            source.WorkTables=IsSelectOnly(definition)?[]:[..WorkTables(definition.ProcedureStatements)];
+            this.procedure=definition.Name;
+            try{return this.Procedure(definition,select);}finally{(source.WorkTables,this.procedure)=(enclosing,"");}
+        }
         if(!definition.IsView&&!definition.IsInlineTableFunction){throw new NotSupportedException("この定義は、Oracle の形で書けません。");}
         if(definition.Query.RecursiveCte is not null){throw new NotSupportedException("再帰の問い合わせは、まだ Oracle の形で書けません。");}
         if(definition.Query.Stages.Any(static stage=>stage is NativeOrder)){throw new NotSupportedException(definition.IsView?"ビューの行順序を保証できません。":"表を返す関数の行順序を保証できません。");}

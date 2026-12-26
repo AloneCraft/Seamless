@@ -21,6 +21,10 @@ internal sealed partial class OracleWriter{
             NativeScalarCall call=>this.Call(call,qualifier),
             NativeSqlOperator{Operator:"GlobalVariable",Operands:[NativeConstantExpression{Value:"ROWCOUNT"}]}=>this.ReadRowCount(),
             NativeSqlOperator{Operator:"GlobalVariable",Operands:[NativeConstantExpression{Value:"TRANCOUNT"}]}=>this.ReadTransactionCount(),
+            NativeSqlOperator{Operator:"GlobalVariable",Operands:[NativeConstantExpression{Value:"IDENTITY"}]}=>this.ReadIdentity(true),
+            NativeSqlOperator{Operator:"Function",Operands:[NativeConstantExpression{Value:"SCOPE_IDENTITY"}]}=>this.ReadIdentity(false),
+            NativeSqlOperator{Operator:"ErrorNumber" or "ErrorState"} error=>this.ErrorValue(error.Operator),
+            NativeLocalExpression local=>this.Expression(local.Expression,qualifier),
             _=>base.Expression(expression,qualifier)
         };
         return this.groupKeys?.GetValueOrDefault(text)??text;
@@ -169,6 +173,7 @@ internal sealed partial class OracleWriter{
         }
         if(binary.OrdinalText){return this.Same(binary.Operator=="!=",binary.Left,binary.Right,qualifier);}
         var operation=binary.Operator switch{"==" or "="=>"=","!="=>"<>","<" or "<=" or ">" or ">="=>binary.Operator,_=>throw new NotSupportedException("この演算子は Oracle の形で書けません。 "+binary.Operator)};
+        if((this.ErrorComparison(operation,binary.Left,binary.Right)??this.ErrorComparison(operation switch{"<"=>">","<="=>">=",">"=>"<",">="=>"<=",_=>operation},binary.Right,binary.Left)) is{} known){return known;}
         return this.Comparison(operation,binary.Left,this.Expression(binary.Left,qualifier),binary.Right,this.Expression(binary.Right,qualifier),binary.SqlCollation??binary.Text?.Collation,binary.Text?.IgnoresTrailingSpaces,qualifier);
     }
     private protected override void Compare(NativeBinaryExpression binary,ref string left,ref string right)=>throw new InvalidOperationException();
@@ -369,8 +374,8 @@ internal sealed partial class OracleWriter{
         var limits=Limits(type);
         return this.Calculated(expression) is{} range&&range.Low>=limits.Low&&range.High<=limits.High?text:this.Checked(text,type);
     }
-    // 表の決まりの中では、パッケージの関数を呼べない。範囲を超えたら、0で割って止める。
-    private static string Limited(string text,decimal low,decimal high)=>FormattableString.Invariant($"(CASE WHEN {text} NOT BETWEEN {low} AND {high} THEN {text}/0 ELSE {text} END)");
+    // 表の決まりの中では、パッケージの関数を呼べない。範囲を超えたら、大きすぎる数を作って、桁あふれ(ORA-01426)で止める。
+    private static string Limited(string text,decimal low,decimal high)=>FormattableString.Invariant($"(CASE WHEN {text} NOT BETWEEN {low} AND {high} THEN (ABS({text})+10)*1E125 ELSE {text} END)");
     private string Checked(string text,SqlTypeDescriptor type)=>this.constraint?Limited(text,(decimal)Limits(type).Low,(decimal)Limits(type).High):this.Support(type.Name switch{"tinyint"=>"to_tinyint","smallint"=>"to_smallint","int"=>"to_int",_=>"to_bigint"},text);
     private string Money(string text,SqlTypeDescriptor type)=>this.constraint?type.Name=="money"?Limited("ROUND("+text+",4)",-922337203685477.5808m,922337203685477.5807m):Limited("ROUND("+text+",4)",-214748.3648m,214748.3647m):this.Support(type.Name=="money"?"to_money":"to_smallmoney",text);
     private static bool IsNonZero(NativeExpression expression)=>expression switch{
