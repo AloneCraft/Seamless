@@ -261,7 +261,7 @@ public static class SetMergeWithExtensions {
             if(this.storage is null){
                 var scope=this.resources!;
                 var retention=scope.Budget.CreateMemoryPool(this.retentionLimit);
-                this.storage=new(scope,EqualityComparer<TMatchKey>.Default,retentionPool:retention,maxRetention:this.retentionLimit);
+                this.storage=ScopedLookup<TMatchKey,TValue>.Create(scope,EqualityComparer<TMatchKey>.Default,retentionPool:retention,maxRetention:this.retentionLimit);
             }
             this.storage.Add(key,value);
         }

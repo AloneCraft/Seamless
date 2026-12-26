@@ -301,7 +301,7 @@ public sealed partial class InProcessDatabaseAdapter:IDatabaseAdapter{
         using var scope=this.database.ExecutionResources.CreateChild();
         var comparer=table is StoredTable<TKey,TRow> keyed&&keyed.GatewayKeyComparer is{} storageComparer
             ?storageComparer:scope.Codecs.GetEqualityComparer<TKey>();
-        using var replacements=new global::Seamless.Linq.ScopedLookup<TKey,TRow>(scope,comparer);
+        using var replacements=global::Seamless.Linq.ScopedLookup<TKey,TRow>.Create(scope,comparer);
         using var keys=new global::Seamless.Collections.Persisted.ScopedBufferedSequence<TKey>(scope);
         foreach(var row in table){
             session.CancellationToken.ThrowIfCancellationRequested();
