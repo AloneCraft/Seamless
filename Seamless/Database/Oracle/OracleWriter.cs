@@ -162,7 +162,7 @@ internal sealed partial class OracleWriter(NativeTypeSource source,IReadOnlySet<
             this.states.Parameters[input.Name]=OracleTextStates.Parameter(input);
         }
     }
-    private static SqlTypeDescriptor ParameterType(NativeParameter parameter){
+    internal static SqlTypeDescriptor ParameterType(NativeParameter parameter){
         if(NativeTypeSource.Declared(parameter) is{} declared){return declared;}
         return parameter.ClrType switch{
             "System.String"=>SqlTypeRules.NVarChar(-1,null),
@@ -223,7 +223,8 @@ internal sealed partial class OracleWriter(NativeTypeSource source,IReadOnlySet<
         }
         _=this.types.Of(function.Result);
         var returns=NativeTypeSource.Parse(function.ReturnSqlType);
-        var state=this.states.Function(function);
+        this.states.Row([],[function.Result]);
+        var state=OracleTextStates.Held(this.states.Get(function.Result),returns);
         if(state.IsAmbiguous){throw Ambiguous(function.Schema+"."+function.Name);}
         this.Results=new Dictionary<string,OracleTextState>{["Value"]=state};
         var result=this.ConvertTo(function.Result,null,returns);
