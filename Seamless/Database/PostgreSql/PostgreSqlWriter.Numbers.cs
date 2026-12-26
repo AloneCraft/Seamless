@@ -90,6 +90,7 @@ internal sealed partial class PostgreSqlWriter{
     private static string Failure(int number,string message)=>FormattableString.Invariant($"RAISE EXCEPTION USING MESSAGE={TextLiteral(message)},DETAIL='Number {number}, State 1';");
     /// <summary>行を足す文を書く。番号の列があれば、最後に付けた番号と、次の番号も合わせる。</summary>
     private Action InsertRows(NativeProcedureInsertRows insert,string text){
+        this.RefuseLostDefaults(insert.Schema,insert.Table,insert.Columns);
         var numbers=insert.Schema.Length==0?this.numbered.GetValueOrDefault(insert.Table):null;
         var given=numbers is not null&&insert.Columns.Contains(numbers.Column);
         var allowed=numbers is not null&&this.switched.Contains(insert.Table)?ExplicitNumbers(insert.Table):null;

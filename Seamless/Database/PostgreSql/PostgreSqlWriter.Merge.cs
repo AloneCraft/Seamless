@@ -91,6 +91,7 @@ internal sealed partial class PostgreSqlWriter{
         }
         for(var index=0;index<inserts.Length;index++){
             var (number,rule)=inserts[index];
+            this.RefuseLostDefaults(schema,table,rule.Columns);
             var added=FormattableString.Invariant($"\"@@new{number}\"");
             parts.Add(added+" AS MATERIALIZED (SELECT "+string.Join(",",rule.Columns.Select((column,at)=>this.MergeValue(schema,table,rule,at)+" AS "+Value(at)))+" FROM "+mergeSource+" AS "+mergeItem+this.Choose(inserts)
                 +" WHERE NOT EXISTS (SELECT FROM "+target+" AS q WHERE "+matches+") AND "+mergeRule+".n="+number.ToString(CultureInfo.InvariantCulture)+")");

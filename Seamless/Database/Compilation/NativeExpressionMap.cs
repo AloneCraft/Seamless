@@ -13,6 +13,8 @@ internal static class NativeExpressionMap{
             NativeUnaryExpression unary=>unary with{Operand=Read(unary.Operand)},
             NativeSqlConversion conversion=>conversion with{Operand=Read(conversion.Operand)},
             NativeGroupedAggregate{Operand:{} operand} aggregate=>aggregate with{Operand=Read(operand)},
+            NativeWindowFunction window=>window with{Operands=[..window.Operands.Select(Read)],Partition=[..window.Partition.Select(Read)],
+                Order=[..window.Order.Select(key=>key with{Expression=Read(key.Expression)})]},
             NativeScalarCall call=>call with{Arguments=[..call.Arguments.Select(Read)]},
             NativeScalarQuery scalar=>new NativeScalarQuery(Map(scalar.Query,replace,depth+1)),
             NativeLocalExpression local=>new NativeLocalExpression(Read(local.Expression)),
@@ -48,6 +50,8 @@ internal static class NativeExpressionMap{
         (NativeUnaryExpression a,NativeUnaryExpression b)=>Same(a.Operand,b.Operand)&&a.Operator==b.Operator,
         (NativeSqlConversion a,NativeSqlConversion b)=>Same(a.Operand,b.Operand)&&a with{Operand=b.Operand}==b,
         (NativeGroupedAggregate{Operand:{} one} a,NativeGroupedAggregate{Operand:{} two} b)=>Same(one,two)&&a with{Operand=two}==b,
+        (NativeWindowFunction a,NativeWindowFunction b)=>(a.Function,a.Offset,a.Frame)==(b.Function,b.Offset,b.Frame)&&AllSame(a.Operands,b.Operands)&&AllSame(a.Partition,b.Partition)
+            &&a.Order.Select(static key=>key.Descending).SequenceEqual(b.Order.Select(static key=>key.Descending))&&AllSame([..a.Order.Select(static key=>key.Expression)],[..b.Order.Select(static key=>key.Expression)]),
         _=>left==right
     };
     private static bool AllSame(IReadOnlyList<NativeExpression> left,IReadOnlyList<NativeExpression> right)=>left.Count==right.Count&&left.Zip(right).All(static pair=>Same(pair.First,pair.Second));

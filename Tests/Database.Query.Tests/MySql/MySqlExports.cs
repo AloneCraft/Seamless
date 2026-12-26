@@ -75,8 +75,6 @@ public sealed class MySqlExports(ITestOutputHelper output){
         ["長さの無いキー"]=(new("T",[Column("a","nvarchar",-1)],new("PK",Keys("a"))),"長さの決まっていない列"),
         ["長い行"]=(new("T",[..Enumerable.Range(0,5).Select(static index=>Column("a"+index,"nvarchar",8000))],null),"1行の列の長さ"),
         ["バイト列のキー"]=(new("T",[Column("a","varbinary",10)],new("PK",Keys("a"))),"後ろの 0"),
-        ["範囲の外の既定値"]=(new("T",[Column("a","tinyint",1,3,preset:"((300))")],null),"範囲に入りません"),
-        ["長い既定値"]=(new("T",[Column("a","nvarchar",4,preset:"(N'abc')")],null),"そのまま入りません"),
         ["大文字だけの違い"]=(new("T",[Column("a","int",4,10),Column("A","int",4,10)],null),"大文字と小文字だけが違う"),
         ["既定値へ戻す外部キー"]=(new("T",[Column("a","int",4,10),Column("b","int",4,10)],new("PK",Keys("a")),null,[new("FK","dbo","T",[("b","a")],"SET_DEFAULT","NO_ACTION")]),"SET DEFAULT"),
         ["無い参照先"]=(new("T",[Column("a","int",4,10)],null,null,[new("FK","dbo","Gone",[("a","a")],"NO_ACTION","NO_ACTION")]),"参照先の表"),
@@ -330,6 +328,77 @@ public sealed class MySqlExports(ITestOutputHelper output){
         async Task Refuses(string sql,string reason)=>Assert.Contains(reason,(await Assert.ThrowsAnyAsync<DbException>(()=>Accepts(sql))).Message);
     }
 
+    /// <summary>書けない既定値は、それだけを外して、列ごとに知らせること。</summary>
+    [Fact,Trait("Category","Unit")]public void DefaultsThatMySqlCannotKeepAreReported(){
+        var (script,failures)=Script(Catalog(new TableCatalog("T",[Column("Range","tinyint",1,3,preset:"((300))"),Column("Long","nvarchar",4,nullable:true,preset:"(N'abc')"),
+            Column("Unread","int",4,10,preset:"([dbo].[f]())") with{DefaultExpression=null},Column("Kept","int",4,10,preset:"((7))")],null)));
+        Assert.Empty(failures);
+        foreach(var item in script.Differences){output.WriteLine(item.Column+" "+item.Difference);}
+        Assert.Contains("`Kept` int NOT NULL DEFAULT (7)",Assert.Single(script.Tables),StringComparison.Ordinal);
+        Assert.Equal(1,script.Tables[0].Split(" DEFAULT (").Length-1);
+        foreach(var (column,value,reason,result) in new[]{("Range","((300))","範囲に入りません","エラーになります"),("Long","(N'abc')","そのまま入りません","NULL が入ります"),("Unread","([dbo].[f]())","読み取れません","エラーになります")}){
+            var issue=Assert.Single(script.Differences,item=>item.Column==column);
+            Assert.Equal(("MYSQL_DEFAULT",CompatibilityObjectKind.Column,"T"),(issue.Code,issue.Kind,issue.Name));
+            Assert.Contains(value,issue.Difference,StringComparison.Ordinal);
+            Assert.Contains(reason,issue.Difference,StringComparison.Ordinal);
+            Assert.Contains(result,issue.Difference,StringComparison.Ordinal);
+        }
+        Assert.Equal(3,script.Differences.Count);
+    }
+    /// <summary>書けない既定値のある表も、行と外部キーと、書ける既定値が残ること。</summary>
+    [MySqlFact]public async Task TablesKeepTheirRowsWithoutTheLostDefaults(){
+        var dated=new TableCatalog("Dated",[Column("Id","int",4,10),Column("Swapped","datetime",8,23,3,preset:"('01/02/2026')"),Column("Named","datetime2",8,27,7,nullable:true,preset:"('Jan 2 2026')"),Column("Kept","int",4,10,preset:"((7))")],new("PK_Dated",Keys("Id")));
+        var child=new TableCatalog("Child",[Column("Id","int",4,10),Column("Item","int",4,10)],new("PK_Child",Keys("Id")),null,[new("FK_Child","dbo","Dated",[("Item","Id")],"NO_ACTION","NO_ACTION")]);
+        using var sample=new Sample(Catalog(dated,child),static tables=>new Rows(tables,new(){["Dated"]=[Row(("Id",1),("Swapped",noon),("Named",noon),("Kept",3))],["Child"]=[Row(("Id",1),("Item",1))]}));
+        var name=NewName();
+        var failures=new List<ExportFailure>();
+        var plan=Prepare(sample.Catalog,Options(name),sample.Database,failures,default);
+        Assert.Empty(failures);
+        var lost=plan.Differences.Where(static item=>item.Code=="MYSQL_DEFAULT").ToArray();
+        foreach(var item in lost){output.WriteLine(item.Column+" "+item.Difference);}
+        Assert.Equal(["Swapped","Named"],lost.Select(static item=>item.Column));
+        Assert.All(lost,static item=>Assert.Contains("2026",item.Difference,StringComparison.Ordinal));
+        await using var server=new MySqlServer(name);
+        await Export(exporter,sample.Database,sample.Catalog,Options(name),null,null,default);
+        await using var connection=server.Connect();
+        await connection.OpenAsync();
+        Assert.Equal(["1|02/29/2024 12:30:15|02/29/2024 12:30:15|3"],await Texts(connection,"SELECT * FROM Dated LIMIT 9"));
+        Assert.Contains("doesn't have a default value",await Run("INSERT INTO Dated(Id) VALUES(2)"));
+        Assert.Equal("",await Run("INSERT INTO Dated(Id,Swapped) VALUES(2,'2026-01-02')"));
+        Assert.Equal(["7|NULL"],await Texts(connection,"SELECT Kept,Named FROM Dated WHERE Id=2"));
+        Assert.Equal("",await Run("INSERT INTO Child VALUES(2,2)"));
+        Assert.Contains("Cannot add or update a child row",await Run("INSERT INTO Child VALUES(3,9)"));
+
+        async Task<string> Run(string sql){
+            await using var command=connection.CreateCommand();
+            command.CommandText=sql;
+            try{
+                await command.ExecuteNonQueryAsync();
+                return "";
+            }catch(DbException error){return error.Message;}
+        }
+    }
+    /// <summary>既定値を外した列を省く INSERT のあるトリガーは断り、値を書く物は書くこと。</summary>
+    [Theory,Trait("Category","Unit"),InlineData("[Source]",false),InlineData("[Source],[Note]",true)]
+    public void TriggersThatNeedALostDefaultAreRefused(string columns,bool kept){
+        var values=columns.Replace("[Source]","inserted.[Id]",StringComparison.Ordinal).Replace("[Note]","inserted.[Note]",StringComparison.Ordinal);
+        var (triggers,failures)=Triggers(["AFTER INSERT AS BEGIN INSERT INTO [dbo].[Log]("+columns+") SELECT "+values+" FROM inserted; END"],static table=>table.Name!="Log"?table:
+            table with{Columns=[..table.Columns.Select(static column=>column.Name!="Note"?column:Column("Note","nvarchar",4,nullable:true,preset:"(N'abc')"))]});
+        Assert.Equal(kept,failures.Count==0);
+        Assert.Equal(kept,triggers.Statements.Count!=0);
+        if(!kept){Assert.Contains("INSERT で Note にも値を書く",Assert.Single(failures).Reason,StringComparison.Ordinal);}
+    }
+
+    /// <summary>必ず値の要る列は、既定値があれば書く前に直せる。既定値を外したときは、無いときと同じく断ること。</summary>
+    [Theory,Trait("Category","Unit"),InlineData("((7))",true),InlineData("((99999999999))",false)]
+    public void TriggersThatFillALostDefaultAreRefused(string preset,bool kept){
+        var (triggers,failures)=Triggers([refusedTriggers["書き忘れの通る列"].Triggers[0]],table=>table.Name!="Source"?table:
+            table with{Columns=[..table.Columns.Select(column=>column.Name!="Must"?column:Column("Must","int",4,10,preset:preset))]});
+        Assert.Equal(kept,failures.Count==0);
+        Assert.Equal(kept,triggers.Statements.Count!=0);
+        if(!kept){Assert.Contains("値を書き忘れた INSERT",Assert.Single(failures).Reason,StringComparison.Ordinal);}
+    }
+
     // MySQL から取り込める型の全部。timestamp は、書き戻せない。
     private static readonly string[] types=[
         """
@@ -500,11 +569,11 @@ public sealed class MySqlExports(ITestOutputHelper output){
     }
     /// <summary>取り込んだ計算列を書き戻しても、元の桁と値のままで、もう一度取り込めること。</summary>
     [MySqlFact]public async Task ImportedComputedColumnsGoBack(){
-        await using var server=await MySqlServer.CreateAsync([],[("schema",["CREATE TABLE line(id int PRIMARY KEY,a decimal(8,2),i int,w varchar(5) COLLATE utf8mb4_0900_ai_ci NOT NULL,same decimal(9,2) AS(a+1),wide decimal(20,4) AS(a+1) STORED,joined varchar(12) COLLATE utf8mb4_0900_ai_ci AS(CONCAT(w,'-',w)),n int AS(i+1),m int AS(i+2) STORED)"])]);
+        await using var server=await MySqlServer.CreateAsync([],[("schema",["CREATE TABLE line(id int PRIMARY KEY,a decimal(8,2),i int,w varchar(5) COLLATE utf8mb4_0900_ai_ci NOT NULL,same decimal(9,2) AS(a+1),wide decimal(20,4) AS(a+1) STORED,joined varchar(12) COLLATE utf8mb4_0900_ai_ci AS(CONCAT(w,'-',w)),n int AS(i+1),m int AS(i+2) STORED,filled bit(1) AS(a IS NOT NULL),exact varchar(11) COLLATE utf8mb4_0900_ai_ci AS(CONCAT(w,'-',w)))"])]);
         Assert.Empty(server.Failures);
         var catalog=await MySqlCatalogReader.ReadAsync((sql,_)=>server.ReadText(sql));
         foreach(var issue in catalog.ImportIssues){output.WriteLine(issue.Code+" "+issue.Name+" "+issue.Difference);}
-        Dictionary<string,Dictionary<string,object?>[]> rows=new(){["line"]=[Row(("id",1),("a",1.25m),("i",5),("w","日本"),("same",2.25m),("wide",2.25m),("joined","日本-日本"),("n",6),("m",7)),Row(("id",2),("a",null),("i",null),("w",""),("same",null),("wide",null),("joined","-"),("n",null),("m",null))]};
+        Dictionary<string,Dictionary<string,object?>[]> rows=new(){["line"]=[Row(("id",1),("a",1.25m),("i",5),("w","日本"),("same",2.25m),("wide",2.25m),("joined","日本-日本"),("n",6),("m",7),("filled",true),("exact","日本-日本")),Row(("id",2),("a",null),("i",null),("w",""),("same",null),("wide",null),("joined","-"),("n",null),("m",null),("filled",false),("exact","-"))]};
         using var sample=new Sample(catalog,tables=>new Rows(tables,rows));
         var failures=new List<ExportFailure>();
         var name=NewName();
@@ -514,11 +583,12 @@ public sealed class MySqlExports(ITestOutputHelper output){
         await Export(exporter,sample.Database,sample.Catalog,Options(name),null,null,default);
         await using var connection=target.Connect();
         await connection.OpenAsync();
-        // 文字の計算列の長さは、C# の DB に残らない。
-        Assert.Equal(["same decimal(9,2)","wide decimal(20,4)","joined longtext","n int","m int"],await Texts(connection,"SELECT CONCAT(column_name,' ',column_type) AS t FROM information_schema.columns WHERE table_schema=DATABASE() AND generation_expression<>'' ORDER BY ordinal_position LIMIT 99"));
-        Assert.Equal(["2.25|2.2500|日本-日本|6|7","NULL|NULL|-|NULL|NULL"],await Texts(connection,"SELECT `same`,`wide`,`joined`,`n`,`m` FROM `line` ORDER BY `id` LIMIT 99"));
+        Assert.Equal(["same decimal(9,2)","wide decimal(20,4)","joined varchar(12)","n int","m int","filled bit(1)","exact varchar(11)"],await Texts(connection,"SELECT CONCAT(column_name,' ',column_type) AS t FROM information_schema.columns WHERE table_schema=DATABASE() AND generation_expression<>'' ORDER BY ordinal_position LIMIT 99"));
+        Assert.Equal(["2.25|2.2500|日本-日本|6|7|1|日本-日本","NULL|NULL|-|NULL|NULL|0|-"],await Texts(connection,"SELECT `same`,`wide`,`joined`,`n`,`m`,`filled`+0,`exact` FROM `line` ORDER BY `id` LIMIT 99"));
+        // 文字の列の長さも残る。
+        Assert.Equal(["varchar(5)"],await Texts(connection,"SELECT column_type AS t FROM information_schema.columns WHERE table_schema=DATABASE() AND column_name='w' LIMIT 99"));
         var again=await MySqlCatalogReader.ReadAsync((sql,_)=>target.ReadText(sql));
-        Assert.Equal(["([a]+(1))","([a]+(1))","CONCAT([w],N'-',[w])","([i]+(1))","([i]+(2))"],Assert.Single(Assert.Single(again.Schemas).Tables).Columns.Where(static column=>column.ComputedDefinition is not null).Select(static column=>column.ComputedDefinition));
+        Assert.Equal(["([a]+(1))","([a]+(1))","CONCAT([w],N'-',[w])","([i]+(1))","([i]+(2))","(CASE WHEN ([a] IS NULL) THEN CONVERT(bit,(0)) ELSE CONVERT(bit,(1)) END)","CONCAT([w],N'-',[w])"],Assert.Single(Assert.Single(again.Schemas).Tables).Columns.Where(static column=>column.ComputedDefinition is not null).Select(static column=>column.ComputedDefinition));
     }
     private sealed class Progress(Action<GeneratedTableLoadProgress> report):IProgress<GeneratedTableLoadProgress>{
         public void Report(GeneratedTableLoadProgress value)=>report(value);

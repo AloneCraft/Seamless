@@ -19,7 +19,7 @@ internal sealed partial class MySqlWriter{
             NativeUnaryExpression{Operator:"-"} unary=>this.Negative(unary,qualifier),
             NativeUnaryExpression{Operator:not "!"} unary=>throw new NotSupportedException("この演算子は MySQL の形で書けません。 "+unary.Operator),
             NativeBinaryExpression binary=>this.BinaryText(binary,qualifier),
-            NativeGroupedAggregate=>this.Ungrouped(()=>base.Expression(expression,qualifier),keepsRow:true),
+            NativeGroupedAggregate or NativeWindowFunction=>this.Ungrouped(()=>base.Expression(expression,qualifier),keepsRow:true),
             NativeScalarQuery=>this.Ungrouped(()=>base.Expression(expression,qualifier),keepsRow:false),
             NativeScalarCall call=>this.Call(call,qualifier),
             NativeLocalExpression local=>this.Expression(local.Expression,qualifier),
@@ -368,26 +368,31 @@ internal sealed partial class MySqlWriter{
 
         static string Power(string text,int digits)=>digits==0?text:"("+text+"*1"+new string('0',digits)+")";
     }
+    private protected override string PartitionKey(NativeExpression key,string? qualifier)=>this.RowKey(key,this.Expression(key,qualifier),"組に分ける");
+    // 番号は符号の無い整数になり、そのまま引くと、0 より小さい答えがエラーになる。
+    private protected override string Window(NativeWindowFunction window,string? qualifier)=>
+        base.Window(window,qualifier) is var text&&window.Function is "ROW_NUMBER" or "RANK" or "DENSE_RANK"?"CAST("+text+" AS SIGNED)":text;
     private protected override string Aggregate(string function,NativeExpression? operand,string text,bool distinct){
-        if(function is "COUNT" or "COUNT_BIG"){return "COUNT("+(distinct?"DISTINCT ":"")+(operand is null?"*":distinct?this.RowKey(operand,text,"数える"):text)+")";}
+        if(function is "COUNT" or "COUNT_BIG"){return "COUNT("+(distinct?"DISTINCT ":"")+(operand is null?"*":distinct?this.RowKey(operand,text,"数える"):text)+")"+this.Over;}
         var type=this.types.Get(operand!);
         var result=NativeExpressionTypes.Aggregate(function,type)??throw new NotSupportedException("この型は集約できません。 "+type);
         if(function is "MIN" or "MAX"){
             if(type.Name is "bit" or "uniqueidentifier"||SqlTypeRules.IsBinary(type)){throw new NotSupportedException("この型の最小と最大は、MySQL の形で書けません。 "+type);}
-            if(!SqlTypeRules.IsString(type)){return function+"("+text+")";}
+            if(!SqlTypeRules.IsString(type)){return function+"("+text+")"+this.Over;}
             // UTF-16 の順で比べ、文字へ戻す。
-            if(this.IsUtf16Order(type)){return "CONVERT(CONVERT("+function+"("+Utf16Order(text)+") USING utf16) USING utf8mb4)";}
-            return function+"("+text+" COLLATE "+Rule(this.Collation(type))+")";
+            if(this.IsUtf16Order(type)){return "CONVERT(CONVERT("+function+"("+Utf16Order(text)+")"+this.Over+" USING utf16) USING utf8mb4)";}
+            return function+"("+text+" COLLATE "+Rule(this.Collation(type))+")"+this.Over;
         }
         var values=(distinct?"DISTINCT ":"")+text;
         // 小数の列は、合計しても元の桁のまま。範囲だけが広がる。
-        var sum=result.Name=="float"?"SUM("+values+")":Checked(function=="AVG"&&result.Name=="decimal"?SqlTypeRules.Decimal(38,type.Scale??0):result,"SUM("+values+")");
+        var (total,count)=("SUM("+values+")"+this.Over,"COUNT("+values+")"+this.Over);
+        var sum=result.Name=="float"?total:Checked(function=="AVG"&&result.Name=="decimal"?SqlTypeRules.Decimal(38,type.Scale??0):result,total);
         if(function=="SUM"){return sum;}
         return result.Name switch{
             // 1行も無ければ合計が NULL なので、0 では割らない。
-            "int" or "bigint"=>"("+sum+" DIV COUNT("+values+"))",
-            "float"=>"AVG("+values+")",
-            _=>this.Quotient(sum,(38,type.Scale??0),"COUNT("+values+")",(19,0),result)
+            "int" or "bigint"=>"("+sum+" DIV "+count+")",
+            "float"=>"AVG("+values+")"+this.Over,
+            _=>this.Quotient(sum,(38,type.Scale??0),count,(19,0),result)
         };
     }
 

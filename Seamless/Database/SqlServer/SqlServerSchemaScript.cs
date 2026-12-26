@@ -379,7 +379,7 @@ public sealed record SqlServerSchemaScript(IReadOnlyList<string> Schemas,IReadOn
             if(encryption is not null&&(collation.Length==0||collation.Any(static character=>!char.IsAsciiLetterOrDigit(character)&&character!='_'))){
                 throw new InvalidDataException("暗号化列の照合順序名が正しくありません。");
             }
-            builder.Append(" COLLATE ").Append(collation);
+            builder.Append(" COLLATE ").Append(CollationName(collation));
         }
         if(column.IsIdentity){
             builder.Append(" IDENTITY(").Append(column.IdentitySeed.ToString(CultureInfo.InvariantCulture)).Append(',').Append(column.IdentityIncrement.ToString(CultureInfo.InvariantCulture)).Append(')');
@@ -532,6 +532,14 @@ public sealed record SqlServerSchemaScript(IReadOnlyList<string> Schemas,IReadOn
         };
     }
 
+    /// <summary>
+    /// 列に付ける照合順序の名前。ほかの製品から取り込んだ列の、後ろの空白を区別する比べ方は SQL Server に無いので、空白のほかが同じ物にする。
+    /// 答えを決める比較は、書き出す文が後ろの空白も比べる。
+    /// </summary>
+    internal static string CollationName(string name)=>name.Equals("Ordinal",StringComparison.OrdinalIgnoreCase)?"Latin1_General_100_BIN2"
+        :!name.EndsWith("_NOPAD",StringComparison.OrdinalIgnoreCase)?name
+        // Japanese_CS_AS_WS などの古い物は、絵文字がどれも空の文字列と同じになる。
+        :(name.StartsWith("Japanese_C",StringComparison.OrdinalIgnoreCase)?"Japanese_XJIS_100_"+name["Japanese_".Length..]:name)[..^"_NOPAD".Length];
     private static bool IsText(DatabaseType type)=>type.SqlTypeName is "varchar" or "nvarchar" or "char" or "nchar" or "text" or "ntext" or "sysname";
     private static string Keys(IReadOnlyList<KeyColumnCatalog> columns)=>string.Join(",",columns.Select(static column=>Quote(column.Name)+(column.IsDescending?" DESC":" ASC")));
     private static string Action(string action)=>action.Replace('_',' ');

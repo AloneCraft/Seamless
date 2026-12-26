@@ -50,7 +50,8 @@ internal sealed partial class OracleWriter{
             var text=this.Quote(column.Name)+" "+Type(type);
             if(column.IsIdentity){text+=Identity(column,type);}
             else if(computed.TryGetValue(column.Name,out var formula)){text+=" GENERATED ALWAYS AS ("+(expressions[column.Name]=this.Computed(schema,table,column,formula,type))+") VIRTUAL";}
-            else if(column.DefaultDefinition is not null){text+=" DEFAULT "+this.Default(schema,table,column,type);}
+            // 書けない既定値は外す。下見に出すのは、表を書かせる側。
+            else if(column.DefaultDefinition is not null&&this.DefaultProblem(schema,table,column) is null){text+=" DEFAULT "+this.Default(schema,table,column,type);}
             parts.Add(text+(column.Type.IsNullable||empties[column.Name].Empty?"":" NOT NULL"));
         }
         if(table.PrimaryKey is{} primary){parts.Add("CONSTRAINT "+this.Quote(primary.Name)+" PRIMARY KEY ("+string.Join(",",primary.Columns.Select(key=>this.Quote(key.Name)))+")");}
@@ -134,6 +135,18 @@ internal sealed partial class OracleWriter{
             +this.Relation(key.ReferencedSchema,key.ReferencedTable)+"("+string.Join(",",key.Columns.Select(column=>this.Quote(column.ReferencedColumn)))+")"+action
             +(key.IsDisabled?" DISABLE":key.IsNotTrusted?" ENABLE NOVALIDATE":"");
     })];
+    /// <summary>列の既定値を Oracle の形で書けない理由。書けるか、既定値が無ければ null。</summary>
+    internal string? DefaultProblem(string schema,TableCatalog table,ColumnCatalog column){
+        if(column.DefaultDefinition is null){return null;}
+        // 手続きを書いている途中にも調べるので、型や引数を混ぜない。
+        var writer=new OracleWriter(source,filled,owners);
+        writer.Begin(schema,[]);
+        writer.constraint=true;
+        try{
+            _=writer.Default(schema,table,column,this.ColumnType(schema,table.Name,column.Name));
+            return null;
+        }catch(NotSupportedException error){return error.Message;}
+    }
     private string Default(string schema,TableCatalog table,ColumnCatalog column,SqlTypeDescriptor type){
         var expression=column.DefaultExpression??throw new NotSupportedException("既定値の式を読めません。 "+table.Name+"."+column.Name);
         switch(expression.Operation){

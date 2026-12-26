@@ -18,7 +18,7 @@ internal static partial class SolutionScaffold{
         var options=new EnumerationOptions{RecurseSubdirectories=true,MaxRecursionDepth=3,IgnoreInaccessible=true};
         var reason=solutions.Length>1?"ソリューションが複数あるフォルダーには作れません。"
             :Directory.GetFiles(folder,"*.sln").Any(path=>path.EndsWith(".sln",StringComparison.OrdinalIgnoreCase))?"古い形式の .sln があるフォルダーには作れません。.slnx に変えるか、別の場所に作ってください。"
-            :solutions.Length==1&&XDocument.Load(solutions[0]).Descendants("Project").Any()||Directory.EnumerateFiles(folder,"*.*proj",options).Any()
+            :solutions.Length==1&&XDocument.Load(solutions[0]).Descendants("Project").Any()||Directory.EnumerateFiles(folder,"*.*proj",options).Any(path=>!path.StartsWith(Path.Combine(folder,".seamless")+Path.DirectorySeparatorChar,StringComparison.OrdinalIgnoreCase))
                 ?"ほかのプロジェクトがある場所には作れません。SeamlessDB の共通設定が、ほかのプロジェクトにも効くためです。空のソリューションかフォルダーを使ってください。"
                 :null;
         return new(folder,solutionName,null,reason);
@@ -32,15 +32,13 @@ internal static partial class SolutionScaffold{
         folder=state.Folder;
         var work=Path.Combine(folder,".seamless");
         var createdWork=!Directory.Exists(work);
-        var staging=Path.Combine(work,"new-"+Guid.NewGuid().ToString("N"));
         try{
-            Directory.CreateDirectory(staging);
-            await SolutionCommands.DotnetAsync(["new","seamlessdb","-n",name,"-o",staging,..sample?new[]{"--sample"}:[]],staging,
+            await using var staging=new WorkFolder(folder,"new");
+            await SolutionCommands.DotnetAsync(["new","seamlessdb","-n",name,"-o",staging.DirectoryPath,..sample?new[]{"--sample"}:[]],folder,
                 "作れませんでした。SeamlessDB のテンプレートが入っているか確認してください。",cancellation).ConfigureAwait(false);
-            Place(staging,folder,state.SolutionName,name);
+            Place(staging.DirectoryPath,folder,state.SolutionName,name);
             return name;
         }finally{
-            if(Directory.Exists(staging)){Directory.Delete(staging,true);}
             if(createdWork&&Directory.Exists(work)&&!Directory.EnumerateFileSystemEntries(work).Any()){Directory.Delete(work);}
         }
     }

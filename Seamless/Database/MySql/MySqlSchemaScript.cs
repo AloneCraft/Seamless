@@ -120,10 +120,11 @@ internal sealed record MySqlSchemaScript(IReadOnlyList<string> Tables,IReadOnlyL
                 }
                 if(!column.Type.IsNullable){text+=" NOT NULL";}
                 if(column.IsIdentity){text+=" AUTO_INCREMENT";}
-                if(column.DefaultDefinition is not null){
-                    var expression=column.DefaultExpression??throw new NotSupportedException("既定値の式を読み取れません。 "+column.DefaultDefinition);
-                    if(writer.Default(schema,table.Name,expression,type) is{} value){text+=" DEFAULT ("+value+")";}
-                }
+                // 書けない既定値は、既定値だけを外して知らせる。
+                if(writer.DefaultProblem(schema,table,column) is{} problem){
+                    differences.Add(new(CompatibilityObjectKind.Column,schema,table.Name,column.Name,"MYSQL_DEFAULT",$"既定値を書き出しません。この列に値を書かないで行を足すと、"
+                        +(column.Type.IsNullable?"NULL が入ります。":"エラーになります(strict でない sql_mode では、0 や空の文字が入ります)。")+$"元の値: {column.DefaultDefinition}。理由: {problem}",[]));
+                }else if(column.DefaultDefinition is not null&&writer.Default(schema,table.Name,column,type) is{} value){text+=" DEFAULT ("+value+")";}
                 this.parts.Add(text);
             }catch(NotSupportedException error){throw Refused("列 "+column.Name,error.Message);}
         }

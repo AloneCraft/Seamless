@@ -42,6 +42,29 @@ public sealed class CSharpDatabaseGenerator{
         Assert.Contains("CREATE FUNCTION [dbo].[MultiProbe] (@minimum int) RETURNS @",exported.SchemaSql,StringComparison.Ordinal);
     }
 
+    // 文字の計算列の長さは、読む列の長さで決まる。読まない列には、長さを付けない。
+    [Fact]
+    public void TextReadByComputedColumnsKeepsItsLength(){
+        var text=new DatabaseType(DatabaseTypeKind.String,true,MaximumLength:20,SqlTypeName:"nvarchar");
+        var items=new TableCatalog("Items",[
+            new(0,"Id",new(DatabaseTypeKind.Int32,false,SqlTypeName:"int"),false),
+            new(1,"Word",text,false),
+            new(2,"Note",text with{MaximumLength=30},false),
+            new(3,"Shown",text with{IsNullable=false,MaximumLength=22},false,ComputedDefinition:"(concat(N'[',[Word],N']'))")
+        ],new("PK_Items",[new("Id",false)]));
+        var generated=global::Seamless.Database.Rdbms.CSharpDatabaseGenerator.Generate(new("Sized",[new("dbo",[items])],"Latin1_General_100_BIN2"),
+            new ViewImportOptions(new global::Seamless.Database.SqlServer.SqlServerViewTranslator()));
+        var source=string.Join("\n",generated.Files.Select(static file=>file.Content));
+        Assert.Contains("MaxLength(20)",source,StringComparison.Ordinal);
+        Assert.DoesNotContain("MaxLength(30)",source,StringComparison.Ordinal);
+        var snapshot=NativeCompilationSnapshot.Create("sized",generated.Files.Select(static file=>new NativeSourceFile(file.RelativePath,file.Content)));
+        var analysis=new global::Seamless.Database.Compilation.NativeDatabaseCompiler().Analyze(snapshot,generated.TypeFullName);
+        Assert.Empty(analysis.Diagnostics);
+        foreach(var vendor in new[]{SqlVendor.SqlServer,SqlVendor.MySql,SqlVendor.PostgreSql}){
+            Assert.Empty(new VendorSqlGenerator().Generate(analysis.Database,vendor).Diagnostics);
+        }
+    }
+
     // 本物の SQL Server で確かめた動き: 長すぎる値は 2628、後ろの空白だけが入らなければ切る、NULL はそのまま。
     [Fact]
     public void SizedFunctionColumnsStopTooLongValuesAndKeepTheirSqlWidth(){

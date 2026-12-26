@@ -150,7 +150,7 @@ internal static partial class MySqlSupport{
     internal static string? Collation(string name){
         var upper=name.ToUpperInvariant();
         if(upper=="ORDINAL"||upper.Contains("_BIN",StringComparison.Ordinal)){return "utf8mb4_0900_bin";}
-        // MySQL の utf8mb4_0900_ai_ci から取り込んだ列。SQL Server の _CI_AI は、引用符などの比べ方が違うので含めない。
+        // MySQL の utf8mb4_0900_ai_ci から取り込んだ列。SQL Server の _CI_AI は、後ろの空白の比べ方が違うので含めない。
         if(upper=="LATIN1_GENERAL_100_CI_AI_NOPAD"){return "utf8mb4_0900_ai_ci";}
         // 同じく、大文字と小文字を区別する MySQL の列から取り込んだ物。
         if(upper=="LATIN1_GENERAL_100_CS_AS_KS_WS_NOPAD"){return "utf8mb4_0900_as_cs";}

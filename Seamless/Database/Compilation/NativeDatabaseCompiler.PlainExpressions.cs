@@ -814,7 +814,11 @@ public sealed partial class NativeDatabaseCompiler{
                 if(!distinct){
                     // 数えるだけなら、値は要らない。
                     if(second is null){return this.Aggregated(rows,()=>new NativeGroupedAggregate(function,null,false));}
-                    if(value is not null){return null;}
+                    if(value?.ExpressionBody is{} chosen&&this.TestedForNull(second.ExpressionBody!) is{Exists:true} kept&&this.Symbol(this.Plain(kept.Value)) is IParameterSymbol){
+                        return this.Aggregated(rows,()=>this.WithRow(value,()=>new NativeGroupedAggregate(function,this.AggregateOperand(chosen),false)));
+                    }
+                    // 選んだ列の組に条件を付けるときは、選んだ結果を1つの表とみなして数える。
+                    if(value is not null){rows=arguments[0];}
                     return this.Aggregated(rows,()=>this.WithRow(second,()=>new NativeGroupedAggregate(function,this.TestedForNull(second.ExpressionBody!) is{Exists:true} tested
                         ?this.AggregateOperand(tested.Value):new NativeSqlOperator("Case",[this.Condition(second.ExpressionBody!),new NativeConstantExpression(1),new NativeConstantExpression(null)]),false)));
                 }
@@ -828,7 +832,7 @@ public sealed partial class NativeDatabaseCompiler{
             if(selector?.ExpressionBody is not{} operand||value is not null&&second is not null){return null;}
             if(this.IsText(operand)){throw Unwritable("文字の最小・最大は、比べ方を渡す関数で書いてください。渡さないと、実行する PC の設定で結果が変わります。",call);}
             // まとめた行を読むかは、まとめた行の中へ移る前に決める。
-            var grouped=this.IsGroup(rows);
+            var grouped=this.IsGroup(rows)&&!this.readsEmptyFrame;
             return this.Aggregated(rows,()=>this.WithRow(selector,()=>{
                 var aggregate=new NativeGroupedAggregate(name.ToUpperInvariant(),this.AggregateOperand(operand),distinct);
                 // .NET の Sum は、足す値が無いと 0 になる。SQL の SUM は NULL になる。
@@ -998,6 +1002,9 @@ public sealed partial class NativeDatabaseCompiler{
                     // ? が付くだけの変換では、型は変わらない。
                     if(this.ClrType(cast) is{} to&&this.ClrType(cast.Expression) is{} from&&SymbolEqualityComparer.Default.Equals(UnwrapNullable(to),UnwrapNullable(from))){return this.TypeOf(cast.Expression);}
                     break;
+                // 番号を付けた行の、前後の行の値と集計。値を選ぶ式か、集計の式の型になる。
+                case InvocationExpressionSyntax{ArgumentList.Arguments:var given} read when this.Symbol(read) is IMethodSymbol known&&IsWindowRow(known.ContainingType)
+                    &&given.Select(static argument=>argument.Expression).OfType<LambdaExpressionSyntax>().FirstOrDefault() is{ExpressionBody:{} chosen}:return this.TypeOf(chosen);
                 case InvocationExpressionSyntax call:
                     if(this.RoundCall(call) is{} round){return this.TypeOf(round.Value);}
                     if(this.DecimalAverage(call) is var (_,digits0)){return digits0==4?new("money"):SqlTypeRules.Decimal(38,digits0);}

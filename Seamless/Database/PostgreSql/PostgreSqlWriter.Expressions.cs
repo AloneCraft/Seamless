@@ -22,7 +22,7 @@ internal sealed partial class PostgreSqlWriter{
             NativeUnaryExpression{Operator:"-"} unary=>"(-"+this.Number(unary.Operand,qualifier)+")",
             NativeUnaryExpression{Operator:not "!"} unary=>throw new NotSupportedException("この演算子は PostgreSQL の形で書けません。 "+unary.Operator),
             NativeBinaryExpression binary=>this.BinaryText(binary,qualifier),
-            NativeGroupedAggregate or NativeScalarQuery=>this.Ungrouped(()=>base.Expression(expression,qualifier)),
+            NativeGroupedAggregate or NativeWindowFunction or NativeScalarQuery=>this.Ungrouped(()=>base.Expression(expression,qualifier)),
             NativeScalarCall call=>this.Call(call,qualifier),
             NativeSqlOperator{Operator:"GlobalVariable",Operands:[NativeConstantExpression{Value:"ROWCOUNT"}]}=>this.ReadRowCount(),
             NativeSqlOperator{Operator:"GlobalVariable",Operands:[NativeConstantExpression{Value:"IDENTITY"}]}=>this.ReadIdentity(true),
@@ -348,9 +348,16 @@ internal sealed partial class PostgreSqlWriter{
         var zeros=new string('0',scale);
         return "(div("+left+"*1"+zeros+","+right+")*0."+zeros[1..]+"1)";
     }
+    private protected override string PartitionKey(NativeExpression key,string? qualifier)=>this.RowKey(key,this.Expression(key,qualifier),"組に分ける");
+    // 前後の行の値を読む関数の結果は、読む値と代わりの値の、広い方の型になる。決まりを付けた型は、元の型に戻る。
+    private protected override string Window(NativeWindowFunction window,string? qualifier)=>base.Window(window,qualifier)
+        +(window.Function is "LAG" or "LEAD"&&this.types.Get(window) is{Name:"tinyint" or "smallint" or "real"} type?"::"+(type.Name=="tinyint"?TinyInt:Type(type)):"");
+    // char(n) の代わりの値は、読む値が char(n) でなければ、後ろの空白が消える。
+    private protected override string WindowDefault(NativeWindowFunction window,string text)=>
+        this.types.Get(window.Operands[1]).Name is "char" or "nchar"&&this.types.Get(window.Operands[0]).Name is not("char" or "nchar")?this.Text(window.Operands[1],text):text;
     private protected override string Aggregate(string function,NativeExpression? operand,string text,bool distinct){
         if(function is "COUNT" or "COUNT_BIG"){
-            var counted="count("+(distinct?"DISTINCT ":"")+(operand is null?"*":distinct?this.RowKey(operand,text,"数える"):text)+")";
+            var counted="count("+(distinct?"DISTINCT ":"")+(operand is null?"*":distinct?this.RowKey(operand,text,"数える"):text)+")"+this.Over;
             return function=="COUNT"?counted+"::integer":counted;
         }
         var type=this.types.Get(operand!);
@@ -358,18 +365,22 @@ internal sealed partial class PostgreSqlWriter{
         if(function is "MIN" or "MAX"){
             if(type.Name is "bit" or "uniqueidentifier" or "xml"||SqlTypeRules.IsBinary(type)){throw new NotSupportedException("この型の最小と最大は、PostgreSQL の形で書けません。 "+type);}
             // 値は、いちばん前か後ろに並ぶ行から取る。
-            if(this.IsUtf16Order(type)){return "(array_agg("+text+" ORDER BY "+Utf16Order(this.RowKey(type,text,"比べる"))+(function=="MIN"?"":" DESC")+") FILTER (WHERE "+text+" IS NOT NULL))[1]";}
-            var extreme=function.ToLowerInvariant()+"("+text+(IsCharacters(type)&&(operand is not NativeColumnExpression||source.Catalog is null)?" COLLATE "+PostgreSqlSupport.Collation(this.Collation(type)):"")+")";
+            if(this.IsUtf16Order(type)){
+                if(this.Over.Length!=0){throw new NotSupportedException("文字の番号の順で比べる文字の最小と最大は、OVER を付けて PostgreSQL の形で書けません。");}
+                return "(array_agg("+text+" ORDER BY "+Utf16Order(this.RowKey(type,text,"比べる"))+(function=="MIN"?"":" DESC")+") FILTER (WHERE "+text+" IS NOT NULL))[1]";
+            }
+            var extreme=function.ToLowerInvariant()+"("+text+(IsCharacters(type)&&(operand is not NativeColumnExpression||source.Catalog is null)?" COLLATE "+PostgreSqlSupport.Collation(this.Collation(type)):"")+")"+this.Over;
             return type.Name=="tinyint"?extreme+"::"+TinyInt:extreme;
         }
         if(type.Name=="real"){text+="::double precision";}
         var values=(distinct?"DISTINCT ":"")+text;
-        var sum=result.Name switch{"int" or "bigint"=>"sum("+values+")::"+Type(result),"money"=>Money("sum("+values+")",result),_=>"sum("+values+")"};
+        var (total,count)=("sum("+values+")"+this.Over,"count("+values+")"+this.Over);
+        var sum=result.Name switch{"int" or "bigint"=>total+"::"+Type(result),"money"=>Money(total,result),_=>total};
         if(function=="SUM"){return sum;}
         return result.Name switch{
-            "int" or "bigint"=>"("+sum+"/count("+values+"))::"+Type(result),
-            "float"=>"avg("+values+")",
-            _=>Quotient(sum,"count("+values+")",result.Scale??4)
+            "int" or "bigint"=>"("+sum+"/"+count+")::"+Type(result),
+            "float"=>"avg("+values+")"+this.Over,
+            _=>Quotient(sum,count,result.Scale??4)
         };
     }
 

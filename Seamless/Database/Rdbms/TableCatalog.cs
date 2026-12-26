@@ -22,7 +22,7 @@ public sealed record TableCatalog {
     public DateTime? CreateDate { get; init; }
     public IReadOnlyList<ColumnCatalog> Columns { get; internal init; }
     public PrimaryKeyCatalog? PrimaryKey { get; internal init; }
-    public IReadOnlyList<UniqueKeyCatalog> UniqueKeys { get; }
+    public IReadOnlyList<UniqueKeyCatalog> UniqueKeys { get; internal init; }
     public IReadOnlyList<SecondaryIndexCatalog> SecondaryIndexes { get; init; }=[];
     public IReadOnlyList<ForeignKeyCatalog> ForeignKeys { get; internal init; }
     public IReadOnlyList<CheckConstraintCatalog> CheckConstraints { get; internal init; }

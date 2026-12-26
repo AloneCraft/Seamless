@@ -127,6 +127,7 @@ public sealed partial class TdsPacketWriter{
                     if(position<rowData.Length){await this.WriteFragmentAsync(TdsConstants.PacketTypeTabularResult,rowData[position..],false,transportCancellation);}
                     token.SetLength(0);count++;
                 }
+                if(result.IsInterrupted){count=0;}
             }else{count=result.RowsAffected;}
             ushort status=0;
             if(result.Information is null&&!result.SuppressRowCountNotification){status=TdsConstants.DoneCount;}

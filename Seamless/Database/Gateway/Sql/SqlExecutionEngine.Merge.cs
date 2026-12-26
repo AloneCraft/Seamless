@@ -8,7 +8,7 @@ namespace Seamless.Database.Gateway.Sql;
 // 1つの文で追加・更新・削除を行う書き込み。どの決まりも、SQL Server の MERGE を測って合わせている。
 public sealed partial class SqlExecutionEngine{
     private int ApplyMerge(ProcedureMerge merge,InProcessDatabaseAdapter adapter,string database,SessionContext session,
-        Action<string,IDatabaseAdapter,TableMetadata,SqlCommandKind>? demand,Action markExecuting,Action? releaseReads,
+        Action<string,IDatabaseAdapter,TableMetadata,SqlCommandKind>? demand,Action markExecuting,Action? releaseReads,Action validateWritten,
         Action<SqlServerImportedAfterTriggers.Statement> running){
         // 権限は、行の有無に関係なく、決まりに書いた操作ごとに調べる。
         var table=adapter.BindProcedureMerge(merge);
@@ -41,6 +41,7 @@ public sealed partial class SqlExecutionEngine{
                 foreach(var row in prepared.Inserts){count=checked(count+adapter.ExecuteInsert(name,row,session));}
                 ForgetNumbersWithoutIdentity(table,session);
             }
+            if(triggers.Count!=0){validateWritten();}
             while(triggers.TryPeek(out var trigger)){
                 running(trigger);
                 using(session.EnterIdentityScope(new SessionContext.IdentityScope())){trigger.Complete();}

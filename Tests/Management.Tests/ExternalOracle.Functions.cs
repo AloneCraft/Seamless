@@ -60,6 +60,27 @@ public sealed partial class ExternalOracle{
         ("kept_steps","(a NUMBER,b NUMBER) RETURN NUMBER IS v NUMBER:=0; w NUMBER(12,1); BEGIN v:=v+a; v:=v-b; IF v>5 THEN v:=v/4; END IF; w:=v; RETURN v+w; END;","CAST(kept_steps(m,n) AS NUMBER(24,8))"),
         ("whole_steps","(a INTEGER,b INTEGER,c calls.m%TYPE) RETURN NUMBER IS v NUMBER; BEGIN v:=a*b+a; v:=v-c; RETURN v; END;","CAST(whole_steps(n,k,m) AS NUMBER(24,8))"),
         ("compared","(a NUMBER,b NUMBER) RETURN VARCHAR2 IS BEGIN RETURN CASE WHEN a-b>0 THEN 'more' WHEN a+0.5<b THEN 'less' ELSE 'near' END; END;","compared(m,n)"),
+        ("product","(a NUMBER,b NUMBER) RETURN NUMBER IS BEGIN RETURN a*b; END;","CAST(product(m,k) AS NUMBER(28,8))"),
+        ("with_tax","(p NUMBER) RETURN NUMBER IS BEGIN RETURN p*1.08; END;","CAST(with_tax(m) AS NUMBER(24,8))"),
+        ("line_total","(p_price NUMBER,p_count NUMBER,p_off NUMBER) RETURN NUMBER IS BEGIN RETURN ROUND(p_price*p_count*(1-p_off/100),2); END;","CAST(line_total(m,k,2.5) AS NUMBER(28,8))"),
+        ("small_parts","(a NUMBER,b NUMBER) RETURN NUMBER IS v NUMBER; BEGIN v:=a*0.0001234; v:=v*b; RETURN v/0.5; END;","CAST(small_parts(m,m) AS NUMBER(28,12))"),
+        ("scaled_share","(a NUMBER,b NUMBER) RETURN NUMBER IS BEGIN RETURN ROUND(a*100/NULLIF(b,0),1); END;","CAST(scaled_share(m,k) AS NUMBER(24,8))"),
+        ("chained","(a NUMBER,b NUMBER,c NUMBER) RETURN NUMBER IS BEGIN RETURN a*b*c; END;","CAST(chained(m,k,0.0333) AS NUMBER(28,12))"),
+        ("product_added","(a NUMBER,b NUMBER) RETURN NUMBER IS BEGIN RETURN a*b+b*0.125-a; END;","CAST(product_added(m,k) AS NUMBER(28,8))"),
+        ("product_negated","(a NUMBER,b NUMBER) RETURN NUMBER IS BEGIN RETURN -(a*b)*(-1.5); END;","CAST(product_negated(m,k) AS NUMBER(28,8))"),
+        ("product_rounded","(a NUMBER,b NUMBER) RETURN NUMBER IS BEGIN RETURN ROUND(a*b*0.000123,6)+TRUNC(a*b*0.000123,6)+ROUND(a*b,-1); END;","CAST(product_rounded(m,k) AS NUMBER(28,8))"),
+        ("product_chosen","(a NUMBER,b NUMBER) RETURN NUMBER IS BEGIN RETURN CASE WHEN a*b>20 THEN a*b WHEN a*b IS NULL THEN 0 ELSE a*0.5 END; END;","CAST(product_chosen(m,k) AS NUMBER(28,8))"),
+        ("product_rest","(a NUMBER,b NUMBER) RETURN NUMBER IS BEGIN RETURN MOD(a*b,7); END;","CAST(product_rest(m,k) AS NUMBER(28,8))"),
+        ("product_mixed","(a NUMBER,p calls.w%TYPE) RETURN NUMBER IS BEGIN RETURN a*p*2; END;","CAST(product_mixed(k,n) AS NUMBER(28,8))"),
+        ("product_fine","(a NUMBER) RETURN NUMBER IS BEGIN RETURN a*0.0000001234567; END;","CAST(product_fine(k) AS NUMBER(24,19))"),
+        ("product_tiny","(a NUMBER) RETURN NUMBER IS BEGIN RETURN a*0.00000001234567*0.00000001234567+1; END;","CAST(product_tiny(k) AS NUMBER(28,26))"),
+        ("product_held","(a NUMBER) RETURN NUMBER IS v NUMBER; w NUMBER; BEGIN v:=a*0.00000001234567; w:=v; v:=w*0.00000001234567; RETURN v+1; END;","CAST(product_held(k) AS NUMBER(28,26))"),
+        ("product_early","(a NUMBER) RETURN NUMBER IS BEGIN IF a>1 THEN RETURN a*0.00000001234567*0.00000001234567+1; ELSIF a<0 THEN RETURN a; END IF; RETURN a*0.00000001234567; END;","CAST(product_early(k) AS NUMBER(28,26))"),
+        ("product_shifted","(a NUMBER) RETURN NUMBER IS BEGIN RETURN a+1; END;","CAST(product_shifted(k) AS NUMBER(28,8))"),
+        ("product_given","(a NUMBER) RETURN NUMBER IS BEGIN RETURN product_shifted(a*0.00000001234567*0.00000001234567); END;","CAST(product_given(k) AS NUMBER(28,26))"),
+        ("product_selected","(a NUMBER) RETURN NUMBER IS v NUMBER; BEGIN SELECT SUM(price*a*0.00000001234567*0.00000001234567) INTO v FROM prices; RETURN v+1; END;","CAST(product_selected(k) AS NUMBER(28,26))"),
+        ("in_views","(a NUMBER) RETURN NUMBER IS BEGIN RETURN a*2; END;","CAST(in_views(m)*k*0.0125+1 AS NUMBER(28,12))"),
+        ("floored","(a NUMBER,b NUMBER) RETURN NUMBER IS BEGIN RETURN FLOOR(a/NULLIF(b,0)); END;","CAST(floored(m,k) AS NUMBER(24,8))"),
         // 変数
         ("with_local","(p calls.m%TYPE) RETURN NUMBER IS v NUMBER(12,3); r NUMBER; BEGIN v:=p*1.075; r:=v+1; RETURN r; END;","with_local(m)"),
         ("many_steps","(p calls.n%TYPE) RETURN NUMBER IS v NUMBER:=0; BEGIN v:=v+1; v:=v+p; v:=v*2; RETURN v; END;","many_steps(n)"),
@@ -101,7 +122,6 @@ public sealed partial class ExternalOracle{
     ];
     // 同じにならないので、理由を付けて断る関数。
     private static readonly (string Name,string Sql,string Reason)[] refusedFunctions=[
-        ("bad_product","(a NUMBER,b NUMBER) RETURN NUMBER IS BEGIN RETURN a*b; END;","%TYPE"),
         ("bad_loop","(p NUMBER) RETURN NUMBER IS v NUMBER(9):=0; BEGIN FOR i IN 1..3 LOOP v:=v+i; END LOOP; RETURN v; END;","繰り返し"),
         ("bad_missing","(p NUMBER) RETURN NUMBER IS v NUMBER(9,2); BEGIN SELECT price INTO v FROM prices WHERE code='a'; RETURN v; END;","NO_DATA_FOUND"),
         ("bad_many","(p NUMBER) RETURN NUMBER IS w NUMBER(9); BEGIN SELECT v INTO w FROM loose WHERE id=p; RETURN w; EXCEPTION WHEN NO_DATA_FOUND THEN RETURN 0; END;","2つ以上"),
@@ -131,7 +151,7 @@ public sealed partial class ExternalOracle{
     // 取り込めるが、ビューや関数の中からは呼べない関数。
     private static readonly (string Name,string Sql) called=("flipped","(p BOOLEAN) RETURN BOOLEAN IS BEGIN RETURN NOT p; END;");
     // 取り込んだ C# から、関数の文を読み戻す共通の部品の、まだできない形。
-    private static readonly string[] unread=["分岐にはローカル変数への代入が必要です。","ローカル変数の SQL 型を一意に特定できません。","両方の分岐で同じローカル変数に代入する必要があります。","呼び出す関数の宣言が見つかりません。","のスカラー関数 dbo."];
+    private static readonly string[] unread=["分岐にはローカル変数への代入が必要です。","ローカル変数の SQL 型を一意に特定できません。","のスカラー関数 dbo."];
     /// <summary>実物の関数と、取り込んで C# にした関数と、それをもう一度 Oracle へ書き出した関数が、同じ答えを返す。</summary>
     [ExternalOracleFact]public Task ImportedSimpleFunctionsGiveTheAnswersOfOracle()=>this.CompareFunctions(functions[..(functions.Length/2)],refusedFunctions[..(refusedFunctions.Length/2)]);
     [ExternalOracleFact]public Task ImportedBranchingFunctionsGiveTheAnswersOfOracle()=>this.CompareFunctions(functions[(functions.Length/2)..],refusedFunctions[(refusedFunctions.Length/2)..]);
@@ -144,6 +164,7 @@ public sealed partial class ExternalOracle{
         await using(var server=await Created(chosen,[])){
             using var imported=await Imported.CreateAsync(server);
             refused=(await imported.GoesOutAgain()).Problems;
+            foreach(var line in refused){output.WriteLine("断る "+line[..Math.Min(260,line.Length)]);}
         }
         // 1つでも書けない物があると、書き出し全体が止まる。書ける関数だけで、もう一度確かめる。
         var unexpected=refused.Where(static problem=>!problem.StartsWith("書き出し dbo.",StringComparison.Ordinal)||!unread.Any(reason=>problem.Contains(reason,StringComparison.Ordinal))).ToArray();

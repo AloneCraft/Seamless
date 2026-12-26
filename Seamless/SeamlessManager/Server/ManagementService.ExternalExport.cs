@@ -38,11 +38,6 @@ internal sealed record DatabaseExportCommand(DatabaseExportRequest Request,strin
     }
 }
 
-internal interface IManagementExportOperations{
-    Task<DatabaseExportPreview> PreviewExportAsync(DatabaseExportRequest request,CancellationToken cancellationToken);
-    Task<DatabaseExportResult> ExportAsync(DatabaseExportRequest request,string previewToken,bool confirmOmissions,CancellationToken cancellationToken);
-}
-
 public sealed partial class ManagementService{
     internal async Task<DatabaseExportResult> TrackExportAsync(UserAccount owner,DatabaseExportRequest request,Func<Task<DatabaseExportResult>> export){
         if(request.OperationId==Guid.Empty){return await export().ConfigureAwait(false);}
@@ -189,7 +184,7 @@ internal sealed partial class ExternalTransferService{
             }
             tables=plan.Tables.Select(table=>table.Schema+"."+table.Name).ToArray();
             issues=plan.Differences.Select(item=>new ExternalCompatibilityIssue(item.Kind.ToString(),item.Schema,item.Name,item.Column,item.Code,item.Difference,[])).ToArray();
-            foreach(var issue in plan.Issues.Where(issue=>issue.Code=="EXCLUDED_FOREIGN_KEY")){
+            foreach(var issue in plan.Issues.Where(issue=>issue.Code is "EXCLUDED_FOREIGN_KEY" or "EXCLUDED_KEY")){
                 notices.Add(new(issue.Schema+"."+issue.Name,issue.Difference,true));
             }
             if(request.Connection is null&&plan.ScriptProblem is{} problem){notices.Add(new(request.Database,problem,false));}

@@ -54,7 +54,7 @@ public static partial class SqlServerDatabaseExporter{
                 plan=UseFullTextScan(plan);
             }
         }
-        var (target,script,tables,objects,issues)=plan;
+        var (target,script,tables,objects,issues,_)=plan;
         var ordered=OrderExportObjects(plan,cancellationToken);
         var encryption=target.ImportedSqlColumnEncryption;
         var encryptedTables=encryption?.Columns.Select(static column=>(column.Schema,column.Table)).ToHashSet()??[];
@@ -132,7 +132,7 @@ public static partial class SqlServerDatabaseExporter{
     }
 
     internal sealed record ExportPlan(DatabaseCatalog Target,SqlServerSchemaScript Script,ExportTable[] Tables,
-        (ExportSourceDefinition Definition,CompatibilityObjectKind Kind)[] Objects,List<CompatibilityIssue> Issues);
+        (ExportSourceDefinition Definition,CompatibilityObjectKind Kind)[] Objects,List<CompatibilityIssue> Issues,List<CompatibilityIssue> Differences);
 
     private static ExportPlan UseFullTextScan(ExportPlan plan){
         var fullText=plan.Target.ImportedSqlFullText!;
@@ -162,8 +162,10 @@ public static partial class SqlServerDatabaseExporter{
         var objectSchemas=objects.Select(item=>item.Definition.Schema)
             .Except(target.Schemas.Select(schema=>schema.Name),StringComparer.Ordinal).Order(StringComparer.Ordinal);
         target=target with{Schemas=[..target.Schemas,..objectSchemas.Select(name=>new SchemaCatalog(name,[]))]};
-        var script=SqlServerSchemaScript.Create(target,deferPrimaryKeys:true);
         var issues=catalog.Issues.ToList();
+        var differences=new List<CompatibilityIssue>();
+        target=SqlServerKeys.Fit(target,issues,differences);
+        var script=SqlServerSchemaScript.Create(target,deferPrimaryKeys:true);
         foreach(var table in catalog.Tables.Where(table=>excludedTables.Contains(table.Schema+"."+table.Name))){
             issues.Add(new(CompatibilityObjectKind.Table,table.Schema,table.Name,null,"EXCLUDED_TABLE","利用者の指定で表を外しました。",[]));
         }
@@ -186,7 +188,7 @@ public static partial class SqlServerDatabaseExporter{
         var failures=issues.Where(issue=>!issue.Code.StartsWith("EXCLUDED_",StringComparison.Ordinal)&&
             !excludedTables.Contains(issue.Schema+"."+issue.Name)&&!excludedViews.Contains(issue.Schema+"."+issue.Name)).ToArray();
         if(failures.Length>0){throw new InvalidDataException(string.Join("\n",failures.Select(i=>$"{i.Schema}.{i.Name} {i.Column} — {i.Difference}")));}
-        return new(target,script,tables,objects,issues);
+        return new(target,script,tables,objects,issues,differences);
     }
 
     internal static DatabaseCatalog WithoutSourceAccessRestrictions(DatabaseCatalog catalog)=>catalog with{
@@ -285,7 +287,7 @@ public static partial class SqlServerDatabaseExporter{
                 var data=Path.Combine(directory,options.DatabaseName+".mdf");var log=Path.Combine(directory,options.DatabaseName+"_log.ldf");
                 create+=$" ON PRIMARY (NAME={Literal(options.DatabaseName+"_data")},FILENAME={Literal(data)}) LOG ON (NAME={Literal(options.DatabaseName+"_log")},FILENAME={Literal(log)})";
             }
-            if(defaultCollation is not null){create+=" COLLATE "+defaultCollation;}
+            if(defaultCollation is not null){create+=" COLLATE "+SqlServerSchemaScript.CollationName(defaultCollation);}
             await ExecuteAsync(master,create+";",cancellationToken).ConfigureAwait(false);
             if(memoryOptions is not null){
                 await using var path=new SqlCommand("SELECT physical_name FROM sys.master_files WHERE database_id=DB_ID(@name) AND file_id=1;",master);

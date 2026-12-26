@@ -45,7 +45,7 @@ internal sealed class OracleDefinitionReader(string owner,Func<string,OracleRela
             var parameters=row.Parameters.Zip(signature.Parameters).Select((item,index)=>(item.First,item.Second,Output:row.IsProcedure&&signature.Parts[index].Mode!="IN")).Where(static item=>item.Second.Kind!=OracleKind.Null);
             var catalog=SqlServerRoutineCatalogReader.PrepareRoutine(new("dbo",name,row.IsProcedure?RoutineKind.StoredProcedure:RoutineKind.ScalarFunction,row.IsProcedure?null:OracleReader.Type(signature.Returns),
                 [..parameters.Select(static (item,index)=>new ParameterCatalog(index+1,OracleReader.Variable(item.First.Name),OracleReader.Type(item.Second),item.Output))],
-                [],definition,false,0,0){SourceObjectType=row.IsProcedure?"P":"FN"},analyzeRoutines:true,retainUnsupportedRoutines:true,"Ordinal");
+                [],definition,false,0,0){SourceObjectType=row.IsProcedure?"P":"FN"},analyzeRoutines:true,retainUnsupportedRoutines:true,"Ordinal",keepsDecimals:true);
             foreach(var (code,text) in reader.Notes){issue(kind,name,code,text);}
             return this.functions[name]=(signature,catalog);
         }catch(NotSupportedException error){

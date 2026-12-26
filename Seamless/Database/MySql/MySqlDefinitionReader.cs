@@ -138,16 +138,12 @@ internal sealed class MySqlDefinitionReader(string database,string collation,int
             var sql=new MySqlReader(this.Context(),collation).Check(MySqlSyntax.Expression(Written(definition),default),columns(tableName));
             if(SqlServerConstraintExpression.Parse(sql,check:true) is{} expression){
                 var spaced=columns(tableName).Where(static column=>column.Type.Name=="char").Select(static column=>column.Name).ToHashSet(StringComparer.OrdinalIgnoreCase);
-                if(Columns(expression).Any(spaced.Contains)){reason="char の列に、後ろに空白を付けた値を入れると、エラーになることがあります。元の DB では、後ろの空白を消してから調べます。";}
+                if(expression.ReferencedColumns().Any(spaced.Contains)){reason="char の列に、後ろに空白を付けた値を入れると、エラーになることがあります。元の DB では、後ろの空白を消してから調べます。";}
                 return new(name,sql,!enforced){Expression=expression};
             }
             reason="取り込んだ後の制約に書けない計算が含まれています。";
         }catch(NotSupportedException error){reason=error.Message;}
         return null;
-    }
-    private static IEnumerable<string> Columns(SqlServerConstraintExpression item){
-        if(item.Column is{} column){yield return column;}
-        foreach(var part in new[]{item.Left,item.Right,item.Alternative}.Concat(item.Arguments??[]).OfType<SqlServerConstraintExpression>().SelectMany(Columns)){yield return part;}
     }
     /// <summary>知らせに書く条件。文字を戻せなければ、目録のまま書く。</summary>
     internal static string Shown(string definition){

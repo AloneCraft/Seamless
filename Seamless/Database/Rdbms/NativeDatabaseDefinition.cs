@@ -188,6 +188,7 @@ internal sealed record NativeEmptyResultCheck(string Notice,int Number,string Me
 [JsonDerivedType(typeof(NativeBinaryExpression),"Binary")]
 [JsonDerivedType(typeof(NativeUnaryExpression),"Unary")]
 [JsonDerivedType(typeof(NativeGroupedAggregate),"GroupedAggregate")]
+[JsonDerivedType(typeof(NativeWindowFunction),"WindowFunction")]
 [JsonDerivedType(typeof(NativeSqlOperator),"SqlOperator")]
 [JsonDerivedType(typeof(NativeSqlConversion),"SqlConversion")]
 [JsonDerivedType(typeof(NativeScalarQuery),"ScalarQuery")]
@@ -209,6 +210,14 @@ public sealed record NativeBinaryExpression(string Operator,NativeExpression Lef
 internal sealed record NativeTextComparison(string? Collation,bool IgnoresTrailingSpaces);
 public sealed record NativeUnaryExpression(string Operator,NativeExpression Operand):NativeExpression;
 internal sealed record NativeGroupedAggregate(string Function,NativeExpression? Operand,bool IsDistinct):NativeExpression;
+/// <summary>
+/// OVER を使う関数。Partition が同じ行を Order の順に並べた組の中で計算する。
+/// Frame は集計する範囲で、null なら組の全部の行か、範囲の無い関数。Offset は LAG と LEAD で、何行離れた行を読むか。
+/// </summary>
+internal sealed record NativeWindowFunction(string Function,ImmutableArray<NativeExpression> Operands,ImmutableArray<NativeExpression> Partition,
+    ImmutableArray<NativeOrdering> Order,NativeWindowFrame? Frame,int Offset):NativeExpression;
+/// <summary>OVER の範囲。Rows なら行の数、そうでなければ同じ順位の行のまとまりで数える。0 は今の行、null は組の端。</summary>
+internal sealed record NativeWindowFrame(bool Rows,int? First,int? Last);
 internal sealed record NativeSqlOperator(string Operator,ImmutableArray<NativeExpression> Operands):NativeExpression{
     /// <summary>PostgreSQL の関数か演算の、名前の頭。後ろは、取り込んだ C# が呼ぶ関数の名前。</summary>
     internal const string PostgreSql="PostgreSql.";

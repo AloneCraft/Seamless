@@ -54,6 +54,10 @@ internal sealed partial class MySqlReader{
         if(signature.IsFunction){
             var type=Shape(signature.Returns!.Value).TypeText;
             if(this.lines.Length==0&&statement is MySqlReturn{Value:var only}){return head+$"RETURNS {type} AS BEGIN RETURN {this.Returned(only)} END";}
+            if(Inside([statement]).Any(static inner=>inner is MySqlLoop)){
+                this.Repeating(statement);
+                return head+$"RETURNS {type} AS BEGIN\n{this.declarations}{this.lines}END";
+            }
             this.Flow([statement]);
             return head+$"RETURNS {type} AS BEGIN\nDECLARE {result} {type};\n{this.declarations}{this.lines}RETURN {result}\nEND";
         }
@@ -266,7 +270,7 @@ internal sealed partial class MySqlReader{
     }
     private static MySqlIf Branches(MySqlCaseStatement choice)=>new([..choice.Branches.Select(branch=>(choice.Input is null?branch.When:new MySqlBinary("=",choice.Input,branch.When),branch.Statements))],choice.Else);
     private void Statement(MySqlStatement statement){
-        if(this.routine.Signature.IsFunction&&statement is not(MySqlSet or MySqlQueryStatement{Query.Into.Length:>0})){throw Refuse("関数の中では、変数への代入と IF と RETURN だけを変換できます。");}
+        if(this.routine.Signature.IsFunction&&!this.repeats&&statement is not(MySqlSet or MySqlQueryStatement{Query.Into.Length:>0})){throw Refuse("関数の中では、変数への代入と IF と RETURN だけを変換できます。");}
         switch(statement){
             case MySqlBlock block:
                 this.Line("BEGIN");
@@ -306,6 +310,9 @@ internal sealed partial class MySqlReader{
                 else{throw Refuse($"{(jump.Again?"ITERATE":"LEAVE")} {jump.Label} は、外側の繰り返しか、途中の BEGIN … END へ移るため、変換できません。");}
                 return;
             }
+            case MySqlReturn exit:
+                this.Line($"RETURN {this.Returned(exit.Value)};");
+                return;
             case MySqlQueryStatement{Query:var query}:
                 this.Read(query);
                 return;
@@ -493,9 +500,9 @@ internal sealed partial class MySqlReader{
         var relation=this.Relation(table)??throw Refuse($"表 {table} を取り込まないため、これに書き込む手続きも取り込みません。");
         if(this.copies.ContainsKey(table)){throw Refuse($"表の写し {table} への書き込みは、変換できません。");}
         if(relation.IsView){throw Refuse($"ビュー {table} への書き込みは、変換できません。");}
-        // 書き込む表に別名は付けられないので、表の名前で読む。
+        // 書き込む表に別名は付けられないので、表の名前で読む。表変数も [@t].[列] と書く。列の名前だけでは、中の SELECT の表の列と区別できない。
         var row=new Row(alias,null);
-        foreach(var (name,type) in relation.Columns){row.Columns.Add((name,Shape(type) with{Sql=(relation.Work is ['@',..]?"":Quote(relation.Name)+".")+Quote(name)}));}
+        foreach(var (name,type) in relation.Columns){row.Columns.Add((name,Shape(type) with{Sql=Quote(relation.Name)+"."+Quote(name)}));}
         this.scope=new(null);
         this.scope.Rows.Add(row);
         return (relation,row);
@@ -587,6 +594,40 @@ internal sealed partial class MySqlReader{
         var sql=this.Failing(()=>(Sql:this.Stored(this.Translate(value),this.routine.Signature.Returns!.Value,this.routine.Mode.Strict,"戻り値",out var check),Check:check));
         return sql.Check?throw Refuse("戻り値の長さを超えうる文字を返しています。元の DB ではエラーになりますが、同じエラーを出せません。"):sql.Sql;
     }
+    // くり返しのある関数か。
+    private bool repeats;
+    private static NotSupportedException ReadsInLoop()=>Refuse("くり返しのある関数の中で、表を読む形は、まだ変換できません。たとえば SELECT … INTO や、SET n=(SELECT …) です。");
+    /// <summary>くり返しのある関数を、文の並びのまま訳す。くり返しの途中の RETURN も、その場所に書く。</summary>
+    private void Repeating(MySqlStatement body){
+        foreach(var statement in Inside([body])){
+            switch(statement){
+                case MySqlDeclare or MySqlSet or MySqlIf or MySqlLoop or MySqlJump or MySqlReturn or MySqlBlock{Statements.Length:>0} or MySqlCaseStatement{Else:not null} or MySqlQueryStatement{Query:MySqlSelect{From:null,Into.Length:>0}}:continue;
+                case MySqlHandler:throw Refuse("関数の中のエラーの受け止め(HANDLER)は、変換できません。");
+                case MySqlCaseStatement:throw Refuse("関数の中の、ELSE の無い CASE 文は、当てはまらないときのエラーを出せません。");
+                case MySqlBlock:throw Refuse("くり返しのある関数の中の、空の BEGIN … END は変換できません。消しても、答えは変わりません。");
+                case MySqlQueryStatement:throw ReadsInLoop();
+                default:throw Refuse("くり返しのある関数の中では、変数への代入、IF、CASE、くり返し、RETURN だけを変換できます。");
+            }
+        }
+        if(!Ends([body])){throw Refuse("RETURN に届かないで終わることがあります。元の DB ではエラーになります。最後に RETURN を書くと、取り込めます。");}
+        this.repeats=true;
+        var last=body;
+        if(body is MySqlBlock block){
+            if(Inside(block.Statements).Any(statement=>statement is MySqlJump{Again:false,Label:var label}&&label.Equals(block.Label,StringComparison.OrdinalIgnoreCase))){throw Refuse($"LEAVE {block.Label} は、値を返さないで関数を終えます。元の DB ではエラーになります。");}
+            this.Block(block);
+            last=block.Statements[^1];
+        }else{this.Statement(body);}
+        // T-SQL の関数は、最後の文が RETURN でなければならない。ここへは届かない。
+        if(last is not MySqlReturn){this.Line("RETURN NULL;");}
+    }
+    // どの道を通っても、最後に RETURN するか。
+    private static bool Ends(MySqlStatement[]? statements)=>statements is [..,var last]&&last switch{
+        MySqlReturn=>true,
+        MySqlBlock block=>Ends(block.Statements),
+        MySqlIf branch=>Ends(branch.Else)&&branch.Branches.All(static item=>Ends(item.Statements)),
+        MySqlCaseStatement choice=>Ends(choice.Else)&&choice.Branches.All(static item=>Ends(item.Statements)),
+        _=>false
+    };
     // C# へ訳す部品は、最後に1つだけ RETURN のある関数を読む。途中で返す形は、残りの文を、返さない側の枝へ移す。
     private void Flow(MySqlStatement[] statements){
         for(var index=0;index<statements.Length;index++){

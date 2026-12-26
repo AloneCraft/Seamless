@@ -94,7 +94,7 @@ internal sealed partial class SqlBinder(TranslationCatalog catalog,string xmlNam
             throw Unsupported(wrapper,"SQLT033","TOP の派生表から列を変更して投影する SELECT");
         }
         if(limitedRows is not null){((BoundSelect)bound).Top=limitedRows;}
-        if(query.OrderByClause is not{} order){return(bound,[],resultColumns,top);}
+        if(query.OrderByClause is not{} order){return(this.SettleWindows(bound,query),[],resultColumns,top);}
         var keys=order.OrderByElements.Select(element=>{
             var column=FindColumn(element.Expression);
             var type=bound.Items[column].Expression.Type;
@@ -104,7 +104,7 @@ internal sealed partial class SqlBinder(TranslationCatalog catalog,string xmlNam
             return(column,element.SortOrder==SortOrder.Descending);
         }).ToArray();
         if(limitedRows is not null){((BoundSelect)bound).Top=limitedRows with{Order=[..keys.Select(key=>(bound.Items[key.column].Expression,key.Item2))]};}
-        return(bound,keys,resultColumns,top);
+        return(this.SettleWindows(bound,query),keys,resultColumns,top);
 
         int FindColumn(ScalarExpression expression){
             if(expression is PrimaryExpression{Collation:not null}){throw Unsupported(expression,"SQLT030","結果の並べ替えの COLLATE");}
@@ -136,7 +136,7 @@ internal sealed partial class SqlBinder(TranslationCatalog catalog,string xmlNam
                 }
             }
             if(!select.Distinct&&!select.HasAggregates&&select.GroupBy.Count==0){
-                var key=column??this.BindScalar(expression,select.Scope,false);
+                var key=column??this.WithWindows(select.Scope,()=>this.BindScalar(expression,select.Scope,false));
                 var suffix=select.Items.Count;
                 string name;
                 do{name="__seamless_order_"+(suffix++).ToString(global::System.Globalization.CultureInfo.InvariantCulture);}
@@ -181,8 +181,9 @@ internal sealed partial class SqlBinder(TranslationCatalog catalog,string xmlNam
         var recursive=this.BindSpecification(step,null);
         if(recursive.Distinct||recursive.HasAggregates||recursive.GroupBy.Count!=0||recursive.Having is not null
             ||!BoundTree.RowsUnder(recursive.From).Any(row=>row.LocalSource==input&&!row.Nullable)
+            ||recursive.Items.Any(static item=>BoundTree.Windows(item.Expression).Any())
             ||!recursive.Items.Select(item=>item.Expression.Type).SequenceEqual(types)){
-            throw Unsupported(step,"SQLT004","再帰項の列型、結合または集約");
+            throw Unsupported(step,"SQLT004","再帰項の列型、結合、集約または OVER");
         }
         this.recursiveSource=output;
         return(start,recursive,types);
@@ -275,6 +276,7 @@ internal sealed partial class SqlBinder(TranslationCatalog catalog,string xmlNam
         if(query.ForClause is not null){
             throw Unsupported(query.ForClause,"SQLT034","FOR XML・FOR JSON");
         }
+        if(query.WindowClause is not null){throw Unsupported(query.WindowClause,"SQLT091","WINDOW 句。OVER の中に直接書けば変換できる");}
         var scope=new BoundScope(outer);
         BoundFrom? from=null;
         var joins=new List<(BoundJoinFrom Join,BooleanExpression Condition)>();
@@ -339,7 +341,7 @@ internal sealed partial class SqlBinder(TranslationCatalog catalog,string xmlNam
                     }
                     break;
                 case SelectScalarExpression scalar:{
-                    var bound=this.BindScalar(scalar.Expression,scope,aggregateAllowed);
+                    var bound=this.WithWindows(scope,()=>this.BindScalar(scalar.Expression,scope,aggregateAllowed));
                     var name=scalar.ColumnName?.Value;
                     if(name is null&&scalar.Expression is ColumnReferenceExpression reference){
                         name=reference.MultiPartIdentifier.Identifiers[^1].Value;
@@ -366,7 +368,8 @@ internal sealed partial class SqlBinder(TranslationCatalog catalog,string xmlNam
             if(select.HasAggregates){throw Unsupported(query,"SQLT033","集約と一緒の TOP");}
             select.Top=top with{Order=[..(query.OrderByClause?.OrderByElements??[]).Select(element=>(OrderKey(element.Expression),element.SortOrder==SortOrder.Descending))]};
         }
-        return select;
+        // 並べ替えと行の数が後から決まる問い合わせでは、決まってから整える。
+        return allowOrderBy?select:this.SettleWindows(select,query);
 
         BoundExpression OrderKey(ScalarExpression expression){
             BoundExpression key;
@@ -374,7 +377,7 @@ internal sealed partial class SqlBinder(TranslationCatalog catalog,string xmlNam
             if(expression is IntegerLiteral ordinal&&int.TryParse(ordinal.Value,out var number)&&number>=1&&number<=select.SelectItems.Count){key=select.SelectItems[number-1].Expression;}
             else if(expression is ColumnReferenceExpression{Collation:null,MultiPartIdentifier.Identifiers:[var alias]}
                 &&select.SelectItems.Where(item=>item.Name.Equals(alias.Value,StringComparison.OrdinalIgnoreCase)).Take(2).ToArray() is [var named]){key=named.Expression;}
-            else{key=this.BindScalar(expression,scope,false);}
+            else{key=this.WithWindows(scope,()=>this.BindScalar(expression,scope,false));}
             if(SqlTypeRules.IsString(key.Type)&&key.Type.Collation is{} collation&&!Query.SqlValues.IsSupportedCollation(collation)){
                 throw Unsupported(expression,"SQLT030",$"ORDER BY の照合順序 {collation}");
             }

@@ -222,6 +222,7 @@ internal sealed partial class MySqlReader(MySqlContext context,string connection
         MySqlIs test=>this.Test(test),
         MySqlBetween between=>this.Between(between),
         MySqlInList list=>this.InList(list),
+        MySqlInQuery or MySqlExists or MySqlScalarQuery when this.repeats=>throw ReadsInLoop(),
         MySqlInQuery query=>this.InQuery(query),
         MySqlLike like=>this.Split(like)??this.Like(like),
         MySqlExists exists=>new("EXISTS("+this.Query(exists.Query,null).Sql+")",MySqlKind.Integer,""){IsCondition=true,IsKnown=true},

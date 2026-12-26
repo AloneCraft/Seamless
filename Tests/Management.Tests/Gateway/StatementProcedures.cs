@@ -37,6 +37,12 @@ public sealed class StatementProcedures(ITestOutputHelper output){
         ""","""
         CREATE TABLE dbo.Other(No int IDENTITY(1,1) NOT NULL PRIMARY KEY,Note nvarchar(60) NOT NULL)
         ""","""
+        CREATE TABLE dbo.Kind(Id int NOT NULL PRIMARY KEY)
+        ""","""
+        CREATE TABLE dbo.Kinded(Id int NOT NULL PRIMARY KEY,KindId int NOT NULL REFERENCES dbo.Kind(Id))
+        ""","""
+        CREATE TRIGGER dbo.KindedInserted ON dbo.Kinded AFTER INSERT AS BEGIN SET NOCOUNT ON; INSERT INTO dbo.Kind(Id) SELECT KindId FROM inserted; END
+        ""","""
         CREATE TRIGGER dbo.StockDeleted ON dbo.Stock AFTER DELETE AS BEGIN SET NOCOUNT ON; INSERT INTO dbo.Log(Note) SELECT N'削除 '+Name FROM deleted; END
         ""","""
         CREATE TRIGGER dbo.StockUpdated ON dbo.Stock AFTER UPDATE AS BEGIN SET NOCOUNT ON; INSERT INTO dbo.Log(Note) SELECT N'更新 '+Name FROM inserted; END
@@ -151,6 +157,34 @@ public sealed class StatementProcedures(ITestOutputHelper output){
             IF @kind=8 EXEC dbo.AddIncoming;
             SELECT @scope=SCOPE_IDENTITY()-@first,@last=@@IDENTITY-@first;
             INSERT dbo.Log(Note) VALUES(CONCAT(ISNULL(CONVERT(varchar(10),@scope),'NULL'),' ',ISNULL(CONVERT(varchar(10),@last),'NULL')));
+        END
+        ""","""
+        CREATE PROCEDURE dbo.ParentTooLate AS
+        BEGIN
+            INSERT dbo.Kinded(Id,KindId) VALUES(1,50);
+        END
+        ""","""
+        CREATE PROCEDURE dbo.TruncateRows @kind int AS
+        BEGIN
+            DECLARE @count int=-1,@note nvarchar(100);
+            TRUNCATE TABLE dbo.Other;
+            INSERT dbo.Other(Note) VALUES(N'a'),(N'b'),(N'c');
+            IF @kind=0 BEGIN TRUNCATE TABLE dbo.Other; SET @count=@@ROWCOUNT; END;
+            IF @kind=1 BEGIN BEGIN TRANSACTION; TRUNCATE TABLE dbo.Other; INSERT dbo.Other(Note) VALUES(N'd'); ROLLBACK; END;
+            IF @kind=2 BEGIN BEGIN TRANSACTION; SAVE TRANSACTION half; TRUNCATE TABLE dbo.Other; INSERT dbo.Other(Note) VALUES(N'd'); ROLLBACK TRANSACTION half; COMMIT; END;
+            IF @kind=3 BEGIN BEGIN TRANSACTION; TRUNCATE TABLE dbo.Other; INSERT dbo.Other(Note) VALUES(N'd'); COMMIT; END;
+            IF @kind=4 BEGIN SET IDENTITY_INSERT dbo.Other ON; TRUNCATE TABLE dbo.Other; INSERT dbo.Other(No,Note) VALUES(20,N'd'); SET IDENTITY_INSERT dbo.Other OFF; END;
+            IF @kind=5 TRUNCATE TABLE dbo.Stock;
+            IF @kind=6 TRUNCATE TABLE dbo.Kind;
+            IF @kind=7 BEGIN
+                BEGIN TRANSACTION;
+                BEGIN TRY TRUNCATE TABLE dbo.Kind; END TRY
+                BEGIN CATCH SET @note=CONCAT(ERROR_NUMBER(),' ',ERROR_STATE(),' ',ERROR_SEVERITY(),' ',XACT_STATE()); END CATCH;
+                ROLLBACK;
+            END;
+            INSERT dbo.Log(Note) VALUES(CONCAT(@count,' ',SCOPE_IDENTITY(),' ',@note));
+            INSERT dbo.Other(Note) VALUES(N'e');
+            INSERT dbo.Log(Note) SELECT CONCAT(No,' ',Note) FROM dbo.Other ORDER BY No;
         END
         """];
 
@@ -270,6 +304,43 @@ public sealed class StatementProcedures(ITestOutputHelper output){
                     sql.Insert("dbo","Log",["Note"],[state]);
                     return sql.ReturnStatus;
                 }
+                [Procedure]public static int ParentTooLate(this global::{{ns}}.dbo.IReader q,IProcedureExecution sql){
+                    sql.Insert("dbo","Kinded",["Id","KindId"],[(1,50)]);
+                    return sql.ReturnStatus;
+                }
+                [Procedure]public static int TruncateRows(this global::{{ns}}.dbo.IReader q,IProcedureExecution sql,int kind){
+                    var count=-1;
+                    string? note=null;
+                    void Add(string note)=>sql.Insert("dbo","Other",["Note"],[note]);
+                    sql.Truncate("dbo","Other");
+                    sql.Insert("dbo","Other",["Note"],["a","b","c"]);
+                    if(kind==0){sql.Truncate("dbo","Other");count=sql.LastRowCount;}
+                    if(kind==1){sql.BeginTransaction();sql.Truncate("dbo","Other");Add("d");sql.RollbackTransaction();}
+                    if(kind==2){sql.BeginTransaction();sql.SaveTransaction("half");sql.Truncate("dbo","Other");Add("d");sql.RollbackTransaction("half");sql.CommitTransaction();}
+                    if(kind==3){sql.BeginTransaction();sql.Truncate("dbo","Other");Add("d");sql.CommitTransaction();}
+                    if(kind==4){
+                        sql.AllowExplicitIdentity("dbo","Other",true);
+                        sql.Truncate("dbo","Other");
+                        sql.Insert("dbo","Other",["No","Note"],[(20,"d")]);
+                        sql.AllowExplicitIdentity("dbo","Other",false);
+                    }
+                    if(kind==5){sql.Truncate("dbo","Stock");}
+                    if(kind==6){sql.Truncate("dbo","Kind");}
+                    if(kind==7){
+                        sql.BeginTransaction();
+                        using(sql.EnterTry()){
+                            try{sql.Truncate("dbo","Kind");}
+                            catch(Exception error) when(sql.CanCatch(error)){
+                                using(sql.EnterCatch(error)){note=$"{sql.Error!.Number} {sql.Error.State} {sql.Error.Severity} {sql.TransactionState}";}
+                            }
+                        }
+                        sql.RollbackTransaction();
+                    }
+                    sql.Insert("dbo","Log",["Note"],[$"{count} {sql.ScopeIdentity} {note}"]);
+                    Add("e");
+                    sql.Insert("dbo","Log",["Note"],q.Other.AsEnumerable().OrderBy(row=>row.No).Select(row=>row.No+" "+row.Note));
+                    return sql.ReturnStatus;
+                }
                 [Procedure]public static int KeepState(this global::{{ns}}.dbo.IReader q,IProcedureExecution sql){
                     sql.SuppressRowCountNotification();
                     var owner=new object();
@@ -335,6 +406,8 @@ public sealed class StatementProcedures(ITestOutputHelper output){
         new("主キーと一意の値を入れ替える","(1,N'a',10,NULL),(2,N'b',20,NULL)","(1,1,2,N'b',0,NULL),(2,2,1,N'a',0,NULL)","MoveStock"),
         new("行の並びを渡す","","","PassRows"),
         ..Enumerable.Range(0,7).Select(static kind=>new Case("番号を自分で書く "+kind,"","","NumberLog "+kind)),
+        new("トリガーが親を後から足す","","","ParentTooLate"),
+        ..Enumerable.Range(0,8).Select(static kind=>new Case("全部の行を消す "+kind,"(1,N'a',10,NULL),(2,N'b',20,1)","","TruncateRows "+kind)),
         ..Enumerable.Range(0,9).Select(static kind=>new Case("最後の番号 "+kind,"","(1,1,1,N'一',1,NULL)","LastNumber "+kind)),
         ..Enumerable.Range(0,6).Select(static kind=>new Case("順序の番号 "+kind,"","(1,1,1,N'一',1,NULL),(2,1,1,N'二',1,NULL),(3,1,1,N'三',1,NULL)","NextNumbers "+kind))
     ];

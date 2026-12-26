@@ -147,6 +147,7 @@ internal sealed partial class PostgreSqlWriter{
             }
             case{Kind:StatementKind.InsertFromInserted,Relations:[var target],Columns:{} columns,Arguments:{} arguments}:{
                 var (owner,table)=this.TriggerTarget(target,columns);
+                this.RefuseLostDefaults(owner,table,columns);
                 this.triggerScopes.Add([]);
                 var from=this.TriggerFrom(statement.From??new(Table:new("inserted",null,null)));
                 var values=columns.Select((column,index)=>this.TriggerStored(arguments[index],owner,table,column)).ToArray();

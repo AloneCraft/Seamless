@@ -210,6 +210,7 @@ internal sealed partial class CSharpEmitter{
         BoundAggregate aggregate=>aggregate.Kind is not("COUNT" or "COUNT_BIG"),
         BoundCall{Arguments:var arguments,Method:var method}=>!NeverNullCall.IsMatch(method)||arguments.Any(static argument=>argument.Expression is{} value&&MayBeNull(value)),
         BoundGrouping=>false,
+        BoundWindow window=>window.Function is not("ROW_NUMBER" or "RANK" or "DENSE_RANK" or "COUNT"),
         _=>true
     };
     [GeneratedRegex(@"\A(\([a-z]+\??\))?-?[0-9.]+[md]?\z",RegexOptions.CultureInvariant)]
@@ -265,6 +266,8 @@ internal sealed partial class CSharpEmitter{
                     operand=AtRunTime(operand);
                 }
                 if(operand.Type!=type){operand=Cast(type=="decimal"?Checked(operand):operand,type);}
+                // checked の中の -x?.y は、C# のコンパイラーの誤りで、動かないプログラムになる(.NET SDK 10.0.405)。引き算なら正しい。
+                if(type is "int" or "long"&&operand.Code.Contains("?.",StringComparison.Ordinal)){return new("0-"+Wrap(operand,Multiplicative),Additive,type,operand.Nullable,true);}
                 return new("-"+(operand.Code.StartsWith('-')?$"({operand.Code})":Wrap(operand,Unary)),Unary,type,operand.Nullable,type!="decimal"||operand.Overflows);
             }
             case BoundConvert{Style:-1} convert when Clr(convert.Operand.Type)==type:

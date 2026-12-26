@@ -15,7 +15,7 @@ using ScriptDom=Microsoft.SqlServer.TransactSql.ScriptDom;
 namespace Seamless.Database.SqlServer;
 
 /// <summary>SQL Server のスカラー関数を生成時に型付き C# へ変換する。</summary>
-public static class SqlServerRoutineCompiler{
+public static partial class SqlServerRoutineCompiler{
     public const string CompilerProfile="SqlServerScalarTinyintCaseNvarcharV1";
     internal const string ScalarExpressionProfile="SqlServerScalarExpressionV1";
     private const string OwnerRestoreProfile="SqlServerScalarOwnerRestoreV1";
@@ -228,10 +228,19 @@ public static class SqlServerRoutineCompiler{
         var binder=new SqlBinder(catalog,variables:variables,useDefaultSession:false);
         var emitter=new CSharpEmitter(){TextRules=catalog.TextRules};
         var scope=new BoundScope(null);
+        var resultType=ExpressionType(routine.ReturnType!,collation);
+        var statements=preceding?.ToArray()??[];
+        if(HasFlow([..statements,new ScriptDom.ReturnStatement{Expression=expression}])){
+            // T-SQL の変数は大文字と小文字を区別しないので、C# の名前も区別せずに重なりを避ける。
+            var names=new HashSet<string>(["q",..identifiers],StringComparer.OrdinalIgnoreCase);
+            emitter=new(){TextRules=catalog.TextRules,ReservedNames=names};
+            var writer=new FlowWriter(routine,binder,emitter,variables,names,value=>Returned(value,names,plain:true));
+            return Complete(writer.Write([..statements,new ScriptDom.ReturnStatement{Expression=expression}],parameterNames,collation));
+        }
         var locals=new Dictionary<string,(string Name,SqlTypeDescriptor Type)>(StringComparer.Ordinal);
         var bodyPrefix=new StringBuilder();
         var nextLocal=0;
-        foreach(var statement in preceding??[]){
+        foreach(var statement in statements){
             AppendStatement(statement,allowDeclaration:true);
         }
         void AppendStatement(ScriptDom.TSqlStatement statement,bool allowDeclaration){
@@ -288,31 +297,46 @@ public static class SqlServerRoutineCompiler{
                     throw new Unsupported($"関数本体の {statement.GetType().Name} は C# 変換に未対応です。");
             }
         }
-        var resultType=ExpressionType(routine.ReturnType!,collation);
-        var bound=Bind(expression,resultType);
-        if(binder.Warnings.Count!=0){throw new Unsupported(binder.Warnings[0].Message);}
-        var result=emitter.ScalarResult(bound);
-        var output=routine.ReturnType!;
-        var body=$"return {result};";
-        if(output.RuntimeType==typeof(Types.Bit)){
-            var local="__seamlessResult";
-            while(!identifiers.Add(local)){local+="_";}
-            var bit="global::Seamless.Database.SqlServer.Types.Bit";
-            if(output.IsNullable){body=$"var {local}=({result});if(!{local}.HasValue){{return null;}}if({local}.Value){{return {bit}.One;}}return {bit}.Zero;";}
-            else{body=$"if(({result}).Value){{return {bit}.One;}}return {bit}.Zero;";}
-        }else if(!output.IsNullable){
-            if(resultType.Name is "xml"||SqlTypeRules.IsString(resultType)||SqlTypeRules.IsBinary(resultType)){body=$"return ({result})!;";}
-            else{body=$"return ({result}).Value;";}
-        }
-        body=bodyPrefix.ToString()+body;
-        if(nullOnNullInput){
-            var nullable=routine.Parameters.Where(static parameter=>parameter.Type.IsNullable).Select(parameter=>parameterNames[parameter.Name]+" is null").ToArray();
-            if(nullable.Length>0){
-                if(!output.IsNullable){throw new Unsupported("NULL を返す関数の戻り値メタデータが NULL 非許容です。");}
-                body=$"if({string.Join("||",nullable)}){{return null;}}{body}";
+        var result=Returned(expression,identifiers);
+        return Complete(bodyPrefix+result);
+
+        // 値を戻り値の型にして返す文。
+        string Returned(ScriptDom.ScalarExpression value,HashSet<string> names,bool plain=false){
+            var result=emitter.ScalarResult(Bind(value,resultType));
+            if(plain&&routine.ReturnType!.IsNullable){
+                result=Constant.Replace(result,"${value}");
+                if(result=="null"){return "return null;";}
+                if(routine.ReturnType.RuntimeType==typeof(Types.Bit)){
+                    const string name="global::Seamless.Database.SqlServer.Types.Bit";
+                    return result switch{
+                        "true"=>$"return {name}.One;",
+                        "false"=>$"return {name}.Zero;",
+                        _=>$"return ({result}) switch{{true=>{name}.One,false=>{name}.Zero,null=>null}};"
+                    };
+                }
             }
+            var output=routine.ReturnType!;
+            if(output.RuntimeType==typeof(Types.Bit)){
+                var bit="global::Seamless.Database.SqlServer.Types.Bit";
+                if(!output.IsNullable){return $"if(({result}).Value){{return {bit}.One;}}return {bit}.Zero;";}
+                var local="__seamlessResult";
+                while(!names.Add(local)){local+="_";}
+                return $"var {local}=({result});if(!{local}.HasValue){{return null;}}if({local}.Value){{return {bit}.One;}}return {bit}.Zero;";
+            }
+            if(output.IsNullable){return $"return {result};";}
+            return resultType.Name is "xml"||SqlTypeRules.IsString(resultType)||SqlTypeRules.IsBinary(resultType)?$"return ({result})!;":$"return ({result}).Value;";
         }
-        return new(body,Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(definition))),ScalarExpressionProfile);
+        GeneratedRoutineImplementation Complete(string body){
+            if(binder.Warnings.Count!=0){throw new Unsupported(binder.Warnings[0].Message);}
+            if(nullOnNullInput){
+                var nullable=routine.Parameters.Where(static parameter=>parameter.Type.IsNullable).Select(parameter=>parameterNames[parameter.Name]+" is null").ToArray();
+                if(nullable.Length>0){
+                    if(!routine.ReturnType!.IsNullable){throw new Unsupported("NULL を返す関数の戻り値メタデータが NULL 非許容です。");}
+                    body=$"if({string.Join("||",nullable)}){{return null;}}{body}";
+                }
+            }
+            return new(body,Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(definition))),ScalarExpressionProfile);
+        }
 
         BoundExpression Bind(ScriptDom.ScalarExpression input,SqlTypeDescriptor target)=>
             binder.Convert(binder.BindScalar(input,scope,false),target,input,explicitConversion:true);

@@ -86,6 +86,19 @@ public sealed partial class ExternalOracle(ITestOutputHelper output){
         Assert.False(plain.IsNNEEncrypted);
     }
 
+    /// <summary>画面(tools/vscode-rel/ui/connection.js)が作る形の文で、実物につながる。文の形は、画面の試験(explorer.test.js)と同じにする。</summary>
+    [ExternalOracleFact]public async Task TheConnectionTextOfTheScreenOpens(){
+        var user=Server.Request.ConnectionString.Split("User Id=")[1];
+        foreach(var (choice,encrypted) in new[]{("",true),(";Encrypt=False",false)}){
+            var request=Server.Request with{ConnectionString=$"Data Source=\"{Server.Address}\";User Id=\"{user}\"{choice}"};
+            await using var connection=OracleVendor.Connection(vendor.Resolve(request,new Credentials()).ConnectionString);
+            await connection.OpenAsync();
+            Assert.Equal(encrypted,connection.IsNNEEncrypted);
+            // 画面の「接続」と同じ口。
+            await new ExternalTransferService(null,null,new Credentials(),vendors:[vendor]).ConnectAsync(request,default);
+        }
+    }
+
     /// <summary>Oracle から取り込み、Oracle へ書き出し、もう一度取り込んでも、同じ行になること。</summary>
     [ExternalOracleFact]public async Task TablesComeInAndGoOutAgain(){
         await using var server=new Server();

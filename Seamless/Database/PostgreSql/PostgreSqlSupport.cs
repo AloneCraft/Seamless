@@ -299,7 +299,7 @@ internal static partial class PostgreSqlSupport{
             :upper.Contains("_CI_AS",StringComparison.Ordinal)?"ks-level2":upper.Contains("_CI_AI",StringComparison.Ordinal)?"ks-level1":null;
         if(language is null||level is null){throw new NotSupportedException("同じ比べ方の照合順序を PostgreSQL に作れません。 "+name);}
         var rules=level=="ks-level3"?CollationRules(kana,width):"";
-        if(upper.EndsWith("_NOPAD",StringComparison.Ordinal)){
+        if(SqlCollation.Get(name).SeparatesQuotes){
             // 形の違う引用符を、元の引用符のすぐ後ろに並ぶ別の文字とする(SqlCollation と同じ)。rules を付けると locale の強さの設定は使われないので、rules の中に書く。
             rules="[strength "+level[^1]+"]"+rules+"&\\'"+string.Concat(SqlCollation.SingleQuotes.Select(static quote=>"<"+quote))+"&\\\""+string.Concat(SqlCollation.DoubleQuotes.Select(static quote=>"<"+quote));
         }

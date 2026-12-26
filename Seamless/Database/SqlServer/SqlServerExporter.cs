@@ -22,11 +22,21 @@ internal sealed class SqlServerExporter:DatabaseExporter{
             var separator=message.IndexOf(" — ",StringComparison.Ordinal);
             failures.Add(separator>0?new(message[..separator],message[(separator+3)..]):new(null,message));
         }
+        // 行を全部読むのは、形の問題が無くなってからにする。
+        if(!options.SchemaOnly&&failures.Count==0){
+            using(global::Seamless.Collections.Tsavorite.Scans.Lookup.RequestSequential())
+            using(var read=ExportRowReader.BeginRead(database,token)){
+                foreach(var table in plan.Tables){
+                    var definition=plan.Target.Schemas.Single(schema=>schema.Name==table.Schema).Tables.Single(item=>item.Name==table.Name);
+                    foreach(var reason in SqlServerKeys.Problems(read,table,definition,token)){failures.Add(new(table.Schema+"."+table.Name,reason));}
+                }
+            }
+        }
         // SQL Server で動く文そのものを読んで調べる。動きを合わせるための SET XACT_ABORT ON は足さず、知らせるだけにする。
-        var differences=plan.Objects.Where(item=>item.Kind==CompatibilityObjectKind.StoredProcedure&&ProcedureTranslator.Differences(item.Definition.Definition).StopsOnError)
+        var differences=plan.Differences.Concat(plan.Objects.Where(item=>item.Kind==CompatibilityObjectKind.StoredProcedure&&ProcedureTranslator.Differences(item.Definition.Definition).StopsOnError)
             .OrderBy(item=>item.Definition.Schema+"."+item.Definition.Name,StringComparer.Ordinal)
             .Select(item=>new CompatibilityIssue(item.Kind,item.Definition.Schema,item.Definition.Name,null,"PROCEDURE_CONTINUES_AFTER_ERROR",
-                "C# ではエラーの所で止まりますが、SQL Server では次の文へ進みます。",[]))
+                "C# ではエラーの所で止まりますが、SQL Server では次の文へ進みます。",[])))
             .Concat(options.SchemaOnly?[]:plan.Target.Schemas.SelectMany(static schema=>schema.Tables.Where(static table=>table.MemoryOptimized is not null)
                 .SelectMany(table=>table.Columns.Where(static column=>column.IsIdentity&&column.InitialIdentityValue is not null)
                     .Select(column=>new CompatibilityIssue(CompatibilityObjectKind.Column,schema.Name,table.Name,column.Name,"IDENTITY_POSITION_FROM_ROWS",

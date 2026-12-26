@@ -1056,16 +1056,10 @@ public sealed partial class NativeDatabaseCompiler{
                 if(!ReturnsSet(method)&&!HasUniqueRows(rows)){this.repeatedRows.Add(select);}
                 return rows;
             }
+            if(this.WindowRows(invocation) is{} numbered){return numbered;}
             if(owner=="Seamless.Database.SqlServer.Functions.SqlTop"&&invocation.ArgumentList.Arguments is [var limitedRows,var limit,..]){
                 var input=this.Query(limitedRows.Expression);
-                var order=invocation.ArgumentList.Arguments.Skip(2).Select(argument=>{
-                    if(argument.Expression is not TupleExpressionSyntax{Arguments:[{Expression:LambdaExpressionSyntax key},var direction,var collation]}
-                        ||this.Model(direction.Expression).GetConstantValue(direction.Expression,cancellationToken).Value is not bool descending){
-                        throw new Unsupported("NATIVE_UNSUPPORTED_LINQ","並べ替えの指定を読み取れません。",argument);
-                    }
-                    var value=this.Lambda(key);
-                    return new NativeOrdering(this.CollationOf(collation.Expression) is{} name&&value is not NativeColumnExpression?Collated(value,name):value,descending);
-                }).ToImmutableArray();
+                var order=this.Orderings(invocation.ArgumentList.Arguments.Skip(2));
                 var limited=input.Stages.Add(new NativeLimit(this.Expression(limit.Expression),method.Name=="TakePercent",order));
                 // 集合を返すなら、重なりうる行から取った後の重なりを除く。列挙を返すなら、重なりを残す。
                 return input with{Stages=ReturnsSet(method)&&this.MayRepeat(input)?limited.Add(this.Distinct(method.TypeArguments[0],invocation)):limited};
@@ -2233,6 +2227,7 @@ public sealed partial class NativeDatabaseCompiler{
         }
 
         private NativeExpression Expression(ExpressionSyntax expression){
+            if(this.WindowExpression(expression) is{} numbered){return numbered;}
             if(this.Model(expression).GetConstantValue(expression,cancellationToken).HasValue is false&&this.PlainExpression(expression) is{} plain){return plain;}
             if(this.procedureWindow is not null&&this.StatementExpression(expression) is{} statementValue){return statementValue;}
             if(this.FlowExpression(expression) is{} flowValue){return flowValue;}
@@ -2704,7 +2699,7 @@ public sealed partial class NativeDatabaseCompiler{
             name="";
             row=null;
             if(expression is MemberAccessExpressionSyntax member&&this.Symbol(member) is{} symbol){
-                var prefix=member.Expression;
+                var prefix=this.WithoutWindow(member.Expression);
                 if(this.Symbol(prefix) is{} root&&(root is IParameterSymbol||this.groupRows.ContainsValue(root))){
                     name=this.ColumnName(symbol);
                     row=root;

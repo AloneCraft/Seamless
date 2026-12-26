@@ -278,6 +278,41 @@ GO
 CREATE VIEW dbo.RankRows AS
 SELECT Id,RANK() OVER(ORDER BY P) AS Place,DENSE_RANK() OVER(ORDER BY P) AS Dense FROM dbo.Operands
 GO
+-- @RankTexts 並び順
+-- 文字の順位と、照合順序で同じとみなす文字の組。記号と絵文字は、照合順序の表の違いで並びが変わるので外す。
+CREATE VIEW dbo.RankTexts AS
+SELECT Id,RANK() OVER(ORDER BY Name) AS Place,COUNT(*) OVER(PARTITION BY Name) AS Same,DENSE_RANK() OVER(ORDER BY Code DESC) AS Dense FROM dbo.Texts WHERE Id<9 OR Id>14
+GO
+-- @NeighborRows 並び順
+-- 前後の行の値。無い行の代わりの値は、読む値の型になる。
+CREATE VIEW dbo.NeighborRows AS
+SELECT Id,LAG(A) OVER(ORDER BY Id) AS Back,LAG(P,2,-1) OVER(ORDER BY Id) AS Back2,LEAD(M,1,1.23456) OVER(PARTITION BY B ORDER BY Id) AS Ahead,A-LAG(A,1,0) OVER(ORDER BY Id) AS Step FROM dbo.Operands
+GO
+-- @NeighborTexts 並び順
+-- 前後の行の文字。代わりの文字は、列の長さで切られる。
+CREATE VIEW dbo.NeighborTexts AS
+SELECT Id,LAG(Name) OVER(ORDER BY Id) AS Back,LEAD(Code,2,'none at all') OVER(ORDER BY Id) AS Ahead FROM dbo.Texts
+GO
+-- @PartTotals 集約
+-- 行を減らさずに、同じ組の行を集計する。
+CREATE VIEW dbo.PartTotals AS
+SELECT Id,COUNT(*) OVER() AS N,COUNT(A) OVER(PARTITION BY B) AS C,SUM(A) OVER(PARTITION BY B) AS S,AVG(A) OVER() AS V,SUM(P) OVER(PARTITION BY B) AS Ps,AVG(P) OVER(PARTITION BY B) AS Pa,MIN(P) OVER(PARTITION BY B) AS Least,MAX(M) OVER() AS Most FROM dbo.Operands
+GO
+-- @RunningTotals 集約
+-- 累計。ORDER BY だけなら、同じ順位の行をまとめて足す。
+CREATE VIEW dbo.RunningTotals AS
+SELECT Id,SUM(A) OVER(ORDER BY A) AS Tied,SUM(A) OVER(ORDER BY Id ROWS UNBOUNDED PRECEDING) AS Rows1,COUNT(*) OVER(PARTITION BY B ORDER BY A DESC) AS C,MAX(P) OVER(ORDER BY Id ROWS BETWEEN 1 PRECEDING AND 1 FOLLOWING) AS Near FROM dbo.Operands
+GO
+-- @PastTotals 集約
+-- 今の行の入らない範囲。1行も無ければ、数は 0、合計は NULL。
+CREATE VIEW dbo.PastTotals AS
+SELECT Id,COUNT(*) OVER(ORDER BY Id ROWS BETWEEN 2 PRECEDING AND 1 PRECEDING) AS C,SUM(A) OVER(ORDER BY Id ROWS BETWEEN 2 PRECEDING AND 1 PRECEDING) AS S,MIN(P) OVER(ORDER BY Id ROWS BETWEEN 1 FOLLOWING AND 2 FOLLOWING) AS L FROM dbo.Operands
+GO
+-- @RankedGroups 集約
+-- まとめた後の行に、順位と全体の合計を付ける。
+CREATE VIEW dbo.RankedGroups AS
+SELECT CustomerId,SUM(Total) AS S,RANK() OVER(ORDER BY SUM(Total) DESC) AS Place,SUM(SUM(Total)) OVER() AS Whole,COUNT(*) OVER() AS N FROM dbo.Orders GROUP BY CustomerId HAVING COUNT(*)>0
+GO
 -- @EqualIgnoresCase 文字の比較
 -- 大文字と小文字、後ろの空白を区別しない等しさ。
 CREATE VIEW dbo.EqualIgnoresCase AS
@@ -2207,6 +2242,21 @@ BEGIN
     WITH a AS(SELECT Stock,ROW_NUMBER() OVER(ORDER BY Stock DESC) AS R FROM dbo.Work WHERE Stock>0) UPDATE a SET Stock=R*100;
     SET @n=@@ROWCOUNT;
     SELECT @n AS Changed;
+END
+GO
+-- @WithNumbered 名前を付けた問い合わせ
+-- 番号を付けて、組ごとに1番目の行だけを残す。
+CREATE PROCEDURE dbo.WithNumbered AS
+BEGIN
+    SET NOCOUNT ON;
+    DECLARE @n int;
+    BEGIN TRAN;
+    DELETE dbo.Journal;
+    INSERT dbo.Work(Id,Code,Stock) VALUES(4,N'four',5),(5,N'five',3),(6,N'six',5);
+    WITH same AS(SELECT Id,ROW_NUMBER() OVER(PARTITION BY Stock ORDER BY Id) AS N FROM dbo.Work) DELETE same WHERE N>1;
+    SET @n=@@ROWCOUNT;
+    COMMIT;
+    SELECT @n AS Gone;
 END
 GO
 -- @WithRecursion 名前を付けた問い合わせ

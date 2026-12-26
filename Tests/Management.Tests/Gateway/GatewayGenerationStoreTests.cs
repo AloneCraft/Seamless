@@ -360,8 +360,10 @@ public sealed class GatewayGenerationStoreTests{
         var text=new DatabaseType(DatabaseTypeKind.String,false,MaximumLength:20,SqlTypeName:"nvarchar"){Collation=collation};
         ColumnCatalog Computed(int ordinal,string name,DatabaseType type,string formula)=>new(ordinal,name,type,false,ComputedDefinition:formula){ComputedExpression=SqlServerConstraintExpression.ParseComputed(formula)};
         CheckConstraintCatalog Check(string name,string formula)=>new(name,formula,false){Expression=SqlServerConstraintExpression.Parse(formula,check:true)};
+        const string hasNote="CASE WHEN [Note] IS NULL THEN CONVERT(bit,0) ELSE CONVERT(bit,1) END";
         var table=new TableCatalog("Words",[new(0,"Id",integer,false),new(1,"Word",text,false),new(2,"N",integer,false),
-            Computed(3,"Joined",text,"CONCAT([Word],N'-',[Word])"),Computed(4,"Twice",integer,"[N]*2")],new("PK_Words",[new("Id",false)]),
+            Computed(3,"Joined",text,"CONCAT([Word],N'-',[Word])"),Computed(4,"Twice",integer,"[N]*2"),new(5,"Note",text with{IsNullable=true},false),
+            Computed(6,"HasNote",new(DatabaseTypeKind.Boolean,true,SqlTypeName:"bit"),hasNote)],new("PK_Words",[new("Id",false)]),
             checkConstraints:[Check("CK_Joined","[Joined]<>N'z-z'"),Check("CK_Twice","[Twice]<100")]);
         ViewCatalog[] views=viewed?[new("Seen",[new(0,"Id",integer,false)],null,"CREATE VIEW dbo.Seen AS SELECT Id FROM dbo.Words")]:[];
         var root=Path.Combine(data,"imported-computed-"+Guid.NewGuid().ToString("N"));
@@ -371,13 +373,13 @@ public sealed class GatewayGenerationStoreTests{
             var engine=new SqlExecutionEngine(host.Databases);
             using var session=new SessionContext(171,"a");
             void Execute(string sql){foreach(var result in engine.ExecuteBatch(sql,session)){foreach(var _ in result.Rows){}}}
-            Execute("INSERT dbo.Words(Id,Word,N) VALUES(1,N'a',4),(2,N'日本',5)");
+            Execute("INSERT dbo.Words(Id,Word,N,Note) VALUES(1,N'a',4,NULL),(2,N'日本',5,N'')");
             Execute("BEGIN TRANSACTION; UPDATE dbo.Words SET Word=N'b',N=6 WHERE Id=1; COMMIT TRANSACTION");
             Assert.Equal(547,Assert.Throws<SqlQueryException>(()=>Execute("INSERT dbo.Words(Id,Word,N) VALUES(3,N'z',1)")).Number);
             Assert.Equal(547,Assert.Throws<SqlQueryException>(()=>Execute("UPDATE dbo.Words SET Word=N'z' WHERE Id=2")).Number);
             Assert.Equal(547,Assert.Throws<SqlQueryException>(()=>Execute("UPDATE dbo.Words SET N=50 WHERE Id=2")).Number);
             Assert.Equal(271,Assert.Throws<SqlQueryException>(()=>Execute("UPDATE dbo.Words SET Twice=1")).Number);
-            Assert.Equal(new object?[]{"Joined","Twice"},engine.Execute("SELECT name FROM sys.computed_columns WHERE object_id=OBJECT_ID('dbo.Words') ORDER BY column_id",session).Rows.Select(static row=>row[0]));
+            Assert.Equal(new object?[]{"Joined","Twice","HasNote"},engine.Execute("SELECT name FROM sys.computed_columns WHERE object_id=OBJECT_ID('dbo.Words') ORDER BY column_id",session).Rows.Select(static row=>row[0]));
             Verify(engine,session);
         }
         using(var host=await GatewayDatabaseHost.OpenAsync(root,compiler,options)){
@@ -386,7 +388,7 @@ public sealed class GatewayGenerationStoreTests{
         }
 
         static void Verify(SqlExecutionEngine engine,SessionContext session)=>
-            Assert.Equal(["1|b|6|b-b|12","2|日本|5|日本-日本|10"],engine.Execute("SELECT * FROM dbo.Words ORDER BY Id",session).Rows.Select(static row=>string.Join('|',row)));
+            Assert.Equal(["1|b|6|b-b|12||False","2|日本|5|日本-日本|10||True"],engine.Execute("SELECT * FROM dbo.Words ORDER BY Id",session).Rows.Select(static row=>string.Join('|',row)));
     }
 
     [Fact,Trait("Category","Integration")]

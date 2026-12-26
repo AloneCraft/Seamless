@@ -110,6 +110,7 @@ internal sealed class OracleProcedureFlow(NativeExpressionTypes types,OracleText
                 return true;
             }
             case NativeProcedureLoopExit:this.Repeat(state);return false;
+            case NativeScalarReturn:return false;
             case NativeProcedureExit exit:
                 if(exit.Value is{} value){
                     this.Use(state,value);

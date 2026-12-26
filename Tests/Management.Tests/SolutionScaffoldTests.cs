@@ -46,6 +46,28 @@ public sealed class SolutionScaffoldTests:IDisposable{
     [InlineData("A.slnx","<Solution><Project Path=\"x/x.csproj\"/></Solution>")]
     public void PlacesWithOtherProjectsAreRefused(string file,string text)=>
         Assert.NotNull(SolutionScaffold.Inspect(this.Folder("Refused",(file,text))).Reason);
+    /// <summary>前の作成が途中で終わり、作業用のフォルダーが残っていても、また作れる。</summary>
+    [Fact]
+    public async Task WorkFilesLeftByAnInterruptedCreationDoNotStopTheNextOne(){
+        var folder=this.Folder("Left");
+        var left=Path.Combine(folder,".seamless","new-"+Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(Path.Combine(left,"Shop.Schema"));
+        File.WriteAllText(Path.Combine(left,"Shop.Schema","Shop.Schema.csproj"),"<Project/>");
+        Assert.Null(SolutionScaffold.Inspect(folder).Reason);
+        await using(new WorkFolder(folder,"new")){Assert.False(Directory.Exists(left));}
+    }
+    /// <summary>ほかのプログラムが作業用のフォルダーを一瞬だけ開いていても、終わった処理を失敗にしない。</summary>
+    [Fact]
+    public async Task RemovingWorkFilesWaitsForAnotherProgramToLetGo(){
+        var work=Path.Combine(this.Folder("Held",("work/a.txt","")),"work");
+        var reading=new FileStream(Path.Combine(work,"a.txt"),FileMode.Open,FileAccess.Read,FileShare.Read);
+        var removing=WorkFolder.RemoveAsync(work);
+        await Task.Delay(300);
+        Assert.False(removing.IsCompleted);
+        reading.Dispose();
+        await removing;
+        Assert.False(Directory.Exists(work));
+    }
     /// <summary>Visual Studio は、作ったファイルを利用者の書き方へ整え直す。整え直しただけの空の構成へは取り込める。</summary>
     [Theory]
     [InlineData("namespace Shop.Schema;\npublic sealed partial class ApplicationDatabase(Seamless.Database.DatabaseContainerOptions options):Seamless.Database.DatabaseContainer(options);",true)]

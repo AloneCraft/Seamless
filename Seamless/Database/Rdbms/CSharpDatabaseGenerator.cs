@@ -1499,13 +1499,15 @@ public static partial class CSharpDatabaseGenerator {
         };
     }
 
-    // SQL Server のキーは nvarchar(max) にできない。
+    // SQL Server のキーは nvarchar(max) にできない。文字の計算列の長さは、読む列の長さで決まる。
     private static bool NeedsBoundedText(string name,TableCatalog table)=>
         table.PrimaryKey?.Columns.Any(key=>key.Name==name)==true||
         table.UniqueKeys.Any(index=>index.Columns.Any(key=>key.Name==name))||
         table.ForeignKeys.Any(index=>index.Columns.Any(key=>key.Column==name))||
         table.SecondaryIndexes.Any(index=>index.Column==name)||
         table.MemoryOptimized is not null||
+        table.Columns.Any(column=>column is{ComputedDefinition:{} sql,Type.Kind:DatabaseTypeKind.String}
+            &&(column.ComputedExpression??SqlServerConstraintExpression.ParseComputed(sql))?.ReferencedColumns().Contains(name)==true)||
         table.AdditionalIndexes?.Any(index=>index.Definition is{} definition&&
             (definition.Kind==SqlAdditionalIndexKind.ClusteredColumnstore||definition.Keys.Any(key=>key.Name==name)))==true;
 

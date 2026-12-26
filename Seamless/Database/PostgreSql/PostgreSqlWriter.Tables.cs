@@ -24,6 +24,24 @@ internal sealed partial class PostgreSqlWriter{
     /// <summary>後ろの空白の違いを、PostgreSQL が区別してしまう文字の列か。char は PostgreSQL も無視する。</summary>
     internal bool IgnoresTrailingSpaces(SqlTypeDescriptor type)=>IsCharacters(type)&&type.Name is not ("char" or "nchar")&&!this.IsOrdinal(type);
 
+    /// <summary>列の既定値を PostgreSQL の形で書けない理由。書けるか、既定値が無ければ null。</summary>
+    internal string? DefaultProblem(string schema,TableCatalog table,ColumnCatalog column){
+        if(column.DefaultDefinition is null||column.IsIdentity){return null;}
+        if(column.DefaultExpression is not{} value){return "既定値を表す C# の定義がありません。";}
+        if(source.Column(schema,table.Name,column.Name) is not{} type){return "型が決まりません。";}
+        // 手続きを書いている途中にも調べるので、型や引数を混ぜない。
+        try{
+            _=new PostgreSqlWriter(source).Default(schema,table.Name,value,type);
+            return null;
+        }catch(NotSupportedException error){return error.Message;}
+    }
+    // 外した既定値の代わりに NULL が入ると、黙って違う行になってしまう。columns は、値を書く列。
+    private void RefuseLostDefaults(string schema,string name,IEnumerable<string> columns){
+        if(this.TableDefinition(schema,name) is not{} table){return;}
+        if(table.Columns.FirstOrDefault(column=>!columns.Contains(column.Name)&&this.DefaultProblem(schema,table,column) is not null) is{} lost){
+            throw new NotSupportedException("既定値を書き出せなかった列を省く INSERT は、違う値が入るため書けません。 "+schema+"."+name+"."+lost.Name);
+        }
+    }
     internal string Default(string schema,string table,SqlServerConstraintExpression value,SqlTypeDescriptor type)=>value switch{
         {Operation:SqlConstraintOperation.Null}=>"NULL",
         {Operation:SqlConstraintOperation.NextSequence,SequenceSchema:{} owner,SequenceName:{} name}=>"nextval("+this.Literal(this.Relation(owner,name))+"::regclass)",

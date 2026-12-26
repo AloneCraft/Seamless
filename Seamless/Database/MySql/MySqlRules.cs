@@ -29,9 +29,10 @@ internal sealed class MySqlRules(IReadOnlyList<(ColumnCatalog Catalog,MySqlColum
         bool nullable;
         SqlServerConstraintExpression value;
         if(column.Type.Kind==DatabaseTypeKind.String){(value,nullable)=(this.Joined(expression,column.Type,type),false);}
+        else if(type.Name=="bit"){(value,nullable)=(this.Filled(expression),false);}
         else if(type.Name is "tinyint" or "smallint" or "mediumint" or "int" or "bigint" or "decimal"){
             if(column.Type.Kind is not(DatabaseTypeKind.Int32 or DatabaseTypeKind.Int64 or DatabaseTypeKind.Decimal)){
-                throw Refuse($"取り込んだ後の計算は、{type.Declared} の列には書けません。元の列を int に変えると、取り込めることがあります。");
+                throw Refuse($"取り込んだ後の計算は、{type.Declared} の列には書けません。元の列を {(expression is MySqlIs{What:"NULL",Not:true,Operand:MySqlName}?"bit(1)":"int")} に変えると、取り込めることがあります。");
             }
             this.target=Kind(column.Type);
             var term=this.Arithmetic(expression);
@@ -41,6 +42,19 @@ internal sealed class MySqlRules(IReadOnlyList<(ColumnCatalog Catalog,MySqlColum
         mayOverflow=this.mayOverflow;
         // NOT NULL と書いてあっても、式の答えは NULL になりうる。元の DB は、そのとき行を断る。
         return column with{Type=column.Type with{IsNullable=column.Type.IsNullable||nullable},ComputedDefinition=value.ToSql(),ComputedExpression=value,IsComputedPersisted=stored};
+    }
+
+    // ---- はい・いいえ ----
+    private SqlServerConstraintExpression Filled(MySqlExpression expression){
+        if(expression is not MySqlIs{What:"NULL",Not:true,Operand:MySqlName name}){
+            throw Refuse("bit の計算列は、列が NULL でないことを調べる式だけを変換できます。たとえば、a IS NOT NULL は取り込めますが、a IS NULL や a>0 は、同じ答えを返す計算を作れません。a IS NULL は、a IS NOT NULL の列に作り替えて、使う側で逆に読むと、取り込めます。");
+        }
+        var (column,_)=this.Find(name);
+        if(!column.Type.IsNullable){throw Refuse($"列 {column.Name} は NOT NULL なので、答えはいつも 1 です。取り込んだ後の計算には、NULL になりうる列だけを書けます。計算列をやめて、使う側で 1 と書くと、取り込めます。");}
+        return new(SqlConstraintOperation.Conditional,new(SqlConstraintOperation.IsNull,new(SqlConstraintOperation.Column,Column:column.Name)),
+            Bit(0),Alternative:Bit(1));
+
+        static SqlServerConstraintExpression Bit(int value)=>new(SqlConstraintOperation.ConvertBit,new(SqlConstraintOperation.Int32,Integer:value));
     }
 
     // ---- 数 ----

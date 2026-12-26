@@ -85,6 +85,7 @@ internal sealed partial class MySqlWriter{
         }
         for(var index=0;index<rules.Count;index++){
             if(rules[index].Action!="Insert"){continue;}
+            this.RefuseLostDefault(schema,table,rules[index].Columns);
             this.Line("INSERT INTO "+target+" ("+this.ColumnList(rules[index].Columns)+") SELECT "+string.Join(",",rules[index].Columns.Select(column=>"m."+Value(column)))+" FROM "+stage+" AS m WHERE m."+ruleColumn+"="+(index+1).ToString(CultureInfo.InvariantCulture)+";");
         }
         this.Lines([..checks]);

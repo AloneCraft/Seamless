@@ -35,10 +35,39 @@ internal static class BoundTree{
         BoundNullIf nullIf=>[nullIf.Left,nullIf.Right],
         BoundCall call=>call.Arguments.Where(static argument=>argument.Expression is not null).Select(static argument=>argument.Expression!),
         BoundAggregate aggregate=>new[]{aggregate.Argument,aggregate.Separator}.OfType<BoundExpression>(),
+        BoundWindow window=>[..window.Arguments,..window.Partition,..window.Order.Select(static key=>key.Key)],
         BoundColumn or BoundLiteral or BoundGrouping or BoundExists or BoundScalarSubquery=>[],
         _=>throw new InvalidOperationException(expression.GetType().Name)
     };
-    private static BoundSelect? QueryOf(BoundExpression expression)=>expression switch{
+    /// <summary>この行の集まりに付く OVER。副問い合わせの中の物は、副問い合わせの物なので含まない。</summary>
+    internal static IEnumerable<BoundWindow> Windows(BoundExpression expression)=>expression is BoundWindow window?[window]:Children(expression).SelectMany(Windows);
+    /// <summary>外側から順に replace へ渡す。null を返した式は、その中を調べる。副問い合わせの中は変えない。</summary>
+    internal static BoundExpression Map(BoundExpression expression,Func<BoundExpression,BoundExpression?> replace){
+        return replace(expression)??expression switch{
+            BoundConvert convert=>convert with{Operand=Read(convert.Operand)},
+            BoundArithmetic arithmetic=>arithmetic with{Left=Read(arithmetic.Left),Right=Read(arithmetic.Right)},
+            BoundConcat concat=>concat with{Left=Read(concat.Left),Right=Read(concat.Right)},
+            BoundNegate negate=>new BoundNegate(Read(negate.Operand)),
+            BoundComparison comparison=>comparison with{Left=Read(comparison.Left),Right=Read(comparison.Right)},
+            BoundLogical logical=>logical with{Left=Read(logical.Left),Right=Read(logical.Right)},
+            BoundNot not=>new BoundNot(Read(not.Operand)),
+            BoundIsNull isNull=>isNull with{Operand=Read(isNull.Operand)},
+            BoundLike like=>like with{Value=Read(like.Value),Pattern=Read(like.Pattern)},
+            BoundIn @in=>@in with{Value=Read(@in.Value),Items=All(@in.Items)},
+            BoundInSubquery inSubquery=>inSubquery with{Value=Read(inSubquery.Value)},
+            BoundCase @case=>@case with{Branches=[..@case.Branches.Select(branch=>(Read(branch.When),Read(branch.Then)))],Else=@case.Else is{} other?Read(other):null},
+            BoundCoalesce coalesce=>coalesce with{Items=All(coalesce.Items)},
+            BoundNullIf nullIf=>new BoundNullIf(Read(nullIf.Left),Read(nullIf.Right),nullIf.Collation),
+            BoundCall call=>call with{Arguments=[..call.Arguments.Select(argument=>argument.Expression is{} value?argument with{Expression=Read(value)}:argument)]},
+            BoundAggregate aggregate=>aggregate with{Argument=aggregate.Argument is{} value?Read(value):null,Separator=aggregate.Separator is{} separator?Read(separator):null},
+            BoundWindow window=>window with{Arguments=All(window.Arguments),Partition=All(window.Partition),Order=[..window.Order.Select(key=>(Read(key.Key),key.Descending))]},
+            _=>expression
+        };
+
+        BoundExpression Read(BoundExpression value)=>Map(value,replace);
+        IReadOnlyList<BoundExpression> All(IReadOnlyList<BoundExpression> values)=>[..values.Select(Read)];
+    }
+    internal static BoundSelect? QueryOf(BoundExpression expression)=>expression switch{
         BoundInSubquery inSubquery=>inSubquery.Query,
         BoundExists exists=>exists.Query,
         BoundScalarSubquery scalar=>scalar.Query,

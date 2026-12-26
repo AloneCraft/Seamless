@@ -6,6 +6,8 @@ public sealed partial class SqlQueryEngine{
     [InlineData("SQL_Latin1_General_CP1_CI_AS","ALFKI","alfki ",true)]
     [InlineData("SQL_Latin1_General_CP1_CI_AS","CAFE","café",false)]
     [InlineData("Latin1_General_CI_AI","CAFE","café ",true)]
+    [InlineData("Latin1_General_CI_AI","\"","“",false)]
+    [InlineData("Japanese_XJIS_140_CI_AI","'a","’a",false)]
     [InlineData("Latin1_General_BIN2","ALFKI","alfki",false)]
     [InlineData("Latin1_General_BIN2","ALFKI","ALFKI ",true)]
     [InlineData("Latin1_General_BIN2",""," ",true)]
@@ -14,6 +16,13 @@ public sealed partial class SqlQueryEngine{
         var collation=SqlCollation.Get(name);
         Assert.Equal(expected,collation.Compare(left.TrimEnd(' '),right.TrimEnd(' '))==0);
         Assert.Equal(expected,collation.GetEqualitySortKey(left).AsSpan().SequenceEqual(collation.GetEqualitySortKey(right)));
+    }
+    [Theory,InlineData("SQL_Latin1_General_CP1_CI_AS"),InlineData("Latin1_General_100_CS_AS_KS_WS_SC_UTF8"),InlineData("Japanese_Bushu_Kakusu_140_CI_AI_VSS"),InlineData("Japanese_XJIS_100_BIN2"),InlineData("Latin1_General_100_CI_AS_NOPAD"),InlineData("Ordinal")]
+    public void CollationNameDoesNotDependOnHowItWasAskedFor(string name){
+        // 使い回すので、先に違うつづりで呼んでも、名前は変わらない。
+        Assert.Equal(name,SqlCollation.Get(name.ToUpperInvariant()).Name);
+        Assert.Equal(name,SqlCollation.Get(name.ToLowerInvariant()).Name);
+        Assert.Equal(name,SqlCollation.Get(name).Name);
     }
     [Fact]public void SingleColumnStringEqualitySelectsTheIndexOnlyWhenCollationsMatch(){
         var catalog=new EqualityIndexCatalog();

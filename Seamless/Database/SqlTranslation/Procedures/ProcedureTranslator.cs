@@ -254,14 +254,14 @@ internal sealed partial class ProcedureTranslator{
         this.variables.Add(sqlName,new BoundLiteral(Read(name,type),type));
     }
     // 式の中では、日付は DateTime、hierarchyid はバイト列で計算する。
-    private static string Read(string name,SqlTypeDescriptor type)=>type.Name switch{
+    internal static string Read(string name,SqlTypeDescriptor type)=>type.Name switch{
         "date"=>$"global::Seamless.Database.SqlServer.Functions.SqlTemporal.FromDateOnly({name})",
         "hierarchyid" or "geometry" or "geography"=>$"global::Seamless.Database.SqlServer.Functions.SqlServerUdtBinary.ToBinary({name})",
         _=>name
     };
 
     /// <summary>値を型の長さと桁へ合わせる呼び出し。C# の型だけで決まる型では null。</summary>
-    private static string? Constrain(string value,SqlTypeDescriptor type){
+    internal static string? Constrain(string value,SqlTypeDescriptor type){
         var length=(type.Length??-1).ToString(CultureInfo.InvariantCulture);
         return type.Name switch{
             "nvarchar"=>$"{Variables}.NVarChar({value},{length})",
@@ -448,6 +448,9 @@ internal sealed partial class ProcedureTranslator{
                 // 行数の知らせは出ない。
                 this.Line($"{Window}.Complete({this.FindWork(name,truncate).Local}.Truncate());");
                 return false;
+            case TruncateTableStatement{PartitionRanges.Count:0} truncate:
+                this.Line($"{Window}.Truncate({this.WriteTarget(new NamedTableReference{SchemaObject=truncate.TableName}).Target});");
+                return false;
             case SelectStatement select:
                 this.Named(select,()=>this.Select(select,position));
                 return false;
@@ -522,7 +525,7 @@ internal sealed partial class ProcedureTranslator{
         SetTransactionIsolationLevelStatement=>"取引の分離レベルの指定は、まだ変換できません。",
         ExecuteAsStatement or RevertStatement=>"実行する利用者の切り替えは変換できません。",
         UpdateStatisticsStatement=>"統計情報の更新は SeamlessDB に無い処理です。",
-        TruncateTableStatement=>"一時表のほかの表の TRUNCATE TABLE と、パーティションを選ぶ TRUNCATE TABLE は、まだ変換できません。",
+        TruncateTableStatement=>"パーティションを選ぶ TRUNCATE TABLE は、まだ変換できません。",
         _=>$"この文 ({statement.GetType().Name.Replace("Statement","",StringComparison.Ordinal)}) は変換できません。"
     };
 
@@ -584,14 +587,15 @@ internal sealed partial class ProcedureTranslator{
     private Local Variable(string sqlName,TSqlFragment at)=>this.locals.TryGetValue(sqlName,out var local)?local:throw Unsupported(at,$"宣言されていない変数 {sqlName}。");
 
     /// <summary>値を、変数の型の C# の値にする。</summary>
-    private string Value(BoundExpression value,SqlTypeDescriptor target,TSqlFragment at){
+    private string Value(BoundExpression value,SqlTypeDescriptor target,TSqlFragment at)=>Assigned(this.binder,this.emitter,value,target,at);
+    internal static string Assigned(SqlBinder binder,CSharpEmitter emitter,BoundExpression value,SqlTypeDescriptor target,TSqlFragment at){
         var source=value.Type;
         if(SqlTypeRules.IsNull(source)){return "null";}
         if(SqlTypeRules.IsString(source)&&SqlTypeRules.IsString(target)||SqlTypeRules.IsBinary(source)&&SqlTypeRules.IsBinary(target)){
-            var text=this.emitter.VariableResult(value);
+            var text=emitter.VariableResult(value);
             return source.Name==target.Name&&source.Length==target.Length?text:Constrain(text,target)??text;
         }
-        return this.emitter.VariableResult(this.binder.Convert(value,target,at,explicitConversion:true));
+        return emitter.VariableResult(binder.Convert(value,target,at,explicitConversion:true));
     }
     private string Argument(ScalarExpression expression,SqlTypeDescriptor target)=>this.Value(this.binder.BindScalar(expression,this.scope,aggregateAllowed:false),target,expression);
 
@@ -960,7 +964,7 @@ internal sealed partial class ProcedureTranslator{
         var joined=new Dictionary<ScalarExpression,ScalarExpression>(ReferenceEqualityComparer.Instance);
         if(this.NeedsRewrite(update)){
             if(update.OutputIntoClause is{} into){throw Unsupported(into,"FROM や WITH を使う UPDATE の OUTPUT は、まだ変換できません。");}
-            var (table,items,where)=new UpdateFromRewriter(this.catalog,this.database,this.binder.NamedDefinition,this.WorkKey).Rewrite(update);
+            var (table,items,where)=this.Rewriter().Rewrite(update);
             update=new(){Target=table,WhereClause=where};
             foreach(var (column,value,original) in items){
                 update.SetClauses.Add(new AssignmentSetClause{Column=column,AssignmentKind=AssignmentKind.Equals,NewValue=value});
@@ -1084,7 +1088,7 @@ internal sealed partial class ProcedureTranslator{
         if(IsWorkTable(UpdatedTable(delete.Target,delete.FromClause))){return this.DeleteWork(delete);}
         var (written,where)=(delete.Target,delete.WhereClause);
         if(this.NeedsRewrite(delete)){
-            var rewritten=new UpdateFromRewriter(this.catalog,this.database,this.binder.NamedDefinition,this.WorkKey).Rewrite(delete);
+            var rewritten=this.Rewriter().Rewrite(delete);
             (written,where)=(rewritten.Target,rewritten.Where);
         }
         var (relation,target)=this.WriteTarget(written);
