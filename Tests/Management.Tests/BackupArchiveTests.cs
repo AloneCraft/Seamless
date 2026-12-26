@@ -64,4 +64,22 @@ public sealed class BackupArchiveTests{
         }
         Assert.False(Directory.Exists(copy));
     }
+    /// <summary>違う大きい版の .NET のバックアップは、写しを作る前に止める。</summary>
+    [Fact,Trait("Category","Integration")]public void VerifyDotnet(){
+        var root=Path.Combine(Environment.GetEnvironmentVariable("SEAMLESS_MANAGEMENT_TEST_ROOT")!,Guid.NewGuid().ToString("N"));
+        var source=Path.Combine(root,"source");
+        var copy=Path.Combine(root,"copy");
+        Directory.CreateDirectory(source);
+        File.WriteAllText(Path.Combine(source,"row.dat"),"data");
+        using var key=ECDsa.Create();
+        var now=DateTimeOffset.UtcNow;
+        var manifest=DatabaseBackupArchive.Seal(source,Guid.NewGuid(),new DefinitionVersion(NativeWorkflow.Database(),1,"owner",now,new string('A',64)),0,now,key,default);
+        Assert.Equal(Environment.Version.Major,manifest.Dotnet);
+        var bytes=JsonSerializer.SerializeToUtf8Bytes(manifest with{Dotnet=Environment.Version.Major-1},ManagementJson.Options);
+        File.WriteAllBytes(Path.Combine(source,"manifest.json"),bytes);
+        File.WriteAllBytes(Path.Combine(source,"manifest.sig"),key.SignData(bytes,HashAlgorithmName.SHA256));
+        var error=Assert.Throws<NotSupportedException>(()=>DatabaseBackupArchive.Verify(source,key,copy,default));
+        Assert.Contains($".NET {Environment.Version.Major-1} で保存",error.Message);
+        Assert.False(Directory.Exists(copy));
+    }
 }

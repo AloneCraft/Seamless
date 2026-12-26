@@ -9,7 +9,7 @@ namespace Seamless.Management.Server;
 internal sealed record DatabaseBackupFile(string Path,long Size,string Sha256);
 internal sealed record DatabaseBackupManifest(int Format,Guid Id,string DatabaseId,string Database,long PublishedVersion,
     long Position,DateTimeOffset SavedAt,DateTimeOffset CompletedAt,string ProductVersion,string OperatingSystem,
-    string Architecture,string ArtifactHash,DatabaseBackupFile[] Files);
+    string Architecture,int Dotnet,string ArtifactHash,DatabaseBackupFile[] Files);
 
 internal static class DatabaseBackupArchive{
     private const string ManifestName="manifest.json";
@@ -34,7 +34,7 @@ internal static class DatabaseBackupArchive{
                 .OrderBy(static file=>file.Path,StringComparer.Ordinal).ToArray();
         }
         var manifest=new DatabaseBackupManifest(1,id,version.Definition.Id,version.Database,version.Version,position,savedAt,
-            DateTimeOffset.UtcNow,ProductVersion,CurrentOperatingSystem,RuntimeInformation.ProcessArchitecture.ToString(),version.ArtifactHash,files);
+            DateTimeOffset.UtcNow,ProductVersion,CurrentOperatingSystem,RuntimeInformation.ProcessArchitecture.ToString(),Environment.Version.Major,version.ArtifactHash,files);
         ValidateManifest(manifest,cancellation);
         var bytes=JsonSerializer.SerializeToUtf8Bytes(manifest,ManagementJson.Options);
         WriteDurably(Path.Combine(staging,ManifestName),bytes);
@@ -61,6 +61,10 @@ internal static class DatabaseBackupArchive{
         var manifest=JsonSerializer.Deserialize<DatabaseBackupManifest>(bytes,ManagementJson.Options)
             ??throw new InvalidDataException("バックアップのマニフェストを読み取れません。");
         ValidateManifest(manifest,cancellation);
+        if(manifest.Dotnet!=Environment.Version.Major){
+            throw new NotSupportedException(global::Seamless.Execution.SavedFormat.WrongDotnet("バックアップ",manifest.Dotnet));
+        }else{
+        }
         if(manifest.ProductVersion!=ProductVersion||manifest.OperatingSystem!=CurrentOperatingSystem
             ||manifest.Architecture!=RuntimeInformation.ProcessArchitecture.ToString()){
             throw new NotSupportedException("バックアップと復元先の Seamless バージョン、OS、CPU アーキテクチャが一致しません。");
@@ -95,7 +99,7 @@ internal static class DatabaseBackupArchive{
         cancellation.ThrowIfCancellationRequested();
         if(manifest.Format!=1||manifest.Id==Guid.Empty||string.IsNullOrWhiteSpace(manifest.DatabaseId)
             ||!ManagementPlacement.IsEntryName(manifest.Database)||manifest.PublishedVersion<1||manifest.Position<0
-            ||manifest.SavedAt==default||manifest.CompletedAt<manifest.SavedAt||!IsHash(manifest.ArtifactHash)||manifest.Files is not{Length:>0}){
+            ||manifest.SavedAt==default||manifest.CompletedAt<manifest.SavedAt||manifest.Dotnet<1||!IsHash(manifest.ArtifactHash)||manifest.Files is not{Length:>0}){
             throw new InvalidDataException("バックアップのマニフェストの項目が不正です。");
         }
         var names=new HashSet<string>(StringComparer.OrdinalIgnoreCase){ManifestName,SignatureName};

@@ -43,6 +43,8 @@ public abstract partial class DatabaseContainer:IDisposable {
                 temporaryDirectory=Path.Combine(Path.GetTempPath(),"Seamless","Database");
             }
         }
+        // 一時領域の片付けや取引の記録の修復がファイルを変える前に、開いてよい版かを確かめる
+        this.CheckSavedStores();
         global::Seamless.Execution.TemporaryResourceRecovery.RecoverAbandoned(temporaryDirectory);
         var numa=this.Options.TransactionHistory is not null&&this.Options.MaximumQueryWorkers>1&&
             (this.Options.CompareNumaScans||this.Options.NumaCountObservationInterval>0)?

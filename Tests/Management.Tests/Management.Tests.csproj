@@ -68,6 +68,7 @@
     <Compile Include="../Database.Query.Tests/CrossProduct/CrossProductServer.cs" Link="Gateway/CrossProductServer.cs" />
     <!-- Tests/Database のうち、SQL の経路(Gateway の部品を使う)の試験はここでビルドする。 -->
     <Compile Include="../Database/SQLの経路/**/*.cs" LinkBase="Database/SQLの経路" />
+    <Compile Include="../Seamless.TestKit/FolderContents.cs" Link="FolderContents.cs" />
     <Compile Include="../Database.Query.Tests/DatabaseAssertions.cs" Link="DatabaseAssertions.cs" />
     <Compile Include="../Database.Query.Tests/CompiledFixtureCall.cs" Link="CompiledFixtureCall.cs" />
     <Compile Include="../Database.Query.Tests/PostgreSql/PostgreSqlProcedureSample.cs" Link="PostgreSqlProcedureSample.cs" />

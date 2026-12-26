@@ -23,6 +23,8 @@ public sealed class GatewayDatabaseHost:IDisposable{
     }
     private static async Task<GatewayDatabaseHost> OpenCoreAsync(string directory,GeneratedAssemblyBuilder builder,DatabaseContainerOptions databaseOptions,IReadOnlyList<DatabaseCatalog>? initialCatalogs,WalOptions? walOptions,ResourceBudget? budget,Action<GatewayCommitPhase,int>? failureInjection,CancellationToken cancellationToken,Func<DatabaseCatalog,GeneratedDatabase,IDatabaseImportSource>? initialDataSource,GatewayTransactionManager.CopySource? copy){
         if(!Path.IsPathFullyQualified(directory)){throw new ArgumentException("Gateway storage requires an absolute directory.",nameof(directory));}
+        // 共通の取引の記録を開くと、ファイルが増える。その前に、全部の世代が開いてよい版かを確かめる
+        global::Seamless.Execution.Store.CheckSavedUnder(directory);
         budget??=new(Math.Max(256L<<20,databaseOptions.ManagedMemoryLimitBytes),Math.Max(16L<<30,databaseOptions.TemporaryStorageLimitBytes));
         var transactions=new GatewayTransactionManager(Path.Combine(directory,"transactions"),walOptions,budget,failureInjection,databaseOptions);
         try{

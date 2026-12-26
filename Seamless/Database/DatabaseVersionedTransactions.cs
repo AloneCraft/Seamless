@@ -12,6 +12,7 @@ public abstract partial class DatabaseContainer{
         var encoding=VersionedRecordEncoding.Auto;if(this.Options.RecordSerialization==DatabaseRecordSerialization.CanonicalV1){encoding=VersionedRecordEncoding.Canonical;}
         if(this.Options.RecordSerialization==DatabaseRecordSerialization.RecordGraphV1){encoding=VersionedRecordEncoding.RecordGraphV1;}
         var storageIdentity=VersionedTransactionalTable<TKey,TRecord>.StorageIdentity(identity,encoding);
+        Seamless.Collections.Tsavorite.StoreExtensions.CheckRows(this.sharedStore!,name,this.TableShape<TKey,TRecord>);
         var data=this.sharedStore!.CreateTsavoriteHistory(name,new TsavoriteTuning{IndexSize=checked(sizing.IndexSize*64),PageSize=sizing.PageSize,SegmentSize=sizing.SegmentSize,LogMemorySize=sizing.MemorySize},storageIdentity);
         var id=BinaryPrimitives.ReadInt32LittleEndian(SHA256.HashData(Encoding.UTF8.GetBytes(name)))&int.MaxValue;if(id==0){id=1;}
         VersionedTransactionalTable<TKey,TRecord> participant;

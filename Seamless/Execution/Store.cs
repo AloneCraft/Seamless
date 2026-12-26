@@ -8,6 +8,7 @@ using System.Threading.Tasks;
 using System.Diagnostics;
 using System.Text;
 using System.Text.Json;
+using Seamless.Collections;
 namespace Seamless.Execution;
 /// <summary>
 /// 保存場所・寿命・メモリとディスクの上限を持つ共通ストア。
@@ -29,6 +30,10 @@ public sealed class Store:IDisposable{
     // 子資源の名前と、データのフォルダーの名前。
     private readonly Dictionary<string,string> folders=new(StringComparer.Ordinal);
     private readonly List<Checkpoint> checkpoints;
+    // 開いたときに読んだ、保存の形の記録。まだ保存がなければ null。保存のたびに今の版を足す。
+    private SavedFormat? saved;
+    // 開いた子資源の、今の版での行の形。
+    private readonly Dictionary<string,RowShape> rows=new(StringComparer.Ordinal);
     private readonly FileStream? lockStream;
     private FileStream? manifestReadLease;
     private readonly string? directoryPath;
@@ -38,16 +43,17 @@ public sealed class Store:IDisposable{
     private readonly System.Collections.Concurrent.ConcurrentDictionary<string,ProfileResolution> profiles=new(StringComparer.Ordinal);
     private readonly System.Collections.Concurrent.ConcurrentDictionary<string,Growth.Event> growthDecisions=new(StringComparer.Ordinal);
     private readonly System.Collections.Concurrent.ConcurrentQueue<Growth.Event> growthEvents=new();
-    private Store(StoreKind kind,string? directoryPath,StoreLimits? limits,FileStream? lockStream,List<Checkpoint> checkpoints,StoreOptions? options=null,ResourceBudget? parentBudget=null){
+    private Store(StoreKind kind,string? directoryPath,StoreLimits? limits,FileStream? lockStream,Manifest? manifest,StoreOptions? options=null,ResourceBudget? parentBudget=null){
         this.Kind=kind;
         this.directoryPath=directoryPath;
         this.Limits=limits??new();
         this.Options=options??new();
         this.Budget=parentBudget?.CreateChild(this.Limits.MemoryBytes,this.Limits.DiskBytes)??new(this.Limits.MemoryBytes,this.Limits.DiskBytes);
         this.lockStream=lockStream;
-        this.checkpoints=checkpoints;
-        if(checkpoints.Count>0){
-            this.current=checkpoints[^1];
+        this.saved=manifest?.Saved;
+        this.checkpoints=manifest?.Checkpoints??[];
+        if(this.checkpoints.Count>0){
+            this.current=this.checkpoints[^1];
         }
     }
     /// <summary>一時ストアを作る。フォルダは <paramref name="temporaryDirectory"/>(省略時は %TEMP%/Seamless/Store)の下に作り、破棄で全削除する。</summary>
@@ -65,7 +71,7 @@ public sealed class Store:IDisposable{
         try{
             lease=new(Path.Combine(directory,"owner.lock"),FileMode.CreateNew,FileAccess.ReadWrite,FileShare.Delete);
             File.WriteAllText(Path.Combine(directory,"owner.json"),JsonSerializer.Serialize(new{Format=FormatName,Id=id,ProcessId=Environment.ProcessId,CreatedAt=DateTimeOffset.UtcNow}));
-            return new(StoreKind.Temporary,directory,limits,lease,[],options,parentBudget);
+            return new(StoreKind.Temporary,directory,limits,lease,null,options,parentBudget);
         }catch{
             lease?.Dispose();
             Directory.Delete(directory,true);
@@ -90,10 +96,15 @@ public sealed class Store:IDisposable{
             return store;
         }catch{store.Dispose();throw;}
     }
-    /// <summary>永続ストアを開く。フォルダが無ければ作る。開いている間は排他ロックを持ち、同じフォルダを二重に開くと <see cref="IOException"/>。</summary>
+    /// <summary>
+    /// 永続ストアを開く。フォルダが無ければ作る。開いている間は排他ロックを持ち、同じフォルダを二重に開くと <see cref="IOException"/>。
+    /// 違う大きい版の .NET で保存したものは、ファイルを変えずに <see cref="InvalidDataException"/>。
+    /// </summary>
     public static Store Open(string directory,StoreLimits? limits=null,StoreOptions? options=null,ResourceBudget? parentBudget=null){
         ArgumentException.ThrowIfNullOrWhiteSpace(directory);
         var fullPath=Path.GetFullPath(directory);
+        // ロックのファイルを作る前に、開いてよい版かを確かめる。ロックを取った後に、もう1度読む
+        _=ReadManifest(fullPath);
         Directory.CreateDirectory(fullPath);
         var lease=new FileStream(Path.Combine(fullPath,LockFileName),FileMode.OpenOrCreate,FileAccess.ReadWrite,FileShare.None);
         try{
@@ -116,12 +127,11 @@ public sealed class Store:IDisposable{
             // Windowsでは開いている間のマニフェスト削除・差替えも防ぐ。Linuxのunlinkはこの共有指定では防げない。
             manifestFile=new(Path.Combine(fullPath,ManifestFileName),FileMode.Open,FileAccess.Read,FileShare.Read);
             var manifest=JsonSerializer.Deserialize<Manifest>(manifestFile);
-            if(manifest is null||manifest.Format!=FormatName||manifest.Checkpoints is null){throw new InvalidDataException($"'{fullPath}' is not a Seamless store manifest.");}
-            return new(StoreKind.Persistent,fullPath,limits,lease,manifest.Checkpoints,options,parentBudget){manifestReadLease=manifestFile};
+            return new(StoreKind.Persistent,fullPath,limits,lease,CheckManifest(manifest,Path.Combine(fullPath,ManifestFileName)),options,parentBudget){manifestReadLease=manifestFile};
         }catch{manifestFile?.Dispose();lease.Dispose();throw;}
     }
     /// <summary>ディスクを使わないストアを作る。保存はできない。</summary>
-    public static Store CreateMemory(StoreLimits? limits=null,StoreOptions? options=null,ResourceBudget? parentBudget=null)=>new(StoreKind.Memory,null,limits,null,[],options,parentBudget);
+    public static Store CreateMemory(StoreLimits? limits=null,StoreOptions? options=null,ResourceBudget? parentBudget=null)=>new(StoreKind.Memory,null,limits,null,null,options,parentBudget);
     internal static Store CreateWork(ExecutionScope owner,StoreLimits limits,string temporaryDirectory,StoreOptions? options){
         var store=CreateTemporary(limits,temporaryDirectory,options,owner.Budget);
         store.parentOwner=owner;
@@ -234,6 +244,59 @@ public sealed class Store:IDisposable{
         }
     }
     /// <summary>
+    /// 子資源の行の形を知らせる。保存済みなら、保存したときと同じ形かを確かめ、違えば <see cref="InvalidDataException"/>。
+    /// 子資源のファイルに触る前に呼ぶ。知らせた形は、次の保存の目録に入る。
+    /// </summary>
+    internal void CheckRows(string name,RowShape shape){
+        lock(this.gate){
+            ObjectDisposedException.ThrowIf(this.disposed,this);
+            if(this.current?.Components.ContainsKey(name)==true&&this.saved is not null){
+                this.saved.CheckRows(name,shape,this.directoryPath!);
+            }else{
+            }
+            this.rows[name]=shape;
+        }
+    }
+    /// <summary>
+    /// ストアを開かずに、開いてよい版かを確かめる。保存がなければ何もしない。ファイルには触らない。
+    /// 記録にない版の .NET、CPU、ライブラリで動いているときは、<paramref name="shapeOf"/> が形を返す表の見本も全部確かめる。
+    /// </summary>
+    internal static void CheckSaved(string directory,Func<string,RowShape?> shapeOf){
+        if(ReadManifest(directory) is not {Saved: {KnowsCurrentVersions:false} saved,Checkpoints:[..,{} latest]}){
+            return;
+        }else{
+        }
+        foreach(var name in latest.Components.Keys){
+            if(saved.Rows.ContainsKey(name)&&shapeOf(name) is {} shape){
+                saved.CheckRows(name,shape,directory);
+            }else{
+            }
+        }
+    }
+    /// <summary>フォルダーの中にある全部のストアが、開いてよい版かを確かめる。ファイルには触らない。</summary>
+    internal static void CheckSavedUnder(string root){
+        if(!Directory.Exists(root)){
+            return;
+        }else{
+        }
+        // リンクの先は、この保存先の持ち物ではない
+        var options=new EnumerationOptions{RecurseSubdirectories=true,IgnoreInaccessible=false,AttributesToSkip=FileAttributes.ReparsePoint};
+        foreach(var path in Directory.EnumerateFiles(root,ManifestFileName,options)){
+            _=ReadManifest(Path.GetDirectoryName(path)!);
+        }
+    }
+    /// <summary>次に書く形の記録。どの保存にも残っていない名前の形は外す。</summary>
+    private SavedFormat NextFormat(List<Checkpoint> next){
+        var kept=new Dictionary<string,RowShape>(StringComparer.Ordinal);
+        foreach(var name in next.SelectMany(static checkpoint=>checkpoint.Components.Keys).Distinct(StringComparer.Ordinal)){
+            if(this.rows.TryGetValue(name,out var shape)||this.saved?.Rows.TryGetValue(name,out shape)==true){
+                kept.Add(name,shape);
+            }else{
+            }
+        }
+        return SavedFormat.Create(this.saved,kept);
+    }
+    /// <summary>
     /// 子資源の登録を外す(破棄はしない)。子資源は自分が破棄されるときにこれを呼ぶ。
     /// 外した子資源は以後の保存に含まれない。
     /// </summary>
@@ -290,6 +353,7 @@ public sealed class Store:IDisposable{
         var prepared=false;
         try{
             Checkpoint baseline,checkpoint;
+            SavedFormat format;
             lock(this.gate){
                 ObjectDisposedException.ThrowIf(this.disposed,this);
                 if(this.Kind!=StoreKind.Persistent||this.current is not{} current||this.manifestReadLease is not null||
@@ -304,19 +368,20 @@ public sealed class Store:IDisposable{
                     [name]=componentState,[metadataName]=metadataState
                 };
                 checkpoint=new(Guid.NewGuid(),DateTimeOffset.UtcNow,states){ComponentDirectories=paths};
+                format=this.NextFormat([checkpoint]);
             }
             // 通常の保存と別の一時名を使い、プロセス停止後も次の移動で同じ一ファイルを再利用する。
             var temporary=Path.Combine(this.directoryPath!,PreparedPlacementFileName);
             using(CheckpointActivities.StartActivity("Prepare placement manifest")){
-                WriteManifestContents(temporary,[checkpoint],durable:true);
+                WriteManifestContents(temporary,format,[checkpoint],durable:true);
             }
-            var placement=new PreparedPlacement(this,name,baseline,checkpoint,temporary);
+            var placement=new PreparedPlacement(this,name,baseline,checkpoint,format,temporary);
             prepared=true;
             return placement;
         }finally{if(!prepared){this.placementPreparation.Release();}}
     }
 
-    internal sealed class PreparedPlacement(Store owner,string name,Checkpoint baseline,Checkpoint checkpoint,string temporary):IDisposable{
+    internal sealed class PreparedPlacement(Store owner,string name,Checkpoint baseline,Checkpoint checkpoint,SavedFormat format,string temporary):IDisposable{
         private int disposed;
 
         internal bool TryPublish(IStoreComponent? liveComponent,out IStoreComponent? previous,Func<bool>? canPublish=null){
@@ -335,6 +400,7 @@ public sealed class Store:IDisposable{
                 owner.checkpoints.Clear();
                 owner.checkpoints.Add(checkpoint);
                 owner.current=checkpoint;
+                owner.saved=format;
                 if(index>=0){
                     previous=owner.components[index];
                     owner.components[index]=liveComponent!;
@@ -398,13 +464,15 @@ public sealed class Store:IDisposable{
             }else{
                 next=[..this.checkpoints,checkpoint];
             }
+            var format=this.NextFormat(next);
             // 書けなければ、記録も子資源の状態も変えずに例外にする(後始末は確定してからにする)。
             using(CheckpointActivities.StartActivity("Publish store manifest")){
-                WriteManifest(this.directoryPath,next,durable);
+                WriteManifest(this.directoryPath,format,next,durable);
             }
             this.checkpoints.Clear();
             this.checkpoints.AddRange(next);
             this.current=checkpoint;
+            this.saved=format;
             using(CheckpointActivities.StartActivity("Finalize store save")){
                 foreach(var component in this.components){
                     component.SaveCommitted();
@@ -448,7 +516,9 @@ public sealed class Store:IDisposable{
                 this.checkpoints.RemoveRange(index+1,newer.Count);
                 if(this.directoryPath is not null){
                     try{
-                        WriteManifest(this.directoryPath,this.checkpoints,this.Kind==StoreKind.Persistent);
+                        var format=this.NextFormat(this.checkpoints);
+                        WriteManifest(this.directoryPath,format,this.checkpoints,this.Kind==StoreKind.Persistent);
+                        this.saved=format;
                     }catch{
                         this.checkpoints.AddRange(newer);
                         throw;
@@ -518,43 +588,50 @@ public sealed class Store:IDisposable{
             Interlocked.Exchange(ref this.parentOwner,null)?.Release(this);
         }
     }
-    private static List<Checkpoint> ReadManifest(string directory){
+    /// <summary>目録を読み、開いてよい版かを確かめる。目録がなければ null。</summary>
+    private static Manifest? ReadManifest(string directory){
         var path=Path.Combine(directory,ManifestFileName);
         try{
             using var stream=new FileStream(path,FileMode.Open,FileAccess.Read,FileShare.ReadWrite|FileShare.Delete);
             using var reader=new StreamReader(stream);
             var manifest=JsonSerializer.Deserialize<Manifest>(reader.ReadToEnd());
-            if(manifest is null||manifest.Format!=FormatName||manifest.Checkpoints is null){
-                throw new InvalidDataException($"'{path}' is not a Seamless store manifest.");
-            }
-            return manifest.Checkpoints;
+            return CheckManifest(manifest,path);
         }catch(FileNotFoundException){
-            return [];
+            return null;
         }catch(DirectoryNotFoundException){
-            return [];
+            return null;
+        }
+    }
+    private static Manifest CheckManifest(Manifest? manifest,string path){
+        if(manifest is null||manifest.Format!=FormatName||manifest.Checkpoints is null){
+            throw new InvalidDataException($"'{path}' is not a Seamless store manifest.");
+        }else{
+            _=SavedFormat.Check(manifest.Saved,path);
+            return manifest;
         }
     }
     internal static IReadOnlyDictionary<string,string> ReadPublishedComponentDirectories(string directory)=>
-        ReadManifest(directory).LastOrDefault()?.ComponentDirectories??new Dictionary<string,string>(StringComparer.Ordinal);
+        ReadManifest(directory)?.Checkpoints.LastOrDefault()?.ComponentDirectories??new Dictionary<string,string>(StringComparer.Ordinal);
 
     internal static void UseBundledComponentDirectories(string directory,IReadOnlyDictionary<string,string> expected){
         if(expected.Count==0){return;}
-        var checkpoints=ReadManifest(directory);
+        var manifest=ReadManifest(directory);
+        var checkpoints=manifest?.Checkpoints??[];
         if(checkpoints.Count==0||checkpoints.Any(checkpoint=>checkpoint.ComponentDirectories is not{} paths||
             paths.Count!=expected.Count||expected.Any(pair=>!paths.TryGetValue(pair.Key,out var path)||path!=pair.Value))){
             throw new InvalidDataException("The copied store manifest does not match the bundled directories.");
         }
-        WriteManifest(directory,checkpoints.Select(checkpoint=>checkpoint with{ComponentDirectories=null}).ToList(),durable:true);
+        WriteManifest(directory,manifest!.Saved!,checkpoints.Select(checkpoint=>checkpoint with{ComponentDirectories=null}).ToList(),durable:true);
     }
-    private static void WriteManifest(string directory,List<Checkpoint> checkpoints,bool durable){
+    private static void WriteManifest(string directory,SavedFormat saved,List<Checkpoint> checkpoints,bool durable){
         var path=Path.Combine(directory,ManifestFileName);
         var temporary=path+".tmp";
-        WriteManifestContents(temporary,checkpoints,durable);
+        WriteManifestContents(temporary,saved,checkpoints,durable);
         ReplaceManifest(temporary,path);
     }
 
-    private static void WriteManifestContents(string temporary,List<Checkpoint> checkpoints,bool durable){
-        var bytes=new UTF8Encoding(false).GetBytes(JsonSerializer.Serialize(new Manifest(FormatName,checkpoints)));
+    private static void WriteManifestContents(string temporary,SavedFormat saved,List<Checkpoint> checkpoints,bool durable){
+        var bytes=new UTF8Encoding(false).GetBytes(JsonSerializer.Serialize(new Manifest(FormatName,saved,checkpoints)));
         using(var stream=new FileStream(temporary,FileMode.Create,FileAccess.Write,FileShare.None)){
             stream.Write(bytes);
             if(durable){
@@ -574,5 +651,5 @@ public sealed class Store:IDisposable{
         [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
         public Dictionary<string,string>? ComponentDirectories{get;init;}
     }
-    private sealed record Manifest(string Format,List<Checkpoint> Checkpoints);
+    private sealed record Manifest(string Format,SavedFormat? Saved,List<Checkpoint> Checkpoints);
 }

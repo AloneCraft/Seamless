@@ -280,7 +280,7 @@ public abstract partial class DatabaseContainer{
                 throw new InvalidOperationException("A store copy requires an empty unpublished destination directory.");
             }
             var tuning=this.CurrentTableTuning(table.Name);
-            var data=destination.CreateTsavorite<TKey,TRecord>(table.Name,tuning);
+            var data=destination.CreateTsavorite<TKey,TRecord>(table.Name,tuning,0,null,this.TableShape<TKey,TRecord>);
             var rows=this.CreateCurrentDictionary(data);
             return new(this,table,currentPath,this.sharedCoordinator!,source,destination,data,rows,
                 (TransactionalTable<TKey,TRecord>)this.ResolveParticipant(table.Name));
@@ -677,7 +677,7 @@ public abstract partial class DatabaseContainer{
         var tuning=this.CurrentTableTuning(name);
         global::Seamless.Collections.Tsavorite.DictionaryStore<TKey,TRecord>? data=null;
         global::Seamless.Collections.Tsavorite.IDictionary<TKey,TRecord> Create(){
-            data??=this.sharedStore!.CreateTsavorite<TKey,TRecord>(name,tuning);
+            data??=this.sharedStore!.CreateTsavorite<TKey,TRecord>(name,tuning,0,null,this.TableShape<TKey,TRecord>);
             return this.CreateCurrentDictionary(data);
         }
         var id=BinaryPrimitives.ReadInt32LittleEndian(SHA256.HashData(Encoding.UTF8.GetBytes(name)))&int.MaxValue;
@@ -939,7 +939,7 @@ public abstract partial class DatabaseContainer{
                 return new(rows,rows.GetLongCount,rows.Add,rows.Contains,rows.Remove,rows.Clear,rows.Dispose,((IEncodedKeyLength<TRecord>)rows).GetEncodedKeyLength);
             };
         }else{
-            var data=this.sharedStore!.CreateTsavorite<TRecord,EqualityEmpty>(name,tuning,0,"FullRowKey|"+identity);
+            var data=this.sharedStore!.CreateTsavorite<TRecord,EqualityEmpty>(name,tuning,0,"FullRowKey|"+identity,this.TableShape<TRecord>);
             create=()=>{
                 var rows=this.CreateCurrentDictionary(data);
                 return new(rows.Keys,rows.GetLongCount,Add,rows.ContainsKey,rows.Remove,rows.Clear,rows.Dispose,((IEncodedKeyLength<TRecord>)rows).GetEncodedKeyLength);

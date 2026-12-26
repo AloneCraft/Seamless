@@ -305,6 +305,47 @@ public sealed class GatewayGenerationStoreTests{
         public IEnumerable<byte[]> Execute(string queryId,ReadOnlyMemory<byte> arguments,INativeQueryContext context){var schema=context.Database.GetType().GetProperty("dbo")!.GetValue(context.Database)!;var table=schema.GetType().GetProperty("Payload")!.GetValue(schema)!;var types=table.GetType().GetGenericArguments();var key=Activator.CreateInstance(types[0],[1])!;if(queryId=="insert"){var bytes=new byte[]{1};var row=Activator.CreateInstance(types[1],[key,bytes])!;table.GetType().GetMethod("Insert",[types[1]])!.Invoke(table,[row]);bytes[0]=7;yield return MemoryPackSerializer.Serialize(1);yield break;}var record=table.GetType().GetProperty("Item",[types[0]])!.GetValue(table,[key])!;var value=(byte[])types[1].GetProperty("B")!.GetValue(record)!;if(queryId=="mutate"){value[0]=9;}yield return MemoryPackSerializer.Serialize((int)value[0]);}
     }
 
+    /// <summary>世代の1つが違う大きい版の .NET で保存されていれば、共通の取引の記録を開く前に止まる。</summary>
+    [Theory,InlineData(false),InlineData(true),Trait("Category","Integration")]
+    public async Task OpenChecksSavedFormat(bool optimistic){
+        var data=Environment.GetEnvironmentVariable("SEAMLESS_TEST_DATA_ROOT")??throw new InvalidOperationException("Missing isolated data root.");
+        var cache=Environment.GetEnvironmentVariable("SEAMLESS_TEST_CACHE_ROOT")??throw new InvalidOperationException("Missing isolated cache root.");
+        var root=Path.Combine(data,"saved-format-"+Guid.NewGuid().ToString("N"));
+        var compiler=GeneratedAssemblyBuilderTests.Compiler(data,cache);
+        var options=new DatabaseContainerOptions{IndexSize=128,PageSize=4096,SegmentSize=1<<20,MemorySize=1<<20};
+        if(optimistic){
+            options=GatewayVersionedTransactions.Options();
+        }else{
+        }
+        using(var host=await GatewayDatabaseHost.OpenAsync(root,compiler,options,[new("a",[new SchemaCatalog("dbo",[])],"Japanese_CI_AS")])){
+            using var session=new SessionContext(124,"a");
+            foreach(var result in new SqlExecutionEngine(host.Databases).ExecuteBatch("CREATE TABLE dbo.Items(Id int NOT NULL PRIMARY KEY,N int NOT NULL); INSERT dbo.Items VALUES(1,5)",session)){
+                foreach(var row in result.Rows){
+                }
+            }
+            host.Transactions.Checkpoint();
+        }
+        var stores=Directory.GetFiles(root,"store.json",SearchOption.AllDirectories);
+        Assert.NotEmpty(stores);
+        foreach(var store in stores){
+            var original=File.ReadAllText(store);
+            var manifest=global::System.Text.Json.Nodes.JsonNode.Parse(original)!;
+            manifest["Saved"]!["Dotnet"]=Environment.Version.Major-1;
+            File.WriteAllText(store,manifest.ToJsonString());
+            var before=global::Seamless.TestKit.FolderContents.Read(root);
+            var failure=await Assert.ThrowsAsync<InvalidDataException>(async()=>{
+                using var rejected=await GatewayDatabaseHost.OpenAsync(root,compiler,options);
+            });
+            Assert.Contains($".NET {Environment.Version.Major-1} で保存",failure.Message);
+            Assert.Equal(before,global::Seamless.TestKit.FolderContents.Read(root));
+            File.WriteAllText(store,original);
+        }
+        using(var host=await GatewayDatabaseHost.OpenAsync(root,compiler,options)){
+            using var session=new SessionContext(125,"a");
+            Assert.Equal(5,Assert.Single(new SqlExecutionEngine(host.Databases).Execute("SELECT N FROM dbo.Items",session).Rows)[0]);
+        }
+    }
+
     [Fact,Trait("Category","Integration")]
     public async Task CorruptLiveCheckpointStopsAdmissionInsteadOfRevertingToAnOlderGeneration(){
         var data=Environment.GetEnvironmentVariable("SEAMLESS_TEST_DATA_ROOT")??throw new InvalidOperationException("Missing isolated data root.");var cache=Environment.GetEnvironmentVariable("SEAMLESS_TEST_CACHE_ROOT")??throw new InvalidOperationException("Missing isolated cache root.");var root=Path.Combine(data,"typed-corrupt-checkpoint-"+Guid.NewGuid().ToString("N"));var compiler=GeneratedAssemblyBuilderTests.Compiler(data,cache);var options=new DatabaseContainerOptions{IndexSize=128,PageSize=4096,SegmentSize=1<<20,MemorySize=1<<20};string live;
